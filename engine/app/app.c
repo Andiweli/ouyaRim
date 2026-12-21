@@ -2805,7 +2805,7 @@ static struct {
     int ok, autoplay;
     OskCombatGmst gmst;
     OskPlayerCombat pc;
-    OskRecLookup npc, race, weap, armo, gmst_tab, strp, ammo, proj;
+    OskRecLookup npc, race, weap, armo, gmst_tab, strp, ammo, proj, atkd;
     u32 weapon_anim;     /* WEAP animation type of what is in hand */
     u32 ammo_form;       /* the arrows that go with it (0 none) */
     f32 ammo_damage;
@@ -2834,6 +2834,7 @@ static struct {
     f32 clock;           /* seconds: what people say (cb_voices) */
     u8 by_arrow;         /* the blow being dealt is an arrow's */
     u32 hit_ammo;        /* .. of these (AMMO) */
+    u32 bar_ref; /* whose health bar shows */
     f32 weapon_stagger, offhand_stagger; /* WEAP stagger of what the player has in hand */
     u8 cap_dragon[64];   /* T-CHARS4: capsule i is a dragon (wider engage range) */
     u32 breath_hits;
@@ -3095,8 +3096,8 @@ static void combat_init(void) {
         for (u32 i = 0; i < osk_combat_gmst_count(); i++) {
             OskRecGmst g;
             const char *nm = osk_combat_gmst_name(i);
-            if (osk_rec_lookup_row(&CB.gmst_tab, osk_rec_edid_hash(nm), &g, sizeof g) && g.type == 'f')
-                osk_combat_gmst_set(&CB.gmst, nm, g.v.f);
+            if (osk_rec_lookup_row(&CB.gmst_tab, osk_rec_edid_hash(nm), &g, sizeof g))
+                osk_combat_gmst_set(&CB.gmst, nm, g.type == 'f' ? g.v.f : (f32)g.v.i);
         }
         /* Load Crime, Pickpocket & GameSettings GMST overrides from Skyrim.esm (zero per-frame cost). */
         static const char *const kCrimeGmst[] = {
@@ -3172,6 +3173,7 @@ static void combat_init(void) {
     osk_rec_lookup_open(&CB.strp, OSK_FOURCC('S', 'T', 'R', 'P'));
     osk_rec_lookup_open(&CB.ammo, OSK_FOURCC('A', 'M', 'M', 'O'));
     osk_rec_lookup_open(&CB.proj, OSK_FOURCC('P', 'R', 'O', 'J'));
+    osk_rec_lookup_open(&CB.atkd, OSK_FOURCC('A', 'T', 'K', 'D'));
     OskPlayerCombat *pc = &CB.pc;
     OskRecWeap w;
     if (osk_rec_lookup_row(&CB.weap, CB_FORM_IRON_SWORD, &w, sizeof w)) {
@@ -4245,6 +4247,7 @@ static void cb_apply_skills(void) {
         }
     }
     CB.pc.def.weapon_base_dmg = es.weapon ? es.weapon_damage : 0.f;
+    CB.pc.def.stagger_ar = es.shield ? CB.pc.def.shield_base_ar : osk_combat_stagger_weapon_ar(es.weapon ? es.weapon_anim : 0u, &CB.gmst);
     /* Per-piece Heavy/Light armor scaling via osk_combat_calc_armor() using TEMPERED item AR + equipped shield + set_tag. */
     OskArmorPiece pcs[OSK_INV_WORN_MAX + 1];
     u32 pn = 0;
@@ -4376,7 +4379,7 @@ static void combat_shutdown(void) {
     osk_body_shutdown();
     osk_rec_lookup_close(&CB.npc); osk_rec_lookup_close(&CB.race); osk_rec_lookup_close(&CB.weap);
     osk_rec_lookup_close(&CB.armo); osk_rec_lookup_close(&CB.strp);
-    osk_rec_lookup_close(&CB.ammo); osk_rec_lookup_close(&CB.proj);
+    osk_rec_lookup_close(&CB.ammo); osk_rec_lookup_close(&CB.proj); osk_rec_lookup_close(&CB.atkd);
     osk_arrows_clear();
     CB.ok = 0;
 }
@@ -4406,7 +4409,9 @@ static void app_bleedout(OskQuestSys *qs, u32 ref);
 static void cb_held(OskCombatant *c, u32 npc_id, const u8 *skill) {
     u32 k = 0;
     f32 shield = 0.f;
-    osk_actors_armor(c->ref_id, &c->def.armor_rating, &c->def.armor_pieces, &shield); /* A1: worn outfit (NPCA ARMA -> ARMO) */
+    const f32 light = osk_combat_armor_skill_factor(skill ? (f32)skill[OSK_AV_LIGHT_ARMOR - OSK_AV_FIRST_SKILL] : 0.f, 1, &CB.gmst);
+    const f32 heavy = osk_combat_armor_skill_factor(skill ? (f32)skill[OSK_AV_HEAVY_ARMOR - OSK_AV_FIRST_SKILL] : 0.f, 1, &CB.gmst);
+    osk_actors_armor_skilled(c->ref_id, light, heavy, &c->def.armor_rating, &c->def.armor_pieces, &shield); /* A1: worn outfit (NPCA ARMA -> ARMO) */
     if (shield > 0.f) c->def.shield = 1, c->def.shield_base_ar = shield;
     const u32 *e = osk_actors_held(c->ref_id, npc_id, &k);
     if (!e) return;
@@ -4424,14 +4429,37 @@ static void cb_held(OskCombatant *c, u32 npc_id, const u8 *skill) {
             c->attack.weapon_damage = c->def.weapon_base_dmg = (f32)w.damage;
             if (skill) c->attack.skill = (f32)skill[c->ranged ? 2 : w.anim_type == 5 || w.anim_type == 6 ? 1 : 0];
             c->reach = (w.reach > 0.f ? w.reach : 1.f) * CB.gmst.combat_distance;
+            c->def.stagger_ar = osk_combat_stagger_weapon_ar(w.anim_type, &CB.gmst);
         } else if (armed && osk_rec_lookup_row(&CB.armo, f, &s, sizeof s)) {
-            c->def.shield = 1, c->def.shield_base_ar = s.armor_rating;
-            c->def.armor_rating += s.armor_rating, c->def.armor_pieces++;
+            c->def.shield = 1, c->def.shield_base_ar = c->def.stagger_ar = s.armor_rating;
+            c->def.armor_rating += s.armor_rating * (s.armor_type == 1 ? heavy : light), c->def.armor_pieces++;
         } else if (armed && c->ranged && osk_rec_lookup_row(&CB.ammo, f, &am, sizeof am)) {
             c->ammo = f;
             c->attack.weapon_damage += am.damage;
         }
     }
+}
+/* RACE ATKD, with what the NPC_ itself says of an attack in its place: what its blows, power attacks and bashes do. */
+static void cb_attack_data(OskCombatant *c, u32 npc, u32 race) {
+    f32 w[3] = {0.f, 0.f, 0.f};
+    OskRecAttack own[16], a;
+    char ev[64], ov[64];
+    memset(c->atk, 0, sizeof c->atk);
+    OskRecAtkd r;
+    u32 n_own = 0;
+    if (osk_rec_lookup_row(&CB.atkd, npc, &r, sizeof r)) {
+        n_own = osk_rec_lookup_list(&CB.atkd, r.attacks, sizeof(OskRecAttack) / 4u, (u32 *)own, OSK_ARRAY_COUNT(own));
+        if (r.attack_race) race = r.attack_race;
+    }
+    const int armed = !c->attack.unarmed, have = osk_rec_lookup_row(&CB.atkd, race, &r, sizeof r);
+    for (u32 i = 0; have && i < r.attacks.count; i++) {
+        const OskRecList one = {r.attacks.first + i, 1u};
+        if (!osk_rec_lookup_list(&CB.atkd, one, sizeof(OskRecAttack) / 4u, (u32 *)&a, 1) || !osk_rec_lookup_str(&CB.strp, a.event, ev, sizeof ev)) continue;
+        for (u32 k = 0; k < n_own; k++)
+            if (osk_rec_lookup_str(&CB.strp, own[k].event, ov, sizeof ov) && !strcasecmp(ev, ov)) a = own[k];
+        osk_combat_attack_add(c->atk, w, ev, a.flags, a.chance, a.damage_mult, a.stagger, armed);
+    }
+    osk_combat_attack_end(c->atk, w);
 }
 static OskCombatant *cb_register(u32 ref, u32 npc_id) {
     OskCombatant *c = osk_combatant_get(ref);
@@ -4473,6 +4501,9 @@ static OskCombatant *cb_register(u32 ref, u32 npc_id) {
     c->other_damage = c->attack.weapon_damage, c->other_reach = c->reach;
     c->def.block_skill = (f32)st.skill[3];
     cb_held(c, npc_id, st.skill);
+    c->def.mass = have_r && r.mass > 0.f ? r.mass : 1.f;
+    c->def.health_mult = 0.f; /* set with each blow: the difficulty can change */
+    cb_attack_data(c, have_s ? st.npc : npc_id, have_n ? n.race : 0u);
     /* Hostility toward the player: Skyrim's rule (osk_quest_actor_hostile, checked every 15 frames in the combat loop:
      * Aggressive = attacks ENEMIES only (an enemy faction reaction with a faction the player is in), Very Aggressive =
      * enemies and neutrals, plus script StartCombat and faction changes). It used to be "AIDT aggression >= 1" here,
@@ -5070,18 +5101,35 @@ static f32 cb_mass(u32 actor) { /* RACE base mass: what a blow has to move */
     OskRecRace r;
     return osk_actors_heard(actor, &o) && o.race && osk_rec_lookup_row(&CB.race, o.race, &r, sizeof r) && r.mass > 0.f ? r.mass : 1.f;
 }
-/* One of them hits: the blow as it is dealt now. Only their power attacks stagger, by the weapon and who has to bear it. The
- * damage of a power attack is the actor module's to say: power_mult 1 leaves it. */
+/* One of them hits: the blow as it is dealt now, by its race's attack data. TESV.exe FUN_007987b0: a bash is not the
+ * weapon's damage but a share of it (or of the shield's rating); a bigger one's blows count by its scale. */
 static OskHit cb_npc_blow(const OskCombatant *c, f32 mass, int at_player) {
     OskHit h = c->attack;
     OskActorCombatInfo ci;
     OskRecWeap w;
-    if (CB.by_arrow || !osk_actors_combat_info(c->ref_id, &ci) || ci.tactic != OSK_TACTIC_POWER_ATTACK) return h;
+    h.stagger = 0.f, h.power = 0;
+    const f32 scale = osk_actors_ref_scale(c->ref_id);
+    h.weapon_damage *= scale;
+    if (CB.by_arrow || c->atk[OSK_ATTACK_LIGHT].damage <= 0.f) return h;
+    const int tactic = osk_actors_combat_info(c->ref_id, &ci) ? ci.tactic : OSK_TACTIC_NONE;
+    const int kind = tactic == OSK_TACTIC_BASH ? OSK_ATTACK_BASH : tactic == OSK_TACTIC_POWER_ATTACK ? OSK_ATTACK_POWER : OSK_ATTACK_LIGHT;
+    const OskAttackData *a = &c->atk[kind];
+    if (kind == OSK_ATTACK_BASH) {
+        const int shield = c->def.shield && c->def.shield_base_ar > 0.f;
+        OskBashStagger b;
+        memset(&b, 0, sizeof b);
+        b.block_skill = c->def.block_skill, b.attack_stagger_mult = a->stagger, b.target_mass = at_player ? CB.gmst.stagger_player_mass : mass;
+        b.item = shield ? 1 : c->ranged || (!h.unarmed && c->def.stagger_ar >= CB.gmst.stagger_ar_2h) ? 2 : 0;
+        h.kind = OSK_HIT_BASH;
+        h.weapon_damage = osk_combat_bash_damage(shield, shield ? c->def.shield_base_ar : h.unarmed ? 0.f : c->def.weapon_base_dmg, c->def.block_skill, 1, &CB.gmst) * a->damage * scale;
+        h.stagger = osk_combat_bash_stagger(&b, &CB.gmst);
+        return h;
+    }
     const u32 form = cb_weapon_of(c->ref_id);
-    const f32 ws = !form ? 1.f : osk_rec_lookup_row(&CB.weap, form, &w, sizeof w) ? w.stagger : 1.f; /* teeth and claws [ASSUMED] */
-    h.stagger = osk_combat_stagger(ws, 1.f, mass, at_player, 0.f, &CB.gmst);
-    if (h.stagger > 0.f && h.power_mult <= 0.f) h.power_mult = 1.f;
-    h.power = h.stagger > 0.f;
+    const f32 ws = form && osk_rec_lookup_row(&CB.weap, form, &w, sizeof w) ? w.stagger : 1.f; /* (FUN_00599fd0: 1 without a weapon) */
+    h.stagger = osk_combat_stagger(ws, a->stagger, mass, at_player, 0.f, &CB.gmst);
+    h.weapon_damage *= a->damage; /* (the attack's own multiplier is in it: power_mult 1) */
+    h.power = kind == OSK_ATTACK_POWER, h.power_mult = 1.f;
     return h;
 }
 static void cb_dies_of_reflection(OskCombatant *c) { /* actor value ReflectDamage, Reflect Blows */
@@ -5103,6 +5151,7 @@ static void cb_npc_strikes(OskCombatant *c, OskCombatant *t) {
     OskDefense d = t->def;
     d.blocking = (u8)osk_actors_is_blocking(t->ref_id);
     d.reflect_damage = cb_reflects(t->ref_id);
+    d.health_mult = osk_difficulty_dealt; /* TESV.exe FUN_0059b150: whoever deals it, only who loses the health counts */
     const OskHitResult r = osk_combat_resolve(&h, &d, &t->av, &CB.gmst);
     if (r.reflected && r.reflect_damage > 0.f) {
         c->av.cur[0] = fmaxf(0.f, c->av.cur[0] - r.reflect_damage);
@@ -5432,7 +5481,7 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     if (!h.unarmed) h.weapon_damage *= (1.f + ench_dmg_pct * 0.01f);
     if (!CB.by_arrow && bbon.melee_damage_pct != 0.f) h.weapon_damage *= fmaxf(0.1f, 1.f + bbon.melee_damage_pct * 0.01f);
     const f32 perk_mult = wav >= 0 ? osk_perk_weapon_damage_mult(cb_has_perk, NULL, wav) : 1.f;
-    h.weapon_damage *= osk_difficulty_dealt * perk_mult;
+    h.weapon_damage *= perk_mult;
     OskStrikePerks sp;
     memset(&sp, 0, sizeof sp);
     const f32 sp_roll = (f32)((app_prng_next() % 1000u) + 1u) * 0.001f;
@@ -5449,22 +5498,23 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     d.reflect_damage = cb_reflects(c->ref_id);
     /* how hard it staggers: the weapon, the attack (only power attacks do by themselves) and what the target weighs */
     const f32 mass = cb_mass(c->ref_id);
-    f32 moved;
+    d.mass = mass;
+    d.health_mult = osk_difficulty_dealt;
     if (h.kind == OSK_HIT_BASH) {
         OskActorState as;
         OskBashStagger b;
         memset(&b, 0, sizeof b);
         b.block_skill = CB.pc.def.block_skill;
-        b.attack_stagger_mult = 1.f;
+        b.attack_stagger_mult = h.stagger;
         b.target_mass = mass;
         b.item = CB.pc.def.shield && !CB.pc.ranged ? 1 : CB.weapon_anim >= 5 && CB.weapon_anim != 8 ? 2 : 0;
         b.running = osk_actors_get_loaded(c->ref_id, &as) && as.moving && as.combat;
-        moved = osk_combat_bash_stagger(&b, &CB.gmst);
-    } else {
-        const f32 bonus = CB.by_arrow ? eb.av_mod[OSK_AV_BOW_STAGGER_BONUS] + app_magic_av_bonus_own(OSK_AV_BOW_STAGGER_BONUS) : 0.f;
-        moved = osk_combat_stagger(h.unarmed ? 1.f : offhand ? CB.offhand_stagger : CB.weapon_stagger, power && !CB.by_arrow ? 1.f : 0.f, mass, 0, bonus, &CB.gmst);
-        if (moved > h.stagger && (power || CB.by_arrow)) h.stagger = moved;
-    }
+        h.stagger = osk_combat_bash_stagger(&b, &CB.gmst);
+    } else if (CB.by_arrow) {
+        const f32 bonus = eb.av_mod[OSK_AV_BOW_STAGGER_BONUS] + app_magic_av_bonus_own(OSK_AV_BOW_STAGGER_BONUS);
+        h.stagger = fmaxf(h.stagger, osk_combat_stagger(0.f, 0.f, mass, 0, bonus, &CB.gmst)); /* (h: a bolt's own) */
+    } else /* only power attacks move anybody (ATKD: 1.0, with bare hands 0.5) */
+        h.stagger = osk_combat_stagger(h.unarmed ? 1.f : offhand ? CB.offhand_stagger : CB.weapon_stagger, !power ? 0.f : h.unarmed ? 0.5f : 1.f, mass, 0, 0.f, &CB.gmst);
     if (!osk_combat_brawl_with(&s_brawl, c->ref_id) && !osk_killcam_active(&s_killcam) &&
         osk_combat_would_kill(&h, &d, &c->av, &CB.gmst, NULL)) {
         OskKillmoveIn kmi;
@@ -5501,12 +5551,6 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
         CB.pc.av.cur[0] = fmaxf(0.f, CB.pc.av.cur[0] - r.reflect_damage);
         if (CB.pc.av.cur[0] <= 0.f) osk_pcombat_kill(&CB.pc);
     }
-    if (h.kind == OSK_HIT_BASH || (power && !CB.by_arrow)) {
-        /* a giant is not moved by a dagger: nothing but a blow that takes a quarter of its health staggers it then */
-        if (moved <= 0.f && sp.stagger <= 0.f && h.stagger < 1.f + (h.kind == OSK_HIT_BASH) && r.damage < 0.25f * c->av.base[0]) r.stagger = 0, r.stagger_mag = 0.f;
-        else if (h.kind == OSK_HIT_BASH && moved < 0.25f) r.stagger_mag *= 0.5f; /* a small one [ASSUMED] */
-    } else if (CB.by_arrow && moved > 0.f && !r.block_hit && !r.dodged && !r.stagger) /* BowStaggerBonus */
-        r.stagger = 1, r.stagger_mag = osk_combat_stagger_duration(moved, &CB.gmst);
     if (r.crit_spell && !r.dodged) { /* the spell of a weapon's critical hit */
         s_script_caster = 0x14u;
         app_magic_script_cast(0x14u, r.crit_spell, c->ref_id, script_spell_hit);
@@ -5557,14 +5601,15 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
             const f32 f_mult = (1.f - fminf(85.f, c->def.fire_resist) * 0.01f) * m_mult;
             const f32 fr_mult = (1.f - fminf(85.f, c->def.frost_resist) * 0.01f) * m_mult;
             const f32 s_mult = (1.f - fminf(85.f, c->def.shock_resist) * 0.01f) * m_mult;
+            /* (the difficulty is for health alone) */
             const f32 extra = (sr.health_dmg * m_mult + sr.fire_dmg * f_mult + sr.frost_dmg * fr_mult + sr.shock_dmg * s_mult) * osk_difficulty_dealt;
             if (extra > 0.f) {
                 c->av.cur[0] -= extra;
                 r.damage += extra;
                 if (c->av.cur[0] <= 0.f) { c->av.cur[0] = 0.f; r.killed = 1; }
             }
-            if (sr.magicka_dmg > 0.f) c->av.cur[1] = fmaxf(0.f, c->av.cur[1] - sr.magicka_dmg * m_mult * osk_difficulty_dealt);
-            if (sr.stamina_dmg > 0.f) c->av.cur[2] = fmaxf(0.f, c->av.cur[2] - sr.stamina_dmg * fr_mult * osk_difficulty_dealt);
+            if (sr.magicka_dmg > 0.f) c->av.cur[1] = fmaxf(0.f, c->av.cur[1] - sr.magicka_dmg * m_mult);
+            if (sr.stamina_dmg > 0.f) c->av.cur[2] = fmaxf(0.f, c->av.cur[2] - sr.stamina_dmg * fr_mult);
             if (sr.absorb_health > 0.f) CB.pc.av.cur[0] = fminf(CB.pc.av.base[0], CB.pc.av.cur[0] + sr.absorb_health);
             if (sr.absorb_magicka > 0.f) CB.pc.av.cur[1] = fminf(CB.pc.av.base[1], CB.pc.av.cur[1] + sr.absorb_magicka);
             if (sr.absorb_stamina > 0.f) CB.pc.av.cur[2] = fminf(CB.pc.av.base[2], CB.pc.av.cur[2] + sr.absorb_stamina);
@@ -6026,7 +6071,8 @@ static void cb_magic_hit(u32 ref, u32 npc_id, const OskMagicHitEvent *e) {
     }
 }
 
-/* The enemy health bar (TESV.exe HUD enemy meter): gone the moment its target dies (its health reads 0); kept while
+/* The enemy health bar (TESV.exe FUN_008620f0): gone the moment its target dies (its health reads 0) or is not in a
+ * loaded cell; kept while
  * the target fights the player or keeps losing health; otherwise hidden iEnemyHealthDisplayTime:Interface (2000 ms)
  * after the last loss, or sooner once the target is more than iEnemyHealthDisplayAngle:Interface (90 deg) off the
  * player's heading. The target stays chosen, so the bar comes back when it is hurt again. */
@@ -6041,10 +6087,12 @@ static OskCombatant *enemy_bar_target(void) {
     }
     if (hp < CB.enemy_hp) CB.enemy_t = 0.f;
     CB.enemy_hp = hp;
+    f32 p[3];
+    OskActorState as;
+    if (!osk_actors_get_loaded(CB.enemy_ref, &as) || as.dead || !osk_actors_position(CB.enemy_ref, p, NULL)) return NULL; /* not here any more */
     if (en->flags & OSK_CBT_F_IN_COMBAT) return en;
     if (CB.enemy_t * 1000.f > (f32)ENEMY_BAR_TIME_MS) return NULL;
-    f32 p[3];
-    if (osk_actors_position(CB.enemy_ref, p, NULL)) {
+    {
         f32 d = atan2f(p[0] - A.player.pos[0], p[1] - A.player.pos[1]) - A.player.heading;
         while (d > 3.14159265f) d -= 6.2831853f;
         while (d < -3.14159265f) d += 6.2831853f;
@@ -6357,8 +6405,10 @@ static int app_stealth_los(void *u, const f32 from[3], const f32 to[3]) {
 static int cb_quiet(void);
 /* tgm: nothing is ever missing; tim: health does not go below one point. */
 static void cb_console_modes(void) {
-    if (s_god_mode) memcpy(CB.pc.av.cur, CB.pc.av.base, sizeof CB.pc.av.cur), CB.pc.dead = 0;
-    else if (s_immortal && CB.pc.av.cur[0] < 1.f) CB.pc.av.cur[0] = 1.f, CB.pc.dead = 0;
+    if (!s_god_mode && !s_immortal) return;
+    if (CB.pc.dead) osk_pcombat_revive(&CB.pc), CB.pc.av.cur[0] = 1.f; /* (on its feet: it lay there as dead, struck and unable to strike) */
+    if (s_god_mode) memcpy(CB.pc.av.cur, CB.pc.av.base, sizeof CB.pc.av.cur);
+    else if (CB.pc.av.cur[0] < 1.f) CB.pc.av.cur[0] = 1.f;
 }
 static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (!CB.ok) return;
@@ -6382,7 +6432,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         u8 bhit[64] = {0};
         f32 eye[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + 95.f};
         if (osk_combat_arc_hits_3d(eye, A.camera.yaw, A.camera.pitch, 130.f, 0.70f, 0.55f, CB.caps, CB.cap_n, bhit)) {
-            OskHit bh = osk_pcombat_make_bash_hit(&CB.pc, CB.pc.bash_event >= 2);
+            OskHit bh = osk_pcombat_make_bash_hit(&CB.pc, CB.pc.bash_event >= 2, &CB.gmst);
             for (u32 bi = 0; bi < CB.cap_n; bi++)
                 if (bhit[bi]) {
                     if ((landed = cb_player_strikes(bi, bh, CB.pc.bash_event >= 2)) != 0) osk_camera_shake_add(&A.camera, CB.pc.bash_event >= 2 ? 0.45f : 0.3f, 0.3f);
@@ -6559,6 +6609,14 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     memcpy(CB.tip_prev, tip, sizeof tip);
     CB.blade_prev = blade;
     if (CB.cap_n && !free_cam && (CB.frame % 3u) == 0) cb_find_foe((CB.frame / 3u) % CB.cap_n);
+    for (u32 k = CB.frame % 16u; k < OSK_COMBATANTS_MAX; k += 16u) { /* left behind, through a door or out of the loaded cells: no longer in a fight */
+        OskCombatant *c = osk_combatant_at(k);
+        OskActorState as;
+        if (!c || !(c->flags & OSK_CBT_F_IN_COMBAT) || cb_cap(c->ref_id) >= 0 || (osk_actors_get_loaded(c->ref_id, &as) && as.loaded)) continue;
+        c->flags &= ~(u32)OSK_CBT_F_IN_COMBAT;
+        c->searches = 0, c->lost_t = c->far_t = 0.f;
+        if (!(c->flags & OSK_CBT_F_DEAD)) quest_on_combat(c->ref_id, 0);
+    }
     if ((CB.frame % 61u) == 0 && osk_quest_app_sys()) { /* the same for those far off, not loaded (below): the fight broke off */
         OskQuestSys *qs = osk_quest_app_sys();
         for (u32 k = 0; k < OSK_COMBATANTS_MAX; k++) {
@@ -6593,7 +6651,9 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
             if (c->flags & OSK_CBT_F_IN_COMBAT) engaged_count++;
             continue;
         }
-        const int ignore_cbt = osk_quest_combat_stopped(osk_quest_app_sys(), c->ref_id) || osk_quest_ignores_combat(osk_quest_app_sys(), c->ref_id);
+        const u32 against = CB.cap_dragon[i] ? osk_quest_combat_target(osk_quest_app_sys(), c->ref_id) : 0; /* (Alduin, set on others) */
+        const int ignore_cbt = osk_quest_combat_stopped(osk_quest_app_sys(), c->ref_id) || osk_quest_ignores_combat(osk_quest_app_sys(), c->ref_id) ||
+                               (against && against != 0x14u);
         if (alive && (c->flags & OSK_CBT_F_HOSTILE) && ignore_cbt)
             c->flags &= ~(u32)(OSK_CBT_F_IN_COMBAT | OSK_CBT_F_HOSTILE); /* StopCombat, or something better to do: until it has a reason again */
         if (alive && (c->flags & OSK_CBT_F_HOSTILE) && osk_quest_app_sys() && osk_quest_commander(osk_quest_app_sys(), c->ref_id) == 0x14u)
@@ -6628,10 +6688,31 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
             }
         }
         const f32 eng = c->aggro ? (f32)c->aggro : sight;
-        const int spotted = !s_undetected && !s_combat_ai_disabled &&
-                            (!A.player.sneaking || CB.detection >= 0.8f || (c->flags & OSK_CBT_F_IN_COMBAT));
-        int engage = alive && (c->flags & OSK_CBT_F_HOSTILE) && !CB.pc.dead && !free_cam && spotted &&
-                     (d < eng || ((c->flags & OSK_CBT_F_IN_COMBAT) && d < keep));
+        const int fights = (c->flags & OSK_CBT_F_IN_COMBAT) != 0, dragon = CB.cap_dragon[i];
+        if (alive && (c->flags & OSK_CBT_F_HOSTILE) && ((CB.frame + i) % 10u) == 0) c->spots = (u8)(dragon || cb_sees(CB.caps[i].feet, A.player.pos));
+        /* through a wall it hears the player's steps, a third as far as in the open (fSneakSoundLosMult 0.3); struck, it knows */
+        const f32 pv2 = A.player.vel[0] * A.player.vel[0] + A.player.vel[1] * A.player.vel[1];
+        const int notices = !s_undetected && (c->last_hit_t < 1.f || c->spots || (pv2 > 100.f && d < sight * 0.3f)) &&
+                            (!A.player.sneaking || c->last_hit_t < 1.f || CB.detection >= (fights ? 0.4f : 0.8f));
+        const int able = alive && (c->flags & OSK_CBT_F_HOSTILE) && !CB.pc.dead && !free_cam && !s_combat_ai_disabled;
+        int engage = able && !fights && !s_undetected && d < eng &&
+                     (notices || (c->aggro && osk_quest_combat_target(osk_quest_app_sys(), c->ref_id) == 0x14u)); /* (a script sent it) */
+        if (engage) c->lost_t = c->far_t = 0.f, memcpy(c->last_seen, A.player.pos, sizeof c->last_seen);
+        if (able && fights) { /* it fights on while it knows where the player is; then it searches, and at last lets it be */
+            const int now = dragon ? (d < keep ? OSK_LOST_FIGHTS : OSK_LOST_SEARCHES) : osk_combat_lost(c, notices, d, A.player.pos, dt);
+            engage = now == OSK_LOST_FIGHTS;
+            if (now == OSK_LOST_SEARCHES) engaged_count++;
+            if (!dragon && c->searches != (now == OSK_LOST_SEARCHES)) {
+                c->searches = now == OSK_LOST_SEARCHES;
+                osk_actors_set_search(c->ref_id, c->searches ? c->last_seen : NULL, c->searches ? OSK_LOST_SEARCH_S : 0.f);
+                if (now != OSK_LOST_GIVES_UP) quest_on_combat(c->ref_id, c->searches ? 2 : 1); /* OnCombatStateChanged: 2 searching */
+            }
+            if (now == OSK_LOST_GIVES_UP) {
+                OSK_LOGI("combat: %08x has lost the player (%.0f away)", (unsigned)c->ref_id, (double)d);
+                c->flags &= ~(u32)OSK_CBT_F_IN_COMBAT;
+                quest_on_combat(c->ref_id, 0);
+            }
+        }
         if (engage) {
             engaged_count++;
             if (!(c->flags & OSK_CBT_F_IN_COMBAT)) {
@@ -6751,7 +6832,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     hi.location = CB.location[0] ? CB.location : NULL;
     hi.help = qg_help_text(&hi.help_alpha);
     hi.enemy_name = en ? CB.enemy : NULL;
-    hi.enemy_ref = en ? CB.enemy_ref : 0;
+    hi.enemy_ref = CB.bar_ref = en ? CB.enemy_ref : 0;
     hi.enemy_health = en ? osk_av_fraction(&en->av, OSK_AV_HEALTH) : 0.f;
     hi.markers = CB.markers;
     hi.marker_count = nm;
@@ -7100,6 +7181,7 @@ const OskAppCombatInfo *osk_app_combat_info(void) {
     ci.hits_taken = CB.pc.hits_taken;
     ci.combatants = CB.cap_n;
     ci.autoplay = CB.autoplay;
+    ci.enemy_bar = CB.bar_ref;
     return &ci;
 }
 

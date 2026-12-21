@@ -9860,6 +9860,7 @@ static void armor_map_build(void) {
                 f32 ar = r->armor_rating;
                 e[0] = ad[k];
                 memcpy(&e[1], &ar, 4);
+                e[1] = (e[1] & ~1u) | (r->armor_type == 1u); /* the last bit of the rating says it is heavy */
                 e[2] = r->template_form == 0 && r->enchantment == 0;
             }
         }
@@ -9929,7 +9930,12 @@ int osk_actors_idle_bone(u64 clip_key, const char *bone, f32 out[3]) { /* T-INTR
 }
 int osk_actors_cart_exit(u64 clip_key) { return cart_exit(clip_key); }
 
-int osk_actors_armor(u32 ref, f32 *rating, u32 *pieces, f32 *shield) {
+f32 osk_actors_ref_scale(u32 ref) {
+    const OskRecActorRef *r = G.ok ? achr_row(ref) : NULL;
+    return r && r->scale > 0.f ? r->scale : 1.f;
+}
+int osk_actors_armor(u32 ref, f32 *rating, u32 *pieces, f32 *shield) { return osk_actors_armor_skilled(ref, 1.f, 1.f, rating, pieces, shield); }
+int osk_actors_armor_skilled(u32 ref, f32 light, f32 heavy, f32 *rating, u32 *pieces, f32 *shield) {
     if (rating) *rating = 0.f;
     if (shield) *shield = 0.f;
     if (pieces) *pieces = 0;
@@ -9955,7 +9961,7 @@ int osk_actors_armor(u32 ref, f32 *rating, u32 *pieces, f32 *shield) {
         if (ns < 16) seen[ns++] = src;
         f32 ar;
         memcpy(&ar, &e[1], 4);
-        if (ar > 0.f) { sum += ar; np++; }
+        if (ar > 0.f) { sum += ar * (e[1] & 1u ? heavy : light); np++; }
         if (shield && is_shield(ml[i * 4 + 2])) *shield = ar;
     }
     if (rating) *rating = sum;
