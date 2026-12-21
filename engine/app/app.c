@@ -12331,6 +12331,20 @@ static struct {
     u32 sig, forced, travels, assists, shots, said[16], nsaid, said_to, nearly;
     int last[OSK_ARRAY_COUNT(k_mq)];
 } MQ;
+static struct { u32 ref; f32 until; } s_mq_out[8]; /* people he has nothing new to say to (an optional "Talk to Arngeir"
+                                                   * kept him from MQ301's real objectives for an hour) */
+static f32 s_mq_clock;
+static int mq_talked_out(u32 ref) {
+    for (u32 i = 0; ref && i < 8; i++)
+        if (s_mq_out[i].ref == ref && s_mq_out[i].until > s_mq_clock) return 1;
+    return 0;
+}
+static void mq_talked_out_add(u32 ref) {
+    u32 k = 0;
+    for (u32 i = 0; i < 8; i++)
+        if (s_mq_out[i].ref == ref || s_mq_out[i].until < s_mq_out[k].until) k = i;
+    s_mq_out[k].ref = ref, s_mq_out[k].until = s_mq_clock + 240.f;
+}
 int osk_app_mq_state(void) { return MQ.on ? 1 + MQ.done : 0; }
 u32 osk_app_mq_nearly_stuck(void) { return MQ.nearly; } /* counts up 30 s before each STUCK (a save there repeats it) */
 static int mq_quest(const OskQuestSys *qs, u32 q) {
@@ -12402,6 +12416,7 @@ static void mq_frame(f32 dt) {
     OskQuestSys *qs = osk_quest_app_sys();
     MQ.shot = 0;
     if (!MQ.on || !qs || MQ.done || dt <= 0.f) return;
+    s_mq_clock += dt;
     s_immortal = 1;
     if (MQ.since < MQ_STUCK_S - 30.f && MQ.since + dt >= MQ_STUCK_S - 30.f) MQ.nearly++;
     MQ.t += dt, MQ.since += dt, MQ.travel_t -= dt, MQ.log_t -= dt;
@@ -12448,6 +12463,7 @@ static void mq_frame(f32 dt) {
             }
             if (pick < 0) {
                 if (v->nchoices) OSK_LOGI("mq: nothing new to say to %08x (%u topics): goodbye", (unsigned)v->speaker, (unsigned)v->nchoices);
+                mq_talked_out_add(v->speaker);
                 osk_dialogue_leave();
             } else {
                 MQ.said[MQ.nsaid++ % 16] = v->choice_topic[pick];
@@ -12515,12 +12531,13 @@ static void mq_frame(f32 dt) {
                 if (strstr(say, k_sh[k].say) && st[i].in_player_space) form = k_sh[k].form, memcpy(at, st[i].pos, 12);
             if (!form && strstr(say, "Clear the fog")) form = 0x0003CD34u, memcpy(at, st[i].pos, 12);
         }
-        if (!form && MQ.fight_t > 20.f) { /* a long fight: Dragonrend at the foe (Alduin, dragons that keep to the air) */
-            for (u32 i = 0; i < CB.cap_n && !form; i++) {
-                const OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
-                if (c && !(c->flags & OSK_CBT_F_DEAD) && (c->flags & OSK_CBT_F_HOSTILE) && CB.caps[i].feet[2] > A.player.pos[2] + 300.f)
-                    form = 0x00044250u, memcpy(at, CB.caps[i].feet, 12);
-            }
+        /* a foe in the air (Alduin, dragons that keep to the air: bot_foe counts only those on his level): Dragonrend */
+        for (u32 i = 0; i < CB.cap_n && !form; i++) {
+            const OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
+            const f32 ax = CB.caps[i].feet[0] - A.player.pos[0], ay = CB.caps[i].feet[1] - A.player.pos[1];
+            if (c && !(c->flags & OSK_CBT_F_DEAD) && (c->flags & OSK_CBT_F_HOSTILE) && CB.caps[i].feet[2] > A.player.pos[2] + 300.f &&
+                ax * ax + ay * ay < 4000.f * 4000.f && CB.cap_ref[i] != 0x00032db7u)
+                form = 0x00044250u, memcpy(at, CB.caps[i].feet, 12);
         }
         if (form && app_magic_equip_shout(form)) {
             const f32 sx = at[0] - A.player.pos[0], sy = at[1] - A.player.pos[1];
@@ -12595,11 +12612,12 @@ static void mq_frame(f32 dt) {
     OskQuestTarget t[16];
     const u32 n = osk_quest_active_targets(qs, t, 16);
     const OskQuestTarget *go = NULL;
-    for (u32 i = 0; i < n && !go; i++) {
-        char say[96] = "";
-        osk_quest_objective_text(qs, t[i].quest, t[i].objective, say, sizeof say);
-        if (mq_quest(qs, t[i].quest) && !strstr(say, "(Optional)")) go = &t[i];
-    }
+    for (int pass = 0; pass < 2 && !go; pass++) /* (someone he has said everything to: the others first) */
+        for (u32 i = 0; i < n && !go; i++) {
+            char say[96] = "";
+            osk_quest_objective_text(qs, t[i].quest, t[i].objective, say, sizeof say);
+            if (mq_quest(qs, t[i].quest) && !strstr(say, "(Optional)") && (pass || !mq_talked_out(t[i].alias_ref))) go = &t[i];
+        }
     if (!go || !osk_quest_is_completed(qs, 0x0003372Bu)) return; /* Helgen is walked: its guides wait for him */
     f32 p[3];
     u32 w = 0, c = 0;
@@ -12664,9 +12682,12 @@ static void bot_frame(f32 dt) {
         const char *pick = getenv("OSK_BOT");
         int only_mq = 0;
         for (u32 i = 0; MQ.on && i < n; i++) only_mq |= t[i].in_player_space && mq_quest(qs, t[i].quest);
+        int fresh = 0; /* someone not talked out yet */
+        for (u32 i = 0; MQ.on && i < n; i++) fresh |= t[i].in_player_space && (!only_mq || mq_quest(qs, t[i].quest)) && !mq_talked_out(t[i].alias_ref);
         for (u32 i = 0; i < n; i++) { /* optional ones are left; OSK_BOT=2: the last there is (Ralof, not Hadvar) */
             char say[96] = "";
             if (only_mq && !mq_quest(qs, t[i].quest)) continue;
+            if (fresh && mq_talked_out(t[i].alias_ref)) continue;
             if (!t[i].in_player_space || (BOT.have && !(pick && pick[0] == '2' && t[i].quest == BOT.t.quest && t[i].objective == BOT.t.objective))) continue;
             osk_quest_objective_text(qs, t[i].quest, t[i].objective, say, sizeof say);
             if (strstr(say, "(Optional)")) continue;

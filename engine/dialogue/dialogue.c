@@ -495,8 +495,15 @@ static OskVoice shout_say(int k, u32 speaker, u32 shout) {
     const OskVoice v = osk_audio_play(key, &p);
     if (v) D.st.voiced_lines++;
     else D.st.voice_missing++;
-    OSK_LOGI("dialogue: %s shouts %08x: %s -> %s", osk_quest_ref_name(D.qs, speaker), (unsigned)shout, path,
-             v ? "queued" : !osk_audio_clip_exists(key) ? "not in a mounted voice pack" : "rejected (out of earshot or no voice slot)");
+    static u64 missed[8]; /* a missing one once (a dragon shouts every few seconds: 87 lines a fight) */
+    int seen = 0;
+    if (!v) {
+        for (u32 i = 0; i < 8 && !seen; i++) seen = missed[i] == key;
+        if (!seen) memmove(missed + 1, missed, sizeof missed - sizeof missed[0]), missed[0] = key;
+    }
+    if (!seen)
+        OSK_LOGI("dialogue: %s shouts %08x: %s -> %s", osk_quest_ref_name(D.qs, speaker), (unsigned)shout, path,
+                 v ? "queued" : !osk_audio_clip_exists(key) ? "not in a mounted voice pack" : "rejected (out of earshot or no voice slot)");
     return v;
 }
 int osk_dialogue_shout_begin(u32 speaker, u32 shout) {
