@@ -1,0 +1,6 @@
+/* Normal-mapped + 2 point lights per pixel, shadow-free, fast, opaque packed vFog (P+T 16 -> 2x occupancy). */
+#define OSK_PL2 1
+#define OSK_FAST_FRAG 1
+#define OSK_NO_SHADOW 1
+#define OSK_PL2_PACKFOG 1
+#include "inc_litnm_frag.cg"

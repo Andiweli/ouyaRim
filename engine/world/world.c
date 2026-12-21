@@ -2261,8 +2261,8 @@ static int rooms_update(const f32 cam[3], const f32 vp[16]) {
             d2[r] = obb_dist2(W.room_obb[r], cam[0], cam[1], cam[2]);
             if (d2[r] < best_d2) best_d2 = d2[r];
         }
-        if (best_d2 <= 256.0f * 256.0f) {
-            const f32 lim = sqrtf(best_d2) + 96.0f;
+        if (best_d2 <= 768.0f * 768.0f) {
+            const f32 lim = sqrtf(best_d2) + 128.0f;
             const f32 lim2 = lim * lim;
             for (u32 r = 0; r < W.room_count; r++)
                 if (d2[r] <= lim2) {

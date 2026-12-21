@@ -320,14 +320,15 @@ static inline void osk_drawblock_snow(f32 out[4], const f32 *W, const f32 ramp[2
  * Each entry of d_invr[j] is (lp_world - T, inv_r); inv_r == 0 writes (0, 0, 0, 0). W NULL = identity. */
 static inline void osk_drawblock_pl_obj(f32 *restrict out, u32 n, const f32 *restrict W, const f32 B[3],
                                         const f32 (*restrict d_invr)[4]) {
+    /* Outputs (light_obj * w, w) where w = sc / radius so object-space shaders compute FMA (uPL.xyz - op * uPL.w). */
     if (!W) {
         for (u32 j = 0; j < n; j++) {
             f32 *o = out + j * 4u;
             const f32 iw = d_invr[j][3];
             if (iw == 0.0f) { o[0] = o[1] = o[2] = o[3] = 0.0f; continue; }
-            o[0] = d_invr[j][0] - B[0];
-            o[1] = d_invr[j][1] - B[1];
-            o[2] = d_invr[j][2] - B[2];
+            o[0] = (d_invr[j][0] - B[0]) * iw;
+            o[1] = (d_invr[j][1] - B[1]) * iw;
+            o[2] = (d_invr[j][2] - B[2]) * iw;
             o[3] = iw;
         }
         return;
@@ -348,7 +349,9 @@ static inline void osk_drawblock_pl_obj(f32 *restrict out, u32 n, const f32 *res
         float32x4_t p = vmlaq_n_f32(nb, r0, d_invr[j][0]);
         p = vmlaq_n_f32(p, r1, d_invr[j][1]);
         p = vmlaq_n_f32(p, r2, d_invr[j][2]);
-        p = vsetq_lane_f32(sc * iw, p, 3);
+        const f32 w = sc * iw;
+        p = vmulq_n_f32(p, w);
+        p = vsetq_lane_f32(w, p, 3);
         vst1q_f32(out + j * 4u, p);
     }
 #else
@@ -357,10 +360,11 @@ static inline void osk_drawblock_pl_obj(f32 *restrict out, u32 n, const f32 *res
         const f32 iw = d_invr[j][3];
         if (iw == 0.0f) { o[0] = o[1] = o[2] = o[3] = 0.0f; continue; }
         const f32 dx = d_invr[j][0], dy = d_invr[j][1], dz = d_invr[j][2];
-        o[0] = (W[0] * dx + W[4] * dy + W[8] * dz) * is2 - B[0];
-        o[1] = (W[1] * dx + W[5] * dy + W[9] * dz) * is2 - B[1];
-        o[2] = (W[2] * dx + W[6] * dy + W[10] * dz) * is2 - B[2];
-        o[3] = sc * iw;
+        const f32 w = sc * iw;
+        o[0] = ((W[0] * dx + W[4] * dy + W[8] * dz) * is2 - B[0]) * w;
+        o[1] = ((W[1] * dx + W[5] * dy + W[9] * dz) * is2 - B[1]) * w;
+        o[2] = ((W[2] * dx + W[6] * dy + W[10] * dz) * is2 - B[2]) * w;
+        o[3] = w;
     }
 #endif
 }

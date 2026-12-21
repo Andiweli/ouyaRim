@@ -35,6 +35,10 @@
 #else
 #include "inc_common.cg"
 
+#if defined(OSK_NO_SUN) && (defined(OSK_PL1) || defined(OSK_PL2)) && !defined(OSK_SNOW) && !defined(OSK_TINT) && \
+    !defined(OSK_HAIR) && !defined(OSK_EYE) && !defined(OSK_SS)
+#define OSK_PL2_PACKFOG 1
+#endif
 #if defined(OSK_SNOW) || defined(OSK_PL2_PACKFOG)
 #define OSK_VC half4 /* a = snow coverage (OSK_SNOW) or fog.g (OSK_PL2_PACKFOG) */
 #else
@@ -88,12 +92,20 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #endif
 #endif
 #ifdef OSK_PL1
+#ifdef OSK_PL2_PACKFOG
+          , out half4 vL0 : TEXCOORD5
+#else
           , out half3 vL0 : TEXCOORD5
+#endif
 #endif
 #ifdef OSK_PL2
 #ifdef OSK_PL2_PACKFOG
           , out half4 vL0 : TEXCOORD5
+#ifdef OSK_NO_SHADOW
+          , out half3 vL1 : TEXCOORD6
+#else
           , out half4 vL1 : TEXCOORD6
+#endif
 #else
           , out half3 vL0 : TEXCOORD5
           , out half3 vL1 : TEXCOORD6
@@ -335,13 +347,21 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     vSunTS = half4((half3)sun_ts, sh_w);
 #endif /* !OSK_NO_SUN */
 #ifdef OSK_PL1
+#ifdef OSK_PL2_PACKFOG
+    vL0 = half4(l0_ts, fog_v.b);
+#else
     vL0 = l0_ts;
+#endif
 #endif
 #ifdef OSK_PL2
 #ifdef OSK_PL2_PACKFOG
-    /* Opaque shadowed 2-light: vFog packed in (vAmb.w, vVC.w, vL0.w, vL1.w) -> drops TEXCOORD4 (-2 PA)! */
+    /* Opaque 2-light: vFog packed in (vAmb.w, vVC.w, vL0.w [, vL1.w]) -> drops TEXCOORD4 (-2 PA)! */
     vL0 = half4(l0_ts, fog_v.b);
+#ifdef OSK_NO_SHADOW
+    vL1 = l1_ts;
+#else
     vL1 = half4(l1_ts, (half)sh_tmp.z);
+#endif
 #else
     vL0 = l0_ts;
     vL1 = l1_ts;

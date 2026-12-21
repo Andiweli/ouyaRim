@@ -1139,8 +1139,10 @@ int gfx_program_pl_omni(int idx, int pl_mode) {
             else if (!strcmp(p->vname, "litnm_pl2_v") && p->blend == GFX_BLEND_NONE && !strcmp(p->fname, "litnm_pl2_fast_f")) {
                 vs = two_only ? "litnm_pl2_o2_v" : "litnm_pl2_o4_v";
                 fs = "litnm_pl2_o_fast_f";
-            } else if (!strcmp(p->vname, "litnm_pl2_nosh_v")) vs = two_only ? "litnm_pl2_o2_nosh_v" : "litnm_pl2_o4_nosh_v";
-            else if (!strcmp(p->vname, "litnm_spec_pl1_nosh_v")) vs = "litnm_spec_pl1_o_nosh_v";
+            } else if (!strcmp(p->vname, "litnm_pl2_nosh_v") && p->blend == GFX_BLEND_NONE && !strcmp(p->fname, "litnm_pl2_fast_nosh_f")) {
+                vs = two_only ? "litnm_pl2_o2_nosh_v" : "litnm_pl2_o4_nosh_v";
+                fs = "litnm_pl2_o_nosh_fast_f";
+            } else if (!strcmp(p->vname, "litnm_spec_pl1_nosh_v")) vs = "litnm_spec_pl1_o_nosh_v";
             else if (!strcmp(p->vname, "litnm_spec_pl1_v")) vs = "litnm_spec_pl1_o_v";
             else if (!strcmp(p->vname, "litnm_spec_pl2_v") && p->blend == GFX_BLEND_NONE && !strcmp(p->fname, "litnm_spec_pl2_fast_f")) {
                 vs = two_only ? "litnm_spec_pl2_o2_v" : "litnm_spec_pl2_o4_v";
@@ -1201,8 +1203,8 @@ int gfx_program_nosun(int idx) {
     if (!p || !p->used) return -1;
     if (!s_nosun[idx]) {
         const char *vs = NULL, *fs = NULL;
-        if (p->abi) {
-            if (!strcmp(p->fname, "litnm_pl2_fast_nosh_f")) {
+        if (p->abi && p->blend == GFX_BLEND_NONE) {
+            if (!strcmp(p->fname, "litnm_pl2_fast_nosh_f") || !strcmp(p->fname, "litnm_pl2_o_nosh_fast_f")) {
                 if (!strcmp(p->vname, "litnm_pl2_nosh_v")) { vs = "litnm_pl2_nosun_v"; fs = "litnm_pl2_fast_nosun_f"; }
                 else if (!strcmp(p->vname, "litnm_pl2_o2_nosh_v")) { vs = "litnm_pl2_o2_nosun_v"; fs = "litnm_pl2_fast_nosun_f"; }
                 else if (!strcmp(p->vname, "litnm_pl2_o4_nosh_v")) { vs = "litnm_pl2_o4_nosun_v"; fs = "litnm_pl2_fast_nosun_f"; }
