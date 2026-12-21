@@ -12367,7 +12367,9 @@ static void bot_frame(f32 dt) {
         osk_quest_get_stage(qs, 0x0003372Bu) >= 900 && dx * dx + dy * dy < 300.f * 300.f) return; /* behind his guide */
     if (dx * dx + dy * dy < 130.f * 130.f) { /* there: a door opens */
         A.camera.yaw = atan2f(dx, dy);
-        A.camera.pitch = atan2f(BOT.t.pos[2] + 20.f - A.player.pos[2] - osk_player_eye_height(&A.player), sqrtf(dx * dx + dy * dy) + 1.f);
+        /* Sweep aim height if a tall door's origin lies below the floor/ramp (e.g. cave exit archway 00091608). */
+        const f32 dz_off = BOT.t.door && BOT.there >= 2.f ? 128.f : BOT.t.door && BOT.there >= 1.f ? 72.f : 20.f;
+        A.camera.pitch = atan2f(BOT.t.pos[2] + dz_off - A.player.pos[2] - osk_player_eye_height(&A.player), sqrtf(dx * dx + dy * dy) + 1.f);
         aim = 1;
         if (BOT.act_t <= 0.f) BOT.act_t = 1.f, s_bot_press = !osk_app_activate() && !activation_off();
         if (dx * dx + dy * dy < 60.f * 60.f && BOT.out_t <= 0.f && (BOT.there += dt) < 4.f) return;
