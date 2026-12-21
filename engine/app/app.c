@@ -13201,9 +13201,9 @@ static void bot_frame(f32 dt) {
                 s_bot_press = 0;
             else {
                 static f32 why_t;
-                if (loaded && s_mq_clock > why_t) /* why a person the quest points at was not talked to */
-                    why_t = s_mq_clock + 20.f, OSK_LOGI("mq: no talk with %08x: dead %d combat %d scene %d (dialogue said no)", (unsigned)BOT.t.alias_ref,
-                                                         as.dead, as.combat, scene);
+                if (MQ.on && !BOT.t.door && s_mq_clock > why_t) /* why a person the quest points at was not talked to */
+                    why_t = s_mq_clock + 20.f, OSK_LOGI("mq: no talk with %08x: loaded %d dead %d combat %d scene %d (dialogue said no)", (unsigned)BOT.t.alias_ref,
+                                                         loaded, loaded && as.dead, loaded && as.combat, scene);
                 s_bot_press = !osk_app_activate() && !activation_off();
             }
         }

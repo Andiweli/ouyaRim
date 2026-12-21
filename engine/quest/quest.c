@@ -451,7 +451,28 @@ u32 osk_q_ref_base(const OskQuestSys *qs, u32 form) {
     return t ? t->base : 0;
 }
 
+static int ref_loc_stored(const OskQuestSys *qs, u32 form, f32 pos[3], f32 rot[3], u32 *world, u32 *cell);
+/* Where a reference is. An actor the game has (loaded, or simulated off-screen) is where the game has it, as the quest AI
+ * (ref_spot) and the quest markers already took it: GetDistance from a dragon that came down dead used the spot the
+ * quest last flew it to, 3500 units up the mountain, so MQ106DragonScript never saw the player come up to the body
+ * (deathFXrange 1024) and A Blade in the Dark stood at 150. An actor a quest package moves is the quest's own (the hook
+ * says no for it). */
 int osk_q_ref_loc(const OskQuestSys *qs, u32 form, f32 pos[3], f32 rot[3], u32 *world, u32 *cell) {
+    const int have = ref_loc_stored(qs, form, pos, rot, world, cell);
+    if (form == OSK_PLAYER_REF || !qs->wf.ref_position) return have;
+    const OskRecRefLoc *l = osk_q_refl(qs, form);
+    const RefState *r = l ? NULL : osk_q_ref((OskQuestSys *)qs, form, 0);
+    if (!(l ? (l->flags & OSK_REFL_ACTOR) : r && (r->flags & RS_DYNAMIC) && r->base && qs->t.npc && osk_rec_find(qs->t.npc, r->base))) return have;
+    f32 p[3];
+    u32 w = 0, c = 0;
+    if (!qs->wf.ref_position(qs->wf.user, form, p, &w, &c)) return have;
+    if (pos) memcpy(pos, p, 12);
+    if (!have && rot) memset(rot, 0, 12);
+    if (world) *world = c ? 0 : w;
+    if (cell) *cell = c;
+    return 1;
+}
+static int ref_loc_stored(const OskQuestSys *qs, u32 form, f32 pos[3], f32 rot[3], u32 *world, u32 *cell) {
     if (form == OSK_PLAYER_REF) {
         if (pos) memcpy(pos, qs->player_pos, 12);
         if (rot) memset(rot, 0, 12);
