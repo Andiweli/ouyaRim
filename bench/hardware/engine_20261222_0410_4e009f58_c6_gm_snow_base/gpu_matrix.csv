@@ -1,0 +1,7 @@
+pose,variant,pass,flags,timing,samples,gpu_us_mean,gpu_us_median,gpu_us_p95,gpu_us_min,gpu_us_max,scene_us_mean,scene_us_median,cpu_submit_ms_mean,draws,tris,program_changes,texture_changes,ub_binds,terrain_draws,translucent_draws,skinned_draws,dbg_skipped,depth_probe_words,frames,label,build
+riverwood_snow,baseline,0,00000000,clean,24,21575,21561,21742,21361,21814,31254,31208,8.897,735,317567,265,393,586,50,34,36,0,0,30,HARDWARE,4e009f58
+riverwood_snow,baseline,1,00000000,clean,24,21581,21564,21738,21427,21822,31230,31138,8.860,735,317567,265,393,586,50,34,36,0,0,30,HARDWARE,4e009f58
+riverwood_snow_up,baseline,0,00000000,clean,24,21239,21227,21324,21172,21330,30596,30595,8.584,714,309787,266,392,577,47,34,36,0,0,30,HARDWARE,4e009f58
+riverwood_snow_up,baseline,1,00000000,clean,24,21248,21242,21353,21156,21355,30621,30693,8.608,714,309787,266,392,577,47,34,36,0,0,30,HARDWARE,4e009f58
+riverwood_clear,baseline,0,00000000,clean,24,21571,21564,21697,21420,21723,31199,31275,8.854,736,316402,266,395,586,50,34,36,0,0,30,HARDWARE,4e009f58
+riverwood_clear,baseline,1,00000000,clean,24,21580,21550,21789,21421,21853,31141,31057,8.787,736,316402,266,395,586,50,34,36,0,0,30,HARDWARE,4e009f58

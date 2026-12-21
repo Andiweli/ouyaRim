@@ -167,14 +167,27 @@ draws no sky pass there and clears to the far fog colour, as indoors (`OskWorldH
 ### Effect lighting outdoors
 Effect_Lighting effects are lit by the `effect lighting` row times the imagespace sunlight scale, with the sun's
 HDR knee (`finish_light`), as the sun is. [M] Skyrim, Sovngarde (SovngardeDark): `shp ... sun 1` takes the
-MQSovngardeFog mist from 125,149,205 to 75,94,100 while lit statues barely change. Indoors the row is 1.
+MQSovngardeFog mist from 125,149,205 to 75,94,100 while lit statues barely change. Indoors (no show sky) the row
+is the cell's directional colour (C6). [M] Skyrim, Skuldafn temple mist 81,74,63: with 1 it drew 129,120,105, with
+the directional colour (BleakFallsBarrowMedium 68,79,81) 80,74,62, with the ambient 79,68,50 (too yellow).
+
+### Sky models (WTHR MODL, C6)
+A weather's `MODL` is drawn in the sky: the auroras of the 16 "_A" weathers (`meshes/sky/skyrimaurora*.nif`) and
+Sovngarde's sky (`sovngardesky.nif`: its stars and aurora). `skyfx.osk` (env stage v2: `osk-sky --statics`, then
+`osk-mesh` on the list it writes, merged with the textures) holds the table (`osk/sky.h`, `sky/statics.bin`) and the
+models. A weather flagged "always show" (DATA 0x10, Sovngarde) draws its model day and night; the others at night
+only: none at 19:00 and 19:30, full from 20:00 to 04:30, ramps 19.5..20.0 and 4.5..5.0 [M, Skyrim LE at those hours].
+Drawn after the clouds at the far plane, unfogged, untinted. [M] Skyrim, aurora night (45,41,28), Vita (41,34,22).
 
 ### Precipitation
 Particles follow the weather's `MNAM` SPGD record (records.osk `records:SPGD`): type (rain / snow), gravity,
 size, box and density, scaled from the overcast records the renderer's constants were drawn for (RainParticles
-675 / 0.35 x 2 / 1300 / 1, SnowParticlesMed 100 / 1 / 740 / 3); never more than 480 quads. Any weather with an
-SPGD has particles, flags or not (SovngardeClear's stardust, flagged pleasant). No SPGD texture yet: rain draws
-streaks, snow round flakes.
+675 / 0.35 x 2 / 1300 / 1, SnowParticlesMed 100 / 1 / 740 / 3); never more than 480 rain quads or 960 flakes.
+Any weather with an SPGD has particles, flags or not (SovngardeClear's stardust, flagged pleasant). C6: flakes use
+the SPGD's texture (`skyfx.osk`: FXSnowSoftSub, IceShards01, FXPineDroppingsSM), one cell of its sub-texture grid,
+turning; their box is Skyrim's (740 for SnowParticlesMed, was 1400) centred 0.35 boxes ahead of the eye; they are
+lit by the effect lighting row. Rain keeps the plain streak: FXRaindrops' one-texel streaks in 8-texel cells would
+cost about 14 times the fill. [M] Riverwood, SkyrimOvercastSnow: still about a third as many flakes as Skyrim.
 
 ### Clouds
 Up to 8 layers, most opaque first, with `[0]`/`[1]` on different textures when possible (a 2 layer sky
@@ -230,5 +243,5 @@ draw the disc at the night light, so scale `sun_glow` and the disc colour by `su
 ## 6. Open items
 - Matched PC captures (VALIDATION.md) to settle every [M] item above.
 - Convert the 13 sky textures and `meshes/sky/atmosphere.nif` / `stars.nif` / cloud domes.
-- SPGD textures, sky statics, aurora (`MODL`: SovngardeSky.nif is all of Sovngarde's sky), weather sounds.
+- Weather sounds. Rain texture (above). Snow about a third as dense as Skyrim's near the camera.
 - Per-frame CPU cost has not been measured, on host or Vita.

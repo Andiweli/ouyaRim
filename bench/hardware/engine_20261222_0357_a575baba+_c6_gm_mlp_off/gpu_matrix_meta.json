@@ -1,0 +1,19 @@
+{
+  "schema": "osk-gpu-matrix/1",
+  "label": "HARDWARE",
+  "build": "a575baba+",
+  "samples": 24,
+  "warmup": 6,
+  "passes": 2,
+  "rows": 4,
+  "duration_s": 14.7,
+  "variants": [
+    {"name": "baseline", "flags": "00000000", "timing": "clean", "what": "normal renderer (clean timing: vblank 0, display queue drained before each sample)"}
+  ],
+  "poses": [
+    {"name": "alftand_ruins", "pos": [-945, 4000, 716], "yaw": 169.0, "pitch": 0.0, "hour": 12.00, "weather": "0000081a", "cell": "000152c3", "settle_frame": 300,
+     "audit": {"textures": 388, "tex_no_mips": 0, "tex_partial_mips": 0, "tex_in_main": 0, "tex_kb_cdram": 39469, "tex_kb_main": 0, "meshes": 415, "mesh_in_main": 0, "mesh_kb_cdram": 16874, "mesh_kb_main": 0, "synth_meshes": 6, "synth_kb": 0, "terrains": 0, "terrain_in_main": 0, "terrain_kb_cdram": 0, "terrain_kb_main": 0, "display_kb": 6120, "rings_kb": 5376, "depth_kb": 2040, "frame_ring_kb": 1128, "patcher_kb": 1024, "matblock_kb": 80, "pending_free_kb": 0, "other_kb": 611, "cdram_kb": 94208, "cdram_used_kb": 63153, "cdram_peak_kb": 63163, "main_kb": 32768, "main_used_kb": 17889, "main_peak_kb": 17889, "param_buffer_kb": 16384}},
+    {"name": "alftand_wall", "pos": [-945, 4000, 716], "yaw": 120.0, "pitch": 0.0, "hour": 12.00, "weather": "0000081a", "cell": "000152c3", "settle_frame": 166,
+     "audit": {"textures": 390, "tex_no_mips": 0, "tex_partial_mips": 0, "tex_in_main": 0, "tex_kb_cdram": 39532, "tex_kb_main": 0, "meshes": 415, "mesh_in_main": 0, "mesh_kb_cdram": 16874, "mesh_kb_main": 0, "synth_meshes": 7, "synth_kb": 0, "terrains": 0, "terrain_in_main": 0, "terrain_kb_cdram": 0, "terrain_kb_main": 0, "display_kb": 6120, "rings_kb": 5376, "depth_kb": 2040, "frame_ring_kb": 1128, "patcher_kb": 1024, "matblock_kb": 80, "pending_free_kb": 0, "other_kb": 613, "cdram_kb": 94208, "cdram_used_kb": 63218, "cdram_peak_kb": 63218, "main_kb": 32768, "main_used_kb": 17889, "main_peak_kb": 17889, "param_buffer_kb": 16384}}
+  ]
+}

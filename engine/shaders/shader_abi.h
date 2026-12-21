@@ -178,6 +178,8 @@
  *              EXTRA1 = x sun specular power, y normal amplitude, z glint brightness, w sparkle sharpness.
  *              Filled from the OSKQ water type (W2, gfx_resource.c water_block) when the table is set.
  * Eye block (litnm_eye_f, T-CHARS2): EXTRA0.x = eye cubemap scale, EXTRA0.y = 1 mask from uEnvMask (else normal alpha).
+ * Multi-layer parallax block (litnm_spec*_mlp*_f, C6, mesh.h [v1.11]): EXTRA0 = (inner thickness / 1024, refraction
+ *              scale, inner uv scale x, y); the inner layer texture is bound on unit 2 (uGlow).
  * Tree LOD block (treelod_v): EXTRA0.x = max half width of the block's billboards (units).
  * Grass block (grass_v): EXTRA0.x = fade_end / fade_band, EXTRA0.y = 1 / fade_band. */
 

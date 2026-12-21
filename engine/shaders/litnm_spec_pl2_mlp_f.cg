@@ -1,0 +1,5 @@
+/* C6: litnm_spec_pl2_f with Skyrim's multi-layer parallax (inner layer on unit 2, inc_litnm_frag.cg OSK_MLP). */
+#define OSK_SPEC 1
+#define OSK_PL2 1
+#define OSK_MLP 1
+#include "inc_litnm_frag.cg"

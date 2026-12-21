@@ -312,6 +312,7 @@ enum : u32 {
     SLSF2_BILLBOARD = 1u << 13,
     SLSF2_WEAPON_BLOOD = 1u << 17,  // issue #4: shown only while the weapon is bloody (osk/mesh.h OSK_SUBMESH_WEAPON_BLOOD)
     SLSF2_CLOUD_LOD = 1u << 20,
+    SLSF2_MULTI_LAYER_PARALLAX = 1u << 24,  // C6: set on every type-11 shape of Skyrim.esm's meshes (501 shapes)
     SLSF2_SOFT_LIGHTING = 1u << 25,
     SLSF2_RIM_LIGHTING = 1u << 26,
     SLSF2_BACK_LIGHTING = 1u << 27,
