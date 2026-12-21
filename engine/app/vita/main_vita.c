@@ -272,11 +272,16 @@ static f32 ib_pct(const IntroStats *s, f32 q) {
 static void ib_dump(const char *tag, const IntroStats *s) {
     if (!s->frames) return;
     f32 avg = (f32)(s->sum_ms / (double)s->frames);
-    OSK_LOGI("intro_bench %s: frames=%u avg=%.2f ms (%.1f fps) p50=%.1f p95=%.1f p99=%.1f max=%.1f hitches25=%u hitches33=%u",
+    u32 over17 = 0, over20 = 0; /* missed a 60 Hz vblank (a frame of more than 16.7 ms is shown for two) */
+    for (u32 i = 171u; i <= 1000u; i++) over17 += s->hist[i], over20 += i > 200u ? s->hist[i] : 0u;
+    OSK_LOGI("intro_bench %s: frames=%u avg=%.2f ms (%.1f fps) p50=%.1f p95=%.1f p99=%.1f max=%.1f hitches25=%u hitches33=%u over17=%u over20=%u",
              tag, (unsigned)s->frames, (double)avg, avg > 0.f ? (double)(1000.f / avg) : 0.0,
              (double)ib_pct(s, 0.50f), (double)ib_pct(s, 0.95f), (double)ib_pct(s, 0.99f),
-             (double)s->max_ms, (unsigned)s->hitches25, (unsigned)s->hitches33);
+             (double)s->max_ms, (unsigned)s->hitches25, (unsigned)s->hitches33, (unsigned)over17, (unsigned)over20);
 }
+/* main-quest run (bot.txt "mq"): frame times per main quest, and over each 10 s */
+static IntroStats s_ib_mq, s_ib_win;
+static char s_ib_mq_name[24];
 
 static void ib_write_json(int mq101, int mq102, f32 elapsed_s) {
     FILE *fp = fopen("ux0:data/opensk/intro_bench_summary.json", "w");
@@ -1386,6 +1391,7 @@ int main(void) {
             char say[96] = "";
             if (fgets(say, sizeof say, t)) {
                 if (say[0] == '2') setenv("OSK_BOT", "2", 1);
+                if (say[0] == 'm' && say[1] == 'q') setenv("OSK_BOT", "mq", 1); /* the whole main quest */
                 if (strchr(say, ' ')) setenv("OSK_BOT_HOLD", strchr(say, ' ') + 1, 1);
             }
             fclose(t);
@@ -1511,7 +1517,26 @@ int main(void) {
                 const int in_play = frame > 30u && !RM.open && (!rm || !rm->open) &&
                                     (!F || F->transition == OSK_APP_TRANSITION_NONE);
                 if (in_play) ib_add(mq101 >= 75 ? &s_ib_post : &s_ib_cut, raw_ms);
-                if (!AUTO.intro_done && (AUTO.intro_t >= AUTO.intro_s || mq101 >= 1000 || mq102 >= 10)) {
+                const int mq = osk_app_mq_state();
+                if (mq) {
+                    const char *q = osk_app_mq_quest();
+                    if (strcmp(q, s_ib_mq_name)) {
+                        char tag[40];
+                        snprintf(tag, sizeof tag, "mq %s", s_ib_mq_name[0] ? s_ib_mq_name : "start");
+                        ib_dump(tag, &s_ib_mq);
+                        memset(&s_ib_mq, 0, sizeof s_ib_mq);
+                        snprintf(s_ib_mq_name, sizeof s_ib_mq_name, "%s", q);
+                    }
+                    if (in_play) ib_add(&s_ib_mq, raw_ms), ib_add(&s_ib_win, raw_ms);
+                    if (s_ib_win.frames >= 600u) {
+                        char tag[40];
+                        snprintf(tag, sizeof tag, "mqwin %s", q);
+                        ib_dump(tag, &s_ib_win);
+                        memset(&s_ib_win, 0, sizeof s_ib_win);
+                    }
+                }
+                if (!AUTO.intro_done && (AUTO.intro_t >= AUTO.intro_s || (!mq && (mq101 >= 1000 || mq102 >= 10)) || mq == 2)) {
+                    if (mq) ib_dump("mq total-last", &s_ib_mq);
                     AUTO.intro_done = 1;
                     OSK_LOGI("intro: done after %.0f s, frame %u MQ101 stage %d MQ102 stage %d", (double)AUTO.intro_t,
                              (unsigned)frame, mq101, mq102);

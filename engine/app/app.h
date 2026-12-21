@@ -104,6 +104,9 @@ f32 osk_app_actor_lod_px(void); /* T-ACTORLOD: actor_lod.txt / OSK_ACTOR_LOD, 0 
 OskResult osk_app_init(const OskAppConfig *cfg);
 /* One frame of simulation + visibility. dt in seconds (clamped). */
 void osk_app_set_bot(int on); /* a test player follows the quest markers */
+/* main-quest run (OSK_BOT=mq): 0 off, 1 playing, 2 the main quest is complete; the main quest the player is on (editor id) */
+int osk_app_mq_state(void);
+const char *osk_app_mq_quest(void);
 /* Test aid (issue #18): every `every` seconds, and when the actor `ref` (a dragon) lands or shouts, the view goes to it for
  * long enough to take a picture: from a place in the open near it, or every other time with the player's own eyes if he can
  * see it. osk_app_watch_due is 1 in the one frame to take it. The player himself does not turn. ref 0: off. */

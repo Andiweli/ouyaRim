@@ -12232,7 +12232,8 @@ static struct { int on; f32 pts[OSK_NAV_MAX_PATH][3]; u32 n; f32 plan_t, act_t, 
 void osk_app_set_bot(int on) { BOT.on = s_bot = on; }
 #define WATCH_FRAMES 45u
 void osk_app_watch(u32 ref, f32 every) { memset(&WATCH, 0, sizeof WATCH), WATCH.ref = ref, WATCH.every = every; }
-int osk_app_watch_due(void) { return WATCH.due; }
+static int mq_shot_due(void);
+int osk_app_watch_due(void) { return WATCH.due || mq_shot_due(); }
 /* A place in the open from which nothing stands in front of `to`: before him and to his side first, then all round. */
 static int watch_place(const f32 to[3], f32 heading, f32 off[3]) {
     static const f32 far[3] = {1500.f, 1050.f, 2100.f}, up[4] = {0.12f, 0.45f, -0.2f, 0.9f};
@@ -12289,9 +12290,199 @@ static void watch_view(OskFrameView *v, f32 dt) {
              qs ? osk_quest_get_stage(qs, 0x000D0593u) : 0);
 }
 static int watch_free(void) { return WATCH.from == 2 && (WATCH.frames || WATCH.due); }
+
+/* ------------------------------------------------------------------ main-quest run (bot "mq": bot.txt / OSK_BOT=mq)
+ * The test player plays the whole main quest: he follows the main quest's markers (bot_frame), talks (picks the topics
+ * he has not heard yet), fights (immortal: a fight never ends the run), is carried to targets far away (as fast travel
+ * would), and pictures are taken at every stage. A main quest that does not move on for MQ_STUCK_S seconds is logged
+ * "mq: STUCK" with what he saw and pushed on to its next stage ("mq: FORCED"): every such line is a bug to fix. */
+#define MQ_STUCK_S 300.f
+static int con_go(const f32 pos[3], f32 heading, u32 world, u32 cell);
+static const OskRecQust *con_quest(const char *id, u32 *form);
+static int con_kill(void *u, u32 ref);
+static int con_complete_quest(void *u, const char *id);
+static const u32 k_mq[] = {0x0003372Bu, 0x0004E50Du, 0x000D0800u, 0x0002610Cu, 0x000242BAu, 0x00032926u, 0x00035D5Fu,
+                           0x00036191u, 0x00036192u, 0x0002D515u, 0x0002D516u, 0x00036193u, 0x00044C56u, 0x00045923u,
+                           0x00046EF0u, 0x00046EF1u, 0x00046EF2u, 0x00046EF3u};
+static struct {
+    int on, done, shot, shot_next;
+    f32 t, since, dlg_t, travel_t, fight_t, shot_t, log_t, best, best_t;
+    u32 sig, forced, travels, assists, shots, said[16], nsaid, said_to;
+    int last[OSK_ARRAY_COUNT(k_mq)];
+} MQ;
+int osk_app_mq_state(void) { return MQ.on ? 1 + MQ.done : 0; }
+static int mq_quest(const OskQuestSys *qs, u32 q) {
+    const char *e = qs ? osk_quest_edid(qs, q) : NULL;
+    return e && e[0] == 'M' && e[1] == 'Q' && e[2] >= '0' && e[2] <= '9';
+}
+/* the main quest the player is on: the first that runs and is not done */
+static u32 mq_current(const OskQuestSys *qs) {
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_mq); i++)
+        if (osk_quest_is_running(qs, k_mq[i]) && !osk_quest_is_completed(qs, k_mq[i])) return k_mq[i];
+    return 0;
+}
+const char *osk_app_mq_quest(void) {
+    const OskQuestSys *qs = osk_quest_app_sys();
+    const u32 q = qs && MQ.on ? mq_current(qs) : 0;
+    return q ? osk_quest_edid(qs, q) : "-";
+}
+static void mq_force(OskQuestSys *qs, u32 q) {
+    u32 f = 0;
+    char id[16];
+    snprintf(id, sizeof id, "%X", (unsigned)q);
+    const OskRecQust *r = con_quest(id, &f);
+    const u32 *rows = r ? (const u32 *)osk_rec_list(osk_quest_tables(qs)->qust, r->stages, 4) : NULL;
+    const int now = osk_quest_get_stage(qs, q);
+    for (u32 i = 0; rows && i < r->stages.count; i++) {
+        const int st = (int)rows[i * 4u];
+        if (st <= now || osk_quest_stage_done(qs, q, (u32)st)) continue;
+        MQ.forced++;
+        OSK_LOGW("mq: FORCED %s %d -> %d (forced %u so far)", osk_quest_edid(qs, q), now, st, (unsigned)MQ.forced);
+        osk_quest_set_stage(qs, q, (u32)st);
+        return;
+    }
+    OSK_LOGW("mq: FORCED %s %d: no later stage, completing it", osk_quest_edid(qs, q), now);
+    MQ.forced++;
+    con_complete_quest(NULL, id);
+}
+static void mq_frame(f32 dt) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    MQ.shot = 0;
+    if (!MQ.on || !qs || MQ.done || dt <= 0.f) return;
+    s_immortal = 1;
+    MQ.t += dt, MQ.since += dt, MQ.travel_t -= dt, MQ.log_t -= dt;
+    /* progress */
+    u32 sig = 0;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_mq); i++) {
+        const int st = osk_quest_get_stage(qs, k_mq[i]) + (osk_quest_is_completed(qs, k_mq[i]) ? 100000 : 0);
+        sig = sig * 31u + (u32)st;
+        if (st != MQ.last[i]) {
+            OSK_LOGI("mq: %.0f s %s stage %d%s (cell %08x world %08x at %.0f %.0f %.0f, forced %u travels %u assists %u)", (double)MQ.t,
+                     osk_quest_edid(qs, k_mq[i]), st % 100000, st >= 100000 ? " completed" : "", (unsigned)(DR.interior ? DR.interior_cell : 0),
+                     (unsigned)DR.cur_world, (double)A.player.pos[0], (double)A.player.pos[1], (double)A.player.pos[2], (unsigned)MQ.forced,
+                     (unsigned)MQ.travels, (unsigned)MQ.assists);
+            MQ.last[i] = st;
+        }
+    }
+    if (sig != MQ.sig) MQ.sig = sig, MQ.since = 0.f, MQ.best = 1e30f, MQ.shot_next = 1, MQ.shot_t = 0.f;
+    if (osk_quest_is_completed(qs, 0x00046EF3u) || osk_quest_get_stage(qs, 0x00046EF3u) >= 100) {
+        MQ.done = 1;
+        OSK_LOGI("mq: MAIN QUEST COMPLETE after %.0f s: forced %u, travels %u, fight assists %u, pictures %u", (double)MQ.t,
+                 (unsigned)MQ.forced, (unsigned)MQ.travels, (unsigned)MQ.assists, (unsigned)MQ.shots);
+        return;
+    }
+    /* pictures: 3 s after every stage, and every 90 s */
+    MQ.shot_t += dt;
+    if ((MQ.shot_next && MQ.shot_t > 3.f) || MQ.shot_t > 90.f) {
+        MQ.shot = 1, MQ.shot_next = 0, MQ.shot_t = 0.f, MQ.shots++;
+        OSK_LOGI("mq: picture %u at %.0f s, %s stage %d", (unsigned)MQ.shots, (double)MQ.t, osk_app_mq_quest(), MQ.on && mq_current(qs) ? osk_quest_get_stage(qs, mq_current(qs)) : 0);
+    }
+    /* conversation: a topic not heard yet (a speech check only when it works), else goodbye */
+    if (osk_dialogue_active()) {
+        const OskDialogueView *v = osk_dialogue_view();
+        MQ.dlg_t += dt;
+        if (v->speaker != MQ.said_to) MQ.said_to = v->speaker, MQ.nsaid = 0;
+        if (v->speaking) {
+            if (MQ.dlg_t > 2.f) osk_dialogue_skip(), MQ.dlg_t = 0.f;
+        } else if (MQ.dlg_t > 0.7f) {
+            MQ.dlg_t = 0.f;
+            int pick = -1;
+            for (u32 i = 0; i < v->nchoices && pick < 0; i++) {
+                u32 n = 0;
+                for (u32 k = 0; k < MQ.nsaid && k < 16; k++) n += MQ.said[k] == v->choice_topic[i];
+                if (v->choice_new[i] && n < 2 && (!v->choice_check[i].kind || v->choice_check[i].passes)) pick = (int)i;
+            }
+            if (pick < 0) {
+                if (v->nchoices) OSK_LOGI("mq: nothing new to say to %08x (%u topics): goodbye", (unsigned)v->speaker, (unsigned)v->nchoices);
+                osk_dialogue_leave();
+            } else {
+                MQ.said[MQ.nsaid++ % 16] = v->choice_topic[pick];
+                OSK_LOGI("mq: to %08x (%s): \"%s\" (topic %08x)", (unsigned)v->speaker, v->speaker_name ? v->speaker_name : "?",
+                         v->choices[pick] ? v->choices[pick] : "", (unsigned)v->choice_topic[pick]);
+                osk_dialogue_choose((u32)pick);
+            }
+        }
+        return;
+    }
+    MQ.dlg_t = 0.f;
+    /* a fight that goes on and on (a dragon in the air, a foe he cannot reach) */
+    MQ.fight_t = bot_foe() ? MQ.fight_t + dt : 0.f;
+    if (MQ.fight_t > 150.f) {
+        for (u32 i = 0; i < CB.cap_n; i++) {
+            const OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
+            if (!c || (c->flags & OSK_CBT_F_DEAD) || !(c->flags & OSK_CBT_F_HOSTILE)) continue;
+            const f32 dx = CB.caps[i].feet[0] - A.player.pos[0], dy = CB.caps[i].feet[1] - A.player.pos[1];
+            if (dx * dx + dy * dy > 900.f * 900.f) continue;
+            MQ.assists++;
+            OSK_LOGW("mq: ASSIST: fight with %08x over 150 s, killed (assists %u)", (unsigned)CB.cap_ref[i], (unsigned)MQ.assists);
+            if (con_kill(NULL, CB.cap_ref[i])) quest_on_kill(CB.cap_ref[i], 0x14u);
+            break;
+        }
+        MQ.fight_t = 0.f;
+    }
+    /* stuck */
+    if (MQ.since > MQ_STUCK_S) {
+        const u32 q = mq_current(qs);
+        OskQuestTarget t[8];
+        const u32 n = osk_quest_active_targets(qs, t, 8);
+        OSK_LOGW("mq: STUCK %.0f s on %s stage %d at (%.0f %.0f %.0f) cell %08x world %08x, %u targets:", (double)MQ.since,
+                 q ? osk_quest_edid(qs, q) : "-", q ? osk_quest_get_stage(qs, q) : 0, (double)A.player.pos[0], (double)A.player.pos[1],
+                 (double)A.player.pos[2], (unsigned)(DR.interior ? DR.interior_cell : 0), (unsigned)DR.cur_world, (unsigned)n);
+        for (u32 i = 0; i < n; i++) {
+            char say[96] = "";
+            osk_quest_objective_text(qs, t[i].quest, t[i].objective, say, sizeof say);
+            OSK_LOGW("mq:   %s obj %u \"%s\" ref %08x at (%.0f %.0f %.0f) world %08x cell %08x door %08x here %u", osk_quest_edid(qs, t[i].quest),
+                     (unsigned)t[i].objective, say, (unsigned)t[i].alias_ref, (double)t[i].pos[0], (double)t[i].pos[1], (double)t[i].pos[2],
+                     (unsigned)t[i].world, (unsigned)t[i].cell, (unsigned)t[i].door, (unsigned)t[i].in_player_space);
+        }
+        OSK_LOGW("mq:   scene-driven %d controls %x riding %d fight %d (%.0f s) dialogue %d, travels %u", QG.ai_driven, (unsigned)QG.controls, QG.riding,
+                 bot_foe(), (double)MQ.fight_t, osk_dialogue_active(), (unsigned)MQ.travels);
+        if (q) mq_force(qs, q);
+        MQ.since = 0.f;
+        return;
+    }
+    /* far away, in another world, or no nearer for a long time: carried there (fast travel) */
+    if (MQ.travel_t > 0.f || QG.ai_driven || (QG.controls & OSK_QCTL_MOVEMENT) || QG.riding || DR.phase != OSK_APP_TRANSITION_NONE) return;
+    OskQuestTarget t[16];
+    const u32 n = osk_quest_active_targets(qs, t, 16);
+    const OskQuestTarget *go = NULL;
+    for (u32 i = 0; i < n && !go; i++) {
+        char say[96] = "";
+        osk_quest_objective_text(qs, t[i].quest, t[i].objective, say, sizeof say);
+        if (mq_quest(qs, t[i].quest) && !strstr(say, "(Optional)")) go = &t[i];
+    }
+    if (!go || !osk_quest_is_completed(qs, 0x0003372Bu)) return; /* Helgen is walked: its guides wait for him */
+    f32 p[3];
+    u32 w = 0, c = 0;
+    /* on the way (a door in this space): to that; no way at all: to the target itself */
+    const int routed = go->in_player_space;
+    if (routed) memcpy(p, go->pos, 12), w = DR.interior ? 0 : DR.cur_world, c = DR.interior ? DR.interior_cell : 0;
+    else if (!(go->alias_ref && script_ref_place(go->alias_ref, p, &w, &c))) memcpy(p, go->pos, 12), w = go->world, c = go->cell;
+    const f32 dx = p[0] - A.player.pos[0], dy = p[1] - A.player.pos[1], d = sqrtf(dx * dx + dy * dy);
+    static f32 seen[3];
+    const f32 mx = p[0] - seen[0], my = p[1] - seen[1];
+    if (mx * mx + my * my > 200.f * 200.f || d < MQ.best - 300.f || bot_foe()) MQ.best = d, MQ.best_t = 0.f, memcpy(seen, p, 12); /* nearer, it moves, or a fight */
+    else MQ.best_t += dt;
+    const int far = !routed || (d > 9000.f && !DR.interior);
+    if (!far && !(MQ.best_t > 150.f && d > 400.f)) return;
+    const f32 at[3] = {p[0] - (d > 1.f && routed ? dx / d * 150.f : 150.f), p[1] - (d > 1.f && routed ? dy / d * 150.f : 0.f), p[2] + 40.f};
+    MQ.travels++, MQ.travel_t = 20.f, MQ.best_t = 0.f, MQ.best = 1e30f;
+    OSK_LOGW("mq: TRAVEL to %s obj %u ref %08x (%.0f %.0f %.0f) world %08x cell %08x, %.0f away%s%s (travels %u)", osk_quest_edid(qs, go->quest),
+             (unsigned)go->objective, (unsigned)go->alias_ref, (double)at[0], (double)at[1], (double)at[2], (unsigned)w, (unsigned)c, (double)d,
+             routed ? ", the way's next door" : ", no way there", far ? "" : ", no nearer for 150 s", (unsigned)MQ.travels);
+    if (!con_go(at, atan2f(dx, dy), w, c)) OSK_LOGW("mq: travel refused");
+    BOT.n = 0;
+}
+
 static void bot_frame(f32 dt) {
     static int init;
-    if (!init) init = 1, BOT.on |= getenv("OSK_BOT") != NULL, s_bot = BOT.on;
+    if (!init) {
+        const char *b = getenv("OSK_BOT");
+        init = 1, BOT.on |= b != NULL, s_bot = BOT.on;
+        if (b && b[0] == 'm' && b[1] == 'q') MQ.on = 1, memset(MQ.last, 0xff, sizeof MQ.last), OSK_LOGI("mq: main-quest run on");
+    }
+    mq_frame(dt);
+    if (MQ.on && osk_dialogue_active()) return;
     OskQuestSys *qs = osk_quest_app_sys();
     if (!BOT.on || !qs || QG.ai_driven || (QG.controls & OSK_QCTL_MOVEMENT) || QG.riding || QG.on_block || DR.phase != OSK_APP_TRANSITION_NONE) return;
     BOT.plan_t -= dt, BOT.act_t -= dt, BOT.log_t -= dt;
@@ -12316,8 +12507,11 @@ static void bot_frame(f32 dt) {
         BOT.plan_t = 1.f;
         BOT.have = 0;
         const char *pick = getenv("OSK_BOT");
+        int only_mq = 0;
+        for (u32 i = 0; MQ.on && i < n; i++) only_mq |= t[i].in_player_space && mq_quest(qs, t[i].quest);
         for (u32 i = 0; i < n; i++) { /* optional ones are left; OSK_BOT=2: the last there is (Ralof, not Hadvar) */
             char say[96] = "";
+            if (only_mq && !mq_quest(qs, t[i].quest)) continue;
             if (!t[i].in_player_space || (BOT.have && !(pick && pick[0] == '2' && t[i].quest == BOT.t.quest && t[i].objective == BOT.t.objective))) continue;
             osk_quest_objective_text(qs, t[i].quest, t[i].objective, say, sizeof say);
             if (strstr(say, "(Optional)")) continue;
@@ -12456,6 +12650,7 @@ static void bot_frame(f32 dt) {
     A.camera.yaw += wrapf_pi(QG.walk_yaw - A.camera.yaw) * (dt * 3.f < 1.f ? dt * 3.f : 1.f);
     A.camera.pitch = 0.f;
 }
+static int mq_shot_due(void) { return MQ.shot; }
 /* ------------------------------------------------------------------ frame */
 static int s_pending_load_ev;
 
