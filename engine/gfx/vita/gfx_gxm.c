@@ -1064,19 +1064,23 @@ f32 osk_gfx_screen_luma(void) {
     }
     const u32 *px = (const u32 *)g_gfx.disp_mem[b].ptr;
     if (!px || !w || !h) return -1.f;
-    static u32 at;
+    /* The same 32 x 18 grid of points every time, over the whole picture: a still view measures the same luma each
+     * time. 32 points at new random places each call measured a still view at 0.25..0.35 by turns (HARDWARE, d550faa8,
+     * riverwood_bridge_idle), which the eye adaptation followed: the whole screen pumped. */
+    enum { GX = 32, GY = 18, N = GX * GY };
     u32 r = 0, g = 0, bl = 0, full = 0;
-    enum { N = 32 };
-    for (u32 i = 0; i < N; i++) { /* spread over the picture, elsewhere each frame */
-        at++;
-        const u32 x = (u32)(((u64)(at * 2654435769u) * w) >> 32), y = (u32)(((u64)(at * 1640531527u) * h) >> 32);
-        const u32 c = px[y * stride + x];
-        r += c & 0xFFu, g += (c >> 8) & 0xFFu, bl += (c >> 16) & 0xFFu;
-        full += ((c >> 8) & 0xFFu) > 250u;
+    for (u32 j = 0; j < GY; j++) {
+        const u32 y = (2u * j + 1u) * h / (2u * GY);
+        const u32 *row = px + y * stride;
+        for (u32 i = 0; i < GX; i++) {
+            const u32 c = row[(2u * i + 1u) * w / (2u * GX)];
+            r += c & 0xFFu, g += (c >> 8) & 0xFFu, bl += (c >> 16) & 0xFFu;
+            full += ((c >> 8) & 0xFFu) > 250u;
+        }
     }
     if (!(r | g | bl)) return last = -1.f; /* black, or the emulator, which does not show the CPU its pictures */
     /* Mild clipped-sky headroom estimate (0.12 prevents bright sky patches from inflating luma to 0.65 and darkening faces). */
-    return last = (0.2125f * (f32)r + 0.7154f * (f32)g + 0.0721f * (f32)bl) / (255.f * N) + 0.12f * (f32)full / N;
+    return last = (0.2125f * (f32)r + 0.7154f * (f32)g + 0.0721f * (f32)bl) / (255.f * (f32)N) + 0.12f * (f32)full / (f32)N;
 }
 
 const OskRenderStats *osk_gfx_stats(void) { return &g_gfx.stats_pub; }
