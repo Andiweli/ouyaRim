@@ -996,7 +996,7 @@ static void cell_ready(u32 idx) {
     if (W.mode == MODE_INTERIOR) build_rooms(idx);
     wp_cell_event(&s->info, 1);
     if (W.listener) W.listener(W.listener_user, OSK_WORLD_CELL_READY, &s->info);
-    osk_sunmap_mark_dirty();
+    /* w_sunmap_fill_heights reads only static WO.nm_terr, so cell loads never change the sunmap heightfield. */
 }
 
 /* Frees whatever a queued (not yet ready) cell holds: the raw OSKC payload, or after parsing also the SoA,
@@ -1128,7 +1128,6 @@ static void unload_detail(u32 idx) {
     case C_READY:
         W.stats.cell_unload_unsettled += !s->settled;
         if (W.listener) W.listener(W.listener_user, OSK_WORLD_CELL_UNLOADING, &s->info);
-        osk_sunmap_mark_dirty();
         wp_cell_event(&s->info, 0);
         we_cell_event(idx + 1, &s->info, 0, 0);
         free_detail_memory(s);
