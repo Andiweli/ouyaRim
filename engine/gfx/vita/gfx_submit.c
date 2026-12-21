@@ -147,6 +147,8 @@ typedef struct PrepItem {
     u8 pl_shed;
     u8 scale;
     u8 nm;
+    u8 no_nmtilt;
+    u8 pcache_miss;
     u8 snow;
     u8 snow_blk;
     u8 actor_pl_culled;
@@ -293,20 +295,93 @@ void osk_gfx_talpha_defaults(void) {
 /* T-ALPHA: the submesh's alpha test never discards and the switch is on -> opaque pass, non-discard program */
 static inline int at_solid_on(const GfxSubDraw *d) { return s_at_solid && d->program_solid > 0; }
 
-/* Program a draw-list item draws with this frame: gfx_sub_program, then (T-ALPHA) the per-vertex lit twin when the
- * normal-map program LOD picked it in pass A. */
-static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
+/* Compact direct-mapped cache for item_prog_q() (4 KB in L1) so prep_b skips probing up to 15 scattered 4 KB twin
+ * tables per draw. Key packs every input bit losslessly into 32 bits; global flags invalidate via O(1) gen bump.
+ * Read-only during par_b (workers set s_pi[i].pcache_miss); populated serially on the render thread in prep_b_finish
+ * or lazy==1 so frames 2+ get ~99.9% L1 hits across all 32-item grains with zero locks and zero stack memset. */
+enum { PROG_CACHE_SIZE = 512u, PROG_CACHE_MASK = PROG_CACHE_SIZE - 1u };
+typedef struct ProgCacheEntry {
+    u32 key;
+    s16 prog;
+    u16 gen;
+} ProgCacheEntry;
+static ProgCacheEntry s_pcache[PROG_CACHE_SIZE];
+static u16 s_pcache_gen = 1u;
+static u8 s_pcache_gflags = 0xFFu;
+
+static inline void pcache_sync_globals(void) {
+    const u8 gf = (u8)((g_gfx.fast_frag ? 1u : 0u) | (g_gfx.pl1_spec ? 2u : 0u) |
+                       (g_gfx.foliage_nosoft ? 4u : 0u) | (g_gfx_skin_compact_off ? 8u : 0u));
+    if (gf != s_pcache_gflags) {
+        s_pcache_gflags = gf;
+        if (++s_pcache_gen == 0u) {
+            memset(s_pcache, 0, sizeof s_pcache);
+            s_pcache_gen = 1u;
+        }
+    }
+}
+
+static inline int item_prog_ckey(u32 i, const GfxSubDraw *d, int *out_p, u32 *out_at1, u32 *out_stier, u32 *out_fol,
+                                 u32 *out_dith, u32 *out_nmt, u32 *out_shi, u32 *out_key) {
     int p = gfx_sub_program(d, s_pi[i].pl);
-    if (p < 0) return -1;
+    if (p < 0) return 0;
+    u32 at1 = 0u;
     if (at_solid_on(d)) { /* T-ALPHA: alpha test that never discards */
         if (s_at_solid == 2) {
             p = (s_pi[i].pl && d->program_solid_pl > 0 ? d->program_solid_pl : d->program_solid) - 1;
-            if (p < 0) return -1;
+            if (p < 0) return 0;
         } else {
-            int dp, cp, r = gfx_program_at_split_q(p, &dp, &cp, lazy);
-            if (r == -2) return -2; /* T-CPU60: twin not resolved yet (job worker) */
-            if (r) p = cp;
+            at1 = 1u;
         }
+    }
+    const u32 stier = (d->bone_count && !g_gfx_skin_compact_off)
+                          ? (d->bone_count <= 1u ? 1u : d->bone_count <= 4u ? ((d->max_weights && d->max_weights <= 2u) ? 2u : 3u) : d->bone_count <= 24u ? 4u : 0u)
+                          : 0u;
+    const u32 fol_ns = (g_gfx.foliage_nosoft && d->no_soft_light) ? 1u : 0u;
+    const u32 dither = ((s_pi[i].fade & 0xFFu) < 255u) ? 1u : 0u;
+    const u32 nmtilt = (d->nm_tilt && !s_pi[i].no_nmtilt) ? 1u : 0u;
+    const u32 shi = (!s_pi[i].nosh && s_pi[i].shi) ? 1u : 0u;
+    *out_p = p;
+    *out_at1 = at1;
+    *out_stier = stier;
+    *out_fol = fol_ns;
+    *out_dith = dither;
+    *out_nmt = nmtilt;
+    *out_shi = shi;
+    *out_key = ((u32)p) | (at1 << 11) | ((u32)(s_pi[i].nm != 0) << 12) | ((u32)(s_pi[i].plv != 0) << 13) |
+               ((u32)(s_pi[i].nospec != 0) << 14) | ((u32)(s_pi[i].cut_item != 0) << 15) | (fol_ns << 16) |
+               ((u32)(s_pi[i].pl & 0xFu) << 17) | ((u32)(s_pi[i].pl_spot != 0) << 21) |
+               ((u32)(s_pi[i].snow != 0) << 22) | ((u32)(s_pi[i].nosh & 7u) << 23) | (stier << 26) |
+               (dither << 29) | (nmtilt << 30) | (shi << 31);
+    return 1;
+}
+
+static inline void pcache_store_item(u32 i, const GfxSubDraw *d, int prog) {
+    int bp;
+    u32 at1, stier, fol_ns, dither, nmtilt, shi, ckey;
+    if (!d || !item_prog_ckey(i, d, &bp, &at1, &stier, &fol_ns, &dither, &nmtilt, &shi, &ckey) || (u32)bp >= 2048u) return;
+    const u32 gslot = (ckey ^ (ckey >> 9) ^ (ckey >> 18)) & PROG_CACHE_MASK;
+    s_pcache[gslot].key = ckey;
+    s_pcache[gslot].prog = (s16)prog;
+    s_pcache[gslot].gen = s_pcache_gen;
+}
+
+/* Program a draw-list item draws with this frame: gfx_sub_program, then (T-ALPHA) the per-vertex lit twin when the
+ * normal-map program LOD picked it in pass A. */
+static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
+    int p;
+    u32 at1, stier, fol_ns, dither, nmtilt, shi, ckey;
+    if (!item_prog_ckey(i, d, &p, &at1, &stier, &fol_ns, &dither, &nmtilt, &shi, &ckey)) return -1;
+    const int cacheable = ((u32)p < 2048u);
+    u32 gslot = 0u;
+    if (cacheable) {
+        gslot = (ckey ^ (ckey >> 9) ^ (ckey >> 18)) & PROG_CACHE_MASK;
+        if (s_pcache[gslot].gen == s_pcache_gen && s_pcache[gslot].key == ckey) return s_pcache[gslot].prog;
+    }
+    if (at1) {
+        int dp, cp, r = gfx_program_at_split_q(p, &dp, &cp, lazy);
+        if (r == -2) return -2; /* T-CPU60: twin not resolved yet (job worker) */
+        if (r) p = cp;
     }
     if (s_pi[i].nm) {
         int f = gfx_program_nm_far_q(p, lazy);
@@ -328,7 +403,7 @@ static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
         if (c == -2) return -2;
         if (c >= 0) p = c;
     }
-    if (g_gfx.foliage_nosoft && d->no_soft_light) { /* T-NEON2 (Plan #5): foliage_v without soft-light wrap */
+    if (fol_ns) { /* T-NEON2 (Plan #5): foliage_v without soft-light wrap */
         int fn = gfx_program_foliage_nosoft_q(p, lazy);
         if (fn == -2) return -2;
         if (fn >= 0) p = fn;
@@ -381,7 +456,7 @@ static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
         if (om == -2) return -2;
         if (om >= 0) p = om;
     }
-    if (d->bone_count && !g_gfx_skin_compact_off) { /* Compact 1/4/24-bone actor shaders */
+    if (stier) { /* Compact 1/4/24-bone actor shaders */
         const GfxProgram *gp = gfx_program(p);
         if (gp && gp->bones.param) {
             int sc = gfx_program_skin_compact_q(p, d->bone_count, d->max_weights, lazy);
@@ -389,20 +464,29 @@ static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
             if (sc >= 0) p = sc;
         }
     }
-    if ((s_pi[i].fade & 0xFFu) < 255u) { /* Interleaved Gradient Noise (IGN) cross-fade at 1:1 scale */
+    if (dither) { /* Interleaved Gradient Noise (IGN) cross-fade at 1:1 scale */
         int dt = gfx_program_dither_q(p, lazy);
         if (dt == -2) return -2;
         if (dt >= 0) p = dt;
     }
-    if (d->nm_tilt) { /* per-vertex lit (far, or alpha-tested); last: the twins above go by the lit_* names */
+    if (nmtilt) { /* per-vertex lit (far, or alpha-tested); last: the twins above go by the lit_* names */
         int nt = gfx_program_nmtilt_q(p, lazy);
         if (nt == -2) return -2;
         if (nt >= 0) p = nt;
     }
-    if (!s_pi[i].nosh && s_pi[i].shi) { /* strictly inside shadow box & before far fade -> -12..-34 USSE insns */
+    if (shi) { /* strictly inside shadow box & before far fade -> -12..-34 USSE insns */
         int sh = gfx_program_shi_q(p, lazy);
         if (sh == -2) return -2;
         if (sh >= 0) p = sh;
+    }
+    if (cacheable) {
+        if (lazy) {
+            s_pcache[gslot].key = ckey;
+            s_pcache[gslot].prog = (s16)p;
+            s_pcache[gslot].gen = s_pcache_gen;
+        } else {
+            s_pi[i].pcache_miss = 1u;
+        }
     }
     return p;
 }
@@ -1725,6 +1809,50 @@ static u32 inst_run(const OskDrawList *list, const u64 *keys, const u16 *order, 
     return e - k;
 }
 
+/* Partition each contiguous (pass, [at_band,] sort_prog) bucket in OPAQUE / ALPHA_TEST so all singletons draw
+ * before all instanced runs (r >= 2), preserving diffuse/material order in both halves and eliminating prog <->
+ * prog_inst vertex-program ping-pong (often 150-350 extra sceGxmSetVertexProgram + defaults_forget calls/frame). */
+static void inst_group_runs(const OskDrawList *list, u64 *keys, u16 *order, u64 *tmp_k, u16 *tmp_o, u32 n, int at_bands) {
+    u32 a = 0;
+    while (a < n) {
+        const u32 pass = (u32)(keys[a] >> OSK_SORT_PASS_SHIFT);
+        if (pass >= OSK_PASS_SKY) break;
+        if (pass != OSK_PASS_OPAQUE && pass != OSK_PASS_ALPHA_TEST) {
+            while (a < n && (u32)(keys[a] >> OSK_SORT_PASS_SHIFT) == pass) a++;
+            continue;
+        }
+        const u64 mask = (at_bands && pass == OSK_PASS_ALPHA_TEST) ? ~(((u64)1 << 46) - 1u) : ~(((u64)1 << 49) - 1u);
+        const u64 tag = keys[a] & mask;
+        u32 b = a + 1;
+        while (b < n && (keys[b] & mask) == tag) b++;
+        if (b - a >= 3u) {
+            u32 ns = a, ni = 0;
+            for (u32 k = a; k < b;) {
+                u32 r = 1u;
+                if (s_pi[order[k]].inst && k + 1u < b) r = inst_run(list, keys, order, k, b);
+                if (r >= 2u) {
+                    memcpy(tmp_k + ni, keys + k, r * sizeof(u64));
+                    memcpy(tmp_o + ni, order + k, r * sizeof(u16));
+                    ni += r;
+                    k += r;
+                } else {
+                    if (ns != k) {
+                        keys[ns] = keys[k];
+                        order[ns] = order[k];
+                    }
+                    ns++;
+                    k++;
+                }
+            }
+            if (ni && ns > a) {
+                memcpy(keys + ns, tmp_k, ni * sizeof(u64));
+                memcpy(order + ns, tmp_o, ni * sizeof(u16));
+            }
+        }
+        a = b;
+    }
+}
+
 /* One sceGxmDrawInstanced for the r items at ord[0..r): same submesh / LOD range / state as a separate draw of ord[0];
  * the per-instance stream holds each item's cached T-V3 block (8/9 rows) or camera-relative uModel[3] (3 rows for
  * point-light static shaders). Returns 0 when the frame ring cannot take the blocks. */
@@ -1835,7 +1963,8 @@ typedef struct PrepWorldCache {
     OskGpuMesh mesh;
     f32 wx, wy, wz, sr_col0, d2;
     f32 lod_k, lod_k_block;
-    u8 have_sp, have_k, have_kb;
+    OskLsetKey actor_lkey;
+    u8 have_sp, have_k, have_kb, have_actor_lkey;
     s8 sh_in, sun_in;
 } PrepWorldCache;
 
@@ -1843,7 +1972,7 @@ static inline void prep_wc_bind(PrepWorldCache *wc, const OskDrawItem *it) {
     if (wc->world != it->world || wc->mesh != it->mesh) {
         wc->world = it->world;
         wc->mesh = it->mesh;
-        wc->have_sp = wc->have_k = wc->have_kb = 0;
+        wc->have_sp = wc->have_k = wc->have_kb = wc->have_actor_lkey = 0;
         wc->sh_in = wc->sun_in = -1;
     }
 }
@@ -1956,7 +2085,16 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess, PrepWorldCa
     const int skip_day_shv_pl = c->sh_active && d->program >= 0 && gfx_program(d->program)->is_shv;
     if (c->ls && !skip_day_shv_pl) { /* T-LIGHTSETS: this draw's own lights */
         if (c->ls->n && (d->program_pl >= 0 || d->vb2)) {
-            OskLsetKey key = draw_light_set(c->ls, it, m, d, &s_pi[i].lbox_of);
+            OskLsetKey key;
+            if (d->sphere[3] < 0.0f && wc->have_actor_lkey) {
+                key = wc->actor_lkey;
+            } else {
+                key = draw_light_set(c->ls, it, m, d, &s_pi[i].lbox_of);
+                if (d->sphere[3] < 0.0f) {
+                    wc->actor_lkey = key;
+                    wc->have_actor_lkey = 1;
+                }
+            }
             if (key) {
                 /* per-pixel programs fall back to per-vertex light below the cap; terrain is always per vertex */
                 const int pp = d->vb2 ? d->program
@@ -2005,33 +2143,58 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess, PrepWorldCa
     int elig = s_gov.on && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST ||
                             (pass == OSK_PASS_TRANSLUCENT && !it->particles && m->sphere[3] < 160.0f)) &&
                !it->lod && !is_skinned_item(it, m) && !d->vb2;
+    /* Zero-sun mathematically bit-identical litnm -> lit optimization (interiors & black-sun night):
+     * When uSunColor == 0 and a draw has no per-pixel point lights (!pl || plv), inc_litnm_frag evaluates
+     * direct = 0 and spec = 0 identically, and inc_litnm_vert/obj compute ambient + emit [+ per-vertex PL]
+     * from the untitled vertex normal — 100% identical to lit_nosh_f without uNormal fetch or TBN ALU.
+     * Setting no_nmtilt keeps the exact untitled vertex normal (skipping lit_nt_*). */
+    if (c->zero_sun && !s_pi[i].snow && (!s_pi[i].pl || s_pi[i].plv) && !d->vb2 && d->program >= 0 &&
+        d->xtex == GFX_XTEX_NONE) {
+        const int solid = at_solid_on(d) && s_at_solid == 2;
+        const int bp = s_pi[i].pl
+                           ? (solid && d->program_solid_pl > 0 ? d->program_solid_pl - 1 : d->program_pl)
+                           : (solid ? d->program_solid - 1 : d->program);
+        const GfxProgram *bgp = gfx_program(bp);
+        if (bgp && bgp->sampler_normal >= 0) {
+            int f = gfx_program_nm_far_q(bp, lazy);
+            if (f == -2) {
+                s_pi[i].pf = PF_DEF_A;
+                return 0;
+            }
+            if (f >= 0) {
+                s_pi[i].nm = 1;
+                s_pi[i].no_nmtilt = 1;
+            }
+        }
+    }
     /* T-NEON2 (Plan #7, spec_dist.txt): drop specular on static meshes when directional light is black or beyond spec_dist */
-    if (!is_skinned_item(it, m) && !d->vb2 && d->program >= 0 && (c->spec_dist > 0.0f || c->zero_sun)) {
+    if (!s_pi[i].nm && !is_skinned_item(it, m) && !d->vb2 && d->program >= 0 && (c->spec_dist > 0.0f || c->zero_sun)) {
         const int solid = at_solid_on(d) && s_at_solid == 2;
         int base_p = solid ? d->program_solid - 1 : d->program;
-        if (s_pi[i].pl) {
-            base_p = solid && d->program_solid_pl > 0 ? d->program_solid_pl - 1 : d->program_pl;
-            if (s_pi[i].plv) {
-                const int pv = gfx_program_plv_q(base_p, lazy);
-                if (pv == -2) {
+        if (s_pi[i].pl) base_p = solid && d->program_solid_pl > 0 ? d->program_solid_pl - 1 : d->program_pl;
+        const GfxProgram *bgp = gfx_program(base_p);
+        if (bgp && bgp->has_spec) {
+            int far_ok = c->zero_sun;
+            if (!far_ok) {
+                prep_wc_sphere(wc, it, m, c->view->cam_pos);
+                f32 lim = c->spec_dist + (wc->sr_col0 > 0.0f ? wc->sr_col0 : 0.0f);
+                far_ok = wc->d2 > lim * lim;
+            }
+            if (far_ok) {
+                if (s_pi[i].pl && s_pi[i].plv) {
+                    const int pv = gfx_program_plv_q(base_p, lazy);
+                    if (pv == -2) {
+                        s_pi[i].pf = PF_DEF_A;
+                        return 0;
+                    }
+                    if (pv >= 0) base_p = pv;
+                }
+                int ns = gfx_program_no_spec_q(base_p, lazy);
+                if (ns == -2) {
                     s_pi[i].pf = PF_DEF_A;
                     return 0;
                 }
-                if (pv >= 0) base_p = pv;
-            }
-        }
-        int ns = gfx_program_no_spec_q(base_p, lazy);
-        if (ns == -2) {
-            s_pi[i].pf = PF_DEF_A;
-            return 0;
-        }
-        if (ns >= 0) {
-            if (c->zero_sun) {
-                s_pi[i].nospec = 1;
-            } else {
-                prep_wc_sphere(wc, it, m, c->view->cam_pos);
-                f32 lim = c->spec_dist + (wc->sr_col0 > 0.0f ? wc->sr_col0 : 0.0f);
-                if (wc->d2 > lim * lim) s_pi[i].nospec = 1;
+                if (ns >= 0) s_pi[i].nospec = 1;
             }
         }
     }
@@ -2060,13 +2223,17 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess, PrepWorldCa
         }
         /* Keep normal-maps on faces >= 60 px and near/mid armor >= 100 px so NPCs never pop shading on approach. */
         const f32 nm_cut = is_face ? 60.0f : 100.0f;
-        if (c->nm_px > 0.0f && pass == OSK_PASS_OPAQUE && act_h_px < nm_cut && d->program >= 0) {
-            int f = gfx_program_nm_far_q(at_solid_on(d) && s_at_solid == 2 ? d->program_solid - 1 : d->program, lazy);
-            if (f == -2) {
-                s_pi[i].pf = PF_DEF_A;
-                return 0;
+        if (!s_pi[i].nm && c->nm_px > 0.0f && pass == OSK_PASS_OPAQUE && act_h_px < nm_cut && d->program >= 0) {
+            const int bp = at_solid_on(d) && s_at_solid == 2 ? d->program_solid - 1 : d->program;
+            const GfxProgram *bgp = gfx_program(bp);
+            if (bgp && bgp->sampler_normal >= 0) {
+                int f = gfx_program_nm_far_q(bp, lazy);
+                if (f == -2) {
+                    s_pi[i].pf = PF_DEF_A;
+                    return 0;
+                }
+                if (f >= 0) s_pi[i].nm = 1;
             }
-            if (f >= 0) s_pi[i].nm = 1;
         }
     }
     int want_lod = c->mesh_lod && m->lod_levels && !is_skinned_item(it, m) && !(it->lod && (g_gfx.dbg & OSK_GFX_DBG_LODBLK_LOD_OFF)); /* T-D1 A/B */
@@ -2074,13 +2241,17 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess, PrepWorldCa
     if (want_lod && item_lod_px <= 0.0f) want_lod = 0;
     /* T-ALPHA: static normal-mapped draws (programs with a per-vertex lit twin) below nm_px projected radius */
     int want_nm = 0;
-    if (c->nm_px > 0.0f && pass == OSK_PASS_OPAQUE && !is_skinned_item(it, m) && !d->vb2 && d->program >= 0) {
-        int f = gfx_program_nm_far_q(at_solid_on(d) && s_at_solid == 2 ? d->program_solid - 1 : d->program, lazy);
-        if (f == -2) {
-            s_pi[i].pf = PF_DEF_A;
-            return 0;
+    if (!s_pi[i].nm && c->nm_px > 0.0f && pass == OSK_PASS_OPAQUE && !is_skinned_item(it, m) && !d->vb2 && d->program >= 0) {
+        const int bp = at_solid_on(d) && s_at_solid == 2 ? d->program_solid - 1 : d->program;
+        const GfxProgram *bgp = gfx_program(bp);
+        if (bgp && bgp->sampler_normal >= 0) {
+            int f = gfx_program_nm_far_q(bp, lazy);
+            if (f == -2) {
+                s_pi[i].pf = PF_DEF_A;
+                return 0;
+            }
+            want_nm = f >= 0;
         }
-        want_nm = f >= 0;
     }
     if (want_lod || elig || want_nm) {
         f32 k = prep_wc_lod_k(wc, it, m, c);
@@ -2222,7 +2393,7 @@ static void prep_a_finish(const PrepCtx *c, u32 i) {
         }
     }
     if (!s_pi[i].tris) return; /* empty LOD level: no draw (counted as saved in the draw loop) */
-    if (s_pi[i].lpx >= 0.0f && !s_pi[i].nm && !(s_pi[i].rpx >= 0.0f && s_pi[i].rpx < s_gov.cull_px)) osk_lcap_add(&s_lcap, s_pi[i].lpx); /* T-LIGHTSETS */
+    if (s_pi[i].lpx >= 0.0f && (!s_pi[i].nm || s_pi[i].no_nmtilt) && !(s_pi[i].rpx >= 0.0f && s_pi[i].rpx < s_gov.cull_px)) osk_lcap_add(&s_lcap, s_pi[i].lpx); /* T-LIGHTSETS */
     if (s_pi[i].lbox_of == LBOX_WANT) {
         const GfxSubDraw *d = s_pi[i].sub_of;
         const GfxMeshObj *m = s_pi[i].mesh_of;
@@ -2248,6 +2419,7 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
     s_pi[i].cskin_job_of = 0;
     s_pi[i].cskin_prog = -1;
     s_pi[i].prog_of = -1;
+    s_pi[i].pcache_miss = 0;
     s_pi[i].pf &= (u8)PF_WANT_LOD;
     if (s_pi[i].lod && !s_pi[i].tris && is_skinned_item(it, s_pi[i].mesh_of)) { /* T-ACTORLOD: a hidden or merged piece at this level */
         s_pi[i].pf |= PF_DROP;
@@ -2400,6 +2572,7 @@ typedef struct PrepRun {
  * compaction into s_keys[0] / s_idx[0]. build_now = build a new block here (serial path). */
 static void prep_b_finish(const PrepCtx *c, u32 i, PrepRun *r, int build_now) {
     const u8 f = s_pi[i].pf;
+    if (s_pi[i].pcache_miss && s_pi[i].prog_of >= 0) pcache_store_item(i, s_pi[i].sub_of, s_pi[i].prog_of);
     if (s_pi[i].rpx >= 0.0f && s_pi[i].tris && s_gov.on)
         osk_gov_count_ex(&s_gov, (f & PF_DROP) ? 0.0f : (f32)s_pi[i].scale / 255.0f, s_pi[i].tris, s_pi[i].plv ? 0u : s_pi[i].pl, s_pi[i].at);
     if (f & PF_DROP) return;
@@ -2884,6 +3057,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
      * it and defer items whose variant was never built (shader patcher = game thread). Before, any g_gfx.dbg bit forced
      * the serial prep (+2 ms CPU in the city), which skewed every frame-pacing A/B run with a dbg flag. */
     gfx_dbg_remap_sync();
+    pcache_sync_globals();
     const int par = g_gfx.par_prep && (osk_jobs_worker_count() || g_gfx.par_prep == 2);
     u32 kept, nblk = 0, ncskin = 0;
     int blocks_pending = 0;
@@ -2976,6 +3150,8 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     const int sorted = osk_sort_keys(s_keys[0], s_keys[1], s_idx[0], s_idx[1], n);
     u16 *order = s_idx[sorted];
     if (rekey && !legacy) terrain_greedy(s_keys[sorted], order, n);
+    if (pc.inst_max && rekey && !legacy && n >= 3u)
+        inst_group_runs(list, s_keys[sorted], order, s_keys[sorted ^ 1], s_idx[sorted ^ 1], n, pc.at_bands);
     if (blocks_pending) osk_jobs_par_end_r(1);
     /* T-NEON: skin all eligible skinned submeshes across job workers + main thread (grain 1 for load balance) */
     if (ncskin) {

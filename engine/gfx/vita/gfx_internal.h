@@ -146,6 +146,7 @@ typedef struct GfxProgram {
     u8 pl_n;                 /* T-NEON2: point lights the program reads (4 = *_pl4_*, 2 = *_pl2_*, 1 = *_pl1_*, 0 none) */
     u8 fast_f;               /* T-NEON2: fragment program is a *_fast_f twin (stats; no per-draw strstr) */
     u8 is_lodsnowpx;         /* 1 = lodsnowpx_v (avoids per-draw strcmp in item_prog_q) */
+    u8 has_spec;             /* 1 = specular program (*_spec*), avoids probing no_spec twin on diffuse programs */
     u16 v_ub_mask, f_ub_mask;/* bitmask of BUFFER[0..13] containers referenced by vgxp / fgxp (exact GXM reflection) */
     s16 sun_twin;            /* as inst_twin: the *_sun_v twin (OskDrawItem.sun_verts) */
     s16 inst_twin;           /* T-M2: 0 unresolved, -1 none, else index + 1 of this program's instanced twin */
