@@ -1118,3 +1118,131 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     - Sound indoors (issue #19): v0.6.0-beta's mixer clips in 560 of 561 interiors, the one since b8762cc0 in none. Here only an
       s32 overflow at full wet + early gain is gone.
     - Open: Reanimate only gives a notice (no corpse rises). EffectShader.Play and the hit shaders of spells are not drawn.
+  - Task C1, gameplay values from Skyrim's data (branch t3/a0f18c4a, 2026-12-21; HOST + Vita build). Contracts: INTERFACES.md
+    "Regeneration, enemy bar, autosave rules". Ground truth: Skyrim.esm/Update.esm GMSTs and RACE data, TESV.exe behaviour
+    (settings, formulas), no code copied.
+    - Regen, cause: the player counted as "in combat" for 10 s after any blow, given or taken (magicka x0.33, health x0.7); NPCs
+      likewise; every NPC had human rates (0.7/3/5) and CombatHealthRegenMult 0.7 (Skyrim: 0 unless it has PCHealRateCombat, so
+      enemies did mend mid-fight); potions/enchantments/abilities on the regen AVs never applied; Recovery multiplied; an empty
+      stamina bar always waited 5 s; spell damage froze the player's health regen. Fix: one formula (`osk_av_regen_per_sec`),
+      "in combat" = the state, RACE rates + ability regen for NPCs and creatures, the player's from race + magic + perks, Skyrim's
+      delay rules. HOST (osk-sim, `damageav 60` each, out of combat): health +0.70/s at once, magicka +3.00/s and stamina +5.00/s
+      after 0.5 s: HealRate 0.7 / MagickaRate 3 / StaminaRate 5 % of 100.
+    - Death: an NPC bled out by Hack and Slash / Limbsplitter was marked dead but never fell (no DIE), so it stood at 0 health
+      with its bar up. Now it falls, with the kill's bookkeeping (soul trap, kill stats, OnDeath). Enemy bar: stayed 6 s after
+      every hit even on a corpse; now gone the moment its target dies, otherwise iEnemyHealthDisplayTime (2 s) / the 90 degree
+      display angle, kept while the target fights the player.
+    - Magic menu: every school was passed as never-hide; TESV.exe keeps only ALL, so FAVORITES, empty schools, SHOUTS, POWERS
+      and ACTIVE EFFECTS now hide until there is something in them.
+    - Autosave, cause: load doors never asked for one (OSK_AUTOSAVE_CELL existed, nobody used it), carriages (Game.FastTravel)
+      neither, and the menu timer restarted on requests instead of on saves. Now: load doors and fast travel (map and
+      Game.FastTravel, which also passes the hours now) save on arrival (bSaveOnTravel); wait / sleep as before; the menu save
+      needs fAutosaveEveryXMins since the last save of any kind, no combat and health above fPlayerHealthSaveOnPauseLimit (0.25).
+      HOST: test_audio_ui_save_parity pins the rules; the ingame Riverwood test logs "autosave on arrival (load door)" after
+      every door. HARDWARE (USB, build a3a6f3d5, bench/hardware/engine_20261221_1754_a3a6f3d5_c1_autosave): saves into the
+      rotating autosave slots work on the card (slot 66 at 96.8 s, slot 67 at 186.8 s, both OK; saves_test/). The first save of
+      a session serialises for 1.1 s on the game thread (a hitch), the next 92 ms: with autosaves on every load door that first
+      one is felt once per session (open, perf). Not verified on HARDWARE: loading them back. The menu script's `console load`
+      is only taken while the console is open (main_vita.c), and X on the start menu at 25 s loaded nothing (run
+      engine_20261221_1822_a3a6f3d5_c1_autosave_load).
+    - Sweep: tests/gmst_parity_test.c reads every default of the combat, magic, crime, stealth and settings tables and compares
+      with Skyrim (tests/skyrim_gmst_truth.inc, 263 names): 177 checked. Fixed fPowerAttackStaminaPenalty 1 -> 2 (Skyrim.esm;
+      power attacks cost (20 + weight) x 2), fWardAngleForExplosions 120 -> 90 (45 degrees each side). Checked by hand and right:
+      skill use / level-up GMSTs, bow draw times, timescale 20, respawn 240 h / 720 h, fall damage, stagger, carry and the
+      leveled-actor multipliers. Console: damageav / restoreav and the regen AVs (healrate ... combathealthregenmult).
+    - Paks to rebuild: none.
+    - Kept on purpose: fSneakAlertMod / fSneakSleepMod stay at the exe's 0.2 / -0.2 (Skyrim.esm has 0). stealth.c scores
+      detection its own way; with 0 a sneaker in heavy armour 3 m before a guard in sunlight is never seen
+      (test_ai_physics_stealth_crime_parity). Making the score Skyrim's (perception factor x (1 + alert x mod + combat x
+      fSneakCombatMod)) is open.
+    - Open: spell casting animation glitches (charge / release / dual cast clip chains in player_body.c mag_pick_clip use
+      hand-tuned speed-ups such as 1.8x): not changed here; needs the behaviour graph's clip speeds and before/after pictures.
+      Pre-existing failures, the same on origin/main ceb252e2: test_ingame_2_riverwood (7), test_ingame_3_whiterun (12),
+      quest_50_full. test_bleak_falls_live can fail when an NPC kills the Ansilvund draugr first (flaky, order of fights).
+  - Spell animations, save hitch, saves loading back (branch t3/116582ef, 2026-12-21; HOST + HARDWARE). Ground truth:
+    magicbehavior.hkx (1P and 3P) and the magic clips' own data (`osk-anim dump`), no hand-tuned speeds.
+    - Spells, cause: player_body.c chained the magic clips by hand (speed-ups such as 1.8x, made-up out times, a crossfade
+      that restarted on every clip change), so hands snapped between charge, ready, cast and release. Now the hands follow
+      Skyrim's graph: every clip at speed 1.0, the graph's out times (PreCharge 4.333, PreAimedCon 0.2997, PreWardLoop 0.2333,
+      DMag* ...), blendDefault 0.2 s smoothstep, the 2-frame 0.067 s blend PreAimedCon -> AimedConcentration, cuts where the
+      graph cuts, release clips to their Equipped_Event (Release 0.833, SelfRelease 1.0, DMagAimRelease 0.967,
+      DMagSelfRelease 0.8), dual cast through the Dual_CastBehavior chains, ReadyLoop for MRh_AimedReadyState. The clock is
+      the magic state's own. HOST (osk-sim, OSK_AUTOMAGIC=showcase / showcase3, OSK_BODY_TRACE=1): hand jumps over 5 units a
+      frame 98 -> 33 in the 1P showcase; the rest are fast motion inside the clips themselves (release thrust, ward pre ->
+      loop) and, in 3P, MRh_PreAimedCon's end -> MRh_AimedConcentration's start (46 units apart in the data, covered only by
+      the graph's 2-frame blend; kept). HARDWARE (build 32b538a4, ~/OpenSK-Vita-shots/engine_20261221_1950_32b538a4_spells_timeout):
+      firebolt ready / release / dual poses right on the Vita.
+    - NPC casting animation (actor.c mcast_*): an NPC casting a spell plays MRh_PreCharge / MRh_Release (aimed) or
+      MRh_SelfPreCharge / MRh_SelfRelease (self) on the right arm, release timed so SpellFire (0.167 / 0.367 s) lands on the
+      cast. HOST: binds and runs (Fellglow, with a test spell patch).
+    - Save hitch, cause: not the first save. Any save finished every quest still starting on the game thread
+      (osk_q_start_complete_all; CR01's alias fills: 1.1 s on the Vita, WIGreeting 92 ms). Autosaves and quick saves now
+      wait until no quest is starting (osk_app_save_settled, 10 s at most), and meanwhile the starts get a loading screen's
+      4 ms slice. Chunk CRC is slicing-by-8. HARDWARE (build b29a9155, intro + coc into the inn + console saves): the save
+      after the arrival waited for CR01 / WITavern / WIGreeting and serialised in 20.6 ms (was 1116 ms); steady saves 20.2
+      to 20.8 ms, of which the quest chunk is 19.5 ms (build 3200b342: 5.6 ms of it the chunk's CRC, 84 MB/s with
+      slicing-by-8; ~14 ms the VM blob). HOST: 0.4 ms, half of it the quest chunk's CRC.
+    - Saves load back: Vita loadsave.txt ("latest" or a slot, then the delay; vita_usb.py `--file "loadsave.txt=latest 20"`)
+      loads by itself with osk_app_load_check on: the state is serialised again and compared with the file chunk by chunk
+      ("load check:" lines). osk-sim script: `load FILE`. Found and fixed with it: a script thread saved at the end of its
+      function (an empty quest fragment queued, not run) was dropped on load; cart tethers saved `settled` though a load
+      clears it. HOST: 7 saves (interiors, exterior, the intro cart) load back exactly. HARDWARE (build 3200b342,
+      run engine_20261221_2041_3200b342_loadsave3): the newest autosave of the run before (slot 66) loaded with QUST, INVT,
+      WITM, LOOT, MAGC, SKIL, PERK, STAT, ACTR, CMBT as saved, the saved cell, 0.00 units from the saved place. (That run
+      used `coc` during the intro's cart ride: the player stays on the cart while in the inn; a test artefact. Its
+      `coc riverwood` did nothing.)
+    - Open:
+      - NPC spellcasting is not wired: nothing calls osk_actors_set_combat_spells / set_combat_style /
+        set_combat_event_callback, so NPC mages (Fellglow's apprentices) fight with their hands. The casting animation
+        above is ready for it. Staffs have no NPC clips yet.
+      - The player's projectile leaves at the button's release (magic.c RELEASE 0.22 s), not at SpellFire_Event (0.167 s
+        into Release, 0.367 s into SelfRelease).
+      - CR01's alias fills cost 1.3 s of game thread on the Vita (spread now, but still work); the steady save's 19.5 ms
+        quest chunk (VM instances write every variable's name) could shrink with a name table in the save format.
+      - test_bleak_falls_live stays flaky (arvel / Ansilvund draugr), the same on a2628523 before these changes.
+
+  - Task C2, visual parity: forge, eye adaptation, lights, shadows, pop-in (branch t3/1819eb83, 2026-12-21; HOST + EMULATOR +
+    HARDWARE). Pictures: ~/OpenSK-Vita-shots/engine_20261221_2008_d550faa8_c2_after/cmp_k1_*.png (before | after per stop),
+    c2_emulator_20261221/.
+    - Forge: cell_build.cpp dropped every ref whose model name contains "marker". Furniture\BlacksmithForgeMarker.nif is the whole
+      Riverwood forge, and the Whiterun forges, the Skyforge, smelters, tanning racks and shackles use *marker.nif models too. Such
+      models are now drawn unless osk-mesh lists them in meshes_nonrender.txt. HARDWARE: the Riverwood forge, Warmaiden's and the
+      Skyforge are drawn.
+    - Paks to rebuild (STAGE_FORMAT does it): world 3, world2 3, meshes 4, collision 4. For a card whose meshes differ from the
+      install, scripts/build_furniture_fix.sh builds a meshes_fix.osk overlay plus world paks in the card's own payload order
+      (scripts/pak_merge.py --like). The test card got world_tamriel, worlds, interiors (its own interiors plus the 30 fixed entries)
+      and meshes_fix.osk; its old copies are in ~/OpenSK-Vita-card-backup-20261221-t3-1819eb83/.
+    - Eye adaptation is Skyrim's adapt pass (docs/visual/SKYRIM_RENDERING.md section 8): Avg.y and Avg.x both chase the measured
+      luminance at the IMGS eye adapt speed and strength, the picture is scaled by Avg.y / Avg.x. A steady scene gets 1, so nights
+      and dark rooms stay as dark as Skyrim draws them. The old model pulled every steady scene 0.92..1.18 towards a reference.
+    - It was hardly adapting on the Vita: osk_gfx_screen_luma only read the newest picture once the GPU had finished it, and the game
+      thread almost always asked before that (HARDWARE: one luma value for a whole 20 s walk). It now reads the picture before it
+      when the newest isn't finished. With that, 32 random pixels a measurement made a still view pump (+-10%, d550faa8, seen by
+      the user: 0.90..1.13 with 384 reversals in 30 s of a still view); it now reads a fixed 32 x 18 grid over the whole picture.
+      HARDWARE, 4af957c2: Riverwood still 1.000, a slow 180 degree pan 0.996..1.010 (at most 0.010 a frame); Helgen Keep still and
+      panning 0.997..1.003; the descent from High Hrothgar at dawn 1.000..1.096, smooth.
+    - Point lights no longer pop on surfaces as the camera moves (the Helgen Keep hearth):
+      - lights of a room the portal pass didn't see stay candidates at a quarter score;
+      - a light entering or leaving the view ramps its slot in (OskFrameView.light_set_age) instead of switching at once;
+      - the scan keeps 48 lights, not 24.
+      HOST: one-frame jumps over 30% of a still draw's lamp light 32 -> 2. HARDWARE cost, Helgen Keep and Whiterun at night: +0.02 ms
+      mean.
+    - Periodic outdoor flicker (Throat of the World, Ivarstead): the macro sun map (mountain shadows) swapped in a new map in one
+      frame after each 0.6 degree sweep, moving a ridge's shadow edge by up to 75/255 at once. It now blends over 40 frames.
+      HOST, dawn descent from High Hrothgar: worst one-frame texel change 75 -> 3.
+    - Alpha-tested statics (ferns, plants, moss, fences, thatch) receive sun shadows at any height, as in Skyrim; only trees don't.
+    - Effects with Effect_Lighting use the weather's effect lighting colour, as Skyrim's effect PS does: the Bleak Falls light beams
+      and indoor mist and smoke were drawn at a fraction of their brightness.
+    - Pop-in, m3: Skyrim's fade ranges (objects 10, items 11). Clutter used to vanish at ~4900 units and items at ~3000.
+    - HARDWARE, all 7 standard routes, a55993ca -> d550faa8 (m3, the card's default): frame times the same except Whiterun city,
+      mean 17.63 -> 17.90 ms, CPU p50 11.1 -> 12.1 ms, frames over 16.7 ms 78 -> 103 of 1441.
+    - Open, the user's call:
+      - m3 detail=2 (5 x 5 full-detail cells, Skyrim's uGridsToLoad 5): HARDWARE Whiterun city 103 -> 194 slow frames, Riverwood
+        approach 3 -> 56. Left at 1.
+      - Grass radius 864 against Skyrim's ~5000-7000 fade: grass still appears close.
+      - Sun shadows reach 2350 units against Skyrim's 8000 (Ultra); a second cascade is the cost.
+    - Open: the shadow map's static layer is redrawn when the sun moves (SH_SUN_STEP) and swapped in at once, a small periodic shift
+      of shadow edges. Skyrim glides it over fSunShadowUpdateTime 1 s; that needs a crossfade where shadows are received. Effects
+      don't take point lights (Skyrim's PLight term).
+    - Tests: ctest --preset host as on main (test_ingame_2_riverwood 7, test_ingame_3_whiterun 12, quest_50_full; test_bleak_falls_live
+      flaky). check_no_gl OK, test_suite --visual-host PASS.

@@ -329,15 +329,27 @@ typedef struct OskAutosaveConfig {
     int on_travel;              /* OskUiSettings.autosave_travel (default 1; covers fast travel & cell transitions) */
     int on_menu;                /* OskUiSettings.autosave_character (default 1) */
     f32 every_x_mins;           /* Skyrim.ini fAutosaveEveryXMins (default 15.0f; <= 0 disables menu timer) */
+    f32 pause_health_limit;     /* Skyrim.ini fPlayerHealthSaveOnPauseLimit (default 0.25): no menu save at or below it */
 } OskAutosaveConfig;
+
+/* TESV.exe's rules (bSaveOnTravel / Wait / Rest / Pause):
+ *  - a load door (OSK_AUTOSAVE_CELL) and fast travel, the map's or Game.FastTravel (OSK_AUTOSAVE_TRAVEL): on arrival,
+ *    no timer, as long as on_travel;
+ *  - the end of a wait / a sleep: on_wait / on_rest;
+ *  - opening the character menus (MenuOpenHandler, bSaveOnPause): only when every_x_mins have passed since the last
+ *    save of any kind (osk_save_autosave_note_saved), the player is not in combat and has more than
+ *    pause_health_limit of their health (osk_save_autosave_set_player). */
 
 void osk_save_autosave_configure(const OskAutosaveConfig *cfg);
 void osk_save_autosave_get_config(OskAutosaveConfig *out);
 void osk_save_autosave_reset(void);
 void osk_save_autosave_drop(void); /* what was asked for belongs to a game that is over (another was loaded) */
 void osk_save_autosave_tick(f32 dt_sec, int in_character_menu);
+void osk_save_autosave_note_saved(void);                        /* any save written (manual, quick or auto): the menu timer restarts */
+void osk_save_autosave_set_player(int in_combat, f32 health_frac); /* for the menu save's gate */
 int osk_save_request_autosave(OskAutosaveReason reason);
 int osk_save_next_auto_slot(void);
+int osk_save_autosave_waiting(void); /* an autosave was asked for and not taken yet */
 int osk_save_take_autosave_request(int *out_slot, OskAutosaveReason *out_reason);
 
 #ifdef __cplusplus

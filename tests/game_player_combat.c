@@ -60,18 +60,23 @@ int main(void) {
     CHECK(pc.action_t >= pc.hit_t - 0.1f - 1e-4f);
     osk_pcombat_swing_done(&pc, 1);
     CHECK(!osk_pcombat_swing_window(&pc, NULL)); /* one outcome per swing */
-    CHECK(pc.hits_dealt == 1 && pc.in_combat); /* attacking starts combat */
+    /* TESV.exe: the player is in combat while enemies fight them, not because they swung (the regen rates go by it) */
+    CHECK(pc.hits_dealt == 1 && !pc.in_combat);
+    pc.hostiles_engaged = 1;
     idle(&pc, &pl, 1.0f);
     CHECK(pc.action == OSK_BODY_ACT_NONE && pc.in_combat);
+    pc.hostiles_engaged = 0;
+    idle(&pc, &pl, DT);
+    CHECK(!pc.in_combat);
     hold(&pc, &pl, S.btn_attack, 0.1f);
     idle(&pc, &pl, DT);
     CHECK(pc.action == OSK_BODY_ACT_ATTACK_L);
     idle(&pc, &pl, 1.0f);
 
-    /* hold = power attack: costs fStaminaAttackWeaponBase + weight = 29 */
+    /* hold = power attack: (fStaminaAttackWeaponBase + weight) x fPowerAttackStaminaPenalty 2 = 58 */
     hold(&pc, &pl, S.btn_attack, 0.4f);
     CHECK(pc.action == OSK_BODY_ACT_POWER);
-    CHECK(fabsf(pc.av.cur[OSK_AV_STAMINA] - 71.f) < 0.5f);
+    CHECK(fabsf(pc.av.cur[OSK_AV_STAMINA] - 42.f) < 0.5f);
     CHECK(osk_pcombat_swing_window(&pc, &power) == 0 || power == 1);
     idle(&pc, &pl, 1.6f);
     CHECK(pc.action == OSK_BODY_ACT_NONE);

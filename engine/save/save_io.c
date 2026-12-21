@@ -241,8 +241,10 @@ static struct {
     int inited;
     OskAutosaveConfig cfg;
     OskAutosaveReason pending;
-    f32 menu_elapsed_sec;
+    f32 menu_elapsed_sec;  /* since the last save of any kind */
     int prev_in_menu;
+    int player_in_combat;
+    f32 player_health;     /* fraction of the maximum */
     int cursor; /* fallback ring cursor 0..OSK_SAVE_AUTO_SLOTS-1 when slots are unwritten */
 } AUTO;
 
@@ -255,6 +257,8 @@ static void auto_ensure_init(void) {
     AUTO.cfg.on_travel = 1;
     AUTO.cfg.on_menu = 1;
     AUTO.cfg.every_x_mins = 15.0f;
+    AUTO.cfg.pause_health_limit = 0.25f;
+    AUTO.player_health = 1.0f;
 }
 
 void osk_save_autosave_configure(const OskAutosaveConfig *cfg) {
@@ -296,8 +300,18 @@ static int auto_reason_allowed(OskAutosaveReason reason) {
 int osk_save_request_autosave(OskAutosaveReason reason) {
     if (!auto_reason_allowed(reason)) return 0;
     AUTO.pending = reason;
-    AUTO.menu_elapsed_sec = 0.0f;
     return 1;
+}
+
+void osk_save_autosave_note_saved(void) {
+    auto_ensure_init();
+    AUTO.menu_elapsed_sec = 0.0f;
+}
+
+void osk_save_autosave_set_player(int in_combat, f32 health_frac) {
+    auto_ensure_init();
+    AUTO.player_in_combat = in_combat ? 1 : 0;
+    AUTO.player_health = health_frac;
 }
 
 void osk_save_autosave_tick(f32 dt_sec, int in_character_menu) {
@@ -306,7 +320,8 @@ void osk_save_autosave_tick(f32 dt_sec, int in_character_menu) {
     int entered_menu = in_character_menu && !AUTO.prev_in_menu;
     AUTO.prev_in_menu = in_character_menu ? 1 : 0;
     if (entered_menu && AUTO.cfg.enabled && AUTO.cfg.on_menu && AUTO.cfg.every_x_mins > 0.0f) {
-        if (AUTO.menu_elapsed_sec >= AUTO.cfg.every_x_mins * 60.0f) {
+        if (AUTO.menu_elapsed_sec >= AUTO.cfg.every_x_mins * 60.0f && !AUTO.player_in_combat &&
+            AUTO.player_health > AUTO.cfg.pause_health_limit) {
             osk_save_request_autosave(OSK_AUTOSAVE_MENU_TIMER);
         }
     }
@@ -333,6 +348,11 @@ int osk_save_next_auto_slot(void) {
         }
     }
     return OSK_SAVE_SLOT_AUTO_BASE + (AUTO.cursor % OSK_SAVE_AUTO_SLOTS);
+}
+
+int osk_save_autosave_waiting(void) {
+    auto_ensure_init();
+    return AUTO.pending != OSK_AUTOSAVE_NONE;
 }
 
 int osk_save_take_autosave_request(int *out_slot, OskAutosaveReason *out_reason) {

@@ -739,6 +739,7 @@ static void others() {
             con("killall");
             idle(60);
             until([] { return hp() > 2999.f; }, 1200); // (what came before has healed: else that hides the blow)
+            con("player.setav healratemult 0"); // (3000 health mends 21 a second, more than a fire plate's burn)
             s_watch[0] = t.moves, s_moved = false;
             const f32 h = s_least = hp();
             if (t.pad) EXPECT(onto(t.pad));
@@ -758,6 +759,7 @@ static void others() {
                 if (t.hurts) EXPECT(s_least < h - 4.f);
             }
             s_watch[0] = 0;
+            con("player.setav healratemult 100");
         }
         std::printf("  %-48s %s (at %.0f %.0f %.0f, the player %.0f %.0f %.0f)\n", t.name, g_failures == was ? "ok" : "FAILED", p[0], p[1], p[2], F->player_pos[0], F->player_pos[1], F->player_pos[2]);
     }

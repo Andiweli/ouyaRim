@@ -398,8 +398,12 @@ static struct {
     OskSaveReload death;  /* the player died: which saves were tried */
     int pending_save;     /* slot of an in-flight WRITE (-1 none) */
     u32 last_ser_us;
+    int quick_wanted;     /* L + START: a quick save waits for the quests still starting (osk_app_save_settled) */
+    f32 save_held_s;      /* how long an autosave / quick save has waited for them (SAVE_WAIT_MAX_S at most) */
     OskMenuInput menu_input;
 } S;
+
+#define SAVE_WAIT_MAX_S 10.f
 
 static void map_extra(void *user, OskSaveWriter *w) {
     (void)user;
@@ -557,6 +561,7 @@ static void handle_io(void) {
         osk_ui_message(msg, 2.5f);
         OSK_LOGI("save: slot %d %u bytes: serialise %u us (game thread), write %u us (worker) -> %d", r.slot, r.size,
                  S.last_ser_us, r.io_us, (int)r.result);
+        if (r.result == OSK_OK) osk_save_autosave_note_saved(); /* fAutosaveEveryXMins counts from the last save of any kind */
         S.pending_save = -1;
     } else if (r.op == OSK_SAVE_OP_READ && r.slot != OSK_SAVE_SLOT_SETTINGS) {
         OSK_LOGI("save: read slot %d %u bytes in %u us (worker) -> %d", r.slot, r.size, r.io_us, (int)r.result);
@@ -663,8 +668,7 @@ static void handle_event(OskUiEvent ev, const OskUiContext *c) {
         const OskUiMarker *m;
         osk_app_pause(0);
         if ((u32)ev.slot < osk_ui_map_markers(&m)) {
-            osk_app_fast_travel(m[ev.slot].at.world, m[ev.slot].at.arrive, m[ev.slot].at.heading);
-            osk_save_request_autosave(OSK_AUTOSAVE_TRAVEL);
+            osk_app_fast_travel(m[ev.slot].at.world, m[ev.slot].at.arrive, m[ev.slot].at.heading); /* (saves on arrival) */
         }
         break;
     }
@@ -776,31 +780,134 @@ static void menu_script_frame(OskInput *in, f32 dt) {
 
 /* ------------------------------------------------------------------ capture mode (W2) */
 static struct { int on; f32 pos[3], yaw, pitch, hour; unsigned weather; u32 settled, cell, world, travel; int play; } CAP;
+/* Capture tour (C2): capture.txt with more than one line (or a shots= token) visits every line in turn in one run. Each
+ * line is a stop "X Y Z YAW PITCH HOUR [WEATHER] [cell=HEX | world=HEX] [shots=A,B,...] [name=TEXT]" (Z "~N": N above the
+ * ground); a Tamriel exterior
+ * stop needs no world= (it travels there from an interior, or moves the player under the camera). The pictures of stop S
+ * are taken A, B, ... frames after it settled (default 90) as shot_7SSKK.bmp (S from 0, K the picture), and the log says
+ * "capture tour: stop S (NAME) shot K -> FILE". The run ends after the last stop. */
+#define CAP_STOPS_MAX 48
+#define CAP_SHOTS_MAX 6
+typedef struct { f32 pos[3], yaw, pitch, hour; unsigned weather; u32 cell, world; u16 shots[CAP_SHOTS_MAX]; u8 nshots, zrel; char name[24]; } CapStop;
+static struct { CapStop s[CAP_STOPS_MAX]; u32 n, at, start, done; } CAPT;
+
+static int capture_parse_line(const char *line, CapStop *st, int *play) {
+    memset(st, 0, sizeof *st);
+    char buf[256];
+    snprintf(buf, sizeof buf, "%s", line);
+    int nf = 0;
+    f32 v[6];
+    char *save = NULL;
+    for (char *tok = strtok_r(buf, " \t\r\n", &save); tok; tok = strtok_r(NULL, " \t\r\n", &save)) {
+        if (nf < 6) {
+            if (nf == 2 && tok[0] == '~') st->zrel = 1, tok++; /* Z "~N": N above the ground under the camera */
+            v[nf++] = (f32)atof(tok);
+            continue;
+        }
+        if (!strncmp(tok, "cell=", 5)) st->cell = (u32)strtoul(tok + 5, NULL, 16);
+        else if (!strncmp(tok, "world=", 6)) st->world = (u32)strtoul(tok + 6, NULL, 16);
+        else if (!strncmp(tok, "name=", 5)) snprintf(st->name, sizeof st->name, "%s", tok + 5);
+        else if (!strncmp(tok, "shots=", 6)) {
+            for (const char *q = tok + 6; *q && st->nshots < CAP_SHOTS_MAX;) {
+                st->shots[st->nshots++] = (u16)strtoul(q, (char **)&q, 10);
+                if (*q == ',') q++; else break;
+            }
+        } else if (!strcmp(tok, "play")) { if (play) *play = 1; }
+        else if (strspn(tok, "0123456789abcdefABCDEFxX") == strlen(tok)) st->weather = (unsigned)strtoul(tok, NULL, 16);
+    }
+    if (nf < 6) return 0;
+    st->pos[0] = v[0], st->pos[1] = v[1], st->pos[2] = v[2], st->yaw = v[3], st->pitch = v[4], st->hour = v[5];
+    return 1;
+}
+
+/* makes stop CAPT.at the current capture view */
+static void capture_tour_begin(u32 frame) {
+    const CapStop *st = &CAPT.s[CAPT.at];
+    memcpy(CAP.pos, st->pos, sizeof CAP.pos);
+    CAP.yaw = st->yaw * (3.14159265f / 180.f);
+    CAP.pitch = st->pitch * (3.14159265f / 180.f);
+    CAP.hour = st->hour;
+    CAP.weather = st->weather;
+    CAP.cell = st->cell;
+    CAP.world = st->cell ? 0 : (st->world ? st->world : 0x3Cu); /* Tamriel */
+    CAP.travel = 0;
+    CAP.settled = 0;
+    CAPT.start = frame;
+    if (CAP.weather) osk_app_force_weather_now(CAP.weather);
+    OSK_LOGI("capture tour: stop %u/%u (%s) %.0f %.0f %.0f yaw %.1f pitch %.1f hour %.2f weather %08x cell %08x world %08x",
+             (unsigned)CAPT.at, (unsigned)CAPT.n, st->name[0] ? st->name : "-", (double)st->pos[0], (double)st->pos[1],
+             (double)st->pos[2], (double)st->yaw, (double)st->pitch, (double)st->hour, st->weather, (unsigned)CAP.cell,
+             (unsigned)CAP.world);
+}
 
 static void capture_load(void) {
     char path[256];
     snprintf(path, sizeof path, "%scapture.txt", osk_data_root());
     FILE *f = fopen(path, "rb");
     if (!f) return;
-    CAP.weather = 0;
-    int n = fscanf(f, "%f %f %f %f %f %f", &CAP.pos[0], &CAP.pos[1], &CAP.pos[2], &CAP.yaw, &CAP.pitch, &CAP.hour);
-    char tok[32];
-    CAP.cell = CAP.world = CAP.travel = 0;
-    while (n >= 6 && fscanf(f, "%31s", tok) == 1) { /* T-PARTICLES: [cell=CELL | world=WRLD] */
-        if (!strncmp(tok, "cell=", 5)) CAP.cell = (u32)strtoul(tok + 5, NULL, 16);
-        else if (!strncmp(tok, "world=", 6)) CAP.world = (u32)strtoul(tok + 6, NULL, 16);
-        else if (!strchr(tok, '=') && strspn(tok, "0123456789abcdefABCDEFxX") == strlen(tok)) CAP.weather = (unsigned)strtoul(tok, NULL, 16);
-        else if (!strcmp(tok, "play")) CAP.play = 1; /* the player stands there and the game goes on: fights, HUD */
+    char line[256];
+    int tour = 0;
+    CAPT.n = 0;
+    while (fgets(line, sizeof line, f) && CAPT.n < CAP_STOPS_MAX) {
+        if (line[0] == '#') continue;
+        if (capture_parse_line(line, &CAPT.s[CAPT.n], &CAP.play)) {
+            if (CAPT.s[CAPT.n].nshots) tour = 1;
+            CAPT.n++;
+        }
     }
     fclose(f);
-    if (n < 6) { OSK_LOGW("capture.txt: expected 'x y z yaw pitch hour [weather]'"); return; }
+    if (CAPT.n == 0) { OSK_LOGW("capture.txt: expected 'x y z yaw pitch hour [weather]'"); return; }
     CAP.on = 1;
+    if (CAPT.n > 1 || tour) { /* capture tour */
+        for (u32 i = 0; i < CAPT.n; i++)
+            if (!CAPT.s[i].nshots) CAPT.s[i].shots[0] = 90, CAPT.s[i].nshots = 1;
+        CAP.play = 0;
+        OSK_LOGI("capture tour: %u stops", (unsigned)CAPT.n);
+        capture_tour_begin(0);
+        return;
+    }
+    CAPT.n = 0; /* one line: the classic capture (shots.txt frames) */
+    const CapStop *st = &CAPT.s[0];
+    memcpy(CAP.pos, st->pos, sizeof CAP.pos);
+    CAP.yaw = st->yaw, CAP.pitch = st->pitch, CAP.hour = st->hour, CAP.weather = st->weather;
+    CAP.cell = st->cell, CAP.world = st->world, CAP.travel = 0;
     OSK_LOGI("capture: %.0f %.0f %.0f yaw %.1f pitch %.1f hour %.2f weather %08x cell %08x world %08x", (double)CAP.pos[0],
              (double)CAP.pos[1], (double)CAP.pos[2], (double)CAP.yaw, (double)CAP.pitch, (double)CAP.hour, CAP.weather,
              (unsigned)CAP.cell, (unsigned)CAP.world);
     CAP.yaw *= 3.14159265f / 180.f;
     CAP.pitch *= 3.14159265f / 180.f;
     if (CAP.weather) osk_app_force_weather_now(CAP.weather); /* T-SKY: instant, shots show the forced weather only */
+}
+
+/* capture tour: a stop with Z "~N" keeps the camera N above the player, whom the travel put on the ground under it */
+static void capture_tour_height(const OskAppFrame *F) {
+    if (!CAPT.n || CAPT.done || !F || CAP.travel != 2 || !CAPT.s[CAPT.at].zrel || osk_app_ground_pending()) return;
+    CAP.pos[2] = F->player_pos[2] + CAPT.s[CAPT.at].pos[2];
+}
+
+/* capture tour: the pictures of the current stop, then the next stop; CAPT.done after the last */
+static void capture_tour_frame(u32 frame) {
+    if (!CAPT.n || CAPT.done || !CAP.settled) return;
+    const CapStop *st = &CAPT.s[CAPT.at];
+    u32 last = 0;
+    for (u32 k = 0; k < st->nshots; k++) {
+        if (st->shots[k] > last) last = st->shots[k];
+        if (frame == CAP.settled + st->shots[k]) {
+            char shot[96];
+            snprintf(shot, sizeof shot, "ux0:data/opensk/shot_%05u.bmp", 70000u + (unsigned)CAPT.at * 100u + (unsigned)k);
+            osk_gfx_rt_sync();
+            const int ok = gfx_bench_screenshot(shot) == 0;
+            OSK_LOGI("capture tour: stop %u (%s) shot %u -> %s %s", (unsigned)CAPT.at, st->name[0] ? st->name : "-", (unsigned)k,
+                     shot, ok ? "ok" : "failed");
+        }
+    }
+    if (frame < CAP.settled + last + 1) return;
+    if (++CAPT.at >= CAPT.n) {
+        CAPT.done = 1;
+        OSK_LOGI("capture tour: done");
+        return;
+    }
+    capture_tour_begin(frame);
 }
 
 /* T-PARTICLES: capture.txt cell= / world=: travel once the app is idle, done (travel 2) when the app is there */
@@ -831,7 +938,8 @@ static int boot_skip_title(void) {
                                         "ux0:data/opensk/dialogue_demo.txt", "ux0:data/opensk/capture.txt",
                                         "ux0:data/opensk/autocombat.txt", "ux0:data/opensk/gpu_matrix.txt",
                                         "ux0:data/opensk/autoloot.txt", "ux0:data/opensk/automagic.txt",
-                                        "ux0:data/opensk/autoracemenu.txt", "ux0:data/opensk/intro.txt"};
+                                        "ux0:data/opensk/autoracemenu.txt", "ux0:data/opensk/intro.txt",
+                                        "ux0:data/opensk/loadsave.txt"};
     for (u32 i = 0; i < sizeof files / sizeof files[0]; i++) {
         OskFile f;
         if (osk_file_open(&f, files[i]) == OSK_OK) {
@@ -868,6 +976,56 @@ static void env_load(void) {
         OSK_LOGI("env.txt: %s=%s", line, eq + 1);
     }
     fclose(f);
+}
+
+/* loadsave.txt: "latest" (or a slot number), then optionally the seconds to wait after boot (default 20). The save loads
+ * by itself with the load check on (osk_app_load_check: "load check:" lines say whether quests, inventory, location and the
+ * rest came back as saved); with autoexit.txt the run ends 10 s after the arrival. Unattended runs keep their saves in
+ * SAVE_DIR_TEST, so "latest" is the newest save an earlier unattended run made. */
+static struct {
+    int on, slot, started, done;
+    f32 delay, t, after;
+} LS;
+static void loadsave_init(void) {
+    FILE *f = fopen("ux0:data/opensk/loadsave.txt", "r");
+    if (!f) return;
+    char w[32] = "";
+    float delay = 0.f;
+    const int n = fscanf(f, "%31s %f", w, &delay);
+    fclose(f);
+    LS.on = 1;
+    LS.slot = n >= 1 && w[0] >= '0' && w[0] <= '9' ? atoi(w) : -1;
+    LS.delay = n >= 2 && delay > 0.f ? delay : 20.f;
+    OSK_LOGI("loadsave: loadsave.txt -> %s %d after %.0f s", LS.slot < 0 ? "the latest save" : "slot", LS.slot, (double)LS.delay);
+}
+static void loadsave_frame(const OskAppFrame *F, f32 dt) {
+    if (!LS.on || LS.done) return;
+    LS.t += dt > 0.1f ? 0.1f : dt;
+    const int still = F && F->transition == OSK_APP_TRANSITION_NONE;
+    if (!LS.started) {
+        if (LS.t < LS.delay || !still || osk_save_io_busy() || S.pending_slot >= 0) return;
+        const int slot = LS.slot >= 0 ? LS.slot : osk_save_io_latest();
+        const OskSaveSlotInfo *si = slot >= 0 ? osk_save_io_slot(slot) : NULL;
+        if (!si || !si->valid) {
+            OSK_LOGW("loadsave: no save to load in %s (slot %d)", osk_save_io_dir(), slot);
+            LS.done = 1;
+            return;
+        }
+        OSK_LOGI("loadsave: loading slot %d \"%.32s\" (index %u, %u bytes, world %08x interior %08x at %.0f %.0f %.0f)", slot,
+                 si->hdr.label, (unsigned)si->hdr.save_index, (unsigned)si->hdr.file_size, (unsigned)si->hdr.world_form,
+                 (unsigned)si->hdr.interior_cell, (double)si->hdr.pos[0], (double)si->hdr.pos[1], (double)si->hdr.pos[2]);
+        osk_app_load_check(1);
+        start_load(slot);
+        LS.started = 1;
+        return;
+    }
+    if (S.pending_slot >= 0 || !still) { LS.after = 0.f; return; }
+    LS.after += dt > 0.1f ? 0.1f : dt;
+    if (LS.after >= 10.f) {
+        LS.done = 1;
+        osk_app_load_check(0);
+        OSK_LOGI("loadsave: done, %.0f s after the arrival", (double)LS.after);
+    }
 }
 
 static struct {
@@ -980,12 +1138,13 @@ static void auto_storage_check(void) {
 static void auto_run_check(OskRouteState route, int gm) {
     auto_storage_check();
     const int tour = RM.tour || RM.tour_done; /* T-CHARGEN autoracemenu.txt */
-    if (AUTO.done || !(AUTO.had_route || gm || tour || AUTO.intro || CAP.on || MD.on || MS.on)) return;
+    if (AUTO.done || !(AUTO.had_route || gm || tour || AUTO.intro || CAP.on || MD.on || MS.on || LS.on)) return;
+    if (LS.on && !LS.done) return;
     if (MD.on && !MD.done) return;
     if (MS.on && !MS.done) return;
     if (AUTO.intro && !AUTO.intro_done) return;
     /* capture mode is finished once streaming settled and the last screenshot frame has passed */
-    if (CAP.on && !(CAP.settled && g_wd_frame > s_shot_frames[s_shot_count ? s_shot_count - 1 : 0])) return;
+    if (CAP.on && (CAPT.n ? !CAPT.done : !(CAP.settled && g_wd_frame > s_shot_frames[s_shot_count ? s_shot_count - 1 : 0]))) return;
     if (route == OSK_ROUTE_FINISHED) AUTO.routes_done = 1;
     if (AUTO.had_route && !AUTO.routes_done) return;
     if (gm && !osk_gpu_matrix_done()) return;
@@ -996,8 +1155,8 @@ static void auto_run_check(OskRouteState route, int gm) {
     osk_mem_report();
     FILE *f = fopen("ux0:data/opensk/run_done.txt", "wb");
     if (f) {
-        fprintf(f, "build %s\nstatus ok\nseconds %.1f\nroutes %d\nmatrix %d\nracemenu %d\nintro %d\ncapture %d\nmenus %d\n", OSK_BUILD_ID,
-                (double)osk_time_us() * 1e-6, AUTO.had_route, gm, tour, AUTO.intro, CAP.on, MD.on);
+        fprintf(f, "build %s\nstatus ok\nseconds %.1f\nroutes %d\nmatrix %d\nracemenu %d\nintro %d\ncapture %d\nmenus %d\nloadsave %d\n", OSK_BUILD_ID,
+                (double)osk_time_us() * 1e-6, AUTO.had_route, gm, tour, AUTO.intro, CAP.on, MD.on, LS.on);
         fclose(f);
     }
     OSK_LOGI("auto: all benchmarks finished -> run_done.txt%s", AUTO.auto_exit ? ", exiting" : "");
@@ -1376,6 +1535,7 @@ int main(void) {
     shots_load();
     route_shots_load();
     const int gm = menus_demo ? 0 : osk_gpu_matrix_init(); /* E5 GPU attribution matrix (gpu_matrix.txt): runs after any routes */
+    loadsave_init();
     const int intro_test = s_intro_test = !menus_demo && file_present("ux0:data/opensk/intro.txt");
     if (intro_test) { /* T-NEWGAME test hook: boot straight into New Game (MQ101 intro), race menu auto-accepted */
         FILE *t = fopen("ux0:data/opensk/intro.txt", "r");
@@ -1592,6 +1752,7 @@ int main(void) {
         const int quiet = (CAP.on && !CAP.play) || osk_gpu_matrix_running();                  /* no HUD / prompts / subtitles */
         if (CAP.on) { /* pinned camera, no input, held time of day */
             capture_travel(F);
+            capture_tour_height(F);
             memset(&in, 0, sizeof in);
             if (!CAP.play) osk_app_set_camera(CAP.pos, CAP.yaw, CAP.pitch);
             osk_app_set_time(CAP.hour);
@@ -1600,13 +1761,25 @@ int main(void) {
         osk_ui_tick_status(dt > 0.1f ? 0.1f : dt);
         if (!route_owns_input && !quiet && !CAP.on && S.played && F && F->transition == OSK_APP_TRANSITION_NONE) {
             const OskUiScreen sc_now = osk_ui_screen();
+            {
+                const OskAppCombatInfo *ci = osk_app_combat_info();
+                osk_save_autosave_set_player((int)ci->in_combat, ci->av_max[0] > 0.f ? ci->av[0] / ci->av_max[0] : 1.f);
+            }
             osk_save_autosave_tick(dt > 0.1f ? 0.1f : dt,
                 sc_now == OSK_UI_TWEEN || sc_now == OSK_UI_INVENTORY || sc_now == OSK_UI_MAGIC ||
                 sc_now == OSK_UI_SKILLS || sc_now == OSK_UI_MAP);
             int auto_slot = -1;
             OskAutosaveReason auto_reason = OSK_AUTOSAVE_NONE;
-            if (!osk_save_io_busy() && S.pending_save < 0 && S.pending_slot < 0 && !osk_app_player_dead() &&
-                osk_save_take_autosave_request(&auto_slot, &auto_reason)) {
+            /* A save finishes the quests still starting on the game thread first (1.1 s after a load door): an autosave
+             * or quick save waits for them (they get a loading screen's share of the frame meanwhile), SAVE_WAIT_MAX_S at most. */
+            const int io_free = !osk_save_io_busy() && S.pending_save < 0 && S.pending_slot < 0 && !osk_app_player_dead();
+            const int want = io_free && (S.quick_wanted || osk_save_autosave_waiting());
+            const int settled = want && (osk_app_save_settled() || S.save_held_s >= SAVE_WAIT_MAX_S);
+            S.save_held_s = want && !settled ? S.save_held_s + dt : 0.f;
+            if (settled && S.quick_wanted) {
+                S.quick_wanted = 0;
+                if (F && F->transition == OSK_APP_TRANSITION_NONE) do_save(OSK_SAVE_SLOT_QUICK, &ctx);
+            } else if (settled && osk_save_take_autosave_request(&auto_slot, &auto_reason)) {
                 do_save(auto_slot, &ctx);
             }
         }
@@ -1683,7 +1856,10 @@ int main(void) {
                     osk_ui_settings()->hud = !osk_ui_settings()->hud;
                     S.settings_dirty = 1;
                 } else if (in.buttons & OSK_BTN_L) {
-                    if (F && F->transition == OSK_APP_TRANSITION_NONE) do_save(OSK_SAVE_SLOT_QUICK, &ctx);
+                    if (F && F->transition == OSK_APP_TRANSITION_NONE) { /* saved once settled (above) */
+                        S.quick_wanted = 1;
+                        osk_ui_message("SAVING...", 10.f);
+                    }
                 } else if (in.buttons & OSK_BTN_R) {
                     const OskSaveSlotInfo *qi = osk_save_io_slot(OSK_SAVE_SLOT_QUICK);
                     if (qi && qi->valid) start_load(OSK_SAVE_SLOT_QUICK);
@@ -1955,15 +2131,17 @@ int main(void) {
 
         if (CAP.on && !CAP.settled) {
             const OskWorldStats *ws = osk_world_stats();
-            if (frame > 60 && (!(CAP.cell || CAP.world) || CAP.travel == 2) && ws->res && !ws->res->pending && !ws->res->in_flight && !ws->pending_cell_requests &&
+            if (frame > 60 && (!CAPT.n || (frame > CAPT.start + 30 && (!osk_app_ground_pending() || frame > CAPT.start + 600))) && (!(CAP.cell || CAP.world) || CAP.travel == 2) && ws->res && !ws->res->pending && !ws->res->in_flight && !ws->pending_cell_requests &&
                 !ws->cells_detail_queued) {
                 CAP.settled = frame;
                 OSK_LOGI("capture: settled at frame %u", (unsigned)frame);
                 OSK_LOGI("%s", osk_app_hud_text());
             }
         }
+        capture_tour_frame(frame);
         osk_log_tick();
         g_wd_frame++;
+        loadsave_frame(F, dt);
         auto_run_check(route, gm);
         if (++frame % 60 == 0) osk_platform_keep_awake(); /* was every 300: the first tick came after the standby */
         if (frame % g_osk_stats_period == 0) {
@@ -1978,7 +2156,7 @@ int main(void) {
                 OSK_LOGI("route screenshot %s: %s", shot, gfx_bench_screenshot(shot) == 0 ? "ok" : "failed");
             }
         }
-        if (route != OSK_ROUTE_RUNNING && !gm && (shot_frame_due(frame) || osk_app_watch_due())) { /* verification captures (front buffer) */
+        if (route != OSK_ROUTE_RUNNING && !gm && ((!CAPT.n && shot_frame_due(frame)) || osk_app_watch_due())) { /* verification captures (front buffer) */
             char shot[96];
             snprintf(shot, sizeof shot, "ux0:data/opensk/shot_%04u.bmp", (unsigned)frame);
             OSK_LOGI("screenshot %s: %s", shot, gfx_bench_screenshot(shot) == 0 ? "ok" : "failed");

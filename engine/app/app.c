@@ -1123,6 +1123,7 @@ static struct {
     u32 last_load_ms;
     u32 done;
     f32 fade;
+    u8 save_on_arrival; /* a load door (OSK_AUTOSAVE_CELL) or fast travel (_TRAVEL): autosave once there (TESV.exe, bSaveOnTravel) */
 } DR;
 /* New game: the stage-0 MoveTo of MQ101 is the game's new-game load (loading screen, scripts wait as in menu mode);
  * 1 = the next player MoveTo loads, 2 = that load is running. */
@@ -1637,6 +1638,7 @@ static void env_enter(void) {
 }
 
 /* Performs the switch (screen is black). Returns 0 if the destination is not converted. */
+static void load_check_switch(void); /* the load check's arrival half (osk_app_load_check) */
 static int travel_switch(const Travel *d) {
     if (!door_dest_exists(d)) {
         OSK_LOGW("app: destination %s %08x not in the mounted paks", d->interior_cell ? "interior" : "world",
@@ -1676,11 +1678,13 @@ static int travel_switch(const Travel *d) {
     A.frame.decal_clear = 1;
     osk_actors_followers_teleport(d->pos, d->heading, DR.interior ? 0 : DR.cur_world, DR.interior ? DR.interior_cell : 0);
     save_after_switch(); /* U1: restore saved env/camera after env_enter re-rolled the weather */
+    load_check_switch();
     return 1;
 }
 
 static void travel_begin_ex(const Travel *d, f32 fade_out_s, f32 fade_wait_s, f32 fade_in_s) {
     DR.dest = *d;
+    DR.save_on_arrival = 0; /* (a door or fast travel sets it after this) */
     DR.phase = OSK_APP_TRANSITION_FADE_OUT;
     DR.t = 0.f;
     DR.fade_out_s = fade_out_s > 0.f ? fade_out_s : NORMAL_DOOR_FADE_S;
@@ -1738,6 +1742,7 @@ static int door_go_ex(const OskDoorLink *l, int is_auto) {
              d.interior_cell ? "interior" : "exterior", (unsigned)l->dest_cell_form_id, (unsigned)l->dest_door_form_id);
     if (is_auto) travel_begin_ex(&d, AUTO_DOOR_FADE_S, 0.f, AUTO_DOOR_FADE_S);
     else travel_begin_ex(&d, NORMAL_DOOR_FADE_S, NORMAL_DOOR_FADE_WAIT, NORMAL_DOOR_FADE_S);
+    DR.save_on_arrival = OSK_AUTOSAVE_CELL;
     return 1;
 }
 
@@ -1846,6 +1851,12 @@ static void door_loading_check(void) {
             DR.solid_us = 0;
             DR.visual_frames = 0;
             DR.done++;
+            if (DR.save_on_arrival) {
+                const int ok = osk_save_request_autosave((OskAutosaveReason)DR.save_on_arrival);
+                OSK_LOGI("app: autosave on arrival (%s)%s", DR.save_on_arrival == OSK_AUTOSAVE_CELL ? "load door" : "fast travel",
+                         ok ? "" : ": off in the settings");
+                DR.save_on_arrival = 0;
+            }
             DR.phase = OSK_APP_TRANSITION_FADE_IN;
             DR.t = 0;
             if (s_ng_load == 2) { /* the new game's load: black until the opening's own fade (FadeOutGame) */
@@ -1894,6 +1905,13 @@ static void fill_interior_lighting(OskFrameView *v) {
     v->fog_max = L && L->fog_max > 0 ? L->fog_max : 1.f;
 }
 
+static f32 s_exp_probe[3] = {1.f, -1.f, 0.f}; /* osk_app_exposure_probe */
+void osk_app_exposure_probe(f32 out[3]) {
+    out[0] = A.env.exposure_scale > 0.f ? A.env.exposure_scale : 1.f;
+    out[1] = s_exp_probe[1];
+    out[2] = s_exp_probe[2];
+}
+
 /* T-LIGHTSETS (gfx/gfx_lightset.h): light_sets.txt / OSK_LIGHT_SETS "1 [cap]": the renderer chooses the point lights per
  * draw from up to 16 in view (up to 3 of them magic lights, app_magic.c). Default 1 since 2026-12-10 (the user: per pixel
  * up close, per vertex far away); 0 = the old frame-wide pick of 2 to 4 lights, which left most lamps dark. A light fades
@@ -1925,6 +1943,7 @@ static u32 fill_light_sets(OskFrameView *v, f32 dt, OskLightCand *cand_out, u32 
     }
     v->light_sets = on != 0;
     v->light_set_count = 0;
+    for (u32 i = 0; i < OSK_VIEW_LIGHTS; i++) v->light_set_age[i] = 1.f; /* magic and torch lights: settled */
     /* Inside interiors (e.g. Helgen Keep, dungeons: 5 ms CPU, locked 60 FPS), allow up to 12 per-pixel
      * torch/brazier draws so indoor stone corridors match Skyrim's warm torchlight at locked 60 FPS. */
     v->light_set_cap = (v->interior && cap != OSK_LSET_CAP_VERTEX && cap < 12u) ? 12u : cap;
@@ -1959,7 +1978,7 @@ static u32 fill_light_sets(OskFrameView *v, f32 dt, OskLightCand *cand_out, u32 
         }
     }
     /* 3 of the 16 are kept for magic lights, so a spell never pushes a world light out */
-    v->light_set_count = osk_light_slots_update2(&slots, in_view, n_view, OSK_VIEW_LIGHTS - 3u, dt, 1, v->light_set);
+    v->light_set_count = osk_light_slots_update3(&slots, in_view, n_view, OSK_VIEW_LIGHTS - 3u, dt, 1, v->light_set, v->light_set_age);
     return copied;
 }
 
@@ -2063,6 +2082,7 @@ static void apply_fade(OskFrameView *v, f32 fade) {
         v->fog_color[i] *= k;
         v->fog_near_color[i] *= k;
         v->water_mult[i] *= k;
+        v->effect_light[i] *= k;
         v->sun_disc[i] *= k;
         for (int j = 0; j < 4; j++) {
             v->ambient_matrix[i][j] *= k;
@@ -2688,7 +2708,8 @@ static struct {
     OskHudMarker markers[OSK_HUD_MAX_MARKERS];
     char prompt[96], objective[96], enemy[48];
     u32 enemy_ref;
-    f32 enemy_t;
+    f32 enemy_t, enemy_hp; /* seconds since the bar's target last lost health; its health then */
+    f32 con_regen_base[7], con_regen_mod[7]; /* console setav / modav on the player's regen AVs (con_actor_value); base < -1e8 unset */
     OskCombatCapsule caps[64];
     u32 cap_ref[64], cap_n;
     u32 weapon_form, shield_form, offhand_form; /* what the player has in hand */
@@ -2732,6 +2753,7 @@ static struct {
     s8 weapon_skill_av, armor_skill_av;
     f32 raw_armor_rating; /* unscaled ARMO sum before Heavy/Light Armor skill & Juggernaut/Agile Defender perks */
     f32 base_regen[3];    /* player race base regen rates before Recovery / Wind Walker perks */
+    u8 full_light;        /* full light armour on (Wind Walker) */
     u32 skills_rev;
     f32 sneak_xp_t;      /* seconds sneaking unseen near an observer since the last Sneak use */
     f32 hud_fade; /* settings: 1 - HUD opacity */
@@ -2940,6 +2962,7 @@ static void combat_spawn_load(OskAppConfig *cfg) {
 static int cb_dragon_landing(void *user, u32 ref, f32 out[3]);
 static void combat_init(void) {
     memset(&CB, 0, sizeof CB);
+    for (int k = 0; k < 7; k++) CB.con_regen_base[k] = -1e9f;
     osk_combat_gmst_defaults(&CB.gmst);
     osk_combat_killmove_defaults(&s_km_cfg);
     osk_combatants_reset();
@@ -2991,7 +3014,10 @@ static void combat_init(void) {
             "fSneakSoundLosMult", "fSneakRunningMult", "fSneakSizeBase", "fSneakMaxDistance",
             "fSneakActionMult", "fSneakEquippedWeightBase", "fSneakEquippedWeightMult",
             "fSneakExteriorDistanceMult", "fSneakDistanceAttenuationExponent",
-            "fDetectionViewCone", "fDetectionSneakLightMod", "fDetectionNightEyeBonus"
+            "fDetectionViewCone", "fDetectionSneakLightMod", "fDetectionNightEyeBonus",
+            /* not fSneakAlertMod / fSneakSleepMod: Skyrim.esm zeroes them, this score is tuned on the exe's 0.2 / -0.2 */
+            "fSneakSoundsMult", "fSneakLightExteriorMult", "fSneakLightRunMult",
+            "fDetectionActionTimer"
         };
         for (u32 i = 0; i < OSK_ARRAY_COUNT(kStealthGmst); i++) {
             OskRecGmst g;
@@ -3605,6 +3631,7 @@ static void app_crime_calm_guards(void) {
 /* ---- in jail: the player is put at the hold's jail marker and either sleeps the sentence off in the cell's bed or gets
  * out (the door's lock, a way round): then it is an escape, with its own bounty and story event. */
 static void qg_player_moved(void *user, const f32 pos[3], f32 rot_z, u32 world, u32 cell);
+static int fast_travel_hours(const f32 pos[3]);
 static struct { u32 world, cell; f32 pos[3]; u32 out_world, out_cell; f32 out_pos[3]; u8 there, has_out; } s_jail; /* cell + release marker */
 static int app_in_jail(void) { return osk_crime_jail_phase(&s_crime, NULL) == OSK_JAIL_IN_CELL; }
 static int app_jail_find(OskHold hold) { /* s_jail: where the hold's cell is (follow FACT.JAIL XTEL into the cell!) */
@@ -4027,6 +4054,30 @@ static u8 cb_armor_foot_weight(void) {
                 CB.armor_skill_av == OSK_AV_LIGHT_ARMOR ? OSK_FOOT_LIGHT : OSK_FOOT_BARE);
 }
 
+/* Regen (TESV.exe): per second = max * Rate% * RateMult%. Rate = the race's (RACE DATA) + abilities / effects on
+ * HealRate.. (AV 27-29); RateMult = 100 + enchantments, potions, abilities (AV 155-157), stones and blessings, the
+ * Recovery perks (+25 % a rank) and Wind Walker (+50 % stamina in full light armour), all added. In combat health also
+ * goes by CombatHealthRegenMult: the player's PCHealRateCombat (0.7) and e.g. the Argonians' Histskin. Called with the
+ * skills and every few frames (potions start and run out). */
+static void cb_player_regen(const OskInvEnchBonuses *eb, const OskBlessingBonuses *bb) {
+    const f32 base3[3] = {CB.base_regen[0] > 0.f ? CB.base_regen[0] : 0.7f, CB.base_regen[1] > 0.f ? CB.base_regen[1] : 3.f,
+                          CB.base_regen[2] > 0.f ? CB.base_regen[2] : 5.f};
+    const f32 bless3[3] = {bb->health_regen_pct, bb->magicka_regen_pct, bb->stamina_regen_pct};
+    const f32 *cb = CB.con_regen_base, *cm = CB.con_regen_mod; /* the console's base values and modifiers */
+    for (int k = 0; k < 3; k++) {
+        const f32 rb = cb[k] > -1e8f ? cb[k] : base3[k], mb = cb[3 + k] > -1e8f ? cb[3 + k] - 100.f : 0.f;
+        CB.pc.av.rate[k] = fmaxf(0.f, rb + cm[k] + app_magic_player_regen_av(27 + k));
+        CB.pc.av.rate_mult_add[k] = mb + cm[3 + k] + eb->regen_mult_pct[k] + bless3[k] + app_magic_player_regen_av(155 + k);
+    }
+    CB.pc.av.rate_mult_add[1] += 100.f * (osk_perk_magicka_regen_mult(cb_has_perk, NULL) - 1.f);
+    if (CB.full_light && osk_app_has_perk(OSK_PERK_WIND_WALKER)) CB.pc.av.rate_mult_add[2] += 50.f;
+    /* CombatHealthRegenMult: 0 at base; the player's ability PCHealRateCombat raises it to 0.7 */
+    f32 chrm = app_magic_player_regen_av(134);
+    if (chrm <= 0.f && !app_magic_has_ability(0x001031D3u)) chrm = 0.7f; /* (an old save without the ability) */
+    if (cb[6] > -1e8f) chrm = cb[6] + app_magic_player_regen_av(134);
+    osk_av_set_combat_health_regen(&CB.pc.av, fmaxf(0.f, chrm + cm[6]));
+}
+
 static void cb_apply_skills(void) {
     const OskPlayerSkills *sk = app_skills();
     if (!sk) return;
@@ -4181,12 +4232,8 @@ static void cb_apply_skills(void) {
     A.player.armor_weight = worn_weight;
     /* AV 57 = WaterBreathing (was wrongly 62 = JumpingBonus); also honor Argonian passive waterbreathing. */
     A.player.waterbreathing = (u8)(eb.waterbreathing || app_magic_av_bonus(0, 57) > 0.f || (have_rs && rs.water_breathing));
-    /* Regen perks + enchantment/potion/blessing regen multipliers. Wind Walker requires full Light Armor (4 non-shield pieces). */
-    CB.pc.av.rate[0] = fmaxf(0.f, (CB.base_regen[0] > 0.f ? CB.base_regen[0] : CB.pc.av.rate[0]) * (1.f + (eb.regen_mult_pct[0] + bbon.health_regen_pct) * 0.01f));
-    CB.pc.av.rate[1] = fmaxf(0.f, (CB.base_regen[1] > 0.f ? CB.base_regen[1] : 3.f) * osk_perk_magicka_regen_mult(cb_has_perk, NULL) *
-                       (1.f + (eb.regen_mult_pct[1] + bbon.magicka_regen_pct) * 0.01f));
-    const f32 ww = (aco.full_light && osk_app_has_perk(OSK_PERK_WIND_WALKER)) ? 1.5f : 1.f;
-    CB.pc.av.rate[2] = fmaxf(0.f, (CB.base_regen[2] > 0.f ? CB.base_regen[2] : 5.f) * ww * (1.f + (eb.regen_mult_pct[2] + bbon.stamina_regen_pct) * 0.01f));
+    CB.full_light = (u8)aco.full_light;
+    cb_player_regen(&eb, &bbon);
     /* Forward blessing penalties/bonuses to Lockpicking, Barter, Pickpocket, and Inventory UI. */
     osk_ui_lock_set_penalty(bbon.lockpick_penalty_pct);
     osk_ui_set_blessing_mods(bbon.barter_bonus_pct, bbon.pickpocket_penalty_pct, bbon.carry_weight_bonus, bbon.weightless_equipped_armor);
@@ -4209,8 +4256,19 @@ static void combat_shutdown(void) {
 static void cb_essential(OskCombatant *c) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (!qs) return;
-    int ess = (osk_quest_actor_protection(qs, c->ref_id) & (OSK_QACT_ESSENTIAL | OSK_QACT_INVULNERABLE | OSK_QACT_GHOST)) != 0;
+    const u32 p = osk_quest_actor_protection(qs, c->ref_id);
+    int ess = (p & (OSK_QACT_ESSENTIAL | OSK_QACT_INVULNERABLE | OSK_QACT_GHOST)) != 0;
     c->flags = ess ? c->flags | OSK_CBT_F_ESSENTIAL : c->flags & ~(u32)OSK_CBT_F_ESSENTIAL;
+    c->flags = (p & OSK_QACT_PROTECTED) ? c->flags | OSK_CBT_F_PROTECTED : c->flags & ~(u32)OSK_CBT_F_PROTECTED;
+}
+/* What its race's and its own abilities do to its regen (TESV.exe reads the AVs: HealRate.., CombatHealthRegenMult,
+ * HealRateMult..): once, when its spell list is known (it may stream in a few frames after first sight). */
+static void cb_npc_regen(OskCombatant *c) {
+    f32 d[APP_MAGIC_REGEN_AVS];
+    if (c->regen_done || !app_magic_npc_regen(c->ref_id, d)) return;
+    c->regen_done = 1;
+    for (int k = 0; k < 3; k++) c->av.rate[k] = fmaxf(0.f, c->av.rate[k] + d[k]), c->av.rate_mult_add[k] = d[4 + k];
+    osk_av_set_combat_health_regen(&c->av, d[3]); /* the AV's default is 0 */
 }
 /* An NPC on first sight: health and skills at its level (osk_quest_actor_stats), and what it fights with (ATTA): weapon,
  * shield and ammunition, else the race's unarmed damage; hostility comes from osk_quest_actor_hostile (below). */
@@ -4271,6 +4329,10 @@ static OskCombatant *cb_register(u32 ref, u32 npc_id) {
         if (e && atof(e) > 0.0) h *= (f32)atof(e);
     }
     osk_av_init(&c->av, h, st.magicka, st.stamina);
+    if (have_r) { /* RACE DATA regen rates (percent of the maximum a second): creatures differ from the playable races */
+        c->av.rate[0] = fmaxf(0.f, r.regen_health), c->av.rate[1] = fmaxf(0.f, r.regen_magicka), c->av.rate[2] = fmaxf(0.f, r.regen_stamina);
+    }
+    cb_npc_regen(c);
     c->attack.npc_attacker = 1;
     c->attack.unarmed = 1;
     c->attack.weapon_damage = have_r && r.unarmed_damage > 0.f ? r.unarmed_damage : 4.f;
@@ -5455,7 +5517,7 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     }
     if (power && !CB.by_arrow) osk_camera_shake_add(&A.camera, 0.35f, 0.3f); /* his own arm's jolt */
     CB.enemy_ref = c->ref_id;
-    CB.enemy_t = 0.f;
+    CB.enemy_t = 0.f, CB.enemy_hp = c->av.cur[OSK_AV_HEALTH];
     cb_name(CB.cap_ref[i], CB.caps[i].id, CB.enemy, sizeof CB.enemy);
     OSK_LOGI("combat: player hits %08x (%s)%s: %.1f damage -> %.0f/%.0f%s", (unsigned)c->ref_id, CB.enemy,
              power ? " power" : "", (double)r.damage, (double)c->av.cur[0], (double)c->av.base[0], r.killed ? " KILLED" : "");
@@ -5780,9 +5842,36 @@ static void cb_magic_hit(u32 ref, u32 npc_id, const OskMagicHitEvent *e) {
     }
     if (e->hostile) {
         CB.enemy_ref = ref;
-        CB.enemy_t = 0.f;
+        CB.enemy_t = 0.f, CB.enemy_hp = c->av.cur[OSK_AV_HEALTH];
         cb_name(ref, npc_id, CB.enemy, sizeof CB.enemy);
     }
+}
+
+/* The enemy health bar (TESV.exe HUD enemy meter): gone the moment its target dies (its health reads 0); kept while
+ * the target fights the player or keeps losing health; otherwise hidden iEnemyHealthDisplayTime:Interface (2000 ms)
+ * after the last loss, or sooner once the target is more than iEnemyHealthDisplayAngle:Interface (90 deg) off the
+ * player's heading. The target stays chosen, so the bar comes back when it is hurt again. */
+enum { ENEMY_BAR_TIME_MS = 2000, ENEMY_BAR_ANGLE_DEG = 90 };
+static OskCombatant *enemy_bar_target(void) {
+    OskCombatant *en = CB.enemy_ref ? osk_combatant_get(CB.enemy_ref) : NULL;
+    if (!en) return NULL;
+    const f32 hp = en->av.cur[OSK_AV_HEALTH];
+    if ((en->flags & OSK_CBT_F_DEAD) || hp <= 0.f) {
+        CB.enemy_ref = 0;
+        return NULL;
+    }
+    if (hp < CB.enemy_hp) CB.enemy_t = 0.f;
+    CB.enemy_hp = hp;
+    if (en->flags & OSK_CBT_F_IN_COMBAT) return en;
+    if (CB.enemy_t * 1000.f > (f32)ENEMY_BAR_TIME_MS) return NULL;
+    f32 p[3];
+    if (osk_actors_position(CB.enemy_ref, p, NULL)) {
+        f32 d = atan2f(p[0] - A.player.pos[0], p[1] - A.player.pos[1]) - A.player.heading;
+        while (d > 3.14159265f) d -= 6.2831853f;
+        while (d < -3.14159265f) d += 6.2831853f;
+        if (fabsf(d) * 57.29578f > (f32)ENEMY_BAR_ANGLE_DEG) return NULL;
+    }
+    return en;
 }
 
 /* autoplay (emulator captures without a controller): 3rd person, walk to the nearest live actor, fight */
@@ -5792,8 +5881,8 @@ static void cb_autoplay(OskInput *in, f32 dt) {
     in->buttons = in->pressed = 0;
     in->lx = in->ly = in->rx = in->ry = 0.f;
     if (DR.phase != OSK_APP_TRANSITION_NONE) return;
-    if (app_magic_autoplay() == 2) { /* automagic showcase: raise hands right away, stay in 1st person facing forward */
-        A.camera.mode = OSK_CAMERA_FIRST;
+    if (app_magic_autoplay() == 2) { /* automagic showcase: raise hands right away, stay in 1st (showcase3: 3rd) person facing forward */
+        A.camera.mode = app_magic_showcase_third() ? OSK_CAMERA_THIRD : OSK_CAMERA_FIRST;
         A.camera.pitch = -0.04f;
         if (!CB.pc.weapon_drawn && CB.pc.action == OSK_BODY_ACT_NONE) in->buttons = in->pressed = A.settings.btn_ready;
         return;
@@ -6089,6 +6178,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
             cb_apply_skills();
             osk_blessings_compute(&s_bless, !DR.interior && A.env_ok && A.env_state.hour >= 5.f && A.env_state.hour <= 19.f, &frame_bbon);
         }
+        if ((CB.frame % 10u) == 3) cb_player_regen(&eb, &frame_bbon);
         app_magic_set_frame_mods(CB.pc.in_combat, frame_bbon.shout_cooldown_mult, frame_bbon.restoration_mag_pct, frame_bbon.illusion_mag_pct);
         memset(&mf, 0, sizeof mf);
         mf.dt = frozen ? 0.f : dt;
@@ -6235,6 +6325,14 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         if (!c) continue;
         f32 dx = CB.caps[i].feet[0] - A.player.pos[0], dy = CB.caps[i].feet[1] - A.player.pos[1], d = sqrtf(dx * dx + dy * dy);
         int alive = !(c->flags & OSK_CBT_F_DEAD);
+        if (!alive && c->av.cur[0] <= 0.f && !osk_actors_is_dead(c->ref_id) && osk_actors_command(c->ref_id, OSK_ACTOR_CMD_DIE)) {
+            /* bled out (Hack and Slash / Limbsplitter, osk_combatants_update): it falls now, as from the blow itself */
+            osk_dialogue_bark(c->ref_id, OSK_FOURCC('D', 'E', 'T', 'H'), 1);
+            CB.kills++;
+            osk_stat_record_kill(app_classify_kill(CB.cap_ref[i], CB.caps[i].id, CB.cap_dragon[i]));
+            app_magic_try_capture_soul(c->ref_id, CB.caps[i].id);
+            quest_on_kill(c->ref_id, 0x14u);
+        }
         if (alive && osk_combatant_paralyzed(c)) {
             if (c->target) { osk_actors_set_combat_target(c->ref_id, NULL, 0.f); c->target = 0; }
             if (c->flags & OSK_CBT_F_IN_COMBAT) engaged_count++;
@@ -6252,6 +6350,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
             if (range > 0.f) c->flags |= OSK_CBT_F_HOSTILE;
             c->aggro = (u16)range;
         }
+        if (alive && !c->regen_done && ((CB.frame + i) % 15u) == 7) cb_npc_regen(c);
         if (alive && (c->flags & OSK_CBT_F_IN_COMBAT) && ((CB.frame + i) % 15u) == 0) { /* T-QUEST7: beaten: bleedout */
             OskQuestSys *qs = osk_quest_app_sys();
             cb_essential(c);
@@ -6358,7 +6457,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     else if (activation_off()) CB.prompt[0] = 0;
     else if (!items_prompt()[0] && talk_prompt(CB.prompt, sizeof CB.prompt)) {}
     else snprintf(CB.prompt, sizeof CB.prompt, "%s", items_prompt()); /* I1: take / open / search, or a pickup notice */
-    OskCombatant *en = CB.enemy_t < 6.f ? osk_combatant_get(CB.enemy_ref) : NULL;
+    OskCombatant *en = enemy_bar_target();
     {
         OskQuestSys *qs = osk_quest_app_sys();
         if (qs && (CB.frame % 15u) == 0) quest_notes_poll(qs);
@@ -7395,12 +7494,17 @@ static void qg_player_moved(void *user, const f32 pos[3], f32 rot_z, u32 world, 
         osk_trace("ui", "new game load (%s)", s_ng_load ? "loading screen" : "no such location");
         if (s_ng_load) return;
     }
+    /* Game.FastTravel (the carriages): the hours of the road pass, and it saves on arrival as the map's does */
+    const int fast = osk_quest_fast_travelling(osk_quest_app_sys());
+    if (fast) for (int i = fast_travel_hours(pos); i > 0; i--) osk_app_hour_passes(0, 0, 0);
     if (cell == here_cell && (cell || world == here_world)) { /* same space: place the player there */
         osk_app_teleport(pos, rot_z);
+        if (fast) osk_save_request_autosave(OSK_AUTOSAVE_TRAVEL);
         OSK_LOGI("quest: player MoveTo (%.0f %.0f %.0f) here", (double)pos[0], (double)pos[1], (double)pos[2]);
         return;
     }
     OskResult r = osk_app_travel(cell ? 0 : world, cell, pos, rot_z);
+    if (r == OSK_OK && fast) DR.save_on_arrival = OSK_AUTOSAVE_TRAVEL;
     OSK_LOGI("quest: player MoveTo (%.0f %.0f %.0f) world %08x cell %08x: %s", (double)pos[0], (double)pos[1],
              (double)pos[2], (unsigned)world, (unsigned)cell, r == OSK_OK ? "travel" : "no such location");
 }
@@ -8717,6 +8821,7 @@ static void qg_directives(f32 dt) {
     memcpy(QG.directed, now, nnow * sizeof(u32));
     QG.ndirected = nnow;
 }
+static u8 s_save_hurry; /* a save waits for the quests still starting (osk_app_save_settled) */
 static int s_quest_pristine; /* 1 after fresh quest_step(-1) until first play/start -> avoids 441 ms first-New-Game freeze */
 static void items_quest_hook(OskQuestSys *qs);
 void osk_app_new_game(int intro) {
@@ -10203,7 +10308,9 @@ static void quest_step(f32 dt, const OskInput *in) {
     quest_world_frame(); /* Q3 */
     /* starting quests of their own (a new place: dozens of searches through the whole game's references) is let have a
      * good part of a loading screen's frames and little of the game's */
-    if (osk_quest_app_sys()) osk_quest_sys_set_start_slice(osk_quest_app_sys(), DR.phase != OSK_APP_TRANSITION_NONE ? 4000u : 300u);
+    if (s_save_hurry && (!osk_quest_app_sys() || !osk_quest_starts_pending(osk_quest_app_sys()))) s_save_hurry = 0;
+    if (osk_quest_app_sys())
+        osk_quest_sys_set_start_slice(osk_quest_app_sys(), DR.phase != OSK_APP_TRANSITION_NONE || s_save_hurry ? 4000u : 300u);
     osk_quest_update(dt, A.player.pos, DR.phase != OSK_APP_TRANSITION_NONE ? 1500u : 800u);
     if (s_door_held_t > 0.f) s_door_held_t -= dt;
     if (s_default_act && s_door_held_t > 0.f && s_default_act == s_door_held.ref_form_id && DR.phase == OSK_APP_TRANSITION_NONE) {
@@ -11955,6 +12062,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     wc.tree_far_cells = A.quality.tree_far_cells;
     if (A.quality.tree_far_density > 0.0f) wc.tree_far_density = A.quality.tree_far_density;
     if (A.quality.fade_range_mult > 0.0f) wc.fade_range_mult = A.quality.fade_range_mult;
+    if (A.quality.fade_items_rel > 0.0f) wc.fade_range_mult_items = 5.0f * A.quality.fade_items_rel; /* world: relative to 5 */
     wc.min_screen_px = A.quality.min_screen_px;
     for (int k = 0; k < 3; k++)
         if (cfg->lod_switch_cells[k] > 0.0f) wc.lod_switch_cells[k] = cfg->lod_switch_cells[k];
@@ -12070,7 +12178,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
             osk_ui_set_quantity_threshold(ini->inventory_ask_quantity_at);
             OskAutosaveConfig ac = {
                 !ini->disable_auto_save, ini->save_on_rest, ini->save_on_wait,
-                ini->save_on_travel, ini->save_on_pause, ini->autosave_every_x_mins
+                ini->save_on_travel, ini->save_on_pause, ini->autosave_every_x_mins, ini->player_health_save_on_pause_limit
             };
             osk_save_autosave_configure(&ac);
         }
@@ -12122,6 +12230,8 @@ void osk_app_teleport(const f32 pos[3], f32 heading) {
     osk_player_place(&A.player, p, heading);
     A.camera.yaw = heading;
 }
+
+int osk_app_ground_pending(void) { return A.snap_pending; }
 
 void osk_app_set_free_camera(int on) {
     if (on && A.camera.mode != OSK_CAMERA_FREE) {
@@ -12329,10 +12439,13 @@ const OskUiLocalMap *osk_app_local_map(void) {
     return &L;
 }
 
-OskResult osk_app_fast_travel(u32 world, const f32 pos[3], f32 heading) {
+/* The hours a fast travel to pos takes: a run of 370 units a second at the game's timescale of 20 */
+static int fast_travel_hours(const f32 pos[3]) {
     const f32 dx = pos[0] - A.frame.map_pos[0], dy = pos[1] - A.frame.map_pos[1];
-    /* a run of 370 units a second at the game's timescale of 20 */
-    const int hours = (int)(sqrtf(dx * dx + dy * dy) / 370.f * 20.f / 3600.f + 0.5f);
+    return (int)(sqrtf(dx * dx + dy * dy) / 370.f * 20.f / 3600.f + 0.5f);
+}
+OskResult osk_app_fast_travel(u32 world, const f32 pos[3], f32 heading) {
+    const int hours = fast_travel_hours(pos);
     Travel d;
     memset(&d, 0, sizeof d);
     d.world = world ? world : DR.cur_world;
@@ -12350,6 +12463,7 @@ OskResult osk_app_fast_travel(u32 world, const f32 pos[3], f32 heading) {
     }
     osk_mount_fast_travel_transfer(&s_mount, pos, heading);
     travel_begin_ex(&d, FAST_TRAVEL_FADE_S, 0.f, FAST_TRAVEL_FADE_S);
+    DR.save_on_arrival = OSK_AUTOSAVE_TRAVEL;
     for (int i = 0; i < hours; i++) osk_app_hour_passes(0, 0, 0);
     return OSK_OK;
 }
@@ -13421,6 +13535,13 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         if (!frozen) osk_player_update(&A.player, &none, dt, A.col);
     } else {
         scol_update(A.camera.pos);
+        if (A.snap_pending && !DR.interior) { /* a teleport under the free camera (capture tours): the player lands too */
+            col_update(A.player.pos, 0);
+            if (snap_to_ground(A.player.pos)) {
+                osk_player_place(&A.player, A.player.pos, A.player.heading);
+                A.snap_pending = 0;
+            }
+        }
         osk_camera_free_move(&A.camera, in, dt);
     }
     osk_camera_frame_view(&A.camera, &F->view);
@@ -13456,6 +13577,8 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
             if ((A.frame_index & 3u) == 0u || s_last_luma < 0.f) s_last_luma = osk_gfx_screen_luma();
             shown = s_last_luma >= 0.f ? s_last_luma / (1.f - fade_now) : s_last_luma;
 #endif
+            s_exp_probe[1] = shown;
+            s_exp_probe[2] = (f32)F->view.light_set_count;
             if (shown >= 0.f) {
                 osk_env_measured(&A.env, &A.env_state, shown, dt);
             } else {
@@ -13965,8 +14088,17 @@ static int env_weather_index(u32 form, u32 *out) {
     return 1;
 }
 
+int osk_app_save_settled(void) {
+    const OskQuestSys *qs = osk_quest_app_sys();
+    const int settled = !qs || !osk_quest_starts_pending(qs);
+    s_save_hurry = (u8)!settled;
+    return settled;
+}
+
 u32 osk_app_save_state(void *buf, u32 cap, const OskSaveMeta *meta_in, OskAppSaveExtraFn extra, void *user) {
-    u64 t0 = osk_time_us();
+    u64 t0 = osk_time_us(), tp = t0;
+    u32 us[10] = {0}; /* where the time goes: base, quest, combat, items, magic, chargen, skills, stats+world, wsta, extra */
+#define SAVE_LAP(i) do { const u64 tn = osk_time_us(); us[i] = (u32)(tn - tp); tp = tn; } while (0)
     OskSaveWriter w;
     osk_save_writer_init(&w, buf, cap);
     /* mid-door: save the destination (the switch has not happened yet) or the arrival */
@@ -14003,20 +14135,31 @@ u32 osk_app_save_state(void *buf, u32 cap, const OskSaveMeta *meta_in, OskAppSav
         memcpy(e.scroll, A.env.scroll, sizeof e.scroll);
         osk_save_put(&w, OSK_SAVE_CHUNK_ENV, 1, &e, sizeof e);
     }
+    SAVE_LAP(0);
     OskQuestSys *qs = osk_quest_app_sys();
+    const u32 starting = qs ? osk_quest_starts_pending(qs) : 0; /* osk_quest_save finishes them first */
+    u32 qcrc = 0;
     if (qs) {
         u32 room = 0;
         u8 *dst = osk_save_begin(&w, OSK_SAVE_CHUNK_QUEST, 1, &room);
         u32 n = dst ? osk_quest_save(qs, dst, room) : 0;
         if (!n) OSK_LOGE("app: quest state does not fit the save buffer (%u bytes left)", (unsigned)room);
-        osk_save_end(&w, n);
+        const u64 tc = osk_time_us();
+        osk_save_end(&w, n); /* (the chunk's CRC) */
+        qcrc = (u32)(osk_time_us() - tc);
         if (!n) w.overflow = 1;
     }
+    SAVE_LAP(1);
     combat_save(&w); /* A1: ACTR + CMBT */
+    SAVE_LAP(2);
     items_save(&w);  /* I1: INVT + WITM + LOOT */
+    SAVE_LAP(3);
     app_magic_save(&w); /* M1: MAGC */
+    SAVE_LAP(4);
     app_chargen_save(&w); /* T-CHARGEN: CHGN (the player's look) */
+    SAVE_LAP(5);
     app_skills_save(&w); /* T-SKILLS: SKIL (skills, skill XP, level) */
+    SAVE_LAP(6);
     {
         u32 n;
         const s32 *st = osk_stats_data(&n);
@@ -14034,8 +14177,12 @@ u32 osk_app_save_state(void *buf, u32 cap, const OskSaveMeta *meta_in, OskAppSav
         osk_mount_save_fill(&s_mount, &ms);
         osk_save_put(&w, OSK_SAVE_CHUNK_MOUNT, OSK_MOUNT_SAVE_VERSION, &ms, (u32)sizeof ms);
     }
+    SAVE_LAP(7);
     wsta_save(&w); /* WSTA: gates, pillars, what glides; the summoned creature; the seat */
+    SAVE_LAP(8);
     if (extra) extra(user, &w);
+    SAVE_LAP(9);
+#undef SAVE_LAP
     OskSaveMeta m;
     memset(&m, 0, sizeof m);
     if (meta_in) m = *meta_in;
@@ -14046,9 +14193,104 @@ u32 osk_app_save_state(void *buf, u32 cap, const OskSaveMeta *meta_in, OskAppSav
     m.game_hour = A.env_ok ? (f32)A.env.hour : A.frame.hour;
     m.game_day = A.env_ok ? A.env.day : 0;
     u32 size = osk_save_finish(&w, &m);
-    OSK_LOGI("app: save state %u bytes (%u chunks) in %u us%s", (unsigned)size, (unsigned)w.chunks,
-             (unsigned)(osk_time_us() - t0), size ? "" : " - BUFFER TOO SMALL");
+    OSK_LOGI("app: save state %u bytes (%u chunks) in %u us%s (base %u quest %u [%u starting, crc %u] combat %u items %u magic %u "
+             "chargen %u skills %u world %u wsta %u extra %u)", (unsigned)size, (unsigned)w.chunks, (unsigned)(osk_time_us() - t0),
+             size ? "" : " - BUFFER TOO SMALL", us[0], us[1], (unsigned)starting, (unsigned)qcrc, us[2], us[3], us[4], us[5], us[6], us[7], us[8], us[9]);
     return size;
+}
+
+/* Load check (Vita loadsave.txt, osk-sim "load"): a loaded save is serialised again and its chunks compared with the
+ * file's. What the load applies at once (quests and the script VM, inventory, world items, containers, magic, look,
+ * skills, stats) is compared right after osk_app_load_state; where the player is (LOCN, PLYR position) and the actors
+ * (ACTR, CMBT) once the travel has switched there. "load check: ... ok" / "DIFFERS" lines in the log. */
+typedef struct LoadSig { u32 fourcc, size, crc; } LoadSig; /* ACTR, CMBT: only the part a load keeps */
+static struct {
+    u8 on, at_switch;
+    u32 n;
+    LoadSig c[48];
+    SaveLocation loc;
+    f32 pos[3];
+} LCK;
+void osk_app_load_check(int on) { LCK.on = (u8)(on != 0); }
+static u32 load_sigs(const void *data, u32 size, LoadSig *out, u32 cap) {
+    OskSaveImage img;
+    if (osk_save_parse(data, size, &img) != OSK_OK) return 0;
+    u32 off = sizeof(OskSaveHeader), n = 0;
+    for (u32 i = 0; i < img.hdr->chunk_count && n < cap; i++) {
+        OskSaveChunk c;
+        memcpy(&c, img.base + off, sizeof c);
+        out[n].fourcc = c.fourcc, out[n].size = c.size, out[n].crc = c.crc;
+        const u8 *pl = img.base + off + sizeof c;
+        u32 keep = 0;
+        if (c.fourcc == OSK_SAVE_CHUNK_ACTORS && c.size >= 16u) { /* who is dead (positions: the actors move on) */
+            u32 nd;
+            memcpy(&nd, pl + 8, 4);
+            keep = 16u + nd * 4u <= c.size ? 8u + nd * 4u : 0u, pl += 8;
+        } else if (c.fourcc == OSK_SAVE_CHUNK_COMBAT && c.size >= sizeof(SaveCombat)) {
+            keep = (u32)offsetof(SaveCombat, combatant_count); /* the player's; NPC fights do not resume across a load */
+        }
+        if (keep) out[n].size = keep, out[n].crc = osk_crc32(0, pl, keep);
+        n++;
+        off += (u32)sizeof c + ((c.size + (OSK_SAVE_ALIGN - 1)) & ~(u32)(OSK_SAVE_ALIGN - 1));
+    }
+    return n;
+}
+static const char *load_cc(u32 fourcc, char out[5]) {
+    memcpy(out, &fourcc, 4);
+    out[4] = 0;
+    return out;
+}
+/* Serialises the state now and compares the chunks `only` with the loaded file's. */
+static u32 load_check_size;
+/* Where two chunks first differ (-1: the same over the shorter one). */
+static s32 load_first_diff(const void *a, u32 asz, const void *b, u32 bsz, u32 fourcc) {
+    OskSaveImage ia, ib;
+    if (osk_save_parse(a, asz, &ia) != OSK_OK || osk_save_parse(b, bsz, &ib) != OSK_OK) return -1;
+    u32 na = 0, nb = 0;
+    const u8 *pa = (const u8 *)osk_save_find(&ia, fourcc, &na, NULL), *pb = (const u8 *)osk_save_find(&ib, fourcc, &nb, NULL);
+    if (!pa || !pb) return -1;
+    for (u32 i = 0; i < na && i < nb; i++)
+        if (pa[i] != pb[i]) return (s32)i;
+    return -1;
+}
+static const void *s_load_file; /* the loaded image, while osk_app_load_state runs */
+static void load_check_compare(const char *when, const u32 *only, u32 nonly) {
+    const u32 cap = load_check_size * 2u + (256u << 10);
+    u8 *buf = (u8 *)malloc(cap);
+    if (!buf) return;
+    const u32 n = osk_app_save_state(buf, cap, NULL, NULL, NULL);
+    LoadSig now[48];
+    const u32 nn = n ? load_sigs(buf, n, now, OSK_ARRAY_COUNT(now)) : 0;
+    u32 same = 0, diff = 0;
+    char cc[5], list[160] = "";
+    for (u32 k = 0; k < nonly; k++) {
+        const LoadSig *a = NULL, *b = NULL;
+        for (u32 i = 0; i < LCK.n; i++) if (LCK.c[i].fourcc == only[k]) a = &LCK.c[i];
+        for (u32 i = 0; i < nn; i++) if (now[i].fourcc == only[k]) b = &now[i];
+        if (!a && !b) continue;
+        const int ok = a && b && a->size == b->size && a->crc == b->crc;
+        same += (u32)ok, diff += (u32)!ok;
+        const size_t l = strlen(list);
+        snprintf(list + l, sizeof list - l, " %s %s", load_cc(only[k], cc), ok ? "=" : "DIFFERS");
+        if (!ok) OSK_LOGW("load check: %s chunk %s: file %u bytes crc %08x, now %u bytes crc %08x, first difference at byte %d", when,
+                          cc, a ? a->size : 0u, a ? a->crc : 0u, b ? b->size : 0u, b ? b->crc : 0u,
+                          s_load_file && n ? (int)load_first_diff(s_load_file, load_check_size, buf, n, only[k]) : -1);
+    }
+    free(buf);
+    OSK_LOGI("load check: %s: %u chunks as saved, %u differ:%s -> %s", when, same, diff, list, diff ? "DIFFERS" : "ok");
+}
+static void load_check_switch(void) {
+    if (!LCK.at_switch) return;
+    LCK.at_switch = 0;
+    const SaveLocation l = {DR.cur_world, DR.interior ? DR.interior_cell : 0};
+    const f32 dx = A.player.pos[0] - LCK.pos[0], dy = A.player.pos[1] - LCK.pos[1], dz = A.player.pos[2] - LCK.pos[2];
+    const f32 d = sqrtf(dx * dx + dy * dy + dz * dz);
+    const int ok = l.world == LCK.loc.world && l.interior_cell == LCK.loc.interior_cell && d < 1.f;
+    OSK_LOGI("load check: arrival: world %08x interior %08x (saved %08x %08x), player %.1f %.1f %.1f, %.2f units from the saved "
+             "place -> %s", (unsigned)l.world, (unsigned)l.interior_cell, (unsigned)LCK.loc.world, (unsigned)LCK.loc.interior_cell,
+             (double)A.player.pos[0], (double)A.player.pos[1], (double)A.player.pos[2], (double)d, ok ? "ok" : "DIFFERS");
+    static const u32 kArrive[] = {OSK_SAVE_CHUNK_ACTORS, OSK_SAVE_CHUNK_COMBAT}; /* the actors come back with the cell */
+    load_check_compare("arrival", kArrive, OSK_ARRAY_COUNT(kArrive));
 }
 
 OskResult osk_app_load_state(const void *data, u32 size) {
@@ -14142,6 +14384,19 @@ OskResult osk_app_load_state(const void *data, u32 size) {
         A.camera.mode = p.cam_mode == OSK_CAMERA_THIRD ? OSK_CAMERA_THIRD : OSK_CAMERA_FIRST;
     }
     if (d.interior_cell) DR.cur_world = d.world; /* exterior world to return to (travel_switch keeps it for interiors) */
+    if (LCK.on) { /* everything but where the player is has been applied: compare it now */
+        static const u32 kNow[] = {OSK_SAVE_CHUNK_QUEST, OSK_SAVE_CHUNK_INVENTORY, OSK_SAVE_CHUNK_WORLD_ITEMS, OSK_SAVE_CHUNK_LOOT,
+                                   OSK_SAVE_CHUNK_MAGIC, OSK_CG_SAVE_CHUNK, OSK_SKILLS_SAVE_CHUNK, OSK_SKILLS_PERK_CHUNK,
+                                   OSK_STATS_CHUNK};
+        LCK.n = load_sigs(data, size, LCK.c, OSK_ARRAY_COUNT(LCK.c));
+        load_check_size = size;
+        LCK.loc = l;
+        memcpy(LCK.pos, p.pos, sizeof LCK.pos);
+        s_load_file = data;
+        load_check_compare("applied", kNow, OSK_ARRAY_COUNT(kNow));
+        s_load_file = NULL;
+        LCK.at_switch = 1;
+    }
     travel_begin_ex(&d, LOAD_GAME_FADE_S, 0.f, MIN_LOAD_FADE_IN_S);
     DR.t = DR.fade_out_s + DR.fade_wait_s; /* the menu already covered the screen: switch on the next frame */
     OSK_LOGI("app: loading save (%u bytes) -> %s %08x at %.0f %.0f %.0f, parse+apply %u us", (unsigned)size,
@@ -14287,7 +14542,34 @@ static int con_actor_value(void *u, u32 ref, int op, const char *name, f32 val, 
         if (strcasecmp(name, attr[i])) continue;
         if (op == 1 || op == 3) av->base[i] = av->cur[i] = fmaxf(1.f, val);
         else if (op == 2) av->base[i] = fmaxf(1.f, av->base[i] + val), av->cur[i] = fmaxf(0.f, av->cur[i] + val);
+        else if (op == 4) osk_av_damage(av, i, val, &CB.gmst); /* DamageActorValue: the maximum stays, regen waits as for a blow */
+        else if (op == 5) av->cur[i] = fminf(av->base[i], av->cur[i] + fmaxf(0.f, val));
+        if (op == 4 && i == 0 && av->cur[0] <= 0.f) {
+            if (pc) osk_pcombat_kill(&CB.pc);
+            else if (c) cb_out_of_health(c);
+        }
         if (out) *out = av->cur[i];
+        return 1;
+    }
+    /* the regeneration AVs, as Skyrim's console has them (setav healrate 0 ...) */
+    static const char *const regen[7] = {"healrate", "magickarate", "staminarate", "healratemult", "magickaratemult", "staminaratemult",
+                                         "combathealthregenmult"};
+    for (int i = 0; av && i < 7; i++) {
+        if (strcasecmp(name, regen[i])) continue;
+        const int k = i % 3;
+        if (op >= 4) return 0; /* (no damage to a rate) */
+        if (pc) {
+            if (op == 1 || op == 3) CB.con_regen_base[i] = val, CB.con_regen_mod[i] = 0.f;
+            else if (op == 2) CB.con_regen_mod[i] += val;
+            /* (cb_player_regen takes it within 10 frames) */
+        } else if (op) { /* an NPC keeps what it is given (its abilities were added once, cb_npc_regen) */
+            f32 *f = i < 3 ? &av->rate[k] : i < 6 ? &av->rate_mult_add[k] : &av->combat_health_regen_mult;
+            const f32 cur = i < 3 ? av->rate[k] : i < 6 ? 100.f + av->rate_mult_add[k] : av->combat_health_regen_mult;
+            const f32 nv = op == 2 ? cur + val : val;
+            *f = i < 3 ? fmaxf(0.f, nv) : i < 6 ? nv - 100.f : fmaxf(0.f, nv);
+            if (i == 6) osk_av_set_combat_health_regen(av, av->combat_health_regen_mult);
+        }
+        if (out) *out = i < 3 ? av->rate[k] : i < 6 ? 100.f + av->rate_mult_add[k] : av->combat_health_regen_mult;
         return 1;
     }
     return 0;

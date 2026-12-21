@@ -109,6 +109,7 @@ int app_magic_equip_shout(u32 shout); /* into the voice slot when the player can
 void app_magic_set_race(u32 race); /* updates racial resistances, powers, abilities, and racial starting spell */
 void app_magic_new_game(u32 race); /* resets known/equipped spells to NPC_ Player + race starting spells */
 int app_magic_autoplay(void); /* automagic.txt present */
+int app_magic_showcase_third(void); /* automagic.txt "showcase3": the showcase in 3rd person */
 /* Raw pad -> casting state. Runs on the (possibly autoplay) input before osk_pcombat_filter_input: removes the
  * attack / block bits of spell hands and the SQUARE hold, injects the draw press on a SQUARE tap, owns all input while
  * the menu is open. autoplay: scripted input (G1 autocombat), SQUARE passes through untouched. */
@@ -139,6 +140,12 @@ struct OskPerkOwner;
 void app_magic_set_perks(const struct OskPerkOwner *o);
 f32 app_magic_ward_absorb(f32 incoming_damage, int *ward_broke, f32 *magicka_restored);
 f32 app_magic_av_bonus(u32 target, s32 skyrim_av);
+/* Regen AVs an NPC's race and own abilities change, in this order: HealRate, MagickaRate, StaminaRate,
+ * CombatHealthRegenMult, HealRateMult, MagickaRateMult, StaminaRateMult. 0 while its spell list is still on the way. */
+#define APP_MAGIC_REGEN_AVS 7
+int app_magic_npc_regen(u32 ref, f32 out[APP_MAGIC_REGEN_AVS]);
+/* The player's own abilities and magic effects on one of those AVs (stones and blessings come through OskBlessings). */
+f32 app_magic_player_regen_av(s32 skyrim_av);
 /* Player only: app_magic_av_bonus without what stones, shrines, the base diseases and vampire / werewolf abilities give:
  * use this one wherever the OskBlessings bonuses are added as well, else those count twice. */
 f32 app_magic_av_bonus_own(s32 skyrim_av);

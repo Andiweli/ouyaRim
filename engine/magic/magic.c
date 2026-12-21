@@ -22,10 +22,12 @@ void osk_magic_gmst_defaults(OskMagicGmst *g) {
     g->light_side = -28.f;
     g->light_height = -60.f;
     g->magicka_regen_delay = 0.5f;
+    g->health_regen_delay = g->stamina_regen_delay = 0.5f;
+    g->regen_delay_max = 5.f;
     g->dual_cost_mult = 2.8f;
     g->dual_effect_mult = 2.2f;
     g->dual_time_mult = 1.f;
-    g->ward_angle = 120.f;
+    g->ward_angle = 90.f; /* TESV.exe default (no Skyrim.esm record) */
     g->npc_cost_mult = 0.5f;
     g->npc_cost_base = 0.005f;
     g->npc_cost_scale = 0.5f;
@@ -60,6 +62,8 @@ static const MGmstField kFields[] = {
     {"fMagicLightSideOffset", offsetof(OskMagicGmst, light_side)},
     {"fMagicLightHeightOffset", offsetof(OskMagicGmst, light_height)},
     {"fDamagedMagickaRegenDelay", offsetof(OskMagicGmst, magicka_regen_delay)},
+    {"fDamagedHealthRegenDelay", offsetof(OskMagicGmst, health_regen_delay)},
+    {"fDamagedStaminaRegenDelay", offsetof(OskMagicGmst, stamina_regen_delay)},
     {"fMagicDualCastingCostMult", offsetof(OskMagicGmst, dual_cost_mult)},
     {"fMagicDualCastingEffectivenessBase", offsetof(OskMagicGmst, dual_effect_mult)},
     {"fMagicDualCastingTimeMult", offsetof(OskMagicGmst, dual_time_mult)},
@@ -199,11 +203,16 @@ static int av_index(s32 av) {
     return av == OSK_AVI_HEALTH ? OSK_AV_HEALTH : av == OSK_AVI_MAGICKA ? OSK_AV_MAGICKA : av == OSK_AVI_STAMINA ? OSK_AV_STAMINA : -1;
 }
 
+/* fDamaged<AV>RegenDelay of the running OskMagic (set by osk_magic_init) */
+static f32 s_dmg_delay[3] = {0.5f, 0.5f, 0.5f}, s_dmg_delay_max = 5.f;
+
 void osk_magic_init(OskMagic *m, const OskMagicHooks *hooks, const OskMagicGmst *g) {
     memset(m, 0, sizeof *m);
     if (hooks) m->hooks = *hooks;
     if (g) m->gmst = *g;
     else osk_magic_gmst_defaults(&m->gmst);
+    s_dmg_delay[0] = m->gmst.health_regen_delay, s_dmg_delay[1] = m->gmst.magicka_regen_delay;
+    s_dmg_delay[2] = m->gmst.stamina_regen_delay, s_dmg_delay_max = m->gmst.regen_delay_max;
     m->words_known = 1;
     m->dual_sync_hand = -1;
     m->rng = 0x6D2B79F5u;
@@ -442,7 +451,7 @@ f32 osk_magic_ward_absorb_dir(OskMagic *m, f32 incoming_damage, const f32 travel
             f32 fwd_x = sinf(m->caster_heading), fwd_y = cosf(m->caster_heading);
             /* Incoming spell travels along travel_dir, so direction from player toward source is -travel_dir. */
             f32 dot = (fwd_x * (-travel_dir[0]) + fwd_y * (-travel_dir[1])) / hlen;
-            f32 half_deg = (m->gmst.ward_angle > 0.f ? m->gmst.ward_angle : 120.f) * 0.5f;
+            f32 half_deg = (m->gmst.ward_angle > 0.f ? m->gmst.ward_angle : 90.f) * 0.5f;
             if (dot < cosf(half_deg * 0.017453293f)) return incoming_damage;
         }
     }
@@ -659,7 +668,11 @@ static f32 hurt(OskMagicTargetInfo *ti, int avi, f32 amount, u8 *killed) {
     if (after < 0.f) after = 0.f;
     if (avi == OSK_AV_HEALTH && ti->essential && after < 1.f) after = before < 1.f ? before : 1.f;
     ti->av->cur[avi] = after;
-    if (ti->av->delay[avi] < 0.5f) ti->av->delay[avi] = 0.5f; /* fDamaged<AV>RegenDelay (combat GMST default) */
+    if (avi < 3) { /* TESV.exe: fDamaged<AV>RegenDelay; Health only for who does not mend in combat (NPCs, not the player) */
+        f32 d = avi == OSK_AV_HEALTH && ti->av->combat_health_regen_set && ti->av->combat_health_regen_mult != 0.f ? 0.f : s_dmg_delay[avi];
+        if (s_dmg_delay_max > 0.f && d > s_dmg_delay_max) d = s_dmg_delay_max;
+        if (ti->av->delay[avi] < d) ti->av->delay[avi] = d;
+    }
     if (avi == OSK_AV_HEALTH && before > 0.f && after <= 0.f && killed) *killed = 1;
     return avi == OSK_AV_HEALTH ? before - after : 0.f;
 }

@@ -37,6 +37,7 @@
 #include "app/app_magic.h"
 #include "ui/ui.h"
 #include "ui/menu_art.h"
+#include "game/player_body.h"
 #include "ui/ui_console.h"
 #include "app/people.h"
 #include "app/route.h"
@@ -659,6 +660,8 @@ static int save_test(const char *dir, int realtime, int frames) {
  *   set Q S          sets a stage                                       tp X Y Z H    puts the player there (same space)
  *   killfoes R       kills what is hostile within R of the player       activate REF  the player uses a ref (hex)
  *   save FILE        writes a save                                      dump R        logs the actors within R
+ *   autosave FILE    writes a save once no quest is still starting (10 s at most), as the Vita's autosaves do
+ *   load FILE        loads a save and checks it ("load check:" lines: the state serialised again against the file's chunks)
  *   walk T           the player walks straight on for T seconds
  *   hostiles IN OUT  who attacks the player, for every actor of the CSV IN (ref,base,npc,... as actors_placements.csv):
  *                    OUT gets "ref,range" (0: it leaves the player alone), tests against the game's own records
@@ -666,13 +669,14 @@ static int save_test(const char *dir, int realtime, int frames) {
  *   console LINE     a console command                                  reload FILE  waits for the player to die, then for the
  *                                                                       death camera to end, then loads FILE
  *   bag              what the player carries: form, count, name, value, weight
- *   limit T          every wait gives up after T seconds                quit          ends the run */
+ *   limit T          every wait gives up after T seconds                quit          ends the run
+ *   av               prints the player's health, magicka, stamina (HOST av t=...) */
 static int s_script_walks; /* the player walks straight on */
 static int sim_script(const OskAppFrame *F, f32 dt) {
     static FILE *f;
     static int init, have;
     static char line[256];
-    static f32 waited, limit = 1e9f;
+    static f32 waited, limit = 1e9f, clock;
     if (!init) {
         init = 1;
         const char *e = getenv("OSK_SIM_SCRIPT");
@@ -680,7 +684,7 @@ static int sim_script(const OskAppFrame *F, f32 dt) {
     }
     OskQuestSys *qs = osk_quest_app_sys();
     if (!f || !F || !qs) return 0;
-    waited += dt;
+    waited += dt, clock += dt;
     for (int guard = 0; guard < 64; guard++) {
         if (!have) {
             do if (!fgets(line, sizeof line, f)) { fclose(f); f = NULL; return 0; } while (line[0] == '#' || line[0] == '\n');
@@ -704,7 +708,12 @@ static int sim_script(const OskAppFrame *F, f32 dt) {
         else if (!strcmp(cmd, "set")) { sscanf(a, "%x %u", &q, &st); osk_quest_set_stage(qs, q, st); }
         else if (!strcmp(cmd, "tp")) { sscanf(a, "%f %f %f %f", &v[0], &v[1], &v[2], &v[3]); osk_app_teleport(v, v[3]); }
         else if (!strcmp(cmd, "activate")) { sscanf(a, "%x", &q); osk_quest_activate(qs, q, 0x14u); }
-        else if (!strcmp(cmd, "save")) {
+        else if (!strcmp(cmd, "autosave")) { /* as main_vita's autosave: waits for the quests still starting, 10 s at most */
+            if (!osk_app_save_settled() && waited < 10.f) return 0;
+            printf("script: autosave after waiting %.2f s for quest starts\n", (double)waited);
+            const u32 n = save_now();
+            if (!n || osk_save_write_file(a, g_save_buf, n) != OSK_OK) printf("script: save FAILED\n");
+        } else if (!strcmp(cmd, "save")) {
             const u32 n = save_now();
             if (!n || osk_save_write_file(a, g_save_buf, n) != OSK_OK) printf("script: save FAILED\n");
         }
@@ -715,6 +724,16 @@ static int sim_script(const OskAppFrame *F, f32 dt) {
         }
         else if (!strcmp(cmd, "hurt")) { char t[64]; snprintf(t, sizeof t, "player.modav health -%s", a); osk_console_exec(t); }
         else if (!strcmp(cmd, "console")) osk_console_exec(a);
+        else if (!strcmp(cmd, "av")) { /* the player's health, magicka, stamina now (regen measurements) */
+            const OskAppCombatInfo *ci = osk_app_combat_info();
+            printf("HOST av t=%.2f health %.2f/%.0f magicka %.2f/%.0f stamina %.2f/%.0f combat %u\n", (double)clock,
+                   (double)ci->av[0], (double)ci->av_max[0], (double)ci->av[1], (double)ci->av_max[1], (double)ci->av[2],
+                   (double)ci->av_max[2], (unsigned)ci->in_combat);
+        }
+        else if (!strcmp(cmd, "load")) {
+            osk_app_load_check(1);
+            if (load_file(a, 0)) printf("script: load FAILED\n");
+        }
         else if (!strcmp(cmd, "reload")) {
             if (!osk_app_death_over() && waited < limit) return 0;
             printf("script: dead %d, death over %d after %.1f s, health %.0f\n", osk_app_player_dead(), osk_app_death_over(), (double)waited, (double)osk_app_combat_info()->av[0]);
@@ -995,6 +1014,7 @@ int main(int argc, char **argv) {
     if (travel && osk_app_travel(travel_world, travel_int, travel_pos, travel_h) != OSK_OK)
         fprintf(stderr, "travel destination not found\n");
     if (autoloot) osk_app_items_autoloot(1);
+    if (getenv("OSK_BODY_TRACE")) osk_body_trace(1);
     if (menus && ui_shots_init(menus, data) != 0) { fprintf(stderr, "cannot open %s\n", menus); return 1; }
     if (new_game) osk_app_new_game(1);
     f32 race_open_t = 0.f;
@@ -1127,6 +1147,24 @@ int main(int argc, char **argv) {
             if (f + 1 == frames)
                 printf("ground audit: %u actor checks, sunk %u (max %.1f), floating %u (max %.1f)\n", gc, gs, (double)gsm, gf,
                        (double)gfm);
+        }
+        { /* OSK_SHOTS="F1 F2 ..." (frames): pictures of the game frame, OSK_SHOT_DIR/shot_<frame>.png (soft_draw.h) */
+            static const char *shots;
+            static int init;
+            if (!init) init = 1, shots = getenv("OSK_SHOTS");
+            for (const char *p = shots; p && *p;) {
+                char *e;
+                const long want = strtol(p, &e, 10);
+                if (e == p) break;
+                if (want == (long)f) {
+                    char png[512];
+                    const char *dir = getenv("OSK_SHOT_DIR");
+                    snprintf(png, sizeof png, "%s/shot_%05d.png", dir ? dir : ".", f);
+                    printf("shot: %s %s\n", png, ui_shots_world(&F->view, &F->draws, png) ? "FAILED" : "written");
+                }
+                p = e;
+                while (*p == ' ' || *p == ',') p++;
+            }
         }
         if (menus && (f > 900 || (f > 150 && F->fade <= 0.f))) { /* the game has settled */
             OskUiContext c;
