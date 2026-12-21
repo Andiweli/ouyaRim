@@ -207,6 +207,8 @@ void osk_res_touch_ahead(OskResHandle h, f32 priority);
 OskGpuMesh osk_res_mesh_gpu(OskResMesh h);
 OskGpuTexture osk_res_texture_gpu(OskResTexture h);
 OskGpuMesh osk_res_terrain_gpu(OskResTerrain h);
+/* Conservative 5x5 coarse occlusion heightfield built from the terrain payload when resident (NULL if unavailable). */
+const f32 *osk_res_terrain_occ(OskResTerrain h, f32 *z_min, f32 *z_max);
 /* Draw info for a resident mesh: returns the gpu handle (0 if not resident) and its submeshes.
  * sphere (optional) receives the object-space bounding sphere from the mesh header. */
 OskGpuMesh osk_res_mesh_draw_info(OskResMesh h, const OskResSubmeshInfo **subs, u32 *count, f32 sphere[4]);

@@ -3175,18 +3175,28 @@ static void oa_submit(const OskFrameView *v) {
     OA.fill = 0;
     for (u32 ci = 0; ci < W.max_cells && OA.buf->terr_count < OSK_OCC_ASYNC_TERR; ci++) {
         const CellSlot *s = &W.cells[ci];
-        if (!s->used || s->cstate != C_READY || s->occ_terr < 0 || !s->terrain || !osk_res_terrain_gpu(s->terrain)) continue;
+        if (!s->used || s->cstate != C_READY || !s->terrain || !osk_res_terrain_gpu(s->terrain)) continue;
         if (land_hide_mask(s->gx, s->gy)) continue; /* the land is not (all) drawn here */
-        const OskOccTerrainCell *tc = &WO.nm_terr[s->occ_terr];
+        const f32 *th = NULL;
+        f32 tz_min = 0.0f, tz_max = 0.0f;
+        if (s->occ_terr >= 0) {
+            const OskOccTerrainCell *tc = &WO.nm_terr[s->occ_terr];
+            th = tc->h;
+            tz_min = tc->z_min;
+            tz_max = tc->z_max;
+        } else {
+            th = osk_res_terrain_occ(s->terrain, &tz_min, &tz_max);
+        }
+        if (!th) continue;
         const f32 x0 = (f32)s->gx * OSK_CELL_SIZE, y0 = (f32)s->gy * OSK_CELL_SIZE;
-        const f32 mn[3] = {x0, y0, tc->z_min}, mx[3] = {x0 + OSK_CELL_SIZE, y0 + OSK_CELL_SIZE, tc->z_max};
+        const f32 mn[3] = {x0, y0, tz_min}, mx[3] = {x0 + OSK_CELL_SIZE, y0 + OSK_CELL_SIZE, tz_max};
         if (osk_frustum_aabb(&W.frustum, mn, mx) == OSK_CULL_OUT) continue;
         const f32 dx = x0 + 2048.0f - v->cam_pos[0], dy = y0 + 2048.0f - v->cam_pos[1];
         if (dx * dx + dy * dy > (OSK_CELL_SIZE * 3.0f) * (OSK_CELL_SIZE * 3.0f)) continue;
         OskOccAsyncTerr *t = &OA.buf->terr[OA.buf->terr_count++];
         t->x0 = x0;
         t->y0 = y0;
-        t->h = tc->h;
+        memcpy(t->h, th, sizeof t->h);
     }
     osk_occ_async_submit();
 }
@@ -3243,21 +3253,32 @@ static void occ_neon_cull_and_emit(const OskFrameView *v, OskDrawList *out, u32 
         }
     }
 
-    /* Conservative coarse 5x5 terrain cells (closest in-frustum loaded cells with terrain) */
-    if (WO.nm_terr_count) {
+    /* Conservative coarse 5x5 terrain cells (closest in-frustum loaded cells with terrain; dynamic fallback covers
+     * non-Tamriel worldspaces like Karthspire, WhiterunWorld, SolitudeWorld, RiftenWorld, Sovngarde, SkuldafnWorld). */
+    {
         u32 terr_used = 0;
         for (u32 ci = 0; ci < W.max_cells && terr_used < 9u; ci++) {
             const CellSlot *s = &W.cells[ci];
-            if (!s->used || s->cstate != C_READY || s->occ_terr < 0 || !s->terrain) continue;
+            if (!s->used || s->cstate != C_READY || !s->terrain) continue;
             if (!osk_res_terrain_gpu(s->terrain)) continue; /* terrain not drawn this frame */
             if (land_hide_mask(s->gx, s->gy)) continue;     /* hidden land (cities/caves) must never occlude */
-            const OskOccTerrainCell *tc = &WO.nm_terr[s->occ_terr];
+            const f32 *th = NULL;
+            f32 tz_min = 0.0f, tz_max = 0.0f;
+            if (s->occ_terr >= 0) {
+                const OskOccTerrainCell *tc = &WO.nm_terr[s->occ_terr];
+                th = tc->h;
+                tz_min = tc->z_min;
+                tz_max = tc->z_max;
+            } else {
+                th = osk_res_terrain_occ(s->terrain, &tz_min, &tz_max);
+            }
+            if (!th) continue;
             f32 x0 = (f32)s->gx * OSK_CELL_SIZE, y0 = (f32)s->gy * OSK_CELL_SIZE;
-            f32 mn[3] = {x0, y0, tc->z_min}, mx[3] = {x0 + OSK_CELL_SIZE, y0 + OSK_CELL_SIZE, tc->z_max};
+            f32 mn[3] = {x0, y0, tz_min}, mx[3] = {x0 + OSK_CELL_SIZE, y0 + OSK_CELL_SIZE, tz_max};
             if (osk_frustum_aabb(&W.frustum, mn, mx) == OSK_CULL_OUT) continue;
             f32 dx = x0 + 2048.0f - v->cam_pos[0], dy = y0 + 2048.0f - v->cam_pos[1];
             if (dx * dx + dy * dy > (OSK_CELL_SIZE * 3.0f) * (OSK_CELL_SIZE * 3.0f)) continue;
-            if (osk_occ_neon_add_terrain(x0, y0, tc->h)) {
+            if (osk_occ_neon_add_terrain(x0, y0, th)) {
                 terr_used++;
                 st->occ_boxes_used++;
             }

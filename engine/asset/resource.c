@@ -57,6 +57,7 @@ typedef struct ResMeta {
     OskMeshBillboard *bb; /* osk/mesh.h [v1.10] CPU copy, NULL = none */
     u32 bb_count;
     u32 *deps; /* texture handles: mesh = material_count*RES_MAT_DEPS (diffuse, normal, glow, env, extra); terrain = 20 */
+    f32 *terr_occ; /* terrain: 25 coarse conservative 5x5 heights + [25]=z_min, [26]=z_max (NULL if unavailable) */
 } ResMeta;
 
 typedef struct ResSlot {
@@ -627,6 +628,13 @@ static u32 gpu_if_resident(OskResHandle h, u32 type) {
 OskGpuMesh osk_res_mesh_gpu(OskResMesh h) { return gpu_if_resident(h, OSK_RES_MESH); }
 OskGpuTexture osk_res_texture_gpu(OskResTexture h) { return gpu_if_resident(h, OSK_RES_TEXTURE); }
 OskGpuMesh osk_res_terrain_gpu(OskResTerrain h) { return gpu_if_resident(h, OSK_RES_TERRAIN); }
+const f32 *osk_res_terrain_occ(OskResTerrain h, f32 *z_min, f32 *z_max) {
+    const ResSlot *s = slot_of(h, NULL);
+    if (!s || s->type != OSK_RES_TERRAIN || s->state != OSK_RES_RESIDENT || !s->meta || !s->meta->terr_occ) return NULL;
+    if (z_min) *z_min = s->meta->terr_occ[25];
+    if (z_max) *z_max = s->meta->terr_occ[26];
+    return s->meta->terr_occ;
+}
 
 OskGpuMesh osk_res_mesh_draw_info(OskResMesh h, const OskResSubmeshInfo **subs, u32 *count, f32 sphere[4]) {
     ResSlot *s = slot_of(h, NULL);
@@ -1043,16 +1051,108 @@ static int on_mesh_payload(u32 idx) {
     return 1;
 }
 
+static void terrain_occ_build(const OskTerrainHeader *h, const u8 *pl, u32 sz, f32 out[27]) {
+    /* Exact conservative 5x5 coarse lower-bound heightfield (mirrors tools/oskc/occ_terrain.cpp, safety = 8.0 u,
+     * conservative for BOTH quad diagonal splits). Burst-copies each 4624 B quad once from uncached CDRAM to stack. */
+    f32 H[33][33];
+    u8 set[33][33];
+    memset(set, 0, sizeof set);
+    u8 qbuf[17u * 17u * 16u];
+    const f32 z_scale = h->pos_scale[2], z_bias = h->pos_bias[2];
+    for (u32 q = 0; q < 4u; q++) {
+        const u32 ox = (q & 1u) * 16u, oy = (q >> 1u) * 16u;
+        memcpy(qbuf, pl + h->quad[q].vertex_offset, sizeof qbuf);
+        const s16 *vb = (const s16 *)(const void *)qbuf;
+        for (u32 vy = 0; vy < 17u; vy++) {
+            for (u32 vx = 0; vx < 17u; vx++) {
+                const f32 z = (f32)vb[(vy * 17u + vx) * 8u + 2u] * z_scale + z_bias;
+                const u32 x = ox + vx, y = oy + vy;
+                if (!set[y][x] || z < H[y][x]) {
+                    H[y][x] = z;
+                    set[y][x] = 1;
+                }
+            }
+        }
+    }
+    f32 C[5][5];
+    for (u32 iy = 0; iy < 5u; iy++)
+        for (u32 ix = 0; ix < 5u; ix++)
+            C[iy][ix] = H[iy * 8u][ix * 8u] - 8.0f;
+    for (int iter = 0; iter < 64; iter++) {
+        int changed = 0;
+        for (int qy = 0; qy < 4; qy++) {
+            for (int qx = 0; qx < 4; qx++) {
+                for (int odd = 0; odd < 2; odd++) {
+                    for (int dy = 0; dy <= 8; dy++) {
+                        const f32 v = (f32)dy * 0.125f;
+                        for (int dx = 0; dx <= 8; dx++) {
+                            const f32 u = (f32)dx * 0.125f;
+                            const f32 fine_z = H[qy * 8 + dy][qx * 8 + dx] - 8.0f;
+                            const f32 h00 = C[qy][qx], h10 = C[qy][qx + 1], h01 = C[qy + 1][qx], h11 = C[qy + 1][qx + 1];
+                            f32 interp;
+                            if (!odd) {
+                                interp = (u >= v) ? (h00 + (h10 - h00) * u + (h11 - h10) * v)
+                                                  : (h00 + (h11 - h01) * u + (h01 - h00) * v);
+                            } else {
+                                interp = (u + v <= 1.0f) ? (h00 + (h10 - h00) * u + (h01 - h00) * v)
+                                                         : (h11 + (h01 - h11) * (1.0f - u) + (h10 - h11) * (1.0f - v));
+                            }
+                            if (interp <= fine_z) continue;
+                            const f32 excess = interp - fine_z + 0.25f;
+                            if (!odd) {
+                                C[qy][qx] -= excess;
+                                C[qy + 1][qx + 1] -= excess;
+                                if (u >= v) C[qy][qx + 1] -= excess;
+                                else C[qy + 1][qx] -= excess;
+                            } else {
+                                C[qy][qx + 1] -= excess;
+                                C[qy + 1][qx] -= excess;
+                                if (u + v <= 1.0f) C[qy][qx] -= excess;
+                                else C[qy + 1][qx + 1] -= excess;
+                            }
+                            changed = 1;
+                        }
+                    }
+                }
+            }
+        }
+        if (!changed) break;
+    }
+    (void)sz;
+    f32 zmin = 1e30f, zmax = -1e30f;
+    for (u32 iy = 0; iy < 5u; iy++) {
+        for (u32 ix = 0; ix < 5u; ix++) {
+            const f32 z = C[iy][ix];
+            out[iy * 5u + ix] = z;
+            if (z < zmin) zmin = z;
+            if (z > zmax) zmax = z;
+        }
+    }
+    out[25] = zmin;
+    out[26] = zmax;
+}
+
 static int on_terrain_payload(u32 idx) {
     ResSlot *s = &R.slots[idx];
-    const OskTerrainHeader *h = (const OskTerrainHeader *)s->dst;
-    if (s->pend_bytes < sizeof *h || h->magic != OSK_TERRAIN_MAGIC || h->version != OSK_WORLD_VERSION) return 0;
-    size_t bytes = sizeof(ResMeta) + TERRAIN_DEPS * sizeof(u32);
+    /* Burst-copy the small header from uncached CDRAM once so we never do repeated uncached reads. */
+    if (s->pend_bytes < sizeof(OskTerrainHeader)) return 0;
+    OskTerrainHeader hdr;
+    memcpy(&hdr, s->dst, sizeof hdr);
+    const OskTerrainHeader *h = &hdr;
+    if (h->magic != OSK_TERRAIN_MAGIC || h->version != OSK_WORLD_VERSION) return 0;
+    int can_occ = (h->vertex_format == OSK_VF_TERRAIN);
+    for (u32 q = 0; can_occ && q < 4u; q++)
+        if ((u64)h->quad[q].vertex_offset + 17u * 17u * 16u > s->pend_bytes) can_occ = 0;
+    size_t bytes = sizeof(ResMeta) + TERRAIN_DEPS * sizeof(u32) + (can_occ ? 27u * sizeof(f32) : 0u);
     ResMeta *m = (ResMeta *)oskshim_heap_alloc(R.meta_heap, bytes);
     if (!m) return 0;
     memset(m, 0, bytes);
     m->dep_count = TERRAIN_DEPS;
     m->deps = (u32 *)(m + 1);
+    if (can_occ) {
+        m->terr_occ = (f32 *)(m->deps + TERRAIN_DEPS);
+        terrain_occ_build(h, (const u8 *)s->dst, s->pend_bytes, m->terr_occ);
+    }
     s->meta = m;
     for (u32 q = 0; q < 4; q++)
         for (u32 l = 0; l < 5; l++) {

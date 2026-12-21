@@ -31,7 +31,7 @@ typedef struct OskOccAsyncObj {
 
 typedef struct OskOccAsyncTerr {
     f32 x0, y0;
-    const f32 *h;         /* 5x5 heights */
+    f32 h[25];            /* 5x5 heights (owned copy so terrain may be evicted while Core 3 runs) */
 } OskOccAsyncTerr;
 
 typedef struct OskOccAsync {
