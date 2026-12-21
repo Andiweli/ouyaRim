@@ -1479,7 +1479,9 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     - HARDWARE, all 7 standard routes, 4e009f58 -> C6 (avg ms, hitches): riverwood_approach 16.73 -> 16.75 (3 -> 3),
       bridge_idle 16.68 -> 16.68, interior 16.68 -> 16.68, walk 16.76 -> 16.76 (4 -> 4), riverwood_whiterun_flythrough
       16.75 -> 16.75 (5 -> 5), whiterun_city 17.92 -> 17.89 (106 -> 100), whiterun_plains_vista 16.68 -> 16.68.
-      Same memory card data both runs (the card's meshes_fix.osk; skyfx.osk mounted only by C6).
+      Same memory card data both runs (the card's meshes_fix.osk; skyfx.osk mounted only by C6). After merging main
+      (#38, perf): main 729af8af -> 13d7176d, every route within 0.01 ms (16.68..16.73 ms both, whiterun_city 16.73
+      both, 4 -> 4 hitches; riverwood_approach 1 -> 2).
     - Tools: osk-nifdump prints multi-layer parallax parameters.
     - Open:
       - Snow is still about a third as dense as Skyrim's near the camera (Riverwood, SkyrimOvercastSnow).
