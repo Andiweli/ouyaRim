@@ -118,6 +118,8 @@ static u32 s_anim_init, s_anim_live, s_anim_full_logged, s_anim_off;
 static u32 s_hairnm_off;  /* T-CHARS3 A/B: ux0:data/opensk/gfx_hairnm_off = normal-mapped hair untinted (pre-T-CHARS3) */
 static u32 s_glowmap_off; /* T-INTROVIS A/B: ux0:data/opensk/gfx_glowmap_off = uniform EMIT (pre-T-INTROVIS look) */
 static u32 s_skinspec_off; /* A/B: ux0:data/opensk/gfx_skinspec_off = skinned armour without sun specular */
+static u32 s_mlp_on;       /* C6 opt-in: ux0:data/opensk/gfx_mlp_on = multi-layer parallax inner layer (+5.7-6.0 ms GPU in
+                            * Alftand on hardware, darker than Skyrim there; off = the outer layer only, as before C6) */
 static f32 s_anim_clock;
 
 static u16 matanim_alloc(const OskMaterial *rest, const OskShMaterial *blk, const OskMatAnimTrack *tracks, u32 n,
@@ -198,6 +200,8 @@ void gfx_actorshade_init(void) {
     GFX_LOGI("T-CHARS3 normal-mapped hair tint %s", s_hairnm_off ? "OFF (gfx_hairnm_off)" : "on");
     s_skinspec_off = sceIoGetstat("ux0:data/opensk/gfx_skinspec_off", &st) >= 0;
     GFX_LOGI("skinned specular %s", s_skinspec_off ? "OFF (gfx_skinspec_off)" : "on");
+    s_mlp_on = sceIoGetstat("ux0:data/opensk/gfx_mlp_on", &st) >= 0;
+    GFX_LOGI("C6 multi-layer parallax %s", s_mlp_on ? "ON (gfx_mlp_on)" : "off");
     GFX_LOGI("T-CHARS2 skin soft light + specular %s, eye env map %s",
              (g_gfx_actorshade_flags & OSK_GFX_ACTORSHADE_NO_SS) ? "OFF (gfx_skinss_off)" : "on",
              (g_gfx_actorshade_flags & OSK_GFX_ACTORSHADE_NO_EYE) ? "OFF (gfx_eyeenv_off)" : "on");
@@ -330,9 +334,20 @@ static int glow_mapped(const OskMaterial *m, int layout) {
     return (layout == OSK_VF_STATIC || layout == OSK_VF_STATIC_NM || layout == OSK_VF_SKINNED) &&
            (m->flags & OSK_MAT_GLOW) && m->glow_key &&
            !(m->flags & (OSK_MAT_ALPHA_TEST | OSK_MAT_ALPHA_BLEND | OSK_MAT_EFFECT | OSK_MAT_WATER | OSK_MAT_SKY |
-                         OSK_MAT_TREE_ANIM)) &&
+                         OSK_MAT_TREE_ANIM | OSK_MAT_LAYER_PARALLAX)) &&
            (m->shader_class == OSK_SHADER_LIT || m->shader_class == OSK_SHADER_LIT_NM) &&
            !(g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS) && !s_glowmap_off;
+}
+
+/* C6 (mesh.h [v1.11]): an opaque static normal-mapped material with Skyrim's multi-layer parallax draws with the
+ * *_mlp_f twins of the specular programs: the inner layer (glow_key, unit 2 like a glow map: GfxSubDraw.xtex GLOW) shows
+ * through where the outer diffuse alpha is low, offset by the view slope (ice cave walls, glaciers, windows). */
+static int layer_parallax(const OskMaterial *m, int layout) {
+    return layout == OSK_VF_STATIC_NM && (m->flags & OSK_MAT_LAYER_PARALLAX) && m->glow_key &&
+           (m->flags & OSK_MAT_NORMAL_MAP) && (m->flags & OSK_MAT_SPECULAR) && m->specular[3] > 0.0f &&
+           !(m->flags & (OSK_MAT_ALPHA_TEST | OSK_MAT_ALPHA_BLEND | OSK_MAT_EFFECT | OSK_MAT_WATER | OSK_MAT_SKY |
+                         OSK_MAT_TREE_ANIM | OSK_MAT_MODEL_SPACE_NORMALS)) &&
+           m->shader_class == OSK_SHADER_LIT_NM && !(g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS) && s_mlp_on;
 }
 
 /* ---- T-EFFECT2 (effect_fast.txt): fitted effect palettes (osk/effpal.h), copied by osk_gfx_set_effect_palettes ---- */
@@ -464,6 +479,7 @@ static void abi_pair(const OskMaterial *m, int layout, int blend, const char **v
         else { *vs = (m->flags & OSK_MAT_LOD_SNOW) && layout == OSK_VF_STATIC ? "lodsnow_v" : "lod_v"; *fs = at ? "lit_at_nosh_f" : "lit_nosh_f"; }
         return;
     default: /* LIT, LIT_NM, SKIN, HAIR */
+        if (nm && layer_parallax(m, layout)) { *vs = "litnm_spec_v"; *fs = "litnm_spec_mlp_f"; return; } /* C6 */
         if (glow_mapped(m, layout)) { /* T-INTROVIS */
             if (nm && mat_has_specular(m)) { *vs = "litnm_spec_v"; *fs = "litnm_spec_glow_f"; }
             else if (nm) { *vs = "litnm_v"; *fs = "litnm_glow_f"; }
@@ -482,6 +498,11 @@ static void abi_pair(const OskMaterial *m, int layout, int blend, const char **v
 static void abi_pair_pl(const char *vs, const char *fs, const char **pvs, const char **pfs) {
     *pvs = NULL;
     *pfs = fs;
+    if (!strcmp(fs, "litnm_spec_mlp_f")) { /* C6 multi-layer parallax keeps its inner layer with the lights */
+        *pvs = "litnm_spec_pl2_v";
+        *pfs = "litnm_spec_pl2_mlp_f";
+        return;
+    }
     /* Glow-mapped materials keep the glow sampler in their point-light twins (lit glow fragments are per-vertex lit,
      * so the lit_pl4_v family feeds them unchanged; the normal-mapped ones take the pl2 glow fragments). */
     if (strstr(fs, "_glow_f") || strstr(fs, "_glow_nosh_f")) {
@@ -793,6 +814,10 @@ static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f
     const OskNmTilt *nt = effect || synth ? NULL : nm_tilt_find(m);
     if (nt) { b->v[OSK_M_EXTRA1][0] = nt->x / 127.0f; b->v[OSK_M_EXTRA1][1] = nt->y / 127.0f; }
     if (!effect) osk_actorshade_block(b->v[OSK_M_EXTRA0], m); /* T-CHARS: HAIR tint / FACEGEN detail flag */
+    if (s_mlp_on && !effect && !synth && (m->flags & OSK_MAT_LAYER_PARALLAX)) { /* C6: *_mlp_f (shader_abi.h) */
+        osk_material_layer_parallax(m, b->v[OSK_M_EXTRA0]);
+        b->v[OSK_M_EXTRA0][0] *= 1.0f / 1024.0f; /* Skyrim: uv offset = thickness / 1024 x view slope */
+    }
     if (synth == OSK_SYNTH_TREELOD) b->v[OSK_M_EXTRA0][0] = m->env_scale;
     if (synth == OSK_SYNTH_GRASS) {
         f32 band = m->specular[3] > 1.0f ? m->specular[3] : 1.0f;
@@ -1238,8 +1263,9 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
             else if (mt->shader_class == OSK_SHADER_SKIN && osk_actorshade_subsurface(mt)) d->xtex = GFX_XTEX_SKIN;
             else if (d->program_pal >= 0 && mt->shader_class == OSK_SHADER_EYE) d->xtex = GFX_XTEX_EYE;
             else if (d->program >= 0 && glow_mapped(mt, h->vertex_format)) d->xtex = GFX_XTEX_GLOW;
-        } else if (h->material_count && d->program >= 0 && glow_mapped(mt, h->vertex_format)) {
-            d->xtex = GFX_XTEX_GLOW;
+        } else if (h->material_count && d->program >= 0 &&
+                   (glow_mapped(mt, h->vertex_format) || layer_parallax(mt, h->vertex_format))) {
+            d->xtex = GFX_XTEX_GLOW; /* C6: the multi-layer parallax inner layer binds as a glow map (unit 2) */
         } else if (is_water(mt)) d->xtex = GFX_XTEX_WATER;
         extra_textures(d, textures);
         OskShMaterial blk;

@@ -130,6 +130,9 @@ int main(int argc, char **argv) {
                 if (m.has_tint)
                     std::printf("    tint %.3f %.3f %.3f\n", m.tint_color[0], m.tint_color[1], m.tint_color[2]);
                 if (m.shader_type == 1 || m.shader_type == 11 || m.shader_type == 16) std::printf("    env scale %.3f\n", m.env_scale);
+                if (m.shader_type == 11)
+                    std::printf("    multi-layer parallax: inner thickness %.3f refraction %.3f inner uv scale %.3f %.3f\n",
+                                m.parallax[0], m.parallax[1], m.parallax[2], m.parallax[3]);
             } else if (m.kind == NifMaterial::EFFECT) {
                 std::printf("    source '%s' greyscale '%s' emit %.3f %.3f %.3f %.3f x%.3f\n", m.effect_source.c_str(),
                             m.effect_greyscale.c_str(), m.effect_emissive[0], m.effect_emissive[1], m.effect_emissive[2],

@@ -1,0 +1,6 @@
+build a575baba+
+uptime_s 84.7
+frame 3288
+log_flushes 64
+log_handoffs 64
+log_blocking 0

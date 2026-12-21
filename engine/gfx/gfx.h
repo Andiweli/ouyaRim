@@ -209,6 +209,10 @@ void osk_gfx_set_sky_clouds(const OskSkyCloudDraw *layers, u32 count);
 int osk_gfx_set_sky_star_mesh(const void *payload, u32 size);
 /* This frame's night sky (copied). */
 void osk_gfx_set_sky_night(const OskSkyNightDraw *night);
+/* C6: this frame's weather sky models (copied, at most OSK_SKY_STATIC_DRAWS): each submesh with its own effect program
+ * and material animation, camera-centred, on the far plane (behind everything drawn before the sky pass), without
+ * fog, after the stars and moons and before the clouds. count 0 = none. */
+void osk_gfx_set_sky_statics(const OskSkyStaticDraw *draws, u32 count);
 
 /* Weather the renderer animates by itself (gfx_weather.c): the wind sways the grass (Skyrim's grass wind, frame row
  * OSK_F_GRASS_WIND) and rain / snow fall around the camera as one batched draw of camera-local streaks or flakes
@@ -229,6 +233,11 @@ typedef struct OskGfxWeather {
     f32 spgd_size[2];  /* particle size x (width), y (streak length) */
     f32 spgd_box;      /* box around the camera */
     f32 spgd_density;  /* particles per box */
+    /* C6: the SPGD's texture (ICON, in skyfx.osk), resident; 0 = the untextured streaks and dots. Each particle shows one
+     * cell of its subtex grid; snow flakes turn at the rotation velocity from a random angle in the initial range. */
+    OskGpuTexture spgd_texture;
+    f32 spgd_subtex[2];   /* columns, rows (SPGD DATA @28, @32; 0 = 1) */
+    f32 spgd_rotation[2]; /* rotation velocity (degrees / s), initial rotation range (degrees) */
 } OskGfxWeather;
 void osk_gfx_set_weather(const OskGfxWeather *w);
 

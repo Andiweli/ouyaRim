@@ -21,7 +21,13 @@
  *   OSK_ALPHA_TEST discard unless diffuse alpha * vAmb.a > material PARAMS.x (alpha-tested skin: Khajiit heads)
  * T-INTROVIS:
  *   OSK_GLOW     glow map uGlow (unit 2): the emissive term is EMIT * glow.rgb instead of EMIT. The vertex program put
- *                EMIT * vc into vAmb, so the fragment adds vc * EMIT * (glow - 1) (no vertex program variant). */
+ *                EMIT * vc into vAmb, so the fragment adds vc * EMIT * (glow - 1) (no vertex program variant).
+ * C6 (mesh.h [v1.11], with OSK_SPEC):
+ *   OSK_MLP      Skyrim's multi-layer parallax (shader type 11; formula from the Community Shaders reconstruction,
+ *                Lighting.hlsl MULTI_LAYER_PARALLAX): the inner layer uGlow (unit 2) replaces the diffuse colour by
+ *                sat(n.V) * (1 - diffuse alpha), sampled at uv * EXTRA0.zw + EXTRA0.x * R.xy / |R.z|, R = V reflected
+ *                about lerp(z, n, EXTRA0.y) (refraction scale). The view vector V is not a varying: it is the sun
+ *                vector reflected about the specular half vector, V = 2 (H.L) H - L (no vertex program variant). */
 #include "inc_common.cg"
 
 #if defined(OSK_NO_SUN) && (defined(OSK_PL1) || defined(OSK_PL2)) && !defined(OSK_SNOW) && !defined(OSK_TINT) && \
@@ -98,8 +104,8 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #elif defined(OSK_SS)
            uniform sampler2D uSubSpec : TEXUNIT2,
 #endif
-#ifdef OSK_GLOW
-           uniform sampler2D uGlow : TEXUNIT2,
+#if defined(OSK_GLOW) || defined(OSK_MLP)
+           uniform sampler2D uGlow : TEXUNIT2, /* OSK_MLP: the inner layer */
 #endif
            uniform sampler2D uDiffuse : TEXUNIT0,
            uniform sampler2D uNormal : TEXUNIT1) : COLOR
@@ -157,6 +163,19 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #endif
 #ifdef OSK_SNOW
     d.rgb = lerp(d.rgb, OSK_SNOW_RGB, vVC.a);
+#endif
+#ifdef OSK_MLP
+    {
+        half3 ml = vSunTS.xyz * rsqrt(max(dot(vSunTS.xyz, vSunTS.xyz), (half)0.0001));
+        half3 mh = vHalfTS * rsqrt(max(dot(vHalfTS, vHalfTS), (half)0.0001));
+        half3 mv = mh * ((half)2.0 * dot(mh, ml)) - ml;   /* tangent-space view vector (towards the eye) */
+        half3 ln = (half)uMat[OSK_M_EXTRA0].y * (n - half3(0.0, 0.0, 1.0)) + half3(0.0, 0.0, 1.0);
+        half3 pr = ln * ((half)2.0 * dot(mv, ln)) - mv;
+        float2 luv = vUV * uMat[OSK_M_EXTRA0].zw +
+                     (float2)(pr.xy * ((half)uMat[OSK_M_EXTRA0].x / max(abs(pr.z), (half)0.05)));
+        half3 inner = (half3)tex2D(uGlow, luv).rgb;
+        d.rgb = lerp(d.rgb, inner, saturate(dot(n, mv)) * ((half)1.0 - d.a));
+    }
 #endif
 #ifdef OSK_NO_SUN
 #ifdef OSK_PL1

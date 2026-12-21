@@ -3,7 +3,8 @@
  * class FACEGEN + SKIN/HAIR tint bytes, layout unchanged; v1.7 (T-FXANIM): optional
  * material animation tracks, see OskMatAnimTable below, layout of the base sections unchanged; v1.8 (T-CHARS2): skin
  * subsurface / specular texture (OSK_MAT_SUBSURFACE) + shader class EYE, layout unchanged); v1.9 (T-LODRANGE): optional
- * centroid-cell index ranges for L4 object LOD, base layout unchanged). CONTRACT FILE.
+ * centroid-cell index ranges for L4 object LOD, base layout unchanged; v1.11 (C6): multi-layer parallax materials,
+ * OSK_MAT_LAYER_PARALLAX, layout unchanged). CONTRACT FILE.
  *
  * Payload layout (offsets from payload start, every section 16-byte aligned):
  *   OskMeshHeader
@@ -110,9 +111,17 @@ enum {
     OSK_MAT_LOD_SNOW = 1u << 28,        /* RUNTIME HINT, never stored by the converter: class LOD, set by the residency
                                            layer on a mesh listed in lodsnow.osk (osk/lodsnow.h, T-LODSNOW): vertex colour
                                            alpha = snow mark, specular[0..2] = snow colour */
-    OSK_MAT_AT_SOLID = 1u << 27         /* RUNTIME HINT, never stored by the converter: set by the residency layer on an
+    OSK_MAT_AT_SOLID = 1u << 27,        /* RUNTIME HINT, never stored by the converter: set by the residency layer on an
                                            OSK_MAT_ALPHA_TEST material listed in atsolid.osk (osk/atsolid.h, T-ALPHA):
                                            its alpha test never discards, so the renderer may draw it opaque */
+    OSK_MAT_LAYER_PARALLAX = 1u << 29   /* [v1.11] LIT_NM, Skyrim's multi-layer parallax (shader type 11: ice cave walls,
+                                           glaciers, frozen ground, Windhelm / Riften windows). glow_key = the inner
+                                           layer texture (slot 6), env_scale = inner thickness, sky_object = refraction
+                                           scale * 255, effect_lighting / sky_layer = inner uv scale x / y as s8 / 16.
+                                           Always OSK_MAT_SPECULAR (specular colour 0 when Skyrim had none): the
+                                           renderer derives the view vector from the specular half vector.
+                                           Opt-in: osk-mesh --layer-parallax (scripts/build_mlp_fix.sh) writes it,
+                                           the game draws it with ux0:data/opensk/gfx_mlp_on only. */
 };
 
 /* OskMaterial.clamp_mode bits (0 = wrap S and T, the common case). From Skyrim's TextureClampMode v
@@ -227,6 +236,15 @@ typedef struct OskMaterial {
                           Skyrim enables the term). EFFECT: [0] soft falloff depth (units), [1] 0. */
 } OskMaterial;
 OSK_STATIC_ASSERT(sizeof(OskMaterial) == 112, "OskMaterial size");
+
+/* [v1.11] multi-layer parallax parameters of an OSK_MAT_LAYER_PARALLAX material: inner thickness (Skyrim units of
+ * 1/1024 uv per unit of view slope), refraction scale, inner layer uv scale (x, y). */
+static inline void osk_material_layer_parallax(const OskMaterial *m, f32 out[4]) {
+    out[0] = m->env_scale;
+    out[1] = m->sky_object / 255.0f;
+    out[2] = (s8)m->effect_lighting / 16.0f;
+    out[3] = (s8)m->sky_layer / 16.0f;
+}
 
 /* [v1.6] SKIN / HAIR tint colour (see "[v1.6] actor shading"); white for other classes and pre-v1.6 data. */
 static inline void osk_material_tint(const OskMaterial *m, f32 rgb[3]) {

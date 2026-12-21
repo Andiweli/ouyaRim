@@ -73,13 +73,16 @@ typedef struct OskAppFrame {
     u32 sky_cloud_count;
     OskSkyCloudDraw sky_clouds[OSK_APP_SKY_CLOUDS];
     OskSkyNightDraw sky_night; /* stars and moons (osk_gfx_set_sky_night); all zero by day, indoors, without stars.osk */
+    u32 sky_static_count;      /* C6: the weathers' sky models (osk_gfx_set_sky_statics); 0 without skyfx.osk or by day */
+    OskSkyStaticDraw sky_statics[OSK_SKY_STATIC_DRAWS];
     /* Weather / precipitation / grass wind forwarded to osk_gfx_set_weather */
     f32 weather_wind_dir[2], weather_wind_speed, weather_rain, weather_snow, weather_cover;
     /* the weather's SPGD particles: amount 0..1, type OSK_SPGD_* (-1 = no record: rain / snow pick), and its gravity,
      * size x, size y, box, density (records:SPGD) */
     f32 weather_precip;
     s32 weather_spgd_type;
-    f32 weather_spgd[5];
+    f32 weather_spgd[9];          /* ... and (C6) subtex x, y, rotation velocity, initial rotation */
+    OskGpuTexture weather_spgd_tex; /* C6: its texture when resident (skyfx.osk), 0 = the plain shapes */
     /* 1st-person depth-isolated draw range inside draws (osk_gfx_set_first_person) */
     u32 fp_first, fp_count;
     /* Per-frame dynamic decal commands forwarded to osk_gfx_decal_* */

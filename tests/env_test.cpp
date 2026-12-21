@@ -557,7 +557,7 @@ static void test_interior(OskEnv &e) {
     std::memset(&v, 0, sizeof v);
     osk_env_apply_frame_view(&s, &v);
     CHECK(v.fog_far == 2222.0f && v.time_of_day == 12.0f && v.sun_color[0] == s.sun_color[0]);
-    CHECK(v.effect_light[0] == 1.0f && v.effect_light[1] == 1.0f && v.effect_light[2] == 1.0f); // effects lit as they are indoors
+    for (int c = 0; c < 3; c++) CHECK(v.effect_light[c] == s.sunlight[c]); // C6: indoor effects take the cell's directional colour
     CHECK(s.sun_color[0] == s.sunlight[0]); // the test cell has no imagespace: sunlight scale 1
 }
 

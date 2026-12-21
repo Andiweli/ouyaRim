@@ -702,8 +702,14 @@ void osk_env_evaluate(const OskEnv *env, OskEnvState *s)
         if (!(in->flags & OSK_ENV_INTERIORF_SHOW_SKY)) {
             s->sky_visible = 0;
             s->transition = 1.0f;
-            /* no weather indoors: tints used by water and effects are neutral */
-            for (int c = 0; c < 3; c++) s->colors[OSK_WC_WATER_MULT][c] = s->colors[OSK_WC_EFFECT_LIGHTING][c] = 1.0f;
+            /* no weather indoors: water's tint is neutral; Effect_Lighting effects take the cell's directional colour.
+             * MEASURED in Skyrim LE (C6, Skuldafn temple mist, Skyrim 81,74,63): with 1 the mist was 129,120,105,
+             * with the directional colour (BleakFallsBarrowMedium 68,79,81) 80,74,62, with its ambient (66,58,40)
+             * 79,68,50, too yellow. */
+            for (int c = 0; c < 3; c++) {
+                s->colors[OSK_WC_WATER_MULT][c] = 1.0f;
+                s->colors[OSK_WC_EFFECT_LIGHTING][c] = s->sunlight[c];
+            }
         } else {
             s->rain = rain;
             s->snow = snow;

@@ -377,6 +377,25 @@ OskMaterial build_material(const NifMaterial &m, bool has_colors, bool lod, cons
             flags |= OSK_MAT_ENV_MAP;
             st.eye_materials++;
         }
+        // [v1.11] multi-layer parallax (type 11): inner layer (slot 6) in glow_key, parameters in the free bytes
+        // (mesh.h OSK_MAT_LAYER_PARALLAX). Always specular: the renderer derives the view vector from the half vector.
+        if (m.shader_type == 11 && (f2 & SLSF2_MULTI_LAYER_PARALLAX) && o.layer_parallax && cls == OSK_SHADER_LIT_NM &&
+            !(flags & OSK_MAT_MODEL_SPACE_NORMALS) && !norm_texture_path(m.textures[6]).empty()) {
+            r.glow_key = key(m.textures[6]);
+            flags |= OSK_MAT_LAYER_PARALLAX;
+            if (!(flags & OSK_MAT_SPECULAR)) {
+                flags |= OSK_MAT_SPECULAR;
+                r.specular[0] = r.specular[1] = r.specular[2] = 0.f;
+            }
+            if (!(r.specular[3] > 0.f)) r.specular[3] = 1.f;
+            r.env_scale = m.parallax[0];
+            auto u8c = [](f32 v) { return (u8)std::lround(std::max(0.f, std::min(255.f, v))); };
+            auto s8c = [](f32 v) { return (u8)(s8)std::lround(std::max(-127.f, std::min(127.f, v))); };
+            r.sky_object = u8c(m.parallax[1] * 255.f);
+            r.effect_lighting = s8c(m.parallax[2] * 16.f);
+            r.sky_layer = s8c(m.parallax[3] * 16.f);
+            st.layer_parallax_materials++;
+        }
         bool lod_shader = m.shader_type == 9 || m.shader_type == 13 || m.shader_type == 15 || m.shader_type == 18 ||
                           m.shader_type == 19 || (f2 & (SLSF2_LOD_LANDSCAPE | SLSF2_LOD_OBJECTS | SLSF2_HD_LOD_OBJECTS));
         if (lod || lod_shader) cls = OSK_SHADER_LOD;

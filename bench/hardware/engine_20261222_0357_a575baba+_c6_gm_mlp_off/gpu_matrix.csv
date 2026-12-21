@@ -1,0 +1,5 @@
+pose,variant,pass,flags,timing,samples,gpu_us_mean,gpu_us_median,gpu_us_p95,gpu_us_min,gpu_us_max,scene_us_mean,scene_us_median,cpu_submit_ms_mean,draws,tris,program_changes,texture_changes,ub_binds,terrain_draws,translucent_draws,skinned_draws,dbg_skipped,depth_probe_words,frames,label,build
+alftand_ruins,baseline,0,00000000,clean,24,16048,16046,16100,15989,16148,19669,19633,3.406,267,72217,88,196,220,0,21,0,0,0,30,HARDWARE,a575baba+
+alftand_ruins,baseline,1,00000000,clean,24,16042,16038,16106,15980,16154,19602,19594,3.345,267,72217,88,196,220,0,21,0,0,0,30,HARDWARE,a575baba+
+alftand_wall,baseline,0,00000000,clean,24,14621,14610,14719,14519,14777,18274,18258,3.436,269,72127,91,200,223,0,27,0,0,0,30,HARDWARE,a575baba+
+alftand_wall,baseline,1,00000000,clean,24,14616,14603,14730,14525,14751,18296,18292,3.463,269,72127,91,200,223,0,27,0,0,0,30,HARDWARE,a575baba+

@@ -123,8 +123,8 @@
 #define OSK_F_GRASS_WIND 62    /* grass_v sway (Skyrim's grass wind): xy unit direction the wind blows towards, z amplitude
                                 * (world units), w phase (cycles); offset = sin(((x + y) / 128 + w) 2 pi) z vc.a^2 along xy */
 /* C2: Skyrim's effect PS lights an Effect_Lighting draw with one per-draw colour (PropertyColor: colour *= lerp(1, rgb,
- * LightingInfluence), shaders001 effect family [DIS]), not with N.L: the weather's NAM0 "effect lighting" row; 1 indoors
- * (engine/env eval: no weather indoors). */
+ * LightingInfluence), shaders001 effect family [DIS]), not with N.L: the weather's NAM0 "effect lighting" row; indoors
+ * the cell's directional colour (engine/env eval, C6). */
 #define OSK_F_EFFECT_LIGHT 63  /* rgb the weather's effect lighting colour (OskFrameView.effect_light), w 0 */
 #define OSK_F_LAST 63          /* the last row any program reads */
 #define OSK_F_COUNT 64         /* reserved size (1 KiB) */
@@ -178,6 +178,8 @@
  *              EXTRA1 = x sun specular power, y normal amplitude, z glint brightness, w sparkle sharpness.
  *              Filled from the OSKQ water type (W2, gfx_resource.c water_block) when the table is set.
  * Eye block (litnm_eye_f, T-CHARS2): EXTRA0.x = eye cubemap scale, EXTRA0.y = 1 mask from uEnvMask (else normal alpha).
+ * Multi-layer parallax block (litnm_spec*_mlp*_f, C6, mesh.h [v1.11]): EXTRA0 = (inner thickness / 1024, refraction
+ *              scale, inner uv scale x, y); the inner layer texture is bound on unit 2 (uGlow).
  * Tree LOD block (treelod_v): EXTRA0.x = max half width of the block's billboards (units).
  * Grass block (grass_v): EXTRA0.x = fade_end / fade_band, EXTRA0.y = 1 / fade_band. */
 

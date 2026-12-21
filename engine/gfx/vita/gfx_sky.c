@@ -12,7 +12,10 @@
  *
  * Night sky (osk_gfx_set_sky_star_mesh / osk_gfx_set_sky_night): the star dome's shapes and one quad per moon, additive
  * (SRC_ALPHA, ONE), between the dome and the clouds. Nothing is drawn while the weather's
- * star colour is black and no moon is up (by day). */
+ * star colour is black and no moon is up (by day).
+ *
+ * C6 weather sky models (osk_gfx_set_sky_statics): drawn by gfx_submit.c draw_sky after the night sky, before the
+ * clouds, as ordinary effect meshes (their own programs, material animation) centred on the camera. */
 #include <math.h>
 #include <string.h>
 
@@ -226,6 +229,20 @@ int osk_gfx_set_sky_star_mesh(const void *payload, u32 size) {
 
 void osk_gfx_set_sky_night(const OskSkyNightDraw *night) {
     s_night = *night;
+}
+
+static OskSkyStaticDraw s_statics[OSK_SKY_STATIC_DRAWS];
+static u32 s_static_count;
+
+void osk_gfx_set_sky_statics(const OskSkyStaticDraw *draws, u32 count) {
+    if (count > OSK_SKY_STATIC_DRAWS) count = OSK_SKY_STATIC_DRAWS;
+    if (count && draws) memcpy(s_statics, draws, count * sizeof *draws);
+    s_static_count = draws ? count : 0;
+}
+
+u32 gfx_sky_static_draws(const OskSkyStaticDraw **out) {
+    *out = s_statics;
+    return s_static_count;
 }
 
 void osk_gfx_set_sky_clouds(const OskSkyCloudDraw *layers, u32 count) {
