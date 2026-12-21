@@ -800,14 +800,9 @@ static void lod_light(OskShFrame *f, const OskFrameView *v) {
  * documented defaults (E's interface requests 1-3: one fog colour, flat ambient, fixed sky). */
 static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
     memset(f, 0, sizeof *f);
-    const float *vp = v->view_proj, *c = v->cam_pos;
-    for (int r = 0; r < 4; r++) { /* view_proj * translate(+cam_pos): camera-relative world -> clip */
-        const float *row = &vp[r * 4];
-        f->v[OSK_F_VIEWPROJ + r][0] = row[0];
-        f->v[OSK_F_VIEWPROJ + r][1] = row[1];
-        f->v[OSK_F_VIEWPROJ + r][2] = row[2];
-        f->v[OSK_F_VIEWPROJ + r][3] = row[3] + row[0] * c[0] + row[1] * c[1] + row[2] * c[2];
-    }
+    const float *c = v->cam_pos;
+    /* view_proj * translate(+cam_pos): camera-relative world -> clip, without cancelling ~1e5 terms (gfx_drawblock.h) */
+    osk_viewproj_crw(&f->v[OSK_F_VIEWPROJ], v->view, v->proj, v->view_proj, c);
     for (int i = 0; i < 3; i++) {
         f->v[OSK_F_SUN_DIR][i] = v->sun_dir[i];
         f->v[OSK_F_SUN_COLOR][i] = v->sun_color[i];

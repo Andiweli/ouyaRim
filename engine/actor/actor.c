@@ -4075,6 +4075,7 @@ static int bleed_behave(Actor *a, AnimSet *S, f32 dt) {
     return r;
 }
 static int bleed_behave_(Actor *a, AnimSet *S, f32 dt) {
+    if (S->set_flags & OSK_ASET_DRAGON) return 0; /* dragons have no human bleedout clips; dragon_behave owns them */
     if (!a->bl_on && a->bl_st == BS_NONE) {
         if (a->bl_w > 0.f && (a->bl_w -= dt / BLEED_BLEND_S) < 0.f) a->bl_w = 0.f;
         return 0;
@@ -4354,9 +4355,11 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         if (stay < crowd) stay = crowd;
         int far = gx * gx + gy * gy > stay * stay;
         int moved = rx * rx + ry * ry > 128.f * 128.f; /* following a moving goal: re-plan every 128 units */
+        /* Turning in place before walking (MODE_TURN -> MODE_TRAVEL) is part of the walk, not a failed start. */
+        const int traveling = a->mode == MODE_TRAVEL || (a->mode == MODE_TURN && a->after_turn == MODE_TRAVEL);
         if (!far) a->q_tries = 0;
         if (far && moved) a->q_tries = 0;
-        if (far && a->q_tries >= 2 && !moved && a->mode != MODE_TRAVEL && a->furn_state == FS_NONE) {
+        if (far && a->q_tries >= 2 && !moved && !traveling && a->furn_state == FS_NONE) {
             /* T-QUEST2: the goal was temporarily unreachable on foot. Retry every 2.5 s so a cleared doorway/crowd
              * never leaves an escort or scene actor frozen forever, and snap unseen when out of view. */
             if (a->hidden_t > 1.f && gx * gx + gy * gy < 1500.f * 1500.f) {
@@ -4373,7 +4376,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
                 a->q_tries = 0;
             }
         } else
-        if (far && (a->furn_state == FS_NONE || a->furn_state == FS_GOTO) && (a->mode != MODE_TRAVEL || moved)) {
+        if (far && (a->furn_state == FS_NONE || a->furn_state == FS_GOTO) && (!traveling || moved)) {
             if (a->furn_state) furn_cancel(a);
             if (a->q_tries < 255) a->q_tries++;
             memcpy(a->home, a->q_goal, sizeof a->home);
@@ -7462,6 +7465,7 @@ static int search_behave(Actor *a, const AnimSet *S, const OskCollisionWorld *co
 
 static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt) {
     const AnimSet *S = &G.sets[a->set];
+    if (S->set_flags & OSK_ASET_DRAGON) return 0; /* dragons use dragon_behave, never human stagger/chase */
     if (a->arm_kind) arm_step(a, S, dt);
     if ((a->combat || a->combat_dead) && a->furn_state) furn_cancel(a); /* F5 furniture: fights stand up first */
     if (a->kb_t > 0.f && col) { /* M1 knockback: linear decay over its time, same ground rules as the chase step */
@@ -7713,7 +7717,10 @@ int osk_actors_command(u32 ref, u32 cmd) {
     if (cmd == OSK_ACTOR_CMD_DIE) dead_add(ref); /* remembered even when not loaded */
     if (!a || a->combat_dead) return 0;
     switch (cmd) {
-    case OSK_ACTOR_CMD_STAGGER: if (a->combat == 3 || a->combat <= 1 || a->combat == 4) { a->combat = 1; a->combat_t = 0.f; } return 1;
+    case OSK_ACTOR_CMD_STAGGER:
+        if (G.sets[a->set].set_flags & OSK_ASET_DRAGON) return 0;
+        if (a->combat == 3 || a->combat <= 1 || a->combat == 4) { a->combat = 1; a->combat_t = 0.f; }
+        return 1;
     case OSK_ACTOR_CMD_DIE:
         a->combat = 2; a->combat_dead = 1; a->combat_t = 0.f; a->combat_reach = 0.f;
         if (a->arm_out) a->arm_dropped = 1;
@@ -7751,7 +7758,7 @@ void osk_actors_set_killer_fn(u32 (*fn)(u32 victim)) { G.killer_fn = fn; }
 
 int osk_actors_knockback(u32 ref, const f32 vel[2], f32 time) {
     Actor *a = find_actor(ref);
-    if (!a || !vel || time <= 0.f) return 0;
+    if (!a || !vel || time <= 0.f || (G.sets[a->set].set_flags & OSK_ASET_DRAGON)) return 0;
     if (a->rag == RAG_FALLS) {
         osk_ragdoll_push(&G.rags[a->rag_slot - 1], (const f32[3]){vel[0], vel[1], 0.f});
         return 1;
@@ -8893,7 +8900,7 @@ static void cart_left(Actor *a) {
 }
 void osk_actors_set_bleedout(u32 ref, int on) {
     Actor *a = find_actor(ref);
-    if (!a || a->combat_dead || a->bl_on == (on != 0)) return;
+    if (!a || a->combat_dead || (G.sets[a->set].set_flags & OSK_ASET_DRAGON) || a->bl_on == (on != 0)) return;
     a->bl_on = (u8)(on != 0);
     const AnimSet *S = &G.sets[a->set];
     OSK_LOGI("actor: %08x %s (bleedout clips %d %d %d)", (unsigned)ref, on ? "goes down in bleedout" : "gets up", S->bleed[0].key != 0,

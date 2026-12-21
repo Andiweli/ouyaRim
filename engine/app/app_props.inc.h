@@ -146,7 +146,7 @@ static int app_prop_motion(void *user, const OskCellRef *ref, u64 mesh, OskPropM
 /* Things that break: which of the cells' can, and how each looks now. The stage is the quests' (hits, fire, DamageObject, a
  * save); a few are asked a frame. Two ways to look broken: the base's DEST stage models (DMDL, any base: dmdl = 1), or a
  * kOskPropBreak row of its model (world_prop_break.h: the few the records do not carry yet; row >= 0). */
-static struct { struct { u32 ref, base; s32 row, shown; u8 dmdl; } e[256]; u32 n, at; } s_breaks;
+static struct { struct { u32 ref, base, cell; s32 row, shown; u8 dmdl; } e[256]; u32 n, at; } s_breaks;
 static struct { OskScriptNativeFn fn; void *user; } s_break_stage;
 static const OskRecDest *prop_break_dest(u32 base) {
     OskQuestSys *qs = osk_quest_app_sys();
@@ -193,21 +193,25 @@ static int prop_break_set_mesh(u32 ref, u32 base, int at) {
     const int solid = key && (m.model_flags & OSK_DMDLF_COLLISION) && !(m.flags & 0x06u); /* DSTD Disable/Destroy: passable */
     return osk_world_ref_set_mesh(ref, key, solid ? OSK_PROP_MESHF_SOLID : 0u);
 }
-static void prop_breaks_scan(void) {
-    s_breaks.n = s_breaks.at = 0;
-    for (u32 k = 0; k < SCOL_CELLS; k++) {
-        const OskWorldCell *c = SC.cell[k].id ? SC.cell[k].c : NULL;
-        for (u32 i = 0; c && i < c->ref_count && s_breaks.n < OSK_ARRAY_COUNT(s_breaks.e); i++) {
-            const OskCellRef *r = &c->refs[i];
-            if (!r->base_form_id || !r->form_id) continue;
-            const int dmdl = prop_break_has_dmdl(r->base_form_id);
-            const int row = !dmdl && r->mesh_index < c->mesh_count ? osk_prop_break_find(c->mesh_keys[r->mesh_index]) : -1;
-            if (row < 0 && !dmdl) continue;
-            const u32 n = s_breaks.n++;
-            if (row >= 0) prop_break_base(r->base_form_id, c->mesh_keys[r->mesh_index], 400.f);
-            s_breaks.e[n].ref = r->form_id, s_breaks.e[n].base = r->base_form_id, s_breaks.e[n].row = row, s_breaks.e[n].shown = -1;
-            s_breaks.e[n].dmdl = (u8)dmdl;
-        }
+static void prop_breaks_evict(u32 cell) {
+    for (u32 i = s_breaks.n; i-- > 0;)
+        if (s_breaks.e[i].cell == cell) s_breaks.e[i] = s_breaks.e[--s_breaks.n];
+}
+static void prop_breaks_scan_cell(u32 cell, const OskWorldCell *c) {
+    u32 last_base = 0;
+    int last_dmdl = 0;
+    for (u32 i = 0; c && i < c->ref_count && s_breaks.n < OSK_ARRAY_COUNT(s_breaks.e); i++) {
+        const OskCellRef *r = &c->refs[i];
+        if (!r->base_form_id || !r->form_id) continue;
+        int dmdl;
+        if (r->base_form_id == last_base) dmdl = last_dmdl;
+        else { last_base = r->base_form_id; last_dmdl = dmdl = prop_break_has_dmdl(r->base_form_id); }
+        const int row = !dmdl && r->mesh_index < c->mesh_count ? osk_prop_break_find(c->mesh_keys[r->mesh_index]) : -1;
+        if (row < 0 && !dmdl) continue;
+        const u32 n = s_breaks.n++;
+        if (row >= 0) prop_break_base(r->base_form_id, c->mesh_keys[r->mesh_index], 400.f);
+        s_breaks.e[n].ref = r->form_id, s_breaks.e[n].base = r->base_form_id, s_breaks.e[n].cell = cell;
+        s_breaks.e[n].row = row, s_breaks.e[n].shown = -1, s_breaks.e[n].dmdl = (u8)dmdl;
     }
 }
 static int prop_break_stage(u32 ref, u32 base) { /* its place among the base's stages, -1 = whole */
@@ -247,33 +251,58 @@ static void prop_breaks_frame(void) {
 }
 /* How a model stands before anything was played on it, when that is not how its NIF has it. */
 static void prop_rests(const OskWorldCell *c) {
-    u32 size;
+    u32 size, last_base = 0;
+    int last_has = 0;
     for (u32 i = 0; i < c->ref_count; i++) {
         const u32 base = c->refs[i].base_form_id;
-        PropClipSrc s;
+        if (!base) continue;
+        if (base != last_base) {
+            PropClipSrc s;
+            last_base = base;
+            last_has = prop_clip_src(base, &s) &&
+                       osk_prop_havok_seq(osk_prop_havok_find(prop_clip_str(&s, s.model->behavior)), OSK_PROP_HAVOK_REST);
+        }
+        if (!last_has) continue;
         OskWorldPropState st;
-        if (!base || !prop_clip_src(base, &s) || !osk_prop_havok_seq(osk_prop_havok_find(prop_clip_str(&s, s.model->behavior)), OSK_PROP_HAVOK_REST)) continue;
         const void *mem = app_prop_clip(NULL, 0, base, &size);
         const OskPropAnimHeader *h = mem ? osk_prop_anim_bind(mem, size) : NULL;
         if (h && osk_prop_anim_find(h, OSK_PROP_HAVOK_REST) && !osk_world_prop_state(c->refs[i].form_id, &st))
             osk_world_prop_play(c->refs[i].form_id, OSK_PROP_HAVOK_REST, NULL, 1.f, OSK_PROP_PLAYF_INSTANT);
     }
 }
-static void prop_pads_scan(void);
-static void prop_rests_frame(void) { /* of the cells that have come in */
-    static u32 done[SCOL_CELLS];
+static struct { u32 id[SCOL_CELLS]; const OskWorldCell *c[SCOL_CELLS]; } s_prop_scan;
+static void prop_pads_evict(u32 cell);
+static void prop_pads_scan_cell(u32 cell, const OskWorldCell *c);
+/* Incrementally sync breaks, pads, and rest poses with arrived/unloaded cells: evictions are O(n), and during live
+ * gameplay at most one newly arrived cell is scanned per frame (eliminates 15+ ms cart/exterior streaming spikes). */
+static void prop_rests_frame(void) {
     if (!s_prop_came) return;
-    s_prop_came = 0;
-    prop_breaks_scan();
-    prop_pads_scan();
+    for (u32 k = 0; k < SCOL_CELLS; k++) {
+        if (s_prop_scan.id[k] && (SC.cell[k].id != s_prop_scan.id[k] || SC.cell[k].c != s_prop_scan.c[k])) {
+            prop_breaks_evict(s_prop_scan.id[k]);
+            prop_pads_evict(s_prop_scan.id[k]);
+            s_prop_scan.id[k] = 0;
+            s_prop_scan.c[k] = NULL;
+        }
+    }
+    const int bulk = DR.phase != OSK_APP_TRANSITION_NONE;
+    int more = 0;
     for (u32 k = 0; k < SCOL_CELLS; k++) {
         const u32 id = SC.cell[k].id;
-        if (id && SC.cell[k].c && (done[k] != id || s_play_t - SC.cell[k].born < 1.f)) prop_rests(SC.cell[k].c);
-        done[k] = id;
+        const OskWorldCell *c = id ? SC.cell[k].c : NULL;
+        if (!c || (s_prop_scan.id[k] == id && s_prop_scan.c[k] == c)) continue;
+        if (!bulk && more) return;
+        s_prop_scan.id[k] = id;
+        s_prop_scan.c[k] = c;
+        prop_breaks_scan_cell(id, c);
+        prop_pads_scan_cell(id, c);
+        prop_rests(c);
+        more = 1;
     }
+    s_prop_came = 0;
 }
 /* Who is on which plate, wire or bear trap (world_prop_pad.h), and what lies on which pedestal. */
-typedef struct PropPad { u32 ref, base; const OskPropPad *pad; f32 m[12], at[3], reach; } PropPad;
+typedef struct PropPad { u32 ref, base, cell; const OskPropPad *pad; f32 m[12], at[3], reach; } PropPad;
 static struct { PropPad e[256]; u32 n; struct { u32 pad, who; u8 thing, seen; } in[64]; u32 nin, at; } s_pads;
 static u32 app_pick_kind(void *user, u32 base);
 static int app_thing_gone(u32 ref); /* taken, or put away by a script (app.c) */
@@ -297,28 +326,28 @@ static void prop_pad_enter(u32 pad, u32 who, int thing) {
     s_pads.nin++;
     prop_pad_event(pad, "ontriggerenter", who);
 }
-static void prop_pads_scan(void) { /* the cells in have changed */
-    s_pads.n = 0;
-    for (u32 k = 0; k < SCOL_CELLS; k++) {
-        const OskWorldCell *c = SC.cell[k].id ? SC.cell[k].c : NULL;
-        for (u32 i = 0; c && i < c->ref_count && s_pads.n < OSK_ARRAY_COUNT(s_pads.e); i++) {
-            const OskCellRef *r = &c->refs[i];
-            const OskPropPad *pad = r->base_form_id && r->form_id && r->mesh_index < c->mesh_count ? osk_prop_pad_find(c->mesh_keys[r->mesh_index]) : NULL;
-            if (!pad) continue;
-            PropPad *p = &s_pads.e[s_pads.n++];
-            p->ref = r->form_id, p->base = r->base_form_id, p->pad = pad;
-            memcpy(p->m, r->world, sizeof p->m);
-            f32 half = 0.f;
-            const f32 mid[3] = {0.5f * (pad->min[0] + pad->max[0]), 0.5f * (pad->min[1] + pad->max[1]), 0.5f * (pad->min[2] + pad->max[2])};
-            for (int a = 0; a < 3; a++) half += (pad->max[a] - mid[a]) * (pad->max[a] - mid[a]);
-            osk_m34_point(p->m, mid, p->at);
-            p->reach = sqrtf(half * (p->m[0] * p->m[0] + p->m[4] * p->m[4] + p->m[8] * p->m[8]));
-            for (u32 j = 0; pad->kind == OSK_PROP_PAD_THINGS && j < c->ref_count; j++) {
-                const OskCellRef *t = &c->refs[j];
-                if (!t->base_form_id || app_pick_kind(NULL, t->base_form_id) != OSK_PICK_ITEM) continue;
-                const f32 o[3] = {t->pos[0], t->pos[1], t->pos[2] - 8.f};
-                if (osk_prop_pad_holds(pad, p->m, o, 8.f, 16.f) && prop_pad_in(p->ref, t->form_id) < 0 && !app_thing_gone(t->form_id)) prop_pad_enter(p->ref, t->form_id, 1);
-            }
+static void prop_pads_evict(u32 cell) {
+    for (u32 i = s_pads.n; i-- > 0;)
+        if (s_pads.e[i].cell == cell) s_pads.e[i] = s_pads.e[--s_pads.n];
+}
+static void prop_pads_scan_cell(u32 cell, const OskWorldCell *c) {
+    for (u32 i = 0; c && i < c->ref_count && s_pads.n < OSK_ARRAY_COUNT(s_pads.e); i++) {
+        const OskCellRef *r = &c->refs[i];
+        const OskPropPad *pad = r->base_form_id && r->form_id && r->mesh_index < c->mesh_count ? osk_prop_pad_find(c->mesh_keys[r->mesh_index]) : NULL;
+        if (!pad) continue;
+        PropPad *p = &s_pads.e[s_pads.n++];
+        p->ref = r->form_id, p->base = r->base_form_id, p->cell = cell, p->pad = pad;
+        memcpy(p->m, r->world, sizeof p->m);
+        f32 half = 0.f;
+        const f32 mid[3] = {0.5f * (pad->min[0] + pad->max[0]), 0.5f * (pad->min[1] + pad->max[1]), 0.5f * (pad->min[2] + pad->max[2])};
+        for (int a = 0; a < 3; a++) half += (pad->max[a] - mid[a]) * (pad->max[a] - mid[a]);
+        osk_m34_point(p->m, mid, p->at);
+        p->reach = sqrtf(half * (p->m[0] * p->m[0] + p->m[4] * p->m[4] + p->m[8] * p->m[8]));
+        for (u32 j = 0; pad->kind == OSK_PROP_PAD_THINGS && j < c->ref_count; j++) {
+            const OskCellRef *t = &c->refs[j];
+            if (!t->base_form_id || app_pick_kind(NULL, t->base_form_id) != OSK_PICK_ITEM) continue;
+            const f32 o[3] = {t->pos[0], t->pos[1], t->pos[2] - 8.f};
+            if (osk_prop_pad_holds(pad, p->m, o, 8.f, 16.f) && prop_pad_in(p->ref, t->form_id) < 0 && !app_thing_gone(t->form_id)) prop_pad_enter(p->ref, t->form_id, 1);
         }
     }
 }
@@ -621,9 +650,11 @@ static WProp *wprop_get(u32 ref, int add) {
 }
 static void wprops_reset(void) {
     osk_world_prop_clear_all();
+    memset(&s_prop_scan, 0, sizeof s_prop_scan);
+    s_breaks.n = s_breaks.at = 0;
+    s_pads.n = s_pads.nin = 0;
     s_prop_came = 1; /* (how the things rest, and what is broken, is looked at again) */
     memset(&s_wp, 0, sizeof s_wp);
-    s_pads.nin = 0;
 }
 static void prop_turn_of(const f32 m[12], f32 turn[3]) { /* REFR Euler angles of a matrix (world.c wm_matrix) */
     const f32 s = sqrtf(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]), k = s > 1e-6f ? 1.f / s : 1.f, sy = -m[2] * k;

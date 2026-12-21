@@ -24,6 +24,7 @@
 #include <psp2/kernel/sysmem.h>
 
 #include "gfx_internal.h"
+#include "gfx/gfx_shadow_math.h"
 #include "shaders/shader_abi.h"
 
 #define SH_MAX_CASTERS 2560u
@@ -511,39 +512,6 @@ static void mul34_34(const f32 A[3][4], const f32 B[12], f32 out[12]) {
     }
 }
 
-/* 4x4 double-precision Gauss-Jordan inversion for exact Inv(ViewProj_CRW). Returns 1 on success. */
-static int invert4x4_d(const double M[16], double inv[16]) {
-    double a[4][8];
-    for (int r = 0; r < 4; r++) {
-        for (int c = 0; c < 4; c++) {
-            a[r][c] = M[r * 4 + c];
-            a[r][c + 4] = (r == c) ? 1.0 : 0.0;
-        }
-    }
-    for (int col = 0; col < 4; col++) {
-        int piv = col;
-        double best = fabs(a[col][col]);
-        for (int r = col + 1; r < 4; r++) {
-            double v = fabs(a[r][col]);
-            if (v > best) { best = v; piv = r; }
-        }
-        if (best < 1e-18) return 0;
-        if (piv != col) {
-            for (int c = 0; c < 8; c++) { double t = a[col][c]; a[col][c] = a[piv][c]; a[piv][c] = t; }
-        }
-        double d = 1.0 / a[col][col];
-        for (int c = 0; c < 8; c++) a[col][c] *= d;
-        for (int r = 0; r < 4; r++) {
-            if (r == col) continue;
-            double f = a[r][col];
-            for (int c = 0; c < 8; c++) a[r][c] -= f * a[col][c];
-        }
-    }
-    for (int r = 0; r < 4; r++)
-        for (int c = 0; c < 4; c++) inv[r * 4 + c] = a[r][c + 4];
-    return 1;
-}
-
 static void make_box(ShBox *B, const OskFrameView *v, int force_sun) {
     /* Hold sun direction constant across tiny per-frame GameHour ticks (Skyrim fSunUpdateThreshold) so the
      * light-space basis (R, U, L) and world texel grid stay bit-for-bit locked -> zero idle/walking shimmer! */
@@ -567,16 +535,21 @@ static void make_box(ShBox *B, const OskFrameView *v, int force_sun) {
     const f32 rad = B->radius = osk_shadow_radius(v);
     f32 want[3];
     osk_shadow_center(v, want);
-    /* The centre on whole texels of the map: still things fall on the same ones in every box. */
+    /* The centre on whole texels of the map: still things fall on the same ones in every box. In double: at Helgen the
+     * dot products are ~9e4, where a float's step (0.008) would put each box's grid a little off the last one's, and the
+     * centre minus the camera would cancel ~1e5 in float. */
     const f32 inner_res = (f32)(S.res - 2u * SH_RING);
-    const f32 texel = (2.0f * rad) / inner_res;
-    const f32 cx = floorf(dot3(R, want) / texel + 0.5f) * texel;
-    const f32 cy = floorf(dot3(U, want) / texel + 0.5f) * texel;
-    const f32 cz = floorf(dot3(L, want) / 8.0f + 0.5f) * 8.0f;
-    f32 c[3];
+    const double texel = (2.0 * (double)rad) / (double)inner_res;
+    double Rd[3], Ud[3], Ld[3], wd[3];
+    for (int a = 0; a < 3; a++) Rd[a] = R[a], Ud[a] = U[a], Ld[a] = L[a], wd[a] = want[a];
+    const double cx = floor((Rd[0] * wd[0] + Rd[1] * wd[1] + Rd[2] * wd[2]) / texel + 0.5) * texel;
+    const double cy = floor((Ud[0] * wd[0] + Ud[1] * wd[1] + Ud[2] * wd[2]) / texel + 0.5) * texel;
+    const double cz = floor((Ld[0] * wd[0] + Ld[1] * wd[1] + Ld[2] * wd[2]) / 8.0 + 0.5) * 8.0;
+    double c[3];
     for (int a = 0; a < 3; a++) {
-        B->center[a] = R[a] * cx + U[a] * cy + L[a] * cz;
-        c[a] = B->center[a] - v->cam_pos[a];
+        const double ctr = Rd[a] * cx + Ud[a] * cy + Ld[a] * cz;
+        B->center[a] = (f32)ctr;
+        c[a] = ctr - (double)v->cam_pos[a];
     }
 
     const f32 inv_r = 1.0f / rad, inv_z = 1.0f / (SH_Z_MAX - SH_Z_MIN);
@@ -587,9 +560,9 @@ static void make_box(ShBox *B, const OskFrameView *v, int force_sun) {
         B->ndc[1][a] = U[a] * inv_r;
         B->ndc[2][a] = -L[a] * inv_z;
     }
-    B->ndc[0][3] = -dot3(R, c) * inv_r;
-    B->ndc[1][3] = -dot3(U, c) * inv_r;
-    B->ndc[2][3] = (dot3(L, c) - SH_Z_MIN) * inv_z;
+    B->ndc[0][3] = (f32)(-(Rd[0] * c[0] + Rd[1] * c[1] + Rd[2] * c[2]) / (double)rad);
+    B->ndc[1][3] = (f32)(-(Ud[0] * c[0] + Ud[1] * c[1] + Ud[2] * c[2]) / (double)rad);
+    B->ndc[2][3] = (f32)(((Ld[0] * c[0] + Ld[1] * c[1] + Ld[2] * c[2]) - (double)SH_Z_MIN) / (double)(SH_Z_MAX - SH_Z_MIN));
     for (int i = 0; i < 4; i++) {
         B->tex[0][i] = uv * B->ndc[0][i];
         B->tex[1][i] = -uv * B->ndc[1][i];
@@ -1209,7 +1182,10 @@ static void shadow_render(void) {
     const int have = list->shadow_casters != NULL && list->shadow_caster_capacity > 0;
     const u32 nst = list->shadow_static_count < list->shadow_caster_count ? list->shadow_static_count : list->shadow_caster_count;
 
-    if (!S.active || off2 > N->radius * N->radius * 0.4f || dsun > 0.06f) { /* a load, a fast travel, hours waited: all now */
+    /* A load, a fast travel, hours waited: all now. Only a jump of the camera itself counts, not of the centre it wants: that
+     * swings by up to 0.4 radius when the view turns round (and by the velocity lead), which the background rebuild below
+     * follows without a whole-map stall. */
+    if (!S.active || osk_shadow_cam_jumped(view->cam_pos, N->cam, N->radius) || dsun > 0.06f) {
         if (!have) { /* hold what there is; the lists come with the next frames */
             S.want_casters_now = 1;
             goto done;
@@ -1285,33 +1261,14 @@ void gfx_shadow_fill_frame(OskShFrame *f, const OskFrameView *v) {
     const int need_macro = (S.sun_valid && S.sun_span > 1.0f && S.sun_strength > 0.001f);
     if (!need_near && !need_macro) return;
 
-    /* Invert ViewProj_CRW (already stored in f->v[OSK_F_VIEWPROJ + 0..3]) in double precision */
-    double vp_d[16], inv_d[16];
-    for (int r = 0; r < 4; r++)
-        for (int c = 0; c < 4; c++) vp_d[r * 4 + c] = (double)f->v[OSK_F_VIEWPROJ + r][c];
-    if (!invert4x4_d(vp_d, inv_d)) return;
+    /* Invert ViewProj_CRW (already stored in f->v[OSK_F_VIEWPROJ + 0..3], gfx_drawblock.h osk_viewproj_crw) in double */
+    double inv_d[16];
+    if (!osk_viewproj_inv_d(&f->v[OSK_F_VIEWPROJ], inv_d)) return;
 
     if (need_near) {
-        /* Adjust tex_vp_crw if camera moved slightly between prepare and submit (normally identical) */
-        const double dcx = (double)v->cam_pos[0] - (double)S.box[S.cur].cam[0];
-        const double dcy = (double)v->cam_pos[1] - (double)S.box[S.cur].cam[1];
-        const double dcz = (double)v->cam_pos[2] - (double)S.box[S.cur].cam[2];
-        double sh[3][4];
-        for (int r = 0; r < 3; r++) {
-            sh[r][0] = (double)S.box[S.cur].tex[r][0];
-            sh[r][1] = (double)S.box[S.cur].tex[r][1];
-            sh[r][2] = (double)S.box[S.cur].tex[r][2];
-            sh[r][3] = (double)S.box[S.cur].tex[r][3] + sh[r][0] * dcx + sh[r][1] * dcy + sh[r][2] * dcz;
-        }
-        sh[2][3] -= 0.5; /* the moments are of depth - 0.5 (shadow_f.cg) */
-        /* M_shadow = sh * inv(ViewProj_CRW) */
-        for (int r = 0; r < 3; r++) {
-            for (int c = 0; c < 4; c++) {
-                double s = 0.0;
-                for (int k = 0; k < 4; k++) s += sh[r][k] * inv_d[k * 4 + c];
-                f->v[OSK_F_SHADOW_M + r][c] = (f32)s;
-            }
-        }
+        /* M_shadow = box rows moved to this frame's camera * inv(ViewProj_CRW), in double (gfx_shadow_math.h) */
+        const ShBox *B = &S.box[S.cur];
+        osk_shadow_receiver_rows(&f->v[OSK_F_SHADOW_M], inv_d, B->tex, B->cam, v->cam_pos);
         const f32 iz = 1.0f / (SH_Z_MAX - SH_Z_MIN);
         f->v[OSK_F_SHADOW_PARAMS][1] = SH_BIAS_MIN * iz;
         f->v[OSK_F_SHADOW_PARAMS][2] = S.strength;

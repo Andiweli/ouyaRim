@@ -19,3 +19,4 @@ osk_add_test(test_gfx_cpuskin ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_cpuskin.c ${O
 osk_add_test(test_gfx_lightset ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_lightset.c) # T-LIGHTSETS
 osk_add_test(test_light_slots light_slots_test.cpp) # T-LIGHTFADE
 osk_add_test(test_gfx_sort ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_sort.c)
+osk_add_test(test_gfx_shadowjitter ${CMAKE_CURRENT_SOURCE_DIR}/gfx_test_shadowjitter.c) # tree-shadow jitter / spin rebuilds (MQ101 cart)

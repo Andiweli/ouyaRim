@@ -818,6 +818,7 @@ static void scol_listener(void *user, int event, const OskWorldCell *c) {
             if (cc->active) scol_cell_deactivate(cc);
             cc->id = 0;
             cc->c = NULL;
+            s_prop_came = 1;
             return;
         }
     }
@@ -7534,7 +7535,7 @@ static void q3_set_motion_type(void *user, u32 ref, s32 mode) {
 }
 static void q3_push_actor_away(void *user, u32 src, u32 actor, f32 force) {
     (void)user;
-    if (!actor || fabsf(force) < 1e-4f) return;
+    if (!actor || fabsf(force) < 1e-4f || (src && actor == src)) return;
     f32 sp[3] = {0}, ap[3] = {0};
     int have_s = 0, have_a = 0;
     if (src == 0x14u) { memcpy(sp, A.player.pos, 12); have_s = 1; }
@@ -9573,6 +9574,7 @@ static int script_explode(u32 expl, const f32 pos[3], u32 by) {
     for (u32 i = 0; i <= CB.cap_n && n < OSK_ARRAY_COUNT(hit); i++) { /* (first who, then the blows: those change the list) */
         const int me = i == CB.cap_n;
         const u32 who = me ? 0x14u : CB.cap_ref[i];
+        if (by && who == by) continue;
         const OskCombatant *c = me ? NULL : osk_combatant_get(who);
         if (me ? CB.pc.dead : !c || c->flags & OSK_CBT_F_DEAD) continue;
         const f32 *feet = me ? A.player.pos : CB.caps[i].feet, tall = me ? 128.f : CB.caps[i].height;
@@ -12457,11 +12459,14 @@ static void bot_frame(f32 dt) {
 /* ------------------------------------------------------------------ frame */
 static int s_pending_load_ev;
 
+#include "gfx/gfx_shadow_math.h" /* shadow_view: the map's lead (osk_shadow_lead, osk_shadow_lead_frames) */
 /* Where the sun's shadow map goes and how far it reaches (draw.h). Farther for a camera that looks out over lower ground:
  * what lies below three points ahead of it, one looked at a frame. Where nothing is known (no collision there yet, a hole)
- * the answer stays what it was, and a new one has to hold for a while: the tops of trees and houses pass below a flight. */
+ * the answer stays what it was, and a new one has to hold for a while: the tops of trees and houses pass below a flight.
+ * The lead ahead of the camera is held while the view spins round (gfx_shadow_math.h): a camera turned round on the cart
+ * rebuilt the whole map every ~36 degrees. */
 static void shadow_view(OskFrameView *v) {
-    static struct { int high; u32 turn, held; f32 up[3], last[3], vel[3], far; } H = {.far = OSK_SHADOW_RADIUS - OSK_SHADOW_MARGIN};
+    static struct { int high; u32 turn, held; f32 up[3], last[3], vel[3], far; OskShadowLead lead; } H = {.far = OSK_SHADOW_RADIUS - OSK_SHADOW_MARGIN};
     f32 d[3];
     for (int a = 0; a < 3; a++) d[a] = v->cam_pos[a] - H.last[a];
     memcpy(H.last, v->cam_pos, sizeof H.last);
@@ -12494,11 +12499,12 @@ static void shadow_view(OskFrameView *v) {
     v->shadow_radius = H.far > OSK_SHADOW_RADIUS - OSK_SHADOW_MARGIN + 1.0f ? OSK_SHADOW_RADIUS_HIGH : OSK_SHADOW_RADIUS;
     v->shadow_far = H.far;
     /* a map takes some 25 frames to make and serves about as long: it is laid where the camera will be then */
-    const f32 k = l > 1e-4f ? v->shadow_radius * 0.20f / l : 0.0f;
+    f32 ahead[2];
+    osk_shadow_lead(&H.lead, fx, fy, v->shadow_radius, cut, ahead);
     const f32 sp = sqrtf(H.vel[0] * H.vel[0] + H.vel[1] * H.vel[1] + H.vel[2] * H.vel[2]);
-    const f32 lead = sp > 1.0f ? fminf(35.0f, v->shadow_radius * 0.5f / sp) : 0.0f;
-    v->shadow_center[0] = v->cam_pos[0] + fx * k + H.vel[0] * lead;
-    v->shadow_center[1] = v->cam_pos[1] + fy * k + H.vel[1] * lead;
+    const f32 lead = osk_shadow_lead_frames(sp, v->shadow_radius);
+    v->shadow_center[0] = v->cam_pos[0] + ahead[0] + H.vel[0] * lead;
+    v->shadow_center[1] = v->cam_pos[1] + ahead[1] + H.vel[1] * lead;
     v->shadow_center[2] = v->cam_pos[2] + H.vel[2] * lead;
 }
 
