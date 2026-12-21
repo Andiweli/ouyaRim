@@ -1035,6 +1035,13 @@ void gfx_publish_frame(void) {
     g_gfx.stats_pub = g_gfx.stats;
     g_gfx_extra_pub = g_gfx_extra;
     const u32 b = g_gfx.front;
+    if (g_gfx.pub_frame != g_gfx.frame - 1u && g_gfx.pub_w) {
+        g_gfx.pub_prev_front = g_gfx.pub_front;
+        g_gfx.pub_prev_w = g_gfx.pub_w;
+        g_gfx.pub_prev_h = g_gfx.pub_h;
+        g_gfx.pub_prev_stride = g_gfx.pub_stride;
+        g_gfx.pub_prev_frame = g_gfx.pub_frame;
+    }
     g_gfx.pub_front = b;
     g_gfx.pub_w = g_gfx.disp_w[b];
     g_gfx.pub_h = g_gfx.disp_h[b];
@@ -1044,14 +1051,19 @@ void gfx_publish_frame(void) {
 
 f32 osk_gfx_screen_luma(void) {
     /* the published front buffer: end_frame on the render thread changes g_gfx.front meanwhile */
-    const u32 b = g_gfx.pub_front, w = g_gfx.pub_w, h = g_gfx.pub_h, stride = g_gfx.pub_stride, f = g_gfx.pub_frame;
-    const u32 *px = (const u32 *)g_gfx.disp_mem[b].ptr;
-    if (!px || !w || !h) return -1.f;
+    u32 b = g_gfx.pub_front, w = g_gfx.pub_w, h = g_gfx.pub_h, stride = g_gfx.pub_stride, f = g_gfx.pub_frame;
     /* Only a picture the GPU has finished: the published buffer was queued by the last end_frame and the SGX may still be
-     * writing it (sampling it then read half-rendered tiles). Until its fence passes, answer with the last measurement. */
+     * writing it (sampling it then read half-rendered tiles). It nearly always is when the game thread asks (C2, HARDWARE:
+     * one luma value for a whole 20 s walk through Helgen Keep, the eye never adapted), so then the picture before it is
+     * measured: finished, and with 3 display buffers not drawn into again until two frames on. */
     static f32 last = -1.f;
     const u32 done = __atomic_load_n(&g_gfx.completed, __ATOMIC_RELAXED);
-    if ((s32)(done - f) < 0 && g_gfx.notify[f % GFX_NOTIFY_SLOTS] != f) return last;
+    if ((s32)(done - f) < 0 && g_gfx.notify[f % GFX_NOTIFY_SLOTS] != f) {
+        b = g_gfx.pub_prev_front, w = g_gfx.pub_prev_w, h = g_gfx.pub_prev_h, stride = g_gfx.pub_prev_stride, f = g_gfx.pub_prev_frame;
+        if (!w || ((s32)(done - f) < 0 && g_gfx.notify[f % GFX_NOTIFY_SLOTS] != f)) return last;
+    }
+    const u32 *px = (const u32 *)g_gfx.disp_mem[b].ptr;
+    if (!px || !w || !h) return -1.f;
     static u32 at;
     u32 r = 0, g = 0, bl = 0, full = 0;
     enum { N = 32 };
