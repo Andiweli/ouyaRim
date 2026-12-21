@@ -13469,6 +13469,29 @@ static void bot_frame(f32 dt) {
          * Elder Scroll is; the run stood on the summit for good) */
         for (u32 i = 0; only_mq && !BOT.have && i < n; i++)
             if (t[i].in_player_space && mq_quest(qs, t[i].quest) && !mq_talked_out(t[i].alias_ref) && !mq_superseded(qs, t, n, i)) BOT.t = t[i], BOT.have = 1;
+        if (MQ.on) { /* one of the main quest will come and greet him by a place (a force greet): there, and wait (MQ204 95:
+                      * Paarthurnax circling the summit lands by his word wall for one within 1200; the run stood 2400 off
+                      * on its way to an old objective down the mountain, 300 s) */
+            f32 gp[3], within = 0.f;
+            u32 gw = 0, gc = 0;
+            const u32 who = osk_quest_greet_player_goal(qs, k_mq, OSK_ARRAY_COUNT(k_mq), gp, &gw, &gc, &within);
+            const int here = DR.interior ? gc == DR.interior_cell : !gc && gw == DR.cur_world;
+            static f32 nopath_t;
+            nopath_t = who && here && !BOT.n ? nopath_t + 1.f : 0.f;
+            if (who && here && hypotf(gp[0] - A.player.pos[0], gp[1] - A.player.pos[1]) > within * 0.6f && nopath_t > 10.f) {
+                /* no way there (from the summit's stage trigger the run stood still: the scene's walker "coming" held
+                 * the stall clock 1200 s): carried, as the minute hint does */
+                MQ.travels++, nopath_t = 0.f;
+                OSK_LOGW("mq: GREET %08x waits within %.0f of (%.0f %.0f %.0f), no way there: carried (travels %u)", (unsigned)who,
+                         (double)within, (double)gp[0], (double)gp[1], (double)gp[2], (unsigned)MQ.travels);
+                mq_go(gp, A.player.heading, gw, gc);
+                BOT.n = 0;
+            } else if (who && here && hypotf(gp[0] - A.player.pos[0], gp[1] - A.player.pos[1]) > within * 0.6f) {
+                memset(&BOT.t, 0, sizeof BOT.t);
+                BOT.t.quest = 0x0003372Bu, BOT.t.alias_ref = who, BOT.t.world = gw, BOT.t.cell = gc, BOT.t.in_player_space = 1, BOT.have = 1;
+                memcpy(BOT.t.pos, gp, sizeof gp);
+            }
+        }
         f32 lure[3];
         if (MQ.on && mq_lure_odahviing(lure)) { /* to the spot past the yoke, and wait there */
             memset(&BOT.t, 0, sizeof BOT.t);
