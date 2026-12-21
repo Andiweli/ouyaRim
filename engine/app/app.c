@@ -7198,12 +7198,14 @@ static int q3_condition(void *user, u32 func, u32 ref, u32 p1, u32 p2, f32 *v) {
     case OSK_CF_IS_TALKING: *v = (f32)(ref && osk_dialogue_speaking(ref)); return 1;
     case 185: *v = (f32)(pc && A.player.swimming); return 1;                                    /* IsSwimming */
     case 287: *v = (f32)(pc && !A.player.sneaking && (A.player.vel[0] * A.player.vel[0] + A.player.vel[1] * A.player.vel[1] > 10000.f)); return 1; /* IsRunning */
-    case 491: {                                                                                 /* GetMapMarkerVisible */
+    case 491: { /* GetMapMarkerVisible: 0 hidden, 1 seen, 2 discovered (fast travel). Run on the marker itself (an alias,
+                 * MQ105's objective 10) or given it as the parameter. A discovered marker counts as 2: MQ105 points at
+                 * High Hrothgar once Ivarstead's marker reads 2, and never did while it read 1. */
         const OskUiMarker *ms = NULL;
-        const u32 nm = osk_ui_map_markers(&ms);
+        const u32 nm = osk_ui_map_markers(&ms), mk = p1 ? p1 : ref;
         int vis = 0;
-        for (u32 k = 0; p1 && k < nm; k++) {
-            if (ms[k].at.ref == p1) { vis = (ms[k].discovered != 0); break; }
+        for (u32 k = 0; mk && k < nm; k++) {
+            if (ms[k].at.ref == mk) { vis = ms[k].discovered ? 2 : 0; break; }
         }
         *v = (f32)vis;
         return 1;

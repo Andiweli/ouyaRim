@@ -35,6 +35,8 @@
 #include "app/host/ui_shots.h"
 #include "app/app.h"
 #include "app/app_magic.h"
+#include "ui/ui.h"
+#include "ui/menu_art.h"
 #include "ui/ui_console.h"
 #include "app/people.h"
 #include "app/route.h"
@@ -139,10 +141,21 @@ static f32 g_frame_dt = 1.f / 30.f; /* T-M3: the quality profile's frame time (O
 
 static f32 dist2d(const f32 *a, const f32 *b) { return sqrtf((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1])); }
 
+/* The map's places are discovered by walking near them, as on the Vita (main_vita.c): quest conditions read them
+ * (GetMapMarkerVisible: MQ105 points at High Hrothgar once Ivarstead is discovered) and saves carry them. */
+static void map_tick(const OskAppFrame *F) {
+    if (F && !osk_app_is_paused()) osk_ui_map_update(F->player_pos, F->location_form, (int)F->interior);
+}
+static void map_extra(void *user, OskSaveWriter *w) {
+    (void)user;
+    osk_ui_map_write_chunk(w);
+}
+
 static const OskAppFrame *step(const OskInput *in, int realtime) {
     u64 fs = osk_time_us();
     osk_prof_frame_begin();
     const OskAppFrame *F = osk_app_frame(in, 1.f / 30.f);
+    map_tick(F);
     osk_prof_frame_end();
     if (realtime) {
         u64 el = osk_time_us() - fs;
@@ -350,7 +363,7 @@ static u32 save_now(void) {
     m.label = "OSK-SIM";
     m.save_index = 1;
     u64 t0 = osk_time_us();
-    u32 n = osk_app_save_state(g_save_buf, SAVE_CAP, &m, NULL, NULL);
+    u32 n = osk_app_save_state(g_save_buf, SAVE_CAP, &m, map_extra, NULL);
     printf("HOST: serialise %u bytes in %.3f ms (game thread)\n", n, (double)(osk_time_us() - t0) / 1000.0);
     return n;
 }
@@ -376,6 +389,8 @@ static int load_file(const char *path, int realtime) {
     osk_app_pause(1);
     OskResult r = osk_app_load_state(g_save_buf, (u32)n);
     if (r != OSK_OK) { fprintf(stderr, "load state rejected (%d)\n", (int)r); osk_app_pause(0); return 1; }
+    OskSaveImage img;
+    if (osk_save_parse(g_save_buf, (u32)n, &img) == OSK_OK) osk_ui_map_read_chunk(&img);
     const OskAppFrame *F = finish_load(realtime);
     osk_app_pause(0);
     StateDigest d;
@@ -946,6 +961,7 @@ int main(int argc, char **argv) {
     mock_submit_set_quality(q.mesh_lod_px, q.gov_budget_ms, q.gov_base_ms, q.gov_max_px, q.gov_lod_max);
     g_frame_dt = q.frame_dt;
     if (osk_app_init(&cfg) != OSK_OK) { fprintf(stderr, "init failed\n"); return save_test_dir ? 77 : 1; } /* 77 = ctest skip */
+    osk_ui_map_load(data);
     if (people_levels) return people_census(people_levels, people_file);
     mock_submit_set_actor_lod(osk_app_actor_lod_px());
 
@@ -1062,6 +1078,7 @@ int main(int argc, char **argv) {
         }
         if (s_script_walks) in.ly = 1.f;
         F = osk_app_frame(&in, dt);
+        map_tick(F);
         if (sim_script(F, dt)) break;
         hgp_frame(); /* T-VMEM */
         osk_prof_frame_end();
