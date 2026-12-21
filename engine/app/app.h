@@ -124,8 +124,9 @@ void osk_app_teleport(const f32 pos[3], f32 heading);
 int osk_app_ground_pending(void);
 void osk_app_set_free_camera(int on);
 void osk_app_set_route_active(int on); /* suppresses background quest player MoveTo during benchmark routes */
-/* C2: out = eye adaptation exposure k, the last measured screen luma (-1 = none: the host estimates), point lights in view */
-void osk_app_exposure_probe(f32 out[3]);
+/* C2: out = eye adaptation exposure k, the last measured screen luma (-1 = none: the host estimates), point lights in view,
+ * the adapted luminances Avg.x and Avg.y, the measured scene luminance before the grade */
+void osk_app_exposure_probe(f32 out[6]);
 /* Fixed free camera at an eye position (capture mode, W2): yaw/pitch in radians, osk-view convention. */
 void osk_app_set_camera(const f32 pos[3], f32 yaw, f32 pitch);
 /* T-CHARGEN: the player's look (race, sex, face, name; engine/chargen). Set = morph + upload the head and race skin

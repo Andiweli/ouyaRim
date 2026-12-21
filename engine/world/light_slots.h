@@ -28,6 +28,7 @@ typedef struct OskLightCand {
     u64 id;    /* stable identity, never 0 */
     f32 score; /* candidates are sorted by it, best first */
     f32 l[9];  /* pos xyz, radius, rgb, distance fade 0..1, cone (draw.h point_lights) */
+    u8 shadow; /* a shadow-casting light in Skyrim (LIGH 0x400 / 0x800 / 0x1000): effects skip it (OskFrameView.light_set_shadow) */
 } OskLightCand;
 
 typedef struct OskLightSlots {

@@ -148,10 +148,11 @@ typedef struct OskEnv {
     int room_snap;           /* the next update takes the room's lighting at once */
     f32 room_t;              /* 0..1 from room_from to the room's */
     f32 room_from[64], room_now[64]; /* RoomLight in env.c */
-    f32 pivot_scale;         /* the scene's measured luminance over the contrast pivot's estimate, eased (0 = none yet: 1) */
     f32 exposure_scale;      /* Skyrim eye adaptation exposure multiplier Avg.y / Avg.x (0 = none yet: 1) */
-    f32 adapt_luma;          /* adapted scene luminance tracker (IMGS eye_adapt_speed) */
-    f32 fast_luma;           /* fast target luminance tracker */
+    f32 adapt_luma;          /* Avg.x: the slow adapted scene luminance, also the contrast pivot (0 = none yet) */
+    f32 fast_luma;           /* Avg.y: the fast one */
+    f32 scene_luma;          /* the last measured scene luminance before the grade */
+    u32 adapt_snap;          /* osk_env_adapt_reset: measurements still taken at once */
     OskEnvImod imod;         /* osk_env_set_imod */
     OskEnvGlobalFn get_global; /* osk_env_set_global_fn; NULL = GLOB-conditioned weather entries are never picked */
     void *global_user;
@@ -189,6 +190,9 @@ void osk_env_measured(OskEnv *env, const OskEnvState *drawn, f32 luma, f32 dt);
 /* View-based scene luminance estimate fallback (when GPU framebuffer readback is unavailable, e.g. Vita3K/host):
  * estimates pre-grade scene luminance from camera pitch, sun look alignment, sky/ambient/sun and interior lights. */
 void osk_env_adapt_view(OskEnv *env, const OskEnvState *drawn, f32 cam_pitch, f32 cam_sun_dot, u32 pl_count, f32 dt);
+/* A new place (a load door, fast travel, a new game): the next measurements are taken as adapted at once, as Skyrim
+ * clears the adapted light on a load (no flash or dimming after the fade in, MEASURED in the game). */
+void osk_env_adapt_reset(OskEnv *env);
 
 /* Advance clock, selection, transition and cloud scroll by `dt_seconds` real time, then evaluate. */
 void osk_env_update(OskEnv *env, f32 dt_seconds, OskEnvState *out);

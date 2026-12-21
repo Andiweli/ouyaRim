@@ -25,8 +25,7 @@ void main(float3 aPos, float4 iPos, half4 iColor, float2 iRot, float4 iUV,
     oPos.z = cpos.z + uFrame[OSK_F_VIEWPROJ + 2].w * (1.0 / near - 1.0); /* exact osk_clip(wp*near).z/near without 2nd matmul */
     float2 t = lerp(iUV.xy, iUV.zw, float2(0.5 + 0.5 * k.x, 0.5 - 0.5 * k.y));
     vUV = t * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
-    float3 nn = -c * rsqrt(max(dot(c, c), 1e-8));
-    float3 lit = uFrame[OSK_F_EFFECT_LIGHT].rgb; /* Skyrim PropertyColor: the weather's effect lighting */
+    float3 lit = osk_effect_light(wp); /* Skyrim DLightColor (+ the point lights in the _pl_v twins) */
     half4 pcol = iColor * (half4)uMat[OSK_M_EMIT];
     pcol.a *= (half)saturate(1.25 - 0.85 * dot(k, k)); /* radial corner feather on 3x3 billboard grid -> zero quad corners */
 #ifdef OSK_ADDITIVE

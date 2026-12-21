@@ -48,7 +48,7 @@
 #define SH_ST_AT_MAX   700u      /* alpha-tested ones (they discard) among the static casters */
 #define SH_RECENTER    300.0f    /* the box's centre may be this far from where the camera wants it */
 #define SH_ST_MIN_GAP  45u       /* frames between rebuilds for a changed caster set (cells coming in) */
-#define SH_SUN_STEP    0.008f    /* |d(sun dir)|_1 that redraws the static layer: smoother sun progression */
+#define SH_SUN_STEP    OSK_SHADOW_SUN_STEP /* gfx_shadow_math.h: a new static layer for every move of the sun past it */
 #define SH_FADE        540.0f    /* the shadows fade over the last this many units before they end */
 #define SH_FAR_GROW    25.0f     /* units a frame their end moves out at most */
 #define SH_Z_MIN      -1800.0f   /* the box along the light: towards the sun (casters beyond are flattened onto it) */
@@ -198,7 +198,7 @@ static struct {
 
     int has_hold_sun;
     u32 last_render_frame;
-    f32 hold_sun[3];            /* quantized/held sun dir (Skyrim fSunUpdateThreshold) -> zero idle grid drift */
+    f32 hold_sun[3];            /* the sun direction of the newest layer (SH_SUN_STEP) */
     f32 view_cam[3], view_fwd[3]; /* this frame's camera (gfx_shadow_sphere_in_box) */
     volatile int want_casters_now;
     f32 strength;
@@ -541,12 +541,11 @@ static void mul34_34(const f32 A[3][4], const f32 B[12], f32 out[12]) {
 }
 
 static void make_box(ShBox *B, const OskFrameView *v, int force_sun) {
-    /* Hold sun direction constant across tiny per-frame GameHour ticks (Skyrim fSunUpdateThreshold) so the
-     * light-space basis (R, U, L) and world texel grid stay bit-for-bit locked -> zero idle/walking shimmer! */
+    /* The sun of the last layer unless it has moved (SH_SUN_STEP): a still sun keeps the light-space basis (R, U, L) and the
+     * world texel grid bit for bit, so a rebuild for the camera alone moves no shadow. */
     f32 L[3] = {v->sun_dir[0], v->sun_dir[1], v->sun_dir[2]};
     norm3(L);
-    if (!S.has_hold_sun || force_sun ||
-        fabsf(L[0] - S.hold_sun[0]) + fabsf(L[1] - S.hold_sun[1]) + fabsf(L[2] - S.hold_sun[2]) > 0.0045f) {
+    if (!S.has_hold_sun || force_sun || osk_shadow_sun_moved(L, S.hold_sun)) {
         memcpy(S.hold_sun, L, 12);
         S.has_hold_sun = 1;
     } else {

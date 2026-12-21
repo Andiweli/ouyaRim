@@ -1,0 +1,13 @@
+# Effects (task visual2): the Sleeping Giant fire pit at night, free camera held still (the capture tour's sg_firepit view):
+# three burning wood fires (flames + smoke particles) under the inn's lamps.
+route sg_firepit
+requires interior
+interior 0x000133C6
+mode free
+dt 0.0333333
+warmup 4
+hour 20
+duration 20
+#  t    x     y     z    yaw  pitch
+wp 0   -513  -350  140   0   -10
+wp 20  -513  -350  140   0   -10

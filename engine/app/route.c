@@ -19,6 +19,7 @@
 #include "game/settings.h"
 #include "platform/file.h"
 #include "platform/platform.h"
+#include "ui/ui_console.h"
 #include "world/world.h"
 #ifdef __vita__
 #include "gfx/gfx.h"
@@ -56,6 +57,8 @@ typedef struct Route {
     u32 world;       /* T-WORLD: exterior worldspace form id (city worlds, Blackreach, ...); 0 = the app's start world */
     Waypoint wp[MAX_WP];
     u32 wp_count;
+    struct { f32 t; char line[96]; } con[4]; /* "console T LINE": a console line T seconds into the warm-up */
+    u32 con_n;
 } Route;
 
 /* Per-frame record. Column order = COLS below. */
@@ -101,6 +104,10 @@ enum {
     /* C2 (additive): eye adaptation exposure k x 1000, the measured screen luma x 1000 (Vita; -1000 on the host, which
      * estimates it from the view) and the point lights in view (OskFrameView.light_set_count): pumping shows here */
     C_EXP_X1000, C_LUMA_X1000, C_VIEW_LIGHTS,
+    /* the particle fill budget of the frame (fx/ptc_budget.h: follows the GPU's headroom between ptc_px and ptc_px_max) */
+    C_PTC_BUDGET,
+    /* eye adaptation: Avg.x (the slow channel, the contrast pivot), Avg.y and the measured scene luminance, x 1000 */
+    C_ADAPT_X1000, C_ADAPT_FAST_X1000, C_SCENE_LUMA_X1000,
     C_COUNT
 };
 static const char *const COLS[C_COUNT] = {
@@ -124,7 +131,8 @@ static const char *const COLS[C_COUNT] = {
     "lod_cells_streaming", "lod_hole_cells", "lod_range_draws", "lod_range_tris_skipped",
     "particles_ms", "ptc_emitters", "ptc_visible", "ptc_live", "ptc_drawn", "ptc_draws", "ptc_est_px",
     "ptc_gfx_draws", "ptc_ring_fail", "gov_pl_px", "gov_pl_shed", "flips_missed", "flip_late_us", "gov_budget_ms",
-    "exposure_x1000", "screen_luma_x1000", "view_lights"};
+    "exposure_x1000", "screen_luma_x1000", "view_lights", "ptc_budget_px",
+    "adapt_x1000", "adapt_fast_x1000", "scene_luma_x1000"};
 /* columns written with 3 decimals (times in ms) */
 static int col_is_ms(u32 c) {
     return (c <= C_GFX_SUBMIT && c != C_HITCH) || (c >= C_ACTORS && c <= C_UNTRACKED) || c == C_GFX_WAIT ||
@@ -151,6 +159,7 @@ static struct {
     OskGameSettings gs;
     /* current route */
     f32 t;            /* sim seconds in the phase */
+    u32 con_done;     /* console lines of the route run so far */
     u32 frames;       /* frames simulated in the phase */
     u32 settle_frames;
     int free_enabled;
@@ -213,6 +222,19 @@ static int parse_file(const char *path) {
         line_no++;
         char *hash = strchr(line, '#');
         if (hash) *hash = 0;
+        if (r && !strncmp(line, "console ", 8)) { /* the rest of the line is the command */
+            char *end;
+            const f32 t = strtof(line + 8, &end);
+            while (*end == ' ' || *end == '\t') end++;
+            if (end != line + 8 && *end && r->con_n < 4) {
+                r->con[r->con_n].t = t;
+                snprintf(r->con[r->con_n].line, sizeof r->con[r->con_n].line, "%s", end);
+                for (char *c = r->con[r->con_n].line; *c; c++)
+                    if (*c == '\r') *c = 0;
+                r->con_n++;
+            } else OSK_LOGW("route: %s:%u: console T LINE (at most 4)", path, (unsigned)line_no);
+            continue;
+        }
         char *tok[8];
         int nt = 0;
         for (char *p = strtok(line, " \t\r"); p && nt < 8; p = strtok(NULL, " \t\r")) tok[nt++] = p;
@@ -635,11 +657,14 @@ static void record(const OskAppFrame *prev, f32 track_err) {
     const OskResStats *rs = w ? w->res : NULL;
     row[C_FRAME_MS] = osk_prof_last_frame_ms();
     {
-        f32 ex[3];
+        f32 ex[6];
         osk_app_exposure_probe(ex);
         row[C_EXP_X1000] = ex[0] * 1000.f;
         row[C_LUMA_X1000] = ex[1] * 1000.f;
         row[C_VIEW_LIGHTS] = ex[2];
+        row[C_ADAPT_X1000] = ex[3] * 1000.f;
+        row[C_ADAPT_FAST_X1000] = ex[4] * 1000.f;
+        row[C_SCENE_LUMA_X1000] = ex[5] * 1000.f;
     }
     row[C_HITCH] = (f32)osk_prof_last_was_hitch();
     row[C_STREAM] = zone("stream");
@@ -694,6 +719,7 @@ static void record(const OskAppFrame *prev, f32 track_err) {
         row[C_PTC_DRAWN] = (f32)ps->drawn;
         row[C_PTC_DRAWS] = (f32)ps->draws;
         row[C_PTC_PX] = ps->est_px;
+        row[C_PTC_BUDGET] = ps->budget_px;
     }
 #ifdef __vita__
     const OskRenderStats *g = osk_gfx_stats();
@@ -1386,6 +1412,7 @@ OskRouteState osk_route_tick(const OskAppFrame *prev, OskInput *in, f32 *dt) {
             continue;
         }
         R.phase = PH_SETTLE;
+        R.con_done = 0;
     }
 
     const Route *r = &R.routes[R.cur];
@@ -1425,6 +1452,10 @@ OskRouteState osk_route_tick(const OskAppFrame *prev, OskInput *in, f32 *dt) {
         path_look(r, 0, &ty, &tp);
         if (have) { f32 ny, np; steer_look(in, step, yaw, pitch, ty, r->free_cam ? 0 : tp, &ny, &np); }
         f32 hold = r->free_cam ? 1.0f : r->warmup;
+        for (; R.con_done < r->con_n && R.t >= r->con[R.con_done].t; R.con_done++) { /* (mages to fight, ...) */
+            const int ok = osk_console_exec(r->con[R.con_done].line);
+            OSK_LOGI("route: %s: console \"%s\" %s", r->name, r->con[R.con_done].line, ok ? "done" : "failed");
+        }
         /* Also wait (up to 30 s more) until the arrival is ready: no loading transition and the static
          * collision around the player resident. The warm-up is sim time; with slow storage (hwsim,
          * a real memory card) the IO may not have caught up yet and the player would start frozen or

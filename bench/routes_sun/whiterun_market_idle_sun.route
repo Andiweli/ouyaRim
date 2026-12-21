@@ -1,0 +1,14 @@
+# Sun shadows while standing still in the densest city view (task visual2): the Plains District market of whiterun_city,
+# free camera held still, the clock running (timescale 20), so the sun moves and the shadow layer keeps being redrawn.
+route whiterun_market_idle_sun
+mode free
+world 0x0001A26F
+dt 0.0333333
+warmup 6
+hour 12
+time_lock off
+weather 0x0000081A
+duration 30
+#  t      x      y       z      yaw   pitch
+wp 0    22600  -8200  -3150   75   -8
+wp 30   22600  -8200  -3150   75   -8

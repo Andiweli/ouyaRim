@@ -435,6 +435,8 @@ typedef struct GfxSubDraw {
     u8 no_soft_light;        /* T-NEON2 (Plan #5): 1 when material soft-light wrap == 0 (foliage_nosoft_v exact) */
     u8 max_weights;          /* skinned: max non-zero bone weights per vertex in this submesh (1, 2, or 4) */
     u8 nm_tilt;              /* 1 = the normal map leans on average (mat_ub EXTRA1.xy): the far twin keeps that lean */
+    u8 eff_lit;              /* effect (or particle) with SLSF2 Effect_Lighting and a lighting influence: lit by its light set
+                                through the _pl_v twin of its program (gfx_program_plv, osk_effect_light) */
 } GfxSubDraw;
 
 #define GFX_MAT_SLOT_NONE 0xFFFFu

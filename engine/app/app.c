@@ -73,6 +73,10 @@
 #include "game/stealth.h"
 #include "grass/grass.h"
 #include "fx/particles.h"
+#include "fx/ptc_budget.h"
+#ifdef __vita__
+#include "gfx/gfx.h" /* OskGfxExtraStats.flip_late_us for the particle budget */
+#endif
 #include "magic/magic_fx.h"
 #include "platform/file.h"
 #include "platform/platform.h"
@@ -1776,6 +1780,7 @@ static void door_loading_check(void) {
             }
             DR.phase = OSK_APP_TRANSITION_FADE_IN;
             DR.t = 0;
+            osk_env_adapt_reset(&A.env); /* a new place: Skyrim clears the adapted light on a load */
             if (s_ng_load == 2) { /* the new game's load: black until the opening's own fade (FadeOutGame) */
                 s_ng_load = 0;
                 DR.phase = OSK_APP_TRANSITION_NONE;
@@ -1823,10 +1828,13 @@ static void fill_interior_lighting(OskFrameView *v) {
 }
 
 static f32 s_exp_probe[3] = {1.f, -1.f, 0.f}; /* osk_app_exposure_probe */
-void osk_app_exposure_probe(f32 out[3]) {
+void osk_app_exposure_probe(f32 out[6]) {
     out[0] = A.env.exposure_scale > 0.f ? A.env.exposure_scale : 1.f;
     out[1] = s_exp_probe[1];
     out[2] = s_exp_probe[2];
+    out[3] = A.env.adapt_luma;
+    out[4] = A.env.fast_luma;
+    out[5] = A.env.scene_luma;
 }
 
 /* T-LIGHTSETS (gfx/gfx_lightset.h): light_sets.txt / OSK_LIGHT_SETS "1 [cap]": the renderer chooses the point lights per
@@ -1860,6 +1868,7 @@ static u32 fill_light_sets(OskFrameView *v, f32 dt, OskLightCand *cand_out, u32 
     }
     v->light_sets = on != 0;
     v->light_set_count = 0;
+    v->light_set_shadow = 0;
     for (u32 i = 0; i < OSK_VIEW_LIGHTS; i++) v->light_set_age[i] = 1.f; /* magic and torch lights: settled */
     /* Inside interiors (e.g. Helgen Keep, dungeons: 5 ms CPU, locked 60 FPS), allow up to 12 per-pixel
      * torch/brazier draws so indoor stone corridors match Skyrim's warm torchlight at locked 60 FPS. */
@@ -1896,6 +1905,14 @@ static u32 fill_light_sets(OskFrameView *v, f32 dt, OskLightCand *cand_out, u32 
     }
     /* 3 of the 16 are kept for magic lights, so a spell never pushes a world light out */
     v->light_set_count = osk_light_slots_update3(&slots, in_view, n_view, OSK_VIEW_LIGHTS - 3u, dt, 1, v->light_set, v->light_set_age);
+    v->light_set_shadow = 0;
+    for (u32 l = 0; l < v->light_set_count; l++) /* the rows keep their light's position: find its candidate */
+        for (u32 i = 0; i < n_view; i++)
+            if (in_view[i].shadow && in_view[i].l[0] == v->light_set[l][0] && in_view[i].l[1] == v->light_set[l][1] &&
+                in_view[i].l[2] == v->light_set[l][2]) {
+                v->light_set_shadow |= 1u << l;
+                break;
+            }
     return copied;
 }
 
@@ -2115,6 +2132,7 @@ const OskEffPal *osk_app_effect_palettes(u32 *count) {
  * ux0:data/opensk/particles.txt; host env OSK_PARTICLES wins): 0 = off, 1 = on (profile budget), N > 1 = on with a fill
  * budget of N estimated pixels per frame. No file = on when particles.osk is mounted. */
 static void *s_ptc_payload;
+static OskPtcBudget s_ptc_budget; /* the fill budget follows the GPU's headroom (fx/ptc_budget.h; off unless ptc_px_max) */
 
 static s32 particles_switch(void) {
     s32 v = -1;
@@ -2168,6 +2186,7 @@ static void particles_init_from_pak(void) {
     pc.fill_budget_px = A.quality.ptc_px;
     pc.birth_scale = A.quality.ptc_birth;
     if (sw > 1) pc.fill_budget_px = (f32)sw;
+    osk_ptc_budget_init(&s_ptc_budget, pc.fill_budget_px, sw > 1 || pc.fill_budget_px <= 0.f ? 0.f : A.quality.ptc_px_max);
     if (osk_particles_init(&pc, s_ptc_payload, e->size) != OSK_OK) {
         OSK_LOGW("app: particles disabled (invalid payload or no memory)");
         return;
@@ -2731,6 +2750,7 @@ static u32 app_dynamic_look_base(u32 base) {
 static void app_add_dynamic(u32 ref, u32 base) { osk_actors_add_dynamic(ref, app_dynamic_look_base(base)); }
 
 static void cb_npc_hit_player(void *user, u32 ref);
+static void cb_combat_event(void *user, u32 ref, u32 ev, u32 form, const f32 pos[3]);
 static void cb_actor_event(void *user, u32 ref, const char *e, const f32 pos[3]);
 static void cb_dragon(void *user, u32 ref, u32 ev, const f32 pos[3], const f32 dir[3]); /* T-CHARS4 */
 static void cb_skill_notify(const char *text, const OskSkillEvent *e); /* T-SKILLS: HUD skill increase */
@@ -2803,14 +2823,16 @@ static int cb_fighting_dragon(void) {
     }
     return 0;
 }
-/* What the player conjured. Each is a dynamic actor of its own that the player commands (osk_quest_set_commander), follows
- * the player, and goes when its time is up, it dies, it is dispelled or a newer one takes its place. */
+/* What the player (or an NPC) conjured. Each is a dynamic actor of its own that its caster commands
+ * (osk_quest_set_commander); the player's follows the player; it goes when its time is up, it dies, it is dispelled, a newer
+ * one takes its place, or the NPC that conjured it dies. */
 #define SUMMON_REF_BASE 0xFF800000u
 #define SUMMON_FADE_OUT_S 1.5f /* fSummonedCreatureFadeOutSeconds */
 #define SUMMON_FADE_IN_S 0.5f  /* [ASSUMED] */
 #define SUMMON_MAX 8           /* those on their way out included */
 typedef struct AppSummon {
     u32 ref, npc, spell, world, cell, serial;
+    u32 owner;           /* who conjured it: 0x14 the player, else an NPC */
     f32 pos[3], heading; /* where it was put / last seen */
     f32 left, fade_out_t; /* seconds it stays; seconds of going */
     u8 place, fading, gone;
@@ -3019,6 +3041,7 @@ static void combat_init(void) {
     bc.data_root = A.cfg.data_root;
     osk_body_init(&bc);
     osk_actors_set_attack_callback(cb_npc_hit_player, NULL);
+    osk_actors_set_combat_event_callback(cb_combat_event, NULL);
     osk_actors_set_dragon_callback(cb_dragon, NULL);
     char path[512], buf[64];
     OskFile f;
@@ -3227,8 +3250,16 @@ static void summon_tick(f32 dt) {
             m->world = DR.interior ? 0 : DR.cur_world;
             m->cell = DR.interior ? DR.interior_cell : 0;
         }
-        const OskCombatant *c = osk_combatant_get(m->ref);
+        OskCombatant *c = osk_combatant_get(m->ref);
         if (!m->fading && ((m->left -= dt) <= 0.f || (c && (c->flags & OSK_CBT_F_DEAD)))) summon_fade(m);
+        if (m->owner != 0x14u && !m->fading) { /* an NPC's: it fights whom its caster fights, and goes when the caster dies */
+            const OskCombatant *o = osk_combatant_get(m->owner);
+            if (!o || (o->flags & OSK_CBT_F_DEAD)) summon_fade(m);
+            else if (c) {
+                c->flags |= o->flags & (u32)(OSK_CBT_F_HOSTILE | OSK_CBT_F_IN_COMBAT);
+                if (o->foe && !c->foe) c->foe = o->foe;
+            }
+        }
         if (m->fading && (m->fade_out_t -= dt) <= 0.f) summon_drop(m);
     }
 }
@@ -3240,13 +3271,16 @@ static u32 summon_limit(u32 spell) {
 static void summon_conjure(const OskMagicSpecialEvent *e) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (!e->assoc) { OSK_LOGW("app: spell %08x conjures nobody (its effect names no actor)", (unsigned)e->spell); return; }
-    const u32 limit = summon_limit(e->spell);
+    const u32 owner = e->caster ? e->caster : 0x14u;
+    f32 opos[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2]}, ohead = A.player.heading;
+    if (owner != 0x14u && !osk_actors_position(owner, opos, &ohead)) return;
+    const u32 limit = owner == 0x14u ? summon_limit(e->spell) : 1u; /* an NPC: one (no Twin Souls) */
     for (;;) { /* the oldest makes room */
         AppSummon *old = NULL;
         u32 n = 0;
         for (u32 i = 0; i < SUMMON_MAX; i++) {
             AppSummon *m = &s_summon.e[i];
-            if (!m->ref || m->fading) continue;
+            if (!m->ref || m->fading || m->owner != owner) continue;
             n++;
             if (!old || (s32)(m->serial - old->serial) < 0) old = m;
         }
@@ -3258,12 +3292,15 @@ static void summon_conjure(const OskMagicSpecialEvent *e) {
         if (!s_summon.e[i].ref) m = &s_summon.e[i];
     for (u32 i = 0; i < SUMMON_MAX && !m; i++)
         if (s_summon.e[i].fading) { m = &s_summon.e[i]; summon_drop(m), summon_free(m); } /* (it stays the player's until the next load) */
+    for (u32 i = 0; i < SUMMON_MAX && !m && owner == 0x14u; i++) /* the player's before an NPC's */
+        if (s_summon.e[i].owner != 0x14u) { m = &s_summon.e[i]; summon_drop(m), summon_free(m); }
     if (!m) return;
     u32 ref;
     do ref = SUMMON_REF_BASE | (++s_summon.gen & 0xFFFFu); /* not one that a loaded save has dead */
     while (osk_actors_is_dead(ref) || (qs && osk_quest_ref_dead(qs, ref)));
     memset(m, 0, sizeof *m);
     m->ref = ref;
+    m->owner = owner;
     m->npc = e->assoc;
     m->spell = e->spell;
     m->serial = ++s_summon.serial;
@@ -3271,22 +3308,22 @@ static void summon_conjure(const OskMagicSpecialEvent *e) {
     m->place = 1;
     if (fabsf(e->pos[0]) + fabsf(e->pos[1]) + fabsf(e->pos[2]) > 1.f) memcpy(m->pos, e->pos, 12);
     else {
-        m->pos[0] = A.player.pos[0] + sinf(A.player.heading) * 140.f;
-        m->pos[1] = A.player.pos[1] + cosf(A.player.heading) * 140.f;
-        m->pos[2] = A.player.pos[2];
+        m->pos[0] = opos[0] + sinf(ohead) * 140.f;
+        m->pos[1] = opos[1] + cosf(ohead) * 140.f;
+        m->pos[2] = opos[2];
     }
     m->world = DR.interior ? 0 : DR.cur_world;
     m->cell = DR.interior ? DR.interior_cell : 0;
     f32 gz = m->pos[2];
     if (!DR.interior && q3_ground(NULL, m->pos[0], m->pos[1], m->pos[2] + 32.f, m->world, 0, &gz)) m->pos[2] = gz;
-    m->heading = A.player.heading;
-    if (qs) osk_quest_set_commander(qs, ref, 0x14u);
+    m->heading = ohead;
+    if (qs) osk_quest_set_commander(qs, ref, owner);
     osk_actors_set_presence(ref, 0.f, 0.f); /* it takes shape */
     osk_actors_set_presence(ref, 1.f, SUMMON_FADE_IN_S);
     osk_actors_add_dynamic(ref, m->npc);
-    osk_actors_follower_cmd(ref, OSK_FOLLOW_CMD_FOLLOW);
+    if (owner == 0x14u) osk_actors_follower_cmd(ref, OSK_FOLLOW_CMD_FOLLOW);
     s_summon.dirty = 1;
-    OSK_LOGI("app: the player conjures %08x (npc %08x, %.0f s) at %.0f %.0f %.0f", (unsigned)ref, (unsigned)m->npc, (double)m->left,
+    OSK_LOGI("app: %08x conjures %08x (npc %08x, %.0f s) at %.0f %.0f %.0f", (unsigned)owner, (unsigned)ref, (unsigned)m->npc, (double)m->left,
              (double)m->pos[0], (double)m->pos[1], (double)m->pos[2]);
 }
 /* Calm from now on: nothing it was fighting is remembered. */
@@ -3379,11 +3416,12 @@ static void app_magic_special(u32 target_ref, const OskMagicSpecialEvent *e) {
     } else if (e->kind == OSK_MSPEC_HAZARD && e->active) {
         const f32 up[3] = {0.f, 0.f, 1.f}, col[4] = {0.9f, 0.45f, 0.1f, 0.7f};
         app_decal_push(e->pos, up, e->area > 20.f ? fminf(e->area * 0.4f, 64.f) : 28.f, col, e->duration > 1.f ? e->duration : 12.f);
-    } else if (e->kind == OSK_MSPEC_SUMMON && !e->caster) {
+    } else if (e->kind == OSK_MSPEC_SUMMON) {
+        const u32 owner = e->caster ? e->caster : 0x14u;
         if (e->active) summon_conjure(e);
         else
             for (u32 i = 0; i < SUMMON_MAX; i++) /* the effect ended (time, dispel): what that spell brought */
-                if (s_summon.e[i].ref && s_summon.e[i].spell == e->spell) summon_fade(&s_summon.e[i]);
+                if (s_summon.e[i].ref && s_summon.e[i].spell == e->spell && s_summon.e[i].owner == owner) summon_fade(&s_summon.e[i]);
     }
 }
 
@@ -4968,6 +5006,11 @@ static void cb_find_foe(u32 i) {
     OSK_LOGI("combat: %08x fights %08x", (unsigned)c->ref_id, (unsigned)foe);
     quest_npc_combat(c->ref_id, foe, 1);
 }
+/* The combat AI's events: a spell, a staff's charge or a healing spell leaves an NPC's hand at the cast clip's SpellFire. */
+static void cb_combat_event(void *user, u32 ref, u32 ev, u32 form, const f32 pos[3]) {
+    (void)user;
+    if ((ev == OSK_ACTOR_CEV_CAST || ev == OSK_ACTOR_CEV_HEAL || ev == OSK_ACTOR_CEV_STAFF) && form) app_magic_npc_cast(ref, ev, form, pos);
+}
 static void cb_npc_strikes_player(OskCombatant *c, const f32 from[3]);
 static void cb_npc_hit_player(void *user, u32 ref) {
     (void)user;
@@ -5725,10 +5768,47 @@ static void cb_arrows_frame(OskAppFrame *F, f32 dt) {
     osk_arrows_draw(&F->view, &F->draws);
 }
 
+/* An NPC's spell reached the player (engine/magic applied it): OnHit, and the jolt of it. */
+static void cb_player_spell_hit(const OskMagicHitEvent *e) {
+    if (e->first) quest_hit(0x14u, e->caster, e->spell, 0, 0);
+    if (e->hostile) CB.pc.combat_t = 0.f;
+    if (e->damage > 0.f && e->first) {
+        const f32 k = osk_camera_hit_strength(e->damage / fmaxf(1.f, CB.pc.av.base[0]), 0, e->archetype == OSK_MGEF_ARCH_STAGGER, 0);
+        osk_camera_shake_add(&A.camera, k, 0.2f + 0.35f * k);
+    }
+    if (e->first && (e->damage > 0.f || e->killed))
+        OSK_LOGI("combat: %08x's spell %08x hits player: %.1f -> health %.0f%s", (unsigned)e->caster, (unsigned)e->spell, (double)e->damage,
+                 (double)CB.pc.av.cur[0], e->killed ? " (killed)" : "");
+}
+/* An NPC's spell reached another NPC: as a blow of one at the other (cb_npc_strikes): OnHit, a kill theirs, and who was
+ * meant strikes back; a stray one (an ally in the way) is forgiven. */
+static void cb_npc_spell_hit(OskCombatant *c, const OskMagicHitEvent *e) {
+    OskCombatant *by = osk_combatant_get(e->caster);
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (e->first) c->hits_taken++, quest_hit(c->ref_id, e->caster, e->spell, 0, 0);
+    if (e->hostile) c->last_hit_t = 0.f;
+    if (!e->killed && c->av.cur[0] <= 1.f && qs && (c->flags & OSK_CBT_F_ESSENTIAL || osk_quest_actor_protection(qs, c->ref_id) & OSK_QACT_PROTECTED)) {
+        c->av.cur[0] = c->av.base[0] * 0.35f;
+        app_bleedout(qs, c->ref_id);
+        return;
+    }
+    if (e->killed) {
+        c->flags |= OSK_CBT_F_DEAD;
+        osk_dialogue_bark(c->ref_id, OSK_FOURCC('D', 'E', 'T', 'H'), 1);
+        osk_actors_command(c->ref_id, OSK_ACTOR_CMD_DIE);
+        quest_on_kill(c->ref_id, e->caster);
+        if (by && by->foe == c->ref_id) cb_foe_end(by);
+        return;
+    }
+    if (e->archetype == OSK_MGEF_ARCH_STAGGER) osk_actors_command(c->ref_id, OSK_ACTOR_CMD_STAGGER);
+    if (e->hostile && by && by->foe == c->ref_id && !c->foe) c->foe = e->caster, quest_npc_combat(c->ref_id, e->caster, 1);
+}
 /* M1: an NPC hit by a player spell (damage already applied by engine/magic): same bookkeeping as a sword hit */
 static void cb_magic_hit(u32 ref, u32 npc_id, const OskMagicHitEvent *e) {
+    if (!ref) { cb_player_spell_hit(e); return; }
     OskCombatant *c = osk_combatant_get(ref);
     if (!c || ((c->flags & OSK_CBT_F_DEAD) && !e->killed)) return;
+    if (e->caster && e->caster != 0x14u) { cb_npc_spell_hit(c, e); return; }
     if (e->first) c->hits_taken++;
     if (e->hostile && osk_combat_brawl_with(&s_brawl, ref)) {
         osk_combat_brawl_check(&s_brawl, 0x14u, ref, OSK_BRAWL_HIT_SPELL, &c->av, NULL);
@@ -6166,7 +6246,6 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (open) {
         if (!CB.window_open) {
             CB.swing_n = 0, CB.swing_power = power;
-            if (CB.staff_ench) quest_on_cast(CB.staff_ench); /* T-QUEST8: the Staff of Magnus on the Eye (MG08) */
             if (bf.first_person) {
                 /* Immediate 3D pitch-aware 1st-person hit registration (eliminates +120 ms window-close latency). */
                 u8 hit[64] = {0};
@@ -6287,6 +6366,12 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
             }
             osk_actors_set_combat_target(c->ref_id, to, reach);
             if (tg == 3) osk_actors_combat_soft(c->ref_id);
+            else if (!CB.cap_dragon[i]) { /* its spells, style, vitals; a caster stands off where it sees the target */
+                f32 near = 0.f;
+                const f32 keep = app_magic_npc_combat(c->ref_id, CB.caps[i].id, &c->av, &near);
+                if (keep > 0.f && !(c->ranged && osk_actors_has_bow(c->ref_id)) && ((CB.frame + i) % 20u) == 0) c->sees = (u8)cb_sees(CB.caps[i].feet, to);
+                osk_actors_set_combat_keep(c->ref_id, near, keep > reach && c->sees ? keep : 0.f);
+            }
         } else if (c->target) osk_actors_set_combat_target(c->ref_id, NULL, 0.f);
         c->target = tg;
         if (engage) {
@@ -10732,6 +10817,14 @@ static void items_apply_equipment(void) {
     }
     CB.weapon_anim = es.weapon ? es.weapon_anim : 0;
     CB.weapon_form = es.weapon, CB.shield_form = es.shield;
+    { /* a staff casts its enchantment from its charge (OnSpellCast as it does: the Staff of Magnus on the Eye, MG08) */
+        u32 left = 0;
+        OskRecWeap ow;
+        if (es.offhand_weapon && CB.weap.ok && osk_rec_lookup_row(&CB.weap, osk_item_base(es.offhand_weapon), &ow, sizeof ow) && ow.anim_type == 8)
+            left = ow.enchantment;
+        app_magic_set_staff(1, CB.staff_ench ? es.weapon : 0u, CB.staff_ench);
+        app_magic_set_staff(0, left ? es.offhand_weapon : 0u, left);
+    }
     /* Wire dual-wielding offhand weapon state into OskPlayerCombat. */
     CB.offhand_form = es.dual_wield ? es.offhand_weapon : 0u;
     CB.offhand_anim = es.dual_wield ? es.offhand_anim : 0u;
@@ -10873,6 +10966,7 @@ static void items_init(void) {
     osk_loot_set_global_fn(app_loot_global);
     osk_inv_set_perk_fn(osk_app_has_perk);
     osk_inv_set_skill_fn(app_skill_value);
+    osk_inv_set_charge_fn(osk_quest_app_enchant_amount);
     app_magic_set_soul_capture_fn(osk_inv_soul_trap_capture);
     osk_ui_set_trade_cb(app_on_trade);
     osk_ui_set_pickpocket_cb(app_on_pickpocket);
@@ -12975,18 +13069,29 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         /* Eye adaptation keeps measuring through a script fade: the black overlay is screen-space, over a frame lit as
          * usual, so the measured luma is divided by what the overlay lets through (no jump when the fade ends). */
         const f32 fade_now = fmaxf(DR.fade, QG.fade);
-        if (DR.phase == OSK_APP_TRANSITION_NONE && dt > 0.f && fade_now < 0.9f) {
+        /* the fade drawn into each of the last frames: the luma measured is of a frame or two ago (osk_gfx_screen_luma) */
+        static f32 s_fade_drawn[4];
+        s_fade_drawn[A.frame_index & 3u] = fade_now;
+        /* Skyrim adapts through the fade in after a load too (the fade is in the tonemap pass, after the adapt pass), and the
+         * place is new: it stays taken as adapted until the fade is over (a luma measured through the fade, divided by the
+         * fade of a frame or two before, wobbles by up to a quarter: HARDWARE, 3392f5c3, out of Riverwood Trader) */
+        const int adapting = DR.phase == OSK_APP_TRANSITION_NONE || DR.phase == OSK_APP_TRANSITION_FADE_IN;
+        if (DR.phase == OSK_APP_TRANSITION_FADE_IN) osk_env_adapt_reset(&A.env);
+        if (adapting && dt > 0.f && fade_now < 0.9f) {
             f32 shown = -1.f;
 #ifdef __vita__
-            static f32 s_last_luma = -1.f;
-            if ((A.frame_index & 3u) == 0u || s_last_luma < 0.f) s_last_luma = osk_gfx_screen_luma();
-            shown = s_last_luma >= 0.f ? s_last_luma / (1.f - fade_now) : s_last_luma;
+            static f32 s_last_luma = -1.f, s_last_fade = 0.f;
+            if ((A.frame_index & 3u) == 0u || s_last_luma < 0.f) {
+                s_last_luma = osk_gfx_screen_luma();
+                s_last_fade = s_fade_drawn[(A.frame_index - 2u) & 3u];
+            }
+            shown = s_last_luma >= 0.f && s_last_fade < 0.9f ? s_last_luma / (1.f - s_last_fade) : -2.f;
 #endif
             s_exp_probe[1] = shown;
             s_exp_probe[2] = (f32)F->view.light_set_count;
             if (shown >= 0.f) {
                 osk_env_measured(&A.env, &A.env_state, shown, dt);
-            } else {
+            } else if (shown > -1.5f) {
                 const f32 fx = -F->view.view[8], fy = -F->view.view[9], fz = -F->view.view[10];
                 const f32 sun_dot = fx * A.env_state.light_dir[0] + fy * A.env_state.light_dir[1] + fz * A.env_state.light_dir[2];
                 osk_env_adapt_view(&A.env, &A.env_state, A.camera.pitch, sun_dot, F->view.light_set_count, dt);
@@ -13111,6 +13216,12 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     OSK_ZONE_BEGIN("particles"); /* T-PARTICLES: after actors & combat so spell hand art and breath track this frame's bones */
     if (!app_paused()) fxe_frame_update(dt, &F->view);
     osk_art_draw(&F->view, &F->draws); /* issue #4: the meshes of the game's effect models (breath cones, spells) */
+#ifdef __vita__
+    if (s_ptc_budget.cap > s_ptc_budget.floor) { /* the host has no display: the budget stays at ptc_px */
+        const OskGfxExtraStats *gx = osk_gfx_extra_stats();
+        osk_particles_set_fill_budget(osk_ptc_budget_update(&s_ptc_budget, gx ? gx->flip_late_us : -1));
+    }
+#endif
     osk_particles_frame(app_paused() ? 0.f : dt, &F->view, &F->draws);
     OSK_ZONE_END();
 
@@ -14286,6 +14397,19 @@ static int con_command(void *u, const char *cmd, u32 ref, int argc, const char *
         look.female = !look.female;
         osk_app_set_player_look(&look);
         if (qs) osk_quest_set_player_race(qs, look.race, look.female);
+        return 1;
+    }
+    if (!strcmp(cmd, "placeatme")) { /* actors (NPC_), side by side 200 units in front of where the player looks */
+        const long n = argc > 1 ? strtol(argv[1], NULL, 10) : 1;
+        if (!qs || !con_is_player(ref) || !form || n < 1 || n > 16) return 0;
+        const f32 fx = sinf(A.camera.yaw), fy = cosf(A.camera.yaw);
+        for (long i = 0; i < n; i++) {
+            const f32 side = ((f32)i - (f32)(n - 1) * 0.5f) * 120.f;
+            const f32 p[3] = {A.player.pos[0] + fx * 200.f + fy * side, A.player.pos[1] + fy * 200.f - fx * side, A.player.pos[2] + 20.f};
+            const u32 made = osk_quest_spawn(qs, form, p, A.camera.yaw + 3.14159265f, 0);
+            if (!made) return 0;
+            con_out(out, cap, "%s%08X", i ? " " : "", (unsigned)made);
+        }
         return 1;
     }
     if (!strcmp(cmd, "removespell")) return con_is_player(ref) && app_magic_unlearn(form);

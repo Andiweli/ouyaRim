@@ -1247,6 +1247,95 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     - Tests: ctest --preset host as on main (test_ingame_2_riverwood 7, test_ingame_3_whiterun 12, quest_50_full; test_bleak_falls_live
       flaky). check_no_gl OK, test_suite --visual-host PASS.
 
+  - NPC mages and staves (branch t3/npc-magic, 2026-12-21; HOST + HARDWARE). Contracts: docs/magic/README.md "NPC casters
+    and staves". Ground truth: Skyrim.esm (NPC_ SPLO, LVSP, CSTY, CLAS, WEAP EAMT, ENCH ENIT), TESV.exe's fCombatMagic* /
+    fCombatCast* / fCombatOptimalRange* defaults, the cast clips' SpellFire events.
+    - NPCs cast: spell list + template + race, leveled lists at the NPC's level, the staff in hand. The combat style picks
+      attacks, streams, wards, heals, armour, cloaks and summons. The spell leaves on the clip's SpellFire event (aimed 0.167,
+      self 0.367, staff 0.341 s) through engine/magic, like the player's: projectiles hit the player's capsule and other
+      NPCs. NPC cost base x 0.5 x (1 - sqrt(skill x 0.005)), no cast without the magicka. Casters keep to the spell's
+      optimal range and walk back from a closer enemy.
+    - The player's spell leaves on the same SpellFire event, not on the button's release.
+    - Staves (player and NPCs) cast the ENCH from the staff's charge (WEAP EAMT, StaffFrostbite 500), never magicka and
+      never a swing. The cost per cast is the ENIT cost scaled by osk_ench_charge_drain. Enchanted weapons now hold their
+      EAMT charge too; quest_app reads FSUB EAMT into a small table at boot.
+    - Fixed on the way: a burning tick from an NPC's spell counted as the player's (townspeople turned on the player);
+      CSTY / CLAS were only opened with people on, so ingame tests had unstyled NPCs; a loaded summon lost its owner.
+    - Console `placeatme FORM [N]`; routes take `console T LINE` (bench/routes/README.md).
+      bench/routes_magic/plains_mages.route puts four warlocks (00045C69) on the player.
+    - HOST: ctest -L fast all pass; tests/ingame_mages.cpp (scenario 5) all pass: a warlock hits the player from 900 units
+      and keeps away, no cast at 0 magicka, heal 43 -> 64, ward up, a bandit hurt 35 -> 10, StaffFrostbite charge 500 -> 471
+      and the bandit 35 -> 30 with magicka unchanged. plains_mages on osk-sim: 23 casts, 16-19 spell hits, CPU mean
+      0.45-0.53 ms, p95 0.67-0.75 ms. Scenarios 2 and 3 fail 7 and 12 checks, the same as on the base commit.
+    - HARDWARE: HARDWARE (build 678d824a, run engine_20261221_2255_678d824a_npc_magic_mages2; plains_mages with and
+      without the four warlocks, 30 s each, the empty one first because placed warlocks outlive their route): the four
+      cast Oakflesh, Firebolt and Flames at the player (12 casts, 8 Firebolts, 8 hits in the route's first 16 s of
+      fighting). The frame stays locked: 16.68 ms mean both ways, 0 hitches, frames over 17.5 ms 3 -> 5, no missed flips
+      in the window. CPU mean 6.53 -> 8.79 ms, p95 8.11 -> 10.62: actors +1.22 ms (four more bodies' AI and animation),
+      gfx submit +1.00 ms (draws 252 -> 333, triangles 122k -> 161k), combat including the NPC magic +0.29 ms (p95 0.64 ->
+      1.35). The warlock base 00045C69 has no stored face (Skyrim makes it at run time), so it is shown with another
+      Imperial's look, the existing fallback.
+    - Open:
+      - The player has no staff clips; the spell-hand clips are used.
+      - Back-off has no navmesh and no backward-walk clips: on rough ground casters are often cornered and stand
+        (the 2 s cornered hold is [ASSUMED]).
+      - The optimal range uses fCombatOptimalRangeMid (1280); the score that blends Short / Mid / Long is not known.
+      - NPCs don't cast bound weapons or light, and don't look for corpses to reanimate.
+      - The FSUB EAMT read at boot goes through about 2 MB once.
+
+  - Task visual2: sun shadow steps, lit effects, eye adaptation (branch t3/visual2, 2026-12-22; HOST + HARDWARE + Skyrim LE
+    measured on the Mac). Contracts: docs/env/LIGHTING.md §1.4 (eye adaptation), §3. Decided by the user, not reopened: 3 x 3
+    full-detail cells, grass 864, one shadow cascade to 2350 stay below Skyrim. Hashes 028e87f7, 3392f5c3, c2652a6f are
+    the builds before the rebase onto main (the same changes as 2beaa832, 25a32159, cab087ac).
+    - Eye adaptation (top priority): Skyrim's adapt pass (imagespace002 0x65da) steps the adapted pair once a frame by
+      max(|d| x rate, 1/256). The rates were measured in the running game with `SetHDRParam` (TESV.exe 0x535bb0) under
+      SkyrimClear (IMGS speed 45, strength 5): settle up/down 0.97/0.74 s; speed 90 0.58/0.45; speed 4.5 1.73/1.26;
+      strength 50 1.73/1.25; at 30 fps 1.15/0.96 (the rate is per second, the 1/256 floor per frame). Fitted law: the
+      bright side (Avg.y) moves 0.3 x speed x dt of the gap, the adapted luma (Avg.x) that / strength. Checked on SkyrimFog
+      (speed 20, strength 1.5), not used in the fit: settles 0.66/0.62 s, the law predicts it to 1.9 grey levels rms
+      (the old code: 35). After a cell load Skyrim shows the new place already adapted after its 0.5 s fade in.
+      - engine/env/env.c: that law with the IMGS of the cell (XCIM) or the weather's time of day; the tonemap's contrast
+        pivot is the adapted luma, unclamped. The clamps (pivot 0.13..0.27, luma 0.02..1.5, dt 0.25) are gone. A load
+        and every fade-in frame reset it to the place's own luma.
+      - HARDWARE, Vita, before 028e87f7 -> after c2652a6f (bench/routes_eye, adapted luma against time):
+        Riverwood Trader -> noon after the fade: a flash 0.24 -> 0.35 with exposure up to 1.155, settling over ~0.33 s
+        -> steady from the first frame, exposure 1.000 (Skyrim: steady). Into Bleak Falls Barrow: steady both. Clear
+        tilt up/down 1.15/0.76 -> 1.17/0.77 s (Skyrim 0.97/0.74; the route's turn takes 0.4 s, Skyrim's was instant).
+        Fog tilt 2.14/1.67 -> 1.08/0.95 s (Skyrim 0.66/0.62).
+      - Interiors are a little darker with the pivot unclamped: BFB beams view mean 61 -> 56, Sleeping Giant fire pit
+        75 -> 69, Dragonsreach 75 -> 69 (Skyrim at about the same spots: BFB 48, SG 50).
+    - Sun shadows: the static layer took a new sun direction after 0.008 (|d|_1), moving shadow ends up to 1.6 texels at
+      once every ~5.5 s. Skyrim holds 0.5 degrees and glides over 1 s (fSunUpdateThreshold, fSunShadowUpdateTime). Our
+      layer takes 17..25 frames to draw, so a new one starts as soon as the last is done once the sun has moved 0.0002:
+      0.058 texel at most (tests/gfx_test_shadowjitter.c). bench/routes_sun: routes with the clock running.
+      HARDWARE cost, for the lead to decide (bench route whiterun_market_idle_sun_rt: the densest market view standing
+      still, the clock at timescale 20 in real time, 30 s): main 9c67e982 17.00 ms mean, 34 frames over 25 ms -> the sun
+      commit alone 17.51 ms, 85 (two runs each; the effect commits add nothing). Standing still the layer is now redrawn
+      non-stop, and that background work runs the GPU a little past the frame there: lateness grows over ~19 frames and one
+      flip drops. Moving, or with the clock stopped (all standard routes), nothing changes. Steps (worst shadow move in the
+      host model, market mean / frames over 25 ms): 0.0002 0.06 texel 17.53 / 87; 0.001 0.24 texel 17.56 / 90; 0.002 0.43
+      texel 17.44 / 78; 0.004 0.82 texel 17.09 / 43 (two runs); old 0.008 1.57 texels 17.00 / 34.
+      OSK_SHADOW_SUN_STEP (gfx_shadow_math.h) is the one knob; kept at 0.0002, 0.004 is the cheap middle.
+    - Effects lit by lamps: Effect_Lighting effects, particles and spell effects take the draw's four point lights per
+      vertex, 1 - saturate(d^2/r^2), no N.L, by LightingInfluence (Skyrim's effect PS), skipping lights that cast shadows
+      (BFB's sun spot clipped its beams to luma 253, the game shows 151). The palette alpha is the palette's alone and the
+      view falloff a smoothstep (shaders001 0x8217a, 0xc942). bench/routes_fx: sg_firepit, bfb_hall; capture tour
+      bench/capture_tours/v2_fx.txt.
+    - Particle fill budget rises from 11500 to ptc_px_max (120000) while frames flip on time and drops on a late flip.
+    - HARDWARE, all 7 standard routes, C2 bebbac40 -> eye adaptation 3392f5c3: within noise (whiterun_city 17.91 ->
+      17.88 ms, 100 -> 101 frames over 25 ms; the rest 16.68..16.75). sg_firepit 16.68 both; bfb_hall 20.30 -> 19.73 ms
+      (312 -> 263 frames over 25 ms).
+    - Pictures: ~/OpenSK-Vita-shots/engine_20261221_2213_028e87f7_v2_new_fx_tour2 (before the eye change) and
+      engine_20261221_2321_3392f5c3_v2_eye_tour (after).
+    - Open:
+      - The Sleeping Giant fire pit sits at the GPU's edge, so the budget stays 11.5k..13.5k px: flames, still no smoke.
+      - Bleak Falls' light pools need interior shadow-casting lights; bfb_hall is fill bound at 19.7 ms.
+      - High Hrothgar's exterior not checked; the Helgen tour stop looks at a pillar.
+      - The host's eye estimate (osk_env_adapt_view, no screen to measure) keeps its calibrated constants.
+      - test_bleak_falls_live still fails now and then (Ansilvund combat 2), as on main.
+    - Tests: ctest -L fast 116/117 (test_bleak_falls_live, above); env_test's eye adaptation: settles up 0.85 s, down
+      0.85 s at 60 fps, up 1.10 s at 30 fps for speed 45 / strength 5, strength 50 slower, a reset snaps.
+
   - Perf Phase 1: merged intro (t3/e1e5dcb0) + world/MQ (t3/47d47d01) perf branches onto main (branch t3/2ab291bd, 2026-12-21;
     HOST + HARDWARE).
     - Combined shadowed omni litnm_pl2/spec_pl1 PA<=16 packing (OSK_PL2_PACKFOG) with zero-sun interior twins (OSK_NO_SUN),

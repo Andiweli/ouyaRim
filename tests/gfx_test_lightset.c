@@ -419,8 +419,33 @@ static void test_age(void) {
     CHECK(steps >= 15u);
 }
 
+/* Effect_Lighting effects skip the lights that cast shadows in Skyrim (OskFrameView.light_set_shadow), whatever their
+ * order in the frame's list; other draws keep them. */
+static void test_fx(void) {
+    OskFrameView v;
+    OskLightSets s;
+    memset(&v, 0, sizeof v);
+    light(&v, 0, 0, 2585, 5.2f, 1.0f); /* Bleak Falls' sunlight: a shadow spot */
+    light(&v, 300, 0, 256, 1.0f, 1.0f);
+    light(&v, -300, 0, 256, 1.0f, 1.0f);
+    v.light_set_shadow = 1u << 0;
+    osk_lset_begin(&s, &v, 4);
+    const f32 c[3] = {0, 0, 0};
+    const u32 all = osk_lset_pick(&s, c, 100, 0, NULL), fx = osk_lset_pick_fx(&s, c, 100);
+    CHECK(osk_lset_count(all) == 3 && osk_lset_count(fx) == 2);
+    u32 sh = 0;
+    for (u32 l = 0; l < s.n; l++)
+        if (s.shadow >> l & 1u) sh = l;
+    CHECK(s.shadow == 1u << sh && fabsf(s.r[sh] - 2585) < 1e-3f);
+    CHECK(weight(all, sh) && !weight(fx, sh));
+    v.light_set_shadow = 0;
+    osk_lset_begin(&s, &v, 4);
+    CHECK(osk_lset_pick_fx(&s, c, 100) == osk_lset_pick(&s, c, 100, 0, NULL));
+}
+
 int main(void) {
     test_sets();
+    test_fx();
     test_mode();
     test_keys();
     test_cap();
