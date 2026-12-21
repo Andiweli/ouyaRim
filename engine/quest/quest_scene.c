@@ -254,6 +254,7 @@ static void start_action(OskQuestSys *qs, SceneRun *r, const OskRecScen *s, u32 
     r->act[i] = SA_RUNNING;
     r->act_left[i] = 0;
     r->act_info[i] = 0;
+    if (a->type == OSK_SCEN_ACT_PACKAGE) qs->scene_gen++;
     if (a->type == OSK_SCEN_ACT_TIMER) { r->act_left[i] = a->timer > 0 ? a->timer : 1.f; return; }
     if (a->type != OSK_SCEN_ACT_DIALOGUE) return; /* package: runs until its end phase */
     if ((a->flags & OSK_SCEN_AF_LOOPING) && a->topic) {
@@ -273,7 +274,7 @@ static void finish_action(OskQuestSys *qs, SceneRun *r, const OskRecScen *s, u32
     const int was_running = r->act[i] == SA_RUNNING;
     r->act[i] = SA_DONE;
     if (!was_running) return;
-    if (a->type == OSK_SCEN_ACT_PACKAGE) osk_q_ai_scene_action_end(qs, r->scene, i);
+    if (a->type == OSK_SCEN_ACT_PACKAGE) { qs->scene_gen++; osk_q_ai_scene_action_end(qs, r->scene, i); }
     if (r->act_info[i] && qs->bind) {
         u32 speaker = a->actor >= 0 ? osk_quest_alias_ref(qs, s->quest, (u32)a->actor) : 0;
         OskScriptValue arg = osk_script_obj(speaker, 0);
@@ -323,6 +324,7 @@ static void finish_scene_ex(OskQuestSys *qs, SceneRun *r, int stopped) {
     OSK_LOGI("quest: scene %08X done", (unsigned)sc);
     osk_trace("scene", "%08X done", (unsigned)sc);
     memset(r, 0, sizeof *r);
+    qs->scene_gen++;
     osk_q_ai_scene_end(qs, sc);
     qs->q2.scenes_finished++;
     /* T-QUEST8: "Stop Quest on End": the quest is there for this scene only (720 of the game's quests: the talk between
@@ -371,6 +373,7 @@ int osk_quest_scene_start(OskQuestSys *qs, u32 scene) {
     if (!r->order) r->order = 1;
     r->scene = scene;
     r->phase = 0;
+    qs->scene_gen++;
     qs->q2.scenes_started++;
     OSK_LOGI("quest: scene %08X start (quest %s, %u phases, %u actions)", (unsigned)scene, osk_quest_edid(qs, s->quest),
              (unsigned)s->phases.count, (unsigned)s->actions.count);

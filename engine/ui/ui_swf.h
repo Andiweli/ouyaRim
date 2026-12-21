@@ -30,6 +30,7 @@ int osk_ui_swf_overlay(OskUiScreen s, int wanted, OskInput *in, const OskUiConte
 void osk_ui_swf_draw_box(void);        /* the message box, over everything */
 int osk_ui_swf_draw(void);             /* 1 = the current screen is a movie (drawn, still loading, or starting next frame) */
 /* The opening's titles (ui_swf_titles.c): the movie up or away; a sequence by name; every frame, over the game. */
+void osk_ui_titles_prewarm(void);
 void osk_ui_titles(int show);
 void osk_ui_title(const char *name);
 void osk_ui_titles_draw(f32 dt);

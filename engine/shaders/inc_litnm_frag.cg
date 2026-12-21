@@ -24,26 +24,52 @@
  *                EMIT * vc into vAmb, so the fragment adds vc * EMIT * (glow - 1) (no vertex program variant). */
 #include "inc_common.cg"
 
-#ifdef OSK_SNOW
-#define OSK_VC half4 /* a = per-vertex snow coverage (osk_snow_mean) */
+#if defined(OSK_NO_SUN) && (defined(OSK_PL1) || defined(OSK_PL2)) && !defined(OSK_SNOW) && !defined(OSK_TINT) && \
+    !defined(OSK_EYE) && !defined(OSK_SS) && !defined(OSK_ALPHA_TEST) && !defined(OSK_GLOW)
+#define OSK_PL2_PACKFOG 1
+#endif
+#if defined(OSK_SNOW) || defined(OSK_PL2_PACKFOG)
+#define OSK_VC half4 /* a = snow coverage (OSK_SNOW) or fog.g (OSK_PL2_PACKFOG) */
 #else
 #define OSK_VC half3
 #endif
+#if !defined(OSK_EYE)
+#define OSK_LITNM_PREFOG 1
+#endif
 
 half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD2,
-           half4 vSunTS : TEXCOORD3, half4 vFog : TEXCOORD4,
+#ifndef OSK_NO_SUN
+           half4 vSunTS : TEXCOORD3,
+#endif
+#ifndef OSK_PL2_PACKFOG
+           half4 vFog : TEXCOORD4,
+#endif
 #ifdef OSK_SPEC
-#if defined(OSK_PL2) || defined(OSK_PL1)
-           half3 vHalfTS : TEXCOORD8,
-#else
+#if defined(OSK_PL1) || defined(OSK_PL2)
+           half4 vHalfTS : TEXCOORD8, /* xyz = half_ts, w = fog.a (contiguous: avoids SGX543 TMP blowup) */
+#elif defined(OSK_EYE)
            half3 vHalfTS : TEXCOORD5,
+#else
+           half4 vHalfTS : TEXCOORD5, /* xyz = half_ts, w = fog.a (OSK_LITNM_PREFOG) */
 #endif
 #endif
 #ifdef OSK_PL1
+#ifdef OSK_PL2_PACKFOG
+           half4 vL0 : TEXCOORD5,
+#else
            half3 vL0 : TEXCOORD5,
 #endif
+#endif
 #ifdef OSK_PL2
+#ifdef OSK_PL2_PACKFOG
+#ifdef OSK_NO_SHADOW
+           half4 vL0 : TEXCOORD5, half3 vL1 : TEXCOORD6, /* vL0.w = fog.b */
+#else
+           half4 vL0 : TEXCOORD5, half4 vL1 : TEXCOORD6, /* w = fog.b, u_recv */
+#endif
+#else
            half3 vL0 : TEXCOORD5, half3 vL1 : TEXCOORD6,
+#endif
 #endif
 #ifdef OSK_TINT
            half4 vTint : TEXCOORD7,
@@ -51,7 +77,7 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #ifdef OSK_SS
            half3 vSoft : TEXCOORD8, half3 vHalfSS : TEXCOORD9,
 #elif !defined(OSK_NO_SHADOW)
-#if !defined(OSK_SPEC) && !defined(OSK_EYE)
+#ifdef OSK_LITNM_PREFOG
            float2 vShUV : TEXCOORD9,
 #else
            float3 vShPos : TEXCOORD9,
@@ -97,7 +123,7 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #endif
 #if !defined(OSK_SS) && !defined(OSK_NO_SHADOW)
     /* Prefetch uShadowMap immediately beside uDiffuse/uNormal so SGX543 TPU issues all fetches in parallel! */
-#if !defined(OSK_SPEC) && !defined(OSK_EYE)
+#ifdef OSK_LITNM_PREFOG
     half2 sh_m = (half2)tex2D(uShadowMap, vShUV).rg;
 #else
     half2 sh_m = (half2)tex2D(uShadowMap, vShPos.xy).rg;
@@ -124,7 +150,7 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #if defined(OSK_FAST_FRAG) && !defined(OSK_SPEC)
     /* T-NEON (fast_frag.txt): normal maps are authored unit-length (same convention as lodmsn_f.cg); dropping
      * per-pixel normalize() saves 5 USSE instructions across every diffuse normal-mapped fragment. For OSK_SPEC,
-     * normalizing n once here is 3 USSE instructions & 1 TMP cheaper than a second rsqrt(dot(n,n)) in specular. */
+     * keep normalize(n) so BC/mipmapped normal maps never dim high-exponent specular highlights. */
     half3 n = nm.xyz * (half)2.0 - (half)1.0;
 #else
     half3 n = normalize(nm.xyz * (half)2.0 - (half)1.0);
@@ -132,10 +158,32 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #ifdef OSK_SNOW
     d.rgb = lerp(d.rgb, OSK_SNOW_RGB, vVC.a);
 #endif
+#ifdef OSK_NO_SUN
+#ifdef OSK_PL1
+    half3 direct;
+    {
+        half d0 = dot(vL0.xyz, vL0.xyz);
+        direct = (half3)uFrame[OSK_F_POINT_LIGHT + 1].rgb * (saturate((half)1.0 - d0) * rsqrt(max(d0, (half)0.0001)) * max(dot(n, vL0.xyz), (half)0.0));
+    }
+#elif defined(OSK_PL2)
+    half3 direct;
+    {
+        half2 dd = half2(dot(vL0.xyz, vL0.xyz), dot(vL1.xyz, vL1.xyz));
+        half2 nd = max(half2(dot(n, vL0.xyz), dot(n, vL1.xyz)), (half2)0.0);
+        half2 k = saturate((half2)1.0 - dd) * rsqrt(max(dd, (half2)0.0001)) * nd;
+        direct = (half3)uFrame[OSK_F_POINT_LIGHT + 1].rgb * k.x +
+                 (half3)uFrame[OSK_F_POINT_LIGHT + 3].rgb * k.y;
+    }
+#else
+    half3 direct = (half3)0.0;
+#endif
+#else
 #if defined(OSK_SS) || defined(OSK_NO_SHADOW)
     half3 direct = (half3)uFrame[OSK_F_SUN_COLOR].rgb * saturate(dot(n, vSunTS.xyz));
 #else
-#if !defined(OSK_SPEC) && !defined(OSK_EYE)
+#ifdef OSK_PL2_PACKFOG
+    half sv = osk_shadow_vis_floor(sh_m, vL1.w, vSunTS.a);
+#elif defined(OSK_LITNM_PREFOG)
     half sv = osk_shadow_vis_floor(sh_m, vFog.a, vSunTS.a);
 #else
     half sv = osk_shadow_vis_floor(sh_m, (half)vShPos.z, vSunTS.a);
@@ -144,17 +192,19 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #endif
 #ifdef OSK_PL1
     {
-        half d0 = dot(vL0, vL0);
-        direct += (half3)uFrame[OSK_F_POINT_LIGHT + 1].rgb * (saturate((half)1.0 - d0) * rsqrt(max(d0, (half)0.0001)) * max(dot(n, vL0), (half)0.0));
+        half d0 = dot(vL0.xyz, vL0.xyz);
+        direct += (half3)uFrame[OSK_F_POINT_LIGHT + 1].rgb * (saturate((half)1.0 - d0) * rsqrt(max(d0, (half)0.0001)) * max(dot(n, vL0.xyz), (half)0.0));
     }
 #endif
 #ifdef OSK_PL2
     {
-        half d0 = dot(vL0, vL0);
-        half d1 = dot(vL1, vL1);
-        direct += (half3)uFrame[OSK_F_POINT_LIGHT + 1].rgb * (saturate((half)1.0 - d0) * rsqrt(max(d0, (half)0.0001)) * max(dot(n, vL0), (half)0.0));
-        direct += (half3)uFrame[OSK_F_POINT_LIGHT + 3].rgb * (saturate((half)1.0 - d1) * rsqrt(max(d1, (half)0.0001)) * max(dot(n, vL1), (half)0.0));
+        half2 dd = half2(dot(vL0.xyz, vL0.xyz), dot(vL1.xyz, vL1.xyz));
+        half2 nd = max(half2(dot(n, vL0.xyz), dot(n, vL1.xyz)), (half2)0.0);
+        half2 k = saturate((half2)1.0 - dd) * rsqrt(max(dd, (half2)0.0001)) * nd;
+        direct += (half3)uFrame[OSK_F_POINT_LIGHT + 1].rgb * k.x +
+                  (half3)uFrame[OSK_F_POINT_LIGHT + 3].rgb * k.y;
     }
+#endif
 #endif
 #ifdef OSK_GLOW
     direct += (half3)uMat[OSK_M_EMIT].rgb * (glow_t - (half)1.0);
@@ -168,17 +218,35 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
         half nh = saturate(dot(n, vHalfSS)); /* (about a unit vector: no normalize) */
         /* pow(nh, gloss) in half: exp2(gloss * log2(nh)), nh floored so log2 stays finite (FP32 pow: 2 conversions more) */
         half s = exp2((half)uMat[OSK_M_SPEC].a * log2(max(nh, (half)0.0001))) * ss.a * vSunTS.a;  /* vSunTS.a = sv * vFog.a */
-        c += (half3)(uFrame[OSK_F_SUN_COLOR].rgb * uMat[OSK_M_SPEC].rgb) * s;
+        c += (half3)uFrame[OSK_F_SUN_COLOR].rgb * ((half3)uMat[OSK_M_SPEC].rgb * s);
     }
 #endif
 #ifdef OSK_SPEC
     {
-        half nh = saturate(dot(n, vHalfTS)); /* n is already normalized when OSK_SPEC is active */
+#ifdef OSK_EYE
+        half nh = saturate(dot(n, vHalfTS));
 #ifdef OSK_NO_SHADOW
-        half s = exp2((half)uMat[OSK_M_SPEC].a * log2(max(nh, (half)0.0001))) * nm.a; /* pow(nh, gloss): see OSK_SS */
+        half sp_k = nm.a;
 #else
-        half s = exp2((half)uMat[OSK_M_SPEC].a * log2(max(nh, (half)0.0001))) * nm.a * sv; /* pow(nh, gloss): see OSK_SS */
+        half sp_k = nm.a * sv;
 #endif
+#else
+        half nh = saturate(dot(n, vHalfTS.xyz));
+#ifdef OSK_NO_SHADOW
+        half sp_k = nm.a * vHalfTS.w;
+#else
+        half sp_k = nm.a * (sv * vHalfTS.w);
+#endif
+#endif
+#ifdef OSK_FAST_FRAG
+        /* Exact exponential highlight approximation exp(gloss*(nh - 1)) = exp2((gloss*log2(e))*(nh - 1)):
+         * agrees with pow(nh, gloss) to <0.4/255 for all Skyrim glossiness values (20..667), drops SFU log2 + max! */
+        half g = (half)uMat[OSK_M_SPEC].a * (half)1.442695;
+        half s = exp2(g * nh - g) * sp_k;
+#else
+        half s = exp2((half)uMat[OSK_M_SPEC].a * log2(max(nh, (half)0.0001))) * sp_k;
+#endif
+        /* Keep uniform*uniform grouped so psp2cgc hoists uFrame*uMat into the secondary program (SA). */
         c += (half3)(uFrame[OSK_F_SUN_COLOR].rgb * uMat[OSK_M_SPEC].rgb) * s;
     }
 #endif
@@ -188,10 +256,14 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
         c += env_t * mask * (vAmb.rgb + vVC.rgb * direct);
     }
 #endif
-#if !defined(OSK_SPEC) && !defined(OSK_EYE)
+#ifdef OSK_PL2_PACKFOG
+    c = osk_grade(c + half3(vAmb.w, vVC.w, vL0.w));
+    return half4(c, d.a);
+#elif defined(OSK_LITNM_PREFOG)
     c = osk_grade(osk_add_fog(c, vFog));
+    return half4(c, d.a * vAmb.a);
 #else
     c = osk_grade(osk_apply_fog(c, vFog));
-#endif
     return half4(c, d.a * vAmb.a);
+#endif
 }

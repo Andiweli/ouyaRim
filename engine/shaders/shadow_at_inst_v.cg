@@ -1,0 +1,18 @@
+/* shadow_at_inst_v.cg - instanced real-time directional shadow map caster (alpha-tested foliage/trees/gates). */
+#include "inc_common.cg"
+
+void main(float4 aPos, float3 aNormal, float2 aUV,
+          float4 iD0, float4 iD1, float4 iD2,
+          uniform float uShBias,
+          out float4 oPos : POSITION,
+          out float2 vUV : TEXCOORD0,
+          out half vDepth : TEXCOORD1)
+{
+    float4 p = aPos * uMat[OSK_M_POS_SCALE] + uMat[OSK_M_POS_BIAS];
+    p.xyz -= aNormal * (uShBias * 0.5);
+    float3 lp = float3(dot(iD0, p), dot(iD1, p), dot(iD2, p));
+    float zc = max(lp.z, 0.0);
+    oPos = float4(lp.x, lp.y, zc, 1.0);
+    vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
+    vDepth = (half)(zc - 0.5);
+}

@@ -1445,13 +1445,26 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         if (!name || !qs->vm) return 0;
         if (obj && obj != OSK_PLAYER_REF) osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, obj, 0); /* nothing has touched it yet: what its variables start with */
         /* "::bFoo_var" names the auto property's backing variable; compiled classes keep the "::" prefix (try both) */
-        OskScriptValue val;
-        u32 id = osk_script_name(qs->vm, name);
-        int ok = id != OSK_SCR_NONE && osk_script_form_get_var(qs->vm, obj, 0, id, &val) == OSK_OK;
-        if (!ok && name[0] == ':' && name[1] == ':') {
-            id = osk_script_name(qs->vm, name + 2);
-            ok = id != OSK_SCR_NONE && osk_script_form_get_var(qs->vm, obj, 0, id, &val) == OSK_OK;
+        static struct { const OskScriptVM *vm; const void *tab; u32 str, id1, id2; } s_vmvar[64];
+        const void *tab = (c->str & OSK_AI_STR) ? qs->t.aist : qs->t.strd;
+        const u32 slot = (c->str * 2654435761u) >> 26;
+        u32 id1, id2;
+        if (s_vmvar[slot].vm == qs->vm && s_vmvar[slot].tab == tab && s_vmvar[slot].str == c->str) {
+            id1 = s_vmvar[slot].id1;
+            id2 = s_vmvar[slot].id2;
+        } else {
+            id1 = osk_script_name(qs->vm, name);
+            id2 = (name[0] == ':' && name[1] == ':') ? osk_script_name(qs->vm, name + 2) : OSK_SCR_NONE;
+            s_vmvar[slot].vm = qs->vm;
+            s_vmvar[slot].tab = tab;
+            s_vmvar[slot].str = c->str;
+            s_vmvar[slot].id1 = id1;
+            s_vmvar[slot].id2 = id2;
         }
+        OskScriptValue val;
+        int ok = id1 != OSK_SCR_NONE && osk_script_form_get_var(qs->vm, obj, 0, id1, &val) == OSK_OK;
+        if (!ok && id2 != OSK_SCR_NONE)
+            ok = osk_script_form_get_var(qs->vm, obj, 0, id2, &val) == OSK_OK;
         if (!ok) { *v = 0; return 1; }
         *v = val.type == OSK_SCR_T_FLOAT ? val.v.f : val.type == OSK_SCR_T_OBJECT ? (f32)(val.v.u != 0) : (f32)val.v.i;
         return 1;
@@ -1760,37 +1773,50 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
                 if (!eval_one(qs, &c[i], &ctx)) { qs->q2.alias_cond_failed++; return 1; }
             }
         }
-        if (a->kind == OSK_QALIAS_LOC) { /* ~640 locations: one pass */
-            u32 found = 0;
-            if (qs->t.lctn) {
-                const OskRecTableHeader *h = hdr(qs->t.lctn);
-                const u32 *keys = (const u32 *)((const u8 *)qs->t.lctn + h->keys_offset);
-                for (u32 i = 0; i < h->count && !found; i++) {
-                    /* one another alias of the quest holds is taken (CR07: the place the fugitive runs to is not the one left) */
-                    if (!(a->flags & OSK_QALIAS_F_ALLOW_REUSE) && alias_already_used(qs, qi, keys[i])) continue;
-                    ctx.subject = keys[i];
-                    if (osk_quest_cond_eval(qs, mine->cond, &ctx)) found = keys[i];
-                }
+        if (a->kind == OSK_QALIAS_LOC) { /* ~640 locations: resumable when deadline is set */
+            if (!qs->t.lctn) return fill_end(qs, quest, a, sc, t0, 0, out);
+            sc->active = 2;
+        }
+        if (sc->active != 2) {
+            if (!qs->t.refl) return fill_end(qs, quest, a, sc, t0, 0, out);
+            sc->closest = (mine->flags & 0x2000) != 0;
+            sc->actors_only = mine->hint == OSK_QAHINT_ACTOR || mine->hint == OSK_QAHINT_KEYWORD || conds_need_actor(qs, mine->cond);
+            sc->key = sc->closest ? fill_key(qs, quest, mine) : 0; /* first-match searches stop early: no cache */
+            __typeof__(&qs->fill_cache[0]) fc = NULL;
+            for (u32 k = 0; sc->key && k < 4; k++)
+                if (qs->fill_cache[k].gen == qs->fill_gen && qs->fill_cache[k].key == sc->key) fc = &qs->fill_cache[k];
+            if (fc) { /* same search earlier in this start: first candidate no alias took yet */
+                u32 found = 0;
+                for (u32 k = 0; k < fc->n && !found; k++) if (!alias_already_used(qs, qi, fc->cand[k])) found = fc->cand[k];
+                if (found || fc->full) return fill_end(qs, quest, a, sc, t0, found, out);
+                /* every cached candidate used and the list was capped: full scan, no new cache entry */
             }
-            return fill_end(qs, quest, a, sc, t0, found, out);
+            sc->write_cache = sc->key && !fc;
+            sc->best = 1e30f;
+            sc->reftype = conds_reftype(qs, mine->cond);
+            sc->active = 1;
         }
-        if (!qs->t.refl) return fill_end(qs, quest, a, sc, t0, 0, out);
-        sc->closest = (mine->flags & 0x2000) != 0;
-        sc->actors_only = mine->hint == OSK_QAHINT_ACTOR || mine->hint == OSK_QAHINT_KEYWORD || conds_need_actor(qs, mine->cond);
-        sc->key = sc->closest ? fill_key(qs, quest, mine) : 0; /* first-match searches stop early: no cache */
-        __typeof__(&qs->fill_cache[0]) fc = NULL;
-        for (u32 k = 0; sc->key && k < 4; k++)
-            if (qs->fill_cache[k].gen == qs->fill_gen && qs->fill_cache[k].key == sc->key) fc = &qs->fill_cache[k];
-        if (fc) { /* same search earlier in this start: first candidate no alias took yet */
-            u32 found = 0;
-            for (u32 k = 0; k < fc->n && !found; k++) if (!alias_already_used(qs, qi, fc->cand[k])) found = fc->cand[k];
-            if (found || fc->full) return fill_end(qs, quest, a, sc, t0, found, out);
-            /* every cached candidate used and the list was capped: full scan, no new cache entry */
+    }
+    if (sc->active == 2) { /* resumable location scan */
+        const OskRecTableHeader *lh = hdr(qs->t.lctn);
+        const u32 *lkeys = (const u32 *)((const u8 *)qs->t.lctn + lh->keys_offset);
+        const u32 lstart = sc->cursor;
+        for (; sc->cursor < lh->count && !sc->found; sc->cursor++) {
+            if (deadline && sc->cursor != lstart && !(sc->cursor & 3) && osk_time_us() >= deadline) {
+                sc->us += (u32)(osk_time_us() - t0);
+                return 0;
+            }
+            /* one another alias of the quest holds is taken (CR07: the place the fugitive runs to is not the one left) */
+            if (!(a->flags & OSK_QALIAS_F_ALLOW_REUSE) && alias_already_used(qs, qi, lkeys[sc->cursor])) continue;
+            ctx.subject = lkeys[sc->cursor];
+            if (osk_quest_cond_eval(qs, mine->cond, &ctx)) { sc->found = lkeys[sc->cursor]; break; }
+            if (deadline && osk_time_us() >= deadline) {
+                sc->cursor++;
+                sc->us += (u32)(osk_time_us() - t0);
+                return 0;
+            }
         }
-        sc->write_cache = sc->key && !fc;
-        sc->best = 1e30f;
-        sc->reftype = conds_reftype(qs, mine->cond);
-        sc->active = 1;
+        return fill_end(qs, quest, a, sc, t0, sc->found, out);
     }
     /* ---- the reference scan (resumable) */
     const OskRecTableHeader *h = hdr(qs->t.refl);
@@ -1814,7 +1840,7 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
     }
     const u32 start = sc->cursor;
     for (; sc->cursor < n; sc->cursor++) {
-        if (deadline && sc->cursor != start && !(sc->cursor & 15) && osk_time_us() >= deadline) {
+        if (deadline && sc->cursor != start && !(sc->cursor & 3) && osk_time_us() >= deadline) {
             sc->us += (u32)(osk_time_us() - t0);
             return 0;
         }
@@ -1841,7 +1867,14 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
             if (k < nused) continue;
         } else if (alias_already_used(qs, qi, f)) continue;
         ctx.subject = f;
-        if (!osk_quest_cond_eval(qs, mine->cond, &ctx)) continue;
+        if (!osk_quest_cond_eval(qs, mine->cond, &ctx)) {
+            if (deadline && osk_time_us() >= deadline) {
+                sc->cursor++;
+                sc->us += (u32)(osk_time_us() - t0);
+                return 0;
+            }
+            continue;
+        }
         if (!sc->closest) { sc->found = f; break; }
         f32 d = dist3(r->pos, qs->player_pos);
         if (sc->write_cache) { /* keep the 32 nearest matches for the next identical alias of this start */

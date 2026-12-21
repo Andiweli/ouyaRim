@@ -1,0 +1,3 @@
+/* T-EFFECT2: additive particle vertex program (drops zero vAdd varying). */
+#define OSK_ADDITIVE 1
+#include "particle2_v.cg"

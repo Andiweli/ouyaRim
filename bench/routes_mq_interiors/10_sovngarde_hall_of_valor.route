@@ -1,0 +1,15 @@
+# MQ Interior 10: Sovngarde Hall of Valor (CELL 0x00095C44) - 25 hero actors, huge feast hall, firepit, 0 rooms.
+route mq_shors_hall
+requires interior
+interior 0x00095C44
+mode free
+dt 0.0166667
+warmup 4
+hour 12.0
+duration 16
+#  t      x       y       z      yaw   pitch
+wp 0      -590    -100    -230   0     -4
+wp 4      190     1350    -320   path  -4
+wp 8      2300    950     -200   path  -5
+wp 12     -2100   1000    -200   path  -5
+wp 16     100     700     -280   0     -4

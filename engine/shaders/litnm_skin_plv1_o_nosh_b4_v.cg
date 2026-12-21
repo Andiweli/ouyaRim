@@ -1,0 +1,3 @@
+/* Compact 4-bone twin of litnm_skin_plv1_o_nosh_v (192 B uBones). */
+#define OSK_SKIN_MAX_BONES 4
+#include "litnm_skin_plv1_o_nosh_v.cg"

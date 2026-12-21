@@ -1,0 +1,4 @@
+/* lit_blend_at_nosh_f.cg - zero-discard alpha-blended + alpha-tested fragment shader (shadow-free). */
+#define OSK_BLEND_AT 1
+#define OSK_NO_SHADOW 1
+#include "inc_lit_frag.cg"

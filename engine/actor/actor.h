@@ -168,6 +168,7 @@ void osk_actors_set_shadows(int on);
 const OskShadowCap *osk_actors_shadows(u32 *n);
 u32 osk_actors_build_draws(const OskFrameView *view, OskDrawList *out);
 /* Frustum-independent shadow casters for active nearby actors (even behind camera). */
+void osk_actors_set_shadow_want(int want); /* 0 = skip offscreen shadow-only palettes on non-shadow frames (default 1) */
 u32 osk_actors_build_shadow_casters(const OskFrameView *view, f32 radius, OskDrawList *out);
 const OskActorStats *osk_actors_stats(void);
 /* T-CHARS3: per-actor sun visibility (collision rays towards the sun, exteriors; OskDrawItem.sun_shade). Default on;

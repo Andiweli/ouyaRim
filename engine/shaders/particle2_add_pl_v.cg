@@ -1,0 +1,4 @@
+/* particle2_add_pl_v.cg - particle2_add_v lit by the draw's point lights too (Effect_Lighting, osk_effect_light). */
+#define OSK_ADDITIVE 1
+#define OSK_EFFECT_PL 1
+#include "particle2_v.cg"

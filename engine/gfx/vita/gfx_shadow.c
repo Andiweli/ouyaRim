@@ -19,6 +19,10 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#define SH_NEON 1
+#endif
 
 #include <psp2/io/fcntl.h>
 #include <psp2/kernel/sysmem.h>
@@ -38,9 +42,9 @@
 #define SH_PAD         16u /* a slot's margin, so a blurred tile meets its neighbours */
 #define SH_BLUR_TAP    1.10f /* texels from the blur's centre to its taps (crisp penumbra without aliasing) */
 #define SH_ST_MAX      2560u
-#define SH_RAW_DRAWS   28u       /* a second raw tile in the same frame only if first tile was light (draws & tris) */
-#define SH_RAW_TRIS    12000u    /* triangle ceiling for doubling up a second raw tile in the same frame */
-#define SH_LIT_A_FRAME 2u        /* 2 lit tiles blurred per frame: halves background blur GPU burst (0.13s total) */
+#define SH_RAW_DRAWS   10u       /* a second raw tile in the same frame only if both tiles are tiny (draws & tris) */
+#define SH_RAW_TRIS    3000u     /* triangle ceiling for doubling up a second raw tile in the same frame */
+#define SH_LIT_A_FRAME 1u        /* 1 lit tile blurred per frame: avoids 2-scene blur GPU bursts (0.26s total) */
 #define SH_ST_AT_MAX   700u      /* alpha-tested ones (they discard) among the static casters */
 #define SH_RECENTER    300.0f    /* the box's centre may be this far from where the camera wants it */
 #define SH_ST_MIN_GAP  45u       /* frames between rebuilds for a changed caster set (cells coming in) */
@@ -94,9 +98,12 @@ static int cmp_caster_score(const void *a, const void *b) {
 }
 
 static int cmp_static_sort(const void *a, const void *b) {
-    const u32 ka = ((const ShStatic *)a)->sort_key;
-    const u32 kb = ((const ShStatic *)b)->sort_key;
-    return (ka < kb) ? -1 : (ka > kb ? 1 : 0);
+    const ShStatic *sa = (const ShStatic *)a, *sb = (const ShStatic *)b;
+    if (sa->sort_key != sb->sort_key) return sa->sort_key < sb->sort_key ? -1 : 1;
+    if (sa->mesh != sb->mesh) return sa->mesh < sb->mesh ? -1 : 1;
+    if (sa->submesh != sb->submesh) return sa->submesh < sb->submesh ? -1 : 1;
+    if (sa->lod != sb->lod) return sa->lod < sb->lod ? -1 : 1;
+    return (sa->bias < sb->bias) ? -1 : (sa->bias > sb->bias ? 1 : 0);
 }
 
 static u32 static_sort_key(const GfxMeshObj *m, u32 submesh, u8 bucket, OskGpuMesh mesh) {
@@ -152,7 +159,9 @@ static struct {
 
     /* Shadow caster & blur programs */
     int prog_op[2];        /* [0] STATIC, [1] STATIC_NM */
+    int prog_op_inst[2];   /* instanced static opaque casters (48 B/instance) */
     int prog_at[2];        /* [0] STATIC, [1] STATIC_NM */
+    int prog_at_inst[2];   /* instanced static alpha-tested casters (48 B/instance) */
     int prog_land;         /* TERRAIN */
     int prog_skin;         /* SKINNED (64 bones) */
     int prog_skin_b1;      /* SKINNED 1-bone rigid (48 B) */
@@ -178,6 +187,7 @@ static struct {
     u8 mv_age[SH_TILES];   /* updates a tile has waited for */
     u32 mv_box;            /* the box the atlas was drawn for */
     u32 mv_n;              /* slots waiting for their blur */
+    u32 mv_blur_i;         /* next slot in [0..mv_n) to blur (paced to SH_LIT_A_FRAME per frame) */
     u8 mv_slot[SH_SLOTS];  /* their tiles */
     u32 mv_clear;          /* tiles whose movers have left: blurred again from the raw map */
     int mv_behind;         /* more tiles than slots last time */
@@ -195,22 +205,34 @@ static struct {
 } S;
 
 /* Game-thread view of the caster cadence (osk_gfx_shadow_wants_casters runs while the render thread is inside
- * gfx_shadow_render under T-RT): one 64-bit word, published with release after every change, so the reader never sees
- * a half-updated active / pending / last-frame triple. Low 32 bits: last_render_frame; high: SH_PUB_* mode, and from bit 40 the cadence. */
+ * gfx_shadow_render under T-RT): one 64-bit word, published with release after every change.
+ *   bits  0..31: last_render_frame
+ *   bits 32..35: mv_mode (SH_PUB_*)
+ *   bits 36..43: mv_gap
+ *   bit  44    : want_static (need static casters on the next frame for initial build / recenter / hash check) */
 enum { SH_PUB_NEVER = 0, SH_PUB_ALWAYS = 1, SH_PUB_CADENCE = 2 };
 static atomic_ullong s_pub;
 
 static void shadow_publish(void) {
-    u32 mode;
-    if (!S.ready || !S.rt_full || S.quality == 0u) mode = SH_PUB_NEVER;
-    else if (S.want_casters_now || !S.active) mode = SH_PUB_ALWAYS;
-    else if (S.mv_n || S.mv_clear) mode = SH_PUB_NEVER;
-    else if (S.stage == SH_MOVERS) mode = SH_PUB_ALWAYS;
-    else {
-        const u32 gap = S.quality >= 3u ? 2u : (S.mv_behind ? 4u : 6u);
-        mode = SH_PUB_CADENCE | (gap << 8);
+    u32 mv_mode = SH_PUB_NEVER, mv_gap = 0u, want_st = 0u;
+    if (S.ready && S.rt_full && S.quality != 0u) {
+        if (S.want_casters_now || !S.active) {
+            mv_mode = SH_PUB_ALWAYS;
+            want_st = 1u;
+        } else {
+            if (S.stage == SH_IDLE && (g_gfx.frame - S.st_frame) + 2u >= SH_ST_MIN_GAP) want_st = 1u;
+            if (S.mv_n || S.mv_clear) {
+                mv_mode = SH_PUB_NEVER;
+            } else if (S.stage == SH_MOVERS) {
+                mv_mode = SH_PUB_ALWAYS;
+            } else {
+                mv_gap = S.quality >= 3u ? 2u : (S.mv_behind ? 4u : 6u);
+                mv_mode = SH_PUB_CADENCE;
+            }
+        }
     }
-    atomic_store_explicit(&s_pub, ((unsigned long long)mode << 32) | S.last_render_frame, memory_order_release);
+    const unsigned long long hi = (unsigned long long)(mv_mode | (mv_gap << 4) | (want_st << 12));
+    atomic_store_explicit(&s_pub, (hi << 32) | S.last_render_frame, memory_order_release);
 }
 
 static u32 read_quality_toggle(void) {
@@ -304,7 +326,7 @@ static void setup_rt(void) {
     S.cur = 0;
     S.active = 0;
     S.stage = SH_IDLE;
-    S.mv_n = S.mv_clear = 0;
+    S.mv_n = S.mv_blur_i = S.mv_clear = 0;
     S.mv_tiles[0] = S.mv_tiles[1] = 0;
     S.has_hold_sun = 0;
     for (; S.res; S.res = S.res > 512u ? 512u : 0u) {
@@ -348,7 +370,9 @@ static void setup_rt(void) {
 int gfx_shadow_init(void) {
     memset(&S, 0, sizeof S);
     S.block = -1;
-    S.prog_op[0] = S.prog_op[1] = S.prog_at[0] = S.prog_at[1] = S.prog_skin = S.prog_blur = S.prog_copy = S.prog_land = -1;
+    S.prog_op[0] = S.prog_op[1] = S.prog_op_inst[0] = S.prog_op_inst[1] = -1;
+    S.prog_at[0] = S.prog_at[1] = S.prog_at_inst[0] = S.prog_at_inst[1] = -1;
+    S.prog_skin = S.prog_blur = S.prog_copy = S.prog_land = -1;
     S.prog_skin_b1 = S.prog_skin_b4w2 = S.prog_skin_b4 = S.prog_skin_b24 = -1;
 
     apply_quality_params(read_quality_toggle());
@@ -417,8 +441,12 @@ int gfx_shadow_init(void) {
     /* Prewarm shadow caster & separable blur programs */
     S.prog_op[0] = gfx_program_get("shadow_v", "shadow_f", GFX_VL_STATIC, GFX_BLEND_SHADOW_F16);
     S.prog_op[1] = gfx_program_get("shadow_v", "shadow_f", GFX_VL_STATIC_NM, GFX_BLEND_SHADOW_F16);
+    S.prog_op_inst[0] = gfx_program_get("shadow_inst_v", "shadow_f", GFX_VL_STATIC, GFX_BLEND_SHADOW_F16);
+    S.prog_op_inst[1] = gfx_program_get("shadow_inst_v", "shadow_f", GFX_VL_STATIC_NM, GFX_BLEND_SHADOW_F16);
     S.prog_at[0] = gfx_program_get("shadow_at_v", "shadow_at_f", GFX_VL_STATIC, GFX_BLEND_SHADOW_F16);
     S.prog_at[1] = gfx_program_get("shadow_at_v", "shadow_at_f", GFX_VL_STATIC_NM, GFX_BLEND_SHADOW_F16);
+    S.prog_at_inst[0] = gfx_program_get("shadow_at_inst_v", "shadow_at_f", GFX_VL_STATIC, GFX_BLEND_SHADOW_F16);
+    S.prog_at_inst[1] = gfx_program_get("shadow_at_inst_v", "shadow_at_f", GFX_VL_STATIC_NM, GFX_BLEND_SHADOW_F16);
     S.prog_land  = gfx_program_get("shadow_v", "shadow_f", GFX_VL_TERRAIN, GFX_BLEND_SHADOW_F16);
     S.prog_skin      = gfx_program_get("shadow_skin_v", "shadow_f", GFX_VL_SKINNED, GFX_BLEND_SHADOW_F16);
     S.prog_skin_b1   = gfx_program_get("shadow_skin_b1_v", "shadow_f", GFX_VL_SKINNED, GFX_BLEND_SHADOW_F16);
@@ -719,6 +747,68 @@ static u32 static_tiles(const GfxMeshObj *m, u32 si, int land, const f32 *lm) {
 
 static ShCaster s_cast[SH_MAX_CASTERS];
 static ShStatic s_static[SH_ST_MAX];
+static u16 s_tile_idx[SH_ST_MAX * SH_TILES];
+static u32 s_tile_off[SH_TILES + 1u];
+static u32 s_tile_draws[SH_TILES];
+static u32 s_tile_tris[SH_TILES];
+
+static void static_build_tile_buckets(void) {
+    u32 cnt[SH_TILES] = {0};
+    memset(s_tile_draws, 0, sizeof s_tile_draws);
+    memset(s_tile_tris, 0, sizeof s_tile_tris);
+    for (u32 i = 0; i < S.st_n; i++) {
+        u32 mask = s_static[i].tiles;
+        if (!mask) continue;
+        const GfxMeshObj *m = gfx_mesh_fast(s_static[i].mesh);
+        u32 ic = 0;
+        if (m && s_static[i].submesh < m->sub_count) {
+            if (s_static[i].lod && m->lod_ranges)
+                ic = m->lod_ranges[(s_static[i].lod - 1u) * m->sub_count + s_static[i].submesh].index_count;
+            else
+                ic = m->subs[s_static[i].submesh].index_count;
+        }
+        const u32 tr = ic / 3u;
+        while (mask) {
+            const u32 t = (u32)__builtin_ctz(mask);
+            mask &= mask - 1u;
+            cnt[t]++;
+            s_tile_tris[t] += tr;
+        }
+    }
+    u32 off = 0;
+    for (u32 t = 0; t < SH_TILES; t++) {
+        s_tile_off[t] = off;
+        off += cnt[t];
+        cnt[t] = s_tile_off[t];
+    }
+    s_tile_off[SH_TILES] = off;
+    for (u32 i = 0; i < S.st_n; i++) {
+        u32 mask = s_static[i].tiles;
+        while (mask) {
+            const u32 t = (u32)__builtin_ctz(mask);
+            mask &= mask - 1u;
+            s_tile_idx[cnt[t]++] = (u16)i;
+        }
+    }
+    for (u32 t = 0; t < SH_TILES; t++) {
+        u32 dr = 0;
+        for (u32 k = s_tile_off[t], e = s_tile_off[t + 1u]; k < e; ) {
+            const ShStatic *q = &s_static[s_tile_idx[k]];
+            u32 r = 1u;
+            if (q->bucket <= 1u) {
+                while (k + r < e && r < 64u) {
+                    const ShStatic *qj = &s_static[s_tile_idx[k + r]];
+                    if (qj->mesh != q->mesh || qj->submesh != q->submesh || qj->bucket != q->bucket ||
+                        qj->lod != q->lod || fabsf(qj->bias - q->bias) > 1e-3f) break;
+                    r++;
+                }
+            }
+            dr++;
+            k += r;
+        }
+        s_tile_draws[t] = dr;
+    }
+}
 
 /* A new box around the camera and the list of what stands in it. */
 static void static_begin(const OskFrameView *view, const OskDrawItem *items, u32 n, int force_sun) {
@@ -777,6 +867,7 @@ static void static_begin(const OskFrameView *view, const OskDrawItem *items, u32
         q->sort_key = static_sort_key(m, it->submesh, q->bucket, it->mesh);
     }
     if (S.st_n > 1u) qsort(s_static, S.st_n, sizeof(ShStatic), cmp_static_sort);
+    static_build_tile_buckets();
     S.stage = SH_RAW;
     S.next_tile = 0;
     S.mv_tiles[S.cur ^ 1u] = 0;
@@ -844,6 +935,28 @@ static u32 tile_word(u32 t) {
     return ((y & 1u) | (x & 1u) << 1 | (y & 2u) << 1 | (x & 2u) << 2) * S.tile * S.tile;
 }
 
+static void mul34_palette_sh(float *dst, const f32 A[12], const float *bones, u32 nb) {
+#ifdef SH_NEON
+    const float32x4_t m00 = vdupq_n_f32(A[0]), m01 = vdupq_n_f32(A[1]), m02 = vdupq_n_f32(A[2]);
+    const float32x4_t m10 = vdupq_n_f32(A[4]), m11 = vdupq_n_f32(A[5]), m12 = vdupq_n_f32(A[6]);
+    const float32x4_t m20 = vdupq_n_f32(A[8]), m21 = vdupq_n_f32(A[9]), m22 = vdupq_n_f32(A[10]);
+    const float32x4_t t0 = {0.0f, 0.0f, 0.0f, A[3]};
+    const float32x4_t t1 = {0.0f, 0.0f, 0.0f, A[7]};
+    const float32x4_t t2 = {0.0f, 0.0f, 0.0f, A[11]};
+    for (u32 j = 0; j < nb; j++) {
+        const float *B = bones + j * 12u;
+        const float32x4_t b0 = vld1q_f32(B + 0);
+        const float32x4_t b1 = vld1q_f32(B + 4);
+        const float32x4_t b2 = vld1q_f32(B + 8);
+        vst1q_f32(dst + j * 12u + 0, vmlaq_f32(vmlaq_f32(vmlaq_f32(t0, m00, b0), m01, b1), m02, b2));
+        vst1q_f32(dst + j * 12u + 4, vmlaq_f32(vmlaq_f32(vmlaq_f32(t1, m10, b0), m11, b1), m12, b2));
+        vst1q_f32(dst + j * 12u + 8, vmlaq_f32(vmlaq_f32(vmlaq_f32(t2, m20, b0), m21, b1), m22, b2));
+    }
+#else
+    for (u32 j = 0; j < nb; j++) mul34_34((const f32 (*)[4])A, bones + j * 12u, dst + j * 12u);
+#endif
+}
+
 static void draw_caster(ShDraw *c, const GfxMeshObj *m, u32 si, u8 bucket, u32 lod, const f32 *light_model, f32 bias, const f32 *bones) {
     SceGxmContext *ctx = g_gfx.ctx;
     const GfxSubDraw *d = &m->subs[si];
@@ -905,13 +1018,12 @@ static void draw_caster(ShDraw *c, const GfxMeshObj *m, u32 si, u8 bucket, u32 l
         if (nb > cap) nb = cap;
         if (p->model.param && bones) {
             memcpy(bo, bones, nb * 12u * sizeof(float));
-        } else {
+        } else if (!p->model.param && bones) {
             /* without uModel the palette carries the light matrix: LightNDC_CRW * M_crw * bone[j] */
-            for (u32 j = 0; j < nb; j++) {
-                if (p->model.param) memcpy(bo + j * 12u, k_id34, sizeof k_id34);
-                else if (bones) mul34_34((const f32 (*)[4])light_model, bones + j * 12u, bo + j * 12u);
-                else memcpy(bo + j * 12u, light_model, 12u * sizeof(f32));
-            }
+            mul34_palette_sh(bo, light_model, bones, nb);
+        } else {
+            const f32 *src = p->model.param ? k_id34 : light_model;
+            for (u32 j = 0; j < nb; j++) memcpy(bo + j * 12u, src, 12u * sizeof(f32));
         }
         if (cap <= 4u && nb < cap) memset(bo + nb * 12u, 0, (cap - nb) * 12u * sizeof(float)); /* inc_common: unused slots */
     }
@@ -919,6 +1031,56 @@ static void draw_caster(ShDraw *c, const GfxMeshObj *m, u32 si, u8 bucket, u32 l
     sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, ib, ic);
     c->draws++;
     c->tris += ic / 3u;
+}
+
+static int draw_caster_inst(ShDraw *c, const GfxMeshObj *m, const ShStatic *q0, const u16 *idxs, u32 r) {
+    SceGxmContext *ctx = g_gfx.ctx;
+    const GfxSubDraw *d = &m->subs[q0->submesh];
+    if (d->program < 0 || !d->mat_ub) return 0;
+    const u16 *ib = d->ib;
+    u32 ic = d->index_count;
+    if (q0->lod && m->lod_ranges) {
+        const OskMeshLodRange *lr = &m->lod_ranges[(q0->lod - 1u) * m->sub_count + q0->submesh];
+        ib = m->lod_ib + lr->index_first;
+        ic = lr->index_count;
+    }
+    if (ic < 3u) return 1;
+    const int nm = m->layout == GFX_VL_STATIC_NM;
+    const int pid = q0->bucket == 1u ? S.prog_at_inst[nm] : S.prog_op_inst[nm];
+    GfxProgram *p = pid >= 0 ? gfx_program(pid) : NULL;
+    if (!p || !p->vp || !p->fp) return 0;
+    f32 *ibuf = (f32 *)gfx_frame_alloc(r * 12u * sizeof(f32), 16);
+    if (!ibuf) return 0;
+    for (u32 j = 0; j < r; j++) {
+        const ShStatic *qj = idxs ? &s_static[idxs[j]] : &q0[j];
+        memcpy(ibuf + j * 12u, qj->light_model, 12u * sizeof(f32));
+    }
+    if (pid != c->prog) {
+        sceGxmSetVertexProgram(ctx, p->vp);
+        sceGxmSetFragmentProgram(ctx, p->fp);
+        c->prog = pid;
+    }
+    const int cull = (d->state & GFX_ST_TWO_SIDED) ? 1 : 0;
+    if (cull != c->cull) {
+        sceGxmSetCullMode(ctx, cull ? SCE_GXM_CULL_NONE
+                                    : (g_gfx.cfg.flags & OSK_GFX_F_FRONT_CW) ? SCE_GXM_CULL_CCW : SCE_GXM_CULL_CW);
+        c->cull = cull;
+    }
+    if (d->mat_ub != c->mat) sceGxmSetVertexUniformBuffer(ctx, OSK_UB_MATERIAL, c->mat = d->mat_ub);
+    if (q0->bucket == 1u) {
+        if (d->mat_ub != c->fmat) sceGxmSetFragmentUniformBuffer(ctx, OSK_UB_MATERIAL, c->fmat = d->mat_ub);
+        const SceGxmTexture *t = gfx_texture_get(d->diffuse);
+        if (t != c->tex) sceGxmSetFragmentTexture(ctx, 0, c->tex = t);
+    }
+    void *vb = NULL;
+    if (sceGxmReserveVertexDefaultUniformBuffer(ctx, &vb) < 0 || !vb) return 0;
+    gfx_uniform_write(vb, &p->shbias, &q0->bias, 1);
+    sceGxmSetVertexStream(ctx, 0, d->vb);
+    sceGxmSetVertexStream(ctx, 1, ibuf);
+    sceGxmDrawInstanced(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, ib, ic * r, ic);
+    c->draws++;
+    c->tris += (ic / 3u) * r;
+    return 1;
 }
 
 /* What stands still, into one tile of the next box's raw map, or (t = SH_TILES) all of it. Returns the draws. */
@@ -933,11 +1095,27 @@ static u32 raw_scene(u32 t, u32 *tris_out) {
     fill_square(S.prog_op[0], 0.0f, 0.0f, (f32)size, NULL, 0, 0, 0, 0);
     caster_state(all ? 0.0f : (f32)(t % SH_GRID * S.tile), all ? 0.0f : (f32)(t / SH_GRID * S.tile));
     ShDraw d = {.prog = -1, .cull = -1};
-    for (u32 i = 0; i < S.st_n; i++) {
-        const ShStatic *q = &s_static[i];
-        if (!all && !(q->tiles >> t & 1u)) continue;
+    const u32 k0 = all ? 0u : s_tile_off[t];
+    const u32 k1 = all ? S.st_n : s_tile_off[t + 1u];
+    for (u32 k = k0; k < k1; ) {
+        const ShStatic *q = &s_static[all ? k : s_tile_idx[k]];
         const GfxMeshObj *m = gfx_mesh_fast(q->mesh); /* gone since: the caster set has changed, the next hash shows it */
-        if (m && q->submesh < m->sub_count) draw_caster(&d, m, q->submesh, q->bucket, q->lod, q->light_model, q->bias, NULL);
+        if (!m || q->submesh >= m->sub_count) { k++; continue; }
+        if (q->bucket <= 1u && k + 1u < k1) {
+            u32 r = 1u;
+            while (k + r < k1 && r < 64u) {
+                const ShStatic *qj = &s_static[all ? (k + r) : s_tile_idx[k + r]];
+                if (qj->mesh != q->mesh || qj->submesh != q->submesh || qj->bucket != q->bucket ||
+                    qj->lod != q->lod || fabsf(qj->bias - q->bias) > 1e-3f) break;
+                r++;
+            }
+            if (r >= 2u && draw_caster_inst(&d, m, q, all ? NULL : &s_tile_idx[k], r)) {
+                k += r;
+                continue;
+            }
+        }
+        draw_caster(&d, m, q->submesh, q->bucket, q->lod, q->light_model, q->bias, NULL);
+        k++;
     }
     sceGxmEndScene(g_gfx.ctx, NULL, NULL);
     g_gfx_extra_building.shadow_draws += d.draws;
@@ -946,14 +1124,14 @@ static u32 raw_scene(u32 t, u32 *tris_out) {
     return d.draws;
 }
 
-/* One tile of a box's lit map (t = SH_TILES: all of it) blurred from its raw one, or from a slot of the atlas. The main
- * scene can be made to wait for it (its vertex shaders read the map too). */
-static void lit_scene(u32 b, u32 t, int slot) {
+/* One tile of a box's lit map (t = SH_TILES: all of it) blurred from its raw one, or from a slot of the atlas.
+ * dep = 1 sets FRAGMENT_SET_DEPENDENCY (only on the final blur tile of a box about to be promoted). */
+static void lit_scene(u32 b, u32 t, int slot, int dep) {
     const int all = t == SH_TILES;
     const u32 size = all ? S.res : S.tile;
     SceGxmColorSurface cs;
     if (!surface(&cs, SCE_GXM_COLOR_SURFACE_SWIZZLED, size, S.lit[b] + (all ? 0u : tile_word(t))) ||
-        !begin_scene(all ? S.rt_full : S.rt_tile, &cs, NULL, SCE_GXM_SCENE_FRAGMENT_SET_DEPENDENCY))
+        !begin_scene(all ? S.rt_full : S.rt_tile, &cs, NULL, dep ? SCE_GXM_SCENE_FRAGMENT_SET_DEPENDENCY : 0u))
         return;
     const f32 in = 1.0f / (f32)(slot >= 0 ? atlas_size() : S.res);
     const f32 x = all ? 0.0f : slot >= 0 ? (f32)((u32)slot % SH_ATLAS_N * slot_size() + SH_PAD) : (f32)(t % SH_GRID * S.tile);
@@ -963,8 +1141,10 @@ static void lit_scene(u32 b, u32 t, int slot) {
     sceGxmEndScene(g_gfx.ctx, NULL, NULL);
 }
 
-/* People and moved things in box b: the tiles they touch, drawn into the atlas over what stands still there. */
-static void mover_scene(const OskFrameView *view, u32 b, const OskDrawItem *items, u32 first, u32 count, int dynamic_near) {
+/* People and moved things in box b: the tiles they touch, drawn into the atlas over what stands still there.
+ * all_now = 1 on initial/jump whole-map rebuilds draws all SH_SLOTS; incremental updates pace to 2 slots at quality <= 2. */
+static void mover_scene(const OskFrameView *view, u32 b, const OskDrawItem *items, u32 first, u32 count,
+                        int dynamic_near, int all_now) {
     const ShBox *B = &S.box[b];
     u32 total = 0;
     for (u32 i = first; i < count && total < SH_MAX_CASTERS; i++) {
@@ -1019,7 +1199,9 @@ static void mover_scene(const OskFrameView *view, u32 b, const OskDrawItem *item
     S.mv_box = b;
     S.mv_clear = S.mv_tiles[b] & ~touched;
     S.mv_n = 0;
-    while (S.mv_n < SH_SLOTS) {
+    S.mv_blur_i = 0;
+    const u32 max_slots = (all_now || S.quality >= 3u) ? SH_SLOTS : 2u;
+    while (S.mv_n < max_slots) {
         u32 best = SH_TILES;
         f32 bk = 1e29f;
         for (u32 t = 0; t < SH_TILES; t++) {
@@ -1042,6 +1224,21 @@ static void mover_scene(const OskFrameView *view, u32 b, const OskDrawItem *item
         return;
     }
     S.mv_tiles[b] |= drawn;
+    /* Hoist light matrices & LOD out of the per-tile loop (an actor spanning 2-4 tiles computes once, not 4x). */
+    f32 dyn_lm[SH_MAX_DYN][12];
+    f32 dyn_bias[SH_MAX_DYN];
+    u8 dyn_lod[SH_MAX_DYN];
+    const GfxMeshObj *dyn_mesh[SH_MAX_DYN];
+    for (u32 i = 0; i < n; i++) {
+        const OskDrawItem *it = &items[s_cast[i].item_idx];
+        const GfxMeshObj *m = gfx_mesh_fast(it->mesh);
+        dyn_mesh[i] = m;
+        caster_matrix(B, it, m, dyn_lm[i], &dyn_bias[i]);
+        const f32 *W = it->world ? it->world : k_id34;
+        dyn_lod[i] = (u8)(s_cast[i].bucket == 2
+                              ? (m->lod_levels > 2u ? 2u : (m->lod_levels > 1u ? 1u : 0u))
+                              : caster_lod(m, sqrtf(W[0] * W[0] + W[4] * W[4] + W[8] * W[8])));
+    }
     ShDraw d = {.prog = -1, .cull = -1};
     const u32 ss = slot_size();
     const f32 in = 1.0f / (f32)S.res;
@@ -1058,12 +1255,7 @@ static void mover_scene(const OskFrameView *view, u32 b, const OskDrawItem *item
             for (u32 i = 0; i < n; i++) {
                 if (s_cast[i].bucket != bk || !(tiles[i] >> t & 1u)) continue;
                 const OskDrawItem *it = &items[s_cast[i].item_idx];
-                const GfxMeshObj *m = gfx_mesh_fast(it->mesh);
-                f32 lm[12], bias;
-                caster_matrix(B, it, m, lm, &bias);
-                const f32 *W = it->world ? it->world : k_id34;
-                const u32 lod = bk == 2 ? (m->lod_levels > 2u ? 2u : (m->lod_levels > 1u ? 1u : 0u)) : caster_lod(m, sqrtf(W[0] * W[0] + W[4] * W[4] + W[8] * W[8]));
-                draw_caster(&d, m, it->submesh, bk, lod, lm, bias, it->bones);
+                draw_caster(&d, dyn_mesh[i], it->submesh, bk, dyn_lod[i], dyn_lm[i], dyn_bias[i], it->bones);
             }
     }
     const u32 an = atlas_size();
@@ -1073,20 +1265,30 @@ static void mover_scene(const OskFrameView *view, u32 b, const OskDrawItem *item
     g_gfx_extra_building.shadow_tris += d.tris;
 }
 
-/* The movers' tiles into the lit map of the box they were drawn for; two of those they have left with them. On the live
- * box this is in place: its readers of the last frame are done (the GPU runs scenes in order), and a vertex shader of this
- * frame that overtakes the blur reads where somebody stood a moment ago. */
-static void mover_blur(void) {
+/* The movers' tiles into the lit map of the box they were drawn for, paced to SH_LIT_A_FRAME tiles/frame
+ * (unless all_now = 1 on an initial/jump rebuild) so no single frame pays a 6-scene GPU blur burst. */
+static void mover_blur(int all_now) {
     const u32 b = S.mv_box;
-    for (u32 i = 0; i < S.mv_n; i++) lit_scene(b, S.mv_slot[i], (int)i);
-    for (u32 t = 0, k = 0; t < SH_TILES && k < 2u; t++) {
-        if (!(S.mv_clear >> t & 1u)) continue;
-        lit_scene(b, t, -1);
-        S.mv_tiles[b] &= ~(1u << t);
-        k++;
+    const u32 limit = all_now ? (SH_SLOTS + SH_TILES) : SH_LIT_A_FRAME;
+    u32 done = 0;
+    while (S.mv_blur_i < S.mv_n && done < limit) {
+        const u32 i = S.mv_blur_i++;
+        done++;
+        const int last_of_box = (b != S.cur) && (S.mv_blur_i >= S.mv_n) && (S.mv_clear == 0);
+        lit_scene(b, S.mv_slot[i], (int)i, last_of_box);
     }
-    S.mv_n = S.mv_clear = 0;
-    S.lit_frame = g_gfx.frame;
+    if (S.mv_blur_i >= S.mv_n) {
+        S.mv_n = S.mv_blur_i = 0;
+        while (S.mv_clear && done < limit) {
+            const u32 t = (u32)__builtin_ctz(S.mv_clear);
+            S.mv_clear &= ~(1u << t);
+            S.mv_tiles[b] &= ~(1u << t);
+            done++;
+            const int last_of_box = (b != S.cur) && (S.mv_clear == 0);
+            lit_scene(b, t, -1, last_of_box);
+        }
+    }
+    if (b != S.cur && S.mv_n == 0 && S.mv_clear == 0 && done > 0) S.lit_frame = g_gfx.frame;
 }
 
 /* The next box goes live. Its last blur may still be running, and this frame's vertex shaders read the map (uShadowMap):
@@ -1116,7 +1318,7 @@ static f32 shadow_far(const OskFrameView *v, f32 most) {
 static void shadow_off(void) {
     S.active = 0;
     S.stage = SH_IDLE; /* a stale map never goes live after a pause */
-    S.mv_n = S.mv_clear = 0;
+    S.mv_n = S.mv_blur_i = S.mv_clear = 0;
 }
 
 static void shadow_render(void) {
@@ -1179,22 +1381,24 @@ static void shadow_render(void) {
     const f32 off2 = have_box ? dx * dx + dy * dy + dz * dz : 1e30f;
     const f32 dsun = have_box ? fabsf(sun[0] - S.hold_sun[0]) + fabsf(sun[1] - S.hold_sun[1]) + fabsf(sun[2] - S.hold_sun[2]) : 9.0f;
     const int have = list->shadow_casters != NULL && list->shadow_caster_capacity > 0;
+    const int have_st = have && list->shadow_has_static;
     const u32 nst = list->shadow_static_count < list->shadow_caster_count ? list->shadow_static_count : list->shadow_caster_count;
 
     /* A load, a fast travel, hours waited: all now. Only a jump of the camera itself counts, not of the centre it wants: that
      * swings by up to 0.4 radius when the view turns round (and by the velocity lead), which the background rebuild below
      * follows without a whole-map stall. */
     if (!S.active || osk_shadow_cam_jumped(view->cam_pos, N->cam, N->radius) || dsun > 0.06f) {
-        if (!have) { /* hold what there is; the lists come with the next frames */
+        if (!have_st) { /* hold what there is; the lists come with the next frames */
             S.want_casters_now = 1;
             goto done;
         }
         const u32 b = S.cur ^ 1u;
         static_begin(view, list->shadow_casters, nst, 1);
         raw_scene(SH_TILES, NULL);
-        lit_scene(b, SH_TILES, -1);
-        mover_scene(view, b, list->shadow_casters, nst, list->shadow_caster_count, list->shadow_dynamic_near);
-        mover_blur();
+        lit_scene(b, SH_TILES, -1, 1);
+        S.lit_frame = g_gfx.frame;
+        mover_scene(view, b, list->shadow_casters, nst, list->shadow_caster_count, list->shadow_dynamic_near, 1);
+        mover_blur(1);
         promote();
         S.far = shadow_far(view, 1e9f);
         S.want_casters_now = 0;
@@ -1202,19 +1406,20 @@ static void shadow_render(void) {
         goto done;
     }
     if (S.mv_n || S.mv_clear) {
-        mover_blur();
-        if (S.stage == SH_MOVERS && S.mv_box != S.cur) S.stage = SH_READY;
+        mover_blur(0);
+        if (S.stage == SH_MOVERS && S.mv_box != S.cur && !S.mv_n && !S.mv_clear) S.stage = SH_READY;
         goto done;
     }
     const u32 mv_gap = S.quality >= 3u ? 2u : (S.mv_behind ? 4u : 6u);
     if (S.stage == SH_IDLE) {
         int rebuild = off2 > SH_RECENTER * SH_RECENTER || N->radius != osk_shadow_radius(view) || dsun > SH_SUN_STEP;
-        if (rebuild && !have) S.want_casters_now = 1;
-        if (!rebuild && have)
+        if (rebuild && !have_st) S.want_casters_now = 1;
+        if (!rebuild && have_st)
             rebuild = g_gfx.frame - S.st_frame >= SH_ST_MIN_GAP && static_set_hash(&S.box[S.cur], list->shadow_casters, nst) != S.st_hash;
-        if (rebuild && have) {
+        if (rebuild && have_st) {
             S.want_casters_now = 0;
             static_begin(view, list->shadow_casters, nst, dsun > SH_SUN_STEP);
+            goto done; /* split static_begin() CPU sort/bucket off raw_scene() tile 0 */
         }
     } else if (have && (S.stage == SH_MOVERS || g_gfx.frame - S.last_render_frame >= (S.quality >= 3u ? 3u : mv_gap))) {
         /* Never starve SH_RAW/SH_LIT background rebuilds even at quality 3 (wait >=3 frames between mover passes). */
@@ -1222,20 +1427,25 @@ static void shadow_render(void) {
     }
     if (S.stage == SH_RAW) {
         u32 rt = 0;
-        if (raw_scene(S.next_tile++, &rt) < SH_RAW_DRAWS && rt < SH_RAW_TRIS && S.next_tile < SH_TILES)
+        const u32 d0 = raw_scene(S.next_tile++, &rt);
+        if (S.next_tile < SH_TILES && d0 < SH_RAW_DRAWS && rt < SH_RAW_TRIS &&
+            d0 + s_tile_draws[S.next_tile] <= SH_RAW_DRAWS && rt + s_tile_tris[S.next_tile] <= SH_RAW_TRIS)
             raw_scene(S.next_tile++, NULL);
         if (S.next_tile >= SH_TILES) S.stage = SH_LIT, S.next_tile = 0;
         goto done;
     }
     if (S.stage == SH_LIT) {
-        for (u32 k = 0; k < SH_LIT_A_FRAME && S.next_tile < SH_TILES; k++) lit_scene(S.cur ^ 1u, S.next_tile++, -1);
+        for (u32 k = 0; k < SH_LIT_A_FRAME && S.next_tile < SH_TILES; k++) {
+            const u32 ti = S.next_tile++;
+            lit_scene(S.cur ^ 1u, ti, -1, S.next_tile >= SH_TILES);
+        }
         if (S.next_tile >= SH_TILES) S.stage = SH_MOVERS, S.lit_frame = g_gfx.frame;
         goto done;
     }
     if (!have || S.stage != SH_IDLE || g_gfx.frame - S.last_render_frame < mv_gap) goto done;
 movers:
     mover_scene(view, S.stage == SH_MOVERS ? S.cur ^ 1u : S.cur, list->shadow_casters, nst, list->shadow_caster_count,
-                list->shadow_dynamic_near);
+                list->shadow_dynamic_near, 0);
     if (S.stage == SH_MOVERS && !S.mv_n && !S.mv_clear) S.stage = SH_READY;
     S.last_render_frame = g_gfx.frame;
 done:
@@ -1310,10 +1520,14 @@ int gfx_shadow_active(void) {
 
 int osk_gfx_shadow_wants_casters(void) {
     const unsigned long long w = atomic_load_explicit(&s_pub, memory_order_acquire);
-    const u32 mode = (u32)(w >> 32) & 255u, gap = (u32)(w >> 40), last = (u32)w;
-    if (mode != SH_PUB_CADENCE) return mode == SH_PUB_ALWAYS;
-    /* The lists 2 frames ahead of the update: the render thread is a frame behind. */
-    return (__atomic_load_n(&g_gfx.frame, __ATOMIC_RELAXED) - last) + 2u >= gap;
+    const u32 hi = (u32)(w >> 32), last = (u32)w;
+    const u32 mv_mode = hi & 15u, mv_gap = (hi >> 4) & 255u, want_st = (hi >> 12) & 1u;
+    int flags = 0;
+    if (mv_mode == SH_PUB_ALWAYS ||
+        (mv_mode == SH_PUB_CADENCE && (__atomic_load_n(&g_gfx.frame, __ATOMIC_RELAXED) - last) + 2u >= mv_gap))
+        flags |= OSK_SH_WANT_MOVERS;
+    if (want_st) flags |= OSK_SH_WANT_STATIC;
+    return flags;
 }
 
 /* World position, against the live box.

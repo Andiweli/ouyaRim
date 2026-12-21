@@ -315,6 +315,60 @@ static inline void osk_drawblock_snow(f32 out[4], const f32 *W, const f32 ramp[2
     out[3] = ramp[1];
 }
 
+/* Object-space omni point lights uPL[0..n-1] for inc_litnm_obj_pl.cg / inc_lit_obj_pl.cg:
+ *   xyz = R^T * (lp_world - T) / |R|^2 - B,  w = |R| * inv_r.
+ * Each entry of d_invr[j] is (lp_world - T, inv_r); inv_r == 0 writes (0, 0, 0, 0). W NULL = identity. */
+static inline void osk_drawblock_pl_obj(f32 *restrict out, u32 n, const f32 *restrict W, const f32 B[3],
+                                        const f32 (*restrict d_invr)[4]) {
+    /* Outputs (light_obj * w, w) where w = sc / radius so object-space shaders compute FMA (uPL.xyz - op * uPL.w). */
+    if (!W) {
+        for (u32 j = 0; j < n; j++) {
+            f32 *o = out + j * 4u;
+            const f32 iw = d_invr[j][3];
+            if (iw == 0.0f) { o[0] = o[1] = o[2] = o[3] = 0.0f; continue; }
+            o[0] = (d_invr[j][0] - B[0]) * iw;
+            o[1] = (d_invr[j][1] - B[1]) * iw;
+            o[2] = (d_invr[j][2] - B[2]) * iw;
+            o[3] = iw;
+        }
+        return;
+    }
+    const f32 s2 = W[0] * W[0] + W[4] * W[4] + W[8] * W[8];
+    const f32 sc = s2 > 1e-20f ? sqrtf(s2) : 1.0f;
+    const f32 is2 = s2 > 1e-20f ? 1.0f / s2 : 1.0f;
+#ifdef OSK_DRAWBLOCK_NEON
+    const float32x4_t r0 = vmulq_n_f32(vld1q_f32(W), is2);
+    const float32x4_t r1 = vmulq_n_f32(vld1q_f32(W + 4), is2);
+    const float32x4_t r2 = vmulq_n_f32(vld1q_f32(W + 8), is2);
+    const f32 b4[4] = {-B[0], -B[1], -B[2], 0.0f};
+    const float32x4_t nb = vld1q_f32(b4);
+    const float32x4_t zv = vdupq_n_f32(0.0f);
+    for (u32 j = 0; j < n; j++) {
+        const f32 iw = d_invr[j][3];
+        if (iw == 0.0f) { vst1q_f32(out + j * 4u, zv); continue; }
+        float32x4_t p = vmlaq_n_f32(nb, r0, d_invr[j][0]);
+        p = vmlaq_n_f32(p, r1, d_invr[j][1]);
+        p = vmlaq_n_f32(p, r2, d_invr[j][2]);
+        const f32 w = sc * iw;
+        p = vmulq_n_f32(p, w);
+        p = vsetq_lane_f32(w, p, 3);
+        vst1q_f32(out + j * 4u, p);
+    }
+#else
+    for (u32 j = 0; j < n; j++) {
+        f32 *o = out + j * 4u;
+        const f32 iw = d_invr[j][3];
+        if (iw == 0.0f) { o[0] = o[1] = o[2] = o[3] = 0.0f; continue; }
+        const f32 dx = d_invr[j][0], dy = d_invr[j][1], dz = d_invr[j][2];
+        const f32 w = sc * iw;
+        o[0] = ((W[0] * dx + W[4] * dy + W[8] * dz) * is2 - B[0]) * w;
+        o[1] = ((W[1] * dx + W[5] * dy + W[9] * dz) * is2 - B[1]) * w;
+        o[2] = ((W[2] * dx + W[6] * dy + W[10] * dz) * is2 - B[2]) * w;
+        o[3] = w;
+    }
+#endif
+}
+
 /* T-LODHOLE cut twins (shader_abi.h OSK_D_CUT): rows mapping float4(q.xyz, 1) to block-local cell coordinates,
  * lc = ((W * (S * q + B)).xy - origin) * inv_cell (W NULL = identity; B = the dequantisation / terrain model bias). */
 static inline void osk_drawblock_lodcut_rows(f32 out[8], const f32 *W, const f32 S[3], const f32 B[3], const f32 origin[2],

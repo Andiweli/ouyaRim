@@ -35,14 +35,10 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
           out half4 vSunTS : TEXCOORD3,
           out half4 vFog : TEXCOORD4
 #ifdef OSK_SPEC
-          , out half3 vHalfTS : TEXCOORD5
+          , out half4 vHalfTS : TEXCOORD5
 #endif
 #ifndef OSK_NO_SHADOW
-#ifndef OSK_SPEC
           , out float2 vShUV : TEXCOORD9 /* pure float2 for hardware-iterated tex2D; u_recv packed into vFog.a! */
-#else
-          , out float3 vShPos : TEXCOORD9
-#endif
 #endif
           )
 {
@@ -63,20 +59,12 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     float3 sh_raw = osk_shadow_coord(cpos);
     float bias = uFrame[OSK_F_SHADOW_PARAMS].y + uFrame[OSK_F_SHADOW_PARAMS].w * (1.0 - saturate(ndl));
     float3 sh_tmp = float3(sh_raw.x, sh_raw.y, sh_raw.z - bias);
-#ifdef OSK_SPEC
-    vShPos = sh_tmp;
-#else
     vShUV = sh_tmp.xy;
-#endif
 #else
     float k_sh;
     float3 sh_tmp;
     osk_shadow_vs_evsm_ndl(cpos, ndl, sh_tmp, k_sh);
-#ifdef OSK_SPEC
-    vShPos = sh_tmp;
-#else
     vShUV = sh_tmp.xy;
-#endif
 #endif
     float3 sun_ts = float3(dot(t, l), dot(b, l), ndl);
 #ifdef OSK_SUNV
@@ -85,19 +73,20 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #endif
     vSunTS = half4((half3)sun_ts, (half)(1.0 - k_sh)); /* a: osk_shadow_vis_floor */
     float3 amb = osk_d_ambient(uDraw, n) + uMat[OSK_M_EMIT].rgb;
+    vFog = osk_fog(cpos);
+    half fog_a = vFog.a;
 #ifdef OSK_SPEC
     {
         float3 v = normalize(uDraw[OSK_D_EYE].xyz - aPos.xyz * uMat[OSK_M_POS_SCALE].xyz); /* object-space eye - p */
         float3 h = normalize(v + l);
-        vHalfTS = (half3)float3(dot(t, h), dot(b, h), dot(n, h));
+        half3 hts = (half3)float3(dot(t, h), dot(b, h), dot(n, h));
 #ifdef OSK_SUNV
-        vHalfTS *= sun; /* ^ the glossiness: no glint in the shade */
+        hts *= sun; /* ^ the glossiness: no glint in the shade */
 #endif
+        vHalfTS = half4(hts, fog_a);
     }
 #endif
-    vFog = osk_fog(cpos);
-#ifndef OSK_SPEC
-    half3 vc_f = aColor.rgb * vFog.a;
+    half3 vc_f = aColor.rgb * fog_a;
     vAmb = half4((half3)amb * vc_f, aColor.a * (half)uMat[OSK_M_EMIT].a);
 #ifndef OSK_NO_SHADOW
     vFog.a = (half)sh_tmp.z;
@@ -106,13 +95,5 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     vVC = half4(vc_f, (half)osk_snow_mean(dot(n, uDraw[OSK_D_SNOW].xyz) * aColor.a + uDraw[OSK_D_SNOW].w));
 #else
     vVC = vc_f;
-#endif
-#else
-    vAmb = half4((half3)amb * aColor.rgb, aColor.a * (half)uMat[OSK_M_EMIT].a);
-#ifdef OSK_SNOW
-    vVC = half4(aColor.rgb, (half)osk_snow_mean(dot(n, uDraw[OSK_D_SNOW].xyz) * aColor.a + uDraw[OSK_D_SNOW].w));
-#else
-    vVC = aColor.rgb;
-#endif
 #endif
 }

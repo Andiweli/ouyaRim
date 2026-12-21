@@ -1,0 +1,177 @@
+/* inc_litnm_obj_pl.cg - object-space omni point-light normal-mapped vertex shader (uDraw + uPL[1|2|4]).
+ * Not a program itself; included by inc_litnm_vert.cg for non-instanced static omni point-light variants.
+ * Matches inc_litnm_vert.cg output bit-for-bit up to FP32 rounding while eliminating per-vertex world-matrix
+ * transforms (pos, normal, tangent) and rsqrt normalization, using 2-wide USSE2 SIMD for light pairs. */
+#if defined(OSK_SPEC)
+#define OSK_DN OSK_D_COUNT_EYE
+#else
+#define OSK_DN OSK_D_COUNT
+#endif
+#include "inc_common.cg"
+
+#if defined(OSK_NO_SUN) && (defined(OSK_PL1) || defined(OSK_PL2))
+#define OSK_PL2_PACKFOG 1
+#endif
+#ifdef OSK_PL2_PACKFOG
+#define OSK_VC half4
+#else
+#define OSK_VC half3
+#endif
+
+#if defined(OSK_PLV) || (defined(OSK_PL2) && !defined(OSK_PL2_ONLY)) || (defined(OSK_PL1_REST) && OSK_PL1_REST >= 4)
+#define OSK_UPL_N 4
+#elif defined(OSK_PLV2) || defined(OSK_PL2) || (defined(OSK_PL1_REST) && OSK_PL1_REST == 2)
+#define OSK_UPL_N 2
+#else
+#define OSK_UPL_N 1
+#endif
+
+float3 osk_obj_pl_n(float3 op, float3 n, float4 lp, float4 lc)
+{
+    float3 lv = lp.xyz - op * lp.w;
+    float d2 = dot(lv, lv);
+    return lc.rgb * (saturate(1.0 - d2) * saturate(dot(n, lv) * rsqrt(max(d2, 1e-6))));
+}
+
+float3 osk_obj_pl_2(float3 op, float3 n, float4 lp0, float4 lc0, float4 lp1, float4 lc1)
+{
+    float3 lv0 = lp0.xyz - op * lp0.w;
+    float3 lv1 = lp1.xyz - op * lp1.w;
+    float2 d2 = float2(dot(lv0, lv0), dot(lv1, lv1));
+    float2 nd = max(float2(dot(n, lv0), dot(n, lv1)), (float2)0.0);
+    float2 k = saturate((float2)1.0 - d2) * rsqrt(max(d2, (float2)1e-6)) * nd;
+    return lc0.rgb * k.x + lc1.rgb * k.y;
+}
+
+void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent,
+          uniform float4 uDraw[OSK_DN],
+          uniform float4 uPL[OSK_UPL_N],
+          out float4 oPos : POSITION,
+          out float2 vUV : TEXCOORD0,
+          out half4 vAmb : TEXCOORD1,
+          out OSK_VC vVC : TEXCOORD2
+#ifndef OSK_NO_SUN
+          , out half4 vSunTS : TEXCOORD3
+#endif
+#ifndef OSK_PL2_PACKFOG
+          , out half4 vFog : TEXCOORD4
+#endif
+#ifdef OSK_SPEC
+#if defined(OSK_PL1) || defined(OSK_PL2)
+          , out half4 vHalfTS : TEXCOORD8
+#else
+          , out half4 vHalfTS : TEXCOORD5
+#endif
+#endif
+#ifdef OSK_PL1
+#ifdef OSK_PL2_PACKFOG
+          , out half4 vL0 : TEXCOORD5
+#else
+          , out half3 vL0 : TEXCOORD5
+#endif
+#endif
+#ifdef OSK_PL2
+#ifdef OSK_PL2_PACKFOG
+          , out half4 vL0 : TEXCOORD5
+#ifdef OSK_NO_SHADOW
+          , out half3 vL1 : TEXCOORD6
+#else
+          , out half4 vL1 : TEXCOORD6
+#endif
+#else
+          , out half3 vL0 : TEXCOORD5
+          , out half3 vL1 : TEXCOORD6
+#endif
+#endif
+#ifndef OSK_NO_SHADOW
+          , out float2 vShUV : TEXCOORD9
+#endif
+          )
+{
+    float4 cpos = osk_d_clip(uDraw, aPos.xyz);
+    oPos = cpos;
+    vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
+    float3 n = aNormal;
+    float3 t = aTangent.xyz;
+    float3 b = cross(n, t) * (aTangent.w < 0.0 ? -1.0 : 1.0);
+    float3 op = aPos.xyz * uMat[OSK_M_POS_SCALE].xyz;
+#ifndef OSK_NO_SUN
+    float3 l = uDraw[OSK_D_SUN].xyz;
+    float ndl = dot(n, l);
+#ifdef OSK_NO_SHADOW
+    float k_sh = 0.0;
+#else
+    float k_sh;
+    float3 sh_tmp;
+    osk_shadow_vs_evsm(cpos, sh_tmp, k_sh);
+    vShUV = sh_tmp.xy;
+#endif
+    vSunTS = half4((half3)float3(dot(t, l), dot(b, l), ndl), (half)(1.0 - k_sh));
+#endif
+    float3 amb = osk_d_ambient(uDraw, n) + uMat[OSK_M_EMIT].rgb;
+#ifdef OSK_PLV1
+    amb += osk_obj_pl_n(op, n, uPL[0], uFrame[OSK_F_POINT_LIGHT + 1]);
+#elif defined(OSK_PLV2)
+    amb += osk_obj_pl_2(op, n, uPL[0], uFrame[OSK_F_POINT_LIGHT + 1], uPL[1], uFrame[OSK_F_POINT_LIGHT + 3]);
+#elif defined(OSK_PLV)
+    amb += osk_obj_pl_2(op, n, uPL[0], uFrame[OSK_F_POINT_LIGHT + 1], uPL[1], uFrame[OSK_F_POINT_LIGHT + 3]) +
+           osk_obj_pl_2(op, n, uPL[2], uFrame[OSK_F_POINT_LIGHT + 5], uPL[3], uFrame[OSK_F_POINT_LIGHT + 7]);
+#endif
+#ifdef OSK_PL1
+    float3 l0 = uPL[0].xyz - op * uPL[0].w;
+    half3 l0_ts = (half3)float3(dot(t, l0), dot(b, l0), dot(n, l0));
+#ifdef OSK_PL1_REST
+    amb += osk_obj_pl_n(op, n, uPL[1], uFrame[OSK_F_POINT_LIGHT + 3]);
+#if OSK_PL1_REST >= 4
+    amb += osk_obj_pl_2(op, n, uPL[2], uFrame[OSK_F_POINT_LIGHT + 5], uPL[3], uFrame[OSK_F_POINT_LIGHT + 7]);
+#endif
+#endif
+#endif
+#ifdef OSK_PL2
+    float3 l0 = uPL[0].xyz - op * uPL[0].w;
+    float3 l1 = uPL[1].xyz - op * uPL[1].w;
+    half3 l0_ts = (half3)float3(dot(t, l0), dot(b, l0), dot(n, l0));
+    half3 l1_ts = (half3)float3(dot(t, l1), dot(b, l1), dot(n, l1));
+#ifndef OSK_PL2_ONLY
+    amb += osk_obj_pl_2(op, n, uPL[2], uFrame[OSK_F_POINT_LIGHT + 5], uPL[3], uFrame[OSK_F_POINT_LIGHT + 7]);
+#endif
+#endif
+    half4 fog_v = osk_fog(cpos);
+    half fog_a = fog_v.a;
+#ifndef OSK_PL2_PACKFOG
+    vFog = fog_v;
+#ifndef OSK_NO_SHADOW
+    vFog.a = (half)sh_tmp.z;
+#endif
+#endif
+#ifdef OSK_SPEC
+    {
+        float3 v = normalize(uDraw[OSK_D_EYE].xyz - op);
+        float3 h = normalize(v + l);
+        vHalfTS = half4((half3)float3(dot(t, h), dot(b, h), dot(n, h)), fog_a);
+    }
+#endif
+    half3 vc_f = aColor.rgb * fog_a;
+#ifdef OSK_PL2_PACKFOG
+    vAmb = half4((half3)amb * vc_f, fog_v.r);
+    vVC = half4(vc_f, fog_v.g);
+    vL0 = half4(l0_ts, fog_v.b);
+#ifdef OSK_PL2
+#ifdef OSK_NO_SHADOW
+    vL1 = l1_ts;
+#else
+    vL1 = half4(l1_ts, (half)sh_tmp.z);
+#endif
+#endif
+#else
+    vAmb = half4((half3)amb * vc_f, aColor.a * (half)uMat[OSK_M_EMIT].a);
+    vVC = vc_f;
+#ifdef OSK_PL1
+    vL0 = l0_ts;
+#endif
+#ifdef OSK_PL2
+    vL0 = l0_ts;
+    vL1 = l1_ts;
+#endif
+#endif
+}

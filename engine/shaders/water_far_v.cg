@@ -1,0 +1,28 @@
+/* water_far_v.cg - distant water strictly beyond 8192 units (near == 0 -> k == 1, a == 1 identically).
+ * Drops vWater and vRefl varyings; pairs with opaque water_far_f (GFX_BLEND_NONE). */
+#include "inc_common.cg"
+
+void main(float4 aPos,
+          uniform float4 uModel[3],
+          out float4 oPos : POSITION,
+          out float2 vUV0 : TEXCOORD0,
+          out float2 vUV1 : TEXCOORD1,
+          out float3 vEye : TEXCOORD2,
+          out half4 vFog : TEXCOORD3,
+          out half3 vSky : TEXCOORD4)
+{
+    float3 wp = osk_world_pos(aPos, uModel);
+    float4 cpos = osk_clip(wp);
+    oPos = cpos;
+    float2 abs_xy = wp.xy + uFrame[OSK_F_CAM_POS].xy;
+    float t = uFrame[OSK_F_WIND].w;
+    vUV0 = abs_xy * uMat[OSK_M_UV].x + uMat[OSK_M_EXTRA0].xy * t;
+    vUV1 = abs_xy * uMat[OSK_M_UV].y + uMat[OSK_M_EXTRA0].zw * t;
+    float dist = max(length(wp), 1e-4);
+    vEye = -wp;
+    vFog = osk_fog(cpos);
+    float e = -wp.z / dist;
+    float h = saturate(1.1 - 3.8 * e), u = saturate(2.15 * e - 0.69);
+    float3 sky = lerp(lerp(uFrame[OSK_F_SKY_COLOR + 2].rgb, uFrame[OSK_F_SKY_COLOR + 1].rgb, h), uFrame[OSK_F_SKY_COLOR].rgb, u);
+    vSky = (half3)lerp(uMat[OSK_M_PARAMS].rgb * uFrame[OSK_F_WATER].rgb, sky, uMat[OSK_M_PARAMS].a * uFrame[OSK_F_WATER].w);
+}

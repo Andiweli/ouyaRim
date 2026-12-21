@@ -168,6 +168,25 @@ u32 osk_quest_item_acquired(OskQuestSys *qs, u32 item, s32 count, u32 owner, u32
 
 /* Does the inventory event filter set of a script object let `item` through? No filter (left): every item. Else the item
  * itself, or a FLST filter containing it (filters are few: the lists are tried only when the direct test fails). */
+static void inv_filter_rebuild_flst(OskQuestSys *qs) {
+    qs->invfilt_flst_n = 0;
+    qs->invfilt_flst_full = 0;
+    qs->invfilt_flst_dirty = 0;
+    if (!qs->t.flst) return;
+    for (u32 i = 0; i < qs->kv_cap; i++) {
+        if (qs->kv[i].kind != KV_INVFILT || !qs->kv[i].val) continue;
+        const u32 al = qs->kv[i].val - 1u;
+        const u32 f = qs->kv[i].b ^ (al * 0x9E3779B1u);
+        if (!f || !osk_rec_find(qs->t.flst, f)) continue;
+        u32 j = 0;
+        while (j < qs->invfilt_flst_n && qs->invfilt_flst[j] != f) j++;
+        if (j == qs->invfilt_flst_n) {
+            if (qs->invfilt_flst_n < OSK_ARRAY_COUNT(qs->invfilt_flst)) qs->invfilt_flst[qs->invfilt_flst_n++] = f;
+            else { qs->invfilt_flst_full = 1; break; }
+        }
+    }
+}
+
 static int inv_filter_pass(OskQuestSys *qs, OskScriptValue obj, u32 item) {
     const u32 *has = osk_q_kv(qs, KV_INVFILT, obj.v.u, osk_q_invfilt_key(obj.aux, 0), 0);
     if ((!has || !*has) && obj.aux) { /* a save made before every alias had filters of its own: its quest's */
@@ -178,6 +197,15 @@ static int inv_filter_pass(OskQuestSys *qs, OskScriptValue obj, u32 item) {
     const u32 *k = osk_q_kv(qs, KV_INVFILT, obj.v.u, osk_q_invfilt_key(obj.aux, item), 0);
     if (k && *k == obj.aux + 1u) return 1;
     if (!qs->t.flst) return 1;
+    if (qs->invfilt_flst_dirty) inv_filter_rebuild_flst(qs);
+    if (!qs->invfilt_flst_full) {
+        for (u32 i = 0; i < qs->invfilt_flst_n; i++) {
+            const u32 fk = qs->invfilt_flst[i];
+            k = osk_q_kv(qs, KV_INVFILT, obj.v.u, osk_q_invfilt_key(obj.aux, fk), 0);
+            if (k && *k == obj.aux + 1u && osk_q_form_in_list(qs, fk, item)) return 1;
+        }
+        return 0;
+    }
     const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.flst;
     const u32 *keys = (const u32 *)((const u8 *)qs->t.flst + h->keys_offset);
     for (u32 i = 0; i < h->count; i++) {

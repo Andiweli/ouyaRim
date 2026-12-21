@@ -1,0 +1,16 @@
+# MQ Open World 10: Skuldafn exterior (SkuldafnWorld 0x000278DD, 26 actors: draugr + dragons + temple climb to Sovngarde portal).
+route mq_skuldafn_ext
+requires world
+world 0x000278DD
+mode free
+dt 0.0166667
+warmup 4
+hour 12.0
+weather 0x000C821E instant
+duration 16
+#  t      x        y         z       yaw   pitch
+wp 0      195400   -39870    -950    path  -4
+wp 4      200200   -44000    -200    path  -4
+wp 8      204600   -48000    650     path  -4
+wp 12     205600   -40200    2750    path  -5
+wp 16     205830   -37200    3350    0     -5

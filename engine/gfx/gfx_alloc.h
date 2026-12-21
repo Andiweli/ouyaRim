@@ -28,8 +28,9 @@ typedef struct GfxRangeNode {
 typedef struct GfxRange {
     GfxRangeNode *nodes;
     u32 node_cap;
-    u32 spare;      /* head of unused node records */
-    u32 free_head;  /* head of free blocks */
+    u32 spare;          /* head of unused node records */
+    u32 free_heads[32]; /* segregated free lists by floor(log2(size)) */
+    u32 free_mask;      /* bit b set iff free_heads[b] != GFX_NONE */
     u32 size;
     u32 used_bytes;
     u32 peak_bytes;

@@ -1,0 +1,112 @@
+/* inc_lit_obj_pl.cg - object-space omni point-light per-vertex lit shader (uDraw + uPL[1|2|4]).
+ * Not a program itself; included by inc_lit_vert.cg for non-instanced static/foliage omni variants. */
+#define OSK_DN OSK_D_COUNT
+#if defined(OSK_NO_VALPHA) || defined(OSK_TREE)
+#define OSK_NO_SHADOW 1
+#endif
+#include "inc_common.cg"
+
+#ifdef OSK_PL4
+#define OSK_UPL_N 4
+#elif defined(OSK_PL2)
+#define OSK_UPL_N 2
+#else
+#define OSK_UPL_N 1
+#endif
+
+float3 osk_obj_pl_n(float3 op, float3 n, float4 lp, float4 lc)
+{
+    float3 lv = lp.xyz - op * lp.w;
+    float d2 = dot(lv, lv);
+    return lc.rgb * (saturate(1.0 - d2) * saturate(dot(n, lv) * rsqrt(max(d2, 1e-6))));
+}
+
+float3 osk_obj_pl_2(float3 op, float3 n, float4 lp0, float4 lc0, float4 lp1, float4 lc1)
+{
+    float3 lv0 = lp0.xyz - op * lp0.w;
+    float3 lv1 = lp1.xyz - op * lp1.w;
+    float2 d2 = float2(dot(lv0, lv0), dot(lv1, lv1));
+    float2 nd = max(float2(dot(n, lv0), dot(n, lv1)), (float2)0.0);
+    float2 k = saturate((float2)1.0 - d2) * rsqrt(max(d2, (float2)1e-6)) * nd;
+    return lc0.rgb * k.x + lc1.rgb * k.y;
+}
+
+void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
+#ifdef OSK_NMTILT
+          float4 aTangent,
+#endif
+          uniform float4 uDraw[OSK_DN],
+          uniform float4 uPL[OSK_UPL_N],
+          out float4 oPos : POSITION,
+          out float2 vUV : TEXCOORD0,
+          out half4 vLight : TEXCOORD1,
+          out half4 vFog : TEXCOORD2
+#ifndef OSK_NO_SHADOW
+          , out half4 vSun : TEXCOORD6
+          , out float2 vShUV : TEXCOORD7
+#endif
+          )
+{
+    float3 q = aPos.xyz;
+#ifdef OSK_TREE
+    {
+        float3 sc = uMat[OSK_M_POS_SCALE].xyz, bi = uMat[OSK_M_POS_BIAS].xyz;
+        float2 w = frac(uFrame[OSK_F_WIND].x * float2(0.1, 0.25) + (bi.x + bi.y + bi.z + 0.5) + dot(q, sc)) * 2.0 - 1.0;
+        w = abs(w);
+        w = w * w * (3.0 - 2.0 * w);
+        q += aNormal * (uMat[OSK_M_PARAMS].y / sc) * ((w.x + w.y * 0.1) * aColor.a);
+    }
+#endif
+    float4 cpos = osk_d_clip(uDraw, q);
+    oPos = cpos;
+    vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
+    float3 n = aNormal;
+#ifdef OSK_NMTILT
+    n = normalize(osk_nm_tilt(n, aTangent));
+#endif
+    float3 op = q * uMat[OSK_M_POS_SCALE].xyz;
+    float3 amb_part = osk_d_ambient(uDraw, n) + uMat[OSK_M_EMIT].rgb;
+    float ndl = dot(n, uDraw[OSK_D_SUN].xyz);
+#ifdef OSK_TREE
+    float wrap = max(uMat[OSK_M_PARAMS].z, 0.0);
+    float2 x = saturate(float2(ndl * (1.0 / (1.0 + wrap)) + wrap / (1.0 + wrap), ndl));
+    float2 sm = x * x * (3.0 - 2.0 * x);
+    float3 sun_part = uFrame[OSK_F_SUN_COLOR].rgb * (x.y + (sm.x - sm.y) * uMat[OSK_M_SPEC].rgb);
+#else
+    float3 sun_part = uFrame[OSK_F_SUN_COLOR].rgb * saturate(ndl);
+#endif
+#ifdef OSK_NO_SHADOW
+    amb_part += sun_part;
+#endif
+#ifdef OSK_PL1
+    amb_part += osk_obj_pl_n(op, n, uPL[0], uFrame[OSK_F_POINT_LIGHT + 1]);
+#elif defined(OSK_PL2)
+    amb_part += osk_obj_pl_2(op, n, uPL[0], uFrame[OSK_F_POINT_LIGHT + 1], uPL[1], uFrame[OSK_F_POINT_LIGHT + 3]);
+#elif defined(OSK_PL4)
+    amb_part += osk_obj_pl_2(op, n, uPL[0], uFrame[OSK_F_POINT_LIGHT + 1], uPL[1], uFrame[OSK_F_POINT_LIGHT + 3]) +
+                osk_obj_pl_2(op, n, uPL[2], uFrame[OSK_F_POINT_LIGHT + 5], uPL[3], uFrame[OSK_F_POINT_LIGHT + 7]);
+#endif
+#ifdef OSK_TREE
+    half alpha = (half)(uMat[OSK_M_EMIT].a * saturate(aColor.a + uMat[OSK_M_PARAMS].w) * osk_tree_near_fade(cpos.w));
+#elif defined(OSK_NO_VALPHA)
+    half alpha = (half)uMat[OSK_M_EMIT].a;
+#else
+    half alpha = aColor.a * (half)uMat[OSK_M_EMIT].a;
+#endif
+    vFog = osk_fog(cpos);
+    half3 k = aColor.rgb * vFog.a;
+#ifdef OSK_NO_SHADOW
+    vLight = half4((half3)amb_part * k, alpha);
+#else
+    float3 sh_tmp;
+    float k_sh;
+#ifdef OSK_NO_SLOPE_BIAS
+    osk_shadow_vs_evsm(cpos, sh_tmp, k_sh);
+#else
+    osk_shadow_vs_evsm_ndl(cpos, ndl, sh_tmp, k_sh);
+#endif
+    vLight = half4((half3)(amb_part + sun_part * (1.0 - k_sh)) * k, alpha);
+    vShUV = sh_tmp.xy;
+    vSun = half4((half3)(sun_part * k_sh) * k, (half)sh_tmp.z);
+#endif
+}

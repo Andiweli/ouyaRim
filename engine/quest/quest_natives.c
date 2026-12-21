@@ -666,12 +666,21 @@ static int r_activate(OskScriptCall *c, void *u) {
  * come for every item as long as it has none, then for those only. Rows (form, osk_q_invfilt_key(alias, filter)) = alias + 1;
  * (form, key of filter 0) = how many it has. */
 static int inv_filter_add(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
     const u32 obj = self_form(c), f = aform(c, 0), al = c->self.aux;
-    u32 *k = obj && f ? osk_q_kv(QS(u), KV_INVFILT, obj, osk_q_invfilt_key(al, f), 1) : NULL;
+    u32 *k = obj && f ? osk_q_kv(qs, KV_INVFILT, obj, osk_q_invfilt_key(al, f), 1) : NULL;
     if (!k || *k) return done(c);
     *k = al + 1u;
-    k = osk_q_kv(QS(u), KV_INVFILT, obj, osk_q_invfilt_key(al, 0), 1);
+    k = osk_q_kv(qs, KV_INVFILT, obj, osk_q_invfilt_key(al, 0), 1);
     if (k) (*k)++;
+    if (qs->t.flst && !qs->invfilt_flst_dirty && !qs->invfilt_flst_full && osk_rec_find(qs->t.flst, f)) {
+        u32 j = 0;
+        while (j < qs->invfilt_flst_n && qs->invfilt_flst[j] != f) j++;
+        if (j == qs->invfilt_flst_n) {
+            if (qs->invfilt_flst_n < OSK_ARRAY_COUNT(qs->invfilt_flst)) qs->invfilt_flst[qs->invfilt_flst_n++] = f;
+            else qs->invfilt_flst_full = 1;
+        }
+    }
     return done(c);
 }
 static int inv_filter_remove(OskScriptCall *c, void *u) {
@@ -690,6 +699,7 @@ static int inv_filter_clear(OskScriptCall *c, void *u) {
         u32 f = 0;
         if (qs->kv[i].kind && osk_q_kv_slot_ab(&qs->kv[i], KV_INVFILT, obj, &f) && (f == mark || qs->kv[i].val == al + 1u)) qs->kv[i].val = 0;
     }
+    qs->invfilt_flst_dirty = 1;
     return done(c);
 }
 static int r_add_item(OskScriptCall *c, void *u) {

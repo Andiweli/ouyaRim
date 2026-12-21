@@ -9,15 +9,26 @@
 #include <string.h>
 
 static struct { char type[5]; u8 open; OskRecLookup t; } s_tab[64];
+static struct { u32 fcc; u8 idx; } s_tab_cache[64];
 
 const OskRecLookup *ui_tab(const char type[5]) {
+    const u32 fc = OSK_FOURCC(type[0], type[1], type[2], type[3]);
+    const u32 cs = (fc * 2654435761u) >> 26;
+    if (s_tab_cache[cs].idx && s_tab_cache[cs].fcc == fc) {
+        const u32 idx = s_tab_cache[cs].idx - 1u;
+        return s_tab[idx].t.ok ? &s_tab[idx].t : NULL;
+    }
     for (u32 i = 0; i < OSK_ARRAY_COUNT(s_tab); i++) {
         if (!s_tab[i].open) {
             memcpy(s_tab[i].type, type, 5);
             s_tab[i].open = 1;
-            osk_rec_lookup_open(&s_tab[i].t, OSK_FOURCC(type[0], type[1], type[2], type[3]));
+            osk_rec_lookup_open(&s_tab[i].t, fc);
         }
-        if (!memcmp(s_tab[i].type, type, 4)) return s_tab[i].t.ok ? &s_tab[i].t : NULL;
+        if (!memcmp(s_tab[i].type, type, 4)) {
+            s_tab_cache[cs].fcc = fc;
+            s_tab_cache[cs].idx = (u8)(i + 1u);
+            return s_tab[i].t.ok ? &s_tab[i].t : NULL;
+        }
     }
     return NULL;
 }
@@ -26,6 +37,7 @@ void ui_data_reset(void) {
         if (s_tab[i].open) osk_rec_lookup_close(&s_tab[i].t);
     }
     memset(s_tab, 0, sizeof s_tab);
+    memset(s_tab_cache, 0, sizeof s_tab_cache);
 }
 int ui_row(const char type[5], u32 form, void *out, u32 size) {
     const OskRecLookup *t = ui_tab(type);

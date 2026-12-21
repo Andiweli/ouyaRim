@@ -203,12 +203,16 @@ u32 osk_quest_use_target(OskQuestSys *qs, const f32 eye[3], const f32 fwd[3], f3
 }
 
 /* ---- what is struck ---- */
-int osk_quest_hears_hit(const OskQuestSys *qs, u32 ref, u32 base) {
+int osk_quest_hears_hit_static(const OskQuestSys *qs, u32 ref, u32 base) {
     if (!qs || !ref || ref == OSK_PLAYER_REF) return 0;
     if (!base) base = osk_q_ref_base(qs, ref);
     if (qs->bind && (osk_script_bindings_find(qs->bind, ref) || (base && osk_script_bindings_find(qs->bind, base)))) return 1;
     if (qs->t.dest && base && osk_rec_find(qs->t.dest, base)) return 1;
-    return osk_q_in_running_alias(qs, ref);
+    return 0;
+}
+int osk_quest_hears_hit(const OskQuestSys *qs, u32 ref, u32 base) {
+    if (osk_quest_hears_hit_static(qs, ref, base)) return 1;
+    return qs && ref && ref != OSK_PLAYER_REF ? osk_q_in_running_alias(qs, ref) : 0;
 }
 static int struck(OskQuestSys *qs, u32 ref, u32 base) {
     if (!osk_quest_hears_hit(qs, ref, base) || osk_quest_ref_disabled(qs, ref) || osk_q_destroyed(qs, ref)) return 0;

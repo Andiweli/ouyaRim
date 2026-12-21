@@ -93,6 +93,8 @@ typedef struct StreamReq {
     void *dst;
     OskStreamCallback cb;
     void *user;
+    OskStreamIoHook io_hook;
+    void *io_user;
     u32 size;
     u32 priority;
     s32 result;
@@ -296,7 +298,11 @@ static void io_thread(void *arg) {
         S.in_flight = n;
         OskShimFile *file = r->file;
         u32 span = (u32)(hi - lo);
-        u8 *dst = n == 1 ? (u8 *)r->dst : S.bounce;
+        const int use_bounce = (n > 1) || (r->io_hook != NULL && S.bounce != NULL && span <= S.cfg.coalesce_max);
+        /* Stage >coalesce_max hooked single reads (e.g. 512..2048 KB meshes) through a temporary cached buffer on the
+         * IO thread so io_hook still runs in cached RAM instead of falling back to uncached CDRAM on Core 0. */
+        const int want_tmp_stage = !use_bounce && n == 1 && r->io_hook != NULL && span <= (2u << 20);
+        u8 *dst = use_bounce ? S.bounce : (u8 *)r->dst;
         u32 delay = S.cfg.debug_read_delay_us;
         int seq = S.last_file == (const void *)file && S.last_end == lo;
         u64 kib_us = ((u64)span * S.cfg.sim_us_per_kib) >> 10, sim_us = 0;
@@ -308,18 +314,26 @@ static void io_thread(void *arg) {
         }
         oskshim_mutex_unlock(&S.lock);
 
+        u8 *tmp_stage = want_tmp_stage ? (u8 *)oskshim_alloc(span) : NULL;
+        if (tmp_stage) dst = tmp_stage;
+
         u64 t0 = oskshim_time_us();
         if (delay) oskshim_sleep_us(delay);
         s64 got = oskshim_file_read_at(file, dst, span, lo);
-        if (n > 1 && got == (s64)span) {
-            /* split the merged read back to the requests; a request cancelled meanwhile (flag set under the lock by
-             * the main thread; a stale read here only costs a copy) gets no data, its callback says CANCELLED */
+        if ((use_bounce || tmp_stage) && got == (s64)span) {
+            /* split the staged read back to the requests (and run optional cached-RAM IO hooks before writing CDRAM);
+             * a request cancelled meanwhile gets no hook and no copy, its callback says CANCELLED */
+            u8 *stage_base = use_bounce ? S.bounce : tmp_stage;
             for (u32 m = 0; m < n; m++) {
                 StreamReq *q = &S.reqs[members[m]];
-                if (!atomic_load_explicit(&q->cancelled, memory_order_acquire))
-                    memcpy(q->dst, S.bounce + (q->offset - lo), q->size);
+                if (!atomic_load_explicit(&q->cancelled, memory_order_acquire)) {
+                    u8 *src = stage_base + (q->offset - lo);
+                    if (q->io_hook) q->io_hook(q->io_user, src, q->size);
+                    memcpy(q->dst, src, q->size);
+                }
             }
         }
+        if (tmp_stage) oskshim_free(tmp_stage);
         u64 t1 = oskshim_time_us();
         if (sim_us) {
             /* storage model: pad the read to the modelled media time. T-R2: on a deadline clock, so sleep overshoot
@@ -420,8 +434,10 @@ static void trace_dump(void) {
 void osk_stream_default_config(OskStreamConfig *cfg) {
     memset(cfg, 0, sizeof *cfg);
     cfg->max_requests = 256;
-    cfg->io_priority = -16;
-    cfg->io_core_mask = 1u << 1;
+    /* Keep IO + IO-thread occluder builds off core 1 (owned by osk_render at prio -8) and below job workers (0),
+     * while staying above async occlusion (+31), so streaming bursts never preempt frame submission. */
+    cfg->io_priority = 8;
+    cfg->io_core_mask = 1u << 2;
     cfg->io_stack_size = 16 * 1024;
     /* T-R2 coalescing defaults (HOST card-model sweep 8/256, 32/256, 64/512: 64/512 best on every streaming route):
      * gap <= 64 KiB (the cost rule admits ~37 KiB for a small request: a skipped KiB costs ~85 us on the card, a
@@ -540,8 +556,9 @@ void osk_stream_shutdown(void) {
     memset(&S, 0, sizeof S);
 }
 
-OskStreamId osk_stream_request_entry(const OskPak *pak, const OskPakEntry *e, u32 offset, void *dst, u32 size,
-                                     u32 priority, OskStreamCallback cb, void *user) {
+OskStreamId osk_stream_request_entry_hook(const OskPak *pak, const OskPakEntry *e, u32 offset, void *dst, u32 size,
+                                          u32 priority, OskStreamCallback cb, void *user, OskStreamIoHook io_hook,
+                                          void *io_user) {
     if (!S.initialized || !pak || !e || !dst) return 0;
     if (e->flags & OSK_PAK_F_LZ4) {
         OSK_LOGE("stream: compressed payloads unsupported (key %016llx)", (unsigned long long)e->key);
@@ -570,6 +587,8 @@ OskStreamId osk_stream_request_entry(const OskPak *pak, const OskPakEntry *e, u3
     r->dst = dst;
     r->cb = cb;
     r->user = user;
+    r->io_hook = io_hook;
+    r->io_user = io_user;
     r->size = size;
     r->priority = priority;
     r->result = 0;
@@ -582,6 +601,11 @@ OskStreamId osk_stream_request_entry(const OskPak *pak, const OskPakEntry *e, u3
     oskshim_mutex_unlock(&S.lock);
     oskshim_sema_signal(&S.wake);
     return id;
+}
+
+OskStreamId osk_stream_request_entry(const OskPak *pak, const OskPakEntry *e, u32 offset, void *dst, u32 size,
+                                     u32 priority, OskStreamCallback cb, void *user) {
+    return osk_stream_request_entry_hook(pak, e, offset, dst, size, priority, cb, user, NULL, NULL);
 }
 
 OskStreamId osk_stream_request_range(u64 key, u32 offset, void *dst, u32 size, u32 priority, OskStreamCallback cb,
