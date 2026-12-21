@@ -14032,6 +14032,24 @@ static void bot_frame(f32 dt) {
          * cannot climb round): talk from here */
         OskActorState as;
         BOT.act_t = 2.f;
+        /* the target an automatic door, held off its middle (Karthspire's way to Sky Haven Temple, 300 units off past
+         * the rocks of its cave mouth, MQ203 100): its marker reaches 600 units each way; he walks in */
+        if (osk_quest_ref_kind(qs, BOT.t.alias_ref) == OSK_FOURCC('D', 'O', 'O', 'R')) {
+            const OskWorldCell *cells[64];
+            const u32 n = osk_world_ready_cells(cells, 64);
+            u32 one;
+            for (u32 i = 0; i < n; i++)
+                for (u32 k = 0; k < cells[i]->door_count; k++) {
+                    const OskDoorLink *l = &cells[i]->doors[k];
+                    if (l->ref_form_id != BOT.t.alias_ref || l->ref_index >= cells[i]->ref_count || l->flags & OSK_DOORLINK_DEST_UNRESOLVED ||
+                        !ui_row("DAUT", cells[i]->refs[l->ref_index].base_form_id, &one, sizeof one))
+                        continue;
+                    OSK_LOGI("mq: into auto door %08x from %.0f away", (unsigned)l->ref_form_id, (double)sqrtf(dx * dx + dy * dy));
+                    door_go_ex(l, 1);
+                    return;
+                }
+            return;
+        }
         const int seen = osk_actors_get_loaded(BOT.t.alias_ref, &as) && !as.dead && !as.combat;
         const int in_scene = seen && osk_quest_actor_in_scene(qs, BOT.t.alias_ref);
         OskQuestAiDirective qd; /* (in a scene but standing: as the press up close, the yoked Odahviing, MQ301 200) */
