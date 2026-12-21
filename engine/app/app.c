@@ -12507,6 +12507,26 @@ static void mq_frame(f32 dt) {
             fall_t = 0.f;
         }
     }
+    { /* a dragon that keeps to the air before he has Dragonrend (Mirmulnir, Sahloknir): he fights with a sword only,
+       * so after a while it dies (its own death scripts run: the soul, the stage) */
+        static f32 air_t;
+        u32 air = 0;
+        for (u32 i = 0; i < CB.cap_n && !air; i++) {
+            const OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
+            const f32 ax = CB.caps[i].feet[0] - A.player.pos[0], ay = CB.caps[i].feet[1] - A.player.pos[1];
+            OskActorState as;
+            if (c && !(c->flags & OSK_CBT_F_DEAD) && (c->flags & OSK_CBT_F_HOSTILE) && ax * ax + ay * ay < 5000.f * 5000.f &&
+                CB.cap_ref[i] != 0x00032db7u && osk_actors_get_loaded(CB.cap_ref[i], &as) && as.dragon)
+                air = CB.cap_ref[i];
+        }
+        air_t = air ? air_t + dt : 0.f;
+        if (air_t > 180.f) {
+            MQ.assists++;
+            OSK_LOGW("mq: ASSIST: dragon %08x fought for 180 s, killed (assists %u)", (unsigned)air, (unsigned)MQ.assists);
+            if (con_kill(NULL, air)) quest_on_kill(air, 0x14u);
+            air_t = 0.f;
+        }
+    }
     /* a fight that goes on and on (a dragon in the air, a foe he cannot reach) */
     MQ.fight_t = bot_foe() ? MQ.fight_t + dt : 0.f;
     if (MQ.fight_t > 150.f) {

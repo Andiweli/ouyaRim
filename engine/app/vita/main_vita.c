@@ -230,6 +230,7 @@ static u32 rm_buttons(u32 b) {
     return o;
 }
 
+static int s_mq_run; /* bot.txt "mq": the run ends with the main quest (or intro_s), not with MQ101/MQ102 */
 static int s_intro_test; /* ux0:data/opensk/intro.txt: boot into New Game, race menu accepted after 5 s */
 
 /* Zero-allocation per-frame wall-clock frametime histogram for live MQ101 intro benchmarks:
@@ -1391,7 +1392,7 @@ int main(void) {
             char say[96] = "";
             if (fgets(say, sizeof say, t)) {
                 if (say[0] == '2') setenv("OSK_BOT", "2", 1);
-                if (say[0] == 'm' && say[1] == 'q') setenv("OSK_BOT", "mq", 1); /* the whole main quest */
+                if (say[0] == 'm' && say[1] == 'q') setenv("OSK_BOT", "mq", 1), s_mq_run = 1; /* the whole main quest */
                 if (strchr(say, ' ')) setenv("OSK_BOT_HOLD", strchr(say, ' ') + 1, 1);
             }
             fclose(t);
@@ -1551,7 +1552,7 @@ int main(void) {
                         memset(&s_ib_win, 0, sizeof s_ib_win);
                     }
                 }
-                if (!AUTO.intro_done && (AUTO.intro_t >= AUTO.intro_s || (!mq && (mq101 >= 1000 || mq102 >= 10)) || mq == 2)) {
+                if (!AUTO.intro_done && (AUTO.intro_t >= AUTO.intro_s || (!mq && !s_mq_run && (mq101 >= 1000 || mq102 >= 10)) || mq == 2)) {
                     if (mq) ib_dump("mq total-last", &s_ib_mq);
                     AUTO.intro_done = 1;
                     OSK_LOGI("intro: done after %.0f s, frame %u MQ101 stage %d MQ102 stage %d", (double)AUTO.intro_t,
