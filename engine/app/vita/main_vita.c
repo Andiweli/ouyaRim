@@ -2131,7 +2131,8 @@ int main(void) {
             }
         } else {
             static f32 s_mq_menu_t; /* the main-quest run: a menu it opened by mistake (a forge, a chest) is closed again */
-            s_mq_menu_t = osk_app_mq_state() == 1 && osk_ui_over_world() && !osk_dialogue_active() ? s_mq_menu_t + dt : 0.f;
+            /* (one out of a conversation too: Alvor's barter stood open with the conversation under it) */
+            s_mq_menu_t = osk_app_mq_state() == 1 && osk_ui_over_world() ? s_mq_menu_t + dt : 0.f;
             if (s_mq_menu_t > 5.f) OSK_LOGW("mq: closing a menu left open (screen %d)", (int)osk_ui_screen()), osk_ui_open(OSK_UI_NONE), s_mq_menu_t = 0.f;
             OskUiEvent ev = osk_ui_update(&in, &ctx, dt > 0.1f ? 0.1f : dt);
             handle_event(ev, &ctx);
@@ -2191,7 +2192,8 @@ int main(void) {
         u32 furn, who, npc;
         char name[48];
         const int am = osk_app_take_actor_menu(&who, &npc, name);
-        if (am && !osk_ui_active() && actor_menu(am, who, npc, name)) osk_app_pause(1);
+        if (am && osk_app_mq_state() == 1) OSK_LOGI("mq: no menu %d with %08x", am, (unsigned)who); /* the run neither buys nor trains */
+        else if (am && !osk_ui_active() && actor_menu(am, who, npc, name)) osk_app_pause(1);
         u32 lock_ref, lock_level;
         if (osk_app_take_lock_request(&lock_ref, &lock_level) && !osk_ui_active()) {
             osk_ui_open_lock(lock_ref, lock_level);
