@@ -457,6 +457,8 @@ typedef struct OskQuestWorldFns {
     /* Current position of a loaded reference (actors walk). Return 1 when known. world = exterior world (0 in
      * interiors), cell = interior cell (0 outside). */
     int (*ref_position)(void *user, u32 ref, f32 pos[3], u32 *world, u32 *cell);
+    /* the loaded exterior CELL of `world` at pos (0 = that cell is not loaded); GetParentCell outdoors */
+    u32 (*exterior_cell)(void *user, u32 world, const f32 pos[3]);
     /* NPC_ whose traits (race, sex, voice type) the actor uses: levelled actors / LVLN traits templates resolved
      * (app: osk_actors_traits_npc). 0 = unknown -> REFL base + TPLT walk. */
     u32 (*actor_traits_npc)(void *user, u32 ref);
@@ -1007,6 +1009,7 @@ int osk_quest_package_conditions(void *qs, u32 pack, u32 actor);
 int osk_quest_package_target(void *qs, u32 pack, u32 actor, u32 *world, u32 *cell, f32 pos[3]);
 int osk_quest_is_talking_activator(const OskQuestSys *qs, u32 ref); /* T-QUEST8: a TACT reference (a shrine that speaks) */
 int osk_quest_is_furniture(const OskQuestSys *qs, u32 ref); /* T-QUEST8: a FURN reference (quest_ai.osk 'FURN') */
+u32 osk_quest_player_seat(const OskQuestSys *qs);            /* the furniture the player uses now (0 none) */
 /* Teleport door route (quest_ai.osk 'DOOR'): a door in space (world, cell) nearest to pos that leads to
  * (to_world, to_cell), or, from an interior, to any exterior. Returns the door ref (0 = none), where to stand to use it
  * and where it leads. */

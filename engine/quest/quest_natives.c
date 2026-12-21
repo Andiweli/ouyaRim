@@ -551,10 +551,19 @@ static int r_linked_ref(OskScriptCall *c, void *u) {
     return OSK_SCRIPT_DONE;
 }
 static int r_base_object(OskScriptCall *c, void *u) { return ret_o(c, osk_q_ref_base(QS(u), sref(QS(u), c))); }
+/* Outdoors: the exterior CELL there. Its form when that cell is loaded, else a stand-in unique to the world's grid square
+ * (0xFE......): ObjectReference.IsNearPlayer compares the guest's GetParentCell with the player's, and with None for
+ * every exterior a guest in Solitude was "near" a player outside High Hrothgar (MQ302 never moved the council in). */
 static int r_parent_cell(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
     u32 cl = 0, w = 0;
-    osk_q_ref_loc(QS(u), sref(QS(u), c), NULL, NULL, &w, &cl);
-    return ret_o(c, cl);
+    f32 p[3] = {0, 0, 0};
+    if (!osk_q_ref_loc(qs, sref(qs, c), p, NULL, &w, &cl)) return ret_o(c, 0);
+    if (cl || !w) return ret_o(c, cl);
+    const u32 real = qs->wf.exterior_cell ? qs->wf.exterior_cell(qs->wf.user, w, p) : 0;
+    if (real) return ret_o(c, real);
+    const s32 gx = (s32)floorf(p[0] / 4096.f), gy = (s32)floorf(p[1] / 4096.f);
+    return ret_o(c, 0xFE000000u | ((w * 2654435761u >> 24) << 16) | ((u32)(gx & 0xFF) << 8) | (u32)(gy & 0xFF));
 }
 /* T-QUEST2: the player's location is the one the game reports (set_player_location / CLOC); NPCs: where they are
  * (osk_q_ref_location: wf.location of their cell), else their editor location (XLCN) */

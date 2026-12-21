@@ -10018,6 +10018,16 @@ static u32 q3_edid_form(void *user, const char *edid) {
     u32 f = 0;
     return (edid && edid[0] && ui_row("EDHX", osk_rec_edid_hash(edid), &f, sizeof f)) ? f : 0u;
 }
+static u32 q3_exterior_cell(void *user, u32 world, const f32 pos[3]) {
+    (void)user;
+    if (osk_world_mode() != 1 || osk_world_current_form() != world) return 0;
+    const s32 gx = (s32)floorf(pos[0] / 4096.f), gy = (s32)floorf(pos[1] / 4096.f);
+    const OskWorldCell *cs[128];
+    const u32 n = osk_world_ready_cells(cs, 128);
+    for (u32 i = 0; i < n; i++)
+        if (!cs[i]->interior && cs[i]->grid_x == gx && cs[i]->grid_y == gy) return cs[i]->form_id;
+    return 0;
+}
 static void quest_step(f32 dt, const OskInput *in) {
     if (dt < 0.f) {
         OskQuestAppConfig qc;
@@ -10032,6 +10042,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         osk_world_set_ref_gen_fn(app_ref_gen, NULL);
         OskQuestWorldFns wf = {0}; /* Q3 */
         wf.ref_position = q3_ref_position;
+        wf.exterior_cell = q3_exterior_cell;
         wf.actor_traits_npc = dialogue_traits_npc;
         wf.actor_base = quest_actor_base;
         wf.location = q3_location;
@@ -12798,6 +12809,8 @@ static void bot_frame(f32 dt) {
         A.camera.yaw = atan2f(dx, dy);
         A.camera.pitch = atan2f(BOT.t.pos[2] + 20.f - A.player.pos[2] - osk_player_eye_height(&A.player), sqrtf(dx * dx + dy * dy) + 1.f);
         aim = 1;
+        /* in the seat the quest asked for (MQ302 "Take your seat"): pressing again would get up */
+        if (!BOT.t.door && BOT.t.alias_ref && osk_quest_player_seat(qs) == BOT.t.alias_ref) return;
         if (BOT.act_t <= 0.f) {
             OskActorState as;
             BOT.act_t = 1.f;

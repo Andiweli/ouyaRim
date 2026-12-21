@@ -1971,7 +1971,9 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
             break;
         }
         f32 d = dist2d(me.pos, pl.pos);
-        if (d > 256.f) {
+        /* the player sits (MQ302's council table, ~600 units across): the greeter speaks from where it is, it does not
+         * come round the table; without this the council waited out its 300 s phase timeout at stage 90 */
+        if (d > 256.f && !(qs->player_seat && d < 1024.f)) {
             if (d < AI_PLAYER_NEAR) {
                 memcpy(a->goal, pl.pos, 12);
                 a->goal_world = pl.world;
@@ -5776,6 +5778,7 @@ static void wacti_step(OskQuestSys *qs) {
 }
 
 /* T-QUEST8: the player leaves the furniture: OnGetUp */
+u32 osk_quest_player_seat(const OskQuestSys *qs) { return qs ? qs->player_seat : 0; }
 static void player_get_up(OskQuestSys *qs) {
     const u32 seat = qs->player_seat;
     qs->player_seat = 0;

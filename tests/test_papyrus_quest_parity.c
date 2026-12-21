@@ -1926,7 +1926,9 @@ static void town_things(void) {
     N("objectreference", "reset", CRATE, O(0));
     EXPECT(N0u("objectreference", "getparentcell", CRATE) == CELL);
     /* where, and what it is */
-    EXPECT(N0u("objectreference", "getbaseobject", ANNA) == NPC_ANNA && !N0u("objectreference", "getworldspace", ANNA) && N0u("objectreference", "getworldspace", EXT) == WORLD && !N0u("objectreference", "getparentcell", EXT));
+    EXPECT(N0u("objectreference", "getbaseobject", ANNA) == NPC_ANNA && !N0u("objectreference", "getworldspace", ANNA) && N0u("objectreference", "getworldspace", EXT) == WORLD);
+    /* outdoors: an exterior cell (Skyrim returns the CELL; IsNearPlayer compares them), never an interior */
+    EXPECT(N0u("objectreference", "getparentcell", EXT) != 0 && !N0b("cell", "isinterior", N0u("objectreference", "getparentcell", EXT)));
     EXPECT(N0u("objectreference", "getcurrentlocation", ANNA) == TOWN && N0u("objectreference", "geteditorlocation", CHILD) == DEEP && N0u("objectreference", "getvoicetype", BORIS) == VOICE_B);
     EXPECT(Nb("objectreference", "hasreftype", BORIS, O(RT_BOSS)) && !Nb("objectreference", "hasreftype", BORIS, O(RT_CHEST)) && !Nb("objectreference", "hasreftype", ANNA, O(RT_BOSS)));
     EXPECT(N("objectreference", "getlinkedref", ANNA, O(0)).v.u == CRATE && N("objectreference", "getlinkedref", ANNA, O(KW_LINK)).v.u == BORIS && !N("objectreference", "getlinkedref", BORIS, O(0)).v.u);
