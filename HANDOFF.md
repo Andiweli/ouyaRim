@@ -1176,8 +1176,9 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     - It was hardly adapting on the Vita: osk_gfx_screen_luma only read the newest picture once the GPU had finished it, and the game
       thread almost always asked before that (HARDWARE: one luma value for a whole 20 s walk). It now reads the picture before it
       when the newest isn't finished. With that, 32 random pixels a measurement made a still view pump (+-10%, d550faa8, seen by
-      the user); it now reads a fixed 32 x 18 grid over the whole picture. HARDWARE, 4af957c2: Helgen Keep still and panning
-      exposure 0.997..1.003, no reversals; the descent from High Hrothgar at dawn 1.000..1.096, smooth.
+      the user: 0.90..1.13 with 384 reversals in 30 s of a still view); it now reads a fixed 32 x 18 grid over the whole picture.
+      HARDWARE, 4af957c2: Riverwood still 1.000, a slow 180 degree pan 0.996..1.010 (at most 0.010 a frame); Helgen Keep still and
+      panning 0.997..1.003; the descent from High Hrothgar at dawn 1.000..1.096, smooth.
     - Point lights no longer pop on surfaces as the camera moves (the Helgen Keep hearth):
       - lights of a room the portal pass didn't see stay candidates at a quarter score;
       - a light entering or leaving the view ramps its slot in (OskFrameView.light_set_age) instead of switching at once;
