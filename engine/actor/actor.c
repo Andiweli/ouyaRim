@@ -252,7 +252,7 @@ typedef struct Actor {
     u8 active, set, mode, on_terrain;
     u8 visible, anim_due, model_valid, mesh_count;
     f32 whole_t;                   /* how long he has waited for his meshes, < 0: they all came, he is drawn (WHOLE_WAIT) */
-    u8 shadow_near;                /* within directional shadow box (animated/paletted even offscreen) */
+    u8 shadow_near, draw_culled;   /* within directional shadow box; draw-culled (room/occ/far-px) without altering AI visible */
     u8 travel, after_turn, attach_count, speed_class;
     s16 sim;                       /* index into G.sims (scheduled actors), -1 none */
     s16 entry;                     /* active schedule entry */
@@ -5060,7 +5060,7 @@ static void anim_job(void *arg) {
             a->model_seq++;
             b->animated++;
         }
-        if ((!a->visible && !a->shadow_near) || !a->model_valid) continue;
+        if (((!a->visible || a->draw_culled) && !a->shadow_near) || !a->model_valid) continue;
         if (a->beheaded && S->head_bone >= 0) { /* the head's meshes are drawn apart (sever_begin, build_draws) */
             if (!a->decap_fx && G.event_fn) { /* ARTO BloodSprayDecap01 on the neck (issue #4) */
                 a->decap_fx = 1;
@@ -6272,7 +6272,9 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         a->shadow_near = (u8)(!v->interior && v->sun_dir[2] > 0.05f && a->dist < 1800.f &&
                               !in_vehicle(a));
         /* Cull non-visible actors (tight pose OBB, interior room/portal scissor, far-px cutoff, Hi-Z occlusion)
-         * BEFORE setting anim_due or allocating skin palettes so unseen NPCs never waste animation/skinning CPU. */
+         * BEFORE setting anim_due or allocating skin palettes so unseen NPCs never waste animation/skinning CPU.
+         * Keep room/occ/far-px in draw_culled (not a->visible) so gameplay/AI visibility stays identical to frustum-only. */
+        a->draw_culled = 0;
         if (a->visible && !a->rag && a->model_valid && a->bound[3] > 0.f &&
             !(a->q_dir == 2 && a->qi_slot >= 0 && cart_exit(G.sets[a->set].qidle[a->qi_slot].key))) {
             f32 w[12];
@@ -6286,30 +6288,31 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
                 !(G.sets[a->set].set_flags & OSK_ASET_DRAGON)) {
                 const f32 k_px = 272.f / tanf(0.5f * (v->fov_y > 0.01f ? v->fov_y : 1.134f));
                 if (body_h * a->scale * k_px / a->dist < s_far_cull_px) {
-                    a->visible = 0;
+                    a->draw_culled = 1;
                     s_upd_far_culled++;
                 }
             }
-            if (a->visible && v->interior && s_room_test) {
+            if (!a->draw_culled && v->interior && s_room_test) {
                 f32 center[3] = {a->pos[0], a->pos[1], a->pos[2] + body_h * 0.5f * a->scale};
                 f32 rad = (body_r > body_h * 0.5f ? body_r : body_h * 0.5f) * a->scale + 16.f;
                 if (!s_room_test(center, rad)) {
-                    a->visible = 0;
+                    a->draw_culled = 1;
                     s_upd_occ_culled++;
                 }
             }
-            if (a->visible && s_occ_test && a->q_dir != 2 && a->dist > 550.f) {
+            if (!a->draw_culled && s_occ_test && a->q_dir != 2 && a->dist > 550.f) {
                 f32 wr = body_r * a->scale + 16.f;
                 f32 mn[3] = {a->pos[0] - wr, a->pos[1] - wr, a->pos[2] - 8.f};
                 f32 mx[3] = {a->pos[0] + wr, a->pos[1] + wr, a->pos[2] + body_h * a->scale + 24.f};
                 if (s_occ_test(mn, mx)) {
-                    a->visible = 0;
+                    a->draw_culled = 1;
                     s_upd_occ_culled++;
                 }
             }
         }
+        const int draw_vis = a->visible && !a->draw_culled;
         a->anim_due = 0;
-        if (a->visible) {
+        if (draw_vis) {
             /* stagger by slot so equal-rate actors spread over frames */
             if (!a->model_valid || ((G.frame + i) % interval) == 0) {
                 a->anim_due = 1;
@@ -6336,7 +6339,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         /* (a body that was dead when it got here has no pose yet: its death clip's last frame, once; it was never drawn) */
         if (a->rag) a->anim_due = a->rag == RAG_FALLS || !a->model_valid;
         /* residency + palette memory for this frame */
-        const int drawn = a->visible || a->shadow_near;
+        const int drawn = draw_vis || a->shadow_near;
         const int touch_now = drawn || (((G.frame + i) & 3u) == 0);
         f32 prio = osk_res_priority(a->dist, a->radius, 427.f, 2.f);
         if (touch_now) {
@@ -6379,7 +6382,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         if (!G.actor_refs[i]) continue;
         const Actor *a = &G.actors[i];
         if (a->anim_due) anim_tmp[n_anim++] = (u16)i;
-        else if ((a->visible || a->shadow_near) && a->model_valid) copy_tmp[n_copy++] = (u16)i;
+        else if (((a->visible && !a->draw_culled) || a->shadow_near) && a->model_valid) copy_tmp[n_copy++] = (u16)i;
     }
     const u32 nwork = n_anim + n_copy;
     u32 nj = G.cfg.jobs_per_update ? G.cfg.jobs_per_update : 1;
@@ -6589,7 +6592,7 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
     f32 range = v->z_far > v->z_near ? v->z_far - v->z_near : 1.f;
     for (u32 i = 0; i < G.cfg.max_actors; i++) {
         Actor *a = &G.actors[i];
-        if (!a->active || !a->visible || !a->model_valid) continue;
+        if (!a->active || !a->visible || a->draw_culled || !a->model_valid) continue;
         f32 a_scale = a->scale;
         f32 body_h = a->cap_top > 128.f ? a->cap_top : 128.f;
         f32 body_r = a->cap_rad > 32.f ? a->cap_rad : 32.f;

@@ -6636,6 +6636,10 @@ void osk_q_ai_reset(OskQuestSys *qs) {
     qs->race_menu_open = 0;
     qs->camera = 0;
     qs->ai_st.tracked = 0;
+    qs->scene_gen++;
+    qs->run_gen++;
+    s_acting.valid = 0;
+    s_run_alias.qs = NULL;
     if (g_carriage.qs == qs) memset(g_carriage.loaded, 0, sizeof g_carriage.loaded);
     /* every other cross-session table: a load must not inherit the replaced session's riders, carts, idles, recent
      * effects, summons, damaged objects, pending activations / triggers or seat (version 2 saves restore them) */
