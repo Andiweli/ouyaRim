@@ -135,9 +135,10 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
     d.rgb = lerp(d.rgb, d.rgb * (d.rgb + (half)2.0 * vTint.rgb * ((half)1.0 - d.rgb)), vTint.a);
 #endif
 #endif
-#ifdef OSK_FAST_FRAG
+#if defined(OSK_FAST_FRAG) && !defined(OSK_SPEC)
     /* T-NEON (fast_frag.txt): normal maps are authored unit-length (same convention as lodmsn_f.cg); dropping
-     * per-pixel normalize() saves 5 USSE instructions and 1 SFU rsqrt across every normal-mapped fragment. */
+     * per-pixel normalize() saves 5 USSE instructions across every diffuse normal-mapped fragment. For OSK_SPEC,
+     * keep normalize(n) so BC/mipmapped normal maps never dim high-exponent specular highlights. */
     half3 n = nm.xyz * (half)2.0 - (half)1.0;
 #else
     half3 n = normalize(nm.xyz * (half)2.0 - (half)1.0);

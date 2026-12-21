@@ -512,8 +512,6 @@ static const char *inst_vs(const char *vs) {
                                        {"litnm_pl2_o2_v", "litnm_pl2_o2_inst_v"},
                                        {"litnm_pl2_o4_v", "litnm_pl2_o4_inst_v"},
                                        {"litnm_pl2_v", "litnm_pl2_inst_v"},
-                                       {"litnm_pl2_o2_v", "litnm_pl2_o2_inst_v"},
-                                       {"litnm_pl2_o4_v", "litnm_pl2_o4_inst_v"},
                                        {"litnm_plv_v", "litnm_plv_inst_v"},
                                        {"litnm_plv_o_v", "litnm_plv_o_inst_v"},
                                        {"litnm_plv1_o_v", "litnm_plv1_o_inst_v"},
