@@ -398,6 +398,9 @@ u32 osk_world_current_form(void);
 /* World id used for terrain keys (WhiterunWorld uses Tamriel's LAND: OskWorldHeader.reserved[0] when
  * reserved[1] (PNAM) has bit 0). Equals osk_world_current_form() otherwise; 0 for interiors. */
 u32 osk_world_terrain_world(void);
+/* Exterior: the worldspace's WRLD DATA flags (OskWorldHeader.flags, OSK_WRLD_*); 0 for interiors. */
+u32 osk_world_flags(void);
+enum { OSK_WRLD_NO_SKY = 0x20u }; /* WRLD DATA: Blackreach, AlftandWorld, Labyrinthian, Brinewater Grotto */
 /* 1 when (x, y) lies in a land quadrant the game does not draw (landhide.osk) in the open exterior world: an
  * OskCollisionHoleFn (osk_collision_set_hole_fn(col, osk_world_land_hole, NULL)), user unused. */
 int osk_world_land_hole(void *user, f32 x, f32 y);

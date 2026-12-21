@@ -4688,6 +4688,8 @@ u32 osk_world_current_form(void) {
 
 u32 osk_world_terrain_world(void) { return (W.initialized && W.mode == MODE_EXTERIOR) ? W.terrain_world : 0; }
 
+u32 osk_world_flags(void) { return (W.initialized && W.mode == MODE_EXTERIOR && W.hdr) ? W.hdr->flags : 0; }
+
 int osk_world_ready_at(const f32 pos[3]) {
     if (!W.initialized || W.mode == MODE_CLOSED) return 0;
     if (W.mode == MODE_INTERIOR) {

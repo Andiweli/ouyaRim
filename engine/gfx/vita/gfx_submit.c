@@ -995,7 +995,7 @@ static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
         t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
         for (u32 i = 0; i < OSK_SUNVERT_KNOTS; i++) f->v[OSK_F_SUNVERT][i] = i == k ? 1.0f - t : i == k + 1u ? t : 0.0f;
     }
-    f->v[OSK_F_WATER][3] = v->interior ? 0.0f : 1.0f; /* no sky to reflect indoors */
+    f->v[OSK_F_WATER][3] = (v->interior || v->sky_mode == OSK_SKY_NONE) ? 0.0f : 1.0f; /* no sky to reflect indoors */
     f->v[OSK_F_SCREEN][0] = 2.0f / GFX_W;
     f->v[OSK_F_SCREEN][1] = -2.0f / GFX_H;
     f->v[OSK_F_SCREEN][2] = -1.0f;
@@ -3385,7 +3385,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     OskShFrame *frame_ub = (OskShFrame *)gfx_frame_alloc(sizeof(OskShFrame), 16);
     if (frame_ub) { /* built in cached memory (T-V3 reads it back for the per-draw block), then copied to the ring */
         if (!blk_fresh) build_frame_block(&s_frame_cpu, view);
-        interior_clear(&s_frame_cpu, view->interior && !view->local_map && !view->world_map);
+        interior_clear(&s_frame_cpu, (view->interior || view->sky_mode == OSK_SKY_NONE) && !view->local_map && !view->world_map);
         memcpy(frame_ub, &s_frame_cpu, sizeof s_frame_cpu);
         if (!blk_fresh) drawblock_frame(&s_frame_cpu);
     }
@@ -3398,7 +3398,8 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     s_draw_lset = 0;
     defaults_forget(); /* the cached blocks and the ring are this submit's own */
     memset(s_tint_ub, 0, sizeof s_tint_ub);
-    int sky_done = view->interior != 0; /* interiors: no sky pass (OskFrameView.interior) */
+    /* interiors: no sky pass (OskFrameView.interior), unless they show the sky; a no-sky worldspace: none */
+    int sky_done = view->sky_mode == OSK_SKY_INDOORS ? 0 : view->sky_mode == OSK_SKY_NONE ? 1 : view->interior != 0;
     int decals_done = 0;                /* draw_decals ran (it used to run inside draw_sky: interiors had no decals) */
     g_gfx_extra_building.point_lights = view->point_light_count < OSK_MAX_POINT_LIGHTS ? view->point_light_count : OSK_MAX_POINT_LIGHTS;
     const u32 dbg = g_gfx.dbg; /* E5 attribution variants (0 in normal play) */

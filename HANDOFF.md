@@ -1336,6 +1336,45 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     - Tests: ctest -L fast 116/117 (test_bleak_falls_live, above); env_test's eye adaptation: settles up 0.85 s, down
       0.85 s at 60 fps, up 1.10 s at 30 fps for speed 45 / strength 5, strength 50 slower, a reset snaps.
 
+  - Task C5, late main quest visual parity (branch t3/6896c539, 2026-12-22; HOST + HARDWARE + Skyrim LE on the Mac).
+    Places: Sky Haven Temple, Alftand (both halls), Tower of Mzark, Hall of Valor, Skuldafn (temples, exterior),
+    Throat of the World, High Hrothgar courtyard, Dragonsreach porch, Sovngarde, Blackreach. Capture tour
+    bench/capture_tours/c5_late_mq.txt (20 stops); Skyrim frames ~/OpenSK-Vita-shots/c5_skyrim_ref_20261222 from
+    scripts/skyrim_ref.py (boots Skyrim.app into a cell, types console lines, records, cuts frames; audio off).
+    - Effect lighting outdoors takes the imagespace sunlight scale and the sun's HDR knee (env.c finish_light), as the
+      sun does. MEASURED in Skyrim (Sovngarde, `shp ... sun 1`): the MQSovngardeFog mist 125,149,205 -> 75,94,100,
+      the statues nearly unchanged. The mist was drawn at a third of its brightness.
+    - Show-sky interiors (CELL DATA 0x80) take the weather of their XCCM region and draw the sky pass behind the room
+      (OskFrameView.sky_mode OSK_SKY_INDOORS): the Hall of Valor's windows showed the cream fog colour.
+    - No-sky worldspaces (WRLD DATA 0x20: Blackreach, AlftandWorld, Labyrinthian, Brinewater Grotto) draw no sky and
+      clear to the far fog, as interiors (osk_world_flags, OSK_SKY_NONE): Blackreach showed a grey dome (sky colours
+      black + sky scale 0.35) where Skyrim shows the teal fog.
+    - Precipitation follows the weather's SPGD (records:SPGD): type, gravity, size, box, density relative to the
+      overcast records the constants were drawn for, never past 480 quads. BlackreachSnow floats, SovngardeClear's
+      stardust (flagged pleasant) appears, SnowParticlesLite (Skuldafn) is a third as dense; the overcast rain and
+      snow are unchanged.
+    - Tour poses: exterior stops use absolute Z (a ~Z stop snaps before collision streams in on the Vita).
+    - HARDWARE, tour means (grey 0..255; Skyrim / 6ba9a71d / ee4d2d86, the last with main's #40 too): Sovngarde mist
+      93 / 41 / 78, Sovngarde arrival 68 / 56 / 73, Sovngarde hall 57 / 42 / 52, Hall of Valor 91 / 76 / 84,
+      Throat of the World 86 / 99 / 94, Blackreach fungus 42 / 34 / 29 (the sky now fog-teal; the rest below),
+      porch 76 / 11 / 78 and Skuldafn exterior 54 / 23 / 52 (pose fix). Pictures:
+      ~/OpenSK-Vita-shots/engine_20261222_0046_6ba9a71d_c5_base_tour, engine_20261222_0158_ee4d2d86_c5_sky_tour.
+    - HARDWARE, all 7 standard routes, 6ba9a71d -> ee4d2d86: no change (whiterun_city 17.92 -> 17.85 ms, 101 -> 97
+      frames over 25 ms; the rest 16.68..16.77 both). Tour stops in show-sky rooms the same (Hall of Valor 30.2 ->
+      30.4 ms, Sky Haven hall 29.5 -> 29.3 ms).
+    - Open:
+      - Sovngarde's sky: the weather MODL (meshes/sky/sovngardesky.nif, the stars and aurora; also every aurora
+        weather) is not converted; the Vita shows SovngardeDark's day dome and clouds.
+      - Alftand's ice walls are multi-layer parallax (shader type 11: inner layer tex6 IceCaveWall02, tint tex7): only
+        the pale outer layer is drawn. Needs a material slot, a shader variant and a mesh pak rebuild.
+      - Blackreach is still flatter than Skyrim (fungus 29 vs 42): the giant mushrooms' light pools and glow.
+      - High Hrothgar courtyard: a white seam along the decal strip of RockPileL03Snow_HeavySN (shape :8, alpha
+        tested, vertex alpha 0.08..1, SnowRocks01 swap); cause not found (depth bias -2/-4 suspected).
+      - Interior mist: Skuldafn temple 37 (Skyrim) vs 50, Animonculory steam white where Skyrim's is green. Skyrim's
+        indoor Effect_Lighting colour is probably not 1; not measured.
+      - SPGD textures (FXRaindrops, FXSnowSoftSub, IceShards01) are in no pak: rain draws streaks, the rest dots.
+    - Tests: ctest -L fast 116/117 (test_bleak_falls_live, flaky as on main: other stages each run, passes alone).
+
   - Perf Phase 1: merged intro (t3/e1e5dcb0) + world/MQ (t3/47d47d01) perf branches onto main (branch t3/2ab291bd, 2026-12-21;
     HOST + HARDWARE).
     - Combined shadowed omni litnm_pl2/spec_pl1 PA<=16 packing (OSK_PL2_PACKFOG) with zero-sun interior twins (OSK_NO_SUN),
