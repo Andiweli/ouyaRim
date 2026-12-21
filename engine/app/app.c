@@ -7230,7 +7230,10 @@ static int q3_ref_position(void *user, u32 ref, f32 pos[3], u32 *world, u32 *cel
     { /* an actor a quest package runs is the quest's: it moves it (logical position); the actor module follows (T-QUEST) */
         const OskQuestSys *qs = osk_quest_app_sys();
         OskActorState ds; /* (but a dragon in its fight flies and walks by the actor module: MQ301's trap volume sees Odahviing) */
-        if (qs && osk_quest_ai_current_package(qs, ref) && !(osk_actors_get_loaded(ref, &ds) && ds.dragon && ds.dragon != 255)) return 0;
+        /* (from the first step on: till then it stands where its day had it, not where the editor put it. Marise's body at her
+         * stall in Riften's market got the cell of her house, and nobody found her or bought from her again) */
+        if (qs && osk_quest_ai_current_package(qs, ref) && osk_quest_ref_moved(qs, ref, NULL, NULL, NULL, NULL) &&
+            !(osk_actors_get_loaded(ref, &ds) && ds.dragon && ds.dragon != 255)) return 0;
     }
     OskActorState as;
     (void)user;
