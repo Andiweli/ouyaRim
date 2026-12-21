@@ -1,0 +1,21 @@
+# C5 late main quest places (capture tour: X Y Z YAW PITCH HOUR [WEATHER] [cell=|world=] [shots=] [name=])
+4893 187 7872 350 5 12.0 cell=161EB shots=60,300 name=skyhaven_entry
+3300 2650 8453 40 5 12.0 cell=161EB shots=60,300 name=skyhaven_hall
+4650 3150 8529 45 8 12.0 cell=161EB shots=60,300 name=skyhaven_wall
+-945 4000 716 169 0 12.0 cell=152C3 shots=60,300 name=alftand_ruins
+2897 2659 -1712 163 0 12.0 cell=56C1B shots=60,300 name=alftand_anim
+-7824 -266 17113 277 0 12.0 cell=2D4E3 shots=60,300 name=mzark
+-590 -132 -238 359 0 12.0 cell=95C44 shots=60,300 name=hall_of_valor
+102 7139 889 0 0 12.0 cell=A0877 shots=60,300 name=skuldafn_temple1
+2442 19298 2441 5 0 12.0 cell=A73F4 shots=60,300 name=skuldafn_temple2
+56924 -48612 ~120 314 0 12.0 0010199F shots=60,300 name=throat_wound
+52070 -36267 ~120 180 -5 14.0 0010A244 shots=60,300 name=hh_courtyard
+29289 2687 -88 44 0 12.0 0010A23B world=46033 shots=60,300 name=porch_trap
+205830 -41353 2040 2 5 12.0 00104AB4 world=278DD shots=60,300 name=skuldafn_ent
+205815 -40410 2521 354 5 12.0 00104AB4 world=278DD shots=60,300 name=skuldafn_top
+58943 56735 11798 29 0 12.0 0010FEF8 world=2EE41 shots=60,300 name=sovn_arrive
+63057 72854 7823 319 0 12.0 0010FEF8 world=2EE41 shots=60,300 name=sovn_fog
+63677 86515 8659 0 5 12.0 0010FEF8 world=2EE41 shots=60,300 name=sovn_hall
+2110 5227 2251 357 0 12.0 00048C14 world=1EE62 shots=60,300 name=br_city
+9607 8076 1186 185 0 12.0 00048C14 world=1EE62 shots=60,300 name=br_fungus
+7147 6487 1132 346 0 12.0 00048C14 world=1EE62 shots=60,300 name=br_sewer

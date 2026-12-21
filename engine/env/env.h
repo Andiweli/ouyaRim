@@ -102,6 +102,8 @@ typedef struct OskEnvState {
     f32 thunder_frequency;   /* 0 rare .. 1 constant = (255 - record byte) / 255 */
     f32 lightning_color[3];
     u32 precipitation_form_id; /* SPGD of whichever weather dominates the precipitation */
+    f32 precip;              /* 0..1 particles of that SPGD: any weather with one (SovngardeClear's stardust is
+                              * neither rainy nor snowy), faded like rain / snow */
     f32 wind_speed;          /* 0..1 */
     f32 wind_dir[2];         /* unit xy the wind blows towards */
 
@@ -131,6 +133,7 @@ typedef struct OskEnv {
     u32 interior;            /* index into interiors, OSK_ENV_NONE */
     f32 pos[2], region_pos[2];
     int region_dirty;
+    int interior_region;     /* the current interior shows the sky of its XCCM region (env->region) */
     /* weather */
     u64 seed;
     f32 slot_hours;          /* a new roll every this many game hours (engine policy) */

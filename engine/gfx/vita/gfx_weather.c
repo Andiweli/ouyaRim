@@ -24,6 +24,19 @@
 #define RAIN_STREAK 72.0f
 #define RAIN_WIDTH 0.9f
 #define SNOW_SIZE 3.2f
+/* The constants above are the look of the shipped overcast records (SPGD RainParticles: gravity 675, size 0.35 x 2,
+ * box 1300, density 1; SnowParticlesMed: gravity 100, size 1, box 740, density 3). Any other SPGD scales them by its
+ * ratio to those: BlackreachSnow (gravity 0.1, size 0.4, density 14) floats, SovngardeStardust (11, 0.32, 90) drifts,
+ * SnowParticlesLite (Skuldafn, density 1) is sparse. Denser than overcast stays at PRECIP_N quads. */
+#define REF_RAIN_GRAVITY 675.0f
+#define REF_RAIN_SIZE_X 0.35f
+#define REF_RAIN_SIZE_Y 2.0f
+#define REF_RAIN_BOX 1300.0f
+#define REF_RAIN_DENSITY 1.0f
+#define REF_SNOW_GRAVITY 100.0f
+#define REF_SNOW_SIZE 1.0f
+#define REF_SNOW_BOX 740.0f
+#define REF_SNOW_DENSITY 3.0f
 #define GRASS_SWAY 9.0f     /* amplitude at full wind, world units (blades are ~40-60 tall) */
 
 typedef struct PrecipVert { /* OSK_VF_STATIC, 20 B */
@@ -33,7 +46,7 @@ typedef struct PrecipVert { /* OSK_VF_STATIC, 20 B */
     u8 col[4];
 } PrecipVert;
 
-static OskGfxWeather s_w = {{0.7071f, 0.7071f}, 0.25f, 0.f, 0.f, 0.f};
+static OskGfxWeather s_w = {{0.7071f, 0.7071f}, 0.25f, 0.f, 0.f, 0.f, 0.f, -1, 0.f, {0.f, 0.f}, 0.f, 0.f};
 static GfxMem s_mem;
 static int s_prog = -2;   /* -2 = not tried, -1 = unavailable */
 static const u16 *s_ib;
@@ -117,18 +130,36 @@ u32 gfx_weather_precip_draw(const OskFrameView *v, const GfxSubDraw **out) {
     f32 dt = s_last_t < 0.f ? 0.f : t - s_last_t;
     if (dt < 0.f || dt > 0.25f) dt = 0.f;
     s_last_t = t;
-    const int snow = s_w.snow > s_w.rain;
-    const f32 amount = clamp01(snow ? s_w.snow : s_w.rain) * (1.0f - clamp01(s_w.cover));
+    const int spgd = s_w.spgd_type >= 0 && s_w.precip > 0.f;
+    const int snow = spgd ? s_w.spgd_type != 0 : s_w.snow > s_w.rain;
+    const f32 amount = clamp01(spgd ? s_w.precip : snow ? s_w.snow : s_w.rain) * (1.0f - clamp01(s_w.cover));
     if (v->interior || v->local_map || v->world_map || amount < 0.02f) return 0;
     if (!precip_init()) return 0;
-    const f32 box = snow ? SNOW_BOX : RAIN_BOX;
+    /* this SPGD relative to the overcast record the constants were drawn for (1 without an SPGD) */
+    f32 k_grav = 1.0f, k_sx = 1.0f, k_sy = 1.0f, k_box = 1.0f, k_dens = 1.0f;
+    if (spgd) {
+        const f32 rg = snow ? REF_SNOW_GRAVITY : REF_RAIN_GRAVITY, rx = snow ? REF_SNOW_SIZE : REF_RAIN_SIZE_X;
+        const f32 ry = snow ? REF_SNOW_SIZE : REF_RAIN_SIZE_Y, rb = snow ? REF_SNOW_BOX : REF_RAIN_BOX;
+        const f32 rd = snow ? REF_SNOW_DENSITY : REF_RAIN_DENSITY;
+        k_grav = s_w.spgd_gravity / rg;
+        if (s_w.spgd_size[0] > 0.f) k_sx = s_w.spgd_size[0] / rx;
+        if (s_w.spgd_size[1] > 0.f) k_sy = s_w.spgd_size[1] / ry;
+        if (s_w.spgd_box > 0.f) k_box = s_w.spgd_box / rb;
+        if (s_w.spgd_density > 0.f) k_dens = s_w.spgd_density / rd;
+        if (k_box < 0.5f) k_box = 0.5f;
+        if (k_box > 2.0f) k_box = 2.0f;
+        if (k_dens > 1.0f) k_dens = 1.0f;
+    }
+    const f32 box = (snow ? SNOW_BOX : RAIN_BOX) * k_box;
     const f32 sp = clamp01(s_w.wind_speed);
-    /* fall direction: down, leaning with the wind (rain a little, snow a lot) */
+    /* fall direction: down (up for a negative gravity), leaning with the wind (rain a little, snow a lot) */
     const f32 lean = snow ? 0.9f * sp : 0.25f * sp;
-    f32 fd[3] = {s_w.wind_dir[0] * lean, s_w.wind_dir[1] * lean, -1.0f};
+    f32 fd[3] = {s_w.wind_dir[0] * lean, s_w.wind_dir[1] * lean, k_grav < 0.f ? 1.0f : -1.0f};
     const f32 fl = sqrtf(fd[0] * fd[0] + fd[1] * fd[1] + 1.0f);
     for (int a = 0; a < 3; a++) fd[a] /= fl;
-    const f32 speed = snow ? SNOW_SPEED * (1.0f + 0.6f * sp) : RAIN_SPEED;
+    const f32 kg = fabsf(k_grav);
+    /* snow drifts with the wind even when it hardly falls (Blackreach's spores): the wind part is not scaled down */
+    const f32 speed = snow ? SNOW_SPEED * (kg + 0.6f * sp) : RAIN_SPEED * kg;
     for (int a = 0; a < 3; a++) s_disp[a] = wrap(s_disp[a] + fd[a] * speed * dt, box);
     OskShMaterial *mb = (OskShMaterial *)gfx_frame_alloc(sizeof(OskShMaterial), 16);
     if (!mb) return 0;
@@ -138,8 +169,8 @@ u32 gfx_weather_precip_draw(const OskFrameView *v, const GfxSubDraw **out) {
         mb->v[OSK_M_EXTRA1][a] = fd[a];
     }
     mb->v[OSK_M_EXTRA0][3] = box;
-    mb->v[OSK_M_EXTRA1][3] = snow ? 0.0f : RAIN_STREAK;
-    mb->v[OSK_M_PARAMS][0] = snow ? SNOW_SIZE : RAIN_WIDTH;
+    mb->v[OSK_M_EXTRA1][3] = snow ? 0.0f : RAIN_STREAK * k_sy;
+    mb->v[OSK_M_PARAMS][0] = snow ? SNOW_SIZE * k_sx : RAIN_WIDTH * k_sx;
     mb->v[OSK_M_PARAMS][1] = fmodf(t, 1000.0f);
     mb->v[OSK_M_PARAMS][2] = snow ? 1.0f : 0.0f;
     /* lit by the frame's light: ambient + some sun (pre-grade, like the scene) */
@@ -151,7 +182,7 @@ u32 gfx_weather_precip_draw(const OskFrameView *v, const GfxSubDraw **out) {
     memset(&s_sub, 0, sizeof s_sub);
     s_sub.vb = s_mem.ptr;
     s_sub.ib = s_ib;
-    u32 quads = (u32)(PRECIP_N * (0.25f + 0.75f * amount));
+    u32 quads = (u32)(PRECIP_N * (0.25f + 0.75f * amount) * k_dens);
     if (quads > PRECIP_N) quads = PRECIP_N;
     s_sub.index_count = quads * 6u;
     s_sub.vertex_count = quads * 4u;

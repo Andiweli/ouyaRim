@@ -1977,7 +1977,10 @@ int main(void) {
         osk_gfx_set_water_types(osk_world_water_table());       /* W2: OSKQ water types for water materials */
         {
             const OskGfxWeather gw = {{seen->weather_wind_dir[0], seen->weather_wind_dir[1]}, seen->weather_wind_speed,
-                                      map ? 0.f : seen->weather_rain, map ? 0.f : seen->weather_snow, seen->weather_cover};
+                                      map ? 0.f : seen->weather_rain, map ? 0.f : seen->weather_snow, seen->weather_cover,
+                                      map ? 0.f : seen->weather_precip, seen->weather_spgd_type,
+                                      seen->weather_spgd[0], {seen->weather_spgd[1], seen->weather_spgd[2]},
+                                      seen->weather_spgd[3], seen->weather_spgd[4]};
             osk_gfx_set_weather(&gw);
         }
         if (F->decal_clear) osk_gfx_decal_clear();
