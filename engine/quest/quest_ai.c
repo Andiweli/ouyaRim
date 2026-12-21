@@ -1545,6 +1545,9 @@ static void ai_doors(OskQuestSys *qs, const AiActor *a, int lock) {
 static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
     a->walking = 0;
     if (!a->pkg || a->done) return;
+    /* Issue #33: pause AI package movement while the player is actively talking to this actor
+     * so they never walk away or transition through a load door mid-conversation. */
+    if (qs->talking && a->ref == qs->talking) return;
     a->t += dt;
     /* T-QUEST8: after the wind-up: the package's begin fragment has run by then */
     if ((a->proc == OSK_AIPROC_SHOUT || a->proc == OSK_AIPROC_USE_MAGIC) && !a->used && a->t >= 0.5f) { a->used = 1; ai_cast(qs, a); }

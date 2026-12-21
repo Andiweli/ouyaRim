@@ -1719,7 +1719,9 @@ u32 osk_body_build_draws(const OskFrameView *v, OskDrawList *out) {
     if (!r->ok || !r->model_valid) return 0;
     if (fp && !B.weapon_drawn && B.action != OSK_BODY_ACT_EQUIP && B.action != OSK_BODY_ACT_UNEQUIP) return 0; /* hide arms while sheathed */
     if (!fp && B.eff_fade <= 0.05f) return 0; /* 3P camera pulled against head: hide opaque body */
-    if (!fp && v) { /* out of view (free camera, or the body behind the camera): 24 draws of 15,000 triangles */
+    if (!fp && v) { /* out of view or camera inside the 3P body/head capsule (free camera or tight indoor corner) */
+        const f32 dx = v->cam_pos[0] - r->world[3], dy = v->cam_pos[1] - r->world[7], dz = v->cam_pos[2] - r->world[11];
+        if (dx * dx + dy * dy < 32.f * 32.f && dz >= -16.f && dz <= 155.f) return 0;
         OskFrustum fr;
         const f32 c[3] = {r->world[3], r->world[7], r->world[11] + 70.f};
         osk_frustum_from_matrix(&fr, v->view_proj);

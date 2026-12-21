@@ -411,7 +411,7 @@ static const OskUiTalk *ui_talk(void) {
     static OskUiTalk t;
     const OskDialogueView *v = osk_dialogue_view();
     t = (OskUiTalk){osk_dialogue_active(), v->speaking, v->speaker_name, v->line, v->turn, v->nchoices, v->choices, v->choice_new,
-                    talk_choose, osk_dialogue_skip, osk_dialogue_leave};
+                    talk_choose, osk_dialogue_skip, osk_dialogue_leave, NULL};
     return &t;
 }
 

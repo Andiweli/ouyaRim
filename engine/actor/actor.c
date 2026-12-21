@@ -5824,8 +5824,10 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             OskActorRefState qst;
             ref_state(a->ref_id, &qst);
             const OskRecActorRef *ar = achr_row(a->ref_id);
-            if ((ar ? !actor_enabled(ar, &qst) : qst.enable == 1) || (qst.moved && !ref_state_here(&qst))) { actor_release(a); continue; }
             const int placed = qst.place != a->q_place;
+            const int disabled = ar ? !actor_enabled(ar, &qst) : qst.enable == 1;
+            if (disabled || (qst.moved && !ref_state_here(&qst) && (!a->talking || placed))) { actor_release(a); continue; }
+            if (a->talking && !placed) continue; /* Issue #33: keep speaker grounded during active dialogue */
             if (a->combat_dead && !placed) continue; /* nobody walks any more */
             if (qst.moved && (placed || !a->q_moved || fabsf(qst.pos[0] - a->q_pos[0]) + fabsf(qst.pos[1] - a->q_pos[1]) +
                                                   fabsf(qst.pos[2] - a->q_pos[2]) > 1.f)) {

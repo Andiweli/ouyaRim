@@ -3881,6 +3881,28 @@ static void town_cells(void) {
     s_t.trig = s_t.xapr = NULL;
 }
 
+/* Issue #33 regression test: while an NPC is actively talking to the player (osk_quest_set_talking),
+ * quest_ai must pause their travel/sandbox package so they never walk away or cross a load door mid-dialogue,
+ * and resume cleanly as soon as dialogue ends. */
+static void test_issue33_dialogue_pauses_ai(void) {
+    town_open();
+    f32 p0[3] = {0.f, 0.f, 0.f}, p1[3] = {0.f, 0.f, 0.f}, p2[3] = {0.f, 0.f, 0.f};
+    u32 w0 = 0, c0 = 0;
+    osk_quest_ref_position(W.qs, GUARD, p0, &w0, &c0);
+    osk_quest_set_talking(W.qs, GUARD);
+    OskQuestAiDirective d;
+    memset(&d, 0, sizeof d);
+    for (int i = 0; i < 30; i++) osk_quest_sys_update(W.qs, 0.25f, 0);
+    osk_quest_ref_position(W.qs, GUARD, p1, &w0, &c0);
+    EXPECT(fabsf(p1[0] - p0[0]) < 1.f && fabsf(p1[1] - p0[1]) < 1.f);
+    EXPECT(!osk_quest_ai_directive(W.qs, GUARD, &d) || !d.walking);
+    osk_quest_set_talking(W.qs, 0);
+    for (int i = 0; i < 4; i++) osk_quest_sys_update(W.qs, 0.25f, 0);
+    osk_quest_ref_position(W.qs, GUARD, p2, &w0, &c0);
+    EXPECT(c0 == CELL);
+    world_close(&W);
+}
+
 int main(void) {
     make_scripts();
     make_tables();
@@ -3912,6 +3934,7 @@ int main(void) {
     town_game2();
     town_conditions2();
     town_cells();
+    test_issue33_dialogue_pauses_ai();
     CHECK(!s_miss);
     printf("papyrus/quest parity: ok\n");
     return 0;

@@ -1842,24 +1842,12 @@ static u32 fill_light_sets(OskFrameView *v, f32 dt, OskLightCand *cand_out, u32 
     v->light_set_cap = (v->interior && cap != OSK_LSET_CAP_VERTEX && cap < 12u) ? 12u : cap;
     if (!on) return 0;
     OskLightCand all[OSK_LSLOT_CAND], in_view[OSK_LSLOT_CAND];
-    /* In bright exterior midday sun, torches/braziers are washed out visually; smoothly trim exterior
-     * lamp range & radius (full 1.0x in interiors, dungeons, dusk, and night) to avoid 100+ pl1 draws. */
-    f32 lrange = LSET_RANGE;
-    f32 rad_k = 1.0f;
-    if (!v->interior) {
-        f32 sun_lum = v->sun_color[0] + v->sun_color[1] + v->sun_color[2];
-        if (sun_lum > 0.25f && v->sun_dir[2] > 0.18f) {
-            f32 t = (sun_lum - 0.25f) * (1.0f / 0.35f);
-            if (t > 1.0f) t = 1.0f;
-            lrange = LSET_RANGE * (1.0f - 0.75f * t);
-            rad_k = 1.0f - 0.60f * t;
-            /* Bright midday sunlight: keep warm brazier/forge glow per-vertex (zero per-pixel shader overhead!) */
-            if (sun_lum > 0.55f && v->sun_dir[2] > 0.25f) v->light_set_cap = OSK_LSET_CAP_VERTEX;
-        }
-    }
+    /* Full Skyrim point-light radius, range, and per-pixel LightCap outdoors & indoors (day and night):
+     * OskLightCap + the GPU governor already throttle per-pixel draws smoothly if a scene approaches budget,
+     * and osk_lset_eps() scales visibility against ambient+sun, so shaded towers/forges/night torches stay bright. */
+    const f32 lrange = LSET_RANGE;
     /* Single world light scan (view_proj=NULL avoids duplicate rooms_update since build_draws already updated rooms). */
-    const f32 scan_range = lrange > 1024.f ? lrange : 1024.f;
-    u32 n_all = osk_world_light_candidates(v->cam_pos, scan_range, NULL, all, OSK_LSLOT_CAND);
+    u32 n_all = osk_world_light_candidates(v->cam_pos, lrange, NULL, all, OSK_LSLOT_CAND);
     OskFrustum fr;
     OskMat4 vp_mat;
     memcpy(&vp_mat, v->view_proj, sizeof(vp_mat));
@@ -1879,14 +1867,65 @@ static u32 fill_light_sets(OskFrameView *v, f32 dt, OskLightCand *cand_out, u32 
         /* Frustum-culled candidates for per-draw light_set. */
         const OskSphere lsp = {all[i].l[0], all[i].l[1], all[i].l[2], all[i].l[3]};
         if (dist <= lrange + all[i].l[3] && osk_frustum_test_sphere(&fr, &lsp)) {
-            OskLightCand vc = all[i];
-            if (rad_k < 0.999f) vc.l[3] *= rad_k;
-            in_view[n_view++] = vc;
+            in_view[n_view++] = all[i];
         }
     }
     /* 3 of the 16 are kept for magic lights, so a spell never pushes a world light out */
     v->light_set_count = osk_light_slots_update2(&slots, in_view, n_view, OSK_VIEW_LIGHTS - 3u, dt, 1, v->light_set);
     return copied;
+}
+
+/* Emit dynamic Torch01 (0x0001d4ec) point lights for the player's equipped torch and nearby NPCs with lit torches.
+ * Exact Skyrim.esm Torch01 values: rad=512, rgb=(250,190,131), fade=1.35, flicker period=0.6667s. */
+static void append_torch_lights(OskFrameView *v) {
+    f32 tl[2][9];
+    u32 nt = 0;
+    const f32 flick = 1.0f + 0.14f * sinf(v->time_seconds * 9.424778f) + 0.08f * sinf(v->time_seconds * 15.70796f);
+    const f32 tr = (250.f / 255.f) * 1.35f * flick;
+    const f32 tg = (190.f / 255.f) * 1.35f * flick;
+    const f32 tb = (131.f / 255.f) * 1.35f * flick;
+    OskInvEquipStats es;
+    osk_inv_equip_stats(&es);
+    if (es.torch && A.camera.mode != OSK_CAMERA_FREE) {
+        const f32 cy = sinf(A.camera.yaw), sy = cosf(A.camera.yaw);
+        tl[nt][0] = A.player.pos[0] + cy * 28.f - sy * 18.f;
+        tl[nt][1] = A.player.pos[1] + sy * 28.f + cy * 18.f;
+        tl[nt][2] = A.player.pos[2] + osk_player_eye_height(&A.player) - 10.f;
+        tl[nt][3] = 512.f;
+        tl[nt][4] = tr; tl[nt][5] = tg; tl[nt][6] = tb;
+        tl[nt][7] = -1.f; /* moving */
+        tl[nt][8] = 0.f;
+        nt++;
+    }
+    if (nt < 2u) {
+        OskActorState actors[32];
+        const u32 na = osk_actors_list(actors, 32);
+        f32 best_d2 = 1600.f * 1600.f;
+        const OskActorState *best = NULL;
+        for (u32 i = 0; i < na; i++) {
+            if (!actors[i].loaded || !osk_actors_has_torch_lit(actors[i].ref_id)) continue;
+            const f32 dx = actors[i].pos[0] - v->cam_pos[0], dy = actors[i].pos[1] - v->cam_pos[1], dz = actors[i].pos[2] - v->cam_pos[2];
+            const f32 d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < best_d2) { best_d2 = d2; best = &actors[i]; }
+        }
+        if (best) {
+            tl[nt][0] = best->pos[0];
+            tl[nt][1] = best->pos[1];
+            tl[nt][2] = best->pos[2] + (best->cap_height > 10.f ? best->cap_height * 0.78f : 96.f);
+            tl[nt][3] = 512.f;
+            tl[nt][4] = tr; tl[nt][5] = tg; tl[nt][6] = tb;
+            tl[nt][7] = -1.f;
+            tl[nt][8] = 0.f;
+            nt++;
+        }
+    }
+    if (!nt) return;
+    for (u32 i = 0; v->light_sets && i < nt && v->light_set_count < OSK_VIEW_LIGHTS - 3u; i++)
+        memcpy(v->light_set[v->light_set_count++], tl[i], sizeof tl[i]);
+    for (u32 i = 0; i < nt && v->point_light_count < 4u; i++) {
+        memcpy(v->point_lights[v->point_light_count], tl[i], sizeof tl[i]);
+        v->point_lights[v->point_light_count++][7] = 0.f;
+    }
 }
 
 /* T-LIGHTFADE: lights fade in and out of their slots instead of switching (world/light_slots.h). light_fade.txt "0" /
@@ -1919,11 +1958,13 @@ static void fill_point_lights(OskFrameView *v, f32 dt) {
     last_form = form;
     OskLightCand c[OSK_LSLOT_CAND_FRAME];
     const u32 reused = fill_light_sets(v, dt, c, OSK_LSLOT_CAND_FRAME);
-    if (!on) { v->point_light_count = osk_world_pick_lights(v->cam_pos, 1024.f, v->point_lights, cap); return; }
+    if (!on) { v->point_light_count = osk_world_pick_lights(v->cam_pos, 1024.f, v->point_lights, cap); append_torch_lights(v); return; }
     const u32 n = v->light_sets ? reused : osk_world_light_candidates(v->cam_pos, 1024.f, NULL, c, OSK_LSLOT_CAND_FRAME);
     v->point_light_count = osk_light_slots_update(&slots, c, n, cap, dt, v->point_lights);
+    append_torch_lights(v);
 }
 
+#ifndef __vita__
 /* Darkens everything the renderer lights or tints (fade to black for location changes). */
 static void apply_fade(OskFrameView *v, f32 fade) {
     if (fade <= 0.f) return;
@@ -1948,6 +1989,7 @@ static void apply_fade(OskFrameView *v, f32 fade) {
     for (u32 l = 0; l < v->light_set_count; l++)
         for (int i = 4; i < 7; i++) v->light_set[l][i] *= k;
 }
+#endif
 
 
 /* ------------------------------------------------------------------ environment */
@@ -9869,9 +9911,22 @@ static void quest_step(f32 dt, const OskInput *in) {
     }
     osk_dialogue_update(dt, &di);
     { /* A1: the speaker stops its package and faces the player (head + body) until the conversation ends */
+        static u32 s_talk_seen;
         const OskDialogueView *dv = osk_dialogue_active() ? osk_dialogue_view() : NULL;
-        osk_actors_set_talking(dv ? dv->speaker : 0, A.player.pos);
         OskActorState as;
+        if (dv && dv->speaker) {
+            if (osk_actors_get(dv->speaker, &as)) {
+                s_talk_seen = dv->speaker;
+            } else if (s_talk_seen == dv->speaker) {
+                /* Issue #33: speaker was explicitly disabled or script-moved out of cell -> end dialogue cleanly */
+                osk_dialogue_end();
+                dv = NULL;
+                s_talk_seen = 0;
+            }
+        } else {
+            s_talk_seen = 0;
+        }
+        osk_actors_set_talking(dv ? dv->speaker : 0, A.player.pos);
         if (dv && A.camera.mode == OSK_CAMERA_FIRST && !QG.riding && osk_actors_get(dv->speaker, &as) && as.loaded) { /* the view turns to the speaker's face and stays there */
             const f32 dx = as.pos[0] - A.player.pos[0], dy = as.pos[1] - A.player.pos[1],
                       dz = as.pos[2] + as.cap_height * 0.92f - A.player.pos[2] - osk_player_eye_height(&A.player), l = sqrtf(dx * dx + dy * dy);

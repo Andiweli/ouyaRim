@@ -1050,6 +1050,52 @@ static void test_water_bed_stays_at_the_water(const char *pak)
     osk_audio_shutdown();
 }
 
+/* Issue #19 regression soak: cycle extreme and Skyrim-like interior REVB presets (small room, Helgen Keep corridor,
+ * large hall, cavernous dungeon, exterior dry) with loud full-scale impulses; verify zero NaN, zero DC rail lockup,
+ * and zero silence bug across rapid room transitions. */
+static void test_reverb_all_presets_soak(const char *pak)
+{
+    init_audio(pak, 4096);
+    static const OskSscReverb presets[] = {
+        { 0x101, 1800, 5000, -10, -4,  -6,  -2,  65, 20, 35,  80,  80, 0, {0, 0}, "HelgenKeepCorridor" },
+        { 0x102, 3800, 5000,  -4, -2,  -3,   1,  85, 35, 55,  95,  95, 0, {0, 0}, "LargeCavern" },
+        { 0x103,  600, 5000, -20, -8,  -9,  -8,  40,  8, 15,  50,  50, 0, {0, 0}, "SmallTavernRoom" },
+        { 0x104, 8000, 5000,   0,  0,  10,  20, 200, 60, 99, 100, 100, 0, {0, 0}, "ExtremeCornerCase" },
+    };
+    OskPlayParams p;
+    osk_audio_default_params(&p);
+    p.loop = 1;
+    p.volume = 0.85f;
+    OskVoice v = osk_audio_play(KEY_LOOP, &p);
+    CHECK(v);
+    for (u32 k = 0; k < sizeof(presets) / sizeof(presets[0]); k++) {
+        osk_audio_set_reverb_ssc(&presets[k], 0.05f);
+        s32 peak = 0;
+        s64 sum = 0;
+        for (int g = 0; g < 40; g++) {
+            step();
+            for (int i = 0; i < 1024; i++) {
+                s32 s = g_out[i];
+                if (s < 0) s = -s;
+                if (s > peak) peak = s;
+                sum += g_out[i];
+            }
+        }
+        /* Must still be producing clean non-silent audio without DC rail lockup */
+        CHECK(peak > 1000);
+        CHECK(peak <= 32767);
+        s64 mean_dc = sum / (40LL * 1024LL);
+        CHECK(mean_dc > -4000 && mean_dc < 4000);
+        /* Rapid transition back to outdoors dry (NULL) and ensure audio stays alive */
+        osk_audio_set_reverb_ssc(NULL, 0.05f);
+        s32 dry_peak = render_peak(15);
+        CHECK(dry_peak > 1000 && dry_peak <= 32767);
+    }
+    osk_audio_stop(v, 0);
+    step();
+    osk_audio_shutdown();
+}
+
 int main(void)
 {
     const char *tmp = getenv("TMPDIR");
@@ -1072,6 +1118,7 @@ int main(void)
     test_panned_stereo_keeps_both_channels();
     test_full_queue_loses_nothing(pak);
     test_reverb_room_changes(pak);
+    test_reverb_all_presets_soak(pak);
     test_finite_loop_reaches_outro();
     test_streams_busy_fallback(pak);
     test_nan_position_recovers(pak);
