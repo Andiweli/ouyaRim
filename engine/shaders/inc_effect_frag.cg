@@ -7,8 +7,10 @@
  *                          PARAMS.w > 0 (PALETTE_COLOR; the BaseColor scale, in colour.r): rgb = palette(base.g, colour.r / w).rgb * w,
  *                          else base.rgb * colour.rgb;
  *                          PARAMS.y = 1 (PALETTE_ALPHA): a = palette(base.a, colour.a).a, else base.a * colour.a.
- *                          The row v is the vertex colour x BaseColor (alpha: x view-angle falloff), following the
- *                          community reconstructions of Skyrim's effect shader (not verified on LE binaries). */
+ *                          The row v is the vertex colour x BaseColor (alpha: x view-angle falloff). Alpha checked on the LE
+ *                          binaries (shaders001.fxp, the effect PS at 0x8217a): a = palette(base.a, BaseColor.a * vertex
+ *                          alpha * falloff * PropertyColor.a).a and nothing else; an extra x saturate(4 * row) here faded
+ *                          the low-alpha half of beams and mist cards (Bleak Falls' sun beams) to nothing. */
 #include "inc_common.cg"
 
 half4 main(float2 vUV : TEXCOORD0, half4 vColor : TEXCOORD1, half4 vFog : TEXCOORD2, half4 vLight : TEXCOORD3,
@@ -30,7 +32,7 @@ half4 main(float2 vUV : TEXCOORD0, half4 vColor : TEXCOORD1, half4 vFog : TEXCOO
     if (uMat[OSK_M_PARAMS].w > 0.0)
         c.rgb = (half3)tex2D(uPalette, float2(b.g, saturate(vColor.r / uMat[OSK_M_PARAMS].w))).rgb * (half)uMat[OSK_M_PARAMS].w;
     if (uMat[OSK_M_PARAMS].y > 0.5)
-        c.a = (half)tex2D(uPalette, float2(b.a, saturate(vColor.a))).a * (half)saturate(vColor.a * 4.0);
+        c.a = (half)tex2D(uPalette, float2(b.a, saturate(vColor.a))).a; /* Skyrim: the palette's alpha alone (below) */
 #else
     half4 c = b * vColor;
 #endif

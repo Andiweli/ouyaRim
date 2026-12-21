@@ -28,10 +28,33 @@ measured with osk-view. Only formulas were reconstructed. Nothing was copied fro
    ```
 4. **Eye adaptation** (runtime adapt pass, 83 instructions) [DIS]: blurs the downsampled scene luminance into one
    value `L_avg`, then moves BOTH channels of the adapt texture towards `L_avg`:
-   `adapt.xy += sign(d) * min(|d|, max(|d * rate.xy|, 1/256))`, with two rates from `Param.zw`. When the scene is
+   `adapt.xy += sign(d) * min(|d|, max(|d * Param.wz|, 1/256))`, once a frame. When the scene is
    steady both channels equal `L_avg`, so **k = 1**: Skyrim has no steady-state exposure normalisation. Adaptation
    only produces the transient flash or dim when the scene brightness changes (stepping outdoors), because the two
    channels converge at different speeds.
+   **Rates, MEASURED in the game (2026-12-21, task visual2)**: Skyrim LE on the Mac rig, Riverwood at noon in
+   SkyrimClear, looking from the ground up at the sky and back (`player.setangle x -60` / `x 40`), the recording's mean
+   luma per frame fitted with the adapt pass and this tonemap (per pixel, from the settled pictures). The console's
+   `SetHDRParam` (`shp`; TESV.exe 0x535bb0 takes speed, strength, blur radius, threshold, bloom, receive, white, sun,
+   sky) varied the IMGS values:
+
+   | shp speed / strength | 60 fps settle up / down | fitted Avg.y rate a frame | Avg.x rate |
+   |---|---|---|---|
+   | 45 / 5 (ISSkyrimClearDAY, unchanged) | 0.97 / 0.74 s | 0.20 | 0.048 |
+   | 90 / 5 | 0.58 / 0.45 s | 0.52 | 0.096 |
+   | 4.5 / 5 | 1.73 / 1.26 s | 0.019 | (the 1/256 step) |
+   | 45 / 50 | 1.73 / 1.25 s | 0.19 | (the 1/256 step) |
+
+   One law fits all four (rms 2 to 7 grey levels of 255 over 8 transients): **Avg.y rate = 0.3 x eye adapt speed x
+   dt, Avg.x rate = that / eye adapt strength**, least step 1/256 a frame. At 30 fps the fitted rate a frame is 2.13x
+   the 60 fps one (settle 1.15 / 0.96 s), so the rates follow the frame time and the least step does not.
+   Checked without fitting on another imagespace: SkyrimFog (ISSkyrimFogDAY speed 20, strength 1.5) settles in 0.66 /
+   0.62 s; the law (0.100 and 0.067 a frame) gives rms 1.9 grey levels against 1.6 for a free fit, and the engine's
+   old reading of the same values (speed and strength as percent a frame: 0.20 and 0.015) rms 35. After a load
+   (`coc` from Riverwood Trader into noon, from Riverwood into BleakFallsBarrow01) the picture fades in from black over
+   0.5 s and is steady from then on: the game takes the new place as adapted at once (`ClearAdaptedLight`).
+   The IMGS is the weather's per time of day outside and the cell's XCIM inside (every interior has one: Riverwood
+   Trader FarmInteriorIS speed 15 / strength 1.5, Bleak Falls Barrow BleakFallsBarrowImagespace01 35 / 7).
 5. **Data** [D]: IMGS `white` is 0.85 to 1.08 in every shipped imagespace (71 of 271 are exactly 1.00).
    `Param.x` behaves as "receive bloom threshold" (pixels below it receive bloom), so `Param.y` is taken to be IMGS
    `white` [INF]. With white ≈ 1, `Ld ≈ L`, so Skyrim's tonemap is close to the identity at steady state: the HDR sun
@@ -58,7 +81,11 @@ the time-of-day column order, the cinematic matrix (exact, SKYRIM_RENDERING.md "
   - `tone = (1 + pivot / white) / (1 + pivot)`: Skyrim's per-pixel tonemap ratio taken at the pivot (0.99 to
     1.05 there). Per pixel the ratio stays within 0.96 to 1.09 for L ≤ 1 with the shipped whites, so the error of
     one scalar is at most about 4 % (white 0.85, sunlit highlights).
-  - pivot (CPU estimate of the adapted luminance):
+  - pivot: Skyrim's Avg.x, the slow channel of the eye adaptation (env.c `adapt_from_raw`, at the rates of §1.4),
+    which chases the scene luminance measured on the Vita's screen (`osk_gfx_screen_luma`, the grade inverted), with
+    no bounds (2026-12-21; it was held within 0.13..0.27 before). A load door snaps it to the new place
+    (`osk_env_adapt_reset`). Before the first measurement, and on the host, it is a CPU estimate of the adapted
+    luminance:
     - exteriors `0.26 luma(ambient mean) + 0.33 luma(fog far colour) + 0.06 luma(sun_color)` (the last: §7). Without it: This is a least-squares fit to the mean frame
       luminance before grading from `osk-view --hdr --no-grade --stats`: 6 views × 6 weathers × 8 hours = 288 frames,
       HOST. RMS error 0.051, relative RMS 19 %, against 30 % for the old formula with the scaled sun. The per-hour
@@ -68,7 +95,7 @@ the time-of-day column order, the cinematic matrix (exact, SKYRIM_RENDERING.md "
       calibrated; point lights are not in it).
 - Effects, water, sky, HUD: no shader change. Lit effects and water use `OSK_F_SUN_COLOR`, so they get Skyrim's
   scaled sun as well. The sky and clouds take only the grade. The HUD is not graded.
-- Not modelled: bloom, eye-adaptation transients (k ≠ 1 while adapting), sun shadows (the engine has none, so
+- Not modelled: bloom, sun shadows (the engine has none, so
   surfaces that Skyrim shadows stay sunlit), HDR "sky scale" (it cannot be a multiplier on the sky colour: 0.23 at
   noon would make the sky nearly black. Probably the sky's weight in adaptation or bloom [INF]).
 

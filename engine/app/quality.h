@@ -77,6 +77,7 @@ typedef struct OskQuality {
     u32 ptc_emitters;         /* active emitter slots (64) */
     f32 ptc_radius;           /* activation distance, units (4096) */
     f32 ptc_px;               /* estimated blended pixels per frame (120000; 0 = no cap) */
+    f32 ptc_px_max;           /* > ptc_px: the budget rises to it while frames are on time (fx/ptc_budget.h); 0 = fixed */
     f32 ptc_birth;            /* birth-rate multiplier (1) */
 } OskQuality;
 
@@ -86,7 +87,7 @@ void osk_quality_preset(OskQuality *q, OskQualityId id);
  * named a known profile, 0 when it fell back to m1. Keys: res=WxH vblank=N pacing=40|vblank budget=MS dt=S detail=N
  * terrain=N lod=A,B,C[,R] treelod=CELLS minpx=PX grass=RADIUS grass_density=K grass_tris=N pl=N meshlod=PX nmlod=PX
  * atsolid=N atorder=N gov=BUDGET gov_base=MS gov_px=PX gov_lod=X ptc_max=N ptc_emitters=N ptc_radius=UNITS ptc_px=PX
- * ptc_birth=K. */
+ * ptc_px_max=PX ptc_birth=K. */
 int osk_quality_parse(OskQuality *q, const char *text);
 /* Applies drawdist.txt / OSK_DRAWDIST multiplier (1.0 = exact legacy baseline; >1.0 up to 10.0 = expanded far
  * rendering using decoupled L16 .bto, merged 16x16 far tree super-blocks, far clip extension, etc.). */

@@ -1956,7 +1956,30 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess, PrepWorldCa
     /* T-E6 point-light reach (T-GOVPL: in pass A so the governor's model counts the point-light variant's cost).
      * Never switch daytime shadowed shrubs/grass (is_shv) to shadowless program_pl near street braziers! */
     const int skip_day_shv_pl = c->sh_active && d->program >= 0 && gfx_program(d->program)->is_shv;
-    if (c->ls && !skip_day_shv_pl) { /* T-LIGHTSETS: this draw's own lights */
+    if (c->ls && d->eff_lit && d->program >= 0) { /* Effect_Lighting: the light set, per vertex (osk_effect_light) */
+        if (c->ls->n) {
+            f32 ec[3], er;
+            if (it->particles) { /* T-PARTICLES: the world sphere around the batch's particles (fx/particles.c) */
+                memcpy(ec, it->particles->sphere, sizeof ec);
+                er = it->particles->sphere[3];
+            } else {
+                er = osk_draw_world_sphere(it->world, d->sphere[3] > 0.0f ? d->sphere : m->sphere, ec);
+            }
+            OskLsetKey key = er > 0.0f ? osk_lset_pick_fx(c->ls, ec, er) : 0;
+            if (key) {
+                const int pv = gfx_program_plv_q(d->program, lazy);
+                if (pv == -2) {
+                    s_pi[i].pf = PF_DEF_A;
+                    return 0;
+                }
+                if (pv >= 0) {
+                    s_pi[i].lkey = key;
+                    s_pi[i].plv = 1;
+                    s_pi[i].pl = (u8)((1u << osk_lset_count(key)) - 1u);
+                }
+            }
+        }
+    } else if (c->ls && !skip_day_shv_pl) { /* T-LIGHTSETS: this draw's own lights */
         if (c->ls->n && (d->program_pl >= 0 || d->vb2)) {
             OskLsetKey key = draw_light_set(c->ls, it, m, d, &s_pi[i].lbox_of);
             if (key) {

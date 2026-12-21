@@ -228,6 +228,23 @@ float3 osk_point_lights(float3 wp, float3 n)
     return sum;
 }
 
+/* Effect lighting (SLSF2 Effect_Lighting), Skyrim's effect PS LIGHTING variant (shaders001, e.g. the BaseSampler one at
+ * 0x6014a): light = DLightColor + sum over its 4 point lights of PLightColor * (1 - saturate(d^2 * PLightingRadiusInverseSquared)),
+ * no N.L and no spotlight cone; colour = lerp(colour, colour * light, LightingInfluence). DLightColor is the weather's effect
+ * lighting (OSK_F_EFFECT_LIGHT). The _pl_v twins (OSK_EFFECT_PL) add the draw's light set (OSK_F_POINT_LIGHT, empty slots
+ * are black) per vertex; Skyrim does it per pixel, the same on particle quads and close on the larger effect meshes. */
+float3 osk_effect_light(float3 wp)
+{
+    float3 lit = uFrame[OSK_F_EFFECT_LIGHT].rgb;
+#ifdef OSK_EFFECT_PL
+    for (int i = 0; i < OSK_MAX_POINT_LIGHTS; i++) {
+        float3 lv = (uFrame[OSK_F_POINT_LIGHT + 2 * i].xyz - wp) * uFrame[OSK_F_POINT_LIGHT + 2 * i].w;
+        lit += uFrame[OSK_F_POINT_LIGHT + 2 * i + 1].rgb * saturate(1.0 - dot(lv, lv));
+    }
+#endif
+    return lit;
+}
+
 #ifdef OSK_SKIN
 /* Linear blend skinning (osk/skin.h): palette rows in the vertex default uniform buffer, written
  * by gfx after uModel (on PowerVR SGX543 default-buffer uniforms stay in fast on-chip USSE SA

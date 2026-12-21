@@ -339,8 +339,9 @@ static void finish_light(OskEnvState *s, int legacy)
  *   c = lerp(luma, c, saturation); c = lerp(c, luma * tint, tint amount)
  *   c = lerp(pivot, c * brightness, contrast), pivot = adapted scene luminance before the tonemap
  * The per-pixel tonemap ratio is folded in at the pivot luminance (shipped white 0.85..1.08: ratio 0.96..1.09 for
- * L <= 1, 0.99..1.05 at the pivot). The pivot is a CPU estimate. */
-static void finish_grade(OskEnvState *s, int legacy, f32 scale, f32 exp_scale)
+ * L <= 1, 0.99..1.05 at the pivot). The pivot is the adapted luminance Avg.x (adapt_from_raw); before the first
+ * measurement, an estimate from the light. */
+static void finish_grade(OskEnvState *s, int legacy, f32 adapted, f32 exp_scale)
 {
     static const f32 w[3] = { 0.2125f, 0.7154f, 0.0721f };
     const OskEnvImageParams *p = &s->image;
@@ -356,7 +357,7 @@ static void finish_grade(OskEnvState *s, int legacy, f32 scale, f32 exp_scale)
         else pivot = 0.26f * luma(s->ambient) + 0.33f * luma(s->fog_far_color) + 0.06f * luma(s->sun_color);
         /* Reinhard with a white point: the tonemap's constant is white squared (docs/visual/SKYRIM_RENDERING.md 8) */
     }
-    if (scale > 0.0f) pivot *= scale;
+    if (adapted > 0.0f && !legacy) pivot = adapted;
     s->grade_avg_luma = pivot;
     /* exposure k (eye adaptation) then Reinhard with a white point, taken at the pivot: Ld(kp) / p */
     const f32 exp_k = (exp_scale > 0.0f && !legacy) ? exp_scale : 1.0f;
@@ -708,7 +709,7 @@ void osk_env_evaluate(const OskEnv *env, OskEnvState *s)
         }
     }
     finish_light(s, env->legacy_lighting);
-    finish_grade(s, env->legacy_lighting, env->pivot_scale, env->exposure_scale);
+    finish_grade(s, env->legacy_lighting, env->adapt_luma, env->exposure_scale);
     if (im && (im->tint[3] > 0.0f || im->fade[3] > 0.0f)) {
         /* after the cinematic pass, in its affine form: tint T = (1 - a) I + a tint (x) w, then the fade colour */
         static const f32 w[3] = { 0.2125f, 0.7154f, 0.0721f };
@@ -935,61 +936,56 @@ void osk_env_set_time(OskEnv *env, f32 hour, u32 day)
 
 void osk_env_set_legacy_lighting(OskEnv *env, int legacy) { env->legacy_lighting = legacy ? 1 : 0; }
 
-/* Skyrim's eye adaptation (docs/env/LIGHTING.md section 1, the adapt pass and imagespace002 PS #15): the adapt texture's two
- * channels both chase the measured scene luminance L, Avg.y fast and Avg.x slowly, each by `d * rate` a frame but at least
- * 1/256; the tonemap scales the scene by k = Avg.y / Avg.x and the contrast turns about Avg.x. When the scene is steady
- * k = 1 (no lasting normalisation: nights stay dark); when it changes, k carries the change through for a moment: out of a
- * cave into the day the picture flashes bright and settles, into a dark room it starts dark and opens up.
- * Rates (Param.zw of the adapt pass): Avg.y from IMGS eye adapt speed, Avg.x from eye adapt strength, both read as
- * percent a 60 Hz frame [INF] (speed 15..50, strength 1.5 in fog and snow storms, 5 by day, 20..25 at night, 40 in dark
- * dungeons: the darker the place, the shorter the flash). The previous model normalised the steady state by up to
- * 0.92..1.18 towards the weather's reference, which Skyrim does not do. */
-static f32 adapt_step(f32 at, f32 to, f32 rate, f32 frames)
+/* Skyrim's eye adaptation (docs/env/LIGHTING.md section 1): the adapt pass (imagespace002 PS #14/#19) moves both channels
+ * of the adapt texture towards the blurred scene luminance L once a frame,
+ *   adapt.xy += sign(d) * min(|d|, max(|d * Param.wz|, 1/256)),  d = L - adapt.xy,
+ * and the tonemap (PS #15) scales the scene by k = Avg.y / Avg.x and turns the contrast about Avg.x. When the scene is
+ * steady k = 1 (nights stay dark); when it changes, k and the pivot carry the change for a moment.
+ * The rates, MEASURED in the real game (Skyrim LE on the Mac rig, SetHDRParam with speed 4.5 / 45 / 90 and strength 5 / 50,
+ * 60 and 30 fps, Riverwood at noon, looking up at the sky and down at the ground; docs/env/LIGHTING.md section 1):
+ *   Avg.y: OSK_EYE_ADAPT_RATE * eye adapt speed * dt     (0.225 a 60 Hz frame for ISSkyrimClearDAY's 45)
+ *   Avg.x: the Avg.y rate / eye adapt strength           (0.045 for its 5)
+ * Both scale with the frame time; the 1/256 least step is the shader's, a frame. */
+#define OSK_EYE_ADAPT_RATE 0.30f
+#define OSK_EYE_ADAPT_LEAST (1.0f / 256.0f)
+/* the adapt texture is never read below this (Skyrim SE's adapt pass: max(0.001, adapt)) */
+#define OSK_EYE_ADAPT_MIN 0.001f
+/* adapt_from_raw calls that take the measured luminance at once after osk_env_adapt_reset: the Vita measures every 4th
+ * frame, a frame or two late, so two measurements of the new place */
+#define OSK_EYE_ADAPT_SNAP_CALLS 8u
+
+static f32 adapt_step(f32 at, f32 to, f32 rate)
 {
-    const f32 d = to - at;
-    f32 step = d * (1.0f - powf(1.0f - rate, frames));
-    const f32 least = frames / 256.0f;
-    if (fabsf(step) < least) step = d > 0.0f ? fminf(d, least) : fmaxf(d, -least);
-    return at + step;
+    const f32 d = to - at, ad = fabsf(d);
+    f32 step = fmaxf(ad * rate, OSK_EYE_ADAPT_LEAST);
+    if (step > ad) step = ad;
+    return at + (d < 0.0f ? -step : step);
+}
+
+void osk_env_adapt_reset(OskEnv *env)
+{
+    if (env) env->adapt_snap = OSK_EYE_ADAPT_SNAP_CALLS;
 }
 
 static void adapt_from_raw(OskEnv *env, const OskEnvState *drawn, f32 raw_luma, f32 dt)
 {
     if (dt <= 0.0f || !drawn) return;
-    if (dt > 0.25f) dt = 0.25f; /* a hitch is not a long look */
-    if (raw_luma < 0.02f) raw_luma = 0.02f;
-    if (raw_luma > 1.50f) raw_luma = 1.50f;
-
-    const f32 was = env->pivot_scale > 0.0f ? env->pivot_scale : 1.0f;
-    const f32 base_est = drawn->grade_avg_luma > 0.01f ? (drawn->grade_avg_luma / was) : 0.28f;
-
-    const f32 frames = dt * 60.0f;
-    f32 ry = drawn->image.eye_adapt_speed * 0.01f, rx = drawn->image.eye_adapt_strength * 0.01f;
-    if (!(ry > 0.02f)) ry = 0.35f;
-    if (ry > 0.90f) ry = 0.90f;
-    if (!(rx > 0.005f)) rx = 0.07f;
-    if (rx > ry) rx = ry; /* Avg.x is never the faster channel */
-    if (env->adapt_luma <= 0.001f) { /* first measurement: adapted already */
-        env->adapt_luma = raw_luma;
-        env->fast_luma = raw_luma;
+    if (raw_luma < OSK_EYE_ADAPT_MIN) raw_luma = OSK_EYE_ADAPT_MIN;
+    env->scene_luma = raw_luma;
+    if (env->adapt_luma <= 0.0f || env->adapt_snap) { /* a new place (Skyrim clears the adapted light on a load) */
+        env->adapt_luma = env->fast_luma = raw_luma;
+        if (env->adapt_snap) env->adapt_snap--;
     } else {
-        env->fast_luma = adapt_step(env->fast_luma, raw_luma, ry, frames);
-        env->adapt_luma = adapt_step(env->adapt_luma, raw_luma, rx, frames);
+        f32 ry = OSK_EYE_ADAPT_RATE * drawn->image.eye_adapt_speed * dt;
+        if (ry > 1.0f) ry = 1.0f;
+        if (ry < 0.0f) ry = 0.0f;
+        const f32 strength = drawn->image.eye_adapt_strength;
+        f32 rx = strength > 0.0f ? ry / strength : 1.0f;
+        if (rx > 1.0f) rx = 1.0f;
+        env->fast_luma = fmaxf(adapt_step(env->fast_luma, raw_luma, ry), OSK_EYE_ADAPT_MIN);
+        env->adapt_luma = fmaxf(adapt_step(env->adapt_luma, raw_luma, rx), OSK_EYE_ADAPT_MIN);
     }
-
-    /* the contrast pivot follows Avg.x, within the bounds that keep shaded faces readable (a94a02c0) */
-    f32 target_pivot = env->adapt_luma;
-    if (target_pivot < 0.13f) target_pivot = 0.13f;
-    if (target_pivot > 0.27f) target_pivot = 0.27f;
-    f32 pto = target_pivot / fmaxf(base_est, 0.05f);
-    if (pto < 0.75f) pto = 0.75f;
-    if (pto > 1.15f) pto = 1.15f;
-    env->pivot_scale = pto;
-
-    f32 k = env->fast_luma / fmaxf(env->adapt_luma, 0.02f);
-    if (k < 0.35f) k = 0.35f;
-    if (k > 3.0f) k = 3.0f;
-    env->exposure_scale = k;
+    env->exposure_scale = env->fast_luma / env->adapt_luma;
 }
 
 void osk_env_measured(OskEnv *env, const OskEnvState *drawn, f32 shown, f32 dt)
@@ -1000,7 +996,7 @@ void osk_env_measured(OskEnv *env, const OskEnvState *drawn, f32 shown, f32 dt)
         gain += w[r] * (drawn->grade[r][0] + drawn->grade[r][1] + drawn->grade[r][2]);
         add += w[r] * drawn->grade[r][3];
     }
-    if (gain < 0.05f || drawn->grade_avg_luma < 0.01f) return;
+    if (gain < 0.05f) return;
     /* Invert previous frame's affine grade + exposure to recover true un-graded pre-tonemap scene luminance. */
     f32 raw_luma = (shown - add) / gain;
     adapt_from_raw(env, drawn, raw_luma, dt);

@@ -125,6 +125,7 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
         q->ptc_emitters = 64;           /* full m1 emitter cap */
         q->ptc_radius = 3800.f;         /* +19% particle draw distance (up from 3200 u) without valley mist spikes */
         q->ptc_px = 11500.f;            /* 60 FPS waterfall/firestorm fillrate cap */
+        q->ptc_px_max = 120000.f;       /* m1's budget while frames are on time (fx/ptc_budget.h): fire pit smoke, full flames */
         q->ptc_birth = 0.90f;           /* higher particle birth rate (up from 0.85) */
         q->gov_base_ms = 5.0f;
         q->gov_max_px = 42.f;           /* safety net for peak flythrough frames while staying low normally */
@@ -179,6 +180,7 @@ static int apply_kv(OskQuality *q, const char *k, const char *v) {
     if (!strcmp(k, "ptc_emitters")) { q->ptc_emitters = u; return 1; }
     if (!strcmp(k, "ptc_radius")) { q->ptc_radius = f; return 1; }
     if (!strcmp(k, "ptc_px")) { q->ptc_px = f; return 1; }
+    if (!strcmp(k, "ptc_px_max")) { q->ptc_px_max = f; return 1; }
     if (!strcmp(k, "ptc_birth")) { q->ptc_birth = f; return 1; }
     return 0;
 }
@@ -297,7 +299,8 @@ void osk_quality_log(const OskQuality *q, const char *source) {
              (unsigned)q->grass_max_tris, (unsigned)q->point_lights_max, (double)q->mesh_lod_px, (double)q->nm_lod_px,
              (unsigned)q->at_solid, (unsigned)q->at_order, (double)q->gov_budget_ms, (double)q->gov_base_ms,
              (double)q->gov_max_px, (double)q->gov_lod_max);
-    OSK_LOGI("quality: drawdist x%.2f, actors spawn %.0f far_cull %.2f px, particles max %u, emitters %u, radius %.0f, fill %.0f px, birth x%.2f",
+    OSK_LOGI("quality: drawdist x%.2f, actors spawn %.0f far_cull %.2f px, particles max %u, emitters %u, radius %.0f, fill %.0f..%.0f px, birth x%.2f",
              (double)q->drawdist_mult, (double)q->actor_spawn_radius, (double)q->actor_far_cull_px, (unsigned)q->ptc_max,
-             (unsigned)q->ptc_emitters, (double)q->ptc_radius, (double)q->ptc_px, (double)q->ptc_birth);
+             (unsigned)q->ptc_emitters, (double)q->ptc_radius, (double)q->ptc_px,
+             (double)(q->ptc_px_max > q->ptc_px ? q->ptc_px_max : q->ptc_px), (double)q->ptc_birth);
 }
