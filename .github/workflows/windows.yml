@@ -31,6 +31,8 @@ jobs:
             mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-zlib
             mingw-w64-ucrt-x86_64-python
+      - name: No OpenGL in the engine
+        run: sh scripts/check_no_gl.sh .
       - name: Build (converters, osk-view, tests)
         run: cmake --preset host && cmake --build --preset host
       - name: Host tests
