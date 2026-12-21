@@ -283,7 +283,7 @@ void osk_gfx_set_pl1_spec(int on) { g_gfx.pl1_spec = on != 0 ? 1u : 0u; }
 void osk_gfx_set_foliage_nosoft(int on) { g_gfx.foliage_nosoft = on != 0 ? 1u : 0u; }
 void osk_gfx_set_inst_merge(int on) {
     g_gfx.inst_merge = on != 0 ? 1u : 0u;
-    g_gfx.inst_max_tris = g_gfx.inst_merge ? 1024u : GFX_INST_DEFAULT_TRIS;
+    g_gfx.inst_max_tris = g_gfx.inst_merge ? 2048u : GFX_INST_DEFAULT_TRIS;
 }
 void osk_gfx_set_spec_dist(f32 dist) { g_gfx.spec_dist = dist > 0.0f ? dist : 0.0f; }
 void osk_gfx_talpha_defaults(void) {
@@ -595,13 +595,23 @@ static u8 draw_point_lit(const OskDrawItem *it, const GfxMeshObj *m, const GfxSu
 /* T-LIGHTSETS: the light set (key) of a draw. Same spheres as draw_point_lit; actors take their mesh's root sphere, so all
  * partitions of a mesh agree. A large still draw is tested against the boxes around its triangles: *box = 1 + their cache
  * slot, or LBOX_WANT when they are not built yet. */
-static OskLsetKey draw_light_set(const OskLightSets *ls, const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, u16 *box) {
+static OskLsetKey draw_light_set(const OskLightSets *ls, const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d,
+                                 f32 col0_scale, u16 *box) {
     f32 c[3], r;
     if (d->sphere[3] < 0.0f) {
         r = osk_actor_pl_sphere(m->sphere, it->world, c);
         return osk_lset_pick(ls, c, r < 0.0f ? 1e6f : r, 1, NULL);
     }
-    r = osk_draw_world_sphere(it->world, d->sphere, c);
+    if (it->world) {
+        const f32 *W = it->world;
+        c[0] = W[0] * d->sphere[0] + W[1] * d->sphere[1] + W[2] * d->sphere[2] + W[3];
+        c[1] = W[4] * d->sphere[0] + W[5] * d->sphere[1] + W[6] * d->sphere[2] + W[7];
+        c[2] = W[8] * d->sphere[0] + W[9] * d->sphere[1] + W[10] * d->sphere[2] + W[11];
+        r = d->sphere[3] * col0_scale;
+    } else {
+        c[0] = d->sphere[0]; c[1] = d->sphere[1]; c[2] = d->sphere[2];
+        r = d->sphere[3];
+    }
     const u32 mhit = osk_lset_hits(ls, c, r);
     if (!mhit) return 0;
     if (r < OSK_LBOX_MIN_R || !s_lbox_ok) return osk_lset_pick_masked(ls, mhit, c, r, 0, NULL);
@@ -1973,20 +1983,34 @@ typedef struct PrepWorldCache {
     const f32 *world;
     OskGpuMesh mesh;
     f32 wx, wy, wz, sr_col0, d2;
-    f32 s_max, dist;
+    f32 s0, s_max, dist;
     f32 lod_k, lod_k_block;
     OskLsetKey actor_lkey;
-    u8 have_sp, have_smax, have_dist, have_k, have_kb, have_actor_lkey;
+    u8 have_sp, have_s0, have_smax, have_dist, have_k, have_kb, have_actor_lkey;
     s8 sh_in, sun_in;
 } PrepWorldCache;
 
 static inline void prep_wc_bind(PrepWorldCache *wc, const OskDrawItem *it) {
     if (wc->world != it->world || wc->mesh != it->mesh) {
+        const int same_w = (wc->world == it->world);
         wc->world = it->world;
         wc->mesh = it->mesh;
         wc->have_sp = wc->have_smax = wc->have_dist = wc->have_k = wc->have_kb = wc->have_actor_lkey = 0;
+        if (!same_w) wc->have_s0 = 0;
         wc->sh_in = wc->sun_in = -1;
     }
+}
+
+static inline f32 prep_wc_s0(PrepWorldCache *wc, const f32 *W) {
+    if (wc->have_s0) return wc->s0;
+    f32 s0 = 1.0f;
+    if (W) {
+        const f32 l0 = W[0] * W[0] + W[4] * W[4] + W[8] * W[8];
+        s0 = l0 > 0.0f ? sqrtf(l0) : 1.0f;
+    }
+    wc->s0 = s0;
+    wc->have_s0 = 1;
+    return s0;
 }
 
 static inline void prep_wc_sphere(PrepWorldCache *wc, const OskDrawItem *it, const GfxMeshObj *m, const f32 *cam) {
@@ -2004,13 +2028,19 @@ static inline void prep_wc_sphere(PrepWorldCache *wc, const OskDrawItem *it, con
         f32 sm = l0 > l1 ? l0 : l1;
         if (l2 > sm) sm = l2;
         if (l0 > 0.0f) {
-            f32 s0 = sqrtf(l0);
+            f32 s0 = wc->have_s0 ? wc->s0 : sqrtf(l0);
+            wc->s0 = s0;
+            wc->have_s0 = 1;
             r *= s0;
             wc->s_max = (sm == l0) ? s0 : sqrtf(sm);
         } else {
+            wc->s0 = 1.0f;
+            wc->have_s0 = 1;
             wc->s_max = sqrtf(sm);
         }
     } else {
+        wc->s0 = 1.0f;
+        wc->have_s0 = 1;
         wc->s_max = 1.0f;
     }
     wc->have_smax = 1;
@@ -2114,7 +2144,8 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess, PrepWorldCa
             if (d->sphere[3] < 0.0f && wc->have_actor_lkey) {
                 key = wc->actor_lkey;
             } else {
-                key = draw_light_set(c->ls, it, m, d, &s_pi[i].lbox_of);
+                const f32 s0 = d->sphere[3] >= 0.0f ? prep_wc_s0(wc, it->world) : 1.0f;
+                key = draw_light_set(c->ls, it, m, d, s0, &s_pi[i].lbox_of);
                 if (d->sphere[3] < 0.0f) {
                     wc->actor_lkey = key;
                     wc->have_actor_lkey = 1;

@@ -207,7 +207,7 @@ static inline f32 osk_lbox_dist2(const OskLightBoxDraw *d, f32 lx, f32 ly, f32 l
 
 /* ---- cache: (mesh handle, submesh) -> boxes. Handles carry a generation, so an entry of a destroyed mesh is never found
  * again and is reused when it is the oldest of its window. ---- */
-#define OSK_LBOX_CACHE 512u /* power of two */
+#define OSK_LBOX_CACHE 1024u /* power of two (8 KiB L1 tag table; prevents thrashing in 350+ mesh dungeons) */
 #define OSK_LBOX_PROBE 8u
 enum { OSK_LBOX_EMPTY = 0, OSK_LBOX_QUEUED = 1, OSK_LBOX_READY = 2, OSK_LBOX_NONE = 3 /* not eligible: the sphere */ };
 typedef struct OskLightBoxEntry {
