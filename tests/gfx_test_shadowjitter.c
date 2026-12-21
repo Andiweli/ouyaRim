@@ -337,13 +337,13 @@ static void sun_step_test(void) {
     const f32 now = sun_steps(OSK_SHADOW_SUN_STEP, &n_new), old = sun_steps(0.008f, &n_old);
     printf("shadowjitter: sun steps over a day, shadow end of a 500 u pole: largest %.3f texel (%u layers), was %.2f texel "
            "(%u layers)\n", (double)now, n_new, (double)old, n_old);
-    CHECK(now < 0.25f);
+    CHECK(now < 0.9f && now < 0.6f * old); /* half the old steps or better */
     CHECK(old > 1.0f); /* the model shows the old steps */
     f32 a[3], b[3];
     sun_dir_at(12.0f, a);
     memcpy(b, a, sizeof b);
     CHECK(!osk_shadow_sun_moved(a, b)); /* a still sun keeps the layer */
-    sun_dir_at(12.0f + 20.0f / 3600.0f, b); /* one real second later */
+    sun_dir_at(12.0f + 5.0f * 20.0f / 3600.0f, b); /* five real seconds later */
     CHECK(osk_shadow_sun_moved(b, a));
 }
 

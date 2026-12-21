@@ -85,8 +85,10 @@ static inline void osk_shadow_receiver_rows(f32 (*out)[4], const double inv[16],
  * glide would still be 2 or 3 visible steps; instead the next layer starts as soon as the last is done, with the sun of
  * that moment, and the steps stay far below a texel (tests/gfx_test_shadowjitter.c sun_step_test). The old step (0.008)
  * moved shadow ends up to ~1.6 texels at once every ~5.5 s. Also what a camera-only rebuild compares: under a still sun the
- * light's basis and texel grid stay bit for bit. */
-#define OSK_SHADOW_SUN_STEP 0.0002f
+ * light's basis and texel grid stay bit for bit. 0.004: half the old step (<= 0.82 texel). 0.0002 (0.06 texel) redraws the
+ * map without pause while he stands with the clock running, and on the Vita that dropped every ~19th frame in Whiterun's
+ * market (87 frames over 25 ms in 30 s against 43 here and 34 at 0.008): the 60 fps comes first. */
+#define OSK_SHADOW_SUN_STEP 0.004f
 static inline int osk_shadow_sun_moved(const f32 sun[3], const f32 held[3]) {
     return fabsf(sun[0] - held[0]) + fabsf(sun[1] - held[1]) + fabsf(sun[2] - held[2]) > OSK_SHADOW_SUN_STEP;
 }
