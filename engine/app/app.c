@@ -13090,7 +13090,7 @@ static void bot_frame(f32 dt) {
         OskInvEquipStats es;
         osk_inv_equip_stats(&es);
         OskItemInfo it;
-        u32 best = 0;
+        u32 best = 0, arm[128], narm = 0;
         f32 top = es.weapon && osk_items_get(es.weapon, &it) && it.anim_type >= 1 && it.anim_type <= 6 ? es.weapon_damage : -1.f;
         /* the notes and books he picks up he reads once, as a player does: quests wait on OnRead (the Thalmor dossier on
          * Esbern, MQ201 210 "Search for information about the dragons returning"; the run stood at 200 for 600 s) */
@@ -13113,8 +13113,16 @@ static void bot_frame(f32 dt) {
             if (inv->s[i].kind == OSK_ITEM_ARMOR && osk_quest_get_stage(qs, 0x00035D5Fu) >= 90 && osk_quest_get_stage(qs, 0x00035D5Fu) < 150 &&
                 osk_inv_count(inv, 0x000E40DFu) > 0)
                 continue; /* dressed for the party (below) */
+            if (inv->s[i].kind == OSK_ITEM_ARMOR) { if (narm < OSK_ARRAY_COUNT(arm)) arm[narm++] = form; continue; }
             if (!osk_inv_is_equipped(form)) osk_inv_equip(form, 1);
         }
+        /* armour weakest first: on each slot the best stays on (the gear back from Delphine's chest, Imperial armour
+         * and all: he wore the roughspun tunic and footwraps that came last) */
+        for (u32 a = 1; a < narm; a++)
+            for (u32 b = a; b > 0 && (osk_items_get(arm[b - 1], &it) ? it.armor_rating : 0.f) > (osk_items_get(arm[b], &it) ? it.armor_rating : 0.f); b--) {
+                const u32 x = arm[b]; arm[b] = arm[b - 1], arm[b - 1] = x;
+            }
+        for (u32 a = 0; a < narm; a++) if (!osk_inv_is_equipped(arm[a])) osk_inv_equip(arm[a], 1);
         if (best && !osk_inv_is_equipped(best)) osk_inv_equip(best, 1);
     }
     { /* Diplomatic Immunity: dressed for Elenwen's party from the stables to the escape, as the game asks (Delphine's
@@ -13142,6 +13150,15 @@ static void bot_frame(f32 dt) {
         int fresh = 0; /* someone not talked out yet */
         for (u32 i = 0; MQ.on && i < n; i++)
             fresh |= t[i].in_player_space && (!only_mq || mq_quest(qs, t[i].quest)) && !mq_talked_out(t[i].alias_ref) && !mq_superseded(qs, t, n, i);
+        for (u32 i = 0; MQ.on && i < n; i++) { /* his own things first when they are right here (MQ201RecoverGearMISC: the gear
+                                                 * Delphine kept, in the Sleeping Giant; he went on to the Ratway in party
+                                                 * clothes and with his fists) */
+            if (t[i].quest != 0x000A7921u || !t[i].in_player_space) continue;
+            /* in this room (the chest itself), or the inn's door close by */
+            if (DR.interior ? t[i].door != 0 : hypotf(t[i].pos[0] - A.player.pos[0], t[i].pos[1] - A.player.pos[1]) > 6000.f) continue;
+            BOT.t = t[i], BOT.have = 1;
+            break;
+        }
         for (u32 i = 0; i < n; i++) { /* optional ones are left; OSK_BOT=2: the last there is (Ralof, not Hadvar) */
             char say[96] = "";
             if (only_mq && !mq_quest(qs, t[i].quest)) continue;
