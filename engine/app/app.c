@@ -13206,7 +13206,9 @@ static void mq_frame(f32 dt) {
         while (k < nspaces && spaces[k] != sp) k++;
         if (k == nspaces && nspaces < OSK_ARRAY_COUNT(spaces)) spaces[nspaces++] = sp;
     }
-    const f32 hard_cap = (4.f + (f32)(nspaces > 1 ? nspaces - 1 : 0)) * MQ_STUCK_S;
+    /* ... and half as long again while he is still getting nearer (down the Animonculory, a step nearer every minute, at
+     * the cap with the last hall in sight: MQ205 80) */
+    const f32 hard_cap = (4.f + (f32)(nspaces > 1 ? nspaces - 1 : 0)) * MQ_STUCK_S * (s_mq_nearer_t < 60.f ? 1.5f : 1.f);
     if (MQ.since > MQ_STUCK_S && (s_mq_nearer_t > 90.f || MQ.since > hard_cap)) {
         const u32 q = mq_current(qs);
         OskQuestTarget t[8];
@@ -13548,6 +13550,12 @@ static void bot_frame(f32 dt) {
             static f32 nopath_t, stall_t, best_pl;
             if (!next || next != puz) puz_t = 0.f, nopath_t = 0.f, stall_t = 0.f, best_pl = 1e30f;
             if (!next) puz = 0;
+            /* a minute given up on one part, another minute for the rest of the way, then at it again (the Tower's
+             * forward lever, given up on for good after one press, MQ205 80 was called stuck 1859 s in) */
+            if (next && next == puz && puz_t >= 120.f) { /* (puz_t counts on below) */
+                puz_t = 0.f, nopath_t = 0.f, stall_t = 0.f, best_pl = 1e30f;
+                OSK_LOGI("mq: puzzle: at %08x again", (unsigned)next);
+            }
             s_mq_puzzling = next && puz_t < 60.f;
             if (next && (puz_t += 1.f) < 60.f) {
                 if (next != puz) OSK_LOGI("mq: puzzle: to %08x (%.0f away)", (unsigned)next,
@@ -13556,9 +13564,21 @@ static void bot_frame(f32 dt) {
                 s_mq_nearer_t = 0.f; /* (working at a puzzle is getting on: walking between its parts too) */
                 const f32 px = pp[0] - A.player.pos[0], py = pp[1] - A.player.pos[1], pl = sqrtf(px * px + py * py);
                 if (pl < 320.f && fabsf(pp[2] - A.player.pos[2]) < 250.f) { /* (arm's reach of a pillar's face, not its middle) */
-                    if ((use_t -= 1.f) <= 0.f) { /* (a turn plays its animation first: a part is busy till then) */
+                    /* (a turn plays its animation first: a part is busy till then, and a press meanwhile counts after
+                     * it: the Tower's armillary went past 5, MQ205 80) */
+                    if (osk_quest_puzzle_hold(qs, next)) {
+                        use_t = fmaxf(use_t, 1.f);
+                        static f32 why_t;
+                        if (s_mq_clock > why_t) {
+                            char why[160];
+                            osk_quest_puzzle_why(qs, why, sizeof why);
+                            why_t = s_mq_clock + 10.f, OSK_LOGI("mq: puzzle: %08x waits (%s)", (unsigned)next, why);
+                        }
+                    } else if ((use_t -= 1.f) <= 0.f) {
                         use_t = 3.f;
-                        OSK_LOGI("mq: puzzle: uses %08x", (unsigned)next);
+                        char why[160];
+                        osk_quest_puzzle_why(qs, why, sizeof why);
+                        OSK_LOGI("mq: puzzle: uses %08x%s%s%s", (unsigned)next, why[0] ? " (" : "", why, why[0] ? ")" : "");
                         osk_quest_activate(qs, next, 0x14u);
                     }
                 } else {

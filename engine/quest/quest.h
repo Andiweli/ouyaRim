@@ -977,6 +977,8 @@ u32 osk_quest_use_pick(OskQuestSys *qs, const OskQuestUseRay *ray, OskQuestUse *
 u32 osk_quest_puzzle_next(OskQuestSys *qs, const f32 pos[3], f32 range, f32 out_pos[3]);
 /* 1 when pressing REF would undo a puzzle part already done (the Tower of Mzark's loaded lexicon stand, a pillar at its answer) */
 int osk_quest_puzzle_hold(OskQuestSys *qs, u32 ref);
+/* the Tower of Mzark's astrolabe parts' states, for a log line (empty when it is not loaded) */
+void osk_quest_puzzle_why(OskQuestSys *qs, char *buf, u32 n);
 /* 1 = the player cannot use it, only its activate parent can (doors and containers too). */
 int osk_quest_parent_only(const OskQuestSys *qs, u32 ref);
 /* A weapon, an arrow or a spell struck a reference that is not an actor: OnHit on its scripts and aliases, its

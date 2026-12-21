@@ -337,30 +337,57 @@ static QNearUse *near_of(OskQuestSys *qs, u32 ref) {
 /* The Tower of Mzark's astrolabe (MQ205 / DA04, Skyrim.esm 000A0334, DA04HubScript): the armillary to position 5 by its
  * forward lever, the hub to 3 by its rotate lever (1..4, round), then its open lever lowers the Elder Scroll; and the scroll
  * itself. Its buttons and the armillary are its script's properties. */
-static u32 astrolabe_next(OskQuestSys *qs, const f32 pos[3], f32 range, f32 out_pos[3]) {
-    const u32 hub = 0x000A0334u;
-    s32 hp = 0, ap = 0;
-    if (!var_of(qs, hub, "currentpos", &hp)) return 0;
-    const OskScriptInst hi = osk_script_instance_find(qs->vm, hub, 0, osk_script_name(qs->vm, "da04hubscript"));
-    const u32 st = hi ? osk_script_instance_state(qs->vm, hi) : OSK_SCR_NONE;
-    u32 want = 0;
-    /* first the blank lexicon into its stand (a DA04 alias): only then do the armillary's buttons come up */
+#define ASTRO_HUB 0x000A0334u
+static u32 state_of(const OskQuestSys *qs, u32 form, u32 aux, const char *script) {
+    const OskScriptInst si = osk_script_instance_find(qs->vm, form, aux, osk_script_name(qs->vm, script));
+    return si ? osk_script_instance_state(qs->vm, si) : OSK_SCR_NONE;
+}
+static int state_is(const OskQuestSys *qs, u32 st, const char *name) {
+    return st != OSK_SCR_NONE && st == osk_script_name(qs->vm, name);
+}
+typedef struct {
+    u32 stand, stand_st, hub_st, arm, arm_st;
+    s32 hp, ap;
+} Astro;
+static int astro_read(OskQuestSys *qs, Astro *o) {
+    memset(o, 0, sizeof *o);
+    o->stand_st = o->hub_st = o->arm_st = OSK_SCR_NONE;
+    if (!var_of(qs, ASTRO_HUB, "currentpos", &o->hp)) return 0;
+    o->hub_st = state_of(qs, ASTRO_HUB, 0, "da04hubscript");
     OskScriptValue sv;
     const u32 sid = osk_script_name(qs->vm, "::lexiconstand_var");
-    u32 stand = 0, stand_st = OSK_SCR_NONE;
-    if (sid != OSK_SCR_NONE && osk_script_form_get_var(qs->vm, hub, 0, sid, &sv) == OSK_OK && sv.type == OSK_SCR_T_OBJECT && sv.aux) {
-        stand = osk_quest_alias_ref(qs, sv.v.u, (u32)sv.aux - 1u);
-        const OskScriptInst si = osk_script_instance_find(qs->vm, sv.v.u, sv.aux, osk_script_name(qs->vm, "da04lexiconstand"));
-        stand_st = si ? osk_script_instance_state(qs->vm, si) : OSK_SCR_NONE;
+    if (sid != OSK_SCR_NONE && osk_script_form_get_var(qs->vm, ASTRO_HUB, 0, sid, &sv) == OSK_OK && sv.type == OSK_SCR_T_OBJECT && sv.aux) {
+        o->stand = osk_quest_alias_ref(qs, sv.v.u, (u32)sv.aux - 1u);
+        o->stand_st = state_of(qs, sv.v.u, sv.aux, "da04lexiconstand");
     }
-    if (st != OSK_SCR_NONE && st == osk_script_name(qs->vm, "opened")) want = obj_of(qs, hub, "::elderscroll_var");
-    else if (stand && stand_st != OSK_SCR_NONE && stand_st == osk_script_name(qs->vm, "empty")) want = stand;
-    else {
-        const u32 arm = obj_of(qs, hub, "::armillary_var");
-        if (!arm || !var_of(qs, arm, "::currentpos_var", &ap)) return 0;
-        want = ap < 5 ? obj_of(qs, arm, "::forwardlever_var") : ap > 5 ? obj_of(qs, arm, "::reverselever_var")
-             : hp != 3 ? obj_of(qs, hub, "::rotatelever_var") : obj_of(qs, hub, "::openlever_var");
-    }
+    o->arm = obj_of(qs, ASTRO_HUB, "::armillary_var");
+    if (o->arm && !var_of(qs, o->arm, "::currentpos_var", &o->ap)) o->arm = 0;
+    if (o->arm) o->arm_st = state_of(qs, o->arm, 0, "da04armillaryscript");
+    return 1;
+}
+/* a button still down (DA04ButtonScript "Closed": its activation blocked) */
+static int button_shut(const OskQuestSys *qs, u32 b) { return b && state_is(qs, state_of(qs, b, 0, "da04buttonscript"), "closed"); }
+static u32 astrolabe_want(OskQuestSys *qs, const Astro *x) {
+    if (state_is(qs, x->hub_st, "opened")) return obj_of(qs, ASTRO_HUB, "::elderscroll_var");
+    /* first the blank lexicon into its stand (a DA04 alias): only then do the armillary's buttons come up */
+    if (x->stand && state_is(qs, x->stand_st, "empty")) return x->stand;
+    if (!x->arm) return 0;
+    const u32 fwd = obj_of(qs, x->arm, "::forwardlever_var"), rev = obj_of(qs, x->arm, "::reverselever_var");
+    if (x->ap < 5) return fwd;
+    if (x->ap > 5) return rev;
+    const u32 rot = obj_of(qs, ASTRO_HUB, "::rotatelever_var"), open = obj_of(qs, ASTRO_HUB, "::openlever_var");
+    /* the armillary opens the rotate lever only as it comes to 5: one that went past and back while the stand was still
+     * busy left it shut (a press in a turn's animation counted after it, MQ205 80): off 5 and back, as a player would */
+    if (button_shut(qs, rot) && state_is(qs, x->stand_st, "loadedclosed")) return fwd;
+    if (x->hp != 3) return rot;
+    /* the open lever comes up only as the hub turns onto 3 with the armillary at 5: round once more */
+    if (button_shut(qs, open)) return rot;
+    return open;
+}
+static u32 astrolabe_next(OskQuestSys *qs, const f32 pos[3], f32 range, f32 out_pos[3]) {
+    Astro x;
+    if (!astro_read(qs, &x)) return 0;
+    const u32 want = astrolabe_want(qs, &x);
     const QNearUse *n = near_of(qs, want);
     if (!n) return 0;
     const f32 dx = n->pos[0] - pos[0], dy = n->pos[1] - pos[1], dz = n->pos[2] - pos[2];
@@ -368,24 +395,39 @@ static u32 astrolabe_next(OskQuestSys *qs, const f32 pos[3], f32 range, f32 out_
     if (out_pos) memcpy(out_pos, n->pos, 12);
     return want;
 }
-
-/* A part a press would undo: the astrolabe's lexicon stand once the lexicon is in it (pressing it again hands the
- * lexicon back and the armillary's buttons go down: the run's own "use the quest target" press did that, MQ205 80) and a
- * pillar already turned to its answer. */
+/* A part a press would undo or that would not take it now: the astrolabe's lexicon stand once the lexicon is in it
+ * (pressing it again hands the lexicon back and the armillary's buttons go down: the run's own "use the quest target"
+ * press did that, MQ205 80); any other astrolabe part while it, the hub, the armillary or the stand is mid-turn (a press
+ * then counts after the turn: the armillary went past 5); a pillar already turned to its answer. */
 int osk_quest_puzzle_hold(OskQuestSys *qs, u32 ref) {
     if (!qs || !qs->vm || !ref) return 0;
-    OskScriptValue sv;
-    const u32 sid = osk_script_name(qs->vm, "::lexiconstand_var");
-    if (sid != OSK_SCR_NONE && osk_script_form_get_var(qs->vm, 0x000A0334u, 0, sid, &sv) == OSK_OK && sv.type == OSK_SCR_T_OBJECT && sv.aux &&
-        osk_quest_alias_ref(qs, sv.v.u, (u32)sv.aux - 1u) == ref) {
-        const OskScriptInst si = osk_script_instance_find(qs->vm, sv.v.u, sv.aux, osk_script_name(qs->vm, "da04lexiconstand"));
-        const u32 st = si ? osk_script_instance_state(qs->vm, si) : OSK_SCR_NONE;
-        return st != OSK_SCR_NONE && st != osk_script_name(qs->vm, "empty");
+    Astro x;
+    if (astro_read(qs, &x)) {
+        if (ref == x.stand) return x.stand_st != OSK_SCR_NONE && !state_is(qs, x.stand_st, "empty");
+        const u32 parts[] = {obj_of(qs, ASTRO_HUB, "::rotatelever_var"), obj_of(qs, ASTRO_HUB, "::openlever_var"),
+                             x.arm ? obj_of(qs, x.arm, "::forwardlever_var") : 0, x.arm ? obj_of(qs, x.arm, "::reverselever_var") : 0};
+        for (u32 i = 0; i < sizeof parts / sizeof parts[0]; i++)
+            if (parts[i] && parts[i] == ref)
+                return state_is(qs, x.hub_st, "busy") || state_is(qs, x.arm_st, "busy") || state_is(qs, x.stand_st, "busy") ||
+                       state_is(qs, state_of(qs, ref, 0, "da04buttonscript"), "busy");
     }
     s32 a = 0, b = 0, c = 0;
     if (var_of(qs, ref, "localstate", &a) && var_of(qs, ref, "solvestate1", &b))
         return a == b || (var_of(qs, ref, "solvestate2", &c) && a == c);
     return 0;
+}
+
+/* the astrolabe's state, for the run's log: "hub 3 ready arm 5 busy stand loadedopened" */
+void osk_quest_puzzle_why(OskQuestSys *qs, char *buf, u32 n) {
+    Astro x;
+    if (!buf || !n) return;
+    buf[0] = 0;
+    if (!qs || !qs->vm || !astro_read(qs, &x)) return;
+#define ST_(v) ((v) != OSK_SCR_NONE ? osk_script_name_str(qs->vm, (v)) : "-")
+    const u32 rot = obj_of(qs, ASTRO_HUB, "::rotatelever_var"), open = obj_of(qs, ASTRO_HUB, "::openlever_var");
+    snprintf(buf, n, "hub %d %s arm %d %s stand %s rotate %s open %s", (int)x.hp, ST_(x.hub_st), (int)x.ap, ST_(x.arm_st), ST_(x.stand_st),
+             ST_(state_of(qs, rot, 0, "da04buttonscript")), ST_(state_of(qs, open, 0, "da04buttonscript")));
+#undef ST_
 }
 
 u32 osk_quest_puzzle_next(OskQuestSys *qs, const f32 pos[3], f32 range, f32 out_pos[3]) {
