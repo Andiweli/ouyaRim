@@ -1180,12 +1180,17 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
       wait until no quest is starting (osk_app_save_settled, 10 s at most), and meanwhile the starts get a loading screen's
       4 ms slice. Chunk CRC is slicing-by-8. HARDWARE (build b29a9155, intro + coc into the inn + console saves): the save
       after the arrival waited for CR01 / WITavern / WIGreeting and serialised in 20.6 ms (was 1116 ms); steady saves 20.2
-      to 20.8 ms, of which the quest chunk is 19.5 ms. HOST: 0.4 ms, half of it the quest chunk's CRC.
+      to 20.8 ms, of which the quest chunk is 19.5 ms (build 3200b342: 5.6 ms of it the chunk's CRC, 84 MB/s with
+      slicing-by-8; ~14 ms the VM blob). HOST: 0.4 ms, half of it the quest chunk's CRC.
     - Saves load back: Vita loadsave.txt ("latest" or a slot, then the delay; vita_usb.py `--file "loadsave.txt=latest 20"`)
       loads by itself with osk_app_load_check on: the state is serialised again and compared with the file chunk by chunk
       ("load check:" lines). osk-sim script: `load FILE`. Found and fixed with it: a script thread saved at the end of its
       function (an empty quest fragment queued, not run) was dropped on load; cart tethers saved `settled` though a load
-      clears it. HOST: 7 saves (interiors, exterior, the intro cart) load back exactly. HARDWARE: see the PR (loadsave runs).
+      clears it. HOST: 7 saves (interiors, exterior, the intro cart) load back exactly. HARDWARE (build 3200b342,
+      run engine_20261221_2041_3200b342_loadsave3): the newest autosave of the run before (slot 66) loaded with QUST, INVT,
+      WITM, LOOT, MAGC, SKIL, PERK, STAT, ACTR, CMBT as saved, the saved cell, 0.00 units from the saved place. (That run
+      used `coc` during the intro's cart ride: the player stays on the cart while in the inn; a test artefact. Its
+      `coc riverwood` did nothing.)
     - Open:
       - NPC spellcasting is not wired: nothing calls osk_actors_set_combat_spells / set_combat_style /
         set_combat_event_callback, so NPC mages (Fellglow's apprentices) fight with their hands. The casting animation
