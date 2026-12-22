@@ -1095,6 +1095,13 @@ u32 osk_nav_request(const f32 from[3], const f32 to[3]) {
     }
     return 0;
 }
+u32 osk_nav_request_marker(const f32 from[3], const f32 to[3]) {
+    const u32 tk = osk_nav_request(from, to);
+    u32 id;
+    f32 on[3];
+    if (tk || !N.ok || locate(to, &id, NULL) || locate_within(to, 256.f, 160.f, &id, NULL, NULL) || !locate_within(to, 256.f, 512.f, &id, NULL, on)) return tk;
+    return osk_nav_request(from, on);
+}
 u32 osk_nav_request_hunt(const f32 from[3], const f32 to[3], int opens) {
     const u32 tk = osk_nav_request(from, to);
     int any = 0;

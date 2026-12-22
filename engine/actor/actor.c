@@ -2793,7 +2793,7 @@ static void move_to(Actor *a, f32 x, f32 y, f32 z) {
     if (a->nav_ticket) { osk_nav_cancel(a->nav_ticket); a->nav_ticket = 0; }
     if (!G.nav_ok) return;
     f32 to[3] = {x, y, z};
-    a->nav_ticket = osk_nav_request(a->pos, to);
+    a->nav_ticket = osk_nav_request_marker(a->pos, to);
     if (a->nav_ticket) { a->path_wait = 1; G.stats.nav_requests++; }
 }
 
