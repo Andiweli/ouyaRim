@@ -452,7 +452,7 @@ typedef struct OskDress {
     u32 worn[OSK_DRESS_WORN][4]; /* as the mesh entries of 'NPCA': key lo, key hi, biped slots, ARMA */
     u32 held[OSK_DRESS_HELD][4]; /* as 'ATTA': key lo, key hi, bone, WEAP / ARMO / AMMO */
     u32 worn_n, held_n, covered;
-    u32 weapon, shield, ammo;
+    u32 weapon, shield, ammo, staff;
 } OskDress;
 /* Is there a weapon or something to wear among its levelled items? */
 int osk_items_levelled_gear(u32 npc);

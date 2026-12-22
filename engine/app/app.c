@@ -3014,6 +3014,7 @@ static void app_add_dynamic(u32 ref, u32 base) { osk_actors_add_dynamic(ref, app
 
 static void cb_npc_hit_player(void *user, u32 ref);
 static void cb_combat_event(void *user, u32 ref, u32 ev, u32 form, const f32 pos[3]);
+static void cb_actor_arrows(u32 ammo, u64 *quiver, u64 *arrow);
 static void cb_actor_event(void *user, u32 ref, const char *e, const f32 pos[3]);
 static void cb_dragon(void *user, u32 ref, u32 ev, const f32 pos[3], const f32 dir[3]); /* T-CHARS4 */
 static void cb_skill_notify(const char *text, const OskSkillEvent *e); /* T-SKILLS: HUD skill increase */
@@ -3308,6 +3309,7 @@ static void combat_init(void) {
     osk_actors_set_attack_callback(cb_npc_hit_player, NULL);
     osk_actors_set_door_callback(cb_hunt_door, NULL);
     osk_actors_set_combat_event_callback(cb_combat_event, NULL);
+    osk_actors_set_arrows_fn(cb_actor_arrows);
     osk_actors_set_dragon_callback(cb_dragon, NULL);
     osk_actors_set_dragon_landing_fn(cb_dragon_landing, NULL);
     char path[512], buf[64];
@@ -4943,6 +4945,13 @@ static u64 cb_arrow_mesh(u32 ammo, OskRecAmmo *a) {
     memset(a, 0, sizeof *a);
     return ammo && osk_rec_lookup_row(&CB.ammo, ammo, a, sizeof *a) && osk_rec_lookup_row(&CB.proj, a->projectile, &p, sizeof p) && p.model_key &&
                    osk_assets_find(p.model_key, NULL) ? p.model_key : CB_ARROW_MESH;
+}
+/* The arrows an archer has on its back and on the string. */
+static void cb_actor_arrows(u32 ammo, u64 *quiver, u64 *arrow) {
+    OskRecAmmo a;
+    OskItemInfo it;
+    *arrow = cb_arrow_mesh(ammo, &a);
+    *quiver = osk_items_get(ammo, &it) && it.model_key && osk_assets_find(it.model_key, NULL) ? it.model_key : 0;
 }
 static void cb_npc_looses(const OskCombatant *c, u32 i, const f32 to[3], f32 up) {
     const f32 *p = CB.caps[i].feet;

@@ -2352,7 +2352,8 @@ static void npc_book_build(NpcBook *b, u32 npc) {
     }
     if (b->staff && osk_magic_load_ench(&M.data, b->staff, &t)) {
         u8 fl = 0;
-        if (npc_spell_kind(&t, &fl) == OSK_ASPELL_ATTACK) npc_book_add(b, &t, OSK_ASPELL_STAFF, fl & (u8)~OSK_ASPELL_F_LEFT, have ? &st : NULL);
+        const int kind = npc_spell_kind(&t, &fl);
+        if (kind >= 0) npc_book_add(b, &t, kind == OSK_ASPELL_ATTACK ? OSK_ASPELL_STAFF : kind, (fl & (u8)~OSK_ASPELL_F_LEFT) | OSK_ASPELL_F_STAFF, have ? &st : NULL);
     }
     b->ready = 1;
     if (b->n) OSK_LOGI("magic: %08x (level %.0f) fights with %u spells%s", (unsigned)b->ref, (double)level, (unsigned)b->n, b->staff ? " and a staff" : "");
@@ -2547,7 +2548,7 @@ static void npc_magic_frame(f32 dt) {
     for (u32 j = 0; j < M.fcap_n && M.fcaps && at_n < 16; j++) {
         const OskCombatant *o = osk_combatant_get(M.fcap_ref[j]);
         OskActorCast ac;
-        if (o && o->target == 2 && o->foe && osk_actors_casting(o->ref_id, &ac) && ac.kind == OSK_ASPELL_ATTACK) cast_at[at_n++] = o->foe;
+        if (o && o->target == 2 && o->foe && osk_actors_casting(o->ref_id, &ac) && (ac.kind == OSK_ASPELL_ATTACK || ac.kind == OSK_ASPELL_STAFF)) cast_at[at_n++] = o->foe;
     }
     for (u32 i = 0; i < M.fcap_n && M.fcaps; i++) {
         const u32 ref = M.fcap_ref[i];

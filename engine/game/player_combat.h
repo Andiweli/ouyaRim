@@ -9,6 +9,7 @@
 #ifndef OSK_GAME_PLAYER_COMBAT_H
 #define OSK_GAME_PLAYER_COMBAT_H
 
+#include "game/bow_rig.h"
 #include "combat/combat.h"
 #include "game/perks.h"
 #include "game/player.h"
@@ -183,20 +184,9 @@ static inline f32 osk_pcombat_reach(const OskPlayerCombat *pc, const OskCombatGm
 }
 
 /* Drawing a bow: the whole way in fBowDrawTime, at the weapon's speed; not let go before fArrowBowMinTime, and no
- * weaker than fArrowMinPower. (The game's own settings.) */
-#define OSK_BOW_DRAW_S 1.6667f
+ * weaker than fArrowMinPower. (The game's own settings.) The moments of the clips: bow_rig.h. */
 #define OSK_BOW_MIN_S 0.8f
 #define OSK_BOW_MIN_POWER 0.35f
-/* The game's behaviour graph (1hm_behavior, Bow_AttackRootBehavior) over the Bow_DrawLight clip, whose time action_t of
- * OSK_BODY_ACT_BOW_DRAW is: the arrow is taken and put on the string at the clip's own speed (twice it with Quick Shot),
- * then the string is pulled at the weapon's. It is let go from InitiateWinBegin on (a button let go before is remembered),
- * and AttackWinStart of the release takes the next press. */
-#define OSK_BOW_ARROW_S 0.3f   /* arrowAttach */
-#define OSK_BOW_NOCKED_S 0.8f  /* bowDrawStart */
-#define OSK_BOW_LET_GO_S 1.0f  /* InitiateWinBegin */
-#define OSK_BOW_FLIES_S 0.0333f /* Bow_Release arrowRelease; crouched and in the first person 0.0667 */
-#define OSK_BOW_FLIES_LATE_S 0.0667f
-#define OSK_BOW_AGAIN_S 0.58f  /* Bow_Release AttackWinStart */
 static inline int osk_pcombat_drawing(const OskPlayerCombat *pc) {
     return pc->action == OSK_BODY_ACT_BOW_DRAW || pc->action == OSK_BODY_ACT_BOW_HOLD;
 }

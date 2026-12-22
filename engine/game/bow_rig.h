@@ -12,6 +12,18 @@
 extern "C" {
 #endif
 
+/* The game's behaviour graph (1hm_behavior, Bow_AttackRootBehavior) over the Bow_DrawLight clip, whose time action_t of
+ * OSK_BODY_ACT_BOW_DRAW is: the arrow is taken and put on the string at the clip's own speed (twice it with Quick Shot),
+ * then the string is pulled at the weapon's. It is let go from InitiateWinBegin on (a button let go before is remembered),
+ * and AttackWinStart of the release takes the next press. */
+#define OSK_BOW_ARROW_S 0.3f   /* arrowAttach */
+#define OSK_BOW_NOCKED_S 0.8f  /* bowDrawStart */
+#define OSK_BOW_LET_GO_S 1.0f  /* InitiateWinBegin */
+#define OSK_BOW_FLIES_S 0.0333f /* Bow_Release arrowRelease; crouched and in the first person 0.0667 */
+#define OSK_BOW_FLIES_LATE_S 0.0667f
+#define OSK_BOW_AGAIN_S 0.58f  /* Bow_Release AttackWinStart */
+#define OSK_BOW_DRAW_S 1.6667f /* bowDrawn */
+
 /* What the string does. The clips keep time with the archer's own (Bow_DrawLight, Bow_IdleDrawn, Bow_Release). */
 typedef enum OskBowState {
     OSK_BOW_REST = 0,

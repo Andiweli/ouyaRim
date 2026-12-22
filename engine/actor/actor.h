@@ -424,7 +424,8 @@ enum {
 enum { OSK_ASPELL_F_CONC = 1,   /* concentration: held (Flames, Sparks, Healing, wards) */
        OSK_ASPELL_F_SELF = 2,   /* delivered on the caster (MRh_Self* clips) */
        OSK_ASPELL_F_LEFT = 4,   /* goes in the left hand (ETYP LeftHand, or the right one is busy) */
-       OSK_ASPELL_F_WARD = 8 }; /* a ward (MRh_WardCharge clips) */
+       OSK_ASPELL_F_WARD = 8,   /* a ward (MRh_WardCharge clips) */
+       OSK_ASPELL_F_STAFF = 16 }; /* out of the staff in its hand (Stf* clips); OSK_ASPELL_STAFF is one that attacks */
 typedef struct OskActorSpell {
     u32 form;                /* SPEL / SCRL / WEAP (staff) */
     f32 base_cost;           /* SPIT cost (magicka; 0 for scrolls/staves) */
@@ -733,6 +734,9 @@ typedef void (*OskActorRefStateFn)(void *user, u32 ref_id, OskActorRefState *out
 void osk_actors_set_ref_state_fn(OskActorRefStateFn fn, void *user);
 /* 1 = a quest has something for this one to do here: his daily schedule does not take him elsewhere meanwhile. Asked only as
  * he would leave. */
+/* What an AMMO looks like on an archer's back and on the string (mesh keys, 0 none). Set before the first actor is there. */
+typedef void (*OskActorArrowsFn)(u32 ammo, u64 *quiver, u64 *arrow);
+void osk_actors_set_arrows_fn(OskActorArrowsFn fn);
 void osk_actors_set_held_fn(int (*fn)(void *user, u32 ref), void *user);
 /* Who the game already counts among the dead (placed bodies, killed long ago): they lie where they are. */
 void osk_actors_set_dead_fn(int (*fn)(u32 ref_id));

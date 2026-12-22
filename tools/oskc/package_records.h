@@ -13,7 +13,7 @@ struct Stats {
     int packs = 0, templates = 0, with_conditions = 0, quest_owned = 0, alias = 0, static_false = 0;
     int proc_count[13] = {};
     int sched_actors = 0, sched_entries = 0, sched_moving = 0, entries_unresolved = 0, entries_stay = 0;
-    int doors = 0, attach_npcs = 0, attach_shields = 0, attach_meshes = 0;
+    int doors = 0, attach_npcs = 0, attach_shields = 0, attach_staffs = 0, attach_meshes = 0;
 };
 
 // Appends 'PACK', 'ASCH', 'ADOR', 'ATTA' payloads + report text to `actors` (which must already hold the ACHR

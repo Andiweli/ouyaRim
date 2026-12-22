@@ -163,7 +163,7 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
     std::unordered_map<u32, Lvli> lvli;
     std::unordered_map<u32, std::pair<f32, f32>> style;    // CSTY: how much a melee / a ranged weapon is liked
     std::unordered_map<u32, std::array<u8, 3>> cls;        // CLAS: weights of One-handed, Two-handed, Archery
-    struct Weap { std::string model; u8 anim = 0; u16 damage = 0; };
+    struct Weap { std::string model; u8 anim = 0; u16 damage = 0; bool magic = false; };
     std::unordered_map<u32, Weap> weaps;
     std::unordered_map<u32, f32> ammo, armor;              // AMMO damage; ARMO rating
     RecordData d;
@@ -261,6 +261,7 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
             if (!w.model.empty()) w.model = esm::normalize_asset_path(w.model, "meshes/");
             if (const Subrecord *s = d.find(tag("DNAM")); s && s->size >= 1) w.anim = s->data[0];
             if (const Subrecord *s = d.find(tag("DATA")); s && s->size >= 10) w.damage = rd16(s->data + 8);
+            w.magic = d.find(tag("EITM")) != nullptr;
             weaps[r.form_id] = std::move(w);
         } else if (t == tag("AMMO")) {
             if (const Subrecord *s = d.find(tag("DATA")); s && s->size >= 12) ammo[r.form_id] = rdf(s->data + 8);
@@ -622,9 +623,10 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
         case 5: case 6: return "WeaponBack";
         case 7: return "WeaponBow";
         case 9: return "WeaponCrossBow";
-        default: return nullptr;  // hand-to-hand, staff (held, no sheath node)
+        default: return nullptr;  // hand-to-hand, staff (in the hand or not there: no sheath node)
         }
     };
+    auto is_staff = [](const Weap &w) { return w.anim == 8 && w.magic && !w.model.empty(); };
     // What an item or levelled list gives (the rules of engine/inventory/loot.c, rolled once and for good): "use all"
     // (0x4) gives every entry up to the level, others one of them, of the highest level only without 0x1.
     std::function<void(u32, u32, u32, int, std::vector<u32> &)> give = [&](u32 form, u32 seed, u32 level, int depth, std::vector<u32> &to) {
@@ -646,12 +648,12 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
     std::function<void(u32)> loot_meshes = [&](u32 form) {
         if (!loot_seen.insert(form).second) return;
         if (auto it = lvli.find(form); it != lvli.end()) for (auto &e : it->second.entries) loot_meshes(e.second);
-        else if (auto w = weaps.find(form); w != weaps.end() && !w->second.model.empty() && bone_for(w->second.anim)) att_meshes.insert(w->second.model);
+        else if (auto w = weaps.find(form); w != weaps.end() && !w->second.model.empty() && (bone_for(w->second.anim) || is_staff(w->second))) att_meshes.insert(w->second.model);
         else if (auto sh = A.shields.find(form); sh != A.shields.end()) att_meshes.insert(sh->second);
     };
     // The weapon someone fights with. Inventory, combat style and class may come from an NPC_ a levelled list picked: most
     // bandits, soldiers, guards and forsworn are a placeholder in front of one.
-    struct Held { u32 weapon = 0, shield = 0, ammo = 0; };
+    struct Held { u32 weapon = 0, shield = 0, ammo = 0, staff = 0; };
     auto held_by = [&](u32 npc) -> Held {
         auto own = npcs.find(npc);
         if (own == npcs.end()) return {};
@@ -673,6 +675,7 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
             if (it == npcs.end()) break;
             st = &it->second;
         }
+        u32 staff = 0;
         for (u32 level : {st->level, std::max(st->level, inv.level)}) {  // (lists that start at the picked one's level)
             std::vector<u32> items;
             for (u32 f : inv.items) give(f, npc, level, 0, items);
@@ -680,6 +683,7 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
             u32 best[2] = {0, 0};  // melee, ranged: the one that hurts most, the first of equals
             for (u32 f : items) {
                 auto w = weaps.find(f);
+                if (w != weaps.end() && !staff && is_staff(w->second)) staff = f;
                 if (w == weaps.end() || w->second.model.empty() || !bone_for(w->second.anim)) continue;
                 u32 &b = best[w->second.anim == 7 || w->second.anim == 9];
                 if (!b || w->second.damage > weaps[b].damage) b = f;
@@ -688,6 +692,7 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
             Held h;
             h.weapon = best[bow] ? best[bow] : best[!bow];
             if (!h.weapon) continue;
+            h.staff = staff;
             // a shield goes with a one-handed weapon, arrows or bolts with a bow; the best of each, the first of equals
             const u8 a = weaps[h.weapon].anim;
             const std::unordered_map<u32, f32> *with = a >= 1 && a <= 4 ? &armor : a == 7 || a == 9 ? &ammo : nullptr;
@@ -698,7 +703,7 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
                     if (auto it = with->find(f); it != with->end() && (!to || it->second > top)) to = f, top = it->second;
             return h;
         }
-        return {};
+        return {0, 0, 0, staff};
     };
     std::vector<u32> armed;
     for (u32 i = 0; i < ah->count; i++)
@@ -724,10 +729,14 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
         }
         const Held held = held_by(npc);
         const u32 best = held.weapon;
-        if (!best) continue;
-        const Weap &w = weaps[best];
-        u64 k = osk_path_key(w.model.c_str());
-        std::vector<u32> flat = {(u32)k, (u32)(k >> 32), osk_anim_name_hash(bone_for(w.anim)), best};
+        if (!best && !held.staff) continue;
+        std::vector<u32> flat;
+        if (best) {
+            const Weap &w = weaps[best];
+            u64 k = osk_path_key(w.model.c_str());
+            flat = {(u32)k, (u32)(k >> 32), osk_anim_name_hash(bone_for(w.anim)), best};
+            att_meshes.insert(w.model);
+        }
         // the shield of the inventory (an outfit's is in the look)
         if (held.shield && !(A.look_slots[npc] & 0x200u)) {
             const std::string &m = A.shields[held.shield];
@@ -737,8 +746,14 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
             S.attach_shields++;
         }
         if (held.ammo) flat.insert(flat.end(), {0u, 0u, 0u, held.ammo});  // what the bow shoots: nothing to see
+        if (held.staff) {  // no node to hang from: in the hand while it is used
+            const std::string &m = weaps[held.staff].model;
+            const u64 sk = osk_path_key(m.c_str());
+            flat.insert(flat.end(), {(u32)sk, (u32)(sk >> 32), 0u, held.staff});
+            att_meshes.insert(m);
+            S.attach_staffs++;
+        }
         att_t.add(npc, att_t.list(flat, 4));
-        att_meshes.insert(w.model);
         S.attach_npcs++;
     }
     for (u32 npc : A.gear) {  // what the game may give the people it picks from levelled lists
@@ -794,8 +809,8 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
     appendf(rep, "\nASCH: %d scheduled actors (%d move between cells or > 1024 u), %d entries (%d stay), %d unresolved entries dropped\n",
             S.sched_actors, S.sched_moving, S.sched_entries, S.entries_stay, S.entries_unresolved);
     appendf(rep, "ADOR: %d door links (cells used by schedules: %zu); XTEL doors in load order %zu\n", S.doors, used_cells.size(), doors.size());
-    appendf(rep, "ATTA: %d NPC looks with a sheathed weapon (%d also with a shield of their inventory); %d static attachment meshes (weapons + NPCA shields) -> "
-            "actors_static_needed.txt\n", S.attach_npcs, S.attach_shields, S.attach_meshes);
+    appendf(rep, "ATTA: %d NPC looks with a sheathed weapon (%d also with a shield of their inventory, %d with a staff); %d static attachment meshes (weapons + NPCA shields) -> "
+            "actors_static_needed.txt\n", S.attach_npcs, S.attach_shields, S.attach_staffs, S.attach_meshes);
     if (stats_out) *stats_out = S;
     return true;
 }

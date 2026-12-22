@@ -90,8 +90,9 @@ OPTIONAL_STAGES = ["pvs"]
 #   tails: a new stage (tails.osk, 1.2 MB: the beast races' tail clips).
 #   player v5 (bows.osk: bows that bend; player_moves.osk: the first-person clips of staffs, of a bow while sneaking and of
 #   striking with it).
+#   records v11 / actors v8 (the staffs people hold, ATTA, and their models in actors_static.osk).
 #   navmesh v2 (33 meshes with a corner no triangle uses were left out, the whole of Ustengrav's first level among them).
-STAGE_FORMAT = {"env": 2, "records": 10, "scripts": 3, "doors": 6, "questai": 7, "actors": 7, "player": 5, "meshes": 6, "world": 3,
+STAGE_FORMAT = {"env": 2, "records": 11, "scripts": 3, "doors": 6, "questai": 7, "actors": 8, "player": 5, "meshes": 6, "world": 3,
                 "world2": 4, "lodblk": 2, "anims": 4, "collision": 5, "effects": 6, "ui": 3, "audio": 5, "voices": 4,
                 "occmesh": 3, "physics": 5, "navmesh": 2}
 
