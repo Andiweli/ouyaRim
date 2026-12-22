@@ -1835,7 +1835,6 @@ static thread_local std::vector<u8> t_ssc, t_csnd;
 static bool convert_sound(const esm::LoadOrder &lo) {
     t_snd = oskaud::read_sound_records(lo);
     ossc::Options opt;
-    opt.worlds = {{0x80, -4, -4, 4, 4}};
     opt.footstep_set = 0x40;
     t_ssc = ossc::build(lo, opt, nullptr);
     t_csnd = combatsnd::build(lo, nullptr);
