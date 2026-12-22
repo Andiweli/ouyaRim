@@ -1756,6 +1756,7 @@ int osk_app_activate(void) {
  * tries in one main-quest run) answers the player's OnActivate with Activate(player, true), which goes through. */
 static OskDoorLink s_door_held;
 static f32 s_door_held_t;
+static struct { u32 ref, n; } s_door_barred; /* the door that did not open last, and how often (for the test player) */
 static int s_door_default; /* door_go_ex: the scripts have had it, through */
 static int s_door_arrival; /* through a door: where it lets him out (s_door_out) holds the auto doors there (door_auto) */
 static f32 s_door_out[3];
@@ -1777,6 +1778,8 @@ static int door_go_ex(const OskDoorLink *l, int is_auto) {
             /* the scripts may still let the player through (Activate(player, true)): qcb_default_activate */
             s_door_held = *l, s_door_held_t = 3.f;
             OSK_LOGI("app: door %08x: activation blocked", (unsigned)l->ref_form_id);
+            if (l->ref_form_id != s_door_barred.ref) s_door_barred.ref = l->ref_form_id, s_door_barred.n = 0;
+            if (!is_auto) s_door_barred.n++;
             return 0;
         }
         /* out of a locked place: the door is unlocked behind them, but where the owner's hours lock it, it stays so */
@@ -13712,7 +13715,23 @@ static void mq_frame(f32 dt) {
             }
         }
     }
-    if (MQ.fight_t > 150.f) {
+    /* a bystander who cannot die and has been down once (Tonilia and Vex in the Ragged Flagon, caught by a blow meant for
+     * a Thalmor soldier, MQ203 10: they got up again and again for 600 s and the run stood there): left alone soon. Not
+     * the one the quest is about (Tsun, Alduin). */
+    f32 fight_max = 150.f;
+    {
+        const u32 foe = bot_foe();
+        const OskCombatant *fc = foe ? osk_combatant_get(foe) : NULL;
+        if (fc && qs && foe != BOT.t.alias_ref && foe != 0x00045921u && (osk_quest_actor_protection(qs, foe) & OSK_QACT_ESSENTIAL)) {
+            int down = 0, dragon = 0;
+            for (u32 k = 0; k < CB.cap_n; k++) dragon |= CB.cap_ref[k] == foe && CB.cap_dragon[k];
+            for (u32 k = 0; k < OSK_ARRAY_COUNT(s_mq_beaten.ref); k++) down |= s_mq_beaten.ref[k] == foe;
+            if (dragon) down = 0;
+            else if (!down && fc->av.essential_down) s_mq_beaten.ref[s_mq_beaten.n++ % OSK_ARRAY_COUNT(s_mq_beaten.ref)] = foe, down = 1;
+            if (down) fight_max = 25.f;
+        }
+    }
+    if (MQ.fight_t > fight_max) {
         /* the one that holds him first: another a room off took the help, and a Falmer he could not reach held him in
          * Alftand for 25 minutes (MQ205 80) */
         const u32 holds = bot_foe();
@@ -13969,7 +13988,9 @@ static void mq_frame(f32 dt) {
     static u32 tried_door;
     static f32 tried_at[3];
     /* the way's door could not be used (carried to it once already and still here 150 s later): to the target itself */
-    const int door_failed = tried_door && go->door == tried_door && hypotf(tried_at[0] - A.player.pos[0], tried_at[1] - A.player.pos[1]) < 600.f;
+    const int barred = go->door && s_door_barred.ref == go->door && s_door_barred.n > 60u; /* (one that opens from the other side only:
+                                                                                           * the Ratway's upper one, 900 s) */
+    const int door_failed = barred || (tried_door && go->door == tried_door && hypotf(tried_at[0] - A.player.pos[0], tried_at[1] - A.player.pos[1]) < 600.f);
     const int routed = go->in_player_space && !door_failed;
     if (routed) memcpy(p, go->pos, 12), w = DR.interior ? 0 : DR.cur_world, c = DR.interior ? DR.interior_cell : 0;
     else if (!(go->alias_ref && script_ref_place(go->alias_ref, p, &w, &c))) memcpy(p, go->pos, 12), w = go->world, c = go->cell;
@@ -14000,6 +14021,7 @@ static void mq_frame(f32 dt) {
     f32 front[3];
     const int at_front = routed && go->door && osk_quest_door_front(qs, go->door, front) && hypotf(front[0] - p[0], front[1] - p[1]) < 600.f;
     if (at_front) at[0] = front[0], at[1] = front[1], at[2] = front[2] + 10.f;
+    s_door_barred.n = 0;
     if (routed) tried_door = go->door, memcpy(tried_at, at, 12);
     else if (door_failed) OSK_LOGW("mq: DOOR %08x on the way to %s could not be used: to the target itself", (unsigned)go->door, osk_quest_edid(qs, go->quest)), tried_door = 0;
     MQ.travels++, MQ.travel_t = 20.f, MQ.best_t = 0.f, MQ.best = 1e30f, s_mq_nearer_t = 0.f; /* (carried on: a fresh start, MQ205 80
