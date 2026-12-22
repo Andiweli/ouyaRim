@@ -1914,6 +1914,7 @@ static int door_update(const OskInput *in, f32 dt) {
  * 2-5 s of objects, low mips and normal maps (lighting) streaming in (HARDWARE capture 2026-12-09). */
 #define ARRIVAL_VISUAL_FRAMES 4u
 #define ARRIVAL_MIP_WAIT_S 1.2f
+#define ARRIVAL_FAR_WAIT_S 2.5f
 #define DOOR_VISUAL_TIMEOUT_S 4.f
 static int arrival_visual_ready(u64 solid_elapsed_us) {
     const OskWorldStats *ws = osk_world_stats();
@@ -1921,7 +1922,9 @@ static int arrival_visual_ready(u64 solid_elapsed_us) {
      * Give high-res mip upgrades up to ARRIVAL_MIP_WAIT_S (1.2 s) after solid so foreground textures arrive
      * sharp before fade-in without blocking 4-8 seconds on a single distant low-mip edge texture! */
     int mips_ok = ws->refs_low_mip == 0 || solid_elapsed_us >= (u64)(ARRIVAL_MIP_WAIT_S * 1e6f);
-    int ok = ws->scene_complete && ws->refs_placeholder == 0 && ws->refs_wait_tex == 0 && mips_ok;
+    /* the land and mountains far off too: out of Skuldafn's temple the trees of the slopes stood in the sky for a second */
+    const int far_ok = ws->lod_waiting == 0 || solid_elapsed_us >= (u64)(ARRIVAL_FAR_WAIT_S * 1e6f);
+    int ok = ws->scene_complete && ws->refs_placeholder == 0 && ws->refs_wait_tex == 0 && mips_ok && far_ok;
     DR.visual_frames = ok ? DR.visual_frames + 1u : 0u;
     return DR.visual_frames >= ARRIVAL_VISUAL_FRAMES;
 }
@@ -1944,7 +1947,7 @@ static void door_loading_check(void) {
             if (timeout)
                 OSK_LOGW("app: arrival not fully loaded after %.0f s (collision: %u cells, %u meshes waiting, %u being read, %u times no room, %u KB in blocks of their own)",
                          (double)DOOR_LOAD_TIMEOUT_S, scol_pending_cells(), SC.waiting, SC.inflight, SC.budget_stalls, s_scol_own >> 10);
-            else if (!visual) OSK_LOGW("app: arrival scene still streaming after %.0f s solid", (double)DOOR_VISUAL_TIMEOUT_S);
+            else if (!visual) OSK_LOGW("app: arrival scene still streaming after %.0f s solid (%u objects, %u far blocks, %u without texture)", (double)DOOR_VISUAL_TIMEOUT_S, osk_world_stats()->refs_pending, osk_world_stats()->lod_waiting, osk_world_stats()->refs_wait_tex);
             OSK_LOGI("app: arrival ready in %u ms (solid after %u ms, static collision %u instances)", (unsigned)DR.last_load_ms,
                      (unsigned)(DR.solid_us ? (DR.solid_us - DR.load_start_us) / 1000u : DR.last_load_ms), (unsigned)SC.instances);
             DR.solid_us = 0;
@@ -9186,6 +9189,7 @@ static void qg_directives(f32 dt) {
         ad.drawn = d[i].drawn && !ad.unarmed;
         ad.sneaks = d[i].sneaks != 0;
         ad.tied = d[i].tied != 0;
+        if (d[i].proc >= 8 && d[i].proc <= 10 && !ad.tied) ad.seat = d[i].target; /* sit, sleep, eat: there */
         { /* walk to where the quest has it (its logical position follows the package), else the package goal */
             f32 lp[3], lr[3];
             u32 lw = 0, lc = 0;
@@ -15046,6 +15050,39 @@ static void player_no_clip(const OskInput *in, f32 dt) {
     osk_player_place(&A.player, p, A.camera.yaw);
 }
 
+/* The stick is pushed and the player does not move at all: once each time, what holds him goes to the log. */
+static void player_held_log(const OskInput *in, int frozen, f32 dt) {
+    static f32 at[3], t;
+    static int told;
+    const f32 d = fabsf(A.player.pos[0] - at[0]) + fabsf(A.player.pos[1] - at[1]) + fabsf(A.player.pos[2] - at[2]);
+    memcpy(at, A.player.pos, 12);
+    if (!in || in->lx * in->lx + in->ly * in->ly < 0.36f || d > 0.05f || dt <= 0.f) { t = 0.f, told = 0; return; }
+    if ((t += dt) < 0.8f || told) return;
+    told = 1;
+    if (!frozen && !QG.riding && !s_mount.active && !s_sit.active && !(QG.controls & OSK_QCTL_MOVEMENT) && !QG.ai_driven && !QG.on_block &&
+        !osk_dialogue_active() && !CB.pc.dead && !A.snap_pending) {
+        const f32 cs = cosf(A.settings.max_slope);
+        if (!osk_player_caught(&A.player, A.col, cs)) return; /* (he only pushes against a wall) */
+        const f32 was[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2]};
+        if (osk_player_free(&A.player, A.col, A.camera.yaw + atan2f(in->lx, in->ly), cs)) {
+            OSK_LOGW("player: caught at (%.0f %.0f %.0f), freed to (%.0f %.0f %.0f)", (double)was[0], (double)was[1], (double)was[2], (double)A.player.pos[0],
+                     (double)A.player.pos[1], (double)A.player.pos[2]);
+            return;
+        }
+    }
+    char hits[160] = "";
+    int n = 0;
+    for (int k = 0; k < 8 && A.col; k++) { /* what stands round him, knee and chest high */
+        const f32 w = 0.7853982f * (f32)k, o[3] = {at[0], at[1], at[2] + (k & 1 ? 90.f : 40.f)}, dir[3] = {sinf(w), cosf(w), 0.f};
+        OskRayHit h;
+        u32 base = 0;
+        if (osk_collision_raycast(A.col, o, dir, 60.f, &h) && n < 120) n += snprintf(hits + n, sizeof hits - (size_t)n, " %d:%08x@%.0f", k * 45, (unsigned)hit_ref(&h, &base), (double)h.distance);
+    }
+    OSK_LOGW("player: does not move at (%.0f %.0f %.0f), stick %.1f %.1f: frozen %d riding %d mount %d sit %d controls %x driven %d block %d talk %d dead %d walk %d; ground %d wedged %d blocked %d sneak %d burden %d dash %.1f, land %d;%s",
+             (double)at[0], (double)at[1], (double)at[2], (double)in->lx, (double)in->ly, frozen, QG.riding, s_mount.active, s_sit.active, (unsigned)QG.controls,
+             QG.ai_driven, QG.on_block, osk_dialogue_active(), CB.pc.dead, QG.walk, A.player.grounded, A.player.wedged, A.player.blk_valid, A.player.sneaking,
+             A.player.overencumbered, (double)A.player.dash_t, A.snap_pending, hits);
+}
 static int s_undrawn; /* nobody sees this frame (the Vita's ffwd.txt): what only serves its picture is left out */
 void osk_app_undrawn(int on) { s_undrawn = on; }
 const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
@@ -15215,6 +15252,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
             f32 vs[3];
             A.camera.sitting = (u8)(s_mount.active || s_sit.active || (osk_quest_app_sys() && osk_quest_player_vehicle(osk_quest_app_sys(), vs)));
         }
+        player_held_log(in, frozen, dt);
         osk_camera_update(&A.camera, &A.player, A.col, dt);
     } else if (s_rm_cam) {
         /* T-CHARGEN: no input reaches the player, but it keeps falling to the ground and idling (a never-grounded

@@ -3605,7 +3605,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     st->cells_tested = st->cells_culled = st->cells_inside = st->cells_ring_hidden = 0;
     st->refs_tested = st->refs_visible = st->refs_culled_frustum = st->refs_culled_size = st->refs_pending = 0;
     st->draws = st->draws_overflow = st->draws_terrain = st->draws_lod = st->lod_culled = st->draws_emit = st->billboards = 0;
-    st->lod_cut_draws = 0;
+    st->lod_cut_draws = st->lod_waiting = 0;
     W.stats.refs_shaded = 0;
     st->batches_tested = st->batches_visible = st->batch_draws = st->batch_lod = st->refs_batched = 0;
     st->refs_placeholder = st->refs_wait_tex = st->refs_low_mip = st->refs_fading = st->refs_range_fading = 0;
@@ -4002,6 +4002,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                 continue;
             }
         }
+        st->lod_waiting += !osk_res_mesh_gpu(la->mesh) && osk_res_state(la->mesh) != OSK_RES_FAILED;
         u32 before = out->count;
         emit_mesh(out, la->mesh, la->world, dist, v, (u8)le->level, NULL, 0, 0, 0);
         if (la->cut_on) {
@@ -4819,6 +4820,10 @@ static f32 light_cone(const OskWorldCell *c, const OskCellLightExt *x, f32 dir[3
     if (!(l > 1e-6f)) return 0.f;
     for (int a = 0; a < 3; a++) dir[a] = -w[a * 4] / l;
     f32 fov = x->fov + x->fov_offset;
+    /* A slanted beam this wide (four lamps, the torch before Helgen Keep's fire among them) is drawn as a lamp that shines all
+     * round: the programs that know beams are more than twice as long, and it reaches most of the room (HARDWARE, at that
+     * fire: 15.5 -> 16.9 ms of GPU time). */
+    if (fov > 110.f && dir[2] < 0.85f) return 0.f;
     fov = fov < 10.f ? 10.f : fov > 170.f ? 170.f : fov;
     const f32 t = tanf(fov * (0.5f * 3.14159265f / 180.f));
     return (x->falloff_exponent < 3.f ? -1.f : 1.f) / (t * t);

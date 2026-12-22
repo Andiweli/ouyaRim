@@ -1521,6 +1521,10 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
         the view and of the sun map's tile (mesh_runs.txt 0 = off).
       - Tails of Khajiit and Argonians play their own clips (stage `tails`, tails.osk, #102).
       - Data: ~/OpenSK-Vita-data-v15.
+      - HARDWARE, 1a361000 (16:56): the whole main quest from a new game, ffwd 32: MAIN QUEST COMPLETE after 20,394 s of game in 85 minutes,
+        0 forced stages, 75 travels, 5 fight assists, no crash, no error line. Skuldafn from its front door, Whiterun's gate by its guard.
+        Watching it the owner saw nobody sit at the peace council: a directive now names the seat (`OskActorDirective.seat`).
+      - A player wedged between things is freed (`osk_player_caught` / `osk_player_free`); "player: does not move" in the log says what holds him.
       - Spotlights shine where they point (OskFrameView.light_set_dir, OSK_F_POINT_LIGHT_DIR): 36 tilted ones in 28 places shone all
         round before (the Reeking Cave's white walls). Found by comparing the same view in Skyrim LE. The beam is the X axis of the
         reference's matrix; from the lamp's own place along it, the real game shows the round pool in the middle of the picture.

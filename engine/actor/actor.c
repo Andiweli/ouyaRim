@@ -353,7 +353,8 @@ typedef struct Actor {
     f32 q_goal[3], q_radius, q_req[3], q_heading;
     u8 q_tries; /* T-QUEST2: walks started towards the same goal without getting there */
     s8 qi_slot;               /* T-INTROVIS: S->qidle index playing (riding a cart), -1 none */
-    u8 q_still, q_unarmed, q_faces, q_exact, q_tied, q_halt; /* q_halt: told to stop on the way: where he came to a stand will do */
+    u32 q_seat; f32 q_seat_t; /* the furniture his package names, and until he tries it again */
+    u8 q_still, q_unarmed, q_faces, q_exact, q_tied, q_halt, q_sat; /* q_halt: told to stop on the way: where he came to a stand will do */
     s8 tied_slot;          /* the bound hands' clip, -1 */
     f32 turn_v;            /* how fast he is turning (rad/s, + = to his right) */
     u8 q_once, q_loop, q_afoot; /* directive idle clip: one time; goes round; on his feet, not in a vehicle */
@@ -2928,15 +2929,16 @@ static void local_to_world(f32 h, f32 dx, f32 dy, f32 out[2]) {
 }
 
 /* Picks a free furniture marker near `around` for the kinds in mask, reserves it and starts walking there.
- * Owned furniture: prefers the actor's own (XOWN = its NPC). Returns 1 when a marker was taken. */
-static int furn_pick(Actor *a, const f32 around[3], f32 radius, u32 mask, const OskCollisionWorld *col) {
+ * Owned furniture: prefers the actor's own (XOWN = its NPC). only: this reference and no other (0 = any). Returns 1 when a
+ * marker was taken. */
+static int furn_pick(Actor *a, const f32 around[3], f32 radius, u32 mask, u32 only, const OskCollisionWorld *col) {
     if (!G.nav_ok || !mask || !G.sets[a->set].furn) return 0;
     OskNavFurnView fv[64];
     u32 n = osk_nav_furniture(around, radius, mask, fv, 64);
     int best_i = -1, best_m = 0;
     f32 best = 1e30f;
     for (u32 i = 0; i < n; i++)
-        for (u32 m = 0; m < fv[i].furn->marker_count; m++) {
+        for (u32 m = 0; m < fv[i].furn->marker_count && (!only || fv[i].furn->ref == only); m++) {
             const OskNavMarker *mk = &fv[i].markers[m];
             if (reserve_find(fv[i].furn->ref, (u8)m) >= 0) continue;
             int side;
@@ -3070,6 +3072,7 @@ static int furn_update(Actor *a, f32 dt) {
         a->heading = a->furn_heading;
         c = furn_clip(a, FC_LOOP);
         a->furn_t = c ? osk_anim_time(&c->clip, a->furn_t + dt, 1) : 0.f;
+        if (a->q_dir == 1 && a->q_seat && a->q_seat == a->furn_ref) return 1; /* his package's own seat: until it has him elsewhere */
         if (a->furn_timer > 0.f && (a->furn_timer -= dt) <= 0.f) furn_start_exit(a);
         return 1;
     case FS_EXIT:
@@ -4697,6 +4700,16 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         /* Turning in place before walking (MODE_TURN -> MODE_TRAVEL) is part of the walk, not a failed start. */
         const int traveling = a->mode == MODE_TRAVEL || (a->mode == MODE_TURN && a->after_turn == MODE_TRAVEL);
         if (moved) a->q_halt = 0;
+        /* The chair his package names (High Hrothgar's council, MQ302: all of them stood beside theirs). From where he can be
+         * expected to step into it, and he keeps it until the package has him elsewhere. */
+        a->q_seat_t -= dt;
+        const int in_seat = a->q_seat && a->furn_state != FS_NONE && a->furn_ref == a->q_seat;
+        if (in_seat) far = 0;
+        else if (a->q_seat && a->furn_state == FS_NONE && a->q_seat_t <= 0.f && gx * gx + gy * gy < 160.f * 160.f && !a->combat && a->bl_w <= 0.f) {
+            a->q_seat_t = 1.5f;
+            if (furn_pick(a, a->q_goal, 96.f, ~0u, a->q_seat, col)) far = 0;
+        } else if (!a->q_seat && a->q_sat && a->furn_state >= FS_ENTER && a->furn_state < FS_EXIT) furn_start_exit(a), a->q_sat = 0;
+        if (in_seat && a->furn_state >= FS_ENTER) a->q_sat = 1;
         if (!far) a->q_tries = 0;
         if (far && moved) a->q_tries = 0;
         if (far && a->q_tries >= 2 && !moved && !traveling && a->furn_state == FS_NONE) {
@@ -4794,7 +4807,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
                 /* sleep / sit / eat inside: any free bed / seat of the cell (package locations "in cell" resolve to the
                  * entrance door's marker, often far from the beds) */
                 f32 r = need && G.loc.cell ? 1e5f : a->home_radius + 128.f;
-                if (want && furn_pick(a, need && G.loc.cell ? a->pos : a->home, r, mask, col)) break;
+                if (want && furn_pick(a, need && G.loc.cell ? a->pos : a->home, r, mask, 0, col)) break;
             }
             if (!pick_wander(a, col)) { a->timer = 0.5f + rng_f(&a->rng); break; } /* blocked or steep: retry soon */
             a->mode = MODE_WALK;
@@ -9895,6 +9908,7 @@ void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
         if (a->mode == MODE_FACE) a->mode = MODE_IDLE;
     }
     a->q_still = d->still;
+    a->q_seat = d->kind == 1 ? d->seat : 0;
     a->q_unarmed = d->unarmed;
     a->q_drawn = d->drawn;
     a->q_sneak = d->sneaks;

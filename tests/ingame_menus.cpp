@@ -154,10 +154,18 @@ static bool free_again(int presses = 25) { // CIRCLE, or CROSS on a box, is all 
 }
 static bool walks() { // the stick moves the player: the game has the pad
     const IgV3 at = ig_player();
-    for (f32 y : {1.f, -1.f}) {
-        ig_hold(0, 25, 0.f, y);
-        if (ig_dist(at, ig_player()) > 15.f) return true;
+    f32 went[4];
+    int k = 0;
+    for (const auto &d : {std::pair<f32, f32>{0.f, 1.f}, {0.f, -1.f}, {1.f, 0.f}, {-1.f, 0.f}}) {
+        ig_hold(0, 25, d.first, d.second);
+        if ((went[k++] = ig_dist(at, ig_player())) > 15.f) {
+            if (k > 2) ig_note("only sideways: something before and behind the player at (%.0f %.0f %.0f)", (double)at.x, (double)at.y, (double)at.z);
+            return true;
+        }
     }
+    ig_note("stuck at (%.0f %.0f %.0f): %.0f %.0f %.0f %.0f units", (double)at.x, (double)at.y, (double)at.z, (double)went[0], (double)went[1], (double)went[2], (double)went[3]);
+    for (const OskActorState &a : ig_actors())
+        if (a.loaded && std::hypot(a.pos[0] - at.x, a.pos[1] - at.y) < 120.f) ig_note("  %08X at (%.0f %.0f %.0f)%s", (unsigned)a.ref_id, (double)a.pos[0], (double)a.pos[1], (double)a.pos[2], a.dead ? ", dead" : "");
     return false;
 }
 
@@ -295,6 +303,14 @@ void ig_menus(const std::string &data) {
     ig_read_boxes(false);
     ig_console("tgm"); // (mashing the pad starts fights)
     IG_CHECK(ig_travel(0, INN, {0.f, -200.f, 10.f}, 0.f), "in the Sleeping Giant Inn");
+    { // caught in the corner of the bar, against its barrel: he gets out by pushing the stick
+        ig_stand({-1252.f, 131.f, 8.f}, 0.f);
+        const IgV3 in = ig_player();
+        ig_hold(0, 90, 0.f, 1.f);
+        const IgV3 out = ig_player();
+        IG_CHECK(ig_dist(in, out) > 8.f && ig_dist(in, out) < 400.f && walks(), "caught in the bar's corner the player gets free (%.0f units off)", (double)ig_dist(in, out));
+        ig_travel(0, INN, {0.f, -200.f, 10.f}, 0.f);
+    }
     ig_idle(120);
     const char *only = std::getenv("IG_ONLY"); // a part of it, by hand: talk, menus, mash, saves
     const auto part = [&](const char *name) { return !only || std::strstr(only, name); };

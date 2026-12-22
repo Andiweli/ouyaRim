@@ -247,6 +247,7 @@ typedef struct OskWorldStats {
     /* T-LODHOLE (last update / build): selected object LOD blocks partly covered by loaded cells, LOD draws emitted with
      * a cell cut, exterior cells whose full detail covers their LOD (drawn + every mesh drawable), and drawn ready cells
      * still streaming (LOD kept under them) */
+    u32 lod_waiting; /* distant blocks in the view that are still being loaded */
     u32 lod_partial, lod_cut_draws, lod_cells_covered, lod_cells_streaming;
     u32 lod_hole_cells;       /* T-LODHOLE: cells of hidden object LOD blocks without drawable full detail (holes; > 0
                                  only with lod_cell_hide 0) */
