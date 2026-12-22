@@ -815,7 +815,7 @@ static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f
     /* foliage_shv_v's shadow bias over the shadow map's depth (~2350 u): 20 u clears roots sunk into the ground; a crown
      * is a caster itself and sways, so what shades a branch is at least 60 u nearer to the sun */
     if (!effect && !synth && (m->shader_class == OSK_SHADER_FOLIAGE || (m->flags & OSK_MAT_TREE_ANIM)))
-        b->v[OSK_M_EXTRA1][0] = height_u >= PLANT_LOW_U ? 0.0255f : 0.0085f;
+        b->v[OSK_M_EXTRA1][2] = height_u >= PLANT_LOW_U ? 0.0255f : 0.0085f;
     const OskNmTilt *nt = effect || synth ? NULL : nm_tilt_find(m);
     if (nt) { b->v[OSK_M_EXTRA1][0] = nt->x / 127.0f; b->v[OSK_M_EXTRA1][1] = nt->y / 127.0f; }
     if (!effect) osk_actorshade_block(b->v[OSK_M_EXTRA0], m); /* T-CHARS: HAIR tint / FACEGEN detail flag */
