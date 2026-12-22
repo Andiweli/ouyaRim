@@ -48,7 +48,7 @@ extern "C" {
     X(SCENE_ORDER, "scene-order", "D", "a call comes at the wrong time (inside / outside a scene)")                         \
     X(SURFACE, "surface", "D", "a colour or depth surface or render target is wrong")                                       \
     X(SYNC, "sync", "D", "a sync object, notification or the display queue is used wrongly")                                \
-    X(VERTEX_WAIT, "vertex-wait", "PD", "a vertex program reads a picture without waiting for it")                          \
+    X(VERTEX_WAIT, "vertex-wait", "D", "a vertex program reads a picture without waiting for it")                          \
     X(THREADS, "threads", "D", "two threads use SceGxm at the same time")                                                   \
     /* state */                                                                                                             \
     X(PROGRAM_UNSET, "program-unset", "D", "a draw without a program")                                                      \
@@ -104,6 +104,7 @@ typedef struct GxcStats {
     struct { u32 size, peak, refused; } frame_ring;                /* the renderer's own, per frame */
     u32 in_flight_peak;                      /* scenes */
     u32 programs, textures;
+    u32 left_with_pool;                      /* pieces that were not given back one by one but went with their memory block */
 } GxcStats;
 const GxcStats *gxc_stats(void);
 
@@ -112,7 +113,7 @@ void gxc_note_alloc(void *p, u32 size);        /* a piece of a mapped block was 
 void gxc_note_free(void *p);                   /* ... and given back */
 void gxc_note_frame_alloc(void *p, u32 size, u32 frame); /* memory good for one frame */
 void gxc_note_frame_ring(u32 seg_size, int refused);
-void gxc_note_frame(u32 frame);                /* a new frame begins */
+void gxc_note_frame(u32 frame);                /* the frame being built (a new one when it differs) */
 void gxc_note_renderer_error(const char *text);
 
 #ifdef __cplusplus

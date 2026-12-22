@@ -237,10 +237,20 @@ int sceKernelGetMemBlockBase(SceUID uid, void **base) {
     return 0;
 }
 
+/* reports about a piece of memory instead of a draw */
+static GxcDraw about(const GxcAlloc *a) {
+    const GxcDraw keep = gxc_draw;
+    gxc_draw_none();
+    if (a->payload == GXC_PAYLOAD_MESH || a->payload == GXC_PAYLOAD_TERRAIN) gxc_draw.mesh = a, gxc_draw.mesh_id = a->id;
+    return keep;
+}
+
 static void in_use(const GxcAlloc *a, const char *what, const char *name) {
-    if (!gxc_scene_reached(gxc_scene_done(), a->last_scene))
-        GXC_FAULT(FREED_IN_USE, gxc_hash(name, (u32)strlen(name)) ^ a->payload, "%s %s (%u bytes, frame %u) while scene %u, %u behind, uses it",
-                  what, name, a->size, a->born, a->last_scene, a->last_scene - gxc_scene_done());
+    if (gxc_scene_reached(gxc_scene_done(), a->last_scene)) return;
+    const GxcDraw keep = about(a);
+    GXC_FAULT(FREED_IN_USE, gxc_hash(name, (u32)strlen(name)) ^ a->payload, "%s %s (%u bytes, frame %u) while scene %u, %u behind, uses it",
+              what, name, a->size, a->born, a->last_scene, a->last_scene - gxc_scene_done());
+    gxc_draw = keep;
 }
 
 static void block_in_use(GxcBlock *b, const char *what) {
@@ -263,10 +273,14 @@ int sceKernelFreeMemBlock(SceUID uid) {
     if (b->pieces) {
         for (u32 u = b->size / UNIT - 1u; (u = bit_before(b, u)) != ~0u;) {
             GxcAlloc *a = &s_rec[b->start[u]];
-            if (a->born) { /* the renderer's own of the start go with the block; what the game made must be gone */
+            gxc_payload_parse(a);
+            if (a->payload == GXC_PAYLOAD_OTHER) {
+                gxc_st.left_with_pool++; /* the renderer's own: rings, pages, built-in shapes */
+            } else { /* what the game made must be gone */
                 static const char *const k_what[] = {"memory", "a mesh", "terrain", "a texture", "memory"};
-                gxc_payload_parse(a);
+                const GxcDraw keep = about(a);
                 GXC_FAULT(NEVER_RELEASED, a->payload, "%s in %s (%u bytes, made in frame %u)", k_what[a->payload], b->name, a->size, a->born);
+                gxc_draw = keep;
             }
             rec_put(a);
             if (!u--) break;
@@ -410,6 +424,7 @@ void gxc_payload_parse(GxcAlloc *a) {
 /* ---- memory for one frame ------------------------------------------------------------------------------------------------ */
 
 void gxc_note_frame(u32 frame) {
+    if (frame == s_frame) return;
     s_frame = frame;
     s_epoch++;
     gxc_st.frames++;
@@ -424,7 +439,7 @@ void gxc_note_frame_ring(u32 seg_size, int refused) {
 }
 
 void gxc_note_frame_alloc(void *p, u32 size, u32 frame) {
-    if (frame != s_frame) gxc_note_frame(frame);
+    gxc_note_frame(frame);
     if (frame != s_piece_frame || (s_npiece && (u8 *)p < s_piece[s_npiece - 1u].p)) s_npiece = 0, s_piece_frame = frame;
     if (s_npiece == FRAME_PIECES) return;
     s_piece[s_npiece].p = (u8 *)p;

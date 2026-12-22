@@ -2,6 +2,8 @@
  * mesh's indices and vertices, a texture's descriptor) is looked at once and remembered with the memory it lies in. */
 #include "gxc_internal.h"
 
+#include "gfx/gfx_meshlod.h"
+
 #include <math.h>
 #include <osk/mesh.h>
 #include <osk/world.h>
@@ -146,18 +148,19 @@ static u32 find_submesh(const GxcAlloc *a, const u8 *vb, const u8 *ib, u32 count
         }
     }
     if (best < 0) return h->vertex_count > first ? h->vertex_count - first : 0;
-    /* a level of detail or a cell of one: the range table says whose */
-    if ((h->flags & (OSK_MESH_F_LODS | OSK_MESH_F_LODCELLS)) && h->reserved[0] && ifirst != ~0u && h->reserved[0] + sizeof(OskMeshLodTable) <= a->size) {
-        const OskMeshLodTable *lt = (const OskMeshLodTable *)(const void *)(a->ptr + h->reserved[0]);
-        const OskMeshLodRange *r = (const OskMeshLodRange *)(const void *)(lt + 1);
-        if (lt->magic == OSK_MESH_LOD_MAGIC && lt->submesh_count == h->submesh_count)
-            for (u32 i = 0; i < (u32)lt->level_count * lt->submesh_count; i++)
-                if (ifirst >= r[i].index_first && ifirst < r[i].index_first + r[i].index_count && sm[i % lt->submesh_count].vertex_first == first)
-                    best = (int)(i % lt->submesh_count);
+    /* a level of detail or a cell of one: the range table says whose. A level of a skinned mesh may hold later submeshes'
+     * triangles too, whose own range is then empty (osk/actorlod.h) */
+    int on = ifirst == ~0u; /* indices the renderer put together itself (several submeshes in one draw) reach on as well */
+    const OskMeshLodTable *lt = ifirst != ~0u ? osk_meshlod_table(h, a->size) : NULL;
+    if (lt) {
+        const OskMeshLodRange *r = osk_meshlod_ranges(lt);
+        for (u32 i = 0; i < (u32)lt->level_count * lt->submesh_count; i++)
+            if (ifirst >= r[i].index_first && ifirst < r[i].index_first + r[i].index_count && sm[i % lt->submesh_count].vertex_first == first)
+                best = (int)(i % lt->submesh_count), on |= h->vertex_format == OSK_VF_SKINNED;
     }
     g->submesh = (s16)best;
     g->material = (s16)(h->material_count ? sm[best].material : -1);
-    return sm[best].vertex_count;
+    return on ? h->vertex_count - first : sm[best].vertex_count;
 }
 
 static void check_vertices(Geometry *g, const struct SceGxmVertexProgram *vp, u32 n) {
@@ -219,6 +222,7 @@ static int geometry_make(Geometry *g, const SceGxmContext *c, const void *ib, Sc
     u32 vroom, iroom;
     memset(g, 0, sizeof *g);
     g->submesh = g->material = -1;
+    g->vb = c->stream[0], g->ib = ib, g->count = count, g->layout = vp->layout;
     const u32 isize = fmt == SCE_GXM_INDEX_FORMAT_U32 ? 4u : 2u;
     if ((uintptr_t)ib & (isize - 1u)) GXC_FAULT(MISALIGNED, 40, "an index buffer at %p", ib);
     GxcAlloc *va = gxc_resolve(c->stream[0], vp->end[0], "vertex stream 0", &vroom);
@@ -261,7 +265,6 @@ static int geometry_make(Geometry *g, const SceGxmContext *c, const void *ib, Sc
     }
     if (fit) check_vertices(g, vp, hi + 1u);
     g->nothing = lo == g->max_index && count > 3u; /* every triangle is one point */
-    g->vb = c->stream[0], g->ib = ib, g->count = count, g->layout = vp->layout;
     g->va = va, g->ia = ia, g->vgen = va->gen, g->igen = ia->gen;
     g->epoch = va->frame_ring || ia->frame_ring ? gxc_frame_epoch() : 0;
     g->used = 1;
@@ -432,9 +435,9 @@ static void check_textures(SceGxmContext *c, u32 stage, const SceGxmProgram *g) 
         if (!stage) {
             u32 scene;
             int signals;
-            if (gxc_rendered_unfinished(at, t->bytes, &scene, &signals) && !(signals && (c->flags & SCE_GXM_SCENE_VERTEX_WAIT_FOR_DEPENDENCY)))
-                GXC_FAULT(VERTEX_WAIT, i, "vertex texture unit %u is drawn by a scene %u before this one, which %s", i, gxc_scene_now() - scene,
-                          signals ? "this scene does not wait for (VERTEX_WAIT_FOR_DEPENDENCY)" : "signals nothing (FRAGMENT_SET_DEPENDENCY)");
+            if (gxc_rendered_unfinished(at, t->bytes, &scene, &signals))
+                GXC_FAULT(VERTEX_WAIT, i, "vertex texture unit %u was drawn %u scenes ago and may not be finished: %s", i, gxc_scene_now() - scene,
+                          signals ? "this scene does not set VERTEX_WAIT_FOR_DEPENDENCY" : "no scene since then set FRAGMENT_SET_DEPENDENCY");
         }
     }
 }

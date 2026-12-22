@@ -164,8 +164,7 @@ void gxs_start(const char *data) {
 
 /* World matrices and view as the game hands them over. */
 static void check_list(const OskFrameView *v, const OskDrawItem *it, u32 count) {
-    memset(&gxc_draw, 0, sizeof gxc_draw);
-    gxc_draw.submesh = gxc_draw.material = -1;
+    gxc_draw_none();
     for (u32 i = 0; i < 16; i++)
         if (!isfinite(v->view_proj[i])) {
             GXC_FAULT(BAD_UNIFORM, 1000, "the frame's view_proj[%u] is %g", i, (double)v->view_proj[i]);
@@ -269,6 +268,7 @@ int gxs_finish(void) {
     s_f = NULL;
     for (u32 i = 0; i < 4; i++)
         if (s_hud_img[i] > 0) osk_gfx_ui_image_free(s_hud_img[i]);
+    osk_gfx_wait_frame(osk_gfx_frame_index() - 1u); /* what was released last is given back now */
     osk_gfx_shutdown();
     gxc_check_leaks();
     gxc_summary(stdout);

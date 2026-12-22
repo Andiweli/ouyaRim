@@ -56,6 +56,7 @@ typedef struct Scene {
 #define SCENES 128u
 static Scene s_scene[SCENES]; /* by id; [building] is the open one */
 static u32 s_now, s_done;     /* id of the scene being built or built next; newest finished */
+static u32 s_waited;          /* vertex work from now on starts after this scene's picture is finished */
 
 typedef struct Ring { u8 *base; u32 size, head, used; } Ring;
 static Ring s_ring[3];
@@ -121,7 +122,7 @@ void gxc_complete_scenes(u32 upto) {
 int gxc_rendered_unfinished(u32 gpu, u32 bytes, u32 *scene, int *signals) {
     int found = 0;
     *signals = 0;
-    for (u32 id = s_done + 1u; id != s_now; id++) {
+    for (u32 id = (gxc_scene_reached(s_waited, s_done) ? s_waited : s_done) + 1u; id != s_now; id++) {
         const Scene *s = scene_of(id);
         if (s->colour_bytes && gpu < s->colour_gpu + s->colour_bytes && s->colour_gpu < gpu + bytes) found = 1, *scene = id, *signals = 0;
         if (found && (s->flags & SCE_GXM_SCENE_FRAGMENT_SET_DEPENDENCY)) *signals = 1;
@@ -455,8 +456,7 @@ static void leave(int got) {
 static int begin_scene(SceGxmContext *c, unsigned int flags, const SceGxmRenderTarget *rt_, SceGxmSyncObject *vs, SceGxmSyncObject *fs,
                        const SceGxmColorSurface *cs, const SceGxmDepthStencilSurface *ds) {
     SceGxmRenderTarget *rt = (SceGxmRenderTarget *)(uintptr_t)rt_;
-    gxc_draw.vgxp = gxc_draw.fgxp = NULL;
-    gxc_draw.mesh = NULL, gxc_draw.mesh_id = 0, gxc_draw.submesh = gxc_draw.material = -1;
+    gxc_draw_none();
     if (c->in_scene) {
         GXC_FAULT(SCENE_ORDER, 10, "sceGxmBeginScene inside a scene");
         return SCE_GXM_ERROR_WITHIN_SCENE;
@@ -527,6 +527,9 @@ static int begin_scene(SceGxmContext *c, unsigned int flags, const SceGxmRenderT
     s->ref = (Ref *)(uintptr_t)keep, s->cap = cap;
     s->id = s_now, s->frame = gxc_frame_now(), s->flags = flags;
     s->colour_gpu = c->colour_gpu, s->colour_bytes = c->colour_bytes;
+    if (flags & SCE_GXM_SCENE_VERTEX_WAIT_FOR_DEPENDENCY)
+        for (u32 id = s_done + 1u; id != s_now; id++)
+            if (scene_of(id)->flags & SCE_GXM_SCENE_FRAGMENT_SET_DEPENDENCY) s_waited = id;
     rt->last_scene = s_now;
     if (vs) vs->last_scene = s_now;
     if (fs) fs->last_scene = s_now;
@@ -571,6 +574,7 @@ int sceGxmEndScene(SceGxmContext *c, const SceGxmNotification *vn, const SceGxmN
                     GXC_FAULT(SYNC, 11, "notification %u is used again while the scene before it is in flight", (u32)(s->n[k].address - s_notify));
     c->in_scene = 0;
     s_now++;
+    gxc_draw_none();
     const u32 n = s_now - 1u - s_done;
     if (n > gxc_st.in_flight_peak) gxc_st.in_flight_peak = n;
     keep_up();
@@ -1078,7 +1082,7 @@ void gxc_gxm_reset(void) {
     memset(&s_ctx, 0, sizeof s_ctx);
     memset(&s_params, 0, sizeof s_params);
     patcher_free();
-    s_now = 1, s_done = 0;
+    s_now = 1, s_done = s_waited = 0;
     s_nflip = 0;
     s_shown = s_queued = NULL;
     s_init = 0;

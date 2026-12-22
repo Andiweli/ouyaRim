@@ -52,6 +52,11 @@ static void faults_reset(void) {
     s_last[0] = 0;
 }
 
+void gxc_draw_none(void) {
+    memset(&gxc_draw, 0, sizeof gxc_draw);
+    gxc_draw.submesh = gxc_draw.material = -1;
+}
+
 static u64 mix(u64 h, u64 v) {
     h = (h ^ v) * 0x9E3779B97F4A7C15ull;
     return h ^ (h >> 29);
@@ -192,7 +197,7 @@ void gxc_summary(FILE *f) {
                     s->ring[i].peak_scene / 1024.0, s->ring[i].peak_flight / 1024.0, s->ring[i].stalls);
     if (s->frame_ring.size)
         fprintf(f, "  frame ring: peak %.1f of %u KB, refused %u\n", s->frame_ring.peak / 1024.0, s->frame_ring.size >> 10, s->frame_ring.refused);
-    fprintf(f, "  most scenes in flight: %u\n", s->in_flight_peak);
+    fprintf(f, "  most scenes in flight: %u; pieces of memory that went with their pool: %u\n", s->in_flight_peak, s->left_with_pool);
     const u32 total = gxc_faults_total();
     if (!total) {
         fprintf(f, "gxmcheck: no faults\n");
@@ -225,8 +230,7 @@ void gxc_reset(const GxcOptions *opt) {
     if (!gxc_opt.cdram_kb) gxc_opt.cdram_kb = 110u << 10;
     if (!gxc_opt.main_kb) gxc_opt.main_kb = 365u << 10;
     if (!gxc_opt.phycont_kb) gxc_opt.phycont_kb = 26u << 10;
-    memset(&gxc_draw, 0, sizeof gxc_draw);
-    gxc_draw.submesh = gxc_draw.material = -1;
+    gxc_draw_none();
     faults_reset();
     gxc_gxm_reset();
     gxc_check_reset();
@@ -241,8 +245,7 @@ void gxc_reset(const GxcOptions *opt) {
 }
 
 void gxc_check_leaks(void) {
-    memset(&gxc_draw, 0, sizeof gxc_draw);
-    gxc_draw.submesh = gxc_draw.material = -1;
+    gxc_draw_none();
     gxc_gxm_leaks();
     gxc_memory_leaks();
 }

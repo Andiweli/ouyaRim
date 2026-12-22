@@ -196,6 +196,7 @@ typedef struct GxcDraw {
     int submesh, material;
 } GxcDraw;
 extern GxcDraw gxc_draw;
+void gxc_draw_none(void); /* what follows is about no draw */
 extern GxcOptions gxc_opt;
 extern GxcStats gxc_st;
 
