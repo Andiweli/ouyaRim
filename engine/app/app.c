@@ -132,6 +132,7 @@ extern void osk_ui_set_pickpocket(int active, u32 target_ref, int target_skill, 
 typedef struct ColSlot {
     s32 gx, gy;
     u8 state;  /* 0 free, 1 loading, 2 added, 3 missing, 4 loading but stale (location changed) */
+    u8 bare;   /* state 3: the cell is there without land, and the collision knows (col_landless) */
     s8 io_buf; /* index into A.col_io_bufs while state == 1 || state == 4, else -1 */
     OskStreamId req;
 } ColSlot;
@@ -275,8 +276,8 @@ static void col_update(const f32 pos[3], int sync) {
         ColSlot *s = &A.col_slots[i];
         if (s->state != 2 && s->state != 3) continue;
         if (abs(s->gx - pgx) > COL_KEEP_RADIUS || abs(s->gy - pgy) > COL_KEEP_RADIUS) {
-            if (s->state == 2) osk_collision_remove_cell(A.col, s->gx, s->gy);
-            s->state = 0;
+            if (s->state == 2 || s->bare) osk_collision_remove_cell(A.col, s->gx, s->gy);
+            s->state = s->bare = 0;
         }
     }
     /* request cells in the active 3x3 ring: center first, then cardinal borders, then corners */
@@ -304,8 +305,8 @@ static void col_update(const f32 pos[3], int sync) {
                         if (d2 > best_d2) { best_d2 = d2; free_slot = s; }
                     }
                     if (!free_slot) continue;
-                    if (free_slot->state == 2) osk_collision_remove_cell(A.col, free_slot->gx, free_slot->gy);
-                    free_slot->state = 0;
+                    if (free_slot->state == 2 || free_slot->bare) osk_collision_remove_cell(A.col, free_slot->gx, free_slot->gy);
+                    free_slot->state = free_slot->bare = 0;
                 }
                 u64 key = terrain_key(gx, gy);
                 OskPak *pak = NULL;
@@ -423,7 +424,8 @@ static int snap_to_ground(f32 pos[3]) {
 static void col_reset_terrain(void) {
     for (u32 i = 0; i < COL_SLOTS; i++) {
         ColSlot *s = &A.col_slots[i];
-        if (s->state == 2) osk_collision_remove_cell(A.col, s->gx, s->gy);
+        if (s->state == 2 || s->bare) osk_collision_remove_cell(A.col, s->gx, s->gy);
+        s->bare = 0;
         if (s->state == 1) s->state = 4;
         else if (s->state != 4) s->state = 0;
     }
@@ -1837,6 +1839,27 @@ static int arrival_ready(void) {
     if (!osk_world_ready_at(A.player.pos)) return 0;
     if (!DR.interior && osk_collision_is_blocked_unloaded(A.col, A.player.pos[0], A.player.pos[1]) && !col_cell_landless(A.player.pos)) return 0;
     return scol_pending_cells() == 0 && SC.waiting == 0 && SC.inflight == 0;
+}
+
+/* Cells Skyrim has without LAND, where he walks on what is placed there (the ledge out of Karthspire on the way to Sky
+ * Haven Temple, Shalidor's Maze, the Blue Palace's wing in "The Mind of Madness"): waiting for their land he could not take a step. Where there is no cell at all, or its
+ * land or what is placed there did not load yet, he is still held. */
+static void col_landless(void) {
+    const OskWorldCell *cells[64];
+    u32 n = 0;
+    int have = 0;
+    if (DR.interior || scol_pending_cells() || SC.waiting || SC.inflight) return;
+    for (u32 i = 0; i < COL_SLOTS; i++) {
+        ColSlot *s = &A.col_slots[i];
+        if (s->state != 3 || s->bare) continue;
+        if (!have) n = osk_world_ready_cells(cells, 64), have = 1;
+        OskPak *pak = NULL;
+        for (u32 k = 0; k < n; k++)
+            if (cells[k]->grid_x == s->gx && cells[k]->grid_y == s->gy && !osk_assets_find(terrain_key(s->gx, s->gy), &pak)) {
+                s->bare = osk_collision_set_landless(A.col, s->gx, s->gy) == OSK_OK;
+                break;
+            }
+    }
 }
 
 /* Advances the transition state machine. Returns 1 while the player must stay frozen. */
@@ -13185,21 +13208,25 @@ static void door_auto(void) {
                 const OskDoorLink *l = &cells[i]->doors[k];
                 if (l->ref_index >= cells[i]->ref_count || l->flags & OSK_DOORLINK_DEST_UNRESOLVED) continue;
                 const OskCellRef *r = &cells[i]->refs[l->ref_index];
-                const f32 dx = r->pos[0] - A.player.pos[0], dy = r->pos[1] - A.player.pos[1];
-                f32 dz = A.player.pos[2] - r->pos[2], front[3];
-                if (dx * dx + dy * dy > 256.f * 256.f || !ui_row("DAUT", r->base_form_id, &one, sizeof one)) continue;
-                /* its origin well under the street, where its own arrival spot is (Solitude's DoorToMarket, 610 units
-                 * below the market by the windmill: the way down to the docks): from that floor */
-                if ((dz < -128.f || dz > 256.f) && osk_quest_door_front(osk_quest_app_sys(), l->ref_form_id, front) &&
-                    hypotf(front[0] - r->pos[0], front[1] - r->pos[1]) < 256.f)
-                    dz = A.player.pos[2] - front[2];
-                if (dz < -128.f || dz > 256.f || !osk_world_ref_enabled(cells[i]->id, l->ref_index)) continue;
+                /* AutoLoadMarker01's box, 1200 x 1200 x 256 with the door's turn and scale: Skyrim puts who comes out right
+                 * outside of it, and its navmesh ends there (at 256 units, as this was, a wall came first in some caves) */
+                const f32 dx = r->pos[0] - A.player.pos[0], dy = r->pos[1] - A.player.pos[1], c = cosf(r->rot[2]), s = sinf(r->rot[2]), half = 600.f * r->scale;
+                f32 dz = A.player.pos[2] - r->pos[2], front[3], top = 256.f * r->scale;
+                if (fabsf(c * dx - s * dy) > half || fabsf(s * dx + c * dy) > half || !ui_row("DAUT", r->base_form_id, &one, sizeof one)) continue;
+                /* the floor well under its origin, or over it: from the spot its own travellers come out at (Haemar's Cavern
+                 * 355 lower). Solitude's DoorToMarket lies 610 units below its spot on the market, by the windmill: there
+                 * only right at the way down to the docks */
+                if ((dz < -128.f || dz > top) && osk_quest_door_front(osk_quest_app_sys(), l->ref_form_id, front)) {
+                    const f32 up = fabsf(front[2] - r->pos[2]), out = hypotf(front[0] - r->pos[0], front[1] - r->pos[1]);
+                    if (up < 420.f ? out < 1.5f * half : out < 256.f && dx * dx + dy * dy < 256.f * 256.f) dz = A.player.pos[2] - front[2];
+                }
+                if (dz < -128.f || dz > top || !osk_world_ref_enabled(cells[i]->id, l->ref_index)) continue;
                 in = l;
                 break;
             }
         /* let out by a door inside an auto door's reach (from the docks onto Solitude's market, the spot DoorToMarket's
-         * own travellers come out at), he is not sent straight back: that door waits until he has gone 300 units from
-         * where he came in or walked 48 nearer to it. So does one a save is loaded beside. Put down there any other way
+         * own travellers come out at), he is not sent straight back: that door waits until he has left its box
+         * or walked 24 nearer to it. So does one a save is loaded beside. Put down there any other way
          * (the run's travel), it takes him as Skyrim's trigger would. */
         static u32 arr_space;
         static f32 arr[3], arr_d, was[3];
@@ -13214,14 +13241,13 @@ static void door_auto(void) {
             }
             memcpy(was, A.player.pos, 12);
         }
-        if (!armed && hypotf(A.player.pos[0] - arr[0], A.player.pos[1] - arr[1]) > 300.f) armed = 1;
         if (!armed && in) {
             const OskCellRef *r = NULL;
             for (u32 i = 0; i < n && !r; i++)
                 if (in >= cells[i]->doors && in < cells[i]->doors + cells[i]->door_count) r = &cells[i]->refs[in->ref_index];
             const f32 d = r ? hypotf(r->pos[0] - A.player.pos[0], r->pos[1] - A.player.pos[1]) : 0.f;
             if (arr_d < 0.f) arr_d = d;
-            else if (d < arr_d - 48.f) armed = 1;
+            else if (d < arr_d - 24.f) armed = 1, inside = 0;
         } else if (!armed && n) armed = 1; /* came in clear of every auto door: nothing to hold */
         if (!in) inside = 0;
         else if (!armed) inside = in->ref_form_id;
@@ -14938,6 +14964,10 @@ static void player_step(const OskInput *mv, f32 dt) {
     for (int a = 0; a < 3; a++) d[a] = A.player.pos[a] - from[a], len += d[a] * d[a];
     len = sqrtf(len);
     if (len < 0.01f) return;
+    /* lifted onto the land from under it: where fast travel to Raldbthar and Cradle Stone Tower puts one (their markers lie
+     * 579 and 16,400 units below the ground; put back each step, he stayed there for good) */
+    f32 land;
+    if (d[2] > 0.f && osk_collision_terrain_height(A.col, from[0], from[1], &land, NULL) && from[2] < land - 2.f) return;
     f32 o[3] = {from[0], from[1], from[2] + 0.5f * osk_player_capsule(&A.player).height};
     for (int k = 0; k < 4 && len > 0.01f; k++) {
         OskRayHit h;
@@ -15055,6 +15085,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     if (A.camera.mode != OSK_CAMERA_FREE) {
         if (!DR.interior) col_update(A.player.pos, 0);
         scol_update(A.player.pos);
+        col_landless();
         if (A.snap_pending && snap_to_ground(A.player.pos)) {
             osk_player_place(&A.player, A.player.pos, A.player.heading);
             A.snap_pending = 0;
@@ -15136,6 +15167,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
          * player poses in the fall clip, arms out); the race menu sets the camera itself */
         if (!DR.interior) col_update(A.player.pos, 0);
         scol_update(A.player.pos);
+        col_landless();
         if (A.snap_pending && snap_to_ground(A.player.pos)) {
             osk_player_place(&A.player, A.player.pos, A.player.heading);
             A.snap_pending = 0;
