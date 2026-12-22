@@ -1521,3 +1521,12 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
         the view and of the sun map's tile (mesh_runs.txt 0 = off).
       - Tails of Khajiit and Argonians play their own clips (stage `tails`, tails.osk, #102).
       - Data: ~/OpenSK-Vita-data-v15.
+      - Spotlights shine where they point (OskFrameView.light_set_dir, OSK_F_POINT_LIGHT_DIR): 36 tilted ones in 28 places shone all
+        round before (the Reeking Cave's white walls). Found by comparing the same view in Skyrim LE. The beam is the X axis of the
+        reference's matrix; from the lamp's own place along it, the real game shows the round pool in the middle of the picture.
+      - For 1.1, ice in the ice caves: Skyrim lays a layer of ice over floors, walls and ledges (material object IceShader01, 0002BD1D;
+        757 statics, 9,272 placed in 55 interiors, the Reeking Cave ThalmorEmbassy05 among them). `osk-snow` leaves it out on purpose:
+        it takes only materials with one plain colour, and this one has its own model with textures (Dungeons\Caves\Green\IceShader.nif).
+        Without it these caves show bare rock and gravel. Its angles are 90 to 120 degrees, so it also reaches upright walls.
+      - For 1.1, #101 (walls change between per-pixel and per-vertex light four times quicker): no gain left to measure on the
+        candidate, 18 / 22 / 16 late frames of 960 in Solitude without it, 20 / 19 / 13 with it.
