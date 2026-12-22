@@ -950,6 +950,8 @@ int osk_quest_rider_seat(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 *headin
 /* T-GLITCH3: every NPC riding a vehicle (Actor.SetVehicle), whether or not a package directs it (MQ101 Lokir has none:
  * he was never spawned, so the cart showed three prisoners). Returns the count written to `refs`. */
 u32 osk_quest_riders(const OskQuestSys *qs, u32 *refs, u32 cap);
+/* The game had it get off (its clip has ended there): the quest's place for it is that one, no longer its seat. */
+void osk_quest_rider_down(OskQuestSys *qs, u32 ref, const f32 pos[3], f32 heading, u32 world, u32 cell);
 /* Tethered cart horse: exact logical position + heading, plus cart world origin + REFR rotation (for harness bones)
  * and whether the horse is currently pulling (0 when parked or cart is frozen). Returns 1 if tethered, 0 otherwise. */
 int osk_quest_tethered_horse(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 *heading,

@@ -4607,6 +4607,21 @@ int osk_quest_tethered_horse(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 *he
 }
 u32 osk_quest_tethered_horses(const OskQuestSys *qs, u32 *refs, u32 cap) {
     u32 n = 0;
+/* It is off the cart, there: that is its place now, and what a package has stay "here" stays there. It was still that of its
+ * seat, so each of Helgen's prisoners jumped down, turned round and ran back to where he had sat. */
+void osk_quest_rider_down(OskQuestSys *qs, u32 ref, const f32 pos[3], f32 heading, u32 world, u32 cell) {
+    if (!qs || !ref || ref == OSK_PLAYER_REF || is_rider(qs, ref)) return;
+    RefState *r = osk_q_ref(qs, ref, 0);
+    AiActor *a = ai_find(qs, ref);
+    const int stays = a && (a->here || (r && (r->flags & RS_MOVED) && dist2d(a->goal, r->pos) < 16.f)); /* (or "where the package began": Ralof's, on the way down) */
+    set_logical(qs, ref, pos, world, cell);
+    if ((r = osk_q_ref(qs, ref, 0)) != NULL) r->rot[2] = heading;
+    if (stays) {
+        memcpy(a->goal, pos, 12);
+        a->goal_world = cell ? 0 : world;
+        a->goal_cell = cell;
+    }
+}
     if (!qs || !refs) return 0;
     for (u32 i = 0; i < qs->ntethers && n < cap; i++)
         if (qs->tethers[i].horse) refs[n++] = qs->tethers[i].horse;

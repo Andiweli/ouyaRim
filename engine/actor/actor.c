@@ -9800,6 +9800,14 @@ void osk_actors_weapon_blood(u32 ref) {
     Actor *a = find_actor(ref);
     if (a) a->wblood_at = G.clock > 0.f ? G.clock : 1e-3f, a->wblood_seen = 0;
 }
+int osk_actors_cart_down(u32 ref, f32 pos[3], f32 *heading) {
+    Actor *a = find_actor(ref);
+    if (!a || a->combat_dead || a->q_dir != 2 || !cart_exit(a->q_idle)) return 0;
+    cart_left(a);
+    memcpy(pos, a->pos, sizeof a->pos);
+    *heading = a->heading;
+    return 1;
+}
 u32 osk_actors_weapon_blood_near(const f32 pos[3], f32 radius, u32 except) {
     if (!G.ok) return 0;
     Actor *best = NULL;
