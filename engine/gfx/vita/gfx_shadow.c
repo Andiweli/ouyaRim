@@ -1292,10 +1292,14 @@ static void mover_blur(int all_now) {
     if (b != S.cur && S.mv_n == 0 && S.mv_clear == 0 && done > 0) S.lit_frame = g_gfx.frame;
 }
 
-/* The next box goes live. Its last blur may still be running, and this frame's vertex shaders read the map (uShadowMap):
- * they wait for it (osk_gfx_begin_frame), unless the frame that drew it has retired. */
+/* The GPU has finished the next box's map. */
+static int next_box_done(void) { return (s32)(osk_gfx_completed_frame() - S.lit_frame) >= 0; }
+
+/* The next box goes live. This frame's vertex shaders read its map (uShadowMap): while its last blur may still be running
+ * they wait for it (osk_gfx_begin_frame), which holds the whole frame's vertex work until the frame before is drawn. Only a
+ * jump does that; in play the box goes live once the map is done, a frame or two later (shadow_render). */
 static void promote(void) {
-    if ((s32)(osk_gfx_completed_frame() - S.lit_frame) < 0) g_gfx.shadow_wait = 1;
+    if (!next_box_done()) g_gfx.shadow_wait = 1;
     S.cur ^= 1u;
     S.active = 1;
     S.stage = SH_IDLE;
@@ -1372,7 +1376,7 @@ static void shadow_render(void) {
     const f32 went[3] = {view->cam_pos[0] - S.last_cam[0], view->cam_pos[1] - S.last_cam[1], view->cam_pos[2] - S.last_cam[2]};
     const f32 speed = sqrtf(dot3(went, went));
     memcpy(S.last_cam, view->cam_pos, sizeof S.last_cam);
-    if (S.stage == SH_READY) promote();
+    if (S.stage == SH_READY && next_box_done()) promote();
     S.far = shadow_far(view, S.far + SH_FAR_GROW);
 
     /* Where the box should be and where the newer one is */
@@ -1413,6 +1417,7 @@ static void shadow_render(void) {
         S.last_render_frame = g_gfx.frame;
         goto done;
     }
+    if (S.stage == SH_READY) goto done; /* the GPU is still on the next box's map */
     if (S.mv_n || S.mv_clear) {
         mover_blur(0);
         if (S.stage == SH_MOVERS && S.mv_box != S.cur && !S.mv_n && !S.mv_clear) S.stage = SH_READY;
