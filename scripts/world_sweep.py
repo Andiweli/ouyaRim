@@ -23,6 +23,7 @@ ITEM = {"WEAP", "ARMO", "ALCH", "INGR", "MISC", "SLGM", "SCRL", "KEYM", "AMMO"}
 class Place:
     def __init__(self, kind, form, at, heading, edid, name):
         self.kind, self.form, self.at, self.heading, self.edid, self.name, self.things = kind, form, at, heading, edid, name, []
+        self.entry = True
 
     @property
     def key(self):
@@ -30,7 +31,8 @@ class Place:
 
     def text(self):
         x, y, z = self.at
-        out = [f"{self.kind} {self.form:08X} {x:.1f} {y:.1f} {z:.1f} {self.heading:.4f} {self.key}"]
+        kind = self.kind if self.kind == "M" or self.entry else "N"
+        out = [f"{kind} {self.form:08X} {x:.1f} {y:.1f} {z:.1f} {self.heading:.4f} {self.key}"]
         return "\n".join(out + [f"T {r:08X} {k}" for r, k in self.things]) + "\n"
 
 
@@ -62,6 +64,24 @@ def markers(data):
         ref, _, world = struct.unpack_from("<3I", b, o)
         arrive, heading = struct.unpack_from("<3f", b, o + 24), struct.unpack_from("<f", b, o + 36)[0]
         out.append(Place("M", world, arrive, heading, f"{ref:08X}", b[o + 42:o + 88].split(b"\0")[0].decode(errors="replace")))
+    return out
+
+
+def key_of(path):
+    """osk_path_key (shared/include/osk/hash.h)"""
+    h = 0xCBF29CE484222325
+    for c in path.lower().replace("\\", "/").encode("latin1", "replace"):
+        h = (h ^ c) * 0x100000001B3 & 0xFFFFFFFFFFFFFFFF
+    return h & 0x7FFFFFFFFFFFFFFF
+
+
+def not_in_skyrim(data):
+    """Models and textures the records name and Skyrim's own archives do not have (the converters' reports list them)."""
+    out = set()
+    for name in ("textures_report.txt", "meshes_report.txt", "chargen_report.txt"):
+        if (data / name).is_file():
+            for m in re.finditer(r"^\s+((?:textures|meshes)/.*?\.(?:dds|nif))\s*$", (data / name).read_text(errors="replace"), re.M):
+                out.add(key_of(m[1]))
     return out
 
 
@@ -98,7 +118,7 @@ class Runner:
     def __init__(self, a, data, out, base):
         self.a, self.data, self.out, self.base = a, data, out, base
         self.lock, self.lines, self.end = threading.Lock(), [], time.time() + a.seconds if a.seconds else None
-        self.known = []
+        self.known, self.absent = [], not_in_skyrim(data)
         for line in open(ROOT / "tests/world_sweep_known.txt") if (ROOT / "tests/world_sweep_known.txt").is_file() else []:
             if line.strip() and not line.startswith("#"):
                 self.known.append(line.split()[:2])
@@ -163,7 +183,7 @@ class Runner:
                         self.report(k[1], f"{k[2]} \"{cur.name}\"", k[3], k[4], k[5], results)
                     elif cur:
                         m = re.search(r"res: ([0-9a-f]+) \(type (\d)\) failed: (.*)", line)
-                        if m and m[1] not in missing:
+                        if m and m[1] not in missing and int(m[1], 16) not in self.absent:
                             missing.add(m[1])
                             self.report("missing", f"{cur.key} \"{cur.name}\"", "00000000", "- - -", f"asset {m[1]} (type {m[2]}): {m[3]}", results)
                         elif re.search(r"cell table full|collision heap|refused|not fully loaded", line):

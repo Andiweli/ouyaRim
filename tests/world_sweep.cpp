@@ -4,7 +4,7 @@
 //   world_sweep --data DIR --places FILE [--only checks]
 //
 // FILE, one place after another:
-//   I <cell> <x> <y> <z> <heading> <editor id>     an interior and where one comes in
+//   I <cell> <x> <y> <z> <heading> <editor id>     an interior and where one comes in (N: no way in, x y z is its middle)
 //   M <world> <x> <y> <z> <heading> <name>         a map marker's place in the open
 //   T <ref> <kind>                                 of the place above: plate, web (it breaks), item (it is taken)
 // It prints "@@ BEGIN <n>" / "@@ END <n> ms" around each place and one line a problem:
@@ -15,6 +15,7 @@
 #include "ingame_harness.h"
 
 #include <algorithm>
+#include <array>
 #include <fstream>
 #include <queue>
 #include <sstream>
@@ -25,13 +26,14 @@ extern "C" {
 #include "game/collision.h"
 #include "game/player.h"
 #include <osk/actors.h>
+#include <osk/mesh.h>
 #include <osk/navmesh.h>
 #include <osk/records.h>
 }
 
 struct Thing { u32 ref; std::string kind; };
-struct Place { bool inside; u32 form; IgV3 at; f32 heading; std::string name; std::vector<Thing> things; };
-static const Place *P;
+struct Place { bool inside, sealed; u32 form; IgV3 at; f32 heading; std::string name; std::vector<Thing> things; };
+static Place *P;
 static std::string s_only;
 static bool wants(const char *check) { return s_only.empty() || ("," + s_only + ",").find("," + std::string(check) + ",") != std::string::npos; }
 static u32 s_found;
@@ -219,7 +221,10 @@ static void quiet() { // whatever has come up
 }
 static bool back_in() { // to where one comes in, if he is somewhere else
     quiet();
-    return here() || ig_travel(P->inside ? 0 : P->form, P->inside ? P->form : 0, P->at, P->heading);
+    if (here()) return true;
+    const f32 p[3] = {P->at.x, P->at.y, P->at.z};
+    osk_app_arrival_hold(p); // (a cave's mouth beside it would take him out again)
+    return ig_travel(P->inside ? 0 : P->form, P->inside ? P->form : 0, P->at, P->heading);
 }
 template <class F> static void each_ref(F f) {
     const OskWorldCell *cells[64];
@@ -262,8 +267,60 @@ static std::vector<std::pair<u32, IgV3>> load_doors() { // the enabled ones and 
 }
 
 // ---------------------------------------------------------------- floor, spawn, island
+struct Model { f32 lo[3], hi[3]; std::vector<std::array<f32, 9>> tri; };
+static const Model &model_of(u64 mesh) { // a model's triangles, without leaves, glass and smoke
+    static std::map<u64, Model> s_model;
+    const auto had = s_model.find(mesh);
+    if (had != s_model.end()) return had->second;
+    if (s_model.size() > 400) s_model.clear();
+    Model &b = s_model[mesh];
+    OskPak *pak = nullptr;
+    const OskPakEntry *e = osk_assets_find(mesh, &pak);
+    std::vector<u8> d(e ? e->size : 0);
+    if (!e || osk_pak_read_sync(pak, e, 0, d.data(), e->size) != (s64)e->size) return b;
+    const OskMeshHeader *h = (const OskMeshHeader *)d.data();
+    if (h->vertex_format != OSK_VF_STATIC && h->vertex_format != OSK_VF_STATIC_NM) return b;
+    std::memcpy(b.lo, h->bounds_min, 12), std::memcpy(b.hi, h->bounds_max, 12);
+    const OskMaterial *mt = (const OskMaterial *)(d.data() + h->material_offset);
+    const OskSubmesh *sm = (const OskSubmesh *)(d.data() + h->submesh_offset);
+    const u16 *ix = (const u16 *)(d.data() + h->index_offset);
+    for (u32 i = 0; i < h->submesh_count; i++) {
+        const OskMaterial &m = mt[sm[i].material];
+        if ((m.shader_class != OSK_SHADER_LIT && m.shader_class != OSK_SHADER_LIT_NM) || m.flags & OSK_MAT_ALPHA_BLEND) continue;
+        for (u32 k = 0; k + 2 < sm[i].index_count; k += 3) {
+            std::array<f32, 9> t;
+            for (u32 v = 0; v < 3; v++) {
+                const s16 *q = (const s16 *)(d.data() + h->vertex_offset + (size_t)(sm[i].vertex_first + ix[sm[i].index_first + k + v]) * h->vertex_stride);
+                for (u32 a = 0; a < 3; a++) t[v * 3 + a] = (f32)q[a] * h->pos_scale[a] + h->pos_bias[a];
+            }
+            b.tri.push_back(t);
+        }
+    }
+    return b;
+}
+// Is there something to stand on in the picture, from 70 over p to 150 under it? What moves (a bridge drawn in) does not count.
+static u32 looks_solid(IgV3 p) {
+    u32 best = 0;
+    each_ref([&](const OskWorldCell &c, u32, const OskCellRef &r) {
+        if (best || r.flags & (OSK_REFF_ACTIVATOR | OSK_REFF_DOOR | OSK_REFF_MARKER) || r.mesh_index >= c.mesh_count) return;
+        if (std::hypot(r.sphere[0] - p.x, r.sphere[1] - p.y) > r.sphere[3] || std::fabs(r.sphere[2] - p.z) > r.sphere[3] + 150.f) return;
+        const f32 *m = r.world;
+        const auto put = [m](const f32 *o) { return IgV3{m[0] * o[0] + m[1] * o[1] + m[2] * o[2] + m[3], m[4] * o[0] + m[5] * o[1] + m[6] * o[2] + m[7], m[8] * o[0] + m[9] * o[1] + m[10] * o[2] + m[11]}; };
+        for (const auto &t : model_of(c.mesh_keys[r.mesh_index]).tri) {
+            const IgV3 v[3] = {put(&t[0]), put(&t[3]), put(&t[6])};
+            const f32 a = cross2(v[0], v[1], p), b = cross2(v[1], v[2], p), q = cross2(v[2], v[0], p), all = a + b + q;
+            if (!((a > 0.f && b > 0.f && q > 0.f) || (a < 0.f && b < 0.f && q < 0.f))) continue;
+            const f32 z = (b * v[0].z + q * v[1].z + a * v[2].z) / all;
+            const f32 l = std::hypot(std::hypot((v[1].y - v[0].y) * (v[2].z - v[0].z) - (v[1].z - v[0].z) * (v[2].y - v[0].y), (v[1].z - v[0].z) * (v[2].x - v[0].x) - (v[1].x - v[0].x) * (v[2].z - v[0].z)), all);
+            if (std::fabs(all) < 0.6f * l || z > p.z + 70.f || z < p.z - 150.f) continue; // (a wall, too steep)
+            best = r.form_id;
+            return;
+        }
+    });
+    return best;
+}
 static void check_floor() {
-    struct Hole { f32 area = 0.f; IgV3 at{}; f32 big = 0.f; };
+    struct Hole { f32 area = 0.f; IgV3 at{}; f32 big = 0.f; s32 tri = -1; };
     std::vector<s32> bad(s_tri.size(), -1);
     u32 tested = 0;
     for (size_t i = 0; i < s_tri.size(); i++) {
@@ -281,6 +338,7 @@ static void check_floor() {
         if (const s32 t = k != s_door_tri.end() ? k->second : tri_at(d.second, 200.f); t >= 0) used.insert(s_tri[(size_t)t].island);
     }
     std::vector<IgV3> told;
+    u32 bare = 0;
     std::vector<s32> todo;
     std::vector<bool> seen(s_tri.size());
     for (size_t i = 0; i < s_tri.size(); i++) {
@@ -292,7 +350,7 @@ static void check_floor() {
             todo.pop_back();
             const f32 a = area(s_tri[(size_t)k]);
             h.area += a;
-            if (a > h.big) h.big = a, h.at = s_tri[(size_t)k].mid;
+            if (a > h.big) h.big = a, h.at = s_tri[(size_t)k].mid, h.tri = k;
             for (s32 e : s_tri[(size_t)k].n)
                 if (e >= 0 && bad[(size_t)e] >= 0 && !seen[(size_t)e]) seen[(size_t)e] = true, todo.push_back(e);
         }
@@ -302,20 +360,41 @@ static void check_floor() {
         if (known) continue;
         told.push_back(h.at);
         const f32 far_ = floor_under(h.at, 70.f, 6000.f);
-        problem(used.count(s_tri[i].island) ? "floor" : "floor-apart", 0, h.at, "no floor under %.0f square units of navmesh, %s", (double)h.area,
+        if (!P->inside && floor_under(h.at, 3000.f, -70.f) > -1e8f) continue; // (big triangles cut through the hills)
+        u32 seen_as = looks_solid(h.at);
+        for (int c = 0; c < 3 && seen_as; c++) { // (not just the rim of the next room's floor)
+            const IgV3 v = s_tri[(size_t)h.tri].v[c], q = {h.at.x + (v.x - h.at.x) * 0.5f, h.at.y + (v.y - h.at.y) * 0.5f, h.at.z + (v.z - h.at.z) * 0.5f};
+            if (floor_under(q, 70.f, 150.f) > -1e8f || !looks_solid(q)) seen_as = 0;
+        }
+        if (!seen_as) { bare++; continue; } // nothing is placed there: Skyrim's own navmesh hangs in the air
+        problem(used.count(s_tri[i].island) ? "floor" : "floor-apart", seen_as, h.at, "one sees a floor and falls through it, %.0f square units of navmesh, %s", (double)h.area,
                 far_ > -1e8f ? ("the next one " + std::to_string((int)(h.at.z - far_)) + " below").c_str() : "nothing below either");
     }
-    std::printf("  floor: %u triangles\n", tested);
+    std::printf("  floor: %u triangles, %u holes where nothing is placed\n", tested, bare);
 }
 static void check_spawns() {
+    struct Up { u32 ref; IgV3 at; f32 over; };
+    std::vector<Up> up;
     for (const OskActorState &a : ig_actors()) {
-        if (a.rests || a.dragon) continue;
+        if (a.rests || a.dragon || a.dead || osk_quest_ref_disabled(ig_qs(), a.ref_id)) continue;
         const IgV3 at = {a.pos[0], a.pos[1], a.pos[2]};
         if (!P->inside && (std::fabs(at.x - P->at.x) > 4096.f || std::fabs(at.y - P->at.y) > 4096.f)) continue;
         const f32 z = floor_under(at, 60.f, 5000.f);
-        if (z < -1e8f) problem("spawn", a.ref_id, at, "%s: nothing under it at all", osk_quest_ref_name(ig_qs(), a.ref_id));
-        else if (at.z - z > 90.f && !osk_quest_ref_disabled(ig_qs(), a.ref_id)) problem("spawn", a.ref_id, at, "%s: %.0f units over the floor", osk_quest_ref_name(ig_qs(), a.ref_id), (double)(at.z - z));
+        if (z < -1e8f || at.z - z > 90.f) up.push_back({a.ref_id, at, z < -1e8f ? 1e9f : at.z - z});
     }
+    if (!up.empty()) ig_idle(150);
+    for (const Up &u : up) { // still there after five seconds?
+        OskActorState a;
+        if (!osk_actors_get_loaded(u.ref, &a) || a.rests) continue;
+        const IgV3 at = {a.pos[0], a.pos[1], a.pos[2]};
+        const f32 z = floor_under(at, 60.f, 5000.f);
+        if (z > -1e8f && at.z - z <= 90.f) continue;
+        const s32 t = tri_at(at, 60.f);
+        problem("spawn", u.ref, at, "%s: %s under it, %s, %s, package %08X%s", osk_quest_ref_name(ig_qs(), u.ref), z < -1e8f ? "nothing" : (std::to_string((int)(at.z - z)) + " units of air").c_str(),
+                t < 0 ? "off the navmesh" : std::fabs(s_tri[(size_t)t].mid.z - at.z) < 120.f ? "on the navmesh" : "over the navmesh", ig_dist(at, u.at) > 1.f ? "moves" : "stays",
+                osk_quest_ai_current_package(ig_qs(), u.ref), osk_quest_parent_only(ig_qs(), u.ref) ? ", waits for its activator" : "");
+    }
+    if (P->sealed) return;
     const IgV3 p = ig_player(); // and the player, where the door put him
     if (std::hypot(p.x - P->at.x, p.y - P->at.y) > 80.f || std::fabs(p.z - P->at.z) > 130.f)
         problem("arrival", 0, P->at, "who arrives here ends at %.0f %.0f %.0f", (double)p.x, (double)p.y, (double)p.z);
@@ -454,11 +533,15 @@ static void check_use() {
         if (load.count(u.ref) || tried >= 60) continue; // (check_doors goes through those)
         if (!here() && !back_in()) return;
         const bool door = (u.flags & OSK_REFF_DOOR) != 0;
+        const char *name = osk_quest_ref_name(ig_qs(), u.ref);
+        if (door && (!name || !name[0])) continue; // (the hinge of a tripwire: worked by its trap)
         if (!door && !osk_quest_usable(ig_qs(), u.ref)) continue; // no name, no script: scenery (and see `near-full` below)
         tried++;
         unlock(u.ref);
         ig_notices_clear();
         if (!approach(u.ref)) {
+            IgV3 o;
+            if (ig_offered() && ig_ref(ig_offered(), &o) && ig_dist(o, u.at) < 8.f) continue; // (a claw door's rings, one within the other)
             problem("use", u.ref, u.at, "the crosshair never offers it (\"%s\")", osk_quest_ref_name(ig_qs(), u.ref));
             continue;
         }
@@ -468,7 +551,7 @@ static void check_use() {
         ig_press(OSK_BTN_CROSS, 0);
         bool any = false;
         u64 ran = 0;
-        for (int i = 0; i < 75 && !any; i++) {
+        for (int i = 0; i < (ran > 40 ? 300 : 75) && !any; i++) { // (a script that is at it: an ore vein takes several blows)
             ig_idle(1);
             const Look b = look();
             any = changed(a, b), ran = b.script - a.script;
@@ -491,7 +574,15 @@ static void check_take() {
         if (boxes >= 40 || (!here() && !back_in())) break;
         boxes++;
         unlock(c.first);
-        if (!approach(c.first)) { problem("take", c.first, c.second, "the crosshair never offers this container"); continue; }
+        if (!approach(c.first)) {
+            IgV3 o;
+            if (!ig_ref(c.first, &o)) continue;
+            const f32 z = floor_under(o, 60.f, 160.f);
+            const s32 t = tri_at(o, 200.f);
+            if (z < -1e8f || t < 0 || std::fabs(s_tri[(size_t)t].mid.z - o.z) > 160.f) continue; // (a merchant's chest, kept under the floor)
+            problem("take", c.first, c.second, "the crosshair never offers this container");
+            continue;
+        }
         ig_press(OSK_BTN_CROSS, 0);
         if (!ig_until(40, [] { return osk_ui_screen() == OSK_UI_CONTAINER; })) problem("take", c.first, c.second, "CROSS does not open this container (\"%s\", %s)", ig_prompt().c_str(), ig_notices().c_str());
         quiet();
@@ -749,10 +840,20 @@ static void check_doors() {
 
 // ----------------------------------------------------------------
 static void visit() {
-    if (!ig_travel(P->inside ? 0 : P->form, P->inside ? P->form : 0, P->at, P->heading)) { problem("load", P->form, P->at, "it never comes"); return; }
+    static bool s_first = true;
+    const IgV3 p0 = ig_player();
+    if (s_first || (here() && ig_dist(p0, P->at) > 200.f)) ig_travel(P->inside ? IG_TAMRIEL : P->form, 0, P->inside ? IgV3{21600.f, -45600.f, -1e30f} : P->at, P->heading);
+    s_first = false;
+    if (!back_in()) { problem("load", P->form, P->at, "it never comes, he is in %08X", ig_frame()->location_form); return; }
     ig_idle(30);
     quiet();
     nav_load();
+    if (P->sealed && !s_tri.empty()) { // no door leads in: he begins on the floor nearest its middle
+        const Tri *best = nullptr;
+        for (const Tri &t : s_tri)
+            if (area(t) > 2000.f && floor_under(t.mid, 60.f, 100.f) > -1e8f && (!best || ig_dist(t.mid, P->at) < ig_dist(best->mid, P->at))) best = &t;
+        if (best) P->at = best->mid, ig_stand({P->at.x, P->at.y, P->at.z + 8.f}, 0.f);
+    }
     std::printf("  %zu navmesh triangles\n", s_tri.size());
     if (wants("floor")) check_floor();
     if (wants("spawn")) check_spawns();
@@ -787,9 +888,9 @@ int main(int argc, char **argv) {
             Thing t{(u32)std::strtoul(form.c_str(), nullptr, 16), ""};
             in >> t.kind;
             places.back().things.push_back(t);
-        } else if (what == "I" || what == "M") {
+        } else if (what == "I" || what == "N" || what == "M") {
             Place p{};
-            p.inside = what == "I", p.form = (u32)std::strtoul(form.c_str(), nullptr, 16);
+            p.inside = what != "M", p.sealed = what == "N", p.form = (u32)std::strtoul(form.c_str(), nullptr, 16);
             in >> p.at.x >> p.at.y >> p.at.z >> p.heading;
             std::getline(in >> std::ws, p.name);
             places.push_back(p);
