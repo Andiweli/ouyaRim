@@ -181,15 +181,15 @@ static void dragons_die() {
     u32 w = 0, c = 0;
     if (!osk_quest_ref_position(ig_qs(), 0x5A6D1, at, &w, &c)) return;
     enum { BOW, SWORD, SPELL, KILL, FAR };
-    static const struct { int way; bool air; const char *name; } W[] = {{BOW, false, "an arrow, on the ground"}, {BOW, true, "an arrow, in the air"}, {SWORD, false, "the sword"},
-        {SPELL, false, "a spell"}, {KILL, false, "the console, on the ground"}, {KILL, true, "the console, in the air"}, {FAR, true, "from 9500 units away, in the air"}};
+    static const struct { int way; bool air; const char *name; u32 base = DRAGON, souls = 1; } W[] = {{BOW, false, "an arrow, on the ground"}, {BOW, true, "an arrow, in the air"}, {SWORD, false, "the sword"},
+        {SPELL, false, "a spell"}, {KILL, false, "the console, on the ground"}, {KILL, true, "the console, in the air"}, {FAR, true, "from 9500 units away, in the air"}, {KILL, false, "the skeletal dragon", 0x9192Cu, 0}};
     ig_console("tim"), ig_console("tgm");
     for (const auto &k : W) {
         ig_travel(w ? w : IG_TAMRIEL, 0, {at[0] + 700.f, at[1], -2e9f}, 0.f);
         ig_until(600, ig_arrived);
         const IgV3 p = ig_player();
         const f32 q[3] = {p.x + 900.f, p.y, p.z + 60.f};
-        const u32 ref = osk_quest_spawn(ig_qs(), DRAGON, q, 0.f, 0);
+        const u32 ref = osk_quest_spawn(ig_qs(), k.base, q, 0.f, 0);
         OskActorState d{};
         ig_until(900, [&] { return osk_actors_get_loaded(ref, &d) && osk_combatant_get(ref); });
         OskCombatant *cb = osk_combatant_get(ref);
@@ -221,7 +221,7 @@ static void dragons_die() {
         ig_until(600, [&] { return osk_app_dragon_souls() > souls; });
         osk_actors_get_loaded(ref, &d);
         IG_CHECK(std::fabs(d.pos[2] - ig_player().z) < 250.f, "%s: it lies on the ground (%.0f, the player %.0f, killed at %.0f)", k.name, (double)d.pos[2], (double)ig_player().z, (double)from);
-        IG_CHECK(osk_app_dragon_souls() == souls + 1, "%s: one soul (%u -> %u)", k.name, (unsigned)souls, (unsigned)osk_app_dragon_souls());
+        IG_CHECK(osk_app_dragon_souls() == souls + k.souls, "%s: %u soul(s) (%u -> %u)", k.name, (unsigned)k.souls, (unsigned)souls, (unsigned)osk_app_dragon_souls());
         // gone away and come back: the body is there again, but no second soul
         const u32 have = osk_app_dragon_souls();
         ig_stand({d.pos[0] + 24000.f, d.pos[1], -2e9f}, 0.f);
