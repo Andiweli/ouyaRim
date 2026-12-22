@@ -5151,7 +5151,7 @@ static void anim_job(void *arg) {
         if (a->rag == RAG_FALLS) {
             OskRagdoll *r = &G.rags[a->rag_slot - 1];
             f32 w[12];
-            static int timed = -1;
+            static _Atomic int timed = -1;
             if (timed < 0) timed = getenv("OSK_RAG_TRACE") != NULL;
             const u64 rt0 = timed ? osk_time_us() : 0;
             const f32 rdt = a->rag_placed ? (1.f / 30.f) : ((!a->visible || a->draw_culled) && a->dist > 1200.f ? G.dt * 2.f : G.dt);
