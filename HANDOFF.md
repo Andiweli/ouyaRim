@@ -1525,9 +1525,14 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
         0 forced stages, 75 travels, 5 fight assists, no crash, no error line. Skuldafn from its front door, Whiterun's gate by its guard.
         Watching it the owner saw nobody sit at the peace council: a directive now names the seat (`OskActorDirective.seat`).
       - A player wedged between things is freed (`osk_player_caught` / `osk_player_free`); "player: does not move" in the log says what holds him.
-      - Spotlights shine where they point (OskFrameView.light_set_dir, OSK_F_POINT_LIGHT_DIR): 36 tilted ones in 28 places shone all
-        round before (the Reeking Cave's white walls). Found by comparing the same view in Skyrim LE. The beam is the X axis of the
-        reference's matrix; from the lamp's own place along it, the real game shows the round pool in the middle of the picture.
+      - Spotlights indoors shine where they point (OskFrameView.light_set_dir, OSK_F_POINT_LIGHT_DIR, gfx_lightset.h osk_lamp_beam):
+        slanted ones shone all round before (the Reeking Cave's white walls). The beam is the X axis of the reference's matrix; from the
+        lamp's own place along it, Skyrim LE shows the round pool in the middle of the picture, and its brightness from the middle
+        to the edge is ours (soft edge: a^2, sharp: a (2 - a)). Of 36 slanted ones 26 have their beam now. Left all round: the 5 wider
+        than 110 degrees (15.5 -> 16.5 ms of GPU time at Helgen Keep's fire) and the 5 outdoors.
+      - Open: the four red lamps of the summit's vision (MQ206LightRedRim). Alone in Skyrim LE, 001037E0 lights the snow all round up to
+        its radius although its record says 52 degrees; the other three keep to their beams. With all four beams the snow here was
+        nearly grey, so outdoors nothing changed. The red snow is in the original too, there with more grey mist around it.
       - For 1.1, ice in the ice caves: Skyrim lays a layer of ice over floors, walls and ledges (material object IceShader01, 0002BD1D;
         757 statics, 9,272 placed in 55 interiors, the Reeking Cave ThalmorEmbassy05 among them). `osk-snow` leaves it out on purpose:
         it takes only materials with one plain colour, and this one has its own model with textures (Dungeons\Caves\Green\IceShader.nif).
