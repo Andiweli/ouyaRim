@@ -1545,4 +1545,10 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
         MQ101 asks for an autosave during the roll call (stage 70), where the player has a package of their own; loaded, it waited for them
         for ever. A load also hands the locked controls to the app, which kept those of the game before it. Seven saves from stage 54
         to 70, old and new, and one made with v0.6.0 play on out of Helgen.
+      - Test of the saves: `scripts/mq_chapters.py --mid 40` saves every 40 s of game through the main quest (where a player could save),
+        loads each and plays it to the end of its chapter. It found:
+        - A load told the scripts the player had just arrived, and until then that he was nowhere. MQ301's timer (is he still at Dragonsreach?)
+          sent Odahviing away, trap and all. `player_location` is now set in the load itself, before any script runs, with no arrival event.
+        - Autosaves in the middle of a conversation: what an answer sets off comes after its last line, and a load does not go on talking
+          (11 of 476 stood still). `osk_app_saves_frame` waits until the conversation is over.
       - HARDWARE, 20ec3acf: picture tour, 17 speed routes (59.5 fps, 1.7% late), the start up to the race menu, a v0.6.0 save, the forge.

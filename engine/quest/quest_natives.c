@@ -1404,7 +1404,15 @@ static int loc_set_cleared(OskScriptCall *c, void *u) {
 
 /* ---------------------------------------------------------------- Scene (instant mode) */
 static int sc_is_playing(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_scene_playing(QS(u), self_form(c))); }
-static int sc_stop(OskScriptCall *c, void *u) { osk_quest_scene_stop(QS(u), self_form(c)); return done(c); }
+static int sc_stop(OskScriptCall *c, void *u) {
+    if (getenv("OSK_QUEST_TRACE")) {
+        const char *cn = "";
+        u32 f = osk_script_instance_form(c->vm, c->caller, &cn);
+        OSK_LOGI("TRACE Scene.Stop on %08X by %s on %08X", (unsigned)self_form(c), cn, (unsigned)f);
+    }
+    osk_quest_scene_stop(QS(u), self_form(c));
+    return done(c);
+}
 static int sc_start(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     u32 sc = self_form(c);

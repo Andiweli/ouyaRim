@@ -35,6 +35,8 @@
  * Benchmark routes: OSK_ROUTE=file [OSK_ROUTE_OUT=dir] [OSK_ROUTE_ONLY=name] osk-sim ... (route.h,
  * scripts/bench_slice.sh); the run then lasts until the routes finish.
  * Timings are HOST numbers (Mac), not Vita. */
+#include "app/app_saves.h"
+#include "dialogue/dialogue.h"
 #include "app/host/pace.h"
 #include "app/host/reach.h"
 #include "app/host/soak.h"
@@ -1073,6 +1075,15 @@ int main(int argc, char **argv) {
                 char path[512];
                 at_done = 1;
                 snprintf(path, sizeof path, "%s/%.*s_%s.sav", dir, (int)(colon - at), at, colon + 1);
+                const u32 n = save_now();
+                printf("HOST: mq save %s: %s\n", path, n && osk_save_write_file(path, g_save_buf, n) == OSK_OK ? "ok" : "FAILED");
+            }
+            static int every, since, nth; /* OSK_MQ_SAVE_EVERY=1350: and one every so many frames, where a player could (DIR/mid/MQ206_003.sav) */
+            if (!every) every = getenv("OSK_MQ_SAVE_EVERY") ? atoi(getenv("OSK_MQ_SAVE_EVERY")) : -1;
+            if (dir && every > 0 && ++since >= every && osk_app_save_settled() && osk_app_saves_allowed() && !osk_dialogue_active() && F && F->transition == OSK_APP_TRANSITION_NONE) {
+                char path[512];
+                since = 0;
+                snprintf(path, sizeof path, "%s/mid/%s_%03d.sav", dir, osk_app_mq_quest(), ++nth);
                 const u32 n = save_now();
                 printf("HOST: mq save %s: %s\n", path, n && osk_save_write_file(path, g_save_buf, n) == OSK_OK ? "ok" : "FAILED");
             }

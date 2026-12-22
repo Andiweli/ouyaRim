@@ -7421,6 +7421,7 @@ static struct {
     u32 ntargets, frame;
     u32 location;      /* player LCTN last sent to the story manager */
     int location_set;
+    int location_loaded;  /* a save was loaded: the first location found is where it was made, no arrival */
 } Q3;
 static int q3_ref_position(void *user, u32 ref, f32 pos[3], u32 *world, u32 *cell) { /* loaded actors */
     { static u32 watch = 1, wn; /* OSK_AI_WATCH=<ref hex>: what this answers for one actor (logs) */
@@ -7812,12 +7813,16 @@ static void quest_world_frame(void) {
         osk_sched_set_date((int)osk_quest_global(qs, 0x00000036u), (int)osk_quest_global(qs, 0x00000037u));
     }
     u32 loc = 0;
-    if (DR.phase == OSK_APP_TRANSITION_NONE && (A.frame_index % 10u) == 0 && q3_player_location(&loc) &&
+    if (DR.phase == OSK_APP_TRANSITION_NONE && ((A.frame_index % 10u) == 0 || Q3.location_loaded) && q3_player_location(&loc) &&
         (!Q3.location_set || loc != Q3.location)) {
         u32 old = Q3.location_set ? Q3.location : 0;
         Q3.location = loc;
         Q3.location_set = 1;
-        osk_quest_player_changed_location(qs, old, loc); /* sets the player location + story manager CLOC */
+        /* a loaded game: he was here already, nobody arrives (MQ301's script took Odahviing out of his trap for a
+         * player who comes to Dragonsreach) */
+        if (Q3.location_loaded) osk_quest_sys_set_player_location(qs, loc);
+        else osk_quest_player_changed_location(qs, old, loc); /* sets the player location + story manager CLOC */
+        Q3.location_loaded = 0;
         snprintf(CB.location, sizeof CB.location, "%s", osk_quest_location_name(qs, loc));
         OSK_LOGI("location: %08x \"%s\"", (unsigned)loc, CB.location);
     }
@@ -11701,6 +11706,7 @@ static void items_shutdown(void) {
 
 /* Activation target for this frame (none while a door is targeted, in transitions, free camera, dialogue, dead). */
 static void spl_pick(const f32 eye[3], const f32 dir[3], f32 reach, f32 wall, OskWorldItemTarget *out);
+static f32 s_aim_eye[3]; /* where the crosshair's line passes him (third person: beside his head); the test player aims from it */
 static void items_target(const OskFrameView *v) {
     memset(&IT.target, 0, sizeof IT.target);
     IT.corpse_ref = IT.corpse_npc = 0;
@@ -11709,6 +11715,7 @@ static void items_target(const OskFrameView *v) {
         return;
     f32 fwd[3], eye[3];
     aim_ray(v, fwd, eye);
+    memcpy(s_aim_eye, eye, sizeof s_aim_eye);
     f32 reach = A.settings.activate_length;
     OskRayHit hit;
     f32 occluder = osk_collision_raycast(A.col, eye, fwd, reach + 64.f, &hit) ? hit.distance : 1e9f;
@@ -13853,8 +13860,10 @@ static void mq_frame(f32 dt) {
     /* a shout the quest asks for ("Demonstrate your "Unrelenting Force" Shout", Whirlwind Sprint through the gate, Clear
      * Skies on the mountain), or Dragonrend at a dragon in the air: aimed at the target, held for every word */
     MQ.shout_t -= dt;
+    static f32 arrived_t; /* (a shout begun as he comes through a door is lost: he went off before the next, MQ301 120) */
+    arrived_t = DR.phase == OSK_APP_TRANSITION_NONE ? arrived_t + dt : 0.f;
     if (MQ.shout_hold > 0.f) MQ.shout_hold -= dt;
-    else if (MQ.shout_t <= 0.f) {
+    else if (MQ.shout_t <= 0.f && arrived_t > 1.f) {
         static const struct { const char *say; u32 form; } k_sh[] = {{"Unrelenting Force", 0x00013E07u}, {"Whirlwind Sprint", 0x0002F7BAu},
                                                                     {"Clear Skies", 0x0003CD34u}, {"Dragonrend", 0x00044250u},
                                                                     {"Call Odahviing", 0x00046B8Cu}, /* MQ301 120, on the Great Porch */
@@ -14064,7 +14073,7 @@ static void mq_frame(f32 dt) {
         if (go->alias_ref && !DR.interior && fx * fx + fy * fy < 20000.f * 20000.f && osk_quest_ai_directive(qs, go->alias_ref, &fd) &&
             fd.fly != OSK_QAI_FLY_NONE && fd.fly != OSK_QAI_FLY_SITS) /* (one sitting on his rock does not: Paarthurnax on the
                                                                           * summit, MQ205 10, the run stood under it 300 s) */
-            MQ_HOLD(1, "the target flies");
+            MQ_HOLD(MQ.since < 150.f, "the target flies"); /* (for good: from High Hrothgar's courtyard to Paarthurnax aloft, MQ301 10) */
         /* not there yet (Odahviing until called); a thing made at run time in a chest counts as disabled too (MQ201's
          * Thalmor dossier in Elenwen's solar: the run stood in the embassy courtyard for nine stages) */
         MQ_HOLD(go->alias_ref && osk_quest_ref_is_actor(qs, go->alias_ref) && osk_quest_ref_disabled(qs, go->alias_ref) > 0, "the target is disabled");
@@ -14098,16 +14107,29 @@ static void mq_frame(f32 dt) {
     const f32 dz = p[2] - A.player.pos[2];
     if (why) OSK_LOGI("mq: travel check %08x obj %u: d %.0f dz %.0f best_t %.0f lost_t %.0f far %d routed %d", (unsigned)go->alias_ref,
                       (unsigned)go->objective, (double)d, (double)dz, (double)MQ.best_t, (double)s_bot_lost_t, far, routed);
-    if (!far && !(MQ.best_t > 150.f && (d > 400.f || fabsf(dz) > 150.f)) && s_bot_lost_t < 30.f) return;
+    /* (just below or above him: sooner, before the stage is called stuck; Delphine by the dragon that fell down the hill, MQ106 150) */
+    const f32 patience = d < 700.f && fabsf(dz) > 200.f ? 60.f : 150.f;
+    if (!far && !(MQ.best_t > patience && (d > 400.f || fabsf(dz) > 150.f)) && s_bot_lost_t < 30.f) return;
 #undef MQ_HOLD
     s_bot_lost_t = 0.f;
-    const int slow = MQ.best_t > 150.f;
+    const int slow = MQ.best_t > patience;
     f32 at[3] = {p[0] - (d > 1.f && routed ? dx / d * 150.f : 150.f), p[1] - (d > 1.f && routed ? dy / d * 150.f : 0.f), p[2] + 40.f};
     /* a load door: where people come out of it. 150 units on his side of it was inside the mound over Ustengrav's sunken
      * door: he stood in the rock, was carried on "to the target itself", and the whole barrow was skipped */
     f32 front[3];
     const int at_front = routed && go->door && osk_quest_door_front(qs, go->door, front) && hypotf(front[0] - p[0], front[1] - p[1]) < 600.f;
     if (at_front) at[0] = front[0], at[1] = front[1], at[2] = front[2] + 10.f;
+    else if (routed && A.col && d < 2000.f) { /* on a floor at its height: his side of the lever by the Tower of Mzark is the lift's
+                                               * shaft, 200 units deep, and he stood in it for good (MQ205 80) */
+        for (int k = 0; k < 8; k++) {
+            const f32 a = atan2f(-dx, -dy) + (f32)k * 0.7853982f, r = 130.f;
+            const f32 o[3] = {k ? p[0] + sinf(a) * r : at[0], k ? p[1] + cosf(a) * r : at[1], p[2] + 60.f}, down[3] = {0.f, 0.f, -1.f};
+            OskRayHit h;
+            if (!osk_collision_raycast(A.col, o, down, 200.f, &h) || h.distance < 20.f || h.normal[2] < 0.7f) continue;
+            if (k) at[0] = o[0], at[1] = o[1], at[2] = h.point[2] + 10.f;
+            break;
+        }
+    }
     s_door_barred.n = 0;
     if (routed) tried_door = go->door, memcpy(tried_at, at, 12);
     else if (door_failed) OSK_LOGW("mq: DOOR %08x on the way to %s could not be used: to the target itself", (unsigned)go->door, osk_quest_edid(qs, go->quest)), tried_door = 0;
@@ -14429,6 +14451,7 @@ static void bot_frame(f32 dt) {
                     for (u32 i = 0; i < cells[c]->ref_count && !lever; i++) {
                         const OskCellRef *r = &cells[c]->refs[i];
                         if (!(r->flags & OSK_REFF_ACTIVATOR) || hypotf(r->pos[0] - A.player.pos[0], r->pos[1] - A.player.pos[1]) > 200.f || fabsf(r->pos[2] - A.player.pos[2]) > 200.f) continue;
+                        if (osk_quest_door_open(qs, r->form_id)) continue; /* (it is open: something else holds him up) */
                         const u32 o = osk_quest_opener_of(qs, r->form_id, A.player.pos, 4000.f, lp);
                         if (!o || (o == last && again_t > 0.f) || !osk_nav_find_path(A.player.pos, lp, lpts, OSK_NAV_MAX_PATH)) continue;
                         lever = o, lever_t = 0.f, BOT.n = 0;
@@ -14736,8 +14759,13 @@ static void bot_frame(f32 dt) {
         if (sweep_ref != BOT.t.alias_ref) sweep_ref = BOT.t.alias_ref, sweep_k = 0;
         const f32 dip = BOT.t.door ? 0.f : 0.09f * (f32)(sweep_k % 7);
         if (MQ.shout_hold <= 0.f) { /* (a shout held keeps its own aim) */
-            A.camera.yaw = atan2f(dx, dy);
-            A.camera.pitch = atan2f(az - A.player.pos[2] - osk_player_eye_height(&A.player), sqrtf(dx * dx + dy * dy) + 1.f) - dip;
+            /* (over the shoulder the crosshair's line passes 30 units beside his head: the note was missed for good) */
+            const f32 ex = s_aim_eye[0] - A.player.pos[0], ey = s_aim_eye[1] - A.player.pos[1];
+            const int off = A.camera.mode == OSK_CAMERA_THIRD && !BOT.t.door && ex * ex + ey * ey < 80.f * 80.f && dx * dx + dy * dy > 40.f * 40.f;
+            const f32 ax = off ? dx - ex : dx, ay = off ? dy - ey : dy;
+            const f32 ez = off ? s_aim_eye[2] : A.player.pos[2] + osk_player_eye_height(&A.player);
+            A.camera.yaw = atan2f(ax, ay);
+            A.camera.pitch = atan2f(az - ez, sqrtf(ax * ax + ay * ay) + 1.f) - dip;
         }
         aim = 1;
         if (BOT.t.alias_ref == MQ_SPRINT_MARK && dx * dx + dy * dy < 50.f * 50.f) return; /* on the mark: the lesson starts there */
@@ -16125,6 +16153,13 @@ OskResult osk_app_load_state(const void *data, u32 size) {
         r = OSK_ERR_FORMAT;
     } else if (qs) {
         s_pending_load_ev = 1;
+        Q3.location_set = 0, Q3.location_loaded = 1;
+        /* he is where he saved before any script runs (they do before he has arrived): MQ301's timer asks if he is still
+         * at Dragonsreach, and sent Odahviing away */
+        u32 loc = q3_location(NULL, d.pos, d.interior_cell ? 0 : d.world, d.interior_cell);
+        if (!loc && !d.interior_cell)
+            loc = osk_quest_exterior_location(qs, d.world, (s32)floorf(d.pos[0] / OSK_CELL_SIZE), (s32)floorf(d.pos[1] / OSK_CELL_SIZE));
+        osk_quest_sys_set_player_location(qs, loc);
     }
     qg_presentation_reset();
     memset(&QN, 0, sizeof QN); /* HUD quest updates: the loaded journal is not news */

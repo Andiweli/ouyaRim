@@ -4,6 +4,7 @@
   scripts/mq_chapters.py                        all chapters, once
   scripts/mq_chapters.py --only MQ203,MQ205     some of them
   scripts/mq_chapters.py --reps 3 --jobs 10
+  scripts/mq_chapters.py --mid 45               and saves every 45 s of game in all of them, each loaded and played on
   scripts/mq_chapters.py --keep-saves DIR       chapter saves for the next time (from a run with --from-start)
 
 A chapter runs until the next one begins. It counts as passed only when the test player got there as a player would: no stage
@@ -49,44 +50,20 @@ def rough(kind, place):
     return f"{kind} {p.strip()}"
 
 
-def main():
-    a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    a.add_argument("--sim", default=f"{ROOT}/build/host/engine/app/osk-sim")
-    a.add_argument("--data", default=os.environ.get("OSK_PLAY_DATA") or f"{HOME}/OpenSK-Vita-data")
-    a.add_argument("--saves", default=f"{HOME}/.opensk/saves/mq")
-    a.add_argument("--only", default="")
-    a.add_argument("--reps", type=int, default=1)
-    a.add_argument("--jobs", type=int, default=max(2, (os.cpu_count() or 4) - 2))
-    a.add_argument("--minutes", type=float, default=6, help="a chapter that takes longer (real time) has failed")
-    a.add_argument("--out", default="")
-    o = a.parse_args()
-    data = o.data.rstrip("/") + "/"
-    out = o.out or tempfile.mkdtemp(prefix="mq_chapters_")
-    sim = shutil.copy(o.sim, os.path.join(out, "osk-sim")) if os.makedirs(out, exist_ok=True) is None else o.sim  # (a build may go on)
-    sets = sorted(d for d in glob.glob(o.saves + "/*") if os.path.isdir(d))
-    if not sets:
-        sys.exit(f"no chapter saves in {o.saves}")
-    want = [c for c in o.only.split(",") if c] or ORDER
-    todo = []
-    for r in range(o.reps):
-        for c in want:
-            s = f"{sets[r % len(sets)]}/{c}.sav"
-            if os.path.exists(s):
-                todo.append((c, r + 1, s))
-            else:
-                print(f"{c}: no save ({s})")
-    # the longest first, so that none of them is left alone at the end
-    slow = {"MQ305": 9, "MQ205": 8, "MQ301": 7, "MQ203": 6, "MQ101": 5, "MQ103": 4, "MQ303": 3}
-    todo.sort(key=lambda t: (t[1], -slow.get(t[0], 0)))
-    live, done, t0 = [], [], time.time()
+def play(o, sim, data, out, todo, mid=False):
+    """Plays every (chapter, name, save) until the next chapter begins: [(chapter, name, how it ended, seconds, spots)]"""
+    live, done = [], []
     while todo or live:
         while todo and len(live) < o.jobs:
             c, r, s = todo.pop(0)
             d = f"{out}/{c}-{r}"
             os.makedirs(d, exist_ok=True)
-            for old in glob.glob(d + "/*.sav"):  # (of an earlier run into the same folder: they would count as this one's)
+            if o.mid and not mid:
+                os.makedirs(d + "/mid", exist_ok=True)
+            for old in glob.glob(d + "/*.sav") + glob.glob(d + "/mid/*.sav"):  # (of an earlier run into the same folder: they would count as this one's)
                 os.remove(old)
-            env = dict(os.environ, OSK_BOT="mq", OSK_MQ_SAVES=d, OSK_VISUAL_TIMEOUT_S="0.05", OSK_GXMCHECK_OUT=d + ".tsv")  # (osk-sim-gxm: its list of faults)
+            every = {"OSK_MQ_SAVE_EVERY": str(int(o.mid * 30))} if o.mid and not mid else {}
+            env = dict(os.environ, OSK_BOT="mq", OSK_MQ_SAVES=d, OSK_VISUAL_TIMEOUT_S="0.05", OSK_GXMCHECK_OUT=d + ".tsv", **every)  # (osk-sim-gxm: its list of faults)
             p = subprocess.Popen([sim, "--data", data, "--load", s, "--frames", "900000", "--fast", "--audio-volume", "0"],
                                  stdout=open(d + ".log", "w"), stderr=subprocess.STDOUT, env=env, stdin=subprocess.DEVNULL)
             live.append((c, r, d, p, time.time()))
@@ -112,6 +89,42 @@ def main():
                     p.wait()
                 live.remove(x)
                 done.append((c, r, over, time.time() - t, spots(d + ".log")))
+    return done
+
+
+def main():
+    a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    a.add_argument("--sim", default=f"{ROOT}/build/host/engine/app/osk-sim")
+    a.add_argument("--data", default=os.environ.get("OSK_PLAY_DATA") or f"{HOME}/OpenSK-Vita-data")
+    a.add_argument("--saves", default=f"{HOME}/.opensk/saves/mq")
+    a.add_argument("--only", default="")
+    a.add_argument("--reps", type=int, default=1)
+    a.add_argument("--jobs", type=int, default=max(2, (os.cpu_count() or 4) - 2))
+    a.add_argument("--minutes", type=float, default=6, help="a chapter that takes longer (real time) has failed")
+    a.add_argument("--out", default="")
+    a.add_argument("--mid", type=float, default=0, metavar="SECONDS",
+                   help="then save every so many seconds of game (also in the middle of scenes), load each save and play its chapter to the end")
+    o = a.parse_args()
+    data = o.data.rstrip("/") + "/"
+    out = o.out or tempfile.mkdtemp(prefix="mq_chapters_")
+    sim = shutil.copy(o.sim, os.path.join(out, "osk-sim")) if os.makedirs(out, exist_ok=True) is None else o.sim  # (a build may go on)
+    sets = sorted(d for d in glob.glob(o.saves + "/*") if os.path.isdir(d))
+    if not sets:
+        sys.exit(f"no chapter saves in {o.saves}")
+    want = [c for c in o.only.split(",") if c] or ORDER
+    todo = []
+    for r in range(o.reps):
+        for c in want:
+            s = f"{sets[r % len(sets)]}/{c}.sav"
+            if os.path.exists(s):
+                todo.append((c, r + 1, s))
+            else:
+                print(f"{c}: no save ({s})")
+    # the longest first, so that none of them is left alone at the end
+    slow = {"MQ305": 9, "MQ205": 8, "MQ301": 7, "MQ203": 6, "MQ101": 5, "MQ103": 4, "MQ303": 3}
+    todo.sort(key=lambda t: (t[1], -slow.get(t[0], 0)))
+    t0 = time.time()
+    done = play(o, sim, data, out, todo)
     known = set()
     try:
         known = {l.split("#")[0].strip() for l in open(HOME + "/.opensk/mq-known.txt") if l.split("#")[0].strip()}
@@ -130,6 +143,18 @@ def main():
         for (c, k), v in sorted(seen.items(), key=lambda t: (ORDER.index(t[0][0]), t[0][1])):
             print(f"  {len(v)} x {c} {k}" + ("   [known]" if f"{c} {k}" in known else ""))
     print(f"\n{len(done)} chapters in {time.time() - t0:.0f} s, {bad} failed; logs in {out}")
+    if o.mid:
+        t0, todo, nmid = time.time(), [], 0
+        for c, r, over, t, sp in done:
+            for f in sorted(glob.glob(f"{out}/{c}-{r}/mid/*.sav")):
+                todo.append((c, f"{r}m{os.path.basename(f)[:-4]}", f))
+        nmid = len(todo)
+        stuck = [(c, r, over, [k for k in sp if k[0] in ("forced", "crash")]) for c, r, over, t, sp in play(o, sim, data, out, todo, True)]
+        stuck = sorted((x for x in stuck if x[2] != "ok" or x[3]), key=lambda x: (ORDER.index(x[0]), x[1]))
+        for c, r, over, sp in stuck:
+            print(f"MID {c} {r}: {over}" + "".join(f"; {k} {w}" for k, w in sp[:4]))
+        print(f"{nmid} saves in the middle in {time.time() - t0:.0f} s, {len(stuck)} do not play on")
+        bad += len(stuck)
     return bad != 0
 
 
