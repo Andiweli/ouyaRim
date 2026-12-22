@@ -925,6 +925,18 @@ static void test_levelled_hostility(Env &e) {
     osk_quest_actor_combat_state(e.qs, ref, OSK_PLAYER_REF, 1);
     CHECK(osk_quest_actor_aggro_range(e.qs, ref, 0x5101, 1024.f) == 1024.f);
     osk_quest_actor_combat_state(e.qs, ref, 0, 0);
+    // a fight that ended by itself (its foe died, it lost the player) leaves it as it was; one a script stopped does not
+    CHECK(!osk_quest_combat_stopped(e.qs, ref));
+    osk_quest_actor_combat_state(e.qs, ref, 0xF00077, 1); // against somebody else
+    CHECK(!osk_quest_combat_stopped(e.qs, ref));
+    osk_quest_actor_combat_state(e.qs, ref, 0, 0);
+    CHECK(!osk_quest_combat_stopped(e.qs, ref));
+    osk_quest_actor_combat_state(e.qs, ref, OSK_PLAYER_REF, 1);
+    osk_q_stop_combat_alarm(e.qs, ref);
+    CHECK(osk_quest_combat_stopped(e.qs, ref));
+    osk_quest_actor_combat_state(e.qs, ref, OSK_PLAYER_REF, 1); // until it is attacked again
+    CHECK(!osk_quest_combat_stopped(e.qs, ref));
+    osk_quest_actor_combat_state(e.qs, ref, 0, 0);
     osk_quest_sys_set_world_fns(e.qs, nullptr);
     e.qs->t.npc = old, e.qs->t.lvln = oldl;
 }

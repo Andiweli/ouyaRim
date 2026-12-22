@@ -277,6 +277,7 @@ typedef struct OskAppCombatInfo {
     u32 weapon_drawn, dead, in_combat;
     u32 npc_hits, kills, hits_taken, combatants;
     u32 autoplay;              /* autocombat capture mode (autocombat.txt / OSK_AUTOCOMBAT) */
+    u32 enemy_bar;             /* whose health bar is on the screen, 0 nobody's */
 } OskAppCombatInfo;
 const OskAppCombatInfo *osk_app_combat_info(void);
 void osk_app_hud_messages(f32 dt, struct OskHudList *o); /* the HUD's messages alone, over a menu */

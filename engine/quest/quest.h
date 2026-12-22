@@ -707,7 +707,8 @@ enum { /* osk_quest_actor_state bits */
     OSK_QAS_ARRESTED = 1u << 8, OSK_QAS_DEFERRED_KILL = 1u << 9, OSK_QAS_ATTACK_ON_SIGHT = 1u << 10, OSK_QAS_NOT_ON_STEALTH_METER = 1u << 11,
     OSK_QAS_PC_DIALOGUE_OFF = 1u << 12, OSK_QAS_PC_DIALOGUE_ON = 1u << 13, OSK_QAS_BLEEDOUT_DIALOGUE = 1u << 14, OSK_QAS_RESISTING_ARREST = 1u << 15,
     OSK_QAS_NO_FAST_TRAVEL = 1u << 16, OSK_QAS_ASH_PILE = 1u << 17, OSK_QAS_DEFERRED_DEAD = 1u << 18, OSK_QAS_EATEN = 1u << 19,
-    OSK_QAS_NO_PLAYER_CONTROLS = 1u << 20, OSK_QAS_SNEAK = 1u << 21, OSK_QAS_WEAPON_DRAWN = 1u << 22, OSK_QAS_WEAPON_SHEATHED = 1u << 23
+    OSK_QAS_NO_PLAYER_CONTROLS = 1u << 20, OSK_QAS_SNEAK = 1u << 21, OSK_QAS_WEAPON_DRAWN = 1u << 22, OSK_QAS_WEAPON_SHEATHED = 1u << 23,
+    OSK_QAS_FIGHT_STOPPED = 1u << 24 /* StopCombat, StopCombatAlarm: until its next fight */
 };
 u32 osk_quest_actor_state(const OskQuestSys *qs, u32 ref);
 void osk_quest_set_actor_state(OskQuestSys *qs, u32 ref, u32 bits, int on);
@@ -1208,7 +1209,7 @@ int osk_quest_ignores_combat(OskQuestSys *qs, u32 actor);
 int osk_quest_actor_restrained(const OskQuestSys *qs, u32 actor);
 /* Actor.SetOutfit override (sleep_outfit = 0 default / 1 sleep); 0 = none / record default. */
 u32 osk_quest_actor_outfit(const OskQuestSys *qs, u32 actor, int sleep_outfit);
-/* It fought somebody, and not the player any more: a script stopped the fight. */
+/* A script stopped its fight (a fight that ended by itself does not count), and it has begun no other since. */
 int osk_quest_combat_stopped(OskQuestSys *qs, u32 actor);
 /* What `actor` has at the player's level, and in its encounter zone (quest_level.c): the levelled list's entry for it, with
  * its health, magicka, stamina and skills. npc: what it looks like, as above. Ask when it is met: from then on its zone keeps
