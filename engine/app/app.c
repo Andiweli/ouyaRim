@@ -14816,7 +14816,8 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         A.player.view_yaw = A.camera.yaw;
         A.player.view_pitch = A.camera.pitch;
         A.player.overencumbered = (u8)osk_app_overencumbered();
-        if (frozen || QG.riding || QG.on_block || QG.ai_driven || QG.controls || osk_dialogue_active() || s_rm_cam)
+        if (frozen || QG.riding || QG.on_block || QG.ai_driven || QG.controls || osk_dialogue_active() || s_rm_cam ||
+            CB.pc.in_combat) /* (it turned the view off the body, and the test player, whose hands are no pad, struck beside every foe) */
             osk_camera_vanity_reset(&A.camera, 1);
         else
             osk_camera_vanity_tick(&A.camera, in, dt);
