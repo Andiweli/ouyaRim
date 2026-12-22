@@ -91,7 +91,8 @@ const char *gxc_last_report(void); /* text of the newest report line */
 /* The end: checks for objects that are left, then prints the table, the peaks and the rings. */
 void gxc_check_leaks(void);
 void gxc_summary(FILE *f);
-/* One line per different fault, tab separated: kind, count, mesh, submesh, material, program, place, text. */
+/* One line per different fault, tab separated: kind, count, mesh, submesh, material, program, place, text, and what makes
+ * it one fault (P, M, D as above; merge_faults.py). */
 int gxc_write_faults(const char *path);
 
 typedef struct GxcMemStat { u32 size, used, peak, allocs, refused; } GxcMemStat;

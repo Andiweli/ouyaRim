@@ -215,11 +215,11 @@ int gxc_write_faults(const char *path) {
     if (!f) return -1;
     static const Fault *list[FAULTS];
     const u32 n = sorted(list);
-    fprintf(f, "kind\tcount\tmesh\tsubmesh\tmaterial\tprogram\tplace\ttext\n");
+    fprintf(f, "kind\tcount\tmesh\tsubmesh\tmaterial\tprogram\tplace\ttext\tkey\n");
     for (u32 i = 0; i < n; i++) {
         const Fault *x = list[i];
-        fprintf(f, "%s\t%u\t%s\t%d\t%s\t%s\t%s\t%s\n", k_kind[x->kind].name, x->count, x->mesh ? x->mesh : "", x->submesh, x->mat ? x->mat : "",
-                x->prog ? x->prog : "", x->place ? x->place : "", x->text ? x->text : "");
+        fprintf(f, "%s\t%u\t%s\t%d\t%s\t%s\t%s\t%s\t%s\n", k_kind[x->kind].name, x->count, x->mesh ? x->mesh : "", x->submesh, x->mat ? x->mat : "",
+                x->prog ? x->prog : "", x->place ? x->place : "", x->text ? x->text : "", k_kind[x->kind].key);
     }
     return fclose(f) == 0 ? (int)n : -1;
 }
