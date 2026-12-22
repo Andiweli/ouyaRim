@@ -297,6 +297,54 @@ static void ground_move(OskPlayer *p, const OskCollisionWorld *w, const f32 move
     }
 }
 
+/* He is caught: whichever way he steps he stays where he is (in the corner of the Sleeping Giant's bar, against its barrel). */
+int osk_player_caught(const OskPlayer *p, const OskCollisionWorld *w, f32 walk_cos) {
+    if (!w || !p->grounded || p->swimming) return 0;
+    for (int k = 0; k < 8; k++) {
+        OskPlayer q = *p;
+        const f32 a = 0.7853982f * (f32)k, move[3] = {8.f * sinf(a), 8.f * cosf(a), 0.f};
+        ground_move_full(&q, w, move, walk_cos);
+        if (horizontal_dist2(q.pos, p->pos) > 1.f) return 0;
+    }
+    return 1;
+}
+/* Out of there: to the nearest spot he fits in, on a floor about as high, from which he can go on, and with nothing between.
+ * toward = the way the stick points (radians), tried first at each distance. 1 = he stands there now. */
+int osk_player_free(OskPlayer *p, const OskCollisionWorld *w, f32 toward, f32 walk_cos) {
+    const OskCapsule cap = osk_player_capsule(p);
+    for (int ring = 1; w && ring <= 12; ring++)
+        for (int k = 0; k < 16; k++) {
+            const f32 a = toward + 0.3926991f * (f32)((k + 1) / 2) * (k & 1 ? 1.f : -1.f), r = 6.f * (f32)ring;
+            f32 at[3] = {p->pos[0] + r * sinf(a), p->pos[1] + r * cosf(a), p->pos[2] + 10.f};
+            f32 fit[3];
+            gm_copy(fit, at);
+            osk_collision_depenetrate(w, &cap, fit, 0.1f);
+            if (horizontal_dist2(fit, at) > 9.f || fabsf(fit[2] - at[2]) > 12.f) continue;
+            gm_copy(at, fit);
+            if (osk_collision_depenetrate(w, &cap, fit, 0.1f)) continue;
+            OskSweepHit h;
+            if (!osk_collision_ground_probe(w, &cap, at, 50.f, 0.1f, &h) || h.normal[2] < walk_cos) continue;
+            at[2] -= 50.f * h.t;
+            int seen = 0;
+            for (int e = 0; e < 2; e++) {
+                const f32 up = cap.height * (e ? 0.85f : 0.5f), o[3] = {p->pos[0], p->pos[1], p->pos[2] + up};
+                f32 d[3] = {at[0] - o[0], at[1] - o[1], at[2] + up - o[2]};
+                const f32 l = sqrtf(gm_dot(d, d));
+                OskRayHit hit;
+                gm_scale(d, d, 1.f / l);
+                seen |= !osk_collision_raycast(w, o, d, l, &hit);
+            }
+            if (!seen) continue;
+            OskPlayer q = *p;
+            gm_copy(q.pos, at);
+            q.blk_valid = 0;
+            if (osk_player_caught(&q, w, walk_cos)) continue;
+            osk_player_place(p, at, p->heading);
+            return 1;
+        }
+    return 0;
+}
+
 static void air_move(OskPlayer *p, const OskCollisionWorld *w, f32 dt, f32 walk_cos) {
     const OskGameSettings *s = p->settings;
     OskCapsule cap = osk_player_capsule(p);

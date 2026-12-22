@@ -15045,6 +15045,39 @@ static void player_no_clip(const OskInput *in, f32 dt) {
     osk_player_place(&A.player, p, A.camera.yaw);
 }
 
+/* The stick is pushed and the player does not move at all: once each time, what holds him goes to the log. */
+static void player_held_log(const OskInput *in, int frozen, f32 dt) {
+    static f32 at[3], t;
+    static int told;
+    const f32 d = fabsf(A.player.pos[0] - at[0]) + fabsf(A.player.pos[1] - at[1]) + fabsf(A.player.pos[2] - at[2]);
+    memcpy(at, A.player.pos, 12);
+    if (!in || in->lx * in->lx + in->ly * in->ly < 0.36f || d > 0.05f || dt <= 0.f) { t = 0.f, told = 0; return; }
+    if ((t += dt) < 0.8f || told) return;
+    told = 1;
+    if (!frozen && !QG.riding && !s_mount.active && !s_sit.active && !(QG.controls & OSK_QCTL_MOVEMENT) && !QG.ai_driven && !QG.on_block &&
+        !osk_dialogue_active() && !CB.pc.dead && !A.snap_pending) {
+        const f32 cs = cosf(A.settings.max_slope);
+        if (!osk_player_caught(&A.player, A.col, cs)) return; /* (he only pushes against a wall) */
+        const f32 was[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2]};
+        if (osk_player_free(&A.player, A.col, A.camera.yaw + atan2f(in->lx, in->ly), cs)) {
+            OSK_LOGW("player: caught at (%.0f %.0f %.0f), freed to (%.0f %.0f %.0f)", (double)was[0], (double)was[1], (double)was[2], (double)A.player.pos[0],
+                     (double)A.player.pos[1], (double)A.player.pos[2]);
+            return;
+        }
+    }
+    char hits[160] = "";
+    int n = 0;
+    for (int k = 0; k < 8 && A.col; k++) { /* what stands round him, knee and chest high */
+        const f32 w = 0.7853982f * (f32)k, o[3] = {at[0], at[1], at[2] + (k & 1 ? 90.f : 40.f)}, dir[3] = {sinf(w), cosf(w), 0.f};
+        OskRayHit h;
+        u32 base = 0;
+        if (osk_collision_raycast(A.col, o, dir, 60.f, &h) && n < 120) n += snprintf(hits + n, sizeof hits - (size_t)n, " %d:%08x@%.0f", k * 45, (unsigned)hit_ref(&h, &base), (double)h.distance);
+    }
+    OSK_LOGW("player: does not move at (%.0f %.0f %.0f), stick %.1f %.1f: frozen %d riding %d mount %d sit %d controls %x driven %d block %d talk %d dead %d walk %d; ground %d wedged %d blocked %d sneak %d burden %d dash %.1f, land %d;%s",
+             (double)at[0], (double)at[1], (double)at[2], (double)in->lx, (double)in->ly, frozen, QG.riding, s_mount.active, s_sit.active, (unsigned)QG.controls,
+             QG.ai_driven, QG.on_block, osk_dialogue_active(), CB.pc.dead, QG.walk, A.player.grounded, A.player.wedged, A.player.blk_valid, A.player.sneaking,
+             A.player.overencumbered, (double)A.player.dash_t, A.snap_pending, hits);
+}
 static int s_undrawn; /* nobody sees this frame (the Vita's ffwd.txt): what only serves its picture is left out */
 void osk_app_undrawn(int on) { s_undrawn = on; }
 const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
@@ -15214,6 +15247,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
             f32 vs[3];
             A.camera.sitting = (u8)(s_mount.active || s_sit.active || (osk_quest_app_sys() && osk_quest_player_vehicle(osk_quest_app_sys(), vs)));
         }
+        player_held_log(in, frozen, dt);
         osk_camera_update(&A.camera, &A.player, A.col, dt);
     } else if (s_rm_cam) {
         /* T-CHARGEN: no input reaches the player, but it keeps falling to the ground and idling (a never-grounded
