@@ -2003,7 +2003,7 @@ static u32 fill_light_sets(OskFrameView *v, f32 dt, OskLightCand *cand_out, u32 
     v->light_sets = on != 0;
     v->light_set_count = 0;
     v->light_set_shadow = 0;
-    for (u32 i = 0; i < OSK_VIEW_LIGHTS; i++) v->light_set_age[i] = 1.f; /* magic and torch lights: settled */
+    for (u32 i = 0; i < OSK_VIEW_LIGHTS; i++) v->light_set_age[i] = v->light_set_level[i] = 1.f; /* magic and torch lights: settled */
     /* Inside interiors (e.g. Helgen Keep, dungeons: 5 ms CPU, locked 60 FPS), allow up to 12 per-pixel
      * torch/brazier draws so indoor stone corridors match Skyrim's warm torchlight at locked 60 FPS. */
     v->light_set_cap = (v->interior && cap != OSK_LSET_CAP_VERTEX && cap < 12u) ? 12u : cap;
@@ -2038,7 +2038,8 @@ static u32 fill_light_sets(OskFrameView *v, f32 dt, OskLightCand *cand_out, u32 
         }
     }
     /* 3 of the 16 are kept for magic lights, so a spell never pushes a world light out */
-    v->light_set_count = osk_light_slots_update3(&slots, in_view, n_view, OSK_VIEW_LIGHTS - 3u, dt, 1, v->light_set, v->light_set_age);
+    v->light_set_count = osk_light_slots_update3(&slots, in_view, n_view, OSK_VIEW_LIGHTS - 3u, dt, 1, v->light_set, v->light_set_age,
+                                                 v->light_set_level);
     v->light_set_shadow = 0;
     for (u32 l = 0; l < v->light_set_count; l++) /* the rows keep their light's position: find its candidate */
         for (u32 i = 0; i < n_view; i++)
