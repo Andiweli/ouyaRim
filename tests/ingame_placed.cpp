@@ -3,6 +3,10 @@
 // walk out and back in. Andurs' Amulet of Arkay (FreeformWhiterunQuest04) is one the player has to take to go on.
 #include "ingame_harness.h"
 
+extern "C" {
+#include "game/rec_lookup.h"
+}
+
 static const u32 ARKAY = 0x94E3C, CATACOMBS = 0x94BAB, AMULET = 0x94E3E, BREEZEHOME = 0x165A8;
 static const u32 COLLEGE = 0x5D2E9, COUNTENANCE = 0x1380F;
 static const IgV3 AMULET_AT = {-746.f, -3907.f, -413.f}, NOTES_AT = {79.f, 392.f, -384.f};
@@ -51,10 +55,32 @@ static void reload(const std::vector<u8> &b) {
     ig_idle(60);
 }
 
+// The Horn of Jurgen Windcaller (MQ105) never lies about: on its stand in Ustengrav is a note, a thing of the cell that
+// the player takes, and the horn, which the quest makes and keeps disabled, goes into the player's bag by script later.
+static void horn() {
+    static const u32 MQ105 = 0x242BA, MQ105USTENGRAV = 0x713DC, NOTE_REF = 0xC65AE, NOTE = 0x3031F, HORN = 0x3292F;
+    osk_quest_start(ig_qs(), MQ105), osk_quest_set_stage(ig_qs(), MQ105, 160);
+    ig_idle(60);
+    IG_CHECK(ig_travel(0, 0x152AA, {10659.f, 3000.f, -944.f}, 0.f), "Ustengrav's depths load");
+    osk_quest_set_stage(ig_qs(), MQ105, 190); // the tomb has been seen
+    ig_idle(60);
+    IG_CHECK(ig_approach(NOTE_REF), "the crosshair offers the note on the horn's stand (\"%s\")", ig_prompt().c_str());
+    IG_CHECK(has(HORN) == 0, "no horn yet");
+    ig_press(OSK_BTN_CROSS, 60);
+    ig_menus_close();
+    ig_idle(30);
+    IG_CHECK(osk_quest_get_stage(ig_qs(), MQ105) == 200 && osk_quest_get_stage(ig_qs(), MQ105USTENGRAV) == 20, "read: the quest goes on (stages %d, %d; %d carried)",
+             (int)osk_quest_get_stage(ig_qs(), MQ105), (int)osk_quest_get_stage(ig_qs(), MQ105USTENGRAV), (int)has(NOTE));
+    osk_quest_set_stage(ig_qs(), MQ105, 220); // Delphine hands the horn over
+    ig_idle(60);
+    IG_CHECK(has(HORN) == 1, "the horn is in the bag (%d)", (int)has(HORN));
+}
+
 void ig_placed(const std::string &data) {
     IG_CHECK(ig_boot(data, IG_TAMRIEL, {19000.f, -8000.f, -3500.f}, 0.f, 12.f), "the game starts");
     ig_read_boxes(true);
     ig_console("tgm"); // (the catacombs have draugr, and the dead are offered nothing)
+    horn();
     osk_quest_start(ig_qs(), ARKAY), osk_quest_set_stage(ig_qs(), ARKAY, 10);
     ig_idle(60);
     const u32 ref = osk_quest_alias_ref(ig_qs(), ARKAY, 8);
@@ -66,6 +92,11 @@ void ig_placed(const std::string &data) {
     const IgV3 lie = lies(at);
     ig_note("the amulet %08X is %sdrawn, %.1f below its marker", ref, drawn(at) ? "" : "not ", (double)(at.z - lie.z));
     const bool on = offered(ref, at);
+    if (!osk_rec_plcm_ready()) { // everything stays as it was
+        IG_CHECK(!on && !drawn(at), "data without the table of placed things: nothing new is drawn or offered");
+        ig_note("the rest needs the effects stage again (STAGE_FORMAT effects 5)");
+        return;
+    }
     IG_CHECK(on, "the crosshair offers the amulet %08X (\"%s\")", ref, ig_prompt().c_str());
     if (!on) return;
     IG_CHECK(drawn(at), "it is drawn");
@@ -108,10 +139,5 @@ void ig_placed(const std::string &data) {
     ig_idle(30);
     IG_CHECK(offered(notes, nat), "enabled, they are (\"%s\")", ig_prompt().c_str());
 
-    // where the main quest asks for a horn it is not made by the quest: its stand is the cell's own, enabled by the quest
-    ig_console("prid C65AC"), ig_console("enable");
-    IG_CHECK(ig_travel(0, 0x152AA, {10729.f, 3000.f, -900.f}, 0.f), "Ustengrav's depths load");
-    ig_idle(60);
-    IG_CHECK(ig_approach(0xC65AC), "the horn's stand is offered (\"%s\")", ig_prompt().c_str());
     ig_budget("placed things");
 }
