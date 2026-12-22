@@ -3,6 +3,7 @@
  * drawn, with their particles, items lie on what is below, and the crosshair finds them. Actors, explosions and hazards have
  * their own ways in. Part of app.c (its statics). */
 #define SPL_MAX 48
+#define SPL_LOOK 256           /* looked through for them: many are markers */
 #define SPL_ARTS 12            /* of them with a model that has particles or lights: fx_art has 48 for everything */
 #define SPL_RANGE 4096.f
 #define SPL_DROP 128.f         /* an item rests on what is at most this far below its marker */
@@ -30,25 +31,31 @@ static void spl_matrix(const OskQuestThing *t, f32 m[12]) { /* as a placed refer
                        (cx * sy * cz + sx * sz) * s, (cx * sy * sz - sx * cz) * s, cx * cy * s, t->pos[2]};
     memcpy(m, r, sizeof r);
 }
+static u64 spl_key(u32 base) { /* its model, 0 = nothing to be seen (a marker): it needs no place here */
+    u64 key = 0;
+    if (osk_items_kind(base) != OSK_ITEM_NONE) {
+        OskItemInfo it;
+        osk_items_get(base, &it);
+        key = it.model_key;
+    }
+    const OskRecPlcm *r = key ? NULL : osk_rec_plcm(base);
+    if (r) key = (u64)r->model_key_hi << 32 | r->model_key_lo;
+    return key && osk_art_has(key) ? key : 0;
+}
 static void spl_new(ScriptPlaced *p, const OskQuestThing *t) {
     memset(p, 0, sizeof *p);
     p->t = *t;
     spl_matrix(t, p->m);
-    const OskRecPlcm *r = osk_rec_plcm(t->base);
-    if (osk_items_kind(t->base) != OSK_ITEM_NONE) {
-        OskItemInfo it;
-        osk_items_get(t->base, &it);
-        p->key = it.model_key, p->type = OSK_WTARGET_ITEM, p->kind = osk_items_kind(t->base);
-    } else if (osk_items_is_container(t->base)) p->type = OSK_WTARGET_CONTAINER;
+    p->key = spl_key(t->base);
+    if (osk_items_kind(t->base) != OSK_ITEM_NONE) p->type = OSK_WTARGET_ITEM, p->kind = osk_items_kind(t->base);
+    else if (osk_items_is_container(t->base)) p->type = OSK_WTARGET_CONTAINER;
     else if ((p->kind = use_kind(t->base)) != 0) p->type = OSK_WTARGET_USE;
-    if (!p->key && r) p->key = (u64)r->model_key_hi << 32 | r->model_key_lo;
-    if (!p->key || !osk_art_has(p->key)) p->key = 0;
-    else if (osk_particles_fx_has(p->key)) {
+    if (osk_particles_fx_has(p->key)) {
         if (s_spl.arts < SPL_ARTS && (p->art = osk_art_start(p->key, p->m, 0.f, NULL)) != 0) s_spl.arts++;
     } else p->res = osk_res_mesh_acquire(p->key, 1e5f);
     p->fall = p->type == OSK_WTARGET_ITEM && p->res ? 60 : 0;
     OSK_LOGI("app: script-placed %08x of %08x at %.0f %.0f %.0f: %s", (unsigned)t->ref, (unsigned)t->base, (double)t->pos[0], (double)t->pos[1], (double)t->pos[2],
-             !p->key ? "nothing to be seen" : p->art ? "effect" : p->res ? "mesh" : "no slot");
+             p->art ? "effect" : p->res ? "mesh" : "no slot");
 }
 /* An item is put at a marker that may hang over the table: down onto it, once its collision is there. No rigid body: what
  * a quest asks for must not roll away or be kicked out of the world. */
@@ -68,20 +75,22 @@ static void spl_frame(OskAppFrame *F, u32 world, u32 cell) {
         s_spl.world = world, s_spl.cell = cell;
         if (DR.phase == OSK_APP_TRANSITION_LOADING) return;
     }
-    if (A.frame_index % 8u == 0) { /* who is there */
-        OskQuestThing t[SPL_MAX];
-        const u32 n = osk_quest_dynamic_things(qs, A.player.pos, world, cell, SPL_RANGE, t, SPL_MAX);
+    if (A.frame_index % 8u == 0) { /* who is there: items first, they may take the place of something else */
+        static OskQuestThing t[SPL_LOOK];
+        const u32 n = osk_quest_dynamic_things(qs, A.player.pos, world, cell, SPL_RANGE, t, SPL_LOOK);
         for (u32 i = 0; i < SPL_MAX; i++) s_spl.e[i].seen = 0;
-        for (u32 k = 0; k < n; k++) {
-            ScriptPlaced *p = NULL, *spare = NULL;
-            for (u32 i = 0; i < SPL_MAX && !p; i++) {
-                if (s_spl.e[i].t.ref == t[k].ref) p = &s_spl.e[i];
-                else if (!s_spl.e[i].t.ref && !spare) spare = &s_spl.e[i];
-            }
-            if (!p && spare) spl_new(p = spare, &t[k]);
-            if (p) p->seen = 1;
-        }
+        for (u32 k = 0; k < n; k++)
+            for (u32 i = 0; i < SPL_MAX; i++)
+                if (s_spl.e[i].t.ref == t[k].ref) { s_spl.e[i].seen = 1, t[k].ref = 0; break; }
         for (u32 i = 0; i < SPL_MAX; i++) if (s_spl.e[i].t.ref && !s_spl.e[i].seen) spl_free(&s_spl.e[i]);
+        for (int items = 1; items >= 0; items--)
+            for (u32 k = 0; k < n; k++) {
+                if (!t[k].ref || (osk_items_kind(t[k].base) != OSK_ITEM_NONE) != items || !spl_key(t[k].base)) continue;
+                ScriptPlaced *p = NULL;
+                for (u32 i = 0; i < SPL_MAX && !p; i++) if (!s_spl.e[i].t.ref) p = &s_spl.e[i];
+                for (u32 i = 0; i < SPL_MAX && !p && items; i++) if (s_spl.e[i].type != OSK_WTARGET_ITEM) spl_free(p = &s_spl.e[i]);
+                if (p) spl_new(p, &t[k]);
+            }
     }
     for (u32 i = 0; i < SPL_MAX; i++) {
         ScriptPlaced *p = &s_spl.e[i];
