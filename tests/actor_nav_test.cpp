@@ -226,6 +226,21 @@ static void synthetic() {
         for (int f = 0; f < 901; f++) osk_nav_update(nullptr);
         CHECK(way(osk_nav_request_hunt(a, b, 1)) == 1 && n == 1);
     }
+    {   // sent to a marker 300 over the floor behind a wall (Dragonsreach's upper hall): round the wall, not straight at it
+        std::vector<u8> pl = build_grid(10, 10, wall_x5);
+        CHECK(osk_nav_load_memory(pl.data(), (u32)pl.size()) == OSK_OK);
+        const f32 a[3] = {250, 150, 0}, b[3] = {850, 150, 300};
+        f32 out[OSK_NAV_MAX_PATH][3];
+        CHECK(!osk_nav_request(a, b)); // (the player's way and a hunter's are asked for as before)
+        const u32 tk = osk_nav_request_marker(a, b);
+        CHECK(tk != 0);
+        int r = 0;
+        u32 m = 0;
+        for (int f = 0; tk && f < 100 && !r; f++) osk_nav_update(nullptr), r = osk_nav_poll(tk, out, OSK_NAV_MAX_PATH, &m);
+        CHECK(r == 1 && m >= 2);
+        const f32 far_up[3] = {850, 150, 900};
+        CHECK(!osk_nav_request_marker(a, far_up)); // (two storeys up is another place)
+    }
     {   // wall: path bends around (550, 800) corner, roughly the optimal length
         std::vector<u8> pl = build_grid(10, 10, wall_x5);
         CHECK(osk_nav_load_memory(pl.data(), (u32)pl.size()) == OSK_OK);
