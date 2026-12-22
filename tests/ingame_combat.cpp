@@ -6,9 +6,11 @@
 //   - somebody who has lost the player searches, then lets the player be
 //   - the magic menu shows only the categories the player has something in
 extern "C" {
+#include "game/collision.h"
 #include "game/player_body.h"
 }
 #include "ingame_harness.h"
+#include <cstdlib>
 
 static const u32 BANDIT = 0x0001BCD8u; // EncBandit01Melee1HNordM
 
@@ -37,13 +39,24 @@ static f32 comes_back(int av, f32 seconds) {
     ig_console(line);
     std::snprintf(line, sizeof line, "player.damageav %s %d", name[av], (int)(max * 0.7f));
     ig_console(line);
-    play(30 * 6); // (the pause a loss starts is over)
+    const f32 from = me()->av[av];
+    ig_until(30 * 20, [&] { return me()->av[av] > from + 0.001f; }); // (the pause a loss starts is over, and whatever else held it)
     const f32 a = me()->av[av];
     play((int)(seconds * 30.f));
     return me()->av[av] - a;
 }
 static bool bar_of(u32 ref) { return me()->enemy_bar == ref; }
 
+static void put_away(u32 ref) {
+    char line[32];
+    std::snprintf(line, sizeof line, "prid %08X", (unsigned)ref);
+    ig_console(line), ig_console("disable");
+}
+// It is to look for the player and fight the player, not who walks past (and is struck by them: that keeps its bar up)
+static void alone_with(u32 ref) {
+    for (const OskActorState &a : ig_actors())
+        if (a.ref_id != ref && !a.dead) put_away(a.ref_id);
+}
 static void categories(const char *when, const std::set<std::string> &want) {
     osk_ui_open(OSK_UI_MAGIC);
     IG_CHECK(ig_menu_up(OSK_UI_MAGIC), "%s: the magic menu opens", when);
@@ -62,6 +75,7 @@ static void categories(const char *when, const std::set<std::string> &want) {
 void ig_combat(const std::string &data) {
     if (!ig_boot(data, IG_TAMRIEL, {23260.f, -44476.f, -8.f}, 2.3f, 12.f)) { IG_CHECK(false, "the game starts by Riverwood"); return; }
     ig_read_boxes(true);
+    ig_until(6000, ig_arrived); // (nothing comes back behind the loading screen)
     ig_idle(90);
     const IgV3 at = ig_player();
     OskCombatGmst g;
@@ -111,9 +125,11 @@ void ig_combat(const std::string &data) {
     for (int t = 0; t < OSK_DIFF_COUNT; t++) {
         osk_combat_set_difficulty(t, &g);
         for (int k = 0; k < 4; k++) {
+            alone_with(b);
             c->av.cur[0] = 5000.f;
-            const IgFight f = ig_fight(b, IG_SWORD, 90.f, 3, true);
-            blow[t] = std::fmax(blow[t], f.before - f.after); // (the most: not blocked)
+            const u32 hits = me()->npc_hits;
+            ig_fight(b, IG_SWORD, 90.f, 3, true);
+            if (me()->npc_hits > hits) blow[t] = std::fmax(blow[t], me()->last_blow); // (the most: not blocked)
         }
     }
     for (int t = 0; t < OSK_DIFF_COUNT; t++)
@@ -139,6 +155,7 @@ void ig_combat(const std::string &data) {
     ig_console("tdetect"); // (nobody sees or hears the player from now on)
     int searching = -1, over = -1;
     for (int f = 0; f < 30 * 50 && over < 0; f++) {
+        if (f % 60 == 0) alone_with(b);
         ig_idle(1);
         if (searching < 0 && c->searches) searching = f;
         if (!fighting(b)) over = f;
@@ -153,7 +170,14 @@ void ig_combat(const std::string &data) {
     // 6. a new fight, left behind: no bar, no fight
     OskActorState bs{};
     osk_actors_get_loaded(b, &bs);
-    ig_stand({bs.pos[0] + 250.f * std::sin(bs.heading), bs.pos[1] + 250.f * std::cos(bs.heading), bs.pos[2] + 10.f}, bs.heading + 3.14159f);
+    f32 to = bs.heading;
+    for (int k = 0; k < 16; k++, to += 0.3927f) { // (a side without a wall between them)
+        const f32 o[3] = {bs.pos[0], bs.pos[1], bs.pos[2] + 100.f}, w[3] = {std::sin(to), std::cos(to), 0.f};
+        OskRayHit hit;
+        if (!osk_collision_raycast(osk_app_collision(), o, w, 300.f, &hit)) break;
+    }
+    ig_stand({bs.pos[0] + 250.f * std::sin(to), bs.pos[1] + 250.f * std::cos(to), bs.pos[2] + 10.f}, to + 3.14159f);
+    alone_with(b);
     IG_CHECK(ig_until(30 * 20, [&] { return fighting(b); }), "it sees the player again");
     ig_fight(b, IG_SWORD, 90.f, 4, true);
     IG_CHECK(ig_until(60, [&] { return bar_of(b); }), "the bar is there again");
