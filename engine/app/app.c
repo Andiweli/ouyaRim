@@ -13977,7 +13977,8 @@ static void mq_frame(f32 dt) {
     /* ... and half as long again while he is still getting nearer (down the Animonculory, a step nearer every minute, at
      * the cap with the last hall in sight: MQ205 80) */
     const f32 hard_cap = (4.f + (f32)(nspaces > 1 ? nspaces - 1 : 0)) * MQ_STUCK_S * (s_mq_nearer_t < 60.f ? 1.5f : 1.f);
-    if (MQ.since > MQ_STUCK_S && (s_mq_nearer_t > 90.f || MQ.since > hard_cap)) {
+    /* (with a door on the way he is first carried to that, after 150 s: mq_travel) */
+    if (MQ.since > MQ_STUCK_S && (s_mq_nearer_t > (BOT.have && BOT.t.door ? 200.f : 90.f) || MQ.since > hard_cap)) {
         const u32 q = mq_current(qs);
         OskQuestTarget t[8];
         const u32 n = mq_targets(qs, t, 8);
