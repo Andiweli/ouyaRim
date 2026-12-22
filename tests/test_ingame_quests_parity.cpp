@@ -1,6 +1,6 @@
 // Plays the real engine on the real converted Skyrim data: a dungeon, a town, the shops at night, the quest lines. See
 // ingame_harness.h for how and for what a KNOWN_GAP is; scripts/ingame_parity_test.py runs it and sums it up.
-//   test_ingame_quests_parity [--scenario 1..6]... [--data DIR]
+//   test_ingame_quests_parity [--scenario 1..7]... [--data DIR]
 // The data: --data, $OSK_INGAME_DATA, ~/OpenSK-Vita-data. Without any: SKIP, and 0.
 #include "ingame_harness.h"
 
@@ -11,11 +11,12 @@ void ig_town(const std::string &data);     // 2 Riverwood
 void ig_whiterun(const std::string &data); // 3 Whiterun, its shops at night
 void ig_quests(const std::string &data);   // 4 the quest lines
 void ig_mages(const std::string &data);    // 5 mages fight with spells
-void ig_combat(const std::string &data);   // 6 blows, bars, what comes back
+void ig_combat(const std::string &data); // 6 blows, bars, what comes back
+void ig_character(const std::string &data); // 7 items' worth, the enchanting table
 
-static const struct { const char *name; void (*run)(const std::string &); } k_scenario[6] = {
+static const struct { const char *name; void (*run)(const std::string &); } k_scenario[7] = {
     {"Bleak Falls Barrow", ig_dungeon}, {"Riverwood", ig_town}, {"Whiterun and night shops", ig_whiterun}, {"quest lines", ig_quests},
-    {"mages", ig_mages}, {"combat", ig_combat}};
+    {"mages", ig_mages}, {"combat", ig_combat}, {"items' worth and enchanting", ig_character}};
 
 static bool has(const std::string &p) { struct stat st; return stat(p.c_str(), &st) == 0; }
 
@@ -26,7 +27,7 @@ int main(int argc, char **argv) {
         if (!std::strcmp(argv[i], "--scenario") && i + 1 < argc) which.push_back(std::atoi(argv[++i]));
         else if (!std::strcmp(argv[i], "--data") && i + 1 < argc) data = argv[++i];
         else {
-            std::fprintf(stderr, "usage: %s [--scenario 1..6]... [--data DIR]\n", argv[0]);
+            std::fprintf(stderr, "usage: %s [--scenario 1..7]... [--data DIR]\n", argv[0]);
             return 2;
         }
     }
@@ -38,10 +39,10 @@ int main(int argc, char **argv) {
             std::printf("SKIP: no converted Skyrim data (%s%s is not there): tools/convert_all.py makes it\n", data.c_str(), need);
             return 0;
         }
-    if (which.empty()) which = {1, 2, 3, 4, 5, 6};
+    if (which.empty()) which = {1, 2, 3, 4, 5, 6, 7};
     int bad = 0;
     for (int n : which) {
-        if (n < 1 || n > 6) return 2;
+        if (n < 1 || n > 7) return 2;
         g_ig = IgTally();
         std::printf("SCENARIO %d: %s (%s)\n", n, k_scenario[n - 1].name, data.c_str());
         k_scenario[n - 1].run(data);
