@@ -713,7 +713,7 @@ What still blocks a player in the app (the replay does these through the quest m
 - osk-sim cannot walk: the live intro stops where MQ101 gives the player control (stage 160).
 - Vehicles: the cart has no wheels/animation of its own (it is moved as a ref); seat offsets come from the positions
   at SetVehicle time.
-- (H3) Generic dialogue voices for the slice's actors are in voices_generic.osk (see docs/audio/AUDIO_PLAN.md section 8);
+- (H3) The voices of the whole game that voices.osk lacks are in voices_quests.osk and voices_generic.osk (see docs/audio/AUDIO_PLAN.md section 8);
   line timing uses the clip length (osk_audio_clip_duration) with the text estimate as fallback.
 - Dialogue does not freeze the player or turn the actor. (Q3: GetIsVoiceType/GetIsRace/GetIsSex use the traits NPC_.)
 - Quest markers: the way over the doors (`quest_route.c`, issue #21; INTERFACES.md "Quest marker routes"). A target no
