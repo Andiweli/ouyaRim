@@ -159,6 +159,9 @@ OskResult osk_actors_init(const OskActorConfig *cfg);
 void osk_actors_shutdown(void);
 /* view: this frame's camera (frustum + position). player: feet position (NULL = camera). col: may be NULL
  * (actors then keep their placement height and do not wander). */
+/* Where everything solid is there for 3500 units about (NULL: not yet, statics stream in after the terrain; indoors the
+ * whole place): people then stand on what is there and not on what the navmesh spans, and who is in the air falls. */
+void osk_actors_set_solid(const f32 *about);
 void osk_actors_update(const OskFrameView *view, const f32 player[3], const struct OskCollisionWorld *col, f32 dt);
 /* Appends skinned draw items (pass/material from the residency manager). Returns items added. */
 /* The capsules of the bodies in the sun the last build drew, the nearest dozen people's, for the shadows they throw

@@ -192,6 +192,7 @@ int osk_app_activate(void);
 /* Travel to a location through the loading state (fade, stream, place): interior_cell != 0 opens that
  * interior, else the exterior world `world_form_id` (0 = the current/default world). */
 OskResult osk_app_travel(u32 world_form_id, u32 interior_cell, const f32 pos[3], f32 heading);
+void osk_app_arrival_hold(const f32 pos[3]); /* the automatic doors in reach of pos wait until the player has gone from it */
 /* Short multi-line HUD text (stats), valid until the next call. */
 const char *osk_app_hud_text(void);
 /* T-NEWGAME: a truly new game. Quests (and dialogue) are re-initialised from scratch (start-game quests queued again);
