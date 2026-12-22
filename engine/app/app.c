@@ -11236,9 +11236,23 @@ static void items_notice(const char *what, s32 n, const char *verb) {
     IT.notice_t = ITEMS_NOTICE_S;
 }
 
+static void items_unlist(u32 form, s32 n, u32 *seed, OskInventory *out, int depth);
+/* What is in a chest or on somebody, once the game has made it (it was opened, or it is a chest): what scripts put in and
+ * take out then goes there, not only into the quests' own notes (CR11's fragment lay in a chest emptied for CR10: "it is
+ * not there"). make: make it now. */
+static OskInventory *things_of(u32 ref, int make) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    const int known = osk_loot_origin(ref, NULL, NULL);
+    const u32 base = known || make ? osk_quest_ref_base(qs, ref) : 0;
+    if (!base) return NULL;
+    if (osk_items_is_container(base)) return osk_loot_open(ref, base, OSK_CONT_KIND_CONTAINER);
+    return osk_quest_ref_is_actor(qs, ref) ? osk_loot_open(ref, base, OSK_CONT_KIND_CORPSE) : NULL;
+}
 static s32 items_q_count(void *u, u32 container, u32 item) {
     (void)u;
-    return container == OSK_FORM_PLAYER ? osk_inv_count(osk_inv_player(), item) : -1;
+    if (container == OSK_FORM_PLAYER) return osk_inv_count(osk_inv_player(), item);
+    OskInventory *c = things_of(container, 0);
+    return c ? osk_inv_count(c, item) : -1;
 }
 /* What a script gives may be a list: a form list is everything in it, a levelled list one roll (Lucan's reward and most
  * others are LvlQuestReward lists). The things themselves go to `out`. */
@@ -11251,7 +11265,14 @@ static void items_unlist(u32 form, s32 n, u32 *seed, OskInventory *out, int dept
     for (u32 i = 0; e && depth < 4 && i < l->forms.count; i++) items_unlist(e[i], n, seed, out, depth + 1);
 }
 static s32 items_q_add(void *u, u32 container, u32 item, s32 n) {
-    if (container != OSK_FORM_PLAYER) return -1;
+    if (container != OSK_FORM_PLAYER) {
+        OskInventory *c = things_of(container, 0);
+        u32 seed = osk_loot_seed(container) ^ item;
+        if (c && n > 0) items_unlist(item, n, &seed, c, 0);
+        else if (c) osk_inv_remove(c, item, -n);
+        if (c) osk_loot_touch(container);
+        return -1; /* (the quests' own notes too: what is made later is made with them, loot_extra) */
+    }
     const OskQuestSys *qs = osk_quest_app_sys();
     const OskQuestTables *t = qs ? osk_quest_tables(qs) : NULL;
     if (item && osk_items_kind(item) == OSK_ITEM_NONE && (n > 0 || (t && t->flst && osk_rec_find(t->flst, item)))) {
@@ -11318,7 +11339,24 @@ static int items_q_equipped_type(void *u, u32 actor, int hand) {
 }
 static int items_q_remove_all(void *u, u32 container, u32 transfer_to, int remove_quest) {
     (void)u;
-    if (container != OSK_FORM_PLAYER) return 0;
+    if (container != OSK_FORM_PLAYER) { /* what its record gives; the quest module moves what the scripts put there */
+        OskInventory *c = things_of(container, 1), *into = transfer_to == OSK_FORM_PLAYER ? osk_inv_player() : transfer_to ? things_of(transfer_to, 1) : NULL;
+        u32 held[64];
+        s32 many[64];
+        const u32 nh = osk_quest_held_items(osk_quest_app_sys(), container, held, many, 64);
+        for (u32 i = c ? c->n : 0; i-- > 0;) {
+            const u32 form = c->s[i].form;
+            s32 n = c->s[i].count;
+            for (u32 k = 0; k < nh; k++) if (held[k] == osk_item_base(form) && many[k] > 0) n -= many[k];
+            if (n <= 0) continue;
+            if (!into) { osk_inv_remove_at(c, i, n); continue; }
+            const s32 moved = osk_inv_transfer(c, i, n, into, 0);
+            if (moved > 0 && transfer_to == OSK_FORM_PLAYER) osk_app_item_acquired(form, moved, container, 0);
+        }
+        if (c) osk_loot_touch(container);
+        if (into && transfer_to != OSK_FORM_PLAYER) osk_loot_touch(transfer_to);
+        return 0;
+    }
     OskInventory *inv = osk_inv_player();
     /* akTransferTo a container: the things go into it, as in the game (MQ201: the player's gear waits in
      * MQ201PlayerGearContainer while they are at Elenwen's party; it used to be thrown away, all 395 of them) */

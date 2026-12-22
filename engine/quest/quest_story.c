@@ -33,7 +33,10 @@ static SmView view(const OskQuestSys *qs) {
 }
 
 /* Node index: for every row its first child and its next sibling (rows, -1 none). The walk read the whole table once
- * per child before (571 nodes). Built once; when two rows name the same parent + previous sibling the lower row wins. */
+ * per child before (571 nodes). Built once. The records' order has faults: several nodes name the same place (parent and
+ * previous sibling: 13 first dungeon nodes), or a previous sibling that hangs under another parent (Aela's CR09 to CR11).
+ * They are all children of their parent: those of one place stand one after the other (lower row first), a node without
+ * a true place comes last. Taking one of them and dropping the rest lost 64 nodes: 40 dungeon quests, five holds' bounties. */
 size_t osk_q_story_index_size(const OskQuestTables *t) {
     return t->smnd ? (((size_t)hdr(t->smnd)->count * 2u * sizeof(s16)) + 15u) & ~(size_t)15u : 0;
 }
@@ -53,12 +56,21 @@ void osk_q_story_index(OskQuestSys *qs, s16 *mem) {
     qs->sm_quest_start = 0;
     for (u32 i = 0; i < v.n; i++) qs->sm_quest_start |= v.rows[i].type == OSK_SM_EVENT && v.rows[i].event == OSK_FOURCC('Q', 'S', 'T', 'R');
     for (u32 i = 0; i < 2 * v.n; i++) mem[i] = -1;
-    for (u32 i = v.n; i-- > 0;) {
-        const OskRecSmnd *r = &v.rows[i];
-        int k = row_of(&v, r->prev ? r->prev : r->parent);
-        if (k < 0) continue;
-        if (!r->prev) qs->sm_first[k] = (s16)i;
-        else if (v.rows[k].parent == r->parent) qs->sm_next[k] = (s16)i;
+    for (u32 pass = 0; pass < 2; pass++) {
+        for (u32 i = v.n; i-- > 0;) {
+            const OskRecSmnd *r = &v.rows[i];
+            const int parent = row_of(&v, r->parent), prev = r->prev ? row_of(&v, r->prev) : -1;
+            const int lost = r->prev && (prev < 0 || v.rows[prev].parent != r->parent);
+            if (parent < 0 || parent == (int)i || prev == (int)i || lost != (pass == 1)) continue;
+            s16 *at = r->prev && !lost ? &qs->sm_next[prev] : &qs->sm_first[parent];
+            u32 n = 0;
+            while (lost && *at >= 0 && n++ < v.n) at = &qs->sm_next[*at];
+            u32 tail = i; /* (the siblings that follow this node come with it) */
+            while (qs->sm_next[tail] >= 0 && n++ < 2 * v.n) tail = (u32)qs->sm_next[tail];
+            if (n >= v.n) continue; /* a circle */
+            qs->sm_next[tail] = *at;
+            *at = (s16)i;
+        }
     }
 }
 

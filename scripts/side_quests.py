@@ -17,8 +17,8 @@ LINES = {  # quests that follow each other (the rest are played one by one)
     "companions": ("Companions", "C00 C01 C03 C04 C05 C06"),
     "college": ("College", "MG01 MG02 MG03 MG04 MG05 mg06 MG07 MG08"),
     "thieves": ("Thieves Guild", "TG00 TG01 TG02 TG03 TG04 TG05 TG06 TG07 TG08A TG08B TG09"),
-    "brotherhood": ("Dark Brotherhood", "DB01 DB02 DB02a DBSideContract01 DBSideContract02 DBSideContract03 DB03 DB04 DB04a DBSideContract04 "
-                    "DBSideContract05 DB05 DB06 DB07 DBSideContract06 DBSideContract07 DBSideContract08 DB08 DBSideContract09 "
+    "brotherhood": ("Dark Brotherhood", "DB01 DB02 DB02a DBSideContract01 DBSideContract02 DBSideContract03 DB03 DB04 DBSideContract04 DBSideContract05 "
+                    "DB04a DB05 DB06 DB07 DBSideContract06 DBSideContract07 DBSideContract08 DB08 DBSideContract09 "
                     "DBSideContract10 DBSideContract11 DBSideContract12 DB09 DB10 DB11"),
     "imperial": ("Civil War", "CW00A CW01A CW02A CW03 CWMission03"),
     "stormcloak": ("Civil War", "CW00B CW01B CW02B CWMission04"),
@@ -97,6 +97,7 @@ def main():
     a.add_argument("--single", action="store_true", help="none of the lines")
     a.add_argument("--table", action="store_true")
     a.add_argument("--fresh", action="store_true", help="a line from its beginning, not from the save of the quest it stopped in")
+    a.add_argument("--from", dest="start", default="", help="a line on from this quest (its save), whatever the results say")
     a.add_argument("--jobs", type=int, default=2)
     a.add_argument("--frames", type=int, default=100000)
     a.add_argument("--level", type=int, default=30)
@@ -129,7 +130,9 @@ def run_all(o, todo, res, rf):
             n, line = todo.pop(0)
             sv, first = START, 0
             if len(line) > 1 and not o.fresh:  # (on from the last quest of the line that has a save and is not finished)
-                while first < len(line) - 1 and res.get(line[first], {}).get("state") == "finished" and os.path.exists(f"{SIDE}/saves/{n}/{line[first + 1]}.sav"):
+                while o.start in line and first < line.index(o.start) and os.path.exists(f"{SIDE}/saves/{n}/{o.start}.sav"):
+                    first = line.index(o.start)
+                while o.start not in line and first < len(line) - 1 and res.get(line[first], {}).get("state") == "finished" and os.path.exists(f"{SIDE}/saves/{n}/{line[first + 1]}.sav"):
                     first += 1
                 if first:
                     sv = f"{SIDE}/saves/{n}/{line[first]}.sav"

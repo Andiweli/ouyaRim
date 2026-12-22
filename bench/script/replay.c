@@ -337,6 +337,23 @@ static int talk_interest(OskQuestSys *qs, u32 quest, u32 actor) {
     }
     return r;
 }
+/* OSK_TALK_DEBUG=<INFO id>: its conditions, one by one, for this speaker */
+static void talk_debug(OskQuestSys *qs, u32 actor) {
+    const char *dbg = getenv("OSK_TALK_DEBUG");
+    const OskRecInfo *din = dbg && qs->t.info ? (const OskRecInfo *)osk_rec_find(qs->t.info, (u32)strtoul(dbg, NULL, 16)) : NULL;
+    if (din) {
+        const OskRecDial *dd = (const OskRecDial *)osk_rec_find(qs->t.dial, din->topic);
+        OskCondCtx ctx = {dd ? dd->quest : 0, actor, OSK_PLAYER_REF, NULL, actor, 1};
+        OSK_LOGI("talk debug %s info %s: quest running %d", osk_quest_ref_name(qs, actor), dbg, dd ? osk_quest_is_running(qs, dd->quest) : -1);
+        for (u32 k = 0; k < din->cond.count; k++) {
+            OskRecCondRef one = {din->cond.first + k, 1};
+            const OskRecCond *dc = osk_quest_cond_at(qs, one.first);
+            OSK_LOGI("   cond f%u p1 %08x (%s) p2 %08x str '%s' run %u op %u v %g fl %x -> %d", dc->func, (unsigned)dc->param1,
+                     osk_quest_edid(qs, dc->param1), (unsigned)dc->param2, dc->str ? osk_quest_strd(qs, dc->str) : "", dc->run_on,
+                     dc->op, (double)dc->value.f, dc->flags, osk_quest_cond_eval(qs, one, &ctx));
+        }
+    }
+}
 static int replay_talk(OskQuestSys *qs, u32 quest) {
     int qi = osk_q_index(qs, quest);
     if (qi < 0) return 0;
@@ -361,20 +378,7 @@ static int replay_talk(OskQuestSys *qs, u32 quest) {
         if (drs && (drs->flags & RS_DISABLED_SET) && (drs->flags & RS_DISABLED)) continue; /* T-QUEST7: Disable()d: nobody there */
         if (bot_gate(qs, quest, actor)) return 2;
         if (g_walk_all && osk_quest_ref_disabled(qs, actor)) continue; /* T-QUEST8: not there (yet): MG08's Quaranir */
-        const char *dbg = getenv("OSK_TALK_DEBUG"); /* INFO id: its conditions, one by one, for this speaker (debug) */
-        const OskRecInfo *din = dbg && qs->t.info ? (const OskRecInfo *)osk_rec_find(qs->t.info, (u32)strtoul(dbg, NULL, 16)) : NULL;
-        if (din) {
-            const OskRecDial *dd = (const OskRecDial *)osk_rec_find(qs->t.dial, din->topic);
-            OskCondCtx ctx = {dd ? dd->quest : 0, actor, OSK_PLAYER_REF, NULL, actor, 1};
-            OSK_LOGI("talk debug %s info %s: quest running %d", osk_quest_ref_name(qs, actor), dbg, dd ? osk_quest_is_running(qs, dd->quest) : -1);
-            for (u32 k = 0; k < din->cond.count; k++) {
-                OskRecCondRef one = {din->cond.first + k, 1};
-                const OskRecCond *dc = osk_quest_cond_at(qs, one.first);
-                OSK_LOGI("   cond f%u p1 %08x (%s) p2 %08x str '%s' run %u op %u v %g fl %x -> %d", dc->func, (unsigned)dc->param1,
-                         osk_quest_edid(qs, dc->param1), (unsigned)dc->param2, dc->str ? osk_quest_strd(qs, dc->str) : "", dc->run_on,
-                         dc->op, (double)dc->value.f, dc->flags, osk_quest_cond_eval(qs, one, &ctx));
-            }
-        }
+        talk_debug(qs, actor);
         {
             int has_target = 0;
             for (u32 t = 0; t < g_ntgt && !has_target; t++) has_target = osk_dialogue_pick_info(g_tgt[t], actor) != 0;

@@ -1068,8 +1068,10 @@ int main(int argc, char **argv) {
                 char path[512];
                 snprintf(mq_was, sizeof mq_was, "%s", osk_app_mq_quest());
                 snprintf(path, sizeof path, "%s/%s.sav", dir, mq_was);
-                const u32 n = save_now();
-                printf("HOST: mq save %s: %s\n", path, n && osk_save_write_file(path, g_save_buf, n) == OSK_OK ? "ok" : "FAILED");
+                FILE *had = osk_side_brain ? fopen(path, "rb") : NULL; /* (a side quest he comes back to: its beginning stays) */
+                if (had) fclose(had);
+                const u32 n = had ? 0 : save_now();
+                if (!had) printf("HOST: mq save %s: %s\n", path, n && osk_save_write_file(path, g_save_buf, n) == OSK_OK ? "ok" : "FAILED");
             }
             static int at_done; /* OSK_MQ_SAVE_AT=MQ206:10: one more save once that stage is reached (DIR/MQ206_10.sav) */
             const char *at = dir && !at_done ? getenv("OSK_MQ_SAVE_AT") : NULL;

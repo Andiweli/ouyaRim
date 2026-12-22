@@ -628,8 +628,8 @@ static void make_tables(void) {
     s_t.qust = table("QUST", sizeof q[0], NQ, qk, q, ql, 80);
     s_t.qcnd = table("QCND", sizeof qc[0], NQ, qk, qc, NULL, 0);
     /* story tree: event -> quest; the script event's: node(Q_FAIL), branch(node(Q_FAIL2, the event's quest)) */
-    OskRecSmnd sm[2 * NEV + 2];
-    u32 sk[2 * NEV + 2], sl[NEV + 2], ns = 0;
+    OskRecSmnd sm[2 * NEV + 3];
+    u32 sk[2 * NEV + 3], sl[NEV + 2], ns = 0;
     memset(sm, 0, sizeof sm);
     u32 scpt = 0;
     for (u32 i = 0; i < NEV; i++) { sk[ns] = SM_EVENT + i, sm[ns].type = OSK_SM_EVENT, sm[ns++].event = FCC(kEvents[i].type); if (!strcmp(kEvents[i].type, "SCPT")) scpt = i; }
@@ -641,6 +641,12 @@ static void make_tables(void) {
     sk[ns] = SM_EXTRA, sm[ns].type = OSK_SM_BRANCH, sm[ns].parent = SM_EVENT + scpt, sm[ns++].prev = SM_NODE + scpt;
     sk[ns] = SM_EXTRA + 1, sm[ns].type = OSK_SM_QUEST, sm[ns].parent = SM_EXTRA, sm[ns].quests.first = NEV, sm[ns++].quests.count = 2;
     CHECK(node->quests.first == scpt);
+    /* the game's own faults in the tree, on two events that must still start their quests: an empty node that names the
+     * same place as the first event's (and comes first), and a "previous sibling" that is under another event */
+    const u32 e1 = scpt ? 0 : 1, e2 = scpt == e1 + 1 ? e1 + 2 : e1 + 1;
+    sk[ns] = SM_EXTRA + 2, sm[ns].type = OSK_SM_QUEST, sm[ns].parent = SM_EVENT + e1, sm[ns++].quests = sm[NEV + e1].quests;
+    sm[NEV + e1].quests.count = 0;
+    sm[NEV + e2].prev = SM_NODE + scpt;
     s_t.smnd = table("SMND", sizeof sm[0], ns, sk, sm, sl, NEV + 2);
     /* topics */
     OskRecCond c[16];

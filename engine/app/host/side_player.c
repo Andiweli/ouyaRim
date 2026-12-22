@@ -59,7 +59,8 @@ static u32 sp_quest(OskQuestSys *qs, const u32 *line, u32 n) {
     const s32 st = tq ? osk_quest_get_stage(qs, tq) : -1;
     if (tq != SP.tq || st != SP.st) SP.tq = SP.wq = tq, SP.st = st, SP.wst = st, g_ndep_skip = 0, sp_new_stage();
     const s32 wst = SP.wq ? osk_quest_get_stage(qs, SP.wq) : -1;
-    if (SP.wq != SP.tq && (!osk_quest_is_running(qs, SP.wq) || sp_over(qs, SP.wq))) SP.wq = tq, SP.wst = st, sp_new_stage();
+    /* (a job that is done begins anew at once with another place: its stage goes back) */
+    if (SP.wq != SP.tq && (wst < SP.wst || !osk_quest_is_running(qs, SP.wq) || sp_over(qs, SP.wq))) SP.wq = tq, SP.wst = st, sp_new_stage();
     else if (wst != SP.wst) SP.wst = wst, sp_new_stage();
     g_log.quest = SP.wq, g_log.qs = qs;
     return SP.wq;
@@ -94,6 +95,23 @@ static void sp_result(OskQuestSys *qs, const OskSideGoal *g, int ok) {
     if (g->how == OSK_SIDE_TALK && !ok) sp_talked_out(g->ref);
     if (g->how == OSK_SIDE_USE) bot_cast_ok(0xAC0000u ^ g->ref, 1); /* (used: the next time he brings what its script names) */
 }
+/* OSK_SIDE_VARS="C00.::StoryQuestIsRunning_var,CR05.::IsActive_var": the scripts' variables, each time he thinks (debug) */
+static void sp_vars(OskQuestSys *qs) {
+    const char *e = getenv("OSK_SIDE_VARS");
+    char b[128];
+    while (e && *e) {
+        const size_t n = strcspn(e, ",");
+        snprintf(b, sizeof b, "%.*s", (int)n, e);
+        e += n + (e[n] == ',');
+        char *dot = strchr(b, '.');
+        if (!dot) continue;
+        *dot = 0;
+        OskScriptValue v = {0};
+        const u32 q = osk_replay_find_quest(qs, b);
+        const int ok = osk_script_form_get_var(qs->vm, q, 0, osk_script_name(qs->vm, dot + 1), &v) == OSK_OK;
+        OSK_LOGI("side: var %s.%s = %s type %d %d (%08x) %g", b, dot + 1, ok ? "" : "none", (int)v.type, (int)v.v.i, (unsigned)v.v.i, (double)v.v.f);
+    }
+}
 /* who to talk to: one with a line towards the next stage, then one with a line of the quest not heard yet */
 static u32 sp_person(OskQuestSys *qs, u32 q) {
     const int qi = osk_q_index(qs, q);
@@ -110,6 +128,7 @@ static u32 sp_person(OskQuestSys *qs, u32 q) {
         int want = 0;
         for (u32 t = 0; t < g_ntgt && !want; t++) want = osk_dialogue_pick_info(g_tgt[t], who) ? 2 : 0;
         if (!want) want = talk_interest(qs, q, who);
+        talk_debug(qs, who);
         if (getenv("OSK_STALL_DEBUG")) OSK_LOGI("STALL %s %d: %08x %s wants %d", osk_quest_edid(qs, q), osk_quest_get_stage(qs, q), (unsigned)who, osk_quest_ref_name(qs, who), want);
         f32 p[3];
         u32 w = 0, c = 0;
@@ -184,6 +203,7 @@ static int sp_arrival(OskQuestSys *qs, u32 q, OskSideGoal *g) {
     return 0;
 }
 static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cell, OskSideGoal *g) {
+    sp_vars(qs);
     memset(g, 0, sizeof *g);
     g_sp_goal = g, g_app_does = sp_does;
     memcpy(g_bot.pos, pos, 12), g_bot.world = cell ? 0 : world, g_bot.cell = cell, g_bot.loc = qs->player_location;
