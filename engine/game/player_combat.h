@@ -65,12 +65,10 @@ typedef struct OskPlayerCombat {
     f32 zoom_fov_mult;       /* 1.0 normal, bow_zoom_fov while Eagle Eye zoom is active */
     f32 time_scale;          /* 1.0 normal, 0.75 / 0.50 while Steady Hand slow-time is active */
     f32 eagle_stamina_dps;   /* stamina drain/s while holding Eagle Eye (default 15) */
-    f32 bash_hold_t;
     u8 reload_requested;     /* 1 = death camera elapsed: the last save is loaded (osk_app_death_over) */
     u8 debug_auto_revive;    /* 0 = Skyrim LE death/reload; 1 = debug auto-revive after 6 s */
     u8 power_dir;            /* OskPowerAttackDir of current/last power attack */
     u8 bash_event;           /* event for caller (clear after handling): 1=bash, 2=power bash, 3=shield charge */
-    u8 bash_held;
     u8 shield_charging;      /* 1 = sprinting while blocking with Shield Charge perk */
     u8 eagle_zoom;           /* 1 = Eagle Eye active */
     u8 shot_power_shot;      /* 1 = arrow shot qualifies for Power Shot stagger */
@@ -115,6 +113,11 @@ typedef struct OskPlayerCombat {
     f32 left_speed_mult;     /* actor value LeftWeaponSpeedMult (0 = 1) */
     f32 bow_speed_bonus;     /* actor value BowSpeedBonus (0 = not given: by perk_steady_hand) */
     f32 bow_zoom_fov;        /* osk_cperk_bow_zoom of the bow in hand (0 = Eagle Eye's 0.6) */
+    f32 bow_held_s;          /* how long the attack button has been held: what the shot's power goes by */
+    f32 extra_speed_mult;    /* the app's: Elemental Fury (0 = 1) */
+    u8 first_person;         /* the app's: whose release clip times the arrow */
+    u8 shot_pending;         /* let go: the arrow leaves at the release clip's arrowRelease */
+    u8 bash_pending;         /* bash_event to be, at the clip's HitFrame */
 } OskPlayerCombat;
 
 void osk_pcombat_init(OskPlayerCombat *pc);
@@ -184,6 +187,16 @@ static inline f32 osk_pcombat_reach(const OskPlayerCombat *pc, const OskCombatGm
 #define OSK_BOW_DRAW_S 1.6667f
 #define OSK_BOW_MIN_S 0.8f
 #define OSK_BOW_MIN_POWER 0.35f
+/* The game's behaviour graph (1hm_behavior, Bow_AttackRootBehavior) over the Bow_DrawLight clip, whose time action_t of
+ * OSK_BODY_ACT_BOW_DRAW is: the arrow is taken and put on the string at the clip's own speed (twice it with Quick Shot),
+ * then the string is pulled at the weapon's. It is let go from InitiateWinBegin on (a button let go before is remembered),
+ * and AttackWinStart of the release takes the next press. */
+#define OSK_BOW_ARROW_S 0.3f   /* arrowAttach */
+#define OSK_BOW_NOCKED_S 0.8f  /* bowDrawStart */
+#define OSK_BOW_LET_GO_S 1.0f  /* InitiateWinBegin */
+#define OSK_BOW_FLIES_S 0.0333f /* Bow_Release arrowRelease; crouched and in the first person 0.0667 */
+#define OSK_BOW_FLIES_LATE_S 0.0667f
+#define OSK_BOW_AGAIN_S 0.58f  /* Bow_Release AttackWinStart */
 static inline int osk_pcombat_drawing(const OskPlayerCombat *pc) {
     return pc->action == OSK_BODY_ACT_BOW_DRAW || pc->action == OSK_BODY_ACT_BOW_HOLD;
 }

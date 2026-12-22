@@ -2917,6 +2917,7 @@ static struct {
     f32 guard_cd;               /* cooldown between guard arrest prompts */
     u32 crime_seed;             /* deterministic PRNG for disease/jail/proc rolls */
     u8 was_drawn;               /* previous frame weapon_drawn state for yield detection */
+    u8 snd_out;
     u32 snd_action; f32 snd_t; /* the player's move whose sounds have been made, and up to where */
     u32 ground_wait; u16 ground_mat;  /* what the player stands on */
     f32 clock;           /* seconds: what people say (cb_voices) */
@@ -4880,10 +4881,9 @@ static void cb_player_sounds(void) {
     const f32 t = CB.pc.action_t * (CB.pc.rate > 0.f ? CB.pc.rate : 1.f);
     const int begun = a != CB.snd_action || t < CB.snd_t;
     const OskCsndWeapon *w = osk_strike_weapon(osk_item_base(CB.weapon_form));
-    if (begun && w) {
-        if (a == OSK_BODY_ACT_EQUIP) osk_strike_play(w->draw, NULL, 1.f);
-        else if (a == OSK_BODY_ACT_UNEQUIP) osk_strike_play(w->sheathe, NULL, 1.f);
-    }
+    const u8 out = CB.pc.weapon_drawn; /* (weaponDraw, weaponSheathe) */
+    if (w && out != CB.snd_out && (a == OSK_BODY_ACT_EQUIP || a == OSK_BODY_ACT_UNEQUIP)) osk_strike_play(out ? w->draw : w->sheathe, NULL, 1.f);
+    CB.snd_out = out;
     osk_body_action_events(a, begun ? 0.f : CB.snd_t, t, cb_player_event, NULL);
     CB.snd_action = a, CB.snd_t = t;
     if (CB.ground_wait) CB.ground_wait--;
@@ -6096,7 +6096,8 @@ static void cb_arrows_frame(OskAppFrame *F, f32 dt) {
         const int first = A.camera.mode == OSK_CAMERA_FIRST;
         f32 fwd[3], right[3], up[3], from[3], d[3];
         osk_camera_basis(&A.camera, fwd, right, up);
-        if (first)
+        if (osk_body_arrow_pos(from)) (void)0; /* from the string */
+        else if (first)
             for (int k = 0; k < 3; k++) from[k] = F->view.cam_pos[k] + fwd[k] * 30.f + right[k] * 3.f - up[k] * 5.f;
         else from[0] = A.player.pos[0] + sinf(A.player.heading) * 30.f, from[1] = A.player.pos[1] + cosf(A.player.heading) * 30.f, from[2] = A.player.pos[2] + 100.f;
         f32 proj_sp = 0.f, proj_grav = 0.f;
@@ -6559,6 +6560,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         if (sk && sk->rev != CB.skills_rev) cb_apply_skills();
     }
     /* (the player's last landing and breath are not taken again while the player does not move) */
+    CB.pc.first_person = A.camera.mode == OSK_CAMERA_FIRST;
     osk_pcombat_update(&CB.pc, frozen || free_cam ? NULL : in, &A.settings, frozen || free_cam ? NULL : &A.player, frozen ? 0.f : dt, &CB.gmst);
     osk_pcombat_sync_player(&CB.pc, &A.player);
     A.camera.fov_mult = CB.pc.zoom_fov_mult > 0.f ? CB.pc.zoom_fov_mult : 1.f;
@@ -6638,6 +6640,9 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     bf.first_person = A.camera.mode == OSK_CAMERA_FIRST;
     bf.hidden = (s_hide_fp_geometry || watch_free()) && A.camera.mode == OSK_CAMERA_FIRST;
     bf.weapon_drawn = CB.pc.weapon_drawn;
+    bf.zoomed = CB.pc.eagle_zoom;
+    if (bf.speed > 1.f) bf.move_dir = atan2f(A.player.vel[0], A.player.vel[1]) - bf.heading;
+    bf.move_dir -= 6.2831853f * floorf(bf.move_dir / 6.2831853f + 0.5f);
     memcpy(bf.eye, F->view.cam_pos, sizeof bf.eye);
     bf.yaw = A.camera.yaw;
     bf.pitch = A.camera.pitch;
@@ -6670,11 +6675,8 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     /* M1 magic post-body pass: anchor FX, streams, beams & lights to the fresh frame-0 hand bone positions */
     app_magic_post_body(&mf, &F->view, &F->draws);
     app_shout_tick(mf.dt); /* T-QUEST6: Clear Skies duration */
-    /* Elemental Fury weapon speed multiplier + active Brawl / Killcam updates (zero cost when inactive). */
-    if (!frozen && CB.pc.speed > 0.f) {
-        const f32 efm = app_magic_weapon_speed_mult(0, CB.pc.ranged, CB.weapon_ench != 0);
-        if (efm > 1.001f && !(CB.pc.offhand_swing && CB.pc.left_speed_mult > 0.f)) CB.pc.rate = (CB.pc.rate > 0.f ? CB.pc.rate : 1.f) * efm;
-    }
+    /* Elemental Fury weapon speed multiplier (of the next swing) + active Brawl / Killcam updates (zero cost when inactive). */
+    CB.pc.extra_speed_mult = app_magic_weapon_speed_mult(0, CB.pc.ranged, CB.weapon_ench != 0);
     if (osk_combat_brawl_active(&s_brawl) && !frozen) {
         const int bcap = cb_cap(s_brawl.opponent);
         f32 bdist = 0.f;
@@ -10035,7 +10037,7 @@ static void people_frame(f32 dt) {
     if (!qs || !CB.ok || dt <= 0.f || DR.phase != OSK_APP_TRANSITION_NONE) return;
     u32 m = 0;
     switch (CB.pc.action) {
-    case OSK_BODY_ACT_ATTACK_R: case OSK_BODY_ACT_ATTACK_L: case OSK_BODY_ACT_BOW_DRAW: case OSK_BODY_ACT_BOW_HOLD: case OSK_BODY_ACT_BOW_LOOSE: m = OSK_QMOT_ATTACK; break;
+    case OSK_BODY_ACT_ATTACK_R: case OSK_BODY_ACT_ATTACK_L: case OSK_BODY_ACT_BASH: case OSK_BODY_ACT_BASH_POWER: case OSK_BODY_ACT_BOW_DRAW: case OSK_BODY_ACT_BOW_HOLD: case OSK_BODY_ACT_BOW_LOOSE: m = OSK_QMOT_ATTACK; break;
     case OSK_BODY_ACT_POWER: m = OSK_QMOT_ATTACK | OSK_QMOT_POWER_ATTACK; break;
     case OSK_BODY_ACT_STAGGER: m = OSK_QMOT_STAGGERED; break;
     case OSK_BODY_ACT_BLOCK_HIT: m = OSK_QMOT_RECOILING; break;
@@ -11403,6 +11405,8 @@ static void items_body_equipment(const OskInvEquipStats *es) {
     if (es->weapon && osk_items_get(es->weapon, &w) && items_mesh_exists(w.model_key)) be.weapon_key = w.model_key;
     else if (es->weapon == 0x00012EB7u) be.weapon_key = osk_path_key("meshes/weapons/iron/longsword.nif");
     be.weapon_anim = es->weapon ? es->weapon_anim : 0;
+    if (es->offhand_weapon && osk_items_get(es->offhand_weapon, &w) && items_mesh_exists(w.model_key)) be.offhand_key = w.model_key;
+    be.offhand_anim = es->offhand_weapon ? es->offhand_anim : 0;
     if (es->weapon_anim == 7 && es->ammo) {
         OskItemInfo am;
         if (osk_items_get(es->ammo, &am) && items_mesh_exists(am.model_key)) be.quiver_key = am.model_key;
@@ -11517,6 +11521,7 @@ static void items_apply_equipment(void) {
         app_magic_set_staff(0, left ? es.offhand_weapon : 0u, left);
     }
     /* Wire dual-wielding offhand weapon state into OskPlayerCombat. */
+    if (es.weapon_anim == 8 || es.offhand_anim == 8) es.dual_wield = 0; /* (a staff is no blade: app_magic has that hand) */
     CB.offhand_form = es.dual_wield ? es.offhand_weapon : 0u;
     CB.offhand_anim = es.dual_wield ? es.offhand_anim : 0u;
     CB.offhand_skill_av = es.dual_wield ? OSK_AV_ONE_HANDED : -1;
