@@ -13511,14 +13511,18 @@ static void mq_frame(f32 dt) {
             int pick = -1;
             /* first a line with a script behind it: that is the one that moves the quest on (Balgruuf's "Are you ready to
              * spring the trap?": "I'm ready." sets MQ301 120, "Not quite yet." is listed first and does nothing) */
-            for (int pass = 0; pass < 2 && pick < 0; pass++)
+            /* and before all others those of the main quest that is on (Iddra's "Where's this dragon?", MQ106 65, has no script of
+             * its own: asked about magic, wares and a room instead, she went in, and Delphine had left without the player) */
+            const u32 now = mq_current(qs);
+            for (int pass = 0; pass < 4 && pick < 0; pass++)
                 for (u32 i = 0; i < v->nchoices && pick < 0; i++) {
                     u32 n = 0;
                     for (u32 k = 0; k < MQ.nsaid && k < 16; k++) n += MQ.said[k] == v->choice_topic[i];
                     /* not a follower's orders: "Wait here." to Esbern on the way to Riverwood left him in the Ratway
                      * (MQ203 10 forced) */
                     if (osk_dialogue_topic_quest(v->choice_topic[i]) == 0x000750BAu) continue; /* DialogueFollower */
-                    if ((pass || v->choice_script[i]) && v->choice_new[i] && n < 2 && (!v->choice_check[i].kind || v->choice_check[i].passes)) pick = (int)i;
+                    if (pass < 2 && (!now || osk_dialogue_topic_quest(v->choice_topic[i]) != now)) continue;
+                    if ((pass & 1 || v->choice_script[i]) && v->choice_new[i] && n < 2 && (!v->choice_check[i].kind || v->choice_check[i].passes)) pick = (int)i;
                 }
             if (pick < 0) {
                 if (v->nchoices) OSK_LOGI("mq: nothing new to say to %08x (%u topics): goodbye", (unsigned)v->speaker, (unsigned)v->nchoices);
