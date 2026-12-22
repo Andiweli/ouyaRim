@@ -1,8 +1,10 @@
 // Papyrus reader + compiler + VM tests on synthetic PEX bytes (owner S). No Bethesda data.
+#include "damage.h"
 #include "script_pex_builder.h"
 
 #include "oskc/pex.h"
 #include "oskc/script_compile.h"
+#include "script/script_check.h"
 #include "script/script_vm.h"
 
 #include <cmath>
@@ -1647,6 +1649,95 @@ static void test_start_order() {
     }
 }
 
+// A damaged scripts.osk: each payload the checks let through is run. No crash, no endless loop (host-asan sees the rest).
+struct DamagedClasses {
+    std::map<u32, std::vector<u8>> of;
+};
+static const void *damaged_loader(void *user, u32 name, u64, u32 *size) {
+    auto &m = ((DamagedClasses *)user)->of;
+    auto it = m.find(name);
+    if (it == m.end()) return nullptr;
+    *size = (u32)it->second.size();
+    return it->second.data();
+}
+static void test_damaged(const Env &e) {
+    std::vector<u8> mem(1 << 20);
+    u32 refused = 0, ran = 0;
+    const u32 rounds = fuzz_rounds(3000);
+    CHECK(!osk_scr_check_index(e.index.data(), (u32)e.index.size()));
+    for (auto &c : e.by_id) CHECK(!osk_scr_check_class(c.second->payload.data(), (u32)c.second->payload.size()));
+    for (u32 seed = 1; seed <= rounds; seed++) {
+        Damage d(seed);
+        DamagedClasses cls;
+        for (auto &c : e.by_id) cls.of[c.first] = c.second->payload;
+        std::vector<u8> index = e.index;
+        if (seed % 4 == 0) d.apply(index);
+        else {
+            auto it = cls.of.begin();
+            std::advance(it, d.below((u32)cls.of.size()));
+            d.apply(it->second);
+            refused += osk_scr_check_class(it->second.data(), (u32)it->second.size()) != nullptr;
+        }
+        OskScriptConfig cfg{};
+        cfg.mem = mem.data(), cfg.mem_size = mem.size();
+        cfg.max_instances = 64, cfg.max_stacks = 8, cfg.max_strings = 256, cfg.max_arrays = 16;
+        cfg.load_class = damaged_loader, cfg.loader_user = &cls;
+        std::vector<u8> tight(index.size()); // of its own: what is read past the end is seen
+        std::memcpy(tight.data(), index.data(), index.size());
+        OskScriptVM *vm = osk_script_vm_create(&cfg, tight.data(), (u32)tight.size());
+        if (!vm) { refused++; continue; }
+        for (const char *name : {"TestScript", "ChildScript", "NoneScript", "SubOverride"}) {
+            const OskScriptInst in = osk_script_instance_create(vm, 0x1000, 0, osk_script_name(vm, name));
+            if (!in) continue;
+            ran++;
+            const OskScriptValue a[3] = {osk_script_int(7), osk_script_int(5), osk_script_int(1)};
+            for (const char *fn : {"OnInit", "OnActivate", "OnUpdate", "SumTo", "Bump", "Add", "Defect", "CallLazy", "OnTrapHit", "Clear", "UseCast"})
+                osk_script_call(vm, in, osk_script_name(vm, fn), a, 3);
+            for (const char *p : {"Count", "Limit", "Slow"}) osk_script_instance_set_property(vm, in, osk_script_name(vm, p), a[0]);
+        }
+        for (int i = 0; i < 4; i++) osk_script_run(vm, 0.6f, 0, 20000);
+        osk_script_vm_destroy(vm);
+    }
+    // bindings: a form with a script, a text, an array and a fragment
+    struct {
+        OskScrBindHeader h;
+        OskScrBindForm f;
+        OskScrBindAttach a;
+        OskScrBindProp p[3];
+        OskScrBindArray arr;
+        OskScrValue v[2];
+        OskScrBindFrag g;
+        char text[8];
+    } b{};
+    const u32 cls = osk_script_name(e.vm, "TestScript");
+    b.h = {OSK_SCR_MAGIC_BIND, OSK_SCR_VERSION, sizeof b, 1, offsetof(decltype(b), f), 0, {0, 0}};
+    b.f = {0x9000, OSK_SCR_BK_QUST, 1, offsetof(decltype(b), a), 1, offsetof(decltype(b), g)};
+    b.a = {cls, 0, 3, offsetof(decltype(b), p)};
+    b.p[0].name = osk_script_name(e.vm, "Count"), b.p[0].value.type = OSK_SCR_T_INT, b.p[0].value.v.i = 5;
+    b.p[1].name = osk_script_name(e.vm, "Limit"), b.p[1].value.type = OSK_SCR_T_STRING, b.p[1].value.v.u = offsetof(decltype(b), text);
+    b.p[2].name = osk_script_name(e.vm, "Slow"), b.p[2].value.type = OSK_SCR_T_ARRAY, b.p[2].value.v.u = offsetof(decltype(b), arr);
+    b.arr = {2, OSK_SCR_T_INT};
+    b.v[0].type = b.v[1].type = OSK_SCR_T_INT;
+    b.g = {OSK_SCR_FK_STAGE, 10, 0, cls, osk_script_name(e.vm, "Bump")};
+    std::memcpy(b.text, "text", 5);
+    CHECK(!osk_scr_check_bindings(&b, sizeof b));
+    u32 bound = 0;
+    for (u32 seed = 1; seed <= rounds; seed++) {
+        Damage d(seed);
+        std::vector<u8> x((const u8 *)&b, (const u8 *)(&b + 1));
+        d.apply(x);
+        const std::vector<u8> t(x.begin(), x.end());
+        if (osk_scr_check_bindings(t.data(), (u32)t.size())) { refused++; continue; }
+        const u32 form = 0x9000 + seed;
+        bound++;
+        osk_script_attach_bound_as(e.vm, t.data(), 0x9000, form);
+        osk_script_run_fragment(e.vm, t.data(), 0x9000, OSK_SCR_FK_STAGE, 10);
+        osk_script_run(e.vm, 0.1f, 0, 20000);
+    }
+    std::printf("damaged scripts: %u refused, %u instances ran, %u bindings used\n", refused, ran, bound);
+    CHECK(refused > rounds / 4 && ran && bound);
+}
+
 int main() {
     test_reader();
     Env e;
@@ -1667,6 +1758,7 @@ int main() {
     test_audit_fixes();
     test_timers_and_clocks();
     bench(e);
+    test_damaged(e);
     if (g_fail) { std::printf("%d failures\n", g_fail); return 1; }
     std::printf("script tests OK\n");
     return 0;

@@ -2127,7 +2127,7 @@ static void on_read_done(void *user, OskStreamId id, OskResult result, void *dst
     if (hdr) {
         const OskTextureHeader *th = &R.tex_headers[s->tex_hdr - 1];
         if (th->magic != OSK_TEXTURE_MAGIC || th->version != OSK_TEXTURE_VERSION || th->mip_count == 0 ||
-            th->mip_count > OSK_TEXTURE_MAX_MIPS) {
+            th->mip_count > OSK_TEXTURE_MAX_MIPS || th->data_offset < sizeof *th) { /* (the tail's buffer begins with the header) */
             mark_failed(idx, "bad texture header");
             return;
         }
@@ -2139,7 +2139,7 @@ static void on_read_done(void *user, OskStreamId id, OskResult result, void *dst
     switch (s->type) {
     case OSK_RES_TEXTURE: {
         const OskTextureHeader *th = (const OskTextureHeader *)s->dst;
-        if (th->magic != OSK_TEXTURE_MAGIC) {
+        if (s->pend_bytes < sizeof *th || th->magic != OSK_TEXTURE_MAGIC || th->data_offset < sizeof *th || th->data_offset >= s->pend_bytes) {
             gpu_alloc_cancel(s->type, s->cookie);
             R.stats.type[s->type].in_flight_bytes -= s->pend_bytes;
             s->cookie = s->dst = NULL;

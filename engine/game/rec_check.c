@@ -35,7 +35,7 @@ static const RowList kLists[] = {
     L("PKAI", OskRecPkai, leaves, 5), L("PKAI", OskRecPkai, inputs, 4), L("AREF", OskRecAiRef, linked, 2), L("RGNP", OskRecRegionMap, points, 2),
     ONE("RGNR", 1), ONE("QAPK", 2), ONE("SCAP", 2), ONE("NPKG", 1), ONE("RAKW", 1), ONE("QAFC", 2), ONE("QAFI", 2), ONE("DXAP", 3),
     L("NPCA", OskRecNpcLook, meshes, 4), L("BODY", OskRecNpcLook, meshes, 4), L("PACK", OskRecPackage, conditions, 4),
-    L("ASCH", OskRecActorSched, entries, 8), ONE("ATTA", 4), ONE("AOBJ", 6),
+    L("ASCH", OskRecActorSched, entries, 8), ONE("ATTA", 4), ONE("AOBJ", 6), ONE("ACTC", 1),
 };
 
 int osk_rec_table_check(void *payload, u32 size) {
