@@ -330,6 +330,8 @@ typedef struct Actor {
     f32 drop_z, drop_v;            /* jumping down a ledge: the ground below, how fast it falls (0 not) */
     f32 chase_graze;               /* past a corner without looking for walls, this long */
     f32 chase_look, chase_stuck;   /* until the straight run is looked at again; how long a chase has not moved */
+    f32 chase_hold;                /* no way there: it stands this long before it tries again */
+    u8 chase_lost;                 /* the last time it asked there was no way */
     u8 chase_direct, chase_wall;   /* the straight run was clear then; in reach, but something solid between */
     /* F5: furniture use */
     u8 furn_use, furn_marker, furn_kind, pending_apply;
@@ -516,6 +518,8 @@ static struct {
     void *event_user;
     OskActorAttackFn attack_fn;    /* G1 */
     void *attack_user;
+    OskActorDoorFn door_fn;
+    void *door_user;
     OskActorDragonFn dragon_fn;    /* T-CHARS4 */
     void *dragon_user;
     OskActorDragonLandFn dragon_land_fn; /* its forced landing marker */
@@ -2539,7 +2543,11 @@ static int is_spawned(u32 ref_id) {
 
 typedef struct Cand { u32 id; f32 d2; } Cand;
 
+/* Several lists can know of one person (the placements here, those a quest moved here, followers, the schedules): once. */
 static void cand_add(Cand *cand, u32 *nc, u32 id, f32 d2) {
+    if (is_spawned(id)) return;
+    for (u32 i = 0; i < *nc; i++)
+        if (cand[i].id == id) return;
     if (*nc < SPAWN_CANDIDATES) { cand[*nc].id = id; cand[*nc].d2 = d2; (*nc)++; return; }
     u32 worst = 0; /* full: replace the farthest candidate */
     for (u32 i = 1; i < *nc; i++) if (cand[i].d2 > cand[worst].d2) worst = i;
@@ -2634,9 +2642,6 @@ static void cand_from_visitors(const f32 cam[3], f32 r2, Cand *cand, u32 *nc) {
         if (!qst.moved || !ref_state_here(&qst)) continue;
         if (!actor_enabled(r, &qst)) continue;
         f32 dx = qst.pos[0] - cam[0], dy = qst.pos[1] - cam[1], d2 = dx * dx + dy * dy;
-        int dup = 0;
-        for (u32 i = 0; i < *nc && !dup; i++) dup = cand[i].id == id;
-        if (dup) continue;
         if (d2 <= r2 || (d2 <= DRAGON_SPAWN_R * DRAGON_SPAWN_R && look_dragon(look_row(r->npc)))) cand_add(cand, nc, id, d2);
     }
 }
@@ -6219,6 +6224,7 @@ static f32 fight_half_len(const Actor *a, f32 radius, f32 half_len) {
     return a->combat_reach <= 0.f || half_len <= most ? half_len : most > 0.f ? most : 0.f;
 }
 static const Actor *s_sep_of[MAX_ACTORS];
+static f32 chase_stop(const Actor *a);
 static int sep_ground(void *user, u32 i, f32 p[3]) { /* the walkers' ground rules */
     const Actor *a = s_sep_of[i];
     const OskCollisionWorld *col = (const OskCollisionWorld *)user;
@@ -6511,8 +6517,16 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             f32 p[3] = {a->pos[0], a->pos[1], a->pos[2]};
             int ok = 0;
             if (osk_body_fit_walls(col, p, a->heading, body_clear(a, 1) - 2.f, body_knee(a))) {
+                int room = 1;
+                if (a->combat_reach > 0.f) { /* in a fight not all at once (a wolf hopped 39 units), and not into whom it fights */
+                    const f32 mx = p[0] - a->pos[0], my = p[1] - a->pos[1], l = sqrtf(mx * mx + my * my), k = l > 200.f * dt ? 200.f * dt / l : 1.f;
+                    p[0] = a->pos[0] + mx * k, p[1] = a->pos[1] + my * k;
+                    const f32 was = hypotf(a->combat_target[0] - a->pos[0], a->combat_target[1] - a->pos[1]);
+                    const f32 now = hypotf(a->combat_target[0] - p[0], a->combat_target[1] - p[1]);
+                    room = now >= was || now >= chase_stop(a);
+                }
                 const f32 gz = ground_any(col, p[0], p[1], p[2], &ok);
-                if (ok && fabsf(gz - a->pos[2]) < ACTOR_STEP_HEIGHT) a->pos[0] = p[0], a->pos[1] = p[1], a->pos[2] = gz;
+                if (room && ok && fabsf(gz - a->pos[2]) < ACTOR_STEP_HEIGHT) a->pos[0] = p[0], a->pos[1] = p[1], a->pos[2] = gz;
             }
         }
         swim_step(a);
@@ -8111,11 +8125,11 @@ static const f32 *chase_way(Actor *a, const OskCollisionWorld *col, f32 d, int t
             if (r > 0 && pn) {
                 if (pn > CPATH_MAX) pn = CPATH_MAX;
                 memcpy(a->cpath, pts, (size_t)pn * 12);
-                a->cpath_n = (u8)pn, a->cpath_i = 0, a->cpath_age = 0.f;
+                a->cpath_n = (u8)pn, a->cpath_i = 0, a->cpath_age = 0.f, a->chase_lost = 0;
                 G.stats.nav_paths++;
             } else {
                 G.stats.nav_failed++;
-                a->cpath_retry = 2.f;
+                a->cpath_retry = 2.f, a->chase_lost = 1;
             }
         }
     }
@@ -8149,7 +8163,7 @@ static const f32 *chase_way(Actor *a, const OskCollisionWorld *col, f32 d, int t
         if (a->cpath_i >= a->cpath_n) a->cpath_n = 0, stale = 1;
     }
     if (stale && G.nav_ok && !a->cnav_ticket && a->cpath_retry <= 0.f) {
-        a->cnav_ticket = osk_nav_request(a->pos, a->combat_target);
+        a->cnav_ticket = osk_nav_request_hunt(a->pos, a->combat_target);
         memcpy(a->cpath_to, a->combat_target, sizeof a->cpath_to);
         a->cpath_retry = 1.f;
         if (a->cnav_ticket) G.stats.nav_requests++;
@@ -8157,12 +8171,13 @@ static const f32 *chase_way(Actor *a, const OskCollisionWorld *col, f32 d, int t
     return a->cpath_n ? a->cpath[a->cpath_i] : NULL;
 }
 /* One step of the chase along (ux, uy). On its way over the navmesh a ledge that leads down is jumped off. */
+static u32 s_chase_owner; /* whose collision that was */
 static f32 s_chase_n[2]; /* the wall the last refused step ran into, its face */
 static char s_chase_why[96]; /* (OSK_CHASE_TRACE: what the last refused step ran into) */
 static int chase_step(Actor *a, const OskCollisionWorld *col, const f32 *way, f32 ux, f32 uy, f32 v, f32 step) {
     const f32 nx = a->pos[0] + ux * step, ny = a->pos[1] + uy * step, z = a->pos[2] - a->hover;
     int ok = 0;
-    s_chase_n[0] = s_chase_n[1] = 0.f;
+    s_chase_n[0] = s_chase_n[1] = 0.f, s_chase_owner = 0;
     f32 gz = ground_any(col, nx, ny, z, &ok);
     if (way && (!ok || z - gz > 40.f) && z - way[2] > 40.f && z - way[2] <= CHASE_DROP) { /* (deeper than the ground is looked for) */
         int low = 0;
@@ -8173,13 +8188,13 @@ static int chase_step(Actor *a, const OskCollisionWorld *col, const f32 *way, f3
     OskRayHit hit;
     const f32 o[3] = {a->pos[0], a->pos[1], a->pos[2] + body_knee(a)}, dir[3] = {ux, uy, 0.f}, np[3] = {nx, ny, gz};
     if (!(way && a->chase_graze > 0.f) && osk_collision_raycast(col, o, dir, step + (way ? 8.f : body_clear(a, 0)), &hit) && hit.normal[2] < 0.6f) {
-        s_chase_n[0] = hit.normal[0], s_chase_n[1] = hit.normal[1];
+        s_chase_n[0] = hit.normal[0], s_chase_n[1] = hit.normal[1], s_chase_owner = hit.owner;
         snprintf(s_chase_why, sizeof s_chase_why, "wall %x at %.0f normal %.1f %.1f %.1f", (unsigned)hit.owner, (double)hit.distance, (double)hit.normal[0], (double)hit.normal[1], (double)hit.normal[2]);
         return 0;
     }
     const f32 c[3] = {o[0], o[1], z + chase_chest(a)};
     if (!(way && a->chase_graze > 0.f) && osk_collision_raycast(col, c, dir, step + (way ? 2.f : 8.f), &hit) && (!way || fabsf(hit.normal[2]) < 0.6f)) {
-        s_chase_n[0] = hit.normal[0], s_chase_n[1] = hit.normal[1];
+        s_chase_n[0] = hit.normal[0], s_chase_n[1] = hit.normal[1], s_chase_owner = hit.owner;
         snprintf(s_chase_why, sizeof s_chase_why, "at its chest %x", (unsigned)hit.owner);
         return 0;
     }
@@ -8339,6 +8354,15 @@ static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt) {
         a->t_idle = osk_anim_time(&S->clip[CLIP_IDLE], a->t_idle + dt, 1);
         return 1;
     }
+    if (way || a->chase_direct) a->chase_hold = 0.f;
+    if (a->chase_hold > 0.f) { /* no way there: it stands and watches, and tries again */
+        a->chase_hold -= dt;
+        a->walk_w = approach(a->walk_w, 0.f, dt * 6.f);
+        a->run_w = approach(a->run_w, 0.f, dt * 4.f);
+        a->speed = 0.f;
+        a->t_idle = osk_anim_time(&S->clip[CLIP_IDLE], a->t_idle + dt, 1);
+        return 1;
+    }
     /* move (same ground rules as walking: terrain/static ground, obstacle ray) */
     int can = S->have[CLIP_WALK] && col;
     a->walk_w = approach(a->walk_w, can ? 1.f : 0.f, dt * 4.f);
@@ -8356,11 +8380,27 @@ static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt) {
     f32 step = v * dt;
     if ((!way || a->cpath_i + 1u >= a->cpath_n) && level && step > d - chase_stop(a)) step = d - chase_stop(a);
     if (step <= 0.f || fabsf(dh) > 1.2f) { a->speed = 0.f; return 1; }
+    if (!way && a->chase_lost && !a->chase_direct && G.nav_ok) { /* no way there: as near as the floor people walk on goes */
+        const f32 np[3] = {a->pos[0] + sinf(a->heading) * step, a->pos[1] + cosf(a->heading) * step, a->pos[2]};
+        if (osk_nav_over(a->pos, NULL) && !osk_nav_over(np, NULL)) { a->speed = 0.f, a->chase_hold = 2.f; return 1; }
+    }
     if (chase_step(a, col, way, sinf(a->heading), cosf(a->heading), v, step)) { a->chase_stuck = 0.f; return 1; }
     /* blocked: round what is in the way (another body, a post at a corner), and look for a way at once */
     static const f32 k_side[4] = {0.7f, -0.7f, 1.3f, -1.3f};
     a->chase_direct = 0;
     a->chase_stuck += dt;
+    if (s_chase_owner && G.door_fn && (s_chase_n[0] != 0.f || s_chase_n[1] != 0.f)) {
+        const int door = G.door_fn(G.door_user, a->ref_id, s_chase_owner);
+        if (door) a->speed = 0.f, a->walk_w = approach(a->walk_w, 0.f, dt * 8.f);
+        if (door == 1) { a->chase_stuck = 0.f; return 1; } /* it swings open */
+        if (door == 2) { /* locked, or a lever's: another way round, else it stands before it */
+            osk_nav_shut_door(a->pos, s_chase_n);
+            if (a->cpath_n) a->cpath_n = 0, a->cpath_retry = 0.f;
+            a->chase_stuck = 0.f, a->chase_hold = 1.f;
+            return 1;
+        }
+    }
+    if (!way && a->chase_lost && a->chase_stuck > 0.3f) a->chase_stuck = 0.f, a->chase_hold = 2.f;
     { /* along the wall */
         const f32 hx = sinf(a->heading), hy = cosf(a->heading), nl = sqrtf(s_chase_n[0] * s_chase_n[0] + s_chase_n[1] * s_chase_n[1]);
         const f32 nx = nl > 0.1f ? s_chase_n[0] / nl : 0.f, ny = nl > 0.1f ? s_chase_n[1] / nl : 0.f, in = hx * nx + hy * ny;
@@ -8566,6 +8606,7 @@ int osk_actors_by_hand(u32 ref, int on) {
     return a->by_hand;
 }
 
+void osk_actors_set_door_callback(OskActorDoorFn fn, void *user) { G.door_fn = fn, G.door_user = user; }
 void osk_actors_set_attack_callback(OskActorAttackFn fn, void *user) {
     G.attack_fn = fn;
     G.attack_user = user;
@@ -8950,9 +8991,7 @@ static void cand_from_followers(const f32 cam[3], f32 r2, Cand *cand, u32 *nc) {
         const OskRecActorRef *r = achr_row(f->ref);
         if (!r || !(r->flags & OSK_ACTOR_F_HAS_LOOK) || ref_dead(f->ref)) continue;
         const f32 dx = f->pos[0] - cam[0], dy = f->pos[1] - cam[1], d2 = dx * dx + dy * dy;
-        int dup = 0;
-        for (u32 k = 0; k < *nc && !dup; k++) dup = cand[k].id == f->ref;
-        if (d2 <= r2 && !dup) cand_add(cand, nc, f->ref, d2);
+        if (d2 <= r2) cand_add(cand, nc, f->ref, d2);
     }
 }
 

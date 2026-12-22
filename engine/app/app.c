@@ -1503,6 +1503,20 @@ static u32 swing_pick(const OskRayHit *hit, const f32 eye[3], const f32 fwd[3], 
     return (u32)(s - SW.d) + 1u;
 }
 
+/* osk_actors_set_door_callback: a door between somebody and whom they hunt */
+static int cb_hunt_door(void *user, u32 actor, u32 owner) {
+    (void)user;
+    const Swing *s = NULL;
+    for (u32 i = 0; i < SW.n && !s; i++)
+        if (((SW.d[i].cell << 16) | SW.d[i].idx) == owner) s = &SW.d[i];
+    OskQuestSys *qs = osk_quest_app_sys();
+    OskRecDoorAnim a;
+    if (!s || !qs || !osk_world_ref_enabled(s->cell, s->idx) || !ui_row("DRAN", s->base, &a, sizeof a) || (a.flags & OSK_DOORF_WALL)) return 0;
+    if (s->open) return s->t < 1.f; /* on its way; open, its leaf is a wall like any */
+    if ((a.flags & OSK_DOORF_HIDDEN) || ref_lock(s->form)) return 2;
+    osk_quest_door_use(qs, s->form, s->base, actor);
+    return 1;
+}
 static const OskDoorLink kSwingLink; /* DR.target while DR.swing is set */
 static void swing_target(u32 i) {
     DR.swing = i;
@@ -1758,6 +1772,7 @@ int osk_app_activate(void) {
  * tries in one main-quest run) answers the player's OnActivate with Activate(player, true), which goes through. */
 static OskDoorLink s_door_held;
 static f32 s_door_held_t;
+static struct { u32 ref, n; } s_door_barred; /* the door that did not open last, and how often (for the test player) */
 static int s_door_default; /* door_go_ex: the scripts have had it, through */
 static int s_door_arrival; /* through a door: where it lets him out (s_door_out) holds the auto doors there (door_auto) */
 static f32 s_door_out[3];
@@ -1779,6 +1794,8 @@ static int door_go_ex(const OskDoorLink *l, int is_auto) {
             /* the scripts may still let the player through (Activate(player, true)): qcb_default_activate */
             s_door_held = *l, s_door_held_t = 3.f;
             OSK_LOGI("app: door %08x: activation blocked", (unsigned)l->ref_form_id);
+            if (l->ref_form_id != s_door_barred.ref) s_door_barred.ref = l->ref_form_id, s_door_barred.n = 0;
+            if (!is_auto) s_door_barred.n++;
             return 0;
         }
         /* out of a locked place: the door is unlocked behind them, but where the owner's hours lock it, it stays so */
@@ -2023,7 +2040,7 @@ static u32 fill_light_sets(OskFrameView *v, f32 dt, OskLightCand *cand_out, u32 
     v->light_sets = on != 0;
     v->light_set_count = 0;
     v->light_set_shadow = 0;
-    for (u32 i = 0; i < OSK_VIEW_LIGHTS; i++) v->light_set_age[i] = 1.f; /* magic and torch lights: settled */
+    for (u32 i = 0; i < OSK_VIEW_LIGHTS; i++) v->light_set_age[i] = v->light_set_level[i] = 1.f; /* magic and torch lights: settled */
     /* Inside interiors (e.g. Helgen Keep, dungeons: 5 ms CPU, locked 60 FPS), allow up to 12 per-pixel
      * torch/brazier draws so indoor stone corridors match Skyrim's warm torchlight at locked 60 FPS. */
     v->light_set_cap = (v->interior && cap != OSK_LSET_CAP_VERTEX && cap < 12u) ? 12u : cap;
@@ -2058,7 +2075,8 @@ static u32 fill_light_sets(OskFrameView *v, f32 dt, OskLightCand *cand_out, u32 
         }
     }
     /* 3 of the 16 are kept for magic lights, so a spell never pushes a world light out */
-    v->light_set_count = osk_light_slots_update3(&slots, in_view, n_view, OSK_VIEW_LIGHTS - 3u, dt, 1, v->light_set, v->light_set_age);
+    v->light_set_count = osk_light_slots_update3(&slots, in_view, n_view, OSK_VIEW_LIGHTS - 3u, dt, 1, v->light_set, v->light_set_age,
+                                                 v->light_set_level);
     v->light_set_shadow = 0;
     for (u32 l = 0; l < v->light_set_count; l++) /* the rows keep their light's position: find its candidate */
         for (u32 i = 0; i < n_view; i++)
@@ -3275,6 +3293,7 @@ static void combat_init(void) {
     bc.data_root = A.cfg.data_root;
     osk_body_init(&bc);
     osk_actors_set_attack_callback(cb_npc_hit_player, NULL);
+    osk_actors_set_door_callback(cb_hunt_door, NULL);
     osk_actors_set_combat_event_callback(cb_combat_event, NULL);
     osk_actors_set_dragon_callback(cb_dragon, NULL);
     osk_actors_set_dragon_landing_fn(cb_dragon_landing, NULL);
@@ -13738,7 +13757,23 @@ static void mq_frame(f32 dt) {
             }
         }
     }
-    if (MQ.fight_t > 150.f) {
+    /* a bystander who cannot die and has been down once (Tonilia and Vex in the Ragged Flagon, caught by a blow meant for
+     * a Thalmor soldier, MQ203 10: they got up again and again for 600 s and the run stood there): left alone soon. Not
+     * the one the quest is about (Tsun, Alduin). */
+    f32 fight_max = 150.f;
+    {
+        const u32 foe = bot_foe();
+        const OskCombatant *fc = foe ? osk_combatant_get(foe) : NULL;
+        if (fc && qs && foe != BOT.t.alias_ref && foe != 0x00045921u && (osk_quest_actor_protection(qs, foe) & OSK_QACT_ESSENTIAL)) {
+            int down = 0, dragon = 0;
+            for (u32 k = 0; k < CB.cap_n; k++) dragon |= CB.cap_ref[k] == foe && CB.cap_dragon[k];
+            for (u32 k = 0; k < OSK_ARRAY_COUNT(s_mq_beaten.ref); k++) down |= s_mq_beaten.ref[k] == foe;
+            if (dragon) down = 0;
+            else if (!down && fc->av.essential_down) s_mq_beaten.ref[s_mq_beaten.n++ % OSK_ARRAY_COUNT(s_mq_beaten.ref)] = foe, down = 1;
+            if (down) fight_max = 25.f;
+        }
+    }
+    if (MQ.fight_t > fight_max) {
         /* the one that holds him first: another a room off took the help, and a Falmer he could not reach held him in
          * Alftand for 25 minutes (MQ205 80) */
         const u32 holds = bot_foe();
@@ -13995,7 +14030,9 @@ static void mq_frame(f32 dt) {
     static u32 tried_door;
     static f32 tried_at[3];
     /* the way's door could not be used (carried to it once already and still here 150 s later): to the target itself */
-    const int door_failed = tried_door && go->door == tried_door && hypotf(tried_at[0] - A.player.pos[0], tried_at[1] - A.player.pos[1]) < 600.f;
+    const int barred = go->door && s_door_barred.ref == go->door && s_door_barred.n > 60u; /* (one that opens from the other side only:
+                                                                                           * the Ratway's upper one, 900 s) */
+    const int door_failed = barred || (tried_door && go->door == tried_door && hypotf(tried_at[0] - A.player.pos[0], tried_at[1] - A.player.pos[1]) < 600.f);
     const int routed = go->in_player_space && !door_failed;
     if (routed) memcpy(p, go->pos, 12), w = DR.interior ? 0 : DR.cur_world, c = DR.interior ? DR.interior_cell : 0;
     else if (!(go->alias_ref && script_ref_place(go->alias_ref, p, &w, &c))) memcpy(p, go->pos, 12), w = go->world, c = go->cell;
@@ -14026,6 +14063,7 @@ static void mq_frame(f32 dt) {
     f32 front[3];
     const int at_front = routed && go->door && osk_quest_door_front(qs, go->door, front) && hypotf(front[0] - p[0], front[1] - p[1]) < 600.f;
     if (at_front) at[0] = front[0], at[1] = front[1], at[2] = front[2] + 10.f;
+    s_door_barred.n = 0;
     if (routed) tried_door = go->door, memcpy(tried_at, at, 12);
     else if (door_failed) OSK_LOGW("mq: DOOR %08x on the way to %s could not be used: to the target itself", (unsigned)go->door, osk_quest_edid(qs, go->quest)), tried_door = 0;
     MQ.travels++, MQ.travel_t = 20.f, MQ.best_t = 0.f, MQ.best = 1e30f, s_mq_nearer_t = 0.f; /* (carried on: a fresh start, MQ205 80
