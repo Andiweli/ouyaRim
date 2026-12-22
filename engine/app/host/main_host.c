@@ -30,10 +30,12 @@
  *                 base, entry, traits, stats, inventory, name source, its level, name, weapon, shield, ammunition, slots,
  *                 worn ARMAs, loot; then exits
  * OSK_REACH="PLACE X Y Z GX GY GZ [doors]": could a player with a controller get from there to there? (host/reach.h)
+ * OSK_PACE=FILE: where everybody walks and who sends them there, ten times a second (host/pace.h, scripts/pace_report.py).
  * OSK_SOAK="DIR [every=S burst=N health=S seed=N]": random saves and loads, compared, and memory lines (host/soak.h).
  * Benchmark routes: OSK_ROUTE=file [OSK_ROUTE_OUT=dir] [OSK_ROUTE_ONLY=name] osk-sim ... (route.h,
  * scripts/bench_slice.sh); the run then lasts until the routes finish.
  * Timings are HOST numbers (Mac), not Vita. */
+#include "app/host/pace.h"
 #include "app/host/reach.h"
 #include "app/host/soak.h"
 #include "app/host/ui_shots.h"
@@ -1126,6 +1128,7 @@ int main(int argc, char **argv) {
         F = osk_app_frame(&in, dt);
         map_tick(F);
         soak_frame(F, dt, (u32)(osk_time_us() - frame_t));
+        pace_frame((u32)f, dt);
         if (sim_script(F, dt)) break;
         hgp_frame(); /* T-VMEM */
         osk_prof_frame_end();

@@ -7323,6 +7323,21 @@ int osk_actors_debug_info(u32 i, OskActorInfo *o) {
         if (a->skin[m] >= 0 && G.skins[a->skin[m]].state == SKIN_READY) o->skin_unmapped += G.skins[a->skin[m]].unmapped;
     o->hover = a->hover;
     o->dragon_state = a->dstate;
+    o->directed = a->q_dir;
+    memcpy(o->goal, a->q_dir ? a->q_goal : a->goal, sizeof o->goal);
+    o->clip = a->q_dir == 2 && a->qi_slot >= 0 ? (u32)G.sets[a->set].qidle[a->qi_slot].key : 0;
+    o->tied = a->q_tied;
+    o->ragdoll = a->rag;
+    o->talking = a->talking;
+    o->hands = -1.f;
+    if (a->model_valid) {
+        const OskAnimSkeleton *K = &G.sets[a->set].skel;
+        const int l = osk_anim_skeleton_find(K, osk_anim_name_hash("NPC L Hand [LHnd]")), r = osk_anim_skeleton_find(K, osk_anim_name_hash("NPC R Hand [RHnd]"));
+        if (l >= 0 && r >= 0) {
+            const f32 *x = a->model[l], *y = a->model[r];
+            o->hands = sqrtf((x[3] - y[3]) * (x[3] - y[3]) + (x[7] - y[7]) * (x[7] - y[7]) + (x[11] - y[11]) * (x[11] - y[11]));
+        }
+    }
     return 1;
 }
 
