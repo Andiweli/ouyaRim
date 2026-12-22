@@ -246,11 +246,11 @@ OskResult osk_save_replace_steps(const OskSaveFsOps *fs, const char *tmp, const 
             if (fs->remove(dst) != OSK_OK) return OSK_ERR_IO;
         } else {
             if (fs->exists(bak) && fs->remove(bak) != OSK_OK) return OSK_ERR_IO;
-            if (fs->rename(dst, bak) != OSK_OK) return OSK_ERR_IO;
+            if (fs->rename_file(dst, bak) != OSK_OK) return OSK_ERR_IO;
         }
     }
-    if (fs->rename(tmp, dst) != OSK_OK) {
-        if (had && fs->exists(bak)) fs->rename(bak, dst); /* put the old save back */
+    if (fs->rename_file(tmp, dst) != OSK_OK) {
+        if (had && fs->exists(bak)) fs->rename_file(bak, dst); /* put the old save back */
         return OSK_ERR_IO;
     }
     if (fs->exists(bak)) fs->remove(bak);
