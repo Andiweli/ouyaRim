@@ -110,6 +110,7 @@ static u32 sp_person(OskQuestSys *qs, u32 q) {
         int want = 0;
         for (u32 t = 0; t < g_ntgt && !want; t++) want = osk_dialogue_pick_info(g_tgt[t], who) ? 2 : 0;
         if (!want) want = talk_interest(qs, q, who);
+        if (getenv("OSK_STALL_DEBUG")) OSK_LOGI("STALL %s %d: %08x %s wants %d", osk_quest_edid(qs, q), osk_quest_get_stage(qs, q), (unsigned)who, osk_quest_ref_name(qs, who), want);
         f32 p[3];
         u32 w = 0, c = 0;
         if (!want || !osk_quest_ref_position(qs, who, p, &w, &c)) continue;
@@ -187,9 +188,19 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
     g_sp_goal = g, g_app_does = sp_does;
     memcpy(g_bot.pos, pos, 12), g_bot.world = cell ? 0 : world, g_bot.cell = cell, g_bot.loc = qs->player_location;
     g_bot.act_ref = g_bot.act_item = 0;
+    g_cast_range = 700.f;
     if (osk_q_index(qs, q) < 0) return;
     const s32 st = osk_quest_get_stage(qs, q);
     replay_dialogue_targets(qs, q, st, 1);
+    { /* he stands by the thing the quest points at: what can be done with it, before he goes off to ask somebody */
+        OskQuestTarget tg[8];
+        const u32 n = bot_targets(qs, q, tg, 8);
+        int by = 0;
+        for (u32 i = 0; i < n; i++)
+            by |= tg[i].alias_ref && !bot_is_actor(qs, tg[i].alias_ref) && bot_same(g_bot.world, g_bot.cell, tg[i].world, tg[i].cell) && !tg[i].door && bot_d2(tg[i].pos, g_bot.pos) < 500.f;
+        if (by && (bot_plant(qs, q) || bot_wear(qs) || bot_cast(qs, q)) && g->how) return;
+    }
+    g_cast_range = 1e9f;
     const u32 who = sp_person(qs, q);
     if (who) {
         u32 w = 0, c = 0;

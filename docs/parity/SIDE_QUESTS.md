@@ -4,26 +4,26 @@ Written by `scripts/side_quests.py` (osk-sim, the whole game code on the compute
 *finished*: from its own start to its end. *finished, helped*: the same, but he could not do one thing himself (press a thing he never had
 under the crosshair, get through to somebody), so it was done for him; that is not counted as finished.
 
-**30 of 385 finish by themselves**, 3 with a hand, 2 stop on the way, 42 do not begin, 308 not played yet.
+**9 of 385 finish by themselves**, 2 with a hand, 3 stop on the way, 36 do not begin, 335 not played yet.
 
-## Companions: 11 of 25
+## Companions: 3 of 25
 
 | quest | state | stages | reason |
 |---|---|---|---|
 | C00 | finished | 1 10 20 30 40 50 100 150 |  |
 | C01 | finished | 1 10 20 30 40 200 |  |
-| C02 | finished |  |  |
-| C03 | finished, helped | 1 5 10 15 20 30 200 | 0001a691 does not talk: loaded 1 dead 0 combat 0 scene 0 walks 1 |
-| C04 | not begun |  | stage 0, not running: no way on, at (1233 -769 272) cell 000240b7 world 0000003c |
+| C02 | not played | | |
+| C03 | finished | 1 5 10 15 20 25 30 200 |  |
+| C04 | not begun |  | stage 0, not running: no way on, at (174 11 -5888) cell 00000000 world 0000003c |
 | C05 | not begun |  |  |
 | C06 | not begun |  |  |
-| CR01 | finished |  |  |
-| CR02 | finished |  |  |
+| CR01 | not played | | |
+| CR02 | not played | | |
 | CR03 | not played | | |
-| CR04 | finished |  |  |
-| CR05 | finished |  |  |
-| CR06 | finished |  |  |
-| CR07 | finished |  |  |
+| CR04 | not played | | |
+| CR05 | not played | | |
+| CR06 | not played | | |
+| CR07 | not played | | |
 | CR08 | not played | | |
 | CR09 | not played | | |
 | CR10 | not played | | |
@@ -32,16 +32,16 @@ under the crosshair, get through to somebody), so it was done for him; that is n
 | CR13 | not played | | |
 | CR14 | not played | | |
 | DA02KillObj | not played | | |
-| CompanionsMiscObjective | finished |  |  |
+| CompanionsMiscObjective | not played | | |
 | CompanionsRadiantMiscObjective | not played | | |
-| C00VilkasTrainingQuest | finished |  |  |
+| C00VilkasTrainingQuest | not played | | |
 
 ## College of Winterhold: 1 of 33
 
 | quest | state | stages | reason |
 |---|---|---|---|
-| MG01 | stuck | 10 21 | stage 21, running: 1500 s without a new stage, at (110026 105994 -8443) cell 00000000 world 0000003c; open: 21 |
-| MG02 | not begun |  |  |
+| MG01 | finished | 10 20 30 40 50 200 |  |
+| MG02 | stuck | 10 20 25 30 | stage 30, running: 2400 s without a new stage, at (-421 4631 -250) cell 00015220 world 0000003c; open: 30 |
 | MG03 | not begun |  |  |
 | MG04 | not begun |  |  |
 | MG05 | not begun |  |  |
@@ -62,7 +62,7 @@ under the crosshair, get through to somebody), so it was done for him; that is n
 | MGRitual03 | not played | | |
 | MGRitual04 | not played | | |
 | mg06 | not begun |  |  |
-| MG01Pointer | finished |  |  |
+| MG01Pointer | not played | | |
 | MGR01 | not played | | |
 | MGR02 | not played | | |
 | MGR10 | not played | | |
@@ -74,12 +74,12 @@ under the crosshair, get through to somebody), so it was done for him; that is n
 | MG03_dunFellglowKeepQST | not played | | |
 | MGRitual05 | not played | | |
 
-## Thieves Guild: 1 of 34
+## Thieves Guild: 4 of 34
 
 | quest | state | stages | reason |
 |---|---|---|---|
 | TG00MaulHandler | not played | | |
-| TG00MiscHandler | finished |  |  |
+| TG00MiscHandler | not played | | |
 | TG02B | not played | | |
 | TG04EECHandler | not played | | |
 | TG04Post | not played | | |
@@ -89,11 +89,11 @@ under the crosshair, get through to somebody), so it was done for him; that is n
 | TG03SP | not played | | |
 | TG00 | finished, helped | 5 8 10 20 30 200 | 00020545 does not talk: loaded 1 dead 0 combat 0 scene 1 walks 0 |
 | TG01 | finished, helped | 10 12 20 30 42 50 200 | 00019dd0 does not talk: loaded 1 dead 0 combat 0 scene 0 walks 0 |
-| TG02 | stuck | 10 15 20 30 35 40 45 | stage 45, running: 1500 s without a new stage, at (173136 -98384 10761) cell 00000000 world 00016bb4; open: 40; 47 |
-| TG03 | not begun |  |  |
-| TG04 | not begun |  |  |
-| TG05 | not begun |  |  |
-| TG06 | not begun |  |  |
+| TG02 | finished | 10 15 20 30 35 40 45 50 200 |  |
+| TG03 | finished | 10 20 30 40 100 110 200 |  |
+| TG04 | finished | 10 20 35 36 37 40 42 45 50 60 200 |  |
+| TG05 | finished | 10 20 30 35 40 50 60 200 |  |
+| TG06 | stuck | 10 20 25 30 40 | stage 40, running: 2400 s without a new stage, at (-150 0 40) cell 00000000 world 00016d71; open: 40 |
 | TG07 | not begun |  |  |
 | TG08A | not begun |  |  |
 | TG08B | not begun |  |  |
@@ -119,7 +119,7 @@ under the crosshair, get through to somebody), so it was done for him; that is n
 |---|---|---|---|
 | DB01 | finished | 20 30 200 255 |  |
 | DB01Misc | not played | | |
-| DB02 | not begun |  | stage 0, not running: 1500 s without a new stage, at (1627 1277 7522) cell 00050f1e world 0000003c |
+| DB02 | stuck | 10 30 40 | stage 40, running: no way on, at (-42077 -83846 -4422) cell 00000000 world 0000003c; open: 40 |
 | DB02a | not begun |  |  |
 | DB03 | not begun |  |  |
 | DB04 | not begun |  |  |
@@ -158,7 +158,7 @@ under the crosshair, get through to somebody), so it was done for him; that is n
 | DBTortureTreasureMiscObjective3 | not played | | |
 | DBTortureTreasureMiscObjective4 | not played | | |
 
-## Daedric: 1 of 24
+## Daedric: 0 of 24
 
 | quest | state | stages | reason |
 |---|---|---|---|
@@ -179,7 +179,7 @@ under the crosshair, get through to somebody), so it was done for him; that is n
 | DA16 | not played | | |
 | DA01Intro | not played | | |
 | DA03Start | not played | | |
-| DA07intro | finished |  |  |
+| DA07intro | not played | | |
 | DA08RumorPointer | not played | | |
 | DA10MiscObjective | not played | | |
 | DA11Intro | not played | | |
@@ -290,33 +290,33 @@ under the crosshair, get through to somebody), so it was done for him; that is n
 | CWMiscObj | not played | | |
 | CWPostWhiterunObj | not played | | |
 
-## Freeform and favors: 13 of 110
+## Freeform and favors: 0 of 110
 
 | quest | state | stages | reason |
 |---|---|---|---|
 | DarkwaterCrossingDerkeethusRescueQuest | not played | | |
 | DialogueCidhnaMine | not played | | |
 | DialogueSolitudeGuardIntro | not played | | |
-| Favor001 | finished |  |  |
-| Favor013 | finished |  |  |
-| Favor018 | finished |  |  |
-| Favor019 | finished |  |  |
-| Favor104 | finished |  |  |
+| Favor001 | not played | | |
+| Favor013 | not played | | |
+| Favor018 | not played | | |
+| Favor019 | not played | | |
+| Favor104 | not played | | |
 | Favor109 | not played | | |
-| Favor110 | finished |  |  |
+| Favor110 | not played | | |
 | Favor151 | not played | | |
-| Favor153 | finished |  |  |
+| Favor153 | not played | | |
 | Favor154 | not played | | |
 | Favor157 | not played | | |
 | Favor158 | not played | | |
-| Favor204 | finished |  |  |
-| Favor205 | finished |  |  |
+| Favor204 | not played | | |
+| Favor205 | not played | | |
 | Favor250 | not played | | |
 | Favor252 | not played | | |
 | Favor253 | not played | | |
-| Favor254 | finished |  |  |
+| Favor254 | not played | | |
 | Favor255 | not played | | |
-| Favor256 | finished |  |  |
+| Favor256 | not played | | |
 | Favor257 | not played | | |
 | Favor258 | not played | | |
 | FavorJarlsMakeFriends | not played | | |
@@ -364,7 +364,7 @@ under the crosshair, get through to somebody), so it was done for him; that is n
 | FreeformRiften15 | not played | | |
 | FreeformRiften16 | not played | | |
 | FreeformRiften17 | not played | | |
-| FreeformRiften18 | finished |  |  |
+| FreeformRiften18 | not played | | |
 | FreeformRiften19 | not played | | |
 | FreeformRiften20 | not played | | |
 | FreeformRiften21 | not played | | |
@@ -391,7 +391,7 @@ under the crosshair, get through to somebody), so it was done for him; that is n
 | FreeformWindhelmA | not played | | |
 | FreeformWinterholdA | not played | | |
 | HousePurchase | not played | | |
-| JailQuest | finished |  |  |
+| JailQuest | not played | | |
 | RelationshipMarriage | not played | | |
 | RelationshipMarriageFIN | not played | | |
 | RoriksteadFreeform | not played | | |
@@ -405,14 +405,14 @@ under the crosshair, get through to somebody), so it was done for him; that is n
 | TutorialBlacksmithing | not played | | |
 | TutorialEnchanting | not played | | |
 
-## Radiant and world events: 2 of 25
+## Radiant and world events: 0 of 25
 
 | quest | state | stages | reason |
 |---|---|---|---|
 | BQ01 | not played | | |
 | BQ02 | not played | | |
-| BQ03 | finished |  |  |
-| BQ04 | finished |  |  |
+| BQ03 | not played | | |
+| BQ04 | not played | | |
 | WE100ObjA | not played | | |
 | WE100ObjB | not played | | |
 | WE100ObjC | not played | | |

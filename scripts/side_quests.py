@@ -9,7 +9,7 @@
 A line of quests is one game: each goes on from the save its next quest began with (~/.opensk/side/saves), so nothing is played
 twice. Results: ~/.opensk/side/results.json, logs: ~/.opensk/side/logs. A run is about half a minute. The saves come from the
 owner's game and never go into the repository."""
-import argparse, collections, json, os, re, shutil, subprocess, sys, time
+import argparse, collections, fcntl, json, os, re, shutil, subprocess, sys, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SIDE = os.path.expanduser("~/.opensk/side")
 START = os.path.expanduser("~/.opensk/saves/after_dragon_rising.sav")
@@ -25,6 +25,9 @@ LINES = {  # quests that follow each other (the rest are played one by one)
 }
 
 
+NO_END = set()  # quests that no stage completes: they just stop
+
+
 def quests():
     """[(quest, group)] of quests.txt: every quest with a journal entry that is not of the main quest"""
     out = []
@@ -33,7 +36,8 @@ def quests():
         if l.endswith(":"):
             group = l[:-1]
         elif l:
-            out += [(q, group) for q in l.split()]
+            out += [(q.rstrip("*"), group) for q in l.split()]
+            NO_END.update(q.rstrip("*") for q in l.split() if q.endswith("*"))
     return out
 
 
@@ -48,7 +52,8 @@ def parse(log, line):
             continue
         m = re.search(r"side: BEGINS (\S+)", l)
         if m:
-            q(m[1])["began"] = last
+            x = q(m[1])
+            x["began"], x["state"] = x["began"] or last, "" if x["state"] == "ended" else x["state"]
         m = re.search(r"mq: \d+ s (\S+) stage (-?\d+)( completed)?", l)
         if m:
             x = q(m[1])
@@ -56,8 +61,9 @@ def parse(log, line):
                 x["stages"].append(int(m[2]))
         m = re.search(r"side: OVER (\S+) stage (-?\d+) completed (\d)", l)
         if m:
-            q(m[1])["state"] = "finished"
-            q(m[1])["end"] = int(m[2])
+            x = q(m[1])  # (stopped before its end is not finished: a favour whose place he left, a job that was not taken)
+            x["state"] = "finished" if m[3] == "1" or m[1] in NO_END and x["stages"] else "ended"
+            x["why"] = "" if x["state"] == "finished" else f"stopped at stage {m[2]} without being completed"
         m = re.search(r"side: on (\S+) \(stage", l)
         if m:
             on = m[1]
@@ -88,6 +94,7 @@ def main():
     a.add_argument("--data", default=os.environ.get("OSK_PLAY_DATA") or os.path.expanduser("~/OpenSK-Vita-data-v15"))
     a.add_argument("--only", default="")
     a.add_argument("--stuck", action="store_true")
+    a.add_argument("--single", action="store_true", help="none of the lines")
     a.add_argument("--table", action="store_true")
     a.add_argument("--fresh", action="store_true", help="a line from its beginning, not from the save of the quest it stopped in")
     a.add_argument("--jobs", type=int, default=2)
@@ -104,7 +111,7 @@ def main():
         want = [w for w in o.only.split(",") if w]
         todo = []
         for n, (_, l) in LINES.items():
-            if n in want or not want and any(q not in res or o.stuck and res[q]["state"] != "finished" for q in l.split()):
+            if n in want or not want and not o.single and any(q not in res or o.stuck and res[q]["state"] != "finished" for q in l.split()):
                 todo.append((n, l.split()))
         for q, g in allq:
             if q in want or not want and q not in inline and (q not in res or o.stuck and res[q]["state"] != "finished"):
@@ -116,7 +123,7 @@ def main():
 def run_all(o, todo, res, rf):
     sim = shutil.copy(o.sim, f"{SIDE}/osk-sim-{os.getpid()}")
     rev = subprocess.run(["git", "-C", ROOT, "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
-    live, t0, total = [], time.time(), len(todo)
+    live, t0, lock = [], time.time(), open(rf + ".lock", "w")
     while todo or live:
         while todo and len(live) < o.jobs:
             n, line = todo.pop(0)
@@ -146,6 +153,9 @@ def run_all(o, todo, res, rf):
                 p.terminate(), p.wait()
             live.remove(x)
             R, err, un = parse(log, line)
+            fcntl.flock(lock, fcntl.LOCK_EX)  # (another run of this script may have added to them)
+            res.clear()
+            res.update(json.load(open(rf)) if os.path.exists(rf) else {})
             crash = p.returncode not in (0, None, -15)
             for q in line[first:]:
                 r = R.get(q, dict(state="", began="", stages=[], byhand=[], why="", open=[]))
@@ -163,6 +173,7 @@ def run_all(o, todo, res, rf):
                     res[q] = r
             json.dump(res, open(rf + ".new", "w"), indent=1)
             os.replace(rf + ".new", rf)
+            fcntl.flock(lock, fcntl.LOCK_UN)
             show = [q for q in line[first:]]
             print(f"{time.time() - t0:5.0f} s  {time.time() - t:3.0f} s  " + "; ".join(f"{q} {res[q]['state']}" + (f" [{len(res[q]['byhand'])} by hand]" if res[q]["byhand"] else "") +
                   (f" ({res[q]['why']})" if res[q]["why"] and res[q]["state"] != "finished" else "") for q in show if res[q]["state"] != "not begun" or len(line) == 1 or res[q]["why"]), flush=True)
@@ -179,7 +190,7 @@ def table(res, allq):
            "Written by `scripts/side_quests.py` (osk-sim, the whole game code on the computer). Nothing is ever started or forced for the player.",
            "*finished*: from its own start to its end. *finished, helped*: the same, but he could not do one thing himself (press a thing he never had",
            "under the crosshair, get through to somebody), so it was done for him; that is not counted as finished.", "",
-           f"**{n['finished'] - helped} of {len(allq)} finish by themselves**, {helped} with a hand, {n['stuck']} stop on the way, {n['not begun']} do not begin, {n['not played']} not played yet.", ""]
+           f"**{n['finished'] - helped} of {len(allq)} finish by themselves**, {helped} with a hand, {n['stuck'] + n['ended']} stop on the way, {n['not begun']} do not begin, {n['not played']} not played yet.", ""]
     for group, qs in g.items():
         ok = [q for q in qs if res.get(q, {}).get("state") == "finished" and not res[q]["byhand"]]
         out += [f"## {group}: {len(ok)} of {len(qs)}", "", "| quest | state | stages | reason |", "|---|---|---|---|"]

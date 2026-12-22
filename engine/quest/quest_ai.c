@@ -1492,8 +1492,14 @@ static int greet_waits(OskQuestSys *qs, AiActor *a) {
     u32 r;
     f32 rad;
     if (!trigger || !ref_spot(qs, OSK_PLAYER_REF, &pl) || !input_spot(qs, a, trigger, &s, &r, &rad) || rad <= 0.f) return 0;
-    if (same_space(s.world, s.cell, pl.world, pl.cell) && dist2d(s.pos, pl.pos) <= rad) return 0;
+    /* a trigger location around the player himself ("within 5000 of the player") means the greeter's own distance to him:
+     * Astrid (DB02) waits in the Sanctuary, she does not come out through the Black Door to meet him in the pine forest */
+    Spot me;
+    const int of_player = r == OSK_PLAYER_REF && ref_spot(qs, a->ref, &me);
+    const Spot *at = of_player ? &me : &s;
+    if (same_space(at->world, at->cell, pl.world, pl.cell) && dist2d(at->pos, pl.pos) <= rad) return 0;
     const int go = wait && input_spot(qs, a, wait, &s, &r, &rad);
+    if (of_player && go && !same_space(me.world, me.cell, pl.world, pl.cell) && same_space(s.world, s.cell, pl.world, pl.cell)) return 0;
     if (!go && !ref_spot(qs, a->ref, &s)) return 0;
     memcpy(a->goal, s.pos, 12);
     a->goal_world = s.world;

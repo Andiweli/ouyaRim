@@ -8,7 +8,7 @@ static struct {
     int have, hit, talked, said, ok, busy, over, barred; /* over: 1 nothing left to try */
     OskSideGoal g;
     f32 t, at_t, idle_t, busy_t, look_t, wait_t;
-    u32 space, waited;
+    u32 space, waited, kill; /* kill: whom he is after; s_side_kill once he is close: from there it is a fight */
     s32 sig;
 } SIDE;
 static int side_on(void) { return osk_side_brain && s_mq_line; }
@@ -17,7 +17,7 @@ static u32 side_quest(void) { return SIDE.quest; }
 static int side_presses(void) {
     if (!side_on()) return 1;
     if (!SIDE.have) return !s_side_kill;
-    return SIDE.g.how == OSK_SIDE_TALK || SIDE.g.how == OSK_SIDE_USE || SIDE.g.how == OSK_SIDE_LEAVE || (SIDE.g.how == OSK_SIDE_TAKE && !s_side_kill) || BOT.t.door;
+    return SIDE.g.how == OSK_SIDE_TALK || SIDE.g.how == OSK_SIDE_USE || SIDE.g.how == OSK_SIDE_LEAVE || (SIDE.g.how == OSK_SIDE_TAKE && !SIDE.kill) || BOT.t.door;
 }
 static void side_barred(u32 door) {
     OSK_LOGI("side: NOTE: door %08x wants a key he does not have", (unsigned)door);
@@ -31,10 +31,10 @@ static int side_choice(OskQuestSys *qs, const OskDialogueView *v) {
 /* 1: the run is over: every quest of the line is, or there is no way on in one of them */
 static int side_end(OskQuestSys *qs, int over) {
     if (over) return 0;
-    if (!SIDE.over && MQ.since < 1500.f) return 0;
+    if (!SIDE.over && MQ.since < 2400.f) return 0;
     MQ.done = 1;
     OSK_LOGW("side: END %s stage %d running %d: %s, at (%.0f %.0f %.0f) cell %08x world %08x", osk_quest_edid(qs, SIDE.quest), osk_quest_get_stage(qs, SIDE.quest),
-             osk_quest_is_running(qs, SIDE.quest), SIDE.over ? "no way on" : "1500 s without a new stage", (double)A.player.pos[0], (double)A.player.pos[1],
+             osk_quest_is_running(qs, SIDE.quest), SIDE.over ? "no way on" : "2400 s without a new stage", (double)A.player.pos[0], (double)A.player.pos[1],
              (double)A.player.pos[2], (unsigned)(DR.interior ? DR.interior_cell : 0), (unsigned)DR.cur_world);
     for (u32 o = 0; o < 400u; o++) {
         char say[96] = "";
@@ -49,7 +49,7 @@ static u32 side_targets(OskQuestSys *qs, OskQuestTarget *t, u32 cap) {
     if (!cap) return 0;
     if (!SIDE.have) return osk_side_brain->targets(qs, SIDE.quest, t, cap);
     memset(t, 0, sizeof *t);
-    if (SIDE.g.how == OSK_SIDE_WAIT) return 0;
+    if (SIDE.g.how == OSK_SIDE_WAIT || !SIDE.g.ref) return 0;
     if (!SIDE.g.ref || !osk_quest_ref_target(qs, SIDE.g.ref, t)) {
         t->alias_ref = SIDE.g.ref, memcpy(t->pos, SIDE.g.pos, 12), t->world = SIDE.g.world, t->cell = SIDE.g.cell;
         t->in_player_space = space_is_here(t->world, t->cell);
@@ -62,7 +62,7 @@ static void side_done(const char *how) {
     static const char *const k[] = {"nothing", "walk into", "use", "take", "visit", "kill", "loot", "give to", "break", "leave by", "talk to", "wait", "did", "cast at", "put on"};
     if (SIDE.have) OSK_LOGI("side: %s %08x: %s (%.0f s)", k[SIDE.g.how % 15u], (unsigned)SIDE.g.ref, how, (double)SIDE.t);
     if (SIDE.have) osk_side_brain->result(osk_quest_app_sys(), &SIDE.g, SIDE.g.how == OSK_SIDE_TALK ? SIDE.said : SIDE.ok);
-    SIDE.have = SIDE.hit = SIDE.talked = SIDE.said = SIDE.barred = 0, SIDE.ok = 1, s_side_kill = 0;
+    SIDE.have = SIDE.hit = SIDE.talked = SIDE.said = SIDE.barred = 0, SIDE.ok = 1, SIDE.kill = s_side_kill = 0;
     SIDE.t = SIDE.at_t = SIDE.idle_t = 0.f;
     BOT.n = 0, BOT.plan_t = 0.f;
 }
@@ -109,18 +109,20 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     if (g->ref && osk_quest_ref_is_actor(qs, g->ref)) {
         if (g->how == OSK_SIDE_KILL && osk_quest_ref_dead(qs, g->ref)) { side_done("dead"); return; }
         if (g->how == OSK_SIDE_TALK && osk_quest_ref_dead(qs, g->ref)) { side_done("is dead"); return; }
-        if (g->how == OSK_SIDE_LOOT) s_side_kill = osk_quest_ref_dead(qs, g->ref) ? 0 : g->ref;
+        if (g->how == OSK_SIDE_LOOT) SIDE.kill = osk_quest_ref_dead(qs, g->ref) ? 0 : g->ref;
     }
-    if (g->how == OSK_SIDE_KILL) s_side_kill = g->ref;
+    if (g->how == OSK_SIDE_KILL) SIDE.kill = g->ref;
     if (g->how == OSK_SIDE_TAKE && osk_quest_ref_container(qs, g->ref) == 0x14u) { side_done("has it"); return; }
     if (SIDE.talked) { side_done("talked"); return; }
     if (!side_targets(qs, &t, 1)) return;
     const f32 dx = t.pos[0] - A.player.pos[0], dy = t.pos[1] - A.player.pos[1], dz = t.pos[2] - A.player.pos[2], d = hypotf(dx, dy);
     const int here = t.in_player_space && !(t.door && g->how != OSK_SIDE_LEAVE), at = here && d < (g->how == OSK_SIDE_CAST ? 450.f : 200.f) && fabsf(dz) < 220.f;
     if (g->how == OSK_SIDE_VISIT && here && d < 1200.f) { side_done("there"); return; }
-    if ((IT.target.ref == g->ref || DR.target_ref == g->ref) && at) SIDE.hit = 1;
+    if ((IT.target.ref == g->ref || DR.target_ref == g->ref || s_use.ref == g->ref) && at) SIDE.hit = 1;
     SIDE.at_t = at ? SIDE.at_t + dt : 0.f;
-    if (s_side_kill) { /* (his blows: bot_foe has them as a foe) */
+    if (SIDE.kill) {
+        s_side_kill = here && d < (s_side_kill ? 600.f : 280.f) && fabsf(dz) < 150.f ? SIDE.kill : 0; /* (his blows: bot_foe has them as a foe) */
+        for (u32 k = 0; k < 8 && s_side_kill; k++) if (CB.auto_skip[k] == s_side_kill) CB.auto_skip[k] = 0;
         if (SIDE.t > 300.f) side_done("BY HAND: could not be killed");
         return;
     }
@@ -182,7 +184,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         break;
     case OSK_SIDE_TAKE:
         if (cont) { /* in a chest, on a body */
-            if (osk_quest_ref_is_actor(qs, cont) && !osk_quest_ref_dead(qs, cont)) { s_side_kill = cont; break; }
+            if (osk_quest_ref_is_actor(qs, cont) && !osk_quest_ref_dead(qs, cont)) { SIDE.kill = cont; break; }
             if (SIDE.at_t > 1.5f) side_done(side_loot(cont, osk_quest_ref_base(qs, g->ref)) ? "has it" : "BY HAND: it is not in there");
             break;
         } /* fall through */
@@ -236,7 +238,7 @@ static void side_frame(OskQuestSys *qs, f32 dt) {
     osk_side_brain->next(qs, q, A.player.pos, DR.interior ? 0 : DR.cur_world, DR.interior ? DR.interior_cell : 0, &SIDE.g);
     if (SIDE.g.how == OSK_SIDE_DID) return;
     if (SIDE.g.how == OSK_SIDE_NOTHING) { SIDE.over = 1; return; }
-    SIDE.have = 1, SIDE.t = SIDE.at_t = SIDE.wait_t = 0.f, SIDE.hit = SIDE.talked = SIDE.said = SIDE.barred = 0, SIDE.ok = 1, SIDE.waited = 0, s_side_kill = 0;
+    SIDE.have = 1, SIDE.t = SIDE.at_t = SIDE.wait_t = 0.f, SIDE.hit = SIDE.talked = SIDE.said = SIDE.barred = 0, SIDE.ok = 1, SIDE.waited = 0, SIDE.kill = s_side_kill = 0;
     SIDE.space = DR.interior ? DR.interior_cell : DR.cur_world;
     s_mq_nearer_t = 0.f, BOT.plan_t = 0.f, MQ.travel_t = 0.f, MQ.best = 1e30f, MQ.best_t = 0.f;
     OSK_LOGI("side: %s %d: next: how %u %08x %s (item %08x, %.1f h) at (%.0f %.0f %.0f) world %08x cell %08x", osk_quest_edid(qs, q), osk_quest_get_stage(qs, q),

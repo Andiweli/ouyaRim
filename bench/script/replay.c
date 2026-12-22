@@ -1160,6 +1160,7 @@ static void bot_shop(OskQuestSys *qs, u32 ref);
 static int bot_cast_ok(u32 key, u32 limit);
 /* in the app (engine/app/host/side_player.c) he casts, puts on and gives with his own hands: 1 = it was passed on */
 static int (*g_app_does)(u32 how, u32 ref, u32 item);
+static f32 g_cast_range = 1e9f; /* what is farther off is not cast at */
 enum { APP_GIVE = 7, APP_CAST = 13, APP_WEAR = 14 };
 static int bot_is_actor(OskQuestSys *qs, u32 f) {
     const OskRecRefLoc *l = osk_q_refl(qs, f);
@@ -1299,7 +1300,7 @@ static int bot_cast(OskQuestSys *qs, u32 quest) {
         if (!ref || ref == OSK_PLAYER_REF || !osk_quest_ref_position(qs, ref, p, &w, &c) || !bot_same(g_bot.world, g_bot.cell, c ? 0 : w, c)) continue;
         if (qs->t.npc && osk_rec_find(qs->t.npc, osk_q_ref_base(qs, ref))) continue; /* not at people */
         f32 d[2] = {p[0] - g_bot.pos[0], p[1] - g_bot.pos[1]};
-        if (d[0] * d[0] + d[1] * d[1] > 3000.f * 3000.f) continue;
+        if (d[0] * d[0] + d[1] * d[1] > fminf(3000.f * 3000.f, g_cast_range * g_cast_range)) continue;
         const OskScrBindAttach *at = (const OskScrBindAttach *)((const u8 *)qs->bind + bf->attach_off);
         for (u32 k = 0; k < bf->attach_count; k++) {
             if (at[k].alias != a[i].id + 1) continue;
@@ -1331,7 +1332,7 @@ static int bot_cast(OskQuestSys *qs, u32 quest) {
             u32 w = 0, c = 0;
             if (!ref || ref == OSK_PLAYER_REF || !osk_quest_ref_position(qs, ref, p, &w, &c) || !bot_same(g_bot.world, g_bot.cell, c ? 0 : w, c)) continue;
             f32 d[2] = {p[0] - g_bot.pos[0], p[1] - g_bot.pos[1]};
-            if ((qs->t.npc && osk_rec_find(qs->t.npc, osk_q_ref_base(qs, ref))) || d[0] * d[0] + d[1] * d[1] > 3000.f * 3000.f || osk_quest_ref_disabled(qs, ref) ||
+            if ((qs->t.npc && osk_rec_find(qs->t.npc, osk_q_ref_base(qs, ref))) || d[0] * d[0] + d[1] * d[1] > fminf(3000.f * 3000.f, g_cast_range * g_cast_range) || osk_quest_ref_disabled(qs, ref) ||
                 !bot_cast_ok(w8->enchantment ^ ref, 3)) continue;
             if (g_app_does) return g_app_does(APP_CAST, ref, st);
             osk_quest_actor_cast(qs, OSK_PLAYER_REF, w8->enchantment, ref);
@@ -1350,7 +1351,7 @@ static int bot_cast(OskQuestSys *qs, u32 quest) {
         const OskScrBindAttach *at = (const OskScrBindAttach *)((const u8 *)qs->bind + bf->attach_off);
         for (u32 k = 0; k < bf->attach_count; k++) scripted |= at[k].alias == a[i].id + 1;
         f32 d[2] = {p[0] - g_bot.pos[0], p[1] - g_bot.pos[1]};
-        if (!scripted || d[0] * d[0] + d[1] * d[1] > 2000.f * 2000.f || osk_quest_ref_disabled(qs, ref) || !bot_cast_ok(0x00012FCDu ^ ref, 1)) continue;
+        if (!scripted || d[0] * d[0] + d[1] * d[1] > fminf(2000.f * 2000.f, g_cast_range * g_cast_range) || osk_quest_ref_disabled(qs, ref) || !bot_cast_ok(0x00012FCDu ^ ref, 1)) continue;
         if (g_app_does) return g_app_does(APP_CAST, ref, 0x00012FCDu);
         osk_quest_spell_cast(qs, OSK_PLAYER_REF, 0x00012FCDu); /* Flames, known from the start */
         OSK_LOGI("replay bot: casts Flames at %08x %s: hits %08x", (unsigned)ref, osk_quest_strp(qs, a[i].name),
