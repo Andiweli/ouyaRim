@@ -18,7 +18,6 @@ static char s_varying[32][16];
 static u32 s_nvarying;
 
 u32 gxc_program_count(void) { return s_nprog; }
-const SceGxmProgram *gxc_program_at(u32 i) { return i < s_nprog ? &s_prog[i] : NULL; }
 const char *gxc_varying_name(u32 bit) { return bit < s_nvarying ? s_varying[bit] : "?"; }
 
 static const char *name_keep(const char *s) {
@@ -86,7 +85,6 @@ int gxc_programs_parse(const char *const *lines) {
         } else if (sscanf(l, "attr %63s reg=%u comps=%u", name, &a, &b) == 3) {
             if (!(q = param_add(p, name, SCE_GXM_PARAMETER_CATEGORY_ATTRIBUTE))) return -1;
             q->resource = (u16)a, q->comps = (u8)b;
-            if (!strcmp(name, "aBones")) p->has_bone_index = 1;
         } else if (sscanf(l, "uniform %63s buffer=%u offset=%u type=%31s comps=%u array=%u rows=%llx", name, &a, &b, text, &c, &d, &rows) == 7) {
             const int t = type_id(text);
             if (t < 0 || a > GXC_DEFAULT_BUFFER || !(q = param_add(p, name, SCE_GXM_PARAMETER_CATEGORY_UNIFORM))) return -1;

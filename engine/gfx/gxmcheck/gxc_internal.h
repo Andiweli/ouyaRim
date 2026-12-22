@@ -29,7 +29,6 @@ typedef struct GxcAlloc { /* a memory block, or a piece of one */
     u32 gen;        /* changes when the record is used again */
     u32 last_scene; /* newest scene that uses it */
     u32 born;       /* frame */
-    u32 seen_scene; /* contents noted for this scene (small CPU-written textures) */
     u64 id;         /* of a mesh / texture payload: the same after the asset is loaded again */
     u8 live, block, payload, frame_ring;
 } GxcAlloc;
@@ -89,7 +88,6 @@ struct SceGxmProgram {
     const char *name;
     u8 fragment, discard;
     u8 nparams;
-    u8 has_bone_index;    /* aBones is read */
     u32 default_words;
     u16 buffers;          /* BUFFER[n] read, bit n */
     u16 samplers;         /* units read, bit n */
@@ -102,7 +100,6 @@ struct SceGxmProgram {
 
 void gxc_programs_load(void);
 u32 gxc_program_count(void);
-const SceGxmProgram *gxc_program_at(u32 i);
 const char *gxc_varying_name(u32 bit);
 int gxc_programs_parse(const char *const *lines); /* number of programs, -1 = not a table */
 
@@ -112,7 +109,7 @@ struct SceGxmRegisteredProgram {
     int live;
 };
 
-typedef struct GxcAttr { u8 stream, format, comps, elem; u16 offset; u8 reads_bones; } GxcAttr;
+typedef struct GxcAttr { u8 stream, format, comps, elem; u16 offset; } GxcAttr;
 
 struct SceGxmVertexProgram {
     const SceGxmProgram *gxp;
@@ -211,6 +208,7 @@ void gxc_note_content(const void *p, u32 size, const char *what); /* must stay a
 int gxc_rendered_unfinished(u32 gpu, u32 bytes, u32 *scene, int *signals); /* a scene in flight draws into this memory */
 /* gxc_kernel.c */
 void gxc_kernel_reset(void);
+/* gxc_check.c */
 u32 gxc_format_bits(SceGxmTextureFormat f, u32 *block); /* bits per pixel (block 1) or per 4x4 block (block 4), 0 = unknown */
 
 static inline int gxc_scene_reached(u32 have, u32 want) { return (s32)(have - want) >= 0; }
