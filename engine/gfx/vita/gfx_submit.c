@@ -556,6 +556,14 @@ static void gov_load(void) {
         if (late > 0.0f) c.auto_late_ms = late;
         c.auto_hi = hi <= 0.0f || c.budget_ms <= 0.0f ? 0.0f : hi == 1.0f ? 36.0f : hi;
     }
+    { /* gov_quick.txt "0": detail comes back in the old fixed steps (A/B) */
+        SceUID qf = sceIoOpen("ux0:data/opensk/gov_quick.txt", SCE_O_RDONLY, 0);
+        if (qf >= 0) {
+            char b = '1';
+            if (sceIoRead(qf, &b, 1) == 1 && b == '0') c.quick = 0;
+            sceIoClose(qf);
+        }
+    }
     osk_gov_init(&s_gov, &c);
     s_gov_start_ms = c.budget_ms;
     if (c.auto_hi > 0.0f) GFX_LOGI("governor: closed loop on the display timing, budget %.1f..%.1f ms", (double)c.auto_lo, (double)c.auto_hi);

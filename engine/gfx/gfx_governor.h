@@ -46,7 +46,14 @@
  * pop-in). The display thread measures how long after a vblank the next finished frame arrives: ~0 while the GPU is a
  * frame ahead, rising as the queue drains, a dropped frame at one whole vblank. The budget follows it: down quickly
  * once a frame arrives auto_late_ms late (before anything is dropped), up slowly while frames arrive early and the
- * governor is what limits detail. */
+ * governor is what limits detail.
+ *
+ * Release (quick, 2026-12-22): with the fixed steps one overloaded moment, or arriving somewhere, left the governor at its
+ * harshest (42 px, LOD x5) for about 20 s with half the budget unused: plants and clutter that Skyrim shows from 2,000 to
+ * 4,000 units on came up 1,600 units away. Now each lever goes back by a share of the way that is open, and in return the
+ * budget rises only just past what is drawn, so every step up has been on screen in time before the next one. A single late
+ * frame (the CPU, the system) cuts a little; only a second one within OSK_GOV_LATE_AGAIN frames cuts by how late it was. Near
+ * the cost that was last too much the budget only creeps, so a scene at the limit does not drop a frame every other second. */
 #ifndef OSK_GFX_GOVERNOR_H
 #define OSK_GFX_GOVERNOR_H
 
@@ -54,6 +61,7 @@
 #include <string.h>
 #include <osk/types.h>
 
+#define OSK_GOV_LATE_AGAIN 40u
 #define OSK_GOV_BINS 224
 #define OSK_GOV_BIN_PX 0.25f /* histogram bin width (radius px); bins cover [0, 56) px (max_px up to 56) */
 
@@ -73,6 +81,7 @@ typedef struct OskGovConfig {
     f32 auto_late_ms;              /* arrival this long after the vblank = cut detail */
     f32 auto_up;                   /* model ms per frame the budget rises while frames arrive early */
     u32 auto_hold;                 /* frames after a cut before the budget may rise */
+    u32 quick;                     /* 1 = detail comes back as fast as it proves affordable (see "Release" above) */
 } OskGovConfig;
 
 typedef struct OskGovStats {
@@ -92,6 +101,8 @@ typedef struct OskGov {
     f32 cull_px, lod_mult, pl_px;
     u32 pl_hold; /* frames before the point-light lever may fall (no on/off lighting cycles at the boundary) */
     u32 auto_hold;
+    u32 since_late; /* frames since the last late arrival */
+    f32 ceil_ms;    /* what was drawn when it came (it creeps up while frames are in time again) */
     u32 hd[OSK_GOV_BINS], ht[OSK_GOV_BINS], hp[OSK_GOV_BINS], ha[OSK_GOV_BINS];
     OskGovStats cur, last;
 } OskGov;
@@ -124,6 +135,7 @@ static inline void osk_gov_defaults(OskGovConfig *c) {
     c->auto_late_ms = 1.2f;
     c->auto_up = 0.04f;
     c->auto_hold = 45;
+    c->quick = 1;
 }
 
 static inline f32 osk_gov_clampf(f32 v, f32 lo, f32 hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -136,6 +148,8 @@ static inline void osk_gov_init(OskGov *g, const OskGovConfig *c) {
     if (g->cfg.lod_max < 1.0f) g->cfg.lod_max = 1.0f;
     g->cull_px = g->cfg.min_px;
     g->lod_mult = 1.0f;
+    g->since_late = OSK_GOV_LATE_AGAIN;
+    g->ceil_ms = 1e9f;
 }
 
 /* "budget [max_px [lod_max [min_px [pl_us [at_us]]]]]" (ux0:data/opensk/gfx_governor.txt, OSK_GOVERNOR): 0 = off.
@@ -263,10 +277,14 @@ static inline f32 osk_gov_resolve(OskGov *g) {
     g->cur.pred_ms = OSK_GOV_PRED(c, &g->cur);
     f32 need = osk_gov_need(g, c->budget_ms);
     if (need > g->cull_px) {
-        g->cull_px = need < g->cull_px + c->rise_px ? need : g->cull_px + c->rise_px;
+        f32 rise = c->rise_px;
+        if (c->quick && (need - g->cull_px) * 0.15f > rise) rise = (need - g->cull_px) * 0.15f;
+        g->cull_px = need < g->cull_px + rise ? need : g->cull_px + rise;
     } else if (g->lod_mult <= 1.0f) { /* detail comes back only after the LOD multiplier is back at 1 */
         f32 relax = osk_gov_need(g, c->budget_ms * (1.0f - c->margin));
-        if (relax < g->cull_px) g->cull_px = relax > g->cull_px - c->fall_px ? relax : g->cull_px - c->fall_px;
+        f32 fall = c->fall_px;
+        if (c->quick && (g->cull_px - relax) * 0.03f > fall) fall = (g->cull_px - relax) * 0.03f;
+        if (relax < g->cull_px) g->cull_px = relax > g->cull_px - fall ? relax : g->cull_px - fall;
     }
     g->cull_px = osk_gov_clampf(g->cull_px, c->min_px, c->max_px);
     g->cur.cull_px = g->cull_px;
@@ -331,10 +349,10 @@ static inline void osk_gov_end(OskGov *g) {
         } else if (g->cur.kept_ms < c->budget_ms * (1.0f - c->margin)) {
             if (g->pl_px > 0.0f) { /* released first, after pl_hold frames with headroom */
                 if (g->pl_hold) g->pl_hold--;
-                else g->pl_px -= c->pl_down;
+                else g->pl_px -= c->quick ? c->pl_up : c->pl_down;
                 if (g->pl_px < 0.0f) g->pl_px = 0.0f;
             } else if (g->lod_mult > 1.0f) {
-                g->lod_mult -= c->lod_down;
+                g->lod_mult -= c->quick && (g->lod_mult - 1.0f) * 0.05f > c->lod_down ? (g->lod_mult - 1.0f) * 0.05f : c->lod_down;
                 if (g->lod_mult < 1.0f) g->lod_mult = 1.0f;
             }
         }
@@ -356,14 +374,20 @@ static inline void osk_gov_feedback(OskGov *g, f32 late_ms) {
     f32 b = c->budget_ms;
     if (late_ms > c->auto_late_ms) {
         if (b > kept) b = kept; /* a budget above the list's cost would take many frames to bite */
-        b -= 0.1f + 0.15f * (late_ms - c->auto_late_ms);
+        f32 cut = 0.1f + 0.15f * (late_ms - c->auto_late_ms);
+        if (c->quick && g->since_late >= OSK_GOV_LATE_AGAIN && cut > 0.3f) cut = 0.3f;
+        g->since_late = 0;
+        g->ceil_ms = kept - 0.3f;
+        b -= cut;
         if (b < kept - 3.0f) b = kept - 3.0f; /* saturated levers: do not wind down further than 3 ms */
         g->auto_hold = c->auto_hold;
     } else if (g->auto_hold) {
         g->auto_hold--;
-    } else if (late_ms < 0.5f * c->auto_late_ms && b < g->last.pred_ms + 1.0f) {
-        b += c->auto_up;
+    } else if (late_ms < 0.5f * c->auto_late_ms && b < g->last.pred_ms + 1.0f && (!c->quick || b * (1.0f - c->margin) < kept + 0.5f)) {
+        b += c->quick && b > g->ceil_ms - 0.5f ? c->auto_up * (g->since_late < 300u ? 0.05f : 0.25f) : c->auto_up; /* slowly where it was too much */
+        if (b > g->ceil_ms) g->ceil_ms = b;
     }
+    if (late_ms <= c->auto_late_ms && g->since_late < 300u) g->since_late++;
     c->budget_ms = osk_gov_clampf(b, c->auto_lo, c->auto_hi);
 }
 

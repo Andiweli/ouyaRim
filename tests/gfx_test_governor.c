@@ -257,6 +257,33 @@ int main(void) {
         }
     }
 
+    { /* pop-in: after an overloaded moment the detail is back within 4 s (it took 20), one late frame alone costs little, and
+       * a scene that is too much for the GPU still settles without dropping frames all the time */
+        OskGovConfig c;
+        osk_gov_defaults(&c);
+        c.budget_ms = 14.8f; c.base_ms = 5.0f; c.max_px = 42.0f; c.lod_max = 5.0f; c.auto_hi = 25.0f; c.band = 0.0f;
+        for (int quick = 0; quick < 2; quick++) {
+            OskGov g;
+            c.quick = (u32)quick;
+            osk_gov_init(&g, &c);
+            g.cull_px = 42.0f, g.lod_mult = 5.0f, g.pl_px = 48.0f; /* where such a moment leaves it */
+            f32 after = 0.0f, dip = 0.0f;
+            for (int f = 0; f < 900; f++) {
+                osk_gov_begin(&g, 1);
+                for (u32 i = 0; i < 700; i++) osk_gov_add(&g, 1, (f32)i * (60.0f / 700.0f), 100);
+                osk_gov_resolve(&g);
+                for (u32 i = 0; i < 700; i++) osk_gov_scale(&g, 1, (f32)i * (60.0f / 700.0f), 100);
+                osk_gov_end(&g);
+                osk_gov_feedback(&g, f == 500 ? 14.0f : 0.06f);
+                if (f == 240) after = g.last.cull_px;
+                if (f > 500 && g.last.cull_px > dip) dip = g.last.cull_px;
+            }
+            if (quick) CHECK(after < 3.0f && dip < 8.0f);
+            else CHECK(after > 30.0f);
+            if (fails) printf("release %d: cull after 4 s %.1f, after a late frame %.1f\n", quick, (double)after, (double)dip);
+        }
+    }
+
     if (fails) { printf("test_gfx_governor: %d failures\n", fails); return 1; }
     printf("test_gfx_governor: OK\n");
     return 0;
