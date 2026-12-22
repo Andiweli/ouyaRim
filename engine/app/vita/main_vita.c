@@ -2194,7 +2194,9 @@ int main(void) {
             for (u32 k = 1; k < s_ffwd && F && F->transition == OSK_APP_TRANSITION_NONE && !osk_ui_active() && !osk_app_is_paused(); k++) {
                 OskInput again = in;
                 again.pressed = 0;
+                osk_app_undrawn(1);
                 F = osk_app_frame(&again, dt);
+                osk_app_undrawn(0);
                 if (intro_test && AUTO.intro_load_ready) AUTO.intro_t += dt;
             }
             F = osk_app_frame(&in, dt);
