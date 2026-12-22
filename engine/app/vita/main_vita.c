@@ -966,7 +966,7 @@ static struct { int on; f32 pos[3], yaw, pitch, hour; unsigned weather; u32 sett
  * stop needs no world= (it travels there from an interior, or moves the player under the camera). The pictures of stop S
  * are taken A, B, ... frames after it settled (default 90) as shot_7SSKK.bmp (S from 0, K the picture), and the log says
  * "capture tour: stop S (NAME) shot K -> FILE". The run ends after the last stop. */
-#define CAP_STOPS_MAX 48
+#define CAP_STOPS_MAX 96
 #define CAP_SHOTS_MAX 6
 typedef struct { f32 pos[3], yaw, pitch, hour; unsigned weather; u32 cell, world; u16 shots[CAP_SHOTS_MAX]; u8 nshots, zrel; char name[24]; } CapStop;
 static struct { CapStop s[CAP_STOPS_MAX]; u32 n, at, start, done; } CAPT;
