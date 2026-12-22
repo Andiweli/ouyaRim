@@ -71,6 +71,7 @@
 #include "mock_submit.h"
 #include "occ_oracle.h"
 #include "vcache_stats.h"
+#include "offview_stats.h"
 #include "gfx/gxmcheck/gxc_sim.h"
 #include "world/world.h"
 #include "asset/pak.h"
@@ -1251,6 +1252,7 @@ int main(int argc, char **argv) {
         if (F->draws.count > max_draws) max_draws = F->draws.count;
         sum_draws += F->draws.count;
         vcs_frame(&F->view);
+        offview_frame(&F->view);
         mock_submit_set_view(&F->view);
         mock_submit_frame(&F->draws, &ms_last);
         gxs_frame(F, (u32)f);
