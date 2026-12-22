@@ -1304,7 +1304,7 @@ static void test_mq101_triggers_and_scenes() {
         TRIG_192 = 0x1140, TRIG_158 = 0x1141, TRIG_ONLOAD = 0x1142,
         ACTI_TRIG = 0x1150, ACTI_TRIG_LOAD = 0x1152, STAT_M = 0x1151, WCELL_M = 0x1160,
         PK_ESCORT = 0x1170, PK_HADVAR_F = 0x1171, PK_RALOF_F = 0x1172, PK_FGRAB = 0x1173,
-        SC_DKEEP = 0x1180, SC_FGRAB = 0x1181,
+        SC_DKEEP = 0x1180, SC_FGRAB = 0x1181, SC_AWAIT = 0x1182, SC_EITHER = 0x1183,
         D_H4 = 0x1190, D_R5 = 0x1191, D_H6 = 0x1192, D_HLOOP = 0x1193, D_RLOOP = 0x1194,
         I_H4 = 0x11A0, I_R5 = 0x11A1, I_H6 = 0x11A2,
         I_HL1 = 0x11A3, I_HL2 = 0x11A4, I_RL1 = 0x11A5, I_RL2 = 0x11A6
@@ -1539,7 +1539,23 @@ static void test_mq101_triggers_and_scenes() {
         act_pkg(2, 1, 0, 0, PK_FGRAB),
         sub("PNAM", pod((u32)Q_DA))
     }));
-    Bytes sgroup = group(label_tag("SCEN"), 0, cat({sc_dkeep, sc_fgrab}));
+    // waits for the player next to Hadvar, or for stage 210 (CWSiegeDefenderStartingScene), and for something of its own
+    Bytes sc_await = record("SCEN", 0, SC_AWAIT, cat({
+        sub("EDID", zs("TestSceneAwaitsPlayer")), sub("FNAM", pod((u32)0)),
+        phase("P0", {}, cat({ctda(OSK_COND_LT, OSK_COND_F_OR, 1500.f, OSK_CF_GET_DISTANCE, REF_HADVAR),
+                             ctda(OSK_COND_EQ, 0, 1.f, OSK_CF_GET_STAGE_DONE, Q_DA, 210)})),
+        sub("ALID", pod((u32)0)), sub("LNAM", pod((u32)0)),
+        sub("PNAM", pod((u32)Q_DA))
+    }));
+    // has another way on besides the stage, one that never comes (an action that does not end): the safety net holds
+    Bytes sc_either = record("SCEN", 0, SC_EITHER, cat({
+        sub("EDID", zs("TestSceneStageOrAction")), sub("FNAM", pod((u32)0)),
+        phase("P0", {}, cat({ctda(OSK_COND_EQ, OSK_COND_F_OR, 1.f, OSK_CF_GET_STAGE_DONE, Q_DA, 210),
+                             ctda(OSK_COND_EQ, 0, 1.f, OSK_CF_IS_SCENE_ACTION_COMPLETE, SC_EITHER, 9)})),
+        sub("ALID", pod((u32)0)), sub("LNAM", pod((u32)0)),
+        sub("PNAM", pod((u32)Q_DA))
+    }));
+    Bytes sgroup = group(label_tag("SCEN"), 0, cat({sc_dkeep, sc_fgrab, sc_await, sc_either}));
 
     // World: exact Helgen coordinates for Hadvar failsafe, Stage 192 rotated box, Escort goal, MarkerF, Ralof!
     Bytes pcell = record("CELL", esm::REC_PERSISTENT, WCELL_M, cat({sub("DATA", pod((u16)0))}));
@@ -1784,6 +1800,20 @@ static void test_mq101_triggers_and_scenes() {
         CHECK(!osk_quest_scene_playing(qs, SC_FGRAB));
         osk_quest_q2_stats(qs, &q2_after);
         CHECK(q2_after.scene_phase_timeouts == q2_before.scene_phase_timeouts);
+    }
+
+    // a phase that waits for the player waits however long he stays away, and goes on when he comes
+    {
+        f32 hp[3];
+        CHECK(osk_quest_ref_position(qs, REF_HADVAR, hp, nullptr, nullptr));
+        osk_quest_sys_set_player(qs, (const f32[3]){hp[0] + 20000.f, hp[1], hp[2]}, 0x3C, 0);
+        CHECK(osk_quest_scene_start(qs, SC_AWAIT) == 1 && osk_quest_scene_start(qs, SC_EITHER) == 1);
+        step(60 * 90);
+        CHECK(osk_quest_scene_playing(qs, SC_AWAIT) && !osk_quest_scene_playing(qs, SC_EITHER));
+        CHECK(osk_quest_ref_position(qs, REF_HADVAR, hp, nullptr, nullptr));
+        osk_quest_sys_set_player(qs, (const f32[3]){hp[0] + 200.f, hp[1], hp[2]}, 0x3C, 0);
+        step(30);
+        CHECK(!osk_quest_scene_playing(qs, SC_AWAIT));
     }
 
     // Subtest E: Zero VM errors across the entire MQ101 sequence!

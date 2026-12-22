@@ -69,6 +69,8 @@ typedef struct OskQuestTables {
     /* osk/records_subrec.h: bounds of base forms ('OBND'), fields of placed references ('RSUB': XAPD, Parent Activate
      * Only). Optional; quest_app.c keeps only the rows that matter. Without them things are aimed at by what is drawn. */
     const void *obnd, *rsub;
+    /* 'FSUB' of INFO: TWAT, the topic said when the player walks away from this line (optional) */
+    const void *fsub;
     const void *clas; /* classes (records.osk 'CLAS', optional): stats by level, quest_level.c */
     const void *alvl; /* encounter zones and level modifiers of placed actors (records.osk 'ALVL', format 9, optional) */
 } OskQuestTables;
