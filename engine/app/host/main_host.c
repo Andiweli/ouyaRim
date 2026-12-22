@@ -1069,8 +1069,7 @@ int main(int argc, char **argv) {
             static int at_done; /* OSK_MQ_SAVE_AT=MQ206:10: one more save once that stage is reached (DIR/MQ206_10.sav) */
             const char *at = dir && !at_done ? getenv("OSK_MQ_SAVE_AT") : NULL;
             const char *colon = at ? strchr(at, ':') : NULL;
-            if (colon && (size_t)(colon - at) == strlen(osk_app_mq_quest()) && !strncmp(at, osk_app_mq_quest(), (size_t)(colon - at)) &&
-                osk_app_mq_stage() >= atoi(colon + 1)) {
+            if (colon && osk_app_mq_stage_of(at, (u32)(colon - at)) >= atoi(colon + 1)) {
                 char path[512];
                 at_done = 1;
                 snprintf(path, sizeof path, "%s/%.*s_%s.sav", dir, (int)(colon - at), at, colon + 1);

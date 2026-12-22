@@ -13427,6 +13427,14 @@ int osk_app_mq_stage(void) { /* of that quest */
     const u32 q = qs && MQ.on ? mq_current(qs) : 0;
     return q ? osk_quest_get_stage(qs, q) : -1;
 }
+int osk_app_mq_stage_of(const char *edid, u32 n) { /* a main quest by name ("MQ302", n letters): two of them run at the peace council */
+    const OskQuestSys *qs = osk_quest_app_sys();
+    for (u32 i = 0; qs && i < k_mq_n; i++) {
+        const char *e = osk_quest_edid(qs, k_mq[i]);
+        if (e && strlen(e) == n && !strncmp(e, edid, n)) return osk_quest_get_stage(qs, k_mq[i]);
+    }
+    return -1;
+}
 const char *osk_app_mq_quest(void) {
     const OskQuestSys *qs = osk_quest_app_sys();
     const u32 q = qs && MQ.on ? mq_current(qs) : 0;
