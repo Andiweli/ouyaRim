@@ -19,6 +19,7 @@
 #include "core/mem.h"
 #include "core/profile.h"
 #include "game/rec_lookup.h"
+#include "script/script_check.h"
 
 #define MAX_HELD 64
 /* (Q2) held tables: records 16 + scripts 2 (+ T-QUEST quest_ai 8) */
@@ -552,6 +553,8 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     void *index = read_entry(G.scr, osk_scr_index_key(), &isz);
     void *bind = read_entry(G.scr, osk_scr_bindings_key(), &bsz);
     if (!index || !bind) { OSK_LOGW("quest: scripts.osk has no index/bindings"); return OSK_ERR_FORMAT; }
+    const char *bad = osk_scr_check_bindings(bind, bsz);
+    if (bad) { OSK_LOGE("quest: scripts.osk is damaged (bindings: %s), quests disabled", bad); return OSK_ERR_FORMAT; }
     OskQuestConfig qc;
     osk_quest_default_config(&qc);
     qc.tables.qust = table(OSK_FOURCC('Q', 'U', 'S', 'T'));
