@@ -13999,6 +13999,13 @@ static const OskCellRef *bot_door_ref(u32 form) {
             if (cells[i]->doors[k].ref_form_id == form && cells[i]->doors[k].ref_index < cells[i]->ref_count) return &cells[i]->refs[cells[i]->doors[k].ref_index];
     return NULL;
 }
+/* The mesh stops short of the door he goes to, and the way over it ends no nearer than he is: he goes straight on. (Bleak
+ * Falls Barrow's way out has its last triangle 330 units from the door: each second he turned back to it, MQ103 180.) */
+static int bot_turns_back(const f32 end[3], f32 away) {
+    if (!BOT.t.door || fabsf(BOT.t.pos[2] - A.player.pos[2]) >= 150.f || hypotf(end[0] - BOT.t.pos[0], end[1] - BOT.t.pos[1]) + 30.f <= away) return 0;
+    BOT.n = 0;
+    return 1;
+}
 static void bot_frame(f32 dt) {
     static int init;
     if (!init) {
@@ -14378,6 +14385,7 @@ static void bot_frame(f32 dt) {
         const int again = !BOT.n || BOT.stuck_t > 3.f || !(++nth % 20) || gx * gx + gy * gy > 150.f * 150.f;
         memcpy(BOT.goal, again ? BOT.t.pos : BOT.goal, 12);
         u32 np = BOT.have && again ? osk_nav_find_path(A.player.pos, BOT.t.pos, pts, OSK_NAV_MAX_PATH) : 0;
+        if (np && bot_turns_back(pts[np - 1], away)) np = 0;
         /* a door off the mesh: where its other side's travellers come out, on the floor before it (the porthole over the
          * Riften jail tunnel, 275 units up: a spot 150 units off it lay past a wall, out of reach for good, MQ202 10) */
         /* (not once he is as near the door as that spot: Bleak Falls Barrow's way out has it 700 units short of the door,
@@ -14386,6 +14394,7 @@ static void bot_frame(f32 dt) {
         if (BOT.have && again && !np && BOT.t.door && osk_quest_door_front(qs, BOT.t.door, front) &&
             hypotf(front[0] - BOT.t.pos[0], front[1] - BOT.t.pos[1]) + 60.f < away)
             np = osk_nav_find_path(A.player.pos, front, pts, OSK_NAV_MAX_PATH);
+        if (np && bot_turns_back(pts[np - 1], away)) np = 0;
         /* a door stands off the mesh: near it; its origin may be half its height up. A person can stop off it too, on
          * a stair below the floor he was sent to (Balgruuf in his quarters, MQ301): the floor above him */
         /* (a marker is where it stands: Helgen's, on the inn's upper floor, is jumped to from the tower; the floor below
@@ -14398,6 +14407,7 @@ static void bot_frame(f32 dt) {
             /* (nor a way that ends no nearer than he is: a few steps out of Bleak Falls Barrow he went back in for 300 s) */
             if (hypotf(g[0] - BOT.t.pos[0], g[1] - BOT.t.pos[1]) + 30.f > away && fabsf(BOT.t.pos[2] - A.player.pos[2]) < 150.f) continue;
             np = osk_nav_find_path(A.player.pos, g, pts, OSK_NAV_MAX_PATH);
+            if (np && bot_turns_back(pts[np - 1], away)) np = 0;
         }
         if (np) memcpy(BOT.pts, pts, np * sizeof pts[0]), BOT.n = np; /* off the mesh: what was left of the last one */
         if (np && MQ.on) { /* the way over the mesh grew shorter: on the way, though not nearer as the crow flies (Alftand's
