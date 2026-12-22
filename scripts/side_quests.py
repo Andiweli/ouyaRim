@@ -129,7 +129,7 @@ def run_all(o, todo, res, rf):
             d = f"{SIDE}/saves/{n}"
             os.makedirs(d, exist_ok=True)
             log = f"{SIDE}/logs/{n}.log"
-            env = dict(os.environ, OSK_BOT="mq:" + ",".join(line[first:]), OSK_VISUAL_TIMEOUT_S="0.05", OSK_CONSOLE_LATE=f"30:player.setlevel {o.level}")
+            env = dict(os.environ, OSK_BOT="mq:" + ",".join(line[first:]), OSK_VISUAL_TIMEOUT_S="0.05", OSK_CONSOLE_LATE=f"30:player.setlevel {o.level};player.additem f 5000")
             if len(line) > 1:
                 env["OSK_MQ_SAVES"] = d + "/new"
                 shutil.rmtree(d + "/new", ignore_errors=True)

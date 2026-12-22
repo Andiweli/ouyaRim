@@ -1158,6 +1158,9 @@ static u32 bot_shout_level(OskQuestSys *qs, u32 form, const OskRecShou *sh) {
 }
 static void bot_shop(OskQuestSys *qs, u32 ref);
 static int bot_cast_ok(u32 key, u32 limit);
+/* in the app (engine/app/host/side_player.c) he casts, puts on and gives with his own hands: 1 = it was passed on */
+static int (*g_app_does)(u32 how, u32 ref, u32 item);
+enum { APP_GIVE = 7, APP_CAST = 13, APP_WEAR = 14 };
 static int bot_is_actor(OskQuestSys *qs, u32 f) {
     const OskRecRefLoc *l = osk_q_refl(qs, f);
     if (l) return (l->flags & OSK_REFL_ACTOR) != 0;
@@ -1265,6 +1268,7 @@ static int bot_wear(OskQuestSys *qs) {
                 const OskRecCond *cd = osk_quest_cond_at(qs, in->cond.first + c);
                 if (!cd || cd->func != 182 || !cd->run_on || cd->op != 0 || cd->value.f != 1.f || !replay_is_worn(cd->param1)) continue;
                 if (osk_q_is_equipped(qs, OSK_PLAYER_REF, cd->param1) || !bot_cast_ok(cd->param1, 1)) continue;
+                if (g_app_does && osk_q_item_count(qs, OSK_PLAYER_REF, cd->param1) > 0) return g_app_does(APP_WEAR, 0, cd->param1);
                 if (osk_q_item_count(qs, OSK_PLAYER_REF, cd->param1) < 1) osk_q_item_add(qs, OSK_PLAYER_REF, cd->param1, 1);
                 osk_quest_item_equipped(qs, OSK_PLAYER_REF, cd->param1, 0);
                 OSK_LOGI("replay bot: puts on %08x %s", (unsigned)cd->param1, osk_quest_ref_name(qs, cd->param1));
@@ -1284,6 +1288,7 @@ static int bot_cast(OskQuestSys *qs, u32 quest) {
         const u32 ref = a[i].kind == OSK_QALIAS_REF ? qs->alias_fill[q->aliases.first + i] : 0;
         if (!ref || osk_q_ref_container(qs, ref) != OSK_PLAYER_REF || !replay_is_worn(osk_q_ref_base(qs, ref)) || !bot_cast_ok(ref, 1)) continue;
         OSK_LOGI("replay bot: equips %08x %s", (unsigned)ref, osk_quest_ref_name(qs, ref));
+        if (g_app_does) return g_app_does(APP_WEAR, 0, osk_q_ref_base(qs, ref));
         osk_quest_item_equipped(qs, OSK_PLAYER_REF, osk_q_ref_base(qs, ref), ref);
         return 1;
     }
@@ -1302,7 +1307,8 @@ static int bot_cast(OskQuestSys *qs, u32 quest) {
             for (u32 j = 0; j < at[k].prop_count; j++) {
                 const u32 sp = pr[j].value.type == OSK_SCR_T_OBJECT ? pr[j].value.v.u : 0;
                 const OskRecSpel *r = sp ? (const OskRecSpel *)osk_rec_find(g_spel, sp) : NULL;
-                if (!r || !r->delivery || !bot_cast_ok(sp ^ ref, 2)) continue;
+                if (!r || !r->delivery || (g_app_does && !osk_quest_has_spell(qs, OSK_PLAYER_REF, sp)) || !bot_cast_ok(sp ^ ref, 2)) continue;
+                if (g_app_does) return g_app_does(APP_CAST, ref, sp);
                 osk_quest_spell_cast(qs, OSK_PLAYER_REF, sp);
                 const u32 hit = osk_quest_spell_objects(qs, OSK_PLAYER_REF, sp, g_bot.pos, d, 3072.f);
                 OSK_LOGI("replay bot: casts %08x %s at %08x (%s): hits %08x", (unsigned)sp, osk_quest_strp(qs, r->name), (unsigned)ref,
@@ -1327,6 +1333,7 @@ static int bot_cast(OskQuestSys *qs, u32 quest) {
             f32 d[2] = {p[0] - g_bot.pos[0], p[1] - g_bot.pos[1]};
             if ((qs->t.npc && osk_rec_find(qs->t.npc, osk_q_ref_base(qs, ref))) || d[0] * d[0] + d[1] * d[1] > 3000.f * 3000.f || osk_quest_ref_disabled(qs, ref) ||
                 !bot_cast_ok(w8->enchantment ^ ref, 3)) continue;
+            if (g_app_does) return g_app_does(APP_CAST, ref, st);
             osk_quest_actor_cast(qs, OSK_PLAYER_REF, w8->enchantment, ref);
             OSK_LOGI("replay bot: uses staff %08x at %08x %s", (unsigned)st, (unsigned)ref, osk_quest_strp(qs, a[i].name));
             return 1;
@@ -1344,6 +1351,7 @@ static int bot_cast(OskQuestSys *qs, u32 quest) {
         for (u32 k = 0; k < bf->attach_count; k++) scripted |= at[k].alias == a[i].id + 1;
         f32 d[2] = {p[0] - g_bot.pos[0], p[1] - g_bot.pos[1]};
         if (!scripted || d[0] * d[0] + d[1] * d[1] > 2000.f * 2000.f || osk_quest_ref_disabled(qs, ref) || !bot_cast_ok(0x00012FCDu ^ ref, 1)) continue;
+        if (g_app_does) return g_app_does(APP_CAST, ref, 0x00012FCDu);
         osk_quest_spell_cast(qs, OSK_PLAYER_REF, 0x00012FCDu); /* Flames, known from the start */
         OSK_LOGI("replay bot: casts Flames at %08x %s: hits %08x", (unsigned)ref, osk_quest_strp(qs, a[i].name),
                  (unsigned)osk_quest_spell_objects(qs, OSK_PLAYER_REF, 0x00012FCDu, g_bot.pos, d, 3072.f));
@@ -1353,7 +1361,11 @@ static int bot_cast(OskQuestSys *qs, u32 quest) {
     const u32 *keys = (const u32 *)((const u8 *)g_spel + h->keys_offset);
     for (u32 i = 0; i < h->count; i++) {
         const OskRecSpel *r = (const OskRecSpel *)osk_rec_find(g_spel, keys[i]);
-        if (!r || r->delivery || !osk_quest_has_spell(qs, OSK_PLAYER_REF, keys[i]) || !bot_cast_ok(keys[i], 2)) continue;
+        if (!r || r->delivery || !osk_quest_has_spell(qs, OSK_PLAYER_REF, keys[i]) || !bot_cast_ok(keys[i], g_app_does ? 1 : 2)) continue;
+        if (g_app_does) { /* (a spell of the magic menu: powers and abilities are not tried) */
+            if (r->type == OSK_SPEL_SPELL) return g_app_does(APP_CAST, 0, keys[i]);
+            continue;
+        }
         osk_quest_actor_cast(qs, OSK_PLAYER_REF, keys[i], 0);
         OSK_LOGI("replay bot: casts %08x %s", (unsigned)keys[i], osk_quest_strp(qs, r->name));
         return 1;
@@ -1452,6 +1464,7 @@ static int bot_plant(OskQuestSys *qs, u32 quest) {
         for (u32 k = 0; k < qs->qrows[qi].aliases.count; k++) {
             const u32 it = qs->alias_fill[qs->qrows[qi].aliases.first + k];
             if (!it || it == into || osk_q_ref_container(qs, it) != OSK_PLAYER_REF || !bot_cast_ok(it ^ into, 1)) continue;
+            if (g_app_does) return g_app_does(APP_GIVE, into, it);
             OSK_LOGI("replay bot: puts %08x %s into %08x %s", (unsigned)it, osk_quest_ref_name(qs, it), (unsigned)into, osk_quest_ref_name(qs, into));
             osk_q_item_move(qs, it, 1, OSK_PLAYER_REF, into);
             return 1;

@@ -77,6 +77,23 @@ static u32 sp_times(u32 who) {
     for (u32 i = 0; i < SP.ntalked; i++) if (SP.talked[i] == who) return SP.times[i];
     return 0;
 }
+static void sp_talked_out(u32 who) {
+    u32 k = 0;
+    while (k < SP.ntalked && SP.talked[k] != who) k++;
+    if (k < 64) SP.talked[k] = who, SP.times[k] = 9, SP.ntalked += k == SP.ntalked;
+}
+static OskSideGoal *g_sp_goal;
+static int sp_does(u32 how, u32 ref, u32 item) { /* what the replay's player would do by a call: the app's does it himself */
+    u32 w = 0, c = 0;
+    if (!g_sp_goal) return 0;
+    g_sp_goal->how = how, g_sp_goal->ref = ref, g_sp_goal->item = item;
+    if (ref && osk_quest_ref_position(g_log.qs, ref, g_sp_goal->pos, &w, &c)) g_sp_goal->world = c ? 0 : w, g_sp_goal->cell = c;
+    return 1;
+}
+static void sp_result(OskQuestSys *qs, const OskSideGoal *g, int ok) {
+    if (g->how == OSK_SIDE_TALK && !ok) sp_talked_out(g->ref);
+    if (g->how == OSK_SIDE_USE) bot_cast_ok(0xAC0000u ^ g->ref, 1); /* (used: the next time he brings what its script names) */
+}
 /* who to talk to: one with a line towards the next stage, then one with a line of the quest not heard yet */
 static u32 sp_person(OskQuestSys *qs, u32 q) {
     const int qi = osk_q_index(qs, q);
@@ -167,6 +184,7 @@ static int sp_arrival(OskQuestSys *qs, u32 q, OskSideGoal *g) {
 }
 static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cell, OskSideGoal *g) {
     memset(g, 0, sizeof *g);
+    g_sp_goal = g, g_app_does = sp_does;
     memcpy(g_bot.pos, pos, 12), g_bot.world = cell ? 0 : world, g_bot.cell = cell, g_bot.loc = qs->player_location;
     g_bot.act_ref = g_bot.act_item = 0;
     if (osk_q_index(qs, q) < 0) return;
@@ -204,7 +222,8 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
         return;
     }
     if (replay_interact_pick(qs, q, st) || (osk_quest_is_running(qs, q) && bot_related_pick(qs, q))) goto act;
-    if (bot_fetch(qs, q, st) || bot_plant(qs, q) || bot_wear(qs) || bot_cast(qs, q)) { SP.ntalked = 0; g->how = OSK_SIDE_DID; return; }
+    if (bot_plant(qs, q) || bot_wear(qs) || bot_fetch(qs, q, st)) { SP.ntalked = 0; if (!g->how) g->how = OSK_SIDE_DID; return; }
+    if (bot_cast(qs, q)) { if (!g->how) g->how = OSK_SIDE_DID; return; }
     if (osk_quest_is_running(qs, q) ? bot_explore(qs, q) : sp_arrival(qs, q, g)) {
         if (g->how) return;
         goto act;
@@ -247,7 +266,7 @@ static void sp_said(OskQuestSys *qs, const OskDialogueView *v, u32 pick) {
     g_pickn[pick_slot(pick_key(v->choice_topic[pick], v->speaker))]++;
     g_pickn[pick_slot(v->choice_topic[pick])]++;
 }
-static const OskSideBrain k_brain = {sp_quest, sp_over, bot_targets, sp_busy, sp_next, sp_choice, sp_said};
+static const OskSideBrain k_brain = {sp_quest, sp_over, bot_targets, sp_busy, sp_next, sp_choice, sp_said, sp_result};
 void side_player_init(const char *data) { /* after the app is up, for OSK_BOT=mq:... */
     OskQuestSys *qs = osk_quest_app_sys();
     const char *b = getenv("OSK_BOT");

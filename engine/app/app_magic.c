@@ -1232,6 +1232,14 @@ static void equip(int hand, int idx) {
     OSK_LOGI("magic: %s hand = %s", hand ? "right" : "left", idx >= 0 ? M.spells[idx].name : (hand ? "sword" : "shield"));
 }
 
+int app_magic_equip_spell(int hand, u32 spell) {
+    int idx = -1;
+    for (u32 i = 0; spell && i < M.spell_n; i++) if (M.spells[i].form_id == spell) idx = (int)i;
+    if (!M.ok || (spell && idx < 0)) return 0;
+    equip(hand, idx);
+    return M.equipped[hand] == idx;
+}
+
 static void loadout_default(void) {
     equip(0, -1);
     equip(1, -1);

@@ -6407,6 +6407,35 @@ static void bot_break(OskInput *in, f32 dt) {
     if ((s_bot_break.swing += dt) > 1.2f) s_bot_break.swing = 0.f, in->pressed = A.settings.btn_attack;
     if (s_bot_break.swing < 0.1f) in->buttons = A.settings.btn_attack;
 }
+/* The side-quest run's spells: into his right hand, at the place, for as long as it takes; then the weapon again. */
+static struct { f32 t, wait, at[3]; int aim, staff; } s_bot_spell;
+static int bot_casting(void) { return s_bot_spell.t > 0.f; }
+static int bot_cast_start(u32 what, const f32 at[3]) {
+    const int staff = osk_items_kind(what) == OSK_ITEM_WEAPON;
+    if (staff ? !osk_inv_equip(what, 1) && !osk_inv_is_equipped(what) : !app_magic_equip_spell(1, what)) return 0;
+    s_bot_spell.t = 6.f, s_bot_spell.wait = 1.5f, s_bot_spell.aim = at != NULL, s_bot_spell.staff = staff;
+    if (at) memcpy(s_bot_spell.at, at, 12);
+    return 1;
+}
+static void bot_spell(OskInput *in, f32 dt) {
+    in->buttons = in->pressed = 0;
+    in->lx = in->ly = 0.f;
+    if (s_bot_spell.aim) {
+        const f32 d[3] = {s_bot_spell.at[0] - A.player.pos[0], s_bot_spell.at[1] - A.player.pos[1], s_bot_spell.at[2] - A.player.pos[2] - osk_player_eye_height(&A.player)};
+        A.camera.yaw = atan2f(d[0], d[1]), A.camera.pitch = atan2f(d[2], hypotf(d[0], d[1]) + 1.f);
+        A.camera.mode = OSK_CAMERA_FIRST;
+    }
+    if (!CB.pc.weapon_drawn) {
+        if (CB.pc.action == OSK_BODY_ACT_NONE) in->buttons = in->pressed = A.settings.btn_ready;
+        if ((s_bot_spell.t -= dt * 0.2f) > 0.f) return;
+    } else if ((s_bot_spell.wait -= dt) > 0.f) return;
+    else {
+        s_bot_spell.t -= dt;
+        if (s_bot_spell.t > 1.5f) { in->buttons = A.settings.btn_attack; if (s_bot_spell.t > 4.5f - dt) in->pressed = A.settings.btn_attack; return; } /* held, then let go */
+        if (s_bot_spell.t > 0.f) return;
+    }
+    if (!s_bot_spell.staff) app_magic_equip_spell(1, 0);
+}
 static const OskInput *combat_filter_input(const OskInput *in, OskInput *tmp) {
     if (!CB.ok) { /* A1: the player is frozen during dialogue even without the combat module */
         if (!osk_dialogue_active()) return in;
@@ -6421,6 +6450,8 @@ static const OskInput *combat_filter_input(const OskInput *in, OskInput *tmp) {
         tmp->lx = tmp->ly = 0.f;
     } else if (CB.autoplay && A.frame.dt > 0.f) { /* not while paused (U1: dt 0) */
         cb_autoplay(tmp, A.frame.dt);
+    } else if (s_bot && A.frame.dt > 0.f && bot_casting()) {
+        bot_spell(tmp, A.frame.dt);
     } else if (s_bot && A.frame.dt > 0.f && bot_foe()) {
         cb_autoplay(tmp, A.frame.dt);
     } else if (s_bot && A.frame.dt > 0.f && s_bot_break.t > 0.f) {
@@ -13440,6 +13471,7 @@ static int side_on(void); /* side_bot.inc.h */
 static u32 side_quest(void);
 static u32 side_targets(OskQuestSys *qs, OskQuestTarget *t, u32 cap);
 static int side_presses(void);
+static void side_barred(u32 door);
 static int mq_quest(const OskQuestSys *qs, u32 q) {
     if (side_on()) return q && q == side_quest();
     if (s_mq_line) {
@@ -14172,6 +14204,7 @@ static void mq_frame(f32 dt) {
     }
     s_door_barred.n = 0;
     if (routed) tried_door = go->door, memcpy(tried_at, at, 12);
+    else if (door_failed && side_on() && ref_lock(go->door) > 100) { side_barred(go->door); return; }
     else if (door_failed) OSK_LOGW("mq: DOOR %08x on the way to %s could not be used: to the target itself", (unsigned)go->door, osk_quest_edid(qs, go->quest)), tried_door = 0;
     MQ.travels++, MQ.travel_t = 20.f, MQ.best_t = 0.f, MQ.best = 1e30f, s_mq_nearer_t = 0.f; /* (carried on: a fresh start, MQ205 80
                                                                                               * was called stuck at Alftand's door) */
@@ -14986,7 +15019,7 @@ static void bot_frame(f32 dt) {
                      (double)hit.normal[0], (double)hit.normal[1], (double)hit.normal[2]);
         }
     }
-    if (s_bot_break.t > 0.f) { BOT.stuck_t = 0.f; return; } /* (he stands and strikes: bot_break) */
+    if (s_bot_break.t > 0.f || bot_casting()) { BOT.stuck_t = 0.f; return; } /* (he stands and strikes: bot_break) */
     QG.walk = 2;
     QG.walk_yaw = atan2f(dx, dy) + (BOT.stuck_t > 3.f ? sinf(BOT.stuck_t * 2.f) : 0.f);
     static f32 wedge[2], longer;

@@ -1,0 +1,447 @@
+# Side quests in the test player
+
+Written by `scripts/side_quests.py` (osk-sim, the whole game code on the computer). Nothing is ever started or forced for the player.
+*finished*: from its own start to its end. *finished, helped*: the same, but he could not do one thing himself (press a thing he never had
+under the crosshair, get through to somebody), so it was done for him; that is not counted as finished.
+
+**30 of 385 finish by themselves**, 3 with a hand, 2 stop on the way, 42 do not begin, 308 not played yet.
+
+## Companions: 11 of 25
+
+| quest | state | stages | reason |
+|---|---|---|---|
+| C00 | finished | 1 10 20 30 40 50 100 150 |  |
+| C01 | finished | 1 10 20 30 40 200 |  |
+| C02 | finished |  |  |
+| C03 | finished, helped | 1 5 10 15 20 30 200 | 0001a691 does not talk: loaded 1 dead 0 combat 0 scene 0 walks 1 |
+| C04 | not begun |  | stage 0, not running: no way on, at (1233 -769 272) cell 000240b7 world 0000003c |
+| C05 | not begun |  |  |
+| C06 | not begun |  |  |
+| CR01 | finished |  |  |
+| CR02 | finished |  |  |
+| CR03 | not played | | |
+| CR04 | finished |  |  |
+| CR05 | finished |  |  |
+| CR06 | finished |  |  |
+| CR07 | finished |  |  |
+| CR08 | not played | | |
+| CR09 | not played | | |
+| CR10 | not played | | |
+| CR11 | not played | | |
+| CR12 | not played | | |
+| CR13 | not played | | |
+| CR14 | not played | | |
+| DA02KillObj | not played | | |
+| CompanionsMiscObjective | finished |  |  |
+| CompanionsRadiantMiscObjective | not played | | |
+| C00VilkasTrainingQuest | finished |  |  |
+
+## College of Winterhold: 1 of 33
+
+| quest | state | stages | reason |
+|---|---|---|---|
+| MG01 | stuck | 10 21 | stage 21, running: 1500 s without a new stage, at (110026 105994 -8443) cell 00000000 world 0000003c; open: 21 |
+| MG02 | not begun |  |  |
+| MG03 | not begun |  |  |
+| MG04 | not begun |  |  |
+| MG05 | not begun |  |  |
+| MG07 | not begun |  |  |
+| MG08 | not begun |  |  |
+| MGR21 | not played | | |
+| MGR30 | not played | | |
+| MGRAppJzargo01 | not played | | |
+| MGRAppOnmund01 | not played | | |
+| MGRArniel01 | not played | | |
+| MGRArniel02 | not played | | |
+| MGRArniel03 | not played | | |
+| MGRArniel04 | not played | | |
+| MGRRogue | not played | | |
+| MGRejoinQuest | not played | | |
+| MGRitual01 | not played | | |
+| MGRitual02 | not played | | |
+| MGRitual03 | not played | | |
+| MGRitual04 | not played | | |
+| mg06 | not begun |  |  |
+| MG01Pointer | finished |  |  |
+| MGR01 | not played | | |
+| MGR02 | not played | | |
+| MGR10 | not played | | |
+| MGR11 | not played | | |
+| MGR12 | not played | | |
+| MGR20 | not played | | |
+| MGR20B | not played | | |
+| MGRAppBrelyna01 | not played | | |
+| MG03_dunFellglowKeepQST | not played | | |
+| MGRitual05 | not played | | |
+
+## Thieves Guild: 1 of 34
+
+| quest | state | stages | reason |
+|---|---|---|---|
+| TG00MaulHandler | not played | | |
+| TG00MiscHandler | finished |  |  |
+| TG02B | not played | | |
+| TG04EECHandler | not played | | |
+| TG04Post | not played | | |
+| TGCrownMisc | not played | | |
+| TGFenceCaravan | not played | | |
+| TGLarceny | not played | | |
+| TG03SP | not played | | |
+| TG00 | finished, helped | 5 8 10 20 30 200 | 00020545 does not talk: loaded 1 dead 0 combat 0 scene 1 walks 0 |
+| TG01 | finished, helped | 10 12 20 30 42 50 200 | 00019dd0 does not talk: loaded 1 dead 0 combat 0 scene 0 walks 0 |
+| TG02 | stuck | 10 15 20 30 35 40 45 | stage 45, running: 1500 s without a new stage, at (173136 -98384 10761) cell 00000000 world 00016bb4; open: 40; 47 |
+| TG03 | not begun |  |  |
+| TG04 | not begun |  |  |
+| TG05 | not begun |  |  |
+| TG06 | not begun |  |  |
+| TG07 | not begun |  |  |
+| TG08A | not begun |  |  |
+| TG08B | not begun |  |  |
+| TG09 | not begun |  |  |
+| TGBan | not played | | |
+| TGCrown | not played | | |
+| TGLeadership | not played | | |
+| TGRBE | not played | | |
+| TGRDU | not played | | |
+| TGRFO | not played | | |
+| TGRGF | not played | | |
+| TGRHC | not played | | |
+| TGRNT | not played | | |
+| TGRSL | not played | | |
+| TGTQ01 | not played | | |
+| TGTQ02 | not played | | |
+| TGTQ03 | not played | | |
+| TGTQ04 | not played | | |
+
+## Dark Brotherhood: 1 of 40
+
+| quest | state | stages | reason |
+|---|---|---|---|
+| DB01 | finished | 20 30 200 255 |  |
+| DB01Misc | not played | | |
+| DB02 | not begun |  | stage 0, not running: 1500 s without a new stage, at (1627 1277 7522) cell 00050f1e world 0000003c |
+| DB02a | not begun |  |  |
+| DB03 | not begun |  |  |
+| DB04 | not begun |  |  |
+| DB04a | not begun |  |  |
+| DB05 | not begun |  |  |
+| DB06 | not begun |  |  |
+| DB07 | not begun |  |  |
+| DB08 | not begun |  |  |
+| DB09 | not begun |  |  |
+| DB10 | not begun |  |  |
+| DB11 | not begun |  |  |
+| DBDestroy | not played | | |
+| DBEviction | not played | | |
+| DBRecurringControlQuest | not played | | |
+| DBSideContract01 | not begun |  |  |
+| DBSideContract02 | not begun |  |  |
+| DBSideContract03 | not begun |  |  |
+| DBSideContract04 | not begun |  |  |
+| DBSideContract05 | not begun |  |  |
+| DBSideContract06 | not begun |  |  |
+| DBSideContract07 | not begun |  |  |
+| DBSideContract08 | not begun |  |  |
+| DBSideContract09 | not begun |  |  |
+| DBSideContract10 | not begun |  |  |
+| DBSideContract11 | not begun |  |  |
+| DBSideContract12 | not begun |  |  |
+| DBrecurring | not played | | |
+| DarkBrotherhoodSanctuaryRepair | not played | | |
+| DB01MiscObjective | not played | | |
+| DB01Objective | not played | | |
+| DBOlavaReadingMiscObjective | not played | | |
+| DBOlavaReadingTreasureObjective | not played | | |
+| DBRecurringIntroMisc | not played | | |
+| DBTortureTreasureMiscObjective1 | not played | | |
+| DBTortureTreasureMiscObjective2 | not played | | |
+| DBTortureTreasureMiscObjective3 | not played | | |
+| DBTortureTreasureMiscObjective4 | not played | | |
+
+## Daedric: 1 of 24
+
+| quest | state | stages | reason |
+|---|---|---|---|
+| DA01 | not played | | |
+| DA02 | not played | | |
+| DA03 | not played | | |
+| DA04 | not played | | |
+| DA05 | not played | | |
+| DA06 | not played | | |
+| DA07 | not played | | |
+| DA08 | not played | | |
+| DA09 | not played | | |
+| DA10 | not played | | |
+| DA11 | not played | | |
+| DA13 | not played | | |
+| DA14 | not played | | |
+| DA15 | not played | | |
+| DA16 | not played | | |
+| DA01Intro | not played | | |
+| DA03Start | not played | | |
+| DA07intro | finished |  |  |
+| DA08RumorPointer | not played | | |
+| DA10MiscObjective | not played | | |
+| DA11Intro | not played | | |
+| DA14Start | not played | | |
+| DA15Rumor | not played | | |
+| Da13Intro | not played | | |
+
+## Holds and towns: 0 of 39
+
+| quest | state | stages | reason |
+|---|---|---|---|
+| MQPaarthurnax | not played | | |
+| BardsCollegeDrum | not played | | |
+| BardsCollegeFlute | not played | | |
+| BardsCollegeLute | not played | | |
+| MQ201RecoverGearMISC | not played | | |
+| MQ306 | not played | | |
+| MS01MiscObjectives | not played | | |
+| MS05Rumor | not played | | |
+| MS05Start | not played | | |
+| MS06Rumor | not played | | |
+| MS07Rumor | not played | | |
+| MS10MiscObjPointer | not played | | |
+| MS13Intro | not played | | |
+| T01DegaineFavor | not played | | |
+| T01Intro | not played | | |
+| T03Intro | not played | | |
+| MS06Start | not played | | |
+| T01 | not played | | |
+| T03 | not played | | |
+| t02 | not played | | |
+| BardsCollegePoeticEdda | not played | | |
+| MS01 | not played | | |
+| MS02 | not played | | |
+| MS03 | not played | | |
+| MS04 | not played | | |
+| MS05 | not played | | |
+| MS06 | not played | | |
+| MS07 | not played | | |
+| MS08 | not played | | |
+| MS09 | not played | | |
+| MS10 | not played | | |
+| MS11 | not played | | |
+| MS11b | not played | | |
+| MS12 | not played | | |
+| MS12b | not played | | |
+| MS13 | not played | | |
+| MS14 | not played | | |
+| NN01 | not played | | |
+| VC01 | not played | | |
+
+## Dungeons: 0 of 27
+
+| quest | state | stages | reason |
+|---|---|---|---|
+| dunAngarvundeQST | not played | | |
+| dunAnsilvundQST | not played | | |
+| dunBlindCliffQST | not played | | |
+| dunFrostflowAbyssQST | not played | | |
+| dunFrostmereToggleQST | not played | | |
+| dunMistwatchQST | not played | | |
+| dunMossMotherQST | not played | | |
+| dunNilheimQST | not played | | |
+| dunRagnvaldQST | not played | | |
+| dunRebelsCairnQST | not played | | |
+| dunRobbersGorgeQST | not played | | |
+| dunSleepingTreeCampQST | not played | | |
+| dunSouthfringeQST | not played | | |
+| dunBleakFallsBarrowQST | not played | | |
+| dunForelhostQST | not played | | |
+| dunGauldursonQST | not played | | |
+| dunHighGateRuinsQST | not played | | |
+| dunHillgrundsTombQST | not played | | |
+| dunNchuandZelQst | not played | | |
+| dunShipwreck04QST | not played | | |
+| dunYngolBarrowQST | not played | | |
+| dunDarklightQST | not played | | |
+| dunFrostmereCryptQST | not played | | |
+| dunHunterQST | not played | | |
+| dunTrevasWatchQST | not played | | |
+| dunValthumeQST | not played | | |
+| dunVolunruudQST | not played | | |
+
+## Civil War: 0 of 22
+
+| quest | state | stages | reason |
+|---|---|---|---|
+| CW01A | not played | | |
+| CW01B | not played | | |
+| CW02A | not played | | |
+| CW02B | not played | | |
+| CW03 | not played | | |
+| CWCampaignObj | not played | | |
+| CWFortSiegeCapital | not played | | |
+| CWFortSiegeFort | not played | | |
+| CWMission03 | not played | | |
+| CWMission04 | not played | | |
+| CWMission07 | not played | | |
+| CWObj | not played | | |
+| CWResolution01 | not played | | |
+| CWResolution02 | not played | | |
+| CWSiegeAttackObj | not played | | |
+| CWSiegeDefendObj | not played | | |
+| CWSiegeObj | not played | | |
+| CW00A | not played | | |
+| CW00B | not played | | |
+| CW01AOutfitImperial | not played | | |
+| CWMiscObj | not played | | |
+| CWPostWhiterunObj | not played | | |
+
+## Freeform and favors: 13 of 110
+
+| quest | state | stages | reason |
+|---|---|---|---|
+| DarkwaterCrossingDerkeethusRescueQuest | not played | | |
+| DialogueCidhnaMine | not played | | |
+| DialogueSolitudeGuardIntro | not played | | |
+| Favor001 | finished |  |  |
+| Favor013 | finished |  |  |
+| Favor018 | finished |  |  |
+| Favor019 | finished |  |  |
+| Favor104 | finished |  |  |
+| Favor109 | not played | | |
+| Favor110 | finished |  |  |
+| Favor151 | not played | | |
+| Favor153 | finished |  |  |
+| Favor154 | not played | | |
+| Favor157 | not played | | |
+| Favor158 | not played | | |
+| Favor204 | finished |  |  |
+| Favor205 | finished |  |  |
+| Favor250 | not played | | |
+| Favor252 | not played | | |
+| Favor253 | not played | | |
+| Favor254 | finished |  |  |
+| Favor255 | not played | | |
+| Favor256 | finished |  |  |
+| Favor257 | not played | | |
+| Favor258 | not played | | |
+| FavorJarlsMakeFriends | not played | | |
+| FavorOrcsIntro | not played | | |
+| FreeformCaravansA | not played | | |
+| FreeformCidhnaMineA | not played | | |
+| FreeformDragonBridge01 | not played | | |
+| FreeformDushnikhYalA | not played | | |
+| FreeformFalkreathQuest01 | not played | | |
+| FreeformFalkreathQuest03 | not played | | |
+| FreeformFalkreathQuest03B | not played | | |
+| FreeformHeartwoodMill | not played | | |
+| FreeformHighHrothgarA | not played | | |
+| FreeformIvarstead01 | not played | | |
+| FreeformIvarstead02 | not played | | |
+| FreeformIvarstead03 | not played | | |
+| FreeformIvarstead04 | not played | | |
+| FreeformKarthwastenA | not played | | |
+| FreeformKolskeggrA | not played | | |
+| FreeformKynesgroveA | not played | | |
+| FreeformMarkarthD | not played | | |
+| FreeformMarkarthE | not played | | |
+| FreeformMarkarthJ | not played | | |
+| FreeformMarkarthL | not played | | |
+| FreeformMarkarthM | not played | | |
+| FreeformMarkarthN | not played | | |
+| FreeformMarkarthO | not played | | |
+| FreeformMerryfairFarm | not played | | |
+| FreeformMorthalB | not played | | |
+| FreeformOldHroldanB | not played | | |
+| FreeformRiften01 | not played | | |
+| FreeformRiften02 | not played | | |
+| FreeformRiften03 | not played | | |
+| FreeformRiften04 | not played | | |
+| FreeformRiften05 | not played | | |
+| FreeformRiften06 | not played | | |
+| FreeformRiften07 | not played | | |
+| FreeformRiften08 | not played | | |
+| FreeformRiften09 | not played | | |
+| FreeformRiften10 | not played | | |
+| FreeformRiften11 | not played | | |
+| FreeformRiften12 | not played | | |
+| FreeformRiften13 | not played | | |
+| FreeformRiften14 | not played | | |
+| FreeformRiften15 | not played | | |
+| FreeformRiften16 | not played | | |
+| FreeformRiften17 | not played | | |
+| FreeformRiften18 | finished |  |  |
+| FreeformRiften19 | not played | | |
+| FreeformRiften20 | not played | | |
+| FreeformRiften21 | not played | | |
+| FreeformRiften22 | not played | | |
+| FreeformRiftenThane | not played | | |
+| FreeformRiverwood01 | not played | | |
+| FreeformSalviusFarmA | not played | | |
+| FreeformSarethiFarm | not played | | |
+| FreeformShipsDawnstar | not played | | |
+| FreeformShipsWindhelm | not played | | |
+| FreeformShorsStone01 | not played | | |
+| FreeformShorsStone02 | not played | | |
+| FreeformSkyHavenTempleB | not played | | |
+| FreeformSkyHavenTempleD | not played | | |
+| FreeformSkyhavenTempleA | not played | | |
+| FreeformSoljundsSinkholeA | not played | | |
+| FreeformStonehillsA | not played | | |
+| FreeformValdDebt | not played | | |
+| FreeformWhiterunQuest01 | not played | | |
+| FreeformWhiterunQuest02 | not played | | |
+| FreeformWhiterunQuest03 | not played | | |
+| FreeformWhiterunQuest04 | not played | | |
+| FreeformWhiterunQuest05 | not played | | |
+| FreeformWindhelmA | not played | | |
+| FreeformWinterholdA | not played | | |
+| HousePurchase | not played | | |
+| JailQuest | finished |  |  |
+| RelationshipMarriage | not played | | |
+| RelationshipMarriageFIN | not played | | |
+| RoriksteadFreeform | not played | | |
+| SolitudeFreeform01 | not played | | |
+| SolitudeFreeform02 | not played | | |
+| SolitudeFreeform03 | not played | | |
+| SolitudeFreeform04 | not played | | |
+| SolitudeFreeform06 | not played | | |
+| SolitudeFreeform07 | not played | | |
+| TutorialAlchemy | not played | | |
+| TutorialBlacksmithing | not played | | |
+| TutorialEnchanting | not played | | |
+
+## Radiant and world events: 2 of 25
+
+| quest | state | stages | reason |
+|---|---|---|---|
+| BQ01 | not played | | |
+| BQ02 | not played | | |
+| BQ03 | finished |  |  |
+| BQ04 | finished |  |  |
+| WE100ObjA | not played | | |
+| WE100ObjB | not played | | |
+| WE100ObjC | not played | | |
+| WE100ObjD | not played | | |
+| WE100ObjE | not played | | |
+| WE100ObjF | not played | | |
+| WE100ObjG | not played | | |
+| WE100ObjH | not played | | |
+| WE100ObjI | not played | | |
+| WE100ObjJ | not played | | |
+| WEDA02 | not played | | |
+| WIAddItem07 | not played | | |
+| WIAssault02 | not played | | |
+| WICastMagic02 | not played | | |
+| WICastMagic03 | not played | | |
+| WICastMagic04 | not played | | |
+| WIChangeLocation03 | not played | | |
+| WIChangeLocation04 | not played | | |
+| WIGamesHideAndSeek | not played | | |
+| WIGamesTag | not played | | |
+| WIKill04 | not played | | |
+
+## Hidden helpers with a journal entry: 0 of 6
+
+| quest | state | stages | reason |
+|---|---|---|---|
+| DialogueFollower | not played | | |
+| DialogueTutorial | not played | | |
+| TG00ArrestMonitor | not played | | |
+| TG01ActorKillMonitor | not played | | |
+| TG03ActorKillMonitor | not played | | |
+| TG04ActorKiIllMonitor | not played | | |
