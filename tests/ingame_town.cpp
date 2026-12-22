@@ -327,7 +327,9 @@ static void enchant() { // Farengar's table in Dragonsreach; an iron dagger of e
     // categories: disenchant | item, enchantment, soul gem
     const f32 sk = skill(OSK_AV_ENCHANTING);
     auto choose = [](const char *what) { const bool on = ig_pick_all(what, 5); if (on) ig_press(OSK_BTN_CROSS, 10); return on; };
-    const bool item = choose("Iron Dagger"), ench = choose("Fire Damage"), gem = choose("Common Soul Gem");
+    const bool item = choose("Iron Dagger"), ench = choose("Fire Damage");
+    if (item && ench) ig_press(OSK_BTN_CROSS, 10); // (how strong: the slider, taken as it comes up)
+    const bool gem = choose("Common Soul Gem");
     IG_CHECK(item && ench && gem, "item, enchantment and soul gem can be chosen (%d %d %d, \"%s\")", item, ench, gem, ig_sel().c_str());
     ig_press(OSK_BTN_SQUARE, 8);
     IG_CHECK(ig_box_answer(0) == 1, "it asks before it enchants");
