@@ -74,13 +74,16 @@ static inline u32 osk_rec_edid_hash(const char *s) {
 }
 
 static inline int osk_rec_is_pool(const OskRecTableHeader *h) { return h->row_size == 1u && !h->keys_offset; }
-/* Do the columns the header names lie inside a payload of `size` bytes (a damaged file)? Says nothing about what is in the
- * rows. Every table the converter writes passes. */
+/* Do the columns the header names lie inside a payload of `size` bytes, one after the other (a damaged file)? Says nothing
+ * about what is in the rows. Every table the converter writes passes. */
 static inline int osk_rec_table_sound(const OskRecTableHeader *h, u32 size) {
-    return size >= sizeof *h && h->magic == OSK_RECORDS_MAGIC && !((h->rows_offset | h->keys_offset | h->lists_offset) & 3u) &&
-           (h->row_size == 1u || !(h->row_size & 3u)) &&
-           (u64)h->rows_offset + (u64)h->count * h->row_size <= size && (u64)h->lists_offset + (u64)h->lists_count * 4u <= size &&
-           (osk_rec_is_pool(h) || (u64)h->keys_offset + (u64)h->count * 4u <= size);
+    if (size < sizeof *h || h->magic != OSK_RECORDS_MAGIC || ((h->rows_offset | h->keys_offset | h->lists_offset) & 3u) ||
+        (h->row_size != 1u && (h->row_size & 3u)))
+        return 0;
+    const u64 keys_end = osk_rec_is_pool(h) ? 0u : (u64)h->keys_offset + (u64)h->count * 4u;
+    const u64 rows_end = (u64)h->rows_offset + (u64)h->count * h->row_size, lists_end = (u64)h->lists_offset + (u64)h->lists_count * 4u;
+    return h->rows_offset >= sizeof *h && keys_end <= size && rows_end <= size && lists_end <= size &&
+           (!h->keys_offset || (h->keys_offset >= sizeof *h && keys_end <= h->rows_offset)) && (!h->lists_count || rows_end <= h->lists_offset);
 }
 
 /* Binary search: returns the row pointer or NULL. `payload` = start of the table payload. */

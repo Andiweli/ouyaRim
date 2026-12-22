@@ -1265,8 +1265,8 @@ static ResMeshOcc *mesh_occ_build(const u8 *pl, u32 sz) {
         if (!sm->vertex_count || sm->vertex_count > RES_MOCC_MAX_VERTS) continue;
         const u32 ifirst = use_lod ? lod_ranges[s].index_first : sm->index_first;
         const u32 icount = use_lod ? lod_ranges[s].index_count : sm->index_count;
-        if (icount < 3u || (u64)hdr.index_offset + (u64)(ifirst + icount) * 2u > sz) continue;
-        if ((u64)hdr.vertex_offset + (u64)(sm->vertex_first + sm->vertex_count) * stride > sz) continue;
+        if (icount < 3u || (u64)hdr.index_offset + ((u64)ifirst + icount) * 2u > sz) continue;
+        if ((u64)hdr.vertex_offset + ((u64)sm->vertex_first + sm->vertex_count) * stride > sz) continue;
         /* Burst-copy submesh vertices from CDRAM once and dequantize positions. */
         for (u32 v0 = 0; v0 < sm->vertex_count; v0 += per) {
             const u32 cnt = sm->vertex_count - v0 < per ? sm->vertex_count - v0 : per;
