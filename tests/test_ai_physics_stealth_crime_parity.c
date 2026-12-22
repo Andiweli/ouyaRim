@@ -975,6 +975,8 @@ static void test_behavior_vars_visemes_and_ragdoll(void) {
     memset(flat_heights, 0, sizeof(flat_heights));
     osk_collision_add_terrain_heights(col, 0, 0, flat_heights, NULL);
     osk_collision_add_terrain_heights(col, -1, 0, flat_heights, NULL);
+    osk_collision_add_terrain_heights(col, 0, -1, flat_heights, NULL); /* (they float about where four cells meet; off the land they are held) */
+    osk_collision_add_terrain_heights(col, -1, -1, flat_heights, NULL);
     osk_collision_set_default_water(col, 1, 200.f); /* deeply submerged */
     f32 flow[3] = {80.f, 0.f, 0.f};
     osk_ragdoll_set_water_flow(flow);

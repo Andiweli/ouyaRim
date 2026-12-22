@@ -16,9 +16,9 @@
 #define SUBSTEP (1.f / 120.f)
 #define MAX_SUBSTEPS 6
 #define GRAVITY 686.7f    /* units / s^2 (9.81 m/s^2 at 70 units/m, unified with player/physics) */
-#define MU 0.632f         /* friction against the world: havok mixes the ragdoll bodies' 0.8 with the world's 0.5 (sqrt) */
-#define LIN_DAMP 0.15f    /* 1/s */
-#define ANG_DAMP 2.4f     /* 1/s (Skyrim ragdoll limb angular damping) */
+#define MU 0.387f         /* friction against the world: havok mixes the bodies' 0.3 (every skeleton's; only a head has 0.8) with the world's 0.5 (sqrt) */
+#define LIN_DAMP 0.1f     /* 1/s, the skeletons' bodies' own */
+#define ANG_DAMP 0.05f    /* 1/s, theirs too */
 #define JOINT_FRIC 12.f   /* 1/s relative angular damping across ragdoll joints (bhkRagdollConstraint MaxFriction) */
 #define REST_V 30.f       /* touching and slower than this: it is coming to rest (more damping, as havok's deactivator) */
 #define REST_DAMP 8.f     /* 1/s */
@@ -238,6 +238,12 @@ void osk_ragdoll_blow(OskRagdoll *r, const f32 at[3], const f32 J[3]) {
     }
 }
 
+/* A solid capsule's moment of inertia across its axis, for a mass of 1: what the game's own ragdolls have (skeleton.hkx: a thigh
+ * 96, the chest 81). Without the caps out at its ends the limbs weighed half of that against a turn. */
+static f32 capsule_inertia(f32 r, f32 len) {
+    const f32 vc = len, vs = 4.f / 3.f * r; /* volumes over pi r^2 */
+    return (vc * (len * len / 12.f + r * r / 4.f) + vs * (0.4f * r * r + len * len / 4.f + 0.375f * len * r)) / (vc + vs);
+}
 int osk_ragdoll_start(OskRagdoll *r, const OskRagdollBody *def, u32 count, const OskAnimSkeleton *skel,
                       const OskAnimMat34 *model, const f32 world[12], const OskRagdollMotion *mo) {
     memset(r, 0, offsetof(OskRagdoll, local));
@@ -305,7 +311,7 @@ int osk_ragdoll_start(OskRagdoll *r, const OskRagdollBody *def, u32 count, const
         const f32 mass = d->mass > 0.5f ? d->mass : 0.5f, jl = sqrtf(dot3(b->jc, b->jc));
         b->im = 1.f / mass;
         /* about the middle, from its size; a light body on a long arm would spin wild */
-        const f32 R2 = b->r * b->r * 0.4f + len * len / 12.f;
+        const f32 R2 = capsule_inertia(b->r, len);
         b->ii = 1.f / (mass * (R2 > jl * jl * 0.25f ? R2 : jl * jl * 0.25f));
     }
     if (hist) { /* the limbs keep what they did, within reason (a blend's jump is no throw) */

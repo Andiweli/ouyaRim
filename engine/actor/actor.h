@@ -314,6 +314,12 @@ int osk_actors_knockback(u32 ref_id, const f32 vel[2], f32 time);
 /* A blow (an arrow, a blade): impulse J (kg * units/s) at the world point `at` (NULL: the chest). A ragdoll takes it at
  * once; a living actor keeps it a moment, for the ragdoll should the blow kill it. */
 void osk_actors_blow(u32 ref_id, const f32 at[3], const f32 J[3]);
+/* The push should that blow be its death: `dir` (unit) and the damage it did, by a missile or a blade (osk_death_speed). */
+void osk_actors_blow_kills(u32 ref_id, const f32 dir[3], f32 damage, int ranged, f32 mass);
+/* How fast a killing blow sends the whole body off (units/s), TESV.exe 0x0059A320 and 0x006E0E90: fDeathForceForceMin..Max
+ * 4..12 over a damage of 1..40, a missile's fDeathForceRanged... 10..30 over 1..50, over fDeathForceMassBase 3 +
+ * fDeathForceMassMult 0.15 * the actor value Mass; Havok's metres. */
+f32 osk_death_speed(f32 damage, int ranged, f32 mass);
 /* Who killed a ref (quest kills that no blow came with: the blow comes from the killer's side). NULL: none. */
 void osk_actors_set_killer_fn(u32 (*fn)(u32 victim));
 /* T-QUEST6: Dragonrend hit a dragon: an airborne one lands where it is, and it stays on the ground for `seconds`

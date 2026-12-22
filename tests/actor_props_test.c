@@ -343,7 +343,15 @@ static void remembers(void) {
     G.remember_next = 0, G.ok = 0, G.loc.world = 0;
 }
 
+/* TESV.exe 0x0059A320, 0x006E0E90: a killing blow sends the whole body off, by its damage */
+static void death_speeds(void) {
+    const struct { f32 damage; int ranged; f32 mass, metres; } k[] = {{1.f, 0, 1.f, 4.f / 3.15f}, {40.f, 0, 1.f, 12.f / 3.15f}, {500.f, 0, 1.f, 12.f / 3.15f},
+        {0.f, 1, 1.f, 10.f / 3.15f}, {50.f, 1, 1.f, 30.f / 3.15f}, {40.f, 0, 4.f, 12.f / 3.6f}, {20.5f, 0, 1.f, 8.f / 3.15f}};
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k); i++) CHECK(fabsf(osk_death_speed(k[i].damage, k[i].ranged, k[i].mass) - k[i].metres * 69.99125f) < 0.1f);
+}
+
 int main(void) {
+    death_speeds();
     separates();
     remembers();
     table();
