@@ -128,7 +128,7 @@ End-to-end check (HOST, `audio_render` against ffmpeg's decode of the original):
 * SNDR conditions (CTDA) and alternates (SNAM) are ignored; category volumes from SNCT are not
   applied.
 * The pack TOC is held resident, 16 B/entry (`OskAudioEntry`: key, offset / 64, size), read from the 32 B/entry of the
-  file in pieces of 1024. The whole game (all packs, about 69,500 entries) takes 1.11 MB of the 6 MB audio heap.
+  file in pieces of 512. The whole game (all packs, about 69,500 entries) takes 1.11 MB of the 6 MB audio heap.
 * `engine/audio` has its own small pak mount; move to `engine/asset` once that exists.
 
 ## 8. Voice coverage and clip timing (Agent H3)

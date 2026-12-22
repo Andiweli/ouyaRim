@@ -4,30 +4,7 @@
 
 #include <string.h>
 
-/* The entries on the card -> the short ones kept, a piece at a time. */
-static OskResult read_toc(OskAudio *a, OskAudioPak *p, const OskPakHeader *h)
-{
-    enum { PIECE = 1024 };
-    OskPakEntry *in = osk_heap_alloc(a->heap, PIECE * sizeof *in, 16);
-    if (!in)
-        return OSK_ERR_NOMEM;
-    OskResult r = OSK_OK;
-    for (u32 done = 0; done < h->entry_count && r == OSK_OK;) {
-        const u32 n = h->entry_count - done < PIECE ? h->entry_count - done : PIECE;
-        const size_t bytes = n * sizeof *in;
-        if (osk_file_read_at(&p->file, h->toc_offset + (u64)done * sizeof *in, in, bytes) != (s64)bytes)
-            r = OSK_ERR_IO;
-        for (u32 i = 0; i < n && r == OSK_OK; i++) {
-            const u64 at = in[i].offset / OSK_PAK_DATA_ALIGN;
-            if (in[i].offset % OSK_PAK_DATA_ALIGN || at > 0xFFFFFFFFu)
-                r = OSK_ERR_FORMAT;
-            p->toc[done + i] = (OskAudioEntry){ in[i].key, (u32)at, in[i].size };
-        }
-        done += n;
-    }
-    osk_heap_free(a->heap, in);
-    return r;
-}
+#define TOC_PART 512u /* entries read at once */
 
 OskResult osk_audio_mount(const char *path)
 {
@@ -49,15 +26,30 @@ OskResult osk_audio_mount(const char *path)
         return OSK_ERR_FORMAT;
     }
     p->toc = osk_heap_alloc(a->heap, h.entry_count ? (size_t)h.entry_count * sizeof *p->toc : 1, 16);
-    if (!p->toc) {
+    OskPakEntry *part = p->toc ? osk_heap_alloc(a->heap, TOC_PART * sizeof *part, 16) : NULL;
+    if (!part) {
         OSK_LOGE("audio: no memory for the TOC of %s (%u entries)", path, (unsigned)h.entry_count);
-        osk_file_close(&p->file);
-        return OSK_ERR_NOMEM;
+        r = OSK_ERR_NOMEM;
     }
-    r = read_toc(a, p, &h);
+    for (u32 i = 0; r == OSK_OK && i < h.entry_count; i += TOC_PART) {
+        const u32 n = h.entry_count - i < TOC_PART ? h.entry_count - i : TOC_PART;
+        if (osk_file_read_at(&p->file, h.toc_offset + (u64)i * sizeof *part, part, n * sizeof *part) != (s64)(n * sizeof *part))
+            r = OSK_ERR_IO;
+        for (u32 k = 0; r == OSK_OK && k < n; k++) {
+            const u64 block = part[k].offset / OSK_PAK_DATA_ALIGN;
+            if (part[k].offset % OSK_PAK_DATA_ALIGN || block > 0xffffffffu) {
+                OSK_LOGE("audio: %s: entry %u is not where a pack may have it", path, (unsigned)(i + k));
+                r = OSK_ERR_FORMAT;
+            }
+            p->toc[i + k] = (OskAudioEntry){ part[k].key, (u32)block, part[k].size };
+        }
+    }
+    if (part)
+        osk_heap_free(a->heap, part);
     if (r != OSK_OK) {
-        OSK_LOGE("audio: bad table of contents in %s", path);
-        osk_heap_free(a->heap, p->toc);
+        if (p->toc)
+            osk_heap_free(a->heap, p->toc);
+        p->toc = NULL;
         osk_file_close(&p->file);
         return r;
     }
