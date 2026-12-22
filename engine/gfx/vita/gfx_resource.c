@@ -1029,7 +1029,7 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         }
     }
     const OskResMeshIoHint *io_hint = osk_res_mesh_io_hint();
-    if (io_hint && io_hint->runs_ptr) { /* the lists in the payload are in runs already */
+    if (io_hint && io_hint->runs_ptr) {
         m->runs = *io_hint->runs_ptr;
         *io_hint->runs_ptr = NULL;
     }
