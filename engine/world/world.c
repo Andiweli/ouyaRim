@@ -2602,11 +2602,16 @@ static void ap_trace_dump(void) {
     s_ap_n = 0;
     s_ap_on = -1;
 }
-/* HOST: OSK_LATE_TRACE=path: a CSV line for each reference of a loaded cell when it is first drawn: how far away it was,
+#else
+#define ap_trace_dump() ((void)0)
+#endif
+
+/* OSK_LATE_TRACE=PATH: PATH<n>.csv for each route and the rest of the session (on the Vita a line of env.txt; vita_usb.py
+ * fetches ux0:data/opensk/bench_late<n>.csv): a line for each reference of a loaded cell when it is first drawn: how far away it was,
  * the distance it should appear at, and since when its cell was wanted. */
 typedef struct LtRow { u64 t, t_want, t_vis, t_ready, key; u32 form, wait; f32 r, dist, enter; s32 gx, gy; u8 vwd, was_out; } LtRow;
 static struct { LtRow *e; u32 *seen; u64 *gen; u32 n; int on; } s_lt = {NULL, NULL, NULL, 0, -1};
-#define LT_ROWS (1u << 18)
+#define LT_ROWS (1u << 15)
 static void late_trace(const CellSlot *s, const OskCellRef *ref, u32 i, u32 mi, f32 dist, f32 enter, int was_out) {
     if (s_lt.on < 0) {
         s_lt.on = getenv("OSK_LATE_TRACE") != NULL;
@@ -2614,7 +2619,7 @@ static void late_trace(const CellSlot *s, const OskCellRef *ref, u32 i, u32 mi, 
         if (!s_lt.e || !s_lt.seen || !s_lt.gen) s_lt.on = 0;
     }
     if (!s_lt.on || s_lt.n >= LT_ROWS / 2u) return;
-    u32 h = (ref->form_id * 2654435761u) >> 14;
+    u32 h = (ref->form_id * 2654435761u) >> 17;
     while (s_lt.seen[h] && s_lt.seen[h] != ref->form_id) h = (h + 1u) & (LT_ROWS - 1u);
     if (s_lt.seen[h] == ref->form_id && s_lt.gen[h] == s->t_ready) return;
     s_lt.seen[h] = ref->form_id, s_lt.gen[h] = s->t_ready;
@@ -2624,8 +2629,11 @@ static void late_trace(const CellSlot *s, const OskCellRef *ref, u32 i, u32 mi, 
     o->key = s->payload ? ((const u64 *)(s->payload + ((const OskCellHeader *)s->payload)->mesh_offset))[mi] : 0;
     o->wait = s->mesh_wait_frame[mi] && s->mesh_wait_last[mi] + 2u >= W.frame + 1u ? W.frame + 1u - s->mesh_wait_frame[mi] : 0;
 }
-static void late_trace_dump(void) {
-    FILE *f = s_lt.on > 0 ? fopen(getenv("OSK_LATE_TRACE"), "w") : NULL;
+void osk_world_late_trace_dump(void) {
+    static u32 s_files;
+    char path[300];
+    if (s_lt.on > 0) snprintf(path, sizeof path, "%s%u.csv", getenv("OSK_LATE_TRACE"), (unsigned)s_files++);
+    FILE *f = s_lt.on > 0 ? fopen(path, "w") : NULL;
     if (f) {
         fprintf(f, "t_ms,form,key,gx,gy,r,dist,enter,want_ms,vis_ms,ready_ms,wait_frames,vwd,was_out\n");
         for (u32 i = 0; i < s_lt.n; i++) {
@@ -2639,11 +2647,7 @@ static void late_trace_dump(void) {
     free(s_lt.e), free(s_lt.seen), free(s_lt.gen);
     s_lt.e = NULL, s_lt.seen = NULL, s_lt.gen = NULL, s_lt.n = 0, s_lt.on = -1;
 }
-#else
-#define ap_trace_dump() ((void)0)
-#define late_trace(s, ref, i, mi, dist, enter, was_out) ((void)0)
-#define late_trace_dump() ((void)0)
-#endif
+
 
 static void appear_attribute(CellSlot *s, u32 i, u32 mi, u32 wf, u32 lat, int fade) {
     OskResTimeline tl;
@@ -4651,7 +4655,7 @@ OskResult osk_world_init(const OskWorldConfig *cfg) {
 void osk_world_shutdown(void) {
     if (!W.initialized) return;
     ap_trace_dump();
-    late_trace_dump();
+    osk_world_late_trace_dump();
     osk_world_close();
     wp_shutdown();
     wl_shutdown();

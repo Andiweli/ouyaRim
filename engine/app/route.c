@@ -1560,6 +1560,7 @@ OskRouteState osk_route_tick(const OskAppFrame *prev, OskInput *in, f32 *dt) {
         else if (!r->free_cam && !R.arrived)
             OSK_LOGW("route: %s: walk timed out before the last waypoint", r->name);
         write_results(r);
+        osk_world_late_trace_dump();
         free(R.rows);
         R.rows = NULL;
         R.ran++;
