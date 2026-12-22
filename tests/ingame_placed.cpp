@@ -14,23 +14,32 @@ static bool where(u32 ref, IgV3 *at) {
     *at = {p[0], p[1], p[2]};
     return true;
 }
-static int drawn_at(IgV3 at, f32 r) { // meshes whose origin is there
+static bool drawn(IgV3 at) { // a mesh hangs right below that marker, or in it: the thing (it lies on what is there)
     const OskDrawList &d = ig_frame()->draws;
-    int n = 0;
-    for (u32 i = 0; i < d.count; i++)
-        if (d.items[i].world && ig_dist({d.items[i].world[3], d.items[i].world[7], d.items[i].world[11]}, at) < r) n++;
-    return n;
+    for (u32 i = 0; i < d.count; i++) {
+        const f32 *m = d.items[i].world;
+        if (m && std::hypot(m[3] - at.x, m[7] - at.y) < 0.5f && m[11] < at.z + 9.f && m[11] > at.z - 130.f) return true;
+    }
+    return false;
 }
-static bool offered(u32 ref, IgV3 at) { // from somewhere around it the crosshair is on it
-    for (f32 d : {70.f, 100.f, 130.f})
+static IgV3 lies(IgV3 at) { // ... where
+    const OskDrawList &d = ig_frame()->draws;
+    for (u32 i = 0; i < d.count; i++) {
+        const f32 *m = d.items[i].world;
+        if (m && std::hypot(m[3] - at.x, m[7] - at.y) < 0.5f && m[11] < at.z + 9.f && m[11] > at.z - 130.f) return {m[3], m[7], m[11]};
+    }
+    return at;
+}
+static bool offered(u32 ref, IgV3 marker) { // from somewhere around it the crosshair is on it
+    for (f32 d : {70.f, 110.f})
         for (int k = 0; k < 8; k++) {
+            const IgV3 at = lies(marker);
             const f32 h = (f32)k * (f32)M_PI / 4.f;
             const IgV3 from = {at.x - std::sin(h) * d, at.y - std::cos(h) * d, at.z + 20.f};
             ig_stand(from, h);
             const IgV3 p = ig_player();
             if (std::fabs(p.z - at.z) > 150.f || std::hypot(p.x - from.x, p.y - from.y) > 60.f) continue;
-            for (f32 up : {4.f, 12.f, 0.f})
-                if (ig_aim({at.x, at.y, at.z + up}, 25) == ref) return true;
+            if (ig_aim({at.x, at.y, at.z + 3.f}, 25) == ref) return true;
         }
     return false;
 }
@@ -45,6 +54,7 @@ static void reload(const std::vector<u8> &b) {
 void ig_placed(const std::string &data) {
     IG_CHECK(ig_boot(data, IG_TAMRIEL, {19000.f, -8000.f, -3500.f}, 0.f, 12.f), "the game starts");
     ig_read_boxes(true);
+    ig_console("tgm"); // (the catacombs have draugr, and the dead are offered nothing)
     osk_quest_start(ig_qs(), ARKAY), osk_quest_set_stage(ig_qs(), ARKAY, 10);
     ig_idle(60);
     const u32 ref = osk_quest_alias_ref(ig_qs(), ARKAY, 8);
@@ -53,11 +63,12 @@ void ig_placed(const std::string &data) {
     IG_CHECK(ig_travel(0, CATACOMBS, {AMULET_AT.x + 90.f, AMULET_AT.y, AMULET_AT.z + 20.f}, 0.f), "the catacombs load");
     ig_idle(90);
     where(ref, &at);
-    ig_note("the amulet %08X: %d meshes drawn within 60 units", ref, drawn_at(at, 60.f));
+    const IgV3 lie = lies(at);
+    ig_note("the amulet %08X is %sdrawn, %.1f below its marker", ref, drawn(at) ? "" : "not ", (double)(at.z - lie.z));
     const bool on = offered(ref, at);
     IG_CHECK(on, "the crosshair offers the amulet %08X (\"%s\")", ref, ig_prompt().c_str());
     if (!on) return;
-    IG_CHECK(drawn_at(at, 60.f) > 0, "it is drawn");
+    IG_CHECK(drawn(at), "it is drawn");
 
     // a save while it lies there: there after the load, once
     std::vector<u8> before = ig_save();
@@ -68,13 +79,13 @@ void ig_placed(const std::string &data) {
     ig_press(OSK_BTN_CROSS, 30);
     IG_CHECK(has(AMULET) == had + 1, "CROSS takes it (%d, had %d)", (int)has(AMULET), (int)had);
     IG_CHECK(osk_quest_get_stage(ig_qs(), ARKAY) == 20, "the quest notices (stage %d)", (int)osk_quest_get_stage(ig_qs(), ARKAY));
-    IG_CHECK(!offered(ref, at) && !drawn_at(at, 25.f), "it is gone from its place (%d meshes there)", drawn_at(at, 25.f));
+    IG_CHECK(!offered(ref, at) && !drawn(at), "it is gone from its place");
     std::vector<u8> after = ig_save();
     reload(after);
-    IG_CHECK(has(AMULET) == had + 1 && !offered(ref, at) && !drawn_at(at, 25.f), "after a load too (%d carried)", (int)has(AMULET));
+    IG_CHECK(has(AMULET) == had + 1 && !offered(ref, at) && !drawn(at), "after a load too (%d carried)", (int)has(AMULET));
     IG_CHECK(ig_travel(0, BREEZEHOME, {0.f, 0.f, 100.f}, 0.f) && ig_travel(0, CATACOMBS, {AMULET_AT.x + 90.f, AMULET_AT.y, AMULET_AT.z + 20.f}, 0.f), "out and back in");
     ig_idle(60);
-    IG_CHECK(has(AMULET) == had + 1 && !offered(ref, at) && !drawn_at(at, 25.f), "it stays gone (%d carried)", (int)has(AMULET));
+    IG_CHECK(has(AMULET) == had + 1 && !offered(ref, at) && !drawn(at), "it stays gone (%d carried)", (int)has(AMULET));
 
     // left lying: still there after a walk out and back in; the older save brings it back
     reload(before);
@@ -96,5 +107,11 @@ void ig_placed(const std::string &data) {
     ig_console(line), ig_console("enable");
     ig_idle(30);
     IG_CHECK(offered(notes, nat), "enabled, they are (\"%s\")", ig_prompt().c_str());
+
+    // where the main quest asks for a horn it is not made by the quest: its stand is the cell's own, enabled by the quest
+    ig_console("prid C65AC"), ig_console("enable");
+    IG_CHECK(ig_travel(0, 0x152AA, {10729.f, 3000.f, -900.f}, 0.f), "Ustengrav's depths load");
+    ig_idle(60);
+    IG_CHECK(ig_approach(0xC65AC), "the horn's stand is offered (\"%s\")", ig_prompt().c_str());
     ig_budget("placed things");
 }
