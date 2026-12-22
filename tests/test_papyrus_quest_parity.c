@@ -1951,9 +1951,12 @@ static void town_things(void) {
     { /* what the game has to draw because no cell holds it: made and enabled, of this cell, no people */
         OskQuestThing th[8];
         const f32 at[3] = {0.f, 200.f, 50.f};
-        const u32 n = osk_quest_dynamic_things(W.qs, at, 0, CELL, 4000.f, th, 8);
+        const u32 n = osk_quest_dynamic_things(W.qs, at, 0, CELL, 4000.f, NULL, th, 8);
         int saw = 0;
         for (u32 i = 0; i < n; i++) saw |= th[i].ref == made ? 1 : th[i].ref == hidden ? 2 : th[i].ref == pup ? 4 : 0;
+        u32 step = 0, m = 0;
+        for (u32 i = 0; i < 16; i++) m += osk_quest_dynamic_things(W.qs, at, 0, CELL, 4000.f, &step, th, 8);
+        EXPECT(m == n); /* bit by bit: the same */
         EXPECT(saw == 1 && osk_quest_dynamic_thing(W.qs, made, 0, CELL, th) && th[0].base == B_GEM && th[0].pos[1] == 200.f && th[0].scale == 1.f);
         EXPECT(!osk_quest_dynamic_thing(W.qs, made, 0, CELL + 1, th) && !osk_quest_dynamic_thing(W.qs, GEM, 0, CELL, th));
         EXPECT(!osk_quest_ref_elsewhere(W.qs, made) && !osk_quest_ref_elsewhere(W.qs, CHAIR));

@@ -1765,9 +1765,11 @@ int osk_quest_dynamic_thing(const OskQuestSys *qs, u32 ref, u32 world, u32 cell,
     out->scale = osk_quest_ref_scale(qs, ref);
     return 1;
 }
-u32 osk_quest_dynamic_things(const OskQuestSys *qs, const f32 pos[3], u32 world, u32 cell, f32 range, OskQuestThing *out, u32 cap) {
+u32 osk_quest_dynamic_things(const OskQuestSys *qs, const f32 pos[3], u32 world, u32 cell, f32 range, u32 *at, OskQuestThing *out, u32 cap) {
     u32 n = 0;
-    for (u32 i = 0; qs && i < qs->ref_cap && n < cap; i++) {
+    const u32 first = qs && at && *at < qs->ref_cap ? *at : 0, last = !qs ? 0 : at ? first + qs->ref_cap / 16u : qs->ref_cap;
+    if (at) *at = last;
+    for (u32 i = first; i < last && n < cap; i++) {
         const RefState *r = &qs->refs[i];
         if (!r->form || !(r->flags & (RS_DYNAMIC | RS_MOVED)) || (r->flags & RS_DELETED)) continue;
         const f32 d[3] = {r->pos[0] - pos[0], r->pos[1] - pos[1], r->pos[2] - pos[2]};

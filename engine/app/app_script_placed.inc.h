@@ -3,7 +3,7 @@
  * drawn, with their particles, items lie on what is below, and the crosshair finds them. Actors, explosions and hazards have
  * their own ways in. Part of app.c (its statics). */
 #define SPL_MAX 48
-#define SPL_LOOK 256           /* looked through for them: many are markers */
+#define SPL_LOOK 128           /* looked at in a frame: many are markers */
 #define SPL_ARTS 12            /* of them with a model that has particles or lights: fx_art has 48 for everything */
 #define SPL_RANGE 4096.f
 #define SPL_DROP 128.f         /* an item rests on what is at most this far below its marker */
@@ -13,17 +13,20 @@ typedef struct ScriptPlaced {
     OskResMesh res;
     OskArtId art;
     f32 m[12];
-    u8 type, kind, seen;       /* OSK_WTARGET_*, OskItemKind / OSK_WUSE_* */
+    u8 type, kind;             /* OSK_WTARGET_*, OskItemKind / OSK_WUSE_* */
     u8 fall;                   /* frames left to find what it rests on */
 } ScriptPlaced;
-static struct { ScriptPlaced e[SPL_MAX]; u32 arts, world, cell; } s_spl;
+static struct { ScriptPlaced e[SPL_MAX]; u32 arts, world, cell, at; int all; } s_spl;
 
 static void spl_free(ScriptPlaced *p) {
     if (p->res) osk_res_release(p->res);
     if (p->art) osk_art_stop(p->art), s_spl.arts--;
     memset(p, 0, sizeof *p);
 }
-static void spl_reset(void) { for (u32 i = 0; i < SPL_MAX; i++) if (s_spl.e[i].t.ref) spl_free(&s_spl.e[i]); }
+static void spl_reset(void) {
+    for (u32 i = 0; i < SPL_MAX; i++) if (s_spl.e[i].t.ref) spl_free(&s_spl.e[i]);
+    s_spl.all = 1;
+}
 static void spl_matrix(const OskQuestThing *t, f32 m[12]) { /* as a placed reference stands (world.c wm_matrix) */
     const f32 cx = cosf(t->rot[0]), sx = sinf(t->rot[0]), cy = cosf(t->rot[1]), sy = sinf(t->rot[1]), cz = cosf(t->rot[2]), sz = sinf(t->rot[2]);
     const f32 s = t->scale > 0.f ? t->scale : 1.f;
@@ -67,55 +70,6 @@ static void spl_rest(ScriptPlaced *p) {
     p->m[11] = o[2] - h.distance - low;
     p->fall = 0;
 }
-static void spl_frame(OskAppFrame *F, u32 world, u32 cell) {
-    OskQuestSys *qs = osk_quest_app_sys();
-    if (!qs || !osk_rec_plcm_ready()) return; /* data from before the effects stage made the table */
-    if (DR.phase == OSK_APP_TRANSITION_LOADING || world != s_spl.world || cell != s_spl.cell) {
-        spl_reset();
-        s_spl.world = world, s_spl.cell = cell;
-        if (DR.phase == OSK_APP_TRANSITION_LOADING) return;
-    }
-    if (A.frame_index % 8u == 0) { /* who is there: items first, they may take the place of something else */
-        static OskQuestThing t[SPL_LOOK];
-        const u32 n = osk_quest_dynamic_things(qs, A.player.pos, world, cell, SPL_RANGE, t, SPL_LOOK);
-        for (u32 i = 0; i < SPL_MAX; i++) s_spl.e[i].seen = 0;
-        for (u32 k = 0; k < n; k++)
-            for (u32 i = 0; i < SPL_MAX; i++)
-                if (s_spl.e[i].t.ref == t[k].ref) { s_spl.e[i].seen = 1, t[k].ref = 0; break; }
-        for (u32 i = 0; i < SPL_MAX; i++) if (s_spl.e[i].t.ref && !s_spl.e[i].seen) spl_free(&s_spl.e[i]);
-        for (int items = 1; items >= 0; items--)
-            for (u32 k = 0; k < n; k++) {
-                if (!t[k].ref || (osk_items_kind(t[k].base) != OSK_ITEM_NONE) != items || !spl_key(t[k].base)) continue;
-                ScriptPlaced *p = NULL;
-                for (u32 i = 0; i < SPL_MAX && !p; i++) if (!s_spl.e[i].t.ref) p = &s_spl.e[i];
-                for (u32 i = 0; i < SPL_MAX && !p && items; i++) if (s_spl.e[i].type != OSK_WTARGET_ITEM) spl_free(p = &s_spl.e[i]);
-                if (p) spl_new(p, &t[k]);
-            }
-    }
-    for (u32 i = 0; i < SPL_MAX; i++) {
-        ScriptPlaced *p = &s_spl.e[i];
-        OskQuestThing t;
-        if (!p->t.ref) continue;
-        if (!osk_quest_dynamic_thing(qs, p->t.ref, world, cell, &t) || (p->type == OSK_WTARGET_ITEM && osk_witems_is_taken(t.ref))) { spl_free(p); continue; }
-        const int moved = memcmp(t.pos, p->t.pos, sizeof t.pos + sizeof t.rot + sizeof t.scale) != 0;
-        if (moved) p->t = t, p->fall = 0, spl_matrix(&t, p->m); /* a script has it: it stays where that puts it */
-        if (p->fall) spl_rest(p);
-        if (p->art && moved) osk_art_move(p->art, p->m);
-        if (!p->res) continue;
-        const OskResSubmeshInfo *subs = NULL;
-        u32 n = 0;
-        const OskGpuMesh g = osk_res_mesh_draw_info(p->res, &subs, &n, NULL);
-        osk_res_touch(p->res, 1e5f);
-        if (!g) continue;
-        f32 *w = F->draws.items ? (f32 *)osk_frame_alloc(12 * sizeof(f32), 16) : NULL;
-        if (!w) continue;
-        memcpy(w, p->m, sizeof p->m);
-        const f32 at[3] = {p->m[3], p->m[7], p->m[11] + 20.f};
-        const u8 shade = world ? sun_probe_at(0xD1000000u + i, at) : 0;
-        for (u32 k = 0; k < n; k++)
-            if (items_emit(&F->draws, g, &subs[k], w)) F->draws.items[F->draws.count - 1].sun_shade = shade;
-    }
-}
 /* Where its middle is and how big it is; 0 = it has no body to look at. */
 static int spl_sphere(const ScriptPlaced *p, f32 s[4]) {
     f32 c[4] = {0.f, 0.f, 0.f, 0.f};
@@ -126,6 +80,59 @@ static int spl_sphere(const ScriptPlaced *p, f32 s[4]) {
     for (int r = 0; r < 3; r++) s[r] = p->m[r * 4] * c[0] + p->m[r * 4 + 1] * c[1] + p->m[r * 4 + 2] * c[2] + p->m[r * 4 + 3];
     s[3] = c[3] * k;
     return 1;
+}
+static void spl_frame(OskAppFrame *F, u32 world, u32 cell) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (!qs || !osk_rec_plcm_ready()) return; /* data from before the effects stage made the table */
+    if (DR.phase == OSK_APP_TRANSITION_LOADING || world != s_spl.world || cell != s_spl.cell) {
+        spl_reset();
+        s_spl.world = world, s_spl.cell = cell;
+        if (DR.phase == OSK_APP_TRANSITION_LOADING) return;
+    }
+    static OskQuestThing look[SPL_LOOK]; /* a part of the table a frame; all of it when the player has just come here */
+    const u32 n = osk_quest_dynamic_things(qs, A.player.pos, world, cell, SPL_RANGE, s_spl.all ? NULL : &s_spl.at, look, SPL_LOOK);
+    s_spl.all = 0;
+    for (u32 k = 0; k < n; k++) {
+        ScriptPlaced *p = NULL, *other = NULL;
+        int have = 0;
+        for (u32 i = 0; i < SPL_MAX && !have; i++) {
+            ScriptPlaced *e = &s_spl.e[i];
+            if (e->t.ref == look[k].ref) have = 1;
+            else if (!e->t.ref) p = p ? p : e;
+            else if (e->type != OSK_WTARGET_ITEM) other = e;
+        }
+        if (have || !spl_key(look[k].base)) continue;
+        if (!p && other && osk_items_kind(look[k].base) != OSK_ITEM_NONE) spl_free(p = other); /* what can be taken comes first */
+        if (p) spl_new(p, &look[k]);
+    }
+    for (u32 i = 0; i < SPL_MAX; i++) {
+        ScriptPlaced *p = &s_spl.e[i];
+        OskQuestThing t;
+        if (!p->t.ref) continue;
+        if (p->type != OSK_WTARGET_ITEM || (A.frame_index + i) % 8u == 0) { /* (items seldom move) */
+            if (!osk_quest_dynamic_thing(qs, p->t.ref, world, cell, &t)) { spl_free(p); continue; }
+        } else t = p->t;
+        const f32 far[3] = {t.pos[0] - A.player.pos[0], t.pos[1] - A.player.pos[1], t.pos[2] - A.player.pos[2]};
+        if ((p->type == OSK_WTARGET_ITEM && osk_witems_is_taken(t.ref)) || far[0] * far[0] + far[1] * far[1] + far[2] * far[2] > SPL_RANGE * SPL_RANGE * 1.2f) { spl_free(p); continue; }
+        const int moved = memcmp(t.pos, p->t.pos, sizeof t.pos + sizeof t.rot + sizeof t.scale) != 0;
+        if (moved) p->t = t, p->fall = 0, spl_matrix(&t, p->m); /* a script has it: it stays where that puts it */
+        if (p->fall) spl_rest(p);
+        if (p->art && moved) osk_art_move(p->art, p->m);
+        if (!p->res) continue;
+        const OskResSubmeshInfo *subs = NULL;
+        u32 n = 0;
+        const OskGpuMesh g = osk_res_mesh_draw_info(p->res, &subs, &n, NULL);
+        osk_res_touch(p->res, 1e5f);
+        f32 b[4];
+        if (!g || (spl_sphere(p, b) && (b[0] - F->view.cam_pos[0]) * F->view.view[8] + (b[1] - F->view.cam_pos[1]) * F->view.view[9] + (b[2] - F->view.cam_pos[2]) * F->view.view[10] > b[3] + 64.f)) continue; /* behind the camera */
+        f32 *w = F->draws.items ? (f32 *)osk_frame_alloc(12 * sizeof(f32), 16) : NULL;
+        if (!w) continue;
+        memcpy(w, p->m, sizeof p->m);
+        const f32 at[3] = {p->m[3], p->m[7], p->m[11] + 20.f};
+        const u8 shade = world ? sun_probe_at(0xD1000000u + i, at) : 0;
+        for (u32 k = 0; k < n; k++)
+            if (items_emit(&F->draws, g, &subs[k], w)) F->draws.items[F->draws.count - 1].sun_shade = shade;
+    }
 }
 /* The one the crosshair is on instead of *out, when it is nearer (as osk_witems_pick: small things get a forgiving size). */
 static void spl_pick(const f32 eye[3], const f32 dir[3], f32 reach, f32 wall, OskWorldItemTarget *out) {
