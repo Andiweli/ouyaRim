@@ -51,8 +51,9 @@
  * Release (quick, 2026-12-22): with the fixed steps one overloaded moment, or arriving somewhere, left the governor at its
  * harshest (42 px, LOD x5) for about 20 s with half the budget unused: plants and clutter that Skyrim shows from 2,000 to
  * 4,000 units on came up 1,600 units away. Now each lever goes back by a share of the way that is open, and in return the
- * budget rises only just past what is drawn, so every step up has been on screen in time before the next one. A single late
- * frame (the CPU, the system) cuts a little; only a second one within OSK_GOV_LATE_AGAIN frames cuts by how late it was. Near
+ * budget rises only just past what is drawn, so every step up has been on screen in time before the next one. After
+ * one overload the frames keep arriving late for up to 50 more while the pipeline catches up; only a delay that still grows
+ * is a load that is too high, and by that much it cuts. Near
  * the cost that was last too much the budget only creeps, so a scene at the limit does not drop a frame every other second. */
 #ifndef OSK_GFX_GOVERNOR_H
 #define OSK_GFX_GOVERNOR_H
@@ -61,7 +62,6 @@
 #include <string.h>
 #include <osk/types.h>
 
-#define OSK_GOV_LATE_AGAIN 40u
 #define OSK_GOV_BINS 224
 #define OSK_GOV_BIN_PX 0.25f /* histogram bin width (radius px); bins cover [0, 56) px (max_px up to 56) */
 
@@ -102,6 +102,7 @@ typedef struct OskGov {
     f32 cull_px, lod_mult, pl_px;
     u32 pl_hold; /* frames before the point-light lever may fall (no on/off lighting cycles at the boundary) */
     u32 auto_hold;
+    f32 late_ms;    /* the last arrival's lateness */
     u32 since_late; /* frames since the last late arrival */
     f32 submit_ms;  /* draw submission of the last frames, its peaks fading out */
     int busy;
@@ -152,7 +153,7 @@ static inline void osk_gov_init(OskGov *g, const OskGovConfig *c) {
     if (g->cfg.lod_max < 1.0f) g->cfg.lod_max = 1.0f;
     g->cull_px = g->cfg.min_px;
     g->lod_mult = 1.0f;
-    g->since_late = OSK_GOV_LATE_AGAIN;
+    g->since_late = 300u;
     g->ceil_ms = 1e9f;
 }
 
@@ -200,6 +201,9 @@ static inline void osk_gov_begin(OskGov *g, int on) {
         g->pl_hold = 0;
     }
 }
+
+/* Not while submitting the draws takes the CPU close to a frame: then everything goes at the old, slow pace. */
+static inline int osk_gov_quick(const OskGov *g) { return g->cfg.quick && !g->busy; }
 
 /* Point-light lever: 0 = this point-lit item draws without the point-light variant this frame (a pure read of the
  * previous frame's state, safe on job workers). Count it with osk_gov_pl_shed on the game thread. */
@@ -282,12 +286,12 @@ static inline f32 osk_gov_resolve(OskGov *g) {
     f32 need = osk_gov_need(g, c->budget_ms);
     if (need > g->cull_px) {
         f32 rise = c->rise_px;
-        if (c->quick && (need - g->cull_px) * 0.15f > rise) rise = (need - g->cull_px) * 0.15f;
+        if (osk_gov_quick(g) && (need - g->cull_px) * 0.15f > rise) rise = (need - g->cull_px) * 0.15f;
         g->cull_px = need < g->cull_px + rise ? need : g->cull_px + rise;
     } else if (g->lod_mult <= 1.0f) { /* detail comes back only after the LOD multiplier is back at 1 */
         f32 relax = osk_gov_need(g, c->budget_ms * (1.0f - c->margin));
         f32 fall = c->fall_px;
-        if (c->quick && !g->busy && (g->cull_px - relax) * 0.03f > fall) fall = (g->cull_px - relax) * 0.03f;
+        if (osk_gov_quick(g) && (g->cull_px - relax) * 0.03f > fall) fall = (g->cull_px - relax) * 0.03f;
         if (relax < g->cull_px) g->cull_px = relax > g->cull_px - fall ? relax : g->cull_px - fall;
     }
     g->cull_px = osk_gov_clampf(g->cull_px, c->min_px, c->max_px);
@@ -353,10 +357,10 @@ static inline void osk_gov_end(OskGov *g) {
         } else if (g->cur.kept_ms < c->budget_ms * (1.0f - c->margin)) {
             if (g->pl_px > 0.0f) { /* released first, after pl_hold frames with headroom */
                 if (g->pl_hold) g->pl_hold--;
-                else g->pl_px -= c->quick && !g->busy ? c->pl_up : c->pl_down;
+                else g->pl_px -= osk_gov_quick(g) ? c->pl_up : c->pl_down;
                 if (g->pl_px < 0.0f) g->pl_px = 0.0f;
             } else if (g->lod_mult > 1.0f) {
-                g->lod_mult -= c->quick && !g->busy && (g->lod_mult - 1.0f) * 0.05f > c->lod_down ? (g->lod_mult - 1.0f) * 0.05f : c->lod_down;
+                g->lod_mult -= osk_gov_quick(g) && (g->lod_mult - 1.0f) * 0.05f > c->lod_down ? (g->lod_mult - 1.0f) * 0.05f : c->lod_down;
                 if (g->lod_mult < 1.0f) g->lod_mult = 1.0f;
             }
         }
@@ -375,23 +379,35 @@ static inline void osk_gov_feedback(OskGov *g, f32 late_ms) {
     if (!g->on || c->auto_hi <= 0.0f || late_ms < 0.0f) return;
     if (late_ms > 20.0f) late_ms = 20.0f;
     const f32 kept = g->last.kept_ms;
+    const int quick = osk_gov_quick(g);
     f32 b = c->budget_ms;
-    if (late_ms > c->auto_late_ms) {
-        if (b > kept) b = kept; /* a budget above the list's cost would take many frames to bite */
-        f32 cut = 0.1f + 0.15f * (late_ms - c->auto_late_ms);
-        if (c->quick && g->since_late >= OSK_GOV_LATE_AGAIN && cut > 0.3f) cut = 0.3f;
+    const f32 grows = late_ms - g->late_ms; /* the last frame took this much longer than a display interval */
+    g->late_ms = late_ms;
+    if (late_ms > c->auto_late_ms && quick && grows <= 0.05f) { /* it is catching up: what is drawn is cheap enough */
+        if (b > kept) b = kept;
         g->since_late = 0;
-        g->ceil_ms = kept - 0.3f;
+        g->auto_hold = c->auto_hold / 3u;
+    } else if (late_ms > c->auto_late_ms) {
+        f32 cut = 0.1f + 0.15f * (late_ms - c->auto_late_ms);
+        if (quick) cut = 0.2f + (grows < 1.5f ? grows : 1.5f);
+        if (b > kept) b = kept; /* a budget above the list's cost would take many frames to bite */
+        g->ceil_ms = kept - 1.0f;
+        g->since_late = 0;
         b -= cut;
-        if (b < kept - 3.0f) b = kept - 3.0f; /* saturated levers: do not wind down further than 3 ms */
+        if (b < kept - (quick ? 1.5f : 3.0f)) b = kept - (quick ? 1.5f : 3.0f); /* saturated levers: do not wind down further */
         g->auto_hold = c->auto_hold;
-    } else if (g->auto_hold) {
-        g->auto_hold--;
-    } else if (late_ms < 0.5f * c->auto_late_ms && b < g->last.pred_ms + 1.0f && (!c->quick || b * (1.0f - c->margin) < kept + 0.5f)) {
-        b += c->quick && b > g->ceil_ms - 0.5f ? c->auto_up * (g->since_late < 300u ? 0.05f : 0.25f) : c->auto_up; /* slowly where it was too much */
-        if (b > g->ceil_ms) g->ceil_ms = b;
+    } else {
+        if (g->since_late < 300u) g->since_late++;
+        if (g->auto_hold) {
+            g->auto_hold--;
+        } else if (late_ms < 0.5f * c->auto_late_ms && b < g->last.pred_ms + 1.0f && (!quick || b * (1.0f - c->margin) < kept + 0.5f)) {
+            if (quick && kept > g->ceil_ms) g->ceil_ms = kept; /* it is drawn, and in time */
+            const int creep = quick && b > g->ceil_ms - 0.5f && b >= kept; /* slowly where it was too much */
+            b += creep ? c->auto_up * (g->since_late < 300u ? 0.05f : 0.25f) : c->auto_up;
+            if (quick && b < kept) b = b + 0.2f < kept ? b + 0.2f : kept;
+            if (b > g->ceil_ms) g->ceil_ms = b;
+        }
     }
-    if (late_ms <= c->auto_late_ms && g->since_late < 300u) g->since_late++;
     c->budget_ms = osk_gov_clampf(b, c->auto_lo, c->auto_hi);
 }
 

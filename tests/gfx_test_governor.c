@@ -295,6 +295,28 @@ int main(void) {
         }
     }
 
+    { /* one overload, then 40 late reports while the pipeline catches up: only what still grows is cut (the old rule cut at each) */
+        f32 cull[2];
+        for (int quick = 0; quick < 2; quick++) {
+            OskGovConfig c;
+            osk_gov_defaults(&c);
+            c.budget_ms = 20.0f; c.base_ms = 5.0f; c.max_px = 42.0f; c.lod_max = 5.0f; c.auto_hi = 25.0f; c.band = 0.0f; c.quick = (u32)quick;
+            OskGov g;
+            osk_gov_init(&g, &c);
+            for (int f = 0; f < 50; f++) {
+                osk_gov_begin(&g, 1);
+                for (u32 i = 0; i < 700; i++) osk_gov_add(&g, 1, (f32)i * (60.0f / 700.0f), 400);
+                osk_gov_resolve(&g);
+                for (u32 i = 0; i < 700; i++) osk_gov_scale(&g, 1, (f32)i * (60.0f / 700.0f), 400);
+                osk_gov_end(&g);
+                osk_gov_feedback(&g, f < 4 ? 0.06f : f < 8 ? 2.0f * (f32)(f - 3) : 8.0f - 0.18f * (f32)(f - 7));
+            }
+            cull[quick] = g.last.cull_px;
+        }
+        CHECK(cull[1] < 0.7f * cull[0]);
+        if (fails) printf("catching up: cull %.1f, quick %.1f\n", (double)cull[0], (double)cull[1]);
+    }
+
     if (fails) { printf("test_gfx_governor: %d failures\n", fails); return 1; }
     printf("test_gfx_governor: OK\n");
     return 0;
