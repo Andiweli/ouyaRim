@@ -1501,6 +1501,20 @@ static u32 swing_pick(const OskRayHit *hit, const f32 eye[3], const f32 fwd[3], 
     return (u32)(s - SW.d) + 1u;
 }
 
+/* osk_actors_set_door_callback: a door between somebody and whom they hunt */
+static int cb_hunt_door(void *user, u32 actor, u32 owner) {
+    (void)user;
+    const Swing *s = NULL;
+    for (u32 i = 0; i < SW.n && !s; i++)
+        if (((SW.d[i].cell << 16) | SW.d[i].idx) == owner) s = &SW.d[i];
+    OskQuestSys *qs = osk_quest_app_sys();
+    OskRecDoorAnim a;
+    if (!s || !qs || !osk_world_ref_enabled(s->cell, s->idx) || !ui_row("DRAN", s->base, &a, sizeof a) || (a.flags & OSK_DOORF_WALL)) return 0;
+    if (s->open) return s->t < 1.f; /* on its way; open, its leaf is a wall like any */
+    if ((a.flags & OSK_DOORF_HIDDEN) || ref_lock(s->form)) return 2;
+    osk_quest_door_use(qs, s->form, s->base, actor);
+    return 1;
+}
 static const OskDoorLink kSwingLink; /* DR.target while DR.swing is set */
 static void swing_target(u32 i) {
     DR.swing = i;
@@ -3256,6 +3270,7 @@ static void combat_init(void) {
     bc.data_root = A.cfg.data_root;
     osk_body_init(&bc);
     osk_actors_set_attack_callback(cb_npc_hit_player, NULL);
+    osk_actors_set_door_callback(cb_hunt_door, NULL);
     osk_actors_set_combat_event_callback(cb_combat_event, NULL);
     osk_actors_set_dragon_callback(cb_dragon, NULL);
     osk_actors_set_dragon_landing_fn(cb_dragon_landing, NULL);
