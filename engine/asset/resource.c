@@ -1192,6 +1192,8 @@ static ResMeshOcc *mesh_occ_build(const u8 *pl, u32 sz) {
     f32 max_ext = ex > ey ? ex : ey;
     if (ez > max_ext) max_ext = ez;
     if (max_ext < 200.0f) return NULL;
+    for (u32 i = 0; i < 3u; i++) /* (a damaged header: its positions would not fit the grid below) */
+        if (!(fabsf(hdr.pos_bias[i]) + 32768.0f * fabsf(hdr.pos_scale[i]) < 1e8f)) return NULL;
     if ((u64)hdr.vertex_offset + (u64)hdr.vertex_count * hdr.vertex_stride > sz ||
         (u64)hdr.index_offset + (u64)hdr.index_count * 2u > sz)
         return NULL;
@@ -1495,7 +1497,9 @@ static int on_mesh_payload(u32 idx) {
     if (h->magic != OSK_MESH_MAGIC || h->version != OSK_MESH_VERSION || !h->submesh_count ||
         h->material_count > MESH_MAX_MATERIALS ||
         (u64)h->submesh_offset + (u64)h->submesh_count * sizeof(OskSubmesh) > size ||
-        (u64)h->material_offset + (u64)h->material_count * sizeof(OskMaterial) > size)
+        (u64)h->material_offset + (u64)h->material_count * sizeof(OskMaterial) > size ||
+        (u64)h->vertex_offset + (u64)h->vertex_count * h->vertex_stride > size ||
+        (u64)h->index_offset + (u64)h->index_count * 2u > size || ((h->vertex_offset | h->index_offset) & 3u))
         return 0;
     u32 nsub = h->submesh_count, nmat = h->material_count, nbb = 0;
     const OskMeshBillboard *bb = osk_mesh_billboards((const OskMeshHeader *)p, size, &nbb);
@@ -1541,6 +1545,12 @@ static int on_mesh_payload(u32 idx) {
             subs = (const OskSubmesh *)(p + h->submesh_offset);
         }
     }
+    for (u32 i = 0; i < nsub; i++) /* a damaged one would have the GPU read past the buffers */
+        if ((u64)subs[i].vertex_first + subs[i].vertex_count > h->vertex_count || (u64)subs[i].index_first + subs[i].index_count > h->index_count) {
+            free(mats_heap), free(subs_heap);
+            oskshim_heap_free(R.meta_heap, m);
+            return 0;
+        }
     int btr_l4 = 0;
 #ifdef __vita__
     if (h->vertex_format == OSK_VF_STATIC && nmat > 0 && nsub > 0 &&

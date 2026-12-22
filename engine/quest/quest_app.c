@@ -80,12 +80,20 @@ static void *read_entry(OskPak *pak, u64 key, u32 *size) {
     return p;
 }
 
-static void *table(u32 fourcc) {
-    return read_entry(G.rec, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0), NULL);
+/* A table of a pak; NULL (as if the pak did not have it) when the file is damaged. */
+static void *read_table(OskPak *pak, u32 fourcc) {
+    u32 size = 0;
+    void *p = read_entry(pak, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0), &size);
+    const OskRecTableHeader *h = (const OskRecTableHeader *)p;
+    /* (a pool of texts must end with the end of one) */
+    if (!p || (osk_rec_table_sound(h, size) && (h->key_kind != 0xFFFFu || h->row_size != 1u || !h->count || !((const char *)p)[h->rows_offset + h->count - 1u]))) return p;
+    OSK_LOGE("quest: table %.4s is damaged in %s", (const char *)&fourcc, osk_pak_path(pak));
+    return NULL;
 }
+static void *table(u32 fourcc) { return read_table(G.rec, fourcc); }
 const void *osk_quest_app_table(u32 fourcc) { return G.rec ? table(fourcc) : NULL; }
 static void *ai_table(u32 fourcc) {
-    return read_entry(G.ai, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0), NULL);
+    return read_table(G.ai, fourcc);
 }
 
 /* T-QUEST6: magic data the quest system needs, without holding the MGEF / SPEL / SHOU tables (~1 MB):
@@ -626,9 +634,9 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
         snprintf(path, sizeof path, "%sdoors.osk", cfg->data_root);
         OskPak *doors = osk_pak_mount(path); /* its meshes too */
         if (doors) {
-            qc.tables.dran = read_entry(doors, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, OSK_FOURCC('D', 'R', 'A', 'N'), 0), NULL);
-            qc.tables.drop = read_entry(doors, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, OSK_FOURCC('D', 'R', 'O', 'P'), 0), NULL);
-            qc.tables.dxap = read_entry(doors, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, OSK_FOURCC('D', 'X', 'A', 'P'), 0), NULL);
+            qc.tables.dran = read_table(doors, OSK_FOURCC('D', 'R', 'A', 'N'));
+            qc.tables.drop = read_table(doors, OSK_FOURCC('D', 'R', 'O', 'P'));
+            qc.tables.dxap = read_table(doors, OSK_FOURCC('D', 'X', 'A', 'P'));
         }
         if (!g_small[0]) {
             const void *const used[2] = {qc.tables.actv, qc.tables.dest};

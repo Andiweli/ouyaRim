@@ -123,7 +123,7 @@ static int route_open(const OskQuestSys *qs) {
         const u32 from = ((const u32 *)((const u8 *)rh + rh->keys_offset))[i];
         const OskRecList l = ((const OskRecList *)((const u8 *)rh + rh->rows_offset))[i];
         const u32 *to = (const u32 *)osk_rec_list(rh, l, 1);
-        for (u32 k = 0; k < l.count && from < R.regions; k++)
+        for (u32 k = 0; osk_rec_list_sound(rh, l, 1) && k < l.count && from < R.regions; k++)
             if (to[k] < R.regions) R.leads[(from * R.regions + to[k]) >> 3] |= (u8)(1u << ((from * R.regions + to[k]) & 7u));
     }
     return n != 0;
@@ -132,7 +132,7 @@ static int route_open(const OskQuestSys *qs) {
 /* ---------------------------------------------------------------- regions */
 static u32 region_at(const OskQuestSys *qs, u32 space, const f32 pos[3]) {
     const OskRecRegionMap *m = qs->t.rgnp && space ? (const OskRecRegionMap *)osk_rec_find(qs->t.rgnp, space) : NULL;
-    if (!m) return 0;
+    if (!m || !osk_rec_list_sound(qs->t.rgnp, m->points, 2)) return 0;
     const OskRecRegionPoint *p = (const OskRecRegionPoint *)osk_rec_list(qs->t.rgnp, m->points, 2);
     f32 bd = m->main ? OSK_REGION_NEAR * OSK_REGION_NEAR : 1e30f;
     u32 best = m->main, i = 0, n = m->points.count;

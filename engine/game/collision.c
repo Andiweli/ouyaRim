@@ -163,6 +163,20 @@ const OskColShape *osk_colshape_build(void *mem, size_t mem_size, const f32 *ver
     return s;
 }
 
+int osk_colshape_ok(const OskColShape *s, u32 size) {
+    if (size < sizeof *s || s->magic != OSK_COLSHAPE_MAGIC || !s->tri_count || !s->node_count || (s->node_offset & 3u) ||
+        (s->vert_offset & 3u) || (s->index_offset & 1u) || (u64)s->node_offset + (u64)s->node_count * sizeof(OskColNode) > size ||
+        (u64)s->vert_offset + (u64)s->vert_count * 12u > size || (u64)s->index_offset + (u64)s->tri_count * 6u > size)
+        return 0;
+    const OskColNode *n = (const OskColNode *)((const u8 *)s + s->node_offset);
+    for (u32 i = 0; i < s->node_count; i++) /* children come after their box: a walk down ends */
+        if (n[i].count ? n[i].first > s->tri_count || n[i].count > s->tri_count - n[i].first : n[i].first <= i + 1u || n[i].first >= s->node_count) return 0;
+    const u16 *ix = (const u16 *)((const u8 *)s + s->index_offset);
+    for (u32 i = 0; i < s->tri_count * 3u; i++)
+        if (ix[i] >= s->vert_count) return 0;
+    return 1;
+}
+
 /* ======================== world ======================== */
 
 static size_t world_layout(const OskCollisionConfig *c, size_t *cells, size_t *inst, size_t *nodes) {

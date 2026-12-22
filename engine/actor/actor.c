@@ -596,7 +596,7 @@ static void *load_payload(u64 key, u32 *size_out) {
     if (!e) return NULL;
     void *p = malloc(e->size + 16);
     if (!p) return NULL;
-    if (osk_pak_read_sync(pak, e, 0, p, e->size) != (s64)e->size) { free(p); return NULL; }
+    if (osk_pak_read_sync(pak, e, 0, p, e->size) != (s64)e->size || (e->type == OSK_ASSET_RECORDS && e->size >= 4u && *(const u32 *)p == OSK_RECORDS_MAGIC && !osk_rec_table_sound((const OskRecTableHeader *)p, e->size))) { free(p); return NULL; }
     G.tracked += e->size;
     if (size_out) *size_out = e->size;
     return p;

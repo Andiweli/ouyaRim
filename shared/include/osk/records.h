@@ -73,6 +73,14 @@ static inline u32 osk_rec_edid_hash(const char *s) {
     return h;
 }
 
+/* Do the columns the header names lie inside a payload of `size` bytes (a damaged file)? Says nothing about what is in the
+ * rows. Every table the converter writes passes. */
+static inline int osk_rec_table_sound(const OskRecTableHeader *h, u32 size) {
+    return size >= sizeof *h && h->magic == OSK_RECORDS_MAGIC && !((h->rows_offset | h->keys_offset | h->lists_offset) & 3u) &&
+           (u64)h->rows_offset + (u64)h->count * h->row_size <= size && (u64)h->lists_offset + (u64)h->lists_count * 4u <= size &&
+           (h->key_kind == 0xFFFFu || (u64)h->keys_offset + (u64)h->count * 4u <= size);
+}
+
 /* Binary search: returns the row pointer or NULL. `payload` = start of the table payload. */
 static inline const void *osk_rec_find(const void *payload, u32 key) {
     const OskRecTableHeader *h = (const OskRecTableHeader *)payload;
@@ -89,6 +97,11 @@ static inline const void *osk_rec_find(const void *payload, u32 key) {
 static inline const u32 *osk_rec_list(const void *payload, OskRecList l, u32 entry_u32s) {
     const OskRecTableHeader *h = (const OskRecTableHeader *)payload;
     return (const u32 *)((const u8 *)payload + h->lists_offset) + (size_t)l.first * entry_u32s;
+}
+
+/* Does the list lie inside the table's lists (a damaged row)? */
+static inline int osk_rec_list_sound(const void *payload, OskRecList l, u32 entry_u32s) {
+    return ((u64)l.first + l.count) * entry_u32s <= ((const OskRecTableHeader *)payload)->lists_count;
 }
 
 /* ---------------- GMST (key = osk_rec_edid_hash(name)) ---------------- */
