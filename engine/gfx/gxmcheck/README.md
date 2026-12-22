@@ -94,6 +94,8 @@ after larger shader changes.
 ## What it does not see
 
 - What a program computes, and faults of the shader compiler (`scripts/check_gxp.py` looks for one).
+- The wrong texture, mesh or buffer, as long as it is a sound one. A unit the renderer forgets to set usually still holds the
+  texture of an earlier draw of the scene.
 - Whether the parameter buffer overflows. The command ring's use is an estimate (64 bytes a draw), and the vertex and fragment
   rings count only the default uniform buffers: SceGxm puts more into them than it documents.
 - Meshes and large textures overwritten by the CPU after they were made. Only frame memory, uniform buffers and textures up to
