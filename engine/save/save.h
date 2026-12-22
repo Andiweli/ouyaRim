@@ -160,7 +160,7 @@ OskResult osk_savefs_write(const char *path, const void *data, u32 size); /* cre
 /* osk_savefs_replace where a rename cannot replace a file (the Vita), over its primitives (the host test runs it too). */
 typedef struct OskSaveFsOps {
     int (*exists)(const char *path);
-    OskResult (*rename)(const char *from, const char *to); /* `to` does not exist */
+    OskResult (*rename_file)(const char *from, const char *to); /* `to` does not exist */
     OskResult (*remove)(const char *path);
 } OskSaveFsOps;
 OskResult osk_save_replace_steps(const OskSaveFsOps *fs, const char *tmp, const char *dst);
