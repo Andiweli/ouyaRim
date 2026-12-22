@@ -132,6 +132,7 @@ extern void osk_ui_set_pickpocket(int active, u32 target_ref, int target_skill, 
 typedef struct ColSlot {
     s32 gx, gy;
     u8 state;  /* 0 free, 1 loading, 2 added, 3 missing, 4 loading but stale (location changed) */
+    u8 bare;   /* state 3: the cell is there without land, and the collision knows (col_landless) */
     s8 io_buf; /* index into A.col_io_bufs while state == 1 || state == 4, else -1 */
     OskStreamId req;
 } ColSlot;
@@ -275,8 +276,8 @@ static void col_update(const f32 pos[3], int sync) {
         ColSlot *s = &A.col_slots[i];
         if (s->state != 2 && s->state != 3) continue;
         if (abs(s->gx - pgx) > COL_KEEP_RADIUS || abs(s->gy - pgy) > COL_KEEP_RADIUS) {
-            if (s->state == 2) osk_collision_remove_cell(A.col, s->gx, s->gy);
-            s->state = 0;
+            if (s->state == 2 || s->bare) osk_collision_remove_cell(A.col, s->gx, s->gy);
+            s->state = s->bare = 0;
         }
     }
     /* request cells in the active 3x3 ring: center first, then cardinal borders, then corners */
@@ -304,8 +305,8 @@ static void col_update(const f32 pos[3], int sync) {
                         if (d2 > best_d2) { best_d2 = d2; free_slot = s; }
                     }
                     if (!free_slot) continue;
-                    if (free_slot->state == 2) osk_collision_remove_cell(A.col, free_slot->gx, free_slot->gy);
-                    free_slot->state = 0;
+                    if (free_slot->state == 2 || free_slot->bare) osk_collision_remove_cell(A.col, free_slot->gx, free_slot->gy);
+                    free_slot->state = free_slot->bare = 0;
                 }
                 u64 key = terrain_key(gx, gy);
                 OskPak *pak = NULL;
@@ -423,7 +424,8 @@ static int snap_to_ground(f32 pos[3]) {
 static void col_reset_terrain(void) {
     for (u32 i = 0; i < COL_SLOTS; i++) {
         ColSlot *s = &A.col_slots[i];
-        if (s->state == 2) osk_collision_remove_cell(A.col, s->gx, s->gy);
+        if (s->state == 2 || s->bare) osk_collision_remove_cell(A.col, s->gx, s->gy);
+        s->bare = 0;
         if (s->state == 1) s->state = 4;
         else if (s->state != 4) s->state = 0;
     }
@@ -1325,6 +1327,12 @@ static const OskRecPieces *swing_pieces(u32 base) {
     const OskRecLookup *t = ui_tab("DPCE");
     return t ? (const OskRecPieces *)osk_rec_lookup_row_ptr(t, base) : NULL;
 }
+/* RACE DATA flag 0x100000, "Can't Open Doors": wolves, skeevers, spiders, giants, horses .. (bears and trolls can) */
+static int opens_doors(u32 actor) {
+    OskActorHeard o;
+    OskRecRace r;
+    return !osk_actors_heard(actor, &o) || !o.race || !ui_row("RACE", o.race, &r, sizeof r) || !(r.flags & 0x00100000u);
+}
 /* People open the doors they walk up to. */
 static void swing_people(OskQuestSys *qs) {
     OskActorState as[64];
@@ -1342,7 +1350,7 @@ static void swing_people(OskQuestSys *qs) {
             while (w < SW.nwas && SW.was[w].ref != as[k].ref_id) w++;
             if (w == SW.nwas) continue;
             const f32 mx = as[k].pos[0] - SW.was[w].pos[0], my = as[k].pos[1] - SW.was[w].pos[1];
-            if (mx * mx + my * my < 25.f || mx * dx + my * dy <= 0.f) continue; /* not on the way to it */
+            if (mx * mx + my * my < 25.f || mx * dx + my * dy <= 0.f || !opens_doors(as[k].ref_id)) continue; /* not on the way to it, or paws */
             OskRecDoorAnim a;
             if (ui_row("DRAN", s->base, &a, sizeof a) && !(a.flags & OSK_DOORF_HIDDEN) && !ref_lock(s->form) && osk_world_ref_enabled(s->cell, s->idx))
                 osk_quest_door_use(qs, s->form, s->base, as[k].ref_id);
@@ -1501,6 +1509,21 @@ static u32 swing_pick(const OskRayHit *hit, const f32 eye[3], const f32 fwd[3], 
     return (u32)(s - SW.d) + 1u;
 }
 
+/* osk_actors_set_door_callback: a door between somebody and whom they hunt */
+static int cb_hunt_door(void *user, u32 actor, u32 owner) {
+    (void)user;
+    const Swing *s = NULL;
+    for (u32 i = 0; i < SW.n && !s; i++)
+        if (((SW.d[i].cell << 16) | SW.d[i].idx) == owner) s = &SW.d[i];
+    OskQuestSys *qs = osk_quest_app_sys();
+    OskRecDoorAnim a;
+    if (!s || !qs || !osk_world_ref_enabled(s->cell, s->idx) || !ui_row("DRAN", s->base, &a, sizeof a) || (a.flags & OSK_DOORF_WALL)) return 0;
+    if (s->open) return s->t < 1.f; /* on its way; open, its leaf is a wall like any */
+    if ((a.flags & OSK_DOORF_HIDDEN) || ref_lock(s->form)) return 2;
+    if (!opens_doors(actor)) return 3;
+    osk_quest_door_use(qs, s->form, s->base, actor);
+    return 1;
+}
 static const OskDoorLink kSwingLink; /* DR.target while DR.swing is set */
 static void swing_target(u32 i) {
     DR.swing = i;
@@ -1816,6 +1839,27 @@ static int arrival_ready(void) {
     if (!osk_world_ready_at(A.player.pos)) return 0;
     if (!DR.interior && osk_collision_is_blocked_unloaded(A.col, A.player.pos[0], A.player.pos[1]) && !col_cell_landless(A.player.pos)) return 0;
     return scol_pending_cells() == 0 && SC.waiting == 0 && SC.inflight == 0;
+}
+
+/* Cells Skyrim has without LAND, where he walks on what is placed there (the ledge out of Karthspire on the way to Sky
+ * Haven Temple, Shalidor's Maze, the Blue Palace's wing in "The Mind of Madness"): waiting for their land he could not take a step. Where there is no cell at all, or its
+ * land or what is placed there did not load yet, he is still held. */
+static void col_landless(void) {
+    const OskWorldCell *cells[64];
+    u32 n = 0;
+    int have = 0;
+    if (DR.interior || scol_pending_cells() || SC.waiting || SC.inflight) return;
+    for (u32 i = 0; i < COL_SLOTS; i++) {
+        ColSlot *s = &A.col_slots[i];
+        if (s->state != 3 || s->bare) continue;
+        if (!have) n = osk_world_ready_cells(cells, 64), have = 1;
+        OskPak *pak = NULL;
+        for (u32 k = 0; k < n; k++)
+            if (cells[k]->grid_x == s->gx && cells[k]->grid_y == s->gy && !osk_assets_find(terrain_key(s->gx, s->gy), &pak)) {
+                s->bare = osk_collision_set_landless(A.col, s->gx, s->gy) == OSK_OK;
+                break;
+            }
+    }
 }
 
 /* Advances the transition state machine. Returns 1 while the player must stay frozen. */
@@ -3256,6 +3300,7 @@ static void combat_init(void) {
     bc.data_root = A.cfg.data_root;
     osk_body_init(&bc);
     osk_actors_set_attack_callback(cb_npc_hit_player, NULL);
+    osk_actors_set_door_callback(cb_hunt_door, NULL);
     osk_actors_set_combat_event_callback(cb_combat_event, NULL);
     osk_actors_set_dragon_callback(cb_dragon, NULL);
     osk_actors_set_dragon_landing_fn(cb_dragon_landing, NULL);
@@ -15033,6 +15078,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     if (A.camera.mode != OSK_CAMERA_FREE) {
         if (!DR.interior) col_update(A.player.pos, 0);
         scol_update(A.player.pos);
+        col_landless();
         if (A.snap_pending && snap_to_ground(A.player.pos)) {
             osk_player_place(&A.player, A.player.pos, A.player.heading);
             A.snap_pending = 0;
@@ -15114,6 +15160,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
          * player poses in the fall clip, arms out); the race menu sets the camera itself */
         if (!DR.interior) col_update(A.player.pos, 0);
         scol_update(A.player.pos);
+        col_landless();
         if (A.snap_pending && snap_to_ground(A.player.pos)) {
             osk_player_place(&A.player, A.player.pos, A.player.heading);
             A.snap_pending = 0;
