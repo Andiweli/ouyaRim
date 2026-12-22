@@ -144,7 +144,7 @@ static void chases() {
                     int found = 0;
                     ig_until(90, [&] { u32 k = 0; return (found = tk ? osk_nav_poll(tk, pts, 64, &k) : -1) != 0; });
                     if (found < 0) {
-                        locked++;
+                        locked++, off = o0; // (it waits on the door's sill, a step off the navmesh)
                         ig_note("%s: a locked door between them, it stands at %.0f %.0f %.0f", d.name, (double)at_door.pos[0], (double)at_door.pos[1], (double)at_door.pos[2]);
                         osk_actors_command(h, OSK_ACTOR_CMD_DIE);
                         continue;

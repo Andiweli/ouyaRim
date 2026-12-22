@@ -1320,6 +1320,9 @@ static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
       } }
     const int air = here && !a->live && ai_airborne(qs, a);
     if (here && !air && dist2d(cur.pos, a->goal) <= radius) { a->moving = 0; return 1; }
+    /* a dragon goes through no door: Paarthurnax, about to greet the player, came after him into High Hrothgar and hung in its hall
+     * (MQ301 10). He waits where he is until the player is back */
+    if (!here && a->goal_cell && ai_flies(qs, a)) { a->moving = 0; return 0; }
     if (a->live && here) { qs->ai_st.moves_live++; return 0; } /* the game walks it (directive) */
     if (air) return fly_step(qs, a, &cur, walk_r, dt);
     /* logical movement: straight line (or navmesh waypoints, T-QUEST2) at package speed, doors between spaces */

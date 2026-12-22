@@ -14094,13 +14094,14 @@ static void mq_frame(f32 dt) {
         /* a foe on the wing not loaded yet (Odahviing as he is called, 1800 units over the porch, 12000 out): the same */
         const f32 fx = go->pos[0] - A.player.pos[0], fy = go->pos[1] - A.player.pos[1];
         OskQuestAiDirective fd;
-        if (go->alias_ref && !go->door && !DR.interior && fx * fx + fy * fy < 20000.f * 20000.f && osk_quest_ai_directive(qs, go->alias_ref, &fd) && /* (not on the way to a door) */
+        const int past = go->door && MQ.since > 60.f;
+        if (go->alias_ref && !past && !DR.interior && fx * fx + fy * fy < 20000.f * 20000.f && osk_quest_ai_directive(qs, go->alias_ref, &fd) && /* (by a door, and a minute gone: he may lie beside the way) */
             fd.fly != OSK_QAI_FLY_NONE && fd.fly != OSK_QAI_FLY_SITS) /* (one sitting on his rock does not: Paarthurnax on the
                                                                           * summit, MQ205 10, the run stood under it 300 s) */
             MQ_HOLD(MQ.since < 150.f, "the target flies"); /* (for good: from High Hrothgar's courtyard to Paarthurnax aloft, MQ301 10) */
         /* not there yet (Odahviing until called); a thing made at run time in a chest counts as disabled too (MQ201's
          * Thalmor dossier in Elenwen's solar: the run stood in the embassy courtyard for nine stages) */
-        MQ_HOLD(go->alias_ref && !go->door && osk_quest_ref_is_actor(qs, go->alias_ref) && osk_quest_ref_disabled(qs, go->alias_ref) > 0, "the target is disabled");
+        MQ_HOLD(go->alias_ref && !past && osk_quest_ref_is_actor(qs, go->alias_ref) && osk_quest_ref_disabled(qs, go->alias_ref) > 0, "the target is disabled");
     }
     f32 p[3];
     u32 w = 0, c = 0;
@@ -14400,7 +14401,8 @@ static void bot_frame(f32 dt) {
                 u32 k = 0;
                 for (u32 i = 1; i < na; i++)
                     if ((at[i].in_player_space && !at[k].in_player_space) || (at[i].alias_ref == ask_ref && at[i].in_player_space)) k = i;
-                if (na && at[k].in_player_space) {
+                if (na && at[k].in_player_space && hypotf(at[k].pos[0] - A.player.pos[0], at[k].pos[1] - A.player.pos[1]) < 9000.f) { /* (not across
+                                                      * the country: from Delphine at Kynesgrove to Orgnar in Riverwood and back, for good) */
                     if (told != at[k].alias_ref) told = at[k].alias_ref, OSK_LOGI("mq: %08x of %s has a line not heard yet: on the way to them", (unsigned)at[k].alias_ref, osk_quest_edid(qs, q));
                     BOT.t = at[k], BOT.have = 1;
                     ask_ref = at[k].alias_ref, ask_sig = MQ.sig;

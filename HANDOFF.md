@@ -1564,4 +1564,6 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
           the player is within 1024 of it. `body_moved`: who has travelled to a body goes after it. The test player goes to the body too.
         - A dragon's body gets more friction from its second second on (`OskRagdoll.grip`): with a body's 0.387 it slid down Kynesgrove's
           slope for 20 s, up to 4000 units, to where neither Delphine nor the player could get at it.
+        - Dragons go through no door into an interior (`move_step`): Paarthurnax, about to greet the player (MQ301 10), followed them from the
+          Throat of the World into High Hrothgar and flew about in its hall.
       - HARDWARE, 20ec3acf: picture tour, 17 speed routes (59.5 fps, 1.7% late), the start up to the race menu, a v0.6.0 save, the forge.
