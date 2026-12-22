@@ -1151,6 +1151,7 @@ static void save_reset(void);
 
 static int scol_hurry(void) { return DR.phase != OSK_APP_TRANSITION_NONE; }
 
+const OskCollisionWorld *osk_app_collision(void) { return A.col; }
 u32 osk_app_static_collision(u32 *table_used, u32 *pending, u32 *reclaimed, u32 *table_full) {
     if (table_used) *table_used = SC.used;
     if (pending) *pending = SC.waiting + SC.inflight;
@@ -2835,6 +2836,7 @@ static struct {
     u8 by_arrow;         /* the blow being dealt is an arrow's */
     u32 hit_ammo;        /* .. of these (AMMO) */
     u32 bar_ref; /* whose health bar shows */
+    f32 last_blow; /* what the player's last hit took */
     f32 weapon_stagger, offhand_stagger; /* WEAP stagger of what the player has in hand */
     u8 cap_dragon[64];   /* T-CHARS4: capsule i is a dragon (wider engage range) */
     u32 breath_hits;
@@ -5699,6 +5701,7 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     CB.enemy_ref = c->ref_id;
     CB.enemy_t = 0.f, CB.enemy_hp = c->av.cur[OSK_AV_HEALTH];
     cb_name(CB.cap_ref[i], CB.caps[i].id, CB.enemy, sizeof CB.enemy);
+    CB.last_blow = r.damage;
     OSK_LOGI("combat: player hits %08x (%s)%s: %.1f damage -> %.0f/%.0f%s", (unsigned)c->ref_id, CB.enemy,
              power ? " power" : "", (double)r.damage, (double)c->av.cur[0], (double)c->av.base[0], r.killed ? " KILLED" : "");
     return 1;
@@ -7182,6 +7185,7 @@ const OskAppCombatInfo *osk_app_combat_info(void) {
     ci.combatants = CB.cap_n;
     ci.autoplay = CB.autoplay;
     ci.enemy_bar = CB.bar_ref;
+    ci.last_blow = CB.last_blow;
     return &ci;
 }
 

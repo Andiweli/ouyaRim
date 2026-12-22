@@ -264,6 +264,9 @@ u32 osk_app_dragon_souls(void);
 /* Static collision: instances in the collision world; mesh table entries in use, payloads waiting or loading, entries
  * reclaimed so far, inserts refused for a full table (tests). */
 u32 osk_app_static_collision(u32 *table_used, u32 *pending, u32 *reclaimed, u32 *table_full);
+/* What the player bumps into and stands on (tests: tests/world_sweep.cpp looks for holes and blocked ways). */
+struct OskCollisionWorld;
+const struct OskCollisionWorld *osk_app_collision(void);
 int osk_app_overencumbered(void);
 u32 osk_app_player_race(void);
 int osk_app_player_in_faction(u32 faction);
@@ -278,6 +281,7 @@ typedef struct OskAppCombatInfo {
     u32 npc_hits, kills, hits_taken, combatants;
     u32 autoplay;              /* autocombat capture mode (autocombat.txt / OSK_AUTOCOMBAT) */
     u32 enemy_bar;             /* whose health bar is on the screen, 0 nobody's */
+    f32 last_blow;             /* what the player's last hit took */
 } OskAppCombatInfo;
 const OskAppCombatInfo *osk_app_combat_info(void);
 void osk_app_hud_messages(f32 dt, struct OskHudList *o); /* the HUD's messages alone, over a menu */

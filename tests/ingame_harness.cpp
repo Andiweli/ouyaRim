@@ -505,6 +505,7 @@ int ig_box_answer(int button, int frames) {
     ig_press(OSK_BTN_CROSS, 2);
     return ig_until(frames, [] { return !osk_ui_box_active(); });
 }
+bool ig_arrived() { return F && F->transition == OSK_APP_TRANSITION_NONE; }
 void ig_menus_close() {
     for (int i = 0; i < 12 && (osk_ui_active() || osk_dialogue_active()); i++) ig_press(OSK_BTN_CIRCLE, 12);
     if (osk_dialogue_active()) osk_dialogue_end();
