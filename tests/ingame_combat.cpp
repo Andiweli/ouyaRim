@@ -153,6 +153,7 @@ void ig_combat(const std::string &data) {
     ig_lower();
     ig_stand({at.x - 3500.f * std::sin(hd), at.y - 3500.f * std::cos(hd), at.z}, hd);
     ig_console("tdetect"); // (nobody sees or hears the player from now on)
+    c->lost_t = 0.f; // (it may have lost sight of the player while the sword was put away)
     int searching = -1, over = -1;
     for (int f = 0; f < 30 * 50 && over < 0; f++) {
         if (f % 60 == 0) alone_with(b);
@@ -168,16 +169,21 @@ void ig_combat(const std::string &data) {
     ig_console("tdetect");
 
     // 6. a new fight, left behind: no bar, no fight
-    OskActorState bs{};
-    osk_actors_get_loaded(b, &bs);
-    f32 to = bs.heading;
-    for (int k = 0; k < 16; k++, to += 0.3927f) { // (a side without a wall between them)
-        const f32 o[3] = {bs.pos[0], bs.pos[1], bs.pos[2] + 100.f}, w[3] = {std::sin(to), std::cos(to), 0.f};
-        OskRayHit hit;
-        if (!osk_collision_raycast(osk_app_collision(), o, w, 300.f, &hit)) break;
-    }
-    ig_stand({bs.pos[0] + 250.f * std::sin(to), bs.pos[1] + 250.f * std::cos(to), bs.pos[2] + 10.f}, to + 3.14159f);
     alone_with(b);
+    bool seen = false;
+    for (int k = 0; k < 16 && !seen; k++) { // (it walks about: from where it is now, a side without a wall or a rise between them)
+        OskActorState bs{};
+        osk_actors_get_loaded(b, &bs);
+        const f32 to = bs.heading + (f32)k * 0.3927f;
+        ig_stand({bs.pos[0] + 250.f * std::sin(to), bs.pos[1] + 250.f * std::cos(to), bs.pos[2] + 10.f}, to + 3.14159f);
+        osk_actors_get_loaded(b, &bs);
+        const IgV3 me_at = ig_player();
+        const f32 o[3] = {bs.pos[0], bs.pos[1], bs.pos[2] + 100.f}, w[3] = {me_at.x - o[0], me_at.y - o[1], me_at.z + 90.f - o[2]};
+        const f32 l = std::sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]), u[3] = {w[0] / l, w[1] / l, w[2] / l};
+        OskRayHit hit;
+        seen = !osk_collision_raycast(osk_app_collision(), o, u, l, &hit);
+    }
+    IG_CHECK(seen, "a place in its sight");
     IG_CHECK(ig_until(30 * 20, [&] { return fighting(b); }), "it sees the player again");
     ig_fight(b, IG_SWORD, 90.f, 4, true);
     IG_CHECK(ig_until(60, [&] { return bar_of(b); }), "the bar is there again");
