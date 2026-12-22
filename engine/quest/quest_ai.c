@@ -7278,6 +7278,7 @@ void osk_q_ai_reset(OskQuestSys *qs) {
      * before the pass is through, and dying in the same place left the rest of its gates and levers without it */
     qs->cl_cell = 0;
     memset(g_fx.loaded, 0, sizeof g_fx.loaded);
+    memset(g_carriage.loaded, 0, sizeof g_carriage.loaded), g_carriage.valid_cell = 0;
     qs->sleep_stop = 0;
     qs->nlive = 0;
     qs->body_t = 0.f;

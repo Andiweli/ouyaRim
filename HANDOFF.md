@@ -1573,7 +1573,9 @@ Reported by the user: "progress stays but also doesn't" after dying. Loading in 
 - The HUD's waiting quest updates, messages, hints and markers of the lost life came after the load (`qg_presentation_reset`).
 - The scripts of the place the player is in (gates, levers, puzzles, map flags) got OnLoad / OnCellLoad / OnCellAttach only if
   the last load was in another place: the autosave at a door is made before that pass is through, and dying in the same place
-  dropped the rest (`osk_q_ai_reset` clears `cl_cell`, and `g_fx.loaded` for the FX* scripts outdoors).
+  dropped the rest (`osk_q_ai_reset` clears `cl_cell`, and `g_fx.loaded` for the FX* scripts outdoors). In
+  Bleak Falls Barrow 44 of 648 scripted things stayed asleep in 1.0 (very likely issue #28); `g_carriage` had the same fault
+  for puzzles, barred doors and carts outdoors.
 - Health, magicka and stamina: the saved maximum has race, equipment, blessings and diseases in it, and they were added again at
   every start (High Elf magicka 150, 200, 250) or left out when loading in a running game. The maximum is now 100 + 10 a level-up
   + what applies now (`vitals_load`). CMBT version 3 saves it without that part, so a script's or the console's permanent change
