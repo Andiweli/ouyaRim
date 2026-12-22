@@ -153,7 +153,7 @@ static void chases() {
 
 // Beasts longer than they are wide: they come near enough to bite, do not stand in the player and do not push them along.
 static void beasts() {
-    static const struct { u32 base; const char *name; } B[] = {{0x23ABEu, "wolf"}, {0x23ABEu, "second wolf"}, {0x23A8Au, "bear"}, {0x23AB4u, "mammoth"}, {0x23AB2u, "horse"}, {0x23AB5u, "sabre cat"}};
+    static const struct { u32 base; const char *name; } B[] = {{0x23ABEu, "wolf"}, {0x23ABEu, "second wolf"}, {0x23ABEu, "third wolf"}, {0x23ABEu, "fourth wolf"}, {0x23A8Au, "bear"}, {0x23AB4u, "mammoth"}, {0x23AB2u, "horse"}, {0x23AB5u, "sabre cat"}};
     const IgV3 field{23260.f, -44476.f, -8.f};
     ig_travel(IG_TAMRIEL, 0, field, 2.3f);
     ig_console("player.setav health 100000");
@@ -190,7 +190,7 @@ static void beasts() {
             far = std::fmax(far, std::hypot(p.x - p0.x, p.y - p0.y));
         }
         IG_CHECK(reach < 250.f + half, "the %s comes to the player: %.0f", b.name, (double)reach);
-        IG_CHECK(gap > 4.f, "the %s does not stand in the player: %.0f from its flesh to their middle", b.name, (double)gap);
+        IG_CHECK(gap > 20.f, "the %s does not stand in the player: %.0f from its flesh to their middle", b.name, (double)gap);
         IG_CHECK(far < 40.f, "the %s does not push the player along: %.0f", b.name, (double)far);
         osk_actors_command(h, OSK_ACTOR_CMD_DIE);
         c->flags |= OSK_CBT_F_DEAD, c->av.cur[0] = 0.f;

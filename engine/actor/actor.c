@@ -6219,6 +6219,7 @@ static f32 fight_half_len(const Actor *a, f32 radius, f32 half_len) {
     return a->combat_reach <= 0.f || half_len <= most ? half_len : most > 0.f ? most : 0.f;
 }
 static const Actor *s_sep_of[MAX_ACTORS];
+static f32 chase_stop(const Actor *a);
 static int sep_ground(void *user, u32 i, f32 p[3]) { /* the walkers' ground rules */
     const Actor *a = s_sep_of[i];
     const OskCollisionWorld *col = (const OskCollisionWorld *)user;
@@ -6511,8 +6512,16 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             f32 p[3] = {a->pos[0], a->pos[1], a->pos[2]};
             int ok = 0;
             if (osk_body_fit_walls(col, p, a->heading, body_clear(a, 1) - 2.f, body_knee(a))) {
+                int room = 1;
+                if (a->combat_reach > 0.f) { /* in a fight not all at once (a wolf hopped 39 units), and not into whom it fights */
+                    const f32 mx = p[0] - a->pos[0], my = p[1] - a->pos[1], l = sqrtf(mx * mx + my * my), k = l > 200.f * dt ? 200.f * dt / l : 1.f;
+                    p[0] = a->pos[0] + mx * k, p[1] = a->pos[1] + my * k;
+                    const f32 was = hypotf(a->combat_target[0] - a->pos[0], a->combat_target[1] - a->pos[1]);
+                    const f32 now = hypotf(a->combat_target[0] - p[0], a->combat_target[1] - p[1]);
+                    room = now >= was || now >= chase_stop(a);
+                }
                 const f32 gz = ground_any(col, p[0], p[1], p[2], &ok);
-                if (ok && fabsf(gz - a->pos[2]) < ACTOR_STEP_HEIGHT) a->pos[0] = p[0], a->pos[1] = p[1], a->pos[2] = gz;
+                if (room && ok && fabsf(gz - a->pos[2]) < ACTOR_STEP_HEIGHT) a->pos[0] = p[0], a->pos[1] = p[1], a->pos[2] = gz;
             }
         }
         swim_step(a);
