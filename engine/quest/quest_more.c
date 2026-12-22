@@ -1608,7 +1608,7 @@ static int c_fog(OskScriptCall *c, void *u, u32 kind, u32 n) {
 static int c_fog_planes(OskScriptCall *c, void *u) { return c_fog(c, u, OSK_QFOG_PLANES, 2); }
 static int c_fog_power(OskScriptCall *c, void *u) { return c_fog(c, u, OSK_QFOG_POWER, 1); }
 static int c_fog_color(OskScriptCall *c, void *u) { return c_fog(c, u, OSK_QFOG_COLOR, 6); }
-static int c_reset(OskScriptCall *c, void *u) { return plain(c, u, OSK_QDO_CELL_RESET, 0); }
+static int c_reset(OskScriptCall *c, void *u) { osk_q_cell_reset(QS(u), self_of(QS(u), c)); return plain(c, u, OSK_QDO_CELL_RESET, 0); }
 /* -- factions -- */
 static int fa_expel(OskScriptCall *c, void *u) { faction_stat_set(QS(u), self_of(QS(u), c), OSK_QC_EXPELLED, ab(c, 0, 1)); return done(c); }
 static int fa_reaction_to(OskScriptCall *c, void *u, int mod) { /* combat reaction: 0 neutral, 1 enemy, 2 ally, 3 friend */

@@ -198,6 +198,7 @@ void osk_actors_set_player_level(u32 level);
 /* Cumulative in-game hours elapsed (GameDaysPassed * 24 + GameHour) for cell/actor respawn timers.
  * Non-unique dead actors respawn after 240.0 game hours (iHoursToRespawnCell), or 720.0 hours for cleared cells. */
 void osk_actors_set_game_hours(f32 hours);
+void osk_actors_forget_dead(u32 ref); /* alive again (its cell was reset); an unseen body goes, it spawns anew */
 /* Mark a dead ref as unique (never respawns) and/or belonging to a cleared cell (720 h respawn instead of 240 h). */
 void osk_actors_set_dead_respawn_flags(u32 ref_id, int is_unique, int is_cleared);
 /* Forces the current location (world != 0: exterior worldspace; else interior cell). Once called, engine/world is

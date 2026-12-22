@@ -892,6 +892,7 @@ u64 osk_quest_sys_update(OskQuestSys *qs, f32 dt, u32 budget_us) {
     osk_q_more_step(qs, dt);
     osk_q_los_step(qs, dt);
     osk_q_stats_step(qs);
+    osk_q_reset_step(qs);
     osk_quest_ai_update(qs, dt); /* T-QUEST: packages, trigger volumes, emulated animation events */
     u64 t3 = osk_time_us();
     osk_script_set_game_hours(qs->vm, qs->game_days * 24.0); /* T-QUEST2: game-time timers */

@@ -496,6 +496,8 @@ u32 osk_leveled_actor_level(u32 level, int difficulty);
 int osk_loot_origin(u32 ref, u32 *level, u32 *zone);
 /* Forgets the contents: the next opening rolls them anew. */
 void osk_loot_forget(u32 ref);
+/* A cell was reset: its containers that fill up again (CONT "Respawns") are as they were. in_it: whether a ref is of it. */
+void osk_loot_refill(int (*in_it)(void *user, u32 ref), void *user);
 /* Marks the container as changed by the player (kept + saved). */
 void osk_loot_touch(u32 ref);
 u32 osk_loot_stored(void);   /* modified containers in the store */

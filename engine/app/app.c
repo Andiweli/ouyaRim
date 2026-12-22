@@ -10308,6 +10308,7 @@ static void script_unequip(u32 slot_bits) { /* ~0: all there is, weapons too */
     for (u32 i = 0; i < OSK_ARRAY_COUNT(rest); i++) if (rest[i]) osk_inv_equip(rest[i], 0);
     for (int h = OSK_APP_HAND_LEFT; h <= OSK_APP_HAND_VOICE; h++) app_magic_hold(0, h, 0);
 }
+static int ref_of_cell(void *cell, u32 ref) { return osk_quest_ref_home_cell(osk_quest_app_sys(), ref) == *(const u32 *)cell; }
 static u32 s_script_caster;
 static void script_spell_hit(u32 ref, u32 npc, const OskMagicHitEvent *e) {
     if (s_script_caster == 0x14u) { cb_magic_hit(ref, npc, e); return; }
@@ -10576,6 +10577,18 @@ static int script_do_world(int what, u32 ref, u32 a, u32 b, const f32 *f, u32 nf
         s_sun_on = 0;
         s_sun_imad = a;
         return 1;
+    case OSK_QDO_RESPAWN: { /* its cell was reset: whole again, with what it had */
+        OskCombatant *c = osk_combatant_get(ref);
+        if (c) {
+            c->flags &= ~(u32)(OSK_CBT_F_DEAD | OSK_CBT_F_IN_COMBAT);
+            memcpy(c->av.cur, c->av.base, sizeof c->av.cur);
+            c->stagger_t = c->bleed_t = c->bleed_dps = c->paralyze_t = 0.f;
+        }
+        osk_actors_forget_dead(ref);
+        osk_loot_forget(ref);
+        return 1;
+    }
+    case OSK_QDO_CELL_RESET: osk_loot_refill(ref_of_cell, &ref); return 1;
     case OSK_QDO_CLEAR_TEMP_EFFECTS: A.frame.decal_clear = 1; return 1;
     case OSK_QDO_FAST_TRAVEL_ENABLE: if (!ref) s_no_fast_travel = !a; return !ref;
     case OSK_QDO_REPORT_CRIME: s_no_report = !a; return 1;

@@ -4,9 +4,9 @@ Written by `scripts/side_quests.py` (osk-sim, the whole game code on the compute
 *finished*: from its own start to its end. *finished, helped*: the same, but he could not do one thing himself (press a thing he never had
 under the crosshair, get through to somebody), so it was done for him; that is not counted as finished.
 
-**16 of 385 finish by themselves**, 2 with a hand, 11 stop on the way, 30 do not begin, 326 not played yet.
+**23 of 385 finish by themselves**, 2 with a hand, 11 stop on the way, 25 do not begin, 324 not played yet.
 
-## Companions: 3 of 25
+## Companions: 7 of 25
 
 | quest | state | stages | reason |
 |---|---|---|---|
@@ -14,9 +14,9 @@ under the crosshair, get through to somebody), so it was done for him; that is n
 | C01 | finished | 1 10 20 30 40 200 |  |
 | C02 | not begun |  | stage 0, not running: no way on, at (140 -26 -5884) cell 00000000 world 0001a26f |
 | C03 | finished | 1 5 10 15 20 25 30 200 |  |
-| C04 | not begun |  | stage 0, not running: no way on, at (4298 -882 1774) cell 00041777 world 0000003c |
-| C05 | not begun |  |  |
-| C06 | not begun |  |  |
+| C04 | finished | 1 10 30 200 |  |
+| C05 | finished | 10 20 200 |  |
+| C06 | stuck | 10 17 18 20 30 35 40 50 60 65 70 200 |  |
 | CR01 | stuck | 1 | stage 1, running: no way on, at (140 -26 -5884) cell 00000000 world 0001a26f |
 | CR02 | stuck | 1 | stage 1, running: no way on, at (140 -26 -5884) cell 00000000 world 0001a26f |
 | CR03 | not begun |  | stage 0, not running: no way on, at (140 -26 -5884) cell 00000000 world 0001a26f |
@@ -26,8 +26,8 @@ under the crosshair, get through to somebody), so it was done for him; that is n
 | CR07 | stuck | 1 | stage 1, running: no way on, at (140 -26 -5884) cell 00000000 world 0001a26f |
 | CR08 | stuck | 1 | stage 1, running: no way on, at (140 -26 -5884) cell 00000000 world 0001a26f |
 | CR09 | not played | | |
-| CR10 | not played | | |
-| CR11 | not played | | |
+| CR10 | finished |  |  |
+| CR11 | finished |  |  |
 | CR12 | not played | | |
 | CR13 | not played | | |
 | CR14 | not played | | |
@@ -113,7 +113,7 @@ under the crosshair, get through to somebody), so it was done for him; that is n
 | TGTQ03 | not played | | |
 | TGTQ04 | not played | | |
 
-## Dark Brotherhood: 8 of 40
+## Dark Brotherhood: 11 of 40
 
 | quest | state | stages | reason |
 |---|---|---|---|
@@ -122,9 +122,9 @@ under the crosshair, get through to somebody), so it was done for him; that is n
 | DB02 | finished | 10 30 40 50 200 |  |
 | DB02a | finished | 10 20 200 255 |  |
 | DB03 | finished | 5 10 20 40 50 200 255 |  |
-| DB04 | finished | 1 10 20 30 40 50 200 |  |
-| DB04a | not begun |  | stage 0, running: no way on, at (-42091 -83961 -4420) cell 00000000 world 0000003c |
-| DB05 | not begun |  |  |
+| DB04 | finished | 10 20 30 40 50 200 255 |  |
+| DB04a | finished | 10 15 20 30 40 200 |  |
+| DB05 | stuck | 10 | stage 10, running: 2400 s without a new stage, at (-59923 110234 -7936) cell 00000000 world 00037edf; open: 10 |
 | DB06 | not begun |  |  |
 | DB07 | not begun |  |  |
 | DB08 | not begun |  |  |
@@ -137,8 +137,8 @@ under the crosshair, get through to somebody), so it was done for him; that is n
 | DBSideContract01 | finished | 10 20 200 255 |  |
 | DBSideContract02 | finished | 10 20 200 255 |  |
 | DBSideContract03 | finished | 10 20 200 255 |  |
-| DBSideContract04 | stuck | 10 |  |
-| DBSideContract05 | stuck | 10 |  |
+| DBSideContract04 | finished | 10 20 200 255 |  |
+| DBSideContract05 | finished | 10 20 200 255 |  |
 | DBSideContract06 | not begun |  |  |
 | DBSideContract07 | not begun |  |  |
 | DBSideContract08 | not begun |  |  |

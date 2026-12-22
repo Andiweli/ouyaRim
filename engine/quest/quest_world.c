@@ -327,6 +327,10 @@ u32 osk_quest_item_taken(OskQuestSys *qs, u32 ref, u32 base, s32 count, u32 cont
         a[1] = osk_script_obj(container, 0);
         osk_q_ref_event(qs, ref, osk_script_name(vm, "oncontainerchanged"), a, 2);
     }
+    { /* what a script had put in there is out: it does not lie there again once the cell was reset */
+        u32 *k = container ? osk_q_kv(qs, KV_ITEM, container, base, 0) : NULL;
+        if (k && (s32)*k > 0) *k = (s32)*k > count ? *k - (u32)count : 0u;
+    }
     item_event(qs, container, "onitemremoved", base, count, ref, OSK_PLAYER_REF);
     item_event(qs, OSK_PLAYER_REF, "onitemadded", base, count, ref, container);
     qs->q3.items_taken++;
@@ -386,6 +390,7 @@ void osk_q_actor_died(OskQuestSys *qs, u32 victim, u32 killer) {
         u32 *k = osk_q_kv(qs, KV_ITEM, 0xDEADu, base, 1); /* GetDeadCount (ActorBase) */
         if (k) (*k)++;
     }
+    osk_q_boss_died(qs, victim);
     osk_q_combat_over(qs, victim);
     if (qs->n_ondeath == OSK_SCR_NONE && qs->n_ondying == OSK_SCR_NONE) return;
     OskScriptValue who = osk_script_obj(killer, 0);

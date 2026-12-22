@@ -431,6 +431,13 @@ void osk_loot_forget(u32 ref) {
     if (s) free_slot(s);
 }
 
+void osk_loot_refill(int (*in_it)(void *user, u32 ref), void *user) {
+    for (u32 i = 0; i < OSK_CONT_MAX; i++) {
+        ContSlot *s = &C.s[i];
+        if (s->used && !s->safe && s->kind == OSK_CONT_KIND_CONTAINER && in_it(user, s->ref)) free_slot(s);
+    }
+}
+
 void osk_loot_touch(u32 ref) {
     ContSlot *s = find(ref);
     if (s) s->modified = 1;

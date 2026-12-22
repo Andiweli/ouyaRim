@@ -543,6 +543,7 @@ struct OskQuestSys {
     u32 trig_rr;            /* next trigger slot: 0 = player, 1 + i = ai[i] */
     u32 n_onload, n_onlocchange, n_oncellload, n_oncellattach, n_onunload, n_oncelldetach, n_onopen;
     u32 n_onsit, n_ongetup; /* T-QUEST8 */
+    u32 reset_hour; /* the game hour osk_q_reset_step last looked in */
     u8 sleep_stop; /* updates until OnSleepStop is sent (osk_quest_sleep) */
     u32 player_seat; f32 player_seat_pos[3]; /* furniture the player uses, where they were then (T-QUEST8) */
     char anim_names[OSK_Q_ANIM_REGS][32];
@@ -672,6 +673,9 @@ u32 osk_q_ai_pkg_quest(const OskQuestSys *qs, u32 pkg);
 u32 osk_q_place(OskQuestSys *qs, u32 base, u32 at_ref);
 int osk_q_alias_filled_index(const OskQuestSys *qs, u32 quest, u32 alias_id, u32 *abs_index);
 /* Q3 */
+void osk_q_boss_died(OskQuestSys *qs, u32 victim);   /* quest_reset.c: its location may be cleared now */
+u32 osk_q_cell_reset(OskQuestSys *qs, u32 cell);     /* Cell.Reset: the dead of it that come back; how many */
+void osk_q_reset_step(OskQuestSys *qs);              /* the cells' own reset, once in a game hour */
 void osk_q_actor_died(OskQuestSys *qs, u32 victim, u32 killer); /* dead flag, dead count, OnDeath to ref + aliases */
 void osk_q_subst_aliases(const OskQuestSys *qs, u32 quest, const char *in, char *out, u32 cap);
 void osk_q_open_objectives(OskQuestSys *qs);

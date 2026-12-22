@@ -405,6 +405,7 @@ void osk_quest_update_parts(const OskQuestSys *qs, u32 out[4]);
 
 /* Reference state (shared with the world/game layer later). */
 int osk_quest_ref_disabled(const OskQuestSys *qs, u32 ref);
+u32 osk_quest_ref_home_cell(OskQuestSys *qs, u32 ref); /* the CELL it was placed in (exteriors: with a world), 0 = not known */
 /* T-QUEST6: lock state scripts gave a ref (ObjectReference.Lock / SetLockLevel): 1 locked, 0 unlocked, -1 never set
  * (the record's XLOC applies). level = GetLockLevel (0 when no script set one). */
 int osk_quest_in_faction(OskQuestSys *qs, u32 actor, u32 faction);
@@ -640,6 +641,7 @@ enum {
      * along with the way, bend or 0 = straight), 0 stopped, 2 there. The quest state moves the reference (osk_quest_ref_position) and
      * sends OnTranslation*: the game only draws it, and collides. */
     OSK_QDO_TRANSLATE,
+    OSK_QDO_RESPAWN /* ref: its cell was reset, it is alive and at its place again, with its things */,
     OSK_QDO_COUNT
 };
 enum { OSK_QMOVE_DIRECTION = 0, OSK_QMOVE_SPEED, OSK_QMOVE_ROTATION_SPEED, OSK_QMOVE_TARGET_ANGLE, OSK_QMOVE_TARGET_DIRECTION, OSK_QMOVE_TARGET_SPEED };

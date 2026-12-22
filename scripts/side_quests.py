@@ -59,6 +59,8 @@ def parse(log, line):
             x = q(m[1])
             if int(m[2]) and int(m[2]) not in x["stages"]:
                 x["stages"].append(int(m[2]))
+            if m[3]:
+                x["state"], x["why"] = "finished", ""
         m = re.search(r"side: OVER (\S+) stage (-?\d+) completed (\d)", l)
         if m:
             x = q(m[1])  # (stopped before its end is not finished: a favour whose place he left, a job that was not taken)

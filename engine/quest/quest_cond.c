@@ -1810,6 +1810,7 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
             }
             /* one another alias of the quest holds is taken (CR07: the place the fugitive runs to is not the one left) */
             if (!(a->flags & OSK_QALIAS_F_ALLOW_REUSE) && alias_already_used(qs, qi, lkeys[sc->cursor])) continue;
+            if (!(a->flags & OSK_QALIAS_F_ALLOW_CLEARED) && osk_q_kv(qs, KV_CLEARED, lkeys[sc->cursor], 0, 0)) continue;
             ctx.subject = lkeys[sc->cursor];
             if (osk_quest_cond_eval(qs, mine->cond, &ctx)) { sc->found = lkeys[sc->cursor]; break; }
             if (deadline && osk_time_us() >= deadline) {

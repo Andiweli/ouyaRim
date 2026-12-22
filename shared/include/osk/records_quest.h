@@ -87,7 +87,8 @@ enum { /* alias FNAM flags (subset) */
     OSK_QALIAS_F_ALLOW_REUSE = 0x0008,
     OSK_QALIAS_F_ESSENTIAL = 0x0040,
     OSK_QALIAS_F_ALLOW_DISABLED = 0x0080,
-    OSK_QALIAS_F_INITIALLY_DISABLED = 0x8000
+    OSK_QALIAS_F_INITIALLY_DISABLED = 0x8000,
+    OSK_QALIAS_F_ALLOW_CLEARED = 0x10000 /* a location: also one that is cleared */
 };
 
 typedef struct OskRecQuestAlias {

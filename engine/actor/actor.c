@@ -8596,6 +8596,18 @@ void osk_actors_set_dead_respawn_flags(u32 ref_id, int is_unique, int is_cleared
     G.dead_flags[k] = fl;
 }
 
+void osk_actors_forget_dead(u32 ref) {
+    const int k = dead_index(ref);
+    if (k >= 0) {
+        G.dead_refs[k] = 0;
+        G.dead_hours[k] = 0.f;
+        G.dead_flags[k] = 0;
+        dead_reindex();
+    }
+    Actor *a = G.ok ? find_actor(ref) : NULL;
+    if (a && a->combat_dead && !a->visible) actor_release(a); /* an unseen body: it spawns alive the next time */
+}
+
 void osk_actors_set_game_hours(f32 hours) {
     if (!isfinite(hours) || hours < 0.f) return;
     G.game_hours = hours;
