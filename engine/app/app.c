@@ -1693,7 +1693,9 @@ static int travel_switch(const Travel *d) {
     return 1;
 }
 
+static void mount_left(void);
 static void travel_begin_ex(const Travel *d, f32 fade_out_s, f32 fade_wait_s, f32 fade_in_s) {
+    mount_left();
     DR.dest = *d;
     DR.save_on_arrival = 0; /* (a door or fast travel sets it after this) */
     DR.phase = OSK_APP_TRANSITION_FADE_OUT;
@@ -1762,9 +1764,13 @@ static int door_go_ex(const OskDoorLink *l, int is_auto) {
     if (is_auto) travel_begin_ex(&d, AUTO_DOOR_FADE_S, 0.f, AUTO_DOOR_FADE_S);
     else travel_begin_ex(&d, NORMAL_DOOR_FADE_S, NORMAL_DOOR_FADE_WAIT, NORMAL_DOOR_FADE_S);
     DR.save_on_arrival = OSK_AUTOSAVE_CELL;
-    s_door_arrival = 1, memcpy(s_door_out, d.pos, sizeof s_door_out);
+    osk_app_arrival_hold(d.pos);
     return 1;
 }
+
+/* Whoever is put down at pos without having walked there (a save, the test sweep) is not taken by an automatic door in
+ * reach: the autosave made on the way into Fenn's Gulch Mine, 120 units from its mouth, threw the player out again. */
+void osk_app_arrival_hold(const f32 pos[3]) { s_door_arrival = 1, memcpy(s_door_out, pos, sizeof s_door_out); }
 
 static void door_auto(void);
 OskResult osk_app_travel(u32 world_form_id, u32 interior_cell, const f32 pos[3], f32 heading) {
@@ -2773,6 +2779,7 @@ static void actors_frame(OskAppFrame *F, f32 dt) {
         osk_actors_set_game_hours((f32)A.env_state.day * 24.0f + A.env_state.hour); /* respawn timers (240h / 720h) */
     }
     if (app_skills()) osk_actors_set_player_level((u32)app_skills()->level);
+    osk_actors_set_solid(scol_pending_cells() || SC.waiting || SC.inflight ? NULL : A.camera.mode == OSK_CAMERA_FREE ? A.camera.pos : A.player.pos);
     osk_actors_update(&F->view, A.camera.mode == OSK_CAMERA_FREE ? NULL : A.player.pos, A.col, dt);
     { /* capture aid: kill.txt / OSK_KILL = seconds into the game at which everyone about falls dead */
         static f32 t;
@@ -7879,7 +7886,8 @@ static void qg_player_moved(void *user, const f32 pos[3], f32 rot_z, u32 world, 
         osk_trace("ui", "new game load (%s)", s_ng_load ? "loading screen" : "no such location");
         if (s_ng_load) return;
     }
-    /* Game.FastTravel (the carriages): the hours of the road pass, and it saves on arrival as the map's does */
+    /* Game.FastTravel (the carriages): the hours of the road pass, and it saves on arrival: nothing can be saved in the
+     * middle of the script that calls it */
     const int fast = osk_quest_fast_travelling(osk_quest_app_sys());
     if (fast) for (int i = fast_travel_hours(pos); i > 0; i--) osk_app_hour_passes(0, 0, 0);
     if (cell == here_cell && (cell || world == here_world)) { /* same space: place the player there */
@@ -10064,7 +10072,8 @@ static void script_state_reset(void) { /* a new game or a loaded one: nothing wa
 }
 
 static void script_gift_given(void *user, u32 target, u32 item, s32 count, s32 value) {
-    (void)user; (void)target; (void)item; (void)count;
+    (void)user;
+    osk_inv_left(item, count, target);
     s_gift.value += value;
 }
 static int script_gift_menu(u32 ref, u32 filter, u32 bits, const f32 *f, u32 nf) {
@@ -11121,7 +11130,7 @@ static int items_q_remove_all(void *u, u32 container, u32 transfer_to, int remov
     OskInventory *to = tb && osk_items_is_container(tb) ? osk_loot_open(transfer_to, tb, OSK_CONT_KIND_CONTAINER) : NULL;
     u32 removed = 0, kept = 0;
     for (int i = (int)inv->n - 1; i >= 0; i--) {
-        if ((inv->s[i].flags & OSK_INVF_QUEST) && !remove_quest) continue;
+        if (!remove_quest && osk_inv_quest_item(&inv->s[i])) continue;
         const s32 n = inv->s[i].count;
         const s32 moved = to ? osk_inv_transfer(inv, (u32)i, n, to, 0) : 0;
         kept += (u32)(moved > 0 ? moved : 0);
@@ -11274,9 +11283,26 @@ static void items_pick_ammo(OskInvEquipStats *es) {
 static void items_apply_equipment(void);
 static void items_next_ammo(void) { items_apply_equipment(); }
 
+/* What came off since the last look: OnObjectUnequipped / OnUnequipped. `quiet`: a game was loaded, nothing came off. */
+static void items_taken_off(const OskInvEquipStats *es, int quiet) {
+    static u32 on[OSK_INV_WORN_MAX + 3], non;
+    u32 now[OSK_INV_WORN_MAX + 3], n = 0;
+    if (es->weapon) now[n++] = es->weapon;
+    if (es->offhand_weapon && es->offhand_weapon != es->weapon) now[n++] = es->offhand_weapon;
+    if (es->shield) now[n++] = es->shield;
+    for (u32 i = 0; i < es->worn_count && i < OSK_INV_WORN_MAX; i++) now[n++] = es->worn[i];
+    OskQuestSys *qs = osk_quest_app_sys();
+    for (u32 i = 0; i < non && qs && !quiet; i++) {
+        u32 k = 0;
+        while (k < n && now[k] != on[i]) k++;
+        if (k == n) osk_quest_object_unequipped(qs, 0x14u, osk_item_base(on[i]), 0);
+    }
+    memcpy(on, now, n * sizeof *now), non = n;
+}
 static void items_apply_equipment(void) {
     OskInvEquipStats es;
     osk_inv_equip_stats(&es);
+    items_taken_off(&es, !IT.equip_rev);
     items_pick_ammo(&es);
     IT.equip_rev = es.revision;
     if (!CB.ok) return;
@@ -11460,11 +11486,20 @@ static void app_on_pickpocket(u32 target_ref, int success, u32 item_form, s32 co
     if (tc && !(tc->flags & OSK_CBT_F_DEAD)) cb_angers(tc);
 }
 
+/* sold, given or dropped (to 0): the quests hear of it */
+static void app_item_left(u32 form, s32 count, u32 to) {
+    osk_quest_item_left(osk_quest_app_sys(), osk_item_base(form), count, to);
+    OSK_LOGI("items: %08x x%d left the player, to %08x", (unsigned)form, (int)count, (unsigned)to);
+}
+static int app_quest_item(u32 base) { return osk_quest_item_is_quest_object(osk_quest_app_sys(), OSK_FORM_PLAYER, base); }
+
 static void items_init(void) {
     memset(&IT, 0, sizeof IT);
     osk_loot_set_extra(loot_extra);
     osk_loot_set_global_fn(app_loot_global);
     osk_inv_set_perk_fn(osk_app_has_perk);
+    osk_inv_set_quest_item_fn(app_quest_item);
+    osk_inv_set_left_fn(app_item_left);
     osk_inv_set_skill_fn(app_skill_value);
     osk_inv_set_charge_fn(osk_quest_app_enchant_amount);
     app_magic_set_soul_capture_fn(osk_inv_soul_trap_capture);
@@ -11590,8 +11625,8 @@ static int take_item(const OskWorldItemTarget *t, const char *name) {
             app_crime_report_witnessed(app_current_hold(), OSK_CRIME_THEFT, val, 0u);
         }
     }
-    if (t->type == OSK_WTARGET_ITEM && osk_quest_app_sys())
-        started = osk_quest_item_taken(osk_quest_app_sys(), t->ref, t->base, n, 0, t->owned ? 1 : 4); /* T-QUEST2: + OnContainerChanged / OnItemAdded */
+    if (osk_quest_app_sys()) /* (a dropped pile too: ref 0) */
+        started = osk_quest_item_taken(osk_quest_app_sys(), t->type == OSK_WTARGET_ITEM ? t->ref : 0, t->base, n, 0, t->owned ? 1 : 4); /* T-QUEST2: + OnContainerChanged / OnItemAdded */
     OSK_LOGI("items: took %s x%d (ref %08x base %08x) in %u us, %u quests started; carrying %u stacks %.1f weight",
              name, (int)n, (unsigned)t->ref, (unsigned)t->base, us, started, (unsigned)osk_inv_player()->n,
              (double)osk_inv_weight(osk_inv_player()));
@@ -11711,6 +11746,10 @@ int osk_app_take_loot_request(OskAppLootRequest *out) {
     return 1;
 }
 
+void osk_app_item_stored(u32 form, s32 count, u32 container_ref) {
+    if (osk_quest_app_sys()) osk_quest_item_stored(osk_quest_app_sys(), osk_item_base(form), count, container_ref);
+    OSK_LOGI("items: %08x x%d put into %08x", (unsigned)form, (int)count, (unsigned)container_ref);
+}
 void osk_app_item_acquired(u32 form, s32 count, u32 container_ref, int stolen) {
     OskItemInfo it;
     osk_items_get(form, &it);
@@ -12071,6 +12110,7 @@ static void items_load(const OskSaveImage *img) {
     if (s_books.n) memcpy(s_books.form, read, s_books.n * 4);
     osk_witems_reset(); /* taken set, dropped piles, container store */
     app_phys_reset();   /* everything loose back where it was placed */
+    app_phys_load(img); /* ... and to where the save has it */
     memset(IT.drop_serial, 0, sizeof IT.drop_serial), memset(IT.drop_body, 0, sizeof IT.drop_body), memset(IT.drop_has_m, 0, sizeof IT.drop_has_m);
     const void *p = osk_save_find(img, OSK_SAVE_CHUNK_MADE, &sz, NULL);
     osk_made_reset();
@@ -12748,13 +12788,24 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     return OSK_OK;
 }
 
+/* Taken elsewhere on horseback (a script's MoveTo, jail, a map marker): off the horse first, it stays where it is. */
+static void mount_left(void) {
+    if (!s_mount.active) return;
+    const u32 href = s_mount.horse_ref;
+    osk_mount_exit(&s_mount, NULL);
+    if (s_mount_prev_cam == OSK_CAMERA_FIRST) A.camera.mode = OSK_CAMERA_FIRST;
+    if (href) osk_actors_set_directive(href, NULL);
+}
 void osk_app_teleport(const f32 pos[3], f32 heading) {
+    mount_left();
     f32 p[3] = {pos[0], pos[1], pos[2]};
     A.snap_pending = p[2] <= -1e9f;
     if (A.snap_pending) p[2] = 0.f;
     osk_player_place(&A.player, p, heading);
     A.camera.yaw = heading;
 }
+
+void osk_app_eye_settle(void) { osk_env_adapt_reset(&A.env); }
 
 int osk_app_ground_pending(void) { return A.snap_pending; }
 
@@ -12969,6 +13020,39 @@ static int fast_travel_hours(const f32 pos[3]) {
     const f32 dx = pos[0] - A.frame.map_pos[0], dy = pos[1] - A.frame.map_pos[1];
     return (int)(sqrtf(dx * dx + dy * dy) / 370.f * 20.f / 3600.f + 0.5f);
 }
+static int (*s_save_now)(int reason);
+void osk_app_set_save_now(int (*fn)(int reason)) { s_save_now = fn; }
+
+/* TESV.exe asks in this order. */
+static int player_in_air(void) { return !A.player.grounded && !A.player.swimming && !s_mount.active; }
+static int player_alarm(void) { return s_arrest.guard != 0; }
+const char *osk_app_no_travel(void) {
+    if (CB.pc.in_combat) return ui_text("sNoFastTravelHostileActorsNear", "You cannot fast travel when enemies are nearby.");
+    if (player_alarm()) return ui_text("sNoFastTravelAlarm", "You cannot fast travel while guards are pursuing you.");
+    if (osk_app_overencumbered()) return ui_text("sNoFastTravelOverencumbered", "You cannot fast travel while overencumbered.");
+    if (app_magic_player_hurting()) return ui_text("sFastTravelNoTravelHealthDamage", "You can't fast travel while taking health damage.");
+    if (s_no_fast_travel) return ui_text("sNoFastTravelScriptBlock", "Fast travel is currently unavailable from this location.");
+    if (player_in_air()) return ui_text("sNoFastTravelInAir", "You cannot fast travel while jumping or falling.");
+    if (DR.interior || (osk_world_flags() & 2u)) /* WRLD DATA "Can't Fast Travel": Sovngarde, Blackreach, Skuldafn */
+        return ui_text("sNoFastTravelCell", "You cannot fast travel from this location.");
+    return NULL;
+}
+const char *osk_app_no_rest(int sleep) {
+#define REST(what, text) return sleep ? ui_text("sNoSleep" what, "You cannot sleep " text) : ui_text("sNoWait" what, "You cannot wait " text)
+    int no_wait = 0;
+    if (osk_quest_app_sys()) (void)osk_quest_in_chargen(osk_quest_app_sys(), NULL, &no_wait, NULL);
+    if (no_wait) REST("InCell", "in this location.");
+    if (s_trespass.cell && DR.interior && DR.interior_cell == s_trespass.cell) {
+        if (s_trespass.t > 0.f) REST("WarnToLeave", "while being asked to leave.");
+        REST("Trespass", "while trespassing.");
+    }
+    if (player_in_air()) REST("InAir", "in the air.");
+    if (player_alarm()) REST("WhileAlarm", "while guards are pursuing you.");
+    if (CB.pc.in_combat) REST("HostileActorsNear", "when enemies are nearby.");
+    if (app_magic_player_hurting()) REST("TakingHealthDamage", "while taking health damage.");
+#undef REST
+    return NULL;
+}
 OskResult osk_app_fast_travel(u32 world, const f32 pos[3], f32 heading) {
     const int hours = fast_travel_hours(pos);
     Travel d;
@@ -12978,17 +13062,14 @@ OskResult osk_app_fast_travel(u32 world, const f32 pos[3], f32 heading) {
     d.heading = heading;
     if (!door_dest_exists(&d)) return OSK_ERR_NOT_FOUND;
     if (s_no_fast_travel) {
-        osk_app_message("You cannot fast travel from this location.");
+        osk_app_message(osk_app_no_travel());
         return OSK_ERR_NOT_FOUND;
     }
-    if (s_mount.active) {
-        const u32 href = s_mount.horse_ref;
-        osk_mount_exit(&s_mount, NULL);
-        if (href) osk_actors_set_directive(href, NULL);
-    }
+    const int saved = s_save_now && s_save_now(OSK_AUTOSAVE_TRAVEL);
+    mount_left();
     osk_mount_fast_travel_transfer(&s_mount, pos, heading);
     travel_begin_ex(&d, FAST_TRAVEL_FADE_S, 0.f, FAST_TRAVEL_FADE_S);
-    DR.save_on_arrival = OSK_AUTOSAVE_TRAVEL;
+    DR.save_on_arrival = saved ? 0 : OSK_AUTOSAVE_TRAVEL;
     for (int i = 0; i < hours; i++) osk_app_hour_passes(0, 0, 0);
     return OSK_OK;
 }
@@ -13021,14 +13102,14 @@ static void door_auto(void) {
             }
         /* let out by a door inside an auto door's reach (from the docks onto Solitude's market, the spot DoorToMarket's
          * own travellers come out at), he is not sent straight back: that door waits until he has gone 300 units from
-         * where he came in or walked 48 nearer to it. Put down there any other way (a save, the run's travel), it
-         * takes him as Skyrim's trigger would. */
+         * where he came in or walked 48 nearer to it. So does one a save is loaded beside. Put down there any other way
+         * (the run's travel), it takes him as Skyrim's trigger would. */
         static u32 arr_space;
         static f32 arr[3], arr_d, was[3];
         static int armed = 1;
         const u32 space = DR.interior ? DR.interior_cell : DR.cur_world;
         if (DR.phase == OSK_APP_TRANSITION_NONE) {
-            if (space != arr_space || hypotf(A.player.pos[0] - was[0], A.player.pos[1] - was[1]) > 300.f) /* (put down elsewhere) */
+            if (s_door_arrival || space != arr_space || hypotf(A.player.pos[0] - was[0], A.player.pos[1] - was[1]) > 300.f) /* (put down elsewhere) */
                 {
                 arr_space = space, memcpy(arr, A.player.pos, 12), arr_d = -1.f;
                 armed = !(s_door_arrival && hypotf(A.player.pos[0] - s_door_out[0], A.player.pos[1] - s_door_out[1]) < 300.f);
@@ -13433,14 +13514,18 @@ static void mq_frame(f32 dt) {
             int pick = -1;
             /* first a line with a script behind it: that is the one that moves the quest on (Balgruuf's "Are you ready to
              * spring the trap?": "I'm ready." sets MQ301 120, "Not quite yet." is listed first and does nothing) */
-            for (int pass = 0; pass < 2 && pick < 0; pass++)
+            /* and before all others those of the main quest that is on (Iddra's "Where's this dragon?", MQ106 65, has no script of
+             * its own: asked about magic, wares and a room instead, she went in, and Delphine had left without the player) */
+            const u32 now = mq_current(qs);
+            for (int pass = 0; pass < 4 && pick < 0; pass++)
                 for (u32 i = 0; i < v->nchoices && pick < 0; i++) {
                     u32 n = 0;
                     for (u32 k = 0; k < MQ.nsaid && k < 16; k++) n += MQ.said[k] == v->choice_topic[i];
                     /* not a follower's orders: "Wait here." to Esbern on the way to Riverwood left him in the Ratway
                      * (MQ203 10 forced) */
                     if (osk_dialogue_topic_quest(v->choice_topic[i]) == 0x000750BAu) continue; /* DialogueFollower */
-                    if ((pass || v->choice_script[i]) && v->choice_new[i] && n < 2 && (!v->choice_check[i].kind || v->choice_check[i].passes)) pick = (int)i;
+                    if (pass < 2 && (!now || osk_dialogue_topic_quest(v->choice_topic[i]) != now)) continue;
+                    if ((pass & 1 || v->choice_script[i]) && v->choice_new[i] && n < 2 && (!v->choice_check[i].kind || v->choice_check[i].passes)) pick = (int)i;
                 }
             if (pick < 0) {
                 if (v->nchoices) OSK_LOGI("mq: nothing new to say to %08x (%u topics): goodbye", (unsigned)v->speaker, (unsigned)v->nchoices);
@@ -14933,32 +15018,25 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     } else if (A.env_ok) {
         OSK_ZONE_BEGIN("env");
         osk_env_set_position(&A.env, F->view.cam_pos[0], F->view.cam_pos[1]);
-        /* Eye adaptation keeps measuring through a script fade: the black overlay is screen-space, over a frame lit as
-         * usual, so the measured luma is divided by what the overlay lets through (no jump when the fade ends). */
+        /* Eye adaptation keeps measuring through a script fade: the renderer turns each picture back with the grade and the
+         * fades it was drawn with (gfx/gfx_luma.h), so nothing jumps when the fade ends. */
         const f32 fade_now = fmaxf(DR.fade, QG.fade);
-        /* the fade drawn into each of the last frames: the luma measured is of a frame or two ago (osk_gfx_screen_luma) */
-        static f32 s_fade_drawn[4];
-        s_fade_drawn[A.frame_index & 3u] = fade_now;
         /* Skyrim adapts through the fade in after a load too (the fade is in the tonemap pass, after the adapt pass), and the
-         * place is new: it stays taken as adapted until the fade is over (a luma measured through the fade, divided by the
-         * fade of a frame or two before, wobbles by up to a quarter: HARDWARE, 3392f5c3, out of Riverwood Trader) */
+         * place is new: it stays taken as adapted until the fade is over */
         const int adapting = DR.phase == OSK_APP_TRANSITION_NONE || DR.phase == OSK_APP_TRANSITION_FADE_IN;
+        static u32 s_menu; /* the pictures of a menu are not the scene's: wait until they are gone */
+        s_menu = app_paused() ? 4u : s_menu ? s_menu - 1u : 0u;
         if (DR.phase == OSK_APP_TRANSITION_FADE_IN) osk_env_adapt_reset(&A.env);
-        if (adapting && dt > 0.f && fade_now < 0.9f) {
-            f32 shown = -1.f;
+        if (adapting && dt > 0.f && fade_now < 0.9f && !s_menu) {
+            f32 shown = -1.f, scene = -1.f;
 #ifdef __vita__
-            static f32 s_last_luma = -1.f, s_last_fade = 0.f;
-            if ((A.frame_index & 3u) == 0u || s_last_luma < 0.f) {
-                s_last_luma = osk_gfx_screen_luma();
-                s_last_fade = s_fade_drawn[(A.frame_index - 2u) & 3u];
-            }
-            shown = s_last_luma >= 0.f && s_last_fade < 0.9f ? s_last_luma / (1.f - s_last_fade) : -2.f;
+            scene = osk_gfx_scene_luma(&shown);
 #endif
             s_exp_probe[1] = shown;
             s_exp_probe[2] = (f32)F->view.light_set_count;
-            if (shown >= 0.f) {
-                osk_env_measured(&A.env, &A.env_state, shown, dt);
-            } else if (shown > -1.5f) {
+            if (scene >= 0.f) {
+                osk_env_measured(&A.env, &A.env_state, scene, dt);
+            } else {
                 const f32 fx = -F->view.view[8], fy = -F->view.view[9], fz = -F->view.view[10];
                 const f32 sun_dot = fx * A.env_state.light_dir[0] + fy * A.env_state.light_dir[1] + fz * A.env_state.light_dir[2];
                 osk_env_adapt_view(&A.env, &A.env_state, A.camera.pitch, sun_dot, F->view.light_set_count, dt);
@@ -15475,6 +15553,11 @@ f32 osk_app_player_get_av(int av) {
 }
 
 void osk_app_apply_options(const OskAppOptions *o) {
+    OskAutosaveConfig ac;
+    osk_save_autosave_get_config(&ac);
+    ac.on_rest = o->autosave_rest, ac.on_wait = o->autosave_wait, ac.on_travel = o->autosave_travel, ac.on_menu = o->autosave_character;
+    if (o->autosave_minutes > 0) ac.every_x_mins = (f32)o->autosave_minutes;
+    osk_save_autosave_configure(&ac);
     if (A.env_ok && o->timescale >= 0.f) osk_env_set_timescale(&A.env, o->timescale);
     A.settings.invert_y = o->invert_y ? 1 : 0;
     A.settings.look_speed_x = 180.f * (3.14159265f / 180.f) * (0.25f + 1.5f * o->look);
@@ -15597,6 +15680,7 @@ u32 osk_app_save_state(void *buf, u32 cap, const OskSaveMeta *meta_in, OskAppSav
     }
     SAVE_LAP(7);
     wsta_save(&w); /* WSTA: gates, pillars, what glides; the summoned creature; the seat */
+    app_phys_save(&w); /* PHYS: loose things that lie elsewhere now */
     SAVE_LAP(8);
     if (extra) extra(user, &w);
     SAVE_LAP(9);
@@ -15737,6 +15821,10 @@ OskResult osk_app_load_state(const void *data, u32 size) {
         return OSK_ERR_NOT_FOUND;
     }
     OskQuestSys *qs = osk_quest_app_sys();
+    if (qs && qp && (r = osk_quest_save_check(qp, qsz)) != OSK_OK) { /* nothing has been touched yet: the running game goes on */
+        OSK_LOGW("app: quest state in the save is invalid (%d): save rejected", (int)r);
+        return r;
+    }
     osk_dialogue_end();
     if (qs && qp && osk_quest_load(qs, qp, qsz) != OSK_OK) {
         OSK_LOGW("app: quest state in the save is invalid; quests keep their current state");
@@ -15816,6 +15904,7 @@ OskResult osk_app_load_state(const void *data, u32 size) {
         LCK.at_switch = 1;
     }
     travel_begin_ex(&d, LOAD_GAME_FADE_S, 0.f, MIN_LOAD_FADE_IN_S);
+    osk_app_arrival_hold(d.pos);
     DR.t = DR.fade_out_s + DR.fade_wait_s; /* the menu already covered the screen: switch on the next frame */
     OSK_LOGI("app: loading save (%u bytes) -> %s %08x at %.0f %.0f %.0f, parse+apply %u us", (unsigned)size,
              d.interior_cell ? "interior" : "world", (unsigned)(d.interior_cell ? d.interior_cell : d.world),
