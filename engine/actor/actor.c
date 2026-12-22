@@ -2539,7 +2539,11 @@ static int is_spawned(u32 ref_id) {
 
 typedef struct Cand { u32 id; f32 d2; } Cand;
 
+/* Several lists can know of one person (the placements here, those a quest moved here, followers, the schedules): once. */
 static void cand_add(Cand *cand, u32 *nc, u32 id, f32 d2) {
+    if (is_spawned(id)) return;
+    for (u32 i = 0; i < *nc; i++)
+        if (cand[i].id == id) return;
     if (*nc < SPAWN_CANDIDATES) { cand[*nc].id = id; cand[*nc].d2 = d2; (*nc)++; return; }
     u32 worst = 0; /* full: replace the farthest candidate */
     for (u32 i = 1; i < *nc; i++) if (cand[i].d2 > cand[worst].d2) worst = i;
@@ -2634,9 +2638,6 @@ static void cand_from_visitors(const f32 cam[3], f32 r2, Cand *cand, u32 *nc) {
         if (!qst.moved || !ref_state_here(&qst)) continue;
         if (!actor_enabled(r, &qst)) continue;
         f32 dx = qst.pos[0] - cam[0], dy = qst.pos[1] - cam[1], d2 = dx * dx + dy * dy;
-        int dup = 0;
-        for (u32 i = 0; i < *nc && !dup; i++) dup = cand[i].id == id;
-        if (dup) continue;
         if (d2 <= r2 || (d2 <= DRAGON_SPAWN_R * DRAGON_SPAWN_R && look_dragon(look_row(r->npc)))) cand_add(cand, nc, id, d2);
     }
 }
@@ -8959,9 +8960,7 @@ static void cand_from_followers(const f32 cam[3], f32 r2, Cand *cand, u32 *nc) {
         const OskRecActorRef *r = achr_row(f->ref);
         if (!r || !(r->flags & OSK_ACTOR_F_HAS_LOOK) || ref_dead(f->ref)) continue;
         const f32 dx = f->pos[0] - cam[0], dy = f->pos[1] - cam[1], d2 = dx * dx + dy * dy;
-        int dup = 0;
-        for (u32 k = 0; k < *nc && !dup; k++) dup = cand[k].id == f->ref;
-        if (d2 <= r2 && !dup) cand_add(cand, nc, f->ref, d2);
+        if (d2 <= r2) cand_add(cand, nc, f->ref, d2);
     }
 }
 
