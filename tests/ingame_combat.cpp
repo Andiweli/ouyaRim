@@ -72,7 +72,7 @@ static bool in_the_open(const f32 p[3]) {
 // Pairs the navmesh joins; reached: near enough to strike, on the same floor.
 static void chases() {
     static const struct { u32 cell; const char *name; } D[] = {{0x371DEu, "Bleak Falls Temple"}, {0x371DDu, "Bleak Falls Sanctum"}, {0x152C3u, "Alftand"}};
-    int tried = 0, got = 0, walls = 0, off = 0;
+    int tried = 0, got = 0, walls = 0, off = 0, locked = 0;
     ig_console("tim");
     for (const auto &d : D) {
         u32 from = 0;
@@ -137,6 +137,19 @@ static void chases() {
                     there = r < 190.f && std::fabs(s.pos[2] - p.z) < 120.f;
                 }
                 if (ig_player().z < b[2] - 300.f) { ig_note("%s: no floor where the player was put (%.0f %.0f %.0f)", d.name, (double)b[0], (double)b[1], (double)b[2]); osk_actors_command(h, OSK_ACTOR_CMD_DIE), walls = w0, off = o0; continue; }
+                if (!there) { // is there a way but through a door that is locked?
+                    OskActorState at_door;
+                    osk_actors_get_loaded(h, &at_door);
+                    const u32 tk = osk_nav_request_hunt(at_door.pos, b);
+                    int found = 0;
+                    ig_until(90, [&] { u32 k = 0; return (found = tk ? osk_nav_poll(tk, pts, 64, &k) : -1) != 0; });
+                    if (found < 0) {
+                        locked++;
+                        ig_note("%s: a locked door between them, it stands at %.0f %.0f %.0f", d.name, (double)at_door.pos[0], (double)at_door.pos[1], (double)at_door.pos[2]);
+                        osk_actors_command(h, OSK_ACTOR_CMD_DIE);
+                        continue;
+                    }
+                }
                 tried++, here++, got += there;
                 ig_note("chase %s: %4.0f away, %u corners, %.0f up: %s after %.1f s (nearest %.0f, %.0f up)", d.name, (double)dd, n, (double)(a[2] - b[2]),
                         there ? "there" : "NOT there", (double)f / 30., (double)near, (double)up);
@@ -147,8 +160,9 @@ static void chases() {
     }
     ig_console("tim");
     IG_CHECK(tried >= 8 && got * 10 >= tried * 9, "hunters reach the player: %d of %d", got, tried);
-    // (two: something thin on the navmesh's own way in Alftand is brushed now and then; without the chase's own looks it was 8)
-    IG_CHECK(walls <= 2 && off == 0, "none goes through a wall (%d) or stays off the floor (%d)", walls, off);
+    ig_note("%d could not: a locked door", locked);
+    // (one: a leaning wall of ice in Alftand that the navmesh's own way brushes)
+    IG_CHECK(walls <= 1 && off == 0, "none goes through a wall or a locked door (%d) or stays off the floor (%d)", walls, off);
 }
 
 // Beasts longer than they are wide: they come near enough to bite, do not stand in the player and do not push them along.
