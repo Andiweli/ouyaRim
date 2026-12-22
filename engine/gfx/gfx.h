@@ -453,6 +453,7 @@ void osk_gfx_set_fast_frag(int on);
 /* T-NEON2 runtime toggles (all default OFF; ux0:data/opensk/<name>.txt + env OSK_<NAME>): */
 void osk_gfx_set_pl1_spec(int on);
 void osk_gfx_set_foliage_nosoft(int on);
+void osk_gfx_set_tree_shade(int on); /* sun shadows on the crowns of trees (default on; tree_shade.txt 0) */
 void osk_gfx_set_inst_merge(int on);
 void osk_gfx_set_spec_dist(f32 dist);
 /* T-LIGHTSETS (gfx/gfx_lightset.h): 0 = ignore OskFrameView.light_sets and bind the frame-wide point lights (gpu_matrix). */
