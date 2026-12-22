@@ -132,6 +132,7 @@ extern void osk_ui_set_pickpocket(int active, u32 target_ref, int target_skill, 
 typedef struct ColSlot {
     s32 gx, gy;
     u8 state;  /* 0 free, 1 loading, 2 added, 3 missing, 4 loading but stale (location changed) */
+    u8 bare;   /* state 3: the cell is there without land, and the collision knows (col_landless) */
     s8 io_buf; /* index into A.col_io_bufs while state == 1 || state == 4, else -1 */
     OskStreamId req;
 } ColSlot;
@@ -275,8 +276,8 @@ static void col_update(const f32 pos[3], int sync) {
         ColSlot *s = &A.col_slots[i];
         if (s->state != 2 && s->state != 3) continue;
         if (abs(s->gx - pgx) > COL_KEEP_RADIUS || abs(s->gy - pgy) > COL_KEEP_RADIUS) {
-            if (s->state == 2) osk_collision_remove_cell(A.col, s->gx, s->gy);
-            s->state = 0;
+            if (s->state == 2 || s->bare) osk_collision_remove_cell(A.col, s->gx, s->gy);
+            s->state = s->bare = 0;
         }
     }
     /* request cells in the active 3x3 ring: center first, then cardinal borders, then corners */
@@ -304,8 +305,8 @@ static void col_update(const f32 pos[3], int sync) {
                         if (d2 > best_d2) { best_d2 = d2; free_slot = s; }
                     }
                     if (!free_slot) continue;
-                    if (free_slot->state == 2) osk_collision_remove_cell(A.col, free_slot->gx, free_slot->gy);
-                    free_slot->state = 0;
+                    if (free_slot->state == 2 || free_slot->bare) osk_collision_remove_cell(A.col, free_slot->gx, free_slot->gy);
+                    free_slot->state = free_slot->bare = 0;
                 }
                 u64 key = terrain_key(gx, gy);
                 OskPak *pak = NULL;
@@ -423,7 +424,8 @@ static int snap_to_ground(f32 pos[3]) {
 static void col_reset_terrain(void) {
     for (u32 i = 0; i < COL_SLOTS; i++) {
         ColSlot *s = &A.col_slots[i];
-        if (s->state == 2) osk_collision_remove_cell(A.col, s->gx, s->gy);
+        if (s->state == 2 || s->bare) osk_collision_remove_cell(A.col, s->gx, s->gy);
+        s->bare = 0;
         if (s->state == 1) s->state = 4;
         else if (s->state != 4) s->state = 0;
     }
@@ -1830,6 +1832,27 @@ static int arrival_ready(void) {
     if (!osk_world_ready_at(A.player.pos)) return 0;
     if (!DR.interior && osk_collision_is_blocked_unloaded(A.col, A.player.pos[0], A.player.pos[1]) && !col_cell_landless(A.player.pos)) return 0;
     return scol_pending_cells() == 0 && SC.waiting == 0 && SC.inflight == 0;
+}
+
+/* Cells Skyrim has without LAND, where he walks on what is placed there (the ledge out of Karthspire on the way to Sky
+ * Haven Temple, Shalidor's Maze, the Blue Palace's wing in "The Mind of Madness"): waiting for their land he could not take a step. Where there is no cell at all, or its
+ * land or what is placed there did not load yet, he is still held. */
+static void col_landless(void) {
+    const OskWorldCell *cells[64];
+    u32 n = 0;
+    int have = 0;
+    if (DR.interior || scol_pending_cells() || SC.waiting || SC.inflight) return;
+    for (u32 i = 0; i < COL_SLOTS; i++) {
+        ColSlot *s = &A.col_slots[i];
+        if (s->state != 3 || s->bare) continue;
+        if (!have) n = osk_world_ready_cells(cells, 64), have = 1;
+        OskPak *pak = NULL;
+        for (u32 k = 0; k < n; k++)
+            if (cells[k]->grid_x == s->gx && cells[k]->grid_y == s->gy && !osk_assets_find(terrain_key(s->gx, s->gy), &pak)) {
+                s->bare = osk_collision_set_landless(A.col, s->gx, s->gy) == OSK_OK;
+                break;
+            }
+    }
 }
 
 /* Advances the transition state machine. Returns 1 while the player must stay frozen. */
@@ -15048,6 +15071,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     if (A.camera.mode != OSK_CAMERA_FREE) {
         if (!DR.interior) col_update(A.player.pos, 0);
         scol_update(A.player.pos);
+        col_landless();
         if (A.snap_pending && snap_to_ground(A.player.pos)) {
             osk_player_place(&A.player, A.player.pos, A.player.heading);
             A.snap_pending = 0;
@@ -15129,6 +15153,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
          * player poses in the fall clip, arms out); the race menu sets the camera itself */
         if (!DR.interior) col_update(A.player.pos, 0);
         scol_update(A.player.pos);
+        col_landless();
         if (A.snap_pending && snap_to_ground(A.player.pos)) {
             osk_player_place(&A.player, A.player.pos, A.player.heading);
             A.snap_pending = 0;
