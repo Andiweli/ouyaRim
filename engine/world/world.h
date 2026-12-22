@@ -342,6 +342,9 @@ void osk_world_set_frame_dt(f32 dt);
 void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]);
 /* Visibility + LOD + sort keys. Appends to out (items[count..capacity)). Returns items appended. */
 u32 osk_world_build_draws(const OskFrameView *view, OskDrawList *out);
+/* Instead of osk_world_build_draws for a frame nobody is to see (a test run in fast forward): the next picture follows on
+ * the last one. Without it everything in it would fade in anew, as after a gap. */
+void osk_world_unseen(void);
 /* Frustum-independent light-space shadow casters (static batches, refs, moved carts/props, swinging doors). */
 #define OSK_WORLD_SH_MOVERS 1u
 #define OSK_WORLD_SH_STATIC 2u

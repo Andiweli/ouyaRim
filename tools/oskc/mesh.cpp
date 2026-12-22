@@ -480,17 +480,6 @@ OskMaterial build_material(const NifMaterial &m, bool has_colors, bool lod, cons
     return r;
 }
 
-// How far a shape reaches along x (banners hang in the y/z plane).
-static f32 depth_x(const NifGeom &g) {
-    f32 lo = 0, hi = 0;
-    for (size_t i = 0; i + 2 < g.pos.size(); i += 3) {
-        if (!i) lo = hi = g.pos[0];
-        lo = std::min(lo, g.pos[i]);
-        hi = std::max(hi, g.pos[i]);
-    }
-    return hi - lo;
-}
-
 void apply_variant(NifFile &nif, const oskv::Variant &v) {
     for (const oskv::TexSwap &sw : v.swaps) {
         bool any = false;
@@ -544,16 +533,9 @@ bool convert_nif(const u8 *data, size_t size, const std::string &path, const Mes
         }
         for (NifGeom &g : nif.geoms) {
             if (!g.skinned) continue;
-            f32 d;
-            if (hanging) {
-                // one (citybannerwhiterun01insidetall) has a node pose that flares out more than its bind pose slants
-                NifGeom posed = g;
-                d = bake_skinned_static(posed, true);
-                bake_skinned_static(g, false);
-                if (depth_x(posed) < depth_x(g)) g = std::move(posed);
-            } else {
-                d = bake_skinned_static(g, opt.skinned_node_pose);
-            }
+            // (that pose may slant too: Dragonsreach's long banners, citybannerwhiterun01insidetall, are placed 23 degrees off
+            // the vertical to make up for it. Whichever of the two poses was the straighter one was taken, and they hung askew.)
+            const f32 d = bake_skinned_static(g, hanging || opt.skinned_node_pose);
             out.stats.skinned_baked++;
             out.stats.skinned_pose_max_offset = std::max(out.stats.skinned_pose_max_offset, d);
         }

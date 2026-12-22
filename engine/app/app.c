@@ -7431,11 +7431,13 @@ static int q3_ref_position(void *user, u32 ref, f32 pos[3], u32 *world, u32 *cel
         const OskQuestSys *qs = osk_quest_app_sys();
         OskActorState ds; /* (but a dragon in its fight flies and walks by the actor module: MQ301's trap volume sees Odahviing) */
         /* (one it has not moved yet is where the editor put it, but not when its day has it in another space by now: Marise's
-         * body at her stall in Riften's market got the cell of her house, and nobody found her or bought from her again) */
+         * body at her stall in Riften's market got the cell of her house, and nobody found her or bought from her again; the guard
+         * outside Whiterun's gate is placed in the city's own world: he went back in there before he spoke, and the gate stayed
+         * locked) */
         const OskRecRefLoc *home = qs ? (const OskRecRefLoc *)osk_rec_find(osk_quest_tables(qs)->refl, ref) : NULL;
         const int loaded = osk_actors_get_loaded(ref, &ds);
         const int away = loaded && home && !osk_quest_ref_moved(qs, ref, NULL, NULL, NULL, NULL) &&
-                         (DR.interior ? home->cell != DR.interior_cell : home->cell != 0);
+                         (DR.interior ? home->cell != DR.interior_cell : home->cell || home->world != DR.cur_world);
         if (qs && !away && osk_quest_ai_current_package(qs, ref) && !(loaded && ds.dragon && ds.dragon != 255)) return 0;
     }
     OskActorState as;
@@ -9102,6 +9104,11 @@ static void qg_directives(f32 dt) {
     }
     OskQuestAiDirective d[QG_DIRECTED];
     u32 here_world = DR.interior ? 0 : DR.cur_world, here_cell = DR.interior ? DR.interior_cell : 0;
+    for (u32 i = 0; i < QG.ndirected; i++) { /* off the cart since the last frame: they stand where the way down ended */
+        f32 at[3], h;
+        if (!osk_quest_rider_seat(qs, QG.directed[i], at, &h) && osk_actors_cart_down(QG.directed[i], at, &h))
+            osk_quest_rider_down(qs, QG.directed[i], at, h, here_world, here_cell);
+    }
     u32 n = osk_quest_ai_directives_space(qs, here_world, here_cell, d, QG_DIRECTED);
     u32 now[QG_DIRECTED], nnow = 0;
     static int qg_trace = -1;
@@ -15373,6 +15380,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     phys_frame(dt);      /* loose things: shoved, thrown, fallen */
     osk_sunmap_update(F->view.cam_pos, F->view.sun_dir, F->view.interior); /* update BEFORE build_draws so draws read current sunmap */
     if (!s_undrawn) osk_world_build_draws(&F->view, &F->draws);
+    else osk_world_unseen();
     if (F->draws.shadow_casters && !s_undrawn) osk_world_build_shadow_casters_ex(&F->view, F->view.shadow_radius, &F->draws, wsh);
     fill_point_lights(&F->view, dt); /* after build_draws so interior rooms_update() runs once per frame */
 #ifndef __vita__

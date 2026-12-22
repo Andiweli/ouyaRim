@@ -30,10 +30,12 @@
  *                 base, entry, traits, stats, inventory, name source, its level, name, weapon, shield, ammunition, slots,
  *                 worn ARMAs, loot; then exits
  * OSK_REACH="PLACE X Y Z GX GY GZ [doors]": could a player with a controller get from there to there? (host/reach.h)
+ * OSK_PACE=FILE: where everybody walks and who sends them there, ten times a second (host/pace.h, scripts/pace_report.py).
  * OSK_SOAK="DIR [every=S burst=N health=S seed=N]": random saves and loads, compared, and memory lines (host/soak.h).
  * Benchmark routes: OSK_ROUTE=file [OSK_ROUTE_OUT=dir] [OSK_ROUTE_ONLY=name] osk-sim ... (route.h,
  * scripts/bench_slice.sh); the run then lasts until the routes finish.
  * Timings are HOST numbers (Mac), not Vita. */
+#include "app/host/pace.h"
 #include "app/host/reach.h"
 #include "app/host/soak.h"
 #include "app/host/ui_shots.h"
@@ -69,6 +71,7 @@
 #include "mock_submit.h"
 #include "occ_oracle.h"
 #include "vcache_stats.h"
+#include "offview_stats.h"
 #include "gfx/gxmcheck/gxc_sim.h"
 #include "world/world.h"
 #include "asset/pak.h"
@@ -1123,9 +1126,20 @@ int main(int argc, char **argv) {
         }
         if (s_script_walks) in.ly = 1.f;
         const u64 frame_t = osk_time_us();
+        static int ffwd = -1; /* OSK_FFWD=N: N - 1 frames nobody sees before each, as the Vita's ffwd.txt does */
+        if (ffwd < 0) ffwd = getenv("OSK_FFWD") ? atoi(getenv("OSK_FFWD")) : 1;
+        for (int k = 1; k < ffwd && F && F->transition == OSK_APP_TRANSITION_NONE && !osk_app_is_paused(); k++) {
+            OskInput again = in;
+            again.pressed = 0;
+            osk_app_undrawn(1);
+            F = osk_app_frame(&again, dt);
+            osk_app_undrawn(0);
+        }
         F = osk_app_frame(&in, dt);
+        if (ffwd > 1 && f % 60 == 59) printf("ffwd: picture %d, %u refs fading\n", f, (unsigned)osk_world_stats()->refs_fading);
         map_tick(F);
         soak_frame(F, dt, (u32)(osk_time_us() - frame_t));
+        pace_frame((u32)f, dt);
         if (sim_script(F, dt)) break;
         hgp_frame(); /* T-VMEM */
         osk_prof_frame_end();
@@ -1248,6 +1262,7 @@ int main(int argc, char **argv) {
         if (F->draws.count > max_draws) max_draws = F->draws.count;
         sum_draws += F->draws.count;
         vcs_frame(&F->view);
+        offview_frame(&F->view);
         mock_submit_set_view(&F->view);
         mock_submit_frame(&F->draws, &ms_last);
         gxs_frame(F, (u32)f);

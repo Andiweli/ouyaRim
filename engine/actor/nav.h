@@ -66,6 +66,9 @@ int osk_nav_footing(const f32 p[3], f32 radius, int (*solid)(void *user, const f
 
 /* Path tickets. request returns 0 when there is no navmesh at either end (caller falls back to a straight walk). */
 u32 osk_nav_request(const f32 from[3], const f32 to[3]);
+/* The same for who is sent to a marker, which may hang well above its floor (up to 512; Dragonsreach's upper hall, 176):
+ * without a path he went straight at it and up and down along the first wall. */
+u32 osk_nav_request_marker(const f32 from[3], const f32 to[3]);
 /* The same for who hunts somebody: not through the shut doors found by osk_nav_shut_door. opens: it can open those that
  * are only closed. */
 u32 osk_nav_request_hunt(const f32 from[3], const f32 to[3], int opens);
