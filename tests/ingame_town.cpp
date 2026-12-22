@@ -337,7 +337,9 @@ static void enchant() { // Farengar's table in Dragonsreach; an iron dagger of e
     // categories: disenchant | item, enchantment, soul gem
     const f32 sk = skill(OSK_AV_ENCHANTING);
     auto choose = [](const char *what) { const bool on = ig_pick_all(what, 5); if (on) ig_press(OSK_BTN_CROSS, 10); return on; };
-    const bool item = choose("Iron Dagger"), ench = choose("Fire Damage"), gem = choose("Common Soul Gem");
+    const bool item = choose("Iron Dagger"), ench = choose("Fire Damage");
+    if (item && ench) ig_press(OSK_BTN_CROSS, 10); // (how strong: the slider, taken as it comes up)
+    const bool gem = choose("Common Soul Gem");
     IG_CHECK(item && ench && gem, "item, enchantment and soul gem can be chosen (%d %d %d, \"%s\")", item, ench, gem, ig_sel().c_str());
     ig_press(OSK_BTN_SQUARE, 8);
     IG_CHECK(ig_box_answer(0) == 1, "it asks before it enchants");
@@ -391,8 +393,18 @@ static void wait_and_sleep() {
     IG_CHECK(osk_ui_screen() != OSK_UI_WAIT, "the inn's bed is not the player's to sleep in (%s)", ig_notices().c_str());
     ig_menus_close();
     IG_CHECK(ig_travel(0, 0x371DE, {-3624.f, 1000.f, 590.f}, 0.f), "the bandits' bedrolls in Bleak Falls Temple");
+    for (const OskActorState &s : ig_actors()) // (the bandits about: with their blows the fall killed the player, and the dead sleep nowhere and are not arrested)
+        if (s.loaded && !s.dead) {
+            char line[40];
+            std::snprintf(line, sizeof line, "prid %08x", (unsigned)s.ref_id);
+            ig_console(line), ig_console("kill");
+        }
+    ig_console("prid");
+    ig_idle(60);
+    ig_console("player.restoreav health 99999");
     if (ig_approach(0x3759C) || ig_approach(0x3759D)) {
         ig_fall(800.f);
+        IG_CHECK(!osk_app_player_dead() && ci->av[0] < ci->av_max[0], "a fall of 800 units hurts and does not kill (health %.0f of %.0f)", (double)ci->av[0], (double)ci->av_max[0]);
         ig_approach(0x3759C) || ig_approach(0x3759D);
         was = hours();
         const f32 hp = ci->av[0];
