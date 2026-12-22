@@ -2922,6 +2922,13 @@ static const FurnClip *furn_clip(const Actor *a, int c) {
     return fc->ok ? fc : NULL;
 }
 
+/* Skyrim's seats: the marker of a chair or bench lies SEAT_UP above the floor its user's root stands on. One at the floor is no
+ * seat but a place for an idle of its own (SoldierWallIdle, SearchChest, HideLMarker, WoodPile ...): people sat on the air there. */
+#define SEAT_UP 34.f
+static int furn_seat(const OskNavFurn *f, const OskNavMarker *mk) {
+    return (f->kind != OSK_FURN_CHAIR && f->kind != OSK_FURN_BENCH) || !(f->flags & OSK_FURNF_NIF_MARKERS) || fabsf(mk->pos[2] - f->pos[2]) > 12.f;
+}
+
 /* world offset of a model-space displacement (x right, y forward) for heading h */
 static void local_to_world(f32 h, f32 dx, f32 dy, f32 out[2]) {
     out[0] = dx * cosf(h) + dy * sinf(h);
@@ -2940,7 +2947,7 @@ static int furn_pick(Actor *a, const f32 around[3], f32 radius, u32 mask, u32 on
     for (u32 i = 0; i < n; i++)
         for (u32 m = 0; m < fv[i].furn->marker_count && (!only || fv[i].furn->ref == only); m++) {
             const OskNavMarker *mk = &fv[i].markers[m];
-            if (reserve_find(fv[i].furn->ref, (u8)m) >= 0) continue;
+            if (reserve_find(fv[i].furn->ref, (u8)m) >= 0 || !furn_seat(fv[i].furn, mk)) continue;
             int side;
             int use = furn_use_for(fv[i].furn->kind, mk, &side);
             if (use < 0 || !furn_use_ready(&G.sets[a->set], use)) continue; /* A1: loads the use's clips on first use */
@@ -2968,10 +2975,12 @@ static int furn_pick(Actor *a, const f32 around[3], f32 radius, u32 mask, u32 on
      * away on the entry side, facing the marker heading */
     const FurnClip *ec = furn_clip(a, FC_ENTER), *lc = furn_clip(a, FC_LOOP);
     if (lc && lc->pelvis_z > 25.f && a->furn_kind != OSK_FURN_BED && a->furn_kind != OSK_FURN_BEDROLL) {
-        /* the loop clip sits above its root: the root stays on the floor under the marker */
+        /* the loop clip sits above its root: the root stays on the floor under the marker. Not looked for under a seat: the seat
+         * itself is solid, and everybody sat 30 units above his chair (HARDWARE, High Hrothgar's council) */
         int ok = 0;
         f32 gz = ground_any(col, mk->pos[0], mk->pos[1], mk->pos[2] - 20.f, &ok);
-        if (ok && gz < mk->pos[2]) a->furn_pos[2] = gz;
+        if (a->furn_use <= FU_SIT_RIGHT && (f->flags & OSK_FURNF_NIF_MARKERS)) a->furn_pos[2] = mk->pos[2] - SEAT_UP;
+        else if (ok && gz < mk->pos[2]) a->furn_pos[2] = gz;
     }
     f32 dl = ec ? sqrtf(ec->dpos[0] * ec->dpos[0] + ec->dpos[1] * ec->dpos[1]) : 0.f;
     if (ec && dl > 8.f) {
