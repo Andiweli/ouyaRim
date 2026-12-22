@@ -1501,8 +1501,22 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
     - Magic menu: summoned creatures are among the active effects.
     - HOST, four full main quest runs from Helgen to MQ305 (74ca06b2): all complete, 0 forced stages,
       16,949 to 18,324 s of game time. Fast tests 122 of 122.
-    - Data: ~/OpenSK-Vita-data-v12. Against v10 the card needs atsolid, magicfx, magicfx_tex, meshes, particles, particles_tex, quest_ai,
+    - Data then: ~/OpenSK-Vita-data-v12. Against v10 the card needs atsolid, magicfx, magicfx_tex, meshes, particles, particles_tex, quest_ai,
       soundscape, voices_generic and voices_quests (new): 3.1 GB to copy, 1.55 GB more on the card.
     - Known and left for 1.1: story manager gaps, faction relations of allied soldiers, brawls, perks and lockpicking details, other
       languages in the menus, the forge's high flames, effect shaders.
-
+    - Later that day (#68 to #100, #92, and the lead's own):
+      - Test of the whole main quest in a minute or two: `scripts/mq_chapters.py`, 17 chapters side by side from saves; what the test
+        player could not pass by himself is listed ("carried", "triggered from afar", "past a door"). Look at each once with `OSK_REACH`
+        (host/reach.h: could a person walk there). Two dead ends were hidden behind such carries: Whiterun's main gate (the guard went back
+        into the city before he spoke, `q3_ref_position`) and Skuldafn (the portal's marker hangs 280 over its floor and counted as down
+        in the valley, `region_at`: the marker did not lead into the temple, and the run had only ever gone through it backwards).
+      - Renderer check on the computer: `scripts/`, preset host-gxm (osk-sim-gxm), engine/gfx/gxmcheck. One known finding stays: a vertex
+        program may read the sun map one update late.
+      - Vita, fast forward: ffwd.txt N with bot.txt mq, loadsave.txt, intro.txt (game seconds). N - 1 of N steps are not drawn
+        (`osk_app_undrawn`, `osk_world_unseen`); osk-sim OSK_FFWD=N does the same.
+      - Converters: meshes 6 and world2 4 (hanging cloth takes the node pose at the start of its animation: Dragonsreach's long banners;
+        uv half range), navmesh 2, questai 7, doors 6.
+      - The frame governor brings detail back within seconds (gov_quick.txt 0 = as before); large meshes and bodies are cut at the edge of
+        the view and of the sun map's tile (mesh_runs.txt 0 = off).
+      - Data: ~/OpenSK-Vita-data-v15.
