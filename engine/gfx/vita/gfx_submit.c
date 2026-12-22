@@ -294,6 +294,7 @@ void osk_gfx_set_actor_pl_cull(int on) { g_gfx.actor_pl_cull = on != 0 ? 1u : 0u
 void osk_gfx_set_cpu_skin(int on) { g_gfx.cpu_skin = (on != 0 && g_gfx.cskin_base != NULL) ? 1u : 0u; }
 void osk_gfx_set_fast_frag(int on) { g_gfx.fast_frag = on != 0 ? 1u : 0u; }
 void osk_gfx_set_pl1_spec(int on) { g_gfx.pl1_spec = on != 0 ? 1u : 0u; }
+void osk_gfx_set_tree_shade(int on) { g_gfx.tree_shade = on != 0; }
 void osk_gfx_set_foliage_nosoft(int on) { g_gfx.foliage_nosoft = on != 0 ? 1u : 0u; }
 void osk_gfx_set_mesh_runs(int on) { g_gfx.mesh_runs = on ? 15u : 0u; }
 void osk_gfx_set_inst_merge(int on) {
@@ -473,6 +474,11 @@ static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
         int nsh = gfx_program_nosh_q(p, lazy);
         if (nsh == -2) return -2;
         if (nsh >= 0) p = nsh;
+    }
+    if (fol_ns) { /* the shadow-free twin of foliage_shv_v is foliage_v */
+        int fn = gfx_program_foliage_nosoft_q(p, lazy);
+        if (fn == -2) return -2;
+        if (fn >= 0) p = fn;
     }
     if (s_pi[i].pl && !s_pi[i].pl_spot) { /* Omni lights (w==0): skip spotlight cone/sqrt divisions + unused slots */
         const int pl_mode = (s_pi[i].pl == 1u) ? 2 : ((s_pi[i].pl & ~3u) == 0 ? 1 : 0);
@@ -2770,6 +2776,7 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess, PrepWorldCa
         else if (wc->sh_in == 2)
             s_pi[i].shi = 1;
     }
+    if (d->tree_shade && !g_gfx.tree_shade) s_pi[i].nosh = 1; /* gpu_matrix "tree_shade_off" */
     if (d->vb2 && s_pi[i].nosh) {
         u32 lic = 0;
         if (gfx_terrain_lod_indices(&lic) && lic) tris = lic / 3u;
