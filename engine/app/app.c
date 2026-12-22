@@ -5503,6 +5503,8 @@ static void cb_dragon(void *user, u32 ref, u32 ev, const f32 pos[3], const f32 d
     case OSK_DRAGON_EV_LAND: anim = "DragonLandEffect"; if (qs) osk_quest_dragon_grounded(qs, ref, 1); break;
     case OSK_DRAGON_EV_CRASH: anim = "flightCrashLandStart"; if (qs) osk_quest_dragon_grounded(qs, ref, 1); break;
     case OSK_DRAGON_EV_SOUL:
+        /* MQKillDragonScript's NoDragonAbsorb: the faction MQNoDragonAbsorb, Alduin and Labyrinthian's skeletal dragon */
+        if (qs && osk_quest_in_faction(qs, ref, 0x7A0DFu)) { OSK_LOGI("combat: dragon %08x gives no soul", (unsigned)ref); return; }
         if (app_skills()) app_skills()->dragon_souls++;
         OSK_LOGI("combat: dragon %08x soul absorbed (%u unspent)", (unsigned)ref, (unsigned)osk_app_dragon_souls());
         osk_hud_message(&CB.hud, "Dragon soul absorbed");
@@ -13902,7 +13904,9 @@ static void mq_frame(f32 dt) {
     /* no progress for a minute: a stage trigger the quest waits for him to walk into (the foot of the 7,000 steps), or a
      * scene that waits for him to come near somebody. Carried there, as a player walking the quest's way would be. */
     static f32 hint_t;
-    if (MQ.since > 60.f && (hint_t -= dt) <= 0.f && !QG.ai_driven && DR.phase == OSK_APP_TRANSITION_NONE) {
+    /* (not while he still gets nearer to where he goes: Ustengrav's second level was skipped, 9,500 units of it) */
+    const int under_way = BOT.have && BOT.t.in_player_space && BOT.n && s_mq_nearer_t < 45.f;
+    if (MQ.since > 60.f && !under_way && (hint_t -= dt) <= 0.f && !QG.ai_driven && DR.phase == OSK_APP_TRANSITION_NONE) {
         hint_t = 30.f;
         const u32 w = DR.interior ? 0 : DR.cur_world, c = DR.interior ? DR.interior_cell : 0;
         f32 tp[3], within = 0.f;
