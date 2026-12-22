@@ -171,6 +171,7 @@ void osk_app_race_menu_camera(int on);
 /* Race menu requests: anything (New Game, Settings > Character, a quest's Game.ShowRaceMenu) asks; the platform app
  * takes the request, shows engine/ui/racemenu and reports the close. No-ops without chargen data. */
 void osk_app_request_race_menu(int new_game);
+int osk_app_race_menu_requested(void); /* a request waits for osk_app_take_race_menu_request */
 int osk_app_take_race_menu_request(int *new_game);
 void osk_app_race_menu_closed(void);
 int osk_app_race_menu_open(void);
@@ -277,6 +278,7 @@ typedef struct OskAppCombatInfo {
     u32 weapon_drawn, dead, in_combat;
     u32 npc_hits, kills, hits_taken, combatants;
     u32 autoplay;              /* autocombat capture mode (autocombat.txt / OSK_AUTOCOMBAT) */
+    u32 enemy_bar;             /* whose health bar is on the screen, 0 nobody's */
 } OskAppCombatInfo;
 const OskAppCombatInfo *osk_app_combat_info(void);
 void osk_app_hud_messages(f32 dt, struct OskHudList *o); /* the HUD's messages alone, over a menu */
@@ -311,6 +313,8 @@ void osk_app_hour_passes(int sleeping, int first, int last);
 /* The transfer screen moved an item from a container/corpse into the player inventory: fires the quest 'AIPL'
  * story event (acquire type 1 steal / 0 container) and logs it. */
 void osk_app_item_acquired(u32 form, s32 count, u32 container_ref, int stolen);
+/* ... or out of it into the container: the quests that wait for it there are told. */
+void osk_app_item_stored(u32 form, s32 count, u32 container_ref);
 /* Turns the autoloot capture script on (as <data_root>autoloot.txt does; osk-sim --autoloot). */
 void osk_app_items_autoloot(int on);
 typedef struct OskAppItemInfo {

@@ -69,6 +69,8 @@ typedef struct OskQuestTables {
     /* osk/records_subrec.h: bounds of base forms ('OBND'), fields of placed references ('RSUB': XAPD, Parent Activate
      * Only). Optional; quest_app.c keeps only the rows that matter. Without them things are aimed at by what is drawn. */
     const void *obnd, *rsub;
+    /* 'FSUB' of INFO: TWAT, the topic said when the player walks away from this line (optional) */
+    const void *fsub;
     const void *clas; /* classes (records.osk 'CLAS', optional): stats by level, quest_level.c */
     const void *alvl; /* encounter zones and level modifiers of placed actors (records.osk 'ALVL', format 9, optional) */
 } OskQuestTables;
@@ -707,7 +709,8 @@ enum { /* osk_quest_actor_state bits */
     OSK_QAS_ARRESTED = 1u << 8, OSK_QAS_DEFERRED_KILL = 1u << 9, OSK_QAS_ATTACK_ON_SIGHT = 1u << 10, OSK_QAS_NOT_ON_STEALTH_METER = 1u << 11,
     OSK_QAS_PC_DIALOGUE_OFF = 1u << 12, OSK_QAS_PC_DIALOGUE_ON = 1u << 13, OSK_QAS_BLEEDOUT_DIALOGUE = 1u << 14, OSK_QAS_RESISTING_ARREST = 1u << 15,
     OSK_QAS_NO_FAST_TRAVEL = 1u << 16, OSK_QAS_ASH_PILE = 1u << 17, OSK_QAS_DEFERRED_DEAD = 1u << 18, OSK_QAS_EATEN = 1u << 19,
-    OSK_QAS_NO_PLAYER_CONTROLS = 1u << 20, OSK_QAS_SNEAK = 1u << 21, OSK_QAS_WEAPON_DRAWN = 1u << 22, OSK_QAS_WEAPON_SHEATHED = 1u << 23
+    OSK_QAS_NO_PLAYER_CONTROLS = 1u << 20, OSK_QAS_SNEAK = 1u << 21, OSK_QAS_WEAPON_DRAWN = 1u << 22, OSK_QAS_WEAPON_SHEATHED = 1u << 23,
+    OSK_QAS_FIGHT_STOPPED = 1u << 24 /* StopCombat, StopCombatAlarm: until its next fight */
 };
 u32 osk_quest_actor_state(const OskQuestSys *qs, u32 ref);
 void osk_quest_set_actor_state(OskQuestSys *qs, u32 ref, u32 bits, int on);
@@ -788,6 +791,8 @@ u32 osk_quest_item_taken(OskQuestSys *qs, u32 ref, u32 base, s32 count, u32 cont
 /* T-QUEST8: the player puts `count` of `base` into `container` (a chest, or an actor: planted in a pocket, handed over).
  * Moves the item (inventories and the quest reference of it the player carries) and sends the events of the move. */
 void osk_quest_item_given(OskQuestSys *qs, u32 base, s32 count, u32 container);
+/* ... and only the events, when the container screen has moved the item already (Viola's ring put into her cupboard). */
+void osk_quest_item_stored(OskQuestSys *qs, u32 base, s32 count, u32 container);
 
 /* An actor died in the world (combat): marks it dead (GetDead / IsDead), counts it for GetDeadCount, sends OnDeath
  * (akKiller) to its scripts and to the alias scripts holding it, then the story manager 'KILL' event (R1 victim,
@@ -798,6 +803,14 @@ void osk_quest_item_given(OskQuestSys *qs, u32 base, s32 count, u32 container);
 u32 osk_quest_actor_killed(OskQuestSys *qs, u32 victim, u32 killer);
 /* who killed a ref lately (the last 16 kills with a killer); 0 if not known */
 u32 osk_quest_ref_killer(u32 victim);
+
+/* The player gave away or sold `count` of `base` (the menu has moved it already), or dropped it (container 0):
+ * OnContainerChanged, OnItemRemoved, OnItemAdded, and for a drop the 'REMP' story event (its kind 4, as WIRemoveItem01
+ * asks for). The reference a dropped item was is found again when osk_quest_item_taken picks it up. */
+void osk_quest_item_left(OskQuestSys *qs, u32 base, s32 count, u32 container);
+/* Does `container` hold a quest object of a running quest (an alias with the Quest Object flag) whose base is `base`? Such
+ * an item can't be dropped, stored, sold or given away. */
+int osk_quest_item_is_quest_object(OskQuestSys *qs, u32 container, u32 base);
 
 /* Game clock <-> GameHour / GameDay / GameMonth / GameYear / GameDaysPassed globals and GetCurrentGameTime.
  * *game_days = days passed (day + hour / 24, the env clock). If scripts wrote GameHour or GameDaysPassed since the
@@ -1208,7 +1221,7 @@ int osk_quest_ignores_combat(OskQuestSys *qs, u32 actor);
 int osk_quest_actor_restrained(const OskQuestSys *qs, u32 actor);
 /* Actor.SetOutfit override (sleep_outfit = 0 default / 1 sleep); 0 = none / record default. */
 u32 osk_quest_actor_outfit(const OskQuestSys *qs, u32 actor, int sleep_outfit);
-/* It fought somebody, and not the player any more: a script stopped the fight. */
+/* A script stopped its fight (a fight that ended by itself does not count), and it has begun no other since. */
 int osk_quest_combat_stopped(OskQuestSys *qs, u32 actor);
 /* What `actor` has at the player's level, and in its encounter zone (quest_level.c): the levelled list's entry for it, with
  * its health, magicka, stamina and skills. npc: what it looks like, as above. Ask when it is met: from then on its zone keeps

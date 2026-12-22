@@ -1,4 +1,4 @@
-// Scenario 6: the menus over the running game. When it saves by itself, as TESV.exe does; that no menu, box or
+// Scenario 9: the menus over the running game. When it saves by itself, as TESV.exe does; that no menu, box or
 // conversation, in any order, leaves the player stuck.
 #include "ingame_harness.h"
 
