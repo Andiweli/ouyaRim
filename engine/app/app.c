@@ -1692,7 +1692,9 @@ static int travel_switch(const Travel *d) {
     return 1;
 }
 
+static void mount_left(void);
 static void travel_begin_ex(const Travel *d, f32 fade_out_s, f32 fade_wait_s, f32 fade_in_s) {
+    mount_left();
     DR.dest = *d;
     DR.save_on_arrival = 0; /* (a door or fast travel sets it after this) */
     DR.phase = OSK_APP_TRANSITION_FADE_OUT;
@@ -10060,7 +10062,8 @@ static void script_state_reset(void) { /* a new game or a loaded one: nothing wa
 }
 
 static void script_gift_given(void *user, u32 target, u32 item, s32 count, s32 value) {
-    (void)user; (void)target; (void)item; (void)count;
+    (void)user;
+    osk_inv_left(item, count, target);
     s_gift.value += value;
 }
 static int script_gift_menu(u32 ref, u32 filter, u32 bits, const f32 *f, u32 nf) {
@@ -11117,7 +11120,7 @@ static int items_q_remove_all(void *u, u32 container, u32 transfer_to, int remov
     OskInventory *to = tb && osk_items_is_container(tb) ? osk_loot_open(transfer_to, tb, OSK_CONT_KIND_CONTAINER) : NULL;
     u32 removed = 0, kept = 0;
     for (int i = (int)inv->n - 1; i >= 0; i--) {
-        if ((inv->s[i].flags & OSK_INVF_QUEST) && !remove_quest) continue;
+        if (!remove_quest && osk_inv_quest_item(&inv->s[i])) continue;
         const s32 n = inv->s[i].count;
         const s32 moved = to ? osk_inv_transfer(inv, (u32)i, n, to, 0) : 0;
         kept += (u32)(moved > 0 ? moved : 0);
@@ -11473,11 +11476,20 @@ static void app_on_pickpocket(u32 target_ref, int success, u32 item_form, s32 co
     if (tc && !(tc->flags & OSK_CBT_F_DEAD)) cb_angers(tc);
 }
 
+/* sold, given or dropped (to 0): the quests hear of it */
+static void app_item_left(u32 form, s32 count, u32 to) {
+    osk_quest_item_left(osk_quest_app_sys(), osk_item_base(form), count, to);
+    OSK_LOGI("items: %08x x%d left the player, to %08x", (unsigned)form, (int)count, (unsigned)to);
+}
+static int app_quest_item(u32 base) { return osk_quest_item_is_quest_object(osk_quest_app_sys(), OSK_FORM_PLAYER, base); }
+
 static void items_init(void) {
     memset(&IT, 0, sizeof IT);
     osk_loot_set_extra(loot_extra);
     osk_loot_set_global_fn(app_loot_global);
     osk_inv_set_perk_fn(osk_app_has_perk);
+    osk_inv_set_quest_item_fn(app_quest_item);
+    osk_inv_set_left_fn(app_item_left);
     osk_inv_set_skill_fn(app_skill_value);
     osk_inv_set_charge_fn(osk_quest_app_enchant_amount);
     app_magic_set_soul_capture_fn(osk_inv_soul_trap_capture);
@@ -11603,8 +11615,8 @@ static int take_item(const OskWorldItemTarget *t, const char *name) {
             app_crime_report_witnessed(app_current_hold(), OSK_CRIME_THEFT, val, 0u);
         }
     }
-    if (t->type == OSK_WTARGET_ITEM && osk_quest_app_sys())
-        started = osk_quest_item_taken(osk_quest_app_sys(), t->ref, t->base, n, 0, t->owned ? 1 : 4); /* T-QUEST2: + OnContainerChanged / OnItemAdded */
+    if (osk_quest_app_sys()) /* (a dropped pile too: ref 0) */
+        started = osk_quest_item_taken(osk_quest_app_sys(), t->type == OSK_WTARGET_ITEM ? t->ref : 0, t->base, n, 0, t->owned ? 1 : 4); /* T-QUEST2: + OnContainerChanged / OnItemAdded */
     OSK_LOGI("items: took %s x%d (ref %08x base %08x) in %u us, %u quests started; carrying %u stacks %.1f weight",
              name, (int)n, (unsigned)t->ref, (unsigned)t->base, us, started, (unsigned)osk_inv_player()->n,
              (double)osk_inv_weight(osk_inv_player()));
@@ -12765,7 +12777,16 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     return OSK_OK;
 }
 
+/* Taken elsewhere on horseback (a script's MoveTo, jail, a map marker): off the horse first, it stays where it is. */
+static void mount_left(void) {
+    if (!s_mount.active) return;
+    const u32 href = s_mount.horse_ref;
+    osk_mount_exit(&s_mount, NULL);
+    if (s_mount_prev_cam == OSK_CAMERA_FIRST) A.camera.mode = OSK_CAMERA_FIRST;
+    if (href) osk_actors_set_directive(href, NULL);
+}
 void osk_app_teleport(const f32 pos[3], f32 heading) {
+    mount_left();
     f32 p[3] = {pos[0], pos[1], pos[2]};
     A.snap_pending = p[2] <= -1e9f;
     if (A.snap_pending) p[2] = 0.f;
@@ -12998,11 +13019,7 @@ OskResult osk_app_fast_travel(u32 world, const f32 pos[3], f32 heading) {
         osk_app_message("You cannot fast travel from this location.");
         return OSK_ERR_NOT_FOUND;
     }
-    if (s_mount.active) {
-        const u32 href = s_mount.horse_ref;
-        osk_mount_exit(&s_mount, NULL);
-        if (href) osk_actors_set_directive(href, NULL);
-    }
+    mount_left();
     osk_mount_fast_travel_transfer(&s_mount, pos, heading);
     travel_begin_ex(&d, FAST_TRAVEL_FADE_S, 0.f, FAST_TRAVEL_FADE_S);
     DR.save_on_arrival = OSK_AUTOSAVE_TRAVEL;

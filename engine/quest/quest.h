@@ -804,6 +804,14 @@ u32 osk_quest_actor_killed(OskQuestSys *qs, u32 victim, u32 killer);
 /* who killed a ref lately (the last 16 kills with a killer); 0 if not known */
 u32 osk_quest_ref_killer(u32 victim);
 
+/* The player gave away or sold `count` of `base` (the menu has moved it already), or dropped it (container 0):
+ * OnContainerChanged, OnItemRemoved, OnItemAdded, and for a drop the 'REMP' story event (its kind 4, as WIRemoveItem01
+ * asks for). The reference a dropped item was is found again when osk_quest_item_taken picks it up. */
+void osk_quest_item_left(OskQuestSys *qs, u32 base, s32 count, u32 container);
+/* Does `container` hold a quest object of a running quest (an alias with the Quest Object flag) whose base is `base`? Such
+ * an item can't be dropped, stored, sold or given away. */
+int osk_quest_item_is_quest_object(OskQuestSys *qs, u32 container, u32 base);
+
 /* Game clock <-> GameHour / GameDay / GameMonth / GameYear / GameDaysPassed globals and GetCurrentGameTime.
  * *game_days = days passed (day + hour / 24, the env clock). If scripts wrote GameHour or GameDaysPassed since the
  * last call, *game_days receives the time they asked for and 1 is returned (the caller moves its clock); otherwise
