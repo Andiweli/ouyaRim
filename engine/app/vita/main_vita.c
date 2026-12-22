@@ -52,6 +52,7 @@
 #include "dialogue/dialogue.h"
 #include "chargen/chargen.h"
 #include "app/app_skills.h"
+#include "game/settings.h"
 #include "game/skills.h"
 #include "game/stats.h"
 #include "gfx/gfx.h"
@@ -113,7 +114,7 @@ static void sky_text(int x, int y, u32 rgba, const char *s) {
         osk_gfx_debug_text(x, y, rgba, "%s", s);
 }
 
-static void ui_text(void *user, int x, int y, u32 rgba, const char *s) {
+static void draw_ui_text(void *user, int x, int y, u32 rgba, const char *s) {
     (void)user;
     sky_text(x, y, rgba, s);
 }
@@ -2223,7 +2224,7 @@ int main(void) {
         if (osk_ui_model_alone()) fade = 0.f;
         osk_gfx_fade(fade);
         osk_gfx_overlay(osk_ui_screen() == OSK_UI_NONE && !osk_ui_model_alone() ? F->overlay : NULL);
-        OskUiDraw ud = {ui_text, NULL};
+        OskUiDraw ud = {draw_ui_text, NULL};
         if (osk_console_is_open()) {
             osk_console_draw(&ud);
         } else if (RM.open) {
