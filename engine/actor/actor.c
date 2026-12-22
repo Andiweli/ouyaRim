@@ -5351,7 +5351,7 @@ static void anim_job(void *arg) {
             actor_world(a, a->model_w);
             a->model_t = G.clock;
 #ifndef OSK_VITA
-            static int jerk_on = -1;
+            static _Atomic int jerk_on = -1; /* (several anim jobs) */
             if (jerk_on < 0) jerk_on = getenv("OSK_JERK") != NULL;
             if (jerk_on) jerk_report(a, S, of);
 #endif

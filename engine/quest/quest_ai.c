@@ -1767,7 +1767,7 @@ int osk_quest_dynamic_thing(const OskQuestSys *qs, u32 ref, u32 world, u32 cell,
 }
 u32 osk_quest_dynamic_things(const OskQuestSys *qs, const f32 pos[3], u32 world, u32 cell, f32 range, u32 *at, OskQuestThing *out, u32 cap) {
     u32 n = 0;
-    const u32 first = qs && at && *at < qs->ref_cap ? *at : 0, last = !qs ? 0 : at ? first + qs->ref_cap / 16u : qs->ref_cap;
+    const u32 first = qs && at && *at < qs->ref_cap ? *at : 0, last = !qs ? 0 : at && qs->ref_cap - first > qs->ref_cap / 16u ? first + qs->ref_cap / 16u : qs->ref_cap; /* (a step begun before the table grew does not end at its end) */
     if (at) *at = last;
     for (u32 i = first; i < last && n < cap; i++) {
         const RefState *r = &qs->refs[i];
