@@ -14014,6 +14014,7 @@ static int bot_turns_back(const f32 end[3], f32 away) {
     BOT.n = 0;
     return 1;
 }
+static f32 s_bot_detour_t;
 static void bot_frame(f32 dt) {
     static int init;
     if (!init) {
@@ -14241,6 +14242,39 @@ static void bot_frame(f32 dt) {
                 memset(&BOT.t, 0, sizeof BOT.t);
                 BOT.t.quest = 0x0003372Bu, BOT.t.cell = DR.interior_cell, BOT.t.in_player_space = 1, BOT.have = 1;
                 memcpy(BOT.t.pos, tp, sizeof tp);
+            }
+        }
+        { /* he stands at bars that something far off opens: he goes there and uses it, as a player must (Blackreach's tower
+           * before the lift to the Elder Scroll: the lever stands 600 units up on its other side, MQ205 80) */
+            static u32 lever, last;
+            static f32 lp[3], lever_t, again_t;
+            static f32 lpts[OSK_NAV_MAX_PATH][3];
+            again_t -= 1.f;
+            if (MQ.on && BOT.have && !lever && BOT.stuck_t >= 2.f) {
+                const OskWorldCell *cells[64];
+                const u32 nc = osk_world_ready_cells(cells, 64);
+                for (u32 c = 0; c < nc && !lever; c++)
+                    for (u32 i = 0; i < cells[c]->ref_count && !lever; i++) {
+                        const OskCellRef *r = &cells[c]->refs[i];
+                        if (!(r->flags & OSK_REFF_ACTIVATOR) || hypotf(r->pos[0] - A.player.pos[0], r->pos[1] - A.player.pos[1]) > 90.f || fabsf(r->pos[2] - A.player.pos[2]) > 200.f) continue;
+                        const u32 o = osk_quest_opener_of(qs, r->form_id, A.player.pos, 4000.f, lp);
+                        if (!o || (o == last && again_t > 0.f) || !osk_nav_find_path(A.player.pos, lp, lpts, OSK_NAV_MAX_PATH)) continue;
+                        lever = o, lever_t = 0.f, BOT.n = 0;
+                        OSK_LOGI("mq: gate %08x: to %08x, which opens it (%.0f away)", (unsigned)r->form_id, (unsigned)o, (double)hypotf(lp[0] - A.player.pos[0], lp[1] - A.player.pos[1]));
+                    }
+            }
+            if (lever && BOT.have) {
+                s_mq_nearer_t = 0.f, s_bot_detour_t = 25.f; /* (there and back is not lost) */
+                if (hypotf(lp[0] - A.player.pos[0], lp[1] - A.player.pos[1]) < 130.f && fabsf(lp[2] - A.player.pos[2]) < 150.f) {
+                    OSK_LOGI("mq: uses %08x", (unsigned)lever);
+                    osk_quest_activate(qs, lever, 0x14u);
+                    last = lever, again_t = 120.f, lever = 0, BOT.n = 0;
+                } else if ((lever_t += 1.f) > 180.f) last = lever, again_t = 120.f, lever = 0;
+                else {
+                    memset(&BOT.t, 0, sizeof BOT.t);
+                    BOT.t.quest = 0x0003372Bu, BOT.t.cell = DR.interior ? DR.interior_cell : 0, BOT.t.world = DR.interior ? 0 : DR.cur_world, BOT.t.in_player_space = 1;
+                    memcpy(BOT.t.pos, lp, sizeof lp);
+                }
             }
         }
         { /* no nearer for a while inside: a puzzle in the way is solved as a player solves it, a part at a time (Skuldafn's
@@ -14697,6 +14731,7 @@ static void bot_frame(f32 dt) {
     const u32 sp_now = DR.interior ? DR.interior_cell : DR.cur_world;
     if (sp_now != way_sp) have_way = 0, way_sp = sp_now; /* (another place: its own way) */
     if (BOT.n) memcpy(way, BOT.pts[BOT.n > 3 ? 3 : BOT.n - 1], 12), have_way = 1;
+    if (s_bot_detour_t > 0.f) s_bot_detour_t -= dt, was_t = 0.f, was[0] = A.player.pos[0], was[1] = A.player.pos[1];
     if ((was_t += dt) > 25.f) { /* no further than 25 s ago: set down where the way goes on */
         const f32 wx = was[0] - A.player.pos[0], wy = was[1] - A.player.pos[1];
         const f32 gx = BOT.t.pos[0] - A.player.pos[0], gy = BOT.t.pos[1] - A.player.pos[1];
