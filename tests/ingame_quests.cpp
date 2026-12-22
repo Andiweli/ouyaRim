@@ -75,6 +75,7 @@ static void opening() {
     IG_CHECK(close_frames * 10 <= seen, "they stand apart (in %d of %d looks two were within 14 units; closest %.0f: %08X, %08X)", close_frames, seen, (double)closest, pair[0], pair[1]);
     IG_CHECK(ig_race_menus() == menus + 1, "the race menu is asked for once (%d)", ig_race_menus() - menus);
     IG_CHECK(stage(MQ101) >= 160, "the scenes go on by themselves, through the block and the dragon's attack (stage %d after %.0f s, at most %.0f s in one stage)", (int)stage(MQ101), (double)i * IG_DT, (double)longest);
+    ig_until(300, [] { return !objective().empty(); }); // (it comes a moment after the stage)
     IG_CHECK(objective() == "Make your way to the Keep", "the first objective (\"%s\")", objective().c_str());
     ig_note("the slowest frame of the opening: %.0f ms", slowest);
     ig_budget("the opening");
