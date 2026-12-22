@@ -1126,7 +1126,17 @@ int main(int argc, char **argv) {
         }
         if (s_script_walks) in.ly = 1.f;
         const u64 frame_t = osk_time_us();
+        static int ffwd = -1; /* OSK_FFWD=N: N - 1 frames nobody sees before each, as the Vita's ffwd.txt does */
+        if (ffwd < 0) ffwd = getenv("OSK_FFWD") ? atoi(getenv("OSK_FFWD")) : 1;
+        for (int k = 1; k < ffwd && F && F->transition == OSK_APP_TRANSITION_NONE && !osk_app_is_paused(); k++) {
+            OskInput again = in;
+            again.pressed = 0;
+            osk_app_undrawn(1);
+            F = osk_app_frame(&again, dt);
+            osk_app_undrawn(0);
+        }
         F = osk_app_frame(&in, dt);
+        if (ffwd > 1 && f % 60 == 59) printf("ffwd: picture %d, %u refs fading\n", f, (unsigned)osk_world_stats()->refs_fading);
         map_tick(F);
         soak_frame(F, dt, (u32)(osk_time_us() - frame_t));
         pace_frame((u32)f, dt);
