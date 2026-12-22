@@ -802,12 +802,16 @@ static void console() {
     IG_CHECK(obj[0], "with an objective: \"%s\"", obj);
 }
 
+void ig_gate(const std::string &data) { // (its own game: once anybody has come through, the guard has nothing to ask)
+    if (!ig_boot(data, IG_TAMRIEL, {23260.f, -44476.f, -8.f}, 2.3f, 12.f)) { IG_CHECK(false, "the game starts in Riverwood"); return; }
+    city_gate();
+    ig_shutdown();
+}
 void ig_town(const std::string &data) {
     if (!ig_boot(data, IG_TAMRIEL, {23260.f, -44476.f, -8.f}, 2.3f, 12.f)) { IG_CHECK(false, "the game starts in Riverwood"); return; }
     if (const char *only = std::getenv("OSK_INGAME_ONLY")) // one part by itself, while working on it
         if (!std::strcmp(only, "law")) { law(); ig_shutdown(); return; }
         else if (!std::strcmp(only, "riften")) { barred_house(); esbern(); ig_shutdown(); return; }
-        else if (!std::strcmp(only, "gate")) { city_gate(); ig_shutdown(); return; }
     street_and_doors();
     if (ig_frame()->location_form == INN) {
         talk();
@@ -829,7 +833,6 @@ void ig_town(const std::string &data) {
     wait_and_sleep();
     law();
     enchant();
-    city_gate();
     elsewhere();
     barred_house();
     console();
