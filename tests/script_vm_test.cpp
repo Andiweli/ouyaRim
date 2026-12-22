@@ -396,6 +396,27 @@ static std::vector<Obj> make_scripts() {
         o.states.push_back(d);
         v.push_back(o);
     }
+    {  // a puzzle's part: its load event takes a while and puts it into the state where it can be used
+        Obj o;
+        o.name = "LoadsScript";
+        o.parent = "TestScript";
+        State d;
+        Fn f;
+        f.name = "OnLoad";
+        f.code = {call(CALLSTATIC, {I("utility"), I("Wait"), I("::NoneVar")}, {F(1.0f)}),
+                  call(CALLMETHOD, {I("GotoState"), I("self"), I("::NoneVar")}, {S("ready")})};
+        d.fns.push_back(f);
+        o.states.push_back(d);
+        State ready;
+        ready.name = "ready";
+        Fn use;
+        use.name = "OnActivate";
+        use.params = {{"ObjectReference", "akActionRef"}};
+        use.code = {report(N(7))};
+        ready.fns.push_back(use);
+        o.states.push_back(ready);
+        v.push_back(o);
+    }
     return v;
 }
 
@@ -888,10 +909,34 @@ static void test_many_timers() {
     }
 }
 
+// What is touched for the first time gets its load event only then: the touch waits until that is through, others do not
+// wait for it, and a load event that never ends holds it 5 s, no longer.
+static void test_use_waits_for_load() {
+    Env e;
+    CHECK(setup(e));
+    const OskScriptInst in = osk_script_instance_create(e.vm, 0x7000, 0, nm(e, "LoadsScript")), other = osk_script_instance_create(e.vm, 0x7001, 0, nm(e, "LoadsScript"));
+    CHECK(in && other);
+    OskScriptValue who = osk_script_obj(0x14, 0);
+    CHECK(osk_script_send_event_to(e.vm, in, nm(e, "OnLoad"), nullptr, 0) == OSK_OK);
+    for (int k = 0; k < 2; k++) CHECK(osk_script_send_event_to(e.vm, in, nm(e, "OnActivate"), &who, 1) == OSK_OK);
+    CHECK(osk_script_send_event_to(e.vm, other, nm(e, "OnLoad"), nullptr, 0) == OSK_OK);
+    osk_script_run(e.vm, 0, 0, 0);
+    osk_script_run(e.vm, 0.5f, 0, 0);
+    CHECK(e.reports.empty());
+    std::vector<u8> save(1 << 20); // saved while they wait: they are not lost
+    const u32 n = osk_script_save(e.vm, save.data(), (u32)save.size());
+    osk_script_run(e.vm, 0.6f, 0, 0);
+    osk_script_run(e.vm, 0, 0, 0);
+    CHECK(osk_script_instance_state(e.vm, in) == nm(e, "ready") && osk_script_instance_state(e.vm, other) == nm(e, "ready"));
+    CHECK(e.reports.size() == 2);
+    CHECK(n && osk_script_load(e.vm, save.data(), n) == OSK_OK);
+    osk_script_vm_destroy(e.vm);
+}
+
 // T-P4: async class loading. Engine calls on an object whose classes are loading queue in order (attach -> OnInit ->
 // stage fragment) and run once the whole parent chain has arrived; a thread whose instruction needs a missing class
 // is suspended and re-runs it; a save flushes the queue with synchronous loads.
-static std::vector<u8> make_bindings(Env &e, u32 form) {
+static std::vector<u8> make_bindings(Env &e, u32 form, const char *cls = "ChildScript") {
     struct {
         OskScrBindHeader h;
         OskScrBindForm f;
@@ -909,14 +954,41 @@ static std::vector<u8> make_bindings(Env &e, u32 form) {
     b.f.attach_off = offsetof(decltype(b), a);
     b.f.frag_count = 1;
     b.f.frag_off = offsetof(decltype(b), g);
-    b.a.class_name = nm(e, "ChildScript");
+    b.a.class_name = nm(e, cls);
     b.g.kind = OSK_SCR_FK_STAGE;
     b.g.index = 10;
-    b.g.class_name = nm(e, "ChildScript");
+    b.g.class_name = nm(e, cls);
     b.g.func_name = nm(e, "Bump");
     std::vector<u8> v(sizeof b);
     std::memcpy(v.data(), &b, sizeof b);
     return v;
+}
+
+// Two quests' stages set one after the other: the second's script is there, the first's still on the card. They begin in the
+// order they were set (MQ102A 10 names the friend that MQ102 14 sends out of Helgen's cave).
+static void test_stage_order() {
+    g_arrived.clear();
+    g_requested.clear();
+    Env e;
+    CHECK(setup(e, 4 << 20, true));
+    for (const char *c : {"ChildScript", "TestScript", "ObjectReference", "Form"}) g_arrived.insert(nm(e, c));
+    osk_script_set_async_classes(e.vm, 1);
+    auto first = make_bindings(e, 0x2000, "NoneScript"), second = make_bindings(e, 0x2100);
+    CHECK(osk_script_attach_bound(e.vm, second.data(), 0x2100) == 1);
+    CHECK(osk_script_run_fragment(e.vm, first.data(), 0x2000, OSK_SCR_FK_STAGE, 10) == OSK_SCRIPT_STACK_DEFERRED);
+    CHECK(osk_script_run_fragment(e.vm, second.data(), 0x2100, OSK_SCR_FK_STAGE, 10) == OSK_SCRIPT_STACK_DEFERRED);
+    const OskScriptInst in = osk_script_instance_find(e.vm, 0x2100, 0, nm(e, "ChildScript"));
+    CHECK(in != 0);
+    osk_script_run(e.vm, 0.f, 0, 0);
+    CHECK(var_i(e, in, "::Count_var") != 7); // not past the first
+    OskScriptStats st;
+    osk_script_stats(e.vm, &st);
+    CHECK(st.deferred_now == 2);
+    arrive();
+    for (int k = 0; k < 3; k++) osk_script_run(e.vm, 0.f, 0, 0);
+    CHECK(var_i(e, in, "::Count_var") == 7);
+    osk_script_stats(e.vm, &st);
+    CHECK(st.deferred_now == 0);
 }
 
 static void test_async_classes() {
@@ -1658,8 +1730,10 @@ int main() {
     test_threads(e);
     test_parity(e);
     test_async_classes();
+    test_stage_order();
     test_many_instances();
     test_many_timers();
+    test_use_waits_for_load();
     test_long_events();
     test_bound_setters();
     test_none_from_data();

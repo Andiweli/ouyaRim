@@ -241,6 +241,7 @@ static u32 rm_buttons(u32 b) {
     return o;
 }
 
+static u32 s_ffwd; /* ffwd.txt N, with bot.txt: N steps of 1/30 s of game for every picture (a main-quest run in a fraction of its time) */
 static int s_mq_run; /* bot.txt "mq": the run ends with the main quest (or intro_s), not with MQ101/MQ102 */
 static int s_intro_test; /* ux0:data/opensk/intro.txt: boot into New Game, race menu accepted after 5 s */
 
@@ -965,7 +966,7 @@ static struct { int on; f32 pos[3], yaw, pitch, hour; unsigned weather; u32 sett
  * stop needs no world= (it travels there from an interior, or moves the player under the camera). The pictures of stop S
  * are taken A, B, ... frames after it settled (default 90) as shot_7SSKK.bmp (S from 0, K the picture), and the log says
  * "capture tour: stop S (NAME) shot K -> FILE". The run ends after the last stop. */
-#define CAP_STOPS_MAX 48
+#define CAP_STOPS_MAX 96
 #define CAP_SHOTS_MAX 6
 typedef struct { f32 pos[3], yaw, pitch, hour; unsigned weather; u32 cell, world; u16 shots[CAP_SHOTS_MAX]; u8 nshots, zrel; char name[24]; } CapStop;
 static struct { CapStop s[CAP_STOPS_MAX]; u32 n, at, start, done; } CAPT;
@@ -1105,7 +1106,8 @@ static void capture_travel(const OskAppFrame *F) {
         return;
     }
     if (CAP.travel) return;
-    f32 pos[3] = {CAP.pos[0], CAP.pos[1], CAP.play ? CAP.pos[2] : 0.f};
+    const int zrel = CAPT.n && CAPT.s[CAPT.at].zrel;
+    f32 pos[3] = {CAP.pos[0], CAP.pos[1], CAP.play ? CAP.pos[2] : CAP.world && !zrel ? CAP.pos[2] - 100.f : 0.f};
     OskResult r = osk_app_travel(CAP.cell ? 0 : CAP.world, CAP.cell, pos, CAP.yaw);
     CAP.travel = 1;
     OSK_LOGI("capture: travel to %s %08x (%s)", CAP.cell ? "cell" : "world", (unsigned)(CAP.cell ? CAP.cell : CAP.world),
@@ -1804,6 +1806,12 @@ int main(void) {
             }
             fclose(t);
             osk_app_set_bot(1); /* the test player follows the quest */
+            if ((t = fopen("ux0:data/opensk/ffwd.txt", "r"))) {
+                unsigned n = 0;
+                if (fscanf(t, "%u", &n) == 1 && n > 1u) s_ffwd = n < 32u ? n : 32u;
+                fclose(t);
+                OSK_LOGI("ffwd.txt: %u steps of game a picture (frame times mean nothing)", (unsigned)s_ffwd);
+            }
         }
         if ((t = fopen("ux0:data/opensk/watch.txt", "r"))) { /* "32DB7 5": a picture of that actor every 5 seconds */
             unsigned ref = 0;
@@ -1922,6 +1930,8 @@ int main(void) {
                 carry = 0.f;
             }
         }
+
+        if (s_ffwd) dt = 1.f / 30.f;
 
         /* T-RT: menus, loading and captures use gfx / the world outside osk_app_frame: serial frames
          * (RaceMenu only reads/writes CPU UI state in rm_frame and syncs via osk_gfx_rt_record before rm_draw). */
@@ -2180,6 +2190,13 @@ int main(void) {
                 if (map && mv.local) s_under_local = osk_gfx_local_map_under(&map->view, (OskDrawList *)&map->draws);
             }
         } else {
+            /* fast forward: the steps between two pictures, while nothing waits for the screens below */
+            for (u32 k = 1; k < s_ffwd && F && F->transition == OSK_APP_TRANSITION_NONE && !osk_ui_active() && !osk_app_is_paused(); k++) {
+                OskInput again = in;
+                again.pressed = 0;
+                F = osk_app_frame(&again, dt);
+                if (intro_test && AUTO.intro_load_ready) AUTO.intro_t += dt;
+            }
             F = osk_app_frame(&in, dt);
             if (F && F->hidden != app_hidden) { /* console: tws, tll, tt, ts */
                 app_hidden = F->hidden;
@@ -2413,6 +2430,12 @@ int main(void) {
             if (frame > 60 && (!CAPT.n || (frame > CAPT.start + 30 && (!osk_app_ground_pending() || frame > CAPT.start + 600))) && (!(CAP.cell || CAP.world) || CAP.travel == 2) && ws->res && !ws->res->pending && !ws->res->in_flight && !ws->pending_cell_requests &&
                 !ws->cells_detail_queued) {
                 CAP.settled = frame;
+            } else if (CAPT.n && !CAPT.done && frame > CAPT.start + 1500) { /* one place that never comes to rest does not hold up the tour */
+                CAP.settled = frame;
+                OSK_LOGW("capture tour: stop %u not at rest after 25 s (travel %u, %u waiting, %u read, %u cells)", (unsigned)CAPT.at, (unsigned)CAP.travel,
+                         ws->res ? (unsigned)ws->res->pending : 0u, ws->res ? (unsigned)ws->res->in_flight : 0u, (unsigned)ws->pending_cell_requests);
+            }
+            if (CAP.settled) {
                 OSK_LOGI("capture: settled at frame %u", (unsigned)frame);
                 OSK_LOGI("%s", osk_app_hud_text());
             }

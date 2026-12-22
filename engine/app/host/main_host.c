@@ -29,10 +29,12 @@
  *   --people LEVELS FILE   who every placed actor is at these player levels (1,12,35), as CSV: level, ref, ACHR.npc, dressed,
  *                 base, entry, traits, stats, inventory, name source, its level, name, weapon, shield, ammunition, slots,
  *                 worn ARMAs, loot; then exits
+ * OSK_REACH="PLACE X Y Z GX GY GZ [doors]": could a player with a controller get from there to there? (host/reach.h)
  * OSK_SOAK="DIR [every=S burst=N health=S seed=N]": random saves and loads, compared, and memory lines (host/soak.h).
  * Benchmark routes: OSK_ROUTE=file [OSK_ROUTE_OUT=dir] [OSK_ROUTE_ONLY=name] osk-sim ... (route.h,
  * scripts/bench_slice.sh); the run then lasts until the routes finish.
  * Timings are HOST numbers (Mac), not Vita. */
+#include "app/host/reach.h"
 #include "app/host/soak.h"
 #include "app/host/ui_shots.h"
 #include "app/app.h"
@@ -67,6 +69,7 @@
 #include "mock_submit.h"
 #include "occ_oracle.h"
 #include "vcache_stats.h"
+#include "gfx/gxmcheck/gxc_sim.h"
 #include "world/world.h"
 #include "asset/pak.h"
 
@@ -658,6 +661,7 @@ static int save_test(const char *dir, int realtime, int frames) {
 }
 
 static u32 soak_save(u8 **image) { *image = g_save_buf; return save_now(); }
+static const OskAppFrame *reach_step(void) { const OskInput none = {0}; return step(&none, 0); }
 static int soak_load(const char *path) { return load_file(path, 0); }
 
 /* OSK_SIM_SCRIPT=<file>: a played scene without a player at the stick, one step a line, done in order:
@@ -984,10 +988,12 @@ int main(int argc, char **argv) {
     osk_route_set_quality(q.name, q.frame_budget_ms, q.frame_dt);
     mock_submit_set_quality(q.mesh_lod_px, q.gov_budget_ms, q.gov_base_ms, q.gov_max_px, q.gov_lod_max);
     g_frame_dt = q.frame_dt;
+    if (gxs_init(&cfg, &q)) return 1; /* osk-sim-gxm: the real renderer, checked (engine/gfx/gxmcheck) */
     if (osk_app_init(&cfg) != OSK_OK) { fprintf(stderr, "init failed\n"); return save_test_dir ? 77 : 1; } /* 77 = ctest skip */
     osk_ui_map_load(data);
     if (people_levels) return people_census(people_levels, people_file);
     mock_submit_set_actor_lod(osk_app_actor_lod_px());
+    gxs_start(data);
 
     g_save_buf = (u8 *)malloc(SAVE_CAP);
     if (save_test_dir) {
@@ -1025,6 +1031,7 @@ int main(int argc, char **argv) {
     f32 race_open_t = 0.f;
     int sim_rm_open = 0;
 
+    if (getenv("OSK_REACH")) return reach_run(getenv("OSK_REACH"), reach_step);
     const SoakHost soak = {soak_save, soak_load};
     soak_init(&soak);
     u64 t0 = osk_time_us();
@@ -1243,6 +1250,7 @@ int main(int argc, char **argv) {
         vcs_frame(&F->view);
         mock_submit_set_view(&F->view);
         mock_submit_frame(&F->draws, &ms_last);
+        gxs_frame(F, (u32)f);
         osk_route_set_host_submit(ms_last.draws, ms_last.triangles, &ms_last.gov); /* T-SPIKE route columns */
         osk_route_set_host_blocks(ms_last.blk_builds, ms_last.inst_draws, ms_last.inst_items); /* T-V3b / T-M2 */
         osk_route_set_host_gpu_kb(hgp_used_kb()); /* T-VMEM */
@@ -1413,5 +1421,5 @@ int main(int argc, char **argv) {
     }
     osk_app_shutdown();
     free(g_save_buf);
-    return 0;
+    return gxs_finish();
 }

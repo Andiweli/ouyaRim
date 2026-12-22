@@ -34,7 +34,7 @@ if(VITA)
 else()
   # T-E6: host/vcache_stats.cpp (OSK_VCACHE_STATS=out.json) simulates post-transform caches with meshoptimizer.
   file(GLOB app_meshopt CONFIGURE_DEPENDS ${OSK_ROOT}/third_party/meshoptimizer/src/*.cpp)
-  add_executable(osk-sim ${app_common} ${CMAKE_CURRENT_SOURCE_DIR}/host/main_host.c ${CMAKE_CURRENT_SOURCE_DIR}/host/soak.c ${CMAKE_CURRENT_SOURCE_DIR}/host/mock_submit.c
+  add_executable(osk-sim ${app_common} ${CMAKE_CURRENT_SOURCE_DIR}/host/main_host.c ${CMAKE_CURRENT_SOURCE_DIR}/host/soak.c ${CMAKE_CURRENT_SOURCE_DIR}/host/reach.c ${CMAKE_CURRENT_SOURCE_DIR}/host/mock_submit.c
     ${CMAKE_CURRENT_SOURCE_DIR}/host/occ_oracle.c ${CMAKE_CURRENT_SOURCE_DIR}/host/gpu_pools.c ${OSK_ROOT}/engine/gfx/gfx_alloc.c
     ${OSK_ROOT}/engine/gfx/gfx_cpuskin.c ${CMAKE_CURRENT_SOURCE_DIR}/host/vcache_stats.cpp ${CMAKE_CURRENT_SOURCE_DIR}/host/ui_shots.cpp ${app_meshopt})
   target_include_directories(osk-sim PRIVATE ${OSK_ROOT}/third_party/meshoptimizer/src ${OSK_ROOT}/tools ${OSK_ROOT}/tools/oskc)
@@ -42,4 +42,14 @@ else()
   target_link_libraries(osk-sim PRIVATE ZLIB::ZLIB)
   add_dependencies(osk-sim osk_build_id)
   target_link_libraries(osk-sim PRIVATE osk_ui osk_swf osk_chargen osk_inventory osk_save osk_actor osk_anim osk_dialogue osk_quest osk_script osk_magic osk_game osk_combat osk_hud osk_env osk_audio osk_grass osk_fx osk_world osk_asset osk_platform osk_core m)
+  if(OSK_GXMCHECK) # the same program with the real renderer on a checking SceGxm (engine/gfx/gxmcheck)
+    get_target_property(_sim_src osk-sim SOURCES)
+    get_target_property(_sim_inc osk-sim INCLUDE_DIRECTORIES)
+    get_target_property(_sim_lib osk-sim LINK_LIBRARIES)
+    add_executable(osk-sim-gxm ${_sim_src} ${OSK_ROOT}/engine/gfx/gxmcheck/gxc_sim.c)
+    target_include_directories(osk-sim-gxm PRIVATE ${_sim_inc})
+    target_compile_definitions(osk-sim-gxm PRIVATE OSK_GXMCHECK=1)
+    target_link_libraries(osk-sim-gxm PRIVATE osk_gxmcheck ${_sim_lib})
+    add_dependencies(osk-sim-gxm osk_build_id)
+  endif()
 endif()
