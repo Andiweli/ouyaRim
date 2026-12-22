@@ -78,8 +78,10 @@ OPTIONAL_STAGES = ["pvs"]
 #   env v2 (skyfx.osk: the weathers' sky models, auroras and Sovngarde's sky, and the rain / snow textures).
 #   collision v5 / doors v5 / physics v5 (convex shapes: a hull of n points has at most 2n - 4 triangles; an altar had 12,444).
 #   occmesh v3 (made from the meshes and cells above: its converter is the same, its file is not).
-STAGE_FORMAT = {"env": 2, "records": 10, "scripts": 3, "doors": 5, "questai": 5, "actors": 7, "player": 4, "meshes": 4, "world": 3,
-                "world2": 3, "lodblk": 2, "anims": 4, "collision": 5, "effects": 5, "ui": 3, "audio": 4, "voices": 3,
+#   meshes v5 / effects v5 (a forge at rest: glowing coals and a steady trickle of sparks).
+#   effects v6 (magicfx.osk: the table and the missing models of what scripts and quests place).
+STAGE_FORMAT = {"env": 2, "records": 10, "scripts": 3, "doors": 5, "questai": 5, "actors": 7, "player": 4, "meshes": 5, "world": 3,
+                "world2": 3, "lodblk": 2, "anims": 4, "collision": 5, "effects": 6, "ui": 3, "audio": 4, "voices": 3,
                 "occmesh": 3, "physics": 5}
 
 

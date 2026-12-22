@@ -1,4 +1,4 @@
-// Scenario 6: things a quest makes and puts somewhere (aliases "create at", ObjectReference.PlaceAtMe). No cell holds
+// Scenario 10: things a quest makes and puts somewhere (aliases "create at", ObjectReference.PlaceAtMe). No cell holds
 // them, so they have to be drawn, found by the crosshair, taken with CROSS, and still be right after a save, a load and a
 // walk out and back in. Andurs' Amulet of Arkay (FreeformWhiterunQuest04) is one the player has to take to go on.
 #include "ingame_harness.h"
@@ -94,7 +94,7 @@ void ig_placed(const std::string &data) {
     const bool on = offered(ref, at);
     if (!osk_rec_plcm_ready()) { // everything stays as it was
         IG_CHECK(!on && !drawn(at), "data without the table of placed things: nothing new is drawn or offered");
-        ig_note("the rest needs the effects stage again (STAGE_FORMAT effects 5)");
+        ig_note("the rest needs the effects stage again (STAGE_FORMAT effects 6)");
         return;
     }
     IG_CHECK(on, "the crosshair offers the amulet %08X (\"%s\")", ref, ig_prompt().c_str());
