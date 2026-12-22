@@ -77,10 +77,11 @@ OPTIONAL_STAGES = ["pvs"]
 #   world v3 / world2 v3 / meshes v4 / collision v4 (furniture drawn from a model named *marker.nif: the forges, the
 #   Skyforge, smelters, tanning racks, wall shackles; scripts/build_furniture_fix.sh patches a data folder without them).
 #   env v2 (skyfx.osk: the weathers' sky models, auroras and Sovngarde's sky, and the rain / snow textures).
+#   questai v6 (TRIG: volumes the crosshair goes through; MS13ArvelShout02Trigger was offered in Bleak Falls Barrow).
 #   collision v5 / doors v5 / physics v5 (convex shapes: a hull of n points has at most 2n - 4 triangles; an altar had 12,444).
 #   occmesh v3 (made from the meshes and cells above: its converter is the same, its file is not).
 #   meshes v5 / effects v5 (a forge at rest: glowing coals and a steady trickle of sparks).
-STAGE_FORMAT = {"env": 2, "records": 10, "scripts": 3, "doors": 5, "questai": 5, "actors": 7, "player": 4, "meshes": 5, "world": 3,
+STAGE_FORMAT = {"env": 2, "records": 10, "scripts": 3, "doors": 5, "questai": 6, "actors": 7, "player": 4, "meshes": 5, "world": 3,
                 "world2": 3, "lodblk": 2, "anims": 4, "collision": 5, "effects": 5, "ui": 3, "audio": 5, "voices": 3,
                 "occmesh": 3, "physics": 5}
 

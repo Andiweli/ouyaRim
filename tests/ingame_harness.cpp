@@ -172,7 +172,9 @@ double ig_slowest(bool reset) { const double v = s_slowest; if (reset) s_slowest
 static int s_race_menus;
 int ig_race_menus() { return s_race_menus; }
 const OskAppFrame *ig_frame() { return F; }
-static bool s_read_boxes;
+static bool s_read_boxes, s_hurry;
+static u32 s_steps;
+void ig_hurry(bool on) { s_hurry = on; }
 void ig_read_boxes(bool on) { s_read_boxes = on; }
 const OskAppFrame *ig_step(OskInput in) {
     if (!s_up) return nullptr;
@@ -235,7 +237,8 @@ const OskAppFrame *ig_step(OskInput in) {
     if (!osk_app_is_paused()) osk_ui_map_update(F->player_pos, F->location_form, (int)F->interior);
     else if (osk_ui_active()) osk_app_menu_tick(IG_DT);
     osk_ui_swf_tick();
-    usleep(F->transition != OSK_APP_TRANSITION_NONE ? 1500 : 300); // the IO thread's turn
+    if (F->transition != OSK_APP_TRANSITION_NONE) usleep(1500); // the IO thread's turn
+    else if (!s_hurry || ++s_steps % 16 == 0) usleep(300);
     return F;
 }
 const OskAppFrame *ig_idle(int frames) {
