@@ -3523,8 +3523,15 @@ static void town_actors2(void) {
     N("actor", "attachashpile", WOLF, O(BASE_CRATE));
     EXPECT(told(OSK_QDO_ASH_PILE, WOLF, BASE_CRATE, 0) && osk_quest_actor_state(W.qs, WOLF) & OSK_QAS_ASH_PILE);
     /* bites */
+    osk_quest_rider_down(W.qs, ANNA, (const f32[3]){900.f, 0.f, 0.f}, 1.f, WORLD, 0); /* (not while she sits on it) */
+    place_of(ANNA, p);
+    EXPECT(fabsf(p[0] - 1100.f) < 2.f);
     EXPECT(is(226 /* GetVampireFeed */, 0, 0, ANNA, 0.f) && is(227 /* GetCannibal */, 0, 0, ANNA, 0.f) && is(313 /* GetPairedAnimation */, 0, 0, ANNA, 0.f));
     N("actor", "startvampirefeed", ANNA, O(BORIS));
+    osk_quest_rider_down(W.qs, ANNA, (const f32[3]){1250.f, -40.f, 0.f}, 1.f, WORLD, 0); /* she jumped down there, and there she stays */
+    tick(1.f);
+    place_of(ANNA, p);
+    EXPECT(fabsf(p[0] - 1250.f) < 1.f && fabsf(p[1] + 40.f) < 1.f);
     EXPECT(told(OSK_QDO_VAMPIRE_FEED, ANNA, BORIS, 0) && is(226, 0, 0, ANNA, 1.f) && is(227, 0, 0, ANNA, 0.f) && is(313, 0, 0, ANNA, 1.f) && is(226, 0, 0, BORIS, 0.f));
     tick(5.5f);
     EXPECT(is(226, 0, 0, ANNA, 0.f));

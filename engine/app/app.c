@@ -9104,6 +9104,11 @@ static void qg_directives(f32 dt) {
     }
     OskQuestAiDirective d[QG_DIRECTED];
     u32 here_world = DR.interior ? 0 : DR.cur_world, here_cell = DR.interior ? DR.interior_cell : 0;
+    for (u32 i = 0; i < QG.ndirected; i++) { /* off the cart since the last frame: they stand where the way down ended */
+        f32 at[3], h;
+        if (!osk_quest_rider_seat(qs, QG.directed[i], at, &h) && osk_actors_cart_down(QG.directed[i], at, &h))
+            osk_quest_rider_down(qs, QG.directed[i], at, h, here_world, here_cell);
+    }
     u32 n = osk_quest_ai_directives_space(qs, here_world, here_cell, d, QG_DIRECTED);
     u32 now[QG_DIRECTED], nnow = 0;
     static int qg_trace = -1;
