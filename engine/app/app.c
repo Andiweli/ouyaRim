@@ -454,6 +454,7 @@ typedef struct SColMesh {
     OskStreamId req;
     u16 refs;
     u8 state;
+    u8 own; /* buf is a block of its own, not in SC.heap */
 } SColMesh;
 
 typedef struct SColCell {
@@ -481,6 +482,17 @@ static struct {
     u32 instances, add_failures, budget_stalls, bad_payloads, evictions, reclaimed, table_full;
     int dirty;
 } SC;
+
+/* A piece the heap has no hole for although nothing in it can go any more gets a block of its own. The payloads in use lie
+ * where others were let go, all over the heap: Sky Haven Temple's hall is one piece of 0.48 MB, four times the next, and after
+ * hours of play there was no such hole in 6 MB. The loading screen waited its 20 s and the player stood there without a floor
+ * (MQ203 230). */
+#define SCOL_OWN_MAX (4u << 20)
+static u32 s_scol_own; /* bytes in blocks of their own */
+static void scol_buf_free(u8 *buf, u32 size, int own) {
+    if (own) s_scol_own -= size, free(buf);
+    else osk_heap_free(SC.heap, buf);
+}
 
 static u32 scol_hash(u64 k) { return (u32)(k ^ (k >> 29) ^ (k >> 47)) & (SCOL_TABLE - 1); }
 
@@ -514,7 +526,7 @@ static u32 scol_reclaim(u32 target) {
                                           (pass == 1 && m->state == SC_READY));
             if (!drop) { i++; continue; }
             if (m->state == SC_READY) {
-                osk_heap_free(SC.heap, m->buf);
+                scol_buf_free(m->buf, m->size, m->own);
                 osk_mem_track(OSK_MEM_PHYSICS, -(ptrdiff_t)m->size);
                 SC.evictions++;
             }
@@ -585,7 +597,7 @@ static void scol_done(void *user, OskStreamId id, OskResult r, void *dst, u32 si
             SC.bad_payloads++;
             OSK_LOGW("app: bad collision payload for mesh %016llx", (unsigned long long)m->key);
         }
-        osk_heap_free(SC.heap, m->buf);
+        scol_buf_free(m->buf, m->size, m->own);
         osk_mem_track(OSK_MEM_PHYSICS, -(ptrdiff_t)m->size);
         m->buf = NULL;
         m->state = SC_BAD;
@@ -619,7 +631,7 @@ static int scol_evict_one(void) {
         if (m->state == SC_READY && !m->refs && (!best || m->lru < best->lru)) best = m;
     }
     if (!best) return 0;
-    osk_heap_free(SC.heap, best->buf);
+    scol_buf_free(best->buf, best->size, best->own);
     osk_mem_track(OSK_MEM_PHYSICS, -(ptrdiff_t)best->size);
     best->buf = NULL;
     best->state = SC_IDLE;
@@ -659,18 +671,24 @@ static void scol_pump(void) {
                 return;
             }
         }
+        const int own = !buf && s_scol_own + e->size <= SCOL_OWN_MAX && (buf = (u8 *)malloc(e->size)) != NULL;
+        if (own) {
+            s_scol_own += e->size;
+            OSK_LOGI("app: static collision: no room for %u bytes in one piece, a block of its own (%u KB in such)", (unsigned)e->size, (unsigned)(s_scol_own >> 10));
+        }
         if (!buf) {
             SC.budget_stalls++;
             return; /* budget exhausted by referenced payloads: retry when something is released */
         }
         OskStreamId id = osk_stream_request_entry(pak, e, 0, buf, e->size, SCOL_PRIORITY, scol_done, m);
         if (!id) {
-            osk_heap_free(SC.heap, buf);
+            scol_buf_free(buf, e->size, own);
             return; /* request pool full: retry next frame */
         }
         osk_mem_track(OSK_MEM_PHYSICS, (ptrdiff_t)e->size);
         m->buf = buf;
         m->size = e->size;
+        m->own = (u8)own;
         m->req = id;
         m->state = SC_LOADING;
         SC.waiting--;
@@ -1076,6 +1094,9 @@ static u32 scol_pending_cells(void) {
 static OskResult scol_init(u32 budget_mb) {
     memset(&SC, 0, sizeof SC);
     SC.heap_bytes = (size_t)(budget_mb ? budget_mb : 6) << 20;
+#if !defined(__vita__)
+    if (getenv("OSK_SCOL_KB")) SC.heap_bytes = (size_t)atoi(getenv("OSK_SCOL_KB")) << 10; /* tests: a heap that is too small */
+#endif
     SC.heap_mem = malloc(SC.heap_bytes);
     SC.heap = SC.heap_mem ? osk_heap_create(SC.heap_mem, SC.heap_bytes) : NULL;
     if (!SC.heap) return OSK_ERR_NOMEM;
@@ -1085,6 +1106,9 @@ static OskResult scol_init(u32 budget_mb) {
 
 static void scol_shutdown(void) {
     osk_world_set_cell_listener(NULL, NULL);
+    for (u32 i = 0; i < SCOL_TABLE; i++)
+        if (SC.mesh[i].own && SC.mesh[i].buf) scol_buf_free(SC.mesh[i].buf, SC.mesh[i].size, 1);
+    memset(SC.mesh, 0, sizeof SC.mesh);
     free(SC.heap_mem); /* outstanding reads were drained by osk_world_close / stream shutdown */
     SC.heap_mem = NULL;
     SC.heap = NULL;
