@@ -1034,6 +1034,18 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         }
     }
     const OskResMeshIoHint *io_hint = osk_res_mesh_io_hint();
+    if (io_hint && io_hint->skv_ptr) {
+        m->skv = *io_hint->skv_ptr;
+        *io_hint->skv_ptr = NULL;
+    }
+    if (io_hint && io_hint->fx_ptr) {
+        m->fx = *io_hint->fx_ptr;
+        *io_hint->fx_ptr = NULL;
+    }
+    if (io_hint && io_hint->runs_ptr) {
+        m->runs = *io_hint->runs_ptr;
+        *io_hint->runs_ptr = NULL;
+    }
     if (ct && subs && cell_levels) {
         OskMeshCellRange *cpu = (OskMeshCellRange *)((u8 *)(subs + h->submesh_count) + lod_bytes + anim_bytes);
         memcpy(cpu, ct, cell_bytes);
@@ -1050,6 +1062,8 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         /* Bucket L4 .btr terrain triangles into 4x4 cell index runs at load time so partially covered terrain LOD
          * skips covered cells on the CPU and draws 100% opaque (hardware TBDR HSR, ZERO lodmsn_cut_f discard!).
          * Outer loop over submeshes reads the uncached CDRAM vertex buffer ONCE instead of cell_levels (4) times! */
+        free(m->runs); /* their boxes are for the order the lists had */
+        m->runs = NULL;
         OskMeshCellRange *cpu = (OskMeshCellRange *)((u8 *)(subs + h->submesh_count) + lod_bytes + anim_bytes);
         u16 *ib_base = (u16 *)((u8 *)p->mem.ptr + h->index_offset);
         const f32 sx3 = h->pos_scale[0] * (1.0f / (3.0f * 4096.0f)), bx = h->pos_bias[0] * (1.0f / 4096.0f);
@@ -1351,6 +1365,9 @@ static void api_mesh_destroy(void *user, OskGpuMesh mesh) { osk_gfx_rt_sync();
     GfxMeshObj *m = &s_mesh[i];
     if (m->subs) subs_release_blocks(m->subs, m->sub_count); /* recycled after this frame retires */
     if (m->subs_node != GFX_NONE) gfx_range_free(&s_cpu_range, m->subs_node); /* CPU-only */
+    free(m->runs);
+    free(m->fx);
+    free(m->skv);
     if (m->cpu_skin_vb) {
         free(m->cpu_skin_vb);
         g_gfx.cskin_bind_bytes -= m->cpu_skin_vb_bytes;

@@ -20,11 +20,12 @@ void ig_guild(const std::string &data); // 8 planting, quest items, the kidnappi
 void ig_menus(const std::string &data);    // 9 the menus over the game, and when it saves
 void ig_placed(const std::string &data);   // 10 things quests make and put somewhere
 void ig_voices(const std::string &data);   // 11 people all over Skyrim are heard
+void ig_gate(const std::string &data);     // 12 into Whiterun the first time
 
 // (a number may be missing: its scenario is on another branch)
 static const struct { int n; const char *name; void (*run)(const std::string &); } k_scenario[] = {
     {1, "Bleak Falls Barrow", ig_dungeon}, {2, "Riverwood", ig_town}, {3, "Whiterun and night shops", ig_whiterun}, {4, "quest lines", ig_quests},
-    {5, "mages", ig_mages}, {6, "combat", ig_combat}, {7, "items' worth and enchanting", ig_character}, {8, "guild work", ig_guild}, {9, "menus and saves", ig_menus}, {10, "placed things", ig_placed}, {11, "voices", ig_voices}};
+    {5, "mages", ig_mages}, {6, "combat", ig_combat}, {7, "items' worth and enchanting", ig_character}, {8, "guild work", ig_guild}, {9, "menus and saves", ig_menus}, {10, "placed things", ig_placed}, {11, "voices", ig_voices}, {12, "Whiterun's gate", ig_gate}};
 
 static bool has(const std::string &p) { struct stat st; return stat(p.c_str(), &st) == 0; }
 

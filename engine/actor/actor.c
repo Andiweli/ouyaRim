@@ -351,7 +351,7 @@ typedef struct Actor {
     f32 q_goal[3], q_radius, q_req[3], q_heading;
     u8 q_tries; /* T-QUEST2: walks started towards the same goal without getting there */
     s8 qi_slot;               /* T-INTROVIS: S->qidle index playing (riding a cart), -1 none */
-    u8 q_still, q_unarmed, q_faces, q_exact, q_tied;
+    u8 q_still, q_unarmed, q_faces, q_exact, q_tied, q_halt; /* q_halt: told to stop on the way: where he came to a stand will do */
     s8 tied_slot;          /* the bound hands' clip, -1 */
     f32 turn_v;            /* how fast he is turning (rad/s, + = to his right) */
     u8 q_once, q_loop, q_afoot; /* directive idle clip: one time; goes round; on his feet, not in a vehicle */
@@ -2794,7 +2794,7 @@ static void move_to(Actor *a, f32 x, f32 y, f32 z) {
     if (a->nav_ticket) { osk_nav_cancel(a->nav_ticket); a->nav_ticket = 0; }
     if (!G.nav_ok) return;
     f32 to[3] = {x, y, z};
-    a->nav_ticket = osk_nav_request(a->pos, to);
+    a->nav_ticket = osk_nav_request_marker(a->pos, to);
     if (a->nav_ticket) { a->path_wait = 1; G.stats.nav_requests++; }
 }
 
@@ -4675,10 +4675,12 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         const f32 crowd = a->q_exact && a->sep_touch > 0.f ? 62.f : 0.f; /* someone stands where he should: beside him will do */
         f32 stay = a->q_exact ? (a->q_radius > 24.f ? a->q_radius : 24.f) : (a->q_radius > 64.f ? a->q_radius : 64.f);
         if (stay < crowd) stay = crowd;
+        if (a->q_halt && stay < 160.f) stay = 160.f; /* (a runner needs some 100 units to stop) */
         int far = gx * gx + gy * gy > stay * stay;
         int moved = rx * rx + ry * ry > 128.f * 128.f; /* following a moving goal: re-plan every 128 units */
         /* Turning in place before walking (MODE_TURN -> MODE_TRAVEL) is part of the walk, not a failed start. */
         const int traveling = a->mode == MODE_TRAVEL || (a->mode == MODE_TURN && a->after_turn == MODE_TRAVEL);
+        if (moved) a->q_halt = 0;
         if (!far) a->q_tries = 0;
         if (far && moved) a->q_tries = 0;
         if (far && a->q_tries >= 2 && !moved && !traveling && a->furn_state == FS_NONE) {
@@ -4697,8 +4699,18 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
                 a->q_retry_t = 0.f;
                 a->q_tries = 0;
             }
+        } else if (!far && moved && traveling && !a->q_exact && a->furn_state == FS_NONE) {
+            /* He is to stay here after all (an escort who waits). He used to go on to the old goal until he was well past
+             * this place, then turned round and came back to it. */
+            if (a->nav_ticket) { osk_nav_cancel(a->nav_ticket); a->nav_ticket = 0; }
+            a->path_n = a->path_i = a->path_wait = 0;
+            memcpy(a->q_req, a->q_goal, sizeof a->q_req);
+            a->q_halt = 1;
+            a->mode = MODE_IDLE;
+            a->travel = TRAVEL_NONE;
+            a->timer = 1.f;
         } else
-        if (far && (a->furn_state == FS_NONE || a->furn_state == FS_GOTO) && (!traveling || moved)) {
+        if ((far || (moved && traveling && a->q_exact)) && (a->furn_state == FS_NONE || a->furn_state == FS_GOTO) && (!traveling || moved)) {
             if (a->furn_state) furn_cancel(a);
             if (a->q_tries < 255) a->q_tries++;
             memcpy(a->home, a->q_goal, sizeof a->home);
@@ -7327,6 +7339,21 @@ int osk_actors_debug_info(u32 i, OskActorInfo *o) {
         if (a->skin[m] >= 0 && G.skins[a->skin[m]].state == SKIN_READY) o->skin_unmapped += G.skins[a->skin[m]].unmapped;
     o->hover = a->hover;
     o->dragon_state = a->dstate;
+    o->directed = a->q_dir;
+    memcpy(o->goal, a->q_dir ? a->q_goal : a->goal, sizeof o->goal);
+    o->clip = a->q_dir == 2 && a->qi_slot >= 0 ? (u32)G.sets[a->set].qidle[a->qi_slot].key : 0;
+    o->tied = a->q_tied;
+    o->ragdoll = a->rag;
+    o->talking = a->talking;
+    o->hands = -1.f;
+    if (a->model_valid) {
+        const OskAnimSkeleton *K = &G.sets[a->set].skel;
+        const int l = osk_anim_skeleton_find(K, osk_anim_name_hash("NPC L Hand [LHnd]")), r = osk_anim_skeleton_find(K, osk_anim_name_hash("NPC R Hand [RHnd]"));
+        if (l >= 0 && r >= 0) {
+            const f32 *x = a->model[l], *y = a->model[r];
+            o->hands = sqrtf((x[3] - y[3]) * (x[3] - y[3]) + (x[7] - y[7]) * (x[7] - y[7]) + (x[11] - y[11]) * (x[11] - y[11]));
+        }
+    }
     return 1;
 }
 
@@ -9789,6 +9816,14 @@ static void cart_left(Actor *a) {
     a->fade_seen = -10.f;
     fade_drop(a);
 }
+int osk_actors_cart_down(u32 ref, f32 pos[3], f32 *heading) {
+    Actor *a = find_actor(ref);
+    if (!a || a->combat_dead || a->q_dir != 2 || !cart_exit(a->q_idle)) return 0;
+    cart_left(a);
+    memcpy(pos, a->pos, sizeof a->pos);
+    *heading = a->heading;
+    return 1;
+}
 void osk_actors_set_bleedout(u32 ref, int on) {
     Actor *a = find_actor(ref);
     if (!a || a->combat_dead || (G.sets[a->set].set_flags & OSK_ASET_DRAGON) || a->bl_on == (on != 0)) return;
@@ -9832,6 +9867,7 @@ void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
     }
     if (a->q_dir == 2 && d->kind == 1) cart_left(a);
     if (!a->q_dir) {
+        a->q_halt = 0;
         a->q_req[0] = a->q_req[1] = 1e30f;
         a->act_seen = d->act_n; /* what it did before it was here */
         if (a->mode == MODE_FACE) a->mode = MODE_IDLE;

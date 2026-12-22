@@ -241,6 +241,14 @@ typedef struct OskActorInfo {
                                 7 ground fight, 8 ground breath, 9 bite, 10 falling (killed in the air), 11 dead,
                                 12 soul absorbed, 13 wing buffet, 14 tail slap, 15 crash landing (skid),
                                 16 flying to a perch, 17 on a perch (rooftop / word wall) */
+    /* who sends it where, for the pace log (host/pace.c) */
+    u32 directed;            /* OskActorDirective.kind, 0 = its schedule */
+    f32 goal[3];             /* the directive's goal, or where its schedule's walk goes */
+    f32 hands;               /* between its hands in the last pose (units; -1 no pose): bound ones stay together */
+    u32 clip;                /* a scripted clip plays: low half of its path key */
+    u32 tied;                /* its hands are to be bound */
+    u32 ragdoll;             /* 0 none, else RAG_* */
+    u32 talking;
 } OskActorInfo;
 int osk_actors_debug_info(u32 i, OskActorInfo *out);
 
@@ -841,6 +849,9 @@ int osk_actors_idle_bone(u64 clip_key, const char *bone, f32 out[3]);
 /* The same at `t` (held at the end), with the bone's axes (rows x y z, the position in column 3) and the clip's length. */
 int osk_actors_idle_bone_at(u64 clip_key, const char *bone, f32 t, f32 out[12], f32 *length);
 int osk_actors_cart_exit(u64 clip_key); /* a clip that gets off a cart */
+/* One whose way off a cart was playing: puts it where that ended and says where (0: no such clip played). For the quest,
+ * which would have it stand where its seat was (osk_quest_rider_down). */
+int osk_actors_cart_down(u32 ref, f32 pos[3], f32 *heading);
 void osk_actors_set_directive(u32 ref_id, const OskActorDirective *d);
 /* Issue #4: `ref` is in bleedout (on) or recovers (off). It goes down with its skeleton's bleedout clips (Skyrim's:
  * humans blend into bleedout_idle and get up with bleedout_transout; draugr bleedout_enter / _idle / _exit), stays
