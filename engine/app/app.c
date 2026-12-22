@@ -1914,6 +1914,7 @@ static int door_update(const OskInput *in, f32 dt) {
  * 2-5 s of objects, low mips and normal maps (lighting) streaming in (HARDWARE capture 2026-12-09). */
 #define ARRIVAL_VISUAL_FRAMES 4u
 #define ARRIVAL_MIP_WAIT_S 1.2f
+#define ARRIVAL_FAR_WAIT_S 2.5f
 #define DOOR_VISUAL_TIMEOUT_S 4.f
 static int arrival_visual_ready(u64 solid_elapsed_us) {
     const OskWorldStats *ws = osk_world_stats();
@@ -1921,7 +1922,9 @@ static int arrival_visual_ready(u64 solid_elapsed_us) {
      * Give high-res mip upgrades up to ARRIVAL_MIP_WAIT_S (1.2 s) after solid so foreground textures arrive
      * sharp before fade-in without blocking 4-8 seconds on a single distant low-mip edge texture! */
     int mips_ok = ws->refs_low_mip == 0 || solid_elapsed_us >= (u64)(ARRIVAL_MIP_WAIT_S * 1e6f);
-    int ok = ws->scene_complete && ws->refs_placeholder == 0 && ws->refs_wait_tex == 0 && mips_ok;
+    /* the land and mountains far off too: out of Skuldafn's temple the trees of the slopes stood in the sky for a second */
+    const int far_ok = ws->lod_waiting == 0 || solid_elapsed_us >= (u64)(ARRIVAL_FAR_WAIT_S * 1e6f);
+    int ok = ws->scene_complete && ws->refs_placeholder == 0 && ws->refs_wait_tex == 0 && mips_ok && far_ok;
     DR.visual_frames = ok ? DR.visual_frames + 1u : 0u;
     return DR.visual_frames >= ARRIVAL_VISUAL_FRAMES;
 }
@@ -1944,7 +1947,7 @@ static void door_loading_check(void) {
             if (timeout)
                 OSK_LOGW("app: arrival not fully loaded after %.0f s (collision: %u cells, %u meshes waiting, %u being read, %u times no room, %u KB in blocks of their own)",
                          (double)DOOR_LOAD_TIMEOUT_S, scol_pending_cells(), SC.waiting, SC.inflight, SC.budget_stalls, s_scol_own >> 10);
-            else if (!visual) OSK_LOGW("app: arrival scene still streaming after %.0f s solid", (double)DOOR_VISUAL_TIMEOUT_S);
+            else if (!visual) OSK_LOGW("app: arrival scene still streaming after %.0f s solid (%u objects, %u far blocks, %u without texture)", (double)DOOR_VISUAL_TIMEOUT_S, osk_world_stats()->refs_pending, osk_world_stats()->lod_waiting, osk_world_stats()->refs_wait_tex);
             OSK_LOGI("app: arrival ready in %u ms (solid after %u ms, static collision %u instances)", (unsigned)DR.last_load_ms,
                      (unsigned)(DR.solid_us ? (DR.solid_us - DR.load_start_us) / 1000u : DR.last_load_ms), (unsigned)SC.instances);
             DR.solid_us = 0;
