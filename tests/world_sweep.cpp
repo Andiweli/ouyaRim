@@ -793,7 +793,7 @@ static void check_doors() {
         u32 i;
         if (!ig_ref(d.first, &pos, &cell, &i)) continue;
         const OskDoorLink *l = osk_world_door_for_ref(cell->id, i);
-        if (!l || osk_quest_parent_only(ig_qs(), d.first)) continue;
+        if (!l || osk_quest_parent_only(ig_qs(), d.first) || !osk_world_ref_enabled(cell->id, i)) continue; // (Solitude's gate has a twin, one of them is off)
         if (l->flags & OSK_DOORLINK_DEST_UNRESOLVED) { problem("door", d.first, pos, "it leads nowhere (its other side %08X is not in the data)", l->dest_door_form_id); continue; }
         const OskDoorLink want = *l;
         unlock(d.first);
@@ -920,6 +920,18 @@ static void check_step() {
         most = std::fmax(most, std::hypot(ig_player().x - p.x, ig_player().y - p.y));
     }
     std::printf("  step: %.0f units from %.0f %.0f %.0f\n", (double)most, (double)p.x, (double)p.y, (double)p.z);
+    if (most < 60.f && getenv("OSK_SWEEP_TRACE")) {
+        f32 tz = 0.f;
+        const int land = osk_collision_terrain_height(osk_app_collision(), p.x, p.y, &tz, nullptr);
+        std::printf("  land %d at %.0f, held for land %d, no land drawn %d, floor below %.0f, above %.0f\n", land, (double)tz, osk_collision_is_blocked_unloaded(osk_app_collision(), p.x, p.y), osk_collision_terrain_hole(osk_app_collision(), p.x, p.y), (double)floor_under(p, 0.f, 20000.f), (double)floor_under({p.x, p.y, p.z + 20000.f}, 0.f, 40000.f));
+    }
+    if (most < 60.f && getenv("OSK_SWEEP_TRACE")) // what is right round him
+        for (f32 up : {6.f, 30.f, 60.f, 100.f, 125.f})
+            for (int k = 0; k < 10; k++) {
+                const f32 h = (f32)k * (f32)M_PI / 4.f, o[3] = {p.x, p.y, p.z + up}, dir[3] = {k < 8 ? std::sin(h) : 0.f, k < 8 ? std::cos(h) : 0.f, k < 8 ? 0.f : k == 8 ? 1.f : -1.f};
+                OskRayHit hit;
+                if (osk_collision_raycast(osk_app_collision(), o, dir, 90.f, &hit)) std::printf("  +%.0f %s %d: %.0f to %08X terrain %d normal %.2f %.2f %.2f\n", (double)up, k < 8 ? "side" : k == 8 ? "up" : "down", k * 45, (double)hit.distance, owner_ref(hit.owner), hit.terrain, (double)hit.normal[0], (double)hit.normal[1], (double)hit.normal[2]);
+            }
     if (most < 60.f) problem("step", 0, p, "he cannot walk away from here (%.0f units at most, menu %d, talk %d)", (double)most, (int)osk_ui_active(), (int)osk_dialogue_active());
 }
 
