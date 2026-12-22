@@ -1200,6 +1200,9 @@ static ResMeshOcc *mesh_occ_build(const u8 *pl, u32 sz) {
 
     if (!R.mocc_scratch) return NULL;
     ResMeshOccScratch *sc = R.mocc_scratch;
+    if ((u64)hdr.submesh_offset + (u64)hdr.submesh_count * sizeof(OskSubmesh) > sz ||
+        (u64)hdr.material_offset + (u64)hdr.material_count * sizeof(OskMaterial) > sz)
+        return NULL;
     memcpy(sc->subs, pl + hdr.submesh_offset, (size_t)hdr.submesh_count * sizeof(OskSubmesh));
     memcpy(sc->mats, pl + hdr.material_offset, (size_t)hdr.material_count * sizeof(OskMaterial));
 

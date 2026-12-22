@@ -18,6 +18,7 @@
 #include "core/log.h"
 #include "core/mem.h"
 #include "core/profile.h"
+#include "game/rec_check.h"
 #include "game/rec_lookup.h"
 #include "script/script_check.h"
 
@@ -84,9 +85,7 @@ static void *read_entry(OskPak *pak, u64 key, u32 *size) {
 static void *read_table(OskPak *pak, u32 fourcc) {
     u32 size = 0;
     void *p = read_entry(pak, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0), &size);
-    const OskRecTableHeader *h = (const OskRecTableHeader *)p;
-    /* (a pool of texts must end with the end of one) */
-    if (!p || (osk_rec_table_sound(h, size) && (h->key_kind != 0xFFFFu || h->row_size != 1u || !h->count || !((const char *)p)[h->rows_offset + h->count - 1u]))) return p;
+    if (!p || osk_rec_table_check(p, size)) return p;
     OSK_LOGE("quest: table %.4s is damaged in %s", (const char *)&fourcc, osk_pak_path(pak));
     return NULL;
 }
@@ -111,7 +110,7 @@ static u8 *read_temp(u32 fourcc) {
     const OskPakEntry *e = G.rec ? osk_pak_find(G.rec, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0)) : NULL;
     if (!e || e->size < sizeof(OskRecTableHeader)) return NULL;
     u8 *p = (u8 *)malloc(e->size);
-    if (p && osk_pak_read_sync(G.rec, e, 0, p, e->size) != (s64)e->size) { free(p); p = NULL; }
+    if (p && (osk_pak_read_sync(G.rec, e, 0, p, e->size) != (s64)e->size || !osk_rec_table_check(p, e->size))) { free(p); p = NULL; }
     return p;
 }
 static const void *trow(const u8 *t, u32 key) { return t ? osk_rec_find(t, key) : NULL; }
