@@ -19,6 +19,7 @@ engine/app: quest_step() = osk_quest_init at load, osk_quest_update(dt, player, 
 | `engine/quest/quest.h` | API: `osk_quest_sys_*` (instance over tables + VM) and the app singleton `osk_quest_init/update/hud_text/shutdown` |
 | `engine/quest/quest.c` | Quest state, alias fill, globals, reference + key/value stores, VM hooks, save/load |
 | `engine/quest/quest_natives.c` | Natives (bind table at the end of the file) |
+| `engine/app/app_script_placed.inc.h` | Draws and offers what quests and scripts put into the world (created aliases, PlaceAtMe, things moved to another place), at most 48 near the player, items first. Models: table PLCM in magicfx.osk (`tools/oskc/placed_models.cpp`, effects stage); without it nothing of this happens |
 | `engine/quest/quest_app.c` | Loads records/scripts paks, creates the VM (4 MB) and the system, demand-loads classes |
 | `bench/script/` | `osk-quest-replay` (host) and `osk_script_bench.vpk` (title OSKQ00001): MQ101 replay + stage storm |
 | `tests/quest_test.cpp` | Synthetic ESM + synthetic PEX through converter, VM, quest module, natives, save/load |
