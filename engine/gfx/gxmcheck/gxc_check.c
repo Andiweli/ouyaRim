@@ -89,7 +89,7 @@ static GxcTexture texture(const u32 k[4]) {
         const u32 face = w >= side ? (full + 2047u) & ~2047u : full;
         r.bytes = face * 5u + chain;
     }
-    r.data = (u8 *)gxc_cpu_address(t->data_addr << 2);
+    r.data = (u8 *)gxc_cpu_address((u32)t->data_addr << 2);
     u32 room;
     r.mem = gxc_resolve(r.data, r.bytes, "texture", &room);
     if (!r.mem) return r;
@@ -164,6 +164,10 @@ static u32 find_submesh(const GxcAlloc *a, const u8 *vb, const u8 *ib, u32 count
     return on ? h->vertex_count - first : sm[best].vertex_count;
 }
 
+/* the vertices the indices name: those in between may belong to another draw, with other bones */
+static u64 s_named[65536 / 64];
+#define NAMED(j) (s_named[(j) >> 6 & 1023u] >> ((j) & 63u) & 1u)
+
 static void check_vertices(Geometry *g, const struct SceGxmVertexProgram *vp, u32 n) {
     const u32 stride = vp->stride[0];
     const u8 *v = (const u8 *)g->vb;
@@ -175,6 +179,7 @@ static void check_vertices(Geometry *g, const struct SceGxmVertexProgram *vp, u3
         u32 bad = ~0u;
         if (a->format == SCE_GXM_ATTRIBUTE_FORMAT_F32) {
             for (u32 j = 0; j < n; j++, p += stride) {
+                if (!NAMED(j)) continue;
                 f32 f[4];
                 u32 u[4], ok = 1;
                 memcpy(f, p, a->comps * 4u), memcpy(u, p, a->comps * 4u);
@@ -189,6 +194,7 @@ static void check_vertices(Geometry *g, const struct SceGxmVertexProgram *vp, u3
             }
         } else if (a->format == SCE_GXM_ATTRIBUTE_FORMAT_F16) {
             for (u32 j = 0; j < n; j++, p += stride) {
+                if (!NAMED(j)) continue;
                 u16 h[4] = {0, 0, 0, 0};
                 memcpy(h, p, a->comps * 2u);
                 for (u32 c = 0; c < a->comps; c++)
@@ -197,6 +203,7 @@ static void check_vertices(Geometry *g, const struct SceGxmVertexProgram *vp, u3
         } else if ((s8)i == vp->pos && a->format == SCE_GXM_ATTRIBUTE_FORMAT_S16) {
             s16 lo[3] = {32767, 32767, 32767}, hi[3] = {-32768, -32768, -32768};
             for (u32 j = 0; j < n; j++, p += stride) {
+                if (!NAMED(j)) continue;
                 s16 q[4];
                 memcpy(q, p, 6);
                 for (u32 c = 0; c < 3; c++) lo[c] = q[c] < lo[c] ? q[c] : lo[c], hi[c] = q[c] > hi[c] ? q[c] : hi[c];
@@ -205,14 +212,22 @@ static void check_vertices(Geometry *g, const struct SceGxmVertexProgram *vp, u3
         }
         if (bad != ~0u) {
             geo_fault(g, GXC_BAD_VERTEX);
-            GXC_FAULT(BAD_VERTEX, 0, "vertex %u of %u holds NaN or an infinite value at byte %u", bad, n, a->offset);
+            f32 f[4] = {0, 0, 0, 0};
+            for (u32 c = 0; c < a->comps; c++) {
+                const u8 *q = v + (size_t)bad * stride + a->offset + c * a->elem;
+                u16 b16;
+                if (a->elem == 4u) memcpy(&f[c], q, 4);
+                else memcpy(&b16, q, 2), f[c] = (b16 & 0x7C00u) != 0x7C00u ? 0.0f : (b16 & 0x3FFu) ? NAN : (b16 & 0x8000u) ? -INFINITY : INFINITY;
+            }
+            GXC_FAULT(BAD_VERTEX, 0, "vertex %u of %u, at byte %u: %g %g %g %g (0 where it is fine)", bad, n, a->offset, (double)f[0], (double)f[1],
+                      (double)f[2], (double)f[3]);
         }
     }
     if (vp->bones >= 0) {
         const u32 b = vp->attr[vp->bones].offset, w = vp->weights >= 0 ? vp->attr[vp->weights].offset : 0;
         u32 most = 0;
         for (u32 j = 0; j < n; j++, v += stride)
-            for (u32 c = 0; c < 4; c++)
+            for (u32 c = 0; c < 4 && NAMED(j); c++)
                 if ((vp->weights < 0 || v[w + c]) && v[b + c] > most) most = v[b + c];
         g->bones = (u8)(most + 1u > 255u ? 255u : most + 1u);
     }
@@ -264,6 +279,9 @@ static int geometry_make(Geometry *g, const SceGxmContext *c, const void *ib, Sc
         geo_fault(g, GXC_INDEX_RANGE);
         GXC_FAULT(INDEX_RANGE, 1, "index %u: with 16-bit indexing it must be below 64000 (psp2/gxm.h SceGxmIndexSource)", hi);
     }
+    memset(s_named, isize == 2u ? 0 : 0xFF, isize == 2u ? (hi / 64u + 1u) * 8u : sizeof s_named);
+    if (isize == 2u)
+        for (u32 i = 0; i < count; i++) s_named[((const u16 *)ib)[i] >> 6] |= 1ull << (((const u16 *)ib)[i] & 63u);
     if (fit) check_vertices(g, vp, hi + 1u);
     g->nothing = lo == g->max_index && count > 3u; /* every triangle is one point */
     g->va = va, g->ia = ia, g->vgen = va->gen, g->igen = ia->gen;

@@ -887,7 +887,7 @@ static int set_texture(SceGxmContext *c, u32 stage, u32 i, const SceGxmTexture *
     /* looked at when a draw reads it, so the report can name the draw; whose memory it is now is noted at once */
     GxcTexture *e = &c->tex[stage][i];
     memcpy(e->key, t, sizeof e->key);
-    e->mem = gxc_find_alloc(gxc_cpu_address(t->data_addr << 2));
+    e->mem = gxc_find_alloc(gxc_cpu_address((u32)t->data_addr << 2));
     e->gen = e->mem ? e->mem->gen : 0;
     e->set = 1, e->checked = 0;
     c->tex_serial[stage]++;
