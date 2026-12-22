@@ -81,6 +81,7 @@ typedef struct OskGovConfig {
     f32 auto_late_ms;              /* arrival this long after the vblank = cut detail */
     f32 auto_up;                   /* model ms per frame the budget rises while frames arrive early */
     u32 auto_hold;                 /* frames after a cut before the budget may rise */
+    f32 busy_ms;                   /* draw submission (CPU) of this many ms: no quick release (more draws cost it most) */
     u32 quick;                     /* 1 = detail comes back as fast as it proves affordable (see "Release" above) */
 } OskGovConfig;
 
@@ -102,6 +103,8 @@ typedef struct OskGov {
     u32 pl_hold; /* frames before the point-light lever may fall (no on/off lighting cycles at the boundary) */
     u32 auto_hold;
     u32 since_late; /* frames since the last late arrival */
+    f32 submit_ms;  /* draw submission of the last frames, its peaks fading out */
+    int busy;
     f32 ceil_ms;    /* what was drawn when it came (it creeps up while frames are in time again) */
     u32 hd[OSK_GOV_BINS], ht[OSK_GOV_BINS], hp[OSK_GOV_BINS], ha[OSK_GOV_BINS];
     OskGovStats cur, last;
@@ -136,6 +139,7 @@ static inline void osk_gov_defaults(OskGovConfig *c) {
     c->auto_up = 0.04f;
     c->auto_hold = 45;
     c->quick = 1;
+    c->busy_ms = 9.5f;
 }
 
 static inline f32 osk_gov_clampf(f32 v, f32 lo, f32 hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -283,7 +287,7 @@ static inline f32 osk_gov_resolve(OskGov *g) {
     } else if (g->lod_mult <= 1.0f) { /* detail comes back only after the LOD multiplier is back at 1 */
         f32 relax = osk_gov_need(g, c->budget_ms * (1.0f - c->margin));
         f32 fall = c->fall_px;
-        if (c->quick && (g->cull_px - relax) * 0.03f > fall) fall = (g->cull_px - relax) * 0.03f;
+        if (c->quick && !g->busy && (g->cull_px - relax) * 0.03f > fall) fall = (g->cull_px - relax) * 0.03f;
         if (relax < g->cull_px) g->cull_px = relax > g->cull_px - fall ? relax : g->cull_px - fall;
     }
     g->cull_px = osk_gov_clampf(g->cull_px, c->min_px, c->max_px);
@@ -349,10 +353,10 @@ static inline void osk_gov_end(OskGov *g) {
         } else if (g->cur.kept_ms < c->budget_ms * (1.0f - c->margin)) {
             if (g->pl_px > 0.0f) { /* released first, after pl_hold frames with headroom */
                 if (g->pl_hold) g->pl_hold--;
-                else g->pl_px -= c->quick ? c->pl_up : c->pl_down;
+                else g->pl_px -= c->quick && !g->busy ? c->pl_up : c->pl_down;
                 if (g->pl_px < 0.0f) g->pl_px = 0.0f;
             } else if (g->lod_mult > 1.0f) {
-                g->lod_mult -= c->quick && (g->lod_mult - 1.0f) * 0.05f > c->lod_down ? (g->lod_mult - 1.0f) * 0.05f : c->lod_down;
+                g->lod_mult -= c->quick && !g->busy && (g->lod_mult - 1.0f) * 0.05f > c->lod_down ? (g->lod_mult - 1.0f) * 0.05f : c->lod_down;
                 if (g->lod_mult < 1.0f) g->lod_mult = 1.0f;
             }
         }
@@ -389,6 +393,12 @@ static inline void osk_gov_feedback(OskGov *g, f32 late_ms) {
     }
     if (late_ms <= c->auto_late_ms && g->since_late < 300u) g->since_late++;
     c->budget_ms = osk_gov_clampf(b, c->auto_lo, c->auto_hi);
+}
+
+/* Once per frame: how long the CPU took to submit the last one. */
+static inline void osk_gov_submit_time(OskGov *g, f32 ms) {
+    g->submit_ms = ms > g->submit_ms * 0.985f ? ms : g->submit_ms * 0.985f;
+    g->busy = g->submit_ms > g->cfg.busy_ms - (g->busy ? 1.0f : 0.0f);
 }
 
 /* out = W (3x4 row-major, NULL = identity) shrunk by s about the object-space point ctr. */

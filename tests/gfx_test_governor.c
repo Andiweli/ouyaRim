@@ -278,6 +278,17 @@ int main(void) {
                 if (f == 240) after = g.last.cull_px;
                 if (f > 500 && g.last.cull_px > dip) dip = g.last.cull_px;
             }
+            if (quick) { /* not while the CPU is what is close to its limit: more draws would cost it most */
+                OskGov b = g;
+                b.cull_px = 42.0f, b.lod_mult = 1.0f, b.pl_px = 0.0f, b.cfg.budget_ms = 25.0f;
+                for (int f = 0; f < 100; f++) {
+                    osk_gov_submit_time(&b, 12.0f);
+                    osk_gov_begin(&b, 1);
+                    osk_gov_resolve(&b);
+                    osk_gov_end(&b);
+                }
+                CHECK(b.busy && b.cull_px > 36.0f);
+            }
             if (quick) CHECK(after < 3.0f && dip < 8.0f);
             else CHECK(after > 30.0f);
             if (fails) printf("release %d: cull after 4 s %.1f, after a late frame %.1f\n", quick, (double)after, (double)dip);

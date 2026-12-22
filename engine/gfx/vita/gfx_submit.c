@@ -3399,6 +3399,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         /* budget: what the frame-cost governor took out of a frame (the game draws all of it) */
         if (s_gov.last.culled_draws) osk_fid_note("budget", "governor.culled_draws");
         if (s_gov.last.pl_shed) osk_fid_note("budget", "governor.pointlight_shed");
+        osk_gov_submit_time(&s_gov, g_gfx.stats.cpu_submit_ms);
         const int flip_late = gfx_flip_late_take();
         g_gfx_extra_building.flip_late_us = flip_late;
         if (g_gfx.cfg.vblank_interval) osk_gov_feedback(&s_gov, (f32)flip_late * 1e-3f);
