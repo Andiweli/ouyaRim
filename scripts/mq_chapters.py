@@ -19,7 +19,7 @@ FAR = 9000.0  # he does not walk across Skyrim: a longer way outdoors is skipped
 
 RULES = [("forced", re.compile(r"mq: FORCED (.*?) \(forced")), ("helped in a fight", re.compile(r"mq: ASSIST: (.*?)(?: \(assists \d+\))?$")),
          ("carried", re.compile(r"bot: lost at (\(.*?\)), put at")), ("crash", re.compile(r"(Assertion.*|.*AddressSanitizer.*|Segmentation.*)")),
-         ("no arrival", re.compile(r"app: (arrival not fully loaded.*)"))]
+         ("triggered from afar", re.compile(r"mq: TRIGGER (.*? away)")), ("no arrival", re.compile(r"app: (arrival not fully loaded.*)"))]
 TRAVEL = re.compile(r"mq: TRAVEL to (\w+ obj \d+ ref \w+) .*?, (\d+) away, (.*?) \(travels")
 
 
@@ -95,6 +95,8 @@ def main():
             after = ORDER[ORDER.index(c) + 1:]
             nxt = [n for n in after if os.path.exists(f"{d}/{n}.sav")]
             if c == "MQ101" and "MQ102" in nxt or c != "MQ101" and nxt:
+                over = "ok"
+            elif c == ORDER[-1] and b"MQ305 stage 200 completed" in open(d + ".log", "rb").read():
                 over = "ok"
             elif p.poll() is not None:
                 tail = open(d + ".log", errors="replace").read()[-4000:]
