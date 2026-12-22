@@ -4,7 +4,7 @@
   scripts/world_sweep.py                          everything (hours; two processes side by side)
   scripts/world_sweep.py --match Bleak,Alftand    places whose editor id, name or cell form has one of these in it
   scripts/world_sweep.py --part 3/20              a part of them, to split the work; --seconds 60 stops after a minute
-  scripts/world_sweep.py --only floor,island      some checks: floor spawn island wake use take trap walk door
+  scripts/world_sweep.py --only floor,island      some checks: floor spawn island wake use take trap walk door auto
   scripts/world_sweep.py --out DIR                logs, results.tsv; what is in there already is not visited again
 
 Build it first: cmake --build --preset host --target world_sweep. What the checks look for is told at the top of
