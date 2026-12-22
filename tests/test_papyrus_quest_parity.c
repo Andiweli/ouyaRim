@@ -1960,6 +1960,11 @@ static void town_things(void) {
         EXPECT(saw == 1 && osk_quest_dynamic_thing(W.qs, made, 0, CELL, th) && th[0].base == B_GEM && th[0].pos[1] == 200.f && th[0].scale == 1.f);
         EXPECT(!osk_quest_dynamic_thing(W.qs, made, 0, CELL + 1, th) && !osk_quest_dynamic_thing(W.qs, GEM, 0, CELL, th));
         EXPECT(!osk_quest_ref_elsewhere(W.qs, made) && !osk_quest_ref_elsewhere(W.qs, CHAIR));
+        /* a thing from outside brought in here: gone from its place, shown in this one; and back */
+        N("objectreference", "moveto", EXT, O(CHAIR), F(0.f), F(0.f), F(0.f), B(1));
+        EXPECT(osk_quest_ref_elsewhere(W.qs, EXT) && osk_quest_dynamic_thing(W.qs, EXT, 0, CELL, th) && th[0].pos[1] == 200.f && th[0].base == N0u("objectreference", "getbaseobject", EXT));
+        CALL0("objectreference", "movetomyeditorlocation", EXT);
+        EXPECT(!osk_quest_ref_elsewhere(W.qs, EXT) && !osk_quest_dynamic_thing(W.qs, EXT, 0, CELL, th));
     }
     N("objectreference", "disable", made, B(0)), CALL0("objectreference", "delete", made);
     { OskQuestThing th; EXPECT(!osk_quest_dynamic_thing(W.qs, made, 0, CELL, &th)); }
