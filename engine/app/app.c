@@ -5815,7 +5815,7 @@ static int cb_trap_shot_lands(const OskArrowHit *h, u32 weap, u32 ench) {
         memset(&ah, 0, sizeof ah);
         ah.kind = OSK_HIT_ARROW, ah.weapon_damage = h->damage, ah.npc_attacker = 1;
         osk_pcombat_take_hit(&CB.pc, &ah, from, &A.player, &CB.gmst);
-    } else if (h->damage > 0.f) live_av_set(who, OSK_AV_IDX_HEALTH, OSK_QAV_MOD, -h->damage);
+    } else if (h->damage > 0.f) live_av_set(who, OSK_AV_IDX_HEALTH, OSK_QAV_MOD, -h->damage * osk_difficulty_dealt); /* (as any blow: who loses the health counts) */
     if (ench) s_script_caster = h->shooter, app_magic_enchant_strike(h->shooter, ench, who, script_spell_hit);
     quest_hit(who, h->shooter, weap, cb_projectile(h->ammo), 0);
     return 1;
