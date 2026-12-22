@@ -14095,6 +14095,8 @@ static void mq_frame(f32 dt) {
         const OskDoorLink *l = osk_world_pick_door(o, down, 500.f, NULL, NULL, NULL);
         if (l && l->ref_form_id == via && door_go(l)) {
             OSK_LOGW("mq: TRAVEL through door %08x", (unsigned)via);
+            tried_door = 0; /* it did open (a scene sent him back in by it, MQ103 80: he then took it for barred and was put past the
+                             * whole barrow) */
             BOT.n = 0;
             return;
         }
