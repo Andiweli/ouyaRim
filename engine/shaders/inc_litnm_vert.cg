@@ -227,10 +227,10 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #ifndef OSK_PL_OMNI
         {
             float2 d2 = max(float2(dot(l0, l0), dot(l1, l1)), (float2)1e-6);
-            float2 h = float2(dot(l0, OSK_LAMP_AXIS(0)), dot(l1, OSK_LAMP_AXIS(1))), z = max(h, (float2)0.001);
-            float2 w = float2(uFrame[OSK_F_POINT_LIGHT + 1].w, uFrame[OSK_F_POINT_LIGHT + 3].w);
-            float2 a = saturate((float2)1.0 - (d2 - h * h + step(h, (float2)0.0)) * abs(w) / (z * z));
-            float2 cone = a * ((float2)1.0 + sign(w) * ((float2)1.0 - a));
+            float4 b0 = OSK_LAMP_AXIS(0), b1 = OSK_LAMP_AXIS(1);
+            float2 h = max(float2(dot(l0, b0.xyz), dot(l1, b1.xyz)), (float2)0.001);
+            float2 a = saturate(float2(uFrame[OSK_F_POINT_LIGHT + 1].w, uFrame[OSK_F_POINT_LIGHT + 3].w) - d2 / (h * h));
+            float2 cone = a * ((float2)1.0 + float2(b0.w, b1.w) * ((float2)1.0 - a));
             float2 sc = sqrt(((float2)1.0 - cone * ((float2)1.0 - d2)) / d2);
             l0 *= sc.x;
             l1 *= sc.y;

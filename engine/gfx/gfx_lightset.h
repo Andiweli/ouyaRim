@@ -380,6 +380,19 @@ static inline OskLsetKey osk_lset_scale(OskLsetKey key, f32 level) {
     return out;
 }
 
+/* A lamp's beam as the shaders take it (inc_common.cg osk_lamp_cone): cone = draw.h point_lights[8], dir = against the beam.
+ * out = the OSK_F_POINT_LIGHT_DIR row; returns the colour row's w. */
+static inline f32 osk_lamp_beam(f32 cone, const f32 dir[3], f32 out[4]) {
+    if (cone == 0.0f) { /* all round */
+        out[0] = out[1] = out[2] = out[3] = 0.0f;
+        return 4e6f;
+    }
+    const f32 w = fabsf(cone), s = 1.0f / sqrtf(w);
+    for (int c = 0; c < 3; c++) out[c] = dir[c] * s;
+    out[3] = cone > 0.0f ? 1.0f : -1.0f;
+    return 1.0f + w;
+}
+
 /* The set's shader rows: out[slot * 2] = position relative to cam + 1 / radius, out[slot * 2 + 1] = colour (shader_abi.h
  * OSK_F_POINT_LIGHT); unused slots are zero. vtx (may be NULL): OSK_F_POINT_LIGHT_V, the part of slots 0-1 lit per vertex; dir (may be
  * NULL): OSK_F_POINT_LIGHT_DIR. */
@@ -398,14 +411,15 @@ static inline void osk_lset_rows(const OskLightSets *s, OskLsetKey key, const f3
         out[i * 2][2] = s->z[l] - cam[2];
         out[i * 2][3] = 1.0f / s->r[l];
         for (int c = 0; c < 3; c++) out[i * 2 + 1][c] = s->rgb[l][c] * w;
-        out[i * 2 + 1][3] = s->cone[l];
-        if (dir) memcpy(dir[i], s->dir[l], sizeof s->dir[l]);
+        f32 beam[4];
+        out[i * 2 + 1][3] = osk_lamp_beam(s->cone[l], s->dir[l], beam);
+        if (dir) memcpy(dir[i], beam, sizeof beam);
 #ifdef OSK_LSET_MIXED
         const u32 q = i < 2u ? mix >> (i * 4u) & 15u : 0u;
         if (q) {
             const f32 pv = (f32)q * (1.0f / (f32)OSK_LSET_MIX_STEPS);
             for (int c = 0; c < 3; c++) vtx[i][c] = out[i * 2 + 1][c] * pv, out[i * 2 + 1][c] *= 1.0f - pv;
-            vtx[i][3] = s->cone[l];
+            vtx[i][3] = out[i * 2 + 1][3];
         }
 #endif
     }

@@ -984,11 +984,14 @@ static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
         float *dp = f->v[OSK_F_POINT_LIGHT + 2 * l], *dc = f->v[OSK_F_POINT_LIGHT + 2 * l + 1];
         dp[0] = pl[0] - c[0]; dp[1] = pl[1] - c[1]; dp[2] = pl[2] - c[2];
         dp[3] = pl[3] > 1e-3f ? 1.0f / pl[3] : 0.0f;
-        dc[0] = pl[4]; dc[1] = pl[5]; dc[2] = pl[6]; dc[3] = pl[8];
-    }
+        dc[0] = pl[4]; dc[1] = pl[5]; dc[2] = pl[6];
+        static const f32 k_down[3] = {0.0f, 0.0f, 1.0f}; /* these have no beam but the one straight down */
+        f32 beam[4];
+        dc[3] = osk_lamp_beam(pl[8], k_down, beam);
 #ifdef OSK_F_POINT_LIGHT_DIR
-    for (u32 l = 0; l < OSK_MAX_POINT_LIGHTS; l++) f->v[OSK_F_POINT_LIGHT_DIR + l][2] = 1.0f; /* straight down */
+        memcpy(f->v[OSK_F_POINT_LIGHT_DIR + l], beam, sizeof beam);
 #endif
+    }
     if (v->env_valid) { /* D-009: full environment from engine/env */
         for (int i = 0; i < 3; i++) {
             memcpy(f->v[OSK_F_AMBIENT + i], v->ambient_matrix[i], 16);
@@ -1086,6 +1089,9 @@ static const OskShFrame *pl1_frame(const OskShFrame *base, u8 pl_mask, u8 shade)
             memcpy(f->v[OSK_F_SUN_COLOR], sun, sizeof sun);
         }
         memcpy(f->v[OSK_F_POINT_LIGHT + 0], s_frame_cpu.v[OSK_F_POINT_LIGHT + 2 * k], 32);
+#ifdef OSK_F_POINT_LIGHT_DIR
+        memcpy(f->v[OSK_F_POINT_LIGHT_DIR + 0], s_frame_cpu.v[OSK_F_POINT_LIGHT_DIR + k], 16);
+#endif
         s_pl1_ub[q][k] = f;
     }
     return s_pl1_ub[q][k];

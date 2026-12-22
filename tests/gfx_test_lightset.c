@@ -495,7 +495,28 @@ static void test_beam(void) {
     CHECK(osk_lset_count(osk_lset_pick(&s, behind, 500, 0, NULL)) == 1); /* a hall around the lamp */
     f32 rows[8][4], dir[4][4], cam[3] = {0, 0, 0};
     osk_lset_rows(&s, osk_lset_pick(&s, in, 50, 0, NULL), cam, rows, NULL, dir);
-    CHECK(dir[0][0] == -0.8f && dir[0][2] == 0.6f && rows[1][3] > 2.0f);
+    const f32 t = 0.6569f; /* folded for the shader: the direction times the tangent, 1 + 1 / tangent^2, sharp */
+    CHECK(fabsf(dir[0][0] + 0.8f * t) < 1e-5f && fabsf(dir[0][2] - 0.6f * t) < 1e-5f && dir[0][3] == 1.0f);
+    CHECK(fabsf(rows[1][3] - (1.0f + 1.0f / (t * t))) < 1e-4f);
+    /* the folded form against the plain one, both kinds of edge, and a lamp that shines all round */
+    for (int n = 0; n < 20000; n++) {
+        const f32 tn = rnd(0.1f, 5.0f), sign = n & 1 ? 1.0f : -1.0f, w = sign / (tn * tn);
+        f32 ax[3] = {rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)}, lv[3] = {rnd(-0.6f, 0.6f), rnd(-0.6f, 0.6f), rnd(-0.6f, 0.6f)}, b[4];
+        const f32 al = sqrtf(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]), d2 = lv[0] * lv[0] + lv[1] * lv[1] + lv[2] * lv[2];
+        if (al < 0.1f || d2 < 1e-4f) continue;
+        for (int c = 0; c < 3; c++) ax[c] /= al;
+        const f32 h = lv[0] * ax[0] + lv[1] * ax[1] + lv[2] * ax[2];
+        f32 a = h > 0 ? 1.0f - (d2 - h * h) / (h * h * tn * tn) : 0.0f;
+        a = a < 0 ? 0 : a;
+        const f32 want = a * (1.0f + sign * (1.0f - a)), k = osk_lamp_beam(w, ax, b);
+        f32 g = lv[0] * b[0] + lv[1] * b[1] + lv[2] * b[2];
+        g = g > 0.001f ? g : 0.001f;
+        f32 q = k - d2 / (g * g);
+        q = q < 0 ? 0 : q > 1 ? 1 : q;
+        CHECK(fabsf(q * (1.0f + b[3] * (1.0f - q)) - want) < 0.004f);
+        const f32 k0 = osk_lamp_beam(0.0f, ax, b);
+        CHECK(b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0 && k0 - (d2 < 1 ? d2 : 1) / 1e-6f >= 1.0f);
+    }
     memset(v.light_set_dir, 0, sizeof v.light_set_dir); /* not given: straight down */
     osk_lset_begin(&s, &v, 4);
     CHECK(s.dir[0][2] == 1.0f && osk_lset_count(osk_lset_pick(&s, edge, 50, 0, NULL)) == 1 && osk_lset_pick(&s, in, 50, 0, NULL) == 0);
