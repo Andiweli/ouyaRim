@@ -2137,7 +2137,7 @@ typedef struct QRuntimeSave { /* fixed-size tables of OskQuestSys (raw: form ids
     f32 fx_clock, los_t;
     u32 player_controls, ntied, npose, ntrig_in, nriders, ntethers, nidle_play, nsummons_rr, nbreak, nxact, npending;
     u32 player_seat, player_vehicle, once_at, nscene_stop;
-    u8 camera, race_menu_open, pad[2];
+    u8 camera, race_menu_open, ai_driven, pad; /* ai_driven: Game.SetPlayerAIDriven, 1 off, 2 on, 0 a save from before it was kept */
     f32 player_seat_pos[3], player_vehicle_pos[3];
 } QRuntimeSave;
 
@@ -2185,6 +2185,7 @@ static void save_ext(OskQuestSys *qs, QW *w) {
     rt.player_seat = qs->player_seat, rt.player_vehicle = qs->player_vehicle, rt.once_at = qs->once_at;
     rt.nscene_stop = qs->nscene_stop;
     rt.camera = qs->camera, rt.race_menu_open = qs->race_menu_open;
+    rt.ai_driven = qs->player_ai_driven ? 2 : 1;
     memcpy(rt.player_seat_pos, qs->player_seat_pos, 12);
     memcpy(rt.player_vehicle_pos, qs->player_vehicle_pos, 12);
     qw_chunk(w, QEXT_RUNTIME, &rt, sizeof rt);
@@ -2243,6 +2244,7 @@ static void load_ext(OskQuestSys *qs, const u8 *p, u32 n) {
             qs->break_rr = (rt.nbreak & 0xFFFFu) % OSK_Q_BREAK, qs->nbreak_self = rt.nbreak >> 16;
             qs->player_seat = rt.player_seat, qs->player_vehicle = rt.player_vehicle, qs->once_at = rt.once_at;
             qs->camera = rt.camera, qs->race_menu_open = 0; /* a menu is never open in a loaded game */
+            qs->player_ai_driven = rt.ai_driven ? rt.ai_driven == 2 : osk_q_scene_moves_player(qs);
             memcpy(qs->player_seat_pos, rt.player_seat_pos, 12);
             memcpy(qs->player_vehicle_pos, rt.player_vehicle_pos, 12);
         } else if (tag == QEXT_DIALOGUE) {

@@ -44,6 +44,22 @@ int osk_quest_scene_action_done(const OskQuestSys *qs, u32 scene, u32 action_ind
     return 0;
 }
 
+/* The player's controls are off and a running scene has a package for them: they are AI driven. For saves that did
+ * not keep that (Helgen's roll call waits for the player's step forward). */
+int osk_q_scene_moves_player(const OskQuestSys *qs) {
+    if (!qs->player_controls) return 0;
+    for (u32 k = 0; k < OSK_Q_MAX_SCENES; k++) {
+        const SceneRun *r = &qs->scenes[k];
+        const OskRecScen *s = r->scene ? scen(qs, r->scene) : NULL;
+        const OskRecSceneAction *a = s ? (const OskRecSceneAction *)osk_rec_list(qs->t.scen, s->actions, 8) : NULL;
+        for (u32 i = 0; a && i < s->actions.count && i < OSK_Q_SCENE_ACTIONS; i++)
+            if (a[i].type == OSK_SCEN_ACT_PACKAGE && a[i].actor >= 0 && a[i].end_phase >= (u32)r->phase &&
+                osk_quest_alias_ref(qs, s->quest, (u32)a[i].actor) == OSK_PLAYER_REF)
+                return 1;
+    }
+    return 0;
+}
+
 u32 osk_quest_scene_looks(const OskQuestSys *qs, OskSceneLook *out, u32 cap) {
     u32 n = 0;
     if (!qs->t.scax) return 0;

@@ -777,6 +777,7 @@ int osk_q_loc_within(const OskQuestSys *qs, u32 loc, u32 anc);
 void osk_q_ai_init(OskQuestSys *qs);
 void osk_q_ai_reset(OskQuestSys *qs);
 void osk_q_ai_after_load(OskQuestSys *qs);
+int osk_q_scene_moves_player(const OskQuestSys *qs);
 /* Scene package action i of run r: 1 = complete, 0 = still running, -1 = no AI (old non-blocking behaviour). */
 int osk_q_ai_greeting(OskQuestSys *qs, u32 ref);
 int osk_q_ai_walking_offscreen(OskQuestSys *qs, u32 ref); /* its logical position walks (unloaded, moving) */

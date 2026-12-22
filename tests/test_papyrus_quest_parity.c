@@ -2220,6 +2220,12 @@ static void town_game(void) { /* what natives ask of the rest of the game */
     EXPECT(H.driven == 1 && H.camera == 3);
     N("game", "setplayeraidriven", 0, B(0)), CALL0("game", "forcefirstperson", 0);
     EXPECT(H.driven == 0 && H.camera == 1);
+    /* saved while a scene walks the player, loaded after: the scene has them again (Helgen's roll call) */
+    N("game", "setplayeraidriven", 0, B(1));
+    const u32 walked = osk_quest_save(W.qs, s_blob, sizeof s_blob);
+    N("game", "setplayeraidriven", 0, B(0));
+    EXPECT(walked && !osk_quest_load(W.qs, s_blob, walked) && H.driven == 1 && osk_quest_player_ai_driven(W.qs));
+    N("game", "setplayeraidriven", 0, B(0));
     N("game", "fadeoutgame", 0, B(1), B(1), F(0), F(2.f), B(0));
     EXPECT(H.fade == 1 && H.f == 2.f);
     N("game", "shakecamera", 0, O(0), F(0.4f), F(1.f));

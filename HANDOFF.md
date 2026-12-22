@@ -1539,3 +1539,10 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
         Without it these caves show bare rock and gravel. Its angles are 90 to 120 degrees, so it also reaches upright walls.
       - For 1.1, #101 (walls change between per-pixel and per-vertex light four times quicker): no gain left to measure on the
         candidate, 18 / 22 / 16 late frames of 960 in Solitude without it, 20 / 19 / 13 with it.
+      - Seats (18dba7e7): chairs and benches with NIF markers put the root at marker z - 34 (`furn_seat`, `SEAT_UP`); markers at floor
+        level are no seats. HARDWARE: the peace council sits at table height.
+      - Saves: `QRuntimeSave.ai_driven` keeps Game.SetPlayerAIDriven (1 off, 2 on, 0 an older save: `osk_q_scene_moves_player` decides).
+        MQ101 asks for an autosave during the roll call (stage 70), where the player has a package of their own; loaded, it waited for them
+        for ever. A load also hands the locked controls to the app, which kept those of the game before it. Seven saves from stage 54
+        to 70, old and new, and one made with v0.6.0 play on out of Helgen.
+      - HARDWARE, 20ec3acf: picture tour, 17 speed routes (59.5 fps, 1.7% late), the start up to the race menu, a v0.6.0 save, the forge.

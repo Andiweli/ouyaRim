@@ -6792,11 +6792,15 @@ static void controls_changed(OskQuestSys *qs) {
         qs->cfg.hooks.player_controls(qs->cfg.hooks.user, qs->player_controls, qs->player_ai_driven, qs->camera);
     osk_trace("controls", "disabled %08X ai %d camera %d", (unsigned)qs->player_controls, qs->player_ai_driven, qs->camera);
 }
+static void player_ai_track(OskQuestSys *qs) {
+    AiActor *a = qs->player_ai_driven ? ai_add(qs, OSK_PLAYER_REF) : NULL;
+    if (a) a->seen = 1, a->eval_t = 0.f;
+}
 static int n_ai_driven(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     qs->player_ai_driven = (u8)arg_b(c, 0, 1);
     if (!qs->player_ai_driven) pose_stop(qs, OSK_PLAYER_REF);
-    if (qs->player_ai_driven) { AiActor *a = ai_add(qs, OSK_PLAYER_REF); if (a) { a->seen = 1; a->eval_t = 0.f; } }
+    player_ai_track(qs);
     controls_changed(qs);
     return OSK_SCRIPT_DONE;
 }
@@ -7264,6 +7268,9 @@ void osk_q_ai_after_load(OskQuestSys *qs) {
     qs->nrestrained = 0;
     for (u32 i = 0; i < qs->ref_cap && qs->nrestrained < OSK_ARRAY_COUNT(qs->restrained); i++)
         if (qs->refs[i].form && (qs->refs[i].flags & RS_RESTRAINED)) qs->restrained[qs->nrestrained++] = qs->refs[i].form;
+    player_ai_track(qs);
+    if (qs->cfg.hooks.player_controls) /* what the loaded game locks, not what the one before it did; the camera stays */
+        qs->cfg.hooks.player_controls(qs->cfg.hooks.user, qs->player_controls, qs->player_ai_driven, 0);
 }
 
 /* Alias factions (QAFC): `actor` fills an alias of a running quest that lists `faction` (rank 0). */
