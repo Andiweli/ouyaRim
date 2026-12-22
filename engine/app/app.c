@@ -7431,11 +7431,13 @@ static int q3_ref_position(void *user, u32 ref, f32 pos[3], u32 *world, u32 *cel
         const OskQuestSys *qs = osk_quest_app_sys();
         OskActorState ds; /* (but a dragon in its fight flies and walks by the actor module: MQ301's trap volume sees Odahviing) */
         /* (one it has not moved yet is where the editor put it, but not when its day has it in another space by now: Marise's
-         * body at her stall in Riften's market got the cell of her house, and nobody found her or bought from her again) */
+         * body at her stall in Riften's market got the cell of her house, and nobody found her or bought from her again; the guard
+         * outside Whiterun's gate is placed in the city's own world: he went back in there before he spoke, and the gate stayed
+         * locked) */
         const OskRecRefLoc *home = qs ? (const OskRecRefLoc *)osk_rec_find(osk_quest_tables(qs)->refl, ref) : NULL;
         const int loaded = osk_actors_get_loaded(ref, &ds);
         const int away = loaded && home && !osk_quest_ref_moved(qs, ref, NULL, NULL, NULL, NULL) &&
-                         (DR.interior ? home->cell != DR.interior_cell : home->cell != 0);
+                         (DR.interior ? home->cell != DR.interior_cell : home->cell || home->world != DR.cur_world);
         if (qs && !away && osk_quest_ai_current_package(qs, ref) && !(loaded && ds.dragon && ds.dragon != 255)) return 0;
     }
     OskActorState as;

@@ -719,6 +719,25 @@ static void esbern() {
     IG_CHECK(ig_talk_pick("Open the door"), "\"Esbern? Open the door. I'm a friend.\"");
     ig_menus_close();
 }
+// Whiterun's main gate the first time: locked, and the guard before it comes up, asks and lets the player in. He is placed in
+// the city's own world and stands outside by his day.
+static void city_gate() {
+    static const u32 GATE = 0x1B1F1, GUARD = 0xDC9E4, STOP = 0xD1984;
+    IG_CHECK(osk_quest_get_stage(ig_qs(), STOP) < 10, "nobody has come through Whiterun's gate yet");
+    ig_console("setstage MQ102 30");
+    IG_CHECK(ig_travel(0x3C, 0, {17800.f, -7400.f, -3700.f}, 1.57f), "the road up to Whiterun's gate");
+    ig_until(1200, [] { return osk_dialogue_active() && osk_dialogue_view()->speaker == GUARD; });
+    IG_CHECK(osk_dialogue_active() && osk_dialogue_view()->speaker == GUARD, "the gate's guard comes up and speaks");
+    ig_talk_choices();
+    ig_until(60, [] { return !ig_sel().empty(); });
+    IG_CHECK(ig_talk_pick("news from Helgen"), "\"I have news from Helgen about the dragon attack.\"");
+    ig_until(900, [] { return osk_quest_get_stage(ig_qs(), STOP) >= 10; });
+    ig_menus_close();
+    IG_CHECK(ig_approach(GATE), "the gate is offered (\"%s\")", ig_prompt().c_str());
+    ig_press(OSK_BTN_CROSS, 4);
+    ig_until(900, [] { return ig_frame()->transition == OSK_APP_TRANSITION_NONE && ig_player().x > 19400.f; });
+    IG_CHECK(ig_player().x > 19400.f, "and lets the player into the city");
+}
 static void elsewhere() { // whose law is it? A tavern in Riften is the Rift's
     ig_console("player.setav health 100");
     const OskCrimeSave was = ig_crime();
@@ -788,6 +807,7 @@ void ig_town(const std::string &data) {
     if (const char *only = std::getenv("OSK_INGAME_ONLY")) // one part by itself, while working on it
         if (!std::strcmp(only, "law")) { law(); ig_shutdown(); return; }
         else if (!std::strcmp(only, "riften")) { barred_house(); esbern(); ig_shutdown(); return; }
+        else if (!std::strcmp(only, "gate")) { city_gate(); ig_shutdown(); return; }
     street_and_doors();
     if (ig_frame()->location_form == INN) {
         talk();
@@ -809,6 +829,7 @@ void ig_town(const std::string &data) {
     wait_and_sleep();
     law();
     enchant();
+    city_gate();
     elsewhere();
     barred_house();
     console();
