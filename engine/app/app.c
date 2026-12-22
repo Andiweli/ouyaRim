@@ -15380,6 +15380,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     phys_frame(dt);      /* loose things: shoved, thrown, fallen */
     osk_sunmap_update(F->view.cam_pos, F->view.sun_dir, F->view.interior); /* update BEFORE build_draws so draws read current sunmap */
     if (!s_undrawn) osk_world_build_draws(&F->view, &F->draws);
+    else osk_world_unseen();
     if (F->draws.shadow_casters && !s_undrawn) osk_world_build_shadow_casters_ex(&F->view, F->view.shadow_radius, &F->draws, wsh);
     fill_point_lights(&F->view, dt); /* after build_draws so interior rooms_update() runs once per frame */
 #ifndef __vita__

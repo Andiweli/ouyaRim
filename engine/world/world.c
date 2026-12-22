@@ -212,6 +212,7 @@ typedef struct WorldState {
     u32 frame;
     u32 lod_frame;          /* W.frame at the last lod_update: what it chose is drawn until the next one */
     u32 open_frame;         /* W.frame at the last osk_world_open* (fade grace) */
+    u32 unseen;             /* frames since the last build that nobody was to see (osk_world_unseen): no gap in what is seen */
     f32 (*fade_mtx)[12];    /* T-S1: per-build scaled matrices of fading refs (this build's half of fade_mem) */
     f32 (*fade_mem)[12];    /* two halves: the render thread still reads the last build's while this one is written */
     u32 mtx_flip;
@@ -1553,7 +1554,7 @@ static int res_done(OskResMesh h) {
  * detail as dark patches; lod_off removed them). */
 static int mesh_waited(const CellSlot *s, u32 m) {
     u32 wl = s->mesh_wait_last[m];
-    return wl && wl + 30u >= W.frame + 1u;
+    return wl && wl + 30u + W.unseen >= W.frame + 1u;
 }
 static int cell_meshes_drawable(const CellSlot *s) {
     for (u32 m = 0; m < s->mesh_count; m++) {
@@ -1577,7 +1578,7 @@ static int cell_meshes_drawable(const CellSlot *s) {
  * (Dragonsreach vanished while its meshes were blocked by the memory budget), so the timeout is longer. */
 static int cell_waits_visible(const CellSlot *s) {
     for (u32 m = 0; m < s->mesh_count; m++)
-        if (!res_done(s->mesh_res[m]) && s->mesh_wait_last[m] && s->mesh_wait_last[m] + 3u >= W.frame + 1u) return 1;
+        if (!res_done(s->mesh_res[m]) && s->mesh_wait_last[m] && s->mesh_wait_last[m] + 3u + W.unseen >= W.frame + 1u) return 1;
     return 0;
 }
 
@@ -1725,6 +1726,8 @@ f32 osk_world_fade_range_limit(f32 radius, int category) {
 }
 
 void osk_world_set_frame_dt(f32 dt) { W.sim_dt = dt >= 0.f && dt <= 1.f ? dt : 1.f / 30.f; }
+
+void osk_world_unseen(void) { W.unseen++; }
 
 void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
     if (!W.initialized) return;
@@ -2662,7 +2665,7 @@ static u8 fade_alpha(CellSlot *s, u32 i, u32 mi) {
     if (!*rf) {
         int fade = W.cfg.fade_frames && W.frame - W.open_frame >= W.cfg.fade_grace_frames;
         u32 wf = s->mesh_wait_frame[mi];
-        if (wf && s->mesh_wait_last[mi] + 1u < W.frame + 1u) wf = 0; /* not visible last frame: no visible wait */
+        if (wf && s->mesh_wait_last[mi] + 1u + W.unseen < W.frame + 1u) wf = 0; /* not visible last frame: no visible wait */
         int cell_just_drawn = s->lod_ready_frame && (W.frame + 1u - s->lod_ready_frame) <= W.cfg.fade_frames;
         int pop = wf || cell_just_drawn || (s->t_vis_loading && s->t_ready && s->t_ready >= W.build_t[W.frame & 511u]) || s->reentered;
         if (fade && s->sr[i] <= W.cfg.fade_max_radius) {
@@ -3672,7 +3675,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
         if (s->cstate == C_READY && s->nren && !ring_hidden) {
             /* T-W3: drawn again after a gap (left the wanted squares and came back): reset the per-mesh first-drawable
              * frames so its refs scale in like a cell that just became ready, instead of popping over the LOD block */
-            s->reentered = s->drawn_frame && s->drawn_frame + 1u < W.frame;
+            s->reentered = s->drawn_frame && s->drawn_frame + 1u + W.unseen < W.frame;
             if (s->reentered) {
                 memset(s->mesh_ready_frame, 0, s->mesh_count * sizeof(u32));
                 s->halo_done = 0;
@@ -3689,7 +3692,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                  * for longer comes back judged afresh (0 = no fade-in / fade-out), not resuming a ramp from long ago
                  * or fading out refs that were last seen in range. */
                 if (fr_on) {
-                    if (s->fr_frame && W.frame - s->fr_frame > 20u) memset(s->range_in, 0, (size_t)s->n4 * sizeof(u32));
+                    if (s->fr_frame && W.frame - s->fr_frame > 20u + W.unseen) memset(s->range_in, 0, (size_t)s->n4 * sizeof(u32));
                     s->fr_frame = W.frame;
                 }
                 /* O1 static batches: draw resident batches; a batch that is not drawable yet (loading) hides its
@@ -3825,7 +3828,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                                 dither_a = range_fade_alpha(s, i);
                         }
                         else if (m && !s->mesh_ready_frame[mi] && !pv_hid) {
-                            if (!s->mesh_wait_frame[mi] || s->mesh_wait_last[mi] + 1u < W.frame + 1u)
+                            if (!s->mesh_wait_frame[mi] || s->mesh_wait_last[mi] + 1u + W.unseen < W.frame + 1u)
                                 s->mesh_wait_frame[mi] = W.frame + 1u; /* (re)start: first visible, or after a gap */
                             s->mesh_wait_last[mi] = W.frame + 1u;
                         }
@@ -4005,6 +4008,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
     }
     st->scene_complete = (u32)complete;
     st->build_us = (u32)(oskshim_time_us() - t0);
+    W.unseen = 0;
     return out->count - start;
 }
 
