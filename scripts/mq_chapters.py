@@ -84,6 +84,8 @@ def main():
             c, r, s = todo.pop(0)
             d = f"{out}/{c}-{r}"
             os.makedirs(d, exist_ok=True)
+            for old in glob.glob(d + "/*.sav"):  # (of an earlier run into the same folder: they would count as this one's)
+                os.remove(old)
             env = dict(os.environ, OSK_BOT="mq", OSK_MQ_SAVES=d, OSK_VISUAL_TIMEOUT_S="0.05", OSK_GXMCHECK_OUT=d + ".tsv")  # (osk-sim-gxm: its list of faults)
             p = subprocess.Popen([sim, "--data", data, "--load", s, "--frames", "900000", "--fast", "--audio-volume", "0"],
                                  stdout=open(d + ".log", "w"), stderr=subprocess.STDOUT, env=env, stdin=subprocess.DEVNULL)

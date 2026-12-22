@@ -1006,6 +1006,7 @@ int osk_quest_walk_leads(const OskQuestSys *qs, u32 world, u32 cell, const f32 f
 u32 osk_quest_puzzle_next(OskQuestSys *qs, const f32 pos[3], f32 range, f32 out_pos[3]);
 /* 1 when pressing REF would undo a puzzle part already done (the Tower of Mzark's loaded lexicon stand, a pillar at its answer) */
 int osk_quest_puzzle_hold(OskQuestSys *qs, u32 ref);
+int osk_quest_puzzle_control(const OskQuestSys *qs, u32 ref); /* the lever of a pillar puzzle */
 /* the Tower of Mzark's astrolabe parts' states, for a log line (empty when it is not loaded) */
 void osk_quest_puzzle_why(OskQuestSys *qs, char *buf, u32 n);
 /* The nearest usable thing within `range` of `pos` that works REF as its activate parent (the pull chain of a portcullis);

@@ -14036,7 +14036,8 @@ static void mq_frame(f32 dt) {
         f32 tp[3];
         const f32 gd = hypotf(go->pos[0] - A.player.pos[0], go->pos[1] - A.player.pos[1]);
         const u32 tg = osk_quest_pending_stage_trigger(qs, &go->quest, 1, DR.cur_world, 0, A.player.pos, gd, tp);
-        MQ_HOLD(tg && !(tg == s_mq_trig_carry.form && s_mq_trig_carry.n >= 3), "a stage trigger of the quest on the way");
+        const int round = tg && go->door && !osk_quest_walk_leads(qs, DR.cur_world, 0, A.player.pos, tp); /* (only by that door: Skuldafn) */
+        MQ_HOLD(tg && !round && !(tg == s_mq_trig_carry.form && s_mq_trig_carry.n >= 3), "a stage trigger of the quest on the way");
     }
     { /* the target is a foe in the fight (Odahviing over the Great Porch, MQ301 150): he comes to us; carried "to" him the
        * run was put down in Whiterun 4000 units below the porch, where the trap's triggers never saw him land */
@@ -14170,6 +14171,7 @@ static int bot_turns_back(const f32 end[3], f32 away) {
     return 1;
 }
 static f32 s_bot_detour_t;
+static int s_bot_jump; /* he stands before a step too high to walk up: a jump, once */
 static void bot_frame(f32 dt) {
     static int init;
     if (!init) {
@@ -14411,7 +14413,7 @@ static void bot_frame(f32 dt) {
                 for (u32 c = 0; c < nc && !lever; c++)
                     for (u32 i = 0; i < cells[c]->ref_count && !lever; i++) {
                         const OskCellRef *r = &cells[c]->refs[i];
-                        if (!(r->flags & OSK_REFF_ACTIVATOR) || hypotf(r->pos[0] - A.player.pos[0], r->pos[1] - A.player.pos[1]) > 90.f || fabsf(r->pos[2] - A.player.pos[2]) > 200.f) continue;
+                        if (!(r->flags & OSK_REFF_ACTIVATOR) || hypotf(r->pos[0] - A.player.pos[0], r->pos[1] - A.player.pos[1]) > 200.f || fabsf(r->pos[2] - A.player.pos[2]) > 200.f) continue;
                         const u32 o = osk_quest_opener_of(qs, r->form_id, A.player.pos, 4000.f, lp);
                         if (!o || (o == last && again_t > 0.f) || !osk_nav_find_path(A.player.pos, lp, lpts, OSK_NAV_MAX_PATH)) continue;
                         lever = o, lever_t = 0.f, BOT.n = 0;
@@ -14438,7 +14440,10 @@ static void bot_frame(f32 dt) {
             static u32 puz;
             static f32 puz_t, use_t;
             f32 pp[3];
-            const u32 next = MQ.on && BOT.have && DR.interior && (puz || s_mq_nearer_t > 20.f) ? osk_quest_puzzle_next(qs, A.player.pos, 3000.f, pp) : 0;
+            static u32 pulled; /* its lever: once, and on (a second pull shut the gate of Bleak Falls Barrow again) */
+            static f32 pulled_at;
+            u32 next = MQ.on && BOT.have && DR.interior && (puz || s_mq_nearer_t > 20.f) ? osk_quest_puzzle_next(qs, A.player.pos, 3000.f, pp) : 0;
+            if (next && next == pulled && s_mq_clock - pulled_at < 90.f && s_mq_clock >= pulled_at) next = 0;
             static f32 nopath_t, stall_t, best_pl;
             if (!next || next != puz) puz_t = 0.f, nopath_t = 0.f, stall_t = 0.f, best_pl = 1e30f;
             if (!next) puz = 0;
@@ -14472,6 +14477,7 @@ static void bot_frame(f32 dt) {
                         osk_quest_puzzle_why(qs, why, sizeof why);
                         OSK_LOGI("mq: puzzle: uses %08x%s%s%s", (unsigned)next, why[0] ? " (" : "", why, why[0] ? ")" : "");
                         osk_quest_activate(qs, next, 0x14u);
+                        if (osk_quest_puzzle_control(qs, next)) pulled = next, pulled_at = s_mq_clock;
                         s_mq_nearer_t = 0.f; /* a puzzle worked at is the way on (the claw door at the end of the barrow, MQ103 100) */
                     }
                 } else {
@@ -14608,7 +14614,12 @@ static void bot_frame(f32 dt) {
         }
         /* too far off for the navmesh around him: to a spot he can get to that way, and on from there (he walked straight at it,
          * stood before the first rock and was carried: from Odahviing's landing past the whole of Skuldafn, MQ303 120) */
-        for (int k = 0; k < 28 && BOT.have && again && !np && !DR.interior && away > 3000.f && A.col; k++) {
+        static f32 leg[3], leg_to[2], leg_till;
+        const int far_off = BOT.have && again && !np && !DR.interior && away > 3000.f && A.col;
+        if (far_off && s_mq_clock < leg_till && hypotf(leg[0] - A.player.pos[0], leg[1] - A.player.pos[1]) > 300.f &&
+            hypotf(leg_to[0] - BOT.t.pos[0], leg_to[1] - BOT.t.pos[1]) < 600.f) /* to the one he set out for (picked anew each time he went to and fro: Sovngarde) */
+            np = osk_nav_find_path(A.player.pos, leg, pts, OSK_NAV_MAX_PATH);
+        for (int k = 0; k < 28 && far_off && !np; k++) {
             static const f32 k_far[4] = {5500.f, 4000.f, 2800.f, 1600.f}, k_turn[7] = {0.f, 0.35f, -0.35f, 0.7f, -0.7f, 1.1f, -1.1f};
             const f32 r = fminf(k_far[k / 7], away * 0.9f), w = atan2f(BOT.t.pos[0] - A.player.pos[0], BOT.t.pos[1] - A.player.pos[1]) + k_turn[k % 7];
             const f32 o[3] = {A.player.pos[0] + sinf(w) * r, A.player.pos[1] + cosf(w) * r, A.player.pos[2] + 3000.f}, down[3] = {0.f, 0.f, -1.f};
@@ -14616,6 +14627,7 @@ static void bot_frame(f32 dt) {
             if (!osk_collision_raycast(A.col, o, down, 6000.f, &h) || h.normal[2] < 0.6f) continue;
             np = osk_nav_find_path(A.player.pos, h.point, pts, OSK_NAV_MAX_PATH);
             if (np && bot_turns_back(pts[np - 1], away)) np = 0;
+            if (np) memcpy(leg, h.point, 12), leg_to[0] = BOT.t.pos[0], leg_to[1] = BOT.t.pos[1], leg_till = s_mq_clock + 60.f;
         }
         if (np) memcpy(BOT.pts, pts, np * sizeof pts[0]), BOT.n = np; /* off the mesh: what was left of the last one */
         if (np && MQ.on) { /* the way over the mesh grew shorter: on the way, though not nearer as the crow flies (Alftand's
@@ -14639,6 +14651,7 @@ static void bot_frame(f32 dt) {
         f32 mx = A.player.pos[0] - BOT.last[0], my = A.player.pos[1] - BOT.last[1];
         BOT.stuck_t = mx * mx + my * my < 60.f * 60.f ? BOT.stuck_t + 1.f : 0.f; /* since he was last there */
         if (!BOT.stuck_t) memcpy(BOT.last, A.player.pos, 12);
+        s_bot_jump = MQ.on && BOT.stuck_t >= 2.f && !bot_foe(); /* (once a second: Skuldafn's rubble out of the pit, MQ303 120) */
     }
     if (BOT.log_t <= 0.f) {
         BOT.log_t = 5.f;
@@ -15180,6 +15193,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
                 if (QG.walk) { /* a script walks him: his own legs, so the ground, steps and walls are the same as ever */
                     memset(&auto_in, 0, sizeof auto_in);
                     auto_in.ly = QG.walk > 1 ? 1.f : 0.4f;
+                    if (s_bot_jump) auto_in.pressed |= OSK_BTN_TRIANGLE, s_bot_jump = 0;
                     A.player.view_yaw = QG.walk_yaw;
                     mv = &auto_in;
                 }
