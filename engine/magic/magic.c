@@ -2946,6 +2946,8 @@ void osk_magic_save_apply(OskMagic *m, const OskMagicSave *s, const OskMagicSpel
     memset(&m->grip, 0, sizeof m->grip);
     memset(&m->guide, 0, sizeof m->guide);
     memset(&m->concussion, 0, sizeof m->concussion);
+    memset(m->proj, 0, sizeof m->proj); /* what was in the air, and what others were casting */
+    osk_magic_npc_stop(m, 0, -1);
     m->hazard_n = m->shader_n = 0;
     m->night_eye = 0.f;
     m->links = 0;

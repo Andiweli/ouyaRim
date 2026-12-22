@@ -1567,3 +1567,21 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
         - Dragons go through no door into an interior (`move_step`): Paarthurnax, about to greet the player (MQ301 10), followed them from the
           Throat of the World into High Hrothgar and flew about in its hall.
       - HARDWARE, 20ec3acf: picture tour, 17 speed routes (59.5 fps, 1.7% late), the start up to the race menu, a v0.6.0 save, the forge.
+
+## 1.1: loading and dying as in Skyrim (2026-12-23)
+Reported by the user: "progress stays but also doesn't" after dying. Loading in a running game was not the same as a clean load:
+- The HUD's waiting quest updates, messages, hints and markers of the lost life came after the load (`qg_presentation_reset`).
+- The scripts of the place the player is in (gates, levers, puzzles, map flags) got OnLoad / OnCellLoad / OnCellAttach only if
+  the last load was in another place: the autosave at a door is made before that pass is through, and dying in the same place
+  dropped the rest (`osk_q_ai_reset` clears `cl_cell`, and `g_fx.loaded` for the FX* scripts outdoors).
+- Health, magicka and stamina: the saved maximum has race, equipment, blessings and diseases in it, and they were added again at
+  every start (High Elf magicka 150, 200, 250) or left out when loading in a running game. The maximum is now 100 + 10 a level-up
+  + what applies now (`vitals_load`), which also repairs old saves. No format change.
+- Gone at a load now: arrows and spells in flight, timed effects counted twice, looks and spells of people made at run time (their
+  ids are given out again), who killed whom last, doors in mid-swing, a door a script held, an open loot request.
+- Saves are named after the place ("Helgen Keep"), "Skyrim" in the wilds; it was "INTERIOR 0005DE24".
+
+`scripts/check_reload.py SAVE...` plays each save, dies, loads it and compares with a clean load (journal, markers, values,
+things, quests, references); 1.0 fails it on every save tried. `scripts/load_leaks.py` names leftover variables after a load.
+With `--fast` osk-sim no longer counts loading time as script time (a minute of play was mostly a door's load).
+Test player: a foe he could not reach is fought again once he is near (MQ201 stage 222 stood still, 6 of 6 loads).

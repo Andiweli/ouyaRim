@@ -638,6 +638,7 @@ static void ui_context(OskUiContext *c, const OskAppFrame *F) {
     c->map_heading = F->map_heading;
     c->map_world = F->map_world;
     c->no_travel = osk_app_no_travel();
+    c->place = osk_app_place();
     c->hour = F->hour;
     c->day = F->day;
     c->race_name = race_name;

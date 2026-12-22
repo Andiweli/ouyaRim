@@ -63,6 +63,7 @@
 #include "platform/platform.h"
 #include "platform/thread.h"
 
+#include <unistd.h>
 #include <osk/mesh.h>
 #include <osk/records_magic.h>
 #include <osk/script.h>
@@ -679,6 +680,8 @@ static int soak_load(const char *path) { return load_file(path, 0); }
  *   walk T           the player walks straight on for T seconds
  *   hostiles IN OUT  who attacks the player, for every actor of the CSV IN (ref,base,npc,... as actors_placements.csv):
  *                    OUT gets "ref,range" (0: it leaves the player alone), tests against the game's own records
+ *   journal          prints the objectives with a state and the markers      bot 0|1   the test player plays or stops
+ *   statics FILE     dumps every static variable and the quest system (macOS): scripts/load_leaks.py names what a load left
  *   cast SPELL       the player's spell takes effect (hex), 150 units north     hurt N   the player loses N health
  *   console LINE     a console command                                  reload FILE  waits for the player to die, then for the
  *                                                                       death camera to end, then loads FILE
@@ -686,6 +689,33 @@ static int soak_load(const char *path) { return load_file(path, 0); }
  *   limit T          every wait gives up after T seconds                quit          ends the run
  *   av               prints the player's health, magicka, stamina (HOST av t=...) */
 static int s_script_walks; /* the player walks straight on */
+#ifdef __APPLE__
+#include <mach-o/getsect.h>
+#include <mach-o/dyld.h>
+#include <malloc/malloc.h>
+extern const struct mach_header_64 _mh_execute_header;
+/* Every static variable of the program, as raw memory: scripts/load_leaks.py names those that a load left behind. */
+static void dump_statics(const char *file) {
+    static const char *const sec[] = {"__data", "__bss", "__common"};
+    FILE *f = fopen(file, "wb");
+    for (int i = 0; f && i < 3; i++) {
+        unsigned long n = 0;
+        const u8 *p = getsectiondata(&_mh_execute_header, "__DATA", sec[i], &n);
+        const u64 h[3] = {p ? (u64)(p - (const u8 *)_dyld_get_image_vmaddr_slide(0)) : 0, n, (u64)_dyld_get_image_vmaddr_slide(0)};
+        fwrite(h, 1, sizeof h, f);
+        if (p) fwrite(p, 1, n, f);
+    }
+    const void *qs = osk_quest_app_sys(); /* and the quest system, which is not static: at an address of its own */
+    if (f && qs) {
+        const u64 h[3] = {0x7e0000000000ull, malloc_size(qs), 0};
+        fwrite(h, 1, sizeof h, f);
+        fwrite(qs, 1, h[1], f);
+    }
+    if (f) fclose(f);
+}
+#else
+static void dump_statics(const char *file) { (void)file; }
+#endif
 static int sim_script(const OskAppFrame *F, f32 dt) {
     static FILE *f;
     static int init, have;
@@ -698,6 +728,10 @@ static int sim_script(const OskAppFrame *F, f32 dt) {
     }
     OskQuestSys *qs = osk_quest_app_sys();
     if (!f || !F || !qs) return 0;
+    if (F->transition == OSK_APP_TRANSITION_LOADING) { /* a place is read from the disk in real time: with --fast that was a minute of the script */
+        usleep(1000);
+        return 0;
+    }
     waited += dt, clock += dt;
     for (int guard = 0; guard < 64; guard++) {
         if (!have) {
@@ -738,6 +772,23 @@ static int sim_script(const OskAppFrame *F, f32 dt) {
         }
         else if (!strcmp(cmd, "hurt")) { char t[64]; snprintf(t, sizeof t, "player.modav health -%s", a); osk_console_exec(t); }
         else if (!strcmp(cmd, "console")) osk_console_exec(a);
+        else if (!strcmp(cmd, "statics")) dump_statics(a);
+        else if (!strcmp(cmd, "bot")) osk_app_set_bot(atoi(a));
+        else if (!strcmp(cmd, "journal")) { /* what the journal and the compass show */
+            static u32 qf[2048];
+            const u32 nq = osk_quest_list_touched(qs, qf, 2048);
+            for (u32 i = 0; i < nq; i++) {
+                const OskRecQust *q = (const OskRecQust *)osk_rec_find(osk_quest_tables(qs)->qust, qf[i]);
+                const OskRecQuestObjective *o = q ? (const OskRecQuestObjective *)osk_rec_list(osk_quest_tables(qs)->qust, q->objectives, 8) : NULL;
+                for (u32 k = 0; q && k < q->objectives.count; k++) {
+                    const int os = osk_quest_objective_state(qs, qf[i], o[k].index);
+                    if (os > 0) printf("journal: %08x \"%s\" stage %d objective %u state %d\n", qf[i], osk_quest_name(qs, qf[i]), (int)osk_quest_get_stage(qs, qf[i]), o[k].index, os);
+                }
+            }
+            OskQuestTarget qt[32];
+            const u32 nt = osk_quest_active_targets(qs, qt, 32);
+            for (u32 i = 0; i < nt; i++) printf("journal: marker of %08x objective %u: ref %08x at %.0f %.0f %.0f\n", qt[i].quest, qt[i].objective, qt[i].alias_ref, (double)qt[i].pos[0], (double)qt[i].pos[1], (double)qt[i].pos[2]);
+        }
         else if (!strcmp(cmd, "av")) { /* the player's health, magicka, stamina now (regen measurements) */
             const OskAppCombatInfo *ci = osk_app_combat_info();
             printf("HOST av t=%.2f health %.2f/%.0f magicka %.2f/%.0f stamina %.2f/%.0f combat %u\n", (double)clock,

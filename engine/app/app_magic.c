@@ -1157,9 +1157,16 @@ void app_magic_set_race(u32 race) {
              (double)M.player_res[0], (double)M.player_res[1], (double)M.player_res[2], (double)M.player_res[3]);
 }
 
+/* What people cast and withstand, by who they are: a loaded game gives the ids of those made at run time to others. */
+static void books_forget(void);
+static void forget_people(void) {
+    books_forget();
+    for (u32 i = 0; i < RES_CACHE; i++) if (M.rc[i].ref >> 24 == 0xFFu) M.rc[i].ref = 0;
+}
 void app_magic_new_game(u32 race) {
     if (!M.ok) return;
     osk_magic_cancel(&M.m);
+    forget_people();
     M.menu = 0;
     equip(0, -1);
     equip(1, -1);
@@ -2372,6 +2379,7 @@ static u32 npc_staff(u32 ref, u32 npc) {
     }
     return 0;
 }
+static void books_forget(void) { memset(s_book, 0, sizeof s_book), memset(s_held, 0, sizeof s_held); }
 static NpcBook *npc_book_find(u32 ref) {
     for (u32 i = 0; i < NPC_BOOKS; i++)
         if (s_book[i].ref == ref) return &s_book[i];
@@ -2921,6 +2929,9 @@ void app_magic_save(OskSaveWriter *w) {
 void app_magic_load(const OskSaveImage *img) {
     if (!M.ok) return;
     osk_magic_cancel(&M.m);
+    forget_people();
+    M.held[0] = M.held[1] = M.shout_held = 0;
+    M.sq_down = 0, M.sq_t = 0.f;
     M.menu = 0;
     equip(0, -1);
     equip(1, -1);
@@ -2967,6 +2978,8 @@ void app_magic_load(const OskSaveImage *img) {
     u32 sz = 0;
     const void *p = osk_save_find(img, OSK_SAVE_CHUNK_MAGIC, &sz, NULL);
     OskMagicSave s;
+    memset(&s, 0, sizeof s);
+    osk_magic_save_apply(&M.m, &s, NULL); /* nothing of the game before stays on anybody, whatever this save has */
     if (!p) { loadout_default(); return; }
     if (!osk_magic_save_parse(p, sz, &s)) {
         OSK_LOGW("magic: MAGC chunk invalid (ignored, starting loadout)");
