@@ -104,6 +104,7 @@
 #include <osk/sunshade.h>
 #include <osk/particles.h>
 #include <osk/sky.h>
+#include "app/side_brain.h"
 
 /* Helpers added in owned modules (headers app_magic.h / ui.h are outside this agent's file ownership). */
 extern void app_magic_set_frame_mods(int in_combat, f32 shout_cd_mult, f32 rest_pct, f32 ill_pct);
@@ -6364,7 +6365,8 @@ static int bot_wants_claw(void) {
     return s_bot && qs && DR.interior && DR.interior_cell == 0x000371deu && osk_quest_get_stage(qs, 0x00039645u) >= 35 &&
            osk_quest_get_stage(qs, 0x00039645u) < 40 && osk_inv_count(osk_inv_player(), 0x00039647u) == 0;
 }
-static int bot_enemy(const OskCombatant *c, u32 ref) { return (c->flags & OSK_CBT_F_HOSTILE) || (ref == 0x00039655u && bot_wants_claw()); }
+static u32 s_side_kill; /* the one a side quest wants dead (side_bot.inc.h) */
+static int bot_enemy(const OskCombatant *c, u32 ref) { return (c->flags & OSK_CBT_F_HOSTILE) || (ref && ref == s_side_kill) || (ref == 0x00039655u && bot_wants_claw()); }
 /* The test player has someone to fight. */
 static u32 bot_foe(void) { /* the first hostile one near him, 0 if none */
     for (u32 i = 0; i < CB.cap_n; i++) {
@@ -13434,7 +13436,12 @@ static void mq_talked_out_add(u32 ref) {
 }
 int osk_app_mq_state(void) { return MQ.on ? 1 + MQ.done : 0; }
 u32 osk_app_mq_nearly_stuck(void) { return MQ.nearly; } /* counts up 30 s before each STUCK (a save there repeats it) */
+static int side_on(void); /* side_bot.inc.h */
+static u32 side_quest(void);
+static u32 side_targets(OskQuestSys *qs, OskQuestTarget *t, u32 cap);
+static int side_presses(void);
 static int mq_quest(const OskQuestSys *qs, u32 q) {
+    if (side_on()) return q && q == side_quest();
     if (s_mq_line) {
         for (u32 i = 0; i < k_mq_n; i++) if (k_mq[i] == q) return 1;
         return 0;
@@ -13444,6 +13451,7 @@ static int mq_quest(const OskQuestSys *qs, u32 q) {
 }
 /* the main quest the player is on: the first that runs and is not done */
 static u32 mq_current(const OskQuestSys *qs) {
+    if (side_on()) return osk_quest_is_running(qs, side_quest()) ? side_quest() : 0;
     for (u32 i = 0; i < k_mq_n; i++)
         if (osk_quest_is_running(qs, k_mq[i]) && !osk_quest_is_completed(qs, k_mq[i])) return k_mq[i];
     return 0;
@@ -13541,6 +13549,7 @@ static int mq_superseded(OskQuestSys *qs, const OskQuestTarget *t, u32 n, u32 i)
 /* The quests' targets for the main-quest run. When the main quest shows none here indoors, those it hides (the Dragonstone's
  * is off inside Bleak Falls Barrow till the boss is up: he went for the exit's markers instead and back, MQ103 100). */
 static u32 mq_targets(OskQuestSys *qs, OskQuestTarget *t, u32 cap) {
+    if (side_on()) return side_targets(qs, t, cap);
     u32 n = osk_quest_active_targets(qs, t, cap);
     if (!MQ.on || !DR.interior || !cap) return n;
     for (u32 i = 0; i < n; i++)
@@ -13581,6 +13590,8 @@ static u32 mq_scene_player_goal(OskQuestSys *qs, f32 *within) {
 static int s_mq_puzzling; /* a puzzle in the way is being worked (the plan's puzzle block): no travel meanwhile */
 static f32 s_mq_nearer_t; /* since the run last came 300 units nearer the target, talked, or saw a scene of whom it talked to */
 static u32 s_mq_talked, s_mq_talked_sp; /* the last one it talked to, and where */
+const OskSideBrain *osk_side_brain;
+#include "app/side_bot.inc.h"
 static void mq_frame(f32 dt) {
     OskQuestSys *qs = osk_quest_app_sys();
     MQ.shot = 0;
@@ -13599,7 +13610,8 @@ static void mq_frame(f32 dt) {
             e += l;
         }
     }
-    if (s_mq_line) { /* nothing of the line runs: the next of it */
+    if (side_on()) side_frame(qs, dt);
+    else if (s_mq_line) { /* nothing of the line runs: the next of it */
         static f32 none_t;
         none_t = mq_current(qs) ? 0.f : none_t + dt;
         for (u32 i = 0; i < k_mq_n && none_t > 45.f; i++) {
@@ -13670,7 +13682,8 @@ static void mq_frame(f32 dt) {
     }
     if (sig != MQ.sig) MQ.sig = sig, MQ.since = 0.f, MQ.best = 1e30f, MQ.shot_next = 1, MQ.shot_t = 0.f;
     int over = k_mq_n > 0;
-    for (u32 i = 0; i < k_mq_n && s_mq_line; i++) over &= osk_quest_is_completed(qs, k_mq[i]) != 0;
+    for (u32 i = 0; i < k_mq_n && s_mq_line; i++) over &= side_on() ? osk_side_brain->over(qs, k_mq[i]) : osk_quest_is_completed(qs, k_mq[i]) != 0;
+    if (side_on() && side_end(qs, over)) return;
     if (s_mq_line ? over : osk_quest_is_completed(qs, 0x00046EF2u)) { /* Dragonslayer */
         MQ.done = 1;
         OSK_LOGI("mq: MAIN QUEST COMPLETE after %.0f s: forced %u, travels %u, fight assists %u, pictures %u", (double)MQ.t,
@@ -13697,8 +13710,9 @@ static void mq_frame(f32 dt) {
              * spring the trap?": "I'm ready." sets MQ301 120, "Not quite yet." is listed first and does nothing) */
             /* and before all others those of the main quest that is on (Iddra's "Where's this dragon?", MQ106 65, has no script of
              * its own: asked about magic, wares and a room instead, she went in, and Delphine had left without the player) */
-            const u32 now = mq_current(qs);
-            for (int pass = 0; pass < 4 && pick < 0; pass++)
+            const u32 now = side_on() ? side_quest() : mq_current(qs);
+            if (side_on()) pick = side_choice(qs, v);
+            for (int pass = 0; pass < (side_on() ? 2 : 4) && pick < 0; pass++)
                 for (u32 i = 0; i < v->nchoices && pick < 0; i++) {
                     u32 n = 0;
                     for (u32 k = 0; k < MQ.nsaid && k < 16; k++) n += MQ.said[k] == v->choice_topic[i];
@@ -13715,6 +13729,7 @@ static void mq_frame(f32 dt) {
                 osk_dialogue_leave();
             } else {
                 MQ.said[MQ.nsaid++ % 16] = v->choice_topic[pick];
+                if (side_on()) osk_side_brain->said(qs, v, (u32)pick), snprintf(s_side_last, sizeof s_side_last, "said %08x to %08x", (unsigned)v->choice_topic[pick], (unsigned)v->speaker);
                 s_mq_nearer_t = 0.f, s_mq_talked = v->speaker, s_mq_talked_sp = DR.interior ? DR.interior_cell : DR.cur_world; /* a conversation is the way on (stall timer) */
                 OSK_LOGI("mq: to %08x (%s): \"%s\" (topic %08x)", (unsigned)v->speaker, v->speaker_name ? v->speaker_name : "?",
                          v->choices[pick] ? v->choices[pick] : "", (unsigned)v->choice_topic[pick]);
@@ -14025,7 +14040,7 @@ static void mq_frame(f32 dt) {
      * the cap with the last hall in sight: MQ205 80) */
     const f32 hard_cap = (4.f + (f32)(nspaces > 1 ? nspaces - 1 : 0)) * MQ_STUCK_S * (s_mq_nearer_t < 60.f ? 1.5f : 1.f);
     /* (with a door on the way he is first carried to that, after 150 s: mq_travel) */
-    if (MQ.since > MQ_STUCK_S && (s_mq_nearer_t > (BOT.have && BOT.t.door ? 200.f : 90.f) || MQ.since > hard_cap)) {
+    if (!side_on() && MQ.since > MQ_STUCK_S && (s_mq_nearer_t > (BOT.have && BOT.t.door ? 200.f : 90.f) || MQ.since > hard_cap)) {
         const u32 q = mq_current(qs);
         OskQuestTarget t[8];
         const u32 n = mq_targets(qs, t, 8);
@@ -14101,7 +14116,7 @@ static void mq_frame(f32 dt) {
             MQ_HOLD(MQ.since < 150.f, "the target flies"); /* (for good: from High Hrothgar's courtyard to Paarthurnax aloft, MQ301 10) */
         /* not there yet (Odahviing until called); a thing made at run time in a chest counts as disabled too (MQ201's
          * Thalmor dossier in Elenwen's solar: the run stood in the embassy courtyard for nine stages) */
-        MQ_HOLD(go->alias_ref && !past && osk_quest_ref_is_actor(qs, go->alias_ref) && osk_quest_ref_disabled(qs, go->alias_ref) > 0, "the target is disabled");
+        MQ_HOLD(!side_on() && go->alias_ref && !past && osk_quest_ref_is_actor(qs, go->alias_ref) && osk_quest_ref_disabled(qs, go->alias_ref) > 0, "the target is disabled");
     }
     f32 p[3];
     u32 w = 0, c = 0;
@@ -14370,7 +14385,7 @@ static void bot_frame(f32 dt) {
         static u32 ask_ref, ask_sig; /* the one he went to ask: kept till the stage moves (the walk to the Ragged Flagon
                                       * outlasted Brynjolf's talked-out time, and back he went) */
         if (ask_ref && ask_sig != MQ.sig) ask_ref = 0;
-        if (MQ.on && MQ.since > 60.f && (!BOT.have || ask_ref || (BOT.t.alias_ref && mq_talked_out(BOT.t.alias_ref)))) {
+        if (MQ.on && !side_on() && MQ.since > 60.f && (!BOT.have || ask_ref || (BOT.t.alias_ref && mq_talked_out(BOT.t.alias_ref)))) {
             /* the one the quest points at has nothing new to say: someone here with a line of this quest not heard yet, as a
              * player asks round (MQ202 10: Brynjolf's own topic waits for his job to be done; Keerava, behind the bar of the
              * same inn, tells where the old man went: forced in every run) */
@@ -14807,7 +14822,7 @@ static void bot_frame(f32 dt) {
         if (!BOT.t.door && BOT.t.alias_ref && osk_quest_player_seat(qs) == BOT.t.alias_ref) return;
         /* a puzzle part already done (the lexicon in its stand, MQ205 80): pressing it again would undo it */
         if (!BOT.t.door && BOT.t.alias_ref && osk_quest_puzzle_hold(qs, BOT.t.alias_ref)) BOT.act_t = 1.f, s_bot_press = 0;
-        if (BOT.act_t <= 0.f) {
+        if (BOT.act_t <= 0.f && side_presses()) {
             OskActorState as;
             BOT.act_t = 1.f;
             sweep_k++;
@@ -14849,7 +14864,7 @@ static void bot_frame(f32 dt) {
         }
         if (dx * dx + dy * dy < 60.f * 60.f && BOT.out_t <= 0.f && (BOT.there += dt) < 4.f) return;
         if (BOT.there >= 4.f) BOT.there = 0.f, BOT.out_t = 4.f, BOT.out_yaw = fmodf(BOT.out_yaw + 2.4f, 6.2831853f); /* nothing here: look round */
-    } else if (MQ.on && !BOT.t.door && (BOT.stuck_t >= 5.f || (!BOT.n && BOT.stuck_t >= 1.f) || mq_held_near(dx, dy, dt) > 8.f) &&
+    } else if (MQ.on && side_presses() && !BOT.t.door && (BOT.stuck_t >= 5.f || (!BOT.n && BOT.stuck_t >= 1.f) || mq_held_near(dx, dy, dt) > 8.f) &&
                dx * dx + dy * dy < (mq_held_near(dx, dy, 0.f) > 8.f ? 600.f * 600.f : 450.f * 450.f) && /* (Balgruuf on his throne
                                                      * 510 units from the dais stair the run's path ended on, MQ301 25) (no way up: his casting about to find one kept the stuck clock under 5 s,
                                                      * MQ301 25; to and fro 200 units off the yoked Odahviing for 1800 s, 200) */

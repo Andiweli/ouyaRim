@@ -855,6 +855,8 @@ static int people_census(const char *levels, const char *file) {
     return 0;
 }
 
+#include "app/side_brain.h"
+void side_player_init(const char *data); /* host/side_player.c */
 int main(int argc, char **argv) {
     const char *data = "/Users/jwalr/OpenSK-Vita-data/", *csv = NULL, *json = NULL;
     int frames = 1800, free_cam = 0, fly = 0, realtime = 1;
@@ -996,6 +998,7 @@ int main(int argc, char **argv) {
     if (gxs_init(&cfg, &q)) return 1; /* osk-sim-gxm: the real renderer, checked (engine/gfx/gxmcheck) */
     if (osk_app_init(&cfg) != OSK_OK) { fprintf(stderr, "init failed\n"); return save_test_dir ? 77 : 1; } /* 77 = ctest skip */
     osk_ui_map_load(data);
+    side_player_init(data);
     if (people_levels) return people_census(people_levels, people_file);
     mock_submit_set_actor_lod(osk_app_actor_lod_px());
     gxs_start(data);
@@ -1096,6 +1099,7 @@ int main(int argc, char **argv) {
                 printf("HOST: mq save %s: %s\n", path, n && osk_save_write_file(path, g_save_buf, n) == OSK_OK ? "ok" : "FAILED");
             }
         }
+        if (osk_side_brain && osk_app_mq_state() == 2) break; /* a side quest's run is over */
         OskInput in = {0};
         in.ly = still ? 0.f : 1.0f;         /* push forward */
         for (int k = 0; k < nact; k++)

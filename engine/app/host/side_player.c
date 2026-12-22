@@ -1,0 +1,222 @@
+/* The head of the side-quest test player (side_brain.h): bench/script/replay.c, the player of the quest replay, knows from
+ * the scripts who has the line, which lever and which body move a quest on. Here it only says so; the app goes and does it. */
+#include "../../../bench/script/replay.c"
+
+#include "app/side_brain.h"
+
+static struct {
+    u32 line[32], nline; /* the quests asked for */
+    u32 tq, wq;          /* the first of them not over; the one played for it */
+    s32 st, wst;
+    u32 talked[64], times[64], ntalked; /* on this stage */
+    u32 waits, sm_i;
+    f32 waited_h;
+    f32 busy_since;
+    u32 busy_key;
+} SP;
+
+static void sp_new_stage(void) {
+    g_bot.ntried = g_bot.nway = g_bot.napp = g_bot.nshout_tried = g_bot.ncast_tried = g_bot.nseen = g_bot.nbeaten = 0;
+    g_bot.act_ref = g_bot.act_item = 0;
+    SP.ntalked = SP.waits = SP.sm_i = 0;
+    SP.waited_h = 0.f;
+}
+/* over: completed, or it ran and stopped (many have no stage that completes them) */
+static int sp_over(OskQuestSys *qs, u32 q) { return osk_quest_is_completed(qs, q) || (!osk_quest_is_running(qs, q) && osk_q_quest_ran(qs, q)); }
+static u32 sp_quest(OskQuestSys *qs, const u32 *line, u32 n) {
+    u32 tq = 0;
+    for (u32 i = 0; i < n && !tq; i++) if (!sp_over(qs, line[i])) tq = line[i];
+    memcpy(SP.line, line, (SP.nline = n < 32 ? n : 32) * 4);
+    const s32 st = tq ? osk_quest_get_stage(qs, tq) : -1;
+    if (tq != SP.tq || st != SP.st) SP.tq = SP.wq = tq, SP.st = st, SP.wst = st, g_ndep_skip = 0, sp_new_stage();
+    const s32 wst = SP.wq ? osk_quest_get_stage(qs, SP.wq) : -1;
+    if (SP.wq != SP.tq && (!osk_quest_is_running(qs, SP.wq) || sp_over(qs, SP.wq))) SP.wq = tq, SP.wst = st, sp_new_stage();
+    else if (wst != SP.wst) SP.wst = wst, sp_new_stage();
+    g_log.quest = SP.wq, g_log.qs = qs;
+    return SP.wq;
+}
+static int sp_busy(OskQuestSys *qs, u32 q) {
+    u32 key = 0;
+    for (u32 k = 0; k < OSK_Q_MAX_SCENES && !key; k++) {
+        if (!qs->scenes[k].scene) continue;
+        const OskRecScen *s = qs->t.scen ? (const OskRecScen *)osk_rec_find(qs->t.scen, qs->scenes[k].scene) : NULL;
+        if (s && s->quest == q) key = qs->scenes[k].scene * 31u + (u32)qs->scenes[k].phase + 1u;
+    }
+    return key ? (int)(key & 0x7FFFFFFFu) | 1 : osk_q_ai_quest_travelling(qs, q) ? 2 : 0;
+}
+static u32 sp_times(u32 who) {
+    for (u32 i = 0; i < SP.ntalked; i++) if (SP.talked[i] == who) return SP.times[i];
+    return 0;
+}
+/* who to talk to: one with a line towards the next stage, then one with a line of the quest not heard yet */
+static u32 sp_person(OskQuestSys *qs, u32 q) {
+    const int qi = osk_q_index(qs, q);
+    const OskRecQust *r = &qs->qrows[qi];
+    const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, r->aliases, 16);
+    const u32 people = r->aliases.count + g_ntspk;
+    u32 best = 0;
+    f32 bs = 1e30f;
+    for (u32 i = 0; i < people; i++) {
+        if (i < r->aliases.count && a[i].kind != OSK_QALIAS_REF) continue;
+        const u32 who = i < r->aliases.count ? qs->alias_fill[r->aliases.first + i] : g_tspk[i - r->aliases.count];
+        if (!who || who == OSK_PLAYER_REF || (!bot_is_actor(qs, who) && !osk_quest_is_talking_activator(qs, who))) continue;
+        if (osk_q_ref_dead(qs, who) || osk_quest_ref_disabled(qs, who) || osk_quest_actor_hostile(qs, who) || sp_times(who) >= 3) continue;
+        int want = 0;
+        for (u32 t = 0; t < g_ntgt && !want; t++) want = osk_dialogue_pick_info(g_tgt[t], who) ? 2 : 0;
+        if (!want) want = talk_interest(qs, q, who);
+        f32 p[3];
+        u32 w = 0, c = 0;
+        if (!want || !osk_quest_ref_position(qs, who, p, &w, &c)) continue;
+        const int here = bot_same(g_bot.world, g_bot.cell, c ? 0 : w, c);
+        const int near = qs->player_location && osk_quest_location_in(qs, osk_q_ref_location(qs, who), qs->player_location);
+        const f32 s = (want == 2 ? 0.f : 4e6f) + 8e6f * (f32)sp_times(who) + (here ? fminf(bot_d2(p, g_bot.pos), 1e6f) : near ? 1.5e6f : 2e6f);
+        if (s < bs) best = who, bs = s;
+    }
+    if (!best) return 0;
+    u32 k = 0;
+    while (k < SP.ntalked && SP.talked[k] != best) k++;
+    if (k < 64) SP.talked[k] = best, SP.times[k] = k == SP.ntalked ? 1 : SP.times[k] + 1, SP.ntalked += k == SP.ntalked;
+    return best;
+}
+/* The story manager starts the quest when the player comes to a place: the places its node asks for, one at a time */
+static int sp_arrival(OskQuestSys *qs, u32 q, OskSideGoal *g) {
+    const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.smnd;
+    const u32 *keys = h ? (const u32 *)((const u8 *)h + h->keys_offset) : NULL;
+    const OskRecSmnd *rows = h ? (const OskRecSmnd *)((const u8 *)h + h->rows_offset) : NULL;
+    u32 nth = 0;
+    for (u32 i = 0; h && i < h->count; i++) {
+        const u32 *ql = rows[i].type == OSK_SM_QUEST ? osk_rec_list(h, rows[i].quests, 1) : NULL;
+        int listed = 0;
+        for (u32 k = 0; ql && k < rows[i].quests.count; k++) listed |= ql[k] == q;
+        if (!listed) continue;
+        u32 loc[4], nloc = 0, within = 0, yes[4], no[4], ny = 0, nn = 0, evt = 0, node = keys[i];
+        const OskRecQcnd *qc = osk_q2_qcnd(qs, q);
+        for (int d = 0; d < 17 && (node || !d); d++) { /* the quest's own event conditions, then the nodes up to the event */
+            const OskRecSmnd *s = d ? (const OskRecSmnd *)osk_rec_find(h, node) : NULL;
+            const OskRecCondRef cr = d ? (s ? s->cond : (OskRecCondRef){0, 0}) : qc ? qc->event : (OskRecCondRef){0, 0};
+            if (d && !s) break;
+            for (u32 c = 0; c < cr.count; c++) {
+                const OskRecCond *cd = osk_quest_cond_at(qs, cr.first + c);
+                if (!cd) continue;
+                const int l2 = cd->func == OSK_CF_GET_EVENT_DATA && (cd->param1 >> 16) == ('L' | ('2' << 8)), on = cd->op == OSK_COND_EQ && cd->value.f == 1.f;
+                const int off = cd->op == OSK_COND_EQ && cd->value.f == 0.f, lctn = osk_q_fdir(qs, cd->param2) == OSK_FOURCC('L', 'C', 'T', 'N');
+                if (l2 && !(cd->param1 & 0xFFFFu) && on && lctn && nloc < 4) loc[nloc++] = cd->param2;
+                else if (l2 && (cd->param1 & 0xFFFFu) == 3 && on && ny < 4) yes[ny++] = cd->param2;
+                else if (l2 && (cd->param1 & 0xFFFFu) == 3 && off && nn < 4) no[nn++] = cd->param2;
+                else if (cd->func == OSK_CF_GET_IN_CURRENT_LOC && on && !within && osk_q_fdir(qs, cd->param1) == OSK_FOURCC('L', 'C', 'T', 'N')) within = cd->param1;
+            }
+            if (s && s->type == OSK_SM_EVENT) { evt = s->event; break; }
+            node = d ? s->parent : keys[i];
+        }
+        if (evt != OSK_FOURCC('C', 'L', 'O', 'C') || !qs->t.lctn) continue;
+        const OskRecTableHeader *lh = (const OskRecTableHeader *)qs->t.lctn;
+        const u32 *lk = (const u32 *)((const u8 *)lh + lh->keys_offset);
+        for (u32 k = 0; k < lh->count; k++) {
+            const OskRecLctn *l = (const OskRecLctn *)osk_rec_find(qs->t.lctn, lk[k]);
+            int ok = l && l->marker != 0;
+            if (nloc) for (u32 j = ok = 0; j < nloc; j++) ok |= loc[j] == lk[k] && l && l->marker;
+            else {
+                if (!ny && !within) ok = 0;
+                if (ok && within) ok = lk[k] != within && osk_quest_location_in(qs, lk[k], within);
+                const u32 *kw = l ? osk_rec_list(qs->t.lctn, l->keywords, 1) : NULL;
+                for (u32 y = 0; ok && y < ny + nn; y++) {
+                    int has = 0;
+                    for (u32 m = 0; m < l->keywords.count; m++) has |= kw[m] == (y < ny ? yes[y] : no[y - ny]);
+                    ok = y < ny ? has : !has;
+                }
+            }
+            u32 w = 0, c = 0;
+            if (!ok || !osk_quest_ref_position(qs, l->marker, g->pos, &w, &c) || nth++ < SP.sm_i) continue;
+            if (SP.sm_i >= 6) return 0;
+            SP.sm_i++;
+            g->how = OSK_SIDE_VISIT, g->ref = l->marker, g->world = c ? 0 : w, g->cell = c;
+            OSK_LOGI("side: %s begins on arrival (node %08x): to %s (%08x)", osk_quest_edid(qs, q), (unsigned)keys[i], osk_quest_location_name(qs, lk[k]), (unsigned)lk[k]);
+            return 1;
+        }
+    }
+    return 0;
+}
+static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cell, OskSideGoal *g) {
+    memset(g, 0, sizeof *g);
+    memcpy(g_bot.pos, pos, 12), g_bot.world = cell ? 0 : world, g_bot.cell = cell, g_bot.loc = qs->player_location;
+    g_bot.act_ref = g_bot.act_item = 0;
+    if (osk_q_index(qs, q) < 0) return;
+    const s32 st = osk_quest_get_stage(qs, q);
+    replay_dialogue_targets(qs, q, st, 1);
+    const u32 who = sp_person(qs, q);
+    if (who) {
+        u32 w = 0, c = 0;
+        g->how = OSK_SIDE_TALK, g->ref = who;
+        osk_quest_ref_position(qs, who, g->pos, &w, &c), g->world = c ? 0 : w, g->cell = c;
+        return;
+    }
+    u32 ds = 0, fs = 0;
+    const u32 dep = SP.wq == SP.tq ? replay_dependency(qs, q, st, &ds, &fs) : 0;
+    if (dep && dep != q && !dep_skipped(dep)) {
+        OSK_LOGI("side: %s stage %u waits on %s stage %u: that first", osk_quest_edid(qs, q), (unsigned)fs, osk_quest_edid(qs, dep), (unsigned)ds);
+        SP.wq = dep, SP.wst = osk_quest_get_stage(qs, dep);
+        if (g_ndep_skip < 32) g_dep_skip[g_ndep_skip++] = dep; /* (once a stage) */
+        sp_new_stage();
+        g->how = OSK_SIDE_DID;
+        return;
+    }
+    const f32 due = osk_quest_next_game_timer_hours(qs, q);
+    if (due >= 0.f && due <= 72.f && SP.waited_h + due <= 30.f) {
+        g->how = OSK_SIDE_WAIT, g->hours = due + 0.05f, SP.waited_h += g->hours;
+        return;
+    }
+    if (replay_interact_pick(qs, q, st) || (osk_quest_is_running(qs, q) && bot_related_pick(qs, q))) goto act;
+    if (bot_fetch(qs, q, st) || bot_plant(qs, q) || bot_wear(qs) || bot_cast(qs, q)) { SP.ntalked = 0; g->how = OSK_SIDE_DID; return; }
+    if (osk_quest_is_running(qs, q) ? bot_explore(qs, q) : sp_arrival(qs, q, g)) {
+        if (g->how) return;
+        goto act;
+    }
+    if (SP.wq != SP.tq) { /* no way on in the other: back */
+        OSK_LOGI("side: no way on in %s: back to %s", osk_quest_edid(qs, SP.wq), osk_quest_edid(qs, SP.tq));
+        SP.wq = SP.tq, SP.wst = SP.st, sp_new_stage();
+        g->how = OSK_SIDE_DID;
+        return;
+    }
+    if (SP.waits < 6) { /* people move with their day: six hours on, every second time asleep */
+        const u32 w = SP.waits + 1, sm = SP.sm_i;
+        sp_new_stage();
+        SP.waits = w, SP.sm_i = sm;
+        g->how = OSK_SIDE_WAIT, g->hours = 6.f, g->sleeping = !(w & 1u);
+    }
+    return;
+act: {
+    f32 p[3];
+    u32 w = 0, c = 0;
+    g->how = g_bot.act_how, g->ref = g_bot.act_ref, g->item = g_bot.act_item;
+    memcpy(g->pos, g_bot.act_pos, 12);
+    if (osk_quest_ref_position(qs, g->ref, p, &w, &c)) memcpy(g->pos, p, 12);
+    g->world = c ? 0 : w, g->cell = c;
+}
+}
+static int sp_choice(OskQuestSys *qs, u32 q, const OskDialogueView *v) {
+    replay_dialogue_targets(qs, q, osk_quest_get_stage(qs, q), 1);
+    g_talk_actor = v->speaker;
+    int c = replay_choice(qs, q, v);
+    const OskRecInfo *line = c < 0 && v->info ? (const OskRecInfo *)osk_rec_find(qs->t.info, v->info) : NULL;
+    const u32 *links = line && line->choices.count ? (const u32 *)osk_rec_list(qs->t.info, line->choices, 1) : NULL;
+    for (u32 k = 0; links && c < 0 && k < line->choices.count; k++) /* a line that asks for an answer gets one */
+        for (u32 i = 0; c < 0 && i < v->nchoices; i++)
+            if (v->choice_topic[i] == links[k] && !pick_count(pick_key(links[k], v->speaker)) && !topic_sets_skipped_stage(qs, q, links[k])) c = (int)i;
+    return c;
+}
+static void sp_said(OskQuestSys *qs, const OskDialogueView *v, u32 pick) {
+    (void)qs;
+    g_pickn[pick_slot(pick_key(v->choice_topic[pick], v->speaker))]++;
+    g_pickn[pick_slot(v->choice_topic[pick])]++;
+}
+static const OskSideBrain k_brain = {sp_quest, sp_over, bot_targets, sp_busy, sp_next, sp_choice, sp_said};
+void side_player_init(const char *data) { /* after the app is up, for OSK_BOT=mq:... */
+    OskQuestSys *qs = osk_quest_app_sys();
+    const char *b = getenv("OSK_BOT");
+    if (!qs || !b || strncmp(b, "mq:", 3) || getenv("OSK_SIDE_OFF")) return;
+    if (osk_setters_build(qs, data) != 0) { OSK_LOGW("side: no index of the stage setters"); return; }
+    replay_actor_tables(data);
+    g_bot_on = g_walk_all = 1;
+    SP.st = SP.wst = -2;
+    osk_side_brain = &k_brain;
+}

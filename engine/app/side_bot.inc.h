@@ -1,0 +1,236 @@
+/* Part of app.c: the test player on side quests (OSK_BOT=mq:C00,DA05). The quest's own markers lead him; when they do not
+ * lead on, osk_side_brain (side_brain.h, on the computer only) names the next thing to do and it is done here with the
+ * player's own means. Nothing is ever forced or started for him: without a way on the run ends with "side: END".
+ * What he could only do by hand (a thing the crosshair never found, a person who would not talk) is logged as "side: BY HAND". */
+#define SIDE_OBJ 60000u /* the "objective" of a goal the brain gave */
+static struct {
+    u32 quest;
+    int have, hit, talked, busy, over; /* over: 1 nothing left to try */
+    OskSideGoal g;
+    f32 t, at_t, idle_t, busy_t, look_t, wait_t;
+    u32 space, waited;
+    s32 sig;
+} SIDE;
+static char s_side_last[96] = "at the start"; /* what he did last: what a quest that begins now began by */
+static int side_on(void) { return osk_side_brain && s_mq_line; }
+static u32 side_quest(void) { return SIDE.quest; }
+/* what he presses, or whom he speaks to, where he stands: the marker's, or a goal that is done that way */
+static int side_presses(void) {
+    if (!side_on()) return 1;
+    if (!SIDE.have) return !s_side_kill;
+    return SIDE.g.how == OSK_SIDE_TALK || SIDE.g.how == OSK_SIDE_USE || SIDE.g.how == OSK_SIDE_LEAVE || (SIDE.g.how == OSK_SIDE_TAKE && !s_side_kill) || BOT.t.door;
+}
+static int side_choice(OskQuestSys *qs, const OskDialogueView *v) {
+    if (SIDE.have && SIDE.g.how == OSK_SIDE_TALK && v->speaker == SIDE.g.ref) SIDE.talked = 1;
+    return osk_side_brain->choice(qs, SIDE.quest, v);
+}
+/* 1: the run is over: every quest of the line is, or there is no way on in one of them */
+static int side_end(OskQuestSys *qs, int over) {
+    if (over) return 0;
+    if (!SIDE.over && MQ.since < 1500.f) return 0;
+    MQ.done = 1;
+    OSK_LOGW("side: END %s stage %d running %d: %s, at (%.0f %.0f %.0f) cell %08x world %08x", osk_quest_edid(qs, SIDE.quest), osk_quest_get_stage(qs, SIDE.quest),
+             osk_quest_is_running(qs, SIDE.quest), SIDE.over ? "no way on" : "1500 s without a new stage", (double)A.player.pos[0], (double)A.player.pos[1],
+             (double)A.player.pos[2], (unsigned)(DR.interior ? DR.interior_cell : 0), (unsigned)DR.cur_world);
+    for (u32 o = 0; o < 400u; o++) {
+        char say[96] = "";
+        const int st = osk_quest_objective_state(qs, SIDE.quest, o);
+        if (st <= 0 || !(st & OSK_QOBJ_DISPLAYED) || (st & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED))) continue;
+        osk_quest_objective_text(qs, SIDE.quest, o, say, sizeof say);
+        OSK_LOGW("side:   open objective %u \"%s\"", (unsigned)o, say);
+    }
+    return 1;
+}
+static u32 side_targets(OskQuestSys *qs, OskQuestTarget *t, u32 cap) {
+    if (!cap) return 0;
+    if (!SIDE.have) return osk_side_brain->targets(qs, SIDE.quest, t, cap);
+    memset(t, 0, sizeof *t);
+    if (SIDE.g.how == OSK_SIDE_WAIT) return 0;
+    if (!SIDE.g.ref || !osk_quest_ref_target(qs, SIDE.g.ref, t)) {
+        t->alias_ref = SIDE.g.ref, memcpy(t->pos, SIDE.g.pos, 12), t->world = SIDE.g.world, t->cell = SIDE.g.cell;
+        t->in_player_space = space_is_here(t->world, t->cell);
+    }
+    if (SIDE.g.how == OSK_SIDE_LEAVE && t->in_player_space) t->door = SIDE.g.ref;
+    t->quest = SIDE.quest, t->objective = SIDE_OBJ;
+    return 1;
+}
+static void side_done(const char *how) {
+    static const char *const k[] = {"nothing", "walk into", "use", "take", "visit", "kill", "loot", "give to", "break", "leave by", "talk to", "wait", "did"};
+    if (SIDE.have) OSK_LOGI("side: %s %08x: %s (%.0f s)", k[SIDE.g.how % 13u], (unsigned)SIDE.g.ref, how, (double)SIDE.t);
+    if (SIDE.have) snprintf(s_side_last, sizeof s_side_last, "%s %08x: %s", k[SIDE.g.how % 13u], (unsigned)SIDE.g.ref, how);
+    SIDE.have = SIDE.hit = SIDE.talked = 0, s_side_kill = 0;
+    SIDE.t = SIDE.at_t = SIDE.idle_t = 0.f;
+    BOT.n = 0, BOT.plan_t = 0.f;
+}
+/* everything out of a container or off a body, as "take all" does; 1 = `item` (a base, 0 any) is his now */
+static int side_loot(u32 ref, u32 item) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    const u32 base = osk_quest_ref_base(qs, ref);
+    const int actor = osk_quest_ref_is_actor(qs, ref);
+    OskInventory *c = osk_loot_open(ref, base, actor ? OSK_CONT_KIND_CORPSE : OSK_CONT_KIND_CONTAINER);
+    u32 got = 0, n = 0;
+    while (c && c->n) {
+        const OskInvStack st = c->s[c->n - 1];
+        const s32 m = osk_inv_transfer(c, c->n - 1, st.count, osk_inv_player(), 0);
+        if (m <= 0) break;
+        osk_app_item_acquired(st.form, m, ref, 0), n++;
+        got |= osk_item_base(st.form) == item;
+        OSK_LOGI("side: takes %08x x%d from %08x", (unsigned)st.form, (int)m, (unsigned)ref);
+    }
+    if (n) osk_loot_touch(ref);
+    return item ? (int)(got || osk_inv_count(osk_inv_player(), item) > 0) : n != 0;
+}
+static void side_act(OskQuestSys *qs, f32 dt) {
+    OskSideGoal *g = &SIDE.g;
+    OskQuestTarget t;
+    SIDE.t += dt;
+    if (g->how == OSK_SIDE_WAIT) {
+        if (bot_foe()) { SIDE.wait_t = 1.f; if (SIDE.t > 120.f) side_done("a fight"); return; }
+        const u32 n = (u32)ceilf(g->hours);
+        if ((SIDE.wait_t -= dt) > 0.f) return;
+        SIDE.wait_t = 0.4f;
+        if (SIDE.waited < n) osk_app_hour_passes(g->sleeping, SIDE.waited == 0, SIDE.waited + 1 == n), SIDE.waited++;
+        else side_done(g->sleeping ? "slept" : "waited");
+        return;
+    }
+    const u32 space = DR.interior ? DR.interior_cell : DR.cur_world;
+    if (g->how == OSK_SIDE_LEAVE && SIDE.space != space) { side_done("through"); return; }
+    if (g->ref && osk_quest_ref_is_actor(qs, g->ref)) {
+        if (g->how == OSK_SIDE_KILL && osk_quest_ref_dead(qs, g->ref)) { side_done("dead"); return; }
+        if (g->how == OSK_SIDE_TALK && osk_quest_ref_dead(qs, g->ref)) { side_done("is dead"); return; }
+        if (g->how == OSK_SIDE_LOOT) s_side_kill = osk_quest_ref_dead(qs, g->ref) ? 0 : g->ref;
+    }
+    if (g->how == OSK_SIDE_KILL) s_side_kill = g->ref;
+    if (g->how == OSK_SIDE_TAKE && osk_quest_ref_container(qs, g->ref) == 0x14u) { side_done("has it"); return; }
+    if (SIDE.talked) { side_done("talked"); return; }
+    if (!side_targets(qs, &t, 1)) return;
+    const f32 dx = t.pos[0] - A.player.pos[0], dy = t.pos[1] - A.player.pos[1], dz = t.pos[2] - A.player.pos[2], d = hypotf(dx, dy);
+    const int here = t.in_player_space && !(t.door && g->how != OSK_SIDE_LEAVE), at = here && d < 200.f && fabsf(dz) < 220.f;
+    if (g->how == OSK_SIDE_VISIT && here && d < 1200.f) { side_done("there"); return; }
+    if ((IT.target.ref == g->ref || DR.target_ref == g->ref) && at) SIDE.hit = 1;
+    SIDE.at_t = at ? SIDE.at_t + dt : 0.f;
+    if (s_side_kill) { /* (his blows: bot_foe has them as a foe) */
+        if (SIDE.t > 300.f) side_done("BY HAND: could not be killed");
+        return;
+    }
+    if (!at) {
+        if (SIDE.t > 420.f || (SIDE.t > 180.f && s_mq_nearer_t > 60.f)) {
+            OSK_LOGW("side: BY HAND: did not get to %08x, %.0f away, %.0f up, here %d", (unsigned)g->ref, (double)d, (double)dz, here);
+            side_done("not reached");
+        }
+        return;
+    }
+    s_mq_nearer_t = 0.f;
+    const u32 cont = t.container;
+    switch (g->how) {
+    case OSK_SIDE_TALK:
+        if (SIDE.at_t > 20.f) {
+            OskQuestAiDirective qd;
+            OskActorState as;
+            const int l = osk_actors_get_loaded(g->ref, &as);
+            OSK_LOGW("side: BY HAND: %08x does not talk: loaded %d dead %d combat %d scene %d walks %d", (unsigned)g->ref, l, l && as.dead, l && as.combat,
+                     osk_quest_actor_in_scene(qs, g->ref), osk_quest_ai_directive(qs, g->ref, &qd) && qd.walking);
+            side_done("no talk");
+        } else if (SIDE.at_t > 3.f && osk_quest_is_talking_activator(qs, g->ref)) osk_dialogue_begin(g->ref);
+        break;
+    case OSK_SIDE_TRIGGER: {
+        f32 sp[3];
+        if (SIDE.at_t > 5.f && !SIDE.hit) {
+            SIDE.hit = 1;
+            if (osk_quest_trigger_spot(qs, g->ref, A.player.pos, mq_stands, NULL, sp)) con_go(sp, A.player.heading, t.world, t.cell);
+        } else if (SIDE.at_t > 8.f) side_done("in it");
+        break;
+    }
+    case OSK_SIDE_LOOT: /* (a body, a chest) */
+        if (SIDE.at_t > 1.5f) side_done(side_loot(g->ref, g->item) ? "has it" : "BY HAND: it is not there");
+        break;
+    case OSK_SIDE_GIVE: {
+        const u32 base = osk_quest_ref_base(qs, g->item);
+        if (SIDE.at_t < 1.5f) break;
+        OskInventory *c = osk_quest_ref_is_actor(qs, g->ref) ? NULL : osk_loot_open(g->ref, osk_quest_ref_base(qs, g->ref), OSK_CONT_KIND_CONTAINER);
+        const s32 i = osk_inv_find(osk_inv_player(), base);
+        if (i < 0) { side_done("BY HAND: does not have it"); break; }
+        if (c) osk_inv_transfer(osk_inv_player(), (u32)i, 1, c, 0), osk_loot_touch(g->ref), osk_app_item_stored(base, 1, g->ref);
+        else osk_inv_remove(osk_inv_player(), base, 1), osk_quest_item_given(qs, base, 1, g->ref); /* (into their pocket) */
+        side_done("given");
+        break;
+    }
+    case OSK_SIDE_BREAK:
+        if (SIDE.at_t > 1.f && s_bot_break.t <= 0.f) {
+            s_bot_break.t = 15.f, memcpy(s_bot_break.at, t.pos, 12);
+            if (SIDE.at_t > 25.f) side_done("struck");
+        }
+        break;
+    case OSK_SIDE_TAKE:
+        if (cont) { /* in a chest, on a body */
+            if (osk_quest_ref_is_actor(qs, cont) && !osk_quest_ref_dead(qs, cont)) { s_side_kill = cont; break; }
+            if (SIDE.at_t > 1.5f) side_done(side_loot(cont, osk_quest_ref_base(qs, g->ref)) ? "has it" : "BY HAND: it is not in there");
+            break;
+        } /* fall through */
+    case OSK_SIDE_USE:
+    default:
+        if (SIDE.hit && SIDE.at_t > 6.f) side_done("used");
+        else if (SIDE.at_t > 12.f) { /* he looks all over it and never has it under the crosshair */
+            const u32 base = osk_quest_ref_base(qs, g->ref);
+            OSK_LOGW("side: BY HAND: %08x (base %08x, %.0f away, %.0f up) never under the crosshair", (unsigned)g->ref, (unsigned)base, (double)d, (double)dz);
+            const int free_ = osk_quest_activate(qs, g->ref, 0x14u);
+            if (free_ && g->how == OSK_SIDE_TAKE && osk_items_kind(base) != OSK_ITEM_NONE) {
+                osk_inv_add(osk_inv_player(), base, 1, 0);
+                osk_quest_item_taken(qs, g->ref, base, 1, 0, 4);
+                osk_witems_set_taken(g->ref, 1);
+            }
+            side_done("used by hand");
+        }
+    }
+}
+/* every frame of the run, before the walking */
+static void side_frame(OskQuestSys *qs, f32 dt) {
+    static u32 runs, seen; /* (bits: the line's quests) */
+    static u32 space;
+    const u32 sp = DR.interior ? DR.interior_cell : DR.cur_world;
+    for (u32 i = 0; i < k_mq_n; i++) {
+        const u32 on = osk_quest_is_running(qs, k_mq[i]) ? 1u << i : 0u;
+        if (!seen && on) OSK_LOGI("side: BEGINS %s: ran already", osk_quest_edid(qs, k_mq[i]));
+        else if (on & ~runs) OSK_LOGI("side: BEGINS %s after: %s", osk_quest_edid(qs, k_mq[i]), osk_dialogue_active() ? "talking" : s_side_last);
+        runs = (runs & ~(1u << i)) | on;
+    }
+    if (seen && sp != space) snprintf(s_side_last, sizeof s_side_last, "came to %08x", (unsigned)sp);
+    seen = 1, space = sp;
+    const u32 q = osk_side_brain->quest(qs, k_mq, k_mq_n);
+    const s32 st = q ? osk_quest_get_stage(qs, q) + (osk_quest_is_running(qs, q) ? 100000 : 0) : -1;
+    if (q != SIDE.quest || st != SIDE.sig) {
+        if (q != SIDE.quest) OSK_LOGI("side: on %s (stage %d, running %d)", osk_quest_edid(qs, q), osk_quest_get_stage(qs, q), osk_quest_is_running(qs, q));
+        if (SIDE.have && SIDE.g.how != OSK_SIDE_WAIT) side_done("the quest moved on");
+        SIDE.quest = q, SIDE.sig = st, SIDE.idle_t = SIDE.busy_t = 0.f;
+        MQ.since = 0.f;
+    }
+    if (!q || osk_dialogue_active() || DR.phase != OSK_APP_TRANSITION_NONE) return;
+    if (QG.ai_driven || QG.riding || (QG.controls & OSK_QCTL_MOVEMENT)) return;
+    if ((SIDE.look_t -= dt) <= 0.f) {
+        const int b = osk_side_brain->busy(qs, q);
+        if (b != SIDE.busy) SIDE.busy = b, SIDE.busy_t = 0.f;
+        SIDE.look_t = 0.5f;
+    }
+    SIDE.busy_t += dt;
+    if (SIDE.have) { side_act(qs, dt); return; }
+    if (bot_foe() || (SIDE.busy && SIDE.busy_t < 75.f)) { SIDE.idle_t = 0.f; return; }
+    const f32 d = BOT.have ? hypotf(BOT.t.pos[0] - A.player.pos[0], BOT.t.pos[1] - A.player.pos[1]) : 0.f;
+    const int at = BOT.have && !BOT.t.door && d < 220.f && fabsf(BOT.t.pos[2] - A.player.pos[2]) < 200.f;
+    if (at && BOT.t.container && SIDE.idle_t > 1.5f && SIDE.idle_t - dt <= 1.5f && (!osk_quest_ref_is_actor(qs, BOT.t.container) || osk_quest_ref_dead(qs, BOT.t.container)))
+        side_loot(BOT.t.container, 0); /* the marker is on a chest or a body: what the quest wants is in it */
+    OskQuestTarget any[2];
+    const int none = !osk_side_brain->targets(qs, q, any, 2);
+    if (BOT.have && !at && s_mq_nearer_t < 60.f) { SIDE.idle_t = 0.f; return; } /* on the way */
+    if (!none && !BOT.have && MQ.since < 40.f) return;                          /* elsewhere: mq_frame takes him there */
+    if ((SIDE.idle_t += dt) < (at ? 9.f : 5.f)) return;
+    SIDE.idle_t = 0.f;
+    osk_side_brain->next(qs, q, A.player.pos, DR.interior ? 0 : DR.cur_world, DR.interior ? DR.interior_cell : 0, &SIDE.g);
+    if (SIDE.g.how == OSK_SIDE_DID) return;
+    if (SIDE.g.how == OSK_SIDE_NOTHING) { SIDE.over = 1; return; }
+    SIDE.have = 1, SIDE.t = SIDE.at_t = SIDE.wait_t = 0.f, SIDE.hit = SIDE.talked = 0, SIDE.waited = 0, s_side_kill = 0;
+    SIDE.space = DR.interior ? DR.interior_cell : DR.cur_world;
+    s_mq_nearer_t = 0.f, BOT.plan_t = 0.f, MQ.travel_t = 0.f, MQ.best = 1e30f, MQ.best_t = 0.f;
+    OSK_LOGI("side: %s %d: next: how %u %08x %s (item %08x, %.1f h) at (%.0f %.0f %.0f) world %08x cell %08x", osk_quest_edid(qs, q), osk_quest_get_stage(qs, q),
+             (unsigned)SIDE.g.how, (unsigned)SIDE.g.ref, SIDE.g.ref ? osk_quest_ref_name(qs, SIDE.g.ref) : "", (unsigned)SIDE.g.item, (double)SIDE.g.hours,
+             (double)SIDE.g.pos[0], (double)SIDE.g.pos[1], (double)SIDE.g.pos[2], (unsigned)SIDE.g.world, (unsigned)SIDE.g.cell);
+}

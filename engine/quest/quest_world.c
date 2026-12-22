@@ -677,6 +677,22 @@ u32 osk_quest_alias_targets(OskQuestSys *qs, u32 quest, int (*want)(void *user, 
     return n;
 }
 
+u32 osk_quest_ref_container(OskQuestSys *qs, u32 ref) { return osk_q_ref_container(qs, ref); }
+int osk_quest_ref_target(OskQuestSys *qs, u32 ref, OskQuestTarget *t) {
+    memset(t, 0, sizeof *t);
+    t->alias_ref = ref;
+    if (!ref || ref == OSK_PLAYER_REF) return 0;
+    const u32 cont = osk_q_ref_container(qs, ref), at = cont ? cont : ref;
+    if (cont == OSK_PLAYER_REF) return 0;
+    t->container = cont;
+    const int live = qs->wf.ref_position && qs->wf.ref_position(qs->wf.user, at, t->pos, &t->world, &t->cell);
+    if (!live && !osk_q_ref_loc(qs, at, t->pos, NULL, &t->world, &t->cell)) return 0;
+    if (t->cell) t->world = 0;
+    osk_q_route(qs, 1, t);
+    t->in_player_space = (u8)in_player_space(qs, t->world, t->cell);
+    return 1;
+}
+
 u32 osk_quest_active_targets(OskQuestSys *qs, OskQuestTarget *out, u32 cap) {
     u32 hud_quest = 0;
     char tmp[8];

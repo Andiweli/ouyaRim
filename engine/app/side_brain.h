@@ -1,0 +1,30 @@
+/* What the test player does next on a side quest (OSK_BOT=mq:C00,...). The app walks, talks, fights and takes; what
+ * the quest wants comes from the scripts themselves (bench/script/setters.c) and is only there on the computer
+ * (host/side_player.c): osk_side_brain stays NULL on the Vita. */
+#ifndef OSK_APP_SIDE_BRAIN_H
+#define OSK_APP_SIDE_BRAIN_H
+#include "dialogue/dialogue.h"
+#include "quest/quest.h"
+
+/* TRIGGER..LEAVE: bench/script/replay.c's act_how */
+enum { OSK_SIDE_NOTHING = 0, OSK_SIDE_TRIGGER = 1, OSK_SIDE_USE = 2, OSK_SIDE_TAKE = 3, OSK_SIDE_VISIT = 4, OSK_SIDE_KILL = 5, OSK_SIDE_LOOT = 6,
+       OSK_SIDE_GIVE = 7, OSK_SIDE_BREAK = 8, OSK_SIDE_LEAVE = 9, OSK_SIDE_TALK = 10, OSK_SIDE_WAIT = 11, OSK_SIDE_DID = 12 };
+typedef struct OskSideGoal {
+    u32 how, ref, item; /* item: what to loot (LOOT, a base) or to give (GIVE, a reference) */
+    f32 hours;          /* WAIT; sleeping: in a bed */
+    int sleeping;
+    f32 pos[3];
+    u32 world, cell;
+} OskSideGoal;
+typedef struct OskSideBrain {
+    /* the quest played for the line: the first that is not over, or the one it waits on */
+    u32 (*quest)(OskQuestSys *qs, const u32 *line, u32 n);
+    int (*over)(OskQuestSys *qs, u32 quest);
+    u32 (*targets)(OskQuestSys *qs, u32 quest, OskQuestTarget *out, u32 cap); /* its own open objectives' */
+    int (*busy)(OskQuestSys *qs, u32 quest);                                  /* a scene of it plays, one of its people is on the way */
+    void (*next)(OskQuestSys *qs, u32 quest, const f32 pos[3], u32 world, u32 cell, OskSideGoal *out);
+    int (*choice)(OskQuestSys *qs, u32 quest, const OskDialogueView *v);      /* the topic to pick, -1 none */
+    void (*said)(OskQuestSys *qs, const OskDialogueView *v, u32 pick);        /* it was picked */
+} OskSideBrain;
+extern const OskSideBrain *osk_side_brain;
+#endif
