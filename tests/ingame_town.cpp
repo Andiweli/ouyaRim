@@ -2,7 +2,11 @@
 // the crafts, bed and waiting, sneaking, stealing, the guard and the jail, the console.
 //   Sleeping Giant Inn 000133C6, Riverwood Trader 000133C9, Alvor's forge outside
 #include "ingame_harness.h"
+extern "C" {
+#include "game/collision.h"
+}
 #include <algorithm>
+#include <cmath>
 
 static const u32 INN = 0x133C6, TRADER = 0x133C9, INN_DOOR = 0x13424, INN_EXIT = 0x13419, TRADER_DOOR = 0x1341F, TRADER_EXIT = 0x133E9;
 static const u32 LUCAN = 0x13487, CAMILLA = 0x13488, ORGNAR = 0x13486;
@@ -31,6 +35,25 @@ static void apart(const char *where, f32 least) {
              osk_quest_ref_name(ig_qs(), p), q, osk_quest_ref_name(ig_qs(), q));
 }
 
+// nobody stands in the air: a floor within the width of his body, no more than a high step under him
+static bool floor_near(const f32 *p, f32 below) {
+    for (int k = 0; k < 9; k++) {
+        const f32 o[3] = {p[0] + (k ? 18.f * std::cos(k * 0.785f) : 0.f), p[1] + (k ? 18.f * std::sin(k * 0.785f) : 0.f), p[2] + 40.f}, d[3] = {0.f, 0.f, -1.f};
+        OskRayHit h;
+        if (osk_collision_raycast(osk_app_collision(), o, d, 40.f + below, &h)) return true;
+    }
+    return false;
+}
+static void on_floors(const char *where, f32 round) {
+    int people = 0, up = 0;
+    u32 who = 0;
+    for (const OskActorState &a : ig_actors()) {
+        if (a.dead || a.rests || a.dragon || ig_dist(ig_player(), {a.pos[0], a.pos[1], a.pos[2]}) > round) continue;
+        people++;
+        if (!floor_near(a.pos, 48.f)) up++, who = a.ref_id;
+    }
+    IG_CHECK(people && !up, "%s: %d people, %d in the air (%08X %s)", where, people, up, who, osk_quest_ref_name(ig_qs(), who));
+}
 static bool through(u32 door, const char *name) { // the crosshair on it, CROSS, the loading state
     const bool on = ig_approach(door);
     IG_CHECK(on, "the crosshair offers %s %08X (\"%s\")", name, door, ig_prompt().c_str());
@@ -51,6 +74,7 @@ static void street_and_doors() {
     IG_CHECK(ig_frame()->location_form == IG_TAMRIEL && !ig_frame()->interior, "Riverwood, outside");
     IG_CHECK(ig_actors().size() >= 5, "its people are up and about at noon (%zu)", ig_actors().size());
     apart("Riverwood street", 18.f);
+    on_floors("Riverwood street", 3400.f);
     OskSoundscapeStats ss{};
     osk_soundscape_get_stats(&ss);
     IG_CHECK(ss.enabled && ss.region_count > 0, "the region's sounds play (%u regions, %u beds, music %s)", (unsigned)ss.region_count, (unsigned)ss.beds_active, ss.music_type ? ss.music_type : "");
