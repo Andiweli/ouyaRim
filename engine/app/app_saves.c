@@ -38,6 +38,11 @@ int osk_app_saves_allowed(void) {
     return !no_save && !osk_app_player_dead();
 }
 
+static void say_failed(OskResult r) { /* NOMEM: the memory card is full */
+    if (r == OSK_ERR_NOMEM) osk_app_message(ui_text("sSaveGameOutOfDiskSpace", "Save failed: the memory card is full."));
+    else osk_app_message(ui_text("sSaveFailed", "Save failed."));
+}
+
 int osk_app_saves_make(int slot, const OskUiContext *c) {
     if (!osk_app_saves_allowed()) {
         if (!osk_save_slot_is_auto(slot)) osk_app_message(ui_text("sCantSaveNow", "You cannot save right now."));
@@ -60,11 +65,13 @@ int osk_app_saves_make(int slot, const OskUiContext *c) {
     const u32 n = osk_app_save_state(S.img, S.cap, &m, S.extra, S.user);
     S.serialise_us = (u32)(osk_time_us() - t0);
     if (!n) {
-        osk_app_message(ui_text("sSaveFailed", "Save failed."));
+        say_failed(OSK_ERR_GENERIC);
         OSK_LOGW("save: the state does not fit");
         return -1;
     }
-    if (osk_save_io_write(slot, S.img, n) != OSK_OK) return 0;
+    const OskResult r = osk_save_io_write(slot, S.img, n);
+    if (r == OSK_ERR_BUSY) return 0;
+    if (r != OSK_OK) return say_failed(OSK_ERR_GENERIC), -1; /* (NOMEM here: no buffer) */
     S.index = m.save_index;
     S.writing = slot;
     if (osk_save_slot_is_auto(slot)) osk_app_message(ui_text("sAutoSaving", "Autosaving..."));
@@ -75,7 +82,7 @@ void osk_app_saves_written(const OskSaveIoResult *r) {
     OSK_LOGI("save: slot %d %u bytes: serialise %u us (game thread), write %u us (worker) -> %d", r->slot, r->size,
              S.serialise_us, r->io_us, (int)r->result);
     if (r->result == OSK_OK) osk_save_autosave_note_saved(); /* (Skyrim says nothing when it worked) */
-    else osk_app_message(ui_text("sSaveFailed", "Save failed."));
+    else say_failed(r->result);
     S.writing = -1;
 }
 

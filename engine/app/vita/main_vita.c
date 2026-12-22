@@ -670,16 +670,19 @@ static void start_load(int slot) {
     } else osk_app_message(ui_text("sSaveGameDeviceError", "The save/load operation failed."));
 }
 
-static void load_failed(void) {
+/* The running game is as it was: the box says why the save was refused. */
+static void load_failed(OskResult r) {
     static const char *const ok[] = {"Ok"};
-    osk_ui_box(ui_text("sSaveGameCorruptMenuMessage", "The save game is corrupt and cannot be loaded."), ok, 1, NULL, NULL);
+    osk_ui_box(r == OSK_ERR_UNSUPPORTED ? "This save is from a newer version of OpenSK-Vita and cannot be loaded."
+               : r == OSK_ERR_FORMAT    ? ui_text("sSaveGameCorruptMenuMessage", "The save game is corrupt and cannot be loaded.")
+                                        : ui_text("sSaveGameDeviceError", "The save/load operation failed."), ok, 1, NULL, NULL);
 }
 
 static int apply_image(const void *data, u32 size, const char *what) {
     OskResult r = osk_app_load_state(data, size);
     if (r != OSK_OK) {
-        OSK_LOGW("save: %s: %s", what, r == OSK_ERR_FORMAT ? "corrupt" : "its location is not in the data");
-        load_failed();
+        OSK_LOGW("save: %s: %s", what, r == OSK_ERR_FORMAT ? "corrupt" : r == OSK_ERR_UNSUPPORTED ? "from a newer version" : "its location is not in the data");
+        load_failed(r);
         return 0;
     }
     OskSaveImage img;
@@ -722,7 +725,7 @@ static void handle_io(void) {
             ok = apply_image(r.data, r.size, r.slot == OSK_SAVE_SLOT_QUICK ? "QUICK SAVE" : "GAME");
             OSK_LOGI("save: apply %u us (game thread)", (unsigned)(osk_time_us() - t0));
         } else {
-            load_failed();
+            load_failed(r.result);
         }
         if (!ok) osk_save_reload_failed(&S.death);
     }
@@ -1670,6 +1673,8 @@ int main(void) {
         u64 t0 = osk_time_us();
         S.newgame_size = S.newgame ? osk_app_save_state(S.newgame, IMG_CAP, &m, NULL, NULL) : 0;
         OSK_LOGI("save: new-game snapshot %u bytes in %u us", (unsigned)S.newgame_size, (unsigned)(osk_time_us() - t0));
+        u8 *fit = S.newgame_size ? (u8 *)realloc(S.newgame, S.newgame_size) : NULL; /* the rest of the 4 MB goes back */
+        if (fit) S.newgame = fit;
     }
     osk_save_io_scan();
     if (!boot_skip_title()) {
