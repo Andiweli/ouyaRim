@@ -1,5 +1,6 @@
 /* Player body: see player_body.h (Agent G1). */
 #include "game/player_body.h"
+#include "game/tails.h"
 
 #include <osk/hash.h>
 #include <osk/mesh.h>
@@ -199,8 +200,7 @@ typedef struct BRig {
     OskAnimSkeleton base;  /* the one the clips were converted against (skel_mem); skel is base or extends / matches it */
     void *skel_mem;
     void *alt_mem;         /* skel's payload when it is not base (issue 4: beast tails, the female rig) */
-    s16 tail[8];           /* TailBone01.. of skel, root first (procedural sway) */
-    u32 tail_n;
+    int tail0;             /* TailBone01 of skel, -1: no tail (game/tails.h) */
     OskAnimClip clip[CL_COUNT];
     void *clip_mem[CL_COUNT];
     u32 clip_size[CL_COUNT];
@@ -306,6 +306,7 @@ static int clip_load(BRig *r, int c, const char *path) {
         free(p);
         return 0;
     }
+    r->clip[c].key = osk_path_key(path);
     r->clip_mem[c] = p;
     r->clip_size[c] = size;
     r->have[c] = 1;
@@ -331,6 +332,7 @@ static void rig_stance_prewarm(BRig *r, u32 stance, const char *dir, const char 
             free(p);
             continue;
         }
+        sc->clip[k].key = osk_path_key(path);
         sc->mem[k] = p;
         sc->size[k] = size;
         sc->have[k] = 1;
@@ -365,6 +367,7 @@ static int mag_load_one(BRig *r, int slot, const char *dir, const char *name) {
         free(p);
         return 0;
     }
+    r->mag.clip[slot].key = osk_path_key(path);
     r->mag.mem[slot] = p;
     r->mag.size[slot] = size;
     r->mag.have[slot] = 1;
@@ -414,14 +417,7 @@ static void rig_bones(BRig *r) {
         r->arm_r[b] = (u8)((int)b == rclv || (int)b == rpld || (p >= 0 && r->arm_r[p]));
     }
     r->spine = spine;
-    r->tail_n = 0;
-    for (u32 i = 1; i <= 8; i++) {
-        char nm[16];
-        snprintf(nm, sizeof nm, "TailBone%02u", i);
-        int b = find_bone(&r->skel, nm);
-        if (b < 0) break;
-        r->tail[r->tail_n++] = (s16)b;
-    }
+    r->tail0 = osk_tail_first(&r->skel);
 }
 
 static int rig_load(BRig *r, const char *skeleton, const char *const clips[][3]) {
@@ -759,7 +755,7 @@ static int rig_use_skeleton(BRig *r, u64 key) {
         const BSkinCacheEntry *ce = skin_cache_get(r, alias_src(sk->key));
         if (ce && ce->entries == sk->entries) memcpy(sk->entry_skel, ce->entry_skel, 2u * sk->entries);
     }
-    OSK_LOGI("body: drawn on %u bones (%016llx), %u tail bones", r->skel.bone_count, (unsigned long long)key, r->tail_n);
+    OSK_LOGI("body: drawn on %u bones (%016llx), tail at %d", r->skel.bone_count, (unsigned long long)key, r->tail0);
     return 1;
 }
 
@@ -1091,7 +1087,9 @@ static void blend_masked(OskAnimPose *out, const OskAnimPose *src, f32 w, const 
 
 static void sample_into(const BRig *r, int c, f32 t, int loop, OskAnimPose *p) {
     osk_anim_pose_bind(&r->skel, p);
-    osk_anim_sample(&r->clip[c], osk_anim_time(&r->clip[c], t, loop), p);
+    const f32 at = osk_anim_time(&r->clip[c], t, loop);
+    osk_anim_sample(&r->clip[c], at, p);
+    if (r->tail0 >= 0) osk_tails_sample(&r->clip[c], at, B.t_idle, p);
 }
 
 /* Which way a bone points in the model, in a pose (x y z w). */
@@ -1120,17 +1118,6 @@ static void spine_keep(const BRig *r, const OskAnimPose *legs, OskAnimPose *act)
     act->qw[s] = aw * w - ax * x - ay * y - az * z;
 }
 
-/* Issue 4: Skyrim moves a beast tail by physics; the clips have no tail tracks and the bind pose holds it straight out
- * behind. Each tail bone turns in its own frame (x = across the body, y = the tail's up, z = along it): down at the root
- * and curling back out along the tail, lifted on the move and in the air, with a side-to-side wave travelling down it.
- * 5 bones, two quaternion products each, before the model matrices. */
-static void quat_post(OskAnimPose *p, int b, f32 x, f32 y, f32 z, f32 w) { /* local(b) = local(b) * (x y z w) */
-    const f32 ax = p->qx[b], ay = p->qy[b], az = p->qz[b], aw = p->qw[b];
-    p->qx[b] = aw * x + ax * w + ay * z - az * y;
-    p->qy[b] = aw * y - ax * z + ay * w + az * x;
-    p->qz[b] = aw * z + ax * y - ay * x + az * w;
-    p->qw[b] = aw * w - ax * x - ay * y - az * z;
-}
 /* The sway's own clock: its speed follows the gait, so the angle is what adds up. (speed * time since the start jumps by
  * whole turns a second when the speed changes, the more the longer the game has run.) */
 static void tail_tick(f32 dt) {
@@ -1138,16 +1125,9 @@ static void tail_tick(f32 dt) {
     B.tail_phase += turn * (0.40f + 0.50f * B.walk_w) * dt;
     B.tail_phase -= turn * floorf(B.tail_phase / turn);
 }
+/* Without tails.osk (or before it is read) the tail hangs and sways by itself. */
 static void tail_pose(const BRig *r, OskAnimPose *p) {
-    if (!r->tail_n) return;
-    const f32 move = B.walk_w, air = B.air_w;
-    const f32 amp = 0.10f + 0.10f * move;
-    for (u32 i = 0; i < r->tail_n; i++) {
-        const f32 pitch = i == 0 ? 1.20f - 0.45f * move - 0.50f * air : -0.10f - 0.04f * move;
-        const f32 yaw = amp * sinf(B.tail_phase - 0.8f * (f32)i);
-        quat_post(p, r->tail[i], sinf(0.5f * pitch), 0.f, 0.f, cosf(0.5f * pitch));
-        quat_post(p, r->tail[i], 0.f, sinf(0.5f * yaw), 0.f, cosf(0.5f * yaw));
-    }
+    if (r->tail0 >= 0 && !osk_tails_ready()) osk_tail_hang(p, r->tail0, B.tail_phase, B.walk_w, B.air_w);
 }
 
 /* The sprint of a rig: with the weapon in hand, or arms free. -1 = it has none. */
@@ -1164,7 +1144,9 @@ static f32 loco_time(const BRig *r, const OskAnimClip *c) {
 
 static void sample_mag_into(const BRig *r, int slot, f32 t, int loop, OskAnimPose *p) {
     osk_anim_pose_bind(&r->skel, p);
-    osk_anim_sample(&r->mag.clip[slot], osk_anim_time(&r->mag.clip[slot], t, loop), p);
+    const f32 at = osk_anim_time(&r->mag.clip[slot], t, loop);
+    osk_anim_sample(&r->mag.clip[slot], at, p);
+    if (r->tail0 >= 0) osk_tails_sample(&r->mag.clip[slot], at, B.t_idle, p);
 }
 
 /* Spell casting follows Skyrim's magicbehavior.hkx (1st and 3rd person alike, Animations.bsa): every magic clip plays
@@ -1653,6 +1635,7 @@ void osk_body_update(const OskBodyFrame *f, f32 dt) {
     /* clocks */
     B.t_idle += dt;
     tail_tick(dt);
+    if (B.r3.tail0 >= 0) osk_tails_update();
     const OskAnimClip *wc = L->have[CL_WALK] ? &L->clip[CL_WALK] : &L->clip[CL_IDLE];
     const OskAnimClip *rc = L->have[CL_RUN] ? &L->clip[CL_RUN] : wc;
     f32 cycle = wc->duration + (rc->duration - wc->duration) * B.run_w;

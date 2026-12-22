@@ -15,6 +15,11 @@ Skyrim LE's original Havok animations → `osk-anim` (desktop) → OSKS skeleton
 | `engine/anim/anim.{h,c}` | Runtime: bind payloads in place, sample, blend, model/skin matrices, events, root motion |
 | `tests/anim_*` | Host tests (synthetic packfile, codecs, runtime) and the HOST benchmark `anim_bench_host` |
 
+**Tails of Khajiit and Argonians** (`osk-anim tails`, `osk/tails.h`, `tails.osk`, `engine/game/tails.h`): the tail's five bones come from
+clips of their own (`meshes/auxbones/tail`), mostly under the names of the body's. Wherever a body clip is sampled into a pose of a
+skeleton with a tail, its tail clip goes into the same pose, so blends and fades need nothing extra. A clip is read when it is first
+played. Which one stands in where the game has none under that name is `tail_clip_for` (ours, not the game's).
+
 ## Running it
 ```
 cmake --build --preset host --target osk-anim
