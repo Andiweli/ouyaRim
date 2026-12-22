@@ -373,8 +373,9 @@ typedef struct GfxExtraStats {
 } GfxExtraStats;
 extern GfxExtraStats g_gfx_extra, g_gfx_extra_building, g_gfx_extra_pub;
 /* T-RT: copies the finished frame's stats and front buffer for game-thread readers (osk_gfx_stats, osk_gfx_extra_stats,
- * osk_gfx_screen_luma). end_frame publishes at once off the render thread; on it, the next osk_gfx_rt_sync does. */
+ * osk_gfx_scene_luma). end_frame publishes at once off the render thread; on it, the next osk_gfx_rt_sync does. */
 void gfx_publish_frame(void);
+void gfx_luma_note(const f32 grade[3][4]); /* the grade of the world view this frame draws (osk_gfx_scene_luma) */
 /* gfx_rt.c: end_frame's publish request (on the render thread: deferred to the game thread's osk_gfx_rt_sync) */
 void gfx_rt_frame_done(void);
 int gfx_flip_late_take(void);
@@ -713,7 +714,7 @@ enum {
 #ifdef OSK_MANY_LIGHTS
 #define GFX_LSET_BLOCKS 250u
 #else
-#define GFX_LSET_BLOCKS 120u /* = OSK_LSET_MAX: a hall with 13 lamps in view uses 46-120 sets (HOST) */
+#define GFX_LSET_BLOCKS 200u /* = OSK_LSET_MAX: Dragonsreach uses up to ~130 (HOST) */
 #endif
 
 /* T-M2 static instancing (gfx_submit.c): default max triangles per instance; instance blocks leave at least

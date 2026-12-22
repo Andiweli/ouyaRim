@@ -1739,6 +1739,47 @@ u32 osk_quest_dynamic_actors_near(const OskQuestSys *qs, const f32 pos[3], u32 w
     }
     return n;
 }
+/* Its cell, where it was placed, is among the loaded ones: engine/world has it. */
+static int home_loaded(const OskQuestSys *qs, u32 ref) {
+    const OskRecRefLoc *l = osk_q_refl(qs, ref);
+    if (!l || (l->flags & OSK_REFL_ACTOR)) return 1; /* (nobody knows, or not a thing) */
+    if (l->cell || qs->player_cell) return l->cell == qs->player_cell;
+    const s32 r = (s32)qs->cfg.detail_radius, dx = (s32)floorf(l->pos[0] / 4096.f) - (s32)floorf(qs->player_pos[0] / 4096.f);
+    const s32 dy = (s32)floorf(l->pos[1] / 4096.f) - (s32)floorf(qs->player_pos[1] / 4096.f);
+    return l->world == qs->player_world && dx >= -r && dx <= r && dy >= -r && dy <= r;
+}
+int osk_quest_ref_elsewhere(const OskQuestSys *qs, u32 ref) {
+    const RefState *r = osk_q_ref((OskQuestSys *)qs, ref, 0);
+    const OskRecRefLoc *l = r && (r->flags & (RS_MOVED | RS_DYNAMIC)) == RS_MOVED ? osk_q_refl(qs, ref) : NULL;
+    return l && !(l->flags & OSK_REFL_ACTOR) && (l->cell != r->cell || (!l->cell && l->world != r->world));
+}
+int osk_quest_dynamic_thing(const OskQuestSys *qs, u32 ref, u32 world, u32 cell, OskQuestThing *out) {
+    OskQuestSys *q = (OskQuestSys *)qs;
+    const RefState *r = qs ? osk_q_ref(q, ref, 0) : NULL;
+    if (!r || ref == OSK_PLAYER_REF || !(r->flags & (RS_DYNAMIC | RS_MOVED)) || (r->flags & RS_DELETED) || (cell ? r->cell != cell : (r->cell || r->world != world))) return 0;
+    if (osk_quest_ref_disabled(qs, ref) || osk_q_ref_container(q, ref) || osk_q_destroyed(qs, ref)) return 0;
+    if (!(r->flags & RS_DYNAMIC) && home_loaded(qs, ref)) return 0;
+    out->ref = ref, out->base = r->flags & RS_DYNAMIC ? r->base : osk_q_ref_base(q, ref);
+    if (!out->base) return 0;
+    memcpy(out->pos, r->pos, 12), memcpy(out->rot, r->rot, 12);
+    out->scale = osk_quest_ref_scale(qs, ref);
+    return 1;
+}
+u32 osk_quest_dynamic_things(const OskQuestSys *qs, const f32 pos[3], u32 world, u32 cell, f32 range, u32 *at, OskQuestThing *out, u32 cap) {
+    u32 n = 0;
+    const u32 first = qs && at && *at < qs->ref_cap ? *at : 0, last = !qs ? 0 : at ? first + qs->ref_cap / 16u : qs->ref_cap;
+    if (at) *at = last;
+    for (u32 i = first; i < last && n < cap; i++) {
+        const RefState *r = &qs->refs[i];
+        if (!r->form || !(r->flags & (RS_DYNAMIC | RS_MOVED)) || (r->flags & RS_DELETED)) continue;
+        const f32 d[3] = {r->pos[0] - pos[0], r->pos[1] - pos[1], r->pos[2] - pos[2]};
+        if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > range * range) continue;
+        const u32 kind = r->base ? osk_q_fdir(qs, r->base) : 0;
+        if (kind == OSK_FOURCC('N', 'P', 'C', '_') || kind == OSK_FOURCC('E', 'X', 'P', 'L') || kind == OSK_FOURCC('H', 'A', 'Z', 'D')) continue;
+        n += (u32)osk_quest_dynamic_thing(qs, r->form, world, cell, &out[n]);
+    }
+    return n;
+}
 static void ai_cast(OskQuestSys *qs, AiActor *a, u32 leaf) {
     const OskRecPkai *p = pkai_of(qs, a->pkg);
     if (!p || leaf >= p->leaves.count) return;
@@ -4691,7 +4732,7 @@ u32 osk_quest_moved_props(const OskQuestSys *qs, u32 *forms, u32 max) {
         const RefState *r = &qs->refs[i];
         if (!r->form || !(r->flags & RS_MOVED) || (r->flags & (RS_DYNAMIC | RS_DELETED)) || r->form == OSK_PLAYER_REF) continue;
         const OskRecRefLoc *l = osk_q_refl(qs, r->form);
-        if (!l || (l->flags & OSK_REFL_ACTOR)) continue;
+        if (!l || (l->flags & OSK_REFL_ACTOR) || osk_quest_ref_elsewhere(qs, r->form) || !home_loaded(qs, r->form)) continue;
         u32 k = 0;
         while (k < n && forms[k] != r->form) k++;
         if (k == n) forms[n++] = r->form;
@@ -5985,6 +6026,7 @@ static void ref_ev(OskQuestSys *qs, u32 ref, const char *ev, const OskScriptValu
 }
 void osk_quest_object_unequipped(OskQuestSys *qs, u32 actor, u32 base, u32 ref) {
     if (!qs || !actor || !base) return;
+    if (!ref) ref = osk_q_carried_ref(qs, actor, base); /* a quest's own piece: its scripts too (Hircine's Ring) */
     OskScriptValue a[2] = {osk_script_obj(base, 0), osk_script_obj(ref, 0)};
     ref_ev(qs, actor, "onobjectunequipped", a, 2);
     OskScriptValue w = osk_script_obj(actor, 0);
@@ -6061,9 +6103,16 @@ static void combat_assist(OskQuestSys *qs, u32 enemy) {
 /* T-QUEST8: `actor` is out of every fight: its own, and those of tracked actors against it (osk_q_combat_over: only the latter). */
 void osk_q_stop_combat_alarm(OskQuestSys *qs, u32 actor) {
     if (!actor) return;
-    const u32 *ct = osk_q_kv(qs, KV_COMBAT, actor, 0, 0);
-    if (ct && *ct) osk_quest_actor_combat_state(qs, actor, 0, 0);
-    else osk_q_combat_over(qs, actor);
+    const u32 *ct;
+    for (u32 i = 0; i < OSK_Q_AI_MAX; i++) {
+        if (!qs->ai[i].ref || qs->ai[i].ref == actor) continue;
+        ct = osk_q_kv(qs, KV_COMBAT, qs->ai[i].ref, 0, 0);
+        if (ct && *ct == actor) osk_quest_set_actor_state(qs, qs->ai[i].ref, OSK_QAS_FIGHT_STOPPED, 1);
+    }
+    ct = osk_q_kv(qs, KV_COMBAT, actor, 0, 0);
+    if (!ct || !*ct) { osk_q_combat_over(qs, actor); return; }
+    osk_quest_actor_combat_state(qs, actor, 0, 0);
+    if (actor != OSK_PLAYER_REF) osk_quest_set_actor_state(qs, actor, OSK_QAS_FIGHT_STOPPED, 1);
 }
 void osk_q_combat_over(OskQuestSys *qs, u32 actor) {
     const u32 *ct;
@@ -6077,6 +6126,7 @@ void osk_quest_actor_combat_state(OskQuestSys *qs, u32 actor, u32 target, int st
     if (getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE combat %08x target %08x state %d", (unsigned)actor, (unsigned)target, state);
     u32 *ct = osk_q_kv(qs, KV_COMBAT, actor, 0, state != 0);
     if (ct) *ct = state ? target : 0;
+    if (state && osk_quest_combat_stopped(qs, actor)) osk_quest_set_actor_state(qs, actor, OSK_QAS_FIGHT_STOPPED, 0);
     OskScriptValue a[2];
     memset(a, 0, sizeof a);
     a[0] = osk_script_obj(target, 0);
@@ -6597,8 +6647,7 @@ int osk_q_actor_relation(OskQuestSys *qs, u32 a, u32 b) {
     return best;
 }
 int osk_quest_combat_stopped(OskQuestSys *qs, u32 actor) {
-    const u32 *ct = qs ? osk_q_kv(qs, KV_COMBAT, actor, 0, 0) : NULL;
-    return ct && *ct != OSK_PLAYER_REF;
+    return qs && actor && (osk_quest_actor_state(qs, actor) & OSK_QAS_FIGHT_STOPPED) != 0;
 }
 u32 osk_quest_combat_target(OskQuestSys *qs, u32 actor) {
     const u32 *ct = qs ? osk_q_kv(qs, KV_COMBAT, actor, 0, 0) : NULL;

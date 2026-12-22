@@ -2,7 +2,7 @@
  * equipment -> combat stats, consumables, levelled-list loot, world item pickup and save blobs.
  *
  * Pure C11, game thread only. Fixed storage (no per-frame allocation): the player inventory holds
- * OSK_INV_PLAYER_CAP stacks, the container store OSK_CONT_MAX opened containers/corpses (12288 stacks in all, at most
+ * OSK_INV_PLAYER_CAP stacks, the container store OSK_CONT_MAX opened containers/corpses (16384 stacks in all, at most
  * OSK_CONT_STACKS in one),
  * the taken-ref set OSK_WITEMS_TAKEN_MAX refs, the pickable index OSK_WITEMS_INDEX_MAX refs of the loaded cells.
  * The only allocations are the record key columns at osk_items_init (load time).
@@ -98,6 +98,8 @@ typedef struct OskItemInfo {
     u64 model_key;       /* world model */
     OskItemEffect effects[OSK_ITEM_EFFECTS];
     u32 enchantment;     /* WEAP/ARMO EITM or OskMadeItem.ench (0 = none) */
+    s32 base_value;      /* the record's own; value has what improving and an enchantment add as well */
+    s32 ench_value;      /* what the enchantment adds to it */
 } OskItemInfo;
 
 /* Opens the record tables from the mounted paks (records.osk, actor_records.osk). Returns OSK_OK even when tables
@@ -271,6 +273,13 @@ OskInventory *osk_inv_player(void);
 void osk_inv_player_reset(void);
 /* Optional perk predicate for inventory runtime (Experimenter, Concentrated Poison, etc.). */
 void osk_inv_set_perk_fn(int (*fn)(u32 perk));
+/* Is a thing the player carries (base form) a quest's own item? The quest system knows; not kept in the stack, as the item
+ * is free again when the quest ends. osk_inv_quest_item: can't be dropped, stored, sold or given away. */
+void osk_inv_set_quest_item_fn(int (*fn)(u32 base));
+int osk_inv_quest_item(const OskInvStack *s);
+/* Told when the player sold something to a merchant (`to`: the chest or person that has it now) or dropped it (0). */
+void osk_inv_set_left_fn(void (*fn)(u32 form, s32 count, u32 to));
+void osk_inv_left(u32 form, s32 count, u32 to);
 /* The player's perk entries (game/perk_engine.h; NULL = none, the perk_fn is asked instead). They decide how much a worn
  * piece of armour weighs, how many hits a poison lasts, what eating an ingredient teaches and what a soul gem puts back. `o`
  * stays the caller's. */
@@ -398,6 +407,14 @@ f32 osk_ench_crafted_cost(f32 effects_cost, f32 enchanting_skill);
 /* Gold value of an enchanted item (0x59b0c0): its own + fEnchantmentPointsMult x the maximum charge +
  * fEnchantmentEffectPointsMult x the enchantment's cost. Something without a value stays without one. */
 f32 osk_ench_item_value(f32 base_value, f32 max_charge, f32 ench_cost);
+/* The cost of a magic effect in a thing (0x4032f0, 0x59bd10), and of a whole enchantment (0x406ef0): its record's where that is
+ * flagged as set by hand, else the sum of its effects'. */
+f32 osk_item_effect_cost(u32 mgef, f32 magnitude, u32 duration);
+f32 osk_ench_cost(u32 ench);
+/* What an enchantment adds to a value (0x475450): weapons and staves by charge and cost, what is worn by the cost alone. */
+s32 osk_ench_value_added(int worn, f32 max_charge, f32 ench_cost);
+/* The value of something improved to that health (0x59b960). */
+f32 osk_item_health_value(f32 value, f32 health);
 /* Recharges `weapon_form` using a filled soul gem `soulgem_form` from player inventory. */
 OskResult osk_inv_weapon_recharge(u32 weapon_form, u32 soulgem_form);
 /* The player killed `target_ref` (of this level) with this enchanted weapon: Soul Siphon recharges it with a share of the
@@ -447,7 +464,7 @@ typedef int (*OskLootPersonFn)(u32 ref, u32 base, OskLootPerson *out);
 void osk_loot_set_person_fn(OskLootPersonFn fn);
 
 /* Container / corpse store: only contents that were opened live here; untouched containers are re-resolved. */
-#define OSK_CONT_MAX 256
+#define OSK_CONT_MAX 2048 /* (it was 256: the main quest alone changes about 150, and then the player's own chest could go) */
 #define OSK_CONT_STACKS 512 /* at most; a container takes of the shared pool what it needs, inv->s moves when it grows */
 enum { OSK_CONT_KIND_CONTAINER = 0, OSK_CONT_KIND_CORPSE = 1, OSK_CONT_KIND_PILE = 2 };
 /* Sets/reads the player/encounter level used by osk_loot_open() (default 1). */
@@ -457,7 +474,7 @@ u32 osk_loot_level(void);
 typedef f32 (*OskLootGlobalFn)(u32 global_form);
 void osk_loot_set_global_fn(OskLootGlobalFn fn);
 /* Opens (resolving on first use) the contents of a container ref (base = CONT form) or a dead actor (base = NPC_).
- * Evicts LRU untouched/empty/oldest non-quest containers when full. */
+ * When full, gives up others: untouched ones, corpses, ones that fill up again; what people keep things in last. */
 int osk_loot_emptied(u32 ref); /* opened before, with nothing (left) in it */
 OskInventory *osk_loot_open(u32 ref, u32 base, u32 kind);
 OskInventory *osk_loot_open_level(u32 ref, u32 base, u32 kind, u32 level);
@@ -541,7 +558,7 @@ OskResult osk_staff_craft(const OskStaffRecipe *r);
 u32 osk_staff_enchant(u32 blank, u32 ench, u32 stone, s32 stones);
 
 /* ------------------------------------------------------------------ world items */
-#define OSK_WITEMS_TAKEN_MAX 4096
+#define OSK_WITEMS_TAKEN_MAX 16384
 #define OSK_WITEMS_INDEX_MAX 2560
 #define OSK_WITEMS_DROPPED_MAX 256
 
