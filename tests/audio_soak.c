@@ -317,8 +317,8 @@ static u64 any_line(void) /* a voice clip */
 {
     const OskAudioPak *p = &osk_audio_state->paks[g_voices_pak];
     for (int t = 0; t < 50; t++) {
-        const OskPakEntry *e = &p->toc[rnd32() % p->count];
-        if (e->type == OSK_ASSET_SOUND) return e->key;
+        const u64 key = p->toc[rnd32() % p->count].key;
+        if (osk_audio_clip_duration(key) > 0.f) return key; /* not a lip payload */
     }
     return 0;
 }
@@ -327,11 +327,12 @@ static int game(const char *root, u32 cell, f32 minutes)
 {
     OskAudioConfig c = { 0 };
     CHECK(osk_audio_init(&c) == OSK_OK);
-    static const char *packs[] = { "sounds.osk", "music.osk", "voices.osk", "voices_generic.osk" };
-    for (u32 i = 0; i < 4; i++) {
+    static const char *packs[] = { "sounds.osk", "music.osk", "voices.osk", "voices_generic.osk", "voices_quests.osk" };
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(packs); i++) {
         char path[600];
         snprintf(path, sizeof path, "%s%s", root, packs[i]);
-        if (osk_audio_mount(path) != OSK_OK) { fprintf(stderr, "%s missing\n", path); return 2; }
+        if (osk_audio_mount(path) != OSK_OK && i < 4) { /* data of before the whole game's voices has no voices_quests.osk */
+            fprintf(stderr, "%s missing\n", path); return 2; }
         if (i == 2) g_voices_pak = osk_audio_state->pak_count - 1u;
     }
     osk_soundscape_preload(root);

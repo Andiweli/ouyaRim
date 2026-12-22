@@ -2631,17 +2631,18 @@ static void audio_init(void) {
     if (osk_audio_init(NULL) != OSK_OK) { OSK_LOGW("app: audio init failed"); return; }
     osk_audio_set_occlusion_fn(app_audio_occlusion, NULL);
     osk_soundscape_set_ref_enabled_fn(app_soundscape_ref_enabled, NULL);
-    /* voices_generic.osk (H3): slice voice lines not in voices.osk; soundscape.osk is mounted by the soundscape (5/8) */
-    static const char *packs[] = {"sounds.osk", "music.osk", "voices.osk", "voices_generic.osk"};
+    /* voices_quests.osk / voices_generic.osk: the whole game's voice lines that voices.osk lacks, in two so that each stays
+     * below 2 GB; soundscape.osk is mounted by the soundscape (6/8) */
+    static const char *packs[] = {"sounds.osk", "music.osk", "voices.osk", "voices_quests.osk", "voices_generic.osk"};
     int mounted = 0;
-    for (u32 i = 0; i < 4; i++) {
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(packs); i++) {
         char path[512];
         snprintf(path, sizeof path, "%s%s", A.cfg.data_root, packs[i]);
         mounted += osk_audio_mount(path) == OSK_OK;
     }
     A.audio_ok = 1;
     osk_soundscape_preload(A.cfg.data_root); /* T-P4: not a sync read in the first frame */
-    OSK_LOGI("app: audio ok, %d/4 packs", mounted);
+    OSK_LOGI("app: audio ok, %d/%d packs", mounted, (int)OSK_ARRAY_COUNT(packs));
 }
 
 static u8 cb_armor_foot_weight(void);

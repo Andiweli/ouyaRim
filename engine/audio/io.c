@@ -4,6 +4,31 @@
 
 #include <string.h>
 
+/* The entries on the card -> the short ones kept, a piece at a time. */
+static OskResult read_toc(OskAudio *a, OskAudioPak *p, const OskPakHeader *h)
+{
+    enum { PIECE = 1024 };
+    OskPakEntry *in = osk_heap_alloc(a->heap, PIECE * sizeof *in, 16);
+    if (!in)
+        return OSK_ERR_NOMEM;
+    OskResult r = OSK_OK;
+    for (u32 done = 0; done < h->entry_count && r == OSK_OK;) {
+        const u32 n = h->entry_count - done < PIECE ? h->entry_count - done : PIECE;
+        const size_t bytes = n * sizeof *in;
+        if (osk_file_read_at(&p->file, h->toc_offset + (u64)done * sizeof *in, in, bytes) != (s64)bytes)
+            r = OSK_ERR_IO;
+        for (u32 i = 0; i < n && r == OSK_OK; i++) {
+            const u64 at = in[i].offset / OSK_PAK_DATA_ALIGN;
+            if (in[i].offset % OSK_PAK_DATA_ALIGN || at > 0xFFFFFFFFu)
+                r = OSK_ERR_FORMAT;
+            p->toc[done + i] = (OskAudioEntry){ in[i].key, (u32)at, in[i].size };
+        }
+        done += n;
+    }
+    osk_heap_free(a->heap, in);
+    return r;
+}
+
 OskResult osk_audio_mount(const char *path)
 {
     OskAudio *a = osk_audio_state;
@@ -23,28 +48,29 @@ OskResult osk_audio_mount(const char *path)
         osk_file_close(&p->file);
         return OSK_ERR_FORMAT;
     }
-    size_t bytes = (size_t)h.entry_count * sizeof(OskPakEntry);
-    p->toc = osk_heap_alloc(a->heap, bytes ? bytes : 1, 16);
+    p->toc = osk_heap_alloc(a->heap, h.entry_count ? (size_t)h.entry_count * sizeof *p->toc : 1, 16);
     if (!p->toc) {
         OSK_LOGE("audio: no memory for the TOC of %s (%u entries)", path, (unsigned)h.entry_count);
         osk_file_close(&p->file);
         return OSK_ERR_NOMEM;
     }
-    if (osk_file_read_at(&p->file, h.toc_offset, p->toc, bytes) != (s64)bytes) {
+    r = read_toc(a, p, &h);
+    if (r != OSK_OK) {
+        OSK_LOGE("audio: bad table of contents in %s", path);
         osk_heap_free(a->heap, p->toc);
         osk_file_close(&p->file);
-        return OSK_ERR_IO;
+        return r;
     }
     p->count = h.entry_count;
     a->pak_count++;
     memset(a->dur_cache, 0, sizeof a->dur_cache); /* a later pack may shadow a cached key */
 
     OskAudioPak *owner;
-    const OskPakEntry *e = osk_audio_pak_find(OSK_SOUND_BANK_KEY, &owner);
+    const OskAudioEntry *e = osk_audio_pak_find(OSK_SOUND_BANK_KEY, &owner);
     if (e && owner == p && !a->bank && e->size >= sizeof(OskSoundBankHeader)) {
         u8 *bank = osk_heap_alloc(a->heap, e->size, 16);
         const OskSoundBankHeader *bh = (const OskSoundBankHeader *)bank;
-        if (bank && osk_file_read_at(&p->file, e->offset, bank, e->size) == (s64)e->size &&
+        if (bank && osk_file_read_at(&p->file, osk_audio_entry_offset(e), bank, e->size) == (s64)e->size &&
             bh->magic == OSK_SOUND_BANK_MAGIC && bh->version == OSK_SOUND_BANK_VERSION &&
             (u64)bh->desc_offset + (u64)bh->desc_count * sizeof(OskSoundDesc) <= e->size &&
             (u64)bh->file_offset + (u64)bh->file_count * 8u <= e->size &&
@@ -60,7 +86,7 @@ OskResult osk_audio_mount(const char *path)
     return OSK_OK;
 }
 
-const OskPakEntry *osk_audio_pak_find(u64 key, OskAudioPak **pak)
+const OskAudioEntry *osk_audio_pak_find(u64 key, OskAudioPak **pak)
 {
     OskAudio *a = osk_audio_state;
     for (u32 i = a->pak_count; i-- > 0;) {
@@ -86,7 +112,7 @@ void *osk_audio_load_blob(u64 key, u32 *size)
 {
     OskAudio *a = osk_audio_state;
     OskAudioPak *pak;
-    const OskPakEntry *e = a ? osk_audio_pak_find(key, &pak) : NULL;
+    const OskAudioEntry *e = a ? osk_audio_pak_find(key, &pak) : NULL;
     if (!e || !e->size)
         return NULL;
     void *mem = osk_heap_alloc(a->heap, e->size, 16);
@@ -94,7 +120,7 @@ void *osk_audio_load_blob(u64 key, u32 *size)
         OSK_LOGE("audio: no memory for a %u-byte table", (unsigned)e->size);
         return NULL;
     }
-    if (osk_file_read_at(&pak->file, e->offset, mem, e->size) != (s64)e->size) {
+    if (osk_file_read_at(&pak->file, osk_audio_entry_offset(e), mem, e->size) != (s64)e->size) {
         osk_heap_free(a->heap, mem);
         return NULL;
     }

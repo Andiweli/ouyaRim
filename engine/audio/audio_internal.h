@@ -16,9 +16,18 @@
 #define OSK_AUDIO_DUR_CACHE 128u /* clip-duration cache entries, power of two */
 #define OSK_AUDIO_SCRATCH (OSK_AUDIO_MAX_GRAIN * 4u + 8u)
 
+/* A pack's table of contents as it stays in memory: half an OskPakEntry (the whole game's voices are 57,000 files, and
+ * 1.8 MB of the 6 MB audio block would go to their list). */
+typedef struct OskAudioEntry {
+    u64 key;
+    u32 at;   /* file offset / OSK_PAK_DATA_ALIGN */
+    u32 size;
+} OskAudioEntry;
+static inline u64 osk_audio_entry_offset(const OskAudioEntry *e) { return (u64)e->at * OSK_PAK_DATA_ALIGN; }
+
 typedef struct OskAudioPak {
     OskFile file;
-    OskPakEntry *toc;
+    OskAudioEntry *toc;
     u32 count;
 } OskAudioPak;
 
@@ -212,7 +221,7 @@ typedef struct OskAudio {
 extern OskAudio *osk_audio_state;
 
 int osk_audio_io_thread(void *arg);
-const OskPakEntry *osk_audio_pak_find(u64 key, OskAudioPak **pak);
+const OskAudioEntry *osk_audio_pak_find(u64 key, OskAudioPak **pak);
 /* Load time, main thread: reads a whole payload into the audio heap (16-byte aligned). NULL if absent. */
 void *osk_audio_load_blob(u64 key, u32 *size);
 void osk_audio_free_blob(void *blob);

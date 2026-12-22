@@ -9,7 +9,8 @@ interiors, people, animations, sound, menus and the optional extras the game mou
   --bin DIR          the converters (default: bin/ of a release, else build/host/tools/oskc of a checkout)
   --lang LANGUAGE    text and voice language: English, German, French, Italian, Spanish, Polish, Czech, Russian, Japanese
                      (detected from Data/Strings; English when it is there too)
-  --no-extra-voices  leave out voices_generic.osk (about 840 MB: the lines of people outside the main quests)
+  --no-extra-voices  leave out voices_quests.osk and voices_generic.osk (about 2.3 GB: every voice line but those of the first main quests,
+                     Riverwood and Whiterun's quests; people elsewhere are then silent)
   --threads N        converter threads (default: all cores)
   --redo A,B         run these stages again even if they finished before (--redo all = everything)
   --only A,B         run only these stages (they must have what they need from earlier stages)
@@ -22,8 +23,8 @@ so an interrupted run continues where it stopped. Each stage's output goes to DI
 Lines starting with "@@ " are for the installer (scripts/opensk_install.py): @@ BEGIN n, @@ STAGE i n name text,
 @@ SKIP name, @@ DONE name seconds, @@ FAIL name log, @@ END ok.
 
-Needs: ffmpeg for music and voices (macOS: brew install ffmpeg; Windows: winget install Gyan.FFmpeg), about 15 GB of
-free space during the run (about 6 GB at the end). Time on an Apple silicon Mac: about 5-10 minutes for everything the
+Needs: ffmpeg for music and voices (macOS: brew install ffmpeg; Windows: winget install Gyan.FFmpeg), about 17 GB of
+free space during the run (about 7 GB at the end). Time on an Apple silicon Mac: about 10-15 minutes for everything the
 game needs, then about 1-2 hours for the optional last stage (pvs; stop it any time, the rest stays complete). Nothing
 it writes may be shared: it is derived from your copy of the game.
 """
@@ -77,8 +78,10 @@ OPTIONAL_STAGES = ["pvs"]
 #   Skyforge, smelters, tanning racks, wall shackles; scripts/build_furniture_fix.sh patches a data folder without them).
 #   env v2 (skyfx.osk: the weathers' sky models, auroras and Sovngarde's sky, and the rain / snow textures).
 #   collision v5 / doors v5 / physics v5 (convex shapes: a hull of n points has at most 2n - 4 triangles; an altar had 12,444).
+#   voices v4 (the whole game: every line somebody can say, not only the people around Riverwood and Whiterun;
+#   voices_quests.osk is new).
 STAGE_FORMAT = {"env": 2, "records": 10, "scripts": 3, "doors": 5, "questai": 5, "actors": 7, "player": 4, "meshes": 4, "world": 3,
-                "world2": 3, "lodblk": 2, "anims": 4, "collision": 5, "effects": 4, "ui": 3, "audio": 4, "voices": 3,
+                "world2": 3, "lodblk": 2, "anims": 4, "collision": 5, "effects": 4, "ui": 3, "audio": 4, "voices": 4,
                 "occmesh": 2, "physics": 5}
 
 
@@ -150,7 +153,7 @@ STAGE_DESC = {
     "physics": "Rigid bodies of the loose things (physics)",
     "navmesh": "Navigation meshes",
     "chargen": "Character creation",
-    "audio": "Sounds, music, main-quest voices (needs ffmpeg)",
+    "audio": "Sounds, music, the first quests' voices (needs ffmpeg)",
     "voices": "Everyone else's voices (needs ffmpeg)",
     "doors": "Doors that swing",
     "effects": "Snow, particles, glow, effect colours",
@@ -185,7 +188,7 @@ def stage_outs(s, extra_voices=True):
     if s in ("world", "world2"):
         return list(WORLD_OUTS)
     if s == "voices":
-        return ["voices_generic.osk"] if extra_voices else []
+        return ["voices_quests.osk", "voices_generic.osk"] if extra_voices else []
     if s == "ui":
         o = ("hud.osk menus.osk racemenu.osk skillsky.osk map.osk ui_records.osk menu_meshes.osk menu_textures.osk "
              "menu_lock.osk menu_lock_tex.osk menu_books.osk menu_books_tex.osk menu_notes.osk menu_notes_tex.osk "
@@ -643,16 +646,18 @@ class Converter:
 
     def stage_voices(self):
         if not self.extra_voices:
-            try:
-                os.remove(self.o("voices_generic.osk"))
-            except OSError:
-                pass
+            for f in ("voices_quests.osk", "voices_generic.osk"):
+                try:
+                    os.remove(self.o(f))
+                except OSError:
+                    pass
             self.echo("left out (--no-extra-voices)")
             return
-        # every other line the actors can speak, minus voices.osk; writes voices_generic.osk.tmp and renames it itself
+        # every other line somebody in the game can speak, minus voices.osk (no budget: all of them): the quests'
+        # and everything else, each below the 2 GB a file may have on its way to the card; writes .tmp files and renames them
         self.run(self.t("osk-audio"), "--data", self.data, "--out", self.out, "--slice-voices", "--records",
                  self.o("records.osk"), "--actor-records", self.o("actor_records.osk"), "--exclude-pak",
-                 self.o("voices.osk"), "--budget-mb", "900", "--lang", self.lang, "--ffmpeg", self.ffmpeg)
+                 self.o("voices.osk"), "--quest-pak", "voices_quests.osk", "--lang", self.lang, "--ffmpeg", self.ffmpeg)
 
     def stage_doors(self):
         self.run(self.t("osk-doors"), "--data", self.data, "--variants", self.o("mesh_variants.txt"), "--out",
@@ -1040,8 +1045,8 @@ def main(argv):
         how = "winget install Gyan.FFmpeg" if WINDOWS else "brew install ffmpeg"
         die(f"ffmpeg not found; it decodes Skyrim's music and voices. Install it ({how}) or set FFMPEG=/path")
     free_gb = shutil.disk_usage(out).free // (1 << 30)
-    if free_gb < 15:
-        print(f"convert_all: warning: only {free_gb} GB free on the output disk; a full run needs about 15 GB",
+    if free_gb < 17:
+        print(f"convert_all: warning: only {free_gb} GB free on the output disk; a full run needs about 17 GB",
               file=sys.stderr, flush=True)
 
     stages_dir = os.path.join(out, ".stages")
