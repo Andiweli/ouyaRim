@@ -143,6 +143,9 @@ typedef struct AiProcAux {
     s32 door_row;
     u32 door_sw, door_sc, door_tw, door_tc, door_egen;
     f32 door_pos[2], door_goal[2];
+    f32 esc_t;             /* ESCORT: until he looks again whether the other keeps up */
+    u8 esc_waits;          /* ... and what he does meanwhile */
+    u8 fol_on;             /* FOLLOW: on his way to them */
     f32 pace_at[2], pace_t; /* walker_step: how long he has been about this place without getting away from it */
     /* Cached immutable per-actor lookups + stationary trigger generation */
     const OskRecList *npkg_row;
@@ -654,6 +657,7 @@ static void leaf_begin(OskQuestSys *qs, AiActor *a) {
     a->kind = OSK_QAI_DIR_HOLD;
     a->proc = OSK_AIPROC_HOLD_POSITION;
     a->walking = a->ghost = a->here = 0;
+    { AiProcAux *ax = ai_aux(qs, a); if (ax) ax->esc_t = 0.f, ax->esc_waits = ax->fol_on = 0; }
     a->radius = 128.f;
     a->speed = p ? p->speed : 0;
     Spot cur;
@@ -1821,8 +1825,22 @@ static void follow_step(OskQuestSys *qs, AiActor *a, f32 dt) {
         a->goal_cell = to.cell;
         const OskRecPkai *p = pkai_of(qs, a->pkg);
         a->speed = d > 640.f ? 2 : p ? p->speed : 0; /* runs to catch up */
-        if (d > a->radius) move_step(qs, a, dt, a->radius);
+        /* TESV.exe 0x005C62A0, 0x005C7930: off once they are farther than Max Radius, and on until within Min Radius (128 and
+         * 256 where the package names none). With one distance for both he set off and stopped at every step of theirs. */
+        f32 lo = 128.f, hi = 256.f;
+        if (p && a->leaf < p->leaves.count) {
+            const OskRecPkaiLeaf *lf = &leaves_of(qs, p)[a->leaf];
+            const OskRecPkaiInput *in = inputs_of(qs, p) + lf->input_first;
+            for (u32 i = 0, nf = 0; i < lf->input_count && nf < 2u; i++)
+                if (in[i].kind == OSK_AIIN_FLOAT) memcpy(nf++ ? &hi : &lo, &in[i].a, 4);
+        }
+        if (hi < lo) { const f32 t = lo; lo = hi, hi = t; }
+        if (hi < lo + 64.f) hi = lo + 64.f; /* (the game's template "Follow" hands Min Radius on for both; there he falls in with their pace, here he waits a step) */
+        AiProcAux *ax = ai_aux(qs, a);
+        const int on = ax && ax->fol_on;
+        if (d > (on ? lo : hi)) move_step(qs, a, dt, lo);
         else a->moving = 0;
+        if (ax) ax->fol_on = (u8)(d > (on ? lo : hi));
         return;
     }
     a->moving = 0;
@@ -1896,6 +1914,8 @@ static int fly_past_faces(OskQuestSys *qs, AiActor *a) {
     }
     return 1;
 }
+#define ESCORT_HYSTERESIS 50.f  /* fAIEscortHysteresisWidth (TESV.exe 0x0071B7A0) */
+#define ESCORT_START_STOP_S 1.f /* fAIEscortStartStopDelayTime (0x005BF8A0) */
 static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
     a->walking = 0;
     if (a->fly || a->flies == 2) fly_trace(qs, a, dt);
@@ -1923,6 +1943,8 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
          * where they go, is not behind: the escort walks on, and runs past "Run If Behind Distance" */
         Spot me, them;
         int near = 1;
+        AiProcAux *ax = ai_aux(qs, a);
+        const int waits = ax && ax->esc_waits;
         const OskRecPkai *p = pkai_of(qs, a->pkg);
         f32 wait = 512.f, behind = 500.f;
         if (p && a->leaf < p->leaves.count) {
@@ -1938,6 +1960,7 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
                 nf++;
             }
         }
+        if (!waits) wait += ESCORT_HYSTERESIS; /* one on his way lets them fall this much farther behind */
         if (a->target && ref_spot(qs, a->ref, &me) && ref_spot(qs, a->target, &them)) {
             f32 d = dist2d(me.pos, them.pos);
             const int same = same_space(me.world, me.cell, them.world, them.cell);
@@ -1975,6 +1998,10 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
                 near = same && d < wait;
                 a->speed = p ? p->speed : 0;
             }
+        }
+        if (ax && dt > 0.f) { /* it is decided once a second and holds until then: he set off and stopped again several times a second */
+            if ((ax->esc_t -= dt) <= 0.f) ax->esc_t = ESCORT_START_STOP_S, ax->esc_waits = (u8)!near;
+            near = !ax->esc_waits;
         }
         if (near || a->t < 0.5f) fin = a->kind != OSK_QAI_DIR_GOTO || move_step(qs, a, dt, a->radius);
         if (!near) a->moving = 0;
@@ -4580,6 +4607,21 @@ int osk_quest_rider_seat(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 *headin
     if (!osk_quest_ref_moved(qs, ref, pos, rot, NULL, NULL)) return 0;
     if (heading) *heading = rot[2];
     return 1;
+}
+/* It is off the cart, there: that is its place now, and what a package has stay "here" stays there. It was still that of its
+ * seat, so each of Helgen's prisoners jumped down, turned round and ran back to where he had sat. */
+void osk_quest_rider_down(OskQuestSys *qs, u32 ref, const f32 pos[3], f32 heading, u32 world, u32 cell) {
+    if (!qs || !ref || ref == OSK_PLAYER_REF || is_rider(qs, ref)) return;
+    RefState *r = osk_q_ref(qs, ref, 0);
+    AiActor *a = ai_find(qs, ref);
+    const int stays = a && (a->here || (r && (r->flags & RS_MOVED) && dist2d(a->goal, r->pos) < 16.f)); /* (or "where the package began": Ralof's, on the way down) */
+    set_logical(qs, ref, pos, world, cell);
+    if ((r = osk_q_ref(qs, ref, 0)) != NULL) r->rot[2] = heading;
+    if (stays) {
+        memcpy(a->goal, pos, 12);
+        a->goal_world = cell ? 0 : world;
+        a->goal_cell = cell;
+    }
 }
 u32 osk_quest_riders(const OskQuestSys *qs, u32 *refs, u32 cap) {
     u32 n = 0;

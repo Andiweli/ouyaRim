@@ -3161,8 +3161,23 @@ static void town_work2(void) {
     tick(3.f);
     place_of(BORIS, q);
     EXPECT(p[0] == q[0] && p[1] == q[1]);
+    { /* she steps back and forth across the distance he waits at: he looks once a second, not at every step of hers */
+        int turns = 0, was = 0;
+        for (u32 i = 0; i < 40u; i++) {
+            place_of(BORIS, p);
+            put(ANNA, p[0], p[1] - (i & 1u ? 505.f : 519.f), 0.f);
+            tick(0.1f);
+            place_of(BORIS, q);
+            const int goes = hypotf(q[0] - p[0], q[1] - p[1]) > 0.5f;
+            if (i > 1u) turns += goes != was;
+            was = goes;
+        }
+        EXPECT(turns <= 5);
+    }
+    place_of(BORIS, q);
+    p[0] = q[0], p[1] = q[1];
     put(ANNA, p[0] + 50.f, p[1] - 100.f, 0.f);
-    tick(1.f);
+    tick(1.2f);
     EXPECT(far_from(BORIS, DOOR_O) < hypotf(q[0], q[1] - 400.f) - 40.f);
     put(ANNA, 0.f, 350.f, 0.f);
     WAIT_FOR(dir(BORIS).done, 20.f);
@@ -3176,7 +3191,15 @@ static void town_work2(void) {
     EXPECT(dir(BORIS).kind == OSK_QAI_DIR_FOLLOW && dir(BORIS).target == ANNA && dir(BORIS).speed == 2); /* runs */
     WAIT_FOR(far_from(BORIS, ANNA) <= 300.f, 20.f);
     tick(5.f);
-    EXPECT(far_from(BORIS, ANNA) > 150.f && !dir(BORIS).done);
+    EXPECT(far_from(BORIS, ANNA) > 100.f && far_from(BORIS, ANNA) < 140.f && !dir(BORIS).done); /* up to Min Radius (128) */
+    place_of(BORIS, p);
+    put(ANNA, p[0] + 240.f, p[1], 0.f);
+    tick(2.f);
+    place_of(BORIS, q);
+    EXPECT(hypotf(q[0] - p[0], q[1] - p[1]) < 1.f); /* and he stays while they are within Max Radius (256) */
+    put(ANNA, p[0] + 270.f, p[1], 0.f);
+    tick(4.f);
+    EXPECT(far_from(BORIS, ANNA) < 140.f);
     N("objectreference", "moveto", ANNA, O(CHILD), F(0.f), F(0.f), F(0.f), B(1));
     tick(1.f);
     EXPECT(N0u("objectreference", "getparentcell", BORIS) == CELL);
@@ -3470,8 +3493,15 @@ static void town_actors2(void) {
     N("objectreference", "setposition", CRATE, F(1300.f), F(50.f), F(0.f)), tick(0.2f);
     place_of(ANNA, p);
     EXPECT(fabsf(p[0] - 1100.f) < 2.f && fabsf(p[1] - 50.f) < 2.f);
+    osk_quest_rider_down(W.qs, ANNA, (const f32[3]){900.f, 0.f, 0.f}, 1.f, WORLD, 0); /* (not while she sits on it) */
+    place_of(ANNA, p);
+    EXPECT(fabsf(p[0] - 1100.f) < 2.f);
     N("actor", "setvehicle", ANNA, O(0));
     EXPECT(!osk_quest_rider_vehicle(W.qs, ANNA, p, NULL, &on));
+    osk_quest_rider_down(W.qs, ANNA, (const f32[3]){1250.f, -40.f, 0.f}, 1.f, WORLD, 0); /* she jumped down there, and there she stays */
+    tick(1.f);
+    place_of(ANNA, p);
+    EXPECT(fabsf(p[0] - 1250.f) < 1.f && fabsf(p[1] + 40.f) < 1.f);
     N("objectreference", "setposition", CRATE, F(300.f), F(0.f), F(0.f)), N("objectreference", "setposition", ANNA, F(100.f), F(0.f), F(0.f));
     N("objectreference", "tethertohorse", CRATE, O(HORSE_R)); /* the horse is put before the cart, 200 ahead of it */
     place_of(HORSE_R, p);
