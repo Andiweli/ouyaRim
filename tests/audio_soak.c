@@ -318,7 +318,8 @@ static u64 any_line(void) /* a voice clip */
     const OskAudioPak *p = &osk_audio_state->paks[g_voices_pak];
     for (int t = 0; t < 50; t++) {
         const OskAudioEntry *e = &p->toc[rnd32() % p->count];
-        if (e->size > sizeof(OskSoundHeader)) return e->key;
+        u32 magic = 0; /* the pack holds the lines' lip movement too */
+        if (osk_file_read_at(&((OskAudioPak *)p)->file, osk_audio_entry_offset(e), &magic, sizeof magic) == (s64)sizeof magic && magic == OSK_SOUND_MAGIC) return e->key;
     }
     return 0;
 }
