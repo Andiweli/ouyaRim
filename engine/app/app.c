@@ -1327,6 +1327,12 @@ static const OskRecPieces *swing_pieces(u32 base) {
     const OskRecLookup *t = ui_tab("DPCE");
     return t ? (const OskRecPieces *)osk_rec_lookup_row_ptr(t, base) : NULL;
 }
+/* RACE DATA flag 0x100000, "Can't Open Doors": wolves, skeevers, spiders, giants, horses .. (bears and trolls can) */
+static int opens_doors(u32 actor) {
+    OskActorHeard o;
+    OskRecRace r;
+    return !osk_actors_heard(actor, &o) || !o.race || !ui_row("RACE", o.race, &r, sizeof r) || !(r.flags & 0x00100000u);
+}
 /* People open the doors they walk up to. */
 static void swing_people(OskQuestSys *qs) {
     OskActorState as[64];
@@ -1344,7 +1350,7 @@ static void swing_people(OskQuestSys *qs) {
             while (w < SW.nwas && SW.was[w].ref != as[k].ref_id) w++;
             if (w == SW.nwas) continue;
             const f32 mx = as[k].pos[0] - SW.was[w].pos[0], my = as[k].pos[1] - SW.was[w].pos[1];
-            if (mx * mx + my * my < 25.f || mx * dx + my * dy <= 0.f) continue; /* not on the way to it */
+            if (mx * mx + my * my < 25.f || mx * dx + my * dy <= 0.f || !opens_doors(as[k].ref_id)) continue; /* not on the way to it, or paws */
             OskRecDoorAnim a;
             if (ui_row("DRAN", s->base, &a, sizeof a) && !(a.flags & OSK_DOORF_HIDDEN) && !ref_lock(s->form) && osk_world_ref_enabled(s->cell, s->idx))
                 osk_quest_door_use(qs, s->form, s->base, as[k].ref_id);
@@ -1514,6 +1520,7 @@ static int cb_hunt_door(void *user, u32 actor, u32 owner) {
     if (!s || !qs || !osk_world_ref_enabled(s->cell, s->idx) || !ui_row("DRAN", s->base, &a, sizeof a) || (a.flags & OSK_DOORF_WALL)) return 0;
     if (s->open) return s->t < 1.f; /* on its way; open, its leaf is a wall like any */
     if ((a.flags & OSK_DOORF_HIDDEN) || ref_lock(s->form)) return 2;
+    if (!opens_doors(actor)) return 3;
     osk_quest_door_use(qs, s->form, s->base, actor);
     return 1;
 }

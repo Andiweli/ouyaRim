@@ -332,6 +332,7 @@ typedef struct Actor {
     f32 chase_look, chase_stuck;   /* until the straight run is looked at again; how long a chase has not moved */
     f32 chase_hold;                /* no way there: it stands this long before it tries again */
     u8 chase_lost;                 /* the last time it asked there was no way */
+    u8 chase_no_doors;             /* it cannot open doors (found out at one) */
     u8 chase_direct, chase_wall;   /* the straight run was clear then; in reach, but something solid between */
     /* F5: furniture use */
     u8 furn_use, furn_marker, furn_kind, pending_apply;
@@ -8163,7 +8164,7 @@ static const f32 *chase_way(Actor *a, const OskCollisionWorld *col, f32 d, int t
         if (a->cpath_i >= a->cpath_n) a->cpath_n = 0, stale = 1;
     }
     if (stale && G.nav_ok && !a->cnav_ticket && a->cpath_retry <= 0.f) {
-        a->cnav_ticket = osk_nav_request_hunt(a->pos, a->combat_target);
+        a->cnav_ticket = osk_nav_request_hunt(a->pos, a->combat_target, !a->chase_no_doors);
         memcpy(a->cpath_to, a->combat_target, sizeof a->cpath_to);
         a->cpath_retry = 1.f;
         if (a->cnav_ticket) G.stats.nav_requests++;
@@ -8393,8 +8394,9 @@ static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt) {
         const int door = G.door_fn(G.door_user, a->ref_id, s_chase_owner);
         if (door) a->speed = 0.f, a->walk_w = approach(a->walk_w, 0.f, dt * 8.f);
         if (door == 1) { a->chase_stuck = 0.f; return 1; } /* it swings open */
-        if (door == 2) { /* locked, or a lever's: another way round, else it stands before it */
-            osk_nav_shut_door(a->pos, s_chase_n);
+        if (door >= 2) { /* locked, or a lever's, or it has paws: another way round, else it stands before it */
+            a->chase_no_doors = door == 3;
+            osk_nav_shut_door(a->pos, s_chase_n, door == 2);
             if (a->cpath_n) a->cpath_n = 0, a->cpath_retry = 0.f;
             a->chase_stuck = 0.f, a->chase_hold = 1.f;
             return 1;
