@@ -631,8 +631,9 @@ static void law() {
     IG_CHECK(osk_app_combat_info()->in_combat, "it comes to a fight");
     if (osk_ui_box_active()) ig_box_answer(2);
     else if (osk_dialogue_active() && osk_dialogue_view()->speaker == g) answer(g, RESIST);
-    ig_press(OSK_BTN_SQUARE, 60); // the weapon put away: the yield
     const auto stopped = [] { return osk_ui_box_active() || osk_dialogue_active(); };
+    ig_until(600, [&] { return !stopped(); }); // (the refusal is said to its end: it is not the arrest that follows the yield)
+    ig_press(OSK_BTN_SQUARE, 60); // the weapon put away: the yield
     if (!stopped()) arrested(g);
     if (stopped()) {
         IG_CHECK(true, "putting the sword away is a yield: the arrest (%s)", osk_ui_box_active() ? "a box" : "the guard talks");
