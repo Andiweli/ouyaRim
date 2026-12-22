@@ -14964,6 +14964,10 @@ static void player_step(const OskInput *mv, f32 dt) {
     for (int a = 0; a < 3; a++) d[a] = A.player.pos[a] - from[a], len += d[a] * d[a];
     len = sqrtf(len);
     if (len < 0.01f) return;
+    /* lifted onto the land from under it: where fast travel to Raldbthar and Cradle Stone Tower puts one (their markers lie
+     * 579 and 16,400 units below the ground; put back each step, he stayed there for good) */
+    f32 land;
+    if (d[2] > 0.f && osk_collision_terrain_height(A.col, from[0], from[1], &land, NULL) && from[2] < land - 2.f) return;
     f32 o[3] = {from[0], from[1], from[2] + 0.5f * osk_player_capsule(&A.player).height};
     for (int k = 0; k < 4 && len > 0.01f; k++) {
         OskRayHit h;
