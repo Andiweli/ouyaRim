@@ -1551,4 +1551,11 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
           sent Odahviing away, trap and all. `player_location` is now set in the load itself, before any script runs, with no arrival event.
         - Autosaves in the middle of a conversation: what an answer sets off comes after its last line, and a load does not go on talking
           (11 of 476 stood still). `osk_app_saves_frame` waits until the conversation is over.
+        - Somebody a quest has walk or stand here was on their daily schedule for the frame between being loaded and the quest's directive,
+          and could "go home" in it: Delphine after the dragon at Kynesgrove, loaded where no ground was, went to her inn, was loaded again,
+          and so on for good (MQ106 150). `osk_actors_set_held_fn`: the schedule takes nobody away whom a quest has here. Saves made in that
+          state recover.
+        - Solitude's automatic door to the docks (00052551) lies at the foot of the windmill's stairs, 610 units below the landing one comes
+          out on, and the way onto the market leads over it. `door_auto` also took it from the landing: who came up from the docks and walked
+          on was sent straight back. An auto door now reaches from its arrival floor only when that is less than 420 units off its origin.
       - HARDWARE, 20ec3acf: picture tour, 17 speed routes (59.5 fps, 1.7% late), the start up to the race menu, a v0.6.0 save, the forge.

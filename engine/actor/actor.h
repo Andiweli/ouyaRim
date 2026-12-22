@@ -731,6 +731,9 @@ typedef struct OskActorRefState {
 } OskActorRefState;
 typedef void (*OskActorRefStateFn)(void *user, u32 ref_id, OskActorRefState *out);
 void osk_actors_set_ref_state_fn(OskActorRefStateFn fn, void *user);
+/* 1 = a quest has something for this one to do here: his daily schedule does not take him elsewhere meanwhile. Asked only as
+ * he would leave. */
+void osk_actors_set_held_fn(int (*fn)(void *user, u32 ref), void *user);
 /* Who the game already counts among the dead (placed bodies, killed long ago): they lie where they are. */
 void osk_actors_set_dead_fn(int (*fn)(u32 ref_id));
 

@@ -532,6 +532,8 @@ static struct {
     u32 force_enable[8];           /* T-CHARS4 debug: OSK_ACTOR_ENABLE=ref,ref (hex): spawn initially-disabled refs */
     u32 force_enable_n;
     OskActorRefStateFn ref_fn;     /* Q3: quest reference state */
+    int (*held_fn)(void *user, u32 ref); /* a quest keeps him here */
+    void *held_user;
     void *ref_user;
     u32 dead_refs[DEAD_MAX];       /* G1: actors killed (respawn dead, stay on the ground); ring, oldest dropped */
     f32 dead_hours[DEAD_MAX];      /* cumulative game hours when dead_refs[k] was killed */
@@ -2350,6 +2352,7 @@ void osk_actors_set_pack_target_fn(OskActorPackTargetFn fn, void *user) {
     pack_hooks_apply();
 }
 
+void osk_actors_set_held_fn(int (*fn)(void *user, u32 ref), void *user) { G.held_fn = fn, G.held_user = user; }
 void osk_actors_set_ref_state_fn(OskActorRefStateFn fn, void *user) {
     G.ref_fn = fn;
     G.ref_user = user;
@@ -3165,6 +3168,17 @@ static void apply_entry(Actor *a, int entry) {
     if (proc == OSK_PROC_SLEEP || proc == OSK_PROC_SIT || proc == OSK_PROC_EAT) a->timer = 0.f; /* look for furniture now */
 }
 
+/* His schedule would take him elsewhere, but a quest has him here: he stays. (Just loaded, he is on his schedule for the frame
+ * until the quest's directive comes: Delphine by the dead dragon at Kynesgrove, loaded where no ground was, "went" to her inn
+ * within that frame, was loaded again, and so on: nobody there to talk to, MQ106 150.) */
+static int held_here(Actor *a) {
+    if (!G.held_fn || !G.held_fn(G.held_user, a->ref_id)) return 0;
+    a->travel = TRAVEL_NONE;
+    a->mode = MODE_IDLE;
+    a->path_n = 0;
+    a->timer = 1.f;
+    return 1;
+}
 /* Go through the door / vanish: hand the actor to the low simulation at the other side and free the slot. */
 static void actor_leave(Actor *a, OskSchedLoc loc, const f32 pos[3], f32 heading) {
     OskSimActor *sm = sim_of(a);
@@ -4825,6 +4839,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
     case MODE_TRAVEL:
         if (a->travel == TRAVEL_VANISH) { /* no door route: disappear once nobody looks */
             if (a->hidden_t > 0.5f) {
+                if (held_here(a)) break;
                 OskSchedLoc vl;
                 f32 vp[3];
                 if (osk_sched_entry_dest(&G.sched, sm->row, (u32)a->entry, a->ref_id, &vl, vp)) {
@@ -4874,6 +4889,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
                 break;
             }
             if (travel && a->travel == TRAVEL_DOOR) {
+                if (held_here(a)) break;
                 actor_leave(a, a->door_next, a->door_exit, a->door_heading);
                 return;
             }

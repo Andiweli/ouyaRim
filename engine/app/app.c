@@ -6326,6 +6326,7 @@ static void cb_autoplay(OskInput *in, f32 dt) {
     }
 }
 
+static f32 s_mq_clock; /* seconds of the main-quest run */
 static f32 mq_shout_hold(void); /* main-quest run (bot_frame) */
 static void mq_shout_aim(f32 *yaw, f32 *pitch);
 /* MQ301 "Trap Odahviing" (stage 150 until 180): grounded and kept from flying (DragonAttackStage 4) he goes for the player,
@@ -6338,7 +6339,17 @@ static int mq_lure_odahviing(f32 at[3]) {
         return 0;
     const OskCombatant *c = osk_combatant_get(0x00045921u);
     if (c && (c->flags & OSK_CBT_F_DEAD)) return 0;
-    if (at) at[0] = 30589.4f - 0.7055f * 420.f, at[1] = 4134.8f - 0.7087f * 420.f, at[2] = -208.f;
+    if (at) {
+        at[0] = 30589.4f - 0.7055f * 420.f, at[1] = 4134.8f - 0.7087f * 420.f, at[2] = -208.f;
+        /* he came past beside the yoke and fights the player there: round it, so that it lies between them again */
+        static f32 beside_t; /* when that began (s_mq_clock) */
+        OskActorState o;
+        if (osk_actors_get_loaded(0x00045921u, &o) && fabsf(o.pos[2] - A.player.pos[2]) < 150.f && hypotf(o.pos[0] - A.player.pos[0], o.pos[1] - A.player.pos[1]) < 700.f) {
+            const f32 ox = 30589.4f - o.pos[0], oy = 4134.8f - o.pos[1], ol = hypotf(ox, oy);
+            if (beside_t <= 0.f || beside_t > s_mq_clock) beside_t = s_mq_clock;
+            if (s_mq_clock - beside_t > 15.f && ol > 100.f) at[0] = 30589.4f + ox / ol * 420.f, at[1] = 4134.8f + oy / ol * 420.f;
+        } else if (s_mq_clock - beside_t > 40.f) beside_t = 0.f;
+    }
     return 1;
 }
 /* Foes the test player leaves alone: Alduin at Helgen, Odahviing while he is lured into the trap. */
@@ -7507,6 +7518,14 @@ static void q3_look_at(void *user, u32 actor, u32 target, int mode) {
     const OskQuestSys *qs = osk_quest_app_sys();
     int have = target && target != 0x14u && qs && osk_quest_ref_position(qs, target, p, &w, &c);
     osk_actors_set_look_at(actor, mode == 1 ? target : 0, have ? p : NULL);
+}
+/* a quest has him walk or stand somewhere in the player's space */
+static int q3_actor_held(void *user, u32 ref) {
+    (void)user;
+    const OskQuestSys *qs = osk_quest_app_sys();
+    OskQuestAiDirective d;
+    if (!qs || !osk_quest_ai_directive(qs, ref, &d)) return 0;
+    return d.cell ? DR.interior && d.cell == DR.interior_cell : !DR.interior && d.world == DR.cur_world;
 }
 static int q3_actor_dead(u32 ref) { return osk_quest_ref_dead(osk_quest_app_sys(), ref); }
 static void q3_actor_ref_state(void *user, u32 ref, OskActorRefState *out) {
@@ -10937,6 +10956,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         osk_quest_set_near_actors_fn(qs, q3_near_actors, NULL);
         osk_quest_set_world_acti_fn(qs, q3_world_acti, NULL);
         osk_actors_set_ref_state_fn(q3_actor_ref_state, NULL);
+        osk_actors_set_held_fn(q3_actor_held, NULL);
         osk_actors_set_dead_fn(q3_actor_dead);
         osk_actors_set_killer_fn(osk_quest_ref_killer);
         memset(&Q3, 0, sizeof Q3);
@@ -13245,12 +13265,12 @@ static void door_auto(void) {
                 f32 dz = A.player.pos[2] - r->pos[2], front[3], top = 256.f * r->scale;
                 if (fabsf(c * dx - s * dy) > half || fabsf(s * dx + c * dy) > half || !ui_row("DAUT", r->base_form_id, &one, sizeof one)) continue;
                 /* the floor well under its origin, or over it: from the spot its own travellers come out at (Haemar's Cavern
-                 * 355 lower). Solitude's DoorToMarket lies 610 units below its spot on the market, by the windmill: there
-                 * only right at the way down to the docks */
-                if ((dz < -128.f || dz > top) && osk_quest_door_front(osk_quest_app_sys(), l->ref_form_id, front)) {
-                    const f32 up = fabsf(front[2] - r->pos[2]), out = hypotf(front[0] - r->pos[0], front[1] - r->pos[1]);
-                    if (up < 420.f ? out < 1.5f * half : out < 256.f && dx * dx + dy * dy < 256.f * 256.f) dz = A.player.pos[2] - front[2];
-                }
+                 * 355 lower). Not a storey away: Solitude's DoorToMarket lies at the foot of the windmill's winding stairs,
+                 * 610 units below the landing its travellers come out on, and the way from there onto the market leads right
+                 * over it (taken from the landing too, it sent everyone who came from the docks straight back) */
+                if ((dz < -128.f || dz > top) && osk_quest_door_front(osk_quest_app_sys(), l->ref_form_id, front) &&
+                    fabsf(front[2] - r->pos[2]) < 420.f && hypotf(front[0] - r->pos[0], front[1] - r->pos[1]) < 1.5f * half)
+                    dz = A.player.pos[2] - front[2];
                 if (dz < -128.f || dz > top || !osk_world_ref_enabled(cells[i]->id, l->ref_index)) continue;
                 in = l;
                 break;
@@ -13385,7 +13405,6 @@ static struct {
 } MQ;
 static struct { u32 ref; f32 until; } s_mq_out[8]; /* people he has nothing new to say to (an optional "Talk to Arngeir"
                                                    * kept him from MQ301's real objectives for an hour) */
-static f32 s_mq_clock;
 static int mq_talked_out(u32 ref) {
     for (u32 i = 0; ref && i < 8; i++)
         if (s_mq_out[i].ref == ref && s_mq_out[i].until > s_mq_clock) return 1;
@@ -14108,7 +14127,7 @@ static void mq_frame(f32 dt) {
     if (why) OSK_LOGI("mq: travel check %08x obj %u: d %.0f dz %.0f best_t %.0f lost_t %.0f far %d routed %d", (unsigned)go->alias_ref,
                       (unsigned)go->objective, (double)d, (double)dz, (double)MQ.best_t, (double)s_bot_lost_t, far, routed);
     /* (just below or above him: sooner, before the stage is called stuck; Delphine by the dragon that fell down the hill, MQ106 150) */
-    const f32 patience = d < 700.f && fabsf(dz) > 200.f ? 60.f : 150.f;
+    const f32 patience = d < 700.f && fabsf(dz) > 150.f ? 60.f : 150.f;
     if (!far && !(MQ.best_t > patience && (d > 400.f || fabsf(dz) > 150.f)) && s_bot_lost_t < 30.f) return;
 #undef MQ_HOLD
     s_bot_lost_t = 0.f;
