@@ -714,6 +714,8 @@ static void esbern() {
     ig_press(OSK_BTN_CROSS, 4);
     ig_until(600, [] { return osk_dialogue_active() && osk_dialogue_view()->speaker == ESBERN; });
     IG_CHECK(osk_dialogue_active() && osk_dialogue_view()->speaker == ESBERN, "Esbern answers through it");
+    ig_talk_choices();
+    ig_until(60, [] { return !ig_sel().empty(); }); // (the list is on the screen)
     IG_CHECK(ig_talk_pick("Open the door"), "\"Esbern? Open the door. I'm a friend.\"");
     ig_menus_close();
 }
