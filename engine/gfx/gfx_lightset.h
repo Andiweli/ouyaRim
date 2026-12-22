@@ -38,18 +38,21 @@
 #define OSK_LSET_SLOTS 8u
 #define OSK_LSET_WSHIFT 3u
 #define OSK_LSET_MAX 250u
+#define OSK_LSET_KEEP 0u
 #define OSK_LSET_HASH_BITS 10u
 typedef u64 OskLsetKey;
 #else
 #define OSK_LSET_WSHIFT 4u
-#define OSK_LSET_HASH_BITS 8u
+#define OSK_LSET_HASH_BITS 9u
 typedef u64 OskLsetKey;
 #define OSK_LSET_MIXED 1 /* the key says how much of slots 0-1 is lit per vertex */
 #define OSK_LSET_MIX_SHIFT 32u
 #define OSK_LSET_MIX_STEPS 8u
 #define OSK_LSET_SLOTS 4u     /* shader_abi.h OSK_MAX_POINT_LIGHTS: every _pl2 / _pl4 program evaluates all 4 slots (pl2:
                                * slots 0-1 per pixel, 2-3 per vertex), so 4 lights cost the GPU the same as 1 */
-#define OSK_LSET_MAX 120u     /* distinct sets a frame numbers (7 sort-key bits) */
+#define OSK_LSET_MAX 200u     /* distinct sets a frame numbers (Dragonsreach: ~130 with mixed ones, HOST) */
+#define OSK_LSET_KEEP 35u     /* the last ones only for sets of whole lights, as many before them not for mixed ones: in a
+                               * crowded frame a late draw loses the finer steps, not its lights */
 #endif
 #define OSK_LSET_WMAX ((1u << OSK_LSET_WSHIFT) - 1u) /* weight steps: 15 */
 #define OSK_LSET_EPS_REL 0.05f /* smallest useful contribution, as a share of the scene's ambient + part of the sun */
@@ -400,29 +403,30 @@ static inline void osk_lset_table_begin(OskLightSetTable *t) {
     t->n = 0;
     memset(t->hash, 0, sizeof t->hash);
 }
-static inline u32 osk_lset_lookup_(OskLightSetTable *t, OskLsetKey key) {
+/* The key's number, a new one while there are fewer than `max`; 0 = none. */
+static inline u32 osk_lset_lookup_(OskLightSetTable *t, OskLsetKey key, u32 max) {
     const u64 k64 = key;
     u32 h = (((u32)k64 ^ (u32)(k64 >> 32) * 0x85EBCA6Bu) * 0x9E3779B1u) >> (32u - OSK_LSET_HASH_BITS);
     for (; t->hash[h]; h = (h + 1u) & ((1u << OSK_LSET_HASH_BITS) - 1u))
         if (t->key[t->hash[h]] == key) return t->hash[h];
-    if (t->n >= OSK_LSET_MAX) return 0;
+    if (t->n >= max) return 0;
     t->hash[h] = (u8)++t->n;
     t->key[t->n] = key;
     return t->n;
 }
 /* The key's set number; 0 = the table is full (the draw keeps the frame block's own lights). */
 static inline u32 osk_lset_id(OskLightSetTable *t, OskLsetKey key) {
-    u32 id = osk_lset_lookup_(t, key);
+    u32 id = osk_lset_lookup_(t, key, OSK_LSET_MAX - (osk_lset_mixed(key) ? 2u : 1u) * OSK_LSET_KEEP);
     if (id) return id;
     if (osk_lset_mixed(key)) { /* the lights once, in the program's own way */
         key = osk_lset_lights(key);
-        id = osk_lset_lookup_(t, key);
+        id = osk_lset_lookup_(t, key, OSK_LSET_MAX - OSK_LSET_KEEP);
         if (id) return id;
     }
     OskLsetKey full = key; /* full: the set without its fades is more likely there already */
     for (u32 b = 0; b < 8 * sizeof key; b += 8)
         if ((key >> b) & 255u) full |= (OskLsetKey)OSK_LSET_WMAX << b;
-    return osk_lset_lookup_(t, full);
+    return osk_lset_lookup_(t, full, OSK_LSET_MAX);
 }
 
 /* ---- per-pixel point-lit draw cap ---------------------------------------------------------------------------------

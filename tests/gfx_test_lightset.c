@@ -160,13 +160,16 @@ static void test_keys(void) {
 
     OskLightSetTable t;
     osk_lset_table_begin(&t);
-    for (u32 i = 0; i < OSK_LSET_MAX; i++) CHECK(osk_lset_id(&t, 0x101F0Fu + (i << 20)) == i + 1u);
-    for (u32 i = 0; i < OSK_LSET_MAX; i++) CHECK(osk_lset_id(&t, 0x101F0Fu + (i << 20)) == i + 1u);
+    for (u32 i = 0; i < OSK_LSET_MAX; i++) CHECK(osk_lset_id(&t, i << 28 | (i >> 4) << 20 | 0xF1F0Fu) == i + 1u);
+    for (u32 i = 0; i < OSK_LSET_MAX; i++) CHECK(osk_lset_id(&t, i << 28 | (i >> 4) << 20 | 0xF1F0Fu) == i + 1u);
     CHECK(osk_lset_id(&t, 0x77777777u) == 0);          /* full */
     osk_lset_table_begin(&t);
     u32 whole = osk_lset_id(&t, 0x1F0Fu);
     for (u32 i = 1; i < OSK_LSET_MAX; i++) osk_lset_id(&t, 0x100000u + (i << 24));
     CHECK(osk_lset_id(&t, 0x1705u) == whole);          /* full: its unfaded twin */
+    osk_lset_table_begin(&t); /* a crowded hall: mixed sets leave room, a late draw still gets its own lights */
+    for (u32 i = 0; i < 400; i++) CHECK(osk_lset_id(&t, (0x1F2Fu + ((i & 7u) << 20 | 0xF0000u)) | (OskLsetKey)(1u + i / 8u) << OSK_LSET_MIX_SHIFT));
+    CHECK(t.n <= OSK_LSET_MAX - 2u * OSK_LSET_KEEP + 8u && osk_lset_id(&t, 0x5F6F7Fu) > OSK_LSET_MAX - 2u * OSK_LSET_KEEP && osk_lset_id(&t, 0x5F6F7Fu | 3ull << OSK_LSET_MIX_SHIFT) == osk_lset_id(&t, 0x5F6F7Fu));
 }
 
 static void test_cap(void) {
