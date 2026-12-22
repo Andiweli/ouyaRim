@@ -57,7 +57,8 @@ static struct { const OskPakEntry *e; void *p; } g_keep[MAX_HELD];
 static u32 g_nkeep;
 static void *g_magic[3]; /* build_magic_index */
 
-static void *read_entry(OskPak *pak, u64 key, u32 *size) {
+/* `is_table`: a record table; NULL (as if the pak did not have it) when the file is damaged. Looked at once, when it is read. */
+static void *read_kept(OskPak *pak, u64 key, u32 *size, int is_table) {
     const OskPakEntry *e = pak ? osk_pak_find(pak, key) : NULL;
     if (!e) return NULL;
     for (u32 i = 0; i < g_nkeep; i++)
@@ -71,8 +72,14 @@ static void *read_entry(OskPak *pak, u64 key, u32 *size) {
         free(p);
         return NULL;
     }
-    osk_mem_track(OSK_MEM_SCRIPT, (ptrdiff_t)e->size);
-    G.held_bytes += e->size;
+    if (is_table && !osk_rec_table_check(p, e->size)) {
+        OSK_LOGE("quest: a table of %s is damaged (%08x, %u bytes)", osk_pak_path(pak), (unsigned)(e->size >= 12u ? ((const u32 *)p)[2] : 0u), (unsigned)e->size);
+        free(p);
+        p = NULL; /* kept as missing: not read again and again */
+    } else {
+        osk_mem_track(OSK_MEM_SCRIPT, (ptrdiff_t)e->size);
+        G.held_bytes += e->size;
+    }
     if (size) *size = e->size;
     if (g_nkeep < MAX_HELD) {
         g_keep[g_nkeep].e = e;
@@ -80,15 +87,8 @@ static void *read_entry(OskPak *pak, u64 key, u32 *size) {
     }
     return p;
 }
-
-/* A table of a pak; NULL (as if the pak did not have it) when the file is damaged. */
-static void *read_table(OskPak *pak, u32 fourcc) {
-    u32 size = 0;
-    void *p = read_entry(pak, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0), &size);
-    if (!p || osk_rec_table_check(p, size)) return p;
-    OSK_LOGE("quest: table %.4s is damaged in %s", (const char *)&fourcc, osk_pak_path(pak));
-    return NULL;
-}
+static void *read_entry(OskPak *pak, u64 key, u32 *size) { return read_kept(pak, key, size, 0); }
+static void *read_table(OskPak *pak, u32 fourcc) { return read_kept(pak, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0), NULL, 1); }
 static void *table(u32 fourcc) { return read_table(G.rec, fourcc); }
 const void *osk_quest_app_table(u32 fourcc) { return G.rec ? table(fourcc) : NULL; }
 static void *ai_table(u32 fourcc) {

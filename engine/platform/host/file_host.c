@@ -81,22 +81,23 @@ static s64 read_at(OskFile *f, u64 offset, void *dst, size_t size);
 
 /* A bad card: OSK_DAMAGE_READS="SEED RATE [FROM]" spoils one read in RATE (a byte, a word, a sector of zeros or of noise), the
  * same ones every time for a seed; FROM: only after that many reads. For finding what a damaged file does to the game (osk-sim, sanitizers). */
+static u32 s_dmg_seed, s_dmg_rate, s_dmg_from;
+static void damage_init(void)
+{
+    const char *e = getenv("OSK_DAMAGE_READS");
+    if (e) sscanf(e, "%u %u %u", &s_dmg_seed, &s_dmg_rate, &s_dmg_from);
+}
 static s64 read_maybe_damaged(OskFile *f, u64 offset, void *dst, size_t size)
 {
-    static atomic_int init;
-    static u32 seed, rate, from;
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
     static atomic_uint nread;
+    pthread_once(&once, damage_init);
     s64 r = read_at(f, offset, dst, size);
-    if (!atomic_load(&init)) {
-        const char *e = getenv("OSK_DAMAGE_READS");
-        if (e) sscanf(e, "%u %u %u", &seed, &rate, &from);
-        atomic_store(&init, 1);
-    }
-    if (!rate || r <= 0 || atomic_fetch_add(&nread, 1u) < from) return r;
-    u64 x = (offset * 0x9E3779B97F4A7C15ull) ^ (f->size << 20) ^ size ^ ((u64)seed << 40);
+    if (!s_dmg_rate || r <= 0 || atomic_fetch_add(&nread, 1u) < s_dmg_from) return r;
+    u64 x = (offset * 0x9E3779B97F4A7C15ull) ^ (f->size << 20) ^ size ^ ((u64)s_dmg_seed << 40);
 #define NEXT (x ^= x >> 12, x ^= x << 25, x ^= x >> 27, (u32)((x * 0x2545F4914F6CDD1Dull) >> 32))
     (void)NEXT;
-    if (NEXT % rate) return r;
+    if (NEXT % s_dmg_rate) return r;
     u8 *p = dst;
     const size_t head = NEXT % 2u && r > 256 ? 256 : (size_t)r; /* half of them in the header */
     size_t at = NEXT % head;

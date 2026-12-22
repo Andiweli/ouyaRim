@@ -2,6 +2,7 @@
 // (damage.h). The files are built here. Each must be refused or read without a fault: a crash, a read outside the buffer
 // (host-asan) or an endless loop (the test's time limit) fails. More rounds: OSK_FUZZ_TIMES=50 build/host-asan/tests/test_damaged_files.
 // Scripts have the same test in script_vm_test.cpp.
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -262,6 +263,16 @@ static void test_collision() {
         }
     }
     CHECK(refused > rounds / 10 && hits > rounds);
+    // somebody whose place came out of a damaged file: the search ends
+    OskCollisionWorld *w = osk_collision_world_init(wm.data(), wm.size(), &cfg);
+    const f32 at[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    CHECK(osk_collision_add_instance(w, (const OskColShape *)good.data(), at, 1, 7));
+    for (f32 far : {3.7e20f, -3.7e20f, 1e12f, NAN, INFINITY}) {
+        const f32 o[3] = {far, 100.f, 500.f}, p[3] = {100.f, far, far}, down[3] = {0, 0, -1};
+        OskRayHit hit;
+        osk_collision_raycast(w, o, down, 1000.f, &hit);
+        osk_collision_raycast(w, p, down, 1000.f, &hit);
+    }
 }
 
 // ---- meshes, textures and terrain through the resource manager and its IO thread

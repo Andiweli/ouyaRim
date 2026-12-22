@@ -385,7 +385,11 @@ void osk_collision_remove_cell(OskCollisionWorld *w, s32 gx, s32 gy) {
     }
 }
 
-static s32 floor_div(f32 v, f32 size) { return (s32)floorf(v / size); }
+/* (Bounded: a damaged file can give somebody a place out of all range, or none. The loops over cells would not end.) */
+static s32 floor_div(f32 v, f32 size) {
+    const f32 q = floorf(v / size);
+    return !(q > -8e6f) ? -8000000 : q < 8e6f ? (s32)q : 8000000;
+}
 
 typedef struct Quad {
     f32 x0, y0;
