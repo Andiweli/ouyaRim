@@ -4810,12 +4810,14 @@ const OskDoorLink *osk_world_door_for_ref(u32 cell_id, u32 ref_index) {
     return NULL;
 }
 
-/* draw.h point_lights[8]: the cone of a shadow spotlight that hangs from above (it shines along its own X axis) */
-static f32 light_cone(const OskWorldCell *c, const OskCellLightExt *x) {
+/* draw.h point_lights[8]: the cone of a shadow spotlight. It shines along its own X axis; dir = the other way (unit). */
+static f32 light_cone(const OskWorldCell *c, const OskCellLightExt *x, f32 dir[3]) {
+    dir[0] = dir[1] = 0.f, dir[2] = 1.f;
     if (!(x->flags & 0x400u) || x->ref_index >= c->ref_count) return 0.f;
     const f32 *w = c->refs[x->ref_index].world;
     const f32 l = sqrtf(w[0] * w[0] + w[4] * w[4] + w[8] * w[8]);
-    if (w[8] > -0.85f * l) return 0.f;
+    if (!(l > 1e-6f)) return 0.f;
+    for (int a = 0; a < 3; a++) dir[a] = -w[a * 4] / l;
     f32 fov = x->fov + x->fov_offset;
     fov = fov < 10.f ? 10.f : fov > 170.f ? 170.f : fov;
     const f32 t = tanf(fov * (0.5f * 3.14159265f / 180.f));
@@ -4887,7 +4889,8 @@ u32 osk_world_light_candidates(const f32 cam[3], f32 range_pad, const f32 *view_
             o->l[3] = l->radius;
             f32 f = range_pad > 0.f ? (l->radius + range_pad - dist) / (0.4f * range_pad) : 1.f;
             o->l[7] = f > 1.f ? 1.f : f;
-            o->l[8] = c->light_ext ? light_cone(c, &c->light_ext[k]) : 0.f;
+            o->dir[0] = o->dir[1] = 0.f, o->dir[2] = 1.f;
+            o->l[8] = c->light_ext ? light_cone(c, &c->light_ext[k], o->dir) : 0.f;
             o->shadow = (u8)(c->light_ext && (c->light_ext[k].flags & 0x1C00u));
         }
     }
@@ -4898,6 +4901,7 @@ u32 osk_world_pick_lights(const f32 cam[3], f32 range_pad, f32 out[][9], u32 max
     OskLightCand c[OSK_LSLOT_CAND];
     u32 n = osk_world_light_candidates(cam, range_pad, NULL, c, max);
     for (u32 i = 0; i < n; i++) {
+        osk_light_cand_plain(&c[i]);
         memcpy(out[i], c[i].l, sizeof c[i].l);
         out[i][7] = 0.f;
     }

@@ -150,12 +150,12 @@ static void test_keys(void) {
     memset(&s, 0, sizeof s);
     s.x[2] = 110; s.y[2] = 5; s.z[2] = 1; s.r[2] = 200; s.rgb[2][0] = 1.5f;
     f32 rows[8][4], cam[3] = {100, 0, 0};
-    osk_lset_rows(&s, 0x25u, cam, rows, NULL);
+    osk_lset_rows(&s, 0x25u, cam, rows, NULL, NULL);
     CHECK(rows[0][0] == 10 && rows[0][1] == 5 && rows[0][3] == 1.0f / 200 && fabsf(rows[1][0] - 0.5f) < 1e-6f);
     for (int i = 2; i < 8; i++) for (int j = 0; j < 4; j++) CHECK(rows[i][j] == 0);
 
     f32 whole_c = rows[1][0], vtx[2][4]; /* a mixed set: 3/8 of slot 0 per vertex, slot 1 empty */
-    osk_lset_rows(&s, 0x25u | (OskLsetKey)3u << OSK_LSET_MIX_SHIFT, cam, rows, vtx);
+    osk_lset_rows(&s, 0x25u | (OskLsetKey)3u << OSK_LSET_MIX_SHIFT, cam, rows, vtx, NULL);
     CHECK(fabsf(vtx[0][0] - whole_c * 0.375f) < 1e-6f && fabsf(rows[1][0] + vtx[0][0] - whole_c) < 1e-6f && vtx[1][0] == 0);
 
     OskLightSetTable t;
@@ -479,6 +479,28 @@ static void test_age(void) {
     CHECK(steps >= 15u);
 }
 
+/* A spotlight that shines sideways: only what its beam meets takes it, and its direction reaches the shader. */
+static void test_beam(void) {
+    OskFrameView v;
+    OskLightSets s;
+    memset(&v, 0, sizeof v);
+    light(&v, 0, 0, 1000, 75.0f, 1.0f);
+    v.light_set[0][8] = 1.0f / (0.6569f * 0.6569f); /* 66.6 degrees wide */
+    v.light_set_dir[0][0] = -0.8f, v.light_set_dir[0][2] = 0.6f; /* shines to +x and down */
+    osk_lset_begin(&s, &v, 4);
+    const f32 in[3] = {400, 0, -300}, edge[3] = {0, 0, -500}, behind[3] = {-400, 0, 0}, above[3] = {0, 0, 300};
+    CHECK(osk_lset_count(osk_lset_pick(&s, in, 50, 0, NULL)) == 1);
+    CHECK(osk_lset_pick(&s, edge, 50, 0, NULL) == 0 && osk_lset_count(osk_lset_pick(&s, edge, 200, 0, NULL)) == 1);
+    CHECK(osk_lset_pick(&s, behind, 100, 0, NULL) == 0 && osk_lset_pick(&s, above, 100, 0, NULL) == 0);
+    CHECK(osk_lset_count(osk_lset_pick(&s, behind, 500, 0, NULL)) == 1); /* a hall around the lamp */
+    f32 rows[8][4], dir[4][4], cam[3] = {0, 0, 0};
+    osk_lset_rows(&s, osk_lset_pick(&s, in, 50, 0, NULL), cam, rows, NULL, dir);
+    CHECK(dir[0][0] == -0.8f && dir[0][2] == 0.6f && rows[1][3] > 2.0f);
+    memset(v.light_set_dir, 0, sizeof v.light_set_dir); /* not given: straight down */
+    osk_lset_begin(&s, &v, 4);
+    CHECK(s.dir[0][2] == 1.0f && osk_lset_count(osk_lset_pick(&s, edge, 50, 0, NULL)) == 1 && osk_lset_pick(&s, in, 50, 0, NULL) == 0);
+}
+
 /* Effect_Lighting effects skip the lights that cast shadows in Skyrim (OskFrameView.light_set_shadow), whatever their
  * order in the frame's list; other draws keep them. */
 static void test_fx(void) {
@@ -506,6 +528,7 @@ static void test_fx(void) {
 int main(void) {
     test_sets();
     test_fx();
+    test_beam();
     test_mode();
     test_pixel_lights();
     test_terrain_sphere();

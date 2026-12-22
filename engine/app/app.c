@@ -2070,6 +2070,7 @@ static u32 fill_light_sets(OskFrameView *v, f32 dt, OskLightCand *cand_out, u32 
         /* Omnidirectional near candidates (<= 1024 + radius) reused by fill_point_lights(). */
         if (cand_out && copied < cand_cap && dist <= 1024.f + all[i].l[3]) {
             OskLightCand nc = all[i];
+            osk_light_cand_plain(&nc);
             const f32 fade_start = 0.6f * (1024.f + nc.l[3]);
             const f32 fade_span = 0.4f * (1024.f + nc.l[3]);
             nc.l[7] = (dist <= fade_start || fade_span <= 1e-3f) ? 1.f : fmaxf(0.f, 1.f - (dist - fade_start) / fade_span);
@@ -2083,7 +2084,7 @@ static u32 fill_light_sets(OskFrameView *v, f32 dt, OskLightCand *cand_out, u32 
     }
     /* 3 of the 16 are kept for magic lights, so a spell never pushes a world light out */
     v->light_set_count = osk_light_slots_update3(&slots, in_view, n_view, OSK_VIEW_LIGHTS - 3u, dt, 1, v->light_set, v->light_set_age,
-                                                 v->light_set_level);
+                                                 v->light_set_level, v->light_set_dir);
     v->light_set_shadow = 0;
     for (u32 l = 0; l < v->light_set_count; l++) /* the rows keep their light's position: find its candidate */
         for (u32 i = 0; i < n_view; i++)
@@ -2180,6 +2181,7 @@ static void fill_point_lights(OskFrameView *v, f32 dt) {
     const u32 reused = fill_light_sets(v, dt, c, OSK_LSLOT_CAND_FRAME);
     if (!on) { v->point_light_count = osk_world_pick_lights(v->cam_pos, 1024.f, v->point_lights, cap); append_torch_lights(v); return; }
     const u32 n = v->light_sets ? reused : osk_world_light_candidates(v->cam_pos, 1024.f, NULL, c, OSK_LSLOT_CAND_FRAME);
+    for (u32 i = 0; i < n; i++) osk_light_cand_plain(&c[i]);
     v->point_light_count = osk_light_slots_update(&slots, c, n, cap, dt, v->point_lights);
     append_torch_lights(v);
 }

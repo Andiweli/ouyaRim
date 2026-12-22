@@ -110,6 +110,8 @@
 #define OSK_MAX_POINT_LIGHTS 4
 #define OSK_F_SUNVERT 38      /* weights of the sun-share attribute aSun's four values (osk/sunshade.h OSK_SUNVERTS): where the
                                * light is on its way now (they add up to 1) */
+#define OSK_F_POINT_LIGHT_DIR 41 /* 41..44: xyz (world, unit) against the beam of point lights 0..3 with a cone, (0, 0, 1) = it
+                               * shines straight down; w 0 */
 #define OSK_F_POINT_LIGHT_V 39 /* 39..40: colour rgb, w cone of point lights 0 and 1 for the part of them the _pl2 programs
                                * light per VERTEX (gfx/gfx_lightset.h mixed sets); 0 = all of it per pixel */
 #endif

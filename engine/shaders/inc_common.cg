@@ -166,13 +166,20 @@ float3 osk_vertex_light(float3 n)
  * (w, draw.h point_lights; Skyrim's spotlights: 1 - (tan / tan half)^e, e = 5 as 1 - x^2, e = 1 as about (1 - x)^2 of
  * x = its square). lv = towards the lamp.
  * OSK_PL_OMNI: when no active light on the draw is a hanging spotlight (w == 0), skip cone/sqrt divisions completely. */
+/* Against the beam of point light i (straight up for one that hangs down). */
+#ifdef OSK_F_POINT_LIGHT_DIR
+#define OSK_LAMP_AXIS(i) uFrame[OSK_F_POINT_LIGHT_DIR + (i)].xyz
+#else
+#define OSK_LAMP_AXIS(i) float3(0.0, 0.0, 1.0)
+#endif
+
 #ifdef OSK_PL_OMNI
-float3 osk_lamp_vec(float3 lv, float w)
+float3 osk_lamp_vec(float3 lv, float3 axis, float w)
 {
     return lv;
 }
 
-float3 osk_point_light_n(float3 wp, float3 n, float4 lp, float4 lc)
+float3 osk_point_light_n(float3 wp, float3 n, float4 lp, float4 lc, float3 axis)
 {
     float3 lv = (lp.xyz - wp) * lp.w;           /* in units of the light radius */
     float d2 = dot(lv, lv);
@@ -180,7 +187,7 @@ float3 osk_point_light_n(float3 wp, float3 n, float4 lp, float4 lc)
 }
 
 /* 2-wide SGX543 USSE2 SIMD pair evaluation for lights (0,1) or (2,3). */
-float3 osk_point_light_2(float3 wp, float3 n, float4 lp0, float4 lc0, float4 lp1, float4 lc1)
+float3 osk_point_light_2(float3 wp, float3 n, float4 lp0, float4 lc0, float3 ax0, float4 lp1, float4 lc1, float3 ax1)
 {
     float3 lv0 = (lp0.xyz - wp) * lp0.w;
     float3 lv1 = (lp1.xyz - wp) * lp1.w;
@@ -190,44 +197,43 @@ float3 osk_point_light_2(float3 wp, float3 n, float4 lp0, float4 lc0, float4 lp1
     return lc0.rgb * k.x + lc1.rgb * k.y;
 }
 #else
-float osk_lamp_cone(float3 lv, float w)
+float osk_lamp_cone(float3 lv, float3 axis, float w)
 {
-    float z = max(lv.z, 0.001);
-    /* + step(lv.z, 0): a cone lamp (w != 0) never lights what is level with or above it (z is floored to 0.001 there, so
+    float h = dot(lv, axis), z = max(h, 0.001); /* along the beam */
+    /* + step(h, 0): a cone lamp (w != 0) never lights what is level with or above it (z is floored to 0.001 there, so
      * any sideways offset already gave a = 0, but straight above, lv.xy ~ 0, gave a = 1: the upper-hemisphere leak).
      * w = 0 (all round) keeps a = 1 everywhere. One step + add (a select cost ~25 vertex instructions per pl4 program). */
-    float a = saturate(1.0 - (dot(lv.xy, lv.xy) + step(lv.z, 0.0)) * abs(w) / (z * z));
+    float a = saturate(1.0 - (dot(lv, lv) - h * h + step(h, 0.0)) * abs(w) / (z * z));
     return a * (1.0 + sign(w) * (1.0 - a));
 }
 
 /* lv (towards the lamp, in lamp radii) so that the fragment's 1 - |lv|^2 holds the cone too */
-float3 osk_lamp_vec(float3 lv, float w)
+float3 osk_lamp_vec(float3 lv, float3 axis, float w)
 {
     /* Beyond the radius (d2 > 1) the result stays at length >= 1 (1 + cone * (d2 - 1)), i.e. unlit: no select needed
      * (a d2 < 1 branch here cost ~15 vertex instructions per lamp on the _pl programs for the same picture). */
     float d2 = max(dot(lv, lv), 1e-6);
-    return lv * sqrt((1.0 - osk_lamp_cone(lv, w) * (1.0 - d2)) / d2);
+    return lv * sqrt((1.0 - osk_lamp_cone(lv, axis, w) * (1.0 - d2)) / d2);
 }
 
 /* Skyrim point light: atten = 1 - saturate(d / r)^2 == saturate(1 - d^2 / r^2) (no sqrt). */
-float3 osk_point_light_n(float3 wp, float3 n, float4 lp, float4 lc)
+float3 osk_point_light_n(float3 wp, float3 n, float4 lp, float4 lc, float3 axis)
 {
     float3 lv = (lp.xyz - wp) * lp.w;           /* in units of the light radius */
     float d2 = dot(lv, lv);
-    return lc.rgb * (saturate(1.0 - d2) * osk_lamp_cone(lv, lc.w) * saturate(dot(n, lv) * rsqrt(max(d2, 1e-6))));
+    return lc.rgb * (saturate(1.0 - d2) * osk_lamp_cone(lv, axis, lc.w) * saturate(dot(n, lv) * rsqrt(max(d2, 1e-6))));
 }
 
 /* 2-wide SGX543 USSE2 SIMD pair evaluation with hanging-lamp cone. */
-float3 osk_point_light_2(float3 wp, float3 n, float4 lp0, float4 lc0, float4 lp1, float4 lc1)
+float3 osk_point_light_2(float3 wp, float3 n, float4 lp0, float4 lc0, float3 ax0, float4 lp1, float4 lc1, float3 ax1)
 {
     float3 lv0 = (lp0.xyz - wp) * lp0.w;
     float3 lv1 = (lp1.xyz - wp) * lp1.w;
     float2 d2 = float2(dot(lv0, lv0), dot(lv1, lv1));
     float2 nd = max(float2(dot(n, lv0), dot(n, lv1)), (float2)0.0);
-    float2 z = max(float2(lv0.z, lv1.z), (float2)0.001);
+    float2 h = float2(dot(lv0, ax0), dot(lv1, ax1)), z = max(h, (float2)0.001);
     float2 w = float2(lc0.w, lc1.w);
-    float2 a = saturate((float2)1.0 - (float2(dot(lv0.xy, lv0.xy), dot(lv1.xy, lv1.xy)) +
-                                       step(float2(lv0.z, lv1.z), (float2)0.0)) * abs(w) / (z * z));
+    float2 a = saturate((float2)1.0 - (d2 - h * h + step(h, (float2)0.0)) * abs(w) / (z * z));
     float2 cone = a * ((float2)1.0 + sign(w) * ((float2)1.0 - a));
     float2 k = saturate((float2)1.0 - d2) * cone * rsqrt(max(d2, (float2)1e-6)) * nd;
     return lc0.rgb * k.x + lc1.rgb * k.y;
@@ -236,14 +242,14 @@ float3 osk_point_light_2(float3 wp, float3 n, float4 lp0, float4 lc0, float4 lp1
 
 float3 osk_point_light1(float3 wp, float3 n)
 {
-    return osk_point_light_n(wp, n, uFrame[OSK_F_POINT_LIGHT + 0], uFrame[OSK_F_POINT_LIGHT + 1]);
+    return osk_point_light_n(wp, n, uFrame[OSK_F_POINT_LIGHT + 0], uFrame[OSK_F_POINT_LIGHT + 1], OSK_LAMP_AXIS(0));
 }
 
 #if defined(OSK_PL2) || defined(OSK_PLV2)
 float3 osk_point_light2(float3 wp, float3 n)
 {
-    return osk_point_light_2(wp, n, uFrame[OSK_F_POINT_LIGHT + 0], uFrame[OSK_F_POINT_LIGHT + 1],
-                             uFrame[OSK_F_POINT_LIGHT + 2], uFrame[OSK_F_POINT_LIGHT + 3]);
+    return osk_point_light_2(wp, n, uFrame[OSK_F_POINT_LIGHT + 0], uFrame[OSK_F_POINT_LIGHT + 1], OSK_LAMP_AXIS(0),
+                             uFrame[OSK_F_POINT_LIGHT + 2], uFrame[OSK_F_POINT_LIGHT + 3], OSK_LAMP_AXIS(1));
 }
 #endif
 
@@ -251,8 +257,8 @@ float3 osk_point_lights(float3 wp, float3 n)
 {
     float3 sum = float3(0.0, 0.0, 0.0);
     for (int i = 0; i < OSK_MAX_POINT_LIGHTS; i += 2)
-        sum += osk_point_light_2(wp, n, uFrame[OSK_F_POINT_LIGHT + 2 * i], uFrame[OSK_F_POINT_LIGHT + 2 * i + 1],
-                                 uFrame[OSK_F_POINT_LIGHT + 2 * i + 2], uFrame[OSK_F_POINT_LIGHT + 2 * i + 3]);
+        sum += osk_point_light_2(wp, n, uFrame[OSK_F_POINT_LIGHT + 2 * i], uFrame[OSK_F_POINT_LIGHT + 2 * i + 1], OSK_LAMP_AXIS(i),
+                                 uFrame[OSK_F_POINT_LIGHT + 2 * i + 2], uFrame[OSK_F_POINT_LIGHT + 2 * i + 3], OSK_LAMP_AXIS(i + 1));
     return sum;
 }
 

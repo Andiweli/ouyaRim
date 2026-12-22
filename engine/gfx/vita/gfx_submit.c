@@ -986,6 +986,9 @@ static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
         dp[3] = pl[3] > 1e-3f ? 1.0f / pl[3] : 0.0f;
         dc[0] = pl[4]; dc[1] = pl[5]; dc[2] = pl[6]; dc[3] = pl[8];
     }
+#ifdef OSK_F_POINT_LIGHT_DIR
+    for (u32 l = 0; l < OSK_MAX_POINT_LIGHTS; l++) f->v[OSK_F_POINT_LIGHT_DIR + l][2] = 1.0f; /* straight down */
+#endif
     if (v->env_valid) { /* D-009: full environment from engine/env */
         for (int i = 0; i < 3; i++) {
             memcpy(f->v[OSK_F_AMBIENT + i], v->ambient_matrix[i], 16);
@@ -1107,9 +1110,9 @@ static const OskShFrame *lset_frame(const OskShFrame *base, u32 set, u8 shade) {
         OskShFrame tmp = s_frame_cpu;
         osk_lset_rows(&s_ls, s_lst.key[set], s_frame_cpu.v[OSK_F_CAM_POS], &((f32(*)[4])tmp.v)[OSK_F_POINT_LIGHT],
 #ifdef OSK_F_POINT_LIGHT_V
-                      &((f32(*)[4])tmp.v)[OSK_F_POINT_LIGHT_V]);
+                      &((f32(*)[4])tmp.v)[OSK_F_POINT_LIGHT_V], &((f32(*)[4])tmp.v)[OSK_F_POINT_LIGHT_DIR]);
 #else
-                      NULL);
+                      NULL, NULL);
 #endif
         if (q) {
             const f32 k = 1.0f - (f32)q * (1.0f / 15.0f);

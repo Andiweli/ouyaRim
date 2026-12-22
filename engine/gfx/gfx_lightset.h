@@ -74,6 +74,8 @@ typedef struct OskLightSets {
     f32 full[OSK_VIEW_LIGHTS];   /* peak without the fade and the flicker */
     f32 calm[OSK_VIEW_LIGHTS];   /* peak without the flicker */
     f32 cone[OSK_VIEW_LIGHTS];   /* draw.h point_lights */
+    f32 dir[OSK_VIEW_LIGHTS][3]; /* against the beam */
+    f32 cs[OSK_VIEW_LIGHTS], sn[OSK_VIEW_LIGHTS]; /* cosine and sine of half the beam's angle */
     u32 shadow;                  /* bit i: light i casts shadows in Skyrim (OskFrameView.light_set_shadow) */
     u32 n, k;                    /* lights, slots per draw (<= 4) */
     f32 eps;
@@ -132,6 +134,11 @@ static inline void osk_lset_begin(OskLightSets *s, const OskFrameView *v, u32 k)
         s->fade[i] = L[7];
         s->age[i] = v->light_set_age[ord[i]] < 1.0f ? v->light_set_age[ord[i]] : 1.0f;
         s->cone[i] = L[8];
+        const f32 *D = v->light_set_dir[ord[i]];
+        const int up = D[0] == 0.0f && D[1] == 0.0f && D[2] == 0.0f;
+        s->dir[i][0] = D[0], s->dir[i][1] = D[1], s->dir[i][2] = up ? 1.0f : D[2];
+        const f32 t2 = L[8] != 0.0f ? 1.0f / fabsf(L[8]) : 0.0f; /* tan^2 */
+        s->cs[i] = 1.0f / sqrtf(1.0f + t2), s->sn[i] = sqrtf(t2) * s->cs[i];
         if (v->light_set_shadow >> ord[i] & 1u) s->shadow |= 1u << i;
         const f32 lv = v->light_set_level[ord[i]];
         s->calm[i] = lv > 0.0f && lv < 1.0f ? p / lv : p;
@@ -201,6 +208,14 @@ static inline u32 osk_lset_count(OskLsetKey key) {
     return n;
 }
 
+/* The draw's sphere lies wholly outside the beam of light i (d = from the light to the sphere's centre). */
+static inline int osk_lset_beside_(const OskLightSets *s, u32 i, f32 dx, f32 dy, f32 dz, f32 r) {
+    if (s->cone[i] == 0.0f) return 0;
+    const f32 along = -(dx * s->dir[i][0] + dy * s->dir[i][1] + dz * s->dir[i][2]);
+    const f32 side2 = dx * dx + dy * dy + dz * dz - along * along;
+    return (side2 > 0.0f ? sqrtf(side2) : 0.0f) * s->cs[i] - along * s->sn[i] > r;
+}
+
 static inline int osk_lset_settled_(const OskLightSets *s, u32 i) { return s->fade[i] >= 1.0f && s->age[i] >= 1.0f; }
 
 /* How much of its place the light at rank i has (0..1): it comes or goes (fade, age, its reach just touching the draw).
@@ -238,6 +253,7 @@ static inline OskLsetKey osk_lset_pick_masked(const OskLightSets *s, u32 m, cons
         m &= m - 1u;
         f32 dx = c[0] - s->x[i], dy = c[1] - s->y[i], dz = c[2] - s->z[i];
         f32 dc, d2;
+        if (osk_lset_beside_(s, i, dx, dy, dz, r)) continue;
         if (bx) {
             /* Test exact k-d box distance BEFORE sqrtf(dc2): ~80% of large-submesh sphere hits reject here! */
             d2 = osk_lbox_dist2_inv(bx, bx_s2, bx_inv_s2, s->x[i], s->y[i], s->z[i]);
@@ -365,12 +381,14 @@ static inline OskLsetKey osk_lset_scale(OskLsetKey key, f32 level) {
 }
 
 /* The set's shader rows: out[slot * 2] = position relative to cam + 1 / radius, out[slot * 2 + 1] = colour (shader_abi.h
- * OSK_F_POINT_LIGHT); unused slots are zero. vtx (may be NULL): OSK_F_POINT_LIGHT_V, the part of slots 0-1 lit per vertex. */
+ * OSK_F_POINT_LIGHT); unused slots are zero. vtx (may be NULL): OSK_F_POINT_LIGHT_V, the part of slots 0-1 lit per vertex; dir (may be
+ * NULL): OSK_F_POINT_LIGHT_DIR. */
 static inline void osk_lset_rows(const OskLightSets *s, OskLsetKey key, const f32 cam[3], f32 out[2 * OSK_LSET_SLOTS][4],
-                                 f32 vtx[2][4]) {
+                                 f32 vtx[2][4], f32 dir[OSK_LSET_SLOTS][4]) {
     const u32 mix = vtx ? osk_lset_mixed(key) : 0;
     memset(out, 0, 2 * OSK_LSET_SLOTS * 4 * sizeof(f32));
     if (vtx) memset(vtx, 0, 2 * 4 * sizeof(f32));
+    if (dir) memset(dir, 0, OSK_LSET_SLOTS * 4 * sizeof(f32));
     key = osk_lset_lights(key);
     for (u32 i = 0; key; key >>= 8, i++) {
         const u32 l = (u32)(key & 255u) >> OSK_LSET_WSHIFT;
@@ -381,6 +399,7 @@ static inline void osk_lset_rows(const OskLightSets *s, OskLsetKey key, const f3
         out[i * 2][3] = 1.0f / s->r[l];
         for (int c = 0; c < 3; c++) out[i * 2 + 1][c] = s->rgb[l][c] * w;
         out[i * 2 + 1][3] = s->cone[l];
+        if (dir) memcpy(dir[i], s->dir[l], sizeof s->dir[l]);
 #ifdef OSK_LSET_MIXED
         const u32 q = i < 2u ? mix >> (i * 4u) & 15u : 0u;
         if (q) {
