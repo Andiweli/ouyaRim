@@ -295,6 +295,8 @@ const char *osk_app_no_rest(int sleep);
 /* Called with OSK_AUTOSAVE_TRAVEL before a fast travel leaves: 1 = saved (or not wanted), 0 = save on arrival instead. */
 void osk_app_set_save_now(int (*fn)(int reason));
 /* M1 magic menu: opened from the tween or SELECT+SQUARE (main_vita); while open it owns the pad. */
+/* The i-th creature the player has conjured and that is still there: its spell and the seconds left. 0 = no more. */
+int osk_app_player_summon(u32 i, u32 *spell, f32 *left);
 void osk_app_magic_menu(void);
 int osk_app_magic_menu_open(void);
 struct OskUiMagic;

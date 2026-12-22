@@ -3424,6 +3424,15 @@ static void summon_drop(AppSummon *m) { /* out of the world. The actor goes some
     m->fading = m->gone = 1;
     s_summon.dirty = 1;
 }
+int osk_app_player_summon(u32 i, u32 *spell, f32 *left) {
+    for (u32 k = 0; k < SUMMON_MAX; k++) {
+        const AppSummon *m = &s_summon.e[k];
+        if (!m->ref || m->fading || m->owner != 0x14u || i--) continue;
+        *spell = m->spell, *left = m->left;
+        return 1;
+    }
+    return 0;
+}
 static void summon_free(AppSummon *m) {
     looks_forget(m->ref);
     osk_actors_set_presence(m->ref, 1.f, 0.f);
