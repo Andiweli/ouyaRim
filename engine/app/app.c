@@ -1894,7 +1894,9 @@ static void door_loading_check(void) {
         int visual_timeout = solid && (now - DR.solid_us) > (u64)(vto * 1e6f);
         if (visual || visual_timeout || timeout) {
             DR.last_load_ms = (u32)((now - DR.load_start_us) / 1000u);
-            if (timeout) OSK_LOGW("app: arrival not fully loaded after %.0f s", (double)DOOR_LOAD_TIMEOUT_S);
+            if (timeout)
+                OSK_LOGW("app: arrival not fully loaded after %.0f s (collision: %u cells, %u meshes waiting, %u being read, %u times no room, %u KB in blocks of their own)",
+                         (double)DOOR_LOAD_TIMEOUT_S, scol_pending_cells(), SC.waiting, SC.inflight, SC.budget_stalls, s_scol_own >> 10);
             else if (!visual) OSK_LOGW("app: arrival scene still streaming after %.0f s solid", (double)DOOR_VISUAL_TIMEOUT_S);
             OSK_LOGI("app: arrival ready in %u ms (solid after %u ms, static collision %u instances)", (unsigned)DR.last_load_ms,
                      (unsigned)(DR.solid_us ? (DR.solid_us - DR.load_start_us) / 1000u : DR.last_load_ms), (unsigned)SC.instances);
