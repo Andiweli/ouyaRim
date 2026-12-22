@@ -1041,7 +1041,11 @@ static void trade_menu() {
     EXPECT(ui_inv_trade(1, (u32)osk_inv_find(shop, GOLD), 1, 71) == 0 && said("enough gold"));
     // a shop with little gold pays what it has; one with a price below nothing pays nothing
     const int at = osk_inv_find(inv, ROSE);
-    EXPECT(ui_inv_trade(0, (u32)at, 1, 500) == 1 && osk_inv_count(inv, GOLD) == 100 && osk_inv_count(shop, GOLD) == 0);
+    static struct { u32 form, to; s32 n; } sold;
+    osk_inv_set_left_fn([](u32 form, s32 n, u32 to) { sold = {form, to, n}; });
+    EXPECT(ui_inv_trade(0, (u32)at, 1, 500) == 1 && sold.form == ROSE && sold.n == 1 && sold.to == b.chest); // the quests hear of it
+    osk_inv_set_left_fn(nullptr);
+    EXPECT( osk_inv_count(inv, GOLD) == 100 && osk_inv_count(shop, GOLD) == 0);
     EXPECT(ui_inv_trade(0, (u32)osk_inv_find(inv, ROSE), 1, -50) == 1 && osk_inv_count(inv, GOLD) == 100);
     EXPECT(ui_inv_trade(0, 999, 1, 5) == 0);
     // no place left for it: the gold stays too

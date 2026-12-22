@@ -3156,6 +3156,26 @@ static void test_ghidra_audit_quest_fixes() {
         CHECK(osk_quest_cond_eval_list(qs, &c, 1, &ctx) == 0);
     }
 
+    // Item 7d2: what the player gives, sells or drops is told to the one who gets it; the reference a dropped thing was
+    // comes back with it
+    {
+        const u32 trader = 0x00ABCD02u;
+        OskScriptInst in = osk_script_instance_create(vm, trader, 0, osk_script_name(vm, "FilterPlayer"));
+        CHECK(in != 0);
+        const u32 thing = osk_q_place(qs, ITEM_A, OSK_PLAYER_REF);
+        osk_q_ref_set_container(qs, thing, OSK_PLAYER_REF);
+        osk_quest_item_left(qs, ITEM_A, 1, 0); // dropped
+        CHECK(thing && osk_q_ref_container(qs, thing) == 0);
+        osk_quest_item_taken(qs, 0, ITEM_A, 1, 0, 4); // picked up again
+        CHECK(osk_q_ref_container(qs, thing) == OSK_PLAYER_REF);
+        osk_quest_item_left(qs, ITEM_A, 1, trader);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        CHECK(osk_q_ref_container(qs, thing) == trader && get_i(in, "heard") == 1);
+        osk_quest_item_left(qs, ITEM_A, 0, trader);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        CHECK(get_i(in, "heard") == 1);
+    }
+
     // Item 7e: Utility.WaitGameTime waits against game clock (wakes on osk_quest_wait, not short dt)
     {
         osk_script_call(vm, hi, osk_script_name(vm, "TestWaitGame"), nullptr, 0);
