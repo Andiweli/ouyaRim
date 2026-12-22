@@ -34,6 +34,7 @@
 #include "core/profile.h"
 #include "game/collision.h"
 #include "game/physics.h"
+#include "game/rec_check.h"
 #include "game/scabbard.h"
 #include "platform/thread.h"
 #include "world/world.h"

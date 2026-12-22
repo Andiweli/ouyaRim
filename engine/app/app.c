@@ -2429,7 +2429,7 @@ static void env_init_from_pak(void) {
     }
     osk_env_evaluate(&A.env, &A.env_state);
     A.env_ok = 1;
-    OSK_LOGI("app: env ok (%u bytes), weather %08x hour %.1f", (unsigned)e->size,
+    OSK_LOGI("app: env ok (%u bytes), weather %08x hour %.1f", e ? (unsigned)e->size : 0u,
              (unsigned)A.env_state.weather_form_id, (double)A.env_state.hour);
 }
 

@@ -1712,7 +1712,7 @@ static int on_terrain_payload(u32 idx) {
     OskTerrainHeader hdr;
     memcpy(&hdr, s->dst, sizeof hdr);
     const OskTerrainHeader *h = &hdr;
-    if (h->magic != OSK_TERRAIN_MAGIC || h->version != OSK_WORLD_VERSION) return 0;
+    if (h->magic != OSK_TERRAIN_MAGIC || h->version != OSK_WORLD_VERSION || !osk_terrain_sound(h, s->pend_bytes)) return 0;
     int can_occ = (h->vertex_format == OSK_VF_TERRAIN);
     for (u32 q = 0; can_occ && q < 4u; q++)
         if ((u64)h->quad[q].vertex_offset + 17u * 17u * 16u > s->pend_bytes) can_occ = 0;
