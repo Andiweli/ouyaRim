@@ -4719,6 +4719,15 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         if (stay < crowd) stay = crowd;
         if (a->q_halt && stay < 160.f) stay = 160.f; /* (a runner needs some 100 units to stop) */
         int far = gx * gx + gy * gy > stay * stay;
+        /* On another floor right over or under it he is not there yet (the bride on the balcony over her chair, DB05): what
+         * counts is the floor at the goal, a marker may hang in the air. */
+        int level = 1;
+        if (fabsf(a->q_goal[2] - a->pos[2]) > 160.f && gx * gx + gy * gy < 256.f * 256.f) {
+            int ok = 0;
+            const f32 gz = ground_any(col, a->q_goal[0], a->q_goal[1], a->q_goal[2] + 32.f, &ok);
+            level = !ok || fabsf(gz - a->pos[2]) <= 160.f;
+            if (!level) far = 1;
+        }
         int moved = rx * rx + ry * ry > 128.f * 128.f; /* following a moving goal: re-plan every 128 units */
         /* Turning in place before walking (MODE_TURN -> MODE_TRAVEL) is part of the walk, not a failed start. */
         const int traveling = a->mode == MODE_TRAVEL || (a->mode == MODE_TURN && a->after_turn == MODE_TRAVEL);
@@ -4728,7 +4737,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         a->q_seat_t -= dt;
         const int in_seat = a->q_seat && a->furn_state != FS_NONE && a->furn_ref == a->q_seat;
         if (in_seat) far = 0;
-        else if (a->q_seat && a->furn_state == FS_NONE && a->q_seat_t <= 0.f && gx * gx + gy * gy < 160.f * 160.f && !a->combat && a->bl_w <= 0.f) {
+        else if (a->q_seat && level && a->furn_state == FS_NONE && a->q_seat_t <= 0.f && gx * gx + gy * gy < 160.f * 160.f && !a->combat && a->bl_w <= 0.f) {
             a->q_seat_t = 1.5f;
             if (furn_pick(a, a->q_goal, 96.f, ~0u, a->q_seat, col)) far = 0;
         } else if (!a->q_seat && a->q_sat && a->furn_state >= FS_ENTER && a->furn_state < FS_EXIT) furn_start_exit(a), a->q_sat = 0;

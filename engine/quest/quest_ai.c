@@ -937,6 +937,13 @@ static void path_target(OskQuestSys *qs, AiActor *a, const Spot *cur, f32 step, 
 #define WALK_FIGHT_S 30.f
 #define WALK_PACE 300.f /* up and down in a place this wide is stuck as well (Arngeir at High Hrothgar's front door) */
 #define WALK_PACE_S 15.f
+/* On the floor of `to`, not on another one over or under it (the bride on the balcony over her chair, DB05). A marker may hang in the
+ * air: then the floor below it counts. */
+static int same_floor(OskQuestSys *qs, const Spot *at, const f32 to[3]) {
+    f32 gz;
+    if (fabsf(at->pos[2] - to[2]) <= 160.f) return 1;
+    return !qs->wf.ground || !qs->wf.ground(qs->wf.user, to[0], to[1], to[2] + 32.f, at->world, at->cell, &gz) || fabsf(at->pos[2] - gz) <= 160.f;
+}
 static int walker_step(OskQuestSys *qs, AiActor *a, Spot *cur, const f32 to[3], f32 radius, f32 dt) {
     f32 at[3];
     for (u32 i = 0; i < qs->ntethers; i++) if (qs->tethers[i].horse == a->ref) return -1; /* pulls a cart */
@@ -980,7 +987,7 @@ static int walker_step(OskQuestSys *qs, AiActor *a, Spot *cur, const f32 to[3], 
     {
         f32 tol = radius > 64.f ? radius : 64.f;
         if (a->stall_t > 2.f && tol < 200.f) tol = 200.f;
-        if (dist2d(at, to) <= tol) return 1; /* (others stand there) */
+        if (dist2d(at, to) <= tol && same_floor(qs, cur, to)) return 1; /* (others stand there) */
     }
     a->walking = 1;
     if (a->stall_t > (w == 2 ? WALK_FIGHT_S : WALK_STUCK_S) || (ax && ax->pace_t > (w == 2 ? WALK_FIGHT_S : WALK_PACE_S))) {
@@ -1319,7 +1326,7 @@ static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
                    (unsigned)a->goal_world, (unsigned)a->goal_cell);
       } }
     const int air = here && !a->live && ai_airborne(qs, a);
-    if (here && !air && dist2d(cur.pos, a->goal) <= radius) { a->moving = 0; return 1; }
+    if (here && !air && dist2d(cur.pos, a->goal) <= radius && same_floor(qs, &cur, a->goal)) { a->moving = 0; return 1; }
     /* a dragon goes through no door: Paarthurnax, about to greet the player, came after him into High Hrothgar and hung in its hall
      * (MQ301 10). He waits where he is until the player is back */
     if (!here && a->goal_cell && ai_flies(qs, a)) { a->moving = 0; return 0; }
