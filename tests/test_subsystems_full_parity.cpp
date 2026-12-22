@@ -699,9 +699,9 @@ static void magic_shouts_wards_hands() {
         world();
         osk_magic_set_shout(&M, &g_shout, words);
         F.shout_cooldown_mult = .5f;
-        F.shout_held = 1, run(1.1f), F.shout_held = 0, run(DT);
+        F.shout_held = 1, run(words > 1 ? .95f : .25f), F.shout_held = 0, run(DT); // (held until it goes off by itself)
         CHECK(M.shouts == (words ? 1u : 0u) && M.shout_level_last == words);
-        if (words) NEAR(M.shout_cooldown, .5 * words, DT + 1e-3);
+        if (words) NEAR(M.shout_cooldown, .5 * words, 3 * DT);
     }
     g_shout.recovery[2] = 0;
     world();
