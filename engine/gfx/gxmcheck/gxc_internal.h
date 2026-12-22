@@ -148,7 +148,7 @@ typedef struct GxcTexture { /* a checked descriptor */
     u32 gen;
     u32 bytes;
     u8 *data;
-    u8 set, ok, cube, watch; /* watch: small, written by the CPU: its bytes are compared when the frame is done */
+    u8 set, checked, ok, cube, watch; /* watch: small, written by the CPU: its bytes are compared when the frame is done */
 } GxcTexture;
 
 enum {
@@ -204,7 +204,6 @@ extern GxcStats gxc_st;
 void gxc_check_draw(SceGxmContext *c, SceGxmPrimitiveType prim, SceGxmIndexFormat fmt, const void *indices, u32 count, u32 wrap);
 void gxc_check_reset(void);
 void gxc_check_scene_begin(void);
-GxcTexture gxc_check_texture(const SceGxmTexture *t);
 /* gxc_gxm.c */
 void gxc_gxm_reset(void);
 void gxc_gxm_leaks(void);

@@ -47,16 +47,17 @@ static u32 level_bytes(u32 w, u32 h, u32 bits, u32 block, u32 align) {
 #define TEXTURES 8192u
 static GxcTexture s_tex[TEXTURES];
 
-GxcTexture gxc_check_texture(const SceGxmTexture *t) {
-    u32 k[4];
-    memcpy(k, t, sizeof k);
+static GxcTexture texture(const u32 k[4]) {
+    SceGxmTexture desc;
+    const SceGxmTexture *t = &desc;
+    memcpy(&desc, k, sizeof desc);
     const u32 i = (u32)((((u64)k[0] ^ (u64)k[1] << 13 ^ (u64)k[2] << 27) * 0x9E3779B97F4A7C15ull) >> 51) & (TEXTURES - 1u);
     GxcTexture *e = &s_tex[i];
-    if (e->set && !memcmp(e->key, k, sizeof k) && e->ok && e->mem->live && e->mem->gen == e->gen) return *e;
+    if (e->set && !memcmp(e->key, k, sizeof e->key) && e->ok && e->mem->live && e->mem->gen == e->gen) return *e;
     GxcTexture r;
     memset(&r, 0, sizeof r);
-    memcpy(r.key, k, sizeof k);
-    r.set = 1;
+    memcpy(r.key, k, sizeof r.key);
+    r.set = r.checked = 1;
     gxc_st.textures++;
     const u32 type = t->generic2.type, pot = type == (u32)SCE_GXM_TEXTURE_SWIZZLED >> 29 || type == (u32)SCE_GXM_TEXTURE_CUBE >> 29;
     const u32 w = pot ? 1u << t->swizzled_cube.width_pot : t->generic2.width + 1u;
@@ -66,7 +67,7 @@ GxcTexture gxc_check_texture(const SceGxmTexture *t) {
     const u32 bits = gxc_format_bits((SceGxmTextureFormat)fmt, &block);
     r.cube = type == (u32)SCE_GXM_TEXTURE_CUBE >> 29;
     if (!bits || !t->generic.unk0) {
-        GXC_FAULT(TEXTURE_BAD, 10, "a texture unit is given a descriptor that was never set up");
+        GXC_FAULT(TEXTURE_BAD, 10, "a texture descriptor that was never set up");
         return r;
     }
     u32 most = 1;
@@ -419,9 +420,13 @@ static void check_textures(SceGxmContext *c, u32 stage, const SceGxmProgram *g) 
             GXC_FAULT(TEXTURE_UNSET, stage * 16u + i, "%s texture unit %u: this scene did not set it", k_side[stage], i);
             continue;
         }
-        if (!t->ok) continue; /* reported when it was set */
-        if (!t->mem->live || t->mem->gen != t->gen) {
+        if (t->mem && (!t->mem->live || t->mem->gen != t->gen)) {
             GXC_FAULT(FREED, 0x200u + stage * 16u + i, "the texture in %s unit %u was released after it was set", k_side[stage], i);
+            continue;
+        }
+        if (!t->checked) *t = texture(t->key);
+        if (!t->ok) {
+            if (!t->mem) t->checked = 0; /* reported again with the next draw that reads it */
             continue;
         }
         t->mem->last_scene = gxc_scene_now();
