@@ -38,6 +38,7 @@
 #include <psp2/io/fcntl.h>
 #include <psp2/kernel/processmgr.h>
 #include "app/app.h"
+#include "app/app_saves.h"
 #include "app/route.h"
 #include "app/quality.h"
 #include "app/vita/gpu_matrix.h"
@@ -51,6 +52,7 @@
 #include "dialogue/dialogue.h"
 #include "chargen/chargen.h"
 #include "app/app_skills.h"
+#include "game/settings.h"
 #include "game/skills.h"
 #include "game/stats.h"
 #include "gfx/gfx.h"
@@ -112,7 +114,7 @@ static void sky_text(int x, int y, u32 rgba, const char *s) {
         osk_gfx_debug_text(x, y, rgba, "%s", s);
 }
 
-static void ui_text(void *user, int x, int y, u32 rgba, const char *s) {
+static void draw_ui_text(void *user, int x, int y, u32 rgba, const char *s) {
     (void)user;
     sky_text(x, y, rgba, s);
 }
@@ -132,7 +134,16 @@ static struct {
     f32 t, dt_sum, dt_max;
     u32 frames, step, shots, drain_buttons;
     f32 next;
+    u32 wait;    /* frames the look's files have been awaited */
+    int changed; /* the look on screen is behind the menu's */
 } RM;
+
+/* 1 = the files of the look are in memory (or a second has gone by): building it does not hold the frame up. */
+static int rm_look_ready(const OskCgLook *look) {
+    if (!osk_cg_prefetch(look) && ++RM.wait < 60u) return 0;
+    RM.wait = 0;
+    return 1;
+}
 
 static void rm_art_load(const char *root) { /* the pak folder (data_root.txt) first, as hud.osk / menus.osk */
     OskFile f;
@@ -496,7 +507,10 @@ static void ib_write_json(int mq101, int mq102, f32 elapsed_s) {
 static int rm_frame(const OskInput *in, f32 dt) {
     if (!RM.open) {
         int new_game = 0;
-        if (!osk_app_take_race_menu_request(&new_game)) return 0;
+        if (!osk_app_race_menu_requested()) return 0;
+        OskCgLook first;
+        osk_racemenu_first_look((const OskCgLook *)osk_app_player_look(), &first);
+        if (!rm_look_ready(&first) || !osk_app_take_race_menu_request(&new_game)) return 0;
         if (!s_rm) s_rm = osk_racemenu_create();
         if (!s_rm) return 0;
         osk_racemenu_open(s_rm, (const OskCgLook *)osk_app_player_look(), new_game);
@@ -534,7 +548,11 @@ static int rm_frame(const OskInput *in, f32 dt) {
     }
     osk_racemenu_update(s_rm, &ri, dt > 0.1f ? 0.1f : dt);
     if (osk_racemenu_take_ime_request(s_rm)) osk_racemenu_use_osk(s_rm);
-    if (osk_racemenu_take_dirty(s_rm)) osk_app_set_player_look((const struct OskCgLook *)osk_racemenu_look(s_rm));
+    if (osk_racemenu_take_dirty(s_rm)) RM.changed = 1;
+    if (RM.changed && rm_look_ready(osk_racemenu_look(s_rm))) {
+        RM.changed = 0;
+        osk_app_set_player_look((const struct OskCgLook *)osk_racemenu_look(s_rm));
+    }
     RM.frames++;
     RM.dt_sum += dt;
     if (dt > RM.dt_max) RM.dt_max = dt;
@@ -546,6 +564,8 @@ static int rm_frame(const OskInput *in, f32 dt) {
     }
     if (osk_racemenu_state(s_rm) == OSK_RM_DONE || (s_intro_test && !RM.tour && RM.t > 5.f)) { /* intro.txt: accept after 5 s */
         osk_app_set_player_look((const struct OskCgLook *)osk_racemenu_look(s_rm));
+        RM.changed = 0;
+        osk_cg_prefetch_end();
         osk_racemenu_close(s_rm);
         osk_app_race_menu_camera(0);
         osk_app_race_menu_closed();
@@ -573,24 +593,15 @@ static void rm_draw(void) {
 
 /* ------------------------------------------------------------------ session (U1) */
 static struct {
-    u8 *img;              /* serialisation buffer */
-    u32 img_cap;          /* IMG_CAP; more once a long game needs it (image_save) */
     u32 settings_failed;  /* writes of the settings that failed in a row: three tries */
     u8 *newgame;          /* state right after init = "New Game" */
     u32 newgame_size;
-    u32 save_index;
     int played;           /* unpaused frames since boot / last new game */
     int settings_dirty;
     int pending_slot;     /* slot of an in-flight READ (-1 none) */
     OskSaveReload death;  /* the player died: which saves were tried */
-    int pending_save;     /* slot of an in-flight WRITE (-1 none) */
-    u32 last_ser_us;
-    int quick_wanted;     /* L + START: a quick save waits for the quests still starting (osk_app_save_settled) */
-    f32 save_held_s;      /* how long an autosave / quick save has waited for them (SAVE_WAIT_MAX_S at most) */
     OskMenuInput menu_input;
 } S;
-
-#define SAVE_WAIT_MAX_S 10.f
 
 static void map_extra(void *user, OskSaveWriter *w) {
     (void)user;
@@ -625,9 +636,7 @@ static void ui_context(OskUiContext *c, const OskAppFrame *F) {
     memcpy(c->map_pos, F->map_pos, sizeof c->map_pos);
     c->map_heading = F->map_heading;
     c->map_world = F->map_world;
-    c->no_travel = F->interior ? "You cannot fast travel from this location."
-                   : osk_app_overencumbered() ? "You cannot fast travel while over-encumbered."
-                   : osk_app_combat_info()->in_combat ? "You cannot fast travel when enemies are nearby." : NULL;
+    c->no_travel = osk_app_no_travel();
     c->hour = F->hour;
     c->day = F->day;
     c->race_name = race_name;
@@ -649,7 +658,7 @@ static void ui_context(OskUiContext *c, const OskAppFrame *F) {
     const OskAppCombatInfo *ci = osk_app_combat_info();
     memcpy(c->av, ci->av, sizeof c->av);
     memcpy(c->av_max, ci->av_max, sizeof c->av_max);
-    c->io_busy = osk_save_io_busy() || S.pending_slot >= 0 || S.pending_save >= 0;
+    c->io_busy = osk_save_io_busy() || S.pending_slot >= 0 || osk_app_saves_busy();
     c->dragon_souls = osk_app_dragon_souls();
     c->player_race = osk_app_player_race();
     c->in_faction = osk_app_player_in_faction;
@@ -665,71 +674,40 @@ static void apply_settings(void) {
                        .hud_scale = st->hud_scale, .subtitle_scale = st->subtitle_scale,
                        .autosave_rest = st->autosave_rest, .autosave_wait = st->autosave_wait,
                        .autosave_travel = st->autosave_travel, .autosave_character = st->autosave_character,
+                       .autosave_minutes = st->autosave_minutes,
                        .fade_actor = st->fade_actor, .fade_item = st->fade_item, .fade_object = st->fade_object};
     osk_app_apply_options(&o);
 }
 
-/* The game into S.img, which grows with it. 0 = failed. */
-static u32 image_save(const OskSaveMeta *m) {
-    for (;;) {
-        const u32 n = S.img ? osk_app_save_state(S.img, S.img_cap, m, map_extra, NULL) : 0;
-        if (n || !S.img || S.img_cap >= (32u << 20)) return n;
-        u8 *more = (u8 *)malloc(S.img_cap * 2u);
-        if (!more) return 0;
-        free(S.img);
-        S.img = more;
-        S.img_cap *= 2u;
-        OSK_LOGI("save: image buffer %u MB", (unsigned)(S.img_cap >> 20));
-    }
-}
-
-static void do_save(int slot, const OskUiContext *c) {
-    if (osk_app_player_dead()) { osk_app_message("You cannot save right now."); return; }
-    char label[48];
-    osk_ui_location_label(label, sizeof label, c);
-    OskSaveMeta m;
-    memset(&m, 0, sizeof m);
-    m.label = label;
-    m.save_index = ++S.save_index;
-    const OskCgLook *look = osk_app_player_look();
-    const OskPlayerSkills *sk = osk_app_player_skills();
-    m.name = look && look->name[0] ? look->name : "Prisoner";
-    m.race = look && look->race ? look->race : 0x13746u;
-    m.level = sk ? sk->level : 1;
-    m.flags = slot == OSK_SAVE_SLOT_QUICK ? OSK_SAVEF_QUICK : osk_save_slot_is_auto(slot) ? OSK_SAVEF_AUTO : 0;
-    u64 t0 = osk_time_us();
-    u32 n = image_save(&m);
-    S.last_ser_us = (u32)(osk_time_us() - t0);
-    if (!n) { osk_app_message("Save failed."); OSK_LOGW("save: the state does not fit"); return; }
-    const OskResult wr = osk_save_io_write(slot, S.img, n);
-    if (wr != OSK_OK) { osk_ui_message(wr == OSK_ERR_BUSY ? "SAVE BUSY - TRY AGAIN" : "SAVE FAILED", 2.f); return; }
-    S.pending_save = slot;
-    /* the HUD's line at the top left, in the game's words (GMST sAutoSaving, sQuickSaving); the menu's own line for a save made there */
-    if (osk_save_slot_is_auto(slot)) osk_app_message("Autosaving...");
-    else if (slot == OSK_SAVE_SLOT_QUICK) osk_app_message("Quicksaving...");
-    else osk_ui_message("SAVING...", 10.f);
-}
+static int save_now(int reason) { return osk_app_saves_now((OskAutosaveReason)reason); }
 
 static void start_load(int slot) {
     if (osk_save_io_read(slot) == OSK_OK) {
         S.pending_slot = slot;
-        osk_ui_message("LOADING...", 10.f);
-    } else {
-        osk_ui_message("LOAD BUSY - TRY AGAIN", 2.f);
-    }
+        if (slot == OSK_SAVE_SLOT_QUICK) osk_app_message(ui_text("sQuickLoading", "Quickloading..."));
+    } else osk_app_message(ui_text("sSaveGameDeviceError", "The save/load operation failed."));
+}
+
+/* The running game is as it was: the box says why the save was refused. */
+static void load_failed(OskResult r) {
+    static const char *const ok[] = {"Ok"};
+    osk_ui_box(r == OSK_ERR_UNSUPPORTED ? "This save is from a newer version of OpenSK-Vita and cannot be loaded."
+               : r == OSK_ERR_FORMAT    ? ui_text("sSaveGameCorruptMenuMessage", "The save game is corrupt and cannot be loaded.")
+                                        : ui_text("sSaveGameDeviceError", "The save/load operation failed."), ok, 1, NULL, NULL);
 }
 
 static int apply_image(const void *data, u32 size, const char *what) {
     OskResult r = osk_app_load_state(data, size);
-    if (r == OSK_ERR_UNSUPPORTED) { osk_ui_message("SAVE IS FROM A NEWER VERSION", 3.f); return 0; }
-    if (r != OSK_OK && r != OSK_ERR_FORMAT) { osk_ui_message("SAVE LOCATION NOT AVAILABLE", 3.f); return 0; }
-    if (r == OSK_ERR_FORMAT) { osk_ui_message("SAVE IS CORRUPT", 3.f); return 0; }
+    if (r != OSK_OK) {
+        OSK_LOGW("save: %s: %s", what, r == OSK_ERR_FORMAT ? "corrupt" : r == OSK_ERR_UNSUPPORTED ? "from a newer version" : "its location is not in the data");
+        load_failed(r);
+        return 0;
+    }
     OskSaveImage img;
     if (osk_save_parse(data, size, &img) == OSK_OK) osk_ui_map_read_chunk(&img);
     osk_ui_open(OSK_UI_NONE);
     osk_app_pause(0);
     S.played = 1;
-    osk_ui_message("", 0.f); /* (Skyrim says nothing once it is loaded) */
     OSK_LOGI("save: loaded %s", what);
     osk_save_autosave_drop();
     return 1;
@@ -744,7 +722,6 @@ static void death_frame(int route_owns_input) {
     if (st == OSK_RELOAD_READING) {
         OSK_LOGI("death: loading slot %d", slot);
         S.pending_slot = slot;
-        osk_ui_message("LOADING...", 10.f);
     } else if (st == OSK_RELOAD_NONE_LEFT) {
         OSK_LOGI("death: no save to load: title screen");
         osk_ui_open(OSK_UI_TITLE);
@@ -760,14 +737,7 @@ static void handle_io(void) {
         else if (++S.settings_failed < 3u) S.settings_dirty = 1;
         else OSK_LOGW("save: the settings could not be written (%d)", (int)r.result);
     } else if (r.op == OSK_SAVE_OP_WRITE) {
-        const int own = r.slot != OSK_SAVE_SLOT_QUICK && !osk_save_slot_is_auto(r.slot); /* made in the menu: its line says so there */
-        const int full = r.result == OSK_ERR_NOMEM;
-        if (own) osk_ui_message(r.result == OSK_OK ? "SAVE SUCCESSFUL" : full ? "SAVE FAILED - MEMORY CARD FULL" : "SAVE FAILED", 2.5f);
-        else if (r.result != OSK_OK) osk_app_message(full ? "Save failed: the memory card is full." : "Save failed.");
-        OSK_LOGI("save: slot %d %u bytes: serialise %u us (game thread), write %u us (worker) -> %d", r.slot, r.size,
-                 S.last_ser_us, r.io_us, (int)r.result);
-        if (r.result == OSK_OK) osk_save_autosave_note_saved(); /* fAutosaveEveryXMins counts from the last save of any kind */
-        S.pending_save = -1;
+        osk_app_saves_written(&r);
     } else if (r.op == OSK_SAVE_OP_READ && r.slot != OSK_SAVE_SLOT_SETTINGS) {
         OSK_LOGI("save: read slot %d %u bytes in %u us (worker) -> %d", r.slot, r.size, r.io_us, (int)r.result);
         S.pending_slot = -1;
@@ -777,20 +747,21 @@ static void handle_io(void) {
             ok = apply_image(r.data, r.size, r.slot == OSK_SAVE_SLOT_QUICK ? "QUICK SAVE" : "GAME");
             OSK_LOGI("save: apply %u us (game thread)", (unsigned)(osk_time_us() - t0));
         } else {
-            osk_ui_message(r.result == OSK_ERR_FORMAT ? "SAVE IS CORRUPT" : r.result == OSK_ERR_UNSUPPORTED ? "SAVE IS FROM A NEWER VERSION" : "LOAD FAILED", 3.f);
+            load_failed(r.result);
         }
         if (!ok) osk_save_reload_failed(&S.death);
     }
-    if (r.op != OSK_SAVE_OP_READ) { /* scans happen after writes/deletes too: keep save_index ahead of every slot */
-        const u32 mx = osk_save_io_max_index();
-        if (mx > S.save_index) S.save_index = mx;
-    }
+    if (r.op != OSK_SAVE_OP_READ) osk_app_saves_index(osk_save_io_max_index()); /* scans happen after writes/deletes too */
 }
 
 /* I1: container transfers -> quest story event + log (engine/ui cannot call the app) */
 static void ui_item_acquired(void *u, u32 form, s32 count, u32 ref, int stolen) {
     (void)u;
     osk_app_item_acquired(form, count, ref, stolen);
+}
+static void ui_item_stored(void *u, u32 form, s32 count, u32 ref) {
+    (void)u;
+    osk_app_item_stored(form, count, ref);
 }
 
 static int open_train(u32 ref, u32 npc) {
@@ -823,6 +794,11 @@ static int actor_menu(int menu, u32 ref, u32 npc, const char *name) {
     return 0;
 }
 
+static void open_rest(int sleep) {
+    const char *no = osk_app_no_rest(sleep);
+    if (no) osk_app_message(no);
+    else osk_ui_open_wait(sleep), osk_app_pause(1);
+}
 static void use_furniture(u32 base) {
     OskRecFurn f;
     if (!ui_row("UFRN", base, &f, sizeof f)) return;
@@ -831,8 +807,7 @@ static void use_furniture(u32 base) {
         else if (osk_ui_open_craft(base)) osk_app_pause(1);
         return;
     }
-    if (osk_app_combat_info()->in_combat) osk_app_message("You cannot sleep when enemies are nearby.");
-    else osk_ui_open_wait(1), osk_app_pause(1);
+    open_rest(1);
 }
 
 static void handle_event(OskUiEvent ev, const OskUiContext *c) {
@@ -866,21 +841,20 @@ static void handle_event(OskUiEvent ev, const OskUiContext *c) {
     case OSK_UI_ACT_CONTINUE:
     case OSK_UI_ACT_LOAD: start_load(ev.slot); break;
     case OSK_UI_ACT_SAVE:
-        do_save(ev.slot, c);
+        if (!osk_app_saves_make(ev.slot, c)) osk_app_message(ui_text("sCantSaveNow", "You cannot save right now."));
         if (!osk_ui_active()) osk_app_pause(0);
         break;
     case OSK_UI_ACT_FAST_TRAVEL: {
         const OskUiMarker *m;
         osk_app_pause(0);
         if ((u32)ev.slot < osk_ui_map_markers(&m)) {
-            osk_app_fast_travel(m[ev.slot].at.world, m[ev.slot].at.arrive, m[ev.slot].at.heading); /* (saves on arrival) */
+            osk_app_fast_travel(m[ev.slot].at.world, m[ev.slot].at.arrive, m[ev.slot].at.heading); /* (saves first) */
         }
         break;
     }
+    case OSK_UI_ACT_WAIT_BEGIN: osk_save_request_autosave((ev.slot & OSK_UI_HOUR_ASLEEP) ? OSK_AUTOSAVE_REST : OSK_AUTOSAVE_WAIT); break;
     case OSK_UI_ACT_WAIT_HOUR:
         osk_app_hour_passes(ev.slot & OSK_UI_HOUR_ASLEEP, ev.slot & OSK_UI_HOUR_FIRST, ev.slot & OSK_UI_HOUR_LAST);
-        if (ev.slot & OSK_UI_HOUR_LAST)
-            osk_save_request_autosave((ev.slot & OSK_UI_HOUR_ASLEEP) ? OSK_AUTOSAVE_REST : OSK_AUTOSAVE_WAIT);
         break;
     case OSK_UI_ACT_QUIT_TITLE: osk_app_pause(1); break;
     case OSK_UI_ACT_EXIT: sceKernelExitProcess(0); break;
@@ -1693,26 +1667,29 @@ int main(void) {
 
     /* ---- session: saves, settings, menus, New Game snapshot ---- */
     memset(&S, 0, sizeof S);
-    S.pending_slot = S.pending_save = -1;
-    S.img = (u8 *)malloc(IMG_CAP);
-    S.img_cap = S.img ? IMG_CAP : 0;
+    S.pending_slot = -1;
     S.newgame = (u8 *)malloc(IMG_CAP);
+    osk_app_saves_init(NULL, IMG_CAP, map_extra, NULL);
+    osk_app_set_save_now(save_now);
     osk_ui_init();
+    osk_ui_settings_from_ini(osk_settings_ini());
     osk_ui_set_notice(osk_app_message);
     menu_art_load(ac.data_root);
     static const OskUiSwfHost swf_host = {swf_image_up, osk_gfx_ui_image_free, swf_quad, osk_app_ui_sound, osk_app_item_sound};
     osk_ui_swf_init(ac.data_root, &swf_host);
     osk_ui_map_load(ac.data_root);
     {
-        const OskUiItemListener il = {ui_item_acquired, NULL};
+        const OskUiItemListener il = {ui_item_acquired, NULL, ui_item_stored};
         osk_ui_set_item_listener(&il);
     }
     if (osk_save_io_init(file_present("ux0:data/opensk/autoexit.txt") ? SAVE_DIR_TEST : SAVE_DIR, IMG_CAP) != OSK_OK) OSK_LOGE("save: worker init failed");
     {
         char path[256];
         snprintf(path, sizeof path, "%ssettings.oss", SAVE_DIR);
-        s64 n = S.img ? osk_save_read_file(path, S.img, S.img_cap) : -1; /* load time: small sync read */
-        if (n > 0 && osk_ui_settings_from_image(S.img, (u32)n)) OSK_LOGI("save: settings loaded");
+        u32 cap;
+        u8 *img = osk_app_saves_image(&cap);
+        s64 n = img ? osk_save_read_file(path, img, cap) : -1; /* load time: small sync read */
+        if (n > 0 && osk_ui_settings_from_image(img, (u32)n)) OSK_LOGI("save: settings loaded");
         apply_settings();
     }
     {
@@ -1774,10 +1751,12 @@ int main(void) {
                  (double)AUTO.intro_s, AUTO.intro_stop_keep, AUTO.intro_save_keep, AUTO.intro_load_keep,
                  AUTO.intro_to_road, AUTO.intro_save_exit, AUTO.intro_load_exit);
         osk_app_new_game(1);
-        if ((AUTO.intro_load_keep || AUTO.intro_load_exit) && S.img) {
+        u32 cap;
+        u8 *img = osk_app_saves_image(&cap);
+        if ((AUTO.intro_load_keep || AUTO.intro_load_exit) && img) {
             const char *sfile = AUTO.intro_load_exit ? SAVE_DIR_TEST "intro_exit.oss" : SAVE_DIR_TEST "intro_keep.oss";
-            s64 n = osk_save_read_file(sfile, S.img, S.img_cap);
-            if (n > 0 && apply_image(S.img, (u32)n, AUTO.intro_load_exit ? "INTRO_EXIT" : "INTRO_KEEP"))
+            s64 n = osk_save_read_file(sfile, img, cap);
+            if (n > 0 && apply_image(img, (u32)n, AUTO.intro_load_exit ? "INTRO_EXIT" : "INTRO_KEEP"))
                 OSK_LOGI("intro: loaded %s (%u bytes)", sfile, (unsigned)n);
             else {
                 OSK_LOGW("intro: failed to load %s (n=%d)", sfile, (int)n);
@@ -1981,7 +1960,7 @@ int main(void) {
                     ib_dump("post_cutscene", &s_ib_post);
                     ip_export_csv();
                     ib_write_json(ip_mq101, ip_mq102, AUTO.intro_t);
-                    if ((AUTO.intro_save_keep || AUTO.intro_save_exit) && S.img) {
+                    if (AUTO.intro_save_keep || AUTO.intro_save_exit) {
                         osk_gfx_rt_sync();
                         const char *sfile = AUTO.intro_save_exit ? SAVE_DIR_TEST "intro_exit.oss" : SAVE_DIR_TEST "intro_keep.oss";
                         OskSaveMeta sm;
@@ -1990,11 +1969,11 @@ int main(void) {
                         sm.name = "Prisoner";
                         sm.race = 0x13746u;
                         sm.level = 1;
-                        u32 sn = image_save(&sm);
+                        u32 sn = osk_app_saves_put(&sm);
                         if (sn) {
                             FILE *sfp = fopen(sfile, "wb");
                             if (sfp) {
-                                fwrite(S.img, 1, sn, sfp);
+                                fwrite(osk_app_saves_image(NULL), 1, sn, sfp);
                                 fclose(sfp);
                                 OSK_LOGI("intro: saved %s (%u bytes)", sfile, (unsigned)sn);
                             }
@@ -2040,34 +2019,9 @@ int main(void) {
         }
         handle_io();
         osk_ui_tick_status(dt > 0.1f ? 0.1f : dt);
-        /* Fire load-door/travel autosaves during FADE_IN (cell already loaded, screen still black -> zero arrival hitch). */
-        if (!route_owns_input && !quiet && !CAP.on && S.played && F &&
-            (F->transition == OSK_APP_TRANSITION_NONE || F->transition == OSK_APP_TRANSITION_FADE_IN)) {
-            const OskUiScreen sc_now = osk_ui_screen();
-            {
-                const OskAppCombatInfo *ci = osk_app_combat_info();
-                osk_save_autosave_set_player((int)ci->in_combat, ci->av_max[0] > 0.f ? ci->av[0] / ci->av_max[0] : 1.f);
-            }
-            if (F->transition == OSK_APP_TRANSITION_NONE) {
-                osk_save_autosave_tick(dt > 0.1f ? 0.1f : dt,
-                    sc_now == OSK_UI_TWEEN || sc_now == OSK_UI_INVENTORY || sc_now == OSK_UI_MAGIC ||
-                    sc_now == OSK_UI_SKILLS || sc_now == OSK_UI_MAP);
-            }
-            int auto_slot = -1;
-            OskAutosaveReason auto_reason = OSK_AUTOSAVE_NONE;
-            /* A save finishes the quests still starting on the game thread first (1.1 s after a load door): an autosave
-             * or quick save waits for them (they get a loading screen's share of the frame meanwhile), SAVE_WAIT_MAX_S at most. */
-            const int io_free = !osk_save_io_busy() && S.pending_save < 0 && S.pending_slot < 0 && !osk_app_player_dead();
-            const int want = io_free && (S.quick_wanted || osk_save_autosave_waiting());
-            const int settled = want && (osk_app_save_settled() || S.save_held_s >= SAVE_WAIT_MAX_S);
-            S.save_held_s = want && !settled ? S.save_held_s + dt : 0.f;
-            if (settled && S.quick_wanted) {
-                S.quick_wanted = 0;
-                if (F && F->transition == OSK_APP_TRANSITION_NONE) do_save(OSK_SAVE_SLOT_QUICK, &ctx);
-            } else if (settled && osk_save_take_autosave_request(&auto_slot, &auto_reason)) {
-                do_save(auto_slot, &ctx);
-            }
-        }
+        const OskAppSavesFrame sf = {&ctx, dt, F ? (int)F->transition : OSK_APP_TRANSITION_NONE, S.pending_slot >= 0,
+                                     route_owns_input || quiet || CAP.on || !S.played || !F};
+        osk_app_saves_frame(&sf);
         if (!route_owns_input && (in.buttons & OSK_BTN_L) && (in.buttons & OSK_BTN_R) && (in.pressed & OSK_BTN_SELECT)) {
             osk_console_toggle();
             osk_app_pause(osk_console_is_open());
@@ -2087,8 +2041,10 @@ int main(void) {
         }
         death_frame(route_owns_input || CAP.on || osk_app_combat_info()->autoplay);
         if (S.settings_dirty && !osk_save_io_busy()) {
-            u32 n = osk_ui_settings_image(S.img, S.img_cap);
-            if (n && osk_save_io_write(OSK_SAVE_SLOT_SETTINGS, S.img, n) == OSK_OK) S.settings_dirty = 0;
+            u32 cap;
+            u8 *img = osk_app_saves_image(&cap);
+            u32 n = img ? osk_ui_settings_image(img, cap) : 0;
+            if (n && osk_save_io_write(OSK_SAVE_SLOT_SETTINGS, img, n) == OSK_OK) S.settings_dirty = 0;
         }
 
         if (RM.drain_buttons) {
@@ -2097,7 +2053,8 @@ int main(void) {
             in.pressed &= ~RM.drain_buttons;
         }
         OskMenuShortcut shortcut = osk_menu_input(&S.menu_input, &in, dt > .1f ? .1f : dt,
-            !osk_ui_active() && !osk_app_magic_menu_open() && !osk_app_race_menu_open() &&
+            !osk_ui_active() && !osk_app_magic_menu_open() && !osk_app_race_menu_open() && !osk_dialogue_active() && /* (Skyrim's
+             * "Menu Mode" controls know neither the character menu nor the journal: a conversation is left with CIRCLE) */
             F && F->transition == OSK_APP_TRANSITION_NONE && !route_owns_input);
         if (osk_app_player_dead()) { /* the dead open nothing but the system menu */
             shortcut = OSK_MENU_SHORTCUT_NONE;
@@ -2118,8 +2075,7 @@ int main(void) {
                 in.pressed &= ~(u32)OSK_BTN_SQUARE;
                 in.buttons &= ~(u32)OSK_BTN_SQUARE;
             } else if (shortcut == OSK_MENU_SHORTCUT_WAIT) {
-                if (osk_app_combat_info()->in_combat) osk_app_message("You cannot wait when enemies are nearby.");
-                else osk_ui_open_wait(0), osk_app_pause(1);
+                open_rest(0);
                 in.pressed &= ~(u32)OSK_BTN_TRIANGLE;
                 in.buttons &= ~(u32)OSK_BTN_TRIANGLE;
             } else if (shortcut == OSK_MENU_SHORTCUT_CAMERA) {
@@ -2136,18 +2092,17 @@ int main(void) {
                 osk_ui_open(OSK_UI_FAVORITES);
                 osk_app_pause(1);
             }
+            if ((in.pressed & OSK_BTN_START) && osk_dialogue_active()) in.pressed &= ~(u32)OSK_BTN_START;
             if (in.pressed & OSK_BTN_START) {
                 if (in.buttons & OSK_BTN_SELECT) {
                     osk_ui_settings()->hud = !osk_ui_settings()->hud;
                     S.settings_dirty = 1;
                 } else if (in.buttons & OSK_BTN_L) {
-                    if (F && F->transition == OSK_APP_TRANSITION_NONE) { /* saved once settled (above) */
-                        S.quick_wanted = 1;
-                    }
+                    if (F && F->transition == OSK_APP_TRANSITION_NONE) osk_app_saves_quick();
                 } else if (in.buttons & OSK_BTN_R) {
                     const OskSaveSlotInfo *qi = osk_save_io_slot(OSK_SAVE_SLOT_QUICK);
                     if (qi && qi->valid) start_load(OSK_SAVE_SLOT_QUICK);
-                    else osk_app_message("No valid save game found.");
+                    else osk_app_message(ui_text("sSaveNotAvailable", "No valid save game found."));
                 } else {
                     osk_ui_open(OSK_UI_PAUSE);
                     osk_app_pause(1);
@@ -2216,9 +2171,9 @@ int main(void) {
             osk_app_pause(1);
         u32 furn, who, npc;
         char name[48];
-        const int am = osk_app_take_actor_menu(&who, &npc, name);
+        const int am = osk_ui_active() ? 0 : osk_app_take_actor_menu(&who, &npc, name); /* a script's: after the box that is up */
         if (am && osk_app_mq_state() == 1) OSK_LOGI("mq: no menu %d with %08x", am, (unsigned)who); /* the run neither buys nor trains */
-        else if (am && !osk_ui_active() && actor_menu(am, who, npc, name)) osk_app_pause(1);
+        else if (am && actor_menu(am, who, npc, name)) osk_app_pause(1);
         u32 lock_ref, lock_level;
         if (osk_app_take_lock_request(&lock_ref, &lock_level) && !osk_ui_active()) {
             osk_ui_open_lock(lock_ref, lock_level);
@@ -2305,7 +2260,7 @@ int main(void) {
         if (osk_ui_model_alone()) fade = 0.f;
         osk_gfx_fade(fade);
         osk_gfx_overlay(osk_ui_screen() == OSK_UI_NONE && !osk_ui_model_alone() ? F->overlay : NULL);
-        OskUiDraw ud = {ui_text, NULL};
+        OskUiDraw ud = {draw_ui_text, NULL};
         if (osk_console_is_open()) {
             osk_console_draw(&ud);
         } else if (RM.open) {
