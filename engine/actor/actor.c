@@ -4443,6 +4443,13 @@ static int bleed_behave_(Actor *a, AnimSet *S, f32 dt) {
 }
 
 static int scene_face(const Actor *a, f32 *dh);
+/* The clip his bound arms come from on his feet. Asked for while he still sits in the cart (his way down is known then), minutes
+ * before: asked for only as he climbed down it came late when the card was slow, and a prisoner stood there with free hands
+ * until it did. */
+static void tied_step(Actor *a, AnimSet *S) {
+    if (a->q_tied || (a->q_dir == 2 && cart_exit(a->q_idle_next)))
+        a->tied_slot = (s8)qidle_get(S, osk_path_key("meshes/actors/character/animations/offsetboundstanding.hkx"));
+}
 static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, f32 dt) {
     if (a->beheaded && !a->sever_tried && a->model_valid && G.rag_data) sever_begin(a); /* the axe has fallen */
     if (a->combat_dead) a->bl_on = 0, a->bl_st = BS_NONE, a->bl_w = 0.f; /* issue #4 */
@@ -4516,7 +4523,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
     if (!a->combat_dead && bleed_behave(a, &G.sets[a->set], dt)) return; /* issue #4: down in bleedout */
     if (!(a->q_once && a->qi_slot >= 0) && !(a->km_on && a->q_dir == 2 && !a->combat_dead) && combat_behave(a, col, dt))
         return; /* G1: death / stagger / attack / chase (not while a killmove's paired clip loads) */
-    if (a->q_tied) a->tied_slot = (s8)qidle_get(&G.sets[a->set], osk_path_key("meshes/actors/character/animations/offsetboundstanding.hkx"));
+    tied_step(a, &G.sets[a->set]);
     if (a->talking) { talk_behave(a, dt); return; } /* A1: dialogue: no package, face the listener */
     if (a->q_dir == 2) { /* T-QUEST2: riding (cart seat): placed, idle; the clocks below keep the idle pose moving */
         if (a->furn_state) furn_cancel(a);

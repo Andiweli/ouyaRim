@@ -350,7 +350,24 @@ static void remembers(void) {
     G.remember_next = 0, G.ok = 0, G.loc.world = 0;
 }
 
+/* The arms' clip of a bound prisoner is asked for while he still rides, not as he climbs down. */
+static void tied(void) {
+    AnimSet *S = &G.sets[0];
+    const u64 bound = osk_path_key("meshes/actors/character/animations/offsetboundstanding.hkx");
+    static Actor a;
+    memset(&a, 0, sizeof a);
+    memset(S->qidle, 0, sizeof S->qidle);
+    a.q_dir = 2, a.q_idle = osk_path_key("meshes/actors/character/animations/cartprisonerbsway.hkx");
+    tied_step(&a, S);
+    CHECK(!S->qidle[0].key); /* (somebody else's seat: nothing to get) */
+    a.q_idle_next = osk_path_key("meshes/actors/character/animations/cartprisonerbexit.hkx");
+    tied_step(&a, S);
+    CHECK(S->qidle[0].key == bound && !a.q_tied);
+    memset(S->qidle, 0, sizeof S->qidle);
+}
+
 int main(void) {
+    tied();
     separates();
     remembers();
     table();

@@ -12,16 +12,17 @@ void pace_frame(u32 frame, f32 dt) {
     static FILE *f;
     static int init;
     static double t;
-    static f32 due;
+    static f32 due, step = 0.1f;
     if (!init) {
         const char *p = getenv("OSK_PACE");
         init = 1;
+        if (getenv("OSK_PACE_STEP")) step = (f32)atof(getenv("OSK_PACE_STEP"));
         if (p && (f = fopen(p, "w")))
             fprintf(f, "frame\tt\tref\tx\ty\tz\thead\tmode\tspeed\tdir\tqpkg\tproc\tspkg\tgx\tgy\tgz\tscene\tclip\ttied\thands\trag\tcombat\tdead\ttalk\tfurn\tlooks\tstage\n");
     }
     t += dt;
     if (!f || (due -= dt) > 0.f) return;
-    due += 0.1f;
+    due += step;
     if (due < 0.f) due = 0.f;
     OskQuestSys *qs = osk_quest_app_sys();
     OskActorInfo a;
