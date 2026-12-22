@@ -147,7 +147,10 @@ of the Dark Brotherhood's, about 90 % of what people say in the other holds. Tho
 * two packs (`--quest-pak`): voices_quests.osk (main quest, then every other quest) and voices_generic.osk (greetings, guards,
   favours, creatures). One pack would be 2.3 GB; the USB link (tools/usblink) sends files of less than 2 GB.
 * no budget by default. `--budget-mb` drops general talk first, the main quest last.
-* size: about 2.3 GB for both packs (from the 1.69 output/source ratio).
+* measured (HOST, Apple M4 Pro): 56,750 files, 0 failed, 58.8 h of audio, 1,357.5 MB source. voices_quests.osk 23,956 files,
+  1,267.1 MB (SNR 26.0 dB); voices_generic.osk 32,794 files, 1,120.8 MB (25.7 dB). 1,332 s wall on a machine loaded with other
+  builds; not measured on an idle one (the slice's 25,418 files took 124 s there).
+* check: in-game scenario 11 (tests/ingame_voices.cpp) speaks to eight people from the quest lines and holds.
 
 The rest of this section is the slice of 2026-12-08.
 

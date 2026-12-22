@@ -24,13 +24,22 @@ void ig_voices(const std::string &data) {
     for (const auto &p : k_people) {
         f32 at[3];
         u32 world = 0, cell = 0;
-        const bool placed = osk_quest_ref_position(ig_qs(), p.ref, at, &world, &cell);
+        bool placed = false, walked = false;
+        OskActorState now;
+        for (int k = 0; k < 3 && !walked; k++) { // (their day may take them to another cell while the player is on the way)
+            placed = osk_quest_ref_position(ig_qs(), p.ref, at, &world, &cell) != 0;
+            if (!placed) break;
+            ig_menus_close();
+            if (!ig_travel(world, world ? 0u : cell, {at[0] + 90.f, at[1], at[2] + 10.f}, 0.f)) continue;
+            ig_idle(30);
+            walked = osk_actors_get_loaded(p.ref, &now) && ig_talk_to(p.ref);
+        }
         if (!placed) { IG_CHECK(false, "%s is somewhere", p.who); continue; }
-        ig_menus_close();
-        const bool there = ig_travel(world, world ? 0u : cell, {at[0] + 90.f, at[1], at[2] + 10.f}, 0.f);
-        ig_idle(30);
-        // who is not up yet at the start of the game, or is behind something, is spoken to from where the player stands
-        bool walked = there && ig_talk_to(p.ref);
+        // who cannot be reached with CROSS (in a scene with somebody else, not up yet) is spoken to from right beside them
+        if (!walked && osk_actors_get_loaded(p.ref, &now)) {
+            ig_stand({now.pos[0] + 90.f, now.pos[1], now.pos[2] + 10.f}, 0.f);
+            ig_idle(5);
+        }
         const bool talks = walked || osk_dialogue_begin(p.ref);
         u64 key = 0;
         bool played = false, timed = false;
@@ -46,7 +55,7 @@ void ig_voices(const std::string &data) {
             return played && timed;
         });
         const f32 clip = key ? osk_audio_clip_duration(key) : -1.f;
-        ig_note("%s: %s, clip %.2f s, line %.2f s", p.who, walked ? "spoken to" : "spoken to from afar", (double)clip, (double)line);
+        ig_note("%s: %s, clip %.2f s, line %.2f s", p.who, walked ? "spoken to" : "spoken to without CROSS", (double)clip, (double)line);
         IG_CHECK(talks, "%s talks", p.who);
         IG_CHECK(key && osk_audio_clip_exists(key), "%s: the line's file is in a pak", p.who);
         IG_CHECK(played, "%s: it plays", p.who);
