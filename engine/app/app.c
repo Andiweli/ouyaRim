@@ -1761,9 +1761,13 @@ static int door_go_ex(const OskDoorLink *l, int is_auto) {
     if (is_auto) travel_begin_ex(&d, AUTO_DOOR_FADE_S, 0.f, AUTO_DOOR_FADE_S);
     else travel_begin_ex(&d, NORMAL_DOOR_FADE_S, NORMAL_DOOR_FADE_WAIT, NORMAL_DOOR_FADE_S);
     DR.save_on_arrival = OSK_AUTOSAVE_CELL;
-    s_door_arrival = 1, memcpy(s_door_out, d.pos, sizeof s_door_out);
+    osk_app_arrival_hold(d.pos);
     return 1;
 }
+
+/* Whoever is put down at pos without having walked there (a save, the test sweep) is not taken by an automatic door in
+ * reach: the autosave made on the way into Fenn's Gulch Mine, 120 units from its mouth, threw the player out again. */
+void osk_app_arrival_hold(const f32 pos[3]) { s_door_arrival = 1, memcpy(s_door_out, pos, sizeof s_door_out); }
 
 static void door_auto(void);
 OskResult osk_app_travel(u32 world_form_id, u32 interior_cell, const f32 pos[3], f32 heading) {
@@ -2772,6 +2776,7 @@ static void actors_frame(OskAppFrame *F, f32 dt) {
         osk_actors_set_game_hours((f32)A.env_state.day * 24.0f + A.env_state.hour); /* respawn timers (240h / 720h) */
     }
     if (app_skills()) osk_actors_set_player_level((u32)app_skills()->level);
+    osk_actors_set_solid(scol_pending_cells() || SC.waiting || SC.inflight ? NULL : A.camera.mode == OSK_CAMERA_FREE ? A.camera.pos : A.player.pos);
     osk_actors_update(&F->view, A.camera.mode == OSK_CAMERA_FREE ? NULL : A.player.pos, A.col, dt);
     { /* capture aid: kill.txt / OSK_KILL = seconds into the game at which everyone about falls dead */
         static f32 t;
@@ -12921,14 +12926,14 @@ static void door_auto(void) {
             }
         /* let out by a door inside an auto door's reach (from the docks onto Solitude's market, the spot DoorToMarket's
          * own travellers come out at), he is not sent straight back: that door waits until he has gone 300 units from
-         * where he came in or walked 48 nearer to it. Put down there any other way (a save, the run's travel), it
-         * takes him as Skyrim's trigger would. */
+         * where he came in or walked 48 nearer to it. So does one a save is loaded beside. Put down there any other way
+         * (the run's travel), it takes him as Skyrim's trigger would. */
         static u32 arr_space;
         static f32 arr[3], arr_d, was[3];
         static int armed = 1;
         const u32 space = DR.interior ? DR.interior_cell : DR.cur_world;
         if (DR.phase == OSK_APP_TRANSITION_NONE) {
-            if (space != arr_space || hypotf(A.player.pos[0] - was[0], A.player.pos[1] - was[1]) > 300.f) /* (put down elsewhere) */
+            if (s_door_arrival || space != arr_space || hypotf(A.player.pos[0] - was[0], A.player.pos[1] - was[1]) > 300.f) /* (put down elsewhere) */
                 {
                 arr_space = space, memcpy(arr, A.player.pos, 12), arr_d = -1.f;
                 armed = !(s_door_arrival && hypotf(A.player.pos[0] - s_door_out[0], A.player.pos[1] - s_door_out[1]) < 300.f);
@@ -15715,6 +15720,7 @@ OskResult osk_app_load_state(const void *data, u32 size) {
         LCK.at_switch = 1;
     }
     travel_begin_ex(&d, LOAD_GAME_FADE_S, 0.f, MIN_LOAD_FADE_IN_S);
+    osk_app_arrival_hold(d.pos);
     DR.t = DR.fade_out_s + DR.fade_wait_s; /* the menu already covered the screen: switch on the next frame */
     OSK_LOGI("app: loading save (%u bytes) -> %s %08x at %.0f %.0f %.0f, parse+apply %u us", (unsigned)size,
              d.interior_cell ? "interior" : "world", (unsigned)(d.interior_cell ? d.interior_cell : d.world),
