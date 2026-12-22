@@ -202,7 +202,7 @@ static inline void osk_gov_begin(OskGov *g, int on) {
     }
 }
 
-/* Not while submitting the draws takes the CPU close to a frame: then everything goes at the old, slow pace. */
+/* Not while submitting the draws takes the CPU close to a frame: then detail comes back at the old, slow pace. */
 static inline int osk_gov_quick(const OskGov *g) { return g->cfg.quick && !g->busy; }
 
 /* Point-light lever: 0 = this point-lit item draws without the point-light variant this frame (a pure read of the
@@ -286,7 +286,7 @@ static inline f32 osk_gov_resolve(OskGov *g) {
     f32 need = osk_gov_need(g, c->budget_ms);
     if (need > g->cull_px) {
         f32 rise = c->rise_px;
-        if (osk_gov_quick(g) && (need - g->cull_px) * 0.15f > rise) rise = (need - g->cull_px) * 0.15f;
+        if (c->quick && (need - g->cull_px) * 0.5f > rise) rise = (need - g->cull_px) * 0.5f; /* a view that turns heavy: at once, whatever is busy */
         g->cull_px = need < g->cull_px + rise ? need : g->cull_px + rise;
     } else if (g->lod_mult <= 1.0f) { /* detail comes back only after the LOD multiplier is back at 1 */
         f32 relax = osk_gov_need(g, c->budget_ms * (1.0f - c->margin));

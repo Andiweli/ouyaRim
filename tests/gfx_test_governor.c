@@ -295,6 +295,25 @@ int main(void) {
         }
     }
 
+    { /* the view turns from light to heavy: the budget holds again within a few frames, also while the CPU is busy */
+        OskGovConfig c;
+        osk_gov_defaults(&c);
+        c.budget_ms = 20.0f; c.base_ms = 5.0f; c.max_px = 42.0f; c.lod_max = 5.0f; c.auto_hi = 25.0f; c.band = 0.0f;
+        OskGov g;
+        osk_gov_init(&g, &c);
+        for (int f = 0; f < 26; f++) {
+            const u32 n = f < 20 ? 300u : 1000u;
+            osk_gov_submit_time(&g, 12.0f);
+            osk_gov_begin(&g, 1);
+            for (u32 i = 0; i < n; i++) osk_gov_add(&g, 1, (f32)i * (60.0f / (f32)n), 400);
+            osk_gov_resolve(&g);
+            for (u32 i = 0; i < n; i++) osk_gov_scale(&g, 1, (f32)i * (60.0f / (f32)n), 400);
+            osk_gov_end(&g);
+        }
+        CHECK(g.busy && g.last.pred_ms > 25.0f && g.last.kept_ms < 20.8f);
+        if (fails) printf("heavy view: kept %.1f of %.1f\n", (double)g.last.kept_ms, (double)g.last.pred_ms);
+    }
+
     { /* one overload, then 40 late reports while the pipeline catches up: only what still grows is cut (the old rule cut at each) */
         f32 cull[2];
         for (int quick = 0; quick < 2; quick++) {
