@@ -576,6 +576,14 @@ static void gov_load(void) {
         if (late > 0.0f) c.auto_late_ms = late;
         c.auto_hi = hi <= 0.0f || c.budget_ms <= 0.0f ? 0.0f : hi == 1.0f ? 36.0f : hi;
     }
+    { /* gov_quick.txt "0": detail comes back in the old fixed steps (A/B) */
+        SceUID qf = sceIoOpen("ux0:data/opensk/gov_quick.txt", SCE_O_RDONLY, 0);
+        if (qf >= 0) {
+            char b = '1';
+            if (sceIoRead(qf, &b, 1) == 1 && b == '0') c.quick = 0;
+            sceIoClose(qf);
+        }
+    }
     osk_gov_init(&s_gov, &c);
     s_gov_start_ms = c.budget_ms;
     if (c.auto_hi > 0.0f) GFX_LOGI("governor: closed loop on the display timing, budget %.1f..%.1f ms", (double)c.auto_lo, (double)c.auto_hi);
@@ -3579,6 +3587,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         /* budget: what the frame-cost governor took out of a frame (the game draws all of it) */
         if (s_gov.last.culled_draws) osk_fid_note("budget", "governor.culled_draws");
         if (s_gov.last.pl_shed) osk_fid_note("budget", "governor.pointlight_shed");
+        osk_gov_submit_time(&s_gov, g_gfx.stats.cpu_submit_ms);
         const int flip_late = gfx_flip_late_take();
         g_gfx_extra_building.flip_late_us = flip_late;
         if (g_gfx.cfg.vblank_interval) osk_gov_feedback(&s_gov, (f32)flip_late * 1e-3f);

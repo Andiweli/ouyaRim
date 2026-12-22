@@ -2609,6 +2609,49 @@ static void ap_trace_dump(void) {
 #define ap_trace_dump() ((void)0)
 #endif
 
+/* OSK_LATE_TRACE=PATH: PATH<n>.csv for each route and the rest of the session (on the Vita a line of env.txt; vita_usb.py
+ * fetches ux0:data/opensk/bench_late<n>.csv): a line for each reference of a loaded cell when it is first drawn: how far away it was,
+ * the distance it should appear at, and since when its cell was wanted. */
+typedef struct LtRow { u64 t, t_want, t_vis, t_ready, key; u32 form, wait; f32 r, dist, enter; s32 gx, gy; u8 vwd, was_out; } LtRow;
+static struct { LtRow *e; u32 *seen; u64 *gen; u32 n; int on; } s_lt = {NULL, NULL, NULL, 0, -1};
+#define LT_ROWS (1u << 15)
+static void late_trace(const CellSlot *s, const OskCellRef *ref, u32 i, u32 mi, f32 dist, f32 enter, int was_out) {
+    if (s_lt.on < 0) {
+        s_lt.on = getenv("OSK_LATE_TRACE") != NULL;
+        if (s_lt.on) s_lt.e = (LtRow *)malloc(sizeof(LtRow) * LT_ROWS), s_lt.seen = (u32 *)calloc(LT_ROWS, 4), s_lt.gen = (u64 *)calloc(LT_ROWS, 8);
+        if (!s_lt.e || !s_lt.seen || !s_lt.gen) s_lt.on = 0;
+    }
+    if (!s_lt.on || s_lt.n >= LT_ROWS / 2u) return;
+    u32 h = (ref->form_id * 2654435761u) >> 17;
+    while (s_lt.seen[h] && s_lt.seen[h] != ref->form_id) h = (h + 1u) & (LT_ROWS - 1u);
+    if (s_lt.seen[h] == ref->form_id && s_lt.gen[h] == s->t_ready) return;
+    s_lt.seen[h] = ref->form_id, s_lt.gen[h] = s->t_ready;
+    LtRow *o = &s_lt.e[s_lt.n++];
+    *o = (LtRow){oskshim_time_us(), s->t_request, s->t_vis_loading, s->t_ready, 0, ref->form_id, 0, s->sr[i], dist, enter, s->gx, s->gy,
+                 (ref->flags & OSK_REFF_VISIBLE_DISTANT) != 0, (u8)was_out};
+    o->key = s->payload ? ((const u64 *)(s->payload + ((const OskCellHeader *)s->payload)->mesh_offset))[mi] : 0;
+    o->wait = s->mesh_wait_frame[mi] && s->mesh_wait_last[mi] + 2u >= W.frame + 1u ? W.frame + 1u - s->mesh_wait_frame[mi] : 0;
+}
+void osk_world_late_trace_dump(void) {
+    static u32 s_files;
+    char path[300];
+    if (s_lt.on > 0) snprintf(path, sizeof path, "%s%u.csv", getenv("OSK_LATE_TRACE"), (unsigned)s_files++);
+    FILE *f = s_lt.on > 0 ? fopen(path, "w") : NULL;
+    if (f) {
+        fprintf(f, "t_ms,form,key,gx,gy,r,dist,enter,want_ms,vis_ms,ready_ms,wait_frames,vwd,was_out\n");
+        for (u32 i = 0; i < s_lt.n; i++) {
+            const LtRow *o = &s_lt.e[i];
+            fprintf(f, "%.0f,%08x,%016llx,%d,%d,%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%u,%u,%u\n", (double)o->t / 1e3, (unsigned)o->form, (unsigned long long)o->key,
+                    o->gx, o->gy, (double)o->r, (double)o->dist, (double)o->enter, o->t_want ? (double)(o->t - o->t_want) / 1e3 : -1.0,
+                    o->t_vis ? (double)(o->t - o->t_vis) / 1e3 : -1.0, (double)(o->t - o->t_ready) / 1e3, o->wait, o->vwd, o->was_out);
+        }
+        fclose(f);
+    }
+    free(s_lt.e), free(s_lt.seen), free(s_lt.gen);
+    s_lt.e = NULL, s_lt.seen = NULL, s_lt.gen = NULL, s_lt.n = 0, s_lt.on = -1;
+}
+
+
 static void appear_attribute(CellSlot *s, u32 i, u32 mi, u32 wf, u32 lat, int fade) {
     OskResTimeline tl;
     if (!osk_res_timeline(s->mesh_res[mi], &tl)) return;
@@ -3773,6 +3816,8 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                         const f32 dx = s->sx[i] - cp.cam[0], dy = s->sy[i] - cp.cam[1], dz = s->sz[i] - cp.cam[2];
                         const f32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
                         u8 fo_a = 0; /* range fade-out dither (0 = not fading out) */
+                        f32 lt_enter = 0.f;
+                        int lt_out = 0;
                         if (fr_on) { /* T-FADERANGE: Skyrim's per-object fade range (dither cross-fade) */
                             /* Visible-When-Distant / Is-Full-LOD refs bypass the 10 r cap (00472d50 param_3) */
                             const OskFadeRange frg = osk_fade_range(
@@ -3780,6 +3825,7 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                                 cat && cat[src_i] == 2u ? fr_k_item : fr_k, fr_hyst);
                             const f32 thr = frg.exit, r = s->sr[i];
                             u32 *ri = &s->range_in[i];
+                            lt_enter = frg.enter, lt_out = *ri == RANGE_OUT;
                             const int fading_out = *ri != RANGE_OUT && (*ri & RANGE_FO_BIT);
                             /* hysteresis: a drawn ref leaves beyond frg.exit (score 0.3), one out of range (or fading
                              * out) comes back inside frg.enter (score 0.7) */
@@ -3821,7 +3867,9 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
                                                        OA.fill ? &em_has_bounds : NULL, &em_ds)
                                                  : 0;
                         u8 dither_a = 0;
+                        (void)lt_enter, (void)lt_out;
                         if (gpu) {
+                            if (!pv_hid) late_trace(s, ref, i, mi, dist, lt_enter, lt_out);
                             dither_a = fade_alpha(s, i, mi);
                             if (fo_a) dither_a = dither_a && dither_a < fo_a ? dither_a : fo_a;
                             else if (!dither_a && fr_on && s->range_in[i] > 1u && !(s->range_in[i] & RANGE_FO_BIT))
@@ -4611,6 +4659,7 @@ OskResult osk_world_init(const OskWorldConfig *cfg) {
 void osk_world_shutdown(void) {
     if (!W.initialized) return;
     ap_trace_dump();
+    osk_world_late_trace_dump();
     osk_world_close();
     wp_shutdown();
     wl_shutdown();
