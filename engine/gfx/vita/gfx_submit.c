@@ -1500,7 +1500,7 @@ static inline int run_item(const OskDrawItem *it, const GfxSubDraw *d) {
 /* The spans to draw of a piece that is cut at the edge of the view, 0 = nothing of it, -1 = draw it whole. */
 static int cut_runs(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, u32 lod, int inside, OskRunSpan *span) {
     u32 n;
-    if (s_cut_off || inside || !m->runs || !run_item(it, d) || (it->lod && it->lod_cell_mask)) return -1;
+    if (s_cut_off || inside || !m->runs || !run_item(it, d)) return -1;
     const OskMeshRun *run = sub_runs(m, it->submesh, lod, &n);
     if (!run || n < 2u) return -1;
     const u32 index_count = lod ? m->lod_ranges[(lod - 1u) * m->sub_count + it->submesh].index_count : d->index_count;
@@ -3845,7 +3845,8 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                 if (next_cut_i == ii) { /* looked at already, as the one that ended a merge */
                     cut = next_cut;
                     if (cut > 0) memcpy(s_draw_span, next_span, (u32)cut * sizeof next_span[0]);
-                } else cut = cut_runs(it, m, d, s_pi[ii].lod, s_pi[ii].inside, s_draw_span);
+                } else if (it->lod && it->lod_cell_mask) cut = -1; /* its cells first, below */
+                else cut = cut_runs(it, m, d, s_pi[ii].lod, s_pi[ii].inside, s_draw_span);
                 if (g_gfx.inst_merge && at_phase == 0 && !at_split && !dbg && k + 1 < seg[si].b && frame_ub && d->mat_ub &&
                     !d->vb2 && (mrg_skin || !it->bones) && !it->lod_cell_mask && !it->particles && !s_pi[ii].cut_item && cut < 0) {
                     u32 stride = osk_vertex_stride(m->layout);
@@ -4031,7 +4032,16 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                      * loses the depth test cleanly to full-detail terrain (zero ground Z-fighting!). */
                     const int lod_bias = (nr > 0 && !(d->state & GFX_ST_DECAL));
                     if (lod_bias) s_state_or |= GFX_ST_LOD_BIAS; /* applied by set_state (abi_bind) after any other state */
+                    OskRunSpan seen[DRAW_SPANS_MAX];
+                    const int ns = cut_runs(it, m, s_pi[ii].sub_of, lod, s_pi[ii].inside, seen);
                     for (u32 r = 0; r < nr; r++) {
+                        if (ns >= 0) { /* what of these cells lies in the view */
+                            s_draw_spans = osk_mesh_runs_part(seen, (u32)ns, runs[r].index_first - cr->offsets[0], runs[r].index_count, s_draw_span);
+                            if (!s_draw_spans) {
+                                g_gfx_extra_building.run_tris_skipped += runs[r].index_count / 3u;
+                                continue;
+                            }
+                        }
                         GfxSubDraw rd = *d;
                         rd.ib = m->lod_ib + runs[r].index_first;
                         rd.index_count = runs[r].index_count;
