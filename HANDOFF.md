@@ -1576,7 +1576,8 @@ Reported by the user: "progress stays but also doesn't" after dying. Loading in 
   dropped the rest (`osk_q_ai_reset` clears `cl_cell`, and `g_fx.loaded` for the FX* scripts outdoors).
 - Health, magicka and stamina: the saved maximum has race, equipment, blessings and diseases in it, and they were added again at
   every start (High Elf magicka 150, 200, 250) or left out when loading in a running game. The maximum is now 100 + 10 a level-up
-  + what applies now (`vitals_load`), which also repairs old saves. No format change.
+  + what applies now (`vitals_load`). CMBT version 3 saves it without that part, so a script's or the console's permanent change
+  stays; older saves are repaired on loading. `die.txt` (docs/VITA_AUTOMATION.md) dies and reloads on the Vita by itself.
 - Gone at a load now: arrows and spells in flight, timed effects counted twice, looks and spells of people made at run time (their
   ids are given out again), who killed whom last, doors in mid-swing, a door a script held, an open loot request.
 - Saves are named after the place ("Helgen Keep"), "Skyrim" in the wilds; it was "INTERIOR 0005DE24".

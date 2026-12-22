@@ -13343,6 +13343,7 @@ static void door_auto(void) {
  * doors, so a quest can be seen to play without anyone at the stick. */
 static struct { int on; f32 pts[OSK_NAV_MAX_PATH][3]; u32 n; f32 plan_t, act_t, log_t, stuck_t, out_t, out_yaw, there, last[3], goal[3]; OskQuestTarget t; int have; } BOT;
 void osk_app_set_bot(int on) { BOT.on = s_bot = on; }
+void osk_app_test_die(void) { osk_app_set_bot(0), s_immortal = 0, osk_pcombat_kill(&CB.pc); } /* the test player dies as a player does */
 #define WATCH_FRAMES 45u
 void osk_app_watch(u32 ref, f32 every) { memset(&WATCH, 0, sizeof WATCH), WATCH.ref = ref, WATCH.every = every; }
 static int mq_shot_due(void);
@@ -15755,7 +15756,7 @@ typedef struct SaveEnv {
  * order (add new ones at its end; a reader takes what it knows). v1: raw OskCombatants, read when the size is this build's.
  * Gear forms are informational until equipment can change (fixed iron set). */
 typedef struct SaveCombat {
-    f32 cur[3], base[3];    /* health, magicka, stamina */
+    f32 cur[3], base[3];    /* health, magicka, stamina; base from version 3 on without what race, equipment, blessings and diseases add */
     u32 weapon_form;
     u32 armor_forms[5];
     u32 weapon_drawn, dead;
@@ -15763,7 +15764,7 @@ typedef struct SaveCombat {
     u32 combatant_count, combatant_size;
 } SaveCombat;
 
-#define CMBT_VERSION 2u
+#define CMBT_VERSION 3u
 /* One combatant to (load 0) or from (1) `bytes` of a record. Returns the size of a whole one. */
 static u32 cbt_io(u8 *p, u32 bytes, OskCombatant *c, int load) {
     const u32 have = bytes / 4u;
@@ -15811,7 +15812,7 @@ static void combat_save(OskSaveWriter *w) {
     SaveCombat c;
     memset(&c, 0, sizeof c);
     memcpy(c.cur, CB.pc.av.cur, sizeof c.cur);
-    memcpy(c.base, CB.pc.av.base, sizeof c.base);
+    for (int k = 0; k < 3; k++) c.base[k] = CB.pc.av.base[k] - CB.applied_vital_bonus[k];
     c.weapon_form = CB_FORM_IRON_SWORD;
     memcpy(c.armor_forms, kPlayerArmor, sizeof c.armor_forms);
     c.weapon_drawn = CB.pc.weapon_drawn;
@@ -15838,13 +15839,17 @@ static void combat_save(OskSaveWriter *w) {
     osk_save_end(w, off);
 }
 
-/* The player's health, magicka and stamina, once race, equipment, blessings and skills of the save are in place. The maximum is
- * worked out from those, never taken from the save: it has their part in it, and every start of the game with a load after it
- * added that once more (a High Elf's 50 magicka: 150, 200, 250; a disease's 25 stamina less: 75, 50). */
-static struct { u8 set; f32 cur[3]; } s_vitals;
+/* The player's health, magicka and stamina, once race, equipment, blessings and skills of the save are in place. What those
+ * add is worked out anew. Up to version 2 the save's maximum had it in it, and every start of the game with a load after it
+ * added it once more (a High Elf's 50 magicka: 150, 200, 250; a disease's 25 stamina less: 75, 50): there the maximum is what
+ * the levels gave. */
+static struct { u8 set, whole; f32 cur[3], base[3]; } s_vitals;
 static void vitals_load(void) {
     const OskPlayerSkills *sk = app_skills();
-    for (int k = 0; k < 3; k++) CB.pc.av.base[k] = CB.pc.av.cur[k] = 100.f + 10.f * (f32)(sk ? sk->attribute_ups[k] : 0), CB.applied_vital_bonus[k] = 0.f;
+    for (int k = 0; k < 3; k++) {
+        const f32 own = s_vitals.set && s_vitals.whole ? s_vitals.base[k] : 100.f + 10.f * (f32)(sk ? sk->attribute_ups[k] : 0);
+        CB.pc.av.base[k] = CB.pc.av.cur[k] = own, CB.applied_vital_bonus[k] = 0.f;
+    }
     cb_apply_skills();
     for (int k = 0; k < 3 && s_vitals.set; k++) {
         const f32 c = s_vitals.cur[k], b = CB.pc.av.base[k];
@@ -15896,9 +15901,10 @@ static void combat_load(const OskSaveImage *img) {
     memcpy(&c, cp, sizeof c);
     for (int k = 0; k < 3; k++) {
         s_vitals.cur[k] = isfinite(c.cur[k]) ? c.cur[k] : 0.f;
+        s_vitals.base[k] = isfinite(c.base[k]) && c.base[k] >= 1.f ? c.base[k] : 100.f;
         CB.pc.av.delay[k] = 0.f;
     }
-    s_vitals.set = 1;
+    s_vitals.set = 1, s_vitals.whole = ver >= 3u;
     CB.pc.weapon_drawn = (u8)(c.weapon_drawn != 0);
     CB.pc.action = OSK_BODY_ACT_NONE;
     CB.pc.hits_dealt = c.hits_dealt;

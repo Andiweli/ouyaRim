@@ -65,6 +65,8 @@ def quests(b):
         at += 2
         v = [u() if have >> i & 1 else 0 for i in range(12)]
         refs[v[0]] = v[1] & 3  # disabled, deleted
+    # (one that never ran and has reached nothing was only looked at, a moment earlier or later)
+    q = {f: x for f, x in q.items() if x["flags"] & 1 or x["stage"] or x["done"] or any(s for _, s in x["objectives"]) or any(r for _, r in x["aliases"])}
     return q, {r: f for r, f in refs.items() if f}
 
 

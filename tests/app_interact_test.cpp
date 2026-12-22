@@ -645,7 +645,7 @@ static void saves() {
     const std::vector<u8> a = save();
     u32 ver = 0;
     const auto cmbt = chunk(a, OSK_SAVE_CHUNK_COMBAT, &ver);
-    CHECK_EQ(ver, 2);
+    CHECK_EQ(ver, 3);
     CHECK(!chunk(a, OSK_SAVE_CHUNK_WSTA).empty());
 
     /* all of it undone: then the save has it back */

@@ -715,6 +715,49 @@ static int apply_image(const void *data, u32 size, const char *what) {
     return 1;
 }
 
+static struct { f32 every, t, back; u32 left, n, shot; int asked, dead; } DIE;
+/* die.txt "N K", with intro.txt and bot.txt: the test player plays N seconds from a save, dies, the last save loads by itself as for
+ * a player, a picture 4 s after the arrival, and he plays on; K times. */
+static void die_init(void) {
+    FILE *f = fopen("ux0:data/opensk/die.txt", "r");
+    if (!f) return;
+    float n = 0.f;
+    unsigned k = 1;
+    if (fscanf(f, "%f %u", &n, &k) >= 1 && n > 0.f) DIE.every = n, DIE.left = k ? k : 1u;
+    fclose(f);
+    OSK_LOGI("die.txt: %u times, each after %.0f s", (unsigned)DIE.left, (double)DIE.every);
+}
+static void die_say(const char *what, const OskAppFrame *F) {
+    const OskAppCombatInfo *ci = osk_app_combat_info();
+    OskQuestTarget qt[16];
+    const u32 nt = osk_quest_app_sys() ? osk_quest_active_targets(osk_quest_app_sys(), qt, 16) : 0;
+    OSK_LOGI("die: %s %u: %s %08x at %.0f %.0f %.0f, health %.0f/%.0f magicka %.0f/%.0f stamina %.0f/%.0f, %u markers", what, (unsigned)DIE.n, osk_app_place(),
+             F ? (unsigned)F->location_form : 0u, F ? (double)F->player_pos[0] : 0.0, F ? (double)F->player_pos[1] : 0.0, F ? (double)F->player_pos[2] : 0.0,
+             (double)ci->av[0], (double)ci->av_max[0], (double)ci->av[1], (double)ci->av_max[1], (double)ci->av[2], (double)ci->av_max[2], (unsigned)nt);
+    for (u32 i = 0; i < nt; i++)
+        OSK_LOGI("die:   marker %08x objective %u stage %d ref %08x", (unsigned)qt[i].quest, (unsigned)qt[i].objective, osk_quest_get_stage(osk_quest_app_sys(), qt[i].quest), (unsigned)qt[i].alias_ref);
+}
+static void die_frame(const OskAppFrame *F, f32 dt) {
+    if (!DIE.left || !F || F->transition != OSK_APP_TRANSITION_NONE || S.pending_slot >= 0) return;
+    if (DIE.dead) {
+        if (osk_app_player_dead()) return;
+        if ((DIE.back += dt) < 4.f) return;
+        die_say("back after death", F);
+        DIE.shot = DIE.n, DIE.dead = 0, DIE.t = DIE.back = 0.f, DIE.left--;
+        osk_app_set_bot(1);
+        return;
+    }
+    if (!DIE.asked) { /* the first save of the run: as after a night's rest */
+        osk_save_request_autosave(OSK_AUTOSAVE_REST);
+        DIE.asked = 1;
+        die_say("start", F);
+    }
+    if ((DIE.t += dt) < DIE.every || osk_dialogue_active()) return;
+    DIE.n++, DIE.dead = 1;
+    die_say("dies", F);
+    osk_app_test_die();
+}
+
 /* The player died: after the death camera the last save loads by itself, an older one if that fails, and without any the
  * title screen comes (New Game starts over). */
 static void death_frame(int route_owns_input) {
@@ -1807,6 +1850,7 @@ int main(void) {
             }
             fclose(t);
             osk_app_set_bot(1); /* the test player follows the quest */
+            die_init();
             if ((t = fopen("ux0:data/opensk/ffwd.txt", "r"))) {
                 unsigned n = 0;
                 if (fscanf(t, "%u", &n) == 1 && n > 1u) s_ffwd = n < 32u ? n : 32u;
@@ -2082,6 +2126,7 @@ int main(void) {
             }
         }
         death_frame(route_owns_input || CAP.on || osk_app_combat_info()->autoplay);
+        die_frame(F, dt > 0.1f ? 0.1f : dt);
         if (S.settings_dirty && !osk_save_io_busy()) {
             u32 cap;
             u8 *img = osk_app_saves_image(&cap);
@@ -2420,6 +2465,13 @@ int main(void) {
             RM.shots = 0;
         }
 
+        if (DIE.shot) {
+            char shot[96];
+            snprintf(shot, sizeof shot, "ux0:data/opensk/shot_80%02u.bmp", (unsigned)DIE.shot);
+            osk_gfx_rt_sync();
+            OSK_LOGI("die: screenshot %s: %s", shot, gfx_bench_screenshot(shot) == 0 ? "ok" : "failed");
+            DIE.shot = 0;
+        }
         if (MS.shot) {
             char shot[96];
             snprintf(shot, sizeof shot, "ux0:data/opensk/shot_90%02u.bmp", (unsigned)MS.shot - 1);
