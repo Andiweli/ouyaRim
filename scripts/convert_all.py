@@ -82,8 +82,9 @@ OPTIONAL_STAGES = ["pvs"]
 #   voices v4 (the whole game: every line somebody can say, not only the people around Riverwood and Whiterun;
 #   voices_quests.osk is new).
 #   occmesh v3 (made from the meshes and cells above: its converter is the same, its file is not).
-STAGE_FORMAT = {"env": 2, "records": 10, "scripts": 3, "doors": 5, "questai": 5, "actors": 7, "player": 4, "meshes": 4, "world": 3,
-                "world2": 3, "lodblk": 2, "anims": 4, "collision": 5, "effects": 4, "ui": 3, "audio": 5, "voices": 4,
+#   meshes v5 / effects v5 (a forge at rest: glowing coals and a steady trickle of sparks).
+STAGE_FORMAT = {"env": 2, "records": 10, "scripts": 3, "doors": 5, "questai": 5, "actors": 7, "player": 4, "meshes": 5, "world": 3,
+                "world2": 3, "lodblk": 2, "anims": 4, "collision": 5, "effects": 5, "ui": 3, "audio": 5, "voices": 4,
                 "occmesh": 3, "physics": 5}
 
 

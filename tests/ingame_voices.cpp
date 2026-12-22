@@ -1,4 +1,4 @@
-// Scenario 6: people all over Skyrim are heard. The voices were once converted for Riverwood and Whiterun only: everybody
+// Scenario 11: people all over Skyrim are heard. The voices were once converted for Riverwood and Whiterun only: everybody
 // else moved on without a sound. One from each of the big quest lines and holds is visited, spoken to with CROSS, and says
 // the first line: its file is in a mounted pak, it plays, and the line lasts as long as the clip. (Nothing is heard: the
 // host's sound device is a null device.)

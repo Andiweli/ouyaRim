@@ -6230,7 +6230,21 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             const OskRecActorRef *ar = achr_row(a->ref_id);
             const int placed = qst.place != a->q_place;
             const int disabled = ar ? !actor_enabled(ar, &qst) : qst.enable == 1;
-            if (disabled || (qst.moved && !ref_state_here(&qst) && (!a->talking || placed))) { actor_release(a); continue; }
+            if (disabled || (qst.moved && !ref_state_here(&qst) && (!a->talking || placed))) {
+                const int away = qst.moved && !ref_state_here(&qst);
+                if (away) memcpy(a->pos, qst.pos, sizeof a->pos), memcpy(a->furn_from, qst.pos, sizeof a->furn_from), a->heading = a->furn_from_h = qst.heading;
+                OskSimActor *sm = away ? sim_of(a) : NULL;
+                actor_release(a);
+                /* where the quest put him is where he is from now on. The dead are found again where they were last (Skjor,
+                 * moved to Gallows Rock and killed there in one go, C03 30: his body lay at the Underforge's spot in the
+                 * new cell, out in the void, and Aela waited beside it to talk) */
+                if (sm) {
+                    memcpy(sm->pos, qst.pos, sizeof sm->pos);
+                    sm->heading = qst.heading;
+                    sm->loc.world = qst.cell ? 0u : qst.world, sm->loc.cell = qst.cell;
+                }
+                continue;
+            }
             /* back where the editor put him (MoveToEditorLocation, Reset): this one, standing where the quest had him,
              * goes, and the cell he belongs in spawns him again (Balgruuf after the peace council, MQ301 70: left at
              * High Hrothgar's door, never on his throne, and the run stood in Dragonsreach 300 s) */
@@ -9862,6 +9876,7 @@ static void armor_map_build(void) {
                 f32 ar = r->armor_rating;
                 e[0] = ad[k];
                 memcpy(&e[1], &ar, 4);
+                e[1] = (e[1] & ~1u) | (r->armor_type == 1u); /* the last bit of the rating says it is heavy */
                 e[2] = r->template_form == 0 && r->enchantment == 0;
             }
         }
@@ -9931,7 +9946,12 @@ int osk_actors_idle_bone(u64 clip_key, const char *bone, f32 out[3]) { /* T-INTR
 }
 int osk_actors_cart_exit(u64 clip_key) { return cart_exit(clip_key); }
 
-int osk_actors_armor(u32 ref, f32 *rating, u32 *pieces, f32 *shield) {
+f32 osk_actors_ref_scale(u32 ref) {
+    const OskRecActorRef *r = G.ok ? achr_row(ref) : NULL;
+    return r && r->scale > 0.f ? r->scale : 1.f;
+}
+int osk_actors_armor(u32 ref, f32 *rating, u32 *pieces, f32 *shield) { return osk_actors_armor_skilled(ref, 1.f, 1.f, rating, pieces, shield); }
+int osk_actors_armor_skilled(u32 ref, f32 light, f32 heavy, f32 *rating, u32 *pieces, f32 *shield) {
     if (rating) *rating = 0.f;
     if (shield) *shield = 0.f;
     if (pieces) *pieces = 0;
@@ -9957,7 +9977,7 @@ int osk_actors_armor(u32 ref, f32 *rating, u32 *pieces, f32 *shield) {
         if (ns < 16) seen[ns++] = src;
         f32 ar;
         memcpy(&ar, &e[1], 4);
-        if (ar > 0.f) { sum += ar; np++; }
+        if (ar > 0.f) { sum += ar * (e[1] & 1u ? heavy : light); np++; }
         if (shield && is_shield(ml[i * 4 + 2])) *shield = ar;
     }
     if (rating) *rating = sum;
