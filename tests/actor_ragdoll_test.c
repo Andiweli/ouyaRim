@@ -152,6 +152,21 @@ int main(void) {
         CHECK(low > 99.f);
         CHECK(lowest(&r) < 103.f);
     }
+    { /* 2b. the bodies turn as the game's own do (skeleton.hkx, for a mass of 1: a thigh 96, the chest 81), and nothing in the air
+       * stops them (their damping is 0.05 a second; with 2.4 a limb had lost two thirds of its swing after half a second) */
+        const struct { f32 r, len, i; } real[2] = {{6.9f, 22.3f, 96.f}, {12.2f, 6.1f, 81.f}};
+        place(world, 0, 0, 2000);
+        for (int k = 0; k < 2; k++) {
+            OskRagdollBody one = g_def[0];
+            one.radius = real[k].r, one.mass = 1.f;
+            one.a[0] = -0.5f * real[k].len, one.b[0] = 0.5f * real[k].len, one.a[1] = one.a[2] = one.b[1] = one.b[2] = 0.f;
+            CHECK(osk_ragdoll_start(&r, &one, 1, &g_skel, (const OskAnimMat34 *)g_model, world, NULL));
+            CHECK_NEAR(1.f / r.b[0].ii, real[k].i, 2.f);
+            r.b[0].w[2] = 4.f;
+            for (int f = 0; f < 30; f++) osk_ragdoll_step(&r, w, 1.f / 60.f);
+            CHECK_NEAR(r.b[0].w[2], 3.9f, 0.1f);
+        }
+    }
     f32 still_y;
     { /* 3. momentum: standing still it falls where it stands; running at 400 units/s (+y) it carries forward and
        * pitches onto its face (the feet catch, the chest goes on) */

@@ -5190,7 +5190,8 @@ static void bleed_tick(OskQuestSys *qs) {
 }
 /* The blow's push on the body (the ragdoll takes it if it dies of it): an arrow where it went in, a blade at the chest.
  * Tuned to native Skyrim Havok human body masses (2..7 kg per limb, ~80 kg total) so kills collapse with weight. */
-static void cb_blow(u32 ref, const f32 feet[3], f32 height, const f32 from[3], int power) {
+static f32 cb_mass(u32 actor);
+static void cb_blow(u32 ref, const f32 feet[3], f32 height, const f32 from[3], int power, f32 damage) {
     f32 at[3], d[3] = {feet[0] - from[0], feet[1] - from[1], 0.f}, j = power ? 1200.f : 600.f;
     if (s_fx_hit_at && s_fx_hit_dir) {
         memcpy(at, s_fx_hit_at, sizeof at), memcpy(d, s_fx_hit_dir, sizeof d);
@@ -5199,7 +5200,9 @@ static void cb_blow(u32 ref, const f32 feet[3], f32 height, const f32 from[3], i
     const f32 l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
     if (l < 1e-3f) return;
     const f32 J[3] = {d[0] / l * j, d[1] / l * j, d[2] / l * j};
+    const f32 dir[3] = {d[0] / l, d[1] / l, d[2] / l};
     osk_actors_blow(ref, at, J);
+    osk_actors_blow_kills(ref, dir, damage, s_fx_hit_dir != NULL, cb_mass(ref));
 }
 static u32 cb_projectile(u32 ammo) {
     OskRecAmmo a;
@@ -5277,7 +5280,7 @@ static void cb_npc_strikes(OskCombatant *c, OskCombatant *t) {
     if (at >= 0) cb_blow_sound(c->ref_id, t->ref_id, 0, CB.caps[at].feet, CB.caps[at].height);
     const int ac = cb_cap(c->ref_id);
     if (at >= 0 && ac >= 0 && r.damage > 0.f) fxe_blood(CB.caps[at].feet, CB.caps[at].height, CB.caps[at].radius, CB.caps[ac].feet, t->ref_id);
-    if (at >= 0 && ac >= 0 && r.damage > 0.f) cb_blow(t->ref_id, CB.caps[at].feet, CB.caps[at].height, CB.caps[ac].feet, 0);
+    if (at >= 0 && ac >= 0 && r.damage > 0.f) cb_blow(t->ref_id, CB.caps[at].feet, CB.caps[at].height, CB.caps[ac].feet, 0, r.damage);
     if (r.damage > 0.f && !CB.by_arrow && fxe_blood_model(t->ref_id)) osk_actors_weapon_blood(c->ref_id); /* issue #4 */
     if (t->av.cur[0] <= 1.f && qs && (t->flags & OSK_CBT_F_ESSENTIAL || osk_quest_actor_protection(qs, t->ref_id) & OSK_QACT_PROTECTED)) {
         killed = 0;
@@ -5748,7 +5751,7 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
         const f32 up[3] = {0.f, 0.f, 1.f}, bcol[4] = {0.42f, 0.03f, 0.03f, 0.75f};
         app_decal_push(CB.caps[i].feet, up, 18.f, bcol, 30.f);
     }
-    if (r.damage > 0.f) cb_blow(c->ref_id, CB.caps[i].feet, CB.caps[i].height, A.player.pos, power);
+    if (r.damage > 0.f) cb_blow(c->ref_id, CB.caps[i].feet, CB.caps[i].height, A.player.pos, power, r.damage);
     /* issue #4: a melee weapon (WEAP animation types 1-6) that cut flesh comes away bloody */
     if (r.damage > 0.f && !CB.by_arrow && CB.weapon_anim >= 1 && CB.weapon_anim <= 6 && fxe_blood_model(c->ref_id)) osk_body_weapon_blood();
     c->hits_taken++;

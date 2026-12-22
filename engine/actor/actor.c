@@ -387,6 +387,7 @@ typedef struct Actor {
     f32 (*rag_hist)[12];           /* [RAG_HIST] the ragdoll bodies' bones one pose before the last (model space) */
     f32 hist_w[12], model_w[12];   /* the actor's world at that pose / at the last pose */
     f32 hist_t, model_t;           /* G.clock of those poses */
+    f32 kill_v[3];                   /* the speed the last blow gives the whole body should it die of it */
     f32 blow_at[3], blow[3], blow_t; /* the last blow it took (osk_actors_blow: world point, kg units/s, G.clock) */
     f32 rag_wait;                  /* how long it has been waiting for that */
     f32 look_yaw, look_w;          /* head turn: target yaw relative to the body (rad), blend weight */
@@ -4226,6 +4227,7 @@ static int rag_begin(Actor *a) {
         const f32 chest[3] = {a->pos[0], a->pos[1], a->pos[2] + 95.f * a->scale};
         if (a->blow_t > 0.f && G.clock - a->blow_t < 0.6f) { /* struck: there */
             memcpy(mo.blow_at, a->blow_at, sizeof mo.blow_at), memcpy(mo.blow, a->blow, sizeof mo.blow);
+            for (int k = 0; k < 3; k++) mo.vel[k] += a->kill_v[k];
             how = "struck";
         } else if (G.killer_fn) { /* killed by someone (a quest's archers): the blow came from them */
             const u32 k = G.killer_fn(a->ref_id);
@@ -4240,8 +4242,10 @@ static int rag_begin(Actor *a) {
             const f32 l = sqrtf(d[0] * d[0] + d[1] * d[1]);
             if (at && l > 1.f) {
                 const f32 J = l > 400.f ? 450.f : 600.f; /* an arrow; a blade (native Skyrim body masses 2..7 kg) */
+                const f32 v = osk_death_speed(17.f, l > 400.f, 1.f); /* (no blow was struck here: a soldier's bow and an iron arrow do 17) */
                 memcpy(mo.blow_at, chest, sizeof chest);
                 mo.blow[0] = d[0] / l * J, mo.blow[1] = d[1] / l * J;
+                mo.vel[0] += d[0] / l * v, mo.vel[1] += d[1] / l * v;
                 how = "shot";
             }
         }
@@ -8608,6 +8612,18 @@ void osk_actors_blow(u32 ref, const f32 at[3], const f32 J[3]) {
     memcpy(a->blow_at, at ? at : chest, sizeof a->blow_at);
     memcpy(a->blow, J, sizeof a->blow);
     a->blow_t = G.clock > 0.f ? G.clock : 1e-3f;
+}
+f32 osk_death_speed(f32 damage, int ranged, f32 mass) {
+    const f32 d0 = 1.f, d1 = ranged ? 50.f : 40.f, f0 = ranged ? 10.f : 4.f, f1 = ranged ? 30.f : 12.f;
+    f32 k = (fabsf(damage) - d0) / (d1 - d0);
+    k = !(k > 0.f) ? 0.f : k > 1.f ? 1.f : k;
+    return (f0 + k * (f1 - f0)) / (3.f + 0.15f * (mass > 0.f ? mass : 0.f)) * 69.99125f;
+}
+void osk_actors_blow_kills(u32 ref, const f32 dir[3], f32 damage, int ranged, f32 mass) {
+    Actor *a = find_actor(ref);
+    if (!a || a->rag) return;
+    const f32 v = osk_death_speed(damage, ranged, mass);
+    for (int k = 0; k < 3; k++) a->kill_v[k] = dir[k] * v;
 }
 void osk_actors_set_killer_fn(u32 (*fn)(u32 victim)) { G.killer_fn = fn; }
 
