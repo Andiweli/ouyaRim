@@ -1,0 +1,62 @@
+# Every quest of Skyrim.esm with a journal entry or an objective outside the main quest (scripts/side_quests.py)
+Companions:
+  C00 C01 C02 C03 C04 C05 C06 CR01 CR02 CR03 CR04 CR05 CR06 CR07 CR08 CR09 CR10 CR11 CR12 CR13 CR14 DA02KillObj
+  CompanionsMiscObjective CompanionsRadiantMiscObjective C00VilkasTrainingQuest
+College of Winterhold:
+  MG01 MG02 MG03 MG04 MG05 MG07 MG08 MGR21 MGR30 MGRAppJzargo01 MGRAppOnmund01 MGRArniel01 MGRArniel02 MGRArniel03
+  MGRArniel04 MGRRogue MGRejoinQuest MGRitual01 MGRitual02 MGRitual03 MGRitual04 mg06 MG01Pointer MGR01 MGR02 MGR10
+  MGR11 MGR12 MGR20 MGR20B MGRAppBrelyna01 MG03_dunFellglowKeepQST MGRitual05
+Thieves Guild:
+  TG00MaulHandler TG00MiscHandler TG02B TG04EECHandler TG04Post TGCrownMisc TGFenceCaravan TGLarceny TG03SP TG00 TG01
+  TG02 TG03 TG04 TG05 TG06 TG07 TG08A TG08B TG09 TGBan TGCrown TGLeadership TGRBE TGRDU TGRFO TGRGF TGRHC TGRNT TGRSL
+  TGTQ01 TGTQ02 TGTQ03 TGTQ04
+Dark Brotherhood:
+  DB01 DB01Misc DB02 DB02a DB03 DB04 DB04a DB05 DB06 DB07 DB08 DB09 DB10 DB11 DBDestroy DBEviction
+  DBRecurringControlQuest DBSideContract01 DBSideContract02 DBSideContract03 DBSideContract04 DBSideContract05
+  DBSideContract06 DBSideContract07 DBSideContract08 DBSideContract09 DBSideContract10 DBSideContract11
+  DBSideContract12 DBrecurring DarkBrotherhoodSanctuaryRepair DB01MiscObjective DB01Objective
+  DBOlavaReadingMiscObjective DBOlavaReadingTreasureObjective DBRecurringIntroMisc DBTortureTreasureMiscObjective1
+  DBTortureTreasureMiscObjective2 DBTortureTreasureMiscObjective3 DBTortureTreasureMiscObjective4
+Daedric:
+  DA01 DA02 DA03 DA04 DA05 DA06 DA07 DA08 DA09 DA10 DA11 DA13 DA14 DA15 DA16 DA01Intro DA03Start DA07intro
+  DA08RumorPointer DA10MiscObjective DA11Intro DA14Start DA15Rumor Da13Intro
+Holds and towns:
+  MQPaarthurnax BardsCollegeDrum BardsCollegeFlute BardsCollegeLute MQ201RecoverGearMISC MQ306 MS01MiscObjectives
+  MS05Rumor MS05Start MS06Rumor MS07Rumor MS10MiscObjPointer MS13Intro T01DegaineFavor T01Intro T03Intro MS06Start T01
+  T03 t02 BardsCollegePoeticEdda MS01 MS02 MS03 MS04 MS05 MS06 MS07 MS08 MS09 MS10 MS11 MS11b MS12 MS12b MS13 MS14
+  NN01 VC01
+Dungeons:
+  dunAngarvundeQST dunAnsilvundQST dunBlindCliffQST dunFrostflowAbyssQST dunFrostmereToggleQST dunMistwatchQST
+  dunMossMotherQST dunNilheimQST dunRagnvaldQST dunRebelsCairnQST dunRobbersGorgeQST dunSleepingTreeCampQST
+  dunSouthfringeQST dunBleakFallsBarrowQST dunForelhostQST dunGauldursonQST dunHighGateRuinsQST dunHillgrundsTombQST
+  dunNchuandZelQst dunShipwreck04QST dunYngolBarrowQST dunDarklightQST dunFrostmereCryptQST dunHunterQST
+  dunTrevasWatchQST dunValthumeQST dunVolunruudQST
+Civil War:
+  CW01A CW01B CW02A CW02B CW03 CWCampaignObj CWFortSiegeCapital CWFortSiegeFort CWMission03 CWMission04 CWMission07
+  CWObj CWResolution01 CWResolution02 CWSiegeAttackObj CWSiegeDefendObj CWSiegeObj CW00A CW00B CW01AOutfitImperial
+  CWMiscObj CWPostWhiterunObj
+Freeform and favors:
+  DarkwaterCrossingDerkeethusRescueQuest DialogueCidhnaMine DialogueSolitudeGuardIntro Favor001 Favor013 Favor018
+  Favor019 Favor104 Favor109 Favor110 Favor151 Favor153 Favor154 Favor157 Favor158 Favor204 Favor205 Favor250 Favor252
+  Favor253 Favor254 Favor255 Favor256 Favor257 Favor258 FavorJarlsMakeFriends FavorOrcsIntro FreeformCaravansA
+  FreeformCidhnaMineA FreeformDragonBridge01 FreeformDushnikhYalA FreeformFalkreathQuest01 FreeformFalkreathQuest03
+  FreeformFalkreathQuest03B FreeformHeartwoodMill FreeformHighHrothgarA FreeformIvarstead01 FreeformIvarstead02
+  FreeformIvarstead03 FreeformIvarstead04 FreeformKarthwastenA FreeformKolskeggrA FreeformKynesgroveA
+  FreeformMarkarthD FreeformMarkarthE FreeformMarkarthJ FreeformMarkarthL FreeformMarkarthM FreeformMarkarthN
+  FreeformMarkarthO FreeformMerryfairFarm FreeformMorthalB FreeformOldHroldanB FreeformRiften01 FreeformRiften02
+  FreeformRiften03 FreeformRiften04 FreeformRiften05 FreeformRiften06 FreeformRiften07 FreeformRiften08
+  FreeformRiften09 FreeformRiften10 FreeformRiften11 FreeformRiften12 FreeformRiften13 FreeformRiften14
+  FreeformRiften15 FreeformRiften16 FreeformRiften17 FreeformRiften18 FreeformRiften19 FreeformRiften20
+  FreeformRiften21 FreeformRiften22 FreeformRiftenThane FreeformRiverwood01 FreeformSalviusFarmA FreeformSarethiFarm
+  FreeformShipsDawnstar FreeformShipsWindhelm FreeformShorsStone01 FreeformShorsStone02 FreeformSkyHavenTempleB
+  FreeformSkyHavenTempleD FreeformSkyhavenTempleA FreeformSoljundsSinkholeA FreeformStonehillsA FreeformValdDebt
+  FreeformWhiterunQuest01 FreeformWhiterunQuest02 FreeformWhiterunQuest03 FreeformWhiterunQuest04
+  FreeformWhiterunQuest05 FreeformWindhelmA FreeformWinterholdA HousePurchase JailQuest RelationshipMarriage
+  RelationshipMarriageFIN RoriksteadFreeform SolitudeFreeform01 SolitudeFreeform02 SolitudeFreeform03
+  SolitudeFreeform04 SolitudeFreeform06 SolitudeFreeform07 TutorialAlchemy TutorialBlacksmithing TutorialEnchanting
+Radiant and world events:
+  BQ01 BQ02 BQ03 BQ04 WE100ObjA WE100ObjB WE100ObjC WE100ObjD WE100ObjE WE100ObjF WE100ObjG WE100ObjH WE100ObjI
+  WE100ObjJ WEDA02 WIAddItem07 WIAssault02 WICastMagic02 WICastMagic03 WICastMagic04 WIChangeLocation03
+  WIChangeLocation04 WIGamesHideAndSeek WIGamesTag WIKill04
+Hidden helpers with a journal entry:
+  DialogueFollower DialogueTutorial TG00ArrestMonitor TG01ActorKillMonitor TG03ActorKillMonitor TG04ActorKiIllMonitor

@@ -13729,7 +13729,7 @@ static void mq_frame(f32 dt) {
                 osk_dialogue_leave();
             } else {
                 MQ.said[MQ.nsaid++ % 16] = v->choice_topic[pick];
-                if (side_on()) osk_side_brain->said(qs, v, (u32)pick), snprintf(s_side_last, sizeof s_side_last, "said %08x to %08x", (unsigned)v->choice_topic[pick], (unsigned)v->speaker);
+                if (side_on()) osk_side_brain->said(qs, v, (u32)pick);
                 s_mq_nearer_t = 0.f, s_mq_talked = v->speaker, s_mq_talked_sp = DR.interior ? DR.interior_cell : DR.cur_world; /* a conversation is the way on (stall timer) */
                 OSK_LOGI("mq: to %08x (%s): \"%s\" (topic %08x)", (unsigned)v->speaker, v->speaker_name ? v->speaker_name : "?",
                          v->choices[pick] ? v->choices[pick] : "", (unsigned)v->choice_topic[pick]);

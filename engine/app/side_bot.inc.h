@@ -11,7 +11,6 @@ static struct {
     u32 space, waited;
     s32 sig;
 } SIDE;
-static char s_side_last[96] = "at the start"; /* what he did last: what a quest that begins now began by */
 static int side_on(void) { return osk_side_brain && s_mq_line; }
 static u32 side_quest(void) { return SIDE.quest; }
 /* what he presses, or whom he speaks to, where he stands: the marker's, or a goal that is done that way */
@@ -57,7 +56,6 @@ static u32 side_targets(OskQuestSys *qs, OskQuestTarget *t, u32 cap) {
 static void side_done(const char *how) {
     static const char *const k[] = {"nothing", "walk into", "use", "take", "visit", "kill", "loot", "give to", "break", "leave by", "talk to", "wait", "did"};
     if (SIDE.have) OSK_LOGI("side: %s %08x: %s (%.0f s)", k[SIDE.g.how % 13u], (unsigned)SIDE.g.ref, how, (double)SIDE.t);
-    if (SIDE.have) snprintf(s_side_last, sizeof s_side_last, "%s %08x: %s", k[SIDE.g.how % 13u], (unsigned)SIDE.g.ref, how);
     SIDE.have = SIDE.hit = SIDE.talked = 0, s_side_kill = 0;
     SIDE.t = SIDE.at_t = SIDE.idle_t = 0.f;
     BOT.n = 0, BOT.plan_t = 0.f;
@@ -185,17 +183,6 @@ static void side_act(OskQuestSys *qs, f32 dt) {
 }
 /* every frame of the run, before the walking */
 static void side_frame(OskQuestSys *qs, f32 dt) {
-    static u32 runs, seen; /* (bits: the line's quests) */
-    static u32 space;
-    const u32 sp = DR.interior ? DR.interior_cell : DR.cur_world;
-    for (u32 i = 0; i < k_mq_n; i++) {
-        const u32 on = osk_quest_is_running(qs, k_mq[i]) ? 1u << i : 0u;
-        if (!seen && on) OSK_LOGI("side: BEGINS %s: ran already", osk_quest_edid(qs, k_mq[i]));
-        else if (on & ~runs) OSK_LOGI("side: BEGINS %s after: %s", osk_quest_edid(qs, k_mq[i]), osk_dialogue_active() ? "talking" : s_side_last);
-        runs = (runs & ~(1u << i)) | on;
-    }
-    if (seen && sp != space) snprintf(s_side_last, sizeof s_side_last, "came to %08x", (unsigned)sp);
-    seen = 1, space = sp;
     const u32 q = osk_side_brain->quest(qs, k_mq, k_mq_n);
     const s32 st = q ? osk_quest_get_stage(qs, q) + (osk_quest_is_running(qs, q) ? 100000 : 0) : -1;
     if (q != SIDE.quest || st != SIDE.sig) {

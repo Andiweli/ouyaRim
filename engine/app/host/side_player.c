@@ -23,7 +23,36 @@ static void sp_new_stage(void) {
 }
 /* over: completed, or it ran and stopped (many have no stage that completes them) */
 static int sp_over(OskQuestSys *qs, u32 q) { return osk_quest_is_completed(qs, q) || (!osk_quest_is_running(qs, q) && osk_q_quest_ran(qs, q)); }
+/* every quest with objectives as it begins and as it is over: the runner (scripts/side_quests.py) counts them all */
+static u8 g_sp_was[8192]; /* 1 runs, 2 over, 4 it began in this run */
+static void sp_watch(OskQuestSys *qs) {
+    static int nth;
+    if (nth++ % 15) return;
+    for (u32 i = 0; i < qs->nquest && i < sizeof g_sp_was; i++) {
+        if (!qs->qrows[i].objectives.count) continue;
+        const u32 q = qs->qkeys[i];
+        const u8 now = (osk_quest_is_running(qs, q) ? 1 : 0) | (sp_over(qs, q) ? 2 : 0), was = g_sp_was[i] & 3;
+        if (nth == 1) { g_sp_was[i] = now; continue; }
+        if ((now & 1) && !(was & 1)) OSK_LOGI("side: BEGINS %s", osk_quest_edid(qs, q)), g_sp_was[i] |= 4;
+        if ((now & 2) && !(was & 2)) OSK_LOGI("side: OVER %s stage %d completed %d", osk_quest_edid(qs, q), osk_quest_get_stage(qs, q), osk_quest_is_completed(qs, q));
+        g_sp_was[i] = (g_sp_was[i] & 4) | now;
+    }
+}
+/* the job he was given instead (one of the Companions', whichever they had): begun in this run, an objective open */
+static u32 sp_job(OskQuestSys *qs, u32 not) {
+    for (u32 i = 0; i < qs->nquest && i < sizeof g_sp_was; i++) {
+        const u32 q = qs->qkeys[i];
+        if (g_sp_was[i] != 5 || q == not || dep_skipped(q)) continue;
+        const OskRecQuestObjective *o = (const OskRecQuestObjective *)osk_q_list(qs->t.qust, qs->qrows[i].objectives, 8);
+        for (u32 k = 0; o && k < qs->qrows[i].objectives.count; k++) {
+            const int st = osk_quest_objective_state(qs, q, o[k].index);
+            if (st > 0 && (st & OSK_QOBJ_DISPLAYED) && !(st & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED))) return q;
+        }
+    }
+    return 0;
+}
 static u32 sp_quest(OskQuestSys *qs, const u32 *line, u32 n) {
+    sp_watch(qs);
     u32 tq = 0;
     for (u32 i = 0; i < n && !tq; i++) if (!sp_over(qs, line[i])) tq = line[i];
     memcpy(SP.line, line, (SP.nline = n < 32 ? n : 32) * 4);
@@ -156,6 +185,15 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
         OSK_LOGI("side: %s stage %u waits on %s stage %u: that first", osk_quest_edid(qs, q), (unsigned)fs, osk_quest_edid(qs, dep), (unsigned)ds);
         SP.wq = dep, SP.wst = osk_quest_get_stage(qs, dep);
         if (g_ndep_skip < 32) g_dep_skip[g_ndep_skip++] = dep; /* (once a stage) */
+        sp_new_stage();
+        g->how = OSK_SIDE_DID;
+        return;
+    }
+    const u32 job = SP.wq == SP.tq && !osk_quest_is_running(qs, q) ? sp_job(qs, q) : 0;
+    if (job) {
+        OSK_LOGI("side: %s has not begun: the job he has first, %s", osk_quest_edid(qs, q), osk_quest_edid(qs, job));
+        SP.wq = job, SP.wst = osk_quest_get_stage(qs, job);
+        if (g_ndep_skip < 32) g_dep_skip[g_ndep_skip++] = job;
         sp_new_stage();
         g->how = OSK_SIDE_DID;
         return;
