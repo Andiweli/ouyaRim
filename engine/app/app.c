@@ -7883,7 +7883,8 @@ static void qg_player_moved(void *user, const f32 pos[3], f32 rot_z, u32 world, 
         osk_trace("ui", "new game load (%s)", s_ng_load ? "loading screen" : "no such location");
         if (s_ng_load) return;
     }
-    /* Game.FastTravel (the carriages): the hours of the road pass, and it saves on arrival as the map's does */
+    /* Game.FastTravel (the carriages): the hours of the road pass, and it saves on arrival: nothing can be saved in the
+     * middle of the script that calls it */
     const int fast = osk_quest_fast_travelling(osk_quest_app_sys());
     if (fast) for (int i = fast_travel_hours(pos); i > 0; i--) osk_app_hour_passes(0, 0, 0);
     if (cell == here_cell && (cell || world == here_world)) { /* same space: place the player there */
@@ -13016,6 +13017,39 @@ static int fast_travel_hours(const f32 pos[3]) {
     const f32 dx = pos[0] - A.frame.map_pos[0], dy = pos[1] - A.frame.map_pos[1];
     return (int)(sqrtf(dx * dx + dy * dy) / 370.f * 20.f / 3600.f + 0.5f);
 }
+static int (*s_save_now)(int reason);
+void osk_app_set_save_now(int (*fn)(int reason)) { s_save_now = fn; }
+
+/* TESV.exe asks in this order. */
+static int player_in_air(void) { return !A.player.grounded && !A.player.swimming && !s_mount.active; }
+static int player_alarm(void) { return s_arrest.guard != 0; }
+const char *osk_app_no_travel(void) {
+    if (CB.pc.in_combat) return ui_text("sNoFastTravelHostileActorsNear", "You cannot fast travel when enemies are nearby.");
+    if (player_alarm()) return ui_text("sNoFastTravelAlarm", "You cannot fast travel while guards are pursuing you.");
+    if (osk_app_overencumbered()) return ui_text("sNoFastTravelOverencumbered", "You cannot fast travel while overencumbered.");
+    if (app_magic_player_hurting()) return ui_text("sFastTravelNoTravelHealthDamage", "You can't fast travel while taking health damage.");
+    if (s_no_fast_travel) return ui_text("sNoFastTravelScriptBlock", "Fast travel is currently unavailable from this location.");
+    if (player_in_air()) return ui_text("sNoFastTravelInAir", "You cannot fast travel while jumping or falling.");
+    if (DR.interior || (osk_world_flags() & 2u)) /* WRLD DATA "Can't Fast Travel": Sovngarde, Blackreach, Skuldafn */
+        return ui_text("sNoFastTravelCell", "You cannot fast travel from this location.");
+    return NULL;
+}
+const char *osk_app_no_rest(int sleep) {
+#define REST(what, text) return sleep ? ui_text("sNoSleep" what, "You cannot sleep " text) : ui_text("sNoWait" what, "You cannot wait " text)
+    int no_wait = 0;
+    if (osk_quest_app_sys()) (void)osk_quest_in_chargen(osk_quest_app_sys(), NULL, &no_wait, NULL);
+    if (no_wait) REST("InCell", "in this location.");
+    if (s_trespass.cell && DR.interior && DR.interior_cell == s_trespass.cell) {
+        if (s_trespass.t > 0.f) REST("WarnToLeave", "while being asked to leave.");
+        REST("Trespass", "while trespassing.");
+    }
+    if (player_in_air()) REST("InAir", "in the air.");
+    if (player_alarm()) REST("WhileAlarm", "while guards are pursuing you.");
+    if (CB.pc.in_combat) REST("HostileActorsNear", "when enemies are nearby.");
+    if (app_magic_player_hurting()) REST("TakingHealthDamage", "while taking health damage.");
+#undef REST
+    return NULL;
+}
 OskResult osk_app_fast_travel(u32 world, const f32 pos[3], f32 heading) {
     const int hours = fast_travel_hours(pos);
     Travel d;
@@ -13025,13 +13059,14 @@ OskResult osk_app_fast_travel(u32 world, const f32 pos[3], f32 heading) {
     d.heading = heading;
     if (!door_dest_exists(&d)) return OSK_ERR_NOT_FOUND;
     if (s_no_fast_travel) {
-        osk_app_message("You cannot fast travel from this location.");
+        osk_app_message(osk_app_no_travel());
         return OSK_ERR_NOT_FOUND;
     }
+    const int saved = s_save_now && s_save_now(OSK_AUTOSAVE_TRAVEL);
     mount_left();
     osk_mount_fast_travel_transfer(&s_mount, pos, heading);
     travel_begin_ex(&d, FAST_TRAVEL_FADE_S, 0.f, FAST_TRAVEL_FADE_S);
-    DR.save_on_arrival = OSK_AUTOSAVE_TRAVEL;
+    DR.save_on_arrival = saved ? 0 : OSK_AUTOSAVE_TRAVEL;
     for (int i = 0; i < hours; i++) osk_app_hour_passes(0, 0, 0);
     return OSK_OK;
 }
@@ -15510,6 +15545,11 @@ f32 osk_app_player_get_av(int av) {
 }
 
 void osk_app_apply_options(const OskAppOptions *o) {
+    OskAutosaveConfig ac;
+    osk_save_autosave_get_config(&ac);
+    ac.on_rest = o->autosave_rest, ac.on_wait = o->autosave_wait, ac.on_travel = o->autosave_travel, ac.on_menu = o->autosave_character;
+    if (o->autosave_minutes > 0) ac.every_x_mins = (f32)o->autosave_minutes;
+    osk_save_autosave_configure(&ac);
     if (A.env_ok && o->timescale >= 0.f) osk_env_set_timescale(&A.env, o->timescale);
     A.settings.invert_y = o->invert_y ? 1 : 0;
     A.settings.look_speed_x = 180.f * (3.14159265f / 180.f) * (0.25f + 1.5f * o->look);

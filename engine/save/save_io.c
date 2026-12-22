@@ -282,8 +282,7 @@ void osk_save_autosave_reset(void) {
 }
 
 void osk_save_autosave_drop(void) {
-    AUTO.pending = OSK_AUTOSAVE_NONE;
-    AUTO.menu_elapsed_sec = 0.0f;
+    AUTO.pending = OSK_AUTOSAVE_NONE; /* (the clock goes on: TESV.exe sets it when it starts and with every save, not on a load) */
 }
 
 static int auto_reason_allowed(OskAutosaveReason reason) {
