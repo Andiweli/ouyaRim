@@ -128,9 +128,13 @@ static void opening() {
         f32 at_door[3], to[3];
         const f32 cave[3] = {-6032.f, -9589.f, -1830.f}; // (where the quest's last marker in it stands)
         way_out = osk_quest_door_near(ig_qs(), 0, KEEP, cave, 20000.f, at_door);
-        // a cave's mouth: one walks into it
+        // a cave's mouth: one walks into it, from the side its own travellers come out on (behind it he would be let out past
+        // the quest's last trigger)
+        f32 front[3] = {at_door[0], at_door[1] + 600.f, at_door[2]};
+        if (way_out) osk_quest_door_front(ig_qs(), way_out, front);
+        const f32 in = std::atan2(at_door[0] - front[0], at_door[1] - front[1]);
         for (int k = 0; way_out && k < 8 && !out; k++) {
-            const f32 h = (f32)k * (f32)M_PI / 4.f;
+            const f32 h = in + (f32)k * (f32)M_PI / 4.f;
             const IgV3 from = {at_door[0] - std::sin(h) * 700.f, at_door[1] - std::cos(h) * 700.f, at_door[2] + 60.f};
             ig_stand(from, h);
             ig_idle(20);
