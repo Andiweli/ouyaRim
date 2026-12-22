@@ -106,10 +106,15 @@
 #define OSK_MAX_POINT_LIGHTS 8
 #define OSK_F_SUNVERT 54
 #else
-#define OSK_F_POINT_LIGHT 26  /* 26..33: 4 point lights x {pos (CRW xyz, w 1/radius), colour rgb, w cone (draw.h)} */
+#define OSK_F_POINT_LIGHT 26  /* 26..33: 4 point lights x {pos (CRW xyz, w 1/radius), colour rgb, w beam (osk_lamp_beam)} */
 #define OSK_MAX_POINT_LIGHTS 4
 #define OSK_F_SUNVERT 38      /* weights of the sun-share attribute aSun's four values (osk/sunshade.h OSK_SUNVERTS): where the
                                * light is on its way now (they add up to 1) */
+#define OSK_F_POINT_LIGHT_DIR 41 /* 41..44: the beams of point lights 0..3, folded once on the CPU (gfx/gfx_lightset.h osk_lamp_beam):
+                               * xyz against the beam (world) times the tangent of half its angle (0 = shines all round), w 1 = sharp
+                               * edge, -1 = soft; the colour row's w goes with it */
+#define OSK_F_POINT_LIGHT_V 39 /* 39..40: colour rgb, w beam of point lights 0 and 1 for the part of them the _pl2 programs
+                               * light per VERTEX (gfx/gfx_lightset.h mixed sets); 0 = all of it per pixel */
 #endif
 #define OSK_F_SUN_DISC_DIR 34 /* xyz sun/moon disc direction (world, unit; OskFrameView.sun_disc_dir), w 0 */
 #define OSK_F_CAM_RIGHT 35    /* T-PARTICLES: xyz camera right (world, unit; view row 0), w 0 (particle_v billboards) */

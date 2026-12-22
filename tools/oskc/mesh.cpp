@@ -480,17 +480,6 @@ OskMaterial build_material(const NifMaterial &m, bool has_colors, bool lod, cons
     return r;
 }
 
-// How far a shape reaches along x (banners hang in the y/z plane).
-static f32 depth_x(const NifGeom &g) {
-    f32 lo = 0, hi = 0;
-    for (size_t i = 0; i + 2 < g.pos.size(); i += 3) {
-        if (!i) lo = hi = g.pos[0];
-        lo = std::min(lo, g.pos[i]);
-        hi = std::max(hi, g.pos[i]);
-    }
-    return hi - lo;
-}
-
 void apply_variant(NifFile &nif, const oskv::Variant &v) {
     for (const oskv::TexSwap &sw : v.swaps) {
         bool any = false;
@@ -544,16 +533,9 @@ bool convert_nif(const u8 *data, size_t size, const std::string &path, const Mes
         }
         for (NifGeom &g : nif.geoms) {
             if (!g.skinned) continue;
-            f32 d;
-            if (hanging) {
-                // one (citybannerwhiterun01insidetall) has a node pose that flares out more than its bind pose slants
-                NifGeom posed = g;
-                d = bake_skinned_static(posed, true);
-                bake_skinned_static(g, false);
-                if (depth_x(posed) < depth_x(g)) g = std::move(posed);
-            } else {
-                d = bake_skinned_static(g, opt.skinned_node_pose);
-            }
+            // (that pose may slant too: Dragonsreach's long banners, citybannerwhiterun01insidetall, are placed 23 degrees off
+            // the vertical to make up for it. Whichever of the two poses was the straighter one was taken, and they hung askew.)
+            const f32 d = bake_skinned_static(g, hanging || opt.skinned_node_pose);
             out.stats.skinned_baked++;
             out.stats.skinned_pose_max_offset = std::max(out.stats.skinned_pose_max_offset, d);
         }
@@ -1431,7 +1413,8 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
             std::memcpy(dst, q, 8);
             s8 n8[4] = {snorm8(v.n[0]), snorm8(v.n[1]), snorm8(v.n[2]), 0};
             std::memcpy(dst + 8, n8, 4);
-            u16 uv16[2] = {f32_to_f16(v.uv[0]), f32_to_f16(v.uv[1])};
+            // (a corner or two in Helgen's burnt rubble and a guard tower's scaffold lie past what a half can hold: no infinity)
+            u16 uv16[2] = {f32_to_f16(std::clamp(v.uv[0], -65504.f, 65504.f)), f32_to_f16(std::clamp(v.uv[1], -65504.f, 65504.f))};
             for (int k = 0; k < 2; k++) {
                 st.uv_min[k] = std::min(st.uv_min[k], v.uv[k]);
                 st.uv_max[k] = std::max(st.uv_max[k], v.uv[k]);

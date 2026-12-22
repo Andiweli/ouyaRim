@@ -1926,7 +1926,9 @@ static void town_things(void) {
     N("objectreference", "reset", CRATE, O(0));
     EXPECT(N0u("objectreference", "getparentcell", CRATE) == CELL);
     /* where, and what it is */
-    EXPECT(N0u("objectreference", "getbaseobject", ANNA) == NPC_ANNA && !N0u("objectreference", "getworldspace", ANNA) && N0u("objectreference", "getworldspace", EXT) == WORLD && !N0u("objectreference", "getparentcell", EXT));
+    EXPECT(N0u("objectreference", "getbaseobject", ANNA) == NPC_ANNA && !N0u("objectreference", "getworldspace", ANNA) && N0u("objectreference", "getworldspace", EXT) == WORLD);
+    /* outdoors: an exterior cell (Skyrim returns the CELL; IsNearPlayer compares them), never an interior */
+    EXPECT(N0u("objectreference", "getparentcell", EXT) != 0 && !N0b("cell", "isinterior", N0u("objectreference", "getparentcell", EXT)));
     EXPECT(N0u("objectreference", "getcurrentlocation", ANNA) == TOWN && N0u("objectreference", "geteditorlocation", CHILD) == DEEP && N0u("objectreference", "getvoicetype", BORIS) == VOICE_B);
     EXPECT(Nb("objectreference", "hasreftype", BORIS, O(RT_BOSS)) && !Nb("objectreference", "hasreftype", BORIS, O(RT_CHEST)) && !Nb("objectreference", "hasreftype", ANNA, O(RT_BOSS)));
     EXPECT(N("objectreference", "getlinkedref", ANNA, O(0)).v.u == CRATE && N("objectreference", "getlinkedref", ANNA, O(KW_LINK)).v.u == BORIS && !N("objectreference", "getlinkedref", BORIS, O(0)).v.u);
@@ -1946,7 +1948,29 @@ static void town_things(void) {
     const u32 pup = N("objectreference", "placeactoratme", CHAIR, O(NPC_WOLF), I(4), O(0)).v.u;
     EXPECT(pup && N0u("objectreference", "getbaseobject", pup) == NPC_WOLF && !N0b("actor", "isdead", pup));
     EXPECT(!N0b("objectreference", "isdeleted", made));
+    { /* what the game has to draw because no cell holds it: made and enabled, of this cell, no people */
+        OskQuestThing th[8];
+        const f32 at[3] = {0.f, 200.f, 50.f};
+        const u32 n = osk_quest_dynamic_things(W.qs, at, 0, CELL, 4000.f, NULL, th, 8);
+        int saw = 0;
+        for (u32 i = 0; i < n; i++) saw |= th[i].ref == made ? 1 : th[i].ref == hidden ? 2 : th[i].ref == pup ? 4 : 0;
+        u32 step = 0, m = 0;
+        for (u32 i = 0; i < 16; i++) m += osk_quest_dynamic_things(W.qs, at, 0, CELL, 4000.f, &step, th, 8);
+        EXPECT(m == n); /* bit by bit: the same */
+        step = 1; /* the table grew between two steps, so they no longer end where it does: still never past its end (a power of two) */
+        for (u32 i = 0; i < 16; i++) osk_quest_dynamic_things(W.qs, at, 0, CELL, 4000.f, &step, th, 8);
+        EXPECT(step && !(step & (step - 1)));
+        EXPECT(saw == 1 && osk_quest_dynamic_thing(W.qs, made, 0, CELL, th) && th[0].base == B_GEM && th[0].pos[1] == 200.f && th[0].scale == 1.f);
+        EXPECT(!osk_quest_dynamic_thing(W.qs, made, 0, CELL + 1, th) && !osk_quest_dynamic_thing(W.qs, GEM, 0, CELL, th));
+        EXPECT(!osk_quest_ref_elsewhere(W.qs, made) && !osk_quest_ref_elsewhere(W.qs, CHAIR));
+        /* a thing from outside brought in here: gone from its place, shown in this one; and back */
+        N("objectreference", "moveto", EXT, O(CHAIR), F(0.f), F(0.f), F(0.f), B(1));
+        EXPECT(osk_quest_ref_elsewhere(W.qs, EXT) && osk_quest_dynamic_thing(W.qs, EXT, 0, CELL, th) && th[0].pos[1] == 200.f && th[0].base == N0u("objectreference", "getbaseobject", EXT));
+        CALL0("objectreference", "movetomyeditorlocation", EXT);
+        EXPECT(!osk_quest_ref_elsewhere(W.qs, EXT) && !osk_quest_dynamic_thing(W.qs, EXT, 0, CELL, th));
+    }
     N("objectreference", "disable", made, B(0)), CALL0("objectreference", "delete", made);
+    { OskQuestThing th; EXPECT(!osk_quest_dynamic_thing(W.qs, made, 0, CELL, &th)); }
     tick(0.2f);
     EXPECT(N0b("objectreference", "isdeleted", made) && N0b("objectreference", "isdisabled", made) && !N0b("objectreference", "isdeleted", hidden));
     /* locks */
@@ -2196,6 +2220,12 @@ static void town_game(void) { /* what natives ask of the rest of the game */
     EXPECT(H.driven == 1 && H.camera == 3);
     N("game", "setplayeraidriven", 0, B(0)), CALL0("game", "forcefirstperson", 0);
     EXPECT(H.driven == 0 && H.camera == 1);
+    /* saved while a scene walks the player, loaded after: the scene has them again (Helgen's roll call) */
+    N("game", "setplayeraidriven", 0, B(1));
+    const u32 walked = osk_quest_save(W.qs, s_blob, sizeof s_blob);
+    N("game", "setplayeraidriven", 0, B(0));
+    EXPECT(walked && !osk_quest_load(W.qs, s_blob, walked) && H.driven == 1 && osk_quest_player_ai_driven(W.qs));
+    N("game", "setplayeraidriven", 0, B(0));
     N("game", "fadeoutgame", 0, B(1), B(1), F(0), F(2.f), B(0));
     EXPECT(H.fade == 1 && H.f == 2.f);
     N("game", "shakecamera", 0, O(0), F(0.4f), F(1.f));
@@ -3137,8 +3167,23 @@ static void town_work2(void) {
     tick(3.f);
     place_of(BORIS, q);
     EXPECT(p[0] == q[0] && p[1] == q[1]);
+    { /* she steps back and forth across the distance he waits at: he looks once a second, not at every step of hers */
+        int turns = 0, was = 0;
+        for (u32 i = 0; i < 40u; i++) {
+            place_of(BORIS, p);
+            put(ANNA, p[0], p[1] - (i & 1u ? 505.f : 519.f), 0.f);
+            tick(0.1f);
+            place_of(BORIS, q);
+            const int goes = hypotf(q[0] - p[0], q[1] - p[1]) > 0.5f;
+            if (i > 1u) turns += goes != was;
+            was = goes;
+        }
+        EXPECT(turns <= 5);
+    }
+    place_of(BORIS, q);
+    p[0] = q[0], p[1] = q[1];
     put(ANNA, p[0] + 50.f, p[1] - 100.f, 0.f);
-    tick(1.f);
+    tick(1.2f);
     EXPECT(far_from(BORIS, DOOR_O) < hypotf(q[0], q[1] - 400.f) - 40.f);
     put(ANNA, 0.f, 350.f, 0.f);
     WAIT_FOR(dir(BORIS).done, 20.f);
@@ -3152,7 +3197,15 @@ static void town_work2(void) {
     EXPECT(dir(BORIS).kind == OSK_QAI_DIR_FOLLOW && dir(BORIS).target == ANNA && dir(BORIS).speed == 2); /* runs */
     WAIT_FOR(far_from(BORIS, ANNA) <= 300.f, 20.f);
     tick(5.f);
-    EXPECT(far_from(BORIS, ANNA) > 150.f && !dir(BORIS).done);
+    EXPECT(far_from(BORIS, ANNA) > 100.f && far_from(BORIS, ANNA) < 140.f && !dir(BORIS).done); /* up to Min Radius (128) */
+    place_of(BORIS, p);
+    put(ANNA, p[0] + 240.f, p[1], 0.f);
+    tick(2.f);
+    place_of(BORIS, q);
+    EXPECT(hypotf(q[0] - p[0], q[1] - p[1]) < 1.f); /* and he stays while they are within Max Radius (256) */
+    put(ANNA, p[0] + 270.f, p[1], 0.f);
+    tick(4.f);
+    EXPECT(far_from(BORIS, ANNA) < 140.f);
     N("objectreference", "moveto", ANNA, O(CHILD), F(0.f), F(0.f), F(0.f), B(1));
     tick(1.f);
     EXPECT(N0u("objectreference", "getparentcell", BORIS) == CELL);
@@ -3446,8 +3499,15 @@ static void town_actors2(void) {
     N("objectreference", "setposition", CRATE, F(1300.f), F(50.f), F(0.f)), tick(0.2f);
     place_of(ANNA, p);
     EXPECT(fabsf(p[0] - 1100.f) < 2.f && fabsf(p[1] - 50.f) < 2.f);
+    osk_quest_rider_down(W.qs, ANNA, (const f32[3]){900.f, 0.f, 0.f}, 1.f, WORLD, 0); /* (not while she sits on it) */
+    place_of(ANNA, p);
+    EXPECT(fabsf(p[0] - 1100.f) < 2.f);
     N("actor", "setvehicle", ANNA, O(0));
     EXPECT(!osk_quest_rider_vehicle(W.qs, ANNA, p, NULL, &on));
+    osk_quest_rider_down(W.qs, ANNA, (const f32[3]){1250.f, -40.f, 0.f}, 1.f, WORLD, 0); /* she jumped down there, and there she stays */
+    tick(1.f);
+    place_of(ANNA, p);
+    EXPECT(fabsf(p[0] - 1250.f) < 1.f && fabsf(p[1] + 40.f) < 1.f);
     N("objectreference", "setposition", CRATE, F(300.f), F(0.f), F(0.f)), N("objectreference", "setposition", ANNA, F(100.f), F(0.f), F(0.f));
     N("objectreference", "tethertohorse", CRATE, O(HORSE_R)); /* the horse is put before the cart, 200 ahead of it */
     place_of(HORSE_R, p);

@@ -206,13 +206,13 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
     half3 l0_ts;
     {
         float4 lp0 = uFrame[OSK_F_POINT_LIGHT + 0];
-        float3 l0 = osk_lamp_vec((lp0.xyz - wp) * lp0.w, uFrame[OSK_F_POINT_LIGHT + 1].w);
+        float3 l0 = osk_lamp_vec((lp0.xyz - wp) * lp0.w, OSK_LAMP_AXIS(0), uFrame[OSK_F_POINT_LIGHT + 1].w);
         l0_ts = (half3)float3(dot(t, l0), dot(b, l0), dot(bn, l0));
 #ifdef OSK_PL1_REST
-        amb += osk_point_light_n(wp, n, uFrame[OSK_F_POINT_LIGHT + 2], uFrame[OSK_F_POINT_LIGHT + 3]);
+        amb += osk_point_light_n(wp, n, uFrame[OSK_F_POINT_LIGHT + 2], uFrame[OSK_F_POINT_LIGHT + 3], OSK_LAMP_AXIS(1));
 #if OSK_PL1_REST >= 4
-        amb += osk_point_light_2(wp, n, uFrame[OSK_F_POINT_LIGHT + 4], uFrame[OSK_F_POINT_LIGHT + 5],
-                                 uFrame[OSK_F_POINT_LIGHT + 6], uFrame[OSK_F_POINT_LIGHT + 7]);
+        amb += osk_point_light_2(wp, n, uFrame[OSK_F_POINT_LIGHT + 4], uFrame[OSK_F_POINT_LIGHT + 5], OSK_LAMP_AXIS(2),
+                                 uFrame[OSK_F_POINT_LIGHT + 6], uFrame[OSK_F_POINT_LIGHT + 7], OSK_LAMP_AXIS(3));
 #endif
 #endif
     }
@@ -227,11 +227,10 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
 #ifndef OSK_PL_OMNI
         {
             float2 d2 = max(float2(dot(l0, l0), dot(l1, l1)), (float2)1e-6);
-            float2 z = max(float2(l0.z, l1.z), (float2)0.001);
-            float2 w = float2(uFrame[OSK_F_POINT_LIGHT + 1].w, uFrame[OSK_F_POINT_LIGHT + 3].w);
-            float2 a = saturate((float2)1.0 - (float2(dot(l0.xy, l0.xy), dot(l1.xy, l1.xy)) +
-                                               step(float2(l0.z, l1.z), (float2)0.0)) * abs(w) / (z * z));
-            float2 cone = a * ((float2)1.0 + sign(w) * ((float2)1.0 - a));
+            float4 b0 = OSK_LAMP_AXIS(0), b1 = OSK_LAMP_AXIS(1);
+            float2 h = max(float2(dot(l0, b0.xyz), dot(l1, b1.xyz)), (float2)0.001);
+            float2 a = saturate(float2(uFrame[OSK_F_POINT_LIGHT + 1].w, uFrame[OSK_F_POINT_LIGHT + 3].w) - d2 / (h * h));
+            float2 cone = a * ((float2)1.0 + float2(b0.w, b1.w) * ((float2)1.0 - a));
             float2 sc = sqrt(((float2)1.0 - cone * ((float2)1.0 - d2)) / d2);
             l0 *= sc.x;
             l1 *= sc.y;
@@ -241,8 +240,12 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent
         l1_ts = (half3)float3(dot(t, l1), dot(b, l1), dot(bn, l1));
 #ifndef OSK_PL2_ONLY
         for (int i = 2; i < OSK_MAX_POINT_LIGHTS; i += 2)
-            amb += osk_point_light_2(wp, n, uFrame[OSK_F_POINT_LIGHT + 2 * i], uFrame[OSK_F_POINT_LIGHT + 2 * i + 1],
-                                     uFrame[OSK_F_POINT_LIGHT + 2 * i + 2], uFrame[OSK_F_POINT_LIGHT + 2 * i + 3]);
+            amb += osk_point_light_2(wp, n, uFrame[OSK_F_POINT_LIGHT + 2 * i], uFrame[OSK_F_POINT_LIGHT + 2 * i + 1], OSK_LAMP_AXIS(i),
+                                     uFrame[OSK_F_POINT_LIGHT + 2 * i + 2], uFrame[OSK_F_POINT_LIGHT + 2 * i + 3], OSK_LAMP_AXIS(i + 1));
+#endif
+#if defined(OSK_F_POINT_LIGHT_V) && !defined(OSK_PL_OMNI) && !defined(OSK_PL2_ONLY)
+        amb += osk_point_light_2(wp, n, lp0, uFrame[OSK_F_POINT_LIGHT_V + 0], OSK_LAMP_AXIS(0), lp1, uFrame[OSK_F_POINT_LIGHT_V + 1],
+                                 OSK_LAMP_AXIS(1));
 #endif
     }
 #endif

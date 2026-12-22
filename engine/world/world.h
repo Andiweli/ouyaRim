@@ -247,6 +247,7 @@ typedef struct OskWorldStats {
     /* T-LODHOLE (last update / build): selected object LOD blocks partly covered by loaded cells, LOD draws emitted with
      * a cell cut, exterior cells whose full detail covers their LOD (drawn + every mesh drawable), and drawn ready cells
      * still streaming (LOD kept under them) */
+    u32 lod_waiting; /* distant blocks in the view that are still being loaded */
     u32 lod_partial, lod_cut_draws, lod_cells_covered, lod_cells_streaming;
     u32 lod_hole_cells;       /* T-LODHOLE: cells of hidden object LOD blocks without drawable full detail (holes; > 0
                                  only with lod_cell_hide 0) */
@@ -342,6 +343,9 @@ void osk_world_set_frame_dt(f32 dt);
 void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]);
 /* Visibility + LOD + sort keys. Appends to out (items[count..capacity)). Returns items appended. */
 u32 osk_world_build_draws(const OskFrameView *view, OskDrawList *out);
+/* Instead of osk_world_build_draws for a frame nobody is to see (a test run in fast forward): the next picture follows on
+ * the last one. Without it everything in it would fade in anew, as after a gap. */
+void osk_world_unseen(void);
 /* Frustum-independent light-space shadow casters (static batches, refs, moved carts/props, swinging doors). */
 #define OSK_WORLD_SH_MOVERS 1u
 #define OSK_WORLD_SH_STATIC 2u
@@ -468,6 +472,7 @@ int osk_world_enable_gen_gate(void);
 u32 osk_world_enable_eval_count(void);
 /* 1 when the ref (cell id, OskCellRef index) is currently enabled (enable parents + state callback applied). */
 int osk_world_ref_enabled(u32 cell_id, u32 ref_index);
+void osk_world_late_trace_dump(void); /* OSK_LATE_TRACE (world.c): writes what it has and starts anew */
 /* T-INTROVIS: refs a script moved (quest tethered carts, MoveTo props) are drawn at the given transform instead of their
  * placement (rot = REFR Euler radians, the placement's scale is kept). Replaces the list (max 16); call every frame
  * while it is not empty, with count 0 to clear. Only persistent refs of the open worldspace are found. */

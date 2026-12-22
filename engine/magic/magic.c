@@ -23,6 +23,7 @@ void osk_magic_gmst_defaults(OskMagicGmst *g) {
     g->light_height = -60.f;
     g->magicka_regen_delay = 0.5f;
     g->health_regen_delay = g->stamina_regen_delay = 0.5f;
+    g->shout_time1 = 0.2f, g->shout_time2 = 0.9f;
     g->regen_delay_max = 5.f;
     g->dual_cost_mult = 2.8f;
     g->dual_effect_mult = 2.2f;
@@ -64,6 +65,8 @@ static const MGmstField kFields[] = {
     {"fDamagedMagickaRegenDelay", offsetof(OskMagicGmst, magicka_regen_delay)},
     {"fDamagedHealthRegenDelay", offsetof(OskMagicGmst, health_regen_delay)},
     {"fDamagedStaminaRegenDelay", offsetof(OskMagicGmst, stamina_regen_delay)},
+    {"fShoutTime1", offsetof(OskMagicGmst, shout_time1)},
+    {"fShoutTime2", offsetof(OskMagicGmst, shout_time2)},
     {"fMagicDualCastingCostMult", offsetof(OskMagicGmst, dual_cost_mult)},
     {"fMagicDualCastingEffectivenessBase", offsetof(OskMagicGmst, dual_effect_mult)},
     {"fMagicDualCastingTimeMult", offsetof(OskMagicGmst, dual_time_mult)},
@@ -678,8 +681,11 @@ static OskMagicActive *start_active(OskMagic *m, const OskMagicSpell *s, const O
 }
 
 /* Damage `amount` of AV index `avi` on a target; returns health removed (0 for other AVs) and sets *killed. */
-static f32 hurt(OskMagicTargetInfo *ti, int avi, f32 amount, u8 *killed) {
+/* id: who loses it, 0 the player. TESV.exe FUN_006704b0 -> FUN_006aaeb0: health lost to a spell counts by the difficulty as
+ * health lost to a blow does; magicka and stamina do not. */
+static f32 hurt(OskMagicTargetInfo *ti, u32 id, int avi, f32 amount, u8 *killed) {
     if (!(amount > 0.f) || avi < 0) return 0.f;
+    if (avi == OSK_AV_HEALTH) amount *= id == 0 ? osk_difficulty_taken : osk_difficulty_dealt;
     f32 before = ti->av->cur[avi];
     f32 after = before - amount;
     if (after < 0.f) after = 0.f;
@@ -1121,9 +1127,9 @@ static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, 
                             if (ev.magnitude < 1.2f) ev.magnitude = 1.2f;
                         }
                     }
-                    f32 dealt_hp = hurt(&ti, avi, amt, &ev.killed);
+                    f32 dealt_hp = hurt(&ti, id, avi, amt, &ev.killed);
                     ev.damage += dealt_hp;
-                    if (avi2 >= 0) hurt(&ti, avi2, amt * weight2, NULL);
+                    if (avi2 >= 0) hurt(&ti, id, avi2, amt * weight2, NULL);
                     if (ev.killed && e->gate.perk == OSK_PERK_DISINTEGRATE)
                         emit_special(m, id, OSK_MSPEC_DISINTEGRATE, s->form_id, e->mgef, 0, e->archetype, 1, is_dual, amt, 0.f, 0.f, pos);
                     /* Absorb archetype: restore caster's matching AV (Health/Magicka/Stamina) by absorbed amount. */
@@ -1367,7 +1373,7 @@ static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, 
         case OSK_MGEF_ARCH_GRAB_ACTOR:
             if (!caster_is_player || id == 0) break;
             grip_hold(m, s, e, id, mag, pos);
-            ev.damage += hurt(&ti, OSK_AV_HEALTH, mag * base, &ev.killed); /* choking */
+            ev.damage += hurt(&ti, id, OSK_AV_HEALTH, mag * base, &ev.killed); /* choking */
             applied++;
             break;
         case OSK_MGEF_ARCH_GUIDE:
@@ -2119,9 +2125,11 @@ static void fire_shout(OskMagic *m, u32 level, const OskMagicFrameIn *in) {
     if (m->hooks.cast) m->hooks.cast(m->hooks.user, s->form_id); /* T-QUEST5 */
     osk_magic_break_invisibility(m, 0);
     play(m, s->sounds[OSK_MGEF_SND_RELEASE], o, 0);
-    if (s->proj.form && (s->proj.type & OSK_PROJ_CONE)) spawn_projectile(m, s, o, dir, 1);
+    /* a Self shout lands on the shouter whatever projectile its effect names (Call Dragon's third word, 13DF4: it went
+     * out as a cone and its script, the story event that brings Odahviing, never ran) */
+    if (s->delivery == OSK_DELIVERY_SELF) apply_self(m, s, 0, 1.f, 0, in->caster_pos, 1);
+    else if (s->proj.form && (s->proj.type & OSK_PROJ_CONE)) spawn_projectile(m, s, o, dir, 1);
     else if (s->proj.form) spawn_projectile(m, s, o, dir, 0);
-    else if (s->delivery == OSK_DELIVERY_SELF) apply_self(m, s, 0, 1.f, 0, in->caster_pos, 1);
     else { /* aimed without a projectile: hitscan along the aim, never the caster */
         f32 d;
         u32 tid;
@@ -2142,12 +2150,12 @@ static void update_shout(OskMagic *m, const OskMagicFrameIn *in) {
     if (!maxl) { m->shout_hold = 0.f; return; } /* T-QUEST5: no word of it unlocked yet */
     if (in->shout_held) {
         m->shout_hold += in->dt;
-        if (m->shout_hold < 1.2f || maxl < 3) return; /* Skyrim: hold longer for more words; full shout fires itself */
+        if (m->shout_hold <= (maxl > 1 ? m->gmst.shout_time2 : m->gmst.shout_time1)) return; /* then it goes off by itself */
     } else if (m->shout_hold <= 0.f) {
         m->shout_hold = 0.f; /* let go of a shout that fired itself: the next hold counts again */
         return;
     }
-    u32 level = 1 + (m->shout_hold >= OSK_MAGIC_SHOUT_WORD2_S) + (m->shout_hold >= OSK_MAGIC_SHOUT_WORD3_S);
+    u32 level = in->shout_held ? maxl : m->shout_hold <= m->gmst.shout_time1 ? 1 : 2;
     if (level > maxl) level = maxl;
     m->shout_hold = in->shout_held ? -1e9f : 0.f; /* fired: ignore the rest of this hold */
     if (m->shout_cooldown > 0.f || !osk_magic_shout_ok(m)) { m->st.fizzles++; return; }
@@ -2531,7 +2539,7 @@ static void update_active(OskMagic *m, const OskMagicFrameIn *in) {
                     memset(&cev, 0, sizeof cev);
                     cev.spell = a->spell, cev.mgef = a->mgef, cev.hostile = 1, cev.archetype = OSK_MGEF_ARCH_CLOAK;
                     cev.caster = a->target;
-                    cev.damage = hurt(&cti, OSK_AV_HEALTH, amt, &cev.killed);
+                    cev.damage = hurt(&cti, cid, OSK_AV_HEALTH, amt, &cev.killed);
                     m->st.damage_dealt += amt;
                     if (m->hooks.hit && (cev.damage > 0.f || cev.killed)) m->hooks.hit(m->hooks.user, cid, &cev);
                 }
@@ -2552,12 +2560,12 @@ static void update_active(OskMagic *m, const OskMagicFrameIn *in) {
         if (a->kind == OSK_MAGIC_ACT_TAPER) {
             f32 amt = a->rate * (dt / a->remaining);
             a->rate -= amt;
-            ev.damage = hurt(&ti, a->av, amt, &ev.killed);
+            ev.damage = hurt(&ti, a->target, a->av, amt, &ev.killed);
             m->st.damage_dealt += amt;
         } else if (a->rate < 0.f) {
             f32 amt = -a->rate * dt;
-            ev.damage = hurt(&ti, a->av, amt, &ev.killed);
-            if (a->second_av != 255) hurt(&ti, a->second_av, amt * a->second_w, NULL);
+            ev.damage = hurt(&ti, a->target, a->av, amt, &ev.killed);
+            if (a->second_av != 255) hurt(&ti, a->target, a->second_av, amt * a->second_w, NULL);
             m->st.damage_dealt += amt;
         } else {
             ev.restored = heal(&ti, a->av, a->rate * dt);

@@ -353,6 +353,8 @@ typedef struct GfxExtraStats {
     u8 par_prep;             /* T-CPU60: this frame's prep path (0 serial, 1 parallel, 2 parallel + check) */
     u32 par_mismatch;        /* T-CPU60: cumulative parallel-vs-serial check mismatches (gfx_par_prep.txt 2) */
     u32 lod_range_draws, lod_range_tris_skipped; /* v1.9: actual ranges and covered triangles omitted */
+    u32 fx_tris_skipped; /* asset/fx_trim.h */
+    u32 run_draws, run_out_draws, run_tris_skipped; /* asset/mesh_runs.h: draw calls added / dropped, triangles outside the view */
     u32 lod_cut_draws;       /* T-LODHOLE: draws with a cell-cut program twin */
     u32 particle_draws, particles_drawn, particle_ring_fail; /* T-PARTICLES */
     u32 sun_shade_draws, sun_shade_blocks; /* T-CHARS3 */
@@ -373,8 +375,9 @@ typedef struct GfxExtraStats {
 } GfxExtraStats;
 extern GfxExtraStats g_gfx_extra, g_gfx_extra_building, g_gfx_extra_pub;
 /* T-RT: copies the finished frame's stats and front buffer for game-thread readers (osk_gfx_stats, osk_gfx_extra_stats,
- * osk_gfx_screen_luma). end_frame publishes at once off the render thread; on it, the next osk_gfx_rt_sync does. */
+ * osk_gfx_scene_luma). end_frame publishes at once off the render thread; on it, the next osk_gfx_rt_sync does. */
 void gfx_publish_frame(void);
+void gfx_luma_note(const f32 grade[3][4]); /* the grade of the world view this frame draws (osk_gfx_scene_luma) */
 /* gfx_rt.c: end_frame's publish request (on the render thread: deferred to the game thread's osk_gfx_rt_sync) */
 void gfx_rt_frame_done(void);
 int gfx_flip_late_take(void);
@@ -432,6 +435,7 @@ typedef struct GfxSubDraw {
     u32 vertex_count;        /* T-NEON: OskSubmesh.vertex_count */
     u8 hair_tint[4];         /* T-NEON: [0..2] NIF hair tint bytes (/128), [3] = 1 when HAIR tinted */
     u8 clamp;                /* OSK_CLAMP_* of the material (its diffuse texture does not repeat) */
+    u8 tree_shade;           /* a tree's crown: its foliage_shv_v shadow can be switched off (osk_gfx_set_tree_shade) */
     u8 no_soft_light;        /* T-NEON2 (Plan #5): 1 when material soft-light wrap == 0 (foliage_nosoft_v exact) */
     u8 max_weights;          /* skinned: max non-zero bone weights per vertex in this submesh (1, 2, or 4) */
     u8 nm_tilt;              /* 1 = the normal map leans on average (mat_ub EXTRA1.xy): the far twin keeps that lean */
@@ -479,6 +483,9 @@ typedef struct GfxMeshObj {
     f32 bmin[3], bmax[3];    /* object-space box (a distant LOD block's LOD distance) */
     const u8 *vb_base;       /* vertex 0 */
     u32 vertex_count;
+    struct OskSkinView *skv;  /* asset/skin_view.h: spheres around a body's pieces (malloc), NULL = none */
+    struct OskFxTrim *fx;     /* asset/fx_trim.h: haze whose transparent parts are left out (malloc), NULL = none */
+    struct OskMeshRuns *runs; /* asset/mesh_runs.h: large index lists in runs with their boxes (malloc), NULL = none */
     void *cpu_skin_vb;       /* T-NEON: cached MAIN-RAM bind-pose vertex copy for OSK_VF_SKINNED (0 B CDRAM) */
     u32 cpu_skin_vb_bytes;
 } GfxMeshObj;
@@ -681,8 +688,10 @@ typedef struct GfxState {
     /* T-NEON2 toggles (all default 0 = off) */
     u8 light_sets;            /* T-LIGHTSETS light_sets.txt / OSK_LIGHT_SETS (the frame view's flag decides per frame) */
     u8 pl1_spec;              /* pl1_spec.txt / OSK_PL1_SPEC */
+    u8 tree_shade;            /* tree_shade.txt / OSK_TREE_SHADE */
     u8 foliage_nosoft;        /* foliage_nosoft.txt / OSK_FOLIAGE_NOSOFT */
     u8 effect_fast;           /* T-EFFECT2: effect_fast.txt / OSK_EFFECT_FAST */
+    u8 mesh_runs;             /* mesh_runs.txt / OSK_MESH_RUNS: leave out the parts of large meshes outside the view */
     u8 inst_merge;            /* inst_merge.txt / OSK_INST_MERGE (cap 256->1024 + same-ref submesh merge) */
     f32 spec_dist, spec_dist_def; /* spec_dist.txt / OSK_SPEC_DIST (distance specular drop, 0 = off) */
     f32 gov_at_us;            /* gov_at.txt / OSK_GOV_AT (alpha-test governor cost us, 0 = off) */
@@ -711,7 +720,7 @@ enum {
 #ifdef OSK_MANY_LIGHTS
 #define GFX_LSET_BLOCKS 250u
 #else
-#define GFX_LSET_BLOCKS 120u /* = OSK_LSET_MAX: a hall with 13 lamps in view uses 46-120 sets (HOST) */
+#define GFX_LSET_BLOCKS 200u /* = OSK_LSET_MAX: Dragonsreach uses up to ~130 (HOST) */
 #endif
 
 /* T-M2 static instancing (gfx_submit.c): default max triangles per instance; instance blocks leave at least

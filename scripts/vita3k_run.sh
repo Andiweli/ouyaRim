@@ -34,6 +34,13 @@
 # Vita3K results show correctness only: never quote its speed or memory capacity.
 set -u
 
+# Prefer the patched fork build (~/vita3k-fork: a copy of the Vita3K-hwsim app with no portable folder, so it uses the
+# shared config and fs). Stock Vita3K aborts on pipelines whose fragment program reads a varying the vertex program
+# does not write (MoltenVK); the fork zero-fills them and logs "varying mismatch" naming the program pair.
+if [ -z "${VITA3K_BIN:-}" ] && [ -x "$HOME/vita3k-fork/Vita3K.app/Contents/MacOS/Vita3K" ]; then
+  VITA3K_BIN=$HOME/vita3k-fork/Vita3K.app/Contents/MacOS/Vita3K
+  export SDL_VULKAN_LIBRARY=${SDL_VULKAN_LIBRARY:-libvulkan.1.dylib} # SDL's bundled MoltenVK clashes with vulkan.hpp's loader
+fi
 VITA3K_BIN=${VITA3K_BIN:-$HOME/vita3k/Vita3K.app/Contents/MacOS/Vita3K}
 VITA3K_FS=${VITA3K_FS:-"$HOME/Library/Application Support/Vita3K/Vita3K/fs"}
 LOCK=${OSK_VITA3K_LOCK:-/tmp/osk_vita3k.lock}
@@ -252,6 +259,11 @@ rc=0
   if [ -n "$crashes" ]; then
     echo "--- crash markers (first 20)"
     printf '%s\n' "$crashes" | head -20
+  fi
+  # guest shader bug: a fragment program reading varyings its vertex program never writes (patched fork only)
+  if grep -q "varying mismatch" "$out/vita3k.out" 2>/dev/null; then
+    echo "--- varying mismatches (fragment reads what the vertex program does not write: undefined on the Vita)"
+    grep "varying mismatch" "$out/vita3k.out" | sed 's/.*varying mismatch: //' | head -20
   fi
   echo "--- files"
   ls "$out"

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <set>
 #include <unordered_map>
@@ -53,7 +54,8 @@ u64 box(const f32 p[3], f32 size) {
 
 }  // namespace
 
-void door_regions(const esm::LoadOrder &lo, const std::vector<TeleportDoor> &doors, DoorRegions &out) {
+void door_regions(const esm::LoadOrder &lo, const std::vector<TeleportDoor> &doors, DoorRegions &out,
+                  const std::vector<InnerDoor> &locked) {
     std::vector<Mesh> meshes;
     std::unordered_map<u32, u32> mesh_of;  // NAVM -> index
     u32 ntri = 0;
@@ -81,6 +83,35 @@ void door_regions(const esm::LoadOrder &lo, const std::vector<TeleportDoor> &doo
         return it == mesh_of.end() || tri >= meshes[it->second].m.tris.size() ? NONE : meshes[it->second].base + tri;
     };
 
+    // ---- a locked door that leads nowhere else (a jail cell's gate) parts the navmesh: what is behind it is not on the
+    // way (the marker to the Jarl went into Whiterun's jail, to the trapdoor inside a locked cell)
+    std::vector<u8> gate(ntri, 0);
+    int gates = 0, gated_doors = 0;
+    {
+        std::unordered_map<u32, std::vector<u32>> by_space;  // cell -> its meshes
+        for (u32 i = 0; i < meshes.size(); i++)
+            if (!meshes[i].exterior) by_space[meshes[i].space].push_back(i);
+        for (const InnerDoor &g : locked) {
+            auto it = by_space.find(g.cell);
+            if (it == by_space.end()) continue;
+            int n = 0;
+            for (u32 mi : it->second) {
+                const Mesh &me = meshes[mi];
+                for (u32 t = 0; t < me.m.tris.size(); t++) {
+                    f32 c[3];
+                    centre(me.m, me.m.tris[t], c);
+                    const f32 dx = c[0] - g.pos[0], dy = c[1] - g.pos[1], dz = c[2] - g.pos[2];
+                    if (dx * dx + dy * dy < 72.f * 72.f && dz > -160.f && dz < 64.f) gate[me.base + t] = 1, n++;
+                }
+            }
+            gates += n;
+            gated_doors += n > 0;
+            if (n && std::getenv("OSK_DBG_GATES")) std::fprintf(stderr, "gate %08X cell %08X tris %d\n", g.form, g.cell, n);
+        }
+    }
+    std::fprintf(stderr, "door regions: %d of %zu locked inner doors part their regions (%d navmesh triangles)\n", gated_doors,
+                 locked.size(), gates);
+
     // ---- connected pieces, and the drops between them
     Sets sets;
     sets.p.resize(ntri);
@@ -89,13 +120,14 @@ void door_regions(const esm::LoadOrder &lo, const std::vector<TeleportDoor> &doo
     for (const Mesh &me : meshes)
         for (u32 i = 0; i < me.m.tris.size(); i++) {
             const SrcTri &t = me.m.tris[i];
+            if (gate[me.base + i]) continue;
             for (int e = 0; e < 3; e++) {
                 if (!(t.flags >> e & 1)) {
-                    if (t.e[e] < me.m.tris.size()) sets.join(me.base + i, me.base + t.e[e]);
+                    if (t.e[e] < me.m.tris.size() && !gate[me.base + t.e[e]]) sets.join(me.base + i, me.base + t.e[e]);
                 } else if (t.e[e] < me.m.links.size()) {
                     const SrcLink &l = me.m.links[t.e[e]];
                     const u32 to = tri_at(l.navm, l.tri);
-                    if (to == NONE) continue;
+                    if (to == NONE || gate[to]) continue;
                     if (l.type == LINK_LEDGE_DOWN) drops.emplace_back(me.base + i, to);
                     else if (l.type != LINK_LEDGE_UP) sets.join(me.base + i, to);
                 }
@@ -128,13 +160,60 @@ void door_regions(const esm::LoadOrder &lo, const std::vector<TeleportDoor> &doo
             }
         return best;
     };
+    // A door without XNDP that still stands on walked floor: the navmesh runs up to its frame (the Tower of Mzark's door in
+    // Blackreach, 0002872A: flagged "nobody walks up to it", the marker's way to the Elder Scroll went up the Mzinchaleft
+    // lift and round by the surface). A hatch in a ceiling or a way out high in a wall has no floor at its foot.
+    auto floor_at = [&](u32 space, const f32 p[3]) -> u32 {
+        // the triangle under (or within 160 units of) its foot, by the floor's height there; triangles, not their centres:
+        // Blackreach's floor is a few big ones (the nearest centre to the Tower of Mzark's door is 892 units off)
+        u32 best = NONE;
+        f32 bd = 1000.f;
+        auto it = space_meshes.find(space);
+        if (it == space_meshes.end()) return NONE;
+        for (u32 mi : it->second)
+            for (u32 i = 0; i < meshes[mi].m.tris.size(); i++) {
+                if (gate[meshes[mi].base + i]) continue;
+                const f32 *v[3];
+                for (int k = 0; k < 3; k++) v[k] = &meshes[mi].m.verts[meshes[mi].m.tris[i].v[k] * 3];
+                // the nearest point of the triangle in plan (barycentric, clamped to its edges), and its height there
+                const f32 e0[2] = {v[1][0] - v[0][0], v[1][1] - v[0][1]}, e1[2] = {v[2][0] - v[0][0], v[2][1] - v[0][1]};
+                const f32 q[2] = {p[0] - v[0][0], p[1] - v[0][1]};
+                const f32 den = e0[0] * e1[1] - e0[1] * e1[0];
+                if (std::fabs(den) < 1e-3f) continue;
+                f32 u = (q[0] * e1[1] - q[1] * e1[0]) / den, w = (e0[0] * q[1] - e0[1] * q[0]) / den;
+                f32 dist = 0.f;
+                if (u < 0.f || w < 0.f || u + w > 1.f) { // outside: the nearest of its three edges
+                    dist = 1e30f;
+                    for (int k = 0; k < 3; k++) {
+                        const f32 *a0 = v[k], *a1 = v[(k + 1) % 3];
+                        const f32 ex = a1[0] - a0[0], ey = a1[1] - a0[1], l2 = ex * ex + ey * ey;
+                        f32 tt = l2 > 0.f ? ((p[0] - a0[0]) * ex + (p[1] - a0[1]) * ey) / l2 : 0.f;
+                        tt = tt < 0.f ? 0.f : tt > 1.f ? 1.f : tt;
+                        const f32 cx = a0[0] + ex * tt - p[0], cy = a0[1] + ey * tt - p[1], dd = std::sqrt(cx * cx + cy * cy);
+                        if (dd < dist) { dist = dd; u = 0.f; w = 0.f; }
+                    }
+                    if (dist >= bd) continue;
+                    // its height: the triangle's lowest-to-highest span, near enough for a door's foot
+                }
+                const f32 z = u + w <= 1.f && u >= 0.f && w >= 0.f ? v[0][2] + u * (v[1][2] - v[0][2]) + w * (v[2][2] - v[0][2])
+                                                                   : (v[0][2] + v[1][2] + v[2][2]) / 3.f;
+                const f32 dz = z - p[2];
+                if (dz > -96.f && dz < 48.f && dist < bd) { bd = dist; best = meshes[mi].base + i; }
+            }
+        return best;
+    };
+    int floor_doors = 0;
     struct Side { u32 stand = NONE, arrive = NONE; bool walked_up_to = false; };
     std::vector<Side> sides(doors.size());
     std::unordered_map<u32, std::set<u32>> pieces;  // space -> the pieces its doors are on
     auto space_of = [](const TeleportDoor &d) { return d.world ? d.world : d.cell; };
     for (size_t i = 0; i < doors.size(); i++) {
         const TeleportDoor &d = doors[i];
-        const u32 t = d.navm ? tri_at(d.navm, d.tri) : NONE;
+        u32 t = d.navm ? tri_at(d.navm, d.tri) : NONE;
+        if (t == NONE && !d.automatic && (t = floor_at(space_of(d), d.pos)) != NONE) {
+            floor_doors++;
+            if (std::getenv("OSK_DBG_DOORS")) std::fprintf(stderr, "door %08X in %08X at (%.0f %.0f %.0f): floor near its foot, no XNDP\n", d.form, space_of(d), d.pos[0], d.pos[1], d.pos[2]);
+        }
         sides[i].walked_up_to = t != NONE;
         sides[i].stand = t != NONE ? sets.find(t) : nearest(space_of(d), d.pos);
         if (sides[i].stand != NONE) pieces[space_of(d)].insert(sides[i].stand);
@@ -160,6 +239,14 @@ void door_regions(const esm::LoadOrder &lo, const std::vector<TeleportDoor> &doo
         if (it = largest.find(space_of(*o->second)); it != largest.end()) sides[i].arrive = it->second;
     }
 
+    if (const char *dbg = std::getenv("OSK_DBG_SPACE")) { // which piece each door of one space stands on
+        const u32 want = (u32)std::strtoul(dbg, nullptr, 16);
+        for (size_t i = 0; i < doors.size(); i++)
+            if (space_of(doors[i]) == want)
+                std::fprintf(stderr, "space %08X door %08X stands on piece %u (size %u)%s, arrives on piece %u\n", want, doors[i].form,
+                             sides[i].stand, sides[i].stand != NONE ? size[sides[i].stand] : 0u, sides[i].walked_up_to ? "" : " (nearest)",
+                             sides[i].arrive);
+    }
     // ---- number them, in spaces that have more than one
     std::vector<u32> spaces;
     for (auto &kv : pieces)
@@ -175,6 +262,7 @@ void door_regions(const esm::LoadOrder &lo, const std::vector<TeleportDoor> &doo
         o.stand = region(sides[i].stand);
         o.arrive = region(sides[i].arrive);
         if (!sides[i].walked_up_to) o.flags |= OSK_DNAV_F_NO_NAVMESH;
+        if (doors[i].minimal) o.flags |= OSK_DNAV_F_MINIMAL;
         out.doors.emplace_back(doors[i].form, o);
     }
     for (auto &kv : id) { // over pieces without a door too
@@ -247,8 +335,8 @@ void door_regions(const esm::LoadOrder &lo, const std::vector<TeleportDoor> &doo
     int no_mesh = 0;
     for (auto &d : out.doors) no_mesh += (d.second.flags & OSK_DNAV_F_NO_NAVMESH) != 0;
     char b[320];
-    std::snprintf(b, sizeof b, "  DNAV %zu doors (%d no navmesh leads up to) | %zu navmeshes (%d unreadable), %zu drops | %zu of %zu spaces "
-                  "with several regions: %zu regions, %zu points\n", out.doors.size(), no_mesh, meshes.size(), bad, drops.size(),
+    std::snprintf(b, sizeof b, "  DNAV %zu doors (%d no navmesh leads up to, %d walked up to without XNDP) | %zu navmeshes (%d unreadable), %zu drops | %zu of %zu spaces "
+                  "with several regions: %zu regions, %zu points\n", out.doors.size(), no_mesh, floor_doors, meshes.size(), bad, drops.size(),
                   spaces.size(), pieces.size(), id.size(), npoints);
     out.report += b;
 }

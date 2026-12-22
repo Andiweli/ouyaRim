@@ -186,7 +186,7 @@ static int evict_one(OskAudio *a)
     return 1;
 }
 
-static int cache_get(OskAudio *a, u64 key, const OskPakEntry *e, OskAudioPak *pak)
+static int cache_get(OskAudio *a, u64 key, const OskAudioEntry *e, OskAudioPak *pak)
 {
     int free_slot = -1;
     for (u32 i = 0; i < OSK_AUDIO_CACHE_SLOTS; i++) {
@@ -217,7 +217,7 @@ static int cache_get(OskAudio *a, u64 key, const OskPakEntry *e, OskAudioPak *pa
     c->data = data;
     c->size = e->size;
     c->pak = pak;
-    c->offset = e->offset;
+    c->offset = osk_audio_entry_offset(e);
     c->stamp = ++a->stamp;
     atomic_store(&c->refs, 0);
     atomic_store_explicit(&c->state, CACHE_LOADING, memory_order_release);
@@ -229,7 +229,7 @@ OskResult osk_audio_prefetch(u64 key)
 {
     OskAudio *a = osk_audio_state;
     OskAudioPak *pak;
-    const OskPakEntry *e = a ? osk_audio_pak_find(key, &pak) : NULL;
+    const OskAudioEntry *e = a ? osk_audio_pak_find(key, &pak) : NULL;
     if (!e)
         return OSK_ERR_NOT_FOUND;
     if (e->size > a->cfg.stream_threshold)
@@ -427,8 +427,10 @@ OskVoice osk_audio_play(u64 key, const OskPlayParams *params)
         osk_audio_default_params(&p);
     if (p.category >= OSK_SCAT_COUNT)
         p.category = OSK_SCAT_SFX;
+    if (!(p.loop_start_sec >= 0.0f) || !(p.loop_end_sec > p.loop_start_sec) || p.loop_end_sec > 3600.0f)
+        p.loop_start_sec = p.loop_end_sec = 0.0f; /* no usable cue points */
     OskAudioPak *pak;
-    const OskPakEntry *e = osk_audio_pak_find(key, &pak);
+    const OskAudioEntry *e = osk_audio_pak_find(key, &pak);
     if (!e)
         return 0;
 
@@ -490,7 +492,7 @@ OskVoice osk_audio_play(u64 key, const OskPlayParams *params)
     if (stream) {
         OskStream *s = &a->streams[stream_slot];
         s->pak = pak;
-        s->offset = e->offset;
+        s->offset = osk_audio_entry_offset(e);
         s->size = e->size;
         s->loop_override = p.loop;
         s->loop_start_sec = p.loop_start_sec;
@@ -675,15 +677,16 @@ void osk_audio_set_reverb(const OskAudioReverb *rev)
     if (!a) return;
     OskAudioReverb r = { 0 };
     if (rev) {
-        r.wet = rev->wet < 0.0f ? 0.0f : (rev->wet > 1.0f ? 1.0f : rev->wet);
-        r.decay = rev->decay < 0.0f ? 0.0f : (rev->decay > 0.92f ? 0.92f : rev->decay);
-        r.damping = rev->damping < 0.0f ? 0.0f : (rev->damping > 1.0f ? 1.0f : rev->damping);
-        r.delay_ms = rev->delay_ms < 8.0f ? 28.0f : (rev->delay_ms > 78.0f ? 78.0f : rev->delay_ms);
+        /* (the tests are written so that a NaN fails them and ends up as 0 or the default) */
+        r.wet = !(rev->wet > 0.0f) ? 0.0f : (rev->wet > 1.0f ? 1.0f : rev->wet);
+        r.decay = !(rev->decay > 0.0f) ? 0.0f : (rev->decay > 0.92f ? 0.92f : rev->decay);
+        r.damping = !(rev->damping > 0.0f) ? 0.0f : (rev->damping > 1.0f ? 1.0f : rev->damping);
+        r.delay_ms = !(rev->delay_ms >= 8.0f) ? 28.0f : (rev->delay_ms > 78.0f ? 78.0f : rev->delay_ms);
         r.early_wet = rev->early_wet > 0.0f ? (rev->early_wet > 1.0f ? 1.0f : rev->early_wet) : r.wet * 0.45f;
         r.early_delay_ms = rev->early_delay_ms >= 2.0f ? (rev->early_delay_ms > 60.0f ? 60.0f : rev->early_delay_ms) : r.delay_ms * 0.4f;
         r.diffusion = rev->diffusion > 0.0f ? (rev->diffusion > 1.0f ? 1.0f : rev->diffusion) : 0.65f;
         r.density = rev->density > 0.0f ? (rev->density > 1.0f ? 1.0f : rev->density) : 0.75f;
-        r.transition_sec = rev->transition_sec;
+        r.transition_sec = rev->transition_sec > 0.0f ? rev->transition_sec : 0.0f;
     }
     a->reverb_game = r;
     send_reverb(a);
@@ -798,7 +801,7 @@ void osk_audio_set_snct_duck(u32 snct_form_id, f32 scale)
     if (!a) return;
     int idx = find_snct_index(a, snct_form_id);
     if (idx < 0 || (u32)idx >= OSK_AUDIO_MAX_SNCT) return;
-    if (scale < 0.0f) scale = 0.0f;
+    if (!(scale > 0.0f)) scale = 0.0f;
     if (scale > 1.0f) scale = 1.0f;
     a->snct_duck[idx] = scale;
     osk_audio_update(NULL);
@@ -877,7 +880,7 @@ static f32 clip_duration(u64 key, int allow_io)
     if (a->dur_cache[h].key == key)
         return a->dur_cache[h].seconds;
     OskAudioPak *pak;
-    const OskPakEntry *e = osk_audio_pak_find(key, &pak);
+    const OskAudioEntry *e = osk_audio_pak_find(key, &pak);
     if (!e || e->size < sizeof(OskSoundHeader))
         return -1.0f;
     f32 sec = -1.0f;
@@ -892,7 +895,7 @@ static f32 clip_duration(u64 key, int allow_io)
         for (u32 i = 0; i < a->cfg.streams; i++) { /* active stream: header already read by IO thread */
             OskStream *s = &a->streams[i];
             if (atomic_load_explicit(&s->state, memory_order_acquire) == STREAM_ACTIVE &&
-                s->pak == pak && s->offset == e->offset && s->size == e->size) {
+                s->pak == pak && s->offset == osk_audio_entry_offset(e) && s->size == e->size) {
                 sec = header_seconds(&s->hdr, s->size);
                 break;
             }
@@ -902,7 +905,7 @@ static f32 clip_duration(u64 key, int allow_io)
         if (!allow_io)
             return -1.0f;
         OskSoundHeader sh;
-        if (osk_file_read_at(&pak->file, e->offset, &sh, sizeof sh) != (s64)sizeof sh)
+        if (osk_file_read_at(&pak->file, osk_audio_entry_offset(e), &sh, sizeof sh) != (s64)sizeof sh)
             return -1.0f;
         a->dur_reads++;
         sec = header_seconds(&sh, e->size);
@@ -953,7 +956,7 @@ void osk_audio_update(const OskAudioListener *listener)
      * category silent for good, so they are sent again (gain and pitch repeat themselves below). */
     if (a->pause_pending)
         send_pause(a);
-    if (a->reverb_pending)
+    if (a->reverb_pending || atomic_exchange_explicit(&a->room_lost, 0u, memory_order_acquire))
         send_reverb(a);
     for (u32 i = 0; i < OSK_AUDIO_VOICES; i++)
         if (slot_busy(a, i)) {
@@ -966,7 +969,7 @@ void osk_audio_update(const OskAudioListener *listener)
 void osk_audio_set_master_volume(f32 v)
 {
     if (osk_audio_state) {
-        osk_audio_state->master = v;
+        osk_audio_state->master = v == v ? v : 1.0f; /* a NaN here would be silence for good */
         osk_audio_update(NULL);
     }
 }
@@ -974,7 +977,7 @@ void osk_audio_set_master_volume(f32 v)
 void osk_audio_set_category_volume(u32 category, f32 v)
 {
     if (osk_audio_state && category < OSK_SCAT_COUNT) {
-        osk_audio_state->category_volume[category] = v;
+        osk_audio_state->category_volume[category] = v == v ? v : 1.0f;
         osk_audio_update(NULL);
     }
 }
@@ -984,6 +987,7 @@ void osk_audio_set_category_duck(u32 category, f32 scale)
     OskAudio *a = osk_audio_state;
     if (!a || category >= OSK_SCAT_COUNT)
         return;
+    if (scale != scale) scale = 1.0f;
     if (scale < 0.0f) scale = 0.0f;
     if (scale > 1.0f) scale = 1.0f;
     if (fabsf(s_cat_duck[category] - scale) < 1e-4f)
@@ -999,7 +1003,7 @@ void osk_audio_set_underwater(f32 depth)
     OskAudio *a = osk_audio_state;
     if (!a)
         return;
-    if (depth < 0.0f) depth = 0.0f;
+    if (!(depth > 0.0f)) depth = 0.0f;
     if (depth > 1.0f) depth = 1.0f;
     if (fabsf(s_underwater - depth) < 1e-4f)
         return;
@@ -1236,5 +1240,6 @@ void osk_audio_get_stats(OskAudioStats *out)
     osk_heap_stats(a->heap, &hs);
     out->memory_used = (u32)hs.used;
     out->memory_bytes = (u32)a->block.size;
+    out->healed = atomic_load(&a->healed);
     out->clip_header_reads = a->dur_reads;
 }

@@ -480,6 +480,11 @@ void osk_q_kv_remove(OskQuestSys *qs, u32 kind, u32 a, u32 b) {
     if (qs->kv_legacy) kv_take_legacy(qs, kind, a, b, &v);
 }
 
+u32 osk_quest_ref_base(const OskQuestSys *qs, u32 ref) { return qs && ref ? osk_q_ref_base(qs, ref) : 0; }
+u32 osk_quest_ref_kind(const OskQuestSys *qs, u32 ref) {
+    const u32 b = osk_quest_ref_base(qs, ref);
+    return b ? osk_q_fdir(qs, b) : 0;
+}
 u32 osk_q_ref_base(const OskQuestSys *qs, u32 form) {
     if (form == OSK_PLAYER_REF) return 0x7; /* Player NPC_ */
     const RefState *r = osk_q_ref((OskQuestSys *)qs, form, 0);
@@ -493,7 +498,28 @@ u32 osk_q_ref_base(const OskQuestSys *qs, u32 form) {
     return t ? t->base : 0;
 }
 
+static int ref_loc_stored(const OskQuestSys *qs, u32 form, f32 pos[3], f32 rot[3], u32 *world, u32 *cell);
+/* Where a reference is. An actor the game has (loaded, or simulated off-screen) is where the game has it, as the quest AI
+ * (ref_spot) and the quest markers already took it: GetDistance from a dragon that came down dead used the spot the
+ * quest last flew it to, 3500 units up the mountain, so MQ106DragonScript never saw the player come up to the body
+ * (deathFXrange 1024) and A Blade in the Dark stood at 150. An actor a quest package moves is the quest's own (the hook
+ * says no for it). */
 int osk_q_ref_loc(const OskQuestSys *qs, u32 form, f32 pos[3], f32 rot[3], u32 *world, u32 *cell) {
+    const int have = ref_loc_stored(qs, form, pos, rot, world, cell);
+    if (form == OSK_PLAYER_REF || !qs->wf.ref_position) return have;
+    const OskRecRefLoc *l = osk_q_refl(qs, form);
+    const RefState *r = l ? NULL : osk_q_ref((OskQuestSys *)qs, form, 0);
+    if (!(l ? (l->flags & OSK_REFL_ACTOR) : r && (r->flags & RS_DYNAMIC) && r->base && qs->t.npc && osk_rec_find(qs->t.npc, r->base))) return have;
+    f32 p[3];
+    u32 w = 0, c = 0;
+    if (!qs->wf.ref_position(qs->wf.user, form, p, &w, &c)) return have;
+    if (pos) memcpy(pos, p, 12);
+    if (!have && rot) memset(rot, 0, 12);
+    if (world) *world = c ? 0 : w;
+    if (cell) *cell = c;
+    return 1;
+}
+static int ref_loc_stored(const OskQuestSys *qs, u32 form, f32 pos[3], f32 rot[3], u32 *world, u32 *cell) {
     if (form == OSK_PLAYER_REF) {
         if (pos) memcpy(pos, qs->player_pos, 12);
         if (rot) memset(rot, 0, 12);
@@ -578,6 +604,14 @@ int osk_quest_in_faction(OskQuestSys *qs, u32 actor, u32 faction) { return osk_q
 u32 osk_quest_door_partner(const OskQuestSys *qs, u32 ref) {
     const OskRecDoor *d = qs && ref && qs->t.door ? (const OskRecDoor *)osk_rec_find(qs->t.door, ref) : NULL;
     return d && d->dest_door != ref && osk_rec_find(qs->t.door, d->dest_door) ? d->dest_door : 0;
+}
+
+int osk_quest_door_front(const OskQuestSys *qs, u32 ref, f32 out[3]) {
+    const u32 other = osk_quest_door_partner(qs, ref);
+    const OskRecDoor *d = other ? (const OskRecDoor *)osk_rec_find(qs->t.door, other) : NULL;
+    if (!d || d->dest_door != ref) return 0;
+    memcpy(out, d->dest_pos, 12);
+    return 1;
 }
 
 int osk_quest_ref_lock(const OskQuestSys *qs, u32 ref, s32 *level) {
@@ -1510,8 +1544,8 @@ int osk_quest_set_stage(OskQuestSys *qs, u32 quest, u32 stage) {
     for (u32 lg = 0; lg < nlog && lg < 32; lg++) {
         if (!(pass_mask & (1u << lg))) continue;
         const OskRecQuestLog *e = (const OskRecQuestLog *)osk_q_list(qs->t.qust, q->logs, 4) + sg[k].log_first + lg;
-        if (e->flags & OSK_QLOG_F_COMPLETE_QUEST) s->flags |= QS_COMPLETED;
-        if (e->flags & OSK_QLOG_F_FAIL_QUEST) s->flags |= QS_FAILED;
+        if (e->flags & OSK_QLOG_F_COMPLETE_QUEST) s->flags = (u16)((s->flags | QS_COMPLETED) & ~QS_ACTIVE);
+        if (e->flags & OSK_QLOG_F_FAIL_QUEST) s->flags = (u16)((s->flags | QS_FAILED) & ~QS_ACTIVE);
     }
     if (qs->cfg.hooks.stage) qs->cfg.hooks.stage(qs->cfg.hooks.user, quest, stage);
     const int trace = getenv("OSK_QUEST_TRACE") != NULL;
@@ -1637,6 +1671,10 @@ const char *osk_q_objective_set(OskQuestSys *qs, u32 quest, u32 objective, u32 b
         qs->journal_gen++;
         qs->qstate[qi].flags |= QS_TOUCHED;
         if (bit == OSK_QOBJ_DISPLAYED && on) {
+            int first = 1; /* a quest's first objective: Skyrim tracks a new quest (its markers show) */
+            for (u32 k = 0; k < q->objectives.count && first; k++)
+                if (k != (u32)i && (qs->obj_state[q->objectives.first + k] & OSK_QOBJ_DISPLAYED)) first = 0;
+            if (first) qs->qstate[qi].flags |= QS_ACTIVE;
             qs->st.objectives_shown++;
             qs->hud_quest = quest;
             qs->hud_obj = objective;
@@ -2087,7 +2125,7 @@ int osk_quest_vm_attach_on_demand(void *user, OskScriptVM *vm, u32 form, u16 ali
 
 /* ---------------------------------------------------------------- persistence */
 #define QSAVE_MAGIC OSK_FOURCC('O', 'S', 'Q', 'S')
-#define QSAVE_VERSION 2 /* 2: KvSlot (kind, a, b) keys; runtime extension chunks after the VM blob */
+#define QSAVE_VERSION 3 /* 2: KvSlot (kind, a, b) keys; runtime extension chunks after the VM blob; 3: reference states without their zeros */
 #define QSAVE_VERSION_MIN 1
 
 /* Version 2 extension chunks (tag, size, bytes): runtime state that used to be dropped on load. A chunk whose size
@@ -2099,7 +2137,7 @@ typedef struct QRuntimeSave { /* fixed-size tables of OskQuestSys (raw: form ids
     f32 fx_clock, los_t;
     u32 player_controls, ntied, npose, ntrig_in, nriders, ntethers, nidle_play, nsummons_rr, nbreak, nxact, npending;
     u32 player_seat, player_vehicle, once_at, nscene_stop;
-    u8 camera, race_menu_open, pad[2];
+    u8 camera, race_menu_open, ai_driven, pad; /* ai_driven: Game.SetPlayerAIDriven, 1 off, 2 on, 0 a save from before it was kept */
     f32 player_seat_pos[3], player_vehicle_pos[3];
 } QRuntimeSave;
 
@@ -2147,6 +2185,7 @@ static void save_ext(OskQuestSys *qs, QW *w) {
     rt.player_seat = qs->player_seat, rt.player_vehicle = qs->player_vehicle, rt.once_at = qs->once_at;
     rt.nscene_stop = qs->nscene_stop;
     rt.camera = qs->camera, rt.race_menu_open = qs->race_menu_open;
+    rt.ai_driven = qs->player_ai_driven ? 2 : 1;
     memcpy(rt.player_seat_pos, qs->player_seat_pos, 12);
     memcpy(rt.player_vehicle_pos, qs->player_vehicle_pos, 12);
     qw_chunk(w, QEXT_RUNTIME, &rt, sizeof rt);
@@ -2205,6 +2244,7 @@ static void load_ext(OskQuestSys *qs, const u8 *p, u32 n) {
             qs->break_rr = (rt.nbreak & 0xFFFFu) % OSK_Q_BREAK, qs->nbreak_self = rt.nbreak >> 16;
             qs->player_seat = rt.player_seat, qs->player_vehicle = rt.player_vehicle, qs->once_at = rt.once_at;
             qs->camera = rt.camera, qs->race_menu_open = 0; /* a menu is never open in a loaded game */
+            qs->player_ai_driven = rt.ai_driven ? rt.ai_driven == 2 : osk_q_scene_moves_player(qs);
             memcpy(qs->player_seat_pos, rt.player_seat_pos, 12);
             memcpy(qs->player_vehicle_pos, rt.player_vehicle_pos, 12);
         } else if (tag == QEXT_DIALOGUE) {
@@ -2220,6 +2260,18 @@ void osk_quest_set_save_extra(OskQuestSys *qs, u32 (*save)(void *user, void *out
                               void (*load)(void *user, const void *data, u32 size), void *user) {
     if (!qs) return;
     qs->xsave = save, qs->xload = load, qs->xsave_user = user;
+}
+
+/* A reference state: which of its words are not 0 (bit 0 = form), then those. Most say little more than "its scripts run". */
+#define REF_WORDS (u32)(sizeof(RefState) / 4u)
+OSK_STATIC_ASSERT(sizeof(RefState) / 4u <= 16u, "RefState words");
+static void qw_ref(QW *w, const RefState *s) {
+    u32 v[REF_WORDS];
+    u16 set = 0;
+    memcpy(v, s, sizeof v);
+    for (u32 i = 0; i < REF_WORDS; i++) set |= (u16)((v[i] != 0u) << i);
+    qw(w, &set, 2);
+    for (u32 i = 0; i < REF_WORDS; i++) if (v[i]) qw32(w, v[i]);
 }
 
 u32 osk_quest_save(OskQuestSys *qs, void *out, u32 cap) {
@@ -2268,7 +2320,7 @@ u32 osk_quest_save(OskQuestSys *qs, void *out, u32 cap) {
         if (qs->glob_val[i] != g[i].value) { qw32(&w, gk[i]); qw(&w, &qs->glob_val[i], 4); }
     /* reference states and key-values (raw) */
     qw32(&w, qs->ref_used);
-    for (u32 i = 0; i < qs->ref_cap; i++) if (qs->refs[i].form) qw(&w, &qs->refs[i], sizeof(RefState));
+    for (u32 i = 0; i < qs->ref_cap; i++) if (qs->refs[i].form) qw_ref(&w, &qs->refs[i]);
     qw32(&w, qs->kv_used);
     for (u32 i = 0; i < qs->kv_cap; i++) if (qs->kv[i].kind) qw(&w, &qs->kv[i], sizeof(KvSlot));
     /* VM blob */
@@ -2293,7 +2345,46 @@ static void qr(QR *r, void *d, u32 k) {
 }
 static u32 qr32(QR *r) { u32 v; qr(r, &v, 4); return v; }
 
+static void qr_skip(QR *r, u64 k) {
+    if (r->bad || k > r->n - r->pos) r->bad = 1;
+    else r->pos += (u32)k;
+}
+static void qr_ref(QR *r, u32 version, RefState *s) {
+    if (version < 3u) { qr(r, s, sizeof *s); return; }
+    u32 v[REF_WORDS];
+    u16 set = 0;
+    qr(r, &set, 2);
+    if (set >> REF_WORDS) r->bad = 1;
+    for (u32 i = 0; i < REF_WORDS; i++) v[i] = !r->bad && (set >> i & 1u) ? qr32(r) : 0u;
+    memcpy(s, v, sizeof *s);
+}
+OskResult osk_quest_save_check(const void *data, u32 size) {
+    QR r = {(const u8 *)data, size, 0, 0};
+    if (qr32(&r) != QSAVE_MAGIC) return OSK_ERR_FORMAT;
+    const u32 version = qr32(&r), total = qr32(&r);
+    if (r.bad || version < QSAVE_VERSION_MIN || total > size) return OSK_ERR_FORMAT;
+    if (version > QSAVE_VERSION) return OSK_ERR_UNSUPPORTED;
+    qr_skip(&r, 20);
+    for (u32 n = qr32(&r); n && !r.bad; n--) {
+        qr_skip(&r, 12);
+        qr_skip(&r, (u64)qr32(&r) * 4u);
+        qr_skip(&r, (u64)qr32(&r) * 8u);
+        qr_skip(&r, (u64)qr32(&r) * 8u);
+    }
+    qr_skip(&r, (u64)qr32(&r) * 8u);
+    for (u32 n = qr32(&r); n && !r.bad; n--) {
+        RefState rs;
+        qr_ref(&r, version, &rs);
+    }
+    qr_skip(&r, (u64)qr32(&r) * (version == 1u ? 16u : sizeof(KvSlot)));
+    const u32 vm_bytes = qr32(&r);
+    if (r.bad || r.pos > total || vm_bytes > total - r.pos) return OSK_ERR_FORMAT;
+    return osk_script_save_check(r.p + r.pos, vm_bytes);
+}
+
 OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
+    const OskResult whole = osk_quest_save_check(data, size); /* before anything of the running game is dropped */
+    if (whole != OSK_OK) return whole;
     QR r = {(const u8 *)data, size, 0, 0};
     if (qr32(&r) != QSAVE_MAGIC) return OSK_ERR_FORMAT;
     u32 version = qr32(&r);
@@ -2387,11 +2478,13 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
     for (int k = 0; k < 6; k++) qs->clock_written[k] = qs->clock_glob[k] >= 0 ? qs->glob_val[qs->clock_glob[k]] : 0.f;
     u32 nref = qr32(&r);
     if (!r.bad && nref <= OSK_Q_TABLE_MAX) refs_make_room(qs, nref);
+    u32 nlost = 0;
     for (u32 i = 0; i < nref && !r.bad; i++) {
         RefState rs;
-        qr(&r, &rs, sizeof rs);
-        RefState *d = osk_q_ref(qs, rs.form, 1);
+        qr_ref(&r, version, &rs);
+        RefState *d = r.bad || !rs.form ? NULL : osk_q_ref(qs, rs.form, 1);
         if (d) *d = rs;
+        else if (!r.bad) nlost++;
     }
     u32 nkv = qr32(&r);
     if (!r.bad && nkv <= OSK_Q_TABLE_MAX) kv_make_room(qs, nkv);
@@ -2407,8 +2500,9 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
             qr(&r, &s, sizeof s);
             if (!s.kind) continue;
         }
-        if (qs->kv_used * 4 < qs->kv_cap * 3) kv_insert_raw(qs, &s);
+        if (qs->kv_used * 4 >= qs->kv_cap * 3 || !kv_insert_raw(qs, &s)) nlost++;
     }
+    if (nlost) OSK_LOGE("quest: %u references or values of the save do not fit (%u, %u)", (unsigned)nlost, (unsigned)nref, (unsigned)nkv);
     u32 vm_bytes = qr32(&r);
     if (r.bad || r.pos > size || r.pos > total || vm_bytes > size - r.pos || vm_bytes > total - r.pos) return OSK_ERR_FORMAT;
     if (version >= 2) {

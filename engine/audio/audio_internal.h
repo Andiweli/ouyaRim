@@ -16,9 +16,17 @@
 #define OSK_AUDIO_DUR_CACHE 128u /* clip-duration cache entries, power of two */
 #define OSK_AUDIO_SCRATCH (OSK_AUDIO_MAX_GRAIN * 4u + 8u)
 
+/* What the audio needs of an OskPakEntry, in half the room: 33,000 entries stay in memory. */
+typedef struct OskAudioEntry {
+    u64 key;
+    u32 block; /* offset / OSK_PAK_DATA_ALIGN */
+    u32 size;
+} OskAudioEntry;
+static inline u64 osk_audio_entry_offset(const OskAudioEntry *e) { return (u64)e->block * OSK_PAK_DATA_ALIGN; }
+
 typedef struct OskAudioPak {
     OskFile file;
-    OskPakEntry *toc;
+    OskAudioEntry *toc;
     u32 count;
 } OskAudioPak;
 
@@ -189,6 +197,7 @@ typedef struct OskAudio {
     u32 rev_pos;
     u32 rev_late_d, rev_early_d;        /* tap delays in use (frames); a new room crossfades to its own */
     s32 rev_dec_q15, rev_xfeed_q15;     /* feedback and cross-feed in use, ramped to the room's over a grain */
+    u32 rev_flat;                       /* frames the ring has held nothing but one value (mixer.c) */
     u8 rev_running;                     /* 0 = skipped: the ring holds an old room's sound, clear before use */
     s32 declick[2];                     /* Q8 residual of voices cut mid-wave, decaying to 0 */
     s16 src[2][OSK_AUDIO_SCRATCH];
@@ -202,6 +211,8 @@ typedef struct OskAudio {
     atomic_int quit;
 
     atomic_uint underruns, dropped, rejected, stolen, load_errors, device_errors, grains;
+    atomic_uint healed;    /* voices and rooms the mixer found in an impossible state and started afresh */
+    atomic_uint room_lost; /* mixer: the room itself was one of them; osk_audio_update sends it again */
     atomic_uint mix_last, mix_peak, active;
     atomic_ullong mix_total;
 } OskAudio;
@@ -209,7 +220,7 @@ typedef struct OskAudio {
 extern OskAudio *osk_audio_state;
 
 int osk_audio_io_thread(void *arg);
-const OskPakEntry *osk_audio_pak_find(u64 key, OskAudioPak **pak);
+const OskAudioEntry *osk_audio_pak_find(u64 key, OskAudioPak **pak);
 /* Load time, main thread: reads a whole payload into the audio heap (16-byte aligned). NULL if absent. */
 void *osk_audio_load_blob(u64 key, u32 *size);
 void osk_audio_free_blob(void *blob);

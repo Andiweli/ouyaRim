@@ -181,7 +181,7 @@ static int q_set_active(OskScriptCall *c, void *u) {
 }
 static int q_complete(OskScriptCall *c, void *u) {
     int qi = osk_q_index(QS(u), self_form(c));
-    if (qi >= 0) QS(u)->qstate[qi].flags |= QS_COMPLETED | QS_TOUCHED, QS(u)->journal_gen++;
+    if (qi >= 0) QS(u)->qstate[qi].flags = (u16)((QS(u)->qstate[qi].flags | QS_COMPLETED | QS_TOUCHED) & ~QS_ACTIVE), QS(u)->journal_gen++;
     return done(c);
 }
 static int q_obj_displayed(OskScriptCall *c, void *u) {
@@ -434,6 +434,9 @@ static void move_ref(OskQuestSys *qs, u32 ref, u32 target, const f32 off[3], int
     u32 w = 0, cl = 0;
     if (!ref || !osk_q_ref_loc(qs, target, p, rot, &w, &cl)) return;
     for (int i = 0; i < 3; i++) p[i] += off ? off[i] : 0.f;
+    if (getenv("OSK_QUEST_TRACE"))
+        OSK_LOGI("TRACE moveto %08X -> %08X (%.0f %.0f %.0f) world %08X cell %08X", (unsigned)ref, (unsigned)target, (double)p[0], (double)p[1],
+                 (double)p[2], (unsigned)w, (unsigned)cl);
     if (ref == OSK_PLAYER_REF) {
         if (qs->cfg.hooks.player_moved) qs->cfg.hooks.player_moved(qs->cfg.hooks.user, p, match_rot ? rot[2] : 0.f, w, cl);
         memcpy(qs->player_pos, p, 12);
@@ -447,6 +450,7 @@ static void move_ref(OskQuestSys *qs, u32 ref, u32 target, const f32 off[3], int
     if (!r) return;
     f32 old_rot[3];
     if (!osk_q_ref_loc(qs, ref, NULL, old_rot, NULL, NULL)) memset(old_rot, 0, 12);
+    if (r->world != w || r->cell != cl || !(r->flags & RS_MOVED)) osk_q_bump_enable_gen(qs); /* it may leave the place it stood in */
     r->flags |= RS_MOVED;
     memcpy(r->pos, p, 12);
     memcpy(r->rot, match_rot ? rot : old_rot, 12);
@@ -467,7 +471,8 @@ static int r_move_to_editor(OskScriptCall *c, void *u) {
     RefState *r = osk_q_ref(qs, ref, 0);
     if (r) {
         const int was_loaded = osk_q_ref_loaded(qs, ref);
-        r->flags &= ~RS_MOVED;
+        osk_q_bump_enable_gen(qs);
+        r->flags = RS_PLACE_NEXT(r->flags & ~RS_MOVED); /* (as Reset: the game puts him back) */
         osk_q_cell_crossed(qs, ref, was_loaded);
     }
     return done(c);
@@ -551,10 +556,19 @@ static int r_linked_ref(OskScriptCall *c, void *u) {
     return OSK_SCRIPT_DONE;
 }
 static int r_base_object(OskScriptCall *c, void *u) { return ret_o(c, osk_q_ref_base(QS(u), sref(QS(u), c))); }
+/* Outdoors: the exterior CELL there. Its form when that cell is loaded, else a stand-in unique to the world's grid square
+ * (0xFE......): ObjectReference.IsNearPlayer compares the guest's GetParentCell with the player's, and with None for
+ * every exterior a guest in Solitude was "near" a player outside High Hrothgar (MQ302 never moved the council in). */
 static int r_parent_cell(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
     u32 cl = 0, w = 0;
-    osk_q_ref_loc(QS(u), sref(QS(u), c), NULL, NULL, &w, &cl);
-    return ret_o(c, cl);
+    f32 p[3] = {0, 0, 0};
+    if (!osk_q_ref_loc(qs, sref(qs, c), p, NULL, &w, &cl)) return ret_o(c, 0);
+    if (cl || !w) return ret_o(c, cl);
+    const u32 real = qs->wf.exterior_cell ? qs->wf.exterior_cell(qs->wf.user, w, p) : 0;
+    if (real) return ret_o(c, real);
+    const s32 gx = (s32)floorf(p[0] / 4096.f), gy = (s32)floorf(p[1] / 4096.f);
+    return ret_o(c, 0xFE000000u | ((w * 2654435761u >> 24) << 16) | ((u32)(gx & 0xFF) << 8) | (u32)(gy & 0xFF));
 }
 /* T-QUEST2: the player's location is the one the game reports (set_player_location / CLOC); NPCs: where they are
  * (osk_q_ref_location: wf.location of their cell), else their editor location (XLCN) */
@@ -642,6 +656,10 @@ static int r_activate(OskScriptCall *c, void *u) {
         else osk_script_send_event(qs->vm, osk_script_obj(f, 0), qs->n_onactivate, &who, 1);
         osk_q_alias_event(qs, f, qs->n_onactivate, &who, 1); /* the scripts of aliases holding it hear it too */
     }
+    /* What the engine itself does then is the app's: a held door lets the player through; a person, or a statue with
+     * a voice, talks to them (Esbern, whose door in the Ratway Warrens hands the player on to him, MQ202 70; Azura's shrine) */
+    const int person = f && (osk_q_form_type(qs, f) == OSK_FOURCC('A', 'C', 'H', 'R') || osk_quest_is_talking_activator(qs, f));
+    if (f && (ab(c, 1, 0) || (person && !blocked)) && qs->cb.default_activate) qs->cb.default_activate(qs->cb.user, f, aref(qs, c, 0));
     if (f && (!blocked || ab(c, 1, 0))) {
         osk_q_activate_children(qs, f); /* T-QUEST7 */
         osk_q_door_swing(qs, f);
@@ -1227,7 +1245,7 @@ static int a_start_combat(OskScriptCall *c, void *u) {
 static int a_stop_combat(OskScriptCall *c, void *u) {
     u32 f = sref(QS(u), c);
     const u32 *t = osk_q_kv(QS(u), KV_COMBAT, f, 0, 0);
-    if (f && t && *t) osk_quest_actor_combat_state(QS(u), f, 0, 0);
+    if (f && t && *t) osk_quest_actor_combat_state(QS(u), f, 0, 0), osk_quest_set_actor_state(QS(u), f, OSK_QAS_FIGHT_STOPPED, 1);
     return done(c);
 }
 /* T-QUEST8: StopCombatAlarm: nobody fights the actor any more, nor does it fight (MG02's Tolfdir) */
@@ -1386,7 +1404,15 @@ static int loc_set_cleared(OskScriptCall *c, void *u) {
 
 /* ---------------------------------------------------------------- Scene (instant mode) */
 static int sc_is_playing(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_scene_playing(QS(u), self_form(c))); }
-static int sc_stop(OskScriptCall *c, void *u) { osk_quest_scene_stop(QS(u), self_form(c)); return done(c); }
+static int sc_stop(OskScriptCall *c, void *u) {
+    if (getenv("OSK_QUEST_TRACE")) {
+        const char *cn = "";
+        u32 f = osk_script_instance_form(c->vm, c->caller, &cn);
+        OSK_LOGI("TRACE Scene.Stop on %08X by %s on %08X", (unsigned)self_form(c), cn, (unsigned)f);
+    }
+    osk_quest_scene_stop(QS(u), self_form(c));
+    return done(c);
+}
 static int sc_start(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     u32 sc = self_form(c);

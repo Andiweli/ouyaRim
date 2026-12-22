@@ -42,8 +42,18 @@ void osk_q_ref_set_container(OskQuestSys *qs, u32 ref, u32 container) {
     if (k) *k = container;
 }
 
+static u32 dropped_ref(OskQuestSys *qs, u32 base) { /* the reference the player dropped as a plain pile */
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(qs->dropped_ref); i++) {
+        const u32 ref = qs->dropped_ref[i];
+        if (!ref || osk_q_ref_base(qs, ref) != base) continue;
+        qs->dropped_ref[i] = 0;
+        return ref;
+    }
+    return 0;
+}
+
 /* a reference of `base` that `container` holds (a quest item); 0 = none */
-static u32 carried_ref(const OskQuestSys *qs, u32 container, u32 base) {
+u32 osk_q_carried_ref(const OskQuestSys *qs, u32 container, u32 base) {
     for (u32 i = 0; i < qs->kv_cap; i++) {
         u32 a;
         if (!qs->kv[i].kind || qs->kv[i].val != container || !osk_q_kv_slot_a0(&qs->kv[i], KV_INCONT, &a)) continue;
@@ -57,7 +67,7 @@ static u32 carried_ref(const OskQuestSys *qs, u32 container, u32 base) {
  * looked up (KV_INCONT). Returns the reference that got the events (0: only the actor's). */
 u32 osk_quest_item_equipped(OskQuestSys *qs, u32 actor, u32 base, u32 ref) {
     if (!qs || !actor || !base) return 0;
-    if (!ref) ref = carried_ref(qs, actor, base);
+    if (!ref) ref = osk_q_carried_ref(qs, actor, base);
     u32 *k = osk_q_kv(qs, KV_EQUIP, actor, base, 1); /* (the game's inventory knows better: OskQuestItemFns.equipped) */
     if (k) *k = 1u;
     osk_quest_object_equipped(qs, actor, base, ref, 0);
@@ -274,7 +284,7 @@ void osk_q_item_move(OskQuestSys *qs, u32 item, s32 count, u32 from, u32 to) {
     if (ref && !from) from = osk_q_ref_container(qs, ref);
     if (ref && from == to && to) return; /* it is there already */
     if (!ref && from && to && base) { /* the reference of it in there goes along (a quest's item) */
-        ref = carried_ref(qs, from, base);
+        ref = osk_q_carried_ref(qs, from, base);
         if (ref) osk_q_ref_set_container(qs, ref, to);
     }
     if (from && from != to) osk_q_item_add(qs, from, base, -count);
@@ -286,12 +296,19 @@ void osk_q_item_move(OskQuestSys *qs, u32 item, s32 count, u32 from, u32 to) {
 void osk_quest_item_given(OskQuestSys *qs, u32 base, s32 count, u32 container) {
     if (qs && base && container && count > 0) osk_q_item_move(qs, base, count, OSK_PLAYER_REF, container);
 }
+void osk_quest_item_stored(OskQuestSys *qs, u32 base, s32 count, u32 container) {
+    if (!qs || !base || !container || count <= 0) return;
+    const u32 ref = osk_q_carried_ref(qs, OSK_PLAYER_REF, base);
+    if (ref) osk_q_ref_set_container(qs, ref, container);
+    item_moved_events(qs, ref, base, count, OSK_PLAYER_REF, container);
+}
 u32 osk_quest_item_taken(OskQuestSys *qs, u32 ref, u32 base, s32 count, u32 container, s32 acquire_type) {
     if (!qs || !base) return 0;
+    if (!ref && !container) ref = dropped_ref(qs, base);
     /* T-QUEST8: taken out of a container by its base form (the loot screen knows no references). A quest's own item in
      * there (an alias created in it, an item a script put there) is that reference. Any other item whose base has scripts
      * gets a reference now, as the game gives scripted items one: OnContainerChanged runs (the Glenmoril witches' heads). */
-    if (!ref && container) ref = carried_ref(qs, container, base);
+    if (!ref && container) ref = osk_q_carried_ref(qs, container, base);
     if (!ref && qs->bind && base != 0xFu) {
         const OskScrBindForm *bf = osk_script_bindings_find(qs->bind, base);
         if (bf && bf->attach_count) ref = osk_q_place(qs, base, OSK_PLAYER_REF);
@@ -314,6 +331,26 @@ u32 osk_quest_item_taken(OskQuestSys *qs, u32 ref, u32 base, s32 count, u32 cont
     item_event(qs, OSK_PLAYER_REF, "onitemadded", base, count, ref, container);
     qs->q3.items_taken++;
     return osk_quest_item_acquired(qs, base, count, 0, container, acquire_type);
+}
+void osk_quest_item_left(OskQuestSys *qs, u32 base, s32 count, u32 container) {
+    if (!qs || !base || count <= 0) return;
+    const u32 ref = osk_q_carried_ref(qs, OSK_PLAYER_REF, base);
+    if (ref) osk_q_ref_set_container(qs, ref, container);
+    if (ref && !container) qs->dropped_ref[qs->ndropped_ref++ % OSK_ARRAY_COUNT(qs->dropped_ref)] = ref;
+    item_moved_events(qs, ref, base, count, OSK_PLAYER_REF, container);
+    if (!container) osk_quest_story_item_removed(qs, OSK_PLAYER_REF, ref, 0, base, 4);
+}
+int osk_quest_item_is_quest_object(OskQuestSys *qs, u32 container, u32 base) {
+    for (u32 qi = 0; qs && container && base && qi < qs->nquest; qi++) {
+        if (!(qs->qstate[qi].flags & QS_RUNNING)) continue;
+        const OskRecQust *q = &qs->qrows[qi];
+        const OskRecQuestAlias *al = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
+        for (u32 i = 0; al && i < q->aliases.count; i++) {
+            const u32 ref = al[i].kind == OSK_QALIAS_REF && al[i].flags & OSK_QALIAS_F_QUEST_OBJECT ? qs->alias_fill[q->aliases.first + i] : 0;
+            if (ref && osk_q_ref_container(qs, ref) == container && osk_q_ref_base(qs, ref) == base) return 1;
+        }
+    }
+    return 0;
 }
 
 void osk_quest_q3_stats(const OskQuestSys *qs, OskQuestQ3Stats *out) { *out = qs->q3; }
@@ -554,8 +591,9 @@ static int resolve_target(OskQuestSys *qs, const OskRecQust *q, s32 alias_id, in
         if (fill == OSK_PLAYER_REF) return 0;
         u32 cont = osk_q_ref_container(qs, fill); /* T-QUEST4: an item in a container: the marker is on the container */
         if (cont == OSK_PLAYER_REF) return 0;     /* the player has it */
+        /* a disabled target keeps its marker, as in Skyrim (MQ105Ustengrav's "Retrieve the Horn" points at the
+         * horn activator, which stays disabled for good: without it the quest had no marker at all) */
         if (cont) { t->container = cont; fill = cont; }
-        else if (osk_quest_ref_disabled(qs, fill)) return 0;
         const RefState *r = osk_q_ref(qs, fill, 0);
         if (r && (r->flags & (RS_DEAD | RS_DELETED)) && !(al->flags & OSK_QALIAS_F_ALLOW_DISABLED)) {
             /* Skyrim still points at bodies; keep dead actors (loot quests), drop deleted refs */
@@ -584,7 +622,7 @@ static int resolve_target(OskQuestSys *qs, const OskRecQust *q, s32 alias_id, in
     return 1;
 }
 
-u32 osk_quest_objective_targets(OskQuestSys *qs, u32 quest, u32 index, OskQuestTarget *out, u32 cap) {
+static u32 objective_targets(OskQuestSys *qs, u32 quest, u32 index, int hidden, OskQuestTarget *out, u32 cap) {
     const OskRecQust *q = qrow(qs, quest);
     const OskRecQuestObjective *o = q ? objective(qs, q, index) : NULL;
     if (!o || !cap) return 0;
@@ -597,7 +635,7 @@ u32 osk_quest_objective_targets(OskQuestSys *qs, u32 quest, u32 index, OskQuestT
         if (ti >= q->targets.count) break;
         /* QSTA target conditions (CTDA after QSTA), run on the target ref */
         int pass = 1;
-        for (u32 c = 0; tc && c < qc->targets.count; c++)
+        for (u32 c = 0; !hidden && tc && c < qc->targets.count; c++)
             if (tc[c].objective == index && tc[c].target == k) {
                 u32 subj = osk_quest_alias_ref(qs, quest, (u32)tg[ti].alias);
                 OskCondCtx ctx = {quest, subj, OSK_PLAYER_REF, NULL, 0, 0, 0, NULL};
@@ -614,6 +652,31 @@ u32 osk_quest_objective_targets(OskQuestSys *qs, u32 quest, u32 index, OskQuestT
     return n;
 }
 
+u32 osk_quest_objective_targets(OskQuestSys *qs, u32 quest, u32 index, OskQuestTarget *out, u32 cap) {
+    return objective_targets(qs, quest, index, 0, out, cap);
+}
+u32 osk_quest_objective_targets_hidden(OskQuestSys *qs, u32 quest, u32 index, OskQuestTarget *out, u32 cap) {
+    return objective_targets(qs, quest, index, 1, out, cap);
+}
+
+u32 osk_quest_alias_targets(OskQuestSys *qs, u32 quest, int (*want)(void *user, u32 ref), void *user, OskQuestTarget *out, u32 cap) {
+    const OskRecQust *q = qrow(qs, quest);
+    if (!q || !out || !cap) return 0;
+    const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
+    u32 n = 0;
+    osk_q_route_budget(1);
+    for (u32 i = 0; i < q->aliases.count && n < cap; i++) {
+        const u32 fill = qs->alias_fill[q->aliases.first + i];
+        if (a[i].kind == OSK_QALIAS_LOC || !fill || fill == OSK_PLAYER_REF || (want && !want(user, fill))) continue;
+        OskQuestTarget *t = &out[n];
+        memset(t, 0, sizeof *t);
+        t->quest = quest;
+        if (resolve_target(qs, q, (s32)a[i].id, 0, t) && t->alias_ref == fill) n++;
+    }
+    osk_q_route_budget(~0u);
+    return n;
+}
+
 u32 osk_quest_active_targets(OskQuestSys *qs, OskQuestTarget *out, u32 cap) {
     u32 hud_quest = 0;
     char tmp[8];
@@ -623,7 +686,9 @@ u32 osk_quest_active_targets(OskQuestSys *qs, OskQuestTarget *out, u32 cap) {
     osk_q_open_objectives(qs);
     if (!qs->nopen) return 0;
     osk_q_route_budget(1);
-    for (u32 qi = 0; qi < qs->nquest && !marked; qi++) marked = (qs->qstate[qi].flags & (QS_RUNNING | QS_ACTIVE)) == (QS_RUNNING | QS_ACTIVE);
+    /* (a completed quest that still runs is no longer tracked: it used to hide every other quest's markers) */
+    for (u32 qi = 0; qi < qs->nquest && !marked; qi++)
+        marked = (qs->qstate[qi].flags & (QS_RUNNING | QS_ACTIVE | QS_COMPLETED | QS_FAILED)) == (QS_RUNNING | QS_ACTIVE);
     for (int pass = 0; pass < 2 && n < cap; pass++) {
         for (u32 e = 0; e < qs->nopen && n < cap; e++) {
             u32 qi = qs->open[e].qi, quest = qs->qkeys[qi];

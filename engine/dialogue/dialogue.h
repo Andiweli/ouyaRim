@@ -83,6 +83,7 @@ typedef struct OskDialogueView {
     const char *choices[OSK_DIALOGUE_MAX_CHOICES];
     u32 choice_topic[OSK_DIALOGUE_MAX_CHOICES];
     u8 choice_new[OSK_DIALOGUE_MAX_CHOICES]; /* not heard yet */
+    u8 choice_script[OSK_DIALOGUE_MAX_CHOICES]; /* the line it leads to runs a script ("I'm ready." sets MQ301 120; "Not quite yet." does not) */
     u32 turn;                    /* counts up with every line and every list of choices */
     int selected;
     /* subtitle of a scene line (shown while no conversation is active) */
@@ -179,6 +180,8 @@ u32 osk_dialogue_pick_info(u32 topic, u32 speaker);          /* first passing IN
 u64 osk_dialogue_voice_key(u32 info, u32 response_number, u32 speaker, char *path_out, u32 cap);
 u32 osk_dialogue_voice_type(u32 speaker);                      /* VTYP used for the speaker's voice files */
 u32 osk_dialogue_list_topics(u32 speaker, u32 *topics, u32 cap); /* available top-level topics */
+u32 osk_dialogue_topic_quest(u32 topic);                        /* the quest a topic belongs to, or 0 */
+u32 osk_dialogue_quest_topic(u32 speaker, u32 quest);           /* a top-level topic of quest with an unheard line, or 0 */
 /* Is `topic` (answered with `info`) a speech check for `speaker`? Returns its OSK_QSPEECH_* kind. */
 int osk_dialogue_check(u32 topic, u32 info, u32 speaker, OskDialogueCheck *out);
 

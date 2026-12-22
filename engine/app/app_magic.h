@@ -115,6 +115,7 @@ void app_magic_shutdown(void);
 int app_magic_cast_now(u32 spell, const f32 pos[3]); /* the player's spell takes effect at pos (tests, console): effects applied */
 int app_magic_learn(u32 spell);   /* T-QUEST8: a script taught the player a spell: it joins the magic menu */
 int app_magic_unlearn(u32 spell); /* Actor.RemoveSpell / chargen race change: removes a known spell */
+int app_magic_equip_shout(u32 shout); /* into the voice slot when the player can shout it (tests: the main-quest run); 1 = it is there */
 void app_magic_set_race(u32 race); /* updates racial resistances, powers, abilities, and racial starting spell */
 void app_magic_new_game(u32 race); /* resets known/equipped spells to NPC_ Player + race starting spells */
 int app_magic_autoplay(void); /* automagic.txt present */
@@ -160,6 +161,7 @@ f32 app_magic_player_regen_av(s32 skyrim_av);
 f32 app_magic_av_bonus_own(s32 skyrim_av);
 f32 app_magic_time_scale(void);
 int app_magic_has_status(u32 target, u8 archetype);
+int app_magic_player_hurting(void); /* something is eating at the player's health (fire, poison) */
 void app_magic_break_invisibility(u32 target);
 /* ---- live effects per actor (ref 0 or 0x14 = the player, whose abilities count too) ---- */
 int app_magic_actor_has_effect(u32 ref, u32 mgef);      /* HasMagicEffect */

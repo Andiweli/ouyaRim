@@ -284,6 +284,18 @@ static void test_sparks(void) {
     run(1.0f);
     CHECK(g_av[1].cur[0] < 92.5f && g_av[1].cur[0] > 89.f);
     NEAR(100.f - g_av[1].cur[1], 100.f - g_av[1].cur[0], 0.01f); /* magicka damaged by the same amount (weight 1) */
+    /* on Legendary they lose a quarter of the health, and as much magicka as ever (TESV.exe FUN_006704b0) */
+    const f32 hp = 100.f - g_av[1].cur[0], mp = 100.f - g_av[1].cur[1];
+    OskCombatGmst cg;
+    osk_combat_gmst_defaults(&cg);
+    osk_combat_set_difficulty(OSK_DIFF_LEGENDARY, &cg);
+    setup();
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_RIGHT, &s);
+    g_in.held[1] = 1;
+    run(1.0f);
+    NEAR(100.f - g_av[1].cur[0], hp * 0.25f, 0.02f);
+    NEAR(100.f - g_av[1].cur[1], mp, 0.02f);
+    osk_combat_set_difficulty(OSK_DIFF_ADEPT, &cg);
 }
 
 static void test_firebolt(void) {
@@ -448,8 +460,10 @@ static void test_shout(void) {
     CHECK(g_m.shouts == 1 && g_m.st.fizzles == 1);
     run(15.f);
     CHECK(g_m.shout_cooldown == 0.f);
-    g_in.shout_held = 1; /* hold 1.2 s: full shout fires by itself */
-    run(1.3f);
+    g_in.shout_held = 1; /* fShoutTime2: held 0.9 s the full shout goes off by itself */
+    run(0.8f);
+    CHECK(g_m.shouts == 1);
+    run(0.2f);
     CHECK(g_m.shouts == 2 && g_m.shout_level_last == 3);
     NEAR(g_m.shout_cooldown, 45.f - 0.1f, 0.2f);
     g_in.shout_held = 0;
@@ -462,7 +476,20 @@ static void test_shout(void) {
     run(1.5f);
     g_in.shout_held = 0;
     run(1.f / 30.f);
-    CHECK(g_m.shout_level_last == 1);
+    CHECK(g_m.shouts == 1 && g_m.shout_level_last == 1);
+    /* held or let go, by the words known: when it goes off and with how many */
+    static const struct { u32 known; f32 hold; u32 while_held, words; } K[] = {
+        {3, 0.15f, 0, 1}, {3, 0.3f, 0, 2}, {3, 0.8f, 0, 2}, {3, 1.f, 1, 3}, {2, 0.15f, 0, 1}, {2, 0.3f, 0, 2}, {2, 1.f, 1, 2}, {1, 0.15f, 0, 1}, {1, 0.3f, 1, 1}};
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(K); i++) {
+        setup();
+        osk_magic_set_shout(&g_m, &sh, K[i].known);
+        g_in.shout_held = 1;
+        run(K[i].hold);
+        CHECK(g_m.shouts == K[i].while_held);
+        g_in.shout_held = 0;
+        run(1.f / 30.f);
+        CHECK(g_m.shouts == 1 && g_m.shout_level_last == K[i].words);
+    }
 }
 
 /* T-QUEST5: OnSpellCast / OnMagicEffectApply hooks: one cast per shout (the level's spell), one effect event per

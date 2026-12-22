@@ -112,12 +112,19 @@ f32 osk_app_actor_lod_px(void); /* T-ACTORLOD: actor_lod.txt / OSK_ACTOR_LOD, 0 
 OskResult osk_app_init(const OskAppConfig *cfg);
 /* One frame of simulation + visibility. dt in seconds (clamped). */
 void osk_app_set_bot(int on); /* a test player follows the quest markers */
+/* main-quest run (OSK_BOT=mq): 0 off, 1 playing, 2 the main quest is complete; the main quest the player is on (editor id) */
+int osk_app_mq_state(void);
+u32 osk_app_mq_nearly_stuck(void);
+const char *osk_app_mq_quest(void);
+int osk_app_mq_stage(void); /* that quest's stage, -1 none */
+int osk_app_mq_stage_of(const char *edid, u32 n); /* a main quest's stage by its name's first n letters, -1 none */
 /* Test aid (issue #18): every `every` seconds, and when the actor `ref` (a dragon) lands or shouts, the view goes to it for
  * long enough to take a picture: from a place in the open near it, or every other time with the player's own eyes if he can
  * see it. osk_app_watch_due is 1 in the one frame to take it. The player himself does not turn. ref 0: off. */
 void osk_app_watch(u32 ref, f32 every);
 int osk_app_watch_due(void);
 const OskAppFrame *osk_app_frame(const OskInput *input, f32 dt);
+void osk_app_undrawn(int on); /* the next frames are not drawn: the lists of what to draw stay empty (a test run in fast forward) */
 /* Instead of osk_app_frame while the map screen is up (the game is paused): the map's world seen from `eye`, in the
  * original's map weather. view and draws only; NULL until it has loaded. */
 const OskAppFrame *osk_app_map_frame(u32 world_form_id, const f32 eye[3], f32 yaw, f32 pitch);
@@ -135,6 +142,7 @@ void osk_app_set_route_active(int on); /* suppresses background quest player Mov
 /* C2: out = eye adaptation exposure k, the last measured screen luma (-1 = none: the host estimates), point lights in view,
  * the adapted luminances Avg.x and Avg.y, the measured scene luminance before the grade */
 void osk_app_exposure_probe(f32 out[6]);
+void osk_app_eye_settle(void); /* the eye is adapted to the next pictures at once, as after a load (benchmark routes) */
 /* Fixed free camera at an eye position (capture mode, W2): yaw/pitch in radians, osk-view convention. */
 void osk_app_set_camera(const f32 pos[3], f32 yaw, f32 pitch);
 /* T-CHARGEN: the player's look (race, sex, face, name; engine/chargen). Set = morph + upload the head and race skin
@@ -166,6 +174,7 @@ void osk_app_race_menu_camera(int on);
 /* Race menu requests: anything (New Game, Settings > Character, a quest's Game.ShowRaceMenu) asks; the platform app
  * takes the request, shows engine/ui/racemenu and reports the close. No-ops without chargen data. */
 void osk_app_request_race_menu(int new_game);
+int osk_app_race_menu_requested(void); /* a request waits for osk_app_take_race_menu_request */
 int osk_app_take_race_menu_request(int *new_game);
 void osk_app_race_menu_closed(void);
 int osk_app_race_menu_open(void);
@@ -188,6 +197,7 @@ int osk_app_activate(void);
 /* Travel to a location through the loading state (fade, stream, place): interior_cell != 0 opens that
  * interior, else the exterior world `world_form_id` (0 = the current/default world). */
 OskResult osk_app_travel(u32 world_form_id, u32 interior_cell, const f32 pos[3], f32 heading);
+void osk_app_arrival_hold(const f32 pos[3]); /* the automatic doors in reach of pos wait until the player has gone from it */
 /* Short multi-line HUD text (stats), valid until the next call. */
 const char *osk_app_hud_text(void);
 /* T-NEWGAME: a truly new game. Quests (and dialogue) are re-initialised from scratch (start-game quests queued again);
@@ -251,10 +261,17 @@ typedef struct OskAppOptions {
     int crosshair, floating_markers;
     f32 hud_scale, subtitle_scale; /* issue #4: 1 = the original's size (0 = 1) */
     int autosave_rest, autosave_wait, autosave_travel, autosave_character;
+    int autosave_minutes; /* between two saves on opening the character menus */
     f32 fade_actor, fade_item, fade_object;
 } OskAppOptions;
 void osk_app_apply_options(const OskAppOptions *o);
 u32 osk_app_dragon_souls(void);
+/* Static collision: instances in the collision world; mesh table entries in use, payloads waiting or loading, entries
+ * reclaimed so far, inserts refused for a full table (tests). */
+u32 osk_app_static_collision(u32 *table_used, u32 *pending, u32 *reclaimed, u32 *table_full);
+/* What the player bumps into and stands on (tests: tests/world_sweep.cpp looks for holes and blocked ways). */
+struct OskCollisionWorld;
+const struct OskCollisionWorld *osk_app_collision(void);
 int osk_app_overencumbered(void);
 u32 osk_app_player_race(void);
 int osk_app_player_in_faction(u32 faction);
@@ -268,11 +285,20 @@ typedef struct OskAppCombatInfo {
     u32 weapon_drawn, dead, in_combat;
     u32 npc_hits, kills, hits_taken, combatants;
     u32 autoplay;              /* autocombat capture mode (autocombat.txt / OSK_AUTOCOMBAT) */
+    u32 enemy_bar;             /* whose health bar is on the screen, 0 nobody's */
+    f32 last_blow;             /* what the player's last hit took */
 } OskAppCombatInfo;
 const OskAppCombatInfo *osk_app_combat_info(void);
 void osk_app_hud_messages(f32 dt, struct OskHudList *o); /* the HUD's messages alone, over a menu */
 void osk_app_message(const char *text); /* a line at the HUD's top left */
+/* Why the player cannot fast travel, or wait (sleep: go to bed), now: Skyrim's words, NULL = they can. */
+const char *osk_app_no_travel(void);
+const char *osk_app_no_rest(int sleep);
+/* Called with OSK_AUTOSAVE_TRAVEL before a fast travel leaves: 1 = saved (or not wanted), 0 = save on arrival instead. */
+void osk_app_set_save_now(int (*fn)(int reason));
 /* M1 magic menu: opened from the tween or SELECT+SQUARE (main_vita); while open it owns the pad. */
+/* The i-th creature the player has conjured and that is still there: its spell and the seconds left. 0 = no more. */
+int osk_app_player_summon(u32 i, u32 *spell, f32 *left);
 void osk_app_magic_menu(void);
 int osk_app_magic_menu_open(void);
 struct OskUiMagic;
@@ -297,6 +323,8 @@ void osk_app_hour_passes(int sleeping, int first, int last);
 /* The transfer screen moved an item from a container/corpse into the player inventory: fires the quest 'AIPL'
  * story event (acquire type 1 steal / 0 container) and logs it. */
 void osk_app_item_acquired(u32 form, s32 count, u32 container_ref, int stolen);
+/* ... or out of it into the container: the quests that wait for it there are told. */
+void osk_app_item_stored(u32 form, s32 count, u32 container_ref);
 /* Turns the autoloot capture script on (as <data_root>autoloot.txt does; osk-sim --autoloot). */
 void osk_app_items_autoloot(int on);
 typedef struct OskAppItemInfo {

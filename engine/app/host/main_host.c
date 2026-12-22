@@ -29,12 +29,22 @@
  *   --people LEVELS FILE   who every placed actor is at these player levels (1,12,35), as CSV: level, ref, ACHR.npc, dressed,
  *                 base, entry, traits, stats, inventory, name source, its level, name, weapon, shield, ammunition, slots,
  *                 worn ARMAs, loot; then exits
+ * OSK_REACH="PLACE X Y Z GX GY GZ [doors]": could a player with a controller get from there to there? (host/reach.h)
+ * OSK_PACE=FILE: where everybody walks and who sends them there, ten times a second (host/pace.h, scripts/pace_report.py).
+ * OSK_SOAK="DIR [every=S burst=N health=S seed=N]": random saves and loads, compared, and memory lines (host/soak.h).
  * Benchmark routes: OSK_ROUTE=file [OSK_ROUTE_OUT=dir] [OSK_ROUTE_ONLY=name] osk-sim ... (route.h,
  * scripts/bench_slice.sh); the run then lasts until the routes finish.
  * Timings are HOST numbers (Mac), not Vita. */
+#include "app/app_saves.h"
+#include "dialogue/dialogue.h"
+#include "app/host/pace.h"
+#include "app/host/reach.h"
+#include "app/host/soak.h"
 #include "app/host/ui_shots.h"
 #include "app/app.h"
 #include "app/app_magic.h"
+#include "ui/ui.h"
+#include "ui/menu_art.h"
 #include "game/player_body.h"
 #include "ui/ui_console.h"
 #include "app/people.h"
@@ -63,6 +73,8 @@
 #include "mock_submit.h"
 #include "occ_oracle.h"
 #include "vcache_stats.h"
+#include "offview_stats.h"
+#include "gfx/gxmcheck/gxc_sim.h"
 #include "world/world.h"
 #include "asset/pak.h"
 
@@ -140,10 +152,21 @@ static f32 g_frame_dt = 1.f / 30.f; /* T-M3: the quality profile's frame time (O
 
 static f32 dist2d(const f32 *a, const f32 *b) { return sqrtf((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1])); }
 
+/* The map's places are discovered by walking near them, as on the Vita (main_vita.c): quest conditions read them
+ * (GetMapMarkerVisible: MQ105 points at High Hrothgar once Ivarstead is discovered) and saves carry them. */
+static void map_tick(const OskAppFrame *F) {
+    if (F && !osk_app_is_paused()) osk_ui_map_update(F->player_pos, F->location_form, (int)F->interior);
+}
+static void map_extra(void *user, OskSaveWriter *w) {
+    (void)user;
+    osk_ui_map_write_chunk(w);
+}
+
 static const OskAppFrame *step(const OskInput *in, int realtime) {
     u64 fs = osk_time_us();
     osk_prof_frame_begin();
     const OskAppFrame *F = osk_app_frame(in, 1.f / 30.f);
+    map_tick(F);
     osk_prof_frame_end();
     if (realtime) {
         u64 el = osk_time_us() - fs;
@@ -351,7 +374,7 @@ static u32 save_now(void) {
     m.label = "OSK-SIM";
     m.save_index = 1;
     u64 t0 = osk_time_us();
-    u32 n = osk_app_save_state(g_save_buf, SAVE_CAP, &m, NULL, NULL);
+    u32 n = osk_app_save_state(g_save_buf, SAVE_CAP, &m, map_extra, NULL);
     printf("HOST: serialise %u bytes in %.3f ms (game thread)\n", n, (double)(osk_time_us() - t0) / 1000.0);
     return n;
 }
@@ -377,6 +400,8 @@ static int load_file(const char *path, int realtime) {
     osk_app_pause(1);
     OskResult r = osk_app_load_state(g_save_buf, (u32)n);
     if (r != OSK_OK) { fprintf(stderr, "load state rejected (%d)\n", (int)r); osk_app_pause(0); return 1; }
+    OskSaveImage img;
+    if (osk_save_parse(g_save_buf, (u32)n, &img) == OSK_OK) osk_ui_map_read_chunk(&img);
     const OskAppFrame *F = finish_load(realtime);
     osk_app_pause(0);
     StateDigest d;
@@ -640,6 +665,10 @@ static int save_test(const char *dir, int realtime, int frames) {
     return fails ? 1 : 0;
 }
 
+static u32 soak_save(u8 **image) { *image = g_save_buf; return save_now(); }
+static const OskAppFrame *reach_step(void) { const OskInput none = {0}; return step(&none, 0); }
+static int soak_load(const char *path) { return load_file(path, 0); }
+
 /* OSK_SIM_SCRIPT=<file>: a played scene without a player at the stick, one step a line, done in order:
  *   stage Q S        waits until quest Q (hex) has reached stage S      wait T        waits T seconds
  *   set Q S          sets a stage                                       tp X Y Z H    puts the player there (same space)
@@ -889,6 +918,7 @@ int main(int argc, char **argv) {
             travel_h = (f32)atof(argv[++i]);
         }
     }
+    if (getenv("OSK_BOT")) still = 1; /* the test player walks by himself: no pushed stick */
     if (do_probe && !probe_interior && !have_xy) { /* spawn in the middle of the probed box */
         x = 0.5f * (probe[0] + probe[2]); y = 0.5f * (probe[1] + probe[3]); have_xy = 1;
     }
@@ -963,9 +993,12 @@ int main(int argc, char **argv) {
     osk_route_set_quality(q.name, q.frame_budget_ms, q.frame_dt);
     mock_submit_set_quality(q.mesh_lod_px, q.gov_budget_ms, q.gov_base_ms, q.gov_max_px, q.gov_lod_max);
     g_frame_dt = q.frame_dt;
+    if (gxs_init(&cfg, &q)) return 1; /* osk-sim-gxm: the real renderer, checked (engine/gfx/gxmcheck) */
     if (osk_app_init(&cfg) != OSK_OK) { fprintf(stderr, "init failed\n"); return save_test_dir ? 77 : 1; } /* 77 = ctest skip */
+    osk_ui_map_load(data);
     if (people_levels) return people_census(people_levels, people_file);
     mock_submit_set_actor_lod(osk_app_actor_lod_px());
+    gxs_start(data);
 
     g_save_buf = (u8 *)malloc(SAVE_CAP);
     if (save_test_dir) {
@@ -1003,6 +1036,9 @@ int main(int argc, char **argv) {
     f32 race_open_t = 0.f;
     int sim_rm_open = 0;
 
+    if (getenv("OSK_REACH")) return reach_run(getenv("OSK_REACH"), reach_step);
+    const SoakHost soak = {soak_save, soak_load};
+    soak_init(&soak);
     u64 t0 = osk_time_us();
     u32 max_draws = 0, sum_draws = 0;
     MockSubmitStats ms_last = {0};
@@ -1022,6 +1058,44 @@ int main(int argc, char **argv) {
     /* T-WORLD summary: peaks over the run */
     u32 pk_res[3] = {0, 0, 0}, pk_cell_heap = 0, pk_incomplete_ms = 0, pk_lod_active = 0, first_complete_ms = 0, stall_frames = 0;
     for (int f = 0; f < frames || route == OSK_ROUTE_RUNNING; f++) {
+        { /* main-quest run: OSK_MQ_SAVES=DIR keeps a save at the start of every main quest (DIR/MQ105.sav), to go back to */
+            static char mq_was[32];
+            const char *dir = osk_app_mq_state() == 1 ? getenv("OSK_MQ_SAVES") : NULL;
+            if (dir && strcmp(osk_app_mq_quest(), mq_was) && strcmp(osk_app_mq_quest(), "-")) {
+                char path[512];
+                snprintf(mq_was, sizeof mq_was, "%s", osk_app_mq_quest());
+                snprintf(path, sizeof path, "%s/%s.sav", dir, mq_was);
+                const u32 n = save_now();
+                printf("HOST: mq save %s: %s\n", path, n && osk_save_write_file(path, g_save_buf, n) == OSK_OK ? "ok" : "FAILED");
+            }
+            static int at_done; /* OSK_MQ_SAVE_AT=MQ206:10: one more save once that stage is reached (DIR/MQ206_10.sav) */
+            const char *at = dir && !at_done ? getenv("OSK_MQ_SAVE_AT") : NULL;
+            const char *colon = at ? strchr(at, ':') : NULL;
+            if (colon && osk_app_mq_stage_of(at, (u32)(colon - at)) >= atoi(colon + 1)) {
+                char path[512];
+                at_done = 1;
+                snprintf(path, sizeof path, "%s/%.*s_%s.sav", dir, (int)(colon - at), at, colon + 1);
+                const u32 n = save_now();
+                printf("HOST: mq save %s: %s\n", path, n && osk_save_write_file(path, g_save_buf, n) == OSK_OK ? "ok" : "FAILED");
+            }
+            static int every, since, nth; /* OSK_MQ_SAVE_EVERY=1350: and one every so many frames, where a player could (DIR/mid/MQ206_003.sav) */
+            if (!every) every = getenv("OSK_MQ_SAVE_EVERY") ? atoi(getenv("OSK_MQ_SAVE_EVERY")) : -1;
+            if (dir && every > 0 && ++since >= every && osk_app_save_settled() && osk_app_saves_allowed() && !osk_dialogue_active() && F && F->transition == OSK_APP_TRANSITION_NONE) {
+                char path[512];
+                since = 0;
+                snprintf(path, sizeof path, "%s/mid/%s_%03d.sav", dir, osk_app_mq_quest(), ++nth);
+                const u32 n = save_now();
+                printf("HOST: mq save %s: %s\n", path, n && osk_save_write_file(path, g_save_buf, n) == OSK_OK ? "ok" : "FAILED");
+            }
+            static u32 nearly;
+            if (dir && osk_app_mq_nearly_stuck() != nearly) { /* 30 s before a STUCK: DIR/stuck_<n>_<quest>.sav */
+                char path[512];
+                nearly = osk_app_mq_nearly_stuck();
+                snprintf(path, sizeof path, "%s/stuck_%u_%s.sav", dir, (unsigned)nearly, osk_app_mq_quest());
+                const u32 n = save_now();
+                printf("HOST: mq save %s: %s\n", path, n && osk_save_write_file(path, g_save_buf, n) == OSK_OK ? "ok" : "FAILED");
+            }
+        }
         OskInput in = {0};
         in.ly = still ? 0.f : 1.0f;         /* push forward */
         for (int k = 0; k < nact; k++)
@@ -1061,7 +1135,21 @@ int main(int argc, char **argv) {
             }
         }
         if (s_script_walks) in.ly = 1.f;
+        const u64 frame_t = osk_time_us();
+        static int ffwd = -1; /* OSK_FFWD=N: N - 1 frames nobody sees before each, as the Vita's ffwd.txt does */
+        if (ffwd < 0) ffwd = getenv("OSK_FFWD") ? atoi(getenv("OSK_FFWD")) : 1;
+        for (int k = 1; k < ffwd && F && F->transition == OSK_APP_TRANSITION_NONE && !osk_app_is_paused(); k++) {
+            OskInput again = in;
+            again.pressed = 0;
+            osk_app_undrawn(1);
+            F = osk_app_frame(&again, dt);
+            osk_app_undrawn(0);
+        }
         F = osk_app_frame(&in, dt);
+        if (ffwd > 1 && f % 60 == 59) printf("ffwd: picture %d, %u refs fading\n", f, (unsigned)osk_world_stats()->refs_fading);
+        map_tick(F);
+        soak_frame(F, dt, (u32)(osk_time_us() - frame_t));
+        pace_frame((u32)f, dt);
         if (sim_script(F, dt)) break;
         hgp_frame(); /* T-VMEM */
         osk_prof_frame_end();
@@ -1184,8 +1272,10 @@ int main(int argc, char **argv) {
         if (F->draws.count > max_draws) max_draws = F->draws.count;
         sum_draws += F->draws.count;
         vcs_frame(&F->view);
+        offview_frame(&F->view);
         mock_submit_set_view(&F->view);
         mock_submit_frame(&F->draws, &ms_last);
+        gxs_frame(F, (u32)f);
         osk_route_set_host_submit(ms_last.draws, ms_last.triangles, &ms_last.gov); /* T-SPIKE route columns */
         osk_route_set_host_blocks(ms_last.blk_builds, ms_last.inst_draws, ms_last.inst_items); /* T-V3b / T-M2 */
         osk_route_set_host_gpu_kb(hgp_used_kb()); /* T-VMEM */
@@ -1293,6 +1383,7 @@ int main(int argc, char **argv) {
                (double)osk_app_actor_lod_px(), osk_res_stats()->actor_lod_meshes, osk_res_stats()->actor_lod_bytes / 1048576.0,
                osk_res_stats()->actor_lod_rejected);
     hgp_report();
+    soak_report();
     { /* T-GLITCH3: sun enclosure (last frame) */
         const OskDrawList *dl = F ? &F->draws : NULL;
         u32 shaded = 0;
@@ -1355,5 +1446,5 @@ int main(int argc, char **argv) {
     }
     osk_app_shutdown();
     free(g_save_buf);
-    return 0;
+    return gxs_finish();
 }

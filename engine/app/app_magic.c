@@ -819,6 +819,14 @@ static void power_equip(u32 form) {
     osk_magic_set_shout(&M.m, &M.power, 1);
 }
 static void shout_equip(int event) { shout_equip_i(M.cur_shout >= 0 ? M.cur_shout : 0, event); }
+int app_magic_equip_shout(u32 form) {
+    for (int i = 0; i < MAX_SHOUTS; i++)
+        if (M.shout_ok[i] && M.shouts[i].form_id == form) {
+            if (M.cur_shout != i) shout_equip_i(i, 1);
+            return M.cur_shout == i;
+        }
+    return 0;
+}
 static void h_skill(void *user, s16 skill_av, f32 base_xp) {
     (void)user;
     int k = skill_av - OSK_AVI_ALTERATION;
@@ -1408,6 +1416,13 @@ f32 app_magic_time_scale(void) {
 int app_magic_has_status(u32 target, u8 archetype) {
     return M.ok ? osk_magic_has_status(&M.m, target, archetype) : 0;
 }
+int app_magic_player_hurting(void) {
+    for (u32 i = 0; M.ok && i < OSK_MAGIC_MAX_ACTIVE; i++) {
+        const OskMagicActive *a = &M.m.active[i];
+        if (a->remaining > 0.f && !a->target && a->hostile && a->av == 0 && a->kind == OSK_MAGIC_ACT_VALUE && a->rate < 0.f) return 1;
+    }
+    return 0;
+}
 void app_magic_break_invisibility(u32 target) {
     if (M.ok) osk_magic_break_invisibility(&M.m, target);
 }
@@ -1531,6 +1546,9 @@ static u32 spell_list(OskUiSpell *out, u32 cap) {
     for (u32 i = 0; i < M.ability_n; i++) ADD(.form = M.abilities[i], .kind = OSK_UI_ACTIVE);
     for (u32 i = 0; i < OSK_MAGIC_MAX_ACTIVE; i++)
         if (M.m.active[i].remaining > 0.f && !M.m.active[i].target) ADD(.form = M.m.active[i].spell, .kind = OSK_UI_ACTIVE, .left = M.m.active[i].remaining);
+    u32 spell;
+    f32 left;
+    for (u32 i = 0; osk_app_player_summon(i, &spell, &left); i++) ADD(.form = spell, .kind = OSK_UI_ACTIVE, .left = left);
 #undef ADD
     return n;
 }
@@ -2724,7 +2742,7 @@ void app_magic_post_body(const AppMagicFrame *f, OskFrameView *view, OskDrawList
     /* issue #4: the player's shout words (VoicePowers lines of their race's voice type), as in the original: a held shout
      * says its first word drawn out ("Fus...") as it passes the second word, the release says the rest */
     if (M.m.shout_hold <= 0.f) M.shout_long_said = 0;
-    else if (!M.shout_long_said && M.m.shout_hold >= OSK_MAGIC_SHOUT_WORD2_S && M.m.shout && M.m.shout_cooldown <= 0.f &&
+    else if (!M.shout_long_said && M.m.shout_hold > M.m.gmst.shout_time1 && M.m.shout && M.m.shout_cooldown <= 0.f &&
              M.m.shout->word_count >= 2 && M.m.words_known >= 2) {
         M.shout_long_said = 1;
         osk_dialogue_shout_say(0x14u /* the player */, M.m.shout->form_id, OSK_SHOUT_BEGIN_LONG);

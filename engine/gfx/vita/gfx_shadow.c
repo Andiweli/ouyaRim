@@ -28,6 +28,7 @@
 #include <psp2/kernel/sysmem.h>
 
 #include "gfx_internal.h"
+#include "asset/mesh_runs.h"
 #include "gfx/gfx_shadow_math.h"
 #include "shaders/shader_abi.h"
 
@@ -199,6 +200,7 @@ static struct {
     int has_hold_sun;
     u32 last_render_frame;
     f32 hold_sun[3];            /* the sun direction of the newest layer (SH_SUN_STEP) */
+    f32 last_cam[3];            /* the camera of the frame before (its speed) */
     f32 view_cam[3], view_fwd[3]; /* this frame's camera (gfx_shadow_sphere_in_box) */
     volatile int want_casters_now;
     f32 strength;
@@ -957,7 +959,26 @@ static void mul34_palette_sh(float *dst, const f32 A[12], const float *bones, u3
 #endif
 }
 
-static void draw_caster(ShDraw *c, const GfxMeshObj *m, u32 si, u8 bucket, u32 lod, const f32 *light_model, f32 bias, const f32 *bones) {
+/* What of a large list lies in tile t (gfx_submit.c does the same with the view): spans, 0 = nothing, -1 = draw it whole. */
+static int tile_spans(const GfxMeshObj *m, u32 si, u32 lod, const f32 *lm, u32 t, OskRunSpan *out, u32 cap) {
+    const OskMeshRuns *r = m->runs;
+    if (!r || !(g_gfx.mesh_runs & 2u) || t >= SH_TILES || lod >= r->levels || si >= r->submeshes) return -1;
+    const u32 *first = osk_mesh_runs_first(r) + lod * r->submeshes + si, n = first[1] - first[0];
+    if (!n) return -1;
+    const f32 g = 2.0f / (f32)SH_GRID, pad = 4.0f * 2.0f / (f32)S.res; /* as in tiles_of */
+    const f32 x = (f32)(t % SH_GRID) * g - 1.0f, y = 1.0f - (f32)(t / SH_GRID) * g;
+    const f32 rect[4] = {x - pad, x + g + pad, y - g - pad, y + pad};
+    f32 bias[3];
+    for (int a = 0; a < 3; a++) bias[a] = m->pos_bias[a] - (m->has_model_bias ? m->model_bias[a] : 0.0f);
+    OskRunView v;
+    osk_run_view_rect(&v, lm, rect, S.box[S.cur ^ 1u].radius, m->pos_scale, bias);
+    if (n == 1u) return osk_mesh_runs_any(&v, osk_mesh_runs_run(r) + first[0], 1u) ? -1 : 0;
+    const u32 ic = lod && m->lod_ranges ? m->lod_ranges[(lod - 1u) * m->sub_count + si].index_count : m->subs[si].index_count;
+    return (int)osk_mesh_runs_visible(&v, osk_mesh_runs_run(r) + first[0], n, ic, out, cap);
+}
+
+static void draw_caster(ShDraw *c, const GfxMeshObj *m, u32 si, u8 bucket, u32 lod, const f32 *light_model, f32 bias, const f32 *bones,
+                        const OskRunSpan *span, int spans) {
     SceGxmContext *ctx = g_gfx.ctx;
     const GfxSubDraw *d = &m->subs[si];
     if (d->program < 0 || !d->mat_ub) return;
@@ -1028,6 +1049,14 @@ static void draw_caster(ShDraw *c, const GfxMeshObj *m, u32 si, u8 bucket, u32 l
         if (cap <= 4u && nb < cap) memset(bo + nb * 12u, 0, (cap - nb) * 12u * sizeof(float)); /* inc_common: unused slots */
     }
     sceGxmSetVertexStream(ctx, 0, d->vb);
+    if (spans > 0) {
+        for (int i = 0; i < spans; i++) {
+            sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, ib + span[i].first, span[i].count);
+            c->tris += span[i].count / 3u;
+        }
+        c->draws += (u32)spans;
+        return;
+    }
     sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, ib, ic);
     c->draws++;
     c->tris += ic / 3u;
@@ -1101,7 +1130,10 @@ static u32 raw_scene(u32 t, u32 *tris_out) {
         const ShStatic *q = &s_static[all ? k : s_tile_idx[k]];
         const GfxMeshObj *m = gfx_mesh_fast(q->mesh); /* gone since: the caster set has changed, the next hash shows it */
         if (!m || q->submesh >= m->sub_count) { k++; continue; }
-        if (q->bucket <= 1u && k + 1u < k1) {
+        OskRunSpan span[16];
+        const int spans = q->bucket <= 1u ? tile_spans(m, q->submesh, q->lod, q->light_model, t, span, 16u) : -1;
+        if (!spans) { k++; continue; }
+        if (spans < 0 && q->bucket <= 1u && k + 1u < k1) {
             u32 r = 1u;
             while (k + r < k1 && r < 64u) {
                 const ShStatic *qj = &s_static[all ? (k + r) : s_tile_idx[k + r]];
@@ -1114,7 +1146,7 @@ static u32 raw_scene(u32 t, u32 *tris_out) {
                 continue;
             }
         }
-        draw_caster(&d, m, q->submesh, q->bucket, q->lod, q->light_model, q->bias, NULL);
+        draw_caster(&d, m, q->submesh, q->bucket, q->lod, q->light_model, q->bias, NULL, span, spans);
         k++;
     }
     sceGxmEndScene(g_gfx.ctx, NULL, NULL);
@@ -1255,7 +1287,7 @@ static void mover_scene(const OskFrameView *view, u32 b, const OskDrawItem *item
             for (u32 i = 0; i < n; i++) {
                 if (s_cast[i].bucket != bk || !(tiles[i] >> t & 1u)) continue;
                 const OskDrawItem *it = &items[s_cast[i].item_idx];
-                draw_caster(&d, dyn_mesh[i], it->submesh, bk, dyn_lod[i], dyn_lm[i], dyn_bias[i], it->bones);
+                draw_caster(&d, dyn_mesh[i], it->submesh, bk, dyn_lod[i], dyn_lm[i], dyn_bias[i], it->bones, NULL, -1);
             }
     }
     const u32 an = atlas_size();
@@ -1291,10 +1323,14 @@ static void mover_blur(int all_now) {
     if (b != S.cur && S.mv_n == 0 && S.mv_clear == 0 && done > 0) S.lit_frame = g_gfx.frame;
 }
 
-/* The next box goes live. Its last blur may still be running, and this frame's vertex shaders read the map (uShadowMap):
- * they wait for it (osk_gfx_begin_frame), unless the frame that drew it has retired. */
+/* The GPU has finished the next box's map. */
+static int next_box_done(void) { return (s32)(osk_gfx_completed_frame() - S.lit_frame) >= 0; }
+
+/* The next box goes live. This frame's vertex shaders read its map (uShadowMap): while its last blur may still be running
+ * they wait for it (osk_gfx_begin_frame), which holds the whole frame's vertex work until the frame before is drawn. Only a
+ * jump does that; in play the box goes live once the map is done, a frame or two later (shadow_render). */
 static void promote(void) {
-    if ((s32)(osk_gfx_completed_frame() - S.lit_frame) < 0) g_gfx.shadow_wait = 1;
+    if (!next_box_done()) g_gfx.shadow_wait = 1;
     S.cur ^= 1u;
     S.active = 1;
     S.stage = SH_IDLE;
@@ -1368,7 +1404,10 @@ static void shadow_render(void) {
     S.strength = str;
     const u64 t0 = gfx_time_us();
 
-    if (S.stage == SH_READY) promote();
+    const f32 went[3] = {view->cam_pos[0] - S.last_cam[0], view->cam_pos[1] - S.last_cam[1], view->cam_pos[2] - S.last_cam[2]};
+    const f32 speed = sqrtf(dot3(went, went));
+    memcpy(S.last_cam, view->cam_pos, sizeof S.last_cam);
+    if (S.stage == SH_READY && next_box_done()) promote();
     S.far = shadow_far(view, S.far + SH_FAR_GROW);
 
     /* Where the box should be and where the newer one is */
@@ -1393,6 +1432,10 @@ static void shadow_render(void) {
             goto done;
         }
         const u32 b = S.cur ^ 1u;
+        if (S.active) {
+            const f32 d[3] = {view->cam_pos[0] - N->cam[0], view->cam_pos[1] - N->cam[1], view->cam_pos[2] - N->cam[2]};
+            GFX_LOGI("shadow: the whole map at once (camera %.0f units from the last one's, sun %.3f)", (double)sqrtf(dot3(d, d)), (double)dsun);
+        }
         static_begin(view, list->shadow_casters, nst, 1);
         raw_scene(SH_TILES, NULL);
         lit_scene(b, SH_TILES, -1, 1);
@@ -1405,6 +1448,7 @@ static void shadow_render(void) {
         S.last_render_frame = g_gfx.frame;
         goto done;
     }
+    if (S.stage == SH_READY) goto done; /* the GPU is still on the next box's map */
     if (S.mv_n || S.mv_clear) {
         mover_blur(0);
         if (S.stage == SH_MOVERS && S.mv_box != S.cur && !S.mv_n && !S.mv_clear) S.stage = SH_READY;
@@ -1421,13 +1465,23 @@ static void shadow_render(void) {
             static_begin(view, list->shadow_casters, nst, dsun > SH_SUN_STEP);
             goto done; /* split static_begin() CPU sort/bucket off raw_scene() tile 0 */
         }
-    } else if (have && (S.stage == SH_MOVERS || g_gfx.frame - S.last_render_frame >= (S.quality >= 3u ? 3u : mv_gap))) {
+    }
+    int hurry = 0;
+    if (S.stage == SH_RAW || S.stage == SH_LIT) {
+        const f32 d[3] = {view->cam_pos[0] - N->cam[0], view->cam_pos[1] - N->cam[1], view->cam_pos[2] - N->cam[2]};
+        const u32 steps = (S.stage == SH_RAW ? 2u * SH_TILES : SH_TILES) - S.next_tile + 6u; /* and the movers of the new map */
+        hurry = osk_shadow_hurry(sqrtf(dot3(d, d)), speed, steps, mv_gap, N->radius) && g_gfx.frame - S.last_render_frame < 24u;
+    }
+    if (S.stage != SH_IDLE && !hurry &&
+        have && (S.stage == SH_MOVERS || g_gfx.frame - S.last_render_frame >= (S.quality >= 3u ? 3u : mv_gap))) {
         /* Never starve SH_RAW/SH_LIT background rebuilds even at quality 3 (wait >=3 frames between mover passes). */
         goto movers;
     }
     if (S.stage == SH_RAW) {
-        u32 rt = 0;
-        const u32 d0 = raw_scene(S.next_tile++, &rt);
+        /* paced by what the tiles hold, not by what was drawn: a mesh cut at a tile's edge counts more draws, and a map that
+         * takes longer is one the camera can outrun (then all of it is drawn in one frame) */
+        const u32 d0 = s_tile_draws[S.next_tile], rt = s_tile_tris[S.next_tile];
+        raw_scene(S.next_tile++, NULL);
         if (S.next_tile < SH_TILES && d0 < SH_RAW_DRAWS && rt < SH_RAW_TRIS &&
             d0 + s_tile_draws[S.next_tile] <= SH_RAW_DRAWS && rt + s_tile_tris[S.next_tile] <= SH_RAW_TRIS)
             raw_scene(S.next_tile++, NULL);

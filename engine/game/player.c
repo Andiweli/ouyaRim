@@ -149,6 +149,30 @@ static int ground_hit(const OskCollisionWorld *w, const OskSweepHit *h, f32 walk
     return osk_collision_raycast(w, o, dn, 8.f, &r) && r.normal[2] >= walk_cos;
 }
 
+/* A step up whose landing names the top edge of a riser with no tread behind it (a thin sill or a fence-like lip:
+ * the one-sided threshold of Solitude's gate under the windmill, 21 units), a ridge too steep to stand on (the roofed
+ * top of a Dwemer wall 15 units over Blackreach's stair landing, MQ205 80), or a bevelled edge (a Dwemer bridge's deck,
+ * 18 units over the landing before the Tower of Mzark, its rim cut at 54 degrees): what lies past it, just behind the
+ * edge or a body's width on, is floor, no lower than `floor_min_z`. Walkable ground there makes it a step like any
+ * other. */
+static int lip_hit(const OskCollisionWorld *w, const OskSweepHit *h, f32 walk_cos, f32 floor_min_z, f32 top_z, f32 radius) {
+    const f32 fx = h->face_normal[0], fy = h->face_normal[1], l = sqrtf(fx * fx + fy * fy), dn[3] = { 0, 0, -1.f }, up[3] = { 0, 0, 1.f };
+    if (h->normal[2] <= 0.01f || l < 0.5f || h->point[2] - floor_min_z < 1.f) return 0;
+    OskRayHit r;
+    if (l >= 0.9f) { /* a riser near upright: just behind its top edge */
+        const f32 o[3] = { h->point[0] - fx / l * 2.f, h->point[1] - fy / l * 2.f, h->point[2] + 4.f };
+        if (osk_collision_raycast(w, o, dn, o[2] - floor_min_z, &r) && r.normal[2] >= walk_cos) return 1;
+    }
+    /* a body's width on, from as high as a step goes: a level floor there (a deck, a landing: not a rock's next
+     * facet, which took him up a boulder by the road to Ivarstead he never came down from, MQ105 10), at most 20 units
+     * over where he stands (a bridge deck's 18; that boulder's top was more), and nothing just
+     * over that spot (from under a slope too steep to walk, rising on past the step's height, the floor beneath it would
+     * answer) */
+    const f32 o[3] = { h->point[0] - fx / l * radius, h->point[1] - fy / l * radius, top_z + 4.f };
+    return !osk_collision_raycast(w, o, up, 64.f, &r) && osk_collision_raycast(w, o, dn, o[2] - floor_min_z, &r) &&
+           r.normal[2] >= 0.97f && !r.terrain && r.point[2] <= floor_min_z + 52.f;
+}
+
 static void set_grounded(OskPlayer *p) {
     if (!p->grounded && p->air_steps > 2) {
         p->landed = 1;
@@ -196,7 +220,8 @@ static int ground_move_full(OskPlayer *p, const OskCollisionWorld *w, const f32 
         osk_collision_move_slide(w, &cap, q, move, s->skin, walk_cos, 1, NULL);
         f32 down = lift + s->step_height;
         if (horizontal_dist2(q, start) > horizontal_dist2(flat, start) + 1e-4f &&
-            osk_collision_ground_probe(w, &cap, q, down, s->skin, &h) && ground_hit(w, &h, walk_cos) &&
+            osk_collision_ground_probe(w, &cap, q, down, s->skin, &h) &&
+            (ground_hit(w, &h, walk_cos) || lip_hit(w, &h, walk_cos, start[2] - s->step_height, start[2] + s->step_height + s->skin, s->radius)) &&
             h.point[2] - start[2] <= s->step_height + s->skin) {
             q[2] -= down * h.t;
             gm_copy(p->pos, q);
@@ -270,6 +295,54 @@ static void ground_move(OskPlayer *p, const OskCollisionWorld *w, const f32 move
         gm_copy(p->blk_move, move);
         gm_copy(p->blk_out, p->pos);
     }
+}
+
+/* He is caught: whichever way he steps he stays where he is (in the corner of the Sleeping Giant's bar, against its barrel). */
+int osk_player_caught(const OskPlayer *p, const OskCollisionWorld *w, f32 walk_cos) {
+    if (!w || !p->grounded || p->swimming) return 0;
+    for (int k = 0; k < 8; k++) {
+        OskPlayer q = *p;
+        const f32 a = 0.7853982f * (f32)k, move[3] = {8.f * sinf(a), 8.f * cosf(a), 0.f};
+        ground_move_full(&q, w, move, walk_cos);
+        if (horizontal_dist2(q.pos, p->pos) > 1.f) return 0;
+    }
+    return 1;
+}
+/* Out of there: to the nearest spot he fits in, on a floor about as high, from which he can go on, and with nothing between.
+ * toward = the way the stick points (radians), tried first at each distance. 1 = he stands there now. */
+int osk_player_free(OskPlayer *p, const OskCollisionWorld *w, f32 toward, f32 walk_cos) {
+    const OskCapsule cap = osk_player_capsule(p);
+    for (int ring = 1; w && ring <= 12; ring++)
+        for (int k = 0; k < 16; k++) {
+            const f32 a = toward + 0.3926991f * (f32)((k + 1) / 2) * (k & 1 ? 1.f : -1.f), r = 6.f * (f32)ring;
+            f32 at[3] = {p->pos[0] + r * sinf(a), p->pos[1] + r * cosf(a), p->pos[2] + 10.f};
+            f32 fit[3];
+            gm_copy(fit, at);
+            osk_collision_depenetrate(w, &cap, fit, 0.1f);
+            if (horizontal_dist2(fit, at) > 9.f || fabsf(fit[2] - at[2]) > 12.f) continue;
+            gm_copy(at, fit);
+            if (osk_collision_depenetrate(w, &cap, fit, 0.1f)) continue;
+            OskSweepHit h;
+            if (!osk_collision_ground_probe(w, &cap, at, 50.f, 0.1f, &h) || h.normal[2] < walk_cos) continue;
+            at[2] -= 50.f * h.t;
+            int seen = 0;
+            for (int e = 0; e < 2; e++) {
+                const f32 up = cap.height * (e ? 0.85f : 0.5f), o[3] = {p->pos[0], p->pos[1], p->pos[2] + up};
+                f32 d[3] = {at[0] - o[0], at[1] - o[1], at[2] + up - o[2]};
+                const f32 l = sqrtf(gm_dot(d, d));
+                OskRayHit hit;
+                gm_scale(d, d, 1.f / l);
+                seen |= !osk_collision_raycast(w, o, d, l, &hit);
+            }
+            if (!seen) continue;
+            OskPlayer q = *p;
+            gm_copy(q.pos, at);
+            q.blk_valid = 0;
+            if (osk_player_caught(&q, w, walk_cos)) continue;
+            osk_player_place(p, at, p->heading);
+            return 1;
+        }
+    return 0;
 }
 
 static void air_move(OskPlayer *p, const OskCollisionWorld *w, f32 dt, f32 walk_cos) {

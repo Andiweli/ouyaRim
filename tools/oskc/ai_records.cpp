@@ -235,7 +235,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     std::unordered_set<u32> horse_races;  // RACE whose EDID contains "Horse"
     std::unordered_map<u32, Npc> npcs;
     std::unordered_map<u32, std::vector<u32>> flst;
-    std::unordered_set<u32> vmad_forms, furn_forms, door_bases, acti_forms;
+    std::unordered_set<u32> vmad_forms, furn_forms, door_bases, auto_doors, minimal_doors, acti_forms;
     std::unordered_map<u32, f32> idlm_time;
     TableBuilder actv(OSK_FOURCC('A', 'C', 'T', 'V'), sizeof(OskRecActv));  // T-QUEST8
     TableBuilder dest(OSK_FOURCC('D', 'E', 'S', 'T'), sizeof(OskRecDest));  // T-QUEST8
@@ -306,7 +306,15 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
             }
             if (ds.n && ds.health > 0) dest.add(r.form_id, ds);
         }
-        if (t == tag("DOOR")) door_bases.insert(r.form_id);
+        if (t == tag("DOOR")) {
+            door_bases.insert(r.form_id);
+            // FNAM 0x02 automatic: it takes whoever touches it (AutoLoadDoor01, the end of a slide or a fall)
+            // 0x08 minimal use: a back way out (Ustengrav's hidden door behind the lever)
+            if (const Subrecord *s = d.find(tag("FNAM")); s && s->size >= 1) {
+                if (s->data[0] & 0x02) auto_doors.insert(r.form_id);
+                if (s->data[0] & 0x08) minimal_doors.insert(r.form_id);
+            }
+        }
         if (t == tag("IDLM")) {
             f32 tm = 0;
             if (const Subrecord *s = d.find(tag("IDLT")); s && s->size >= 4) tm = rdf(s->data);
@@ -692,8 +700,9 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     TableBuilder door(OSK_FOURCC('D', 'O', 'O', 'R'), sizeof(OskRecDoor));
     int trig_alias = 0, trig_plain = 0;
     int trig_scripts_ref = 0, trig_scripts_base = 0, trig_shapes[5] = {};
-    struct DoorRaw { u32 dest; f32 dpos[3], drot[3]; u32 xflags; bool locked; u32 world, cell; f32 pos[3]; u32 navm, tri; };
+    struct DoorRaw { u32 dest; f32 dpos[3], drot[3]; u32 xflags; bool locked, automatic, minimal; u32 world, cell; f32 pos[3]; u32 navm, tri; };
     std::unordered_map<u32, DoorRaw> doors;
+    std::vector<nav::InnerDoor> inner_locked;
     std::vector<u32> actor_refs;
     for (const Record *rp : refrs) {
         const Record &r = *rp;
@@ -701,6 +710,29 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
         if (!lo.read(r, d)) continue;
         const Subrecord *xprm = d.find(tag("XPRM"));
         const Subrecord *xtel = d.find(tag("XTEL"));
+        if (!xtel && r.parent_cell && !r.parent_world) { /* a locked door inside (a jail cell's gate): parts the navmesh */
+            const Subrecord *xloc = d.find(tag("XLOC"));
+            const Subrecord *nm = d.find(tag("NAME"));
+            const Subrecord *dt = d.find(tag("DATA"));
+            const Record *b = nm && nm->size >= 4 ? lo.winner(ref(r, rd32(nm->data))) : nullptr;
+            /* only a lock nobody picks (level 255, "requires key") in a place somebody owns: Dragonsreach's jail cell
+             * 4A38C. A dungeon's pickable doors and its key doors stay on the way (MS04: Avanchnzel's gates parted it
+             * from the marker, and the quest never got there) */
+            bool owned = d.find(tag("XOWN")) != nullptr;
+            if (!owned && xloc && xloc->size >= 1 && xloc->data[0] == 255) {
+                RecordData cd;
+                const Record *cr = lo.winner(r.parent_cell);
+                owned = cr && lo.read(*cr, cd) && cd.find(tag("XOWN")) != nullptr;
+            }
+            if (xloc && xloc->size >= 1 && xloc->data[0] == 255 && owned && b && b->type == tag("DOOR") && dt && dt->size >= 12 &&
+                !(r.flags & esm::REC_INITIALLY_DISABLED)) {
+                nav::InnerDoor g;
+                g.form = r.form_id;
+                g.cell = r.parent_cell;
+                for (int i = 0; i < 3; i++) g.pos[i] = rdf(dt->data + 4 * i);
+                inner_locked.push_back(g);
+            }
+        }
         if (!xprm && !xtel) continue;
         u32 base = 0;
         if (const Subrecord *s = d.find(tag("NAME")); s && s->size >= 4) base = ref(r, rd32(s->data));
@@ -715,6 +747,8 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
             for (int i = 0; i < 3; i++) { dr.dpos[i] = rdf(xtel->data + 4 + 4 * i); dr.drot[i] = rdf(xtel->data + 16 + 4 * i); }
             dr.xflags = xtel->size >= 32 ? rd32(xtel->data + 28) : 0;
             dr.locked = d.find(tag("XLOC")) != nullptr;
+            dr.automatic = auto_doors.count(base) != 0;
+            dr.minimal = minimal_doors.count(base) != 0;
             if (const Subrecord *s = d.find(tag("XNDP")); s && s->size >= 6) {  // the navmesh triangle in front of it
                 dr.navm = ref(r, rd32(s->data));
                 dr.tri = (u32)(s->data[4] | s->data[5] << 8);
@@ -742,6 +776,10 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
             if (shape > 4) shape = 1;
             t.flags = (rs ? OSK_TRIG_F_REF_SCRIPT : 0) | (bs ? OSK_TRIG_F_BASE_SCRIPT : 0) |
                       ((r.flags & esm::REC_INITIALLY_DISABLED) ? OSK_TRIG_F_INITIALLY_DISABLED : 0) | (shape << 16);
+            /* the collision layer: 15 (non-collidable) is an invisible thing to use, a sigil stone's socket; without one, or
+             * on another, it is a trigger, named or not (MS13ArvelShout02Trigger offered "Activate" in Bleak Falls) */
+            const Subrecord *xtri = d.find(tag("XTRI"));
+            if (!(xtri && xtri->size >= 4 && rd32(xtri->data) == 15u)) t.flags |= OSK_TRIG_F_WALKED_INTO;
             for (int i = 0; i < 3; i++) { t.pos[i] = pos[i]; t.half[i] = rdf(xprm->data + 4 * i) * scale; }
             f32 m[12];
             world::skyrim_ref_matrix(pos, rot, 1.f, m);
@@ -783,11 +821,13 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
         std::memcpy(t.dest_pos, kv.second.dpos, sizeof t.dest_pos);
         t.navm = kv.second.navm;
         t.tri = kv.second.tri;
+        t.automatic = kv.second.automatic;
+        t.minimal = kv.second.minimal;
         tdoors.push_back(t);
     }
     std::sort(tdoors.begin(), tdoors.end(), [](const auto &a, const auto &b) { return a.form < b.form; });
     nav::DoorRegions regions;
-    nav::door_regions(lo, tdoors, regions);
+    nav::door_regions(lo, tdoors, regions, inner_locked);
     TableBuilder dnav(OSK_FOURCC('D', 'N', 'A', 'V'), sizeof(OskRecDoorNav));
     TableBuilder rgnr(OSK_FOURCC('R', 'G', 'N', 'R'), sizeof(OskRecList));
     TableBuilder rgnp(OSK_FOURCC('R', 'G', 'N', 'P'), sizeof(OskRecRegionMap));

@@ -9,7 +9,8 @@ interiors, people, animations, sound, menus and the optional extras the game mou
   --bin DIR          the converters (default: bin/ of a release, else build/host/tools/oskc of a checkout)
   --lang LANGUAGE    text and voice language: English, German, French, Italian, Spanish, Polish, Czech, Russian, Japanese
                      (detected from Data/Strings; English when it is there too)
-  --no-extra-voices  leave out voices_generic.osk (about 840 MB: the lines of people outside the main quests)
+  --no-extra-voices  leave out voices_quests.osk and voices_generic.osk (about 2.3 GB: every voice line but those of the first main quests,
+                     Riverwood and Whiterun's quests; people elsewhere are then silent)
   --threads N        converter threads (default: all cores)
   --redo A,B         run these stages again even if they finished before (--redo all = everything)
   --only A,B         run only these stages (they must have what they need from earlier stages)
@@ -22,8 +23,8 @@ so an interrupted run continues where it stopped. Each stage's output goes to DI
 Lines starting with "@@ " are for the installer (scripts/opensk_install.py): @@ BEGIN n, @@ STAGE i n name text,
 @@ SKIP name, @@ DONE name seconds, @@ FAIL name log, @@ END ok.
 
-Needs: ffmpeg for music and voices (macOS: brew install ffmpeg; Windows: winget install Gyan.FFmpeg), about 15 GB of
-free space during the run (about 6 GB at the end). Time on an Apple silicon Mac: about 5-10 minutes for everything the
+Needs: ffmpeg for music and voices (macOS: brew install ffmpeg; Windows: winget install Gyan.FFmpeg), about 17 GB of
+free space during the run (about 7 GB at the end). Time on an Apple silicon Mac: about 10-15 minutes for everything the
 game needs, then about 1-2 hours for the optional last stage (pvs; stop it any time, the rest stays complete). Nothing
 it writes may be shared: it is derived from your copy of the game.
 """
@@ -43,7 +44,7 @@ EXE = ".exe" if WINDOWS else ""
 # pvs is optional and last: the game runs without its file (mounted when present), and it takes longer than all the
 # others together, so the data is complete and can be copied while it still runs. Every other stage makes files the
 # game needs as tested on HARDWARE.
-STAGES = ("records scripts questai env world anims actors player meshes world2 lodblk collision navmesh chargen audio "
+STAGES = ("records scripts questai env world anims tails actors player meshes world2 lodblk collision navmesh chargen audio "
           "voices doors effects ui worldmap lodsnow occmesh actorlod textail relayout atsolid pvs physics").split()
 OPTIONAL_STAGES = ["pvs"]
 # The format of each stage's files. A stage's mark records the format it was made at; a stage made at an older format
@@ -70,13 +71,27 @@ OPTIONAL_STAGES = ["pvs"]
 #   records v9 (ALVL: encounter zones and level modifiers of placed actors; ATTA: shields and ammunition), actors v6
 #   (those shields' meshes), anims v4 (the dwarven sphere's crossbow clips).
 #   records v10 (BODY: everybody the levelled lists may give; dmdl_meshes_needed.txt), actors v7 (their faces and gear),
-#   meshes v3 / collision v3 (destruction stage models), doors v4 (PCLP/PCLS, DMDL, trap parts), audio v4 / voices v3 (xWMA rate fix).
+#   meshes v3 / collision v3 (destruction stage models), doors v4 (PCLP/PCLS, DMDL, trap parts), audio v4 / voices v3 (xWMA rate fix),
+#   audio v5 (soundscape.osk: every world's cells, not only Whiterun's surroundings).
+#   questai v4 (RGNP/DNAV: a locked inner door, a jail cell's gate, parts the navmesh regions).
+#   questai v5: only owned "requires key" doors part them (v4's pickable dungeon gates cut MS04 off from Avanchnzel).
 #   world v3 / world2 v3 / meshes v4 / collision v4 (furniture drawn from a model named *marker.nif: the forges, the
 #   Skyforge, smelters, tanning racks, wall shackles; scripts/build_furniture_fix.sh patches a data folder without them).
 #   env v2 (skyfx.osk: the weathers' sky models, auroras and Sovngarde's sky, and the rain / snow textures).
-STAGE_FORMAT = {"env": 2, "records": 10, "scripts": 3, "doors": 4, "questai": 3, "actors": 7, "player": 4, "meshes": 4, "world": 3,
-                "world2": 3, "lodblk": 2, "anims": 4, "collision": 4, "effects": 4, "ui": 3, "audio": 4, "voices": 3,
-                "occmesh": 2, "physics": 4}
+#   questai v6 (TRIG: volumes the crosshair goes through; MS13ArvelShout02Trigger was offered in Bleak Falls Barrow).
+#   collision v5 / doors v5 / physics v5 (convex shapes: a hull of n points has at most 2n - 4 triangles; an altar had 12,444).
+#   voices v4 (the whole game: every line somebody can say, not only the people around Riverwood and Whiterun;
+#   voices_quests.osk is new).
+#   occmesh v3 (made from the meshes and cells above: its converter is the same, its file is not).
+#   meshes v5 / effects v5 (a forge at rest: glowing coals and a steady trickle of sparks).
+#   effects v6 (magicfx.osk: the table and the missing models of what scripts and quests place).
+#   questai v7 (DNAV: doors for minimal use; markers led to Ustengrav's hidden back door).
+#   doors v6 (up to 16 moving parts: Blackreach's entrances under Raldbthar and Mzinchaleft had 13 and never opened).
+#   tails: a new stage (tails.osk, 1.2 MB: the beast races' tail clips).
+#   navmesh v2 (33 meshes with a corner no triangle uses were left out, the whole of Ustengrav's first level among them).
+STAGE_FORMAT = {"env": 2, "records": 10, "scripts": 3, "doors": 6, "questai": 7, "actors": 7, "player": 4, "meshes": 6, "world": 3,
+                "world2": 4, "lodblk": 2, "anims": 4, "collision": 5, "effects": 6, "ui": 3, "audio": 5, "voices": 4,
+                "occmesh": 3, "physics": 5, "navmesh": 2}
 
 
 def merge_paks(out, paks):
@@ -131,6 +146,12 @@ def stage_format_done(mark):
     return 1
 
 
+def outdated_stages(out):
+    """The stages the game needs whose files in OUT are from an older format, or that left no mark there."""
+    marks = {s: os.path.join(out, ".stages", s + ".done") for s in STAGES if s not in OPTIONAL_STAGES}
+    return [s for s, m in marks.items() if not os.path.isfile(m) or stage_format_done(m) < STAGE_FORMAT.get(s, 1)]
+
+
 STAGE_DESC = {
     "records": "Game records: items, people, factions, dialogue",
     "scripts": "Papyrus scripts",
@@ -138,6 +159,7 @@ STAGE_DESC = {
     "env": "Weather, sky, stars and room lighting",
     "world": "The world, every worldspace and interior (first pass)",
     "anims": "Animations, skeletons, ragdolls",
+    "tails": "The tails of Khajiit and Argonians",
     "actors": "People, creatures and what they carry",
     "player": "The player: first person, arrows, combat sounds",
     "meshes": "Models and textures of the world (longest stage)",
@@ -147,7 +169,7 @@ STAGE_DESC = {
     "physics": "Rigid bodies of the loose things (physics)",
     "navmesh": "Navigation meshes",
     "chargen": "Character creation",
-    "audio": "Sounds, music, main-quest voices (needs ffmpeg)",
+    "audio": "Sounds, music, the first quests' voices (needs ffmpeg)",
     "voices": "Everyone else's voices (needs ffmpeg)",
     "doors": "Doors that swing",
     "effects": "Snow, particles, glow, effect colours",
@@ -182,7 +204,7 @@ def stage_outs(s, extra_voices=True):
     if s in ("world", "world2"):
         return list(WORLD_OUTS)
     if s == "voices":
-        return ["voices_generic.osk"] if extra_voices else []
+        return ["voices_quests.osk", "voices_generic.osk"] if extra_voices else []
     if s == "ui":
         o = ("hud.osk menus.osk racemenu.osk skillsky.osk map.osk ui_records.osk menu_meshes.osk menu_textures.osk "
              "menu_lock.osk menu_lock_tex.osk menu_books.osk menu_books_tex.osk menu_notes.osk menu_notes_tex.osk "
@@ -196,6 +218,7 @@ def stage_outs(s, extra_voices=True):
         "questai": "quest_ai.osk",
         "env": "env.osk roomenv.osk sky.osk stars.osk stars_tex.osk skyfx.osk env_textures_needed.txt",
         "anims": "anims.osk anims_turn.osk ragdoll.osk fpcam.osk",
+        "tails": "tails.osk",
         "actors": "actors.osk actors_npc.osk actors_npc_tex.osk actors_static.osk actors_static_tex.osk",
         "player": "player_anims.osk player_skin.osk player_moves.osk arrows.osk combatsnd.osk",
         "meshes": "meshes.osk textures.osk",
@@ -265,6 +288,11 @@ def steam_libraries():
 
 def skyrim_data_candidates():
     return [os.path.join(lib, "steamapps", "common", "Skyrim", "Data") for lib in steam_libraries()]
+
+
+def has_voices(data):
+    """Skyrim's voices: "Skyrim - Voices.bsa", or an archive named for its language ("Skyrim - Voices_de0.bsa")."""
+    return any(re.fullmatch(r"skyrim - voices([ _-].*)?\.bsa", n.lower()) for n in os.listdir(data))
 
 
 def default_data():
@@ -511,6 +539,11 @@ class Converter:
         self.run(self.t("osk-anim"), "fpcam", A, self.o("fpcam.osk.tmp"))
         self.publish("fpcam.osk")
 
+    def stage_tails(self): # (a stage of its own: an install that lacks only this file makes only this file)
+        self.run(self.t("osk-anim"), "tails", self.data + "/Skyrim - Animations.bsa", self.o("tails.osk.tmp"), self.o("anims.osk"),
+                 self.o("anims_turn.osk"))
+        self.publish("tails.osk")
+
     def stage_actors(self):
         D = self.data
         # the default set (bodies, heads the game builds on the fly); its textures go into textures.osk (meshes stage)
@@ -640,16 +673,18 @@ class Converter:
 
     def stage_voices(self):
         if not self.extra_voices:
-            try:
-                os.remove(self.o("voices_generic.osk"))
-            except OSError:
-                pass
+            for f in ("voices_quests.osk", "voices_generic.osk"):
+                try:
+                    os.remove(self.o(f))
+                except OSError:
+                    pass
             self.echo("left out (--no-extra-voices)")
             return
-        # every other line the actors can speak, minus voices.osk; writes voices_generic.osk.tmp and renames it itself
+        # every other line somebody in the game can speak, minus voices.osk (no budget: all of them): the quests'
+        # and everything else, each below the 2 GB a file may have on its way to the card; writes .tmp files and renames them
         self.run(self.t("osk-audio"), "--data", self.data, "--out", self.out, "--slice-voices", "--records",
                  self.o("records.osk"), "--actor-records", self.o("actor_records.osk"), "--exclude-pak",
-                 self.o("voices.osk"), "--budget-mb", "900", "--lang", self.lang, "--ffmpeg", self.ffmpeg)
+                 self.o("voices.osk"), "--quest-pak", "voices_quests.osk", "--lang", self.lang, "--ffmpeg", self.ffmpeg)
 
     def stage_doors(self):
         self.run(self.t("osk-doors"), "--data", self.data, "--variants", self.o("mesh_variants.txt"), "--out",
@@ -675,7 +710,7 @@ class Converter:
               "effects/impacteffects/bloodsprayimpact01.nif", "effects/impacteffects/bloodsprayalduinimpact.nif",
               "effects/impacteffects/bloodspraylargeimpact01.nif", "effects/bloodspraydecap01.nif"]
         self.run(self.t("osk-particles"), "--data", D, "--out", self.o("particles.osk.tmp"), "--magic-art",
-                 S + "/magic_models.txt", *[a for m in fx for a in ("--mesh", m)])
+                 S + "/magic_models.txt", "--placed", S + "/placed_models.txt", S + "/placed.osk", *[a for m in fx for a in ("--mesh", m)])
         self.publish("particles.osk")
         if not os.path.isfile(self.o("particles_textures_needed.txt")):
             self.echo("osk-particles wrote no texture list")
@@ -684,11 +719,17 @@ class Converter:
                  "--out", self.o("particles_tex.osk.tmp"), *self.th)
         self.publish("particles_tex.osk")
         # the mesh parts of those models (glow cones, fireball cores, hand glows) and the textures no other pak has
-        self.write_lines(S + "/magicfx.txt", self.read_lines(S + "/magic_models.txt") + ["meshes/" + m for m in fx])
+        # ... and of what scripts place (campfires, trophies, critters) as far as no cell has it
         M = S + "/magicfx"
         os.makedirs(M, exist_ok=True)
+        with open(M + "/placed_new.raw", "wb") as f:
+            self.run(sys.executable, "-I", "-X", "utf8", ROOT + "/scripts/pak_missing.py", S + "/placed_models.txt",
+                     self.o("meshes.osk"), stdout=f)
+        art = self.read_lines(S + "/magic_models.txt") + ["meshes/" + m for m in fx]
+        self.write_lines(S + "/magicfx.txt", art + sorted(set(self.read_lines(M + "/placed_new.raw")) - set(art)))
         self.run(self.t("osk-mesh"), "--outdir", M, "--data", D, "--list", S + "/magicfx.txt", "--out",
-                 self.o("magicfx.osk.tmp"), *self.th)
+                 M + "/magicfx.osk", *self.th)
+        merge_paks(self.o("magicfx.osk.tmp"), [M + "/magicfx.osk", S + "/placed.osk"])
         with open(M + "/tex_new.raw", "wb") as f:
             self.run(sys.executable, "-I", "-X", "utf8", ROOT + "/scripts/pak_missing.py", M + "/textures_referenced.txt",
                      self.o("textures.osk"), self.o("particles_tex.osk"), stdout=f)
@@ -980,8 +1021,7 @@ def main(argv):
         if len(found) > 1:
             print(f"convert_all: {' and '.join(found)} strings found; using English (pass --lang {found[1]} to select "
                   f"{found[1]})", file=sys.stderr, flush=True)
-    # "Skyrim - Voices.bsa" in the game's one language, or an archive of the chosen one (osk-audio --lang opens both)
-    if not any(re.fullmatch(r"skyrim - voices([ _-].*)?\.bsa", n.lower()) for n in os.listdir(data)):
+    if not has_voices(data):  # osk-audio --lang opens the neutral archive and the chosen language's
         die(f'"{data}" has no "Skyrim - Voices.bsa". OpenSK-Vita needs Skyrim (2011) with its original archives.')
     if not has_strings(data, lang):
         die(f"no Skyrim_{lang}.STRINGS found in {data}/Strings")
@@ -1037,8 +1077,8 @@ def main(argv):
         how = "winget install Gyan.FFmpeg" if WINDOWS else "brew install ffmpeg"
         die(f"ffmpeg not found; it decodes Skyrim's music and voices. Install it ({how}) or set FFMPEG=/path")
     free_gb = shutil.disk_usage(out).free // (1 << 30)
-    if free_gb < 15:
-        print(f"convert_all: warning: only {free_gb} GB free on the output disk; a full run needs about 15 GB",
+    if free_gb < 17:
+        print(f"convert_all: warning: only {free_gb} GB free on the output disk; a full run needs about 17 GB",
               file=sys.stderr, flush=True)
 
     stages_dir = os.path.join(out, ".stages")

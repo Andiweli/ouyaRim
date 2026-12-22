@@ -44,6 +44,22 @@ int osk_quest_scene_action_done(const OskQuestSys *qs, u32 scene, u32 action_ind
     return 0;
 }
 
+/* The player's controls are off and a running scene has a package for them: they are AI driven. For saves that did
+ * not keep that (Helgen's roll call waits for the player's step forward). */
+int osk_q_scene_moves_player(const OskQuestSys *qs) {
+    if (!qs->player_controls) return 0;
+    for (u32 k = 0; k < OSK_Q_MAX_SCENES; k++) {
+        const SceneRun *r = &qs->scenes[k];
+        const OskRecScen *s = r->scene ? scen(qs, r->scene) : NULL;
+        const OskRecSceneAction *a = s ? (const OskRecSceneAction *)osk_rec_list(qs->t.scen, s->actions, 8) : NULL;
+        for (u32 i = 0; a && i < s->actions.count && i < OSK_Q_SCENE_ACTIONS; i++)
+            if (a[i].type == OSK_SCEN_ACT_PACKAGE && a[i].actor >= 0 && a[i].end_phase >= (u32)r->phase &&
+                osk_quest_alias_ref(qs, s->quest, (u32)a[i].actor) == OSK_PLAYER_REF)
+                return 1;
+    }
+    return 0;
+}
+
 u32 osk_quest_scene_looks(const OskQuestSys *qs, OskSceneLook *out, u32 cap) {
     u32 n = 0;
     if (!qs->t.scax) return 0;
@@ -411,15 +427,44 @@ static int scene_actor_talking(const OskQuestSys *qs, const OskRecScen *s) {
     return 0;
 }
 
-/* T-QUEST7: the phase completes on quest stages alone (GetStage / GetStageDone of running quests). Such a phase waits
- * for the player to get there (never times out). */
-static int phase_waits_on_stage(const OskQuestSys *qs, const OskRecScenePhase *p) {
+/* What only the player or the clock brings about: a stage or a script's variable of a running quest, where he is, what he
+ * has and does, the hour of a lecture. */
+static int cond_on_player(OskQuestSys *qs, u32 quest, const OskRecCond *c) {
+    const int of_him = c->run_on == OSK_COND_RUN_REFERENCE && c->reference == OSK_PLAYER_REF;
+    switch (c->func) {
+    case OSK_CF_GET_STAGE: case OSK_CF_GET_STAGE_DONE: case OSK_CF_GET_VM_QUEST_VARIABLE: return osk_quest_is_running(qs, c->param1);
+    case OSK_CF_GET_CURRENT_TIME: return 1;
+    case OSK_CF_GET_GLOBAL_VALUE: return c->param1 >= 0x35u && c->param1 <= 0x39u; /* GameYear .. GameDaysPassed */
+    case OSK_CF_GET_DISTANCE: case OSK_CF_GET_IN_SAME_CELL:
+        if (!(c->flags & OSK_COND_F_USE_ALIASES) && c->param1 == OSK_PLAYER_REF) { /* somebody who is there to be come to */
+            const u32 who = c->run_on == OSK_COND_RUN_ALIAS ? (c->param3 >= 0 ? osk_quest_alias_ref(qs, quest, (u32)c->param3) : 0)
+                            : c->run_on == OSK_COND_RUN_REFERENCE ? c->reference : 0;
+            return who && osk_quest_ref_disabled(qs, who) <= 0;
+        }
+        return of_him || c->run_on == OSK_COND_RUN_SUBJECT;
+    case OSK_CF_GET_IN_CELL: case OSK_CF_GET_IN_CURRENT_LOC: case OSK_CF_GET_IN_CURRENT_LOC_ALIAS: case OSK_CF_IS_IN_INTERIOR:
+    case OSK_CF_GET_ITEM_COUNT: case OSK_CF_GET_EQUIPPED: return of_him || c->run_on == OSK_COND_RUN_SUBJECT; /* (a phase asks about the player) */
+    default: /* anything else asked about him, if we can answer it at all (one odd condition marks its function unknown) */
+        for (u32 k = 0; of_him && k < OSK_ARRAY_COUNT(qs->unknown_funcs); k++)
+            if (qs->unknown_funcs[k] == c->func) return 0;
+        return of_him;
+    }
+}
+/* T-QUEST7: something the phase still lacks can only come from the player or the clock. Then it waits as long as he takes,
+ * as in Skyrim, whatever else it lacks and wherever he is: Rikke holds her speech at Whiterun's gate, and the Augur of
+ * Dunlain speaks, when he comes, not to nobody after 20 s. A phase with another way on (GetStageDone OR its action is
+ * over) keeps the safety net: that action may never end here. */
+static int phase_waits_on_player_deed(OskQuestSys *qs, u32 quest, const OskRecScenePhase *p, const OskCondCtx *ctx) {
     const OskRecCond *c = p->done.count ? osk_quest_cond_at(qs, p->done.first) : NULL;
-    if (!c) return 0;
-    for (u32 i = 0; i < p->done.count; i++)
-        if ((c[i].func != OSK_CF_GET_STAGE && c[i].func != OSK_CF_GET_STAGE_DONE && c[i].func != OSK_CF_GET_VM_QUEST_VARIABLE) ||
-            !osk_quest_is_running(qs, c[i].param1)) return 0;
-    return 1;
+    for (u32 i = 0, k; c && i < p->done.count; i = k) { /* i .. k: conditions of which one is enough (OR) */
+        int his = 1;
+        for (k = i; k < p->done.count; k++) {
+            his &= cond_on_player(qs, quest, &c[k]);
+            if (!(c[k].flags & OSK_COND_F_OR)) { k++; break; }
+        }
+        if (his && !osk_quest_cond_eval_list(qs, c + i, k - i, ctx)) return 1;
+    }
+    return 0;
 }
 
 /* Player-driven phase wait (GetDistance, GetInCell, GetInCurrentLoc, IsInInterior, GetItemCount, GetEquipped, GetLocked,
@@ -505,6 +550,8 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
         r->phase_time += dt;
         int busy = 0, busy_timed = 0, greeting = 0, busy_line = 0; /* busy_timed: a timer / line still running (finishes by itself: no timeout) */
         int busy_pkg = 0; /* a blocking package of this phase still working (no wall-clock kill while it is) */
+        int walking_far = 0; /* ...whose actor walks there off-screen, from far (Esbern from Riverwood to Karthspire's
+                              * seal, MQ203 140: Skyrim's scene waits for him; 300 s went on without him) */
         for (u32 i = 0; i < s->actions.count && i < OSK_Q_SCENE_ACTIONS; i++) {
             if (r->act[i] == SA_LOOP_WAIT) {
                 r->act_left[i] -= dt;
@@ -521,6 +568,7 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
                 if (st == 1) r->act_left[i] = -1.f;
                 else if (st == 0 && blocking && a[i].end_phase == (u32)r->phase) {
                     busy = busy_pkg = 1;
+                    if (a[i].actor >= 0 && osk_q_ai_walking_offscreen(qs, osk_quest_alias_ref(qs, s->quest, (u32)a[i].actor))) walking_far = 1;
                     /* T-QUEST8: a force greet waits for the player to come */
                     if (a[i].actor >= 0 && osk_q_ai_greeting(qs, osk_quest_alias_ref(qs, s->quest, (u32)a[i].actor))) greeting = 1;
                 }
@@ -552,6 +600,7 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
                 if (a[i].type == OSK_SCEN_ACT_DIALOGUE && r->act_info[i]) busy_line = 1;
             }
         }
+        const f32 dt0 = dt;
         dt = 0;
         int done;
         /* completion conditions end the phase, but a line ending in it is said to the end first (never cut off) */
@@ -559,11 +608,22 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
         else done = !busy;
         /* the quest's actors still travelling (the cart ride waits on its horses reaching road triggers): no timeout,
          * up to OSK_Q_SCENE_TRAVEL_CAP x the timeout */
-        int travelling = !done && !busy_timed && qs->cfg.scene_phase_timeout > 0 &&
-                         r->phase_time >= qs->cfg.scene_phase_timeout &&
-                         (phase_waits_on_stage(qs, p) /* on the player, as long as he likes */ ||
+        const int late = !done && !busy_timed && qs->cfg.scene_phase_timeout > 0 && r->phase_time >= qs->cfg.scene_phase_timeout;
+        const int deed = late && phase_waits_on_player_deed(qs, s->quest, p, &ctx);
+        int travelling = late &&
+                         (deed ||
                           (r->phase_time < qs->cfg.scene_phase_timeout * OSK_Q_SCENE_TRAVEL_CAP &&
-                           (greeting || busy_pkg || phase_waits_on_player(qs, s, p) || osk_q_ai_quest_travelling(qs, s->quest))));
+                           (greeting || busy_pkg || phase_waits_on_player(qs, s, p) || osk_q_ai_quest_travelling(qs, s->quest))) ||
+                          (walking_far && r->phase_time < qs->cfg.scene_phase_timeout * OSK_Q_SCENE_WALK_CAP));
+        if (travelling && !deed && (int)(r->phase_time / 120.f) != (int)((r->phase_time - dt0) / 120.f)) { /* what a long phase waits on (logs) */
+            OSK_LOGI("quest: scene %08X phase %d waits %.0f s: pkg %d greet %d player %d travel %d far %d",
+                     (unsigned)r->scene, (int)r->phase, (double)r->phase_time, busy_pkg, greeting,
+                     phase_waits_on_player(qs, s, p), osk_q_ai_quest_travelling(qs, s->quest), walking_far);
+            for (u32 i = 0; i < s->actions.count && i < OSK_Q_SCENE_ACTIONS; i++)
+                if (r->act[i] == SA_RUNNING && a[i].end_phase == (u32)r->phase)
+                    OSK_LOGI("quest:   act %u type %u alias %d ref %08x", (unsigned)i, (unsigned)a[i].type, (int)a[i].actor,
+                             (unsigned)(a[i].actor >= 0 ? osk_quest_alias_ref(qs, s->quest, (u32)a[i].actor) : 0));
+        }
         if (!done && !busy_timed && !travelling && qs->cfg.scene_phase_timeout > 0 && r->phase_time >= qs->cfg.scene_phase_timeout) {
             done = 1;
             qs->q2.scene_phase_timeouts++;

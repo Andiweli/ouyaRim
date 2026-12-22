@@ -54,7 +54,7 @@ static void test_sets(void) {
     u32 many = 0;
     for (int i = 0; i < 4000; i++) {
         f32 c[3] = {rnd(-2500, 2500), rnd(-2500, 2500), rnd(-300, 300)}, r = rnd(1, 900);
-        u32 k = osk_lset_pick(&a, c, r, 0, NULL);
+        OskLsetKey k = osk_lset_pick(&a, c, r, 0, NULL);
         CHECK(k == osk_lset_pick(&b, c, r, 0, NULL));
         CHECK(osk_lset_count(k) <= 4);
         many += osk_lset_count(k) == 4;
@@ -81,9 +81,9 @@ static void test_sets(void) {
                 for (u32 q = 0; q < a.n; q++) all += (m >> q) & 1u;
                 if (all <= 4 && x > 2.1f * a.eps) CHECK(weight(k, l) == 15);
             }
-        for (u32 q = k, last = 0; q; q >>= 8) { /* slots in canonical light order */
+        for (u32 q = (u32)k, last = 0, sl = 0; q; q >>= 8, sl++) { /* canonical light order in slots 0-1 and in 2-3 */
             u32 l = ((q >> 4) & 15u) + 1u;
-            CHECK(l > last && (q & 15u));
+            CHECK((sl == 2 || l > last) && (q & 15u));
             last = l;
         }
     }
@@ -150,19 +150,26 @@ static void test_keys(void) {
     memset(&s, 0, sizeof s);
     s.x[2] = 110; s.y[2] = 5; s.z[2] = 1; s.r[2] = 200; s.rgb[2][0] = 1.5f;
     f32 rows[8][4], cam[3] = {100, 0, 0};
-    osk_lset_rows(&s, 0x25u, cam, rows);
+    osk_lset_rows(&s, 0x25u, cam, rows, NULL, NULL);
     CHECK(rows[0][0] == 10 && rows[0][1] == 5 && rows[0][3] == 1.0f / 200 && fabsf(rows[1][0] - 0.5f) < 1e-6f);
     for (int i = 2; i < 8; i++) for (int j = 0; j < 4; j++) CHECK(rows[i][j] == 0);
 
+    f32 whole_c = rows[1][0], vtx[2][4]; /* a mixed set: 3/8 of slot 0 per vertex, slot 1 empty */
+    osk_lset_rows(&s, 0x25u | (OskLsetKey)3u << OSK_LSET_MIX_SHIFT, cam, rows, vtx, NULL);
+    CHECK(fabsf(vtx[0][0] - whole_c * 0.375f) < 1e-6f && fabsf(rows[1][0] + vtx[0][0] - whole_c) < 1e-6f && vtx[1][0] == 0);
+
     OskLightSetTable t;
     osk_lset_table_begin(&t);
-    for (u32 i = 0; i < OSK_LSET_MAX; i++) CHECK(osk_lset_id(&t, 0x101F0Fu + (i << 20)) == i + 1u);
-    for (u32 i = 0; i < OSK_LSET_MAX; i++) CHECK(osk_lset_id(&t, 0x101F0Fu + (i << 20)) == i + 1u);
+    for (u32 i = 0; i < OSK_LSET_MAX; i++) CHECK(osk_lset_id(&t, i << 28 | (i >> 4) << 20 | 0xF1F0Fu) == i + 1u);
+    for (u32 i = 0; i < OSK_LSET_MAX; i++) CHECK(osk_lset_id(&t, i << 28 | (i >> 4) << 20 | 0xF1F0Fu) == i + 1u);
     CHECK(osk_lset_id(&t, 0x77777777u) == 0);          /* full */
     osk_lset_table_begin(&t);
     u32 whole = osk_lset_id(&t, 0x1F0Fu);
     for (u32 i = 1; i < OSK_LSET_MAX; i++) osk_lset_id(&t, 0x100000u + (i << 24));
     CHECK(osk_lset_id(&t, 0x1705u) == whole);          /* full: its unfaded twin */
+    osk_lset_table_begin(&t); /* a crowded hall: mixed sets leave room, a late draw still gets its own lights */
+    for (u32 i = 0; i < 400; i++) CHECK(osk_lset_id(&t, (0x1F2Fu + ((i & 7u) << 20 | 0xF0000u)) | (OskLsetKey)(1u + i / 8u) << OSK_LSET_MIX_SHIFT));
+    CHECK(t.n <= OSK_LSET_MAX - 2u * OSK_LSET_KEEP + 8u && osk_lset_id(&t, 0x5F6F7Fu) > OSK_LSET_MAX - 2u * OSK_LSET_KEEP && osk_lset_id(&t, 0x5F6F7Fu | 3ull << OSK_LSET_MIX_SHIFT) == osk_lset_id(&t, 0x5F6F7Fu));
 }
 
 static void test_cap(void) {
@@ -349,36 +356,89 @@ static void test_lbox_stage(void) {
     }
 }
 
-/* pixel / vertex crossfade of osk_lset_mode */
+/* Light l's weight that is lit per pixel (0..15) in a set drawn per pixel. */
+static f32 pixel(OskLsetKey key, u32 l) {
+    for (u32 i = 0; i < 2; i++) {
+        const u32 b = (u32)(key >> (i * 8u)) & 255u;
+        if (b && b >> 4 == l) return (f32)(b & 15u) * (1.0f - (f32)(osk_lset_mixed(key) >> (i * 4u) & 15u) / 8.0f);
+    }
+    return 0;
+}
+
+/* pixel / vertex crossfade of osk_lset_mode, whatever the number of lights */
 static void test_mode(void) {
     OskLightSets s;
     memset(&s, 0, sizeof s);
     s.px = 100.0f;
     u8 vx;
-    const u32 k2 = 0x1Fu | 0x3Fu << 8, k3 = 0x05u | 0x2Fu << 8 | 0x4Fu << 16;
-    CHECK(osk_lset_mode(&s, k2, 200, 1, &vx) == k2 && !vx);
-    CHECK(osk_lset_mode(&s, k2, 90, 1, &vx) == k2 && vx == 1);
-    CHECK(osk_lset_mode(&s, k2, 90, 0, &vx) == k2 && !vx);
-    CHECK(osk_lset_mode(&s, k3, 125, 1, &vx) == k3 && !vx);
-    CHECK(osk_lset_mode(&s, k2, 5, 1, &vx) == 0);
-    for (f32 p = 100.5f; p < 150; p += 0.5f) {
-        for (int one = 0; one < 2; one++) {
-            const u32 src = one ? 0x0Bu : k2, k = osk_lset_mode(&s, src, p, 1, &vx);
-            CHECK(!vx && k);
-            for (u32 n = 0; n < 2; n++) { /* every light keeps its weight, split over slots n and n + 2 */
-                const u32 want = (src >> (8 * n)) & 255u, a = (k >> (8 * n)) & 255u, b = (k >> (8 * n + 16)) & 255u;
-                CHECK((a & 15u) + (b & 15u) == (want & 15u));
-                CHECK(!(a & 15u) || (a >> 4) == (want >> 4));
-                CHECK(!(b & 15u) || (b >> 4) == (want >> 4));
-            }
-            /* a full table falls back to the light once, never twice */
-            OskLightSetTable t;
-            osk_lset_table_begin(&t);
-            const u32 full = one ? 0x0Fu : k2, id0 = osk_lset_id(&t, full);
-            for (u32 i = 1; i < OSK_LSET_MAX; i++) osk_lset_id(&t, 0x10000000u + i);
-            CHECK(osk_lset_id(&t, k) == id0);
+    static const u32 keys[4] = {0x0Bu, 0x1Fu | 0x3Fu << 8, 0x05u | 0x2Fu << 8 | 0x4Fu << 16, 0x1Fu | 0x5Fu << 8 | 0x2Cu << 16 | 0x4Fu << 24};
+    for (int n = 0; n < 4; n++) {
+        const u32 k0 = keys[n];
+        CHECK(osk_lset_mode(&s, k0, 200, 1, &vx) == k0 && !vx);
+        CHECK(osk_lset_mode(&s, k0, 90, 1, &vx) == k0 && vx == 1);
+        CHECK(osk_lset_mode(&s, k0, 90, 0, &vx) == k0 && !vx);
+        CHECK(osk_lset_mode(&s, k0, 5, 1, &vx) == 0);
+        f32 last = 0;
+        for (f32 p = 95.0f; p < 156; p += 0.5f) { /* walking closer: every light keeps its weight and goes over in steps */
+            const OskLsetKey k = osk_lset_mode(&s, k0, p, 1, &vx);
+            CHECK((u32)k == k0 && (!vx || !osk_lset_mixed(k)));
+            const f32 now = vx ? 0 : pixel(k, k0 >> 4 & 15u) / (f32)(k0 & 15u);
+            CHECK(now >= last && now - last < 0.14f);
+            last = now;
         }
+        CHECK(last == 1.0f);
+        OskLightSetTable t; /* a full table falls back to the light once, never twice */
+        osk_lset_table_begin(&t);
+        const u32 id0 = osk_lset_id(&t, k0);
+        for (u32 i = 1; i < OSK_LSET_MAX; i++) osk_lset_id(&t, 0x10000000u + i);
+        CHECK(osk_lset_id(&t, osk_lset_mode(&s, k0, 125, 1, &vx)) == id0);
     }
+}
+
+/* The fireplace: a still wall that many lamps reach, some flickering, while one more comes into and leaves the view. No lamp
+ * may go from per pixel to per vertex at once, and at most two are lit per pixel. */
+static void test_pixel_lights(void) {
+    u32 swaps = 0;
+    for (int lights = 1; lights <= 8; lights++)
+        for (int trial = 0; trial < 60; trial++) {
+            OskFrameView base;
+            memset(&base, 0, sizeof base);
+            for (int i = 0; i < lights; i++) light(&base, rnd(-300, 300), rnd(-300, 300), rnd(250, 650), rnd(1.0f, 3.0f), 1.0f);
+            const f32 c[3] = {0, 0, 0}, r = rnd(20, 300);
+            f32 was_p[16] = {0}, was_x[16] = {0};
+            for (int f = 0; f <= 90; f++) {
+                OskFrameView v = base;
+                for (int i = 0; i < lights; i++) {
+                    v.light_set_level[i] = i & 1 ? 1.0f : rnd(0.75f, 0.95f);
+                    for (int j = 4; j < 7; j++) v.light_set[i][j] *= v.light_set_level[i];
+                }
+                v.light_set_age[0] = f < 40 ? (f32)f / 40.0f : f < 50 ? 1.0f : (f32)(90 - f) / 40.0f;
+                OskLightSets s;
+                osk_lset_begin(&s, &v, 4);
+                const OskLsetKey k = osk_lset_pick(&s, c, r, 0, NULL);
+                u32 np = 0, near_ = 0, reach = 0; /* lights that reach the wall, and by a clear margin */
+                for (u32 l = 0; l < s.n; l++) {
+                    u32 id = 0; /* the light behind index l */
+                    while (base.light_set[id][0] != s.x[l]) id++;
+                    const f32 p = pixel(k, l);
+                    np += p > 0;
+                    const f32 d = sqrtf(s.x[l] * s.x[l] + s.y[l] * s.y[l]) - r, x = s.peak[l] * (d > 0 ? 1 - d * d * s.ir2[l] : 1);
+                    reach += x > s.eps;
+                    near_ += x > 2.1f * s.eps;
+                    if (f && fabsf(s.x[l] - was_x[l]) == 0) {
+                        CHECK(fabsf(p - was_p[l]) < 2.9f); /* of 15: a step of the ramp, not the whole light */
+                        swaps += p != was_p[l];
+                    }
+                    was_p[l] = p;
+                    was_x[l] = s.x[l];
+                }
+                CHECK(np <= 2 && (np == (reach < 2 ? reach : 2u) || near_ != reach || f < 41 || f > 49));
+            }
+        }
+    CHECK(swaps > 500);
+}
+
+static void test_terrain_sphere(void) {
     OskTerrainHeader h;
     memset(&h, 0, sizeof h);
     h.grid_x = -1; h.grid_y = 2; h.z_min = -100; h.z_max = 300;
@@ -419,6 +479,49 @@ static void test_age(void) {
     CHECK(steps >= 15u);
 }
 
+/* A spotlight that shines sideways: only what its beam meets takes it, and its direction reaches the shader. */
+static void test_beam(void) {
+    OskFrameView v;
+    OskLightSets s;
+    memset(&v, 0, sizeof v);
+    light(&v, 0, 0, 1000, 75.0f, 1.0f);
+    v.light_set[0][8] = 1.0f / (0.6569f * 0.6569f); /* 66.6 degrees wide */
+    v.light_set_dir[0][0] = -0.8f, v.light_set_dir[0][2] = 0.6f; /* shines to +x and down */
+    osk_lset_begin(&s, &v, 4);
+    const f32 in[3] = {400, 0, -300}, edge[3] = {0, 0, -500}, behind[3] = {-400, 0, 0}, above[3] = {0, 0, 300};
+    CHECK(osk_lset_count(osk_lset_pick(&s, in, 50, 0, NULL)) == 1);
+    CHECK(osk_lset_pick(&s, edge, 50, 0, NULL) == 0 && osk_lset_count(osk_lset_pick(&s, edge, 200, 0, NULL)) == 1);
+    CHECK(osk_lset_pick(&s, behind, 100, 0, NULL) == 0 && osk_lset_pick(&s, above, 100, 0, NULL) == 0);
+    CHECK(osk_lset_count(osk_lset_pick(&s, behind, 500, 0, NULL)) == 1); /* a hall around the lamp */
+    f32 rows[8][4], dir[4][4], cam[3] = {0, 0, 0};
+    osk_lset_rows(&s, osk_lset_pick(&s, in, 50, 0, NULL), cam, rows, NULL, dir);
+    const f32 t = 0.6569f; /* folded for the shader: the direction times the tangent, 1 + 1 / tangent^2, sharp */
+    CHECK(fabsf(dir[0][0] + 0.8f * t) < 1e-5f && fabsf(dir[0][2] - 0.6f * t) < 1e-5f && dir[0][3] == 1.0f);
+    CHECK(fabsf(rows[1][3] - (1.0f + 1.0f / (t * t))) < 1e-4f);
+    /* the folded form against the plain one, both kinds of edge, and a lamp that shines all round */
+    for (int n = 0; n < 20000; n++) {
+        const f32 tn = rnd(0.1f, 5.0f), sign = n & 1 ? 1.0f : -1.0f, w = sign / (tn * tn);
+        f32 ax[3] = {rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)}, lv[3] = {rnd(-0.6f, 0.6f), rnd(-0.6f, 0.6f), rnd(-0.6f, 0.6f)}, b[4];
+        const f32 al = sqrtf(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]), d2 = lv[0] * lv[0] + lv[1] * lv[1] + lv[2] * lv[2];
+        if (al < 0.1f || d2 < 1e-4f) continue;
+        for (int c = 0; c < 3; c++) ax[c] /= al;
+        const f32 h = lv[0] * ax[0] + lv[1] * ax[1] + lv[2] * ax[2];
+        f32 a = h > 0 ? 1.0f - (d2 - h * h) / (h * h * tn * tn) : 0.0f;
+        a = a < 0 ? 0 : a;
+        const f32 want = a * (1.0f + sign * (1.0f - a)), k = osk_lamp_beam(w, ax, b);
+        f32 g = lv[0] * b[0] + lv[1] * b[1] + lv[2] * b[2];
+        g = g > 0.001f ? g : 0.001f;
+        f32 q = k - d2 / (g * g);
+        q = q < 0 ? 0 : q > 1 ? 1 : q;
+        CHECK(fabsf(q * (1.0f + b[3] * (1.0f - q)) - want) < 0.004f);
+        const f32 k0 = osk_lamp_beam(0.0f, ax, b);
+        CHECK(b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0 && k0 - (d2 < 1 ? d2 : 1) / 1e-6f >= 1.0f);
+    }
+    memset(v.light_set_dir, 0, sizeof v.light_set_dir); /* not given: straight down */
+    osk_lset_begin(&s, &v, 4);
+    CHECK(s.dir[0][2] == 1.0f && osk_lset_count(osk_lset_pick(&s, edge, 50, 0, NULL)) == 1 && osk_lset_pick(&s, in, 50, 0, NULL) == 0);
+}
+
 /* Effect_Lighting effects skip the lights that cast shadows in Skyrim (OskFrameView.light_set_shadow), whatever their
  * order in the frame's list; other draws keep them. */
 static void test_fx(void) {
@@ -446,7 +549,10 @@ static void test_fx(void) {
 int main(void) {
     test_sets();
     test_fx();
+    test_beam();
     test_mode();
+    test_pixel_lights();
+    test_terrain_sphere();
     test_keys();
     test_cap();
     test_boxes();

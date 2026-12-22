@@ -25,6 +25,13 @@ enum { BOOK = 1, QUILL, AXE, MISSING, MESHES };
 static int s_held[MESHES], s_resident, s_acquires, s_frames;
 static f32 s_frame[8][12];
 
+/* TESV.exe 0x0059A320, 0x006E0E90: a killing blow sends the whole body off, by its damage */
+static void death_speeds(void) {
+    const struct { f32 damage; int ranged; f32 mass, metres; } k[] = {{1.f, 0, 1.f, 4.f / 3.15f}, {40.f, 0, 1.f, 12.f / 3.15f}, {500.f, 0, 1.f, 12.f / 3.15f},
+        {0.f, 1, 1.f, 10.f / 3.15f}, {50.f, 1, 1.f, 30.f / 3.15f}, {40.f, 0, 4.f, 12.f / 3.6f}, {20.5f, 0, 1.f, 8.f / 3.15f}};
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k); i++) CHECK(fabsf(osk_death_speed(k[i].damage, k[i].ranged, k[i].mass) - k[i].metres * 69.99125f) < 0.1f);
+}
+
 static u64 mesh_key(u32 m) { return 0x1000000000ull * m + m; }
 static u32 mesh_of(u64 key) { return (u32)key; }
 const OskPakEntry *t_find(u64 key, OskPak **pak) {
@@ -343,7 +350,24 @@ static void remembers(void) {
     G.remember_next = 0, G.ok = 0, G.loc.world = 0;
 }
 
+/* The arms' clip of a bound prisoner is asked for while he still rides, not as he climbs down. */
+static void tied(void) {
+    AnimSet *S = &G.sets[0];
+    const u64 bound = osk_path_key("meshes/actors/character/animations/offsetboundstanding.hkx");
+    static Actor a;
+    memset(&a, 0, sizeof a);
+    memset(S->qidle, 0, sizeof S->qidle);
+    a.q_dir = 2, a.q_idle = osk_path_key("meshes/actors/character/animations/cartprisonerbsway.hkx");
+    tied_step(&a, S);
+    CHECK(!S->qidle[0].key); /* (somebody else's seat: nothing to get) */
+    a.q_idle_next = osk_path_key("meshes/actors/character/animations/cartprisonerbexit.hkx");
+    tied_step(&a, S);
+    CHECK(S->qidle[0].key == bound && !a.q_tied);
+    memset(S->qidle, 0, sizeof S->qidle);
+}
+
 int main(void) {
+    tied();
     separates();
     remembers();
     table();
@@ -351,6 +375,7 @@ int main(void) {
     props();
     sneaks();
     helmets();
+    death_speeds();
     puts("actor_props_test: ok");
     return 0;
 }

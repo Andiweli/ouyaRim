@@ -93,8 +93,9 @@ void osk_gfx_rt_times(u32 *busy_us, u32 *wait_us); /* last kicked frame: render 
 
 /* Stats of the last completed osk_gfx_end_frame(). */
 const OskRenderStats *osk_gfx_stats(void);
-/* Mean luminance (0..1) of the picture on screen, from some of its pixels; < 0: not known. */
-f32 osk_gfx_screen_luma(void);
+/* Mean luminance of the lit scene before the colour grade, from the last pictures (gfx/gfx_luma.h; call it once a frame);
+ * *shown = the pictures' own (0..1). < 0: not known. */
+f32 osk_gfx_scene_luma(f32 *shown);
 /* Renderer counters OskRenderStats has no field for (last completed frame). */
 typedef struct OskGfxExtraStats {
     u32 skipped_submeshes;   /* submeshes disabled at mesh creation (refraction/emitter/editor heuristic, total live+dead) */
@@ -157,6 +158,7 @@ typedef struct OskGfxExtraStats {
     u32 par_prep;            /* T-CPU60: submit prep path this frame: 0 serial, 1 job workers, 2 workers + serial check */
     u32 par_mismatch;        /* T-CPU60: cumulative frames where the check found parallel != serial (must stay 0) */
     u32 lod_range_draws, lod_range_tris_skipped; /* v1.9: actual ranges and covered triangles omitted */
+    u32 run_draws, run_out_draws, run_tris_skipped; /* asset/mesh_runs.h: draw calls added / dropped, triangles outside the view */
     u32 lod_cut_draws;       /* T-LODHOLE: object LOD draws with the cell-cut program twin (OskDrawItem.lod_cut) */
     u32 particle_draws;      /* T-PARTICLES: instanced particle draws (one per emitter batch, OskDrawItem.particles) */
     u32 particles_drawn;     /* T-PARTICLES: particle instances drawn */
@@ -452,7 +454,11 @@ void osk_gfx_set_fast_frag(int on);
 /* T-NEON2 runtime toggles (all default OFF; ux0:data/opensk/<name>.txt + env OSK_<NAME>): */
 void osk_gfx_set_pl1_spec(int on);
 void osk_gfx_set_foliage_nosoft(int on);
+void osk_gfx_set_tree_shade(int on); /* sun shadows on the crowns of trees (default on; tree_shade.txt 0) */
 void osk_gfx_set_inst_merge(int on);
+/* asset/mesh_runs.h: 0 = large meshes are drawn whole when any of them is in the view (mesh_runs.txt: 1 cut at the edge of the
+ * view + 2 in the tiles of the sun map + 4 instanced groups taken apart for it + 8 the fully transparent parts of haze left out, asset/fx_trim.h; default 15). */
+void osk_gfx_set_mesh_runs(int on);
 void osk_gfx_set_spec_dist(f32 dist);
 /* T-LIGHTSETS (gfx/gfx_lightset.h): 0 = ignore OskFrameView.light_sets and bind the frame-wide point lights (gpu_matrix). */
 void osk_gfx_set_light_sets(int on);

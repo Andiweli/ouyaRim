@@ -25,7 +25,7 @@
 #include "gfx/gfx.h"
 #endif
 
-#define MAX_ROUTES 16
+#define MAX_ROUTES 24
 #define MAX_WP 64
 #define NAME_MAX_LEN 48
 #define FILE_MAX (64 * 1024)
@@ -108,6 +108,7 @@ enum {
     C_PTC_BUDGET,
     /* eye adaptation: Avg.x (the slow channel, the contrast pivot), Avg.y and the measured scene luminance, x 1000 */
     C_ADAPT_X1000, C_ADAPT_FAST_X1000, C_SCENE_LUMA_X1000,
+    C_RUN_DRAWS, C_RUN_OUT_DRAWS, C_RUN_TRIS_SKIPPED,
     C_COUNT
 };
 static const char *const COLS[C_COUNT] = {
@@ -132,7 +133,8 @@ static const char *const COLS[C_COUNT] = {
     "particles_ms", "ptc_emitters", "ptc_visible", "ptc_live", "ptc_drawn", "ptc_draws", "ptc_est_px",
     "ptc_gfx_draws", "ptc_ring_fail", "gov_pl_px", "gov_pl_shed", "flips_missed", "flip_late_us", "gov_budget_ms",
     "exposure_x1000", "screen_luma_x1000", "view_lights", "ptc_budget_px",
-    "adapt_x1000", "adapt_fast_x1000", "scene_luma_x1000"};
+    "adapt_x1000", "adapt_fast_x1000", "scene_luma_x1000",
+    "run_draws", "run_out_draws", "run_tris_skipped"};
 /* columns written with 3 decimals (times in ms) */
 static int col_is_ms(u32 c) {
     return (c <= C_GFX_SUBMIT && c != C_HITCH) || (c >= C_ACTORS && c <= C_UNTRACKED) || c == C_GFX_WAIT ||
@@ -763,6 +765,9 @@ static void record(const OskAppFrame *prev, f32 track_err) {
         row[C_MESH_LOD_SAVED] = (f32)gx->mesh_lod_tris_saved;
         row[C_LOD_RANGE_DRAWS] = (f32)gx->lod_range_draws;
         row[C_LOD_RANGE_TRIS_SKIPPED] = (f32)gx->lod_range_tris_skipped;
+        row[C_RUN_DRAWS] = (f32)gx->run_draws;
+        row[C_RUN_OUT_DRAWS] = (f32)gx->run_out_draws;
+        row[C_RUN_TRIS_SKIPPED] = (f32)gx->run_tris_skipped;
         row[C_LOD_CUT_GFX] = (f32)gx->lod_cut_draws; /* T-LODHOLE */
         row[C_PTC_GFX_DRAWS] = (f32)gx->particle_draws; /* T-PARTICLES: instanced draws the renderer submitted */
         row[C_PTC_RING_FAIL] = (f32)gx->particle_ring_fail;
@@ -1444,6 +1449,7 @@ OskRouteState osk_route_tick(const OskAppFrame *prev, OskInput *in, f32 *dt) {
     }
 
     if (R.phase == PH_SETTLE) {
+        osk_app_eye_settle(); /* a jump to a new place and sky: no flash that no player would see */
         /* standing at the first waypoint (walk mode) while streaming settles; free routes then fly
          * the camera to the start pose */
         R.t += step;
@@ -1451,7 +1457,7 @@ OskRouteState osk_route_tick(const OskAppFrame *prev, OskInput *in, f32 *dt) {
         f32 ty, tp;
         path_look(r, 0, &ty, &tp);
         if (have) { f32 ny, np; steer_look(in, step, yaw, pitch, ty, r->free_cam ? 0 : tp, &ny, &np); }
-        f32 hold = r->free_cam ? 1.0f : r->warmup;
+        f32 hold = r->free_cam && !r->con_n ? 1.0f : r->warmup; /* what the console lines set up needs its time */
         for (; R.con_done < r->con_n && R.t >= r->con[R.con_done].t; R.con_done++) { /* (mages to fight, ...) */
             const int ok = osk_console_exec(r->con[R.con_done].line);
             OSK_LOGI("route: %s: console \"%s\" %s", r->name, r->con[R.con_done].line, ok ? "done" : "failed");
@@ -1482,6 +1488,7 @@ OskRouteState osk_route_tick(const OskAppFrame *prev, OskInput *in, f32 *dt) {
     }
 
     if (R.phase == PH_APPROACH) {
+        osk_app_eye_settle(); /* a jump to a new place and sky: no flash that no player would see */
         R.t += step;
         f32 target[3], ty, tp, ny = yaw, np = pitch;
         path_pos(r, 0, target);
@@ -1558,6 +1565,7 @@ OskRouteState osk_route_tick(const OskAppFrame *prev, OskInput *in, f32 *dt) {
         else if (!r->free_cam && !R.arrived)
             OSK_LOGW("route: %s: walk timed out before the last waypoint", r->name);
         write_results(r);
+        osk_world_late_trace_dump();
         free(R.rows);
         R.rows = NULL;
         R.ran++;

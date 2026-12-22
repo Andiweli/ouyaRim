@@ -127,7 +127,9 @@ enum { OSK_TRIG_BOX = 1, OSK_TRIG_SPHERE = 2, OSK_TRIG_PORTAL_BOX = 3, OSK_TRIG_
 enum {
     OSK_TRIG_F_REF_SCRIPT = 1u << 0,   /* the reference has VMAD scripts */
     OSK_TRIG_F_BASE_SCRIPT = 1u << 1,  /* the base object has VMAD scripts */
-    OSK_TRIG_F_INITIALLY_DISABLED = 1u << 2
+    OSK_TRIG_F_INITIALLY_DISABLED = 1u << 2,
+    OSK_TRIG_F_WALKED_INTO = 1u << 3   /* the crosshair goes through it (REFR XTRI is not 15, a trigger volume): only who walks
+                                          into it sets it off, whatever name its base has (questai v6) */
 };
 typedef struct OskRecTrig {
     u32 base;          /* NAME (usually ACTI) */
@@ -183,7 +185,8 @@ typedef struct OskRecDoor {
  * the way out at the end of a dungeon is no way in. A space whose doors all stand on one region has region 0
  * throughout: everything in it can be reached from everywhere in it. Region ids are unique over all spaces. */
 enum {
-    OSK_DNAV_F_NO_NAVMESH = 1u << 0 /* no navmesh leads up to this door (REFR without XNDP): people only come out of it */
+    OSK_DNAV_F_NO_NAVMESH = 1u << 0, /* no navmesh leads up to this door (REFR without XNDP): people only come out of it */
+    OSK_DNAV_F_MINIMAL = 1u << 1     /* its base is for minimal use (DOOR FNAM 0x08): a back way, taken when there is no other */
 };
 typedef struct OskRecDoorNav {
     u16 stand;         /* region in front of this door */

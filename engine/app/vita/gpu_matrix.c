@@ -105,6 +105,7 @@ static const Variant k_variants[] = {
     {"governor", OSK_GFX_DBG_GOVERNOR, 0, "T-SPIKE: frame-cost governor on (normal play default; off for the other variants)"},
     /* T-V3b: positive = what the T-V3b submit CPU path saves (submit CPU ms; GPU scene time where submission paces it) */
     {"v3b_off", OSK_GFX_DBG_V3B_OFF, 0, "T-V3b off: T-V3 block builder per draw, no block cache / prefetch, LOD ranges from CDRAM"},
+    {"tree_shade_off", 0, 0, "no sun shadows on the crowns of trees"},
     {"inst_off", 0, 0, "T-M2 static instancing off (one draw per item)"},
     {"light_sets_off", 0, 0, "T-LIGHTSETS: frame-wide point lights (needs light_sets.txt 1, else same as baseline)"},
     {"gov_light_sets_off", OSK_GFX_DBG_GOVERNOR, 0, "T-LIGHTSETS: the governor row with frame-wide point lights (the point-lit draw cap needs the governor)"},
@@ -133,6 +134,7 @@ static const Variant k_variants[] = {
     /* T-PARTICLES (positive = what the NIF particle systems cost at the pose; ~0 without particles.osk / particles.txt 0) */
     {"actor_lod_off", 0, 0, "T-ACTORLOD: skinned meshes at full detail (needs actor_lod.txt > 0 and actorlod.osk, else same as baseline)"},
     {"actor_lod_3", 0, 0, "T-ACTORLOD: skinned mesh LOD threshold 3 px (needs actor_lod.txt > 0 and actorlod.osk, else same as baseline)"},
+    {"runs_off", 0, 0, "large meshes drawn whole when any of them is in the view (asset/mesh_runs.h off)"},
     {"snow_off", 0, 0, "T-SNOW: no projected snow (needs snow.osk, else same as baseline)"},
     {"particles_off", 0, 0, "T-PARTICLES: NIF particle systems off (no simulation, no billboard draws)"},
     {"sun_85", 0, 0, "exterior sunlight at 85 %"},
@@ -413,8 +415,10 @@ static void apply_variant_gfx(const Variant *v) {
     }
     osk_app_set_sun_scale(!strcmp(v->name, "sun_85") ? 0.85f : !strcmp(v->name, "sun_70") ? 0.7f : 0.f);
     osk_world_set_occlusion(strcmp(v->name, "occlusion_off") != 0); /* T-O1 */
+    osk_gfx_set_tree_shade(strcmp(v->name, "tree_shade_off") != 0);
     osk_gfx_set_instancing(strcmp(v->name, "inst_off") != 0);       /* T-M2 */
     osk_gfx_set_light_sets(strstr(v->name, "light_sets_off") == NULL); /* T-LIGHTSETS */
+    osk_gfx_set_mesh_runs(strcmp(v->name, "runs_off") != 0);
     { /* T-ACTORLOD: the run's threshold (actor_lod.txt) is the default; 0 = off, every row the same */
         const f32 px = osk_app_actor_lod_px();
         osk_gfx_set_actor_lod(strcmp(v->name, "actor_lod_off") == 0 ? 0.f : px > 0.f && strcmp(v->name, "actor_lod_3") == 0 ? 3.f : px);

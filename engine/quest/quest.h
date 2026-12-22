@@ -69,6 +69,8 @@ typedef struct OskQuestTables {
     /* osk/records_subrec.h: bounds of base forms ('OBND'), fields of placed references ('RSUB': XAPD, Parent Activate
      * Only). Optional; quest_app.c keeps only the rows that matter. Without them things are aimed at by what is drawn. */
     const void *obnd, *rsub;
+    /* 'FSUB' of INFO: TWAT, the topic said when the player walks away from this line (optional) */
+    const void *fsub;
     const void *clas; /* classes (records.osk 'CLAS', optional): stats by level, quest_level.c */
     const void *alvl; /* encounter zones and level modifiers of placed actors (records.osk 'ALVL', format 9, optional) */
 } OskQuestTables;
@@ -413,6 +415,8 @@ int osk_quest_owner(OskQuestSys *qs, u32 form, u32 *owner);
 /* The load door at the other end of one (XTEL), 0 = none. One lock holds both: osk_quest_ref_lock / _set_locked /
  * _set_lock_broken take either side. osk_quest_ref_lock also keeps the opening hours of places with an owner (issue #13). */
 u32 osk_quest_door_partner(const OskQuestSys *qs, u32 ref);
+/* Where one stands to use a load door: the spot its partner's travellers come out on (XTEL marker), on this side. */
+int osk_quest_door_front(const OskQuestSys *qs, u32 ref, f32 out[3]);
 /* Opening hours of a load door into a place with an owner and a lock: 1 shut now, 0 open now, -1 = it keeps none. */
 int osk_quest_door_hours(OskQuestSys *qs, u32 ref);
 /* The console and the game's own use of ObjectReference.Enable / Disable, SetLockLevel, SetScale and Actor.Resurrect */
@@ -460,6 +464,8 @@ typedef struct OskQuestWorldFns {
     /* Current position of a loaded reference (actors walk). Return 1 when known. world = exterior world (0 in
      * interiors), cell = interior cell (0 outside). */
     int (*ref_position)(void *user, u32 ref, f32 pos[3], u32 *world, u32 *cell);
+    /* the loaded exterior CELL of `world` at pos (0 = that cell is not loaded); GetParentCell outdoors */
+    u32 (*exterior_cell)(void *user, u32 world, const f32 pos[3]);
     /* NPC_ whose traits (race, sex, voice type) the actor uses: levelled actors / LVLN traits templates resolved
      * (app: osk_actors_traits_npc). 0 = unknown -> REFL base + TPLT walk. */
     u32 (*actor_traits_npc)(void *user, u32 ref);
@@ -674,6 +680,9 @@ typedef struct OskQuestCallbacks {
     /* Actor.PathToReference: start walking; call osk_quest_path_done(qs, stack, arrived) when it ends. 1 = started */
     int (*path_to)(void *user, u32 actor, u32 target, f32 walk_run, u32 stack);
     int (*save_request)(void *user, int autosave);       /* 1 = taken; else osk_quest_take_save_request reports it */
+    /* ObjectReference.Activate(actor, abDefaultProcessingOnly = true) on `ref`: what the game does with it unscripted,
+     * past its BlockActivation (DefaultNoFollowDoorScript lets the player through a door it keeps followers out of). */
+    void (*default_activate)(void *user, u32 ref, u32 actor);
     /* RELA between two NPC_ bases (b 0: the i-th relationship of a; returns 0 past the end). */
     int (*relationship)(void *user, u32 npc_a, u32 npc_b, u32 i, OskQuestRelation *out);
     /* Perk entry point `entry` of `actor` (PERK entry ids: 43 player intimidation, 46 bribe amount, ...) applied to value. */
@@ -700,7 +709,8 @@ enum { /* osk_quest_actor_state bits */
     OSK_QAS_ARRESTED = 1u << 8, OSK_QAS_DEFERRED_KILL = 1u << 9, OSK_QAS_ATTACK_ON_SIGHT = 1u << 10, OSK_QAS_NOT_ON_STEALTH_METER = 1u << 11,
     OSK_QAS_PC_DIALOGUE_OFF = 1u << 12, OSK_QAS_PC_DIALOGUE_ON = 1u << 13, OSK_QAS_BLEEDOUT_DIALOGUE = 1u << 14, OSK_QAS_RESISTING_ARREST = 1u << 15,
     OSK_QAS_NO_FAST_TRAVEL = 1u << 16, OSK_QAS_ASH_PILE = 1u << 17, OSK_QAS_DEFERRED_DEAD = 1u << 18, OSK_QAS_EATEN = 1u << 19,
-    OSK_QAS_NO_PLAYER_CONTROLS = 1u << 20, OSK_QAS_SNEAK = 1u << 21, OSK_QAS_WEAPON_DRAWN = 1u << 22, OSK_QAS_WEAPON_SHEATHED = 1u << 23
+    OSK_QAS_NO_PLAYER_CONTROLS = 1u << 20, OSK_QAS_SNEAK = 1u << 21, OSK_QAS_WEAPON_DRAWN = 1u << 22, OSK_QAS_WEAPON_SHEATHED = 1u << 23,
+    OSK_QAS_FIGHT_STOPPED = 1u << 24 /* StopCombat, StopCombatAlarm: until its next fight */
 };
 u32 osk_quest_actor_state(const OskQuestSys *qs, u32 ref);
 void osk_quest_set_actor_state(OskQuestSys *qs, u32 ref, u32 bits, int on);
@@ -781,6 +791,8 @@ u32 osk_quest_item_taken(OskQuestSys *qs, u32 ref, u32 base, s32 count, u32 cont
 /* T-QUEST8: the player puts `count` of `base` into `container` (a chest, or an actor: planted in a pocket, handed over).
  * Moves the item (inventories and the quest reference of it the player carries) and sends the events of the move. */
 void osk_quest_item_given(OskQuestSys *qs, u32 base, s32 count, u32 container);
+/* ... and only the events, when the container screen has moved the item already (Viola's ring put into her cupboard). */
+void osk_quest_item_stored(OskQuestSys *qs, u32 base, s32 count, u32 container);
 
 /* An actor died in the world (combat): marks it dead (GetDead / IsDead), counts it for GetDeadCount, sends OnDeath
  * (akKiller) to its scripts and to the alias scripts holding it, then the story manager 'KILL' event (R1 victim,
@@ -791,6 +803,14 @@ void osk_quest_item_given(OskQuestSys *qs, u32 base, s32 count, u32 container);
 u32 osk_quest_actor_killed(OskQuestSys *qs, u32 victim, u32 killer);
 /* who killed a ref lately (the last 16 kills with a killer); 0 if not known */
 u32 osk_quest_ref_killer(u32 victim);
+
+/* The player gave away or sold `count` of `base` (the menu has moved it already), or dropped it (container 0):
+ * OnContainerChanged, OnItemRemoved, OnItemAdded, and for a drop the 'REMP' story event (its kind 4, as WIRemoveItem01
+ * asks for). The reference a dropped item was is found again when osk_quest_item_taken picks it up. */
+void osk_quest_item_left(OskQuestSys *qs, u32 base, s32 count, u32 container);
+/* Does `container` hold a quest object of a running quest (an alias with the Quest Object flag) whose base is `base`? Such
+ * an item can't be dropped, stored, sold or given away. */
+int osk_quest_item_is_quest_object(OskQuestSys *qs, u32 container, u32 base);
 
 /* Game clock <-> GameHour / GameDay / GameMonth / GameYear / GameDaysPassed globals and GetCurrentGameTime.
  * *game_days = days passed (day + hour / 24, the env clock). If scripts wrote GameHour or GameDaysPassed since the
@@ -822,8 +842,13 @@ typedef struct OskQuestTarget {
 } OskQuestTarget;
 /* Targets of one objective (target conditions from QCND evaluated; unfilled / disabled / dead aliases skipped). */
 u32 osk_quest_objective_targets(OskQuestSys *qs, u32 quest, u32 objective, OskQuestTarget *out, u32 cap);
+/* ... those too whose conditions hide them now (the simulated player: Skyrim leaves the Dragonstone unmarked inside
+ * Bleak Falls Barrow, for the player to find). */
+u32 osk_quest_objective_targets_hidden(OskQuestSys *qs, u32 quest, u32 objective, OskQuestTarget *out, u32 cap);
 /* Targets of every displayed, open objective of running quests; the HUD objective's quest first. */
 u32 osk_quest_active_targets(OskQuestSys *qs, OskQuestTarget *out, u32 cap);
+/* targets (with the way there, as an objective's) for the quest's reference aliases WANT accepts (NULL: all) */
+u32 osk_quest_alias_targets(OskQuestSys *qs, u32 quest, int (*want)(void *user, u32 ref), void *user, OskQuestTarget *out, u32 cap);
 
 typedef struct OskQuestQ3Stats {
     u32 kills, kill_events, kill_quests_started;
@@ -885,6 +910,7 @@ typedef struct OskQuestAiDirective {
     u32 fights;                   /* issue #18: a dragon in the air that leaves its flight to fight (dragon_behave) */
     u32 sneaks;                   /* he goes crouched: the package says so ("Always Sneak"), or a script (Actor.StartSneaking) */
     u32 fires_at;                 /* whom a weapon is used on (0 nobody) */
+    u32 stays_down;               /* a dragon told to attack from where it stands: it does not take off */
     u32 tied;                     /* a prisoner: hands bound */
     u32 faces;                    /* there, he faces `heading` (a heading marker, an idle marker) */
     f32 heading;
@@ -924,6 +950,8 @@ int osk_quest_rider_seat(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 *headin
 /* T-GLITCH3: every NPC riding a vehicle (Actor.SetVehicle), whether or not a package directs it (MQ101 Lokir has none:
  * he was never spawned, so the cart showed three prisoners). Returns the count written to `refs`. */
 u32 osk_quest_riders(const OskQuestSys *qs, u32 *refs, u32 cap);
+/* The game had it get off (its clip has ended there): the quest's place for it is that one, no longer its seat. */
+void osk_quest_rider_down(OskQuestSys *qs, u32 ref, const f32 pos[3], f32 heading, u32 world, u32 cell);
 /* Tethered cart horse: exact logical position + heading, plus cart world origin + REFR rotation (for harness bones)
  * and whether the horse is currently pulling (0 when parked or cart is frozen). Returns 1 if tethered, 0 otherwise. */
 int osk_quest_tethered_horse(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 *heading,
@@ -945,7 +973,10 @@ u64 osk_quest_furniture_floor_clip(const OskQuestSys *qs, u32 furn_ref); /* 0 = 
 f32 osk_quest_actor_idle_elapsed(const OskQuestSys *qs, u32 ref);
 /* T-INTROVIS: non-actor references a script moved (tethered carts, MoveTo props): up to `max` form ids; the caller
  * reads their transform with osk_quest_ref_moved. Walks the reference table (~4096 slots): call it every few frames. */
-u32 osk_quest_moved_props(const OskQuestSys *qs, u32 *forms, u32 max);
+u32 osk_quest_moved_props(const OskQuestSys *qs, u32 *forms, u32 max); /* (in this space, and placed in a cell that is loaded) */
+int osk_quest_ref_elsewhere(const OskQuestSys *qs, u32 ref); /* a script moved the thing out of the interior / worldspace it was placed in */
+/* Actors a script moved that now stand in this space (world, or interior cell): the cell shows them. Walks the table. */
+u32 osk_quest_moved_actors_in(const OskQuestSys *qs, u32 world, u32 cell, const f32 at[3], f32 range, u32 *forms, u32 max);
 int osk_quest_race_menu_open(const OskQuestSys *qs);
 void osk_quest_race_menu_done(OskQuestSys *qs);
 /* The player (or `actor`) activated `target` (door, lever, furniture, NPC): OnActivate on the target's scripts and
@@ -966,6 +997,23 @@ u32 osk_quest_use_target(OskQuestSys *qs, const f32 eye[3], const f32 fwd[3], f3
 typedef struct OskQuestUseRay { f32 eye[3], fwd[3], reach; u32 hit_ref; f32 hit_dist; } OskQuestUseRay;
 typedef struct OskQuestUse { u32 ref, base; f32 dist; char prompt[64]; } OskQuestUse;
 u32 osk_quest_use_pick(OskQuestSys *qs, const OskQuestUseRay *ray, OskQuestUse *out);
+/* 0: from one place of a space to the other nobody can walk, only round by doors (the regions of 'RGNP' / 'RGNR'). */
+int osk_quest_walk_leads(const OskQuestSys *qs, u32 world, u32 cell, const f32 from[3], const f32 to[3]);
+/* A puzzle among the usable things within `range` of `pos` (Skuldafn's pillars before its portcullis, a claw door's rings):
+ * the nearest part not set to its answer yet (its own script's pillarSolved / ringSolved, a two-answer pillar's localState
+ * against solveState1/2), else the lever or keyhole that counts them (numPillarsSolved / numRingsSolved) while its door
+ * is not open. Each activation turns a part once. out_pos: where it is. 0 = none. Knows no dungeon by name. */
+u32 osk_quest_puzzle_next(OskQuestSys *qs, const f32 pos[3], f32 range, f32 out_pos[3]);
+/* 1 when pressing REF would undo a puzzle part already done (the Tower of Mzark's loaded lexicon stand, a pillar at its answer) */
+int osk_quest_puzzle_hold(OskQuestSys *qs, u32 ref);
+int osk_quest_puzzle_control(const OskQuestSys *qs, u32 ref); /* the lever of a pillar puzzle */
+/* the Tower of Mzark's astrolabe parts' states, for a log line (empty when it is not loaded) */
+void osk_quest_puzzle_why(OskQuestSys *qs, char *buf, u32 n);
+/* The nearest usable thing within `range` of `pos` that works REF as its activate parent (the pull chain of a portcullis);
+ * out_pos: where it is. 0 = none. */
+u32 osk_quest_opener_of(OskQuestSys *qs, u32 ref, const f32 pos[3], f32 range, f32 out_pos[3]);
+/* 1 = REF is among the things in reach of the player's use now (osk_quest_use_pick could offer it). */
+int osk_quest_usable(const OskQuestSys *qs, u32 ref);
 /* 1 = the player cannot use it, only its activate parent can (doors and containers too). */
 int osk_quest_parent_only(const OskQuestSys *qs, u32 ref);
 /* A weapon, an arrow or a spell struck a reference that is not an actor: OnHit on its scripts and aliases, its
@@ -1009,6 +1057,7 @@ int osk_quest_package_conditions(void *qs, u32 pack, u32 actor);
 int osk_quest_package_target(void *qs, u32 pack, u32 actor, u32 *world, u32 *cell, f32 pos[3]);
 int osk_quest_is_talking_activator(const OskQuestSys *qs, u32 ref); /* T-QUEST8: a TACT reference (a shrine that speaks) */
 int osk_quest_is_furniture(const OskQuestSys *qs, u32 ref); /* T-QUEST8: a FURN reference (quest_ai.osk 'FURN') */
+u32 osk_quest_player_seat(const OskQuestSys *qs);            /* the furniture the player uses now (0 none) */
 /* Teleport door route (quest_ai.osk 'DOOR'): a door in space (world, cell) nearest to pos that leads to
  * (to_world, to_cell), or, from an interior, to any exterior. Returns the door ref (0 = none), where to stand to use it
  * and where it leads. */
@@ -1020,11 +1069,17 @@ u32 osk_quest_door_route(const OskQuestSys *qs, u32 world, u32 cell, const f32 p
  * (0 = none) and its centre. */
 u32 osk_quest_pending_stage_trigger(OskQuestSys *qs, const u32 *quests, u32 nquests, u32 world, u32 cell,
                                     const f32 pos[3], f32 max_dist, f32 out_pos[3]);
+/* The place in trigger volume `trig` nearest `from` that `ok` accepts (it may move p, which must stay in the volume): 1 and
+ * out, 0 = none of a grid over the volume. */
+int osk_quest_trigger_spot(const OskQuestSys *qs, u32 trig, const f32 from[3], int (*ok)(void *user, f32 p[3]), void *user, f32 out[3]);
 /* A teleport door ('DOOR' row) and where it leads; 0 when `door` is not one or is locked (XLOC / Lock()). */
 int osk_quest_door_dest(OskQuestSys *qs, u32 door, f32 dest_pos[3], u32 *dest_world, u32 *dest_cell);
 /* A running scene of `quest` (0 = any) waiting for the player to come within *within of an actor (GetDistance done
  * condition): that actor, 0 = none. */
 u32 osk_quest_scene_player_goal(OskQuestSys *qs, u32 quest, f32 *within);
+/* A force greeter of one of `quests` (all when nquests is 0) waiting for the player to come within `within` of a trigger
+ * location (MQ304: Tsun on the whalebone bridge): returns the greeter, and the place in pos / world / cell. */
+u32 osk_quest_greet_player_goal(OskQuestSys *qs, const u32 *quests, u32 nquests, f32 pos[3], u32 *world, u32 *cell, f32 *within);
 /* The nearest teleport door in space (world, cell) within max_dist of pos (0 = none) and its position. */
 u32 osk_quest_door_near(const OskQuestSys *qs, u32 world, u32 cell, const f32 pos[3], f32 max_dist, f32 door_pos[3]);
 /* Trigger volumes containing `ref` (player included), up to cap. */
@@ -1044,6 +1099,9 @@ void osk_quest_actor_combat_state(OskQuestSys *qs, u32 actor, u32 target, int st
  * on every enabled scripted object (not actors: the magic module hits those) within `range` in the player's space, about
  * 60 degrees either side. The wind barriers of MQ204 and Sovngarde's fog (MQ305) open on it. Returns how many were hit. */
 u32 osk_quest_shout_objects(OskQuestSys *qs, u32 shouter, u32 spell, const f32 pos[3], const f32 *dir, f32 range);
+/* The nearest shout trigger of the player's space within `range` (an object with an MQShoutTrigger script: the fog of
+ * MQ204 / Sovngarde, what to shout Clear Skies at); 0 = none. */
+u32 osk_quest_shout_object_near(OskQuestSys *qs, const f32 pos[3], f32 range, f32 out_pos[3]);
 /* T-QUEST8: an aimed spell `spell` cast from `pos` along `dir`: OnHit with the spell as the source and OnMagicEffectApply on the nearest
  * scripted object (or object whose quest alias has a script) about the aim (12 degrees). Nothing for shouts, wards and
  * spells on the caster. Returns the object hit, 0 none. */
@@ -1065,12 +1123,17 @@ u32 osk_quest_actor_protection(const OskQuestSys *qs, u32 actor);
  * its aliases, Actor.IsBleedingOut for OSK_Q_BLEED_SECONDS. Repeated calls while it is down do nothing. */
 #define OSK_Q_BLEED_SECONDS 10u
 void osk_quest_actor_bleedout(OskQuestSys *qs, u32 actor);
+/* A fighting dragon landed (grounded 1) or took off (0): its combat flight is the actor module's, and Actor.GetFlyingState
+ * must say 0 while it is down (MQ301Script.OnUpdate waits for Odahviing on the ground before it sets DragonAttackStage 4). */
+void osk_quest_dragon_grounded(OskQuestSys *qs, u32 actor, int grounded);
 int osk_quest_actor_bleeding(const OskQuestSys *qs, u32 actor);
 /* An actor hostile to the player: StartCombat(player), or aggression (AI data template) >= 1 with an enemy faction
  * reaction (own / template / alias factions, script SetEnemy) or >= 2 when not friendly (T-QUEST5). */
 int osk_quest_actor_hostile(OskQuestSys *qs, u32 actor);
 /* What `actor` makes of a blow from the player: 0 an attack, 1 a friend's slip (forgiven iFriendHitCombatAllowed times
- * during a fight), 2 never minded (Actor.IgnoreFriendlyHits; what the player commands). */
+ * during a fight), 2 never minded (Actor.IgnoreFriendlyHits; what the player commands), 3 an ally's slip (faction
+ * reaction Ally or relationship rank Ally+: forgiven iAllyHitNonCombatAllowed times outside a fight,
+ * iAllyHitCombatAllowed in one). */
 int osk_quest_actor_friend(OskQuestSys *qs, u32 actor);
 /* T-QUEST5: magic events from the game (or the replay bot), each to the ref's own scripts and its alias scripts:
  * OnMagicEffectApply(akCaster, akEffect) on the target of each applied effect, OnSpellCast(akSpell) on the caster
@@ -1117,7 +1180,19 @@ int osk_quest_npc_has_spell(OskQuestSys *qs, u32 ref, u32 spell);
 /* Makes a `base` at pos (PlaceAtMe from the game), an actor of which obeys `commander` (0 nobody). Returns the new ref. */
 u32 osk_quest_spawn(OskQuestSys *qs, u32 base, const f32 pos[3], f32 heading, u32 commander);
 u32 osk_quest_dynamic_base(const OskQuestSys *qs, u32 ref); /* what it was made of */
+u32 osk_quest_ref_base(const OskQuestSys *qs, u32 ref);     /* base form of a placed or made reference, 0 unknown */
+/* A book lying in the player's space (not in a container) that fills an alias of a running quest with a script on that
+ * alias (DA04RuminationsScript: OnRead on Urag's counter, which MQ205 waits on), within `range` of `pos`, not in
+ * `skip[nskip]`: its ref, and where it is. 0 = none. */
+int osk_quest_scene_walker_coming(const OskQuestSys *qs, const u32 *quests, u32 n); /* a scene of theirs waits on an off-screen walker */
+u32 osk_quest_alias_book_near(OskQuestSys *qs, const f32 pos[3], f32 range, const u32 *skip, u32 nskip, f32 out_pos[3]);
+u32 osk_quest_ref_kind(const OskQuestSys *qs, u32 ref);     /* record type of its base (OSK_FOURCC('A','C','T','I'), ...), 0 unknown */
 u32 osk_quest_dynamic_actors_near(const OskQuestSys *qs, const f32 pos[3], u32 world, u32 cell, f32 range, u32 *out, u32 cap);
+/* What else scripts and quests have put into the world: made there (PlaceAtMe, aliases that create their thing) or moved there
+ * from a cell that is not loaded now. In this space, near, not disabled, deleted or in somebody's bag. */
+typedef struct OskQuestThing { u32 ref, base; f32 pos[3], rot[3], scale; } OskQuestThing;
+u32 osk_quest_dynamic_things(const OskQuestSys *qs, const f32 pos[3], u32 world, u32 cell, f32 range, u32 *at, OskQuestThing *out, u32 cap); /* at: a sixteenth of the table a call, from there on (NULL: all of it) */
+int osk_quest_dynamic_thing(const OskQuestSys *qs, u32 ref, u32 world, u32 cell, OskQuestThing *out); /* one of them now, 0 = no longer */
 void osk_quest_spell_cast(OskQuestSys *qs, u32 caster, u32 spell);
 void osk_quest_object_equipped(OskQuestSys *qs, u32 actor, u32 base, u32 ref, int is_shout);
 /* T-QUEST6: `actor` equips / reads an item it carries (a book from the inventory, the Elder Scroll at the Time-Wound):
@@ -1140,6 +1215,8 @@ int osk_quest_actor_hostile_as(OskQuestSys *qs, u32 actor, u32 npc);
 /* From how far off it attacks the player: `sight` where it attacks whom it sees, less for one that only minds who comes
  * near (its aggro radius; `sight` too with a records.osk older than format 7), 0 = it does not. */
 f32 osk_quest_actor_aggro_range(OskQuestSys *qs, u32 actor, u32 npc, f32 sight);
+int osk_quest_ref_is_actor(const OskQuestSys *qs, u32 ref); /* an NPC (placed or made at run time), or the player */
+int osk_quest_actor_hostile_by_nature(OskQuestSys *qs, u32 actor, u32 npc); /* factions, aggression: not the fight it is in */
 /* `a` attacks `b` on sight: a script's StartCombat, or the aggression rule on the factions of the two (npc_a: as above). */
 int osk_quest_actors_hostile(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b);
 /* `actor` obeys `commander` (0x14 = the player; 0 = nobody any more): conjured, raised or commanded. It is never hostile
@@ -1157,7 +1234,7 @@ int osk_quest_ignores_combat(OskQuestSys *qs, u32 actor);
 int osk_quest_actor_restrained(const OskQuestSys *qs, u32 actor);
 /* Actor.SetOutfit override (sleep_outfit = 0 default / 1 sleep); 0 = none / record default. */
 u32 osk_quest_actor_outfit(const OskQuestSys *qs, u32 actor, int sleep_outfit);
-/* It fought somebody, and not the player any more: a script stopped the fight. */
+/* A script stopped its fight (a fight that ended by itself does not count), and it has begun no other since. */
 int osk_quest_combat_stopped(OskQuestSys *qs, u32 actor);
 /* What `actor` has at the player's level, and in its encounter zone (quest_level.c): the levelled list's entry for it, with
  * its health, magicka, stamina and skills. npc: what it looks like, as above. Ask when it is met: from then on its zone keeps
@@ -1214,6 +1291,8 @@ void osk_quest_ai_stats(const OskQuestSys *qs, OskQuestAiStats *out);
 /* ---- persistence: quest state + globals + ref/value stores + the VM blob (osk_script_save) ---- */
 u32 osk_quest_save(OskQuestSys *qs, void *out, u32 cap);         /* bytes written, 0 if too small */
 OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size);
+/* Would osk_quest_load take it? Reads all of it and changes nothing (UNSUPPORTED: a newer build's). */
+OskResult osk_quest_save_check(const void *data, u32 size);
 /* Another module's state saved inside the quest blob (version 2+): `save` writes at most cap bytes and returns the
  * count; `load` gets them back (it is not called for older saves: reset that state before osk_quest_load).
  * The dialogue system uses it for its heard / said-lately memory (osk_dialogue_save / osk_dialogue_load). */

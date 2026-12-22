@@ -14,8 +14,8 @@ are for your own use and must never be shared.
 | | |
 |---|---|
 | A PS Vita | that runs homebrew (HENkaku, h-encore or Enso) with [VitaShell](https://github.com/TheOfficialFloW/VitaShell) |
-| Memory card | about **5 GB free** (4 GB without the extra voices) |
-| A computer | a **Mac** (macOS 12 or newer, Apple silicon or Intel) or a **Windows PC** (Windows 10 or 11, 64-bit), with about **15 GB free** while converting (about 6 GB after) |
+| Memory card | about **7 GB free** (5 GB without the extra voices: then most people outside Riverwood and Whiterun are silent) |
+| A computer | a **Mac** (macOS 12 or newer, Apple silicon or Intel) or a **Windows PC** (Windows 10 or 11, 64-bit), with about **17 GB free** while converting (about 7 GB after) |
 | Skyrim | the **2011** game (Legendary Edition data), installed with Steam. Skyrim Special Edition does **not** work |
 | ffmpeg | for Skyrim's music and voices. Mac: `brew install ffmpeg` ([Homebrew](https://brew.sh)). Windows: the installer offers to install it (`winget install Gyan.FFmpeg`) |
 | Python 3 | Mac: comes with the Xcode command line tools (`xcode-select --install`). Windows: included in the download |
@@ -52,14 +52,14 @@ Linux is not packaged yet; from a checkout the same tools run there too (see the
 4. **Convert the game** (menu 4). The installer finds Skyrim in Steam's libraries; if it is somewhere else, choose
    it with menu 2 (you can drag the folder from Finder or File Explorer into the window). On Windows, if ffmpeg is
    missing, Convert offers to install it with winget. Converting reads your Skyrim files and never changes them.
-   Everything the game needs takes about 5–10 minutes on an Apple silicon Mac or a recent PC. The last stage,
+   Everything the game needs takes about 10–15 minutes on an Apple silicon Mac or a recent PC. The last stage,
    the walled cities' precomputed visibility, is optional and takes about 1–2 hours more (Settings: City visibility;
    the game runs without it, a little slower in the cities). Press `q` to stop; choosing Convert again continues
    where it stopped. Once the last stage has started you can stop and copy to the Vita, and let it finish another
    time.
 5. **Connect the Vita**: open VitaShell, press **SELECT**, choose **ux0:** and plug the USB cable into the computer.
    The Vita's memory card shows up in Finder (Mac) or as a drive such as `E:` in File Explorer (Windows).
-6. **Copy to the Vita** (menu 5). The VPK goes to `ux0:OpenSKVita.vpk`, the converted files (about 4.5 GB) to
+6. **Copy to the Vita** (menu 5). The VPK goes to `ux0:OpenSKVita.vpk`, the converted files (about 6.5 GB) to
    `ux0:data/opensk/`. Files that are already there and the same are skipped. Every copied file is read back from
    the card and compared, so a bad copy is found before you start the game.
 7. In VitaShell press **CIRCLE** to leave USB mode. Go to `ux0:`, select `OpenSKVita.vpk`, press **CROSS** and
@@ -72,8 +72,8 @@ Linux is not packaged yet; from a checkout the same tools run there too (see the
 Unzip the new release and start its installer. It remembers your settings (`~/.opensk/installer.json`; on Windows
 `C:\Users\<you>\.opensk\installer.json`).
 
-- **Convert** again and choose "Convert everything again": a new release may convert things differently. Finished
-  stages are only skipped while their files are complete.
+- **Convert** again (menu 4). The first screen calls the converted files "outdated" when the new release needs newer
+  ones, and Copy waits for them. Only the outdated parts and what depends on them are made again.
 - **Copy to the Vita**: only files that changed are copied. If the game is already installed, the installer offers to
   replace its `eboot.bin` directly, so you don't need to install the VPK again.
 - **Remove test and old files** (menu 7) afterwards: it finds data files an older release made that the new one no
@@ -114,9 +114,10 @@ The conversion itself is `scripts/convert_all.py` (`--help` lists its options an
 
 ## What works
 
-Work in progress. The whole map, the cities and the interiors load as you walk; scripts, dialogue and the opening
-quests run; the menus are being switched to Skyrim's own interface files (title, journal, inventory, containers,
-magic, shops, favorites, waiting and conversations are done). Swords and spells work; bows and staffs don't yet. Most places hold 60 fps on a Vita; Whiterun's streets and some crowded interiors still dip.
+The whole map, the cities and the interiors load as you walk. The main quest, Skyrim's own menus, and fighting with
+blades, bows, staffs, spells and shouts work. Many other quests haven't been tested yet, and text with accents or other
+alphabets still comes out wrong. Most places hold 60 fps on a Vita; High Hrothgar, Solitude and a few dungeons still
+drop frames.
 
 ## Feedback
 

@@ -530,6 +530,7 @@ struct OskQuestSys {
     u8 fg_built, pad_fg[3];
     u32 (*near_actors_fn)(void *user, OskQuestNearActor *out, u32 cap);
     void *near_actors_user;
+    u32 dragon_ground[8]; /* fighting dragons the actor module has on the ground (landed / Dragonrend): GetFlyingState 0 */
     /* issue #9: activators of the loaded cells that are not in 'REFL' (non-persistent REFRs whose script is on the
      * base ACTI: standing stones, shrines), reported by the game (world_acti_fn) */
     u32 (*world_acti_fn)(void *user, u32 world, u32 cell, const f32 pos[3], f32 radius, OskQuestWorldActi *out, u32 cap);
@@ -554,7 +555,7 @@ struct OskQuestSys {
     struct { u32 ref; f32 to[3], turn[3], speed; } slides[OSK_Q_SLIDES]; /* ObjectReference.TranslateTo */
     /* of the same slot: SplineTranslateTo's curve (bend 0 = straight), where it set out, how far along (0 .. 1), radians/s */
     struct { f32 from[3], dir[3], bend, t, turn_speed; u32 near_told; } slide_way[OSK_Q_SLIDES];
-    struct { OskScriptValue self; u32 who, what; u8 once, sees; } los[OSK_Q_LOS]; /* RegisterForLOS */
+    struct { OskScriptValue self; u32 who, what; u8 once, sees, held; } los[OSK_Q_LOS]; /* RegisterForLOS */
     f32 los_t;
     s32 stat_was[OSK_Q_STATS]; /* the statistics as the last update saw them (RegisterForTrackedStatsEvent) */
     u8 stats_seen;
@@ -570,6 +571,7 @@ struct OskQuestSys {
     u8 invfilt_flst_dirty, invfilt_flst_full;
     u8 sm_quest_start;      /* the story tree has an event node for quest starts ('QSTR') */
     u8 sm_quest_busy;
+    u32 dropped_ref[16], ndropped_ref; /* references the player dropped as plain piles (osk_quest_item_left) */
     u32 talking; /* who the player talks to */
     struct { u32 actor; s16 type, value; } emotion[8]; /* TRDT emotion of the lines being said (osk_quest_set_line_emotion) */
     struct { u32 stack, actor, target; f32 left; } paths[OSK_Q_PATHS]; /* Actor.PathToReference nobody walks: there after the time it takes */
@@ -775,8 +777,10 @@ int osk_q_loc_within(const OskQuestSys *qs, u32 loc, u32 anc);
 void osk_q_ai_init(OskQuestSys *qs);
 void osk_q_ai_reset(OskQuestSys *qs);
 void osk_q_ai_after_load(OskQuestSys *qs);
+int osk_q_scene_moves_player(const OskQuestSys *qs);
 /* Scene package action i of run r: 1 = complete, 0 = still running, -1 = no AI (old non-blocking behaviour). */
 int osk_q_ai_greeting(OskQuestSys *qs, u32 ref);
+int osk_q_ai_walking_offscreen(OskQuestSys *qs, u32 ref); /* its logical position walks (unloaded, moving) */
 int osk_q_ai_sneaks(const OskQuestSys *qs, u32 ref); /* its package or a script has it sneak */
 int osk_q_ai_scene_action(OskQuestSys *qs, u32 scene, u32 action_row, const OskRecSceneAction *a, int *blocking);
 void osk_q_ai_scene_action_end(OskQuestSys *qs, u32 scene, u32 action_row);
@@ -784,6 +788,7 @@ void osk_q_ai_scene_end(OskQuestSys *qs, u32 scene);
 /* 1 while a tracked actor of `quest` is moving with an unfinished package (scene phase timeouts wait for it). */
 int osk_q_ai_quest_travelling(const OskQuestSys *qs, u32 quest);
 #define OSK_Q_SCENE_TRAVEL_CAP 15.f
+#define OSK_Q_SCENE_WALK_CAP 90.f /* x the timeout: an actor a phase waits on still walking there off-screen */
 void osk_q_ai_anim_sent(OskQuestSys *qs, u32 sender); /* PlayIdle / PlayAnimation / SendAnimationEvent on sender */
 void osk_q_stop_combat_alarm(OskQuestSys *qs, u32 actor);
 void osk_q_combat_over(OskQuestSys *qs, u32 actor);
@@ -810,6 +815,7 @@ u32 osk_q_item_base(OskQuestSys *qs, u32 ref, s32 *count); /* what the reference
 /* T-QUEST4: object references in containers (quest items: created "In" an alias, taken by the player, AddItem /
  * RemoveItem of a reference). GetInContainer and GetItemCount of a reference read this. */
 int osk_q_is_objref(OskQuestSys *qs, u32 form);
+u32 osk_q_carried_ref(const OskQuestSys *qs, u32 container, u32 base); /* a reference of `base` in there (a quest item), 0 none */
 u32 osk_q_ref_container(OskQuestSys *qs, u32 ref);
 void osk_q_ref_set_container(OskQuestSys *qs, u32 ref, u32 container);
 

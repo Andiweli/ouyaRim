@@ -8,11 +8,13 @@
 //        --skip-pak: entries the base pak already holds are not written (overlay paks, T-CHARS4).
 //   osk-anim fpcam   <Animations.bsa> <out.osk> [first-person anim...]   the first-person camera's way through them
 //        (osk/fpcam.h; default: the ones at Helgen's chopping block)
+//   osk-anim tails   <Animations.bsa> <out.osk> <pak>...   the beast races' tails (osk/tails.h) for the body clips of those paks
 //   osk-anim builtin-list [all|sets]   prints the built-in line list (sets = osk/anim_sets.h only)
 #include "anim_build.h"
 #include "anim_motion.h"
 #include "hkx.h"
 #include "hkx_bsa.h"
+#include "tails_build.h"
 
 #include "common/pak_writer.h"
 
@@ -140,6 +142,7 @@ static int usage() {
                  "usage: osk-anim list <bsa> [prefix]\n"
                  "       osk-anim dump <bsa> <path.hkx>\n"
                  "       osk-anim convert <bsa> <out.osk> <report.txt> [list.txt] [--meshes <Meshes.bsa>] [--skip-pak <base.osk>]\n"
+                 "       osk-anim tails <bsa> <out.osk> <pak with the body clips>...\n"
                  "       osk-anim builtin-list [all|sets]\n");
     return 2;
 }
@@ -223,6 +226,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (cmd == "fpcam" && argc >= 4) return cmd_fpcam(bsa, argv[3], std::vector<std::string>(argv + 4, argv + argc));
+    if (cmd == "tails" && argc >= 5) return cmd_tails(bsa, argv[3], std::vector<std::string>(argv + 4, argv + argc));
     if (cmd == "dump" && argc >= 4) return cmd_dump(bsa, argv[3]);
     if (cmd == "motion" && argc >= 5) {  // osk-anim motion <bsa> <Project.txt> <project dir> [anim path]
         const HkxBsaFile *f = bsa.find("meshes/animationdatasinglefile.txt");

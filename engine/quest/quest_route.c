@@ -7,6 +7,7 @@
  *   - from one region of a space to another that no navmesh joins ('RGNR': a drop leads one way only, so the way out at
  *     the end of Bleak Falls Barrow is no way in),
  *   - through a door no navmesh leads up to ('DNAV'), or a locked one (unless the target says markers ignore locks),
+ *   - through a door for minimal use ('DNAV'): Ustengrav's hidden back door lies behind a lever that hangs on its far side,
  *   - through a disabled door (the Black Door talks in its place until the Dark Brotherhood lets one in).
  * Without those tables (an older quest_ai.osk) every space counts as one region. */
 #include "quest/quest_internal.h"
@@ -18,6 +19,8 @@
 #include "core/log.h"
 #include "osk/records_ai.h"
 
+#define COST_MINIMAL 6.0e5f /* a back way ("minimal use"): only when there is no other. The way out at a dungeon's end has the flag on
+                             * its outer side alone, so from within it is a door like any */
 #define COST_LOCKED 1.0e6f  /* more than any walk: the worlds are 5e5 across */
 #define COST_NO_NAVMESH 4.0e6f
 #define COST_NO_WAY 1.6e7f
@@ -42,6 +45,7 @@ static struct {
     const OskRecDoorNav **nav; /* [n] */
     u16 *by_dest;              /* [n] rows sorted by dest space */
     u8 *blind;                 /* [n] comes from a space that nothing but the region it leads to has doors into */
+    u8 *marker;          /* a PrisonMarker (DOOR 00000004): the jail's way out of the cell, nobody walks through it */
     u8 *leads;                 /* 'RGNR' as bits [regions * regions] */
     u32 regions;
     Node *node;
@@ -74,7 +78,7 @@ static int route_open(const OskQuestSys *qs) {
     if (!qs->t.door) return 0;
     if (R.tab == qs->t.door && R.tab_nav == qs->t.dnav) return R.n != 0;
     const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.door;
-    free(R.nav), free(R.by_dest), free(R.node), free(R.heap), free(R.blind), free(R.leads);
+    free(R.nav), free(R.by_dest), free(R.node), free(R.heap), free(R.blind), free(R.leads), free(R.marker);
     memset(&R, 0, sizeof R);
     R.tab = qs->t.door;
     R.tab_nav = qs->t.dnav;
@@ -87,7 +91,8 @@ static int route_open(const OskQuestSys *qs) {
     R.node = (Node *)malloc((n + 1u) * sizeof *R.node);
     R.heap = (u16 *)malloc((n + 1u) * sizeof *R.heap);
     R.blind = (u8 *)malloc(n + 1u);
-    if (!R.nav || !R.by_dest || !R.node || !R.heap || !R.blind) {
+    R.marker = (u8 *)calloc(n + 1u, 1);
+    if (!R.nav || !R.by_dest || !R.node || !R.heap || !R.blind || !R.marker) {
         OSK_LOGE("quest: no memory for the marker routes of %u doors", (unsigned)n);
         return 0; /* n = 0: not tried again */
     }
@@ -97,6 +102,8 @@ static int route_open(const OskQuestSys *qs) {
         R.by_dest[i] = (u16)i;
         R.nav[i] = qs->t.dnav ? (const OskRecDoorNav *)osk_rec_find(qs->t.dnav, R.keys[i]) : NULL;
         if (!R.nav[i]) R.nav[i] = &none;
+        const OskRecRefLoc *l = qs->t.refl ? (const OskRecRefLoc *)osk_rec_find(qs->t.refl, R.keys[i]) : NULL;
+        R.marker[i] = l && l->base == 0x00000004u;
         if (R.nav[i]->stand >= R.regions) R.regions = R.nav[i]->stand + 1u;
         if (R.nav[i]->arrive >= R.regions) R.regions = R.nav[i]->arrive + 1u;
     }
@@ -139,7 +146,9 @@ static u32 region_at(const OskQuestSys *qs, u32 space, const f32 pos[3]) {
     for (; i < n; i++) {
         if (m->main && (f32)p[i].pos[0] * OSK_REGION_UNIT > pos[0] + OSK_REGION_NEAR) break;
         const f32 dx = (f32)p[i].pos[0] * OSK_REGION_UNIT - pos[0], dy = (f32)p[i].pos[1] * OSK_REGION_UNIT - pos[1];
-        const f32 dz = ((f32)p[i].pos[2] * OSK_REGION_UNIT - pos[2]) * 2.f; /* the floor above is farther than the next room */
+        f32 dz = (f32)p[i].pos[2] * OSK_REGION_UNIT - pos[2];
+        if (dz > 0.f) dz *= 2.f; /* the floor above is farther than the next room; the one below is that of a marker that hangs over it
+                                  * (Skuldafn's portal, 280 up: it counted as down in the valley, and nothing led into the temple) */
         const f32 d = dx * dx + dy * dy + dz * dz;
         if (d < bd) { bd = d; best = p[i].region; }
     }
@@ -149,6 +158,10 @@ static int region_leads(u32 from, u32 to) {
     if (!from || !to || from == to) return 1;
     const u32 bit = from * R.regions + to;
     return R.leads && from < R.regions && to < R.regions && (R.leads[bit >> 3] >> (bit & 7u) & 1u);
+}
+int osk_quest_walk_leads(const OskQuestSys *qs, u32 world, u32 cell, const f32 from[3], const f32 to[3]) {
+    const u32 space = cell ? cell : world;
+    return !qs || !route_open(qs) || region_leads(region_at(qs, space, from), region_at(qs, space, to));
 }
 static f32 walk(const f32 a[3], u32 ra, const f32 b[3], u32 rb) {
     const f32 d[3] = {a[0] - b[0], a[1] - b[1], a[2] - b[2]};
@@ -178,7 +191,7 @@ static void doors_into(u32 space, const f32 pos[3], u32 reg, f32 cost, u16 next,
     for (u32 at = first_into(space); at < R.n && dest_space(&R.row[R.by_dest[at]]) == space; at++) {
         const u16 d = R.by_dest[at];
         Node *n = &R.node[d];
-        if ((n->state & (N_DONE | N_CHECKED)) || (R.blind[d] && door_space(&R.row[d]) != pspace)) continue;
+        if ((n->state & (N_DONE | N_CHECKED)) || R.marker[d] || (R.blind[d] && door_space(&R.row[d]) != pspace)) continue;
         const f32 c = cost + per_door + walk(R.row[d].dest_pos, R.nav[d]->arrive, pos, reg);
         if (c >= limit || ((n->state & N_SEEN) && c >= n->cost)) continue;
         n->cost = c;
@@ -292,6 +305,7 @@ again:
             if (osk_quest_ref_disabled(qs, R.keys[d])) more += COST_DISABLED;
             if (!ignore_locks && osk_q_ref_is_locked(qs, R.keys[d])) more += COST_LOCKED;
             if ((R.nav[d]->flags & OSK_DNAV_F_NO_NAVMESH) != 0) more += COST_NO_NAVMESH;
+            if ((R.nav[d]->flags & OSK_DNAV_F_MINIMAL) != 0) more += COST_MINIMAL;
             n->state |= N_CHECKED;
             if (more > 0.f) { /* back in line behind the open ones */
                 n->cost += more;

@@ -257,6 +257,85 @@ int main(void) {
         }
     }
 
+    { /* pop-in: after an overloaded moment the detail is back within 4 s (it took 20), one late frame alone costs little, and
+       * a scene that is too much for the GPU still settles without dropping frames all the time */
+        OskGovConfig c;
+        osk_gov_defaults(&c);
+        c.budget_ms = 14.8f; c.base_ms = 5.0f; c.max_px = 42.0f; c.lod_max = 5.0f; c.auto_hi = 25.0f; c.band = 0.0f;
+        for (int quick = 0; quick < 2; quick++) {
+            OskGov g;
+            c.quick = (u32)quick;
+            osk_gov_init(&g, &c);
+            g.cull_px = 42.0f, g.lod_mult = 5.0f, g.pl_px = 48.0f; /* where such a moment leaves it */
+            f32 after = 0.0f, dip = 0.0f;
+            for (int f = 0; f < 900; f++) {
+                osk_gov_begin(&g, 1);
+                for (u32 i = 0; i < 700; i++) osk_gov_add(&g, 1, (f32)i * (60.0f / 700.0f), 100);
+                osk_gov_resolve(&g);
+                for (u32 i = 0; i < 700; i++) osk_gov_scale(&g, 1, (f32)i * (60.0f / 700.0f), 100);
+                osk_gov_end(&g);
+                osk_gov_feedback(&g, f == 500 ? 14.0f : 0.06f);
+                if (f == 240) after = g.last.cull_px;
+                if (f > 500 && g.last.cull_px > dip) dip = g.last.cull_px;
+            }
+            if (quick) { /* not while the CPU is what is close to its limit: more draws would cost it most */
+                OskGov b = g;
+                b.cull_px = 42.0f, b.lod_mult = 1.0f, b.pl_px = 0.0f, b.cfg.budget_ms = 25.0f;
+                for (int f = 0; f < 100; f++) {
+                    osk_gov_submit_time(&b, 12.0f);
+                    osk_gov_begin(&b, 1);
+                    osk_gov_resolve(&b);
+                    osk_gov_end(&b);
+                }
+                CHECK(b.busy && b.cull_px > 36.0f);
+            }
+            if (quick) CHECK(after < 3.0f && dip < 8.0f);
+            else CHECK(after > 30.0f);
+            if (fails) printf("release %d: cull after 4 s %.1f, after a late frame %.1f\n", quick, (double)after, (double)dip);
+        }
+    }
+
+    { /* the view turns from light to heavy: the budget holds again within a few frames, also while the CPU is busy */
+        OskGovConfig c;
+        osk_gov_defaults(&c);
+        c.budget_ms = 20.0f; c.base_ms = 5.0f; c.max_px = 42.0f; c.lod_max = 5.0f; c.auto_hi = 25.0f; c.band = 0.0f;
+        OskGov g;
+        osk_gov_init(&g, &c);
+        for (int f = 0; f < 26; f++) {
+            const u32 n = f < 20 ? 300u : 1000u;
+            osk_gov_submit_time(&g, 12.0f);
+            osk_gov_begin(&g, 1);
+            for (u32 i = 0; i < n; i++) osk_gov_add(&g, 1, (f32)i * (60.0f / (f32)n), 400);
+            osk_gov_resolve(&g);
+            for (u32 i = 0; i < n; i++) osk_gov_scale(&g, 1, (f32)i * (60.0f / (f32)n), 400);
+            osk_gov_end(&g);
+        }
+        CHECK(g.busy && g.last.pred_ms > 25.0f && g.last.kept_ms < 20.8f);
+        if (fails) printf("heavy view: kept %.1f of %.1f\n", (double)g.last.kept_ms, (double)g.last.pred_ms);
+    }
+
+    { /* one overload, then 40 late reports while the pipeline catches up: only what still grows is cut (the old rule cut at each) */
+        f32 cull[2];
+        for (int quick = 0; quick < 2; quick++) {
+            OskGovConfig c;
+            osk_gov_defaults(&c);
+            c.budget_ms = 20.0f; c.base_ms = 5.0f; c.max_px = 42.0f; c.lod_max = 5.0f; c.auto_hi = 25.0f; c.band = 0.0f; c.quick = (u32)quick;
+            OskGov g;
+            osk_gov_init(&g, &c);
+            for (int f = 0; f < 50; f++) {
+                osk_gov_begin(&g, 1);
+                for (u32 i = 0; i < 700; i++) osk_gov_add(&g, 1, (f32)i * (60.0f / 700.0f), 400);
+                osk_gov_resolve(&g);
+                for (u32 i = 0; i < 700; i++) osk_gov_scale(&g, 1, (f32)i * (60.0f / 700.0f), 400);
+                osk_gov_end(&g);
+                osk_gov_feedback(&g, f < 4 ? 0.06f : f < 8 ? 2.0f * (f32)(f - 3) : 8.0f - 0.18f * (f32)(f - 7));
+            }
+            cull[quick] = g.last.cull_px;
+        }
+        CHECK(cull[1] < 0.7f * cull[0]);
+        if (fails) printf("catching up: cull %.1f, quick %.1f\n", (double)cull[0], (double)cull[1]);
+    }
+
     if (fails) { printf("test_gfx_governor: %d failures\n", fails); return 1; }
     printf("test_gfx_governor: OK\n");
     return 0;

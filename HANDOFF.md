@@ -1491,3 +1491,79 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
       - Alftand Animonculory mean 61 vs Skyrim 67 (C5 68): darker than before; not investigated (the steam's colour
         now matches; Skuldafn's mist moved from 50 to 43 against Skyrim's 37).
     - Tests: ctest -L fast 116/117 (test_bleak_falls_live, flaky as on main).
+
+- **Release candidate for 1.0, lead/rc2 (2026-12-22).** Merges the open PRs from #50 on into lead/1.0's state, plus the lead's own fixes:
+    - Static collision: a piece the 6 MB heap has no hole for gets a block of its own (`SCOL_OWN_MAX` 4 MB in all). Before, Sky Haven
+      Temple and Solitude could load without a floor after hours of play: the arrival ran into the 20 s limit. `OSK_SCOL_KB` shrinks the
+      heap on the computer to test it.
+    - Test player: takes the main quest's own lines first; leaves alone a bystander who cannot die (Tonilia, Vex) and a door that only
+      opens from the other side.
+    - Magic menu: summoned creatures are among the active effects.
+    - HOST, four full main quest runs from Helgen to MQ305 (74ca06b2): all complete, 0 forced stages,
+      16,949 to 18,324 s of game time. Fast tests 122 of 122.
+    - Data then: ~/OpenSK-Vita-data-v12. Against v10 the card needs atsolid, magicfx, magicfx_tex, meshes, particles, particles_tex, quest_ai,
+      soundscape, voices_generic and voices_quests (new): 3.1 GB to copy, 1.55 GB more on the card.
+    - Known and left for 1.1: story manager gaps, faction relations of allied soldiers, brawls, perks and lockpicking details, other
+      languages in the menus, the forge's high flames, effect shaders.
+    - Later that day (#68 to #100, #92, and the lead's own):
+      - Test of the whole main quest in a minute or two: `scripts/mq_chapters.py`, 17 chapters side by side from saves; what the test
+        player could not pass by himself is listed ("carried", "triggered from afar", "past a door"). Look at each once with `OSK_REACH`
+        (host/reach.h: could a person walk there). Two dead ends were hidden behind such carries: Whiterun's main gate (the guard went back
+        into the city before he spoke, `q3_ref_position`) and Skuldafn (the portal's marker hangs 280 over its floor and counted as down
+        in the valley, `region_at`: the marker did not lead into the temple, and the run had only ever gone through it backwards).
+      - Renderer check on the computer: `scripts/`, preset host-gxm (osk-sim-gxm), engine/gfx/gxmcheck. One known finding stays: a vertex
+        program may read the sun map one update late.
+      - Vita, fast forward: ffwd.txt N with bot.txt mq, loadsave.txt, intro.txt (game seconds). N - 1 of N steps are not drawn
+        (`osk_app_undrawn`, `osk_world_unseen`); osk-sim OSK_FFWD=N does the same.
+      - Converters: meshes 6 and world2 4 (hanging cloth takes the node pose at the start of its animation: Dragonsreach's long banners;
+        uv half range), navmesh 2, questai 7, doors 6.
+      - The frame governor brings detail back within seconds (gov_quick.txt 0 = as before); large meshes and bodies are cut at the edge of
+        the view and of the sun map's tile (mesh_runs.txt 0 = off).
+      - Tails of Khajiit and Argonians play their own clips (stage `tails`, tails.osk, #102).
+      - Data: ~/OpenSK-Vita-data-v15.
+      - HARDWARE, 1a361000 (16:56): the whole main quest from a new game, ffwd 32: MAIN QUEST COMPLETE after 20,394 s of game in 85 minutes,
+        0 forced stages, 75 travels, 5 fight assists, no crash, no error line. Skuldafn from its front door, Whiterun's gate by its guard.
+        Watching it the owner saw nobody sit at the peace council: a directive now names the seat (`OskActorDirective.seat`).
+      - A player wedged between things is freed (`osk_player_caught` / `osk_player_free`); "player: does not move" in the log says what holds him.
+      - Spotlights indoors shine where they point (OskFrameView.light_set_dir, OSK_F_POINT_LIGHT_DIR, gfx_lightset.h osk_lamp_beam):
+        slanted ones shone all round before (the Reeking Cave's white walls). The beam is the X axis of the reference's matrix; from the
+        lamp's own place along it, Skyrim LE shows the round pool in the middle of the picture, and its brightness from the middle
+        to the edge is ours (soft edge: a^2, sharp: a (2 - a)). Of 36 slanted ones 26 have their beam now. Left all round: the 5 wider
+        than 110 degrees (15.5 -> 16.5 ms of GPU time at Helgen Keep's fire) and the 5 outdoors.
+      - Open: the four red lamps of the summit's vision (MQ206LightRedRim). Alone in Skyrim LE, 001037E0 lights the snow all round up to
+        its radius although its record says 52 degrees; the other three keep to their beams. With all four beams the snow here was
+        nearly grey, so outdoors nothing changed. The red snow is in the original too, there with more grey mist around it.
+      - For 1.1, ice in the ice caves: Skyrim lays a layer of ice over floors, walls and ledges (material object IceShader01, 0002BD1D;
+        757 statics, 9,272 placed in 55 interiors, the Reeking Cave ThalmorEmbassy05 among them). `osk-snow` leaves it out on purpose:
+        it takes only materials with one plain colour, and this one has its own model with textures (Dungeons\Caves\Green\IceShader.nif).
+        Without it these caves show bare rock and gravel. Its angles are 90 to 120 degrees, so it also reaches upright walls.
+      - For 1.1, #101 (walls change between per-pixel and per-vertex light four times quicker): no gain left to measure on the
+        candidate, 18 / 22 / 16 late frames of 960 in Solitude without it, 20 / 19 / 13 with it.
+      - Seats (18dba7e7): chairs and benches with NIF markers put the root at marker z - 34 (`furn_seat`, `SEAT_UP`); markers at floor
+        level are no seats. HARDWARE: the peace council sits at table height.
+      - Saves: `QRuntimeSave.ai_driven` keeps Game.SetPlayerAIDriven (1 off, 2 on, 0 an older save: `osk_q_scene_moves_player` decides).
+        MQ101 asks for an autosave during the roll call (stage 70), where the player has a package of their own; loaded, it waited for them
+        for ever. A load also hands the locked controls to the app, which kept those of the game before it. Seven saves from stage 54
+        to 70, old and new, and one made with v0.6.0 play on out of Helgen.
+      - Test of the saves: `scripts/mq_chapters.py --mid 40` saves every 40 s of game through the main quest (where a player could save),
+        loads each and plays it to the end of its chapter. It found:
+        - A load told the scripts the player had just arrived, and until then that he was nowhere. MQ301's timer (is he still at Dragonsreach?)
+          sent Odahviing away, trap and all. `player_location` is now set in the load itself, before any script runs, with no arrival event.
+        - Autosaves in the middle of a conversation: what an answer sets off comes after its last line, and a load does not go on talking
+          (11 of 476 stood still). `osk_app_saves_frame` waits until the conversation is over.
+        - Somebody a quest has walk or stand here was on their daily schedule for the frame between being loaded and the quest's directive,
+          and could "go home" in it: Delphine after the dragon at Kynesgrove, loaded where no ground was, went to her inn, was loaded again,
+          and so on for good (MQ106 150). `osk_actors_set_held_fn`: the schedule takes nobody away whom a quest has here. Saves made in that
+          state recover.
+        - Solitude's automatic door to the docks (00052551) lies at the foot of the windmill's stairs, 610 units below the landing one comes
+          out on, and the way onto the market leads over it. `door_auto` also took it from the landing: who came up from the docks and walked
+          on was sent straight back. An auto door now reaches from its arrival floor only when that is less than 420 units off its origin.
+        - A save holds the location the quests were last told the player is in (LOCN `told`). Saved in the moment before they hear of an arrival
+          (MQ302 40 at High Hrothgar's door), it is told after the load; without it the quest stood still. Saves before 1.0 lack it: silent.
+        - Delphine (MQ106 150) walked to where the dragon came down; the body slides on for up to 1400 units, and its soul scene waits until
+          the player is within 1024 of it. `body_moved`: who has travelled to a body goes after it. The test player goes to the body too.
+        - A dragon's body gets more friction from its second second on (`OskRagdoll.grip`): with a body's 0.387 it slid down Kynesgrove's
+          slope for 20 s, up to 4000 units, to where neither Delphine nor the player could get at it.
+        - Dragons go through no door into an interior (`move_step`): Paarthurnax, about to greet the player (MQ301 10), followed them from the
+          Throat of the World into High Hrothgar and flew about in its hall.
+      - HARDWARE, 20ec3acf: picture tour, 17 speed routes (59.5 fps, 1.7% late), the start up to the race menu, a v0.6.0 save, the forge.

@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
@@ -41,9 +42,19 @@ class InstallerCopyTest(unittest.TestCase):
             f.write("# test\ncomplete yes\n")
             for name, size in self.files.items():
                 f.write(f"file {name} {size}\n")
+        self.marks(inst.convert_all.STAGE_FORMAT)
         self.drive = None
         self.vpk = inst.find_vpk
         inst.find_vpk = lambda: ""  # no VPK in this test
+
+    def marks(self, formats, stages=None):
+        """the marks convert_all leaves, at these formats (a stage not in them: 1)"""
+        d = os.path.join(self.out, ".stages")
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(d)
+        for s in stages or [s for s in inst.convert_all.STAGES if s != "pvs"]:
+            with open(os.path.join(d, s + ".done"), "w") as f:
+                f.write(f"2026-12-19 10:00:00\nformat {formats.get(s, 1)}\n")
 
     def tearDown(self):
         inst.find_vpk = self.vpk
@@ -99,6 +110,70 @@ class InstallerCopyTest(unittest.TestCase):
         with open(os.path.join(dest, "c.oswz"), "wb"):
             pass
         self.assertIn("size 0", inst.compare_uncached(os.path.join(dest, "c.oswz"), os.path.join(self.out, "c.oswz")))
+
+    def test_room_for_the_copy(self):
+        """a file that replaces an older one needs its whole size: the old one goes only once the new one is complete"""
+        conf, vol, files = {"out": self.out}, self.vita(), dict(self.files)
+        dest = inst.vita_target(vol)[0]
+        os.makedirs(dest, exist_ok=True)
+        with open(os.path.join(dest, "d.osk"), "wb") as f:
+            f.truncate(self.files["d.osk"] - 1000)
+        rest = sum(s for n, s in self.files.items() if n != "d.osk")
+        usage = shutil.disk_usage(vol)
+        real = inst.shutil.disk_usage
+        try:
+            for free, want in ((rest + self.files["d.osk"] - 1, "fail"), (rest + self.files["d.osk"] + 1, "ok")):
+                inst.shutil.disk_usage = lambda _: usage._replace(free=free + (64 << 20))
+                job = inst.CopyJob(conf, vol, files)
+                self.assertEqual(wait(job), want, "\n".join(job.log))
+                if want == "fail":
+                    self.assertIn("not enough space", job.error)
+        finally:
+            inst.shutil.disk_usage = real
+
+    def test_files_of_an_older_version(self):
+        """An unchanged v0.6.0 conversion is not ready to copy: the game reads newer formats."""
+        v060 = {"records": 5, "scripts": 2, "questai": 2, "actors": 3, "player": 4, "meshes": 2, "world": 2, "world2": 2,
+                "lodblk": 2, "anims": 2, "collision": 2, "effects": 4, "ui": 2, "audio": 3, "voices": 2, "occmesh": 2,
+                "physics": 4}
+        self.marks(v060)
+        files, problem = inst.manifest_state(self.out)
+        self.assertIsNone(files)
+        self.assertIn("outdated", problem)
+        rows = inst.status({"data": "", "out": self.out})
+        self.assertIn(("Converted", False), [r[:2] for r in rows])
+        old = inst.convert_all.outdated_stages(self.out)
+        self.assertIn("occmesh", old)  # its converter did not change, what it is made from did
+        self.assertNotIn("textail", old)
+        self.assertNotIn("pvs", old)  # optional
+        # whichever number is raised next counts too
+        now = inst.convert_all.STAGE_FORMAT
+        self.marks(now)
+        self.assertEqual(inst.manifest_state(self.out), (self.files, ""))
+        with mock.patch.dict(now, navmesh=now.get("navmesh", 1) + 1):
+            self.assertEqual(inst.convert_all.outdated_stages(self.out), ["navmesh"])
+            self.assertIn("outdated", inst.manifest_state(self.out)[1])
+        # a stage without a mark, a mark without a number
+        os.remove(os.path.join(self.out, ".stages", "doors.done"))
+        with open(os.path.join(self.out, ".stages", "ui.done"), "w") as f:
+            f.write("2026-12-01 10:00:00\n")
+        self.assertEqual(sorted(inst.convert_all.outdated_stages(self.out)), ["doors", "ui"])
+        shutil.rmtree(os.path.join(self.out, ".stages"))
+        self.assertIn("outdated", inst.manifest_state(self.out)[1])
+
+    def test_voice_archive_names(self):
+        data = os.path.join(self.tmp, "Data")
+        os.makedirs(data)
+        for n in inst.NEEDED_GAME_FILES:
+            open(os.path.join(data, n), "w").close()
+        self.assertEqual(inst.check_skyrim(data), (False, "missing Skyrim - Voices.bsa"))
+        for n in ("Skyrim - Voices.bsa", "Skyrim - Voices_de0.bsa", "Skyrim - Voices_German.bsa", "skyrim - voices_es.bsa"):
+            p = os.path.join(data, n)
+            open(p, "w").close()
+            self.assertEqual(inst.check_skyrim(data), (True, data), n)
+            os.remove(p)
+        open(os.path.join(data, "Skyrim - VoicesExtra.bsa"), "w").close()  # only the add-ons' lines
+        self.assertFalse(inst.check_skyrim(data)[0])
 
     def test_clean_path(self):
         if inst.WINDOWS:

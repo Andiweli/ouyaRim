@@ -142,7 +142,11 @@ typedef struct AiProcAux {
     /* Cached door_toward() result for move_step (multi == 0): -1 uncached, -2 none, >=0 row index in qs->t.door. */
     s32 door_row;
     u32 door_sw, door_sc, door_tw, door_tc, door_egen;
-    f32 door_pos[2];
+    f32 door_pos[2], door_goal[2];
+    f32 esc_t;             /* ESCORT: until he looks again whether the other keeps up */
+    u8 esc_waits;          /* ... and what he does meanwhile */
+    u8 fol_on;             /* FOLLOW: on his way to them */
+    f32 pace_at[2], pace_t; /* walker_step: how long he has been about this place without getting away from it */
     /* Cached immutable per-actor lookups + stationary trigger generation */
     const OskRecList *npkg_row;
     u8 npkg_valid;
@@ -150,6 +154,7 @@ typedef struct AiProcAux {
     u16 pad_aux;
     u32 trig_egen;
     u32 trig_rgen;
+    u32 again;             /* the package he does once more (body_moved): its end has been told */
 } AiProcAux;
 static AiProcAux s_ai_aux[OSK_Q_AI_MAX];
 
@@ -228,8 +233,18 @@ static int is_actor(const OskQuestSys *qs, u32 ref) {
     const RefState *r = osk_q_ref((OskQuestSys *)qs, ref, 0);
     return r && (r->flags & RS_DYNAMIC) && r->base && qs->t.npc && osk_rec_find(qs->t.npc, r->base);
 }
+int osk_quest_ref_is_actor(const OskQuestSys *qs, u32 ref) { return qs && ref && is_actor(qs, ref); }
 static int ref_dead(OskQuestSys *qs, u32 ref) { return osk_q_ref_dead(qs, ref); }
-static void set_logical(OskQuestSys *qs, u32 ref, const f32 pos[3], u32 world, u32 cell) {
+/* no place in Skyrim is a million units out: a position like that is a fault upstream (Paarthurnax was put in High
+ * Hrothgar at 77 million, MQ301 10 waited for him there 2250 s); kept where he was */
+static void set_logical_at(OskQuestSys *qs, u32 ref, const f32 pos[3], u32 world, u32 cell, int line) {
+    if (!(fabsf(pos[0]) < 1e6f && fabsf(pos[1]) < 1e6f && fabsf(pos[2]) < 1e6f)) {
+        static u32 warned;
+        if (warned++ < 8)
+            OSK_LOGW("quest: %08x not moved to (%.0f %.0f %.0f) world %08x cell %08x (quest_ai.c:%d)", (unsigned)ref, (double)pos[0], (double)pos[1],
+                     (double)pos[2], (unsigned)world, (unsigned)cell, line);
+        return;
+    }
     RefState *r = osk_q_ref(qs, ref, 1);
     if (!r) return;
     r->flags |= RS_MOVED;
@@ -237,6 +252,7 @@ static void set_logical(OskQuestSys *qs, u32 ref, const f32 pos[3], u32 world, u
     r->world = cell ? 0 : world;
     r->cell = cell;
 }
+#define set_logical(qs, ref, pos, world, cell) set_logical_at((qs), (ref), (pos), (world), (cell), __LINE__)
 
 /* Door routing (T-QUEST5): a breadth-first search over the door graph finds the first space on a shortest chain of
  * doors from (w, c) to (tw, tc) (porch worldspace -> city -> Tamriel -> mountain interior); the walker then takes the
@@ -268,6 +284,13 @@ static DrNode *dr_slot(DrSpace s, int add) {
     }
     return NULL;
 }
+/* A door nobody walks through: the PrisonMarker (DOOR 00000004) in a jail cell, whose XTEL only the jail uses to let the
+ * prisoner out. Riften's stood in the Ratway (RiftenJail01) and the main-quest run walked to it for 300 s on its way
+ * out to Riften. */
+static int door_marker(const OskQuestSys *qs, u32 ref) {
+    const OskRecRefLoc *l = qs->t.refl ? (const OskRecRefLoc *)osk_rec_find(qs->t.refl, ref) : NULL;
+    return l && l->base == 0x00000004u;
+}
 /* First space on a shortest chain of enabled doors from `from` to `to`; 0 when none within DR_DEPTH doors. */
 static int door_first_hop(const OskQuestSys *qs, DrSpace from, DrSpace to, DrSpace *hop) {
     for (u32 i = 0; i < DR_CACHE; i++) {
@@ -290,7 +313,7 @@ static int door_first_hop(const OskQuestSys *qs, DrSpace from, DrSpace to, DrSpa
             if (!src || src->level != lv) continue;
             DrSpace ds = dr_space(d->dest_world, d->dest_cell);
             if (!ds.w && !ds.c) continue;
-            if (dr_slot(ds, 0) || osk_quest_ref_disabled((OskQuestSys *)qs, keys[i])) continue;
+            if (dr_slot(ds, 0) || osk_quest_ref_disabled((OskQuestSys *)qs, keys[i]) || door_marker(qs, keys[i])) continue;
             DrNode *n = dr_slot(ds, 1);
             if (!n) continue;
             n->level = (u8)(lv + 1);
@@ -311,8 +334,10 @@ static int door_first_hop(const OskQuestSys *qs, DrSpace from, DrSpace to, DrSpa
     return found;
 }
 /* Door from space (w, c) at pos leading towards (tw, tc): the nearest door into the first space of a shortest door
- * chain, else (from an interior) any door to an exterior. Returns the DOOR row or NULL. */
-static const OskRecDoor *door_toward(const OskQuestSys *qs, u32 w, u32 c, const f32 pos[3], u32 tw, u32 tc, u32 *form,
+ * chain, else (from an interior) any door to an exterior. Returns the DOOR row or NULL. A door that leads right into the
+ * goal's space counts with the way from its other side to the goal: Arngeir, on his way to High Hrothgar's courtyard, went
+ * out of the front door whenever that was a step nearer, and stood there for good (MQ105 100). */
+static const OskRecDoor *door_toward(const OskQuestSys *qs, u32 w, u32 c, const f32 pos[3], const f32 goal[3], u32 tw, u32 tc, u32 *form,
                                      int multi) {
     if (!qs->t.door) return NULL;
     const OskRecTableHeader *h = th(qs->t.door);
@@ -324,20 +349,22 @@ static const OskRecDoor *door_toward(const OskQuestSys *qs, u32 w, u32 c, const 
     f32 bd2 = 1e30f, ad2 = 1e30f;
     u32 bf = 0, af = 0;
     const f32 px = pos[0], py = pos[1];
+    const int ends = goal && have_hop && dr_eq(hop, dr_space(tw, tc));
     for (u32 i = 0; i < h->count; i++) {
         const OskRecDoor *d = &rows[i];
         if (c ? d->cell != c : (d->cell || d->world != w)) continue;
         /* Check destination BEFORE distance and BEFORE osk_quest_ref_disabled: eliminates >99.9% of Tamriel's ~3000 doors! */
         const int is_hop = have_hop && (hop.c ? d->dest_cell == hop.c : (!d->dest_cell && d->dest_world == hop.w));
         if (is_hop) {
-            const f32 dx = d->pos[0] - px, dy = d->pos[1] - py, dd2 = dx * dx + dy * dy;
+            const f32 dx = d->pos[0] - px, dy = d->pos[1] - py;
+            const f32 dd2 = sqrtf(dx * dx + dy * dy) + (ends ? dist2d(d->dest_pos, goal) : 0.f);
             if (dd2 >= bd2) continue;
-            if (osk_quest_ref_disabled((OskQuestSys *)qs, keys[i])) continue;
+            if (osk_quest_ref_disabled((OskQuestSys *)qs, keys[i]) || door_marker(qs, keys[i])) continue;
             bd2 = dd2; best = d; bf = keys[i];
         } else if (!best && c && !d->dest_cell && d->dest_world) {
             const f32 dx = d->pos[0] - px, dy = d->pos[1] - py, dd2 = dx * dx + dy * dy;
             if (dd2 >= ad2) continue;
-            if (osk_quest_ref_disabled((OskQuestSys *)qs, keys[i])) continue;
+            if (osk_quest_ref_disabled((OskQuestSys *)qs, keys[i]) || door_marker(qs, keys[i])) continue;
             ad2 = dd2; any_out = d; af = keys[i];
         }
     }
@@ -349,7 +376,7 @@ static const OskRecDoor *door_toward(const OskQuestSys *qs, u32 w, u32 c, const 
 /* Cached door_toward() for move_step (multi == 0): avoids rescanning all ~7,500 doors every frame while an actor
  * walks toward a door in the same space. Re-queries when space, goal, enable_gen, or >512 u position changes. */
 static const OskRecDoor *door_toward_cached(const OskQuestSys *qs, const AiActor *a, u32 w, u32 c, const f32 pos[3],
-                                            u32 tw, u32 tc) {
+                                            const f32 goal[3], u32 tw, u32 tc) {
     if (!qs->t.door) return NULL;
     AiProcAux *ax = ai_aux(qs, a);
     const OskRecTableHeader *h = th(qs->t.door);
@@ -359,16 +386,17 @@ static const OskRecDoor *door_toward_cached(const OskQuestSys *qs, const AiActor
         ax->door_egen == qs->enable_gen) {
         if (ax->door_row == -2) return NULL;
         const f32 dx = pos[0] - ax->door_pos[0], dy = pos[1] - ax->door_pos[1];
-        if (dx * dx + dy * dy < 512.f * 512.f && (u32)ax->door_row < h->count)
+        if (dx * dx + dy * dy < 512.f * 512.f && (u32)ax->door_row < h->count && dist2d(ax->door_goal, goal) < 512.f)
             return &rows[ax->door_row];
     }
-    const OskRecDoor *d = door_toward(qs, w, c, pos, tw, tc, NULL, 0);
+    const OskRecDoor *d = door_toward(qs, w, c, pos, goal, tw, tc, NULL, 0);
     if (ax) {
         ax->door_qs = qs;
         ax->door_sw = w; ax->door_sc = c;
         ax->door_tw = tw; ax->door_tc = tc;
         ax->door_egen = qs->enable_gen;
         ax->door_pos[0] = pos[0]; ax->door_pos[1] = pos[1];
+        ax->door_goal[0] = goal[0]; ax->door_goal[1] = goal[1];
         ax->door_row = d ? (s32)(d - rows) : -2;
     }
     return d;
@@ -586,7 +614,11 @@ static int lands_to_shout(OskQuestSys *qs, AiActor *a, const OskRecPkai *p, u32 
     const u32 base = marker && marker != OSK_PLAYER_REF ? osk_q_ref_base(qs, marker) : 0;
     f32 gz;
     if ((base != 0x34u && base != 0x3Bu) || !ai_flies(qs, a)) return 0; /* XMarkerHeading, XMarker */
-    if (a->leaf + 1u >= p->leaves.count || l[a->leaf + 1u].proc != OSK_AIPROC_SHOUT) return 0;
+    /* ... or that ends there, the package's last step (MQ204PaarthurnaxHoldPosition, a Travel to MQ204PaarthurnaxGroundMarker
+     * on the summit, for the Fire Breath, MQ204 135: he circled 2000 units out over it and the shout reached him by
+     * chance), or holds it at one */
+    const int ends = a->proc == OSK_AIPROC_HOLD_POSITION || a->leaf + 1u >= p->leaves.count;
+    if (!ends && l[a->leaf + 1u].proc != OSK_AIPROC_SHOUT) return 0;
     if (!qs->wf.ground || !qs->wf.ground(qs->wf.user, at->pos[0], at->pos[1], at->pos[2] + LAND_NEAR, at->world, at->cell, &gz)) return 0;
     return fabsf(at->pos[2] - gz) < LAND_NEAR;
 }
@@ -626,6 +658,7 @@ static void leaf_begin(OskQuestSys *qs, AiActor *a) {
     a->kind = OSK_QAI_DIR_HOLD;
     a->proc = OSK_AIPROC_HOLD_POSITION;
     a->walking = a->ghost = a->here = 0;
+    { AiProcAux *ax = ai_aux(qs, a); if (ax) ax->esc_t = 0.f, ax->esc_waits = ax->fol_on = 0; }
     a->radius = 128.f;
     a->speed = p ? p->speed : 0;
     Spot cur;
@@ -675,7 +708,9 @@ static void leaf_begin(OskQuestSys *qs, AiActor *a) {
     if (a->proc == OSK_AIPROC_SIT || a->proc == OSK_AIPROC_SLEEP || a->proc == OSK_AIPROC_EAT || a->proc == OSK_AIPROC_USE_IDLE_MARKER)
         a->mark = have_tgt ? tgt_ref : loc_ref;
     else if (have_loc && rad <= 64.f) a->mark = loc_ref;
-    if (a->proc == OSK_AIPROC_TRAVEL && have_loc && !a->perch && lands_to_shout(qs, a, p, loc_ref, &loc)) a->perch = loc_ref;
+    if ((a->proc == OSK_AIPROC_TRAVEL || a->proc == OSK_AIPROC_HOLD_POSITION) && have_loc && !a->perch &&
+        lands_to_shout(qs, a, p, loc_ref, &loc))
+        a->perch = loc_ref;
     switch (a->proc) {
     case OSK_AIPROC_TRAVEL: case OSK_AIPROC_FOLLOW_TO: case OSK_AIPROC_FIND:
         if (have_loc) { memcpy(a->goal, loc.pos, 12); a->goal_world = loc.world; a->goal_cell = loc.cell; a->kind = OSK_QAI_DIR_GOTO; }
@@ -900,6 +935,8 @@ static void path_target(OskQuestSys *qs, AiActor *a, const Spot *cur, f32 step, 
  * 0 on the way, -1: not walked by the game (or it has been stuck: the logical walk goes on). */
 #define WALK_STUCK_S 5.f
 #define WALK_FIGHT_S 30.f
+#define WALK_PACE 300.f /* up and down in a place this wide is stuck as well (Arngeir at High Hrothgar's front door) */
+#define WALK_PACE_S 15.f
 static int walker_step(OskQuestSys *qs, AiActor *a, Spot *cur, const f32 to[3], f32 radius, f32 dt) {
     f32 at[3];
     for (u32 i = 0; i < qs->ntethers; i++) if (qs->tethers[i].horse == a->ref) return -1; /* pulls a cart */
@@ -925,6 +962,14 @@ static int walker_step(OskQuestSys *qs, AiActor *a, Spot *cur, const f32 to[3], 
         a->walk_at[0] = at[0];
         a->walk_at[1] = at[1];
     } else a->stall_t += dt;
+    AiProcAux *ax = ai_aux(qs, a);
+    if (ax) {
+        if (fabsf(a->walk[0] - to[0]) > 64.f || fabsf(a->walk[1] - to[1]) > 64.f ||
+            fabsf(ax->pace_at[0] - at[0]) + fabsf(ax->pace_at[1] - at[1]) > WALK_PACE) {
+            ax->pace_at[0] = at[0], ax->pace_at[1] = at[1];
+            ax->pace_t = 0.f;
+        } else ax->pace_t += dt;
+    }
     memcpy(a->walk, to, 12);
     a->walk_world = cur->world;
     a->walk_cell = cur->cell;
@@ -938,8 +983,9 @@ static int walker_step(OskQuestSys *qs, AiActor *a, Spot *cur, const f32 to[3], 
         if (dist2d(at, to) <= tol) return 1; /* (others stand there) */
     }
     a->walking = 1;
-    if (a->stall_t > (w == 2 ? WALK_FIGHT_S : WALK_STUCK_S)) {
+    if (a->stall_t > (w == 2 ? WALK_FIGHT_S : WALK_STUCK_S) || (ax && ax->pace_t > (w == 2 ? WALK_FIGHT_S : WALK_PACE_S))) {
         a->ghost = 1;
+        if (ax) ax->pace_t = 0.f;
         a->walking = 0;
         OSK_LOGI("quest ai: %08x stuck at (%.0f %.0f %.0f) on the way to (%.0f %.0f %.0f), pkg %08x", (unsigned)a->ref, (double)at[0],
                  (double)at[1], (double)at[2], (double)to[0], (double)to[1], (double)to[2], (unsigned)a->pkg);
@@ -1263,8 +1309,20 @@ static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
     const f32 walk_r = radius;
     if (!a->live && radius <= 128.f) radius = 8.f;
     int here = same_space(cur.world, cur.cell, a->goal_world, a->goal_cell);
+    { static u32 watch = 1; static f32 wt; /* OSK_AI_WATCH=<ref hex>: where one walker is and goes (logs) */
+      if (watch == 1) { const char *e = getenv("OSK_AI_WATCH"); watch = e ? (u32)strtoul(e, NULL, 16) : 0; }
+      if (watch && a->ref == watch && (wt += dt) >= 5.f) {
+          wt = 0.f;
+          OSK_LOGI("quest ai: watch %08x pkg %08x live %d at (%.0f %.0f %.0f) w %08x c %08x -> (%.0f %.0f %.0f) w %08x c %08x",
+                   (unsigned)a->ref, (unsigned)a->pkg, a->live, (double)cur.pos[0], (double)cur.pos[1], (double)cur.pos[2],
+                   (unsigned)cur.world, (unsigned)cur.cell, (double)a->goal[0], (double)a->goal[1], (double)a->goal[2],
+                   (unsigned)a->goal_world, (unsigned)a->goal_cell);
+      } }
     const int air = here && !a->live && ai_airborne(qs, a);
     if (here && !air && dist2d(cur.pos, a->goal) <= radius) { a->moving = 0; return 1; }
+    /* a dragon goes through no door: Paarthurnax, about to greet the player, came after him into High Hrothgar and hung in its hall
+     * (MQ301 10). He waits where he is until the player is back */
+    if (!here && a->goal_cell && ai_flies(qs, a)) { a->moving = 0; return 0; }
     if (a->live && here) { qs->ai_st.moves_live++; return 0; } /* the game walks it (directive) */
     if (air) return fly_step(qs, a, &cur, walk_r, dt);
     /* logical movement: straight line (or navmesh waypoints, T-QUEST2) at package speed, doors between spaces */
@@ -1285,7 +1343,7 @@ static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
     }
     if (here) path_target(qs, a, &cur, kSpeed[a->speed & 3] * dt, tgt);
     else {
-        door = door_toward_cached(qs, a, cur.world, cur.cell, cur.pos, a->goal_world, a->goal_cell);
+        door = door_toward_cached(qs, a, cur.world, cur.cell, cur.pos, a->goal, a->goal_world, a->goal_cell);
         if (!door) { /* no route: appear there once the trip time is over */
             if (a->t > 5.f) { set_logical(qs, a->ref, a->goal, a->goal_world, a->goal_cell); qs->ai_st.door_hops++; }
             return 0;
@@ -1409,6 +1467,18 @@ static int flee_step(OskQuestSys *qs, AiActor *a, f32 dt) {
 
 /* T-QUEST8: force greet, 1 = the player is not at the package's trigger location yet; goal = the wait location. Files
  * without these inputs: 0. A trigger "near self / current location" moves with the NPC. */
+/* The force greet's wait location (where the NPC hangs out until the player comes), 0 = it has none. */
+static int greet_wait_spot(OskQuestSys *qs, AiActor *a, Spot *out) {
+    const OskRecPkai *p = pkai_of(qs, a->pkg);
+    if (!p || a->leaf >= p->leaves.count) return 0;
+    const OskRecPkaiLeaf *lf = &leaves_of(qs, p)[a->leaf];
+    const OskRecPkaiInput *in = inputs_of(qs, p) + lf->input_first;
+    u32 r;
+    f32 rad;
+    for (u32 i = 0; i < lf->input_count; i++)
+        if (in[i].role == OSK_AIIN_ROLE_WAIT) return input_spot(qs, a, &in[i], out, &r, &rad);
+    return 0;
+}
 static int greet_waits(OskQuestSys *qs, AiActor *a) {
     const OskRecPkai *p = pkai_of(qs, a->pkg);
     if (!p || a->used || a->leaf >= p->leaves.count) return 0;
@@ -1432,6 +1502,29 @@ static int greet_waits(OskQuestSys *qs, AiActor *a) {
     return 1;
 }
 
+u32 osk_quest_greet_player_goal(OskQuestSys *qs, const u32 *quests, u32 nquests, f32 pos[3], u32 *world, u32 *cell, f32 *within) {
+    for (u32 i = 0; qs && i < OSK_Q_AI_MAX; i++) {
+        AiActor *a = &qs->ai[i];
+        if (!a->ref || a->ref == OSK_PLAYER_REF || a->proc != OSK_AIPROC_FORCE_GREET || a->used) continue;
+        int ours = !nquests;
+        for (u32 k = 0; k < nquests && !ours; k++) ours = quests[k] == a->quest;
+        const OskRecPkai *p = ours ? pkai_of(qs, a->pkg) : NULL;
+        if (!p || a->leaf >= p->leaves.count) continue;
+        const OskRecPkaiLeaf *lf = &leaves_of(qs, p)[a->leaf];
+        const OskRecPkaiInput *in = inputs_of(qs, p) + lf->input_first;
+        for (u32 j = 0; j < lf->input_count; j++) {
+            Spot s;
+            u32 r;
+            f32 rad;
+            if (in[j].role != OSK_AIIN_ROLE_TRIGGER || !input_spot(qs, a, &in[j], &s, &r, &rad) || rad <= 0.f) continue;
+            memcpy(pos, s.pos, 12);
+            *world = s.world, *cell = s.cell, *within = rad;
+            return a->ref;
+        }
+    }
+    return 0;
+}
+
 #define PKDT_ONCE_PER_DAY 0x400u
 #define PKDT_ALWAYS_SNEAK 0x20000u
 /* Done today already, and not meant to be done twice (the dragon's flight to the Western Watchtower: after it he fights). */
@@ -1444,6 +1537,7 @@ static void package_done(OskQuestSys *qs, AiActor *a) {
     if (a->done) return;
     a->done = 1;
     a->done_pkg = a->pkg;
+    { const AiProcAux *ax = ai_aux(qs, a); if (ax && ax->again == a->pkg) { a->kind = OSK_QAI_DIR_HOLD; return; } }
     const OskRecPkai *p = pkai_of(qs, a->pkg);
     if (p && (p->pkdt_flags & PKDT_ONCE_PER_DAY)) {
         const u32 k = qs->once_at++ % OSK_ARRAY_COUNT(qs->once);
@@ -1654,6 +1748,47 @@ u32 osk_quest_dynamic_actors_near(const OskQuestSys *qs, const f32 pos[3], u32 w
     }
     return n;
 }
+/* Its cell, where it was placed, is among the loaded ones: engine/world has it. */
+static int home_loaded(const OskQuestSys *qs, u32 ref) {
+    const OskRecRefLoc *l = osk_q_refl(qs, ref);
+    if (!l || (l->flags & OSK_REFL_ACTOR)) return 1; /* (nobody knows, or not a thing) */
+    if (l->cell || qs->player_cell) return l->cell == qs->player_cell;
+    const s32 r = (s32)qs->cfg.detail_radius, dx = (s32)floorf(l->pos[0] / 4096.f) - (s32)floorf(qs->player_pos[0] / 4096.f);
+    const s32 dy = (s32)floorf(l->pos[1] / 4096.f) - (s32)floorf(qs->player_pos[1] / 4096.f);
+    return l->world == qs->player_world && dx >= -r && dx <= r && dy >= -r && dy <= r;
+}
+int osk_quest_ref_elsewhere(const OskQuestSys *qs, u32 ref) {
+    const RefState *r = osk_q_ref((OskQuestSys *)qs, ref, 0);
+    const OskRecRefLoc *l = r && (r->flags & (RS_MOVED | RS_DYNAMIC)) == RS_MOVED ? osk_q_refl(qs, ref) : NULL;
+    return l && !(l->flags & OSK_REFL_ACTOR) && (l->cell != r->cell || (!l->cell && l->world != r->world));
+}
+int osk_quest_dynamic_thing(const OskQuestSys *qs, u32 ref, u32 world, u32 cell, OskQuestThing *out) {
+    OskQuestSys *q = (OskQuestSys *)qs;
+    const RefState *r = qs ? osk_q_ref(q, ref, 0) : NULL;
+    if (!r || ref == OSK_PLAYER_REF || !(r->flags & (RS_DYNAMIC | RS_MOVED)) || (r->flags & RS_DELETED) || (cell ? r->cell != cell : (r->cell || r->world != world))) return 0;
+    if (osk_quest_ref_disabled(qs, ref) || osk_q_ref_container(q, ref) || osk_q_destroyed(qs, ref)) return 0;
+    if (!(r->flags & RS_DYNAMIC) && home_loaded(qs, ref)) return 0;
+    out->ref = ref, out->base = r->flags & RS_DYNAMIC ? r->base : osk_q_ref_base(q, ref);
+    if (!out->base) return 0;
+    memcpy(out->pos, r->pos, 12), memcpy(out->rot, r->rot, 12);
+    out->scale = osk_quest_ref_scale(qs, ref);
+    return 1;
+}
+u32 osk_quest_dynamic_things(const OskQuestSys *qs, const f32 pos[3], u32 world, u32 cell, f32 range, u32 *at, OskQuestThing *out, u32 cap) {
+    u32 n = 0;
+    const u32 first = qs && at && *at < qs->ref_cap ? *at : 0, last = !qs ? 0 : at && qs->ref_cap - first > qs->ref_cap / 16u ? first + qs->ref_cap / 16u : qs->ref_cap; /* (a step begun before the table grew does not end at its end) */
+    if (at) *at = last;
+    for (u32 i = first; i < last && n < cap; i++) {
+        const RefState *r = &qs->refs[i];
+        if (!r->form || !(r->flags & (RS_DYNAMIC | RS_MOVED)) || (r->flags & RS_DELETED)) continue;
+        const f32 d[3] = {r->pos[0] - pos[0], r->pos[1] - pos[1], r->pos[2] - pos[2]};
+        if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > range * range) continue;
+        const u32 kind = r->base ? osk_q_fdir(qs, r->base) : 0;
+        if (kind == OSK_FOURCC('N', 'P', 'C', '_') || kind == OSK_FOURCC('E', 'X', 'P', 'L') || kind == OSK_FOURCC('H', 'A', 'Z', 'D')) continue;
+        n += (u32)osk_quest_dynamic_thing(qs, r->form, world, cell, &out[n]);
+    }
+    return n;
+}
 static void ai_cast(OskQuestSys *qs, AiActor *a, u32 leaf) {
     const OskRecPkai *p = pkai_of(qs, a->pkg);
     if (!p || leaf >= p->leaves.count) return;
@@ -1695,8 +1830,22 @@ static void follow_step(OskQuestSys *qs, AiActor *a, f32 dt) {
         a->goal_cell = to.cell;
         const OskRecPkai *p = pkai_of(qs, a->pkg);
         a->speed = d > 640.f ? 2 : p ? p->speed : 0; /* runs to catch up */
-        if (d > a->radius) move_step(qs, a, dt, a->radius);
+        /* TESV.exe 0x005C62A0, 0x005C7930: off once they are farther than Max Radius, and on until within Min Radius (128 and
+         * 256 where the package names none). With one distance for both he set off and stopped at every step of theirs. */
+        f32 lo = 128.f, hi = 256.f;
+        if (p && a->leaf < p->leaves.count) {
+            const OskRecPkaiLeaf *lf = &leaves_of(qs, p)[a->leaf];
+            const OskRecPkaiInput *in = inputs_of(qs, p) + lf->input_first;
+            for (u32 i = 0, nf = 0; i < lf->input_count && nf < 2u; i++)
+                if (in[i].kind == OSK_AIIN_FLOAT) memcpy(nf++ ? &hi : &lo, &in[i].a, 4);
+        }
+        if (hi < lo) { const f32 t = lo; lo = hi, hi = t; }
+        if (hi < lo + 64.f) hi = lo + 64.f; /* (the game's template "Follow" hands Min Radius on for both; there he falls in with their pace, here he waits a step) */
+        AiProcAux *ax = ai_aux(qs, a);
+        const int on = ax && ax->fol_on;
+        if (d > (on ? lo : hi)) move_step(qs, a, dt, lo);
         else a->moving = 0;
+        if (ax) ax->fol_on = (u8)(d > (on ? lo : hi));
         return;
     }
     a->moving = 0;
@@ -1704,7 +1853,18 @@ static void follow_step(OskQuestSys *qs, AiActor *a, f32 dt) {
         const u32 *k = osk_q_kv(qs, KV_TEAMMATE, a->ref, 0, 0);
         a->used = k && *k;
     }
-    if (!a->used || a->t < 1.5f) return;
+    if (!a->used) { /* never with its leader (the package came on once he had gone, or a save was loaded): it goes after
+                     * him, as the game's follower does, running, through the doors between (MQ203: Esbern, told to follow
+                     * the player to Sky Haven while he was out of the inn, stood in it; the puzzle scene waited at
+                     * Karthspire's seal for him and the run stood there 600 s) */
+        memcpy(a->goal, to.pos, 12);
+        a->goal_world = to.world;
+        a->goal_cell = to.cell;
+        a->speed = 2;
+        move_step(qs, a, dt, FOLLOW_WITH * 0.5f);
+        return;
+    }
+    if (a->t < 1.5f) return;
     a->t = 0.f;
     to.pos[0] -= 96.f;
     to.pos[1] -= 96.f;
@@ -1759,6 +1919,8 @@ static int fly_past_faces(OskQuestSys *qs, AiActor *a) {
     }
     return 1;
 }
+#define ESCORT_HYSTERESIS 50.f  /* fAIEscortHysteresisWidth (TESV.exe 0x0071B7A0) */
+#define ESCORT_START_STOP_S 1.f /* fAIEscortStartStopDelayTime (0x005BF8A0) */
 static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
     a->walking = 0;
     if (a->fly || a->flies == 2) fly_trace(qs, a, dt);
@@ -1786,6 +1948,8 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
          * where they go, is not behind: the escort walks on, and runs past "Run If Behind Distance" */
         Spot me, them;
         int near = 1;
+        AiProcAux *ax = ai_aux(qs, a);
+        const int waits = ax && ax->esc_waits;
         const OskRecPkai *p = pkai_of(qs, a->pkg);
         f32 wait = 512.f, behind = 500.f;
         if (p && a->leaf < p->leaves.count) {
@@ -1801,6 +1965,7 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
                 nf++;
             }
         }
+        if (!waits) wait += ESCORT_HYSTERESIS; /* one on his way lets them fall this much farther behind */
         if (a->target && ref_spot(qs, a->ref, &me) && ref_spot(qs, a->target, &them)) {
             f32 d = dist2d(me.pos, them.pos);
             const int same = same_space(me.world, me.cell, them.world, them.cell);
@@ -1838,6 +2003,10 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
                 near = same && d < wait;
                 a->speed = p ? p->speed : 0;
             }
+        }
+        if (ax && dt > 0.f) { /* it is decided once a second and holds until then: he set off and stopped again several times a second */
+            if ((ax->esc_t -= dt) <= 0.f) ax->esc_t = ESCORT_START_STOP_S, ax->esc_waits = (u8)!near;
+            near = !ax->esc_waits;
         }
         if (near || a->t < 0.5f) fin = a->kind != OSK_QAI_DIR_GOTO || move_step(qs, a, dt, a->radius);
         if (!near) a->moving = 0;
@@ -1979,10 +2148,26 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
         /* walk up to the player once it is around (same space, within sight), then open the package topic; the
          * conversation's INFO fragments move the quest on (MQ101 Ralof / Hadvar: stage 195 / 190) */
         Spot me, pl;
-        if (!ref_spot(qs, a->ref, &me) || !ref_spot(qs, OSK_PLAYER_REF, &pl) || !same_space(me.world, me.cell, pl.world, pl.cell))
+        if (!ref_spot(qs, a->ref, &me) || !ref_spot(qs, OSK_PLAYER_REF, &pl)) break;
+        if (!same_space(me.world, me.cell, pl.world, pl.cell)) {
+            /* the player is at the trigger but the greeter is in another space (Whiterun's gate guard stands in WhiterunWorld,
+             * his wait marker and the player are outside the gate in Tamriel): over there first, through the doors */
+            Spot w;
+            if (!greet_wait_spot(qs, a, &w) || !same_space(w.world, w.cell, pl.world, pl.cell)) w = pl;
+            memcpy(a->goal, w.pos, 12);
+            a->goal_world = w.world;
+            a->goal_cell = w.cell;
+            a->kind = OSK_QAI_DIR_GOTO;
+            move_step(qs, a, dt, 128.f);
             break;
+        }
         f32 d = dist2d(me.pos, pl.pos);
-        if (d > 256.f) {
+        /* the player sits (MQ302's council table, ~600 units across): the greeter speaks from where it is, it does not
+         * come round the table; without this the council waited out its 300 s phase timeout at stage 90 */
+        /* a dragon on its perch greets from its own size off: Paarthurnax's middle is 280 units over the rock the player
+         * stands on before his head (MQ204 140 "Talk to Paarthurnax" waited out the stage) */
+        const f32 reach = ai_flies(qs, a) ? 600.f : 256.f;
+        if (d > reach && !(qs->player_seat && d < 1024.f)) {
             if (d < AI_PLAYER_NEAR) {
                 memcpy(a->goal, pl.pos, 12);
                 a->goal_world = pl.world;
@@ -2305,6 +2490,28 @@ static void evaluate(OskQuestSys *qs, AiActor *a) {
     s_acting.valid = 0; /* something just changed */
     evaluate_now(qs, a);
 }
+/* Who has walked up to a body goes after it when it did not stay there: a dragon shot down over Kynesgrove slides a thousand units
+ * down the slope after Delphine set out, and she took the player to where it had come down, too far from it for its soul (MQ106 150). */
+static void body_moved(OskQuestSys *qs, AiActor *a) {
+    const OskRecPkai *p = a->proc == OSK_AIPROC_TRAVEL && a->src != AI_SRC_SCENE ? pkai_of(qs, a->pkg) : NULL;
+    AiProcAux *ax = p && a->leaf < p->leaves.count ? ai_aux(qs, a) : NULL;
+    if (!ax) return;
+    const OskRecPkaiLeaf *lf = &leaves_of(qs, p)[a->leaf];
+    const OskRecPkaiInput *in = inputs_of(qs, p) + lf->input_first;
+    for (u32 i = 0; i < lf->input_count; i++) {
+        Spot at;
+        u32 r;
+        f32 rad;
+        if (in[i].role || in[i].kind != OSK_AIIN_LOCATION) continue;
+        if (!input_spot(qs, a, &in[i], &at, &r, &rad) || !r || r == a->ref || !is_actor(qs, r) || !ref_dead(qs, r) ||
+            !same_space(at.world, at.cell, a->goal_world, a->goal_cell) || dist2d(at.pos, a->goal) < 300.f)
+            return;
+        ax->again = a->pkg;
+        a->done = 0;
+        leaf_begin(qs, a);
+        return;
+    }
+}
 static void evaluate_now(OskQuestSys *qs, AiActor *a) {
     u32 quest, scene;
     s16 act;
@@ -2312,6 +2519,7 @@ static void evaluate_now(OskQuestSys *qs, AiActor *a) {
     a->eval_t = AI_EVAL_PERIOD + (qs->repeatable ? 0.f : (f32)(((a->ref * 2654435761u) >> 24) & 7u) * 0.02f);
     u32 pkg = pick(qs, a, &quest, &scene, &act, &src);
     if (pkg == a->pkg && scene == a->scene && act == a->scene_act) {
+        if (pkg && a->done) body_moved(qs, a);
         /* TreeConditionalItem / Stacked branch dynamic re-evaluation: if a higher-priority conditional sibling
          * became runnable (or the active leaf's condition turned false), switch branches cleanly! */
         if (pkg && !a->done) {
@@ -2344,6 +2552,7 @@ static void evaluate_now(OskQuestSys *qs, AiActor *a) {
     a->scene_act = act;
     a->src = src;
     a->done = 0;
+    { AiProcAux *ax = ai_aux(qs, a); if (ax) ax->again = 0; }
     a->leaf = 0;
     a->moving = 0;
     if (!pkg) { a->kind = OSK_QAI_DIR_NONE; return; }
@@ -4428,6 +4637,21 @@ int osk_quest_rider_seat(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 *headin
     if (heading) *heading = rot[2];
     return 1;
 }
+/* It is off the cart, there: that is its place now, and what a package has stay "here" stays there. It was still that of its
+ * seat, so each of Helgen's prisoners jumped down, turned round and ran back to where he had sat. */
+void osk_quest_rider_down(OskQuestSys *qs, u32 ref, const f32 pos[3], f32 heading, u32 world, u32 cell) {
+    if (!qs || !ref || ref == OSK_PLAYER_REF || is_rider(qs, ref)) return;
+    RefState *r = osk_q_ref(qs, ref, 0);
+    AiActor *a = ai_find(qs, ref);
+    const int stays = a && (a->here || (r && (r->flags & RS_MOVED) && dist2d(a->goal, r->pos) < 16.f)); /* (or "where the package began": Ralof's, on the way down) */
+    set_logical(qs, ref, pos, world, cell);
+    if ((r = osk_q_ref(qs, ref, 0)) != NULL) r->rot[2] = heading;
+    if (stays) {
+        memcpy(a->goal, pos, 12);
+        a->goal_world = cell ? 0 : world;
+        a->goal_cell = cell;
+    }
+}
 u32 osk_quest_riders(const OskQuestSys *qs, u32 *refs, u32 cap) {
     u32 n = 0;
     for (u32 i = 0; i < qs->nriders && n < cap; i++)
@@ -4496,6 +4720,8 @@ void osk_q_ai_cond_state(const OskQuestSys *qs, u32 ref, int *moving, int *sitti
                 else if (a->fly == OSK_QAI_FLY_LANDS) fly = 4;
                 else if (a->fly == OSK_QAI_FLY_SITS) fly = 5;
             }
+            for (u32 i = 0; i < OSK_ARRAY_COUNT(qs->dragon_ground); i++)
+                if (qs->dragon_ground[i] == ref) fly = 0;
         }
     }
     if (moving) *moving = mv;
@@ -4577,10 +4803,27 @@ u32 osk_quest_moved_props(const OskQuestSys *qs, u32 *forms, u32 max) {
         const RefState *r = &qs->refs[i];
         if (!r->form || !(r->flags & RS_MOVED) || (r->flags & (RS_DYNAMIC | RS_DELETED)) || r->form == OSK_PLAYER_REF) continue;
         const OskRecRefLoc *l = osk_q_refl(qs, r->form);
-        if (!l || (l->flags & OSK_REFL_ACTOR)) continue;
+        if (!l || (l->flags & OSK_REFL_ACTOR) || osk_quest_ref_elsewhere(qs, r->form) || !home_loaded(qs, r->form)) continue;
         u32 k = 0;
         while (k < n && forms[k] != r->form) k++;
         if (k == n) forms[n++] = r->form;
+    }
+    return n;
+}
+/* Actors a script moved (MoveTo) that now stand in this space, with or without a package (MQ301 25: Arngeir, put in
+ * High Hrothgar's courtyard by MQ206's end with no package of his own, was never there to talk to). */
+u32 osk_quest_moved_actors_in(const OskQuestSys *qs, u32 world, u32 cell, const f32 at[3], f32 range, u32 *forms, u32 max) {
+    u32 n = 0;
+    for (u32 i = 0; qs && i < qs->ref_cap && n < max; i++) {
+        const RefState *r = &qs->refs[i];
+        if (!r->form || !(r->flags & RS_MOVED) || (r->flags & (RS_DYNAMIC | RS_DELETED)) || r->form == OSK_PLAYER_REF) continue;
+        const OskRecRefLoc *l = osk_q_refl(qs, r->form);
+        if (!l || !(l->flags & OSK_REFL_ACTOR)) continue;
+        f32 p[3];
+        u32 w = 0, c = 0;
+        if (!osk_quest_ref_moved(qs, r->form, p, NULL, &w, &c) || (c ? c != cell : (cell || w != world))) continue;
+        if (!c && (p[0] - at[0]) * (p[0] - at[0]) + (p[1] - at[1]) * (p[1] - at[1]) > range * range) continue; /* (outdoors: near) */
+        forms[n++] = r->form;
     }
     return n;
 }
@@ -4697,8 +4940,14 @@ static void fx_onload_step(OskQuestSys *qs) {
 }
 
 /* Hold carriages (CartAndHorseTether / CartDriverScript): time-sliced exterior OnCellLoad in the 5x5 cell window
- * (at most 2 scripts/frame, zero stutter) without requiring OSK_EXT_CELL_PASS=1. */
-#define CARRIAGE_ONLOAD_MAX 64u
+ * (at most 2 scripts/frame, zero stutter) without requiring OSK_EXT_CELL_PASS=1. And what a load event out of doors
+ * makes of a thing before anybody touches it: the parts of puzzles turn to their first symbol (Karthspire's cave is a world
+ * of its own), doors are barred, locked or unlocked (one could walk into Mercer Frey's house by its front door). */
+static const char *const kLoadAhead[] = {"cartandhorsetether", "cartdriverscript", "dunkarthspirepillarpuzzle", "defaultpuzzlepillarscript",
+                                         "mq203puzzleringscript", "dunlabyrinthianmazetabletscript", "tg07bardoorscript", "barreddoor", "doorbar",
+                                         "defaultunlockonload", "mq201embassyfrontdoorscript", "cwlockduringsiegescript", "defaultblockactivation",
+                                         "defaultaoepushonactivatedoonce", "riftencasketdoorscript", "mg07labyrinthiandoorscript", "da02pillarscript"};
+#define CARRIAGE_ONLOAD_MAX 192u
 #define CARRIAGE_ONLOAD_BUDGET 2u
 static struct {
     const OskQuestSys *qs;
@@ -4711,6 +4960,22 @@ static struct {
     u8 loaded[CARRIAGE_ONLOAD_MAX];
 } g_carriage;
 static int cx_in(s32 gx, s32 gy, u32 w, u32 cw, s32 cgx, s32 cgy);
+static int load_ahead(const OskQuestSys *qs, const OskScrBindForm *f, const u32 *cls, u32 n) { /* has it one of these scripts? */
+    const OskScrBindAttach *at = (const OskScrBindAttach *)((const u8 *)qs->bind + f->attach_off);
+    for (u32 k = 0; k < f->attach_count; k++)
+        for (u32 c = 0; at[k].alias == 0 && c < n; c++) if (cls[c] != OSK_SCR_NONE && at[k].class_name == cls[c]) return 1;
+    return 0;
+}
+static void load_ahead_add(u32 ref, const OskRecRefLoc *l) {
+    for (u32 i = 0; i < g_carriage.n; i++) if (g_carriage.ref[i] == ref) return;
+    if (g_carriage.n >= CARRIAGE_ONLOAD_MAX) { OSK_LOGW("quest: no room for %08x among what loads ahead (%u)", (unsigned)ref, CARRIAGE_ONLOAD_MAX); return; }
+    const u32 ci = g_carriage.n++;
+    g_carriage.loaded[ci] = 0;
+    g_carriage.ref[ci] = ref;
+    g_carriage.world[ci] = l->world;
+    g_carriage.rx[ci] = (s16)floorf(l->pos[0] / 4096.f);
+    g_carriage.ry[ci] = (s16)floorf(l->pos[1] / 4096.f);
+}
 static void carriage_onload_step(OskQuestSys *qs) {
     if (!qs->t.refl || !qs->bind) return;
     if (g_carriage.qs != qs || g_carriage.bind != qs->bind) {
@@ -4718,32 +4983,24 @@ static void carriage_onload_step(OskQuestSys *qs) {
         g_carriage.bind = qs->bind;
         g_carriage.n = 0;
         g_carriage.valid_cell = 0;
-        const u32 c_tether = osk_script_name(qs->vm, "cartandhorsetether");
-        const u32 c_driver = osk_script_name(qs->vm, "cartdriverscript");
-        if (c_tether != OSK_SCR_NONE || c_driver != OSK_SCR_NONE) {
+        u32 cls[OSK_ARRAY_COUNT(kLoadAhead)], some = 0;
+        for (u32 k = 0; k < OSK_ARRAY_COUNT(cls); k++) cls[k] = osk_script_name(qs->vm, kLoadAhead[k]), some |= cls[k] != OSK_SCR_NONE;
+        if (some) {
             const OskScrBindHeader *h = (const OskScrBindHeader *)qs->bind;
             const OskScrBindForm *f = (const OskScrBindForm *)((const u8 *)h + h->form_off);
-            for (u32 i = 0; i < h->form_count && g_carriage.n < CARRIAGE_ONLOAD_MAX; i++) {
-                if (f[i].kind != OSK_SCR_BK_REFR) continue;
+            u32 base[32], nbase = 0; /* things all of whose kind have it */
+            for (u32 i = 0; i < h->form_count; i++) {
+                if (!load_ahead(qs, &f[i], cls, OSK_ARRAY_COUNT(cls))) continue;
+                if (f[i].kind != OSK_SCR_BK_REFR) { if (nbase < OSK_ARRAY_COUNT(base)) base[nbase++] = f[i].form_id; continue; }
                 const OskRecRefLoc *l = osk_q_refl(qs, f[i].form_id);
-                if (!l || l->cell) continue;
-                const OskScrBindAttach *at = (const OskScrBindAttach *)((const u8 *)qs->bind + f[i].attach_off);
-                int match = 0;
-                for (u32 k = 0; k < f[i].attach_count && !match; k++) {
-                    if (at[k].alias != 0) continue;
-                    if ((c_tether != OSK_SCR_NONE && at[k].class_name == c_tether) ||
-                        (c_driver != OSK_SCR_NONE && at[k].class_name == c_driver))
-                        match = 1;
-                }
-                if (match) {
-                    const u32 ci = g_carriage.n++;
-                    g_carriage.loaded[ci] = 0;
-                    g_carriage.ref[ci] = f[i].form_id;
-                    g_carriage.world[ci] = l->world;
-                    g_carriage.rx[ci] = (s16)floorf(l->pos[0] / 4096.f);
-                    g_carriage.ry[ci] = (s16)floorf(l->pos[1] / 4096.f);
-                }
+                if (l && !l->cell) load_ahead_add(f[i].form_id, l);
             }
+            const OskRecTableHeader *rh = (const OskRecTableHeader *)qs->t.refl;
+            const u32 *keys = (const u32 *)((const u8 *)rh + rh->keys_offset);
+            const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)rh + rh->rows_offset);
+            for (u32 i = 0; nbase && i < rh->count; i++)
+                for (u32 b = 0; !rows[i].cell && b < nbase; b++) if (rows[i].base == base[b]) load_ahead_add(keys[i], &rows[i]);
+            OSK_LOGI("quest: %u things out of doors get their load events when the player comes near", (unsigned)g_carriage.n);
         }
     }
     if (!g_carriage.n || qs->player_cell || !qs->player_world) return;
@@ -5156,6 +5413,22 @@ void osk_q_set_restrained(OskQuestSys *qs, u32 ref, int on) {
         if (a) a->eval_t = 0.f;
     }
 }
+/* An actor walking off-screen (no body: its logical position steps on): somewhere a scene waits for it, far off. */
+int osk_q_ai_walking_offscreen(OskQuestSys *qs, u32 ref) {
+    const AiActor *a = ai_find(qs, ref);
+    return a && a->moving && !a->live;
+}
+/* One of a quest's scenes waits on an actor walking to it off-screen (public: the main-quest run waits, as a player would). */
+int osk_quest_scene_walker_coming(const OskQuestSys *qs, const u32 *quests, u32 n) {
+    if (!qs) return 0;
+    for (u32 i = 0; i < OSK_Q_AI_MAX; i++) {
+        const AiActor *a = &qs->ai[i];
+        if (!qs->ai_ref[i] || a->src != AI_SRC_SCENE || !a->moving || a->live || a->done) continue;
+        for (u32 k = 0; k < n; k++)
+            if (a->quest == quests[k]) return 1;
+    }
+    return 0;
+}
 /* Whether an NPC is to sneak: its package's "Always Sneak" (PKDT 0x20000), or Actor.StartSneaking(). */
 int osk_q_ai_sneaks(const OskQuestSys *qs, u32 ref) {
     if (osk_quest_actor_state(qs, ref) & OSK_QAS_SNEAK) return 1;
@@ -5188,6 +5461,9 @@ static void fill_dir(const OskQuestSys *qs, const AiActor *a, OskQuestAiDirectiv
     d->fights = !d->ignores && a->ref != 0x00032DB7u;
     d->sneaks = osk_q_ai_sneaks(qs, a->ref);
     if (a->pkg && a->proc == OSK_AIPROC_USE_WEAPON && a->target != a->ref) d->fires_at = a->target;
+    /* A dragon whose package has it attack from a place (MQ206's first one, within 500 of its landing marker) fights there
+     * on the ground. It used to take off into a fight of its own, and the heroes after it, up the cliff and off the navmesh. */
+    d->stays_down = d->fires_at && a->flies == 2 && (a->fly == OSK_QAI_FLY_NONE || a->fly == OSK_QAI_FLY_SITS);
     for (u32 i = 0; i < qs->ntied && !d->tied; i++) d->tied = qs->tied[i] == a->ref && osk_quest_get_stage(qs, 0x0003372Bu) < 145;
     { /* heading markers and idle markers say which way */
         f32 rot[3], mp[3];
@@ -5358,6 +5634,24 @@ u32 osk_quest_stage_trigger(OskQuestSys *qs, u32 quest, u32 stage, u32 world, u3
                             f32 out_pos[3]) {
     return pending_trigger(qs, &quest, 1, (s32)stage, world, cell, pos, max_dist, out_pos);
 }
+/* The point of the volume nearest `from` (a quarter of the way in from its sides): a wide stage trigger's middle may be
+ * over a drop (MQ304SetStage85 spans 6,700 units of Sovngarde's mist path; its centre has no ground under it). */
+static void trig_near_point(const OskRecTrig *t, const f32 from[3], f32 out[3]) {
+    f32 d[3] = {from[0] - t->pos[0], from[1] - t->pos[1], from[2] - t->pos[2]};
+    if ((t->flags >> 16) == OSK_TRIG_SPHERE) {
+        const f32 r = t->half[0] * 0.75f, len = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        const f32 k = len > r && len > 0.f ? r / len : 1.f;
+        for (int i = 0; i < 3; i++) out[i] = t->pos[i] + d[i] * k;
+        return;
+    }
+    f32 l[3];
+    for (int j = 0; j < 3; j++) {
+        l[j] = t->rot[0 * 3 + j] * d[0] + t->rot[1 * 3 + j] * d[1] + t->rot[2 * 3 + j] * d[2];
+        const f32 h = t->half[j] * 0.75f;
+        l[j] = l[j] > h ? h : l[j] < -h ? -h : l[j];
+    }
+    for (int i = 0; i < 3; i++) out[i] = t->pos[i] + t->rot[i * 3 + 0] * l[0] + t->rot[i * 3 + 1] * l[1] + t->rot[i * 3 + 2] * l[2];
+}
 static u32 pending_trigger(OskQuestSys *qs, const u32 *quests, u32 nquests, s32 only_stage, u32 world, u32 cell,
                            const f32 pos[3], f32 max_dist, f32 out_pos[3]) {
     if (!qs->t.trig || !qs->bind || !qs->vm) return 0;
@@ -5384,14 +5678,46 @@ static u32 pending_trigger(OskQuestSys *qs, const u32 *quests, u32 nquests, s32 
         if (pp && pp->value.type == OSK_SCR_T_INT && pp->value.v.i > 0 && !osk_quest_stage_done(qs, pq->value.v.u, (u32)pp->value.v.i)) continue;
         if (pa && pa->value.type == OSK_SCR_T_OBJECT && pa->value.v.u && pa->value.v.u != OSK_PLAYER_REF) continue;
         if (trig_disabled(qs, form, t)) continue;
+        /* a stage the quest is past already: only close by, and last (MQ105 130, the Whirlwind Sprint gate: back down to
+         * stage 12's trigger at the foot of the 7,000 steps, 27,000 units off) */
+        const int past = only_stage < 0 && ps->value.v.i < osk_quest_get_stage(qs, pq->value.v.u);
+        if (past && d2 > 5000.f * 5000.f) continue;
+        const s32 rank = ps->value.v.i + (past ? 100000 : 0);
         /* lowest stage first (the order the level is laid out in), then nearest */
-        if (ps->value.v.i > bs || (ps->value.v.i == bs && d2 >= bd)) continue;
+        if (rank > bs || (rank == bs && d2 >= bd)) continue;
         best = form;
-        bs = ps->value.v.i;
+        bs = rank;
         bd = d2;
-        memcpy(out_pos, t->pos, 12);
+        trig_near_point(t, pos, out_pos);
     }
     return best;
+}
+
+int osk_quest_trigger_spot(const OskQuestSys *qs, u32 trig, const f32 from[3], int (*ok)(void *user, f32 p[3]), void *user, f32 out[3]) {
+    if (!qs->t.trig || !ok) return 0;
+    const u32 n = th(qs->t.trig)->count;
+    const OskRecTrig *t = NULL;
+    for (u32 i = 0; i < n && !t; i++) {
+        u32 form;
+        const OskRecTrig *r = trig_at(qs, i, &form);
+        if (form == trig) t = r;
+    }
+    if (!t) return 0;
+    const int sphere = (t->flags >> 16) == OSK_TRIG_SPHERE;
+    f32 bd = 0.f;
+    int found = 0;
+    for (int x = -4; x <= 4; x++)
+        for (int y = -4; y <= 4; y++)
+            for (int z = -3; z <= 3; z++) {
+                const f32 l[3] = {t->half[0] * (f32)x / 4.5f, t->half[sphere ? 0 : 1] * (f32)y / 4.5f, t->half[sphere ? 0 : 2] * (f32)z / 3.5f};
+                f32 p[3];
+                for (int i = 0; i < 3; i++)
+                    p[i] = t->pos[i] + (sphere ? l[i] : t->rot[i * 3 + 0] * l[0] + t->rot[i * 3 + 1] * l[1] + t->rot[i * 3 + 2] * l[2]);
+                const f32 dx = p[0] - from[0], dy = p[1] - from[1], dz = p[2] - from[2], d = dx * dx + dy * dy + dz * dz;
+                if ((found && d >= bd) || !trig_inside(t, p) || !ok(user, p) || !trig_inside(t, p)) continue;
+                found = 1, bd = d, memcpy(out, p, 12);
+            }
+    return found;
 }
 
 u32 osk_quest_door_near(const OskQuestSys *qs, u32 world, u32 cell, const f32 pos[3], f32 max_dist, f32 door_pos[3]) {
@@ -5430,7 +5756,7 @@ int osk_quest_door_dest(OskQuestSys *qs, u32 door, f32 dest_pos[3], u32 *dest_wo
 u32 osk_quest_door_route(const OskQuestSys *qs, u32 world, u32 cell, const f32 pos[3], u32 to_world, u32 to_cell,
                          f32 door_pos[3], f32 dest_pos[3], u32 *dest_world, u32 *dest_cell) {
     u32 form = 0;
-    const OskRecDoor *d = door_toward(qs, world, cell, pos, to_world, to_cell, &form, 1);
+    const OskRecDoor *d = door_toward(qs, world, cell, pos, NULL, to_world, to_cell, &form, 1);
     if (!d) return 0;
     if (door_pos) memcpy(door_pos, d->pos, 12);
     if (dest_pos) memcpy(dest_pos, d->dest_pos, 12);
@@ -5523,10 +5849,76 @@ u32 osk_quest_shout_objects(OskQuestSys *qs, u32 shouter, u32 spell, const f32 p
         if (dir && d2 > 300.f * 300.f && dx * dir[0] + dy * dir[1] < 0.5f * sqrtf(d2 * (dir[0] * dir[0] + dir[1] * dir[1]))) continue;
         if (osk_quest_ref_disabled(qs, keys[i])) continue;
         osk_quest_actor_hit(qs, keys[i], shouter, spell);
+        if (getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE shout spell %08X hits %08X", (unsigned)spell, (unsigned)keys[i]);
         hits++;
     }
     if (hits && getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE shout spell %08X hits %u objects", (unsigned)spell, (unsigned)hits);
     return hits;
+}
+u32 osk_quest_alias_book_near(OskQuestSys *qs, const f32 pos[3], f32 range, const u32 *skip, u32 nskip, f32 out_pos[3]) {
+    if (!qs || !qs->bind) return 0;
+    u32 best = 0;
+    f32 bd = range * range;
+    for (u32 qi = 0; qi < qs->nquest; qi++) {
+        if (!(qs->qstate[qi].flags & QS_RUNNING)) continue;
+        const OskRecQust *q = &qs->qrows[qi];
+        const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
+        const OskScrBindForm *bf = osk_script_bindings_find(qs->bind, qs->qkeys[qi]);
+        const OskScrBindAttach *at = bf ? (const OskScrBindAttach *)((const u8 *)qs->bind + bf->attach_off) : NULL;
+        for (u32 i = 0; at && i < q->aliases.count; i++) {
+            const u32 ref = a[i].kind == OSK_QALIAS_REF ? qs->alias_fill[q->aliases.first + i] : 0;
+            if (!ref) continue;
+            int scripted = 0;
+            for (u32 k = 0; k < bf->attach_count && !scripted; k++) scripted = at[k].alias == (u16)(a[i].id + 1);
+            if (!scripted || osk_quest_ref_kind(qs, ref) != OSK_FOURCC('B', 'O', 'O', 'K')) continue;
+            int skipped = 0;
+            for (u32 k = 0; k < nskip && !skipped; k++) skipped = skip[k] == ref;
+            f32 p[3], r[3];
+            u32 w = 0, c = 0;
+            if (skipped || osk_quest_ref_disabled(qs, ref) || !osk_q_ref_loc(qs, ref, p, r, &w, &c)) continue;
+            if (c != qs->player_cell || (!c && w != qs->player_world)) continue;
+            const f32 dx = p[0] - pos[0], dy = p[1] - pos[1], dz = p[2] - pos[2], d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 >= bd) continue;
+            best = ref, bd = d2;
+            memcpy(out_pos, p, 12);
+        }
+    }
+    return best;
+}
+/* a script of form's (not its aliases') is a shout trigger: MQShoutTrigger and its children (MQ204ShoutTrigger,
+ * MQSovngardeShoutTrigger), dunBlackreachDragonShoutTriggerScript */
+static int shout_trigger_form(const OskQuestSys *qs, u32 form) {
+    const OskScrBindForm *bf = form ? osk_script_bindings_find(qs->bind, form) : NULL;
+    const OskScrBindAttach *at = bf ? (const OskScrBindAttach *)((const u8 *)qs->bind + bf->attach_off) : NULL;
+    for (u32 k = 0; bf && k < bf->attach_count; k++) {
+        const char *n = at[k].alias ? NULL : osk_script_name_str(qs->vm, at[k].class_name);
+        for (const char *c = n; c && *c; c++) { /* (any case: "mqsovngardeshouttrigger") */
+            static const char w[] = "shouttrigger";
+            u32 j = 0;
+            while (w[j] && c[j] && (c[j] | 0x20) == w[j]) j++;
+            if (!w[j]) return 1;
+        }
+    }
+    return 0;
+}
+u32 osk_quest_shout_object_near(OskQuestSys *qs, const f32 pos[3], f32 range, f32 out_pos[3]) {
+    if (!qs || !qs->t.refl || !qs->bind) return 0;
+    const OskRecTableHeader *h = th(qs->t.refl);
+    const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
+    const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
+    u32 best = 0;
+    f32 bd = range * range;
+    for (u32 i = 0; i < h->count; i++) { /* as osk_quest_shout_objects, without the cone */
+        const OskRecRefLoc *l = &rows[i];
+        if ((l->flags & OSK_REFL_ACTOR) || l->cell != qs->player_cell || (!l->cell && l->world != qs->player_world)) continue;
+        const f32 dx = l->pos[0] - pos[0], dy = l->pos[1] - pos[1], dz = l->pos[2] - pos[2], d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 >= bd) continue;
+        if (!shout_trigger_form(qs, keys[i]) && !shout_trigger_form(qs, l->base)) continue;
+        if (osk_quest_ref_disabled(qs, keys[i])) continue;
+        best = keys[i], bd = d2;
+        memcpy(out_pos, l->pos, 12);
+    }
+    return best;
 }
 int osk_q_spell_aimed(const OskQuestSys *qs, u32 spell) { /* it flies at something: no shout, and not at the caster */
     const OskQuestSpellRow *r = qs && spell ? spell_row(qs, spell) : NULL;
@@ -5611,6 +6003,16 @@ u32 osk_quest_actor_protection(const OskQuestSys *cqs, u32 actor) {
 int osk_quest_actor_bleeding(const OskQuestSys *qs, u32 actor) {
     const u32 *k = osk_q_kv((OskQuestSys *)qs, KV_BLEED, actor, 0, 0);
     return k && (f32)*k > qs->fx_clock;
+}
+void osk_quest_dragon_grounded(OskQuestSys *qs, u32 actor, int grounded) {
+    if (!qs || !actor) return;
+    u32 *slot = NULL;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(qs->dragon_ground); i++) {
+        if (qs->dragon_ground[i] == actor) { slot = &qs->dragon_ground[i]; break; }
+        if (!qs->dragon_ground[i] && !slot) slot = &qs->dragon_ground[i];
+    }
+    if (grounded && slot) *slot = actor;
+    else if (!grounded && slot && *slot == actor) *slot = 0;
 }
 void osk_quest_actor_bleedout(OskQuestSys *qs, u32 actor) {
     if (!qs || !actor || osk_q_ref_dead(qs, actor) || osk_quest_actor_bleeding(qs, actor)) return;
@@ -5709,6 +6111,7 @@ static void ref_ev(OskQuestSys *qs, u32 ref, const char *ev, const OskScriptValu
 }
 void osk_quest_object_unequipped(OskQuestSys *qs, u32 actor, u32 base, u32 ref) {
     if (!qs || !actor || !base) return;
+    if (!ref) ref = osk_q_carried_ref(qs, actor, base); /* a quest's own piece: its scripts too (Hircine's Ring) */
     OskScriptValue a[2] = {osk_script_obj(base, 0), osk_script_obj(ref, 0)};
     ref_ev(qs, actor, "onobjectunequipped", a, 2);
     OskScriptValue w = osk_script_obj(actor, 0);
@@ -5785,9 +6188,16 @@ static void combat_assist(OskQuestSys *qs, u32 enemy) {
 /* T-QUEST8: `actor` is out of every fight: its own, and those of tracked actors against it (osk_q_combat_over: only the latter). */
 void osk_q_stop_combat_alarm(OskQuestSys *qs, u32 actor) {
     if (!actor) return;
-    const u32 *ct = osk_q_kv(qs, KV_COMBAT, actor, 0, 0);
-    if (ct && *ct) osk_quest_actor_combat_state(qs, actor, 0, 0);
-    else osk_q_combat_over(qs, actor);
+    const u32 *ct;
+    for (u32 i = 0; i < OSK_Q_AI_MAX; i++) {
+        if (!qs->ai[i].ref || qs->ai[i].ref == actor) continue;
+        ct = osk_q_kv(qs, KV_COMBAT, qs->ai[i].ref, 0, 0);
+        if (ct && *ct == actor) osk_quest_set_actor_state(qs, qs->ai[i].ref, OSK_QAS_FIGHT_STOPPED, 1);
+    }
+    ct = osk_q_kv(qs, KV_COMBAT, actor, 0, 0);
+    if (!ct || !*ct) { osk_q_combat_over(qs, actor); return; }
+    osk_quest_actor_combat_state(qs, actor, 0, 0);
+    if (actor != OSK_PLAYER_REF) osk_quest_set_actor_state(qs, actor, OSK_QAS_FIGHT_STOPPED, 1);
 }
 void osk_q_combat_over(OskQuestSys *qs, u32 actor) {
     const u32 *ct;
@@ -5801,6 +6211,7 @@ void osk_quest_actor_combat_state(OskQuestSys *qs, u32 actor, u32 target, int st
     if (getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE combat %08x target %08x state %d", (unsigned)actor, (unsigned)target, state);
     u32 *ct = osk_q_kv(qs, KV_COMBAT, actor, 0, state != 0);
     if (ct) *ct = state ? target : 0;
+    if (state && osk_quest_combat_stopped(qs, actor)) osk_quest_set_actor_state(qs, actor, OSK_QAS_FIGHT_STOPPED, 0);
     OskScriptValue a[2];
     memset(a, 0, sizeof a);
     a[0] = osk_script_obj(target, 0);
@@ -6037,6 +6448,7 @@ static void wacti_step(OskQuestSys *qs) {
 }
 
 /* T-QUEST8: the player leaves the furniture: OnGetUp */
+u32 osk_quest_player_seat(const OskQuestSys *qs) { return qs ? qs->player_seat : 0; }
 static void player_get_up(OskQuestSys *qs) {
     const u32 seat = qs->player_seat;
     qs->player_seat = 0;
@@ -6157,6 +6569,17 @@ static int faction_vs_player(OskQuestSys *qs, u32 actor, u32 f, s32 rank, int *e
     return 1;
 }
 
+/* Faction f's combat reaction to one of the player's factions is Ally (2; Faction.SetAlly without the friend flags: MQ105
+ * stage 5 makes the Greybeards the player's allies), not merely Friend (3). */
+static int faction_ally_player(OskQuestSys *qs, u32 f) {
+    const OskRecFact *fr = qs->t.fact ? (const OskRecFact *)osk_rec_find(qs->t.fact, f) : NULL;
+    const u32 *e = fr ? osk_q_list(qs->t.fact, fr->relations, 3) : NULL;
+    for (u32 k = 0; fr && k < fr->relations.count; k++)
+        if (osk_q_faction_rank(qs, OSK_PLAYER_REF, e[3 * k]) >= 0 && osk_q_faction_reaction(qs, f, e[3 * k]) == 2) return 1;
+    return osk_q_faction_rank(qs, OSK_PLAYER_REF, OSK_PLAYER_FACTION) >= 0 && osk_q_kv(qs, KV_REACTION, f, OSK_PLAYER_FACTION, 0) &&
+           osk_q_faction_reaction(qs, f, OSK_PLAYER_FACTION) == 2;
+}
+
 /* T-QUEST5: Skyrim's aggression rule against the player. Aggression (AI data, through the "use AI data" template;
  * a script's SetAV Aggression wins): 0 unaggressive, 1 aggressive (attacks enemies), 2 very aggressive (also
  * neutrals), 3 frenzied. Enemy / friend from the actor's factions (its own, through the "use factions" template, and the
@@ -6226,13 +6649,13 @@ int osk_quest_actor_hostile(OskQuestSys *qs, u32 actor) { return osk_quest_actor
  *    whatever the aggression: Unaggressive wolves and bears, Aggressive skeevers, giants and the ...Aggro1024 bandits of
  *    the towers and camps. Deer, elk, hares, goats and foxes carry the flag too, with Cowardly confidence, and flee. */
 enum { HOSTILE_NO, HOSTILE_NEAR, HOSTILE_SIGHT };
-static int hostile_how(OskQuestSys *qs, u32 actor, u32 npc, u32 *radius) {
+static int hostile_how_kv(OskQuestSys *qs, u32 actor, u32 npc, u32 *radius, int kv) {
     if (!actor || actor == OSK_PLAYER_REF || ref_dead(qs, actor) || osk_quest_ignores_combat(qs, actor)) return HOSTILE_NO;
     const u32 side = side_of(qs, actor);
     if (side == OSK_PLAYER_REF) return HOSTILE_NO;                /* the player's own */
-    if (side != actor) return hostile_how(qs, side, 0, radius);   /* as whom it fights for */
+    if (side != actor) return hostile_how_kv(qs, side, 0, radius, kv); /* as whom it fights for */
     const u32 *ct = osk_q_kv(qs, KV_COMBAT, actor, 0, 0);
-    if (ct && *ct == OSK_PLAYER_REF) return HOSTILE_SIGHT; /* StartCombat(player) from a script */
+    if (kv && ct && *ct == OSK_PLAYER_REF) return HOSTILE_SIGHT; /* StartCombat(player) from a script */
     const OskRecNpc *nf = osk_q_actor_npc_part_as(qs, actor, npc, OSK_TPL_FACTIONS), *na = osk_q_actor_npc_part_as(qs, actor, npc, OSK_TPL_AI_DATA);
     if (!nf || !na) return HOSTILE_NO;
     const f32 ag = actor_aggression(qs, actor, na);
@@ -6244,11 +6667,29 @@ static int hostile_how(OskQuestSys *qs, u32 actor, u32 npc, u32 *radius) {
     for (u32 k = 0, held = alias_factions(qs); k < held; k++) /* alias factions of the aliases it fills (running quests) */
         if (s_held.e[k].ref == actor && (qs->qstate[qs->qafc[s_held.e[k].i].qi].flags & QS_RUNNING))
             faction_vs_player(qs, actor, qs->qafc[s_held.e[k].i].faction, 0, &enemy, &friendly);
+    if (getenv("OSK_HOSTILE_TRACE") && (enemy || ag >= 1.5f)) {
+        static u32 seen;
+        if (seen != actor) {
+            seen = actor;
+            OSK_LOGI("hostile: %08x to the player: aggression %.1f enemy %d friendly %d", (unsigned)actor, (double)ag, enemy, friendly);
+            for (u32 i = 0; i < nf->factions.count; i++) {
+                int e = 0, f = 0;
+                faction_vs_player(qs, actor, fe[2 * i], (s32)fe[2 * i + 1], &e, &f);
+                OSK_LOGI("hostile:   faction %08x rank %d: enemy %d friendly %d", (unsigned)fe[2 * i], (int)(s32)fe[2 * i + 1], e, f);
+            }
+        }
+    }
     if (friendly && !enemy) return HOSTILE_NO;
     if (ag >= 1.5f || (enemy && ag >= 0.5f)) return HOSTILE_SIGHT;
     if (!territorial) return HOSTILE_NO;
     *radius = na->aggro_radius;
     return HOSTILE_NEAR;
+}
+static int hostile_how(OskQuestSys *qs, u32 actor, u32 npc, u32 *radius) { return hostile_how_kv(qs, actor, npc, radius, 1); }
+/* Hostile by what it is (factions, aggression), not by the fight it is in now. */
+int osk_quest_actor_hostile_by_nature(OskQuestSys *qs, u32 actor, u32 npc) {
+    u32 r = 0;
+    return qs && hostile_how_kv(qs, actor, npc, &r, 0) != HOSTILE_NO;
 }
 int osk_quest_actor_hostile_as(OskQuestSys *qs, u32 actor, u32 npc) {
     u32 r;
@@ -6291,8 +6732,7 @@ int osk_q_actor_relation(OskQuestSys *qs, u32 a, u32 b) {
     return best;
 }
 int osk_quest_combat_stopped(OskQuestSys *qs, u32 actor) {
-    const u32 *ct = qs ? osk_q_kv(qs, KV_COMBAT, actor, 0, 0) : NULL;
-    return ct && *ct != OSK_PLAYER_REF;
+    return qs && actor && (osk_quest_actor_state(qs, actor) & OSK_QAS_FIGHT_STOPPED) != 0;
 }
 u32 osk_quest_combat_target(OskQuestSys *qs, u32 actor) {
     const u32 *ct = qs ? osk_q_kv(qs, KV_COMBAT, actor, 0, 0) : NULL;
@@ -6322,6 +6762,18 @@ int osk_quest_actors_hostile(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b
             if (re == 1) enemy = 1;
             else if (re >= 2) friendly = 1;
         }
+    if (getenv("OSK_HOSTILE_TRACE")) { /* why a picks a fight with b (or not) */
+        static u32 seen_a, seen_b;
+        if (seen_a != a || seen_b != b) {
+            seen_a = a, seen_b = b;
+            OSK_LOGI("hostile: %08x (aggression %.1f, %u factions) vs %08x (%u factions): enemy %d friendly %d", (unsigned)a,
+                     (double)actor_aggression(qs, a, osk_q_actor_npc_part_as(qs, a, npc_a, OSK_TPL_AI_DATA)), (unsigned)na,
+                     (unsigned)b, (unsigned)nb, enemy, friendly);
+            for (u32 i = 0; i < na; i++)
+                for (u32 j = 0; j < nb; j++)
+                    OSK_LOGI("hostile:   %08x vs %08x -> %d", (unsigned)fa[i], (unsigned)fb[j], osk_q_faction_reaction(qs, fa[i], fb[j]));
+        }
+    }
     if (friendly) return 0; /* MQ101TemporaryFriendsFaction keeps the two sides' soldiers at Helgen off each other */
     return enemy || actor_aggression(qs, a, osk_q_actor_npc_part_as(qs, a, npc_a, OSK_TPL_AI_DATA)) >= 1.5f;
 }
@@ -6332,15 +6784,17 @@ int osk_quest_actor_friend(OskQuestSys *qs, u32 actor) {
     if (osk_quest_commander(qs, actor) && side_of(qs, actor) == OSK_PLAYER_REF) return 2; /* a summon never turns on its master */
     const u32 *rel = osk_q_kv(qs, KV_REL, actor, OSK_PLAYER_REF, 0), *mate = osk_q_kv(qs, KV_TEAMMATE, actor, 0, 0);
     if (mate && *mate) return 1;
-    if (rel && *rel != 1000u) return *rel > 1000u;
+    if (rel && *rel != 1000u) return *rel >= 1003u ? 3 : *rel > 1000u; /* relationship rank 3+: Ally */
     const OskRecNpc *nf = osk_q_actor_npc_part(qs, actor, OSK_TPL_FACTIONS);
-    int enemy = 0, friendly = 0;
+    int enemy = 0, friendly = 0, ally = 0;
     const u32 *fe = nf ? osk_q_list(qs->t.npc, nf->factions, 2) : NULL;
-    for (u32 i = 0; nf && i < nf->factions.count; i++) faction_vs_player(qs, actor, fe[2 * i], (s32)fe[2 * i + 1], &enemy, &friendly);
+    for (u32 i = 0; nf && i < nf->factions.count; i++)
+        if (faction_vs_player(qs, actor, fe[2 * i], (s32)fe[2 * i + 1], &enemy, &friendly)) ally |= faction_ally_player(qs, fe[2 * i]);
     for (u32 k = 0, held = alias_factions(qs); k < held; k++)
-        if (s_held.e[k].ref == actor && (qs->qstate[qs->qafc[s_held.e[k].i].qi].flags & QS_RUNNING))
-            faction_vs_player(qs, actor, qs->qafc[s_held.e[k].i].faction, 0, &enemy, &friendly);
-    return friendly && !enemy;
+        if (s_held.e[k].ref == actor && (qs->qstate[qs->qafc[s_held.e[k].i].qi].flags & QS_RUNNING) &&
+            faction_vs_player(qs, actor, qs->qafc[s_held.e[k].i].faction, 0, &enemy, &friendly))
+            ally |= faction_ally_player(qs, qs->qafc[s_held.e[k].i].faction);
+    return friendly && !enemy ? (ally ? 3 : 1) : 0;
 }
 
 /* ---------------------------------------------------------------- natives */
@@ -6367,11 +6821,15 @@ static void controls_changed(OskQuestSys *qs) {
         qs->cfg.hooks.player_controls(qs->cfg.hooks.user, qs->player_controls, qs->player_ai_driven, qs->camera);
     osk_trace("controls", "disabled %08X ai %d camera %d", (unsigned)qs->player_controls, qs->player_ai_driven, qs->camera);
 }
+static void player_ai_track(OskQuestSys *qs) {
+    AiActor *a = qs->player_ai_driven ? ai_add(qs, OSK_PLAYER_REF) : NULL;
+    if (a) a->seen = 1, a->eval_t = 0.f;
+}
 static int n_ai_driven(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     qs->player_ai_driven = (u8)arg_b(c, 0, 1);
     if (!qs->player_ai_driven) pose_stop(qs, OSK_PLAYER_REF);
-    if (qs->player_ai_driven) { AiActor *a = ai_add(qs, OSK_PLAYER_REF); if (a) { a->seen = 1; a->eval_t = 0.f; } }
+    player_ai_track(qs);
     controls_changed(qs);
     return OSK_SCRIPT_DONE;
 }
@@ -6839,6 +7297,9 @@ void osk_q_ai_after_load(OskQuestSys *qs) {
     qs->nrestrained = 0;
     for (u32 i = 0; i < qs->ref_cap && qs->nrestrained < OSK_ARRAY_COUNT(qs->restrained); i++)
         if (qs->refs[i].form && (qs->refs[i].flags & RS_RESTRAINED)) qs->restrained[qs->nrestrained++] = qs->refs[i].form;
+    player_ai_track(qs);
+    if (qs->cfg.hooks.player_controls) /* what the loaded game locks, not what the one before it did; the camera stays */
+        qs->cfg.hooks.player_controls(qs->cfg.hooks.user, qs->player_controls, qs->player_ai_driven, 0);
 }
 
 /* Alias factions (QAFC): `actor` fills an alias of a running quest that lists `faction` (rank 0). */

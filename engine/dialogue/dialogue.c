@@ -4,6 +4,7 @@
 
 #include <osk/hash.h>
 #include <osk/records_dialogue.h>
+#include <osk/records_subrec.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -348,6 +349,25 @@ u32 osk_dialogue_list_topics(u32 speaker, u32 *topics, u32 cap) {
     return n;
 }
 
+/* The quest a topic (DIAL) belongs to (0: none / unknown). */
+u32 osk_dialogue_topic_quest(u32 topic) {
+    const OskRecDial *d = D.ok ? dial_of(topic) : NULL;
+    return d ? d->quest : 0;
+}
+
+/* A top-level topic of QUEST the speaker has a line for that has not been heard yet (0: none). */
+u32 osk_dialogue_quest_topic(u32 speaker, u32 quest) {
+    if (!D.ok || !speaker || !quest) return 0;
+    for (u32 i = 0; i < D.ntop; i++) {
+        const u32 f = dial_key(D.toplevel[i]);
+        const OskRecDial *d = dial_of(f);
+        if (!d || d->quest != quest) continue;
+        const u32 info = osk_dialogue_pick_info(f, speaker);
+        if (info && !osk_quest_info_said(D.qs, info)) return f;
+    }
+    return 0;
+}
+
 /* ---------------------------------------------------------------- voice */
 u32 osk_dialogue_voice_type(u32 speaker) {
     if (!D.ok) return 0;
@@ -442,7 +462,7 @@ static OskVoice play_voice(u32 info, u32 number, u32 speaker, u64 *key_out, int 
     f32 clip = osk_audio_clip_duration_cached(key);
     if (!v && scene) return 0;
     OSK_LOGI("dialogue: voice start %s (%.2f s) at (%.0f %.0f %.0f) -> %s", path, (double)clip, (double)p.pos[0], (double)p.pos[1],
-             (double)p.pos[2], v ? "queued" : clip < 0 ? "not in a mounted voice pack" : "rejected (out of earshot or no voice slot)");
+             (double)p.pos[2], v ? "queued" : !osk_audio_clip_exists(key) ? "not in a mounted voice pack" : "rejected (out of earshot or no voice slot)");
     return v;
 }
 
@@ -495,8 +515,15 @@ static OskVoice shout_say(int k, u32 speaker, u32 shout) {
     const OskVoice v = osk_audio_play(key, &p);
     if (v) D.st.voiced_lines++;
     else D.st.voice_missing++;
-    OSK_LOGI("dialogue: %s shouts %08x: %s -> %s", osk_quest_ref_name(D.qs, speaker), (unsigned)shout, path,
-             v ? "queued" : !osk_audio_clip_exists(key) ? "not in a mounted voice pack" : "rejected (out of earshot or no voice slot)");
+    static u64 missed[8]; /* a missing one once (a dragon shouts every few seconds: 87 lines a fight) */
+    int seen = 0;
+    if (!v) {
+        for (u32 i = 0; i < 8 && !seen; i++) seen = missed[i] == key;
+        if (!seen) memmove(missed + 1, missed, sizeof missed - sizeof missed[0]), missed[0] = key;
+    }
+    if (!seen)
+        OSK_LOGI("dialogue: %s shouts %08x: %s -> %s", osk_quest_ref_name(D.qs, speaker), (unsigned)shout, path,
+                 v ? "queued" : !osk_audio_clip_exists(key) ? "not in a mounted voice pack" : "rejected (out of earshot or no voice slot)");
     return v;
 }
 int osk_dialogue_shout_begin(u32 speaker, u32 shout) {
@@ -829,6 +856,7 @@ static void build_choices(const u32 *topics, u32 n) {
         D.view.choice_topic[k] = topics[i];
         D.choice_info[k] = info;
         D.view.choice_new[k] = (u8)!heard(info);
+        D.view.choice_script[k] = (u8)(osk_quest_bindings(D.qs) && osk_script_bindings_find(osk_quest_bindings(D.qs), info));
         osk_dialogue_check(topics[i], info, D.speaker, &D.view.choice_check[k]);
     }
     D.view.selected = 0;
@@ -836,12 +864,20 @@ static void build_choices(const u32 *topics, u32 n) {
 }
 
 static int say(u32 topic, u32 info);
+/* The topic that is said when the player walks away from line `info` (INFO TWAT), 0 if it has none. */
+static u32 walk_away_topic(u32 info) {
+    const u32 *v = D.t->fsub ? osk_rec_fsub(D.t->fsub, info, OSK_FOURCC('T', 'W', 'A', 'T'), OSK_FSUB_NO_SCOPE, 0) : NULL;
+    return v ? *v : 0;
+}
 static void enter_choosing(const OskRecInfo *last) {
     u32 topics[OSK_DIALOGUE_MAX_CHOICES];
     u32 n = 0;
     if (last) {
         const u32 *c = osk_rec_list(D.t->info, last->choices, 1);
-        for (u32 i = 0; i < last->choices.count && n < OSK_DIALOGUE_MAX_CHOICES; i++) topics[n++] = c[i];
+        /* ("walk away invisible in menu": Boethiah's cultist offered an "(Invisible Walk Away)" to choose) */
+        const u32 hidden = last->flags & OSK_INFO_F_WALK_AWAY_INVIS ? walk_away_topic(D.info) : 0;
+        for (u32 i = 0; i < last->choices.count && n < OSK_DIALOGUE_MAX_CHOICES; i++)
+            if (!hidden || c[i] != hidden) topics[n++] = c[i];
     }
     build_choices(topics, n);
     if (!D.view.nchoices && D.textless) { /* only topics the player has no line for: the speaker goes on */
@@ -937,8 +973,14 @@ static void line_finished(void) {
 void osk_dialogue_leave(void) {
     const OskRecInfo *in = D.state != ST_IDLE && !D.leaving ? info_of(D.info) : NULL;
     if (in && (in->flags & OSK_INFO_F_WALK_AWAY)) {
+        const u32 away = walk_away_topic(D.info), said = away ? osk_dialogue_pick_info(away, D.speaker) : 0;
+        if (said) {
+            if (D.voice) { osk_audio_stop(D.voice, 0.05f); D.voice = 0; }
+            D.leaving = 1;
+            if (say(away, said)) return;
+        }
         const u32 *c = osk_rec_list(D.t->info, in->choices, 1);
-        for (u32 i = in->choices.count; i-- > 0;) {
+        for (u32 i = away ? 0 : in->choices.count; i-- > 0;) { /* (data without TWAT: the one without a line for the player) */
             const OskRecDial *d = dial_of(c[i]);
             u32 next = d && !osk_quest_strp(D.qs, d->name)[0] ? osk_dialogue_pick_info(c[i], D.speaker) : 0;
             const OskRecInfo *ni = next ? info_of(next) : NULL;

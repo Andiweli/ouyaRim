@@ -19,6 +19,9 @@
 #include <osk/skin.h>
 #include <osk/textail.h>
 #include <osk/world.h>
+#include "asset/fx_trim.h"
+#include "asset/mesh_runs.h"
+#include "asset/skin_view.h"
 #include "gfx/gfx_meshlod.h"
 
 #define IDX_BITS 20u
@@ -122,6 +125,9 @@ typedef struct ResSlot {
     u32 io_skin_mw_count;
     void *io_skin_vb;  /* IO-thread malloc'd cached bind-pose VB copy for CPU skinning (claimed by mesh_create) */
     u32 io_skin_vb_bytes;
+    OskSkinView *io_skv;  /* spheres around a body's pieces (claimed by mesh_create) */
+    OskFxTrim *io_fx;     /* what is needed to leave out the transparent parts of haze (claimed by mesh_create) */
+    OskMeshRuns *io_runs; /* index lists cut into runs that a draw can leave out (claimed by mesh_create) */
     u32 io_ls_verts;   /* IO-thread lod_snow_patch vertex count (flushed to R.stats on main thread) */
     u16 io_at_mats;    /* IO-thread at_solid_patch material count */
     u8 io_ls_patched;  /* 1 = lod_snow_patch matched and patched on IO thread */
@@ -971,6 +977,12 @@ static void slot_free_io(ResSlot *s) {
     if (s->io_btr_cells) { oskshim_free(s->io_btr_cells); s->io_btr_cells = NULL; }
     if (s->io_skin_mw) { oskshim_free(s->io_skin_mw); s->io_skin_mw = NULL; }
     if (s->io_skin_vb) { free(s->io_skin_vb); s->io_skin_vb = NULL; }
+    free(s->io_runs);
+    s->io_runs = NULL;
+    free(s->io_fx);
+    s->io_fx = NULL;
+    free(s->io_skv);
+    s->io_skv = NULL;
     s->io_btr_count = 0;
     s->io_skin_mw_count = 0;
     s->io_skin_vb_bytes = 0;
@@ -991,13 +1003,16 @@ static void create_with_deps(u32 idx) {
     u32 gpu;
     if (s->type == OSK_RES_MESH) {
         build_mesh_textures(s->meta);
-        if (s->io_btr_cells || s->io_skin_mw || s->io_skin_vb) {
+        if (s->io_btr_cells || s->io_skin_mw || s->io_skin_vb || s->io_runs || s->io_fx || s->io_skv) {
             R.cur_io_hint.btr_cells = s->io_btr_cells;
             R.cur_io_hint.btr_cell_count = s->io_btr_count;
             R.cur_io_hint.skin_mw = s->io_skin_mw;
             R.cur_io_hint.skin_mw_count = s->io_skin_mw_count;
             R.cur_io_hint.skin_vb_ptr = &s->io_skin_vb;
             R.cur_io_hint.skin_vb_bytes = s->io_skin_vb_bytes;
+            R.cur_io_hint.runs_ptr = &s->io_runs;
+            R.cur_io_hint.fx_ptr = &s->io_fx;
+            R.cur_io_hint.skv_ptr = &s->io_skv;
             R.has_io_hint = 1;
         }
         gpu = R.gpu->mesh_create(R.gpu->user, s->cookie, R.mat_scratch);
@@ -1005,6 +1020,12 @@ static void create_with_deps(u32 idx) {
         if (s->io_btr_cells) { oskshim_free(s->io_btr_cells); s->io_btr_cells = NULL; s->io_btr_count = 0; }
         if (s->io_skin_mw) { oskshim_free(s->io_skin_mw); s->io_skin_mw = NULL; s->io_skin_mw_count = 0; }
         if (s->io_skin_vb) { free(s->io_skin_vb); s->io_skin_vb = NULL; s->io_skin_vb_bytes = 0; }
+        free(s->io_runs);
+        s->io_runs = NULL;
+        free(s->io_fx);
+        s->io_fx = NULL;
+        free(s->io_skv);
+        s->io_skv = NULL;
     } else {
         OskGpuTexture lt[4][5];
         build_terrain_textures(s->meta, lt);
@@ -2025,6 +2046,9 @@ static void res_io_hook_mesh(void *user, void *cached_data, u32 size) {
                 }
             }
 #endif
+            s->io_runs = osk_mesh_runs_build(pl, size); /* (after the cells of a distant block's ground are in order) */
+            s->io_fx = osk_fx_trim_build(pl, size);
+            s->io_skv = osk_skin_view_build(pl, size);
         }
     }
     s->io_occ_done = 1;
@@ -2692,13 +2716,14 @@ static int issue(u32 idx, u32 *evictions_left) {
         if (!s->tex_hdr && R.tex_hdr_free_count) s->tex_hdr = (u16)(R.tex_hdr_free[--R.tex_hdr_free_count] + 1);
         if (s->tex_hdr) {
             /* stage 1: read the 128-byte header into CPU memory to plan a mip-tail read */
+            const u32 t_issue = tl_now(); /* before the request: the IO thread may start it at once */
             OskStreamId id = osk_stream_request_entry(pak, e, 0, &R.tex_headers[s->tex_hdr - 1],
                                                       sizeof(OskTextureHeader), stream_prio(s), on_read_done,
                                                       (void *)(uintptr_t)make_handle(idx));
             if (!id) return 0;
             pending_remove(idx);
             R.stats.requests_issued++;
-            if (R.tl) R.tl[idx].issue = tl_now();
+            if (R.tl) R.tl[idx].issue = t_issue;
             s->stream = id;
             s->state = OSK_RES_QUEUED;
             s->flags |= F_HDR_PENDING;
@@ -2779,6 +2804,9 @@ static int issue(u32 idx, u32 *evictions_left) {
     s->io_skin_mw_count = 0;
     s->io_skin_vb = NULL;
     s->io_skin_vb_bytes = 0;
+    s->io_runs = NULL;
+    s->io_fx = NULL;
+    s->io_skv = NULL;
     s->io_ls_verts = 0;
     s->io_at_mats = 0;
     s->io_ls_patched = s->io_ls_stale = s->io_at_stale = s->io_patched = 0;
@@ -2786,6 +2814,7 @@ static int issue(u32 idx, u32 *evictions_left) {
     OskStreamIoHook io_hook = NULL;
     if (!upgrade && s->type == OSK_RES_MESH) io_hook = res_io_hook_mesh;
     else if (s->type == OSK_RES_TERRAIN) io_hook = res_io_hook_terrain;
+    const u32 t_issue = tl_now(); /* before the request: the IO thread may start it at once */
     OskStreamId id = osk_stream_request_entry_hook(pak, e, offset, (u8 *)dst + prefix, read_size, stream_prio(s),
                                                    on_read_done, (void *)(uintptr_t)make_handle(idx), io_hook,
                                                    io_hook ? s : NULL);
@@ -2809,7 +2838,7 @@ static int issue(u32 idx, u32 *evictions_left) {
     } else {
         s->state = OSK_RES_QUEUED;
     }
-    if (R.tl && !upgrade && !(s->flags & F_HDR_KNOWN)) R.tl[idx].issue = tl_now(); /* hdr path: stage 1 counts */
+    if (R.tl && !upgrade && !(s->flags & F_HDR_KNOWN)) R.tl[idx].issue = t_issue; /* hdr path: stage 1 counts */
     return 1;
 }
 

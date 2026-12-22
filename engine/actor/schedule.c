@@ -1,7 +1,9 @@
 /* engine/actor/schedule: see schedule.h. Owner: Agent F4. */
 #include "actor/schedule.h"
+#include "core/log.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* The calendar date the PSDT month / date filters are matched against (osk_sched_set_date); unknown = not filtered. */
@@ -383,6 +385,17 @@ int osk_sched_sim_step(const OskSchedTables *t, OskSimActor *s, f32 hour, int do
         f32 len = road_length(t, s->loc, s->pos, dst, dpos, &doors);
         s->flags |= OSK_SIM_F_TRAVEL;
         s->travel_len = s->travel_left = osk_sched_travel_hours(len, doors);
+        { static u32 watch = 1; /* OSK_AI_WATCH=<ref hex>: one actor's trips (logs) */
+          if (watch == 1) { const char *e = getenv("OSK_AI_WATCH"); watch = e ? (u32)strtoul(e, NULL, 16) : 0; }
+          if (watch && s->ref == watch) {
+              f32 ap[3], ex[3], eh = 0.f;
+              OskSchedLoc nx = {0};
+              const u32 dr = osk_sched_route(t, s->loc, s->pos, dst, ap, &nx, ex, &eh);
+              OSK_LOGI("sched: watch %08x trip %08x/%08x (%.0f %.0f) -> %08x/%08x (%.0f %.0f): %.0f units %u doors %.2f h, first door %08x to %08x/%08x",
+                       (unsigned)s->ref, (unsigned)s->loc.world, (unsigned)s->loc.cell, (double)s->pos[0], (double)s->pos[1],
+                       (unsigned)dst.world, (unsigned)dst.cell, (double)dpos[0], (double)dpos[1], (double)len, (unsigned)doors,
+                       (double)s->travel_len, (unsigned)dr, (unsigned)nx.world, (unsigned)nx.cell);
+          } }
         s->road_hop = 0;
         s->activity = OSK_SIM_ACT_TRAVEL;
         s->activity_hours = 0.f;

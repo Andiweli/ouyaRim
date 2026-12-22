@@ -391,11 +391,9 @@ static const OskSscCell *find_int_cell(u32 form)
 {
     /* interiors are the world == 0 prefix, sorted by (0, 0, 0, form id) = by form id */
     u32 lo = 0, hi = S.cell_count;
-    while (lo < hi && S.cells[hi - 1].world != 0)
-        hi--;
     while (lo < hi) {
         u32 mid = lo + (hi - lo) / 2;
-        if (S.cells[mid].form_id < form)
+        if (S.cells[mid].world == 0 && S.cells[mid].form_id < form)
             lo = mid + 1;
         else
             hi = mid;
@@ -838,7 +836,7 @@ static Bed *bed_find(u32 sound, u32 source)
 
 static void bed_want(u32 sound, u32 source, f32 volume, const f32 listener[3])
 {
-    if (volume <= 0.01f)
+    if (!(volume > 0.01f)) /* a NaN too: kept, it would never compare as a change and the bed stayed silent */
         return;
     Bed *b = bed_find(sound, source);
     if (b) {

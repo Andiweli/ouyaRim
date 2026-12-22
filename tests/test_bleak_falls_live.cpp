@@ -162,11 +162,17 @@ static bool fight(u32 ref, int max) {
         OskActorState a{};
         if (osk_quest_ref_dead(QS(), ref)) return true;
         if (!osk_actors_get(ref, &a)) { idle(10); continue; }
-        if (std::hypot(a.pos[0] - F->player_pos[0], a.pos[1] - F->player_pos[1]) > 170.f) { walk(a.pos[0], a.pos[1], 20, 160.f); continue; }
+        // a big body (the giant spider, radius 109) keeps the player further off than a man's: the blade still reaches it
+        const f32 near = 170.f + (a.cap_radius > 40.f ? a.cap_radius - 40.f : 0.f);
+        if (std::hypot(a.pos[0] - F->player_pos[0], a.pos[1] - F->player_pos[1]) > near) { walk(a.pos[0], a.pos[1], 20, near - 10.f); continue; }
         const f32 t[3] = {a.pos[0], a.pos[1], a.pos[2] + 40.f};
         aim(t, 30);
         press(OSK_BTN_R, 30);
     }
+    OskActorState a{};
+    if (!osk_quest_ref_dead(QS(), ref) && osk_actors_get(ref, &a)) // where it got to, for the log
+        std::printf("fight %x: alive at %.0f %.0f %.0f (combat %d moving %d radius %.0f), the player at %.0f %.0f %.0f\n", ref, a.pos[0], a.pos[1],
+                    a.pos[2], a.combat, a.moving, a.cap_radius, F->player_pos[0], F->player_pos[1], F->player_pos[2]);
     return osk_quest_ref_dead(QS(), ref);
 }
 static bool search(u32 ref) { // the body under the crosshair, Cross, everything into the pack (the transfer screen's "take all")
@@ -287,16 +293,19 @@ static void enter() {
 // ================================================================ issue #28: pillars, lever, gate
 static void pillars() {
     const u32 P[3] = {0xAA8CB, 0xAA8CC, 0xAA8CD}, LEVER = 0xAA8C3, GATE = 0x3B9F1;
-    con("player.setav health 400"); // (health comes back by a share of the whole)
+    // TrapDartWeapon01 (0x142E3): 1 damage, and TrapDartPoisonWeapEnch01: 3 health a second for 7 s, one poison at a time. Meanwhile
+    // the Nord's health comes back by 0.7 % of the whole a second (0.49 % in a fight): at 100 one dart takes 7 * (3 - 0.7) = 16 and
+    // its own. At 400 it would be 7 * (3 - 2.8) = 1.4: next to nothing, unless somebody fights the player meanwhile.
+    con("player.setav health 100");
     travel(BARROW, 5500, -640, -760, 1.57f);
     const f32 h = s_least = hp();
     u32 flew = 0;
-    for (int n = 0; n < 4 && s_least >= h - 5.f; n++) { // (who stands between two of them is missed)
+    for (int n = 0; n < 4 && s_least >= h - 14.f; n++) { // (who stands between two of them is missed)
         EXPECT(use_by(LEVER, 122, 0, 0, 0, 1)); // as they stand: wrong
         for (int i = 0; i < 240; i++) idle(1), flew = std::max(flew, osk_arrows_flying());
     }
     EXPECT(flew > 0);
-    EXPECT(s_least < h - 5.f); // the darts, and their poison
+    EXPECT(s_least < h - 14.f && s_least > 0.f); // the darts, and their poison
     con("player.setav health 100000");
     go(4992, -1380, -750);
     EXPECT(!walk(4992, -1660, 200)); // shut
@@ -543,9 +552,9 @@ static void leave() {
     EXPECT(march(-13278, -496, 1600, 120.f)); // down the tunnel
     EXPECT(stage(DUNGEON_QUEST) == 90);
     const u32 d = F->transitions_done;
-    EXPECT(march(-13900, -442, 1781, 60.f));
-    for (int i = 0; i < 400 && F->transitions_done == d && F->transition == OSK_APP_TRANSITION_NONE; i++) walk(-14185, -442, 1, 20.f); // out by itself
+    for (int i = 0; i < 600 && F->transitions_done == d && F->transition == OSK_APP_TRANSITION_NONE; i++) walk(-14185, -442, 1, 20.f); // out by itself, 600 units before the door's middle
     settle(d), idle(60);
+    EXPECT(F->transitions_done == d + 1); // (and not in again)
     EXPECT(!F->interior && F->location_form == 0x3C);
     EXPECT(std::hypot(F->player_pos[0] + 12906, F->player_pos[1] + 47802) < 200.f);
 }
@@ -684,10 +693,13 @@ static const Trap kTraps[] = { // pad 0: there is no plate, it is set off by its
     {0x15286, 0, 0x914BA, false, "rock chute, Faldar's Tooth"},
     {0x15257, 0, 0x61BE9, false, "Dwemer ballista, Raldbthar"},
 };
-struct Ambush { u32 cell, ref; const char *name; };
+// away: those of the cell who would fight the ambusher before it wakes. Ansilvund's storm warlocks (3E4D2, 3E4D3: only
+// WarlockFaction, neutral to DraugrFaction, Very Aggressive AI) attack the alcove draugr on sight by Skyrim's rules;
+// what is looked at here is the trigger waking it.
+struct Ambush { u32 cell, ref; const char *name; u32 away[2]; };
 static const Ambush kAmbushes[] = {
-    {0x152C0, 0x93C1C, "draugr, Ansilvund"}, {0x58B4C, 0x9C1F5, "Dwarven spider, Nchuand-Zel"}, {0x58B4C, 0x9C1F1, "Dwarven sphere, Nchuand-Zel"}, {0x275D8, 0x3C9E3, "Falmer, Tolvald's Cave"},
-    {0x67F2A, 0x9D631, "frostbite spider, Snapleg Cave"}, {0x1FC66, 0x9812D, "centurion, Shimmermist Cave"},
+    {0x152C0, 0x93C1C, "draugr, Ansilvund", {0x3E4D2, 0x3E4D3}}, {0x58B4C, 0x9C1F5, "Dwarven spider, Nchuand-Zel", {}}, {0x58B4C, 0x9C1F1, "Dwarven sphere, Nchuand-Zel", {}}, {0x275D8, 0x3C9E3, "Falmer, Tolvald's Cave", {}},
+    {0x67F2A, 0x9D631, "frostbite spider, Snapleg Cave", {}}, {0x1FC66, 0x9812D, "centurion, Shimmermist Cave", {}},
 };
 static bool placed(u32 cell, u32 ref, f32 p[3]) { // the cell in, then where the ref is
     if (F->location_form != cell) travel(cell, 0, 0, 0, 0);
@@ -708,6 +720,8 @@ static void others() {
         const int was = g_failures;
         OskActorState a{};
         f32 at[3] = {0, 0, 0};
+        for (u32 w : m.away)
+            if (w) con("prid %08X", w), con("disable"), con("prid");
         if (F->location_form != m.cell) travel(m.cell, 0, 0, 0, 0);
         bool here = osk_quest_ref_position(QS(), m.ref, at, nullptr, nullptr);
         if (here) go(at[0] + 250, at[1], at[2] + 20), here = until([&] { return osk_actors_get(m.ref, &a) != 0; }, 300);

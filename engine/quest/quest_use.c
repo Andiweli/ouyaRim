@@ -9,6 +9,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define FCC(s) OSK_FOURCC((s)[0], (s)[1], (s)[2], (s)[3])
@@ -189,6 +190,11 @@ u32 osk_quest_use_pick(OskQuestSys *qs, const OskQuestUseRay *ray, OskQuestUse *
     }
     return best->ref;
 }
+int osk_quest_usable(const OskQuestSys *qs, u32 ref) {
+    for (u32 i = 0; qs && ref && i < qs->nnear; i++)
+        if (qs->near_use[i].ref == ref) return qs->near_use[i].use && !qs->near_use[i].gone && !osk_quest_ref_disabled(qs, ref) && !osk_q_destroyed(qs, ref);
+    return 0;
+}
 u32 osk_quest_use_target(OskQuestSys *qs, const f32 eye[3], const f32 fwd[3], f32 reach, char *prompt, u32 cap) {
     OskQuestUseRay r;
     OskQuestUse u;
@@ -309,7 +315,194 @@ QNearUse *osk_q_near_slot(OskQuestSys *qs, u32 ref, const f32 pos[3]) {
 int osk_q_near_judge(OskQuestSys *qs, u32 ref, u32 base, QNearUse *n) {
     const OskRecActv *a = (const OskRecActv *)osk_rec_find(qs->t.actv, base);
     const int breaks = qs->t.dest && osk_rec_find(qs->t.dest, base) != NULL;
-    const int use = a && (a->kind == FCC("TACT") || osk_q_use_does(qs, ref, base)) && !osk_quest_parent_only(qs, ref);
+    const OskRecTrig *box = a && qs->t.trig ? (const OskRecTrig *)osk_rec_find(qs->t.trig, ref) : NULL;
+    const int use = a && !(box && box->flags & OSK_TRIG_F_WALKED_INTO) && (a->kind == FCC("TACT") || osk_q_use_does(qs, ref, base)) && !osk_quest_parent_only(qs, ref);
     if (n) n->base = base, n->use = (u8)use, n->breaks = (u8)breaks;
     return use || breaks;
+}
+
+/* ---- puzzles in the way (the main-quest test player) ---- */
+static int var_of(const OskQuestSys *qs, u32 ref, const char *name, s32 *out) {
+    OskScriptValue v;
+    u32 id = osk_script_name(qs->vm, name);
+    if (id == OSK_SCR_NONE || osk_script_form_get_var(qs->vm, ref, 0, id, &v) != OSK_OK) {
+        /* an auto property keeps its value as "::name_var": without it no claw door's keyhole and no pillar room's control
+         * was ever seen as part of its puzzle (MQ103 100, MQ303 160) */
+        char prop[64];
+        snprintf(prop, sizeof prop, "::%s_var", name);
+        id = osk_script_name(qs->vm, prop);
+        if (id == OSK_SCR_NONE || osk_script_form_get_var(qs->vm, ref, 0, id, &v) != OSK_OK) return 0;
+    }
+    if (v.type != OSK_SCR_T_INT && v.type != OSK_SCR_T_BOOL) return 0;
+    *out = v.v.i;
+    return 1;
+}
+static u32 obj_of(const OskQuestSys *qs, u32 ref, const char *name) {
+    OskScriptValue v;
+    const u32 id = osk_script_name(qs->vm, name);
+    if (id == OSK_SCR_NONE || osk_script_form_get_var(qs->vm, ref, 0, id, &v) != OSK_OK || v.type != OSK_SCR_T_OBJECT) return 0;
+    return v.v.u;
+}
+static QNearUse *near_of(OskQuestSys *qs, u32 ref) {
+    for (u32 i = 0; ref && i < qs->nnear; i++)
+        if (qs->near_use[i].ref == ref && qs->near_use[i].use) {
+            refresh(qs, &qs->near_use[i]);
+            return qs->near_use[i].gone || osk_quest_ref_disabled(qs, ref) ? NULL : &qs->near_use[i];
+        }
+    return NULL;
+}
+/* The Tower of Mzark's astrolabe (MQ205 / DA04, Skyrim.esm 000A0334, DA04HubScript): the armillary to position 5 by its
+ * forward lever, the hub to 3 by its rotate lever (1..4, round), then its open lever lowers the Elder Scroll; and the scroll
+ * itself. Its buttons and the armillary are its script's properties. */
+#define ASTRO_HUB 0x000A0334u
+static u32 state_of(const OskQuestSys *qs, u32 form, u32 aux, const char *script) {
+    const OskScriptInst si = osk_script_instance_find(qs->vm, form, aux, osk_script_name(qs->vm, script));
+    return si ? osk_script_instance_state(qs->vm, si) : OSK_SCR_NONE;
+}
+static int state_is(const OskQuestSys *qs, u32 st, const char *name) {
+    return st != OSK_SCR_NONE && st == osk_script_name(qs->vm, name);
+}
+typedef struct {
+    u32 stand, stand_st, hub_st, arm, arm_st;
+    s32 hp, ap;
+} Astro;
+static int astro_read(OskQuestSys *qs, Astro *o) {
+    memset(o, 0, sizeof *o);
+    o->stand_st = o->hub_st = o->arm_st = OSK_SCR_NONE;
+    if (!var_of(qs, ASTRO_HUB, "currentpos", &o->hp)) return 0;
+    o->hub_st = state_of(qs, ASTRO_HUB, 0, "da04hubscript");
+    OskScriptValue sv;
+    const u32 sid = osk_script_name(qs->vm, "::lexiconstand_var");
+    if (sid != OSK_SCR_NONE && osk_script_form_get_var(qs->vm, ASTRO_HUB, 0, sid, &sv) == OSK_OK && sv.type == OSK_SCR_T_OBJECT && sv.aux) {
+        o->stand = osk_quest_alias_ref(qs, sv.v.u, (u32)sv.aux - 1u);
+        o->stand_st = state_of(qs, sv.v.u, sv.aux, "da04lexiconstand");
+    }
+    o->arm = obj_of(qs, ASTRO_HUB, "::armillary_var");
+    if (o->arm && !var_of(qs, o->arm, "::currentpos_var", &o->ap)) o->arm = 0;
+    if (o->arm) o->arm_st = state_of(qs, o->arm, 0, "da04armillaryscript");
+    return 1;
+}
+/* a button still down (DA04ButtonScript "Closed": its activation blocked) */
+static int button_shut(const OskQuestSys *qs, u32 b) { return b && state_is(qs, state_of(qs, b, 0, "da04buttonscript"), "closed"); }
+static u32 astrolabe_want(OskQuestSys *qs, const Astro *x) {
+    if (state_is(qs, x->hub_st, "opened")) return obj_of(qs, ASTRO_HUB, "::elderscroll_var");
+    /* first the blank lexicon into its stand (a DA04 alias): only then do the armillary's buttons come up */
+    if (x->stand && state_is(qs, x->stand_st, "empty")) return x->stand;
+    if (!x->arm) return 0;
+    const u32 fwd = obj_of(qs, x->arm, "::forwardlever_var"), rev = obj_of(qs, x->arm, "::reverselever_var");
+    if (x->ap < 5) return fwd;
+    if (x->ap > 5) return rev;
+    const u32 rot = obj_of(qs, ASTRO_HUB, "::rotatelever_var"), open = obj_of(qs, ASTRO_HUB, "::openlever_var");
+    /* the armillary opens the rotate lever only as it comes to 5: one that went past and back while the stand was still
+     * busy left it shut (a press in a turn's animation counted after it, MQ205 80): off 5 and back, as a player would */
+    if (button_shut(qs, rot) && state_is(qs, x->stand_st, "loadedclosed")) return fwd;
+    if (x->hp != 3) return rot;
+    /* the open lever comes up only as the hub turns onto 3 with the armillary at 5: round once more */
+    if (button_shut(qs, open)) return rot;
+    return open;
+}
+static u32 astrolabe_next(OskQuestSys *qs, const f32 pos[3], f32 range, f32 out_pos[3]) {
+    Astro x;
+    if (!astro_read(qs, &x)) return 0;
+    const u32 want = astrolabe_want(qs, &x);
+    const QNearUse *n = near_of(qs, want);
+    if (!n) return 0;
+    const f32 dx = n->pos[0] - pos[0], dy = n->pos[1] - pos[1], dz = n->pos[2] - pos[2];
+    if (dx * dx + dy * dy + dz * dz >= range * range) return 0;
+    if (out_pos) memcpy(out_pos, n->pos, 12);
+    return want;
+}
+/* A part a press would undo or that would not take it now: the astrolabe's lexicon stand once the lexicon is in it
+ * (pressing it again hands the lexicon back and the armillary's buttons go down: the run's own "use the quest target"
+ * press did that, MQ205 80); any other astrolabe part while it, the hub, the armillary or the stand is mid-turn (a press
+ * then counts after the turn: the armillary went past 5); a pillar already turned to its answer. */
+int osk_quest_puzzle_hold(OskQuestSys *qs, u32 ref) {
+    if (!qs || !qs->vm || !ref) return 0;
+    Astro x;
+    if (astro_read(qs, &x)) {
+        if (ref == x.stand) return x.stand_st != OSK_SCR_NONE && !state_is(qs, x.stand_st, "empty");
+        const u32 parts[] = {obj_of(qs, ASTRO_HUB, "::rotatelever_var"), obj_of(qs, ASTRO_HUB, "::openlever_var"),
+                             x.arm ? obj_of(qs, x.arm, "::forwardlever_var") : 0, x.arm ? obj_of(qs, x.arm, "::reverselever_var") : 0};
+        for (u32 i = 0; i < sizeof parts / sizeof parts[0]; i++)
+            if (parts[i] && parts[i] == ref)
+                return state_is(qs, x.hub_st, "busy") || state_is(qs, x.arm_st, "busy") || state_is(qs, x.stand_st, "busy") ||
+                       state_is(qs, state_of(qs, ref, 0, "da04buttonscript"), "busy");
+    }
+    s32 a = 0, b = 0, c = 0;
+    if (var_of(qs, ref, "localstate", &a) && var_of(qs, ref, "solvestate1", &b))
+        return a == b || (var_of(qs, ref, "solvestate2", &c) && a == c);
+    return 0;
+}
+
+/* the astrolabe's state, for the run's log: "hub 3 ready arm 5 busy stand loadedopened" */
+/* The lever of a pillar puzzle, not one of its parts (nor a claw door's keyhole, which is tried again with the claw). */
+int osk_quest_puzzle_control(const OskQuestSys *qs, u32 ref) {
+    s32 a;
+    return qs && qs->vm && ref && var_of(qs, ref, "numpillarssolved", &a);
+}
+void osk_quest_puzzle_why(OskQuestSys *qs, char *buf, u32 n) {
+    Astro x;
+    if (!buf || !n) return;
+    buf[0] = 0;
+    if (!qs || !qs->vm || !astro_read(qs, &x)) return;
+#define ST_(v) ((v) != OSK_SCR_NONE ? osk_script_name_str(qs->vm, (v)) : "-")
+    const u32 rot = obj_of(qs, ASTRO_HUB, "::rotatelever_var"), open = obj_of(qs, ASTRO_HUB, "::openlever_var");
+    snprintf(buf, n, "hub %d %s arm %d %s stand %s rotate %s open %s", (int)x.hp, ST_(x.hub_st), (int)x.ap, ST_(x.arm_st), ST_(x.stand_st),
+             ST_(state_of(qs, rot, 0, "da04buttonscript")), ST_(state_of(qs, open, 0, "da04buttonscript")));
+#undef ST_
+}
+
+static int works_ref(const void *const tabs[2], u32 parent, u32 ref, int through) { /* itself, or by a linker between them (Blackreach's bars) */
+    int works = 0;
+    for (u32 t = 0; t < 2 && !works; t++) {
+        const OskRecXapr *x = tabs[t] ? (const OskRecXapr *)osk_rec_find(tabs[t], parent) : NULL;
+        const OskRecXaprChild *k = x ? (const OskRecXaprChild *)osk_rec_list(tabs[t], x->children, 3) : NULL;
+        for (u32 c = 0; k && c < x->children.count && !works; c++) works = k[c].ref == ref || (through && works_ref(tabs, k[c].ref, ref, through - 1));
+    }
+    return works;
+}
+u32 osk_quest_opener_of(OskQuestSys *qs, u32 ref, const f32 pos[3], f32 range, f32 out_pos[3]) {
+    if (!qs || !ref || !pos) return 0;
+    const void *const tabs[2] = {qs->t.xapr, qs->t.dxap};
+    u32 best = 0;
+    f32 bd = range * range;
+    for (u32 i = 0; i < qs->nnear; i++) {
+        QNearUse *n = &qs->near_use[i];
+        if (!n->use) continue;
+        if (!works_ref(tabs, n->ref, ref, 1)) continue;
+        refresh(qs, n);
+        const f32 dx = n->pos[0] - pos[0], dy = n->pos[1] - pos[1], dz = n->pos[2] - pos[2], d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 >= bd || n->gone || osk_quest_ref_disabled(qs, n->ref)) continue;
+        best = n->ref, bd = d2;
+        if (out_pos) memcpy(out_pos, n->pos, 12);
+    }
+    return best;
+}
+
+u32 osk_quest_puzzle_next(OskQuestSys *qs, const f32 pos[3], f32 range, f32 out_pos[3]) {
+    if (!qs || !qs->vm || !pos) return 0;
+    const u32 astro = astrolabe_next(qs, pos, range, out_pos);
+    if (astro) return astro;
+    u32 part = 0, ctl = 0;
+    f32 pd = range * range, cd = range * range, pp[3] = {0}, cp[3] = {0};
+    for (u32 i = 0; i < qs->nnear; i++) {
+        QNearUse *n = &qs->near_use[i];
+        if (!n->use) continue;
+        refresh(qs, n);
+        if (n->gone || osk_quest_ref_disabled(qs, n->ref)) continue;
+        const f32 dx = n->pos[0] - pos[0], dy = n->pos[1] - pos[1], dz = n->pos[2] - pos[2], d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 >= pd && d2 >= cd) continue;
+        s32 a = 0, b = 0, c = 0;
+        int solved = -1; /* -1: no part of a puzzle */
+        if (var_of(qs, n->ref, "localstate", &a) && var_of(qs, n->ref, "solvestate1", &b)) /* a pillar with two answers */
+            solved = a == b || (var_of(qs, n->ref, "solvestate2", &c) && a == c);
+        else if (var_of(qs, n->ref, "pillarsolved", &a) || var_of(qs, n->ref, "ringsolved", &a))
+            solved = a != 0;
+        if (solved == 0 && d2 < pd) part = n->ref, pd = d2, memcpy(pp, n->pos, 12);
+        if (solved < 0 && (var_of(qs, n->ref, "numpillarssolved", &a) || var_of(qs, n->ref, "numringssolved", &a)) &&
+            !(var_of(qs, n->ref, "dooropened", &b) && b) && d2 < cd)
+            ctl = n->ref, cd = d2, memcpy(cp, n->pos, 12);
+    }
+    if (out_pos) memcpy(out_pos, part ? pp : cp, 12);
+    return part ? part : ctl;
 }

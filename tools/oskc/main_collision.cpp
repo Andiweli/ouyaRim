@@ -89,6 +89,21 @@ int main(int argc, char **argv) {
                 std::printf("  render %s '%s' tris %zu min [%.0f %.0f %.0f] max [%.0f %.0f %.0f]\n", g.block_type.c_str(),
                             g.name.c_str(), g.tris.size() / 3, mn[0], mn[1], mn[2], mx[0], mx[1], mx[2]);
             }
+            if (const char *obj = std::getenv("OSK_COL_OBJ")) {  // the solid soup as a Wavefront OBJ (debugging)
+                NifFile n2;
+                NifParseOptions po;
+                po.collision = true;
+                ColSoup soup;
+                ColStats s2;
+                if (nif_parse(d.data(), d.size(), po, n2, e) && extract_collision(n2, d.data(), d.size(), opt, soup, s2, e))
+                    if (FILE *f = std::fopen(obj, "w")) {
+                        for (size_t v = 0; v + 2 < soup.verts.size(); v += 3)
+                            std::fprintf(f, "v %g %g %g\n", soup.verts[v], soup.verts[v + 1], soup.verts[v + 2]);
+                        for (size_t t = 0; t < soup.material.size(); t++)
+                            std::fprintf(f, "f %zu %zu %zu # layer %u\n", 3 * t + 1, 3 * t + 2, 3 * t + 3, (unsigned)soup.layer[t]);
+                        std::fclose(f);
+                    }
+            }
             return okc ? 0 : 1;
         }
         else if (a == "--layers") opt.solid_layers = next() == "all" ? ~0ull : default_solid_layers();

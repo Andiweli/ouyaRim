@@ -783,12 +783,16 @@ int gfx_program_dither(int idx) {
         if (p->abi && !p->cut.param && p->layout != GFX_VL_TERRAIN && p->layout != GFX_VL_PARTICLE &&
             !p->fade.param /* already a dither twin */) {
             const char *vs = NULL;
+            int frag_sh = 1; /* the twin's fragment program samples the shadow map (TEXCOORD6/7 from the vertex) */
             const int shadowed = !strstr(p->vname, "_nosh_") && !strstr(p->fname, "_nosh_") &&
                                  !strstr(p->vname, "_nosun_") && !strstr(p->fname, "_nosun_") &&
                                  strncmp(p->vname, "foliage_", 8) && strcmp(p->vname, "treelod_v") &&
                                  strcmp(p->vname, "treelod_nosm_v") && strcmp(p->vname, "lit_shv_v");
             if (p->layout == GFX_VL_SKINNED) {
                 vs = dither_skin_vs(p, shadowed);
+                /* lit_skin*_v fold the sun shadow into vLight (OSK_LIT_VERT_SH) and write no TEXCOORD6/7: a
+                 * shadowed dither fragment read undefined varyings there (garbage shadows on fading actors) */
+                frag_sh = 0;
             } else if (p->bones.param) {
                 vs = NULL; /* palette program on a non-skinned layout: nothing to pair with */
             } else if (!strcmp(p->vname, "lit_v") || !strcmp(p->vname, "lit_nosh_v")) vs = shadowed ? "lit_v" : "lit_nosh_v";
@@ -811,7 +815,7 @@ int gfx_program_dither(int idx) {
                      !strncmp(p->vname, "lit_env", 7)) vs = shadowed ? "lit_v" : "lit_nosh_v";
             if (vs) {
                 const int is_at = p->discard || !strncmp(p->fname, "lit_decal_at_", 13) || !strncmp(p->fname, "lit_blend_at_", 13);
-                const char *fs = shadowed ? (is_at ? "lit_at_dither_sh_f" : "lit_dither_sh_f")
+                const char *fs = shadowed && frag_sh ? (is_at ? "lit_at_dither_sh_f" : "lit_dither_sh_f")
                                           : (is_at ? "lit_at_dither_f" : "lit_dither_f");
                 t = twin_get(vs, fs, p->layout, p->blend);
                 if (t >= 0 && !gfx_program(t)->fade.param) t = -1;
@@ -977,7 +981,7 @@ int gfx_program_nosh(int idx) {
                 else if (!strcmp(p->fname, "lit_decal_at_f")) { vs = "lit_pl1_nosh_v"; fs = "lit_decal_at_nosh_f"; }
                 else if (!strcmp(p->fname, "lit_blend_at_f")) { vs = "lit_pl1_nosh_v"; fs = "lit_blend_at_nosh_f"; }
             } else if (!strcmp(p->vname, "foliage_shv_v")) {
-                vs = "foliage_nosoft_v"; fs = p->fname;
+                vs = "foliage_v"; fs = p->fname; /* keeps the soft light; foliage_nosoft_v follows for materials without */
             } else if (!strcmp(p->vname, "lit_shv_v")) {
                 vs = "lit_nosh_v"; fs = p->fname;
             } else if (!strcmp(p->vname, "grass_v")) {
