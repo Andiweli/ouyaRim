@@ -13924,7 +13924,9 @@ static void mq_frame(f32 dt) {
         const u32 w = DR.interior ? 0 : DR.cur_world, c = DR.interior ? DR.interior_cell : 0;
         f32 tp[3], within = 0.f;
         u32 who = 0, gw = 0, gc = 0;
-        const u32 trig = osk_quest_pending_stage_trigger(qs, k_mq, k_mq_n, w, c, A.player.pos, 40000.f, tp);
+        /* (not to one that is only reached round by a door: Skuldafn's temple lies before the trigger above it, MQ303 120) */
+        u32 trig = osk_quest_pending_stage_trigger(qs, k_mq, k_mq_n, w, c, A.player.pos, 40000.f, tp);
+        if (trig && BOT.have && BOT.t.door && !osk_quest_walk_leads(qs, w, c, A.player.pos, tp)) trig = 0;
         if (trig) {
             if (trig == s_mq_trig_carry.form) s_mq_trig_carry.n++;
             else s_mq_trig_carry.form = trig, s_mq_trig_carry.n = 1;
@@ -14599,6 +14601,17 @@ static void bot_frame(f32 dt) {
             /* (nor a way that ends no nearer than he is: a few steps out of Bleak Falls Barrow he went back in for 300 s) */
             if (hypotf(g[0] - BOT.t.pos[0], g[1] - BOT.t.pos[1]) + 30.f > away && fabsf(BOT.t.pos[2] - A.player.pos[2]) < 150.f) continue;
             np = osk_nav_find_path(A.player.pos, g, pts, OSK_NAV_MAX_PATH);
+            if (np && bot_turns_back(pts[np - 1], away)) np = 0;
+        }
+        /* too far off for the navmesh around him: to a spot he can get to that way, and on from there (he walked straight at it,
+         * stood before the first rock and was carried: from Odahviing's landing past the whole of Skuldafn, MQ303 120) */
+        for (int k = 0; k < 28 && BOT.have && again && !np && !DR.interior && away > 3000.f && A.col; k++) {
+            static const f32 k_far[4] = {5500.f, 4000.f, 2800.f, 1600.f}, k_turn[7] = {0.f, 0.35f, -0.35f, 0.7f, -0.7f, 1.1f, -1.1f};
+            const f32 r = fminf(k_far[k / 7], away * 0.9f), w = atan2f(BOT.t.pos[0] - A.player.pos[0], BOT.t.pos[1] - A.player.pos[1]) + k_turn[k % 7];
+            const f32 o[3] = {A.player.pos[0] + sinf(w) * r, A.player.pos[1] + cosf(w) * r, A.player.pos[2] + 3000.f}, down[3] = {0.f, 0.f, -1.f};
+            OskRayHit h;
+            if (!osk_collision_raycast(A.col, o, down, 6000.f, &h) || h.normal[2] < 0.6f) continue;
+            np = osk_nav_find_path(A.player.pos, h.point, pts, OSK_NAV_MAX_PATH);
             if (np && bot_turns_back(pts[np - 1], away)) np = 0;
         }
         if (np) memcpy(BOT.pts, pts, np * sizeof pts[0]), BOT.n = np; /* off the mesh: what was left of the last one */

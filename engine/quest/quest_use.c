@@ -474,6 +474,12 @@ u32 osk_quest_opener_of(OskQuestSys *qs, u32 ref, const f32 pos[3], f32 range, f
     return best;
 }
 
+/* A pillar puzzle's lever whose gate stands open: pulled once more, it shuts it (Bleak Falls Barrow, MQ103 100). */
+static int lever_done(const OskQuestSys *qs, u32 lever) {
+    const u32 gate = obj_of(qs, lever, "::refactonsuccess01_var");
+    s32 open = 0;
+    return gate && (var_of(qs, gate, "isopen", &open) || var_of(qs, gate, "bopen", &open)) && open;
+}
 u32 osk_quest_puzzle_next(OskQuestSys *qs, const f32 pos[3], f32 range, f32 out_pos[3]) {
     if (!qs || !qs->vm || !pos) return 0;
     const u32 astro = astrolabe_next(qs, pos, range, out_pos);
@@ -495,7 +501,7 @@ u32 osk_quest_puzzle_next(OskQuestSys *qs, const f32 pos[3], f32 range, f32 out_
             solved = a != 0;
         if (solved == 0 && d2 < pd) part = n->ref, pd = d2, memcpy(pp, n->pos, 12);
         if (solved < 0 && (var_of(qs, n->ref, "numpillarssolved", &a) || var_of(qs, n->ref, "numringssolved", &a)) &&
-            !(var_of(qs, n->ref, "dooropened", &b) && b) && d2 < cd)
+            !(var_of(qs, n->ref, "dooropened", &b) && b) && !lever_done(qs, n->ref) && d2 < cd)
             ctl = n->ref, cd = d2, memcpy(cp, n->pos, 12);
     }
     if (out_pos) memcpy(out_pos, part ? pp : cp, 12);

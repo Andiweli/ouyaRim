@@ -997,6 +997,8 @@ u32 osk_quest_use_target(OskQuestSys *qs, const f32 eye[3], const f32 fwd[3], f3
 typedef struct OskQuestUseRay { f32 eye[3], fwd[3], reach; u32 hit_ref; f32 hit_dist; } OskQuestUseRay;
 typedef struct OskQuestUse { u32 ref, base; f32 dist; char prompt[64]; } OskQuestUse;
 u32 osk_quest_use_pick(OskQuestSys *qs, const OskQuestUseRay *ray, OskQuestUse *out);
+/* 0: from one place of a space to the other nobody can walk, only round by doors (the regions of 'RGNP' / 'RGNR'). */
+int osk_quest_walk_leads(const OskQuestSys *qs, u32 world, u32 cell, const f32 from[3], const f32 to[3]);
 /* A puzzle among the usable things within `range` of `pos` (Skuldafn's pillars before its portcullis, a claw door's rings):
  * the nearest part not set to its answer yet (its own script's pillarSolved / ringSolved, a two-answer pillar's localState
  * against solveState1/2), else the lever or keyhole that counts them (numPillarsSolved / numRingsSolved) while its door

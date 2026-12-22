@@ -286,6 +286,16 @@ static int test_real(const std::string &root) {
     CHECK(at(0, USTENGRAV2, 10771, 2971, -826).door == USTENGRAV_ON);
     player(0, USTENGRAV2, 9356, 4794, -704); // (at the hidden door's inner side: out by it)
     CHECK(at(WORLD, 0, 19500, -44500, 600).door == USTENGRAV_OUT);
+    // Skuldafn: from where Odahviing lands to the portal above, which is only reached through the temple
+    enum : u32 { SKULDAFN = 0x278DD, TEMPLE_S = 0xA0877, TEMPLE_N = 0xA73F4, INTO_TEMPLE = 0x27B92, TEMPLE_ON = 0xA73F7, TEMPLE_OUT = 0xA7465 };
+    player(SKULDAFN, 0, 195404, -39877, -1189);
+    CHECK(at(SKULDAFN, 0, 205830, -36569, 3229).door == INTO_TEMPLE);
+    player(0, TEMPLE_S, 187, 301, 61);
+    CHECK(at(SKULDAFN, 0, 205830, -36569, 3229).door == TEMPLE_ON);
+    player(0, TEMPLE_N, 1649, 6375, 247);
+    CHECK(at(SKULDAFN, 0, 205830, -36569, 3229).door == TEMPLE_OUT);
+    player(SKULDAFN, 0, 203936, -39824, 1920);
+    CHECK(at(SKULDAFN, 0, 205830, -36569, 3229).door == 0);
     osk_quest_shutdown();
     return 0;
 }

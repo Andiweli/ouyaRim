@@ -146,7 +146,9 @@ static u32 region_at(const OskQuestSys *qs, u32 space, const f32 pos[3]) {
     for (; i < n; i++) {
         if (m->main && (f32)p[i].pos[0] * OSK_REGION_UNIT > pos[0] + OSK_REGION_NEAR) break;
         const f32 dx = (f32)p[i].pos[0] * OSK_REGION_UNIT - pos[0], dy = (f32)p[i].pos[1] * OSK_REGION_UNIT - pos[1];
-        const f32 dz = ((f32)p[i].pos[2] * OSK_REGION_UNIT - pos[2]) * 2.f; /* the floor above is farther than the next room */
+        f32 dz = (f32)p[i].pos[2] * OSK_REGION_UNIT - pos[2];
+        if (dz > 0.f) dz *= 2.f; /* the floor above is farther than the next room; the one below is that of a marker that hangs over it
+                                  * (Skuldafn's portal, 280 up: it counted as down in the valley, and nothing led into the temple) */
         const f32 d = dx * dx + dy * dy + dz * dz;
         if (d < bd) { bd = d; best = p[i].region; }
     }
@@ -156,6 +158,10 @@ static int region_leads(u32 from, u32 to) {
     if (!from || !to || from == to) return 1;
     const u32 bit = from * R.regions + to;
     return R.leads && from < R.regions && to < R.regions && (R.leads[bit >> 3] >> (bit & 7u) & 1u);
+}
+int osk_quest_walk_leads(const OskQuestSys *qs, u32 world, u32 cell, const f32 from[3], const f32 to[3]) {
+    const u32 space = cell ? cell : world;
+    return !qs || !route_open(qs) || region_leads(region_at(qs, space, from), region_at(qs, space, to));
 }
 static f32 walk(const f32 a[3], u32 ra, const f32 b[3], u32 rb) {
     const f32 d[3] = {a[0] - b[0], a[1] - b[1], a[2] - b[2]};
