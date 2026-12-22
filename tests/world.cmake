@@ -35,6 +35,7 @@ osk_add_test(test_world_occ_neon_outcode world_occ_neon_outcode_test.c LIBS osk_
 # osk-ragdoll body shapes: transform shapes applied, every list shape child (tools/oskc/main_ragdoll.cpp)
 if(TARGET oskc_lib)
   osk_add_test(test_oskc_ragdoll oskc_ragdoll_test.cpp LIBS oskc_lib)
+  osk_add_test(test_tails tails_test.cpp LIBS oskc_lib osk_game osk_anim osk_asset osk_platform osk_core) # the beast races' tails
 endif()
 # osk-physics fixed_refs: base-form VMADs, havokOn* props not baked fixed (tools/oskc/main_physics.cpp)
 if(TARGET oskc_lib)

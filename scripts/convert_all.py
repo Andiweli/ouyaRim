@@ -44,7 +44,7 @@ EXE = ".exe" if WINDOWS else ""
 # pvs is optional and last: the game runs without its file (mounted when present), and it takes longer than all the
 # others together, so the data is complete and can be copied while it still runs. Every other stage makes files the
 # game needs as tested on HARDWARE.
-STAGES = ("records scripts questai env world anims actors player meshes world2 lodblk collision navmesh chargen audio "
+STAGES = ("records scripts questai env world anims tails actors player meshes world2 lodblk collision navmesh chargen audio "
           "voices doors effects ui worldmap lodsnow occmesh actorlod textail relayout atsolid pvs physics").split()
 OPTIONAL_STAGES = ["pvs"]
 # The format of each stage's files. A stage's mark records the format it was made at; a stage made at an older format
@@ -87,6 +87,7 @@ OPTIONAL_STAGES = ["pvs"]
 #   effects v6 (magicfx.osk: the table and the missing models of what scripts and quests place).
 #   questai v7 (DNAV: doors for minimal use; markers led to Ustengrav's hidden back door).
 #   doors v6 (up to 16 moving parts: Blackreach's entrances under Raldbthar and Mzinchaleft had 13 and never opened).
+#   tails: a new stage (tails.osk, 1.2 MB: the beast races' tail clips).
 #   navmesh v2 (33 meshes with a corner no triangle uses were left out, the whole of Ustengrav's first level among them).
 STAGE_FORMAT = {"env": 2, "records": 10, "scripts": 3, "doors": 6, "questai": 7, "actors": 7, "player": 4, "meshes": 6, "world": 3,
                 "world2": 4, "lodblk": 2, "anims": 4, "collision": 5, "effects": 6, "ui": 3, "audio": 5, "voices": 4,
@@ -158,6 +159,7 @@ STAGE_DESC = {
     "env": "Weather, sky, stars and room lighting",
     "world": "The world, every worldspace and interior (first pass)",
     "anims": "Animations, skeletons, ragdolls",
+    "tails": "The tails of Khajiit and Argonians",
     "actors": "People, creatures and what they carry",
     "player": "The player: first person, arrows, combat sounds",
     "meshes": "Models and textures of the world (longest stage)",
@@ -216,6 +218,7 @@ def stage_outs(s, extra_voices=True):
         "questai": "quest_ai.osk",
         "env": "env.osk roomenv.osk sky.osk stars.osk stars_tex.osk skyfx.osk env_textures_needed.txt",
         "anims": "anims.osk anims_turn.osk ragdoll.osk fpcam.osk",
+        "tails": "tails.osk",
         "actors": "actors.osk actors_npc.osk actors_npc_tex.osk actors_static.osk actors_static_tex.osk",
         "player": "player_anims.osk player_skin.osk player_moves.osk arrows.osk combatsnd.osk",
         "meshes": "meshes.osk textures.osk",
@@ -535,6 +538,11 @@ class Converter:
         self.publish("ragdoll.osk")
         self.run(self.t("osk-anim"), "fpcam", A, self.o("fpcam.osk.tmp"))
         self.publish("fpcam.osk")
+
+    def stage_tails(self): # (a stage of its own: an install that lacks only this file makes only this file)
+        self.run(self.t("osk-anim"), "tails", self.data + "/Skyrim - Animations.bsa", self.o("tails.osk.tmp"), self.o("anims.osk"),
+                 self.o("anims_turn.osk"))
+        self.publish("tails.osk")
 
     def stage_actors(self):
         D = self.data

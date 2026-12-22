@@ -45,6 +45,7 @@ typedef struct OskAnimClip {
     const u16 *track_bones[6]; /* static and dynamic rotation, translation and scale indices */
     u16 *remap;                /* caller-owned track tables, NULL for the in-place view */
     const OskSkelHeader *remapped_for;
+    u64 key;                   /* its pak key, when whoever bound it has said so (game/tails.h) */
 } OskAnimClip;
 
 /* Local-space pose, SoA (NEON-friendly). ~8.3 KB; keep one per sampled clip per job. */

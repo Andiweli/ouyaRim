@@ -1519,4 +1519,5 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
         uv half range), navmesh 2, questai 7, doors 6.
       - The frame governor brings detail back within seconds (gov_quick.txt 0 = as before); large meshes and bodies are cut at the edge of
         the view and of the sun map's tile (mesh_runs.txt 0 = off).
+      - Tails of Khajiit and Argonians play their own clips (stage `tails`, tails.osk, #102).
       - Data: ~/OpenSK-Vita-data-v15.
