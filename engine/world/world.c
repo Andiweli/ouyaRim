@@ -4820,7 +4820,7 @@ static f32 light_cone(const OskWorldCell *c, const OskCellLightExt *x, f32 dir[3
     if (!(l > 1e-6f)) return 0.f;
     for (int a = 0; a < 3; a++) dir[a] = -w[a * 4] / l;
     f32 fov = x->fov + x->fov_offset;
-    /* A slanted beam this wide (four lamps, the torch before Helgen Keep's fire among them) is drawn as a lamp that shines all
+    /* A slanted beam this wide (five lamps, the torch before Helgen Keep's fire among them) is drawn as a lamp that shines all
      * round: the programs that know beams are more than twice as long, and it reaches most of the room (HARDWARE, at that
      * fire: 15.5 -> 16.9 ms of GPU time). */
     if (fov > 110.f && dir[2] < 0.85f) return 0.f;
