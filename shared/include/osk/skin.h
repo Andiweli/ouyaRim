@@ -52,6 +52,10 @@
 #define OSK_SKIN_MAX_PALETTE 64
 #define OSK_MESH_F_SKINNED 0x0001u /* OskMeshHeader.flags */
 
+/* A bow is there twice: rigid under its path's key (on the back, on the ground, in the menus), and skinned to its own
+ * little skeleton (meshes/weapons/bow/character assets/skeleton.hkx) in bows.osk under that key ^ this. */
+#define OSK_BOW_SKIN_KEY 0x5EC0B0B0A5B0A57Bull
+
 typedef struct OskSkinHeader {
     u32 magic;                /* OSK_SKIN_MAGIC */
     u16 version;              /* OSK_SKIN_VERSION */
