@@ -590,7 +590,7 @@ static void find_contacts(OskRagdoll *r, const OskCollisionWorld *col, f32 frame
 
 /* Each substep: out of the planes it sank into, and held where it touches (then out once more: holding one point turns
  * the body, which may press another into its plane). */
-static void contact(OskRagBody *b, int rub) {
+static void contact(OskRagBody *b, f32 mu) { /* mu 0: pushed out only */
     for (u32 k = 0; k < b->nc; k++) {
         const OskRagContact *c = &b->c[k];
         f32 rl[3];
@@ -603,7 +603,7 @@ static void contact(OskRagBody *b, int rub) {
         const f32 up[3] = {c->n[0] * in, c->n[1] * in, c->n[2] * in};
         f32 arm[3] = {rl[0] - c->n[0] * b->r, rl[1] - c->n[1] * b->r, rl[2] - c->n[2] * b->r};
         pull(b, arm, NULL, NULL, up);
-        if (!rub) continue;
+        if (mu <= 0.f) continue;
         /* friction: where the touching point has slid since the substep began, held back by no more than mu * push */
         f32 la[3], was[3], iq[4] = {-b->q[0], -b->q[1], -b->q[2], b->q[3]}, sl[3];
         qrot(b->q, c->l, rl);
@@ -614,7 +614,7 @@ static void contact(OskRagBody *b, int rub) {
         const f32 nn = dot3(sl, c->n);
         for (int j = 0; j < 3; j++) sl[j] -= c->n[j] * nn;
         /* (a body at rest is held: the joints' small tugs do not make it creep) */
-        const f32 l = sqrtf(dot3(sl, sl)), most = MU * in > HOLD ? MU * in : HOLD;
+        const f32 l = sqrtf(dot3(sl, sl)), most = mu * in > HOLD ? mu * in : HOLD;
         if (l < 1e-6f) continue;
         if (l > most) for (int j = 0; j < 3; j++) sl[j] *= most / l;
         pull(b, arm, NULL, NULL, sl);
@@ -705,7 +705,7 @@ int osk_ragdoll_step(OskRagdoll *r, const OskCollisionWorld *col, f32 dt) {
         for (u32 i = 1; i < r->n; i++) joint(r, i);
         for (u32 i = r->n - 1; i > 0; i--) joint(r, i);
         if (r->npair) self_collide(r);
-        for (u32 i = 0; i < r->n; i++) contact(&r->b[i], 1), contact(&r->b[i], 0);
+        for (u32 i = 0; i < r->n; i++) contact(&r->b[i], MU + r->grip), contact(&r->b[i], 0.f);
         for (u32 i = 0; i < r->n; i++) {
             OskRagBody *b = &r->b[i];
             const f32 *q = b->q, *p = b->pq;

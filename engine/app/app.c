@@ -7837,7 +7837,7 @@ static void quest_world_frame(void) {
         u32 old = Q3.location_set ? Q3.location : 0;
         Q3.location = loc;
         Q3.location_set = 1;
-        /* a loaded game: he was here already, nobody arrives (MQ301's script took Odahviing out of his trap for a
+        /* a game saved before 1.0: he was here already, nobody arrives (MQ301's script took Odahviing out of his trap for a
          * player who comes to Dragonsreach) */
         if (Q3.location_loaded) osk_quest_sys_set_player_location(qs, loc);
         else osk_quest_player_changed_location(qs, old, loc); /* sets the player location + story manager CLOC */
@@ -13710,6 +13710,7 @@ static void mq_frame(f32 dt) {
                 }
             if (pick < 0) {
                 if (v->nchoices) OSK_LOGI("mq: nothing new to say to %08x (%u topics): goodbye", (unsigned)v->speaker, (unsigned)v->nchoices);
+                for (u32 i = 0; i < v->nchoices; i++) OSK_LOGI("mq:   left: %08x new %d \"%s\"", (unsigned)v->choice_topic[i], v->choice_new[i], v->choices[i] ? v->choices[i] : "");
                 mq_talked_out_add(v->speaker);
                 osk_dialogue_leave();
             } else {
@@ -13741,8 +13742,12 @@ static void mq_frame(f32 dt) {
             if ((A.player.grounded || A.player.swimming) && (on_mesh || !(w == ok_w && c == ok_c))) memcpy(ok_pos, A.player.pos, 12), ok_w = w, ok_c = c;
         } else if (w && !c && fall_t < 1.5f && fall_t + dt >= 1.5f && q3_ground(NULL, A.player.pos[0], A.player.pos[1], A.player.pos[2] + 30000.f, w, 0, &z_land)) {
             /* taken to somebody on the way elsewhere, whose place out of sight is in the air or in the rock: onto the land there */
+            /* ... but off a bridge or a wall he stood on a moment ago: back up there (Skuldafn's, MQ303 160: from below it
+             * the way on leads through the whole temple again) */
+            const int up = w == ok_w && !ok_c && ok_pos[2] > z_land + 600.f && hypotf(ok_pos[0] - A.player.pos[0], ok_pos[1] - A.player.pos[1]) < 1500.f;
+            if (up) z_land = ok_pos[2];
             fall_t = 0.f;
-            osk_app_teleport((const f32[3]){A.player.pos[0], A.player.pos[1], z_land + 20.f}, A.player.heading);
+            osk_app_teleport(up ? (const f32[3]){ok_pos[0], ok_pos[1], ok_pos[2] + 20.f} : (const f32[3]){A.player.pos[0], A.player.pos[1], z_land + 20.f}, A.player.heading);
             OSK_LOGI("mq: onto the land at (%.0f %.0f %.0f)", (double)A.player.pos[0], (double)A.player.pos[1], (double)z_land);
         } else if ((fall_t += dt) > 8.f && !(ok_w + ok_c && w == ok_w && c == ok_c) && s_mq_entry_ok && s_mq_entry_w == w && s_mq_entry_c == c) {
             OSK_LOGW("mq: FELL out of the world at (%.0f %.0f %.0f) cell %08x before standing anywhere here: back to where he came in (%.0f %.0f %.0f)",
@@ -14089,13 +14094,13 @@ static void mq_frame(f32 dt) {
         /* a foe on the wing not loaded yet (Odahviing as he is called, 1800 units over the porch, 12000 out): the same */
         const f32 fx = go->pos[0] - A.player.pos[0], fy = go->pos[1] - A.player.pos[1];
         OskQuestAiDirective fd;
-        if (go->alias_ref && !DR.interior && fx * fx + fy * fy < 20000.f * 20000.f && osk_quest_ai_directive(qs, go->alias_ref, &fd) &&
+        if (go->alias_ref && !go->door && !DR.interior && fx * fx + fy * fy < 20000.f * 20000.f && osk_quest_ai_directive(qs, go->alias_ref, &fd) && /* (not on the way to a door) */
             fd.fly != OSK_QAI_FLY_NONE && fd.fly != OSK_QAI_FLY_SITS) /* (one sitting on his rock does not: Paarthurnax on the
                                                                           * summit, MQ205 10, the run stood under it 300 s) */
             MQ_HOLD(MQ.since < 150.f, "the target flies"); /* (for good: from High Hrothgar's courtyard to Paarthurnax aloft, MQ301 10) */
         /* not there yet (Odahviing until called); a thing made at run time in a chest counts as disabled too (MQ201's
          * Thalmor dossier in Elenwen's solar: the run stood in the embassy courtyard for nine stages) */
-        MQ_HOLD(go->alias_ref && osk_quest_ref_is_actor(qs, go->alias_ref) && osk_quest_ref_disabled(qs, go->alias_ref) > 0, "the target is disabled");
+        MQ_HOLD(go->alias_ref && !go->door && osk_quest_ref_is_actor(qs, go->alias_ref) && osk_quest_ref_disabled(qs, go->alias_ref) > 0, "the target is disabled");
     }
     f32 p[3];
     u32 w = 0, c = 0;
@@ -14430,6 +14435,14 @@ static void bot_frame(f32 dt) {
             memset(&BOT.t, 0, sizeof BOT.t);
             BOT.t.quest = 0x00044C56u, BOT.t.objective = 60, BOT.t.world = 0x00046033u, BOT.t.in_player_space = 1, BOT.have = 1;
             memcpy(BOT.t.pos, lure, sizeof lure);
+        }
+        /* MQ106 "Talk to Delphine" 150: her scene waits until he stands by the dragon's body, and she only looks at it from afar */
+        OskActorState body;
+        if (MQ.on && BOT.have && BOT.t.quest == 0x00032926u && !DR.interior && osk_quest_get_stage(qs, 0x00032926u) == 150 &&
+            osk_actors_get(0x00032d9fu, &body) && body.dead && hypotf(body.pos[0] - A.player.pos[0], body.pos[1] - A.player.pos[1]) > 700.f) {
+            memset(&BOT.t, 0, sizeof BOT.t);
+            BOT.t.quest = 0x00032926u, BOT.t.objective = 40, BOT.t.world = DR.cur_world, BOT.t.in_player_space = 1;
+            memcpy(BOT.t.pos, body.pos, sizeof body.pos);
         }
         if (bot_wants_claw()) { /* he runs after Arvel, who has the claw of the door at the end */
             OskActorState av;
@@ -15691,7 +15704,10 @@ typedef struct SavePlayer {
 typedef struct SaveLocation {
     u32 world;              /* current/last exterior world */
     u32 interior_cell;      /* 0 = exterior */
+    u32 told, told_set;     /* the LCTN the quests were last told he is in: a save made in the moment between arriving somewhere and the
+                             * quests hearing of it still has its arrival (MQ302 40, High Hrothgar). Saves before 1.0: not there */
 } SaveLocation;
+#define SAVE_LOCATION_MIN ((u32)offsetof(SaveLocation, told))
 
 typedef struct SaveEnv {
     double hour;
@@ -15960,6 +15976,7 @@ u32 osk_app_save_state(void *buf, u32 cap, const OskSaveMeta *meta_in, OskAppSav
     memset(&l, 0, sizeof l);
     l.world = to_dest ? DR.dest.world : DR.cur_world;
     l.interior_cell = to_dest ? DR.dest.interior_cell : (DR.interior ? DR.interior_cell : 0);
+    l.told = Q3.location, l.told_set = (u32)Q3.location_set;
     osk_save_put(&w, OSK_SAVE_CHUNK_LOCATION, 1, &l, sizeof l);
     if (A.env_ok) {
         SaveEnv e;
@@ -16146,11 +16163,12 @@ OskResult osk_app_load_state(const void *data, u32 size) {
     const SaveLocation *lp = (const SaveLocation *)osk_save_find(&img, OSK_SAVE_CHUNK_LOCATION, &lsz, NULL);
     const SaveEnv *ep = (const SaveEnv *)osk_save_find(&img, OSK_SAVE_CHUNK_ENV, &esz, NULL);
     const void *qp = osk_save_find(&img, OSK_SAVE_CHUNK_QUEST, &qsz, NULL);
-    if (!pp || psz < sizeof(SavePlayer) || !lp || lsz < sizeof(SaveLocation)) return OSK_ERR_FORMAT;
+    if (!pp || psz < sizeof(SavePlayer) || !lp || lsz < SAVE_LOCATION_MIN) return OSK_ERR_FORMAT;
     SavePlayer p;
     SaveLocation l;
     memcpy(&p, pp, sizeof p); /* chunk payloads are only 4-byte aligned */
-    memcpy(&l, lp, sizeof l);
+    memset(&l, 0, sizeof l);
+    memcpy(&l, lp, lsz < sizeof l ? lsz : sizeof l);
     Travel d;
     memset(&d, 0, sizeof d);
     d.world = l.world ? l.world : A.cfg.world_form_id;
@@ -16172,7 +16190,8 @@ OskResult osk_app_load_state(const void *data, u32 size) {
         r = OSK_ERR_FORMAT;
     } else if (qs) {
         s_pending_load_ev = 1;
-        Q3.location_set = 0, Q3.location_loaded = 1;
+        Q3.location = l.told, Q3.location_set = l.told_set != 0, Q3.location_loaded = !Q3.location_set;
+        if (Q3.location_set) snprintf(CB.location, sizeof CB.location, "%s", osk_quest_location_name(qs, l.told));
         /* he is where he saved before any script runs (they do before he has arrived): MQ301's timer asks if he is still
          * at Dragonsreach, and sent Odahviing away */
         u32 loc = q3_location(NULL, d.pos, d.interior_cell ? 0 : d.world, d.interior_cell);

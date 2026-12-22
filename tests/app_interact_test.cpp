@@ -607,6 +607,24 @@ static std::vector<u8> with(const std::vector<u8> &b, u32 id, u32 version, const
     return o;
 }
 template <class T> static T from(const std::vector<u8> &b) { T t{}; CHECK(b.size() >= sizeof t); if (b.size() >= sizeof t) std::memcpy(&t, b.data(), sizeof t); return t; }
+/* A save made between arriving somewhere and the quests hearing of it still has its arrival; one made after it, and one from
+ * before 1.0 (8 bytes), has none. */
+static void arrivals() {
+    const auto changes = [] { OskQuestQ3Stats q{}; osk_quest_q3_stats(osk_quest_app_sys(), &q); return q.loc_changes; };
+    idle(40);
+    const std::vector<u8> a = save();
+    std::vector<u8> l = chunk(a, OSK_SAVE_CHUNK_LOCATION);
+    CHECK_EQ(l.size(), 16);
+    CHECK_EQ(l[12], 1);
+    u32 n = changes();
+    load(a);
+    CHECK_EQ(changes(), n);
+    load(with(a, OSK_SAVE_CHUNK_LOCATION, 1, std::vector<u8>(l.begin(), l.begin() + 8)));
+    CHECK_EQ(changes(), n);
+    l[8] ^= 0x55; /* he had last been told of another place */
+    load(with(a, OSK_SAVE_CHUNK_LOCATION, 1, l));
+    CHECK_EQ(changes(), n + 1);
+}
 static void saves() {
     const u32 foe = 0x00ABE001u, horse = 0x00ABE002u;
     const f32 bx = BLADE_POS[0] + BLADE_WAY, ly = LIFT_POS[1] + LIFT_WAY;
@@ -794,6 +812,7 @@ int main() {
     if (osk_quest_app_sys()) {
         machines();
         saves();
+        arrivals();
     }
     osk_app_shutdown();
     test_rmtree(dir);

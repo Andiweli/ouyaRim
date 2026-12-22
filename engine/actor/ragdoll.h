@@ -47,6 +47,7 @@ typedef struct OskRagdoll {
     const OskRagdollBody *def;
     u32 n, bones, frame, npair;
     f32 t, still, carry, avg_v, avg_w; /* seconds limp; still for; substep time left over; recent top speeds */
+    f32 grip;                   /* added to the friction against the world (0: Skyrim's) */
     f32 safe[3];                /* where the root was last known to be outside everything */
     OskRagdollStats st;
     u8 pair[OSK_RAG_PAIRS][2];  /* bodies that collide with each other */

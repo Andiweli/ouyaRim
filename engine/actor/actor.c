@@ -5233,6 +5233,9 @@ static void anim_job(void *arg) {
             const u64 rt0 = timed ? osk_time_us() : 0;
             const f32 rdt = a->rag_placed ? (1.f / 30.f) : ((!a->visible || a->draw_culled) && a->dist > 1200.f ? G.dt * 2.f : G.dt);
             for (u32 n = a->rag_placed ? RAG_RUSH_STEPS : 1; n && a->rag == RAG_FALLS; n--)
+                /* a dragon digs in: with a body's friction (it slides from 21 degrees on) one shot down over Kynesgrove went down
+                 * the mountain for 20 s, up to 4000 units, and Delphine and its soul with it */
+                r->grip = (G.sets[a->set].set_flags & OSK_ASET_DRAGON) && r->t > 1.f ? 0.4f * (r->t - 1.f) : 0.f;
                 if (osk_ragdoll_step(r, G.col, rdt)) a->rag = RAG_LANDED;
             if (timed) {
                 const u32 us = (u32)(osk_time_us() - rt0);

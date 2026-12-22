@@ -154,6 +154,7 @@ typedef struct AiProcAux {
     u16 pad_aux;
     u32 trig_egen;
     u32 trig_rgen;
+    u32 again;             /* the package he does once more (body_moved): its end has been told */
 } AiProcAux;
 static AiProcAux s_ai_aux[OSK_Q_AI_MAX];
 
@@ -1533,6 +1534,7 @@ static void package_done(OskQuestSys *qs, AiActor *a) {
     if (a->done) return;
     a->done = 1;
     a->done_pkg = a->pkg;
+    { const AiProcAux *ax = ai_aux(qs, a); if (ax && ax->again == a->pkg) { a->kind = OSK_QAI_DIR_HOLD; return; } }
     const OskRecPkai *p = pkai_of(qs, a->pkg);
     if (p && (p->pkdt_flags & PKDT_ONCE_PER_DAY)) {
         const u32 k = qs->once_at++ % OSK_ARRAY_COUNT(qs->once);
@@ -2485,6 +2487,28 @@ static void evaluate(OskQuestSys *qs, AiActor *a) {
     s_acting.valid = 0; /* something just changed */
     evaluate_now(qs, a);
 }
+/* Who has walked up to a body goes after it when it did not stay there: a dragon shot down over Kynesgrove slides a thousand units
+ * down the slope after Delphine set out, and she took the player to where it had come down, too far from it for its soul (MQ106 150). */
+static void body_moved(OskQuestSys *qs, AiActor *a) {
+    const OskRecPkai *p = a->proc == OSK_AIPROC_TRAVEL && a->src != AI_SRC_SCENE ? pkai_of(qs, a->pkg) : NULL;
+    AiProcAux *ax = p && a->leaf < p->leaves.count ? ai_aux(qs, a) : NULL;
+    if (!ax) return;
+    const OskRecPkaiLeaf *lf = &leaves_of(qs, p)[a->leaf];
+    const OskRecPkaiInput *in = inputs_of(qs, p) + lf->input_first;
+    for (u32 i = 0; i < lf->input_count; i++) {
+        Spot at;
+        u32 r;
+        f32 rad;
+        if (in[i].role || in[i].kind != OSK_AIIN_LOCATION) continue;
+        if (!input_spot(qs, a, &in[i], &at, &r, &rad) || !r || r == a->ref || !is_actor(qs, r) || !ref_dead(qs, r) ||
+            !same_space(at.world, at.cell, a->goal_world, a->goal_cell) || dist2d(at.pos, a->goal) < 300.f)
+            return;
+        ax->again = a->pkg;
+        a->done = 0;
+        leaf_begin(qs, a);
+        return;
+    }
+}
 static void evaluate_now(OskQuestSys *qs, AiActor *a) {
     u32 quest, scene;
     s16 act;
@@ -2492,6 +2516,7 @@ static void evaluate_now(OskQuestSys *qs, AiActor *a) {
     a->eval_t = AI_EVAL_PERIOD + (qs->repeatable ? 0.f : (f32)(((a->ref * 2654435761u) >> 24) & 7u) * 0.02f);
     u32 pkg = pick(qs, a, &quest, &scene, &act, &src);
     if (pkg == a->pkg && scene == a->scene && act == a->scene_act) {
+        if (pkg && a->done) body_moved(qs, a);
         /* TreeConditionalItem / Stacked branch dynamic re-evaluation: if a higher-priority conditional sibling
          * became runnable (or the active leaf's condition turned false), switch branches cleanly! */
         if (pkg && !a->done) {
@@ -2524,6 +2549,7 @@ static void evaluate_now(OskQuestSys *qs, AiActor *a) {
     a->scene_act = act;
     a->src = src;
     a->done = 0;
+    { AiProcAux *ax = ai_aux(qs, a); if (ax) ax->again = 0; }
     a->leaf = 0;
     a->moving = 0;
     if (!pkg) { a->kind = OSK_QAI_DIR_NONE; return; }
