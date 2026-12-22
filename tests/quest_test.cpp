@@ -925,6 +925,18 @@ static void test_levelled_hostility(Env &e) {
     osk_quest_actor_combat_state(e.qs, ref, OSK_PLAYER_REF, 1);
     CHECK(osk_quest_actor_aggro_range(e.qs, ref, 0x5101, 1024.f) == 1024.f);
     osk_quest_actor_combat_state(e.qs, ref, 0, 0);
+    // a fight that ended by itself (its foe died, it lost the player) leaves it as it was; one a script stopped does not
+    CHECK(!osk_quest_combat_stopped(e.qs, ref));
+    osk_quest_actor_combat_state(e.qs, ref, 0xF00077, 1); // against somebody else
+    CHECK(!osk_quest_combat_stopped(e.qs, ref));
+    osk_quest_actor_combat_state(e.qs, ref, 0, 0);
+    CHECK(!osk_quest_combat_stopped(e.qs, ref));
+    osk_quest_actor_combat_state(e.qs, ref, OSK_PLAYER_REF, 1);
+    osk_q_stop_combat_alarm(e.qs, ref);
+    CHECK(osk_quest_combat_stopped(e.qs, ref));
+    osk_quest_actor_combat_state(e.qs, ref, OSK_PLAYER_REF, 1); // until it is attacked again
+    CHECK(!osk_quest_combat_stopped(e.qs, ref));
+    osk_quest_actor_combat_state(e.qs, ref, 0, 0);
     osk_quest_sys_set_world_fns(e.qs, nullptr);
     e.qs->t.npc = old, e.qs->t.lvln = oldl;
 }
@@ -2826,6 +2838,13 @@ static void test_ghidra_audit_quest_fixes() {
         Obj o; o.name = "FilterPlayer"; o.parent = "Actor";
         o.vars = {{"Int", "heard", N(0)}};
         State s;
+        for (const char *off : {"OnUnequipped", "OnObjectUnequipped"}) {
+            Fn f; f.name = off;
+            f.params = {{"Form", "a"}, {"ObjectReference", "r"}};
+            if (!std::strcmp(off, "OnUnequipped")) f.params.pop_back();
+            f.code = {op(IADD, {I("heard"), I("heard"), N(100)})};
+            s.fns.push_back(f);
+        }
         {
             Fn f; f.name = "SetupFilters"; f.params = {{"Form", "ia"}, {"Form", "ib"}}; f.locals = {{"None", "::n"}};
             f.code = {call(CALLMETHOD, {I("AddInventoryEventFilter"), I("self"), I("::n")}, {I("ia")}),
@@ -3179,6 +3198,33 @@ static void test_ghidra_audit_quest_fixes() {
         CHECK(get_i(fp, "heard") == 1);
     }
 
+    // Item 7c2: what the player puts into a container is told to the container's scripts (Viola's ring, Favor019)
+    {
+        const u32 cupboard = 0x00ABCD01u;
+        OskScriptInst in = osk_script_instance_create(vm, cupboard, 0, osk_script_name(vm, "FilterPlayer"));
+        CHECK(in != 0);
+        osk_quest_item_stored(qs, ITEM_A, 1, cupboard);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        CHECK(get_i(in, "heard") == 1);
+        osk_quest_item_stored(qs, ITEM_A, 0, cupboard);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        CHECK(get_i(in, "heard") == 1);
+    }
+
+    // Item 7c3: a quest's own piece that the player takes off: its scripts hear it, and the player's
+    {
+        const u32 ring = osk_q_place(qs, ITEM_B, OSK_PLAYER_REF);
+        CHECK(ring != 0);
+        osk_q_ref_set_container(qs, ring, OSK_PLAYER_REF);
+        OskScriptInst in = osk_script_instance_create(vm, ring, 0, osk_script_name(vm, "FilterPlayer"));
+        OskScriptInst me = osk_script_instance_find(vm, OSK_PLAYER_REF, 0, osk_script_name(vm, "FilterPlayer"));
+        CHECK(in != 0 && me != 0);
+        const int was = get_i(me, "heard");
+        osk_quest_object_unequipped(qs, OSK_PLAYER_REF, ITEM_B, 0);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        CHECK(get_i(in, "heard") == 100 && get_i(me, "heard") == was + 100);
+    }
+
     // Item 7d: IsLocked / GetLocked falls back to ESM XLOC lock data, still honors Lock(false)
     {
         OskRecCond c{};
@@ -3190,6 +3236,26 @@ static void test_ghidra_audit_quest_fixes() {
         osk_quest_sys_update(qs, 0.01f, 0);
         CHECK(get_i(hi, "locked1") == 1 && get_i(hi, "locked2") == 0);
         CHECK(osk_quest_cond_eval_list(qs, &c, 1, &ctx) == 0);
+    }
+
+    // Item 7d2: what the player gives, sells or drops is told to the one who gets it; the reference a dropped thing was
+    // comes back with it
+    {
+        const u32 trader = 0x00ABCD02u;
+        OskScriptInst in = osk_script_instance_create(vm, trader, 0, osk_script_name(vm, "FilterPlayer"));
+        CHECK(in != 0);
+        const u32 thing = osk_q_place(qs, ITEM_A, OSK_PLAYER_REF);
+        osk_q_ref_set_container(qs, thing, OSK_PLAYER_REF);
+        osk_quest_item_left(qs, ITEM_A, 1, 0); // dropped
+        CHECK(thing && osk_q_ref_container(qs, thing) == 0);
+        osk_quest_item_taken(qs, 0, ITEM_A, 1, 0, 4); // picked up again
+        CHECK(osk_q_ref_container(qs, thing) == OSK_PLAYER_REF);
+        osk_quest_item_left(qs, ITEM_A, 1, trader);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        CHECK(osk_q_ref_container(qs, thing) == trader && get_i(in, "heard") == 1);
+        osk_quest_item_left(qs, ITEM_A, 0, trader);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        CHECK(get_i(in, "heard") == 1);
     }
 
     // Item 7e: Utility.WaitGameTime waits against game clock (wakes on osk_quest_wait, not short dt)
