@@ -13,6 +13,7 @@
 #include "world_view_util.h"
 extern "C" {
 #include "world/world_prop_col.h"
+#include "world/world_prop_havok.h"
 }
 
 static const u32 CROWD = OSK_WORLD_PROPS + 20u;
@@ -277,7 +278,50 @@ static bool pick(f32 x, f32 z, u32 mask, OskWorldPickHit *h, f32 y = -1000.f, f3
     return osk_world_pick_ref(o, d, reach, mask, h) != 0;
 }
 
+// A lever of a Havok graph: only its handle moves (osk_prop_havok_parts), in the graph's time and with the graph's events.
+static void lever_parts() {
+    alignas(4) static u8 graph[16384], parts[1024], out[65536];
+    const u32 gn = osk_prop_havok_build("meshes/clutter/levers/ruinslever01.hkx", 0, graph, sizeof graph);
+    CHECK(gn > 0);
+    if (!gn) return;
+    const auto *g = (const OskPropAnimHeader *)graph;
+    const auto *gs = (const OskPropSeq *)(graph + g->seq_offset);
+    u32 push = 0;
+    while (push < g->seq_count && strcasecmp((const char *)graph + g->names_offset + gs[push].name, "FullPush")) push++;
+    CHECK(push < g->seq_count);
+    auto *p = (OskPropAnimHeader *)parts; // one clip, half as long as the graph has it: the handle turns, the block stands
+    *p = OskPropAnimHeader{OSK_PROP_ANIM_MAGIC, OSK_PROP_ANIM_VERSION, 0, 0, 1, sizeof *p, 2, 0, 2, 0, 0, 0, 12, 0};
+    p->track_offset = p->seq_offset + sizeof(OskPropSeq), p->key_offset = p->track_offset + 2 * sizeof(OskPropTrack);
+    p->text_offset = p->names_offset = p->key_offset + 2 * sizeof(OskPropKey), p->total_size = p->names_offset + p->names_size;
+    const f32 dur = gs[push].duration;
+    *(OskPropSeq *)(parts + p->seq_offset) = OskPropSeq{1, dur * .5f, 0, 2, 0, 0, 0};
+    auto *t = (OskPropTrack *)(parts + p->track_offset);
+    t[0] = OskPropTrack{{7, 8}, {0, 0, 0, 9}, 0, 2, 0}, t[1] = OskPropTrack{{5, 6}, {0, 0, 0, 9}, 2, 0, 0};
+    auto *k = (OskPropKey *)(parts + p->key_offset);
+    k[0] = OskPropKey{0, {0, 0, 0}, {0, 0, 0, 1}, 1}, k[1] = OskPropKey{dur * .5f, {0, 0, 0}, {.6f, 0, 0, .8f}, 1};
+    std::memcpy(parts + p->names_offset, "\0fullpush", 10);
+
+    const u32 n = osk_prop_havok_parts(graph, parts, p->total_size, nullptr, 0);
+    CHECK(n > 0 && n <= sizeof out && osk_prop_havok_parts(graph, parts, p->total_size, out, n) == n);
+    const auto *o = (const OskPropAnimHeader *)out;
+    const auto *os = (const OskPropSeq *)(out + o->seq_offset);
+    const auto *ot = (const OskPropTrack *)(out + o->track_offset);
+    const auto *ok = (const OskPropKey *)(out + o->key_offset);
+    CHECK(o->total_size == n && o->seq_count == g->seq_count && o->text_count == g->text_count && o->track_count == 2 * g->seq_count);
+    CHECK(!std::memcmp(out + o->text_offset, graph + g->text_offset, g->text_count * sizeof(OskPropTextKey)));
+    for (u32 i = 0; i < o->seq_count; i++) {
+        const OskPropTrack *a = ot + os[i].track_first;
+        CHECK(os[i].track_count == 2 && os[i].duration == gs[i].duration && a[0].mesh[0] == 7 && a[1].mesh[0] == 5 && a[1].key_count == 0);
+        CHECK_EQ(a[0].key_count, i == push ? 2u : 0u);
+        if (i == push) CHECK(std::fabs(ok[a[0].key_first + 1].t - dur) < 1e-4f && ok[a[0].key_first + 1].rot[0] == .6f);
+    }
+    CHECK_EQ(osk_prop_havok_parts(graph, parts, p->total_size, out, n - 1), 0u); // no room
+    t[0].key_count = 9;
+    CHECK_EQ(osk_prop_havok_parts(graph, parts, p->total_size, nullptr, 0), 0u); // keys past the end
+}
+
 int main() {
+    lever_parts();
     g_clip = make_clip({{"Open", 1.f, 0, {track(M_PART), track(M_FRAME)}, {{key(0, 0, 0), key(1.f, 0, 120.f)}, {}}, {{0.f, "start"}, {0.25f, "Sound: Creak"}, {0.5f, "Opened"}, {1.f, "end"}}},
                         {"Close", 0.5f, 0, {track(M_PART), track(M_FRAME)}, {{key(0, 0, 120.f), key(0.5f, 0, 0)}, {}}, {}},
                         {"Idle", 0.25f, OSK_PROP_SEQ_LOOP, {track(0)}, {{key(0, 0, 0), key(0.125f, 20.f, 0), key(0.25f, 0, 0)}}, {{0.125f, "tick"}}}});

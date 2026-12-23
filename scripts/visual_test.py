@@ -461,30 +461,30 @@ def run_vita_visual(args) -> int:
                 failures.append(f"{nm}: no Vita screenshot captured")
             matched_results[nm] = entry
 
-    # 3. Optional Vita menu visual tour via menu_script.txt + autostart.txt=1 (skips title straight into Riverwood)
+    # 3. Optional Vita menu visual tour via script.txt + autostart.txt=1 (skips title straight into Riverwood)
     menu_shots = []
     if args.vita_menus:
-        print("[visual-vita] Pass 3: Vita UI menu visual capture (autostart + menu_script.txt)...", flush=True)
+        print("[visual-vita] Pass 3: Vita UI menu visual capture (autostart + script.txt)...", flush=True)
         mscript = "\n".join([
-            "6.0 - shot",       # In-game HUD in Riverwood
-            "0.5 circle -",     # Open Tween menu
-            "1.0 - shot",       # Tween menu
-            "0.5 right -",      # Items / Inventory
-            "1.0 - shot",       # Inventory menu
-            "0.5 circle -",     # Back
-            "0.5 left -",       # Magic menu
-            "1.0 - shot",       # Magic menu
-            "0.5 circle -",     # Back
-            "0.5 down -",       # Map menu
-            "1.0 - shot",       # Map menu
-            "0.5 circle -",     # Back
-            "0.5 start -",      # Pause / Journal menu
-            "1.0 - shot",       # Journal menu
+            "wait 6.0", "shot",       # In-game HUD in Riverwood
+            "wait 0.5", "press circle",     # Open Tween menu
+            "wait 1.0", "shot",       # Tween menu
+            "wait 0.5", "press right",      # Items / Inventory
+            "wait 1.0", "shot",       # Inventory menu
+            "wait 0.5", "press circle",     # Back
+            "wait 0.5", "press left",       # Magic menu
+            "wait 1.0", "shot",       # Magic menu
+            "wait 0.5", "press circle",     # Back
+            "wait 0.5", "press down",       # Map menu
+            "wait 1.0", "shot",       # Map menu
+            "wait 0.5", "press circle",     # Back
+            "wait 0.5", "press start",      # Pause / Journal menu
+            "wait 1.0", "shot",       # Journal menu
         ]) + "\n"
         m_cmd = [
             sys.executable, "scripts/vita_usb.py", "run",
             "--file", "autostart.txt=1",
-            "--file", f"menu_script.txt={mscript}",
+            "--file", f"script.txt={mscript}",
             "--timeout", "5",
             "--tag", f"{tag}_menus",
         ]
@@ -658,7 +658,7 @@ def main() -> int:
     ap.add_argument("--out", help="Output directory (defaults under ~/OpenSK-Vita-shots/)")
     ap.add_argument("--tag", help="Tag for Vita runs")
     ap.add_argument("--no-build", action="store_true", help="Skip cmake build step")
-    ap.add_argument("--vita-menus", action="store_true", help="Include Vita UI menu_script.txt visual pass")
+    ap.add_argument("--vita-menus", action="store_true", help="Include Vita UI script.txt visual pass")
     ap.add_argument("--update-baseline", action="store_true", help="Save current host visual frames as baselines")
     ap.add_argument("--min-psnr", type=float, default=32.0, help="Minimum PSNR dB vs baseline (default 32.0)")
     ap.add_argument("--min-ssim", type=float, default=0.96, help="Minimum SSIM vs baseline (default 0.96)")

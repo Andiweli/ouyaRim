@@ -11195,6 +11195,9 @@ static struct {
     u32 equip_rev, witems_rev;
     OskAppLootRequest req;
     int have_req;
+    u32 lid, lid_base;  /* the container that is open */
+    f32 lid_t;          /* > 0: its lid is on the way up, then comes its screen */
+    int lid_shown;
     OskInput in;
     OskResMesh drop_res[OSK_WITEMS_DROPPED_MAX];
     u64 drop_key[OSK_WITEMS_DROPPED_MAX];
@@ -11930,6 +11933,7 @@ void osk_app_take_book(u32 ref) {
 
 static void items_activate(void) {
     const OskWorldItemTarget *t = &IT.target;
+    if (IT.lid_t > 0.f) return; /* (a lid is on its way up) */
     char name[48];
     items_target_name(t, name, sizeof name);
     IT.activations++;
@@ -12000,6 +12004,10 @@ static void items_activate(void) {
     snprintf(IT.req.name, sizeof IT.req.name, "%s", name);
     IT.req.auto_close_s = IT.autoloot ? 4.f : s_bot ? 1.f : 0.f;
     IT.have_req = 1;
+    if (t->type == OSK_WTARGET_CONTAINER) {
+        IT.lid = t->ref, IT.lid_base = t->base, IT.lid_shown = 0;
+        IT.lid_t = prop_lid(t->ref, t->base, 1) ? 1.5f : 0.f;
+    }
     OSK_LOGI("items: %s %s (ref %08x base %08x)", t->type == OSK_WTARGET_CORPSE ? "search" : "open", name,
              (unsigned)t->ref, (unsigned)t->base);
 }
@@ -12028,7 +12036,8 @@ void osk_app_hour_passes(int sleeping, int first, int last) {
 }
 
 int osk_app_take_loot_request(OskAppLootRequest *out) {
-    if (!IT.have_req) return 0;
+    if (!IT.have_req || IT.lid_t > 0.f) return 0;
+    IT.lid_shown = 1;
     *out = IT.req;
     IT.have_req = 0;
     return 1;
@@ -12275,6 +12284,11 @@ static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         if (n) OSK_LOGI("items: %u levelled lists in the saved bags became what they give (level %u)", (unsigned)n, (unsigned)osk_loot_level());
     }
     if (app_chargen_worn_pump()) IT.equip_rev = 0;
+    if (IT.lid && !app_paused()) {
+        OskWorldPropState st;
+        if (IT.lid_t > 0.f && ((IT.lid_t -= dt) <= 0.f || !osk_world_prop_state(IT.lid, &st) || !st.animating)) IT.lid_t = 0.f;
+        else if (IT.lid_shown) prop_lid(IT.lid, IT.lid_base, 0), IT.lid = 0;
+    }
     items_bound_tick();
     if (osk_inv_equip_revision() != IT.equip_rev) items_apply_equipment();
     f32 d[3] = {0.f, 0.f, 0.f};
@@ -12420,6 +12434,7 @@ static void items_load(const OskSaveImage *img) {
     memset(&s_bound, 0, sizeof s_bound);
     IT.unlist = 3;    /* frames: the level of the loaded game is known by then */
     IT.have_req = 0;
+    IT.lid = 0, IT.lid_t = 0.f;
     IT.notice_t = 0.f;
 }
 
@@ -13446,8 +13461,9 @@ u32 osk_app_test_aim(const f32 at[3]) {
         A.camera.yaw = A.player.heading = atan2f(dx, dy);
         A.camera.pitch = atan2f(at[2] - A.player.pos[2] - osk_player_eye_height(&A.player), sqrtf(dx * dx + dy * dy));
     }
-    return s_use.ref;
+    return s_use.ref ? s_use.ref : IT.target.ref;
 }
+void osk_app_test_view(int person) { A.camera.mode = person == 1 ? OSK_CAMERA_FIRST : OSK_CAMERA_THIRD; }
 void osk_app_test_die(void) { osk_app_set_bot(0), s_immortal = 0, osk_pcombat_kill(&CB.pc); } /* the test player dies as a player does */
 #define WATCH_FRAMES 45u
 void osk_app_watch(u32 ref, f32 every) { memset(&WATCH, 0, sizeof WATCH), WATCH.ref = ref, WATCH.every = every; }
