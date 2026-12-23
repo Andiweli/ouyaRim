@@ -184,13 +184,21 @@ static std::vector<u8> silent_sound(u32 rate, u32 frames) {
     return p;
 }
 
+static s16 g_heard[2]; // the last frame mixed: left, right
 static void audio_step(int grains) {
     static s16 out[2 * 512];
     for (int i = 0; i < grains; i++) {
         while (osk_audio_pump_io()) {
         }
         osk_audio_render(out, 512);
+        g_heard[0] = out[2 * 511], g_heard[1] = out[2 * 511 + 1];
     }
+}
+
+static f32 g_head[3]; // where the speaker's head is
+static int test_head(void *, u32, f32 pos[3]) {
+    std::memcpy(pos, g_head, sizeof g_head);
+    return 1;
 }
 
 int main() {
@@ -522,6 +530,45 @@ int main() {
         OskDialogueStats ds;
         osk_dialogue_stats(&ds);
         CHECK(ds.timed_by_clip >= 1 && ds.voices_started == 1);
+        osk_dialogue_end();
+        osk_dialogue_shutdown();
+        osk_audio_shutdown();
+        std::remove(vp.c_str());
+    }
+
+    // A voice goes with its speaker: in front of the listener when the line begins, then on the left, then on the right.
+    {
+        const char *tmp = std::getenv("TMPDIR");
+        std::string vp = std::string(tmp ? tmp : ".") + "/osk_dialogue_follow_test.osk";
+        const char *hello = "sound/voice/q.esm/malenord/testdialoguequest_testhello_00000b60_1.fuz";
+        std::vector<u8> snd = silent_sound(22050, 132300);
+        for (size_t at = sizeof(OskSoundHeader); at < snd.size(); at += OSK_SOUND_BLOCK_BYTES) snd[at + 1] = 0x20; // a constant level
+        osk::PakWriter w;
+        CHECK(w.open(vp) && w.add(osk_path_key(hello), OSK_ASSET_SOUND, snd.data(), snd.size(), hello) && w.finish());
+        OskAudioConfig ac = {};
+        ac.memory_bytes = 2u << 20;
+        CHECK(osk_audio_init(&ac) == OSK_OK && osk_audio_mount(vp.c_str()) == OSK_OK);
+        OskAudioListener l = {};
+        l.forward[1] = 1.f;
+        l.up[2] = 1.f;
+        osk_audio_update(&l);
+        osk_dialogue_default_config(&dc);
+        dc.actor_head = test_head;
+        CHECK(osk_dialogue_init(qs, &dc) == OSK_OK);
+        auto hear = [&](f32 x, f32 y) {
+            g_head[0] = x, g_head[1] = y;
+            osk_dialogue_update(1.f / 60.f, nullptr);
+            osk_audio_update(&l);
+            audio_step(3);
+        };
+        g_head[0] = 0.f, g_head[1] = 140.f, g_head[2] = 0.f;
+        CHECK(osk_dialogue_begin(ACHR_A) == 1);
+        hear(0.f, 140.f);
+        CHECK(g_heard[0] > 1000 && std::abs(g_heard[0] - g_heard[1]) < 20);
+        hear(-140.f, 0.f);
+        CHECK(g_heard[0] > 1000 && g_heard[1] < g_heard[0] / 10);
+        hear(140.f, 0.f);
+        CHECK(g_heard[1] > 1000 && g_heard[0] < g_heard[1] / 10);
         osk_dialogue_end();
         osk_dialogue_shutdown();
         osk_audio_shutdown();

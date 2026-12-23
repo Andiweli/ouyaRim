@@ -79,6 +79,7 @@ static struct {
     /* issue #4: a shout's words (VoicePowers): the topics by OSK_SHOUT_* (DIAL rows, -1 none) and the shouts under way */
     s32 vp_row[4];
     struct { u32 speaker, shout; f32 left; u8 out; } shouting[4]; /* out: let out (kept for a moment: no second release) */
+    struct { OskVoice voice; u32 speaker; f32 up; } heard[16]; /* voices under way: each stays with its speaker */
     /* Q3: listener for scene lines */
     int have_listener;
     f32 listener[3];
@@ -408,6 +409,36 @@ static void speaker_pos(u32 ref, f32 pos[3]) {
     osk_quest_ref_position(D.qs, ref, pos, &w, &c);
 }
 
+static int actor_voice_pos(u32 ref, f32 up, f32 pos[3]) {
+    if (D.cfg.actor_head && D.cfg.actor_head(D.cfg.user, ref, pos)) return 1;
+    if (!D.cfg.actor_position || !D.cfg.actor_position(D.cfg.user, ref, pos)) return 0;
+    pos[2] += up;
+    return 1;
+}
+static void voice_pos(u32 ref, f32 up, f32 pos[3]) {
+    if (actor_voice_pos(ref, up, pos)) return;
+    speaker_pos(ref, pos);
+    pos[2] += up;
+}
+/* A voice is started where its speaker stands; from then on it has to go with them. Left behind, somebody who speaks while
+ * walking, or on a moving cart beside the player, was heard from where the line had begun. */
+static void voice_follow(OskVoice v, u32 speaker, f32 up) {
+    u32 at = 0;
+    if (!v || !speaker) return;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(D.heard); i++)
+        if (!D.heard[i].voice) { at = i; break; }
+    D.heard[at].voice = v, D.heard[at].speaker = speaker, D.heard[at].up = up;
+}
+static void voices_update(void) {
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(D.heard); i++) {
+        if (!D.heard[i].voice) continue;
+        const int vs = osk_audio_voice_state(D.heard[i].voice);
+        if (vs != OSK_VOICE_PENDING && vs != OSK_VOICE_PLAYING) { D.heard[i].voice = 0; continue; }
+        f32 pos[3]; /* (one that is unloaded in mid-line keeps its last place) */
+        if (actor_voice_pos(D.heard[i].speaker, D.heard[i].up, pos)) osk_audio_set_position(D.heard[i].voice, pos);
+    }
+}
+
 static f32 text_seconds(const char *t) {
     f32 s = (f32)strlen(t) / (D.cfg.chars_per_second > 0 ? D.cfg.chars_per_second : 14.f);
     return s < D.cfg.min_line_seconds ? D.cfg.min_line_seconds : s;
@@ -431,9 +462,9 @@ static OskVoice play_sound(u32 sound, u32 speaker) {
     const OskSoundDesc *d = D.cfg.use_audio ? osk_audio_find_desc(sound) : NULL;
     if (!d) return 0;
     f32 pos[3] = {0, 0, 0};
-    speaker_pos(speaker, pos);
-    pos[2] += 60.f;
+    voice_pos(speaker, 60.f, pos);
     const OskVoice v = osk_audio_play_desc(d, pos, 1.f);
+    voice_follow(v, speaker, 60.f);
     if (v) D.st.voiced_lines++;
     return v;
 }
@@ -470,9 +501,9 @@ static OskVoice play_voice(u32 info, u32 number, u32 speaker, u64 *key_out, int 
     memcpy(p.atten.curve, kSpeech, sizeof kSpeech);
     p.reverb_send_enc = 20 + 1;
     own_model(info, &p);
-    speaker_pos(speaker, p.pos);
-    p.pos[2] += 110.f; /* head height */
+    voice_pos(speaker, 110.f, p.pos);
     OskVoice v = osk_audio_play(key, &p);
+    voice_follow(v, speaker, 110.f);
     if (v) D.st.voiced_lines++;
     else D.st.voice_missing++;
     f32 clip = osk_audio_clip_duration_cached(key);
@@ -528,9 +559,9 @@ static OskVoice shout_say(int k, u32 speaker, u32 shout) {
     memcpy(p.atten.curve, kLinear, sizeof kLinear);
     p.reverb_send_enc = 0 + 1; /* (that model has no NAM1: nothing goes to the room) */
     own_model(info, &p);
-    speaker_pos(speaker, p.pos);
-    p.pos[2] += 110.f;
+    voice_pos(speaker, 110.f, p.pos);
     const OskVoice v = osk_audio_play(key, &p);
+    voice_follow(v, speaker, 110.f);
     if (v) D.st.voiced_lines++;
     else D.st.voice_missing++;
     static u64 missed[8]; /* a missing one once (a dragon shouts every few seconds: 87 lines a fight) */
@@ -1128,6 +1159,7 @@ void osk_dialogue_update(f32 dt, const OskDialogueInput *in) {
     }
     speech_update(dt);
     shouts_update(dt);
+    voices_update();
     bark_look();
     if (D.state == ST_SAYING) {
         int vs = D.voice ? osk_audio_voice_state(D.voice) : OSK_VOICE_NONE;

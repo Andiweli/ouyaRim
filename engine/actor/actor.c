@@ -10744,6 +10744,13 @@ int osk_actors_position(u32 ref, f32 pos[3], f32 *heading) {
     return 1;
 }
 
+int osk_actors_head(u32 ref, f32 pos[3]) {
+    const Actor *a = ref ? find_actor(ref) : NULL;
+    if (!a) return 0;
+    head_pos(a, pos);
+    return 1;
+}
+
 static void talk_stop(Actor *a) {
     if (!a || !a->talking) return;
     a->talking = 0;
