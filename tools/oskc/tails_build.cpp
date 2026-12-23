@@ -104,7 +104,16 @@ int cmd_tails(const HkxBsa &bsa, const char *out, const std::vector<std::string>
             if (tail_read(bsa, f.path, pk, an, bd, &err)) names.insert(n);
             else std::printf("tails: %s left out: %s\n", n.c_str(), err.c_str());
         }
-        else if (starts(f.path, body_dir) && played.count(osk_path_key(f.path.c_str()))) bodies[osk_path_key(f.path.c_str())] = n;
+        else if (starts(f.path, body_dir) && played.count(osk_path_key(f.path.c_str())))
+            bodies[osk_path_key(f.path.c_str())] = f.path.find("/horse_rider/") != std::string::npos ? "horse_" + n : n;
+    }
+    for (auto &n : names) { // the rider's: getting on and off, and with a weapon out (clips of another archive)
+        if (!starts(n, "horse_")) continue;
+        const std::string rider = std::string(body_dir) + "horse_rider/", rest = n.substr(6);
+        for (const std::string &p : {rider + rest + ".hkx", rider + "patch/mc_1hm_" + rest + ".hkx"}) {
+            const u64 k = osk_path_key(p.c_str());
+            if (played.count(k)) bodies[k] = n;
+        }
     }
     std::map<std::string, u32> index;
     std::vector<std::string> order;
