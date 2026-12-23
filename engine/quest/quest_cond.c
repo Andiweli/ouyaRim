@@ -174,6 +174,28 @@ const u32 *osk_q_flst_entries(const OskQuestSys *qs, u32 list, u32 *count) {
     *count = fl ? fl->forms.count : 0;
     return fl ? (const u32 *)osk_rec_list(qs->t.flst, fl->forms, 1) : NULL;
 }
+int osk_q_is_flst(const OskQuestSys *qs, u32 form) { return qs->t.flst && form && osk_rec_find(qs->t.flst, form) != NULL; }
+/* idx-th form of the list, those a script added (AddForm) after its own; 0 past the end */
+u32 osk_q_flst_at(OskQuestSys *qs, u32 list, s32 idx) {
+    u32 n = 0;
+    const u32 *e = osk_q_flst_entries(qs, list, &n), *cnt;
+    if (idx < 0) return 0;
+    if (e && (u32)idx < n) return e[idx];
+    idx -= (s32)n;
+    cnt = osk_q_kv(qs, KV_FLSTIDX, list, 0, 0);
+    for (u32 i = 0, added = cnt ? *cnt : 0; i < added; i++) {
+        const u32 *f = osk_q_kv(qs, KV_FLSTIDX, list, i + 1, 0);
+        if (f && *f && idx-- == 0) return *f;
+    }
+    return 0;
+}
+/* how many of `item` `who` has; of a form list, all its items (Rare Gifts puts what is wanted into an empty one, Favor110) */
+s32 osk_q_list_count(OskQuestSys *qs, u32 who, u32 item) {
+    if (!osk_q_is_flst(qs, item)) return osk_q_item_count(qs, who, item);
+    s32 sum = 0;
+    for (u32 i = 0, f; (f = osk_q_flst_at(qs, item, (s32)i)) != 0; i++) sum += osk_q_item_count(qs, who, f);
+    return sum;
+}
 static int in_list_d(OskQuestSys *qs, u32 list, u32 form, u32 base, int depth) {
     u32 n = 0;
     const u32 *e = osk_q_flst_entries(qs, list, &n);
@@ -194,7 +216,7 @@ int osk_q_form_in_list(OskQuestSys *qs, u32 list, u32 form) {
     u32 base = osk_q_ref_base(qs, form);
     return in_list_d(qs, list, form, base != form ? base : 0, 0);
 }
-static int is_flst(const OskQuestSys *qs, u32 form) { return qs->t.flst && form && osk_rec_find(qs->t.flst, form) != NULL; }
+#define is_flst osk_q_is_flst
 
 int osk_q_race_has_keyword(const OskQuestSys *qs, u32 race, u32 kw) {
     const OskRecList *l = qs->t.rakw && race ? (const OskRecList *)osk_rec_find(qs->t.rakw, race) : NULL;
@@ -1044,10 +1066,9 @@ static int more_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     }
     case OSK_CF_LOC_ALIAS_HAS_KEYWORD: *v = (f32)location_has_keyword(qs, alias_of(qs, quest, p1), p2); return 1;
     case OSK_CF_GET_IN_CURRENT_LOC_FORM_LIST: {
-        u32 n = 0;
-        const u32 *e = osk_q_flst_entries(qs, p1, &n), loc = ref_location(qs, subj);
+        const u32 loc = ref_location(qs, subj);
         *v = 0.f;
-        for (u32 i = 0; e && i < n; i++) if (loc_is_or_child(qs, loc, e[i])) *v = 1.f;
+        for (u32 i = 0, f; (f = osk_q_flst_at(qs, p1, (s32)i)) != 0; i++) if (loc_is_or_child(qs, loc, f)) *v = 1.f;
         return 1;
     }
     case OSK_CF_IS_GUARD: *v = (f32)osk_quest_is_guard(qs, subj); return 1;
@@ -1350,15 +1371,7 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         return 1;
     }
     case OSK_CF_GET_DAY_OF_WEEK: *v = (f32)(((u32)qs->game_days + 1u) % 7u); return 1; /* new game: Morndas, 17 Last Seed */
-    case OSK_CF_GET_ITEM_COUNT: { /* I1: real inventory for the player; T-QUEST3: a FLST counts all its items */
-        u32 n = 0;
-        const u32 *e = osk_q_flst_entries(qs, p1, &n);
-        if (!e) { *v = (f32)osk_q_item_count(qs, subj, p1); return 1; }
-        s32 sum = 0;
-        for (u32 i = 0; i < n; i++) sum += osk_q_item_count(qs, subj, e[i]);
-        *v = (f32)sum;
-        return 1;
-    }
+    case OSK_CF_GET_ITEM_COUNT: *v = (f32)osk_q_list_count(qs, subj, p1); return 1; /* I1: real inventory for the player */
     case OSK_CF_IS_IN_LIST: /* T-QUEST3: the subject (or its base) is in the FLST */
         if (!qs->t.flst) return 0;
         *v = (f32)(subj && osk_q_form_in_list(qs, p1, subj));
@@ -1474,10 +1487,9 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     case OSK_CF_GET_IS_CURRENT_PACKAGE: *v = (f32)(subj && p1 && osk_quest_ai_current_package(qs, subj) == p1); return 1;
     case OSK_CF_GET_PLAYER_TEAMMATE: { const u32 *k = osk_q_kv(qs, KV_TEAMMATE, subj, 0, 0); *v = (f32)(k && *k); return 1; }
     case OSK_CF_GET_EQUIPPED: { /* T-QUEST8: an item, or any of a form list */
-        u32 n = 0;
-        const u32 *e = subj ? osk_q_flst_entries(qs, p1, &n) : NULL;
-        *v = subj && !e ? (f32)osk_q_is_equipped(qs, subj, p1) : 0.f;
-        for (u32 i = 0; e && i < n; i++) if (osk_q_is_equipped(qs, subj, e[i])) *v = 1.f;
+        const int list = osk_q_is_flst(qs, p1);
+        *v = subj && !list ? (f32)osk_q_is_equipped(qs, subj, p1) : 0.f;
+        for (u32 i = 0, f; subj && list && (f = osk_q_flst_at(qs, p1, (s32)i)) != 0; i++) if (osk_q_is_equipped(qs, subj, f)) *v = 1.f;
         return 1;
     }
     case OSK_CF_IS_IN_COMBAT: { /* T-QUEST8 */

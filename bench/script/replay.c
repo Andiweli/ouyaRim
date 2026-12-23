@@ -1468,18 +1468,16 @@ static int bot_fetch(OskQuestSys *qs, u32 q, s32 st) {
                 if (!cd || cd->func != 47 || !(cd->run_on == 1 || cd->run_on == 2) || (cd->op != OSK_COND_EQ && cd->op != 2 && cd->op != 3)) continue;
                 /* a form list ("any gift of these", Favor110GiftList): GetItemCount counts all of them; the bot gets the first
                  * one it could pick up somewhere */
-                u32 it = cd->param1, t = osk_q_fdir(qs, it), nl = 0;
-                const u32 *list = osk_q_flst_entries(qs, it, &nl);
-                s32 have = 0;
-                for (u32 e = 0; list && e < nl; e++) have += osk_q_item_count(qs, OSK_PLAYER_REF, list[e]);
-                for (u32 e = 0; list && e < nl; e++) {
-                    const u32 te = osk_q_fdir(qs, list[e]);
+                u32 it = cd->param1, t = osk_q_fdir(qs, it);
+                const u32 list = osk_q_is_flst(qs, it) ? it : 0;
+                const s32 have = osk_q_list_count(qs, OSK_PLAYER_REF, it);
+                for (u32 e = 0, f; list && (f = osk_q_flst_at(qs, list, (s32)e)) != 0; e++) {
+                    const u32 te = osk_q_fdir(qs, f);
                     if (te == OSK_FOURCC('I', 'N', 'G', 'R') || te == OSK_FOURCC('A', 'L', 'C', 'H') || te == OSK_FOURCC('M', 'I', 'S', 'C') || te == OSK_FOURCC('S', 'L', 'G', 'M')) {
-                        it = list[e], t = te;
+                        it = f, t = te;
                         break;
                     }
                 }
-                if (!list) have = osk_q_item_count(qs, OSK_PLAYER_REF, it);
                 const s32 need = (s32)cd->value.f + (cd->op == 2);
                 if (it == 0xF || need <= 0 || have >= need || need > 20 || (t != OSK_FOURCC('I', 'N', 'G', 'R') && t != OSK_FOURCC('A', 'L', 'C', 'H') &&
                     t != OSK_FOURCC('M', 'I', 'S', 'C') && t != OSK_FOURCC('S', 'L', 'G', 'M')) || osk_script_bindings_find(qs->bind, it)) continue;
@@ -2415,6 +2413,7 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
             const char *cause = osk_setter_cause(set[j]);
             u32 how = !strcmp(cause, "trigger") ? 1 : !strcmp(cause, "activate") || !strcmp(cause, "script function") ? 2 :
                       !strcmp(cause, "item") ? 3 : !strcmp(cause, "location") ? 4 : !strcmp(cause, "death") ? 5 : 0;
+            if (how == 2 && !strcmp(osk_setters_name(set[j]->func), "testfortrigger")) how = 0; /* (the events that call it are listed beside it) */
             if (!how && !strcmp(cause, "animation") && set[j]->form_kind == OSK_SCR_BK_REFR) how = 2; /* T-QUEST8: used, it waits for its animation (DA07) */
             if (!how && !strcmp(osk_setters_name(set[j]->func), "ondestructionstagechanged") && set[j]->form_kind != OSK_SCR_BK_OTHER)
                 how = 8; /* something to break (Arvel's web, MS13 35): hit it */

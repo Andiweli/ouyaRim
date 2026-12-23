@@ -4,7 +4,7 @@ Written by `scripts/side_quests.py` (osk-sim, the whole game code on the compute
 *finished*: from its own start to its end. *finished, helped*: the same, but he could not do one thing himself (press a thing he never had
 under the crosshair, get through to somebody, find the way on foot), so it was done for him; that is not counted as finished.
 
-**161 of 385 finish by themselves**, 52 with a hand, 52 stop on the way, 111 do not begin, 4 not played yet.
+**160 of 385 finish by themselves**, 52 with a hand, 52 stop on the way, 109 do not begin, 4 not played yet.
 
 ## Companions: 17 of 25
 
@@ -263,13 +263,13 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | dunValthumeQST | finished | 3 5 10 15 40 50 60 |  |
 | dunVolunruudQST | finished, helped | 10 13 20 30 100 | set down behind the door 372 units on: no way there on foot |
 
-## Civil War: 5 of 22
+## Civil War: 4 of 22
 
 | quest | state | stages | reason |
 |---|---|---|---|
-| CW01A | stuck | 1 | stage 1, running: 2400 s without a new stage, at (-95349 93436 -10215) cell 00000000 world 0000003c; open: 1 |
+| CW01A | finished | 1 100 160 200 |  |
 | CW01B | finished | 1 100 160 200 |  |
-| CW02A | not begun |  |  |
+| CW02A | stuck | 10 20 30 40 42 43 50 60 63 78 100 102 103 105 150 160 162 171 174 175 178 | stage 178, running: 2400 s without a new stage, at (565 1329 -511) cell 0002954c world 0000003c; open: 40 |
 | CW02B | finished, helped | 10 20 30 40 42 50 60 61 62 63 65 78 100 102 103 105 150 160 162 171 174 175 178 180 220 | set down behind the door 6390 units on: no way there on foot |
 | CW03 | not begun |  |  |
 | CWCampaignObj | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
@@ -278,17 +278,17 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | CWMission03 | not begun |  |  |
 | CWMission04 | not begun |  | stage 0, not running: no way on, at (80 2716 -16) cell 000165a3 world 0001a26f |
 | CWMission07 | not begun |  | stage 0, not running: no way on, at (-174 2039 -79) cell 000165a3 world 0001a26f |
-| CWObj | not begun |  | stage 0, running: no way on, at (80520 -87684 11000) cell 00000000 world 0000003c |
+| CWObj | not begun |  | stage 0, running: no way on, at (80772 -87769 10988) cell 00000000 world 0000003c |
 | CWResolution01 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | CWResolution02 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
-| CWSiegeAttackObj | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
-| CWSiegeDefendObj | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
-| CWSiegeObj | finished |  |  |
+| CWSiegeAttackObj | cut |  | nothing in the game's data starts it |
+| CWSiegeDefendObj | cut |  | nothing in the game's data starts it |
+| CWSiegeObj | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | CW00A | finished | 1 10 20 |  |
 | CW00B | finished | 10 15 20 |  |
 | CW01AOutfitImperial | not begun |  |  |
-| CWMiscObj | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
-| CWPostWhiterunObj | finished |  |  |
+| CWMiscObj | cut |  | nothing in the game's data starts it |
+| CWPostWhiterunObj | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 
 ## Freeform and favors: 49 of 110
 

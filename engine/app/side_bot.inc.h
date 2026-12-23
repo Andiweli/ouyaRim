@@ -35,6 +35,7 @@ static void side_barred(u32 door) {
 static int side_choice(OskQuestSys *qs, const OskDialogueView *v) {
     const int c = osk_side_brain->choice(qs, SIDE.quest, v);
     if (SIDE.have && SIDE.g.how == OSK_SIDE_TALK && v->speaker == SIDE.g.ref) SIDE.talked = 1, SIDE.said |= c >= 0;
+    if (SIDE.have && SIDE.g.how == OSK_SIDE_USE && v->speaker == SIDE.g.ref) SIDE.used = 1; /* (a person used is a person spoken to) */
     return c;
 }
 /* 1: the run is over: every quest of the line is, or there is no way on in one of them */

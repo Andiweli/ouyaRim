@@ -30,10 +30,10 @@ LINES = {  # quests that follow each other (the rest are played one by one)
     "hold_haafingar": ("", "SolitudeFreeform01 SolitudeFreeform02 SolitudeFreeform03 SolitudeFreeform04 SolitudeFreeform06 SolitudeFreeform07 FreeformDragonBridge01 Favor104 Favor109 Favor252"),
     "hold_whiterun": ("", "FreeformWhiterunQuest01 FreeformWhiterunQuest02 FreeformWhiterunQuest03 FreeformWhiterunQuest04 FreeformWhiterunQuest05 FreeformRiverwood01 RoriksteadFreeform Favor253"),
     "hold_eastmarch": ("", "FreeformWindhelmA FreeformSalviusFarmA Favor019 Favor013 Favor204 FreeformShipsWindhelm FreeformKynesgroveA Favor254"),
-    "hold_hjaalmarch": ("", "FreeformMorthalB FreeformStonehillsA MS14 Favor001 Favor110 Favor255"),
+    "hold_hjaalmarch": ("", "FreeformMorthalB FreeformStonehillsA MS14 Favor001 Favor255"),
     "hold_pale": ("", "FreeformShipsDawnstar Favor153 Favor205 DA16 Favor256"),
     "hold_winterhold": ("", "FreeformWinterholdA Favor158 Favor018 Favor257"),
-    "hold_falkreath": ("", "Favor154 FreeformFalkreathQuest03 FreeformFalkreathQuest03B FreeformFalkreathQuest01 Favor258"),
+    "hold_falkreath": ("", "Favor110 Favor154 FreeformFalkreathQuest01 FreeformFalkreathQuest03 FreeformFalkreathQuest03B Favor258"),
     "stormcloak": ("Civil War", "CW00B CW01B CW02B CWMission04"),
 }
 

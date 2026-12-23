@@ -60,6 +60,7 @@ static u32 sref(OskQuestSys *qs, const OskScriptCall *c) {
  * state): (list, 0) count, (list, i + 1) i-th added form, (list, form) membership. Papyrus order: GetAt indexes the
  * static entries first, then the added ones. */
 static u32 fl_added(OskQuestSys *qs, u32 list) { const u32 *k = osk_q_kv(qs, KV_FLSTIDX, list, 0, 0); return k ? *k : 0; }
+#define fl_at osk_q_flst_at
 static int fl_has(OskScriptCall *c, void *u) { return ret_b(c, osk_q_form_in_list(QS(u), self_form(c), aform(c, 0))); }
 static int fl_size(OskScriptCall *c, void *u) {
     u32 n = 0;
@@ -70,19 +71,6 @@ static int fl_size(OskScriptCall *c, void *u) {
         live += f && *f;
     }
     return ret_i(c, (s32)(n + live));
-}
-static u32 fl_at(OskQuestSys *qs, u32 list, s32 idx) {
-    u32 n = 0;
-    const u32 *e = osk_q_flst_entries(qs, list, &n);
-    if (idx < 0) return 0;
-    if ((u32)idx < n) return e[idx];
-    idx -= (s32)n;
-    u32 added = fl_added(qs, list);
-    for (u32 i = 0; i < added; i++) {
-        const u32 *f = osk_q_kv(qs, KV_FLSTIDX, list, i + 1, 0);
-        if (f && *f && idx-- == 0) return *f;
-    }
-    return 0;
 }
 static int fl_get_at(OskScriptCall *c, void *u) { return ret_o(c, fl_at(QS(u), self_form(c), ai(c, 0, 0))); }
 static int fl_find(OskScriptCall *c, void *u) {
@@ -739,14 +727,13 @@ static int r_remove_item(OskScriptCall *c, void *u) {
     u32 self = sref(qs, c), item = aform(c, 0);
     s32 n = ai(c, 1, 1), have = osk_q_item_count(qs, self, item);
     const u32 other_c = c->argc > 3 && c->args[3].type == OSK_SCR_T_OBJECT ? c->args[3].v.u : 0;
-    u32 ln = 0;
-    const u32 *e = osk_q_flst_entries(qs, item, &ln); /* a form list: each of its items */
-    for (u32 i = 0; e && i < ln; i++) {
-        const s32 has = osk_q_item_count(qs, self, e[i]), m = n < has ? n : has;
-        if (m > 0 && other_c) osk_q_item_move(qs, e[i], m, self, other_c);
-        else if (m > 0) osk_q_item_add(qs, self, e[i], -m);
+    const int list = osk_q_is_flst(qs, item); /* a form list: each of its items */
+    for (u32 i = 0, f; list && (f = osk_q_flst_at(qs, item, (s32)i)) != 0; i++) {
+        const s32 has = osk_q_item_count(qs, self, f), m = n < has ? n : has;
+        if (m > 0 && other_c) osk_q_item_move(qs, f, m, self, other_c);
+        else if (m > 0) osk_q_item_add(qs, self, f, -m);
     }
-    if (e) return done(c);
+    if (list) return done(c);
     if (n > have && qs->itf.count && qs->itf.count(qs->itf.user, self, item) >= 0) n = have; /* real inventories never go negative */
     if (other_c && n > 0) osk_q_item_move(qs, item, n, self, other_c); /* akOtherContainer */
     else if (n > 0) {
@@ -819,14 +806,7 @@ static int r_remove_all_items(OskScriptCall *c, void *u) {
 }
 static int r_item_count(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
-    u32 item = aform(c, 0), n = 0;
-    const u32 *e = osk_q_flst_entries(qs, item, &n); /* T-QUEST3: GetItemCount(FormList) sums its items */
-    if (e) {
-        s32 sum = 0;
-        for (u32 i = 0; i < n; i++) sum += osk_q_item_count(qs, sref(qs, c), e[i]);
-        return ret_i(c, sum);
-    }
-    return ret_i(c, osk_q_item_count(qs, sref(qs, c), item));
+    return ret_i(c, osk_q_list_count(qs, sref(qs, c), aform(c, 0))); /* T-QUEST3: GetItemCount(FormList) sums its items */
 }
 
 /* ---------------------------------------------------------------- Actor */

@@ -616,18 +616,14 @@ void osk_q_anim_waiters(OskQuestSys *qs, u32 sender, const char *name) {
 
 /* ---- Game.FindClosest* / FindRandom*: references in the player's space (loaded area) ---- */
 enum { FIND_ACTOR = 0, FIND_BASE = 1, FIND_LIST = 2 };
-static int find_match(OskQuestSys *qs, u32 ref, int what, u32 form, const u32 *list, u32 nlist) {
+static int find_match(OskQuestSys *qs, u32 ref, int what, u32 form) {
     if (!ref || osk_quest_ref_disabled(qs, ref)) return 0;
     if (what == FIND_ACTOR) return ref == OSK_PLAYER_REF || osk_q_form_type(qs, ref) == OSK_FOURCC('A', 'C', 'H', 'R');
     const u32 base = osk_q_ref_base(qs, ref);
-    if (what == FIND_BASE) return base == form;
-    for (u32 i = 0; i < nlist; i++) if (list[i] == base) return 1;
-    return 0;
+    return what == FIND_BASE ? base == form : osk_q_form_in_list(qs, form, base);
 }
 static u32 find_ref(OskQuestSys *qs, int what, u32 form, const f32 at[3], f32 radius, int random) {
-    u32 nlist = 0;
-    const u32 *list = what == FIND_LIST ? osk_q_flst_entries(qs, form, &nlist) : NULL;
-    if (what == FIND_LIST && !list) return 0;
+    if (what == FIND_LIST && !osk_q_is_flst(qs, form)) return 0;
     u32 best = 0, seen = 0;
     f32 best_d2 = radius * radius;
     const u32 world = qs->player_world, cell = qs->player_cell;
@@ -635,7 +631,7 @@ static u32 find_ref(OskQuestSys *qs, int what, u32 form, const f32 at[3], f32 ra
     do {                                                                                                           \
         f32 p_[3];                                                                                                 \
         u32 w_ = 0, c_ = 0;                                                                                        \
-        if (!find_match(qs, (ref), what, form, list, nlist) || !osk_q_ref_loc(qs, (ref), p_, NULL, &w_, &c_)) break; \
+        if (!find_match(qs, (ref), what, form) || !osk_q_ref_loc(qs, (ref), p_, NULL, &w_, &c_)) break; \
         if (c_ != cell || (!c_ && w_ != world)) break;                                                             \
         const f32 dx_ = p_[0] - at[0], dy_ = p_[1] - at[1], dz_ = p_[2] - at[2], d2_ = dx_ * dx_ + dy_ * dy_ + dz_ * dz_; \
         if (d2_ > radius * radius) break;                                                                          \

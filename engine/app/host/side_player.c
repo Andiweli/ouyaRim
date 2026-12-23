@@ -201,6 +201,36 @@ static void sp_vars(OskQuestSys *qs) {
         OSK_LOGI("side: var %s.%s = %s type %d %d (%08x) %g", b, dot + 1, ok ? "" : "none", (int)v.type, (int)v.v.i, (unsigned)v.v.i, (double)v.v.f);
     }
 }
+/* A line of the quest is for the player's friends only (the Jarl of Falkreath has "more work" for one who has done him a
+ * favour, Favor154): the errand the same person has besides, which makes him one. 0 = none. */
+static u32 sp_friend(OskQuestSys *qs, u32 q, u32 *of) {
+    const OskRecQust *r = &qs->qrows[osk_q_index(qs, q)];
+    const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.info;
+    const OskRecInfo *in = (const OskRecInfo *)((const u8 *)h + h->rows_offset);
+    for (u32 i = 0; i < h->count; i++) {
+        const OskRecDial *dl = (const OskRecDial *)osk_rec_find(qs->t.dial, in[i].topic);
+        if (!dl || dl->quest != q) continue;
+        for (u32 k = 0; k < r->aliases.count; k++) {
+            const u32 who = qs->alias_fill[r->aliases.first + k];
+            int rank = 0, other = 0;
+            if (!who || who == OSK_PLAYER_REF || !bot_is_actor(qs, who) || osk_q_ref_dead(qs, who)) continue;
+            const OskCondCtx ctx = {q, who, OSK_PLAYER_REF, NULL, who, 1};
+            for (u32 c = 0; c < in[i].cond.count && !other; c++) {
+                const OskRecCond *cd = osk_quest_cond_at(qs, in[i].cond.first + c);
+                if (!cd || osk_quest_cond_eval(qs, (OskRecCondRef){in[i].cond.first + c, 1}, &ctx)) continue;
+                if (cd->func == OSK_CF_GET_RELATIONSHIP_RANK && cd->value.f > 0.f) rank = 1;
+                else other = 1;
+            }
+            for (u32 j = 0; rank && !other && j < qs->nquest; j++) {
+                const u32 f = qs->qkeys[j];
+                if (f == q || f == SP.tq || !qs->qrows[j].objectives.count || !osk_quest_is_running(qs, f) || dep_skipped(f)) continue;
+                for (u32 a = 0; a < qs->qrows[j].aliases.count; a++)
+                    if (qs->alias_fill[qs->qrows[j].aliases.first + a] == who) { *of = who; return f; }
+            }
+        }
+    }
+    return 0;
+}
 /* who to talk to: one with a line towards the next stage, then one with a line of the quest not heard yet */
 static u32 sp_person(OskQuestSys *qs, u32 q) {
     const int qi = osk_q_index(qs, q);
@@ -599,6 +629,16 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
         OSK_LOGI("side: %s has not begun: the job he has first, %s", osk_quest_edid(qs, q), osk_quest_edid(qs, job));
         SP.wq = job, SP.wst = osk_quest_get_stage(qs, job), SP.want = 0;
         if (g_ndep_skip < 32) g_dep_skip[g_ndep_skip++] = job;
+        sp_new_stage();
+        g->how = OSK_SIDE_DID;
+        return;
+    }
+    u32 of = 0;
+    const u32 favour = SP.wq == SP.tq && osk_quest_is_running(qs, q) ? sp_friend(qs, q, &of) : 0;
+    if (favour) {
+        OSK_LOGI("side: %s is for friends of %08x %s: %s first", osk_quest_edid(qs, q), (unsigned)of, osk_quest_ref_name(qs, of), osk_quest_edid(qs, favour));
+        SP.wq = favour, SP.wst = osk_quest_get_stage(qs, favour), SP.want = 0;
+        if (g_ndep_skip < 32) g_dep_skip[g_ndep_skip++] = favour;
         sp_new_stage();
         g->how = OSK_SIDE_DID;
         return;

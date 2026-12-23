@@ -271,11 +271,11 @@ static void item_moved_events(OskQuestSys *qs, u32 ref, u32 base, s32 count, u32
 void osk_q_item_move(OskQuestSys *qs, u32 item, s32 count, u32 from, u32 to) {
     u32 ref = osk_q_is_objref(qs, item) ? item : 0;
     if (!ref && !from && to && item) { /* AddItem: a form list gives each of its items, a levelled list what it rolls */
-        u32 n = 0, form[ROLL_MAX];
+        u32 form[ROLL_MAX];
         s32 many[ROLL_MAX];
-        const u32 *e = osk_q_flst_entries(qs, item, &n);
-        for (u32 i = 0; e && i < n; i++) if (e[i] != item) osk_q_item_move(qs, e[i], count, 0, to);
-        if (e) return;
+        const int list = osk_q_is_flst(qs, item);
+        for (u32 i = 0, f; list && (f = osk_q_flst_at(qs, item, (s32)i)) != 0; i++) if (f != item) osk_q_item_move(qs, f, count, 0, to);
+        if (list) return;
         const int k = qs->itf.roll ? qs->itf.roll(qs->itf.user, item, count, form, many, ROLL_MAX) : -1;
         for (int i = 0; i < k; i++) osk_q_item_move(qs, form[i], many[i], 0, to);
         if (k >= 0) return;
