@@ -15717,6 +15717,11 @@ static void bot_frame(f32 dt) {
     if (side_on() && !s_bot_jump && leapt < 0.f && A.player.grounded && A.col) { /* he runs; at a brink and before a sharp turn he walks */
         const f32 l = fmaxf(hypotf(dx, dy), 1.f);
         if (bot_brink(atan2f(dx, dy))) QG.walk = 1;
+        const f32 off = hypotf(BOT.t.pos[0] - A.player.pos[0], BOT.t.pos[1] - A.player.pos[1]);
+        if (BOT.n <= 1 && off < 120.f) QG.walk = 1;
+        /* a marker he is to stand on: there he stands (he ran to and fro over it, and away: Tolfdir's lesson, MG01 50) */
+        if (!BOT.t.door && !SIDE.have && off < (BOT.stuck_t > 0.f ? 100.f : 35.f) && fabsf(BOT.t.pos[2] - A.player.pos[2]) < 70.f && (!osk_quest_ref_base(osk_quest_app_sys(), BOT.t.alias_ref) || osk_quest_ref_base(osk_quest_app_sys(), BOT.t.alias_ref) == 0x34u || osk_quest_ref_base(osk_quest_app_sys(), BOT.t.alias_ref) == 0x3Bu)) /* (an XMarker) */
+            QG.walk = 0, BOT.out_t = 0.f, BOT.stuck_t = fminf(BOT.stuck_t, 1.f); /* (or beside it, when somebody stands there) */
         if (BOT.n > 1 && l < 140.f) {
             const f32 tx = BOT.pts[1][0] - BOT.pts[0][0], ty = BOT.pts[1][1] - BOT.pts[0][1];
             if ((tx * dx + ty * dy) < 0.6f * l * hypotf(tx, ty)) QG.walk = 1;
