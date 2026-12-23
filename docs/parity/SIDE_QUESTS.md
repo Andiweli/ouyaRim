@@ -14,7 +14,7 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. From one place to another he goes as by fast travel, whether he has been there or not. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**331 of 365 are played to the end**, 19 more with a hand, 15 are not; 20 are cut.
+**333 of 365 are played to the end**, 20 more with a hand, 12 are not; 20 are cut.
 
 ## Companions: 20 of 22
 
@@ -102,12 +102,12 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TG02 | yes | 200 |  |
 | TG03 | yes | 200 |  |
 | TG04 | yes | 200 |  |
-| TG05 | helped | 200 | helped in a fight: 00020a54 out of his reach 25 s, killed |
+| TG05 | helped | 200 | taken to the spot 0005622b, 72 away: no way there on foot |
 | TG06 | yes | 200 |  |
-| TG07 | helped | 200 | set down behind the door 333 units on: no way there on foot |
+| TG07 | helped | 200 | set down behind the door 227 units on: no way there on foot |
 | TG08A | yes | 200 |  |
 | TG08B | yes | 200 |  |
-| TG09 | helped | 200 | set down behind the door 426 units on: no way there on foot |
+| TG09 | helped | 200 | set down behind the door 504 units on: no way there on foot |
 | TGBan | yes | 200 |  |
 | TGCrown | no | 20 | stage 20, running: 2400 s without a new stage, at (2123 1630 -810) cell 000152c0 world 0000003c; open objective: 5 "Become a full member of the Thieves Guild"; 20 "Recover the Stones of Barenziah  (16/24)" |
 | TGLeadership | yes | 200 |  |
@@ -123,7 +123,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TGTQ03 | yes | 200 |  |
 | TGTQ04 | yes | 200 |  |
 
-## Dark Brotherhood: 37 of 37
+## Dark Brotherhood: 34 of 37
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -137,9 +137,9 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DB05 | yes | 255 |  |
 | DB06 | yes | 255 |  |
 | DB07 | yes | 255 |  |
-| DB08 | yes | 255 |  |
+| DB08 | helped | 255 | helped in a fight: 00038c6f out of his reach 25 s, killed |
 | DB09 | yes | 255 |  |
-| DB10 | yes | 255 |  |
+| DB10 | helped | 255 | helped in a fight: fight with 0004d6cf over 300 s, beaten down to 10% health |
 | DB11 | yes | 200 |  |
 | DBDestroy | yes | 200 |  |
 | DBEviction | yes | 200 |  |
@@ -154,7 +154,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DBSideContract08 | yes | 255 |  |
 | DBSideContract09 | yes | 255 |  |
 | DBSideContract10 | yes | 255 |  |
-| DBSideContract11 | yes | 255 |  |
+| DBSideContract11 | helped | 255 | helped in a fight: fight with 00019824 over 300 s, beaten down to 10% health |
 | DBSideContract12 | yes | 255 |  |
 | DBrecurring | yes | 200 |  |
 | DarkBrotherhoodSanctuaryRepair | yes | 200 |  |
@@ -175,7 +175,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DA01 | yes | 100 |  |
 | DA02 | yes | 50 |  |
 | DA03 | yes | 200 |  |
-| DA04 | helped | 200 | set down behind the door 1084 units on: no way there on foot |
+| DA04 | helped | 200 | set down behind the door 1080 units on: no way there on foot |
 | DA05 | yes | 200 |  |
 | DA06 | yes | 200 |  |
 | DA07 | yes | 100 |  |
@@ -197,7 +197,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DA15Rumor | yes | 20 |  |
 | Da13Intro | yes | 100 |  |
 
-## Holds and towns: 34 of 38
+## Holds and towns: 35 of 38
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -230,7 +230,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MS06 | yes | 250 |  |
 | MS07 | yes | 250 |  |
 | MS08 | yes | 200 |  |
-| MS09 | no | 255 | failed at stage 255 |
+| MS09 | yes | 200 |  |
 | MS10 | yes | 100 |  |
 | MS11 | yes | 250 |  |
 | MS11b | yes | 20 |  |
@@ -241,14 +241,14 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | NN01 | yes | 200 |  |
 | VC01 | no |  | did not begin: stage 0, running: no way on, at (-35451 65876 -13913) cell 00000000 world 0000003c |
 
-## Dungeons: 19 of 25
+## Dungeons: 20 of 25
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
-| dunAngarvundeQST | helped | 255 | set down behind the door 5670 units on: no way there on foot |
+| dunAngarvundeQST | helped | 255 | helped in a fight: 0009c1de out of his reach 25 s, killed |
 | dunAnsilvundQST | yes | 100 |  |
 | dunBlindCliffQST | yes | 100 |  |
-| dunFrostflowAbyssQST | helped | 100 | set down behind the door 3087 units on: no way there on foot |
+| dunFrostflowAbyssQST | helped | 100 | set down behind the door 2840 units on: no way there on foot |
 | dunFrostmereToggleQST | yes | 20 |  |
 | dunMistwatchQST | yes | 100 |  |
 | dunMossMotherQST | yes | 60 |  |
@@ -259,8 +259,8 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | dunSleepingTreeCampQST | yes | 4 |  |
 | dunSouthfringeQST | yes | 100 |  |
 | dunBleakFallsBarrowQST | yes | 92 |  |
-| dunForelhostQST | helped | 200 | set down behind the door 734 units on: no way there on foot |
-| dunGauldursonQST | helped | 255 | helped in a fight: 000ad794 out of his reach 25 s, killed |
+| dunForelhostQST | yes | 200 |  |
+| dunGauldursonQST | helped | 255 | carried to the puzzle's 00085dd9 |
 | dunHighGateRuinsQST | no | 150 | failed at stage 150 |
 | dunHillgrundsTombQST | yes | 200 |  |
 | dunNchuandZelQst | yes | 110 |  |
@@ -339,8 +339,8 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | FreeformFalkreathQuest03 | yes | 200 |  |
 | FreeformFalkreathQuest03B | yes | 200 |  |
 | FreeformHeartwoodMill | yes | 200 |  |
-| FreeformHighHrothgarA | helped | 20 | set down behind the door 12372 units on: no way there on foot |
-| FreeformIvarstead01 | helped | 200 | set down behind the door 423 units on: no way there on foot |
+| FreeformHighHrothgarA | helped | 20 | set down behind the door 12415 units on: no way there on foot |
+| FreeformIvarstead01 | helped | 200 | helped in a fight: 000721df out of his reach 25 s, killed |
 | FreeformIvarstead02 | yes | 200 |  |
 | FreeformIvarstead03 | yes | 200 |  |
 | FreeformIvarstead04 | yes | 200 |  |
@@ -415,11 +415,11 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TutorialBlacksmithing | yes |  |  |
 | TutorialEnchanting | cut | 100 | nothing in the game's data starts it |
 
-## Radiant and world events: 24 of 25
+## Radiant and world events: 25 of 25
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
-| BQ01 | helped | 200 | helped in a fight: 000bab9d out of his reach 25 s, killed |
+| BQ01 | yes | 200 |  |
 | BQ02 | yes | 200 |  |
 | BQ03 | yes | 200 |  |
 | BQ04 | yes | 200 |  |
@@ -445,13 +445,13 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | WIGamesTag | yes | 255 |  |
 | WIKill04 | yes |  |  |
 
-## Hidden helpers with a journal entry: 1 of 3
+## Hidden helpers with a journal entry: 3 of 3
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
 | DialogueFollower | cut |  | "... is waiting for you" is never shown: its script only ever takes the objective down (FollowerFollow), nothing puts it up |
 | DialogueTutorial | cut |  | nothing in the game's data sets another stage of it |
 | TG00ArrestMonitor | yes | 10 |  |
-| TG01ActorKillMonitor | no |  | did not begin: stage 0, not running: no way on, at (-27 -168 64) cell 00016bd9 world 00016bb4 |
+| TG01ActorKillMonitor | yes | 10 |  |
 | TG03ActorKillMonitor | cut |  | starts when Sabjorn or Mallus dies during TG03, and both are essential all through it |
-| TG04ActorKiIllMonitor | no |  | did not begin: stage 0, not running: no way on, at (-326 -1087 0) cell 00016a0e world 00037edf |
+| TG04ActorKiIllMonitor | yes | 10 |  |

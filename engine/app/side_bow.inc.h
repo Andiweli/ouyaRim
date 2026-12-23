@@ -21,10 +21,11 @@ static int bot_bow_start(u32 ref) {
     OSK_LOGI("side: no way to %08x: the bow %08x", (unsigned)ref, (unsigned)bow);
     return 1;
 }
+static u32 s_bow_even; /* near him, and no blow reaches: arrows for this one all the same (behind a ladder, BQ01) */
 static int bot_bow_near(void) { /* (one who stands before him is for the sword) */
     for (u32 i = 0; i < CB.cap_n; i++) {
         const OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
-        if (c && !(c->flags & OSK_CBT_F_DEAD) && (c->flags & OSK_CBT_F_HOSTILE) && !side_friend(CB.cap_ref[i]) && fabsf(CB.caps[i].feet[2] - A.player.pos[2]) < 90.f &&
+        if (c && CB.cap_ref[i] != s_bow_even && !(c->flags & OSK_CBT_F_DEAD) && (c->flags & OSK_CBT_F_HOSTILE) && !side_friend(CB.cap_ref[i]) && fabsf(CB.caps[i].feet[2] - A.player.pos[2]) < 90.f &&
             hypotf(CB.caps[i].feet[0] - A.player.pos[0], CB.caps[i].feet[1] - A.player.pos[1]) < 260.f) return 1;
     }
     return 0;

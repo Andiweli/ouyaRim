@@ -7252,7 +7252,9 @@ static int bot_wants_claw(void) {
 static u32 s_side_kill; /* the one a side quest wants dead (side_bot.inc.h) */
 static int bot_enemy(const OskCombatant *c, u32 ref) { return ((c->flags & OSK_CBT_F_HOSTILE) && !side_friend(ref)) || (ref && ref == s_side_kill) || (ref == 0x00039655u && bot_wants_claw()); }
 /* The test player has someone to fight. */
+static int s_mq_line;
 static u32 bot_foe(void) { /* the first hostile one near him, 0 if none */
+    if (s_mq_line && A.player.swimming) return 0; /* (no blow from the water: out of it first, Broken Oar's pier) */
     for (u32 i = 0; i < CB.cap_n; i++) {
         const OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
         const f32 dx = CB.caps[i].feet[0] - A.player.pos[0], dy = CB.caps[i].feet[1] - A.player.pos[1];
@@ -15141,10 +15143,22 @@ static void mq_frame(f32 dt) {
         if (!hc || holds != h_ref || s_bot_struck_t < 6.f) h_ref = holds, /* (he is busy with the one's helpers: Korvanjund's draugr) */
             h_hits = hc ? hc->hits_taken : 0u, h_t = 0.f;
         else if (hc->hits_taken != h_hits) h_hits = hc->hits_taken, h_t = 0.f;
-        else if ((h_t += dt) > 7.f && h_t - dt <= 7.f && s_mq_line && !s_bot_bow.ref && !s_side_kill && !osk_quest_brawls(qs, 0x14u) &&
+        else if ((h_t += dt) > 7.f && ((s_bow_even = h_t > 16.f ? holds : 0u), h_t - dt <= 7.f || (h_t > 16.f && h_t - dt <= 16.f)) && s_mq_line && !s_bot_bow.ref && !s_side_kill && !osk_quest_brawls(qs, 0x14u) &&
                  !(osk_quest_actor_protection(qs, holds) & (OSK_QACT_ESSENTIAL | OSK_QACT_PROTECTED)) && !bot_bow_near() && bot_bow_start(holds)) s_bot_bow.aside = 1; /* as a player would */
         else if (h_t > (s_bot_bow.aside ? 45.f : 25.f)) { /* (40 s: Alftand's two halls held 13 such, 900 s of the stage's 2400) */
             const u32 prot = qs ? osk_quest_actor_protection(qs, holds) : 0;
+            if (side_on() && holds != s_side_kill && holds != BOT.t.alias_ref && !osk_quest_brawls(qs, 0x14u)) { /* on he goes, until that one comes to him */
+                static u32 left[32], nleft; /* (left behind twice already and it holds him still: the help below) */
+                u32 times = 0;
+                for (u32 k = 0; k < OSK_ARRAY_COUNT(left); k++) times += left[k] == holds;
+                if (times < 2) {
+                    left[nleft++ % OSK_ARRAY_COUNT(left)] = holds, h_t = 0.f;
+                    s_auto_far |= 1u << (CB.auto_skip_n % 8);
+                    CB.auto_skip[CB.auto_skip_n++ % 8] = holds;
+                    OSK_LOGI("side: %08x out of his reach: left behind", (unsigned)holds);
+                    goto left_behind;
+                }
+            }
             MQ.assists++, h_t = 0.f;
             int was_beaten = 0;
             for (u32 k = 0; k < OSK_ARRAY_COUNT(s_mq_beaten.ref); k++) was_beaten |= s_mq_beaten.ref[k] == holds;
@@ -15173,6 +15187,7 @@ static void mq_frame(f32 dt) {
                 if (con_kill(NULL, holds)) quest_on_kill(holds, 0x14u);
             }
         }
+    left_behind:;
     }
     /* a bystander who cannot die and has been down once (Tonilia and Vex in the Ragged Flagon, caught by a blow meant for
      * a Thalmor soldier, MQ203 10: they got up again and again for 600 s and the run stood there): left alone soon. Not
