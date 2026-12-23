@@ -24,6 +24,7 @@ typedef struct OskSideGoal {
     int sleeping;
     f32 secs;           /* WAIT: he stands about that long instead */
     f32 from;           /* CAST: from as far away as this (what it is meant for lies behind something it hits) */
+    int pass;  /* one of many: passed over when no way is found to it */
     f32 pos[3];
     u32 world, cell;
     u8 more; /* a spell of several in a row (the nightmares of Pelagius are on a clock): the next step at once */

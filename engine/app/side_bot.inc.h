@@ -62,8 +62,26 @@ static int side_choice(OskQuestSys *qs, const OskDialogueView *v) {
 }
 /* 1: the run is over: every quest of the line is, or there is no way on in one of them */
 static void side_done(const char *how);
+static void side_counts(OskQuestSys *qs) { /* a stone more of the 24 is a step forward too (100 times at most) */
+    static u32 quest, seen, n;
+    static f32 next;
+    if (quest != SIDE.quest) quest = SIDE.quest, seen = n = 0, next = 0.f;
+    if (MQ.t < next && next < MQ.t + 11.f) return;
+    next = MQ.t + 10.f;
+    u32 h = 2166136261u;
+    for (u32 o = 0; o < 400u; o++) {
+        char say[96] = "";
+        const int st = osk_quest_objective_state(qs, SIDE.quest, o);
+        if (st <= 0 || !(st & OSK_QOBJ_DISPLAYED) || (st & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED))) continue;
+        osk_quest_objective_text(qs, SIDE.quest, o, say, sizeof say);
+        for (const char *c = say; *c; c++) h = (h ^ (u8)*c) * 16777619u;
+    }
+    if (h != seen && seen && n++ < 100u) MQ.since = 0.f;
+    seen = h;
+}
 static int side_end(OskQuestSys *qs, int over) {
     if (over) return 0;
+    side_counts(qs);
     if (!SIDE.over && MQ.since < 2400.f) return 0;
     OSK_LOGW("side: END %s stage %d running %d: %s, at (%.0f %.0f %.0f) cell %08x world %08x", osk_quest_edid(qs, SIDE.quest), osk_quest_get_stage(qs, SIDE.quest),
              osk_quest_is_running(qs, SIDE.quest), SIDE.over ? "no way on" : "2400 s without a new stage", (double)A.player.pos[0], (double)A.player.pos[1],
@@ -294,6 +312,8 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     SIDE.t += dt;
     static f32 used_t;
     used_t = SIDE.used && g->how == OSK_SIDE_USE ? used_t + dt : 0.f;
+    /* (a portal that has taken him elsewhere: not back in after it) */
+    if ((SIDE.used || SIDE.hit) && g->how == OSK_SIDE_USE && g->cell && !(DR.interior && DR.interior_cell == g->cell)) { side_done("used"); return; }
     if (used_t > (g->more ? 0.5f : 7.f)) { side_done("used"); return; } /* (from the press on, wherever he has got to since) */
     if (SIDE.barred) { SIDE.ok = 0; side_done("behind a door that wants a key"); return; }
     if (g->how == OSK_SIDE_WEAR) { /* (as the inventory menu does it) */

@@ -28,6 +28,8 @@
 #define COST_DOOR 5.0e5f    /* a door more, when there is no way on foot anyway: then distances mean little */
 #define COST_LOAD 8.0e3f    /* a door, else: of two ways about as long, the one with fewer (from Raldbthar to Markarth by its front door, not
                              * down through Blackreach and out at its far end) */
+#define KEEP_DOOR 2.0e3f    /* what another door of the same room must be better by, once he is on his way to one: distances are straight lines,
+                             * and in Black-Briar Lodge the stairs to either exit lead towards the other */
 #define NO_DOOR 0xFFFFu
 
 enum { N_SEEN = 1, N_DONE = 2, N_CHECKED = 4 /* locks and the like are in the cost */ };
@@ -328,6 +330,7 @@ int osk_q_route_avoid(u32 door) {
     return 1;
 }
 
+static u32 g_on_way; /* the door the marker showed last, from this space to that one */
 static int search(const OskQuestSys *qs, int ignore_locks, u32 tspace, u32 treg, u32 pspace, u32 preg, OskQuestTarget *t);
 
 int osk_q_route(const OskQuestSys *qs, int ignore_locks, OskQuestTarget *t) {
@@ -364,6 +367,7 @@ int osk_q_route(const OskQuestSys *qs, int ignore_locks, OskQuestTarget *t) {
             return w->found;
         }
     }
+    g_on_way = w && w->gen == gen && w->tspace == tspace && w->pspace == pspace && w->preg == preg ? w->t.door : 0;
     if (!w) w = &g_way[g_next++ % (sizeof g_way / sizeof g_way[0])];
     *w = (struct Way){t->alias_ref, tspace, pspace, treg, preg, gen, {t->pos[0], t->pos[1], t->pos[2]},
                       {qs->player_pos[0], qs->player_pos[1], qs->player_pos[2]}, 1, ignore_locks != 0, 0, {0}};
@@ -407,7 +411,7 @@ again:
         const u32 space = door_space(r), reg = R.nav[d]->stand;
         if (loops(space, reg, n->next, tspace, treg)) continue;
         if (space == pspace) {
-            const f32 c = n->cost + walk(qs->player_pos, preg, r->pos, reg);
+            const f32 c = n->cost + walk(qs->player_pos, preg, r->pos, reg) - (g_on_way == R.keys[d] ? KEEP_DOOR : 0.f);
             if (c < best) { best = c; first = d; }
         }
         doors_into(space, r->pos, reg, n->cost, d, pspace, per_door, best);

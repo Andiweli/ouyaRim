@@ -16,7 +16,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SIDE = os.path.expanduser("~/.opensk/side")
 START = os.path.expanduser("~/.opensk/saves/after_dragon_rising.sav")
 LINES = {  # quests that follow each other (the rest are played one by one)
-    "companions": ("Companions", "C00 C01 C02 C03 C04 C05 C06 C06PostQuest"),
+    "companions": ("Companions", "C00 C00VilkasTrainingQuest C01 C02 C03 C04 C05 C06 C06PostQuest"),
     "college": ("College", "MG01 MG02 MG03 MG04 MG05 mg06 MG07 MG08"),
     "thieves": ("Thieves Guild", "TG00 TG01 TG02 TG03 TG04 TG05 TG06 TG07 TG08A TG08B TG09"),
     "brotherhood": ("Dark Brotherhood", "DB01 DB02 DB02a DBSideContract01 DBSideContract02 DBSideContract03 DB03 DB04 DBSideContract04 DBSideContract05 "
@@ -42,6 +42,11 @@ LINES = {  # quests that follow each other (the rest are played one by one)
     # what goes on beside a guild's story, or against it: from a save of its line (STARTS)
     "maul": ("", "TG00MaulHandler TG00"), "arson": ("", "TG02B TG02"), "gulum": ("", "TG03SP TG03"), "fellglow": ("", "MG03_dunFellglowKeepQST MG03"),
     "arniel": ("", "MGRArniel01 MGRArniel02 MGRArniel03 MGRArniel04"), "urag": ("", "MGR20 MGR20B"), "sergius": ("", "MGR10 MGR11"),
+    # (small jobs until each of the four towns has its great one, and the ceremony after them)
+    "guild": ("", "TGTQ01 TGTQ02 TGTQ03 TGTQ04 TGFenceCaravan TGLeadership"),
+    # (two of the 24 stones lie in the Brotherhood's sanctuary and in the Embassy: who takes the first there is of them, goes to the party, and buys a house of the Jarl's)
+    "crown": ("", "DB01 DB02 TG00 TG01 TG02 TG03 TG04 MQ201 MS06Start MS06 SolitudeFreeform07 TGCrownMisc TGCrown"),
+    "butcher": ("", "MS11 MS11b"), "phial": ("", "MS12 MS12b"), "frostmere": ("", "dunFrostmereCryptQST dunFrostmereToggleQST"),
     # beside the main quest, from the saves scripts/mq_chapters.py keeps
     "embassy": ("", "MQ201 MQ201RecoverGearMISC"), "epilogue": ("", "MQ305 MQ306"), "blades": ("", "MQPaarthurnax FreeformSkyhavenTempleA FreeformSkyHavenTempleB FreeformSkyHavenTempleD"),
     "olava": ("", "DB06 DBOlavaReadingMiscObjective DBOlavaReadingTreasureObjective"),
@@ -51,8 +56,8 @@ LINES = {  # quests that follow each other (the rest are played one by one)
 
 # lines that do not begin at the general save
 STARTS = {"hold_winterhold": "college/MG04",  # (most of the people there he can help study at the College; from the Eye's burst on they say one thing only)
-          "arson": "thieves/TG02", "gulum": "thieves/TG03", "fellglow": "college/MG03", "arniel": "college/end", "urag": "college/end", "sergius": "college/end", "olava": "brotherhood/DB06", "torture": "brotherhood/end",
-          "embassy": "mq/1/MQ201", "epilogue": "mq/1/MQ305", "blades": "mq/1/MQ301"}
+          "arson": "thieves/TG02", "guild": "thieves/end", "gulum": "thieves/TG03", "fellglow": "college/MG03", "arniel": "college/end", "urag": "college/end", "sergius": "college/end", "olava": "brotherhood/DB06", "torture": "brotherhood/end",
+          "embassy": "mq/1/MQ201", "crown": "mq/1/MQ201", "phial": "mq/1/MQ205", "epilogue": "mq/1/MQ305", "blades": "mq/1/MQ301"}
 
 # What only a member can do starts from the save of his line: (its save, the quests' beginnings). First match wins.
 AFTER = [
@@ -60,14 +65,16 @@ AFTER = [
     ("companions/C04", "CR09"),
     ("CR13/end", "CR05 CR08 CR14"),  # (both twins cured: until then they ask for nothing but that)
     ("companions/C03", "CR02 CR04 CR06 CR08 CompanionsRadiantMiscObjective"),  # (no jobs while a quest of the story runs)
-    ("companions/end", "CR C00Vilkas CompanionsMisc DA02KillObj"),
+    ("companions/end", "CR CompanionsMisc DA02KillObj"),
     ("college/MG05", "MGR20 MGR01 MGR02 MGR1"),
     ("college/end", "MGR"),
     ("thieves/TG00_10", "TG00ArrestMonitor"),
     ("thieves/TG07_40", "FreeformValdDebt"),
+    ("thieves/TG01", "TG01ActorKillMonitor"),
     ("mq/1/MQ201", "FreeformHighHrothgarA"),
-    ("thieves/TG04", "TGRBE TGRDU TGRFO TGRGF TGRHC TGRNT TGRSL TGTQ TG04 TGLarceny TGCrown"),
-    ("thieves/end", "TGFence TGLeadership TGBan"),
+    ("mq/1/MQ206", "NN01"),  # (Blackreach is open)
+    ("thieves/TG04", "TGRBE TGRDU TGRFO TGRGF TGRHC TGRNT TGRSL TG04 TGLarceny"),
+    ("thieves/end", "TGBan"),
     ("brotherhood/end", "DBRecurring DBrecurring"),
     ("brotherhood/DB02", "DBDestroy"),
     ("brotherhood/DB04", "DBEviction"),
@@ -93,7 +100,7 @@ SETUP.update({"WICastMagic02": ";player.setav Magicka 600", "WIChangeLocation03"
               "WIChangeLocation04": ";player.advskill Restoration 60000;player.setav Magicka 600;player.addspell 211f0"})
 
 
-FRAMES = {"DA04": 2, "DA15": 2, "MGRitual01": 2}  # a long way: that many times --frames
+FRAMES = {"TGLarceny": 2, "DA04": 2, "DA15": 2, "MGRitual01": 2}  # a long way: that many times --frames
 ROUNDS = {"CR13": 2}  # played more than once, and its last save kept for others
 
 
@@ -111,6 +118,7 @@ def start_of(q):
 
 # Not to be had in the original either: what in its data says so. They count neither as played nor as missing.
 CUT = {  # (what the game itself can tell, that nothing starts a quest, the test player says: "side: CUT")
+    "TG03ActorKillMonitor": "starts when Sabjorn or Mallus dies during TG03, and both are essential all through it",
     "CR03": "nothing starts it: no node of the story manager, no script, no dialogue",
     "DialogueFollower": "\"... is waiting for you\" is never shown: its script only ever takes the objective down (FollowerFollow), nothing puts it up",
     "FreeformWinterholdA": "Birna's jar, which its last stage asks for, lies only in the developers' own container",

@@ -151,6 +151,7 @@ static int sp_give_up(OskQuestSys *qs) {
     return more;
 }
 static int sp_done(OskQuestSys *qs, u32 q) { return SP.nline && !SP.tq /* its last words are heard out */ && (sp_left(q) || (SP.nline == 1 ? sp_line_over(qs, q) : sp_over(qs, q))); }
+static struct { u32 job, n; int begun; } g_small; /* a small job on the way to a great one: Vex's and Delvin's, again and again */
 static u32 sp_quest(OskQuestSys *qs, const u32 *line, u32 n) {
     sp_watch(qs);
     u32 tq = 0;
@@ -168,7 +169,11 @@ static u32 sp_quest(OskQuestSys *qs, const u32 *line, u32 n) {
     if (tq != SP.tq || st != SP.st) SP.tq = SP.wq = tq, SP.st = st, SP.wst = st, g_ndep_skip = 0, sp_new_stage();
     const s32 wst = SP.wq ? osk_quest_get_stage(qs, SP.wq) : -1;
     /* (a job that is done begins anew at once with another place: its stage goes back) */
-    if (SP.wq != SP.tq && (wst < SP.wst || !osk_quest_is_running(qs, SP.wq) || sp_over(qs, SP.wq))) SP.wq = tq, SP.wst = st, sp_new_stage();
+    if (g_small.job && !g_small.begun && SP.wq != SP.tq) { /* (he asks for it; it was done before, and comes again) */
+        if (osk_quest_is_running(qs, g_small.job) && sp_shown(qs, g_small.job) && !sp_over(qs, g_small.job))
+            g_small.begun = 1, SP.wq = g_small.job, SP.want = 0, SP.wst = osk_quest_get_stage(qs, SP.wq), sp_new_stage();
+        else if (wst != SP.wst) SP.wst = wst, sp_new_stage();
+    } else if (SP.wq != SP.tq && (wst < SP.wst || !osk_quest_is_running(qs, SP.wq) || sp_over(qs, SP.wq))) SP.wq = tq, SP.wst = st, sp_new_stage();
     else if (wst != SP.wst) SP.wst = wst, sp_new_stage();
     g_log.quest = SP.wq, g_log.qs = qs;
     side_puzzle_luck(qs, SP.wq);
@@ -352,17 +357,18 @@ static u32 sp_place(OskQuestSys *qs, u32 loc) {
         }
     return 0;
 }
-/* The story manager starts the quest when the player comes to a place: the places its node asks for, one at a time */
-static int sp_arrival(OskQuestSys *qs, u32 q, OskSideGoal *g) {
+static u32 s_arrival_loc;
+/* The story manager starts the quest when the player comes to a place: the `at_n`-th place that its node `i` asks for */
+static int sp_arrival_at(OskQuestSys *qs, u32 q, u32 i, u32 at_n, OskSideGoal *g) {
     const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.smnd;
     const u32 *keys = h ? (const u32 *)((const u8 *)h + h->keys_offset) : NULL;
     const OskRecSmnd *rows = h ? (const OskRecSmnd *)((const u8 *)h + h->rows_offset) : NULL;
     u32 nth = 0;
-    for (u32 i = 0; h && i < h->count; i++) {
+    if (h && i < h->count) {
         const u32 *ql = rows[i].type == OSK_SM_QUEST ? osk_rec_list(h, rows[i].quests, 1) : NULL;
         int listed = 0;
         for (u32 k = 0; ql && k < rows[i].quests.count; k++) listed |= ql[k] == q;
-        if (!listed) continue;
+        if (!listed) return 0;
         u32 loc[8], nloc = 0, here[4], nhere = 0, within = 0, yes[4], no[4], ny = 0, nn = 0, evt = 0, node = keys[i];
         const OskRecQcnd *qc = osk_q2_qcnd(qs, q);
         for (int d = 0; d < 17 && (node || !d); d++) { /* the quest's own event conditions, then the nodes up to the event */
@@ -382,7 +388,7 @@ static int sp_arrival(OskQuestSys *qs, u32 q, OskSideGoal *g) {
             if (s && s->type == OSK_SM_EVENT) { evt = s->event; break; }
             node = d ? s->parent : keys[i];
         }
-        if (evt != OSK_FOURCC('C', 'L', 'O', 'C') || !qs->t.lctn) continue;
+        if (evt != OSK_FOURCC('C', 'L', 'O', 'C') || !qs->t.lctn) return 0;
         if (ny && nhere) within = here[0]; /* (some place of a kind in that region) */
         else for (u32 k = 0; k < nhere; k++) loc[nloc++] = here[k];
         const OskRecTableHeader *lh = (const OskRecTableHeader *)qs->t.lctn;
@@ -403,13 +409,29 @@ static int sp_arrival(OskQuestSys *qs, u32 q, OskSideGoal *g) {
             }
             u32 w = 0, c = 0;
             const u32 at = ok ? sp_place(qs, lk[k]) : 0;
-            if (!at || !osk_quest_ref_position(qs, at, g->pos, &w, &c) || nth++ < SP.sm_i) continue;
-            if (SP.sm_i >= 6) return 0;
-            SP.sm_i++;
+            if (!at || !osk_quest_ref_position(qs, at, g->pos, &w, &c) || nth++ < at_n) continue;
             g->how = OSK_SIDE_VISIT, g->ref = at, g->world = c ? 0 : w, g->cell = c;
-            OSK_LOGI("side: %s begins on arrival (node %08x): to %s (%08x)", osk_quest_edid(qs, q), (unsigned)keys[i], osk_quest_location_name(qs, lk[k]), (unsigned)lk[k]);
+            s_arrival_loc = lk[k];
             return 1;
         }
+    }
+    return 0;
+}
+/* The first place of each of its nodes (a bounty has one for each hold), then their second ones ... */
+static int sp_arrival(OskQuestSys *qs, u32 q, OskSideGoal *g) {
+    const u32 n = qs->t.smnd ? ((const OskRecTableHeader *)qs->t.smnd)->count : 0;
+    u32 nth = 0, nodes = 0;
+    for (u32 round = 0; round < 6u && SP.sm_i < (nodes > 3u ? 2u * nodes : 6u); round++) {
+        int any = 0;
+        for (u32 i = 0; i < n; i++) {
+            if (!sp_arrival_at(qs, q, i, round, g)) continue;
+            any = 1, nodes += !round;
+            if (nth++ < SP.sm_i) continue;
+            SP.sm_i++;
+            OSK_LOGI("side: %s begins on arrival: to %s (%08x)", osk_quest_edid(qs, q), osk_quest_location_name(qs, s_arrival_loc), (unsigned)s_arrival_loc);
+            return 1;
+        }
+        if (!any) break;
     }
     return 0;
 }
@@ -711,6 +733,25 @@ static int sp_job_draw(OskQuestSys *qs, u32 q, OskSideGoal *g) {
     g->how = OSK_SIDE_LEAVE, g->ref = door, g->world = c ? 0 : w, g->cell = c;
     return 1;
 }
+/* Five small jobs in a town, then its great one; all four of those make him the guild's master */
+static int sp_small(OskQuestSys *qs, u32 q, OskSideGoal *g) {
+    static const u32 kGreat[] = {0x799DFu, 0x799E0u, 0x799E1u, 0x799E2u, 0xD8E40u, 0xD7D69u}, kJob[] = {0x60990u, 0x6098Eu, 0x15D24u, 0x2893Eu, 0x2893Bu, 0x28936u, 0x28922u};
+    int great = 0;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(kGreat); i++) great |= q == kGreat[i];
+    if (!great || SP.wq != SP.tq || osk_quest_is_running(qs, q) || osk_q_quest_ran(qs, q) || g_small.n >= 120u) return 0;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(kGreat); i++) if (kGreat[i] != q && osk_quest_is_running(qs, kGreat[i]) && !sp_over(qs, kGreat[i])) return 0; /* (another town's is open) */
+    u32 job = 0;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(kJob) && !job; i++) if (osk_quest_is_running(qs, kJob[i]) && sp_shown(qs, kJob[i]) && !sp_over(qs, kJob[i])) job = kJob[i]; /* (one he has) */
+    if (!job) job = kJob[g_small.n % OSK_ARRAY_COUNT(kJob)];
+    g_small.job = job, g_small.begun = 0, g_small.n++;
+    OSK_LOGI("side: %s: small job %u, %s", osk_quest_edid(qs, q), (unsigned)g_small.n, osk_quest_edid(qs, job));
+    u32 ds = 0, fs = 0;
+    const u32 from = osk_quest_is_running(qs, job) ? 0 : replay_dependency(qs, job, 0, &ds, &fs); /* (who gives it) */
+    SP.wq = from ? from : job, SP.wst = osk_quest_get_stage(qs, SP.wq), SP.want = (s32)ds;
+    sp_new_stage();
+    g->how = OSK_SIDE_DID;
+    return 1;
+}
 /* The war's next mission is made when he comes (back) to the camp the journal sends him to ("Regain the Pale": its Legate). He
  * goes there, hears what there is, and when that was no order goes to Whiterun and comes again. */
 /* A battle of the war: it is won when enough of the other side have fallen. The nearest of them; none about: the next lot
@@ -889,7 +930,7 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
     g_want_stage = SP.wq != SP.tq && osk_quest_is_running(qs, q) ? SP.want : 0;
     replay_dialogue_targets(qs, q, st, 1);
     if (g_letter && sp_courier(qs, g_letter, g)) return;
-    if (sp_hour(qs, q, g) || sp_key(qs, g) || sp_gate(qs, g) || side_puzzle(qs, q, st, g) || side_steal(qs, q, st, g) || sp_job_draw(qs, q, g) || sp_war(qs, q, g)) return;
+    if (sp_hour(qs, q, g) || sp_key(qs, g) || sp_gate(qs, g) || sp_small(qs, q, g) || side_puzzle(qs, q, st, g) || side_steal(qs, q, st, g) || sp_job_draw(qs, q, g) || sp_war(qs, q, g)) return;
     const u32 foe = sp_kill(qs, q);
     if (foe) {
         u32 w = 0, c = 0;

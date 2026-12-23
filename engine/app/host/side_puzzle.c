@@ -59,6 +59,7 @@ static const Step k_steps[] = {
     {"@16EA1", 0, 0, OSK_SIDE_USE, 0x24D03u, 0, 0}, {"@16EA1", 0, 0, OSK_SIDE_USE, 0x5707Cu, 0, 0}, {"@16EA1", 0, 0, OSK_SIDE_USE, 0x5707Au, 0, 0}, /* Bloodlet Throne: into the arena, on, and out of it */
     {"@151F3", 0, 0, OSK_SIDE_USE, 0x5EBE3u, 0, 0}, {"@151F3", 0, 0, OSK_SIDE_USE, 0x5EBE4u, 0, 0}, /* Soljund's Sinkhole: a lever on either wall for the one gate */
     /* Folgunthur: the claw in the keyhole for the bridge, then the two levers of four that leave all four gates open */
+    {"@2E521", 0, 0, OSK_SIDE_USE, 0x10C5F0u, 0, 2}, /* Nocturnal's portal, the way out of the Twilight Sepulcher when all is done */
     {"@15280", 0, 0, OSK_SIDE_USE, 0x10F60Eu, 0, 3}, {"@15280", 0, 0, OSK_SIDE_WAIT, 0xAB687u, 0, -3}, {"@15280", 0, 0, OSK_SIDE_USE, 0x10F60Eu, 0, 3}, {"@15280", 0, 0, OSK_SIDE_WAIT, 0xAB687u, 0, -3}, 
     {"@15280", 0, 0, OSK_SIDE_USE, 0x10F60Eu, 0, 3}, {"@15280", 0, 0, OSK_SIDE_WAIT, 0xAB687u, 0, -3}, {"@15280", 0, 0, OSK_SIDE_USE, 0x10F60Eu, 0, 3}, {"@15280", 0, 0, OSK_SIDE_WAIT, 0xAB687u, 0, -3}, /* (out of the flooded shaft: its trap door lifts him) */
     {"@15280", 0, 0, OSK_SIDE_USE, 0xE6CD3u, 0, 4}, {"@15280", 0, 0, OSK_SIDE_USE, 0x85657u, 0, 4}, {"@15280", 0, 0, OSK_SIDE_USE, 0x85659u, 0, 4},
@@ -194,6 +195,25 @@ static const Step k_steps[] = {
     /* what comes days after the Eye is gone */
     {"MGR30", 0, 0, OSK_SIDE_WAIT, 0, 0, 24}, {"MGR30", 0, 0, OSK_SIDE_WAIT, 0, 0, 24}, {"MGR30", 0, 0, OSK_SIDE_TALK, 0x1C1A1u, 0, 0},
     {"MGR30", 10, 10, OSK_SIDE_VISIT, AL(4), 260, 0}, {"MGR30", 10, 10, OSK_SIDE_WAIT, 0, 0, -40},
+    /* crimson nirnroot, thirty of the 44 of Blackreach, the nearest next (what he finds no way to is passed over) */
+#define HERB(ref) {"NN01", 20, 20, OSK_SIDE_TAKE, ref, 0, 8}
+    HERB(0xF3B37u), HERB(0xF3B41u), HERB(0x10FFB5u), HERB(0xF3B42u), HERB(0xF3B30u), HERB(0xED9FFu), HERB(0xED8E1u), HERB(0x10FFB2u),
+    HERB(0xF3B26u), HERB(0xF3B21u), HERB(0x10FFB4u), HERB(0xEDA02u), HERB(0x10FFB1u), HERB(0xEDA01u), HERB(0xF3B56u), HERB(0x10FFAFu),
+    HERB(0x10FFB0u), HERB(0x10FFACu), HERB(0xF3B5Du), HERB(0x10FFA9u), HERB(0xF5181u), HERB(0xF3B4Fu), HERB(0xF3B4Bu), HERB(0xF3B4Du),
+    HERB(0x10FFB8u), HERB(0x10FFB6u), HERB(0x10FFB7u), HERB(0xF517Fu), HERB(0xF3B49u), HERB(0x10FFB9u), HERB(0x10FFBAu), HERB(0xF3B55u),
+    HERB(0xF3B50u), HERB(0xF3B45u), HERB(0xF3B51u), HERB(0xF3B5Fu), HERB(0xF3B54u), HERB(0xF3B0Au), HERB(0xEEC59u), HERB(0xEDA09u),
+    HERB(0xF517Cu), HERB(0xF517Eu), HERB(0xF5406u), HERB(0xF3B5Au),
+    /* ten bear pelts, from where bears are at home */
+#define BEAR(ref) {"FreeformIvarstead03", 10, 10, OSK_SIDE_KILL, ref, 0, 8}, {"FreeformIvarstead03", 10, 10, OSK_SIDE_LOOT, ref, 0, 8}
+    BEAR(0x19F40u), BEAR(0x46746u), BEAR(0xD18FEu), BEAR(0xD190Eu), BEAR(0x54DCDu), BEAR(0x411D1u), BEAR(0x8438Cu),
+    BEAR(0x84558u), BEAR(0x84557u), BEAR(0xDD12Cu), BEAR(0x77559u), BEAR(0x7757Fu), BEAR(0x77341u), BEAR(0x44CBDu), BEAR(0x44CA6u), BEAR(0x19F3Eu),
+    /* the Butcher strikes again some days after the wrong man was arrested, when Windhelm is entered; the White Phial can be mended after a time */
+    {"MS11b", 0, 0, OSK_SIDE_WAIT, 0, 0, 120}, {"MS11b", 0, 0, OSK_SIDE_VISIT, 0x1635Eu, 700, 0}, {"MS11b", 0, 0, OSK_SIDE_VISIT, 0x2A975u, 400, 0}, {"MS11b", 0, 0, OSK_SIDE_WAIT, 0, 0, -20},
+    {"MS12b", 0, 0, OSK_SIDE_WAIT, 0, 0, 100}, {"MS12b", 0, 0, OSK_SIDE_VISIT, 0x1635Eu, 700, 0}, {"MS12b", 0, 0, OSK_SIDE_VISIT, 0x2A975u, 400, 0}, {"MS12b", 0, 0, OSK_SIDE_WAIT, 0, 0, -20},
+    /* the Pale Lady is woken by who takes the sword from her altar, and laid to rest with it */
+    {"dunFrostmereToggleQST", 0, 0, OSK_SIDE_USE, 0x2A926u, 0, 0}, {"dunFrostmereToggleQST", 10, 10, OSK_SIDE_USE, 0x2A9D2u, 0, 0},
+    /* a debtor of the Guild's dies while they are to be made to pay */
+    {"TG01ActorKillMonitor", 0, 0, OSK_SIDE_KILL, 0x19DD0u, 0, 0}, {"TG04ActorKiIllMonitor", 0, 0, OSK_SIDE_KILL, 0x198B7u, 0, 0},
     /* thrown out for a blow or a murder, and taken back */
     {"MGRejoinQuest", 0, 0, OSK_SIDE_KILL, 0x1C1A9u, 0, 0}, {"MGRejoinQuest", 0, 0, OSK_SIDE_TALK, 0x1C1A7u, 0, 0},
     {"DBEviction", 0, 0, OSK_SIDE_KILL, 0x1D4BBu, 5, 0}, {"DBEviction", 0, 0, OSK_SIDE_TALK, 0x1C3ADu, 0, 0},
@@ -305,6 +325,7 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
     const int there = qs->player_cell == g->cell && (g->cell || qs->player_world == g->world);
     if (!there && ((s->how == OSK_SIDE_USE && ((int)s->amount & 2)) || (s->how == OSK_SIDE_CAST && s->amount < 0.f))) return 0; /* (a lever of a puzzle he has left, or not come to) */
     g->how = s->how, g->ref = ref, g->item = s->item;
+    g->pass = s->how >= OSK_SIDE_USE && s->how <= OSK_SIDE_LOOT && s->amount == 8.f;
     g->more = s->how == OSK_SIDE_CAST || (s->how == OSK_SIDE_USE && ((int)s->amount & 1)) || (s->how == OSK_SIDE_TALK && s->item == DO_THIS); /* (the next one while this one still counts) */
     if (s->how == OSK_SIDE_CAST && s->amount >= 1000.f) g->from = s->amount;
     else if (s->how == OSK_SIDE_CAST) g->secs = s->amount > 0.f ? s->amount : 0.f; /* (who may be a moment in coming) */

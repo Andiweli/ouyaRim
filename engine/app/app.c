@@ -1890,6 +1890,22 @@ static int door_go_ex(const OskDoorLink *l, int is_auto) {
     return 1;
 }
 
+/* A script used a load door here for the player (Activate(player)): its own scripts have heard it already, its lock holds. */
+static void door_by_script(u32 ref) {
+    const OskWorldCell *cells[64];
+    const u32 n = osk_quest_door_partner(osk_quest_app_sys(), ref) ? osk_world_ready_cells(cells, 64) : 0;
+    for (u32 i = 0; i < n; i++)
+        for (u32 k = 0; k < cells[i]->door_count; k++) {
+            if (cells[i]->doors[k].ref_form_id != ref || cells[i]->doors[k].flags & OSK_DOORLINK_DEST_UNRESOLVED) continue;
+            const OskDoorLink l = cells[i]->doors[k];
+            if (door_lock(&l)) return;
+            s_door_default = 1;
+            door_go(&l);
+            s_door_default = 0;
+            return;
+        }
+}
+
 /* Whoever is put down at pos without having walked there (a save, the test sweep) is not taken by an automatic door in
  * reach: the autosave made on the way into Fenn's Gulch Mine, 120 units from its mouth, threw the player out again. */
 void osk_app_arrival_hold(const f32 pos[3]) { s_door_arrival = 1, memcpy(s_door_out, pos, sizeof s_door_out); }
@@ -11759,7 +11775,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         s_door_default = 1;
         door_go(&l);
         s_door_default = 0;
-    }
+    } else if (s_default_act && DR.phase == OSK_APP_TRANSITION_NONE) door_by_script(s_default_act);
     OskActorState person;
     if (s_default_act && !osk_dialogue_active() && DR.phase == OSK_APP_TRANSITION_NONE &&
         (osk_actors_get(s_default_act, &person) ? !person.dead && !person.combat && may_talk(s_default_act, person.npc_id) /* (dungeons wake their draugr this way) */
@@ -15247,6 +15263,7 @@ static void mq_frame(f32 dt) {
         MQ.best_t = 0.f, MQ.best = 1e30f, BOT.n = 0, BOT.plan_t = 0.f;
         return;
     }
+    if (side_on() && !far && SIDE.have && SIDE.g.pass) { side_done("no way there, passed over"); return; } /* (one of many) */
     const int slow = MQ.best_t > patience;
     f32 at[3] = {p[0] - (d > 1.f && routed ? dx / d * 150.f : 150.f), p[1] - (d > 1.f && routed ? dy / d * 150.f : 0.f), p[2] + 40.f};
     /* a load door: where people come out of it. 150 units on his side of it was inside the mound over Ustengrav's sunken

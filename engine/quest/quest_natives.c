@@ -703,7 +703,9 @@ static int r_activate(OskScriptCall *c, void *u) {
      * a voice, talks to them (Esbern, whose door in the Ratway Warrens hands the player on to him, MQ202 70; Azura's shrine) */
     const int person = f && (osk_q_form_type(qs, f) == OSK_FOURCC('A', 'C', 'H', 'R') || osk_quest_is_talking_activator(qs, f));
     const int seat = !blocked && aref(qs, c, 0) == OSK_PLAYER_REF && osk_quest_is_furniture(qs, f);
-    if (f && (ab(c, 1, 0) || (person && !blocked) || seat) && qs->cb.default_activate) qs->cb.default_activate(qs->cb.user, f, aref(qs, c, 0));
+    /* a load door a script uses for the player takes them through: Nocturnal's portals out of the Twilight Sepulcher */
+    const int gate = !blocked && aref(qs, c, 0) == OSK_PLAYER_REF && osk_quest_door_partner(qs, f) != 0;
+    if (f && (ab(c, 1, 0) || (person && !blocked) || seat || gate) && qs->cb.default_activate) qs->cb.default_activate(qs->cb.user, f, aref(qs, c, 0));
     if (f && (!blocked || ab(c, 1, 0))) {
         osk_q_activate_children(qs, f); /* T-QUEST7 */
         osk_q_door_swing(qs, f);
@@ -1347,7 +1349,9 @@ static int r_set_motion_type(OskScriptCall *c, void *u) {
 }
 static int a_start_combat(OskScriptCall *c, void *u) {
     u32 f = sref(QS(u), c), t = aref(QS(u), c, 0);
-    if (f && t) osk_quest_actor_combat_state(QS(u), f, t, 1);
+    const u32 *has = f && t ? osk_q_kv(QS(u), KV_COMBAT, f, 0, 0) : NULL;
+    /* (it fights them already: no change of state, or an OnCombatStateChanged that starts the fight again never ends) */
+    if (f && t && !(has && *has == t && !osk_quest_combat_stopped(QS(u), f))) osk_quest_actor_combat_state(QS(u), f, t, 1);
     return done(c);
 }
 static int a_stop_combat(OskScriptCall *c, void *u) {

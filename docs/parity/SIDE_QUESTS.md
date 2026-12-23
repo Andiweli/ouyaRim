@@ -14,9 +14,9 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. From one place to another he goes as by fast travel, whether he has been there or not. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**295 of 373 are played to the end**, 17 more with a hand, 61 are not; 12 are cut.
+**309 of 367 are played to the end**, 21 more with a hand, 37 are not; 18 are cut.
 
-## Companions: 11 of 25
+## Companions: 18 of 23
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -28,25 +28,25 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | C05 | yes | 200 |  |
 | C06 | yes | 200 |  |
 | CR01 | yes |  |  |
-| CR02 | no |  | not played yet |
-| CR03 | no |  | not played yet |
+| CR02 | helped |  | helped in a fight: 00054616 out of his reach 25 s, killed |
+| CR03 | cut |  | nothing starts it: no node of the story manager, no script, no dialogue |
 | CR04 | yes |  |  |
-| CR05 | no |  | not played yet |
-| CR06 | no |  | not played yet |
-| CR07 | no |  | not played yet |
-| CR08 | no |  | not played yet |
+| CR05 | yes | 20 |  |
+| CR06 | yes | 20 |  |
+| CR07 | yes | 20 |  |
+| CR08 | yes | 25 |  |
 | CR09 | yes |  |  |
 | CR10 | helped |  | set down behind the door 168 units on: no way there on foot |
-| CR11 | no |  | not played yet |
-| CR12 | no |  | not played yet |
-| CR13 | no |  | not played yet |
-| CR14 | no |  | not played yet |
-| DA02KillObj | no |  | not played yet |
+| CR11 | no | 1 | stage 1, not running: no way on, at (22210 -7586 -3534) cell 00000000 world 0001a26f |
+| CR12 | yes | 200 |  |
+| CR13 | yes | 100 |  |
+| CR14 | yes | 200 |  |
+| DA02KillObj | no |  | did not begin: stage 0, not running: no way on, at (3781 7212 6642) cell 00079f9f world 0000003c |
 | CompanionsMiscObjective | yes |  |  |
-| CompanionsRadiantMiscObjective | no |  | not played yet |
-| C00VilkasTrainingQuest | no |  | not played yet |
+| CompanionsRadiantMiscObjective | cut |  | nothing in the game's data sets another stage of it |
+| C00VilkasTrainingQuest | no | 200 | stage 200, not running: no way on, at (1209 -1029 33) cell 0007947a world 0001a26f |
 
-## College of Winterhold: 26 of 31
+## College of Winterhold: 27 of 31
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -63,11 +63,11 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MGRAppOnmund01 | yes | 200 |  |
 | MGRArniel01 | yes | 200 |  |
 | MGRArniel02 | helped | 200 | helped in a fight: 00034811 out of his reach 25 s, killed |
-| MGRArniel03 | helped | 255 | helped in a fight: 000cde29 out of his reach 25 s, killed |
+| MGRArniel03 | yes | 255 |  |
 | MGRArniel04 | yes | 200 |  |
 | MGRRogue | cut |  | nothing in the game's data starts it |
 | MGRejoinQuest | yes | 200 |  |
-| MGRitual01 | helped | 200 | 0009c8bc (base 0009c8c4, 175 away, -16 up) never under the crosshair |
+| MGRitual01 | helped | 200 | 0009c8bc (base 0009c8c4, 177 away, -15 up) never under the crosshair |
 | MGRitual02 | yes | 200 |  |
 | MGRitual03 | yes | 200 |  |
 | MGRitual04 | yes | 200 |  |
@@ -78,13 +78,13 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MGR10 | yes | 300 |  |
 | MGR11 | yes | 255 |  |
 | MGR12 | cut |  | nothing in the game's data starts it |
-| MGR20 | no | 10 | stage 10, running: 2400 s without a new stage, at (2450 627 475) cell 00016ea1 world 0000003c; open objective: 10 "Find the copy of Cleansing of the Fane" |
-| MGR20B | no |  | did not begin |
+| MGR20 | helped | 200 | helped in a fight: 0003c976 out of his reach 25 s, killed |
+| MGR20B | helped | 200 | helped in a fight: fight with 00064444 over 150 s, beaten down to 10% health |
 | MGRAppBrelyna01 | yes | 200 |  |
 | MG03_dunFellglowKeepQST | yes | 255 |  |
 | MGRitual05 | yes | 200 |  |
 
-## Thieves Guild: 24 of 34
+## Thieves Guild: 26 of 34
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -93,8 +93,8 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TG02B | yes | 200 |  |
 | TG04EECHandler | yes |  |  |
 | TG04Post | yes | 200 |  |
-| TGCrownMisc | helped | 200 | set down 93379 units on: no way there on foot |
-| TGFenceCaravan | no |  | did not begin: stage 0, not running: no way on, at (1214 -1185 -1568) cell 0002e521 world 0000003c |
+| TGCrownMisc | yes | 200 |  |
+| TGFenceCaravan | no |  | did not begin |
 | TGLarceny | no | 75 | the run's time was up at stage 75 |
 | TG03SP | yes | 200 |  |
 | TG00 | yes | 200 |  |
@@ -108,8 +108,8 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TG08A | yes | 200 |  |
 | TG08B | yes | 200 |  |
 | TG09 | yes | 200 |  |
-| TGBan | no | 10 | stage 10, running: 2400 s without a new stage, at (-632 -1079 -221) cell 0005b91b world 0000003c |
-| TGCrown | no | 20 | stage 20, running: 2400 s without a new stage, at (3458 594 -200) cell 000152c0 world 0000003c; open objective: 5 "Become a full member of the Thieves Guild"; 20 "Recover the Stones of Barenziah  (16/24)" |
+| TGBan | yes |  |  |
+| TGCrown | no | 20 | stage 20, running: 2400 s without a new stage, at (-2339 2015 -816) cell 000275d8 world 0000003c; open objective: 20 "Recover the Stones of Barenziah  (18/24)" |
 | TGLeadership | no |  | did not begin |
 | TGRBE | yes | 200 |  |
 | TGRDU | yes | 200 |  |
@@ -118,10 +118,10 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TGRHC | yes | 200 |  |
 | TGRNT | yes | 200 |  |
 | TGRSL | yes | 200 |  |
-| TGTQ01 | no |  | did not begin: stage 0, not running: no way on, at (176837 -97520 10913) cell 00000000 world 00016bb4 |
-| TGTQ02 | no |  | did not begin: stage 0, not running: no way on, at (176916 -97516 10917) cell 00000000 world 00016bb4 |
-| TGTQ03 | no |  | did not begin: stage 0, not running: no way on, at (176892 -97487 10913) cell 00000000 world 00016bb4 |
-| TGTQ04 | no |  | did not begin: stage 0, not running: no way on, at (176857 -97546 10920) cell 00000000 world 00016bb4 |
+| TGTQ01 | no |  | did not begin: stage 0, not running: no way on, at (174714 -95658 11136) cell 00000000 world 00016bb4 |
+| TGTQ02 | no |  | did not begin |
+| TGTQ03 | no |  | did not begin |
+| TGTQ04 | no |  | did not begin |
 
 ## Dark Brotherhood: 33 of 38
 
@@ -158,12 +158,12 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DBSideContract12 | yes | 255 |  |
 | DBrecurring | yes | 200 |  |
 | DarkBrotherhoodSanctuaryRepair | yes | 200 |  |
-| DB01MiscObjective | no |  | did not begin: stage 0, not running: 2400 s without a new stage, at (3203 1261 7225) cell 000580a2 world 0001a26f |
+| DB01MiscObjective | no |  | did not begin |
 | DB01Objective | yes |  |  |
-| DBOlavaReadingMiscObjective | no |  | did not begin: stage 0, not running: no way on, at (1463 -1022 -870) cell 000ad5a1 world 0000003c |
+| DBOlavaReadingMiscObjective | no |  | did not begin: stage 0, not running: 2400 s without a new stage, at (2307 -1270 -708) cell 000ad5a1 world 0000003c |
 | DBOlavaReadingTreasureObjective | no |  | did not begin |
 | DBRecurringIntroMisc | cut |  | nothing in the game's data starts it |
-| DBTortureTreasureMiscObjective1 | helped | 255 | set down behind the door 700 units on: no way there on foot |
+| DBTortureTreasureMiscObjective1 | helped | 255 | set down behind the door 181 units on: no way there on foot |
 | DBTortureTreasureMiscObjective2 | yes | 255 |  |
 | DBTortureTreasureMiscObjective3 | yes | 255 |  |
 | DBTortureTreasureMiscObjective4 | yes | 200 |  |
@@ -172,10 +172,10 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
-| DA01 | helped | 110 | helped in a fight: fight with 000c7cab over 150 s, beaten down to 10% health |
-| DA02 | no | 10 | stage 10, running: 2400 s without a new stage, at (162549 26567 -3983) cell 00000000 world 0000003c; open objective: 10 "Lead someone to become trapped by the shrine and slay them" |
+| DA01 | helped | 110 | helped in a fight: fight with 0004133b over 150 s, beaten down to 10% health |
+| DA02 | helped |  | helped in a fight: 000a65fe out of his reach 25 s, killed |
 | DA03 | yes | 200 |  |
-| DA04 | helped | 200 | helped in a fight: fight with 000ac421 over 150 s, beaten down to 10% health |
+| DA04 | helped | 200 | helped in a fight: 000671a0 out of his reach 25 s, killed |
 | DA05 | yes | 200 |  |
 | DA06 | yes | 200 |  |
 | DA07 | yes | 100 |  |
@@ -186,7 +186,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DA13 | yes | 100 |  |
 | DA14 | yes | 200 |  |
 | DA15 | yes | 200 |  |
-| DA16 | helped | 200 | set down behind the door 11758 units on: no way there on foot |
+| DA16 | helped | 200 | set down behind the door 12488 units on: no way there on foot |
 | DA01Intro | yes | 100 |  |
 | DA03Start | yes | 200 |  |
 | DA07intro | yes |  |  |
@@ -212,7 +212,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MS05Start | yes | 10 |  |
 | MS06Rumor | yes |  |  |
 | MS07Rumor | yes | 20 |  |
-| MS10MiscObjPointer | no |  | did not begin: stage 0, not running: no way on, at (2336 -1684 64) cell 00016777 world 0000003c |
+| MS10MiscObjPointer | no |  | did not begin: stage 0, not running: no way on, at (1796 -1502 57) cell 00016777 world 00094b35 |
 | MS13Intro | yes | 10 |  |
 | T01DegaineFavor | yes | 200 |  |
 | T01Intro | yes | 20 |  |
@@ -235,20 +235,20 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MS11 | yes | 100 |  |
 | MS11b | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | MS12 | yes | 100 |  |
-| MS12b | no |  | did not begin: stage 0, not running: no way on, at (1487 -5055 64) cell 0001678c world 0001691d |
+| MS12b | no |  | did not begin: stage 0, not running: no way on, at (1457 -5030 64) cell 0001678c world 0001691d |
 | MS13 | yes | 100 |  |
 | MS14 | yes | 200 |  |
-| NN01 | no | 20 | stage 20, running: no way on, at (112063 -71786 11515) cell 00000000 world 0000003c; open objective: 10 "Collect Crimson Nirnroot in Blackreach  (0/30)" |
+| NN01 | no | 20 | stage 20, running: no way on, at (112237 -71849 11520) cell 00000000 world 0000003c; open objective: 10 "Collect Crimson Nirnroot in Blackreach  (0/30)" |
 | VC01 | no |  | did not begin: stage 0, running: no way on, at (-35451 65876 -13913) cell 00000000 world 0000003c |
 
-## Dungeons: 14 of 25
+## Dungeons: 15 of 25
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
-| dunAngarvundeQST | helped | 255 | helped in a fight: 0001a0ca out of his reach 25 s, killed |
+| dunAngarvundeQST | helped | 255 | set down behind the door 5670 units on: no way there on foot |
 | dunAnsilvundQST | yes | 100 |  |
 | dunBlindCliffQST | yes | 100 |  |
-| dunFrostflowAbyssQST | helped | 100 | set down behind the door 3098 units on: no way there on foot |
+| dunFrostflowAbyssQST | helped | 100 | set down behind the door 3052 units on: no way there on foot |
 | dunFrostmereToggleQST | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | dunMistwatchQST | yes | 100 |  |
 | dunMossMotherQST | yes | 60 |  |
@@ -258,22 +258,22 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | dunRobbersGorgeQST | cut | 50 | nothing in the game's data sets another stage of it |
 | dunSleepingTreeCampQST | yes | 4 |  |
 | dunSouthfringeQST | yes | 100 |  |
-| dunBleakFallsBarrowQST | no | 91 | stage 91, running: 2400 s without a new stage, at (-13484 -470 1688) cell 000371dd world 0000003c |
-| dunForelhostQST | no | 25 | stage 25, running: 2400 s without a new stage, at (184266 -113750 17936) cell 00000000 world 0000003c; open objective: 50 "Obtain Rahgot's mask" |
-| dunGauldursonQST | no | 30 | stage 30, running: 2400 s without a new stage, at (2836 7683 182) cell 00015280 world 0000003c; open objective: 31 "Find the Gauldur Amulet Fragment in Folgunthur"; 32 "Find the Gauldur Amulet Fragment in Geirmund's Hall" |
+| dunBleakFallsBarrowQST | yes | 92 |  |
+| dunForelhostQST | helped | 200 | helped in a fight: fight with 00070bee over 150 s, beaten down to 10% health |
+| dunGauldursonQST | no | 100 | stage 100, running: no way on, at (92002 92039 -12764) cell 00000000 world 0000003c; open objective: 33 "Find the Gauldur Amulet Fragment in Saarthal" |
 | dunHighGateRuinsQST | no | 150 | failed at stage 150 |
-| dunHillgrundsTombQST | helped | 200 | set down behind the door 1249 units on: no way there on foot |
-| dunNchuandZelQst | helped | 110 | set down behind the door 2159 units on: no way there on foot |
+| dunHillgrundsTombQST | helped | 200 | helped in a fight: fight with 000a738e over 150 s, beaten down to 10% health |
+| dunNchuandZelQst | helped | 110 | helped in a fight: 00065143 out of his reach 25 s, killed |
 | dunShipwreck04QST | cut |  | nothing in the game's data sets another stage of it |
 | dunYngolBarrowQST | yes |  |  |
 | dunDarklightQST | yes | 40 |  |
-| dunFrostmereCryptQST | no | 41 | stage 41, running: 2400 s without a new stage, at (1834 768 0) cell 000abd31 world 0000003c; open objective: 2 "Follow Kyr and Ra'jirr into the tunnels"; 3 "Find the stolen sword" |
+| dunFrostmereCryptQST | helped | 100 | helped in a fight: fight with 000d07b8 over 150 s, beaten down to 10% health |
 | dunHunterQST | yes | 100 |  |
 | dunTrevasWatchQST | yes | 100 |  |
-| dunValthumeQST | helped | 60 | set down behind the door 2047 units on: no way there on foot |
+| dunValthumeQST | helped | 60 | helped in a fight: 00015dda out of his reach 25 s, killed |
 | dunVolunruudQST | yes | 100 |  |
 
-## Civil War: 15 of 22
+## Civil War: 15 of 19
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -282,25 +282,25 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | CW02A | yes | 200 |  |
 | CW02B | yes | 200 |  |
 | CW03 | yes | 255 |  |
-| CWCampaignObj | no |  | not played yet |
-| CWFortSiegeCapital | no |  | not played yet |
+| CWCampaignObj | no |  | did not begin: stage 0, not running: no way on, at (134876 35210 -12454) cell 00000000 world 0001691d |
+| CWFortSiegeCapital | no | 9999 | stage 9999, not running: no way on, at (195 2773 -16) cell 000165a3 world 0001a26f |
 | CWFortSiegeFort | yes | 300 |  |
 | CWMission03 | yes | 255 |  |
 | CWMission04 | yes | 255 |  |
 | CWMission07 | yes | 255 |  |
 | CWObj | yes | 255 |  |
-| CWResolution01 | no |  | not played yet |
-| CWResolution02 | no |  | not played yet |
-| CWSiegeAttackObj | no |  | not played yet |
-| CWSiegeDefendObj | no |  | not played yet |
+| CWResolution01 | no |  | did not begin: stage 0, not running: no way on, at (134876 35210 -12454) cell 00000000 world 0001691d |
+| CWResolution02 | no |  | did not begin: stage 0, not running: no way on, at (134876 35210 -12454) cell 00000000 world 0001691d |
+| CWSiegeAttackObj | cut |  | nothing in the game's data starts it |
+| CWSiegeDefendObj | cut |  | nothing in the game's data starts it |
 | CWSiegeObj | yes | 9999 |  |
 | CW00A | yes | 20 |  |
 | CW00B | yes | 20 |  |
 | CW01AOutfitImperial | yes | 255 |  |
-| CWMiscObj | no |  | not played yet |
+| CWMiscObj | cut |  | nothing in the game's data starts it |
 | CWPostWhiterunObj | yes | 100 |  |
 
-## Freeform and favors: 97 of 107
+## Freeform and favors: 100 of 107
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -339,7 +339,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | FreeformFalkreathQuest03 | yes | 200 |  |
 | FreeformFalkreathQuest03B | yes | 200 |  |
 | FreeformHeartwoodMill | yes | 200 |  |
-| FreeformHighHrothgarA | helped | 20 | set down behind the door 12418 units on: no way there on foot |
+| FreeformHighHrothgarA | helped | 20 | set down behind the door 12373 units on: no way there on foot |
 | FreeformIvarstead01 | helped | 200 | set down behind the door 423 units on: no way there on foot |
 | FreeformIvarstead02 | yes | 200 |  |
 | FreeformIvarstead03 | no | 20 | stage 20, running: no way on, at (76499 -65540 10921) cell 00000000 world 0000003c; open objective: 10 "Gather 10 bear pelts for Temba Wide-Arms  (0/10)" |
@@ -356,7 +356,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | FreeformMarkarthO | yes | 20 |  |
 | FreeformMerryfairFarm | yes | 200 |  |
 | FreeformMorthalB | yes | 20 |  |
-| FreeformOldHroldanB | no | 10 | stage 10, running: 2400 s without a new stage, at (2227 1152 660) cell 000151fa world 0000003c |
+| FreeformOldHroldanB | yes | 100 |  |
 | FreeformRiften01 | yes | 200 |  |
 | FreeformRiften02 | yes | 200 |  |
 | FreeformRiften03 | yes | 200 |  |
@@ -390,9 +390,9 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | FreeformSkyHavenTempleB | yes | 100 |  |
 | FreeformSkyHavenTempleD | yes | 100 |  |
 | FreeformSkyhavenTempleA | yes | 50 |  |
-| FreeformSoljundsSinkholeA | no | 10 | stage 10, running: 2400 s without a new stage, at (2128 3491 11) cell 000151f3 world 0000003c; open objective: 10 "Clear Soljund's Sinkhole of Draugr" |
+| FreeformSoljundsSinkholeA | yes | 100 |  |
 | FreeformStonehillsA | yes | 20 |  |
-| FreeformValdDebt | no |  | did not begin: stage 0, not running: no way on, at (976 -528 -1568) cell 0002e521 world 0000003c |
+| FreeformValdDebt | yes | 40 |  |
 | FreeformWhiterunQuest01 | yes | 255 |  |
 | FreeformWhiterunQuest02 | yes | 255 |  |
 | FreeformWhiterunQuest03 | yes | 255 |  |
@@ -402,7 +402,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | FreeformWinterholdA | cut | 20 | Birna's jar, which its last stage asks for, lies only in the developers' own container |
 | HousePurchase | yes |  |  |
 | JailQuest | yes |  |  |
-| RelationshipMarriage | no | 15 | stage 15, running: 2400 s without a new stage, at (-341 -1276 23) cell 00016a0e world 00037edf |
+| RelationshipMarriage | no | 15 | stage 15, running: 2400 s without a new stage, at (-235 -657 1) cell 00016a0e world 00037edf |
 | RelationshipMarriageFIN | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | RoriksteadFreeform | yes | 30 |  |
 | SolitudeFreeform01 | yes | 200 |  |
@@ -445,7 +445,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | WIGamesTag | yes | 255 |  |
 | WIKill04 | yes |  |  |
 
-## Hidden helpers with a journal entry: 1 of 4
+## Hidden helpers with a journal entry: 1 of 3
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -453,5 +453,5 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DialogueTutorial | cut |  | nothing in the game's data sets another stage of it |
 | TG00ArrestMonitor | yes | 10 |  |
 | TG01ActorKillMonitor | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
-| TG03ActorKillMonitor | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| TG03ActorKillMonitor | cut |  | starts when Sabjorn or Mallus dies during TG03, and both are essential all through it |
 | TG04ActorKiIllMonitor | no |  | did not begin: stage 0, not running: no way on, at (-4606 -1776 -16) cell 00016bd0 world 00016bb4 |
