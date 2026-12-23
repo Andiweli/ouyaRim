@@ -170,7 +170,7 @@ int emit(const NifFile &nif, const std::vector<u8> &nd, const std::string &n, co
 
 }  // namespace
 
-bool prop_nodes(const std::string &path, const std::string &model, const std::vector<u8> &nd, const PropModel &m, bool container,
+bool prop_nodes(const std::string &path, const std::string &model, const std::vector<u8> &nd, const PropModel &m, bool container, bool blockers,
                 const oskv::Variant *swaps, PakWriter &w, std::vector<PropNodePart> &out, std::string &report) {
     out.clear();
     auto has = [](std::string s, const char *x) {
@@ -188,24 +188,29 @@ bool prop_nodes(const std::string &path, const std::string &model, const std::ve
     }
     if (names.empty()) return false;
     NifParseOptions po;
-    po.collision = true, po.moving = &names, po.moving_nearest = true;
+    po.collision = true, po.moving = &names, po.moving_nearest = true, po.skinned = blockers;
     NifFile nif;
     if (!nif_parse(nd.data(), nd.size(), po, nif, report)) return false;
     std::set<std::string> drawn;
     for (const NifGeom &g : nif.geoms) if (!g.moving.empty() && classify_shape(g) == ShapeClass::Render) drawn.insert(g.moving);
+    if (blockers) // (a skin its clips bend: prop_bends)
+        for (const NifGeom &g : nif.geoms) if (g.skinned || drawn.size()) return false;
+    for (const NifCollisionRef &c : nif.collisions) if (!c.moving.empty()) drawn.insert(c.moving); // (or only stands in the way)
     if (drawn.empty()) return false;
     if (drawn.size() >= OSK_PROP_TRACKS) { report = std::to_string(drawn.size()) + " parts are too many"; return false; }
     for (NifGeom &g : nif.geoms) if (!drawn.count(g.moving)) g.moving.clear();
     for (NifCollisionRef &c : nif.collisions) if (!drawn.count(c.moving)) c.moving.clear();
     if (swaps) apply_variant(nif, *swaps);
     drawn.insert("");
+    bool goes = false;
     for (auto n = drawn.rbegin(); n != drawn.rend(); ++n) { // what stands still last
         PropNodePart p{*n, {0, 0}, {0, 0, 0, 0}, ""};
         const int got = emit(nif, nd, *n, model, path + (n->empty() ? "#nf" : "#n" + std::to_string(out.size())), w, p.mesh, p.sphere, report);
         if (got < 0) return false;
-        if (got) out.push_back(p);
+        if (got) out.push_back(p), goes |= !n->empty();
     }
-    report = std::to_string(drawn.size() - 1) + " parts";
+    if (!goes) { out.clear(); return false; }
+    report = std::to_string(drawn.size() - 1) + (blockers ? " that only stand in the way" : " parts");
     return true;
 }
 
@@ -316,7 +321,10 @@ bool prop_glows(const std::string &path, const std::string &model, const std::ve
     // what no clip lights is there once for all of them, with the collision; what one lights once for each
     std::map<std::string, PropNodePart> dull;
     std::set<std::string> all{""};
-    for (const Lit &x : clips) for (const NifGeom &g : x.nif.geoms) all.insert(g.moving);
+    for (const Lit &x : clips) {
+        for (const NifGeom &g : x.nif.geoms) all.insert(g.moving);
+        for (const NifCollisionRef &c : x.nif.collisions) all.insert(c.moving);
+    }
     for (Lit &x : clips) {
         NifFile lit = x.nif, rest = x.nif;
         auto drop = [&](NifFile &f, bool which) {

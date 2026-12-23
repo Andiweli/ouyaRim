@@ -795,7 +795,7 @@ int main(int argc, char **argv) {
                     std::string why, glow;
                     const oskv::Variant *const swaps = v != variants.by_base.end() ? &variants.by_path[path] : nullptr;
                     if (!it->second.clips.empty() && bsa.extract(model, nd, &err)) {
-                        if (!it->second.behavior.empty() || r.type == tag("MSTT") || r.type == tag("STAT") || r.type == tag("FLOR") || !oska::prop_nodes(path, model, nd, it->second, r.type == tag("CONT"), swaps, w, ps, why)) ps.clear();
+                        if (r.type == tag("MSTT") || r.type == tag("STAT") || r.type == tag("FLOR") || !oska::prop_nodes(path, model, nd, it->second, r.type == tag("CONT"), !it->second.behavior.empty(), swaps, w, ps, why)) ps.clear();
                         if (oska::prop_glows(path, model, nd, it->second, ps, beside[it->second.behavior], oska::placed_clips(bsa, model, nd), swaps, w, lit, glow)) ps.insert(ps.begin(), lit.begin(), lit.end());
                         if (!glow.empty()) std::printf("glows: %s: %s\n", path.c_str(), glow.c_str());
                     }

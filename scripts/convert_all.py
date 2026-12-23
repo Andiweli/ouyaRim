@@ -97,6 +97,7 @@ OPTIONAL_STAGES = ["pvs"]
 #   questai v8 (DNAV: hatches in a ceiling nobody gets up to; the marker into Riften's jail led through the lake).
 #   questai v9 (TRKW: the keyword a trigger volume asks for: the player's alone, a Companion's).
 #   doors v8 (PHVC: skins that a model's clips bend, with what one bumps into on its own way: the Eldergleam's roots never made way).
+#   doors v11 (what a clip moves that only stands in the way: Vaermina's statue faded and still shut the door behind it).
 #   meshes v7 (what a behaviour graph drives stands in the clip its graph starts with: word walls, standing stones).
 #   records v12 (WEAP: how loud a weapon is, VNAM: who sneaks and strikes with a loud one is heard).
 #   records v13 (INSO: how far a line carries and how much of it the room echoes, for the 1,500 lines with an output model
@@ -104,7 +105,7 @@ OPTIONAL_STAGES = ["pvs"]
 #   records v14 (FSUB: the keywords of furniture; the smiths' lessons ask at which bench a thing was made. PRKE: a choice's fragment.
 #   XLRT: what kind of place a marker says it is itself; two of three roadside encounters found no centre and never began).
 #   effects v7, ui v4 (particles: the forces, trails and flipbooks as the game reckons them, and what a model's clips do to them).
-STAGE_FORMAT = {"env": 2, "records": 14, "scripts": 3, "doors": 10, "questai": 9, "actors": 8, "player": 5, "meshes": 7, "world": 3,
+STAGE_FORMAT = {"env": 2, "records": 14, "scripts": 3, "doors": 11, "questai": 9, "actors": 8, "player": 5, "meshes": 7, "world": 3,
                 "world2": 4, "lodblk": 2, "anims": 6, "collision": 5, "effects": 7, "ui": 4, "audio": 5, "voices": 4,
                 "occmesh": 3, "physics": 5, "navmesh": 3, "waters": 2}
 
