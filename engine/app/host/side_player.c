@@ -12,7 +12,7 @@
 static struct {
     u32 line[32], nline; /* the quests asked for */
     u32 tq, wq;          /* the first of them not over; the one played for it */
-    s32 st, wst;
+    s32 st, wst, want; /* want: the stage of `wq` the target waits on */
     u32 talked[64], times[64], ntalked; /* on this stage */
     u32 waits, sm_i;
     f32 waited_h;
@@ -56,10 +56,18 @@ static u32 sp_job(OskQuestSys *qs, u32 not) {
     }
     return 0;
 }
+/* A job that comes again and again (a Companion's, a thief's) and was done or dropped before this run began: he does it anew */
+static int g_sp_again = -1;
+static int sp_line_over(OskQuestSys *qs, u32 q) {
+    if (g_sp_again < 0) g_sp_again = sp_over(qs, q) && !(qs->qrows[osk_q_index(qs, q)].flags & OSK_QUST_F_RUN_ONCE);
+    if (osk_quest_is_running(qs, q) && !osk_quest_is_completed(qs, q)) g_sp_again = 0;
+    return !g_sp_again && sp_over(qs, q);
+}
+static int sp_done(OskQuestSys *qs, u32 q) { return SP.nline && (SP.nline == 1 ? sp_line_over(qs, q) : sp_over(qs, q)); }
 static u32 sp_quest(OskQuestSys *qs, const u32 *line, u32 n) {
     sp_watch(qs);
     u32 tq = 0;
-    for (u32 i = 0; i < n && !tq; i++) if (!sp_over(qs, line[i])) tq = line[i];
+    for (u32 i = 0; i < n && !tq; i++) if (n == 1 ? !sp_line_over(qs, line[i]) : !sp_over(qs, line[i])) tq = line[i];
     memcpy(SP.line, line, (SP.nline = n < 32 ? n : 32) * 4);
     const s32 st = tq ? osk_quest_get_stage(qs, tq) : -1;
     if (tq != SP.tq || st != SP.st) SP.tq = SP.wq = tq, SP.st = st, SP.wst = st, g_ndep_skip = 0, sp_new_stage();
@@ -334,6 +342,7 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
     g_cast_range = 700.f;
     if (osk_q_index(qs, q) < 0) return;
     const s32 st = osk_quest_get_stage(qs, q);
+    g_want_stage = SP.wq != SP.tq && osk_quest_is_running(qs, q) ? SP.want : 0;
     replay_dialogue_targets(qs, q, st, 1);
     if (sp_key(qs, g) || side_puzzle(qs, q, st, g)) return;
     const u32 foe = sp_kill(qs, q);
@@ -390,7 +399,7 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
     const u32 dep = SP.wq == SP.tq ? replay_dependency(qs, q, st, &ds, &fs) : 0;
     if (dep && dep != q && !dep_skipped(dep)) {
         OSK_LOGI("side: %s stage %u waits on %s stage %u: that first", osk_quest_edid(qs, q), (unsigned)fs, osk_quest_edid(qs, dep), (unsigned)ds);
-        SP.wq = dep, SP.wst = osk_quest_get_stage(qs, dep);
+        SP.wq = dep, SP.wst = osk_quest_get_stage(qs, dep), SP.want = (s32)ds;
         if (g_ndep_skip < 32) g_dep_skip[g_ndep_skip++] = dep; /* (once a stage) */
         sp_new_stage();
         g->how = OSK_SIDE_DID;
@@ -399,7 +408,7 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
     const u32 job = SP.wq == SP.tq && !osk_quest_is_running(qs, q) ? sp_job(qs, q) : 0;
     if (job) {
         OSK_LOGI("side: %s has not begun: the job he has first, %s", osk_quest_edid(qs, q), osk_quest_edid(qs, job));
-        SP.wq = job, SP.wst = osk_quest_get_stage(qs, job);
+        SP.wq = job, SP.wst = osk_quest_get_stage(qs, job), SP.want = 0;
         if (g_ndep_skip < 32) g_dep_skip[g_ndep_skip++] = job;
         sp_new_stage();
         g->how = OSK_SIDE_DID;
@@ -480,7 +489,7 @@ static u32 sp_targets(OskQuestSys *qs, u32 q, OskQuestTarget *t, u32 cap) {
         if (!t[i].door && t[i].alias_ref && t[i].in_player_space && osk_rec_find(qs->t.door, t[i].alias_ref)) t[i].door = t[i].alias_ref;
     return n;
 }
-static const OskSideBrain k_brain = {sp_quest, sp_over, sp_targets, osk_q_route_avoid, sp_around, sp_busy, sp_next, sp_choice, sp_said, sp_result, sp_craft_at};
+static const OskSideBrain k_brain = {sp_quest, sp_done, sp_targets, osk_q_route_avoid, sp_around, sp_busy, sp_next, sp_choice, sp_said, sp_result, sp_craft_at};
 void side_player_init(const char *data) { /* after the app is up, for OSK_BOT=mq:... */
     OskQuestSys *qs = osk_quest_app_sys();
     const char *b = getenv("OSK_BOT");

@@ -184,9 +184,10 @@ static int stage_still_asked(OskQuestSys *qs, u32 quest, u32 stage) { /* T-QUEST
         if ((osk_quest_objective_state(qs, quest, o) & 7) == OSK_QOBJ_DISPLAYED) return osk_quest_objective_state(qs, quest, o) >= 0;
     return 0;
 }
+static s32 g_want_stage; /* > 0: the one stage of this quest that is wanted (a shell that hands out jobs has one for each) */
 static int topic_sets_skipped_stage(OskQuestSys *qs, u32 quest, u32 topic) {
     int qi = osk_q_index(qs, quest);
-    if (qi < 0 || !qs->t.info) return 0;
+    if (qi < 0 || !qs->t.info || g_want_stage > 0) return 0;
     s32 st = osk_quest_get_stage(qs, quest);
     const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, qs->qrows[qi].stages, 4);
     for (u32 k = 0; k < qs->qrows[qi].stages.count; k++) {
@@ -266,7 +267,8 @@ static void replay_dialogue_targets(OskQuestSys *qs, u32 q, s32 st, int have_set
     const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, qs->qrows[qi].stages, 4);
     /* T-QUEST8: a quest that does not run yet: what starts it (OSK_SETTER_START), or sets a stage of it */
     for (s32 k = osk_quest_is_running(qs, q) ? 0 : -1; k < (s32)qs->qrows[qi].stages.count; k++) { /* the lowest undone stage with dialogue setters */
-        if (k >= 0 && (osk_quest_stage_done(qs, q, sg[k].index) ||
+        if (g_want_stage > 0 && (k < 0 || (s32)sg[k].index != g_want_stage)) continue;
+        if (g_want_stage <= 0 && k >= 0 && (osk_quest_stage_done(qs, q, sg[k].index) ||
                        (sg[k].index <= (u32)(st > 0 ? st : 0) && !(st > 0 && stage_still_asked(qs, q, sg[k].index))))) continue;
         const OskStageSetter *set[64];
         u32 ns = osk_setters_find(q, k < 0 ? OSK_SETTER_START : sg[k].index, set, 64);

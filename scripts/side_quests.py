@@ -14,7 +14,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SIDE = os.path.expanduser("~/.opensk/side")
 START = os.path.expanduser("~/.opensk/saves/after_dragon_rising.sav")
 LINES = {  # quests that follow each other (the rest are played one by one)
-    "companions": ("Companions", "C00 C01 C03 C04 C05 C06"),
+    "companions": ("Companions", "C00 C01 C03 C04 C05 C06 C06PostQuest"),
     "college": ("College", "MG01 MG02 MG03 MG04 MG05 mg06 MG07 MG08"),
     "thieves": ("Thieves Guild", "TG00 TG01 TG02 TG03 TG04 TG05 TG06 TG07 TG08A TG08B TG09"),
     "brotherhood": ("Dark Brotherhood", "DB01 DB02 DB02a DBSideContract01 DBSideContract02 DBSideContract03 DB03 DB04 DBSideContract04 DBSideContract05 "
@@ -26,7 +26,7 @@ LINES = {  # quests that follow each other (the rest are played one by one)
 
 # What only a member can do starts from the save of his line: (its save, the quests' beginnings). First match wins.
 AFTER = [
-    ("companions/C03", "C02 CR01 CR02 CR03 CR04 CR05 CR06 CR07 CR08 CompanionsRadiantMiscObjective"),
+    ("companions/C03", "C02 CompanionsRadiantMiscObjective"),  # (no jobs while a quest of the story runs)
     ("companions/end", "CR C00Vilkas CompanionsMisc DA02KillObj"),
     ("college/MG05", "MGR20 MGR01 MGR02 MGR1 MGRAppBrelyna01 MGRAppJzargo01 MGRAppOnmund01 MGRArniel01 MGRRogue"),
     ("college/end", "MGR"),
