@@ -152,6 +152,10 @@ static void what_others_hide_is_left_out() {
     CHECK(!osk_emit_covered(hid, 600.f, 272.f, 60.f, 1.f, 2.f)); /* beside them */
     CHECK(!osk_emit_covered(hid, 480.f, 272.f, 250.f, 1.f, 2.f)); /* sticks out all around */
     CHECK(osk_emit_covered(hid, -80.f, 272.f, 60.f, 1.f, 2.f)); /* outside the picture */
+    f32 k = 1.f;
+    for (int i = 0; i < 15; i++) k = osk_emit_shown(k, 1, 1.f / 60.f);
+    CHECK(k == 0.f); /* gone, not just next to invisible */
+    CHECK(osk_emit_shown(k, 0, 1.f / 60.f) > 0.f && osk_emit_shown(k, 0, 1.f) == 1.f);
     CHECK(osk_emit_covered(hid, 480.f, 700.f, 60.f, 1.f, 2.f));
 }
 static void the_big_ones_share_what_is_left() {
@@ -175,7 +179,7 @@ static void late_frames_draw_less() {
     CHECK(osk_emit_ease(k, 400.f) > k); /* a load or a picture is not the drawing's fault */
     for (int i = 0; i < 40; i++) k = osk_emit_ease(k, 33.4f);
     CHECK(k == OSK_EMIT_FILL_LEAST);
-    for (int i = 0; i < 400; i++) k = osk_emit_ease(k, 16.7f);
+    for (int i = 0; i < 1300; i++) k = osk_emit_ease(k, 16.7f);
     CHECK(k == 1.f);
 }
 /* A shader played and stopped in the same moment (a dragon's fire) still gives off all it has: rise, stay, way out. */

@@ -11,7 +11,7 @@
 
 #define OSK_EMIT_MAX 12u        /* shaders with particles at once */
 #define OSK_EMIT_PARTICLES 512u /* of all of them together */
-#define OSK_EMIT_FILL 380000.f  /* estimated pixels a frame; over it the biggest leave out what others hide (or some at random, when they only add light) */
+#define OSK_EMIT_FILL 260000.f  /* estimated pixels a frame; over it the biggest leave out what others hide (or some at random, when they only add light) */
 #define OSK_EMIT_FILL_LEAST 0.4f /* ... and so much of that is left when the frames come late */
 
 /* A point on the body and which way is out of it (unit length), at random. 0 = it is not there: nothing is born. */
@@ -37,6 +37,7 @@ void osk_emit_fit(f32 part, f32 *keep, f32 *size); /* to cover only `part` of wh
  * `layers` opaque others are already (never for a small one). hid: [OSK_EMIT_HID], zeroed before the first. */
 #define OSK_EMIT_HID (60u * 34u)
 int osk_emit_covered(u8 *hid, f32 x, f32 y, f32 r, f32 opaque, f32 layers);
+f32 osk_emit_shown(f32 k, int gone, f32 dt); /* a particle on its way out or in: 0 = not drawn at all */
 f32 osk_emit_ease(f32 k, f32 ms); /* the share of OSK_EMIT_FILL there is after a frame of ms: less at once when it was late, more again slowly */
 typedef struct OskEmitPart {
     f32 from[3], out[3];

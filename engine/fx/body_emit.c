@@ -115,8 +115,12 @@ int osk_emit_covered(u8 *hid, f32 x, f32 y, f32 r, f32 opaque, f32 layers) {
     for (int j = y0; j <= y1; j++) for (int i = x0; i <= x1; i++) hid[j * 60 + i] = (u8)(hid[j * 60 + i] + more < 255u ? hid[j * 60 + i] + more : 255u);
     return 0;
 }
+f32 osk_emit_shown(f32 k, int gone, f32 dt) {
+    k += gone ? dt * -5.f : dt * 5.f; /* steadily: what only comes near to nothing is still drawn */
+    return k < 0.f ? 0.f : k > 1.f ? 1.f : k;
+}
 f32 osk_emit_ease(f32 k, f32 ms) {
-    k = ms > 20.f && ms < 150.f ? k * 0.85f : k + 0.002f; /* (longer: a load or a picture, not the drawing) */
+    k = ms > 20.f && ms < 150.f ? k * 0.85f : k + 0.0005f; /* (longer: a load or a picture, not the drawing) */
     return k < OSK_EMIT_FILL_LEAST ? OSK_EMIT_FILL_LEAST : k > 1.f ? 1.f : k;
 }
 int osk_emit_look(const OskRecEfshData *d, const OskEmitPart *p, OskEmitLook *l) {
@@ -293,6 +297,11 @@ static int farther(const void *a, const void *b) {
 }
 static u8 b255(f32 v) { return (u8)(v <= 0.f ? 0.f : v >= 1.f ? 255.f : v * 255.f + 0.5f); }
 
+/* The pixels of a square, r to each side of x, y, that are in the picture. */
+static f32 pixels(f32 x, f32 y, f32 r) {
+    const f32 x0 = x - r > 0.f ? x - r : 0.f, x1 = x + r < 960.f ? x + r : 960.f, y0 = y - r > 0.f ? y - r : 0.f, y1 = y + r < 544.f ? y + r : 544.f;
+    return x1 > x0 && y1 > y0 ? (x1 - x0) * (y1 - y0) : 0.f;
+}
 static int draw(Emitter *m, f32 dt, const OskFrameView *v, OskDrawList *out) {
     const OskRecEfshData *d = &m->e->d;
     if (!m->live || out->count >= out->capacity) return 0;
@@ -319,8 +328,9 @@ static int draw(Emitter *m, f32 dt, const OskFrameView *v, OskDrawList *out) {
         const f32 clear = ahead / l.half * 2.f - 0.5f; /* one the eye is in shows nothing and would cover it all */
         if (clear <= 0.f) continue;
         if (clear < 1.f) l.rgba[3] *= clear;
-        const f32 r = scale * l.half / (ahead > 16.f ? ahead : 16.f), side = r < 272.f ? r : 272.f;
-        px += 4.f * side * side;
+        const f32 k = scale / (ahead > 16.f ? ahead : 16.f), r = k * l.half;
+        const f32 sx = 480.f + k * (v->view[0] * x + v->view[1] * y + v->view[2] * z), sy = 272.f - k * (v->view[4] * x + v->view[5] * y + v->view[6] * z);
+        px += pixels(sx, sy, r);
         l.half *= adds ? m->size : 1.f;
         if (adds && keep < 1.f) { /* only some of them, denser */
             const f32 rank = (f32)((i * 2654435761u) >> 16) * (1.f / 65536.f), w = (keep - rank) / (0.2f * keep);
@@ -329,9 +339,7 @@ static int draw(Emitter *m, f32 dt, const OskFrameView *v, OskDrawList *out) {
             if (w < 1.f) l.rgba[3] *= w;
         }
         Inst *q = &raw[n];
-        who[n] = i, on[n][2] = r;
-        on[n][0] = 480.f + scale * (v->view[0] * x + v->view[1] * y + v->view[2] * z) / (ahead > 16.f ? ahead : 16.f);
-        on[n][1] = 272.f - scale * (v->view[4] * x + v->view[5] * y + v->view[6] * z) / (ahead > 16.f ? ahead : 16.f);
+        who[n] = i, on[n][0] = sx, on[n][1] = sy, on[n][2] = r;
         memcpy(q->pos, l.pos, 12), q->half = l.half;
         for (int c = 0; c < 4; c++) q->col[c] = b255(l.rgba[c]);
         q->rot[0] = (s16)(cosf(l.turn) * 32767.f), q->rot[1] = (s16)(sinf(l.turn) * 32767.f);
@@ -362,10 +370,10 @@ static int draw(Emitter *m, f32 dt, const OskFrameView *v, OskDrawList *out) {
             const f32 *o = on[by[k].i];
             OskEmitPart *p = &S.p[who[by[k].i]];
             const f32 a0 = (f32)q->col[3] * (1.f / 255.f), a = 1.f - powf(1.f - (a0 < 0.98f ? a0 : 0.98f), m->dense);
-            const int gone = osk_emit_covered(hid, o[0], o[1], o[2], a, m->layers);
-            p->shown = to(p->shown, gone ? 0.f : 1.f, dt * 5.f);
-            const f32 side = o[2] < 272.f ? o[2] : 272.f;
-            if (p->shown > 0.f) drawn += 4.f * side * side;
+            const int full = drawn > 1.2f * m->share; /* the faintest are left by now: no time to fade */
+            const int gone = full || drawn > m->share || osk_emit_covered(hid, o[0], o[1], o[2], a, m->layers);
+            p->shown = full ? 0.f : p->age > 1.5f * dt ? osk_emit_shown(p->shown, gone, dt) : gone ? 0.f : 1.f; /* (a new one need not fade) */
+            if (p->shown > 0.f) drawn += pixels(o[0], o[1], o[2] * m->size);
             q->col[3] = b255(a * p->shown), q->half *= p->shown > 0.f ? m->size : 0.f;
         }
         u32 left = 0;
@@ -373,9 +381,8 @@ static int draw(Emitter *m, f32 dt, const OskFrameView *v, OskDrawList *out) {
         if (!(n = left)) return 0;
         if (dt > 0.f) {
             m->layers = to(m->layers, drawn > m->share ? 1.f : 40.f, drawn > m->share ? 0.1f : drawn < 0.85f * m->share ? 0.02f : 0.f);
-            const f32 s = drawn > m->share ? sqrtf(m->share / drawn) : 1.f;
-            m->size = to(m->size, s > 0.75f ? s : 0.75f, 0.1f);
-            const f32 k = px / drawn;
+            m->size = to(m->size, drawn > m->share && m->layers < 1.5f ? 0.6f : 1.f, drawn > m->share || drawn < 0.85f * m->share ? 0.03f : 0.f);
+            const f32 k = px / (drawn > 1.f ? drawn : 1.f);
             m->dense = to(m->dense, k < 1.f ? 1.f : k > 4.f ? 4.f : k, 0.1f);
         }
     }
