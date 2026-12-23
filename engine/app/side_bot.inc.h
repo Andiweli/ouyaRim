@@ -26,6 +26,22 @@ static int side_presses(void) {
     if (SIDE.used) return 0;
     return SIDE.g.how == OSK_SIDE_TALK || SIDE.g.how == OSK_SIDE_USE || SIDE.g.how == OSK_SIDE_CRAFT || SIDE.g.how == OSK_SIDE_LEAVE || (SIDE.g.how == OSK_SIDE_TAKE && !SIDE.kill) || BOT.t.door;
 }
+static int side_unseen(u32 ref) { /* here, and without a model: no crosshair finds it */
+    const OskWorldCell *cells[64];
+    const u32 nc = osk_world_ready_cells(cells, 64);
+    for (u32 c = 0; c < nc; c++)
+        for (u32 i = 0; i < cells[c]->ref_count; i++) {
+            const OskCellRef *r = &cells[c]->refs[i];
+            if (r->form_id == ref) return !(r->mesh_index < cells[c]->mesh_count && !(r->flags & OSK_REFF_MARKER) && cells[c]->mesh_keys[r->mesh_index]);
+        }
+    return 0;
+}
+/* the crosshair is still on another lever than the one he came for: not that one (Folgunthur's four) */
+static int side_beside(u32 ref) {
+    static f32 t;
+    if (!SIDE.have || SIDE.g.how != OSK_SIDE_USE || !ref || ref == SIDE.g.ref || SIDE.t < t) { t = SIDE.have ? SIDE.t : 0.f; return 0; }
+    return SIDE.t - t < 20.f && osk_quest_ref_kind(osk_quest_app_sys(), ref) == OSK_FOURCC('A', 'C', 'T', 'I') && !strcmp(osk_quest_ref_name(osk_quest_app_sys(), ref), osk_quest_ref_name(osk_quest_app_sys(), SIDE.g.ref));
+}
 static int side_yields(void) { return side_on() && SIDE.have && SIDE.g.how == OSK_SIDE_ARREST; } /* no hand against the law */
 static u32 s_side_used; /* what he used last, and how long ago: a lever is not pulled again at once for the gate it opens */
 static f32 s_side_used_t;
@@ -191,7 +207,7 @@ static void side_holds_on(u32 spell) {
     const f32 more = SIDE.g.secs - 7.f;
     if (more > 0.f && app_magic_concentration(spell) && !osk_quest_ref_is_actor(osk_quest_app_sys(), SIDE.g.ref)) s_bot_spell.t += more, s_bot_spell.full += more, s_bot_spell.hold = 1;
 }
-static f32 side_dive_over(void) { return SIDE.have && SIDE.g.how == OSK_SIDE_USE ? 60.f : 0.f; } /* (a handle: his hands to it, not his feet) */
+static f32 side_dive_over(void) { return SIDE.have && SIDE.g.how == OSK_SIDE_USE ? 10.f : 0.f; } /* (a handle: his hands to it, not his feet) */
 static int side_dives(const f32 to[3]) {
     const f32 o[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + 60.f}, d[3] = {to[0] - o[0], to[1] - o[1], to[2] - o[2]}, l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
     const f32 n[3] = {d[0] / l, d[1] / l, d[2] / l};

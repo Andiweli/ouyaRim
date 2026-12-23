@@ -14456,6 +14456,8 @@ u32 osk_app_mq_nearly_stuck(void) { return MQ.nearly; } /* counts up 30 s before
 static int side_on(void); /* side_bot.inc.h */
 static int side_waits_dragon(void);
 static f32 side_dive_over(void);
+static int side_beside(u32 ref);
+static int side_unseen(u32 ref);
 static int side_dives(const f32 to[3]); /* nothing between him and what lies under the water */
 static int side_left_there(u32 ref); /* he put something in there and wants nothing out yet */
 static void side_into(u32 trigger, const f32 at[3], u32 world, u32 cell);
@@ -15784,6 +15786,7 @@ static void bot_frame(f32 dt) {
                         }
                         u32 o = osk_quest_opener_of(qs, r->form_id, A.player.pos, 4000.f, lp);
                         if (!o && side_on()) o = osk_quest_opener_by_script(qs, r->form_id, again_t > 0.f ? last : 0, A.player.pos, 2000.f, lp);
+                        if (o && side_on() && (!osk_quest_ref_name(qs, o)[0] || side_unseen(o))) continue; /* (what links the levers: nothing for his hand) */
                         if (!o || (o == last && again_t > 0.f) || (o == s_side_used && s_side_used_t < 20.f) || (side_on() && osk_side_brain->known(qs, side_quest(), o)) || !osk_nav_find_path(A.player.pos, lp, lpts, OSK_NAV_MAX_PATH) ||
                             (osk_nav_gated() && hypotf(lp[0] - A.player.pos[0], lp[1] - A.player.pos[1]) > 400.f)) continue; /* (it is on the other side) */
                         lever = o, lever_of = r->form_id, lever_t = 0.f, BOT.n = 0, s_bot_lever_t = 0.f;
@@ -16159,7 +16162,7 @@ static void bot_frame(f32 dt) {
         if (!BOT.t.door && BOT.t.alias_ref && osk_quest_player_seat(qs) == BOT.t.alias_ref) return;
         /* a puzzle part already done (the lexicon in its stand, MQ205 80): pressing it again would undo it */
         if (!BOT.t.door && BOT.t.alias_ref && (osk_quest_puzzle_hold(qs, BOT.t.alias_ref) || side_left_there(BOT.t.alias_ref) || side_left_there(BOT.t.container))) BOT.act_t = 1.f, s_bot_press = 0;
-        if (BOT.act_t <= 0.f && side_presses()) {
+        if (BOT.act_t <= 0.f && side_presses() && !side_beside(s_use.ref)) {
             OskActorState as;
             static int dbg = -1;
             if (dbg < 0) dbg = getenv("OSK_SIDE_DEBUG") != NULL;
