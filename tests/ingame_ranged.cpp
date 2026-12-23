@@ -176,13 +176,13 @@ static void breath(IgV3 at, f32 hd) {
     IG_CHECK(ig_until(900, [&] { OskActorState s; return osk_actors_get_loaded(d, &s) && osk_combatant_get(d); }), "a dragon comes");
     f32 lost[2] = {0.f, 0.f}, secs = 0.f, was[2] = {0.f, 0.f};
     f32 slow = 0.f;
-    // (its breath is one of its ways: what the player loses while the frost holds, and no bite's jump of 200 and more)
+    // (its breath is one of its ways: what the player loses together with stamina, and no bite's jump of 200 and more, nor a wolf's)
     for (int i = 0; i < 30 * 90 && secs < 1.f; i++) {
         for (int k = 0; k < 2; k++) was[k] = osk_app_combat_info()->av[k * 2];
         ig_step(OskInput{});
         const f32 dh = was[0] - osk_app_combat_info()->av[0], ds = was[1] - osk_app_combat_info()->av[2];
         slow = std::fmin(slow, app_magic_av_bonus(0, 30));
-        if (dh > 5.f && dh < 60.f) lost[0] += dh, lost[1] += ds, secs += 0.25f;
+        if (dh > 5.f && dh < 60.f && ds > 1.f) lost[0] += dh, lost[1] += ds, secs += 0.25f;
         if (i % 60 == 0) heal();
     }
     const f32 want = 100.f * (1.f - app_magic_player_resist()[OSK_MAGIC_RES_FROST] * 0.01f); // VoiceDragonFrost05

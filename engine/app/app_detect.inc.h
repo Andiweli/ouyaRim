@@ -4,6 +4,34 @@
 static void app_detect_noise(u32 level) {
     DT.action = s_detect.gmst.sound_level[level < 4 ? level : 1], DT.action_s = s_detect.gmst.action_s;
 }
+/* Something struck there (an arrow), by the player's doing. */
+static void app_detect_event(const f32 pos[3], f32 level) {
+    int k = 0;
+    for (int i = 1; i < 4; i++) if (DT.noise[i].left < DT.noise[k].left) k = i;
+    memcpy(DT.noise[k].pos, pos, sizeof DT.noise[k].pos);
+    DT.noise[k].level = level, DT.noise[k].left = s_detect.gmst.event_s;
+}
+/* An enemy that is not fighting goes to see what is there: the loudest of what it hears, or the player half seen. */
+static void app_detect_wonders(OskDetected *d, const OskActorState *s, OskCombatant *c, const OskStealthHider *h, const OskStealthWatcher *w, f32 score) {
+    if (!c || !d->foe || (c->flags & OSK_CBT_F_IN_COMBAT) || c->foe || s->dragon) return;
+    const f32 *at = score > 0.f ? h->pos : NULL;
+    f32 best = 0.f;
+    for (int i = 0; score <= 0.f && i < 4; i++) {
+        if (DT.noise[i].left <= 0.f) continue;
+        const f32 *p = DT.noise[i].pos, from[3] = {s->pos[0], s->pos[1], s->pos[2] + 100.f};
+        const f32 x = p[0] - s->pos[0], y = p[1] - s->pos[1], z = p[2] - from[2], dist = sqrtf(x * x + y * y + z * z);
+        const f32 to[3] = {from[0] + x * 0.95f, from[1] + y * 0.95f, from[2] + z * 0.95f};
+        const int line = app_stealth_los(NULL, from, to);
+        f32 off = fabsf(remainderf(atan2f(x, y) - s->heading, 6.2831853f)) * 57.29578f;
+        const f32 e = osk_stealth_event_score(&s_detect.gmst, h, w, DT.noise[i].level, dist, line, line && off < 0.5f * s_detect.gmst.view_cone);
+        if (e > best) best = e, at = p;
+    }
+    if (!at) return;
+    if (at != h->pos) osk_detection_heard(&s_detect, d);
+    if (CB.clock >= c->wonders_until) OSK_LOGI("combat: %08x goes to see what is at %.0f %.0f (%s)", (unsigned)c->ref_id, (double)at[0], (double)at[1], at == h->pos ? "the player, half seen" : "a noise");
+    c->wonders_until = CB.clock + OSK_LOST_SEARCH_S;
+    osk_actors_set_search(c->ref_id, at, OSK_LOST_SEARCH_S);
+}
 static u32 app_detect_weapon_sound(u32 form) {
     static const u8 by_kind[10] = {1, 1, 2, 1, 1, 0, 0, 2, 1, 1}; /* (records without it: what nearly all of the kind have) */
     OskRecWeap w;
@@ -26,6 +54,7 @@ static void app_detect_blows(f32 dt) {
     DT.act = a, DT.act_t = CB.pc.action_t;
     DT.action_s -= dt;
     if (DT.action_s <= 0.f) DT.action = DT.action_s = 0.f;
+    for (int i = 0; i < 4; i++) if (DT.noise[i].left > 0.f) DT.noise[i].left -= dt;
 }
 static f32 app_player_light(const OskFrameView *v, f32 dt) {
     DT.light_t -= dt;
@@ -98,16 +127,16 @@ static void app_detect_frame(const OskFrameView *v, f32 dt, int free_cam) {
     osk_detection_begin(&s_detect);
     for (u32 i = 0; i < n; i++) {
         if (as[i].dead || !as[i].loaded) continue;
-        const OskCombatant *c = osk_combatant_get(as[i].ref_id);
+        OskCombatant *c = osk_combatant_get(as[i].ref_id);
         OskDetected *d = osk_detection_step(&s_detect, as[i].ref_id, c && (c->flags & OSK_CBT_F_HOSTILE), h.sneaking, dt);
         if (!d) break;
         if (d->next_s <= 0.f) {
             OskStealthWatcher w;
+            app_watcher(&w, &as[i], qs, c);
             f32 score = OSK_STEALTH_FAR;
             d->line = 0;
             if (!s_undetected && !(qs && (osk_quest_commander(qs, as[i].ref_id) == 0x14u || osk_quest_is_teammate(qs, as[i].ref_id)))) {
                 const f32 dx = as[i].pos[0] - h.pos[0], dy = as[i].pos[1] - h.pos[1], dz = as[i].pos[2] - h.pos[2], dist = sqrtf(dx * dx + dy * dy + dz * dz);
-                app_watcher(&w, &as[i], qs, c);
                 if (dist < osk_stealth_range(&s_detect.gmst, &h, &w)) {
                     int view = 0;
                     d->line = (u8)osk_stealth_line(&s_detect.gmst, &h, &w, app_stealth_los, NULL, &view);
@@ -115,6 +144,7 @@ static void app_detect_frame(const OskFrameView *v, f32 dt, int free_cam) {
                 }
             }
             osk_detection_set(&s_detect, d, score, h.sneaking);
+            if (!s_undetected && !osk_detected_knows(d)) app_detect_wonders(d, &as[i], c, &h, &w, score);
         }
         line |= d->line, range |= d->score > OSK_STEALTH_FAR;
     }

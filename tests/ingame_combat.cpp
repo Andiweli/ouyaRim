@@ -113,7 +113,7 @@ static void chases() {
                 IgV3 was{a[0], a[1], a[2] + 4.f};
                 int astray = 0, w0 = walls, o0 = off;
                 for (; f < 30 * 25 && !there; f++) {
-                    c->last_hit_t = 0.f; // (it knows where the player is)
+                    c->lost_t = c->far_t = 0.f; // (it knows where the player is)
                     ig_idle(1);
                     OskActorState s;
                     if (!osk_actors_get_loaded(h, &s)) continue;
@@ -189,7 +189,7 @@ static void beasts() {
         ig_console("player.restoreav health 9999");
         f32 gap = 1e9f, far = 0.f, half = 0.f, reach = 1e9f;
         for (int f = 0; f < 30 * 14; f++) {
-            c->last_hit_t = 0.f;
+            c->lost_t = c->far_t = 0.f;
             if (f % 30 == 0) alone_with(h);
             ig_idle(1);
             OskActorState s;
@@ -238,7 +238,7 @@ static void doors() {
             bool opened = false, in = false;
             const u32 taken = me()->hits_taken;
             for (int f = 0; f < 30 * 12; f++) {
-                c->last_hit_t = 0.f;
+                c->lost_t = c->far_t = 0.f;
                 if (f % 30 == 0) alone_with(h);
                 ig_idle(1);
                 opened |= osk_quest_door_open(ig_qs(), d.door) != 0;
