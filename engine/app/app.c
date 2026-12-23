@@ -13541,6 +13541,7 @@ u32 osk_app_test_aim(const f32 at[3]) {
     }
     return s_use.ref ? s_use.ref : IT.target.ref ? IT.target.ref : s_seat.ref;
 }
+const OskMountState *osk_app_test_mount(void) { return &s_mount; }
 u32 osk_app_test_swim(f32 *depth) {
     const OskPlayer *p = &A.player;
     f32 z = 0.f;

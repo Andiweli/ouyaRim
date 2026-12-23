@@ -4,7 +4,7 @@
 #define MOUNT_REACH_WAIT 1.5f   /* seconds the clips may take to be read; after that he is up without them */
 #define MOUNT_PIVOT_Z 145.f     /* the view turns about this height over the horse's feet */
 #define MOUNT_CAM_BACK 300.f    /* INI fOverShoulderHorseAddY -300, fOverShoulderHorsePosX 0, PosZ 0: farther back than on foot */
-#define MOUNT_AIM_BACK 150.f    /* ... with a bow drawn: fOverShoulderHorse...AddY -150, PosZ 90 */
+#define MOUNT_AIM_BACK 150.f    /* ... with a weapon out, a bow or not: fOverShoulderRangedMountedAddY -150, PosZ 90 */
 #define MOUNT_AIM_UP 90.f
 #define MOUNT_CAM_S 0.5f        /* INI iHorseTransitionMillis 500 */
 #define MOUNT_LOOK_UP 0.4363f   /* INI fHorseMaxUpwardPitch 25 degrees, fMountedMaxLookingDown 30 */
@@ -15,7 +15,7 @@ static struct {
     f32 want_t;
     f32 cam_t;         /* how far the view has gone over to the horse's */
     f32 cam_from[2];   /* its yaw and pitch as he got on */
-    f32 aim;           /* 0..1: the bow is drawn */
+    f32 aim;           /* 0..1: his weapon is out */
     f32 dist, up;
     f32 saddle[12];
     u8 left, have_saddle, at_once, staggered, warned;
@@ -219,8 +219,7 @@ static void mount_camera(f32 dt) {
         else if (off < -OSK_HORSE_CAMERA_ARC) c->yaw = wrapf_pi(s_mount.heading - OSK_HORSE_CAMERA_ARC);
         c->pitch = c->pitch > MOUNT_LOOK_UP ? MOUNT_LOOK_UP : c->pitch < -MOUNT_LOOK_DOWN ? -MOUNT_LOOK_DOWN : c->pitch;
     }
-    const int aims = CB.pc.action == OSK_BODY_ACT_BOW_DRAW || CB.pc.action == OSK_BODY_ACT_BOW_HOLD;
-    const f32 k = dt / MOUNT_CAM_S < 1.f ? dt / MOUNT_CAM_S : 1.f, to = aims ? 1.f : 0.f;
+    const f32 k = dt / MOUNT_CAM_S < 1.f ? dt / MOUNT_CAM_S : 1.f, to = CB.pc.weapon_drawn ? 1.f : 0.f;
     MT.aim += to > MT.aim ? fminf(k, to - MT.aim) : -fminf(k, MT.aim - to);
     const f32 a = MT.aim * MT.aim * (3.f - 2.f * MT.aim), on = fminf(MT.cam_t, 1.f), near_ = fminf(c->zoom, 150.f);
     const f32 pivot[3] = {s_mount.pos[0], s_mount.pos[1], s_mount.pos[2] + MOUNT_PIVOT_Z * s_mount.scale};
