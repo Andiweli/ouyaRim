@@ -1,4 +1,5 @@
 // Magic records. See magic_records.h and shared/include/osk/records_magic.h. Owner: M1.
+#include "impact_mark.h"
 #include "magic_records.h"
 
 #include <osk/hash.h>
@@ -343,6 +344,7 @@ void convert_magic_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
             p.sound = sink.ref(r, rd32(q + 40), "DATA.sound");
             p.fade_duration = rdf(q + 48);
             p.impact_force = rdf(q + 52);
+            p.proximity = rdf(q + 28);
             if (x->size >= 72) p.cone_spread = rdf(q + 68);
             if (x->size >= 76) p.collision_radius = rdf(q + 72);
             if (x->size >= 80) p.lifetime = rdf(q + 76);
@@ -418,13 +420,17 @@ void convert_magic_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
         std::string m = d.zstring(tag("MODL"));
         if (!m.empty()) ipct_model[r.form_id] = esm::normalize_asset_path(m, "meshes/");
     });
+    const auto ipct_mark = impact_marks(lo);
     TableB ipds(tag("IPDS"), sizeof(OskRecIpds));
     each("IPDS", [&](const Record &r, const RecordData &d, const std::string &) {
         std::map<std::string, u32> n;
+        std::map<u32, u32> marks;
         for (const auto &x : d.subs())
             if (x.type == tag("PNAM") && x.size >= 8) {
-                auto it = ipct_model.find(sink.ref(r, rd32(x.data + 4), "PNAM.impact"));
+                const u32 impact = sink.ref(r, rd32(x.data + 4), "PNAM.impact");
+                auto it = ipct_model.find(impact);
                 if (it != ipct_model.end()) n[it->second]++;
+                marks[impact]++;
             }
         OskRecIpds e{};
         const std::string *best = nullptr;
@@ -433,6 +439,17 @@ void convert_magic_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
         if (best) {
             e.model_key = osk_path_key(best->c_str());
             e.model = sink.strp(*best);
+        }
+        u32 left = 0, most = 0;
+        for (const auto &kv : marks)
+            if (kv.second > most) left = kv.first, most = kv.second;
+        if (const auto it = ipct_mark.find(left); it != ipct_mark.end()) {
+            const ImpactMark &m = it->second;
+            e.mark_key = osk_path_key(m.tex.c_str());
+            e.mark = sink.strp(m.tex);
+            std::memcpy(e.mark_w, m.dodt, 8), std::memcpy(e.mark_h, m.dodt + 8, 8);
+            e.mark_flags = m.dodt[29];
+            std::memcpy(e.mark_color, m.dodt + 32, 3);
         }
         ipds.add(r.form_id, e);
         st.ipds++;

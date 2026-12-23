@@ -479,9 +479,14 @@ void osk_actors_set_speed_mult(u32 ref_id, f32 k);
 void osk_actors_set_target_state(u32 ref_id, int target_staggered, int target_blocking, int target_in_water);
 /* Disarms an NPC: drops weapon at `dropped_pos` (within 2048 u NPC tries to pick it up; else switches to `backup_weapon` or fists). */
 void osk_actors_disarm(u32 ref_id, const f32 dropped_pos[3], u32 dropped_weapon, u32 backup_weapon);
-/* Configures NPC torch/backup equipment AI and interior darkness hint (equips torch at night or in dark interiors). */
-void osk_actors_set_equipment_ai(u32 ref_id, int has_torch, u32 backup_weapon, int is_dark_area);
-int osk_actors_has_torch_lit(u32 ref_id);
+/* A torch in the left hand of people where it is dark. Asked every OSK_TORCH_EVERY seconds (fTorchEvaluationTimer) for those
+ * with that hand free: returns the LIGH it lights now, 0 = none, and its mesh. */
+#define OSK_TORCH_EVERY 5.f
+typedef u32 (*OskActorTorchFn)(u32 ref_id, u32 base, const f32 pos[3], u64 *mesh);
+void osk_actors_set_torch_fn(OskActorTorchFn fn);
+/* The burning ones, up to cap: whose, which LIGH, and the torch mesh's placement (3x4). */
+typedef struct OskActorTorch { u32 ref_id, form; f32 m[12]; } OskActorTorch;
+u32 osk_actors_torches(OskActorTorch *out, u32 cap);
 enum {
     OSK_TACTIC_NONE = 0, OSK_TACTIC_CLOSE, OSK_TACTIC_STRAFE, OSK_TACTIC_FLANK, OSK_TACTIC_RETREAT, OSK_TACTIC_CAST,
     OSK_TACTIC_BLOCK, OSK_TACTIC_SEARCH, OSK_TACTIC_HEAL, OSK_TACTIC_KILLMOVE,
@@ -493,7 +498,7 @@ typedef struct OskActorCombatInfo {
     u8 tactic;               /* OSK_TACTIC_* */
     u8 blocking, potions;
     f32 health, magicka, magicka_max;
-    u8 disarmed, torch_lit, yielding, power_attack_kind; /* power_attack_kind: 0 standing, 1 forward */
+    u8 disarmed, torch, yielding, power_attack_kind; /* power_attack_kind: 0 standing, 1 forward */
 } OskActorCombatInfo;
 int osk_actors_combat_info(u32 ref_id, OskActorCombatInfo *out);
 int osk_actors_is_blocking(u32 ref_id);
@@ -508,7 +513,7 @@ enum {
     OSK_ACTOR_CEV_SEARCH, OSK_ACTOR_CEV_SEARCH_END, OSK_ACTOR_CEV_KILLMOVE, OSK_ACTOR_CEV_KILLMOVE_HIT,
     OSK_ACTOR_CEV_KILLMOVE_END, OSK_ACTOR_CEV_WING, OSK_ACTOR_CEV_TAIL,
     OSK_ACTOR_CEV_BASH, OSK_ACTOR_CEV_POWER_ATTACK, OSK_ACTOR_CEV_PICKUP_WEAPON, OSK_ACTOR_CEV_SWITCH_WEAPON,
-    OSK_ACTOR_CEV_YIELD, OSK_ACTOR_CEV_TORCH_EQUIP, OSK_ACTOR_CEV_TORCH_UNEQUIP,
+    OSK_ACTOR_CEV_YIELD,
     OSK_ACTOR_CEV_SCROLL, OSK_ACTOR_CEV_STAFF
 };
 /* form: CAST / HEAL / SCROLL / STAFF the form; POWER_ATTACK: 0 standing / 1 forward; KILLMOVE*: the victim. */

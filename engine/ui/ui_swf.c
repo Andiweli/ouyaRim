@@ -362,6 +362,9 @@ const char *ui_swf_root(void) { return L.root; }
 void ui_swf_sound(const char *name) {
     if (L.host.sound) L.host.sound(name);
 }
+void ui_swf_sound_loop(const char *name, int on) {
+    if (L.host.sound_loop) L.host.sound_loop(name, on);
+}
 void ui_swf_item_sound(u32 form, int up) {
     if (L.host.item_sound) L.host.item_sound(form, up);
 }

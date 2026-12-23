@@ -286,6 +286,7 @@ int main(int argc, char **argv) {
         // (PROJ), explosion (EXPL), and the impact set's (IPDS -> IPCT) model most materials get; the app draws them
         // where spells are cast, fly and land (engine/app/app_magic.c, app/fx_art.h)
         std::map<u32, std::string> model_of; // ARTO / PROJ / EXPL / IPCT -> model
+        std::map<u32, u32> bursts; // PROJ -> the explosion it ends in
         std::map<u32, std::vector<u32>> ipds; // IPDS -> IPCT per material
         for (const auto &r : lo.records()) {
             const bool art = r.type == tag("ARTO") || r.type == tag("PROJ") || r.type == tag("EXPL") || r.type == tag("IPCT");
@@ -295,6 +296,7 @@ int main(int argc, char **argv) {
             if (art) {
                 std::string m = d.zstring(tag("MODL"));
                 if (!m.empty()) model_of[r.form_id] = esm::normalize_asset_path(m, "meshes/");
+                if (const esm::Subrecord *x = d.find(tag("DATA")); r.type == tag("PROJ") && x && x->size >= 40) bursts[r.form_id] = lo.resolve(r.plugin, rd_u32(x->data + 36));
                 continue;
             }
             for (const auto &x : d.subs())
@@ -313,6 +315,7 @@ int main(int argc, char **argv) {
             if (!x || x->size < 120) continue;
             auto ref = [&](u32 off) { const u32 v = rd_u32(x->data + off); return v ? lo.resolve(r.plugin, v) : 0u; };
             add(ref(72)), add(ref(76)), add(ref(92)), add(ref(96)), add(ref(116)); // projectile, explosion, casting / hit / enchant art
+            if (const auto b = bursts.find(ref(72)); b != bursts.end()) add(b->second);
             auto ip = ipds.find(ref(100));
             if (ip != ipds.end()) { // the model most materials get (osk-records OskRecIpds)
                 std::map<std::string, int> n;
@@ -324,6 +327,15 @@ int main(int argc, char **argv) {
                     if (kv.second > most) best = &kv.first, most = kv.second;
                 if (best) art.insert(*best);
             }
+        }
+        for (const auto &r : lo.records()) { // what weapons do to what they strike (osk/combatsnd.h impacts)
+            const bool race = r.type == tag("RACE");
+            if ((!race && r.type != tag("WEAP")) || lo.winner(r.form_id) != &r || r.deleted()) continue;
+            esm::RecordData d;
+            if (!lo.read(r, d)) continue;
+            const esm::Subrecord *x = d.find(race ? tag("NAM5") : tag("INAM"));
+            const auto ip = x && x->size >= 4 ? ipds.find(lo.resolve(r.plugin, rd_u32(x->data))) : ipds.end();
+            if (ip != ipds.end()) for (u32 c : ip->second) add(c);
         }
         FILE *f = std::fopen(magic_out.c_str(), "wb");
         if (!f) { std::fprintf(stderr, "error: cannot write %s\n", magic_out.c_str()); return 1; }
@@ -345,6 +357,18 @@ int main(int argc, char **argv) {
                 const std::string t = d.zstring(sub);
                 if (!t.empty()) tex.insert(esm::normalize_asset_path(t, "textures/"));
             }
+        }
+        std::set<u32> marks; // ... and what impacts leave on what is hit (IPCT DNAM -> TXST)
+        for (const auto &r : lo.records()) {
+            esm::RecordData d;
+            if (r.type != tag("IPCT") || lo.winner(r.form_id) != &r || r.deleted() || !lo.read(r, d)) continue;
+            if (const esm::Subrecord *x = d.find(tag("DNAM")); x && x->size >= 4) marks.insert(lo.resolve(r.plugin, rd_u32(x->data)));
+        }
+        for (const auto &r : lo.records()) {
+            esm::RecordData d;
+            if (r.type != tag("TXST") || !marks.count(r.form_id) || lo.winner(r.form_id) != &r || r.deleted() || !lo.read(r, d)) continue;
+            const std::string t = d.zstring(tag("TX00"));
+            if (!t.empty()) tex.insert(esm::normalize_asset_path(t, "textures/"));
         }
         std::string list;
         for (const std::string &t : tex) list += t + "\n";

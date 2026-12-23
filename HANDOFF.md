@@ -1748,3 +1748,24 @@ alpha, so strong blue came out grey. At a word wall's contrast part of that cont
   EffectShader.Play (actors only), abilities, and the enchantment of a weapon in the hand (player, people). Drawn 0.2 % nearer.
 - Not done: an effect shader's particles and holes (disintegrating bodies), shaders on objects, armour enchantments, see-through ghosts
   (still dithered with the shader's colour). Compare: `~/.opensk/original/out/worn1`, `worn2`; Vita `*_worn1`, `*_worn2`.
+
+## 1.1: hands, blocking, torches, locks, marks and moods (2026-12-23)
+Every value and clip below comes from the game's own files or its program; the pictures were taken on the Vita beside the original at
+the same spot.
+- **Left hand** (`player_body.c`): shield, torch, second blade and spell each have their own clips for idle, block, bash and being hit
+  (`XC_*`, `BASH_*`; list in `tools/oskc/lists/player_moves_1st.txt`). A torch shows with nothing drawn.
+- **Flames that stand upright** (`particles.h` `OSK_PSYS_UPRIGHT`): an emitter under a billboard of mode 5 turns about its up axis only.
+  The converter writes the pivot and axes as a force that is not one; `particles.c stands()` uses it at spawn and on every move.
+- **Other people's torches** (`actor.c torch_step`, `app.c cb_actor_torch`, `torches_frame`): asked every 5 s. Out of doors the sum of the
+  weather's *ambient* colour (Sky + 0x80, colour 3, not the sun's) below 1.2 at night (after 20, before 6), 0.6 by day; indoors the light on
+  them below 40, and not in a cell with an owner. MEASURED in Riverwood at 22 h: SkyrimCloudyFF 1.11 lit, SkyrimClear 1.21 out,
+  SkyrimStormRain 0.10 lit. The torch is the one in their (seeded) things. Three nearest burn, light and crackle.
+- **Lockpicking** (`ui_swf_lock.c`, `lock_clips.h`, doors.osk 8): the clips of the lock, pick and lockpick files play as in the original's
+  menu class: pick 400 x^3 degrees/s, lock 80 forward and 160 back, squeaks at 30 and 60 degrees, the jitter, the break of 1.7 s.
+  `NifParseOptions.node_worlds` must be on, or a child node has no parent and the broken halves stay put.
+- **Marks** (`impact_mark.h`, `gfx_decal.c`): what a blow, arrow or spell leaves by weapon and by what it hits (IPDS/IPCT), with size, angle
+  and life; decals follow texture changes (`app_marks_textures`).
+- **See-through bodies** (`lit_veil_f.cg`, `veil_depth_f.cg`): invisibility and ghosts blend over the picture; the dot pattern is gone.
+- **Runes** lie on the floor or wall they were cast on; Calm, Fear, Frenzy show on people and end; messages the original never shows are gone.
+- Open: metals have no environment map (`OSK_MAT_ENV_MAP` is written, only eyes draw one); BSLagBone (a torch flame drags behind a fast hand);
+  first-time help boxes; `osk_actors_disarm` has no caller.

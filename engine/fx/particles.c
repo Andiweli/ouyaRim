@@ -438,6 +438,34 @@ static u32 more_first(const void *table, u32 count, u32 stride, u32 e) {
     return lo;
 }
 
+/* The model's place as the emitter has it: what hangs upright does so whichever way the model is held, and what is carried about
+ * looks at the camera too. */
+static void stands(u32 emitter, int carried, const f32 world[12], f32 out[12]) {
+    memcpy(out, world, sizeof(f32[12]));
+    if (!P.more) return;
+    for (u32 i = more_first(P.force, P.more->force_count, sizeof *P.force, emitter); i < P.more->force_count && P.force[i].emitter == emitter; i++) {
+        const OskPsysForce *g = &P.force[i];
+        if (g->kind != OSK_PSYS_UPRIGHT) continue;
+        const f32 front[3] = {g->strength, g->decay, g->falloff};
+        f32 at[3], y[3];
+        m34_point(world, g->center, at);
+        m34_dir(world, front, y);
+        if (carried) y[0] = P.eye[0] - at[0], y[1] = P.eye[1] - at[1];
+        f32 l = sqrtf(y[0] * y[0] + y[1] * y[1]);
+        if (!(l > 1e-3f)) y[0] = 0.f, y[1] = l = 1.f;
+        y[0] /= l, y[1] /= l;
+        const f32 s = sqrtf(world[0] * world[0] + world[4] * world[4] + world[8] * world[8]), *z = g->axis;
+        const f32 x[3] = {front[1] * z[2] - front[2] * z[1], front[2] * z[0] - front[0] * z[2], front[0] * z[1] - front[1] * z[0]};
+        for (int k = 0; k < 3; k++) { /* x (= y x up), y, up times what x, front and axis are in the model */
+            out[k] = s * (y[1] * x[k] + y[0] * front[k]);
+            out[4 + k] = s * (-y[0] * x[k] + y[1] * front[k]);
+            out[8 + k] = s * z[k];
+        }
+        for (int r = 0; r < 3; r++) out[r * 4 + 3] = at[r] - (out[r * 4] * g->center[0] + out[r * 4 + 1] * g->center[1] + out[r * 4 + 2] * g->center[2]);
+        return;
+    }
+}
+
 /* The emitter and its forces where its model stands now (s->W). */
 static void emitter_place(Slot *s) {
     const OskPsysEmitter *e = &P.em[s->emitter];
@@ -460,7 +488,7 @@ static void emitter_place(Slot *s) {
     const u32 first = more_first(P.force, P.more->force_count, sizeof *P.force, s->emitter);
     for (u32 i = first; i < P.more->force_count && P.force[i].emitter == s->emitter; i++) {
         const OskPsysForce *g = &P.force[i];
-        if (g->kind == OSK_PSYS_TRAIL || s->nf == FORCES) continue;
+        if (g->kind == OSK_PSYS_TRAIL || g->kind == OSK_PSYS_UPRIGHT || s->nf == FORCES) continue;
         Force *f = &s->f[s->nf++];
         m34_point(s->W, g->center, f->c);
         m34_dir(s->W, g->axis, f->a);
@@ -601,7 +629,7 @@ static void activate(u32 ci, u32 rng_seed) {
         s->cand = (s32)ci;
         s->fx = k->fx;
         s->emitter = set->emitter_first + j;
-        memcpy(s->W, k->world, sizeof s->W);
+        stands(s->emitter, k->fx, k->world, s->W);
         s->scale = k->scale;
         own_reset(s);
         if (P.more && P.more->clip_count) {
@@ -1508,8 +1536,10 @@ void osk_particles_fx_move(OskFxId id, const f32 world[12]) {
         for (u32 i = 0; i < P.cfg.max_emitters; i++) {
             Slot *s = &P.slot[i];
             if (s->cand != ci) continue;
-            if (!(P.em[s->emitter].flags & OSK_PSYS_F_WORLD_SPACE)) carry(s, world);
-            memcpy(s->W, world, sizeof s->W);
+            f32 to[12];
+            stands(s->emitter, 1, world, to);
+            if (!(P.em[s->emitter].flags & OSK_PSYS_F_WORLD_SPACE)) carry(s, to);
+            memcpy(s->W, to, sizeof s->W);
             if (sc > 1e-4f) s->scale = sc;
             emitter_place(s);
         }

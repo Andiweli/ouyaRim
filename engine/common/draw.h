@@ -82,7 +82,8 @@ typedef struct OskDrawItem {
     };
     union {
         u16 lod_cell_mask;/* v1.9: covered cells of an L4 LOD block (it->lod != 0) with a validated cell table. Zero = whole draw. */
-        u16 dither_fade;  /* Full-detail static ref or body (it->lod == 0): 0 = opaque (no dither), 1..254 = screen-door dither opacity. */
+        u16 dither_fade;  /* Full-detail static ref or body (it->lod == 0): 0 = opaque (no dither), 1..254 = screen-door dither opacity.
+                           * | OSK_FADE_VEIL: blended instead (actors) */
     };
     u8 sun_shade;         /* T-CHARS3: share of the sun REMOVED for this draw (0 = full sun, 255 = none): an actor in shade
                            * (engine/actor sun visibility). Scales OSK_F_SUN_COLOR (diffuse, soft light, specular) for the
@@ -92,6 +93,7 @@ typedef struct OskDrawItem {
                            * OSK_DRAW_BODY = not snow: a body, on which OskDrawList.shadow does not fall */
 } OskDrawItem;            /* 40 B on Vita (v1.9); all producers initialize every field. */
 #define OSK_DRAW_BODY 255u
+#define OSK_FADE_VEIL 0x200u /* sort_key: the translucent pass, the same one for all pieces of the body */
 #ifdef __vita__
 OSK_STATIC_ASSERT(sizeof(OskDrawItem) == 40, "OskDrawItem size");
 #endif

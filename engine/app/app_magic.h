@@ -80,6 +80,11 @@ typedef struct AppMagicInit {
      * and its magnitude; takes on_effect's place. An effect of archetype Script comes once each time it takes hold of
      * somebody, so that its ActiveMagicEffect script starts, and finishes when the duration is over. */
     void (*on_effect_ex)(u32 ref, u32 spell, u32 mgef, u32 caster, f32 duration, f32 magnitude);
+    /* Optional (appended): a spell leaves its mark where it lands at `at`, flying along dir. id: not 0 = one that stays (a rune)
+     * until it is called with the same id and no mark. */
+    void (*on_mark)(const OskMagicMark *mark, const f32 at[3], const f32 dir[3], u32 id);
+    /* Optional (appended): OskMagicHooks.foe */
+    int (*foe)(void *user, u32 caster, u32 ref);
 } AppMagicInit;
 
 typedef struct AppMagicFrame {
@@ -191,6 +196,7 @@ f32 app_magic_night_eye(void);                          /* 0..1 weight for the n
 f32 app_magic_light_mult(u32 ref);                      /* Darkness: light level on the actor */
 f32 app_magic_camera_shake(f32 out[3]);                 /* Concussion: pitch, yaw, roll offsets */
 /* Creature type of an actor as the spell conditions see it (OSK_MTGT_*; TYPED when its race is known). */
+void app_magic_spell_name(u32 spell, char *out, u32 cap);
 u8 app_magic_actor_type(u32 ref);
 /* Vampirism and the two forms: the stage's powers join the list (Sight, Servant, Seduction, Embrace, Vampiric Drain), the
  * ones of another stage leave it, spells that hit the player see their resistances, and the transformation powers know

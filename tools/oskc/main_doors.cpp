@@ -12,6 +12,7 @@
 #include "collision.h"
 #include "esm_reader.h"
 #include "hkx.h"
+#include "lock_clips.h"
 #include "matanim.h"
 #include "mesh.h"
 #include "mesh_variants.h"
@@ -714,6 +715,16 @@ int main(int argc, char **argv) {
         const std::vector<u8> b = t->bytes();
         w.add(rec::table_key(t->type), OSK_ASSET_RECORDS, b.data(), b.size(), "doors:" + esm::tag_str(t->type));
         std::printf("%s %zu rows %zu bytes\n", esm::tag_str(t->type).c_str(), t->rows.size(), b.size());
+    }
+    {
+        Table lock{tag("LKCL"), sizeof(OskRecList), {}, {}};
+        std::map<u32, OskRecList> rows;
+        std::string why;
+        if (!oska::lock_clips(bsa, rows, lock.lists, why)) std::printf("lock clips: %s\n", why.c_str());
+        for (const auto &r : rows) lock.rows[r.first].assign((const u8 *)&r.second, (const u8 *)&r.second + sizeof r.second);
+        const std::vector<u8> b = lock.bytes();
+        w.add(rec::table_key(lock.type), OSK_ASSET_RECORDS, b.data(), b.size(), "doors:LKCL");
+        std::printf("LKCL %zu rows %zu bytes\n", lock.rows.size(), b.size());
     }
     // every named sequence of every placed model (prop_clip_format.h)
     oska::PropClipTables props;

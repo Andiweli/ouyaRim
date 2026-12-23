@@ -2988,7 +2988,7 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
      * ALWAYS finishes cleanly to 255 solid within <=0.37 s — never freezes when standing still, never pops in! */
     {
         u16 fd = 255u;
-        if (pass != OSK_PASS_TRANSLUCENT) {
+        if (pass != OSK_PASS_TRANSLUCENT || (!it->lod && (it->dither_fade & OSK_FADE_VEIL))) {
             if (!it->lod && it->dither_fade && (it->dither_fade & 0xFFu) < 255u) {
                 fd = it->dither_fade;
             } else if (s_gov_fade[i] < 255u) {
@@ -3010,7 +3010,7 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
     /* T-NEON: CPU-skin eligibility (non-MSN, non-PL skinned submesh -> static uDraw[8] program). Not at a T-ACTORLOD level:
      * few triangles are left, a level has no vertex list of its own and its ranges may use other submeshes' vertices */
     if (c->cpu_skin && !s_pi[i].lod && d && d->cpu_vb && d->vertex_count && d->program >= 0 && d->index_count && d->mat_ub &&
-        s_pi[i].tris && it->pass != OSK_PASS_SKY && !(s_at_prepass && pass == OSK_PASS_ALPHA_TEST) &&
+        s_pi[i].tris && it->pass != OSK_PASS_SKY && !(s_at_prepass && pass == OSK_PASS_ALPHA_TEST) && !(s_pi[i].fade & OSK_FADE_VEIL) &&
         !(c->dbg_b & OSK_GFX_DBG_VS_LEGACY)) {
         prog = item_prog_q(i, d, lazy);
         if (prog == -2) goto defer;
@@ -3817,7 +3817,8 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         int next_cut = -1;
         OskRunSpan next_span[DRAW_SPANS_MAX];
         u32 apart_to = 0; /* items before it are not drawn instanced (inst_better_apart) */
-        for (u32 k = seg[si].a; k < seg[si].b; k++) {
+        u32 veil_a = 0, veil_b = 0, veil_ph = 0; /* a see-through body: its pieces' depth (1), then again their colour (2) */
+        for (u32 k = seg[si].a; veil_ph == 1 && k >= veil_b ? (k = veil_a, veil_ph = 2, 1) : k < seg[si].b; k++) {
             if (k >= chunk_k) {
                 chunk_k = k + 32u;
                 u64 now = gfx_time_us();
@@ -3866,6 +3867,11 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                     continue;
                 }
                 at_split = md == GFX_AT_SPLIT;
+            }
+            const int veiled = (s_pi[ii].fade & OSK_FADE_VEIL) != 0;
+            if (veiled && k >= veil_b) {
+                veil_a = k, veil_ph = 1;
+                for (veil_b = k + 1; veil_b < seg[si].b && (s_pi[order[veil_b]].fade & OSK_FADE_VEIL) && !((skeys[veil_b] ^ skeys[k]) & 0xFFFFFFu);) veil_b++;
             }
             if (!m || !d) continue;
             if (d->program < 0 || !d->index_count) continue;
@@ -3966,6 +3972,12 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                     prog = dp;
                 } else if (at_split) {
                     prog = s_at_cp[k];
+                } else if (veiled) {
+                    int dp, cp;
+                    if (gfx_program_veil(prog, &dp, &cp)) {
+                        prog = veil_ph == 1 ? dp : cp;
+                        if (veil_ph == 2) at_split = 1;
+                    } else if (veil_ph == 1) continue; /* no such twin: the pattern of holes */
                 }
                 if (s_pi[ii].inst && k + 1 < n && !at_split) { /* T-M2: a run of >= 2 candidates -> one instanced draw */
                     u32 r = k < apart_to ? 1u : inst_run(list, skeys, order, k, n);
@@ -4002,7 +4014,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                 u32 fx_n = 0;
                 const u16 *fx_ib = m->fx && cut < 0 ? fx_seen(it, m, view, s_pi[ii].lod, &fx_n) : NULL;
                 if (fx_ib && fx_n + 48u > d->index_count) fx_ib = NULL; /* all of it, or nearly: as before */
-                if (g_gfx.inst_merge && !fx_ib && at_phase == 0 && !at_split && !dbg && k + 1 < seg[si].b && frame_ub && d->mat_ub &&
+                if (g_gfx.inst_merge && !fx_ib && at_phase == 0 && !at_split && !veiled && !dbg && k + 1 < seg[si].b && frame_ub && d->mat_ub &&
                     !d->vb2 && (mrg_skin || !it->bones) && !it->lod_cell_mask && !it->particles && !s_pi[ii].cut_item && cut < 0) {
                     u32 stride = osk_vertex_stride(m->layout);
                     if (stride) {

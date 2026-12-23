@@ -1742,7 +1742,7 @@ int main(void) {
     osk_ui_settings_from_ini(osk_settings_ini());
     osk_ui_set_notice(osk_app_message);
     menu_art_load(ac.data_root);
-    static const OskUiSwfHost swf_host = {swf_image_up, osk_gfx_ui_image_free, swf_quad, osk_app_ui_sound, osk_app_item_sound};
+    static const OskUiSwfHost swf_host = {swf_image_up, osk_gfx_ui_image_free, swf_quad, osk_app_ui_sound, osk_app_item_sound, osk_app_ui_sound_loop};
     osk_ui_swf_init(ac.data_root, &swf_host);
     osk_ui_map_load(ac.data_root);
     {
@@ -2311,12 +2311,7 @@ int main(void) {
             osk_gfx_set_weather(&gw);
         }
         if (F->decal_clear) osk_gfx_decal_clear();
-        for (u32 di = 0; di < F->decal_add_count; di++) {
-            const OskAppDecal *ad = &F->decal_adds[di];
-            const OskGfxDecal gd = {{ad->pos[0], ad->pos[1], ad->pos[2]}, {ad->normal[0], ad->normal[1], ad->normal[2]},
-                                    ad->size, ad->angle, {ad->color[0], ad->color[1], ad->color[2], ad->color[3]}, 0, ad->life};
-            osk_gfx_decal_add(&gd);
-        }
+        for (u32 di = 0; di < F->decal_add_count; di++) osk_gfx_decal_add(&F->decal_adds[di]);
         osk_gfx_set_first_person(&F->draws, F->fp_first, F->fp_count);
         osk_art_flush_anim_times(); /* RT-safe: flush deferred fx_art mesh anim times after osk_gfx_rt_record/sync */
         const OskFrameView *mvw;

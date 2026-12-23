@@ -336,10 +336,6 @@ static void make_legendary_cb(void *user, int button) {
     }
     if (osk_skills_make_legendary((OskPlayerSkills *)W.ctx->skills, k, tree_perks, pn)) {
         ui_swf_sound("UISkillsPerkSelect2D");
-        char sname[64], msg[96];
-        skill_display_name(k, sname, sizeof sname);
-        snprintf(msg, sizeof msg, "%s is now Legendary!", sname);
-        osk_ui_notice(msg);
         V.rev = ~0u;
     }
 }
@@ -348,11 +344,8 @@ static int try_prompt_legendary(void) {
     const OskPlayerSkills *s = W.ctx ? W.ctx->skills : NULL;
     if (!s || osk_skills_base(s, k) < OSK_SKILL_MAX) return 0;
     static const char *const b[] = {"Yes", "No"};
-    char sname[64], msg[160];
-    skill_display_name(k, sname, sizeof sname);
-    snprintf(msg, sizeof msg, "Make %s Legendary? Resets skill to 15 and refunds perks.", sname);
     V.ask_leg_ring = V.at;
-    osk_ui_box(msg, b, 2, make_legendary_cb, NULL);
+    osk_ui_box("Making a skill Legendary will set it to 15 and return its perks. Are you sure?", b, 2, make_legendary_cb, NULL);
     return 1;
 }
 static void take(void *user, int button) {

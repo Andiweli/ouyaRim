@@ -1,5 +1,6 @@
 // Sounds of blows, weapons and footsteps (osk/combatsnd.h). See combatsnd_build.h.
 #include "combatsnd_build.h"
+#include "impact_mark.h"
 
 #include "soundscape_convert.h"
 
@@ -35,6 +36,10 @@ struct Builder {
     std::unordered_map<u32, u16> sound_of;
     std::vector<std::vector<u16>> sets;       // [set][mat]
     std::unordered_map<u32, u16> set_of;
+    std::vector<OskCsndImpact> impacts{OskCsndImpact{}};
+    std::unordered_map<u32, u16> impact_of;
+    std::vector<std::vector<u16>> seen;       // [set][mat]
+    std::unordered_map<u32, ImpactMark> marks;
 
     // A form id subrecord, resolved (0 = none).
     u32 ref(const Record &r, const RecordData &d, const char *sub) {
@@ -47,6 +52,27 @@ struct Builder {
         if (it != sound_of.end()) return it->second;
         sounds.push_back(form);
         return sound_of[form] = (u16)(sounds.size() - 1);
+    }
+    u16 impact(const Record &r, const RecordData &d) {
+        auto it = impact_of.find(r.form_id);
+        if (it != impact_of.end()) return it->second;
+        OskCsndImpact o{};
+        std::string m = d.zstring(fcc("MODL"));
+        if (!m.empty()) {
+            m = esm::normalize_asset_path(m, "meshes/");
+            o.model = osk_path_key(m.c_str());
+            if (m.find("bloodspray") != std::string::npos && m.find("dusty") == std::string::npos) o.flags |= OSK_CSND_IMPACT_BLOOD;
+        }
+        if (const Subrecord *x = d.find(fcc("DATA")); x && x->size >= 8) std::memcpy(&o.duration, x->data, 4), o.orient = (u8)rd32(x->data + 4);
+        if (const auto k = marks.find(r.form_id); k != marks.end()) {
+            o.mark = osk_path_key(k->second.tex.c_str());
+            std::memcpy(o.mark_w, k->second.dodt, 8), std::memcpy(o.mark_h, k->second.dodt + 8, 8);
+            o.mark_flags = k->second.dodt[29];
+            std::memcpy(o.mark_color, k->second.dodt + 32, 3);
+        }
+        if (!o.model && !o.mark) return impact_of[r.form_id] = 0;
+        impacts.push_back(o);
+        return impact_of[r.form_id] = (u16)(impacts.size() - 1);
     }
     u16 mat(u32 form) {
         auto it = mat_of.find(form);
@@ -63,24 +89,25 @@ struct Builder {
         const Record *r = lo.winner(form);
         RecordData d;
         if (!r || r->type != fcc("IPDS") || !lo.read(*r, d)) return set_of[form] = OSK_CSND_NONE;
-        std::unordered_map<u32, u16> got;
+        std::unordered_map<u32, std::pair<u16, u16>> got; // sound, impact
         for (const Subrecord &s : d.subs()) {
             if (s.type != fcc("PNAM") || s.size < 8) continue;
             const Record *i = lo.winner(lo.resolve(r->plugin, rd32(s.data + 4)));
             RecordData id;
-            if (i && lo.read(*i, id)) got[lo.resolve(r->plugin, rd32(s.data))] = sound(ref(*i, id, "SNAM"));
+            if (i && lo.read(*i, id)) got[lo.resolve(r->plugin, rd32(s.data))] = {sound(ref(*i, id, "SNAM")), impact(*i, id)};
         }
-        std::vector<u16> row(mats.size(), 0);
+        std::vector<u16> row(mats.size(), 0), look(mats.size(), 0);
         for (size_t m = 0; m < mats.size(); m++) {
             u32 f = mats[m];
             for (int depth = 0; f && depth < 8; depth++) {
                 auto g = got.find(f);
-                if (g != got.end()) { row[m] = g->second; break; }
+                if (g != got.end()) { row[m] = g->second.first, look[m] = g->second.second; break; }
                 auto p = mat_parent.find(f);
                 f = p == mat_parent.end() ? 0 : p->second;
             }
         }
         sets.push_back(row);
+        seen.push_back(look);
         return set_of[form] = (u16)(sets.size() - 1);
     }
     template <typename F> void each(const char *type, F f) {
@@ -96,6 +123,7 @@ struct Builder {
 
 std::vector<u8> build(const LoadOrder &lo, std::string *report) {
     Builder b(lo);
+    b.marks = impact_marks(lo);
     auto log = [&](const char *fmt, auto... a) {
         char line[256];
         std::snprintf(line, sizeof line, fmt, a...);
@@ -234,6 +262,7 @@ std::vector<u8> build(const LoadOrder &lo, std::string *report) {
     h.magic = OSK_CSND_MAGIC;
     h.version = OSK_CSND_VERSION;
     h.arrow_set = b.set(arrow_ipds);
+    h.blood_set = b.set(0x0001F82Au); // BloodSprayImpactSetRed
     h.mat_dirt = b.mat_by("MaterialDirt");
     h.mat_wood = b.mat_by("MaterialWoodMedium");
     h.mat_stone = b.mat_by("MaterialStone");
@@ -261,6 +290,11 @@ std::vector<u8> build(const LoadOrder &lo, std::string *report) {
     put(h.land_offset, &h.land_count, land.data(), sizeof land[0], land.size());
     put(h.step_offset, &h.step_count, steps.data(), sizeof steps[0], steps.size());
     put(h.havok_offset, nullptr, havok.data(), 2, havok.size());
+    matrix.clear();
+    for (auto &r : b.seen) matrix.insert(matrix.end(), r.begin(), r.end());
+    put(h.impact_matrix_offset, nullptr, matrix.data(), 2, matrix.size());
+    put(h.impact_offset, &h.impact_count, b.impacts.data(), sizeof b.impacts[0], b.impacts.size());
+    log("impacts: %zu things to see\n", b.impacts.size() - 1);
     log("loose things: %u of %zu materials have a Havok impact set\n", havok_n, b.mats.size());
     std::memcpy(blob.data(), &h, sizeof h);
     return blob;

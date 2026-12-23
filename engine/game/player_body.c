@@ -119,7 +119,7 @@ static const char *const kStance1[OSK_STANCE_COUNT + 1][SC_COUNT] = {
 /* More clips, in no slot of a stance: drawing a bow crouched and walking about with it drawn, and bashing (the arm back, the
  * blow, the power blow) with each kind of thing; the swing of a blade in the left hand (DW_AttackRight, for all its name:
  * LeftHandAttack_State), and the right hand's with a spell or staff in the left (MLh_1HM_AttackRight). */
-enum { BASH_1H = 0, BASH_2HM, BASH_2HW, BASH_BOW, BASH_SHIELD, BASH_STAFF, BASH_SETS };
+enum { BASH_1H = 0, BASH_2HM, BASH_2HW, BASH_BOW, BASH_SHIELD, BASH_STAFF, BASH_TORCH, BASH_BLADES, BASH_SETS };
 enum { XC_SNEAK_DRAW = 0, XC_SNEAK_HOLD, XC_SNEAK_LOOSE, XC_SNEAK_WALK, XC_SNEAK_RUN, XC_OFFHAND, XC_BESIDE_MAGIC,
        XC_DRAWN_WALK, /* 8: forward, then clockwise */
        XC_BASH = XC_DRAWN_WALK + 8,
@@ -129,12 +129,17 @@ enum { XC_SNEAK_DRAW = 0, XC_SNEAK_HOLD, XC_SNEAK_LOOSE, XC_SNEAK_WALK, XC_SNEAK
        XC_LEFT = XC_SPRINT + 3, XC_LEFT_STAB = XC_LEFT + 5, XC_LEFT_CHOP, XC_LEFT_SPRINT,
        XC_BOTH, XC_FLURRY, XC_FLURRY_DAGGERS, XC_FIST_BOTH, XC_FIST_L,
        XC_SNEAK_R, XC_SNEAK_R_FIST = XC_SNEAK_R + 3, XC_SNEAK_L, XC_SNEAK_L_FIST, XC_SNEAK_L_POWER, XC_SNEAK_STAND, XC_SNEAK_POWER,
-       XC_COUNT = XC_SNEAK_POWER + 4 };
+       /* what the left hand holds: how the arm has it, how it blocks with it; and the other ways of a blow caught (a, b) */
+       XC_LEFT_ARM = XC_SNEAK_POWER + 4, XC_TORCH = XC_LEFT_ARM, XC_TORCH_ARMED, XC_TORCH_WALK, XC_TORCH_RUN, XC_TORCH_SPRINT,
+       XC_SHIELD_BLOCK, XC_TORCH_BLOCK, XC_BLADES_BLOCK, XC_HIT_BOW,
+       XC_HIT_SHIELD, XC_HIT_1H = XC_HIT_SHIELD + 3, XC_HIT_2HM = XC_HIT_1H + 2, XC_HIT_2HW = XC_HIT_2HM + 2,
+       XC_COUNT = XC_HIT_2HW + 2 };
 #define DW "bowdrawn_walk"
 #define OFF "dw1hm1hm_attackright", "mlh_1hm_attackforward"
 #define BASHES "1hm_blockbashintro", "1hm_blockbash", "1hm_blockbashpower", "2hm_blockbashintro", "2hm_blockbash", "2hm_blockbashpower", \
     "2hw_blockbashintro", "2hw_blockbash", "2hw_blockbashpower", "bow_blockbashintro", "bow_blockbash", "bow_blockbashpower", \
-    "shd_blockbashintro", "shd_blockbash", "shd_blockbashpower", "staff_bashintro", "staff_bash", "staff_bash"
+    "shd_blockbashintro", "shd_blockbash", "shd_blockbashpower", "staff_bashintro", "staff_bash", "staff_bash", \
+    "tor_blockbashintro", "tor_blockbash", "tor_blockbashpower", "dw1hm1hmblockbashintro", "dw1hm1hmblockbash", "dw1hm1hmblockbashpower"
 #define BLOWS \
     "1hm_attackpowerfwd", "1hm_attackpowerbwd", "1hm_attackpowerleft", "1hm_attackpowerright", "1hm_attackpowerforwardsprint", \
     "2hm_attackpowerforward", "2hm_attackpowerbwd", "2hm_attackpowerleft", "2hm_attackpowerright", "2hm_attackpowerforwardsprint", \
@@ -147,16 +152,21 @@ enum { XC_SNEAK_DRAW = 0, XC_SNEAK_HOLD, XC_SNEAK_LOOSE, XC_SNEAK_WALK, XC_SNEAK
     "sneak_1hmattack", "sneak_2hmattack", "sneak_2hwattack", "sneak_h2hattackrighthand", \
     "sneak_1hmattacklefthand", "sneak_h2hattacklefthand", "sneak_1hmattackpowerlefthand", "1hm_sneakattackpower", \
     "1hm_sneakattackpowerforward", "1hm_sneakattackpowerback", "1hm_sneakattackpowerleft", "1hm_sneakattackpowerright"
+#define LEFTS(walk, run) \
+    "tor_idle", "tor_1hmpose", walk, run, "torch_sprintforward", "shd_blockidle", "tor_blockidle", "dw1hm1hmblockidle", "bow_blockhit", \
+    "shd_blockhit", "shd_blockhit_vara", "shd_blockhit_varb", "1hm_blockhita", "1hm_blockhitb", "2hm_blockhita", "2hm_blockhitb", \
+    "2hw_blockhita", "2hw_blockhitb"
 static const char *const kExtra[2][XC_COUNT] = {
     {"sneakbow_drawlight", "sneakbow_idledrawn", "sneakbow_release", NULL, NULL, OFF,
-     DW "forward", DW "forwardright", DW "right", DW "backwardright", DW "backward", DW "backwardleft", DW "left", DW "forwardleft", BASHES, BLOWS},
+     DW "forward", DW "forwardright", DW "right", DW "backwardright", DW "backward", DW "backwardleft", DW "left", DW "forwardleft", BASHES, BLOWS, LEFTS(NULL, NULL)},
     {"sneakbow_drawlight", "sneakbow_idledrawn", "sneakbow_release", "sneakbow_1stp_walk", "sneakbow_1stp_run", OFF,
-     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, BASHES, BLOWS},
+     NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, BASHES, BLOWS, LEFTS("tor_1stp_walk", "tor_1stp_run")},
 };
 #undef DW
 #undef OFF
 #undef BASHES
 #undef BLOWS
+#undef LEFTS
 static const char kDir3[] = H3, kDir1[] = H1;
 #undef H3
 #undef H1
@@ -335,7 +345,9 @@ static struct {
     int ok;
     OskBodyConfig cfg;
     BRig r3, r1;
-    BStatic weapon, offhand, weapon_art, offhand_art, shield, quiver, arrow; /* offhand: a weapon or staff in the left hand */
+    BStatic weapon, offhand, weapon_art, offhand_art, shield, torch, quiver, arrow; /* offhand: a weapon or staff in the left hand */
+    f32 torch_w; /* the arm comes up with it */
+    u32 hit_n;   /* blows caught: another clip each */
     BStatic quiver_few; /* the quiver with its arrows apart (osk/mesh.h OSK_QUIVER_KEY), for when they run low */
     u32 arrows;         /* how many are left (osk_body_set_arrows) */
     u8 bow_st, bow_ease_on; /* what the string does (OskBowState) */
@@ -1099,7 +1111,7 @@ void osk_body_shutdown(void) {
     skin_async_cancel_all();
     rig_free(&B.r3);
     rig_free(&B.r1);
-    static_drop(&B.weapon), static_drop(&B.offhand), static_drop(&B.weapon_art), static_drop(&B.offhand_art), static_drop(&B.shield), static_drop(&B.quiver), static_drop(&B.quiver_few), static_drop(&B.arrow);
+    static_drop(&B.weapon), static_drop(&B.offhand), static_drop(&B.weapon_art), static_drop(&B.offhand_art), static_drop(&B.shield), static_drop(&B.torch), static_drop(&B.quiver), static_drop(&B.quiver_few), static_drop(&B.arrow);
     for (u32 i = 0; i < B.prop_n; i++) static_drop(&B.prop_mesh[i]);
     for (u32 i = 0; i < OSK_BODY_CLIPS; i++) free(B.clips[i].mem);
     osk_bow_rig_shutdown();
@@ -1161,7 +1173,7 @@ void osk_body_set_equipment(const OskBodyEquip *e) {
     u32 l1 = rig_set(&B.r1, e->meshes_1st, e->count_1st < BMAX_MESH ? e->count_1st : BMAX_MESH);
     if (B.weapon.key != e->weapon_key) B.wblood_on = 0; /* issue #4: another weapon, clean */
     const u64 few = e->quiver_key && osk_assets_find(e->quiver_key ^ OSK_QUIVER_KEY, NULL) ? e->quiver_key ^ OSK_QUIVER_KEY : 0;
-    const struct { BStatic *s; u64 key; } st[] = {{&B.weapon, e->weapon_key}, {&B.offhand, e->offhand_key}, {&B.weapon_art, e->weapon_art}, {&B.offhand_art, e->offhand_art}, {&B.shield, e->shield_key},
+    const struct { BStatic *s; u64 key; } st[] = {{&B.weapon, e->weapon_key}, {&B.offhand, e->offhand_key}, {&B.weapon_art, e->weapon_art}, {&B.offhand_art, e->offhand_art}, {&B.shield, e->shield_key}, {&B.torch, e->torch_key},
                                                   {&B.quiver, e->quiver_key}, {&B.quiver_few, few}, {&B.arrow, e->arrow_key}};
     for (u32 i = 0; i < OSK_ARRAY_COUNT(st); i++)
         if (st[i].s->key != st[i].key) static_drop(st[i].s), static_load_key(st[i].s, st[i].key, NULL);
@@ -1232,12 +1244,16 @@ static const OskAnimClip *act_clip(const BRig *r, u32 a, int crouched, const f32
     static const f32 kNo = -1.f;
     *end = &kNo;
     if (a >= OSK_BODY_ACT_BASH_INTRO && a <= OSK_BODY_ACT_BASH_POWER) {
-        const int set = BH.staff[1] ? BASH_STAFF : B.stance == OSK_STANCE_BOW ? BASH_BOW : B.stance == OSK_STANCE_GREATSWORD ? BASH_2HM
-                        : B.stance == OSK_STANCE_TWO_HANDED ? BASH_2HW : B.shield.ok ? BASH_SHIELD : BASH_1H;
+        const int set = B.shield.ok ? BASH_SHIELD : B.torch.ok ? BASH_TORCH : BH.staff[1] ? BASH_STAFF : BH.blade_l ? BASH_BLADES : B.stance == OSK_STANCE_BOW ? BASH_BOW : B.stance == OSK_STANCE_GREATSWORD ? BASH_2HM
+                        : B.stance == OSK_STANCE_TWO_HANDED ? BASH_2HW : BASH_1H;
         x = XC_BASH + set * 3 + (int)(a - OSK_BODY_ACT_BASH_INTRO);
     } else if (crouched && B.stance == OSK_STANCE_BOW && a >= OSK_BODY_ACT_BOW_DRAW && a <= OSK_BODY_ACT_BOW_LOOSE) {
         x = XC_SNEAK_DRAW + (int)(a - OSK_BODY_ACT_BOW_DRAW);
         if (!r->extra.have[x]) x = -1;
+    } else if (a == OSK_BODY_ACT_BLOCK) x = B.shield.ok ? XC_SHIELD_BLOCK : B.torch.ok ? XC_TORCH_BLOCK : BH.blade_l ? XC_BLADES_BLOCK : -1;
+    else if (a == OSK_BODY_ACT_BLOCK_HIT) { /* BlockHit_MSG; the first of a kind is the stance's own */
+        const int two = B.stance == OSK_STANCE_GREATSWORD ? XC_HIT_2HM : B.stance == OSK_STANCE_TWO_HANDED ? XC_HIT_2HW : XC_HIT_1H, way = (int)(B.hit_n % 3u);
+        x = B.shield.ok ? XC_HIT_SHIELD + way : B.torch.ok || BH.blade_l ? XC_HIT_BOW : way && B.stance != OSK_STANCE_BOW ? two + way - 1 : -1;
     } else x = blow_clip(a, &B.blow);
     if (x >= 0 && (x < XC_DRAWN_WALK || x >= XC_POWER) && !r->extra.have[x]) x = -1;
     if (x >= 0) {
@@ -1776,6 +1792,56 @@ static void mat34_mul(const f32 *a, const f32 *b, f32 *o);
 static void heading_world(f32 *w, f32 heading, const f32 pos[3]);
 #include "game/body_ride.inc.h"
 
+static void xc_into(const BRig *r, int x, f32 t, OskAnimPose *out) {
+    osk_anim_pose_bind(&r->skel, out);
+    osk_anim_sample(&r->extra.clip[x], osk_anim_time(&r->extra.clip[x], t, 1), out);
+}
+/* The left arm with a torch, or with a shield beside a spell or a fist (master behaviour: MT_Torch_State, MRh_Torch_Blend,
+ * MRh_Shd_Blend; 1HM_Readied_Torch_Blend, Shd_H2H_Blend). A shield beside a blade is what 1HM_Idle shows. */
+static void left_arm(BRig *r, int armed) {
+    const u32 n = r->skel.bone_count;
+    const int fp = r == &B.r1, spell = armed && BH.magic[1];
+    const BStanceCache *one = &r->stances[OSK_STANCE_1H];
+    f32 w = 1.f, spine = 0.f;
+    if (B.torch.ok) {
+        const int still = armed && !spell ? XC_TORCH_ARMED : XC_TORCH;
+        if (!r->extra.have[still]) return;
+        xc_into(r, still, B.t_idle, B.pb);
+        if (fp && B.walk_w > 0.f && r->extra.have[XC_TORCH_WALK] && r->extra.have[XC_TORCH_RUN]) {
+            xc_into(r, XC_TORCH_WALK, loco_time(r, &r->extra.clip[XC_TORCH_WALK]), B.pc);
+            osk_anim_blend(B.pb, B.pb, B.pc, B.walk_w, n);
+            xc_into(r, XC_TORCH_RUN, loco_time(r, &r->extra.clip[XC_TORCH_RUN]), B.pc);
+            osk_anim_blend(B.pb, B.pb, B.pc, B.walk_w * B.run_w, n);
+        } else if (!fp && B.sprint_w > 0.f && r->extra.have[XC_TORCH_SPRINT]) {
+            xc_into(r, XC_TORCH_SPRINT, loco_time(r, &r->extra.clip[XC_TORCH_SPRINT]), B.pc);
+            osk_anim_blend(B.pb, B.pb, B.pc, B.walk_w * B.sprint_w, n);
+        }
+        w = B.torch_w * B.torch_w * (3.f - 2.f * B.torch_w), spine = spell ? 0.6f * w : armed && B.stance == OSK_STANCE_1H ? w : 0.f;
+    } else {
+        if (!B.shield.ok || !armed || !(spell || B.stance == OSK_STANCE_FISTS)) return;
+        if (!fp && spell && r->extra.have[XC_SHIELD_BLOCK]) xc_into(r, XC_SHIELD_BLOCK, B.t_idle, B.pb);
+        else {
+            if (!one->loaded || !one->have[0]) return;
+            osk_anim_pose_bind(&r->skel, B.pb);
+            osk_anim_sample(&one->clip[0], osk_anim_time(&one->clip[0], B.t_idle, 1), B.pb);
+            if (fp && B.walk_w > 0.f && r->have[CL_WALK] && r->have[CL_RUN]) { /* (1HM_1stP_Walk, _Run) */
+                sample_into(r, CL_WALK, loco_time(r, &r->clip[CL_WALK]), 1, B.pc);
+                osk_anim_blend(B.pb, B.pb, B.pc, B.walk_w, n);
+                sample_into(r, CL_RUN, loco_time(r, &r->clip[CL_RUN]), 1, B.pc);
+                osk_anim_blend(B.pb, B.pb, B.pc, B.walk_w * B.run_w, n);
+            }
+        }
+        spine = fp && spell ? 1.f : 0.f;
+    }
+    if (B.swim_w > 0.f) w *= 1.f - B.swim_w, spine *= 1.f - B.swim_w;
+    if (spine > 0.f) {
+        u8 mid[BMAX_BONES];
+        for (u32 i = 0; i < n; i++) mid[i] = (u8)(r->upper[i] && !r->arm_l[i] && !r->arm_r[i]);
+        blend_masked(B.pa, B.pb, spine, mid, n);
+    }
+    if (w > 0.f) blend_masked(B.pa, B.pb, w, r->arm_l, n);
+}
+
 /* Pose of one rig into r->model. scale_t: 1st-person action clips are played over the 3rd-person clip's duration. */
 static void rig_pose(BRig *r, const OskBodyFrame *f, int armed, f32 dt) {
     u32 n = r->skel.bone_count;
@@ -1857,6 +1923,7 @@ static void rig_pose(BRig *r, const OskBodyFrame *f, int armed, f32 dt) {
         if (sum > 0.f) osk_anim_blend(B.pc, B.pc, B.pd, B.swim_go, n);
         osk_anim_blend(B.pa, B.pa, B.pc, B.swim_w, n);
     }
+    left_arm(r, armed);
     u32 a = f->action;
     if (a > OSK_BODY_ACT_NONE && a < OSK_BODY_ACT_COUNT && B.act_w > 0.f) {
         const f32 *hit, *end;
@@ -2138,9 +2205,11 @@ void osk_body_update(const OskBodyFrame *f, f32 dt) {
     B.first_person = f->first_person;
     B.hidden = f->hidden;
     B.weapon_drawn = f->weapon_drawn;
+    B.torch_w = !B.torch.ok ? 0.f : B.torch_w + dt * 3.f < 1.f ? B.torch_w + dt * 3.f : 1.f;
     { /* into an action from another, blended as the graph does (blendFast 0.05 s; bowDrawn 0.2 s; at once from the first pull) */
         const u32 was = B.action, now = f->action;
         const int swings = now >= OSK_BODY_ACT_ATTACK_R && now <= OSK_BODY_ACT_POWER, swung = was >= OSK_BODY_ACT_ATTACK_R && was <= OSK_BODY_ACT_POWER;
+        if (now == OSK_BODY_ACT_BLOCK_HIT && (was != now || f->action_t < B.action_t)) B.hit_n = B.hit_n * 1103515245u + 12345u, B.hit_n ^= B.hit_n >> 16;
         if (was != now || (swings && f->action_t < B.action_t)) {
             B.from_act = was, B.from_t = B.action_t;
             B.from_len = was == OSK_BODY_ACT_BOW_DRAW && now == OSK_BODY_ACT_BOW_HOLD ? 0.2f
@@ -2276,12 +2345,13 @@ void osk_body_update(const OskBodyFrame *f, f32 dt) {
     } else {
         B.blade_ok = 0;
     }
-    const int fp_drawn = f->weapon_drawn || f->action == OSK_BODY_ACT_EQUIP || f->action == OSK_BODY_ACT_UNEQUIP ||
+    const int fp_armed = f->weapon_drawn || f->action == OSK_BODY_ACT_EQUIP || f->action == OSK_BODY_ACT_UNEQUIP ||
                          BH.magic[0] || BH.magic[1] || B.mp[0] != MP_IDLE || B.mp[1] != MP_IDLE ||
                          f->action != OSK_BODY_ACT_NONE;
+    const int fp_drawn = fp_armed || B.torch.ok; /* a torch is held up whatever the other hand does */
     const int r1_drawn = f->first_person && !f->hidden && fp_drawn;
     if (B.r1.ok && f->first_person && !f->hidden && (fp_drawn || !B.r1.model_valid)) {
-        rig_pose(&B.r1, f, 1, dt);
+        rig_pose(&B.r1, f, fp_armed || !B.torch.ok, dt);
         /* first person: skeleton placed so that the camera bone sits at the eye, rotated by yaw then pitch */
         f32 cam[3] = {0.f, 0.f, 120.f};
         if (B.r1.cam_bone >= 0) cam[0] = B.r1.model[B.r1.cam_bone][3], cam[1] = B.r1.model[B.r1.cam_bone][7], cam[2] = B.r1.model[B.r1.cam_bone][11];
@@ -2352,6 +2422,7 @@ void osk_body_update(const OskBodyFrame *f, f32 dt) {
     if (B.weapon_art.res) osk_res_touch(B.weapon_art.res, 1e6f);
     if (B.offhand_art.res) osk_res_touch(B.offhand_art.res, 1e6f);
     if (B.shield.res) osk_res_touch(B.shield.res, 1e6f);
+    if (B.torch.res) osk_res_touch(B.torch.res, 1e6f);
     /* M1. First-person hands that are not posed (hidden by a script, or down) are nowhere: spells left from where they were
      * last seen, in Riverwood for a player at Whiterun's tower */
     body_hands_update(f->first_person && !r1_drawn ? NULL : dr);
@@ -2365,6 +2436,9 @@ void osk_body_set_actor_fade(f32 visibility) {
     if (!isfinite(visibility)) return;
     B.actor_fade = visibility < 0.f ? 0.f : visibility > 1.f ? 1.f : visibility;
 }
+
+static int s_unseen;
+void osk_body_set_unseen(int on) { s_unseen = on; }
 
 static const OskMembrane *s_layer[OSK_LAYER_KINDS][4];
 static u32 s_layers[OSK_LAYER_KINDS], s_kind; /* s_kind: what is being drawn */
@@ -2381,7 +2455,7 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, co
     if (sub->shader == OSK_SHADER_SKIN) memcpy(it->actor_tint, g_skin, 4);
     it->sun_shade = 0; /* T-CHARS3 */
     u16 dither = 0u;
-    if (!B.first_person && B.eff_fade < 0.995f) {
+    if (B.eff_fade < 0.995f) {
         int df = (int)(B.eff_fade * 254.0f + 0.5f);
         if (df < 1) df = 1;
         if (df > 254) df = 254;
@@ -2479,18 +2553,18 @@ static int emit_bow(OskDrawList *out, const BStatic *s, const f32 *rig_world, co
 
 u32 osk_body_shadows(OskShadowCap *out, u32 max) {
     BRig *r = &B.r3;
-    if (!B.ok || B.hidden || B.first_person || !r->ok || !r->model_valid) return 0;
+    if (!B.ok || B.hidden || s_unseen || B.first_person || !r->ok || !r->model_valid) return 0;
     return osk_shadow_rig_caps(&r->shadow, &r->skel, (const f32(*)[12])r->model, r->world, 0, out, max);
 }
 
 u32 osk_body_build_draws(const OskFrameView *v, OskDrawList *out) {
     B.st.draws = 0;
-    if (!B.ok || !out || B.hidden) return 0;
+    if (!B.ok || !out || B.hidden || s_unseen) return 0;
     u64 t0 = osk_time_us();
     int fp = B.first_person;
     BRig *r = fp ? &B.r1 : &B.r3;
     if (!r->ok || !r->model_valid) return 0;
-    if (fp && !B.weapon_drawn && B.action != OSK_BODY_ACT_EQUIP && B.action != OSK_BODY_ACT_UNEQUIP) return 0; /* hide arms while sheathed */
+    if (fp && !B.weapon_drawn && !B.torch.ok && B.action != OSK_BODY_ACT_EQUIP && B.action != OSK_BODY_ACT_UNEQUIP) return 0; /* hide arms while sheathed */
     if (!fp && B.eff_fade <= 0.05f) return 0; /* 3P camera pulled against head: hide opaque body */
     if (!fp && v) { /* out of view or camera inside the 3P body/head capsule (free camera or tight indoor corner) */
         const f32 dx = v->cam_pos[0] - r->world[3], dy = v->cam_pos[1] - r->world[7], dz = v->cam_pos[2] - r->world[11];
@@ -2536,6 +2610,7 @@ u32 osk_body_build_draws(const OskFrameView *v, OskDrawList *out) {
     if (B.weapon_drawn && r->shield_bone >= 0 && !(BH.magic[0] && !BH.staff[0])) emit_static(out, &B.offhand, w, r->model[r->shield_bone], 0, B.offhand.scb, 0);
     s_kind = OSK_LAYER_GEAR;
     if (r->shield_bone >= 0 && (drawn_or_eq || !fp) && !BH.magic[0]) emit_static(out, &B.shield, w, r->model[r->shield_bone], 0, 0, 0);
+    if (r->shield_bone >= 0 && !BH.magic[0] && B.swim_w < 0.5f) emit_static(out, &B.torch, w, r->model[r->shield_bone], 0, 0, 0);
     const int nocked = bow && B.weapon_drawn && r->weapon_bone >= 0 && /* arrowAttach to arrowRelease */
         (B.action == OSK_BODY_ACT_BOW_HOLD || (B.action == OSK_BODY_ACT_BOW_DRAW && B.action_t >= OSK_BOW_ARROW_S) ||
          (B.action == OSK_BODY_ACT_BOW_LOOSE && B.action_t < (fp || B.sneak_w > 0.5f ? OSK_BOW_FLIES_LATE_S : OSK_BOW_FLIES_S)));

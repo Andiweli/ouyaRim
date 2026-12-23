@@ -335,10 +335,14 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
                 body = nearest_body(F->player_pos);
                 q = body.ref_id;
                 memset(m, 0, sizeof m), m[3] = body.pos[0], m[7] = body.pos[1], m[11] = body.pos[2];
-            } else sscanf(a, "%x %f %f %f", &q, &v[0], &v[1], &v[2]);
+            } else {
+                sscanf(a, "%x %f %f %f", &q, &v[0], &v[1], &v[2]);
+                if (osk_actors_get_loaded(q, &body)) memset(m, 0, sizeof m), m[3] = body.pos[0], m[7] = body.pos[1], m[11] = body.pos[2];
+                else body.ref_id = 0;
+            }
             if (!body.ref_id && !osk_world_ref_matrix(q, m)) printf("script: %08x is not here\n", q);
             else {
-                const f32 w = v[1] * 0.01745329f, p[3] = {m[3] + sinf(w) * v[0], m[7] + cosf(w) * v[0], m[11] + 10.f};
+                const f32 w = v[1] * 0.01745329f + (body.ref_id && a[0] != '@' ? body.heading : 0.f), p[3] = {m[3] + sinf(w) * v[0], m[7] + cosf(w) * v[0], m[11] + 10.f};
                 if (SC.waited == 0.f) osk_app_teleport(p, w + 3.14159265f);
                 if (SC.waited < 0.5f) return 0;
                 osk_app_test_aim((f32[3]){m[3], m[7], m[11] + v[2]});

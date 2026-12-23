@@ -1194,7 +1194,6 @@ static void test_dynamic_abilities_powers_save_and_cost() {
         app_magic_pre_body(&mf);
     }
     CHECK(app_magic_has_ability(SPL_DISEASE_ATAXIA) == 0);
-    CHECK(std::strcmp(g_ab_cb.last_notice, "All diseases cured.") == 0);
 
     app_magic_shutdown();
     osk_pak_unmount_all();

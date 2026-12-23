@@ -132,7 +132,17 @@ typedef struct OskMagicProjDef {
     f32 speed, range, gravity, radius, cone_spread, impact_force;
     u32 sound;               /* in-flight SNDR */
     OskMagicLightDef light;
+    /* appended: one that lies where it lands until something comes this near (a rune), and the explosion it ends in */
+    f32 proximity, blast;
+    u32 blast_sound;
 } OskMagicProjDef;
+
+/* What an impact leaves on what is hit (IPDS -> IPCT -> TXST): a picture, its least and greatest width and height. */
+typedef struct OskMagicMark {
+    u64 texture;             /* osk_path_key, 0 none */
+    f32 w[2], h[2];
+    u8 color[3], flags;      /* flags: 8 the whole texture, else one of its four pictures */
+} OskMagicMark;
 
 /* Condition gate of an effect (compiled from its CTDAs). need / not: OSK_MTGT_* creature type bits of the target. */
 enum { OSK_MGATE_WITHOUT_PERK = 0x1, /* the perk must be absent (the plain variant of an upgraded effect) */
@@ -200,7 +210,8 @@ typedef struct OskMagicSpell {
     u8 pad_s[4];
     OskMagicProjDef proj_dual;
     u64 art_proj_dual;
-    const struct OskMagicHazardDef *hazard; /* ground hazard the spell leaves (walls, Blizzard, runes), NULL none */
+    const struct OskMagicHazardDef *hazard; /* ground hazard the spell leaves (walls, Blizzard), NULL none */
+    OskMagicMark mark;       /* appended */
 } OskMagicSpell;
 enum { OSK_MAGIC_BY_STAFF = 1, OSK_MAGIC_BY_SCROLL = 2 }; /* a staff's enchantment (its charge), a scroll (used up) */
 enum { OSK_MAGIC_ART_ON = 0x1, OSK_MAGIC_ART_CHECKED = 0x80 };
@@ -365,6 +376,8 @@ typedef struct OskMagicHooks {
     /* Optional, appended: Clairvoyance: the navmesh path from `from` to the tracked quest target (corner points, at most
      * cap). Returns the count, 0 = no target. Called at most twice a second while the spell is held. */
     u32 (*guide_path)(void *user, const f32 from[3], f32 (*out)[3], u32 cap);
+    /* Optional, appended: 1 when `id` is a foe of `caster` (0 = the player for both): whom its rune waits for. NULL: anybody */
+    int (*foe)(void *user, u32 caster, u32 id);
 } OskMagicHooks;
 
 /* ---- runtime state ---- */
@@ -425,7 +438,7 @@ typedef struct OskMagicActive {
 
 typedef struct OskMagicProjectile {
     const OskMagicSpell *spell;
-    u8 live, kind, fx, struck; /* kind: 0 missile, 1 cone wave; struck: ended on an actor or the world (pos = there) */
+    u8 live, kind, fx, struck; /* kind: 0 missile, 1 cone wave; struck: ended on an actor (1) or the world (2) (pos = there) */
     u8 dual, pad_p[3];       /* dual: fired from a synchronized dual cast (2.2x effect, scaled art) */
     f32 pos[3], vel[3], dir[3], origin[3];
     f32 travelled, range, age;
@@ -442,6 +455,17 @@ typedef struct OskMagicHazard {
     f32 remaining, tick;
     u8 live, dual, fx, art;  /* art: the app draws the game's model (no stand-in particles) */
 } OskMagicHazard;
+
+/* A rune: a lobbed projectile that lies in wait where it landed and goes off when a foe of its caster comes near. */
+#define OSK_MAGIC_MAX_RUNES 8
+typedef struct OskMagicRune {
+    const OskMagicSpell *spell;
+    const OskMagicProjDef *def;
+    u32 caster, serial;      /* serial: another one (0: none was here yet) */
+    f32 pos[3], dir[3];      /* dir: which way it flew */
+    f32 age;
+    u8 live, blown, dual, pad;
+} OskMagicRune;
 
 typedef struct OskMagicShader { /* an EFSH playing on an actor */
     u32 target, efsh;
@@ -551,6 +575,8 @@ typedef struct OskMagic {
     u8 bucket[OSK_MAGIC_ACTIVE_BUCKETS]; /* live effects per actor hash; never less than the truth, exact after an update */
     u32 active_n;            /* upper bound of live effects: 0 skips every active-effect loop */
     OskMagicHazard hazard[OSK_MAGIC_MAX_HAZARDS];
+    OskMagicRune rune[OSK_MAGIC_MAX_RUNES];
+    u32 rune_serial;
     u32 hazard_n;
     OskMagicShader shader[OSK_MAGIC_MAX_SHADERS];
     u32 shader_n;

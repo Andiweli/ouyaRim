@@ -20,7 +20,12 @@ static void art_of(OskMagicData *d, const OskRecMgef *m, OskMagicSpell *out) {
         if (!ip) ip = e.impact_data;
     }
     OskRecIpds i;
-    if (ip && osk_rec_lookup_row(&d->ipds, ip, &i, sizeof i)) out->art_impact = i.model_key;
+    if (ip && osk_rec_lookup_row(&d->ipds, ip, &i, sizeof i)) {
+        out->art_impact = i.model_key;
+        out->mark.texture = i.mark_key, out->mark.flags = i.mark_flags;
+        memcpy(out->mark.w, i.mark_w, sizeof i.mark_w), memcpy(out->mark.h, i.mark_h, sizeof i.mark_h), memcpy(out->mark.color, i.mark_color, 3);
+    }
+    if (!out->art_expl && m->projectile && p.explosion && osk_rec_lookup_row(&d->expl, p.explosion, &e, sizeof e)) out->art_expl = e.model_key;
     OskRecSpel ab; /* the ability that comes with it in the hand: a master spell's light about the caster */
     OskRecMgef am;
     u32 e0[4];
@@ -372,6 +377,9 @@ static int proj_def(OskMagicData *d, u32 form, OskMagicProjDef *out, u64 *model)
     out->impact_force = p.impact_force;
     out->sound = p.sound;
     osk_magic_load_light(d, p.light, &out->light);
+    OskRecExpl e;
+    if ((p.flags & 4u) && (p.type & OSK_PROJ_LOBBER)) out->proximity = p.proximity > 0.f ? p.proximity : 150.f; /* (every rune's) */
+    if (p.explosion && osk_rec_lookup_row(&d->expl, p.explosion, &e, sizeof e)) out->blast = e.radius, out->blast_sound = e.sound1;
     if (model) *model = p.model_key;
     return 1;
 }

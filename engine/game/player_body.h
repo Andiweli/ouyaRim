@@ -129,6 +129,7 @@ typedef struct OskBodyEquip {
     u64 meshes_1st[16];
     u32 count_1st;
     u64 weapon_key, shield_key;
+    u64 torch_key;           /* in the left hand, drawn or not */
     u32 weapon_anim;         /* WEAP animation type (0 = none) */
     u64 offhand_key;         /* a weapon or staff in the left hand, and its animation type */
     u32 offhand_anim;
@@ -148,6 +149,7 @@ void osk_body_alias_mesh(u64 key, u64 src_key);
 void osk_body_set_skin(const u8 rgba[4]); /* the colour of the player's skin (OskDrawItem.actor_tint) */
 /* Set 3rd-person close-camera visibility (0.0 = hidden, 1.0 = opaque; default 1.0). */
 void osk_body_set_actor_fade(f32 visibility);
+void osk_body_set_unseen(int on); /* invisible: neither drawn nor shadowed */
 
 /* In the saddle the actions' clips and their times are others (from the moment `on` is told, before the action starts); left: a blow
  * goes to the horse's left. */

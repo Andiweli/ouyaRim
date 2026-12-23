@@ -220,7 +220,6 @@ static u32 sign_of(const Row *r) {
 static void unlock_selected_shout(const Row *r) {
     if (!r || r->s.kind != OSK_UI_SHOUT) return;
     if (r->s.words >= 3) {
-        osk_ui_notice("All words of this shout are already unlocked.");
         return;
     }
     if (!W.ctx || W.ctx->dragon_souls == 0) {
@@ -231,7 +230,7 @@ static void unlock_selected_shout(const Row *r) {
         ui_swf_sound("UIShoutUnlock");
         fill();
     } else {
-        osk_ui_notice("No learned words available to unlock.");
+        ui_swf_sound("UIActivateFail");
     }
 }
 

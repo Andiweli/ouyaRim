@@ -945,6 +945,10 @@ private:
         Xf w = Xf::mul(parent, o.local);
         std::memcpy(ps.world, w.m, sizeof ps.world);
         ps.animated = ctx.animated;
+        if (ctx.billboard && ctx.billboard_mode == 5) {
+            ps.upright = true;
+            for (int k = 0; k < 3; k++) ps.up_at[k] = ctx.billboard_xf[k * 4 + 3], ps.up_axis[k] = ctx.billboard_xf[k * 4 + 2], ps.up_front[k] = ctx.billboard_xf[k * 4 + 1];
+        }
         // NiGeometry (Skyrim LE): data, skin instance, material data, shader, alpha
         s32 data = r.s32_();
         r.s32_();
