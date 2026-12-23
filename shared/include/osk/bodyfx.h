@@ -51,8 +51,8 @@ OSK_STATIC_ASSERT(sizeof(OskBodyFxClip) == 24, "OskBodyFxClip size");
 
 enum { /* OskBodyFxTrack.target */
     OSK_BODYFX_CUT = 0,         /* the alpha test's limit, 0..255 */
-    OSK_BODYFX_GLOW = 1,        /* emissive multiple */
-    OSK_BODYFX_GLOW_COLOR = 2,  /* emissive colour */
+    OSK_BODYFX_GLOW = 1,        /* emissive multiple, */
+    OSK_BODYFX_GLOW_COLOR = 2,  /* and colour: a part has both or neither */
     OSK_BODYFX_ALPHA = 3
 };
 enum { OSK_BODYFX_SOLID = 0, OSK_BODYFX_CUTOUT, OSK_BODYFX_BLENDED }; /* OskBodyFxTrack.part: the pieces drawn that way */

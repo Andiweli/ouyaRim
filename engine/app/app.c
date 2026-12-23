@@ -44,6 +44,7 @@
 #include "core/profile.h"
 #include "actor/nav.h"
 #include "actor/actor.h"
+#include "actor/body_clips.h"
 #include "actor/schedule.h"
 #include "anim/anim.h"
 #include "audio/audio.h"
@@ -2369,6 +2370,7 @@ static void menu_particles_init(void) {
 
 static void particles_init_from_pak(void) {
     osk_art_cast_init();
+    osk_body_clips_init();
     OskPak *pak = NULL;
     const OskPakEntry *e = osk_assets_find(osk_path_key(OSK_PSYS_KEY_PATH), &pak);
     if (!e) { OSK_LOGI("app: no particles.osk, NIF particle systems off"); return; }
@@ -3692,7 +3694,7 @@ static void looks_reset(void) {
 static void looks_wear(OskQuestSys *qs, u32 ref, u32 shader) {
     const f32 al = (ref & 0xFFFF0000u) != SUMMON_REF_BASE ? osk_quest_actor_alpha(qs, ref) : 1.f;
     u8 glow[3] = {0, 0, 0};
-    if (al >= 0.995f) worn_want(ref, shader, OSK_LAYER_BODY, 0.5f);
+    if (al >= 0.995f) worn_want(ref, shader, OSK_LAYER_BODY, 0.5f, 0.f);
     else {
         const OskRecEfsh *e = osk_rec_efsh(shader);
         for (int c = 0; e && c < 3; c++) glow[c] = e->d.edge_color[c] > e->d.fill_color[c] ? e->d.edge_color[c] : e->d.fill_color[c];
@@ -3709,7 +3711,7 @@ static void looks_tick(void) {
         while (k < s_looks.n && s_looks.ref[k] != as[i].ref_id) k++;
         if (k < s_looks.n) {
             if (s_looks.shader[k]) looks_wear(qs, as[i].ref_id, s_looks.shader[k]);
-            if (s_looks.weapon[k]) worn_want(as[i].ref_id, s_looks.weapon[k], OSK_LAYER_WEAPON, 0.5f);
+            if (s_looks.weapon[k]) worn_want(as[i].ref_id, s_looks.weapon[k], OSK_LAYER_WEAPON, 0.5f, 0.f);
             continue;
         }
         done++;
@@ -10922,7 +10924,10 @@ static int script_do_actor(int what, u32 ref, u32 a, u32 b, const f32 *f, u32 nf
         return 1;
     }
     case OSK_QDO_SUBGRAPH_VARIABLE: if (s && nf) osk_actors_set_anim_var_float(ref, s, f[0]); return s && nf;
-    case OSK_QDO_SUBGRAPH_ANIM: if (s) osk_actors_dispatch_anim_event(ref, s); return s != NULL;
+    case OSK_QDO_SUBGRAPH_ANIM:
+        if (s) osk_actors_dispatch_anim_event(ref, s);
+        return !s ? 0 : !pc && osk_body_clips_known(osk_bodyfx_name(s)) ? 2 : 1;
+    case OSK_QDO_BODY: osk_actors_body_changed(ref); return 1;
     case OSK_QDO_SYNCED_ANIM: { /* "event\nthe other's" */
         char ev[96];
         const char *nl = s ? strchr(s, '\n') : NULL;
@@ -16303,6 +16308,8 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     F->draws.shadow_caster_count = 0;
     F->draws.shadow_caster_capacity = 0;
     F->draws.shadow_static_count = 0;
+    F->draws.looks = (OskBodyLook *)osk_frame_alloc(sizeof(OskBodyLook) * OSK_LOOKS_MAX, 16);
+    F->draws.look_count = 0;
     worn_step(dt);
     F->draws.membrane_capacity = s_worn.live ? 128u : 0u;
     F->draws.membranes = s_worn.live ? (OskMembraneItem *)osk_frame_alloc(sizeof(OskMembraneItem) * 128u, 16) : NULL;
@@ -16469,6 +16476,7 @@ void osk_app_shutdown(void) {
     osk_particles_menu_shutdown();
     osk_particles_shutdown(); /* T-PARTICLES: material meshes released before the residency manager */
     osk_art_cast_shutdown();
+    osk_body_clips_shutdown();
     free(s_ptc_payload);
     s_ptc_payload = NULL;
     osk_world_shutdown(); /* fires UNLOADING for every cell: static collision released */

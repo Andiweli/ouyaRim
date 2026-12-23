@@ -749,6 +749,7 @@ static int a_equip_item(OskScriptCall *c, void *u) {
         osk_q_item_add(qs, self, item, 1); /* not handled (NPC): at least the quest-side inventory has it */
     u32 *k = item && self ? osk_q_kv(qs, KV_EQUIP, self, item, 1) : NULL;
     if (k) *k = 1u;
+    if (k && self != OSK_PLAYER_REF && qs->cb.action) qs->cb.action(qs->cb.user, OSK_QDO_BODY, self, 0, 0, NULL, 0, NULL);
     return done(c);
 }
 static int a_unequip_item(OskScriptCall *c, void *u) {
@@ -757,6 +758,7 @@ static int a_unequip_item(OskScriptCall *c, void *u) {
     if (item && qs->itf.equip) qs->itf.equip(qs->itf.user, sref(qs, c), item, 0);
     u32 *k = item ? osk_q_kv(qs, KV_EQUIP, sref(qs, c), item, 0) : NULL;
     if (k) *k = 0;
+    if (k && sref(qs, c) != OSK_PLAYER_REF && qs->cb.action) qs->cb.action(qs->cb.user, OSK_QDO_BODY, sref(qs, c), 0, 0, NULL, 0, NULL);
     return done(c);
 }
 /* T-CHARS3: head tracking (the actor module turns the NPC's head / neck). */

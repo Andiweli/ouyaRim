@@ -78,6 +78,18 @@ bool clips_of(const std::string &path, const std::vector<u8> &d, const NifFile &
                 r.mixed = true; // several shapes, each with a curve of its own: the largest one's
                 if (g.tris.size() > r.tris) r.keys = k, r.tris = g.tris.size();
             }
+        for (int part = 0; part < 3; part++) { // the multiple and the colour go together: what the clip leaves alone rests
+            const bool m1 = rows.count({part, OSK_BODYFX_GLOW}) != 0, c1 = rows.count({part, OSK_BODYFX_GLOW_COLOR}) != 0;
+            if (m1 == c1) continue;
+            for (const NifGeom &g : in.geoms) {
+                if (part_of(g) != part) continue;
+                const f32 *e = g.mat.kind == NifMaterial::EFFECT ? g.mat.effect_emissive : g.mat.emissive;
+                const Row &o1 = rows[{part, m1 ? OSK_BODYFX_GLOW : OSK_BODYFX_GLOW_COLOR}];
+                Row rest{{OskMatAnimKey{0, {m1 ? e[0] : g.mat.emissive_mult, m1 ? e[1] : 0, m1 ? e[2] : 0}}}, o1.tris, o1.mixed};
+                rows[{part, m1 ? OSK_BODYFX_GLOW_COLOR : OSK_BODYFX_GLOW}] = rest;
+                break;
+            }
+        }
         for (auto r = rows.begin(); r != rows.end();) // (a spriggan's leaves come and go shape by shape: they stay as they are)
             r = r->second.mixed && r->first.first == OSK_BODYFX_BLENDED ? rows.erase(r) : std::next(r);
         if (rows.empty()) continue;

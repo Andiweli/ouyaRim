@@ -26,7 +26,9 @@ f32 osk_body_fx_alpha(f32 prev, f32 dt, f32 t, int ending, f32 in, f32 hold, f32
 void osk_body_fx_start(OskBodyFx *x, const OskRecEfsh *e);
 /* One frame on. 0 = it has ended. */
 int osk_body_fx_step(OskBodyFx *x, f32 dt);
-/* What it looks like now (texture, palette and up are the caller's). 0 = nothing to be seen. */
+/* Its holes now: 0..255, what the holes texture's alpha has over that is gone (TESV.exe 0x499220). */
+f32 osk_body_fx_holes(const OskRecEfshData *d, f32 t);
+/* What it looks like now (textures and up are the caller's). 0 = nothing to be seen. */
 int osk_body_fx_look(const OskBodyFx *x, const OskRecEfsh *e, OskMembrane *out);
 
 #endif

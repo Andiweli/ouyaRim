@@ -2470,6 +2470,9 @@ void osk_body_set_layers(int kind, const OskMembrane *const *look, u32 n) {
 
 static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, const f32 *w, const f32 *bones) {
     if (out->count >= out->capacity) return 0;
+    OskBodyLook look;
+    const int looks = osk_look_holes(&look, 0, s_layer[s_kind], s_layers[s_kind], sub->pass);
+    if (looks < 0) return 1;
     OskDrawItem *it = &out->items[out->count++];
     memset(it->tint, 0, sizeof it->tint);
     memset(it->actor_tint, 0, sizeof it->actor_tint);
@@ -2483,6 +2486,7 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, co
         dither = (u16)df;
     }
     it->dither_fade = dither;
+    if (looks) osk_look_push(out, it, &look);
     it->snow = OSK_DRAW_BODY;
     u32 pass = sub->pass;
     u32 shader = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->shader;

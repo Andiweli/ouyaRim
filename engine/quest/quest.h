@@ -648,6 +648,7 @@ enum {
      * along with the way, bend or 0 = straight), 0 stopped, 2 there. The quest state moves the reference (osk_quest_ref_position) and
      * sends OnTranslation*: the game only draws it, and collides. */
     OSK_QDO_TRANSLATE,
+    OSK_QDO_BODY /* what scripts put on it or made its model do has changed (osk_quest_script_worn, osk_quest_body_events) */,
     OSK_QDO_COUNT
 };
 enum { OSK_QMOVE_DIRECTION = 0, OSK_QMOVE_SPEED, OSK_QMOVE_ROTATION_SPEED, OSK_QMOVE_TARGET_ANGLE, OSK_QMOVE_TARGET_DIRECTION, OSK_QMOVE_TARGET_SPEED };
@@ -732,7 +733,11 @@ f32 osk_quest_actor_alpha(const OskQuestSys *qs, u32 ref);              /* Actor
 u32 osk_quest_actor_visual_abilities(OskQuestSys *qs, u32 ref, u32 npc);
 /* Effect shaders scripts have on `ref` (EffectShader.Play): EFSH forms; left[] = seconds left, < 0 until stopped. */
 u32 osk_quest_effect_shaders(const OskQuestSys *qs, u32 ref, u32 *efsh, f32 *left, u32 cap);
-u32 osk_quest_shaders(const OskQuestSys *qs, u32 *ref, u32 *efsh, u32 cap); /* everybody's; the whole store is looked through */
+u32 osk_quest_shaders(const OskQuestSys *qs, u32 *ref, u32 *efsh, f32 *ago, u32 cap); /* everybody's, and since when; the whole store is looked through */
+/* What scripts did to somebody's model (the PlaySubGraphAnimation events it knows), oldest first, and put on him (EquipItem). */
+u32 osk_quest_body_events(const OskQuestSys *qs, u32 ref, u32 *name, f32 *ago, u32 cap);
+void osk_quest_body_whole(OskQuestSys *qs, u32 ref); /* it came back to life: none of that any more */
+u32 osk_quest_script_worn(const OskQuestSys *qs, u32 ref, u32 *item, u32 cap);
 u32 osk_quest_dependent_refs(const OskQuestSys *qs, u32 ref, u32 *out, u32 cap); /* AddDependentAnimatedObjectReference */
 /* Pending Game.RequestSave (1) / RequestAutoSave (2): returned once, 0 none. */
 int osk_quest_take_save_request(OskQuestSys *qs);

@@ -3,6 +3,7 @@
 #include "actor/actor.h"
 
 #include <osk/records_parity.h>
+#include "actor/body_clips.h"
 #include "actor/schedule.h"
 #include "actor/nav.h"
 #include "actor/ragdoll.h"
@@ -385,6 +386,10 @@ typedef struct Actor {
     OskResMesh res[MAX_MESHES];
     s16 skin[MAX_MESHES];
     OskAnimMat34 *pal[MAX_MESHES]; /* this frame's palettes (frame memory), NULL = not drawn */
+    OskBodyClip clip[MAX_MESHES];  /* what scripts make each of them do */
+    u32 mesh_slots[MAX_MESHES], mesh_arma[MAX_MESHES];
+    u16 mesh_off, mesh_bare;       /* bits: covered or taken off again; throwing no shadow as it is now */
+    u8 body_first;                 /* the first mesh a script put on it (0 = none) */
     OskAnimMat34 *model;           /* MAX_BONES persistent model matrices */
     OskAnimMat34 *pal_cache;       /* ACTOR_PAL_CACHE_CAP cached skin matrices (copied into frame pal[] when pose unchanged) */
     u32 model_seq, pal_cache_seq;
@@ -603,6 +608,8 @@ static struct {
     u32 body_size;
     OskActorPersonFn person_fn;
     void *person_user;
+    OskActorBodyFn body_fn;
+    void *body_user;
     OskActorPerson *persons;       /* [max_actors] who the ones with `dressed` are */
     void *achr, *npca, *actc, *actc_int, *pack, *asch, *ador, *atta, *aobj;
     u32 achr_size, npca_size, actc_size, actc_int_size, pack_size, asch_size, ador_size, atta_size, aobj_size;
@@ -744,6 +751,7 @@ static const OskRecNpcLook *look_row(u32 id) { return G.npca ? (const OskRecNpcL
 const OskRecNpcLook *osk_actors_npc_look(u32 npc) { return look_row(npc); }
 const OskRecNpcLook *osk_actors_body(u32 npc) { return G.body ? (const OskRecNpcLook *)osk_rec_find(G.body, npc) : NULL; }
 int osk_actors_have_bodies(void) { return G.body && G.persons; }
+void osk_actors_set_body_fn(OskActorBodyFn fn, void *user) { G.body_fn = fn, G.body_user = user; }
 void osk_actors_set_person_fn(OskActorPersonFn fn, void *user) { G.person_fn = fn, G.person_user = user; }
 void osk_actors_npc_carries(u32 npc, u32 *inventory, u32 *weapon, u32 *shield) {
     const OskRecNpcLook *L = look_row(npc);
@@ -2749,6 +2757,13 @@ static void torch_pose(const Actor *a, const AnimSet *S, OskAnimPose *pa, OskAni
     arm_toward(S, pa, pb, mc_smooth(a->torch_w), 1);
 }
 static int is_shield(u32 slots) { return (slots & 0x200u) && !(slots & 0x4u); } /* biped slot 39 */
+static void mesh_add(Actor *a, u64 key, u32 slots, u32 arma) { /* (there is room) */
+    const u32 m = a->mesh_count++;
+    a->res[m] = osk_res_mesh_acquire(key, 1.0f);
+    a->skin[m] = skin_acquire(key, a->set);
+    a->mesh_slots[m] = slots, a->mesh_arma[m] = arma;
+    osk_body_clip_begin(&a->clip[m], key);
+}
 /* The meshes of somebody the game dressed: the skin nothing covers, what is worn, the head (the order of 'NPCA'). */
 static u32 person_meshes(const OskRecNpcLook *B, const OskActorPerson *p, u32 (*out)[4], u32 cap, u32 *head_at) {
     const u32 *bl = osk_rec_list(G.body, B->meshes, 4);
@@ -2763,6 +2778,41 @@ static u32 person_meshes(const OskRecNpcLook *B, const OskActorPerson *p, u32 (*
     *head_at = n;
     for (u32 i = head; i < B->meshes.count && n < cap; i++) memcpy(out[n++], bl + i * 4, 16);
     return n;
+}
+/* What scripts have made of a creature's body so far. */
+static void body_state(Actor *a) {
+    const AnimSet *S = &G.sets[a->set];
+    if (!G.body_fn || (S->armed && !S->arm_built_in)) return;
+    static OskActorBody b; /* (main thread) */
+    memset(&b, 0, sizeof b);
+    G.body_fn(G.body_user, a->ref_id, a->race, &b);
+    if (!b.pieces && !b.covered && !b.events && !a->body_first) return;
+    const u32 own = a->body_first ? a->body_first : a->mesh_count;
+    u32 had = 0;
+    for (u32 i = 0; i < b.pieces && i < OSK_ACTOR_PIECES; i++) {
+        u32 m = 0;
+        while (m < a->mesh_count && a->mesh_arma[m] != b.piece[i][3]) m++;
+        if (m == a->mesh_count) {
+            const u64 key = (u64)b.piece[i][0] | (u64)b.piece[i][1] << 32;
+            if (m >= MAX_MESHES || !osk_assets_find(key, NULL)) continue; /* (the dragon's last armour has nothing to show: it hides) */
+            mesh_add(a, key, b.piece[i][2], b.piece[i][3]);
+        }
+        if (m >= own) a->body_first = (u8)own;
+        had |= 1u << m;
+    }
+    for (u32 m = 0, off = 0; m < a->mesh_count; m++) {
+        off |= (m < own ? (a->mesh_slots[m] & b.covered) && !(had >> m & 1u) : a->body_first && !(had >> m & 1u)) ? 1u << m : 0u;
+        a->mesh_off = (u16)off;
+    }
+    OSK_LOGI("actor: %08x's body: %u pieces of its own, %u put on, hidden %x, %u events (the last %08x)", (unsigned)a->ref_id, own, b.pieces,
+             (unsigned)a->mesh_off, b.events, (unsigned)(b.events ? b.event[b.events - 1].name : 0));
+    for (u32 m = 0; m < a->mesh_count; m++) osk_body_clip_reset(&a->clip[m]);
+    for (u32 e = 0; e < b.events && e < OSK_ACTOR_EVENTS; e++)
+        for (u32 m = 0; m < a->mesh_count; m++) osk_body_clip_event(&a->clip[m], b.event[e].name, b.event[e].age);
+}
+void osk_actors_body_changed(u32 ref_id) {
+    for (u32 i = 0; G.ok && i < G.cfg.max_actors; i++)
+        if (G.actors[i].active && G.actors[i].ref_id == ref_id) { body_state(&G.actors[i]); return; }
 }
 /* p: who the game says it is (L is its body then), NULL = the converter's look of it. */
 static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskRecNpcLook *L, const OskActorPerson *p, int set,
@@ -2874,10 +2924,9 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
             if (said++ < 8) OSK_LOGW("actor: %08x (npc %08x) has more than %d meshes", (unsigned)ref_id, (unsigned)a->npc_id, MAX_MESHES);
             continue;
         }
-        a->res[a->mesh_count] = osk_res_mesh_acquire(key, 1.0f);
-        a->skin[a->mesh_count] = skin_acquire(key, (u8)set);
-        a->mesh_count++;
+        mesh_add(a, key, slots, ml[i * 4 + 3]);
     }
+    body_state(a);
     if (a->head_first < a->mesh_count) a->head_end = a->mesh_count; /* (a severed head's gore comes after) */
     if (al) {
         for (u32 i = 0; i < held_n && a->attach_count < MAX_ATTACH; i++) {
@@ -4796,9 +4845,8 @@ static u64 skin_head_mask(SkinSlot *s) {
 static int gore_mesh(Actor *a, const char *path) { /* the game's gore cap, when converted (actors_npc.osk): 1 + mesh index */
     const u64 key = osk_path_key(path);
     if (a->mesh_count >= MAX_MESHES || !osk_assets_find(key, NULL)) return 0;
-    a->res[a->mesh_count] = osk_res_mesh_acquire(key, 1.0f);
-    a->skin[a->mesh_count] = skin_acquire(key, a->set);
-    return ++a->mesh_count;
+    mesh_add(a, key, 0, 0);
+    return a->mesh_count;
 }
 /* At the axe's fall (main thread): the head's meshes leave the body as one rigid thing on a physics ball, which drops off
  * the block's far side; the neck keeps its stump. */
@@ -7288,12 +7336,13 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         }
         u32 pending = 0;
         for (u32 m = 0; m < a->mesh_count; m++) {
+            if (a->clip[m].clip) a->clip[m].age += dt;
             a->pal[m] = NULL;
             const int ready = a->res[m] && osk_res_mesh_gpu(a->res[m]) && a->skin[m] >= 0 && G.skins[a->skin[m]].state == SKIN_READY;
             if (a->res[m] && (touch_now || !ready)) osk_res_touch(a->res[m], prio);
             if (ready) {
                 st->meshes_resident++;
-                if (drawn) {
+                if (drawn && !(a->mesh_off >> m & 1u)) {
                     const SkinSlot *s = &G.skins[a->skin[m]];
                     a->pal[m] = (OskAnimMat34 *)osk_frame_alloc(sizeof(OskAnimMat34) * (s->entries ? s->entries : 1), 16);
                 }
@@ -7472,10 +7521,25 @@ static OskActorLayersFn s_layers;
 void osk_actors_set_layers(OskActorLayersFn fn) { s_layers = fn; }
 static const OskMembrane *s_emit_layer[OSK_LAYER_KINDS][4]; /* of the actor being drawn */
 static u32 s_emit_layers[OSK_LAYER_KINDS], s_emit_kind;
+static const OskBodyClip *s_emit_clip; /* what the mesh being drawn does (NULL nothing) */
+static int s_emit_bare;                /* so much of it is gone that it throws no shadow */
 
 static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, u32 d, const f32 *w, const f32 *bones,
                 const Actor *a, u8 sun_shade) {
     if (out->count >= out->capacity) return 0;
+    /* what of its look is not its material's: a script's sequence, the holes of an effect shader */
+    const OskMembrane *const *worn = s_emit_layer[s_emit_kind];
+    const u32 worn_n = s_emit_layers[s_emit_kind];
+    OskBodyLook look;
+    int looks = s_emit_clip ? osk_body_clip_look(s_emit_clip, sub->pass == OSK_PASS_ALPHA_TEST ? OSK_BODYFX_CUTOUT : sub->pass == OSK_PASS_TRANSLUCENT ? OSK_BODYFX_BLENDED : OSK_BODYFX_SOLID, &look) : 0;
+    const int cut_away = looks < 0;
+    if (worn_n) looks = osk_look_holes(&look, looks, worn, worn_n, sub->pass);
+    s_emit_bare |= looks < 0 || (looks && (look.holes || look.cut > 96.f));
+    if (looks < 0) { /* a layer that does not mind the skin's own holes is still there without the skin */
+        int stays = 0;
+        for (u32 k = 0; cut_away && k < worn_n; k++) stays |= (worn[k]->flags & OSK_EFSH_F_IGNORE_BASE_ALPHA) != 0;
+        if (!stays) return 1;
+    }
     OskDrawItem *it = &out->items[out->count++];
     memset(it->tint, 0, sizeof it->tint);
     memset(it->actor_tint, 0, sizeof it->actor_tint);
@@ -7486,6 +7550,7 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, u3
         else it->dither_fade = s_emit_fade | OSK_FADE_VEIL, memcpy(it->tint, s_emit_glow, 4);
     }
     it->snow = OSK_DRAW_BODY;
+    if (looks > 0) osk_look_push(out, it, &look);
     if (a && sub->shader == OSK_SHADER_SKIN) memcpy(it->actor_tint, a->skin_tint, 4);
     else if (a && sub->shader == OSK_SHADER_HAIR) memcpy(it->actor_tint, a->hair_tint, 4);
     u32 pass = sub->pass, dd = pass == OSK_PASS_TRANSLUCENT ? 0xFFFFFFu - d : d;
@@ -7501,8 +7566,10 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, u3
     it->lod = 0;
     it->world = w;
     it->bones = bones;
-    for (u32 k = 0; k < s_emit_layers[s_emit_kind] && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST); k++)
-        if (!(s_emit_layer[s_emit_kind][k]->flags & OSK_EFSH_F_SKIN_ONLY) || sub->shader == OSK_SHADER_SKIN) osk_membrane_push(out, it, s_emit_layer[s_emit_kind][k], 0);
+    for (u32 k = 0; k < worn_n && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST); k++)
+        if ((looks >= 0 || (worn[k]->flags & OSK_EFSH_F_IGNORE_BASE_ALPHA)) && (!(worn[k]->flags & OSK_EFSH_F_SKIN_ONLY) || sub->shader == OSK_SHADER_SKIN))
+            osk_membrane_push(out, it, worn[k], 0);
+    if (looks < 0) out->count--;
     return 1;
 }
 
@@ -7635,6 +7702,7 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
             OskGpuMesh g = osk_res_mesh_draw_info(a->res[m], &subs, &n, NULL);
             if (!g) continue;
             SkinSlot *sk = &G.skins[a->skin[m]];
+            s_emit_clip = a->clip[m].clip ? &a->clip[m] : NULL, s_emit_bare = 0;
             const int gore = hsv && hsv->gore_m == m + 1; /* the head's cap: all of it goes with the head */
             const u64 hm = gore ? ~0ull : a->beheaded ? skin_head_mask(sk) : 0;
             const OskAnimMat34 *hp = NULL; /* the head's palette: the pose at the cut */
@@ -7667,7 +7735,9 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
                 }
                 if (!emit(out, g, &subs[k], d, w, (const f32 *)a->pal[m][sk->subs[sm].palette_first], a, shade)) goto done;
             }
+            a->mesh_bare = (u16)((a->mesh_bare & ~(1u << m)) | (s_emit_bare ? 1u << m : 0u));
         }
+        s_emit_clip = NULL;
         /* rigid attachments: world = actor_world * model[bone] (skip tiny distant sheathed gear on non-combat NPCs) */
         u8 wba = 0; /* issue #4: its weapon's blood, while it lasts */
         if (a->wblood_at > 0.f && !(wba = osk_weapon_blood_alpha(G.clock - a->wblood_at))) a->wblood_at = 0.f;
@@ -7732,7 +7802,7 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
         }
     }
 done:
-    s_emit_fade = 0;
+    s_emit_fade = 0, s_emit_clip = NULL;
     memset(s_emit_layers, 0, sizeof s_emit_layers);
     s_shadow_n = 0;
     for (u32 k = 0; k < cast_n; k++)
@@ -7821,6 +7891,7 @@ u32 osk_actors_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawLi
             OskGpuMesh g = osk_res_mesh_draw_info(a->res[m], &subs, &n, NULL);
             if (!g) continue;
             SkinSlot *sk = &G.skins[a->skin[m]];
+            if (a->mesh_bare >> m & 1u) continue;
             if (a->sever && G.sever[a->sever - 1].gore_m == m + 1) continue; /* (the loose head casts none) */
             const u64 hm = a->beheaded ? skin_head_mask(sk) : 0;
             for (u32 k = 0; k < n; k++) {
@@ -9138,6 +9209,7 @@ void osk_actors_set_game_hours(f32 hours) {
             G.dead_hours[k] = 0.f;
             G.dead_flags[k] = 0;
             changed = 1;
+            if (G.body_fn) G.body_fn(G.body_user, ref, 0, NULL); /* whole again */
             /* If currently loaded as an unseen corpse, release so it respawns alive on next spawn pass */
             if (G.ok) {
                 Actor *a = find_actor(ref);

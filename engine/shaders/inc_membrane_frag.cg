@@ -6,7 +6,8 @@
  *   OSK_PALETTE: colour = palette(texture green, fill red) * scale (EXTRA1.w = 1) and / or alpha = palette(texture alpha,
  *                fill alpha + edge) (EXTRA1.z = 1)
  * Material block: EMIT fill colour and alpha, SPEC edge colour and alpha, PARAMS.x falloff, .y 1 = there is a texture (else
- * the game's default: black, opaque), .z the body's alpha test (0 = none), .w colour scale.
+ * the game's default: black, opaque), .z the body's alpha test (0 = none; < 0: uCut is a
+ * holes texture, and what has more alpha than -z is gone), .w colour scale.
  * Options: OSK_ADDITIVE as in inc_effect_frag. */
 #include "inc_common.cg"
 
@@ -41,6 +42,8 @@ half4 main(float4 vUV : TEXCOORD0, half3 vNormal : TEXCOORD1, half4 vFog : TEXCO
     a = saturate(a);
     if (uMat[OSK_M_PARAMS].z > 0.0)
         a *= (half)step(uMat[OSK_M_PARAMS].z, tex2D(uCut, vUV.zw).a);
+    else if (uMat[OSK_M_PARAMS].z < 0.0)
+        a *= (half)step(tex2D(uCut, vUV.zw).a, -uMat[OSK_M_PARAMS].z);
 #ifdef OSK_ADDITIVE
     return osk_added(osk_grade(c) * vFog.a, a);
 #else

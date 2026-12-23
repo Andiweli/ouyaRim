@@ -821,6 +821,20 @@ void osk_actors_set_glow(u32 ref_id, const u8 rgb[3]);
 void osk_actors_set_presence(u32 ref_id, f32 to, f32 fade_s);
 f32 osk_actors_opacity(u32 ref_id, u8 glow[3]);
 void osk_actors_clear_looks(void);
+/* What scripts have put on a creature and made its model do (a dead dragon's skeleton under the skin, the skin that goes): asked
+ * for as it comes into sight and after osk_actors_body_changed. People are not asked about. */
+#define OSK_ACTOR_PIECES 4
+#define OSK_ACTOR_EVENTS 24
+typedef struct OskActorBody {
+    u32 piece[OSK_ACTOR_PIECES][4], pieces; /* as OskActorPerson.worn */
+    u32 covered;                            /* the slots they take: what the creature itself has there is not drawn */
+    u32 events;                             /* oldest first */
+    struct { u32 name; f32 age; } event[OSK_ACTOR_EVENTS]; /* osk_bodyfx_name, seconds ago */
+} OskActorBody;
+/* out == NULL: the dead body is gone and another takes its place, whole. */
+typedef void (*OskActorBodyFn)(void *user, u32 ref, u32 race, OskActorBody *out);
+void osk_actors_set_body_fn(OskActorBodyFn fn, void *user);
+void osk_actors_body_changed(u32 ref_id);
 /* The effect shaders somebody wears (common/draw.h OskMembrane): asked as he is drawn, for each kind of thing (OSK_LAYER_*).
  * feet, height: of the body. NULL = nobody wears any. */
 typedef u32 (*OskActorLayersFn)(u32 ref_id, int kind, f32 feet, f32 height, const OskMembrane **out, u32 cap);

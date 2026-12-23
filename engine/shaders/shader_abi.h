@@ -208,6 +208,7 @@
     X(litnm_skin_hair_v) X(litnm_skin_hair_pl2_v)                                                     \
     X(litnm_tint_at_f) X(litnm_tint_at_pl2_f) X(litnm_tint_ss_at_f) X(litnm_tint_ss_at_pl2_f)              \
     X(litnm_facegen_at_f) X(litnm_facegen_at_pl2_f) X(litnm_facegen_ss_at_f) X(litnm_facegen_ss_at_pl2_f)  \
+    X(holes_depth_f)                                                                                    \
     X(lodmsn_cut_v) X(lodmsn_cut_f) X(lod_cut_v) X(lit_cut_f) X(lit_at_cut_f)                             \
     X(lit_snow_v) X(lit_snow_inst_v) X(lit_snow_pl1_v) X(lit_snow_pl4_v)                                   \
     X(lodsnow_v) X(lodsnow_inst_v) X(lodsnow_cut_v)                                                     \
