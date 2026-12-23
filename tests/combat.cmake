@@ -13,3 +13,9 @@ osk_add_test(test_gmst_parity gmst_parity_test.c LIBS osk_magic osk_combat osk_g
 if(UNIX AND NOT APPLE)
   target_link_libraries(test_gmst_parity PRIVATE m)
 endif()
+# Tables of cases (blows to a skill, levels, spell costs ..) vs scripts/value_reference.py's answers from the original records
+osk_add_test(test_value_tables value_tables_test.c
+  LIBS osk_ui osk_swf osk_chargen osk_hud osk_magic osk_combat osk_inventory osk_quest osk_script osk_save osk_game osk_audio osk_asset osk_platform osk_core)
+if(UNIX AND NOT APPLE)
+  target_link_libraries(test_value_tables PRIVATE m)
+endif()
