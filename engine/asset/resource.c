@@ -23,6 +23,7 @@
 #include "asset/mesh_runs.h"
 #include "asset/skin_view.h"
 #include "gfx/gfx_meshlod.h"
+#include "world/idle_motion.h"
 
 #define IDX_BITS 20u
 #define IDX_MASK ((1u << IDX_BITS) - 1u)
@@ -1645,6 +1646,7 @@ static int on_mesh_payload(u32 idx) {
         o->arrow = (u8)OSK_SUBMESH_ARROW(subs[i].flags);
         o->scabbard = i < 32u && (scb >> i & 1u);
         o->billboard = 0;
+        o->idle = osk_idle_class(s->key, &subs[i]);
         for (u32 b = 0; b < nbb; b++)
             if (m->bb[b].submesh == i) o->billboard = (u8)(b + 1);
         o->material_sort = ((tex & 0xFFFFFu) << 10) | (idx & 0x3FFu);
