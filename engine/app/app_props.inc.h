@@ -1210,6 +1210,16 @@ static void wprops_restore(void) {
         }
     }
 }
+/* The clip a placed thing is in, for the particles that hang on it (fx/particles.h). */
+static int prop_clip_now(u32 ref, u32 base, u32 *name, f32 *seconds) {
+    OskWorldPropState st;
+    PropGraph g;
+    PropClipSrc src;
+    *name = OSK_PSYS_CLIP_REST, *seconds = 0.f;
+    if (osk_world_prop_state(ref, &st) && st.anim && st.anim[0]) return *name = (u32)osk_path_key(st.anim), *seconds = st.time, 1;
+    if (prop_graph_src(base, &g)) return *name = (u32)osk_path_key(g.pool + g.state[prop_graph_at(&g, NULL, NULL)].clip), 1;
+    return prop_clip_src(base, &src);
+}
 /* A room's things that a script put elsewhere (MoveTo): outside moved_props_frame has them drawn, inside they stand here. */
 static void wprops_follow(void) {
     const OskQuestSys *qs = osk_quest_app_sys();

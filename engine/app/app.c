@@ -2810,6 +2810,7 @@ static void sun_probe_frame(const OskFrameView *v, f32 dt) {
 }
 
 static f32 s_kill_at = 1e9f;
+static int prop_clip_now(u32 ref, u32 base, u32 *name, f32 *seconds);
 static void actors_frame(OskAppFrame *F, f32 dt) {
     if (!F) {
         char kv[16];
@@ -2826,6 +2827,7 @@ static void actors_frame(OskAppFrame *F, f32 dt) {
         osk_actors_init(&ac);
         osk_actors_set_room_test(osk_world_room_visible_sphere);
         osk_particles_set_room_test(osk_world_room_visible_sphere);
+        osk_particles_set_clip_query(prop_clip_now);
         { /* Legacy per-actor binary sun probe: OFF by default (real-time shadow map + dynamic macro sunmap handle actors);
            * opt in via sunshade.txt=1 or OSK_ACTOR_SUN_ON=1. */
             char path[512];

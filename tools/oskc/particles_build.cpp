@@ -5,6 +5,8 @@
 #include "mesh.h"
 #include "util.h"
 
+#include <osk/hash.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -53,6 +55,66 @@ void PsysBuildStats::add(const PsysBuildStats &o) {
     burst += o.burst;
     subtex += o.subtex;
     addon += o.addon;
+}
+
+// What the model's clips do to the emitter (OskPsysClip). `rate`: its birth rate as converted.
+static void psys_clips(const NifParticleSystem &ps, f32 rate, PsysEmitterOut &out) {
+    auto keys = [](const NifShaderAnim &a, u32 max, std::vector<std::array<f32, 2>> &to) {
+        std::vector<OskMatAnimKey> k;
+        if (a.interp_type.empty() || !sample_shader_anim(a, false, 0.02f, max, k, nullptr, nullptr)) return;
+        for (const OskMatAnimKey &x : k) to.push_back({x.time, x.value[0]});
+    };
+    auto put = [&](u32 name, const NifShaderAnim &t, std::vector<std::array<f32, 2>> al, const std::vector<std::array<f32, 2>> &ra) {
+        PsysEmitterOut::Clip c;
+        c.c.name = name;
+        c.c.alpha_count = (u8)al.size(), c.c.rate_count = (u8)ra.size();
+        c.c.cycle = (u8)std::min<u32>(t.cycle(), 2);
+        c.c.frequency = t.frequency > 0.f ? t.frequency : 1.f, c.c.start = t.start, c.c.stop = t.stop;
+        c.keys = std::move(al);
+        c.keys.insert(c.keys.end(), ra.begin(), ra.end());
+        out.clips.push_back(std::move(c));
+    };
+    bool light = false, births = false;
+    const f32 rest = ps.mat.effect_emissive[3];
+    for (const auto &c : ps.clips) {
+        std::vector<std::array<f32, 2>> al, ra;
+        keys(c.alpha, 16, al);
+        keys(c.rate, 16, ra);
+        if (c.has_on && (!c.on_keys.empty() || !c.on)) { // shown and hidden: the rate or none
+            f32 most = 0.f;
+            for (const auto &k : ra) most = std::max(most, k[1]);
+            if (ra.empty()) most = rate;
+            ra.clear();
+            if (c.on_keys.empty()) ra.push_back({0.f, 0.f});
+            for (size_t i = 0; i < c.on_keys.size() && ra.size() < 30; i++) {
+                const f32 v = c.on_keys[i].second ? most : 0.f;
+                if (!ra.empty() && ra.back()[1] != v) ra.push_back({c.on_keys[i].first, ra.back()[1]});
+                ra.push_back({c.on_keys[i].first, v});
+            }
+        }
+        for (const auto &k : al) light |= std::fabs(k[1] - rest) > 0.01f;
+        for (const auto &k : ra) births |= std::fabs(k[1] - rate) > 0.01f;
+        if (!al.empty() || !ra.empty()) put((u32)osk_path_key(c.name.c_str()), c.alpha.interp_type.empty() ? c.rate : c.alpha, al, ra);
+    }
+    std::vector<std::array<f32, 2>> own;
+    keys(ps.own_alpha, 16, own);
+    for (const auto &k : own) light |= std::fabs(k[1] - rest) > 0.01f;
+    if (!light && !births) { // nothing of it can be told from the model at rest
+        out.clips.clear();
+        return;
+    }
+    if (!births) // the same as its own
+        for (auto &c : out.clips) c.keys.resize(c.c.alpha_count), c.c.rate_count = 0;
+    if (!light)
+        for (auto &c : out.clips) c.keys.erase(c.keys.begin(), c.keys.begin() + c.c.alpha_count), c.c.alpha_count = 0;
+    out.clips.erase(std::remove_if(out.clips.begin(), out.clips.end(), [](const PsysEmitterOut::Clip &c) { return c.keys.empty(); }), out.clips.end());
+    if (light) {
+        put(OSK_PSYS_CLIP_REST, NifShaderAnim(), {{0.f, rest}}, {});
+        if (own.empty()) own.push_back({0.f, rest});
+        put(OSK_PSYS_CLIP_OWN, ps.own_alpha, own, {});
+        out.mat.alpha = 1.f;
+    }
+    std::sort(out.clips.begin(), out.clips.end(), [](const PsysEmitterOut::Clip &a, const PsysEmitterOut::Clip &b) { return a.c.name < b.c.name; });
 }
 
 bool psys_convert(const NifParticleSystem &ps, const f32 place[12], bool addon, PsysEmitterOut &out, std::string &why,
@@ -249,6 +311,7 @@ bool psys_convert(const NifParticleSystem &ps, const f32 place[12], bool addon, 
     }
     // ---- forces ----
     bool any_world = false, any_local = false;
+    f32 reach = 0.f; // the forces' strengths together
     for (const auto &g : ps.gravity) {
         if (getenv("OSK_PSYS_GRAV_DEBUG"))
             out.notes.push_back("gravity force " + std::to_string(g.force) + " decay " + std::to_string(g.decay) + " strength " +
@@ -257,24 +320,55 @@ bool psys_convert(const NifParticleSystem &ps, const f32 place[12], bool addon, 
                                 std::to_string(g.turbulence) + " x" + std::to_string(g.turbulence_scale) + " active " +
                                 std::to_string(g.active));
         if (!g.active) continue;
-        if (g.force == 1) {  // spherical: towards the gravity object
-            e.flags |= OSK_PSYS_F_SPHERICAL_GRAVITY;
-            m34_point(place, g.pos, e.gravity_center);
-            e.gravity_sph += g.strength * sys_scale;
+        OskPsysForce f{};
+        m34_point(place, g.pos, f.center);
+        if (g.world_aligned) std::memcpy(f.axis, g.axis, sizeof f.axis);
+        else m34_dir(place, g.axis, f.axis);
+        const f32 l = len3(f.axis);
+        if (l > 1e-6f)
+            for (f32 &v : f.axis) v /= l;
+        f.strength = g.strength * sys_scale * (g.bomb ? 1.f : 1.6f);
+        f.decay = g.decay;
+        if (g.bomb) {
+            f.kind = (u8)(g.symmetry == 1 ? OSK_PSYS_BOMB_AXIS : g.symmetry == 2 ? OSK_PSYS_BOMB_PLANE : OSK_PSYS_BOMB_POINT);
+            f.fade = (u8)(g.decay_type <= 2 ? g.decay_type : 0);
+            if (f.fade && !(g.decay > 0.f)) continue; // its range is nothing
         } else {
-            f32 a[3];
-            if (g.world_aligned) std::memcpy(a, g.axis, sizeof a);
-            else m34_dir(place, g.axis, a);
-            f32 l = len3(a);
-            if (l > 1e-6f)
-                for (int k = 0; k < 3; k++) e.gravity[k] += a[k] / l * g.strength * sys_scale;
+            f.kind = g.force == 1 ? OSK_PSYS_GRAVITY_POINT : OSK_PSYS_GRAVITY;
+            e.turbulence += 500.f * g.turbulence * g.turbulence_scale * sys_scale;
         }
-        (g.world_aligned ? any_world : any_local) = true;
-        e.turbulence += g.turbulence * std::fabs(g.strength) * sys_scale;  // [INF] fraction of the strength
+        if (!g.bomb && g.force != 1 && !(g.decay != 0.f)) {
+            for (int k = 0; k < 3; k++) e.gravity[k] += f.axis[k] * f.strength;
+            (g.world_aligned ? any_world : any_local) = true;
+        } else if (f.strength != 0.f) {
+            out.forces.push_back(f);
+            reach += std::fabs(f.strength);
+        }
     }
     if (any_world && !any_local) e.flags |= OSK_PSYS_F_GRAVITY_WORLD;
     if (any_world && any_local) out.notes.push_back("mixed world-aligned and local gravity: treated as local");
-    if (ps.drag) e.drag = ps.drag_pct;
+    f32 slow[6] = {0, 0, 0, 0, 0, 0}, least = 0.f; // xx yy zz xy xz yz
+    bool everywhere = true;
+    const size_t drag_first = out.forces.size();
+    for (const auto &g : ps.drags) {
+        OskPsysForce f{};
+        f.kind = OSK_PSYS_DRAG;
+        m34_point(place, g.pos, f.center);
+        m34_dir(place, g.axis, f.axis);
+        const f32 l = len3(f.axis);
+        if (!(l > 1e-6f) || !(g.pct > 0.f)) continue;
+        for (f32 &v : f.axis) v /= l;
+        f.strength = std::min(g.pct, 1.f), f.decay = g.range, f.falloff = g.falloff;
+        everywhere &= g.range > 1e5f;
+        for (int k = 0; k < 3; k++) slow[k] += f.strength * f.axis[k] * f.axis[k];
+        slow[3] += f.strength * f.axis[0] * f.axis[1], slow[4] += f.strength * f.axis[0] * f.axis[2], slow[5] += f.strength * f.axis[1] * f.axis[2];
+        out.forces.push_back(f);
+    }
+    least = std::min(slow[0], std::min(slow[1], slow[2]));
+    if (everywhere && std::max(slow[0], std::max(slow[1], slow[2])) - least < 0.01f * least && std::fabs(slow[3]) + std::fabs(slow[4]) + std::fabs(slow[5]) < 0.01f * least) {
+        out.forces.resize(drag_first); // alike every way
+        e.drag = std::min(least, 1.f);
+    }
     // ---- sub-textures ----
     if (!ps.subtex.empty()) {
         for (const auto &r : ps.subtex) out.uvs.push_back({unorm16(r[0]), unorm16(r[1]), unorm16(r[2]), unorm16(r[3])});
@@ -286,6 +380,8 @@ bool psys_convert(const NifParticleSystem &ps, const f32 place[12], bool addon, 
             e.subtex[2] = ps.subtex_params[2];
             e.subtex[3] = ps.subtex_params[5];
             st.subtex++;
+            if (ps.subtex_params[3] >= ps.subtex_params[2] && ps.subtex_params[2] > 0.f) e.flags |= OSK_PSYS_F_HOLD_LAST;
+            e.subtex[3] += 0.5f * ps.subtex_params[6]; // (each has its own number of frames: the middle)
         }
     }
     if (ps.lod) {
@@ -293,7 +389,14 @@ bool psys_convert(const NifParticleSystem &ps, const f32 place[12], bool addon, 
         for (int k = 0; k < 4; k++) e.lod[k] = ps.lod_params[k];
     }
     if (ps.world_space) e.flags |= OSK_PSYS_F_WORLD_SPACE;
-    if (ps.block_type == "BSStripParticleSystem") e.flags |= OSK_PSYS_F_STRIP;
+    if (ps.block_type == "BSStripParticleSystem") {
+        e.flags |= OSK_PSYS_F_STRIP;
+        OskPsysForce f{};
+        f.kind = OSK_PSYS_TRAIL;
+        f.points = ps.strip_points;
+        out.forces.push_back(f);
+    }
+    psys_clips(ps, rate, out);
     if (addon) {
         e.flags |= OSK_PSYS_F_ADDON;
         st.addon++;
@@ -309,10 +412,10 @@ bool psys_convert(const NifParticleSystem &ps, const f32 place[12], bool addon, 
         for (u32 i = 0; i < e.scale_count; i++) smax = std::max(smax, e.scale[i]);
         const f32 size = (e.radius + std::fabs(e.radius_var)) * smax;
         const f32 vmax = std::fabs(e.speed) + 0.5f * std::fabs(e.speed_var);
-        const f32 g = len3(e.gravity) + std::fabs(e.gravity_sph) + e.turbulence;
+        const f32 g = len3(e.gravity) + reach + e.turbulence * 0.1f; // (turbulence comes and goes)
         // displacement under a constant acceleration a with the runtime drag v *= (1 - drag)^(30 dt) (osk/particles.h):
         // x(T) = v0 (1 - e^-kT) / k + a (T - (1 - e^-kT) / k) / k, k = -30 ln(1 - drag); k = 0: v0 T + a T^2 / 2
-        const f32 kd = e.drag > 0.f ? -30.f * std::log(std::max(0.01f, 1.f - std::min(e.drag, 0.99f))) : 0.f;
+        const f32 kd = least > 0.f && everywhere ? -30.f * std::log(std::max(0.01f, 1.f - std::min(least, 0.99f))) : 0.f;
         auto disp = [&](f32 v0, f32 a, f32 T) {
             if (kd < 1e-4f) return v0 * T + 0.5f * a * T * T;
             const f32 f = (1.f - std::exp(-kd * T)) / kd;
@@ -409,6 +512,19 @@ std::string validate_osps(const u8 *p, size_t n) {
             em[i].vis_key_count > 4 || em[i].scale_count > OSK_PSYS_MAX_SCALES)
             return "emitter field range";
         if (!(em[i].life > 0.f) || !(em[i].birth_rate > 0.f)) return "emitter life / rate";
+    }
+    if (h.more_offset) {
+        if (!sec(h.more_offset, 1, sizeof(OskPsysMore))) return "more: out of range";
+        OskPsysMore m;
+        std::memcpy(&m, p + h.more_offset, sizeof m);
+        if (!sec(m.force_offset, m.force_count, sizeof(OskPsysForce)) || !sec(m.clip_offset, m.clip_count, sizeof(OskPsysClip)) || !sec(m.key_offset, m.key_count, 8))
+            return "more: section out of range / misaligned";
+        const OskPsysForce *f = (const OskPsysForce *)(p + m.force_offset);
+        for (u32 i = 0; i < m.force_count; i++)
+            if (f[i].emitter >= h.emitter_count || (i && f[i].emitter < f[i - 1].emitter) || !f[i].kind || f[i].kind > OSK_PSYS_TRAIL) return "force";
+        const OskPsysClip *c = (const OskPsysClip *)(p + m.clip_offset);
+        for (u32 i = 0; i < m.clip_count; i++)
+            if (c[i].emitter >= h.emitter_count || (i && c[i].emitter < c[i - 1].emitter) || (u64)c[i].key_first + c[i].alpha_count + c[i].rate_count > m.key_count) return "clip";
     }
     return "";
 }

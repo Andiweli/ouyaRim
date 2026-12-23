@@ -79,6 +79,10 @@ void osk_particles_default_config(OskParticlesConfig *cfg);
  * disabled flags). NULL restores the default. Tests and scripted enable systems can replace it. */
 typedef int (*OskParticlesEnableFn)(u32 cell_id, u32 ref_index);
 void osk_particles_set_enable_query(OskParticlesEnableFn fn);
+/* Which clip the model of a placed ref is in: its name (low word of osk_path_key) and the seconds since it began. 0 = nothing
+ * plays its clips; name OSK_PSYS_CLIP_REST = none yet. */
+typedef int (*OskParticlesClipFn)(u32 ref, u32 base, u32 *name, f32 *seconds);
+void osk_particles_set_clip_query(OskParticlesClipFn fn);
 /* Optional interior room/portal visibility test (osk_world_room_visible_sphere); NULL = no room culling. */
 typedef int (*OskParticlesRoomFn)(const f32 pos[3], f32 radius);
 void osk_particles_set_room_test(OskParticlesRoomFn fn);

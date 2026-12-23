@@ -34,7 +34,7 @@ OSK_STATIC_ASSERT(sizeof(Particle) == 48, "Particle size");
 OSK_STATIC_ASSERT(sizeof(Inst) == 32, "Inst size");
 
 typedef struct Cand {
-    u32 cell_id, ref_index, form_id;
+    u32 cell_id, ref_index, form_id, base;
     u32 set;
     f32 world[12];
     f32 center[3], radius, scale;
@@ -50,15 +50,25 @@ typedef struct Cand {
 } Cand;
 #define FX_CELL 0xFFFFFFFEu /* Cand.cell_id of gameplay effects */
 
-enum { TRAIL = 32, TRAIL_PARTS = 32, TRAIL_SLOTS = 4, TRAIL_TILES = 1024 };
-#define TRAIL_STEP (1.f / 15.f)
+enum { TRAIL = 32, TRAIL_PARTS = 32, TRAIL_SLOTS = 4, TRAIL_TILES = 1024, FORCES = 6 };
+
+typedef struct Force { /* an OskPsysForce in the world */
+    f32 c[3], a[3];
+    f32 k, decay, falloff;
+    u8 kind, fade;
+} Force;
 
 typedef struct Slot {
     s32 cand;          /* -1 free */
     u32 emitter;       /* OSPS emitter index */
     f32 W[12];         /* ref world (mesh -> world) */
     f32 E[12];         /* emitter frame -> world */
-    f32 grav[3], gcenter[3];
+    f32 grav[3];
+    Force f[FORCES];
+    u32 nf;
+    u32 clip, nclip;   /* OskPsysClip: the emitter's */
+    f32 light;         /* strength of its material */
+    f32 rate;          /* particles / s by a clip, < 0 = its own */
     f32 scale;         /* ref uniform scale */
     f32 clock, accum, rate_scale;
     u32 rng;
@@ -74,7 +84,7 @@ typedef struct Slot {
     Particle *pt;
     Inst *inst;
     f32 (*trail)[TRAIL][3]; /* strips (gameplay & menu): each particle's way, newest first */
-    f32 trail_t;
+    f32 trail_t, trail_step, trail_life; /* seconds since the last point; between two; that one stays */
     s8 trail_idx; /* 0..TRAIL_SLOTS-1 when owning a trail slot, -1 none */
 } Slot;
 
@@ -99,6 +109,11 @@ typedef struct State {
     const OskMaterial *mats;
     const f32 *points;
     const u16 *uvs;
+    const OskPsysMore *more; /* NULL = a file of 1.0 */
+    const OskPsysForce *force;
+    const OskPsysClip *clips;
+    const f32 *keys;
+    int exact;               /* OSK_PSYS_HF_EXACT */
     Cand *cand;
     u32 ncand;
     u32 fx_count; /* candidates with fx = 1 (gameplay effects): fx_update has nothing to do while 0 */
@@ -135,6 +150,19 @@ const char *osk_particles_validate(const void *payload, u32 size) {
     for (int i = 0; i < 6; i++) {
         if (sec[i].off & 15u) return "section not 16-byte aligned";
         if ((u64)sec[i].off + (u64)sec[i].count * sec[i].elem > size) return "section out of range";
+    }
+    if (h->more_offset) {
+        if (h->more_offset & 15u || (u64)h->more_offset + sizeof(OskPsysMore) > size) return "more: out of range";
+        const OskPsysMore *m = (const OskPsysMore *)(b + h->more_offset);
+        if ((m->force_offset | m->clip_offset | m->key_offset) & 15u || (u64)m->force_offset + (u64)m->force_count * sizeof(OskPsysForce) > size ||
+            (u64)m->clip_offset + (u64)m->clip_count * sizeof(OskPsysClip) > size || (u64)m->key_offset + (u64)m->key_count * 8u > size)
+            return "more: section out of range";
+        const OskPsysForce *f = (const OskPsysForce *)(b + m->force_offset);
+        for (u32 i = 1; i < m->force_count; i++)
+            if (f[i].emitter < f[i - 1].emitter) return "forces not sorted";
+        const OskPsysClip *c = (const OskPsysClip *)(b + m->clip_offset);
+        for (u32 i = 0; i < m->clip_count; i++)
+            if ((i && c[i].emitter < c[i - 1].emitter) || (u64)c[i].key_first + c[i].alpha_count + c[i].rate_count > m->key_count) return "clips";
     }
     const OskPsysSet *s = (const OskPsysSet *)(b + h->set_offset);
     for (u32 i = 0; i < h->set_count; i++) {
@@ -244,6 +272,13 @@ OskResult osk_particles_init(const OskParticlesConfig *cfg, const void *payload,
     P.mats = (const OskMaterial *)(P.pl + P.h->material_offset);
     P.points = (const f32 *)(P.pl + P.h->point_offset);
     P.uvs = (const u16 *)(P.pl + P.h->uv_offset);
+    P.exact = (P.h->flags & OSK_PSYS_HF_EXACT) != 0;
+    if (P.h->more_offset) {
+        P.more = (const OskPsysMore *)(P.pl + P.h->more_offset);
+        P.force = (const OskPsysForce *)(P.pl + P.more->force_offset);
+        P.clips = (const OskPsysClip *)(P.pl + P.more->clip_offset);
+        P.keys = (const f32 *)(P.pl + P.more->key_offset);
+    }
     const u32 ne = P.cfg.max_emitters, np = ne * P.cfg.max_per_emitter;
     P.cand = (Cand *)calloc(P.cfg.max_candidates, sizeof(Cand));
     P.slot = (Slot *)calloc(ne, sizeof(Slot));
@@ -361,6 +396,7 @@ void osk_particles_cell_event(int event, const OskWorldCell *c) {
         k->cell_id = c->id;
         k->ref_index = r;
         k->form_id = ref->form_id;
+        k->base = ref->base_form_id;
         k->set = b->set_index;
         memcpy(k->world, ref->world, sizeof k->world);
         const OskPsysSet *s = &P.sets[b->set_index];
@@ -379,12 +415,138 @@ static f32 lifetime_mean(const OskPsysEmitter *e) { return e->life > 0.05f ? e->
 
 static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scale, const f32 (*frust)[4], int nplanes);
 
+/* The first of a table's records (both begin with their emitter) for emitter e or a later one. */
+static u32 more_first(const void *table, u32 count, u32 stride, u32 e) {
+    u32 lo = 0, hi = count;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) >> 1, x = *(const u32 *)(const void *)((const u8 *)table + (size_t)mid * stride);
+        if (x < e) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+/* The emitter's forces where it stands now. */
+static void forces_place(Slot *s) {
+    const OskPsysEmitter *e = &P.em[s->emitter];
+    const int world = (e->flags & OSK_PSYS_F_GRAVITY_WORLD) != 0;
+    if (world) memcpy(s->grav, e->gravity, sizeof s->grav);
+    else m34_dir(s->W, e->gravity, s->grav);
+    s->nf = 0;
+    if (e->flags & OSK_PSYS_F_SPHERICAL_GRAVITY && e->gravity_sph != 0.f) { /* 1.0 */
+        Force *f = &s->f[s->nf++];
+        memset(f, 0, sizeof *f);
+        f->kind = OSK_PSYS_GRAVITY_POINT, f->k = e->gravity_sph * s->scale;
+        if (world) memcpy(f->c, e->gravity_center, sizeof f->c);
+        else m34_point(s->W, e->gravity_center, f->c);
+    }
+    if (!P.more) return;
+    for (u32 i = more_first(P.force, P.more->force_count, sizeof *P.force, s->emitter); i < P.more->force_count && P.force[i].emitter == s->emitter; i++) {
+        const OskPsysForce *g = &P.force[i];
+        if (g->kind == OSK_PSYS_TRAIL || s->nf == FORCES) continue;
+        Force *f = &s->f[s->nf++];
+        m34_point(s->W, g->center, f->c);
+        m34_dir(s->W, g->axis, f->a);
+        const f32 l = sqrtf(f->a[0] * f->a[0] + f->a[1] * f->a[1] + f->a[2] * f->a[2]);
+        for (int k = 0; k < 3; k++) f->a[k] = l > 1e-6f ? f->a[k] / l : 0.f;
+        const int fades = g->kind == OSK_PSYS_GRAVITY || g->kind == OSK_PSYS_GRAVITY_POINT;
+        f->k = g->kind == OSK_PSYS_DRAG ? g->strength : g->strength * s->scale;
+        f->decay = fades && s->scale > 1e-4f ? g->decay / s->scale : g->decay * s->scale; /* one over a length; a length */
+        f->falloff = g->falloff * s->scale;
+        f->kind = g->kind, f->fade = g->fade;
+    }
+}
+
+/* What the forces with a place do in dt to a particle at p with the speed v. */
+static void forces_push(const Slot *s, f32 dt, const f32 p[3], f32 v[3]) {
+    for (u32 i = 0; i < s->nf; i++) {
+        const Force *f = &s->f[i];
+        f32 d[3] = {p[0] - f->c[0], p[1] - f->c[1], p[2] - f->c[2]}, k = f->k * dt;
+        const f32 dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]), along = d[0] * f->a[0] + d[1] * f->a[1] + d[2] * f->a[2];
+        f32 x = dist;
+        switch (f->kind) {
+        case OSK_PSYS_GRAVITY:
+            memcpy(d, f->a, sizeof d);
+            if (f->decay != 0.f) k *= expf(-f->decay * fabsf(along));
+            break;
+        case OSK_PSYS_GRAVITY_POINT:
+            if (dist < 1e-3f) continue;
+            if (f->decay != 0.f) k *= expf(-f->decay * dist);
+            k = -k / dist;
+            break;
+        case OSK_PSYS_DRAG: {
+            if (dist > f->decay) {
+                if (dist >= f->falloff) continue;
+                k *= 1.f - (dist - f->decay) / (f->falloff - f->decay);
+            }
+            k *= 30.f;
+            k = -(k < 1.f ? k : 1.f) * (v[0] * f->a[0] + v[1] * f->a[1] + v[2] * f->a[2]);
+            memcpy(d, f->a, sizeof d);
+            break;
+        }
+        default: /* bombs */
+            if (f->fade && dist > f->decay) continue;
+            if (f->kind == OSK_PSYS_BOMB_PLANE) {
+                x = fabsf(along);
+                if (along < 0.f) k = -k;
+                memcpy(d, f->a, sizeof d);
+            } else {
+                if (f->kind == OSK_PSYS_BOMB_AXIS) {
+                    for (int c = 0; c < 3; c++) d[c] -= f->a[c] * along;
+                    x = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                }
+                if (x < 1e-3f) continue;
+                k /= x;
+            }
+            if (f->fade == 1) k *= 1.f - x / f->decay;
+            else if (f->fade == 2) k *= expf(-x / f->decay);
+        }
+        for (int c = 0; c < 3; c++) v[c] += d[c] * k;
+    }
+}
+
+static f32 key_at(const f32 (*k)[2], u32 n, f32 t) {
+    u32 i = 0;
+    while (i < n && k[i][0] <= t) i++;
+    if (!i) return k[0][1];
+    if (i == n) return k[n - 1][1];
+    const f32 w = k[i][0] - k[i - 1][0];
+    return w > 1e-6f ? k[i - 1][1] + (k[i][1] - k[i - 1][1]) * ((t - k[i - 1][0]) / w) : k[i][1];
+}
+static OskParticlesClipFn s_clip_fn;
+void osk_particles_set_clip_query(OskParticlesClipFn fn) { s_clip_fn = fn; }
+/* How strong the emitter is and how much it emits, by the clip its model is in; what that clip leaves stays as it was. */
+static void clip_follow(Slot *s, int first) {
+    const Cand *k = &P.cand[s->cand];
+    if (first) s->light = 1.f, s->rate = -1.f;
+    if (!s->nclip) return;
+    u32 name = OSK_PSYS_CLIP_OWN;
+    f32 t = s->clock;
+    const int world = !MENU && !k->fx && !(P.em[s->emitter].flags & OSK_PSYS_F_ADDON);
+    if (world && !(s_clip_fn && s_clip_fn(k->form_id, k->base, &name, &t)) && P.sets[k->set].flags & OSK_PSYS_SETF_EVENT) name = OSK_PSYS_CLIP_REST;
+    for (u32 pass = first && world ? 0u : 1u; pass < 2u; pass++)
+        for (u32 i = 0; i < s->nclip; i++) {
+            const OskPsysClip *c = &P.clips[s->clip + i];
+            if (c->name != (pass ? name : OSK_PSYS_CLIP_REST)) continue;
+            const f32(*key)[2] = (const f32(*)[2])(const void *)(P.keys + 2u * c->key_first), len = c->stop - c->start;
+            f32 at = t * c->frequency;
+            if (len > 1e-4f && c->cycle != 2) {
+                at = fmodf(at, c->cycle == 1 ? 2.f * len : len);
+                if (at > len) at = 2.f * len - at;
+            }
+            if (c->alpha_count) s->light = key_at(key, c->alpha_count, c->start + at);
+            if (c->rate_count) s->rate = key_at(key + c->alpha_count, c->rate_count, c->start + at);
+        }
+}
+
 static void activate(u32 ci, u32 rng_seed) {
     Cand *k = &P.cand[ci];
     const OskPsysSet *set = &P.sets[k->set];
     for (u32 j = 0; j < set->emitter_count; j++) {
         const OskPsysEmitter *e = &P.em[set->emitter_first + j];
-        if ((e->flags & OSK_PSYS_F_BURST) && !k->fx) continue; /* one-shot effects need their gameplay trigger */
+        const u32 cl = P.more ? more_first(P.clips, P.more->clip_count, sizeof *P.clips, set->emitter_first + j) : 0u;
+        const int started = P.more && cl < P.more->clip_count && P.clips[cl].emitter == set->emitter_first + j && P.clips[cl].name == OSK_PSYS_CLIP_REST && (P.clips[cl].rate_count || !(e->flags & OSK_PSYS_F_BURST));
+        if (!k->fx && !started && ((e->flags & OSK_PSYS_F_BURST) || (!MENU && set->flags & OSK_PSYS_SETF_EVENT))) continue; /* one-shot effects need their gameplay trigger */
         Slot *s = NULL;
         for (u32 i = 0; i < P.cfg.max_emitters; i++)
             if (P.slot[i].cand < 0) { s = &P.slot[i]; break; }
@@ -405,13 +567,12 @@ static void activate(u32 ci, u32 rng_seed) {
         memcpy(s->W, k->world, sizeof s->W);
         m34_mul(s->E, s->W, e->xform);
         s->scale = k->scale;
-        if (e->flags & OSK_PSYS_F_GRAVITY_WORLD) {
-            memcpy(s->grav, e->gravity, sizeof s->grav);
-            memcpy(s->gcenter, e->gravity_center, sizeof s->gcenter);
-        } else {
-            m34_dir(s->W, e->gravity, s->grav);
-            m34_point(s->W, e->gravity_center, s->gcenter);
+        forces_place(s);
+        if (P.more && P.more->clip_count) {
+            s->clip = cl;
+            while (s->clip + s->nclip < P.more->clip_count && P.clips[s->clip + s->nclip].emitter == s->emitter) s->nclip++;
         }
+        clip_follow(s, 1);
         s->rng = (rng_seed ^ (k->form_id * 0x9E3779B1u) ^ (j * 0x85EBCA6Bu)) | 1u;
         u32 cap = e->max_particles ? e->max_particles : P.cfg.max_per_emitter;
         if (cap > P.cfg.max_per_emitter) cap = P.cfg.max_per_emitter;
@@ -423,13 +584,19 @@ static void activate(u32 ci, u32 rng_seed) {
                     s->trail_idx = (s8)ts;
                     s->trail = P.trail + TRAIL_PARTS * (u32)ts;
                     if (cap > TRAIL_PARTS) cap = TRAIL_PARTS;
+                    s->trail_life = 17.f / 60.f; /* (most of them; files of 1.0 don't say) */
+                    if (P.more)
+                        for (u32 i = more_first(P.force, P.more->force_count, sizeof *P.force, s->emitter); i < P.more->force_count && P.force[i].emitter == s->emitter; i++)
+                            if (P.force[i].kind == OSK_PSYS_TRAIL && P.force[i].points > 1) s->trail_life = (f32)P.force[i].points / 60.f;
+                    s->trail_step = s->trail_life / (f32)(TRAIL - 1);
+                    if (s->trail_step < 1.f / 60.f) s->trail_step = 1.f / 60.f;
                     break;
                 }
             }
         }
         s->cap = cap;
         /* density cap: steady state rate x life <= 90 % of the slab (fewer, not missing, particles) */
-        f32 need = e->birth_rate * lifetime_mean(e);
+        f32 need = s->trail ? 0.f : e->birth_rate * lifetime_mean(e); /* (a strip has as many as in the game) */
         s->rate_scale = need > 0.9f * (f32)cap ? 0.9f * (f32)cap / need : 1.f;
         s->lod_emit = s->lod_size = 1.f;
         s->dist = k->dist_c;
@@ -556,15 +723,14 @@ static void spawn(Slot *s, const OskPsysEmitter *e, Particle *q) {
         for (int k = 0; k < 3; k++) lp[k] = (rnd(r) - 0.5f) * e->dims[k];
         break;
     case OSK_PSYS_SHAPE_SPHERE: {
-        f32 z = 2.f * rnd(r) - 1.f, a = 6.2831853f * rnd(r), rr = e->dims[0] * cbrtf(rnd(r));
-        f32 xy = sqrtf(1.f - z * z);
+        const f32 dn = 6.2831853f * rnd(r), a = 6.2831853f * rnd(r), rr = e->dims[0] * rnd(r), xy = sinf(dn);
         lp[0] = xy * cosf(a) * rr;
         lp[1] = xy * sinf(a) * rr;
-        lp[2] = z * rr;
+        lp[2] = cosf(dn) * rr;
         break;
     }
     case OSK_PSYS_SHAPE_CYLINDER: {
-        f32 a = 6.2831853f * rnd(r), rr = e->dims[0] * sqrtf(rnd(r));
+        f32 a = 6.2831853f * rnd(r), rr = e->dims[0] * rnd(r);
         lp[0] = cosf(a) * rr;
         lp[1] = sinf(a) * rr;
         lp[2] = (rnd(r) - 0.5f) * e->dims[1];
@@ -653,33 +819,51 @@ static f32 scale_at(const OskPsysEmitter *e, f32 t) {
 
 static inline u8 to_u8(f32 v) { return (u8)(clampf(v, 0.f, 1.f) * 255.f + 0.5f); }
 
-/* A strip's trail in place of the particle's own quad, the instance ni - 1: a ribbon of square tiles along the way it came,
- * the texture's right end at its head. Returns the new count. */
-static u32 ribbon(const Slot *s, u32 i, u32 ni) {
-    Inst head = s->inst[--ni];
-    head.half *= 0.4f; /* measured on Skyrim's pictures */
-    f32 x[TRAIL], y[TRAIL], length = 0.f, done = 0.f, at = head.half; /* the steps on the screen; the next tile's middle */
-    const f32 *a = head.pos;
-    for (u32 t = 0; t < TRAIL; a = s->trail[i][t++]) {
-        const f32 *b = s->trail[i][t], d[3] = {a[0] - b[0], a[1] - b[1], a[2] - b[2]};
-        x[t] = d[0] * P.right[0] + d[1] * P.right[1] + d[2] * P.right[2];
-        y[t] = d[0] * P.up[0] + d[1] * P.up[1] + d[2] * P.up[2];
-        length += sqrtf(x[t] * x[t] + y[t] * y[t]);
-    }
-    a = head.pos;
-    for (u32 t = 0; t < TRAIL; a = s->trail[i][t++]) {
-        const f32 *b = s->trail[i][t], len = sqrtf(x[t] * x[t] + y[t] * y[t]);
-        for (; at < len && ni < TRAIL_TILES; at += 2.f * head.half) {
-            Inst *o = &s->inst[ni++];
-            *o = head;
-            for (int k = 0; k < 3; k++) o->pos[k] = a[k] + (b[k] - a[k]) * (at / len);
-            o->rot[0] = (s16)(x[t] / len * 32767.f), o->rot[1] = (s16)(y[t] / len * 32767.f);
-            const f32 u = (f32)head.uv[0], w = (f32)head.uv[2] - u;
-            o->uv[2] = (u16)(u + w * (1.f - clampf((done + at - head.half) / length, 0.f, 1.f)));
-            o->uv[0] = (u16)(u + w * (1.f - clampf((done + at + head.half) / length, 0.f, 1.f)));
+/* A strip's trail in place of the particle's own quad: a ribbon of square tiles along the way it came, each as wide and
+ * coloured as the particle was there. `head` has what does not change. Returns the new count. */
+static u32 ribbon(const Slot *s, const OskPsysEmitter *e, u32 i, Inst head, u32 ni) {
+    const Particle *q = &s->pt[i];
+    const int over = q->age >= q->life;
+    const f32 now = over ? q->life : q->age, oldest = q->age - s->trail_life;
+    const f32 tail = oldest > 0.f ? oldest : 0.f, most = now < s->trail_life ? now : s->trail_life;
+    if (now <= tail || most < 1e-3f) return ni;
+    const f32 u = (f32)head.uv[0], w = (f32)head.uv[2] - u;
+    f32 ta = now, tb = now - (over ? 0.f : s->trail_t), at = -1.f;
+    const f32 *a = q->p;
+    f32 cut[3];
+    for (u32 t = 0; t < TRAIL && ta > tail + 1e-4f; t++, tb -= s->trail_step) {
+        const f32 *b = s->trail[i][t];
+        if (ta - tb < 1e-5f) { a = b; continue; }
+        if (tb < tail) { /* the last point goes away little by little */
+            const f32 k = (ta - tail) / (ta - tb);
+            for (int c = 0; c < 3; c++) cut[c] = a[c] + (b[c] - a[c]) * k;
+            b = cut, tb = tail;
+        }
+        const f32 d[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, len = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        const f32 x = -(d[0] * P.right[0] + d[1] * P.right[1] + d[2] * P.right[2]), y = -(d[0] * P.up[0] + d[1] * P.up[1] + d[2] * P.up[2]), xy = sqrtf(x * x + y * y);
+        if (at < 0.f) at = 0.5f * q->size * scale_at(e, ta / q->life) * s->lod_size;
+        while (at < len && ni < TRAIL_TILES) {
+            const f32 k = at / len, age = ta + (tb - ta) * k;
+            const f32 half = 0.5f * q->size * scale_at(e, age / q->life) * s->lod_size, next = half > 1.f ? half : 1.f;
+            f32 c[4];
+            color_at(e, age / q->life, c);
+            c[3] *= 1.27f * s->light * (MENU ? P.menu_alpha : 1.f); /* the game's two crossed bands, seen from anywhere */
+            if (c[3] > 0.004f && half > 0.f && xy > 1e-4f) {
+                Inst *o = &s->inst[ni++];
+                *o = head;
+                o->half = half;
+                for (int m = 0; m < 3; m++) o->pos[m] = a[m] + d[m] * k, o->col[m] = to_u8(c[m]);
+                o->col[3] = to_u8(c[3]);
+                o->rot[0] = (s16)(x / xy * 32767.f), o->rot[1] = (s16)(y / xy * 32767.f);
+                const f32 mid = (age - tail) / most, du = half * (ta - tb) / (len * most);
+                o->uv[0] = (u16)(u + w * clampf(mid - du, 0.f, 1.f));
+                o->uv[2] = (u16)(u + w * clampf(mid + du, 0.f, 1.f));
+            }
+            at += 2.f * next;
         }
         at -= len;
-        done += len;
+        if (at < 0.f) at = 0.f;
+        a = b, ta = tb;
     }
     return ni;
 }
@@ -726,8 +910,8 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
         if (active_end < e->birth_start) active_end = e->birth_start;
         tc = active_end;
     }
-    if (!s->stopped && emitting(e, tc)) {
-        s->accum += birth_rate(e, tc) * s->rate_scale * s->lod_emit * (s->additive ? 1.f : P.cfg.birth_scale) * dt; /* flames keep their rate: few particles, a lower one flickers */
+    if (!s->stopped && (s->rate >= 0.f || emitting(e, tc))) {
+        s->accum += (s->rate >= 0.f ? s->rate : birth_rate(e, tc)) * s->rate_scale * s->lod_emit * (s->additive ? 1.f : P.cfg.birth_scale) * dt; /* flames keep their rate: few particles, a lower one flickers */
         u32 nb = (u32)s->accum;
         s->accum -= (f32)nb;
         if (nb > s->allow) nb = s->allow;
@@ -746,8 +930,8 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
     }
     /* NiPSysDragModifier percentage per frame at a 30 Hz reference [INF] (osk/particles.h) */
     const f32 drag = e->drag > 0.f ? (e->drag < 0.99f ? powf(1.f - e->drag, 30.f * dt) : 0.f) : 1.f;
-    const int sph = (e->flags & OSK_PSYS_F_SPHERICAL_GRAVITY) && e->gravity_sph != 0.f;
-    const f32 turb = e->turbulence * s->scale;
+    /* a push at random each frame adds up with the root of their number: as at 60 fps */
+    const f32 turb = e->turbulence * s->scale * (P.exact && dt > 1e-4f ? sqrtf((1.f / 60.f) / dt) : 1.f);
     /* a fire the player stands at is not cut down; a gameplay effect in the first-person hand (40 units from the eye) gets
      * a generous cap so billowing spell streams (Flames, Frostbite) stay rich without filling the whole screen */
     const f32 cap_px = s->additive && !s->fx ? 2.f * P.cfg.max_px : (s->fx ? 1.45f * P.cfg.max_px : P.cfg.max_px);
@@ -760,7 +944,7 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
     int step = 0;
     if (s->trail) {
         s->trail_t += dt;
-        if ((step = s->trail_t >= TRAIL_STEP)) s->trail_t = fmodf(s->trail_t, TRAIL_STEP);
+        if ((step = s->trail_t >= s->trail_step - 1e-3f)) s->trail_t = 0.f;
         /* the slab is allocated once per frame on the main thread (osk_particles_frame), menu model included */
         if (build && !s->inst) build = 0, s->ninst = 0;
     }
@@ -776,6 +960,11 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
     for (u32 i = 0; i < s->n;) {
         Particle *q = &s->pt[i];
         q->age += dt;
+        if (q->age >= q->life && s->trail && q->age < q->life + s->trail_life) { /* over; its trail follows */
+            if (build && s->light > 0.004f) goto draw;
+            i++;
+            continue;
+        }
         if (q->age >= q->life) {
             *q = s->pt[--s->n];
             if (s->trail && i != s->n) memcpy(s->trail[i], s->trail[s->n], sizeof s->trail[i]);
@@ -783,14 +972,7 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
             continue;
         }
         f32 a[3] = {s->grav[0], s->grav[1], s->grav[2]};
-        if (sph) {
-            f32 d[3] = {s->gcenter[0] - q->p[0], s->gcenter[1] - q->p[1], s->gcenter[2] - q->p[2]};
-            f32 l2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-            if (l2 > 1e-6f) {
-                f32 k = e->gravity_sph * s->scale / sqrtf(l2);
-                for (int c = 0; c < 3; c++) a[c] += d[c] * k;
-            }
-        }
+        if (s->nf) forces_push(s, dt, q->p, q->v);
         if (turb != 0.f)
             for (int c = 0; c < 3; c++) a[c] += (2.f * rnd(&s->rng) - 1.f) * turb;
         for (int c = 0; c < 3; c++) {
@@ -802,8 +984,9 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
             memmove(s->trail[i][1], s->trail[i][0], sizeof s->trail[i] - sizeof s->trail[i][0]);
             memcpy(s->trail[i][0], q->p, sizeof q->p);
         }
-        if (build) {
-            const f32 t = q->age / q->life;
+    draw:
+        if (build && s->light > 0.004f) {
+            const f32 t = clampf(q->age / q->life, 0.f, 1.f);
             f32 half = q->size * scale_at(e, t) * s->lod_size;
             for (int k = 0; k < 3; k++) {
                 if (q->p[k] < mn[k]) mn[k] = q->p[k];
@@ -830,7 +1013,9 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
             px += area < screen ? area : screen;
             f32 c[4];
             color_at(e, t, c);
+            c[3] *= s->light;
             if (MENU) c[3] *= P.menu_alpha;
+            if (s->trail) c[3] = 1.f, half = half > 1.f ? half : 1.f; /* (each tile has its own) */
             if (c[3] > 0.004f && half > 0.f) seen++;
             f32 show = 1.f;
             if (keep < 1.f) {
@@ -858,7 +1043,7 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
                 u32 fr = q->frame;
                 if (has_subtex) {
                     fr = q->frame + (u32)(t * st_fc);
-                    if (fr > st_last) fr = st_first + (fr - st_first) % st_nf;
+                    if (fr > st_last) fr = e->flags & OSK_PSYS_F_HOLD_LAST ? st_last : st_first + (fr - st_first) % st_nf;
                 }
                 if (e->uv_count) {
                     /* stored as in the NIF: u offset, u size, v offset, v size (read as corners it drew a zero-width slice of
@@ -873,8 +1058,8 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
                     o->uv[0] = o->uv[1] = 0;
                     o->uv[2] = o->uv[3] = 65535;
                 }
-                ni++;
-                if (s->trail) ni = ribbon(s, i, ni);
+                if (s->trail) ni = ribbon(s, e, i, *o, ni);
+                else ni++;
             }
         }
         i++;
@@ -1168,10 +1353,7 @@ void osk_particles_fx_move(OskFxId id, const f32 world[12]) {
             memcpy(s->W, world, sizeof s->W);
             if (sc > 1e-4f) s->scale = sc;
             m34_mul(s->E, s->W, e->xform);
-            if (!(e->flags & OSK_PSYS_F_GRAVITY_WORLD)) {
-                m34_dir(s->W, e->gravity, s->grav);
-                m34_point(s->W, e->gravity_center, s->gcenter);
-            }
+            forces_place(s);
         }
     }
     s_p = saved;
@@ -1223,6 +1405,7 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
         s->dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]); /* emitter origin (LOD, batching, budget order) */
         (void)k;
         const OskPsysEmitter *e = &P.em[s->emitter];
+        clip_follow(s, 0);
         s->lod_emit = s->lod_size = 1.f;
         if ((e->flags & OSK_PSYS_F_LOD) && P.cfg.lod_distance > 0.f) {
             f32 x = s->dist / P.cfg.lod_distance;
@@ -1511,9 +1694,9 @@ void osk_particles_log_slots(void) {
         if (s->cand < 0) continue;
         const OskPsysEmitter *e = &P.em[s->emitter];
         OSK_LOGI("particles: slot %2u ref %08x emitter %4u mat %3u dist %6.0f live %3u/%3u drawn %3u vis %u px %7.0f lod %.2f/%.2f "
-                 "rate %.1f x%.2f at %.0f %.0f %.0f", i, (unsigned)P.cand[s->cand].form_id, (unsigned)s->emitter,
+                 "rate %.1f x%.2f at %.0f %.0f %.0f, light %.2f forces %u%s", i, (unsigned)P.cand[s->cand].form_id, (unsigned)s->emitter,
                  (unsigned)e->material, (double)s->dist, s->n, s->cap, s->ninst, (unsigned)s->visible, (double)s->est_px,
                  (double)s->lod_emit, (double)s->lod_size, (double)e->birth_rate, (double)s->rate_scale, (double)s->E[3],
-                 (double)s->E[7], (double)s->E[11]);
+                 (double)s->E[7], (double)s->E[11], (double)s->light, s->nf, s->trail ? " trail" : "");
     }
 }

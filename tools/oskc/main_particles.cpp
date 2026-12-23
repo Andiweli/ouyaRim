@@ -7,7 +7,8 @@
 // model NIF is parsed with particle systems (NifParseOptions::particles); BSValueNode add-on nodes pull in the ADDN
 // record whose DATA matches the node's Value. --only-meshes restricts the scan to a mesh list (e.g. meshes_needed.txt
 // of the converted region, so the texture list stays small); --mesh adds a mesh without a base (magic FX, tests).
-// Event FX (furniture in use, traps, collapses, animated doors, spells; kEventFx) are left out unless --keep-event-fx.
+// Of event FX (furniture in use, traps, collapses, animated doors, word walls, spells; kEventFx) only what the clips of the
+// model start is taken, unless --keep-event-fx.
 // Writes next to --out: particles_report.txt, particles_dump.txt, particles_textures_needed.txt (for osk-tex --list).
 #include "plugin_list.h"
 #include "bsa.h"
@@ -52,6 +53,7 @@ struct SetOut {
     std::vector<PsysEmitterOut> emitters;
     std::vector<std::string> sources;  // per emitter: "<nif>:<system name>"
     bool addon = false;
+    bool event = false;                // an event model: at rest until a clip starts it
 };
 
 const f32 kIdentity[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
@@ -184,20 +186,19 @@ int main(int argc, char **argv) {
     std::map<u32, u32> addon_uses, addon_missing;
     std::vector<std::string> notes;
     // Event FX: NIFs whose particles play on a gameplay / animation trigger (furniture in use, traps, collapses, doors,
-    // spells, dragon deaths). Looping them as ambient emitters would be wrong, and the runtime has no triggers yet, so
-    // they are left out (listed in the report). [INF] path list from the dump of the whole game; --keep-event-fx keeps
-    // them.
+    // spells, dragon deaths). They are at rest until a clip of the model starts them (OskPsysClip); what no clip starts is
+    // left out (listed in the report). [INF] path list from the dump of the whole game; --keep-event-fx keeps all.
     static const char *const kEventFx[] = {"/dragonfurniture/", "/animated/", "/traps/", "animating", "fxpoisongaswithonoff",
                                            "milllogpile", "meshes/magic/", "impact", "dragondeath", "fxalduinexplosion",
                                            "cwfxcatapult", "fxcobwebexplosion", "fxdragonscales", "greybeardwords/",
                                            "powerword"};
     std::map<std::string, u32> event_skips;
-    auto is_event_fx = [&](const std::string &path) -> bool {
-        if (keep_event_fx) return false;
+    auto event_fx = [&](const std::string &path) -> bool {
         for (const char *k : kEventFx)
             if (path.find(k) != std::string::npos) return true;
         return false;
     };
+    auto is_event_fx = [&](const std::string &path) { return !keep_event_fx && event_fx(path); };
     auto build_set = [&](const std::string &model) -> bool {
         auto it = mesh_has.find(model);
         if (it != mesh_has.end()) return it->second;
@@ -215,6 +216,18 @@ int main(int argc, char **argv) {
                 std::string why;
                 if (!psys_convert(ps, place, addon, eo, why, st)) {
                     notes.push_back(src + ":" + ps.name + ": skipped (" + why + ")");
+                    continue;
+                }
+                bool births = false; // some clip starts it, or lights what is dark at rest
+                for (const auto &c : eo.clips) births |= c.c.rate_count != 0;
+                const bool dark = !eo.clips.empty() && eo.clips[0].c.name == OSK_PSYS_CLIP_REST && eo.clips[0].c.alpha_count && eo.clips[0].keys[0][1] < 0.01f;
+                if (births && (event_fx(model) || eo.e.flags & OSK_PSYS_F_BURST)) { // nothing before that
+                    if (eo.clips.empty() || eo.clips[0].c.name != OSK_PSYS_CLIP_REST) eo.clips.insert(eo.clips.begin(), PsysEmitterOut::Clip());
+                    PsysEmitterOut::Clip &c = eo.clips[0];
+                    c.c.name = OSK_PSYS_CLIP_REST, c.c.frequency = 1.f, c.c.rate_count = 1;
+                    c.keys.resize(c.c.alpha_count), c.keys.push_back({0.f, 0.f});
+                } else if (is_event_fx(model) && !dark) {
+                    notes.push_back(src + ":" + ps.name + ": left out (no clip starts it)");
                     continue;
                 }
                 for (auto &n : eo.notes) notes.push_back(src + ":" + ps.name + ": " + n);
@@ -243,10 +256,8 @@ int main(int argc, char **argv) {
             add_systems(ap.nif, am->second + "@" + vn.name, vn.world, true);
         }
         bool has = !so.emitters.empty();
-        if (has && is_event_fx(model)) {
-            event_skips[model]++;
-            has = false;
-        }
+        if (!has && !p.nif.psys.empty() && is_event_fx(model)) event_skips[model]++;
+        so.event = event_fx(model);
         if (has) sets[model] = std::move(so);
         return mesh_has[model] = has;
     };
@@ -360,6 +371,9 @@ int main(int argc, char **argv) {
     std::vector<OskMaterial> mats;
     std::vector<f32> points;
     std::vector<std::array<u16, 4>> uvs;
+    std::vector<OskPsysForce> forces;
+    std::vector<OskPsysClip> clips;
+    std::vector<std::array<f32, 2>> clip_keys;
     std::set<std::string> textures;
     std::map<std::string, u32> set_index_of;
     std::string dump;
@@ -369,7 +383,7 @@ int main(int argc, char **argv) {
         s.mesh_key = o.first;
         s.emitter_first = (u32)out_em.size();
         s.emitter_count = (u16)std::min<size_t>(so.emitters.size(), 0xFFFF);
-        s.flags = so.addon ? 1 : 0;
+        s.flags = (u16)((so.addon ? 1 : 0) | (so.event ? OSK_PSYS_SETF_EVENT : 0));
         f32 mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
         cell::appendf(dump, "set %zu %016llx %s (%u emitters)\n", out_sets.size(), (unsigned long long)o.first, so.mesh.c_str(),
                       (unsigned)s.emitter_count);
@@ -391,6 +405,22 @@ int main(int argc, char **argv) {
                 mx[k] = std::max(mx[k], e.sphere[k] + e.sphere[3]);
             }
             cell::appendf(dump, "  [%zu] %s mat %u\n      %s\n", i, so.sources[i].c_str(), mi, psys_describe(e, eo.mat).c_str());
+            for (OskPsysForce f : eo.forces) {
+                f.emitter = (u32)out_em.size();
+                forces.push_back(f);
+                cell::appendf(dump, "      force %u fade %u points %u at %.1f %.1f %.1f axis %.2f %.2f %.2f strength %.3f decay %.4g falloff %.4g\n", f.kind, f.fade, f.points,
+                              f.center[0], f.center[1], f.center[2], f.axis[0], f.axis[1], f.axis[2], f.strength, f.decay, f.falloff);
+            }
+            for (const auto &x : eo.clips) {
+                OskPsysClip c = x.c;
+                c.emitter = (u32)out_em.size();
+                c.key_first = (u32)clip_keys.size();
+                clip_keys.insert(clip_keys.end(), x.keys.begin(), x.keys.end());
+                clips.push_back(c);
+                cell::appendf(dump, "      clip %08x %.2f..%.2f cycle %u, alpha", c.name, c.start, c.stop, c.cycle);
+                for (size_t k = 0; k < x.keys.size(); k++) cell::appendf(dump, "%s %.2f:%.3g", k == c.alpha_count ? " rate" : "", x.keys[k][0], x.keys[k][1]);
+                dump += "\n";
+            }
             out_em.push_back(e);
         }
         for (int k = 0; k < 3; k++) s.sphere[k] = 0.5f * (mn[k] + mx[k]);
@@ -425,6 +455,15 @@ int main(int argc, char **argv) {
     put(points.data(), points.size() * sizeof(f32), h.point_offset);
     h.uv_count = (u32)uvs.size();
     put(uvs.data(), uvs.size() * 8, h.uv_offset);
+    OskPsysMore more{};
+    more.force_count = (u32)forces.size();
+    put(forces.data(), forces.size() * sizeof(OskPsysForce), more.force_offset);
+    more.clip_count = (u32)clips.size();
+    put(clips.data(), clips.size() * sizeof(OskPsysClip), more.clip_offset);
+    more.key_count = (u32)clip_keys.size();
+    put(clip_keys.data(), clip_keys.size() * 8, more.key_offset);
+    put(&more, sizeof more, h.more_offset);
+    h.flags = OSK_PSYS_HF_EXACT;
     align16(payload);
     std::memcpy(payload.data(), &h, sizeof h);
     std::string v = validate_osps(payload.data(), payload.size());
