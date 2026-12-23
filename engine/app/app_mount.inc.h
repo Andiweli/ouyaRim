@@ -2,6 +2,7 @@
  * engine/game/mount.c moves the horse and says what horse and rider do; engine/actor shows the horse so, player_body.c the rider.
  * Here: getting on and off, the view, what is heard, whose horse it is, blows and falls. */
 #define MOUNT_REACH_WAIT 1.5f   /* seconds the clips may take to be read; after that he is up without them */
+#define MOUNT_AWAITED 120u      /* frames */
 #define MOUNT_PIVOT_Z 145.f     /* the view turns about this height over the horse's feet */
 #define MOUNT_CAM_BACK 300.f    /* INI fOverShoulderHorseAddY -300, fOverShoulderHorsePosX 0, PosZ 0: farther back than on foot */
 #define MOUNT_AIM_BACK 150.f    /* ... with a weapon out, a bow or not: fOverShoulderRangedMountedAddY -150, PosZ 90 */
@@ -126,11 +127,11 @@ static void mount_strays(void) {
         if (h[i] != s_mount.horse_ref && !osk_actors_get_loaded(h[i], &as)) osk_quest_horse_goes_home(qs, h[i], DR.interior ? NULL : A.player.pos, DR.cur_world, 9000.f);
 }
 
-/* The loading screen stays until a horse that was ridden here is there to be ridden on. */
+/* The loading screen stays until a horse that was ridden here is there to be ridden on; not for long, it may never come. */
 static int mount_awaited(void) {
     OskActorState as;
     const u32 h = osk_mount_pending(&s_mount);
-    return h && !osk_quest_ref_dead(osk_quest_app_sys(), h) && !(osk_actors_get_loaded(h, &as) && as.dead);
+    return h && DR.horse_frames++ < MOUNT_AWAITED && !osk_quest_ref_dead(osk_quest_app_sys(), h) && !(osk_actors_get_loaded(h, &as) && as.dead);
 }
 
 static void mount_on_foot(u32 horse) {

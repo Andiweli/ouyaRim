@@ -1152,6 +1152,7 @@ static struct {
     u32 last_load_ms;
     u32 done;
     f32 fade;
+    u32 horse_frames;   /* how long the loading screen has waited for the horse he sat on (mount_awaited) */
     u8 horses;          /* fast travel: once it is dark the player's horse goes along (mount_travels) */
     u8 save_on_arrival; /* a load door (OSK_AUTOSAVE_CELL) or fast travel (_TRAVEL): autosave once there (TESV.exe, bSaveOnTravel) */
 } DR;
@@ -1941,7 +1942,7 @@ static void door_loading_check(void) {
         u64 now = osk_time_us();
         int timeout = (now - DR.load_start_us) > (u64)(DOOR_LOAD_TIMEOUT_S * 1e6f); /* wall clock */
         int solid = arrival_ready();
-        if (!solid) DR.solid_us = 0, DR.visual_frames = 0;
+        if (!solid) DR.solid_us = 0, DR.visual_frames = 0, DR.horse_frames = 0;
         else if (!DR.solid_us) DR.solid_us = now;
         int visual = solid && arrival_visual_ready(now - DR.solid_us) && !mount_awaited();
         f32 vto = DOOR_VISUAL_TIMEOUT_S;
@@ -1958,7 +1959,7 @@ static void door_loading_check(void) {
             OSK_LOGI("app: arrival ready in %u ms (solid after %u ms, static collision %u instances)", (unsigned)DR.last_load_ms,
                      (unsigned)(DR.solid_us ? (DR.solid_us - DR.load_start_us) / 1000u : DR.last_load_ms), (unsigned)SC.instances);
             DR.solid_us = 0;
-            DR.visual_frames = 0;
+            DR.visual_frames = DR.horse_frames = 0;
             DR.done++;
             if (DR.save_on_arrival) {
                 const int ok = osk_save_request_autosave((OskAutosaveReason)DR.save_on_arrival);
