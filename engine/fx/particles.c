@@ -1,5 +1,7 @@
 /* T-PARTICLES runtime: see particles.h (design) and osk/particles.h (data + simulation rules). */
 #include "fx/particles.h"
+#include "fx/particles_quad.h"
+#include "fx/body_emit.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -1261,6 +1263,50 @@ static void sim_range(void *vctx, u32 begin, u32 end) {
 
 /* ---------------------------------------------------------------- draw batching */
 static int s_idle, s_want; /* T-RTIDLE */
+/* ribbon: drawn from memory (OskParticleDraw.verts), the mesh is just a material */
+static OskResMesh quad_mesh(const OskMaterial *mat, int ribbon, u64 key) {
+    /* 3x3 billboard grid (9 verts, 8 tris) so particle_v/particle2_v can smoothly feather all 4 square corners
+     * to 0% alpha while keeping the cloud/flame center 100% -> zero visible rectangular quad corners! */
+    const f32 reach = ribbon ? 32767.f : 1.f;
+    OskSynthLayout l = osk_synth_layout(1, 1, 9, 24);
+    u8 *buf = (u8 *)osk_frame_alloc(l.size, 16);
+    if (!buf) return 0;
+    memset(buf, 0, l.size);
+    OskMeshHeader *h = (OskMeshHeader *)buf;
+    osk_synth_header(h, &l, ribbon ? OSK_SYNTH_RIBBON : OSK_SYNTH_PARTICLE, 1, 1, 9, 24);
+    for (int k = 0; k < 3; k++) {
+        h->bounds_min[k] = -reach;
+        h->bounds_max[k] = reach;
+        h->pos_scale[k] = 1.f;
+    }
+    h->sphere[3] = 1.5f * reach;
+    OskSubmesh *sm = (OskSubmesh *)(buf + l.submesh_offset);
+    sm->vertex_count = 9;
+    sm->index_count = 24;
+    sm->sphere[3] = 1.5f * reach;
+    OskMaterial *mt = (OskMaterial *)(buf + l.material_offset);
+    *mt = *mat;
+    mt->flags |= OSK_MAT_EFFECT | (ribbon ? OSK_MAT_TWO_SIDED : 0u);
+    mt->shader_class = OSK_SHADER_EFFECT;
+    OskSynthVert *v = (OskSynthVert *)(buf + l.vertex_offset);
+    static const s16 gx[3] = {-1, 0, 1}, gy[3] = {-1, 0, 1};
+    for (int row = 0; row < 3; row++) {
+        for (int col = 0; col < 3; col++) {
+            int idx = row * 3 + col;
+            v[idx].pos[0] = gx[col];
+            v[idx].pos[1] = gy[row];
+            v[idx].nrm[2] = 127;
+            v[idx].col[0] = v[idx].col[1] = v[idx].col[2] = v[idx].col[3] = 255;
+        }
+    }
+    static const u16 ix[24] = {
+        0, 1, 4, 0, 4, 3,   1, 2, 5, 1, 5, 4,
+        3, 4, 7, 3, 7, 6,   4, 5, 8, 4, 8, 7,
+    };
+    memcpy(buf + l.index_offset, ix, sizeof ix);
+    return osk_res_mesh_from_memory(key, buf, l.size, 1000.f);
+}
+OskResMesh osk_particles_quad(const OskMaterial *m, u64 key) { return quad_mesh(m, 0, key); }
 static OskGpuMesh material_mesh(u32 mi) {
     MatMesh *m = &P.mm[mi];
     m->last_frame = P.frame;
@@ -1270,49 +1316,9 @@ static OskGpuMesh material_mesh(u32 mi) {
             s_want = 1;
             return 0;
         }
-        /* 3x3 billboard grid (9 verts, 8 tris) so particle_v/particle2_v can smoothly feather all 4 square corners
-         * to 0% alpha while keeping the cloud/flame center 100% -> zero visible rectangular quad corners! */
-        const int ribbon = mi >= P.h->material_count; /* drawn from memory (OskParticleDraw.verts): the mesh is just a material */
-        const f32 reach = ribbon ? 32767.f : 1.f;
-        const u32 mat = ribbon ? mi - P.h->material_count : mi;
-        OskSynthLayout l = osk_synth_layout(1, 1, 9, 24);
-        u8 *buf = (u8 *)osk_frame_alloc(l.size, 16);
-        if (!buf) return 0;
-        memset(buf, 0, l.size);
-        OskMeshHeader *h = (OskMeshHeader *)buf;
-        osk_synth_header(h, &l, ribbon ? OSK_SYNTH_RIBBON : OSK_SYNTH_PARTICLE, 1, 1, 9, 24);
-        for (int k = 0; k < 3; k++) {
-            h->bounds_min[k] = -reach;
-            h->bounds_max[k] = reach;
-            h->pos_scale[k] = 1.f;
-        }
-        h->sphere[3] = 1.5f * reach;
-        OskSubmesh *sm = (OskSubmesh *)(buf + l.submesh_offset);
-        sm->vertex_count = 9;
-        sm->index_count = 24;
-        sm->sphere[3] = 1.5f * reach;
-        OskMaterial *mt = (OskMaterial *)(buf + l.material_offset);
-        *mt = P.mats[mat];
-        mt->flags |= OSK_MAT_EFFECT | (ribbon ? OSK_MAT_TWO_SIDED : 0u);
-        mt->shader_class = OSK_SHADER_EFFECT;
-        OskSynthVert *v = (OskSynthVert *)(buf + l.vertex_offset);
-        static const s16 gx[3] = {-1, 0, 1}, gy[3] = {-1, 0, 1};
-        for (int row = 0; row < 3; row++) {
-            for (int col = 0; col < 3; col++) {
-                int idx = row * 3 + col;
-                v[idx].pos[0] = gx[col];
-                v[idx].pos[1] = gy[row];
-                v[idx].nrm[2] = 127;
-                v[idx].col[0] = v[idx].col[1] = v[idx].col[2] = v[idx].col[3] = 255;
-            }
-        }
-        static const u16 ix[24] = {
-            0, 1, 4, 0, 4, 3,   1, 2, 5, 1, 5, 4,
-            3, 4, 7, 3, 7, 6,   4, 5, 8, 4, 8, 7,
-        };
-        memcpy(buf + l.index_offset, ix, sizeof ix);
+        const int ribbon = mi >= P.h->material_count;
         u64 key = osk_synth_key(OSK_ASSET_MESH, MENU ? OSK_FOURCC('P', 'S', 'Y', 'M') : OSK_FOURCC('P', 'S', 'Y', 'S'), mi, P.gen);
-        m->res = osk_res_mesh_from_memory(key, buf, l.size, 1000.f);
+        m->res = quad_mesh(&P.mats[ribbon ? mi - P.h->material_count : mi], ribbon, key);
         if (!m->res) return 0;
         P.st.meshes++;
     }
@@ -1402,6 +1408,7 @@ static void idle(void) {
     s_idle = 0;
 }
 void osk_particles_idle(void) {
+    osk_body_emit_idle();
     for (int i = 0; i < 2; i++) {
         s_p = &s_state[i];
         idle();

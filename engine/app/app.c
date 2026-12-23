@@ -77,6 +77,7 @@
 #include "game/stealth.h"
 #include "grass/grass.h"
 #include "fx/body_fx.h"
+#include "fx/body_emit.h"
 #include "fx/particles.h"
 #include "fx/ptc_budget.h"
 #ifdef __vita__
@@ -16365,7 +16366,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         osk_particles_set_fill_budget(osk_ptc_budget_update(&s_ptc_budget, gx ? gx->flip_late_us : -1));
     }
 #endif
-    if (!s_undrawn) osk_particles_frame(app_paused() ? 0.f : dt, &F->view, &F->draws);
+    if (!s_undrawn) osk_particles_frame(app_paused() ? 0.f : dt, &F->view, &F->draws), osk_body_emit_frame(app_paused() ? 0.f : dt, &F->view, &F->draws);
     OSK_ZONE_END();
 
     OSK_ZONE_BEGIN("audio");
@@ -16477,6 +16478,7 @@ void osk_app_shutdown(void) {
     osk_particles_shutdown(); /* T-PARTICLES: material meshes released before the residency manager */
     osk_art_cast_shutdown();
     osk_body_clips_shutdown();
+    osk_body_emit_shutdown();
     free(s_ptc_payload);
     s_ptc_payload = NULL;
     osk_world_shutdown(); /* fires UNLOADING for every cell: static collision released */

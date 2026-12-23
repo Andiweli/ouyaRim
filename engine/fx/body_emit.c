@@ -1,0 +1,324 @@
+#include "fx/body_emit.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <osk/hash.h>
+#include <osk/mesh.h>
+#include <osk/pak.h>
+
+#include "asset/resource.h"
+#include "core/frame.h"
+#include "core/log.h"
+#include "fx/body_fx.h"
+#include "fx/particles_quad.h"
+
+typedef struct { f32 pos[3], half; u8 col[4]; s16 rot[2]; u16 uv[4]; } Inst; /* 32 B, common/draw.h OskParticleDraw */
+OSK_STATIC_ASSERT(sizeof(Inst) == 32, "particle instance");
+
+typedef struct Emitter {
+    u32 id, ref;          /* id 0 = free */
+    const OskRecEfsh *e;
+    f32 t, n, rest;       /* seconds; how many are wanted alive */
+    u32 live, mesh;       /* mesh: 1 + index into S.mesh */
+    u8 ending;
+} Emitter;
+typedef struct Quad { const OskRecEfsh *e; OskResMesh res; u32 used, want; } Quad;
+
+static struct {
+    OskEmitPointFn point;
+    OskEmitPart *p;       /* [OSK_EMIT_PARTICLES] */
+    u32 top;              /* none in use from here on */
+    Emitter em[OSK_EMIT_MAX];
+    Quad mesh[OSK_EMIT_MAX];
+    u32 serial, running, frame, gen, rng;
+    int idle;
+} S;
+
+static u32 next(u32 *s) {
+    u32 x = *s ? *s : 0x9E3779B9u;
+    x ^= x << 13, x ^= x >> 17, x ^= x << 5;
+    return *s = x;
+}
+static f32 rnd(u32 *s) { return (f32)(next(s) >> 8) * (1.f / 16777216.f); }
+static f32 both(u32 *s) { return rnd(s) * 2.f - 1.f; }
+static f32 to(f32 a, f32 b, f32 k) { return a + (b - a) * (k < 0.f ? 0.f : k > 1.f ? 1.f : k); }
+
+/* ---- the rules ---- */
+u32 osk_emit_births(const OskRecEfshData *d, f32 n, f32 dt, f32 *rest) {
+    if (n <= 0.f || d->lifetime <= 0.f) return 0;
+    *rest += n * dt / d->lifetime;
+    const u32 b = (u32)*rest;
+    *rest -= (f32)b;
+    return b;
+}
+static u32 grid(const OskRecEfshData *d) {
+    const u32 n = (d->tex_count_u ? d->tex_count_u : 1u) * (d->tex_count_v ? d->tex_count_v : 1u);
+    return n < 256u ? n : 256u;
+}
+void osk_emit_born(const OskRecEfshData *d, const f32 at[3], const f32 out[3], u32 *rng, OskEmitPart *p) {
+    const u8 owner = p->owner;
+    memset(p, 0, sizeof *p);
+    p->owner = owner;
+    const f32 off = d->birth_offset + d->birth_offset_range * both(rng);
+    for (int k = 0; k < 3; k++) p->from[k] = at[k] + out[k] * off, p->out[k] = out[k];
+    p->pace = 1.f + (d->lifetime > 0.f ? d->lifetime_var / d->lifetime : 0.f) * both(rng);
+    if (p->pace < 0.05f) p->pace = 0.05f;
+    p->speed = d->speed_normal + d->speed_normal_var * both(rng);
+    p->turn = (d->rotation + d->rotation_var * both(rng)) * 0.01745329f;
+    p->spin = (d->rotation_speed + d->rotation_speed_var * both(rng)) * 0.01745329f;
+    const u32 n = grid(d);
+    if (d->flags & OSK_EFSH_F_PARTICLE_ANIMATED) {
+        const u32 last = d->anim_end_frame && d->anim_end_frame < n ? d->anim_end_frame : n - 1u;
+        const u32 f0 = d->anim_start_frame + (d->anim_start_frame_var ? next(rng) % (d->anim_start_frame_var + 1u) : 0u);
+        const u32 lo = d->anim_loop_start + (d->anim_loop_start_var ? next(rng) % (d->anim_loop_start_var + 1u) : 0u);
+        p->frame0 = (u16)(f0 <= last ? f0 : last), p->loop = (u8)(lo <= last ? lo : last);
+        p->frames = (u16)((d->anim_frame_count + (d->anim_frame_count_var ? next(rng) % (d->anim_frame_count_var + 1u) : 0u)) & 0xFFFFu);
+    } else p->frame0 = (u16)(next(rng) % n);
+}
+int osk_emit_look(const OskRecEfshData *d, const OskEmitPart *p, OskEmitLook *l) {
+    const f32 T = p->age * p->pace, x = d->lifetime > 0.f ? T / d->lifetime : 1.f;
+    if (x >= 1.f) return 0;
+    for (int k = 0; k < 3; k++)
+        l->pos[k] = p->from[k] + (d->velocity[k] + p->out[k] * p->speed) * T + 0.5f * (p->out[k] * d->accel_normal + d->accel[k]) * T * T;
+    const f32 *ts = &d->scale_key1_time, *tc = d->particle_color_time, *al = d->particle_alpha;
+    l->half = ts[1] > ts[0] ? to(d->scale_key1, d->scale_key2, (x - ts[0]) / (ts[1] - ts[0])) : x < ts[0] ? d->scale_key1 : d->scale_key2;
+    l->turn = p->turn + p->spin * p->age;
+    int a = 0, b = 0;
+    f32 k = 0.f;
+    if (x < tc[0]) l->rgba[3] = to(0.f, al[0], x / tc[0]);
+    else if (x < tc[1]) a = 0, b = 1, k = (x - tc[0]) / (tc[1] - tc[0]), l->rgba[3] = to(al[0], al[1], k);
+    else if (x < tc[2]) a = 1, b = 2, k = (x - tc[1]) / (tc[2] - tc[1]), l->rgba[3] = to(al[1], al[2], k);
+    else a = b = 2, l->rgba[3] = tc[2] < 1.f ? to(al[2], 0.f, (x - tc[2]) / (1.f - tc[2])) : al[2];
+    for (int c = 0; c < 3; c++) l->rgba[c] = to((f32)d->particle_color[a][c], (f32)d->particle_color[b][c], k) * (1.f / 255.f);
+    l->frame = p->frame0;
+    if (d->flags & OSK_EFSH_F_PARTICLE_ANIMATED) {
+        const u32 n = grid(d), last = d->anim_end_frame && d->anim_end_frame < n ? d->anim_end_frame : n - 1u;
+        u32 f = p->frame0 + (u32)((f32)p->frames * x);
+        if (f > last) f = p->loop + (f - last - 1u) % (last - p->loop + 1u);
+        l->frame = f;
+    }
+    return 1;
+}
+
+/* ---- who gives off what ---- */
+void osk_body_emit_set_point_fn(OskEmitPointFn fn) { S.point = fn; }
+int osk_body_emit_has(const OskRecEfsh *e) {
+    return e && !(e->d.flags & OSK_EFSH_F_NO_PARTICLES) && e->texture_key[OSK_EFSH_TEX_PARTICLE] && e->d.lifetime > 0.f &&
+           (e->d.birth_full_count > 0.f || e->d.birth_persistent_count > 0.f);
+}
+static Emitter *find(u32 id) {
+    for (u32 i = 0; id && i < OSK_EMIT_MAX; i++) if (S.em[i].id == id) return &S.em[i];
+    return NULL;
+}
+static void run(Emitter *m, f32 dt) { /* what is born and what dies in one step */
+    const OskRecEfshData *d = &m->e->d;
+    m->t += dt;
+    m->n = osk_body_fx_alpha(m->n, dt, m->t, m->ending, d->birth_ramp_up, d->birth_full, d->birth_ramp_down, d->birth_full_count, d->birth_persistent_count);
+    u32 b = osk_emit_births(d, m->n, dt, &m->rest);
+    for (u32 i = 0; b && i < OSK_EMIT_PARTICLES; i++) {
+        OskEmitPart *p = &S.p[i];
+        if (p->owner) continue;
+        f32 at[3], out[3];
+        if (!S.point || !S.point(m->ref, &S.rng, at, out)) break;
+        osk_emit_born(d, at, out, &S.rng, p);
+        p->owner = (u8)(m - S.em + 1);
+        p->age = dt * rnd(&S.rng);
+        m->live++, b--;
+        if (i >= S.top) S.top = i + 1;
+    }
+}
+static void ages(f32 dt) {
+    u32 top = 0;
+    for (u32 i = 0; i < S.top; i++) {
+        OskEmitPart *p = &S.p[i];
+        if (!p->owner) continue;
+        Emitter *m = &S.em[p->owner - 1];
+        p->age += dt;
+        if (p->age * p->pace >= m->e->d.lifetime) p->owner = 0, m->live--;
+        else top = i + 1;
+    }
+    S.top = top;
+}
+u32 osk_body_emit_start(u32 ref, const OskRecEfsh *e, f32 ago) {
+    if (!osk_body_emit_has(e)) return 0;
+    if (!S.p && !(S.p = (OskEmitPart *)calloc(OSK_EMIT_PARTICLES, sizeof *S.p))) return 0;
+    Emitter *m = NULL;
+    for (u32 i = 0; i < OSK_EMIT_MAX && !m; i++) if (!S.em[i].id) m = &S.em[i];
+    if (!m) return 0;
+    memset(m, 0, sizeof *m);
+    m->id = ++S.serial ? S.serial : ++S.serial, m->ref = ref, m->e = e;
+    if (e->d.birth_ramp_up <= 0.f) m->n = e->d.birth_full_count;
+    if (!S.running++) S.rng ^= ref * 2654435761u;
+    if (ago > 0.f) { /* in the middle of it: those born in the last lifetime are in the air */
+        const f32 life = e->d.lifetime < ago ? e->d.lifetime : ago;
+        for (f32 t = ago - life > 60.f ? 60.f : ago - life; t > 0.f; t -= 0.1f)
+            m->t += 0.1f, m->n = osk_body_fx_alpha(m->n, 0.1f, m->t, 0, e->d.birth_ramp_up, e->d.birth_full, e->d.birth_ramp_down, e->d.birth_full_count, e->d.birth_persistent_count);
+        for (int k = 0; k < 8; k++) {
+            for (u32 i = 0; i < S.top; i++) if (S.p[i].owner == m - S.em + 1) S.p[i].age += life / 8.f;
+            run(m, life / 8.f);
+        }
+    }
+    return m->id;
+}
+void osk_body_emit_stop(u32 id) {
+    Emitter *m = find(id);
+    if (m) m->ending = 1;
+}
+u32 osk_body_emit_live(void) {
+    u32 n = 0;
+    for (u32 i = 0; i < OSK_EMIT_MAX; i++) if (S.em[i].id) n += S.em[i].live;
+    return n;
+}
+void osk_body_emit_reset(void) {
+    if (S.p) memset(S.p, 0, OSK_EMIT_PARTICLES * sizeof *S.p);
+    memset(S.em, 0, sizeof S.em);
+    S.top = S.running = 0;
+}
+void osk_body_emit_shutdown(void) {
+    osk_body_emit_reset();
+    for (u32 i = 0; i < OSK_EMIT_MAX; i++) if (S.mesh[i].res) osk_res_release(S.mesh[i].res);
+    free(S.p);
+    S.p = NULL, S.gen++;
+    memset(S.mesh, 0, sizeof S.mesh);
+}
+
+/* ---- drawing ---- */
+static u8 ni_blend(u32 b) { /* D3DBLEND -> NiAlphaProperty */
+    static const u8 k[11] = {0, 1, 0, 2, 3, 6, 7, 0, 1, 4, 5};
+    return b < 11u ? k[b] : 6u;
+}
+static void material(const OskRecEfsh *e, OskMaterial *m) {
+    const OskRecEfshData *d = &e->d;
+    memset(m, 0, sizeof *m);
+    m->diffuse_key = e->texture_key[OSK_EFSH_TEX_PARTICLE];
+    m->flags = OSK_MAT_EFFECT | OSK_MAT_ALPHA_BLEND | OSK_MAT_VERTEX_ALPHA | OSK_MAT_VERTEX_COLOR | OSK_MAT_SOFT_EFFECT;
+    if (e->texture_key[OSK_EFSH_TEX_PARTICLE_PALETTE] && d->flags & (OSK_EFSH_F_PARTICLE_GRAY_COLOR | OSK_EFSH_F_PARTICLE_GRAY_ALPHA)) {
+        m->env_mask_key = e->texture_key[OSK_EFSH_TEX_PARTICLE_PALETTE];
+        if (d->flags & OSK_EFSH_F_PARTICLE_GRAY_COLOR) m->flags |= OSK_MAT_PALETTE_COLOR;
+        if (d->flags & OSK_EFSH_F_PARTICLE_GRAY_ALPHA) m->flags |= OSK_MAT_PALETTE_ALPHA;
+    }
+    if (d->flags & OSK_EFSH_F_LIGHTING) m->flags |= OSK_MAT_EFFECT_LIT, m->effect_lighting = 255;
+    m->shader_class = OSK_SHADER_EFFECT;
+    m->blend_src = ni_blend(d->particle_src_blend), m->blend_dst = ni_blend(d->particle_dst_blend);
+    m->uv_scale[0] = m->uv_scale[1] = 1.f;
+    m->emissive[0] = m->emissive[1] = m->emissive[2] = 1.f;
+    m->emissive[3] = e->data_size >= offsetof(OskRecEfshData, color_scale) + 4u && d->color_scale > 0.f ? d->color_scale : 1.f;
+    m->alpha = 1.f;
+}
+static OskGpuMesh quad(const OskRecEfsh *e) {
+    Quad *q = NULL;
+    for (u32 i = 0; i < OSK_EMIT_MAX; i++) {
+        Quad *x = &S.mesh[i];
+        if (x->e == e) { q = x; break; }
+        if (!q || (q->e && (!x->e || x->used < q->used))) q = x;
+    }
+    if (q->e != e) {
+        if (g_osk_render_sync && !S.idle && q->res) { q->want = 0; return 0; } /* (its old one goes first, in the idle part) */
+        if (q->res) osk_res_release(q->res);
+        memset(q, 0, sizeof *q);
+        q->e = e;
+    }
+    q->used = S.frame;
+    if (!q->res) {
+        if (g_osk_render_sync && !S.idle) { q->want = 1; return 0; }
+        OskMaterial m;
+        material(e, &m);
+        q->res = osk_particles_quad(&m, osk_synth_key(OSK_ASSET_MESH, OSK_FOURCC('E', 'F', 'S', 'P'), (u32)(q - S.mesh), S.gen++));
+        q->want = 0;
+        if (!q->res) return 0;
+    }
+    osk_res_touch(q->res, 1000.f);
+    return osk_res_mesh_gpu(q->res);
+}
+void osk_body_emit_idle(void) {
+    if (!g_osk_render_sync || !S.p) return;
+    S.idle = 1;
+    for (u32 i = 0; i < OSK_EMIT_MAX; i++) {
+        Quad *q = &S.mesh[i];
+        if (q->want) quad(q->e);
+        else if (q->res && S.frame - q->used > 300u) osk_res_release(q->res), memset(q, 0, sizeof *q);
+    }
+    S.idle = 0;
+}
+
+typedef struct { f32 d; u32 i; } Far;
+static int farther(const void *a, const void *b) {
+    const f32 x = ((const Far *)a)->d, y = ((const Far *)b)->d;
+    return x > y ? -1 : x < y;
+}
+static u8 b255(f32 v) { return (u8)(v <= 0.f ? 0.f : v >= 1.f ? 255.f : v * 255.f + 0.5f); }
+
+static int draw(const Emitter *m, const OskFrameView *v, OskDrawList *out, f32 *px, f32 shrink) {
+    const OskRecEfshData *d = &m->e->d;
+    if (!m->live || out->count >= out->capacity) return 0;
+    const OskGpuMesh g = quad(m->e);
+    if (!g) return 0;
+    Inst *raw = (Inst *)osk_frame_alloc(m->live * sizeof(Inst), 16), *in = (Inst *)osk_frame_alloc(m->live * sizeof(Inst), 16);
+    Far *at = (Far *)osk_frame_alloc(m->live * sizeof(Far), 8);
+    OskParticleDraw *pd = (OskParticleDraw *)osk_frame_alloc(sizeof *pd, 8);
+    if (!raw || !in || !at || !pd) return 0;
+    const u32 nu = d->tex_count_u ? d->tex_count_u : 1u, nv = d->tex_count_v ? d->tex_count_v : 1u, own = (u32)(m - S.em + 1);
+    const f32 scale = v->proj[5] * 272.f;
+    f32 lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f}, big = 0.f;
+    u32 n = 0;
+    for (u32 i = 0; i < S.top && n < m->live; i++) {
+        OskEmitLook l;
+        if (S.p[i].owner != own || !osk_emit_look(d, &S.p[i], &l) || l.rgba[3] <= 0.003f || l.half <= 0.f) continue;
+        const f32 x = l.pos[0] - v->cam_pos[0], y = l.pos[1] - v->cam_pos[1], z = l.pos[2] - v->cam_pos[2];
+        const f32 ahead = -(v->view[8] * x + v->view[9] * y + v->view[10] * z);
+        if (ahead < -l.half) continue;
+        const f32 r = scale * l.half / (ahead > 16.f ? ahead : 16.f), side = r < 272.f ? r : 272.f;
+        *px += 4.f * side * side;
+        Inst *q = &raw[n];
+        l.half *= shrink;
+        memcpy(q->pos, l.pos, 12), q->half = l.half;
+        for (int c = 0; c < 4; c++) q->col[c] = b255(l.rgba[c]);
+        q->rot[0] = (s16)(cosf(l.turn) * 32767.f), q->rot[1] = (s16)(sinf(l.turn) * 32767.f);
+        const u32 fu = l.frame % nu, fv = l.frame / nu % nv;
+        q->uv[0] = (u16)(fu * 65535u / nu), q->uv[1] = (u16)(fv * 65535u / nv);
+        q->uv[2] = (u16)((fu + 1u) * 65535u / nu), q->uv[3] = (u16)((fv + 1u) * 65535u / nv);
+        for (int c = 0; c < 3; c++) lo[c] = l.pos[c] < lo[c] ? l.pos[c] : lo[c], hi[c] = l.pos[c] > hi[c] ? l.pos[c] : hi[c];
+        if (l.half > big) big = l.half;
+        at[n].d = x * x + y * y + z * z, at[n].i = n;
+        n++;
+    }
+    if (!n) return 0;
+    if (d->particle_dst_blend != 2u) qsort(at, n, sizeof *at, farther); /* (what only adds needs no order) */
+    for (u32 i = 0; i < n; i++) in[i] = raw[at[i].i];
+    memset(pd, 0, sizeof *pd);
+    pd->inst = in, pd->count = n;
+    f32 r2 = 0.f, c2 = 0.f;
+    for (int c = 0; c < 3; c++) {
+        pd->sphere[c] = 0.5f * (lo[c] + hi[c]);
+        r2 += 0.25f * (hi[c] - lo[c]) * (hi[c] - lo[c]);
+        c2 += (pd->sphere[c] - v->cam_pos[c]) * (pd->sphere[c] - v->cam_pos[c]);
+    }
+    pd->sphere[3] = sqrtf(r2) + 1.4143f * big;
+    OskDrawItem *it = &out->items[out->count++];
+    memset(it, 0, sizeof *it);
+    const f32 range = v->z_far > v->z_near ? v->z_far - v->z_near : 1.f;
+    f32 t = (sqrtf(c2) - v->z_near) / range;
+    t = t < 0.f ? 0.f : t > 1.f ? 1.f : t;
+    it->sort_key = ((u64)OSK_PASS_TRANSLUCENT << OSK_SORT_PASS_SHIFT) | (0xFFFFFFu - (u32)(t * 16777215.f));
+    it->mesh = g, it->pass = OSK_PASS_TRANSLUCENT, it->particles = pd;
+    return 1;
+}
+u32 osk_body_emit_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
+    S.frame++;
+    if (!S.running) return 0;
+    static f32 shrink = 1.f; /* by what the last frame would have covered */
+    f32 px = 0.f;
+    u32 draws = 0;
+    ages(dt);
+    for (u32 i = 0; i < OSK_EMIT_MAX; i++) {
+        Emitter *m = &S.em[i];
+        if (!m->id) continue;
+        if (dt > 0.f) run(m, dt);
+        if (m->ending && !m->live && m->n <= 0.f) { m->id = 0, S.running--; continue; }
+        draws += (u32)draw(m, v, out, &px, shrink);
+    }
+    shrink = px > OSK_EMIT_FILL ? sqrtf(OSK_EMIT_FILL / px) : 1.f;
+    return draws;
+}

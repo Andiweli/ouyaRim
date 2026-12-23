@@ -839,6 +839,8 @@ void osk_actors_body_changed(u32 ref_id);
  * feet, height: of the body. NULL = nobody wears any. */
 typedef u32 (*OskActorLayersFn)(u32 ref_id, int kind, f32 feet, f32 height, const OskMembrane **out, u32 cap);
 void osk_actors_set_layers(OskActorLayersFn fn);
+/* Where a particle of its effect shader is born, and which way it leaves (fx/body_emit.h). 0 = it is not here. */
+int osk_actors_emit_point(u32 ref_id, u32 *rng, f32 pos[3], f32 out[3]);
 /* Convenience: feet position (+ heading, may be NULL) of a loaded or scheduled actor. Returns 0 if unknown. */
 int osk_actors_position(u32 ref_id, f32 pos[3], f32 *heading);
 /* 1 when the ref was killed (osk_actors_command DIE), loaded or not. */

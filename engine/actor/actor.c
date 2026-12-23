@@ -7519,6 +7519,32 @@ static int veil_begin(const Actor *a) { /* 0 = nothing of it is drawn */
 
 static OskActorLayersFn s_layers;
 void osk_actors_set_layers(OskActorLayersFn fn) { s_layers = fn; }
+/* As Skyrim's shader particles: from anywhere along a limb of the ragdoll straight away from it, any way from its last one. */
+int osk_actors_emit_point(u32 ref_id, u32 *rng, f32 pos[3], f32 out[3]) {
+    const Actor *a = find_actor(ref_id);
+    if (!a || !a->model_valid || (!a->visible && a->dist > 3000.f)) return 0;
+    const AnimSet *S = &G.sets[a->set];
+    int b = S->rag_n ? S->rag_bone[(u32)(rng_f(rng) * (f32)S->rag_n) % S->rag_n] : (int)((u32)(rng_f(rng) * (f32)S->skel.bone_count) % S->skel.bone_count);
+    if (b < 0) return 0;
+    f32 w[12];
+    mat34_mul(a->model_w, a->model[b], w);
+    int parent = S->skel.parent[b], ends = 1;
+    for (u32 i = 0; i < S->skel.bone_count && ends; i++) ends = S->skel.parent[i] != b;
+    f32 d[3], l = 0.f;
+    for (int k = 0; k < 3; k++) pos[k] = w[k * 4 + 3], d[k] = rng_f(rng) * 2.f - 1.f;
+    if (parent >= 0 && !ends) {
+        f32 pw[12], y2 = 0.f, dy = 0.f;
+        mat34_mul(a->model_w, a->model[parent], pw);
+        const f32 t = rng_f(rng);
+        for (int k = 0; k < 3; k++) pos[k] = pw[k * 4 + 3] + (pos[k] - pw[k * 4 + 3]) * t;
+        for (int k = 0; k < 3; k++) y2 += w[k * 4 + 1] * w[k * 4 + 1], dy += w[k * 4 + 1] * d[k];
+        for (int k = 0; k < 3 && y2 > 1e-8f; k++) d[k] -= w[k * 4 + 1] * dy / y2;
+    }
+    for (int k = 0; k < 3; k++) l += d[k] * d[k];
+    l = l > 1e-8f ? 1.f / sqrtf(l) : 0.f;
+    for (int k = 0; k < 3; k++) out[k] = l > 0.f ? d[k] * l : k == 2;
+    return 1;
+}
 static const OskMembrane *s_emit_layer[OSK_LAYER_KINDS][4]; /* of the actor being drawn */
 static u32 s_emit_layers[OSK_LAYER_KINDS], s_emit_kind;
 static const OskBodyClip *s_emit_clip; /* what the mesh being drawn does (NULL nothing) */

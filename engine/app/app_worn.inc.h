@@ -7,17 +7,35 @@ typedef struct Worn {
     OskBodyFx fx;
     f32 hold;                /* seconds it stays without being asked for, < 0 none */
     OskResTexture tex[3];    /* fill, palette, holes */
+    u32 emit;                /* its particles (fx/body_emit.h), 0 none */
     u8 on, seen;             /* OSK_LAYER_*; there is something to be seen now */
     OskMembrane look;
 } Worn;
 static struct { Worn e[WORN_MAX]; u32 live; f32 look_in; u32 drawn; } s_worn;
 
+/* Where a particle of somebody's shader comes from. The player's: seen through his eyes from the hands, else all of him. */
+static int worn_point(u32 ref, u32 *rng, f32 pos[3], f32 out[3]) {
+    if (ref != 0x14u) return osk_actors_emit_point(ref, rng, pos, out);
+    f32 r[4];
+    for (int i = 0; i < 4; i++) *rng = *rng * 1664525u + 1013904223u, r[i] = (f32)(*rng >> 8) / 16777216.f;
+    const f32 a = r[0] * 6.2831853f;
+    out[0] = cosf(a), out[1] = sinf(a), out[2] = 0.f;
+    if (A.camera.mode == OSK_CAMERA_FIRST && osk_body_hand_pos(r[1] < 0.5f, pos)) {
+        for (int k = 0; k < 3; k++) pos[k] += (r[2] * 2.f - 1.f) * 8.f * (k == 2 ? 1.f : out[k]);
+        return 1;
+    }
+    memcpy(pos, A.player.pos, 12);
+    pos[2] += 10.f + 110.f * r[1];
+    return 1;
+}
 static void worn_free(Worn *w) {
+    if (w->emit) osk_body_emit_stop(w->emit);
     for (int k = 0; k < 3; k++) if (w->tex[k]) osk_res_release(w->tex[k]);
     memset(w, 0, sizeof *w);
     s_worn.live--;
 }
 static void worn_reset(void) {
+    osk_body_emit_reset();
     for (u32 i = 0; i < WORN_MAX; i++) if (s_worn.e[i].efsh) worn_free(&s_worn.e[i]);
     s_worn.look_in = 0.f;
 }
@@ -27,13 +45,16 @@ static void worn_want(u32 ref, u32 efsh, u32 on, f32 hold, f32 ago) { /* ago: ho
         Worn *w = &s_worn.e[i];
         if (!w->efsh) { if (!slot) slot = w; continue; }
         if (w->ref != ref || w->efsh != efsh || w->on != on) continue;
-        if (w->fx.ending) osk_body_fx_start(&w->fx, w->rec); /* (again) */
+        if (w->fx.ending) { /* (again) */
+            osk_body_fx_start(&w->fx, w->rec);
+            if (on == OSK_LAYER_BODY && !w->emit) w->emit = osk_body_emit_start(ref, w->rec, 0.f);
+        }
         if (hold > w->hold) w->hold = hold;
         return;
     }
     const OskRecEfsh *r = slot && efsh ? osk_rec_efsh(efsh) : NULL;
-    const int bare = r && (r->d.flags & OSK_EFSH_F_NO_MEMBRANE);
-    if (!r || (bare && !r->texture_key[OSK_EFSH_TEX_HOLES])) return;
+    const int bare = r && (r->d.flags & OSK_EFSH_F_NO_MEMBRANE), gives = on == OSK_LAYER_BODY && osk_body_emit_has(r);
+    if (!r || (bare && !gives && !r->texture_key[OSK_EFSH_TEX_HOLES])) return;
     slot->ref = ref, slot->efsh = efsh, slot->on = (u8)on, slot->rec = r, slot->hold = hold;
     osk_body_fx_start(&slot->fx, r);
     for (f32 t = ago < 60.f ? ago : 60.f; t > 0.6f; t -= 0.05f) osk_body_fx_step(&slot->fx, 0.05f); /* (else it has just come) */
@@ -41,6 +62,7 @@ static void worn_want(u32 ref, u32 efsh, u32 on, f32 hold, f32 ago) { /* ago: ho
                         !bare && r->d.flags & (OSK_EFSH_F_MEMBRANE_GRAY_COLOR | OSK_EFSH_F_MEMBRANE_GRAY_ALPHA) ? r->texture_key[OSK_EFSH_TEX_MEMBRANE_PALETTE] : 0,
                         r->texture_key[OSK_EFSH_TEX_HOLES]};
     for (int k = 0; k < 3; k++) slot->tex[k] = key[k] ? osk_res_texture_acquire(key[k], 1e4f) : 0;
+    if (gives) osk_body_emit_set_point_fn(worn_point), slot->emit = osk_body_emit_start(ref, r, ago > 0.6f ? ago : 0.f);
     s_worn.live++;
     OSK_LOGI("app: %08x wears shader %08x (%s)", (unsigned)ref, (unsigned)efsh, on != OSK_LAYER_BODY ? "weapon" : "body");
 }
@@ -78,7 +100,11 @@ static void worn_step(f32 dt) {
     for (u32 i = 0; s_worn.live && i < WORN_MAX; i++) {
         Worn *w = &s_worn.e[i];
         if (!w->efsh) continue;
-        if (w->hold < 0.f) w->fx.ending = 1; /* nobody has asked since the last frame */
+        if (w->hold < 0.f && !w->fx.ending) { /* nobody has asked since the last frame */
+            w->fx.ending = 1;
+            if (w->emit) osk_body_emit_stop(w->emit), w->emit = 0;
+            if (w->rec->d.flags & OSK_EFSH_F_NO_MEMBRANE) { worn_free(w); continue; }
+        }
         w->hold -= dt > 1e-4f ? dt : 1e-4f;
         if (!osk_body_fx_step(&w->fx, dt)) { worn_free(w); continue; }
         w->seen = (u8)osk_body_fx_look(&w->fx, w->rec, &w->look);
