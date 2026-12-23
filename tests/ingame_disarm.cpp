@@ -4,8 +4,14 @@
 //   - killed with it in his hand, it falls beside him and is still among his things; taken from there, it lies there no more
 //   - Fear makes people run, not only animals
 //   - Dismay frightens; paralysed, one falls and lies there until it is over, then gets up
+//   - one word of Unrelenting Force staggers him where he stands, three throw him a long way off his feet, and the player too
 //   - Slow Time: he is slowed to a tenth, the player to six tenths, and it lasts its seconds
 #include "ingame_harness.h"
+
+extern "C" {
+#include "game/player_body.h"
+#include "game/physics.h"
+}
 
 namespace {
 constexpr u32 BANDIT = 0x1BCD8u, DISARM3 = 0x8BB29u, FEAR = 0x4DEEAu, SLOW_TIME3 = 0x48AD2u, PARALYZE = 0x5AD5Fu, FURY = 0x4DEEBu;
@@ -52,7 +58,7 @@ void ig_disarm(const std::string &data) { // 22
     const u32 arm = in_hand();
     const OskCombatant *c = osk_combatant_get(g_foe);
     const f32 blow = c->attack.weapon_damage;
-    IG_CHECK(app_magic_script_cast(IG_PLAYER, DISARM3, g_foe, nullptr) > 0, "Disarm is on him");
+    IG_CHECK(app_magic_spell_reaches(IG_PLAYER, DISARM3, g_foe, nullptr) > 0, "Disarm is on him");
     ig_idle(2);
     IG_CHECK(!in_hand() && lies() && lies()->form == arm && c->attack.unarmed, "%08x is on the ground, he has his fists (%.0f instead of %.0f)", arm, (double)c->attack.weapon_damage, (double)blow);
     ig_idle(25);
@@ -62,7 +68,7 @@ void ig_disarm(const std::string &data) { // 22
     // ---- taken from the ground
     ig_until(300, fights);
     const s32 had = osk_inv_count(osk_inv_player(), arm), his0 = his(arm);
-    app_magic_script_cast(IG_PLAYER, DISARM3, g_foe, nullptr);
+    app_magic_spell_reaches(IG_PLAYER, DISARM3, g_foe, nullptr);
     ig_idle(3);
     if (const OskDroppedItem *d = lies()) {
         OskWorldItemTarget t{};
@@ -75,7 +81,7 @@ void ig_disarm(const std::string &data) { // 22
 
     // ---- frightened
     const f32 d0 = ig_dist(feet(g_foe), ig_player());
-    IG_CHECK(app_magic_script_cast(IG_PLAYER, FEAR, g_foe, nullptr) > 0, "Fear is on him");
+    IG_CHECK(app_magic_spell_reaches(IG_PLAYER, FEAR, g_foe, nullptr) > 0, "Fear is on him");
     ig_idle(150);
     IG_CHECK(ig_dist(feet(g_foe), ig_player()) > d0 + 500.f, "he runs (from %.0f to %.0f)", (double)d0, (double)ig_dist(feet(g_foe), ig_player()));
     ig_console("killall"), ig_idle(60);
@@ -92,7 +98,7 @@ void ig_disarm(const std::string &data) { // 22
     // ---- paralysed
     bandit(500.f);
     ig_until(900, fights);
-    IG_CHECK(app_magic_script_cast(IG_PLAYER, PARALYZE, g_foe, nullptr) > 0, "Paralyze is on him");
+    IG_CHECK(app_magic_spell_reaches(IG_PLAYER, PARALYZE, g_foe, nullptr) > 0, "Paralyze is on him");
     {
         const f32 secs = osk_combatant_get(g_foe)->paralyze_t;
         const f32 stood = bone(HEAD).z - feet(g_foe).z;
@@ -114,11 +120,45 @@ void ig_disarm(const std::string &data) { // 22
     }
     ig_console("killall"), ig_idle(60);
 
+    // ---- Unrelenting Force
+    for (u32 words : {0x13E09u, 0x13F3Au}) {
+        const bool all = words == 0x13F3Au;
+        bandit(300.f);
+        ig_until(900, fights);
+        const IgV3 f = feet(g_foe), me = ig_player();
+        const f32 d0 = ig_dist(f, me);
+        IG_CHECK(app_magic_spell_reaches(IG_PLAYER, words, g_foe, nullptr) > 0, "%s of Unrelenting Force", all ? "all three words" : "one word");
+        f32 up = 0.f, away = 0.f;
+        int rises = 0, n = 0;
+        for (; n < 450; n++) {
+            ig_step(OskInput{});
+            const f32 t = (f32)n * IG_DT;
+            if (t < 2.5f) up = fmaxf(up, bone(PELVIS).z - f.z), away = fmaxf(away, ig_dist({bone(PELVIS).x, bone(PELVIS).y, f.z}, me) - d0);
+            if (all && !rises && t > 1.f && !osk_actors_is_getting_up(g_foe)) rises = n;
+            if (n % 15 == 0 && t < 7.f) ig_note("%.1f s: %.0f away, pelvis %.0f up", (double)t, (double)ig_dist(feet(g_foe), me), (double)(bone(PELVIS).z - f.z));
+        }
+        if (!all) IG_CHECK(away < 60.f, "he staggers where he stands (%.0f)", (double)away);
+        else IG_CHECK(away > 400.f && up > 80.f && rises && rises < 330, "he flies %.0f off, %.0f high, and stands again after %.1f s", (double)away, (double)up, (double)((f32)rises * IG_DT));
+        if (all) {
+            const IgV3 p0 = ig_player();
+            IG_CHECK(app_magic_spell_reaches(g_foe, words, IG_PLAYER, nullptr) > 0, "and he shouts it at the player");
+            int down = 0;
+            f32 high = 0.f;
+            for (int k = 0; k < 300; k++) {
+                ig_step(OskInput{});
+                down += osk_body_act_down(osk_app_combat_info()->action);
+                high = fmaxf(high, ig_player().z - p0.z);
+            }
+            IG_CHECK(down > 60 && down < 270 && ig_dist(ig_player(), p0) > 300.f, "who flies %.0f, %.0f high, and is up after %.1f s", (double)ig_dist(ig_player(), p0), (double)high, (double)((f32)down * IG_DT));
+        }
+        ig_console("killall"), ig_idle(60);
+    }
+
     // ---- set on each other, they stand apart
     {
         const u32 one = bandit(400.f), two = bandit(400.f);
         ig_console("player.moveto player"), ig_idle(20);
-        IG_CHECK(app_magic_script_cast(IG_PLAYER, FURY, one, nullptr) > 0, "Fury is on one of two");
+        IG_CHECK(app_magic_spell_reaches(IG_PLAYER, FURY, one, nullptr) > 0, "Fury is on one of two");
         int close = 0, n = 0;
         for (; n < 450 && !osk_actors_is_dead(one) && !osk_actors_is_dead(two); n++) {
             ig_step(OskInput{});
@@ -129,6 +169,32 @@ void ig_disarm(const std::string &data) { // 22
         IG_CHECK(close < n / 20, "they fight an arm's length apart (%d of %d frames closer)", close, n);
     }
     ig_console("killall"), ig_idle(60);
+
+    // ---- Call of Valor: a hero of Sovngarde comes, though no enemy is near
+    for (u32 w : {0x51960u, 0x51961u, 0x51962u}) osk_quest_set_word_state(ig_qs(), w, 3);
+    osk_quest_add_spell(ig_qs(), IG_PLAYER, 0x5196Au, 1), ig_idle(40);
+    app_magic_set_voice_recovery(0.f);
+    ig_arm(IG_SHOUT, 0x5196Au), ig_hold(OSK_BTN_SQUARE, 50), ig_idle(150);
+    {
+        u32 hero = 0;
+        for (u32 r = 0xFF800001u; r < 0xFF800100u; r++) { // (what the player conjured)
+            OskActorState st;
+            if (osk_actors_get_loaded(r, &st)) hero = r, ig_note("%08x at %.0f %.0f %.0f", st.npc_id, (double)st.pos[0], (double)st.pos[1], (double)st.pos[2]);
+        }
+        IG_CHECK(hero, "Call of Valor brings a hero (%08x)", hero);
+    }
+
+    // ---- whatever can be carried falls when it is let go
+    {
+        u32 n = 0, bare = 0, form = 0;
+        for (u32 f = 0x10000u; f < 0x120000u; f++) {
+            OskItemInfo it;
+            if (!osk_items_get(f, &it) || !it.model_key) continue;
+            n++;
+            if (!osk_phys_def(it.model_key)) bare++, form = f;
+        }
+        IG_CHECK(n > 3000 && bare < n / 20, "%u of %u items have no rigid body (%08x)", bare, n, form);
+    }
 
     // ---- killed with it in his hand
     bandit(500.f);
@@ -150,7 +216,7 @@ void ig_disarm(const std::string &data) { // 22
     auto walks = [] { const IgV3 p = ig_player(); ig_hold(0, 30, 0.f, 1.f); return ig_dist(p, ig_player()); };
     ig_stand(AT, 0.f), ig_lower(), ig_idle(60);
     const f32 run = walks();
-    IG_CHECK(app_magic_script_cast(IG_PLAYER, SLOW_TIME3, IG_PLAYER, nullptr) > 0, "Slow Time");
+    IG_CHECK(app_magic_spell_reaches(IG_PLAYER, SLOW_TIME3, IG_PLAYER, nullptr) > 0, "Slow Time");
     const OskAppFrame *f = ig_step(OskInput{});
     IG_CHECK(f->dt < IG_DT * 0.95f && f->dt > IG_DT * 0.5f, "the world slows down, not at once (%.2f)", (double)(f->dt / IG_DT));
     int frames = 1;

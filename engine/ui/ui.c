@@ -6,9 +6,11 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "core/say.h"
 #include "game/settings.h"
 #include "game/skills.h"
 #include "quest/quest.h"
+#include "ui/ui_data.h"
 #include "ui/ui_internal.h"
 #include "ui/ui_swf_int.h"
 #include "ui/menu_art.h"
@@ -342,6 +344,7 @@ void osk_ui_location_label(char *out, size_t cap, const OskUiContext *c) {
 
 /* ------------------------------------------------------------------ state */
 void osk_ui_init(void) {
+    osk_say = ui_say;
     memset(&U, 0, sizeof U);
     U.settings.timescale = 20.f;
     U.settings.hud = 0; /* T-HUD: the original has no debug overlay (Settings > DEBUG HUD turns it on) */
@@ -389,12 +392,13 @@ int osk_ui_active(void) { return U.screen != OSK_UI_NONE || osk_ui_box_active() 
 static void (*s_notice)(const char *);
 void osk_ui_set_notice(void (*fn)(const char *)) { s_notice = fn; }
 void osk_ui_notice(const char *text) {
+    text = ui_say(text);
     if (s_notice) s_notice(text);
     else osk_ui_message(text, 3.f);
 }
 
 void osk_ui_message(const char *msg, f32 seconds) {
-    osk_ui_sanitize(U.msg, sizeof U.msg, msg);
+    osk_ui_sanitize(U.msg, sizeof U.msg, ui_say(msg));
     U.msg_t = seconds;
 }
 

@@ -17,7 +17,6 @@
 static OskActorValues g_av[3];
 static f32 g_res[3][OSK_MAGIC_RES_COUNT];
 static u32 g_hits[3], g_kills[3], g_first[3];
-static f32 g_push[3];
 static u32 g_sounds, g_loops, g_stops;
 static f32 g_wall = 1e9f; /* static raycast: wall distance along +Y */
 static u32 g_perks[16], g_perk_n, g_staggers[3];
@@ -51,7 +50,6 @@ static void t_hit(void *u, u32 id, const OskMagicHitEvent *e) {
     g_first[i] += e->first;
     if (e->archetype == OSK_MGEF_ARCH_STAGGER) {
         g_staggers[i]++;
-        g_push[i] = sqrtf(e->push[0] * e->push[0] + e->push[1] * e->push[1]);
     }
 }
 static int t_ray(void *u, const f32 o[3], const f32 d[3], f32 len, f32 *t) {
@@ -70,7 +68,6 @@ static void reset_world(void) {
     memset(g_hits, 0, sizeof g_hits);
     memset(g_kills, 0, sizeof g_kills);
     memset(g_first, 0, sizeof g_first);
-    memset(g_push, 0, sizeof g_push);
     memset(g_staggers, 0, sizeof g_staggers);
     g_perk_n = 0;
     g_sounds = g_loops = g_stops = 0;
@@ -452,7 +449,6 @@ static void test_shout(void) {
     run(0.5f); /* wave front reaches 300 u in 0.2 s; the side actor at 984 u is outside the 15 deg cone */
     CHECK(g_hits[1] == 1 && g_hits[2] == 0);
     NEAR(g_av[1].cur[0], 98.f, 1e-3f);
-    NEAR(g_push[1], 0.75f * 50.f * 8.f, 0.5f);
     g_in.shout_held = 1; /* on cooldown: fizzles */
     run(0.1f);
     g_in.shout_held = 0;

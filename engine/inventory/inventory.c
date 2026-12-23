@@ -2,6 +2,7 @@
 #include "game/play_perks.h"
 #include "inventory/inventory.h"
 #include "inventory/inv_internal.h"
+#include "core/say.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -1426,7 +1427,7 @@ int osk_inv_soul_trap_capture(u32 soul_level, int is_black, u32 *out_gem_form) {
         m.kind = OSK_ITEM_SOULGEM;
         m.quality = (u8)soul_level;
         m.value = it.value + (s32)(soul_level * 25u);
-        snprintf(m.name, sizeof m.name, "%.28s (%s)", it.name, kSName[soul_level]);
+        snprintf(m.name, sizeof m.name, "%.28s (%s)", it.name, osk_say(kSName[soul_level]));
         filled = osk_items_make(&m);
         if (!filled) return 0;
     }

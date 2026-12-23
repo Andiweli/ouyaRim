@@ -5122,7 +5122,8 @@ static int kd_behave(Actor *a, const OskCollisionWorld *col, f32 dt) {
     if (a->knocked_down) {
         const FurnClip *c[2] = {up_get(S, 0), up_get(S, 1)};
         a->kd_hold -= dt;
-        if (a->rag >= RAG_LANDED) a->kd_delay -= dt;
+        /* (the living do not wait for the last stirring to end, as the dead do before they are laid to rest) */
+        if (a->rag >= RAG_LANDED || (a->rag_slot && osk_ragdoll_creeps(&G.rags[a->rag_slot - 1]))) a->kd_delay -= dt;
         if (a->kd_hold <= 0.f && (a->kd_delay <= 0.f || a->kd_hold < -12.f)) { /* (one that never comes to rest) */
             const int waits = (!c[0] && !up_none(S, 0)) || (!c[1] && !up_none(S, 1));
             if (!waits || a->kd_hold < -15.f) {
@@ -10482,6 +10483,7 @@ int osk_actors_hit_flinch(u32 ref, const f32 impulse[3], f32 duration) {
     osk_ragdoll_flinch_trigger(&a->flinch, bone, impulse, duration);
     return 1;
 }
+#define THROWN_LIES_S 1.0f /* MEASURED in the original: on his way up 3.5 s after Unrelenting Force */
 int osk_actors_knockdown(u32 ref, const f32 impulse[3], f32 getup_delay) {
     Actor *a = find_actor(ref);
     if (!a || a->combat_dead || a->rag || !G.rag_data) return 0;
@@ -10495,6 +10497,15 @@ int osk_actors_knockdown(u32 ref, const f32 impulse[3], f32 getup_delay) {
     a->kd_hold = 0.f;
     a->kd_delay = getup_delay > 0.f ? getup_delay : 1.0f;
     osk_actors_dispatch_anim_event(ref, "RagdollStart");
+    return 1;
+}
+int osk_actors_throw(u32 ref, const f32 from[3], f32 force) {
+    Actor *a = find_actor(ref);
+    if (!a || a->km_on || G.sets[a->set].set_flags & OSK_ASET_DRAGON || (a->q_dir >= 2 && !steps_in(a))) return 0;
+    if (!a->rag && !osk_actors_knockdown(ref, NULL, THROWN_LIES_S)) return 0;
+    if (a->rag != RAG_FALLS && a->combat_dead) return 1; /* (one long dead stays) */
+    if (a->knocked_down) a->rag = RAG_FALLS, a->kd_delay = fmaxf(a->kd_delay, THROWN_LIES_S);
+    osk_ragdoll_push_from(&G.rags[a->rag_slot - 1], from, force * 69.99125f);
     return 1;
 }
 int osk_actors_paralyze(u32 ref, f32 seconds) {

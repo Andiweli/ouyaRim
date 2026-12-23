@@ -414,6 +414,7 @@ int osk_quest_ref_disabled(const OskQuestSys *qs, u32 ref);
 /* T-QUEST6: lock state scripts gave a ref (ObjectReference.Lock / SetLockLevel): 1 locked, 0 unlocked, -1 never set
  * (the record's XLOC applies). level = GetLockLevel (0 when no script set one). */
 int osk_quest_in_faction(OskQuestSys *qs, u32 actor, u32 faction);
+int osk_quest_ref_has_keyword(OskQuestSys *qs, u32 ref, u32 keyword); /* its own, its race's or its base's */
 int osk_quest_is_person(OskQuestSys *qs, u32 actor); /* keyword ActorTypeNPC: no animal, no monster */
 int osk_quest_ref_lock(const OskQuestSys *qs, u32 ref, s32 *level);
 /* T-QUEST6: the player picked / unlocked the ref (IsLocked then reports it open). */
@@ -515,7 +516,7 @@ typedef struct OskQuestWorldFns {
     s32 (*sound_play)(void *user, u32 sound_form, u32 ref);
     void (*sound_stop)(void *user, s32 instance);
     /* (appended, optional) ObjectReference.PushActorAway(akActorToPush, afKnockbackForce) */
-    void (*push_actor_away)(void *user, u32 source_ref, u32 actor_ref, f32 force);
+    void (*push_actor_away)(void *user, u32 source_ref, u32 actor_ref, f32 force); /* off its feet; force 0: only staggers */
     /* (appended, optional) Actor.SetOutfit(akOutfit, abSleepOutfit) */
     void (*set_outfit)(void *user, u32 actor_ref, u32 outfit_form, int sleep_outfit);
     /* issue #22: the base form (NPC_ / LVLN) a placed actor has, for the many that are in no quest table. 0 = unknown.

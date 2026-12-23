@@ -113,8 +113,8 @@ static void orders_aim(const OskFrameView *v, OrderAim *a) {
             if ((a->lock = ref_lock(t.ref))) verb = ui_text("sUnlock", "Unlock"), lock_line(a->lock, lock, sizeof lock);
             else verb = t.owned ? ui_text("sStealFrom", "Steal from") : ui_text("sTakeAll", "Take All");
         } else if (t.type == OSK_WTARGET_CORPSE) verb = ui_text("sSearch", "Search");
-        else if (t.type == OSK_WTARGET_USE && !use_harvest(&t)) verb = t.kind == OSK_WUSE_BED ? "Sleep" : "Use";
-        else if (t.type == OSK_WTARGET_USE && !t.owned) verb = "Harvest";
+        else if (t.type == OSK_WTARGET_USE && !use_harvest(&t)) verb = ui_say(t.kind == OSK_WUSE_BED ? "Sleep" : "Use");
+        else if (t.type == OSK_WTARGET_USE && !t.owned) verb = ui_say("Harvest");
         snprintf(a->prompt, sizeof a->prompt, "~%s %s\n%.40s%s", t.owned ? "!" : "", verb, name, lock);
     }
     DR.target = NULL, DR.target_ref = DR.target_dest = DR.swing = 0;

@@ -176,6 +176,7 @@ private:
     std::string desc_;
     u8 motion_ = 0;
     u32 part_ = 0; // which convex piece (box, sphere, hull, mesh) the triangles come from
+    f32 skin_ = 0;  // see ColSoup::Body::skin
     u8 layer_ = 0;  // layer of the body being emitted (overridden per sub-part for CMS/packed data)
     bool phantom_ = false;  // emitting a phantom shape (ColSoup::phantom_*)
 
@@ -275,8 +276,10 @@ private:
         // TESV.exe 0x00d34930 (isDynamicMotion: 1, 2, 3, 6) + 0x00d1a1c9 (mass > 0)
         const bool dyn = is_dynamic_motion(motion_) && (!opt_.only_dynamic || pb.mass > 0.f);
         const u32 first = (u32)out_.material.size();
+        skin_ = 0;
         shape_(shape, m, 0);
         if (opt_.only_dynamic && dyn) {
+            pb.skin = skin_;
             pb.tri_first = first;
             pb.tri_count = (u32)out_.material.size() - first;
             pb.layer = layer, pb.motion = motion_;
@@ -663,7 +666,7 @@ private:
             shape_(child, M34::mul(m, x), depth + 1);
         } else if (t == "bhkBoxShape") {
             u32 mat = r.u32_();
-            r.f32_();
+            skin_ = std::max(skin_, r.f32_() * kHavokScale);
             r.skip(8);
             Vec3 h = rv3(r);
             r.f32_();
@@ -698,7 +701,7 @@ private:
             check_consumed(r, b);
         } else if (t == "bhkConvexVerticesShape") {
             u32 mat = r.u32_();
-            r.f32_();
+            skin_ = std::max(skin_, r.f32_() * kHavokScale);
             r.skip(24);
             u32 nv = r.u32_();
             if (nv > 100000) throw ParseError("bad convex vertex count");

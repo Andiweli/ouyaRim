@@ -135,7 +135,9 @@ SwfVal ui_swf_item_card(const OskItemInfo *info, s32 count, u16 flags) {
     } else if (it.kind == OSK_ITEM_ARMOR) {
         const f32 a = ceilf(shown_armor(&it));
         swfm_setn(o, "armor", a);
-        swfm_sets(o, "skillText", it.armor_type == 0 ? "Light Armor" : it.armor_type == 1 ? "Heavy Armor" : "");
+        char skill[64] = "";
+        if (it.armor_type <= 1) swfm_skill_name((it.armor_type ? OSK_AV_HEAVY_ARMOR : OSK_AV_LIGHT_ARMOR) - OSK_AV_FIRST_SKILL, skill, sizeof skill);
+        swfm_sets(o, "skillText", skill);
         if (!(flags & OSK_INVF_EQUIPPED)) swfm_setn(o, "armorChange", a - worn_armor(it.biped));
     } else if (it.kind == OSK_ITEM_POTION || it.kind == OSK_ITEM_FOOD) {
         int a = it.effect_count ? osk_item_effect_av(it.effects[0].mgef) : -1;
@@ -784,7 +786,7 @@ static void barter_request(const char *n, SwfVal id, int argc, const SwfVal *arg
     } else if (!strcmp(n, "GetRawDealWarningString") && argc) {
         char t[96];
         const char *shop;
-        snprintf(t, sizeof t, "Transaction value: %d gold.\nVendor only has %d gold.", (int)swf_tonum(W.p, argv[0]), (int)ui_swf_shop(&shop));
+        snprintf(t, sizeof t, ui_say("Transaction value: %d gold.\nVendor only has %d gold."), (int)swf_tonum(W.p, argv[0]), (int)ui_swf_shop(&shop));
         SwfVal s = swfm_str(t);
         swf_respond(W.p, id, 1, &s);
     } else if (!strcmp(n, "CloseMenu")) {

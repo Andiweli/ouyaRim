@@ -23,7 +23,6 @@ static struct {
     f32 saddle[12];
     f32 dying;         /* it is dead: so long */
     u8 left, have_saddle, at_once, staggered, warned;
-    u8 eyes_again;     /* his own eyes again once he is up */
 } MT;
 
 /* Whose is it? 1 = getting on it is stealing. (Its owner is the reference's: a stable's faction, somebody's horse.) */
@@ -57,7 +56,7 @@ static void mount_seated(u32 horse) {
     MT.cam_t = MT.aim = 0.f;
     MT.cam_from[0] = A.camera.yaw, MT.cam_from[1] = A.camera.pitch;
     MT.dist = A.camera.zoom, MT.up = 0.f;
-    MT.have_saddle = MT.staggered = MT.eyes_again = 0;
+    MT.have_saddle = MT.staggered = 0, s_eyes_again = 0;
     MT.dying = 0.f;
     A.player.sneaking = 0;
     osk_mount_set_settings(&s_mount, &A.settings);
@@ -71,8 +70,8 @@ static void mount_begin(u32 horse) {
 /* Once a frame on foot: up as soon as both can be shown. */
 static void mount_wait(f32 dt) {
     OskActorState as;
-    if (MT.eyes_again && !osk_body_act_down(CB.pc.action)) {
-        MT.eyes_again = 0;
+    if (s_eyes_again && !osk_body_act_down(CB.pc.action)) {
+        s_eyes_again = 0;
         if (A.camera.mode == OSK_CAMERA_THIRD && !s_mount.active) A.camera.mode = OSK_CAMERA_FIRST;
     }
     if (!MT.want || s_mount.active) { MT.want = 0; return; }
@@ -241,7 +240,7 @@ static void mount_frame(const OskInput *in, f32 dt) {
         const int thrown = !CB.pc.dead && here, eyes = s_mount_prev_cam == OSK_CAMERA_FIRST;
         if (thrown) {
             const f32 at[3] = {s_mount.body.pos[0], s_mount.body.pos[1], s_mount.body.pos[2] + 2.f};
-            if (eyes) s_mount_prev_cam = OSK_CAMERA_THIRD, MT.eyes_again = 1;
+            if (eyes) s_mount_prev_cam = OSK_CAMERA_THIRD, s_eyes_again = 1;
             mount_over(at);
             osk_player_dash(&A.player, s_mount.heading - 1.5708f, 220.f, 0.5f); /* to its side */
             osk_pcombat_knock_down(&CB.pc, 0.4f, MOUNT_LIES_S);

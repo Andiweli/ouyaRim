@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "quest/quest.h"
+#include "ui/ui_data.h"
 #include "ui/ui_internal.h"
 #include "ui/ui_swf_int.h"
 
@@ -381,7 +382,7 @@ static void map_click(const Pin *p) {
         osk_ui_notice(W.ctx->no_travel);
         return;
     }
-    snprintf(text, sizeof text, "Fast travel to %s?", pin_name(p));
+    snprintf(text, sizeof text, ui_say("Fast travel to %s?"), pin_name(p));
     osk_ui_box(text, yes_no, 2, travel_answer, (void *)(intptr_t)p->place);
 }
 
