@@ -8906,7 +8906,7 @@ static u32 player_blockers(OskBlocker *out, u32 cap) {
     u32 n = 0;
     for (u32 i = 0; i < na && n < cap; i++) {
         const OskActorState *a = &as[i];
-        if (!a->loaded || a->dead || a->dragon || a->cap_radius <= 0.f) continue;
+        if (!a->loaded || a->dead || a->dragon || a->cap_radius <= 0.f || (s_mount.active && a->ref_id == s_mount.horse_ref)) continue;
         if (DR.interior ? a->cell != DR.interior_cell : a->world != DR.cur_world) continue;
         const f32 dx = a->pos[0] - A.player.pos[0], dy = a->pos[1] - A.player.pos[1], half = a->body_half_len > 0.f ? a->body_half_len : 0.f;
         if (dx * dx + dy * dy > (400.f + half) * (400.f + half)) continue;
@@ -11219,7 +11219,7 @@ static int talk_prompt(char *out, u32 cap) {
     const char *name = qs ? osk_quest_ref_name(qs, ref) : "";
     if (is_mountable_horse(ref, as.npc_id)) {
         snprintf(out, cap, mount_is_stealing(ref) ? "~! Steal\n%s" : "~ Ride\n%s", name[0] ? name : "Horse");
-        (void)osk_actors_ride_load(ref);
+        (void)osk_actors_ride_load(ref), (void)osk_body_ride_load(CB.pc.weapon_drawn);
         return 1;
     }
     if (!name[0]) return 0;
