@@ -737,7 +737,7 @@ static u64 mock_matanim(const OskMeshHeader *h, u32 mesh, u32 submesh, const Osk
             f32 blk[OSK_M_COUNT][4];
             memset(blk, 0, sizeof blk);
             osk_matanim_eval(blk, mt, osk_matanim_tracks(at) + am->track_first, am->track_count, osk_matanim_keys(at),
-                             g_view ? g_view->time_seconds : 0.0f);
+                             g_view ? g_view->time_seconds : 0.0f, 0);
             clock_gettime(CLOCK_MONOTONIC, &t1);
             out->matanim_evals++;
             out->matanim_ns += (u32)((t1.tv_sec - t0.tv_sec) * 1000000000ll + (t1.tv_nsec - t0.tv_nsec));

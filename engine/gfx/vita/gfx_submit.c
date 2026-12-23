@@ -20,6 +20,7 @@
 #include "asset/skin_view.h"
 #include "gfx/gfx_sort.h"
 #include "shaders/shader_abi.h"
+#include "world/synth_mesh.h"
 
 #include <osk/sunshade.h>
 
@@ -33,6 +34,7 @@ const OskGfxExtraStats *osk_gfx_extra_stats(void) {
     out.fp_draws = g_gfx_extra_pub.fp_draws;
     out.decal_draws = g_gfx_extra_pub.decal_draws;
     out.precip_draws = g_gfx_extra_pub.precip_draws;
+    out.membrane_draws = g_gfx_extra_pub.membrane_draws;
     out.sky_draws = g_gfx_extra_pub.sky_draws;
     out.skinned_draws = g_gfx_extra_pub.skinned_draws;
     out.translucent_draws = g_gfx_extra_pub.translucent_draws;
@@ -1371,6 +1373,7 @@ static const OskDrawItem *s_fp_items;
 static u32 s_fp_first, s_fp_count;
 static const OskDrawItem *s_fp_lo, *s_fp_hi;
 static int s_fp_vp; /* the viewport currently compressed */
+static int s_fp_copy = -1; /* draw_membranes: its items are copies; 1 = of one in that range, 0 = not */
 
 void osk_gfx_set_first_person(const OskDrawList *list, u32 first, u32 count) {
     s_fp_items = (count && list) ? list->items : NULL;
@@ -1378,7 +1381,7 @@ void osk_gfx_set_first_person(const OskDrawList *list, u32 first, u32 count) {
     s_fp_count = count;
 }
 
-static inline int fp_item(const OskDrawItem *it) { return it >= s_fp_lo && it < s_fp_hi; }
+static inline int fp_item(const OskDrawItem *it) { return s_fp_copy >= 0 ? s_fp_copy : it >= s_fp_lo && it < s_fp_hi; }
 
 static void fp_viewport(const OskDrawItem *it) {
     const int fp = fp_item(it);
@@ -1413,7 +1416,7 @@ static void frag_default(int prog, u32 off, const f32 *v, u32 n) {
 static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, int prog, const OskFrameView *view,
                      const OskShFrame *frame_ub, const f32 *blk) {
     SceGxmContext *ctx = g_gfx.ctx;
-    if (s_fp_lo) fp_viewport(it);
+    if (s_fp_lo || s_fp_copy >= 0) fp_viewport(it);
     OskRenderStats *st = &g_gfx.stats_building;
     u8 shade = it->sun_shade;
     const void *sv = it->sun_verts ? gfx_sun_verts(it, m, d->vb) : NULL;
@@ -1455,6 +1458,23 @@ static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDra
         frag_default(prog, p->cut.offset, (it->lod && it->lod_cut) ? it->lod_cut->rows : k_none, 4);
         s_frag_dirty = 1; /* the bring-up path re-reserves its own fragment defaults */
         g_gfx_extra_building.lod_cut_draws++;
+    }
+    if (m && m->synth == OSK_SYNTH_RIBBON) { /* its triangles are this frame's: copied into the frame ring */
+        const OskParticleDraw *pd = it->particles;
+        void *vb = pd && pd->nidx ? gfx_frame_alloc(pd->nverts * 20u, 16) : NULL;
+        u16 *ri = vb ? (u16 *)gfx_frame_alloc(pd->nidx * 2u, 16) : NULL;
+        if (!ri) {
+            if (pd && pd->nidx) g_gfx_extra_building.particle_ring_fail++;
+            return;
+        }
+        memcpy(vb, pd->verts, pd->nverts * 20u);
+        memcpy(ri, pd->idx, pd->nidx * 2u);
+        set_vb(0, vb);
+        sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, ri, pd->nidx);
+        st->draw_calls++;
+        st->triangles += pd->nidx / 3;
+        g_gfx_extra_building.particle_draws++;
+        return;
     }
     set_vb(0, d->vb);
     if (p->layout == GFX_VL_PARTICLE) { /* T-PARTICLES: one instance per particle, copied into the frame ring */
@@ -1877,6 +1897,86 @@ static void draw_decals(const OskFrameView *view, const OskShFrame *frame_ub) {
         abi_draw(&it, NULL, &d[i], prog, view, frame_ub, NULL);
         g_gfx_extra_building.decal_draws++;
     }
+}
+
+/* Effect shaders over bodies (OskMembraneItem), after the solid passes: the body's own triangles with membrane*_v / _f. */
+static int membrane_blend(u8 src, u8 dst) { /* D3DBLEND: 1 ZERO, 2 ONE, 3 SRCCOLOR .. 10 INVDESTCOLOR; what is drawn on has the alpha 1 */
+    static const u8 ni[11] = {0, 1, 0, 2, 3, 6, 7, 0, 1, 4, 5};
+    const u8 s = src < 11 ? ni[src] : 6u, d = dst < 11 ? ni[dst] : 7u;
+    if (s == 6u && d == 0u) return GFX_BLEND_ADD_ALPHA;
+    if (s == 6u && d == 7u) return GFX_BLEND_ALPHA;
+    if (s == 0u && d == 0u) return GFX_BLEND_ADD;
+    return GFX_BLEND_NI(s, d);
+}
+static void draw_membranes(const OskDrawList *list, const OskFrameView *view, const OskShFrame *frame_ub) {
+    if (!list->membranes || !list->membrane_count || view->local_map || view->world_map) return;
+    for (u32 i = 0; i < list->membrane_count; i++) {
+        const OskMembraneItem *mi = &list->membranes[i];
+        const OskMembrane *k = mi->look;
+        const GfxMeshObj *m = gfx_mesh_fast(mi->item.mesh);
+        if (!k || !m || mi->item.submesh >= m->sub_count) continue;
+        const GfxSubDraw *b = &m->subs[mi->item.submesh];
+        const GfxProgram *bp = gfx_program(b->program);
+        const int skinned = is_skinned_item(&mi->item, m);
+        if (!bp || !b->index_count || (!skinned && m->layout != GFX_VL_STATIC && m->layout != GFX_VL_STATIC_NM && m->layout != GFX_VL_SKINNED)) continue;
+        const int blend = membrane_blend(k->src, k->dst), add = blend == GFX_BLEND_ADD_ALPHA || blend == GFX_BLEND_ADD;
+        const int pal = k->palette && (k->flags & 6u);
+        const char *fs = pal ? (add ? "membrane_pal_add_f" : "membrane_pal_f") : (add ? "membrane_add_f" : "membrane_f");
+        int prog = gfx_program_get(m->layout == GFX_VL_SKINNED ? "membrane_skin_v" : "membrane_v", fs, m->layout, blend);
+        if (prog >= 0 && m->layout == GFX_VL_SKINNED) {
+            const int small = gfx_program_skin_compact(prog, b->bone_count ? b->bone_count : 1u, 4u);
+            if (small >= 0) prog = small;
+        }
+        if (prog < 0 || (g_gfx.dbg && (gfx_program(prog)->dbg_skip & g_gfx.dbg))) continue;
+        OskShMaterial *gb = (OskShMaterial *)gfx_frame_alloc(sizeof *gb, 16), mb;
+        if (!gb) return;
+        const OskShMaterial *body = (const OskShMaterial *)(b->mat_ub ? gfx_matblock_cpu(b->mat_slot, b->mat_ub) : NULL);
+        if (!body) continue;
+        mb = *body;
+        const int cut = strstr(bp->fname, "_at_") != NULL && b->alpha_ref > 0.0f;
+        memcpy(mb.v[OSK_M_EXTRA0], body->v[OSK_M_UV], sizeof mb.v[0]);
+        memcpy(mb.v[OSK_M_EMIT], k->fill, sizeof mb.v[0]);
+        memcpy(mb.v[OSK_M_SPEC], k->edge, sizeof mb.v[0]);
+        mb.v[OSK_M_PARAMS][0] = k->falloff;
+        mb.v[OSK_M_PARAMS][1] = k->texture ? 1.0f : 0.0f;
+        mb.v[OSK_M_PARAMS][2] = cut ? b->alpha_ref : 0.0f;
+        mb.v[OSK_M_PARAMS][3] = pal && (k->flags & 2u) ? k->scale : 1.0f;
+        memcpy(mb.v[OSK_M_UV], k->uv, sizeof mb.v[0]);
+        memset(mb.v[OSK_M_EXTRA1], 0, sizeof mb.v[0]);
+        if (k->flags & 0x80u) { /* round the body and up it: which way it is from the camera, and the height */
+            const f32 *w = mi->item.world;
+            mb.v[OSK_M_UV][0] = mb.v[OSK_M_UV][1] = 0.0f;
+            mb.v[OSK_M_UV][2] = fabsf(atan2f(w[7] - view->cam_pos[1], w[3] - view->cam_pos[0])) * 0.318309f * k->uv[0] + k->uv[2];
+            mb.v[OSK_M_UV][3] = 0.0f;
+            mb.v[OSK_M_EXTRA1][0] = k->up[0];
+            mb.v[OSK_M_EXTRA1][1] = (view->cam_pos[2] - k->up[1]) * k->up[0];
+        }
+        mb.v[OSK_M_EXTRA1][2] = pal && (k->flags & 4u) ? 1.0f : 0.0f;
+        mb.v[OSK_M_EXTRA1][3] = pal && (k->flags & 2u) ? 1.0f : 0.0f;
+        memcpy(gb, &mb, sizeof mb);
+        GfxSubDraw d = *b;
+        d.program = (s16)prog;
+        d.program_pl = d.program_pal = -1;
+        d.program_solid = d.program_solid_pl = 0;
+        d.state = (u16)((b->state & GFX_ST_TWO_SIDED) | GFX_ST_NO_ZWRITE | GFX_ST_DECAL);
+        d.diffuse = k->texture;
+        d.layer[0] = k->palette;
+        d.mat_ub = gb;
+        d.mat_slot = GFX_MAT_SLOT_NONE;
+        d.anim = 0;
+        d.clamp = 0;
+        OskDrawItem it = mi->item;
+        memset(it.tint, 0, sizeof it.tint);
+        it.sun_shade = 0, it.sun_verts = 0, it.dither_fade = 0;
+        it.pass = OSK_PASS_TRANSLUCENT;
+        if (cut) set_texture(2, gfx_texture_get(b->diffuse));
+        s_fp_copy = mi->first_person != 0;
+        abi_draw(&it, m, &d, prog, view, frame_ub, NULL);
+        g_gfx_extra_building.membrane_draws++;
+    }
+    s_fp_copy = 0;
+    fp_viewport_reset();
+    s_fp_copy = -1;
 }
 
 /* Rain / snow (gfx_weather.c), after everything else of the scene. */
@@ -3781,7 +3881,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                 if (at_solid_on(d)) g_gfx_extra_building.at_solid_draws++;
                 if (s_stencil_on && (it->sort_key >> OSK_SORT_PASS_SHIFT) >= OSK_PASS_SKY) draw_shadows(shadow);
                 /* decals: after every opaque / alpha-test / terrain draw, before sky, water and translucent (interiors too) */
-                if (!decals_done && frame_ub && (it->sort_key >> OSK_SORT_PASS_SHIFT) >= OSK_PASS_SKY && at_phase != 1) { draw_decals(view, frame_ub); decals_done = 1; }
+                if (!decals_done && frame_ub && (it->sort_key >> OSK_SORT_PASS_SHIFT) >= OSK_PASS_SKY && at_phase != 1) { draw_decals(view, frame_ub), draw_membranes(list, view, frame_ub); decals_done = 1; }
                 if (!sky_done && (it->sort_key >> OSK_SORT_PASS_SHIFT) >= OSK_PASS_SKY) { draw_sky(view, frame_ub); sky_done = 1; }
                 if (s_pi[ii].cskin_job_of && at_phase == 0) { /* T-NEON: pre-skinned vertex stream + static uDraw[8] program */
                     u32 ji = s_pi[ii].cskin_job_of - 1u;
@@ -4207,7 +4307,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         }
     }
     draw_shadows(shadow);
-    if (!decals_done && frame_ub) draw_decals(view, frame_ub);
+    if (!decals_done && frame_ub) draw_decals(view, frame_ub), draw_membranes(list, view, frame_ub);
     if (!sky_done && frame_ub) draw_sky(view, frame_ub);
     if (frame_ub) draw_weather(view, frame_ub);
     fp_viewport_reset();

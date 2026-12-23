@@ -7,6 +7,8 @@
 //   - bound weapons are seen: the bow by its material animation, sword and axe by their enchantment's model
 //   - a spell in a staff's hand sends the staff away, a staff the spell, and the other hand keeps what it has
 //   - a staff in the right hand and one in the left cast their enchantment from their own charge; an empty one does nothing
+//   - a scroll casts from either hand, is used up by it and takes no magicka
+//   - a spell or scroll for both hands fills both, and one button casts it
 //   - a blade in the left hand beside a staff strikes
 //   - how fast the player goes with the hands free, blocking, with the bow drawn and slowed by a drink (MOVT, SpeedMult), and
 //     how much slower a bandit comes on that an Ice Spike has struck
@@ -388,6 +390,99 @@ void ig_ranged(const std::string &data) {
     paces(at, hd);
     sprints(at, hd);
     breath(at, hd);
+
+    // ---- scrolls: each cast takes one and no magicka; the hand keeps the next one, after the last it is empty
+    ig_lower();
+    ig_stand(at, hd);
+    const u32 BOLT = 0x00096598u, OAK = 0x0009659Cu; // Scroll of Firebolt, Scroll of Oakflesh
+    for (int left = 0; left < 2; left++) {
+        const char *hand = left ? "left" : "right";
+        const u32 button = left ? OSK_BTN_L : OSK_BTN_R;
+        const auto held = [&] { OskInvEquipStats e; osk_inv_equip_stats(&e); return left ? e.offhand_scroll : e.scroll; };
+        ready(false);
+        osk_inv_equip_hand(STAFF, 0, 0), osk_inv_equip_hand(STAFF, 1, 0);
+        osk_inv_add(inv, BOLT, 2, 0);
+        app_magic_hold(FLAMES, left ? 0 : 1, 1);
+        osk_inv_equip_hand(BOLT, left, 1);
+        ig_idle(10);
+        IG_CHECK(held() == BOLT && !app_magic_held(left ? 0 : 1), "a scroll in the %s hand sends the spell away", hand);
+        ig_stand(at, hd);
+        const u32 b = target(hd, 350.f, 500.f);
+        IG_CHECK(b != 0, "a bandit for the scroll in the %s hand", hand);
+        if (!b) continue;
+        ready(true);
+        aim_at(b, 30);
+        for (int k = 1; k >= 0; k--) {
+            ig_console("player.restoreav magicka 1000");
+            ig_idle(5);
+            const f32 h0 = ig_health(b), m0 = osk_app_combat_info()->av[1];
+            hold_at(b, button, 45);
+            IG_CHECK(ig_until(60, [&] { return osk_inv_count(inv, BOLT) == k; }), "a cast takes one scroll: %d left", (int)osk_inv_count(inv, BOLT));
+            IG_CHECK(ig_until(90, [&] { return ig_health(b) < h0 - 5.f; }), "the firebolt from the %s hand hurts the bandit (%.0f -> %.0f)", hand, (double)h0, (double)ig_health(b));
+            IG_CHECK(osk_app_combat_info()->av[1] > m0 - 0.5f, "it takes no magicka (%.0f -> %.0f)", (double)m0, (double)osk_app_combat_info()->av[1]);
+            ig_idle(30);
+            IG_CHECK(held() == (k ? BOLT : 0u), "the %s hand holds %s", hand, k ? "the next one" : "none");
+            IG_CHECK(app_magic_held(left ? 0 : 1) == (k ? 0u : FLAMES), "%s", k ? "not yet its spell from before" : "but its spell from before again");
+        }
+        const f32 h1 = ig_health(b);
+        ig_idle(30);
+        IG_CHECK(ig_health(b) >= h1 - 1.f, "after the last one nothing is cast");
+        app_magic_hold(0, left ? 0 : 1, 0);
+        out_of_the_way(b);
+    }
+    { // the same two in both hands: the one that casts is empty then; what it does stays on the caster
+        ready(false);
+        osk_inv_add(inv, OAK, 2, 0);
+        osk_inv_equip_hand(OAK, 0, 1), osk_inv_equip_hand(OAK, 1, 1);
+        ready(true);
+        ig_hold(OSK_BTN_R, 60);
+        ig_idle(40);
+        OskInvEquipStats e;
+        osk_inv_equip_stats(&e);
+        IG_CHECK(osk_inv_count(inv, OAK) == 1 && !e.scroll && e.offhand_scroll == OAK, "of two in both hands the right one is used (%d left, right %08X, left %08X)",
+                 (int)osk_inv_count(inv, OAK), (unsigned)e.scroll, (unsigned)e.offhand_scroll);
+        IG_CHECK(app_magic_actor_has_spell(0x14u, OAK), "Oakflesh from the scroll is on the player");
+        ready(false);
+        osk_inv_equip_hand(OAK, 1, 0);
+        ig_console("player.dispelallspells");
+    }
+    { // a spell for both hands (Dragonhide): it fills both, either button charges it alone, letting go too early casts nothing
+        const u32 HIDE = 0x000CDB70u, HIDES = 0x000E0CD6u;
+        const auto hold_for = [&](u32 b, int n) { ig_hold(b, n), ig_step(OskInput{}), ig_idle(30); };
+        ready(false);
+        ig_console("player.setav magicka 3000");
+        ig_console("player.restoreav magicka 3000");
+        ig_console("player.addspell CDB70");
+        app_magic_hold(FLAMES, 0, 1);
+        app_magic_hold(HIDE, 1, 1);
+        IG_CHECK(app_magic_held(0) == HIDE && app_magic_held(1) == HIDE, "a spell for both hands is in both");
+        ready(true);
+        ig_idle(20);
+        hold_for(OSK_BTN_L, 60);
+        IG_CHECK(!app_magic_actor_has_spell(0x14u, HIDE), "let go after 2 of its 3 seconds: nothing");
+        const f32 m0 = osk_app_combat_info()->av[1];
+        const u32 n = app_magic_state()->st.casts;
+        hold_for(OSK_BTN_L, 100);
+        IG_CHECK(app_magic_actor_has_spell(0x14u, HIDE) && app_magic_state()->st.casts == n + 1, "the left button alone casts it, once");
+        const f32 took = m0 - osk_app_combat_info()->av[1], want = osk_magic_spell_cost(app_magic_state(), app_magic_state()->hand[0].spell, 15.f);
+        IG_CHECK(took > 0.7f * want && took < 1.05f * want, "for its own cost, not a dual cast's: %.0f (%.0f)", (double)took, (double)want);
+        app_magic_hold(FLAMES, 0, 1);
+        IG_CHECK(app_magic_held(0) == FLAMES && !app_magic_held(1), "another spell in one hand sends it from both");
+        osk_inv_add(inv, HIDES, 2, 0);
+        osk_inv_equip_hand(HIDES, 0, 1);
+        ig_idle(10);
+        OskInvEquipStats e;
+        osk_inv_equip_stats(&e);
+        IG_CHECK(e.scroll == HIDES && e.offhand_scroll == HIDES && !app_magic_held(0), "its scroll is in both hands too");
+        for (int k = 1; k >= 0; k--) {
+            hold_for(OSK_BTN_R, 100);
+            osk_inv_equip_stats(&e);
+            IG_CHECK(osk_inv_count(inv, HIDES) == k && e.scroll == (k ? HIDES : 0u) && e.offhand_scroll == e.scroll, "a cast takes one: %d left", (int)osk_inv_count(inv, HIDES));
+        }
+        ig_idle(30);
+        IG_CHECK(app_magic_held(0) == FLAMES && !app_magic_held(1), "after the last one the left hand has its spell from before again");
+        ig_console("player.dispelallspells");
+    }
     ig_budget("bows and staffs");
     ig_shutdown();
 }

@@ -1,0 +1,37 @@
+/* inc_membrane_vert.cg - an effect shader's layer over a body (EFSH; engine/fx/body_fx.h): the body's own triangles once more,
+ * from the same camera-relative bones. Not a program. Pairs with membrane*_f.
+ * Material block: UV fill texture's scale and offset; EXTRA0 the body's own (for its cut-out edges); EXTRA1.xy a projected
+ * fill texture runs up the body instead: v = height x + y (OSK_EFSH_F_PROJECT_UVS). */
+#include "inc_common.cg"
+
+void main(float4 aPos, float3 aNormal, float2 aUV,
+#ifdef OSK_SKIN
+          float4 aBones, float4 aWeights,
+#else
+          uniform float4 uModel[3],
+#endif
+          out float4 oPos : POSITION,
+          out float4 vUV : TEXCOORD0,
+          out half3 vNormal : TEXCOORD1,
+          out half4 vFog : TEXCOORD2,
+          out float3 vPos : TEXCOORD3)
+{
+    float4 p = aPos * uMat[OSK_M_POS_SCALE] + uMat[OSK_M_POS_BIAS];
+#ifdef OSK_SKIN
+    float4 r0, r1, r2;
+    osk_skin_rows(aBones, aWeights, r0, r1, r2);
+    float3 wp = float3(dot(r0, p), dot(r1, p), dot(r2, p));
+    float3 n = float3(dot(r0.xyz, aNormal), dot(r1.xyz, aNormal), dot(r2.xyz, aNormal));
+#else
+    float3 wp = float3(dot(uModel[0], p), dot(uModel[1], p), dot(uModel[2], p));
+    float3 n = osk_world_dir(aNormal, uModel);
+#endif
+    float4 cpos = osk_clip(wp);
+    oPos = osk_clip(wp * 0.998); /* a little nearer, on the same pixel: the body's own program rounds otherwise */
+    float4 e1 = uMat[OSK_M_EXTRA1];
+    vUV = float4(aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw, aUV * uMat[OSK_M_EXTRA0].xy + uMat[OSK_M_EXTRA0].zw);
+    vUV.y += wp.z * e1.x + e1.y;
+    vNormal = (half3)normalize(n);
+    vFog = osk_fog(cpos);
+    vPos = wp;
+}

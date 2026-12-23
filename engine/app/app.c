@@ -73,6 +73,7 @@
 #include "game/stats.h"
 #include "game/stealth.h"
 #include "grass/grass.h"
+#include "fx/body_fx.h"
 #include "fx/particles.h"
 #include "fx/ptc_budget.h"
 #ifdef __vita__
@@ -2358,6 +2359,7 @@ static void menu_particles_init(void) {
 }
 
 static void particles_init_from_pak(void) {
+    osk_art_cast_init();
     OskPak *pak = NULL;
     const OskPakEntry *e = osk_assets_find(osk_path_key(OSK_PSYS_KEY_PATH), &pak);
     if (!e) { OSK_LOGI("app: no particles.osk, NIF particle systems off"); return; }
@@ -2959,9 +2961,10 @@ static struct {
     u8 cap_dragon[64];   /* T-CHARS4: capsule i is a dragon (wider engage range) */
     u32 breath_hits;
     u8 swing_hit[64];
-    u32 swing_ref[64], swing_n;
+    u32 swing_ref[64], swing_n, swing_blow;
     f32 hilt_prev[3], tip_prev[3];
     int blade_prev, window_open, swing_power;
+    u32 weapon_shader[2]; /* EFSH over the weapon in the right hand, the left one: its enchantment's (0 = none) */
     u32 staff_ench;      /* T-QUEST8: enchantment of the staff in hand (ENCH, 0 = no staff) */
     u32 arc_tests;
     u32 kills, npc_hits;
@@ -3510,16 +3513,29 @@ static void scene_switches(OskAppFrame *F) {
     }
 }
 static f32 qcb_perk_entry(void *user, u32 actor, int entry, u32 target, f32 value);
+#include "app/app_worn.inc.h"
 /* How actors look by what they are: a ghost's or a conjured creature's abilities make it see-through and put a film of light
  * over it. Looked up once per actor, when it is first there; what scripts do to it later comes with OSK_QDO_ALPHA. */
-static struct { u32 ref[128]; u32 n, at; f32 player; } s_looks = {.player = 1.f};
+static struct { u32 ref[128], shader[128], weapon[128]; u32 n, at; f32 player; } s_looks = {.player = 1.f};
 static void looks_forget(u32 ref) {
     for (u32 i = 0; i < s_looks.n; i++) if (s_looks.ref[i] == ref) s_looks.ref[i] = 0;
 }
 static void looks_reset(void) {
     memset(&s_looks, 0, sizeof s_looks);
     s_looks.player = 1.f;
+    worn_reset();
     osk_actors_clear_looks();
+}
+/* A solid body wears its shader; a see-through one is dithered, with the shader's colour in it. */
+static void looks_wear(OskQuestSys *qs, u32 ref, u32 shader) {
+    const f32 al = (ref & 0xFFFF0000u) != SUMMON_REF_BASE ? osk_quest_actor_alpha(qs, ref) : 1.f;
+    u8 glow[3] = {0, 0, 0};
+    if (al >= 0.995f) worn_want(ref, shader, OSK_LAYER_BODY, 0.5f);
+    else {
+        const OskRecEfsh *e = osk_rec_efsh(shader);
+        for (int c = 0; e && c < 3; c++) glow[c] = e->d.edge_color[c] > e->d.fill_color[c] ? e->d.edge_color[c] : e->d.fill_color[c];
+    }
+    osk_actors_set_glow(ref, glow);
 }
 static void looks_tick(void) {
     OskQuestSys *qs = osk_quest_app_sys();
@@ -3529,22 +3545,28 @@ static void looks_tick(void) {
     for (u32 i = 0, done = 0; i < n && done < 4; i++) {
         u32 k = 0;
         while (k < s_looks.n && s_looks.ref[k] != as[i].ref_id) k++;
-        if (k < s_looks.n) continue;
+        if (k < s_looks.n) {
+            if (s_looks.shader[k]) looks_wear(qs, as[i].ref_id, s_looks.shader[k]);
+            if (s_looks.weapon[k]) worn_want(as[i].ref_id, s_looks.weapon[k], OSK_LAYER_WEAPON, 0.5f);
+            continue;
+        }
         done++;
-        if (s_looks.n < OSK_ARRAY_COUNT(s_looks.ref)) s_looks.ref[s_looks.n++] = as[i].ref_id;
-        else s_looks.ref[s_looks.at++ % OSK_ARRAY_COUNT(s_looks.ref)] = as[i].ref_id;
+        k = s_looks.n < OSK_ARRAY_COUNT(s_looks.ref) ? s_looks.n++ : s_looks.at++ % OSK_ARRAY_COUNT(s_looks.ref);
+        s_looks.ref[k] = as[i].ref_id, s_looks.shader[k] = 0, s_looks.weapon[k] = 0;
+        u32 held = 0;
+        const u32 *hf = osk_actors_held(as[i].ref_id, as[i].npc_id, &held);
+        for (u32 h = 0; hf && h < held && !s_looks.weapon[k]; h++) { /* an enchanted weapon shines */
+            OskItemInfo w;
+            if (osk_items_get(hf[4 * h + 3], &w) && w.kind == OSK_ITEM_WEAPON && w.anim_type != 8) s_looks.weapon[k] = app_magic_enchant_shader(w.enchantment);
+        }
         if ((as[i].ref_id & 0xFFFF0000u) != SUMMON_REF_BASE) { /* (those numbers are used again by another session) */
             const f32 al = osk_quest_actor_alpha(qs, as[i].ref_id);
             if (al < 1.f) osk_actors_set_alpha(as[i].ref_id, al, 0.f);
         }
         const u32 sh = osk_quest_actor_visual_abilities(qs, as[i].ref_id, as[i].npc_id);
-        const OskRecEfsh *e = sh ? osk_rec_efsh(sh) : NULL;
-        if (!e) continue;
-        const u8 *ec = e->d.edge_color, *fc = e->d.fill_color;
-        u8 glow[3];
-        for (int c = 0; c < 3; c++) glow[c] = ec[c] > fc[c] ? ec[c] : fc[c];
-        osk_actors_set_glow(as[i].ref_id, glow);
-        OSK_LOGI("app: %08x (npc %08x) wears shader %08x (%u %u %u)", (unsigned)as[i].ref_id, (unsigned)as[i].npc_id, (unsigned)sh, glow[0], glow[1], glow[2]);
+        if (!sh || !osk_rec_efsh(sh)) continue;
+        s_looks.shader[k] = sh;
+        looks_wear(qs, as[i].ref_id, sh);
     }
 }
 static void summon_drop(AppSummon *m) { /* out of the world. The actor goes some frames later: until then it is still the player's */
@@ -4543,6 +4565,12 @@ static void cb_apply_skills(void) {
     CB.pc.perk_cushioned = (u8)osk_app_has_perk(OSK_PERK_CUSHIONED);
     CB.pc.perk_power_stance = (u8)((CB.weapon_skill_av == OSK_AV_ONE_HANDED && osk_app_has_perk(OSK_PERK_FIGHTING_STANCE)) ||
                                    (CB.weapon_skill_av == OSK_AV_TWO_HANDED && osk_app_has_perk(OSK_PERK_CHAMP_STANCE)));
+    { /* what both hands hold: fists strike with each button; the perks for attacks out of a sprint are the weapon's */
+        const int charge = osk_app_has_perk(OSK_PERK_CRIT_CHARGE), great = osk_app_has_perk(OSK_PERK_GREAT_CRIT_CHARGE);
+        CB.pc.fists = !es.weapon && !es.offhand_weapon && !es.shield && !es.torch && !es.scroll && !es.offhand_scroll && !app_magic_hand_spell(0) && !app_magic_hand_spell(1);
+        CB.pc.perk_charge = (u8)(CB.weapon_skill_av == OSK_AV_ONE_HANDED ? charge : CB.weapon_skill_av == OSK_AV_TWO_HANDED ? great : 0);
+        CB.pc.perk_charge_left = (u8)(CB.pc.dual_wield && charge);
+    }
     CB.pc.perk_dual_flurry = (u8)(osk_app_has_perk(OSK_PERK_DUAL_FLURRY_2) ? 2 : osk_app_has_perk(OSK_PERK_DUAL_FLURRY_1) ? 1 : 0);
     CB.pc.perk_dual_savagery = (u8)osk_app_has_perk(OSK_PERK_DUAL_SAVAGERY);
     CB.pc.wearing_heavy_armor = aco.full_heavy;
@@ -4948,7 +4976,8 @@ static void cb_player_event(void *user, const OskAnimEvent *ev, const char *e) {
     const char *snd = e ? event_sound(e) : NULL;
     if (snd) cb_named_sound(snd, NULL);
     else if (e && (!strcmp(e, "weaponSwing") || !strcmp(e, "weaponLeftSwing"))) {
-        const OskCsndWeapon *w = CB.weapon_form ? osk_strike_weapon(osk_item_base(CB.weapon_form)) : NULL;
+        const u32 form = (CB.pc.dual_wield && CB.pc.offhand_swing && !CB.pc.dual_power) || (CB.pc.dual_wield && e[6] == 'L') ? CB.offhand_form : CB.weapon_form;
+        const OskCsndWeapon *w = form ? osk_strike_weapon(osk_item_base(form)) : NULL;
         if (w) osk_strike_play(w->swing, NULL, 1.f);
     }
 }
@@ -5829,7 +5858,7 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
         const f32 bonus = app_player_av_bonus(OSK_AV_BOW_STAGGER_BONUS);
         h.stagger = fmaxf(h.stagger, osk_combat_stagger(0.f, 0.f, mass, 0, bonus, &CB.gmst)); /* (h: a bolt's own) */
     } else /* only power attacks move anybody (ATKD: 1.0, with bare hands 0.5) */
-        h.stagger = osk_combat_stagger(h.unarmed ? 1.f : offhand ? CB.offhand_stagger : CB.weapon_stagger, !power ? 0.f : h.unarmed ? 0.5f : 1.f, mass, 0, 0.f, &CB.gmst);
+        h.stagger = osk_combat_stagger(h.unarmed ? 1.f : offhand ? CB.offhand_stagger : CB.weapon_stagger, !power || (CB.pc.fists && CB.pc.dual_power) ? 0.f : h.unarmed ? 0.5f : 1.f, mass, 0, 0.f, &CB.gmst);
     s_blow_kind = !power || CB.by_arrow ? 0u : h.kind == OSK_HIT_BASH ? KW_BASH_POWER : app_attack_kind(osk_pcombat_power_mode(&CB.pc));
     osk_cperk_prepare_hit(&blow, &h, &d, &CB.gmst);
     d.armor_rating = osk_cperk_armor_rating(blow.target, 0, d.armor_rating); /* (Custom Fit: nobody says which piece) */
@@ -6080,8 +6109,8 @@ static void cb_apply_hits(const u8 *hit, int power) {
         if (dup) continue;
         if (CB.swing_n < 64) CB.swing_ref[CB.swing_n++] = ref;
         if (cb_blow_stops(&CB.caps[i], osk_item_base(CB.weapon_form), power ? OSK_QHIT_POWER : 0u)) continue;
-        if (CB.pc.dual_power && CB.pc.dual_wield && CB.offhand_form) {
-            /* Dual-wield power attack strikes with both main-hand and offhand weapons. */
+        if (CB.pc.both && CB.pc.dual_wield && CB.offhand_form) {
+            /* both weapons in the same moment (a flurry's blows are one hand's each: osk_pcombat_swing_done) */
             const u8 prev_off = CB.pc.offhand_swing;
             CB.pc.offhand_swing = 0;
             n += (u32)cb_player_strikes(i, CB.pc.weapon, power);
@@ -6921,6 +6950,10 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     F->fp_count = 0;
     {
         const u32 n0 = F->draws.count;
+        for (int k = 0; k < OSK_LAYER_KINDS; k++) {
+            const OskMembrane *l[4];
+            osk_body_set_layers(k, l, s_worn.live ? worn_looks(0x14u, k, A.player.pos[2], 128.f, l, 4) : 0);
+        }
         osk_body_set_arrows(CB.ammo_form ? (u32)osk_inv_count(osk_inv_player(), CB.ammo_form) : 0);
         if (!((s_hide_fp_geometry || watch_free()) && A.camera.mode == OSK_CAMERA_FIRST)) osk_body_build_draws(&F->view, &F->draws);
         if (A.camera.mode == OSK_CAMERA_FIRST && F->draws.count > n0) {
@@ -6978,7 +7011,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     int blade = osk_body_blade(hilt, tip) && !bf.first_person;
     if (open) {
         if (!CB.window_open) {
-            CB.swing_n = 0, CB.swing_power = power;
+            CB.swing_n = 0, CB.swing_power = power, CB.swing_blow = CB.pc.blow_i;
             if (bf.first_person) {
                 /* Immediate 3D pitch-aware 1st-person hit registration (eliminates +120 ms window-close latency). */
                 u8 hit[64] = {0};
@@ -7009,7 +7042,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
                               cb_swing_damage(CB.swing_power));
         osk_pcombat_swing_done(&CB.pc, 0);
         CB.arc_tests++;
-    }
+    } else if (CB.window_open && CB.swing_blow == CB.pc.blow_i && !CB.pc.hit_resolved) osk_pcombat_swing_done(&CB.pc, 0); /* (something else took it) */
     CB.window_open = open;
     memcpy(CB.hilt_prev, hilt, sizeof hilt);
     memcpy(CB.tip_prev, tip, sizeof tip);
@@ -10423,7 +10456,7 @@ static void script_unequip(u32 slot_bits) { /* ~0: all there is, weapons too */
     }
     if (es.shield && (slot_bits & (1u << 9))) osk_inv_equip(es.shield, 0);
     if (slot_bits != ~0u) return;
-    const u32 rest[] = {es.weapon, es.offhand_weapon, es.ammo, es.torch, es.scroll};
+    const u32 rest[] = {es.weapon, es.offhand_weapon, es.ammo, es.torch, es.scroll, es.offhand_scroll};
     for (u32 i = 0; i < OSK_ARRAY_COUNT(rest); i++) if (rest[i]) osk_inv_equip(rest[i], 0);
     for (int h = OSK_APP_HAND_LEFT; h <= OSK_APP_HAND_VOICE; h++) app_magic_hold(0, h, 0);
 }
@@ -11554,16 +11587,19 @@ static void items_body_equipment(const OskInvEquipStats *es) {
                                   female ? ITEMS_CA "1stpersonfemalehands_1.nif" : NULL, ITEMS_CA "1stpersonmalehands_1.nif");
     be.meshes_1st[be.count_1st++] = kh;
     OskItemInfo w, sh;
+    CB.weapon_shader[0] = CB.weapon_shader[1] = 0;
     if (es->weapon && osk_items_get(es->weapon, &w) && items_mesh_exists(w.model_key)) {
         be.weapon_key = w.model_key;
         const u64 art = app_magic_enchant_art(w.enchantment);
         if (items_mesh_exists(art)) be.weapon_art = art;
+        if (es->weapon_anim != 8) CB.weapon_shader[0] = app_magic_enchant_shader(w.enchantment);
     } else if (es->weapon == 0x00012EB7u) be.weapon_key = osk_path_key("meshes/weapons/iron/longsword.nif");
     be.weapon_anim = es->weapon ? es->weapon_anim : 0;
     if (es->offhand_weapon && osk_items_get(es->offhand_weapon, &w) && items_mesh_exists(w.model_key)) {
         be.offhand_key = w.model_key;
         const u64 art = app_magic_enchant_art(w.enchantment);
         if (items_mesh_exists(art)) be.offhand_art = art;
+        if (es->offhand_anim != 8) CB.weapon_shader[1] = app_magic_enchant_shader(w.enchantment);
     }
     be.offhand_anim = es->offhand_weapon ? es->offhand_anim : 0;
     if (es->weapon_anim == 7 && es->ammo) {
@@ -11631,7 +11667,8 @@ static void items_taken_off(const OskInvEquipStats *es, int quiet) {
  * a greatsword and Sparks at once, saved or not). */
 static void items_hands_taken(const OskInvEquipStats *es, int quiet) {
     static u32 was[2];
-    const u32 now[2] = {es->offhand_weapon ? es->offhand_weapon : es->shield ? es->shield : es->torch, es->weapon};
+    const u32 now[2] = {es->offhand_weapon ? es->offhand_weapon : es->shield ? es->shield : es->torch ? es->torch : es->offhand_scroll,
+                        es->weapon ? es->weapon : es->scroll};
     const int both = osk_inv_two_handed(es->weapon);
     for (int h = 0; h < 2; h++) {
         if (both ? quiet || now[1] != was[1] : !quiet && now[h] && now[h] != was[h]) app_magic_hand_taken(h);
@@ -11725,13 +11762,13 @@ static void items_apply_equipment(void) {
     }
     CB.weapon_anim = es.weapon ? es.weapon_anim : 0;
     CB.weapon_form = es.weapon, CB.shield_form = es.shield;
-    { /* a staff casts its enchantment from its charge (OnSpellCast as it does: the Staff of Magnus on the Eye, MG08) */
+    { /* a staff casts its enchantment from its charge, a scroll its spell once (OnSpellCast as it does: the Staff of Magnus on the Eye, MG08) */
         u32 left = 0;
         OskRecWeap ow;
         if (es.offhand_weapon && CB.weap.ok && osk_rec_lookup_row(&CB.weap, osk_item_base(es.offhand_weapon), &ow, sizeof ow) && ow.anim_type == 8)
             left = ow.enchantment;
-        app_magic_set_staff(1, CB.staff_ench ? es.weapon : 0u, CB.staff_ench);
-        app_magic_set_staff(0, left ? es.offhand_weapon : 0u, left);
+        app_magic_set_item(1, CB.staff_ench ? es.weapon : es.scroll, CB.staff_ench);
+        app_magic_set_item(0, left ? es.offhand_weapon : es.offhand_scroll, left);
     }
     /* Wire dual-wielding offhand weapon state into OskPlayerCombat. */
     es.dual_wield = es.offhand_weapon && es.offhand_anim != 8; /* a blade in the left hand strikes whatever the right one has (a staff is none: app_magic has it) */
@@ -11739,6 +11776,8 @@ static void items_apply_equipment(void) {
     CB.offhand_anim = es.dual_wield ? es.offhand_anim : 0u;
     CB.offhand_skill_av = es.dual_wield ? OSK_AV_ONE_HANDED : -1;
     pc->dual_wield = es.dual_wield;
+    pc->daggers = es.dual_wield && es.weapon && es.weapon_anim == 2 && es.offhand_anim == 2;
+    pc->thrust = es.dual_wield && (es.offhand_anim == 1 || es.offhand_anim == 2);
     if (pc->dual_wield) {
         f32 offhand_crit = -1.f;
         if (CB.weap.ok) {
@@ -15638,6 +15677,11 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         }
         osk_camera_free_move(&A.camera, in, dt);
     }
+    {
+        f32 rot[9], off[3];
+        const int head = A.camera.mode == OSK_CAMERA_FIRST && osk_body_head(rot, off);
+        osk_camera_set_head(&A.camera, head ? rot : NULL, off);
+    }
     osk_camera_frame_view(&A.camera, &F->view);
     watch_view(&F->view, dt);
     door_loading_check();
@@ -15785,6 +15829,10 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     F->draws.shadow_caster_count = 0;
     F->draws.shadow_caster_capacity = 0;
     F->draws.shadow_static_count = 0;
+    worn_step(dt);
+    F->draws.membrane_capacity = s_worn.live ? 128u : 0u;
+    F->draws.membranes = s_worn.live ? (OskMembraneItem *)osk_frame_alloc(sizeof(OskMembraneItem) * 128u, 16) : NULL;
+    F->draws.membrane_count = 0;
     F->draws.shadow_dynamic_near = (u8)(QG.riding != 0);
     F->draws.shadow_has_static = 0;
     shadow_view(&F->view);
@@ -15945,6 +15993,7 @@ void osk_app_shutdown(void) {
     ui_data_reset();
     osk_particles_menu_shutdown();
     osk_particles_shutdown(); /* T-PARTICLES: material meshes released before the residency manager */
+    osk_art_cast_shutdown();
     free(s_ptc_payload);
     s_ptc_payload = NULL;
     osk_world_shutdown(); /* fires UNLOADING for every cell: static collision released */
@@ -16682,6 +16731,7 @@ static int con_toggle_flag(void *u, const char *flag, int *out) {
 static int con_add_item(void *u, u32 ref, u32 form, s32 count) {
     (void)u;
     if (!con_is_player(ref)) return 0;
+    if (!form) return items_q_remove_all(NULL, OSK_FORM_PLAYER, 0, 1);
     if (count > 0) osk_inv_add(osk_inv_player(), form, count, 0);
     else if (count < 0) osk_inv_remove(osk_inv_player(), form, -count);
     return 1;

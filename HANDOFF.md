@@ -1731,3 +1731,20 @@ alpha, so strong blue came out grey. At a word wall's contrast part of that cont
   (gfx_luma.h); docs/env/LIGHTING.md.
 - Waterfalls and other palette animations are on the fast shader (gfx_matanim.h `osk_matanim_dim`): 18.95 instead of 22 ms there, same picture.
 - Not done: the horse with a rider in the water, people falling in with a splash.
+
+## 1.1: scrolls, spells for both hands (2026-12-23)
+
+- docs/magic/README.md. `app_magic_set_item(hand, item, ench)`: a staff (its ENCH) or a scroll (0) in a hand; `OskMagicSpell.staff` says who
+  pays (`OSK_MAGIC_BY_*`). Core: `start_both_hands`, `update_dual_hands` (`both_hands`). OskItemInfo.anim_type of a scroll: 1 = both hands.
+- player_moves.osk has the first-person `ritualspell_*` clips (player format 5, as the staffs' clips).
+- Scenario 13 plays all of it; seen on the real Vita (`*_scroll1`, `*_ritual1`).
+
+## 1.1: spells in the hand, as the game plays them (2026-12-23)
+
+- docs/magic/README.md, "Casting art". Data: meshes format 8, effects 8 (`convert_all.py` redoes both).
+- The squares in the healing spell were overlapping flat pieces of its ribbons and light cards tilted at the camera: both gone.
+- `OskDrawList.membranes` + shaders `membrane_*`: the layer an effect shader (EFSH) draws over a body, by the formula of the game's
+  own programs. engine/fx/body_fx.h is its timing (alpha, pulse, colours), engine/app/app_worn.inc.h who wears which: magic hits, scripts'
+  EffectShader.Play (actors only), abilities, and the enchantment of a weapon in the hand (player, people). Drawn 0.2 % nearer.
+- Not done: an effect shader's particles and holes (disintegrating bodies), shaders on objects, armour enchantments, see-through ghosts
+  (still dithered with the shader's colour). Compare: `~/.opensk/original/out/worn1`, `worn2`; Vita `*_worn1`, `*_worn2`.

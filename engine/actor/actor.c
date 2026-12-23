@@ -1,6 +1,8 @@
 /* engine/actor: see actor.h. Owner: Agent F3 (pool, skinning, animation jobs); Agent F4 (packages, schedules,
  * location tracking, locomotion speeds, turning, events, rigid attachments). */
 #include "actor/actor.h"
+
+#include <osk/records_parity.h>
 #include "actor/schedule.h"
 #include "actor/nav.h"
 #include "actor/ragdoll.h"
@@ -7436,6 +7438,11 @@ static int veil_begin(const Actor *a) { /* 0 = nothing of it is drawn */
     return 1;
 }
 
+static OskActorLayersFn s_layers;
+void osk_actors_set_layers(OskActorLayersFn fn) { s_layers = fn; }
+static const OskMembrane *s_emit_layer[OSK_LAYER_KINDS][4]; /* of the actor being drawn */
+static u32 s_emit_layers[OSK_LAYER_KINDS], s_emit_kind;
+
 static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, u32 d, const f32 *w, const f32 *bones,
                 const Actor *a, u8 sun_shade) {
     if (out->count >= out->capacity) return 0;
@@ -7462,6 +7469,8 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, u3
     it->lod = 0;
     it->world = w;
     it->bones = bones;
+    for (u32 k = 0; k < s_emit_layers[s_emit_kind] && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST); k++)
+        if (!(s_emit_layer[s_emit_kind][k]->flags & OSK_EFSH_F_SKIN_ONLY) || sub->shader == OSK_SHADER_SKIN) osk_membrane_push(out, it, s_emit_layer[s_emit_kind][k], 0);
     return 1;
 }
 
@@ -7542,6 +7551,8 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
             }
         }
         if (!veil_begin(a)) continue;
+        s_emit_kind = OSK_LAYER_BODY;
+        for (int k = 0; k < OSK_LAYER_KINDS; k++) s_emit_layers[k] = s_layers ? s_layers(a->ref_id, k, a->pos[2], body_h * a_scale, s_emit_layer[k], 4) : 0;
         f32 t = (a->dist - v->z_near) / range;
         t = t < 0 ? 0 : t > 1 ? 1 : t;
         u32 d = (u32)(t * 16777215.0f);
@@ -7637,6 +7648,7 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
             if (!g) continue;
             f32 *aw = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
             if (!aw) goto done;
+            s_emit_kind = a->arm_kind && (int)k == a->arm_att ? OSK_LAYER_WEAPON : OSK_LAYER_GEAR;
             const int drop_blade = a->arm_dropped && a->arm_kind && (int)k == a->arm_att;
             u32 bone = a->att_bone[k], scb = 0;
             if (!a->combat_dead && a->arm_out && a->arm_kind && (int)k == a->arm_att) {
@@ -7667,6 +7679,7 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
                 attach++;
             }
         }
+        s_emit_kind = OSK_LAYER_GEAR;
         for (u32 k = 0; k < a->prop_n && !skip_att; k++) {
             const OskResSubmeshInfo *subs = NULL;
             u32 n = 0;
@@ -7688,6 +7701,7 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
     }
 done:
     s_emit_fade = 0;
+    memset(s_emit_layers, 0, sizeof s_emit_layers);
     s_shadow_n = 0;
     for (u32 k = 0; k < cast_n; k++)
         s_shadow_n += osk_shadow_rig_caps(&G.sets[cast[k].a->set].shadow, &G.sets[cast[k].a->set].skel, (const f32(*)[12])cast[k].a->model,
@@ -9298,14 +9312,19 @@ void osk_actors_set_combat_vitals(u32 ref, f32 health, f32 mp, f32 mp_max, u32 p
     a->potions = (u8)(potions > 255u ? 255u : potions);
 }
 int osk_actors_hand_pos(u32 ref, int hand, f32 out[3]) {
+    f32 m[12];
+    if (!out || !osk_actors_hand_xform(ref, hand, m)) return 0;
+    out[0] = m[3], out[1] = m[7], out[2] = m[11];
+    return 1;
+}
+int osk_actors_hand_xform(u32 ref, int hand, f32 out[12]) {
     const Actor *a = find_actor(ref);
     if (!a || !out || !a->model || !a->model_valid) return 0;
     const s16 b = G.sets[a->set].mag_bone[hand ? 1 : 0];
     if (b < 0) return 0;
-    f32 w[12], m[12];
+    f32 w[12];
     actor_world(a, w);
-    mat34_mul(w, a->model[b], m);
-    out[0] = m[3], out[1] = m[7], out[2] = m[11];
+    mat34_mul(w, a->model[b], out);
     return 1;
 }
 int osk_actors_casting(u32 ref, OskActorCast *o) {

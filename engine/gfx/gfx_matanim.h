@@ -35,7 +35,7 @@ static inline const OskMatAnimTable *osk_matanim_table(const OskMeshHeader *h, u
     const OskMatAnimMaterial *m = (const OskMatAnimMaterial *)(t + 1);
     const OskMatAnimTrack *tr = (const OskMatAnimTrack *)(m + t->material_count);
     for (u32 i = 0; i < t->material_count; i++)
-        if (m[i].material >= h->material_count || !m[i].track_count || m[i].track_count > OSK_MATANIM_MAX_TRACKS ||
+        if (m[i].material >= h->material_count || !m[i].track_count || m[i].track_count > OSK_MATANIM_MAX_STATE_TRACKS ||
             (u32)m[i].track_first + m[i].track_count > t->track_count)
             return NULL;
     for (u32 i = 0; i < t->track_count; i++)
@@ -207,15 +207,25 @@ static inline void osk_matanim_patch(f32 (*blk)[4], const OskMaterial *m, const 
     }
 }
 
+/* The state a mesh with tracks of several is in goes along in the low four bits of its clock (osk/castart.h: 1..15). */
+static inline u32 osk_matanim_state_bits(f32 seconds, u32 state) {
+    u32 b;
+    memcpy(&b, &seconds, sizeof b);
+    return (b & ~15u) | (state & 15u);
+}
+/* Whether track t counts in `state` (0: nobody said, the idle one). */
+static inline int osk_matanim_in(const OskMatAnimTrack *t, u32 state) { return !t->state || t->state == (state ? state : 2u); }
+
 /* Evaluates `n` tracks (keys indexed by track.key_first into `keys`) at `clock` seconds and patches `blk` (a copy of the
  * material's rest block). */
 static inline void osk_matanim_eval(f32 (*blk)[4], const OskMaterial *m, const OskMatAnimTrack *tracks, u32 n,
-                                    const OskMatAnimKey *keys, f32 clock) {
+                                    const OskMatAnimKey *keys, f32 clock, u32 state) {
     OskMatAnimState s;
     osk_matanim_state_init(&s, m);
     for (u32 i = 0; i < n; i++) {
         f32 v[3];
         const OskMatAnimTrack *t = &tracks[i];
+        if (!osk_matanim_in(t, state)) continue;
         osk_matanim_value(t, keys + t->key_first, osk_matanim_time(t, clock), v);
         osk_matanim_set(&s, t, v);
     }

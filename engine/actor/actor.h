@@ -466,6 +466,7 @@ void osk_actors_set_magic_active(u32 ref_id, u32 kinds);
 /* World position of an actor's magic node (hand: 0 left, 1 right; "NPC L/R MagicNode", else the hand), from its last
  * pose. Returns 0 when it is not loaded or has no pose yet. */
 int osk_actors_hand_pos(u32 ref_id, int hand, f32 out[3]);
+int osk_actors_hand_xform(u32 ref_id, int hand, f32 out[12]); /* the node itself (3x4, row-major) */
 /* A spellcaster's stand-off: within `far` of its target (the far edge of its spell's optimal range) it stops closing in
  * and casts from there; nearer than `near` (the near edge) it walks away again until it is out there or cannot go on,
  * and fights from where it is then. 0: none (it closes to its reach). */
@@ -809,6 +810,10 @@ void osk_actors_set_glow(u32 ref_id, const u8 rgb[3]);
 void osk_actors_set_presence(u32 ref_id, f32 to, f32 fade_s);
 f32 osk_actors_opacity(u32 ref_id, u8 glow[3]);
 void osk_actors_clear_looks(void);
+/* The effect shaders somebody wears (common/draw.h OskMembrane): asked as he is drawn, for each kind of thing (OSK_LAYER_*).
+ * feet, height: of the body. NULL = nobody wears any. */
+typedef u32 (*OskActorLayersFn)(u32 ref_id, int kind, f32 feet, f32 height, const OskMembrane **out, u32 cap);
+void osk_actors_set_layers(OskActorLayersFn fn);
 /* Convenience: feet position (+ heading, may be NULL) of a loaded or scheduled actor. Returns 0 if unknown. */
 int osk_actors_position(u32 ref_id, f32 pos[3], f32 *heading);
 /* 1 when the ref was killed (osk_actors_command DIE), loaded or not. */

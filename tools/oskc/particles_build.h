@@ -23,6 +23,8 @@ struct PsysEmitterOut {
     struct Clip {
         OskPsysClip c{};                      // emitter / key_first filled by the writer
         std::vector<std::array<f32, 2>> keys; // alpha, then rate
+        struct Drive { u8 what; std::vector<std::array<f32, 2>> keys; };
+        std::vector<Drive> drives;            // OskPsysDrive
     };
     std::vector<Clip> clips;
     std::vector<std::string> notes;           // dropped features (report)

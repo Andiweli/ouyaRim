@@ -2497,7 +2497,7 @@ static int emit_mesh_ready(OskDrawList *out, OskResMesh m, OskGpuMesh g, const O
             if (!bb) bb = osk_res_mesh_billboards(m, &nbb);
             f32 *bw = subs[i].billboard <= nbb ? (f32 *)osk_frame_alloc(12 * sizeof(f32), 16) : NULL;
             if (bw) {
-                osk_billboard_world(bw, world, &bb[subs[i].billboard - 1], v->cam_pos, v->view + 4);
+                osk_billboard_world(bw, world, &bb[subs[i].billboard - 1], v->cam_pos, v->view);
                 wi = bw;
                 W.stats.billboards++;
             }

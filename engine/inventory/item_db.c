@@ -283,9 +283,11 @@ static int load_info(u32 form, OskItemInfo *o) {
             return 1;
         }
     }
-    if (inv_tab_has(T_SCRL, form) && osk_rec_lookup_row(&D.t[T_SCRL], form, &u.m, sizeof u.m)) {
-        fill_common(o, &u.m);
+    OskRecScrl scrl;
+    if (inv_tab_has(T_SCRL, form) && osk_rec_lookup_row(&D.t[T_SCRL], form, &scrl, sizeof scrl)) {
+        fill_common(o, &scrl.item);
         o->fourcc = fcc("SCRL"), o->kind = OSK_ITEM_SCROLL;
+        o->anim_type = scrl.equip_type == OSK_EQUP_BOTH_HANDS;
         return 1;
     }
     D.st.row_reads--;

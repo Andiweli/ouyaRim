@@ -14,7 +14,7 @@
 #include "bsa.h"
 #include "cell_build.h"
 #include "esm_reader.h"
-#include "nif.h"
+#include "nif_chain.h"
 #include "particles_build.h"
 #include "placed_models.h"
 #include "util.h"
@@ -65,6 +65,7 @@ int main(int argc, char **argv) {
     bool keep_event_fx = false;
     std::string menu_list; // only these models, for the menus (menu_particles.osk)
     std::vector<std::string> extra_meshes;
+    std::string shader_out; // --shader-textures LIST: the textures of every effect shader (EFSH), for osk-tex
     std::string magic_out; // --magic-art LIST: every magic effect's art models (issue #4), written to LIST for osk-mesh
     std::string placed_out, placed_pak; // --placed LIST PAK: what scripts place: its models, and the table of them (placed_models.h)
     std::set<std::string> magic_art; // ... the ones that came from it (many are meshes only: no warning)
@@ -78,12 +79,13 @@ int main(int argc, char **argv) {
         else if (a == "--menu" && i + 1 < argc) menu_list = argv[++i];
         else if (a == "--keep-event-fx") keep_event_fx = true;
         else if (a == "--magic-art" && i + 1 < argc) magic_out = argv[++i];
+        else if (a == "--shader-textures" && i + 1 < argc) shader_out = argv[++i];
         else if (a == "--placed" && i + 2 < argc) placed_out = argv[++i], placed_pak = argv[++i];
         else {
             std::fprintf(stderr,
                          "usage: osk-particles --data <Skyrim Data dir> [--out particles.osk] [--plugins a,b] [--mesh m.nif]...\n"
                          "                     [--only-meshes list.txt] [--keep-event-fx] [--menu list.txt]\n"
-                         "                     [--magic-art models_out.txt] [--placed models_out.txt table_out.osk]\n");
+                         "                     [--magic-art models_out.txt] [--shader-textures out.txt] [--placed models_out.txt table_out.osk]\n");
             return a == "-h" || a == "--help" ? 0 : 2;
         }
     }
@@ -172,6 +174,7 @@ int main(int argc, char **argv) {
                          p.nif.value_nodes.size(), p.err.c_str());
             for (auto &kv : p.nif.stats.unhandled) std::fprintf(stderr, "[dbg]   unhandled %s %u\n", kv.first.c_str(), kv.second);
         }
+        if (p.ok) seq::psys_places(bytes, p.nif);
         if (p.ok) {  // only keep what we need
             p.nif.geoms.clear();
             p.nif.blocks = NifBlockTable();
@@ -332,6 +335,22 @@ int main(int argc, char **argv) {
         std::fclose(f);
         std::printf("osk-particles: %zu magic effect models -> %s\n", art.size(), magic_out.c_str());
     }
+    if (!shader_out.empty()) {
+        std::set<std::string> tex;
+        for (const auto &r : lo.records()) {
+            if (r.type != tag("EFSH") || lo.winner(r.form_id) != &r || r.deleted()) continue;
+            esm::RecordData d;
+            if (!lo.read(r, d)) continue;
+            for (const u32 sub : {tag("ICON"), tag("ICO2"), tag("NAM7"), tag("NAM8"), tag("NAM9")}) {
+                const std::string t = d.zstring(sub);
+                if (!t.empty()) tex.insert(esm::normalize_asset_path(t, "textures/"));
+            }
+        }
+        std::string list;
+        for (const std::string &t : tex) list += t + "\n";
+        write_text(shader_out, list);
+        std::printf("osk-particles: %zu textures of effect shaders -> %s\n", tex.size(), shader_out.c_str());
+    }
     if (!placed_out.empty()) {
         const PlacedModels pm = placed_models(lo);
         std::string list;
@@ -373,6 +392,7 @@ int main(int argc, char **argv) {
     std::vector<std::array<u16, 4>> uvs;
     std::vector<OskPsysForce> forces;
     std::vector<OskPsysClip> clips;
+    std::vector<OskPsysDrive> drives;
     std::vector<std::array<f32, 2>> clip_keys;
     std::set<std::string> textures;
     std::map<std::string, u32> set_index_of;
@@ -417,6 +437,15 @@ int main(int argc, char **argv) {
                 c.key_first = (u32)clip_keys.size();
                 clip_keys.insert(clip_keys.end(), x.keys.begin(), x.keys.end());
                 clips.push_back(c);
+                for (const auto &v : x.drives) {
+                    OskPsysDrive w{};
+                    w.emitter = c.emitter, w.name = c.name, w.key_first = (u32)clip_keys.size(), w.key_count = (u8)v.keys.size(), w.what = v.what;
+                    clip_keys.insert(clip_keys.end(), v.keys.begin(), v.keys.end());
+                    drives.push_back(w);
+                    cell::appendf(dump, "      drives %u in %08x:", w.what, w.name);
+                    for (const auto &k : v.keys) cell::appendf(dump, " %.2f:%.3g", k[0], k[1]);
+                    dump += "\n";
+                }
                 cell::appendf(dump, "      clip %08x %.2f..%.2f cycle %u, alpha", c.name, c.start, c.stop, c.cycle);
                 for (size_t k = 0; k < x.keys.size(); k++) cell::appendf(dump, "%s %.2f:%.3g", k == c.alpha_count ? " rate" : "", x.keys[k][0], x.keys[k][1]);
                 dump += "\n";
@@ -460,6 +489,8 @@ int main(int argc, char **argv) {
     put(forces.data(), forces.size() * sizeof(OskPsysForce), more.force_offset);
     more.clip_count = (u32)clips.size();
     put(clips.data(), clips.size() * sizeof(OskPsysClip), more.clip_offset);
+    more.drive_count = (u32)drives.size();
+    put(drives.data(), drives.size() * sizeof(OskPsysDrive), more.drive_offset);
     more.key_count = (u32)clip_keys.size();
     put(clip_keys.data(), clip_keys.size() * 8, more.key_offset);
     put(&more, sizeof more, h.more_offset);

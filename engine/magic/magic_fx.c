@@ -449,7 +449,7 @@ void osk_magic_fx_update(const OskMagic *m, f32 dt) {
         }
     }
     /* Dual-cast combined energy core & converged beam (Flames/Sparks/Frostbite/Firebolt/Ice Spike/etc.) */
-    if (m->dual_cast && m->hand[0].spell) {
+    if (osk_magic_converged(m)) {
         const OskMagicSpell *s = m->hand[0].spell;
         const u8 st = m->hand[0].state;
         const u8 fx = s->fx ? s->fx : OSK_MAGIC_FX_GENERIC;
@@ -481,7 +481,7 @@ void osk_magic_fx_update(const OskMagic *m, f32 dt) {
         /* Crackling finger arcs on Shock spells (Sparks / Lightning Bolt) even when ShockHandEffects.nif is active */
         if (fx == OSK_MAGIC_FX_SHOCK && (m->ready || c->state != OSK_MAGIC_ST_IDLE)) {
             const int active = c->state == OSK_MAGIC_ST_CHARGING || c->state == OSK_MAGIC_ST_READY || c->state == OSK_MAGIC_ST_CASTING;
-            if (!(m->dual_cast && active)) {
+            if (!(osk_magic_converged(m) && active)) {
                 emit_shock_hand_arcs(c->origin, active ? 10.f : 6.f, active ? 3 : 2, (u32)(h * 13 + 3));
             }
         }

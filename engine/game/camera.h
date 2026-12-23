@@ -48,8 +48,14 @@ typedef struct OskCamera {
     u8 cam_pad[2];
     f32 view_hold_t;       /* seconds held */
     OskCameraShake shake;
+    /* The first-person clips turn and move the head (Camera1st: a swing, a weapon being drawn): osk_camera_set_head */
+    f32 head_look[3];      /* pitch, yaw, roll beside this camera's */
+    f32 head_pos[3];       /* world units */
 } OskCamera;
 
+/* For this frame's view alone, never where he aims: rot = the camera bone's axes (3x3, row-major, columns right, forward, up;
+ * NULL: level), off = how far it is from where it stands (right, forward, up). First person only. */
+void osk_camera_set_head(OskCamera *c, const f32 rot[9], const f32 off[3]);
 void osk_camera_init(OskCamera *c, const OskGameSettings *s, f32 yaw);
 /* Right-stick look + zoom + view toggle. Call before osk_player_update and copy c->yaw into
  * player->view_yaw (not while in free mode). In third person the view button held with the right stick up / down moves

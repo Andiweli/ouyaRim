@@ -192,6 +192,7 @@ typedef struct OskGfxExtraStats {
     u32 fp_draws;        /* 1st-person depth-isolated draw runs (osk_gfx_set_first_person) */
     u32 decal_draws;     /* dynamic decal draws (osk_gfx_decal_add) */
     u32 precip_draws;    /* rain / snow batch draws (osk_gfx_set_weather) */
+    u32 membrane_draws;  /* effect shaders over bodies (OskDrawList.membranes) */
 } OskGfxExtraStats;
 const OskGfxExtraStats *osk_gfx_extra_stats(void);
 
@@ -405,6 +406,8 @@ void osk_gfx_set_mesh_lod(f32 px);
 /* issue #4: the material animations of `mesh` run at `seconds` (its own clock; < 0: the world clock again). For effect
  * models the game starts (dragon breath): their AutoPlay fade in / hold / fade out from the moment they start. */
 void osk_gfx_mesh_anim_time(OskGpuMesh mesh, f32 seconds);
+/* The same for one whose tracks belong to states (osk/castart.h): which one, and how long it has been in it. */
+void osk_gfx_mesh_anim_state(OskGpuMesh mesh, u32 state, f32 seconds);
 /* T-ACTORLOD: the same for skinned meshes whose levels come from actorlod.osk (osk/actorlod.h); no hysteresis. 0 (default)
  * = full detail. Independent of the static threshold and of the governor's LOD multiplier (up to x5 in m3: too coarse for
  * people near the camera); MESH_LOD_OFF turns both off. */

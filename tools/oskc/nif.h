@@ -37,6 +37,7 @@ struct NifShaderAnim {
     std::string interp_type;  // interpolator block type ("" = none)
     std::string sequence;     // manager-controlled (NiBlend*Interpolator): the NiControllerSequence that supplied the
                               // interpolator and the timing (cycle / frequency / start / stop); "" = own interpolator
+    u32 state = 0;            // OskMatAnimTrack.state
     u32 cycle() const { return (flags >> 1) & 3u; }  // 0 loop, 1 reverse (ping-pong), 2 clamp
     bool active() const { return (flags & 8u) != 0; }
     u32 key_floats() const { return 1 + ncomp * (key_type == 2 ? 3 : 1) + (key_type == 3 ? 3 : 0); }
@@ -165,6 +166,7 @@ struct NifParticleSystem {
     std::vector<std::array<f32, 4>> subtex;  // NiPSysData sub-texture offsets (u0 v0 u1 v1)
     // emitter (the first NiPSys*Emitter modifier)
     std::string emitter_type;     // "" = none
+    std::string emitter_node;     // the node it emits from
     f32 speed = 0, speed_var = 0, decl = 0, decl_var = 0, planar = 0, planar_var = 0;
     f32 init_color[4] = {1, 1, 1, 1};
     f32 radius = 1, radius_var = 0, life = 1, life_var = 0;
@@ -193,6 +195,7 @@ struct NifParticleSystem {
         f32 decay = 0, strength = 0, turbulence = 0, turbulence_scale = 1;
         u32 force = 0;            // 0 planar, 1 spherical
         bool world_aligned = false, active = true;
+        std::string name;         // the modifier's
         bool bomb = false;        // NiPSysBombModifier: strength = delta V away from pos, decay = its range
         u32 decay_type = 0;       // of a bomb: 0 none, 1 linear, 2 exponential
         u32 symmetry = 0;         // of a bomb: 0 spherical, 1 cylindrical (away from the axis), 2 planar (from the plane)
@@ -210,6 +213,10 @@ struct NifParticleSystem {
         bool has_on = false;
         u8 on = 1;
         std::vector<std::pair<f32, u8>> on_keys;
+        NifShaderAnim speed, radius, life;         // of the emitter
+        std::map<std::string, NifShaderAnim> pull; // by gravity modifier: its strength
+        std::vector<std::array<f32, 4>> place;     // time and how far the emitter's node is from where it rests (psys_places)
+        std::vector<std::pair<f32, u8>> seen;      // the system itself shown (1) or not
     };
     std::vector<Clip> clips;
     NifShaderAnim own_alpha;      // the shader's alpha as the material's picked animation has it; interp_type "" = none
