@@ -83,7 +83,7 @@ typedef struct Slot {
     f32 center[3], bound; /* live particles: sphere (last simulation) */
     u32 ninst, nseen, births, deaths; /* ninst = drawn instances, nseen = before the fill budget's thinning */
     u32 serial;
-    f32 est_px;
+    f32 est_px, band_px; /* band_px: a strip's ribbons, only for the log */
     u8 visible, additive;
     u8 stopped;        /* issue #4: no more births (a stopped gameplay effect) */
     u8 fx;             /* issue #4: a gameplay effect's emitter: its own fill share (FX_BUDGET), never thinned */
@@ -137,7 +137,8 @@ typedef struct State {
     f32 (*trail)[TRAIL][3];
     u32 trail_used; /* bitmask of allocated trail slots (recycled in free_slot) */
     f32 menu_alpha;
-    f32 right[3], up[3], ahead[3], eye[3]; /* the camera's */
+    f32 right[3], up[3], ahead[3], eye[3], scale; /* the camera's; scale: pixels a unit takes at the distance 1 */
+    f32 rib_less; /* how much narrower than theirs the strips' ribbons are (RIBBON_ROOM) */
 } State;
 static State s_state[2], *s_p = s_state; /* the world's, the menu's */
 #define P (*s_p)
@@ -901,14 +902,30 @@ enum { RIBBON_PARTS = 8, RIBBON_VERTS = 2048, RIBBON_IDX = 6144 }; /* parts: of 
 struct Ribbons {
     f32 world[12]; /* out of the 16 bits: a box around all of them */
     u32 nv, ni;
+    f32 px; /* what they cover of the picture, about (for the log) */
     OskSynthVert v[RIBBON_VERTS];
     u16 i[RIBBON_IDX];
 };
+/* What all strips together may cover (pixels, about 1.5 ms): the streams of light out of a dead dragon would be 2 million. Beyond
+ * it every ribbon gets narrower, down to a part of its width. */
+#define RIBBON_ROOM 800000.f
+#define RIBBON_NARROWEST 0.35f
 static f32 cross_unit(const f32 a[3], const f32 b[3], f32 o[3]) {
     for (int c = 0; c < 3; c++) o[c] = a[(c + 1) % 3] * b[(c + 2) % 3] - a[(c + 2) % 3] * b[(c + 1) % 3];
     const f32 l = sqrtf(o[0] * o[0] + o[1] * o[1] + o[2] * o[2]);
     for (int c = 0; c < 3; c++) o[c] = l > 1e-9f ? o[c] / l : 0.f;
     return l;
+}
+/* How much of the line from a to b (pixels from the middle) lies in the picture. */
+static f32 in_picture(const f32 a[2], const f32 b[2]) {
+    const f32 lim[2] = {480.f, 272.f}, d[2] = {b[0] - a[0], b[1] - a[1]};
+    f32 t0 = 0.f, t1 = 1.f;
+    for (int c = 0; c < 2; c++) {
+        if (fabsf(d[c]) < 1e-3f) { if (fabsf(a[c]) > lim[c]) return 0.f; continue; }
+        const f32 u = (-lim[c] - a[c]) / d[c], v = (lim[c] - a[c]) / d[c];
+        t0 = fmaxf(t0, u < v ? u : v), t1 = fminf(t1, u < v ? v : u);
+    }
+    return t1 > t0 ? (t1 - t0) * sqrtf(d[0] * d[0] + d[1] * d[1]) : 0.f;
 }
 static void ribbon(Slot *s, const OskPsysEmitter *e, u32 i) {
     struct Ribbons *r = s->rib;
@@ -970,20 +987,33 @@ static void ribbon(Slot *s, const OskPsysEmitter *e, u32 i) {
     }
     const u16 top = osk_f32_to_f16((f32)rect[1] / 65535.f), bottom = osk_f32_to_f16((f32)rect[3] / 65535.f);
     const f32 org[3] = {r->world[3], r->world[7], r->world[11]}, inv = 1.f / r->world[0];
-    int shown = 0; /* the point before is to be seen */
+    /* how much of a band there is by how it faces the eye (effect_v's falloff, over |N.V|) */
+    const OskMaterial *mt = &P.mats[e->material];
+    const int falls = (mt->flags & OSK_MAT_EFFECT_FALLOFF) != 0;
+    const f32 fd = mt->specular[0] - mt->specular[1], fx = fd > 1e-4f || fd < -1e-4f ? 1.f / fd : 1e4f, fy = fd > 1e-4f || fd < -1e-4f ? -mt->specular[1] / fd : -mt->specular[0] * 1e4f;
+    int shown[2] = {0, 0}; /* the point before is to be seen, of either band */
+    f32 last_at[2] = {0.f, 0.f}, last_wide = 0.f, last_z = 0.f;
     for (u32 j = 0; j < nc; j++) {
         const f32 *A = cv[j ? j - 1 : 0], *B = cv[j + 1 < nc ? j + 1 : j], *M = cv[j];
         const f32 way[3] = {A[0] - B[0], A[1] - B[1], A[2] - B[2]};
         f32 side[2][3], c[4];
         cross_unit(way, lies, side[0]), cross_unit(side[0], way, side[1]);
-        const f32 t = M[3] / q->life, half = 0.5f * q->size * scale_at(e, t) * s->lod_size;
+        const f32 t = M[3] / q->life, half = 0.5f * q->size * scale_at(e, t) * s->lod_size * (1.f - P.rib_less);
         color_at(e, t, c);
         const f32 z = (M[0] - P.eye[0]) * P.ahead[0] + (M[1] - P.eye[1]) * P.ahead[1] + (M[2] - P.eye[2]) * P.ahead[2];
         c[3] *= s->light * (MENU ? P.menu_alpha : 1.f) * clampf((z - nearest) / nearest, 0.f, 1.f); /* (no edge where the near plane cuts it) */
-        const int seen = c[3] > 0.004f && half > 0.f;
+        const f32 e0[3] = {M[0] - P.eye[0], M[1] - P.eye[1], M[2] - P.eye[2]}, far = sqrtf(e0[0] * e0[0] + e0[1] * e0[1] + e0[2] * e0[2]) + 1e-3f;
+        const f32 zz = z > nearest ? z : nearest, at2[2] = {P.scale * (e0[0] * P.right[0] + e0[1] * P.right[1] + e0[2] * P.right[2]) / zz, P.scale * (e0[0] * P.up[0] + e0[1] * P.up[1] + e0[2] * P.up[2]) / zz};
+        const f32 wide = 2.f * P.scale * half / zz;
         const u16 u = osk_f32_to_f16(((f32)rect[0] + (f32)(rect[2] - rect[0]) * clampf((M[3] - tail) / most, 0.f, 1.f)) / 65535.f);
         for (int band = 0; band < 2; band++) {
             const u32 at0 = r->nv + 2u * (u32)band;
+            f32 a = c[3];
+            if (falls) {
+                const f32 *N = side[!band], fs = clampf(fabsf(N[0] * e0[0] + N[1] * e0[1] + N[2] * e0[2]) / far * fx + fy, 0.f, 1.f);
+                a *= mt->specular[3] + (mt->specular[2] - mt->specular[3]) * fs * fs * (3.f - 2.f * fs);
+            }
+            const int seen = a > 0.006f && half > 0.f; /* (a band that shows nothing would cost as much as any) */
             for (int k = 0; k < 2; k++) {
                 OskSynthVert *o = &r->v[at0 + (u32)k];
                 for (int m = 0; m < 3; m++) {
@@ -994,14 +1024,16 @@ static void ribbon(Slot *s, const OskPsysEmitter *e, u32 i) {
                 o->pos[3] = 0, o->nrm[3] = 0, o->col[3] = to_u8(c[3]);
                 o->uv[0] = u, o->uv[1] = k ? bottom : top;
             }
-            if (j && (seen || shown) && r->ni + 6u <= RIBBON_IDX) {
+            if (j && (seen || shown[band]) && r->ni + 6u <= RIBBON_IDX) {
+                if (z > nearest && last_z > nearest) r->px += in_picture(last_at, at2) * 0.5f * (wide + last_wide);
                 const u16 v = (u16)at0, w = (u16)(v - 4u), six[6] = {w, (u16)(w + 1), v, v, (u16)(w + 1), (u16)(v + 1)};
                 memcpy(r->i + r->ni, six, sizeof six);
                 r->ni += 6u;
             }
+            shown[band] = seen;
         }
         r->nv += 4u;
-        shown = seen;
+        last_at[0] = at2[0], last_at[1] = at2[1], last_wide = wide, last_z = z;
     }
 }
 static void trail_push(Slot *s, u32 i) {
@@ -1012,7 +1044,7 @@ static void trail_push(Slot *s, u32 i) {
 static void ribbons(Slot *s, const OskPsysEmitter *e) {
     struct Ribbons *r = s->rib;
     f32 mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f}, wide = 0.f, reach = 1.f;
-    r->nv = r->ni = 0;
+    r->nv = r->ni = 0, r->px = 0.f;
     for (u32 i = 0; i < s->n; i++) {
         const Particle *q = &s->pt[i];
         for (u32 t = 0; t <= TRAIL; t++)
@@ -1232,7 +1264,7 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
     }
     if (build && s->trail) {
         ribbons(s, e);
-        s->ninst = s->nseen = s->rib->ni / 6u, s->est_px = 0.f;
+        s->ninst = s->nseen = s->rib->ni / 6u, s->est_px = 0.f, s->band_px = s->rib->px;
     } else if (build) {
         s->ninst = ni;
         s->nseen = seen;
@@ -1671,13 +1703,20 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
     ctx.list = list;
     ctx.dt = dt;
     memcpy(ctx.cam, v->cam_pos, sizeof ctx.cam);
-    ctx.proj_scale = 0.5f * P.cfg.viewport_h / tanf((v->fov_y > 0.1f ? v->fov_y : 1.13f) * 0.5f);
+    P.scale = ctx.proj_scale = 0.5f * P.cfg.viewport_h / tanf((v->fov_y > 0.1f ? v->fov_y : 1.13f) * 0.5f);
     ctx.nplanes = extract_frustum(v->view_proj, ctx.frust);
     if (P.cfg.par_min && n >= P.cfg.par_min && osk_jobs_worker_count()) {
         osk_jobs_par_for(sim_range, &ctx, n, 4, osk_jobs_worker_count());
         P.st.par = 1;
     } else {
         sim_range(&ctx, 0, n);
+    }
+    { /* the ribbons' width in the next frame */
+        f32 px = 0.f;
+        for (u32 i = 0; i < n; i++) if (P.slot[list[i]].trail && P.slot[list[i]].visible) px += P.slot[list[i]].band_px;
+        px /= 1.f - P.rib_less;
+        const f32 fit = px > RIBBON_ROOM ? fmaxf(RIBBON_ROOM / px, RIBBON_NARROWEST) : 1.f, k = dt < 0.25f ? dt * 4.f : 1.f;
+        P.rib_less += (1.f - fit - P.rib_less) * k;
     }
     u32 nvis = 0;
     live = 0;
@@ -1934,7 +1973,7 @@ void osk_particles_log_slots(void) {
         const OskPsysEmitter *e = &P.em[s->emitter];
         OSK_LOGI("particles: slot %2u ref %08x emitter %4u mat %3u dist %6.0f live %3u/%3u drawn %3u vis %u px %7.0f lod %.2f/%.2f "
                  "rate %.1f x%.2f at %.0f %.0f %.0f, light %.2f forces %u%s", i, (unsigned)P.cand[s->cand].form_id, (unsigned)s->emitter,
-                 (unsigned)e->material, (double)s->dist, s->n, s->cap, s->ninst, (unsigned)s->visible, (double)s->est_px,
+                 (unsigned)e->material, (double)s->dist, s->n, s->cap, s->ninst, (unsigned)s->visible, (double)(s->trail ? s->band_px : s->est_px),
                  (double)s->lod_emit, (double)s->lod_size, (double)e->birth_rate, (double)s->rate_scale, (double)s->E[3],
                  (double)s->E[7], (double)s->E[11], (double)s->light, s->nf, s->trail ? " trail" : "");
         if (s->visible) {

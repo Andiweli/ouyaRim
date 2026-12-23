@@ -1865,3 +1865,12 @@ the same spot.
 - Guarding shows the clips "blockstart" and "blockhit" for the weapon or shield; axes and hammers have their own stance ("stand", "walkarms", "runarms").
 - Not built: special attacks (dual power), no guard against who backs away faster than 128 u/s, power bashes, guards of creatures.
 - Scenario 26 tests guards. Tests that need peace from the wildlife use `tcai`.
+
+## 1.1: a dragon's flames at 60 fps (lead/1.1-k, 2026-12-24)
+- `shared/include/osk/efsh_bake.h`: particles of effect shaders with a palette are baked by the converter (`osk-particles --shader-bakes`, effects stage 11)
+  into one 1024x1024 picture per shader, 4 variants at 16 ages, plus a table of how much of each square shows. The engine draws them with the plain program.
+- `engine/fx/body_emit.c`: how much may be drawn follows how late the graphics chip is (`osk_body_emit_late`, 40 % to 100 % of `OSK_EMIT_FILL`). When there is
+  too much, flames get smaller (`osk_emit_smaller`, down to half) and those worth the least for each pixel are left out.
+- `engine/fx/particles.c`: the light streams' ribbons skip what their falloff hides and get narrower beyond `RIBBON_ROOM` pixels.
+- A dragon burning 850 units away: 60 fps, but 56 to 59 for about three seconds when flames and streams overlap. The original draws 10 to 30 times as many flame pixels.
+- Script steps: `cost SECONDS` (graphics time without each layer in turn), `leave MASK` (layers left out), `pace SECONDS 0` (no graphics timing, which itself costs time).

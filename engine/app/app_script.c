@@ -204,13 +204,16 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             osk_ui_help_enable(atoi(a));
         } else if (!strcmp(cmd, "shine")) { /* 0, 1: what metals mirror (2: only the work of its vertices) */
             osk_gfx_set_shine(atoi(a));
-        } else if (!strcmp(cmd, "pace")) { /* for T seconds, a line a second: how long the frames were and what the graphics chip took */
+        } else if (!strcmp(cmd, "pace")) { /* T [0]: for T seconds, a line a second: how long the frames were and what the graphics chip took (0: not that, it costs a little) */
             static u64 last;
             static double dsum, gsum;
             static f32 dmax, gmax, from;
             static u32 frames, slow, samples, draws;
+            float pace_t = 0.f;
+            int pace_gpu = 1;
+            sscanf(a, "%f %d", &pace_t, &pace_gpu);
             const u64 now = osk_time_us();
-            if (SC.waited <= 0.f) last = now, dsum = gsum = 0., dmax = gmax = from = 0.f, frames = slow = samples = draws = 0, osk_gfx_set_gpu_timing(6);
+            if (SC.waited <= 0.f) last = now, dsum = gsum = 0., dmax = gmax = from = 0.f, frames = slow = samples = draws = 0, osk_gfx_set_gpu_timing(pace_gpu ? 6 : 0);
             else {
                 const f32 ms = (f32)(now - last) * 0.001f, g = osk_gfx_stats()->gpu_frame_ms;
                 last = now, dsum += (double)ms, dmax = ms > dmax ? ms : dmax, slow += ms > 18.f, frames++;
@@ -223,8 +226,28 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
                     from = SC.waited, dsum = gsum = 0., dmax = gmax = 0.f, frames = slow = samples = draws = 0;
                 }
             }
-            if (SC.waited < (f32)atof(a)) return 0;
+            if (SC.waited < pace_t) return 0;
             osk_gfx_set_gpu_timing(0);
+        } else if (!strcmp(cmd, "leave")) { /* OSK_LEAVE_* bits: what is not drawn from now on (0 = nothing) */
+            g_osk_app_leave_out = (u32)strtoul(a, NULL, 0);
+        } else if (!strcmp(cmd, "cost")) { /* for T seconds, a line a second: what each kind of effect takes of the graphics chip's time */
+            static const u32 leave[6] = {0, OSK_LEAVE_EMIT, OSK_LEAVE_MEMBRANES, OSK_LEAVE_PARTICLES, OSK_LEAVE_ART, OSK_LEAVE_IMOD};
+            static double sum[6];
+            static u32 cnt[6], on;
+            static f32 from;
+            if (SC.waited <= 0.f) memset(sum, 0, sizeof sum), memset(cnt, 0, sizeof cnt), on = 0, from = 0.f, osk_gfx_set_gpu_timing(4);
+            const f32 ms = osk_gfx_stats()->gpu_frame_ms;
+            if (ms > 0.f) sum[on] += (double)ms, cnt[on]++, on = (on + 1u) % 6u, g_osk_app_leave_out = leave[on];
+            const int over = SC.waited >= (f32)atof(a);
+            if (SC.waited - from >= 1.f || over) {
+                double v[6];
+                for (u32 i = 0; i < 6; i++) v[i] = cnt[i] ? sum[i] / cnt[i] : 0.;
+                printf("script: COST %4.1f s: all %.2f ms; without given-off %.2f, body layers %.2f, particles %.2f, effect models %.2f, screen effects %.2f; room %.2f\n",
+                       (double)SC.waited, v[0], v[1], v[2], v[3], v[4], v[5], (double)osk_body_emit_room());
+                memset(sum, 0, sizeof sum), memset(cnt, 0, sizeof cnt), from = SC.waited;
+            }
+            if (!over) return 0;
+            g_osk_app_leave_out = 0, osk_gfx_set_gpu_timing(0);
         } else if (!strcmp(cmd, "gpu")) { /* what the graphics chip takes for a frame here, with and without the metals' mirrors */
             static double sum[3];
             static u32 cnt[3], on, seen;
@@ -327,7 +350,7 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
         } else if (!strcmp(cmd, "noimod")) { /* takes the screen effects of scripts away (a word wall's dark) */
             osk_imod_reset();
         } else if (!strcmp(cmd, "particles")) { /* the emitters that are at work, in the log */
-            osk_particles_log_slots();
+            osk_particles_log_slots(), osk_body_emit_log();
         } else if (!strcmp(cmd, "prop")) { /* REF: how a placed thing that moves stands */
             OskWorldPropState st;
             sscanf(a, "%x", &q);
