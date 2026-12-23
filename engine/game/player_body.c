@@ -99,22 +99,25 @@ static const char *const kStance1[OSK_STANCE_COUNT][SC_COUNT] = {
      "bow_blockidle", "bow_blockhit", "bow_equip", "bow_unequip", "bow_drawlight", "bow_idledrawn", "bow_release"},
 };
 /* More clips, in no slot of a stance: drawing a bow crouched and walking about with it drawn, and bashing (the arm back, the
- * blow, the power blow) with each kind of thing. */
+ * blow, the power blow) with each kind of thing; the swing of a blade in the left hand (DW_AttackRight, for all its name:
+ * LeftHandAttack_State), and the right hand's with a spell or staff in the left (MLh_1HM_AttackRight). */
 enum { BASH_1H = 0, BASH_2HM, BASH_2HW, BASH_BOW, BASH_SHIELD, BASH_STAFF, BASH_SETS };
-enum { XC_SNEAK_DRAW = 0, XC_SNEAK_HOLD, XC_SNEAK_LOOSE, XC_SNEAK_WALK, XC_SNEAK_RUN,
+enum { XC_SNEAK_DRAW = 0, XC_SNEAK_HOLD, XC_SNEAK_LOOSE, XC_SNEAK_WALK, XC_SNEAK_RUN, XC_OFFHAND, XC_BESIDE_MAGIC,
        XC_DRAWN_WALK, /* 8: forward, then clockwise */
        XC_BASH = XC_DRAWN_WALK + 8, XC_COUNT = XC_BASH + 3 * BASH_SETS };
 #define DW "bowdrawn_walk"
+#define OFF "dw1hm1hm_attackright", "mlh_1hm_attackforward"
 #define BASHES "1hm_blockbashintro", "1hm_blockbash", "1hm_blockbashpower", "2hm_blockbashintro", "2hm_blockbash", "2hm_blockbashpower", \
     "2hw_blockbashintro", "2hw_blockbash", "2hw_blockbashpower", "bow_blockbashintro", "bow_blockbash", "bow_blockbashpower", \
     "shd_blockbashintro", "shd_blockbash", "shd_blockbashpower", "staff_bashintro", "staff_bash", "staff_bash"
 static const char *const kExtra[2][XC_COUNT] = {
-    {"sneakbow_drawlight", "sneakbow_idledrawn", "sneakbow_release", NULL, NULL,
+    {"sneakbow_drawlight", "sneakbow_idledrawn", "sneakbow_release", NULL, NULL, OFF,
      DW "forward", DW "forwardright", DW "right", DW "backwardright", DW "backward", DW "backwardleft", DW "left", DW "forwardleft", BASHES},
-    {"sneakbow_drawlight", "sneakbow_idledrawn", "sneakbow_release", "sneakbow_1stp_walk", "sneakbow_1stp_run",
+    {"sneakbow_drawlight", "sneakbow_idledrawn", "sneakbow_release", "sneakbow_1stp_walk", "sneakbow_1stp_run", OFF,
      NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, BASHES},
 };
 #undef DW
+#undef OFF
 #undef BASHES
 static const char kDir3[] = H3, kDir1[] = H1;
 #undef H3
@@ -323,6 +326,7 @@ static struct {
 static struct {
     u8 magic[2];
     u8 staff[2]; /* what casts is a staff (OskBodyEquip) */
+    u8 blade_l;  /* the left hand has a weapon that swings */
     OskBodyMagicHand hand[2];
     u8 ok[2];
     f32 pos[2][3];
@@ -1085,6 +1089,7 @@ void osk_body_set_equipment(const OskBodyEquip *e) {
     for (u32 i = 0; i < OSK_ARRAY_COUNT(st); i++)
         if (st[i].s->key != st[i].key) static_drop(st[i].s), static_load_key(st[i].s, st[i].key, NULL);
     BH.staff[0] = e->offhand_anim == 8, BH.staff[1] = e->weapon_anim == 8;
+    BH.blade_l = e->offhand_anim != 8 && (e->offhand_anim || e->offhand_key);
     const u32 stance = osk_body_stance_of(e->weapon_anim, (e->weapon_key != 0 || e->weapon_anim) && e->weapon_anim != 8); /* (a staff: as a spell) */
     if (stance != B.stance) {
         B.stance = stance;
@@ -1135,7 +1140,9 @@ static const OskAnimClip *act_clip(const BRig *r, u32 a, int crouched, const f32
     } else if (crouched && B.stance == OSK_STANCE_BOW && a >= OSK_BODY_ACT_BOW_DRAW && a <= OSK_BODY_ACT_BOW_LOOSE) {
         x = XC_SNEAK_DRAW + (int)(a - OSK_BODY_ACT_BOW_DRAW);
         if (!r->extra.have[x]) x = -1;
-    }
+    } else if (a == OSK_BODY_ACT_ATTACK_L && BH.blade_l) x = XC_OFFHAND; /* (osk_pcombat: with a blade there it is always that one's) */
+    else if ((a == OSK_BODY_ACT_ATTACK_R || a == OSK_BODY_ACT_ATTACK_L) && BH.magic[0] && B.stance == OSK_STANCE_1H) x = XC_BESIDE_MAGIC;
+    if (x >= 0 && x < XC_DRAWN_WALK && !r->extra.have[x]) x = -1;
     if (x >= 0) {
         *hit = &r->extra.hit_t[x], *end = &r->extra.end_t[x];
         return r->extra.have[x] ? &r->extra.clip[x] : NULL;

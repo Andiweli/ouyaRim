@@ -11542,11 +11542,11 @@ static void items_apply_equipment(void) {
         app_magic_set_staff(0, left ? es.offhand_weapon : 0u, left);
     }
     /* Wire dual-wielding offhand weapon state into OskPlayerCombat. */
-    if (es.weapon_anim == 8 || es.offhand_anim == 8) es.dual_wield = 0; /* (a staff is no blade: app_magic has that hand) */
+    es.dual_wield = es.offhand_weapon && es.offhand_anim != 8; /* a blade in the left hand strikes whatever the right one has (a staff is none: app_magic has it) */
     CB.offhand_form = es.dual_wield ? es.offhand_weapon : 0u;
     CB.offhand_anim = es.dual_wield ? es.offhand_anim : 0u;
     CB.offhand_skill_av = es.dual_wield ? OSK_AV_ONE_HANDED : -1;
-    pc->dual_wield = (u8)(es.dual_wield && es.offhand_weapon != 0);
+    pc->dual_wield = es.dual_wield;
     if (pc->dual_wield) {
         f32 offhand_crit = -1.f;
         if (CB.weap.ok) {

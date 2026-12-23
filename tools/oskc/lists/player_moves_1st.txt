@@ -128,7 +128,7 @@ anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes
 anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/staffrightleft_sprint.hkx
 anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/staff_bash.hkx
 anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/staff_bashintro.hkx
-# The bow: crouched, walking with it in hand, bash and zoom
+# The bow: crouched, walking with it in hand, bash
 anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/sneakbow_drawlight.hkx
 anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/sneakbow_idledrawn.hkx
 anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/sneakbow_release.hkx
@@ -139,7 +139,6 @@ anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes
 anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/bow_blockbash.hkx
 anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/bow_blockbashintro.hkx
 anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/bow_blockbashpower.hkx
-anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/bow_zoom.hkx
 # Walking and running with a two-handed weapon in hand, and striking with the hilt or the shield
 anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hm_1stp_walk.hkx
 anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hm_1stp_run.hkx
@@ -155,3 +154,6 @@ anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes
 anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/shd_blockbash.hkx
 anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/shd_blockbashintro.hkx
 anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/shd_blockbashpower.hkx
+# A blade in the left hand, and one in the right with a spell or staff in the left
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/dw1hm1hm_attackright.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/mlh_1hm_attackforward.hkx
