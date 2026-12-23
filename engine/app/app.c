@@ -3080,6 +3080,7 @@ static struct {
     f32 act_t;
     f32 xp_t;
     int seen;                    /* somebody hostile knew of the player */
+    f32 amb[3], sun[3];          /* the place's light, as the frame has it */
     struct { f32 pos[3], level, left; } noise[4]; /* what struck somewhere (app_detect_event) */
 } DT;
 
@@ -3090,6 +3091,7 @@ static void app_detect_restart(void) {
     memset(&DT, 0, sizeof DT);
 }
 static int app_detects_player(u32 ref);
+static int app_notices(const OskCombatant *c, u32 who);
 static void app_detect_event(const f32 pos[3], f32 level);
 static void app_detect_spell(u32 spell);
 static int s_water_hidden, s_lod_hidden, s_trees_hidden, s_sky_hidden, s_borders; /* tws, tll, tt, ts, tb */
@@ -5405,7 +5407,9 @@ static void cb_find_foe(u32 i) {
         if (!t || (t->flags & OSK_CBT_F_DEAD) || dx * dx + dy * dy > 3000.f * 3000.f || osk_quest_actor_bleeding(qs, c->foe)) cb_foe_end(c);
         else return;
     }
-    f32 best = 1400.f * 1400.f;
+    f32 best = s_detect.gmst.max_distance * (DR.interior ? 1.f : s_detect.gmst.exterior_dist_mult);
+    if (best > 2900.f) best = 2900.f; /* (one more than 3000 away is let go) */
+    best *= best;
     u32 foe = 0, tried = 0;
     for (u32 k = 0; k < CB.cap_n && tried < 8; k++) {
         const u32 j = (CB.frame + k) % CB.cap_n;
@@ -5413,10 +5417,10 @@ static void cb_find_foe(u32 i) {
         const f32 *q = CB.caps[j].feet;
         const f32 dx = q[0] - p[0], dy = q[1] - p[1], d2 = dx * dx + dy * dy;
         const OskCombatant *t = osk_combatant_get(CB.cap_ref[j]);
-        if (!t || (t->flags & OSK_CBT_F_DEAD) || d2 >= best || fabsf(q[2] - p[2]) > 300.f) continue;
+        if (!t || (t->flags & OSK_CBT_F_DEAD) || d2 >= best || fabsf(q[2] - p[2]) > 1000.f) continue;
         tried++;
         if (!osk_quest_actors_hostile(qs, c->ref_id, CB.caps[i].id, t->ref_id, CB.caps[j].id) || osk_quest_actor_bleeding(qs, t->ref_id) ||
-            !cb_sees(p, q)) continue;
+            !app_notices(c, t->ref_id)) continue;
         best = d2, foe = t->ref_id;
     }
     if (!foe) return;

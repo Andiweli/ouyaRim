@@ -118,7 +118,7 @@ time and passed on between friends), 50 = seen; the HUD eye was that score.
 | Blow taken from hiding | the points fall to 50 or less, 15 s until they come back, `0x7b7f50` | fixed: the one struck knew at once |
 | Arrow striking near somebody, or a script's CreateDetectionEvent | heard like a step of that loudness (normal 50), seen by who looks that way; they go and look for 30 s, `0x5985d0` | fixed: nobody cared |
 | Dragons | as all others, x 3 the range on the wing | fixed: they knew of the player from 6000 |
-| People noticing each other | the same score | open: by faction and distance only |
+| People noticing each other | the same score | fixed: anybody within 1,400 in plain view; now up to 2,900 (the original up to 5,250), without shade, what they wear and crouching |
 
 ## People (`engine/quest/quest_level.c`, `engine/app/app.c` cb_register)
 

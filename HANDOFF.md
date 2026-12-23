@@ -1715,3 +1715,5 @@ alpha, so strong blue came out grey. At a word wall's contrast part of that cont
 - Dragons choose among the shouts they know (`cb_dragon_picks`, app.c) as they draw breath. Their breath hurts everybody in it.
   In a scene they only breathe, as staged. The choice is ours; everything else is by record.
 - The player is pushed by Unrelenting Force but does not fall down yet.
+- People notice each other by the same score (`app_notices`), at most 2,900 away: a fight is let go at 3,000.
+- Script step `watch 1`: the camera stays on the nearest dragon.

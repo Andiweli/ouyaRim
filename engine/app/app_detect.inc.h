@@ -62,6 +62,7 @@ static f32 app_player_light(const OskFrameView *v, f32 dt) {
     DT.light_t = 0.5f;
     const f32 *amb = v->ambient_color, *sun = v->sun_color, at[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + 60.f};
     DT.ambient = 100.f * fmaxf(amb[0], fmaxf(amb[1], amb[2]));
+    memcpy(DT.amb, amb, sizeof DT.amb), memcpy(DT.sun, sun, sizeof DT.sun);
     if (A.col) { /* in the shade of something? */
         const f32 head[3] = {at[0], at[1], A.player.pos[2] + 90.f};
         OskRayHit hit;
@@ -158,6 +159,32 @@ static void app_detect_frame(const OskFrameView *v, f32 dt, int free_cam) {
     /* 0x733140: the eye closes in the middle of a fight */
     if (eye >= 1.f) DT.seen = 1;
     else if (eye <= 0.f && DT.seen) { DT.seen = 0; if (CB.pc.in_combat) app_skills_action(OSK_SKA_SNEAK_HIDDEN, 0.f); }
+}
+/* 1 = one of them notices another, by the same score. Nobody but the player crouches, so only how far, how loud, how lit. */
+static int app_notices(const OskCombatant *c, u32 who) {
+    OskActorState a, b;
+    OskStealthHider h;
+    OskStealthWatcher w;
+    int view = 0;
+    if (!osk_actors_get(c->ref_id, &a) || !osk_actors_get(who, &b)) return 0;
+    app_watcher(&w, &a, osk_quest_app_sys(), c);
+    w.other_fight = 0;
+    memset(&h, 0, sizeof h);
+    memcpy(h.pos, b.pos, sizeof h.pos);
+    h.eye_z = 0.9f * b.cap_height;
+    h.noise = 1.f, h.size = 1, h.exterior = !DR.interior, h.moving = b.moving;
+    h.flying = b.dragon >= 1 && b.dragon <= 6;
+    h.invisible = (u8)app_magic_has_status(who, OSK_MGEF_ARCH_INVISIBILITY);
+    const f32 dx = a.pos[0] - b.pos[0], dy = a.pos[1] - b.pos[1], dz = a.pos[2] - b.pos[2], dist = sqrtf(dx * dx + dy * dy + dz * dz);
+    if (dist >= osk_stealth_range(&s_detect.gmst, &h, &w)) return 0;
+    const f32 at[3] = {b.pos[0], b.pos[1], b.pos[2] + 60.f}; /* (in the shade or not is asked for the player only) */
+    OskLightCand l[OSK_LSLOT_CAND];
+    h.light = osk_stealth_light(at, DT.amb, DT.sun, NULL, 0, 0), h.ambient = DT.ambient;
+    const u32 n = osk_world_light_candidates(at, 0.f, NULL, l, OSK_LSLOT_CAND);
+    for (u32 i = 0; i < n; i++) h.light += osk_stealth_light(at, NULL, NULL, l[i].l, 9, 1);
+    if (osk_stealth_score(&s_detect.gmst, &h, &w, dist, 1, 1, NULL) <= 0.f) return 0; /* (not even in plain view) */
+    const int line = osk_stealth_line(&s_detect.gmst, &h, &w, app_stealth_los, NULL, &view);
+    return osk_stealth_score(&s_detect.gmst, &h, &w, dist, line, view, NULL) > 0.f;
 }
 /* 1 = this one knows where the player is. One not about (or not reckoned yet) goes by whether the player hides at all. */
 static int app_detects_player(u32 ref) {
