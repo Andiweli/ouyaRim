@@ -19,6 +19,7 @@
 
 #include "anim/shadow_rig.h"
 #include "common/draw.h"
+#include "game/ride.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -41,8 +42,11 @@ typedef enum OskBodyAction {
     OSK_BODY_ACT_BASH_INTRO, /* the arm goes back (held) */
     OSK_BODY_ACT_BASH,       /* struck with the shield, the hilt or the bow */
     OSK_BODY_ACT_BASH_POWER,
+    OSK_BODY_ACT_FALL,       /* knocked off his feet, whole body; lies until ... */
+    OSK_BODY_ACT_GET_UP,
     OSK_BODY_ACT_COUNT
 } OskBodyAction;
+#define osk_body_act_down(a) ((a) == OSK_BODY_ACT_FALL || (a) == OSK_BODY_ACT_GET_UP) /* he lies, or gets up */
 
 /* What is fought with: each has its own clips (idle, walk, run, attacks, block, draw, put away). */
 typedef enum OskBodyStance { OSK_STANCE_1H = 0, OSK_STANCE_FISTS, OSK_STANCE_GREATSWORD, OSK_STANCE_TWO_HANDED, OSK_STANCE_BOW, OSK_STANCE_COUNT } OskBodyStance;
@@ -60,6 +64,14 @@ typedef struct OskBodyConfig {
     int mount_paks;          /* 1 (default) */
 } OskBodyConfig;
 
+/* In the saddle (game/ride.h): the horse, where it is drawn, and its SaddleBone in its own space. */
+typedef struct OskBodyRide {
+    const OskRidePose *pose;
+    f32 pos[3], heading;
+    f32 saddle[12];
+    u8 at_once; /* he is put there (a loaded game), he did not get on */
+} OskBodyRide;
+
 typedef struct OskBodyFrame {
     f32 pos[3];              /* feet (render-interpolated) */
     f32 heading;             /* body facing, radians (0 = +Y, clockwise) */
@@ -74,6 +86,7 @@ typedef struct OskBodyFrame {
     f32 actor_fade_out;      /* additive: 0.0 = opaque (default), 1.0 = fully faded (1.0 - OskCamera.actor_fade) */
     int clip;                /* osk_body_clip: the whole body plays this clip (he uses furniture), 0 = none */
     f32 clip_t, clip_w;      /* seconds into it, its share over standing and walking (0..1) */
+    const OskBodyRide *ride; /* he rides: NULL = on his feet */
 } OskBodyFrame;
 
 typedef struct OskBodyStats {
@@ -90,7 +103,7 @@ void osk_body_shutdown(void);
 void osk_body_update(const OskBodyFrame *f, f32 dt);
 /* Clips of the whole third-person body that the game plays by name ("male/chair_frontexit", below
  * meshes/actors/character/animations). Read at once and kept (the last OSK_BODY_CLIPS asked for). 0 = not there. */
-#define OSK_BODY_CLIPS 10
+#define OSK_BODY_CLIPS 56
 int osk_body_clip(const char *name);
 f32 osk_body_clip_duration(int clip);
 /* How far the clip has carried the body `t` seconds in, from where it began (x right, y forward, z up; yaw about +Z). */
@@ -130,6 +143,11 @@ void osk_body_alias_mesh(u64 key, u64 src_key);
 void osk_body_set_skin(const u8 rgba[4]); /* the colour of the player's skin (OskDrawItem.actor_tint) */
 /* Set 3rd-person close-camera visibility (0.0 = hidden, 1.0 = opaque; default 1.0). */
 void osk_body_set_actor_fade(f32 visibility);
+
+/* In the saddle the actions' clips and their times are others (from the moment `on` is told, before the action starts); left: a blow
+ * goes to the horse's left. */
+void osk_body_set_riding(int on, int left);
+int osk_body_ride_load(int armed); /* reads the next of the rider's clips; 1 once they are all there */
 
 /* Action timing (3rd-person clips; fallbacks when a clip is missing). duration 0 = no clip. */
 f32 osk_body_action_duration(u32 action);

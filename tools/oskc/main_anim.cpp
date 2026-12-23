@@ -142,6 +142,7 @@ static int usage() {
                  "usage: osk-anim list <bsa> [prefix]\n"
                  "       osk-anim dump <bsa> <path.hkx>\n"
                  "       osk-anim convert <bsa> <out.osk> <report.txt> [list.txt] [--meshes <Meshes.bsa>] [--skip-pak <base.osk>]\n"
+                 "           [--base <bsa the skeletons are in>]\n"
                  "       osk-anim tails <bsa> <out.osk> <pak with the body clips>...\n"
                  "       osk-anim builtin-list [all|sets]\n");
     return 2;
@@ -300,6 +301,7 @@ int main(int argc, char **argv) {
             std::string a = argv[i];
             if (a == "--meshes" && i + 1 < argc) ex.meshes_bsa = argv[++i];
             else if (a == "--skip-pak" && i + 1 < argc) ex.skip_pak = argv[++i];
+            else if (a == "--base" && i + 1 < argc) ex.base_bsa = argv[++i];
             else if (!list && a.compare(0, 2, "--") != 0) list = argv[i];
             else return usage();
         }

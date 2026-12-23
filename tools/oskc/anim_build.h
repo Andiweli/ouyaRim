@@ -91,6 +91,7 @@ std::vector<std::string> anim_builtin_lines(const std::string &which);
 struct AnimConvertExtra {
     std::string meshes_bsa;  // "extend" lines read NIF skeletons from here (Skyrim - Meshes.bsa)
     std::string skip_pak;    // entries whose key this pak already holds are not written (overlay paks)
+    std::string base_bsa;    // skeletons that are not in the archive are read from this one (Update.bsa has clips only)
 };
 int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report, const char *list,
                  const AnimConvertExtra *extra = nullptr);

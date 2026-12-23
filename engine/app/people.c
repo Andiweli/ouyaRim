@@ -3,6 +3,7 @@
 
 #include <osk/records_ext.h>
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -90,6 +91,8 @@ static int loot_fn(u32 ref, u32 base, OskLootPerson *out) {
 int app_person_name(u32 ref, u32 npc, char *out, u32 cap) {
     OskQuestPerson p;
     OskQuestSys *qs = osk_quest_app_sys();
+    const char *shown = qs ? osk_quest_display_name(qs, ref) : "";
+    if (shown[0]) return snprintf(out, cap, "%s", shown) > 0;
     if (P.on && qs && osk_quest_person(qs, ref, npc, 0, &p) && p.entry && p.named) npc = p.named;
     return osk_items_npc_name(npc, out, cap);
 }

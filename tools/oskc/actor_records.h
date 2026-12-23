@@ -42,6 +42,7 @@ struct Result {
     std::map<u32, u32> look_slots;           // key = the 'NPCA' key: biped slots of the outfit
     std::set<u32> gear;                      // NPC_ whose items and outfit the game rolls itself, at the actor's level
     std::set<std::string> worn_static;       // shields of those outfits (static .nif on the arm)
+    std::map<std::string, std::string> variants; // worn models with textures of their own (ARMA MO2S, MO3S) -> their mesh_variants.h lines
     std::string placements_csv;              // ref,base,npc,world,gx,gy,x,y,z,flags,edid,meshes
     std::string report;
     Stats stats;

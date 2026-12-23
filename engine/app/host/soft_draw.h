@@ -19,8 +19,13 @@ extern "C" {
 
 namespace osk {
 
-inline const Texture *soft_texture(u32 h) {
+// of one picture: the game puts other textures at the same address later
+inline std::map<const void *, Texture> &soft_textures() {
     static std::map<const void *, Texture> cache;
+    return cache;
+}
+inline const Texture *soft_texture(u32 h) {
+    std::map<const void *, Texture> &cache = soft_textures();
     u32 size = 0, first = 0;
     const u8 *p = h ? (const u8 *)ui_shots_texture(h, &size, &first) : nullptr;
     if (!p) return nullptr;
@@ -49,6 +54,7 @@ inline float soft_f16(u16 h) {
 
 inline void soft_draw(std::vector<float> &fb, const OskFrameView &v, const OskDrawList &list) {
     const int W = 1920, H = 1088; /* four samples a pixel */
+    soft_textures().clear();
     std::vector<float> c((size_t)W * H * 3), z((size_t)W * H, 1.f);
     for (int y = 0; y < H; y++)
         for (int x = 0; x < W; x++)

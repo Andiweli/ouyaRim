@@ -21,7 +21,7 @@ LIST="$OUT/actors_meshes_needed.txt"
 [ -f "$LIST" ] || { echo "build_actor_tex: $LIST missing (run osk-records first)" >&2; exit 1; }
 SCRATCH="$OUT/.actor_tex.scratch"; rm -rf "$SCRATCH"; mkdir -p "$SCRATCH"
 # osk-skin only to collect the texture list (its pak goes to the scratch dir and is deleted)
-"$B/osk-skin" --outdir "$SCRATCH" --data "$DATA" --list "$LIST" --anims "$OUT/anims.osk" \
+"$B/osk-skin" --outdir "$SCRATCH" --data "$DATA" --list "$LIST" --variants "$OUT/actors_variants.txt" --anims "$OUT/anims.osk" \
   --out "$SCRATCH/actors_npc.osk" --report "$SCRATCH/actors_npc_report" >/dev/null || true # exits 1: 11 static NIFs
 [ -s "$SCRATCH/actors_textures_referenced.txt" ] || { echo "build_actor_tex: osk-skin wrote no texture list" >&2; exit 1; }
 cp "$SCRATCH/actors_textures_referenced.txt" "$OUT/actors_npc_textures_referenced.txt"
