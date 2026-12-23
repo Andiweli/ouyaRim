@@ -1490,6 +1490,32 @@ static int greet_wait_spot(OskQuestSys *qs, AiActor *a, Spot *out) {
         if (in[i].role == OSK_AIIN_ROLE_WAIT) return input_spot(qs, a, &in[i], out, &r, &rad);
     return 0;
 }
+/* He greeted the player on the way to where he waits, and the package still holds: it begins again, so he goes on there
+ * and greets anew (Riften's steward: "Not here. Come with me", and in the side room she hears him out, CWMission07 25). */
+enum { GREETED = 1, GREETS_AGAIN = 2 };
+static int greet_goes_on(OskQuestSys *qs, AiActor *a, f32 dt) {
+    const OskRecPkai *p = pkai_of(qs, a->pkg);
+    if (!p || a->leaf >= p->leaves.count) return 0;
+    const OskRecPkaiLeaf *lf = &leaves_of(qs, p)[a->leaf];
+    const OskRecPkaiInput *in = inputs_of(qs, p) + lf->input_first;
+    for (u32 i = 0; i < lf->input_count; i++) {
+        Spot s, me;
+        u32 r;
+        f32 rad;
+        if (in[i].role != OSK_AIIN_ROLE_WAIT) continue;
+        if (!input_spot(qs, a, &in[i], &s, &r, &rad) || !r || r == a->ref || r == OSK_PLAYER_REF || is_actor(qs, r) || !ref_spot(qs, a->ref, &me)) return 0;
+        rad = fmaxf(rad, 64.f);
+        if (!same_space(me.world, me.cell, s.world, s.cell) || dist2d(me.pos, s.pos) <= rad + 32.f) return 0;
+        memcpy(a->goal, s.pos, 12);
+        a->goal_world = s.world;
+        a->goal_cell = s.cell;
+        a->radius = rad;
+        a->kind = OSK_QAI_DIR_GOTO;
+        if (dt > 0.f) move_step(qs, a, dt, rad);
+        return 1;
+    }
+    return 0;
+}
 static int greet_waits(OskQuestSys *qs, AiActor *a) {
     const OskRecPkai *p = pkai_of(qs, a->pkg);
     if (!p || a->used || a->leaf >= p->leaves.count) return 0;
@@ -2191,6 +2217,10 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
         break;
     case OSK_AIPROC_FORCE_GREET: {
         /* T-QUEST8: until the player is at the trigger location the NPC hangs out at its wait location */
+        if (a->used == GREETS_AGAIN) {
+            if (!greet_goes_on(qs, a, dt)) a->used = 0;
+            break;
+        }
         if (greet_waits(qs, a)) {
             a->kind = OSK_QAI_DIR_GOTO;
             move_step(qs, a, dt, a->radius);
@@ -2574,6 +2604,8 @@ static void evaluate_now(OskQuestSys *qs, AiActor *a) {
     u32 pkg = pick(qs, a, &quest, &scene, &act, &src);
     if (pkg == a->pkg && scene == a->scene && act == a->scene_act) {
         if (pkg && a->done) body_moved(qs, a);
+        if (pkg && a->done && a->proc == OSK_AIPROC_FORCE_GREET && a->src != AI_SRC_SCENE && a->used == GREETED && !qs->talking && greet_goes_on(qs, a, 0.f))
+            a->done = 0, a->used = GREETS_AGAIN, a->t = 0.f;
         /* in a scene it goes on as long as the phase does: five more spells for who had no ward up in time */
         if (pkg && a->done && a->src == AI_SRC_SCENE && casts_of(qs, a) > 1u) a->done = a->used = 0, a->t = 0.f;
         /* TreeConditionalItem / Stacked branch dynamic re-evaluation: if a higher-priority conditional sibling
