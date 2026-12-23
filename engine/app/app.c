@@ -4824,6 +4824,7 @@ static void cb_dragon_bite(u32 ref, const f32 pos[3]) {
 #define FX_HAZARD_LIFE 7.f  /* FireDragonHazard DATA lifetime */
 #define FX_HAZARD_MAX 6
 static OskArtId fxe_once(const char *model, const f32 p[3], const f32 axis[3], int col, f32 dur);
+static u32 cb_dragon_picks(u32 ref, int scripted);
 /* Something in the clip an actor plays makes a sound (or an effect). */
 static void cb_actor_event(void *user, u32 ref, const char *e, const f32 pos[3]) {
     (void)user;
@@ -4855,8 +4856,9 @@ static void cb_actor_event(void *user, u32 ref, const char *e, const f32 pos[3])
             if (!strcmp(e, "BeginCastVoice")) {
                 OskQuestAiDirective d;
                 OskQuestSys *qs = osk_quest_app_sys();
-                const u32 shout = qs && osk_quest_ai_directive(qs, ref, &d) && d.act == OSK_QAI_ACT_SHOUT ? d.act_form : 0u;
-                osk_dialogue_shout_begin(ref, shout);
+                const int told = qs && osk_quest_ai_directive(qs, ref, &d) && d.act == OSK_QAI_ACT_SHOUT;
+                const u32 picked = cb_dragon_picks(ref, told);
+                osk_dialogue_shout_begin(ref, told ? d.act_form : picked);
                 return;
             }
             if (!strncmp(e, "Voice_Spell", 11) && (e[11] == 'F' || e[11] == 'f') && !strcmp(e + 12, "ire_Event")) {
@@ -5552,6 +5554,57 @@ static u32 cb_breath_shout(OskQuestSys *qs, u32 ref) {
     last = ref;
     return shout = have[1] && (!have[0] || osk_quest_npc_has_spell(qs, ref, 0x0F77F9u)) ? have[1] : have[0] ? have[0] : k[0][0];
 }
+/* What a dragon shouts in a fight. Each knows a breath and a ball of its kind, the older ones Unrelenting Force too (Alduin
+ * all of them). [ASSUMED] any it knows that reaches, but not the same twice running while it has another. */
+enum { CB_SHOUT_BREATH, CB_SHOUT_FIREBALL, CB_SHOUT_ICE, CB_SHOUT_FORCE, CB_SHOUTS };
+typedef struct CbDragonShout {
+    u32 ref, shout; /* 0: its breath */
+    u8 kind, last, out;
+    f32 burnt; /* when the breath last did its harm */
+} CbDragonShout;
+static CbDragonShout s_dshout[4];
+static CbDragonShout *cb_dragon_shout(u32 ref) {
+    static u32 next;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(s_dshout); i++) if (s_dshout[i].ref == ref) return &s_dshout[i];
+    CbDragonShout *d = &s_dshout[next++ % OSK_ARRAY_COUNT(s_dshout)];
+    memset(d, 0, sizeof *d);
+    d->ref = ref, d->last = CB_SHOUTS, d->burnt = -10.f;
+    return d;
+}
+/* As it draws breath: the shout it will let out (a form for its words, 0 = whatever it knows first). A scene's shouts
+ * are its breath, as they are staged. */
+static u32 cb_dragon_picks(u32 ref, int scripted) {
+    static const u32 k[3][6] = {{0x04DBA5u, 0x0F80F7u, 0x0FEAA0u, 0x0F8108u, 0x10C4DFu, 0x10FE22u},  /* DragonFireBallShout01..05, L_ */
+                                {0x0F80F9u, 0x0DD607u, 0x0F8101u, 0x0F810Bu, 0x10C4E2u, 0x10FE24u},  /* DragonFrostIceStormShout01..05, L_ */
+                                {0x016CF0u}};                                                        /* DragonUnrelentingForceShout */
+    CbDragonShout *d = cb_dragon_shout(ref);
+    OskQuestSys *qs = osk_quest_app_sys();
+    const OskCombatant *c = osk_combatant_get(ref);
+    const int me = cb_cap(ref), foe = c ? cb_cap(c->foe) : -1;
+    d->shout = 0, d->kind = CB_SHOUT_BREATH, d->out = 0;
+    if (scripted || !qs || !c || me < 0 || !(c->foe || (c->flags & OSK_CBT_F_IN_COMBAT))) return 0;
+    const f32 *at = foe >= 0 ? CB.caps[foe].feet : A.player.pos, *from = CB.caps[me].feet;
+    const f32 x = at[0] - from[0], y = at[1] - from[1], z = at[2] - from[2];
+    u32 can[CB_SHOUTS] = {0}, n = 0, kinds[CB_SHOUTS];
+    if (x * x + y * y + z * z < 2300.f * 2300.f) can[CB_SHOUT_BREATH] = cb_breath_shout(qs, ref); /* (2000 from the mouth) */
+    for (u32 f = 0; f < 3; f++)
+        for (u32 i = 0; i < 6 && k[f][i]; i++) if (osk_quest_npc_has_spell(qs, ref, k[f][i])) can[CB_SHOUT_FIREBALL + f] = k[f][i];
+    for (u32 f = 0; f < CB_SHOUTS; f++) if (can[f] && f != d->last) kinds[n++] = f;
+    if (!n) return cb_breath_shout(qs, ref);
+    const u32 i = (u32)(cb_rand() * (f32)n);
+    d->last = d->kind = (u8)kinds[i < n ? i : n - 1u];
+    if (d->kind != CB_SHOUT_BREATH) d->shout = can[d->kind];
+    return can[d->kind];
+}
+/* Fire or frost from the mouth at `pos` reaches that one: 1 = it did. */
+static int cb_breath_reaches(const f32 pos[3], const f32 dir[3], const f32 feet[3], f32 up) {
+    const f32 to[3] = {feet[0] - pos[0], feet[1] - pos[1], feet[2] + up - pos[2]};
+    const f32 d = sqrtf(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
+    if (d > 2000.f || d < 1.f || (to[0] * dir[0] + to[1] * dir[1] + to[2] * dir[2]) < d * 0.956f) return 0; /* cos 17 deg */
+    OskRayHit wall;
+    const f32 to_n[3] = {to[0] / d, to[1] / d, to[2] / d};
+    return !A.col || !osk_collision_raycast(A.col, pos, to_n, d - 30.f, &wall);
+}
 static void cb_dragon(void *user, u32 ref, u32 ev, const f32 pos[3], const f32 dir[3]) {
     (void)user;
     cb_dragon_shake(ev, pos);
@@ -5559,26 +5612,32 @@ static void cb_dragon(void *user, u32 ref, u32 ev, const f32 pos[3], const f32 d
     const char *anim = NULL;
     switch (ev) {
     case OSK_DRAGON_EV_BREATH_TICK: {
+        CbDragonShout *sh = cb_dragon_shout(ref);
+        const OskCombatant *c = osk_combatant_get(ref);
+        if (sh->shout) { /* not its breath: the one ball, or the wave */
+            if (!sh->out) OSK_LOGI("combat: dragon %08x shouts %08x: %s", (unsigned)ref, (unsigned)sh->shout, app_magic_npc_shout(ref, sh->shout, pos, dir) ? "let go" : "refused");
+            sh->out = 1;
+            return;
+        }
         /* Always emit blazing fire & billowing dark smoke from Alduin/dragon jaws (including scripted Helgen attacks!). */
         if (fxe_breath_ready()) fxe_breath_tick(ref, pos, dir); /* issue #4: the game's fire breath model */
         else osk_magic_fx_dragon_breath(pos, dir, 1.0f);
-        static f32 s_last_breath_dmg_t = -10.f;
-        const f32 since = A.env_state.time_seconds - s_last_breath_dmg_t;
-        if (since >= 0.f && since < 0.24f) return;
-        const OskCombatant *c = osk_combatant_get(ref);
-        if (!c || (c->flags & OSK_CBT_F_DEAD) || CB.pc.dead) return;
-        f32 to[3] = {A.player.pos[0] - pos[0], A.player.pos[1] - pos[1], A.player.pos[2] + 90.f - pos[2]};
-        f32 d = sqrtf(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
-        if (d > 2000.f || d < 1.f || (to[0] * dir[0] + to[1] * dir[1] + to[2] * dir[2]) < d * 0.956f) return; /* cos 17 deg */
-        OskRayHit wall;
-        const f32 to_n[3] = {to[0] / d, to[1] / d, to[2] / d};
-        if (A.col && osk_collision_raycast(A.col, pos, to_n, d - 30.f, &wall)) return;
-        s_last_breath_dmg_t = A.env_state.time_seconds;
+        const f32 since = A.env_state.time_seconds - sh->burnt;
+        if ((since >= 0.f && since < 0.24f) || !c || (c->flags & OSK_CBT_F_DEAD)) return;
         const u32 shout = cb_breath_shout(qs, ref);
         const f32 hp = CB.pc.av.cur[0];
-        app_magic_breath(ref, shout, 0.25f, A.player.pos, dir, since > 0.6f);
-        if ((CB.breath_hits++ % 4u) == 0)
-            OSK_LOGI("combat: dragon %08x breathes on the player (%08x): health %.0f -> %.0f", (unsigned)ref, (unsigned)shout, (double)hp, (double)CB.pc.av.cur[0]);
+        sh->burnt = A.env_state.time_seconds;
+        if (!CB.pc.dead && cb_breath_reaches(pos, dir, A.player.pos, 90.f)) {
+            app_magic_breath(ref, shout, 0, 0.25f, A.player.pos, dir, since > 0.6f);
+            if ((CB.breath_hits++ % 4u) == 0)
+                OSK_LOGI("combat: dragon %08x breathes on the player (%08x): health %.0f -> %.0f", (unsigned)ref, (unsigned)shout, (double)hp, (double)CB.pc.av.cur[0]);
+        }
+        if (!c->foe && !(c->flags & OSK_CBT_F_IN_COMBAT)) return; /* (a scene's fire is for show) */
+        for (u32 i = 0; i < CB.cap_n; i++) { /* and whoever else stands in it */
+            const OskCombatant *o = CB.cap_ref[i] == ref ? NULL : osk_combatant_get(CB.cap_ref[i]);
+            if (!o || (o->flags & OSK_CBT_F_DEAD) || !cb_breath_reaches(pos, dir, CB.caps[i].feet, 0.6f * CB.caps[i].height)) continue;
+            app_magic_breath(ref, shout, CB.cap_ref[i], 0.25f, CB.caps[i].feet, dir, since > 0.6f);
+        }
         return;
     }
     case OSK_DRAGON_EV_BREATH: OSK_LOGI("combat: dragon %08x breathes fire", (unsigned)ref); return;

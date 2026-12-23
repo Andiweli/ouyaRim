@@ -1704,3 +1704,14 @@ alpha, so strong blue came out grey. At a word wall's contrast part of that cont
 - Speech: SOMDialogue3DDefault (70 to 3,000 units, 20 % of it into the room), not 150 to 4,096 with 100 %. 1,505 lines have an
   output model of their own: records.osk format 13, table 'INSO'. Sounds without data send 30 %.
 - Mixer on the Vita, inn / Dragonsreach / barrow: 56 to 82 us for a buffer of 10.7 ms.
+
+## 1.1: noises, hits from hiding, the dragons' shouts (2026-12-23)
+
+- stealth.c: `osk_stealth_event_score` (an arrow that strikes, CreateDetectionEvent), `osk_detection_heard`, `osk_detection_struck`. An enemy
+  that hears something or half sees the player goes there for 30 s (`app_detect_wonders`, `wonders_until`) and says the original's
+  lines for it (NOTA, ALIL, ALTN, ALTC; LOTN, LOTC, LOIL while it has lost whom it fights).
+- Searching goes along the navmesh like a chase (`chase_walk`); it used to stop at the first step or wall.
+- A blow from hiding does not give the player away: the one struck looks where it came from.
+- Dragons choose among the shouts they know (`cb_dragon_picks`, app.c) as they draw breath. Their breath hurts everybody in it.
+  In a scene they only breathe, as staged. The choice is ours; everything else is by record.
+- The player is pushed by Unrelenting Force but does not fall down yet.

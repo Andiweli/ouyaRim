@@ -115,9 +115,9 @@ time and passed on between friends), 50 = seen; the HUD eye was that score.
 | HUD eye | 100 - the points in a fight, open or shut otherwise; the text changes only when it is fully open or shut, `0x739db0`, `0x85f530` | fixed |
 | Sneak attack | on whoever does not know of the player | fixed: whenever the one shared score was under 0.4, in dim rooms always |
 | Witness of a crime | whoever knows of the player and sees them | fixed: nobody indoors while crouched |
-| Blow taken from hiding | the points fall to 50 or less, 15 s until they come back, `0x7b7f50` | open: the one struck knows at once |
-| Arrow striking near somebody | they go and look, `0x5985d0` | open |
-| Dragons | as all others | open: they notice the player from 6000 |
+| Blow taken from hiding | the points fall to 50 or less, 15 s until they come back, `0x7b7f50` | fixed: the one struck knew at once |
+| Arrow striking near somebody, or a script's CreateDetectionEvent | heard like a step of that loudness (normal 50), seen by who looks that way; they go and look for 30 s, `0x5985d0` | fixed: nobody cared |
+| Dragons | as all others, x 3 the range on the wing | fixed: they knew of the player from 6000 |
 | People noticing each other | the same score | open: by faction and distance only |
 
 ## People (`engine/quest/quest_level.c`, `engine/app/app.c` cb_register)
@@ -150,8 +150,9 @@ time and passed on between friends), 50 = seen; the HUD eye was that score.
 | Value | Original | |
 |---|---|---|
 | Breath | the dragon's own shout: fire 20 / 30 / 40 / 60 / 100, frost 20 / 30 / 50 / 60 / 100 a second and as much stamina, by its kind; frost slows all but the player | fixed: fire, 12 a second, whatever dragon |
-| Fire balls, ice storms, Unrelenting Force | dragons know them | open: never used |
-| Breath on others | hurts them | open: the player only |
+| Fire balls, ice storms, Unrelenting Force | dragons know them: 25 / 40 / 55 / 75 / 200 points within 15 feet; which one next is ours (any that reaches, not the last again) | fixed: never used |
+| Breath on others | hurts them | fixed: the player only |
+| Area of a spell | feet x 22 (fMagicUnitsPerFoot) | fixed: x 24 |
 | Damage to webs, barricades, urns | the whole blow, `0x6e6440`; an arrow's or spell's own, `0x7a3adb` | fixed: 20 by whatever |
 
 ## Law and time

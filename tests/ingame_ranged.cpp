@@ -189,6 +189,27 @@ static void breath(IgV3 at, f32 hd) {
     IG_CHECK(secs >= 1.f && std::fabs(lost[0] / secs - want) < 0.1f * want, "its breath takes %.0f health a second (%.0f)", (double)(lost[0] / std::fmax(secs, 0.25f)), (double)want);
     IG_CHECK(lost[1] / std::fmax(secs, 0.25f) > 0.5f * want, "and %.0f stamina", (double)(lost[1] / std::fmax(secs, 0.25f)));
     IG_CHECK(slow == 0.f, "and does not slow the player (%.0f)", (double)slow);
+    // its other shouts: the ice storm (200 points) and Unrelenting Force; and the breath burns whoever stands in it
+    const u32 b = osk_quest_spawn(ig_qs(), BANDIT, p, hd, 0), casts = app_magic_state()->npc_casts;
+    f32 cold = 0.f, thrown = 0.f, other = 1e9f;
+    for (int i = 0; i < 30 * 200 && (cold < 60.f || thrown < 400.f || other > 1990.f); i++) {
+        const f32 h0 = osk_app_combat_info()->av[0];
+        const IgV3 w0 = ig_player();
+        ig_step(OskInput{});
+        const f32 dh = h0 - osk_app_combat_info()->av[0]; // (200 points over a second, less the player's resistance: a little every frame)
+        if (dh > 1.f && dh < 8.f) cold += dh;
+        thrown = std::fmax(thrown, 30.f * std::hypot(ig_player().x - w0.x, ig_player().y - w0.y));
+        if (OskCombatant *c = osk_combatant_get(b)) {
+            if (!c->regen_done || c->av.cur[0] > other) c->regen_done = 1;
+            if (other > 1e8f) c->av.base[0] = c->av.cur[0] = 2000.f, other = 2000.f;
+            other = std::fmin(other, c->av.cur[0]);
+        }
+        if (i % 60 == 0) heal();
+    }
+    IG_CHECK(app_magic_state()->npc_casts >= casts + 2 && cold >= 60.f, "it throws its storm of ice: %.0f points of cold (%u shouts let go)", (double)cold, app_magic_state()->npc_casts - casts);
+    IG_CHECK(thrown >= 400.f, "Unrelenting Force throws the player: %.0f a second", (double)thrown);
+    IG_CHECK(other < 1990.f, "its shouts harm a bandit who stands by: %.0f of 2000", (double)other);
+    out_of_the_way(b);
     out_of_the_way(d);
 }
 

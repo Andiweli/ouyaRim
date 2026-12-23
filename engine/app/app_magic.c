@@ -625,7 +625,7 @@ static void h_special(void *user, u32 id, const OskMagicSpecialEvent *e) {
     case OSK_MSPEC_DETECT_LIFE:
         if (e->caster) break;
         if (e->active) {
-            M.detect_life_radius = e->area > 0.f ? e->area * 24.f : (e->magnitude > 0.f ? e->magnitude * 24.f : 1200.f);
+            M.detect_life_radius = e->area > 0.f ? e->area * OSK_MAGIC_FOOT : (e->magnitude > 0.f ? e->magnitude * OSK_MAGIC_FOOT : 1200.f);
             M.detect_life_remaining = e->duration > 0.f ? e->duration : 30.f;
             OSK_LOGI("magic: Detect Life active (radius %.0f, %.0f s)", (double)M.detect_life_radius, (double)M.detect_life_remaining);
             magic_notice("Detect Life active.");
@@ -2627,10 +2627,22 @@ int app_magic_npc_cast(u32 ref, u32 ev, u32 form, const f32 at[3]) {
     }
     return 1;
 }
-int app_magic_breath(u32 ref, u32 shout, f32 dt, const f32 at[3], const f32 dir[3], int first) {
-    static OskMagicShout sh; /* a few KiB, read once per kind of dragon */
-    if (!M.ok || !shout || (sh.form_id != shout && !osk_magic_load_shout(&M.data, shout, &sh))) return 0;
-    return osk_magic_apply_spell_from(&M.m, &sh.spells[0], ref, 0, dt, at, dir, first) > 0;
+/* A dragon's shout: a few KiB, read once per kind. Its three words are the same spell. */
+static const OskMagicShout *npc_shout(u32 form) {
+    static OskMagicShout sh;
+    return M.ok && form && (sh.form_id == form || osk_magic_load_shout(&M.data, form, &sh)) ? &sh : NULL;
+}
+int app_magic_breath(u32 ref, u32 shout, u32 target, f32 dt, const f32 at[3], const f32 dir[3], int first) {
+    const OskMagicShout *sh = npc_shout(shout);
+    const OskMagicSpell *s = sh ? npc_spell(sh->spells[0].form_id, 0) : NULL;
+    return s && osk_magic_apply_spell_from(&M.m, s, ref, target, dt, at, dir, first) > 0;
+}
+int app_magic_npc_shout(u32 ref, u32 shout, const f32 from[3], const f32 dir[3]) {
+    const OskMagicShout *sh = npc_shout(shout);
+    const OskMagicSpell *s = sh ? npc_spell(sh->spells[0].form_id, 0) : NULL; /* (kept while it flies) */
+    if (!s) return 0;
+    if (cast_trace()) OSK_LOGI("magic: %08x shouts %08x \"%s\"", (unsigned)ref, (unsigned)shout, s->name);
+    return osk_magic_npc_cast(&M.m, s, ref, OSK_MAGIC_HAND_LEFT, 15.f, from, dir, 0.f);
 }
 f32 app_magic_spell_damage(u32 spell) {
     static OskMagicSpell s;

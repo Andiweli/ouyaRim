@@ -1290,7 +1290,7 @@ static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, 
             a->av = OSK_AV_HEALTH;
             a->resist_av = e->resist_av;
             a->rate = e->magnitude > 0.f ? mag : 8.f * kmag;
-            a->area = e->area > 0 ? (f32)e->area * 24.f : 256.f;
+            a->area = e->area > 0 ? (f32)e->area * OSK_MAGIC_FOOT : 256.f;
             a->remaining = (e->duration > 0.f ? e->duration : 60.f) * durk;
             a->hostile = 1;
             applied++;
@@ -1752,7 +1752,7 @@ static u32 apply_self(OskMagic *m, const OskMagicSpell *s, u32 caster, f32 base,
         default: break;
         }
         around |= 1u << k;
-        if ((f32)e->area * 24.f > reach) reach = (f32)e->area * 24.f;
+        if ((f32)e->area * OSK_MAGIC_FOOT > reach) reach = (f32)e->area * OSK_MAGIC_FOOT;
     }
     u32 hit = apply_ex(m, s, caster, caster, base, dual, ~around, at, NULL, first) ? 1u : 0u;
     if (!around) return hit;
@@ -1767,7 +1767,7 @@ static u32 apply_self(OskMagic *m, const OskMagicSpell *s, u32 caster, f32 base,
         if (dist > reach + c->radius || dist < 1e-3f) continue;
         u32 in = 0;
         for (u32 k = 0; k < s->effect_count; k++)
-            if ((around & (1u << k)) && dist <= (f32)s->effects[k].area * 24.f + c->radius) in |= 1u << k;
+            if ((around & (1u << k)) && dist <= (f32)s->effects[k].area * OSK_MAGIC_FOOT + c->radius) in |= 1u << k;
         for (int k = 0; k < 3; k++) to[k] /= dist;
         f32 wt;
         if (!(s->flags & OSK_SPEL_F_AREA_IGNORES_LOS) && m->hooks.raycast && dist > c->radius + 8.f &&
@@ -2480,7 +2480,7 @@ static void update_projectiles(OskMagic *m, f32 dt) {
             f32 max_area_u = 0.f;
             for (u32 k = 0; k < s->effect_count; k++) {
                 if (!s->effects[k].skipped && s->effects[k].area > 0u) {
-                    f32 au = (f32)s->effects[k].area * 24.f;
+                    f32 au = (f32)s->effects[k].area * OSK_MAGIC_FOOT;
                     if (au > max_area_u) max_area_u = au;
                 }
             }
