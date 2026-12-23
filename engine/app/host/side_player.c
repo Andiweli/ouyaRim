@@ -288,6 +288,7 @@ static u32 sp_person(OskQuestSys *qs, u32 q) {
         const u32 who = i < r->aliases.count ? qs->alias_fill[r->aliases.first + i] : g_tspk[i - r->aliases.count];
         if (!who || who == OSK_PLAYER_REF || (!bot_is_actor(qs, who) && !osk_quest_is_talking_activator(qs, who))) continue;
         if (osk_q_ref_dead(qs, who) || osk_quest_ref_disabled(qs, who) || osk_quest_actor_hostile(qs, who) || sp_times(who) >= 3) continue;
+        if (i >= r->aliases.count && qs->t.npc && osk_q_npc_has_keyword(qs, (const OskRecNpc *)osk_rec_find(qs->t.npc, osk_q_ref_base(qs, who)), 0x13798u)) continue; /* (a chicken of Morthal, MS14) */
         if ((who == 0x1B131u && !strcmp(osk_quest_edid(qs, q), "CW02A")) || (who == 0x198BAu && !strcmp(osk_quest_edid(qs, q), "CW02B"))) continue; /* (the crown is not for the other side) */
         int want = 0;
         for (u32 t = 0; t < g_ntgt && !want; t++) want = osk_dialogue_pick_info(g_tgt[t], who) ? 2 : 0;
@@ -397,6 +398,38 @@ static int sp_arrival_of(OskQuestSys *qs, u32 q, OskSideGoal *g) {
             if (set[i]->form_kind == OSK_SCR_BK_QUST && set[i]->form != q && !osk_quest_is_running(qs, set[i]->form) && sp_arrival(qs, set[i]->form, g)) return 1;
     }
     return 0;
+}
+/* The place that starts it has seen him and nothing came of it (MS11 counts his visits to Windhelm, and wants the fourth or a
+ * later one at night): away and back, five times more, the later ones after dark */
+static int sp_come_again(OskQuestSys *qs, u32 q, OskSideGoal *g) {
+    static u32 of, n, home;
+    const u32 sm = SP.sm_i;
+    if (of != q) {
+        of = q, n = 0, home = 0;
+        SP.sm_i = 0;
+        const int one = sp_arrival_of(qs, q, g);
+        const OskSideGoal first = *g;
+        if (one && !sp_arrival_of(qs, q, g)) home = first.ref; /* (one place alone starts it) */
+        SP.sm_i = sm;
+        memset(g, 0, sizeof *g);
+    }
+    if (!home || n >= 11) return 0;
+    const f32 now = osk_quest_global(qs, 0x38u);
+    if (n >= 5 && (n & 1u) && now >= 6.f && now < 19.5f) {
+        g->how = OSK_SIDE_WAIT, g->hours = 20.f - now;
+        return 1;
+    }
+    u32 at = home, w = 0, c = 0;
+    if (!(n & 1u)) { /* away: Whiterun, or Riverwood */
+        const u32 there = qs->player_location;
+        at = sp_place(qs, there && osk_quest_location_in(qs, there, 0x18A56u) ? 0x13163u : 0x18A56u);
+        if (at == home) at = sp_place(qs, 0x13163u);
+    }
+    n++;
+    if (!at || !osk_quest_ref_position(qs, at, g->pos, &w, &c)) return 0;
+    g->how = OSK_SIDE_VISIT, g->ref = at, g->world = c ? 0 : w, g->cell = c;
+    OSK_LOGI("side: %s has not begun: %s (%u)", osk_quest_edid(qs, q), at == home ? "to the place again" : "away for a while", (unsigned)n);
+    return 1;
 }
 /* The journal says whom to kill: that, and no talk first (DB06: he chatted with Gaius Maro for a minute, then went home). */
 static u32 sp_kill(OskQuestSys *qs, u32 q) {
@@ -866,6 +899,7 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
         g->how = OSK_SIDE_DID;
         return;
     }
+    if (!osk_quest_is_running(qs, q) && sp_come_again(qs, q, g)) return;
     if (!sp_reachable(qs, q)) { /* (cut from the game: Trius' Trinket has six stages and nothing that sets them) */
         OSK_LOGI("side: CUT %s stage %d: nothing in the game's data %s", osk_quest_edid(qs, q), osk_quest_get_stage(qs, q), osk_quest_is_running(qs, q) ? "sets another stage of it" : "starts it");
         return;

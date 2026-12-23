@@ -2630,6 +2630,7 @@ static int bot_explore(OskQuestSys *qs, u32 q) {
         for (u32 k = 0; k < nal && !al; k++) al = als[k] == ref;
         const int ours = al || bot_names_quest(qs, ref, q) || bot_names_quest(qs, rows[i].base, q);
         u32 hw = osk_q_trig_row(qs, ref) >= 0 ? 1 : 2;
+        if (hw == 2 && (rows[i].base == 0x3Bu || rows[i].base == 0x34u)) continue; /* (an XMarker is nothing to use) */
         const int lever = !ours && !actor && g_bot.cell && qs->t.xapr && osk_rec_find(qs->t.xapr, ref);
         if (!ours && !lever && !(actor && g_bot.cell && rows[i].cell == g_bot.cell)) continue;
         if (g_near_only > 0.f && (actor || hw == 1 || (!g_bot.cell ? rows[i].cell != 0 : rows[i].cell != g_bot.cell) || bot_d2(rows[i].pos, g_bot.pos) > g_near_only)) continue;
