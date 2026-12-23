@@ -2526,6 +2526,7 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
             if (how == 2 && set[j]->form_kind == OSK_SCR_BK_ACHR) continue; /* an actor's script function: not a use */
             if (how == 2 && g_app_does && g_app_does(APP_IS_GATE, ref, 0)) continue; /* (Potema's first gate, MS06 100) */
             if (how == 2 && replay_is_item(osk_q_ref_base(qs, ref))) how = 3; /* an item's script (alias TriggerType): take it */
+            if (how == 3 && g_app_does && !osk_q_in_running_alias(qs, ref) && osk_q_item_count(qs, OSK_PLAYER_REF, osk_q_ref_base(qs, ref)) > 0) continue; /* (he has one) */
             int seen = 0;
             for (u32 t = 0; t < g_bot.ntried && !seen; t++) seen = g_bot.tried[t] == ref;
             f32 p[3];
@@ -2663,6 +2664,7 @@ static int bot_explore(OskQuestSys *qs, u32 q) {
             hw = 5;
         } else if (hw == 2 && replay_is_item(rows[i].base)) hw = 3;
         else if (hw == 2 && qs->t.dest && osk_rec_find(qs->t.dest, rows[i].base)) hw = 8;
+        if (hw == 3 && g_app_does && !al && osk_q_item_count(qs, OSK_PLAYER_REF, rows[i].base) > 0) continue; /* (one of the flyers in the drawer is enough, MS11) */
         const f32 s = d + (next ? 90000.f : 0.f) + (ours ? 0.f : lever ? 20000.f : 40000.f);
         if (best && s >= bs) continue;
         best = ref, how = hw, bs = s;

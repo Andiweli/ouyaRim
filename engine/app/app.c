@@ -14690,6 +14690,9 @@ static void mq_frame(f32 dt) {
     else MQ.best_t += dt;
     no_gain_t = gain ? 0.f : no_gain_t + dt;
     if (no_gain_t > 240.f && !bot_foe() && !(side_on() && s_bot_walk_t < 40.f && no_gain_t < 900.f)) MQ.best_t = 151.f, no_gain_t = 0.f;
+    static f32 no_way_t; /* (a way that is gone for a moment, a door that swings: he waits and sees) */
+    no_way_t = routed ? 0.f : no_way_t + dt;
+    if (side_on() && !routed && no_way_t < 12.f) return;
     const int far = !routed || (d > 9000.f && !DR.interior);
     s_bot_lost_t = s_bot_lost && routed ? s_bot_lost_t + dt : 0.f;
     /* not there yet: far across, or a floor above or below (under the Ratway porthole in Riften's jail tunnel he stood
