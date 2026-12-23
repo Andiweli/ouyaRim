@@ -137,7 +137,7 @@ typedef struct ColSlot {
     OskStreamId req;
 } ColSlot;
 
-#define SKY_TEX_SLOTS 24u /* a weather change draws the clouds of two weathers; + 4 star and 2 moon textures */
+#define SKY_TEX_SLOTS 24u /* a weather change draws the clouds of two weathers; + 4 star and 2 moon textures, the sun and its glare */
 static struct {
     OskAppConfig cfg;
     OskGameSettings settings;
@@ -1527,6 +1527,7 @@ static void swing_target(u32 i) {
     DR.target_ref = SW.d[i - 1].form;
 }
 /* What the crosshair looks along: from the eye; in third person from where the view ray passes the head (as camera.c). */
+static struct { OskRayHit at; int hit, set; } s_use_ray; /* what the crosshair's ray met this frame (use_frame, for sit_aim) */
 static OskQuestUse s_use; /* the lever, altar, pillar .. under the crosshair (items_frame), ref 0 = none */
 static void aim_ray(const OskFrameView *v, f32 fwd[3], f32 eye[3]) {
     osk_camera_basis(&A.camera, fwd, NULL, NULL);
@@ -2594,6 +2595,24 @@ static OskGpuTexture sky_layer_texture(u64 key) {
     return osk_res_texture_gpu(res);
 }
 
+/* The sun and its glare, from the climate's own two pictures. The colours are the weather's rows brightened by the imagespace's
+ * sunlight scale, the glare's also by the weather's glare. MEASURED: the original's sky around the sun at noon in SkyrimClear is
+ * its two pictures times (0.80, 0.73, 0.64) and about (0.2, 0.15, 0.15); this gives (0.84, 0.76, 0.70) and (0.28, 0.17, 0.06). */
+static void sky_sun_frame(OskSkyNightDraw *nd) {
+    const OskEnvState *s = &A.env_state;
+    if (!(s->sun_visibility > 0.f) || s->sun_dir[2] < -0.05f) return;
+    const f32 k[2] = {s->sun_visibility * s->image.sunlight_scale, s->sun_visibility * s->image.sunlight_scale * s->sun_glare};
+    for (u32 i = 0; i < 2; i++) {
+        OskSkyMoonDraw *o = i ? &nd->glare : &nd->sun;
+        const f32 *c = s->colors[i ? OSK_WC_SUN_GLARE : OSK_WC_SUN];
+        const u64 key = i ? s->glare_texture : s->sun_texture;
+        if (!key || (c[0] + c[1] + c[2]) * k[i] < 0.01f) continue;
+        o->texture = sky_layer_texture(key);
+        o->half_size = i ? s->glare_size : s->sun_size;
+        for (int j = 0; j < 3; j++) o->dir[j] = s->sun_dir[j], o->color[j] = c[j] * k[i];
+    }
+}
+
 /* The stars and the moons of the blended weather state. Nothing is drawn or kept resident by day. */
 static void sky_night_frame(OskSkyNightDraw *nd, int sky) {
     /* tangent of half the quad's angular size, 12.8 and 5.7 degrees: ASSUMPTION, only the 90 : 40 ratio has a source (the
@@ -2602,12 +2621,13 @@ static void sky_night_frame(OskSkyNightDraw *nd, int sky) {
     memset(nd, 0, sizeof *nd);
     if (!sky || !A.stars_payload) return;
     const OskEnvState *s = &A.env_state;
+    sky_sun_frame(nd);
     /* Never by day: many weathers (every SkyrimCloudy*, SkyrimOvercastRain*) have a white stars row in the day columns
      * too, so the row alone would put stars on the day sky. INFERRED: the real game must hide them by the hour. */
     f32 c[3];
-    /* Stars vanish once the sun rises above the horizon (sun_dir.z >= 0.05): eliminates 4 full-screen
+    /* Stars vanish as soon as the night gives way: eliminates 4 full-screen
      * additive star dome passes (2.1M pixels/frame) during overcast/cloudy morning daylight! */
-    f32 sun_fade = (0.05f - s->sun_dir[2]) * 10.f;
+    f32 sun_fade = 1.f - (1.f - s->tod_weight[OSK_TOD_NIGHT]) * 10.f;
     if (sun_fade < 0.f) sun_fade = 0.f;
     if (sun_fade > 1.f) sun_fade = 1.f;
     for (int k = 0; k < 3; k++) {
@@ -2654,11 +2674,11 @@ static void sky_textures_frame(OskAppFrame *F) {
     F->sky_cloud_count = 0;
     if (A.sky_payload && sky) {
         const u32 layers = ((const OskSkyHeader *)A.sky_payload)->layer_count;
-        /* A.env_state.clouds[] is sorted descending by alpha: keep up to 6 visible cloud layers (alpha >= 0.03)
+        /* A.env_state.clouds[] is sorted descending by alpha: keep the visible cloud layers (alpha >= 0.03)
          * in Skyrim's layer order to eliminate 10-12 redundant near-invisible full-screen alpha-blended domes. */
         OskEnvState top = A.env_state;
         u32 keep = 0;
-        for (u32 i = 0; i < top.cloud_count && keep < 4u; i++) {
+        for (u32 i = 0; i < top.cloud_count; i++) {
             const f32 a = top.clouds[i].alpha * (1.f - F->view.mist);
             if (top.clouds[i].layer >= layers || !top.clouds[i].texture_key || a < 0.03f) continue;
             if (keep != i) top.clouds[keep] = top.clouds[i];
@@ -6595,6 +6615,11 @@ static const OskInput *combat_filter_input(const OskInput *in, OskInput *tmp) {
         if (mq_hold > 1.75f) tmp->pressed |= A.settings.btn_shout;
     }
     if (!osk_dialogue_active()) app_magic_filter_input(tmp, &A.settings, A.frame.dt, CB.pc.weapon_drawn, CB.autoplay || s_bot); /* M1 */
+    if (A.player.swimming && !CB.pc.dead) { /* nothing is in the hands of one who swims: what is drawn goes away, and nothing is drawn */
+        const u32 fight = A.settings.btn_ready | A.settings.btn_attack | A.settings.btn_block;
+        tmp->pressed &= ~fight, tmp->buttons &= ~fight;
+        if (CB.pc.weapon_drawn && CB.pc.action == OSK_BODY_ACT_NONE) tmp->buttons |= A.settings.btn_ready, tmp->pressed |= A.settings.btn_ready;
+    }
     if ((tmp->pressed & A.settings.btn_sprint) && CB.pc.av.cur[OSK_AV_STAMINA] < 1.f && !CB.pc.dead)
         CB.stamina_flash = 1; /* T-HUD2: the sprint is refused (osk_pcombat_filter_input), the stamina bar blinks */
     osk_pcombat_filter_input(&CB.pc, &A.settings, tmp);
@@ -6813,6 +6838,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     bf.grounded = A.player.grounded || A.player.wedged;
     bf.jumped = A.player.jumped;
     bf.sprinting = A.player.sprinting;
+    bf.swimming = A.player.swimming;
     bf.sneaking = A.player.sneaking; /* issue #4: the crouched clips in the third person */
     bf.first_person = A.camera.mode == OSK_CAMERA_FIRST;
     bf.hidden = (s_hide_fp_geometry || watch_free()) && A.camera.mode == OSK_CAMERA_FIRST;
@@ -6828,6 +6854,11 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     sit_body(&bf);
     osk_body_set_actor_fade(A.camera.actor_fade * s_looks.player);
     osk_body_update(&bf, dt);
+    if (osk_body_swim_sound()) cb_named_sound(osk_body_swim_sound(), A.player.pos);
+    static u8 swam;
+    static f32 fell;
+    if (A.player.swimming && !swam && fell < -200.f) cb_named_sound("FSTPlayerWaterJumpDown", A.player.pos); /* he fell in */
+    swam = A.player.swimming, fell = A.player.vel[2];
     F->fp_first = 0;
     F->fp_count = 0;
     {
@@ -8049,7 +8080,11 @@ static int q3_condition(void *user, u32 func, u32 ref, u32 p1, u32 p2, f32 *v) {
         *v = (f32)app_detects_player(ref);
         return 1;
     case OSK_CF_IS_TALKING: *v = (f32)(ref && osk_dialogue_speaking(ref)); return 1;
-    case 185: *v = (f32)(pc && A.player.swimming); return 1;                                    /* IsSwimming */
+    case 185: { /* IsSwimming */
+        OskActorState as;
+        *v = pc ? (f32)(A.player.swimming != 0) : osk_actors_get_loaded(ref, &as) ? (f32)as.swimming : 0.f;
+        return 1;
+    }
     case 287: *v = (f32)(pc && !A.player.sneaking && (A.player.vel[0] * A.player.vel[0] + A.player.vel[1] * A.player.vel[1] > 10000.f)); return 1; /* IsRunning */
     case 491: { /* GetMapMarkerVisible: 0 hidden, 1 seen, 2 discovered (fast travel). Run on the marker itself (an alias,
                  * MQ105's objective 10) or given it as the parameter. A discovered marker counts as 2: MQ105 points at
@@ -10711,7 +10746,8 @@ static int script_ask(int what, u32 ref, u32 a, f32 *v) {
     switch (what) {
     case OSK_QASK_SUN_X: case OSK_QASK_SUN_Y: case OSK_QASK_SUN_Z: /* the sun's place in the sky, as far off as the game has it */
         if (!A.env_ok) return 0;
-        *v = A.env_state.sun_dir[what - OSK_QASK_SUN_X] * fmaxf(A.env.hdr->sun_x_extreme, 1.f);
+        *v = A.env_state.sun_dir[what - OSK_QASK_SUN_X] * fmaxf(A.env.hdr->sun_x_extreme, 1.f) / /* (env.c eval_bodies: |X| + Z is that) */
+             fmaxf(fabsf(A.env_state.sun_dir[0]) + fabsf(A.env_state.sun_dir[2]), 0.01f);
         return 1;
     case OSK_QASK_SUN_GAZING: *v = (f32)sun_gazing(); return 1;
     case OSK_QASK_FIRST_PERSON: *v = (A.camera.mode == OSK_CAMERA_FIRST) ? 1.f : 0.f; return 1;
@@ -12273,7 +12309,9 @@ static void use_frame(const OskFrameView *v) {
     memset(&r, 0, sizeof r);
     aim_ray(v, r.fwd, r.eye);
     r.reach = fmaxf(A.settings.activate_length, 170.f);
-    if (osk_collision_raycast(A.col, r.eye, r.fwd, r.reach + 64.f, &hit)) r.hit_ref = hit_ref(&hit, NULL), r.hit_dist = fmaxf(hit.distance, 0.01f);
+    s_use_ray.hit = osk_collision_raycast(A.col, r.eye, r.fwd, r.reach + 64.f, &hit);
+    s_use_ray.at = hit, s_use_ray.set = 1;
+    if (s_use_ray.hit) r.hit_ref = hit_ref(&hit, NULL), r.hit_dist = fmaxf(hit.distance, 0.01f);
     OskQuestUse u;
     if (!osk_quest_use_pick(qs, &r, &u)) return;
     if (IT.target.type != OSK_WTARGET_NONE) { /* a pot beside the lever the ray is on does not take it */
@@ -12354,6 +12392,7 @@ static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (SU.state && (!sit_seat_kind(SU.kind) || SU.state != SU_LOOP)) memset(&IT.target, 0, sizeof IT.target), memset(&s_use, 0, sizeof s_use); /* both hands busy */
     else use_frame(&F->view);
     sit_aim(&F->view);
+    s_use_ray.set = 0;
     osk_quest_aimed_at(osk_quest_app_sys(), DR.target ? DR.target->ref_form_id : s_use.ref ? s_use.ref : IT.target.ref ? IT.target.ref : s_seat.ref);
     grab_frame(&F->view, &IT.in, dt);
     if (t->type != OSK_WTARGET_NONE) {
@@ -13069,6 +13108,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     }
     osk_collision_set_exterior(A.col, 1);
     osk_collision_set_hole_fn(A.col, osk_world_land_hole, NULL);
+    osk_collision_set_water_fn(A.col, osk_world_water_surfaces, NULL);
     osk_mem_track(OSK_MEM_PHYSICS, (ptrdiff_t)col_bytes);
     osk_sunmap_init();
     osk_sunmap_set_height_fn(app_sunmap_height, NULL);
@@ -13509,6 +13549,29 @@ u32 osk_app_test_aim(const f32 at[3]) {
         A.camera.pitch = atan2f(at[2] - A.player.pos[2] - osk_player_eye_height(&A.player), sqrtf(dx * dx + dy * dy));
     }
     return s_use.ref ? s_use.ref : IT.target.ref ? IT.target.ref : s_seat.ref;
+}
+u32 osk_app_test_swim(f32 *depth) {
+    const OskPlayer *p = &A.player;
+    f32 z = 0.f;
+    const int has = osk_collision_water_height(A.col, p->pos, &z);
+    OSK_LOGI("swim: water %s %.0f, feet %.0f, depth %.0f, %s%s, breath %.1f, health %.0f, speed %.0f, drawn %d", has ? "at" : "none", (double)z,
+             (double)p->pos[2], (double)p->water_depth, p->swimming ? "swims" : p->grounded ? "stands" : "falls", p->underwater ? " under water" : "",
+             (double)p->breath, (double)CB.pc.av.cur[OSK_AV_HEALTH], (double)sqrtf(p->vel[0] * p->vel[0] + p->vel[1] * p->vel[1]), CB.pc.weapon_drawn);
+    const OskEnvState *e = &A.env_state;
+    OSK_LOGI("swim: fog %.0f..%.0f power %.2f max %.2f mist %.2f colour %.2f %.2f %.2f; grade %.2f %.2f %.2f %.2f / %.2f %.2f %.2f %.2f", (double)e->fog_near, (double)e->fog_far,
+             (double)e->fog_power, (double)e->fog_max, (double)(1.f - (1.f - QG.veil[0]) * (1.f - QG.veil[1])), (double)e->fog_far_color[0], (double)e->fog_far_color[1], (double)e->fog_far_color[2],
+             (double)e->grade[0][0], (double)e->grade[0][1], (double)e->grade[0][2], (double)e->grade[0][3], (double)e->grade[1][0], (double)e->grade[1][1], (double)e->grade[1][2], (double)e->grade[1][3]);
+    static OskActorState as[64];
+    for (u32 i = 0, n = osk_actors_list(as, 64); i < n; i++) {
+        const f32 dx = as[i].pos[0] - p->pos[0], dy = as[i].pos[1] - p->pos[1];
+        if (dx * dx + dy * dy > 1500.f * 1500.f || !osk_collision_water_height(A.col, as[i].pos, &z)) continue;
+        char nm[48];
+        osk_items_npc_name(as[i].npc_id, nm, sizeof nm);
+        OSK_LOGI("swim: %08x %s %.0f away, %.0f deep (%.0f tall), %s, combat %d%s", (unsigned)as[i].ref_id, nm, (double)sqrtf(dx * dx + dy * dy),
+                 (double)(z - as[i].pos[2]), (double)as[i].body_height, as[i].swimming ? "swims" : "does not swim", as[i].combat, as[i].moving ? ", moves" : "");
+    }
+    if (depth) *depth = p->water_depth;
+    return (p->swimming ? 1u : 0u) | (p->underwater ? 2u : 0u);
 }
 void osk_app_test_view(int person) { A.camera.mode = person == 1 ? OSK_CAMERA_FIRST : OSK_CAMERA_THIRD; }
 void osk_app_test_die(void) { osk_app_set_bot(0), s_immortal = 0, osk_pcombat_kill(&CB.pc); } /* the test player dies as a player does */
@@ -15258,6 +15321,19 @@ static void shadow_view(OskFrameView *v) {
 }
 
 /* Cell.SetFogPlanes / SetFogPower / SetFogColor of the cell the player is in */
+/* Under water one sees by the water's own fog and imagespace. 1 = the eye is. */
+static u32 eye_water(const f32 eye[3]) {
+    f32 z;
+    const OskWaterType *t = A.col && osk_collision_water_height(A.col, eye, &z) && z > eye[2] ? osk_world_water_type(eye[0], eye[1], z) : NULL;
+    if (!t) {
+        osk_env_set_water(&A.env, NULL);
+        return 0;
+    }
+    OskEnvWater w = {.active = 1, .imagespace = t->image_space_form_id, .near = t->fog_under_near, .far = t->fog_under_far, .amount = t->fog_under_amount};
+    for (int i = 0; i < 3; i++) w.color[i] = (f32)t->shallow_color[i] / 255.f;
+    osk_env_set_water(&A.env, &w);
+    return 1;
+}
 static void cell_fog_apply(void) {
     if (!s_cell_fog.mask || !DR.interior || s_cell_fog.cell != DR.interior_cell) return;
     OskEnvState *e = &A.env_state;
@@ -15585,7 +15661,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         if (adapting && dt > 0.f && fade_now < 0.9f && !s_menu) {
             f32 shown = -1.f, scene = -1.f;
 #ifdef __vita__
-            scene = osk_gfx_scene_luma(&shown);
+            scene = osk_gfx_scene_luma(&F->view, &shown);
 #endif
             s_exp_probe[1] = shown;
             s_exp_probe[2] = (f32)F->view.light_set_count;
@@ -15603,6 +15679,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         }
         if (DR.interior) osk_env_set_room(&A.env, osk_world_room_at(F->view.cam_pos));
         osk_env_set_imod(&A.env, &s_imod);
+        F->view.under_water = eye_water(F->view.cam_pos);
         osk_env_update(&A.env, dt, &A.env_state);
         cell_fog_apply();
         osk_env_apply_frame_view(&A.env_state, &F->view);

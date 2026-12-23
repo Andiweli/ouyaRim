@@ -41,3 +41,22 @@ anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/drag
 anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_lh_ward_pre.hkx
 anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_lh_ward.hkx
 anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_staff_idle.hkx
+# Swimming (actor.c kSwims; people and dogs have theirs in anims.osk)
+skeleton meshes/actors/bear/character assets/skeleton.hkx
+anim meshes/actors/bear/character assets/skeleton.hkx meshes/actors/bear/animations/swimforward.hkx
+skeleton meshes/actors/cow/character assets/skeleton.hkx
+anim meshes/actors/cow/character assets/skeleton.hkx meshes/actors/cow/animations/swimforward.hkx
+skeleton meshes/actors/deer/character assets/skeleton.hkx
+anim meshes/actors/deer/character assets/skeleton.hkx meshes/actors/deer/animations/swimforward.hkx
+skeleton meshes/actors/sabrecat/character assets/skeleton.hkx
+anim meshes/actors/sabrecat/character assets/skeleton.hkx meshes/actors/sabrecat/animations/swimforward.hkx
+skeleton meshes/actors/falmer/character assets/skeleton.hkx
+anim meshes/actors/falmer/character assets/skeleton.hkx meshes/actors/falmer/animations/swimforward.hkx
+skeleton meshes/actors/horker/character assets/skeleton.hkx
+anim meshes/actors/horker/character assets/skeleton.hkx meshes/actors/horker/animations/idleswim.hkx
+anim meshes/actors/horker/character assets/skeleton.hkx meshes/actors/horker/animations/forwardswim.hkx
+skeleton meshes/actors/werewolfbeast/character assets/skeleton.hkx
+anim meshes/actors/werewolfbeast/character assets/skeleton.hkx meshes/actors/werewolfbeast/animations/ww_swimtread.hkx
+anim meshes/actors/werewolfbeast/character assets/skeleton.hkx meshes/actors/werewolfbeast/animations/ww_swimforward.hkx
+skeleton meshes/actors/horse/character assets/skeleton.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/swimf.hkx

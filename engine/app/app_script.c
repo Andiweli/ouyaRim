@@ -152,6 +152,18 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             if (osk_quest_get_stage(qs, q) < (s32)st) printf("script: GAVE UP on '%s' after %.0f s\n", SC.line, (double)SC.waited);
         } else if (!strcmp(cmd, "wait")) {
             if (SC.waited < (f32)atof(a)) return 0;
+        } else if (!strcmp(cmd, "look")) { /* YAW PITCH: at once, degrees, up is positive */
+            f32 yaw = 0.f, pitch = 0.f;
+            sscanf(a, "%f %f", &yaw, &pitch);
+            yaw *= 0.01745329f, pitch *= 0.01745329f;
+            const f32 at[3] = {F->view.cam_pos[0] + 4000.f * sinf(yaw) * cosf(pitch), F->view.cam_pos[1] + 4000.f * cosf(yaw) * cosf(pitch),
+                               F->view.cam_pos[2] + 4000.f * sinf(pitch)};
+            osk_app_test_aim(at);
+        } else if (!strcmp(cmd, "eye")) { /* T: what the eye adaptation measures and does, every frame for T seconds */
+            f32 e[6];
+            osk_app_exposure_probe(e);
+            printf("script: EYE %.3f shown %.4f scene %.4f fast %.4f slow %.4f k %.3f up %.2f\n", (double)SC.waited, (double)e[1], (double)e[5], (double)e[4], (double)e[3], (double)e[0], (double)-F->view.view[10]);
+            if (SC.waited < (f32)atof(a)) return 0;
         } else if (!strcmp(cmd, "walk")) {
             SC.walks = SC.waited < (f32)atof(a);
             if (SC.walks) return 0;
@@ -288,6 +300,7 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             SC.stick[0] = on ? v[0] : 0.f, SC.stick[1] = on ? v[1] : 0.f;
             if (on) return 0;
         }
+        else if (!strcmp(cmd, "swim")) osk_app_test_swim(NULL);
         else if (!strcmp(cmd, "watch")) SC.watch = atoi(a);
         else if (!strcmp(cmd, "view")) osk_app_test_view(atoi(a));
         else if (!strcmp(cmd, "near")) {

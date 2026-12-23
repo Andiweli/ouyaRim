@@ -56,6 +56,8 @@ struct OskCollisionWorld {
     u32 revision; /* bumped whenever terrain or instances change (osk_collision_revision) */
     OskCollisionHoleFn hole_fn; /* land not drawn (osk_collision_set_hole_fn), NULL = none */
     void *hole_user;
+    OskCollisionWaterFn water_fn;
+    void *water_user;
 };
 
 /* ======================== shapes ======================== */
@@ -494,17 +496,34 @@ void osk_collision_set_default_water(OskCollisionWorld *w, int enabled, f32 heig
     w->default_water = height;
 }
 
-int osk_collision_water_height(const OskCollisionWorld *w, f32 x, f32 y, f32 *z) {
-    const Cell *c = find_cell(w, floor_div(x, OSK_CELL_SIZE), floor_div(y, OSK_CELL_SIZE));
-    if (c && c->has_water) {
-        *z = c->water;
-        return 1;
+void osk_collision_set_water_fn(OskCollisionWorld *w, OskCollisionWaterFn fn, void *user) {
+    w->water_fn = fn;
+    w->water_user = user;
+}
+
+int osk_collision_water_height(const OskCollisionWorld *w, const f32 pos[3], f32 *z) {
+    const Cell *c = find_cell(w, floor_div(pos[0], OSK_CELL_SIZE), floor_div(pos[1], OSK_CELL_SIZE));
+    f32 s[OSK_COL_WATER_MAX + 1];
+    u32 n = 0, open = 0;
+    if (w->water_fn) n = w->water_fn(w->water_user, pos[0], pos[1], s, &open);
+    if ((c && c->has_water) || w->has_default_water) open |= 1u << n, s[n++] = c && c->has_water ? c->water : w->default_water;
+    int over = 0, under = 0;
+    f32 above = 0.f, below = 0.f;
+    for (u32 i = 0; i < n; i++) {
+        if (s[i] <= pos[2]) {
+            if (!under || s[i] > below) below = s[i], under = 1;
+            continue;
+        }
+        if (over && s[i] >= above) continue;
+        if (!((open >> i) & 1u) && s[i] - pos[2] > 40.f) { /* (from above the step one stands on) */
+            const f32 o[3] = {pos[0], pos[1], pos[2] + 32.f}, up[3] = {0.f, 0.f, 1.f};
+            OskRayHit h;
+            if (osk_collision_raycast(w, o, up, s[i] - o[2] - 4.f, &h)) continue;
+        }
+        above = s[i], over = 1;
     }
-    if (w->has_default_water) {
-        *z = w->default_water;
-        return 1;
-    }
-    return 0;
+    if (over || under) *z = over ? above : below;
+    return over || under;
 }
 
 /* ---- instances + broadphase ---- */

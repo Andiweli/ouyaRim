@@ -43,6 +43,14 @@ typedef struct OskEnvImageParams {
     f32 white, sunlight_scale, sky_scale;
 } OskEnvImageParams;
 
+/* What the eye sees by under water: the WATR's underwater fog and imagespace (UnderwaterImageSpace for all of Skyrim's). */
+typedef struct OskEnvWater {
+    int active;
+    u32 imagespace;
+    f32 near, far, amount;
+    f32 color[3];            /* before the weather's water multiplier */
+} OskEnvWater;
+
 /* Imagespace modifiers in effect (IMAD, combined by the game): each imagespace value becomes value * mult + add before
  * the grade is built, then the tint and the fade colour go over the graded colour:
  *   c = lerp(c, luma(c) * tint.rgb, tint.a); c = lerp(c, fade.rgb, fade.a). Neutral = all mult 1, add 0, alphas 0. */
@@ -66,6 +74,7 @@ typedef struct OskEnvState {
     f32 light_dir[3];        /* directional light: sun by day, night light by night; z >= 0 outdoors */
     f32 sun_dir[3];          /* sun disc position; below the horizon at night */
     f32 sun_visibility;      /* sun disc fade 0..1 */
+    f32 sun_size, glare_size; /* tangents of half the angle their pictures cover */
     f32 masser_dir[3], secunda_dir[3];
     u32 moon_phase;          /* 0..7 (Masser) */
     u32 moons;               /* bit0 Masser, bit1 Secunda */
@@ -157,6 +166,7 @@ typedef struct OskEnv {
     f32 scene_luma;          /* the last measured scene luminance before the grade */
     u32 adapt_snap;          /* osk_env_adapt_reset: measurements still taken at once */
     OskEnvImod imod;         /* osk_env_set_imod */
+    OskEnvWater water;       /* osk_env_set_water */
     OskEnvGlobalFn get_global; /* osk_env_set_global_fn; NULL = GLOB-conditioned weather entries are never picked */
     void *global_user;
 } OskEnv;
@@ -204,6 +214,8 @@ void osk_env_evaluate(const OskEnv *env, OskEnvState *out);
 /* Writes sun_dir, sun_color, ambient_color, fog_color, fog_near/far, time_of_day, time_seconds. */
 /* The imagespace modifiers in effect from the next update on (NULL = none). */
 void osk_env_set_imod(OskEnv *env, const OskEnvImod *m);
+/* The eye is under water of this kind from the next update on (NULL = it is not). */
+void osk_env_set_water(OskEnv *env, const OskEnvWater *w);
 void osk_env_apply_frame_view(const OskEnvState *s, OskFrameView *v);
 
 /* ---- building blocks (exposed for tools and tests) ---- */

@@ -1962,14 +1962,15 @@ static void draw_sky(const OskFrameView *view, const OskShFrame *frame_ub) {
     g_gfx_extra_building.sky_draws++;
     const GfxSubDraw *d;
     const f32 *worlds;
-    u32 n = gfx_sky_sun_draw(view, &d, &worlds); /* localized additive sun disc + glow quad */
-    draw_sky_layers(&it, m, d, n, worlds, view, frame_ub);
-    n = gfx_sky_night_draws(view, s_frame_cpu.v[OSK_F_GRADE + 1][3], &d, &worlds); /* stars, moons: additive */
+    const f32 grade_alpha = s_frame_cpu.v[OSK_F_GRADE + 1][3];
+    u32 n = gfx_sky_night_draws(view, grade_alpha, &d, &worlds); /* stars, moons, sun: additive */
     draw_sky_layers(&it, m, d, n, worlds, view, frame_ub);
     draw_sky_statics(view, frame_ub);
     /* T-SKY: the weather's cloud layers on their clouds.nif shapes, alpha blended over the dome in layer order */
     n = gfx_sky_cloud_draws(view, &d);
     draw_sky_layers(&it, m, d, n, NULL, view, frame_ub);
+    n = gfx_sky_glare_draw(view, grade_alpha, &d, &worlds);
+    draw_sky_layers(&it, m, d, n, worlds, view, frame_ub);
 }
 
 /* ---- shadows of bodies (OskDrawList.shadow) -----------------------------------------------------
@@ -3440,7 +3441,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         static f32 s_decal_t = -1.0f;
         if (s_decal_t >= 0.0f) osk_gfx_decal_update(view->time_seconds - s_decal_t);
         s_decal_t = view->time_seconds;
-        if (view->env_valid && !view->local_map && !view->world_map) gfx_luma_note(view->grade);
+        if (view->env_valid && !view->local_map && !view->world_map) gfx_luma_note(view);
     }
     u32 n = list->count < GFX_MAX_DRAWS ? list->count : GFX_MAX_DRAWS;
     u32 npl = view->point_light_count < OSK_MAX_POINT_LIGHTS ? view->point_light_count : OSK_MAX_POINT_LIGHTS;

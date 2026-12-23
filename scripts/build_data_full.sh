@@ -50,7 +50,7 @@ world_passes() {
   # quadrants whose land the game does not draw (the walled cities' ground is meshes)
   "$B/osk-world" --data "$DATA" --land-hide "$OUT/landhide.osk.tmp" >> "$OUT/log_worlds.txt"
   publish landhide.osk
-  "$B/osk-world" --cell-water "$OUT/cellwater.osk.tmp" --paks "$OUT/worlds.osk,$OUT/world_tamriel.osk" >> "$OUT/log_worlds.txt"
+  "$B/osk-world" --cell-water "$OUT/cellwater.osk.tmp" --paks "$OUT/worlds.osk,$OUT/world_tamriel.osk,$OUT/interiors.osk" --variants "$OUT/mesh_variants.txt" --mesh-pak "$OUT/meshes.osk" >> "$OUT/log_worlds.txt"
   publish cellwater.osk
   "$B/osk-world" --data "$DATA" --lights "$OUT/lights.osk.tmp" >> "$OUT/log_worlds.txt"
   publish lights.osk

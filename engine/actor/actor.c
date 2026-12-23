@@ -122,6 +122,7 @@ enum { FU_SIT_FRONT = 0, FU_SIT_LEFT, FU_SIT_RIGHT, FU_BED_LEFT, FU_BED_RIGHT, F
 /* The loops follow one another (the graph's "00NextClip"): LOOP, LOOP2 ..., and from the last one LOOP again. */
 enum { FC_ENTER = 0, FC_LOOP, FC_EXIT, FC_LOOP2, FC_LOOP3, FC_LOOP4, FC_LOOP5, FC_COUNT };
 enum { SN_COUNT = 4 };
+enum { SW_IDLE = 0, SW_FORWARD, SW_COUNT };
 /* an NPC casting: per hand (MC_HAND clips apart, left first) the magicbehavior clips of each way to cast (mcast_*) */
 enum { MC_PRE = 0, MC_REL, MC_SELF_PRE, MC_SELF_REL, MC_CON_PRE, MC_CON_LOOP, MC_SELFCON_PRE, MC_SELFCON_LOOP, MC_WARD_PRE,
        MC_WARD_LOOP, MC_STF_PRE, MC_STF_REL, MC_STFCON_PRE, MC_STFCON_LOOP, MC_STF_IDLE, MC_HAND, MC_COUNT = 2 * MC_HAND };
@@ -265,6 +266,9 @@ typedef struct AnimSet {
     s16 mag_bone[2];            /* NPC L / R MagicNode (else the hand): where a spell leaves */
     u8 mcast_keys;              /* 1 = mcast[].key resolved */
     u8 mag_fam;                 /* MF_*, MF_COUNT: it has no casting clips */
+    u8 swim_keys;               /* 1 = swim[].key and swims resolved */
+    u8 swims;                   /* index into kSwims + 1, 0 = walks on the bottom */
+    FurnClip swim[SW_COUNT];    /* treading, swimming ahead; read on first use */
     f32 sneak_speed[2];         /* ground speed of the crouched walk and run (units/s, scale 1) */
     u8 furn_loaded[FU_COUNT];   /* A1: 1 = the use's clips are loaded, 2 = tried and unavailable, 3 = loading (T-P3) */
     s16 chest_bone;
@@ -445,6 +449,8 @@ typedef struct Actor {
     /* issue #4: bleedout (osk_actors_set_bleedout): down on a knee until it ends, then up again */
     u8 bl_on, bl_st;          /* wanted; BS_* */
     u8 q_sneak, pk_sneak;     /* told to sneak: by the quest's package (or a script), by the schedule's */
+    f32 swim_ph;              /* where in the stroke he was in the frame before (0..1) */
+    f32 swim_w;               /* weight of the swimming pose over the others */
     f32 sneak_w;              /* how far down he is: weight of the crouched pose and gait over the upright one */
     f32 wblood_at;            /* issue #4: G.clock when its weapon last drew blood (osk_actors_weapon_blood); 0 = clean */
     u8 wblood_seen;           /* its blood was drawn (logged once) */
@@ -1093,6 +1099,7 @@ static void lazy_drop(FurnClip *fc) {
 static void bleed_drop(AnimSet *S) {
     for (int c = 0; c < 3; c++) lazy_drop(&S->bleed[c]);
     for (int c = 0; c < SN_COUNT; c++) lazy_drop(&S->sneak[c]);
+    for (int c = 0; c < SW_COUNT; c++) lazy_drop(&S->swim[c]);
     for (int c = 0; c < MC_COUNT; c++) lazy_drop(&S->mcast[c]);
 }
 
@@ -1152,6 +1159,69 @@ static void sneak_pose(const Actor *a, const AnimSet *S, OskAnimPose *pa, OskAni
     osk_anim_pose_bind(&S->skel, pb);
     pose_sample(a, S, &S->sneak[SN_RUN].clip, a->phase * S->sneak[SN_RUN].clip.duration, pb);
     osk_anim_blend(pa, pa, pb, a->run_w * a->walk_w * a->sneak_w, n);
+}
+/* ---- swimming ----
+ * Who swims: the races Skyrim.esm marks so (RACE DATA 0x40; the horse too, which has the clip and a movement type of its own).
+ * All others walk on along the bottom, the mudcrab as well: there is no clip of it. Without a clip for treading the strokes go
+ * on on the spot. `run` = the most a movement type lets it do in the water (MOVT ..._Swimming_MT, units/s; 0: as on land). */
+static const struct { const char *dir, *clip[SW_COUNT]; f32 run, depth; } kSwims[] = {
+    {"character", {"swimidle", "swimforward"}, 0.f, OSK_SWIM_SHARE * 128.f},
+    {"canine", {NULL, "swimforward"}, 0.f, 0.f},
+    {"bear", {NULL, "swimforward"}, 100.f, 0.f},
+    {"cow", {NULL, "swimforward"}, 0.f, 0.f},
+    {"deer", {NULL, "swimforward"}, 0.f, 0.f},
+    {"sabrecat", {NULL, "swimforward"}, 0.f, 0.f},
+    {"falmer", {NULL, "swimforward"}, 0.f, 0.f},
+    {"horker", {"idleswim", "forwardswim"}, 233.f, 0.f},
+    {"werewolfbeast", {"ww_swimtread", "ww_swimforward"}, 0.f, 0.f},
+    {"horse", {NULL, "swimf"}, 210.f, 75.f},
+};
+#define SWIM_BLEND_S 0.35f  /* [ASSUMED] into the strokes, and out of them */
+#define SWIM_RISE 80.f      /* units/s up to the surface, as the player's */
+static int swims(AnimSet *S) { /* does this kind? its clips are looked up the first time */
+    if (S->swim_keys) return S->swims;
+    S->swim_keys = 1;
+    const char *sk = S->desc ? S->desc->skeleton : NULL, *d = sk ? strstr(sk, "actors/") : NULL;
+    const char *e = d ? strchr(d + 7, '/') : NULL;
+    for (u32 i = 0; e && i < OSK_ARRAY_COUNT(kSwims); i++) {
+        if (strlen(kSwims[i].dir) != (size_t)(e - d - 7) || strncmp(d + 7, kSwims[i].dir, (size_t)(e - d - 7))) continue;
+        S->swims = (u8)(i + 1);
+        for (int c = 0; c < SW_COUNT; c++) {
+            if (!kSwims[i].clip[c]) continue;
+            char path[128];
+            snprintf(path, sizeof path, "meshes/actors/%s/animations/%s.hkx", kSwims[i].dir, kSwims[i].clip[c]);
+            const u64 key = osk_path_key(path);
+            if (osk_assets_find(key, NULL)) S->swim[c].key = key;
+        }
+    }
+    return S->swims;
+}
+/* How deep its feet are where it floats. */
+static const OskBodyShape *body_of(const Actor *a);
+static f32 swim_depth(const Actor *a) {
+    const AnimSet *S = &G.sets[a->set];
+    const f32 d = S->swims ? kSwims[S->swims - 1].depth : 0.f;
+    return (d > 0.f ? d : OSK_SWIM_SHARE * body_of(a)->height) * a->scale;
+}
+static void swim_blend(Actor *a, AnimSet *S, f32 dt) {
+    if (!a->swimming && a->swim_w <= 0.f) return;
+    int ready = 0;
+    if (a->swimming)
+        for (int c = 0; c < SW_COUNT; c++) ready |= lazy_clip(S, &S->swim[c]) != NULL && c == SW_FORWARD;
+    a->swim_w += (ready ? dt : -dt) / SWIM_BLEND_S;
+    a->swim_w = a->swim_w < 0.f || !S->swim[SW_FORWARD].ok ? 0.f : a->swim_w > 1.f ? 1.f : a->swim_w;
+}
+/* The strokes over whatever the body does in b->pa. */
+static void swim_pose(const Actor *a, const AnimSet *S, OskAnimPose *pa, OskAnimPose *pb) {
+    const OskAnimClip *fwd = &S->swim[SW_FORWARD].clip, *idle = S->swim[SW_IDLE].ok ? &S->swim[SW_IDLE].clip : NULL;
+    const u32 n = S->skel.bone_count;
+    osk_anim_pose_bind(&S->skel, pb);
+    pose_sample(a, S, idle ? idle : fwd, osk_anim_time(idle ? idle : fwd, G.clock + 0.37f * (f32)(a->ref_id & 63u), 1), pb);
+    osk_anim_blend(pa, pa, pb, a->swim_w, n);
+    if (!idle || a->walk_w <= 0.f) return;
+    osk_anim_pose_bind(&S->skel, pb);
+    pose_sample(a, S, fwd, a->phase * fwd->duration, pb);
+    osk_anim_blend(pa, pa, pb, a->walk_w * a->swim_w, n);
 }
 /* ---- casting a spell ----
  * An NPC casting (cs_tactics' cast_begin) plays one hand of Skyrim's magicbehavior graph: 3rd-person clips at speed 1.0,
@@ -1352,6 +1422,12 @@ static void gait(const Actor *a, const AnimSet *S, f32 rw, f32 *cycle, f32 *spee
     *cycle = wd + (rd - wd) * rw;
     *speed = S->walk_speed + (S->run_speed - S->walk_speed) * rw;
     *cycle /= speed_k(a), *speed *= speed_k(a);
+    if (a->swim_w > 0.f) {
+        const f32 most = kSwims[S->swims - 1].run;
+        *cycle += (S->swim[SW_FORWARD].clip.duration - *cycle) * a->swim_w;
+        if (most > 0.f && *speed > most) *speed += (most - *speed) * a->swim_w;
+        return;
+    }
     if (a->sneak_w <= 0.f) return;
     const f32 sw = S->sneak[SN_WALK].clip.duration, sr = S->sneak[SN_RUN].ok ? S->sneak[SN_RUN].clip.duration : sw;
     const f32 vw = S->sneak_speed[0], vr = S->sneak[SN_RUN].ok ? S->sneak_speed[1] : vw;
@@ -1427,8 +1503,11 @@ static void furn_cancel_pending(int wait) {
         for (u32 i = 0; i < G.set_count && !busy; i++)
             for (int k = 0; k < QIDLE_MAX && !busy; k++) busy = G.sets[i].qidle[k].pend_state == FP_FLIGHT;
         for (u32 i = 0; i < G.set_count && !busy; i++)
-            for (int k = 0; k < 3 + SN_COUNT && !busy; k++)
-                busy = (k < 3 ? &G.sets[i].bleed[k] : &G.sets[i].sneak[k - 3])->pend_state == FP_FLIGHT;
+            for (int k = 0; k < 3 + SN_COUNT + SW_COUNT + MC_COUNT && !busy; k++)
+                busy = (k < 3                       ? &G.sets[i].bleed[k]
+                        : k < 3 + SN_COUNT            ? &G.sets[i].sneak[k - 3]
+                        : k < 3 + SN_COUNT + SW_COUNT ? &G.sets[i].swim[k - 3 - SN_COUNT]
+                                                      : &G.sets[i].mcast[k - 3 - SN_COUNT - SW_COUNT])->pend_state == FP_FLIGHT;
         if (!busy) return;
         if (spin == 20000) OSK_LOGW("actors: furn_cancel_pending still draining slow IO");
         osk_stream_pump(10000);
@@ -2338,7 +2417,7 @@ static int bears(void *col, const f32 c[3]) {
  * navmesh with a floor. */
 #define FALL_FAR 170.f /* (the ledge a walk goes down by itself) */
 static void settle(Actor *a, const OskCollisionWorld *col) {
-    if (a->fall_v > 0.f || a->hover > 0.f || a->km_on || a->kb_t > 0.f || !solid_here(a->pos[0], a->pos[1]) ||
+    if (a->fall_v > 0.f || a->hover > 0.f || a->swimming || a->km_on || a->kb_t > 0.f || !solid_here(a->pos[0], a->pos[1]) ||
         G.sets[a->set].set_flags & (OSK_ASET_FLOAT | OSK_ASET_SWIM | OSK_ASET_DRAGON)) return;
     OskRayHit hit;
     const int below = ground_ray(col, a->pos[0], a->pos[1], a->pos[2] + GROUND_STEP, GROUND_STEP + 4096.f, &hit);
@@ -3102,6 +3181,24 @@ static f32 ground_any(const OskCollisionWorld *col, f32 x, f32 y, f32 z_hint, in
         return nz;
     }
     return *ok ? z : z_hint;
+}
+
+#define FISH_UNDER 25.f /* [ASSUMED] a fish keeps this far below the surface */
+/* The same for an actor: over deep water its floor is where it floats, if it is one that swims. */
+static f32 ground_of(const Actor *a, const OskCollisionWorld *col, f32 x, f32 y, f32 z_hint, int *ok) {
+    const f32 g = ground_any(col, x, y, z_hint, ok), p[3] = {x, y, z_hint};
+    f32 w;
+    if (!col) return g;
+    if (G.sets[a->set].set_flags & OSK_ASET_SWIM) { /* a fish: never out of the water (the caller adds its height over the bottom) */
+        if (!*ok || !osk_collision_water_height(col, p, &w)) return g;
+        if (w - g < 2.f * FISH_UNDER) *ok = 0;
+        return fminf(g, w - FISH_UNDER - a->hover);
+    }
+    if (!swims(&G.sets[a->set]) || !osk_collision_water_height(col, p, &w)) return g;
+    w -= swim_depth(a);
+    if (*ok ? w <= g : fabsf(w - z_hint) > 64.f) return g;
+    *ok = 1;
+    return w;
 }
 
 /* ------------------------------------------------------------------ F5: furniture */
@@ -4364,6 +4461,22 @@ static void actor_events(Actor *a) {
         const FurnClip *f = furn_clip(a, a->furn_clip);
         if (f) c = &f->clip, t = a->furn_t, loop = furn_loops(a->furn_clip);
     }
+    if (a->swim_w > 0.5f && !c) { /* the strokes (their sounds are the people's graph's: DefaultMale.txt SwimForwardSlow), no footsteps */
+        const OskAnimClip *f = &S->swim[SW_FORWARD].clip, *i = S->swim[SW_IDLE].ok ? &S->swim[SW_IDLE].clip : NULL;
+        const int go = a->walk_w > 0.3f;
+        a->ev_clip = NULL;
+        if (!(S->set_flags & OSK_ASET_HUMAN)) return;
+        if (go || !i) {
+            const f32 at = f->duration > 0.52f ? 0.52f / f->duration : 0.5f, was = a->swim_ph;
+            a->swim_ph = a->phase;
+            if (go && was < at && a->phase >= at) anim_event(a, NULL, "SoundPlay.FSTSwimSwim");
+        } else {
+            const f32 now = osk_anim_time(i, G.clock + 0.37f * (f32)(a->ref_id & 63u), 1), was = a->swim_ph * i->duration;
+            a->swim_ph = i->duration > 0.f ? now / i->duration : 0.f;
+            if (now > was && now - was < 0.5f) osk_anim_events(i, was, now - was, 0, anim_event, a);
+        }
+        return;
+    }
     if (!c && S->have[CLIP_WALK] && (a->walk_w > 0.3f || S->flying)) { /* footsteps, wing beats */
         c = &S->clip[a->run_w > 0.5f && S->have[CLIP_RUN] ? CLIP_RUN : CLIP_WALK];
         t = a->phase * c->duration, loop = 1;
@@ -5323,7 +5436,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         OskRayHit hit;
         f32 o[3] = {a->pos[0], a->pos[1], a->pos[2] + body_knee(a)}, dir[3] = {sx, cy, 0.f};
         int ok = 0;
-        f32 gz = ground_any(col, nx, ny, a->pos[2], &ok);
+        f32 gz = ground_of(a, col, nx, ny, a->pos[2], &ok);
         /* on a navmesh path the navmesh already routes around static geometry: the collision probe is only used for
          * straight walks (furniture exits can start inside a station's collision hull) */
         const f32 dz = gz + a->hover - a->pos[2];
@@ -5341,7 +5454,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
                 f32 asx = sinf(ah), acy = cosf(ah);
                 f32 tx = a->pos[0] + asx * fwd, ty = a->pos[1] + acy * fwd;
                 int tok = 0;
-                f32 tgz = ground_any(col, tx, ty, a->pos[2], &tok);
+                f32 tgz = ground_of(a, col, tx, ty, a->pos[2], &tok);
                 f32 tdz = tgz + a->hover - a->pos[2];
                 f32 tdir[3] = {asx, acy, 0.f};
                 if (tok && fabsf(tdz) <= (q_push ? 72.f : 40.f) &&
@@ -5373,7 +5486,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
                     const f32 wdx = wp[0] - a->pos[0], wdy = wp[1] - a->pos[1];
                     if (wdx * wdx + wdy * wdy <= 512.f * 512.f) {
                         int gok = 0;
-                        f32 wgz = ground_any(col, wp[0], wp[1], wp[2], &gok);
+                        f32 wgz = ground_of(a, col, wp[0], wp[1], wp[2], &gok);
                         a->pos[0] = wp[0];
                         a->pos[1] = wp[1];
                         a->pos[2] = gok ? wgz + a->hover : wp[2];
@@ -5642,6 +5755,7 @@ static void anim_job(void *arg) {
                     }
                 }
                 if (a->sneak_w > 0.f) sneak_pose(a, S, b->pa, b->pb);
+                if (a->swim_w > 0.f) swim_pose(a, S, b->pa, b->pb);
                 if (a->q_tied && !riding_clip(a) && a->tied_slot >= 0 && S->qidle[a->tied_slot].ok) { /* hands bound in front */
                     osk_anim_pose_bind(&S->skel, b->pb);
                     pose_sample(a, S, &S->qidle[a->tied_slot].clip, 0.f, b->pb);
@@ -6205,20 +6319,33 @@ static void sun_probe(Actor *a, const OskFrameView *v, const OskCollisionWorld *
     a->sun_vis = approach(a->sun_vis, a->sun_target, dt * SUN_FADE_RATE);
 }
 
-/* Swimming verticality: a humanoid over deep water (water navmesh at the surface, the bed more than a body below it)
- * is held at swimming depth instead of walking the bed. */
-#define SWIM_DEPTH 100.f
-static void swim_step(Actor *a) {
+/* A fish after somebody goes up or down to him. */
+static void fish_step(Actor *a, f32 dt) {
+    int ok = 0;
+    f32 w;
+    if (a->combat_reach <= 0.f || a->combat_dead || a->rag || !G.col || !osk_collision_water_height(G.col, a->pos, &w)) return;
+    const f32 g = ground_any(G.col, a->pos[0], a->pos[1], a->pos[2] - a->hover, &ok);
+    if (!ok) return;
+    const f32 most = w - FISH_UNDER, to = fmaxf(fminf(a->combat_target[2] + 40.f, most), g + 8.f), up = to - a->pos[2];
+    a->pos[2] += up > SWIM_RISE * dt ? SWIM_RISE * dt : up < -SWIM_RISE * dt ? -SWIM_RISE * dt : up;
+    if (a->pos[2] > most) a->pos[2] = most;
+    a->hover = fmaxf(a->pos[2] - g, 1.f);
+}
+/* Who is in water too deep to stand floats up to where his head is out, and swims (ground_of keeps him there). */
+static void swim_step(Actor *a, f32 dt) {
+    AnimSet *S = &G.sets[a->set];
+    if (S->set_flags & OSK_ASET_SWIM) { fish_step(a, dt); return; }
+    swim_blend(a, S, dt);
     if (!a->swimming && ((G.frame + a->ref_id) & 7u)) return; /* dry land: looked at every 8th frame */
+    const int was = a->swimming;
+    f32 w;
     a->swimming = 0;
-    if (!G.nav_ok || !G.col || a->combat_dead || a->rag || a->furn_state || a->q_dir == 2 || a->q_dir == 3 || a->hover != 0.f ||
-        !(G.sets[a->set].set_flags & OSK_ASET_HUMAN))
-        return;
-    f32 sz;
-    const f32 p[3] = {a->pos[0], a->pos[1], a->pos[2] + SWIM_DEPTH};
-    if (!osk_nav_water(p, &sz) || a->pos[2] > sz - SWIM_DEPTH) return;
-    a->pos[2] = sz - SWIM_DEPTH;
-    a->swimming = 1;
+    if (!G.col || a->combat_dead || a->rag || a->furn_state || a->q_dir == 2 || a->q_dir == 3 || a->hover != 0.f || !swims(S) ||
+        !osk_collision_water_height(G.col, a->pos, &w)) return;
+    const f32 up = w - swim_depth(a) - a->pos[2];
+    if (up < (was ? -8.f : -0.5f)) return;
+    a->swimming = 1, a->fall_v = 0.f;
+    if (up > 0.f) a->pos[2] += !a->visible || up < SWIM_RISE * dt ? up : SWIM_RISE * dt;
     G.stats.swimming++;
 }
 
@@ -6642,7 +6769,7 @@ static int sep_ground(void *user, u32 i, f32 p[3]) { /* the walkers' ground rule
     const OskCollisionWorld *col = (const OskCollisionWorld *)user;
     if (!col) return 1;
     int ok = 0;
-    const f32 gz = ground_any(col, p[0], p[1], p[2], &ok), dz = gz + a->hover - p[2];
+    const f32 gz = ground_of(a, col, p[0], p[1], p[2], &ok), dz = gz + a->hover - p[2];
     if (!ok || dz > ACTOR_STEP_HEIGHT + 8.f || dz < -64.f || (G.nav_ok && osk_nav_blocked(p))) return 0;
     p[2] += dz;
     return 1;
@@ -6876,7 +7003,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             const int buried = osk_collision_terrain_height(col, a->pos[0], a->pos[1], &tz, tn) &&
                                tz > a->pos[2] + 8.f && tz - a->pos[2] < 256.f && !nav_supports_z(a->pos[0], a->pos[1], a->pos[2]);
             /* Use ground_any so actors on navmesh porches/bridges/upper floors are never pulled down onto terrain beneath. */
-            f32 gz = ground_any(col, a->pos[0], a->pos[1], zh, &gok);
+            f32 gz = ground_of(a, col, a->pos[0], a->pos[1], zh, &gok);
             if (gok) {
                 f32 target_z = gz + a->hover;
                 f32 dz = target_z - a->pos[2];
@@ -6939,11 +7066,11 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
                     const f32 now = hypotf(a->combat_target[0] - p[0], a->combat_target[1] - p[1]);
                     room = now >= was || now >= chase_stop(a);
                 }
-                const f32 gz = ground_any(col, p[0], p[1], p[2], &ok);
+                const f32 gz = ground_of(a, col, p[0], p[1], p[2], &ok);
                 if (room && ok && fabsf(gz - a->pos[2]) < ACTOR_STEP_HEIGHT) a->pos[0] = p[0], a->pos[1] = p[1], a->pos[2] = gz;
             }
         }
-        swim_step(a);
+        swim_step(a, dt);
         if (a->sever) { /* its head where the physics has it (osk_phys_step, app frame); kept if the ball is gone */
             struct Sever *sv = &G.sever[a->sever - 1];
 #ifdef OSK_DEATHS_TEST_STEP
@@ -7811,7 +7938,7 @@ static void hit_frame(void *user, const OskAnimEvent *ev, const char *text) {
 /* The weapon comes out for a fight and goes back when it has been over for a while. */
 static void arm_step(Actor *a, const AnimSet *S, f32 dt) {
     if (!a->arm_kind || a->combat_dead) return;
-    const int want = !(a->q_dir && a->q_unarmed) && (a->combat_reach > 0.f || a->q_drawn);
+    const int want = !a->swimming && !(a->q_dir && a->q_unarmed) && (a->combat_reach > 0.f || a->q_drawn);
     const f32 dur = S->have[ARM_CLIP(a->arm_kind, AC_EQUIP)] ? S->clip[ARM_CLIP(a->arm_kind, AC_EQUIP)].duration : 0.f;
     if (want) a->arm_rest = 0.f;
     else if (a->arm_rest < 100.f) a->arm_rest += dt;
@@ -7821,7 +7948,7 @@ static void arm_step(Actor *a, const AnimSet *S, f32 dt) {
         if (G.event_fn && a->dist < G.cfg.event_radius) G.event_fn(G.event_user, a->ref_id, "weaponDraw", a->pos);
     }
     if (a->arm_st == 1 && (a->arm_t += dt * 1.2f) >= dur) a->arm_st = 2, a->arm_t = dur;
-    else if (a->arm_st == 2 && a->arm_rest > ARM_REST_S && a->combat != 3) {
+    else if (a->arm_st == 2 && (a->swimming || (a->arm_rest > ARM_REST_S && a->combat != 3))) {
         a->arm_st = 3, a->arm_t = dur;
         if (G.event_fn && a->dist < G.cfg.event_radius) G.event_fn(G.event_user, a->ref_id, "weaponSheathe", a->pos);
     }
@@ -8115,7 +8242,7 @@ static int cs_step(Actor *a, const OskCollisionWorld *col, f32 ux, f32 uy, f32 v
     v *= speed_k(a);
     const f32 step = v * dt, nx = a->pos[0] + ux * step, ny = a->pos[1] + uy * step;
     int ok = 0;
-    const f32 gz = ground_any(col, nx, ny, a->pos[2], &ok);
+    const f32 gz = ground_of(a, col, nx, ny, a->pos[2], &ok);
     OskRayHit hit;
     f32 o[3] = {a->pos[0], a->pos[1], a->pos[2] + body_knee(a)}, dir[3] = {ux, uy, 0.f};
     if (!ok || gz - a->pos[2] > ACTOR_STEP_HEIGHT + 8.f || a->pos[2] - gz > 64.f || osk_collision_raycast(col, o, dir, step + body_clear(a, 0), &hit))
@@ -8293,13 +8420,16 @@ static int cs_tactics(Actor *a, const AnimSet *S, const OskCollisionWorld *col, 
             a->backup_weapon = 0u;
         }
     }
-    /* Exit water if swimming against non-swimming enemy */
-    if (a->swimming && !a->target_in_water && col) {
+    /* People do not fight in the water (RACE DATA 0x800, No Combat In Water): they swim after him, or for the shore he is on */
+    if (a->swimming && (S->set_flags & OSK_ASET_HUMAN) && col) {
         a->tactic = OSK_TACTIC_EXIT_WATER;
         const f32 dx = T[0] - a->pos[0], dy = T[1] - a->pos[1], l = d > 1.f ? d : 1.f;
         cs_face(a, T[0], T[1], 4.f, dt);
-        cs_walk_anim(a, S, 0.5f, dt);
-        cs_step(a, col, dx / l, dy / l, S->walk_speed * a->scale, dt);
+        if (d > 0.8f * reach) {
+            const f32 run = d > 400.f ? 1.f : 0.5f;
+            cs_walk_anim(a, S, run, dt);
+            cs_step(a, col, dx / l, dy / l, (S->walk_speed + (S->run_speed - S->walk_speed) * run) * a->scale, dt);
+        } else a->walk_w = approach(a->walk_w, 0.f, dt * 6.f), a->speed = 0.f;
         return 1;
     }
     /* Evaluate full TESCombatStyle decision for bash, power attack, yield, utility spells, staves, scrolls & cover */
@@ -8322,7 +8452,7 @@ static int cs_tactics(Actor *a, const AnimSet *S, const OskCollisionWorld *col, 
         ein.target_staggered = a->target_staggered;
         ein.target_blocking = a->target_blocking;
         ein.in_water = a->swimming;
-        ein.target_in_water = a->target_in_water;
+        ein.target_in_water = (u8)(a->target_in_water || a->swimming); /* (what may fight in the water does) */
         ein.is_dark = (u8)(a->is_dark_area || G.hour < 6.f || G.hour >= 20.f);
         ein.has_torch = a->has_torch;
         ein.has_summon = (u8)(a->has_summon || a->restrict_t[OSK_ASPELL_SUMMON] > 0.f || a->restrict_t[OSK_ASPELL_REANIMATE] > 0.f);
@@ -8507,7 +8637,7 @@ static int chase_clear(const Actor *a, const OskCollisionWorld *col, f32 d) {
         const f32 step = len - at < 64.f ? len - at : 64.f;
         const f32 q[2] = {p[0] + ux * step, p[1] + uy * step};
         int ok = 0;
-        const f32 gz = ground_any(col, q[0], q[1], p[2], &ok);
+        const f32 gz = ground_of(a, col, q[0], q[1], p[2], &ok);
         if (!ok || gz - p[2] > 56.f || p[2] - gz > 72.f) return 0; /* (64 units on: a stair's or a slope's rise) */
         OskRayHit hit;
         const f32 k = body_knee(a);
@@ -8589,7 +8719,7 @@ static int chase_step(Actor *a, const OskCollisionWorld *col, const f32 *way, f3
     const f32 nx = a->pos[0] + ux * step, ny = a->pos[1] + uy * step, z = a->pos[2] - a->hover;
     int ok = 0;
     s_chase_n[0] = s_chase_n[1] = 0.f, s_chase_owner = 0;
-    f32 gz = ground_any(col, nx, ny, z, &ok);
+    f32 gz = ground_of(a, col, nx, ny, z, &ok);
     if (way && (!ok || z - gz > 40.f) && z - way[2] > 40.f && z - way[2] <= CHASE_DROP) { /* (deeper than the ground is looked for) */
         int low = 0;
         const f32 lz = ok ? gz : ground_any(col, nx, ny, way[2] + 48.f, &low);
@@ -8737,7 +8867,7 @@ static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt) {
         f32 sx = a->kb_vel[0] * k * step_t, sy = a->kb_vel[1] * k * step_t, len = sqrtf(sx * sx + sy * sy);
         if (len > 0.01f) {
             int ok = 0;
-            f32 gz = ground_any(col, a->pos[0] + sx, a->pos[1] + sy, a->pos[2], &ok);
+            f32 gz = ground_of(a, col, a->pos[0] + sx, a->pos[1] + sy, a->pos[2], &ok);
             OskRayHit hit;
             f32 o[3] = {a->pos[0], a->pos[1], a->pos[2] + body_knee(a)}, dir[3] = {sx / len, sy / len, 0.f};
             if (ok && fabsf(gz - a->pos[2]) <= 60.f && !osk_collision_raycast(col, o, dir, len + body_clear(a, 0), &hit))
@@ -10082,7 +10212,7 @@ static void fill_loaded_actor_state(const Actor *a, u32 ref, OskActorState *o) {
         if (o->rests && a->furn_state == FS_EXIT) o->rests = (u8)(o->rests + 2);
     }
     o->moving = a->walk_w > 0.3f;
-    o->sneaking = a->sneak_w > 0.5f;
+    o->sneaking = a->sneak_w > 0.5f, o->swimming = a->swimming;
     o->dragon = (G.sets[a->set].set_flags & OSK_ASET_DRAGON) ? (u8)(a->dstate ? a->dstate : 255) : 0;
 }
 
@@ -10158,7 +10288,7 @@ u32 osk_actors_list(OskActorState *out, u32 cap) {
         o->combat = a->combat;
         o->talking = a->talking;
         o->moving = a->walk_w > 0.3f;
-        o->sneaking = a->sneak_w > 0.5f;
+        o->sneaking = a->sneak_w > 0.5f, o->swimming = a->swimming;
         o->dragon = (G.sets[a->set].set_flags & OSK_ASET_DRAGON) ? (u8)(a->dstate ? a->dstate : 255) : 0;
     }
     return n;

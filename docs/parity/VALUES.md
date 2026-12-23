@@ -142,6 +142,8 @@ time and passed on between friends), 50 = seen; the HUD eye was that score.
 | Sprinting | 7 x (1 + 0.02 x weight worn) stamina a second | ok |
 | Fall damage | ((height - 600) x 0.1)^1.45; others 450, ^1.65 | ok |
 | Breath | 20 s, then 8 % of health a second | ok |
+| Swimming | in water deeper than 0.7 of the height one swims and floats at that depth (measured); under water one stays where one is; weapons are put away | fixed: 96 units, and only where a cell has water of its own |
+| Who swims | RACE DATA 0x40: people, dogs, bears, cows, deer, elk, sabre cats, falmer, horkers, werewolves; the rest walks on the bottom | fixed: people only, with walking feet |
 | Fists' ready stance | | ?: taken as the unarmed walk |
 | Acceleration, slopes, steps, the player's box | Havok's character controller, no record | ? |
 
