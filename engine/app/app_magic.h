@@ -112,6 +112,9 @@ int app_magic_set_staff(int hand, u32 weapon, u32 ench);
  * leaving its hand (OSK_ACTOR_CEV_CAST / HEAL / STAFF, at = the target's feet): cast through engine/magic. */
 f32 app_magic_npc_combat(u32 ref, u32 npc, const OskActorValues *av, f32 *near);
 int app_magic_npc_cast(u32 ref, u32 ev, u32 form, const f32 at[3]);
+/* `ref` breathes on the player for `dt` seconds: the spell of the shout's first word (a dragon's three are the same),
+ * with its damage a second, what it drains, slows and is resisted by. first: the breath has just reached the player. */
+int app_magic_breath(u32 ref, u32 shout, f32 dt, const f32 at[3], const f32 dir[3], int first);
 void app_magic_init(const AppMagicInit *init);
 void app_magic_shutdown(void);
 int app_magic_cast_now(u32 spell, const f32 pos[3]); /* the player's spell takes effect at pos (tests, console): effects applied */

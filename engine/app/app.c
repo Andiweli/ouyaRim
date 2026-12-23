@@ -5504,9 +5504,8 @@ static void cb_dragon_shake(u32 ev, const f32 pos[3]) { /* a dragon's weight and
     };
     if (pos && ev < OSK_ARRAY_COUNT(k)) osk_camera_shake_at(&A.camera, pos, k[ev].radius, k[ev].strength, k[ev].seconds);
 }
-/* T-CHARS4: dragon fight events. Fire breath: every 0.25 s tick hits the player inside a 17-degree cone within 2000
- * units of the mouth for 3 raw damage [ASSUMED: Skyrim's dragon FireBreath spells scale with the dragon; ~12/s here,
- * reduced by armour]. Land / takeoff / crash reach the dragon's scripts as their animation events (DragonActorScript
+/* T-CHARS4: dragon fight events. Breath: every 0.25 s it reaches the player inside a 17-degree cone within 2000 units
+ * of the mouth with nothing between, as the spell of the dragon's own shout (cb_breath_shout). Land / takeoff / crash reach the dragon's scripts as their animation events (DragonActorScript
  * registers DragonLandEffect, DragonTakeoffEffect, flightCrashLandStart). */
 static int cb_dragon_landing(void *user, u32 ref, f32 out[3]) {
     (void)user;
@@ -5515,6 +5514,19 @@ static int cb_dragon_landing(void *user, u32 ref, f32 out[3]) {
     u32 w = 0, c = 0;
     if (!m || !osk_quest_ref_position(qs, m, out, &w, &c) || c || DR.interior || w != DR.cur_world) return 0;
     return 1;
+}
+/* The breath a dragon knows (SHOU in its NPC_ spell list): frost for one that has it and no fire, or is a frost dragon by
+ * its ability; one with none is the least of the fire ones. */
+static u32 cb_breath_shout(OskQuestSys *qs, u32 ref) {
+    static const u32 k[2][6] = {{0x0252C0u, 0x0F80F8u, 0x0FEA9Du, 0x0F8109u, 0x10C4E0u, 0x10FE21u},  /* DragonFireBreathShout01..05, L_ */
+                                {0x0F80FBu, 0x0549B2u, 0x0F8100u, 0x0F810Au, 0x10C4E1u, 0x10FE23u}}; /* DragonFrostBreathShout01..05, L_ */
+    static u32 last, shout;
+    if (!qs || ref == last) return last == ref && shout ? shout : k[0][0];
+    u32 have[2] = {0, 0};
+    for (int f = 0; f < 2; f++)
+        for (int i = 0; i < 6; i++) if (osk_quest_npc_has_spell(qs, ref, k[f][i])) have[f] = k[f][i];
+    last = ref;
+    return shout = have[1] && (!have[0] || osk_quest_npc_has_spell(qs, ref, 0x0F77F9u)) ? have[1] : have[0] ? have[0] : k[0][0];
 }
 static void cb_dragon(void *user, u32 ref, u32 ev, const f32 pos[3], const f32 dir[3]) {
     (void)user;
@@ -5527,33 +5539,22 @@ static void cb_dragon(void *user, u32 ref, u32 ev, const f32 pos[3], const f32 d
         if (fxe_breath_ready()) fxe_breath_tick(ref, pos, dir); /* issue #4: the game's fire breath model */
         else osk_magic_fx_dragon_breath(pos, dir, 1.0f);
         static f32 s_last_breath_dmg_t = -10.f;
-        if (A.env_state.time_seconds - s_last_breath_dmg_t < 0.24f) return;
+        const f32 since = A.env_state.time_seconds - s_last_breath_dmg_t;
+        if (since >= 0.f && since < 0.24f) return;
         const OskCombatant *c = osk_combatant_get(ref);
         if (!c || (c->flags & OSK_CBT_F_DEAD) || CB.pc.dead) return;
         f32 to[3] = {A.player.pos[0] - pos[0], A.player.pos[1] - pos[1], A.player.pos[2] + 90.f - pos[2]};
         f32 d = sqrtf(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
         if (d > 2000.f || d < 1.f || (to[0] * dir[0] + to[1] * dir[1] + to[2] * dir[2]) < d * 0.956f) return; /* cos 17 deg */
+        OskRayHit wall;
+        const f32 to_n[3] = {to[0] / d, to[1] / d, to[2] / d};
+        if (A.col && osk_collision_raycast(A.col, pos, to_n, d - 30.f, &wall)) return;
         s_last_breath_dmg_t = A.env_state.time_seconds;
-        OskHit h;
-        memset(&h, 0, sizeof h);
-        h.weapon_damage = 3.f;
-        h.npc_attacker = 1;
-        h.kind = OSK_HIT_FIRE;
-        int wb = 0;
-        f32 mp_rest = 0.f;
-        h.weapon_damage = app_magic_ward_absorb_dir(h.weapon_damage, dir, &wb, &mp_rest);
-        if (wb) {
-            CB.pc.action = OSK_BODY_ACT_STAGGER;
-            CB.pc.action_t = 0.f;
-            CB.pc.action_len = 0.7f;
-            CB.pc.attack_queued = 0;
-            h.stagger = 1.2f;
-        }
-        if (mp_rest > 0.f) CB.pc.av.cur[1] = fminf(CB.pc.av.base[1], CB.pc.av.cur[1] + mp_rest);
-        OskHitResult r = osk_pcombat_take_hit(&CB.pc, &h, pos, &A.player, &CB.gmst);
+        const u32 shout = cb_breath_shout(qs, ref);
+        const f32 hp = CB.pc.av.cur[0];
+        app_magic_breath(ref, shout, 0.25f, A.player.pos, dir, since > 0.6f);
         if ((CB.breath_hits++ % 4u) == 0)
-            OSK_LOGI("combat: dragon %08x fire breath hits player: %.1f taken -> health %.0f%s", (unsigned)ref, (double)r.damage,
-                     (double)CB.pc.av.cur[0], r.killed ? " (killed)" : "");
+            OSK_LOGI("combat: dragon %08x breathes on the player (%08x): health %.0f -> %.0f", (unsigned)ref, (unsigned)shout, (double)hp, (double)CB.pc.av.cur[0]);
         return;
     }
     case OSK_DRAGON_EV_BREATH: OSK_LOGI("combat: dragon %08x breathes fire", (unsigned)ref); return;

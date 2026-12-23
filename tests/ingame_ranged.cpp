@@ -139,6 +139,35 @@ static void paces(IgV3 at, f32 hd) {
     out_of_the_way(b);
 }
 
+// An ancient frost dragon's breath: 100 points of cold a second at Adept, less the player's own resistance, and as much
+// stamina. Its slow asks for anybody but the player (GetIsID Player != 1), so the player keeps the full pace.
+static void breath(IgV3 at, f32 hd) {
+    ig_lower();
+    ig_stand(at, hd);
+    ig_console("player.setav health 3000");
+    ig_console("player.setav stamina 3000");
+    heal();
+    const f32 p[3] = {at.x + 1200.f * std::sin(hd), at.y + 1200.f * std::cos(hd), at.z + 60.f};
+    const u32 d = osk_quest_spawn(ig_qs(), 0x000F811Eu, p, hd + 3.14159f, 0); // EncDragon05Frost
+    IG_CHECK(ig_until(900, [&] { OskActorState s; return osk_actors_get_loaded(d, &s) && osk_combatant_get(d); }), "a dragon comes");
+    f32 lost[2] = {0.f, 0.f}, secs = 0.f, was[2] = {0.f, 0.f};
+    f32 slow = 0.f;
+    // (its breath is one of its ways: what the player loses while the frost holds, and no bite's jump of 200 and more)
+    for (int i = 0; i < 30 * 90 && secs < 1.f; i++) {
+        for (int k = 0; k < 2; k++) was[k] = osk_app_combat_info()->av[k * 2];
+        ig_step(OskInput{});
+        const f32 dh = was[0] - osk_app_combat_info()->av[0], ds = was[1] - osk_app_combat_info()->av[2];
+        slow = std::fmin(slow, app_magic_av_bonus(0, 30));
+        if (dh > 5.f && dh < 60.f) lost[0] += dh, lost[1] += ds, secs += 0.25f;
+        if (i % 60 == 0) heal();
+    }
+    const f32 want = 100.f * (1.f - app_magic_player_resist()[OSK_MAGIC_RES_FROST] * 0.01f); // VoiceDragonFrost05
+    IG_CHECK(secs >= 1.f && std::fabs(lost[0] / secs - want) < 0.1f * want, "its breath takes %.0f health a second (%.0f)", (double)(lost[0] / std::fmax(secs, 0.25f)), (double)want);
+    IG_CHECK(lost[1] / std::fmax(secs, 0.25f) > 0.5f * want, "and %.0f stamina", (double)(lost[1] / std::fmax(secs, 0.25f)));
+    IG_CHECK(slow == 0.f, "and does not slow the player (%.0f)", (double)slow);
+    out_of_the_way(d);
+}
+
 void ig_ranged(const std::string &data) {
     const IgV3 at = {23950.f, -42700.f, -31.f};
     const f32 hd = 0.6f;
@@ -312,6 +341,7 @@ void ig_ranged(const std::string &data) {
         out_of_the_way(b);
     } else IG_CHECK(false, "a bandit for the sword in the left hand");
     paces(at, hd);
+    breath(at, hd);
     ig_budget("bows and staffs");
     ig_shutdown();
 }

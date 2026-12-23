@@ -2626,6 +2626,11 @@ int app_magic_npc_cast(u32 ref, u32 ev, u32 form, const f32 at[3]) {
     }
     return 1;
 }
+int app_magic_breath(u32 ref, u32 shout, f32 dt, const f32 at[3], const f32 dir[3], int first) {
+    static OskMagicShout sh; /* a few KiB, read once per kind of dragon */
+    if (!M.ok || !shout || (sh.form_id != shout && !osk_magic_load_shout(&M.data, shout, &sh))) return 0;
+    return osk_magic_apply_spell_from(&M.m, &sh.spells[0], ref, 0, dt, at, dir, first) > 0;
+}
 /* What an NPC casts, seen: the casting art in its hand (at a staff's tip) from the first of the clip to the end, a held
  * stream's model along it, a ward or a heal round the body, the impact where the stream lands. As the player's, art_frame. */
 #define NPC_ART_DIST 6000.f

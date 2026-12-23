@@ -1920,9 +1920,10 @@ u32 osk_quest_priority(const OskQuestSys *qs, u32 quest) {
     return i < 0 ? 0 : qs->qrows[i].priority;
 }
 
-/* issue #4: an actor's own NPC_ spell list (SPLO) holds `spell` (e.g. AbDragonFrost: a frost dragon's breath). */
+/* issue #4: an actor's NPC_ spell list (SPLO, its template's where it uses that) holds `spell` (e.g. AbDragonFrost: a frost dragon's breath). */
 int osk_quest_npc_has_spell(OskQuestSys *qs, u32 ref, u32 spell) {
-    const OskRecNpc *n = qs && ref && ref != OSK_PLAYER_REF ? npc_of(qs, ref) : NULL;
+    const OskRecNpc *n = qs && ref && ref != OSK_PLAYER_REF ? osk_q_actor_npc_part(qs, ref, OSK_TPL_SPELL_LIST) : NULL;
+    if (!n && qs && ref && ref != OSK_PLAYER_REF) n = npc_of(qs, ref);
     if (!n) return 0;
     const u32 *sp = osk_rec_list(qs->t.npc, n->spells, 1);
     for (u32 i = 0; i < n->spells.count; i++)
