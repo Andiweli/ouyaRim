@@ -43,7 +43,7 @@ LINES = {  # quests that follow each other (the rest are played one by one)
     "maul": ("", "TG00MaulHandler TG00"), "arson": ("", "TG02B TG02"), "gulum": ("", "TG03SP TG03"), "fellglow": ("", "MG03_dunFellglowKeepQST MG03"),
     "arniel": ("", "MGRArniel01 MGRArniel02 MGRArniel03 MGRArniel04"), "urag": ("", "MGR20 MGR20B"), "sergius": ("", "MGR10 MGR11"),
     # (small jobs until each of the four towns has its great one, and the ceremony after them)
-    "guild": ("", "TGBan TGTQ01 TGTQ02 TGTQ03 TGTQ04 TGFenceCaravan TGLeadership"),
+    "guild": ("", "TGBan TGTQ01 TGTQ02 TGTQ03 TGTQ04 TGLeadership TGFenceCaravan"),
     # (two of the 24 stones lie in the Brotherhood's sanctuary and in the Embassy: who takes the first there is of them, goes to the party, and buys a house of the Jarl's)
     "crown": ("", "DB01 DB02 TG00 TG01 TG02 TG03 TG04 MQ201 MS06Start MS06 SolitudeFreeform07 TGCrownMisc TGCrown"),
     "butcher": ("", "MS11 MS11b"), "phial": ("", "MS12 MS12b"), "frostmere": ("", "dunFrostmereCryptQST dunFrostmereToggleQST"),
