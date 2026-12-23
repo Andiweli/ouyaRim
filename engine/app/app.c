@@ -14989,7 +14989,7 @@ static void bot_frame(f32 dt) {
         }
     }
     if (!BOT.t.door && (BOT.t.alias_ref == 0x0002bfa2u || BOT.t.alias_ref == 0x0002bf9eu) && !DR.interior &&
-        osk_quest_get_stage(qs, 0x0003372Bu) >= 900 && dx * dx + dy * dy < 300.f * 300.f) return; /* behind his guide */
+        osk_quest_get_stage(qs, 0x0003372Bu) >= 900 && !side_on() && dx * dx + dy * dy < 300.f * 300.f) return; /* behind his guide */
     /* a big door (Dragonsreach's) is used from where the bot is held off it by its frame, looking at it level: its
      * origin can be half its height off the floor */
     /* ... or from where he has been going to and fro beside it for a few seconds (Sky Haven's door from Karthspire: held

@@ -1060,6 +1060,8 @@ static int fill_aliases_run(OskQuestSys *qs, QStartJob *j, u64 deadline) {
                 default: break;
                 }
             }
+            if (f && (a[i].fill == OSK_QFILL_FORCED_REF || a[i].fill == OSK_QFILL_SPECIFIC_LOC || a[i].fill == OSK_QFILL_UNIQUE_ACTOR) &&
+                !osk_q2_alias_fits(qs, qi, &a[i], f)) f = 0;
             if (f) {
                 *fill = f;
                 qs->alias_gen++;

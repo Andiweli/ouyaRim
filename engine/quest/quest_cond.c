@@ -1752,6 +1752,28 @@ u32 osk_q2_fill_alias(OskQuestSys *qs, int qi, const OskRecQuestAlias *a) {
     return f;
 }
 
+/* The conditions of an alias that is given its form (a named reference, a unique actor, the event's) hold for that form
+ * too, or the alias stays empty: "the steward" of Compelling Tribute is the Rift's for an Imperial and the Reach's for a
+ * Stormcloak, each a named reference forced into one alias if the player is on that side; the evidence chest of the jail
+ * is that of the hold. */
+int osk_q2_alias_fits(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, u32 form) {
+    const u32 quest = qs->qkeys[qi];
+    const OskRecQcnd *qc = osk_q2_qcnd(qs, quest);
+    const OskRecQuestAliasCond *ac = qc ? (const OskRecQuestAliasCond *)osk_rec_list(qs->t.qcnd, qc->aliases, 8) : NULL;
+    for (u32 i = 0; ac && i < qc->aliases.count; i++) {
+        if (ac[i].alias_id != a->id || ac[i].kind != a->kind) continue;
+        if (!ac[i].cond.count) return 1;
+        const OskCondCtx ctx = {quest, form, OSK_PLAYER_REF, qs->cur_event, 0, 0, 0, NULL};
+        const int ok = osk_quest_cond_eval(qs, ac[i].cond, &ctx);
+        static s8 trace = -1;
+        if (trace < 0) trace = getenv("OSK_STORY_TRACE") != NULL;
+        if (!ok && trace) OSK_LOGI("story: %s alias %u: not %08x, its conditions fail%s", osk_quest_edid(qs, quest), a->id, form,
+                                   a->flags & OSK_QALIAS_F_OPTIONAL ? "" : " (required)");
+        return ok;
+    }
+    return 1;
+}
+
 int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, QFillScan *sc, u64 deadline, u32 *out) {
     u32 quest = qs->qkeys[qi];
     *out = 0;
@@ -1770,7 +1792,10 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
         /* fill from the story event that started the quest */
         if (mine->event_data && qs->cur_event) {
             u32 f = event_member(qs->cur_event, mine->event_data & 0xFFFF);
-            if (f) { qs->q2.alias_event_filled++; *out = f; return 1; }
+            if (f) {
+                if (osk_q2_alias_fits(qs, qi, a, f)) qs->q2.alias_event_filled++, *out = f;
+                return 1;
+            }
         }
         if (!mine->cond.count) return 1;
         if (mine->cond.first + mine->cond.count <= qs->ncond) { /* an AND-level condition that ignores the subject and
