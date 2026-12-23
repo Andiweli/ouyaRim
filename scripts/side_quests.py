@@ -353,7 +353,8 @@ def run_all(o, todo, res, rf):
                     r.update(rev=rev, log=os.path.basename(log), errors={}, unbound=[])
                     res[q] = r
             tried[n] += 1
-            if tried[n] < o.tries and any(good(res.get(q)) < 3 and (res.get(q) or {}).get("state") != "cut" for q in line):
+            lost = any((res.get(q) or {}).get("state") == "ended" for q in line)  # (failed as it can fail a player, whose ward was slain: he loads again)
+            if tried[n] < (max(o.tries, 5) if lost and o.tries > 1 else o.tries) and any(good(res.get(q)) < 3 and (res.get(q) or {}).get("state") != "cut" for q in line):
                 todo.append((n, line))
             json.dump(res, open(rf + ".new", "w"), indent=1)
             os.replace(rf + ".new", rf)
