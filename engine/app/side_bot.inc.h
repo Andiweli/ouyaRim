@@ -73,6 +73,17 @@ static u32 side_targets(OskQuestSys *qs, OskQuestTarget *t, u32 cap) {
         t->alias_ref = SIDE.g.ref, memcpy(t->pos, SIDE.g.pos, 12), t->world = SIDE.g.world, t->cell = SIDE.g.cell;
         t->in_player_space = space_is_here(t->world, t->cell);
     } else osk_side_brain->around(qs, t);
+    if (SIDE.g.how == OSK_SIDE_TRIGGER && !SIDE.place && t->in_player_space && !t->door && !BOT.n && SIDE.t > 5.f) { /* no way to its middle (one high as a tower, over the Misty Grove): to a spot in it where he can stand */
+        static u32 of;
+        static f32 again;
+        f32 sp[3];
+        if (of != SIDE.g.ref || SIDE.t < again - 5.f) of = SIDE.g.ref, again = 0.f;
+        if (SIDE.t >= again) {
+            again = SIDE.t + 5.f;
+            if (osk_quest_trigger_spot(qs, SIDE.g.ref, A.player.pos, mq_stands, NULL, sp))
+                SIDE.place = 1, memcpy(SIDE.g.pos, sp, 12), memcpy(t->pos, sp, 12), SIDE.g.world = DR.interior ? 0 : DR.cur_world, SIDE.g.cell = DR.interior ? DR.interior_cell : 0;
+        }
+    }
     if (SIDE.g.how == OSK_SIDE_LEAVE && t->in_player_space && !t->door) t->door = SIDE.g.ref;
     if (s_bot_bow.ref && SIDE.kill && bot_bow_spot(t->pos)) t->door = 0;
     t->quest = SIDE.quest, t->objective = SIDE_OBJ;
