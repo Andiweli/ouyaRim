@@ -161,6 +161,12 @@ void ig_placed(const std::string &data) {
         osk_quest_activate(ig_qs(), 0x00061CEAu, 0x14u);
         ig_idle(120);
         IG_CHECK(osk_quest_door_open(ig_qs(), gate), "its lever opens it");
+        const u32 claw = 0x0005D40Au, next = 0x0005D412u;
+        ig_stand({-2672.f, 8590.f, -210.f}, 3.14159f);
+        IG_CHECK(!osk_quest_door_open(ig_qs(), next), "the gate behind the claw is shut");
+        IG_CHECK(ig_approach(claw), "the ruby claw on its pedestal is offered (\"%s\")", ig_prompt().c_str());
+        ig_press(OSK_BTN_CROSS, 180);
+        IG_CHECK(osk_quest_door_open(ig_qs(), next), "taken, it opens the gate");
     } else IG_CHECK(false, "into Dead Men's Respite");
 
     ig_budget("placed things");

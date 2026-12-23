@@ -14,49 +14,49 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. From one place to another he goes as by fast travel, whether he has been there or not. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**259 of 373 are played to the end**, 23 more with a hand, 91 are not; 12 are cut.
+**1 of 385 are played to the end**, 1 more with a hand, 383 are not; 0 are cut.
 
-## Companions: 13 of 24
+## Companions: 0 of 25
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
-| C00 | yes | 150 |  |
-| C01 | yes | 200 |  |
-| C02 | yes | 200 |  |
-| C03 | yes | 200 |  |
-| C04 | helped | 200 | set down behind the door 1748 units on: no way there on foot |
-| C05 | yes | 200 |  |
-| C06 | yes | 200 |  |
-| CR01 | yes |  |  |
-| CR02 | yes |  |  |
-| CR03 | cut |  | nothing starts it: no node of the story manager, no script, no dialogue |
-| CR04 | yes |  |  |
-| CR05 | helped |  | set down behind the door 472 units on: no way there on foot |
-| CR06 | yes | 20 |  |
-| CR07 | yes |  |  |
+| C00 | no |  | not played yet |
+| C01 | no |  | not played yet |
+| C02 | no |  | not played yet |
+| C03 | no |  | not played yet |
+| C04 | no |  | not played yet |
+| C05 | no |  | not played yet |
+| C06 | no |  | not played yet |
+| CR01 | no |  | not played yet |
+| CR02 | no |  | not played yet |
+| CR03 | no |  | not played yet |
+| CR04 | no |  | not played yet |
+| CR05 | no |  | not played yet |
+| CR06 | no |  | not played yet |
+| CR07 | no |  | not played yet |
 | CR08 | no |  | not played yet |
-| CR09 | helped |  | set down 220286 units on: no way there on foot |
-| CR10 | helped |  | 00043a7a (base 00026858, 168 away, 175 up) never under the crosshair |
-| CR11 | yes |  |  |
-| CR12 | no |  | did not begin: stage 0, not running: no way on, at (19863 -7435 -3597) cell 00000000 world 0001a26f |
-| CR13 | no |  | did not begin: stage 0, not running: no way on, at (19863 -7435 -3597) cell 00000000 world 0001a26f |
+| CR09 | no |  | not played yet |
+| CR10 | no |  | not played yet |
+| CR11 | no |  | not played yet |
+| CR12 | no |  | not played yet |
+| CR13 | no |  | not played yet |
 | CR14 | no |  | not played yet |
 | DA02KillObj | no |  | not played yet |
-| CompanionsMiscObjective | yes |  |  |
+| CompanionsMiscObjective | no |  | not played yet |
 | CompanionsRadiantMiscObjective | no |  | not played yet |
 | C00VilkasTrainingQuest | no |  | not played yet |
 
-## College of Winterhold: 8 of 33
+## College of Winterhold: 0 of 33
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
-| MG01 | yes | 200 |  |
-| MG02 | yes | 200 | set on along his way 2 times |
-| MG03 | yes | 200 |  |
-| MG04 | yes | 200 |  |
-| MG05 | yes | 200 |  |
-| MG07 | helped | 200 | set down behind the door 6017 units on: no way there on foot |
-| MG08 | yes | 200 | set on along his way 1 time |
+| MG01 | no |  | not played yet |
+| MG02 | no |  | not played yet |
+| MG03 | no |  | not played yet |
+| MG04 | no |  | not played yet |
+| MG05 | no |  | not played yet |
+| MG07 | no |  | not played yet |
+| MG08 | no |  | not played yet |
 | MGR21 | no |  | not played yet |
 | MGR30 | no |  | not played yet |
 | MGRAppJzargo01 | no |  | not played yet |
@@ -71,8 +71,8 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MGRitual02 | no |  | not played yet |
 | MGRitual03 | no |  | not played yet |
 | MGRitual04 | no |  | not played yet |
-| mg06 | yes | 200 |  |
-| MG01Pointer | yes |  |  |
+| mg06 | no |  | not played yet |
+| MG01Pointer | no |  | not played yet |
 | MGR01 | no |  | not played yet |
 | MGR02 | no |  | not played yet |
 | MGR10 | no |  | not played yet |
@@ -84,30 +84,30 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MG03_dunFellglowKeepQST | no |  | not played yet |
 | MGRitual05 | no |  | not played yet |
 
-## Thieves Guild: 12 of 34
+## Thieves Guild: 0 of 34
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
-| TG00MaulHandler | yes |  |  |
-| TG00MiscHandler | yes |  |  |
+| TG00MaulHandler | no |  | not played yet |
+| TG00MiscHandler | no |  | not played yet |
 | TG02B | no |  | not played yet |
-| TG04EECHandler | yes |  |  |
+| TG04EECHandler | no |  | not played yet |
 | TG04Post | no |  | not played yet |
 | TGCrownMisc | no |  | not played yet |
 | TGFenceCaravan | no |  | not played yet |
 | TGLarceny | no |  | not played yet |
 | TG03SP | no |  | not played yet |
-| TG00 | yes | 200 |  |
-| TG01 | yes | 200 |  |
-| TG02 | yes | 200 |  |
-| TG03 | yes | 200 |  |
-| TG04 | yes | 200 |  |
-| TG05 | yes | 200 | set on along his way 1 time |
-| TG06 | yes | 200 |  |
-| TG07 | helped | 200 | set down behind the door 444 units on: no way there on foot |
-| TG08A | yes | 200 |  |
-| TG08B | helped | 200 | set down behind the door 868 units on: no way there on foot |
-| TG09 | helped | 200 | taken to the spot 0001a3b7, 75 away: no way there on foot |
+| TG00 | no |  | not played yet |
+| TG01 | no |  | not played yet |
+| TG02 | no |  | not played yet |
+| TG03 | no |  | not played yet |
+| TG04 | no |  | not played yet |
+| TG05 | no |  | not played yet |
+| TG06 | no |  | not played yet |
+| TG07 | no |  | not played yet |
+| TG08A | no |  | not played yet |
+| TG08B | no |  | not played yet |
+| TG09 | no |  | not played yet |
 | TGBan | no |  | not played yet |
 | TGCrown | no |  | not played yet |
 | TGLeadership | no |  | not played yet |
@@ -116,50 +116,50 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TGRFO | no |  | not played yet |
 | TGRGF | no |  | not played yet |
 | TGRHC | no |  | not played yet |
-| TGRNT | yes | 200 |  |
+| TGRNT | no |  | not played yet |
 | TGRSL | no |  | not played yet |
 | TGTQ01 | no |  | not played yet |
 | TGTQ02 | no |  | not played yet |
 | TGTQ03 | no |  | not played yet |
 | TGTQ04 | no |  | not played yet |
 
-## Dark Brotherhood: 26 of 40
+## Dark Brotherhood: 0 of 40
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
-| DB01 | yes | 255 |  |
-| DB01Misc | yes | 200 |  |
-| DB02 | helped | 200 | set down behind the door 158 units on: no way there on foot |
-| DB02a | yes | 255 |  |
-| DB03 | yes | 255 |  |
-| DB04 | yes | 255 |  |
-| DB04a | yes | 200 |  |
-| DB05 | yes | 255 |  |
-| DB06 | yes | 255 |  |
-| DB07 | yes | 255 |  |
-| DB08 | yes | 255 |  |
-| DB09 | helped | 255 | taken to the spot 00064302, 57 away: no way there on foot |
-| DB10 | yes | 255 | set on along his way 1 time |
-| DB11 | yes | 200 |  |
-| DBDestroy | no |  | did not begin |
-| DBEviction | yes |  |  |
+| DB01 | no |  | not played yet |
+| DB01Misc | no |  | not played yet |
+| DB02 | no |  | not played yet |
+| DB02a | no |  | not played yet |
+| DB03 | no |  | not played yet |
+| DB04 | no |  | not played yet |
+| DB04a | no |  | not played yet |
+| DB05 | no |  | not played yet |
+| DB06 | no |  | not played yet |
+| DB07 | no |  | not played yet |
+| DB08 | no |  | not played yet |
+| DB09 | no |  | not played yet |
+| DB10 | no |  | not played yet |
+| DB11 | no |  | not played yet |
+| DBDestroy | no |  | not played yet |
+| DBEviction | no |  | not played yet |
 | DBRecurringControlQuest | no |  | not played yet |
-| DBSideContract01 | yes | 255 |  |
-| DBSideContract02 | yes | 255 |  |
-| DBSideContract03 | yes | 255 |  |
-| DBSideContract04 | yes | 255 |  |
-| DBSideContract05 | yes | 255 |  |
-| DBSideContract06 | yes | 255 |  |
-| DBSideContract07 | yes | 255 |  |
-| DBSideContract08 | yes | 255 |  |
-| DBSideContract09 | yes | 255 |  |
-| DBSideContract10 | yes | 255 |  |
-| DBSideContract11 | yes | 255 |  |
-| DBSideContract12 | yes | 255 |  |
+| DBSideContract01 | no |  | not played yet |
+| DBSideContract02 | no |  | not played yet |
+| DBSideContract03 | no |  | not played yet |
+| DBSideContract04 | no |  | not played yet |
+| DBSideContract05 | no |  | not played yet |
+| DBSideContract06 | no |  | not played yet |
+| DBSideContract07 | no |  | not played yet |
+| DBSideContract08 | no |  | not played yet |
+| DBSideContract09 | no |  | not played yet |
+| DBSideContract10 | no |  | not played yet |
+| DBSideContract11 | no |  | not played yet |
+| DBSideContract12 | no |  | not played yet |
 | DBrecurring | no |  | not played yet |
 | DarkBrotherhoodSanctuaryRepair | no |  | not played yet |
-| DB01MiscObjective | no |  | did not begin: stage 0, not running: 2400 s without a new stage, at (3323 769 7217) cell 000580a2 world 0001a26f |
-| DB01Objective | yes |  |  |
+| DB01MiscObjective | no |  | not played yet |
+| DB01Objective | no |  | not played yet |
 | DBOlavaReadingMiscObjective | no |  | not played yet |
 | DBOlavaReadingTreasureObjective | no |  | not played yet |
 | DBRecurringIntroMisc | no |  | not played yet |
@@ -168,290 +168,290 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DBTortureTreasureMiscObjective3 | no |  | not played yet |
 | DBTortureTreasureMiscObjective4 | no |  | not played yet |
 
-## Daedric: 20 of 24
+## Daedric: 0 of 24
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
-| DA01 | helped | 110 | set down behind the door 4013 units on: no way there on foot |
-| DA02 | no | 10 | stage 10, running: 2400 s without a new stage, at (162502 26489 -3996) cell 00000000 world 0000003c; open objective: 10 "Lead someone to become trapped by the shrine and slay them" |
-| DA03 | yes | 200 |  |
-| DA04 | yes | 200 | set on along his way 5 times |
-| DA05 | yes | 200 |  |
-| DA06 | no |  | stage 0, running: 2400 s without a new stage, at (371 -180 1) cell 0001525c world 0000003c |
-| DA07 | yes | 100 |  |
-| DA08 | yes | 60 |  |
-| DA09 | yes |  |  |
-| DA10 | yes |  |  |
-| DA11 | yes | 100 |  |
-| DA13 | yes | 100 |  |
-| DA14 | yes | 200 |  |
-| DA15 | yes | 200 |  |
-| DA16 | helped | 200 | set down behind the door 11356 units on: no way there on foot |
-| DA01Intro | yes | 100 |  |
-| DA03Start | yes | 200 |  |
-| DA07intro | yes |  |  |
-| DA08RumorPointer | yes | 20 |  |
-| DA10MiscObjective | yes |  |  |
-| DA11Intro | yes | 200 |  |
-| DA14Start | yes | 70 |  |
-| DA15Rumor | yes | 20 |  |
-| Da13Intro | yes | 100 |  |
+| DA01 | no |  | not played yet |
+| DA02 | no |  | not played yet |
+| DA03 | no |  | not played yet |
+| DA04 | no |  | not played yet |
+| DA05 | no |  | not played yet |
+| DA06 | no |  | not played yet |
+| DA07 | no |  | not played yet |
+| DA08 | no |  | not played yet |
+| DA09 | no |  | not played yet |
+| DA10 | no |  | not played yet |
+| DA11 | no |  | not played yet |
+| DA13 | no |  | not played yet |
+| DA14 | no |  | not played yet |
+| DA15 | no |  | not played yet |
+| DA16 | no |  | not played yet |
+| DA01Intro | no |  | not played yet |
+| DA03Start | no |  | not played yet |
+| DA07intro | no |  | not played yet |
+| DA08RumorPointer | no |  | not played yet |
+| DA10MiscObjective | no |  | not played yet |
+| DA11Intro | no |  | not played yet |
+| DA14Start | no |  | not played yet |
+| DA15Rumor | no |  | not played yet |
+| Da13Intro | no |  | not played yet |
 
-## Holds and towns: 32 of 38
+## Holds and towns: 1 of 39
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
-| MQPaarthurnax | yes | 100 |  |
-| BardsCollegeDrum | yes | 200 |  |
-| BardsCollegeFlute | yes | 200 |  |
-| BardsCollegeLute | yes | 200 |  |
-| MQ201RecoverGearMISC | yes | 100 |  |
-| MQ306 | yes | 100 |  |
-| MS01MiscObjectives | yes |  |  |
+| MQPaarthurnax | no |  | not played yet |
+| BardsCollegeDrum | no |  | not played yet |
+| BardsCollegeFlute | no |  | not played yet |
+| BardsCollegeLute | no |  | not played yet |
+| MQ201RecoverGearMISC | no |  | not played yet |
+| MQ306 | no |  | not played yet |
+| MS01MiscObjectives | no |  | not played yet |
 | MS05Rumor | yes |  |  |
-| MS05Start | yes | 10 |  |
-| MS06Rumor | yes |  |  |
-| MS07Rumor | yes | 20 |  |
-| MS10MiscObjPointer | yes |  |  |
-| MS13Intro | yes | 10 |  |
-| T01DegaineFavor | yes | 200 |  |
-| T01Intro | yes | 20 |  |
-| T03Intro | yes | 20 |  |
-| MS06Start | yes | 250 |  |
-| T01 | yes | 200 |  |
-| T03 | yes | 200 |  |
-| t02 | yes | 200 |  |
-| BardsCollegePoeticEdda | cut |  | nothing in the game's data starts it |
-| MS01 | yes |  |  |
-| MS02 | yes | 250 |  |
-| MS03 | helped | 275 | 00097e1f (base 00097e1e, 0 away, -32 up) never under the crosshair |
-| MS04 | yes | 1000 |  |
-| MS05 | no | 75 | stage 75, running: 2400 s without a new stage, at (50 2031 -751) cell 0001529d world 0000003c; open objective: 75 "Find King Olaf's Verse" |
-| MS06 | yes | 250 |  |
-| MS07 | yes | 250 |  |
-| MS08 | yes | 200 |  |
-| MS09 | yes | 200 |  |
-| MS10 | yes | 100 |  |
-| MS11 | yes | 100 |  |
-| MS11b | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
-| MS12 | yes | 100 |  |
-| MS12b | no |  | did not begin: stage 0, not running: no way on, at (1496 -5130 114) cell 0001678c world 0001691d |
-| MS13 | yes | 100 |  |
-| MS14 | yes | 200 |  |
-| NN01 | no | 20 | stage 20, running: no way on, at (112019 -71730 11509) cell 00000000 world 0000003c; open objective: 10 "Collect Crimson Nirnroot in Blackreach  (0/30)" |
-| VC01 | no |  | did not begin: stage 0, running: no way on, at (-35451 65876 -13913) cell 00000000 world 0000003c |
+| MS05Start | no |  | not played yet |
+| MS06Rumor | no |  | not played yet |
+| MS07Rumor | no |  | not played yet |
+| MS10MiscObjPointer | no |  | not played yet |
+| MS13Intro | no |  | not played yet |
+| T01DegaineFavor | no |  | not played yet |
+| T01Intro | no |  | not played yet |
+| T03Intro | no |  | not played yet |
+| MS06Start | no |  | not played yet |
+| T01 | no |  | not played yet |
+| T03 | no |  | not played yet |
+| t02 | no |  | not played yet |
+| BardsCollegePoeticEdda | no |  | not played yet |
+| MS01 | no |  | not played yet |
+| MS02 | no |  | not played yet |
+| MS03 | no |  | not played yet |
+| MS04 | no |  | not played yet |
+| MS05 | helped | 300 | set down behind the door 9020 units on: no way there on foot |
+| MS06 | no |  | not played yet |
+| MS07 | no |  | not played yet |
+| MS08 | no |  | not played yet |
+| MS09 | no |  | not played yet |
+| MS10 | no |  | not played yet |
+| MS11 | no |  | not played yet |
+| MS11b | no |  | not played yet |
+| MS12 | no |  | not played yet |
+| MS12b | no |  | not played yet |
+| MS13 | no |  | not played yet |
+| MS14 | no |  | not played yet |
+| NN01 | no |  | not played yet |
+| VC01 | no |  | not played yet |
 
-## Dungeons: 19 of 25
-
-| quest | played to the end | stage | reason |
-|---|---|---|---|
-| dunAngarvundeQST | helped | 255 | set down behind the door 401 units on: no way there on foot |
-| dunAnsilvundQST | yes | 100 |  |
-| dunBlindCliffQST | yes | 100 |  |
-| dunFrostflowAbyssQST | helped | 100 | set down behind the door 3014 units on: no way there on foot |
-| dunFrostmereToggleQST | yes | 20 | set on along his way 1 time |
-| dunMistwatchQST | yes | 100 |  |
-| dunMossMotherQST | yes | 60 |  |
-| dunNilheimQST | yes | 100 |  |
-| dunRagnvaldQST | yes | 20 | set on along his way 2 times |
-| dunRebelsCairnQST | yes | 30 |  |
-| dunRobbersGorgeQST | cut | 50 | nothing in the game's data sets another stage of it |
-| dunSleepingTreeCampQST | yes | 4 |  |
-| dunSouthfringeQST | yes | 100 |  |
-| dunBleakFallsBarrowQST | no | 91 | stage 91, running: 2400 s without a new stage, at (-13484 -470 1688) cell 000371dd world 0000003c |
-| dunForelhostQST | yes | 200 | set on along his way 2 times |
-| dunGauldursonQST | helped | 255 | 000ecece (base 0001bb28, 172 away, 138 up) never under the crosshair |
-| dunHighGateRuinsQST | no | 150 | failed at stage 150 |
-| dunHillgrundsTombQST | yes | 200 |  |
-| dunNchuandZelQst | yes | 110 | set on along his way 1 time |
-| dunShipwreck04QST | cut |  | nothing in the game's data sets another stage of it |
-| dunYngolBarrowQST | helped | 100 | set down behind the door 737 units on: no way there on foot |
-| dunDarklightQST | yes | 40 |  |
-| dunFrostmereCryptQST | yes |  |  |
-| dunHunterQST | yes | 100 |  |
-| dunTrevasWatchQST | yes | 100 |  |
-| dunValthumeQST | yes | 60 | set on along his way 3 times |
-| dunVolunruudQST | yes | 100 |  |
-
-## Civil War: 14 of 19
+## Dungeons: 0 of 27
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
-| CW01A | yes | 200 |  |
-| CW01B | yes | 200 |  |
-| CW02A | yes | 200 | set on along his way 1 time |
-| CW02B | yes | 200 | set on along his way 1 time |
-| CW03 | yes | 255 |  |
-| CWCampaignObj | no |  | did not begin: stage 0, not running: no way on, at (134870 35244 -12456) cell 00000000 world 0001691d |
-| CWFortSiegeCapital | no | 9999 | stage 9999, not running: no way on, at (-1280 2850 -373) cell 000165a3 world 0001a26f |
-| CWFortSiegeFort | yes | 9999 |  |
-| CWMission03 | yes | 255 |  |
-| CWMission04 | yes | 255 |  |
-| CWMission07 | yes | 255 |  |
-| CWObj | yes | 255 |  |
-| CWResolution01 | no |  | did not begin: stage 0, not running: no way on, at (134870 35244 -12456) cell 00000000 world 0001691d |
-| CWResolution02 | no |  | did not begin: stage 0, not running: no way on, at (134870 35244 -12456) cell 00000000 world 0001691d |
-| CWSiegeAttackObj | cut |  | nothing in the game's data starts it |
-| CWSiegeDefendObj | cut |  | nothing in the game's data starts it |
-| CWSiegeObj | yes | 9999 |  |
-| CW00A | yes | 20 |  |
-| CW00B | yes | 20 |  |
-| CW01AOutfitImperial | no |  | did not begin |
-| CWMiscObj | cut |  | nothing in the game's data starts it |
-| CWPostWhiterunObj | yes | 100 |  |
+| dunAngarvundeQST | no |  | not played yet |
+| dunAnsilvundQST | no |  | not played yet |
+| dunBlindCliffQST | no |  | not played yet |
+| dunFrostflowAbyssQST | no |  | not played yet |
+| dunFrostmereToggleQST | no |  | not played yet |
+| dunMistwatchQST | no |  | not played yet |
+| dunMossMotherQST | no |  | not played yet |
+| dunNilheimQST | no |  | not played yet |
+| dunRagnvaldQST | no |  | not played yet |
+| dunRebelsCairnQST | no |  | not played yet |
+| dunRobbersGorgeQST | no |  | not played yet |
+| dunSleepingTreeCampQST | no |  | not played yet |
+| dunSouthfringeQST | no |  | not played yet |
+| dunBleakFallsBarrowQST | no |  | not played yet |
+| dunForelhostQST | no |  | not played yet |
+| dunGauldursonQST | no |  | not played yet |
+| dunHighGateRuinsQST | no |  | not played yet |
+| dunHillgrundsTombQST | no |  | not played yet |
+| dunNchuandZelQst | no |  | not played yet |
+| dunShipwreck04QST | no |  | not played yet |
+| dunYngolBarrowQST | no |  | not played yet |
+| dunDarklightQST | no |  | not played yet |
+| dunFrostmereCryptQST | no |  | not played yet |
+| dunHunterQST | no |  | not played yet |
+| dunTrevasWatchQST | no |  | not played yet |
+| dunValthumeQST | no |  | not played yet |
+| dunVolunruudQST | no |  | not played yet |
 
-## Freeform and favors: 92 of 107
+## Civil War: 0 of 22
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
-| DarkwaterCrossingDerkeethusRescueQuest | yes | 200 | set on along his way 1 time |
-| DialogueCidhnaMine | yes | 45 |  |
-| DialogueSolitudeGuardIntro | no | 10 | stage 10, running: no way on, at (-69467 102749 -9175) cell 00000000 world 0000003c |
-| Favor001 | yes | 10 |  |
-| Favor013 | yes | 15 | set on along his way 1 time |
-| Favor018 | yes | 15 |  |
-| Favor019 | yes | 200 |  |
-| Favor104 | yes | 15 |  |
-| Favor109 | yes | 15 |  |
-| Favor110 | yes | 200 |  |
-| Favor151 | yes | 15 |  |
-| Favor153 | yes | 15 |  |
-| Favor154 | yes | 200 |  |
-| Favor157 | yes | 15 |  |
-| Favor158 | yes | 15 |  |
-| Favor204 | yes | 200 |  |
-| Favor205 | helped | 200 | set down 103967 units on: no way there on foot |
-| Favor250 | yes | 20 |  |
-| Favor252 | yes | 20 |  |
-| Favor253 | no |  | stage 0, not running: no way on, at (22243 -44483 -138) cell 00000000 world 0000003c |
-| Favor254 | no | 200 | the run's time was up at stage 200 |
-| Favor255 | yes | 20 |  |
-| Favor256 | yes | 20 |  |
-| Favor257 | no | 10 | stage 10, running: no way on, at (158450 47161 -13621) cell 00000000 world 0000003c |
-| Favor258 | yes | 200 |  |
-| FavorJarlsMakeFriends | yes |  |  |
-| FavorOrcsIntro | helped | 100 | set down behind the door 5978 units on: no way there on foot |
-| FreeformCaravansA | yes | 200 |  |
-| FreeformCidhnaMineA | yes |  |  |
-| FreeformDragonBridge01 | yes | 20 |  |
-| FreeformDushnikhYalA | helped | 20 | set down behind the door 405 units on: no way there on foot |
-| FreeformFalkreathQuest01 | cut |  | the dialogue that starts it asks for IsInFriendStatewithPlayer >= 75, which never comes about |
-| FreeformFalkreathQuest03 | yes | 200 |  |
-| FreeformFalkreathQuest03B | yes | 200 |  |
-| FreeformHeartwoodMill | yes | 200 |  |
-| FreeformHighHrothgarA | helped | 20 | set down behind the door 10775 units on: no way there on foot |
-| FreeformIvarstead01 | yes | 200 |  |
-| FreeformIvarstead02 | yes | 200 |  |
-| FreeformIvarstead03 | no | 20 | stage 20, running: no way on, at (76499 -65540 10921) cell 00000000 world 0000003c; open objective: 10 "Gather 10 bear pelts for Temba Wide-Arms  (0/10)" |
-| FreeformIvarstead04 | no | 20 | stage 20, running: no way on, at (51620 -36083 22739) cell 00000000 world 0000003c; open objective: 10 "Bring the supplies to High Hrothgar" |
-| FreeformKarthwastenA | yes | 100 |  |
-| FreeformKolskeggrA | yes | 100 |  |
-| FreeformKynesgroveA | yes | 200 |  |
-| FreeformMarkarthD | yes | 200 |  |
-| FreeformMarkarthE | yes | 20 |  |
-| FreeformMarkarthJ | yes | 20 |  |
-| FreeformMarkarthL | yes | 20 |  |
-| FreeformMarkarthM | yes | 20 |  |
-| FreeformMarkarthN | yes | 20 |  |
-| FreeformMarkarthO | helped | 20 | set down behind the door 1355 units on: no way there on foot |
-| FreeformMerryfairFarm | yes | 200 |  |
-| FreeformMorthalB | yes | 20 |  |
-| FreeformOldHroldanB | yes | 100 |  |
-| FreeformRiften01 | yes | 200 |  |
-| FreeformRiften02 | yes | 200 |  |
-| FreeformRiften03 | yes | 200 |  |
-| FreeformRiften04 | yes | 200 |  |
-| FreeformRiften05 | yes | 200 |  |
-| FreeformRiften06 | yes | 200 |  |
-| FreeformRiften07 | yes | 200 |  |
-| FreeformRiften08 | yes | 200 |  |
-| FreeformRiften09 | yes | 200 | set on along his way 1 time |
-| FreeformRiften10 | yes | 200 |  |
-| FreeformRiften11 | yes | 200 |  |
-| FreeformRiften12 | yes | 200 |  |
-| FreeformRiften13 | yes | 200 |  |
-| FreeformRiften14 | yes | 200 |  |
-| FreeformRiften15 | yes | 200 |  |
-| FreeformRiften16 | yes | 200 |  |
-| FreeformRiften17 | yes | 200 |  |
-| FreeformRiften18 | yes | 200 |  |
-| FreeformRiften19 | yes | 200 |  |
-| FreeformRiften20 | yes | 200 |  |
-| FreeformRiften21 | yes | 200 |  |
-| FreeformRiften22 | yes | 200 |  |
-| FreeformRiftenThane | yes | 200 |  |
-| FreeformRiverwood01 | yes | 320 |  |
-| FreeformSalviusFarmA | yes | 20 |  |
-| FreeformSarethiFarm | yes | 200 |  |
-| FreeformShipsDawnstar | helped | 200 | set down 104046 units on: no way there on foot |
-| FreeformShipsWindhelm | yes | 200 |  |
-| FreeformShorsStone01 | yes | 200 |  |
-| FreeformShorsStone02 | yes | 200 |  |
-| FreeformSkyHavenTempleB | yes | 100 |  |
-| FreeformSkyHavenTempleD | yes | 100 |  |
-| FreeformSkyhavenTempleA | yes | 50 | set on along his way 3 times |
-| FreeformSoljundsSinkholeA | yes | 100 |  |
-| FreeformStonehillsA | yes | 20 |  |
+| CW01A | no |  | not played yet |
+| CW01B | no |  | not played yet |
+| CW02A | no |  | not played yet |
+| CW02B | no |  | not played yet |
+| CW03 | no |  | not played yet |
+| CWCampaignObj | no |  | not played yet |
+| CWFortSiegeCapital | no |  | not played yet |
+| CWFortSiegeFort | no |  | not played yet |
+| CWMission03 | no |  | not played yet |
+| CWMission04 | no |  | not played yet |
+| CWMission07 | no |  | not played yet |
+| CWObj | no |  | not played yet |
+| CWResolution01 | no |  | not played yet |
+| CWResolution02 | no |  | not played yet |
+| CWSiegeAttackObj | no |  | not played yet |
+| CWSiegeDefendObj | no |  | not played yet |
+| CWSiegeObj | no |  | not played yet |
+| CW00A | no |  | not played yet |
+| CW00B | no |  | not played yet |
+| CW01AOutfitImperial | no |  | not played yet |
+| CWMiscObj | no |  | not played yet |
+| CWPostWhiterunObj | no |  | not played yet |
+
+## Freeform and favors: 0 of 110
+
+| quest | played to the end | stage | reason |
+|---|---|---|---|
+| DarkwaterCrossingDerkeethusRescueQuest | no |  | not played yet |
+| DialogueCidhnaMine | no |  | not played yet |
+| DialogueSolitudeGuardIntro | no |  | not played yet |
+| Favor001 | no |  | not played yet |
+| Favor013 | no |  | not played yet |
+| Favor018 | no |  | not played yet |
+| Favor019 | no |  | not played yet |
+| Favor104 | no |  | not played yet |
+| Favor109 | no |  | not played yet |
+| Favor110 | no |  | not played yet |
+| Favor151 | no |  | not played yet |
+| Favor153 | no |  | not played yet |
+| Favor154 | no |  | not played yet |
+| Favor157 | no |  | not played yet |
+| Favor158 | no |  | not played yet |
+| Favor204 | no |  | not played yet |
+| Favor205 | no |  | not played yet |
+| Favor250 | no |  | not played yet |
+| Favor252 | no |  | not played yet |
+| Favor253 | no |  | not played yet |
+| Favor254 | no |  | not played yet |
+| Favor255 | no |  | not played yet |
+| Favor256 | no |  | not played yet |
+| Favor257 | no |  | not played yet |
+| Favor258 | no |  | not played yet |
+| FavorJarlsMakeFriends | no |  | not played yet |
+| FavorOrcsIntro | no |  | not played yet |
+| FreeformCaravansA | no |  | not played yet |
+| FreeformCidhnaMineA | no |  | not played yet |
+| FreeformDragonBridge01 | no |  | not played yet |
+| FreeformDushnikhYalA | no |  | not played yet |
+| FreeformFalkreathQuest01 | no |  | not played yet |
+| FreeformFalkreathQuest03 | no |  | not played yet |
+| FreeformFalkreathQuest03B | no |  | not played yet |
+| FreeformHeartwoodMill | no |  | not played yet |
+| FreeformHighHrothgarA | no |  | not played yet |
+| FreeformIvarstead01 | no |  | not played yet |
+| FreeformIvarstead02 | no |  | not played yet |
+| FreeformIvarstead03 | no |  | not played yet |
+| FreeformIvarstead04 | no |  | not played yet |
+| FreeformKarthwastenA | no |  | not played yet |
+| FreeformKolskeggrA | no |  | not played yet |
+| FreeformKynesgroveA | no |  | not played yet |
+| FreeformMarkarthD | no |  | not played yet |
+| FreeformMarkarthE | no |  | not played yet |
+| FreeformMarkarthJ | no |  | not played yet |
+| FreeformMarkarthL | no |  | not played yet |
+| FreeformMarkarthM | no |  | not played yet |
+| FreeformMarkarthN | no |  | not played yet |
+| FreeformMarkarthO | no |  | not played yet |
+| FreeformMerryfairFarm | no |  | not played yet |
+| FreeformMorthalB | no |  | not played yet |
+| FreeformOldHroldanB | no |  | not played yet |
+| FreeformRiften01 | no |  | not played yet |
+| FreeformRiften02 | no |  | not played yet |
+| FreeformRiften03 | no |  | not played yet |
+| FreeformRiften04 | no |  | not played yet |
+| FreeformRiften05 | no |  | not played yet |
+| FreeformRiften06 | no |  | not played yet |
+| FreeformRiften07 | no |  | not played yet |
+| FreeformRiften08 | no |  | not played yet |
+| FreeformRiften09 | no |  | not played yet |
+| FreeformRiften10 | no |  | not played yet |
+| FreeformRiften11 | no |  | not played yet |
+| FreeformRiften12 | no |  | not played yet |
+| FreeformRiften13 | no |  | not played yet |
+| FreeformRiften14 | no |  | not played yet |
+| FreeformRiften15 | no |  | not played yet |
+| FreeformRiften16 | no |  | not played yet |
+| FreeformRiften17 | no |  | not played yet |
+| FreeformRiften18 | no |  | not played yet |
+| FreeformRiften19 | no |  | not played yet |
+| FreeformRiften20 | no |  | not played yet |
+| FreeformRiften21 | no |  | not played yet |
+| FreeformRiften22 | no |  | not played yet |
+| FreeformRiftenThane | no |  | not played yet |
+| FreeformRiverwood01 | no |  | not played yet |
+| FreeformSalviusFarmA | no |  | not played yet |
+| FreeformSarethiFarm | no |  | not played yet |
+| FreeformShipsDawnstar | no |  | not played yet |
+| FreeformShipsWindhelm | no |  | not played yet |
+| FreeformShorsStone01 | no |  | not played yet |
+| FreeformShorsStone02 | no |  | not played yet |
+| FreeformSkyHavenTempleB | no |  | not played yet |
+| FreeformSkyHavenTempleD | no |  | not played yet |
+| FreeformSkyhavenTempleA | no |  | not played yet |
+| FreeformSoljundsSinkholeA | no |  | not played yet |
+| FreeformStonehillsA | no |  | not played yet |
 | FreeformValdDebt | no |  | not played yet |
-| FreeformWhiterunQuest01 | yes | 255 |  |
-| FreeformWhiterunQuest02 | yes | 255 |  |
-| FreeformWhiterunQuest03 | yes | 255 |  |
-| FreeformWhiterunQuest04 | yes | 200 |  |
-| FreeformWhiterunQuest05 | yes | 255 |  |
-| FreeformWindhelmA | yes | 200 |  |
-| FreeformWinterholdA | cut | 20 | Birna's jar, which its last stage asks for, lies only in the developers' own container |
-| HousePurchase | yes |  |  |
-| JailQuest | yes | 100 |  |
-| RelationshipMarriage | no | 15 | stage 15, running: 2400 s without a new stage, at (1016 -984 288) cell 00016a0e world 00037edf |
-| RelationshipMarriageFIN | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
-| RoriksteadFreeform | yes | 30 |  |
-| SolitudeFreeform01 | yes | 200 |  |
-| SolitudeFreeform02 | yes | 200 |  |
-| SolitudeFreeform03 | yes | 200 |  |
-| SolitudeFreeform04 | yes | 200 |  |
-| SolitudeFreeform06 | yes | 200 |  |
-| SolitudeFreeform07 | yes | 200 |  |
-| TutorialAlchemy | yes | 20 |  |
-| TutorialBlacksmithing | yes |  |  |
-| TutorialEnchanting | cut | 100 | nothing in the game's data starts it |
+| FreeformWhiterunQuest01 | no |  | not played yet |
+| FreeformWhiterunQuest02 | no |  | not played yet |
+| FreeformWhiterunQuest03 | no |  | not played yet |
+| FreeformWhiterunQuest04 | no |  | not played yet |
+| FreeformWhiterunQuest05 | no |  | not played yet |
+| FreeformWindhelmA | no |  | not played yet |
+| FreeformWinterholdA | no |  | not played yet |
+| HousePurchase | no |  | not played yet |
+| JailQuest | no |  | not played yet |
+| RelationshipMarriage | no |  | not played yet |
+| RelationshipMarriageFIN | no |  | not played yet |
+| RoriksteadFreeform | no |  | not played yet |
+| SolitudeFreeform01 | no |  | not played yet |
+| SolitudeFreeform02 | no |  | not played yet |
+| SolitudeFreeform03 | no |  | not played yet |
+| SolitudeFreeform04 | no |  | not played yet |
+| SolitudeFreeform06 | no |  | not played yet |
+| SolitudeFreeform07 | no |  | not played yet |
+| TutorialAlchemy | no |  | not played yet |
+| TutorialBlacksmithing | no |  | not played yet |
+| TutorialEnchanting | no |  | not played yet |
 
-## Radiant and world events: 23 of 25
-
-| quest | played to the end | stage | reason |
-|---|---|---|---|
-| BQ01 | no |  | did not begin: stage 0, not running: no way on, at (33587 -4824 -4262) cell 00000000 world 0000003c |
-| BQ02 | no |  | did not begin: stage 0, not running: no way on, at (33587 -4824 -4262) cell 00000000 world 0000003c |
-| BQ03 | yes |  |  |
-| BQ04 | yes | 200 |  |
-| WE100ObjA | yes | 255 |  |
-| WE100ObjB | yes | 255 |  |
-| WE100ObjC | yes | 255 |  |
-| WE100ObjD | yes | 255 |  |
-| WE100ObjE | yes | 255 |  |
-| WE100ObjF | yes | 255 |  |
-| WE100ObjG | yes | 255 |  |
-| WE100ObjH | yes | 255 |  |
-| WE100ObjI | yes | 255 |  |
-| WE100ObjJ | yes | 255 |  |
-| WEDA02 | yes |  |  |
-| WIAddItem07 | yes | 100 |  |
-| WIAssault02 | yes | 100 |  |
-| WICastMagic02 | yes |  |  |
-| WICastMagic03 | yes | 255 |  |
-| WICastMagic04 | yes | 255 |  |
-| WIChangeLocation03 | yes | 255 |  |
-| WIChangeLocation04 | yes | 255 |  |
-| WIGamesHideAndSeek | yes | 255 |  |
-| WIGamesTag | yes | 255 |  |
-| WIKill04 | yes |  |  |
-
-## Hidden helpers with a journal entry: 0 of 4
+## Radiant and world events: 0 of 25
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
-| DialogueFollower | cut |  | "... is waiting for you" is never shown: its script only ever takes the objective down (FollowerFollow), nothing puts it up |
-| DialogueTutorial | cut |  | nothing in the game's data sets another stage of it |
+| BQ01 | no |  | not played yet |
+| BQ02 | no |  | not played yet |
+| BQ03 | no |  | not played yet |
+| BQ04 | no |  | not played yet |
+| WE100ObjA | no |  | not played yet |
+| WE100ObjB | no |  | not played yet |
+| WE100ObjC | no |  | not played yet |
+| WE100ObjD | no |  | not played yet |
+| WE100ObjE | no |  | not played yet |
+| WE100ObjF | no |  | not played yet |
+| WE100ObjG | no |  | not played yet |
+| WE100ObjH | no |  | not played yet |
+| WE100ObjI | no |  | not played yet |
+| WE100ObjJ | no |  | not played yet |
+| WEDA02 | no |  | not played yet |
+| WIAddItem07 | no |  | not played yet |
+| WIAssault02 | no |  | not played yet |
+| WICastMagic02 | no |  | not played yet |
+| WICastMagic03 | no |  | not played yet |
+| WICastMagic04 | no |  | not played yet |
+| WIChangeLocation03 | no |  | not played yet |
+| WIChangeLocation04 | no |  | not played yet |
+| WIGamesHideAndSeek | no |  | not played yet |
+| WIGamesTag | no |  | not played yet |
+| WIKill04 | no |  | not played yet |
+
+## Hidden helpers with a journal entry: 0 of 6
+
+| quest | played to the end | stage | reason |
+|---|---|---|---|
+| DialogueFollower | no |  | not played yet |
+| DialogueTutorial | no |  | not played yet |
 | TG00ArrestMonitor | no |  | not played yet |
-| TG01ActorKillMonitor | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
-| TG03ActorKillMonitor | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| TG01ActorKillMonitor | no |  | not played yet |
+| TG03ActorKillMonitor | no |  | not played yet |
 | TG04ActorKiIllMonitor | no |  | not played yet |

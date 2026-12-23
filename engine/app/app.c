@@ -14938,7 +14938,47 @@ static int bot_edge(f32 yaw) { /* it goes down more than a step a pace that way 
     OskRayHit fh;
     return !osk_collision_raycast(A.col, o, down, 200.f, &fh);
 }
+/* What only a lever moves, and is shut now, is a wall to the way he plans (Dead Men's Respite: his map led through the secret
+ * door beside the entrance, and he ran against it for good). */
+static void bot_gates(void) {
+    OskNavGate g[32];
+    u32 n = 0;
+    const OskWorldCell *cells[64];
+    const u32 nc = side_on() ? osk_world_ready_cells(cells, 64) : 0;
+    for (u32 c = 0; c < nc; c++) for (u32 i = 0; i < cells[c]->ref_count && n < 32u; i++) {
+        const OskCellRef *r = &cells[c]->refs[i];
+        if (!(r->flags & OSK_REFF_ACTIVATOR) || r->sphere[3] < 90.f || hypotf(r->pos[0] - A.player.pos[0], r->pos[1] - A.player.pos[1]) > 3000.f || !osk_world_ref_enabled(cells[c]->id, i)) continue;
+        const f32 floor_z = fabsf(r->rot[0]) > 1.5f ? 2.f * r->sphere[2] - r->pos[2] : r->pos[2];
+        for (int ax = 0; ax < 2 && n < 32u; ax++) { /* (some models are thin along y, some along x) */
+            const f32 sn = sinf(r->rot[2] + 1.5707963f * (f32)ax), cs = cosf(r->rot[2] + 1.5707963f * (f32)ax), dir[3] = {sn, cs, 0.f};
+            f32 w[2] = {0.f, 0.f}; /* how far it reaches to both sides of its middle */
+            for (int k = 0; k < 2; k++)
+                for (f32 off = 45.f; off < 320.f; off += 45.f) { /* (a wall that turns is open when it stands along the way: nothing right and left of its middle) */
+                    int hit = 0;
+                    for (int fine = 0; fine < 8 && !hit; fine++) { /* (bars have gaps) */
+                        const f32 o = (k ? off : -off) + (f32)(fine % 4) * 9.f, at[3] = {r->sphere[0] - 90.f * sn + o * cs, r->sphere[1] - 90.f * cs - o * sn, floor_z + (fine < 4 ? 50.f : 95.f)};
+                        OskRayHit h;
+                        hit = osk_collision_raycast(A.col, at, dir, 180.f, &h) && hit_ref(&h, NULL) == r->form_id;
+                    }
+                    if (!hit) break;
+                    w[k] = off + 40.f;
+                }
+            if (w[0] <= 0.f || w[1] <= 0.f) continue; /* (it is open, or a plate, a bridge) */
+            g[n++] = (OskNavGate){{r->sphere[0] - w[0] * cs, r->sphere[1] + w[0] * sn}, {r->sphere[0] + w[1] * cs, r->sphere[1] - w[1] * sn}, floor_z + 40.f};
+            break;
+        }
+    }
+    static u32 was;
+    u32 sum = n;
+    for (u32 i = 0; i < n; i++) sum = sum * 31u + (u32)(s32)g[i].a[0] + (u32)(s32)g[i].a[1] * 7u;
+    if (sum != was && getenv("OSK_SIDE_DEBUG"))
+        for (u32 i = 0; i < n; i++) OSK_LOGI("bot: gate %u: (%.0f %.0f) .. (%.0f %.0f) at %.0f", i, (double)g[i].a[0], (double)g[i].a[1], (double)g[i].b[0], (double)g[i].b[1], (double)g[i].z);
+    was = sum;
+    osk_nav_set_gates(g, n);
+}
 static void bot_frame(f32 dt) {
+    static f32 gates_t;
+    if ((gates_t -= dt) <= 0.f) gates_t = 0.5f, bot_gates();
     static int init;
     if (!init) {
         const char *b = getenv("OSK_BOT");
@@ -15204,7 +15244,8 @@ static void bot_frame(f32 dt) {
                         }
                         u32 o = osk_quest_opener_of(qs, r->form_id, A.player.pos, 4000.f, lp);
                         if (!o && side_on()) o = osk_quest_opener_by_script(qs, r->form_id, again_t > 0.f ? last : 0, A.player.pos, 2000.f, lp);
-                        if (!o || (o == last && again_t > 0.f) || (o == s_side_used && s_side_used_t < 20.f) || !osk_nav_find_path(A.player.pos, lp, lpts, OSK_NAV_MAX_PATH)) continue;
+                        if (!o || (o == last && again_t > 0.f) || (o == s_side_used && s_side_used_t < 20.f) || !osk_nav_find_path(A.player.pos, lp, lpts, OSK_NAV_MAX_PATH) ||
+                            (osk_nav_gated() && hypotf(lp[0] - A.player.pos[0], lp[1] - A.player.pos[1]) > 400.f)) continue; /* (it is on the other side) */
                         lever = o, lever_of = r->form_id, lever_t = 0.f, BOT.n = 0, s_bot_lever_t = 0.f;
                         OSK_LOGI("mq: gate %08x: to %08x, which opens it (%.0f away)", (unsigned)r->form_id, (unsigned)o, (double)hypotf(lp[0] - A.player.pos[0], lp[1] - A.player.pos[1]));
                     }
@@ -15567,7 +15608,7 @@ static void bot_frame(f32 dt) {
             A.camera.pitch = atan2f(az - ez, sqrtf(ax * ax + ay * ay) + 1.f) - dip;
             /* (a door hinged at a wall: its origin is in the corner. Every other press at the middle of what is drawn) */
             const OskCellRef *drawn = side_on() && !BOT.t.door && (sweep_k & 1) && BOT.t.alias_ref && !osk_quest_ref_is_actor(qs, BOT.t.alias_ref) ? bot_drawn_ref(BOT.t.alias_ref) : NULL;
-            if (drawn && drawn->sphere[3] > 20.f) {
+            if (drawn && drawn->sphere[3] > 2.f) {
                 const f32 mx = drawn->sphere[0] - A.player.pos[0] - (off ? ex : 0.f), my = drawn->sphere[1] - A.player.pos[1] - (off ? ey : 0.f);
                 A.camera.yaw = atan2f(mx, my), A.camera.pitch = atan2f(drawn->sphere[2] - ez, sqrtf(mx * mx + my * my) + 1.f);
             }
@@ -15828,6 +15869,7 @@ static void bot_frame(f32 dt) {
         if (wx * wx + wy * wy < 350.f * 350.f && gx * gx + gy * gy > 600.f * 600.f && have_way && ux * ux + uy * uy < 3000.f * 3000.f && !(side_on() && (bot_door_between(way) || SIDE.have ? bot_shut_any(sp_now) || bot_door_between(way) : bot_shut_asks(sp_now, 0)))) { /* (not through a shut door) */
             const f32 *to = way, at[3] = {to[0], to[1], to[2] + 20.f};
             if (side_on() && feel_start(way)) { was_t = 0.f; return; }
+            if (side_on() && (osk_nav_gated() || ux * ux + uy * uy > 150.f * 150.f || fabsf(way[2] - A.player.pos[2]) > 150.f)) { was_t = 0.f; return; } /* (something is shut: what opens it?) */
             OSK_LOGI("bot: lost at (%.0f %.0f %.0f), put at (%.0f %.0f %.0f)", (double)A.player.pos[0], (double)A.player.pos[1], (double)A.player.pos[2], (double)to[0], (double)to[1], (double)to[2]);
             osk_player_place(&A.player, at, A.player.heading);
             BOT.n = 0, have_way = 0;

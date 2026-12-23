@@ -80,6 +80,11 @@ int osk_nav_poll(u32 ticket, f32 pts[][3], u32 max, u32 *n);
 void osk_nav_cancel(u32 ticket);
 /* Synchronous query (bypasses the budget). Returns the number of points (0 = no path). */
 u32 osk_nav_find_path(const f32 from[3], const f32 to[3], f32 pts[][3], u32 max);
+/* The test player's gates that are shut now, each a line across it: osk_nav_find_path goes round them, and through them only
+ * where there is no way round. osk_nav_gated: the last way it gave goes through one. n 0: none (the game itself sets none). */
+typedef struct OskNavGate { f32 a[2], b[2], z; } OskNavGate;
+void osk_nav_set_gates(const OskNavGate *g, u32 n);
+int osk_nav_gated(void);
 
 /* The way to somewhere far off in the current exterior world, over its whole navmesh (navroute.osk): up to `max` places
  * to walk to one after another, the last of them `to` when all fit. 0 = none known. */

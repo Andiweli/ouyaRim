@@ -57,6 +57,7 @@ typedef struct Node {
 enum { TK_FREE = 0, TK_QUEUED, TK_RUNNING, TK_DONE, TK_FAILED };
 
 #define SHUT_DOORS 8
+#define OSK_NAV_MAX_GATES 32
 #define SHUT_UPDATES 900u           /* half a minute at 30 a second */
 typedef struct Ticket {
     u8 state;
@@ -103,7 +104,10 @@ static struct {
     /* doors that hunts found shut: a line across each, until `until` updates have gone by */
     struct { f32 a[2], b[2], z; u32 until; u8 locked; } shut[SHUT_DOORS];
     u32 updates;
-    int search_hunt;            /* the running search keeps out of them: 1 of the locked ones, 2 of all */
+    int search_hunt;            /* the running search keeps out of them: 1 of the locked ones, 2 of all, 4 of the gates */
+    OskNavGate gate[OSK_NAV_MAX_GATES];
+    u32 gate_n;
+    int gated;
     /* multi-cell door-link teleport graph stitching table */
     OskNavDoorEdge door_edges[OSK_NAV_MAX_DOOR_EDGES];
     u32 door_edge_n;
@@ -432,15 +436,22 @@ static u32 heap_pop(void) {
     return top;
 }
 
+static int line_crossed(const f32 *a, const f32 *b, const f32 p[3], const f32 q[3]) {
+    const f32 dx = b[0] - a[0], dy = b[1] - a[1], ex = q[0] - p[0], ey = q[1] - p[1];
+    const f32 s0 = dx * (p[1] - a[1]) - dy * (p[0] - a[0]), s1 = dx * (q[1] - a[1]) - dy * (q[0] - a[0]);
+    const f32 t0 = ex * (a[1] - p[1]) - ey * (a[0] - p[0]), t1 = ex * (b[1] - p[1]) - ey * (b[0] - p[0]);
+    return (s0 > 0.f) != (s1 > 0.f) && (t0 > 0.f) != (t1 > 0.f);
+}
 /* Does the way from p to q lead through a door found shut? */
 static int shut_crossed(const f32 p[3], const f32 q[3]) {
+    if (N.search_hunt == 4) {
+        for (u32 i = 0; i < N.gate_n; i++)
+            if (fabsf(0.5f * (p[2] + q[2]) - N.gate[i].z) < 160.f && line_crossed(N.gate[i].a, N.gate[i].b, p, q)) return 1;
+        return 0;
+    }
     for (u32 i = 0; i < SHUT_DOORS; i++) {
         if (N.shut[i].until <= N.updates || (N.search_hunt < 2 && !N.shut[i].locked) || fabsf(0.5f * (p[2] + q[2]) - N.shut[i].z) > 160.f) continue;
-        const f32 *a = N.shut[i].a, *b = N.shut[i].b;
-        const f32 dx = b[0] - a[0], dy = b[1] - a[1], ex = q[0] - p[0], ey = q[1] - p[1];
-        const f32 s0 = dx * (p[1] - a[1]) - dy * (p[0] - a[0]), s1 = dx * (q[1] - a[1]) - dy * (q[0] - a[0]);
-        const f32 t0 = ex * (a[1] - p[1]) - ey * (a[0] - p[0]), t1 = ex * (b[1] - p[1]) - ey * (b[0] - p[0]);
-        if ((s0 > 0.f) != (s1 > 0.f) && (t0 > 0.f) != (t1 > 0.f)) return 1;
+        if (line_crossed(N.shut[i].a, N.shut[i].b, p, q)) return 1;
     }
     return 0;
 }
@@ -1125,6 +1136,12 @@ void osk_nav_shut_door(const f32 p[3], const f32 n[2], int locked) {
     N.shut[at].z = p[2], N.shut[at].until = N.updates + SHUT_UPDATES;
 }
 
+void osk_nav_set_gates(const OskNavGate *g, u32 n) {
+    N.gate_n = n < OSK_NAV_MAX_GATES ? n : OSK_NAV_MAX_GATES;
+    if (N.gate_n) memcpy(N.gate, g, N.gate_n * sizeof *g);
+}
+int osk_nav_gated(void) { return N.gated; }
+
 static Ticket *ticket_of(u32 tk) {
     u32 i = (tk & 0xFF) - 1;
     if (!tk || i >= MAX_TICKETS || N.tickets[i].gen != (u16)(tk >> 8)) return NULL;
@@ -1187,11 +1204,14 @@ u32 osk_nav_find_path(const f32 from[3], const f32 to[3], f32 pts[][3], u32 max)
     } else {
         int was = N.search_active; /* a synchronous query aborts a running ticket search: requeue it */
         if (was && N.tickets[N.search_ticket].state == TK_RUNNING) N.tickets[N.search_ticket].state = TK_QUEUED;
-        N.search_hunt = 0;
-        search_begin(s, a, g, b);
-        u32 used = 0;
         int r;
-        while ((r = search_step(N.cfg.max_expansions, &used)) == 0) {}
+        N.gated = 0;
+        for (N.search_hunt = N.gate_n ? 4 : 0;; N.search_hunt = 0, N.gated = 1) {
+            search_begin(s, a, g, b);
+            u32 used = 0;
+            while ((r = search_step(N.cfg.max_expansions, &used)) == 0) {}
+            if (r > 0 || !N.search_hunt) break;
+        }
         if (r > 0) n = shortcut(s, a, pts, funnel(N.corridor, N.corridor_len, a, b, pts, max),
                                 corridor_has_water(N.corridor, N.corridor_len));
         else N.stats.queries_failed++;

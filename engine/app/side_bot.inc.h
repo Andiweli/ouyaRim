@@ -517,7 +517,8 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         }
         if (!SIDE.hit && g->how == OSK_SIDE_TAKE && osk_quest_ref_disabled(qs, g->ref)) { side_done("it is not there (now)"); break; }
         if (!SIDE.hit && !SIDE.used && SIDE.at_t > 6.f && fmodf(SIDE.at_t, 5.f) < dt) side_round(g->ref, t.pos, (u32)(SIDE.at_t / 5.f) - 1u);
-        if (SIDE.hit && !SIDE.used && g->how == OSK_SIDE_USE && SIDE.at_t > 6.f && SIDE.at_t < 30.f && kind == OSK_FOURCC('A', 'C', 'T', 'I')) SIDE.hit = 0; /* (under the crosshair, but his hand missed it) */
+        if (SIDE.hit && g->how == OSK_SIDE_TAKE && SIDE.at_t > 6.f && SIDE.at_t < 40.f && osk_items_kind(osk_quest_ref_base(qs, g->ref)) != OSK_ITEM_NONE) SIDE.hit = 0; /* (seen, and not in his bag yet) */
+        if (SIDE.hit && !SIDE.used && g->how == OSK_SIDE_USE && SIDE.at_t > 6.f && SIDE.at_t < 30.f && (kind == OSK_FOURCC('A', 'C', 'T', 'I') || osk_quest_usable(qs, g->ref))) SIDE.hit = 0; /* (under the crosshair, but his hand missed it) */
         if ((SIDE.hit || SIDE.used) && SIDE.at_t > 6.f) side_done("used");
         else if (SIDE.at_t > 60.f) { /* he looks all over it and never has it under the crosshair (from farther off: he finds a way closer first) */
             const u32 base = osk_quest_ref_base(qs, g->ref);
