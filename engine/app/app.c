@@ -14404,11 +14404,16 @@ static void mq_frame(f32 dt) {
      * minutes whatever */
     static u32 spaces[12], nspaces;
     static f32 spaces_since;
+    static u32 tried_door, tried_sp; /* the door he was last carried to, the place it is in */
+    static f32 tried_at[3];
+    static int tried_there;
     { /* on the way, 20 minutes; five more for each place he came into on this stage (Alftand's two halls, Blackreach and
        * the Tower of Mzark, MQ205 80: he was in Blackreach at 20 minutes) */
         const u32 sp = DR.interior ? DR.interior_cell : DR.cur_world;
         if (MQ.since + 0.5f < spaces_since) nspaces = 0; /* (a new stage) */
         spaces_since = MQ.since;
+        if (tried_door && sp == tried_sp) tried_there = 1;
+        else if (tried_there) tried_door = 0, tried_there = 0; /* (it, or another, did let him out of there: it is as good as new) */
         u32 k = 0;
         while (k < nspaces && spaces[k] != sp) k++;
         if (k == nspaces && nspaces < OSK_ARRAY_COUNT(spaces)) spaces[nspaces++] = sp;
@@ -14498,8 +14503,6 @@ static void mq_frame(f32 dt) {
     f32 p[3];
     u32 w = 0, c = 0;
     /* on the way (a door in this space): to that; no way at all: to the target itself */
-    static u32 tried_door;
-    static f32 tried_at[3];
     /* the way's door could not be used (carried to it once already and still here 150 s later): to the target itself */
     const int barred = go->door && s_door_barred.ref == go->door && s_door_barred.n > 60u; /* (one that opens from the other side only:
                                                                                            * the Ratway's upper one, 900 s) */
@@ -14553,7 +14556,7 @@ static void mq_frame(f32 dt) {
         }
     }
     s_door_barred.n = 0;
-    if (routed) tried_door = go->door, memcpy(tried_at, at, 12);
+    if (routed) tried_door = go->door, tried_sp = c ? c : w, tried_there = 0, memcpy(tried_at, at, 12);
     else if (door_failed && side_on() && ref_lock(go->door) > 100) { side_barred(go->door); return; }
     else if (door_failed) OSK_LOGW("mq: DOOR %08x on the way to %s could not be used: to the target itself", (unsigned)go->door, osk_quest_edid(qs, go->quest)), tried_door = 0;
     MQ.travels++, MQ.travel_t = 20.f, MQ.best_t = 0.f, MQ.best = 1e30f, s_mq_nearer_t = 0.f, s_bot_len_ref = ~0u; /* (carried on: a fresh start, MQ205 80
