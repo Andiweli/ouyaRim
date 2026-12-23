@@ -83,3 +83,18 @@ anim meshes/actors/werewolfbeast/character assets/skeleton.hkx meshes/actors/wer
 anim meshes/actors/werewolfbeast/character assets/skeleton.hkx meshes/actors/werewolfbeast/animations/ww_howlforward.hkx
 anim meshes/actors/werewolfbeast/character assets/skeleton.hkx meshes/actors/werewolfbeast/animations/ww_specialfeedingleft.hkx
 anim meshes/actors/werewolfbeast/character assets/skeleton.hkx meshes/actors/werewolfbeast/animations/ww_specialfeedingright.hkx
+# ... and the man who becomes it: twelve clips, one after the other (0_master.hkx).
+skeleton meshes/actors/character/character assets/skeleton.hkx
+project meshes/actors/character/character assets/skeleton.hkx DefaultMale.txt meshes/actors/character
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/ww_stage1.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/ww_stage2.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/ww_stage3.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/ww_stage3b.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/ww_stage4.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/ww_stage4b.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/ww_stage5.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/ww_stage5b.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/ww_stage6.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/ww_stage7.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/ww_stage8.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/ww_stage9.hkx

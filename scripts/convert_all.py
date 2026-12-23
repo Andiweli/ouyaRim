@@ -44,7 +44,7 @@ EXE = ".exe" if WINDOWS else ""
 # pvs is optional and last: the game runs without its file (mounted when present), and it takes longer than all the
 # others together, so the data is complete and can be copied while it still runs. Every other stage makes files the
 # game needs as tested on HARDWARE.
-STAGES = ("records scripts questai env world anims horses tails actors player doors meshes world2 waters lodblk collision navmesh chargen audio "
+STAGES = ("records scripts questai env world anims horses werewolf tails actors player doors meshes world2 waters lodblk collision navmesh chargen audio "
           "voices effects ui worldmap lodsnow occmesh actorlod textail relayout atsolid pvs physics").split()
 OPTIONAL_STAGES = ["pvs"]
 # The format of each stage's files. A stage's mark records the format it was made at; a stage made at an older format
@@ -108,6 +108,7 @@ OPTIONAL_STAGES = ["pvs"]
 #   effects v8 (magicfx.osk: what a spell holds in the hand, state by state; particles.osk: what else a clip drives).
 #   player v7 (first person with a shield or a torch in the left hand), doors v8 (LKCL: the lockpicking menu's own movements), ui v5
 #   (the Skeleton Key in the lock).
+#   werewolf: a new stage (werewolf.osk, 3 MB: the clips of the player as a werewolf, and of the change).
 STAGE_FORMAT = {"env": 2, "records": 15, "scripts": 3, "doors": 8, "questai": 7, "actors": 9, "player": 7, "meshes": 8, "world": 3,
                 "world2": 4, "lodblk": 2, "anims": 6, "collision": 5, "effects": 9, "ui": 5, "audio": 5, "voices": 4,
                 "occmesh": 3, "physics": 5, "navmesh": 3, "tails": 2}
@@ -179,6 +180,7 @@ STAGE_DESC = {
     "world": "The world, every worldspace and interior (first pass)",
     "anims": "Animations, skeletons, ragdolls",
     "horses": "Riding: horses and riders",
+    "werewolf": "The player as a werewolf",
     "tails": "The tails of Khajiit and Argonians",
     "actors": "People, creatures and what they carry",
     "player": "The player: first person, arrows, combat sounds",
@@ -240,6 +242,7 @@ def stage_outs(s, extra_voices=True):
         "env": "env.osk roomenv.osk sky.osk stars.osk stars_tex.osk skyfx.osk env_textures_needed.txt",
         "anims": "anims.osk anims_turn.osk ragdoll.osk fpcam.osk",
         "horses": "horses.osk",
+        "werewolf": "werewolf.osk",
         "tails": "tails.osk",
         "actors": "actors.osk actors_npc.osk actors_npc_tex.osk actors_static.osk actors_static_tex.osk",
         "player": "player_anims.osk player_skin.osk player_moves.osk arrows.osk bows.osk combatsnd.osk",
@@ -573,6 +576,11 @@ class Converter:
         merge_paks(self.o("horses.osk.tmp"), [S + "/ride.osk", S + "/fight.osk"])
         self.publish("horses.osk")
         self.rmtree(S)
+
+    def stage_werewolf(self): # (a stage of its own: an install that lacks only this file makes only this file)
+        self.run(self.t("osk-anim"), "convert", self.data + "/Skyrim - Animations.bsa", self.o("werewolf.osk.tmp"),
+                 self.o("logs/werewolf_report.md"), self.lists + "/werewolf.txt")
+        self.publish("werewolf.osk")
 
     def stage_tails(self): # (a stage of its own: an install that lacks only this file makes only this file)
         self.run(self.t("osk-anim"), "tails", self.data + "/Skyrim - Animations.bsa", self.o("tails.osk.tmp"), self.o("anims.osk"),

@@ -387,6 +387,7 @@ static struct {
     u32 clip_clock;
     int clip, clip_from;      /* playing, and the one it is blended from */
     f32 clip_t, clip_from_t, clip_w, clip_x; /* clip_x: how far that blend is */
+    OskBodyMix mix;
     const void *aobj;
     OskClipProp prop[OSK_ANIM_PROPS_MAX]; /* what the clip has him hold */
     BStatic prop_mesh[OSK_ANIM_PROPS_MAX];
@@ -1693,7 +1694,9 @@ int osk_body_clip(const char *name) {
         BClip *c = &B.clips[i];
         if (c->mem && !strcmp(c->name, name)) { c->used = ++B.clip_clock; return (int)i + 1; }
         const int h = (int)i + 1;
-        if (h == B.clip || h == B.clip_from) continue;
+        int mixed = 0;
+        for (u32 k = 0; k < B.mix.n; k++) mixed |= h == B.mix.l[k].clip;
+        if (mixed || h == B.clip || h == B.clip_from) continue;
         if (!at || (at->mem && (!c->mem || c->used < at->used))) at = c;
     }
     char path[160];
@@ -1785,6 +1788,12 @@ static void clip_step(const OskBodyFrame *f, f32 dt) {
     if (B.clip_x < 1.f && (B.clip_x += dt * 5.f) >= 1.f) B.clip_x = 1.f, B.clip_from = 0;
     B.clip_t = h ? f->clip_t : 0.f;
     B.clip_w = h ? f->clip_w < 1.f ? f->clip_w : 1.f : 0.f;
+    B.mix.n = 0;
+    for (u32 i = 0; f->mix && i < f->mix->n; i++) { /* (what is wholly under another is not played) */
+        if (!clip_at(f->mix->l[i].clip) || f->mix->l[i].w <= 0.f) continue;
+        if (f->mix->l[i].w >= 1.f) B.mix.n = 0;
+        B.mix.l[B.mix.n++] = f->mix->l[i];
+    }
     clip_props();
 }
 
@@ -2077,6 +2086,10 @@ static void rig_pose(BRig *r, const OskBodyFrame *f, int armed, f32 dt) {
             osk_anim_blend(B.pb, B.pc, B.pb, B.clip_x * B.clip_x * (3.f - 2.f * B.clip_x), n);
         }
         osk_anim_blend(B.pa, B.pa, B.pb, B.clip_w, n);
+    }
+    for (u32 i = 0; r == &B.r3 && i < B.mix.n; i++) {
+        clip_pose(r, B.mix.l[i].clip, B.mix.l[i].t, B.pb);
+        osk_anim_blend(B.pa, B.pa, B.pb, B.mix.l[i].w < 1.f ? B.mix.l[i].w : 1.f, n);
     }
     tail_pose(r, B.pa);
     if (r == &B.r3) ride_pose(r, f, dt);

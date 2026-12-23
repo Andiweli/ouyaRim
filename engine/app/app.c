@@ -59,6 +59,7 @@
 #include "game/play_perks.h"
 #include "game/av_stack.h"
 #include "game/blessings.h"
+#include "game/beast.h"
 #include "game/crime.h"
 #include "game/mount.h"
 #include "chargen/chargen.h"
@@ -3100,6 +3101,21 @@ static void mount_body(OskBodyFrame *bf);
 static void mount_fight(void);
 static int mount_steps(void);
 static int mount_is_stealing(u32 horse);
+/* app_beast.inc.h */
+static void beast_tick(f32 dt);
+static void beast_step(f32 dt);
+static void beast_input(OskInput *in, f32 dt);
+static void beast_combat(OskAppFrame *F, f32 dt);
+static void beast_body(OskBodyFrame *bf);
+static void beast_forget(void);
+static int beast_on(void);
+static int beast_shown(void);
+static int beast_ref_state(u32 ref, OskActorRefState *out);
+static u32 beast_directive(OskActorDirective *ad);
+static int beast_barred(u32 ref);
+static int beast_feed(u32 body);
+static int beast_idle(u32 idle);
+static const OskBeastBlow *s_beast_blow; /* the claw's blow that is being worked out */
 static OskSitState s_sit;
 static OskGrabState s_grab;
 static void grab_forget(void); /* app_grab.inc.h */
@@ -3901,17 +3917,14 @@ static void app_magic_special(u32 target_ref, const OskMagicSpecialEvent *e) {
     } else if (e->kind == OSK_MSPEC_WEREWOLF_FEED && e->active) {
         world_sys_ensure();
         f32 heal = 0.f;
-        if (osk_blessings_beast_feed_corpse(&s_bless, 1, 0, &heal)) {
+        if (!beast_on() && osk_blessings_beast_feed_corpse(&s_bless, 1, 0, &heal)) {
             if (heal > 0.f) CB.pc.av.cur[0] = fminf(CB.pc.av.base[0], CB.pc.av.cur[0] + heal);
         }
     } else if (e->kind == OSK_MSPEC_WEREWOLF) {
         world_sys_ensure();
-        if (e->active) {
-            osk_blessings_beast_form_start(&s_bless);
-            app_chargen_set_creature_form(OSK_CG_FORM_WEREWOLF);
-        } else {
-            osk_blessings_beast_form_end(&s_bless);
-            app_chargen_set_creature_form(s_bless.vampire_stage ? OSK_CG_FORM_VAMPIRE : OSK_CG_FORM_NORMAL);
+        if (!qs) { /* (with quests the form is their scripts': beast_tick) */
+            if (e->active) osk_blessings_beast_form_start(&s_bless);
+            else osk_blessings_beast_form_end(&s_bless);
         }
         app_magic_sync_afflictions(&s_bless);
         if (CB.ok) cb_apply_skills();
@@ -4692,7 +4705,7 @@ static void cb_apply_skills(void) {
         }
     }
     /* Unarmed: RACE DATA + actor value UnarmedDamage (the Khajiit's claws, Fists of Steel by the gauntlets' metal, rings) */
-    if (is_unarmed) CB.pc.weapon.weapon_damage = fmaxf(0.f, items_unarmed_damage() + eb.av_mod[35] + app_magic_av_bonus_own(35));
+    if (is_unarmed) CB.pc.weapon.weapon_damage = fmaxf(0.f, (beast_on() ? OSK_BEAST_UNARMED : items_unarmed_damage()) + eb.av_mod[35] + app_magic_av_bonus_own(35));
     /* Bow/Bash/Fall/Movement/Stance/Dual-wield perks. */
     CB.pc.perk_eagle_eye = (u8)osk_app_has_perk(OSK_PERK_EAGLE_EYE);
     CB.pc.perk_steady_hand = (u8)(osk_app_has_perk(OSK_PERK_STEADY_HAND_2) ? 2 : osk_app_has_perk(OSK_PERK_STEADY_HAND_1) ? 1 : 0);
@@ -4977,7 +4990,9 @@ static void cb_blow_kind(u32 striker, u32 struck, int blocked, u16 *set_out, u16
     if (CB.by_arrow) set = osk_strike_arrow_set();
     else if (striker == 0x14u) {
         const OskCsndWeapon *w = osk_strike_weapon(osk_item_base(CB.weapon_form));
-        if (w) set = w->set;
+        const OskCsndRace *r = beast_on() ? osk_strike_race(0x000CDD84u) : NULL;
+        if (r) set = r->set;
+        else if (w) set = w->set;
     } else if (osk_actors_heard(striker, &o)) {
         const OskCsndWeapon *w = o.armed && o.weapon ? osk_strike_weapon(o.weapon) : NULL;
         const OskCsndRace *r = osk_strike_race(o.race);
@@ -4992,7 +5007,7 @@ static void cb_blow_kind(u32 striker, u32 struck, int blocked, u16 *set_out, u16
             }
         }
         if (mat == OSK_CSND_NONE) {
-            const OskCsndRace *r = osk_strike_race(osk_app_player_look() && osk_app_player_look()->race ? osk_app_player_look()->race : CB_FORM_NORD_RACE);
+            const OskCsndRace *r = osk_strike_race(beast_on() ? 0x000CDD84u : osk_app_player_look() && osk_app_player_look()->race ? osk_app_player_look()->race : CB_FORM_NORD_RACE);
             if (r) mat = r->mat;
         }
     } else if (osk_actors_heard(struck, &o)) {
@@ -6118,9 +6133,10 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     } else if (CB.by_arrow) {
         const f32 bonus = app_player_av_bonus(OSK_AV_BOW_STAGGER_BONUS);
         h.stagger = fmaxf(h.stagger, osk_combat_stagger(0.f, 0.f, mass, 0, bonus, &CB.gmst)); /* (h: a bolt's own) */
-    } else /* only power attacks move anybody (ATKD: 1.0, with bare hands 0.5) */
+    } else if (s_beast_blow) h.stagger = osk_combat_stagger(1.f, s_beast_blow->stagger, mass, 0, 0.f, &CB.gmst);
+    else /* only power attacks move anybody (ATKD: 1.0, with bare hands 0.5) */
         h.stagger = osk_combat_stagger(h.unarmed ? 1.f : offhand ? CB.offhand_stagger : CB.weapon_stagger, !power || (CB.pc.fists && CB.pc.dual_power) ? 0.f : h.unarmed ? 0.5f : 1.f, mass, 0, 0.f, &CB.gmst);
-    s_blow_kind = !power || CB.by_arrow ? 0u : h.kind == OSK_HIT_BASH ? KW_BASH_POWER : app_attack_kind(osk_pcombat_power_mode(&CB.pc));
+    s_blow_kind = !power || CB.by_arrow ? 0u : s_beast_blow ? s_beast_blow->type : h.kind == OSK_HIT_BASH ? KW_BASH_POWER : app_attack_kind(osk_pcombat_power_mode(&CB.pc));
     osk_cperk_prepare_hit(&blow, &h, &d, &CB.gmst);
     d.armor_rating = osk_cperk_armor_rating(blow.target, 0, d.armor_rating); /* (Custom Fit: nobody says which piece) */
     if (!osk_combat_brawl_with(&s_brawl, c->ref_id) && !osk_killcam_active(&s_killcam) &&
@@ -6970,6 +6986,7 @@ static const OskInput *combat_filter_input(const OskInput *in, OskInput *tmp) {
         tmp->pressed &= ~no, tmp->buttons &= ~no;
         if (!CB.pc.ranged) tmp->buttons &= ~A.settings.btn_attack; /* (held or not: there is one blow, no power attack) */
     }
+    beast_input(tmp, A.frame.dt);
     osk_pcombat_filter_input(&CB.pc, &A.settings, tmp);
     CB.in = *tmp; /* combat_frame sees the same (autoplay / masked) input */
     CB.have_in = 1;
@@ -7202,11 +7219,13 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     bf.actor_fade_out = 1.0f - A.camera.actor_fade;
     sit_body(&bf);
     mount_body(&bf);
+    beast_combat(F, frozen ? 0.f : dt);
+    beast_body(&bf);
     {
         static f32 seen = 1.f;
         const f32 to = app_magic_has_status(0, OSK_MGEF_ARCH_INVISIBILITY) ? 0.f : 1.f, step = dt / UNSEEN_FADE_S;
         seen = fabsf(to - seen) <= step ? to : seen + (to > seen ? step : -step);
-        osk_body_set_unseen(seen <= 0.f);
+        osk_body_set_unseen(seen <= 0.f || beast_shown());
         osk_body_set_actor_fade(A.camera.actor_fade * s_looks.player * seen);
     }
     osk_body_update(&bf, dt);
@@ -8050,6 +8069,7 @@ static void q3_actor_ref_state(void *user, u32 ref, OskActorRefState *out) {
         out->cell = m->cell;
         return;
     }
+    if (beast_ref_state(ref, out)) return;
     const OskQuestSys *qs = osk_quest_app_sys();
     if (!qs) return;
     out->enable = (s8)osk_quest_ref_enable_state(qs, ref);
@@ -9871,6 +9891,11 @@ static void qg_directives(f32 dt) {
             if (!dup) now[nnow++] = horse;
         }
     }
+    { /* the werewolf the player is */
+        OskActorDirective ad;
+        const u32 wolf = beast_directive(&ad);
+        if (wolf && nnow < QG_DIRECTED) osk_actors_set_directive(wolf, &ad), now[nnow++] = wolf;
+    }
     seated_frame(qs, dt, now, &nnow);
     if ((A.frame_index % 30u) == 0 || s_summon.dirty) { /* quest-moved actors & player summon here may spawn */
         s_summon.dirty = 0;
@@ -9881,6 +9906,7 @@ static void qg_directives(f32 dt) {
             app_add_dynamic(m->ref, m->npc);
             vis[nv++] = m->ref;
         }
+        if (beast_directive(&(OskActorDirective){0})) vis[nv++] = beast_directive(&(OskActorDirective){0});
         u32 made[32], nm = osk_quest_dynamic_actors_near(qs, A.player.pos, here_world, here_cell, 8000.f, made, OSK_ARRAY_COUNT(made));
         for (u32 i = 0; i < nm; i++) app_add_dynamic(made[i], osk_quest_dynamic_base(qs, made[i]));
         for (u32 i = 0; i < nm + n + nr && nv < 64; i++) {
@@ -9925,6 +9951,7 @@ void osk_app_new_game(int intro) {
     osk_sit_init(&s_sit);
     grab_forget();
     summon_reset();
+    beast_forget();
     s_world_sys_inited = 1;
     for (u32 i = 0; i < QG.ndirected; i++) osk_actors_set_directive(QG.directed[i], NULL);
     memset(&QG, 0, sizeof QG);
@@ -9984,6 +10011,7 @@ static u32 talk_pick(const f32 eye[3], const f32 fwd[3], OskActorPick *out) {
     const u32 ref = osk_actors_pick(eye, fwd, 200.f, OSK_ACTOR_PICK_CONE, &pk);
     OskActorState as;
     if (out) *out = pk;
+    if (ref && beast_barred(ref)) return 0;
     if (!ref || !osk_actors_get(ref, &as)) return ref;
     if (as.dragon && (as.dragon != 255 || as.combat || ref == 0x00032db7u)) return 0; /* a dragon in a fight, Alduin at Helgen */
     if (!as.dead && !as.dragon && !may_talk(ref, as.npc_id) && !is_mountable_horse(ref, as.npc_id)) return 0;
@@ -11060,19 +11088,11 @@ static int qcb_action(void *user, int what, u32 ref, u32 a, u32 b, const f32 *f,
         if (sk && (s32)a > 0) { sk->perk_points += a; sk->rev++; return 1; }
         return 0;
     }
-    case OSK_QDO_WEREWOLF:
-    case OSK_QDO_BEAST_FORM:
+    case OSK_QDO_WEREWOLF: /* Game.SendWereWolfTransformation: whoever sees it */
         world_sys_ensure();
-        if (what == OSK_QDO_WEREWOLF || a) {
-            osk_blessings_beast_form_start(&s_bless);
-            app_chargen_set_creature_form(OSK_CG_FORM_WEREWOLF);
-        } else {
-            osk_blessings_beast_form_end(&s_bless);
-            app_chargen_set_creature_form(s_bless.vampire_stage ? OSK_CG_FORM_VAMPIRE : OSK_CG_FORM_NORMAL);
-        }
-        app_magic_sync_afflictions(&s_bless);
-        if (CB.ok) cb_apply_skills();
+        app_crime_report_witnessed(app_current_hold(), OSK_CRIME_WEREWOLF_TRANSFORM, 0, 0u);
         return 1;
+    case OSK_QDO_BEAST_FORM: return 1; /* (asked for where it matters: osk_quest_beast_form) */
     case OSK_QDO_ALPHA: /* Actor.SetAlpha(f[0], a = fade) */
         if (pc) s_looks.player = nf ? f[0] : 1.f;
         else osk_actors_set_alpha(ref, nf ? f[0] : 1.f, a ? 1.f : 0.f);
@@ -12329,6 +12349,7 @@ static void items_target(const OskFrameView *v) {
         IT.target.dist = ap.dist;
         memcpy(IT.target.pos, ap.pos, sizeof IT.target.pos);
     }
+    if (IT.target.type != OSK_WTARGET_NONE && beast_barred(IT.target.ref)) memset(&IT.target, 0, sizeof IT.target);
 }
 
 static void items_target_name(const OskWorldItemTarget *t, char *out, u32 cap) {
@@ -12396,6 +12417,7 @@ void osk_app_take_book(u32 ref) {
 static void items_activate(void) {
     const OskWorldItemTarget *t = &IT.target;
     if (IT.lid_t > 0.f) return; /* (a lid is on its way up) */
+    if (t->type == OSK_WTARGET_CORPSE && beast_feed(t->ref)) return;
     char name[48];
     items_target_name(t, name, sizeof name);
     IT.activations++;
@@ -12706,7 +12728,7 @@ static void use_frame(const OskFrameView *v) {
     s_use_ray.at = hit, s_use_ray.set = 1;
     if (s_use_ray.hit) r.hit_ref = hit_ref(&hit, NULL), r.hit_dist = fmaxf(hit.distance, 0.01f);
     OskQuestUse u;
-    if (!osk_quest_use_pick(qs, &r, &u)) return;
+    if (!osk_quest_use_pick(qs, &r, &u) || beast_barred(u.ref)) return;
     if (IT.target.type != OSK_WTARGET_NONE) { /* a pot beside the lever the ray is on does not take it */
         if (r.hit_ref != u.ref || IT.target.dist <= u.dist) return;
         memset(&IT.target, 0, sizeof IT.target);
@@ -12744,6 +12766,7 @@ static void use_frame(const OskFrameView *v) {
 #include "app/app_grab.inc.h"
 #include "app/app_sit.inc.h"
 #include "app/app_mount.inc.h"
+#include "app/app_beast.inc.h"
 static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (!IT.ok) return in;
     u64 t0 = osk_time_us();
@@ -12819,6 +12842,11 @@ static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         if (!app_paused()) sit_press();
     } else {
         IT.prompt[0] = 0;
+    }
+    if (t->type == OSK_WTARGET_CORPSE && beast_on()) {
+        char name[48];
+        items_target_name(t, name, sizeof name);
+        snprintf(IT.prompt, sizeof IT.prompt, "~ Feed\n%.47s", name);
     }
     u64 ta = osk_time_us();
     u32 act_us = 0;
@@ -15838,7 +15866,8 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     if (dt > 0.f && CB.ok) {
         world_sys_ensure();
         const OskPlayerSkills *bsk = app_skills();
-        osk_blessings_set_player(&s_bless, bsk ? bsk->level : 1u, CB.pc.in_combat, 0);
+        osk_blessings_set_player(&s_bless, bsk ? bsk->level : 1u, CB.pc.in_combat, osk_quest_app_sys() != NULL); /* (the scripts end the werewolf's form) */
+        beast_tick(dt);
         osk_blessings_update_real_time(&s_bless, dt);
         const f32 env_ts = A.env_ok && A.env.timescale > 0.f ? A.env.timescale : 20.f;
         osk_blessings_advance_game_hours(&s_bless, dt * env_ts / 3600.f);
@@ -15952,6 +15981,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
             }
         }
         QG.walk = 0;
+        if (!frozen) beast_step(dt);
         {
             f32 vs[3];
             A.camera.sitting = (u8)(s_mount.active || s_sit.active || (osk_quest_app_sys() && osk_quest_player_vehicle(osk_quest_app_sys(), vs)));
@@ -15994,7 +16024,11 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     osk_camera_frame_view(&A.camera, &F->view);
     watch_view(&F->view, dt);
     door_loading_check();
-    if (DR.phase == OSK_APP_TRANSITION_NONE) door_find_target(&F->view);
+    if (DR.phase == OSK_APP_TRANSITION_NONE) {
+        door_find_target(&F->view);
+        const u32 door = DR.swing ? SW.d[DR.swing - 1u].form : DR.target ? DR.target->ref_form_id : 0u;
+        if (door && beast_barred(door)) DR.target = NULL, DR.target_ref = DR.target_dest = DR.swing = 0;
+    }
     else DR.target = NULL, DR.target_ref = DR.target_dest = DR.swing = 0;
     autoscript_frame(dt);
     { /* imagespace modifiers (scripts' ImageSpaceModifier): into the env grade / sun / sky, and the screen overlay */
@@ -16918,6 +16952,7 @@ OskResult osk_app_load_state(const void *data, u32 size) {
         osk_sit_init(&s_sit);
         grab_forget();
         summon_reset();
+        beast_forget();
         s_world_sys_inited = 1;
         const void *bp = osk_save_find(&img, OSK_SAVE_CHUNK_BLESS, &n, NULL);
         if (bp) osk_blessings_save_apply(&s_bless, bp, n);

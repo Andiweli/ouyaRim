@@ -689,7 +689,7 @@ typedef struct OskQuestCallbacks {
     /* ObjectReference.Activate(actor, abDefaultProcessingOnly = true) on `ref`: what the game does with it unscripted,
      * past its BlockActivation (DefaultNoFollowDoorScript lets the player through a door it keeps followers out of). */
     void (*default_activate)(void *user, u32 ref, u32 actor);
-    void (*player_idle)(void *user, u32 idle); /* Actor.PlayIdle on the player while he uses furniture (osk_quest_player_plays) */
+    void (*player_idle)(void *user, u32 idle); /* Actor.PlayIdle on the player */
     /* RELA between two NPC_ bases (b 0: the i-th relationship of a; returns 0 past the end). */
     int (*relationship)(void *user, u32 npc_a, u32 npc_b, u32 i, OskQuestRelation *out);
     /* Perk entry point `entry` of `actor` (PERK entry ids: 43 player intimidation, 46 bribe amount, ...) applied to value. */
@@ -1084,6 +1084,10 @@ void osk_quest_player_sits(OskQuestSys *qs, u32 ref);
 /* He is on his way to furniture, in it, or getting up: what scripts registered for on him comes from the clips
  * (osk_quest_anim_event), nothing is made up. */
 void osk_quest_player_plays(OskQuestSys *qs, int on);
+/* The werewolf (quest_beast.c). The player's race as Actor.SetRace left it: 000CDD84 while the player is one. */
+u32 osk_quest_player_race(OskQuestSys *qs);
+int osk_quest_beast_form(const OskQuestSys *qs); /* Game.SetBeastForm: from the start of the change until it is all over */
+int osk_quest_werewolf_feeds(OskQuestSys *qs, u32 body);
 u32 osk_quest_player_seat(const OskQuestSys *qs);            /* the furniture the player uses now (0 none) */
 /* Teleport door route (quest_ai.osk 'DOOR'): a door in space (world, cell) nearest to pos that leads to
  * (to_world, to_cell), or, from an interior, to any exterior. Returns the door ref (0 = none), where to stand to use it

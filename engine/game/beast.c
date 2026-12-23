@@ -166,7 +166,7 @@ static void plays(OskBeast *b, u32 clip) { b->clip = (u8)clip, b->stops = 0; }
 static void strike(OskBeast *b, u32 wish) {
     const int sprints = b->state == OSK_BEAST_ST_SPRINT, moves = b->speed >= 1.f;
     const int left = wish == OSK_BEAST_W_LEFT || wish == OSK_BEAST_W_LEFT_POWER;
-    leave(b, OSK_BEAST_ST_ATTACK, sprints ? 0.1f : 0.1f);
+    leave(b, OSK_BEAST_ST_ATTACK, 0.1f);
     if (sprints) {
         b->attack = wish == OSK_BEAST_W_BOTH ? OSK_BEAST_ATK_DUAL_SPRINT : left ? OSK_BEAST_ATK_LEFT_SPRINT : OSK_BEAST_ATK_RIGHT_SPRINT;
         plays(b, wish != OSK_BEAST_W_BOTH ? (left ? OSK_BEAST_SPRINT_ATTACK_BOTH_LEFT : OSK_BEAST_SPRINT_ATTACK_BOTH_RIGHT) : rnd(b, 2) ? OSK_BEAST_SPRINT_ATTACK_BOTH_OUT : OSK_BEAST_SPRINT_ATTACK_BOTH);
@@ -229,8 +229,6 @@ static void decide(OskBeast *b, const OskBeastIn *in) {
     if (busy(b)) {
         if (in->wish && b->state == OSK_BEAST_ST_ATTACK && in->ready && osk_beast_can(b, in->wish)) { strike(b, in->wish); return; }
         if (b->t < ends_at(b->clip)) return;
-        const int sprint_blow = b->attack >= OSK_BEAST_ATK_LEFT_SPRINT;
-        (void)sprint_blow;
         leave(b, at_rest(b, in), 0.5f); /* AttackStop */
         return;
     }

@@ -86,6 +86,7 @@ typedef struct OskBodyFrame {
     f32 actor_fade_out;      /* additive: 0.0 = opaque (default), 1.0 = fully faded (1.0 - OskCamera.actor_fade) */
     int clip;                /* osk_body_clip: the whole body plays this clip (he uses furniture), 0 = none */
     f32 clip_t, clip_w;      /* seconds into it, its share over standing and walking (0..1) */
+    const struct OskBodyMix *mix; /* clips one over the other (he becomes a werewolf), NULL = none */
     const OskBodyRide *ride; /* he rides: NULL = on his feet */
 } OskBodyFrame;
 
@@ -107,6 +108,8 @@ void osk_body_update(const OskBodyFrame *f, f32 dt);
 /* Clips of the whole third-person body that the game plays by name ("male/chair_frontexit", below
  * meshes/actors/character/animations). Read at once and kept (the last OSK_BODY_CLIPS asked for). 0 = not there. */
 #define OSK_BODY_CLIPS 56
+#define OSK_BODY_MIX 12
+typedef struct OskBodyMix { u32 n; struct { int clip; f32 t, w; } l[OSK_BODY_MIX]; } OskBodyMix; /* w: its share over all before it */
 int osk_body_clip(const char *name);
 f32 osk_body_clip_duration(int clip);
 /* How far the clip has carried the body `t` seconds in, from where it began (x right, y forward, z up; yaw about +Z). */

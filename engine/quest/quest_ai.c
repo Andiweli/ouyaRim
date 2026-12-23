@@ -6990,7 +6990,7 @@ static int n_play_idle(OskScriptCall *c, void *u) {
     if (getenv("OSK_QG_TRACE")) OSK_LOGI("QG idle %08x plays %08x", (unsigned)self, (unsigned)idle);
     QLive *last = self && idle ? osk_q_live_set(qs, self, OSK_QLIVE_IDLE, OSK_Q_LIVE_STAYS) : NULL; /* IsLastIdlePlayed */
     if (last) last->a = idle;
-    if (self == OSK_PLAYER_REF && idle && qs->player_plays && qs->cb.player_idle) qs->cb.player_idle(qs->cb.user, idle);
+    if (self == OSK_PLAYER_REF && idle && qs->cb.player_idle) qs->cb.player_idle(qs->cb.user, idle);
     if (self && idle && is_rider(qs, self)) {
         u32 i = 0;
         while (i < qs->nidle_play && qs->idle_play[i].ref != self) i++;
