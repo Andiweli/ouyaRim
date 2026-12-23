@@ -404,6 +404,7 @@ struct OskQuestSys {
     u32 lock_gen;           /* issue #21: bumped when a reference is locked or unlocked */
     u32 *lcrt;              /* HasRefType: (ref type, ref) pairs of every location, sorted (osk_q2_lcrt_build) */
     u32 nlcrt;
+    u32 item_owner; /* osk_quest_item_owner, for the one item taken next */
     u32 story_luck[2]; /* the test player's: what a random node picks first when it may (0 = the dice as they fall) */
     s16 *sm_first, *sm_next; /* SMND row -> first child / next sibling row (-1 none), quest_story.c */
     u8 lcrt_built;

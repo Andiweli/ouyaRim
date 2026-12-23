@@ -266,6 +266,14 @@ static int r_reset(OskScriptCall *c, void *u) { /* back where and how it was pla
         r->flags = RS_PLACE_NEXT(r->flags & ~(u32)(RS_MOVED | RS_OPEN | RS_OPEN_SET | RS_LOCKED | RS_LOCKED_SET));
     }
     osk_q_clear_destruction(qs, ref);
+    /* one who fell lives again, with what they had: the war's reinforcements are the fallen themselves
+     * (CWReinforcementControllerScript) */
+    const OskRecRefLoc *l = osk_q_refl(qs, ref);
+    const int body = l && l->flags & OSK_REFL_STARTS_DEAD; /* (one that was placed as a body stays one) */
+    if (!body && osk_quest_ref_is_actor(qs, ref) && osk_q_ref_dead(qs, ref) && osk_quest_ref_resurrect(qs, ref)) {
+        osk_q_x_set(qs, ref, OSK_QX_DEATH_MINUTE, 0);
+        if (qs->cb.action) qs->cb.action(qs->cb.user, OSK_QDO_RESPAWN, ref, 0, 0, NULL, 0, NULL);
+    }
     if (to) place_at(qs, ref, to);
     return done(c);
 }

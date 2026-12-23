@@ -10676,8 +10676,9 @@ static int script_do_world(int what, u32 ref, u32 a, u32 b, const f32 *f, u32 nf
         s_sun_on = 0;
         s_sun_imad = a;
         return 1;
-    case OSK_QDO_RESPAWN: { /* its cell was reset: whole again, with what it had */
+    case OSK_QDO_RESPAWN: { /* its cell was reset, or itself (Reset): whole again, with what it had */
         OskCombatant *c = osk_combatant_get(ref);
+        app_stand_up(ref);
         if (c) {
             c->flags &= ~(u32)(OSK_CBT_F_DEAD | OSK_CBT_F_IN_COMBAT);
             memcpy(c->av.cur, c->av.base, sizeof c->av.cur);
@@ -10795,6 +10796,7 @@ static int script_ask(int what, u32 ref, u32 a, f32 *v) {
         *v = A.env_state.sun_dir[what - OSK_QASK_SUN_X] * fmaxf(A.env.hdr->sun_x_extreme, 1.f);
         return 1;
     case OSK_QASK_SUN_GAZING: *v = (f32)sun_gazing(); return 1;
+    case OSK_QASK_KNOWS_SPELL: *v = (f32)app_magic_knows(a); return 1;
     case OSK_QASK_FIRST_PERSON: *v = (A.camera.mode == OSK_CAMERA_FIRST) ? 1.f : 0.f; return 1;
     case OSK_QASK_WEATHER_OUT: return A.env_ok && ask_form(v, A.env.transition < 1.f ? A.env_state.previous_weather_form_id : 0);
     case OSK_QASK_REAL_HOURS: *v = (f32)((double)osk_app_playtime_ms() / 3.6e6); return 1;
@@ -10952,7 +10954,7 @@ static int qcb_relationship(void *user, u32 npc_a, u32 npc_b, u32 i, OskQuestRel
         if (!e) return 0;
         const OskRecRela *r = osk_rec_rela(e->rela);
         const OskRecAstp *ap = (r && r->association) ? osk_rec_astp(r->association) : NULL;
-        out->rank = (s32)e->rank;
+        out->rank = 4 - (s32)e->rank; /* (the record counts from 0 = lover to 8 = archnemesis) */
         out->assoc = r ? r->association : 0u;
         out->parent = (u8)(r && r->parent == npc_a);
         out->family = (u8)(ap && (ap->flags & 1u));
@@ -10963,7 +10965,7 @@ static int qcb_relationship(void *user, u32 npc_a, u32 npc_b, u32 i, OskQuestRel
     if (!list || i >= cnt) return 0;
     const OskRecRela *r = osk_rec_rela(list[i].rela);
     const OskRecAstp *ap = (r && r->association) ? osk_rec_astp(r->association) : NULL;
-    out->rank = (s32)list[i].rank;
+    out->rank = 4 - (s32)list[i].rank;
     out->assoc = r ? r->association : 0u;
     out->parent = (u8)(r && r->parent == npc_a);
     out->family = (u8)(ap && (ap->flags & 1u));
@@ -11877,15 +11879,16 @@ static int use_harvest(const OskWorldItemTarget *t) {
     return t->type == OSK_WTARGET_USE && (t->kind == OSK_WUSE_PLANT || t->kind == OSK_WUSE_PICKUP);
 }
 /* Somebody else's: its own owner, or the owner of the cell it is in. */
-static int is_owned(u32 ref, u32 cell) {
+static u32 owner_of(u32 ref, u32 cell) {
     OskQuestSys *qs = osk_quest_app_sys();
     OskRecOwn o = {0};
     if (!osk_quest_owner(qs, ref, &o.owner) && !ui_row("UOWN", ref, &o, sizeof o) && !osk_quest_owner(qs, cell, &o.owner) &&
         !ui_row("UOWN", cell, &o, sizeof o))
         return 0;
     if (!o.owner || o.owner == 7u) return 0; /* nobody, the player */
-    return !(qs && osk_quest_in_faction(qs, 0x14u, o.owner));
+    return qs && osk_quest_in_faction(qs, 0x14u, o.owner) ? 0 : o.owner;
 }
+static int is_owned(u32 ref, u32 cell) { return owner_of(ref, cell) != 0; }
 
 /* what quests gave the actor (its aliases' items), and what scripts put in */
 static void loot_extra(u32 ref, OskInventory *inv, u32 *seed) {
@@ -12080,6 +12083,7 @@ static int take_item(const OskWorldItemTarget *t, const char *name) {
             app_crime_theft(val);
         }
     }
+    if (t->owned) osk_quest_item_owner(osk_quest_app_sys(), owner_of(t->ref, DR.interior ? DR.interior_cell : 0));
     if (osk_quest_app_sys()) /* (a dropped pile too: ref 0) */
         started = osk_quest_item_taken(osk_quest_app_sys(), t->type == OSK_WTARGET_ITEM ? t->ref : 0, t->base, n, 0, t->owned ? 1 : 4); /* T-QUEST2: + OnContainerChanged / OnItemAdded */
     OSK_LOGI("items: took %s x%d (ref %08x base %08x) in %u us, %u quests started; carrying %u stacks %.1f weight",
@@ -12122,6 +12126,8 @@ static void items_activate(void) {
     if (t->type == OSK_WTARGET_ITEM || t->type == OSK_WTARGET_DROPPED) {
         /* T-QUEST8: taking it activates it (OnActivate on the item: DA16's soul gem); a script may have blocked that */
         if (t->type == OSK_WTARGET_ITEM && osk_quest_app_sys() && !osk_quest_activate(osk_quest_app_sys(), t->ref, 0x14u)) return;
+        const u32 was = t->type == OSK_WTARGET_DROPPED ? osk_quest_item_dropped_ref(osk_quest_app_sys(), t->base) : 0; /* (a quest's own, dropped: it is activated like any other) */
+        if (was && !osk_quest_activate(osk_quest_app_sys(), was, 0x14u)) return;
         if (readable(t)) s_book = *t, s_read = 1;
         else take_item(t, name);
         return;
@@ -12221,6 +12227,15 @@ void osk_app_item_stored(u32 form, s32 count, u32 container_ref) {
     if (osk_quest_app_sys()) osk_quest_item_stored(osk_quest_app_sys(), osk_item_base(form), count, container_ref);
     OSK_LOGI("items: %08x x%d put into %08x", (unsigned)form, (int)count, (unsigned)container_ref);
 }
+static u8 s_item_bought; /* (the test player's trade) */
+/* how he came by it, as the story manager counts it: 1 stolen, 2 bought, 3 out of a pocket, 5 a container's, 6 a body's (0: made, given) */
+static s32 item_way(u32 from, int stolen) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (s_item_bought || osk_ui_screen() == OSK_UI_BARTER) return 2;
+    if (!qs || !from) return stolen ? 1 : 0;
+    if (osk_quest_ref_is_actor(qs, from)) return osk_quest_ref_dead(qs, from) ? 6 : osk_quest_is_teammate(qs, from) ? 0 : 3;
+    return stolen ? 1 : 5;
+}
 void osk_app_item_acquired(u32 form, s32 count, u32 container_ref, int stolen) {
     OskItemInfo it;
     osk_items_get(form, &it);
@@ -12233,7 +12248,11 @@ void osk_app_item_acquired(u32 form, s32 count, u32 container_ref, int stolen) {
     }
     if (it.kind == OSK_ITEM_GOLD) osk_stat_add("Gold Found", count);
     u32 started = 0;
-    if (osk_quest_app_sys()) started = osk_quest_item_taken(osk_quest_app_sys(), 0, osk_item_base(form), count, container_ref, stolen ? 1 : 0);
+    if (osk_quest_app_sys()) {
+        const s32 way = item_way(container_ref, stolen);
+        osk_quest_item_owner(osk_quest_app_sys(), way == 3 ? container_ref : way == 1 ? owner_of(container_ref, DR.interior ? DR.interior_cell : 0) : 0);
+        started = osk_quest_item_taken(osk_quest_app_sys(), 0, osk_item_base(form), count, container_ref, way);
+    }
     OSK_LOGI("items: transfer %s x%d from %08x%s, %u quests started; carrying %u stacks %.1f weight", it.name, (int)count,
              (unsigned)container_ref, stolen ? " (stolen)" : "", started, (unsigned)osk_inv_player()->n,
              (double)osk_inv_weight(osk_inv_player()));

@@ -1703,6 +1703,7 @@ void osk_q_spell_lands(OskQuestSys *qs, u32 caster, u32 spell, u32 target) {
         a[2].type = OSK_SCR_T_INT;
         a[2].v.i = 1;
         osk_q_ref_event(qs, target, osk_script_name(qs->vm, "onwardhit"), a, 3);
+        osk_quest_actor_hit(qs, target, caster, spell); /* (and OnHit: the student's lesson counts those that come while the ward is up) */
         return;
     }
     for (u32 i = 0; i < r->n; i++) osk_quest_magic_effect_applied(qs, target, caster, fx[i]);
@@ -1802,6 +1803,27 @@ u32 osk_quest_dynamic_things(const OskQuestSys *qs, const f32 pos[3], u32 world,
     }
     return n;
 }
+/* The first of their own spells that is thrown at somebody: what a package means by "a spell" (an object type, no form). */
+static u32 own_attack_spell(OskQuestSys *qs, u32 actor) {
+    const OskRecNpc *n = qs->t.npc ? osk_q_actor_npc_part(qs, actor, OSK_TPL_SPELL_LIST) : NULL;
+    const u32 *sp = n ? osk_q_list(qs->t.npc, n->spells, 1) : NULL;
+    for (u32 i = 0; sp && i < n->spells.count; i++) {
+        const OskQuestSpellRow *r = spell_row(qs, sp[i]);
+        if (r && (r->flags & OSK_QSPELL_HITS) && r->delivery != OSK_DELIVERY_SELF) return sp[i];
+    }
+    return 0;
+}
+/* How often a UseMagic package has it cast: its first number where that is a handful (the student of the wards five times,
+ * J'zargo at practice three). Once for the rest: Ancano's thousand at the Eye are one long spell. */
+static u32 casts_of(const OskQuestSys *qs, const AiActor *a) {
+    const OskRecPkai *p = pkai_of(qs, a->pkg);
+    if (!p || a->proc != OSK_AIPROC_USE_MAGIC || a->leaf >= p->leaves.count) return 1;
+    const OskRecPkaiLeaf *lf = &leaves_of(qs, p)[a->leaf];
+    const OskRecPkaiInput *in = inputs_of(qs, p) + lf->input_first;
+    for (u32 i = 0; i < lf->input_count; i++) if (in[i].kind == OSK_AIIN_INT) return in[i].a > 1u && in[i].a <= 20u ? in[i].a : 1u;
+    return 1;
+}
+#define CAST_EVERY 3.f /* s from one of those to the next */
 static void ai_cast(OskQuestSys *qs, AiActor *a, u32 leaf) {
     const OskRecPkai *p = pkai_of(qs, a->pkg);
     if (!p || leaf >= p->leaves.count) return;
@@ -1818,6 +1840,7 @@ static void ai_cast(OskQuestSys *qs, AiActor *a, u32 leaf) {
         else if (in[i].sub == OSK_AITGT_SELF && !target) target = a->ref;
         if (r && !target) target = r;
         if (r && !aim) aim = r;
+        if (in[i].sub == OSK_AITGT_OBJECT_TYPE && lf->proc == OSK_AIPROC_USE_MAGIC && !form) form = own_attack_spell(qs, a->ref);
     }
     if (form) osk_quest_actor_cast(qs, a->ref, form, target);
     /* issue #4: where it shouts. The dragons' perched-shout packages (dunCGAlduinPerchShoutTemplate) give "nearSelf"
@@ -1944,7 +1967,7 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
     if (qs->talking && a->ref == qs->talking) return;
     a->t += dt;
     /* T-QUEST8: after the wind-up: the package's begin fragment has run by then */
-    if ((a->proc == OSK_AIPROC_SHOUT || a->proc == OSK_AIPROC_USE_MAGIC) && !a->used && a->t >= 0.5f) { a->used = 1; ai_cast(qs, a, a->leaf); }
+    if ((a->proc == OSK_AIPROC_SHOUT || a->proc == OSK_AIPROC_USE_MAGIC) && a->used < casts_of(qs, a) && a->t >= 0.5f + CAST_EVERY * (f32)a->used) { a->used++; ai_cast(qs, a, a->leaf); }
     if (a->proc == OSK_AIPROC_SHOUT && a->perch && (a->fly == OSK_QAI_FLY_FREE || a->fly == OSK_QAI_FLY_LANDS) && ai_flies(qs, a)) {
         a->t = 0.f; /* Simultaneous{Shout, Sit}: down on its perch first */
         move_step(qs, a, dt, a->radius);
@@ -2205,7 +2228,7 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
     }
     case OSK_AIPROC_USE_WEAPON: case OSK_AIPROC_USE_MAGIC:
         /* abstract combat: an actor target that is not the player dies after a few seconds of fire */
-        if (a->t >= ABSTRACT_KILL_TIME) {
+        if (a->t >= ABSTRACT_KILL_TIME + CAST_EVERY * (f32)(casts_of(qs, a) - 1u)) {
             if (a->target && a->target != a->ref && a->target != OSK_PLAYER_REF && is_actor(qs, a->target) && !ref_dead(qs, a->target) &&
                 !(osk_quest_actor_protection(qs, a->target) & (OSK_QACT_ESSENTIAL | OSK_QACT_PROTECTED | OSK_QACT_INVULNERABLE))) {
                 osk_quest_actor_killed(qs, a->target, a->ref);
@@ -2533,6 +2556,8 @@ static void evaluate_now(OskQuestSys *qs, AiActor *a) {
     u32 pkg = pick(qs, a, &quest, &scene, &act, &src);
     if (pkg == a->pkg && scene == a->scene && act == a->scene_act) {
         if (pkg && a->done) body_moved(qs, a);
+        /* in a scene it goes on as long as the phase does: five more spells for who had no ward up in time */
+        if (pkg && a->done && a->src == AI_SRC_SCENE && casts_of(qs, a) > 1u) a->done = a->used = 0, a->t = 0.f;
         /* TreeConditionalItem / Stacked branch dynamic re-evaluation: if a higher-priority conditional sibling
          * became runnable (or the active leaf's condition turned false), switch branches cleanly! */
         if (pkg && !a->done) {

@@ -58,6 +58,7 @@ static int sp_special(OskQuestSys *qs, u32 q) { /* those whose end is written no
     if (q == 0x46EF3u) return osk_quest_get_stage(qs, q) >= 100; /* (MQ306: the talk with the dragons) */
     if (q == 0xB882Du) return osk_quest_get_stage(qs, q) >= 10 && !osk_quest_is_running(qs, q); /* (TG00ArrestMonitor: it tells Brynjolf and stops) */
     if (q == 0x362ACu) return osk_quest_get_stage(qs, q) >= 45 && osk_stat_get("Days Jailed") > 0; /* (Cidhna Mine: the ore mined, the sentence served; the quest waits for the next one) */
+    if (q == 0xAB3FAu || q == 0x167D3u || q == 0x4B869u) return osk_quest_get_stage(qs, q) >= 255 && !osk_quest_is_running(qs, q); /* (WICastMagic02/03: words from who stood by; hide-and-seek: found or not; then it stops, and nothing says so) */
     return -1;
 }
 static int sp_over(OskQuestSys *qs, u32 q) {
@@ -174,6 +175,7 @@ static u32 sp_quest(OskQuestSys *qs, const u32 *line, u32 n) {
     return SP.wq;
 }
 static int sp_busy(OskQuestSys *qs, u32 q) {
+    if (q == 0x6F211u) return 0; /* (the lesson waits for the ward) */
     u32 key = 0;
     for (u32 k = 0; k < OSK_Q_MAX_SCENES && !key; k++) {
         if (!qs->scenes[k].scene) continue;
@@ -974,7 +976,7 @@ static int sp_choice(OskQuestSys *qs, u32 q, const OskDialogueView *v) {
         for (u32 i = 0; i < v->nchoices; i++) if (v->choice_topic[i] == g_sp_goal->item && g_sp_goal->hours <= 0.f) return g_sp_goal->hours = 1.f, (int)i; /* (once) */
     for (u32 i = 0; g_sp_goal && i < v->nchoices; i++) {
         if (g_sp_goal->how == OSK_SIDE_ARREST && v->choice_topic[i] == 0x267DDu) return (int)i; /* "I submit. Take me to jail." */
-        if (v->choice_topic[i] == 0xE38BBu) return (int)i; /* "I'm sure. The Blades need new members." (three times) */
+        if (v->choice_topic[i] == 0xE38BBu || v->choice_topic[i] == 0x6F206u) return (int)i; /* "I'm sure. The Blades need new members." (three times); "Sure, I can teach you." */
     }
     int c = replay_choice(qs, q, v);
     const OskRecInfo *line = c < 0 && v->info ? (const OskRecInfo *)osk_rec_find(qs->t.info, v->info) : NULL;
@@ -1031,6 +1033,7 @@ static int sp_in_battle(OskQuestSys *qs, u32 q) {
 /* the markers; one on a load door means: through it (the Katariah's anchor chain, DB11 15) */
 static u32 sp_targets(OskQuestSys *qs, u32 q, OskQuestTarget *t, u32 cap) {
     if (sp_in_battle(qs, q)) return 0; /* (its markers are the levers of the drawbridge he is to keep them from, or the Jarl he may not hit yet) */
+    if (q == 0x6F211u && osk_quest_get_stage(qs, q) >= 100) return 0; /* (WIChangeLocation04: he stands before the student with his ward up, nothing more to talk about) */
     u32 n = bot_targets(qs, q, t, cap);
     /* One of several marks of an objective is a companion's, who shows as soon as he is some steps ahead (Illia while the
      * hagraven with the key waits above): once he has been with them, the other one counts. */

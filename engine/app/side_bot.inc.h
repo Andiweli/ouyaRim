@@ -94,7 +94,7 @@ static int side_friend(u32 ref) {
 }
 static int side_thief(const OskSideGoal *g) { return g->how == OSK_SIDE_ROB || (g->how == OSK_SIDE_TAKE && g->item); }
 static void side_done(const char *how) {
-    static const char *const k[] = {"nothing", "walk into", "use", "take", "visit", "kill", "loot", "give to", "break", "leave by", "talk to", "wait", "did", "cast at", "put on", "craft at", "rob", "order", "arrested by"};
+    static const char *const k[] = {"nothing", "walk into", "use", "take", "visit", "kill", "loot", "give to", "break", "leave by", "talk to", "wait", "did", "cast at", "put on", "craft at", "rob", "order", "arrested by", "shout", "buy from"};
     if (SIDE.have) OSK_LOGI("side: %s %08x: %s (%.0f s)", k[SIDE.g.how % OSK_ARRAY_COUNT(k)], (unsigned)SIDE.g.ref, how, (double)SIDE.t);
     if (SIDE.have && side_thief(&SIDE.g) && !SIDE.g.more) A.player.sneaking = 0;
     if (SIDE.have) osk_side_brain->result(osk_quest_app_sys(), &SIDE.g, SIDE.g.how == OSK_SIDE_TALK ? SIDE.said : SIDE.ok);
@@ -121,6 +121,32 @@ static int side_loot(u32 ref, u32 item) {
     }
     if (n) osk_loot_touch(ref);
     return item ? (int)(got || osk_inv_count(osk_inv_player(), item) > 0) : n != 0;
+}
+/* the first of a merchant's goods with that keyword, for its price, as the barter menu does it; 1 bought, 0 none there */
+static int side_buy(u32 ref, u32 keyword) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    OskMerchantInfo mi;
+    const OskRecLookup *t = osk_rec_shared(OSK_FOURCC('V', 'E', 'N', 'D'));
+    u32 i = 0;
+    while (t && i < t->hdr.count && !(osk_quest_in_faction(qs, ref, t->keys[i]) && osk_merchant_info(t->keys[i], &mi))) i++;
+    if (!t || i == t->hdr.count) return 0;
+    OskInventory *c = osk_merchant_open(&mi, (f32)osk_quest_game_days(qs)), *own = osk_inv_player();
+    f32 buy = 1.f, sell = 1.f;
+    osk_merchant_prices(100.f, NULL, ref, &buy, &sell);
+    for (i = 0; c && i < c->n; i++) {
+        u32 kw[32], k = 0;
+        const u32 form = c->s[i].form, n = osk_items_keywords(osk_item_base(form), kw, 32);
+        OskItemInfo it;
+        while (k < n && kw[k] != keyword) k++;
+        if (k >= n || !osk_items_get(form, &it)) continue;
+        const s32 price = (s32)ceilf((f32)it.value * buy);
+        if (osk_inv_count(own, OSK_FORM_GOLD) < price || osk_inv_transfer(c, i, 1, own, 0) != 1) continue;
+        osk_inv_remove(own, OSK_FORM_GOLD, price), osk_inv_add(c, OSK_FORM_GOLD, price, 0), osk_loot_touch(mi.chest);
+        OSK_LOGI("side: buys %s from %08x for %d", it.name, (unsigned)ref, (int)price);
+        s_item_bought = 1, osk_app_item_acquired(form, 1, mi.chest, 0), s_item_bought = 0;
+        return 1;
+    }
+    return 0;
 }
 /* one try at a pocket, with the odds of the menu; 1 has it, -1 caught, 0 not in there */
 static int side_pocket(u32 ref, u32 item) {
@@ -164,10 +190,31 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         side_done(on ? "on" : "not on");
         return;
     }
+    if (g->how == OSK_SIDE_DROP) { /* (as the inventory menu does it, and then the crosshair) */
+        const int i = SIDE.hit ? -1 : osk_inv_find(osk_inv_player(), g->item);
+        if (!SIDE.hit && (i < 0 || osk_witems_drop((u32)i, 1) <= 0)) { side_done("has none to drop"); return; }
+        if (!SIDE.hit) { osk_inv_left(g->item, 1, 0), SIDE.hit = 1, SIDE.wait_t = 2.f; return; }
+        if ((SIDE.wait_t -= dt) > 0.f) return;
+        for (u32 k = 0; k < OSK_WITEMS_DROPPED_MAX; k++) {
+            const OskDroppedItem *d = osk_witems_dropped(k);
+            if (!d || d->form != g->item) continue;
+            memset(&IT.target, 0, sizeof IT.target);
+            IT.target.type = OSK_WTARGET_DROPPED, IT.target.ref = 0xFF000000u | k, IT.target.base = d->form, IT.target.count = d->count;
+            items_activate();
+            break;
+        }
+        side_done("dropped and taken");
+        return;
+    }
     s_pc.wanted = g->how == OSK_SIDE_USE ? (int)g->item : 0; /* (the choice a perk offers on a body) */
     if (g->how == OSK_SIDE_CAST && !g->ref) {
         if (!SIDE.hit && bot_cast_start(g->item, NULL)) SIDE.hit = 1;
         else if (!SIDE.hit || !bot_casting()) side_done(SIDE.hit ? "on himself" : "cannot cast it");
+        return;
+    }
+    if (g->how == OSK_SIDE_SHOUT) {
+        if (!SIDE.hit && !bot_foe() && app_magic_equip_shout(g->item)) SIDE.hit = 1, SIDE.wait_t = 5.f, MQ.shout_hold = 1.8f, MQ.shout_t = 12.f, MQ.shout_yaw = A.camera.yaw, MQ.shout_pitch = 0.f;
+        else if (SIDE.hit ? (SIDE.wait_t -= dt) <= 0.f : SIDE.t > 10.f) side_done(SIDE.hit ? "done" : "does not know it");
         return;
     }
     if (g->how == OSK_SIDE_CAST && osk_quest_ref_disabled(qs, g->ref)) { if (SIDE.hit || SIDE.t > g->secs) side_done(SIDE.hit ? "done, and gone" : "not there"); return; }
@@ -304,6 +351,9 @@ static void side_act(OskQuestSys *qs, f32 dt) {
             const int r = side_pocket(g->ref, g->item);
             if (r || ++SIDE.casts > 5) side_done(r > 0 ? "has it" : r < 0 ? "was caught" : "it is not in there");
         }
+        break;
+    case OSK_SIDE_BUY:
+        if (SIDE.at_t > 1.5f) SIDE.ok = side_buy(g->ref, g->item), side_done(SIDE.ok ? "has it" : "they have none");
         break;
     case OSK_SIDE_ARREST:
         if (SIDE.at_t > 1.f) {

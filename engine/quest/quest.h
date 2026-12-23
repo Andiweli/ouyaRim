@@ -672,7 +672,8 @@ enum {
     OSK_QASK_GRAPH_VARIABLE /* s, a = 0 float, 1 int, 2 bool: one the scripts did not set */,
     OSK_QASK_GIFT_FILTER /* ref = NPC_: form bits of its FLST (GNAM) */, OSK_QASK_CRIME_GROUP /* ref = FACT, a = FACT in its crime group */,
     OSK_QASK_KNOCK_STATE /* OSK_QKNOCK_* of an actor */,
-    OSK_QASK_FIRST_PERSON /* 1 = the camera is the player's eyes */
+    OSK_QASK_FIRST_PERSON /* 1 = the camera is the player's eyes */,
+    OSK_QASK_KNOWS_SPELL /* a = a spell, power or ability: the player has it, from a tome or a race too */
 };
 /* RELA record between two actor bases. rank: -4 archnemesis .. 4 lover. assoc: ASTP form; parent: `a` is the association's
  * parent side (ASTP "parent" title); family: ASTP "family association" flag. */
@@ -790,8 +791,9 @@ enum { /* OskQuestCallbacks.service (the gift, barter and training menus themsel
 f32 osk_quest_game_setting_f(const OskQuestSys *qs, const char *name, f32 def);
 
 /* I1: the player picked up / took `item` x count (story manager 'AIPL' event: R1 owner, R2 original container
- * (0 = picked up from the world), L1 player location, K1 slot = the item form, V1 acquire type (Skyrim: 4 pick up,
- * 5 container, 6 dead body, 1 steal), V2 count). Returns the quests started. */
+ * (0 = picked up from the world), L1 player location, K1 slot = the item form, V1 acquire type (Skyrim: 1 steal, 2 buy, 3 pickpocket,
+ * 4 pick up, 5 container, 6 dead body), V2 count). Returns the quests started. */
+void osk_quest_item_owner(OskQuestSys *qs, u32 owner); /* whose the next item taken is (R1): a person's reference, or a unique one's base */
 u32 osk_quest_item_acquired(OskQuestSys *qs, u32 item, s32 count, u32 owner, u32 container, s32 acquire_type);
 /* T-QUEST2: the player took `count` of `base` -- the world reference `ref` (0 = from a container) or out of `container`
  * (0 = picked up). Does not touch inventories (the caller moved the item). Sends OnContainerChanged(player, container)
@@ -825,6 +827,7 @@ u32 osk_quest_ref_killer(u32 victim);
  * OnContainerChanged, OnItemRemoved, OnItemAdded, and for a drop the 'REMP' story event (its kind 4, as WIRemoveItem01
  * asks for). The reference a dropped item was is found again when osk_quest_item_taken picks it up. */
 void osk_quest_item_left(OskQuestSys *qs, u32 base, s32 count, u32 container);
+u32 osk_quest_item_dropped_ref(const OskQuestSys *qs, u32 base); /* that reference while it lies there; 0 = a plain item */
 /* Does `container` hold a quest object of a running quest (an alias with the Quest Object flag) whose base is `base`? Such
  * an item can't be dropped, stored, sold or given away. */
 int osk_quest_item_is_quest_object(OskQuestSys *qs, u32 container, u32 base);

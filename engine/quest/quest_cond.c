@@ -1880,6 +1880,7 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
     const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
     const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
     const int allow_dead = (mine->flags & 0x10) != 0, allow_disabled = (mine->flags & OSK_QALIAS_F_ALLOW_DISABLED) != 0;
+    const int in_loaded = (mine->flags & 0x20u) != 0; /* "In Loaded Area" */
     u32 rt_first = 0, rt_n = 0; /* reftype: index range of the type (static data: a suspended scan keeps only cursor) */
     if (sc->reftype) {
         osk_q2_lcrt_build(qs);
@@ -1918,6 +1919,7 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
         osk_q_refl_prime(qs, f, r); /* the checks below look the subject up by form: no binary search */
         if (!allow_disabled && osk_quest_ref_disabled(qs, f)) continue;
         if (!allow_dead && (r->flags & OSK_REFL_ACTOR) && ref_dead(qs, f)) continue;
+        if (in_loaded && !osk_q_ref_loaded(qs, f)) continue; /* (people about him, not a child of another town) */
         if (used_all) {
             u32 k = 0;
             while (k < nused && used[k] != f) k++;
@@ -1933,7 +1935,13 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
             continue;
         }
         /* the nearest, or one of all that fit by chance: a random "distance" (the list kept is then a random sample, too) */
-        const f32 d = sc->closest ? dist3(r->pos, qs->player_pos) : osk_q_rand01(qs);
+        f32 d = osk_q_rand01(qs);
+        if (sc->closest) { /* (where they are now, not where they were placed) */
+            f32 p[3];
+            u32 w = 0, c = 0;
+            if (!osk_q_ref_loc(qs, f, p, NULL, &w, &c)) memcpy(p, r->pos, 12), w = r->world, c = r->cell;
+            d = dist3(p, qs->player_pos) + (c != qs->player_cell || (!c && w != qs->player_world) ? 1e9f : 0.f);
+        }
         if (sc->write_cache) { /* keep the 32 first matches for the next identical alias of this start */
             u32 at = sc->cn < 32 ? sc->cn++ : 32;
             if (at == 32) { if (d >= sc->cd[31]) goto pick; at = 31; }

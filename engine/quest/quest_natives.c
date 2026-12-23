@@ -15,6 +15,7 @@
 #include "core/log.h"
 
 #include <osk/actor_values.h>
+#include <osk/records_magic.h>
 
 const char *osk_q_objective_set(OskQuestSys *qs, u32 quest, u32 objective, u32 bit, int on);
 
@@ -360,8 +361,22 @@ static int placed_keyword(OskQuestSys *qs, u32 base, u32 kw) {
     }
 }
 /* Any form's keywords: its own, its base's, an actor's race keywords (Form.HasKeyword and condition HasKeyword). */
+/* A spell has the keywords of its effects too: the data gives most to the effects alone (WISpellDangerous). */
+static int effects_keyword(OskQuestSys *qs, u32 spell, u32 kw) {
+    OskRecSpel s;
+    u32 e[4 * 8];
+    if (osk_q_fdir(qs, spell) != OSK_FOURCC('S', 'P', 'E', 'L') || !qs->cb.form_row || !qs->cb.form_list || !qs->cb.form_row(qs->cb.user, OSK_FOURCC('S', 'P', 'E', 'L'), spell, &s, sizeof s)) return 0;
+    const u32 n = qs->cb.form_list(qs->cb.user, OSK_FOURCC('S', 'P', 'E', 'L'), s.effects, 4, e, 8);
+    for (u32 i = 0; i < n; i++) {
+        const u32 *k = NULL;
+        u32 nk = 0;
+        if (osk_q_form_keywords_magic(qs, e[4 * i], &k, &nk)) for (u32 j = 0; j < nk; j++) if (k[j] == kw) return 1;
+    }
+    return 0;
+}
 int osk_q_form_has_keyword(OskQuestSys *qs, u32 f, u32 kw) {
     if (!f || !kw) return 0;
+    if (effects_keyword(qs, f, kw)) return 1;
     const u32 *k = NULL;
     u32 n = 0;
     if (!form_keywords(qs, f, &k, &n)) {
@@ -1793,6 +1808,8 @@ static int g_is_word_unlocked(OskScriptCall *c, void *u) {
 }
 int osk_quest_has_spell(OskQuestSys *qs, u32 actor, u32 spell) {
     if (!qs || !actor || !spell) return 0;
+    f32 has = 0.f;
+    if (actor == OSK_PLAYER_REF && qs->cb.query && qs->cb.query(qs->cb.user, OSK_QASK_KNOWS_SPELL, actor, spell, 0, NULL, &has) && has > 0.f) return 1;
     const u32 *v = osk_q_kv(qs, KV_SPELL, actor, spell, 0);
     if (v) return *v != 0;
     if (qs->t.npc) { /* T-QUEST8: starting / base spells (player's NPC_ record or actor's NPC_ spell list) */

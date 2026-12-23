@@ -138,7 +138,14 @@ static int walk_quests(OskQuestSys *qs, const SmView *v, SmWalk *w) {
         }
         const OskRecQcnd *qc = osk_q2_qcnd(qs, quest);
         OskCondCtx qctx = {.quest = quest, .subject = ev->ref1, .target = ev->ref2, .event = ev};
-        if (qc && !osk_quest_cond_eval(qs, qc->event, &qctx)) continue;
+        if (qc && !osk_quest_cond_eval(qs, qc->event, &qctx)) {
+            for (u32 i = 0; quest == qs->story_luck[0] && getenv("OSK_STORY_TRACE") && i < qc->event.count; i++) { /* (the quest looked for: why not) */
+                OskRecCondRef one = qc->event;
+                one.first += i, one.count = 1;
+                if (!osk_quest_cond_eval(qs, one, &qctx)) OSK_LOGI("STORY   %s: its condition %u fails", osk_quest_edid(qs, quest), (unsigned)i);
+            }
+            continue;
+        }
         const int qi = osk_q_index(qs, quest);
         if (qi >= 0 && !osk_q2_event_fits(qs, qi, ev)) continue;
         /* A quest whose required alias stays empty does not start, and the event goes to the next one. The fills may take
@@ -176,7 +183,9 @@ static int walk_run(OskQuestSys *qs, SmWalk *w) {
         w->lv[l].left--;
         w->lv[l].cur = qs->sm_next[row] >= 0 ? qs->sm_next[row] : qs->sm_first[w->lv[l].node];
         const OskRecSmnd *c = &v.rows[row];
-        const int fits = osk_quest_cond_eval(qs, c->cond, &ctx);
+        int fits = osk_quest_cond_eval(qs, c->cond, &ctx);
+        if (!fits && qs->story_luck[0] && (sm_lucky_quest(qs, c) >= 0 || sm_lucky_child(qs, &v, row, 0) >= 0)) /* (the test player's: "Get Random Percent" is thrown again) */
+            for (u32 i = 0; i < 64 && !fits; i++) fits = osk_quest_cond_eval(qs, c->cond, &ctx);
         static int trace = -1; /* OSK_STORY_TRACE=1: which nodes an event passes */
         if (trace < 0) trace = getenv("OSK_STORY_TRACE") != NULL;
         if (trace) {

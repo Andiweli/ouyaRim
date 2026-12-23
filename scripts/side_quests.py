@@ -87,6 +87,11 @@ SETUP = {q: f";player.advskill {k} 900000" for q, k in dict(MGRitual01="Destruct
 SETUP.update({q: ";player.additem 2996f 4" for q in "CR01 CR02 CR04 CR05 CR06 CR07 CR08 CR12 CR13 CR14 CRTwinsPostQuest".split()})
 
 
+# what a wizard brings: Magicka for an atronach, the skill a challenger or a student has heard of
+SETUP.update({"WICastMagic02": ";player.setav Magicka 600", "WIChangeLocation03": ";player.advskill Alteration 60000",
+              "WIChangeLocation04": ";player.advskill Restoration 60000;player.setav Magicka 600;player.addspell 211f0"})
+
+
 FRAMES = {"DA04": 2, "DA15": 2, "MGRitual01": 2}  # a long way: that many times --frames
 ROUNDS = {"CR13": 2}  # played more than once, and its last save kept for others
 

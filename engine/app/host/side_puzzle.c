@@ -40,6 +40,7 @@ static int oculory(OskQuestSys *qs, OskSideGoal *g) {
 #define WE100 0xA17AEu
 #define WEJS14 0xBED92u
 #define REFUGEE(id) (0xC0000000u | (id))       /* WEJS14's: the afflicted one on the road */
+#define KID(id) (0xD0000000u | (id))           /* WIChangeLocation08's: a child who wants to play */
 #define HUNTER(id) (0xB0000000u | (id))        /* whatever WE100's holds: the dead treasure hunter's encounter */
 #define SPARKS 0x2DD2Au
 #define LYDIA 0xA2C94u
@@ -47,6 +48,7 @@ static int oculory(OskQuestSys *qs, OskSideGoal *g) {
 #define DO_THIS 0x26E0Eu   /* "I need you to do something." */
 #define DELPHINE 0x13485u
 #define ESBERN 0x19DFDu
+#define FORCE 0x13E07u /* Unrelenting Force */
 #define UNBOUND 0x99F39u
 typedef struct { const char *quest; s16 from, to; u8 how; u32 ref, item; f32 amount; } Step; /* amount: hours or, below 0, seconds; WAIT's item: until that hour of the day */
 static const Step k_steps[] = {
@@ -74,6 +76,27 @@ static const Step k_steps[] = {
     {"FreeformSkyhavenTempleA", 40, 40, OSK_SIDE_TALK, ESBERN, 0xE67DEu, 0},
     {"FreeformSkyHavenTempleB", 0, 5, OSK_SIDE_TALK, ESBERN, 0xE67DDu, 0}, {"FreeformSkyHavenTempleB", 20, 25, OSK_SIDE_LOOT, AL(24), 0, 0}, {"FreeformSkyHavenTempleB", 20, 25, OSK_SIDE_TALK, ESBERN, 0, 0},
     {"FreeformSkyHavenTempleD", 0, 10, OSK_SIDE_TALK, ESBERN, 1, 0}, {"FreeformSkyHavenTempleD", 10, 10, OSK_SIDE_TALK, ESBERN, 0xE6DBDu, 0},
+    /* what towns make of him: an atronach among people, a shout, a wizard's name, dwarven goods */
+    {"WICastMagic02", 0, 0, OSK_SIDE_VISIT, 0x1A67Cu, 500, 0}, {"WICastMagic02", 0, 0, OSK_SIDE_CAST, 0, 0x204C3u, 0}, {"WICastMagic02", 0, 0, OSK_SIDE_CAST, 0, 0x204C3u, 0}, {"WICastMagic02", 0, 0, OSK_SIDE_CAST, 0, 0x204C3u, 0}, {"WICastMagic02", 0, 0, OSK_SIDE_CAST, 0, 0x204C3u, 0},
+    {"WICastMagic03", 0, 0, OSK_SIDE_VISIT, 0x1A67Cu, 500, 0}, {"WICastMagic03", 0, 0, OSK_SIDE_SHOUT, 0, FORCE, 0}, {"WICastMagic03", 0, 0, OSK_SIDE_SHOUT, 0, FORCE, 0}, {"WICastMagic03", 0, 0, OSK_SIDE_SHOUT, 0, FORCE, 0},
+    {"WICastMagic04", 0, 0, OSK_SIDE_VISIT, 0x1A67Cu, 500, 0}, {"WICastMagic04", 0, 0, OSK_SIDE_SHOUT, 0, FORCE, 0}, {"WICastMagic04", 0, 0, OSK_SIDE_WAIT, 0, 0, 24},
+    {"WICastMagic04", 0, 0, OSK_SIDE_VISIT, 0x1B38Du, 1500, 0}, {"WICastMagic04", 0, 0, OSK_SIDE_WEAR, 0, 0x23EE5u, 0},
+    /* a wizard's duel, a student's wards (Restoration), who hires a brawler, who thanks a killer; two games with children, in the daytime */
+#define TOWNS(q) {q, 0, 0, OSK_SIDE_VISIT, 0x13482u, 900, 0}, {q, 0, 0, OSK_SIDE_VISIT, 0x1A67Cu, 900, 0}, {q, 0, 0, OSK_SIDE_WAIT, 0, 0, 24}, {q, 0, 0, OSK_SIDE_VISIT, 0x1B38Du, 1500, 0}, \
+        {q, 0, 0, OSK_SIDE_VISIT, 0x198C0u, 900, 0}, {q, 0, 0, OSK_SIDE_WAIT, 0, 0, 24}
+    TOWNS("WIChangeLocation03"), {"WIChangeLocation03", 100, 199, OSK_SIDE_KILL, AL(4), 0, 0},
+    TOWNS("WIChangeLocation04"), {"WIChangeLocation04", 100, 199, OSK_SIDE_CAST, 0, 0x211F0u, 0}, {"WIChangeLocation04", 100, 199, OSK_SIDE_CAST, 0, 0x211F0u, 0}, {"WIChangeLocation04", 100, 199, OSK_SIDE_CAST, 0, 0x211F0u, 0}, {"WIChangeLocation04", 100, 199, OSK_SIDE_CAST, 0, 0x211F0u, 0},
+    {"WIAssault02", 0, 0, OSK_SIDE_VISIT, 0x13486u, 700, 0}, {"WIAssault02", 0, 0, OSK_SIDE_KILL, 0x13486u, 1, 0}, {"WIAssault02", 0, 0, OSK_SIDE_WAIT, 0, 0, 24},
+    {"WIAssault02", 0, 0, OSK_SIDE_VISIT, 0x1A67Cu, 900, 0}, {"WIAssault02", 0, 0, OSK_SIDE_WAIT, 0, 0, 24}, {"WIAssault02", 0, 0, OSK_SIDE_VISIT, 0x1B38Du, 1500, 0},
+    {"WIAssault02", 0, 0, OSK_SIDE_DROP, 0, 0x39FC3u, 0}, /* (the letter is heeded when it is picked up, not when it is read) */
+    {"WIAssault02", 10, 10, OSK_SIDE_TALK, AL(4), 0, 0}, {"WIAssault02", 20, 25, OSK_SIDE_KILL, AL(5), 1, 0}, {"WIAssault02", 30, 30, OSK_SIDE_TALK, AL(4), 0, 0},
+    {"WIKill04", 0, 0, OSK_SIDE_KILL, 0x13491u, 0, 0}, {"WIKill04", 0, 0, OSK_SIDE_WAIT, 0, 0, 24}, {"WIKill04", 0, 0, OSK_SIDE_VISIT, 0x1A67Cu, 900, 0},
+    {"WIKill04", 0, 0, OSK_SIDE_WAIT, 0, 0, 24}, {"WIKill04", 0, 0, OSK_SIDE_VISIT, 0x1B38Du, 1500, 0},
+#define PLAY(q, topic) {q, 0, 0, OSK_SIDE_WAIT, 0, 9, 0}, {q, 0, 0, OSK_SIDE_VISIT, 0x13482u, 900, 0}, {q, 0, 0, OSK_SIDE_TALK, KID(0), topic, 0}, \
+        {q, 0, 0, OSK_SIDE_VISIT, 0x1A67Cu, 900, 0}, {q, 0, 0, OSK_SIDE_TALK, KID(0), topic, 0}
+    PLAY("WIGamesTag", 0x4BB57u), PLAY("WIGamesHideAndSeek", 0x4BB56u),
+    {"WIAddItem07", 0, 0, OSK_SIDE_BUY, 0x1A67Cu, 0x1E71Au, 0}, {"WIAddItem07", 0, 0, OSK_SIDE_BUY, 0x1A67Cu, 0x6BBD7u, 0}, {"WIAddItem07", 0, 0, OSK_SIDE_WAIT, 0, 0, 24},
+    {"WIAddItem07", 0, 0, OSK_SIDE_BUY, 0x1A67Cu, 0x1E71Au, 0}, {"WIAddItem07", 0, 0, OSK_SIDE_BUY, 0x1A67Cu, 0x6BBD7u, 0}, {"WIAddItem07", 0, 0, OSK_SIDE_VISIT, 0x1B38Du, 1500, 0},
     /* the Unbound Dremora: called three times in the circle on the roof, spoken to, struck down twice */
 #define DREMORA(stage) {"MGRitual03", stage, stage, OSK_SIDE_TRIGGER, 0x99F7Au, 0, 0}, {"MGRitual03", stage, stage, OSK_SIDE_CAST, 0, UNBOUND, 0}, \
     {"MGRitual03", stage, stage, OSK_SIDE_WAIT, 0, 0, -4}, {"MGRitual03", stage, stage, OSK_SIDE_TALK, AL(7), 0, 0}
@@ -187,7 +210,7 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
     u32 k = at % n;
     const Step *s = k_steps;
     for (;; s++) if (!strcmp(s->quest, id) && stage >= s->from && stage <= s->to && !k--) break;
-    const u32 of = s->ref & 0xF0000000u, ref = of == 0xA0000000u ? alias_ref(qs, quest, s->ref & 0xFFFFu) : of == 0xB0000000u ? (osk_quest_is_running(qs, WE100) ? alias_ref(qs, WE100, s->ref & 0xFFFFu) : 0) : of == 0xC0000000u ? (osk_quest_is_running(qs, WEJS14) ? alias_ref(qs, WEJS14, s->ref & 0xFFFFu) : 0) : s->ref;
+    const u32 of = s->ref & 0xF0000000u, ref = of == 0xA0000000u ? alias_ref(qs, quest, s->ref & 0xFFFFu) : of == 0xD0000000u ? (osk_quest_is_running(qs, 0x4BCF1u) ? alias_ref(qs, 0x4BCF1u, s->ref & 0xFFFFu) : 0) : of == 0xB0000000u ? (osk_quest_is_running(qs, WE100) ? alias_ref(qs, WE100, s->ref & 0xFFFFu) : 0) : of == 0xC0000000u ? (osk_quest_is_running(qs, WEJS14) ? alias_ref(qs, WEJS14, s->ref & 0xFFFFu) : 0) : s->ref;
     if (s->ref && !ref) return -1;
     if (s->how == OSK_SIDE_TAKE && osk_quest_ref_container(qs, ref) == OSK_PLAYER_REF) return -1; /* (has it) */
     if (ref && !(s->how == OSK_SIDE_CAST && s->amount > 0.f) && (s->how == OSK_SIDE_CAST || s->how == OSK_SIDE_KILL || s->how == OSK_SIDE_TALK) && (osk_quest_ref_disabled(qs, ref) || osk_quest_ref_dead(qs, ref))) return -1; /* (not there) */
@@ -237,7 +260,7 @@ int side_puzzle(OskQuestSys *qs, u32 quest, s32 stage, OskSideGoal *g) {
 }
 void side_puzzle_luck(OskQuestSys *qs, u32 quest) {
     static const struct { u32 quest, by; } k_by[] = { /* begun by an encounter that is itself picked at random */
-        {0xBEDECu /* Da13Intro */, WEJS14},
+        {0xBEDECu /* Da13Intro */, WEJS14}, {0xAE004u /* WIGamesTag */, 0x4BCF1u}, {0x4B869u /* WIGamesHideAndSeek */, 0x4BCF1u},
     };
     qs->story_luck[0] = quest, qs->story_luck[1] = 0;
     for (u32 i = 0; i < OSK_ARRAY_COUNT(k_hunt); i++) if (k_hunt[i] == quest) qs->story_luck[1] = WE100;

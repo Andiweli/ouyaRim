@@ -1135,6 +1135,10 @@ u32 app_magic_abilities(u32 *out, u32 cap) {
     return n;
 }
 
+int app_magic_knows(u32 form) { /* however he came by it: a race's own, a tome, a script */
+    for (u32 i = 0; M.ok && form && i < M.spell_n; i++) if (M.spells[i].form_id == form) return 1;
+    return app_magic_has_ability(form) || app_magic_has_power(form);
+}
 int app_magic_has_power(u32 form) {
     if ((!M.ok && !M.data.ok) || !form) return 0;
     for (u32 i = 0; i < M.power_n; i++)

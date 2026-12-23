@@ -162,6 +162,9 @@ u32 osk_quest_held_items(const OskQuestSys *qs, u32 ref, u32 *items, s32 *counts
     return n;
 }
 
+void osk_quest_item_owner(OskQuestSys *qs, u32 owner) {
+    if (qs) qs->item_owner = owner && osk_q_form_type(qs, owner) != OSK_FOURCC('A', 'C', 'H', 'R') ? osk_q_unique_ref(qs, owner) : owner;
+}
 u32 osk_quest_item_acquired(OskQuestSys *qs, u32 item, s32 count, u32 owner, u32 container, s32 acquire_type) {
     if (!qs) return 0;
     OskStoryEvent ev;
@@ -302,6 +305,11 @@ void osk_quest_item_stored(OskQuestSys *qs, u32 base, s32 count, u32 container) 
     if (ref) osk_q_ref_set_container(qs, ref, container);
     item_moved_events(qs, ref, base, count, OSK_PLAYER_REF, container);
 }
+u32 osk_quest_item_dropped_ref(const OskQuestSys *qs, u32 base) {
+    for (u32 i = 0; qs && base && i < OSK_ARRAY_COUNT(qs->dropped_ref); i++)
+        if (qs->dropped_ref[i] && osk_q_ref_base(qs, qs->dropped_ref[i]) == base) return qs->dropped_ref[i];
+    return 0;
+}
 u32 osk_quest_item_taken(OskQuestSys *qs, u32 ref, u32 base, s32 count, u32 container, s32 acquire_type) {
     if (!qs || !base) return 0;
     if (!ref && !container) ref = dropped_ref(qs, base);
@@ -334,7 +342,9 @@ u32 osk_quest_item_taken(OskQuestSys *qs, u32 ref, u32 base, s32 count, u32 cont
     item_event(qs, container, "onitemremoved", base, count, ref, OSK_PLAYER_REF);
     item_event(qs, OSK_PLAYER_REF, "onitemadded", base, count, ref, container);
     qs->q3.items_taken++;
-    return osk_quest_item_acquired(qs, base, count, 0, container, acquire_type);
+    const u32 owner = qs->item_owner;
+    qs->item_owner = 0;
+    return osk_quest_item_acquired(qs, base, count, owner, container, acquire_type);
 }
 void osk_quest_item_left(OskQuestSys *qs, u32 base, s32 count, u32 container) {
     if (!qs || !base || count <= 0) return;
