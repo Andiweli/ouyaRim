@@ -139,8 +139,8 @@ static void test_steps(void) {
 }
 
 static void test_slopes(void) {
-    const f32 deg[4] = { 20, 45, 60, 75 };
-    for (int i = 0; i < 4; i++) {
+    const f32 deg[6] = { 20, 45, 46.7f, 47.6f, 60, 75 }; /* (the original: 46.8 up at full speed, 47.6 not at all) */
+    for (int i = 0; i < 6; i++) {
         OskCollisionWorld *w = flat();
         f32 t = tanf(deg[i] * 3.14159265f / 180.0f);
         f32 a[3] = { -500, 200, 0 }, b[3] = { 500, 200, 0 }, c[3] = { 500, 700, 500 * t }, d[3] = { -500, 700, 500 * t };
@@ -148,7 +148,7 @@ static void test_slopes(void) {
         OskPlayer p = spawn(origin, w);
         OskInput in = test_forward(1);
         test_run(&p, &in, 90, 1.0f / 60, w); /* 1.5 s */
-        if (deg[i] < 50) {
+        if (deg[i] < 47) {
             CHECK(p.pos[1] > 420);
             CHECK(p.pos[2] > (p.pos[1] - 200) * t - 1);
             CHECK(p.grounded);
@@ -156,6 +156,22 @@ static void test_slopes(void) {
             CHECK(p.pos[2] < 30);
             CHECK(p.pos[1] < 240);
         }
+    }
+    { /* a worn ramp (Kilkreath, NorPitWallFrontStairs01): 42 degrees with short faces of 52 in it is walked up and down */
+        OskCollisionWorld *w = flat();
+        f32 y = 200, z = 0;
+        for (int i = 0; i < 16; i++) {
+            const f32 dy = i & 1 ? 18.f : 46.f, dz = dy * tanf((i & 1 ? 52.f : 42.f) * 3.14159265f / 180.f);
+            f32 a[3] = { -500, y, z }, b[3] = { 500, y, z }, c[3] = { 500, y + dy, z + dz }, d[3] = { -500, y + dy, z + dz };
+            test_quad(w, a, b, c, d, 1);
+            y += dy, z += dz;
+        }
+        OskPlayer p = spawn(origin, w);
+        OskInput in = test_forward(1);
+        int airborne = 0;
+        for (int i = 0; i < 90; i++) osk_player_update(&p, &in, 1.0f / 60, w), airborne += !p.grounded;
+        CHECK(p.pos[1] > 420 && p.pos[2] > 180);
+        CHECK(airborne == 0);
     }
     /* walking down a 45 degree ramp stays glued to it (no hopping) */
     OskCollisionWorld *w = test_world();

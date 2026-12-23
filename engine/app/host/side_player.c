@@ -951,6 +951,14 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
         OSK_LOGI("side: CUT %s stage %d: nothing in the game's data %s", osk_quest_edid(qs, q), osk_quest_get_stage(qs, q), osk_quest_is_running(qs, q) ? "sets another stage of it" : "starts it");
         return;
     }
+    static u32 again_q, again_n; /* what he gave up for the moment (Aela was still fighting when he wanted her next job) is tried again later, twice */
+    if (again_q != q) again_q = q, again_n = 0;
+    if (!osk_quest_is_running(qs, q) && g_ndep_skip && again_n < 2) {
+        g_ndep_skip = 0, again_n++;
+        OSK_LOGI("side: %s: later once more what comes before it", osk_quest_edid(qs, q));
+        g->how = OSK_SIDE_WAIT, g->hours = 6.f;
+        return;
+    }
     if (SP.waits < 6) { /* people move with their day: six hours on, every second time asleep */
         const u32 w = SP.waits + 1, sm = SP.sm_i;
         sp_new_stage();

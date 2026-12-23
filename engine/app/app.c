@@ -6491,6 +6491,7 @@ static int side_friend(u32 ref); /* one of the quest's people, whatever blow wen
 /* Whom the test player leaves alone: for good (essential people), or because he could not get to him (s_auto_far, bits of
  * auto_skip), and then until that one is here himself (a soldier from the balcony struck him for minutes, MQ201 222). */
 static u32 s_auto_far;
+static int bot_brink(f32 yaw);
 static int auto_skipped(u32 i) {
     const f32 dx = CB.caps[i].feet[0] - A.player.pos[0], dy = CB.caps[i].feet[1] - A.player.pos[1];
     const int here = dx * dx + dy * dy < 200.f * 200.f && fabsf(CB.caps[i].feet[2] - A.player.pos[2]) < 100.f;
@@ -6572,7 +6573,10 @@ static void cb_autoplay(OskInput *in, f32 dt) {
     if ((CB.frame % 150) == 0)
         OSK_LOGI("combat: autoplay target %08x at %.0f u (player %.0f %.0f %.0f)", (unsigned)CB.cap_ref[best], (double)d,
                  (double)A.player.pos[0], (double)A.player.pos[1], (double)A.player.pos[2]);
-    if (d > osk_pcombat_reach(&CB.pc, &CB.gmst) * 0.8f + CB.caps[best].radius) { in->ly = d > 600.f ? 1.f : 0.6f; return; }
+    if (d > osk_pcombat_reach(&CB.pc, &CB.gmst) * 0.8f + CB.caps[best].radius) {
+        if (!(s_bot && bot_brink(want))) in->ly = d > 600.f ? 1.f : 0.6f; /* (he does not walk off Kilkreath's bridges after an enemy below) */
+        return;
+    }
     if (s_bot) { /* the test player does not swing through a friend standing in front (MQ203 70: Esbern stepped between him
                   * and a skeever, took the blows, and fought him for 150 s): a step aside first */
         const f32 reach = osk_pcombat_reach(&CB.pc, &CB.gmst) + 40.f;
@@ -9778,6 +9782,8 @@ static u32 talk_pick(const f32 eye[3], const f32 fwd[3], OskActorPick *out) {
     if (out) *out = pk;
     if (!ref || !osk_actors_get(ref, &as)) return ref;
     if (as.dragon && (as.dragon != 255 || as.combat || ref == 0x00032db7u)) return 0; /* a dragon in a fight, Alduin at Helgen */
+    const OskCombatant *fc = as.dead ? NULL : osk_combatant_get(ref);
+    if (fc && !(fc->flags & OSK_CBT_F_DEAD) && (fc->flags & OSK_CBT_F_HOSTILE) && (fc->flags & OSK_CBT_F_IN_COMBAT) && fc->target == 1) return 0; /* who is at him with a sword has no word for him */
     if (!as.dead && !as.dragon && !may_talk(ref, as.npc_id) && !is_mountable_horse(ref, as.npc_id)) return 0;
     f32 d[3] = {as.pos[0] - eye[0], as.pos[1] - eye[1], as.pos[2] + (as.cap_height > 0.f ? 0.8f * as.cap_height : 100.f) - eye[2]};
     const f32 l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
@@ -14706,7 +14712,7 @@ static void mq_frame(f32 dt) {
     /* a load door: where people come out of it. 150 units on his side of it was inside the mound over Ustengrav's sunken
      * door: he stood in the rock, was carried on "to the target itself", and the whole barrow was skipped */
     f32 front[3];
-    const int at_front = routed && go->door && osk_quest_door_front(qs, go->door, front) && hypotf(front[0] - p[0], front[1] - p[1]) < 600.f;
+    const int at_front = routed && osk_quest_door_front(qs, go->door ? go->door : go->alias_ref, front) && /* (or it is the door he is sent to: the sanctuary's) */ hypotf(front[0] - p[0], front[1] - p[1]) < 600.f;
     if (at_front) at[0] = front[0], at[1] = front[1], at[2] = front[2] + 10.f;
     else if (routed && A.col && d < 2000.f) { /* on a floor at its height: his side of the lever by the Tower of Mzark is the lift's
                                                * shaft, 200 units deep, and he stood in it for good (MQ205 80) */
@@ -15332,7 +15338,7 @@ static void bot_frame(f32 dt) {
         if (side_on() && BOT.have && again && foot_t <= 0.f && A.player.grounded && DR.interior && osk_nav_over(A.player.pos, &over_z) && over_z > A.player.pos[2] + 70.f &&
             osk_nav_footing(A.player.pos, 500.f, bot_same_floor, NULL, foot)) foot_t = 6.f;
         if (foot_t > 0.f) { memcpy(BOT.pts[0], foot, 12), BOT.n = 1, s_bot_lost = 0; }
-        const int climbs = foot_t > 0.f;
+        int climbs = foot_t > 0.f;
         u32 np = BOT.have && again && !climbs ? osk_nav_find_path(A.player.pos, BOT.t.pos, pts, OSK_NAV_MAX_PATH) : 0;
         if (np && bot_turns_back(pts[np - 1], away)) np = 0;
         /* a door off the mesh: where its other side's travellers come out, on the floor before it (the porthole over the
@@ -15392,6 +15398,9 @@ static void bot_frame(f32 dt) {
             memcpy(pts[np++], over, 12);
         }
 #endif
+        if (side_on() && np && !climbs && DR.interior && A.player.grounded && pts[0][2] - A.player.pos[2] > fmaxf(90.f, 1.2f * hypotf(pts[0][0] - A.player.pos[0], pts[0][1] - A.player.pos[1])) &&
+            osk_nav_footing(A.player.pos, 600.f, bot_same_floor, NULL, foot)) /* (beside a ramp he fell off, its middle far over him: TG05 35) */
+            foot_t = 6.f, climbs = 1, memcpy(BOT.pts[0], foot, 12), BOT.n = 1, s_bot_lost = 0;
         if (climbs) np = 0;
         if (np) memcpy(BOT.pts, pts, np * sizeof pts[0]), BOT.n = np; /* off the mesh: what was left of the last one */
         if (np && MQ.on) { /* the way over the mesh grew shorter: on the way, though not nearer as the crow flies (Alftand's

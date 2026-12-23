@@ -146,6 +146,21 @@ static int walkable_hit(const OskSweepHit *h, f32 walk_cos) {
     return h->normal[2] >= walk_cos || (h->face_normal[2] >= walk_cos && h->normal[2] > 0.01f);
 }
 
+/* A short face steeper than one can walk, in ground that is not: the worn ramps of the Nordic ruins (Kilkreath's
+ * NorPitWallFrontStairs01) rise at 42 degrees with faces of up to 52 in them, a hand's length each, and the original walks
+ * up them although it stops at a hillside of that slope. So over the width of a body the ground has to be no steeper than
+ * can be walked, and walkable where the face ends. */
+#define BUMP_REACH 24.f
+static int bump_hit(const OskCollisionWorld *w, const OskSweepHit *h, f32 walk_cos) {
+    const f32 fx = h->face_normal[0], fy = h->face_normal[1], l = sqrtf(fx * fx + fy * fy), dn[3] = { 0, 0, -1.f }, up[3] = { 0, 0, 1.f };
+    if (h->normal[2] <= 0.01f || h->face_normal[2] < 0.5f || l < 0.1f) return 0;
+    const f32 ux = -fx / l * BUMP_REACH, uy = -fy / l * BUMP_REACH, rise = 2.f * BUMP_REACH * sqrtf(1.f - walk_cos * walk_cos) / walk_cos;
+    OskRayHit a, b;
+    const f32 oa[3] = { h->point[0] + ux, h->point[1] + uy, h->point[2] + rise }, ob[3] = { h->point[0] - ux, h->point[1] - uy, h->point[2] + 4.f };
+    return osk_collision_raycast(w, oa, dn, rise + 4.f, &a) && a.normal[2] >= walk_cos && osk_collision_raycast(w, ob, dn, rise + 4.f, &b) &&
+           a.point[2] - b.point[2] <= rise && !osk_collision_raycast(w, oa, up, 64.f, &a);
+}
+
 /* A capsule coming down on the lip of a step touches the edge its tread and riser share, and the sweep names either face.
  * When it names the riser, look at what lies just past it: a tread is ground like any other (the spiral stairs of Helgen's
  * tower, whose risers lean, could not be climbed at all). */
@@ -153,6 +168,7 @@ static int ground_hit(const OskCollisionWorld *w, const OskSweepHit *h, f32 walk
     if (walkable_hit(h, walk_cos)) return 1;
     const f32 fx = h->face_normal[0], fy = h->face_normal[1], l = sqrtf(fx * fx + fy * fy);
     if (h->normal[2] <= 0.01f || l < 0.1f) return 0;
+    if (bump_hit(w, h, walk_cos)) return 1;
     const f32 o[3] = { h->point[0] - fx / l * 2.f, h->point[1] - fy / l * 2.f, h->point[2] + 4.f }, dn[3] = { 0, 0, -1.f };
     OskRayHit r;
     return osk_collision_raycast(w, o, dn, 8.f, &r) && r.normal[2] >= walk_cos;

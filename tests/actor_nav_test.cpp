@@ -135,6 +135,26 @@ static f32 path_len(const f32 from[3], f32 (*p)[3], u32 n) {
     return L;
 }
 
+static bool wall_whole_x5(int x, int) { return x == 5; }
+static int all_clear(void *, const f32 *, const f32 *) { return 1; }
+static int nothing_clear(void *, const f32 *, const f32 *) { return 0; }
+static void gap() { /* two pieces of a mesh, one cell of 100 units between them: a step over it, unless something stands there */
+    OskNavConfig cfg;
+    osk_nav_default_config(&cfg);
+    CHECK(osk_nav_init(&cfg) == OSK_OK);
+    std::vector<u8> pl = build_grid(10, 10, wall_whole_x5);
+    CHECK(osk_nav_load_memory(pl.data(), (u32)pl.size()) == OSK_OK);
+    static f32 pts[OSK_NAV_MAX_PATH][3];
+    const f32 a[3] = {150, 450, 0}, b[3] = {850, 450, 0}, c[3] = {350, 850, 0};
+    f32 rim[3], over[3];
+    CHECK(osk_nav_find_path(a, b, pts, OSK_NAV_MAX_PATH) == 0);
+    CHECK(osk_nav_gap(a, b, all_clear, nullptr, rim, over) == 1);
+    CHECK(rim[0] == 500.f && over[0] == 600.f && rim[1] == over[1]);
+    CHECK(osk_nav_gap(a, b, nothing_clear, nullptr, rim, over) == 0);
+    CHECK(osk_nav_gap(a, c, all_clear, nullptr, rim, over) == 0); /* there is a way */
+    osk_nav_shutdown();
+}
+
 static void synthetic() {
     OskNavConfig cfg;
     osk_nav_default_config(&cfg);
@@ -475,6 +495,7 @@ static void real_data() {
 
 int main() {
     synthetic();
+    gap();
     const char *env = std::getenv("OSK_DATA");
     g_data = env ? env : (std::string(std::getenv("HOME") ? std::getenv("HOME") : ".") + "/OpenSK-Vita-data/");
     if (!g_data.empty() && g_data.back() != '/') g_data += '/';
