@@ -5034,7 +5034,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
     if (!(a->q_once && a->qi_slot >= 0) && !(a->km_on && a->q_dir == 2 && !a->combat_dead) && combat_behave(a, col, dt))
         return; /* G1: death / stagger / attack / chase (not while a killmove's paired clip loads) */
     tied_step(a, &G.sets[a->set]);
-    if (a->talking) { talk_behave(a, dt); return; } /* A1: dialogue: no package, face the listener */
+    if (a->talking && !(riding_clip(a) && a->q_afoot)) { talk_behave(a, dt); return; } /* A1: dialogue: no package, face the listener */
     if (a->q_dir == 2) { /* T-QUEST2: riding (cart seat): placed, idle; the clocks below keep the idle pose moving */
         if (a->furn_state) furn_cancel(a);
         if (a->nav_ticket) { osk_nav_cancel(a->nav_ticket); a->nav_ticket = 0; }

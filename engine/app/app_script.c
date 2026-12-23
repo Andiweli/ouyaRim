@@ -86,14 +86,17 @@ static int solve_step(OskQuestSys *qs, const f32 me[3], f32 dt) {
     spot++, t = 0.3f;
     return 0;
 }
-/* use REF: he stands round it, looks at it until the prompt names it, and presses CROSS. 1 = pressed. */
+/* use REF: he stands round it (a thing or a person), looks at it until the prompt names it, and presses CROSS. 1 = pressed. */
 static int use_step(u32 ref, f32 dt) {
     static u32 at_ref;
     static int spot, seen;
     static f32 t;
     f32 m[12];
     if (ref != at_ref) at_ref = ref, spot = 0, seen = 0, t = 0.f;
-    if ((t -= dt) > 0.f || !osk_world_ref_matrix(ref, m)) return 0;
+    if ((t -= dt) > 0.f) return 0;
+    OskActorState body = {0};
+    if (osk_actors_get_loaded(ref, &body)) memset(m, 0, sizeof m), m[3] = body.pos[0], m[7] = body.pos[1], m[11] = body.pos[2];
+    else if (!osk_world_ref_matrix(ref, m)) return 0;
     if (spot & 1 && osk_app_test_aim(NULL) == ref) { /* a player has looked at it for a moment (its scripts are loaded meanwhile) */
         if (!seen) { seen = 1, t = 0.4f; return 0; }
         SC.press = OSK_BTN_CROSS, at_ref = 0;
@@ -103,7 +106,7 @@ static int use_step(u32 ref, f32 dt) {
     if (spot & 1) spot++;
     const int k = spot / 2;
     static const f32 up[4] = {40.f, 90.f, 10.f, 140.f}, below[4] = {0.f, 60.f, 110.f, 160.f};
-    const f32 w = (f32)(k % 8) * 0.7853982f, far = k / 8 % 2 ? 70.f : 115.f;
+    const f32 w = (f32)(k % 8) * 0.7853982f + body.heading, far = k / 8 % 2 ? 70.f : 115.f;
     const f32 p[3] = {m[3] + sinf(w) * far, m[7] + cosf(w) * far, m[11] + 10.f - below[k / 64 % 4]};
     osk_app_teleport(p, w + 3.14159265f);
     osk_app_test_aim((f32[3]){m[3], m[7], m[11] + up[k / 16 % 4] - below[k / 64 % 4]});
@@ -178,6 +181,8 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             printf("script: EYE %.3f shown %.4f scene %.4f fast %.4f slow %.4f k %.3f up %.2f\n", (double)SC.waited, (double)e[1], (double)e[5], (double)e[4], (double)e[3], (double)e[0], (double)-F->view.view[10]);
             if (SC.waited < (f32)atof(a)) return 0;
 #ifdef __vita__
+        } else if (!strcmp(cmd, "help")) { /* 0, 1: the boxes that explain a thing the first time */
+            osk_ui_help_enable(atoi(a));
         } else if (!strcmp(cmd, "shine")) { /* 0, 1: what metals mirror (2: only the work of its vertices) */
             osk_gfx_set_shine(atoi(a));
         } else if (!strcmp(cmd, "gpu")) { /* what the graphics chip takes for a frame here, with and without the metals' mirrors */
@@ -242,6 +247,15 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             if (SC.waited < secs) return 0;
         } else if (!strcmp(cmd, "hold")) { /* on through the next steps, until "hold 0" */
             SC.press |= SC.held = buttons(a);
+        } else if (!strcmp(cmd, "shout")) { /* SHOU WOOP WOOP WOOP: he knows it with these words, and it goes into the voice slot */
+            u32 w[3] = {0};
+            sscanf(a, "%x %x %x %x", &q, &w[0], &w[1], &w[2]);
+            if (SC.waited == 0.f) {
+                for (int i = 0; i < 3; i++) if (w[i]) osk_quest_set_word_state(qs, w[i], OSK_QWORD_LEARNED | OSK_QWORD_UNLOCKED);
+                osk_quest_add_spell(qs, 0x14u, q, 1);
+            }
+            if (SC.waited < 1.f) return 0;
+            printf("script: shout %08x: %d\n", q, app_magic_equip_shout(q));
         } else if (!strcmp(cmd, "equip")) { /* FORM [hand: 0 right, 1 left] */
             int hand = 0;
             sscanf(a, "%x %d", &q, &hand);

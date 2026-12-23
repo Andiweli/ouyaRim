@@ -80,10 +80,8 @@ static struct {
     f32 map_center[2];
     int map_follow, map_all;
     OskUiScreen inv_back; /* I1: where the inventory / container screens return to (NONE = game) */
-    /* Credits & Tutorial/Help screens */
+    /* Credits */
     f32 credits_y;
-    u32 tutorial_topic;
-    int tutorial_scroll;
     /* QuantityMenu popup */
     struct {
         int active;
@@ -247,7 +245,7 @@ void ui_quantity_draw(const OskUiDraw *d) {
     d->text(d->user, x + 24, y0 + 6 * LH, C_DIM, "$; +-1   L/R JUMP   ~ OK   } CANCEL");
 }
 
-/* ---- CreditsMenu & TutorialMenu / Journal Help Topics ---- */
+/* ---- CreditsMenu ---- */
 static const char *const k_credits[] = {
     "O P E N S K   V I T A",
     "",
@@ -272,61 +270,9 @@ static const char *const k_credits[] = {
     "THANK YOU FOR PLAYING!",
 };
 
-typedef struct TutorialTopic {
-    const char *title;
-    const char *body;
-} TutorialTopic;
-
-static const TutorialTopic k_tutorials[] = {
-    {"CONTROLS",
-     "LEFT STICK: MOVE   RIGHT STICK: LOOK\n"
-     "CROSS: ACTIVATE   TRIANGLE: JUMP   CIRCLE: SPRINT\n"
-     "SQUARE: READY WEAPON   L/R: BLOCK & ATTACK\n"
-     "SELECT: TWEEN MENU   START: JOURNAL & SYSTEM\n"
-     "D-PAD DOWN: SNEAK   D-PAD LEFT: TOGGLE VIEW\n"
-     "REBIND ANY BUTTON IN SYSTEM > CONTROLS."},
-    {"COMBAT & STEALTH",
-     "HOLD R FOR POWER ATTACKS THAT STAGGER FOES.\n"
-     "TIME L BLOCKS TO BASH ENEMIES OFF BALANCE.\n"
-     "CROUCH WITH SNEAK FOR CRITICAL SNEAK ATTACKS.\n"
-     "NOISE DEPENDS ON ARMOR WEIGHT AND MOVEMENT SPEED."},
-    {"MAGIC & SHOUTS",
-     "EQUIP SPELLS TO LEFT OR RIGHT HAND IN MAGIC MENU.\n"
-     "DUAL-CASTING AMPLIFIES SPELL MAGNITUDE & DURATION.\n"
-     "UNLOCK DRAGON SHOUT WORDS USING DRAGON SOULS.\n"
-     "HOLD SHOUT LONGER TO UNLEASH ALL THREE WORDS."},
-    {"CRAFTING & ENCHANTING",
-     "FORGES CREATE GEAR; GRINDSTONES & WORKBENCHES TEMPER.\n"
-     "ALCHEMY LABS COMBINE 2-3 INGREDIENTS INTO POTIONS.\n"
-     "ARCANE ENCHANTERS DISENCHANT & ENCHANT WITH SOUL GEMS.\n"
-     "STAFF ENCHANTERS BIND SPELLS INTO UNENCHANTED STAFFS."},
-    {"LOCKPICKING & CRIME",
-     "ROTATE THE PICK WITH LEFT STICK TO FIND THE SWEET SPOT.\n"
-     "TURN THE LOCK WITH RIGHT STICK OR R. STOP IF IT SHAKES.\n"
-     "HOLD BOUNTIES CAN BE PAID OFF OR SERVED IN JAIL."},
-    {"BARTER, GIFTS & SPEECH",
-     "SPEECH SKILL AND PERKS IMPROVE BUY AND SELL PRICES.\n"
-     "PERSUADE, INTIMIDATE, OR BRIBE IN DIALOGUE CHECKS.\n"
-     "GIVE GIFTS TO FOLLOWERS, SPOUSES, AND CHILDREN."},
-    {"SAVING & AUTOSAVES",
-     "UP TO 64 MANUAL SAVES, 1 QUICKSAVE, AND 3 ROTATING AUTOSAVES.\n"
-     "CONFIGURE AUTOSAVE ON REST, WAIT, TRAVEL, AND MENU\n"
-     "IN SYSTEM > SETTINGS > GAMEPLAY."}
-};
-
-u32 osk_ui_tutorial_count(void) { return (u32)OSK_ARRAY_COUNT(k_tutorials); }
-const char *osk_ui_tutorial_title(u32 i) { return i < OSK_ARRAY_COUNT(k_tutorials) ? k_tutorials[i].title : ""; }
-const char *osk_ui_tutorial_body(u32 i) { return i < OSK_ARRAY_COUNT(k_tutorials) ? k_tutorials[i].body : ""; }
-
 void osk_ui_open_credits(void) {
     U.credits_y = 0.0f;
     osk_ui_open(OSK_UI_CREDITS);
-}
-
-void osk_ui_open_tutorial(u32 topic_index) {
-    U.tutorial_topic = topic_index < OSK_ARRAY_COUNT(k_tutorials) ? topic_index : 0;
-    U.tutorial_scroll = 0;
-    osk_ui_open(OSK_UI_TUTORIAL);
 }
 
 /* ------------------------------------------------------------------ helpers */
@@ -432,7 +378,7 @@ int osk_ui_over_world(void) {
     switch (U.screen) {
     case OSK_UI_NONE: case OSK_UI_TITLE: case OSK_UI_CREDITS: return 0;
     /* these open from the title screen too */
-    case OSK_UI_SAVE: case OSK_UI_LOAD: case OSK_UI_SETTINGS: case OSK_UI_CONFIRM_QUIT: case OSK_UI_TUTORIAL: return U.root != OSK_UI_TITLE;
+    case OSK_UI_SAVE: case OSK_UI_LOAD: case OSK_UI_SETTINGS: case OSK_UI_CONFIRM_QUIT: return U.root != OSK_UI_TITLE;
     /* only ever in a game. U.root says nothing here: it is the menu last gone through, which after New Game or Continue
      * is still the title (Favorites, waiting, books, locks ... open straight from the game) */
     default: return 1;
@@ -574,15 +520,6 @@ OskUiEvent osk_ui_update(const OskInput *in, const OskUiContext *c, f32 dt) {
         const f32 max_y = (f32)(OSK_ARRAY_COUNT(k_credits) * LH + 280);
         if (U.credits_y < 0.0f) U.credits_y = 0.0f;
         if (U.credits_y > max_y || (pressed & (OSK_BTN_CIRCLE | OSK_BTN_START | OSK_BTN_CROSS))) {
-            enter(U.root == OSK_UI_TITLE ? OSK_UI_TITLE : OSK_UI_PAUSE);
-        }
-        return ev;
-    }
-    if (U.screen == OSK_UI_TUTORIAL) {
-        const u32 nt = (u32)OSK_ARRAY_COUNT(k_tutorials);
-        if (pressed & OSK_BTN_UP) U.tutorial_topic = (U.tutorial_topic + nt - 1u) % nt;
-        if (pressed & OSK_BTN_DOWN) U.tutorial_topic = (U.tutorial_topic + 1u) % nt;
-        if (pressed & (OSK_BTN_CIRCLE | OSK_BTN_START)) {
             enter(U.root == OSK_UI_TITLE ? OSK_UI_TITLE : OSK_UI_PAUSE);
         }
         return ev;
@@ -1142,30 +1079,6 @@ void osk_ui_draw(const OskUiDraw *d, const OskUiContext *c) {
             d->text(d->user, x, y, ln[0] == '-' ? C_TITLE : i == 0 ? C_GOLD : C_WHITE, ln);
         }
         d->text(d->user, 220, 504, C_DIM, "@& SPEED   ~ / } EXIT CREDITS");
-        break;
-    }
-    case OSK_UI_TUTORIAL: {
-        const int x = 60, y0 = 40, cols = 70, rows = 25;
-        panel(d, x, y0, cols, rows, 2);
-        textf(d, x + (cols * GW - 16 * GW) / 2, y0 + LH, C_TITLE, "HELP & TUTORIALS");
-        const u32 nt = (u32)OSK_ARRAY_COUNT(k_tutorials);
-        for (u32 i = 0; i < nt; i++) {
-            item(d, x + 20, y0 + (int)(3 + i) * LH, 22, i == U.tutorial_topic, 1, k_tutorials[i].title);
-        }
-        const TutorialTopic *tp = &k_tutorials[U.tutorial_topic < nt ? U.tutorial_topic : 0];
-        textf(d, x + 300, y0 + 3 * LH, C_GOLD, "%s", tp->title);
-        const char *p = tp->body;
-        int ly = y0 + 5 * LH;
-        while (*p && ly < y0 + (rows - 2) * LH) {
-            char line[64];
-            u32 ln = 0;
-            while (*p && *p != '\n' && ln + 1 < sizeof line) line[ln++] = *p++;
-            if (*p == '\n') p++;
-            line[ln] = '\0';
-            d->text(d->user, x + 300, ly, C_WHITE, line);
-            ly += LH + 4;
-        }
-        textf(d, x + 20, y0 + (rows - 1) * LH - 4, C_DIM, "@& TOPIC   } BACK");
         break;
     }
     case OSK_UI_CONFIRM_QUIT: {

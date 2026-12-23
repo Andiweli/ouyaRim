@@ -1360,24 +1360,6 @@ static void credits_and_help() {
             osk_ui_open_credits(), step(b);
             EXPECT(osk_ui_screen() == root);
         }
-        const u32 n = osk_ui_tutorial_count();
-        EXPECT(n > 2 && !osk_ui_tutorial_title(n)[0]);
-        osk_ui_open_tutorial(0), draw();
-        const auto first = s_lines;
-        std::set<std::vector<std::pair<int, std::string>>> pages{first};
-        for (u32 i = 1; i < n; i++) step(OSK_BTN_DOWN), draw(), pages.insert(s_lines);
-        EXPECT(pages.size() == n); // every topic has its own page
-        const auto last = s_lines;
-        step(OSK_BTN_DOWN), draw();
-        EXPECT(s_lines == first);
-        step(OSK_BTN_UP), draw();
-        EXPECT(s_lines == last);
-        osk_ui_open_tutorial(n - 1), draw();
-        EXPECT(s_lines == last);
-        osk_ui_open_tutorial(n + 5), draw();
-        EXPECT(s_lines == first);
-        step(OSK_BTN_CIRCLE);
-        EXPECT(osk_ui_screen() == root);
     }
     leave();
 }

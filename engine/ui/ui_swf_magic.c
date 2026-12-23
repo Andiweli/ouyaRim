@@ -271,6 +271,7 @@ static int magic_buttons(u32 pressed) {
     }
     if (pressed & OSK_BTN_TRIANGLE && r && r->s.kind != OSK_UI_ACTIVE) {
         osk_favorite_toggle(r->s.form);
+        osk_ui_help_first(OSK_HELP_FAVORITES);
         fill();
     }
     return 0;
