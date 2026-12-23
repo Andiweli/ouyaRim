@@ -109,8 +109,11 @@ def parse(log, line):
         if m and on:
             q(on)["byhand"].append(f"set down{' behind the door' if 'next door' in m[2] else ''} {m[1]} units on: no way there on foot")
         m = re.search(r"side: END (\S+) stage (-?\d+) running (\d): (.*)", l)
-        if m:
+        if m and q(m[1])["state"] != "cut":
             q(m[1])["why"] = f"stage {m[2]}, {'running' if m[3] == '1' else 'not running'}: {m[4]}"
+        m = re.search(r"side: CUT (\S+) stage (-?\d+): (.*)", l)
+        if m and q(m[1])["state"] != "finished":
+            q(m[1]).update(state="cut", why=m[3])
         m = re.search(r"side:   open objective (\d+ .*)", l)
         if m and on:
             q(on)["open"].append(m[1])
@@ -137,7 +140,8 @@ def main():
     a.add_argument("--fresh", action="store_true", help="a line from its beginning, not from the save of the quest it stopped in")
     a.add_argument("--from", dest="start", default="", help="a line on from this quest (its save), whatever the results say")
     a.add_argument("--jobs", type=int, default=2)
-    a.add_argument("--frames", type=int, default=100000)
+    a.add_argument("--frames", type=int, default=200000)
+    a.add_argument("--tries", type=int, default=1, help="again when it did not finish by itself, from the same save")
     a.add_argument("--level", type=int, default=30)
     o = a.parse_args()
     for d in ("logs", "saves"):
@@ -159,9 +163,15 @@ def main():
     table(res, allq)
 
 
+def good(r):
+    """3 finished by himself, 2 with a hand, 1 begun, 0 not even that"""
+    return 0 if not r or r["state"] == "not begun" else 1 if r["state"] != "finished" else 2 if r["byhand"] else 3
+
+
 def run_all(o, todo, res, rf):
     sim = shutil.copy(o.sim, f"{SIDE}/osk-sim-{os.getpid()}")
     rev = subprocess.run(["git", "-C", ROOT, "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+    tried, mine = collections.Counter(), set()  # how often each was played; whose results are of this run
     live, t0, lock = [], time.time(), open(rf + ".lock", "w")
     while todo or live:
         while todo and len(live) < o.jobs:
@@ -177,7 +187,7 @@ def run_all(o, todo, res, rf):
             if len(line) > 1 and not o.fresh:  # (on from the last quest of the line that has a save and is not finished)
                 while o.start in line and first < line.index(o.start) and os.path.exists(f"{SIDE}/saves/{n}/{o.start}.sav"):
                     first = line.index(o.start)
-                while o.start not in line and first < len(line) - 1 and res.get(line[first], {}).get("state") == "finished" and os.path.exists(f"{SIDE}/saves/{n}/{line[first + 1]}.sav"):
+                while o.start not in line and first < len(line) - 1 and (good(res.get(line[first])) == 3 if tried[n] else res.get(line[first], {}).get("state") == "finished") and os.path.exists(f"{SIDE}/saves/{n}/{line[first + 1]}.sav"):
                     first += 1
                 if first:
                     sv = f"{SIDE}/saves/{n}/{line[first]}.sav"
@@ -199,7 +209,7 @@ def run_all(o, todo, res, rf):
         for x in live[:]:
             n, line, first, d, log, p, t = x
             if p.poll() is None:
-                if time.time() - t < 240:
+                if time.time() - t < 300 * (3 if len(line) > 1 else 1):
                     continue
                 p.terminate(), p.wait()
             live.remove(x)
@@ -209,7 +219,7 @@ def run_all(o, todo, res, rf):
             res.update(json.load(open(rf)) if os.path.exists(rf) else {})
             crash = p.returncode not in (0, None, -15)
             f = f"{d}/new/end.sav"
-            if os.path.exists(f) and R.get(line[-1], {}).get("state") == "finished":
+            if os.path.exists(f) and good(R.get(line[-1])) >= 2 and not (os.path.exists(f"{d}/end.sav") and tried[n] and good(res.get(line[-1])) > good(R.get(line[-1]))):
                 os.replace(f, f"{d}/end.sav")
             f = f"{d}/new/{SAVE_AT.get(n, '').replace(':', '_')}.sav"
             if os.path.exists(f):
@@ -220,7 +230,9 @@ def run_all(o, todo, res, rf):
                 if crash and r["state"] != "finished":
                     r["why"] = f"CRASH (exit {p.returncode}) " + r["why"]
                 r.update(rev=rev, log=os.path.basename(log), errors=dict(err.most_common(6)), unbound=sorted(un))
-                res[q] = r
+                if q not in mine or good(r) >= good(res.get(q)):
+                    res[q] = r
+                mine.add(q)
                 f = f"{d}/new/{q}.sav"
                 if os.path.exists(f):
                     os.replace(f, f"{d}/{q}.sav")
@@ -228,6 +240,9 @@ def run_all(o, todo, res, rf):
                 if q not in line and r["state"] == "finished" and res.get(q, {}).get("state") != "finished":
                     r.update(rev=rev, log=os.path.basename(log), errors={}, unbound=[])
                     res[q] = r
+            tried[n] += 1
+            if tried[n] < o.tries and any(good(res.get(q)) < 3 and res[q]["state"] != "cut" for q in line):
+                todo.append((n, line))
             json.dump(res, open(rf + ".new", "w"), indent=1)
             os.replace(rf + ".new", rf)
             fcntl.flock(lock, fcntl.LOCK_UN)

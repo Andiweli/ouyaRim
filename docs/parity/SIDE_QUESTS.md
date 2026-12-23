@@ -4,7 +4,7 @@ Written by `scripts/side_quests.py` (osk-sim, the whole game code on the compute
 *finished*: from its own start to its end. *finished, helped*: the same, but he could not do one thing himself (press a thing he never had
 under the crosshair, get through to somebody, find the way on foot), so it was done for him; that is not counted as finished.
 
-**97 of 385 finish by themselves**, 29 with a hand, 23 stop on the way, 64 do not begin, 172 not played yet.
+**121 of 385 finish by themselves**, 37 with a hand, 44 stop on the way, 78 do not begin, 104 not played yet.
 
 ## Companions: 17 of 25
 
@@ -231,7 +231,7 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | NN01 | stuck | 10 20 | stage 20, running: no way on, at (112087 -71735 11513) cell 00000000 world 0000003c; open: 10 |
 | VC01 | not begun |  | stage 0, running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 
-## Dungeons: 6 of 27
+## Dungeons: 12 of 27
 
 | quest | state | stages | reason |
 |---|---|---|---|
@@ -241,27 +241,27 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | dunFrostflowAbyssQST | finished, helped | 5 20 90 95 100 | set down 109621 units on: no way there on foot |
 | dunFrostmereToggleQST | not begun |  | stage 0, not running: no way on, at (4485 115 -1971) cell 00000000 world 000c97eb |
 | dunMistwatchQST | finished | 11 70 75 85 100 |  |
-| dunMossMotherQST | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| dunMossMotherQST | stuck | 15 40 45 |  |
 | dunNilheimQST | finished | 10 20 30 100 |  |
-| dunRagnvaldQST | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
-| dunRebelsCairnQST | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| dunRagnvaldQST | finished | 10 20 |  |
+| dunRebelsCairnQST | finished | 20 22 30 |  |
 | dunRobbersGorgeQST | stuck | 10 50 | stage 50, running: 2400 s without a new stage, at (-81457 48339 -12334) cell 00000000 world 0000003c |
-| dunSleepingTreeCampQST | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| dunSleepingTreeCampQST | finished | 1 3 |  |
 | dunSouthfringeQST | finished | 15 50 100 |  |
 | dunBleakFallsBarrowQST | stuck | 90 91 | stage 91, running: no way on, at (-12959 -47863 4175) cell 00000000 world 0000003c |
-| dunForelhostQST | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
-| dunGauldursonQST | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
-| dunHighGateRuinsQST | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| dunForelhostQST | stuck | 2 3 10 15 |  |
+| dunGauldursonQST | stuck | 6 10 100 |  |
+| dunHighGateRuinsQST | ended | 10 20 150 | stopped at stage 150 without being completed |
 | dunHillgrundsTombQST | finished, helped | 5 10 20 30 35 36 80 81 200 | set down behind the door 7663 units on: no way there on foot |
 | dunNchuandZelQst | finished | 10 20 50 100 110 |  |
-| dunShipwreck04QST | not begun |  | stage 0, running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
-| dunYngolBarrowQST | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
-| dunDarklightQST | not played | | |
-| dunFrostmereCryptQST | finished |  |  |
-| dunHunterQST | not played | | |
-| dunTrevasWatchQST | not played | | |
-| dunValthumeQST | not played | | |
-| dunVolunruudQST | not played | | |
+| dunShipwreck04QST | cut |  | nothing in the game's data sets another stage of it |
+| dunYngolBarrowQST | ended | 10 100 | stopped at stage 100 without being completed |
+| dunDarklightQST | stuck | 5 8 10 12 14 15 16 | stage 16, running: 2400 s without a new stage, at (2268 1930 6022) cell 0003cbcb world 0000003c; open: 10 |
+| dunFrostmereCryptQST | finished | 10 15 16 20 21 30 40 55 76 85 100 |  |
+| dunHunterQST | finished | 10 15 20 21 30 31 50 51 60 61 70 71 80 100 |  |
+| dunTrevasWatchQST | finished | 1 10 20 60 100 |  |
+| dunValthumeQST | finished | 3 5 10 15 40 50 60 |  |
+| dunVolunruudQST | finished, helped | 10 13 20 30 100 | set down behind the door 372 units on: no way there on foot |
 
 ## Civil War: 0 of 22
 
@@ -272,78 +272,78 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | CW02A | not played | | |
 | CW02B | not played | | |
 | CW03 | not played | | |
-| CWCampaignObj | not played | | |
-| CWFortSiegeCapital | not played | | |
-| CWFortSiegeFort | not played | | |
+| CWCampaignObj | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| CWFortSiegeCapital | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| CWFortSiegeFort | not begun |  | stage 0, not running: no way on, at (-47 -3000 448) cell 00016784 world 0001691d |
 | CWMission03 | not played | | |
 | CWMission04 | not played | | |
-| CWMission07 | not played | | |
-| CWObj | not played | | |
-| CWResolution01 | not played | | |
-| CWResolution02 | not played | | |
-| CWSiegeAttackObj | not played | | |
-| CWSiegeDefendObj | not played | | |
-| CWSiegeObj | not played | | |
+| CWMission07 | not begun |  | stage 0, not running: no way on, at (-45 -2998 448) cell 00016784 world 0001691d |
+| CWObj | not begun |  | stage 0, running: no way on, at (80520 -87684 11000) cell 00000000 world 0000003c |
+| CWResolution01 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| CWResolution02 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| CWSiegeAttackObj | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| CWSiegeDefendObj | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| CWSiegeObj | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | CW00A | not played | | |
 | CW00B | not played | | |
-| CW01AOutfitImperial | not played | | |
-| CWMiscObj | not played | | |
-| CWPostWhiterunObj | not played | | |
+| CW01AOutfitImperial | not begun |  |  |
+| CWMiscObj | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| CWPostWhiterunObj | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 
-## Freeform and favors: 0 of 110
+## Freeform and favors: 18 of 110
 
 | quest | state | stages | reason |
 |---|---|---|---|
-| DarkwaterCrossingDerkeethusRescueQuest | not played | | |
-| DialogueCidhnaMine | not played | | |
-| DialogueSolitudeGuardIntro | not played | | |
-| Favor001 | not played | | |
-| Favor013 | not played | | |
-| Favor018 | not played | | |
-| Favor019 | not played | | |
-| Favor104 | not played | | |
-| Favor109 | not played | | |
-| Favor110 | not played | | |
-| Favor151 | not played | | |
-| Favor153 | not played | | |
-| Favor154 | not played | | |
-| Favor157 | not played | | |
-| Favor158 | not played | | |
-| Favor204 | not played | | |
-| Favor205 | not played | | |
-| Favor250 | not played | | |
-| Favor252 | not played | | |
-| Favor253 | not played | | |
-| Favor254 | not played | | |
-| Favor255 | not played | | |
-| Favor256 | not played | | |
-| Favor257 | not played | | |
-| Favor258 | not played | | |
-| FavorJarlsMakeFriends | not played | | |
-| FavorOrcsIntro | not played | | |
-| FreeformCaravansA | not played | | |
-| FreeformCidhnaMineA | not played | | |
-| FreeformDragonBridge01 | not played | | |
-| FreeformDushnikhYalA | not played | | |
-| FreeformFalkreathQuest01 | not played | | |
-| FreeformFalkreathQuest03 | not played | | |
-| FreeformFalkreathQuest03B | not played | | |
-| FreeformHeartwoodMill | not played | | |
-| FreeformHighHrothgarA | not played | | |
-| FreeformIvarstead01 | not played | | |
-| FreeformIvarstead02 | not played | | |
-| FreeformIvarstead03 | not played | | |
-| FreeformIvarstead04 | not played | | |
-| FreeformKarthwastenA | not played | | |
-| FreeformKolskeggrA | not played | | |
-| FreeformKynesgroveA | not played | | |
-| FreeformMarkarthD | not played | | |
-| FreeformMarkarthE | not played | | |
-| FreeformMarkarthJ | not played | | |
-| FreeformMarkarthL | not played | | |
-| FreeformMarkarthM | not played | | |
-| FreeformMarkarthN | not played | | |
-| FreeformMarkarthO | not played | | |
+| DarkwaterCrossingDerkeethusRescueQuest | stuck | 20 | stage 20, running: 2400 s without a new stage, at (102914 -47387 -2087) cell 00000000 world 0002c965; open: 20 |
+| DialogueCidhnaMine | stuck | 25 30 |  |
+| DialogueSolitudeGuardIntro | stuck | 10 | stage 10, running: no way on, at (-69446 102915 -9135) cell 00000000 world 0000003c |
+| Favor001 | finished | 10 200 |  |
+| Favor013 | finished | 10 15 200 |  |
+| Favor018 | finished | 10 15 200 |  |
+| Favor019 | finished | 10 15 200 |  |
+| Favor104 | finished | 10 15 200 |  |
+| Favor109 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| Favor110 | stuck | 10 | stage 10, running: no way on, at (24308 -7644 -3400) cell 00000000 world 0001a26f; open: 10 |
+| Favor151 | finished | 10 15 200 |  |
+| Favor153 | ended | 200 | stage 200, not running: no way on, at (32524 106489 -13772) cell 00000000 world 0000003c |
+| Favor154 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| Favor157 | stuck |  | stage 0, running: 2400 s without a new stage, at (-2006 3549 7066) cell 00016df2 world 00016d71 |
+| Favor158 | finished | 10 15 200 |  |
+| Favor204 | finished | 10 15 200 |  |
+| Favor205 | finished, helped | 10 15 200 | set down behind the door 2885 units on: no way there on foot |
+| Favor250 | stuck |  | stage 0, running: 2400 s without a new stage, at (-4068 4579 6684) cell 00016df2 world 00016d71 |
+| Favor252 | stuck |  | stage 0, running: 2400 s without a new stage, at (-50608 99960 -8608) cell 00000000 world 00037edf |
+| Favor253 | stuck |  | stage 0, not running: no way on, at (19048 -7505 -3624) cell 00000000 world 0000003c |
+| Favor254 | stuck |  |  |
+| Favor255 | stuck |  | stage 0, running: 2400 s without a new stage, at (-65 1556 32) cell 000138cc world 0000003c |
+| Favor256 | stuck |  | stage 0, running: 2400 s without a new stage, at (33003 102853 -13264) cell 00000000 world 0000003c |
+| Favor257 | stuck |  |  |
+| Favor258 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| FavorJarlsMakeFriends | not begun |  | stage 0, running: no way on, at (-50608 99960 -8608) cell 00000000 world 00037edf |
+| FavorOrcsIntro | finished, helped | 10 20 100 | set down 146204 units on: no way there on foot |
+| FreeformCaravansA | finished | 10 15 200 |  |
+| FreeformCidhnaMineA | stuck | 10 20 |  |
+| FreeformDragonBridge01 | finished, helped | 10 15 20 | set down behind the door 526 units on: no way there on foot |
+| FreeformDushnikhYalA | finished | 10 20 |  |
+| FreeformFalkreathQuest01 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| FreeformFalkreathQuest03 | not begun |  | stage 0, running: no way on, at (765 2165 0) cell 00013a78 world 0000003c |
+| FreeformFalkreathQuest03B | not begun |  | stage 0, not running: no way on, at (474 68 1) cell 0003a184 world 0000003c |
+| FreeformHeartwoodMill | finished | 10 20 30 200 |  |
+| FreeformHighHrothgarA | not begun |  |  |
+| FreeformIvarstead01 | finished, helped | 10 20 30 200 | set down 99960 units on: no way there on foot |
+| FreeformIvarstead02 | finished | 10 20 30 40 200 |  |
+| FreeformIvarstead03 | stuck | 10 20 | stage 20, running: no way on, at (76499 -65540 10921) cell 00000000 world 0000003c; open: 10 |
+| FreeformIvarstead04 | finished, helped | 10 20 200 | 00019e07 (base 000136c2, 59 away, -4 up) never under the crosshair |
+| FreeformKarthwastenA | finished | 10 20 25 30 100 |  |
+| FreeformKolskeggrA | finished | 10 20 100 |  |
+| FreeformKynesgroveA | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| FreeformMarkarthD | finished | 10 200 |  |
+| FreeformMarkarthE | finished, helped | 10 15 20 | set down behind the door 2320 units on: no way there on foot |
+| FreeformMarkarthJ | finished | 10 20 |  |
+| FreeformMarkarthL | finished | 10 20 |  |
+| FreeformMarkarthM | not begun |  | stage 0, not running: no way on, at (-1428 4444 7090) cell 00016df2 world 00016d71 |
+| FreeformMarkarthN | finished | 10 20 |  |
+| FreeformMarkarthO | finished, helped | 10 15 20 | set down behind the door 1453 units on: no way there on foot |
 | FreeformMerryfairFarm | not played | | |
 | FreeformMorthalB | not played | | |
 | FreeformOldHroldanB | not played | | |

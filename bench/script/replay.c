@@ -2378,7 +2378,7 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
     const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, qs->qrows[qi].stages, 4);
     u32 n = qs->qrows[qi].stages.count, ahead = 0;
     for (s32 k = osk_quest_is_running(qs, q) ? 0 : -1; k < (s32)n; k++) {
-        if (k >= 0 && (sg[k].index <= (u32)(st > 0 ? st : 0) || osk_quest_stage_done(qs, q, sg[k].index))) continue;
+        if (k >= 0 && ((sg[k].index <= (u32)(st > 0 ? st : 0) && osk_quest_is_running(qs, q)) || osk_quest_stage_done(qs, q, sg[k].index))) continue; /* (stage 0 starts one: dunRagnvaldQST) */
         /* T-QUEST5: setters in another space only for the next few stages. Since doors route over several hops the
          * bot really travels to a far stage's setter (MQ105 at stage 30 went to Ustengrav for stage 180 and back, 710k
          * units, frame cap). Past those, a setter where the bot is, when the next stages gave none (MS04 walks into stage
@@ -2478,7 +2478,7 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
             u32 w = 0, c = 0;
             if (seen || !osk_quest_ref_position(qs, ref, p, &w, &c)) continue;
             f32 d = bot_same(g_bot.world, g_bot.cell, c ? 0 : w, c) ? bot_d2(p, g_bot.pos) : 1e9f;
-            if ((!far_ok && (d >= 1e9f || best)) || (k < 0 && d >= 1e9f)) continue; /* past the window: only when the window gave nothing */
+            if ((!far_ok && (d >= 1e9f || best)) || (k < 0 && d >= 1e9f && !g_app_does)) continue; /* past the window: only when the window gave nothing */
             if (!best || d < best_d) { best = ref; best_how = how; best_d = d; memcpy(g_bot.act_pos, p, 12); }
         }
         if (best) {

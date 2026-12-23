@@ -227,7 +227,7 @@ static int sp_arrival(OskQuestSys *qs, u32 q, OskSideGoal *g) {
         int listed = 0;
         for (u32 k = 0; ql && k < rows[i].quests.count; k++) listed |= ql[k] == q;
         if (!listed) continue;
-        u32 loc[4], nloc = 0, within = 0, yes[4], no[4], ny = 0, nn = 0, evt = 0, node = keys[i];
+        u32 loc[8], nloc = 0, here[4], nhere = 0, within = 0, yes[4], no[4], ny = 0, nn = 0, evt = 0, node = keys[i];
         const OskRecQcnd *qc = osk_q2_qcnd(qs, q);
         for (int d = 0; d < 17 && (node || !d); d++) { /* the quest's own event conditions, then the nodes up to the event */
             const OskRecSmnd *s = d ? (const OskRecSmnd *)osk_rec_find(h, node) : NULL;
@@ -241,12 +241,14 @@ static int sp_arrival(OskQuestSys *qs, u32 q, OskSideGoal *g) {
                 if (l2 && !(cd->param1 & 0xFFFFu) && on && lctn && nloc < 4) loc[nloc++] = cd->param2;
                 else if (l2 && (cd->param1 & 0xFFFFu) == 3 && on && ny < 4) yes[ny++] = cd->param2;
                 else if (l2 && (cd->param1 & 0xFFFFu) == 3 && off && nn < 4) no[nn++] = cd->param2;
-                else if (cd->func == OSK_CF_GET_IN_CURRENT_LOC && on && !within && osk_q_fdir(qs, cd->param1) == OSK_FOURCC('L', 'C', 'T', 'N')) within = cd->param1;
+                else if (cd->func == OSK_CF_GET_IN_CURRENT_LOC && on && osk_q_fdir(qs, cd->param1) == OSK_FOURCC('L', 'C', 'T', 'N') && nhere < 4) here[nhere++] = cd->param1;
             }
             if (s && s->type == OSK_SM_EVENT) { evt = s->event; break; }
             node = d ? s->parent : keys[i];
         }
         if (evt != OSK_FOURCC('C', 'L', 'O', 'C') || !qs->t.lctn) continue;
+        if (ny && nhere) within = here[0]; /* (some place of a kind in that region) */
+        else for (u32 k = 0; k < nhere; k++) loc[nloc++] = here[k];
         const OskRecTableHeader *lh = (const OskRecTableHeader *)qs->t.lctn;
         const u32 *lk = (const u32 *)((const u8 *)lh + lh->keys_offset);
         for (u32 k = 0; k < lh->count; k++) {
@@ -271,6 +273,19 @@ static int sp_arrival(OskQuestSys *qs, u32 q, OskSideGoal *g) {
             OSK_LOGI("side: %s begins on arrival (node %08x): to %s (%08x)", osk_quest_edid(qs, q), (unsigned)keys[i], osk_quest_location_name(qs, lk[k]), (unsigned)lk[k]);
             return 1;
         }
+    }
+    return 0;
+}
+/* ... or another quest does, that begins on arrival (Geirmund's sons: a quest of the place starts the one in the journal) */
+static int sp_arrival_of(OskQuestSys *qs, u32 q, OskSideGoal *g) {
+    if (sp_arrival(qs, q, g)) return 1;
+    const OskRecQust *r = &qs->qrows[osk_q_index(qs, q)];
+    const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, r->stages, 4);
+    for (s32 k = -1; sg && k < (s32)r->stages.count; k++) {
+        const OskStageSetter *set[32];
+        const u32 n = osk_setters_find(q, k < 0 ? OSK_SETTER_START : sg[k].index, set, 32);
+        for (u32 i = 0; i < n; i++)
+            if (set[i]->form_kind == OSK_SCR_BK_QUST && set[i]->form != q && !osk_quest_is_running(qs, set[i]->form) && sp_arrival(qs, set[i]->form, g)) return 1;
     }
     return 0;
 }
@@ -384,6 +399,24 @@ static int sp_key(OskQuestSys *qs, OskSideGoal *g) {
 found:
     OSK_LOGI("side: door %08x wants key %08x: from %08x", (unsigned)door, (unsigned)key, (unsigned)g->ref);
     return 1;
+}
+/* Does anything in the records or scripts start it, or set a stage after this one? */
+static int sp_reachable(OskQuestSys *qs, u32 q) {
+    const OskRecQust *r = &qs->qrows[osk_q_index(qs, q)];
+    const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, r->stages, 4);
+    const int on = osk_quest_is_running(qs, q);
+    const OskStageSetter *set[1];
+    if (osk_setters_find(q, on ? OSK_SETTER_END : OSK_SETTER_START, set, 1)) return 1;
+    for (u32 k = 0; sg && k < r->stages.count; k++)
+        if ((!on || (s32)sg[k].index > osk_quest_get_stage(qs, q)) && osk_setters_find(q, sg[k].index, set, 1) && !(set[0]->form == q && !strncmp(osk_setters_name(set[0]->func), "fragment_", 9))) return 1;
+    if (on) return 0;
+    const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.smnd;
+    const OskRecSmnd *rows = h ? (const OskRecSmnd *)((const u8 *)h + h->rows_offset) : NULL;
+    for (u32 i = 0; h && i < h->count; i++) {
+        const u32 *ql = rows[i].type == OSK_SM_QUEST ? osk_rec_list(h, rows[i].quests, 1) : NULL;
+        for (u32 k = 0; ql && k < rows[i].quests.count; k++) if (ql[k] == q) return 1;
+    }
+    return 0;
 }
 /* The Companions have two jobs each at a time, the one they offer and the one after that; each time the player comes to Whiterun
  * (after their third quest: to any place) the first goes and the next is drawn. He goes to Dawnstar and back, or in at Jorrvaskr's
@@ -503,6 +536,7 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
         g->how = OSK_SIDE_WAIT, g->hours = due + 0.05f, SP.waited_h += g->hours;
         return;
     }
+    if (!osk_quest_is_running(qs, q) && sp_arrival_of(qs, q, g)) return;
     if (replay_interact_pick(qs, q, st) || (osk_quest_is_running(qs, q) && bot_related_pick(qs, q))) goto act;
     if (bot_plant(qs, q) || bot_wear(qs) || bot_fetch(qs, q, st)) { SP.ntalked = 0; if (!g->how) g->how = OSK_SIDE_DID; return; }
     if (bot_cast(qs, q)) { if (!g->how) g->how = OSK_SIDE_DID; return; }
@@ -511,7 +545,7 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
         stood = q, g->how = OSK_SIDE_WAIT, g->secs = 700.f;
         return;
     }
-    if (osk_quest_is_running(qs, q) ? bot_explore(qs, q) : sp_arrival(qs, q, g)) {
+    if (osk_quest_is_running(qs, q) ? bot_explore(qs, q) : 0) {
         if (g->how) return;
         goto act;
     }
@@ -519,6 +553,10 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
         OSK_LOGI("side: no way on in %s: back to %s", osk_quest_edid(qs, SP.wq), osk_quest_edid(qs, SP.tq));
         SP.wq = SP.tq, SP.wst = SP.st, sp_new_stage();
         g->how = OSK_SIDE_DID;
+        return;
+    }
+    if (!sp_reachable(qs, q)) { /* (cut from the game: Trius' Trinket has six stages and nothing that sets them) */
+        OSK_LOGI("side: CUT %s stage %d: nothing in the game's data %s", osk_quest_edid(qs, q), osk_quest_get_stage(qs, q), osk_quest_is_running(qs, q) ? "sets another stage of it" : "starts it");
         return;
     }
     if (SP.waits < 6) { /* people move with their day: six hours on, every second time asleep */
@@ -579,7 +617,17 @@ static u32 sp_targets(OskQuestSys *qs, u32 q, OskQuestTarget *t, u32 cap) {
         if (!t[i].door && t[i].alias_ref && t[i].in_player_space && osk_rec_find(qs->t.door, t[i].alias_ref)) t[i].door = t[i].alias_ref;
     return n;
 }
-static const OskSideBrain k_brain = {sp_quest, sp_done, sp_targets, osk_q_route_avoid, sp_around, sp_busy, sp_next, sp_choice, sp_said, sp_result, sp_craft_at};
+static u32 sp_progress(OskQuestSys *qs, u32 q) {
+    static u32 of, was;
+    const OskRecQust *r = &qs->qrows[osk_q_index(qs, q)];
+    u32 h = 2166136261u;
+    for (u32 i = 0; i < r->stages.count; i++) h = (h ^ (qs->stage_done[(r->stages.first + i) >> 3] >> ((r->stages.first + i) & 7) & 1)) * 16777619u;
+    for (u32 i = 0; i < r->objectives.count; i++) h = (h ^ qs->obj_state[r->objectives.first + i]) * 16777619u;
+    if (of == q && was != h) sp_new_stage(); /* (what he tried in vain may work now) */
+    of = q;
+    return was = h;
+}
+static const OskSideBrain k_brain = {sp_quest, sp_done, sp_targets, osk_q_route_avoid, sp_around, sp_busy, sp_next, sp_choice, sp_said, sp_result, sp_progress, sp_craft_at};
 void side_player_init(const char *data) { /* after the app is up, for OSK_BOT=mq:... */
     OskQuestSys *qs = osk_quest_app_sys();
     const char *b = getenv("OSK_BOT");

@@ -31,6 +31,7 @@ typedef struct OskSideBrain {
     int (*choice)(OskQuestSys *qs, u32 quest, const OskDialogueView *v);      /* the topic to pick, -1 none */
     void (*said)(OskQuestSys *qs, const OskDialogueView *v, u32 pick);        /* it was picked */
     void (*result)(OskQuestSys *qs, const OskSideGoal *g, int ok);            /* how it went; TALK: 1 he had something to say */
+    u32 (*progress)(OskQuestSys *qs, u32 quest);                              /* changes with every stage done and objective shown */
     int (*craft)(u32 furniture, u32 item);                                    /* through the menu of the bench he used */
 } OskSideBrain;
 extern const OskSideBrain *osk_side_brain;

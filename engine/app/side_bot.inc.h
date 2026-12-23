@@ -244,6 +244,13 @@ static void side_frame(OskQuestSys *qs, f32 dt) {
         SIDE.quest = q, SIDE.sig = st, SIDE.idle_t = SIDE.busy_t = 0.f;
         MQ.since = 0.f, SIDE.nseen = 0;
     }
+    static u32 prog;
+    static f32 prog_t;
+    if ((prog_t += dt) > 1.f) { /* a stage behind the one it is at, another objective: a step on (Forbidden Legend, three barrows at one stage) */
+        const u32 now = q ? osk_side_brain->progress(qs, q) : 0;
+        if (now != prog) prog = now, MQ.since = 0.f, SIDE.nseen = 0;
+        prog_t = 0.f;
+    }
     { /* a room of the dungeon he had not come to yet is a step on too (Mzulft's three take him half an hour) */
         const u32 here = DR.interior ? DR.interior_cell : DR.cur_world;
         u32 i = 0;
