@@ -230,6 +230,7 @@ typedef struct AiAnimReg {
     u32 str;                /* event name as registered (for the OnAnimationEvent argument), index in anim_names */
     f32 left;               /* > 0: delivery countdown armed */
     f32 age;
+    u8 plays;               /* a thing that was told to play just before */
 } AiAnimReg;
 
 /* T-QSPIKE: a condition alias search that can stop at a deadline and continue later (osk_q2_fill_alias_step) */
@@ -521,6 +522,8 @@ struct OskQuestSys {
     struct { u32 slot; u16 qi, pad; } qnpk[OSK_Q_QNPK];
     u32 nqnpk;
     AiAnimReg anim[OSK_Q_ANIM_REGS];
+    struct { f32 at; u32 ref; } played[16]; /* things told to play lately */
+    u32 nplayed;
     AiLoad load[OSK_Q_LOAD_MAX];
     u32 nload;
     u8 load_backlog;        /* load transitions left over in this pass (rate limit): another pass follows */

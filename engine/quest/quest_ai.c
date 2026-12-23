@@ -4308,8 +4308,8 @@ static void anim_update(OskQuestSys *qs, f32 dt) {
         g->age += dt;
         if (anim_of_fight(qs->anim_names[i])) { if (g->left > 0.f && (g->left -= dt) <= 0.f) g->left = 0.f; continue; } /* no one plays it */
         if (g->sender == OSK_PLAYER_REF && qs->player_plays) continue; /* he plays the clip: its events come */
-        /* (a person's only: a thing says what happens to it when it does, or a mill is sabotaged six seconds after it loads) */
-        if (g->left <= 0.f && g->age >= ANIM_FALLBACK && g->age - dt < ANIM_FALLBACK && is_actor(qs, g->sender)) g->left = 0.01f;
+        /* (a thing's only when it was told to play, or a mill is sabotaged six seconds after it loads) */
+        if (g->left <= 0.f && g->age >= ANIM_FALLBACK && g->age - dt < ANIM_FALLBACK && (is_actor(qs, g->sender) || g->plays)) g->left = 0.01f;
         if (g->left <= 0.f) continue;
         g->left -= dt;
         if (g->left > 0.f) continue;
@@ -4345,6 +4345,31 @@ u32 osk_quest_anim_event(OskQuestSys *qs, u32 sender, const char *name) {
 void osk_q_ai_anim_sent(OskQuestSys *qs, u32 sender) {
     for (u32 i = 0; i < OSK_Q_ANIM_REGS; i++)
         if (qs->anim[i].name && qs->anim[i].sender == sender && qs->anim[i].left <= 0.f) qs->anim[i].left = ANIM_DELAY;
+}
+/* A thing is told to play: only what the script names comes of it, or the one thing that is listened for. (All four of a
+ * sawmill's came of its saw starting, the one that it is broken among them.) Whoever asks to hear of it just after is served too
+ * (the words the Greybeards leave on the floor begin to play, then ask for their end). */
+#define ANIM_PLAYS_S 30.f
+static int thing_plays(const OskQuestSys *qs, u32 ref) {
+    for (u32 i = 0; i < 16; i++)
+        if (qs->played[i].ref == ref && qs->fx_clock - qs->played[i].at < ANIM_PLAYS_S) return 1;
+    return 0;
+}
+static void thing_played(OskQuestSys *qs, u32 ref, const char *event) {
+    u32 names = 0, first = OSK_Q_ANIM_REGS;
+    qs->played[qs->nplayed].ref = ref;
+    qs->played[qs->nplayed].at = qs->fx_clock;
+    qs->nplayed = (qs->nplayed + 1u) % 16u;
+    for (u32 i = 0; i < OSK_Q_ANIM_REGS; i++) {
+        if (!qs->anim[i].name || qs->anim[i].sender != ref) continue;
+        if (first == OSK_Q_ANIM_REGS) first = i, names = 1;
+        else if (osk_rec_edid_hash(qs->anim_names[i]) != osk_rec_edid_hash(qs->anim_names[first])) names++;
+    }
+    for (u32 i = first; i < OSK_Q_ANIM_REGS; i++) {
+        AiAnimReg *g = &qs->anim[i];
+        if (!g->name || g->sender != ref || g->left > 0.f) continue;
+        if (event && event[0] ? osk_rec_edid_hash(qs->anim_names[i]) == osk_rec_edid_hash(event) : names == 1u) g->left = ANIM_DELAY;
+    }
 }
 
 /* ---------------------------------------------------------------- update */
@@ -7254,6 +7279,7 @@ static int n_register_anim(OskScriptCall *c, void *u) {
     g->name = id != OSK_SCR_NONE ? id : 1u;
     g->left = 0.f;
     g->age = 0.f;
+    g->plays = !is_actor(qs, sender) && thing_plays(qs, sender);
     strncpy(qs->anim_names[slot], name, sizeof qs->anim_names[slot] - 1);
     qs->anim_names[slot][sizeof qs->anim_names[slot] - 1] = 0;
     qs->ai_st.anim_regs++;
@@ -7401,7 +7427,8 @@ static int n_play_anim(OskScriptCall *c, void *u) { /* PlayIdle / PlayAnimation(
     const char *name = c->argc ? osk_script_string_get(c->vm, c->args[0]) : "";
     const char *event = c->argc > 1 && c->args[1].type == OSK_SCR_T_STRING ? osk_script_string_get(c->vm, c->args[1]) : NULL;
     if (c->argc) anim_swing(qs, self, name);
-    osk_q_ai_anim_sent(qs, self);
+    if (is_actor(qs, self)) osk_q_ai_anim_sent(qs, self);
+    else thing_played(qs, self, event);
     qs->anim_s = name[0] ? osk_q_prop_anim(qs, self, name, event) : 0.f;
     c->ret = osk_script_bool(1);
     return OSK_SCRIPT_DONE;

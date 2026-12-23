@@ -117,7 +117,7 @@ CUT = {  # (what the game itself can tell, that nothing starts a quest, the test
     "FreeformFalkreathQuest01": "the dialogue that starts it asks for IsInFriendStatewithPlayer >= 75, which never comes about",
 }
 
-ENDS_AT = {"CWFinale": 400, "C06PostQuest": 200}  # over, though the quest itself runs on
+ENDS_AT = {"CWFinale": 400, "C06PostQuest": 200, "MG03_dunFellglowKeepQST": 255, "WIGamesTag": 255}  # over, though the quest itself runs on
 
 NO_END = set()  # quests that no stage completes: they just stop
 
@@ -203,6 +203,8 @@ def parse(log, line):
         if m:
             un.add(m[1])
     for n, x in R.items():
+        if n in ENDS_AT and max(x["stages"], default=-1) >= ENDS_AT[n]:
+            x["state"], x["why"] = "finished", ""
         if not x["state"] and not x["why"] and x["stages"]:
             x["why"] = f"the run's time was up at stage {x['stages'][-1]}"
     return R, err, un
@@ -243,7 +245,7 @@ def main():
     if not o.table:
         want = [w for w in o.only.split(",") if w]
         todo = []
-        again = lambda q: q not in res or o.stuck and res[q]["state"] != "finished" or o.helped and good(res[q]) == 2 or o.nudged and res[q].get("nudged", 0) > 0
+        again = lambda q: q not in res or o.stuck and res[q]["state"] != "finished" and q not in CUT or o.helped and good(res[q]) == 2 or o.nudged and res[q].get("nudged", 0) > 0
         for n, (_, l) in LINES.items():
             if n in want or not want and not o.single and any(HOME[q] == n and again(q) for q in l.split()):
                 todo.append((n, l.split()))

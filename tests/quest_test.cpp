@@ -88,7 +88,7 @@ static std::vector<Obj> make_scripts() {
                                   native_fn("RegisterForAnimationEvent", "Bool", {{"ObjectReference", "akSender"}, {"String", "asEventName"}})}));
     v.push_back(base("Keyword", "Form", {}));
     v.push_back(base("ObjectReference", "Form",
-                     {native_fn("Disable", "None", {{"Bool", "abFadeOut"}}), native_fn("Enable", "None", {{"Bool", "abFadeIn"}}), native_fn("IsDisabled", "Bool", {}),
+                     {native_fn("PlayAnimation", "Bool", {{"String", "asAnimation"}}), native_fn("Disable", "None", {{"Bool", "abFadeOut"}}), native_fn("Enable", "None", {{"Bool", "abFadeIn"}}), native_fn("IsDisabled", "Bool", {}),
                       native_fn("GetLinkedRef", "ObjectReference", {{"Keyword", "apKeyword"}}),
                       native_fn("Activate", "Bool", {{"ObjectReference", "akActivator"}, {"Bool", "abDefault"}}),
                       native_fn("Is3DLoaded", "Bool", {})}));
@@ -232,7 +232,7 @@ static std::vector<Obj> make_scripts() {
         Obj t;
         t.name = "T8Fn";
         t.parent = "ObjectReference";
-        t.vars = {{"Bool", "child", B(false)}};
+        t.vars = {{"Bool", "child", B(false)}, {"Int", "heard", N(0)}};
         State ts;
         Fn c;
         c.name = "Child";
@@ -245,6 +245,19 @@ static std::vector<Obj> make_scripts() {
         k.locals = {{"None", "::NoneVar"}};
         k.code = {call(CALLMETHOD, {I("AddPerk"), I("a"), I("::NoneVar")}, {I("p")})};
         ts.fns.push_back(k);
+        Fn l;
+        l.name = "Listen";
+        l.params = {{"String", "n"}};
+        l.locals = {{"Bool", "::b"}};
+        l.code = {call(CALLMETHOD, {I("RegisterForAnimationEvent"), I("self"), I("::b")}, {I("self"), I("n")})};
+        ts.fns.push_back(l);
+        Fn pl;
+        pl.name = "Plays";
+        pl.params = {{"String", "n"}};
+        pl.locals = {{"Bool", "::b"}};
+        pl.code = {call(CALLMETHOD, {I("PlayAnimation"), I("self"), I("::b")}, {I("n")})};
+        ts.fns.push_back(pl);
+        ts.fns.push_back(count("OnAnimationEvent", {{"ObjectReference", "a"}, {"String", "n"}}, "heard"));
         t.states.push_back(ts);
         v.push_back(t);
     }
@@ -1350,6 +1363,27 @@ static void test_q8(Env &e) {
     osk_script_call(e.vm, fn, osk_script_name(e.vm, "Perk"), a, 2);
     run(e);
     CHECK(osk_q_has_perk(qs, ACHR_BOSS, T8PERK) && !osk_q_has_perk(qs, OSK_PLAYER_REF, T8PERK));
+    // what a thing's script listens for comes when it was told to play, also just before; never by itself (a mill that nobody
+    // touched was sabotaged), nor all of it when one thing plays
+    {
+        const auto say = [&](const char *f, const char *n) {
+            OskScriptValue v = osk_script_string(e.vm, n);
+            osk_script_call(e.vm, fn, osk_script_name(e.vm, f), &v, 1);
+            run(e, 2);
+        };
+        say("Listen", "Broken");
+        run(e, 60 * 8);
+        CHECK(t8(e, T8FN, 0, "heard") == 0);
+        say("Plays", "Saws");
+        run(e, 60 * 8);
+        CHECK(t8(e, T8FN, 0, "heard") == 1);
+        say("Listen", "Done"); // (it plays already)
+        run(e, 60 * 8);
+        CHECK(t8(e, T8FN, 0, "heard") == 2);
+        say("Plays", "Saws");
+        run(e, 60 * 8);
+        CHECK(t8(e, T8FN, 0, "heard") == 2);
+    }
     // a race's keywords (RAKW: one race, one keyword)
     OskRecList one{0, 1};
     std::vector<u8> rk = oskr_table<OskRecList>(OSK_FOURCC('R', 'A', 'K', 'W'), {{0x8001, one}});
