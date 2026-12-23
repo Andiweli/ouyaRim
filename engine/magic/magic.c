@@ -334,6 +334,8 @@ static u32 magic_rand(OskMagic *m) {
     return x;
 }
 
+#define CLOAK_FOOT 21.3333333f /* 0x10c8e58 */
+#define CLOAK_EVERY 0.5f      /* 0x1270d84 */
 static void emit_special(OskMagic *m, u32 id, OskMagicSpecialKind kind, u32 spell, u32 mgef, u32 assoc,
                          u8 archetype, u8 active, u8 dual, f32 mag, f32 dur, f32 area, const f32 pos[3]) {
     if (!m->hooks.special) return;
@@ -1289,9 +1291,9 @@ static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, 
             OskMagicActive *a = start_active(m, s, e, caster_id, id, OSK_MAGIC_ACT_CLOAK, -1, mag, NULL);
             a->av = OSK_AV_HEALTH;
             a->resist_av = e->resist_av;
-            a->rate = e->magnitude > 0.f ? mag : 8.f * kmag;
-            a->area = e->area > 0 ? (f32)e->area * 24.f : 256.f;
-            a->remaining = (e->duration > 0.f ? e->duration : 60.f) * durk;
+            a->rate = 0.f, a->second_w = 0.f; /* (second_w: until it reaches out next) */
+            a->area = mag * CLOAK_FOOT;       /* its magnitude is its reach in feet (0x65a6b0) */
+            a->remaining = s->cast_type == OSK_CAST_CONSTANT ? 1e9f : (e->duration > 0.f ? e->duration : 60.f) * durk;
             a->hostile = 1;
             applied++;
             break;
@@ -2572,31 +2574,23 @@ static void update_active(OskMagic *m, const OskMagicFrameIn *in) {
             const f32 *at = a->target == 0 ? in->caster_pos : NULL;
             for (u32 ci = 0; !at && ci < m->cap_n; ci++)
                 if (m->cap_ids[ci] == a->target) at = m->caps[ci].feet;
-            if (at && a->rate > 0.f && dt > 0.f) {
-                emit_special(m, a->target, OSK_MSPEC_CLOAK_TICK, a->spell, a->mgef, a->assoc, a->archetype, 1, 0,
-                             a->rate, dt, a->area, at);
+            /* Every half second its own spell (MGEF associated item) reaches everybody around: 0x65a950, 0x65a6b0. Whoever
+             * runs the module casts it (CLOAK_TICK), after this loop: it may start effects. */
+            if (at && dt > 0.f && (a->second_w -= dt) <= 0.f) {
+                a->second_w = CLOAK_EVERY;
                 const f32 r2 = a->area * a->area;
                 for (u32 ci = 0, nt = tgt_n(m); ci < nt; ci++) {
                     u32 cid;
                     const OskCombatCapsule *cc = tgt_at(m, a->target, ci, &cid);
                     if (!cc) continue;
-                    const f32 dx = cc->feet[0] - at[0];
-                    const f32 dy = cc->feet[1] - at[1];
-                    const f32 dz = cc->feet[2] - at[2];
-                    if (dx * dx + dy * dy + dz * dz > r2) continue;
+                    const f32 dx = cc->feet[0] - at[0], dy = cc->feet[1] - at[1], dz = cc->feet[2] - at[2];
                     OskMagicTargetInfo cti;
                     memset(&cti, 0, sizeof cti);
-                    if (!m->hooks.target || !m->hooks.target(m->hooks.user, cid, &cti) || !cti.av || cti.dead)
+                    if (dx * dx + dy * dy + dz * dz > r2 || !m->hooks.target || !m->hooks.target(m->hooks.user, cid, &cti) || !cti.av || cti.dead)
                         continue;
-                    f32 mult = osk_magic_resist_mult(cti.resist, a->resist_av, &m->gmst);
-                    f32 amt = a->rate * dt * mult;
-                    OskMagicHitEvent cev;
-                    memset(&cev, 0, sizeof cev);
-                    cev.spell = a->spell, cev.mgef = a->mgef, cev.hostile = 1, cev.archetype = OSK_MGEF_ARCH_CLOAK;
-                    cev.caster = a->target;
-                    cev.damage = hurt(&cti, cid, OSK_AV_HEALTH, amt, &cev.killed);
-                    m->st.damage_dealt += amt;
-                    if (m->hooks.hit && (cev.damage > 0.f || cev.killed)) m->hooks.hit(m->hooks.user, cid, &cev);
+                    m->event_caster = a->target;
+                    emit_special(m, cid, OSK_MSPEC_CLOAK_TICK, a->spell, a->mgef, a->assoc, a->archetype, 1, 0, CLOAK_EVERY, CLOAK_EVERY, a->area,
+                                 cc->feet);
                 }
             }
             if (a->remaining > 0.f) n++;

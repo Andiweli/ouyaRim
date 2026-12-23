@@ -540,10 +540,38 @@ static void script_effect(u32 id, const OskMagicSpecialEvent *e) {
     }
 }
 
+/* Whom the cloaks up now reach (Flame Cloak, an atronach's heat): the cloak's own spell is cast on them after the module's
+ * update. `last`: a contact that goes on is no new one to the spell's scripts. */
+static struct { u32 caster, spell, target; f32 share, last, pos[3]; u8 due; } s_cloak[24];
+static void cloak_reaches(u32 id, const OskMagicSpecialEvent *e) {
+    u32 at = 0;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(s_cloak); i++) {
+        if (s_cloak[i].caster == e->caster && s_cloak[i].spell == e->assoc && s_cloak[i].target == id) { at = i; break; }
+        if (s_cloak[i].last > s_cloak[at].last) at = i; /* the one longest out of reach */
+    }
+    if (s_cloak[at].caster != e->caster || s_cloak[at].spell != e->assoc || s_cloak[at].target != id)
+        s_cloak[at].caster = e->caster, s_cloak[at].spell = e->assoc, s_cloak[at].target = id, s_cloak[at].last = 1e6f;
+    s_cloak[at].share = e->magnitude, s_cloak[at].due = 1;
+    memcpy(s_cloak[at].pos, e->pos, sizeof e->pos);
+}
+static void cloaks_frame(f32 dt) {
+    static OskMagicSpell s;
+    const f32 dir[3] = {0.f, 1.f, 0.f};
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(s_cloak); i++) {
+        if (s_cloak[i].last < 1e6f) s_cloak[i].last += dt;
+        if (!s_cloak[i].due) continue;
+        s_cloak[i].due = 0;
+        if (s_cloak[i].spell && (s.form_id == s_cloak[i].spell || osk_magic_load_spell(&M.data, s_cloak[i].spell, &s)))
+            osk_magic_apply_spell_from(&M.m, &s, s_cloak[i].caster, s_cloak[i].target, s_cloak[i].share, s_cloak[i].pos, dir, s_cloak[i].last > 1.f);
+        s_cloak[i].last = 0.f;
+    }
+}
+
 static void h_special(void *user, u32 id, const OskMagicSpecialEvent *e) {
     (void)user;
     if (!e) return;
     switch (e->kind) {
+    case OSK_MSPEC_CLOAK_TICK: cloak_reaches(id, e); break;
     case OSK_MSPEC_SCRIPT: script_effect(id, e); break;
     case OSK_MSPEC_SUMMON:
         OSK_LOGI("magic: summon of %08x by spell %08x %s (%.0f s)", (unsigned)e->assoc, (unsigned)e->spell, e->active ? "begins" : "ends",
@@ -2924,6 +2952,7 @@ void app_magic_pre_body(const AppMagicFrame *f) {
     npc_magic_frame(in.dt);
     staff_charge_frame(0);
     osk_magic_update(&M.m, &in);
+    cloaks_frame(in.dt);
     staff_charge_frame(1);
     body_hands();
     OSK_ZONE_END();
