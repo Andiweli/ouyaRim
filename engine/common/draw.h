@@ -149,6 +149,14 @@ typedef struct OskDrawList {
     u8 shadow_dynamic_near;      /* 1 = moving cart/vehicle near camera -> 0-lag same-frame shadow update */
     u8 shadow_has_static;        /* 1 = shadow_casters[0..shadow_static_count) holds fresh static casters this frame */
 } OskDrawList;
+/* What of somebody is asked for: the body, the weapon in the right hand, the one in the left, whatever else he has on him. */
+enum { OSK_LAYER_BODY = 0, OSK_LAYER_WEAPON, OSK_LAYER_OFFHAND, OSK_LAYER_GEAR, OSK_LAYER_KINDS };
+/* A look goes over what this item draws. */
+static inline void osk_membrane_push(OskDrawList *l, const OskDrawItem *it, const OskMembrane *look, int first_person) {
+    if (!l->membranes || l->membrane_count >= l->membrane_capacity) return;
+    OskMembraneItem *m = &l->membranes[l->membrane_count++];
+    m->item = *it, m->look = look, m->first_person = first_person != 0;
+}
 
 #ifdef OSK_MANY_LIGHTS
 #define OSK_VIEW_LIGHTS 32    /* test build, see gfx_lightset.h */

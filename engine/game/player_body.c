@@ -1,5 +1,7 @@
 /* Player body: see player_body.h (Agent G1). */
 #include "game/player_body.h"
+
+#include <osk/records_parity.h>
 #include "game/bow_rig.h"
 #include "game/player_combat.h"
 #include "game/tails.h"
@@ -2234,6 +2236,13 @@ void osk_body_set_actor_fade(f32 visibility) {
     B.actor_fade = visibility < 0.f ? 0.f : visibility > 1.f ? 1.f : visibility;
 }
 
+static const OskMembrane *s_layer[OSK_LAYER_KINDS][4];
+static u32 s_layers[OSK_LAYER_KINDS], s_kind; /* s_kind: what is being drawn */
+void osk_body_set_layers(int kind, const OskMembrane *const *look, u32 n) {
+    s_layers[kind] = n < 4 ? n : 4;
+    for (u32 i = 0; i < s_layers[kind]; i++) s_layer[kind][i] = look[i];
+}
+
 static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, const f32 *w, const f32 *bones) {
     if (out->count >= out->capacity) return 0;
     OskDrawItem *it = &out->items[out->count++];
@@ -2262,6 +2271,8 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, co
     it->lod = 0;
     it->world = w;
     it->bones = bones;
+    for (u32 k = 0; k < s_layers[s_kind] && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST); k++)
+        if (!(s_layer[s_kind][k]->flags & OSK_EFSH_F_SKIN_ONLY) || sub->shader == OSK_SHADER_SKIN) osk_membrane_push(out, it, s_layer[s_kind][k], B.first_person);
     return 1;
 }
 
@@ -2362,6 +2373,7 @@ u32 osk_body_build_draws(const OskFrameView *v, OskDrawList *out) {
     f32 *w = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
     if (!w) return 0;
     memcpy(w, r->world, sizeof r->world);
+    s_kind = OSK_LAYER_BODY;
     for (u32 m = 0; m < r->skin_count; m++) {
         BSkin *s = &r->skin[m];
         if (!s->pal) continue;
@@ -2375,6 +2387,7 @@ u32 osk_body_build_draws(const OskFrameView *v, OskDrawList *out) {
             if (emit(out, g, &subs[k], w, (const f32 *)s->pal[s->subs[sm].palette_first])) B.st.draws++;
         }
     }
+    s_kind = OSK_LAYER_GEAR;
     const int bow = B.stance == OSK_STANCE_BOW && !BH.magic[0] && !BH.magic[1];
     const int drawn_or_eq = B.weapon_drawn || B.action == OSK_BODY_ACT_EQUIP || B.action == OSK_BODY_ACT_UNEQUIP;
     /* In the hand from the clip's weaponDraw to its weaponSheathe (weapon_drawn), else where it hangs (out of the first person's
@@ -2382,12 +2395,16 @@ u32 osk_body_build_draws(const OskFrameView *v, OskDrawList *out) {
     const int wb = B.weapon_drawn ? (bow ? r->shield_bone : r->weapon_bone) : fp || BH.staff[1] ? -1 : r->sheath_bone;
     const u32 scb = B.weapon_drawn ? B.weapon.scb : 0; /* issue 4: the blade leaves its scabbard on the hip / back */
     const u8 blood = B.wblood_on ? osk_weapon_blood_alpha(B.wblood_t) : 0; /* issue #4 */
+    s_kind = OSK_LAYER_WEAPON;
     if (wb >= 0 && !(B.weapon_drawn && BH.magic[1] && !BH.staff[1]) && !(bow && B.weapon_drawn && emit_bow(out, &B.weapon, w, r->model[wb])))
         emit_static(out, &B.weapon, w, r->model[wb], 0, scb, blood); /* M1: spell in hand */
+    s_kind = OSK_LAYER_GEAR;
     if (wb >= 0 && B.weapon_drawn && (!BH.magic[1] || BH.staff[1])) emit_art(out, &B.weapon_art, w, r->model[wb]);
     if (B.weapon_drawn && r->shield_bone >= 0 && (!BH.magic[0] || BH.staff[0])) emit_art(out, &B.offhand_art, w, r->model[r->shield_bone]);
     if (scb && !fp && r->sheath_bone >= 0) emit_static(out, &B.weapon, w, r->model[r->sheath_bone], 0, ~scb, 0);
+    s_kind = OSK_LAYER_OFFHAND;
     if (B.weapon_drawn && r->shield_bone >= 0 && !(BH.magic[0] && !BH.staff[0])) emit_static(out, &B.offhand, w, r->model[r->shield_bone], 0, B.offhand.scb, 0);
+    s_kind = OSK_LAYER_GEAR;
     if (r->shield_bone >= 0 && (drawn_or_eq || !fp) && !BH.magic[0]) emit_static(out, &B.shield, w, r->model[r->shield_bone], 0, 0, 0);
     const int nocked = bow && B.weapon_drawn && r->weapon_bone >= 0 && /* arrowAttach to arrowRelease */
         (B.action == OSK_BODY_ACT_BOW_HOLD || (B.action == OSK_BODY_ACT_BOW_DRAW && B.action_t >= OSK_BOW_ARROW_S) ||

@@ -738,7 +738,7 @@ class Converter:
               "effects/impacteffects/bloodsprayimpact01.nif", "effects/impacteffects/bloodsprayalduinimpact.nif",
               "effects/impacteffects/bloodspraylargeimpact01.nif", "effects/bloodspraydecap01.nif"]
         self.run(self.t("osk-particles"), "--data", D, "--out", self.o("particles.osk.tmp"), "--magic-art",
-                 S + "/magic_models.txt", "--placed", S + "/placed_models.txt", S + "/placed.osk", *[a for m in fx for a in ("--mesh", m)])
+                 S + "/magic_models.txt", "--shader-textures", S + "/shader_tex.txt", "--placed", S + "/placed_models.txt", S + "/placed.osk", *[a for m in fx for a in ("--mesh", m)])
         self.publish("particles.osk")
         if not os.path.isfile(self.o("particles_textures_needed.txt")):
             self.echo("osk-particles wrote no texture list")
@@ -760,8 +760,10 @@ class Converter:
         # what a spell holds in the hand, with all its states (osk/castart.h)
         self.run(self.t("osk-castart"), "--data", D, "--list", S + "/magic_models.txt", "--out", M + "/castart.osk")
         merge_paks(self.o("magicfx.osk.tmp"), [M + "/magicfx.osk", S + "/placed.osk", M + "/castart.osk"])
+        # ... and of what spells and enchantments lay over bodies and weapons (EFSH)
+        self.write_lines(M + "/tex_all.txt", sorted(set(self.read_lines(M + "/textures_referenced.txt")) | set(self.read_lines(S + "/shader_tex.txt"))))
         with open(M + "/tex_new.raw", "wb") as f:
-            self.run(sys.executable, "-I", "-X", "utf8", ROOT + "/scripts/pak_missing.py", M + "/textures_referenced.txt",
+            self.run(sys.executable, "-I", "-X", "utf8", ROOT + "/scripts/pak_missing.py", M + "/tex_all.txt",
                      self.o("textures.osk"), self.o("particles_tex.osk"), stdout=f)
         self.write_lines(M + "/tex_new.txt", self.read_lines(M + "/tex_new.raw"))  # LF ends (Windows prints CRLF)
         self.run(self.t("osk-tex"), "--outdir", M, "--data", D, "--list", M + "/tex_new.txt", "--out",

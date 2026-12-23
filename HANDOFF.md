@@ -1744,4 +1744,7 @@ alpha, so strong blue came out grey. At a word wall's contrast part of that cont
 - docs/magic/README.md, "Casting art". Data: meshes format 8, effects 8 (`convert_all.py` redoes both).
 - The squares in the healing spell were overlapping flat pieces of its ribbons and light cards tilted at the camera: both gone.
 - `OskDrawList.membranes` + shaders `membrane_*`: the layer an effect shader (EFSH) draws over a body, by the formula of the game's
-  own programs. The renderer has it; engine/fx/body_fx.h fills it.
+  own programs. engine/fx/body_fx.h is its timing (alpha, pulse, colours), engine/app/app_worn.inc.h who wears which: magic hits, scripts'
+  EffectShader.Play (actors only), abilities, and the enchantment of a weapon in the hand (player, people). Drawn 0.2 % nearer.
+- Not done: an effect shader's particles and holes (disintegrating bodies), shaders on objects, armour enchantments, see-through ghosts
+  (still dithered with the shader's colour). Compare: `~/.opensk/original/out/worn1`, `worn2`; Vita `*_worn1`, `*_worn2`.

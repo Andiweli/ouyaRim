@@ -888,6 +888,16 @@ u32 osk_quest_effect_shaders(const OskQuestSys *qs, u32 ref, u32 *efsh, f32 *lef
     }
     return n;
 }
+u32 osk_quest_shaders(const OskQuestSys *qs, u32 *ref, u32 *efsh, u32 cap) {
+    u32 n = 0;
+    for (u32 i = 0; i < qs->kv_cap && n < cap; i++) {
+        if (qs->kv[i].kind != KV_SHADER) continue;
+        const f32 end = bits_f(qs->kv[i].val);
+        if (end >= 0.f && end <= qs->fx_clock) continue;
+        ref[n] = qs->kv[i].a, efsh[n++] = qs->kv[i].b;
+    }
+    return n;
+}
 u32 osk_quest_dependent_refs(const OskQuestSys *qs, u32 ref, u32 *out, u32 cap) {
     u32 n = 0;
     for (u32 i = 0; ref && i < qs->kv_cap && n < cap; i++) {

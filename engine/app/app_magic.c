@@ -2899,6 +2899,7 @@ static void item_charge_frame(int after, f32 dt) {
         c->staff_cost = osk_ench_charge_drain(c->spell->base_cost > 0.f ? c->spell->base_cost : cost, skill, fort);
     }
 }
+u32 app_magic_enchant_shader(u32 ench) { return M.ok ? osk_magic_ench_shader(&M.data, ench) : 0; }
 u64 app_magic_enchant_art(u32 ench) { return M.ok ? osk_magic_ench_art(&M.data, ench) : 0; }
 int app_magic_hand_spell(int hand) { return M.ok && hand >= 0 && hand < OSK_MAGIC_HANDS && M.equipped[hand] >= 0; }
 int app_magic_set_item(int hand, u32 item, u32 ench) {

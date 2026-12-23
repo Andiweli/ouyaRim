@@ -27,7 +27,7 @@ void main(float4 aPos, float3 aNormal, float2 aUV,
     float3 n = osk_world_dir(aNormal, uModel);
 #endif
     float4 cpos = osk_clip(wp);
-    oPos = cpos;
+    oPos = osk_clip(wp * 0.998); /* a little nearer, on the same pixel: the body's own program rounds otherwise */
     float4 e1 = uMat[OSK_M_EXTRA1];
     vUV = float4(aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw, aUV * uMat[OSK_M_EXTRA0].xy + uMat[OSK_M_EXTRA0].zw);
     vUV.y += wp.z * e1.x + e1.y;

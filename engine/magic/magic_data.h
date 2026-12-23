@@ -24,6 +24,7 @@ int osk_magic_load_ench(OskMagicData *d, u32 form, OskMagicSpell *out);
 int osk_magic_load_scroll(OskMagicData *d, u32 form, OskMagicSpell *out);
 /* The model an enchantment puts on its weapon (MGEF enchant art: the blade of a bound sword is nothing else), 0 = none. */
 u64 osk_magic_ench_art(OskMagicData *d, u32 form);
+u32 osk_magic_ench_shader(OskMagicData *d, u32 form); /* the EFSH it lays over its weapon, 0 = none */
 /* SHOU `form`: names, word names, recovery and the three level spells. Returns 1 on success. */
 int osk_magic_load_shout(OskMagicData *d, u32 form, OskMagicShout *out);
 /* Resistances granted by ability spells (SPEL type 4, e.g. race abilities "Resist Frost 50%"): sums non-detrimental

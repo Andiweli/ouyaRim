@@ -65,6 +65,7 @@ int main(int argc, char **argv) {
     bool keep_event_fx = false;
     std::string menu_list; // only these models, for the menus (menu_particles.osk)
     std::vector<std::string> extra_meshes;
+    std::string shader_out; // --shader-textures LIST: the textures of every effect shader (EFSH), for osk-tex
     std::string magic_out; // --magic-art LIST: every magic effect's art models (issue #4), written to LIST for osk-mesh
     std::string placed_out, placed_pak; // --placed LIST PAK: what scripts place: its models, and the table of them (placed_models.h)
     std::set<std::string> magic_art; // ... the ones that came from it (many are meshes only: no warning)
@@ -78,12 +79,13 @@ int main(int argc, char **argv) {
         else if (a == "--menu" && i + 1 < argc) menu_list = argv[++i];
         else if (a == "--keep-event-fx") keep_event_fx = true;
         else if (a == "--magic-art" && i + 1 < argc) magic_out = argv[++i];
+        else if (a == "--shader-textures" && i + 1 < argc) shader_out = argv[++i];
         else if (a == "--placed" && i + 2 < argc) placed_out = argv[++i], placed_pak = argv[++i];
         else {
             std::fprintf(stderr,
                          "usage: osk-particles --data <Skyrim Data dir> [--out particles.osk] [--plugins a,b] [--mesh m.nif]...\n"
                          "                     [--only-meshes list.txt] [--keep-event-fx] [--menu list.txt]\n"
-                         "                     [--magic-art models_out.txt] [--placed models_out.txt table_out.osk]\n");
+                         "                     [--magic-art models_out.txt] [--shader-textures out.txt] [--placed models_out.txt table_out.osk]\n");
             return a == "-h" || a == "--help" ? 0 : 2;
         }
     }
@@ -332,6 +334,22 @@ int main(int argc, char **argv) {
         magic_art = art;
         std::fclose(f);
         std::printf("osk-particles: %zu magic effect models -> %s\n", art.size(), magic_out.c_str());
+    }
+    if (!shader_out.empty()) {
+        std::set<std::string> tex;
+        for (const auto &r : lo.records()) {
+            if (r.type != tag("EFSH") || lo.winner(r.form_id) != &r || r.deleted()) continue;
+            esm::RecordData d;
+            if (!lo.read(r, d)) continue;
+            for (const u32 sub : {tag("ICON"), tag("ICO2"), tag("NAM7"), tag("NAM8"), tag("NAM9")}) {
+                const std::string t = d.zstring(sub);
+                if (!t.empty()) tex.insert(esm::normalize_asset_path(t, "textures/"));
+            }
+        }
+        std::string list;
+        for (const std::string &t : tex) list += t + "\n";
+        write_text(shader_out, list);
+        std::printf("osk-particles: %zu textures of effect shaders -> %s\n", tex.size(), shader_out.c_str());
     }
     if (!placed_out.empty()) {
         const PlacedModels pm = placed_models(lo);

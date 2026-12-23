@@ -124,6 +124,8 @@ typedef struct OskBodyEquip {
 void osk_body_set_equipment(const OskBodyEquip *e);
 /* How many arrows are left, the one on the string included: the quiver shows no more than that. */
 void osk_body_set_arrows(u32 n);
+/* The effect shaders the player wears this frame (common/draw.h OskMembrane): `kind` = OSK_LAYER_*. */
+void osk_body_set_layers(int kind, const OskMembrane *const *look, u32 n);
 /* T-CHARGEN: `key` (a mesh registered with osk_res_mesh_from_memory, e.g. a morphed head) takes its skin palette and
  * bone binding from the pak mesh `src_key` it was built from. src_key 0 removes the alias. Up to 32 aliases. */
 void osk_body_alias_mesh(u64 key, u64 src_key);
