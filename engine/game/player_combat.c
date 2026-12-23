@@ -381,6 +381,7 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
     }
     /* underwater drowning damage */
     if (pl && pl->drown_damage > 0.f && !pc->dead) osk_av_damage(&pc->av, OSK_AV_HEALTH, pl->drown_damage, g);
+    if (pc->immortal && pc->av.cur[OSK_AV_HEALTH] < 1.f) pc->av.cur[OSK_AV_HEALTH] = 1.f;
     /* whatever took the last of the health (a blow, a fall, water, a spell, poison, a script): the player dies of it */
     if (!pc->dead && pc->av.base[OSK_AV_HEALTH] > 0.f && pc->av.cur[OSK_AV_HEALTH] <= 0.f) osk_pcombat_kill(pc);
     if (pc->dead) {
@@ -668,6 +669,7 @@ OskHitResult osk_pcombat_take_blow(OskPlayerCombat *pc, const OskHit *hit, const
     d.health_mult = osk_difficulty_taken; /* of what comes through: blocking costs no more stamina on Legendary */
     if (blow) h = *hit, osk_cperk_prepare_hit(blow, &h, &d, g), hit = &h;
     r = osk_combat_resolve(hit, &d, &pc->av, g);
+    if (pc->immortal && r.killed) r.killed = 0, pc->av.cur[OSK_AV_HEALTH] = 1.f;
     pc->hits_taken++;
     pc->combat_t = 0.f;
     if (r.killed) {
