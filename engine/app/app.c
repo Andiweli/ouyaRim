@@ -14531,6 +14531,7 @@ static void mq_frame(f32 dt) {
     const f32 patience = d < 700.f && fabsf(dz) > 150.f ? 60.f : 150.f;
     if (!far && !(MQ.best_t > patience && (d > 400.f || fabsf(dz) > 150.f)) && s_bot_lost_t < (side_on() && !osk_nav_locate(A.player.pos, NULL) ? 60.f : 30.f)) return; /* (in a pit whose floor opens after 20 s, TG09 30) */
 #undef MQ_HOLD
+    if (side_on() && !far && !go->door && SIDE.have && SIDE.at_t > 0.f && !SIDE.kill && SIDE.g.how != OSK_SIDE_LEAVE) return; /* (he is there, and walks round it) */
     s_bot_lost_t = 0.f;
     if (side_on() && !far && go->door && osk_side_brain->avoid(go->door)) { /* first by another way, if there is one */
         OSK_LOGI("side: door %08x: no getting to it (%.0f away, %.0f up): another way?", (unsigned)go->door, (double)d, (double)dz);

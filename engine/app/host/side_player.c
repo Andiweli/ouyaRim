@@ -460,7 +460,7 @@ static u32 sp_kill(OskQuestSys *qs, u32 q) {
         if (!tg[i].alias_ref || !bot_is_actor(qs, tg[i].alias_ref) || osk_quest_ref_dead(qs, tg[i].alias_ref) || osk_quest_ref_disabled(qs, tg[i].alias_ref)) continue;
         osk_quest_objective_text(qs, tg[i].quest, tg[i].objective, say, sizeof say);
         for (u32 k = 0; k < OSK_ARRAY_COUNT(kill); k++)
-            if ((!strncmp(say, kill[k], strlen(kill[k])) || osk_quest_actor_hostile(qs, tg[i].alias_ref)) && bot_cast_ok(tg[i].alias_ref ^ 0x4B1Cu, 2)) return tg[i].alias_ref;
+            if ((!strncmp(say, kill[k], strlen(kill[k])) || (osk_quest_actor_hostile(qs, tg[i].alias_ref) && !bot_spares(qs, tg[i].alias_ref) /* (Paratus, singed by the flames: he can't be killed and comes round) */)) && bot_cast_ok(tg[i].alias_ref ^ 0x4B1Cu, 2)) return tg[i].alias_ref;
     }
     /* "Clear out Moss Mother Cavern." and no marker: those of the quest who are against him */
     const OskRecQust *r = &qs->qrows[osk_q_index(qs, q)];
@@ -1051,6 +1051,18 @@ static u32 sp_targets(OskQuestSys *qs, u32 q, OskQuestTarget *t, u32 cap) {
         for (u32 k = 0; k < nwith; k++) met |= with[k] == r;
         if (!met && nwith < 8 && t[i].in_player_space && !t[i].door && osk_quest_ref_position(qs, OSK_PLAYER_REF, me, &mw, &mc) && bot_d2(t[i].pos, me) < 600.f) with[nwith++] = r, met = 1;
         for (u32 k = 0; k < n && met; k++) if (t[k].objective == t[i].objective && t[k].alias_ref != r) { memmove(&t[i], &t[i + 1], (--n - i) * sizeof *t), i--; break; }
+    }
+    /* A marker that hangs somewhere he can only look at (the crystal of Mzulft's Oculory, MG06 50): forty seconds near it
+     * without a step closer, and what is to be done there is found some other way. */
+    static struct { u32 ref, stage; f32 best, at; } hang;
+    for (u32 i = 0; i < n; i++) {
+        const u32 base = t[i].alias_ref ? osk_q_ref_base(qs, t[i].alias_ref) : 0;
+        if ((base != 0x3Bu && base != 0x34u) || !t[i].in_player_space || t[i].door || !osk_quest_ref_position(qs, OSK_PLAYER_REF, me, &mw, &mc)) continue;
+        const f32 d = sqrtf(bot_d2(t[i].pos, me));
+        if (d > 900.f || t[i].pos[2] - me[2] < 220.f || (n > 1 && hang.ref != t[i].alias_ref)) continue;
+        if (hang.ref != t[i].alias_ref || hang.stage != now) hang.ref = t[i].alias_ref, hang.stage = now, hang.best = 1e9f;
+        if (d < hang.best - 60.f) hang.best = d, hang.at = qs->fx_clock;
+        if (qs->fx_clock - hang.at > 40.f) { memmove(&t[i], &t[i + 1], (--n - i) * sizeof *t), i--; }
     }
     for (u32 i = 0; i < n; i++) sp_around(qs, &t[i]);
     for (u32 i = 0; i < n; i++)

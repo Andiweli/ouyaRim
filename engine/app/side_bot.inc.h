@@ -9,6 +9,7 @@ static struct {
     int have, hit, talked, said, used, ok, busy, over, barred, casts, more; /* over: 1 nothing left to try */
     OskSideGoal g;
     f32 t, at_t, hold_t, idle_t, busy_t, look_t, wait_t;
+    int turns;
     u32 seen[24], nseen; /* the places he came to since the last step */
     u32 space, waited, kill; /* kill: whom he is after; s_side_kill once he is close: from there it is a fight */
     s32 sig;
@@ -94,6 +95,36 @@ static int side_friend(u32 ref) {
 }
 static const OskCellRef *bot_drawn_ref(u32 form);
 static int side_thief(const OskSideGoal *g) { return g->how == OSK_SIDE_ROB || (g->how == OSK_SIDE_TAKE && g->item); }
+/* The way ended beside a thing and it is not to be seen from there (a pedestal behind a rock): he walks round it. The k-th
+ * nearest place about it with a floor, room to stand and a clear look at it. */
+static int side_round(u32 ref, const f32 to[3], u32 k) {
+    const OskCellRef *drawn = bot_drawn_ref(ref);
+    const f32 *mid = drawn ? drawn->sphere : to, up = osk_player_eye_height(&A.player);
+    struct { f32 yaw, d, score; } spot[48];
+    u32 n = 0;
+    for (int i = 0; i < 48; i++) {
+        const f32 a = (f32)(i % 16) * 0.3926991f, r = 65.f + 35.f * (f32)(i / 16), down[3] = {0.f, 0.f, -1.f}, high[3] = {0.f, 0.f, 1.f};
+        const f32 o[3] = {to[0] + sinf(a) * r, to[1] + cosf(a) * r, fmaxf(to[2], A.player.pos[2]) + 100.f};
+        OskRayHit h;
+        if (!osk_collision_raycast(A.col, o, down, 300.f, &h) || h.distance < 10.f || h.normal[2] < 0.6f || fabsf(h.point[2] - to[2]) > 200.f) continue;
+        const f32 feet[3] = {h.point[0], h.point[1], h.point[2] + 20.f}, eye[3] = {feet[0], feet[1], h.point[2] + up};
+        if (osk_collision_raycast(A.col, feet, high, 100.f, &h)) continue;
+        const f32 see[3] = {mid[0] - eye[0], mid[1] - eye[1], mid[2] - eye[2]}, l = sqrtf(see[0] * see[0] + see[1] * see[1] + see[2] * see[2]);
+        if (osk_collision_raycast(A.col, eye, see, l, &h) && hit_ref(&h, NULL) != ref && h.distance < l - 25.f) continue;
+        const f32 g[3] = {feet[0] - A.player.pos[0], feet[1] - A.player.pos[1], 0.f}, d = hypotf(g[0], g[1]), from[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + 45.f};
+        const int open = d < 1.f || !osk_collision_raycast(A.col, from, g, d, &h);
+        spot[n].yaw = atan2f(g[0], g[1]), spot[n].d = d, spot[n].score = d + (open ? 0.f : 400.f), n++;
+    }
+    if (!n) return 0;
+    for (u32 i = 0; i < n; i++) {
+        u32 before = 0;
+        for (u32 j = 0; j < n; j++) before += spot[j].score < spot[i].score || (spot[j].score == spot[i].score && j < i);
+        if (before != (k * 3u) % n) continue;
+        BOT.out_yaw = spot[i].yaw, BOT.out_t = fminf(spot[i].d / 250.f + 0.2f, 2.5f);
+        return 1;
+    }
+    return 0;
+}
 static void side_done(const char *how) {
     static const char *const k[] = {"nothing", "walk into", "use", "take", "visit", "kill", "loot", "give to", "break", "leave by", "talk to", "wait", "did", "cast at", "put on", "craft at", "rob", "order", "arrested by", "shout", "buy from"};
     if (SIDE.have) OSK_LOGI("side: %s %08x: %s (%.0f s)", k[SIDE.g.how % OSK_ARRAY_COUNT(k)], (unsigned)SIDE.g.ref, how, (double)SIDE.t);
@@ -266,7 +297,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     }
     if (!side_targets(qs, &t, 1)) return;
     const f32 dx = t.pos[0] - A.player.pos[0], dy = t.pos[1] - A.player.pos[1], dz = t.pos[2] - A.player.pos[2], d = hypotf(dx, dy);
-    const int here = t.in_player_space && !(t.door && g->how != OSK_SIDE_LEAVE), at = here && d < (g->how != OSK_SIDE_CAST ? 200.f : osk_quest_ref_is_actor(qs, g->ref) ? 800.f / (f32)(1 + SIDE.casts) : SIDE.casts ? 170.f : 450.f) && fabsf(dz) < 220.f;
+    const int here = t.in_player_space && !(t.door && (g->how != OSK_SIDE_LEAVE || t.door != g->ref)), at = here && d < (g->how != OSK_SIDE_CAST ? 200.f : osk_quest_ref_is_actor(qs, g->ref) ? 800.f / (f32)(1 + SIDE.casts) : SIDE.casts ? 170.f : 450.f) && fabsf(dz) < 220.f;
     if (g->how == OSK_SIDE_VISIT && here && d < (g->item ? (f32)g->item : 1200.f)) { /* (item: how near) */ side_done("there"); return; }
     if (choice) SIDE.hit = SIDE.used = s_pc.did == g->ref;
     else if (g->how != OSK_SIDE_CAST && (IT.target.ref == g->ref || DR.target_ref == g->ref || s_use.ref == g->ref) && at) SIDE.hit = 1;
@@ -428,14 +459,17 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         } /* fall through */
     case OSK_SIDE_USE:
     default:
-        if (SIDE.at_t > 1.f && !SIDE.hit && !SIDE.used && !osk_quest_ref_is_actor(qs, g->ref) && osk_quest_ref_kind(qs, g->ref) == OSK_FOURCC('A', 'C', 'T', 'I') && !osk_quest_usable(qs, g->ref)) {
+        const u32 kind = osk_quest_ref_kind(qs, g->ref); /* (0: no script knows it, a gate that a lever moves) */
+        if (SIDE.at_t > (kind ? 1.f : 20.f) && !SIDE.hit && !SIDE.used && !osk_quest_ref_is_actor(qs, g->ref) && (!kind || kind == OSK_FOURCC('A', 'C', 'T', 'I')) && osk_items_kind(osk_quest_ref_base(qs, g->ref)) == OSK_ITEM_NONE && !osk_quest_usable(qs, g->ref)) {
             /* a plate, a wire, a place that hears him walk in: no hand can use it, his feet do */
             SIDE.g.how = OSK_SIDE_TRIGGER, SIDE.at_t = 0.f;
             OSK_LOGI("side: %08x is not for the hand: walks onto it", (unsigned)g->ref);
             break;
         }
+        if (!SIDE.hit && g->how == OSK_SIDE_TAKE && osk_quest_ref_disabled(qs, g->ref)) { side_done("it is not there (now)"); break; }
+        if (!SIDE.hit && !SIDE.used && SIDE.at_t > 6.f && fmodf(SIDE.at_t, 5.f) < dt) side_round(g->ref, t.pos, (u32)(SIDE.at_t / 5.f) - 1u);
         if ((SIDE.hit || SIDE.used) && SIDE.at_t > 6.f) side_done("used");
-        else if (SIDE.at_t > (d > 110.f ? 60.f : 12.f)) { /* he looks all over it and never has it under the crosshair (from farther off: he finds a way closer first) */
+        else if (SIDE.at_t > 60.f) { /* he looks all over it and never has it under the crosshair (from farther off: he finds a way closer first) */
             const u32 base = osk_quest_ref_base(qs, g->ref);
             OSK_LOGW("side: BY HAND: %08x (base %08x, %.0f away, %.0f up) never under the crosshair", (unsigned)g->ref, (unsigned)base, (double)d, (double)dz);
             { /* what is in the way, and what the crosshair would be on */
@@ -443,7 +477,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
                 const f32 *m = drawn ? drawn->sphere : t.pos, to[3] = {m[0] - s_aim_eye[0], m[1] - s_aim_eye[1], m[2] - s_aim_eye[2]};
                 OskRayHit h;
                 const int hit = osk_collision_raycast(A.col, s_aim_eye, to, 1000.f, &h);
-                OSK_LOGI("side: from (%.0f %.0f %.0f) to its middle (%.0f %.0f %.0f), %.0f away: the ray meets %08x at %.0f; drawn %d usable %d disabled %d item %08x use %08x door %08x", (double)s_aim_eye[0], (double)s_aim_eye[1], (double)s_aim_eye[2],
+                OSK_LOGI("side: kind %08x at %.1f hit %d used %d; from (%.0f %.0f %.0f) to its middle (%.0f %.0f %.0f), %.0f away: the ray meets %08x at %.0f; drawn %d usable %d disabled %d item %08x use %08x door %08x", (unsigned)osk_quest_ref_kind(qs, g->ref), (double)SIDE.at_t, SIDE.hit, SIDE.used, (double)s_aim_eye[0], (double)s_aim_eye[1], (double)s_aim_eye[2],
                          (double)m[0], (double)m[1], (double)m[2], (double)sqrtf(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]), hit ? (unsigned)hit_ref(&h, NULL) : 0u, hit ? (double)h.distance : -1.0,
                          drawn != NULL, osk_quest_usable(qs, g->ref), osk_quest_ref_disabled(qs, g->ref), (unsigned)IT.target.ref, (unsigned)s_use.ref, (unsigned)DR.target_ref);
             }
@@ -530,6 +564,13 @@ static void side_frame(OskQuestSys *qs, f32 dt) {
         static f32 hold[3];
         if (BOT.have && !BOT.t.door && hypotf(BOT.t.pos[0] - A.player.pos[0], BOT.t.pos[1] - A.player.pos[1]) < 700.f && hypotf(BOT.t.pos[0] - hold[0], BOT.t.pos[1] - hold[1]) < 150.f) SIDE.hold_t += dt;
         else if (BOT.have) SIDE.hold_t = 0.f, memcpy(hold, BOT.t.pos, 12);
+        /* to and fro between two things that stand still (the Oculory's crystal and its buttons, MG06 50) */
+        static u32 turn_ref[2];
+        if (BOT.have && !BOT.t.door && BOT.t.in_player_space && BOT.t.alias_ref != turn_ref[0]) {
+            SIDE.turns = BOT.t.alias_ref == turn_ref[1] && !osk_quest_ref_is_actor(qs, BOT.t.alias_ref) ? SIDE.turns + 1 : 0;
+            turn_ref[1] = turn_ref[0], turn_ref[0] = BOT.t.alias_ref;
+        }
+        if (SIDE.turns >= 4) SIDE.hold_t = 60.f;
     }
     if (!q || osk_dialogue_active() || DR.phase != OSK_APP_TRANSITION_NONE) return;
     if (QG.ai_driven || QG.riding || (QG.controls & OSK_QCTL_MOVEMENT)) return;
@@ -557,7 +598,7 @@ static void side_frame(OskQuestSys *qs, f32 dt) {
     if (!none && !BOT.have && MQ.since < 40.f && !SIDE.barred) return;                          /* elsewhere: mq_frame takes him there */
     if ((SIDE.idle_t += dt) < (at ? 9.f : 5.f)) return;
 next:
-    SIDE.idle_t = SIDE.hold_t = 0.f, SIDE.more = 0;
+    SIDE.idle_t = SIDE.hold_t = 0.f, SIDE.more = SIDE.turns = 0;
     osk_side_brain->next(qs, q, A.player.pos, DR.interior ? 0 : DR.cur_world, DR.interior ? DR.interior_cell : 0, &SIDE.g);
     if (SIDE.g.how == OSK_SIDE_DID) return;
     if (SIDE.g.how == OSK_SIDE_NOTHING) { SIDE.over = 1; return; }

@@ -225,7 +225,7 @@ static int replay_choice(OskQuestSys *qs, u32 quest, const OskDialogueView *v) {
                      topic_sets_skipped_stage(qs, quest, v->choice_topic[c]));
     /* ... and the answers of this very line not tried yet before one that was (it may lead there over a longer way) */
     const OskRecInfo *line = v->info && qs->t.info ? (const OskRecInfo *)osk_rec_find(qs->t.info, v->info) : NULL;
-    if (best >= 0 && line && line->choices.count > 1 && pick_count(pick_key(v->choice_topic[best], v->speaker)) >= 1)
+    if (best >= 0 && line && line->choices.count && pick_count(pick_key(v->choice_topic[best], v->speaker)) >= 1)
         for (u32 c = 0; c < v->nchoices; c++) {
             const OskRecDial *d = (const OskRecDial *)osk_rec_find(qs->t.dial, v->choice_topic[c]);
             if (d && d->quest == quest && !pick_count(pick_key(v->choice_topic[c], v->speaker)) &&
