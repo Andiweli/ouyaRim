@@ -7128,6 +7128,9 @@ static void cb_autoplay(OskInput *in, f32 dt) {
         const u32 n = cb_walled(A.player.pos, 128.f, CB.caps[best].feet, CB.caps[best].height) ? osk_nav_find_path(A.player.pos, CB.caps[best].feet, pts, OSK_NAV_MAX_PATH) : 0;
         for (u32 i = 0; i < n && !rounds; i++) if (hypotf(pts[i][0] - A.player.pos[0], pts[i][1] - A.player.pos[1]) > 45.f) memcpy(round, pts[i], 12), rounds = 1;
     }
+    static f32 round_for; /* (who stands against a wall can be struck all the same: by turns) */
+    round_for = !rounds ? fmaxf(0.f, round_for - dt) : round_for + dt;
+    if (round_for > 12.f) round_t = 10.f, round_for = 0.f, rounds = 0;
     if (rounds) dx = round[0] - A.player.pos[0], dy = round[1] - A.player.pos[1];
     f32 want = atan2f(dx, dy), dh = want - A.camera.yaw;
     while (dh > 3.14159265f) dh -= 6.28318531f;
@@ -7158,7 +7161,8 @@ static void cb_autoplay(OskInput *in, f32 dt) {
     if ((CB.frame % 150) == 0)
         OSK_LOGI("combat: autoplay target %08x at %.0f u (player %.0f %.0f %.0f)", (unsigned)CB.cap_ref[best], (double)d,
                  (double)A.player.pos[0], (double)A.player.pos[1], (double)A.player.pos[2]);
-    if (d > osk_pcombat_reach(&CB.pc, &CB.gmst) * 0.8f + CB.caps[best].radius) {
+    const f32 rise = s_bot ? CB.caps[best].feet[2] - A.player.pos[2] : 0.f; /* (one further up the slope: nearer than on the level) */
+    if (d > osk_pcombat_reach(&CB.pc, &CB.gmst) * 0.8f + CB.caps[best].radius || (fabsf(rise) > 90.f && d > CB.caps[best].radius + 30.f)) {
         if (!(s_bot && bot_brink(want))) in->ly = d > 600.f ? 1.f : 0.6f; /* (he does not walk off Kilkreath's bridges after an enemy below) */
         return;
     }

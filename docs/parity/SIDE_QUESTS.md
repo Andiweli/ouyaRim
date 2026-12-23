@@ -14,9 +14,9 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. From one place to another he goes as by fast travel, whether he has been there or not. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**316 of 367 are played to the end**, 23 more with a hand, 28 are not; 18 are cut.
+**318 of 366 are played to the end**, 21 more with a hand, 27 are not; 19 are cut.
 
-## Companions: 15 of 23
+## Companions: 15 of 22
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -41,7 +41,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | CR12 | yes | 200 |  |
 | CR13 | yes | 100 |  |
 | CR14 | yes | 200 |  |
-| DA02KillObj | no |  | did not begin: stage 0, not running: no way on, at (3777 7215 6645) cell 00079f9f world 0000003c |
+| DA02KillObj | cut |  | "Boethiah's Bidding": only a property of DA02's script names it, and no line of that script uses it |
 | CompanionsMiscObjective | yes |  |  |
 | CompanionsRadiantMiscObjective | cut |  | nothing in the game's data sets another stage of it |
 | C00VilkasTrainingQuest | yes | 200 |  |
@@ -168,14 +168,14 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DBTortureTreasureMiscObjective3 | yes | 255 |  |
 | DBTortureTreasureMiscObjective4 | yes | 200 |  |
 
-## Daedric: 21 of 24
+## Daedric: 22 of 24
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
 | DA01 | yes | 100 |  |
-| DA02 | helped | 50 | helped in a fight: 000a65fe out of his reach 25 s, killed |
+| DA02 | yes | 50 |  |
 | DA03 | yes | 200 |  |
-| DA04 | helped | 200 | set down behind the door 1104 units on: no way there on foot |
+| DA04 | helped | 200 | set down behind the door 1084 units on: no way there on foot |
 | DA05 | yes | 200 |  |
 | DA06 | yes | 200 |  |
 | DA07 | yes | 100 |  |
@@ -241,7 +241,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | NN01 | no | 20 | stage 20, running: no way on, at (111845 -71985 11516) cell 00000000 world 0000003c; open objective: 10 "Collect Crimson Nirnroot in Blackreach  (28/30)" |
 | VC01 | no |  | did not begin: stage 0, running: no way on, at (-35451 65876 -13913) cell 00000000 world 0000003c |
 
-## Dungeons: 17 of 25
+## Dungeons: 18 of 25
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -263,7 +263,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | dunGauldursonQST | helped | 255 | helped in a fight: 000ad794 out of his reach 25 s, killed |
 | dunHighGateRuinsQST | no | 150 | failed at stage 150 |
 | dunHillgrundsTombQST | yes | 200 |  |
-| dunNchuandZelQst | helped | 110 | helped in a fight: 000a2447 out of his reach 25 s, killed |
+| dunNchuandZelQst | yes | 110 |  |
 | dunShipwreck04QST | cut |  | nothing in the game's data sets another stage of it |
 | dunYngolBarrowQST | yes |  |  |
 | dunDarklightQST | yes | 40 |  |

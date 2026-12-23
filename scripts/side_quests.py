@@ -65,7 +65,7 @@ AFTER = [
     ("companions/C04", "CR09 CR11"),
     ("CR13/end", "CR05 CR08 CR14"),  # (both twins cured: until then they ask for nothing but that)
     ("companions/C03", "CR02 CR04 CR06 CR08 CompanionsRadiantMiscObjective"),  # (no jobs while a quest of the story runs)
-    ("companions/end", "CR CompanionsMisc DA02KillObj"),
+    ("companions/end", "CR CompanionsMisc"),
     ("college/MG05", "MGR20 MGR01 MGR02 MGR1"),
     ("college/end", "MGR"),
     ("thieves/TG00_10", "TG00ArrestMonitor"),
@@ -118,6 +118,7 @@ def start_of(q):
 # Not to be had in the original either: what in its data says so. They count neither as played nor as missing.
 CUT = {  # (what the game itself can tell, that nothing starts a quest, the test player says: "side: CUT")
     "TG03ActorKillMonitor": "starts when Sabjorn or Mallus dies during TG03, and both are essential all through it",
+    "DA02KillObj": "\"Boethiah's Bidding\": only a property of DA02's script names it, and no line of that script uses it",
     "CR03": "nothing starts it: no node of the story manager, no script, no dialogue",
     "DialogueFollower": "\"... is waiting for you\" is never shown: its script only ever takes the objective down (FollowerFollow), nothing puts it up",
     "FreeformWinterholdA": "Birna's jar, which its last stage asks for, lies only in the developers' own container",
