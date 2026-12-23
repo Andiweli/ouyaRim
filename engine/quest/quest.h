@@ -1115,9 +1115,12 @@ u32 osk_quest_shout_object_near(OskQuestSys *qs, const f32 pos[3], f32 range, f3
  * scripted object (or object whose quest alias has a script) about the aim (12 degrees). Nothing for shouts, wards and
  * spells on the caster. Returns the object hit, 0 none. */
 u32 osk_quest_spell_objects(OskQuestSys *qs, u32 caster, u32 spell, const f32 pos[3], const f32 dir[2], f32 range);
-/* T-QUEST8: an object that breaks takes damage (its destruction stages: OnDestructionStageChanged). A hit
- * (osk_quest_actor_hit) on an object already does OSK_QUEST_OBJECT_HIT_DAMAGE. Returns 1 when it has destruction stages. */
-#define OSK_QUEST_OBJECT_HIT_DAMAGE 20.f /* [ASSUMED] one weapon or spell hit on an object */
+/* T-QUEST8: an object that breaks takes damage (its destruction stages: OnDestructionStageChanged). Returns 1 when it has
+ * destruction stages. A hit (osk_quest_actor_hit) on an object already does what osk_quest_hit_damage said just before it:
+ * a blow its whole damage (TESV.exe 0x6e6440), an arrow or a spell its own (0x7a3adb); a hit nobody gave a number for
+ * OSK_QUEST_OBJECT_HIT_DAMAGE. */
+#define OSK_QUEST_OBJECT_HIT_DAMAGE 20.f /* [ASSUMED] a hit without a number of its own */
+void osk_quest_hit_damage(OskQuestSys *qs, f32 damage);
 int osk_quest_damage_object(OskQuestSys *qs, u32 ref, f32 damage);
 /* T-QUEST8: `actor` holds a ward up (a ward effect was applied to it in the last OSK_Q_FX_SECONDS). */
 int osk_quest_ward_up(const OskQuestSys *qs, u32 actor);
@@ -1218,6 +1221,12 @@ int osk_quest_has_spell(OskQuestSys *qs, u32 actor, u32 spell_or_shout);
 /* 1 = the player has it. give: they have it now, and the quest stages it sets (PRKE quest entries: Investor's shops,
  * Persuasion's easier lines, Master Trader's gold, Golden Touch, Treasure Hunter) are set unless they are done. */
 int osk_quest_player_perk(OskQuestSys *qs, u32 perk, int give);
+/* The perks an actor has: PRKR of its NPC_ (of whoever a levelled list drew) and what scripts gave or took. Returns how many.
+ * The revision changes when anybody gained or lost one. perk_gone: the player's skill was made legendary. set_perk: anybody's. */
+u32 osk_quest_actor_perks(OskQuestSys *qs, u32 actor, u32 *out, u32 cap);
+u32 osk_quest_perk_revision(void);
+void osk_quest_player_perk_gone(OskQuestSys *qs, u32 perk);
+int osk_quest_set_perk(OskQuestSys *qs, u32 actor, u32 perk, int on);
 void osk_quest_add_spell(OskQuestSys *qs, u32 actor, u32 spell_or_shout, int add);
 u32 osk_quest_equipped_shout(OskQuestSys *qs, u32 actor);
 /* T-CHARS4: same with the NPC_ the actor actually is (a levelled creature's pick; 0 = the ref's base). */
@@ -1235,6 +1244,7 @@ int osk_quest_actors_hostile(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b
  * with the quests. osk_quest_release_commanded: everybody `commander` commands goes free; returns how many. */
 void osk_quest_set_commander(OskQuestSys *qs, u32 actor, u32 commander);
 u32 osk_quest_commander(const OskQuestSys *qs, u32 actor);
+int osk_quest_is_teammate(const OskQuestSys *qs, u32 actor); /* SetPlayerTeammate */
 u32 osk_quest_release_commanded(OskQuestSys *qs, u32 commander);
 /* Whom a script (or a fight) has `actor` in combat with, 0 nobody. */
 u32 osk_quest_combat_target(OskQuestSys *qs, u32 actor);

@@ -94,8 +94,9 @@ OPTIONAL_STAGES = ["pvs"]
 #   anims v5 (anims_turn.osk: the dragon priests' casting clips).
 #   navmesh v2 (33 meshes with a corner no triangle uses were left out, the whole of Ustengrav's first level among them).
 #   meshes v7 (what a behaviour graph drives stands in the clip its graph starts with: word walls, standing stones).
+#   records v12 (WEAP: how loud a weapon is, VNAM: who sneaks and strikes with a loud one is heard).
 #   effects v7, ui v4 (particles: the forces, trails and flipbooks as the game reckons them, and what a model's clips do to them).
-STAGE_FORMAT = {"env": 2, "records": 11, "scripts": 3, "doors": 7, "questai": 7, "actors": 8, "player": 5, "meshes": 7, "world": 3,
+STAGE_FORMAT = {"env": 2, "records": 12, "scripts": 3, "doors": 7, "questai": 7, "actors": 8, "player": 5, "meshes": 7, "world": 3,
                 "world2": 4, "lodblk": 2, "anims": 5, "collision": 5, "effects": 7, "ui": 4, "audio": 5, "voices": 4,
                 "occmesh": 3, "physics": 5, "navmesh": 2}
 

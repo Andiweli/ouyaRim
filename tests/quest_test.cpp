@@ -989,8 +989,8 @@ static void test_levels(Env &e) {
     const u32 plain = 0xF20001, weak = 0xF20002, zoned = 0xF20003, beside = 0xF20004;
     CHECK(at(plain, 0x5100, 1).npc == 0x5111 && at(plain, 0x5100, 1).health == 35.f);
     CHECK(at(plain, 0x5100, 4).npc == 0x5111 && at(plain, 0x5100, 5).npc == 0x5112);
-    CHECK(std::fabs(at(plain, 0x5100, 5).health - (50.f + 4 * 5 + 4 * 10 * 2 / 3.f)) < 1e-2f); // the level, and the class's share
-    CHECK(at(plain, 0x5100, 5).magicka == 50.f && std::fabs(at(plain, 0x5100, 5).stamina - (50.f + 4 * 10 / 3.f)) < 1e-2f);
+    CHECK(at(plain, 0x5100, 5).health == 50.f + 4 * 5 + 27); // the level, and the class's share of 40 in whole points (the odd one to its heaviest)
+    CHECK(at(plain, 0x5100, 5).magicka == 50.f && at(plain, 0x5100, 5).stamina == 50.f + 13);
     CHECK(at(plain, 0x5100, 5).level == 5 && at(plain, 0x5100, 5).skill[0] == 33);
     for (u32 k = 0; k < 16; k++) CHECK(at(0xF20010 + k, 0x5100, 40).npc >= 0x5113); // either of the two at 14...
     CHECK(at(weak, 0x5100, 14).npc == 0x5111 && at(weak, 0x5100, 16).npc == 0x5112); // a third of the player's level
@@ -999,7 +999,7 @@ static void test_levels(Env &e) {
     wf.actor_traits_npc = [](void *, u32) -> u32 { return 0x5111; };
     osk_quest_sys_set_world_fns(qs, &wf);
     for (u32 k = 0; k < 16; k++) CHECK(at(0xF20010 + k, 0x5100, 40).npc == 0x5113);
-    CHECK(std::fabs(at(plain, 0x5100, 40).health - (50.f + 100.f + 13 * 5 + 13 * 10 * 2 / 3.f)) < 1e-2f); // its offset once
+    CHECK(at(plain, 0x5100, 40).health == 50.f + 100.f + 13 * 5 + 87); // its offset once
     osk_quest_sys_set_world_fns(qs, nullptr);
     // a zone keeps the level it was first seen at, for everybody in it, until it resets
     CHECK(at(zoned, 0x5100, 1).npc == 0x5112);
@@ -1010,14 +1010,14 @@ static void test_levels(Env &e) {
     // nobody's level but its own, and one that goes with the player's
     CHECK(at(0xF20030, 0x5115, 1).health == 591.f && at(0xF20030, 0x5115, 60).health == 591.f && at(0xF20030, 0x5115, 60).level == 32);
     const OskQuestActorStats ten = at(0xF20031, 0x5116, 10);
-    CHECK(ten.level == 10 && std::fabs(ten.health - (50.f + 9 * 5 + 9 * 10 * 2 / 3.f)) < 1e-2f);
+    CHECK(ten.level == 10 && ten.health == 50.f + 9 * 5 + 60);
     CHECK(ten.skill[0] == 15 + 10 + 9 * 8 * 3 / 4 && ten.skill[1] == 15 + 9 * 8 / 4 && ten.skill[2] == 15);
     // and scripts and conditions see the same
     f32 hp = 0.f;
     wf.actor_base = [](void *, u32) -> u32 { return 0x5100; };
     osk_quest_sys_set_world_fns(qs, &wf);
     g_player_level = 5;
-    CHECK(osk_quest_actor_value(qs, 0xF20040, OSK_AV_IDX_HEALTH, 1, &hp) && std::fabs(hp - 96.6667f) < 1e-2f);
+    CHECK(osk_quest_actor_value(qs, 0xF20040, OSK_AV_IDX_HEALTH, 1, &hp) && hp == 97.f);
     CHECK(osk_q_actor_level(qs, 0xF20040) == 5);
     osk_quest_sys_set_world_fns(qs, nullptr);
     // the game shows the list's own entry: every part is that one's, and it stays the one that was met

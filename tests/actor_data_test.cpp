@@ -933,11 +933,13 @@ static void test_dead_respawn_timers() {
 
     /* +240 hours (total 340): non-unique normal actor respawns; cleared and unique remain dead */
     osk_actors_set_game_hours(340.0f);
+    CHECK(osk_actors_is_dead(ref_normal)); /* (past the time, not at it) */
+    osk_actors_set_game_hours(341.0f);
     CHECK(!osk_actors_is_dead(ref_normal));
     CHECK(osk_actors_is_dead(ref_cleared) && osk_actors_is_dead(ref_unique));
 
     /* +720 hours (total 820): cleared-cell actor respawns; unique stays dead forever */
-    osk_actors_set_game_hours(820.0f);
+    osk_actors_set_game_hours(821.0f);
     CHECK(!osk_actors_is_dead(ref_cleared));
     CHECK(osk_actors_is_dead(ref_unique));
 

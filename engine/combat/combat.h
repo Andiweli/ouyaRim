@@ -138,10 +138,6 @@ static inline f32 osk_av_fraction(const OskActorValues *v, int av) {
 
 /* ------------------------------------------------------------------ formulas */
 f32 osk_combat_weapon_damage(f32 base_damage, f32 skill, int power, const OskCombatGmst *g);
-/* Unarmed damage: racial base + Fists of Steel (heavy gauntlet base AR) + Fortify Unarmed. Decoupled from 1H skill. */
-f32 osk_combat_unarmed_damage(f32 race_unarmed_base, f32 heavy_gauntlet_base_ar, int fists_of_steel, f32 fortify_unarmed);
-/* Default Skyrim LE racial unarmed base damage (Khajiit 22, Argonian 10, others 4). */
-f32 osk_combat_race_unarmed_base(u32 race_form_id);
 /* The same for anybody: an NPC's skill counts fDamageSkillMin..Max (1..3), the player's fDamagePCSkillMin..Max (1..1.5). */
 f32 osk_combat_skill_factor(f32 skill, int npc, const OskCombatGmst *g);
 /* What armour skill makes of a piece's rating: the player fArmorRatingPCBase..PCMax, others fArmorRatingBase..Max. */
@@ -203,6 +199,8 @@ f32 osk_combat_stagger_weapon_ar(u32 anim_type, const OskCombatGmst *g);
 f32 osk_combat_stagger_duration(f32 seconds, const OskCombatGmst *g); /* at most fStaggerMaxDuration */
 
 /* ------------------------------------------------------------------ actor values that change a blow */
+/* How fast somebody goes by the actor value SpeedMult: its hundredth without a sign, and 0 is as good as 100 (0x6a72c0). */
+static inline f32 osk_combat_speed_mult(f32 av) { return av == 0.f ? 1.f : (av < 0.f ? -av : av) * 0.01f; }
 /* LeftWeaponSpeedMult / WeaponSpeedMult: 0 (the default) and below leave the weapon's own speed. */
 static inline f32 osk_combat_weapon_speed(f32 weapon_speed, f32 speed_mult_av) {
     return (weapon_speed > 0.f ? weapon_speed : 1.f) * (speed_mult_av > 0.f ? speed_mult_av : 1.f);
@@ -333,6 +331,7 @@ typedef struct OskHitResult {
     f32 raw;             /* weapon/hit damage before defence (includes crit bonus) */
     f32 damage;          /* health removed */
     f32 blocked;         /* damage stopped by block / ward / elemental protection */
+    f32 stopped;         /* what the guard and the armour together took off, before the difficulty: Block learns from it */
     f32 stamina;         /* stamina spent blocking */
     u8 killed, stagger, block_hit, guard_break; /* guard_break: blocking emptied the stamina */
     u8 critical;         /* 1 = critical hit triggered */
@@ -411,10 +410,11 @@ typedef struct OskCombatant {
     f32 bleed_t;             /* seconds of bleed remaining */
     f32 paralyze_t;          /* seconds of paralysis remaining */
     u32 ammo;                /* what its bow or crossbow shoots (AMMO) */
+    f32 speed_mult;          /* actor value SpeedMult without passing effects (100: its record, + its abilities) */
     f32 other_damage, other_reach; /* without its weapon (the race's); with it while `close` */
     f32 lost_t, far_t;       /* how long it has not noticed the player it fights / been too far from (osk_combat_lost) */
     f32 last_seen[3];        /* where the player was when it last did */
-    u8 spots, searches, pad_l[2]; /* it sees the player (looked up now and then); it is searching */
+    u8 searches, pad_l[3];       /* it is searching */
     OskAttackData atk[3];    /* OSK_ATTACK_*: what its race's attack data makes of its blows (damage 0 = not looked up) */
 } OskCombatant;
 

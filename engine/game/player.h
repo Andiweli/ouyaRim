@@ -45,18 +45,18 @@ typedef struct OskPlayer {
     f32 submersion;       /* water_depth / capsule height (0..1+; >= 0.7 negates fall damage) */
     f32 breath;           /* underwater breath remaining in seconds */
     f32 drown_damage;     /* drowning HP damage accumulated during the last osk_player_update */
-    f32 move_mult;        /* extra movement speed multiplier (0 => 1.0) */
-    f32 armor_weight;     /* worn armor weight for movement slowdown (0 when Conditioning/Unhindered) */
+    f32 move_mult;        /* actor value SpeedMult / 100 (0 => 1.0) */
+    f32 equip_weight;     /* of all he wears and holds (0x476160), for movement slowdown: Conditioning and Unhindered take their armour off it */
     u8 overencumbered;    /* 1 = forced walk, no sprint, no fast travel */
     u8 dragging;          /* 1 = holds something heavy (a body): forced walk */
     u8 underwater;        /* 1 = eyes below water surface */
     u8 waterbreathing;    /* 1 = Argonian / Waterbreathing effect: no breath loss or drowning */
-    u8 blocking;          /* 1 = currently blocking (slows move unless perk_block_runner) */
-    u8 attacking;         /* 1 = mid melee swing (slows move) */
-    u8 bow_drawn;         /* 1 = drawing/holding bow (slows move unless perk_ranger) */
-    u8 perk_block_runner; /* Block Runner: full movement speed while blocking */
-    u8 perk_ranger;       /* Ranger: full movement speed while drawing a bow */
-    u8 perk_conditioning; /* Conditioning / Unhindered: armor causes no movement penalty */
+    u8 blocking;          /* 1 = currently blocking */
+    u8 attacking;         /* 1 = mid melee swing, 2 = a two-handed weapon's plain one */
+    u8 bow_drawn;         /* 1 = drawing/holding/loosing a bow */
+    u8 perk_block_runner; /* Block Runner: OSK_MOVE_BLOCK_RUNNER */
+    u8 perk_ranger;       /* Ranger: OSK_MOVE_BOW_RANGER */
+    u8 holds;             /* OskMoveType of what is held ready: OSK_MOVE_1H, OSK_MOVE_MAGIC, else 0 */
     u8 perk_shield_charge;/* Shield Charge: allows sprinting while blocking with a shield */
     u8 lock_heading;      /* 1 = do not sync heading = view_yaw (e.g. vanity camera orbit) */
     u8 in_jump;           /* 1 while airborne from an explicit jump (not stepping off a ledge/steep slope) */
@@ -71,8 +71,9 @@ typedef struct OskPlayer {
      * the air) and how far it moved since the last substep */
     u32 ground_owner;
     f32 platform_delta[3];
-    u8 weapon_drawn;      /* worn armour slows him more with a weapon in hand (osk_pcombat_sync_player) */
+    u8 weapon_drawn;      /* what he wears slows him more with a weapon in hand (osk_pcombat_sync_player) */
 } OskPlayer;
+OskMoveType osk_player_move_type(const OskPlayer *p); /* whose speeds he goes by now, the sprint aside */
 
 #define OSK_SWIM_BREATH_BASE 20.0f  /* seconds of breath when the settings have none */
 

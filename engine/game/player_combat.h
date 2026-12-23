@@ -52,6 +52,7 @@ typedef struct OskPlayerCombat {
     u8 weapon_drawn, dead, swing_left, attack_held;
     u8 attack_queued /* 1: right (or both), 2: the left hand's */, hit_resolved, in_combat;
     u8 ranged;               /* a bow is in hand */
+    u8 two_handed;           /* a greatsword, battleaxe or warhammer is */
     u8 has_ammo;             /* ... and arrows for it */
     u8 let_go;               /* the attack button was let go while the string was drawn */
     u8 shot, no_ammo;        /* events, for the caller to take (and clear): an arrow is loosed; there is none to nock */
@@ -155,29 +156,16 @@ void osk_pcombat_swing_done(OskPlayerCombat *pc, u32 targets_hit);
 /* Incoming hit from an attacker standing at `from`. Blocks when blocking and facing it (+-60 degrees). */
 OskHitResult osk_pcombat_take_hit(OskPlayerCombat *pc, const OskHit *hit, const f32 from[3], const OskPlayer *player,
                                   const OskCombatGmst *g);
+/* The same with the perk entries of both (`blow`, NULL: as above): what they make of it depends on whether it is blocked. */
+struct OskBlow;
+OskHitResult osk_pcombat_take_blow(OskPlayerCombat *pc, const OskHit *hit, const struct OskBlow *blow, const f32 from[3],
+                                   const OskPlayer *player, const OskCombatGmst *g);
 /* What the current / last power attack is: OSK_PATK_DUAL when both weapons strike, else pc->power_dir. */
 OskPowerAttackDir osk_pcombat_power_mode(const OskPlayerCombat *pc);
 
 /* Attack data of the playable races (RACE ATKD, Skyrim.esm): damage and stamina multipliers by power attack mode. */
 f32 osk_pcombat_power_damage_mult(OskPowerAttackDir mode);  /* 2.0; dual 1.5 */
 f32 osk_pcombat_power_stamina_mult(OskPowerAttackDir mode); /* 1.0; dual 0.5 */
-
-/* Perks of one blow. The multipliers go into `h`; what happens to whom is struck comes back here. */
-typedef struct OskStrikePerks {
-    f32 paralyze_s;      /* Paralyzing Strike 2 s (25%), Bullseye 10 s (15%) */
-    f32 stagger;         /* Warmaster: knocked down (25%) */
-    u8 sweep;            /* Sweep: strikes everyone in front */
-    u8 decap_perk;       /* Savage Strike / Devastating Blow held: killmoves may decapitate */
-    u8 crit_charge;      /* Critical Charge / Great Critical Charge applied */
-    u8 pad;
-} OskStrikePerks;
-/* `skill_av`: OSK_AV_ONE_HANDED / TWO_HANDED / MARKSMAN, < 0 unarmed. `mode` as osk_pcombat_power_mode (NONE for an
- * ordinary blow or an arrow). `roll` (0,1] decides the 25% / 15% chances (the caller's PRNG; 0 = never). Applies Savage
- * Strike, Devastating Blow, Critical Charge, Dual Savagery, Critical Shot. No allocation, at most eight perk lookups. */
-void osk_pcombat_strike_perks(OskPowerAttackDir mode, int skill_av, OskPerkHasFn has, void *user, f32 roll, OskHit *h,
-                              OskStrikePerks *out);
-/* Critical Shot: 10 / 15 / 20%, x1 / 1.25 / 1.5 (highest rank counts). 0 without the perk. */
-int osk_pcombat_critical_shot(OskPerkHasFn has, void *user, f32 *chance, f32 *mult);
 
 /* Crossbow: fraction of the reload done (1 = ready). */
 f32 osk_pcombat_reload_progress(const OskPlayerCombat *pc);

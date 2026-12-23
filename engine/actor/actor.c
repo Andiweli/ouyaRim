@@ -461,6 +461,7 @@ typedef struct Actor {
     f32 keep_max;               /* a caster stops closing in this near its target (osk_actors_set_combat_keep), 0 none */
     f32 keep_min;               /* and walks away when nearer than this, 0 never */
     f32 keep_cornered;          /* seconds it does not try to walk away again (it could not) */
+    f32 speed_k;                /* actor value SpeedMult / 100, 0 = 1: osk_actors_set_speed_mult */
     f32 back_dir;               /* the heading it walks away along (kept while it can), 0 none yet */
     f32 restrict_t[OSK_ASPELL_KINDS];
     u32 mc_frame;                  /* G.frame cs_tactics last ran the cast: a cast it no longer runs ends */
@@ -1280,16 +1281,18 @@ static void mcast_pose(const Actor *a, const AnimSet *S, OskAnimPose *pa, OskAni
     osk_anim_sample(&nx->clip, osk_anim_time(&nx->clip, tr, held), pb);
     mag_toward(S, pa, pb, w * mc_smooth(tr / MC_BLEND_S), a->mc_hand, staff);
 }
+static f32 speed_k(const Actor *a) { return a->speed_k > 0.f ? a->speed_k : 1.f; }
 /* Length (s) of one gait cycle and the speed over the ground (units/s, scale 1), from the walk to the run by `rw`. */
 static void gait(const Actor *a, const AnimSet *S, f32 rw, f32 *cycle, f32 *speed) {
     const f32 wd = S->clip[CLIP_WALK].duration, rd = S->have[CLIP_RUN] ? S->clip[CLIP_RUN].duration : wd;
     *cycle = wd + (rd - wd) * rw;
     *speed = S->walk_speed + (S->run_speed - S->walk_speed) * rw;
+    *cycle /= speed_k(a), *speed *= speed_k(a);
     if (a->sneak_w <= 0.f) return;
     const f32 sw = S->sneak[SN_WALK].clip.duration, sr = S->sneak[SN_RUN].ok ? S->sneak[SN_RUN].clip.duration : sw;
     const f32 vw = S->sneak_speed[0], vr = S->sneak[SN_RUN].ok ? S->sneak_speed[1] : vw;
-    *cycle += (sw + (sr - sw) * rw - *cycle) * a->sneak_w;
-    *speed += (vw + (vr - vw) * rw - *speed) * a->sneak_w;
+    *cycle += ((sw + (sr - sw) * rw) / speed_k(a) - *cycle) * a->sneak_w;
+    *speed += ((vw + (vr - vw) * rw) * speed_k(a) - *speed) * a->sneak_w;
 }
 
 /* Getting off a cart happens once; every other cart clip goes on. */
@@ -7984,6 +7987,7 @@ static int has_melee(const Actor *a) { return a->arm_kind == AK_1H || a->arm_kin
 /* A step along (ux, uy) with the chase's ground rules (step height, walls, closed doors). */
 static int cs_step(Actor *a, const OskCollisionWorld *col, f32 ux, f32 uy, f32 v, f32 dt) {
     if (!col || v <= 0.f) return 0;
+    v *= speed_k(a);
     const f32 step = v * dt, nx = a->pos[0] + ux * step, ny = a->pos[1] + uy * step;
     int ok = 0;
     const f32 gz = ground_any(col, nx, ny, a->pos[2], &ok);
@@ -8002,7 +8006,7 @@ static void cs_walk_anim(Actor *a, const AnimSet *S, f32 run, f32 dt) {
     a->run_w = approach(a->run_w, S->have[CLIP_RUN] ? run : 0.f, dt * 3.f);
     const OskAnimClip *wc = &S->clip[CLIP_WALK], *rc = S->have[CLIP_RUN] ? &S->clip[CLIP_RUN] : wc;
     const f32 cycle = wc->duration + (rc->duration - wc->duration) * a->run_w;
-    a->phase += cycle > 0.f ? dt / cycle : 0.f;
+    a->phase += cycle > 0.f ? dt * speed_k(a) / cycle : 0.f;
     a->phase -= floorf(a->phase);
     a->t_walk = a->phase * wc->duration;
 }
@@ -8684,10 +8688,10 @@ static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt) {
     const OskAnimClip *wc = &S->clip[CLIP_WALK], *rc = S->have[CLIP_RUN] ? &S->clip[CLIP_RUN] : wc;
     f32 rw = S->have[CLIP_RUN] ? a->run_w : 0.f;
     f32 cycle = wc->duration + (rc->duration - wc->duration) * rw;
-    a->phase += cycle > 0.f ? dt / cycle : 0.f;
+    a->phase += cycle > 0.f ? dt * speed_k(a) / cycle : 0.f;
     a->phase -= floorf(a->phase);
     a->t_walk = a->phase * wc->duration;
-    f32 v = (S->walk_speed + (S->run_speed - S->walk_speed) * rw) * a->walk_w * a->scale;
+    f32 v = (S->walk_speed + (S->run_speed - S->walk_speed) * rw) * a->walk_w * a->scale * speed_k(a);
     if (!way && d <= a->combat_reach) { a->speed = 0.f; a->walk_w = approach(a->walk_w, 0.f, dt * 8.f); return 1; } /* right above or below, or behind a wall, and no way there */
     f32 step = v * dt;
     if ((!way || a->cpath_i + 1u >= a->cpath_n) && level && step > d - chase_stop(a)) step = d - chase_stop(a);
@@ -8804,7 +8808,7 @@ void osk_actors_set_game_hours(f32 hours) {
         if (!ref) continue;
         if (G.dead_flags[k] & DEAD_F_UNIQUE) continue;
         const f32 limit = (G.dead_flags[k] & DEAD_F_CLEARED) ? ACTOR_RESPAWN_CLEARED_HOURS : ACTOR_RESPAWN_HOURS;
-        if (hours - G.dead_hours[k] >= limit) {
+        if (hours - G.dead_hours[k] > limit) { /* 0x4c2850 */
             G.dead_refs[k] = 0;
             G.dead_hours[k] = 0.f;
             G.dead_flags[k] = 0;
@@ -8930,6 +8934,10 @@ void osk_actors_set_combat_keep(u32 ref, f32 near, f32 far) {
     if (!a) return;
     a->keep_max = far > 0.f ? far : 0.f;
     a->keep_min = far > 0.f && near > 0.f && near < far ? near : 0.f;
+}
+void osk_actors_set_speed_mult(u32 ref, f32 k) {
+    Actor *a = find_actor(ref);
+    if (a) a->speed_k = k;
 }
 void osk_actors_combat_soft(u32 ref) {
     Actor *a = find_actor(ref);

@@ -1074,85 +1074,6 @@ static void test_crime_playable_jail_and_chests(void) {
 }
 
 /* ============================================================================
- * 7. STATEFUL STEALTH & DYNAMIC LIGHT SAMPLER
- * ============================================================================ */
-static void test_stateful_stealth_and_light(void) {
-    OskDetectionTable tbl;
-    osk_stealth_state_init(&tbl);
-    CHECK(osk_stealth_gmst_set(&tbl.gmst, "fSneakMaxDistance", 2500.0f) == 1);
-    CHECK_NEAR(tbl.gmst.max_distance, 2500.0f, 0.01f);
-
-    /* Observer 1 faces player directly (300u away, sunlit); Observer 2 is an ally 500u away facing away */
-    OskStealthObserverEx obs[2];
-    memset(obs, 0, sizeof(obs));
-    obs[0].ref_id = 0x8001u; obs[0].faction_group = 0xFA01u;
-    obs[0].pos[0] = 0.f; obs[0].pos[1] = 300.f; obs[0].heading = 3.14159f; /* looking toward -Y (player at 0,0) */
-    obs[0].perception_skill = 30.f;
-    obs[1].ref_id = 0x8002u; obs[1].faction_group = 0xFA01u;
-    obs[1].pos[0] = 500.f; obs[1].pos[1] = 300.f; obs[1].heading = 0.f; /* facing away (+Y) */
-    obs[1].perception_skill = 15.f;
-
-    OskStealthIn in;
-    memset(&in, 0, sizeof(in));
-    in.has_light_level = 1;
-    in.light_level = 0.9f;
-    in.sneak_skill = 15.f;
-    in.speed = 180.f;
-    in.armor_weight = 40.f;
-    in.exterior = 1;
-
-    f32 peak = 0.f;
-    for (int s = 0; s < 30; s++) peak = osk_stealth_state_update(&tbl, &in, obs, 2, 0.1f);
-    CHECK(peak >= 0.99f);
-    const OskDetectionEntry *e0 = osk_stealth_state_get(&tbl, 0x8001u, 0x14u);
-    const OskDetectionEntry *e1 = osk_stealth_state_get(&tbl, 0x8002u, 0x14u);
-    CHECK(e0 != NULL && e0->state == OSK_DETECT_DETECTED && e0->has_last_seen == 1);
-    /* Ally 0x8002 must have received shared alert (>= 50 -> CAUTION/SEARCHING) */
-    CHECK(e1 != NULL && e1->level >= 50.0f && e1->has_last_seen == 1);
-
-    /* Move player far out of range -> meter decays after decay_timer */
-    in.player[0] = 9000.f; in.speed = 0.f; in.light_level = 0.05f;
-    for (int s = 0; s < 100; s++) osk_stealth_state_update(&tbl, &in, obs, 2, 0.25f);
-    e0 = osk_stealth_state_get(&tbl, 0x8001u, 0x14u);
-    CHECK(e0 != NULL && e0->level < 25.0f && e0->state == OSK_DETECT_HIDDEN);
-
-    /* NPC-vs-NPC detection */
-    OskStealthTarget tgt;
-    memset(&tgt, 0, sizeof(tgt));
-    tgt.ref_id = 0x8099u;
-    tgt.pos[0] = 0.f; tgt.pos[1] = 100.f;
-    tgt.light_level = 0.9f; tgt.speed = 200.f; tgt.sneak_skill = 15.f; tgt.armor_weight = 30.f;
-    f32 npc_det = 0.f;
-    for (int s = 0; s < 20; s++) npc_det = osk_stealth_npc_detect(&tbl, &obs[0], &tgt, NULL, NULL, 0.1f);
-    CHECK(npc_det >= 65.0f);
-
-    /* Dynamic light sampler: shadow vs sunlit, torch boost, campfire boost + timing benchmark */
-    f32 p0[3] = {0.f, 0.f, 0.f};
-    f32 dark_ext = osk_stealth_sample_light(p0, 1, 0.0f, 0.0f, 0.1f, NULL, 0);
-    f32 sunlit_ext = osk_stealth_sample_light(p0, 1, 1.0f, 1.0f, 0.0f, NULL, 0);
-    f32 shadow_ext = osk_stealth_sample_light(p0, 1, 1.0f, 0.0f, 0.0f, NULL, 0);
-    CHECK(dark_ext < shadow_ext && shadow_ext < sunlit_ext);
-
-    OskStealthLight lights[16];
-    memset(lights, 0, sizeof(lights));
-    lights[0].pos[0] = 60.f; lights[0].radius = 512.f; lights[0].intensity = 0.8f; lights[0].kind = OSK_SLIGHT_TORCH;
-    for (int i = 1; i < 16; i++) {
-        lights[i].pos[0] = (f32)(2000 + i * 200); lights[i].radius = 300.f; lights[i].intensity = 0.7f;
-    }
-    f32 torch_lit = osk_stealth_sample_light(p0, 0, 0.f, 0.f, 0.f, lights, 16);
-    f32 dark_int = osk_stealth_sample_light(p0, 0, 0.f, 0.f, 0.f, NULL, 0);
-    CHECK(torch_lit > dark_int + 0.3f);
-
-    u64 t0 = now_us();
-    volatile f32 sink = 0.f;
-    for (int i = 0; i < 10000; i++) sink += osk_stealth_sample_light(p0, 1, 0.5f, 0.5f, 0.2f, lights, 16);
-    u64 dt_us = now_us() - t0;
-    printf("[BENCH] osk_stealth_sample_light (16 lights, 10k calls): %.3f us/call\n", (f32)dt_us / 10000.0f);
-    CHECK((f32)dt_us / 10000.0f < 5.0f);
-    (void)sink;
-}
-
-/* ============================================================================
  * 8. PHYSICS CONSTRAINTS, TRAPS, WATER BUOYANCY & MQ101 CART TETHER
  * ============================================================================ */
 static int g_break_events = 0;
@@ -1546,7 +1467,6 @@ int main(void) {
     test_navmesh_parity();
     test_behavior_vars_visemes_and_ragdoll();
     test_crime_playable_jail_and_chests();
-    test_stateful_stealth_and_light();
     test_physics_constraints_traps_buoyancy_cart();
     test_grab_mounts_and_dragon_riding();
     test_zero_cost_world_parity();

@@ -338,6 +338,29 @@ void ig_combat(const std::string &data) {
                  (double)(blow[OSK_DIFF_ADEPT] * by_pc[t]));
     osk_combat_set_difficulty(OSK_DIFF_ADEPT, &g);
 
+    // 4a. a perk of whoever strikes and one of whoever is struck: PowerOrcBerserk deals x2 and takes x0.5
+    const f32 plain = blow[OSK_DIFF_ADEPT];
+    const auto best_blow = [&] {
+        f32 most = 0.f;
+        for (int k = 0; k < 4; k++) {
+            alone_with(b);
+            c->av.cur[0] = 5000.f;
+            const u32 hits = me()->npc_hits;
+            ig_fight(b, IG_SWORD, 90.f, 3, true);
+            if (me()->npc_hits > hits) most = std::fmax(most, me()->last_blow);
+        }
+        return most;
+    };
+    char line[64];
+    std::snprintf(line, sizeof line, "%08X.addperk 000E40C0", (unsigned)b);
+    ig_console(line);
+    const f32 taken = best_blow();
+    IG_CHECK(near_to(taken, plain * 0.5f, 0.03f), "the bandit's own perk halves the blow: %.2f of %.2f", (double)taken, (double)plain);
+    ig_console("player.addperk 000E40C0");
+    const f32 both = best_blow();
+    IG_CHECK(near_to(both, plain, 0.03f), "the player's doubles it: %.2f (%.2f)", (double)both, (double)plain);
+    ig_console("player.removeperk 000E40C0");
+
     IG_CHECK(ig_until(60, [&] { return bar_of(b); }), "its health bar is on the screen");
 
     // 4b. immortal (console: tim): a deadly blow leaves one point, and the player on its feet

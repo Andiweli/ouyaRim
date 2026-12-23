@@ -2436,6 +2436,7 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
     memset(qs->refs, 0, (size_t)qs->ref_cap * sizeof(RefState));
     memset(qs->kv, 0, (size_t)qs->kv_cap * sizeof(KvSlot));
     qs->invfilt_flst_dirty = 1;
+    osk_q_perks_changed();
     qs->ref_used = qs->ref_kept = qs->kv_used = qs->kv_legacy = 0;
     osk_q_bump_enable_gen(qs);
     qs->door_gen++;

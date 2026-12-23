@@ -2904,6 +2904,7 @@ static struct {
     char prompt[96], objective[96], enemy[48];
     u32 enemy_ref;
     f32 enemy_t, enemy_hp; /* seconds since the bar's target last lost health; its health then */
+    f32 speed_mod;           /* SpeedMult by what he drank or ate */
     f32 con_regen_base[7], con_regen_mod[7]; /* console setav / modav on the player's regen AVs (con_actor_value); base < -1e8 unset */
     OskCombatCapsule caps[64];
     u32 cap_ref[64], cap_n;
@@ -2938,7 +2939,8 @@ static struct {
     f32 auto_t, auto_atk_t, auto_best, auto_stuck;
     u32 auto_ref, auto_skip[8], auto_skip_n;
     u32 frame;
-    f32 detection;       /* sneak eye level (smoothed) */
+    f32 detection, eye;  /* sneak eye level: as shown, and as it is (app_detect.inc.h) */
+    const char *eye_says;
     char location[48];   /* HUD: name of the player's current LCTN (top-right banner on change, as SetLocationName) */
     /* T-HUD2 providers */
     u8 weapon_ench;      /* equipped weapon has an EITM enchantment: right-hand charge meter (no charge model: full) */
@@ -2950,11 +2952,12 @@ static struct {
     u32 cost_us, cost_us_max;
     /* T-SKILLS: skills the equipment trains (actor value indices, -1 none), skills revision applied to pc */
     s8 weapon_skill_av, armor_skill_av;
+    u8 heavy_pieces, light_pieces;       /* worn, the chest twice, no shield: what a blow teaches */
+    f32 weapon_xp, offhand_xp;           /* the WEAP records' own damage: what a hit with them teaches */
     f32 raw_armor_rating; /* unscaled ARMO sum before Heavy/Light Armor skill & Juggernaut/Agile Defender perks */
     f32 base_regen[3];    /* player race base regen rates before Recovery / Wind Walker perks */
     u8 full_light;        /* full light armour on (Wind Walker) */
     u32 skills_rev;
-    f32 sneak_xp_t;      /* seconds sneaking unseen near an observer since the last Sneak use */
     f32 hud_fade; /* settings: 1 - HUD opacity */
     int no_crosshair, no_floats;
     int no_hud;          /* riding in the cart: messages only */
@@ -3051,7 +3054,6 @@ static int sit_busy(void);
 static void sit_body(OskBodyFrame *bf);
 static void qcb_player_idle(void *user, u32 idle);
 static void grab_telekinesis(u32 ref, int on, f32 dist, const f32 dir[3], f32 speed);
-static OskDetectionTable s_detect_tbl;
 static OskBrawl s_brawl;
 static OskKillmoveCfg s_km_cfg;
 static OskKillcam s_killcam;
@@ -3068,6 +3070,26 @@ static int s_ai_disabled;
 static int s_combat_ai_disabled;
 /* console switches and what scripts set for good (script_state_reset) */
 static int s_immortal, s_undetected, s_menus_hidden, s_grass_hidden;
+/* who knows of the player (app_detect.inc.h) */
+static OskDetection s_detect;
+static struct {
+    f32 light, light_t, ambient; /* on the player x 100, as fLightRecalcTimerPlayer (0.5 s) finds it; of the place */
+    f32 weight, weight_t;        /* of all worn and held */
+    f32 action, action_s;        /* sound level of the last blow, shot or spell, and how long it is still heard */
+    u32 act;                     /* CB.pc.action last frame */
+    f32 act_t;
+    f32 xp_t;
+    int seen;                    /* somebody hostile knew of the player */
+} DT;
+
+static void app_detect_restart(void) {
+    const OskStealthGmst g = s_detect.gmst;
+    osk_detection_init(&s_detect);
+    if (g.max_distance > 0.f) s_detect.gmst = g;
+    memset(&DT, 0, sizeof DT);
+}
+static int app_detects_player(u32 ref);
+static void app_detect_spell(u32 spell);
 static int s_water_hidden, s_lod_hidden, s_trees_hidden, s_sky_hidden, s_borders; /* tws, tll, tt, ts, tb */
 static struct { int what, slot; } s_sys_req; /* qqq, load: what only the program around the game can do */
 static int s_no_report, s_no_fast_travel; /* Game.SetPlayerReportCrime(false), Game.EnableFastTravel(false) */
@@ -3125,7 +3147,7 @@ static void world_sys_ensure(void) {
     osk_mount_init(&s_mount);
     osk_sit_init(&s_sit);
     grab_forget();
-    osk_stealth_state_init(&s_detect_tbl);
+    app_detect_restart();
     memset(&s_brawl, 0, sizeof s_brawl);
     memset(&s_killcam, 0, sizeof s_killcam);
     osk_combat_killmove_defaults(&s_km_cfg);
@@ -3219,22 +3241,19 @@ static void combat_init(void) {
             if (osk_rec_lookup_row(&CB.gmst_tab, osk_rec_edid_hash(nm), &g, sizeof g))
                 osk_game_settings_set_gmst(&A.settings, nm, g.type == 'f' ? g.v.f : (f32)g.v.i);
         }
-        static const char *const kStealthGmst[] = {
-            "fSneakBaseValue", "fSneakSkillMult", "fSneakLightMult", "fSneakLightMoveMult",
-            "fSneakSoundLosMult", "fSneakRunningMult", "fSneakSizeBase", "fSneakMaxDistance",
-            "fSneakActionMult", "fSneakEquippedWeightBase", "fSneakEquippedWeightMult",
-            "fSneakExteriorDistanceMult", "fSneakDistanceAttenuationExponent",
-            "fDetectionViewCone", "fDetectionSneakLightMod", "fDetectionNightEyeBonus",
-            /* not fSneakAlertMod / fSneakSleepMod: Skyrim.esm zeroes them, this score is tuned on the exe's 0.2 / -0.2 */
-            "fSneakSoundsMult", "fSneakLightExteriorMult", "fSneakLightRunMult",
-            "fDetectionActionTimer"
-        };
-        for (u32 i = 0; i < OSK_ARRAY_COUNT(kStealthGmst); i++) {
+        const char *sn;
+        for (u32 i = 0; (sn = osk_stealth_gmst_name(i)) != NULL; i++) {
             OskRecGmst g;
-            if (osk_rec_lookup_row(&CB.gmst_tab, osk_rec_edid_hash(kStealthGmst[i]), &g, sizeof g))
-                osk_stealth_gmst_set(&s_detect_tbl.gmst, kStealthGmst[i], g.type == 'f' ? g.v.f : (f32)g.v.i);
+            if (osk_rec_lookup_row(&CB.gmst_tab, osk_rec_edid_hash(sn), &g, sizeof g))
+                osk_stealth_gmst_set(&s_detect.gmst, sn, g.type == 'f' ? g.v.f : (f32)g.v.i);
         }
         osk_rec_lookup_close(&CB.gmst_tab);
+        if (osk_rec_lookup_open(&CB.gmst_tab, OSK_FOURCC('M', 'O', 'V', 'T'))) { /* how fast one goes: the records' own */
+            OskRecMovt mv;
+            for (int i = 0; i < OSK_MOVE_TYPE_COUNT; i++)
+                if (osk_rec_lookup_row(&CB.gmst_tab, osk_game_settings_movt_form((OskMoveType)i), &mv, sizeof mv)) osk_game_settings_set_movt(&A.settings, (OskMoveType)i, mv.speed);
+            osk_rec_lookup_close(&CB.gmst_tab);
+        }
         if (s_difficulty >= 0) osk_combat_set_difficulty(s_difficulty, &CB.gmst);
     }
     /* Load FACT CRVA crime hold overrides from FACX table if present in records.osk. */
@@ -3802,7 +3821,7 @@ static u32 app_crime_find_witnesses(u32 victim_ref, u32 *out, u32 cap) {
         if (dx * dx + dy * dy > 1500.f * 1500.f) continue;
         f32 eye[3] = {CB.caps[i].feet[0], CB.caps[i].feet[1], CB.caps[i].feet[2] + CB.caps[i].height * 0.85f};
         f32 peye[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + 96.f};
-        if (wref == victim_ref || app_stealth_los(NULL, eye, peye)) out[count++] = wref;
+        if (wref == victim_ref || (app_detects_player(wref) && app_stealth_los(NULL, eye, peye))) out[count++] = wref;
     }
     return count;
 }
@@ -4006,7 +4025,7 @@ static void app_trespass_frame(f32 dt) {
     if (!DR.interior || DR.interior_cell != s_trespass.cell) { s_trespass.t = 0.f; return; }
     if (s_trespass.t > 0.f) s_trespass.t += dt;
     if ((CB.frame % 30u) != 0 || (s_trespass.t > 0.f && s_trespass.t < TRESPASS_WARN_S)) return;
-    if ((A.player.sneaking && CB.detection < 0.8f) || s_undetected || !app_crime_find_witnesses(0, &seen_by, 1)) return;
+    if (!app_crime_find_witnesses(0, &seen_by, 1)) return;
     if (s_trespass.t <= 0.f) {
         osk_ui_notice("You're not supposed to be in here.");
         if (osk_quest_app_sys()) osk_quest_trespass_warned(osk_quest_app_sys(), seen_by, 0x14u);
@@ -4311,9 +4330,12 @@ static u8 cb_armor_foot_weight(void) {
                 CB.armor_skill_av == OSK_AV_LIGHT_ARMOR ? OSK_FOOT_LIGHT : OSK_FOOT_BARE);
 }
 
+#include "app/app_perks.inc.h"
+#include "app/app_detect.inc.h"
+
 /* Regen (TESV.exe): per second = max * Rate% * RateMult%. Rate = the race's (RACE DATA) + abilities / effects on
- * HealRate.. (AV 27-29); RateMult = 100 + enchantments, potions, abilities (AV 155-157), stones and blessings, the
- * Recovery perks (+25 % a rank) and Wind Walker (+50 % stamina in full light armour), all added. In combat health also
+ * HealRate.. (AV 27-29); RateMult = 100 + enchantments, potions, abilities (AV 155-157: also those of Recovery and Wind
+ * Walker), stones and blessings, all added. In combat health also
  * goes by CombatHealthRegenMult: the player's PCHealRateCombat (0.7) and e.g. the Argonians' Histskin. Called with the
  * skills and every few frames (potions start and run out). */
 static void cb_player_regen(const OskInvEnchBonuses *eb, const OskBlessingBonuses *bb) {
@@ -4326,19 +4348,21 @@ static void cb_player_regen(const OskInvEnchBonuses *eb, const OskBlessingBonuse
         CB.pc.av.rate[k] = fmaxf(0.f, rb + cm[k] + app_magic_player_regen_av(27 + k));
         CB.pc.av.rate_mult_add[k] = mb + cm[3 + k] + eb->regen_mult_pct[k] + bless3[k] + app_magic_player_regen_av(155 + k);
     }
-    CB.pc.av.rate_mult_add[1] += 100.f * (osk_perk_magicka_regen_mult(cb_has_perk, NULL) - 1.f);
-    if (CB.full_light && osk_app_has_perk(OSK_PERK_WIND_WALKER)) CB.pc.av.rate_mult_add[2] += 50.f;
     /* CombatHealthRegenMult: 0 at base; the player's ability PCHealRateCombat raises it to 0.7 */
     f32 chrm = app_magic_player_regen_av(134);
     if (chrm <= 0.f && !app_magic_has_ability(0x001031D3u)) chrm = 0.7f; /* (an old save without the ability) */
     if (cb[6] > -1e8f) chrm = cb[6] + app_magic_player_regen_av(134);
     osk_av_set_combat_health_regen(&CB.pc.av, fmaxf(0.f, chrm + cm[6]));
+    CB.speed_mod = eb->av_mod[30];
 }
 
+static f32 items_unarmed_damage(void);
 static void cb_apply_skills(void) {
     const OskPlayerSkills *sk = app_skills();
     if (!sk) return;
     CB.skills_rev = sk->rev;
+    app_magic_abilities_refresh(); /* (some go by what is worn) */
+    const OskPerkOwner *perks = app_player_perks();
     OskInvEnchBonuses eb;
     osk_inv_total_bonuses(&eb);
     OskInvEquipStats es;
@@ -4358,9 +4382,9 @@ static void cb_apply_skills(void) {
     OskBlessingBonuses bbon;
     const int in_sun = !DR.interior && A.env_ok && A.env_state.hour >= 5.f && A.env_state.hour <= 19.f;
     osk_blessings_compute(&s_bless, in_sun, &bbon);
-    /* Raw Block skill + Shield Wall perk multiplier + Fortify Block blessings/shrines (no pre-clamp to 100). */
+    /* (Shield Wall and what fortifies blocking: "Mod Percent Blocked", osk_cperk_prepare_hit) */
     CB.pc.def.block_skill = app_skill_value(OSK_AV_BLOCK);
-    CB.pc.def.shield_wall_mult = osk_perk_block_mult(cb_has_perk, NULL) * (1.f + bbon.block_pct * 0.01f);
+    CB.pc.def.shield_wall_mult = 1.f;
     CB.pc.def.deflect_arrows = (u8)osk_app_has_perk(OSK_PERK_DEFLECT_ARROWS);
     CB.pc.def.elem_protection = (u8)osk_app_has_perk(OSK_PERK_ELEM_PROTECT);
     CB.pc.def.shield_base_ar = 0.f;
@@ -4377,7 +4401,6 @@ static void cb_apply_skills(void) {
     /* Per-piece Heavy/Light armor scaling via osk_combat_calc_armor() using TEMPERED item AR + equipped shield + set_tag. */
     OskArmorPiece pcs[OSK_INV_WORN_MAX + 1];
     u32 pn = 0;
-    f32 worn_weight = 0.f;
     for (u32 i = 0; i < es.worn_count && i < OSK_INV_WORN_MAX; i++) {
         OskItemInfo it;
         const int have_it = osk_items_get(es.worn[i], &it);
@@ -4385,13 +4408,12 @@ static void cb_apply_skills(void) {
         const int have_a = CB.armo.ok && osk_rec_lookup_row(&CB.armo, osk_item_base(es.worn[i]), &a, sizeof a);
         const f32 ar = (have_it && it.armor_rating > 0.f) ? it.armor_rating : (have_a ? a.armor_rating : 0.f);
         if (ar <= 0.f) continue;
-        pcs[pn].base_ar = ar;
+        pcs[pn].base_ar = osk_cperk_armor_rating(perks, osk_item_base(es.worn[i]), ar);
         pcs[pn].is_heavy = (u8)(have_a ? (a.armor_type == 1) : (have_it && it.armor_type == 1));
         pcs[pn].is_shield = (u8)((have_a ? a.biped_flags : (have_it ? it.biped : 0u)) & (1u << 9) ? 1 : 0);
         pcs[pn].is_gauntlet = (u8)((have_a ? a.biped_flags : (have_it ? it.biped : 0u)) & (1u << 3) ? 1 : 0);
         pcs[pn].set_tag = cb_armor_set_tag(have_it ? &it : NULL, osk_item_base(es.worn[i]));
         pn++;
-        worn_weight += have_it ? it.weight : (have_a ? a.item.weight : 0.f);
     }
     /* es.worn[] excludes shields (inventory.c:477): include equipped shield in pcs[] so it scales into armor_rating! */
     if (es.shield && CB.pc.def.shield_base_ar > 0.f && pn < OSK_INV_WORN_MAX + 1) {
@@ -4399,26 +4421,20 @@ static void cb_apply_skills(void) {
         const int have_it = osk_items_get(es.shield, &sit);
         OskRecArmo sa;
         const int have_a = CB.armo.ok && osk_rec_lookup_row(&CB.armo, osk_item_base(es.shield), &sa, sizeof sa);
-        pcs[pn].base_ar = CB.pc.def.shield_base_ar;
+        pcs[pn].base_ar = osk_cperk_armor_rating(perks, osk_item_base(es.shield), CB.pc.def.shield_base_ar);
         pcs[pn].is_heavy = (u8)(have_a ? (sa.armor_type == 1) : (have_it && sit.armor_type == 1));
         pcs[pn].is_shield = 1;
         pcs[pn].is_gauntlet = 0;
         pcs[pn].set_tag = cb_armor_set_tag(have_it ? &sit : NULL, osk_item_base(es.shield));
         pn++;
-        worn_weight += have_it ? sit.weight : (have_a ? sa.item.weight : 0.f);
     }
     OskArmorCalcIn aci;
     memset(&aci, 0, sizeof aci);
     aci.gmst = &CB.gmst;
     aci.heavy_skill = app_skill_value(OSK_AV_HEAVY_ARMOR);
     aci.light_skill = app_skill_value(OSK_AV_LIGHT_ARMOR);
-    aci.juggernaut_mult = osk_perk_armor_mult(cb_has_perk, NULL, OSK_AV_HEAVY_ARMOR);
-    aci.agile_def_mult = osk_perk_armor_mult(cb_has_perk, NULL, OSK_AV_LIGHT_ARMOR);
-    aci.well_fitted = (u8)osk_app_has_perk(OSK_PERK_WELL_FITTED);
-    aci.custom_fit = (u8)osk_app_has_perk(OSK_PERK_CUSTOM_FIT);
-    aci.match_heavy = (u8)osk_app_has_perk(OSK_PERK_MATCH_HEAVY);
-    aci.match_light = (u8)osk_app_has_perk(OSK_PERK_MATCH_LIGHT);
-    aci.tower_of_strength = (u8)osk_app_has_perk(OSK_PERK_TOWER_STRENGTH);
+    /* (Juggernaut, Agile Defender, Well Fitted and the matching sets: "Modify Armor Rating" of each piece, above; Tower of
+     * Strength: "Mod Incoming Stagger" with the blow) */
     aci.reflect_blows = (u8)osk_app_has_perk(OSK_PERK_REFLECT_BLOWS);
     aci.deft_movement = (u8)osk_app_has_perk(OSK_PERK_DEFT_MOVEMENT);
     OskArmorCalcOut aco;
@@ -4430,7 +4446,7 @@ static void cb_apply_skills(void) {
     /* Resistances from enchantments + potions + Flesh/Resist spells + racial abilities + Blessings/Stones + Magic Resistance perk.
      * Skyrim AV indices: 41=FireResist, 42=ElectricResist, 43=FrostResist, 44=MagicResist (40 is PoisonResist!).
      * Use app_magic_av_bonus_own() so standing stones / shrines / afflictions aren't double-counted with bbon. */
-    CB.pc.def.magic_resist = eb.av_mod[44] + app_magic_av_bonus_own(44) + bbon.magic_resist_pct + osk_perk_magic_resist_bonus(cb_has_perk, NULL);
+    CB.pc.def.magic_resist = eb.av_mod[44] + app_magic_av_bonus_own(44) + bbon.magic_resist_pct; /* (the perk's is an ability) */
     CB.pc.def.fire_resist = eb.av_mod[41] + app_magic_av_bonus_own(41) + bbon.fire_resist_pct;
     CB.pc.def.shock_resist = eb.av_mod[42] + app_magic_av_bonus_own(42) + bbon.shock_resist_pct;
     CB.pc.def.frost_resist = eb.av_mod[43] + app_magic_av_bonus_own(43) + bbon.frost_resist_pct;
@@ -4463,12 +4479,8 @@ static void cb_apply_skills(void) {
             CB.applied_vital_bonus[k] = want_vital[k];
         }
     }
-    /* Unarmed: exact Skyrim.esm racial base (Khajiit 22, Argonian 10, others 4) + Fists of Steel + Fortify Unarmed. */
-    if (is_unarmed) {
-        const f32 base_unarmed = osk_combat_race_unarmed_base(race_form);
-        CB.pc.weapon.weapon_damage = osk_combat_unarmed_damage(base_unarmed, aco.heavy_gauntlet_base_ar,
-                                                               osk_app_has_perk(OSK_PERK_FISTS_OF_STEEL), eb.av_mod[35]);
-    }
+    /* Unarmed: RACE DATA + actor value UnarmedDamage (the Khajiit's claws, Fists of Steel by the gauntlets' metal, rings) */
+    if (is_unarmed) CB.pc.weapon.weapon_damage = fmaxf(0.f, items_unarmed_damage() + eb.av_mod[35] + app_magic_av_bonus_own(35));
     /* Bow/Bash/Fall/Movement/Stance/Dual-wield perks. */
     CB.pc.perk_eagle_eye = (u8)osk_app_has_perk(OSK_PERK_EAGLE_EYE);
     CB.pc.perk_steady_hand = (u8)(osk_app_has_perk(OSK_PERK_STEADY_HAND_2) ? 2 : osk_app_has_perk(OSK_PERK_STEADY_HAND_1) ? 1 : 0);
@@ -4477,7 +4489,7 @@ static void cb_apply_skills(void) {
     CB.pc.perk_power_shot = (u8)osk_app_has_perk(OSK_PERK_POWER_SHOT);
     CB.pc.perk_bullseye = (u8)osk_app_has_perk(OSK_PERK_BULLSEYE);
     CB.pc.perk_power_bash = (u8)osk_app_has_perk(OSK_PERK_POWER_BASH);
-    CB.pc.perk_deadly_bash = (u8)osk_app_has_perk(OSK_PERK_DEADLY_BASH);
+    CB.pc.perk_deadly_bash = 0; /* ("Mod Bashing Damage") */
     CB.pc.perk_disarming_bash = (u8)osk_app_has_perk(OSK_PERK_DISARM_BASH);
     CB.pc.perk_shield_charge = (u8)osk_app_has_perk(OSK_PERK_SHIELD_CHARGE);
     CB.pc.perk_cushioned = (u8)osk_app_has_perk(OSK_PERK_CUSHIONED);
@@ -4487,8 +4499,8 @@ static void cb_apply_skills(void) {
     CB.pc.perk_dual_savagery = (u8)osk_app_has_perk(OSK_PERK_DUAL_SAVAGERY);
     CB.pc.wearing_heavy_armor = aco.full_heavy;
     A.player.perk_block_runner = (u8)osk_app_has_perk(OSK_PERK_BLOCK_RUNNER);
-    A.player.perk_conditioning = (u8)(osk_app_has_perk(OSK_PERK_CONDITIONING) || osk_app_has_perk(OSK_PERK_UNHINDERED) || bbon.weightless_equipped_armor);
-    A.player.armor_weight = worn_weight;
+    /* what is worn and held (0x476160; the perks take their armour off it, the Steed Stone all of it): walking and sprinting */
+    A.player.equip_weight = CB.pc.equip_weight = bbon.weightless_equipped_armor ? es.weapon_weight + es.offhand_weight : es.equip_weight;
     /* AV 57 = WaterBreathing (was wrongly 62 = JumpingBonus); also honor Argonian passive waterbreathing. */
     A.player.waterbreathing = (u8)(eb.waterbreathing || app_magic_av_bonus(0, 57) > 0.f || (have_rs && rs.water_breathing));
     CB.full_light = (u8)aco.full_light;
@@ -4528,6 +4540,11 @@ static void cb_npc_regen(OskCombatant *c) {
     c->regen_done = 1;
     for (int k = 0; k < 3; k++) c->av.rate[k] = fmaxf(0.f, c->av.rate[k] + d[k]), c->av.rate_mult_add[k] = d[4 + k];
     osk_av_set_combat_health_regen(&c->av, d[3]); /* the AV's default is 0 */
+    /* UnarmedDamage (an elder dragon's bite, a giant spider's, a vampire's hands), DamageResist (a chaurus) */
+    if (c->attack.unarmed) c->attack.weapon_damage += d[7];
+    else if (c->other_damage > 0.f) c->other_damage += d[7];
+    c->speed_mult += d[9];
+    c->def.armor_rating = fmaxf(0.f, c->def.armor_rating + d[8]);
 }
 /* An NPC on first sight: health and skills at its level (osk_quest_actor_stats), and what it fights with (ATTA): weapon,
  * shield and ammunition, else the race's unarmed damage; hostility comes from osk_quest_actor_hostile (below). */
@@ -4554,6 +4571,7 @@ static void cb_held(OskCombatant *c, u32 npc_id, const u8 *skill) {
             c->ranged = w.anim_type == 7 || w.anim_type == 9;
             c->attack.unarmed = 0;
             c->attack.weapon_damage = c->def.weapon_base_dmg = (f32)w.damage;
+            c->attack.crit_damage = (f32)w.crit_damage, c->attack.crit_exact = 1;
             if (skill) c->attack.skill = (f32)skill[c->ranged ? 2 : w.anim_type == 5 || w.anim_type == 6 ? 1 : 0];
             c->reach = (w.reach > 0.f ? w.reach : 1.f) * CB.gmst.combat_distance;
             c->def.stagger_ar = osk_combat_stagger_weapon_ar(w.anim_type, &CB.gmst);
@@ -4616,7 +4634,6 @@ static OskCombatant *cb_register(u32 ref, u32 npc_id) {
     if (have_r) { /* RACE DATA regen rates (percent of the maximum a second): creatures differ from the playable races */
         c->av.rate[0] = fmaxf(0.f, r.regen_health), c->av.rate[1] = fmaxf(0.f, r.regen_magicka), c->av.rate[2] = fmaxf(0.f, r.regen_stamina);
     }
-    cb_npc_regen(c);
     c->attack.npc_attacker = 1;
     c->attack.unarmed = 1;
     c->attack.weapon_damage = have_r && r.unarmed_damage > 0.f ? r.unarmed_damage : 4.f;
@@ -4628,6 +4645,8 @@ static OskCombatant *cb_register(u32 ref, u32 npc_id) {
     c->other_damage = c->attack.weapon_damage, c->other_reach = c->reach;
     c->def.block_skill = (f32)st.skill[3];
     cb_held(c, npc_id, st.skill);
+    c->speed_mult = have_n ? (f32)n.speed_mult : 100.f;
+    cb_npc_regen(c);
     c->def.mass = have_r && r.mass > 0.f ? r.mass : 1.f;
     c->def.health_mult = 0.f; /* set with each blow: the difficulty can change */
     cb_attack_data(c, have_s ? st.npc : npc_id, have_n ? n.race : 0u);
@@ -4959,11 +4978,16 @@ static void cb_actor_arrows(u32 ammo, u64 *quiver, u64 *arrow) {
     *arrow = cb_arrow_mesh(ammo, &a);
     *quiver = osk_items_get(ammo, &it) && it.model_key && osk_assets_find(it.model_key, NULL) ? it.model_key : 0;
 }
+static u32 cb_weapon_of(u32 actor);
 static void cb_npc_looses(const OskCombatant *c, u32 i, const f32 to[3], f32 up) {
     const f32 *p = CB.caps[i].feet;
     const f32 at[3] = {to[0], to[1], to[2] + up};
     f32 from[3] = {p[0], p[1], p[2] + CB.caps[i].height * 0.78f}, d[3];
-    osk_arrow_aim(from, at, OSK_ARROW_SPEED, d);
+    f32 speed = OSK_ARROW_SPEED, gravity = OSK_ARROW_FALL;
+    OskRecWeap bow;
+    osk_arrow_proj_params(c->ammo ? osk_item_base(c->ammo) : 0u, &speed, &gravity);
+    if (osk_rec_lookup_row(&CB.weap, osk_item_base(cb_weapon_of(c->ref_id)), &bow, sizeof bow)) osk_arrow_launch(1.f, bow.anim_type == 9 ? 0.f : bow.speed, &speed, &gravity);
+    osk_arrow_aim_ex(from, at, speed, gravity, d);
     /* fBowNPCSpreadAngle: up to 4 degrees off, mostly less */
     u32 r = CB.arrow_seed = (CB.arrow_seed + c->ref_id) * 1664525u + 1013904223u;
     const f32 a = (f32)(r >> 22) * (6.2831853f / 1024.f), off = (f32)((r >> 8) & 1023u) / 1023.f * 0.0698f;
@@ -4980,7 +5004,7 @@ static void cb_npc_looses(const OskCombatant *c, u32 i, const f32 to[3], f32 up)
     af.shooter = c->ref_id, af.mesh = cb_arrow_mesh(c->ammo, &am);
     if (c->ammo && !(am.flags & 0x2u)) af.ammo = c->ammo; /* (non-playable: nobody picks it up) */
     memcpy(af.from, from, sizeof af.from), memcpy(af.dir, d, sizeof af.dir);
-    af.speed = OSK_ARROW_SPEED, af.gravity = OSK_ARROW_FALL; /* what osk_arrow_aim reckons with */
+    af.speed = speed, af.gravity = gravity;
     af.damage = c->attack.weapon_damage, af.shooter_skill = c->attack.skill;
     af.place = cb_place();
     osk_arrows_fire_ex(&af);
@@ -5278,16 +5302,32 @@ static f32 cb_reflects(u32 actor) {
     OskQuestSys *qs = osk_quest_app_sys();
     return qs && osk_quest_actor_value(qs, actor, OSK_AV_REFLECT_DAMAGE, 0, &v) ? v : 0.f;
 }
+/* What the perks of the two make of an NPC's blow; the keyword of a power attack is the one they close in with. */
+static OskBlow cb_npc_perks(const OskCombatant *c, u32 target, const OskHit *h) {
+    s_blow_kind = !h->power || h->kind == OSK_HIT_ARROW ? 0u : h->kind == OSK_HIT_BASH ? KW_BASH_POWER : KW_ATTACK_FORWARD;
+    return app_blow(c->ref_id, target, h->unarmed ? 0u : osk_item_base(cb_weapon_of(c->ref_id)));
+}
+/* The spell its perks put on whom it struck (an NPC's Bullseye, Paralyzing Strike...). */
+static void cb_npc_perk_spell(const OskBlow *b, const OskHit *h, const OskHitResult *r) {
+    const u32 spell = r->dodged || r->reflected || r->killed ? 0u : h->kind == OSK_HIT_BASH ? osk_cperk_bash_spell(b->attacker, b->target_ref) : osk_cperk_hit_spell(b);
+    s_blow_kind = 0;
+    if (spell) s_script_caster = b->attacker_ref, app_magic_script_cast(b->attacker_ref, spell, b->target_ref, script_spell_hit);
+}
 static void cb_npc_strikes(OskCombatant *c, OskCombatant *t) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (qs && osk_quest_actor_bleeding(qs, t->ref_id)) return; /* issue #4: down in bleedout: left alone, as in Skyrim */
     cb_essential(t);
-    const OskHit h = cb_npc_blow(c, cb_mass(t->ref_id), 0);
+    OskHit h = cb_npc_blow(c, cb_mass(t->ref_id), 0);
     OskDefense d = t->def;
     d.blocking = (u8)osk_actors_is_blocking(t->ref_id);
     d.reflect_damage = cb_reflects(t->ref_id);
     d.health_mult = osk_difficulty_dealt; /* TESV.exe FUN_0059b150: whoever deals it, only who loses the health counts */
+    const OskBlow blow = cb_npc_perks(c, t->ref_id, &h);
+    osk_cperk_prepare_hit(&blow, &h, &d, &CB.gmst);
+    d.armor_rating = osk_cperk_armor_rating(blow.target, 0, d.armor_rating);
     const OskHitResult r = osk_combat_resolve(&h, &d, &t->av, &CB.gmst);
+    cb_npc_perk_spell(&blow, &h, &r);
+    if (t->flags & OSK_CBT_F_DEAD) return; /* (of that spell) */
     if (r.reflected && r.reflect_damage > 0.f) {
         c->av.cur[0] = fmaxf(0.f, c->av.cur[0] - r.reflect_damage);
         cb_dies_of_reflection(c);
@@ -5401,8 +5441,10 @@ static void cb_npc_hit_player(void *user, u32 ref) {
     }
 }
 static void cb_npc_strikes_player(OskCombatant *c, const f32 p[3]) {
-    const OskHit h = cb_npc_blow(c, 1.f, 1);
-    OskHitResult r = osk_pcombat_take_hit(&CB.pc, &h, p, &A.player, &CB.gmst);
+    OskHit h = cb_npc_blow(c, 1.f, 1);
+    const OskBlow blow = cb_npc_perks(c, 0x14u, &h);
+    OskHitResult r = osk_pcombat_take_blow(&CB.pc, &h, &blow, p, &A.player, &CB.gmst);
+    cb_npc_perk_spell(&blow, &h, &r);
     if (r.reflected && r.reflect_damage > 0.f && !(c->flags & OSK_CBT_F_DEAD)) {
         c->av.cur[0] = fmaxf(0.f, c->av.cur[0] - r.reflect_damage);
         cb_dies_of_reflection(c);
@@ -5451,9 +5493,10 @@ static void cb_npc_strikes_player(OskCombatant *c, const f32 p[3]) {
             }
         }
     }
-    /* T-SKILLS: Block trains on the damage blocked, the worn armour's skill on what the blow would have done without it (UESP) */
-    if (r.blocked > 0.f) app_skills_use(OSK_AV_BLOCK, r.blocked);
-    if (r.damage > 0.f && CB.armor_skill_av >= 0 && CB.pc.def.armor_pieces) app_skills_use(CB.armor_skill_av, fmaxf(0.f, r.raw - r.blocked));
+    { /* TESV.exe 0x6e6fc0: a blocked blow teaches Block all that was stopped, another one the skill of one worn piece */
+        const int av = osk_skills_hit_taken_av(r.block_hit, CB.light_pieces, CB.heavy_pieces, app_prng_next());
+        if (av >= 0) app_skills_use(av, r.block_hit ? r.stopped : r.raw);
+    }
     OSK_LOGI("combat: %08x hits player: %.1f raw, %.1f taken, %.1f blocked -> health %.0f%s", (unsigned)c->ref_id, (double)r.raw,
              (double)r.damage, (double)r.blocked, (double)CB.pc.av.cur[0], r.killed ? " (killed)" : "");
 }
@@ -5467,9 +5510,8 @@ static void cb_dragon_shake(u32 ev, const f32 pos[3]) { /* a dragon's weight and
     };
     if (pos && ev < OSK_ARRAY_COUNT(k)) osk_camera_shake_at(&A.camera, pos, k[ev].radius, k[ev].strength, k[ev].seconds);
 }
-/* T-CHARS4: dragon fight events. Fire breath: every 0.25 s tick hits the player inside a 17-degree cone within 2000
- * units of the mouth for 3 raw damage [ASSUMED: Skyrim's dragon FireBreath spells scale with the dragon; ~12/s here,
- * reduced by armour]. Land / takeoff / crash reach the dragon's scripts as their animation events (DragonActorScript
+/* T-CHARS4: dragon fight events. Breath: every 0.25 s it reaches the player inside a 17-degree cone within 2000 units
+ * of the mouth with nothing between, as the spell of the dragon's own shout (cb_breath_shout). Land / takeoff / crash reach the dragon's scripts as their animation events (DragonActorScript
  * registers DragonLandEffect, DragonTakeoffEffect, flightCrashLandStart). */
 static int cb_dragon_landing(void *user, u32 ref, f32 out[3]) {
     (void)user;
@@ -5478,6 +5520,19 @@ static int cb_dragon_landing(void *user, u32 ref, f32 out[3]) {
     u32 w = 0, c = 0;
     if (!m || !osk_quest_ref_position(qs, m, out, &w, &c) || c || DR.interior || w != DR.cur_world) return 0;
     return 1;
+}
+/* The breath a dragon knows (SHOU in its NPC_ spell list): frost for one that has it and no fire, or is a frost dragon by
+ * its ability; one with none is the least of the fire ones. */
+static u32 cb_breath_shout(OskQuestSys *qs, u32 ref) {
+    static const u32 k[2][6] = {{0x0252C0u, 0x0F80F8u, 0x0FEA9Du, 0x0F8109u, 0x10C4E0u, 0x10FE21u},  /* DragonFireBreathShout01..05, L_ */
+                                {0x0F80FBu, 0x0549B2u, 0x0F8100u, 0x0F810Au, 0x10C4E1u, 0x10FE23u}}; /* DragonFrostBreathShout01..05, L_ */
+    static u32 last, shout;
+    if (!qs || ref == last) return last == ref && shout ? shout : k[0][0];
+    u32 have[2] = {0, 0};
+    for (int f = 0; f < 2; f++)
+        for (int i = 0; i < 6; i++) if (osk_quest_npc_has_spell(qs, ref, k[f][i])) have[f] = k[f][i];
+    last = ref;
+    return shout = have[1] && (!have[0] || osk_quest_npc_has_spell(qs, ref, 0x0F77F9u)) ? have[1] : have[0] ? have[0] : k[0][0];
 }
 static void cb_dragon(void *user, u32 ref, u32 ev, const f32 pos[3], const f32 dir[3]) {
     (void)user;
@@ -5490,33 +5545,22 @@ static void cb_dragon(void *user, u32 ref, u32 ev, const f32 pos[3], const f32 d
         if (fxe_breath_ready()) fxe_breath_tick(ref, pos, dir); /* issue #4: the game's fire breath model */
         else osk_magic_fx_dragon_breath(pos, dir, 1.0f);
         static f32 s_last_breath_dmg_t = -10.f;
-        if (A.env_state.time_seconds - s_last_breath_dmg_t < 0.24f) return;
+        const f32 since = A.env_state.time_seconds - s_last_breath_dmg_t;
+        if (since >= 0.f && since < 0.24f) return;
         const OskCombatant *c = osk_combatant_get(ref);
         if (!c || (c->flags & OSK_CBT_F_DEAD) || CB.pc.dead) return;
         f32 to[3] = {A.player.pos[0] - pos[0], A.player.pos[1] - pos[1], A.player.pos[2] + 90.f - pos[2]};
         f32 d = sqrtf(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
         if (d > 2000.f || d < 1.f || (to[0] * dir[0] + to[1] * dir[1] + to[2] * dir[2]) < d * 0.956f) return; /* cos 17 deg */
+        OskRayHit wall;
+        const f32 to_n[3] = {to[0] / d, to[1] / d, to[2] / d};
+        if (A.col && osk_collision_raycast(A.col, pos, to_n, d - 30.f, &wall)) return;
         s_last_breath_dmg_t = A.env_state.time_seconds;
-        OskHit h;
-        memset(&h, 0, sizeof h);
-        h.weapon_damage = 3.f;
-        h.npc_attacker = 1;
-        h.kind = OSK_HIT_FIRE;
-        int wb = 0;
-        f32 mp_rest = 0.f;
-        h.weapon_damage = app_magic_ward_absorb_dir(h.weapon_damage, dir, &wb, &mp_rest);
-        if (wb) {
-            CB.pc.action = OSK_BODY_ACT_STAGGER;
-            CB.pc.action_t = 0.f;
-            CB.pc.action_len = 0.7f;
-            CB.pc.attack_queued = 0;
-            h.stagger = 1.2f;
-        }
-        if (mp_rest > 0.f) CB.pc.av.cur[1] = fminf(CB.pc.av.base[1], CB.pc.av.cur[1] + mp_rest);
-        OskHitResult r = osk_pcombat_take_hit(&CB.pc, &h, pos, &A.player, &CB.gmst);
+        const u32 shout = cb_breath_shout(qs, ref);
+        const f32 hp = CB.pc.av.cur[0];
+        app_magic_breath(ref, shout, 0.25f, A.player.pos, dir, since > 0.6f);
         if ((CB.breath_hits++ % 4u) == 0)
-            OSK_LOGI("combat: dragon %08x fire breath hits player: %.1f taken -> health %.0f%s", (unsigned)ref, (double)r.damage,
-                     (double)CB.pc.av.cur[0], r.killed ? " (killed)" : "");
+            OSK_LOGI("combat: dragon %08x breathes on the player (%08x): health %.0f -> %.0f", (unsigned)ref, (unsigned)shout, (double)hp, (double)CB.pc.av.cur[0]);
         return;
     }
     case OSK_DRAGON_EV_BREATH: OSK_LOGI("combat: dragon %08x breathes fire", (unsigned)ref); return;
@@ -5589,43 +5633,21 @@ static void cb_angers(OskCombatant *c) {
     c->flags |= OSK_CBT_F_IN_COMBAT | OSK_CBT_F_HOSTILE;
     if (!was) quest_on_combat(c->ref_id, 1);
 }
-/* A sneak attack does more, by what it is done with (fCombatSneak*Mult) + Sneak perks (Backstab, Deadly Aim, Assassin's Blade). */
-static f32 cb_sneak_mult(void) {
-    return osk_stealth_sneak_attack_mult(CB.weapon_anim, CB.by_arrow, osk_app_has_perk(OSK_PERK_BACKSTAB),
-                                         osk_app_has_perk(OSK_PERK_DEADLY_AIM), osk_app_has_perk(OSK_PERK_ASSASSIN_BLADE));
-}
 /* A blow of the player's (or an arrow) lands on the one of that capsule. Returns 1 if it did. */
-#define CB_PERK_PARALYZING_STRIKE 0x0003AF84u
-#define CB_PERK_WARMASTER         0x0003AFA7u
 static int cb_player_strikes(u32 i, OskHit h, int power) {
     OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
     if (!c || (c->flags & OSK_CBT_F_DEAD)) return 0;
     const int was_hostile = (c->flags & OSK_CBT_F_HOSTILE) != 0;
     h.power = (u8)power;
-    const f32 base_xp_dmg = h.weapon_damage; /* pre-difficulty / pre-perk base damage for Skyrim LE XP */
     const int offhand = !CB.by_arrow && CB.pc.offhand_swing && CB.offhand_form;
     const int w_skill_av = offhand ? CB.offhand_skill_av : CB.weapon_skill_av;
     /* Unarmed must NEVER fall back to OSK_AV_ONE_HANDED (prevents Armsman perks from multiplying unarmed). */
     const int wav = CB.by_arrow ? OSK_AV_MARKSMAN : (h.unarmed ? -1 : w_skill_av);
-    OskInvEnchBonuses eb;
-    osk_inv_total_bonuses(&eb);
-    OskBlessingBonuses bbon;
-    osk_blessings_compute(&s_bless, 0, &bbon);
-    const f32 ench_dmg_pct = wav == OSK_AV_ONE_HANDED ? eb.weapon_dmg_pct[0] :
-                             wav == OSK_AV_TWO_HANDED ? eb.weapon_dmg_pct[1] :
-                             wav == OSK_AV_MARKSMAN ? eb.weapon_dmg_pct[2] : 0.f;
-    if (!h.unarmed) h.weapon_damage *= (1.f + ench_dmg_pct * 0.01f);
-    if (!CB.by_arrow && bbon.melee_damage_pct != 0.f) h.weapon_damage *= fmaxf(0.1f, 1.f + bbon.melee_damage_pct * 0.01f);
-    const f32 perk_mult = wav >= 0 ? osk_perk_weapon_damage_mult(cb_has_perk, NULL, wav) : 1.f;
-    h.weapon_damage *= perk_mult;
-    OskStrikePerks sp;
-    memset(&sp, 0, sizeof sp);
-    const f32 sp_roll = (f32)((app_prng_next() % 1000u) + 1u) * 0.001f;
-    osk_pcombat_strike_perks(power && !CB.by_arrow ? osk_pcombat_power_mode(&CB.pc) : OSK_PATK_NONE,
-                             wav, cb_has_perk, NULL, sp_roll, &h, &sp);
-    /* Skyrim LE: hitting while sneaking & [HIDDEN] (detection < 0.4) is a sneak attack even if target has IN_COMBAT */
-    const int sneak_attack = osk_stealth_can_sneak_attack(A.player.sneaking, CB.detection);
-    if (sneak_attack) h.weapon_damage *= cb_sneak_mult();
+    /* a sneak attack: on one who does not know where the player is, fighting or not */
+    const int sneak_attack = A.player.sneaking && !app_detects_player(c->ref_id);
+    /* what the perk entries of both make of it: perks, worn enchantments, potions, sneaking (osk_cperk_prepare_hit, below) */
+    OskBlow blow = app_blow(0x14u, c->ref_id, h.unarmed ? 0u : osk_item_base(offhand ? CB.offhand_form : CB.weapon_form));
+    blow.sneak_attack = (u8)(sneak_attack != 0);
     osk_inv_break_invisibility();
     app_magic_break_invisibility(0);
     OskDefense d = c->def;
@@ -5647,10 +5669,13 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
         b.running = osk_actors_get_loaded(c->ref_id, &as) && as.moving && as.combat;
         h.stagger = osk_combat_bash_stagger(&b, &CB.gmst);
     } else if (CB.by_arrow) {
-        const f32 bonus = eb.av_mod[OSK_AV_BOW_STAGGER_BONUS] + app_magic_av_bonus_own(OSK_AV_BOW_STAGGER_BONUS);
+        const f32 bonus = app_player_av_bonus(OSK_AV_BOW_STAGGER_BONUS);
         h.stagger = fmaxf(h.stagger, osk_combat_stagger(0.f, 0.f, mass, 0, bonus, &CB.gmst)); /* (h: a bolt's own) */
     } else /* only power attacks move anybody (ATKD: 1.0, with bare hands 0.5) */
         h.stagger = osk_combat_stagger(h.unarmed ? 1.f : offhand ? CB.offhand_stagger : CB.weapon_stagger, !power ? 0.f : h.unarmed ? 0.5f : 1.f, mass, 0, 0.f, &CB.gmst);
+    s_blow_kind = !power || CB.by_arrow ? 0u : h.kind == OSK_HIT_BASH ? KW_BASH_POWER : app_attack_kind(osk_pcombat_power_mode(&CB.pc));
+    osk_cperk_prepare_hit(&blow, &h, &d, &CB.gmst);
+    d.armor_rating = osk_cperk_armor_rating(blow.target, 0, d.armor_rating); /* (Custom Fit: nobody says which piece) */
     if (!osk_combat_brawl_with(&s_brawl, c->ref_id) && !osk_killcam_active(&s_killcam) &&
         osk_combat_would_kill(&h, &d, &c->av, &CB.gmst, NULL)) {
         OskKillmoveIn kmi;
@@ -5664,7 +5689,7 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
         kmi.lethal = 1;
         kmi.other_hostiles = (u8)(CB.pc.hostiles_engaged > 1 ? CB.pc.hostiles_engaged - 1 : 0);
         kmi.essential = (u8)((c->flags & OSK_CBT_F_ESSENTIAL) != 0);
-        kmi.decap_perk = sp.decap_perk;
+        kmi.decap_perk = (u8)(wav == OSK_AV_ONE_HANDED ? osk_app_has_perk(OSK_PERK_SAVAGE_STRIKE) : wav == OSK_AV_TWO_HANDED && osk_app_has_perk(OSK_PERK_DEV_BLOW));
         kmi.bladed = (u8)(CB.weapon_anim >= 1 && CB.weapon_anim <= 6);
         memcpy(kmi.attacker, A.player.pos, 12);
         kmi.heading = A.player.heading;
@@ -5692,21 +5717,9 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
         app_magic_script_cast(0x14u, r.crit_spell, c->ref_id, script_spell_hit);
         if (c->flags & OSK_CBT_F_DEAD) return 1; /* it died of that, and all was told */
     }
-    if (s_perk_engine_ready && !r.dodged && !r.reflected) {
-        u32 pspell = 0;
-        if (h.kind == OSK_HIT_BASH) {
-            pspell = osk_cperk_bash_spell(&s_player_perks, c->ref_id);
-        } else {
-            OskBlow pb;
-            memset(&pb, 0, sizeof pb);
-            pb.attacker = &s_player_perks;
-            pb.attacker_ref = 0x14u;
-            pb.target_ref = c->ref_id;
-            pb.weapon = osk_item_base(offhand ? CB.offhand_form : CB.weapon_form);
-            pb.anim_type = CB.weapon_anim;
-            pb.sneak_attack = (u8)(sneak_attack != 0);
-            pspell = osk_cperk_hit_spell(&pb);
-        }
+    { /* Paralyzing Strike, Bullseye, Warmaster, Deadly Bash's spell... */
+        const u32 pspell = r.dodged || r.reflected ? 0u : h.kind == OSK_HIT_BASH ? osk_cperk_bash_spell(blow.attacker, c->ref_id) : osk_cperk_hit_spell(&blow);
+        s_blow_kind = 0;
         if (pspell) {
             s_script_caster = 0x14u;
             app_magic_script_cast(0x14u, pspell, c->ref_id, script_spell_hit);
@@ -5719,14 +5732,6 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     }
     if (!r.dodged && !r.reflected && h.bleed_dps > 0.f && r.damage > 0.f)
         osk_combatant_apply_bleed(c, h.bleed_dps, 6.f);
-    if (!r.dodged && !r.reflected && sp.paralyze_s > 0.f) {
-        c->paralyze_t = fmaxf(c->paralyze_t, sp.paralyze_s);
-        osk_actors_command(c->ref_id, OSK_ACTOR_CMD_STAGGER);
-    }
-    if (!r.dodged && !r.reflected && sp.stagger > 0.f) {
-        r.stagger = 1;
-        osk_actors_command(c->ref_id, OSK_ACTOR_CMD_STAGGER);
-    }
     /* Weapon enchantment & active poison trigger ONLY when hit actually connected (not dodged or reflected),
      * respecting target elemental/magic resistances and player difficulty dealt multiplier. */
     const u32 active_wform = offhand ? CB.offhand_form : CB.weapon_form;
@@ -5792,12 +5797,13 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
                   (power ? OSK_QHIT_POWER : 0u) | (sneak_attack ? OSK_QHIT_SNEAK : 0u) | (bash ? OSK_QHIT_BASH : 0u) |
                       (r.block_hit ? OSK_QHIT_BLOCKED : 0u) | (r.critical ? OSK_QHIT_CRITICAL : 0u));
     }
-    if (h.kind == OSK_HIT_BASH) app_skills_use(OSK_AV_BLOCK, 5.f); /* [ASSUMED] base; it trained the weapon's skill */
-    else if (wav >= 0) app_skills_use(wav, base_xp_dmg); /* T-SKILLS: pre-difficulty base damage */
+    if (h.kind == OSK_HIT_BASH) app_skills_action(CB.shield_form ? OSK_SKA_BASH_SHIELD : OSK_SKA_BASH_WEAPON, 0.f);
+    else if (wav >= 0 && r.damage > 0.f && !osk_actors_follower_state(c->ref_id)) /* 0x6e6fc0: no temper, arrow, draw or perk in it */
+        app_skills_use(wav, offhand ? CB.offhand_xp : CB.weapon_xp);
     if (sneak_attack) {
         app_skills_action(CB.by_arrow ? OSK_SKA_SNEAK_ATTACK_RANGED : OSK_SKA_SNEAK_ATTACK, 0.f);
         char m[64];
-        snprintf(m, sizeof m, "Sneak attack for %.1fx damage!", (double)cb_sneak_mult());
+        snprintf(m, sizeof m, "Sneak attack for %.1fx damage!", (double)osk_stealth_sneak_attack_mult_perks(blow.attacker, blow.weapon, c->ref_id, blow.anim_type, CB.by_arrow));
         osk_hud_message(&CB.hud, m);
         OSK_LOGI("combat: sneak attack on %08x", (unsigned)c->ref_id);
     }
@@ -5842,8 +5848,31 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     return 1;
 }
 static int cb_object_hit(const OskRayHit *h, u32 by, u32 source, u32 projectile, u32 flags);
+/* What a blow or an arrow of the player's takes from a thing: all of it, there is no armour to it (TESV.exe 0x6e57d0). */
+static f32 cb_object_damage(OskHit h, int power, int offhand) {
+    OskBlow blow = app_blow(0x14u, 0, h.unarmed ? 0u : osk_item_base(offhand ? CB.offhand_form : CB.weapon_form));
+    OskDefense none;
+    OskActorValues av;
+    memset(&none, 0, sizeof none);
+    memset(&av, 0, sizeof av);
+    av.cur[0] = av.base[0] = 1e6f;
+    h.power = (u8)(power != 0);
+    s_blow_kind = !power || h.kind != OSK_HIT_MELEE ? 0u : app_attack_kind(osk_pcombat_power_mode(&CB.pc));
+    osk_cperk_prepare_hit(&blow, &h, &none, &CB.gmst);
+    s_blow_kind = 0;
+    return osk_combat_resolve(&h, &none, &av, &CB.gmst).damage;
+}
+static f32 cb_swing_damage(int power) {
+    const int offhand = CB.pc.offhand_swing && CB.pc.dual_wield && CB.offhand_form;
+    return cb_object_damage(offhand ? CB.pc.offhand_weapon : CB.pc.weapon, power, offhand);
+}
 /* A swing lands on one only, the one aimed at; with the Sweep perk a two-handed power attack lands on all it reaches. */
-#define CB_PERK_SWEEP 0x0003AF9Eu
+static int app_sweeps(int power) {
+    s_blow_kind = power ? app_attack_kind(osk_pcombat_power_mode(&CB.pc)) : 0u;
+    const int yes = power && osk_cperk_sweeps(app_player_perks(), osk_item_base(CB.weapon_form));
+    s_blow_kind = 0;
+    return yes;
+}
 static u32 cb_aimed_at(const u8 *hit) {
     f32 best = 1e9f;
     u32 at = CB.cap_n;
@@ -5860,7 +5889,7 @@ static u32 cb_aimed_at(const u8 *hit) {
 /* Something that breaks stands between the player and who is aimed at (the web somebody hangs in, a barricade): it takes the
  * blow. */
 static int cb_blow_stops(const OskCombatCapsule *t, u32 source, u32 flags) {
-    const OskQuestSys *qs = osk_quest_app_sys();
+    OskQuestSys *qs = osk_quest_app_sys();
     const f32 from[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + 80.f};
     if (!qs || !A.col || !osk_quest_tables(qs)->dest) return 0;
     /* at three heights: a web is full of holes, and from one spot before Arvel's every blow went through the same one, into
@@ -5873,15 +5902,16 @@ static int cb_blow_stops(const OskCombatCapsule *t, u32 source, u32 flags) {
         u32 base = 0;
         if (len < 1.f) continue;
         for (int k = 0; k < 3; k++) d[k] /= len;
-        if (osk_collision_raycast(A.col, from, d, len, &h) && hit_ref(&h, &base) && osk_rec_find(osk_quest_tables(qs)->dest, base))
+        if (osk_collision_raycast(A.col, from, d, len, &h) && hit_ref(&h, &base) && osk_rec_find(osk_quest_tables(qs)->dest, base)) {
+            osk_quest_hit_damage(qs, cb_swing_damage((flags & OSK_QHIT_POWER) != 0));
             return cb_object_hit(&h, 0x14u, source, 0, flags);
+        }
     }
     return 0;
 }
 static void cb_apply_hits(const u8 *hit, int power) {
     u32 n = 0;
-    const int sweeps = (power && CB.pc.power_dir == OSK_PATK_SIDEWAYS && (CB.weapon_anim == 5 || CB.weapon_anim == 6) && osk_app_has_perk(CB_PERK_SWEEP)) ||
-                       (s_perk_engine_ready && power && osk_cperk_sweeps(&s_player_perks, osk_item_base(CB.weapon_form)));
+    const int sweeps = app_sweeps(power);
     const u32 one = cb_aimed_at(hit);
     for (u32 i = 0; i < CB.cap_n; i++) {
         if (!hit[i] || (!sweeps && (i != one || CB.swing_n))) continue;
@@ -5929,16 +5959,19 @@ static int cb_object_hit(const OskRayHit *h, u32 by, u32 source, u32 projectile,
     return ref && osk_quest_object_hit(qs, ref, base, by, source, projectile, flags);
 }
 /* The player's blow hit nobody: what the crosshair is on within reach, else what stands in front of the player. */
-static int cb_strikes_object(const OskFrameView *v, f32 reach, u32 source, u32 flags) {
+static int cb_strikes_object(const OskFrameView *v, f32 reach, u32 source, u32 flags, f32 damage) {
     OskQuestSys *qs = osk_quest_app_sys();
     OskRayHit h;
     f32 fwd[3], eye[3];
     if (!qs) return 0;
+    osk_quest_hit_damage(qs, damage);
     aim_ray(v, fwd, eye);
     if (A.col && osk_collision_raycast(A.col, eye, fwd, reach, &h) && cb_object_hit(&h, 0x14u, source, 0, flags)) return 1;
     const f32 d[2] = {sinf(A.player.heading), cosf(A.player.heading)};
     const u32 ref = osk_quest_swing_pick(qs, A.player.pos, d, reach);
-    return ref && osk_quest_object_hit(qs, ref, 0, 0x14u, source, 0, flags);
+    const int r = ref && osk_quest_object_hit(qs, ref, 0, 0x14u, source, 0, flags);
+    osk_quest_hit_damage(qs, 0.f);
+    return r;
 }
 static struct { u32 ref, weap, ench, used; } s_trap_arms[16]; /* what things that shoot shot last (script_fire_weapon) */
 static u32 s_trap_arms_n;
@@ -5964,6 +5997,7 @@ static int cb_arrow_lands(const OskArrowHit *h) {
         memset(&hit, 0, sizeof hit);
         hit.kind = OSK_HIT_ARROW;
         hit.weapon_damage = h->damage;
+        hit.crit_damage = CB.pc.weapon.crit_damage;
         hit.skill = h->shooter_skill > 0.f ? h->shooter_skill : app_skill_value(OSK_AV_MARKSMAN);
         osk_combat_apply_hitzone(&hit, NULL, h->zone);
         if (h->bolt) osk_pcombat_bolt_hit(&CB.pc, (f32)((app_prng_next() % 1000u) + 1u) * 0.001f, &hit);
@@ -6048,6 +6082,12 @@ static int cb_arrow_strikes(const OskArrowHit *h) {
         OskActorHeard o;
         const int pc = h->shooter == OSK_ARROW_PLAYER;
         const u32 bow = pc ? osk_item_base(CB.weapon_form) : osk_actors_heard(h->shooter, &o) ? o.weapon : 0;
+        OskHit hit;
+        memset(&hit, 0, sizeof hit);
+        hit.kind = OSK_HIT_ARROW;
+        hit.weapon_damage = h->damage;
+        hit.skill = h->shooter_skill;
+        osk_quest_hit_damage(osk_quest_app_sys(), pc ? cb_object_damage(hit, 0, 0) : h->damage);
         cb_object_hit(h->wall, pc ? 0x14u : h->shooter, bow, cb_projectile(h->ammo), 0);
         return 1;
     }
@@ -6060,7 +6100,7 @@ static int cb_arrow_strikes(const OskArrowHit *h) {
 }
 /* Where the player's arrow is meant to go: at whoever the crosshair is on or all but on (fAutoAimMaxDegrees, within
  * fAutoAimMaxDistance), else at what is behind the crosshair, a little upwards (f1PArrowTiltUpAngle). */
-static void cb_player_aim(const f32 eye[3], const f32 fwd[3], const f32 from[3], f32 speed, int first, f32 out[3]) {
+static void cb_player_aim(const f32 eye[3], const f32 fwd[3], const f32 from[3], f32 speed, f32 gravity, int first, f32 out[3]) {
     const f32 cone = (first ? 1.f : 2.f) * 0.0174533f;
     f32 best = 10.f, at[3] = {0, 0, 0};
     for (u32 i = 0; i < CB.cap_n; i++) {
@@ -6080,7 +6120,7 @@ static void cb_player_aim(const f32 eye[3], const f32 fwd[3], const f32 from[3],
         best = ang + l * 1e-5f;
         at[0] = k->feet[0], at[1] = k->feet[1], at[2] = z;
     }
-    if (best < 10.f) { osk_arrow_aim(from, at, speed, out); return; }
+    if (best < 10.f) { osk_arrow_aim_ex(from, at, speed, gravity, out); return; }
     OskRayHit rh;
     f32 d = 6000.f;
     const f32 skip = first ? 0.f : 200.f;
@@ -6119,8 +6159,11 @@ static void cb_arrows_frame(OskAppFrame *F, f32 dt) {
         osk_arrow_from_body(first ? F->view.cam_pos : body, fwd, from);
         f32 proj_sp = 0.f, proj_grav = 0.f;
         osk_arrow_proj_params(CB.ammo_form, &proj_sp, &proj_grav);
-        const f32 speed = proj_sp * fmaxf(pc->shot_power, 0.7f); /* fArrowMinBowVelocity */
-        cb_player_aim(F->view.cam_pos, fwd, from, speed, first, d);
+        const f32 bow = CB.weapon_anim == 9 ? 0.f : fmaxf(0.05f, pc->speed * (pc->perk_quick_shot ? 1.3f : 1.f) * (pc->speed_mult > 0.f ? pc->speed_mult : 1.f));
+        f32 speed = proj_sp, full = proj_sp, full_grav = proj_grav;
+        osk_arrow_launch(pc->shot_power, bow, &speed, &proj_grav);
+        osk_arrow_launch(1.f, bow, &full, &full_grav);
+        cb_player_aim(F->view.cam_pos, fwd, from, full, full_grav, first, d); /* as for the bow fully drawn: a weak shot falls short */
         OskArrowFire af;
         memset(&af, 0, sizeof af);
         af.shooter = OSK_ARROW_PLAYER;
@@ -6586,12 +6629,15 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     int free_cam = A.camera.mode == OSK_CAMERA_FREE, frozen = DR.phase != OSK_APP_TRANSITION_NONE;
     { /* T-SKILLS: skills changed (use, script, load): refresh the combat copies */
         const OskPlayerSkills *sk = app_skills();
+        app_perk_engine_sync();
         if (sk && sk->rev != CB.skills_rev) cb_apply_skills();
     }
     /* (the player's last landing and breath are not taken again while the player does not move) */
     CB.pc.first_person = A.camera.mode == OSK_CAMERA_FIRST;
     osk_pcombat_update(&CB.pc, frozen || free_cam ? NULL : in, &A.settings, frozen || free_cam ? NULL : &A.player, frozen ? 0.f : dt, &CB.gmst);
     osk_pcombat_sync_player(&CB.pc, &A.player);
+    A.player.holds = CB.weapon_anim >= 1 && CB.weapon_anim <= 4 ? OSK_MOVE_1H : CB.weapon_anim == 8 || app_magic_held(1) ? OSK_MOVE_MAGIC : 0;
+    A.player.move_mult = osk_combat_speed_mult(100.f + CB.speed_mod + app_magic_av_bonus(0, 30)); /* (what he drank; frost) */
     {   /* the bow's zoom is heard, and the stamina bar blinks when it has used it up */
         static u8 zoomed, spent;
         if (CB.pc.eagle_zoom && !zoomed) osk_app_ui_sound("WPNBowZoomIn");
@@ -6614,7 +6660,8 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         }
         if (!landed)
             cb_strikes_object(&F->view, 190.f, osk_item_base(CB.shield_form ? CB.shield_form : CB.weapon_form),
-                              OSK_QHIT_BASH | (CB.pc.bash_event >= 2 ? OSK_QHIT_POWER : 0u));
+                              OSK_QHIT_BASH | (CB.pc.bash_event >= 2 ? OSK_QHIT_POWER : 0u),
+                              cb_object_damage(osk_pcombat_make_bash_hit(&CB.pc, CB.pc.bash_event >= 2, &CB.gmst), CB.pc.bash_event >= 2, 0));
         CB.pc.bash_event = 0;
     }
     if (!frozen && !free_cam) cb_player_sounds();
@@ -6643,8 +6690,13 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
             cb_apply_skills();
             osk_blessings_compute(&s_bless, !DR.interior && A.env_ok && A.env_state.hour >= 5.f && A.env_state.hour <= 19.f, &frame_bbon);
         }
-        if ((CB.frame % 10u) == 3) cb_player_regen(&eb, &frame_bbon);
-        app_magic_set_frame_mods(CB.pc.in_combat, frame_bbon.shout_cooldown_mult, frame_bbon.restoration_mag_pct, frame_bbon.illusion_mag_pct);
+        if ((CB.frame % 10u) == 3) {
+            f32 worn[OSK_SKILL_COUNT];
+            for (int k = 0; k < OSK_SKILL_COUNT; k++) worn[k] = eb.av_mod[OSK_AV_FIRST_SKILL + k] + app_magic_av_bonus_own(OSK_AV_FIRST_SKILL + k);
+            if (app_skills()) osk_skills_set_item_mod(app_skills(), worn);
+            cb_player_regen(&eb, &frame_bbon);
+        }
+        app_magic_set_frame_mods(CB.pc.in_combat, frame_bbon.shout_cooldown_mult, 0.f, 0.f); /* (the shrines' and the vampires' share: perks) */
         memset(&mf, 0, sizeof mf);
         mf.dt = frozen ? 0.f : dt;
         mf.controllable = !frozen && !free_cam && !osk_dialogue_active() && osk_mount_can_cast_magic(&s_mount);
@@ -6775,7 +6827,8 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         osk_combat_arc_hits(o, A.player.heading, osk_pcombat_reach(&CB.pc, &CB.gmst), 0.87f, CB.caps, CB.cap_n, hit);
         cb_apply_hits(hit, CB.swing_power);
         if (!CB.swing_n) /* it hit nobody: what is there hears it (OnHit), and may break */
-            cb_strikes_object(&F->view, osk_pcombat_reach(&CB.pc, &CB.gmst) + 60.f, osk_item_base(CB.weapon_form), CB.swing_power ? OSK_QHIT_POWER : 0u);
+            cb_strikes_object(&F->view, osk_pcombat_reach(&CB.pc, &CB.gmst) + 60.f, osk_item_base(CB.weapon_form), CB.swing_power ? OSK_QHIT_POWER : 0u,
+                              cb_swing_damage(CB.swing_power));
         osk_pcombat_swing_done(&CB.pc, 0);
         CB.arc_tests++;
     }
@@ -6804,6 +6857,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
             if (osk_quest_combat_target(qs, c->ref_id) == 0x14u) quest_on_combat(c->ref_id, 0);
         }
     }
+    app_detect_frame(&F->view, frozen ? 0.f : dt, free_cam);
     /* hostile NPCs: chase + attack back while the player is alive and near */
     u32 nm = 0;
     u32 engaged_count = 0;
@@ -6834,7 +6888,8 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         if (alive && (c->flags & OSK_CBT_F_HOSTILE) && osk_quest_app_sys() && osk_quest_commander(osk_quest_app_sys(), c->ref_id) == 0x14u)
             cb_calm(c->ref_id); /* on the player's side now */
         /* T-CHARS4: dragons spot the player from the air; ground enemies respect stealth detection before aggroing. */
-        const f32 sight = CB.cap_dragon[i] ? 6000.f : 1024.f, keep = CB.cap_dragon[i] ? 9000.f : 3000.f;
+        const f32 sight = CB.cap_dragon[i] ? 6000.f : s_detect.gmst.max_distance * (DR.interior ? 1.f : s_detect.gmst.exterior_dist_mult),
+                  keep = CB.cap_dragon[i] ? 9000.f : 3000.f;
         if (alive && !ignore_cbt && !(c->flags & OSK_CBT_F_IN_COMBAT) && ((CB.frame + i) % 15u) == 0) { /* T-QUEST: StartCombat(player) */
             OskQuestSys *qs = osk_quest_app_sys();
             const f32 range = qs ? osk_quest_actor_aggro_range(qs, c->ref_id, CB.caps[i].id, sight) : 0.f;
@@ -6854,6 +6909,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
             OSK_LOGI("combat: %08x lets it go (%.0f s since the last blow, %.0f away)", (unsigned)c->ref_id, (double)c->last_hit_t, (double)d);
         }
         if (alive && !c->regen_done && ((CB.frame + i) % 15u) == 7) cb_npc_regen(c);
+        osk_actors_set_speed_mult(c->ref_id, osk_combat_speed_mult(c->speed_mult + app_magic_av_bonus(c->ref_id, 30)));
         if (alive && (c->flags & OSK_CBT_F_IN_COMBAT) && ((CB.frame + i) % 15u) == 0) { /* T-QUEST7: beaten: bleedout */
             OskQuestSys *qs = osk_quest_app_sys();
             cb_essential(c);
@@ -6864,17 +6920,13 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         }
         const f32 eng = c->aggro ? (f32)c->aggro : sight;
         const int fights = (c->flags & OSK_CBT_F_IN_COMBAT) != 0, dragon = CB.cap_dragon[i];
-        if (alive && (c->flags & OSK_CBT_F_HOSTILE) && ((CB.frame + i) % 10u) == 0) c->spots = (u8)(dragon || cb_sees(CB.caps[i].feet, A.player.pos));
-        /* through a wall it hears the player's steps, a third as far as in the open (fSneakSoundLosMult 0.3); struck, it knows */
-        const f32 pv2 = A.player.vel[0] * A.player.vel[0] + A.player.vel[1] * A.player.vel[1];
-        const int notices = !s_undetected && (c->last_hit_t < 1.f || c->spots || (pv2 > 100.f && d < sight * 0.3f)) &&
-                            (!A.player.sneaking || c->last_hit_t < 1.f || CB.detection >= (fights ? 0.4f : 0.8f));
+        const int notices = !s_undetected && (c->last_hit_t < 1.f || dragon || app_detects_player(c->ref_id));
         const int able = alive && (c->flags & OSK_CBT_F_HOSTILE) && !CB.pc.dead && !free_cam && !s_combat_ai_disabled;
         int engage = able && !fights && !s_undetected && d < eng &&
                      (notices || (c->aggro && osk_quest_combat_target(osk_quest_app_sys(), c->ref_id) == 0x14u)); /* (a script sent it) */
         if (engage) c->lost_t = c->far_t = 0.f, memcpy(c->last_seen, A.player.pos, sizeof c->last_seen);
         if (able && fights) { /* it fights on while it knows where the player is; then it searches, and at last lets it be */
-            const int now = dragon ? (d < keep ? OSK_LOST_FIGHTS : OSK_LOST_SEARCHES) : osk_combat_lost(c, notices, d, A.player.pos, dt);
+            const int now = dragon ? (d < keep ? OSK_LOST_FIGHTS : OSK_LOST_SEARCHES) : osk_combat_lost(c, notices, d, A.player.pos, frozen ? 0.f : dt);
             engage = now == OSK_LOST_FIGHTS;
             if (now == OSK_LOST_SEARCHES) engaged_count++;
             if (!dragon && c->searches != (now == OSK_LOST_SEARCHES)) {
@@ -7011,86 +7063,13 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     hi.enemy_health = en ? osk_av_fraction(&en->av, OSK_AV_HEALTH) : 0.f;
     hi.markers = CB.markers;
     hi.marker_count = nm;
-    if (A.player.sneaking) { /* sneak eye: detection by the loaded actors (engine/game/stealth.h) */
-        OskActorState as[64];
-        OskStealthObserver ob[64];
-        u32 na = osk_actors_list(as, 64), no = 0;
-        for (u32 i = 0; i < na; i++) {
-            if (as[i].dead || !as[i].loaded) continue;
-            memcpy(ob[no].pos, as[i].pos, sizeof ob[no].pos);
-            ob[no++].heading = as[i].heading;
-        }
-        OskStealthIn si;
-        memset(&si, 0, sizeof si);
-        memcpy(si.player, A.player.pos, sizeof si.player);
-        si.speed = sqrtf(A.player.vel[0] * A.player.vel[0] + A.player.vel[1] * A.player.vel[1]);
-        OskInvEnchBonuses seb;
-        osk_inv_total_bonuses(&seb);
-        si.muffle = fminf(1.f, (osk_app_has_perk(OSK_PERK_MUFFLED_MOVE) ? 0.5f : 0.f) + seb.muffle);
-        si.silence_perk = (u8)osk_app_has_perk(OSK_PERK_SILENCE);
-        si.quiet_casting = (u8)osk_app_has_perk(OSK_PERK_QUIET_CASTING);
-        si.armor_weight = A.player.armor_weight;
-        si.invisible = (u8)(seb.invisibility || app_magic_has_status(0, OSK_MGEF_ARCH_INVISIBILITY));
-        si.los_fn = app_stealth_los;
-        si.sprinting = A.player.sprinting;
-        si.exterior = !DR.interior;
-        si.in_combat = CB.pc.in_combat;
-        f32 hr = A.env_ok ? (f32)A.env.hour : 12.f; /* daylight: ramps 5-7 h and 18-20 h */
-        si.daylight = hr < 5.f || hr > 20.f ? 0.f : hr < 7.f ? (hr - 5.f) * 0.5f : hr > 18.f ? (20.f - hr) * 0.5f : 1.f;
-        /* Sample real scene light level (O(active_lights) <= 4 lights) + Darkness magic modifier. */
-        OskStealthLight sl[4];
-        u32 nsl = 0;
-        for (u32 li = 0; li < F->view.point_light_count && li < 4u; li++) {
-            sl[nsl].pos[0] = F->view.point_lights[li][0];
-            sl[nsl].pos[1] = F->view.point_lights[li][1];
-            sl[nsl].pos[2] = F->view.point_lights[li][2];
-            sl[nsl].radius = F->view.point_lights[li][3];
-            sl[nsl].intensity = fmaxf(F->view.point_lights[li][4], fmaxf(F->view.point_lights[li][5], F->view.point_lights[li][6]));
-            nsl++;
-        }
-        si.light_level = osk_stealth_sample_light(A.player.pos, !DR.interior, si.daylight, 1.f, 0.55f, sl, nsl) * app_magic_light_mult(0);
-        si.has_light_level = 1;
-        si.sneak_skill = app_skill_value(OSK_AV_SNEAK) + frame_bbon.sneak_bonus_pct; /* T-SKILLS + Blessings */
-        OskStealthObserverEx obex[64];
-        u32 noex = 0;
-        for (u32 i = 0; i < na && noex < 64u; i++) {
-            if (as[i].dead || !as[i].loaded) continue;
-            memset(&obex[noex], 0, sizeof obex[noex]);
-            obex[noex].ref_id = as[i].ref_id;
-            memcpy(obex[noex].pos, as[i].pos, 12);
-            obex[noex].heading = as[i].heading;
-            obex[noex].perception_skill = 15.f;
-            obex[noex].sleeping = (u8)(as[i].rests == 2 || as[i].rests == 4);
-            obex[noex].alert = (u8)(as[i].combat != 0);
-            obex[noex].blindness = app_magic_av_bonus(as[i].ref_id, 84);
-            noex++;
-        }
-        u32 disg_fac = 0;
-        const f32 disg_mult = app_magic_disguise(0, &disg_fac) ? 0.5f : 1.f;
-        f32 target = osk_stealth_state_update(&s_detect_tbl, &si, obex, noex, dt) * osk_perk_stealth_detect_mult(cb_has_perk, NULL) * disg_mult;
-        if (s_undetected) target = 0.f;
-        { /* T-SKILLS: sneaking unseen (detection < 0.5) with an observer within 2048 units trains Sneak at
-           * fSkillUsageSneakPerSecond (0.625 base XP per second), reported once per accumulated second */
-            int near = 0;
-            for (u32 i = 0; i < no && !near; i++) {
-                f32 dx = ob[i].pos[0] - A.player.pos[0], dy = ob[i].pos[1] - A.player.pos[1];
-                near = dx * dx + dy * dy < 2048.f * 2048.f;
-            }
-            if (near && target < 0.5f && !free_cam) CB.sneak_xp_t += dt;
-            if (CB.sneak_xp_t >= 1.f) {
-                app_skills_action(OSK_SKA_SNEAK_UNSEEN, CB.sneak_xp_t);
-                CB.sneak_xp_t = 0.f;
-            }
-        }
-        /* the eye opens quickly and closes slowly, as detection builds and decays */
-        if (target > CB.detection) CB.detection = fminf(target, CB.detection + 1.5f * dt);
-        else CB.detection = fmaxf(target, CB.detection - 0.5f * dt);
-    } else {
-        CB.detection = 0.f;
-    }
+    /* the eye opens quickly and closes slowly */
+    if (!A.player.sneaking) CB.detection = 0.f;
+    else if (CB.eye > CB.detection) CB.detection = fminf(CB.eye, CB.detection + 1.5f * dt);
+    else CB.detection = fmaxf(CB.eye, CB.detection - 0.5f * dt);
     hi.sneaking = A.player.sneaking && !free_cam;
     hi.detection = CB.detection;
-    hi.sneak_label = osk_stealth_label(CB.detection);
+    hi.sneak_label = CB.eye_says = osk_stealth_label(CB.detection, A.player.sneaking ? CB.eye_says : NULL);
     { /* T-HUD2 providers (baked HUD only; the rect HUD ignores them) */
         AppMagicHudState ms;
         app_magic_hud_state(&ms);
@@ -7224,7 +7203,7 @@ static void hud_demo_apply(OskHudInput *hi, f32 dt) {
     hi->enemy_health = 0.9f - 0.6f * t / 24.f;
     hi->sneaking = 1;
     hi->detection = t / 20.f > 1.f ? 1.f : t / 20.f;
-    hi->sneak_label = osk_stealth_label(hi->detection);
+    hi->sneak_label = osk_stealth_label(hi->detection, "[HIDDEN]");
     hi->charge_shown[0] = hi->charge_shown[1] = 1;
     hi->charge[0] = 0.5f;
     hi->charge[1] = 1.f;
@@ -7330,9 +7309,9 @@ int osk_app_take_perk(u32 perk) {
     if (!osk_skills_add_perk(s, perk)) return 0;
     OskQuestSys *qs = osk_quest_app_sys();
     if (qs) osk_quest_player_perk(qs, perk, 1);
-    if (s_perk_engine_ready) osk_perks_add(&s_player_perks, perk, 0);
     s->perk_points--;
     s->rev++;
+    app_perk_engine_sync();
     cb_apply_skills();
     OSK_LOGI("skills: perk %08x, %u points left", (unsigned)perk, (unsigned)s->perk_points);
     return 1;
@@ -7653,6 +7632,7 @@ static void quest_npc_combat(u32 actor, u32 target, int state) {
 }
 static OskFrameView s_aim_view; /* this frame's camera (quest_step) */
 static void quest_on_cast(u32 spell) {
+    app_detect_spell(spell);
     OskQuestSys *qs = osk_quest_app_sys();
     if (!qs) return;
     osk_quest_spell_cast(qs, 0x14u, spell);
@@ -7662,6 +7642,7 @@ static void quest_on_cast(u32 spell) {
     f32 fwd[3], eye[3];
     OskRayHit h;
     u32 base = 0;
+    osk_quest_hit_damage(qs, app_magic_spell_damage(spell));
     aim_ray(&s_aim_view, fwd, eye);
     if (A.col && osk_collision_raycast(A.col, eye, fwd, 4096.f, &h)) { /* the very thing the crosshair is on, whatever its kind */
         const u32 ref = hit_ref(&h, &base);
@@ -7672,6 +7653,7 @@ static void quest_on_cast(u32 spell) {
     }
     const f32 d[2] = {sinf(A.player.heading), cosf(A.player.heading)};
     osk_quest_spell_objects(qs, 0x14u, spell, A.player.pos, d, 3072.f);
+    osk_quest_hit_damage(qs, 0.f);
 }
 static void quest_on_effect(u32 ref, u32 spell, u32 mgef) {
     (void)spell;
@@ -7762,7 +7744,8 @@ static void app_on_blast(const f32 pos[3], int area) { /* a spell goes off */
     osk_camera_shake_at(&A.camera, pos, area ? 1600.f : 700.f, area ? 0.5f : 0.25f, area ? 0.45f : 0.25f);
 }
 static u32 app_on_shout(u32 shout, u32 level, u32 spell, const f32 dir[3], u32 *reached, u32 cap) {
-    static const f32 sprint_s[3] = {0.30f, 0.50f, 0.75f};  /* ~7 / 12 / 18 m at 2400 u/s [ASSUMED distances] */
+    static const f32 sprint_to[3] = {1000.f, 1500.f, 2000.f}; /* the root motion of WhirlwindSprint_Medium, _Long and _Longest (VoiceWhirlwindSprint*, IDLE) */
+    const f32 sprint_s = 17.f / 30.f;                      /* their length */
     static const f32 rend_s[3] = {15.f, 18.f, 22.f};       /* Dragonrend 1..3 MGEF durations */
     static const f32 sky_s[3] = {25.f, 40.f, 60.f};        /* Clear Skies 1..3 MGEF durations */
     u32 li = level - 1u, n = 0;
@@ -7771,8 +7754,8 @@ static u32 app_on_shout(u32 shout, u32 level, u32 spell, const f32 dir[3], u32 *
     if (hl > 1e-4f) d[0] = dir[0] / hl, d[1] = dir[1] / hl;
     else d[0] = sinf(A.player.heading), d[1] = cosf(A.player.heading);
     if (shout == SHOUT_WHIRLWIND_SPRINT) {
-        osk_player_dash(&A.player, atan2f(d[0], d[1]), 2400.f, sprint_s[li]);
-        OSK_LOGI("shout: Whirlwind Sprint %u: dash %.2f s", (unsigned)level, (double)sprint_s[li]);
+        osk_player_dash(&A.player, atan2f(d[0], d[1]), sprint_to[li] / sprint_s, sprint_s);
+        OSK_LOGI("shout: Whirlwind Sprint %u: dash of %.0f", (unsigned)level, (double)sprint_to[li]);
     } else if (shout == SHOUT_DRAGONREND || shout == SHOUT_FIRE_BREATH) {
         OskActorState st[96];
         int rend = shout == SHOUT_DRAGONREND;
@@ -7975,7 +7958,7 @@ static int q3_condition(void *user, u32 func, u32 ref, u32 p1, u32 p2, f32 *v) {
     }
     case OSK_CF_GET_DETECTED: /* does it know of p1? Asked about the player */
         if (p1 != 0x14u || !ref) return 0;
-        *v = (f32)(!A.player.sneaking || CB.detection >= 0.5f);
+        *v = (f32)app_detects_player(ref);
         return 1;
     case OSK_CF_IS_TALKING: *v = (f32)(ref && osk_dialogue_speaking(ref)); return 1;
     case 185: *v = (f32)(pc && A.player.swimming); return 1;                                    /* IsSwimming */
@@ -7992,13 +7975,11 @@ static int q3_condition(void *user, u32 func, u32 ref, u32 p1, u32 p2, f32 *v) {
         *v = (f32)vis;
         return 1;
     }
-    case 568: *v = (f32)(pc && A.player.sprinting); return 1;                                   /* IsSprinting */
+    case 568: *v = (f32)(pc && (A.player.sprinting || (s_blow_kind && osk_pcombat_power_mode(&CB.pc) == OSK_PATK_SPRINT))); return 1; /* IsSprinting: also as the blow of it lands */
     case 569: *v = pc ? (f32)(CB.pc.def.blocking != 0) : (f32)osk_actors_is_blocking(ref); return 1;/* IsBlocking */
     case 574: *v = pc ? (f32)(CB.pc.action == OSK_BODY_ACT_ATTACK_R || CB.pc.action == OSK_BODY_ACT_ATTACK_L || CB.pc.action == OSK_BODY_ACT_POWER ? 2.f : 0.f) : 0.f; return 1; /* GetAttackState */
     case 711: {                                                                                 /* GetLightLevel */
-        const f32 hr = A.env_ok ? (f32)A.env.hour : 12.f;
-        const f32 dl = hr < 5.f || hr > 20.f ? 0.f : hr < 7.f ? (hr - 5.f) * 0.5f : hr > 18.f ? (20.f - hr) * 0.5f : 1.f;
-        *v = osk_stealth_sample_light(A.player.pos, !DR.interior, dl, 1.f, 0.15f, NULL, 0) * 100.f;
+        *v = DT.light;
         return 1;
     }
     default: return 0;
@@ -9471,6 +9452,8 @@ void osk_app_new_game(int intro) {
     }
     items_quest_hook(qs); /* (items_init ran at startup) */
     app_skills_quest_hook(qs); /* T-SKILLS: actor value hooks on the new quest system */
+    app_perk_engine_restart();
+    app_detect_restart();
     app_skills_new_game();     /* T-SKILLS: skills 15 + race boosts, level 1, clears owned perks */
     if (CB.ok) {               /* Reset level-up Health/Magicka/Stamina gains so prior playthrough never leaks into New Game */
         for (int k = 0; k < 3; k++) CB.pc.av.base[k] = CB.pc.av.cur[k] = 100.f, CB.pc.av.delay[k] = CB.applied_vital_bonus[k] = 0.f;
@@ -9780,69 +9763,6 @@ static u32 app_magic_guide_path(const f32 from[3], f32 (*out)[3], u32 cap) {
 }
 static u32 app_magic_actor_flags(u32 ref) {
     return osk_quest_app_sys() && osk_quest_commander(osk_quest_app_sys(), ref) ? OSK_MTGT_SUMMONED : 0u; /* the player's or not */
-}
-static int app_perk_cond_cb(void *user, const OskRecCond *c, u32 subject) {
-    (void)user;
-    OskQuestSys *qs = osk_quest_app_sys();
-    if (!qs || !c) return 1;
-    const OskPlayerSkills *sk = app_skills();
-    OskCondEntry entry;
-    memset(&entry, 0, sizeof entry);
-    entry.skill = (sk && sk->using_skill) ? (s32)sk->using_skill - 1 : -1;
-    OskCondCtx ctx = {0, subject ? subject : 0x14u, 0, NULL, 0, 0, 0, &entry};
-    return osk_quest_cond_eval_list(qs, c, 1, &ctx);
-}
-static f32 app_perk_av_cb(void *user, u32 owner, int av) {
-    (void)user;
-    if (owner == 0 || owner == 0x14u) {
-        if (av >= 6 && av < 24) return app_skill_value(av);
-        if (av >= 24 && av <= 26 && CB.ok) return CB.pc.av.cur[av - 24];
-        if (av == 32 && CB.ok) return 300.f + fmaxf(0.f, CB.pc.av.base[2] - 100.f) * 0.5f;
-        if (av == 39 && CB.ok) return CB.pc.def.armor_rating;
-        if (av == 41 && CB.ok) return CB.pc.def.fire_resist;
-        if (av == 42 && CB.ok) return CB.pc.def.shock_resist;
-        if (av == 43 && CB.ok) return CB.pc.def.frost_resist;
-        if (av == 44 && CB.ok) return CB.pc.def.magic_resist;
-    }
-    return 0.f;
-}
-static f32 app_perk_rand_cb(void *user, f32 lo, f32 hi) {
-    (void)user;
-    return lo + (hi - lo) * ((f32)(app_prng_next() & 0xFFFFu) / 65535.f);
-}
-static void app_perk_add_spell_cb(void *user, u32 owner, u32 spell) {
-    (void)user;
-    if ((owner == 0 || owner == 0x14u) && spell) app_magic_learn(spell);
-}
-static void app_perk_rem_spell_cb(void *user, u32 owner, u32 spell) {
-    (void)user;
-    if ((owner == 0 || owner == 0x14u) && spell) app_magic_unlearn(spell);
-}
-static void app_perk_qstage_cb(void *user, u32 quest, u32 stage) {
-    (void)user;
-    OskQuestSys *qs = osk_quest_app_sys();
-    if (qs && quest) osk_quest_set_stage(qs, quest, stage);
-}
-static const OskPerkFns kAppPerkFns = {
-    app_perk_cond_cb, app_perk_av_cb, app_perk_rand_cb,
-    app_perk_add_spell_cb, app_perk_rem_spell_cb, app_perk_qstage_cb, NULL
-};
-static void app_perk_engine_sync(void) {
-    if (!s_perk_engine_ready) {
-        osk_perks_init(&s_player_perks, 0x14u, osk_perk_table(), &kAppPerkFns,
-                       s_player_perk_act, OSK_ARRAY_COUNT(s_player_perk_act),
-                       s_player_perk_ids, OSK_ARRAY_COUNT(s_player_perk_ids));
-        app_magic_set_perks(&s_player_perks);
-        osk_inv_set_perks(&s_player_perks);
-        s_perk_engine_ready = 1;
-    }
-    OskPlayerSkills *sk = app_skills();
-    if (!sk) return;
-    osk_skills_set_perks(sk, &s_player_perks);
-    for (u32 i = 0; i < sk->perk_count; i++) {
-        if (!osk_perks_has(&s_player_perks, sk->perks[i]))
-            osk_perks_add(&s_player_perks, sk->perks[i], 1);
-    }
 }
 /* ---- what scripts ask for (OSK_QDO_*), by system ---- */
 /* Actors a script moves or holds, on top of their packages (the directives are given anew every frame). */
@@ -11091,7 +11011,7 @@ static void quest_step(f32 dt, const OskInput *in) {
             if (osk_quest_app_sys() && osk_quest_actor_stats(osk_quest_app_sys(), best, as.npc_id, &st)) tskill = st.skill[OSK_AV_PICKPOCKET - 6];
             else if (CB.npc.ok && osk_rec_lookup_row(&CB.npc, as.npc_id, &nr, sizeof nr))
                 tskill = (int)nr.skill_values[OSK_AV_PICKPOCKET - 6];
-            osk_ui_set_pickpocket(1, best, tskill, 0, CB.detection >= 0.8f);
+            osk_ui_set_pickpocket(1, best, tskill, 0, app_detects_player(best));
             const char *pnm = osk_quest_app_sys() ? osk_quest_ref_name(osk_quest_app_sys(), best) : "";
             if (!pnm || !pnm[0]) {
                 static char pp_nbuf[48];
@@ -11582,6 +11502,7 @@ static void items_bound_tick(void) {
     if (hands & 1u && !two) osk_inv_equip_hand(form, 1, 1);
     s_bound.hands = hands;
 }
+static f32 items_unarmed_damage(void) { return IT.unarmed_damage; } /* RACE DATA */
 static void items_apply_equipment(void) {
     OskInvEquipStats es;
     osk_inv_equip_stats(&es);
@@ -11596,10 +11517,12 @@ static void items_apply_equipment(void) {
     CB.weapon_stagger = CB.offhand_stagger = es.weapon ? 0.f : 1.f;
     pc->weapon.crit_damage = 0.f, pc->weapon.crit_exact = 0;
     CB.weapon_skill_av = es.weapon ? OSK_AV_ONE_HANDED : -1; /* T-SKILLS: unarmed trains nothing (LE) */
+    CB.weapon_xp = CB.offhand_xp = 0.f;
     if (es.weapon && CB.weap.ok) { /* T-HUD2: right-hand charge meter for an enchanted weapon (WEAP EITM) */
         OskRecWeap w;
         if (osk_rec_lookup_row(&CB.weap, osk_item_base(es.weapon), &w, sizeof w)) {
             CB.weapon_stagger = w.stagger;
+            CB.weapon_xp = (f32)w.damage;
             pc->weapon.crit_damage = (f32)w.crit_damage, pc->weapon.crit_exact = 1; /* CRDT; how often is the perks' to say */
             if (w.enchantment) CB.weapon_ench = 1;
             if (w.anim_type == 8) CB.staff_ench = w.enchantment;
@@ -11611,9 +11534,11 @@ static void items_apply_equipment(void) {
         for (u32 i = 0; i < es.worn_count && i < 8 && CB.armo.ok; i++) {
             OskRecArmo a;
             if (!osk_rec_lookup_row(&CB.armo, osk_item_base(es.worn[i]), &a, sizeof a) || a.armor_rating <= 0.f) continue;
-            heavy += a.armor_type == 1;
-            light += a.armor_type == 0;
+            const u32 parts = a.biped_flags & 4u ? 2u : 1u; /* the chest (slot 32) counts twice, 0x6e6fc0 */
+            heavy += a.armor_type == 1 ? parts : 0u;
+            light += a.armor_type == 0 ? parts : 0u;
         }
+        CB.heavy_pieces = (u8)heavy, CB.light_pieces = (u8)light;
         CB.armor_skill_av = heavy || light ? (s8)(heavy >= light ? OSK_AV_HEAVY_ARMOR : OSK_AV_LIGHT_ARMOR) : -1;
     }
     if (es.weapon) {
@@ -11648,6 +11573,7 @@ static void items_apply_equipment(void) {
             const int have = osk_rec_lookup_row(&CB.weap, osk_item_base(es.offhand_weapon), &ow, sizeof ow);
             if (have && osk_av_is_skill(ow.skill)) CB.offhand_skill_av = (s8)ow.skill;
             CB.offhand_stagger = have ? ow.stagger : 0.f;
+            CB.offhand_xp = have ? (f32)ow.damage : 0.f;
             offhand_crit = have ? (f32)ow.crit_damage : -1.f;
         }
         memset(&pc->offhand_weapon, 0, sizeof pc->offhand_weapon);
@@ -11663,6 +11589,7 @@ static void items_apply_equipment(void) {
         pc->offhand_speed = 1.f;
     }
     pc->ranged = CB.weapon_anim == 7;
+    pc->two_handed = CB.weapon_anim == 5 || CB.weapon_anim == 6;
     pc->speed = !es.weapon || es.weapon_speed <= 0.f ? 1.f : es.weapon_speed * (CB.weapon_anim == 5 || CB.weapon_anim == 6 ? 1.5f : 1.f); /* fWeaponTwoHandedAnimationSpeedMult */
     if (!pc->ranged && osk_pcombat_drawing(pc)) pc->action = OSK_BODY_ACT_NONE;
     cb_arrow_look(pc->ranged ? es.ammo : 0);
@@ -11754,14 +11681,12 @@ static f32 app_loot_global(u32 glob) {
 static void app_on_trade(s32 gold_value, int is_buy) {
     (void)is_buy;
     app_skills_action(OSK_SKA_BARTER, (f32)(gold_value > 0 ? gold_value : 1));
-    osk_stat_add("Barters", 1);
 }
 
 static void app_on_pickpocket(u32 target_ref, int success, u32 item_form, s32 count, s32 item_value) {
     (void)item_form;
     if (success) {
-        const f32 base_val = (f32)(item_value > 0 ? item_value : 10);
-        app_skills_use(OSK_AV_PICKPOCKET, base_val);
+        app_skills_action(OSK_SKA_PICKPOCKET, (f32)item_value);
         osk_stat_add("Items Pickpocketed", count > 0 ? count : 1);
         return;
     }
@@ -11786,6 +11711,7 @@ static void items_init(void) {
     osk_inv_set_quest_item_fn(app_quest_item);
     osk_inv_set_left_fn(app_item_left);
     osk_inv_set_skill_fn(app_skill_value);
+    osk_inv_set_learnt_fn(app_skills_use);
     osk_inv_set_charge_fn(osk_quest_app_enchant_amount);
     app_magic_set_soul_capture_fn(osk_inv_soul_trap_capture);
     osk_ui_set_trade_cb(app_on_trade);
@@ -11917,7 +11843,7 @@ static int take_item(const OskWorldItemTarget *t, const char *name) {
         OskItemInfo it;
         osk_items_get(t->base, &it);
         osk_stat_add("Items Stolen", n);
-        if (CB.ok && (!A.player.sneaking || CB.detection >= 0.5f)) {
+        if (CB.ok) {
             const u32 val = (u32)((it.value > 0 ? it.value : 1) * (n > 0 ? n : 1));
             app_crime_report_witnessed(app_current_hold(), OSK_CRIME_THEFT, val, 0u);
         }
@@ -12067,7 +11993,7 @@ void osk_app_item_acquired(u32 form, s32 count, u32 container_ref, int stolen) {
     osk_items_get(form, &it);
     if (stolen) {
         osk_stat_add("Items Stolen", count);
-        if (CB.ok && (!A.player.sneaking || CB.detection >= 0.5f)) {
+        if (CB.ok) {
             const OskHold hold = app_current_hold();
             const u32 val = (u32)((it.value > 0 ? it.value : 1) * (count > 0 ? count : 1));
             app_crime_report_witnessed(hold, OSK_CRIME_THEFT, val, 0u);
@@ -16471,6 +16397,9 @@ OskResult osk_app_load_state(const void *data, u32 size) {
         if (sk && qs) {
             for (u32 i = 0; i < sk->perk_count; i++) osk_quest_player_perk(qs, sk->perks[i], 1);
         }
+        app_perk_engine_restart();
+        app_detect_restart();
+        app_perk_engine_sync();
         if (CB.ok) vitals_load();
     }
     SV.pending_env = 0;
@@ -16579,21 +16508,21 @@ static int con_add_item(void *u, u32 ref, u32 form, s32 count) {
 static int con_add_spell(void *u, u32 ref, u32 form) { (void)u; return con_is_player(ref) ? app_magic_learn(form) : 0; }
 static void con_perks_changed(OskPlayerSkills *sk) {
     sk->rev++;
+    app_perk_engine_sync();
     if (CB.ok) cb_apply_skills();
 }
 static int con_add_perk(void *u, u32 ref, u32 form) {
     (void)u;
     OskPlayerSkills *sk = app_skills();
-    if (!con_is_player(ref) || !sk || !osk_skills_add_perk(sk, form)) return 0;
+    if (!con_is_player(ref)) return osk_quest_set_perk(osk_quest_app_sys(), ref, form, 1);
+    if (!sk || !osk_skills_add_perk(sk, form)) return 0;
     if (osk_quest_app_sys()) osk_quest_player_perk(osk_quest_app_sys(), form, 1);
-    if (s_perk_engine_ready) osk_perks_add(&s_player_perks, form, 0);
     con_perks_changed(sk);
     return 1;
 }
 static int con_remove_perk(u32 form) {
     OskPlayerSkills *sk = app_skills();
     if (!sk || !osk_skills_remove_perk(sk, form)) return 0;
-    if (s_perk_engine_ready) osk_perks_remove(&s_player_perks, form);
     con_perks_changed(sk);
     return 1;
 }
@@ -16997,7 +16926,7 @@ static int con_command(void *u, const char *cmd, u32 ref, int argc, const char *
         return 1;
     }
     if (!strcmp(cmd, "removespell")) return con_is_player(ref) && app_magic_unlearn(form);
-    if (!strcmp(cmd, "removeperk")) return con_is_player(ref) && con_remove_perk(form);
+    if (!strcmp(cmd, "removeperk")) return con_is_player(ref) ? con_remove_perk(form) : osk_quest_set_perk(osk_quest_app_sys(), ref, form, 0);
     if (!strcmp(cmd, "addshout")) {
         if (!qs || !con_is_player(ref) || !ui_row("SHOU", form, &(OskRecShou){0}, sizeof(OskRecShou))) return 0;
         osk_quest_add_spell(qs, 0x14u, form, 1);

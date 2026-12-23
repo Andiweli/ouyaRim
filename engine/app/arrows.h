@@ -73,6 +73,9 @@ typedef struct OskArrowPick {
 
 /* Resolves per-arrow speed (units/s) and gravity (units/s2) from AMMO -> PROJ record (fallback 3600 / 240). */
 void osk_arrow_proj_params(u32 ammo_form, f32 *out_speed, f32 *out_gravity);
+/* How it leaves a bow drawn this far (fArrowMinPower..1) of this speed (WEAP speed x WeaponSpeedMult; 0 = a crossbow): a quick
+ * bow is a light one, a weak shot is slow and drops sooner. */
+void osk_arrow_launch(f32 power, f32 bow_speed, f32 *speed, f32 *gravity);
 /* Moves the start of a shot back along the view to beside the eye or body it comes from: what is close by is not flown over. */
 void osk_arrow_from_body(const f32 body[3], const f32 fwd[3], f32 from[3]);
 /* Fire an arrow with snapshotted damage, skill, and per-arrow PROJ speed/gravity. */

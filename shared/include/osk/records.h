@@ -132,7 +132,7 @@ typedef struct OskRecWeap {
     OskRecItem item;
     u16 damage;         /* DATA @8 */
     u8 anim_type;       /* DNAM @0: 0 hand-to-hand, 1 1h sword, 2 1h dagger, 3 1h axe, 4 1h mace, 5 2h sword, 6 2h axe, 7 bow, 8 staff, 9 crossbow */
-    u8 pad0;
+    u8 sound_level;     /* VNAM + 1: 1 loud, 2 normal, 3 silent, 4 very loud; 0 = made before records format 12 */
     u16 flags;          /* DNAM @12 (offset not verified against a known flagged weapon; 0x91 appears at @14 on IronSword) */
     u16 crit_damage;    /* CRDT @0 */
     f32 speed;          /* DNAM @4 */
