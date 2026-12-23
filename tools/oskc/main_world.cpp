@@ -34,6 +34,7 @@
 #include "cell_build.h"
 #include "landscape_convert.h"
 #include "cell_interior.h"
+#include "alt_textures.h"
 #include "mesh_variants.h"
 #include "bsa.h"
 #include "nif.h"
@@ -128,14 +129,11 @@ static int write_mesh_variants(const esm::LoadOrder &lo, const std::string &data
     oska::BsaSet bsas;
     std::string err;
     if (!bsas.open_data_dir(data_dir, {"Meshes"}, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
-    auto rd32 = [](const u8 *p) { u32 v; std::memcpy(&v, p, 4); return v; };
-    // TXST TX00..TX07 -> BSShaderTextureSet slot
-    static const int kSlot[8] = {0, 1, 5, 2, 3, 4, 6, 7};
     std::string text;
     size_t bases = 0, noop = 0, bad = 0, lines = 0;
     std::set<std::string> uniq;
     std::unordered_map<std::string, oska::NifFile> nifs;
-    esm::RecordData d, td;
+    esm::RecordData d;
     for (const esm::Record &r : lo.records()) {
         const u32 t = r.type;
         if (t == esm::tag("REFR") || t == esm::tag("CELL") || t == esm::tag("LAND") || t == esm::tag("NAVM") || t == esm::tag("INFO") ||
@@ -173,42 +171,19 @@ static int write_mesh_variants(const esm::LoadOrder &lo, const std::string &data
             change = true;
             break;
         }
-        const u8 *p = mods ? mods->data : nullptr, *e = mods ? mods->data + mods->size : nullptr;
-        u32 n = mods ? rd32(p) : 0;
-        if (mods) p += 4;
-        for (u32 i = 0; i < n && p + 4 <= e; i++) {
-            u32 nl = rd32(p);
-            p += 4;
-            if (p + nl + 8 > e) break;
-            std::string shape((const char *)p, nl);
-            while (!shape.empty() && shape.back() == 0) shape.pop_back();
-            p += nl;
-            u32 txst = lo.resolve(r.plugin, rd32(p)), ix = rd32(p + 4);
-            p += 8;
-            const esm::Record *tr = lo.winner(txst);
-            if (!tr || tr->type != esm::tag("TXST") || !lo.read(*tr, td)) continue;
-            std::string slot[8];
-            for (int k = 0; k < 8; k++) {
-                char tg[5] = {'T', 'X', '0', (char)('0' + k), 0};
-                std::string tp = td.zstring(esm::tag(tg));
-                if (!tp.empty()) slot[kSlot[k]] = esm::normalize_asset_path(tp, "textures/");
-            }
+        for (const oskv::AltTexture &a : oskv::alt_textures(lo, r, mods)) {
             const oska::NifGeom *g = nullptr;
-            for (const auto &q : ni->second.geoms) if (q.name == shape) { g = &q; break; }
-            if (!g && ix < ni->second.geoms.size()) g = &ni->second.geoms[ix];
+            for (const auto &q : ni->second.geoms) if (q.name == a.shape) { g = &q; break; }
+            if (!g && a.index < ni->second.geoms.size()) g = &ni->second.geoms[a.index];
             if (!g) { bad++; continue; }
             auto own = [&](int k) { return g->mat.textures[k].empty() ? std::string() : esm::normalize_asset_path(g->mat.textures[k], "textures/"); };
-            if (!((slot[0].empty() || slot[0] == own(0)) && (slot[1].empty() || slot[1] == own(1)))) change = true;
-            std::string row = shape + "\t" + std::to_string(ix) + "\t";
-            for (int k = 0; k < 8; k++) row += slot[k] + (k < 7 ? "|" : "");
-            rows.push_back(row);
+            if (!((a.slot[0].empty() || a.slot[0] == own(0)) && (a.slot[1].empty() || a.slot[1] == own(1)))) change = true;
+            rows.push_back(a.row());
         }
         if (rows.empty() || !change) { noop++; continue; }
         std::sort(rows.begin(), rows.end());
-        u32 h = 2166136261u;
-        for (const auto &x : rows) for (unsigned char ch : x + "\n") h = (h ^ ch) * 16777619u;
         char suffix[16];
-        std::snprintf(suffix, sizeof suffix, "@%08x.nif", h);
+        std::snprintf(suffix, sizeof suffix, "@%08x.nif", oskv::rows_hash(rows));
         const std::string vp = model.substr(0, model.size() - 4) + suffix;
         uniq.insert(vp);
         char form[12];

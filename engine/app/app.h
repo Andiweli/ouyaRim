@@ -116,6 +116,8 @@ void osk_app_test_die(void);
 /* Tests: he looks at a point (0: only asks); returns what CROSS would use now (a lever, a chest), 0 = nothing. */
 u32 osk_app_test_aim(const f32 at[3]);
 u32 osk_app_test_swim(f32 *depth); /* one log line: where the player is in the water */
+struct OskMountState;
+const struct OskMountState *osk_app_test_mount(void); /* the horse under him (game/mount.h) */
 void osk_app_test_view(int person); /* 1 = first, 3 = third */
 /* main-quest run (OSK_BOT=mq): 0 off, 1 playing, 2 the main quest is complete; the main quest the player is on (editor id) */
 int osk_app_mq_state(void);

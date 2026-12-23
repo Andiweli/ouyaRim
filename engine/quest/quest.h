@@ -72,6 +72,8 @@ typedef struct OskQuestTables {
     const void *obnd, *rsub;
     /* 'FSUB' of INFO: TWAT, the topic said when the player walks away from this line (optional) */
     const void *fsub;
+    const void *actor_owner;  /* 'RSUB' of ACHR: XOWN, whose animal it is (optional) */
+    const void *horse_marker; /* 'FSUB' of LCTN: NAM0, where the player's horse waits there (optional) */
     const void *clas; /* classes (records.osk 'CLAS', optional): stats by level, quest_level.c */
     const void *alvl; /* encounter zones and level modifiers of placed actors (records.osk 'ALVL', format 9, optional) */
 } OskQuestTables;
@@ -273,6 +275,8 @@ const char *osk_quest_location_name(const OskQuestSys *qs, u32 location);
 u32 osk_quest_voice_type(const OskQuestSys *qs, u32 ref);
 /* Name of a reference's base (NPC_ FULL), "" if unknown. */
 const char *osk_quest_ref_name(const OskQuestSys *qs, u32 ref);
+/* The name a running quest gives it (ALDN: "Halldir", "Jarl ...", the player's horse), "" = its own. Good until the 4th call after it. */
+const char *osk_quest_display_name(const OskQuestSys *qs, u32 ref);
 
 typedef struct OskStoryEvent {
     u32 type;           /* fourcc as in SMEN ENAM: 'SCPT' script, 'CLOC' change location, 'ADIA' actor dialogue, 'KILL' ... */
@@ -409,6 +413,7 @@ int osk_quest_ref_disabled(const OskQuestSys *qs, u32 ref);
 /* T-QUEST6: lock state scripts gave a ref (ObjectReference.Lock / SetLockLevel): 1 locked, 0 unlocked, -1 never set
  * (the record's XLOC applies). level = GetLockLevel (0 when no script set one). */
 int osk_quest_in_faction(OskQuestSys *qs, u32 actor, u32 faction);
+int osk_quest_is_person(OskQuestSys *qs, u32 actor); /* keyword ActorTypeNPC: no animal, no monster */
 int osk_quest_ref_lock(const OskQuestSys *qs, u32 ref, s32 *level);
 /* T-QUEST6: the player picked / unlocked the ref (IsLocked then reports it open). */
 /* The owner a script gave a reference or cell (0 = nobody): 1 if one did. */
@@ -732,7 +737,18 @@ int osk_quest_take_save_request(OskQuestSys *qs);
 /* Leveled*.AddForm: the i-th entry scripts added to a levelled list; returns how many there are. */
 u32 osk_quest_leveled_added(const OskQuestSys *qs, u32 list, u32 i, u32 *form, s32 *level, s32 *count);
 u32 osk_quest_ingredient_known(const OskQuestSys *qs, u32 ingr); /* Ingredient.Learn*: bit i = effect i */
-void osk_quest_set_last_horse(OskQuestSys *qs, u32 horse);       /* the player mounted it */
+void osk_quest_set_last_horse(OskQuestSys *qs, u32 horse);       /* the player mounted it: his own or nobody's (0: none) */
+u32 osk_quest_last_horse(const OskQuestSys *qs);
+/* Puts the reference down there, as MoveTo would. */
+void osk_quest_ref_place(OskQuestSys *qs, u32 ref, const f32 pos[3], f32 heading, u32 world, u32 cell);
+/* To the horse marker of that location (LCTN NAM0). 0: it has none. */
+int osk_quest_to_horse_marker(OskQuestSys *qs, u32 horse, u32 location);
+/* The player got on this horse. Those that are left and are not the last horse any more (stolen, or another one bought): they go
+ * back to where they were placed (PlayerHorseReturnToStable, the default sandbox at the editor's location). horse_goes_home puts
+ * it there, out of sight only: 0 = its place is within `near` of the player. */
+void osk_quest_horse_ridden(OskQuestSys *qs, u32 horse);
+u32 osk_quest_horses_astray(const OskQuestSys *qs, u32 *out, u32 cap);
+int osk_quest_horse_goes_home(OskQuestSys *qs, u32 horse, const f32 player[3], u32 world, f32 near);
 void osk_quest_add_stolen_value(OskQuestSys *qs, u32 faction, s32 value, int crime); /* GetStolenItemValue*: stolen from its members */
 /* ---- live state: what only the game sees, for the condition functions and natives that ask for it (quest_live.c).
  * Nothing of it is saved. Without these calls the conditions answer from what the quest module itself knows. */
@@ -1240,6 +1256,10 @@ int osk_quest_ref_is_actor(const OskQuestSys *qs, u32 ref); /* an NPC (placed or
 int osk_quest_actor_hostile_by_nature(OskQuestSys *qs, u32 actor, u32 npc); /* factions, aggression: not the fight it is in */
 /* `a` attacks `b` on sight: a script's StartCombat, or the aggression rule on the factions of the two (npc_a: as above). */
 int osk_quest_actors_hostile(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b);
+/* From how near `a`, one with an aggro radius, attacks `b`, whatever its aggression: anyone who is no friend of its own (a wolf a
+ * horse, a deer, somebody on the road). 0 = it does not. */
+f32 osk_quest_actors_near(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b);
+int osk_quest_confidence(OskQuestSys *qs, u32 actor, u32 npc); /* 0 cowardly .. 4 foolhardy */
 /* `actor` obeys `commander` (0x14 = the player; 0 = nobody any more): conjured, raised or commanded. It is never hostile
  * to the one it obeys or to anybody on that side, and fights and is fought as that one is: every hostility question above
  * answers so (SetPlayerTeammate followers count to the player's side too, until a script sets them on the player). Saved

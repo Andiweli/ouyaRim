@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <osk/records_subrec.h>
 #include <osk/actors.h>
 
 #include "core/log.h"
@@ -647,6 +648,7 @@ int osk_q_ref_is_locked(const OskQuestSys *qs, u32 ref) {
 
 int osk_quest_owner(OskQuestSys *qs, u32 form, u32 *owner) {
     const u32 *k = qs && form ? osk_q_kv(qs, KV_OWNER, form, 0, 0) : NULL;
+    if (!k && qs && form && qs->t.actor_owner) k = osk_rec_fsub(qs->t.actor_owner, form, OSK_FOURCC('X', 'O', 'W', 'N'), OSK_FSUB_NO_SCOPE, 0);
     if (k) *owner = *k;
     return k != NULL;
 }
@@ -1730,7 +1732,35 @@ const char *osk_quest_edid(const OskQuestSys *qs, u32 quest) {
 
 /* Name shown for an alias token: the filled ref's base NPC name / the location name / the alias name. */
 static const char *ref_name(const OskQuestSys *qs, u32 ref, int base_only);
+static int tok_ieq(const char *a, u32 alen, const char *b);
+/* ALDN: what the alias calls whoever fills it ("<Alias=Player>'s Horse", "Jarl <BaseName>"). */
+static const char *alias_calls(const OskQuestSys *qs, u32 quest, const OskRecQuestAlias *a, u32 ref) {
+    static char ring[4][96];
+    static u32 slot;
+    const char *dn = a->display_name && qs->wf.form_name ? qs->wf.form_name(qs->wf.user, a->display_name) : NULL;
+    if (!dn || !strchr(dn, '<')) return dn;
+    char in[96], *out = ring[slot++ & 3u];
+    snprintf(in, sizeof in, "%s", dn);
+    osk_quest_subst_text(qs, quest, ref, in, out, sizeof ring[0]);
+    return out;
+}
+const char *osk_quest_display_name(const OskQuestSys *qs, u32 ref) {
+    const OskRecQuestAlias *best = NULL;
+    u32 quest = 0;
+    int pri = -1;
+    if (!qs || !ref || ref == OSK_PLAYER_REF || !osk_quest_in_running_alias(qs, ref)) return "";
+    for (u32 qi = 0; qi < qs->nquest; qi++) {
+        const OskRecQust *q = &qs->qrows[qi];
+        if (!(qs->qstate[qi].flags & QS_RUNNING) || (int)q->priority <= pri) continue;
+        const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
+        for (u32 i = 0; i < q->aliases.count; i++)
+            if (a[i].display_name && qs->alias_fill[q->aliases.first + i] == ref) best = &a[i], quest = qs->qkeys[qi], pri = q->priority;
+    }
+    const char *n = best ? alias_calls(qs, quest, best, ref) : NULL;
+    return n ? n : "";
+}
 static const char *alias_display(const OskQuestSys *qs, u32 quest, const char *alias_name, u32 len) {
+    if (tok_ieq(alias_name, len, "player")) return ref_name(qs, OSK_PLAYER_REF, 0); /* in every quest, with or without such an alias (TESV.exe 0x551440) */
     const OskRecQust *q = qrow(qs, quest, NULL);
     if (!q) return NULL;
     const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
@@ -1749,10 +1779,8 @@ static const char *alias_display(const OskQuestSys *qs, u32 quest, const char *a
             if (j != len) continue;
         }
         u32 f = qs->alias_fill[q->aliases.first + i];
-        if (a[i].display_name && qs->wf.form_name) { /* ALDN: the alias shows this message's text */
-            const char *dn = qs->wf.form_name(qs->wf.user, a[i].display_name);
-            if (dn && *dn) return dn;
-        }
+        const char *dn = alias_calls(qs, quest, &a[i], f);
+        if (dn && *dn) return dn;
         if (a[i].kind == OSK_QALIAS_REF && f) {
             const char *rn = ref_name(qs, f, 0);
             if (rn) return rn;

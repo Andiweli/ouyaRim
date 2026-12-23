@@ -38,6 +38,7 @@ struct SkinOptions {
     // Issue 4 lip sync (--lip): a shape's expression .tri by shape name (FaceGen shapes are named after their HDPT),
     // nullptr = none. Shapes whose .tri has a "BigAah" morph over the same vertices get a jaw bone (osk/skin.h).
     std::function<const TriFile *(const std::string &shape)> expression_tri;
+    const oskv::Variant *variant = nullptr; // other textures (mesh_variants.h)
 };
 
 struct SkinStats {

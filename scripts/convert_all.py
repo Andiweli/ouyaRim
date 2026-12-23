@@ -44,7 +44,7 @@ EXE = ".exe" if WINDOWS else ""
 # pvs is optional and last: the game runs without its file (mounted when present), and it takes longer than all the
 # others together, so the data is complete and can be copied while it still runs. Every other stage makes files the
 # game needs as tested on HARDWARE.
-STAGES = ("records scripts questai env world anims tails actors player doors meshes world2 waters lodblk collision navmesh chargen audio "
+STAGES = ("records scripts questai env world anims horses tails actors player doors meshes world2 waters lodblk collision navmesh chargen audio "
           "voices effects ui worldmap lodsnow occmesh actorlod textail relayout atsolid pvs physics").split()
 OPTIONAL_STAGES = ["pvs"]
 # The format of each stage's files. A stage's mark records the format it was made at; a stage made at an older format
@@ -88,6 +88,8 @@ OPTIONAL_STAGES = ["pvs"]
 #   questai v7 (DNAV: doors for minimal use; markers led to Ustengrav's hidden back door).
 #   doors v6 (up to 16 moving parts: Blackreach's entrances under Raldbthar and Mzinchaleft had 13 and never opened).
 #   tails: a new stage (tails.osk, 1.2 MB: the beast races' tail clips).
+#   horses: a new stage (horses.osk: the horse's gaits and jumps, the rider's clips, getting on and off, fighting from the
+#   saddle).  tails v2 (the riders' tails).
 #   player v5 (bows.osk: bows that bend; player_moves.osk: the first-person clips of staffs, of a bow while sneaking and of
 #   striking with it, and of a spell for both hands).
 #   records v11 / actors v8 (the staffs people hold, ATTA, and their models in actors_static.osk).
@@ -99,12 +101,14 @@ OPTIONAL_STAGES = ["pvs"]
 #   records v12 (WEAP: how loud a weapon is, VNAM: who sneaks and strikes with a loud one is heard).
 #   records v13 (INSO: how far a line carries and how much of it the room echoes, for the 1,500 lines with an output model
 #   of their own).
+#   records v14 / actors v9 (what is worn in textures of its own, ARMA MO2S and MO3S: horses' coats, the guards of each hold,
+#   mages' robes, clothes in other colours; actors_variants.txt lists them).
 #   effects v7, ui v4 (particles: the forces, trails and flipbooks as the game reckons them, and what a model's clips do to them).
 #   meshes v8 (billboards turn the way the game's do: the node's Z to the camera, not the side the shapes are thinnest on).
 #   effects v8 (magicfx.osk: what a spell holds in the hand, state by state; particles.osk: what else a clip drives).
-STAGE_FORMAT = {"env": 2, "records": 13, "scripts": 3, "doors": 7, "questai": 7, "actors": 8, "player": 5, "meshes": 8, "world": 3,
+STAGE_FORMAT = {"env": 2, "records": 14, "scripts": 3, "doors": 7, "questai": 7, "actors": 9, "player": 5, "meshes": 8, "world": 3,
                 "world2": 4, "lodblk": 2, "anims": 6, "collision": 5, "effects": 8, "ui": 4, "audio": 5, "voices": 4,
-                "occmesh": 3, "physics": 5, "navmesh": 3}
+                "occmesh": 3, "physics": 5, "navmesh": 3, "tails": 2}
 
 
 def merge_paks(out, paks):
@@ -172,6 +176,7 @@ STAGE_DESC = {
     "env": "Weather, sky, stars and room lighting",
     "world": "The world, every worldspace and interior (first pass)",
     "anims": "Animations, skeletons, ragdolls",
+    "horses": "Riding: horses and riders",
     "tails": "The tails of Khajiit and Argonians",
     "actors": "People, creatures and what they carry",
     "player": "The player: first person, arrows, combat sounds",
@@ -227,11 +232,12 @@ def stage_outs(s, extra_voices=True):
             o += [m + ".oswf", m + ".oswz"]
         return o
     return {
-        "records": "records.osk actor_records.osk actors_meshes_needed.txt actors_static_needed.txt",
+        "records": "records.osk actor_records.osk actors_meshes_needed.txt actors_static_needed.txt actors_variants.txt",
         "scripts": "scripts.osk",
         "questai": "quest_ai.osk",
         "env": "env.osk roomenv.osk sky.osk stars.osk stars_tex.osk skyfx.osk env_textures_needed.txt",
         "anims": "anims.osk anims_turn.osk ragdoll.osk fpcam.osk",
+        "horses": "horses.osk",
         "tails": "tails.osk",
         "actors": "actors.osk actors_npc.osk actors_npc_tex.osk actors_static.osk actors_static_tex.osk",
         "player": "player_anims.osk player_skin.osk player_moves.osk arrows.osk bows.osk combatsnd.osk",
@@ -557,9 +563,18 @@ class Converter:
         self.run(self.t("osk-anim"), "fpcam", A, self.o("fpcam.osk.tmp"))
         self.publish("fpcam.osk")
 
+    def stage_horses(self): # (a stage of its own: an install that lacks only this file makes only this file)
+        A, S = self.data + "/Skyrim - Animations.bsa", self.scratch("horses")
+        self.run(self.t("osk-anim"), "convert", A, S + "/ride.osk", self.o("logs/horses_report.md"), self.lists + "/horses.txt")
+        self.run(self.t("osk-anim"), "convert", self.data + "/Update.bsa", S + "/fight.osk", self.o("logs/horses_fight_report.md"),
+                 self.lists + "/horses_fight.txt", "--base", A)
+        merge_paks(self.o("horses.osk.tmp"), [S + "/ride.osk", S + "/fight.osk"])
+        self.publish("horses.osk")
+        self.rmtree(S)
+
     def stage_tails(self): # (a stage of its own: an install that lacks only this file makes only this file)
         self.run(self.t("osk-anim"), "tails", self.data + "/Skyrim - Animations.bsa", self.o("tails.osk.tmp"), self.o("anims.osk"),
-                 self.o("anims_turn.osk"))
+                 self.o("anims_turn.osk"), self.o("horses.osk"))
         self.publish("tails.osk")
 
     def stage_actors(self):
@@ -575,6 +590,7 @@ class Converter:
         S = self.scratch("actors_npc")
         self.echo("+ osk-skin actors_meshes_needed.txt")
         rc = self.call([self.t("osk-skin"), "--outdir", S, "--data", D, "--list", self.o("actors_meshes_needed.txt"),
+                        "--variants", self.o("actors_variants.txt"),
                         "--anims", self.o("anims.osk"), "--out", self.o("actors_npc.osk.tmp"), "--report",
                         self.o("actors_npc_report"), "--lip"] + self.th)  # issue 4: FaceGen jaws for lip sync
         if rc != 0:
@@ -589,6 +605,7 @@ class Converter:
         # weapons and shields people carry
         S = self.scratch("actors_static")
         self.run(self.t("osk-mesh"), "--outdir", S, "--data", D, "--list", self.o("actors_static_needed.txt"),
+                 "--variants", self.o("actors_variants.txt"),
                  "--out", self.o("actors_static.osk.tmp"), "--textures", "--tex-out", self.o("actors_static_tex.osk.tmp"),
                  *self.th)
         self.publish("actors_static.osk")

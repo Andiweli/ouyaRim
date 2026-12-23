@@ -1302,57 +1302,6 @@ static void test_grab_mounts_and_dragon_riding(void) {
     CHECK(osk_grab_update(&g, eye, fwd, 1.f / 60.f, lin_v) == 1);
     osk_grab_release(&g, 0.f, NULL);
 
-    /* 9b. Horse swimming, dismount rules, trampling, flee vs brave AI */
-    OskMountState m;
-    osk_mount_init(&m);
-    f32 hpos[3] = {0.f, 0.f, 0.f};
-    CHECK(osk_mount_enter(&m, 0x68D73u, hpos, 0.f) == 1);
-
-    /* In deep water: horse enters swimming, cannot jump or dismount */
-    OskCollisionConfig ccfg = {4, 16, 64};
-    size_t csz = osk_collision_world_size(&ccfg);
-    void *cmem = calloc(1, csz);
-    OskCollisionWorld *col = osk_collision_world_init(cmem, csz, &ccfg);
-    CHECK(col != NULL);
-    static f32 mount_flat[OSK_TERRAIN_CELL_VERTS * OSK_TERRAIN_CELL_VERTS];
-    memset(mount_flat, 0, sizeof(mount_flat));
-    osk_collision_add_terrain_heights(col, 0, 0, mount_flat, NULL);
-    osk_collision_add_terrain_heights(col, -1, 0, mount_flat, NULL);
-    osk_collision_set_default_water(col, 1, 90.f); /* depth 90 >= OSK_HORSE_SWIM_DEPTH (55) */
-    OskMountInput minp;
-    memset(&minp, 0, sizeof(minp));
-    minp.throttle = 1.f; minp.sprint_held = 1; minp.jump_pressed = 1;
-    osk_mount_update(&m, &minp, 0.05f, col);
-    CHECK(m.swimming == 1 && m.jumped == 0);
-    CHECK(osk_mount_can_dismount(&m) == 0);
-    f32 dpos[3];
-    CHECK(osk_mount_exit_safe(&m, col, dpos) == 0);
-
-    /* Back on dry land: sprint gallop enables trampling & safe dismount works */
-    osk_collision_set_default_water(col, 0, 0.f);
-    minp.jump_pressed = 0;
-    m.pos[2] = 0.f;
-    for (int s = 0; s < 30; s++) osk_mount_update(&m, &minp, 1.f / 60.f, col);
-    CHECK(m.swimming == 0);
-    f32 victim_p[3] = {m.pos[0], m.pos[1] + 20.f, m.pos[2]};
-    f32 tdmg = 0.f, tkb = 0.f;
-    CHECK(osk_mount_trample_check(&m, victim_p, 24.f, &tdmg, &tkb) == 1);
-    CHECK(tdmg >= 15.f && tkb > 100.f);
-    CHECK(osk_mount_can_dismount(&m) == 1);
-    CHECK(osk_mount_exit_safe(&m, col, dpos) == 1 && m.active == 0);
-    free(cmem);
-
-    /* Horse flee vs Shadowmere brave combat AI */
-    OskHorseAiState timid, shadowmere;
-    memset(&timid, 0, sizeof(timid));
-    memset(&shadowmere, 0, sizeof(shadowmere));
-    shadowmere.brave = 1;
-    f32 threat[3] = {200.f, 0.f, 0.f};
-    osk_mount_horse_ai_update(&timid, threat, 1, 0.1f);
-    osk_mount_horse_ai_update(&shadowmere, threat, 1, 0.1f);
-    CHECK(timid.mode == OSK_HORSE_AI_FLEE && timid.pos[0] < 0.f); /* fled away from +X */
-    CHECK(shadowmere.mode == OSK_HORSE_AI_FIGHT && shadowmere.pos[0] > 0.f); /* charged threat */
-
     /* 9c. Dragon Riding state machine */
     OskDragonRideState dr;
     osk_dragon_ride_init(&dr);
@@ -1385,7 +1334,7 @@ static void test_grab_mounts_and_dragon_riding(void) {
     /* Land to completion -> dismount */
     CHECK(osk_dragon_ride_request_land(&dr, ft_dest, 500.f) == 1);
     for (int s = 0; s < 120; s++) osk_dragon_ride_update(&dr, 0.1f, rider);
-    CHECK(osk_dragon_ride_dismount(&dr, dpos) == 1 && dr.active == 0);
+    CHECK(osk_dragon_ride_dismount(&dr, rider) == 1 && dr.active == 0);
 }
 
 /* ============================================================================

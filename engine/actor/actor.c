@@ -39,6 +39,7 @@
 #include "game/tails.h"
 #include "game/physics.h"
 #include "game/rec_check.h"
+#include "game/ride.h"
 #include "game/scabbard.h"
 #include "game/swing_times.h"
 #include "platform/thread.h"
@@ -271,6 +272,8 @@ typedef struct AnimSet {
     u8 swim_keys;               /* 1 = swim[].key and swims resolved */
     u8 swims;                   /* index into kSwims + 1, 0 = walks on the bottom */
     FurnClip swim[SW_COUNT];    /* treading, swimming ahead; read on first use */
+    FurnClip *ride;             /* a horse under its rider (OSK_RIDE_*, actor_ride.inc.h), NULL until somebody gets on */
+    s16 saddle_bone;            /* 0 = not looked up, -1 none */
     f32 sneak_speed[2];         /* ground speed of the crouched walk and run (units/s, scale 1) */
     u8 furn_loaded[FU_COUNT];   /* A1: 1 = the use's clips are loaded, 2 = tried and unavailable, 3 = loading (T-P3) */
     s16 chest_bone;
@@ -535,6 +538,7 @@ typedef struct Actor {
     f32 keep_max;               /* a caster stops closing in this near its target (osk_actors_set_combat_keep), 0 none */
     f32 keep_min;               /* and walks away when nearer than this, 0 never */
     f32 keep_cornered;          /* seconds it does not try to walk away again (it could not) */
+    u8 flees;                   /* osk_actors_set_combat_flee */
     f32 speed_k;                /* actor value SpeedMult / 100, 0 = 1: osk_actors_set_speed_mult */
     f32 back_dir;               /* the heading it walks away along (kept while it can), 0 none yet */
     f32 restrict_t[OSK_ASPELL_KINDS];
@@ -1103,6 +1107,7 @@ static void bleed_drop(AnimSet *S) {
     for (int c = 0; c < SN_COUNT; c++) lazy_drop(&S->sneak[c]);
     for (int c = 0; c < SW_COUNT; c++) lazy_drop(&S->swim[c]);
     for (int c = 0; c < MC_COUNT; c++) lazy_drop(&S->mcast[c]);
+    for (int c = 0; S->ride && c < OSK_RIDE_CLIPS; c++) lazy_drop(&S->ride[c]);
 }
 
 /* ---- sneaking ----
@@ -1176,7 +1181,7 @@ static const struct { const char *dir, *clip[SW_COUNT]; f32 run, depth; } kSwims
     {"falmer", {NULL, "swimforward"}, 0.f, 0.f},
     {"horker", {"idleswim", "forwardswim"}, 233.f, 0.f},
     {"werewolfbeast", {"ww_swimtread", "ww_swimforward"}, 0.f, 0.f},
-    {"horse", {NULL, "swimf"}, 210.f, 75.f},
+    {"horse", {NULL, "swimf"}, 210.f, 0.f},
 };
 #define SWIM_BLEND_S 0.35f  /* [ASSUMED] into the strokes, and out of them */
 #define SWIM_RISE 80.f      /* units/s up to the surface, as the player's */
@@ -1510,6 +1515,8 @@ static void furn_cancel_pending(int wait) {
                         : k < 3 + SN_COUNT            ? &G.sets[i].sneak[k - 3]
                         : k < 3 + SN_COUNT + SW_COUNT ? &G.sets[i].swim[k - 3 - SN_COUNT]
                                                       : &G.sets[i].mcast[k - 3 - SN_COUNT - SW_COUNT])->pend_state == FP_FLIGHT;
+        for (u32 i = 0; i < G.set_count && !busy; i++)
+            for (int k = 0; k < OSK_RIDE_CLIPS && G.sets[i].ride && !busy; k++) busy = G.sets[i].ride[k].pend_state == FP_FLIGHT;
         if (!busy) return;
         if (spin == 20000) OSK_LOGW("actors: furn_cancel_pending still draining slow IO");
         osk_stream_pump(10000);
@@ -2445,7 +2452,7 @@ static void fall_step(Actor *a, const OskCollisionWorld *col, f32 dt) {
     OskRayHit hit;
     a->fall_v += 686.7f * dt; /* (gravity as the player's) */
     const f32 z = a->pos[2] - a->fall_v * dt;
-    if (a->furn_state || a->combat_dead || a->q_dir == 2 || a->q_dir == 3 || !solid_here(a->pos[0], a->pos[1]) ||
+    if (a->furn_state || a->combat_dead || a->q_dir >= 2 || !solid_here(a->pos[0], a->pos[1]) ||
         !ground_ray(col, a->pos[0], a->pos[1], a->pos[2] + GROUND_STEP, GROUND_STEP + 4096.f, &hit)) a->fall_v = 0.f;
     else if (z <= hit.point[2]) a->pos[2] = hit.point[2], a->fall_v = 0.f, a->on_terrain = 1;
     else a->pos[2] = z;
@@ -4913,6 +4920,9 @@ static void tied_step(Actor *a, AnimSet *S) {
     if (a->q_tied || (a->q_dir == 2 && cart_exit(a->q_idle_next)))
         a->tied_slot = (s8)qidle_get(S, osk_path_key("meshes/actors/character/animations/offsetboundstanding.hkx"));
 }
+
+static Actor *find_actor(u32 ref);
+#include "actor/actor_ride.inc.h"
 static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, f32 dt) {
     if (a->beheaded && !a->sever_tried && a->model_valid && G.rag_data) sever_begin(a); /* the axe has fallen */
     if (a->combat_dead) a->bl_on = 0, a->bl_st = BS_NONE, a->bl_w = 0.f; /* issue #4 */
@@ -4981,6 +4991,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
             return;
         }
     }
+    if (a->q_dir == 4 && !a->combat_dead) { ridden_step(a, dt); return; }
     sneak_step(a, &G.sets[a->set], dt);
     mcast_step(a, &G.sets[a->set], dt);
     if (!a->combat_dead && bleed_behave(a, &G.sets[a->set], dt)) return; /* issue #4: down in bleedout */
@@ -5686,7 +5697,8 @@ static void anim_job(void *arg) {
             if (!cart_full && a->furn_w >= 1.f && S->furn && a->furn_use < FU_COUNT) {
                 fc_full = furn_clip(a, a->furn_clip);
             }
-            if (cart_full) {
+            if (a->q_dir == 4 && ride_pose(a, S, b->pa, b->pb)) {
+            } else if (cart_full) {
                 osk_anim_pose_bind(&S->skel, b->pa);
                 pose_sample(a, S, &S->qidle[a->qi_slot].clip, a->qi_t, b->pa);
                 if (cart_exit(S->qidle[a->qi_slot].key)) clip_moves(&S->qidle[a->qi_slot].clip, &S->skel, a->qi_t, b->pa);
@@ -5826,6 +5838,7 @@ static void anim_job(void *arg) {
             u32 of = 0;
             if (a->qi_slot >= 0 && a->q_dir == 2) of = 1u + (u32)a->qi_slot;
             else if (a->furn_w > 0.f && a->furn_use < FU_COUNT) of = 100u + a->furn_use * FC_COUNT + a->furn_clip;
+            if (a->q_dir == 4) of = 0x7fffu;
             if (a->d_clip_w > 0.01f) of += (1u + (u32)a->d_clip) << 16;
             fade_into(a, S, b, of, a->q_once && !a->q_loop ? a->qi_t : 1e9f);
             if (a->rag_hist && S->rag_n && a->model_valid && a->model_t > 0.f) { /* the pose before: each body's speed should it go limp */
@@ -6072,6 +6085,7 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
         if (!osk_assets_find(rtab(OSK_FOURCC('A', 'S', 'C', 'H')), NULL)) OSK_LOGW("actor: no actor tables (actor_records.osk)");
         mount_if("anims.osk", osk_path_key(kOskAnimSets[0].skeleton));
         mount_opt("anims_turn.osk");
+        mount_opt("horses.osk"); /* riding: the horse's clips and the rider's (game/ride.h) */
         mount_opt("ragdoll.osk");
         mount_opt("tails.osk"); /* the beast races' (game/tails.h) */
         mount_opt("anims_chars4.osk"); /* T-CHARS4: creature / beast-race skeletons + clips (osk-anim builtin-list sets) */
@@ -6342,7 +6356,7 @@ static void swim_step(Actor *a, f32 dt) {
     const int was = a->swimming;
     f32 w;
     a->swimming = 0;
-    if (!G.col || a->combat_dead || a->rag || a->furn_state || a->q_dir == 2 || a->q_dir == 3 || a->hover != 0.f || !swims(S) ||
+    if (!G.col || a->combat_dead || a->rag || a->furn_state || a->q_dir >= 2 || a->hover != 0.f || !swims(S) ||
         !osk_collision_water_height(G.col, a->pos, &w)) return;
     const f32 up = w - swim_depth(a) - a->pos[2];
     if (up < (was ? -8.f : -0.5f)) return;
@@ -6911,7 +6925,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
                                                   fabsf(qst.pos[2] - a->q_pos[2]) > 1.f)) {
                 f32 dx = qst.pos[0] - a->pos[0], dy = qst.pos[1] - a->pos[1];
                 a->q_place = qst.place;
-                if (!placed && (a->q_dir == 3 || (a->q_dir == 1 && a->q_fly) || /* (a dragon flies there itself, or fights: issue #18) */ 
+                if (!placed && (a->q_dir >= 3 || (a->q_dir == 1 && a->q_fly) || /* (a dragon flies there itself, or fights: issue #18) */ 
                                 (a->q_moved && dx * dx + dy * dy < 512.f * 512.f))) { /* a quest package or tether walks it */
                     memcpy(a->q_pos, qst.pos, sizeof a->q_pos);
                     continue;
@@ -7018,7 +7032,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             }
             settle(a, col);
         }
-        if (col && a->combat && !a->combat_dead && !a->furn_state && a->q_dir != 2 && a->q_dir != 3 && (G.frame + a->ref_id) % 15u == 0) settle(a, col); /* (a fight took him over an edge) */
+        if (col && a->combat && !a->combat_dead && !a->furn_state && a->q_dir < 2 && (G.frame + a->ref_id) % 15u == 0) settle(a, col); /* (a fight took him over an edge) */
         if (col && a->fall_v > 0.f) fall_step(a, col, dt);
         killmove_step(a, dt);
         if (a->lip_t > 0.f) a->lip_t -= dt;
@@ -7196,7 +7210,11 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         }
         const int draw_vis = a->visible && !a->draw_culled;
         a->anim_due = 0;
-        if (draw_vis) {
+        if (a->q_dir == 4 && !a->rag) { /* its rider sits on what it does now, wherever the camera looks */
+            a->anim_due = 1;
+            a->last_anim_frame = G.frame;
+            st->visible += (u32)draw_vis;
+        } else if (draw_vis) {
             /* stagger by slot so equal-rate actors spread over frames */
             if (!a->model_valid || ((G.frame + i) % interval) == 0) {
                 a->anim_due = 1;
@@ -8930,20 +8948,21 @@ static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt) {
     a->combat = 4;
     if (a->combat_cool > 0.f) a->combat_cool -= dt;
     f32 dx = a->combat_target[0] - a->pos[0], dy = a->combat_target[1] - a->pos[1], d = sqrtf(dx * dx + dy * dy);
-    if (!a->combat_soft && cs_tactics(a, S, col, d, dt)) {
+    const int flees = a->flees && !a->combat_soft && a->keep_cornered <= 0.f && d > 1.f;
+    if (!flees && !a->combat_soft && cs_tactics(a, S, col, d, dt)) {
         a->mode = MODE_FACE;
         a->t_idle = osk_anim_time(&S->clip[CLIP_IDLE], a->t_idle + dt, 1);
         return 1;
     }
     /* a caster nearer than its spell's optimal range: walks away (no clip walks backwards: it turns, as a retreat does)
-     * until it is out there; where it cannot go on, it holds and fights */
+     * until it is out there; where it cannot go on, it holds and fights. An animal that flees runs, the same way */
     if (a->keep_cornered > 0.f) a->keep_cornered -= dt;
-    if (a->keep_min > 0.f && d < a->keep_min && d > 1.f && ready && a->keep_cornered <= 0.f) {
+    if (flees || (a->keep_min > 0.f && d < a->keep_min && d > 1.f && ready && a->keep_cornered <= 0.f)) {
         /* straight away from the target, else as near that as the ground lets it (a rock, a ledge behind it) */
         static const f32 k_off[5] = {0.f, 0.6f, -0.6f, 1.2f, -1.2f};
         const f32 away = atan2f(-dx, -dy);
-        cs_walk_anim(a, S, 0.f, dt);
-        const f32 v = S->walk_speed * a->walk_w * a->scale;
+        cs_walk_anim(a, S, flees ? 1.f : 0.f, dt);
+        const f32 v = (S->walk_speed + (S->run_speed - S->walk_speed) * a->run_w) * a->walk_w * a->scale;
         a->mode = MODE_FACE;
         a->cpath_n = 0;
         if (v < 1.f) { /* only setting off: it turns */
@@ -9213,6 +9232,10 @@ void osk_actors_set_combat_keep(u32 ref, f32 near, f32 far) {
     if (!a) return;
     a->keep_max = far > 0.f ? far : 0.f;
     a->keep_min = far > 0.f && near > 0.f && near < far ? near : 0.f;
+}
+void osk_actors_set_combat_flee(u32 ref, int on) {
+    Actor *a = find_actor(ref);
+    if (a) a->flees = on && !(G.sets[a->set].set_flags & (OSK_ASET_HUMAN | OSK_ASET_DRAGON));
 }
 void osk_actors_set_speed_mult(u32 ref, f32 k) {
     Actor *a = find_actor(ref);
@@ -10423,6 +10446,7 @@ u32 osk_actors_weapon_blood_near(const f32 pos[3], f32 radius, u32 except) {
 }
 void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
     Actor *a = find_actor(ref);
+    if (s_ride.ref == ref && (!d || d->kind != 4)) s_ride.ref = 0;
     if (!a || a->combat_dead || ref_dead(ref)) return;
     if (!d || !d->kind) {
         if (!a->q_dir) return;
@@ -10444,6 +10468,7 @@ void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
         if (a->mode == MODE_FACE) a->mode = MODE_IDLE;
     }
     a->q_still = d->still;
+    if (d->kind == 4 && d->ride) s_ride.ref = ref, s_ride.pose = *d->ride;
     a->q_seat = d->kind == 1 ? d->seat : 0;
     a->q_unarmed = d->unarmed;
     a->q_drawn = d->drawn;

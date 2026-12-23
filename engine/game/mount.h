@@ -1,4 +1,4 @@
-/* Horse Riding, Mounted Combat, Furniture Sitting & Object Grab/Carry / Telekinesis (Skyrim LE).
+/* Horse Riding, Furniture Sitting & Object Grab/Carry / Telekinesis (Skyrim LE).
  * Pure game logic: zero heap allocation, deterministic fixed-struct state, Skyrim units (Z-up, heading 0 = +Y cw). */
 #ifndef OSK_GAME_MOUNT_H
 #define OSK_GAME_MOUNT_H
@@ -8,182 +8,133 @@
 #include <osk/types.h>
 
 #include "game/collision.h"
+#include "game/player.h"
+#include "game/ride.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 /* ============================================================================
- * 1. HORSE RIDING & MOUNTED COMBAT
+ * 1. HORSE RIDING
+ *    The horse is a body like the player's (OskPlayer: the same collision, steps, slopes, water and falls) with a horse's
+ *    shape. It goes where it looks, and turns to where the stick points as the camera sees it: pulling back turns it round.
+ *    Speeds and turning: Skyrim.esm MOVT Horse_Default, Horse_Sprint, Horse_Swim (none of them changed by the horse's race).
  * ============================================================================ */
 
-/* Skyrim LE horse movement speeds (world units/s; 1 unit ~= 1.428 cm) */
-#define OSK_HORSE_SPEED_WALK      135.0f
-#define OSK_HORSE_SPEED_TROT      260.0f
-#define OSK_HORSE_SPEED_GALLOP    440.0f
-#define OSK_HORSE_SPEED_SPRINT    610.0f
-#define OSK_HORSE_SPEED_BACK      95.0f
-#define OSK_HORSE_SPEED_SWIM      180.0f
-#define OSK_HORSE_SWIM_DEPTH      75.0f  /* water depth above feet where horse transitions to swimming */
-#define OSK_HORSE_TRAMPLE_SPEED   380.0f /* minimum gallop/sprint speed to trample small targets */
-#define OSK_HORSE_TURN_RATE       2.2f   /* rad/s */
-#define OSK_HORSE_JUMP_VEL        430.0f /* units/s upward impulse */
-#define OSK_HORSE_GRAVITY         980.0f /* units/s^2 */
-#define OSK_HORSE_MAX_SLOPE_DEG   70.0f  /* Skyrim steep-slope horse climbing (vs ~47 deg on foot) */
-#define OSK_HORSE_CAPSULE_RADIUS  31.8f  /* the horse skeleton's BSBound (game/collision.h osk_body_shape) */
-#define OSK_HORSE_CAPSULE_HEIGHT  169.0f
-#define OSK_HORSE_SADDLE_HEIGHT   96.0f
-#define OSK_HORSE_DISMOUNT_OFFSET 72.0f
-#define OSK_HORSE_STAMINA_MAX     100.0f
-#define OSK_HORSE_SPRINT_DRAIN    12.0f  /* stamina/s while sprinting */
-#define OSK_HORSE_JUMP_STAMINA    10.0f
-#define OSK_HORSE_STAMINA_REGEN   14.0f  /* stamina/s */
-#define OSK_HORSE_REGEN_DELAY_S   1.0f
+#define OSK_HORSE_SPEED_WALK    125.11f
+#define OSK_HORSE_SPEED_RUN     450.0f
+#define OSK_HORSE_SPEED_SPRINT  600.0f
+#define OSK_HORSE_SPEED_SWIM    210.0f
+#define OSK_HORSE_TURN          2.356f  /* radians/s, whether it goes or stands (half of what its MOVT says: measured) */
+#define OSK_HORSE_TURN_SLOW     1.571f  /* ... walking on the spot, at a sprint, swimming */
+#define OSK_HORSE_JUMP_HEIGHT   76.0f   /* GMST fJumpHeightMin, as everybody's */
+#define OSK_HORSE_MAX_SLOPE_DEG 70.0f
+#define OSK_HORSE_RADIUS        31.8f   /* the horse skeleton's BSBound (game/collision.h osk_body_shape) */
+#define OSK_HORSE_HEIGHT        169.0f
+#define OSK_HORSE_HALF_LEN      103.3f  /* from its middle to its nose, and to its tail */
+#define OSK_HORSE_CHEST         70.0f
+#define OSK_HORSE_SWIM_DEPTH    (0.7f * OSK_HORSE_HEIGHT) /* water over its feet, as everybody's share of the height */
+#define OSK_HORSE_SADDLE_HEIGHT 130.4f
+#define OSK_HORSE_STAMINA_MAX   106.0f  /* an ordinary horse of level 4, until osk_mount_set_horse says what this one has */
+#define OSK_HORSE_CAMERA_ARC    1.5708f /* INI fHorseMaxAngleBeforeTurn: how far from behind it the camera can stay */
 
 typedef enum OskHorseGait {
     OSK_HORSE_GAIT_IDLE = 0,
-    OSK_HORSE_GAIT_BACK,
     OSK_HORSE_GAIT_WALK,
     OSK_HORSE_GAIT_TROT,
     OSK_HORSE_GAIT_GALLOP,
     OSK_HORSE_GAIT_SPRINT
 } OskHorseGait;
 
-typedef enum OskMountCombatMode {
-    OSK_MOUNT_COMBAT_NONE = 0,
-    OSK_MOUNT_COMBAT_MELEE = 1,
-    OSK_MOUNT_COMBAT_BOW = 2
-} OskMountCombatMode;
-
-typedef enum OskMountSwingSide {
-    OSK_MOUNT_SIDE_RIGHT = 0,
-    OSK_MOUNT_SIDE_LEFT = 1
-} OskMountSwingSide;
+typedef enum OskMountPhase {
+    OSK_MOUNT_RIDES = 0, /* in the saddle */
+    OSK_MOUNT_GETS_ON,   /* the clip of getting on: OSK_RIDE_MOUNT_S */
+    OSK_MOUNT_GETS_OFF   /* ... off: OSK_RIDE_DISMOUNT_S, then on foot */
+} OskMountPhase;
 
 typedef struct OskMountInput {
-    f32 throttle;        /* -1..+1 forward/back stick */
-    f32 steer;           /* -1..+1 left/right turn stick */
-    f32 aim_yaw;         /* camera/rider world yaw (radians, 0 = +Y cw) */
-    f32 aim_pitch;       /* camera/rider pitch (radians) */
-    u8 walk_toggle;      /* 1 = cap gait at walk */
-    u8 sprint_held;      /* 1 = request gallop sprint */
-    u8 jump_pressed;     /* 1 = edge-triggered horse jump */
-    u8 attack_pressed;   /* 1 = melee swing / bow draw start */
-    u8 attack_held;      /* 1 = hold for power melee swing or hold bow draw */
-    u8 power_attack;     /* 1 = explicit power attack trigger */
-    u8 combat_mode;      /* OskMountCombatMode */
-    u8 has_ammo;         /* 1 = arrows available for mounted bow */
+    f32 right, forward;  /* the stick, -1..1 */
+    f32 aim_yaw;         /* the camera's (radians, 0 = +Y clockwise) */
+    u8 walk;             /* no faster than a walk (the walk switch, or carrying too much) */
+    u8 sprint;           /* held */
+    u8 jump;             /* pressed */
+    const struct OskBlocker *blockers; /* those in its way (OskPlayer.blockers) */
+    u32 blocker_count;
 } OskMountInput;
 
-typedef struct OskMountState {
-    u8 active;           /* 1 = currently riding horse_ref */
-    u8 grounded;
-    u8 sprinting;
-    u8 stamina_exhausted;
-    u8 gait;             /* OskHorseGait */
-    u8 combat_mode;      /* OskMountCombatMode */
-    u8 jumped;           /* 1 = jumped during last update */
-    u8 swimming;         /* 1 = horse is swimming in deep water (no jump/sprint/dismount) */
+/* What happened during the last osk_mount_update (OskMountState.events). */
+#define OSK_MOUNT_EV_SEATED 1u  /* the clip of getting on is over */
+#define OSK_MOUNT_EV_OFF    2u  /* ... of getting off: osk_mount_exit now */
+#define OSK_MOUNT_EV_JUMP   4u  /* it leaves the ground */
+#define OSK_MOUNT_EV_LAND   8u  /* it comes down, from `fell` units */
+#define OSK_MOUNT_EV_REAR   16u
 
-    u32 horse_ref;       /* currently mounted horse RefID */
-    f32 pos[3];          /* horse feet position */
-    f32 prev_pos[3];
+typedef struct OskMountState {
+    u8 active;           /* 1 = on horse_ref, or getting on or off */
+    u8 phase;            /* OskMountPhase */
+    u8 grounded, swimming, sprinting;
+    u8 gait;             /* OskHorseGait */
+    u8 events;           /* OSK_MOUNT_EV_* */
+    u8 tired;            /* it ran out of stamina: no sprint until the button is let go */
+    u8 rearing;
+    u8 stagger;          /* osk_mount_stagger, for the next update */
+
+    u32 horse_ref;       /* the horse he is on, or was last */
+    f32 pos[3];          /* its feet, as drawn */
     f32 vel[3];
     f32 heading;         /* radians, 0 = +Y clockwise */
-    f32 ground_normal[3];
+    f32 turn;            /* radians/s */
+    f32 speed;           /* what it wants to go at */
+    f32 phase_t;         /* seconds in the phase */
+    f32 gather_t;        /* before a jump: until it leaves the ground (0 = none) */
+    f32 rear_t;
+    f32 fell;
 
-    f32 stamina;
-    f32 max_stamina;
-    f32 stamina_regen_delay;
+    f32 stamina, max_stamina, stamina_wait;
+    f32 sprint_cost;     /* stamina a second */
+    f32 scale;
 
-    /* Owned horse tracking (persisted for fast-travel stable/destination transfer) */
-    u32 owned_horse_ref;
-    f32 owned_horse_pos[3];
-    f32 owned_horse_heading;
+    OskRideAnim anim;    /* what horse and rider do: anim.pose */
+    OskPlayer body;
+    OskGameSettings shape;
 
-    /* Mounted melee swing state */
-    u8 swinging;
-    u8 swing_side;       /* OskMountSwingSide (left or right of saddle) */
-    u8 swing_power;      /* 1 = power swing (2x damage + gallop momentum bonus) */
-    u8 swing_hit_done;
-    f32 swing_t;
-    f32 swing_len;
-    f32 swing_hit_t;
-    f32 attack_hold_t;
-
-    /* Mounted bow aim/draw state */
-    u8 bow_drawn;
-    u8 bow_shot;         /* event flag (clear or read after update): arrow loosed */
-    u8 bow_no_ammo;
-    u8 pad1;
-    f32 bow_aim_yaw;     /* clamped within mounted firing arc around horse heading */
-    f32 bow_draw_t;
-    f32 bow_shot_power;  /* Skyrim LE 0.35..1.0 curve */
     u32 rev;
     u32 resume_ref;      /* a loaded save was made riding this horse: osk_mount_resume */
 } OskMountState;
 
 void osk_mount_init(OskMountState *m);
-/* Mounts `horse_ref` at `pos` / `heading`. Returns 1 on success. */
+/* The world's own numbers (gravity, the stick, steps): before a horse is mounted, or after they change. */
+void osk_mount_set_settings(OskMountState *m, const OskGameSettings *s);
+/* In the saddle of `horse_ref`, which stands at `pos` / `heading`. Returns 1 on success. */
 int osk_mount_enter(OskMountState *m, u32 horse_ref, const f32 pos[3], f32 heading);
-/* Dismounts and writes safe dismount feet position to `out_dismount_pos` (optional). Returns 1 if was mounted. */
+/* What its records say, after osk_mount_enter: stamina, what a second of sprinting costs, its size. */
+void osk_mount_set_horse(OskMountState *m, f32 max_stamina, f32 sprint_cost, f32 scale);
+/* From the ground instead: after osk_mount_enter, the clip of getting on comes first. */
+void osk_mount_climb(OskMountState *m);
+/* Starts to get off. 0: not now (in the air, or getting on or off already). */
+int osk_mount_alight(OskMountState *m);
+/* On foot at once. Writes where he stands: at the horse's left, where the clip ends (osk_mount_side for one with walls). */
 int osk_mount_exit(OskMountState *m, f32 out_dismount_pos[3]);
-/* Registers or updates the player's owned horse (for fast travel). */
-void osk_mount_set_owned_horse(OskMountState *m, u32 horse_ref, const f32 pos[3], f32 heading);
-/* Returns the player's owned horse RefID (0 if none). */
-u32 osk_mount_owned_horse(const OskMountState *m);
-/* Transfers the player's owned horse to `dest_pos` / `dest_heading` on fast travel. Returns 1 if an owned horse moved. */
-int osk_mount_fast_travel_transfer(OskMountState *m, const f32 dest_pos[3], f32 dest_heading);
-/* Advances horse movement, stamina, jump, steep-slope climbing, and mounted combat by `dt` seconds.
- * `world` may be NULL (flat ground plane at initial Z). */
-void osk_mount_update(OskMountState *m, const OskMountInput *in, f32 dt, const OskCollisionWorld *world);
-/* Returns 1 if a surface normal is climbable by a horse (up to OSK_HORSE_MAX_SLOPE_DEG = 70 deg). */
-int osk_mount_can_climb_slope(const f32 normal[3]);
-/* Writes saddle/rider world position. */
-void osk_mount_rider_pos(const OskMountState *m, f32 out_pos[3]);
-/* Returns 1 while a mounted melee swing's hit window is open, reporting side and power flag. */
-int osk_mount_combat_swing_window(const OskMountState *m, int *out_side, int *out_power);
-void osk_mount_combat_swing_done(OskMountState *m);
-/* Skyrim LE: mounted melee power/gallop damage multiplier (1.0 walk/idle, 1.5 gallop, 2.0 power/sprint). */
-f32 osk_mount_melee_damage_mult(const OskMountState *m);
-/* Skyrim LE: spellcasting is disabled while riding a horse. */
+/* Where whoever gets off can stand: left of the horse, or right of it, behind, before it, or up in its place. */
+void osk_mount_side(const OskMountState *m, const OskCollisionWorld *world, f32 radius, f32 height, f32 out[3]);
+/* Fast travel in the saddle: horse and rider go to `pos`. He is on foot until the horse is there and osk_mount_resume puts
+ * him up again. 0: he did not ride (and no earlier offer to resume holds any more). */
+int osk_mount_carry(OskMountState *m, const f32 pos[3], f32 heading);
+/* One frame. fn (may be NULL) hears the hooves. */
+void osk_mount_update(OskMountState *m, const OskMountInput *in, f32 dt, const OskCollisionWorld *world, OskRideEventFn fn, void *user);
+/* A blow staggers it: 1 back a little, 2 back a lot, 3 forward. */
+void osk_mount_stagger(OskMountState *m, int kind);
+/* Nobody casts in the saddle. */
 static inline int osk_mount_can_cast_magic(const OskMountState *m) { return !m || !m->active; }
-/* Skyrim LE dismount rule: cannot dismount while swimming or mid-air falling. */
-int osk_mount_can_dismount(const OskMountState *m);
-/* Safe dismount checking collision on left/right sides; returns 0 if dismount is disallowed (swimming/mid-air). */
-int osk_mount_exit_safe(OskMountState *m, const OskCollisionWorld *world, f32 out_dismount_pos[3]);
-/* Horse trampling check at gallop/sprint speed (>= OSK_HORSE_TRAMPLE_SPEED). Returns 1 on trample hit. */
-int osk_mount_trample_check(const OskMountState *m, const f32 victim_pos[3], f32 victim_radius,
-                            f32 *out_damage, f32 *out_knockback);
+static inline int osk_mount_in_saddle(const OskMountState *m) { return m && m->active && m->phase == OSK_MOUNT_RIDES; }
 
-/* Unmounted horse flee / combat AI (wild/normal horses flee threats; Shadowmere/brave mounts fight). */
-typedef enum OskHorseAiMode {
-    OSK_HORSE_AI_IDLE = 0,
-    OSK_HORSE_AI_FLEE = 1,
-    OSK_HORSE_AI_FIGHT = 2,
-    OSK_HORSE_AI_RETURN = 3
-} OskHorseAiMode;
-
-typedef struct OskHorseAiState {
-    u8 mode;        /* OskHorseAiMode */
-    u8 brave;       /* 1 = combat mount (Shadowmere/Frost): kicks enemies instead of fleeing */
-    u8 pad[2];
-    f32 pos[3];
-    f32 home_pos[3];
-    f32 heading;
-    f32 timer;
-} OskHorseAiState;
-
-void osk_mount_horse_ai_update(OskHorseAiState *h, const f32 threat_pos[3], int under_attack, f32 dt);
-
-/* Optional OSKV save chunk 'MNTS': the owned horse, and the horse being ridden */
+/* Optional OSKV save chunk 'MNTS': the horse being ridden (which one is the player's own: the quest state has it) */
 #define OSK_SAVE_CHUNK_MOUNT OSK_FOURCC('M', 'N', 'T', 'S')
 #define OSK_MOUNT_SAVE_VERSION 2u
 typedef struct OskMountSave {
     u32 version;
-    u32 owned_horse_ref;
-    f32 owned_horse_pos[3];
-    f32 owned_horse_heading;
+    u32 unused[5];
     /* v2 (a v1 chunk ends above) */
     u32 ridden_ref;                 /* 0 = on foot */
     f32 ridden_pos[3], ridden_heading;
