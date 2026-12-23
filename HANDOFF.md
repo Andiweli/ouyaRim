@@ -1582,6 +1582,10 @@ Reported by the user: "progress stays but also doesn't" after dying. Loading in 
   stays; older saves are repaired on loading. `die.txt` (docs/VITA_AUTOMATION.md) dies and reloads on the Vita by itself.
 - Gone at a load now: arrows and spells in flight, timed effects counted twice, looks and spells of people made at run time (their
   ids are given out again), who killed whom last, doors in mid-swing, a door a script held, an open loot request.
+- A door right beside the player is offered only when he faces it (45 degrees to either side): after coming in or loading at a
+  door the prompt "Open Skyrim" stood there wherever he looked, and CROSS took him out again (`osk_world_pick_door`).
+- Real Vita, build 518db56b: 5 deaths (Helgen Keep, the horn's barrow chapter), 5 loads of the last autosave; stage, markers and
+  all three bars right each time.
 - Saves are named after the place ("Helgen Keep"), "Skyrim" in the wilds; it was "INTERIOR 0005DE24".
 
 `scripts/check_reload.py SAVE...` plays each save, dies, loads it and compares with a clean load (journal, markers, values,
