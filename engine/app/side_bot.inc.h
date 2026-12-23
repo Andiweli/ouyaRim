@@ -309,7 +309,7 @@ static void side_frame(OskQuestSys *qs, f32 dt) {
     if (SIDE.g.how == OSK_SIDE_NOTHING) { SIDE.over = 1; return; }
     SIDE.have = 1, SIDE.t = SIDE.at_t = SIDE.wait_t = 0.f, SIDE.hit = SIDE.talked = SIDE.said = SIDE.used = SIDE.barred = SIDE.casts = 0, SIDE.ok = 1, SIDE.waited = 0, SIDE.kill = s_side_kill = 0;
     SIDE.space = DR.interior ? DR.interior_cell : DR.cur_world;
-    s_mq_nearer_t = 0.f, BOT.plan_t = 0.f, MQ.travel_t = 0.f, MQ.best = 1e30f, MQ.best_t = 0.f;
+    s_mq_nearer_t = 0.f, s_bot_len_ref = ~0u, BOT.plan_t = 0.f, MQ.travel_t = 0.f, MQ.best = 1e30f, MQ.best_t = 0.f;
     OSK_LOGI("side: %s %d: next: how %u %08x %s (item %08x, %.1f h) at (%.0f %.0f %.0f) world %08x cell %08x", osk_quest_edid(qs, q), osk_quest_get_stage(qs, q),
              (unsigned)SIDE.g.how, (unsigned)SIDE.g.ref, SIDE.g.ref ? osk_quest_ref_name(qs, SIDE.g.ref) : "", (unsigned)SIDE.g.item, (double)SIDE.g.hours,
              (double)SIDE.g.pos[0], (double)SIDE.g.pos[1], (double)SIDE.g.pos[2], (unsigned)SIDE.g.world, (unsigned)SIDE.g.cell);

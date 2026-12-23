@@ -674,6 +674,17 @@ static int sp_war(OskQuestSys *qs, u32 q, OskSideGoal *g) {
         }
     }
     if (!strcmp(osk_quest_edid(qs, q), "CWSiegeObj") && sp_hall(qs, g)) return 1;
+    if (!strcmp(osk_quest_edid(qs, q), "CWFortSiegeFort") && osk_quest_is_running(qs, q) && osk_quest_get_stage(qs, q) == 0) { /* (its orders first: at the fort without them it is off) */
+        OskQuestTarget co[8];
+        const u32 nco = bot_targets(qs, 0x29940u, co, 8);
+        for (u32 i = 0; i < nco; i++) {
+            const u32 who = co[i].alias_ref;
+            u32 w1 = 0, c1 = 0;
+            if (!who || !bot_is_actor(qs, who) || osk_quest_ref_dead(qs, who) || !bot_cast_ok(who ^ 0x0D3Du, 4) || !osk_quest_ref_position(qs, who, g->pos, &w1, &c1)) continue;
+            g->how = OSK_SIDE_TALK, g->ref = who, g->world = c1 ? 0 : w1, g->cell = c1;
+            return 1;
+        }
+    }
     if (osk_quest_is_running(qs, 0xD1444u) && osk_quest_get_stage(qs, 0xD1444u) >= 10) return 0; /* (the end, in the hall) */
     if (strncmp(osk_quest_edid(qs, q), "CW", 2) || !osk_quest_is_running(qs, 0x29940u)) return 0;
     for (u32 i = 0; q == SP.tq && i < qs->nquest; i++) { /* the errand he has: the fort's battle comes once in each hold */

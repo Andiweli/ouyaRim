@@ -13781,6 +13781,7 @@ static u32 mq_scene_player_goal(OskQuestSys *qs, f32 *within) {
 }
 static int s_mq_puzzling; /* a puzzle in the way is being worked (the plan's puzzle block): no travel meanwhile */
 static f32 s_mq_nearer_t; /* since the run last came 300 units nearer the target, talked, or saw a scene of whom it talked to */
+static u32 s_bot_len_ref = ~0u; /* whom the shortest way so far was to; ~0: a new trip, measured afresh */
 static u32 s_mq_talked, s_mq_talked_sp; /* the last one it talked to, and where */
 const OskSideBrain *osk_side_brain;
 #include "app/side_bot.inc.h"
@@ -14375,7 +14376,7 @@ static void mq_frame(f32 dt) {
     if (routed) tried_door = go->door, memcpy(tried_at, at, 12);
     else if (door_failed && side_on() && ref_lock(go->door) > 100) { side_barred(go->door); return; }
     else if (door_failed) OSK_LOGW("mq: DOOR %08x on the way to %s could not be used: to the target itself", (unsigned)go->door, osk_quest_edid(qs, go->quest)), tried_door = 0;
-    MQ.travels++, MQ.travel_t = 20.f, MQ.best_t = 0.f, MQ.best = 1e30f, s_mq_nearer_t = 0.f; /* (carried on: a fresh start, MQ205 80
+    MQ.travels++, MQ.travel_t = 20.f, MQ.best_t = 0.f, MQ.best = 1e30f, s_mq_nearer_t = 0.f, s_bot_len_ref = ~0u; /* (carried on: a fresh start, MQ205 80
                                                                                               * was called stuck at Alftand's door) */
     OSK_LOGW("mq: TRAVEL to %s obj %u ref %08x (%.0f %.0f %.0f) world %08x cell %08x, %.0f away%s%s (travels %u)", osk_quest_edid(qs, go->quest),
              (unsigned)go->objective, (unsigned)go->alias_ref, (double)at[0], (double)at[1], (double)at[2], (unsigned)w, (unsigned)c, (double)d,
@@ -14934,14 +14935,14 @@ static void bot_frame(f32 dt) {
         if (np) memcpy(BOT.pts, pts, np * sizeof pts[0]), BOT.n = np; /* off the mesh: what was left of the last one */
         if (np && MQ.on) { /* the way over the mesh grew shorter: on the way, though not nearer as the crow flies (Alftand's
                             * halls wind away from the Elder Scroll and back; the stall timer called it stuck, MQ205 80) */
-            static u32 len_ref, len_cell;
+            static u32 len_cell;
             static f32 len_best, len_goal[3];
             f32 len = 0.f, at[3];
             memcpy(at, A.player.pos, 12);
             for (u32 k = 0; k < np; k++) len += hypotf(pts[k][0] - at[0], pts[k][1] - at[1]), memcpy(at, pts[k], 12);
             const u32 cell = DR.interior ? DR.interior_cell : 0;
-            if (BOT.t.alias_ref != len_ref || cell != len_cell || hypotf(BOT.t.pos[0] - len_goal[0], BOT.t.pos[1] - len_goal[1]) > 200.f)
-                len_ref = BOT.t.alias_ref, len_cell = cell, len_best = len, memcpy(len_goal, BOT.t.pos, 12); /* (per goal: the next room's door) */
+            if (BOT.t.alias_ref != s_bot_len_ref || cell != len_cell || hypotf(BOT.t.pos[0] - len_goal[0], BOT.t.pos[1] - len_goal[1]) > 200.f)
+                s_bot_len_ref = BOT.t.alias_ref, len_cell = cell, len_best = len, memcpy(len_goal, BOT.t.pos, 12); /* (per goal: the next room's door) */
             else if (len < len_best - 300.f) len_best = len, s_mq_nearer_t = 0.f;
         }
         if (again) { /* no way to the target over the mesh (Ustengrav's gates shut behind him): the run carries him sooner */

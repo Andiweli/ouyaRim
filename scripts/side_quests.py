@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Every side quest played by the test player in the real game code (osk-sim), nothing started or forced for him.
 
+  scripts/side_quests.py --all                the whole set again from the beginning: every line, then every other quest (the old
+                                              results and saves are put aside in ~/.opensk/side/before-<time>)
   scripts/side_quests.py                      what has no result yet, two at a time
   scripts/side_quests.py --only companions,DA05   some lines or quests, again
   scripts/side_quests.py --stuck              again those that did not finish
@@ -24,10 +26,10 @@ LINES = {  # quests that follow each other (the rest are played one by one)
     # his errands in one hold, for a Jarl makes a friend of five people there his Thane (one he cannot do is passed over)
     "hold_reach": ("", "FreeformMarkarthD FreeformMarkarthJ FreeformMarkarthL FreeformMarkarthN FreeformMarkarthO FreeformKolskeggrA FreeformKarthwastenA Favor151 "
                    "FreeformMarkarthM Favor157 FreeformMarkarthE Favor250"),
-    "hold_rift": ("", "FreeformRiften01 FreeformRiften02 FreeformRiften03 FreeformRiften04 FreeformRiften05 FreeformRiften06 FreeformRiften07 FreeformRiften08 "
+    "hold_rift": ("", "FreeformRiften01 FreeformRiften02 FreeformRiften03 FreeformRiften04 t02 FreeformRiften05 FreeformRiften06 FreeformRiften07 FreeformRiften08 "
                   "FreeformRiften10 FreeformRiften11 FreeformRiften12 FreeformRiften13 FreeformRiften14 FreeformRiften15 FreeformRiften16 FreeformRiften17 "
                   "FreeformRiften18 FreeformRiften19 FreeformRiften20 FreeformRiften21 FreeformRiften22 FreeformRiften09 FreeformHeartwoodMill FreeformIvarstead02 FreeformRiftenThane"),
-    "hold_haafingar": ("", "SolitudeFreeform01 SolitudeFreeform02 SolitudeFreeform03 SolitudeFreeform04 SolitudeFreeform06 SolitudeFreeform07 FreeformDragonBridge01 Favor104 Favor109 Favor252"),
+    "hold_haafingar": ("", "SolitudeFreeform04 SolitudeFreeform01 SolitudeFreeform02 SolitudeFreeform03 SolitudeFreeform06 SolitudeFreeform07 FreeformDragonBridge01 Favor104 Favor109 Favor252"),
     "hold_whiterun": ("", "FreeformWhiterunQuest01 FreeformWhiterunQuest02 FreeformWhiterunQuest03 FreeformWhiterunQuest04 FreeformWhiterunQuest05 FreeformRiverwood01 RoriksteadFreeform Favor253"),
     "hold_eastmarch": ("", "FreeformWindhelmA FreeformSalviusFarmA Favor019 Favor013 Favor204 FreeformShipsWindhelm FreeformKynesgroveA Favor254"),
     "hold_hjaalmarch": ("", "FreeformMorthalB FreeformStonehillsA MS14 Favor001 Favor255"),
@@ -70,6 +72,12 @@ def start_of(q):
             return f"{SIDE}/saves/{save}.sav"
     return START
 
+
+# Not to be had in the original either: what in its data says so. They count neither as played nor as missing.
+CUT = {  # (what the game itself can tell, that nothing starts a quest, the test player says: "side: CUT")
+    "CR03": "nothing starts it: no node of the story manager, no script, no dialogue",
+    "FreeformFalkreathQuest01": "the dialogue that starts it asks for IsInFriendStatewithPlayer >= 75, which never comes about",
+}
 
 NO_END = set()  # quests that no stage completes: they just stop
 
@@ -150,6 +158,7 @@ def main():
     a.add_argument("--stuck", action="store_true")
     a.add_argument("--single", action="store_true", help="none of the lines")
     a.add_argument("--table", action="store_true")
+    a.add_argument("--all", action="store_true", help="everything again from the beginning")
     a.add_argument("--fresh", action="store_true", help="a line from its beginning, not from the save of the quest it stopped in")
     a.add_argument("--from", dest="start", default="", help="a line on from this quest (its save), whatever the results say")
     a.add_argument("--jobs", type=int, default=2)
@@ -160,6 +169,15 @@ def main():
     for d in ("logs", "saves"):
         os.makedirs(f"{SIDE}/{d}", exist_ok=True)
     rf = f"{SIDE}/results.json"
+    if o.all:
+        old = f"{SIDE}/before-{time.strftime('%Y%m%d-%H%M%S')}"
+        os.makedirs(old)
+        for n in ("results.json", "saves", "logs"):
+            if os.path.exists(f"{SIDE}/{n}"):
+                os.replace(f"{SIDE}/{n}", f"{old}/{n}")
+        for d in ("logs", "saves"):
+            os.makedirs(f"{SIDE}/{d}")
+        o.fresh, o.tries = True, max(o.tries, 2)
     res = json.load(open(rf)) if os.path.exists(rf) else {}
     allq = quests()
     if not o.table:
@@ -267,32 +285,44 @@ def run_all(o, todo, res, rf):
     os.remove(sim)
 
 
+def verdict(q, res):
+    """(played to the end, stage, why not) of a quest for the table"""
+    r = res.get(q)
+    if not r:
+        return "no", "", "not played yet"
+    at = str(r["stages"][-1]) if r["stages"] else ""
+    if r["state"] == "finished":
+        return ("helped", at, r["byhand"][0]) if r["byhand"] else ("yes", at, "")
+    if q in CUT or r["state"] == "cut":
+        return "cut", at, CUT.get(q) or r["why"]
+    why = {"not begun": "did not begin", "ended": "", "stuck": ""}.get(r["state"], r["state"])
+    why = ": ".join(x for x in (why, r["why"]) if x) + ("; open objective: " + "; ".join(r["open"][:2]) if r["open"] else "")
+    return "no", at, why
+
+
 def table(res, allq):
     g = collections.OrderedDict()
     for q, group in allq:
         g.setdefault(group, []).append(q)
-    n = collections.Counter(res.get(q, {}).get("state", "not played") for q, _ in allq)
-    helped = sum(bool(res.get(q, {}).get("byhand")) for q, _ in allq if res.get(q, {}).get("state") == "finished")
+    v = {q: verdict(q, res) for q, _ in allq}
+    n = collections.Counter(x[0] for x in v.values())
     out = ["# Side quests in the test player", "",
-           "Written by `scripts/side_quests.py` (osk-sim, the whole game code on the computer). Nothing is ever started or forced for the player.",
-           "*finished*: from its own start to its end. *finished, helped*: the same, but he could not do one thing himself (press a thing he never had",
-           "under the crosshair, get through to somebody, find the way on foot), so it was done for him; that is not counted as finished.", "",
-           f"**{n['finished'] - helped} of {len(allq)} finish by themselves**, {helped} with a hand, {n['stuck'] + n['ended']} stop on the way, {n['not begun']} do not begin, {n['not played']} not played yet.", ""]
+           "Written by `scripts/side_quests.py` (osk-sim, the whole game code on the computer); `scripts/side_quests.py --all` plays the whole set again.",
+           "Every quest with a journal entry outside the main quest has its row. No stage is ever set and no quest started for the player.", "",
+           "- **yes**: played from its own start to its end, all by himself.",
+           "- **helped**: from its own start to its end, but there was something he could not do himself (get a thing under the crosshair, find the way",
+           "  on foot), so that one thing was done for him. The reason names it. Not counted as played.",
+           "- **no**: the stage it came to, and why it stops there.",
+           "- **cut**: cannot be had in the original game either; the reason says what in its data shows it.", "",
+           "What a quest wants him to fetch and the shops sell or the fields grow (\"bring me 10 fire salts\") is put into his pack when he is asked for",
+           "it, for he does not trade. What is to be made is really made at the forge, the workbench, the tanning rack or the table.", "",
+           f"**{n['yes']} of {len(allq) - n['cut']} are played to the end**, {n['helped']} more with a hand, {n['no']} are not; {n['cut']} are cut.", ""]
     for group, qs in g.items():
-        ok = [q for q in qs if res.get(q, {}).get("state") == "finished" and not res[q]["byhand"]]
-        out += [f"## {group}: {len(ok)} of {len(qs)}", "", "| quest | state | stages | reason |", "|---|---|---|---|"]
-        for q in qs:
-            r = res.get(q)
-            if not r:
-                out.append(f"| {q} | not played | | |")
-                continue
-            st = r["state"] + (", helped" if r["byhand"] and r["state"] == "finished" else "")
-            why = r["byhand"][0] if st.endswith("helped") else "" if r["state"] == "finished" else r["why"] + ("; open: " + "; ".join(x.split(" ")[0] for x in r["open"][:3]) if r["open"] else "")
-            out.append(f"| {q} | {st} | {' '.join(map(str, r['stages']))} | {why.replace('|', '/')} |")
-        out.append("")
+        out += [f"## {group}: {sum(v[q][0] == 'yes' for q in qs)} of {sum(v[q][0] != 'cut' for q in qs)}", "", "| quest | played to the end | stage | reason |", "|---|---|---|---|"]
+        out += [f"| {q} | {v[q][0]} | {v[q][1]} | {v[q][2].replace('|', '/')} |" for q in qs] + [""]
     os.makedirs(f"{ROOT}/docs/parity", exist_ok=True)
     open(f"{ROOT}/docs/parity/SIDE_QUESTS.md", "w").write("\n".join(out))
-    print(out[7])
+    print(next(x for x in out if "are played to the end" in x))
 
 
 if __name__ == "__main__":

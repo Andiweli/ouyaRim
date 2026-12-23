@@ -738,6 +738,10 @@ static void test_hostility(Env &e) {
         CHECK(!osk_quest_brawls(qs, foe));                             // (the quest does not run)
         qs->qstate[qi].flags |= QS_RUNNING;
         CHECK(osk_quest_brawls(qs, foe) && !osk_quest_brawls(qs, ref) && !osk_quest_brawls(qs, OSK_PLAYER_REF));
+        *osk_q_kv(qs, KV_FACTION, foe, FACT_BRAWL, 1) = 999u;           // a script takes him out of what the alias gave him (RemoveFromFaction) ...
+        CHECK(!osk_quest_brawls(qs, foe) && osk_q_faction_rank(qs, foe, FACT_BRAWL) < 0);
+        osk_q_alias_joins(qs, slot, foe);                              // ... until he fills it anew
+        CHECK(osk_quest_brawls(qs, foe));
         osk_quest_actor_combat_state(qs, foe, OSK_PLAYER_REF, 1);
         CHECK(osk_quest_actors_hostile(qs, ref, NPC_WOLF, foe, NPC_DEER) == 0); // it was 1: a carriage driver helped to kill Hofgrir
         qs->nqafc = was_n, qs->alias_gen++;
@@ -3768,6 +3772,28 @@ static void test_issue18_dragon_flight() {
     osk_script_vm_destroy(vm);
 }
 
+// The story manager's nodes: those that name one and the same place (parent, previous sibling) are all children, and one whose
+// previous sibling hangs under another parent comes last. One of them was kept and the rest lost: 40 dungeon quests.
+static void test_story_index(Env &e) {
+    const u32 ROOT = 0x7001, A = 0x7002, B = 0x7003, C = 0x7004, D = 0x7005, OTHER = 0x7006, X = 0x7007;
+    auto node = [](u32 parent, u32 prev) { OskRecSmnd r{}; r.parent = parent, r.prev = prev; return r; };
+    std::vector<u8> t = oskr_table<OskRecSmnd>(OSK_FOURCC('S', 'M', 'N', 'D'), {{ROOT, node(0, 0)}, {A, node(ROOT, 0)}, {B, node(ROOT, 0)}, {C, node(ROOT, A)},
+        {D, node(ROOT, X)}, {OTHER, node(0, 0)}, {X, node(OTHER, 0)}});
+    OskQuestSys *qs = e.qs;
+    const void *old = qs->t.smnd;
+    s16 *first = qs->sm_first, *next = qs->sm_next;
+    const auto start = qs->sm_quest_start;
+    qs->t.smnd = t.data();
+    std::vector<s16> mem(osk_q_story_index_size(&qs->t) / sizeof(s16) + 8);
+    osk_q_story_index(qs, mem.data());
+    u32 seen = 0, n = 0;
+    s16 last = -1;
+    for (s16 k = qs->sm_first[0]; k >= 0 && n < 16; k = qs->sm_next[k]) seen |= 1u << k, last = k, n++;
+    CHECK(n == 4 && seen == (1u << 1 | 1u << 2 | 1u << 3 | 1u << 4) && last == 4); // A, C, B, and D without a true place at the end
+    CHECK(qs->sm_first[5] == 6 && qs->sm_next[6] < 0);
+    qs->t.smnd = old, qs->sm_first = first, qs->sm_next = next, qs->sm_quest_start = start;
+}
+
 int main() {
     Env e;
     if (!setup(e)) { std::printf("setup failed\n"); return 1; }
@@ -3777,6 +3803,7 @@ int main() {
     test_q3(e);
     test_q5_doors(e);
     test_q5_templates(e);
+    test_story_index(e);
     test_levelled_hostility(e);
     test_levels(e);
     test_template_names(e);

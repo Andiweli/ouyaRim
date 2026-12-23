@@ -722,6 +722,12 @@ static u32 bot_targets(OskQuestSys *qs, u32 quest, OskQuestTarget *out, u32 cap)
     n = m;
     return n;
 }
+/* An objective he sees points at `ref`. */
+static int bot_is_target(OskQuestSys *qs, u32 quest, u32 ref) {
+    OskQuestTarget tg[8];
+    for (u32 i = 0, n = bot_targets(qs, quest, tg, 8); i < n; i++) if (tg[i].alias_ref == ref) return 1;
+    return 0;
+}
 static void bot_progress(void) { g_bot.idle_t = 0; g_bot.trig = 0; g_bot.trig_t = 0; g_bot.via = 0; g_bot.via_t = 0; }
 
 static void bot_moved(void *user, const f32 pos[3], f32 rot_z, u32 world, u32 cell) {
@@ -2453,6 +2459,8 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
             else if (set[j]->form_kind == OSK_SCR_BK_REFR || set[j]->form_kind == OSK_SCR_BK_ACHR) ref = set[j]->form;
             else if ((set[j]->form_kind == OSK_SCR_BK_OTHER || set[j]->form_kind == OSK_SCR_BK_ACTI) && how <= 2) ref = bot_nearest_of(qs, set[j]->form); /* T-QUEST8: the script is on the base form (TG04's way out of the warehouse) */
             else if (set[j]->form_kind == OSK_SCR_BK_NPC_ && how == 5) ref = bot_nearest_of(qs, set[j]->form); /* OnDeath on the base (Grelod, DB01) */
+            /* one of his own whose death the quest merely counts as well (the prisoners he is to free, CWMission04) is no way on */
+            if (how == 5 && ref && osk_quest_actor_friend(qs, ref) && !osk_quest_actor_hostile(qs, ref) && !bot_is_target(qs, q, ref)) continue;
             if (getenv("OSK_STALL_DEBUG"))
                 OSK_LOGI("STALL pick %s %d: %s ref %08x disabled %d act_ref %08x", osk_quest_edid(qs, q), (int)stage, cause, (unsigned)ref,
                          ref ? osk_quest_ref_disabled(qs, ref) : 0, (unsigned)g_bot.act_ref);
