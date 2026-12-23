@@ -176,7 +176,7 @@ def parse(log, line):
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument("--sim", default=f"{ROOT}/build/host/engine/app/osk-sim")
-    a.add_argument("--data", default=os.environ.get("OSK_PLAY_DATA") or os.path.expanduser("~/OpenSK-Vita-data-v15"))
+    a.add_argument("--data", default=os.environ.get("OSK_PLAY_DATA") or os.path.expanduser("~/OpenSK-Vita-data-v18"))
     a.add_argument("--only", default="")
     a.add_argument("--stuck", action="store_true")
     a.add_argument("--single", action="store_true", help="none of the lines")
