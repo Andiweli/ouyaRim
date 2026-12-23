@@ -53,7 +53,8 @@ static SpBook sp_book(OskQuestSys *qs, u32 q) {
 /* over: completed, or it ran and stopped (many have no stage that completes them) */
 static int sp_over(OskQuestSys *qs, u32 q) {
     if (osk_quest_is_completed(qs, q)) return 1;
-    if (!osk_quest_is_running(qs, q)) return osk_q_quest_ran(qs, q);
+    if (!osk_quest_is_running(qs, q)) /* (offered, never taken, and gone when he left the place: a favour. It comes again) */
+        return osk_q_quest_ran(qs, q) && ((qs->qrows[osk_q_index(qs, q)].flags & OSK_QUST_F_RUN_ONCE) || sp_book(qs, q).shown);
     if (osk_quest_get_stage(qs, q) <= 0) return 0;
     if (q == 0xD1444u) return osk_quest_get_stage(qs, q) >= 400; /* (the end of the war has no objectives of its own: the speech) */
     const SpBook k = sp_book(qs, q);
@@ -151,7 +152,7 @@ static u32 sp_quest(OskQuestSys *qs, const u32 *line, u32 n) {
         if (SP.tq && tq != SP.tq && !sp_left(SP.tq) && (now - since < 4.f || (now - talk < 4.f && now - since < 90.f))) return SP.wq;
     }
     const s32 st = tq ? osk_quest_get_stage(qs, tq) : -1;
-    if (!tq && SP.tq) sp_log_over(qs, line[n - 1]); /* (the run ends here) */
+    for (u32 i = 0; !tq && SP.tq && i < n; i++) if (n == 1 || !sp_left(line[i])) sp_log_over(qs, line[i]); /* (the run ends here) */
     if (tq != SP.tq || st != SP.st) SP.tq = SP.wq = tq, SP.st = st, SP.wst = st, g_ndep_skip = 0, sp_new_stage();
     const s32 wst = SP.wq ? osk_quest_get_stage(qs, SP.wq) : -1;
     /* (a job that is done begins anew at once with another place: its stage goes back) */
@@ -719,6 +720,24 @@ static int sp_war(OskQuestSys *qs, u32 q, OskSideGoal *g) {
     OSK_LOGI("side: the war: no objective points anywhere (%u)", (unsigned)k);
     return 0;
 }
+/* An open objective names the hour ("Find Helgi after dark", "Meet Falion at dawn"): he waits for it */
+static int sp_hour(OskQuestSys *qs, u32 q, OskSideGoal *g) {
+    const OskRecQust *r = &qs->qrows[osk_q_index(qs, q)];
+    const OskRecQuestObjective *o = (const OskRecQuestObjective *)osk_q_list(qs->t.qust, r->objectives, 8);
+    const f32 now = osk_quest_global(qs, 0x38u);
+    for (u32 k = 0; o && k < r->objectives.count && osk_quest_is_running(qs, q); k++) {
+        char say[128] = "";
+        const int st = osk_quest_objective_state(qs, q, o[k].index);
+        if (st <= 0 || !(st & OSK_QOBJ_DISPLAYED) || (st & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED))) continue;
+        osk_quest_objective_text(qs, q, o[k].index, say, sizeof say);
+        const int dawn = strstr(say, "at dawn") != NULL, night = strstr(say, "after dark") || strstr(say, "after dusk") || strstr(say, "at night");
+        if ((!dawn && !night) || (dawn ? now >= 4.5f && now < 6.5f : now >= 20.9f || now < 4.f)) continue;
+        g->how = OSK_SIDE_WAIT, g->hours = fmodf((dawn ? 5.f : 21.f) - now + 24.f, 24.f);
+        OSK_LOGI("side: \"%s\": %.1f h", say, (double)g->hours);
+        return 1;
+    }
+    return 0;
+}
 static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cell, OskSideGoal *g) {
     sp_vars(qs);
     if (getenv("OSK_SIDE_DEBUG") && osk_q_index(qs, q) >= 0) { /* whom and what its aliases hold */
@@ -735,7 +754,7 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
     const s32 st = osk_quest_get_stage(qs, q);
     g_want_stage = SP.wq != SP.tq && osk_quest_is_running(qs, q) ? SP.want : 0;
     replay_dialogue_targets(qs, q, st, 1);
-    if (sp_key(qs, g) || sp_gate(qs, g) || side_puzzle(qs, q, st, g) || sp_job_draw(qs, q, g) || sp_war(qs, q, g)) return;
+    if (sp_hour(qs, q, g) || sp_key(qs, g) || sp_gate(qs, g) || side_puzzle(qs, q, st, g) || sp_job_draw(qs, q, g) || sp_war(qs, q, g)) return;
     const u32 foe = sp_kill(qs, q);
     if (foe) {
         u32 w = 0, c = 0;
@@ -934,6 +953,11 @@ static u32 sp_progress(OskQuestSys *qs, u32 q) {
     u32 h = 2166136261u;
     for (u32 i = 0; i < r->stages.count; i++) h = (h ^ (qs->stage_done[(r->stages.first + i) >> 3] >> ((r->stages.first + i) & 7) & 1)) * 16777619u;
     for (u32 i = 0; i < r->objectives.count; i++) h = (h ^ qs->obj_state[r->objectives.first + i]) * 16777619u;
+    if (r->flags & OSK_QUST_F_ALLOW_REPEATED_STAGES) { /* (one of many people said his line: the pamphlets of Riften) */
+        const OskStageSetter *set[64];
+        const u32 n = osk_setters_find(q, osk_quest_get_stage(qs, q), set, 64);
+        for (u32 i = 0; i < n; i++) h = (h ^ (u32)(set[i]->form_kind == OSK_SCR_BK_INFO && osk_quest_info_said(qs, set[i]->form))) * 16777619u;
+    }
     if (of == q && was != h) sp_new_stage(); /* (what he tried in vain may work now) */
     of = q;
     return was = h;

@@ -122,7 +122,8 @@ static u8 g_pickn[PICKS]; /* times each picked topic was chosen (a topic on the 
  * the quest (setter index, set before each talk); g_tspk = the actors those INFOs are for (ANAM speaker or a GetIsID
  * condition). A player choice leads to a target when its topic is one or a line of it offers one (TCLT), depth <= 4:
  * the player follows the conversation tree towards the line that moves the quest on. */
-static u32 g_tgt[32], g_ntgt, g_tspk[8], g_ntspk;
+#define SPK_MAX 32
+static u32 g_tgt[32], g_ntgt, g_tspk[SPK_MAX], g_ntspk;
 /* T-QUEST8: g_tgt2 = the same for the stages after that (the story may have gone another way: Cicero reported to the guard,
  * DB01Misc 40, not his wheel mended, 30) */
 static u32 g_tgt2[64], g_ntgt2;
@@ -257,7 +258,7 @@ static int replay_choice(OskQuestSys *qs, u32 quest, const OskDialogueView *v) {
 }
 static void tspk_add(u32 who) {
     for (u32 t = 0; t < g_ntspk; t++) if (g_tspk[t] == who) return;
-    if (g_ntspk < 8) g_tspk[g_ntspk++] = who;
+    if (g_ntspk < SPK_MAX) g_tspk[g_ntspk++] = who;
 }
 static void replay_find_speakers(OskQuestSys *qs, const OskRecInfo *in, u32 info);
 /* A line that comes only once something else was talked about (Svana's plan, once she has complained of her aunt: a variable of
@@ -281,7 +282,7 @@ static int replay_asked_first(OskQuestSys *qs, const OskRecInfo *in, u32 *lines,
     }
     return added != 0;
 }
-static void replay_dialogue_targets(OskQuestSys *qs, u32 q, s32 st, int have_setters) {
+static void replay_dialogue_targets_(OskQuestSys *qs, u32 q, s32 st, int have_setters, int again) {
     g_ntgt = g_ntgt2 = g_ntspk = 0;
     if (!have_setters) return;
     int qi = osk_q_index(qs, q);
@@ -291,7 +292,8 @@ static void replay_dialogue_targets(OskQuestSys *qs, u32 q, s32 st, int have_set
     const s32 nst = (s32)qs->qrows[qi].stages.count, end = osk_quest_is_running(qs, q) ? nst : nst - 1; /* (last: what ends it from outside) */
     for (s32 k = osk_quest_is_running(qs, q) ? 0 : -1; k <= end; k++) { /* the lowest undone stage with dialogue setters */
         if (g_want_stage > 0 && (k < 0 || k == nst || (s32)sg[k].index != g_want_stage)) continue;
-        if (g_want_stage <= 0 && k >= 0 && k < nst && (osk_quest_stage_done(qs, q, sg[k].index) ||
+        if (again && (k < 0 || k == nst || (s32)sg[k].index != st)) continue;
+        if (!again && g_want_stage <= 0 && k >= 0 && k < nst && (osk_quest_stage_done(qs, q, sg[k].index) ||
                        (sg[k].index <= (u32)(st > 0 ? st : 0) && !(st > 0 && stage_still_asked(qs, q, sg[k].index))))) continue;
         const OskStageSetter *set[64];
         u32 ns = osk_setters_find(q, k < 0 ? OSK_SETTER_START : k == nst ? OSK_SETTER_END : sg[k].index, set, 64);
@@ -300,7 +302,7 @@ static void replay_dialogue_targets(OskQuestSys *qs, u32 q, s32 st, int have_set
         for (u32 j = 0; j < ns; j++) if (set[j]->form_kind == OSK_SCR_BK_INFO) lines[nl++] = set[j]->form;
         for (u32 j = 0; j < nl; j++) {
             const OskRecInfo *in = (const OskRecInfo *)osk_rec_find(qs->t.info, lines[j]);
-            if (!in || (g_app_does && !later && replay_asked_first(qs, in, lines, &nl, 96))) continue;
+            if (!in || (again && (!(in->flags & OSK_INFO_F_SAY_ONCE) || osk_quest_info_said(qs, lines[j]))) || (g_app_does && !later && replay_asked_first(qs, in, lines, &nl, 96))) continue;
             int dup = 0;
             for (u32 t = 0; t < g_ntgt; t++) dup |= g_tgt[t] == in->topic;
             if (later) {
@@ -319,13 +321,13 @@ static void replay_dialogue_targets(OskQuestSys *qs, u32 q, s32 st, int have_set
                 }
             }
             if (!npc && !who) npc = in->speaker;
-            if (who && g_ntspk < 8) {
+            if (who && g_ntspk < SPK_MAX) {
                 int have = 0;
                 for (u32 t = 0; t < g_ntspk; t++) have |= g_tspk[t] == who;
                 if (!have) g_tspk[g_ntspk++] = who;
             }
             if (!npc && !who) { replay_find_speakers(qs, in, lines[j]); continue; }
-            if (!npc || g_ntspk >= 8) continue;
+            if (!npc || g_ntspk >= SPK_MAX) continue;
             /* a placed actor of that NPC (first in form order); T-QUEST8: or a talking activator (the Augur, a shrine) */
             const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.refl;
             const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
@@ -339,6 +341,17 @@ static void replay_dialogue_targets(OskQuestSys *qs, u32 q, s32 st, int have_set
             }
         }
     }
+}
+/* (a stage that may come again and is set by each of many people, FreeformRiften05's pamphlets for 20 of Riften: who is left,
+ * as long as nobody says what comes after it) */
+static void replay_dialogue_targets(OskQuestSys *qs, u32 q, s32 st, int have_setters) {
+    replay_dialogue_targets_(qs, q, st, have_setters, 0);
+    const int qi = osk_q_index(qs, q);
+    if (!g_app_does || !have_setters || st <= 0 || g_want_stage > 0 || qi < 0 || !(qs->qrows[qi].flags & OSK_QUST_F_ALLOW_REPEATED_STAGES) || !osk_quest_is_running(qs, q)) return;
+    for (u32 t = 0; t < g_ntgt; t++)
+        for (u32 i = 0; i < g_ntspk; i++) if (osk_dialogue_pick_info(g_tgt[t], g_tspk[i])) return;
+    replay_dialogue_targets_(qs, q, st, have_setters, 1);
+    if (!g_ntspk) replay_dialogue_targets_(qs, q, st, have_setters, 0);
 }
 
 static int g_bot_on, g_walk_all; /* --bot, --walk-speakers */
@@ -2799,6 +2812,7 @@ static u32 replay_starter(OskQuestSys *qs, u32 q, u32 *dep_stage) {
     }
     return 0;
 }
+static int quest_open_objective(const OskQuestSys *qs, u32 quest);
 static u32 replay_dependency(OskQuestSys *qs, u32 q, s32 st, u32 *dep_stage, u32 *for_stage) {
     int qi = osk_q_index(qs, q);
     if (qi < 0) return 0;
@@ -2827,6 +2841,17 @@ static u32 replay_dependency(OskQuestSys *qs, u32 q, s32 st, u32 *dep_stage, u32
         for (u32 i = 0; i < nstopped; i++)
             if ((dep = replay_starter(qs, stopped[i], dep_stage)) != 0 && dep != q) { *for_stage = sg[k].index; return dep; }
         /* only setters that cannot run any more, or later stages of q itself: look at the next stage */
+    }
+    /* a stage passed over that only another quest sets, with something still to do (FreeformRiftenThane: 20 asks for the house, buying it sets 15) */
+    for (u32 k = 0; g_app_does && quest_open_objective(qs, q) && k < qs->qrows[qi].stages.count; k++) {
+        if ((s32)sg[k].index >= st || (s32)sg[k].index < st - 10 || osk_quest_stage_done(qs, q, sg[k].index)) continue;
+        const OskStageSetter *set[32];
+        const u32 n = osk_setters_find(q, sg[k].index, set, 32);
+        for (u32 i = 0; i < n; i++) {
+            u32 ds = 0;
+            const u32 dep = set[i]->form_kind == OSK_SCR_BK_QUST && set[i]->form != q && !dep_skipped(set[i]->form) ? setter_quest(qs, q, set[i], &ds) : 0;
+            if (dep && dep != q) { *dep_stage = ds; *for_stage = sg[k].index; return dep; }
+        }
     }
     /* no stage of its own left: another quest completes what is open (MS13Intro: Lucan's claw is the Golden Claw's) */
     const OskStageSetter *set[32];

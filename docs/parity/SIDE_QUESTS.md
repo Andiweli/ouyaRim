@@ -12,7 +12,7 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**180 of 375 are played to the end**, 47 more with a hand, 148 are not; 10 are cut.
+**181 of 375 are played to the end**, 49 more with a hand, 145 are not; 10 are cut.
 
 ## Companions: 17 of 23
 
@@ -184,7 +184,7 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | DA13 | helped | 100 | set down behind the door 6876 units on: no way there on foot |
 | DA14 | yes | 200 |  |
 | DA15 | no | 100 | stage 100, running: 2400 s without a new stage, at (-3362 7597 1409) cell 00000000 world 00034240; open objective: 100 "Use the Wabbajack to escape from Pelagius's Mind" |
-| DA16 | helped | 200 | set down behind the door 12982 units on: no way there on foot |
+| DA16 | helped | 200 | set down behind the door 12993 units on: no way there on foot |
 | DA01Intro | yes | 100 |  |
 | DA03Start | yes | 200 |  |
 | DA07intro | yes | 200 |  |
@@ -195,7 +195,7 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | DA15Rumor | yes | 20 |  |
 | Da13Intro | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 
-## Holds and towns: 15 of 39
+## Holds and towns: 16 of 39
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -218,7 +218,7 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | MS06Start | helped | 250 | set down behind the door 7036 units on: no way there on foot |
 | T01 | yes | 200 |  |
 | T03 | no | 40 | stage 40, running: 2400 s without a new stage, at (20561 -7304 -3650) cell 00000000 world 0001a26f; open objective: 40 "Retrieve Eldergleam sap" |
-| t02 | no | 45 |  |
+| t02 | yes | 200 |  |
 | BardsCollegePoeticEdda | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | MS01 | helped | 95 | set down behind the door 400 units on: no way there on foot |
 | MS02 | yes | 250 |  |
@@ -235,7 +235,7 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | MS12 | yes | 100 |  |
 | MS12b | no |  | did not begin: stage 0, not running: no way on, at (1499 -5060 64) cell 0001678c world 0001691d |
 | MS13 | yes | 100 |  |
-| MS14 | no | 40 | stage 40, running: 2400 s without a new stage, at (-44568 62051 -12685) cell 00000000 world 0000003c; open objective: 40 "Find Helgi after dark" |
+| MS14 | no | 40 | stage 40, running: 2400 s without a new stage, at (-39043 63948 -13905) cell 00000000 world 0000003c; open objective: 40 "Find Helgi after dark" |
 | NN01 | no | 20 | stage 20, running: no way on, at (112095 -71703 11512) cell 00000000 world 0000003c; open objective: 10 "Collect Crimson Nirnroot in Blackreach  (0/30)" |
 | VC01 | no |  | did not begin: stage 0, running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 
@@ -282,11 +282,11 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | CW03 | yes | 255 |  |
 | CWCampaignObj | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | CWFortSiegeCapital | no |  | did not begin: stage 0, not running: no way on, at (112 2350 -80) cell 000165a3 world 0001a26f |
-| CWFortSiegeFort | yes | 9999 |  |
+| CWFortSiegeFort | yes | 300 |  |
 | CWMission03 | yes | 255 |  |
-| CWMission04 | yes | 255 |  |
+| CWMission04 | helped | 255 | 0005d57d (base 000fe52e, 140 away, -76 up) never under the crosshair |
 | CWMission07 | yes | 255 |  |
-| CWObj | no | 1 |  |
+| CWObj | yes | 255 |  |
 | CWResolution01 | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | CWResolution02 | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | CWSiegeAttackObj | cut |  | nothing in the game's data starts it |
@@ -305,29 +305,29 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | DarkwaterCrossingDerkeethusRescueQuest | no | 20 | stage 20, running: 2400 s without a new stage, at (103434 -47465 -2088) cell 00000000 world 0002c965; open objective: 20 "Get Derkeethus out of the cave." |
 | DialogueCidhnaMine | no | 30 |  |
 | DialogueSolitudeGuardIntro | no | 10 | stage 10, running: no way on, at (-69449 102777 -9167) cell 00000000 world 0000003c |
-| Favor001 | yes | 10 |  |
+| Favor001 | yes | 200 |  |
 | Favor013 | yes | 15 |  |
-| Favor018 | helped |  | set down 93604 units on: no way there on foot |
+| Favor018 | helped |  | set down 93598 units on: no way there on foot |
 | Favor019 | yes | 200 |  |
 | Favor104 | no | 200 | stopped at stage 200 without being completed |
 | Favor109 | no | 200 | stopped at stage 200 without being completed |
 | Favor110 | yes | 200 |  |
-| Favor151 | helped | 15 | set down behind the door 544 units on: no way there on foot |
+| Favor151 | helped | 15 | set down behind the door 996 units on: no way there on foot |
 | Favor153 | no | 200 | stopped at stage 200 without being completed |
 | Favor154 | yes | 200 |  |
 | Favor157 | yes | 15 |  |
 | Favor158 | no | 200 | stopped at stage 200 without being completed |
 | Favor204 | yes | 15 |  |
-| Favor205 | helped | 200 | set down 104008 units on: no way there on foot |
-| Favor250 | yes | 20 |  |
+| Favor205 | helped | 200 | set down 103967 units on: no way there on foot |
+| Favor250 | no | 20 | stopped at stage 200 without being completed |
 | Favor252 | no | 200 | stopped at stage 200 without being completed |
-| Favor253 | no |  | stage 0, not running: no way on, at (19230 -7509 -3604) cell 00000000 world 0000003c |
+| Favor253 | no |  | stage 0, not running: no way on, at (22267 -7507 -3529) cell 00000000 world 0001a26f |
 | Favor254 | no | 200 | stopped at stage 200 without being completed |
-| Favor255 | no | 200 | stopped at stage 200 without being completed |
+| Favor255 | no | 200 |  |
 | Favor256 | no | 200 | stopped at stage 200 without being completed |
 | Favor257 | no | 200 | stopped at stage 200 without being completed |
-| Favor258 | no | 10 | stage 10, running: no way on, at (-34508 -85756 -3462) cell 00000000 world 0000003c |
-| FavorJarlsMakeFriends | no |  | did not begin: stage 0, running: no way on, at (-364 -679 69) cell 000165a8 world 0001a26f |
+| Favor258 | yes | 20 |  |
+| FavorJarlsMakeFriends | yes |  |  |
 | FavorOrcsIntro | helped | 100 | set down 146204 units on: no way there on foot |
 | FreeformCaravansA | yes | 200 |  |
 | FreeformCidhnaMineA | no | 20 | stage 20, running: 2400 s without a new stage, at (-4889 -1642 -179) cell 00016203 world 00016d71; open objective: 20 "Get a bottle of Skooma for Grisvar" |
@@ -343,29 +343,29 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | FreeformIvarstead03 | no | 20 | stage 20, running: no way on, at (76499 -65540 10921) cell 00000000 world 0000003c; open objective: 10 "Gather 10 bear pelts for Temba Wide-Arms  (0/10)" |
 | FreeformIvarstead04 | helped | 200 | 00019e07 (base 000136c2, 59 away, -4 up) never under the crosshair |
 | FreeformKarthwastenA | yes | 100 |  |
-| FreeformKolskeggrA | yes | 100 |  |
+| FreeformKolskeggrA | no | 20 | stage 20, running: no way on, at (-153950 13631 -5525) cell 00000000 world 0000003c; open objective: 20 "Tell Pavo that Kolskeggr Mine is cleared" |
 | FreeformKynesgroveA | no |  | did not begin |
 | FreeformMarkarthD | yes | 200 |  |
 | FreeformMarkarthE | yes | 20 |  |
 | FreeformMarkarthJ | yes | 20 |  |
 | FreeformMarkarthL | yes | 20 |  |
-| FreeformMarkarthM | no |  | did not begin: stage 0, not running: no way on, at (-1426 4445 7090) cell 00016df2 world 00016d71 |
+| FreeformMarkarthM | yes | 20 |  |
 | FreeformMarkarthN | yes | 20 |  |
 | FreeformMarkarthO | helped | 20 | set down behind the door 1389 units on: no way there on foot |
 | FreeformMerryfairFarm | yes | 200 |  |
-| FreeformMorthalB | helped | 20 | 000173c6 (base 00029cb0, 0 away, -20 up) never under the crosshair |
+| FreeformMorthalB | no |  | did not begin: stage 0, running: no way on, at (-128 257 20) cell 000138cc world 0000003c |
 | FreeformOldHroldanB | helped | 100 | 00076103 (base 00022f54, 50 away, -9 up) never under the crosshair |
 | FreeformRiften01 | yes | 200 |  |
-| FreeformRiften02 | no | 10 | stage 10, running: 2400 s without a new stage, at (170864 -99761 10693) cell 00000000 world 0000003c |
+| FreeformRiften02 | no | 10 | stage 10, running: 2400 s without a new stage, at (170869 -99764 10744) cell 00000000 world 0000003c |
 | FreeformRiften03 | yes | 200 |  |
 | FreeformRiften04 | yes | 200 |  |
-| FreeformRiften05 | no |  | did not begin: stage 0, not running: no way on, at (1353 -888 274) cell 000240b7 world 0000003c |
-| FreeformRiften06 | yes | 200 |  |
+| FreeformRiften05 | no | 25 | stage 25, running: no way on, at (170098 -96054 10883) cell 00000000 world 0000003c; open objective: 10 "Distribute the Warmth of Mara within Riften (1/20)" |
+| FreeformRiften06 | helped | 200 | set down 196434 units on: no way there on foot |
 | FreeformRiften07 | yes | 200 |  |
 | FreeformRiften08 | yes | 200 |  |
 | FreeformRiften09 | helped | 200 | set down behind the door 1073 units on: no way there on foot |
 | FreeformRiften10 | yes | 200 |  |
-| FreeformRiften11 | helped | 200 | set down 196024 units on: no way there on foot |
+| FreeformRiften11 | helped | 200 | set down 197057 units on: no way there on foot |
 | FreeformRiften12 | yes | 200 |  |
 | FreeformRiften13 | yes | 200 |  |
 | FreeformRiften14 | yes | 200 |  |
@@ -374,15 +374,15 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | FreeformRiften17 | yes | 200 |  |
 | FreeformRiften18 | yes | 200 |  |
 | FreeformRiften19 | yes | 200 |  |
-| FreeformRiften20 | helped | 200 | set down 197168 units on: no way there on foot |
-| FreeformRiften21 | helped | 200 | set down behind the door 9969 units on: no way there on foot |
+| FreeformRiften20 | helped | 200 | set down behind the door 212 units on: no way there on foot |
+| FreeformRiften21 | helped | 200 | set down behind the door 9858 units on: no way there on foot |
 | FreeformRiften22 | yes | 200 |  |
-| FreeformRiftenThane | no | 20 |  |
+| FreeformRiftenThane | no | 20 | stage 20, running: no way on, at (-1328 623 64) cell 00016bd2 world 00016bb4; open objective: 20 "Purchase Honeyside from Riften's Steward" |
 | FreeformRiverwood01 | yes | 320 |  |
 | FreeformSalviusFarmA | yes | 20 |  |
 | FreeformSarethiFarm | helped | 200 | 00019e11 (base 00019bfe, 58 away, -0 up) never under the crosshair |
 | FreeformShipsDawnstar | yes | 200 |  |
-| FreeformShipsWindhelm | helped | 200 | set down behind the door 946 units on: no way there on foot |
+| FreeformShipsWindhelm | yes | 200 |  |
 | FreeformShorsStone01 | yes | 200 |  |
 | FreeformShorsStone02 | yes | 200 |  |
 | FreeformSkyHavenTempleB | no |  | did not begin: stage 0, not running: no way on, at (131526 -1632 3216) cell 00000000 world 00035699 |
@@ -397,16 +397,16 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | FreeformWhiterunQuest04 | yes | 200 |  |
 | FreeformWhiterunQuest05 | yes | 255 |  |
 | FreeformWindhelmA | yes | 200 |  |
-| FreeformWinterholdA | no | 20 | stage 20, running: 2400 s without a new stage, at (7340 -3319 -286) cell 000151f5 world 0000003c |
+| FreeformWinterholdA | no | 20 | stage 20, running: 2400 s without a new stage, at (3604 -2959 -245) cell 000151f5 world 0000003c |
 | HousePurchase | yes | 10 |  |
 | JailQuest | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | RelationshipMarriage | no | 15 | stage 15, running: 2400 s without a new stage, at (503 -992 717) cell 00016a08 world 00037edf |
 | RelationshipMarriageFIN | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | RoriksteadFreeform | yes | 30 |  |
-| SolitudeFreeform01 | yes | 200 |  |
-| SolitudeFreeform02 | yes | 200 |  |
+| SolitudeFreeform01 | helped | 200 | set down 123779 units on: no way there on foot |
+| SolitudeFreeform02 | helped | 200 | set down behind the door 216 units on: no way there on foot |
 | SolitudeFreeform03 | yes | 200 |  |
-| SolitudeFreeform04 | no |  | did not begin: stage 0, running: no way on, at (-64576 105547 -8383) cell 00000000 world 00037edf |
+| SolitudeFreeform04 | yes | 200 |  |
 | SolitudeFreeform06 | yes | 200 |  |
 | SolitudeFreeform07 | no |  | did not begin |
 | TutorialAlchemy | yes | 20 |  |
