@@ -34,6 +34,7 @@ typedef struct OskDialogueConfig {
     f32 voice_pad_seconds; /* pause after a voiced response (default 0.3) */
     /* where a reference is (actors move; quest ref state is the fallback). Optional. */
     int (*actor_position)(void *user, u32 ref, f32 pos[3]);
+    int (*actor_head)(void *user, u32 ref, f32 pos[3]); /* a loaded actor's head: its voice comes from there; 0 not loaded */
     /* H3: NPC_ whose traits (voice type) the actor uses, e.g. osk_actors_traits_npc (levelled actors and LVLN traits
      * templates are resolved there). Optional; 0 or unset = the quest system's REFL base / NPC_ template walk. */
     u32 (*actor_traits_npc)(void *user, u32 ref);

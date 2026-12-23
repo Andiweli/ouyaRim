@@ -903,6 +903,8 @@ int osk_actors_node_xform(u32 ref_id, u32 node, f32 out[12]);
 u32 osk_actors_limb_at(u32 ref_id, f32 at[3], const f32 dir[3]);
 /* Convenience: feet position (+ heading, may be NULL) of a loaded or scheduled actor. Returns 0 if unknown. */
 int osk_actors_position(u32 ref_id, f32 pos[3], f32 *heading);
+/* Where a loaded actor's head is (its mouth, for a voice): on a cart that is its seat, not the cart's origin. */
+int osk_actors_head(u32 ref_id, f32 pos[3]);
 /* 1 when the ref was killed (osk_actors_command DIE), loaded or not. */
 int osk_actors_is_dead(u32 ref_id);
 /* The dead that scripts had made (ids FFxxxxxx) and that lie within range of pos, as far as it is remembered who is dead and where. */

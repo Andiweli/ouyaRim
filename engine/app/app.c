@@ -8506,6 +8506,10 @@ static int dialogue_actor_pos(void *user, u32 ref, f32 pos[3]) {
     (void)user;
     return osk_actors_position(ref, pos, NULL); /* A1: loaded or scheduled */
 }
+static int dialogue_actor_head(void *user, u32 ref, f32 pos[3]) {
+    (void)user;
+    return osk_actors_head(ref, pos);
+}
 static int app_ref_state(void *user, u32 form) { /* W2 + Q3: script enable state (-1 default, 0 enabled, 1 disabled) */
     (void)user;
     if (osk_witems_is_gone(form)) return 1; /* I1: picked-up items stay gone (a picked plant stands) */
@@ -12294,6 +12298,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         OskDialogueConfig dc;
         osk_dialogue_default_config(&dc);
         dc.actor_position = dialogue_actor_pos;
+        dc.actor_head = dialogue_actor_head;
         dc.actor_traits_npc = dialogue_traits_npc;
         dc.crime_gold = app_law_crime_gold;
         if (osk_dialogue_init(osk_quest_app_sys(), &dc) != OSK_OK) OSK_LOGW("app: dialogue disabled");
