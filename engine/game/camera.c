@@ -295,9 +295,29 @@ void osk_camera_free_move(OskCamera *c, const OskInput *in, f32 dt) {
     c->pos[2] += z * step;
 }
 
+void osk_camera_set_head(OskCamera *c, const f32 rot[9], const f32 off[3]) {
+    memset(c->head_look, 0, sizeof c->head_look), memset(c->head_pos, 0, sizeof c->head_pos);
+    if (!rot || !off || c->mode != OSK_CAMERA_FIRST) return;
+    OskCamera base = *c, turned = *c;
+    f32 f[3], r[3], u[3], nf[3], nr[3], r0[3], u0[3];
+    base.roll = 0.f;
+    osk_camera_basis(&base, f, r, u);
+    for (int k = 0; k < 3; k++) {
+        nr[k] = r[k] * rot[0] + f[k] * rot[3] + u[k] * rot[6];
+        nf[k] = r[k] * rot[1] + f[k] * rot[4] + u[k] * rot[7];
+        c->head_pos[k] = r[k] * off[0] + f[k] * off[1] + u[k] * off[2];
+    }
+    turned.yaw = atan2f(nf[0], nf[1]), turned.pitch = asinf(gm_clampf(nf[2], -1.f, 1.f)), turned.roll = 0.f;
+    osk_camera_basis(&turned, NULL, r0, u0);
+    c->head_look[0] = turned.pitch - c->pitch;
+    c->head_look[1] = remainderf(turned.yaw - c->yaw, 6.28318531f);
+    c->head_look[2] = atan2f(-gm_dot(nr, u0), gm_dot(nr, r0));
+}
+
 void osk_camera_frame_view(const OskCamera *c, OskFrameView *v) {
     const OskGameSettings *s = c->settings;
-    f32 f[3], r[3], u[3];
+    f32 f[3], r[3], u[3], pos[3];
+    gm_copy(pos, c->pos);
     if (c->mode == OSK_CAMERA_FREE) {
         osk_camera_basis(c, f, r, u);
     } else {
@@ -305,13 +325,17 @@ void osk_camera_frame_view(const OskCamera *c, OskFrameView *v) {
         shaken.yaw += c->shake.yaw;
         shaken.pitch += c->shake.pitch;
         shaken.roll += c->shake.roll;
+        if (c->mode == OSK_CAMERA_FIRST) {
+            shaken.pitch += c->head_look[0], shaken.yaw += c->head_look[1], shaken.roll += c->head_look[2];
+            for (int k = 0; k < 3; k++) pos[k] += c->head_pos[k];
+        }
         osk_camera_basis(&shaken, f, r, u);
     }
 
     const f32 view[16] = {
-        r[0],  r[1],  r[2],  -gm_dot(r, c->pos),
-        u[0],  u[1],  u[2],  -gm_dot(u, c->pos),
-        -f[0], -f[1], -f[2], gm_dot(f, c->pos),
+        r[0],  r[1],  r[2],  -gm_dot(r, pos),
+        u[0],  u[1],  u[2],  -gm_dot(u, pos),
+        -f[0], -f[1], -f[2], gm_dot(f, pos),
         0,     0,     0,     1,
     };
     /* the FOV setting is horizontal at 4:3; wider screens keep the vertical FOV (Hor+).
@@ -338,7 +362,7 @@ void osk_camera_frame_view(const OskCamera *c, OskFrameView *v) {
     memcpy(v->view, view, sizeof(view));
     memcpy(v->proj, proj, sizeof(proj));
     gm_mat4_mul(v->view_proj, proj, view);
-    gm_copy(v->cam_pos, c->pos);
+    gm_copy(v->cam_pos, pos);
     v->fov_y = 2.0f * atanf(tan_y);
     v->z_near = n;
     v->z_far = far;

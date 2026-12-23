@@ -106,7 +106,7 @@ OPTIONAL_STAGES = ["pvs"]
 #   effects v7, ui v4 (particles: the forces, trails and flipbooks as the game reckons them, and what a model's clips do to them).
 #   meshes v8 (billboards turn the way the game's do: the node's Z to the camera, not the side the shapes are thinnest on).
 #   effects v8 (magicfx.osk: what a spell holds in the hand, state by state; particles.osk: what else a clip drives).
-STAGE_FORMAT = {"env": 2, "records": 14, "scripts": 3, "doors": 7, "questai": 7, "actors": 9, "player": 5, "meshes": 8, "world": 3,
+STAGE_FORMAT = {"env": 2, "records": 14, "scripts": 3, "doors": 7, "questai": 7, "actors": 9, "player": 6, "meshes": 8, "world": 3,
                 "world2": 4, "lodblk": 2, "anims": 6, "collision": 5, "effects": 8, "ui": 4, "audio": 5, "voices": 4,
                 "occmesh": 3, "physics": 5, "navmesh": 3, "tails": 2}
 

@@ -2961,7 +2961,7 @@ static struct {
     u8 cap_dragon[64];   /* T-CHARS4: capsule i is a dragon (wider engage range) */
     u32 breath_hits;
     u8 swing_hit[64];
-    u32 swing_ref[64], swing_n;
+    u32 swing_ref[64], swing_n, swing_blow;
     f32 hilt_prev[3], tip_prev[3];
     int blade_prev, window_open, swing_power;
     u32 weapon_shader[2]; /* EFSH over the weapon in the right hand, the left one: its enchantment's (0 = none) */
@@ -4565,6 +4565,12 @@ static void cb_apply_skills(void) {
     CB.pc.perk_cushioned = (u8)osk_app_has_perk(OSK_PERK_CUSHIONED);
     CB.pc.perk_power_stance = (u8)((CB.weapon_skill_av == OSK_AV_ONE_HANDED && osk_app_has_perk(OSK_PERK_FIGHTING_STANCE)) ||
                                    (CB.weapon_skill_av == OSK_AV_TWO_HANDED && osk_app_has_perk(OSK_PERK_CHAMP_STANCE)));
+    { /* what both hands hold: fists strike with each button; the perks for attacks out of a sprint are the weapon's */
+        const int charge = osk_app_has_perk(OSK_PERK_CRIT_CHARGE), great = osk_app_has_perk(OSK_PERK_GREAT_CRIT_CHARGE);
+        CB.pc.fists = !es.weapon && !es.offhand_weapon && !es.shield && !es.torch && !es.scroll && !es.offhand_scroll && !app_magic_hand_spell(0) && !app_magic_hand_spell(1);
+        CB.pc.perk_charge = (u8)(CB.weapon_skill_av == OSK_AV_ONE_HANDED ? charge : CB.weapon_skill_av == OSK_AV_TWO_HANDED ? great : 0);
+        CB.pc.perk_charge_left = (u8)(CB.pc.dual_wield && charge);
+    }
     CB.pc.perk_dual_flurry = (u8)(osk_app_has_perk(OSK_PERK_DUAL_FLURRY_2) ? 2 : osk_app_has_perk(OSK_PERK_DUAL_FLURRY_1) ? 1 : 0);
     CB.pc.perk_dual_savagery = (u8)osk_app_has_perk(OSK_PERK_DUAL_SAVAGERY);
     CB.pc.wearing_heavy_armor = aco.full_heavy;
@@ -4970,7 +4976,8 @@ static void cb_player_event(void *user, const OskAnimEvent *ev, const char *e) {
     const char *snd = e ? event_sound(e) : NULL;
     if (snd) cb_named_sound(snd, NULL);
     else if (e && (!strcmp(e, "weaponSwing") || !strcmp(e, "weaponLeftSwing"))) {
-        const OskCsndWeapon *w = CB.weapon_form ? osk_strike_weapon(osk_item_base(CB.weapon_form)) : NULL;
+        const u32 form = (CB.pc.dual_wield && CB.pc.offhand_swing && !CB.pc.dual_power) || (CB.pc.dual_wield && e[6] == 'L') ? CB.offhand_form : CB.weapon_form;
+        const OskCsndWeapon *w = form ? osk_strike_weapon(osk_item_base(form)) : NULL;
         if (w) osk_strike_play(w->swing, NULL, 1.f);
     }
 }
@@ -5851,7 +5858,7 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
         const f32 bonus = app_player_av_bonus(OSK_AV_BOW_STAGGER_BONUS);
         h.stagger = fmaxf(h.stagger, osk_combat_stagger(0.f, 0.f, mass, 0, bonus, &CB.gmst)); /* (h: a bolt's own) */
     } else /* only power attacks move anybody (ATKD: 1.0, with bare hands 0.5) */
-        h.stagger = osk_combat_stagger(h.unarmed ? 1.f : offhand ? CB.offhand_stagger : CB.weapon_stagger, !power ? 0.f : h.unarmed ? 0.5f : 1.f, mass, 0, 0.f, &CB.gmst);
+        h.stagger = osk_combat_stagger(h.unarmed ? 1.f : offhand ? CB.offhand_stagger : CB.weapon_stagger, !power || (CB.pc.fists && CB.pc.dual_power) ? 0.f : h.unarmed ? 0.5f : 1.f, mass, 0, 0.f, &CB.gmst);
     s_blow_kind = !power || CB.by_arrow ? 0u : h.kind == OSK_HIT_BASH ? KW_BASH_POWER : app_attack_kind(osk_pcombat_power_mode(&CB.pc));
     osk_cperk_prepare_hit(&blow, &h, &d, &CB.gmst);
     d.armor_rating = osk_cperk_armor_rating(blow.target, 0, d.armor_rating); /* (Custom Fit: nobody says which piece) */
@@ -6102,8 +6109,8 @@ static void cb_apply_hits(const u8 *hit, int power) {
         if (dup) continue;
         if (CB.swing_n < 64) CB.swing_ref[CB.swing_n++] = ref;
         if (cb_blow_stops(&CB.caps[i], osk_item_base(CB.weapon_form), power ? OSK_QHIT_POWER : 0u)) continue;
-        if (CB.pc.dual_power && CB.pc.dual_wield && CB.offhand_form) {
-            /* Dual-wield power attack strikes with both main-hand and offhand weapons. */
+        if (CB.pc.both && CB.pc.dual_wield && CB.offhand_form) {
+            /* both weapons in the same moment (a flurry's blows are one hand's each: osk_pcombat_swing_done) */
             const u8 prev_off = CB.pc.offhand_swing;
             CB.pc.offhand_swing = 0;
             n += (u32)cb_player_strikes(i, CB.pc.weapon, power);
@@ -7004,7 +7011,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     int blade = osk_body_blade(hilt, tip) && !bf.first_person;
     if (open) {
         if (!CB.window_open) {
-            CB.swing_n = 0, CB.swing_power = power;
+            CB.swing_n = 0, CB.swing_power = power, CB.swing_blow = CB.pc.blow_i;
             if (bf.first_person) {
                 /* Immediate 3D pitch-aware 1st-person hit registration (eliminates +120 ms window-close latency). */
                 u8 hit[64] = {0};
@@ -7035,7 +7042,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
                               cb_swing_damage(CB.swing_power));
         osk_pcombat_swing_done(&CB.pc, 0);
         CB.arc_tests++;
-    }
+    } else if (CB.window_open && CB.swing_blow == CB.pc.blow_i && !CB.pc.hit_resolved) osk_pcombat_swing_done(&CB.pc, 0); /* (something else took it) */
     CB.window_open = open;
     memcpy(CB.hilt_prev, hilt, sizeof hilt);
     memcpy(CB.tip_prev, tip, sizeof tip);
@@ -11769,6 +11776,8 @@ static void items_apply_equipment(void) {
     CB.offhand_anim = es.dual_wield ? es.offhand_anim : 0u;
     CB.offhand_skill_av = es.dual_wield ? OSK_AV_ONE_HANDED : -1;
     pc->dual_wield = es.dual_wield;
+    pc->daggers = es.dual_wield && es.weapon && es.weapon_anim == 2 && es.offhand_anim == 2;
+    pc->thrust = es.dual_wield && (es.offhand_anim == 1 || es.offhand_anim == 2);
     if (pc->dual_wield) {
         f32 offhand_crit = -1.f;
         if (CB.weap.ok) {
@@ -15668,6 +15677,11 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         }
         osk_camera_free_move(&A.camera, in, dt);
     }
+    {
+        f32 rot[9], off[3];
+        const int head = A.camera.mode == OSK_CAMERA_FIRST && osk_body_head(rot, off);
+        osk_camera_set_head(&A.camera, head ? rot : NULL, off);
+    }
     osk_camera_frame_view(&A.camera, &F->view);
     watch_view(&F->view, dt);
     door_loading_check();
@@ -16717,6 +16731,7 @@ static int con_toggle_flag(void *u, const char *flag, int *out) {
 static int con_add_item(void *u, u32 ref, u32 form, s32 count) {
     (void)u;
     if (!con_is_player(ref)) return 0;
+    if (!form) return items_q_remove_all(NULL, OSK_FORM_PLAYER, 0, 1);
     if (count > 0) osk_inv_add(osk_inv_player(), form, count, 0);
     else if (count < 0) osk_inv_remove(osk_inv_player(), form, -count);
     return 1;

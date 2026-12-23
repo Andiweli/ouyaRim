@@ -53,6 +53,8 @@ typedef struct OskPlayer {
     u8 waterbreathing;    /* 1 = Argonian / Waterbreathing effect: no breath loss or drowning */
     u8 blocking;          /* 1 = currently blocking */
     u8 attacking;         /* 1 = mid melee swing, 2 = a two-handed weapon's plain one */
+    u8 driven;            /* the clip of a power attack carries him, not the stick ... */
+    f32 drive[2];         /* ... to the right and forward, units a second */
     u8 bow_drawn;         /* 1 = drawing/holding/loosing a bow */
     u8 perk_block_runner; /* Block Runner: OSK_MOVE_BLOCK_RUNNER */
     u8 perk_ranger;       /* Ranger: OSK_MOVE_BOW_RANGER */

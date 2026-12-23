@@ -100,6 +100,9 @@ typedef struct OskBodyStats {
 void osk_body_default_config(OskBodyConfig *cfg);
 OskResult osk_body_init(const OskBodyConfig *cfg);
 void osk_body_shutdown(void);
+/* How the first-person clips hold the head, for the view of the frame that is about to be drawn (osk_camera_set_head); the arms
+ * of that frame are placed to it. 0: level, nothing plays. */
+int osk_body_head(f32 rot[9], f32 off[3]);
 void osk_body_update(const OskBodyFrame *f, f32 dt);
 /* Clips of the whole third-person body that the game plays by name ("male/chair_frontexit", below
  * meshes/actors/character/animations). Read at once and kept (the last OSK_BODY_CLIPS asked for). 0 = not there. */
@@ -153,6 +156,20 @@ int osk_body_ride_load(int armed); /* reads the next of the rider's clips; 1 onc
 
 /* Action timing (3rd-person clips; fallbacks when a clip is missing). duration 0 = no clip. */
 f32 osk_body_action_duration(u32 action);
+/* What kind of blow OSK_BODY_ACT_ATTACK_R / _L / _POWER is from now on: which clip it plays (set before the blow begins). */
+typedef struct OskBodyBlow {
+    u8 power;    /* OskPowerAttackDir, but which weapon strikes is below: 0 none, 1 on the spot, 2 forward, 3 sideways, 4 back, 5 out of a sprint */
+    s8 side;     /* sideways: -1 left, 1 right */
+    u8 left;     /* the left hand's */
+    u8 both;     /* both hands' at once */
+    u8 daggers;  /* a dagger in each */
+    u8 thrust;   /* the left hand has a sword or a dagger: on the spot it stabs */
+    u8 sneaking, sprint;
+} OskBodyBlow;
+void osk_body_set_blow(const OskBodyBlow *b);
+/* When the blows of the action land (HitFrame), up to `max` of them; how far its clip carries the body from t0 to t1 (right, forward). */
+u32 osk_body_action_hits(u32 action, f32 *t, u32 max);
+int osk_body_action_move(u32 action, f32 t0, f32 t1, f32 out[2]);
 /* "HitFrame" event time of an attack clip (behaviour trigger), else 40% of its duration; of taking out and putting away: when
  * the hand has the weapon, or has it no more; of BASH_INTRO: from when it may strike. */
 f32 osk_body_action_hit_time(u32 action);

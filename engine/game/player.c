@@ -106,6 +106,11 @@ static void desired_velocity(OskPlayer *p, const OskInput *in, f32 out[2]) {
      * so blocking facing checks, melee swings, and arrow spawns match where the player looks. */
     if (!p->lock_heading) p->heading = p->view_yaw;
     if (!in) return;
+    if (p->driven && !p->swimming) {
+        const f32 cy = cosf(p->view_yaw), sy = sinf(p->view_yaw);
+        out[0] = sy * p->drive[1] + cy * p->drive[0], out[1] = cy * p->drive[1] - sy * p->drive[0];
+        return;
+    }
     f32 right, fwd;
     f32 mag = move_stick(s, in, &right, &fwd);
     if (mag <= 0) return;

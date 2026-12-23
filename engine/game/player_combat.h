@@ -104,6 +104,18 @@ typedef struct OskPlayerCombat {
     u8 offhand_swing;        /* 1 = active swing is from left hand (offhand_weapon) */
     u8 dual_power;           /* 1 = active power attack is a dual-wield power attack */
     u8 offhand_held;
+    /* What the blow under way is */
+    u8 fists;                /* nothing in either hand: the block button strikes with the left fist */
+    u8 both;                 /* both weapons strike in the same moment (both buttons tapped) */
+    s8 power_side;           /* of a power attack to the side: -1 left, 1 right */
+    u8 daggers, thrust;      /* a dagger in each hand; the left weapon stabs (a sword or a dagger) */
+    u8 perk_charge;          /* Critical Charge, Great Critical Charge: 1 = attacks out of a sprint with what the right hand has */
+    u8 perk_charge_left;     /* ... with what the left hand has */
+    u8 blow_n, blow_i, blow_paid; /* how many times it lands (a flurry: 3), which one is next, how many have cost their stamina */
+    f32 blow_t[4];           /* when, seconds of the action */
+    f32 blow_cost;           /* stamina of each */
+    u8 driven;               /* the clip carries him ... */
+    f32 drive[2];            /* ... to the right and forward, units a second */
     /* Crossbow (ranged + crossbow = 1). shot / shot_power / no_ammo are the same events as a bow's. */
     u8 crossbow;             /* the weapon in hand is a crossbow (WEAP animation type 12, or 9 in the engine's own count) */
     u8 xbow_state;           /* OskCrossbowState */

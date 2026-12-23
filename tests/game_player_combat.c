@@ -29,9 +29,91 @@ static void idle(OskPlayerCombat *pc, const OskPlayer *pl, f32 secs) {
     for (f32 t = 0.f; t < secs; t += DT) step(pc, pl, 0, 0);
 }
 
+static void stick(OskPlayerCombat *pc, const OskPlayer *pl, u32 held, u32 pressed, f32 x, f32 y) {
+    OskInput in;
+    memset(&in, 0, sizeof in);
+    in.buttons = held, in.pressed = pressed, in.lx = x, in.ly = S.stick_y_down_positive ? -y : y;
+    osk_pcombat_update(pc, &in, &S, pl, DT, &G);
+}
+/* A weapon in each hand, or nothing in either: whose blow each button is, and what both together are. */
+static void two_hands(void) {
+    OskPlayer pl;
+    memset(&pl, 0, sizeof pl);
+    pl.grounded = 1;
+    for (int fists = 0; fists < 2; fists++) {
+        OskPlayerCombat pc;
+        osk_pcombat_init(&pc);
+        pc.weapon_drawn = 1, pc.dual_wield = !fists, pc.fists = (u8)fists, pc.weapon.unarmed = (u8)fists;
+        pc.weapon_weight = pc.offhand_weight = 9.f;
+        pc.av.base[OSK_AV_STAMINA] = pc.av.cur[OSK_AV_STAMINA] = 300.f;
+        const u32 both = S.btn_attack | S.btn_block;
+        /* the left button: the left hand, never a block */
+        hold(&pc, &pl, S.btn_block, 0.1f);
+        CHECK(!pc.def.blocking && pc.action == OSK_BODY_ACT_NONE);
+        idle(&pc, &pl, DT);
+        CHECK(pc.action == OSK_BODY_ACT_ATTACK_L && pc.offhand_swing);
+        idle(&pc, &pl, 2.f);
+        hold(&pc, &pl, S.btn_attack, 0.1f);
+        idle(&pc, &pl, DT);
+        CHECK(pc.action == OSK_BODY_ACT_ATTACK_R && !pc.offhand_swing);
+        idle(&pc, &pl, 2.f);
+        /* both tapped: one blow of both, for no stamina */
+        u32 a0 = pc.attacks;
+        hold(&pc, &pl, both, 0.1f);
+        idle(&pc, &pl, DT);
+        CHECK(pc.action == OSK_BODY_ACT_ATTACK_R && pc.both);
+        idle(&pc, &pl, 2.f);
+        CHECK(pc.attacks == a0 + 1 && pc.av.cur[OSK_AV_STAMINA] > 299.f);
+        /* both held: a flurry, left, right, left (one fist's three blows have no hands to tell apart), each for its stamina */
+        hold(&pc, &pl, both, 0.4f);
+        CHECK(pc.action == OSK_BODY_ACT_POWER && pc.dual_power && !pc.both && osk_pcombat_power_mode(&pc) == OSK_PATK_DUAL);
+        CHECK(pc.weapon.power_mult == (fists ? 1.f : 1.5f));
+        pc.blow_n = 3, pc.blow_t[1] = pc.blow_t[0] + 0.3f, pc.blow_t[2] = pc.blow_t[0] + 0.6f; /* (the clip's; there is none here) */
+        const f32 each = pc.blow_cost;
+        u32 n = 0;
+        for (int i = 0; i < 120 && pc.action == OSK_BODY_ACT_POWER; i++) {
+            if (osk_pcombat_swing_window(&pc, NULL) && pc.action_t >= pc.hit_t) {
+                CHECK(pc.offhand_swing == (!fists && n != 1));
+                n++;
+                CHECK(fabsf(300.f - each * (f32)n - pc.av.cur[OSK_AV_STAMINA]) < 0.01f);
+                osk_pcombat_swing_done(&pc, 1);
+            }
+            idle(&pc, &pl, DT);
+        }
+        CHECK(n == 3 && pc.hits_dealt == 3);
+        /* the left alone, held: a power attack of its own */
+        idle(&pc, &pl, 2.f);
+        pc.av.cur[OSK_AV_STAMINA] = 300.f;
+        hold(&pc, &pl, S.btn_block, 0.4f);
+        CHECK(pc.action == OSK_BODY_ACT_POWER && !pc.dual_power && pc.offhand_swing);
+        idle(&pc, &pl, 2.f);
+    }
+}
+/* A power attack goes the way the stick does, and the clip carries him: the stick does not. */
+static void power_moves(void) {
+    static const struct { f32 x, y; u8 dir; s8 side; } k[] = {{0, 0, OSK_PATK_STANDING, 1}, {0, 1, OSK_PATK_FORWARD, 1},
+        {-1, 0, OSK_PATK_SIDEWAYS, -1}, {1, 0, OSK_PATK_SIDEWAYS, 1}, {0, -1, OSK_PATK_BACKWARD, 1}};
+    for (u32 i = 0; i < sizeof k / sizeof k[0]; i++) {
+        OskPlayer pl;
+        OskPlayerCombat pc;
+        memset(&pl, 0, sizeof pl);
+        pl.grounded = 1;
+        osk_pcombat_init(&pc);
+        pc.weapon_drawn = 1;
+        stick(&pc, &pl, S.btn_attack, S.btn_attack, k[i].x, k[i].y);
+        for (int f = 0; f < 24; f++) stick(&pc, &pl, S.btn_attack, 0, k[i].x, k[i].y);
+        CHECK(pc.action == OSK_BODY_ACT_POWER && pc.power_dir == k[i].dir && pc.driven);
+        if (k[i].x != 0.f) CHECK(pc.power_side == k[i].side);
+        for (int f = 0; f < 120; f++) stick(&pc, &pl, 0, 0, k[i].x, k[i].y);
+        CHECK(pc.action == OSK_BODY_ACT_NONE && !pc.driven);
+    }
+}
+
 int main(void) {
     osk_game_settings_defaults(&S);
     osk_combat_gmst_defaults(&G);
+    two_hands();
+    power_moves();
     OskPlayer pl;
     memset(&pl, 0, sizeof pl);
     pl.grounded = 1;
@@ -76,6 +158,8 @@ int main(void) {
     /* hold = power attack: (fStaminaAttackWeaponBase + weight) x fPowerAttackStaminaPenalty 2 = 58 */
     hold(&pc, &pl, S.btn_attack, 0.4f);
     CHECK(pc.action == OSK_BODY_ACT_POWER);
+    CHECK(pc.av.cur[OSK_AV_STAMINA] > 99.f); /* paid as it lands, not as it begins */
+    while (pc.action_t < pc.hit_t) idle(&pc, &pl, DT);
     CHECK(fabsf(pc.av.cur[OSK_AV_STAMINA] - 42.f) < 0.5f);
     CHECK(osk_pcombat_swing_window(&pc, &power) == 0 || power == 1);
     idle(&pc, &pl, 1.6f);

@@ -45,6 +45,18 @@ static u32 buttons(const char *s) {
     return b;
 }
 
+/* The nearest person or animal, alive or dead ("@"); no ref_id: nobody. */
+static OskActorState nearest_body(const f32 at[3]) {
+    OskActorState as[64], body = {0};
+    const u32 n = osk_actors_list(as, 64);
+    f32 most = 4e6f;
+    for (u32 i = 0; i < n; i++) {
+        const f32 dx = as[i].pos[0] - at[0], dy = as[i].pos[1] - at[1];
+        if (dx * dx + dy * dy < most) most = dx * dx + dy * dy, body = as[i];
+    }
+    return body;
+}
+
 /* solve SECONDS: the puzzle nearby (pillars and their lever, a claw door's rings) as a player does it: he stands before each part, looks
  * at it until the prompt names it, and presses CROSS. 1 = its door is open. */
 static int solve_step(OskQuestSys *qs, const f32 me[3], f32 dt) {
@@ -176,7 +188,11 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             if (SC.waited == 0.f) { osk_app_travel(in ? 0 : q, in ? q : 0, v, v[3]); return 0; }
             if (F->transition != OSK_APP_TRANSITION_NONE || SC.waited < 1.f) return 0;
         }
-        else if (!strcmp(cmd, "activate")) { sscanf(a, "%x", &q); osk_quest_activate(qs, q, 0x14u); }
+        else if (!strcmp(cmd, "activate")) {
+            if (a[0] == '@') q = nearest_body(F->player_pos).ref_id;
+            else sscanf(a, "%x", &q);
+            osk_quest_activate(qs, q, 0x14u);
+        }
         else if (!strcmp(cmd, "cast")) {
             sscanf(a, "%x", &q);
             const f32 p[3] = {F->player_pos[0], F->player_pos[1] + 150.f, F->player_pos[2]};
@@ -308,14 +324,8 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             v[0] = 150.f, v[2] = 40.f;
             OskActorState body = {0};
             if (a[0] == '@') { /* the nearest person, alive or dead */
-                OskActorState as[64];
-                const u32 n = osk_actors_list(as, 64);
-                f32 most = 4e6f;
                 sscanf(a + 1, "%f %f %f", &v[0], &v[1], &v[2]);
-                for (u32 i = 0; i < n; i++) {
-                    const f32 dx = as[i].pos[0] - F->player_pos[0], dy = as[i].pos[1] - F->player_pos[1];
-                    if (dx * dx + dy * dy < most) most = dx * dx + dy * dy, body = as[i];
-                }
+                body = nearest_body(F->player_pos);
                 q = body.ref_id;
                 memset(m, 0, sizeof m), m[3] = body.pos[0], m[7] = body.pos[1], m[11] = body.pos[2];
             } else sscanf(a, "%x %f %f %f", &q, &v[0], &v[1], &v[2]);
