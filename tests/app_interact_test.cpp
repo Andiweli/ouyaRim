@@ -317,6 +317,7 @@ static void plate() {
 static void blows() {
     stand(URN_POS, 100.f);
     CHECK(!offered("Urn"));
+    CHECK(!offered("Trap Linker")); /* only the editor draws it */
     CHECK(var(R_URN, "hits") <= 0);
     for (int i = 0; i < 60 && !osk_app_combat_info()->weapon_drawn; i++) press(i ? 0u : (u32)OSK_BTN_SQUARE, 1);
     CHECK(osk_app_combat_info()->weapon_drawn);

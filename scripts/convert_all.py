@@ -98,6 +98,7 @@ OPTIONAL_STAGES = ["pvs"]
 #   navmesh v2 (33 meshes with a corner no triangle uses were left out, the whole of Ustengrav's first level among them).
 #   questai v8 (DNAV: hatches in a ceiling nobody gets up to; the marker into Riften's jail led through the lake).
 #   questai v9 (TRKW: the keyword a trigger volume asks for: the player's alone, a Companion's).
+#   questai v10 (ACTV without the editor's markers: the crosshair found an invisible "Trap Linker").
 #   doors v8 (PHVC: skins that a model's clips bend, with what one bumps into on its own way: the Eldergleam's roots never made way).
 #   doors v11 (what a clip moves that only stands in the way: Vaermina's statue faded and still shut the door behind it).
 #   meshes v7 (what a behaviour graph drives stands in the clip its graph starts with: word walls, standing stones).
@@ -113,7 +114,7 @@ OPTIONAL_STAGES = ["pvs"]
 #   (the Skeleton Key in the lock), ui v6 (tutorialmenu: the boxes that explain a thing the first time).
 #   records v16 (FSUB: the keywords of furniture; the smiths' lessons ask at which bench a thing was made. PRKE: a choice's fragment.
 #   XLRT: what kind of place a marker says it is itself; two of three roadside encounters found no centre and never began).
-STAGE_FORMAT = {"env": 2, "records": 16, "scripts": 3, "doors": 12, "questai": 9, "actors": 9, "player": 7, "meshes": 8, "world": 3,
+STAGE_FORMAT = {"env": 2, "records": 16, "scripts": 3, "doors": 12, "questai": 10, "actors": 9, "player": 7, "meshes": 8, "world": 3,
                 "world2": 4, "lodblk": 2, "anims": 6, "collision": 5, "effects": 9, "ui": 6, "audio": 5, "voices": 4,
                 "occmesh": 3, "physics": 5, "navmesh": 3, "tails": 2, "waters": 2}
 

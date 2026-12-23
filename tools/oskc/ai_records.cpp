@@ -41,6 +41,14 @@ using esm::Subrecord;
 using esm::tag;
 
 namespace {
+/* a model that only the editor draws: "Markers\\Marker_LinkMarker.nif", "MarkerX.nif" (not Markers\\Misc\\InvisibleCollision01,
+ * which is there to be touched) */
+bool editor_marker(std::string model) {
+    for (char &c : model) c = (char)tolower((unsigned char)c);
+    const size_t at = model.find_last_of("\\/");
+    if (at != std::string::npos) model.erase(0, at + 1);
+    return model.rfind("marker", 0) == 0 || model == "commenttrigger.nif";
+}
 
 void appendf(std::string &s, const char *fmt, ...) {
     char buf[1024];
@@ -299,8 +307,9 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
             if (t == tag("ACTI")) a.verb = pool_str(lo.lstring(r, d, tag("RNAM")));
             if (t == tag("TACT"))
                 if (const Subrecord *s = d.find(tag("VNAM")); s && s->size >= 4) a.voice = ref(r, rd32(s->data));
-            /* an activator without a name shows no prompt in the game: only scripts and levers' parents use it */
-            if (a.name || t == tag("TACT")) actv.add(r.form_id, a);
+            /* an activator without a name shows no prompt in the game: only scripts and levers' parents use it. Nor does one whose
+             * model is only drawn in the editor ("Trap Linker", what ties a plate to its trap): there is nothing to look at */
+            if ((a.name && !(t == tag("ACTI") && editor_marker(d.zstring(tag("MODL"))))) || t == tag("TACT")) actv.add(r.form_id, a);
         }
         if (const Subrecord *s = t != tag("NPC_") ? d.find(tag("DEST")) : nullptr; s && s->size >= 8) {
             OskRecDest ds{};
