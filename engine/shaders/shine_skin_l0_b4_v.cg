@@ -1,0 +1,4 @@
+/* ... up to 4 bones (no lamps). */
+#define OSK_SHINE_LAMPS 0
+#define OSK_SKIN_MAX_BONES 4
+#include "shine_skin_v.cg"

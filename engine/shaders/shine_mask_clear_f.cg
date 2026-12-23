@@ -1,0 +1,4 @@
+/* What a metal mirrors (inc_shine_frag.cg). */
+#define OSK_ENVMASK 1
+#define OSK_CLEAR 1
+#include "inc_shine_frag.cg"

@@ -609,6 +609,7 @@ void osk_gfx_sunverts_prewarm(void) {
 /* T-CPU60: the twin when already resolved, -2 when it is not and `lazy` is 0 (callers on job workers must not create
  * programs: the shader patcher is game-thread only). */
 /* ---- T-ALPHA program twins (resolved once per program; 0 = not yet, -1 = none, else index + 1) ---- */
+static s16 s_at_own_depth[GFX_MAX_PROGRAMS]; /* gfx_program_at_depth */
 static s16 s_at_depth[GFX_MAX_PROGRAMS], s_at_colour[GFX_MAX_PROGRAMS];
 s16 g_gfx_twin_nm_far[GFX_MAX_PROGRAMS];
 s16 g_gfx_twin_cut[GFX_MAX_PROGRAMS]; /* T-LODHOLE, same convention */
@@ -831,6 +832,19 @@ int gfx_program_dither(int idx) {
 
 /* A see-through body's two programs, from the dither twin `idx` it would draw with: depth alone, then blended colour. */
 static s16 s_veil_depth[GFX_MAX_PROGRAMS], s_veil_colour[GFX_MAX_PROGRAMS];
+int gfx_program_at_depth(int idx) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!s_at_own_depth[idx]) {
+        char vs[sizeof p->vname];
+        memcpy(vs, p->vname, sizeof vs);
+        const int layout = p->layout, bones = p->bones.param != NULL;
+        const int d = twin_get(vs, "at_depth_f", layout, GFX_BLEND_DEPTH_ONLY);
+        s_at_own_depth[idx] = (s16)(d >= 0 && (gfx_program(d)->bones.param != NULL) == bones ? d + 1 : -1);
+    }
+    return s_at_own_depth[idx] > 0 ? s_at_own_depth[idx] - 1 : -1;
+}
+
 int gfx_program_veil(int idx, int *depth, int *colour) {
     GfxProgram *p = gfx_program(idx);
     if (!p || !p->used || !p->fade.param) return 0;
@@ -1836,6 +1850,7 @@ void gfx_programs_shutdown(void) {
     memset(s_at_depth, 0, sizeof s_at_depth);
     memset(s_at_colour, 0, sizeof s_at_colour);
     memset(s_veil_depth, 0, sizeof s_veil_depth);
+    memset(s_at_own_depth, 0, sizeof s_at_own_depth);
     memset(s_veil_colour, 0, sizeof s_veil_colour);
     memset(s_nm_far, 0, sizeof s_nm_far);
     memset(s_cut, 0, sizeof s_cut);

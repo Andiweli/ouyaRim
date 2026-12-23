@@ -1,0 +1,5 @@
+/* What a metal mirrors: armour on a body, the whole palette (no shadow of the sun, no lamps). */
+#define OSK_NO_SHADOW 1
+#define OSK_SHINE_LAMPS 0
+#define OSK_SKIN 1
+#include "inc_shine_vert.cg"
