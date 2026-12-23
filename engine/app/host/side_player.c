@@ -1034,6 +1034,15 @@ act: {
     }
     g->world = c ? 0 : w, g->cell = c;
     if (g->how == OSK_SIDE_USE && osk_quest_door_partner(qs, g->ref)) g->how = OSK_SIDE_LEAVE; /* (used is: through it) */
+    if (osk_quest_ref_base(qs, g->ref) == 0x5095Eu) { /* a word wall fills half the hall with its trigger: the word is learnt right before it */
+        static const char *const kAt[] = {"::lookTarget_var", "::lookTargetWord01_var", "::lookTargetWord02_var", "::lookTargetWord03_var"};
+        OskScriptValue v;
+        for (u32 i = 0; i < 4; i++) {
+            if (osk_script_form_get_var(qs->vm, g->ref, 0, osk_script_name(qs->vm, kAt[i]), &v) != OSK_OK || v.type != OSK_SCR_T_OBJECT || !v.v.u || !osk_quest_ref_position(qs, v.v.u, p, &w, &c)) continue;
+            g->how = OSK_SIDE_VISIT, g->ref = v.v.u, g->item = 110, memcpy(g->pos, p, 12);
+            break;
+        }
+    }
     const u32 has = g->how == OSK_SIDE_TAKE ? osk_q_ref_container(qs, g->ref) : 0; /* somebody has it on them: out of the pocket, before it comes to blows */
     if (has && osk_quest_ref_is_actor(qs, has) && !osk_quest_ref_dead(qs, has) && !osk_quest_actor_hostile(qs, has)) side_rob(qs, q, g);
 }

@@ -322,6 +322,22 @@ static void lever_parts() {
     CHECK_EQ(osk_prop_havok_parts(graph, parts, p->total_size, nullptr, 0), 0u); // keys past the end
 }
 
+// The rising floors of Nordic ruins (Angarvunde's opens the way down): each step and the way back from it, in the scripts' time.
+static void nordic_floor() {
+    alignas(4) static u8 graph[16384];
+    const char *project = "meshes/traps/norplatformtrap/trapnorplatformstairs01.hkx";
+    const u32 n = osk_prop_havok_build(project, 0, graph, sizeof graph);
+    CHECK(n > 0 && osk_prop_havok_over(project)); // (its NIF has an old curve too, which is not this)
+    const OskPropAnimHeader *h = n ? osk_prop_anim_bind(graph, n) : nullptr;
+    CHECK(h != nullptr);
+    for (const char *name : {"128Up", "256Up", "768Up", "128Dn", "768Dn"}) {
+        const OskPropSeq *q = h ? osk_prop_anim_find(h, name) : nullptr;
+        CHECK(q && q->duration == 1.f);
+        const OskPropSeq *b = h ? osk_prop_anim_find(h, (std::string("Mid@") + name).c_str()) : nullptr;
+        CHECK(b && b->duration == 5.f);
+    }
+}
+
 // doors.osk 'PCLP', 'PNOD' and 'PGRF' of a standing stone: a clip with parts of its own is lit by them, one without has those of
 // all clips; what the script's word starts, what follows, and where a save finds it.
 static void clip_graph() {
@@ -371,6 +387,7 @@ static void clip_graph() {
 
 int main() {
     lever_parts();
+    nordic_floor();
     clip_graph();
     g_clip = make_clip({{"Open", 1.f, 0, {track(M_PART), track(M_FRAME)}, {{key(0, 0, 0), key(1.f, 0, 120.f)}, {}}, {{0.f, "start"}, {0.25f, "Sound: Creak"}, {0.5f, "Opened"}, {1.f, "end"}}},
                         {"Close", 0.5f, 0, {track(M_PART), track(M_FRAME)}, {{key(0, 0, 120.f), key(0.5f, 0, 0)}, {}}, {}},

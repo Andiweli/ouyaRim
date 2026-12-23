@@ -176,6 +176,15 @@ static const OskPropHavokSeq kPhSkullLockSeq[] = {PH_STILL("Insert", 1.3333f, PH
 static const OskPropHavokSeq kPhDeadBoltSeq[] = {PH_STILL("Unlock01", .5f, PH_S("OBJSarcophagusUnlockA")), PH_STILL("Unlock02", .5f, PH_S("OBJSarcophagusUnlockB")), PH_QUIET("Reset", 0.f)};
 static const OskPropHavokSeq kPhRepositorySeq[] = {{"Trigger01", 9.6667f, 0.f, 0.f, NULL, NULL, NULL,
     {{0.f, PH_S("OBJDwemerRepositoryRotate")}, {3.2f, PH_S("OBJDwemerRepositorySlide")}, {6.4f, PH_S("OBJDwemerRepositoryDoor")}, {-0.f, "Done"}}, 0}, PH_QUIET("Reset01", 0.f)};
+/* A Nordic floor (or a ceiling with spikes) that rises or falls by steps of 128 and goes back to the middle: the script's
+ * FireSpeed (1) and ReturnSpeed (5) seconds. Its ways are in 'PHVC': the skirt round it stays. */
+#define PH_FLOOR(n) \
+    {n, 1.f, 0.f, 0.f, NULL, NULL, NULL, {{0.f, PH_S("TRPPlatformSpikesDownSD")}, {-0.f, "SoundStop.TRPPlatformSpikesDownSD"}, {-0.f, "Done"}}, 0}, \
+    {"Mid@" n, 5.f, 0.f, 0.f, NULL, NULL, NULL, {{0.f, PH_S("TRPPlatformSpikesDownSD")}, {-0.f, "SoundStop.TRPPlatformSpikesDownSD"}, {-0.f, "Done"}}, 0}
+static const OskPropHavokSeq kPhFloorSeq[] = {
+    PH_FLOOR("128Up"), PH_FLOOR("256Up"), PH_FLOOR("384Up"), PH_FLOOR("512Up"), PH_FLOOR("640Up"), PH_FLOOR("768Up"),
+    PH_FLOOR("128Dn"), PH_FLOOR("256Dn"), PH_FLOOR("384Dn"), PH_FLOOR("512Dn"), PH_FLOOR("640Dn"), PH_FLOOR("768Dn"),
+    PH_QUIET("Mid", 0.f)};
 
 #define PH_ROW(word, axis, x, y, z, seq) {word, axis, {x, y, z}, seq, (u32)(sizeof(seq) / sizeof *(seq))}
 static const OskPropHavok kPropHavok[] = { /* the first whose word is in the path */
@@ -191,7 +200,7 @@ static const OskPropHavok kPropHavok[] = { /* the first whose word is in the pat
     PH_ROW("blackpoolsecretdoor/", 2, 0.f, 0.f, 0.f, kPhMeltSeq), PH_ROW("blackpoolchamber/", 2, 0.f, 0.f, 0.f, kPhPoolSeq),
     PH_ROW("animated/mercerramp/", 2, 0.f, 0.f, 0.f, kPhRampSeq), PH_ROW("daedric/daedricreliquary/", 2, 0.f, 0.f, 0.f, kPhReliquarySeq),
     PH_ROW("dragonpriestmaskaltar/altar/", 2, 0.f, 0.f, 0.f, kPhMaskAltarSeq), PH_ROW("dragonpriestmaskaltar/bust/", 2, 0.f, 0.f, 0.f, kPhMaskBustSeq),
-    PH_ROW("animated/dwespherecenturionport01/", 2, 0.f, 0.f, 0.f, kPhPortSeq), PH_ROW("animated/shafttrap/", 2, 0.f, 0.f, 0.f, kPhShaftSeq),
+    PH_ROW("animated/dwespherecenturionport01/", 2, 0.f, 0.f, 0.f, kPhPortSeq), PH_ROW("norplatformtrap/", 2, 0.f, 0.f, 0.f, kPhFloorSeq), PH_ROW("animated/shafttrap/", 2, 0.f, 0.f, 0.f, kPhShaftSeq),
     PH_ROW("sarcophagusskulllock/", 2, 0.f, 0.f, 0.f, kPhSkullLockSeq), PH_ROW("sarcophagusdeadbolt/", 2, 0.f, 0.f, 0.f, kPhDeadBoltSeq),
     PH_ROW("animated/dwerepository/", 2, 0.f, 0.f, 0.f, kPhRepositorySeq),
     PH_ROW("@hang/mace", 1, 0.f, 0.f, 0.f, kPhMaceSeq), PH_ROW("@hang/skull", 0, 0.f, 218.f, 335.f, kPhSkullSeq)};
@@ -202,8 +211,8 @@ static inline const char *osk_prop_hang_project(u64 mesh) {
     return !mesh ? NULL : mesh == key[0] ? "@hang/mace" : mesh == key[1] ? "@hang/skull" : NULL;
 }
 
-/* One of these that has a 'DRAN' row too, which knows only its way up. */
-static inline int osk_prop_havok_over(const char *project) { return project && strstr(project, "spinningrailblade/") != NULL; }
+/* These have a 'DRAN' row too (their NIF has an old curve in it), which knows only one way. */
+static inline int osk_prop_havok_over(const char *project) { return project && (strstr(project, "spinningrailblade/") || strstr(project, "norplatformtrap/")); }
 
 static inline const OskPropHavok *osk_prop_havok_find(const char *project) {
     for (u32 i = 0; project && project[0] && i < sizeof kPropHavok / sizeof *kPropHavok; i++)

@@ -1,0 +1,147 @@
+/* The test player where no walking map leads on (a stair that comes up out of a trap, a ledge, a gap in the map): he tries the
+ * place out as a person with a controller would, with the player's own controller in the game's collision, from where he stands
+ * until he stands at the goal or where the map leads there, and then walks and jumps that way. Computer only; app.c includes it.
+ * (host/reach.c asks the same of a place from the command line.) */
+#define FEEL_CELL 40.f   /* two places are the same within this */
+#define FEEL_NODES 24000u
+#define FEEL_HASH 65536u
+#define FEEL_DIRS 16
+#define FEEL_FALL 600.f  /* deeper falls hurt badly: not that way */
+#define FEEL_SECONDS 20.0
+typedef struct FeelNode { f32 p[3], g; s32 from; u8 jump; } FeelNode;
+static struct {
+    FeelNode *n;
+    s32 *hash, *open;
+    u32 nn, nopen;
+    f32 way[512][3];
+    u8 jump[512];
+    u32 len, at;
+    f32 t, goal[3];
+    u32 again;
+    struct { f32 from[3], goal[3]; } no[16]; /* there is none */
+    u32 nno;
+} FEEL;
+
+static int feel_on(void) { return FEEL.len != 0; }
+static f32 feel_dist(const f32 a[3], const f32 b[3]) { return sqrtf((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2])); }
+static void feel_push(s32 i) {
+    u32 k = FEEL.nopen++;
+    for (; k && FEEL.n[FEEL.open[(k - 1u) / 2u]].g > FEEL.n[i].g; k = (k - 1u) / 2u) FEEL.open[k] = FEEL.open[(k - 1u) / 2u];
+    FEEL.open[k] = i;
+}
+static s32 feel_pop(void) {
+    if (!FEEL.nopen) return -1;
+    const s32 top = FEEL.open[0], last = FEEL.open[--FEEL.nopen];
+    u32 k = 0;
+    for (u32 c; (c = 2u * k + 1u) < FEEL.nopen; k = c) {
+        if (c + 1u < FEEL.nopen && FEEL.n[FEEL.open[c + 1u]].g < FEEL.n[FEEL.open[c]].g) c++;
+        if (FEEL.n[FEEL.open[c]].g >= FEEL.n[last].g) break;
+        FEEL.open[k] = FEEL.open[c];
+    }
+    FEEL.open[k] = last;
+    return top;
+}
+static s32 feel_add(const f32 p[3], const f32 goal[3], s32 from, u8 jump) {
+    const s32 c[3] = {(s32)floorf(p[0] / FEEL_CELL), (s32)floorf(p[1] / FEEL_CELL), (s32)floorf(p[2] / 48.f)};
+    u32 h = ((u32)c[0] * 73856093u ^ (u32)c[1] * 19349663u ^ (u32)c[2] * 83492791u) & (FEEL_HASH - 1u);
+    for (; FEEL.hash[h]; h = (h + 1u) & (FEEL_HASH - 1u)) {
+        const f32 *q = FEEL.n[FEEL.hash[h] - 1].p;
+        if ((s32)floorf(q[0] / FEEL_CELL) == c[0] && (s32)floorf(q[1] / FEEL_CELL) == c[1] && (s32)floorf(q[2] / 48.f) == c[2]) return -1;
+    }
+    if (FEEL.nn >= FEEL_NODES) return -1;
+    FeelNode *n = &FEEL.n[FEEL.nn];
+    memcpy(n->p, p, 12);
+    n->g = feel_dist(p, goal), n->from = from, n->jump = jump;
+    FEEL.hash[h] = (s32)++FEEL.nn;
+    feel_push((s32)FEEL.nn - 1);
+    return (s32)FEEL.nn - 1;
+}
+/* On from `p` along `yaw`: 1 = he stands somewhere afterwards (out). */
+static int feel_go(const OskGameSettings *gs, const f32 p[3], f32 yaw, int jump, f32 out[3]) {
+    OskPlayer pl;
+    osk_player_init(&pl, gs, p, yaw);
+    pl.health_max = 100.f, pl.view_yaw = yaw;
+    OskInput none = {0}, in = {0};
+    for (int i = 0; i < 4; i++) osk_player_update(&pl, &none, 1.f / 30.f, A.col);
+    if (!pl.grounded && !pl.swimming) return 0;
+    in.ly = 1.f;
+    f32 top = pl.pos[2];
+    if (jump) in.buttons = in.pressed = gs->btn_jump;
+    for (int i = 0; i < 90; i++) {
+        osk_player_update(&pl, &in, 1.f / 30.f, A.col);
+        in.pressed = 0, in.buttons = 0;
+        if (pl.pos[2] > top) top = pl.pos[2];
+        if (i >= (jump ? 3 : 6) && (pl.grounded || pl.swimming)) break;
+    }
+    if ((!pl.grounded && !pl.swimming) || (top - pl.pos[2] > FEEL_FALL && !pl.swimming)) return 0;
+    memcpy(out, pl.pos, 12);
+    return 1;
+}
+/* A way from here to `goal`: 1 = he has one and goes it (feel_step). */
+static int feel_start(const f32 goal[3]) {
+    for (u32 i = 0; i < FEEL.nno && i < OSK_ARRAY_COUNT(FEEL.no); i++)
+        if (feel_dist(FEEL.no[i].from, A.player.pos) < 250.f && feel_dist(FEEL.no[i].goal, goal) < 100.f) return 0;
+    if (!A.col || !A.player.grounded) return 0;
+    FEEL.n = (FeelNode *)calloc(FEEL_NODES, sizeof *FEEL.n), FEEL.hash = (s32 *)calloc(FEEL_HASH, sizeof(s32)), FEEL.open = (s32 *)calloc(FEEL_NODES, sizeof(s32));
+    FEEL.nn = FEEL.nopen = FEEL.len = FEEL.at = 0;
+    static OskGameSettings gs;
+    osk_game_settings_defaults(&gs);
+    static f32 pts[OSK_NAV_MAX_PATH][3];
+    s32 found = -1;
+    u32 best = 0, asked = 0;
+    const u64 t0 = osk_time_us();
+    if (FEEL.n && FEEL.hash && FEEL.open) {
+        feel_add(A.player.pos, goal, -1, 0);
+        for (s32 i; found < 0 && (i = feel_pop()) >= 0 && (double)(osk_time_us() - t0) < FEEL_SECONDS * 1e6;)
+            for (int jump = 0; jump < 2 && found < 0; jump++)
+                for (int d = 0; d < FEEL_DIRS && found < 0; d++) {
+                    f32 q[3];
+                    if (!feel_go(&gs, FEEL.n[i].p, (f32)d * (6.2831853f / FEEL_DIRS), jump, q)) continue;
+                    const s32 k = feel_add(q, goal, i, (u8)jump);
+                    if (k < 0) continue;
+                    if (FEEL.n[k].g < FEEL.n[best].g) best = (u32)k;
+                    if (hypotf(q[0] - goal[0], q[1] - goal[1]) < 120.f && fabsf(q[2] - goal[2]) < 110.f) found = k;
+                    else if (!(++asked & 7u)) { /* (where the map leads on from) */
+                        const u32 np = osk_nav_find_path(q, goal, pts, OSK_NAV_MAX_PATH);
+                        if (np && feel_dist(pts[np - 1], goal) < 150.f) found = k;
+                    }
+                }
+    }
+    static s32 back[4096];
+    u32 n = 0;
+    for (s32 i = found; i >= 0 && n < OSK_ARRAY_COUNT(back); i = FEEL.n[i].from) back[n++] = i;
+    const int ok = n > 1 && n <= OSK_ARRAY_COUNT(FEEL.way);
+    for (u32 k = 0; ok && k < n; k++) memcpy(FEEL.way[k], FEEL.n[back[n - 1 - k]].p, 12), FEEL.jump[k] = FEEL.n[back[n - 1 - k]].jump;
+    if (ok) FEEL.len = n, FEEL.at = 1, FEEL.t = 0.f, memcpy(FEEL.goal, goal, 12);
+    const f32 *e = FEEL.nn ? FEEL.n[ok ? (u32)found : best].p : goal;
+    OSK_LOGI("bot: feels his way from (%.0f %.0f %.0f) to (%.0f %.0f %.0f): %s, %u steps, %u places, %.1f s; as far as (%.0f %.0f %.0f)", (double)A.player.pos[0], (double)A.player.pos[1],
+             (double)A.player.pos[2], (double)goal[0], (double)goal[1], (double)goal[2], ok ? "there is one" : "none", (unsigned)n, (unsigned)FEEL.nn, (double)(osk_time_us() - t0) / 1e6,
+             (double)e[0], (double)e[1], (double)e[2]);
+    if (!ok) {
+        const u32 k = FEEL.nno++ % OSK_ARRAY_COUNT(FEEL.no);
+        memcpy(FEEL.no[k].from, A.player.pos, 12), memcpy(FEEL.no[k].goal, goal, 12);
+    }
+    free(FEEL.n), free(FEEL.hash), free(FEEL.open);
+    FEEL.n = NULL, FEEL.hash = FEEL.open = NULL;
+    return ok;
+}
+/* He goes it: 1 = this frame's steps are his. */
+static int feel_step(f32 dt) {
+    if (!FEEL.len) return 0;
+    f32 *p = A.player.pos;
+    while (FEEL.at < FEEL.len && hypotf(FEEL.way[FEEL.at][0] - p[0], FEEL.way[FEEL.at][1] - p[1]) < 22.f && fabsf(FEEL.way[FEEL.at][2] - p[2]) < 60.f) FEEL.at++, FEEL.t = 0.f;
+    if (FEEL.at >= FEEL.len) { FEEL.len = 0, FEEL.again = 0, BOT.n = 0, BOT.plan_t = 0.f; return 0; }
+    const f32 *to = FEEL.way[FEEL.at];
+    if ((FEEL.t += dt) > 4.f || (A.player.grounded && fabsf(to[2] - p[2]) > 700.f)) { /* it went otherwise: again from here */
+        FEEL.len = 0;
+        if (++FEEL.again < 5u && A.player.grounded) return feel_start(FEEL.goal);
+        FEEL.again = 0;
+        return 0;
+    }
+    const f32 dx = to[0] - p[0], dy = to[1] - p[1], yaw = atan2f(dx, dy);
+    if (FEEL.jump[FEEL.at] && A.player.grounded && fmodf(FEEL.t, 1.5f) <= dt) s_bot_jump = 1;
+    QG.walk = !FEEL.jump[FEEL.at] && A.player.grounded && hypotf(dx, dy) < 60.f ? 1 : 2, QG.walk_yaw = yaw;
+    A.camera.yaw += wrapf_pi(yaw - A.camera.yaw) * fminf(dt * 8.f, 1.f), A.camera.pitch = 0.f;
+    BOT.stuck_t = 0.f, MQ.best_t = 0.f, s_bot_lost_t = s_mq_nearer_t = 0.f, s_bot_walk_t = 0.f;
+    return 1;
+}

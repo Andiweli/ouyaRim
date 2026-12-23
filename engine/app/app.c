@@ -13979,6 +13979,12 @@ static u32 side_targets(OskQuestSys *qs, OskQuestTarget *t, u32 cap);
 static int side_presses(void);
 static void side_barred(u32 door);
 static int bot_shut_asks(u32 space, u32 toward);
+#ifndef __vita__
+static int feel_start(const f32 goal[3]); /* app_feel.inc.h */
+static int feel_on(void);
+#else
+#define feel_on() 0
+#endif
 static int mq_quest(const OskQuestSys *qs, u32 q) {
     if (side_on()) return q && q == side_quest();
     if (s_mq_line) {
@@ -14530,7 +14536,7 @@ static void mq_frame(f32 dt) {
     static f32 hint_t;
     /* (not while he still gets nearer to where he goes: Ustengrav's second level was skipped, 9,500 units of it) */
     const int under_way = BOT.have && BOT.t.in_player_space && BOT.n && s_mq_nearer_t < 45.f;
-    if (MQ.since > 60.f && !under_way && (hint_t -= dt) <= 0.f && !QG.ai_driven && DR.phase == OSK_APP_TRANSITION_NONE) {
+    if (MQ.since > 60.f && !under_way && !feel_on() && (hint_t -= dt) <= 0.f && !QG.ai_driven && DR.phase == OSK_APP_TRANSITION_NONE) {
         hint_t = 30.f;
         const u32 w = DR.interior ? 0 : DR.cur_world, c = DR.interior ? DR.interior_cell : 0;
         f32 tp[3], within = 0.f;
@@ -14736,6 +14742,9 @@ static void mq_frame(f32 dt) {
             break;
         }
     }
+#ifndef __vita__
+    if (side_on() && !far && d < 5000.f && feel_start(p)) { MQ.best_t = 0.f, MQ.best = 1e30f, BOT.n = 0; return; }
+#endif
     s_door_barred.n = 0;
     if (routed) tried_door = go->door, tried_sp = c ? c : w, tried_there = 0, memcpy(tried_at, at, 12);
     else if (door_failed && side_on() && ref_lock(go->door) > 100) { side_barred(go->door); return; }
@@ -14903,6 +14912,9 @@ static int bot_step_free(void *user, const f32 a[3], const f32 b[3]) {
     OskRayHit hit;
     return !A.col || !osk_collision_raycast(A.col, o, d, l, &hit);
 }
+#endif
+#ifndef __vita__
+#include "app/app_feel.inc.h"
 #endif
 static f32 s_bot_detour_t;
 static int s_bot_jump; /* he stands before a step too high to walk up: a jump, once */
@@ -15467,6 +15479,9 @@ static void bot_frame(f32 dt) {
                  (double)BOT.t.pos[1], (double)BOT.t.pos[2], (unsigned)BOT.t.door, (unsigned)BOT.n, (double)BOT.stuck_t,
                  BOT.n ? (double)BOT.pts[0][0] : 0., BOT.n ? (double)BOT.pts[0][1] : 0., BOT.n ? (double)BOT.pts[0][2] : 0.);
     }
+#ifndef __vita__
+    if (side_on() && !bot_foe() && feel_step(dt)) return;
+#endif
     if (!BOT.have) return;
     int aim = 0;
     f32 dx = BOT.t.pos[0] - A.player.pos[0], dy = BOT.t.pos[1] - A.player.pos[1];

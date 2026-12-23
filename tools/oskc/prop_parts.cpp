@@ -19,8 +19,13 @@ namespace {
 using namespace seq;
 using osk::PakWriter;
 
-enum { FORTH, BACK, FIRST, LAST }; // the clip, the clip backwards, how it stands at its beginning / end
-struct Word { const char *folder, *event, *clip; int how; };
+// The clip, the clip backwards, how it stands at its beginning / end; and for a graph whose states each hold the clip at one moment
+// and that blends from one to the other (a rising floor): to the sixth `step` of it from where the model lies, and back.
+enum { FORTH, BACK, FIRST, LAST, REACH, LEAVE };
+struct Word { const char *folder, *event, *clip; int how, step = 0; };
+#define STEP(up, dn, n) \
+    {"norplatformtrap/", up, "up", REACH, n}, {"norplatformtrap/", dn, "down", REACH, n}, \
+    {"norplatformtrap/", "Mid@" up, "up", LEAVE, n}, {"norplatformtrap/", "Mid@" dn, "down", LEAVE, n}
 const Word kWords[] = {
     {"levers/ruinslever", "PullDown", "pulldown", FORTH}, {"levers/ruinslever", "PushDown", "pushdown", FORTH},
     {"levers/ruinslever", "PullUp", "pullup", FORTH}, {"levers/ruinslever", "PushUp", "pushup", FORTH},
@@ -36,7 +41,9 @@ const Word kWords[] = {
     {"bowtrap/", "TriggerAll", "fire", FORTH}, {"bowtrap/", "Reset01", "reload01", FORTH}, {"bowtrap/", "Reset02", "reload02", FORTH},
     {"bowtrap/", "Reset03", "reload03", FORTH}, {"bowtrap/", "ResetAll", "reload", FORTH},
     {"civilwar/catapult/", "Fire", "fire01", FORTH}, {"civilwar/catapult/", "Reload", "reload", FORTH}, {"civilwar/catapult/", "StartFired", "fire01", LAST},
+    STEP("128Up", "128Dn", 1), STEP("256Up", "256Dn", 2), STEP("384Up", "384Dn", 3), STEP("512Up", "512Dn", 4), STEP("640Up", "640Dn", 5), STEP("768Up", "768Dn", 6),
 };
+#undef STEP
 
 const int kPoses = 9; // of a clip that bends a skin
 
@@ -417,9 +424,10 @@ bool prop_parts(const BsaSet &bsa, const std::string &model, const std::string &
         const Sequence &q = clips[x->clip];
         OskPropSeq s{};
         s.name = (u32)pool.size(), pool += x->event, pool += '\0';
-        s.duration = x->how <= BACK ? q.stop : 0.f;
+        const bool blends = x->how >= REACH;
+        s.duration = x->how <= BACK || blends ? q.stop : 0.f;
         s.track_first = (u32)tracks.size(), s.track_count = (u16)track.size();
-        const int n = x->how <= BACK ? std::max(2, (int)std::lround(q.stop * 30.f) + 1) : 1;
+        const int n = x->how <= BACK || blends ? std::max(2, (int)std::lround(q.stop * 30.f) + 1) : 1;
         for (size_t p = 0; p < track.size(); p++) {
             OskPropTrack t = track[p];
             t.key_first = (u32)keys.size();
@@ -428,12 +436,14 @@ bool prop_parts(const BsaSet &bsa, const std::string &model, const std::string &
                 std::vector<OskPropKey> all;
                 for (int k = 0; k < n; k++) {
                     const f32 u = n > 1 ? (f32)k / (f32)(n - 1) : 0.f;
-                    const M rel = mul(chain_at(&q, node[p], q.stop * (x->how == FORTH ? u : x->how == BACK ? 1.f - u : x->how == LAST ? 1.f : 0.f)), back);
+                    const f32 v = x->how == LEAVE ? 1.f - u : u, part = blends ? v * v * (3.f - 2.f * v) : 1.f; // (hkbBlendingTransitionEffect, smooth)
+                    const f32 at = blends ? (f32)x->step / 6.f : x->how == FORTH ? u : x->how == BACK ? 1.f - u : x->how == LAST ? 1.f : 0.f;
+                    const M rel = mul(chain_at(&q, node[p], q.stop * at), back);
                     double r[4];
                     get_quat(rel, r);
                     OskPropKey e{};
                     e.t = s.duration * u, e.scale = 1.f;
-                    for (int i = 0; i < 3; i++) e.pos[i] = (f32)rel[(size_t)i * 4 + 3];
+                    for (int i = 0; i < 3; i++) e.pos[i] = (f32)rel[(size_t)i * 4 + 3] * part; // (what blends only moves)
                     for (int i = 0; i < 4; i++) e.rot[i] = (f32)r[i];
                     if (!all.empty()) {
                         f32 dot = 0;
