@@ -1511,7 +1511,7 @@ static u32 swing_pick(const OskRayHit *hit, const f32 eye[3], const f32 fwd[3], 
         s = &SW.d[i];
     }
     OskRecDoorAnim a;
-    if (!s || !osk_world_ref_enabled(s->cell, s->idx) || !ui_row("DRAN", s->base, &a, sizeof a) || a.flags & OSK_DOORF_HIDDEN) return 0;
+    if (!s || !osk_world_ref_enabled(s->cell, s->idx) || !ui_row("DRAN", s->base, &a, sizeof a)) return 0; /* ("hidden", the false back of a wardrobe, is so to the marker: hands open it, MS11) */
     return (u32)(s - SW.d) + 1u;
 }
 
@@ -15186,7 +15186,7 @@ static void bot_frame(f32 dt) {
             if (lever && side_on() && osk_quest_door_open(qs, lever_of)) last = lever, again_t = 20.f, lever = 0, BOT.n = 0; /* (it opened) */
             if (lever && BOT.have) {
                 s_mq_nearer_t = 0.f, s_bot_detour_t = 25.f; /* (there and back is not lost) */
-                if (hypotf(lp[0] - A.player.pos[0], lp[1] - A.player.pos[1]) < 130.f && fabsf(lp[2] - A.player.pos[2]) < 150.f) {
+                if (hypotf(lp[0] - A.player.pos[0], lp[1] - A.player.pos[1]) < (side_on() && BOT.stuck_t >= 2.f ? 170.f : 130.f) && fabsf(lp[2] - A.player.pos[2]) < 150.f) {
                     OSK_LOGI("mq: uses %08x", (unsigned)lever);
                     osk_quest_activate(qs, lever, 0x14u);
                     last = lever, again_t = 120.f, lever = 0, BOT.n = 0;
@@ -15654,7 +15654,7 @@ static void bot_frame(f32 dt) {
         if (!r || !osk_world_ref_enabled(SW.d[i].cell, SW.d[i].idx)) continue;
         const f32 rx = r->sphere[0] - A.player.pos[0], ry = r->sphere[1] - A.player.pos[1];
         OskRecDoorAnim da;
-        if (!ui_row("DRAN", SW.d[i].base, &da, sizeof da) || da.flags & OSK_DOORF_HIDDEN) continue;
+        if (!ui_row("DRAN", SW.d[i].base, &da, sizeof da) || (da.flags & OSK_DOORF_HIDDEN && BOT.stuck_t < 1.f)) continue;
         const u32 lv = rx * rx + ry * ry < 130.f * 130.f && fabsf(r->pos[2] - A.player.pos[2]) < 130.f ? ref_lock(SW.d[i].form) : 999;
         static f32 again;
         if (lv > 100 && lv < 999 && (again -= dt) > 0.f) continue;

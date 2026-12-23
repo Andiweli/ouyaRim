@@ -139,5 +139,18 @@ void ig_placed(const std::string &data) {
     ig_idle(30);
     IG_CHECK(offered(notes, nat), "enabled, they are (\"%s\")", ig_prompt().c_str());
 
+    // Hjerim's wardrobe (MS11): its door, then the false back behind it, both by hand
+    if (ig_travel(0, 0x00016778u, {1936.f, -1800.f, -50.f}, 0.f)) {
+        const u32 door = 0x000DF5A4u, back = 0x000DF5A3u;
+        IG_CHECK(ig_approach(door), "the wardrobe's door is offered (\"%s\")", ig_prompt().c_str());
+        ig_press(OSK_BTN_CROSS, 90);
+        IG_CHECK(osk_quest_door_open(ig_qs(), door), "it opens");
+        ig_stand({1936.f, -1790.f, -50.f}, 0.f);
+        IG_CHECK(ig_aim({1936.f, -1696.f, 30.f}) == back, "the false back is offered (\"%s\")", ig_prompt().c_str());
+        ig_press(OSK_BTN_CROSS, 120);
+        IG_CHECK(osk_quest_door_open(ig_qs(), back), "it opens too");
+        IG_CHECK(ig_walk_to({1936.f, -1560.f, 0.f}, 60.f, 240), "he walks through the wardrobe");
+    } else IG_CHECK(false, "into Hjerim");
+
     ig_budget("placed things");
 }
