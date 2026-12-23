@@ -851,10 +851,10 @@ static u32 ribbon(const Slot *s, const OskPsysEmitter *e, u32 i, Inst head, u32 
             if (c[3] > 0.004f && half > 0.f && xy > 1e-4f) {
                 Inst *o = &s->inst[ni++];
                 *o = head;
-                o->half = half;
+                o->half = 2.f * half; /* and a turn of half the length: no fade at its edges (osk_billboard_fade) */
                 for (int m = 0; m < 3; m++) o->pos[m] = a[m] + d[m] * k, o->col[m] = to_u8(c[m]);
                 o->col[3] = to_u8(c[3]);
-                o->rot[0] = (s16)(x / xy * 32767.f), o->rot[1] = (s16)(y / xy * 32767.f);
+                o->rot[0] = (s16)(x / xy * 16383.f), o->rot[1] = (s16)(y / xy * 16383.f);
                 const f32 mid = (age - tail) / most, du = half * (ta - tb) / (len * most);
                 o->uv[0] = (u16)(u + w * clampf(mid - du, 0.f, 1.f));
                 o->uv[2] = (u16)(u + w * clampf(mid + du, 0.f, 1.f));
@@ -1698,5 +1698,10 @@ void osk_particles_log_slots(void) {
                  (unsigned)e->material, (double)s->dist, s->n, s->cap, s->ninst, (unsigned)s->visible, (double)s->est_px,
                  (double)s->lod_emit, (double)s->lod_size, (double)e->birth_rate, (double)s->rate_scale, (double)s->E[3],
                  (double)s->E[7], (double)s->E[11], (double)s->light, s->nf, s->trail ? " trail" : "");
+        if (s->visible) {
+            char a[64], b[64];
+            const char *base = osk_res_mesh_texture_note(P.mm[e->material].res, 0, 0, a, sizeof a), *pal = osk_res_mesh_texture_note(P.mm[e->material].res, 0, 3, b, sizeof b);
+            OSK_LOGI("particles:   base %s, palette %s", base ? base : "none", pal ? pal : "none");
+        }
     }
 }

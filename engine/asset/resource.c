@@ -925,6 +925,16 @@ static void build_mesh_textures(const ResMeta *m) {
     }
 }
 
+const char *osk_res_mesh_texture_note(OskResMesh h, u32 material, u32 slot, char *buf, u32 cap) {
+    static const char *const kState[] = {"waiting", "queued", "loading", "there", "leaving", "failed"};
+    const ResSlot *s = slot_of(h, NULL), *t;
+    if (!s || s->type != OSK_RES_MESH || !s->meta || material >= s->meta->material_count || slot >= RES_MAT_DEPS) return NULL;
+    if (!(t = slot_of(s->meta->deps[material * RES_MAT_DEPS + slot], NULL))) return NULL;
+    snprintf(buf, cap, "%016llx %s%s gpu %x", (unsigned long long)t->key, (u32)t->state < OSK_ARRAY_COUNT(kState) ? kState[t->state] : "?",
+             (t->flags & F_TAIL) ? " (tail)" : "", (unsigned)t->gpu);
+    return buf;
+}
+
 static void build_terrain_textures(const ResMeta *m, OskGpuTexture out[4][5]) {
     for (u32 q = 0; q < 4; q++)
         for (u32 l = 0; l < 5; l++) out[q][l] = osk_res_texture_gpu(m->deps[q * 5 + l]);

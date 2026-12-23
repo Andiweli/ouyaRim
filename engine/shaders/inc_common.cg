@@ -367,6 +367,22 @@ half3 osk_grade(half3 y)
 #endif
 }
 
+/* A particle's picture fades towards its corners. A turn of half the length marks a piece of a ribbon (engine/fx/particles.c),
+ * which goes on in the next piece: no fade. */
+float osk_billboard_fade(float2 k, float2 turn)
+{
+    return saturate(1.25 - 0.85 * dot(k, k) * saturate(1.4 * dot(turn, turn) - 0.36));
+}
+
+/* A light added to the picture (source x its alpha). Where a channel is above 1, an 8-bit target cuts it before the alpha is
+ * applied: a strong blue came out grey. The same colour at 1, that much more opaque. (The few that blend ONE, ONE,
+ * without the alpha, keep their colour and are as bright as 1 lets them.) */
+half4 osk_added(half3 c, half a)
+{
+    half over = max((half)1.0, max(c.r, max(c.g, c.b)));
+    return half4(c * ((half)1.0 / over), a * over);
+}
+
 /* The whole grade for a colour without fog (sky, additive effects). */
 half3 osk_grade_full(half3 c)
 {
