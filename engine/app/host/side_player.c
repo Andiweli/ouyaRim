@@ -421,11 +421,12 @@ static int sp_arrival_at(OskQuestSys *qs, u32 q, u32 i, u32 at_n, OskSideGoal *g
 static int sp_arrival(OskQuestSys *qs, u32 q, OskSideGoal *g) {
     const u32 n = qs->t.smnd ? ((const OskRecTableHeader *)qs->t.smnd)->count : 0;
     u32 nth = 0, nodes = 0;
-    for (u32 round = 0; round < 6u && SP.sm_i < (nodes > 3u ? 2u * nodes : 6u); round++) {
+    for (u32 i = 0; i < n; i++) nodes += (u32)sp_arrival_at(qs, q, i, 0, g);
+    for (u32 round = 0; round < 6u && SP.sm_i < (nodes > 3u ? 5u * nodes : 6u); round++) {
         int any = 0;
         for (u32 i = 0; i < n; i++) {
             if (!sp_arrival_at(qs, q, i, round, g)) continue;
-            any = 1, nodes += !round;
+            any = 1;
             if (nth++ < SP.sm_i) continue;
             SP.sm_i++;
             OSK_LOGI("side: %s begins on arrival: to %s (%08x)", osk_quest_edid(qs, q), osk_quest_location_name(qs, s_arrival_loc), (unsigned)s_arrival_loc);
