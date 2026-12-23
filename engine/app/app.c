@@ -1169,6 +1169,7 @@ static int s_route_active;
 void osk_app_set_route_active(int on) { s_route_active = on ? 1 : 0; }
 static int s_hide_fp_geometry; /* Game.ShowFirstPersonGeometry(false): no first-person arms */
 static OskEnvImod s_imod; /* imagespace modifiers in effect this frame (imod.c) */
+u32 g_osk_app_leave_out; /* script step "cost": OSK_LEAVE_* */
 static void qg_hold_black(void);
 static const char *qg_help_text(f32 *alpha);
 
@@ -16311,6 +16312,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
                          (double)A.env_state.grade_avg_luma);
         }
         if (DR.interior) osk_env_set_room(&A.env, osk_world_room_at(F->view.cam_pos));
+        if (g_osk_app_leave_out & OSK_LEAVE_IMOD) memset(&s_imod, 0, sizeof s_imod);
         osk_env_set_imod(&A.env, &s_imod);
         F->view.under_water = eye_water(F->view.cam_pos);
         osk_env_update(&A.env, dt, &A.env_state);
@@ -16455,7 +16457,11 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
 
     OSK_ZONE_BEGIN("particles"); /* T-PARTICLES: after actors & combat so spell hand art and breath track this frame's bones */
     if (!app_paused()) fxe_frame_update(dt, &F->view);
+    const u32 leave = g_osk_app_leave_out;
+    u32 kept = F->draws.count;
     osk_art_draw(&F->view, &F->draws); /* issue #4: the meshes of the game's effect models (breath cones, spells) */
+    if (leave & OSK_LEAVE_ART) F->draws.count = kept;
+    if (leave & OSK_LEAVE_MEMBRANES) F->draws.membrane_count = 0;
     OskWorldPropClock lit[32]; /* word walls, standing stones .. */
     for (u32 i = 0, n = osk_world_prop_clocks(lit, OSK_ARRAY_COUNT(lit)); i < n; i++) osk_art_clock(lit[i].mesh, lit[i].seconds);
 #ifdef __vita__
@@ -16464,8 +16470,16 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         osk_particles_set_fill_budget(osk_ptc_budget_update(&s_ptc_budget, gx ? gx->flip_late_us : -1));
     }
 #endif
+#ifdef __vita__
+    osk_body_emit_late(osk_gfx_extra_stats() ? osk_gfx_extra_stats()->flip_late_us : -1);
+#endif
     osk_particles_set_fx_share(osk_body_emit_room());
-    if (!s_undrawn) osk_particles_frame(app_paused() ? 0.f : dt, &F->view, &F->draws), osk_body_emit_frame(app_paused() ? 0.f : dt, &F->view, &F->draws);
+    if (!s_undrawn) {
+        kept = F->draws.count, osk_particles_frame(app_paused() ? 0.f : dt, &F->view, &F->draws);
+        if (leave & OSK_LEAVE_PARTICLES) F->draws.count = kept;
+        kept = F->draws.count, osk_body_emit_frame(app_paused() ? 0.f : dt, &F->view, &F->draws);
+        if (leave & OSK_LEAVE_EMIT) F->draws.count = kept;
+    }
     OSK_ZONE_END();
 
     OSK_ZONE_BEGIN("audio");
