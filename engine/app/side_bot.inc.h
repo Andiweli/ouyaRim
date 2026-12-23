@@ -8,6 +8,7 @@ static struct {
     int have, hit, talked, said, used, ok, busy, over, barred, casts; /* over: 1 nothing left to try */
     OskSideGoal g;
     f32 t, at_t, hold_t, idle_t, busy_t, look_t, wait_t;
+    u32 seen[24], nseen; /* the places he came to since the last step */
     u32 space, waited, kill; /* kill: whom he is after; s_side_kill once he is close: from there it is a fight */
     s32 sig;
 } SIDE;
@@ -238,7 +239,13 @@ static void side_frame(OskQuestSys *qs, f32 dt) {
         if (q != SIDE.quest) OSK_LOGI("side: on %s (stage %d, running %d)", osk_quest_edid(qs, q), osk_quest_get_stage(qs, q), osk_quest_is_running(qs, q));
         if (SIDE.have && SIDE.g.how != OSK_SIDE_WAIT) side_done("the quest moved on");
         SIDE.quest = q, SIDE.sig = st, SIDE.idle_t = SIDE.busy_t = 0.f;
-        MQ.since = 0.f;
+        MQ.since = 0.f, SIDE.nseen = 0;
+    }
+    { /* a room of the dungeon he had not come to yet is a step on too (Mzulft's three take him half an hour) */
+        const u32 here = DR.interior ? DR.interior_cell : DR.cur_world;
+        u32 i = 0;
+        while (i < SIDE.nseen && SIDE.seen[i] != here) i++;
+        if (i == SIDE.nseen && i < OSK_ARRAY_COUNT(SIDE.seen)) SIDE.seen[SIDE.nseen++] = here, MQ.since = 0.f;
     }
     { /* round and round somebody who stands and waits for something else (Tolfdir before the grate, MG02 60: a lever) */
         static f32 hold[3];

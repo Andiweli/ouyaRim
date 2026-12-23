@@ -3,6 +3,7 @@
 #include "../../../bench/script/replay.c"
 
 #include "app/host/side_craft.h"
+#include "app/host/side_puzzle.h"
 #include "app/side_brain.h"
 #include "inventory/inventory.h"
 #include "ui/ui_data.h"
@@ -272,6 +273,53 @@ static int sp_craft(OskQuestSys *qs, u32 q, OskSideGoal *g) {
     }
     return 1;
 }
+/* He stands before a door that opens only with its key (the Oculory, mg06 30): where the key is. One a quest put into a chest
+ * or on somebody first, then what lies about and what is in the chests and on the bodies of the cells that are loaded. */
+static int sp_key_at(OskQuestSys *qs, OskSideGoal *g, u32 key, u32 from, const f32 *pos) {
+    u32 w = g_bot.world, c = g_bot.cell;
+    f32 p[3];
+    if (osk_quest_ref_disabled(qs, from) || (bot_is_actor(qs, from) && !osk_quest_ref_dead(qs, from) && !osk_quest_actor_hostile(qs, from))) return 0; /* (no friend's pocket) */
+    if (!osk_quest_ref_position(qs, from, p, &w, &c)) {
+        if (!pos) return 0;
+        memcpy(p, pos, 12), w = g_bot.world, c = g_bot.cell;
+    }
+    g->how = OSK_SIDE_LOOT, g->ref = from, g->item = key, g->world = c ? 0 : w, g->cell = c, memcpy(g->pos, p, 12);
+    return 1;
+}
+static int sp_key(OskQuestSys *qs, OskSideGoal *g) {
+    const OskWorldCell *cells[64];
+    const u32 nc = osk_world_ready_cells(cells, 64);
+    u32 key = 0, door = 0;
+    f32 best = 450.f * 450.f;
+    for (u32 c = 0; c < nc; c++)
+        for (u32 i = 0; i < cells[c]->ref_count; i++) {
+            const u32 ref = cells[c]->refs[i].form_id;
+            const f32 d = bot_d2(cells[c]->refs[i].pos, g_bot.pos);
+            OskRecLock l;
+            s32 lv = 0;
+            if (d * d >= best || !ui_row("ULCK", ref, &l, sizeof l) || !l.key || !osk_quest_ref_lock(qs, ref, &lv) || (lv > 0 ? lv : (s32)l.level) <= 100 || osk_inv_count(osk_inv_player(), l.key) > 0) continue;
+            best = d * d, key = l.key, door = ref;
+        }
+    if (!key || !bot_cast_ok(door ^ key, 3)) return 0;
+    for (u32 q = 0; q < qs->nquest; q++) for (u32 a = 0; a < qs->qrows[q].aliases.count; a++) {
+        const u32 it = qs->alias_fill[qs->qrows[q].aliases.first + a], in = it && osk_q_ref_base(qs, it) == key ? osk_q_ref_container(qs, it) : 0;
+        if (in && in != OSK_PLAYER_REF && sp_key_at(qs, g, key, in, NULL)) goto found;
+    }
+    for (u32 c = 0; c < nc; c++)
+        for (u32 i = 0; i < cells[c]->ref_count; i++) {
+            const OskCellRef *r = &cells[c]->refs[i];
+            if (r->base_form_id == key && !osk_witems_is_taken(r->form_id)) {
+                g->how = OSK_SIDE_TAKE, g->ref = r->form_id, g->world = g_bot.world, g->cell = g_bot.cell, memcpy(g->pos, r->pos, 12);
+                goto found;
+            }
+            if (((r->flags & OSK_REFF_CONTAINER) || bot_is_actor(qs, r->form_id)) && osk_q_item_count(qs, r->form_id, key) > 0 && sp_key_at(qs, g, key, r->form_id, r->pos)) goto found;
+        }
+    OSK_LOGI("side: NOTE: door %08x wants key %08x, nowhere near", (unsigned)door, (unsigned)key);
+    return 0;
+found:
+    OSK_LOGI("side: door %08x wants key %08x: from %08x", (unsigned)door, (unsigned)key, (unsigned)g->ref);
+    return 1;
+}
 static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cell, OskSideGoal *g) {
     sp_vars(qs);
     if (getenv("OSK_SIDE_DEBUG") && osk_q_index(qs, q) >= 0) { /* whom and what its aliases hold */
@@ -287,6 +335,7 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
     if (osk_q_index(qs, q) < 0) return;
     const s32 st = osk_quest_get_stage(qs, q);
     replay_dialogue_targets(qs, q, st, 1);
+    if (sp_key(qs, g) || side_puzzle(qs, q, st, g)) return;
     const u32 foe = sp_kill(qs, q);
     if (foe) {
         u32 w = 0, c = 0;
