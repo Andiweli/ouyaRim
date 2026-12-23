@@ -2,6 +2,7 @@
 #include "app/host/side_puzzle.h"
 #include <math.h>
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "core/log.h"
@@ -55,6 +56,7 @@ typedef struct { const char *quest; s16 from, to; u8 how; u32 ref, item; f32 amo
     {q, st, st, OSK_SIDE_USE, 0xBE4CFu, 0, 3}, {q, st, st, OSK_SIDE_USE, 0xBE4CBu, 0, 3}, {q, st, st, OSK_SIDE_USE, 0xBE4CFu, 0, 3}, \
     {q, st, st, OSK_SIDE_USE, 0xBE4C7u, 0, 3}, {q, st, st, OSK_SIDE_USE, 0xC061Cu, 0, 3}, {q, st, st, OSK_SIDE_USE, 0xBE4CAu, 0, 2}
 static const Step k_steps[] = {
+    {"@16EA1", 0, 0, OSK_SIDE_USE, 0x24D03u, 0, 0}, {"@16EA1", 0, 0, OSK_SIDE_USE, 0x5707Cu, 0, 0}, {"@16EA1", 0, 0, OSK_SIDE_USE, 0x5707Au, 0, 0}, /* Bloodlet Throne: into the arena, on, and out of it */
     /* Powers of the Elements: on each pedestal it is lit by its element, and the last book is read */
     {"MGRitual01", 10, 10, OSK_SIDE_USE, AL(1), 0, 0}, {"MGRitual01", 10, 10, OSK_SIDE_CAST, AL(1), FLAMES, 0}, {"MGRitual01", 10, 10, OSK_SIDE_USE, AL(1), 0, 0},
     {"MGRitual01", 10, 10, OSK_SIDE_USE, AL(6), 0, 0}, {"MGRitual01", 10, 10, OSK_SIDE_CAST, AL(6), FROSTBITE, 0}, {"MGRitual01", 10, 10, OSK_SIDE_USE, AL(6), 0, 0},
@@ -243,13 +245,17 @@ static u32 alias_ref(OskQuestSys *qs, u32 quest, u32 id) {
     for (u32 i = 0; a && i < qs->qrows[q].aliases.count; i++) if (a[i].id == (s32)id) return qs->alias_fill[qs->qrows[q].aliases.first + i];
     return 0;
 }
+static int step_for(const OskQuestSys *qs, const Step *s, const char *id, s32 stage) { /* "@CELL": whatever quest takes him into that cell */
+    if (s->quest[0] == '@') return (u32)strtoul(s->quest + 1, NULL, 16) == qs->player_cell;
+    return !strcmp(s->quest, id) && stage >= s->from && stage <= s->to;
+}
 static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, OskSideGoal *g) {
     u32 n = 0;
-    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_steps); i++) n += !strcmp(k_steps[i].quest, id) && stage >= k_steps[i].from && stage <= k_steps[i].to;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_steps); i++) n += (u32)step_for(qs, &k_steps[i], id, stage);
     if (!n || at >= n * 3u) return 0;
     u32 k = at % n;
     const Step *s = k_steps;
-    for (;; s++) if (!strcmp(s->quest, id) && stage >= s->from && stage <= s->to && !k--) break;
+    for (;; s++) if (step_for(qs, s, id, stage) && !k--) break;
     const u32 of = s->ref & 0xF0000000u, ref = of == 0xA0000000u ? alias_ref(qs, quest, s->ref & 0xFFFFu) : of == 0xD0000000u ? (osk_quest_is_running(qs, 0x4BCF1u) ? alias_ref(qs, 0x4BCF1u, s->ref & 0xFFFFu) : 0) : of == 0xB0000000u ? (osk_quest_is_running(qs, WE100) ? alias_ref(qs, WE100, s->ref & 0xFFFFu) : 0) : of == 0xC0000000u ? (osk_quest_is_running(qs, WEJS14) ? alias_ref(qs, WEJS14, s->ref & 0xFFFFu) : 0) : s->ref;
     if (s->ref && !ref) return -1;
     if (s->how == OSK_SIDE_TAKE && osk_quest_ref_container(qs, ref) == OSK_PLAYER_REF) return -1; /* (has it) */
