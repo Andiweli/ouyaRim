@@ -296,6 +296,9 @@ u32 osk_quest_player_changed_location(OskQuestSys *qs, u32 old_loc, u32 new_loc)
 u32 osk_quest_story_send(OskQuestSys *qs, u32 type, u32 ref1, u32 ref2, u32 loc1, u32 loc2, u32 form, s32 v1, s32 v2);
 u32 osk_quest_story_level_up(OskQuestSys *qs, s32 new_level);
 u32 osk_quest_story_cast(OskQuestSys *qs, u32 caster, u32 target, u32 spell);
+/* The bed or workbench the player uses and its base form: most are in none of the quests' tables, and the lessons ask what
+ * kind of bench a thing was made at (HasKeyword). */
+void osk_quest_ref_used(OskQuestSys *qs, u32 ref, u32 base);
 u32 osk_quest_story_craft(OskQuestSys *qs, u32 bench, u32 item);
 u32 osk_quest_story_assault(OskQuestSys *qs, u32 victim, u32 attacker, int crime);
 u32 osk_quest_story_dead_body(OskQuestSys *qs, u32 finder, u32 body);

@@ -11977,10 +11977,12 @@ static void items_activate(void) {
             else {
                 IT.last_bed_owned = (u8)(DR.interior != 0);
                 IT.use_req = t->base, s_bench_ref = t->ref;
+                osk_quest_ref_used(osk_quest_app_sys(), t->ref, t->base);
             }
         } else {
             IT.last_bed_owned = (u8)(DR.interior != 0);
             IT.use_req = t->base, s_bench_ref = t->ref;
+            osk_quest_ref_used(osk_quest_app_sys(), t->ref, t->base);
         }
         return;
     }

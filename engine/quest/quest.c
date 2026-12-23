@@ -495,7 +495,7 @@ u32 osk_q_ref_base(const OskQuestSys *qs, u32 form) {
     const OskRecAiRef *a = qs->t.aref ? (const OskRecAiRef *)osk_rec_find(qs->t.aref, form) : NULL;
     if (a) return a->base;
     const OskRecTrig *t = qs->t.trig ? (const OskRecTrig *)osk_rec_find(qs->t.trig, form) : NULL;
-    return t ? t->base : 0;
+    return t ? t->base : form && form == qs->used_ref ? qs->used_base : 0;
 }
 
 static int ref_loc_stored(const OskQuestSys *qs, u32 form, f32 pos[3], f32 rot[3], u32 *world, u32 *cell);

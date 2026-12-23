@@ -291,6 +291,7 @@ u32 osk_quest_story_level_up(OskQuestSys *qs, s32 new_level) {
 u32 osk_quest_story_cast(OskQuestSys *qs, u32 caster, u32 target, u32 spell) {
     return osk_quest_story_send(qs, OSK_FOURCC('C', 'A', 'S', 'T'), caster, target, 0, 0, spell, 0, 0);
 }
+void osk_quest_ref_used(OskQuestSys *qs, u32 ref, u32 base) { if (qs) qs->used_ref = ref, qs->used_base = base; }
 u32 osk_quest_story_craft(OskQuestSys *qs, u32 bench, u32 item) {
     return osk_quest_story_send(qs, OSK_FOURCC('C', 'R', 'F', 'T'), bench, 0, qs ? qs->player_location : 0, 0, item, 0, 0);
 }

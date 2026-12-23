@@ -429,6 +429,7 @@ struct OskQuestSys {
     u32 ncond;
     const OskRecCond *conds;
     u32 player_location;
+    u32 used_ref, used_base; /* osk_quest_ref_used */
     u32 rng;
     const OskStoryEvent *cur_event; /* while a story event starts quests (fill-from-event aliases, event conditions) */
     SceneRun scenes[OSK_Q_MAX_SCENES];
