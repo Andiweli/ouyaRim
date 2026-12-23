@@ -189,7 +189,8 @@ static int route_open(const OskQuestSys *qs) {
         R.nav[i] = qs->t.dnav ? (const OskRecDoorNav *)osk_rec_find(qs->t.dnav, R.keys[i]) : NULL;
         if (!R.nav[i]) R.nav[i] = &none;
         const OskRecRefLoc *l = qs->t.refl ? (const OskRecRefLoc *)osk_rec_find(qs->t.refl, R.keys[i]) : NULL;
-        R.marker[i] = l && l->base == 0x00000004u;
+        /* nothing to open: the door marker, and the one door of the game without a model (the way back from Nocturnal) */
+        R.marker[i] = l && (l->base == 0x00000004u || l->base == 0x0010FCD9u);
         if (R.nav[i]->stand >= R.regions) R.regions = R.nav[i]->stand + 1u;
         if (R.nav[i]->arrive >= R.regions) R.regions = R.nav[i]->arrive + 1u;
     }

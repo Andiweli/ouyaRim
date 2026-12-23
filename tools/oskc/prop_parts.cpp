@@ -42,6 +42,7 @@ const Word kWords[] = {
     {"bowtrap/", "Reset03", "reload03", FORTH}, {"bowtrap/", "ResetAll", "reload", FORTH},
     {"civilwar/catapult/", "Fire", "fire01", FORTH}, {"civilwar/catapult/", "Reload", "reload", FORTH}, {"civilwar/catapult/", "StartFired", "fire01", LAST},
     {"blackpoolchamber/", "Open", "seq00", FORTH}, {"blackpoolchamber/", "Reset", "seq00", FIRST},
+    {"blackpoolsecretdoor/", "Open", "seq00", FORTH}, {"blackpoolsecretdoor/", "StartOpen", "seq00", LAST}, {"blackpoolsecretdoor/", "Reset", "seq00", FIRST},
     {"animated/mercerramp/", "Trigger01", "trigger01", FORTH}, {"animated/mercerramp/", "Reset01", "trigger01", FIRST},
     {"daedric/daedricreliquary/", "Open", "seq01", FORTH}, {"daedric/daedricreliquary/", "Close", "seq01", BACK},
     {"dragonpriestmaskaltar/altar/", "Open", "open", FORTH}, {"dragonpriestmaskaltar/altar/", "Close", "close", FORTH},
