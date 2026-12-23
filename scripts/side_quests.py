@@ -217,7 +217,7 @@ def run_all(o, todo, res, rf):
                 env["OSK_MQ_SAVE_AT"] = SAVE_AT.get(n, "")
                 shutil.rmtree(d + "/new", ignore_errors=True)
                 os.makedirs(d + "/new")
-            p = subprocess.Popen([sim, "--data", o.data.rstrip("/") + "/", "--load", sv, "--frames", str(o.frames * (3 if len(line) > 1 else 1)), "--fast", "--audio-volume", "0"],
+            p = subprocess.Popen([sim, "--data", o.data.rstrip("/") + "/", "--load", sv, "--frames", str(o.frames * (8 if len(line) > 1 else 1)), "--fast", "--audio-volume", "0"],
                                  stdout=open(log, "w"), stderr=subprocess.STDOUT, env=env, stdin=subprocess.DEVNULL)
             live.append((n, line, first, d, log, p, time.time()))
         time.sleep(0.2)

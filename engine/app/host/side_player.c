@@ -824,6 +824,14 @@ static int sp_choice(OskQuestSys *qs, u32 q, const OskDialogueView *v) {
     for (u32 k = 0; links && c < 0 && k < line->choices.count; k++) /* a line that asks for an answer gets one */
         for (u32 i = 0; c < 0 && i < v->nchoices; i++)
             if (v->choice_topic[i] == links[k] && !pick_count(pick_key(links[k], v->speaker)) && !topic_sets_skipped_stage(qs, q, links[k])) c = (int)i;
+    /* one who has a job for him that he has not come out with (Ondolemar's comes after "You're not from Markarth, I take it?"):
+     * he asks him about everything once */
+    if (c < 0 && g_sp_goal && v->nchoices && osk_quest_get_stage(qs, q) <= 0)
+        for (u32 i = 0; c < 0 && i < v->nchoices; i++)
+            if (!pick_count(pick_key(v->choice_topic[i], v->speaker)) && !topic_sets_skipped_stage(qs, q, v->choice_topic[i])) {
+                c = (int)i;
+                OSK_LOGI("side: asks %08x about everything: \"%s\"", (unsigned)v->speaker, v->choices[i]);
+            }
     return c;
 }
 static void sp_said(OskQuestSys *qs, const OskDialogueView *v, u32 pick) {

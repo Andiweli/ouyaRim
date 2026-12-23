@@ -134,6 +134,15 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     if (g->how == OSK_SIDE_KILL) SIDE.kill = g->ref;
     if (g->how == OSK_SIDE_TAKE && osk_quest_ref_container(qs, g->ref) == 0x14u) { side_done("has it"); return; }
     if (SIDE.talked) { side_done("talked"); return; }
+    if (g->how == OSK_SIDE_TALK) { /* a word in passing and nothing to choose (Tullius over his map, a hundred times): that is all he has to say */
+        static u32 of, began;
+        static int was;
+        const OskDialogueView *v = osk_dialogue_view();
+        const int is = osk_dialogue_active() && v && v->speaker == g->ref;
+        if (of != g->ref || SIDE.t <= dt) of = g->ref, began = 0, was = 0;
+        began += is && !was, was = is;
+        if (began >= 4 && !is) { side_done("talked"); return; }
+    }
     if (!side_targets(qs, &t, 1)) return;
     const f32 dx = t.pos[0] - A.player.pos[0], dy = t.pos[1] - A.player.pos[1], dz = t.pos[2] - A.player.pos[2], d = hypotf(dx, dy);
     const int here = t.in_player_space && !(t.door && g->how != OSK_SIDE_LEAVE), at = here && d < (g->how != OSK_SIDE_CAST ? 200.f : SIDE.casts ? 170.f : 450.f) && fabsf(dz) < 220.f;
