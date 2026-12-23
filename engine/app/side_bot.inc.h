@@ -185,8 +185,16 @@ static void side_done(const char *how) {
     bot_bow_stop();
 }
 /* everything out of a container or off a body, as "take all" does; 1 = `item` (a base, 0 any) is his now */
+static u32 s_side_gave; /* what he put something into: it stays there until a step wants something out of it */
+/* a stream he aims at a thing is held on it for as long as the step gives him (Arniel's convectors) */
+static void side_holds_on(u32 spell) {
+    const f32 more = SIDE.g.secs - 7.f;
+    if (more > 0.f && app_magic_concentration(spell) && !osk_quest_ref_is_actor(osk_quest_app_sys(), SIDE.g.ref)) s_bot_spell.t += more, s_bot_spell.full += more, s_bot_spell.hold = 1;
+}
+static int side_left_there(u32 ref) { return ref && ref == s_side_gave && !(SIDE.have && SIDE.g.how == OSK_SIDE_LOOT); }
 static int side_loot(u32 ref, u32 item) {
     OskQuestSys *qs = osk_quest_app_sys();
+    if (side_left_there(ref)) return 0;
     const u32 base = osk_quest_ref_base(qs, ref);
     const int actor = osk_quest_ref_is_actor(qs, ref);
     OskInventory *c = osk_loot_open(ref, base, actor ? OSK_CONT_KIND_CORPSE : OSK_CONT_KIND_CONTAINER);
@@ -484,7 +492,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         if (SIDE.at_t > 1.5f) side_done(side_loot(g->ref, g->item) ? "has it" : "it is not there");
         break;
     case OSK_SIDE_GIVE: {
-        const u32 base = osk_quest_ref_base(qs, g->item);
+        const u32 at_ref = osk_quest_ref_base(qs, g->item), base = at_ref ? at_ref : g->item; /* (a thing of the world, or a kind) */
         if (SIDE.at_t < 1.5f) break;
         const int actor = osk_quest_ref_is_actor(qs, g->ref);
         OskInventory *c = actor && !osk_quest_ref_dead(qs, g->ref) ? NULL : osk_loot_open(g->ref, osk_quest_ref_base(qs, g->ref), actor ? OSK_CONT_KIND_CORPSE : OSK_CONT_KIND_CONTAINER);
@@ -492,13 +500,14 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         if (i < 0) { side_done("does not have it"); break; }
         if (c) osk_inv_transfer(osk_inv_player(), (u32)i, 1, c, 0), osk_loot_touch(g->ref), osk_app_item_stored(base, 1, g->ref);
         else osk_inv_remove(osk_inv_player(), base, 1), osk_quest_item_given(qs, base, 1, g->ref); /* (into their pocket) */
+        s_side_gave = g->ref;
         side_done("given");
         break;
     }
     case OSK_SIDE_CAST:
         if (!SIDE.hit) {
             const f32 at_[3] = {t.pos[0], t.pos[1], t.pos[2] + (osk_quest_ref_is_actor(qs, g->ref) ? 45.f : 10.f)};
-            if (SIDE.at_t > (g->secs > 0.f ? 0.1f : 1.f) && bot_cast_start(g->item, at_)) SIDE.hit = 1, s_bot_spell.ref = g->ref;
+            if (SIDE.at_t > (g->secs > 0.f ? 0.1f : 1.f) && bot_cast_start(g->item, at_)) SIDE.hit = 1, s_bot_spell.ref = g->ref, side_holds_on(g->item);
             else if (SIDE.at_t > 3.f) side_done("cannot cast it");
         } else if (s_bot_spell_on == g->ref && osk_quest_ref_is_actor(qs, g->ref)) side_done("done");
         else if (!bot_casting()) {

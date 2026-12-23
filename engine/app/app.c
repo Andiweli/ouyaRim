@@ -7068,7 +7068,7 @@ static void bot_break(OskInput *in, f32 dt) {
     if (s_bot_break.swing < 0.1f) in->buttons = A.settings.btn_attack;
 }
 /* The side-quest run's spells: into his right hand, at the place, for as long as it takes; then the weapon again. */
-static struct { f32 t, full, wait, at[3]; int aim, staff; u32 ref; } s_bot_spell; /* ref: whom it is meant for */
+static struct { f32 t, full, wait, at[3]; int aim, staff, hold; u32 ref; } s_bot_spell; /* ref: whom it is meant for */
 static int bot_casting(void) { return s_bot_spell.t > 0.f; }
 static u32 s_bot_spell_on; /* the thing his last spell reached */
 static int bot_cast_start(u32 what, const f32 at[3]) {
@@ -7094,7 +7094,7 @@ static int bot_spell_bars(void) {
     }
     return 0;
 }
-static void bot_spell_out(void) { if (s_bot_spell.aim && s_bot_spell.t > 1.8f) s_bot_spell.t = 1.8f; } /* it is on its way: no more of it than that */
+static void bot_spell_out(void) { if (s_bot_spell.aim && !s_bot_spell.hold && s_bot_spell.t > 1.8f) s_bot_spell.t = 1.8f; } /* it is on its way: no more of it than that */
 static void bot_spell(OskInput *in, f32 dt) {
     in->buttons = in->pressed = 0;
     in->lx = in->ly = 0.f;
@@ -8327,6 +8327,29 @@ static void quest_npc_combat(u32 actor, u32 target, int state) {
     osk_quest_actor_combat_state(qs, actor, target, state);
 }
 static OskFrameView s_aim_view; /* this frame's camera (quest_step) */
+/* What the crosshair is on, whatever its kind, hears of the spell; its reference, 0 = none that listens. */
+static u32 spell_on_thing(OskQuestSys *qs, u32 spell, f32 range) {
+    f32 fwd[3], eye[3];
+    OskRayHit h;
+    u32 base = 0;
+    aim_ray(&s_aim_view, fwd, eye);
+    if (!A.col || !osk_collision_raycast(A.col, eye, fwd, range, &h)) return 0;
+    const u32 ref = hit_ref(&h, &base);
+    if (!ref || !osk_quest_hears_hit(qs, ref, base)) return 0;
+    if (!osk_actors_pick(eye, fwd, h.distance, 0, NULL)) osk_quest_spell_object(qs, 0x14u, spell, ref, base);
+    return ref;
+}
+/* Flames held on a thing go on telling it (Arniel's convectors count more than 15 of them: about three seconds) */
+#define STREAM_TELLS_S 0.2f
+static void quest_streams(OskQuestSys *qs, f32 dt) {
+    static f32 t;
+    const u32 spell = app_magic_streams();
+    if (!spell) { t = 0.f; return; }
+    if ((t += dt) < STREAM_TELLS_S) return;
+    t = 0.f;
+    osk_quest_hit_damage(qs, 0.f);
+    spell_on_thing(qs, spell, 1024.f);
+}
 static void quest_on_cast(u32 spell) {
     app_detect_spell(spell);
     OskQuestSys *qs = osk_quest_app_sys();
@@ -8336,18 +8359,11 @@ static void quest_on_cast(u32 spell) {
     osk_quest_story_cast(qs, 0x14u, 0, spell);
     /* T-QUEST8: objects that react to magic (the College's entrance test): the one the player aims at (shouts:
      * app_on_shout) */
-    f32 fwd[3], eye[3];
-    OskRayHit h;
-    u32 base = 0;
     osk_quest_hit_damage(qs, app_magic_spell_damage(spell));
-    aim_ray(&s_aim_view, fwd, eye);
-    if (A.col && osk_collision_raycast(A.col, eye, fwd, 4096.f, &h)) { /* the very thing the crosshair is on, whatever its kind */
-        const u32 ref = hit_ref(&h, &base);
-        if (ref && osk_quest_hears_hit(qs, ref, base)) {
-            if (!osk_actors_pick(eye, fwd, h.distance, 0, NULL)) osk_quest_spell_object(qs, 0x14u, spell, ref, base);
-            if (s_bot) s_bot_spell_on = ref, OSK_LOGI("bot: spell %08x on %08x", (unsigned)spell, (unsigned)ref);
-            return;
-        }
+    const u32 on = spell_on_thing(qs, spell, 4096.f);
+    if (on) {
+        if (s_bot) s_bot_spell_on = on, OSK_LOGI("bot: spell %08x on %08x", (unsigned)spell, (unsigned)on);
+        return;
     }
     const f32 d[2] = {sinf(A.player.heading), cosf(A.player.heading)};
     const u32 ob = osk_quest_spell_objects(qs, 0x14u, spell, A.player.pos, d, 3072.f);
@@ -10734,6 +10750,7 @@ static void people_frame(f32 dt) {
     default: break;
     }
     const int casts = app_magic_casting();
+    quest_streams(qs, A.frame.dt);
     motion_tell(qs, 0x14u, m | (casts ? OSK_QMOT_CASTING : 0u) | (casts > 1 ? OSK_QMOT_DUAL_CASTING : 0u));
     for (u32 i = 0; i < OSK_ARRAY_COUNT(s_motion); i++) /* gone with their cell */
         if (s_motion[i].ref && s_motion[i].ref != 0x14u && cb_cap(s_motion[i].ref) < 0) motion_tell(qs, s_motion[i].ref, 0);
@@ -14407,6 +14424,7 @@ int osk_app_mq_state(void) { return MQ.on ? 1 + MQ.done : 0; }
 u32 osk_app_mq_nearly_stuck(void) { return MQ.nearly; } /* counts up 30 s before each STUCK (a save there repeats it) */
 static int side_on(void); /* side_bot.inc.h */
 static int side_waits_dragon(void);
+static int side_left_there(u32 ref); /* he put something in there and wants nothing out yet */
 static void side_into(u32 trigger, const f32 at[3], u32 world, u32 cell);
 static int side_meet(u32 who, f32 within, const f32 at[3], u32 world, u32 cell);
 static u32 side_quest(void);
@@ -16101,7 +16119,7 @@ static void bot_frame(f32 dt) {
         /* in the seat the quest asked for (MQ302 "Take your seat"): pressing again would get up */
         if (!BOT.t.door && BOT.t.alias_ref && osk_quest_player_seat(qs) == BOT.t.alias_ref) return;
         /* a puzzle part already done (the lexicon in its stand, MQ205 80): pressing it again would undo it */
-        if (!BOT.t.door && BOT.t.alias_ref && osk_quest_puzzle_hold(qs, BOT.t.alias_ref)) BOT.act_t = 1.f, s_bot_press = 0;
+        if (!BOT.t.door && BOT.t.alias_ref && (osk_quest_puzzle_hold(qs, BOT.t.alias_ref) || side_left_there(BOT.t.alias_ref) || side_left_there(BOT.t.container))) BOT.act_t = 1.f, s_bot_press = 0;
         if (BOT.act_t <= 0.f && side_presses()) {
             OskActorState as;
             static int dbg = -1;

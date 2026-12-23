@@ -1334,6 +1334,10 @@ f32 app_magic_charge_time(u32 spell) {
     for (u32 i = 0; spell && i < M.spell_n; i++) if (M.spells[i].form_id == spell) return M.spells[i].charge_time;
     return 0.f;
 }
+int app_magic_concentration(u32 spell) {
+    for (u32 i = 0; spell && i < M.spell_n; i++) if (M.spells[i].form_id == spell) return M.spells[i].cast_type == OSK_CAST_CONCENTRATION;
+    return 0;
+}
 int app_magic_equip_spell(int hand, u32 spell) {
     int idx = -1;
     for (u32 i = 0; spell && i < M.spell_n; i++) if (M.spells[i].form_id == spell) idx = (int)i;
@@ -1830,6 +1834,13 @@ u32 app_magic_enchant_strike(u32 caster, u32 ench, u32 target, AppMagicHitFn hit
     for (u32 i = 0; i < s.effect_count; i++)
         s.effects[i].skipped = (once[i / 32u] >> (i % 32u) & 1u) && osk_magic_actor_has_effect(&M.m, actor_id(target), s.effects[i].mgef);
     return script_apply(caster, &s, target, hit);
+}
+u32 app_magic_streams(void) {
+    for (int h = 0; h < OSK_MAGIC_HANDS && M.ok; h++) {
+        const OskMagicCaster *c = &M.m.hand[h];
+        if (c->spell && c->state == OSK_MAGIC_ST_CASTING && c->spell->cast_type == OSK_CAST_CONCENTRATION && c->spell->delivery != OSK_DELIVERY_SELF && c->cast_t > 0.f) return c->spell->form_id;
+    }
+    return 0;
 }
 int app_magic_casting(void) {
     if (!M.ok) return 0;

@@ -108,6 +108,7 @@ typedef struct AppMagicFrame {
 } AppMagicFrame;
 
 f32 app_magic_charge_time(u32 spell); /* s to hold a spell the player knows before it is ready (0: he does not know it) */
+int app_magic_concentration(u32 spell); /* a spell the player knows that streams for as long as it is held */
 /* What casts by itself in the player's hand (0 left, 1 right), with that hand's button instead of a swing: a staff (WEAP animation
  * type 8; ench its ENCH, paid from its charge) or a scroll (ench 0; one is used up). item 0 = none. Returns 1 when the hand holds it. */
 int app_magic_set_item(int hand, u32 item, u32 ench);
@@ -236,6 +237,7 @@ u32 app_magic_enchant_shader(u32 ench); /* the effect shader (EFSH) it lays over
 int app_magic_hand_spell(int hand); /* 1 = the player has a spell (no staff) in that hand (0 left, 1 right) */
 f32 app_magic_spell_damage(u32 spell); /* what it takes from a thing it strikes: its strongest effect that takes health */
 int app_magic_cast_sound(u32 spell); /* how loud the player casts it: 0 loud, 1 normal, 2 silent, 3 very loud, -1 unheard (Quiet Casting) */
+u32 app_magic_streams(void); /* the spell that streams from the player's hand (flames, sparks), 0 none */
 int app_magic_casting(void); /* the player: 0 not, 1 casts, 2 the same spell with both hands */
 /* A hazard that was placed in the world (record PHZD). known: 1 = its record and spell are there (read now, at the start).
  * stands: it burns on for a moment at pos, nobody's in particular; call it again at least every second. */
