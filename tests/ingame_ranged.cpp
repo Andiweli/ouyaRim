@@ -94,7 +94,8 @@ static f32 comes_on(u32 ref) {
         OskActorState a, b;
         const bool ok = osk_actors_get_loaded(ref, &a);
         ig_step(OskInput{});
-        if (ok && osk_actors_get_loaded(ref, &b)) top = std::fmax(top, std::hypot(b.pos[0] - a.pos[0], b.pos[1] - a.pos[1]) / IG_DT);
+        if (ok && osk_actors_get_loaded(ref, &b) && a.combat != 3 && b.combat != 3) top = // (a blow carries it on at its own pace)
+            std::fmax(top, std::hypot(b.pos[0] - a.pos[0], b.pos[1] - a.pos[1]) / IG_DT);
     }
     return top;
 }
@@ -192,11 +193,16 @@ static void breath(IgV3 at, f32 hd) {
     IG_CHECK(lost[1] / std::fmax(secs, 0.25f) > 0.5f * want, "and %.0f stamina", (double)(lost[1] / std::fmax(secs, 0.25f)));
     IG_CHECK(slow == 0.f, "and does not slow the player (%.0f)", (double)slow);
     // its other shouts: the ice storm (200 points) and Unrelenting Force; and the breath burns whoever stands in it
-    const u32 b = osk_quest_spawn(ig_qs(), BANDIT, p, hd, 0), casts = app_magic_state()->npc_casts;
+    const u32 casts = app_magic_state()->npc_casts;
+    u32 b = osk_quest_spawn(ig_qs(), BANDIT, p, hd, 0);
     f32 cold = 0.f, thrown = 0.f, other = 1e9f;
     for (int i = 0; i < 30 * 200 && (cold < 60.f || thrown < 400.f || other > 1990.f); i++) {
         const f32 h0 = osk_app_combat_info()->av[0];
         const IgV3 w0 = ig_player();
+        if (i % 1200 == 1199 && other > 1990.f) { // (that one has gone after a wolf)
+            const f32 q[3] = {w0.x + 200.f, w0.y, w0.z + 40.f};
+            out_of_the_way(b), b = osk_quest_spawn(ig_qs(), BANDIT, q, hd, 0), other = 1e9f;
+        }
         ig_step(OskInput{});
         const f32 dh = h0 - osk_app_combat_info()->av[0]; // (200 points over a second, less the player's resistance: a little every frame)
         if (dh > 1.f && dh < 8.f) cold += dh;

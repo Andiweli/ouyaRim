@@ -342,10 +342,22 @@ int osk_actors_dragon_allow_flying(u32 ref_id, int allow);
 /* Fired at an attack clip's hit time (45% of the clip), main thread, during osk_actors_update. */
 typedef void (*OskActorAttackFn)(void *user, u32 ref_id);
 void osk_actors_set_attack_callback(OskActorAttackFn fn, void *user);
-/* Asked when somebody near enough would strike: 0 not now, 1 a blow, 2 a power attack; `event`: osk_combat_event_id of which. */
+/* Asked when somebody would strike: 1 a blow, 2 a power attack, 0 not now, -1 not from the way it faces (it turns). */
 typedef struct OskCombatStyle OskCombatStyle;
-typedef int (*OskActorPickFn)(void *user, u32 ref_id, const OskCombatStyle *cs, int target_staggered, int target_blocking, u32 *event);
+typedef struct OskActorSwing {
+    const OskCombatStyle *style;
+    int staggered, blocking;    /* its target */
+    f32 dist, reach, angle;     /* how far off that is, how far it strikes standing, degrees from its front (right is +) */
+    u32 event;                  /* the answer: osk_attack_event_id of the attack, with what in hand (OSK_ATKH_*) */
+    int held;
+    f32 pace, side;             /* how fast (the weapon's speed); degrees off its front the attack is aimed at */
+} OskActorSwing;
+typedef int (*OskActorPickFn)(void *user, u32 ref_id, OskActorSwing *s);
 void osk_actors_set_attack_pick(OskActorPickFn fn, void *user);
+/* Whether its kind makes the attack `event`, and how far that carries it until the blow lands (0 while its clip is being read). */
+int osk_actors_attack_clip(u32 ref_id, u32 event, int held, f32 *advance);
+/* 1 while it strikes: the clip of its attack (NULL its set's plain one) and how far in. */
+int osk_actors_attack_now(u32 ref_id, const char **clip, f32 *t);
 /* Who hunts somebody has run up against the collision `owner`: 0 no door, 1 a door and it opens to them, 2 one shut to
  * everybody, 3 only to them (an animal). */
 typedef int (*OskActorDoorFn)(void *user, u32 ref_id, u32 owner);

@@ -18,6 +18,8 @@ struct AnimBuildOptions {
     double scale_static = 1e-4;
     bool keep_names = true;
     int error_subsamples = 4;        // error evaluation points per frame interval
+    bool mirrored = false;           // turned about left and right (hkbClipGenerator's mirror flag)
+    std::vector<int> mirror_pairs;   // which bone is across from each (empty: by name)
     bool adaptive_rate = true;       // try 10/15/20 Hz keys and keep the lowest rate within tolerance
     double rate_rot_tol_deg = 0.5;   // body-bone local rotation tolerance for a reduced key rate
     double rate_model_tol = 0.25;    // body-bone model-space position tolerance (units, 1 unit ~ 1.4 cm)
@@ -55,6 +57,9 @@ struct AnimExtras {
 // Weapon / anim-object / camera / x_ helper bones: they snap between frames in Skyrim clips (attachment
 // switches), so their sub-frame error is reported separately from the body.
 bool anim_is_aux_bone(const std::string &name);
+
+// The bone across the middle of each, itself in the middle.
+std::vector<int> anim_mirror_bones(const HkxSkeleton &sk);
 
 // Picks the main skeleton of a skeleton.hkx (largest bone count, ragdoll skeletons skipped).
 const HkxSkeleton *anim_pick_skeleton(const std::vector<HkxSkeleton> &sks);
