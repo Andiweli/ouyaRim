@@ -4532,6 +4532,7 @@ static void cb_held(OskCombatant *c, u32 npc_id, const u8 *skill) {
     const f32 light = osk_combat_armor_skill_factor(skill ? (f32)skill[OSK_AV_LIGHT_ARMOR - OSK_AV_FIRST_SKILL] : 0.f, 1, &CB.gmst);
     const f32 heavy = osk_combat_armor_skill_factor(skill ? (f32)skill[OSK_AV_HEAVY_ARMOR - OSK_AV_FIRST_SKILL] : 0.f, 1, &CB.gmst);
     osk_actors_armor_skilled(c->ref_id, light, heavy, &c->def.armor_rating, &c->def.armor_pieces, &shield); /* A1: worn outfit (NPCA ARMA -> ARMO) */
+    if (c->brawls) { c->def.shield = 0, c->def.shield_base_ar = 0.f; return; }
     if (shield > 0.f) c->def.shield = 1, c->def.shield_base_ar = shield;
     const u32 *e = osk_actors_held(c->ref_id, npc_id, &k);
     if (!e) return;
@@ -4580,6 +4581,26 @@ static void cb_attack_data(OskCombatant *c, u32 npc, u32 race) {
         osk_combat_attack_add(c->atk, w, ev, a.flags, a.chance, a.damage_mult, a.stagger, armed);
     }
     osk_combat_attack_end(c->atk, w);
+}
+/* A brawl begins or is over: its weapon away, or at hand again. */
+static void cb_brawls(OskCombatant *c, u32 npc_id) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    const int on = qs && osk_quest_brawls(qs, c->ref_id);
+    osk_actors_fists(c->ref_id, on);
+    if (on == c->brawls) return;
+    OskRecNpc n;
+    OskRecRace r;
+    OskQuestActorStats st;
+    const int have_s = osk_quest_actor_stats(qs, c->ref_id, npc_id, &st);
+    const int have_n = osk_rec_lookup_row(&CB.npc, have_s ? st.npc : npc_id, &n, sizeof n), have_r = have_n && osk_rec_lookup_row(&CB.race, n.race, &r, sizeof r);
+    c->brawls = (u8)on, c->close = 0, c->ranged = 0, c->ammo = 0;
+    c->attack.unarmed = 1;
+    c->attack.weapon_damage = have_r && r.unarmed_damage > 0.f ? r.unarmed_damage : 4.f;
+    c->reach = have_r && r.unarmed_reach > 4.f ? r.unarmed_reach : (have_r && r.unarmed_reach > 0.f ? r.unarmed_reach : 1.f) * CB.gmst.combat_distance;
+    c->other_damage = c->attack.weapon_damage, c->other_reach = c->reach;
+    cb_held(c, npc_id, have_s ? st.skill : have_n ? n.skill_values : NULL);
+    cb_attack_data(c, have_s ? st.npc : npc_id, have_n ? n.race : 0u);
+    OSK_LOGI("combat: %08x %s", (unsigned)c->ref_id, on ? "fights with its fists" : "has its weapon back");
 }
 static OskCombatant *cb_register(u32 ref, u32 npc_id) {
     OskCombatant *c = osk_combatant_get(ref);
@@ -5391,6 +5412,14 @@ static void cb_npc_hit_player(void *user, u32 ref) {
 static void cb_npc_strikes_player(OskCombatant *c, const f32 p[3]) {
     const OskHit h = cb_npc_blow(c, 1.f, 1);
     OskHitResult r = osk_pcombat_take_hit(&CB.pc, &h, p, &A.player, &CB.gmst);
+    if (CB.pc.dead && osk_quest_app_sys() && osk_quest_brawls(osk_quest_app_sys(), 0x14u)) { /* beaten with fists: he goes down, no more */
+        osk_pcombat_revive(&CB.pc);
+        CB.pc.av.cur[0] = fmaxf(1.f, CB.pc.av.base[0] * OSK_BRAWL_YIELD_FRAC);
+        r.killed = 0;
+        memset(&s_brawl, 0, sizeof s_brawl);
+        osk_quest_actor_bleedout(osk_quest_app_sys(), 0x14u); /* (DGIntimidatePlayerScript: the fight is over) */
+        OSK_LOGI("combat: the player loses the brawl with %08x", (unsigned)c->ref_id);
+    }
     if (r.reflected && r.reflect_damage > 0.f && !(c->flags & OSK_CBT_F_DEAD)) {
         c->av.cur[0] = fmaxf(0.f, c->av.cur[0] - r.reflect_damage);
         cb_dies_of_reflection(c);
@@ -5669,7 +5698,10 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
         const OskBrawlState bst = osk_combat_brawl_check(&s_brawl, 0x14u, c->ref_id, how, &c->av, &r);
         if (bst != OSK_BRAWL_ACTIVE) {
             const OskBrawlResult br = osk_combat_brawl_end(&s_brawl, &CB.pc.av, &c->av);
-            if (br.player_won) { osk_stat_add("Brawls Won", 1); osk_ui_notice("Brawl won!"); }
+            if (br.player_won) { /* he goes down on one knee, and the quest hears of it (its script counts the win) */
+                osk_ui_notice("Brawl won!");
+                if (osk_quest_app_sys()) app_bleedout(osk_quest_app_sys(), c->ref_id);
+            }
         }
     }
     if (r.reflected && r.reflect_damage > 0.f && !CB.pc.dead) {
@@ -6879,6 +6911,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
             OSK_LOGI("combat: %08x lets it go (%.0f s since the last blow, %.0f away)", (unsigned)c->ref_id, (double)c->last_hit_t, (double)d);
         }
         if (alive && !c->regen_done && ((CB.frame + i) % 15u) == 7) cb_npc_regen(c);
+        if (alive && ((CB.frame + i) % 15u) == 3) cb_brawls(c, CB.caps[i].id);
         if (alive && (c->flags & OSK_CBT_F_IN_COMBAT) && ((CB.frame + i) % 15u) == 0) { /* T-QUEST7: beaten: bleedout */
             OskQuestSys *qs = osk_quest_app_sys();
             cb_essential(c);
@@ -11380,6 +11413,11 @@ static u32 app_item_target_ref(void) { return IT.target.ref; }
 static int items_q_equip(void *u, u32 actor, u32 item, int on) {
     (void)u;
     if (actor != OSK_FORM_PLAYER) return 0;
+    if (item == 0x1F4u) { /* "Unarmed", what a brawl puts in his hands: both are empty then, spells too */
+        if (on) osk_inv_empty_hands(), app_magic_hold(0, OSK_APP_HAND_LEFT, 0), app_magic_hold(0, OSK_APP_HAND_RIGHT, 0);
+        OSK_LOGI("items: script %s bare hands -> player", on ? "EquipItem" : "UnequipItem");
+        return 1;
+    }
     if (on && osk_inv_count(osk_inv_player(), item) <= 0) osk_inv_add(osk_inv_player(), item, 1, 0);
     OskResult r = osk_inv_equip(item, on);
     OSK_LOGI("items: script %s %08x -> player (%d)", on ? "EquipItem" : "UnequipItem", (unsigned)item, (int)r);
@@ -14427,12 +14465,13 @@ static void bot_frame(f32 dt) {
     static u32 wore;
     static f32 arm_t;
     int unarmed = 0;
-    if (inv && (arm_t -= dt) <= 0.f) { /* a script or a quest took the weapon out of his hand (UnequipAll, a scene): back in it */
+    const int brawl = osk_quest_brawls(qs, 0x14u); /* (fists only) */
+    if (inv && !brawl && (arm_t -= dt) <= 0.f) { /* a script or a quest took the weapon out of his hand (UnequipAll, a scene): back in it */
         OskInvEquipStats es0;
         osk_inv_equip_stats(&es0);
         arm_t = 5.f, unarmed = !es0.weapon;
     }
-    if (inv && (inv->n != wore || unarmed)) { /* puts on what he has found */
+    if (inv && !brawl && (inv->n != wore || unarmed)) { /* puts on what he has found */
         wore = inv->n;
         /* weapons: the one that hurts most in melee. Each found went into the hand, the last one stayed: a Staff of
          * Frostbite off a Thieves Guild mage, and he struck a skeever with it for nothing for ever after */

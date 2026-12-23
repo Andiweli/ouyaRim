@@ -56,7 +56,7 @@ enum : u32 {
     LOC2 = 0xA41, XCELL = 0xAB0, T7LEVER = 0xAB1, T7B = 0xAB2, T7C = 0xAB3, T7FOG = 0xAB4, T7ACTI = 0xAB5, T7MGEF = 0xAB6,
     // T-CHARS4 hostility: predator (Unaggressive + aggro radius + Foolhardy), deer (same, Cowardly), bandit (Very
     // Aggressive), a creature that takes its AI data from the predator (TPLT, ACBS template flag 0x10)
-    NPC_WOLF = 0xA22, NPC_DEER = 0xA23, NPC_RAIDER = 0xA24, NPC_TPL_WOLF = 0xA25, NPC_TPL_STATS = 0xA26,
+    FACT_BRAWL = 0xA1F, NPC_WOLF = 0xA22, NPC_DEER = 0xA23, NPC_RAIDER = 0xA24, NPC_TPL_WOLF = 0xA25, NPC_TPL_STATS = 0xA26,
     // Q3: the game clock globals (Skyrim.esm form ids and record values)
     G_YEAR = 0x35, G_MONTH = 0x36, G_DAY = 0x37, G_HOUR = 0x38, G_DAYS = 0x39, G_TIMESCALE = 0x3A
 };
@@ -299,6 +299,8 @@ static Bytes make_plugin() {
                             record("GLOB", 0, G_TIMESCALE, cat({sub("EDID", zs("TimeScale")), sub("FNAM", Bytes{'f'}), sub("FLTV", pod(20.f))}))}));
     Bytes kywd = group(label_tag("KYWD"), 0, record("KYWD", 0, KW, sub("EDID", zs("LinkKW"))));
     Bytes fact = group(label_tag("FACT"), 0, record("FACT", 0, FACTN, cat({sub("EDID", zs("BanditFaction")), sub("DATA", pod((u32)0))})));
+    fact = group(label_tag("FACT"), 0, cat({record("FACT", 0, FACTN, cat({sub("EDID", zs("BanditFaction")), sub("DATA", pod((u32)0))})),
+                                            record("FACT", 0, FACT_BRAWL, cat({sub("EDID", zs("BrawlFaction")), sub("DATA", pod((u32)2))}))})); // "special combat"
     Bytes npc = group(label_tag("NPC_"), 0,
                       cat({record("NPC_", 0, NPC, cat({sub("EDID", zs("BanditChief")), sub("FULL", zs("Bandit Chief")),
                                                        sub("KWDA", pod((u32)KW)), sub("KSIZ", pod((u32)1))})),
@@ -724,6 +726,25 @@ static void test_hostility(Env &e) {
     osk_quest_set_commander(e.qs, third, ref);                         // what it commands in turn is the player's too
     CHECK(osk_quest_actor_hostile_as(e.qs, third, NPC_RAIDER) == 0);
     CHECK(osk_quest_actors_hostile(e.qs, third, NPC_RAIDER, ref, NPC_WOLF) == 0); // one side: no fights among them
+    { // a brawl (DGIntimidateQuest's aliases): fists only, and the player's own people stay out of it
+        OskQuestSys *qs = e.qs;
+        const int qi = osk_q_index(qs, QUEST);
+        const u32 slot = qs->qrows[qi].aliases.first, was_n = qs->nqafc, was = qs->alias_fill[slot];
+        const u8 was_f = qs->qstate[qi].flags;
+        CHECK(!osk_quest_brawls(qs, foe) && qi >= 0 && was_n < OSK_Q_QAFC);
+        qs->qafc[was_n].faction = FACT_BRAWL, qs->qafc[was_n].slot = slot, qs->qafc[was_n].qi = (u32)qi, qs->nqafc++;
+        qs->alias_fill[slot] = foe, qs->alias_gen++;
+        qs->qstate[qi].flags &= (u8)~QS_RUNNING;
+        CHECK(!osk_quest_brawls(qs, foe));                             // (the quest does not run)
+        qs->qstate[qi].flags |= QS_RUNNING;
+        CHECK(osk_quest_brawls(qs, foe) && !osk_quest_brawls(qs, ref) && !osk_quest_brawls(qs, OSK_PLAYER_REF));
+        osk_quest_actor_combat_state(qs, foe, OSK_PLAYER_REF, 1);
+        CHECK(osk_quest_actors_hostile(qs, ref, NPC_WOLF, foe, NPC_DEER) == 0); // it was 1: a carriage driver helped to kill Hofgrir
+        qs->nqafc = was_n, qs->alias_gen++;
+        CHECK(!osk_quest_brawls(qs, foe) && osk_quest_actors_hostile(qs, ref, NPC_WOLF, foe, NPC_DEER) == 1); // a real fight is its own too
+        osk_quest_actor_combat_state(qs, foe, 0, 0);
+        qs->alias_fill[slot] = was, qs->qstate[qi].flags = was_f, qs->alias_gen++;
+    }
     CHECK(osk_quest_release_commanded(e.qs, OSK_PLAYER_REF) == 1);
     CHECK(osk_quest_actor_hostile_as(e.qs, ref, NPC_WOLF) == 1);       // free: a wild wolf again
     osk_quest_set_commander(e.qs, ref, third);                         // (a ring: nobody obeys itself round a corner)

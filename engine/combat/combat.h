@@ -414,7 +414,7 @@ typedef struct OskCombatant {
     f32 other_damage, other_reach; /* without its weapon (the race's); with it while `close` */
     f32 lost_t, far_t;       /* how long it has not noticed the player it fights / been too far from (osk_combat_lost) */
     f32 last_seen[3];        /* where the player was when it last did */
-    u8 spots, searches, pad_l[2]; /* it sees the player (looked up now and then); it is searching */
+    u8 spots, searches, brawls, pad_l; /* it sees the player (looked up now and then); it is searching; a fist fight */
     OskAttackData atk[3];    /* OSK_ATTACK_*: what its race's attack data makes of its blows (damage 0 = not looked up) */
 } OskCombatant;
 

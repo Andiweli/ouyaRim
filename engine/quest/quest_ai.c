@@ -6185,6 +6185,7 @@ void osk_quest_object_equipped(OskQuestSys *qs, u32 actor, u32 base, u32 ref, in
 /* T-QUEST8: who is with the player joins the player's fights (StartCombat as the original's combat alarm): the tracked
  * actors that follow the player, or are teammates, in the player's space. Runs only when a fight with the player starts. */
 static void combat_assist(OskQuestSys *qs, u32 enemy) {
+    if (osk_quest_brawls(qs, enemy)) return;
     for (u32 i = 0; i < OSK_Q_AI_MAX; i++) {
         const AiActor *a = &qs->ai[i];
         if (!a->ref || a->ref == enemy || a->ref == OSK_PLAYER_REF || ref_dead(qs, a->ref) || osk_quest_ref_disabled(qs, a->ref)) continue;
@@ -6751,6 +6752,16 @@ u32 osk_quest_combat_target(OskQuestSys *qs, u32 actor) {
     const u32 *ct = qs ? osk_q_kv(qs, KV_COMBAT, actor, 0, 0) : NULL;
     return ct ? *ct : 0;
 }
+int osk_quest_brawls(OskQuestSys *qs, u32 actor) {
+    if (!qs || !actor || !qs->t.fact) return 0;
+    for (u32 k = 0, held = alias_factions(qs); k < held; k++) {
+        const u32 i = s_held.e[k].i;
+        if (s_held.e[k].ref != actor || !(qs->qstate[qs->qafc[i].qi].flags & QS_RUNNING)) continue;
+        const OskRecFact *f = (const OskRecFact *)osk_rec_find(qs->t.fact, qs->qafc[i].faction);
+        if (f && f->flags & 0x2u /* special combat */ && still_in(qs, actor, qs->qafc[i].faction, 0)) return 1;
+    }
+    return 0;
+}
 int osk_quest_actors_hostile(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b) {
     if (!qs || !a || !b || a == b || ref_dead(qs, a) || ref_dead(qs, b)) return 0;
     if (osk_quest_ignores_combat(qs, a)) return 0;
@@ -6758,7 +6769,7 @@ int osk_quest_actors_hostile(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b
     const u32 sa = side_of(qs, a), sb = side_of(qs, b);
     if (sa == sb) return ct && *ct == b && !osk_quest_commander(qs, a) && !osk_quest_commander(qs, b); /* (a script's brawl) */
     if (ct && *ct == b) return 1;
-    if (sa != a || sb != b) { /* somebody's own: the quarrels of the one it fights for, whoever began them */
+    if ((sa != a || sb != b) && !osk_quest_brawls(qs, a) && !osk_quest_brawls(qs, b)) { /* somebody's own: the quarrels of the one it fights for, whoever began them */
         if (sa == OSK_PLAYER_REF) { if (osk_quest_actor_hostile_as(qs, sb, sb == b ? npc_b : 0)) return 1; }
         else if (sb == OSK_PLAYER_REF) { if (osk_quest_actor_hostile_as(qs, sa, sa == a ? npc_a : 0)) return 1; }
         else if (osk_quest_actors_hostile(qs, sa, sa == a ? npc_a : 0, sb, sb == b ? npc_b : 0) ||

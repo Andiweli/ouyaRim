@@ -1229,6 +1229,9 @@ f32 osk_quest_actor_aggro_range(OskQuestSys *qs, u32 actor, u32 npc, f32 sight);
 int osk_quest_ref_is_actor(const OskQuestSys *qs, u32 ref); /* an NPC (placed or made at run time), or the player */
 int osk_quest_actor_hostile_by_nature(OskQuestSys *qs, u32 actor, u32 npc); /* factions, aggression: not the fight it is in */
 /* `a` attacks `b` on sight: a script's StartCombat, or the aggression rule on the factions of the two (npc_a: as above). */
+/* It (the player too) is in a fist fight: an alias of a running quest has it in a faction of "special combat"
+ * (DGIntimidateFaction). Fists only, and nobody else's business: neither friends nor followers join in. */
+int osk_quest_brawls(OskQuestSys *qs, u32 actor);
 int osk_quest_actors_hostile(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b);
 /* `actor` obeys `commander` (0x14 = the player; 0 = nobody any more): conjured, raised or commanded. It is never hostile
  * to the one it obeys or to anybody on that side, and fights and is fought as that one is: every hostility question above

@@ -4,7 +4,7 @@ Written by `scripts/side_quests.py` (osk-sim, the whole game code on the compute
 *finished*: from its own start to its end. *finished, helped*: the same, but he could not do one thing himself (press a thing he never had
 under the crosshair, get through to somebody, find the way on foot), so it was done for him; that is not counted as finished.
 
-**151 of 385 finish by themselves**, 47 with a hand, 53 stop on the way, 119 do not begin, 13 not played yet.
+**158 of 385 finish by themselves**, 47 with a hand, 49 stop on the way, 114 do not begin, 13 not played yet.
 
 ## Companions: 17 of 25
 
@@ -33,8 +33,8 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | CR14 | finished | 1 10 20 100 |  |
 | DA02KillObj | not begun |  |  |
 | CompanionsMiscObjective | finished | 255 |  |
-| CompanionsRadiantMiscObjective | not begun |  | stage 0, running: no way on, at (29480 -4075 -2737) cell 00000000 world 0001a26f; open: 10 |
-| C00VilkasTrainingQuest | stuck | 200 | stage 200, not running: no way on, at (-410 2826 -984) cell 00015254 world 0000003c |
+| CompanionsRadiantMiscObjective | cut |  | nothing in the game's data sets another stage of it; open: 10 |
+| C00VilkasTrainingQuest | stuck | 200 | stage 200, not running: no way on, at (-649 -512 64) cell 000165b5 world 0001a26f |
 
 ## College of Winterhold: 7 of 33
 
@@ -57,9 +57,9 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | MGRArniel04 | not begun |  | stage 0, not running: no way on, at (37 -2523 -48) cell 0001380e world 0000003c |
 | MGRRogue | not begun |  | stage 0, not running: no way on, at (814 -2728 0) cell 0001380e world 0000003c |
 | MGRejoinQuest | not begun |  | stage 0, not running: no way on, at (37 -2523 -48) cell 0001380e world 0000003c |
-| MGRitual01 | stuck | 10 | stage 10, running: no way on, at (112013 106827 -8142) cell 00000000 world 0000003c; open: 10 |
-| MGRitual02 | stuck | 10 | stage 10, running: no way on, at (117107 112449 -7744) cell 00000000 world 0000003c; open: 10 |
-| MGRitual03 | stuck | 10 | stage 10, running: no way on, at (113866 111663 -6909) cell 00000000 world 0000003c; open: 10 |
+| MGRitual01 | stuck | 10 | stage 10, running: no way on, at (111684 107233 -8128) cell 00000000 world 0000003c; open: 10 |
+| MGRitual02 | stuck | 10 | stage 10, running: no way on, at (117129 112457 -7744) cell 00000000 world 0000003c; open: 10 |
+| MGRitual03 | stuck | 10 | stage 10, running: no way on, at (113866 111664 -6909) cell 00000000 world 0000003c; open: 10 |
 | MGRitual04 | finished, helped | 10 20 40 200 | set down behind the door 1318 units on: no way there on foot |
 | mg06 | not played | | |
 | MG01Pointer | finished | 10 200 |  |
@@ -71,8 +71,8 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | MGR20 | finished, helped | 10 20 200 | set down behind the door 1591 units on: no way there on foot |
 | MGR20B | not begun |  | stage 0, not running: no way on, at (117218 112478 -7744) cell 00000000 world 0000003c |
 | MGRAppBrelyna01 | finished | 10 30 200 |  |
-| MG03_dunFellglowKeepQST | not begun |  | stage 0, not running: 2400 s without a new stage, at (4009 244 86) cell 00015283 world 0000003c |
-| MGRitual05 | stuck | 10 | stage 10, running: 2400 s without a new stage, at (1611 9235 1152) cell 00022f52 world 0000003c; open: 10 |
+| MG03_dunFellglowKeepQST | not begun |  | stage 0, not running: 2400 s without a new stage, at (2546 -499 159) cell 00015283 world 0000003c |
+| MGRitual05 | stuck | 10 | stage 10, running: 2400 s without a new stage, at (1052 9200 1171) cell 00022f52 world 0000003c; open: 10 |
 
 ## Thieves Guild: 16 of 34
 
@@ -80,12 +80,12 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 |---|---|---|---|
 | TG00MaulHandler | not begun |  | stage 0, not running: no way on, at (1014 -526 -1568) cell 0002e521 world 0000003c |
 | TG00MiscHandler | finished |  |  |
-| TG02B | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
-| TG04EECHandler | stuck | 30 | stage 30, running: no way on, at (2143 -1709 64) cell 00016777 world 0000003c |
+| TG02B | not begun |  | stage 0, not running: no way on, at (25572 -3984 -2982) cell 00000000 world 0001a26f |
+| TG04EECHandler | ended | 30 | stage 30, running: no way on, at (2110 -1710 64) cell 00016777 world 0000003c |
 | TG04Post | finished | 10 200 |  |
 | TGCrownMisc | finished |  |  |
 | TGFenceCaravan | not begun |  | stage 0, not running: no way on, at (1167 -1233 -1568) cell 0002e521 world 0000003c |
-| TGLarceny | stuck | 10 20 25 30 35 40 45 60 |  |
+| TGLarceny | stuck | 10 20 25 30 35 40 45 60 65 70 75 |  |
 | TG03SP | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | TG00 | finished, helped | 5 8 10 20 30 200 | 00020545 does not talk: loaded 1 dead 0 combat 0 scene 1 walks 0 |
 | TG01 | finished, helped | 10 12 20 30 42 50 200 | 00019dd0 does not talk: loaded 1 dead 0 combat 0 scene 0 walks 0 |
@@ -99,19 +99,19 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | TG08B | finished, helped | 10 20 30 35 37 40 41 45 50 60 200 | 000527e8 (base 000bddc1, 154 away, -51 up) never under the crosshair |
 | TG09 | finished | 10 20 30 40 45 50 60 70 200 |  |
 | TGBan | not begun |  | stage 0, not running: no way on, at (1014 -526 -1568) cell 0002e521 world 0000003c |
-| TGCrown | stuck | 20 |  |
+| TGCrown | not begun |  | stage 0, running: 2400 s without a new stage, at (-175807 5852 -3184) cell 00000000 world 00016d71 |
 | TGLeadership | not begun |  | stage 0, not running: no way on, at (1167 -1233 -1568) cell 0002e521 world 0000003c |
 | TGRBE | finished | 5 10 50 200 |  |
 | TGRDU | finished | 20 200 |  |
 | TGRFO | finished | 10 50 200 |  |
-| TGRGF | stuck | 10 | stage 10, running: no way on, at (17642 -12525 -4743) cell 00000000 world 0000003c; open: 10 |
+| TGRGF | stuck | 10 | stage 10, running: no way on, at (17659 -12348 -4739) cell 00000000 world 0000003c; open: 10 |
 | TGRHC | finished | 5 10 50 200 |  |
 | TGRNT | stuck | 10 | stage 10, running: no way on, at (172869 -97278 10692) cell 00000000 world 00016bb4; open: 10 |
 | TGRSL | finished | 10 50 200 |  |
 | TGTQ01 | not begun |  | stage 0, not running: no way on, at (176879 -97499 10914) cell 00000000 world 00016bb4 |
-| TGTQ02 | not begun |  | stage 0, not running: no way on, at (176879 -97499 10914) cell 00000000 world 00016bb4 |
+| TGTQ02 | not begun |  | stage 0, not running: no way on, at (176878 -97499 10914) cell 00000000 world 00016bb4 |
 | TGTQ03 | not begun |  | stage 0, not running: no way on, at (176878 -97499 10914) cell 00000000 world 00016bb4 |
-| TGTQ04 | not begun |  | stage 0, not running: no way on, at (176879 -97499 10914) cell 00000000 world 00016bb4 |
+| TGTQ04 | not begun |  | stage 0, not running: no way on, at (176822 -97583 10920) cell 00000000 world 00016bb4 |
 
 ## Dark Brotherhood: 29 of 40
 
@@ -148,24 +148,24 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | DBSideContract12 | finished | 10 20 200 255 |  |
 | DBrecurring | finished | 10 20 30 200 |  |
 | DarkBrotherhoodSanctuaryRepair | finished | 10 200 |  |
-| DB01MiscObjective | not begun |  |  |
+| DB01MiscObjective | not begun |  | stage 0, not running: 2400 s without a new stage, at (-217 2741 -15) cell 000165a3 world 0001a26f |
 | DB01Objective | finished | 10 200 |  |
 | DBOlavaReadingMiscObjective | not begun |  | stage 0, not running: no way on, at (1545 -950 -846) cell 000ad5a1 world 0000003c |
-| DBOlavaReadingTreasureObjective | not begun |  |  |
-| DBRecurringIntroMisc | not begun |  | stage 0, not running: no way on, at (2596 4534 5628) cell 000193ee world 0000003c |
+| DBOlavaReadingTreasureObjective | not begun |  | stage 0, not running: no way on, at (-396 -1059 125) cell 0001605e world 0001a26f |
+| DBRecurringIntroMisc | cut |  | nothing in the game's data starts it |
 | DBTortureTreasureMiscObjective1 | not begun |  | stage 0, not running: no way on, at (2596 4534 5628) cell 000193ee world 0000003c |
 | DBTortureTreasureMiscObjective2 | not begun |  | stage 0, not running: no way on, at (2596 4534 5628) cell 000193ee world 0000003c |
 | DBTortureTreasureMiscObjective3 | not begun |  | stage 0, not running: no way on, at (2596 4534 5628) cell 000193ee world 0000003c |
 | DBTortureTreasureMiscObjective4 | not begun |  | stage 0, not running: no way on, at (2596 4534 5628) cell 000193ee world 0000003c |
 
-## Daedric: 9 of 24
+## Daedric: 10 of 24
 
 | quest | state | stages | reason |
 |---|---|---|---|
 | DA01 | finished | 10 20 30 80 95 110 |  |
-| DA02 | stuck | 5 6 10 | stage 10, running: 2400 s without a new stage, at (162512 26316 -3918) cell 00000000 world 0000003c; open: 10 |
+| DA02 | stuck | 5 6 10 | stage 10, running: 2400 s without a new stage, at (162517 26347 -3920) cell 00000000 world 0000003c; open: 10 |
 | DA03 | finished, helped | 5 7 10 15 25 50 60 70 100 110 150 200 | 00052535 (base 0001bfc5, 59 away, -3 up) never under the crosshair |
-| DA04 | stuck | 20 |  |
+| DA04 | stuck | 20 30 40 | stage 40, running: 2400 s without a new stage, at (1047 8183 13551) cell 00078124 world 0000003c; open: 41; 42; 43 |
 | DA05 | finished, helped | 10 20 50 55 60 61 65 200 | set down behind the door 1183 units on: no way there on foot |
 | DA06 | finished | 50 60 70 80 90 100 110 120 200 |  |
 | DA07 | finished, helped | 10 11 40 45 50 52 55 60 70 75 80 90 95 100 | set down behind the door 340 units on: no way there on foot |
@@ -181,7 +181,7 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | DA03Start | finished | 5 10 15 200 |  |
 | DA07intro | finished | 7 10 200 |  |
 | DA08RumorPointer | finished | 10 20 |  |
-| DA10MiscObjective | not begun |  | stage 0, running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| DA10MiscObjective | finished |  |  |
 | DA11Intro | finished | 10 15 200 |  |
 | DA14Start | finished | 10 20 30 40 50 60 70 |  |
 | DA15Rumor | finished | 10 20 |  |
@@ -290,7 +290,7 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | CWMiscObj | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | CWPostWhiterunObj | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 
-## Freeform and favors: 46 of 110
+## Freeform and favors: 52 of 110
 
 | quest | state | stages | reason |
 |---|---|---|---|
@@ -301,8 +301,8 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | Favor013 | finished | 10 15 200 |  |
 | Favor018 | finished | 10 15 200 |  |
 | Favor019 | finished | 10 15 200 |  |
-| Favor104 | finished | 10 15 200 |  |
-| Favor109 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| Favor104 | stuck | 200 |  |
+| Favor109 | stuck | 200 |  |
 | Favor110 | stuck | 10 | stage 10, running: no way on, at (24308 -7644 -3400) cell 00000000 world 0001a26f; open: 10 |
 | Favor151 | finished | 200 10 15 |  |
 | Favor153 | ended | 200 | stage 200, not running: no way on, at (32524 106489 -13772) cell 00000000 world 0000003c |
@@ -312,7 +312,7 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | Favor204 | finished | 10 15 200 |  |
 | Favor205 | finished, helped | 10 15 200 | set down behind the door 2885 units on: no way there on foot |
 | Favor250 | finished | 200 10 20 |  |
-| Favor252 | stuck |  | stage 0, running: 2400 s without a new stage, at (-50608 99960 -8608) cell 00000000 world 00037edf |
+| Favor252 | ended | 200 | stopped at stage 200 without being completed |
 | Favor253 | stuck |  | stage 0, not running: no way on, at (19048 -7505 -3624) cell 00000000 world 0000003c |
 | Favor254 | stuck |  |  |
 | Favor255 | stuck |  | stage 0, running: 2400 s without a new stage, at (-65 1556 32) cell 000138cc world 0000003c |
@@ -323,7 +323,7 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | FavorOrcsIntro | finished, helped | 10 20 100 | set down 146204 units on: no way there on foot |
 | FreeformCaravansA | finished | 10 15 200 |  |
 | FreeformCidhnaMineA | stuck | 10 20 |  |
-| FreeformDragonBridge01 | finished, helped | 10 15 20 | set down behind the door 526 units on: no way there on foot |
+| FreeformDragonBridge01 | finished | 10 15 20 |  |
 | FreeformDushnikhYalA | finished | 10 20 |  |
 | FreeformFalkreathQuest01 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | FreeformFalkreathQuest03 | not begun |  | stage 0, running: no way on, at (765 2165 0) cell 00013a78 world 0000003c |
@@ -347,28 +347,28 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | FreeformMerryfairFarm | finished | 10 20 30 200 |  |
 | FreeformMorthalB | finished, helped | 10 20 | set down behind the door 400 units on: no way there on foot |
 | FreeformOldHroldanB | finished, helped | 5 10 100 | 00076103 (base 00022f54, 50 away, -9 up) never under the crosshair |
-| FreeformRiften01 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
-| FreeformRiften02 | finished |  |  |
-| FreeformRiften03 | finished, helped | 10 20 200 | 00019e02 (base 000136bb, 73 away, -51 up) never under the crosshair |
-| FreeformRiften04 | finished, helped | 10 20 30 40 60 200 | 00019dd4 (base 00013364, 47 away, -0 up) never under the crosshair |
-| FreeformRiften05 | not begun |  | stage 0, not running: no way on, at (1358 -868 274) cell 000240b7 world 0000003c |
-| FreeformRiften06 | finished, helped |  | 00019dc9 (base 00013373, 132 away, -11 up) never under the crosshair |
-| FreeformRiften07 | finished, helped |  | 00019e14 (base 00013369, 58 away, -0 up) never under the crosshair |
-| FreeformRiften08 | stuck | 10 | stage 10, running: no way on, at (138386 106967 -13955) cell 00000000 world 0000003c |
-| FreeformRiften09 | stuck | 10 | stage 10, running: 2400 s without a new stage, at (-12784 2638 -2063) cell 0001523d world 0000003c |
-| FreeformRiften10 | stuck | 10 | stage 10, running: no way on, at (171652 -96746 11137) cell 00000000 world 0000003c |
-| FreeformRiften11 | ended | 10 250 | stage 250, not running: no way on, at (-107 -122 64) cell 00016bd6 world 00016bb4 |
-| FreeformRiften12 | finished, helped | 10 20 25 200 | 00019ddf (base 00013382, 62 away, -1 up) never under the crosshair |
-| FreeformRiften13 | stuck | 10 | stage 10, running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
-| FreeformRiften14 | finished | 10 30 40 60 200 |  |
-| FreeformRiften15 | stuck | 10 | stage 10, running: no way on, at (-174568 4936 -3306) cell 00000000 world 00016d71 |
-| FreeformRiften16 | finished, helped | 10 20 30 200 | set down 199077 units on: no way there on foot |
-| FreeformRiften17 | finished, helped | 10 20 30 200 | 00019e09 (base 000136c3, 97 away, -0 up) never under the crosshair |
-| FreeformRiften18 | stuck | 10 | stage 10, running: no way on, at (171639 -96736 11136) cell 00000000 world 0000003c |
-| FreeformRiften19 | ended | 10 30 250 | stage 250, not running: no way on, at (172513 -91114 11116) cell 00000000 world 0000003c |
-| FreeformRiften20 | not begun |  | stage 0, not running: no way on, at (-100 -303 125) cell 00016bdb world 0000003c |
-| FreeformRiften21 | finished | 10 40 200 |  |
-| FreeformRiften22 | not begun |  | stage 0, running: no way on, at (171551 -93408 11135) cell 00000000 world 0000003c |
+| FreeformRiften01 | stuck | 10 20 30 40 | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| FreeformRiften02 | stuck | 10 | stage 10, running: 2400 s without a new stage, at (170872 -99766 10768) cell 00000000 world 0000003c |
+| FreeformRiften03 | finished, helped | 10 20 200 | 00019e02 (base 000136bb, 58 away, -0 up) never under the crosshair |
+| FreeformRiften04 | finished, helped | 10 20 30 40 60 200 | 00019dd4 (base 00013364, 57 away, 1 up) never under the crosshair |
+| FreeformRiften05 | not begun |  | stage 0, not running: no way on, at (1362 -854 274) cell 000240b7 world 0000003c |
+| FreeformRiften06 | finished | 10 200 |  |
+| FreeformRiften07 | finished, helped | 10 20 200 | 00019e14 (base 00013369, 71 away, -0 up) never under the crosshair |
+| FreeformRiften08 | finished | 10 20 30 200 |  |
+| FreeformRiften09 | stuck | 10 | stage 10, running: 2400 s without a new stage, at (-12649 2475 -1994) cell 0001523d world 0000003c |
+| FreeformRiften10 | finished, helped | 10 20 200 | 00019df1 (base 0001334c, 59 away, -0 up) never under the crosshair |
+| FreeformRiften11 | finished | 10 20 50 60 70 200 |  |
+| FreeformRiften12 | finished, helped | 10 20 25 200 | 00019ddf (base 00013382, 59 away, -65 up) never under the crosshair |
+| FreeformRiften13 | finished | 10 20 30 200 |  |
+| FreeformRiften14 | finished | 10 20 50 60 200 |  |
+| FreeformRiften15 | ended | 10 250 | stopped at stage 250 without being completed |
+| FreeformRiften16 | finished | 10 20 30 200 |  |
+| FreeformRiften17 | finished | 10 20 30 200 |  |
+| FreeformRiften18 | finished, helped | 10 20 30 40 60 200 | 00021ea6 (base 0001b072, 81 away, -8 up) never under the crosshair |
+| FreeformRiften19 | finished, helped | 10 30 200 | set down 194072 units on: no way there on foot |
+| FreeformRiften20 | finished | 10 20 30 40 50 200 |  |
+| FreeformRiften21 | finished, helped | 10 40 200 | set down behind the door 9941 units on: no way there on foot |
+| FreeformRiften22 | finished | 10 20 30 200 |  |
 | FreeformRiftenThane | not begun |  |  |
 | FreeformRiverwood01 | finished | 10 220 320 |  |
 | FreeformSalviusFarmA | finished | 10 20 |  |
@@ -397,10 +397,10 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | RoriksteadFreeform | finished | 5 10 20 30 |  |
 | SolitudeFreeform01 | finished | 5 10 20 200 |  |
 | SolitudeFreeform02 | finished | 10 20 200 |  |
-| SolitudeFreeform03 | ended | 10 200 | stopped at stage 200 without being completed |
-| SolitudeFreeform04 | finished | 10 200 |  |
+| SolitudeFreeform03 | finished | 10 20 30 200 |  |
+| SolitudeFreeform04 | not begun |  | stage 0, running: no way on, at (-64530 105551 -8383) cell 00000000 world 00037edf |
 | SolitudeFreeform06 | finished | 10 20 200 |  |
-| SolitudeFreeform07 | not begun |  | stage 0, running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| SolitudeFreeform07 | not begun |  | stage 0, running: no way on, at (604 -824 0) cell 00016a08 world 00037edf |
 | TutorialAlchemy | finished | 10 20 |  |
 | TutorialBlacksmithing | finished | 10 20 30 40 50 60 70 80 90 100 110 |  |
 | TutorialEnchanting | stuck | 100 | stage 100, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |

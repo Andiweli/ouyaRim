@@ -284,6 +284,7 @@ typedef struct Actor {
     u8 shield_up;               /* ... of its inventory (attachment shield_att - 1): on the arm, only while it fights */
     u8 shield_att;              /* 0: an outfit's, always worn */
     f32 shield_rest;            /* seconds since the last fight */
+    u8 fists;                   /* a brawl: whatever it carries stays put away (osk_actors_fists) */
     u8 by_hand;                 /* has something to shoot with, and strikes: its target is near (osk_actors_by_hand) */
     s8 arm_att;
     u32 arm_scb; /* issue 4: the armed attachment's scabbard submeshes (osk_scabbard_mask), left on the sheath when drawn */
@@ -480,6 +481,7 @@ typedef struct Actor {
     /* actors_separate: seconds he still counts as touching someone, held up by them on his way, and let through */
     f32 sep_touch, sep_held, sep_ghost;
 } Actor;
+static int bare(const Actor *a) { return a->fists || (a->q_dir && a->q_unarmed); } /* no weapon in hand, nor drawn */
 
 enum { RAG_NONE = 0, RAG_FALLS, RAG_LANDED, RAG_LIES }; /* the dead: limp, just come to rest, at rest (the bones stay) */
 enum { FS_NONE = 0, FS_GOTO, FS_ALIGN, FS_ENTER, FS_LOOP, FS_EXIT };
@@ -7177,7 +7179,7 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
         /* rigid attachments: world = actor_world * model[bone] (skip tiny distant sheathed gear on non-combat NPCs) */
         u8 wba = 0; /* issue #4: its weapon's blood, while it lasts */
         if (a->wblood_at > 0.f && !(wba = osk_weapon_blood_alpha(G.clock - a->wblood_at))) a->wblood_at = 0.f;
-        for (u32 k = 0; k < a->attach_count && !(a->q_dir && a->q_unarmed) && !skip_att; k++) {
+        for (u32 k = 0; k < a->attach_count && !bare(a) && !skip_att; k++) {
             const OskResSubmeshInfo *subs = NULL;
             u32 n = 0;
             OskGpuMesh g = a->att_res[k] && att_seen(a, k) ? osk_res_mesh_draw_info(a->att_res[k], &subs, &n, NULL) : 0;
@@ -7331,7 +7333,7 @@ u32 osk_actors_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawLi
                     return out->shadow_caster_count - start;
             }
         }
-        for (u32 k = 0; k < a->attach_count && !(a->q_dir && a->q_unarmed); k++) {
+        for (u32 k = 0; k < a->attach_count && !bare(a); k++) {
             const OskResSubmeshInfo *subs = NULL;
             u32 n = 0;
             OskGpuMesh g = a->att_res[k] && att_seen(a, k) ? osk_res_mesh_draw_info(a->att_res[k], &subs, &n, NULL) : 0;
@@ -7496,7 +7498,7 @@ static void hit_frame(void *user, const OskAnimEvent *ev, const char *text) {
 /* The weapon comes out for a fight and goes back when it has been over for a while. */
 static void arm_step(Actor *a, const AnimSet *S, f32 dt) {
     if (!a->arm_kind || a->combat_dead) return;
-    const int want = !(a->q_dir && a->q_unarmed) && (a->combat_reach > 0.f || a->q_drawn);
+    const int want = !bare(a) && (a->combat_reach > 0.f || a->q_drawn);
     const f32 dur = S->have[ARM_CLIP(a->arm_kind, AC_EQUIP)] ? S->clip[ARM_CLIP(a->arm_kind, AC_EQUIP)].duration : 0.f;
     if (want) a->arm_rest = 0.f;
     else if (a->arm_rest < 100.f) a->arm_rest += dt;
@@ -8390,7 +8392,7 @@ static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt) {
         if (a->combat == 4) a->combat = 0;
         return 0;
     }
-    const int ready = !a->arm_kind || a->by_hand || a->arm_st == 2 || (a->q_dir && a->q_unarmed);
+    const int ready = !a->arm_kind || a->by_hand || a->arm_st == 2 || bare(a);
     /* chase: turn + run towards the target, attack within reach */
     a->combat = 4;
     if (a->combat_cool > 0.f) a->combat_cool -= dt;
@@ -8752,7 +8754,11 @@ int osk_actors_heard(u32 ref, OskActorHeard *o) {
 }
 int osk_actors_has_bow(u32 ref) {
     const Actor *a = find_actor(ref);
-    return a && a->arm_kind == AK_BOW && !a->by_hand && !(a->q_dir && a->q_unarmed);
+    return a && a->arm_kind == AK_BOW && !a->by_hand && !bare(a);
+}
+void osk_actors_fists(u32 ref, int on) {
+    Actor *a = find_actor(ref);
+    if (a) a->fists = (u8)(on != 0);
 }
 int osk_actors_by_hand(u32 ref, int on) {
     Actor *a = find_actor(ref);

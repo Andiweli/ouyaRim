@@ -527,6 +527,14 @@ static void unequip_right_hand_items(int skip_idx) {
     }
 }
 
+void osk_inv_empty_hands(void) {
+    player_init_once();
+    unequip_right_hand_items(-1);
+    unequip_left_hand_items(-1);
+    P.equip_rev++;
+    P.inv.revision++;
+}
+
 OskResult osk_inv_equip_hand(u32 form, int hand, int on) {
     player_init_once();
     const u16 bit = hand ? OSK_INVF_EQUIP_L : OSK_INVF_EQUIP_R, other = hand ? OSK_INVF_EQUIP_R : OSK_INVF_EQUIP_L;

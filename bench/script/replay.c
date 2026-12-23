@@ -184,6 +184,7 @@ static int stage_still_asked(OskQuestSys *qs, u32 quest, u32 stage) { /* T-QUEST
         if ((osk_quest_objective_state(qs, quest, o) & 7) == OSK_QOBJ_DISPLAYED) return osk_quest_objective_state(qs, quest, o) >= 0;
     return 0;
 }
+static int (*g_app_does)(u32 how, u32 ref, u32 item); /* the app's test player: does it himself */
 static s32 g_want_stage; /* > 0: the one stage of this quest that is wanted (a shell that hands out jobs has one for each) */
 static int topic_sets_skipped_stage(OskQuestSys *qs, u32 quest, u32 topic) {
     int qi = osk_q_index(qs, quest);
@@ -259,6 +260,27 @@ static void tspk_add(u32 who) {
     if (g_ntspk < 8) g_tspk[g_ntspk++] = who;
 }
 static void replay_find_speakers(OskQuestSys *qs, const OskRecInfo *in, u32 info);
+/* A line that comes only once something else was talked about (Svana's plan, once she has complained of her aunt: a variable of
+ * Riften's dialogue quest says so): the lines that set the variable, put into the list in its place. 0: nothing like that. */
+static int replay_asked_first(OskQuestSys *qs, const OskRecInfo *in, u32 *lines, u32 *n, u32 cap) {
+    u32 added = 0;
+    for (u32 c = 0; c < in->cond.count; c++) {
+        const OskRecCond *cd = osk_quest_cond_at(qs, in->cond.first + c);
+        if (!cd || cd->func != OSK_CF_GET_VM_QUEST_VARIABLE || (cd->flags & OSK_COND_F_OR) || !cd->str || (cd->str & OSK_AI_STR) || !qs->t.strd) continue;
+        const OskCondCtx ctx = {.quest = cd->param1, .subject = OSK_PLAYER_REF};
+        if (osk_quest_cond_eval(qs, (OskRecCondRef){in->cond.first + c, 1}, &ctx)) continue;
+        const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.strd;
+        const u32 key = osk_setters_var((const char *)h + h->rows_offset + cd->str);
+        const OskStageSetter *set[32];
+        const u32 ns = key ? osk_setters_find(cd->param1, key, set, 32) : 0;
+        for (u32 j = 0; j < ns && *n < cap; j++) {
+            int have = set[j]->form_kind != OSK_SCR_BK_INFO;
+            for (u32 k = 0; k < *n; k++) have |= lines[k] == set[j]->form;
+            if (!have) lines[(*n)++] = set[j]->form, added++;
+        }
+    }
+    return added != 0;
+}
 static void replay_dialogue_targets(OskQuestSys *qs, u32 q, s32 st, int have_setters) {
     g_ntgt = g_ntgt2 = g_ntspk = 0;
     if (!have_setters) return;
@@ -274,10 +296,11 @@ static void replay_dialogue_targets(OskQuestSys *qs, u32 q, s32 st, int have_set
         const OskStageSetter *set[64];
         u32 ns = osk_setters_find(q, k < 0 ? OSK_SETTER_START : k == nst ? OSK_SETTER_END : sg[k].index, set, 64);
         const int later = g_ntgt != 0;
-        for (u32 j = 0; j < ns; j++) {
-            if (set[j]->form_kind != OSK_SCR_BK_INFO) continue;
-            const OskRecInfo *in = (const OskRecInfo *)osk_rec_find(qs->t.info, set[j]->form);
-            if (!in) continue;
+        u32 lines[96], nl = 0;
+        for (u32 j = 0; j < ns; j++) if (set[j]->form_kind == OSK_SCR_BK_INFO) lines[nl++] = set[j]->form;
+        for (u32 j = 0; j < nl; j++) {
+            const OskRecInfo *in = (const OskRecInfo *)osk_rec_find(qs->t.info, lines[j]);
+            if (!in || (g_app_does && !later && replay_asked_first(qs, in, lines, &nl, 96))) continue;
             int dup = 0;
             for (u32 t = 0; t < g_ntgt; t++) dup |= g_tgt[t] == in->topic;
             if (later) {
@@ -301,7 +324,7 @@ static void replay_dialogue_targets(OskQuestSys *qs, u32 q, s32 st, int have_set
                 for (u32 t = 0; t < g_ntspk; t++) have |= g_tspk[t] == who;
                 if (!have) g_tspk[g_ntspk++] = who;
             }
-            if (!npc && !who) { replay_find_speakers(qs, in, set[j]->form); continue; }
+            if (!npc && !who) { replay_find_speakers(qs, in, lines[j]); continue; }
             if (!npc || g_ntspk >= 8) continue;
             /* a placed actor of that NPC (first in form order); T-QUEST8: or a talking activator (the Augur, a shrine) */
             const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.refl;
@@ -1166,7 +1189,6 @@ static u32 bot_shout_level(OskQuestSys *qs, u32 form, const OskRecShou *sh) {
 static u32 bot_shop(OskQuestSys *qs, u32 ref);
 static int bot_cast_ok(u32 key, u32 limit);
 /* in the app (engine/app/host/side_player.c) he casts, puts on and gives with his own hands: 1 = it was passed on */
-static int (*g_app_does)(u32 how, u32 ref, u32 item);
 static f32 g_cast_range = 1e9f; /* what is farther off is not cast at */
 enum { APP_GIVE = 7, APP_CAST = 13, APP_WEAR = 14 };
 static int bot_is_actor(OskQuestSys *qs, u32 f) {

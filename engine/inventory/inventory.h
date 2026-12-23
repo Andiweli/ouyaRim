@@ -319,6 +319,7 @@ typedef struct OskInvEquipStats {
 OskResult osk_inv_equip(u32 form, int on);
 /* Hand-targeted equip: hand 0 = right (default), hand 1 = left (dual-wield 1H weapons, shields, torches, scrolls). */
 OskResult osk_inv_equip_hand(u32 form, int hand, int on);
+void osk_inv_empty_hands(void); /* weapon, shield, torch: bare fists */
 /* The same for the item of one stack of the player's (two swords of one form can differ in charge, poison, name). */
 OskResult osk_inv_equip_stack(u32 idx, int hand, int on);
 int osk_inv_is_equipped(u32 form);

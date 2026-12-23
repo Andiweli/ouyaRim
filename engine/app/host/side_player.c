@@ -108,10 +108,10 @@ static int sp_shown(OskQuestSys *qs, u32 q) { return sp_book(qs, q).shown != 0; 
 static int sp_one_over(OskQuestSys *qs, u32 q) {
     if (g_sp_round == q) return 1;
     const int again = !(qs->qrows[osk_q_index(qs, q)].flags & OSK_QUST_F_RUN_ONCE);
-    if (g_sp_again < 0) g_sp_again = sp_over(qs, q) && again;
+    if (g_sp_again < 0) g_sp_again = sp_over(qs, q) && again ? 2 : 0; /* 2: that was before this run */
     /* (offered, not taken, gone: a Companion's job when he comes back to Whiterun. That was none yet) */
     if (osk_quest_is_running(qs, q) && !osk_quest_is_completed(qs, q)) g_sp_again = again && !sp_shown(qs, q);
-    return !g_sp_again && sp_over(qs, q);
+    return (!g_sp_again || (g_sp_again == 1 && sp_shown(qs, q))) && sp_over(qs, q);
 }
 static int sp_line_over(OskQuestSys *qs, u32 q) { /* OSK_SIDE_ROUNDS=2: played twice (each of the twins is cured) */
     static int left = -1;
