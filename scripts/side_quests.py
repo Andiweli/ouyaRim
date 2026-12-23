@@ -14,7 +14,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SIDE = os.path.expanduser("~/.opensk/side")
 START = os.path.expanduser("~/.opensk/saves/after_dragon_rising.sav")
 LINES = {  # quests that follow each other (the rest are played one by one)
-    "companions": ("Companions", "C00 C01 C03 C04 C05 C06 C06PostQuest"),
+    "companions": ("Companions", "C00 C01 C02 C03 C04 C05 C06 C06PostQuest"),
     "college": ("College", "MG01 MG02 MG03 MG04 MG05 mg06 MG07 MG08"),
     "thieves": ("Thieves Guild", "TG00 TG01 TG02 TG03 TG04 TG05 TG06 TG07 TG08A TG08B TG09"),
     "brotherhood": ("Dark Brotherhood", "DB01 DB02 DB02a DBSideContract01 DBSideContract02 DBSideContract03 DB03 DB04 DBSideContract04 DBSideContract05 "
@@ -26,7 +26,9 @@ LINES = {  # quests that follow each other (the rest are played one by one)
 
 # What only a member can do starts from the save of his line: (its save, the quests' beginnings). First match wins.
 AFTER = [
-    ("companions/C03", "C02 CompanionsRadiantMiscObjective"),  # (no jobs while a quest of the story runs)
+    ("companions/C04", "CR09"),
+    ("CR13/end", "CR05 CR08 CR14"),  # (both twins cured: until then they ask for nothing but that)
+    ("companions/C03", "CR02 CR04 CR06 CR08 CompanionsRadiantMiscObjective"),  # (no jobs while a quest of the story runs)
     ("companions/end", "CR C00Vilkas CompanionsMisc DA02KillObj"),
     ("college/MG05", "MGR20 MGR01 MGR02 MGR1 MGRAppBrelyna01 MGRAppJzargo01 MGRAppOnmund01 MGRArniel01 MGRRogue"),
     ("college/end", "MGR"),
@@ -36,10 +38,17 @@ AFTER = [
     ("brotherhood/DB03", "DBOlava"),
     ("imperial/end", "CW03 CWM CWO CWR CWS CWF CWC CWP"),
 ]
-
+SAVE_AT = {}  # {line: "QUEST:stage"}: one more save on the way
 
 # What a quest asks of the player himself: skills no line of quests gives him
 SETUP = {q: f";player.advskill {k} 900000" for q, k in dict(MGRitual01="Destruction", MGRitual02="Illusion", MGRitual03="Conjuration", MGRitual04="Restoration", MGRitual05="Alteration").items()}
+
+
+# (the heads of the four other witches he killed for the Companions and left lying)
+SETUP.update({q: ";player.additem 2996f 4" for q in "CR01 CR02 CR04 CR05 CR06 CR07 CR08 CR12 CR13 CR14 CRTwinsPostQuest".split()})
+
+
+ROUNDS = {"CR13": 2}  # played more than once, and its last save kept for others
 
 
 def start_of(q):
@@ -96,7 +105,7 @@ def parse(log, line):
         m = re.search(r"side: (BY HAND.*)", l)
         if m and on:
             q(on)["byhand"].append(m[1][9:160])
-        m = re.search(r"mq: TRAVEL to .*?, (\d+) away(.*), (no nearer|no path) for", l)
+        m = re.search(r"mq: TRAVEL to .*?, (\d+) away(.*), (?:(?:no nearer|no path) for|no way there)", l)
         if m and on:
             q(on)["byhand"].append(f"set down{' behind the door' if 'next door' in m[2] else ''} {m[1]} units on: no way there on foot")
         m = re.search(r"side: END (\S+) stage (-?\d+) running (\d): (.*)", l)
@@ -156,7 +165,11 @@ def run_all(o, todo, res, rf):
     live, t0, lock = [], time.time(), open(rf + ".lock", "w")
     while todo or live:
         while todo and len(live) < o.jobs:
-            n, line = todo.pop(0)
+            busy = {x[0] for x in todo} | {x[0] for x in live}  # (first the lines whose saves others start from)
+            i = next((i for i, x in enumerate(todo) if len(x[1]) > 1 or start_of(x[0]).split("/")[-2] not in busy - {x[0]}), None)
+            if i is None:
+                break
+            n, line = todo.pop(i)
             sv, first = START if len(line) > 1 else start_of(n), 0
             if not os.path.exists(sv):
                 print(f"{n}: no {sv} yet (its line has not come that far), from the general save", flush=True)
@@ -172,8 +185,11 @@ def run_all(o, todo, res, rf):
             os.makedirs(d, exist_ok=True)
             log = f"{SIDE}/logs/{n}.log"
             env = dict(os.environ, OSK_BOT="mq:" + ",".join(line[first:]), OSK_VISUAL_TIMEOUT_S="0.05", OSK_CONSOLE_LATE=f"30:player.setlevel {o.level - 1};player.advskill Smithing 60000;player.additem f 5000" + SETUP.get(n, ""))
-            if len(line) > 1:
+            if n in ROUNDS:
+                env["OSK_SIDE_ROUNDS"] = str(ROUNDS[n])
+            if len(line) > 1 or n in ROUNDS:
                 env["OSK_MQ_SAVES"] = d + "/new"
+                env["OSK_MQ_SAVE_AT"] = SAVE_AT.get(n, "")
                 shutil.rmtree(d + "/new", ignore_errors=True)
                 os.makedirs(d + "/new")
             p = subprocess.Popen([sim, "--data", o.data.rstrip("/") + "/", "--load", sv, "--frames", str(o.frames * (3 if len(line) > 1 else 1)), "--fast", "--audio-volume", "0"],
@@ -195,6 +211,9 @@ def run_all(o, todo, res, rf):
             f = f"{d}/new/end.sav"
             if os.path.exists(f) and R.get(line[-1], {}).get("state") == "finished":
                 os.replace(f, f"{d}/end.sav")
+            f = f"{d}/new/{SAVE_AT.get(n, '').replace(':', '_')}.sav"
+            if os.path.exists(f):
+                os.replace(f, f"{d}/{os.path.basename(f)}")
             for q in line[first:]:
                 r = R.get(q, dict(state="", began="", stages=[], byhand=[], why="", open=[]))
                 r["state"] = r["state"] or ("stuck" if r["stages"] or r["began"] else "not begun")

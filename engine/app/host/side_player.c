@@ -30,8 +30,19 @@ static void sp_new_stage(void) {
 static int sp_over(OskQuestSys *qs, u32 q) { return osk_quest_is_completed(qs, q) || (!osk_quest_is_running(qs, q) && osk_q_quest_ran(qs, q)); }
 /* every quest with objectives as it begins and as it is over: the runner (scripts/side_quests.py) counts them all */
 static u8 g_sp_was[8192]; /* 1 runs, 2 over, 4 it began in this run */
+static u32 g_sp_round; /* the quest asked for was completed and has begun anew */
 static void sp_watch(OskQuestSys *qs) {
     static int nth;
+    static u32 again;
+    if (!nth) again = qs->ndone_again;
+    for (; again != qs->ndone_again; again++) {
+        const u32 q = qs->done_again[again % 8];
+        const int qi = osk_q_index(qs, q);
+        if (q == g_sp_round || qi < 0 || (u32)qi >= sizeof g_sp_was || (g_sp_was[qi] & 2)) continue; /* (it was seen as over) */
+        OSK_LOGI("side: OVER %s stage 0 completed 1 (and offered again)", osk_quest_edid(qs, q));
+        g_sp_was[qi] &= ~1u;
+        if (SP.nline == 1 && SP.line[0] == q) g_sp_round = q;
+    }
     if (nth++ % 15) return;
     for (u32 i = 0; i < qs->nquest && i < sizeof g_sp_was; i++) {
         if (!qs->qrows[i].objectives.count) continue;
@@ -58,10 +69,27 @@ static u32 sp_job(OskQuestSys *qs, u32 not) {
 }
 /* A job that comes again and again (a Companion's, a thief's) and was done or dropped before this run began: he does it anew */
 static int g_sp_again = -1;
-static int sp_line_over(OskQuestSys *qs, u32 q) {
-    if (g_sp_again < 0) g_sp_again = sp_over(qs, q) && !(qs->qrows[osk_q_index(qs, q)].flags & OSK_QUST_F_RUN_ONCE);
-    if (osk_quest_is_running(qs, q) && !osk_quest_is_completed(qs, q)) g_sp_again = 0;
+static int sp_shown(OskQuestSys *qs, u32 q) { /* one of its objectives is in the journal */
+    const OskRecQust *r = &qs->qrows[osk_q_index(qs, q)];
+    const OskRecQuestObjective *o = (const OskRecQuestObjective *)osk_q_list(qs->t.qust, r->objectives, 8);
+    for (u32 k = 0; o && k < r->objectives.count; k++) if (osk_quest_objective_state(qs, q, o[k].index) > 0) return 1;
+    return 0;
+}
+static int sp_one_over(OskQuestSys *qs, u32 q) {
+    if (g_sp_round == q) return 1;
+    const int again = !(qs->qrows[osk_q_index(qs, q)].flags & OSK_QUST_F_RUN_ONCE);
+    if (g_sp_again < 0) g_sp_again = sp_over(qs, q) && again;
+    /* (offered, not taken, gone: a Companion's job when he comes back to Whiterun. That was none yet) */
+    if (osk_quest_is_running(qs, q) && !osk_quest_is_completed(qs, q)) g_sp_again = again && !sp_shown(qs, q);
     return !g_sp_again && sp_over(qs, q);
+}
+static int sp_line_over(OskQuestSys *qs, u32 q) { /* OSK_SIDE_ROUNDS=2: played twice (each of the twins is cured) */
+    static int left = -1;
+    if (left < 0) left = getenv("OSK_SIDE_ROUNDS") ? atoi(getenv("OSK_SIDE_ROUNDS")) : 1;
+    if (!sp_one_over(qs, q)) return 0;
+    if (left <= 1) return 1;
+    left--, g_sp_round = 0, g_sp_again = 1;
+    return 0;
 }
 static int sp_done(OskQuestSys *qs, u32 q) { return SP.nline && (SP.nline == 1 ? sp_line_over(qs, q) : sp_over(qs, q)); }
 static u32 sp_quest(OskQuestSys *qs, const u32 *line, u32 n) {
@@ -328,6 +356,33 @@ found:
     OSK_LOGI("side: door %08x wants key %08x: from %08x", (unsigned)door, (unsigned)key, (unsigned)g->ref);
     return 1;
 }
+/* The Companions have two jobs each at a time, the one they offer and the one after that; each time the player comes to Whiterun
+ * (after their third quest: to any place) the first goes and the next is drawn. He goes to Dawnstar and back, or in at Jorrvaskr's
+ * door and out again, until somebody there has the one he wants. */
+static int sp_job_draw(OskQuestSys *qs, u32 q, OskSideGoal *g) {
+    static u32 n;
+    OskScriptValue v = {0};
+    if (osk_script_form_get_var(qs->vm, q, 0, osk_script_name(qs->vm, "::IsRegistered_var"), &v) != OSK_OK) return 0;
+    const int off = osk_script_form_get_var(qs->vm, q, 0, osk_script_name(qs->vm, "::IsActive_var"), &v) != OSK_OK || !v.v.i, on = osk_quest_is_running(qs, q);
+    const u32 giver = on ? osk_quest_alias_ref(qs, q, 0) : 0;
+    const int any = osk_quest_is_completed(qs, 0x1CEF4u) && !osk_quest_is_running(qs, 0x1CEF5u);
+    if ((on && (sp_shown(qs, q) || (!off && (!any || osk_q_ref_location(qs, giver) == qs->player_location)))) || n >= 80) return 0;
+    if (!any) {
+        const int in = qs->player_location && osk_quest_location_in(qs, qs->player_location, 0x18A56u);
+        const OskRecLctn *l = (const OskRecLctn *)osk_rec_find(qs->t.lctn, in ? 0x18A50u : 0x18A56u);
+        u32 w = 0, c = 0;
+        if (!l || !l->marker || !osk_quest_ref_position(qs, l->marker, g->pos, &w, &c)) return 0;
+        n++, g->how = OSK_SIDE_VISIT, g->ref = l->marker, g->world = c ? 0 : w, g->cell = c;
+        return 1;
+    }
+    const OskRecDoor *hall = qs->t.door ? (const OskRecDoor *)osk_rec_find(qs->t.door, 0x41248u) : NULL; /* Jorrvaskr's */
+    u32 door = 0x41248u, w = 0, c = 0;
+    if (hall && osk_quest_ref_position(qs, hall->dest_door, g->pos, &w, &c) && c && c == g_bot.cell) door = hall->dest_door;
+    if (!osk_quest_ref_position(qs, door, g->pos, &w, &c)) return 0;
+    n++;
+    g->how = OSK_SIDE_LEAVE, g->ref = door, g->world = c ? 0 : w, g->cell = c;
+    return 1;
+}
 static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cell, OskSideGoal *g) {
     sp_vars(qs);
     if (getenv("OSK_SIDE_DEBUG") && osk_q_index(qs, q) >= 0) { /* whom and what its aliases hold */
@@ -344,7 +399,7 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
     const s32 st = osk_quest_get_stage(qs, q);
     g_want_stage = SP.wq != SP.tq && osk_quest_is_running(qs, q) ? SP.want : 0;
     replay_dialogue_targets(qs, q, st, 1);
-    if (sp_key(qs, g) || side_puzzle(qs, q, st, g)) return;
+    if (sp_key(qs, g) || side_puzzle(qs, q, st, g) || sp_job_draw(qs, q, g)) return;
     const u32 foe = sp_kill(qs, q);
     if (foe) {
         u32 w = 0, c = 0;

@@ -234,6 +234,7 @@ static int q_reset(OskScriptCall *c, void *u) {
     memset(&qs->obj_state[q->objectives.first], 0, q->objectives.count);
     qs->journal_gen++;
     qs->qstate[qi].stage = 0;
+    if (qs->qstate[qi].flags & QS_COMPLETED) qs->done_again[qs->ndone_again++ % 8] = qs->qkeys[qi];
     qs->qstate[qi].flags &= (u16)~(QS_COMPLETED | QS_FAILED);
     /* the quest's scripts (and its aliases') start over: initial variables, auto state, VMAD property values */
     if (qs->bind && (qs->qstate[qi].flags & QS_ATTACHED)) {

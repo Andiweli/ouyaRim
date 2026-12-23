@@ -418,6 +418,7 @@ struct OskQuestSys {
     /* journal_gen changes with any quest's running / completed / active flag or objective; `open` lists the running
      * quests' open objectives (displayed, not done), rebuilt by osk_q_open_objectives when the count moved on. */
     u32 journal_gen, open_gen;
+    u32 done_again[8], ndone_again; /* quests that were completed and begin anew, latest last (a job that comes again and again) */
     u32 nopen;
     struct { u16 qi, obj; } open[OSK_Q_OPEN_OBJ];
     OskQuestStats st;

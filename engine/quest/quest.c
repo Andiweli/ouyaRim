@@ -1136,6 +1136,7 @@ static void restart_reset(OskQuestSys *qs, u32 qi, QStartUndo *un) {
     }
     memset(&qs->obj_state[q->objectives.first], 0, q->objectives.count);
     qs->journal_gen++;
+    if (qs->qstate[qi].flags & QS_COMPLETED) qs->done_again[qs->ndone_again++ % 8] = qs->qkeys[qi];
     qs->qstate[qi].stage = 0;
     qs->qstate[qi].flags &= (u16)~(QS_COMPLETED | QS_FAILED);
 }

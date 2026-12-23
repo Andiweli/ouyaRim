@@ -62,7 +62,7 @@ static u32 side_targets(OskQuestSys *qs, OskQuestTarget *t, u32 cap) {
         t->alias_ref = SIDE.g.ref, memcpy(t->pos, SIDE.g.pos, 12), t->world = SIDE.g.world, t->cell = SIDE.g.cell;
         t->in_player_space = space_is_here(t->world, t->cell);
     } else osk_side_brain->around(qs, t);
-    if (SIDE.g.how == OSK_SIDE_LEAVE && t->in_player_space) t->door = SIDE.g.ref;
+    if (SIDE.g.how == OSK_SIDE_LEAVE && t->in_player_space && !t->door) t->door = SIDE.g.ref;
     t->quest = SIDE.quest, t->objective = SIDE_OBJ;
     return 1;
 }
