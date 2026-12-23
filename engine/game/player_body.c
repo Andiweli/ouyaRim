@@ -35,6 +35,7 @@ enum {
     CL_DRAW, CL_HOLD, CL_LOOSE,
     CL_SNEAK_IDLE, CL_SNEAK_IDLE_ARMED, CL_SNEAK_IDLE_FISTS, CL_SNEAK_WALK, CL_SNEAK_RUN, /* issue #4: crouched (sneak) */
     CL_SPRINT_SHEATHED, /* CL_SPRINT carries a drawn weapon and goes with the stance */
+    CL_SWIM_IDLE, CL_SWIM_F, CL_SWIM_B, CL_SWIM_L, CL_SWIM_R, /* (the graph's SwimState: nothing is in the hands) */
     CL_COUNT
 };
 /* action -> clip */
@@ -58,6 +59,8 @@ static const char *const kClips3[CL_COUNT][3] = {
     {H3 "sneakmtidle.hkx", NULL, NULL}, {H3 "sneak1hm_idle.hkx", NULL, NULL}, {H3 "sneakh2h_idle.hkx", NULL, NULL},
     {H3 "sneakwalk_forward.hkx", NULL, NULL}, {H3 "sneakrun_forward.hkx", NULL, NULL},
     {H3 "male/mt_sprintforward.hkx", H3 "mt_sprintforward.hkx", NULL},
+    {H3 "swimidle.hkx", NULL, NULL}, {H3 "swimforward.hkx", NULL, NULL}, {H3 "swimbackward.hkx", NULL, NULL},
+    {H3 "swimleft.hkx", NULL, NULL}, {H3 "swimright.hkx", NULL, NULL},
 };
 static const char *const kClips1[CL_COUNT][3] = {
     {H1 "mt_idle.hkx", NULL, NULL}, {H1 "1hm_idle.hkx", NULL, NULL}, {H1 "1hm_1stp_walk.hkx", NULL, NULL},
@@ -70,6 +73,7 @@ static const char *const kClips1[CL_COUNT][3] = {
     {NULL, NULL, NULL}, {NULL, NULL, NULL}, {NULL, NULL, NULL}, /* (bow: stance clips) */
     {NULL, NULL, NULL}, {NULL, NULL, NULL}, {NULL, NULL, NULL}, {NULL, NULL, NULL}, {NULL, NULL, NULL}, /* (sneak: the eye only) */
     {NULL, NULL, NULL}, /* (the arms are out of sight while nothing is drawn) */
+    {H1 "swimidle.hkx", NULL, NULL}, {NULL, NULL, NULL}, {NULL, NULL, NULL}, {NULL, NULL, NULL}, {NULL, NULL, NULL},
 };
 /* The clips that go with what is fought with (CL_*), by name in each rig's folder; NULL = there is none; "a|b": b where a
  * is not in the data. */
@@ -310,7 +314,7 @@ static struct {
     f32 action_t;
     OskAnimPose *pa, *pb, *pc, *mag_last, *mag_snap, *pd, *pe;
     f32 tail_phase; /* 0..2 pi */
-    f32 t_idle, t_loco, phase, t_air, t_land, air_grace, walk_w, run_w, sprint_w, air_w, land_w, act_w, sneak_w;
+    f32 t_idle, t_loco, phase, t_air, t_land, air_grace, walk_w, run_w, sprint_w, air_w, land_w, act_w, sneak_w, swim_w, swim_go, swim_x, swim_y, swim_t;
     /* spell hands: the magicbehavior graph phase of each hand (MP_*), its kind and dual flag, and seconds in it */
     u8 mp[2], mp_kind[2], mp_dual[2];
     f32 mp_t[2];
@@ -1732,6 +1736,22 @@ static void rig_pose(BRig *r, const OskBodyFrame *f, int armed, f32 dt) {
         sample_into(r, CL_LAND, B.t_land, 0, B.pb);
         osk_anim_blend(B.pa, B.pa, B.pb, B.land_w, n);
     }
+    if (B.swim_w > 0.f && r->have[CL_SWIM_IDLE]) { /* treading water, and the strokes of the way he goes */
+        sample_into(r, CL_SWIM_IDLE, B.t_idle, 1, B.pc);
+        const f32 go[4] = {B.swim_y, -B.swim_y, -B.swim_x, B.swim_x};
+        f32 sum = 0.f;
+        if (B.swim_go > 0.f)
+            for (int i = 0; i < 4; i++) {
+                const int c = CL_SWIM_F + i;
+                if (go[i] < 0.02f || !r->have[c]) continue;
+                sample_into(r, c, B.phase * r->clip[c].duration, 1, B.pb);
+                sum += go[i];
+                if (sum == go[i]) *B.pd = *B.pb;
+                else osk_anim_blend(B.pd, B.pd, B.pb, go[i] / sum, n);
+            }
+        if (sum > 0.f) osk_anim_blend(B.pc, B.pc, B.pd, B.swim_go, n);
+        osk_anim_blend(B.pa, B.pa, B.pc, B.swim_w, n);
+    }
     u32 a = f->action;
     if (a > OSK_BODY_ACT_NONE && a < OSK_BODY_ACT_COUNT && B.act_w > 0.f) {
         const f32 *hit, *end;
@@ -1979,6 +1999,24 @@ static void body_hands_update(const BRig *r) {
     }
 }
 
+/* When the strokes splash: the behaviour data's triggers (DefaultMale.txt SwimForwardSlow, SwimBackward, ...; first person
+ * SwimLocomotion_1stP), and of treading water the clip's own. */
+static const char *s_swim_sound;
+const char *osk_body_swim_sound(void) { return s_swim_sound; }
+static void swim_sounds(const OskBodyFrame *f, const BRig *L, f32 dt) {
+    static const f32 kTread[] = {0.3f, 1.7667f}, kStroke[] = {0.52f}, kBack[] = {0.736f}, kFirst[] = {0.533f, 2.f, 2.9333f};
+    s_swim_sound = NULL;
+    if (!f->swimming || !L->have[CL_SWIM_IDLE]) { B.swim_t = 0.f; return; }
+    const int go = B.swim_go > 0.5f, back = go && !f->first_person && B.swim_y < -0.5f;
+    const f32 *at = !go ? kTread : f->first_person ? kFirst : back ? kBack : kStroke;
+    const int n = !go ? 2 : f->first_person ? 3 : 1;
+    const int c = !go || !L->have[CL_SWIM_F] ? CL_SWIM_IDLE : back ? CL_SWIM_B : CL_SWIM_F;
+    const f32 len = L->clip[c].duration, was = B.swim_t;
+    B.swim_t += dt;
+    for (int i = 0; i < n; i++)
+        if (at[i] > was && at[i] <= B.swim_t) s_swim_sound = go ? "FSTSwimSwim" : "FSTSwimTread";
+    if (B.swim_t >= len) B.swim_t = fmodf(B.swim_t, len > 0.1f ? len : 0.1f);
+}
 void osk_body_update(const OskBodyFrame *f, f32 dt) {
     if (!B.ok) return;
     u64 t0 = osk_time_us();
@@ -2024,8 +2062,19 @@ void osk_body_update(const OskBodyFrame *f, f32 dt) {
         B.air_grace += dt;
         B.t_air += dt;
     }
-    const int eff_ground = f->grounded || (!f->jumped && B.air_grace <= 0.12f);
-    const int sneak = f->sneaking && eff_ground && L->have[CL_SNEAK_IDLE];
+    const int eff_ground = f->grounded || f->swimming || (!f->jumped && B.air_grace <= 0.12f);
+    if (f->swimming) B.t_land = 1e3f, B.land_w = 0.f, B.air_grace = 0.f;
+    B.swim_w = approach(B.swim_w, f->swimming ? 1.f : 0.f, 4.f, dt);
+    {
+        const int go = f->swimming && f->speed > 5.f;
+        B.swim_go = approach(B.swim_go, go ? 1.f : 0.f, 4.f, dt);
+        if (go) {
+            B.swim_x = approach(B.swim_x, sinf(f->move_dir), 5.f, dt);
+            B.swim_y = approach(B.swim_y, cosf(f->move_dir), 5.f, dt);
+        }
+    }
+    swim_sounds(f, L, dt);
+    const int sneak = f->sneaking && eff_ground && !f->swimming && L->have[CL_SNEAK_IDLE];
     B.sneak_w = approach(B.sneak_w, sneak ? 1.f : 0.f, 5.f, dt);
     /* gait speeds: discrete walk vs run selection (matching Skyrim LE) so armor weight / slight speed reductions
      * never trap the body in an out-of-phase walk+run blend that produces choppy short steps. */
@@ -2068,6 +2117,7 @@ void osk_body_update(const OskBodyFrame *f, f32 dt) {
             rate = sp / v > 1.75f ? 1.75f : sp / v < 0.1f ? 0.1f : sp / v;
             cycle = L->extra.clip[XC_DRAWN_WALK + i].duration;
         }
+        if (B.swim_w > 0.5f && L->have[CL_SWIM_F]) rate = 1.f, cycle = L->clip[CL_SWIM_F].duration;
         B.phase += dt * rate / cycle;
         B.phase -= floorf(B.phase);
         B.t_loco += dt * rate;

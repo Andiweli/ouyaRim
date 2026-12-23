@@ -408,6 +408,11 @@ enum { OSK_WRLD_NO_SKY = 0x20u }; /* WRLD DATA: Blackreach, AlftandWorld, Labyri
 /* 1 when (x, y) lies in a land quadrant the game does not draw (landhide.osk) in the open exterior world: an
  * OskCollisionHoleFn (osk_collision_set_hole_fn(col, osk_world_land_hole, NULL)), user unused. */
 int osk_world_land_hole(void *user, f32 x, f32 y);
+/* The water over and under (x, y) here, from cellwater.osk: the exterior cell's own and what is placed (ponds, creeks, the water of
+ * caves). An OskCollisionWaterFn (osk_collision_set_water_fn(col, osk_world_water_surfaces, NULL)), user unused. */
+u32 osk_world_water_surfaces(void *user, f32 x, f32 y, f32 z[8], u32 *open);
+/* The WATR type of the water at (x, y) whose surface is at z (NULL: not known). */
+const struct OskWaterType *osk_world_water_type(f32 x, f32 y, f32 z);
 /* 1 when the cell containing pos (exterior) or the interior cell is ready (refs + OSKX). Exterior cells that
  * do not exist in the world index count as ready (nothing to load). */
 int osk_world_ready_at(const f32 pos[3]);

@@ -26,6 +26,8 @@
  *   use REF          stands round it, looks at it until the prompt names it, and presses CROSS
  *   near REF [DISTANCE [DEGREES [HEIGHT]]]   stands there (0 degrees: north of it) and looks at it, HEIGHT above its origin
  *   near @ [DISTANCE [DEGREES [HEIGHT]]]     the same by the nearest person, alive or dead
+ *   look YAW PITCH   the camera turns there at once (degrees, up is positive)
+ *   eye T            the measured light and the eye adaptation, every frame for T seconds
  *   watch 0|1        the camera stays on the nearest dragon, through the steps after it
  *   work REF [ACTOR] the nearest person (or ACTOR) goes to that seat, workstation or marker and stays
  *   prop REF         how a placed thing that moves stands (chest, lever, chain)

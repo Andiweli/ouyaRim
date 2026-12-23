@@ -1717,3 +1717,17 @@ alpha, so strong blue came out grey. At a word wall's contrast part of that cont
 - The player is pushed by Unrelenting Force but does not fall down yet.
 - People notice each other by the same score (`app_notices`), at most 2,900 away: a fight is let go at 3,000.
 - Script step `watch 1`: the camera stays on the nearest dragon.
+
+## 1.1: water to swim in, the sun, the eye (2026-12-23)
+
+- cellwater.osk v2, a stage of its own ("waters"): besides each cell's level every placed level water (ACTI with WNAM). The
+  engine asks `osk_collision_water_height(world, pos, &z)`: the lowest surface above a point that no floor covers, else the highest below.
+- Player: player.c (state, depth, breath), player_body.c (`swim_*`: treading and the four strokes, their sounds at the behaviour
+  data's times). Actors: `kSwims` in actor.c, `ground_of` (deep water is where they float), `swim_step`, `fish_step`. The
+  animals' clips are in anims_turn.osk (anims format 6).
+- Script step `swim` logs the player's and everybody's depth and state; scenario 15 plays it all.
+- Under water: `eye_water` (app.c), `osk_env_set_water` (env.c). See docs/env/WEATHER_NOTES.md.
+- The sun goes its original way and is drawn from the climate's pictures. The eye's adaptation remembers light by direction
+  (gfx_luma.h); docs/env/LIGHTING.md.
+- Waterfalls and other palette animations are on the fast shader (gfx_matanim.h `osk_matanim_dim`): 18.95 instead of 22 ms there, same picture.
+- Not done: the horse with a rider in the water, people falling in with a splash.

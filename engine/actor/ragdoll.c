@@ -725,7 +725,7 @@ int osk_ragdoll_step(OskRagdoll *r, const OskCollisionWorld *col, f32 dt) {
     const f32 h = SUBSTEP;
     /* Single water check per step: 0 extra cost outdoors on dry land! */
     f32 water_z = 0.f;
-    const int has_water = osk_collision_water_height(col, r->b[0].x[0], r->b[0].x[1], &water_z);
+    const int has_water = osk_collision_water_height(col, r->b[0].x, &water_z);
     for (u32 s = 0; s < n; s++) {
         for (u32 i = 0; i < r->n; i++) {
             OskRagBody *b = &r->b[i];

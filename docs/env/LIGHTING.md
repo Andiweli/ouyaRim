@@ -83,7 +83,11 @@ the time-of-day column order, the cinematic matrix (exact, SKYRIM_RENDERING.md "
     one scalar is at most about 4 % (white 0.85, sunlit highlights).
   - pivot: Skyrim's Avg.x, the slow channel of the eye adaptation (env.c `adapt_from_raw`, at the rates of §1.4),
     which chases the scene luminance measured on the Vita's screen (`osk_gfx_scene_luma`: every picture turned back with the grade it was drawn with, engine/gfx/gfx_luma.h), with
-    no bounds (2026-12-21; it was held within 0.13..0.27 before). A load door snaps it to the new place
+    no bounds (2026-12-21; it was held within 0.13..0.27 before). The measurement is about six frames old. So that a turn of
+    the view does not overshoot, the light seen is remembered by direction (gfx_luma.h `OskLumaView`: 32 x 32 octahedral, eight
+    height bands) and the present view's luminance is put together from that; a white pixel counts as "at least", a black one
+    as what is known of the place. Against the original (looking up from the ground, then down): it no longer brightens too
+    far and falls back; coming down it is 0.15 s later. A load door snaps it to the new place
     (`osk_env_adapt_reset`). Before the first measurement, and on the host, it is a CPU estimate of the adapted
     luminance:
     - exteriors `0.26 luma(ambient mean) + 0.33 luma(fog far colour) + 0.06 luma(sun_color)` (the last: §7). Without it: This is a least-squares fit to the mean frame

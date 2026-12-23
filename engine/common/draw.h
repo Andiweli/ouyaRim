@@ -162,6 +162,7 @@ typedef struct OskFrameView {
     u32 env_valid;
     f32 fog_near_color[3];
     f32 fog_power, fog_max;
+    u32 under_water;          /* the eye is under a water surface */
     f32 mist;                 /* mist hanging before the camera, 0..1 of what is OSK_MIST_FAR or more away */
     f32 ambient_matrix[3][4]; /* channel c = dot(row c, (n, 1)) */
     f32 grade[3][4];          /* affine colour grade rows */
@@ -224,13 +225,14 @@ typedef struct OskSkyCloudDraw {
     f32 scroll[2];          /* uv offset (speed integrated over time), 0..1 */
 } OskSkyCloudDraw;
 
-/* The night sky to draw this frame: the star dome (osk/sky.h star payload) and the moons, both additive, after the sky
- * dome and before the clouds. Producer: app, consumer: gfx sky pass (osk_gfx_set_sky_night). */
+/* The lights in the sky to draw this frame, all additive after the sky dome: the star dome (osk/sky.h star payload), the
+ * moons and the sun before the clouds, the sun's glare over them. Producer: app, consumer: gfx sky pass
+ * (osk_gfx_set_sky_night). */
 typedef struct OskSkyMoonDraw {
     OskGpuTexture texture;  /* 0 = not resident: not drawn */
-    f32 dir[3];             /* unit, towards the moon */
+    f32 dir[3];             /* unit, towards it */
     f32 half_size;          /* tangent of half the angular size of the quad */
-    f32 color[3];           /* WTHR moon glare row, 0..1, * the fade at the horizon */
+    f32 color[3];           /* its WTHR row, * the fade at the horizon (the sun: may pass 1) */
 } OskSkyMoonDraw;
 typedef struct OskSkyNightDraw {
     f32 stars_rot[9];       /* row-major, world = M * mesh */
@@ -239,6 +241,7 @@ typedef struct OskSkyNightDraw {
     OskGpuTexture stars_tex[8]; /* per star payload layer (OSK_SKY_MAX_STAR_LAYERS); 0 = that layer is not drawn */
     u32 moon_count;
     OskSkyMoonDraw moons[2];
+    OskSkyMoonDraw sun, glare; /* texture 0 = not drawn */
 } OskSkyNightDraw;
 
 /* C6: a weather's sky model to draw this frame (osk/sky.h "Weather sky models": an aurora, Sovngarde's sky). Producer: app

@@ -1423,7 +1423,7 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
     if (n_awake) {
         for (u32 i = 0; i < OSK_PHYS_SLOTS; i++) {
             const Body *b = &P.b[i];
-            if (b->used && b->awake && osk_collision_water_height(col, b->x[0], b->x[1], &body_wz[i]))
+            if (b->used && b->awake && osk_collision_water_height(col, b->x, &body_wz[i]))
                 body_has_w[i] = 1;
             else
                 body_has_w[i] = 0;

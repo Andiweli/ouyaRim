@@ -1,4 +1,4 @@
-/* skymoon_f.cg - the moons, additive (SRC_ALPHA, ONE) over the sky dome. Pair with skylayer_v.
+/* skymoon_f.cg - the moons, the sun and its glare, additive (SRC_ALPHA, ONE) over the sky dome. Pair with skylayer_v.
  * The dome below already carries the grade's offset, so this adds (grade matrix) * (texture.rgb * colour):
  * EMIT.rgb comes multiplied by the grade's alpha (gfx_sky.c), osk_grade adds the luminance term. Exact for coloured texels
  * (Masser under a night grade), unlike skylayer_f's per-channel grade, for 2 more instructions. */

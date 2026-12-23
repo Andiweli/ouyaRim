@@ -170,33 +170,32 @@ void osk_env_star_rotation(f32 hour, f32 out[9])
     out[6] -= k[1] * s; out[7] += k[0] * s;
 }
 
-/* Sun and moon arcs. The visible window is sunrise begin .. sunset end. */
+/* The sun and the moons. The sun's way is the original's (TESV.exe 5971ee): its day goes from the middle of the climate's
+ * sunrise window less half of fSunAlphaTransTime to the middle of the sunset window and half of it more (7:30 to 18:30), X
+ * goes straight from fSunXExtreme to minus that, Z = fSunXExtreme - |X| and Y = fSunYExtreme: the disc leans north, and it
+ * stands on the horizon when it comes (over fSunAlphaTransTime, as it goes). */
+#define SUN_ALPHA_TRANS 0.5f /* GMST fSunAlphaTransTime, hours */
 static void eval_bodies(const OskEnv *env, const OskEnvClimate *c, OskEnvState *s)
 {
     const OskEnvHeader *h = env->hdr;
-    const f32 rise = c->sunrise_begin, set = c->sunset_end;
-    const f32 day_len = set - rise > 1.0f ? set - rise : 12.0f;
-    const f32 night_len = 24.0f - day_len;
-    const f32 hour = s->hour;
+    const f32 hour = s->hour, x = h->sun_dir_x_extreme, y = h->sun_y_extreme, z = fabsf(h->sun_z_extreme);
+    const f32 rise = 0.5f * (c->sunrise_begin + c->sunrise_end - SUN_ALPHA_TRANS), set = 0.5f * (c->sunset_begin + c->sunset_end + SUN_ALPHA_TRANS);
+    const f32 day_len = set - rise > 1.0f ? set - rise : 1.0f;
     const int is_day = hour >= rise && hour < set;
-    f32 theta; /* 0 = east horizon, pi = west horizon */
-    if (is_day) theta = PI_F * (hour - rise) / day_len;
-    else theta = PI_F + PI_F * (hour >= set ? hour - set : hour + 24.0f - set) / night_len;
-
-    const f32 x = h->sun_dir_x_extreme, y = h->sun_y_extreme, z = fabsf(h->sun_z_extreme);
-    const f32 ct = cosf(theta), st = sinf(theta);
-    s->sun_dir[0] = ct * x; s->sun_dir[1] = -y; s->sun_dir[2] = st * z;
-    /* The directional light, MEASURED in the real game (its shader constants at 14 hours of the day, SkyrimClimate
-     * 5.5-10 / 16-20.5): (X, 20, 150) normalised, X straight from +200 at 7:30 to -200 at 18:30 and back over the night.
-     * So it leans north (+Y), not south, and never drops under 37 degrees. 7:30 / 18:30 read as window begin + 2 h / end - 2 h
-     * (INFERRED: one climate measured). */
-    const f32 lr = rise + 2.0f, ls = set - 2.0f, ld = ls > lr ? ls - lr : 1.0f;
-    const f32 lt = hour >= lr && hour < ls ? (hour - lr) / ld : 1.0f - (hour >= ls ? hour - ls : hour + 24.0f - ls) / (24.0f - ld);
-    s->light_dir[0] = x * (1.0f - 2.0f * lt); s->light_dir[1] = 0.5f * y; s->light_dir[2] = z;
+    const f32 way = is_day ? 1.0f - 2.0f * (hour - rise) / day_len
+                           : 2.0f * (hour >= set ? hour - set : hour + 24.0f - set) / (24.0f - day_len) - 1.0f; /* back over the night */
+    s->sun_dir[0] = way * h->sun_x_extreme; s->sun_dir[1] = y;
+    s->sun_dir[2] = (1.0f - fabsf(way)) * h->sun_x_extreme * (is_day ? 1.0f : -1.0f); /* (at night it is not drawn: under the ground) */
+    /* The directional light goes the same way: (X fSunDirXExtreme / fSunXExtreme, 20, 150), so it never drops under 37 degrees.
+     * MEASURED in the real game too (its shader constants at 14 hours of the day). */
+    s->light_dir[0] = x * way; s->light_dir[1] = 0.5f * y; s->light_dir[2] = z;
+    /* The pictures' half sizes (fSunBaseSize 425, fSunGlareSize 600). The original's sky at noon is met by 1.2 and 1.7. */
+    const f32 far = sqrtf(s->sun_dir[0] * s->sun_dir[0] + s->sun_dir[1] * s->sun_dir[1] + s->sun_dir[2] * s->sun_dir[2]);
+    s->sun_size = far > 1.0f ? 425.0f / far : 0.0f;
+    s->glare_size = far > 1.0f ? 600.0f / far : 0.0f;
     normalize3(s->sun_dir);
     normalize3(s->light_dir);
-    /* the disc fades over half an hour at each end of the window */
-    s->sun_visibility = ramp(hour, rise, rise + 0.5f) * (1.0f - ramp(hour, set - 0.5f, set));
+    s->sun_visibility = ramp(hour, rise, rise + SUN_ALPHA_TRANS) * (1.0f - ramp(hour, set - SUN_ALPHA_TRANS, set));
 
     /* moons: west-moving arcs, Secunda trailing Masser. Each moon has its own orbit: it rises later every day (a lunar
      * day longer than the solar one), so over the phase cycle it is up by day as well as by night and is drawn
@@ -715,6 +714,16 @@ void osk_env_evaluate(const OskEnv *env, OskEnvState *s)
             s->snow = snow;
         }
     }
+    if (env->water.active) {
+        const OskEnvWater *w = &env->water;
+        const f32 sun = s->image.sunlight_scale, sky = s->image.sky_scale;
+        if (w->imagespace) image_of(env, w->imagespace, &s->image);
+        /* The light stays the weather's: UnderwaterImageSpace says 0.45 for the sun, but in the real game a swimmer keeps 0.67
+         * of his contrast under water, which is the fog's share alone (MEASURED; with 0.45 it was 0.24). */
+        s->image.sunlight_scale = sun, s->image.sky_scale = sky;
+        s->fog_near = w->near, s->fog_far = w->far, s->fog_power = 1.0f, s->fog_max = w->amount;
+        for (int c = 0; c < 3; c++) s->fog_near_color[c] = s->fog_far_color[c] = w->color[c] * s->colors[OSK_WC_WATER_MULT][c];
+    }
     finish_fog(s);
     const OskEnvImod *im = env->imod.active ? &env->imod : NULL;
     if (im) { /* IMAD: value * mult + add, on the imagespace the grade and the sun are built from */
@@ -742,6 +751,12 @@ void osk_env_evaluate(const OskEnv *env, OskEnvState *s)
         for (int r = 0; r < 3; r++)
             for (int c = 0; c < 4; c++) s->grade[r][c] = (1.0f - fa) * g[r][c] + (c == 3 ? fa * im->fade[r] : 0.0f);
     }
+}
+
+void osk_env_set_water(OskEnv *env, const OskEnvWater *w)
+{
+    if (w && w->active) env->water = *w;
+    else env->water.active = 0;
 }
 
 void osk_env_set_imod(OskEnv *env, const OskEnvImod *m)

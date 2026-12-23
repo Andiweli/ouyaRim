@@ -93,9 +93,9 @@ void osk_gfx_rt_times(u32 *busy_us, u32 *wait_us); /* last kicked frame: render 
 
 /* Stats of the last completed osk_gfx_end_frame(). */
 const OskRenderStats *osk_gfx_stats(void);
-/* Mean luminance of the lit scene before the colour grade, from the last pictures (gfx/gfx_luma.h; call it once a frame);
+/* Mean luminance before the colour grade of the scene seen in `now`, from the last pictures (gfx/gfx_luma.h; call it once a frame);
  * *shown = the pictures' own (0..1). < 0: not known. */
-f32 osk_gfx_scene_luma(f32 *shown);
+f32 osk_gfx_scene_luma(const OskFrameView *now, f32 *shown);
 /* Renderer counters OskRenderStats has no field for (last completed frame). */
 typedef struct OskGfxExtraStats {
     u32 skipped_submeshes;   /* submeshes disabled at mesh creation (refraction/emitter/editor heuristic, total live+dead) */

@@ -33,7 +33,7 @@ void main(float4 aPos, half4 aColor,
     vCloud0 = cuv * uMat[OSK_M_UV].xy + uFrame[OSK_F_CLOUD_UV].xy;
     vCloud1 = cuv * uMat[OSK_M_UV].zw + uFrame[OSK_F_CLOUD_UV].zw;
 #else
-    /* Affine grade folded into VS; sun disc + glow drawn on a localized 2-triangle additive billboard (skysun)! */
+    /* Affine grade folded into VS; the sun is drawn by itself (gfx_sky.c). */
     vColor = osk_grade_full(base);
 #endif
 }
