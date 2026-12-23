@@ -95,3 +95,27 @@ else: perks taken, given by scripts, of the NPC_ record (PRKR) and those an acti
 | Potions | entries | fixed: Fortify Alchemy; table `brew` |
 | Mara's blessing | Restoration 10 % cheaper | fixed: 10 % stronger |
 | Charge a staff uses | | ?: whether Fortify Destruction lowers it |
+
+## Detection and sneaking (`engine/game/stealth.c`, `engine/app/app_detect.inc.h`)
+
+Before: one score for everybody, 0 to 100, from a formula of our own (light x stillness x skill in percent, smoothed over
+time and passed on between friends), 50 = seen; the HUD eye was that score.
+
+| Value | Original | |
+|---|---|---|
+| Score of a watcher | -15 + noise + light + half of (watcher's skill - sneaker's), by (1 - distance / range)^2; over 0 = noticed, `0x598970` | fixed; table `detect` |
+| Range | 2500 indoors, 5250 outside, x 3 with one that flies, `0x598910` | fixed: people attacked from 1024 at most |
+| Who hides | skill counts only crouched; the player's as 0.4 x skill + 10, perks and Fortify Sneak on top | fixed; table `detect` |
+| Light | all lamps that reach the player, sky, sun if nothing shades it, `0x720b80`; twice a second; night eye x 3 | fixed: the 4 nearest lamps of the picture, else 0.15 |
+| Noise | steps: 12 + half the weight worn, x 2 on the run, a third through a wall; blows and spells 10 to 200 by WEAP VNAM / MGEF, heard for 1.2 s | fixed: blows and spells made none; table `weapon_noise` |
+| Muffle | 1 less what the effects give, never below 0 | fixed: 20 and 35 (Guild, Nightingale boots) counted as percent; table `muffle` |
+| Sight | 190 degrees; from 60 degrees off, a line reaches less far (to half outside, 3/4 indoors) | fixed |
+| How often somebody looks | every 1 to 2 s, each for themselves | fixed: every frame, all together |
+| An enemy who notices | takes score x 3 a second from 100 "stealth points"; none left = found; at once past 70 (upright 25); back after 10 s, 5 a second or more, `0x7b4330` | fixed: none |
+| HUD eye | 100 - the points in a fight, open or shut otherwise; the text changes only when it is fully open or shut, `0x739db0`, `0x85f530` | fixed |
+| Sneak attack | on whoever does not know of the player | fixed: whenever the one shared score was under 0.4, in dim rooms always |
+| Witness of a crime | whoever knows of the player and sees them | fixed: nobody indoors while crouched |
+| Blow taken from hiding | the points fall to 50 or less, 15 s until they come back, `0x7b7f50` | open: the one struck knows at once |
+| Arrow striking near somebody | they go and look, `0x5985d0` | open |
+| Dragons | as all others | open: they see the player from 6000 |
+| People noticing each other | the same score | open: by faction and distance only |

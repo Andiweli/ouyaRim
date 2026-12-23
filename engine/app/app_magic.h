@@ -186,8 +186,6 @@ f32 app_magic_weapon_speed_mult(u32 ref, int ranged, int enchanted); /* Elementa
 f32 app_magic_night_eye(void);                          /* 0..1 weight for the night eye grade */
 f32 app_magic_light_mult(u32 ref);                      /* Darkness: light level on the actor */
 f32 app_magic_camera_shake(f32 out[3]);                 /* Concussion: pitch, yaw, roll offsets */
-int app_magic_disguise(u32 ref, u32 *faction);
-void app_magic_break_disguise(u32 ref);
 /* Creature type of an actor as the spell conditions see it (OSK_MTGT_*; TYPED when its race is known). */
 u8 app_magic_actor_type(u32 ref);
 /* Vampirism and the two forms: the stage's powers join the list (Sight, Servant, Seduction, Embrace, Vampiric Drain), the

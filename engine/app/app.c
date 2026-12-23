@@ -2957,7 +2957,6 @@ static struct {
     f32 base_regen[3];    /* player race base regen rates before Recovery / Wind Walker perks */
     u8 full_light;        /* full light armour on (Wind Walker) */
     u32 skills_rev;
-
     f32 hud_fade; /* settings: 1 - HUD opacity */
     int no_crosshair, no_floats;
     int no_hud;          /* riding in the cart: messages only */
@@ -5630,7 +5629,7 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     const int w_skill_av = offhand ? CB.offhand_skill_av : CB.weapon_skill_av;
     /* Unarmed must NEVER fall back to OSK_AV_ONE_HANDED (prevents Armsman perks from multiplying unarmed). */
     const int wav = CB.by_arrow ? OSK_AV_MARKSMAN : (h.unarmed ? -1 : w_skill_av);
-    /* Skyrim LE: hitting while sneaking & [HIDDEN] (detection < 0.4) is a sneak attack even if target has IN_COMBAT */
+    /* a sneak attack: on one who does not know where the player is, fighting or not */
     const int sneak_attack = A.player.sneaking && !app_detects_player(c->ref_id);
     /* what the perk entries of both make of it: perks, worn enchantments, potions, sneaking (osk_cperk_prepare_hit, below) */
     OskBlow blow = app_blow(0x14u, c->ref_id, h.unarmed ? 0u : osk_item_base(offhand ? CB.offhand_form : CB.weapon_form));
@@ -6872,8 +6871,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         }
         const f32 eng = c->aggro ? (f32)c->aggro : sight;
         const int fights = (c->flags & OSK_CBT_F_IN_COMBAT) != 0, dragon = CB.cap_dragon[i];
-        if (alive && (c->flags & OSK_CBT_F_HOSTILE) && ((CB.frame + i) % 10u) == 0) c->spots = (u8)(dragon || cb_sees(CB.caps[i].feet, A.player.pos));
-        const int notices = !s_undetected && (c->last_hit_t < 1.f || (dragon && c->spots) || app_detects_player(c->ref_id));
+        const int notices = !s_undetected && (c->last_hit_t < 1.f || dragon || app_detects_player(c->ref_id));
         const int able = alive && (c->flags & OSK_CBT_F_HOSTILE) && !CB.pc.dead && !free_cam && !s_combat_ai_disabled;
         int engage = able && !fights && !s_undetected && d < eng &&
                      (notices || (c->aggro && osk_quest_combat_target(osk_quest_app_sys(), c->ref_id) == 0x14u)); /* (a script sent it) */
@@ -9402,6 +9400,7 @@ void osk_app_new_game(int intro) {
     items_quest_hook(qs); /* (items_init ran at startup) */
     app_skills_quest_hook(qs); /* T-SKILLS: actor value hooks on the new quest system */
     app_perk_engine_restart();
+    app_detect_restart();
     app_skills_new_game();     /* T-SKILLS: skills 15 + race boosts, level 1, clears owned perks */
     if (CB.ok) {               /* Reset level-up Health/Magicka/Stamina gains so prior playthrough never leaks into New Game */
         for (int k = 0; k < 3; k++) CB.pc.av.base[k] = CB.pc.av.cur[k] = 100.f, CB.pc.av.delay[k] = CB.applied_vital_bonus[k] = 0.f;
@@ -16326,6 +16325,7 @@ OskResult osk_app_load_state(const void *data, u32 size) {
             for (u32 i = 0; i < sk->perk_count; i++) osk_quest_player_perk(qs, sk->perks[i], 1);
         }
         app_perk_engine_restart();
+        app_detect_restart();
         app_perk_engine_sync();
         if (CB.ok) vitals_load();
     }

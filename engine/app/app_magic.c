@@ -1573,13 +1573,6 @@ f32 app_magic_weapon_speed_mult(u32 ref, int ranged, int enchanted) {
 f32 app_magic_night_eye(void) { return M.ok ? osk_magic_night_eye(&M.m) : 0.f; }
 f32 app_magic_light_mult(u32 ref) { return M.ok ? osk_magic_light_mult(&M.m, actor_id(ref)) : 1.f; }
 f32 app_magic_camera_shake(f32 out[3]) { return osk_magic_camera_shake(M.ok ? &M.m : NULL, out); }
-int app_magic_disguise(u32 ref, u32 *faction) {
-    if (M.ok) return osk_magic_disguise(&M.m, actor_id(ref), faction);
-    if (faction) *faction = 0;
-    return 0;
-}
-void app_magic_break_disguise(u32 ref) { if (M.ok) osk_magic_break_disguise(&M.m, actor_id(ref)); }
-
 void app_magic_sync_afflictions(const OskBlessings *b) {
     if (!M.ok || !b) return;
     osk_magic_set_forms(&M.m, b->beast_form_active, b->lord_active);

@@ -209,6 +209,19 @@ static int engine_value(const Ref *r, double *got) {
         if (!osk_rec_lookup_row(&s_armo, (u32)in[0], &a, sizeof a)) return -1;
         osk_combat_gmst_defaults(&g);
         *got = (double)(osk_cperk_armor_rating(&s_owner, (u32)in[0], a.armor_rating) * osk_combat_armor_skill_factor((f32)in[1], 0, &g));
+    } else if (IS("weapon_noise")) {
+        OskRecWeap w;
+        if (!s_data || !osk_rec_lookup_row(&s_weap, (u32)in[0], &w, sizeof w) || !w.sound_level) return 0; /* (tables from before records v12) */
+        *got = w.sound_level - 1;
+    } else if (IS("muffle")) {
+        if (!s_data) return 0;
+        OskInvEnchBonuses b;
+        osk_inv_clear(osk_inv_player());
+        osk_inv_add(osk_inv_player(), (u32)in[0], 1, 0);
+        osk_inv_equip((u32)in[0], 1);
+        osk_inv_total_bonuses(&b);
+        *got = (double)b.muffle;
+        osk_inv_clear(osk_inv_player());
     } else if (IS("detect")) {
         enum { SNEAKS = 1, MOVES = 2, RUNS = 4, OUTSIDE = 8, LINE = 16, VIEW = 32, ASLEEP = 64, ELSEWHERE = 128, NIGHT_EYE = 256, FLIES = 512, UNSEEN = 1024, HERO = 2048, HALF_BLIND = 4096, BIG = 8192 };
         const u32 f = (u32)in[7];
@@ -258,7 +271,7 @@ int main(void) {
         }
     }
     if (s_data) osk_quest_shutdown();
-    printf("value_tables_test: %u cases, %u wrong, %u left out%s\n", (unsigned)ran, (unsigned)bad, (unsigned)left, left ? " (no records.osk)" : "");
+    printf("value_tables_test: %u cases, %u wrong, %u left out%s\n", (unsigned)ran, (unsigned)bad, (unsigned)left, left ? " (no records.osk, or an older one)" : "");
     if (pak) osk_pak_unmount(pak);
     return bad != 0;
 }

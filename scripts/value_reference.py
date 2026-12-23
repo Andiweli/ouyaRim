@@ -81,7 +81,7 @@ SKILLS = ["OneHanded", "TwoHanded", "Marksman", "Block", "Smithing", "HeavyArmor
           "Alchemy", "Speechcraft", "Alteration", "Conjuration", "Destruction", "Mysticism", "Restoration", "Enchanting"]
 AV_SKILL0 = 6
 
-R = load(sys.argv[1], {"GMST", "AVIF", "RACE", "WEAP", "ARMO", "SPEL", "MGEF", "BOOK", "INGR", "PERK"})
+R = load(sys.argv[1], {"GMST", "AVIF", "RACE", "WEAP", "ARMO", "SPEL", "MGEF", "BOOK", "INGR", "PERK", "ENCH"})
 GMST = dict(EXE)
 for r in R["GMST"].values():
     n, b = edid(r), get(r, "DATA")
@@ -472,3 +472,15 @@ for noise in (0.5, 0, -34):
 for n in range(1, 6):
     detect(210, 90, 20 * n - 15, 20, 0, 20, 1, SNEAKS | MOVES | FACING | PLAYER, STEALTH[:n])
 detect(210, 90, 60, 20, 0, 20, 1, SNEAKS | MOVES | FACING | PLAYER, STEALTH[:3], {105: 40, 144: 30})  # Fortify Sneak
+
+# How loud a blow is (WEAP VNAM: 0 loud, 1 normal, 2 silent, 3 very loud) and what worn things muffle (ENCH effects on MovementNoiseMult)
+for form, r in sorted(R["WEAP"].items()):
+    if get(r, "VNAM") and edid(r).startswith(("Iron", "Steel", "Ebony", "Daedric", "Hunting", "Nightingale", "DA")) and not edid(r).startswith("Ench"):
+        row("weapon_noise", edid(r), [form], u32(get(r, "VNAM"), 0))
+MUFFLES = {form for form, r in R["MGEF"].items() if s32(get(r, "DATA"), 68) == 92}
+for form, r in sorted(R["ARMO"].items()):
+    ench = R["ENCH"].get(u32(get(r, "EITM") or b"\0\0\0\0", 0))
+    if ench:
+        found = [f32(ench[i + 1][1], 0) for i, (t, b) in enumerate(ench) if t == "EFID" and u32(b, 0) in MUFFLES]
+        if found:
+            row("muffle", edid(r), [form], min(sum(found), 1))
