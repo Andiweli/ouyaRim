@@ -185,17 +185,20 @@ static void test_on_and_off(void) {
     osk_mount_side(&m, w, 24.f, 128.f, p);
     CHECK(p[0] > 60.f);
 
-    /* the player's own horse comes along on a journey */
+    /* fast travel in the saddle: the horse comes along, with the stamina it has left; a save made on the way knows it */
     const f32 dest[3] = {1000.f, 2000.f, 50.f};
-    osk_mount_set_owned_horse(&m, HORSE, at, 0.f);
-    osk_mount_exit(&m, p);
-    CHECK(osk_mount_fast_travel_transfer(&m, dest, 1.2f) == 1);
-    CHECK_NEAR(m.owned_horse_pos[0], 1000.f, 1e-3);
+    osk_mount_set_horse(&m, 200.f, 7.f, 1.f);
+    m.stamina = 40.f;
+    CHECK(osk_mount_carry(&m, dest, 1.2f) && !m.active && osk_mount_pending(&m) == HORSE);
     OskMountSave sv;
     osk_mount_save_fill(&m, &sv);
     OskMountState n;
     osk_mount_init(&n);
-    CHECK(osk_mount_save_apply(&n, &sv, sizeof sv) && osk_mount_owned_horse(&n) == HORSE && n.owned_horse_pos[1] == 2000.f);
+    CHECK(osk_mount_save_apply(&n, &sv, sizeof sv) && osk_mount_pending(&n) == HORSE);
+    CHECK(osk_mount_resume(&m, dest) && m.active && m.pos[1] == 2000.f && m.stamina == 40.f);
+    CHECK(osk_mount_resume(&n, dest) && n.pos[1] == 2000.f && n.stamina == 40.f);
+    osk_mount_exit(&m, p);
+    CHECK(!osk_mount_carry(&m, dest, 0.f) && !osk_mount_pending(&m));
 }
 
 static u32 s_steps;

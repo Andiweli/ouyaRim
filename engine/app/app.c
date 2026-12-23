@@ -1152,6 +1152,7 @@ static struct {
     u32 last_load_ms;
     u32 done;
     f32 fade;
+    u8 horses;          /* fast travel: once it is dark the player's horse goes along (mount_travels) */
     u8 save_on_arrival; /* a load door (OSK_AUTOSAVE_CELL) or fast travel (_TRAVEL): autosave once there (TESV.exe, bSaveOnTravel) */
 } DR;
 /* New game: the stage-0 MoveTo of MQ101 is the game's new-game load (loading screen, scripts wait as in menu mode);
@@ -1740,8 +1741,11 @@ static int travel_switch(const Travel *d) {
 }
 
 static void mount_left(void);
+static void mount_travels(u32 world, u32 cell, const f32 pos[3], f32 heading);
+static void mount_to_marker(void);
+static int mount_awaited(void);
 static void travel_begin_ex(const Travel *d, f32 fade_out_s, f32 fade_wait_s, f32 fade_in_s) {
-    mount_left();
+    if (!DR.horses) mount_left();
     DR.dest = *d;
     DR.save_on_arrival = 0; /* (a door or fast travel sets it after this) */
     DR.phase = OSK_APP_TRANSITION_FADE_OUT;
@@ -1810,6 +1814,7 @@ static int door_go_ex(const OskDoorLink *l, int is_auto) {
     }
     OSK_LOGI("app: door %08x -> %s cell %08x (dest door %08x)", (unsigned)l->ref_form_id,
              d.interior_cell ? "interior" : "exterior", (unsigned)l->dest_cell_form_id, (unsigned)l->dest_door_form_id);
+    if (is_auto) mount_to_marker();
     if (is_auto) travel_begin_ex(&d, AUTO_DOOR_FADE_S, 0.f, AUTO_DOOR_FADE_S);
     else travel_begin_ex(&d, NORMAL_DOOR_FADE_S, NORMAL_DOOR_FADE_WAIT, NORMAL_DOOR_FADE_S);
     DR.save_on_arrival = OSK_AUTOSAVE_CELL;
@@ -1877,6 +1882,7 @@ static int door_update(const OskInput *in, f32 dt) {
         DR.fade = DR.t < fo ? DR.t / fo : 1.f;
         if (DR.t >= fo + DR.fade_wait_s) {
             DR.fade = 1.f;
+            if (DR.horses) DR.horses = 0, mount_travels(DR.dest.world, DR.dest.interior_cell, DR.dest.pos, DR.dest.heading);
             if (travel_switch(&DR.dest)) {
                 DR.phase = OSK_APP_TRANSITION_LOADING;
                 DR.load_start_us = osk_time_us();
@@ -1935,7 +1941,7 @@ static void door_loading_check(void) {
         int solid = arrival_ready();
         if (!solid) DR.solid_us = 0, DR.visual_frames = 0;
         else if (!DR.solid_us) DR.solid_us = now;
-        int visual = solid && arrival_visual_ready(now - DR.solid_us);
+        int visual = solid && arrival_visual_ready(now - DR.solid_us) && !mount_awaited();
         f32 vto = DOOR_VISUAL_TIMEOUT_S;
 #if !defined(__vita__)
         if (getenv("OSK_VISUAL_TIMEOUT_S")) vto = (f32)atof(getenv("OSK_VISUAL_TIMEOUT_S")); /* T-INTROVIS: osk-sim has no GPU uploads */
@@ -3977,6 +3983,7 @@ static int app_jail_find(OskHold hold) { /* s_jail: where the hold's cell is (fo
 }
 static int app_jail_go(OskHold hold) {
     if (!app_jail_find(hold)) return 0;
+    mount_to_marker();
     qg_player_moved(NULL, s_jail.pos, 0.f, s_jail.world, s_jail.cell);
     osk_ui_notice("Sleep in the cell's bed to serve your sentence.");
     return 1;
@@ -8230,6 +8237,7 @@ static void qg_player_moved(void *user, const f32 pos[3], f32 rot_z, u32 world, 
      * middle of the script that calls it */
     const int fast = osk_quest_fast_travelling(osk_quest_app_sys());
     if (fast) for (int i = fast_travel_hours(pos); i > 0; i--) osk_app_hour_passes(0, 0, 0);
+    if (fast) mount_travels(world, cell, pos, rot_z);
     if (cell == here_cell && (cell || world == here_world)) { /* same space: place the player there */
         osk_app_teleport(pos, rot_z);
         if (fast) osk_save_request_autosave(OSK_AUTOSAVE_TRAVEL);
@@ -13478,8 +13486,8 @@ OskResult osk_app_fast_travel(u32 world, const f32 pos[3], f32 heading) {
         return OSK_ERR_NOT_FOUND;
     }
     const int saved = s_save_now && s_save_now(OSK_AUTOSAVE_TRAVEL);
-    mount_left();
-    osk_mount_fast_travel_transfer(&s_mount, pos, heading);
+    MT.want = 0;
+    DR.horses = 1;
     travel_begin_ex(&d, FAST_TRAVEL_FADE_S, 0.f, FAST_TRAVEL_FADE_S);
     DR.save_on_arrival = saved ? 0 : OSK_AUTOSAVE_TRAVEL;
     for (int i = 0; i < hours; i++) osk_app_hour_passes(0, 0, 0);
@@ -13546,7 +13554,7 @@ static void door_auto(void) {
         else if (s_mount.active) {
             if (inside != in->ref_form_id) {
                 inside = in->ref_form_id;
-                osk_app_message("You cannot use auto doors while on a horse."); /* sNotAllowedToUseAutoDoorsWhileonHorse */
+                osk_app_message(ui_text("sNotAllowedToUseAutoDoorsWhileonHorse", "Dismount Horse before going through door."));
             }
         } else if (inside != in->ref_form_id && A.camera.mode != OSK_CAMERA_FREE && !(CB.ok && CB.pc.dead) && !QG.ai_driven && !QG.riding && !osk_dialogue_active()) {
             inside = in->ref_form_id;

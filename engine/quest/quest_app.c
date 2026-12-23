@@ -288,7 +288,7 @@ static void build_magic_index(void **kw_out, void **summ_out, void **sfx_out) {
 /* Two tables of records.osk of which the game needs a few rows all the time (the bounds of what can be used or broken,
  * the references only their activate parent may use) and the rest never: read once, kept as small tables of the same
  * layout. kept over a New Game, like the magic index. */
-static void *g_small[4]; /* OBND, RSUB (XAPD), FSUB (EAMT), FSUB (TWAT) */
+static void *g_small[5]; /* OBND, RSUB (XAPD), FSUB (EAMT), FSUB (TWAT), FSUB (NAM0 of locations) */
 static void *small_table(const u8 *t, const void *const *any, u32 nany, const void *bind, u32 tag) {
     if (!t) return NULL;
     const OskRecTableHeader *h = (const OskRecTableHeader *)t;
@@ -316,6 +316,7 @@ static void *small_table(const u8 *t, const void *const *any, u32 nany, const vo
             if (tag) { /* 'RSUB': the rows with that field set, and of them only it */
                 const u32 *v = osk_rec_fsub(t, keys[i], tag, OSK_FSUB_NO_SCOPE, 0);
                 if (!v || !(tag == OSK_FOURCC('X', 'A', 'P', 'D') ? *v & 1u : *v)) continue; /* (XAPD: its flag) */
+                if (nany && !(any[0] && osk_rec_find(any[0], keys[i]))) continue; /* (another record's field of that name) */
                 if (pass) {
                     const OskRecFsubEntry e = {tag, OSK_FSUB_NO_SCOPE, 0, *v};
                     const OskRecFsub f = {{n, 1}};
@@ -601,10 +602,12 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
         if (t && ((const OskRecTableHeader *)t)->row_size == sizeof(OskRecFsub)) {
             g_small[2] = small_table(t, NULL, 0, NULL, OSK_FOURCC('E', 'A', 'M', 'T'));
             g_small[3] = small_table(t, NULL, 0, NULL, OSK_FOURCC('T', 'W', 'A', 'T'));
+            g_small[4] = small_table(t, &qc.tables.lctn, 1, NULL, OSK_FOURCC('N', 'A', 'M', '0'));
         }
         free(t);
     }
     qc.tables.fsub = g_small[3];
+    qc.tables.horse_marker = g_small[4];
     if (!qc.tables.qust) { OSK_LOGW("quest: records.osk has no QUST table (re-run osk-records)"); return OSK_ERR_FORMAT; }
     /* T-QUEST: AI packages, triggers, doors (osk-questai). Absent: packages do not run (Q2 behaviour). */
     snprintf(path, sizeof path, "%squest_ai.osk", cfg->data_root);

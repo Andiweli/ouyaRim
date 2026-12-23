@@ -26,10 +26,14 @@ static struct {
 } MT;
 
 /* Whose is it? 1 = getting on it is stealing. (Its owner is the reference's: a stable's faction, somebody's horse.) */
-static int mount_is_stealing(u32 horse) {
+static int mount_is_stealing(u32 horse) { return is_owned(horse, 0); }
+/* The horse the game calls the player's: the last one ridden that is the player's own or nobody's. A stolen one never is. */
+static u32 mount_own(void) {
     OskQuestSys *qs = osk_quest_app_sys();
-    if (horse == osk_mount_owned_horse(&s_mount) || (qs && osk_quest_in_faction(qs, horse, 0x00068D78u))) return 0; /* PlayerHorseFaction */
-    return is_owned(horse, 0);
+    const u32 h = osk_quest_last_horse(qs);
+    if (!h || (!mount_is_stealing(h) && !osk_quest_ref_dead(qs, h))) return h;
+    osk_quest_set_last_horse(qs, 0);
+    return 0;
 }
 static int mount_steps(void) { return s_mount.active && s_mount.phase != OSK_MOUNT_RIDES; }
 
@@ -44,7 +48,7 @@ static void mount_horse_values(u32 horse) {
 }
 
 static void mount_seated(u32 horse) {
-    if (osk_quest_app_sys()) osk_quest_set_last_horse(osk_quest_app_sys(), horse);
+    if (osk_quest_app_sys() && !mount_is_stealing(horse)) osk_quest_set_last_horse(osk_quest_app_sys(), horse);
     s_mount_prev_cam = A.camera.mode;
     if (A.camera.mode == OSK_CAMERA_FIRST) A.camera.mode = OSK_CAMERA_THIRD, A.camera.distance = 0.f;
     MT.want = 0;
@@ -95,7 +99,8 @@ static void mount_wait(f32 dt) {
 }
 /* A save made on horseback: up again once the horse is here. */
 static void mount_resume_frame(void) {
-    const u32 horse = DR.phase == OSK_APP_TRANSITION_NONE && s_world_sys_inited ? osk_mount_pending(&s_mount) : 0;
+    const int ready = DR.phase == OSK_APP_TRANSITION_NONE || DR.phase == OSK_APP_TRANSITION_FADE_IN || (DR.phase == OSK_APP_TRANSITION_LOADING && DR.solid_us);
+    const u32 horse = ready && s_world_sys_inited ? osk_mount_pending(&s_mount) : 0;
     OskActorState as;
     if (!horse || !osk_actors_get_loaded(horse, &as) || as.dead) return;
     const f32 dx = as.pos[0] - A.player.pos[0], dy = as.pos[1] - A.player.pos[1], dz = as.pos[2] - A.player.pos[2];
@@ -107,17 +112,26 @@ static void mount_resume_frame(void) {
     OSK_LOGI("app: on horse %08x again", (unsigned)horse);
 }
 
-/* On foot: at `at` (NULL: wherever he is put next). */
-static void mount_over(const f32 *at) {
-    if (!s_mount.active) return;
-    const u32 horse = s_mount.horse_ref;
-    const f32 h = s_mount.heading;
-    osk_mount_exit(&s_mount, NULL);
-    if (at) osk_player_place(&A.player, at, h);
+/* The loading screen stays until a horse that was ridden here is there to be ridden on. */
+static int mount_awaited(void) {
+    OskActorState as;
+    const u32 h = osk_mount_pending(&s_mount);
+    return h && !osk_quest_ref_dead(osk_quest_app_sys(), h) && !(osk_actors_get_loaded(h, &as) && as.dead);
+}
+
+static void mount_on_foot(u32 horse) {
     if (s_mount_prev_cam == OSK_CAMERA_FIRST && A.camera.mode == OSK_CAMERA_THIRD) A.camera.mode = OSK_CAMERA_FIRST;
     A.camera.has_smooth = 0;
     osk_body_set_riding(0, 0);
     if (horse) osk_actors_set_directive(horse, NULL);
+}
+/* On foot: at `at` (NULL: wherever he is put next). */
+static void mount_over(const f32 *at) {
+    if (!s_mount.active) return;
+    const f32 h = s_mount.heading;
+    osk_mount_exit(&s_mount, NULL);
+    if (at) osk_player_place(&A.player, at, h);
+    mount_on_foot(s_mount.horse_ref);
 }
 static void mount_off_now(void) {
     f32 at[3];
@@ -127,6 +141,47 @@ static void mount_off_now(void) {
 }
 /* Taken elsewhere on horseback (a script's MoveTo, jail, a map marker): off the horse first, it stays where it is. */
 static void mount_left(void) { MT.want = 0; mount_over(NULL); }
+
+/* Locked up, or in at a cave's mouth: the player's horse goes to where horses wait in this place, if there is such a spot. */
+static void mount_to_marker(void) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    const u32 h = qs ? mount_own() : 0;
+    if (!h) return;
+    mount_left();
+    osk_quest_to_horse_marker(qs, h, osk_quest_player_location(qs));
+}
+/* Fast travel (TESV.exe 0x745860). Within one world the rider arrives in the saddle; the player's horse when it is not under
+ * them goes to the place's horse marker, or without one stands 128 to their right. To another world the rider goes on foot and
+ * the horse to the marker; without one it stays where it is. */
+static void mount_travels(u32 world, u32 cell, const f32 pos[3], f32 heading) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    const u32 here = DR.interior ? 0 : DR.cur_world, own = qs ? mount_own() : 0;
+    const u32 under = s_mount.active && MT.dying <= 0.f ? s_mount.horse_ref : 0;
+    u32 w = 0, c = 0, loc = 0;
+    f32 p[3];
+    MT.want = 0;
+    if (own && osk_quest_ref_position(qs, own, p, &w, &c) && c) w = 0;
+    const int along = w ? w == world : here == world;
+    if (!under || !along || cell || !here) {
+        mount_left();
+        osk_mount_carry(&s_mount, NULL, 0.f);
+    }
+    if (!qs || cell || !here || !world || !(own || under)) return;
+    loc = q3_location(NULL, pos, world, 0);
+    if (!loc) loc = osk_quest_exterior_location(qs, world, (s32)floorf(pos[0] / OSK_CELL_SIZE), (s32)floorf(pos[1] / OSK_CELL_SIZE));
+    if (!along) {
+        osk_quest_to_horse_marker(qs, own ? own : under, loc);
+        return;
+    }
+    if (own && own != under && !osk_quest_to_horse_marker(qs, own, loc)) {
+        const f32 at[3] = {pos[0] + 128.f * cosf(heading), pos[1] - 128.f * sinf(heading), pos[2]};
+        osk_quest_ref_place(qs, own, at, heading, world, 0);
+    }
+    if (under && osk_mount_carry(&s_mount, pos, heading)) {
+        mount_on_foot(under);
+        osk_quest_ref_place(qs, under, pos, heading, world, 0);
+    }
+}
 
 /* The horse as an actor this frame (qg_directives). 0: he does not ride. */
 static u32 mount_directive(OskActorDirective *ad) {

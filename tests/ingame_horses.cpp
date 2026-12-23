@@ -185,9 +185,80 @@ static void water() {
     IG_CHECK((osk_app_test_swim(&depth) & 1u) && std::fabs(depth - 89.6f) < 6.f, "and swims himself, %.0f deep", (double)depth);
 }
 
+// where the horse is by the quest state: in a loaded cell or far away
+static bool where(u32 horse, IgV3 *p, u32 *world) {
+    f32 at[3] = {0, 0, 0};
+    u32 cell = 0;
+    if (!osk_quest_ref_position(ig_qs(), horse, at, world, &cell)) return false;
+    *p = {at[0], at[1], at[2]};
+    return !cell;
+}
+static bool goes(IgV3 to, f32 heading = 0.f) { // the map's fast travel
+    const f32 p[3] = {to.x, to.y, to.z};
+    const u32 came = ig_frame()->transitions_done;
+    if (osk_app_fast_travel(IG_TAMRIEL, p, heading) != OSK_OK) return false;
+    const bool there = ig_settle(came);
+    ig_idle(45);
+    return there;
+}
+
+static const u32 SKULVARS = 0x00068D74u;
+static const IgV3 WHITERUN_STABLES = {18691.f, -11400.f, -4580.f}, RIVERWOOD = {19616.f, -46000.f, 700.f};
+
+static void stables() {
+    const u32 SKULVAR = 0x0001A69Cu;
+    if (!ig_travel(IG_TAMRIEL, 0, WHITERUN_STABLES, 0.f)) { IG_CHECK(false, "at Whiterun's stables"); return; }
+    ig_until(600, ig_arrived);
+    ig_console("player.additem f 1500");
+    ig_idle(120);
+    OskActorState s{};
+    IgV3 p{};
+    u32 owner = 0, w = 0;
+    IG_CHECK(state(SKULVARS, &s), "the horse for sale stands there");
+    IG_CHECK(ig_talk_to(SKULVAR), "Skulvar talks");
+    IG_CHECK(ig_talk_pick("buy a horse") && ig_talk_pick("Here's my offer"), "a horse is bought");
+    ig_until(900, [] { return osk_dialogue_active() && !osk_dialogue_view()->speaking; });
+    ig_menus_close();
+    ig_until(120, [] { return !osk_dialogue_active(); }, stick(0.f, OSK_BTN_CIRCLE));
+    ig_idle(60);
+    osk_quest_owner(ig_qs(), SKULVARS, &owner);
+    IG_CHECK(osk_inv_count(osk_inv_player(), 0xF) == 500, "it costs 1000 gold (%u left of 1500)", (unsigned)osk_inv_count(osk_inv_player(), 0xF));
+    IG_CHECK(owner == 0xDB1u && osk_quest_in_faction(ig_qs(), SKULVARS, 0x00068D78u), "it is the player's (owner %08X)", (unsigned)owner);
+    ig_note("name \"%s\"", osk_quest_ref_name(ig_qs(), SKULVARS));
+    const OskCrimeSave c0 = ig_crime();
+    IG_CHECK(get_on(SKULVARS), "on the new horse");
+    const OskCrimeSave c1 = ig_crime();
+    IG_CHECK(!std::memcmp(&c0, &c1, sizeof c0), "that is no crime");
+    IG_CHECK(osk_quest_last_horse(ig_qs()) == SKULVARS, "it is the one that comes along");
+
+    IG_CHECK(goes(RIVERWOOD), "to Riverwood on horseback");
+    IG_CHECK(M().active && M().horse_ref == SKULVARS && ig_dist(ig_player(), RIVERWOOD) < 400.f, "there in the saddle (%.0f from the spot)", (double)ig_dist(ig_player(), RIVERWOOD));
+    IG_CHECK(get_off(), "off it");
+    for (int i = 0; i < 150; i++) ig_step(stick(1.f));
+    where(SKULVARS, &p, &w);
+    ig_note("walked off: horse %.0f away", (double)ig_dist(p, ig_player()));
+
+    const IgV3 back = {18691.f, -14000.f, -4580.f};
+    IG_CHECK(goes(back), "back to Whiterun on foot");
+    f32 mk[3];
+    u32 mw = 0, mc = 0;
+    osk_quest_ref_position(ig_qs(), 0x0002C915u, mk, &mw, &mc);
+    where(SKULVARS, &p, &w);
+    IG_CHECK(!M().active && w == IG_TAMRIEL && ig_dist(p, {mk[0], mk[1], mk[2]}) < 500.f, "the horse waits at the stables' marker (%.0f from it, %.0f from the player)",
+             (double)ig_dist(p, {mk[0], mk[1], mk[2]}), (double)ig_dist(p, ig_player()));
+
+    const IgV3 wild = {4000.f, -20000.f, -5000.f};
+    IG_CHECK(goes(wild), "out on the plain on foot, where no horses wait");
+    where(SKULVARS, &p, &w);
+    IG_CHECK(w == IG_TAMRIEL && ig_dist(p, ig_player()) < 300.f, "it stands beside the player (%.0f)", (double)ig_dist(p, ig_player()));
+    IG_CHECK(state(SKULVARS, &s), "and can be seen");
+    ig_note("%s", ig_notices().c_str());
+}
+
 void ig_horses(const std::string &data) {
     if (!ig_boot(data, IG_TAMRIEL, PLAIN, 0.f, 12.f)) { IG_CHECK(false, "the game starts south of Whiterun"); return; }
     ig_read_boxes(true);
+    if (getenv("OSK_IG_STABLES")) { stables(); return; }
     ig_console("killall");
     ig_idle(90);
     const u32 horse = put(0x00068D03u, 260.f, 0.f, 0.f);

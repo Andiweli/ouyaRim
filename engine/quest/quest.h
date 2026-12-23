@@ -72,6 +72,7 @@ typedef struct OskQuestTables {
     const void *obnd, *rsub;
     /* 'FSUB' of INFO: TWAT, the topic said when the player walks away from this line (optional) */
     const void *fsub;
+    const void *horse_marker; /* 'FSUB' of LCTN: NAM0, where the player's horse waits there (optional) */
     const void *clas; /* classes (records.osk 'CLAS', optional): stats by level, quest_level.c */
     const void *alvl; /* encounter zones and level modifiers of placed actors (records.osk 'ALVL', format 9, optional) */
 } OskQuestTables;
@@ -731,7 +732,12 @@ int osk_quest_take_save_request(OskQuestSys *qs);
 /* Leveled*.AddForm: the i-th entry scripts added to a levelled list; returns how many there are. */
 u32 osk_quest_leveled_added(const OskQuestSys *qs, u32 list, u32 i, u32 *form, s32 *level, s32 *count);
 u32 osk_quest_ingredient_known(const OskQuestSys *qs, u32 ingr); /* Ingredient.Learn*: bit i = effect i */
-void osk_quest_set_last_horse(OskQuestSys *qs, u32 horse);       /* the player mounted it */
+void osk_quest_set_last_horse(OskQuestSys *qs, u32 horse);       /* the player mounted it: his own or nobody's (0: none) */
+u32 osk_quest_last_horse(const OskQuestSys *qs);
+/* Puts the reference down there, as MoveTo would. */
+void osk_quest_ref_place(OskQuestSys *qs, u32 ref, const f32 pos[3], f32 heading, u32 world, u32 cell);
+/* To the horse marker of that location (LCTN NAM0). 0: it has none. */
+int osk_quest_to_horse_marker(OskQuestSys *qs, u32 horse, u32 location);
 void osk_quest_add_stolen_value(OskQuestSys *qs, u32 faction, s32 value, int crime); /* GetStolenItemValue*: stolen from its members */
 /* ---- live state: what only the game sees, for the condition functions and natives that ask for it (quest_live.c).
  * Nothing of it is saved. Without these calls the conditions answer from what the quest module itself knows. */

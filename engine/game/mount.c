@@ -51,12 +51,6 @@ void osk_mount_init(OskMountState *m) {
     osk_mount_set_settings(m, &s);
 }
 
-static void follow_owned(OskMountState *m) {
-    if (m->owned_horse_ref != m->horse_ref) return;
-    gm_copy(m->owned_horse_pos, m->pos);
-    m->owned_horse_heading = m->heading;
-}
-
 static void put(OskMountState *m, const f32 pos[3], f32 heading) {
     m->heading = wrap_pi(heading);
     osk_player_init(&m->body, &m->shape, pos, m->heading);
@@ -86,7 +80,6 @@ int osk_mount_enter(OskMountState *m, u32 horse_ref, const f32 pos[3], f32 headi
     m->horse_ref = horse_ref;
     put(m, pos, heading);
     osk_ride_begin(&m->anim, horse_ref);
-    follow_owned(m);
     m->rev++;
     return 1;
 }
@@ -125,7 +118,6 @@ static void beside(const OskMountState *m, f32 x, f32 y, f32 out[3]) {
 int osk_mount_exit(OskMountState *m, f32 out_dismount_pos[3]) {
     if (!m || !m->active) return 0;
     if (out_dismount_pos) beside(m, OSK_RIDE_OFF_X * m->scale, OSK_RIDE_OFF_Y * m->scale, out_dismount_pos);
-    follow_owned(m);
     m->active = 0;
     m->phase = OSK_MOUNT_RIDES;
     m->sprinting = m->rearing = 0;
@@ -163,23 +155,14 @@ void osk_mount_side(const OskMountState *m, const OskCollisionWorld *world, f32 
     gm_copy(out, m->pos); /* boxed in: where the horse is */
 }
 
-void osk_mount_set_owned_horse(OskMountState *m, u32 horse_ref, const f32 pos[3], f32 heading) {
-    if (!m) return;
-    m->owned_horse_ref = horse_ref;
-    if (pos && finite3(pos)) gm_copy(m->owned_horse_pos, pos);
-    if (isfinite(heading)) m->owned_horse_heading = wrap_pi(heading);
-    m->rev++;
-}
-
-u32 osk_mount_owned_horse(const OskMountState *m) { return m ? m->owned_horse_ref : 0u; }
-
-int osk_mount_fast_travel_transfer(OskMountState *m, const f32 dest_pos[3], f32 dest_heading) {
-    if (m) m->resume_ref = 0;
-    if (!m || !m->owned_horse_ref || !dest_pos || !finite3(dest_pos) || !isfinite(dest_heading)) return 0;
-    gm_copy(m->owned_horse_pos, dest_pos);
-    m->owned_horse_heading = wrap_pi(dest_heading);
-    if (m->active && m->horse_ref == m->owned_horse_ref) put(m, dest_pos, dest_heading);
-    m->rev++;
+int osk_mount_carry(OskMountState *m, const f32 pos[3], f32 heading) {
+    if (!m) return 0;
+    m->resume_ref = 0;
+    if (!m->active || !pos || !finite3(pos) || !isfinite(heading)) return 0;
+    osk_mount_exit(m, NULL);
+    gm_copy(m->pos, pos);
+    m->heading = wrap_pi(heading);
+    m->resume_ref = m->horse_ref;
     return 1;
 }
 
@@ -301,7 +284,6 @@ void osk_mount_update(OskMountState *m, const OskMountInput *in, f32 dt, const O
     const f32 over = sqrtf(m->vel[0] * m->vel[0] + m->vel[1] * m->vel[1]);
     m->gait = (u8)(m->sprinting ? OSK_HORSE_GAIT_SPRINT : over > 0.5f * (OSK_HORSE_SPEED_WALK + OSK_HORSE_SPEED_RUN) ? OSK_HORSE_GAIT_GALLOP
                    : over > OSK_HORSE_SPEED_WALK + 20.f ? OSK_HORSE_GAIT_TROT : over > 5.f ? OSK_HORSE_GAIT_WALK : OSK_HORSE_GAIT_IDLE);
-    follow_owned(m);
 
     OskRideIn ri;
     memset(&ri, 0, sizeof ri);
@@ -325,9 +307,6 @@ void osk_mount_save_fill(const OskMountState *m, OskMountSave *out) {
     memset(out, 0, sizeof *out);
     if (!m) return;
     out->version = OSK_MOUNT_SAVE_VERSION;
-    out->owned_horse_ref = m->owned_horse_ref;
-    gm_copy(out->owned_horse_pos, m->owned_horse_pos);
-    out->owned_horse_heading = m->owned_horse_heading;
     out->ridden_ref = m->active ? m->horse_ref : m->resume_ref;
     if (out->ridden_ref) {
         gm_copy(out->ridden_pos, m->pos);
@@ -349,10 +328,7 @@ int osk_mount_save_apply(OskMountState *m, const void *chunk, u32 size) {
     if (v.ridden_ref && (!finite3(v.ridden_pos) || !isfinite(v.ridden_heading) || !isfinite(v.max_stamina) || v.max_stamina <= 0.f ||
                          !(v.stamina >= 0.f && v.stamina <= v.max_stamina)))
         return 0;
-    if (v.version < 1u || !finite3(v.owned_horse_pos) || !isfinite(v.owned_horse_heading)) return 0;
-    m->owned_horse_ref = v.owned_horse_ref;
-    gm_copy(m->owned_horse_pos, v.owned_horse_pos);
-    m->owned_horse_heading = wrap_pi(v.owned_horse_heading);
+    if (v.version < 1u) return 0;
     m->active = 0;
     m->resume_ref = v.ridden_ref;
     if (v.ridden_ref) {

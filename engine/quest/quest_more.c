@@ -13,6 +13,7 @@
 #include <osk/records_door.h>
 #include <osk/records_ext.h>
 #include <osk/records_magic.h>
+#include <osk/records_subrec.h>
 
 #define QS(u) ((OskQuestSys *)(u))
 #define DEG 57.29578f
@@ -1905,6 +1906,15 @@ static int g_perk_points(OskScriptCall *c, void *u) {
 }
 static int g_last_horse(OskScriptCall *c, void *u) { return ret_o(c, osk_q_x(QS(u), 0, OSK_QX_LAST_HORSE)); }
 static int g_set_last_horse(OskScriptCall *c, void *u) { const u32 h = arg_of(QS(u), c, 0); osk_q_x_set(QS(u), 0, OSK_QX_LAST_HORSE, h); return g_do(c, u, OSK_QDO_LAST_HORSE, h, NULL); }
+u32 osk_quest_last_horse(const OskQuestSys *qs) { return qs ? osk_q_x(qs, 0, OSK_QX_LAST_HORSE) : 0; }
+void osk_quest_ref_place(OskQuestSys *qs, u32 ref, const f32 pos[3], f32 heading, u32 world, u32 cell) {
+    const f32 rot[3] = {0.f, 0.f, heading};
+    if (qs) place(qs, ref, pos, rot, world, cell);
+}
+int osk_quest_to_horse_marker(OskQuestSys *qs, u32 horse, u32 location) {
+    const u32 *at = qs && horse && location && qs->t.horse_marker ? osk_rec_fsub(qs->t.horse_marker, location, OSK_FOURCC('N', 'A', 'M', '0'), OSK_FSUB_NO_SCOPE, 0) : NULL;
+    return at && place_at(qs, horse, *at);
+}
 void osk_quest_set_last_horse(OskQuestSys *qs, u32 horse) { if (qs && osk_q_x(qs, 0, OSK_QX_LAST_HORSE) != horse) osk_q_x_set(qs, 0, OSK_QX_LAST_HORSE, horse); }
 static int g_camera_target(OskScriptCall *c, void *u) { const u32 t = arg_of(QS(u), c, 0); osk_q_x_set(QS(u), 0, OSK_QX_CAMERA_TARGET, t); return g_do(c, u, OSK_QDO_CAMERA_TARGET, t, NULL); }
 static int g_grabbed(OskScriptCall *c, void *u) { return ret_query_o(c, QS(u), OSK_QASK_GRABBED_REF, 0, 0); }

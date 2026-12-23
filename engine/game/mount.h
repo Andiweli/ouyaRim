@@ -99,10 +99,6 @@ typedef struct OskMountState {
     OskPlayer body;
     OskGameSettings shape;
 
-    /* The player's own horse (it comes along when he travels) */
-    u32 owned_horse_ref;
-    f32 owned_horse_pos[3];
-    f32 owned_horse_heading;
     u32 rev;
     u32 resume_ref;      /* a loaded save was made riding this horse: osk_mount_resume */
 } OskMountState;
@@ -122,12 +118,9 @@ int osk_mount_alight(OskMountState *m);
 int osk_mount_exit(OskMountState *m, f32 out_dismount_pos[3]);
 /* Where whoever gets off can stand: left of the horse, or right of it, behind, before it, or up in its place. */
 void osk_mount_side(const OskMountState *m, const OskCollisionWorld *world, f32 radius, f32 height, f32 out[3]);
-/* Registers or updates the player's owned horse (for fast travel). */
-void osk_mount_set_owned_horse(OskMountState *m, u32 horse_ref, const f32 pos[3], f32 heading);
-/* Returns the player's owned horse RefID (0 if none). */
-u32 osk_mount_owned_horse(const OskMountState *m);
-/* Transfers the player's owned horse to `dest_pos` / `dest_heading` on fast travel. Returns 1 if an owned horse moved. */
-int osk_mount_fast_travel_transfer(OskMountState *m, const f32 dest_pos[3], f32 dest_heading);
+/* Fast travel in the saddle: horse and rider go to `pos`. He is on foot until the horse is there and osk_mount_resume puts
+ * him up again. 0: he did not ride (and no earlier offer to resume holds any more). */
+int osk_mount_carry(OskMountState *m, const f32 pos[3], f32 heading);
 /* One frame. fn (may be NULL) hears the hooves. */
 void osk_mount_update(OskMountState *m, const OskMountInput *in, f32 dt, const OskCollisionWorld *world, OskRideEventFn fn, void *user);
 /* A blow staggers it: 1 back a little, 2 back a lot, 3 forward. */
@@ -136,14 +129,12 @@ void osk_mount_stagger(OskMountState *m, int kind);
 static inline int osk_mount_can_cast_magic(const OskMountState *m) { return !m || !m->active; }
 static inline int osk_mount_in_saddle(const OskMountState *m) { return m && m->active && m->phase == OSK_MOUNT_RIDES; }
 
-/* Optional OSKV save chunk 'MNTS': the owned horse, and the horse being ridden */
+/* Optional OSKV save chunk 'MNTS': the horse being ridden (which one is the player's own: the quest state has it) */
 #define OSK_SAVE_CHUNK_MOUNT OSK_FOURCC('M', 'N', 'T', 'S')
 #define OSK_MOUNT_SAVE_VERSION 2u
 typedef struct OskMountSave {
     u32 version;
-    u32 owned_horse_ref;
-    f32 owned_horse_pos[3];
-    f32 owned_horse_heading;
+    u32 unused[5];
     /* v2 (a v1 chunk ends above) */
     u32 ridden_ref;                 /* 0 = on foot */
     f32 ridden_pos[3], ridden_heading;
