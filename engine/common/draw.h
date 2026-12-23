@@ -10,6 +10,8 @@
 
 #include "common/gpu_api.h"
 
+#include <string.h>
+
 /* Sort key layout (high -> low bits): pass(4) | shader(6) | texture/material(30) | depth(24).
  * Opaque: front-to-back depth. Translucent pass: back-to-front (depth inverted by producer). */
 #define OSK_SORT_PASS_SHIFT 60
@@ -83,7 +85,7 @@ typedef struct OskDrawItem {
     union {
         u16 lod_cell_mask;/* v1.9: covered cells of an L4 LOD block (it->lod != 0) with a validated cell table. Zero = whole draw. */
         u16 dither_fade;  /* Full-detail static ref or body (it->lod == 0): 0 = opaque (no dither), 1..254 = screen-door dither opacity.
-                           * | OSK_FADE_VEIL: blended instead (actors) */
+                           * | OSK_FADE_VEIL: blended instead (actors); OSK_FADE_LOOK: it has a look of its own */
     };
     u8 sun_shade;         /* T-CHARS3: share of the sun REMOVED for this draw (0 = full sun, 255 = none): an actor in shade
                            * (engine/actor sun visibility). Scales OSK_F_SUN_COLOR (diffuse, soft light, specular) for the
@@ -94,6 +96,16 @@ typedef struct OskDrawItem {
 } OskDrawItem;            /* 40 B on Vita (v1.9); all producers initialize every field. */
 #define OSK_DRAW_BODY 255u
 #define OSK_FADE_VEIL 0x200u /* sort_key: the translucent pass, the same one for all pieces of the body */
+#define OSK_FADE_LOOK 0x400u /* | index << 11 into OskDrawList.looks, the low byte 255 (or the fade) */
+#define OSK_LOOKS_MAX 32u
+/* What this frame's draw of a body has different from its material: a dragon's skin that is eaten away, its skeleton aglow. */
+typedef struct OskBodyLook {
+    f32 cut;              /* the alpha test's limit 0..255; < 0: the material's */
+    f32 glow[3];          /* emissive colour x multiple; glow[0] < 0: the material's */
+    f32 alpha;            /* < 0: the material's */
+    f32 holes_at;         /* of `holes`: texels whose alpha (0..255) is over it are gone */
+    OskGpuTexture holes;  /* 0 = none */
+} OskBodyLook;
 #ifdef __vita__
 OSK_STATIC_ASSERT(sizeof(OskDrawItem) == 40, "OskDrawItem size");
 #endif
@@ -127,7 +139,9 @@ typedef struct OskMembrane {
     OskGpuTexture texture, palette; /* 0 = none */
     u8 src, dst;          /* D3DBLEND */
     u8 pad[2];
-    u32 flags;            /* OSK_EFSH_F_* */
+    u32 flags;            /* OSK_EFSH_F_*; NO_MEMBRANE: it only has holes */
+    OskGpuTexture holes;  /* the body and this layer are cut by it (OskBodyLook), 0 = none */
+    f32 holes_at;
 } OskMembrane;
 typedef struct OskMembraneItem { /* a body's draw, and what goes over it once all that is solid is drawn */
     OskDrawItem item;
@@ -142,6 +156,8 @@ typedef struct OskDrawList {
     const OskShadowDraw *shadow; /* NULL = none */
     OskMembraneItem *membranes;  /* NULL = none (frame memory) */
     u32 membrane_count, membrane_capacity;
+    OskBodyLook *looks;          /* [OSK_LOOKS_MAX], frame memory; NULL = no body has one */
+    u32 look_count;
     /* Frustum-independent light-space shadow casters (frame-allocated; NULL when shadows off / interior). */
     OskDrawItem *shadow_casters;
     u32 shadow_caster_count;
@@ -153,9 +169,38 @@ typedef struct OskDrawList {
 } OskDrawList;
 /* What of somebody is asked for: the body, the weapon in the right hand, the one in the left, whatever else he has on him. */
 enum { OSK_LAYER_BODY = 0, OSK_LAYER_WEAPON, OSK_LAYER_OFFHAND, OSK_LAYER_GEAR, OSK_LAYER_KINDS };
+static inline void osk_look_none(OskBodyLook *k) { /* all as the material says */
+    memset(k, 0, sizeof *k);
+    k->cut = k->glow[0] = k->alpha = -1.f, k->holes_at = 255.f;
+}
+/* The holes of the effect shaders worn, on a piece of that pass which already looks like `k` (is = 1) or its material (0).
+ * Returns the new `is`, -1 = nothing is left of the piece. See-through ones are not cut: they go half way. */
+static inline int osk_look_holes(OskBodyLook *k, int is, const OskMembrane *const *worn, u32 n, u32 pass) {
+    for (u32 i = 0; i < n && is >= 0; i++) {
+        const OskMembrane *l = worn[i];
+        if (!l->holes || l->holes_at >= 255.f) continue;
+        if (l->holes_at <= 0.f || (pass == OSK_PASS_TRANSLUCENT && l->holes_at < 128.f)) return -1;
+        if (pass == OSK_PASS_TRANSLUCENT) continue;
+        if (!is) osk_look_none(k), is = 1;
+        k->holes = l->holes, k->holes_at = l->holes_at;
+    }
+    return is;
+}
+/* The item looks like `k`. 0: no room, it stays as it is. */
+static inline int osk_look_push(OskDrawList *l, OskDrawItem *it, const OskBodyLook *k) {
+    u32 i = 0;
+    while (i < l->look_count && memcmp(&l->looks[i], k, sizeof *k)) i++;
+    if (!l->looks || i >= OSK_LOOKS_MAX) return 0;
+    if (i == l->look_count) l->looks[l->look_count++] = *k;
+    it->dither_fade = (u16)((it->dither_fade ? it->dither_fade & 0x3FFu : 255u) | OSK_FADE_LOOK | i << 11);
+    return 1;
+}
+static inline const OskBodyLook *osk_look_of(const OskDrawList *l, const OskDrawItem *it) {
+    return !it->lod && (it->dither_fade & OSK_FADE_LOOK) && l->looks ? &l->looks[it->dither_fade >> 11] : NULL;
+}
 /* A look goes over what this item draws. */
 static inline void osk_membrane_push(OskDrawList *l, const OskDrawItem *it, const OskMembrane *look, int first_person) {
-    if (!l->membranes || l->membrane_count >= l->membrane_capacity) return;
+    if (!l->membranes || l->membrane_count >= l->membrane_capacity || (look->flags & 1u)) return; /* (NO_MEMBRANE) */
     OskMembraneItem *m = &l->membranes[l->membrane_count++];
     m->item = *it, m->look = look, m->first_person = first_person != 0;
 }

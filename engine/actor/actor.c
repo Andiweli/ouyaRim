@@ -3,6 +3,7 @@
 #include "actor/actor.h"
 
 #include <osk/records_parity.h>
+#include "actor/body_clips.h"
 #include "actor/schedule.h"
 #include "actor/nav.h"
 #include "actor/ragdoll.h"
@@ -394,6 +395,10 @@ typedef struct Actor {
     OskResMesh res[MAX_MESHES];
     s16 skin[MAX_MESHES];
     OskAnimMat34 *pal[MAX_MESHES]; /* this frame's palettes (frame memory), NULL = not drawn */
+    OskBodyClip clip[MAX_MESHES];  /* what scripts make each of them do */
+    u32 mesh_slots[MAX_MESHES], mesh_arma[MAX_MESHES];
+    u16 mesh_off, mesh_bare;       /* bits: covered or taken off again; throwing no shadow as it is now */
+    u8 body_first;                 /* the first mesh a script put on it (0 = none) */
     OskAnimMat34 *model;           /* MAX_BONES persistent model matrices */
     OskAnimMat34 *pal_cache;       /* ACTOR_PAL_CACHE_CAP cached skin matrices (copied into frame pal[] when pose unchanged) */
     u32 model_seq, pal_cache_seq;
@@ -518,7 +523,7 @@ typedef struct Actor {
     u8 sun_probe_n, sun_hits, sun_was_vis, pad_c3;
     /* T-CHARS4: dragon fight (OSK_ASET_DRAGON sets, dragon_behave) */
     u8 dstate, d_sub, d_on, d_loop;   /* DS_*, sub-phase (breath: 0 inhale, 1 exhale), overlay on, overlay loops */
-    s8 d_clip, d_soul, d_laps, pad_d; /* overlay clip (CLIP_*), soul event sent, circle laps */
+    s8 d_clip, d_laps, pad_d[2];      /* overlay clip (CLIP_*), circle laps */
     f32 d_t, d_clip_t, d_clip_w;      /* time in state, overlay clip time, overlay weight */
     u8 q_fly, fly_init, q_fights; f32 q_fly_t, fly_at[3], fly_v[3], lean[2]; /* quest flight: mode, last goal, smoothed vel, pitch & bank */
     u8 q_perch, q_act, q_act_n, q_act_fire, d_fire, act_seen, perched, act_phase; /* quest flight: perch, what to do there (OskActorDirective); on the perch */
@@ -616,6 +621,8 @@ static struct {
     u32 body_size;
     OskActorPersonFn person_fn;
     void *person_user;
+    OskActorBodyFn body_fn;
+    void *body_user;
     OskActorPerson *persons;       /* [max_actors] who the ones with `dressed` are */
     void *achr, *npca, *actc, *actc_int, *pack, *asch, *ador, *atta, *aobj;
     u32 achr_size, npca_size, actc_size, actc_int_size, pack_size, asch_size, ador_size, atta_size, aobj_size;
@@ -653,7 +660,7 @@ static struct {
     void *ref_user;
     u32 dead_refs[DEAD_MAX];       /* G1: actors killed (respawn dead, stay on the ground); ring, oldest dropped */
     f32 dead_hours[DEAD_MAX];      /* cumulative game hours when dead_refs[k] was killed */
-    u8 dead_flags[DEAD_MAX];    /* bit 0: unique (never respawns), bit 1: cleared cell (720h vs 240h), bit 2: DEAD_F_SOUL */
+    u8 dead_flags[DEAD_MAX];    /* bit 0: unique (never respawns), bit 1: cleared cell (720h vs 240h) */
     u32 dead_next;
     u16 dead_hash[DEAD_HASH];      /* 1 + index into dead_refs, 0 empty */
     f32 game_hours;                /* cumulative game hours via osk_actors_set_game_hours() */
@@ -759,6 +766,7 @@ static const OskRecNpcLook *look_row(u32 id) { return G.npca ? (const OskRecNpcL
 const OskRecNpcLook *osk_actors_npc_look(u32 npc) { return look_row(npc); }
 const OskRecNpcLook *osk_actors_body(u32 npc) { return G.body ? (const OskRecNpcLook *)osk_rec_find(G.body, npc) : NULL; }
 int osk_actors_have_bodies(void) { return G.body && G.persons; }
+void osk_actors_set_body_fn(OskActorBodyFn fn, void *user) { G.body_fn = fn, G.body_user = user; }
 void osk_actors_set_person_fn(OskActorPersonFn fn, void *user) { G.person_fn = fn, G.person_user = user; }
 void osk_actors_npc_carries(u32 npc, u32 *inventory, u32 *weapon, u32 *shield) {
     const OskRecNpcLook *L = look_row(npc);
@@ -1679,7 +1687,6 @@ enum { IK_SUB_THIGH = 1, IK_SUB_CALF = 2, IK_SUB_FOOT = 4 };
 #define QUADRUPED_PITCH_MAX 0.5236f /* +-30 deg safe terrain slope pitch clamp */
 #define DEAD_F_UNIQUE 1u
 #define DEAD_F_CLEARED 2u
-#define DEAD_F_SOUL 4u /* a dragon whose soul the player has not had yet */
 #define ACTOR_RESPAWN_HOURS 240.0f         /* GMST iHoursToRespawnCell */
 #define ACTOR_RESPAWN_CLEARED_HOURS 720.0f /* GMST iHoursToRespawnCellCleared */
 static void ik_norm(f32 v[3]) {
@@ -2841,6 +2848,13 @@ static void torch_pose(const Actor *a, const AnimSet *S, OskAnimPose *pa, OskAni
     arm_toward(S, pa, pb, mc_smooth(a->torch_w), 1);
 }
 static int is_shield(u32 slots) { return (slots & 0x200u) && !(slots & 0x4u); } /* biped slot 39 */
+static void mesh_add(Actor *a, u64 key, u32 slots, u32 arma) { /* (there is room) */
+    const u32 m = a->mesh_count++;
+    a->res[m] = osk_res_mesh_acquire(key, 1.0f);
+    a->skin[m] = skin_acquire(key, a->set);
+    a->mesh_slots[m] = slots, a->mesh_arma[m] = arma;
+    osk_body_clip_begin(&a->clip[m], key);
+}
 /* The meshes of somebody the game dressed: the skin nothing covers, what is worn, the head (the order of 'NPCA'). */
 static u32 person_meshes(const OskRecNpcLook *B, const OskActorPerson *p, u32 (*out)[4], u32 cap, u32 *head_at) {
     const u32 *bl = osk_rec_list(G.body, B->meshes, 4);
@@ -2855,6 +2869,41 @@ static u32 person_meshes(const OskRecNpcLook *B, const OskActorPerson *p, u32 (*
     *head_at = n;
     for (u32 i = head; i < B->meshes.count && n < cap; i++) memcpy(out[n++], bl + i * 4, 16);
     return n;
+}
+/* What scripts have made of a creature's body so far. */
+static void body_state(Actor *a) {
+    const AnimSet *S = &G.sets[a->set];
+    if (!G.body_fn || (S->armed && !S->arm_built_in)) return;
+    static OskActorBody b; /* (main thread) */
+    memset(&b, 0, sizeof b);
+    G.body_fn(G.body_user, a->ref_id, a->race, &b);
+    if (!b.pieces && !b.covered && !b.events && !a->body_first) return;
+    const u32 own = a->body_first ? a->body_first : a->mesh_count;
+    u32 had = 0;
+    for (u32 i = 0; i < b.pieces && i < OSK_ACTOR_PIECES; i++) {
+        u32 m = 0;
+        while (m < a->mesh_count && a->mesh_arma[m] != b.piece[i][3]) m++;
+        if (m == a->mesh_count) {
+            const u64 key = (u64)b.piece[i][0] | (u64)b.piece[i][1] << 32;
+            if (m >= MAX_MESHES || !osk_assets_find(key, NULL)) continue; /* (the dragon's last armour has nothing to show: it hides) */
+            mesh_add(a, key, b.piece[i][2], b.piece[i][3]);
+        }
+        if (m >= own) a->body_first = (u8)own;
+        had |= 1u << m;
+    }
+    for (u32 m = 0, off = 0; m < a->mesh_count; m++) {
+        off |= (m < own ? (a->mesh_slots[m] & b.covered) && !(had >> m & 1u) : a->body_first && !(had >> m & 1u)) ? 1u << m : 0u;
+        a->mesh_off = (u16)off;
+    }
+    OSK_LOGI("actor: %08x's body: %u pieces of its own, %u put on, hidden %x, %u events (the last %08x)", (unsigned)a->ref_id, own, b.pieces,
+             (unsigned)a->mesh_off, b.events, (unsigned)(b.events ? b.event[b.events - 1].name : 0));
+    for (u32 m = 0; m < a->mesh_count; m++) osk_body_clip_reset(&a->clip[m]);
+    for (u32 e = 0; e < b.events && e < OSK_ACTOR_EVENTS; e++)
+        for (u32 m = 0; m < a->mesh_count; m++) osk_body_clip_event(&a->clip[m], b.event[e].name, b.event[e].age);
+}
+void osk_actors_body_changed(u32 ref_id) {
+    for (u32 i = 0; G.ok && i < G.cfg.max_actors; i++)
+        if (G.actors[i].active && G.actors[i].ref_id == ref_id) { body_state(&G.actors[i]); return; }
 }
 /* p: who the game says it is (L is its body then), NULL = the converter's look of it. */
 static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskRecNpcLook *L, const OskActorPerson *p, int set,
@@ -2966,10 +3015,9 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
             if (said++ < 8) OSK_LOGW("actor: %08x (npc %08x) has more than %d meshes", (unsigned)ref_id, (unsigned)a->npc_id, MAX_MESHES);
             continue;
         }
-        a->res[a->mesh_count] = osk_res_mesh_acquire(key, 1.0f);
-        a->skin[a->mesh_count] = skin_acquire(key, (u8)set);
-        a->mesh_count++;
+        mesh_add(a, key, slots, ml[i * 4 + 3]);
     }
+    body_state(a);
     if (a->head_first < a->mesh_count) a->head_end = a->mesh_count; /* (a severed head's gore comes after) */
     if (al) {
         for (u32 i = 0; i < held_n && a->attach_count < MAX_ATTACH; i++) {
@@ -3818,16 +3866,15 @@ static const OskAnimClip *combat_clip(const Actor *a, const AnimSet *S, f32 *t, 
  * Scripted, not Skyrim's flight AI: with a combat target the dragon takes off (if grounded), circles the target
  * (radius DRAGON_CIRCLE_R, DRAGON_ALT above it), hovers for a fire breath, circles again, lands next to the target and
  * fights on the ground (bite in reach, fire breath at range) for DRAGON_GROUND_S, then takes off again. Killed in the
- * air it falls (mtdeathintro) and plays its death clip where it hits the ground; once the player comes within
- * DRAGON_SOUL_RANGE of the body the soul absorb event fires (the quest scripts run their own absorb sequence on OnDeath:
- * DragonActorScript -> MQKillDragonScript.DeathSequence -> DragonSouls, MQ104 stage 90). Breath ticks and land/takeoff
+ * air it falls (mtdeathintro) and plays its death clip where it hits the ground; what becomes of the body and its soul is
+ * its script's (DragonActorScript -> MQKillDragonScript.DeathSequence -> DragonSouls, MQ104 stage 90). Breath ticks and land/takeoff
  * go to the app through osk_actors_set_dragon_callback. Distances/timings are [ASSUMED] (no flight AI data). */
 enum { DS_NONE = 0, DS_PATROL, DS_TAKEOFF, DS_CIRCLE, DS_HOVER_BREATH, DS_APPROACH, DS_LAND, DS_GROUND, DS_GROUND_BREATH,
-       DS_BITE, DS_FALL, DS_DEAD, DS_ABSORBED,
+       DS_BITE, DS_FALL, DS_DEAD,
        /* close-range attacks, the crash landing, perching on a rooftop / word wall (osk_actors_dragon_add_perch) */
        DS_WING, DS_TAIL, DS_CRASH, DS_PERCH_FLY, DS_PERCH };
-static int d_dying(u8 st) { return st == DS_FALL || st == DS_DEAD || st == DS_ABSORBED; }
-static int d_on_ground(u8 st) { return (st >= DS_GROUND && st <= DS_ABSORBED) || st == DS_WING || st == DS_TAIL || st == DS_CRASH; }
+static int d_dying(u8 st) { return st == DS_FALL || st == DS_DEAD; }
+static int d_on_ground(u8 st) { return (st >= DS_GROUND && st <= DS_DEAD) || st == DS_WING || st == DS_TAIL || st == DS_CRASH; }
 #define DRAGON_CRASH_HEALTH 0.45f /* an airborne dragon hurt this far comes down hard, once */
 #define PERCH_MAX 16
 static struct { f32 pos[3], heading; u8 kind, used, pad[2]; } s_perch[PERCH_MAX];
@@ -3840,7 +3887,6 @@ static void cev(const Actor *a, u32 ev, u32 form, const f32 pos[3]);
 #define DRAGON_LAND_SEARCH_DIST 3000.0f /* fDragonLandingForPlayerSearchDist:GENERAL */
 #define DRAGON_LAND_NAV_SIZE 250.0f     /* fDragonLandingForPlayerNavMeshSize:GENERAL */
 #define DRAGON_BREATH_RANGE 2000.f
-#define DRAGON_SOUL_RANGE 1500.f
 #define DRAGON_EVENT_R 12000.f /* issue #4: its clips' events (sounds) reach the app from this far */
 
 static void d_play(Actor *a, int clip, int loop) {
@@ -4065,18 +4111,6 @@ static int dragon_behave(Actor *a, const AnimSet *S, const f32 player[3], const 
         }
         a->combat_t += dt;
         a->speed = 0.f;
-        const int di = a->d_soul ? -1 : dead_index(a->ref_id); /* once, however often its body is loaded again */
-        if (a->dstate == DS_DEAD && di >= 0 && (G.dead_flags[di] & DEAD_F_SOUL) && a->d_t > 2.f && player) {
-            f32 dx = player[0] - a->pos[0], dy = player[1] - a->pos[1];
-            if (dx * dx + dy * dy < DRAGON_SOUL_RANGE * DRAGON_SOUL_RANGE) {
-                a->d_soul = 1;
-                G.dead_flags[di] &= (u8)~DEAD_F_SOUL;
-                G.stats.dragon_souls++;
-                d_state(a, DS_ABSORBED);
-                f32 dir[3] = {dx, dy, player[2] - a->pos[2]};
-                d_event(a, OSK_DRAGON_EV_SOUL, dir);
-            }
-        }
         return 1;
     }
     if (a->d_rend > 0.f) a->d_rend -= dt;
@@ -4778,9 +4812,8 @@ static int rag_begin_ex(Actor *a, int lay) { /* lay: it lay still (its pose is w
     const AnimSet *S = &G.sets[a->set];
     if (!G.rag_data || !a->model_valid) return 0;
     if (S->set_flags & OSK_ASET_DRAGON) {
-        /* a dragon goes limp only once it lies on the ground with its death played out and its soul taken (or long
-         * after), so the fall, the crash and the absorb sequence run as before */
-        if (!(a->dstate == DS_ABSORBED || (a->dstate == DS_DEAD && a->d_t > 30.f)) || a->combat_t < 3.f || !S->rag_n ||
+        /* a dragon goes limp only once it lies on the ground with its death played out */
+        if (a->dstate != DS_DEAD || a->combat_t < 3.f || !S->rag_n ||
             S->skel.bone_count > OSK_RAGDOLL_BONES)
             return 0;
     }
@@ -4907,9 +4940,8 @@ static u64 skin_head_mask(SkinSlot *s) {
 static int gore_mesh(Actor *a, const char *path) { /* the game's gore cap, when converted (actors_npc.osk): 1 + mesh index */
     const u64 key = osk_path_key(path);
     if (a->mesh_count >= MAX_MESHES || !osk_assets_find(key, NULL)) return 0;
-    a->res[a->mesh_count] = osk_res_mesh_acquire(key, 1.0f);
-    a->skin[a->mesh_count] = skin_acquire(key, a->set);
-    return ++a->mesh_count;
+    mesh_add(a, key, 0, 0);
+    return a->mesh_count;
 }
 /* At the axe's fall (main thread): the head's meshes leave the body as one rigid thing on a physics ball, which drops off
  * the block's far side; the neck keeps its stump. */
@@ -5916,6 +5948,7 @@ static void anim_job(void *arg) {
             else memcpy(a->pos, rp, sizeof a->pos);
             actor_world(a, w);
             osk_ragdoll_pose(r, &S->skel, w, a->model);
+            memcpy(a->model_w, w, sizeof a->model_w); /* what hangs on its bones goes with it */
             capsule_from_pose(a, S);
             a->model_seq++;
             b->animated++;
@@ -7483,12 +7516,13 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         }
         u32 pending = 0;
         for (u32 m = 0; m < a->mesh_count; m++) {
+            if (a->clip[m].clip) a->clip[m].age += dt;
             a->pal[m] = NULL;
             const int ready = a->res[m] && osk_res_mesh_gpu(a->res[m]) && a->skin[m] >= 0 && G.skins[a->skin[m]].state == SKIN_READY;
             if (a->res[m] && (touch_now || !ready)) osk_res_touch(a->res[m], prio);
             if (ready) {
                 st->meshes_resident++;
-                if (drawn) {
+                if (drawn && !(a->mesh_off >> m & 1u)) {
                     const SkinSlot *s = &G.skins[a->skin[m]];
                     a->pal[m] = (OskAnimMat34 *)osk_frame_alloc(sizeof(OskAnimMat34) * (s->entries ? s->entries : 1), 16);
                 }
@@ -7665,12 +7699,93 @@ static int veil_begin(const Actor *a) { /* 0 = nothing of it is drawn */
 
 static OskActorLayersFn s_layers;
 void osk_actors_set_layers(OskActorLayersFn fn) { s_layers = fn; }
+/* As Skyrim's shader particles: from anywhere along a limb of the ragdoll straight away from it, any way from its last one. */
+int osk_actors_emit_point(u32 ref_id, u32 *rng, f32 pos[3], f32 out[3]) {
+    const Actor *a = find_actor(ref_id);
+    if (!a || !a->model_valid || (!a->visible && a->dist > 3000.f)) return 0;
+    const AnimSet *S = &G.sets[a->set];
+    if (S->rag_n) { /* off its hide: the surfaces of the ragdoll's capsules, each as often as it is long */
+        const OskRagdollBody *rb = rag_bodies(rag_def_of(S));
+        f32 all = 0.f, at = 0.f;
+        for (int pass = 0; pass < 2; pass++) {
+            for (u32 i = 0; i < S->rag_n; i++) {
+                const OskRagdollBody *q = &rb[i];
+                const f32 x[3] = {q->b[0] - q->a[0], q->b[1] - q->a[1], q->b[2] - q->a[2]};
+                const f32 len = sqrtf(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]), much = S->rag_bone[i] >= 0 ? len + 2.f * q->radius : 0.f;
+                if (!pass) { all += much; continue; }
+                if (much <= 0.f || (at -= much) > 0.f) continue;
+                f32 w[12], c[3], n[3], along = 0.f, l = 0.f;
+                mat34_mul(a->model_w, a->model[S->rag_bone[i]], w);
+                const f32 t = rng_f(rng) * (len + 2.f * q->radius) - q->radius, on = t < 0.f ? 0.f : t > len ? len : t; /* along it, from a */
+                for (int k = 0; k < 3; k++) c[k] = q->a[k] + (len > 1e-3f ? x[k] * on / len : 0.f), n[k] = rng_f(rng) * 2.f - 1.f;
+                for (int k = 0; k < 3; k++) along += len > 1e-3f ? n[k] * x[k] / len : 0.f;
+                for (int k = 0; k < 3; k++) n[k] += len > 1e-3f ? x[k] / len * ((t - on) / q->radius - along) : 0.f, l += n[k] * n[k];
+                l = l > 1e-8f ? 1.f / sqrtf(l) : 0.f;
+                for (int k = 0; k < 3; k++) c[k] += n[k] * l * q->radius;
+                l = 0.f;
+                for (int k = 0; k < 3; k++) {
+                    pos[k] = w[k * 4] * c[0] + w[k * 4 + 1] * c[1] + w[k * 4 + 2] * c[2] + w[k * 4 + 3];
+                    out[k] = w[k * 4] * n[0] + w[k * 4 + 1] * n[1] + w[k * 4 + 2] * n[2], l += out[k] * out[k];
+                }
+                l = l > 1e-8f ? 1.f / sqrtf(l) : 0.f;
+                for (int k = 0; k < 3; k++) out[k] = l > 0.f ? out[k] * l : k == 2;
+                return 1;
+            }
+            at = all * rng_f(rng);
+        }
+    }
+    int b = S->rag_n ? S->rag_bone[(u32)(rng_f(rng) * (f32)S->rag_n) % S->rag_n] : (int)((u32)(rng_f(rng) * (f32)S->skel.bone_count) % S->skel.bone_count);
+    if (b < 0) return 0;
+    f32 w[12];
+    mat34_mul(a->model_w, a->model[b], w);
+    int parent = S->skel.parent[b], ends = 1;
+    for (u32 i = 0; i < S->skel.bone_count && ends; i++) ends = S->skel.parent[i] != b;
+    f32 d[3], l = 0.f;
+    for (int k = 0; k < 3; k++) pos[k] = w[k * 4 + 3], d[k] = rng_f(rng) * 2.f - 1.f;
+    if (parent >= 0 && !ends) {
+        f32 pw[12], y2 = 0.f, dy = 0.f;
+        mat34_mul(a->model_w, a->model[parent], pw);
+        const f32 t = rng_f(rng);
+        for (int k = 0; k < 3; k++) pos[k] = pw[k * 4 + 3] + (pos[k] - pw[k * 4 + 3]) * t;
+        for (int k = 0; k < 3; k++) y2 += w[k * 4 + 1] * w[k * 4 + 1], dy += w[k * 4 + 1] * d[k];
+        for (int k = 0; k < 3 && y2 > 1e-8f; k++) d[k] -= w[k * 4 + 1] * dy / y2;
+    }
+    for (int k = 0; k < 3; k++) l += d[k] * d[k];
+    l = l > 1e-8f ? 1.f / sqrtf(l) : 0.f;
+    for (int k = 0; k < 3; k++) out[k] = l > 0.f ? d[k] * l : k == 2;
+    return 1;
+}
+int osk_actors_node_xform(u32 ref_id, u32 node, f32 out[12]) {
+    const Actor *a = find_actor(ref_id);
+    if (!a || !a->model_valid) return 0;
+    const int b = node ? osk_anim_skeleton_find(&G.sets[a->set].skel, node) : -1;
+    if (node && b < 0) return 0;
+    if (b < 0) memcpy(out, a->model_w, 12 * sizeof(f32));
+    else mat34_mul(a->model_w, a->model[b], out);
+    return 1;
+}
 static const OskMembrane *s_emit_layer[OSK_LAYER_KINDS][4]; /* of the actor being drawn */
 static u32 s_emit_layers[OSK_LAYER_KINDS], s_emit_kind;
+static const OskBodyClip *s_emit_clip; /* what the mesh being drawn does (NULL nothing) */
+static int s_emit_bare;                /* so much of it is gone that it throws no shadow */
 
 static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, u32 d, const f32 *w, const f32 *bones,
                 const Actor *a, u8 sun_shade) {
     if (out->count >= out->capacity) return 0;
+    /* what of its look is not its material's: a script's sequence, the holes of an effect shader */
+    const OskMembrane *const *worn = s_emit_layer[s_emit_kind];
+    const u32 worn_n = s_emit_layers[s_emit_kind];
+    OskBodyLook look;
+    int looks = s_emit_clip ? osk_body_clip_look(s_emit_clip, sub->pass == OSK_PASS_ALPHA_TEST ? OSK_BODYFX_CUTOUT : sub->pass == OSK_PASS_TRANSLUCENT ? OSK_BODYFX_BLENDED : OSK_BODYFX_SOLID, &look) : 0;
+    const int cut_away = looks < 0;
+    if (worn_n) looks = osk_look_holes(&look, looks, worn, worn_n, sub->pass);
+    s_emit_bare |= looks < 0 || (looks && (look.holes || look.cut > 96.f));
+    if (looks < 0) { /* a layer that does not mind the skin's own holes is still there without the skin */
+        int stays = 0;
+        const int faded = cut_away && osk_body_clip_began(s_emit_clip, sub->pass == OSK_PASS_ALPHA_TEST ? OSK_BODYFX_CUTOUT : sub->pass == OSK_PASS_TRANSLUCENT ? OSK_BODYFX_BLENDED : OSK_BODYFX_SOLID);
+        for (u32 k = 0; faded && k < worn_n; k++) stays |= (worn[k]->flags & OSK_EFSH_F_IGNORE_BASE_ALPHA) != 0;
+        if (!stays) return 1;
+    }
     OskDrawItem *it = &out->items[out->count++];
     memset(it->tint, 0, sizeof it->tint);
     memset(it->actor_tint, 0, sizeof it->actor_tint);
@@ -7681,11 +7796,13 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, u3
         else it->dither_fade = s_emit_fade | OSK_FADE_VEIL, memcpy(it->tint, s_emit_glow, 4);
     }
     it->snow = OSK_DRAW_BODY;
+    if (looks > 0) osk_look_push(out, it, &look);
     if (a && sub->shader == OSK_SHADER_SKIN) memcpy(it->actor_tint, a->skin_tint, 4);
     else if (a && sub->shader == OSK_SHADER_HAIR) memcpy(it->actor_tint, a->hair_tint, 4);
     u32 pass = sub->pass, dd = pass == OSK_PASS_TRANSLUCENT ? 0xFFFFFFu - d : d;
     u32 shader = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->shader;
     u32 mat = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->material_sort;
+    if (looks > 0 && look.cut >= 0.f && pass == OSK_PASS_ALPHA_TEST) shader = mat = 0; /* a skin that goes comes first: what is under it is then only drawn where it has gone */
     it->sort_key = ((u64)(pass & 0xFu) << OSK_SORT_PASS_SHIFT) | ((u64)(shader & 0x3Fu) << OSK_SORT_SHADER_SHIFT) |
                    ((u64)(mat & 0x3FFFFFFFu) << OSK_SORT_MATERIAL_SHIFT) | (u64)dd;
     if (s_emit_fade) /* the body's pieces together, then its own see-through ones */
@@ -7696,8 +7813,10 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, u3
     it->lod = 0;
     it->world = w;
     it->bones = bones;
-    for (u32 k = 0; k < s_emit_layers[s_emit_kind] && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST); k++)
-        if (!(s_emit_layer[s_emit_kind][k]->flags & OSK_EFSH_F_SKIN_ONLY) || sub->shader == OSK_SHADER_SKIN) osk_membrane_push(out, it, s_emit_layer[s_emit_kind][k], 0);
+    for (u32 k = 0; k < worn_n && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST); k++)
+        if ((looks >= 0 || (worn[k]->flags & OSK_EFSH_F_IGNORE_BASE_ALPHA)) && (!(worn[k]->flags & OSK_EFSH_F_SKIN_ONLY) || sub->shader == OSK_SHADER_SKIN))
+            osk_membrane_push(out, it, worn[k], 0);
+    if (looks < 0) out->count--;
     return 1;
 }
 
@@ -7830,6 +7949,7 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
             OskGpuMesh g = osk_res_mesh_draw_info(a->res[m], &subs, &n, NULL);
             if (!g) continue;
             SkinSlot *sk = &G.skins[a->skin[m]];
+            s_emit_clip = a->clip[m].clip ? &a->clip[m] : NULL, s_emit_bare = 0;
             const int gore = hsv && hsv->gore_m == m + 1; /* the head's cap: all of it goes with the head */
             const u64 hm = gore ? ~0ull : a->beheaded ? skin_head_mask(sk) : 0;
             const OskAnimMat34 *hp = NULL; /* the head's palette: the pose at the cut */
@@ -7862,7 +7982,9 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
                 }
                 if (!emit(out, g, &subs[k], d, w, (const f32 *)a->pal[m][sk->subs[sm].palette_first], a, shade)) goto done;
             }
+            a->mesh_bare = (u16)((a->mesh_bare & ~(1u << m)) | (s_emit_bare ? 1u << m : 0u));
         }
+        s_emit_clip = NULL;
         /* rigid attachments: world = actor_world * model[bone] (skip tiny distant sheathed gear on non-combat NPCs) */
         u8 wba = 0; /* issue #4: its weapon's blood, while it lasts */
         if (a->wblood_at > 0.f && !(wba = osk_weapon_blood_alpha(G.clock - a->wblood_at))) a->wblood_at = 0.f;
@@ -7927,7 +8049,7 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
         }
     }
 done:
-    s_emit_fade = 0;
+    s_emit_fade = 0, s_emit_clip = NULL;
     memset(s_emit_layers, 0, sizeof s_emit_layers);
     s_shadow_n = 0;
     for (u32 k = 0; k < cast_n; k++)
@@ -8016,6 +8138,7 @@ u32 osk_actors_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawLi
             OskGpuMesh g = osk_res_mesh_draw_info(a->res[m], &subs, &n, NULL);
             if (!g) continue;
             SkinSlot *sk = &G.skins[a->skin[m]];
+            if (a->mesh_bare >> m & 1u) continue;
             if (a->sever && G.sever[a->sever - 1].gore_m == m + 1) continue; /* (the loose head casts none) */
             const u64 hm = a->beheaded ? skin_head_mask(sk) : 0;
             for (u32 k = 0; k < n; k++) {
@@ -9345,7 +9468,7 @@ static void dead_clear(void) {
 void osk_actors_set_dead_respawn_flags(u32 ref_id, int is_unique, int is_cleared) {
     const int k = dead_index(ref_id);
     if (k < 0) return;
-    u8 fl = G.dead_flags[k] & DEAD_F_SOUL;
+    u8 fl = 0;
     if (is_unique) fl |= DEAD_F_UNIQUE;
     if (is_cleared) fl |= DEAD_F_CLEARED;
     G.dead_flags[k] = fl;
@@ -9366,6 +9489,7 @@ void osk_actors_set_game_hours(f32 hours) {
             G.dead_hours[k] = 0.f;
             G.dead_flags[k] = 0;
             changed = 1;
+            if (G.body_fn) G.body_fn(G.body_user, ref, 0, NULL); /* whole again */
             /* If currently loaded as an unseen corpse, release so it respawns alive on next spawn pass */
             if (G.ok) {
                 Actor *a = find_actor(ref);
@@ -9378,13 +9502,7 @@ void osk_actors_set_game_hours(f32 hours) {
 
 int osk_actors_command(u32 ref, u32 cmd) {
     Actor *a = find_actor(ref);
-    if (cmd == OSK_ACTOR_CMD_DIE) { /* remembered even when not loaded */
-        const int anew = !dead_known(ref);
-        const OskRecActorRef *r = achr_row(ref);
-        dead_add(ref);
-        const int k = dead_index(ref);
-        if (anew && k >= 0 && (a ? (G.sets[a->set].set_flags & OSK_ASET_DRAGON) != 0 : r && look_dragon(look_row(r->npc)))) G.dead_flags[k] |= DEAD_F_SOUL;
-    }
+    if (cmd == OSK_ACTOR_CMD_DIE) dead_add(ref); /* remembered even when not loaded */
     if (!a || a->combat_dead) return 0;
     switch (cmd) {
     case OSK_ACTOR_CMD_STAGGER:
@@ -10449,6 +10567,20 @@ static int ref_dead(u32 ref) {
 void osk_actors_set_dead_fn(int (*fn)(u32)) { s_dead_fn = fn; }
 
 int osk_actors_is_dead(u32 ref) { return ref_dead(ref); }
+u32 osk_actors_dead_made(const f32 pos[3], f32 range, u32 *out, u32 cap) {
+    u32 n = 0;
+    for (u32 i = 0; i < DEAD_MAX && n < cap; i++) {
+        const u32 ref = G.dead_refs[i];
+        if (ref >> 24 != 0xFFu) continue;
+        const Actor *a = find_actor(ref);
+        const f32 *at = a ? a->pos : NULL;
+        for (u32 k = 0; k < REMEMBER && !at; k++) if (G.remember[k].ref == ref) at = G.remember[k].pos;
+        if (!at) continue;
+        const f32 dx = at[0] - pos[0], dy = at[1] - pos[1];
+        if (dx * dx + dy * dy <= range * range) out[n++] = ref;
+    }
+    return n;
+}
 
 /* Capsule of a loaded actor in world units: radius, height (defaults before the first pose). */
 static void actor_capsule(const Actor *a, f32 *rad, f32 *height) {
@@ -11413,7 +11545,7 @@ OskResult osk_actors_load(const void *data, u32 size) {
                     const int idx = dead_index(ref);
                     if (idx < 0) continue;
                     if (isfinite(hr)) G.dead_hours[idx] = hr;
-                    G.dead_flags[idx] |= q[t.count * 4u + k] & (DEAD_F_UNIQUE | DEAD_F_CLEARED | DEAD_F_SOUL);
+                    G.dead_flags[idx] |= q[t.count * 4u + k] & (DEAD_F_UNIQUE | DEAD_F_CLEARED);
                 }
                 at += tn;
             }

@@ -1,0 +1,11 @@
+/* membrane_fire_f.cg - the membrane (inc_membrane_frag.cg) of an effect shader without an edge, whose palette gives both the colour
+ * and the alpha, over a body that is not cut out: the fire in a dying dragon's skin. A third of the work of membrane_pal_f. */
+#include "inc_common.cg"
+
+half4 main(float4 vUV : TEXCOORD0, half4 vFog : TEXCOORD2, uniform sampler2D uBase : TEXUNIT0, uniform sampler2D uPalette : TEXUNIT1) : COLOR
+{
+    half4 t = (half4)tex2D(uBase, vUV.xy);
+    half a = (half)tex2D(uPalette, float2(t.a, uMat[OSK_M_EMIT].a)).a;
+    half3 c = (half3)tex2D(uPalette, float2(t.g, uMat[OSK_M_EMIT].r)).rgb * (half)uMat[OSK_M_PARAMS].w;
+    return half4(osk_grade(osk_apply_fog(c, vFog)), a);
+}

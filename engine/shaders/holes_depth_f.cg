@@ -1,0 +1,13 @@
+/* holes_depth_f.cg - depth of a body that an effect shader's holes eat (OskBodyLook.holes): where neither they nor its own alpha
+ * test have taken it away. The colour follows at that depth with the body's own programs. Colour mask NONE.
+ * uHoles: what has more alpha than EXTRA1.w is gone. */
+#include "inc_common.cg"
+
+half4 main(float2 vUV : TEXCOORD0, half4 vLight : TEXCOORD1, uniform sampler2D uDiffuse : TEXUNIT0, uniform sampler2D uHoles : TEXUNIT1) : COLOR
+{
+    half a = (half)tex2D(uDiffuse, vUV).a * vLight.a;
+    half h = (half)tex2D(uHoles, vUV).a;
+    if (a <= (half)uMat[OSK_M_PARAMS].x || h > (half)uMat[OSK_M_EXTRA1].w)
+        discard;
+    return half4(0.0, 0.0, 0.0, a);
+}
