@@ -14,7 +14,7 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. From one place to another he goes as by fast travel, whether he has been there or not. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**325 of 365 are played to the end**, 18 more with a hand, 22 are not; 20 are cut.
+**325 of 365 are played to the end**, 19 more with a hand, 21 are not; 20 are cut.
 
 ## Companions: 19 of 22
 
@@ -197,7 +197,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DA15Rumor | yes | 20 |  |
 | Da13Intro | yes | 100 |  |
 
-## Holds and towns: 30 of 38
+## Holds and towns: 31 of 38
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -232,16 +232,16 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MS08 | yes | 200 |  |
 | MS09 | no | 255 | failed at stage 255 |
 | MS10 | yes | 100 |  |
-| MS11 | yes | 105 |  |
-| MS11b | no | 10 | stage 10, running: no way on, at (135007 34647 -12430) cell 00000000 world 0000003c |
-| MS12 | helped | 100 | set down behind the door 1523 units on: no way there on foot |
-| MS12b | no | 60 | stage 60, running: no way on, at (1950 -4673 64) cell 0001678c world 0001691d; open objective: 60 "Return to Quintus Navale" |
+| MS11 | yes | 120 |  |
+| MS11b | no | 15 | stage 15, running: no way on, at (134273 38313 -12259) cell 00000000 world 0001691d; open objective: 120 "Patrol the streets of the Stone Quarter at night" |
+| MS12 | helped | 100 | set down behind the door 1320 units on: no way there on foot |
+| MS12b | yes | 100 |  |
 | MS13 | yes | 100 |  |
 | MS14 | yes | 200 |  |
 | NN01 | no | 20 | stage 20, running: no way on, at (111845 -71985 11516) cell 00000000 world 0000003c; open objective: 10 "Collect Crimson Nirnroot in Blackreach  (28/30)" |
 | VC01 | no |  | did not begin: stage 0, running: no way on, at (-35451 65876 -13913) cell 00000000 world 0000003c |
 
-## Dungeons: 19 of 25
+## Dungeons: 18 of 25
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -267,7 +267,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | dunShipwreck04QST | cut |  | nothing in the game's data sets another stage of it |
 | dunYngolBarrowQST | yes |  |  |
 | dunDarklightQST | yes | 40 |  |
-| dunFrostmereCryptQST | yes | 100 |  |
+| dunFrostmereCryptQST | helped | 100 | helped in a fight: 000d07b8 out of his reach 25 s, killed |
 | dunHunterQST | yes | 100 |  |
 | dunTrevasWatchQST | yes | 100 |  |
 | dunValthumeQST | helped | 60 | set down behind the door 2051 units on: no way there on foot |

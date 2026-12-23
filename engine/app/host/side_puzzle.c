@@ -209,11 +209,12 @@ static const Step k_steps[] = {
     BEAR(0x19F40u), BEAR(0x46746u), BEAR(0xD18FEu), BEAR(0xD190Eu), BEAR(0x54DCDu), BEAR(0x411D1u), BEAR(0x8438Cu),
     BEAR(0x84558u), BEAR(0x84557u), BEAR(0xDD12Cu), BEAR(0x77559u), BEAR(0x7757Fu), BEAR(0x77341u), BEAR(0x44CBDu), BEAR(0x44CA6u), BEAR(0x19F3Eu),
     /* the Butcher strikes again some days after the wrong man was arrested, when Windhelm is entered; the White Phial can be mended after a time */
+    {"MS11b", 10, 10, OSK_SIDE_TALK, AL(16), 0x2420Bu, 0}, /* (the guard by the next victim: MS11's alias, whose shadow this one is) */
     {"MS11b", 0, 0, OSK_SIDE_WAIT, 0, 0, 120}, {"MS11b", 0, 0, OSK_SIDE_VISIT, 0x1635Eu, 700, 0}, {"MS11b", 0, 0, OSK_SIDE_VISIT, 0x2A975u, 400, 0}, {"MS11b", 0, 0, OSK_SIDE_WAIT, 0, 0, -20},
     {"MS12b", 0, 0, OSK_SIDE_WAIT, 0, 0, 100}, {"MS12b", 0, 0, OSK_SIDE_VISIT, 0x1635Eu, 700, 0}, {"MS12b", 0, 0, OSK_SIDE_VISIT, 0x2A975u, 400, 0}, {"MS12b", 0, 0, OSK_SIDE_WAIT, 0, 0, -20},
     /* the Pale Lady is woken by who takes the sword from her altar, and laid to rest with it */
     {"dunFrostmereCryptQST", 76, 89, OSK_SIDE_USE, 0x2A9D2u, 0, 0}, /* (the sword back on its altar) */
-    {"dunFrostmereToggleQST", 0, 0, OSK_SIDE_USE, 0x2A926u, 0, 0}, {"dunFrostmereToggleQST", 10, 10, OSK_SIDE_USE, 0x2A9D2u, 0, 0},
+    {"dunFrostmereToggleQST", 0, 20, OSK_SIDE_USE, 0x2A926u, 0, 0}, {"dunFrostmereToggleQST", 0, 20, OSK_SIDE_USE, 0x2A9D2u, 0, 0},
     /* a debtor of the Guild's dies while they are to be made to pay */
     /* the Guild's small jobs: told that it is done (Vex, Delvin) */
     {"TGRSL", 50, 50, OSK_SIDE_TALK, 0x28938u, 0xDE403u, 0}, {"TGRNT", 50, 50, OSK_SIDE_TALK, 0x1DA41u, 0xDE404u, 0}, {"TGRHC", 50, 50, OSK_SIDE_TALK, 0x28938u, 0xDE405u, 0},
@@ -312,7 +313,7 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
     u32 k = at % n;
     const Step *s = k_steps;
     for (;; s++) if (step_for(qs, s, id, stage) && !k--) break;
-    const u32 of = s->ref & 0xF0000000u, ref = of == 0xA0000000u ? alias_ref(qs, quest, s->ref & 0xFFFFu) : of == 0xD0000000u ? (osk_quest_is_running(qs, 0x4BCF1u) ? alias_ref(qs, 0x4BCF1u, s->ref & 0xFFFFu) : 0) : of == 0xB0000000u ? (osk_quest_is_running(qs, WE100) ? alias_ref(qs, WE100, s->ref & 0xFFFFu) : 0) : of == 0xC0000000u ? (osk_quest_is_running(qs, WEJS14) ? alias_ref(qs, WEJS14, s->ref & 0xFFFFu) : 0) : s->ref;
+    const u32 of = s->ref & 0xF0000000u, ref = of == 0xA0000000u ? alias_ref(qs, quest == 0x20556u ? 0x1F7A3u : quest, s->ref & 0xFFFFu) : of == 0xD0000000u ? (osk_quest_is_running(qs, 0x4BCF1u) ? alias_ref(qs, 0x4BCF1u, s->ref & 0xFFFFu) : 0) : of == 0xB0000000u ? (osk_quest_is_running(qs, WE100) ? alias_ref(qs, WE100, s->ref & 0xFFFFu) : 0) : of == 0xC0000000u ? (osk_quest_is_running(qs, WEJS14) ? alias_ref(qs, WEJS14, s->ref & 0xFFFFu) : 0) : s->ref;
     if (s->ref && !ref) return -1;
     if (s->how == OSK_SIDE_USE && side_puzzle_leave(qs->player_cell, ref)) return -1;
     if (s->how == OSK_SIDE_KILL && ref == LYDIA && quest == 0x4D8D6u) { /* (once the pillar holds her, not before) */

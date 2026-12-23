@@ -57,6 +57,7 @@ static int sp_special(OskQuestSys *qs, u32 q) { /* those whose end is written no
     if (q == 0xD1444u) return osk_quest_get_stage(qs, q) >= 400; /* (the end of the war has no objectives of its own: the speech) */
     if (q == 0x46EF3u) return osk_quest_get_stage(qs, q) >= 100; /* (MQ306: the talk with the dragons) */
     if (q == 0xB882Du) return osk_quest_get_stage(qs, q) >= 10 && !osk_quest_is_running(qs, q); /* (TG00ArrestMonitor: it tells Brynjolf and stops) */
+    if (q == 0x2AA57u) return osk_quest_stage_done(qs, q, 10) && (osk_quest_objective_state(qs, q, 10) & OSK_QOBJ_COMPLETED); /* (the Pale Lady let out a second time, and laid to rest) */
     if (q == 0xA3EBCu) return osk_quest_get_stage(qs, q) >= 200 && !osk_quest_is_running(qs, q); /* (Vilkas tries him out: nothing ever shows its objective) */
     if (q == 0x362ACu) return osk_quest_get_stage(qs, q) >= 45 && osk_stat_get("Days Jailed") > 0; /* (Cidhna Mine: the ore mined, the sentence served; the quest waits for the next one) */
     if (q == 0xAB3FAu || q == 0x167D3u || q == 0x4B869u) return osk_quest_get_stage(qs, q) >= 255 && !osk_quest_is_running(qs, q); /* (WICastMagic02/03: words from who stood by; hide-and-seek: found or not; then it stops, and nothing says so) */
@@ -1143,6 +1144,16 @@ act: {
     if (has && osk_quest_ref_is_actor(qs, has) && !osk_quest_ref_dead(qs, has) && !osk_quest_actor_hostile(qs, has)) side_rob(qs, q, g);
 }
 }
+/* MS11b and MS12b go on with the people of MS11 and MS12 (their aliases are those quests'), who have their words from there */
+static u32 sp_twin(OskQuestSys *qs, u32 q) {
+    const OskRecQust *r = &qs->qrows[osk_q_index(qs, q)];
+    const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, r->aliases, 16);
+    for (u32 i = 0; a && i < r->aliases.count; i++) {
+        const char *of = a[i].ext_quest && a[i].ext_quest != q ? osk_quest_edid(qs, a[i].ext_quest) : "";
+        if (of[0] && !strncmp(osk_quest_edid(qs, q), of, strlen(of))) return a[i].ext_quest;
+    }
+    return 0;
+}
 static int sp_choice(OskQuestSys *qs, u32 q, const OskDialogueView *v) {
     replay_dialogue_targets(qs, q, osk_quest_get_stage(qs, q), 1);
     g_talk_actor = v->speaker;
@@ -1168,6 +1179,11 @@ static int sp_choice(OskQuestSys *qs, u32 q, const OskDialogueView *v) {
     for (u32 i = 0; ask && c < 0 && i < v->nchoices; i++) {
         const OskRecDial *d = (const OskRecDial *)osk_rec_find(qs->t.dial, v->choice_topic[i]);
         if (d && d->quest == q && !pick_count(pick_key(v->choice_topic[i], v->speaker))) c = (int)i;
+    }
+    const u32 twin = c < 0 && osk_q_index(qs, q) >= 0 ? sp_twin(qs, q) : 0;
+    for (u32 i = 0; twin && c < 0 && i < v->nchoices; i++) {
+        const OskRecDial *d = (const OskRecDial *)osk_rec_find(qs->t.dial, v->choice_topic[i]);
+        if (d && d->quest == twin && !pick_count(pick_key(v->choice_topic[i], v->speaker)) && !topic_sets_skipped_stage(qs, q, v->choice_topic[i])) c = (int)i;
     }
     if (c < 0 && g_sp_goal && v->nchoices && osk_quest_get_stage(qs, q) <= 0)
         for (u32 i = 0; c < 0 && i < v->nchoices; i++)
