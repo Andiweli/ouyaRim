@@ -38,6 +38,10 @@ AFTER = [
 ]
 
 
+# What a quest asks of the player himself: skills no line of quests gives him
+SETUP = {q: f";player.advskill {k} 900000" for q, k in dict(MGRitual01="Destruction", MGRitual02="Illusion", MGRitual03="Conjuration", MGRitual04="Restoration", MGRitual05="Alteration").items()}
+
+
 def start_of(q):
     for save, names in AFTER:
         if any(q.startswith(n) for n in names.split()):
@@ -167,7 +171,7 @@ def run_all(o, todo, res, rf):
             d = f"{SIDE}/saves/{n}"
             os.makedirs(d, exist_ok=True)
             log = f"{SIDE}/logs/{n}.log"
-            env = dict(os.environ, OSK_BOT="mq:" + ",".join(line[first:]), OSK_VISUAL_TIMEOUT_S="0.05", OSK_CONSOLE_LATE=f"30:player.setlevel {o.level};player.additem f 5000")
+            env = dict(os.environ, OSK_BOT="mq:" + ",".join(line[first:]), OSK_VISUAL_TIMEOUT_S="0.05", OSK_CONSOLE_LATE=f"30:player.setlevel {o.level - 1};player.advskill Smithing 60000;player.additem f 5000" + SETUP.get(n, ""))
             if len(line) > 1:
                 env["OSK_MQ_SAVES"] = d + "/new"
                 shutil.rmtree(d + "/new", ignore_errors=True)

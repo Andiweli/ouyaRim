@@ -233,6 +233,8 @@ static void side_act(OskQuestSys *qs, f32 dt) {
 /* every frame of the run, before the walking */
 static void side_frame(OskQuestSys *qs, f32 dt) {
     s_side_used_t += dt;
+    static f32 up_t; /* a level he has earned he takes, as in the skills menu: the Daedra call on that (the LEVL event) */
+    if ((up_t += dt) > 2.f) up_t = 0.f, osk_app_level_up(OSK_AV_HEALTH);
     const u32 q = osk_side_brain->quest(qs, k_mq, k_mq_n);
     const s32 st = q ? osk_quest_get_stage(qs, q) + (osk_quest_is_running(qs, q) ? 100000 : 0) : -1;
     if (q != SIDE.quest || st != SIDE.sig) {
