@@ -416,6 +416,7 @@ f32 osk_combat_attack_off(const OskAttack *a, f32 angle);
 int osk_combat_attack_pick(OskAttackList *l, const OskAttackMood *m, f32 now, u32 *rng);
 /* What the blow that lands is made of: the one it is making, or one of that kind. */
 const OskAttack *osk_combat_attack_of(const OskAttackList *l, int kind, u32 *rng);
+#define OSK_SLIPS_MAX 5
 typedef struct OskCombatant {
     u32 ref_id;              /* 0 = free slot */
     u32 flags;               /* OSK_CBT_F_* */
@@ -452,7 +453,11 @@ typedef struct OskCombatant {
     u8 brawls;               /* a fist fight */
     OskAttackList atk;       /* its race's attacks (n 0 = not looked up) */
     f32 mood_t;              /* seconds of an enchantment's fear left (a spell's ends with its effect) */
+    f32 slips[OSK_SLIPS_MAX]; /* when the player struck it by mistake lately (osk_combat_slip) */
+    u8 slip_n;
 } OskCombatant;
+/* A blow of the player's on a friend (kind 1) or an ally (3) at `now`, seconds: 1 it lets it go, 0 it was one too many. */
+int osk_combat_slip(OskCombatant *c, int kind, int fighting, f32 now);
 
 static inline int osk_combatant_staggered(const OskCombatant *c) { return c && (c->stagger_t > 0.f || c->paralyze_t > 0.f); }
 static inline int osk_combatant_paralyzed(const OskCombatant *c) { return c && c->paralyze_t > 0.f; }

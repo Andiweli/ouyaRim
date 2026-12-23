@@ -75,7 +75,8 @@ AFTER = [
     ("thieves/TG04_40", "TG04ActorKiIllMonitor"),
     ("mq/1/MQ201", "FreeformHighHrothgarA"),
     ("mq/1/MQ206", "NN01"),  # (Blackreach is open)
-    ("thieves/TG04", "TGRBE TGRDU TGRFO TGRGF TGRHC TGRNT TGRSL TG04 TGLarceny"),
+    ("thieves/TG04", "TGRBE TGRDU TGRFO TGRGF TGRHC TGRNT TGRSL TG04"),
+    ("thieves/end", "TGLarceny"),  # (the last of the things he brings Delvin is on Mercer)
     ("brotherhood/end", "DBRecurring DBrecurring"),
     ("brotherhood/DB02", "DBDestroy"),
     ("brotherhood/DB04", "DBEviction"),

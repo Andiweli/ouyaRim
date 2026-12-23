@@ -6366,24 +6366,20 @@ static void cb_gather(void) { /* A1: capsules come from engine/actor (osk_actors
     }
 }
 
-/* A friend the player struck by mistake lets it go: a few times (iFriendHitCombatAllowed) while there are enemies about,
- * or always when its scripts say so. */
-static int cb_forgives(const OskCombatant *c) {
+/* A friend the player struck by mistake lets it go: a few times within a while (osk_combat_slip), or always when its
+ * scripts say so. */
+static int cb_forgives(OskCombatant *c) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (c->flags & OSK_CBT_F_HOSTILE || !qs) return 0;
     const int f = osk_quest_actor_friend(qs, c->ref_id);
     if (f == 2) return 1;
     if (!f) return 0;
-    int fight = 0;
+    int fight = c->foe != 0;
     for (u32 i = 0; i < CB.cap_n && !fight; i++) {
         const OskCombatant *o = osk_combatant_get(CB.cap_ref[i]);
         fight = o && o != c && (o->flags & OSK_CBT_F_HOSTILE) && !(o->flags & OSK_CBT_F_DEAD);
     }
-    /* Skyrim's friendly-hit allowances: an ally (iAllyHitCombatAllowed 100, iAllyHitNonCombatAllowed 3: the Greybeards
-     * take the Unrelenting Force they asked to hear, MQ105 stage 30); a friend only in a fight (iFriendHitCombatAllowed
-     * 3, iFriendHitNonCombatAllowed 0) */
-    if (f == 3) return c->hits_taken <= (fight ? 100u : 3u);
-    return fight && c->hits_taken <= 4u;
+    return osk_combat_slip(c, f, fight, CB.clock);
 }
 static void quest_on_combat(u32 actor, int state);
 static void cb_angers(OskCombatant *c) {

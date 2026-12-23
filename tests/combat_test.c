@@ -735,7 +735,23 @@ static void bench(void) {
            (unsigned)sink);
 }
 
+/* how many blows a friend takes for a slip, and that he forgets them (TG08B: Brynjolf, struck six times in ten minutes) */
+static void test_friend_slips(void) {
+    OskCombatant c;
+    memset(&c, 0, sizeof c);
+    CHECK(!osk_combat_slip(&c, 1, 0, 1.f)); /* a friend, no fight: an attack */
+    for (int i = 0; i < 4; i++) CHECK(osk_combat_slip(&c, 1, 1, 10.f + (f32)i));
+    CHECK(osk_combat_slip(&c, 1, 1, 13.2f)); /* one with the last */
+    CHECK(!osk_combat_slip(&c, 1, 1, 14.f)); /* the fifth */
+    CHECK(osk_combat_slip(&c, 1, 1, 30.f)); /* forgotten */
+    for (int i = 0; i < 40; i++) CHECK(osk_combat_slip(&c, 1, 1, 100.f + 4.f * (f32)i));
+    for (int i = 0; i < 40; i++) CHECK(osk_combat_slip(&c, 3, 1, 300.f + (f32)i)); /* an ally in a fight: any number */
+    for (int i = 0; i < 3; i++) CHECK(osk_combat_slip(&c, 3, 0, 400.f + (f32)i));
+    CHECK(!osk_combat_slip(&c, 3, 0, 403.f));
+}
+
 int main(void) {
+    test_friend_slips();
     test_gmst();
     test_formulas();
     test_skill_factors();

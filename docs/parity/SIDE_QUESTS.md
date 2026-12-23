@@ -95,7 +95,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TG04Post | yes | 200 |  |
 | TGCrownMisc | yes | 200 |  |
 | TGFenceCaravan | yes | 200 |  |
-| TGLarceny | no | 75 | stage 75, running: 2400 s without a new stage, at (11146 14790 -7576) cell 000466cb world 0000003c |
+| TGLarceny | no | 80 | stage 80, running: 2400 s without a new stage, at (-461 1804 -59) cell 00016bcf world 00016bb4; open objective: 80 "Return the Eye of the Falmer to Delvin" |
 | TG03SP | yes | 200 |  |
 | TG00 | yes | 200 |  |
 | TG01 | yes | 200 |  |
@@ -234,7 +234,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MS10 | yes | 100 |  |
 | MS11 | yes | 250 |  |
 | MS11b | yes | 20 |  |
-| MS12 | helped | 100 | set down behind the door 1268 units on: no way there on foot |
+| MS12 | helped | 100 | set down behind the door 1267 units on: no way there on foot |
 | MS12b | yes | 100 |  |
 | MS13 | yes | 100 |  |
 | MS14 | yes | 200 |  |
@@ -248,7 +248,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | dunAngarvundeQST | yes | 255 |  |
 | dunAnsilvundQST | yes | 100 |  |
 | dunBlindCliffQST | yes | 100 |  |
-| dunFrostflowAbyssQST | helped | 100 | set down behind the door 2993 units on: no way there on foot |
+| dunFrostflowAbyssQST | helped | 100 | set down behind the door 2997 units on: no way there on foot |
 | dunFrostmereToggleQST | yes | 20 |  |
 | dunMistwatchQST | yes | 100 |  |
 | dunMossMotherQST | yes | 60 |  |

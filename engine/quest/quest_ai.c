@@ -7197,8 +7197,9 @@ int osk_quest_actor_friend(OskQuestSys *qs, u32 actor) {
     if (r && r->flags & RS_IGNORE_FRIEND) return 2;
     if (osk_quest_commander(qs, actor) && side_of(qs, actor) == OSK_PLAYER_REF) return 2; /* a summon never turns on its master */
     const u32 *rel = osk_q_kv(qs, KV_REL, actor, OSK_PLAYER_REF, 0), *mate = osk_q_kv(qs, KV_TEAMMATE, actor, 0, 0);
+    if (rel && *rel >= 1003u) return 3; /* relationship rank 3+: Ally (a follower's too) */
     if (mate && *mate) return 1;
-    if (rel && *rel != 1000u) return *rel >= 1003u ? 3 : *rel > 1000u; /* relationship rank 3+: Ally */
+    if (rel && *rel != 1000u) return *rel > 1000u;
     int enemy = 0, friendly = 0, ally = 0;
     u32 fa[32];
     const u32 n = actor_factions(qs, actor, 0, fa, 32);
