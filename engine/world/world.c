@@ -2489,6 +2489,7 @@ static int emit_mesh_ready(OskDrawList *out, OskResMesh m, OskGpuMesh g, const O
     u32 nbb = 0;
     const OskMeshBillboard *bb = NULL;
     for (u32 i = 0; i < n; i++) {
+        if (subs[i].scabbard) continue; /* (TESV.exe 0x4739e0: a loose weapon has none) */
         /* Beyond 22 cells (~1.3 km), distant L32 .btr water planes are fog-dissolved / sub-pixel: skip the extra
          * translucent water draw while keeping oceans/lakes within 22 cells (Sea of Ghosts, Lake Honrich) intact. */
         if (lod >= 32u && subs[i].pass == OSK_PASS_WATER && dist > 22.0f * OSK_CELL_SIZE) continue;
@@ -5445,7 +5446,7 @@ static void emit_shadow_mesh(OskDrawList *out, OskResMesh m, const f32 *world) {
     OskGpuMesh g = osk_res_mesh_draw_info(m, &subs, &n, NULL);
     if (!g) return;
     for (u32 i = 0; i < n; i++) {
-        if (subs[i].pass != OSK_PASS_OPAQUE && subs[i].pass != OSK_PASS_ALPHA_TEST) continue;
+        if ((subs[i].pass != OSK_PASS_OPAQUE && subs[i].pass != OSK_PASS_ALPHA_TEST) || subs[i].scabbard) continue;
         if (out->shadow_caster_count >= out->shadow_caster_capacity) return;
         OskDrawItem *it = &out->shadow_casters[out->shadow_caster_count++];
         memset(it, 0, sizeof *it);

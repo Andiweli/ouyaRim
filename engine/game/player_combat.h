@@ -130,7 +130,7 @@ typedef struct OskPlayerCombat {
     f32 left_speed_mult;     /* actor value LeftWeaponSpeedMult (0 = 1) */
     f32 bow_speed_bonus;     /* actor value BowSpeedBonus (0 = not given: by perk_steady_hand) */
     f32 bow_zoom;            /* osk_cperk_bow_zoom of the bow in hand (0 = Eagle Eye's 0.6) */
-    f32 world_time;          /* the app's: how fast the world runs (0 = 1); dt is of its clock */
+    f32 world_time;          /* the app's: how fast the clock runs that dt is of (0 = 1) */
     f32 bow_held_s;          /* how long the attack button has been held: what the shot's power goes by */
     u8 first_person;         /* the app's: whose release clip times the arrow */
     u8 shot_pending;         /* let go: the arrow leaves at the release clip's arrowRelease */

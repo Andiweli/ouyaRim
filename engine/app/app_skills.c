@@ -10,6 +10,7 @@
 #include "game/rec_lookup.h"
 #include "game/stats.h"
 #include "quest/quest.h"
+#include "core/say.h"
 
 #define PLAYER_REF 0x14u
 
@@ -39,7 +40,7 @@ static void split_fmt(const char *f) {
     const char *a = f ? strstr(f, "%s") : NULL, *b = a ? strstr(a + 2, "%i") : NULL;
     if (!b && a) b = strstr(a + 2, "%d");
     if (!a || !b || strchr(b + 2, '%') || memchr(f, '%', (size_t)(a - f)) || memchr(a + 2, '%', (size_t)(b - a - 2))) {
-        f = "%s Increased to %i";
+        f = osk_say("%s Increased to %i");
         a = f;
         b = strstr(f, "%i");
     }

@@ -8,6 +8,7 @@
 #include "fx/particles.h"
 #include "inventory/inventory.h"
 #include "quest/quest.h"
+#include "script/script_vm.h"
 #include "ui/ui_console.h"
 #include "world/world.h"
 #include "world/world_prop.h"
@@ -30,6 +31,7 @@ static struct {
     f32 waited, limit, clock, stick[2];
     u32 press, held;
     int watch; /* the camera follows the nearest dragon */
+    f32 aims;  /* it follows the nearest living one, so high up */
 } SC;
 
 static u32 buttons(const char *s) {
@@ -54,6 +56,17 @@ static OskActorState nearest_body(const f32 at[3]) {
     for (u32 i = 0; i < n; i++) {
         const f32 dx = as[i].pos[0] - at[0], dy = as[i].pos[1] - at[1];
         if (dx * dx + dy * dy < most) most = dx * dx + dy * dy, body = as[i];
+    }
+    return body;
+}
+
+static OskActorState living_body(const f32 at[3]) {
+    OskActorState as[64], body = {0};
+    const u32 n = osk_actors_list(as, 64);
+    f32 most = 4e6f;
+    for (u32 i = 0; i < n; i++) {
+        const f32 dx = as[i].pos[0] - at[0], dy = as[i].pos[1] - at[1];
+        if (!as[i].dead && dx * dx + dy * dy < most) most = dx * dx + dy * dy, body = as[i];
     }
     return body;
 }
@@ -149,6 +162,10 @@ static void watch_dragon(const OskAppFrame *F) {
 }
 int app_script_frame(const OskAppFrame *F, f32 dt) {
     if (SC.watch) watch_dragon(F);
+    if (SC.aims && F->player_pos) {
+        const OskActorState b = living_body(F->player_pos);
+        if (b.ref_id) osk_app_test_aim((f32[3]){b.pos[0], b.pos[1], b.pos[2] + SC.aims});
+    }
     OskQuestSys *qs = osk_quest_app_sys();
     if (!SC.f || !F || !qs || F->transition == OSK_APP_TRANSITION_LOADING) return 0; /* (a place is read from the disk in real time) */
     SC.waited += dt, SC.clock += dt;
@@ -268,6 +285,12 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             sscanf(a, "%x", &q);
             if (!use_step(q, dt) && SC.waited < SC.limit) return 0;
             printf("script: %s %08x after %.1f s\n", SC.waited < SC.limit ? "uses" : "NEVER offered:", q, (double)SC.waited);
+        } else if (!strcmp(cmd, "hire")) { /* REF: he comes along, as after "Follow me, I need your help." */
+            sscanf(a, "%x", &q);
+            OskScriptVM *vm = osk_quest_app_vm();
+            const OskScriptValue who = osk_script_obj(q, 0);
+            const OskScriptInst dlg = osk_script_instance_find(vm, 0x750BAu, 0, osk_script_name(vm, "dialoguefollowerscript"));
+            printf("script: hires %08x: %d\n", q, dlg && osk_script_call(vm, dlg, osk_script_name(vm, "setfollower"), &who, 1));
         } else if (!strcmp(cmd, "work")) {
             char what[320];
             u32 who = 0;
@@ -326,8 +349,8 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
                 const OskCombatant *c = osk_combatant_get(as[i].ref_id);
                 u8 gl[3];
                 const f32 op = osk_actors_opacity(as[i].ref_id, gl);
-                if (cmd[0] == 'd' && c) printf("script: actor %08x npc %08x obeys %08x hostile %d (rule %d) fighting %d foe %08x health %.0f opacity %.2f glow %u %u %u\n", as[i].ref_id, as[i].npc_id,
-                    osk_quest_commander(qs, as[i].ref_id), (c->flags & OSK_CBT_F_HOSTILE) != 0, osk_quest_actor_hostile_as(qs, as[i].ref_id, as[i].npc_id), (c->flags & OSK_CBT_F_IN_COMBAT) != 0, c->foe, (double)c->av.cur[0], (double)op, gl[0], gl[1], gl[2]);
+                if (cmd[0] == 'd' && c) printf("script: actor %08x npc %08x obeys %08x hostile %d (rule %d) fighting %d foe %08x health %.0f mood %x lies %.1f opacity %.2f glow %u %u %u\n", as[i].ref_id, as[i].npc_id,
+                    osk_quest_commander(qs, as[i].ref_id), (c->flags & OSK_CBT_F_HOSTILE) != 0, osk_quest_actor_hostile_as(qs, as[i].ref_id, as[i].npc_id), (c->flags & OSK_CBT_F_IN_COMBAT) != 0, c->foe, (double)c->av.cur[0], (unsigned)c->mood, (double)c->paralyze_t, (double)op, gl[0], gl[1], gl[2]);
                 if (cmd[0] == 'd') printf("script: actor %08x at %.0f %.0f %.0f dead %d sneak %d height %.0f\n", as[i].ref_id, (double)as[i].pos[0], (double)as[i].pos[1], (double)as[i].pos[2], as[i].dead, as[i].sneaking, (double)as[i].cap_height);
                 else if (!as[i].dead && c && c->flags & OSK_CBT_F_HOSTILE) osk_actors_command(as[i].ref_id, OSK_ACTOR_CMD_DIE);
             }
@@ -349,11 +372,12 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
         else if (!strcmp(cmd, "stick")) {
             sscanf(a, "%f %f %f", &v[0], &v[1], &v[2]);
             const int on = SC.waited < v[2];
-            SC.stick[0] = on ? v[0] : 0.f, SC.stick[1] = on ? v[1] : 0.f;
+            SC.stick[0] = on || v[2] <= 0.f ? v[0] : 0.f, SC.stick[1] = on || v[2] <= 0.f ? v[1] : 0.f; /* (0 seconds: until the next) */
             if (on) return 0;
         }
         else if (!strcmp(cmd, "swim")) osk_app_test_swim(NULL);
         else if (!strcmp(cmd, "watch")) SC.watch = atoi(a);
+        else if (!strcmp(cmd, "aim")) SC.aims = (f32)atof(a); /* UP: the camera stays on the nearest living one, so high above its feet; 0: no more */
         else if (!strcmp(cmd, "view")) osk_app_test_view(atoi(a));
         else if (!strcmp(cmd, "near")) {
             f32 m[12];

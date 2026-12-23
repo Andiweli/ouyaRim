@@ -2,6 +2,7 @@
 #pragma once
 #include "swf.h"
 #include <math.h>
+#include <osk/utf8.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -155,6 +156,7 @@ struct SwfPlayer {
     const u32 *h;
     SwfExt ext;
     void *user;
+    char alias[2][64]; /* swf_alias */
     /* heap */
     Obj *objs;
     u32 nobj, gc_at;

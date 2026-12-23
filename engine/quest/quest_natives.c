@@ -365,7 +365,12 @@ int osk_q_form_has_keyword(OskQuestSys *qs, u32 f, u32 kw) {
     if (qs->t.npc) {
         const OskRecNpc *np = (const OskRecNpc *)osk_rec_find(qs->t.npc, osk_q_ref_base(qs, f));
         if (!np) np = (const OskRecNpc *)osk_rec_find(qs->t.npc, f);
+        if (f == OSK_PLAYER_REF) return osk_q_race_has_keyword(qs, osk_q_race_of(qs, f), kw); /* (a werewolf is no ActorTypeNPC) */
         if (np && osk_q_npc_has_keyword(qs, np, kw)) return 1;
+        /* the race the actor really has: a levelled list among its templates ends the chain above (a bandit was no
+         * ActorTypeNPC, a draugr no ActorTypeUndead), and scripts change it */
+        const u32 race = np || osk_q_ref_base(qs, f) ? osk_q_race_of(qs, f) : 0;
+        if (race && osk_q_race_has_keyword(qs, race, kw)) return 1;
     }
     const u32 base = osk_q_fdir(qs, f) ? f : osk_q_ref_base(qs, f);
     return osk_q_item_has_keyword(qs, base, kw) > 0; /* weapons, armour, potions, books ... */
@@ -940,6 +945,7 @@ static int a_set_av(OskScriptCall *c, void *u) {
     av_set(QS(u), sref(QS(u), c), osk_av_index(nm), nm, OSK_QAV_SET, af(c, 1, 0));
     return done(c);
 }
+void osk_quest_actor_value_set(OskQuestSys *qs, u32 actor, const char *name, int op, f32 amount) { av_set(qs, actor, osk_av_index(name), name, op, amount); }
 static int a_mod_av(OskScriptCall *c, void *u) {
     const char *nm = av_name_arg(c);
     av_set(QS(u), sref(QS(u), c), osk_av_index(nm), nm, av_has_bar(osk_av_index(nm)) ? OSK_QAV_MOD_MAX : OSK_QAV_MOD, af(c, 1, 0));
@@ -1121,10 +1127,17 @@ static int ab_race(OskScriptCall *c, void *u) {
     const OskRecNpc *n = qs->t.npc && b ? (const OskRecNpc *)osk_rec_find(qs->t.npc, b) : NULL;
     return ret_o(c, n ? n->race : 0);
 }
+void osk_quest_set_teammate(OskQuestSys *qs, u32 actor, int on, int favors) {
+    u32 *k = actor ? osk_q_kv(qs, KV_TEAMMATE, actor, 0, 1) : NULL;
+    if (k) *k = !on ? 0u : favors ? 1u : 3u; /* 3: one who takes no orders */
+}
 static int a_set_teammate(OskScriptCall *c, void *u) {
-    u32 *k = osk_q_kv(QS(u), KV_TEAMMATE, sref(QS(u), c), 0, 1);
-    if (k) *k = (u32)ab(c, 0, 1);
+    osk_quest_set_teammate(QS(u), sref(QS(u), c), ab(c, 0, 1), ab(c, 1, 1));
     return done(c);
+}
+int osk_quest_takes_orders(const OskQuestSys *qs, u32 actor) {
+    const u32 *k = qs && actor ? osk_q_kv((OskQuestSys *)qs, KV_TEAMMATE, actor, 0, 0) : NULL;
+    return k && *k == 1u;
 }
 int osk_quest_is_teammate(const OskQuestSys *qs, u32 actor) {
     const u32 *k = qs && actor ? osk_q_kv((OskQuestSys *)qs, KV_TEAMMATE, actor, 0, 0) : NULL;

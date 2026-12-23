@@ -13,6 +13,7 @@
 #include "core/profile.h"
 #include "platform/file.h"
 #include "platform/thread.h"
+#include "ui/ui_data.h"
 #include "ui/ui_help.h"
 #include "ui/ui_internal.h"
 #include "ui/ui_swf_int.h"
@@ -375,9 +376,9 @@ int ui_swf_image(const SwfImage *im) { return L.host.image(im); }
 void ui_swf_image_free(int id) { L.host.image_free(id); }
 void ui_swf_quad(int img, const SwfQuad *q) { L.host.poly(img, q); }
 void swfm_call(const char *path, int argc, const SwfVal *argv) { swf_call(W.p, path, argc, argv); }
-SwfVal swfm_str(const char *s) { return swf_string(W.p, s); }
+SwfVal swfm_str(const char *s) { return swf_string(W.p, ui_say(s)); }
 void swfm_setn(SwfVal o, const char *k, double n) { swf_set(W.p, o, k, swf_num(n)); }
-void swfm_sets(SwfVal o, const char *k, const char *s) { swf_set(W.p, o, k, swf_string(W.p, s)); }
+void swfm_sets(SwfVal o, const char *k, const char *s) { swf_set(W.p, o, k, swf_string(W.p, ui_say(s))); }
 void swfm_setb(SwfVal o, const char *k, int b) { swf_set(W.p, o, k, swf_bool(b)); }
 double swfm_getn(const char *path) { return swf_tonum(W.p, swf_path(W.p, path)); }
 void swfm_go(OskUiScreen to) {
@@ -398,6 +399,6 @@ void swfm_date(char *out, size_t n, f32 hour, u32 day) { /* "Sundas, 12:02 PM, 1
     }
     int mins = (int)(hour * 60.f + 0.001f), h = mins / 60 % 24, mi = mins % 60;
     const char *suf = d % 100 / 10 == 1 ? "th" : d % 10 == 1 ? "st" : d % 10 == 2 ? "nd" : d % 10 == 3 ? "rd" : "th";
-    snprintf(out, n, "%s, %d:%02d %s, %u%s of %s, 4E %u", wd[day % 7], h % 12 ? h % 12 : 12, mi, h < 12 ? "AM" : "PM", (unsigned)d, suf, mo[m],
+    snprintf(out, n, "%s, %d:%02d %s, %u%s%s%s, 4E %u", ui_say(wd[day % 7]), h % 12 ? h % 12 : 12, mi, ui_say(h < 12 ? "AM" : "PM"), (unsigned)d, ui_say(suf), ui_say(" of "), ui_say(mo[m]),
              (unsigned)y);
 }

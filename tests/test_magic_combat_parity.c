@@ -825,7 +825,6 @@ static void test_settings(void) {
         {"fMagicGrabActorThrowForce", offsetof(OskMagicGmst, grab_throw), 25.f},
         {"fMagicBarrierSpacing", offsetof(OskMagicGmst, barrier_spacing), 25.f},
         {"fMagicBarrierHeight", offsetof(OskMagicGmst, barrier_height), 500.f},
-        {"fKnockbackTime", offsetof(OskMagicGmst, knockback_time), 0.3f},
         {"fWardAngleForExplosions", offsetof(OskMagicGmst, ward_angle), 90.f}, /* TESV.exe */
         {"fDamagedMagickaRegenDelay", offsetof(OskMagicGmst, magicka_regen_delay), 0.5f}};
     for (u32 i = 0; i < sizeof k / sizeof k[0]; i++) {

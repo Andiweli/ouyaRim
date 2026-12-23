@@ -10,6 +10,7 @@
 #include "app/app_magic.h" /* M1 */
 #include "app/app_physics.h"
 #include "game/physics.h"
+#include "game/scabbard.h"
 #include "app/quality.h"   /* T-M3 */
 #include "world/light_slots.h"
 #include "world/world_prop.h"
@@ -59,6 +60,8 @@
 #include "game/play_perks.h"
 #include "game/av_stack.h"
 #include "game/blessings.h"
+#include "game/num.h"
+#include "game/beast.h"
 #include "game/crime.h"
 #include "game/mount.h"
 #include "chargen/chargen.h"
@@ -1632,7 +1635,7 @@ static void lock_set(u32 ref, int how) { /* 1 locked, 0 unlocked, -1 forced open
     osk_quest_ref_lock_changed(qs, ref);
 }
 static void lock_line(u32 level, char *out, u32 cap) {
-    snprintf(out, cap, "\n%s", level > 100 ? "Requires Key" : level > 75 ? "Master" : level > 50 ? "Expert" : level > 25 ? "Adept" : level > 1 ? "Apprentice" : "Novice");
+    snprintf(out, cap, "\n%s", ui_say(level > 100 ? "Requires Key" : level > 75 ? "Master" : level > 50 ? "Expert" : level > 25 ? "Adept" : level > 1 ? "Apprentice" : "Novice"));
 }
 /* The player at a locked thing: 1 = it is open now (a key), else it stays shut and the lock menu may come. */
 static int s_lock_ui;
@@ -1651,7 +1654,7 @@ static int unlock(u32 ref, u32 level) {
         OskItemInfo it;
         char t[96];
         osk_items_get(l.key, &it);
-        snprintf(t, sizeof t, "Unlocked with %s.", it.name);
+        snprintf(t, sizeof t, ui_say("Unlocked with %s."), it.name);
         osk_app_message(t);
         if (qs && osk_quest_door_hours(qs, ref) < 0) lock_set(ref, 0); /* a shop's door falls shut behind who has its key */
         return 1;
@@ -1680,7 +1683,7 @@ static void door_prompt(char *out, u32 cap) {
     else form_name(DR.target_dest, name, sizeof name);
     if (!name[0]) form_name(DR.target->dest_world_form_id, name, sizeof name);
     if (lv) lock_line(lv, lock, sizeof lock);
-    snprintf(out, cap, "~ %s\n%s%s", lv ? "Unlock" : s && s->open ? "Close" : "Open", name[0] ? name : "Door", lock);
+    snprintf(out, cap, "~ %s\n%s%s", ui_say(lv ? "Unlock" : s && s->open ? "Close" : "Open"), name[0] ? name : "Door", lock);
 }
 
 static int door_dest_exists(const Travel *d) {
@@ -3083,12 +3086,18 @@ static u32 app_on_shout(u32 shout, u32 level, u32 spell, const f32 dir[3], u32 *
 static void app_on_blast(const f32 pos[3], int area);
 static int app_unlock_shout(u32 shout_form, const u32 words[3]);
 static void app_magic_special(u32 target_ref, const OskMagicSpecialEvent *e);
+static void app_disarm(u32 ref);
+static int cb_cap(u32 ref);
+static void app_disarm_player(void);
+static f32 s_fall_m[OSK_WITEMS_DROPPED_MAX][12]; /* a weapon that fell: as it was in the hand */
+static u8 s_fall_new[OSK_WITEMS_DROPPED_MAX];
 static void app_mark(const OskMagicMark *k, const f32 at[3], const f32 dir[3], u32 id);
 static int app_magic_foe(void *user, u32 caster, u32 id);
 static void app_on_ability_changed(u32 spell, int added);
 static OskBlessings s_bless;
 static OskCrimeSys s_crime;
 static int s_mount_prev_cam;
+static u8 s_eyes_again; /* he was knocked down: his own eyes again once he is up */
 /* app_mount.inc.h */
 static void mount_begin(u32 horse);
 static void mount_wait(f32 dt);
@@ -3101,9 +3110,28 @@ static void mount_body(OskBodyFrame *bf);
 static void mount_fight(void);
 static int mount_steps(void);
 static int mount_is_stealing(u32 horse);
+/* app_beast.inc.h */
+static void beast_tick(f32 dt);
+static void beast_step(f32 dt);
+static void beast_input(OskInput *in, f32 dt);
+static void beast_combat(OskAppFrame *F, f32 dt);
+static void beast_body(OskBodyFrame *bf);
+static void beast_forget(void);
+static int beast_on(void);
+static int beast_shown(void);
+static int beast_ref_state(u32 ref, OskActorRefState *out);
+static u32 beast_directive(OskActorDirective *ad);
+static int beast_barred(u32 ref);
+static int beast_feed(u32 body);
+static int beast_idle(u32 idle);
+static const OskBeastBlow *s_beast_blow; /* the claw's blow that is being worked out */
 static OskSitState s_sit;
 static OskGrabState s_grab;
 static void grab_forget(void); /* app_grab.inc.h */
+static void orders_forget(void); /* app_orders.inc.h */
+static void orders_service(u32 ref, int on);
+static u32 orders_directive(OskActorDirective *d);
+static int orders_on(void);
 static int sit_use(u32 ref, u32 base); /* app_sit.inc.h */
 static void sit_forget(void);
 static int sit_busy(void);
@@ -3154,6 +3182,7 @@ static int s_water_hidden, s_lod_hidden, s_trees_hidden, s_sky_hidden, s_borders
 static struct { int what, slot; } s_sys_req; /* qqq, load: what only the program around the game can do */
 static int s_no_report, s_no_fast_travel; /* Game.SetPlayerReportCrime(false), Game.EnableFastTravel(false) */
 static f32 s_time_mult = 1.f;                    /* sgtm */
+static struct { f32 real, player, world; } s_clock = {0.f, 0.f, 1.f}; /* clocks_frame: this frame's seconds; how fast the world runs */
 static int s_difficulty = -1;                    /* the setting's, -1 = none yet */
 static struct { u32 stack; s32 value; int points; } s_gift; /* Actor.ShowGiftMenu that waits for the menu */
 static struct { u32 cell, mask; f32 near, far, power, color[6]; } s_cell_fog; /* Cell.SetFog*: mask = 1 << OSK_QFOG_* */
@@ -3206,7 +3235,7 @@ static void world_sys_ensure(void) {
     osk_crime_init(&s_crime);
     osk_mount_init(&s_mount);
     osk_sit_init(&s_sit);
-    grab_forget();
+    grab_forget(), orders_forget();
     app_detect_restart();
     memset(&s_brawl, 0, sizeof s_brawl);
     memset(&s_killcam, 0, sizeof s_killcam);
@@ -3821,7 +3850,7 @@ static void summon_conjure(const OskMagicSpecialEvent *e) {
     if (qs) osk_quest_set_commander(qs, ref, owner);
     osk_actors_set_presence(ref, 0.f, 0.f); /* it takes shape */
     osk_actors_set_presence(ref, 1.f, SUMMON_FADE_IN_S);
-    osk_actors_add_dynamic(ref, m->npc);
+    app_add_dynamic(ref, m->npc); /* (a hero of Sovngarde has no look of his own: nobody was seen) */
     if (owner == 0x14u) osk_actors_follower_cmd(ref, OSK_FOLLOW_CMD_FOLLOW);
     s_summon.dirty = 1;
     OSK_LOGI("app: %08x conjures %08x (npc %08x, %.0f s) at %.0f %.0f %.0f", (unsigned)owner, (unsigned)ref, (unsigned)m->npc, (double)m->left,
@@ -3850,14 +3879,44 @@ static void cb_mood(u32 ref, u8 mood, int on) {
         if (fought) quest_on_combat(ref, 0);
     }
 }
+/* Limp on the ground until it is over; whoever cannot fall stands there and does nothing. */
+static void cb_paralyze(OskCombatant *c, f32 seconds) {
+    c->paralyze_t = fmaxf(c->paralyze_t, seconds);
+    if (!osk_actors_paralyze(c->ref_id, c->paralyze_t)) osk_actors_command(c->ref_id, OSK_ACTOR_CMD_STAGGER);
+}
+/* The player goes down, and lies for so long; in the third person until he is up again (as the game has it). */
+static void cb_player_falls(f32 lies) {
+    if (CB.pc.dead || s_mount.active) return;
+    if (A.camera.mode == OSK_CAMERA_FIRST) A.camera.mode = OSK_CAMERA_THIRD, s_eyes_again = 1;
+    if (CB.pc.action == OSK_BODY_ACT_FALL) CB.pc.action_len = fmaxf(CB.pc.action_len, CB.pc.action_t + lies);
+    else osk_pcombat_knock_down(&CB.pc, 0.4f, lies);
+}
+/* Off its feet and away from a point (TESV.exe 0x723fe0): PushActorAway, some blows. What cannot fall staggers. */
+static void cb_throw(u32 ref, const f32 from[3], f32 force) {
+    if (ref == 0x14u) {
+        f32 d[3] = {A.player.pos[0] - from[0], A.player.pos[1] - from[1], A.player.pos[2] + 70.f - from[2]};
+        const f32 l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        if (CB.pc.dead || s_mount.active || l < 1e-3f) return;
+        for (int k = 0; k < 3; k++) A.player.vel[k] += d[k] / l * force * 69.99125f; /* (Havok metres a second) */
+        A.player.grounded = 0;
+        cb_player_falls(3.5f); /* MEASURED: with the flight */
+    } else if (osk_actors_throw(ref, from, force)) quest_knocked(ref, OSK_QKNOCK_EXPLODE, 2.f);
+    else osk_actors_command(ref, OSK_ACTOR_CMD_STAGGER);
+}
 #define UNSEEN_FADE_S 0.8f /* MEASURED: the original's Invisibility, from the burst of smoke to nobody there */
 static void app_magic_special(u32 target_ref, const OskMagicSpecialEvent *e) {
     if (!e) return;
     OskQuestSys *qs = osk_quest_app_sys();
     if (e->kind == OSK_MSPEC_PARALYZE && e->active && target_ref) {
         OskCombatant *pc = osk_combatant_get(target_ref);
-        if (pc) pc->paralyze_t = fmaxf(pc->paralyze_t, e->duration > 0.f ? e->duration : 3.f);
-        osk_actors_command(target_ref, OSK_ACTOR_CMD_STAGGER);
+        if (pc) cb_paralyze(pc, e->duration > 0.f ? e->duration : 3.f);
+    } else if (e->kind == OSK_MSPEC_PARALYZE && target_ref) {
+        OskCombatant *pc = osk_combatant_get(target_ref);
+        if (pc) pc->paralyze_t = 0.f; /* over, or cured */
+        osk_actors_paralyze(target_ref, 0.f);
+    } else if (e->kind == OSK_MSPEC_PARALYZE) {
+        if (e->active) cb_player_falls(e->duration > 0.f ? e->duration : 3.f);
+        else if (CB.pc.action == OSK_BODY_ACT_FALL) CB.pc.action_len = fminf(CB.pc.action_len, CB.pc.action_t + 0.1f);
     } else if (e->kind == OSK_MSPEC_INVISIBILITY) {
         if (target_ref && target_ref != 0x14u) osk_actors_set_presence(target_ref, e->active ? 0.f : 1.f, UNSEEN_FADE_S);
     } else if ((e->kind == OSK_MSPEC_ILLUSION || e->kind == OSK_MSPEC_TURN_UNDEAD) && target_ref) {
@@ -3870,8 +3929,9 @@ static void app_magic_special(u32 target_ref, const OskMagicSpecialEvent *e) {
             osk_ui_notice("All diseases cured");
             if (CB.ok) cb_apply_skills();
         }
-    } else if (e->kind == OSK_MSPEC_DISARM && e->active && target_ref) {
-        osk_actors_command(target_ref, OSK_ACTOR_CMD_STAGGER);
+    } else if (e->kind == OSK_MSPEC_DISARM && e->active) {
+        if (target_ref) app_disarm(target_ref);
+        else app_disarm_player();
     } else if (e->kind == OSK_MSPEC_COMMAND && target_ref && !e->caster) { /* obeys the player while it lasts */
         if (qs) osk_quest_set_commander(qs, target_ref, e->active ? 0x14u : 0u);
         osk_actors_follower_cmd(target_ref, e->active ? OSK_FOLLOW_CMD_FOLLOW : OSK_FOLLOW_CMD_DISMISS);
@@ -3903,17 +3963,14 @@ static void app_magic_special(u32 target_ref, const OskMagicSpecialEvent *e) {
     } else if (e->kind == OSK_MSPEC_WEREWOLF_FEED && e->active) {
         world_sys_ensure();
         f32 heal = 0.f;
-        if (osk_blessings_beast_feed_corpse(&s_bless, 1, 0, &heal)) {
+        if (!beast_on() && osk_blessings_beast_feed_corpse(&s_bless, 1, 0, &heal)) {
             if (heal > 0.f) CB.pc.av.cur[0] = fminf(CB.pc.av.base[0], CB.pc.av.cur[0] + heal);
         }
     } else if (e->kind == OSK_MSPEC_WEREWOLF) {
         world_sys_ensure();
-        if (e->active) {
-            osk_blessings_beast_form_start(&s_bless);
-            app_chargen_set_creature_form(OSK_CG_FORM_WEREWOLF);
-        } else {
-            osk_blessings_beast_form_end(&s_bless);
-            app_chargen_set_creature_form(s_bless.vampire_stage ? OSK_CG_FORM_VAMPIRE : OSK_CG_FORM_NORMAL);
+        if (!qs) { /* (with quests the form is their scripts': beast_tick) */
+            if (e->active) osk_blessings_beast_form_start(&s_bless);
+            else osk_blessings_beast_form_end(&s_bless);
         }
         app_magic_sync_afflictions(&s_bless);
         if (CB.ok) cb_apply_skills();
@@ -3961,63 +4018,17 @@ static u32 app_prng_next(void) {
     return CB.crime_seed;
 }
 
-/* Derives a non-zero armor set tag (1..255) from the armor material/set name prefix so Matching Set works. */
-static u8 cb_armor_set_tag(const OskItemInfo *it, u32 base_form) {
-    if (it && it->name[0]) {
-        const char *s = it->name;
-        while (*s == ' ') s++;
-        /* Normalize common 2-word set prefixes like "Steel Plate", "Ancient Nord", "Thieves Guild", "Dark Brotherhood". */
-        u32 h = 2166136261u;
-        int spaces = 0;
-        for (const char *p = s; *p && *p != '('; p++) {
-            char c = *p;
-            if (c == ' ') {
-                /* Stop at first word unless second word is part of a compound set name (Plate/Nord/Guild/Elven/Scale). */
-                const char *nx = p + 1;
-                if (spaces == 0 && (!strncmp(nx, "Plate", 5) || !strncmp(nx, "Nord", 4) || !strncmp(nx, "Guild", 5) ||
-                                    !strncmp(nx, "Brotherhood", 11) || !strncmp(nx, "Guard", 5) || !strncmp(nx, "Mage", 4))) {
-                    spaces++;
-                } else {
-                    break;
-                }
-            }
-            if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
-            h = (h ^ (u8)c) * 16777619u;
-        }
-        return (u8)((h % 255u) + 1u);
-    }
-    return base_form ? (u8)((base_form % 255u) + 1u) : 0u;
-}
-
-static OskHold app_hold_from_name(const char *loc) {
-    if (!loc || !loc[0]) return OSK_HOLD_COUNT;
-    if (strstr(loc, "Solitude") || strstr(loc, "Haafingar")) return OSK_HOLD_HAAFINGAR;
-    if (strstr(loc, "Windhelm") || strstr(loc, "Eastmarch")) return OSK_HOLD_EASTMARCH;
-    if (strstr(loc, "Markarth") || strstr(loc, "Reach")) return OSK_HOLD_REACH;
-    if (strstr(loc, "Riften") || strstr(loc, "Rift")) return OSK_HOLD_RIFT;
-    if (strstr(loc, "Winterhold")) return OSK_HOLD_WINTERHOLD;
-    if (strstr(loc, "Dawnstar") || strstr(loc, "Pale")) return OSK_HOLD_PALE;
-    if (strstr(loc, "Morthal") || strstr(loc, "Hjaalmarch")) return OSK_HOLD_HJAALMARCH;
-    if (strstr(loc, "Falkreath") || strstr(loc, "Helgen")) return OSK_HOLD_FALKREATH;
-    if (strstr(loc, "Whiterun") || strstr(loc, "Riverwood") || strstr(loc, "Rorikstead")) return OSK_HOLD_WHITERUN;
-    return OSK_HOLD_COUNT;
-}
+/* The hold the player is in, by the locations' own tree; between two places without one, the last. */
 static OskHold app_current_hold(void) {
+    static const struct { u32 loc; u8 hold; } k[] = {
+        {0x16772u, OSK_HOLD_WHITERUN}, {0x1676Fu, OSK_HOLD_FALKREATH}, {0x16770u, OSK_HOLD_HAAFINGAR}, {0x1676Au, OSK_HOLD_EASTMARCH},
+        {0x1676Cu, OSK_HOLD_RIFT}, {0x16769u, OSK_HOLD_REACH}, {0x1676Eu, OSK_HOLD_HJAALMARCH}, {0x1676Du, OSK_HOLD_PALE}, {0x1676Bu, OSK_HOLD_WINTERHOLD}};
+    static OskHold last = OSK_HOLD_WHITERUN;
     OskQuestSys *qs = osk_quest_app_sys();
-    if (qs) {
-        const void *lctn = osk_quest_tables(qs)->lctn;
-        u32 loc = osk_quest_player_location(qs);
-        for (int depth = 0; loc && lctn && depth < 8; depth++) {
-            const char *lnm = osk_quest_location_name(qs, loc);
-            const OskHold h = app_hold_from_name(lnm);
-            if (h < OSK_HOLD_COUNT) return h;
-            const OskRecLctn *l = (const OskRecLctn *)osk_rec_find(lctn, loc);
-            if (!l || l->parent == loc) break;
-            loc = l->parent;
-        }
-    }
-    const OskHold h = app_hold_from_name(CB.location);
-    return h < OSK_HOLD_COUNT ? h : OSK_HOLD_WHITERUN;
+    const u32 loc = qs ? osk_quest_player_location(qs) : 0u;
+    for (u32 i = 0; loc && i < OSK_ARRAY_COUNT(k); i++)
+        if (osk_quest_location_in(qs, loc, k[i].loc)) return last = (OskHold)k[i].hold;
+    return last;
 }
 
 static int app_stealth_los(void *u, const f32 from[3], const f32 to[3]);
@@ -4507,26 +4518,18 @@ static void app_law_bind(OskQuestSys *qs) {
 }
 
 static OskStatKillKind app_classify_kill(u32 ref, u32 npc_id, int is_dragon) {
+    static const struct { u32 keyword; u8 kind; } k[] = { /* ActorType* */
+        {0x13796u, OSK_STAT_KILL_UNDEAD}, {0xD205Eu, OSK_STAT_KILL_UNDEAD}, {0x13797u, OSK_STAT_KILL_DAEDRA}, {0x1397Au, OSK_STAT_KILL_AUTOMATON},
+        {0x13798u, OSK_STAT_KILL_ANIMAL}, {0x13795u, OSK_STAT_KILL_CREATURE}, {0x13794u, OSK_STAT_KILL_PERSON}};
+    OskQuestSys *qs = osk_quest_app_sys();
     if (is_dragon) return OSK_STAT_KILL_CREATURE;
-    char nm[64] = {0};
-    app_person_name(ref, npc_id, nm, sizeof nm);
-    if (strstr(nm, "Rabbit") || strstr(nm, "Bunny")) return OSK_STAT_KILL_BUNNY;
-    if (strstr(nm, "Draugr") || strstr(nm, "Skeleton") || strstr(nm, "Vampire") || strstr(nm, "Dragon Priest") || strstr(nm, "Ghost"))
-        return OSK_STAT_KILL_UNDEAD;
-    if (strstr(nm, "Dremora") || strstr(nm, "Atronach") || strstr(nm, "Daedra")) return OSK_STAT_KILL_DAEDRA;
-    if (strstr(nm, "Dwarven") || strstr(nm, "Centurion") || strstr(nm, "Sphere") || strstr(nm, "Spider Worker"))
-        return OSK_STAT_KILL_AUTOMATON;
-    if (strstr(nm, "Wolf") || strstr(nm, "Bear") || strstr(nm, "Skeever") || strstr(nm, "Mudcrab") || strstr(nm, "Sabre") ||
-        strstr(nm, "Deer") || strstr(nm, "Elk") || strstr(nm, "Fox") || strstr(nm, "Goat") || strstr(nm, "Horse") ||
-        strstr(nm, "Slaughterfish") || strstr(nm, "Horker") || strstr(nm, "Mammoth") || strstr(nm, "Chicken") || strstr(nm, "Cow"))
-        return OSK_STAT_KILL_ANIMAL;
-    if (strstr(nm, "Spider") || strstr(nm, "Troll") || strstr(nm, "Giant") || strstr(nm, "Falmer") || strstr(nm, "Chaurus") ||
-        strstr(nm, "Spriggan") || strstr(nm, "Hagraven") || strstr(nm, "Wisp") || strstr(nm, "Ice Wraith"))
-        return OSK_STAT_KILL_CREATURE;
     OskRecNpc n;
     const u32 looks = app_person_traits(ref);
     if (CB.npc.ok && osk_rec_lookup_row(&CB.npc, looks ? looks : npc_id, &n, sizeof n)) {
         OskCgRaceStats rs;
+        if (n.race == 0x6DC99u) return OSK_STAT_KILL_BUNNY; /* HareRace */
+        for (u32 i = 0; qs && ref && i < OSK_ARRAY_COUNT(k); i++)
+            if (osk_quest_ref_has_keyword(qs, ref, k[i].keyword)) return (OskStatKillKind)k[i].kind;
         if (osk_chargen_race_stats(n.race, &rs)) return OSK_STAT_KILL_PERSON;
         /* Non-playable humanoid NPC races (Elder, Vampire, Child races) are still people for crime & kill stats. */
         switch (n.race) {
@@ -4630,7 +4633,7 @@ static void cb_apply_skills(void) {
         pcs[pn].is_heavy = (u8)(have_a ? (a.armor_type == 1) : (have_it && it.armor_type == 1));
         pcs[pn].is_shield = (u8)((have_a ? a.biped_flags : (have_it ? it.biped : 0u)) & (1u << 9) ? 1 : 0);
         pcs[pn].is_gauntlet = (u8)((have_a ? a.biped_flags : (have_it ? it.biped : 0u)) & (1u << 3) ? 1 : 0);
-        pcs[pn].set_tag = cb_armor_set_tag(have_it ? &it : NULL, osk_item_base(es.worn[i]));
+        pcs[pn].set_tag = 0; /* (the matching sets are perk data, see below) */
         pn++;
     }
     /* es.worn[] excludes shields (inventory.c:477): include equipped shield in pcs[] so it scales into armor_rating! */
@@ -4643,7 +4646,7 @@ static void cb_apply_skills(void) {
         pcs[pn].is_heavy = (u8)(have_a ? (sa.armor_type == 1) : (have_it && sit.armor_type == 1));
         pcs[pn].is_shield = 1;
         pcs[pn].is_gauntlet = 0;
-        pcs[pn].set_tag = cb_armor_set_tag(have_it ? &sit : NULL, osk_item_base(es.shield));
+        pcs[pn].set_tag = 0;
         pn++;
     }
     OskArmorCalcIn aci;
@@ -4698,7 +4701,7 @@ static void cb_apply_skills(void) {
         }
     }
     /* Unarmed: RACE DATA + actor value UnarmedDamage (the Khajiit's claws, Fists of Steel by the gauntlets' metal, rings) */
-    if (is_unarmed) CB.pc.weapon.weapon_damage = fmaxf(0.f, items_unarmed_damage() + eb.av_mod[35] + app_magic_av_bonus_own(35));
+    if (is_unarmed) CB.pc.weapon.weapon_damage = fmaxf(0.f, (beast_on() ? OSK_BEAST_UNARMED : items_unarmed_damage()) + eb.av_mod[35] + app_magic_av_bonus_own(35));
     /* Bow/Bash/Fall/Movement/Stance/Dual-wield perks. */
     CB.pc.perk_eagle_eye = (u8)osk_app_has_perk(OSK_PERK_EAGLE_EYE);
     CB.pc.perk_steady_hand = (u8)(osk_app_has_perk(OSK_PERK_STEADY_HAND_2) ? 2 : osk_app_has_perk(OSK_PERK_STEADY_HAND_1) ? 1 : 0);
@@ -4829,6 +4832,51 @@ static void cb_attack_data(OskCombatant *c, u32 npc, u32 race) {
         osk_combat_attack_add(c->atk, w, ev, a.flags, a.chance, a.damage_mult, a.stagger, armed);
     }
     osk_combat_attack_end(c->atk, w);
+}
+/* It has its weapon, or only its fists. */
+static void cb_arm(OskCombatant *c, int armed) {
+    const int k = cb_cap(c->ref_id);
+    OskQuestActorStats st;
+    OskRecNpc n;
+    const u32 id = k >= 0 ? CB.caps[k].id : 0;
+    const int have = id && osk_quest_app_sys() && osk_quest_actor_stats(osk_quest_app_sys(), c->ref_id, id, &st);
+    if (!c->close) c->attack.weapon_damage = c->other_damage, c->reach = c->other_reach;
+    c->other_damage = c->attack.weapon_damage, c->other_reach = c->reach;
+    c->attack.unarmed = 1, c->ranged = 0, c->close = 0, c->ammo = 0, c->def.weapon_base_dmg = 0.f;
+    if (armed) cb_held(c, id, have ? st.skill : NULL);
+    cb_attack_data(c, have ? st.npc : id, osk_rec_lookup_row(&CB.npc, have ? st.npc : id, &n, sizeof n) ? n.race : 0u);
+}
+/* The weapon leaves its hand (TESV.exe 0x6c9d10): it lies there, one of its things still. */
+static u32 weapon_falls(u32 ref) {
+    f32 m[12];
+    OskRecWeap w;
+    const int k = cb_cap(ref);
+    const u32 form = osk_actors_weapon_in_hand(ref, m);
+    if (!form || k < 0 || !osk_rec_lookup_row(&CB.weap, osk_item_base(form), &w, sizeof w) || w.flags & 8u) return 0; /* (0x8: cannot be dropped) */
+    const f32 at[3] = {m[3], m[7], m[11]};
+    const u32 pile = osk_witems_fallen(ref, CB.caps[k].id, form, at);
+    if (pile) memcpy(s_fall_m[pile - 1u], m, sizeof m), s_fall_new[pile - 1u] = 1;
+    return pile ? form : 0;
+}
+static void app_disarm(u32 ref) {
+    OskCombatant *c = osk_combatant_get(ref);
+    if (!c || c->flags & OSK_CBT_F_DEAD) return;
+    const u32 form = weapon_falls(ref);
+    osk_actors_command(ref, OSK_ACTOR_CMD_STAGGER);
+    if (!form) return;
+    osk_actors_disarm(ref, CB.caps[cb_cap(ref)].feet, form, 0);
+    cb_arm(c, 0);
+    OSK_LOGI("combat: %08x is disarmed of %08x", (unsigned)ref, (unsigned)form);
+}
+static void app_disarm_player(void) {
+    const OskInventory *inv = osk_inv_player();
+    OskRecWeap w;
+    if (!CB.pc.weapon_drawn || !CB.weapon_form || !osk_rec_lookup_row(&CB.weap, osk_item_base(CB.weapon_form), &w, sizeof w) || w.flags & 8u) return;
+    for (u32 i = 0; i < inv->n; i++) {
+        if (inv->s[i].form != CB.weapon_form || !(inv->s[i].flags & OSK_INVF_EQUIPPED)) continue;
+        if (osk_witems_drop(i, 1) > 0) osk_ui_notice(ui_text("sPlayerDisarmedMessage", "You have been disarmed!"));
+        return;
+    }
 }
 static OskCombatant *cb_register(u32 ref, u32 npc_id) {
     OskCombatant *c = osk_combatant_get(ref);
@@ -4983,7 +5031,9 @@ static void cb_blow_kind(u32 striker, u32 struck, int blocked, u16 *set_out, u16
     if (CB.by_arrow) set = osk_strike_arrow_set();
     else if (striker == 0x14u) {
         const OskCsndWeapon *w = osk_strike_weapon(osk_item_base(CB.weapon_form));
-        if (w) set = w->set;
+        const OskCsndRace *r = beast_on() ? osk_strike_race(0x000CDD84u) : NULL;
+        if (r) set = r->set;
+        else if (w) set = w->set;
     } else if (osk_actors_heard(striker, &o)) {
         const OskCsndWeapon *w = o.armed && o.weapon ? osk_strike_weapon(o.weapon) : NULL;
         const OskCsndRace *r = osk_strike_race(o.race);
@@ -4998,7 +5048,7 @@ static void cb_blow_kind(u32 striker, u32 struck, int blocked, u16 *set_out, u16
             }
         }
         if (mat == OSK_CSND_NONE) {
-            const OskCsndRace *r = osk_strike_race(osk_app_player_look() && osk_app_player_look()->race ? osk_app_player_look()->race : CB_FORM_NORD_RACE);
+            const OskCsndRace *r = osk_strike_race(beast_on() ? 0x000CDD84u : osk_app_player_look() && osk_app_player_look()->race ? osk_app_player_look()->race : CB_FORM_NORD_RACE);
             if (r) mat = r->mat;
         }
     } else if (osk_actors_heard(struck, &o)) {
@@ -5185,7 +5235,7 @@ static void cb_voices(f32 dt, int quiet) {
     const f32 d = sqrtf(dx * dx + dy * dy);
     if (fights) {
         if (CB.clock >= c->chat_at) {
-            osk_dialogue_bark(ref, CB_SAYS('T', 'A', 'U', 'T'), 0);
+            osk_dialogue_bark(ref, c->flees ? CB_SAYS('F', 'L', 'E', 'E') : CB_SAYS('T', 'A', 'U', 'T'), 0);
             c->chat_at = CB.clock + 3.f + 7.f * cb_rand();
         }
         return;
@@ -5669,7 +5719,7 @@ static OskBlow cb_npc_perks(const OskCombatant *c, u32 target, const OskHit *h) 
 static void cb_npc_perk_spell(const OskBlow *b, const OskHit *h, const OskHitResult *r) {
     const u32 spell = r->dodged || r->reflected || r->killed ? 0u : h->kind == OSK_HIT_BASH ? osk_cperk_bash_spell(b->attacker, b->target_ref) : osk_cperk_hit_spell(b);
     s_blow_kind = 0;
-    if (spell) s_script_caster = b->attacker_ref, app_magic_script_cast(b->attacker_ref, spell, b->target_ref, script_spell_hit);
+    if (spell) s_script_caster = b->attacker_ref, app_magic_spell_reaches(b->attacker_ref, spell, b->target_ref, script_spell_hit);
 }
 static void cb_npc_strikes(OskCombatant *c, OskCombatant *t) {
     OskQuestSys *qs = osk_quest_app_sys();
@@ -5797,6 +5847,12 @@ static int cb_flees(const OskCombatant *c, u32 i) {
 static void cb_combat_event(void *user, u32 ref, u32 ev, u32 form, const f32 pos[3]) {
     (void)user;
     if ((ev == OSK_ACTOR_CEV_CAST || ev == OSK_ACTOR_CEV_HEAL || ev == OSK_ACTOR_CEV_STAFF) && form) app_magic_npc_cast(ref, ev, form, pos);
+    else if (ev == OSK_ACTOR_CEV_WEAPON_FALLS) (void)weapon_falls(ref);
+    else if (ev == OSK_ACTOR_CEV_PICKUP_WEAPON) { /* it has it back */
+        OskCombatant *c = osk_combatant_get(ref);
+        osk_witems_fallen_gone(ref);
+        if (c) cb_arm(c, 1);
+    }
 }
 static void cb_npc_strikes_player(OskCombatant *c, const f32 from[3]);
 static void cb_npc_hit_player(void *user, u32 ref) {
@@ -6018,7 +6074,7 @@ static void cb_dragon(void *user, u32 ref, u32 ev, const f32 pos[3], const f32 d
         if (qs && osk_quest_in_faction(qs, ref, 0x7A0DFu)) { OSK_LOGI("combat: dragon %08x gives no soul", (unsigned)ref); return; }
         if (app_skills()) app_skills()->dragon_souls++;
         OSK_LOGI("combat: dragon %08x soul absorbed (%u unspent)", (unsigned)ref, (unsigned)osk_app_dragon_souls());
-        osk_hud_message(&CB.hud, "Dragon soul absorbed");
+        osk_app_message("Dragon Soul Absorbed");
         /* MQKillDragonScript.DeathSequence ends with "if !MQ104.GetStageDone(90) && MQ104.IsRunning(): SetStage(90)";
          * the dragon's DragonActorScript (base NPC_ VMAD) is not bound to the placed ref here, so the absorb step that
          * Dragon Rising waits for is applied on the engine's soul event (idempotent if the script ran). */
@@ -6124,9 +6180,10 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     } else if (CB.by_arrow) {
         const f32 bonus = app_player_av_bonus(OSK_AV_BOW_STAGGER_BONUS);
         h.stagger = fmaxf(h.stagger, osk_combat_stagger(0.f, 0.f, mass, 0, bonus, &CB.gmst)); /* (h: a bolt's own) */
-    } else /* only power attacks move anybody (ATKD: 1.0, with bare hands 0.5) */
+    } else if (s_beast_blow) h.stagger = osk_combat_stagger(1.f, s_beast_blow->stagger, mass, 0, 0.f, &CB.gmst);
+    else /* only power attacks move anybody (ATKD: 1.0, with bare hands 0.5) */
         h.stagger = osk_combat_stagger(h.unarmed ? 1.f : offhand ? CB.offhand_stagger : CB.weapon_stagger, !power || (CB.pc.fists && CB.pc.dual_power) ? 0.f : h.unarmed ? 0.5f : 1.f, mass, 0, 0.f, &CB.gmst);
-    s_blow_kind = !power || CB.by_arrow ? 0u : h.kind == OSK_HIT_BASH ? KW_BASH_POWER : app_attack_kind(osk_pcombat_power_mode(&CB.pc));
+    s_blow_kind = !power || CB.by_arrow ? 0u : s_beast_blow ? s_beast_blow->type : h.kind == OSK_HIT_BASH ? KW_BASH_POWER : app_attack_kind(osk_pcombat_power_mode(&CB.pc));
     osk_cperk_prepare_hit(&blow, &h, &d, &CB.gmst);
     d.armor_rating = osk_cperk_armor_rating(blow.target, 0, d.armor_rating); /* (Custom Fit: nobody says which piece) */
     if (!osk_combat_brawl_with(&s_brawl, c->ref_id) && !osk_killcam_active(&s_killcam) &&
@@ -6167,7 +6224,7 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     }
     if (r.crit_spell && !r.dodged) { /* the spell of a weapon's critical hit */
         s_script_caster = 0x14u;
-        app_magic_script_cast(0x14u, r.crit_spell, c->ref_id, script_spell_hit);
+        app_magic_spell_reaches(0x14u, r.crit_spell, c->ref_id, script_spell_hit);
         if (c->flags & OSK_CBT_F_DEAD) return 1; /* it died of that, and all was told */
     }
     { /* Paralyzing Strike, Bullseye, Warmaster, Deadly Bash's spell... */
@@ -6175,13 +6232,11 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
         s_blow_kind = 0;
         if (pspell) {
             s_script_caster = 0x14u;
-            app_magic_script_cast(0x14u, pspell, c->ref_id, script_spell_hit);
+            app_magic_spell_reaches(0x14u, pspell, c->ref_id, script_spell_hit);
             if (c->flags & OSK_CBT_F_DEAD) return 1;
         }
     }
-    if (r.disarmed) {
-        osk_actors_command(c->ref_id, OSK_ACTOR_CMD_STAGGER);
-    }
+    if (r.disarmed) app_disarm(c->ref_id);
     if (!r.dodged && !r.reflected && h.bleed_dps > 0.f && r.damage > 0.f)
         osk_combatant_apply_bleed(c, h.bleed_dps, 6.f);
     /* Weapon enchantment & active poison trigger ONLY when hit actually connected (not dodged or reflected),
@@ -6208,8 +6263,7 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
             if (sr.absorb_stamina > 0.f) CB.pc.av.cur[2] = fminf(CB.pc.av.base[2], CB.pc.av.cur[2] + sr.absorb_stamina);
             if (sr.soul_trap_s > 0.f) app_magic_mark_soul_trap(c->ref_id, sr.soul_trap_s);
             if (sr.paralyze_s > 0.f) {
-                c->paralyze_t = fmaxf(c->paralyze_t, sr.paralyze_s);
-                osk_actors_command(c->ref_id, OSK_ACTOR_CMD_STAGGER);
+                cb_paralyze(c, sr.paralyze_s);
             }
             if (sr.fear_level > 0.f || sr.turn_undead_level > 0.f) {
                 OskQuestActorStats st;
@@ -6255,7 +6309,8 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     if (sneak_attack) {
         app_skills_action(CB.by_arrow ? OSK_SKA_SNEAK_ATTACK_RANGED : OSK_SKA_SNEAK_ATTACK, 0.f);
         char m[64];
-        snprintf(m, sizeof m, "Sneak attack for %.1fx damage!", (double)osk_stealth_sneak_attack_mult_perks(blow.attacker, blow.weapon, c->ref_id, blow.anim_type, CB.by_arrow));
+        snprintf(m, sizeof m, "%s%.1f%s", ui_say("Sneak attack for "),
+                 (double)osk_stealth_sneak_attack_mult_perks(blow.attacker, blow.weapon, c->ref_id, blow.anim_type, CB.by_arrow), ui_say("X damage!"));
         osk_hud_message(&CB.hud, m);
         OSK_LOGI("combat: sneak attack on %08x", (unsigned)c->ref_id);
     }
@@ -6599,7 +6654,7 @@ static void cb_arrows_frame(OskAppFrame *F, f32 dt) {
     pc->has_ammo = CB.ammo_form && osk_inv_count(inv, CB.ammo_form) > 0;
     if (pc->no_ammo) {
         pc->no_ammo = 0;
-        osk_hud_message(&CB.hud, pc->crossbow ? "No bolts equipped." : "No arrows equipped."); /* sNoBolts, sNoArrows */
+        osk_app_message(pc->crossbow ? "No bolts equipped." : "No arrows equipped."); /* sNoBolts, sNoArrows */
     }
     if (pc->shot) {
         pc->shot = 0;
@@ -6652,6 +6707,7 @@ static void cb_arrows_frame(OskAppFrame *F, f32 dt) {
 static void cb_player_spell_hit(const OskMagicHitEvent *e) {
     if (e->first) quest_hit(0x14u, e->caster, e->spell, 0, 0);
     if (e->hostile) CB.pc.combat_t = 0.f;
+    if (e->first && e->archetype == OSK_MGEF_ARCH_STAGGER && !osk_body_act_down(CB.pc.action)) osk_pcombat_stagger(&CB.pc);
     if (e->damage > 0.f && e->first) {
         const f32 k = osk_camera_hit_strength(e->damage / fmaxf(1.f, CB.pc.av.base[0]), 0, e->archetype == OSK_MGEF_ARCH_STAGGER, 0);
         osk_camera_shake_add(&A.camera, k, 0.2f + 0.35f * k);
@@ -6696,7 +6752,6 @@ static void cb_magic_hit(u32 ref, u32 npc_id, const OskMagicHitEvent *e) {
     }
     if (e->hostile && !cb_forgives(c)) cb_angers(c), c->last_hit_t = 0.f;
     if (e->first) CB.npc_hits++, quest_hit(ref, 0x14u, e->spell, 0, 0);
-    if (e->push[0] != 0.f || e->push[1] != 0.f) quest_knocked(ref, OSK_QKNOCK_EXPLODE, 0.f);
     if (e->killed) {
         c->flags |= OSK_CBT_F_DEAD;
         osk_actors_command(ref, OSK_ACTOR_CMD_DIE);
@@ -6947,11 +7002,11 @@ static const OskInput *combat_filter_input(const OskInput *in, OskInput *tmp) {
         tmp->buttons = tmp->pressed = 0;
         tmp->lx = tmp->ly = 0.f;
     } else if (CB.autoplay && A.frame.dt > 0.f) { /* not while paused (U1: dt 0) */
-        cb_autoplay(tmp, A.frame.dt);
+        cb_autoplay(tmp, s_clock.player);
     } else if (s_bot && A.frame.dt > 0.f && bot_foe()) {
-        cb_autoplay(tmp, A.frame.dt);
+        cb_autoplay(tmp, s_clock.player);
     } else if (s_bot && A.frame.dt > 0.f && s_bot_break.t > 0.f) {
-        bot_break(tmp, A.frame.dt);
+        bot_break(tmp, s_clock.player);
     }
     const f32 mq_hold = mq_shout_hold();
     if (mq_hold > 0.f && !osk_dialogue_active() && A.settings.btn_shout) { /* main-quest run: a shout held */
@@ -6962,7 +7017,7 @@ static const OskInput *combat_filter_input(const OskInput *in, OskInput *tmp) {
         tmp->buttons |= A.settings.btn_shout;
         if (mq_hold > 1.75f) tmp->pressed |= A.settings.btn_shout;
     }
-    if (!osk_dialogue_active()) app_magic_filter_input(tmp, &A.settings, A.frame.dt, CB.pc.weapon_drawn, CB.autoplay || s_bot); /* M1 */
+    if (!osk_dialogue_active()) app_magic_filter_input(tmp, &A.settings, s_clock.player, CB.pc.weapon_drawn, CB.autoplay || s_bot); /* M1 */
     if (A.player.swimming && !CB.pc.dead) { /* nothing is in the hands of one who swims: what is drawn goes away, and nothing is drawn */
         const u32 fight = A.settings.btn_ready | A.settings.btn_attack | A.settings.btn_block;
         tmp->pressed &= ~fight, tmp->buttons &= ~fight;
@@ -6976,6 +7031,7 @@ static const OskInput *combat_filter_input(const OskInput *in, OskInput *tmp) {
         tmp->pressed &= ~no, tmp->buttons &= ~no;
         if (!CB.pc.ranged) tmp->buttons &= ~A.settings.btn_attack; /* (held or not: there is one blow, no power attack) */
     }
+    beast_input(tmp, A.frame.dt);
     osk_pcombat_filter_input(&CB.pc, &A.settings, tmp);
     CB.in = *tmp; /* combat_frame sees the same (autoplay / masked) input */
     CB.have_in = 1;
@@ -6997,7 +7053,7 @@ static struct {
 static void qn_push(const char *name, const char *status, const char *const *objs, u32 n) {
     OSK_LOGI("hud: quest update \"%s%s%s\" + %u objective(s)%s%s", status ? status : "", status ? ": " : "", name ? name : "",
              (unsigned)n, n ? ": " : "", n ? objs[0] : "");
-    osk_hud_quest_update(&CB.hud, name, status, objs, n);
+    osk_hud_quest_update(&CB.hud, name, ui_say(status), objs, n);
     /* the sounds the original plays with them (ShowNotification aSoundID / ShowObjectives "UIObjectiveNew") */
     const char *snd = !status ? "UIObjectiveNew" : !strcmp(status, "Completed") ? "UIQuestComplete" : "UIQuestNew";
     const OskSoundDesc *d = osk_audio_find_desc_by_name(snd);
@@ -7085,8 +7141,9 @@ static void cb_console_modes(void) {
     if (s_god_mode) memcpy(CB.pc.av.cur, CB.pc.av.base, sizeof CB.pc.av.cur);
     else if (CB.pc.av.cur[0] < 1.f) CB.pc.av.cur[0] = 1.f;
 }
-static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
+static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: the world's */
     if (!CB.ok) return;
+    const f32 pdt = s_clock.player;
     OSK_ZONE_BEGIN("combat");
     CB.frame++;
     cb_console_modes();
@@ -7102,7 +7159,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     mount_fight();
     /* (the player's last landing and breath are not taken again while the player does not move) */
     CB.pc.first_person = A.camera.mode == OSK_CAMERA_FIRST;
-    osk_pcombat_update(&CB.pc, frozen || free_cam ? NULL : in, &A.settings, frozen || free_cam ? NULL : &A.player, frozen ? 0.f : dt, &CB.gmst);
+    osk_pcombat_update(&CB.pc, frozen || free_cam ? NULL : in, &A.settings, frozen || free_cam ? NULL : &A.player, frozen ? 0.f : pdt, &CB.gmst);
     osk_pcombat_sync_player(&CB.pc, &A.player);
     A.player.holds = CB.weapon_anim >= 1 && CB.weapon_anim <= 4 ? OSK_MOVE_1H : CB.weapon_anim == 8 || app_magic_held(1) ? OSK_MOVE_MAGIC : 0;
     A.player.move_mult = osk_combat_speed_mult(100.f + CB.speed_mod + app_magic_av_bonus(0, 30)); /* (what he drank; frost) */
@@ -7170,7 +7227,8 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         }
         app_magic_set_frame_mods(CB.pc.in_combat, CB.shout_rec, 0.f, 0.f); /* (the shrines' and the vampires' share: perks) */
         memset(&mf, 0, sizeof mf);
-        mf.dt = frozen ? 0.f : dt;
+        mf.dt = frozen ? 0.f : pdt;
+        mf.world = pdt > 0.f ? dt / pdt : 1.f;
         mf.controllable = !frozen && !free_cam && !osk_dialogue_active() && osk_mount_can_cast_magic(&s_mount);
         mf.ready = CB.pc.weapon_drawn;
         mf.dead = CB.pc.dead;
@@ -7212,14 +7270,16 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     bf.actor_fade_out = 1.0f - A.camera.actor_fade;
     sit_body(&bf);
     mount_body(&bf);
+    beast_combat(F, frozen ? 0.f : pdt);
+    beast_body(&bf);
     {
         static f32 seen = 1.f;
-        const f32 to = app_magic_has_status(0, OSK_MGEF_ARCH_INVISIBILITY) ? 0.f : 1.f, step = dt / UNSEEN_FADE_S;
+        const f32 to = app_magic_has_status(0, OSK_MGEF_ARCH_INVISIBILITY) ? 0.f : 1.f, step = pdt / UNSEEN_FADE_S;
         seen = fabsf(to - seen) <= step ? to : seen + (to > seen ? step : -step);
-        osk_body_set_unseen(seen <= 0.f);
+        osk_body_set_unseen(seen <= 0.f || beast_shown());
         osk_body_set_actor_fade(A.camera.actor_fade * s_looks.player * seen);
     }
-    osk_body_update(&bf, dt);
+    osk_body_update(&bf, pdt);
     if (osk_body_swim_sound()) cb_named_sound(osk_body_swim_sound(), A.player.pos);
     static u8 swam;
     static f32 fell;
@@ -7366,7 +7426,8 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
             quest_on_kill(c->ref_id, 0x14u);
         }
         if (c->mood_t > 0.f && !frozen && (c->mood_t -= dt) <= 0.f) cb_mood(c->ref_id, OSK_MOOD_FEAR, 0);
-        if (alive && osk_combatant_paralyzed(c)) {
+        if (alive && osk_combatant_paralyzed(c)) osk_actors_paralyze(c->ref_id, c->paralyze_t); /* (down again after loading) */
+        if (alive && (osk_combatant_paralyzed(c) || osk_actors_is_getting_up(c->ref_id))) {
             if (c->target) { osk_actors_set_combat_target(c->ref_id, NULL, 0.f); c->target = 0; }
             if (c->flags & OSK_CBT_F_IN_COMBAT) engaged_count++;
             continue;
@@ -7529,7 +7590,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     }
     if (DR.target && F->transition == OSK_APP_TRANSITION_NONE) door_prompt(CB.prompt, sizeof CB.prompt);
     else if (activation_off()) CB.prompt[0] = 0;
-    else if (!items_prompt()[0] && talk_prompt(CB.prompt, sizeof CB.prompt)) {}
+    else if (!orders_on() && !items_prompt()[0] && talk_prompt(CB.prompt, sizeof CB.prompt)) {}
     else snprintf(CB.prompt, sizeof CB.prompt, "%s", items_prompt()); /* I1: take / open / search, or a pickup notice */
     OskCombatant *en = enemy_bar_target();
     {
@@ -7538,7 +7599,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     }
     OskHudInput hi;
     memset(&hi, 0, sizeof hi);
-    hi.dt = dt;
+    hi.dt = s_clock.real;
     hi.view_yaw = A.camera.yaw;
     for (int k = 0; k < 3; k++) hi.av[k] = osk_av_fraction(&CB.pc.av, k);
     /* T-HUD2: the original shows the crosshair in both camera modes (the rect HUD keeps first person only) */
@@ -7547,6 +7608,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         for (int k = 0; k < 3; k++)
             if (hi.av[k] < 0.25f) osk_ui_help_first((OskUiHelp)(OSK_HELP_LOW_HEALTH + k));
     hi.in_combat = CB.pc.in_combat;
+    hi.back = orders_on() ? ui_text("sBack", "Back") : NULL;
     hi.hidden = free_cam || watch_free() || DR.phase == OSK_APP_TRANSITION_LOADING || app_magic_menu_open();
     hi.dead = CB.pc.dead;
     hi.prompt = CB.prompt[0] ? CB.prompt : NULL;
@@ -7560,11 +7622,12 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     hi.marker_count = nm;
     /* the eye opens quickly and closes slowly */
     if (!A.player.sneaking) CB.detection = 0.f;
-    else if (CB.eye > CB.detection) CB.detection = fminf(CB.eye, CB.detection + 1.5f * dt);
-    else CB.detection = fmaxf(CB.eye, CB.detection - 0.5f * dt);
+    else if (CB.eye > CB.detection) CB.detection = fminf(CB.eye, CB.detection + 1.5f * s_clock.real);
+    else CB.detection = fmaxf(CB.eye, CB.detection - 0.5f * s_clock.real);
     hi.sneaking = A.player.sneaking && !free_cam;
     hi.detection = CB.detection;
     hi.sneak_label = CB.eye_says = osk_stealth_label(CB.detection, A.player.sneaking ? CB.eye_says : NULL);
+    hi.sneak_label = ui_say(hi.sneak_label);
     { /* T-HUD2 providers (baked HUD only; the rect HUD ignores them) */
         AppMagicHudState ms;
         app_magic_hud_state(&ms);
@@ -7574,17 +7637,14 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         hi.shout_flash = ms.shout_flash;
         hi.flash_stamina = CB.stamina_flash;
         CB.stamina_flash = 0;
-        /* Real weapon enchantment charge & poison badge on HUD + underwater breath bar. */
         f32 w_cur = 0.f, w_max = 0.f;
-        u32 p_charges = 0;
         hi.charge_shown[1] = CB.pc.weapon_drawn && CB.weapon_form && osk_inv_weapon_charge(CB.weapon_form, &w_cur, &w_max, NULL);
         hi.charge[1] = hi.charge_shown[1] && w_max > 0.f ? w_cur / w_max : 1.f;
         if (hi.charge_shown[1] && w_max > 0.f && w_cur <= 0.f) osk_ui_help_first(OSK_HELP_RECHARGE);
-        hi.poisoned[1] = (u8)(CB.weapon_form && osk_inv_weapon_poison_for(CB.weapon_form, NULL, &p_charges, NULL, 0) > 0 && p_charges > 0);
-        const f32 bmax = A.settings.breath_max > 0.f ? A.settings.breath_max : 20.f;
-        hi.breath = A.player.breath / bmax;
-        hi.breath_shown = (u8)(A.player.underwater && !A.player.waterbreathing);
-        hi.prompt_steal = (u8)(CB.prompt[0] && (!strncmp(CB.prompt, "Steal", 5) || !strncmp(CB.prompt, "Pickpocket", 10)));
+        {
+            const char *a = ui_say("Steal"), *b = ui_say("Pickpocket");
+            hi.prompt_steal = (u8)(CB.prompt[0] && (!strncmp(CB.prompt, a, strlen(a)) || !strncmp(CB.prompt, b, strlen(b))));
+        }
         if (CB.pc.ranged && CB.pc.weapon_drawn && CB.ammo_form) {
             hi.ammo_shown = 1;
             hi.ammo_name = CB.ammo_name;
@@ -7605,10 +7665,10 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         hi.prompt = hi.objective = hi.location = hi.enemy_name = NULL;
     }
     if (CB.no_hud) hi.hidden = 1;
-    if (CB.hud_demo) hud_demo_apply(&hi, dt);
+    if (CB.hud_demo) hud_demo_apply(&hi, s_clock.real);
     u64 hud_t0 = osk_time_us();
     osk_hud_build(&CB.hud, &hi, &CB.list);
-    if (CB.no_hud && osk_hud_art()) osk_hud_messages(&CB.hud, dt, &CB.list);
+    if (CB.no_hud && osk_hud_art()) osk_hud_messages(&CB.hud, s_clock.real, &CB.list);
     if (CB.hud_fade > 0.001f)
         for (u32 i = 0; i < CB.list.quad_count; i++) {
             u32 c = CB.list.quads[i].rgba;
@@ -7821,7 +7881,7 @@ int osk_app_take_perk(u32 perk) {
 void osk_app_magic_menu(void) { app_magic_menu_toggle(); } /* M1 */
 int osk_app_magic_menu_open(void) { return app_magic_menu_open(); }
 
-void osk_app_message(const char *text) { osk_hud_message(&CB.hud, text); }
+void osk_app_message(const char *text) { osk_hud_message(&CB.hud, ui_say(text)); } /* (in the data's language) */
 const char *osk_app_place(void) { return CB.location; }
 int osk_app_player_dead(void) { return CB.ok && CB.pc.dead; }
 int osk_app_death_over(void) { return CB.ok && CB.pc.dead && CB.pc.reload_requested; }
@@ -8064,6 +8124,7 @@ static void q3_actor_ref_state(void *user, u32 ref, OskActorRefState *out) {
         out->cell = m->cell;
         return;
     }
+    if (beast_ref_state(ref, out)) return;
     const OskQuestSys *qs = osk_quest_app_sys();
     if (!qs) return;
     out->enable = (s8)osk_quest_ref_enable_state(qs, ref);
@@ -8823,35 +8884,15 @@ static void q3_set_motion_type(void *user, u32 ref, s32 mode) {
 }
 static void q3_push_actor_away(void *user, u32 src, u32 actor, f32 force) {
     (void)user;
-    if (!actor || fabsf(force) < 1e-4f || (src && actor == src)) return;
-    f32 sp[3] = {0}, ap[3] = {0};
-    int have_s = 0, have_a = 0;
-    if (src == 0x14u) { memcpy(sp, A.player.pos, 12); have_s = 1; }
-    else if (src) {
-        have_s = osk_actors_position(src, sp, NULL);
-        if (!have_s && osk_quest_app_sys()) have_s = osk_quest_ref_position(osk_quest_app_sys(), src, sp, NULL, NULL);
-    }
-    if (actor == 0x14u) { memcpy(ap, A.player.pos, 12); have_a = 1; }
-    else have_a = osk_actors_position(actor, ap, NULL);
-    f32 dx = 0.f, dy = 1.f;
-    if (have_s && have_a) {
-        dx = ap[0] - sp[0], dy = ap[1] - sp[1];
-        const f32 l = sqrtf(dx * dx + dy * dy);
-        if (l > 1e-3f) dx /= l, dy /= l;
-        else dx = 0.f, dy = 1.f;
-    }
-    const f32 mag = fminf(1200.f, fabsf(force) * 80.f) * (force < 0.f ? -1.f : 1.f);
-    const f32 dur = fminf(1.5f, fmaxf(0.25f, fabsf(force) * 0.08f));
-    const f32 vel[2] = {dx * mag, dy * mag};
-    if (actor == 0x14u) {
-        A.player.vel[0] += vel[0];
-        A.player.vel[1] += vel[1];
-        if (fabsf(force) >= 5.f) A.player.vel[2] += 180.f;
-    } else {
-        osk_actors_knockback(actor, vel, dur);
-        quest_knocked(actor, OSK_QKNOCK_EXPLODE, dur);
-        if (fabsf(force) >= 2.f) osk_actors_command(actor, OSK_ACTOR_CMD_STAGGER);
-    }
+    if (!actor || (src && actor == src)) return;
+    f32 from[3];
+    int there = 0;
+    if (src == 0x14u) memcpy(from, A.player.pos, 12), there = 1;
+    else if (src) there = osk_actors_position(src, from, NULL) || (osk_quest_app_sys() && osk_quest_ref_position(osk_quest_app_sys(), src, from, NULL, NULL));
+    if (force == 0.f || !there) {
+        if (actor == 0x14u) osk_pcombat_stagger(&CB.pc);
+        else osk_actors_command(actor, OSK_ACTOR_CMD_STAGGER);
+    } else cb_throw(actor, from, force);
 }
 static void qg_sound(void *user, u32 form, u32 ref) { (void)q3_sound_play(user, form, ref); }
 /* Sound.PlayAndWait: the script waits until the voice ends (30 s at most; at once when nothing could play) */
@@ -9698,7 +9739,13 @@ static void qg_directives(f32 dt) {
                  (unsigned)st.tracked, QG.ai_driven, (unsigned)QG.controls, (double)A.player.pos[0], (double)A.player.pos[1],
                  (double)A.player.pos[2], (unsigned)here_world, (unsigned)here_cell);
     }
+    { /* somebody the player gives orders to */
+        OskActorDirective ad;
+        const u32 ref = orders_directive(&ad);
+        if (ref) osk_actors_set_directive(ref, &ad), now[nnow++] = ref;
+    }
     for (u32 i = 0; i < n; i++) {
+        if (nnow && d[i].ref == now[0] && now[0]) continue;
         int here = d[i].cell ? d[i].cell == here_cell : (!here_cell && d[i].world == here_world);
         if (d[i].ref == 0x14u) {
             if (qg_trace && (A.frame_index % 150u) == 0)
@@ -9883,6 +9930,11 @@ static void qg_directives(f32 dt) {
             if (!dup) now[nnow++] = horse;
         }
     }
+    { /* the werewolf the player is */
+        OskActorDirective ad;
+        const u32 wolf = beast_directive(&ad);
+        if (wolf && nnow < QG_DIRECTED) osk_actors_set_directive(wolf, &ad), now[nnow++] = wolf;
+    }
     seated_frame(qs, dt, now, &nnow);
     if ((A.frame_index % 30u) == 0 || s_summon.dirty) { /* quest-moved actors & player summon here may spawn */
         s_summon.dirty = 0;
@@ -9893,6 +9945,7 @@ static void qg_directives(f32 dt) {
             app_add_dynamic(m->ref, m->npc);
             vis[nv++] = m->ref;
         }
+        if (beast_directive(&(OskActorDirective){0})) vis[nv++] = beast_directive(&(OskActorDirective){0});
         u32 made[32], nm = osk_quest_dynamic_actors_near(qs, A.player.pos, here_world, here_cell, 8000.f, made, OSK_ARRAY_COUNT(made));
         for (u32 i = 0; i < nm; i++) app_add_dynamic(made[i], osk_quest_dynamic_base(qs, made[i]));
         for (u32 i = 0; i < nm + n + nr && nv < 64; i++) {
@@ -9937,8 +9990,9 @@ void osk_app_new_game(int intro) {
     osk_mount_init(&s_mount);
     sit_forget();
     osk_sit_init(&s_sit);
-    grab_forget();
+    grab_forget(), orders_forget();
     summon_reset();
+    beast_forget();
     s_world_sys_inited = 1;
     for (u32 i = 0; i < QG.ndirected; i++) osk_actors_set_directive(QG.directed[i], NULL);
     memset(&QG, 0, sizeof QG);
@@ -9992,12 +10046,18 @@ static int may_talk(u32 ref, u32 npc_id) {
         !osk_rec_lookup_row(&CB.race, n.race, &r, sizeof r)) return 1;
     return (r.flags & 0x00200000u) != 0;
 }
+/* In a fight, lying frozen or knocked over in the middle of one too. */
+static int talk_fights(u32 ref, const OskActorState *as) {
+    const OskCombatant *c = osk_combatant_get(ref);
+    return as->combat || osk_actors_is_getting_up(ref) || (c && c->flags & OSK_CBT_F_IN_COMBAT);
+}
 /* Whom the player could talk to: somebody near the middle of the view, not behind a wall or a shut door. */
 static u32 talk_pick(const f32 eye[3], const f32 fwd[3], OskActorPick *out) {
     OskActorPick pk;
     const u32 ref = osk_actors_pick(eye, fwd, 200.f, OSK_ACTOR_PICK_CONE, &pk);
     OskActorState as;
     if (out) *out = pk;
+    if (ref && beast_barred(ref)) return 0;
     if (!ref || !osk_actors_get(ref, &as)) return ref;
     if (as.dragon && (as.dragon != 255 || as.combat || ref == 0x00032db7u)) return 0; /* a dragon in a fight, Alduin at Helgen */
     if (!as.dead && !as.dragon && !may_talk(ref, as.npc_id) && !is_mountable_horse(ref, as.npc_id)) return 0;
@@ -10895,19 +10955,19 @@ static int script_ini(const char *s, u32 kind, u32 b, const f32 *f) { /* "name:S
     else n = snprintf(text, sizeof text, "[%.*s]\n%s=%d\n", sec, colon + 1, name, (int)b);
     return n > 0 && n < (int)sizeof text && osk_settings_parse_ini_buffer(&A.settings, NULL, text, (size_t)n) > 0;
 }
+/* KnockAreaEffect (TESV.exe 0x68aec0): whoever is near staggers, the player too; nobody is moved. */
 static int script_knock_area(const f32 c[3], f32 magnitude, f32 radius, u32 except) {
     OskActorState as[64];
     const u32 n = osk_actors_list(as, 64);
-    const f32 v = fminf(1200.f, magnitude * 40.f);
-    if (radius <= 0.f) return 0;
-    for (u32 i = 0; i < n; i++) {
-        const f32 dx = as[i].pos[0] - c[0], dy = as[i].pos[1] - c[1], d = sqrtf(dx * dx + dy * dy);
-        if (as[i].ref_id == except || as[i].dead || d > radius || fabsf(as[i].pos[2] - c[2]) > radius) continue;
-        const f32 k = v * (1.f - 0.5f * d / radius) / fmaxf(d, 1.f), vel[2] = {dx * k, dy * k};
-        osk_actors_knockback(as[i].ref_id, vel, 0.5f);
-        quest_knocked(as[i].ref_id, OSK_QKNOCK_EXPLODE, 0.5f);
-        osk_actors_command(as[i].ref_id, OSK_ACTOR_CMD_STAGGER);
+    if (radius <= 0.f || magnitude <= 0.f) return 0;
+    for (u32 i = 0; i <= n; i++) {
+        const f32 *at = i < n ? as[i].pos : A.player.pos, d[3] = {at[0] - c[0], at[1] - c[1], at[2] - c[2]};
+        const u32 who = i < n ? as[i].ref_id : 0x14u;
+        if (who == except || (i < n && as[i].dead) || d[0] * d[0] + d[1] * d[1] + d[2] * d[2] >= radius * radius) continue;
+        if (who != 0x14u) osk_actors_command(who, OSK_ACTOR_CMD_STAGGER);
+        else if (!CB.pc.dead && !s_mount.active && !osk_body_act_down(CB.pc.action)) osk_pcombat_stagger(&CB.pc);
     }
+    const f32 v = fminf(1200.f, magnitude * 40.f);
     app_phys_blast(c, radius, NULL, v, v * 0.25f);
     return 1;
 }
@@ -10957,6 +11017,7 @@ static int script_explode(u32 expl, const f32 pos[3], u32 by) {
     }
     const f32 from[3] = {pos[0], pos[1], pos[2] + 16.f};
     u32 hit[32], n = 0;
+    f32 share[32]; /* of it: 1 in the middle, none at the edge (TESV.exe 0x599760) */
     for (u32 i = 0; i <= CB.cap_n && n < OSK_ARRAY_COUNT(hit); i++) { /* (first who, then the blows: those change the list) */
         const int me = i == CB.cap_n;
         const u32 who = me ? 0x14u : CB.cap_ref[i];
@@ -10970,16 +11031,31 @@ static int script_explode(u32 expl, const f32 pos[3], u32 by) {
         OskRayHit h;
         const f32 way = l - 30.f, dir[3] = {d[0] / fmaxf(l, 1.f), d[1] / fmaxf(l, 1.f), d[2] / fmaxf(l, 1.f)};
         if (way > 1.f && A.col && osk_collision_raycast(A.col, from, dir, way, &h) && hit_ref(&h, NULL) != by) continue;
-        hit[n++] = who;
+        const f32 at_feet[3] = {feet[0] - pos[0], feet[1] - pos[1], feet[2] - pos[2]};
+        const f32 far2 = fminf(l * l, at_feet[0] * at_feet[0] + at_feet[1] * at_feet[1] + at_feet[2] * at_feet[2]);
+        share[n] = fmaxf(0.f, 1.f - far2 / fmaxf(e.radius * e.radius, 1.f));
+        if (share[n] > 0.f) hit[n++] = who;
     }
     for (u32 i = 0; i < n; i++) {
         if (hit[i] == 0x14u && e.damage > 0.f) {
             OskHit ah;
             memset(&ah, 0, sizeof ah);
-            ah.kind = OSK_HIT_ARROW, ah.weapon_damage = e.damage, ah.npc_attacker = 1;
+            ah.kind = OSK_HIT_ARROW, ah.weapon_damage = e.damage * share[i], ah.npc_attacker = 1;
             osk_pcombat_take_hit(&CB.pc, &ah, pos, &A.player, &CB.gmst);
-        } else if (e.damage > 0.f) live_av_set(hit[i], OSK_AV_IDX_HEALTH, OSK_QAV_MOD, -e.damage);
+        } else if (e.damage > 0.f) live_av_set(hit[i], OSK_AV_IDX_HEALTH, OSK_QAV_MOD, -e.damage * share[i]);
         if (e.enchantment) s_script_caster = by, app_magic_enchant_strike(by, e.enchantment, hit[i], script_spell_hit);
+        /* who falls (0x7928d0): with some nobody, with some everybody or everybody but the player; the blow by its damage */
+        const u32 knocks = e.flags >> 2 & 3u;
+        int falls = knocks == 1u || (knocks == 3u && hit[i] != 0x14u);
+        if (knocks == 2u && e.damage > 0.f) {
+            f32 cur = CB.pc.av.cur[0], most = CB.pc.av.base[0];
+            if (hit[i] != 0x14u) {
+                const OskCombatant *c = osk_combatant_get(hit[i]);
+                cur = c ? c->av.cur[0] : 0.f, most = c ? c->av.base[0] : 0.f;
+            }
+            falls = cur > 0.f && 100.f * e.damage * share[i] > 75.f * most; /* (fKnockdownBaseHealthThreshold) */
+        }
+        if (falls && share[i] > 0.15f) cb_throw(hit[i], pos, fminf(1200.f, e.force * 20.f) * share[i] / 69.99125f); /* (fExplosionForceKnockdownMinimum) */
     }
     if (e.force > 0.f) app_phys_blast(pos, e.radius, NULL, fminf(1200.f, e.force * 20.f), fminf(300.f, e.force * 5.f));
     if (e.placed_object) hazard_made(0, e.placed_object, pos);
@@ -10995,7 +11071,8 @@ static int script_do_world(int what, u32 ref, u32 a, u32 b, const f32 *f, u32 nf
         if (app_prop_fall(ref)) return 1;
         const f32 l = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]), k = l > 1e-4f ? fminf(1500.f, fabsf(f[3]) * 8.f) / l : 0.f;
         const f32 v[3] = {f[0] * k, f[1] * k, f[2] * k};
-        return osk_actors_position(ref, at, NULL) ? osk_actors_knockback(ref, v, 0.5f) : app_phys_hit(at, v, 64.f);
+        if (osk_actors_position(ref, at, NULL)) return osk_actors_is_dead(ref) && osk_actors_knockback(ref, v, 0.5f); /* (the living stand on their feet) */
+        return app_phys_hit(at, v, 64.f);
     }
     case OSK_QDO_DETECTION: /* ObjectReference.CreateDetectionEvent(whose, how loud): the player's only, as nobody hides from anybody else */
         if (a != 0x14u || !script_ref_place(ref, at, &world, &cell) || !space_is_here(world, cell)) return 0;
@@ -11074,19 +11151,11 @@ static int qcb_action(void *user, int what, u32 ref, u32 a, u32 b, const f32 *f,
         if (sk && (s32)a > 0) { sk->perk_points += a; sk->rev++; return 1; }
         return 0;
     }
-    case OSK_QDO_WEREWOLF:
-    case OSK_QDO_BEAST_FORM:
+    case OSK_QDO_WEREWOLF: /* Game.SendWereWolfTransformation: whoever sees it */
         world_sys_ensure();
-        if (what == OSK_QDO_WEREWOLF || a) {
-            osk_blessings_beast_form_start(&s_bless);
-            app_chargen_set_creature_form(OSK_CG_FORM_WEREWOLF);
-        } else {
-            osk_blessings_beast_form_end(&s_bless);
-            app_chargen_set_creature_form(s_bless.vampire_stage ? OSK_CG_FORM_VAMPIRE : OSK_CG_FORM_NORMAL);
-        }
-        app_magic_sync_afflictions(&s_bless);
-        if (CB.ok) cb_apply_skills();
+        app_crime_report_witnessed(app_current_hold(), OSK_CRIME_WEREWOLF_TRANSFORM, 0, 0u);
         return 1;
+    case OSK_QDO_BEAST_FORM: return 1; /* (asked for where it matters: osk_quest_beast_form) */
     case OSK_QDO_ALPHA: /* Actor.SetAlpha(f[0], a = fade) */
         if (pc) s_looks.player = nf ? f[0] : 1.f;
         else osk_actors_set_alpha(ref, nf ? f[0] : 1.f, a ? 1.f : 0.f);
@@ -11331,7 +11400,7 @@ static void qcb_service(void *user, int service, u32 actor, s32 amount) {
     } else if (service == OSK_QSVC_MASTER_TRADER) {
         osk_merchant_set_master_trader(1);
     } else if (service == OSK_QSVC_FAVOR && actor) {
-        osk_actors_follower_set_doing_favor(actor, amount != 0);
+        orders_service(actor, amount != 0);
     }
 }
 
@@ -11502,7 +11571,7 @@ static void quest_step(f32 dt, const OskInput *in) {
             best = 0;
         }
         /* Sneaking + activating a living non-hostile NPC opens live Pickpocket container mode. */
-        if (best && A.player.sneaking && osk_actors_get(best, &as) && !as.dead && !as.combat) {
+        if (best && A.player.sneaking && osk_actors_get(best, &as) && !as.dead && !talk_fights(best, &as)) {
             int tskill = 15;
             OskRecNpc nr;
             OskQuestActorStats st;
@@ -11522,6 +11591,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         OskQuestAiDirective qd;
         if (best && osk_quest_ai_directive(osk_quest_app_sys(), best, &qd) && qd.walking && osk_quest_actor_in_scene(osk_quest_app_sys(), best))
             best = 0; /* on its way somewhere in a scene: it does not stop for a chat */
+        if (best && osk_actors_get(best, &as) && !as.dead && osk_actors_is_getting_up(best)) best = 0; /* on the ground */
         if (best && osk_dialogue_begin(best)) OSK_LOGI("app: talking to %08x", (unsigned)best);
         di.confirm = 0;
     }
@@ -11592,17 +11662,17 @@ static int talk_prompt(char *out, u32 cap) {
     OskActorPick pk;
     OskActorState as;
     const u32 ref = talk_pick(eye, fwd, &pk);
-    if (!ref || !osk_actors_get(ref, &as) || as.dead || (as.combat && !is_mountable_horse(ref, as.npc_id))) return 0;
+    if (!ref || !osk_actors_get(ref, &as) || as.dead || (talk_fights(ref, &as) && !is_mountable_horse(ref, as.npc_id))) return 0;
     OskQuestSys *qs = osk_quest_app_sys();
     const char *name = qs ? osk_quest_ref_name(qs, ref) : "";
     if (is_mountable_horse(ref, as.npc_id)) {
-        snprintf(out, cap, mount_is_stealing(ref) ? "~! Steal\n%s" : "~ Ride\n%s", name[0] ? name : "Horse");
+        snprintf(out, cap, mount_is_stealing(ref) ? "~! %s\n%s" : "~ %s\n%s", ui_say(mount_is_stealing(ref) ? "Steal" : "Ride"), name[0] ? name : "Horse");
         (void)osk_actors_ride_load(ref), (void)osk_body_ride_load(CB.pc.weapon_drawn);
         return 1;
     }
     if (!name[0]) return 0;
-    if (A.player.sneaking) snprintf(out, cap, "~! Pickpocket\n%s", name);
-    else snprintf(out, cap, "~ Talk\n%s", name);
+    if (A.player.sneaking) snprintf(out, cap, "~! %s\n%s", ui_say("Pickpocket"), name);
+    else snprintf(out, cap, "~ %s\n%s", ui_say("Talk"), name);
     return 1;
 }
 
@@ -11666,7 +11736,9 @@ static void items_sanitize(char *s) { /* debug font: no ',' / '\'' glyphs (as en
 }
 
 static void items_notice(const char *what, s32 n, const char *verb) {
-    if (!strcmp(verb, "Added") && !strcmp(what, "Gold")) osk_stat_add("Gold Found", n > 0 ? n : 1);
+    OskItemInfo gold;
+    if (!strcmp(verb, "Added") && osk_items_get(OSK_FORM_GOLD, &gold) && !strcmp(what, gold.name)) osk_stat_add("Gold Found", n > 0 ? n : 1);
+    verb = ui_say(verb);
     if (osk_hud_art() && CB.ok) { /* T-HUD2: the original shows "<item> added" in the top-left message list */
         char m[96];
         if (n > 1) snprintf(m, sizeof m, "%s (%d) %s", what, (int)n, verb);
@@ -12343,6 +12415,7 @@ static void items_target(const OskFrameView *v) {
         IT.target.dist = ap.dist;
         memcpy(IT.target.pos, ap.pos, sizeof IT.target.pos);
     }
+    if (IT.target.type != OSK_WTARGET_NONE && beast_barred(IT.target.ref)) memset(&IT.target, 0, sizeof IT.target);
 }
 
 static void items_target_name(const OskWorldItemTarget *t, char *out, u32 cap) {
@@ -12357,7 +12430,7 @@ static void items_target_name(const OskWorldItemTarget *t, char *out, u32 cap) {
         osk_items_get(t->base, &it);
         snprintf(out, cap, "%s", it.name);
     }
-    if (!out[0]) snprintf(out, cap, t->type == OSK_WTARGET_CONTAINER ? "Container" : t->type == OSK_WTARGET_USE ? "Bed" : "Item");
+    if (!out[0]) snprintf(out, cap, t->type == OSK_WTARGET_CONTAINER ? "Container" : t->type == OSK_WTARGET_USE ? "Bed" : ui_say("Item"));
     items_sanitize(out);
 }
 
@@ -12410,6 +12483,7 @@ void osk_app_take_book(u32 ref) {
 static void items_activate(void) {
     const OskWorldItemTarget *t = &IT.target;
     if (IT.lid_t > 0.f) return; /* (a lid is on its way up) */
+    if (t->type == OSK_WTARGET_CORPSE && beast_feed(t->ref)) return;
     char name[48];
     items_target_name(t, name, sizeof name);
     IT.activations++;
@@ -12545,7 +12619,7 @@ void osk_app_item_acquired(u32 form, s32 count, u32 container_ref, int stolen) {
 const OskAppItemInfo *osk_app_item_info(void) { return &IT.info; }
 
 static int items_emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, const f32 *w) {
-    if (out->count >= out->capacity) return 0;
+    if (out->count >= out->capacity || sub->scabbard) return 0; /* (it stays with who had it) */
     OskDrawItem *it = &out->items[out->count++];
     memset(it->tint, 0, sizeof it->tint);
     memset(it->actor_tint, 0, sizeof it->actor_tint);
@@ -12589,7 +12663,19 @@ static void items_draws(OskAppFrame *F, u32 world, u32 cell) {
         const u32 ser = osk_witems_drop_serial(i);
         if (d && key && ser != IT.drop_serial[i]) {
             const OskPhysBody *def = osk_phys_def(key);
-            if (def) {
+            if (d->from) {
+                if (def && s_fall_new[i]) {
+                    if (IT.drop_body[i]) osk_phys_remove(IT.drop_body[i]);
+                    IT.drop_body[i] = osk_phys_add(def, s_fall_m[i], (1ull << 40) | i, 1);
+                    const f32 v[3] = {0.f, 0.f, 20.f};
+                    if (IT.drop_body[i]) osk_phys_push(IT.drop_body[i], d->pos, v);
+                } else if (s_fall_new[i]) { /* (no rigid body in its model: it is laid down under the hand) */
+                    const f32 o[3] = {d->pos[0], d->pos[1], d->pos[2] + 8.f}, dn[3] = {0.f, 0.f, -1.f};
+                    OskRayHit h;
+                    if (osk_collision_raycast(A.col, o, dn, 600.f, &h)) osk_witems_set_dropped_pos(i, h.point);
+                }
+                s_fall_new[i] = 0;
+            } else if (def) {
                 const f32 h = A.player.heading, c = cosf(h), sn = sinf(h);
                 const f32 m0[12] = {c, sn, 0, d->pos[0], -sn, c, 0, d->pos[1], 0, 0, 1, d->pos[2] + 70.f};
                 if (IT.drop_body[i]) osk_phys_remove(IT.drop_body[i]);
@@ -12612,6 +12698,10 @@ static void items_draws(OskAppFrame *F, u32 world, u32 cell) {
                     }
                 }
             }
+        }
+        if (d && d->from && d->world == world && d->cell == cell) {
+            const f32 at[3] = {IT.drop_has_m[i] ? IT.drop_m[i][3] : d->pos[0], IT.drop_has_m[i] ? IT.drop_m[i][7] : d->pos[1], IT.drop_has_m[i] ? IT.drop_m[i][11] : d->pos[2]};
+            if (osk_actors_weapon_lies(d->from, at) && osk_combatant_get(d->from)) cb_arm(osk_combatant_get(d->from), 0);
         }
         if (!IT.drop_res[i] || !F->draws.items) continue;
         const OskResSubmeshInfo *subs = NULL;
@@ -12720,7 +12810,7 @@ static void use_frame(const OskFrameView *v) {
     s_use_ray.at = hit, s_use_ray.set = 1;
     if (s_use_ray.hit) r.hit_ref = hit_ref(&hit, NULL), r.hit_dist = fmaxf(hit.distance, 0.01f);
     OskQuestUse u;
-    if (!osk_quest_use_pick(qs, &r, &u)) return;
+    if (!osk_quest_use_pick(qs, &r, &u) || beast_barred(u.ref)) return;
     if (IT.target.type != OSK_WTARGET_NONE) { /* a pot beside the lever the ray is on does not take it */
         if (r.hit_ref != u.ref || IT.target.dist <= u.dist) return;
         memset(&IT.target, 0, sizeof IT.target);
@@ -12758,6 +12848,8 @@ static void use_frame(const OskFrameView *v) {
 #include "app/app_grab.inc.h"
 #include "app/app_sit.inc.h"
 #include "app/app_mount.inc.h"
+#include "app/app_orders.inc.h"
+#include "app/app_beast.inc.h"
 static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (!IT.ok) return in;
     u64 t0 = osk_time_us();
@@ -12794,34 +12886,37 @@ static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (!app_paused()) items_autoloot(&IT.in, dt);
     if (s_bot_press) s_bot_press = 0, IT.in.pressed |= OSK_BTN_CROSS;
     u64 tp = osk_time_us();
-    items_target(&F->view);
+    const int orders = orders_frame(&F->view, &IT.in, dt);
+    if (!orders) items_target(&F->view);
     u32 pick_us = (u32)(osk_time_us() - tp);
     const OskWorldItemTarget *t = &IT.target;
     if (s_mount.active || (SU.state && (!sit_seat_kind(SU.kind) || SU.state != SU_LOOP))) memset(&IT.target, 0, sizeof IT.target), memset(&s_use, 0, sizeof s_use); /* both hands busy */
-    else use_frame(&F->view);
-    sit_aim(&F->view);
+    else if (!orders) use_frame(&F->view);
+    if (!orders) sit_aim(&F->view);
     s_use_ray.set = 0;
     osk_quest_aimed_at(osk_quest_app_sys(), DR.target ? DR.target->ref_form_id : s_use.ref ? s_use.ref : IT.target.ref ? IT.target.ref : s_seat.ref);
-    grab_frame(&F->view, &IT.in, dt);
-    if (t->type != OSK_WTARGET_NONE) {
+    if (!orders && !orders_press(&F->view, &IT.in, dt)) grab_frame(&F->view, &IT.in, dt);
+    if (orders) {} /* (its prompt is there) */
+    else if (t->type != OSK_WTARGET_NONE) {
         char name[48];
         items_target_name(t, name, sizeof name);
         char lock[24] = "";
         const u32 lv = t->type == OSK_WTARGET_CONTAINER ? ref_lock(t->ref) : 0;
-        const char *verb = lv ? "Unlock" : t->type == OSK_WTARGET_CONTAINER ? (t->owned ? "Steal from" : "Search") : t->type == OSK_WTARGET_CORPSE ? "Search"
-                           : t->type == OSK_WTARGET_USE ? (t->kind == OSK_WUSE_BED ? "Sleep" : "Use") : readable(t) ? "Read" : t->owned ? "Steal" : "Take";
+        const char *verb = ui_say(lv ? "Unlock" : t->type == OSK_WTARGET_CONTAINER ? (t->owned ? "Steal from" : "Search") : t->type == OSK_WTARGET_CORPSE ? "Search"
+                           : t->type == OSK_WTARGET_USE ? (t->kind == OSK_WUSE_BED ? "Sleep" : "Use") : readable(t) ? "Read" : t->owned ? "Steal" : "Take");
         OskRecHarvest h;
-        char pick[24] = "Harvest";
+        char pick[24];
+        snprintf(pick, sizeof pick, "%s", ui_say("Harvest"));
         const int plant = use_harvest(t);
         if (plant) {
-            if (t->owned) snprintf(pick, sizeof pick, "Steal");
+            if (t->owned) snprintf(pick, sizeof pick, "%s", ui_say("Steal"));
             else if (ui_row("UHRV", t->base, &h, sizeof h) && h.verb) ui_stru(h.verb, pick, sizeof pick);
             verb = pick;
         }
         const char *crime = t->owned && !readable(t) && (plant || t->type != OSK_WTARGET_USE) ? "!" : "";
         if (lv) lock_line(lv, lock, sizeof lock);
-        else if (t->type == OSK_WTARGET_USE && !plant) snprintf(lock, sizeof lock, "%s", t->owned ? " (Owned)" : "");
-        else if (osk_loot_emptied(t->ref)) snprintf(lock, sizeof lock, " (Empty)");
+        else if (t->type == OSK_WTARGET_USE && !plant) snprintf(lock, sizeof lock, t->owned ? " (%s)" : "", ui_say("Owned"));
+        else if (osk_loot_emptied(t->ref)) snprintf(lock, sizeof lock, " (%s)", ui_say("Empty"));
         if (t->count > 1) snprintf(IT.prompt, sizeof IT.prompt, "~%s %s\n%.40s (%d)", crime, verb, name, (int)t->count);
         else snprintf(IT.prompt, sizeof IT.prompt, "~%s %s\n%.47s%s", crime, verb, name, lock);
     } else if (IT.notice_t > 0.f) {
@@ -12833,6 +12928,11 @@ static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         if (!app_paused()) sit_press();
     } else {
         IT.prompt[0] = 0;
+    }
+    if (t->type == OSK_WTARGET_CORPSE && beast_on()) {
+        char name[48];
+        items_target_name(t, name, sizeof name);
+        snprintf(IT.prompt, sizeof IT.prompt, "~ Feed\n%.47s", name);
     }
     u64 ta = osk_time_us();
     u32 act_us = 0;
@@ -13401,6 +13501,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     rc.max_upgrades_idle = 16;
     if ((r = osk_res_init(&rc)) != OSK_OK) { OSK_LOGE("app: residency init failed (%d)", (int)r); return r; }
     osk_res_set_actor_lod_pak(actor_lod_pak);
+    osk_res_set_scabbards(osk_scabbard_mask);
     { /* T-LODSNOW: ux0:data/opensk/lod_snow.txt (host env OSK_LOD_SNOW wins): 0 = off, 1 = the distant rocks' own normals
        * only, 2 = and their snow (per vertex), 3 = snow per pixel. No file = 3 when lodsnow.osk is mounted */
         char v[32];
@@ -15852,6 +15953,21 @@ static void player_held_log(const OskInput *in, int frozen, f32 dt) {
              QG.ai_driven, QG.on_block, osk_dialogue_active(), CB.pc.dead, QG.walk, A.player.grounded, A.player.wedged, A.player.blk_valid, A.player.sneaking,
              A.player.overencumbered, (double)A.player.dash_t, A.snap_pending, hits);
 }
+/* Three clocks. The world's runs slow in Slow Time and while a perk's bow is zoomed; it gets there by a tenth of itself a frame
+ * (TESV.exe 0xa4b1b0: bChangeTimeMultSlowly, at 60 frames a second here). In his own Slow Time the player moves at 0.6 of the real
+ * time, whatever the world does (fVATSPlayerMagicTimeSlowdownMult and its perk entry), with the zoomed bow as slowly as the world.
+ * The view, the fades and the HUD keep the real time. Everything ran on the world's: the player crawled along with the others, and
+ * a shout of eight seconds lasted eighty. */
+static f32 clocks_frame(f32 real) {
+    s_clock.real = s_clock.player = real;
+    if (real <= 0.f || !CB.ok) return real; /* (paused) */
+    const f32 slow = app_magic_time_scale(), to = slow < 1.f ? fmaxf(slow, 0.05f) : osk_f32_in(CB.pc.time_scale > 0.f ? CB.pc.time_scale : 1.f, 0.05f, 1.f); /* (the bow's zoom adds nothing to Slow Time: 0x782b30) */
+    const f32 k = powf(0.9f, real * 60.f);
+    s_clock.world = s_clock.world > to ? fmaxf(to, s_clock.world * k) : fminf(to, s_clock.world / k);
+    CB.pc.world_time = slow < 1.f ? app_magic_player_time_scale() : s_clock.world;
+    s_clock.player = real * CB.pc.world_time;
+    return real * s_clock.world;
+}
 static int s_undrawn; /* nobody sees this frame (the Vita's ffwd.txt): what only serves its picture is left out */
 void osk_app_undrawn(int on) { s_undrawn = on; }
 const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
@@ -15878,7 +15994,8 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     if (dt > 0.f && CB.ok) {
         world_sys_ensure();
         const OskPlayerSkills *bsk = app_skills();
-        osk_blessings_set_player(&s_bless, bsk ? bsk->level : 1u, CB.pc.in_combat, 0);
+        osk_blessings_set_player(&s_bless, bsk ? bsk->level : 1u, CB.pc.in_combat, osk_quest_app_sys() != NULL); /* (the scripts end the werewolf's form) */
+        beast_tick(dt);
         osk_blessings_update_real_time(&s_bless, dt);
         const f32 env_ts = A.env_ok && A.env.timescale > 0.f ? A.env.timescale : 20.f;
         osk_blessings_advance_game_hours(&s_bless, dt * env_ts / 3600.f);
@@ -15888,11 +16005,10 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
             app_magic_sync_afflictions(&s_bless);
             cb_apply_skills();
         }
-        const f32 slow = app_magic_time_scale(), ts = slow < 1.f ? slow : CB.pc.time_scale > 0.f ? CB.pc.time_scale : 1.f; /* (the bow's zoom adds nothing to Slow Time: 0x782b30) */
-        CB.pc.world_time = ts;
-        if (ts > 0.05f && ts < 0.999f) dt *= ts;
     }
-    if (s_time_mult != 1.f) dt = fminf(dt * s_time_mult, 0.1f); /* sgtm (no longer steps than a slow frame's) */
+    if (dt > 0.f && s_time_mult != 1.f) dt = fminf(dt * s_time_mult, 0.1f); /* sgtm (no longer steps than a slow frame's) */
+    dt = clocks_frame(dt);
+    const f32 pdt = s_clock.player, rdt = s_clock.real; /* dt is the world's */
     qg_help_tick(dt, in);
     qg_sound_wait_tick(dt);
     summon_tick(dt);
@@ -15933,17 +16049,17 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     }
 
     OSK_ZONE_BEGIN("game");
-    int frozen = door_update(in, dt);
-    qg_fade_tick(dt);
+    int frozen = door_update(in, rdt);
+    qg_fade_tick(rdt);
     CB.no_hud = QG.cart_hud || s_menus_hidden;
     {
         f32 sway[3]; /* concussion */
         app_magic_camera_shake(sway);
-        osk_camera_shake_update(&A.camera, dt, sway);
+        osk_camera_shake_update(&A.camera, pdt, sway);
     }
     sit_camera_back();
-    osk_camera_look(&A.camera, frozen ? NULL : in, dt);
-    bot_frame(dt);
+    osk_camera_look(&A.camera, frozen ? NULL : in, rdt);
+    bot_frame(pdt);
     if (A.camera.mode != OSK_CAMERA_FREE) {
         if (!DR.interior) col_update(A.player.pos, 0);
         scol_update(A.player.pos);
@@ -15959,15 +16075,15 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
             CB.pc.in_combat) /* (it turned the view off the body, and the test player, whose hands are no pad, struck beside every foe) */
             osk_camera_vanity_reset(&A.camera, 1);
         else
-            osk_camera_vanity_tick(&A.camera, in, dt);
+            osk_camera_vanity_tick(&A.camera, in, rdt);
         A.player.lock_heading = A.camera.vanity_active;
         OskInput pin;
         if (!frozen && !ride_player(dt)) { /* T-INTROVIS: seated in a quest vehicle: placed, no physics */
             f32 seat[3];
-            if (sit_frame(in, dt)) {
+            if (sit_frame(in, pdt)) {
             } else if (s_sit.active) { /* in a chair whose cell is not there yet: there, until he moves or gets up */
                 const int up = in && (in->pressed & (OSK_BTN_CROSS | OSK_BTN_TRIANGLE)) != 0;
-                osk_sit_update(&s_sit, 0.f, 0.f, in ? sqrtf(in->lx * in->lx + in->ly * in->ly) : 0.f, up, dt, seat);
+                osk_sit_update(&s_sit, 0.f, 0.f, in ? sqrtf(in->lx * in->lx + in->ly * in->ly) : 0.f, up, pdt, seat);
                 osk_player_place(&A.player, seat, s_sit.active ? s_sit.seat_yaw : A.player.heading);
             } else if (s_mount.active) {
                 mount_frame(in, dt);
@@ -15984,22 +16100,23 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
                 static OskBlocker blk[32]; /* issue #4 */
                 osk_player_set_blockers(&A.player, blk, QG.walk ? 0u : player_blockers(blk, 32));
                 A.player.health_max = CB.pc.av.base[0];
-                if (s_no_clip) player_no_clip(mv, dt);
-                else player_step(mv, dt), player_fell_out(dt);
+                if (s_no_clip) player_no_clip(mv, pdt);
+                else player_step(mv, pdt), player_fell_out(pdt);
                 osk_player_set_blockers(&A.player, NULL, 0);
                 A.player.view_yaw = A.camera.yaw;
                 if (in && (fabsf(in->rx) > 0.15f || fabsf(in->ry) > 0.15f)) QG.look_t = 2.f;
             }
         }
         QG.walk = 0;
+        if (!frozen) beast_step(pdt);
         {
             f32 vs[3];
             A.camera.sitting = (u8)(s_mount.active || s_sit.active || (osk_quest_app_sys() && osk_quest_player_vehicle(osk_quest_app_sys(), vs)));
         }
-        player_held_log(in, frozen, dt);
+        player_held_log(in, frozen, pdt);
         if (s_mount.active && A.camera.mode == OSK_CAMERA_THIRD) mount_camera(dt);
-        else osk_camera_update(&A.camera, &A.player, A.col, dt);
-        sit_camera(dt);
+        else osk_camera_update(&A.camera, &A.player, A.col, pdt);
+        sit_camera(pdt);
     } else if (s_rm_cam) {
         /* T-CHARGEN: no input reaches the player, but it keeps falling to the ground and idling (a never-grounded
          * player poses in the fall clip, arms out); the race menu sets the camera itself */
@@ -16014,7 +16131,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         memset(&none, 0, sizeof none);
         A.player.view_yaw = A.player.heading;
         A.player.health_max = CB.pc.av.base[0];
-        if (!frozen) osk_player_update(&A.player, &none, dt, A.col);
+        if (!frozen) osk_player_update(&A.player, &none, pdt, A.col);
     } else {
         scol_update(A.camera.pos);
         if (A.snap_pending && !DR.interior) { /* a teleport under the free camera (capture tours): the player lands too */
@@ -16024,7 +16141,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
                 A.snap_pending = 0;
             }
         }
-        osk_camera_free_move(&A.camera, in, dt);
+        osk_camera_free_move(&A.camera, in, rdt);
     }
     {
         f32 rot[9], off[3];
@@ -16032,13 +16149,17 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         osk_camera_set_head(&A.camera, head ? rot : NULL, off);
     }
     osk_camera_frame_view(&A.camera, &F->view);
-    watch_view(&F->view, dt);
+    watch_view(&F->view, rdt);
     door_loading_check();
-    if (DR.phase == OSK_APP_TRANSITION_NONE) door_find_target(&F->view);
+    if (DR.phase == OSK_APP_TRANSITION_NONE) {
+        door_find_target(&F->view);
+        const u32 door = DR.swing ? SW.d[DR.swing - 1u].form : DR.target ? DR.target->ref_form_id : 0u;
+        if (door && beast_barred(door)) DR.target = NULL, DR.target_ref = DR.target_dest = DR.swing = 0;
+    }
     else DR.target = NULL, DR.target_ref = DR.target_dest = DR.swing = 0;
-    autoscript_frame(dt);
+    autoscript_frame(rdt);
     { /* imagespace modifiers (scripts' ImageSpaceModifier): into the env grade / sun / sky, and the screen overlay */
-        const u32 live = osk_imod_update(app_paused() ? 0.f : dt, &s_imod, F->overlay);
+        const u32 live = osk_imod_update(app_paused() ? 0.f : rdt, &s_imod, F->overlay);
 #ifndef __vita__
         /* no overlay pass off the Vita (tools render the view only): the fade colour goes into the grade */
         memcpy(s_imod.fade, F->overlay, sizeof s_imod.fade);
@@ -16071,11 +16192,11 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
             s_exp_probe[1] = shown;
             s_exp_probe[2] = (f32)F->view.light_set_count;
             if (scene >= 0.f) {
-                osk_env_measured(&A.env, &A.env_state, scene, dt);
+                osk_env_measured(&A.env, &A.env_state, scene, rdt);
             } else {
                 const f32 fx = -F->view.view[8], fy = -F->view.view[9], fz = -F->view.view[10];
                 const f32 sun_dot = fx * A.env_state.light_dir[0] + fy * A.env_state.light_dir[1] + fz * A.env_state.light_dir[2];
-                osk_env_adapt_view(&A.env, &A.env_state, A.camera.pitch, sun_dot, F->view.light_set_count, dt);
+                osk_env_adapt_view(&A.env, &A.env_state, A.camera.pitch, sun_dot, F->view.light_set_count, rdt);
             }
             if ((A.frame_index % 900u) == 0)
                 OSK_LOGI("env: auto-exposure luma %.2f adapt %.2f exp x%.2f pivot %.2f", (double)shown,
@@ -16164,8 +16285,8 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     OSK_ZONE_BEGIN("world");
     f32 vel[3] = {0, 0, 0};
     const f32 *load_at = watch_free() ? A.camera.pos : F->view.cam_pos; /* the world stays loaded round the player */
-    if (A.have_last_cam && dt > 0.f)
-        for (int i = 0; i < 3; i++) vel[i] = (load_at[i] - A.last_cam[i]) / dt;
+    if (A.have_last_cam && pdt > 0.f)
+        for (int i = 0; i < 3; i++) vel[i] = (load_at[i] - A.last_cam[i]) / pdt;
     memcpy(A.last_cam, load_at, sizeof A.last_cam);
     A.have_last_cam = 1;
     osk_world_set_frame_dt(dt);
@@ -16220,7 +16341,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     if (!s_grass_hidden && !s_undrawn) osk_grass_frame(&F->view, &F->draws, osk_world_mode() == 1 ? osk_world_current_form() : 0);
     OSK_ZONE_END();
     actors_frame(F, s_ai_disabled ? 0.f : dt); /* F3: living NPCs (update + skinned draws) */
-    in = items_frame(F, in, dt); /* I1: equipment/effects, item + container + corpse activation (consumes CROSS) */
+    in = items_frame(F, in, pdt); /* I1: equipment/effects, item + container + corpse activation (consumes CROSS) */
     combat_frame(F, in, dt); /* G1: player body + combat + HUD */
 
     OSK_ZONE_BEGIN("particles"); /* T-PARTICLES: after actors & combat so spell hand art and breath track this frame's bones */
@@ -16292,7 +16413,7 @@ const char *osk_app_hud_text(void) {
     osk_prof_get_stats(&fs);
     const OskResStats *r = w->res;
     char door_hud[64];
-    if (DR.phase == OSK_APP_TRANSITION_LOADING) snprintf(door_hud, sizeof door_hud, "LOADING...");
+    if (DR.phase == OSK_APP_TRANSITION_LOADING) snprintf(door_hud, sizeof door_hud, "%s", ui_say("Loading..."));
     else if (DR.target_ref) snprintf(door_hud, sizeof door_hud, "X: open door -> %08x", (unsigned)DR.target_dest);
     else door_hud[0] = 0;
     snprintf(A.hud, sizeof A.hud,
@@ -16956,8 +17077,9 @@ OskResult osk_app_load_state(const void *data, u32 size) {
         osk_mount_init(&s_mount);
         sit_forget();
         osk_sit_init(&s_sit);
-        grab_forget();
+        grab_forget(), orders_forget();
         summon_reset();
+        beast_forget();
         s_world_sys_inited = 1;
         const void *bp = osk_save_find(&img, OSK_SAVE_CHUNK_BLESS, &n, NULL);
         if (bp) osk_blessings_save_apply(&s_bless, bp, n);
@@ -17197,7 +17319,11 @@ static int con_actor_value(void *u, u32 ref, int op, const char *name, f32 val, 
         if (out) *out = i < 3 ? av->rate[k] : i < 6 ? 100.f + av->rate_mult_add[k] : av->combat_health_regen_mult;
         return 1;
     }
-    return 0;
+    /* anything else (somebody's Morality, Aggression, Lockpicking): the module's own store, as for a script */
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (!qs || osk_av_index(name) < 0) return 0;
+    if (op) osk_quest_actor_value_set(qs, pc ? 0x14u : ref, name, op == 1 || op == 3 ? OSK_QAV_SET : OSK_QAV_MOD, op == 4 ? -val : val);
+    return !out || osk_quest_actor_value(qs, pc ? 0x14u : ref, osk_av_index(name), 0, out);
 }
 static const OskRecQust *con_quest(const char *id, u32 *form) { /* by editor id or form id */
     OskQuestSys *qs = osk_quest_app_sys();
@@ -17266,7 +17392,13 @@ static int con_move_to(void *u, u32 mover, u32 dest) {
     (void)u;
     f32 p[3];
     u32 world = 0, cell = 0;
-    return con_is_player(mover) && script_ref_place(dest, p, &world, &cell) && con_go(p, A.player.heading, world, cell);
+    if (con_is_player(mover)) return script_ref_place(dest, p, &world, &cell) && con_go(p, A.player.heading, world, cell);
+    if (con_is_player(dest)) memcpy(p, A.player.pos, sizeof p), world = DR.interior ? 0 : DR.cur_world, cell = DR.interior ? DR.interior_cell : 0;
+    else if (!script_ref_place(dest, p, &world, &cell)) return 0;
+    if (!osk_quest_app_sys() || !mover) return 0;
+    p[0] += 80.f * sinf(A.camera.yaw), p[1] += 80.f * cosf(A.camera.yaw);
+    osk_quest_ref_place(osk_quest_app_sys(), mover, p, A.camera.yaw + 3.14159265f, world, cell);
+    return 1;
 }
 /* A cell's name without its spaces, in small letters. */
 static void con_plain(const char *s, char *out, u32 cap) {
@@ -17491,6 +17623,11 @@ static int con_command(void *u, const char *cmd, u32 ref, int argc, const char *
         if (!qs || con_is_player(ref)) return 0;
         osk_actors_set_directive(ref, NULL);
         osk_quest_ai_evaluate(qs, ref);
+        return 1;
+    }
+    if (!strcmp(cmd, "setplayerteammate")) {
+        if (!qs || con_is_player(ref) || !argc) return 0;
+        osk_quest_set_teammate(qs, ref, atoi(argv[0]) != 0, 1);
         return 1;
     }
     if (!strcmp(cmd, "sexchange")) {

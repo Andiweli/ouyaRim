@@ -39,6 +39,9 @@ The buttons can be changed in Journal > System > Controls. Texts and help name t
 | L / R | Into the left / right hand; also pages and tabs |
 | SQUARE / TRIANGLE | As the bottom bar says (drop, favorite, ...) |
 
+- **Followers:** tap CROSS to talk, hold it to tell them what to do: point at the ground, a thing, a door, a seat or a person and
+  press CROSS. CIRCLE ends it.
+- **Weapons without charge:** in the inventory SELECT shows the filled soul gems that can recharge the weapon.
 - **Lockpicking:** left stick turns the pick; hold the right stick, R or CROSS to turn the lock; CIRCLE gives up.
 - **Books:** left / right or L / R turn the pages, CROSS takes a book that lies in the world, CIRCLE closes it.
 - **Workbenches:** CROSS selects, SQUARE makes it, TRIANGLE clears the choice.

@@ -127,7 +127,8 @@ static void desired_velocity(OskPlayer *p, const OskInput *in, f32 out[2]) {
         const f32 lo = s->encum_weight_min, hi = s->encum_weight_max, e = p->weapon_drawn ? s->encum_effect : s->encum_effect_no_weapon;
         if (hi > lo) mult *= gm_maxf(0.f, 1.0f - e * gm_clampf((p->equip_weight - lo) / (hi - lo), 0.f, 1.f));
     }
-    f32 speed = directional_speed(&s->move[type], right, fwd, !walk) * mult;
+    const OskMoveSpeeds *m = p->form && !p->swimming ? &p->form[p->sprinting] : &s->move[type];
+    f32 speed = directional_speed(m, right, fwd, !walk) * mult;
     f32 cy = cosf(p->view_yaw), sy = sinf(p->view_yaw);
     /* yaw 0 faces +Y, positive turns towards +X */
     out[0] = (sy * fwd + cy * right) * speed;

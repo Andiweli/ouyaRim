@@ -471,7 +471,7 @@ int osk_actors_hand_xform(u32 ref_id, int hand, f32 out[12]); /* the node itself
  * and casts from there; nearer than `near` (the near edge) it walks away again until it is out there or cannot go on,
  * and fights from where it is then. 0: none (it closes to its reach). */
 void osk_actors_set_combat_keep(u32 ref_id, f32 near, f32 far);
-/* An animal in a fight runs from its target instead of going for it (as long as this is set); cornered, it fights. */
+/* Somebody in a fight runs from its target instead of going for it (as long as this is set); cornered, it fights. */
 void osk_actors_set_combat_flee(u32 ref_id, int on);
 /* How fast it goes against its own usual (actor value SpeedMult / 100: 0.5 while frost slows it); 0 = 1. */
 void osk_actors_set_speed_mult(u32 ref_id, f32 k);
@@ -479,6 +479,11 @@ void osk_actors_set_speed_mult(u32 ref_id, f32 k);
 void osk_actors_set_target_state(u32 ref_id, int target_staggered, int target_blocking, int target_in_water);
 /* Disarms an NPC: drops weapon at `dropped_pos` (within 2048 u NPC tries to pick it up; else switches to `backup_weapon` or fists). */
 void osk_actors_disarm(u32 ref_id, const f32 dropped_pos[3], u32 dropped_weapon, u32 backup_weapon);
+/* The weapon it holds, and where its mesh is (3x4 world); 0 = none, or none that can fall (a part of its body). */
+u32 osk_actors_weapon_in_hand(u32 ref_id, f32 m[12]);
+/* Every frame its weapon lies on the ground: it is not drawn on its body; alive, it goes for it. Returns 1 when that disarms it now (it was
+ * read again meanwhile). */
+int osk_actors_weapon_lies(u32 ref_id, const f32 pos[3]);
 /* A torch in the left hand of people where it is dark. Asked every OSK_TORCH_EVERY seconds (fTorchEvaluationTimer) for those
  * with that hand free: returns the LIGH it lights now, 0 = none, and its mesh. */
 #define OSK_TORCH_EVERY 5.f
@@ -514,7 +519,8 @@ enum {
     OSK_ACTOR_CEV_KILLMOVE_END, OSK_ACTOR_CEV_WING, OSK_ACTOR_CEV_TAIL,
     OSK_ACTOR_CEV_BASH, OSK_ACTOR_CEV_POWER_ATTACK, OSK_ACTOR_CEV_PICKUP_WEAPON, OSK_ACTOR_CEV_SWITCH_WEAPON,
     OSK_ACTOR_CEV_YIELD,
-    OSK_ACTOR_CEV_SCROLL, OSK_ACTOR_CEV_STAFF
+    OSK_ACTOR_CEV_SCROLL, OSK_ACTOR_CEV_STAFF,
+    OSK_ACTOR_CEV_WEAPON_FALLS /* it dies with the weapon in its hand */
 };
 /* form: CAST / HEAL / SCROLL / STAFF the form; POWER_ATTACK: 0 standing / 1 forward; KILLMOVE*: the victim. */
 typedef void (*OskActorCombatEvFn)(void *user, u32 ref_id, u32 ev, u32 form, const f32 pos[3]);
@@ -715,6 +721,12 @@ int osk_actors_get_look_ik(u32 ref_id, OskLookIkPose *out);
 /* ---- Powered Ragdoll Hooks (bEnableHavokHit flinch + living knockdown & hkbGetUpModifier recovery) ---- */
 int osk_actors_hit_flinch(u32 ref_id, const f32 impulse[3], f32 duration);
 int osk_actors_knockdown(u32 ref_id, const f32 impulse[3], f32 getup_delay);
+/* Thrown off its feet, away from a point (TESV.exe 0x723fe0, 0x5887d0: PushActorAway, explosions): each part of the body flies straight
+ * away from it at `force` Havok metres a second more. 0: it cannot fall. */
+int osk_actors_throw(u32 ref_id, const f32 from[3], f32 force);
+/* Limp on the ground for this long from now (again while it lies: until then), then up as after a knockdown. seconds 0: over. 0: it
+ * cannot fall (dragons, riders, no ragdoll). */
+int osk_actors_paralyze(u32 ref_id, f32 seconds);
 int osk_actors_is_getting_up(u32 ref_id);
 
 /* ---- Dragon perches: rooftops and word walls a fighting dragon may land on (registered by the app from the loaded
@@ -851,7 +863,8 @@ typedef struct OskActorDirective {
                              * `heading` every frame, idle pose, no walking / ground snap (vehicle seat),
                              * 3 tethered cart horse: pinned to exact logical XY + heading with ground-snapped Z,
                              * walk/trot blended from displacement, anchor/anchor_rot = cart world transform for harness,
-                             * 4 the horse under the player: at goal / heading as they are, playing `ride`; still: off the ground, or swimming */
+                             * 4 the horse under the player: at goal / heading as they are, playing `ride`; still: off the ground, or swimming,
+                             * 5 the werewolf the player is: the same, playing `beast` */
     f32 goal[3];            /* current location (exterior world or interior cell the actors run in) */
     f32 radius;
     f32 heading;            /* kind 2; kind 1 with `faces`: which way he turns once there */
@@ -875,7 +888,13 @@ typedef struct OskActorDirective {
     u8 act_aim; /* issue #4: the shout is aimed at `act_at` (its package's ShoutTarget); 0 = straight ahead */
     f32 act_at[3];
     const struct OskRidePose *ride; /* kind 4 (game/ride.h); copied */
+    const struct OskBeastPose *beast; /* kind 5 (game/beast.h); copied */
 } OskActorDirective;
+/* Actor `ref` is the player's own body as a werewolf (0: nobody is any more, its clips go): posed by directive kind 5, and not
+ * among those osk_actors_list and osk_actors_pick find. */
+void osk_actors_beast(u32 ref);
+/* Reads its skeleton and clips; call it until it returns 1: every clip there is is there. */
+int osk_actors_beast_load(void);
 /* Somebody is about to get on horse `ref`: reads the clips it needs, 1 once they are there. */
 int osk_actors_ride_load(u32 ref);
 /* Its saddle as drawn this frame: a 3x4 matrix in the horse's own space (x right, y ahead, z up, from where it stands and the way

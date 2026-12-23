@@ -234,6 +234,8 @@ int osk_app_is_paused(void);
 /* The player is dead (nothing can be saved, no menu but the system one); ..._over: and the death camera has had its time:
  * the front end loads the last save (osk_save_reload_tick). A loaded save or a new game ends both. */
 int osk_app_player_dead(void);
+int osk_app_beast_form(void);     /* 1 = the player is a werewolf, or on the way there or back */
+void osk_app_beast_refuses(void); /* the sound of a menu that stays shut in the form */
 const char *osk_app_place(void); /* the name of the location the player is in, "" none */
 int osk_app_death_over(void);
 u64 osk_app_playtime_ms(void);

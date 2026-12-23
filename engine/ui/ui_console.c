@@ -67,6 +67,7 @@ static const ConCmd k_cmds[] = {
     {"killall", {"KillAllActors"}, "- Kill the actors around", c_app, 0},
     {"resurrect", {"ResurrectActor"}, "- Bring the actor back to life", c_resurrect, 0},
     {"resetai", {"ResetAI"}, "- Restart the actor's AI", c_app_ref, 0},
+    {"setplayerteammate", {"SetPlayerTeammate"}, "<0|1> - Whether the actor goes with the player and does as told", c_app_ref, 1},
     {"lock", {"LockObject"}, "[level] - Lock the reference", c_lock, 0},
     {"unlock", {"UnlockObject"}, "- Unlock the reference", c_lock, 0},
     {"enable", {NULL}, "- Enable the reference", c_enable, 0},

@@ -27,6 +27,7 @@
 #include "magic/magic_data.h"
 #include "quest/quest.h"
 #include "ui/ui.h"
+#include "core/say.h"
 #include <osk/records_magic.h>
 #include "magic/magic_fx.h"
 #include "dialogue/dialogue.h"
@@ -62,8 +63,13 @@
 /* T-QUEST7: Fire Breath (MQ204: Paarthurnax asks for it) and Call Dragon (MQ301: Odahviing) */
 #define SHO_FIRE_BREATH 0x0003F9EAu
 #define SHO_CALL_DRAGON 0x00046B8Cu
-static const u32 kShouts[] = {SHO_UNRELENTING_FORCE, SHO_WHIRLWIND_SPRINT, SHO_DRAGONREND, SHO_CLEAR_SKIES, SHO_FIRE_BREATH, SHO_CALL_DRAGON};
-#define MAX_SHOUTS 32
+/* the werewolf's (HowlWerewolfFear, HowlWerewolfSummonWolves, HowlWerewolfDetectLife) */
+#define SHO_HOWL_FEAR 0x000CF790u
+#define SHO_HOWL_WOLVES 0x000CF79Bu
+#define SHO_HOWL_SCENT 0x000CE218u
+static const u32 kShouts[] = {SHO_UNRELENTING_FORCE, SHO_WHIRLWIND_SPRINT, SHO_DRAGONREND, SHO_CLEAR_SKIES, SHO_FIRE_BREATH, SHO_CALL_DRAGON,
+                              SHO_HOWL_FEAR, SHO_HOWL_WOLVES, SHO_HOWL_SCENT};
+#define MAX_SHOUTS 35
 static const u32 kPlayerFallback[] = {SPL_FLAMES, SPL_HEALING};
 #define MAX_SPELLS 128
 #define MAX_POWERS 16
@@ -154,10 +160,12 @@ static struct {
     int in_combat;
     u32 shout_words_n;       /* T-QUEST5: how many words of the voice-slot shout the player can use */
     f32 last_dt;             /* effective dt carried from app_magic_pre_body -> app_magic_post_body */
+    f32 last_wdt;            /* the same of the world\'s clock */
     u64 frame_t0;            /* frame start timestamp */
     const OskCollisionWorld *col;
     /* input */
     u8 held[OSK_MAGIC_HANDS], shout_held, sq_down;
+    u8 howls, howl_held, howl_asked, howl_go; /* app_magic_howls */
     u8 shout_long_said;      /* issue #4: the held shout's "Fus..." was said */
     f32 sq_t;
     /* T-HUD2 HUD events, latched until app_magic_hud_state() reads them */
@@ -398,7 +406,7 @@ static void magic_notice(const char *msg) {
     if (!msg || !msg[0]) return;
     snprintf(M.last_notice, sizeof M.last_notice, "%s", msg);
     M.notice_t = 3.f;
-    if (M.on_notice) M.on_notice(msg);
+    if (M.on_notice) M.on_notice(osk_say(msg));
 }
 
 void app_magic_set_frame_mods(int in_combat, f32 shout_cd_mult, f32 rest_pct, f32 ill_pct) {
@@ -679,10 +687,6 @@ static void h_hit(void *user, u32 id, const OskMagicHitEvent *e) {
     for (u32 i = 0; i < M.cap_n; i++)
         if (M.cap_ref[i] == id) npc = M.cap_npc[i];
     if (e->killed) app_magic_try_capture_soul(id, npc);
-    if (e->push[0] != 0.f || e->push[1] != 0.f) {
-        f32 v[2] = {e->push[0], e->push[1]};
-        osk_actors_knockback(id, v, M.m.gmst.knockback_time);
-    }
     if (M.on_hit) M.on_hit(id, npc, e);
     if (M.autoplay && e->first && !M.freeze_pending) { /* first contact of a stream / bolt / wave: capture freeze */
         M.freeze_pending = 1;
@@ -693,10 +697,10 @@ static void h_hit(void *user, u32 id, const OskMagicHitEvent *e) {
     }
     if (e->first || e->killed || e->archetype == OSK_MGEF_ARCH_STAGGER || (M.hits_logged++ % 60) == 0) {
         OskCombatant *c = osk_combatant_get(id);
-        OSK_LOGI("magic: %08x hit by %08x (mgef %08x arch %u)%s: %.1f damage%s%s -> health %.0f%s", (unsigned)id,
+        OSK_LOGI("magic: %08x hit by %08x (mgef %08x arch %u)%s: %.1f damage%s -> health %.0f%s", (unsigned)id,
                  (unsigned)e->spell, (unsigned)e->mgef, e->archetype, e->first ? " first" : "", (double)e->damage,
                  e->archetype == OSK_MGEF_ARCH_STAGGER ? " STAGGER" : "",
-                 (e->push[0] != 0.f || e->push[1] != 0.f) ? " +knockback" : "", c ? (double)c->av.cur[0] : -1.0,
+                 c ? (double)c->av.cur[0] : -1.0,
                  e->killed ? " KILLED" : "");
     }
 }
@@ -769,7 +773,8 @@ static u32 shout_words_of(int i) {
 /* T-QUEST6: a shout is in the menu once the player has a word of it. One whose words are all still locked is listed too
  * (0 words: greyed out), it is where a dragon soul is spent on the first. */
 static int shout_listed(int i) {
-    if (!M.shout_ok[i]) return 0;
+    const u32 f = M.shouts[i].form_id;
+    if (!M.shout_ok[i] || (!M.howls && (f == SHO_HOWL_FEAR || f == SHO_HOWL_WOLVES || f == SHO_HOWL_SCENT))) return 0;
     return shout_words_of(i) > 0 || (M.shout_learned && M.shout_learned(M.shout_woops[i]));
 }
 static int shout_menu_index(u32 k) { /* k-th listed shout -> index, -1 none */
@@ -1399,7 +1404,7 @@ void app_magic_init(const AppMagicInit *in) {
             M.shout_n++;
         }
     }
-    /* Load additional Skyrim shouts dynamically beyond the 6 MQ shouts (up to MAX_SHOUTS = 32). */
+    /* Load additional Skyrim shouts dynamically beyond the 6 MQ shouts (up to MAX_SHOUTS). */
     for (u32 k = 0; M.data.shou.ok && k < M.data.shou.hdr.count && M.shout_n < MAX_SHOUTS; k++) {
         const u32 fid = M.data.shou.keys[k];
         int dup = 0;
@@ -1506,6 +1511,9 @@ f32 app_magic_av_bonus(u32 target, s32 skyrim_av) {
 f32 app_magic_av_bonus_own(s32 skyrim_av) {
     const f32 v = app_magic_av_bonus(0, skyrim_av);
     return M.ok && skyrim_av >= 0 && skyrim_av < ABILITY_AV_MAX ? v - M.shared_av[skyrim_av] : v;
+}
+f32 app_magic_player_time_scale(void) {
+    return M.ok ? osk_magic_player_time_scale(&M.m) : 1.f;
 }
 f32 app_magic_time_scale(void) {
     return M.ok ? osk_magic_time_scale(&M.m) : 1.f;
@@ -1732,25 +1740,27 @@ u32 app_magic_dispel(u32 ref, u32 spell) {
     }
     return n;
 }
-static u32 script_apply(u32 caster, const OskMagicSpell *s, u32 target, AppMagicHitFn hit) {
+static u32 script_apply(u32 caster, const OskMagicSpell *s, u32 target, AppMagicHitFn hit, int silent) {
     const AppMagicHitFn on_hit = M.on_hit;
     f32 pos[3] = {0.f, 0.f, 0.f};
     const f32 dir[3] = {0.f, 1.f, 0.f};
     if (target != 0x14u) osk_actors_position(target, pos, NULL);
     M.on_hit = hit;
-    M.silent = 1;
+    M.silent = silent;
     const u32 n = osk_magic_apply_spell_from(&M.m, s, caster == 0x14u ? 0u : caster ? caster : 1u, actor_id(target), 1.f, pos, dir, 1);
     M.silent = 0;
     M.on_hit = on_hit;
     return n;
 }
-u32 app_magic_script_cast(u32 caster, u32 spell, u32 target, AppMagicHitFn hit) {
+static u32 spell_reaches(u32 caster, u32 spell, u32 target, AppMagicHitFn hit, int silent) {
     static OskMagicSpell s; /* (big; the effects it leaves keep no pointer to it) */
     if (!M.ok || !spell || !osk_magic_load_spell(&M.data, spell, &s)) return 0;
     for (u32 i = 0; i < s.effect_count; i++)
         if (s.effects[i].archetype == OSK_MGEF_ARCH_SUMMON || s.effects[i].archetype == OSK_MGEF_ARCH_REANIMATE) return 0;
-    return script_apply(caster, &s, target, hit);
+    return script_apply(caster, &s, target, hit, silent);
 }
+u32 app_magic_spell_reaches(u32 caster, u32 spell, u32 target, AppMagicHitFn hit) { return spell_reaches(caster, spell, target, hit, 0); }
+u32 app_magic_script_cast(u32 caster, u32 spell, u32 target, AppMagicHitFn hit) { return spell_reaches(caster, spell, target, hit, 1); }
 /* The enchantment last struck with stays read: a trap shoots twenty darts of one kind. */
 u32 app_magic_enchant_strike(u32 caster, u32 ench, u32 target, AppMagicHitFn hit) {
     static OskMagicSpell s;
@@ -1785,7 +1795,7 @@ u32 app_magic_enchant_strike(u32 caster, u32 ench, u32 target, AppMagicHitFn hit
     }
     for (u32 i = 0; i < s.effect_count; i++)
         s.effects[i].skipped = (once[i / 32u] >> (i % 32u) & 1u) && osk_magic_actor_has_effect(&M.m, actor_id(target), s.effects[i].mgef);
-    return script_apply(caster, &s, target, hit);
+    return script_apply(caster, &s, target, hit, 0);
 }
 int app_magic_casting(void) {
     if (!M.ok) return 0;
@@ -2047,9 +2057,22 @@ void app_magic_filter_input(OskInput *in, const OskGameSettings *s, f32 dt, int 
         M.sq_down = 0;
         M.sq_t = 0.f;
     }
+    if (M.howls) { /* the voice comes with the clip */
+        if (M.shout_held && !M.howl_held) M.howl_asked = 1;
+        M.howl_held = M.shout_held;
+        M.shout_held = 0;
+    }
     in->buttons &= ~mask;
     in->pressed &= ~mask;
 }
+void app_magic_howls(int on) { M.howls = on != 0, M.howl_held = M.howl_asked = M.howl_go = 0; }
+int app_magic_howl_asked(void) {
+    const int asked = M.howl_asked;
+    M.howl_asked = 0;
+    if (asked && (!M.m.shout || !M.m.words_known || M.m.shout_cooldown > 0.f || !osk_magic_shout_ok(&M.m))) { app_magic_howl(); return 0; } /* (that it cannot is told as for any shout) */
+    return asked;
+}
+void app_magic_howl(void) { M.howl_go = 2; }
 
 /* ------------------------------------------------------------------ frame */
 static void merge_lights(OskFrameView *v, f32 fade) {
@@ -2968,10 +2991,13 @@ void app_magic_pre_body(const AppMagicFrame *f) {
     in.dt = f->dt;
     if (M.freeze_t > 0.f) M.freeze_t -= f->dt, in.dt = 0.f;
     M.last_dt = in.dt;
+    in.world = f->world;
+    M.last_wdt = in.dt * (in.world > 0.f ? in.world : 1.f);
     int ctl = f->controllable && !f->dead && !f->swimming;
     in.held[0] = (u8)(ctl && M.held[0]);
     in.held[1] = (u8)(ctl && M.held[1]);
-    in.shout_held = (u8)(ctl && M.shout_held);
+    in.shout_held = (u8)(ctl && (M.shout_held || M.howl_go == 2)); /* (one frame of it: the first word) */
+    if (M.howl_go && in.dt > 0.f) M.howl_go--;
     in.ready = (u8)f->ready;
     for (int h = 0; h < OSK_MAGIC_HANDS; h++) {
         if (osk_body_hand_pos(h, in.hand[h])) continue;
@@ -2995,7 +3021,7 @@ void app_magic_pre_body(const AppMagicFrame *f) {
         if (M.detect_life_remaining > 0.f) M.detect_life_remaining = fmaxf(0.f, M.detect_life_remaining - in.dt);
         for (u32 i = 0; i < MAX_SOUL_TRAPPED; i++) {
             if (M.soul_trapped[i].remaining > 0.f) {
-                M.soul_trapped[i].remaining -= in.dt;
+                M.soul_trapped[i].remaining -= M.last_wdt;
                 if (M.soul_trapped[i].remaining <= 0.f) M.soul_trapped[i].ref = 0, M.soul_trapped[i].remaining = 0.f;
             }
         }
@@ -3016,7 +3042,7 @@ void app_magic_pre_body(const AppMagicFrame *f) {
     in.shout_cooldown_mult = M.shout_cd_mult > 0.f ? M.shout_cd_mult : 1.f;
     in.restoration_mag_pct = M.rest_mag_pct;
     in.illusion_mag_pct = M.ill_mag_pct;
-    npc_magic_frame(in.dt);
+    npc_magic_frame(M.last_wdt);
     item_charge_frame(0, in.dt);
     osk_magic_update(&M.m, &in);
     item_charge_frame(1, in.dt);
@@ -3031,7 +3057,7 @@ void app_magic_post_body(const AppMagicFrame *f, OskFrameView *view, OskDrawList
     /* Re-anchor hand & dual origins to the freshly posed skeleton bones so FX track hands with zero 1-frame lag! */
     refresh_hand_origins(f);
     art_frame(&M.m, f->ready, f->feet, f->fwd, dt);
-    npc_art_frame(dt);
+    npc_art_frame(M.last_wdt);
     if (M.m.hazard_n || MA.hazard_any) art_hazards(&M.m);
     { /* loose things: a shout's wave throws what its front passes, a bolt knocks what it strikes, a blast scatters */
         static f32 travel[OSK_MAGIC_MAX_PROJ];
@@ -3041,7 +3067,7 @@ void app_magic_post_body(const AppMagicFrame *f, OskFrameView *view, OskDrawList
             if (p->live && !live[i]) travel[i] = 0.f;
             if ((p->live || live[i]) && p->spell) {
                 const OskMagicSpell *s = p->spell;
-                f32 push = 0.f; /* the stagger's knockback speed (magic.c: magnitude * impact force * 8) */
+                f32 push = 0.f; /* loose things: the stagger's magnitude * the projectile's force * 8 [ASSUMED] */
                 for (u32 e = 0; e < s->effect_count; e++)
                     if (s->effects[e].archetype == OSK_MGEF_ARCH_STAGGER)
                         push = fmaxf(push, s->effects[e].magnitude * (s->proj.impact_force > 0.f ? s->proj.impact_force : 10.f) * 8.f);
@@ -3075,7 +3101,7 @@ void app_magic_post_body(const AppMagicFrame *f, OskFrameView *view, OskDrawList
     if (M.m.shouts != M.shouts_seen) { /* T-QUEST6: a shout left the voice slot: its own effect (sprint, rend, sky) */
         M.shouts_seen = M.m.shouts;
         u32 lv = M.m.shout_level_last, reached[16], nr = 0;
-        if (M.m.shout && lv >= 1 && lv <= 3) {
+        if (M.m.shout && lv >= 1 && lv <= 3 && !M.howls) {
             static const int kTopic[3] = {OSK_SHOUT_BEGIN, OSK_SHOUT_RELEASE, OSK_SHOUT_RELEASE_LONG};
             osk_dialogue_shout_say(0x14u /* the player */, M.m.shout->form_id, kTopic[lv - 1]);
         }
@@ -3114,7 +3140,7 @@ void app_magic_post_body(const AppMagicFrame *f, OskFrameView *view, OskDrawList
             M.skill_acc_t = 0.f;
         }
     }
-    osk_magic_fx_update(&M.m, dt);
+    osk_magic_fx_update(&M.m, M.last_wdt);
     if (M.autoplay && !M.auto_showcase && M.freeze_t <= 0.f && M.freezes < 3) { /* automagic: hold the moment for the window captures */
         int mid = 0;
         for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++)

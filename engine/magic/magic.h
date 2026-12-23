@@ -12,7 +12,7 @@
  *  - Effects (MGEF archetypes): value modifiers on health/magicka/stamina (detrimental = damage, reduced by the
  *    target's resistance; restore otherwise), dual value modifiers (second AV * weight), taper (lingering damage =
  *    magnitude * taper weight over taper duration: Skyrim's "burn"), Light (point light on the caster for the
- *    duration), Stagger (hit event with magnitude + push for the app). All 47 archetypes of TESV.exe's table are handled;
+ *    duration), Stagger (hit event with magnitude: they stagger where they stand). All 47 archetypes of TESV.exe's table are handled;
  *    those that change the world (disarm, lock, summon, forms, ...) reach the app as an OskMagicSpecialEvent.
  *  - Conditions: the MGEF / SPEL conditions Skyrim.esm uses on spell effects are compiled into a gate per effect
  *    (magic_data.c: perk, health below, chance, creature type, player, interior); an effect whose conditions are not in
@@ -73,7 +73,6 @@ typedef struct OskMagicGmst {
     f32 skill_cost_base;     /* fMagicCasterPCSkillCostBase 0.0025 */
     f32 skill_cost_scale;    /* fMagicPCSkillCostScale 0.65 */
     f32 max_resist;          /* fPlayerMaxResistance [ENGINE 85] */
-    f32 knockback_time;      /* fKnockbackTime 0.3 */
     f32 light_forward, light_side, light_height; /* fMagicLightForwardOffset 13, SideOffset -28, HeightOffset -60 */
     f32 magicka_regen_delay; /* fDamagedMagickaRegenDelay 0.5 (regen pause while casting) */
     f32 dual_cost_mult;      /* fMagicDualCastingCostMult 2.8 */
@@ -282,7 +281,6 @@ typedef struct OskMagicHitEvent {
     f32 damage;              /* health removed this event (after resistance) */
     f32 restored;            /* health/magicka/stamina added (restore/absorb effects) */
     f32 magnitude;           /* stagger: MGEF magnitude */
-    f32 push[3];             /* stagger: knockback velocity (units/s, horizontal) for knockback_time */
     f32 pos[3];              /* impact point */
     u32 caster;              /* appended: 0 player */
     u32 hit_shader;          /* appended: EFSH the target shows (0 none) */
@@ -352,7 +350,7 @@ typedef struct OskMagicHooks {
     void *user;
     /* id 0 = the caster (player), else an actor ref. Returns 0 when the target is unknown. */
     int (*target)(void *user, u32 id, OskMagicTargetInfo *out);
-    /* after effects were applied to `id` (hostility, stagger, death, push, log are the app's job) */
+    /* after effects were applied to `id` (hostility, stagger, death, log are the app's job) */
     void (*hit)(void *user, u32 id, const OskMagicHitEvent *e);
     /* static world: 1 when the segment from + dir * [0, len] hits; *t = distance */
     int (*raycast)(void *user, const f32 from[3], const f32 dir[3], f32 len, f32 *t);
@@ -489,7 +487,8 @@ typedef struct OskMagicStats {
 } OskMagicStats;
 
 typedef struct OskMagicFrameIn {
-    f32 dt;
+    f32 dt;                  /* the player's clock: his casting, his shouts and what works on him */
+    f32 world;               /* how fast the world runs beside it, in Slow Time (0 = 1): what flies, what works on the others */
     u8 held[OSK_MAGIC_HANDS]; /* cast buttons held */
     u8 shout_held;           /* shout input held (level grows with hold time) */
     u8 ready;                /* hands raised (weapon / magic drawn); casting while not ready only charges */

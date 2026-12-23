@@ -802,6 +802,7 @@ int osk_ragdoll_step(OskRagdoll *r, const OskCollisionWorld *col, f32 dt) {
     r->still = r->avg_v < STILL_V && r->avg_w < STILL_W ? r->still + dt : 0.f;
     return r->still > STILL_S || r->t > MAX_T || (r->t > CREEP_T && r->avg_v < CREEP_V && r->avg_w < 3.f * STILL_W);
 }
+int osk_ragdoll_creeps(const OskRagdoll *r) { return r->t > 0.5f && r->avg_v < CREEP_V && r->avg_w < 3.f * STILL_W; }
 
 void osk_ragdoll_speed(const OskRagdoll *r, f32 *v, f32 *w) {
     f32 a = 0.f, c = 0.f;
@@ -816,6 +817,16 @@ void osk_ragdoll_speed(const OskRagdoll *r, f32 *v, f32 *w) {
 void osk_ragdoll_push(OskRagdoll *r, const f32 vel[3]) {
     for (u32 i = 0; i < r->n; i++)
         for (int k = 0; k < 3; k++) r->b[i].v[k] += vel[k];
+    r->still = 0.f;
+}
+
+void osk_ragdoll_push_from(OskRagdoll *r, const f32 from[3], f32 speed) {
+    for (u32 i = 0; i < r->n; i++) {
+        f32 d[3];
+        sub3(r->b[i].x, from, d);
+        const f32 l = sqrtf(dot3(d, d));
+        for (int k = 0; k < 3 && l > 1e-3f; k++) r->b[i].v[k] += d[k] / l * speed;
+    }
     r->still = 0.f;
 }
 

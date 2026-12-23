@@ -88,7 +88,8 @@ typedef struct AppMagicInit {
 } AppMagicInit;
 
 typedef struct AppMagicFrame {
-    f32 dt;
+    f32 dt;                  /* the player's clock */
+    f32 world;               /* how fast the world runs beside it (0 = 1) */
     int controllable;        /* player in control: not frozen / free camera / dialogue / dead */
     int ready;               /* hands raised (G1 weapon_drawn) */
     int dead;
@@ -181,6 +182,7 @@ f32 app_magic_player_regen_av(s32 skyrim_av);
  * use this one wherever the OskBlessings bonuses are added as well, else those count twice. */
 f32 app_magic_av_bonus_own(s32 skyrim_av);
 f32 app_magic_time_scale(void);
+f32 app_magic_player_time_scale(void); /* the player's, in his own Slow Time */
 int app_magic_has_status(u32 target, u8 archetype);
 int app_magic_player_hurting(void); /* something is eating at the player's health (fire, poison) */
 void app_magic_break_invisibility(u32 target);
@@ -220,12 +222,19 @@ enum { OSK_APP_HAND_LEFT = 0, OSK_APP_HAND_RIGHT = 1, OSK_APP_HAND_VOICE = 2 };
 /* Puts a spell, power or shout (learnt first when needed) into a hand or the voice slot, or takes it out: form 0 =
  * whatever is there. 1 when the slot is now as asked. */
 int app_magic_hold(u32 form, int slot, int on);
+/* A werewolf howls: the shout button only asks (app_magic_howl_asked, once), the first word leaves at app_magic_howl, and no
+ * human voice says it. */
+void app_magic_howls(int on);
+int app_magic_howl_asked(void);
+void app_magic_howl(void);
 /* Ends what `spell` (0 = every spell) does to the actor now; abilities stay. Returns how many effects. */
 u32 app_magic_dispel(u32 ref, u32 spell);
 /* A spell of a script reaches `target` at once (Spell.RemoteCast, DoCombatSpellApply). Nothing is told to the quests:
  * the caller does. hit: what the app makes of it, in place of AppMagicInit.on_hit. Conjurations are left out (the quest
  * system makes those). Returns the number of effects applied. */
 u32 app_magic_script_cast(u32 caster, u32 spell, u32 target, AppMagicHitFn hit);
+/* The same for a spell that comes of a blow or a perk: nobody else tells the quests, so its effects' scripts start here. */
+u32 app_magic_spell_reaches(u32 caster, u32 spell, u32 target, AppMagicHitFn hit);
 /* What an enchanted weapon (ENCH) does to whom it strikes, on top of the blow; caster and hit as above. */
 u32 app_magic_enchant_strike(u32 caster, u32 ench, u32 target, AppMagicHitFn hit);
 u64 app_magic_enchant_art(u32 ench); /* the model an enchantment puts on its weapon, 0 = none */

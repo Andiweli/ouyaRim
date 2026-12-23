@@ -1,6 +1,6 @@
 // osk-sim --menus SCRIPT: plays Skyrim's own menus (engine/ui, engine/swf) over the simulated game and saves pictures.
 // Script lines as in the Vita's menu_script.txt: "<seconds> <buttons joined by +, or -> [picture.png]"; "open <screen>";
-// "give FORM [count]" puts an item in the player's pockets, or teaches a spell; "open help N" shows a first-time box.
+// "give FORM [count]" puts an item in the player's pockets, or teaches a spell; "open help N" shows a first-time box; "open spend FORM TIMES" (hex) uses up an enchanted weapon's charge.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -131,7 +131,11 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, const OskFrameView *view,
         else if (st.open == "book") printf("menus: book %d\n", osk_ui_open_book(st.ref, 0, (int)st.base, 0));
         else if (st.open == "craft") osk_ui_open_craft(st.ref);
         else if (st.open == "give") osk_inv_add(osk_inv_player(), st.ref, (s32)st.base, 0);
-        else if (st.open == "help") osk_ui_help_enable(1), osk_ui_help_first((OskUiHelp)st.ref); // the first-time boxes from here on
+        else if (st.open == "spend") { // FORM TIMES: an enchanted weapon strikes that often
+            OskWeaponStrikeResult r;
+            osk_inv_equip_hand(st.ref, 0, 1);
+            for (u32 i = 0; i < st.base; i++) osk_inv_weapon_strike(st.ref, &r);
+        } else if (st.open == "help") osk_ui_help_enable(1), osk_ui_help_first((OskUiHelp)st.ref); // the first-time boxes from here on
         else if (st.open == "wait") osk_ui_open_wait(0);
         else if (st.open == "loading") osk_ui_loading_next(st.ref), g_loading = !g_loading;
         else if (st.open == "box") {
