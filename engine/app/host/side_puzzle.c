@@ -62,6 +62,15 @@ static const Step k_steps[] = {
     {"MGRitual02", 10, 10, OSK_SIDE_VISIT, AL(2), 260, 0}, {"MGRitual02", 10, 10, OSK_SIDE_CAST, 0, 0xB323Eu, 0}, {"MGRitual02", 10, 10, OSK_SIDE_TAKE, AL(2), 0, 0},
     {"MGRitual02", 10, 10, OSK_SIDE_VISIT, AL(3), 260, 0}, {"MGRitual02", 10, 10, OSK_SIDE_CAST, 0, 0xB323Eu, 0}, {"MGRitual02", 10, 10, OSK_SIDE_TAKE, AL(3), 0, 0},
     {"MGRitual02", 10, 10, OSK_SIDE_VISIT, AL(4), 260, 0}, {"MGRitual02", 10, 10, OSK_SIDE_CAST, 0, 0xB323Eu, 0}, {"MGRitual02", 10, 10, OSK_SIDE_TAKE, AL(4), 0, 0},
+    /* Meridia's light: from pedestal to pedestal through Kilkreath's three halls, then the necromancer and the sword */
+    {"DA09", 300, 300, OSK_SIDE_USE, 0xC4DE6u, 0, 0},
+    {"DA09", 300, 300, OSK_SIDE_USE, 0xC5813u, 0, 0},
+    {"DA09", 300, 300, OSK_SIDE_USE, 0xC5820u, 0, 0},
+    {"DA09", 300, 300, OSK_SIDE_USE, 0xC5831u, 0, 0}, {"DA09", 300, 300, OSK_SIDE_USE, 0xC5831u, 0, 0}, /* (the first try may go by on the way there) */
+    {"DA09", 300, 300, OSK_SIDE_USE, 0xC5834u, 0, 0},
+    {"DA09", 300, 300, OSK_SIDE_USE, 0xC583Bu, 0, 0},
+    {"DA09", 300, 300, OSK_SIDE_USE, 0xC583Du, 0, 0},
+    {"DA09", 300, 400, OSK_SIDE_KILL, 0x29D87u, 0, 0}, {"DA09", 400, 450, OSK_SIDE_USE, 0x7F829u, 0, 0},
     /* the law: caught with a hand in a guard's pocket, off to jail, and out of it again without leave */
     {"JailQuest", 0, 0, OSK_SIDE_ARREST, 0x590E0u, 0, 0}, {"JailQuest", 0, 0, OSK_SIDE_LOOT, 0x267E8u, 0, 0},
     {"DialogueCidhnaMine", 0, 0, OSK_SIDE_ARREST, 0x4733Fu, 0, 0},

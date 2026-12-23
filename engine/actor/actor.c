@@ -2317,10 +2317,10 @@ static int box_visible(const OskFrameView *v, const f32 w[12], const f32 c[3], c
  * walkways up to ~38 units into them (HOST ground audit 2026-12-09); it stays the fallback when no collision is hit
  * (statics not streamed yet). */
 #define GROUND_STEP 48.f       /* probe start above the feet (step height + slope slack) */
-/* Walkable ground as the player's controller has it (engine/game/settings.c: step_height 32, max_slope 50 degrees):
+/* Walkable ground as the player's controller has it (engine/game/settings.c: step_height 32, max_slope 52 degrees):
  * steeper hits are walls / rails, and a static surface more than a step above the feet is a ledge, not a stair. */
 #define ACTOR_STEP_HEIGHT 32.f
-#define ACTOR_WALK_COS 0.6427876f /* cos 50 deg */
+#define ACTOR_WALK_COS 0.6156615f /* cos 52 deg */
 static f32 ground_any(const OskCollisionWorld *col, f32 x, f32 y, f32 z_hint, int *ok);
 static f32 s_solid_at[2];
 static int s_solid_ready;

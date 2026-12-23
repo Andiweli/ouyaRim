@@ -1546,3 +1546,5 @@ int osk_nav_find_cover(const f32 actor_pos[3], const f32 threat_pos[3], f32 sear
     memcpy(out_cover_pos, best_pos, 12);
     return 1;
 }
+
+#include "actor/nav_gap.inc.h"

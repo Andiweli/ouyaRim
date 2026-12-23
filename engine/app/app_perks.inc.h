@@ -51,7 +51,7 @@ static f32 app_perk_av_cb(void *user, u32 owner, int av) {
     if (owner == 0 || owner == 0x14u) {
         if (av >= 6 && av < 24) return app_skill_value(av);
         if (av >= 24 && av <= 26 && CB.ok) return CB.pc.av.cur[av - 24];
-        if (av == 32 && CB.ok) return 300.f + fmaxf(0.f, CB.pc.av.base[2] - 100.f) * 0.5f;
+        if (av == 32 && CB.ok) return 300.f + fmaxf(0.f, CB.pc.av.base[2] - 100.f) * 0.5f + app_player_av_bonus(32);
         if (av == 39 && CB.ok) return CB.pc.def.armor_rating;
         if (av == 41 && CB.ok) return CB.pc.def.fire_resist;
         if (av == 42 && CB.ok) return CB.pc.def.shock_resist;

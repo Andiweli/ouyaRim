@@ -142,7 +142,7 @@ def parse(log, line):
     def q(n):
         return R.setdefault(n, dict(state="", began="", stages=[], byhand=[], why="", open=[]))
     for l in open(log, errors="replace"):
-        if "side:" not in l and "mq:" not in l and "script" not in l and "entered" not in l and ": objective " not in l:
+        if "side:" not in l and "mq:" not in l and "bot: lost" not in l and "script" not in l and "entered" not in l and ": objective " not in l:
             continue
         m = re.search(r"quest (\S+): objective (\d+) (displayed|completed|failed)", l)
         if m:
@@ -170,9 +170,13 @@ def parse(log, line):
         m = re.search(r"side: on (\S+) \(stage", l)
         if m:
             on = m[1]
-        m = re.search(r"side: (BY HAND.*)", l)
+        m = re.search(r"side: (?:.*: )?(BY HAND.*)", l)
         if m and on:
             q(on)["byhand"].append(m[1][9:160])
+        m = re.search(r"bot: lost at \((-?\d+) (-?\d+) -?\d+\), put at \((-?\d+) (-?\d+) ", l)
+        if m and on:  # (no headway for 25 s: set on along the way he was walking, in the same place)
+            x = [int(v) for v in m.groups()]
+            q(on)["nudged"] = q(on).get("nudged", 0) + (((x[0] - x[2]) ** 2 + (x[1] - x[3]) ** 2) ** 0.5 > 150)
         m = re.search(r"mq: TRAVEL to .*?, (\d+) away(.*), (?:(?:no nearer|no path) for|no way there)", l)
         if m and on:
             q(on)["byhand"].append(f"set down{' behind the door' if 'next door' in m[2] else ''} {m[1]} units on: no way there on foot")
@@ -207,6 +211,7 @@ def main():
     a.add_argument("--only", default="")
     a.add_argument("--stuck", action="store_true")
     a.add_argument("--helped", action="store_true", help="again those that were finished with a hand only")
+    a.add_argument("--nudged", action="store_true", help="again those where he was set on along his way")
     a.add_argument("--single", action="store_true", help="none of the lines")
     a.add_argument("--table", action="store_true")
     a.add_argument("--all", action="store_true", help="everything again from the beginning")
@@ -234,7 +239,7 @@ def main():
     if not o.table:
         want = [w for w in o.only.split(",") if w]
         todo = []
-        again = lambda q: q not in res or o.stuck and res[q]["state"] != "finished" or o.helped and good(res[q]) == 2
+        again = lambda q: q not in res or o.stuck and res[q]["state"] != "finished" or o.helped and good(res[q]) == 2 or o.nudged and res[q].get("nudged", 0) > 0
         for n, (_, l) in LINES.items():
             if n in want or not want and not o.single and any(HOME[q] == n and again(q) for q in l.split()):
                 todo.append((n, l.split()))
@@ -248,6 +253,11 @@ def main():
 def good(r):
     """3 finished by himself, 2 with a hand, 1 begun, 0 not even that"""
     return 0 if not r or r["state"] == "not begun" else 1 if r["state"] != "finished" else 2 if r["byhand"] else 3
+
+
+def rank(r):
+    """the better of two runs: by how it ended, then by how often he had to be set on along his way"""
+    return good(r), -(r or {}).get("nudged", 0)
 
 
 def run_all(o, todo, res, rf):
@@ -316,7 +326,7 @@ def run_all(o, todo, res, rf):
                 if crash and r["state"] != "finished":
                     r["why"] = f"CRASH (exit {p.returncode}) " + r["why"]
                 r.update(rev=rev, log=os.path.basename(log), errors=dict(err.most_common(6)), unbound=sorted(un))
-                if q not in mine and HOME.get(q, n) == n or good(r) >= good(res.get(q)):
+                if q not in mine and HOME.get(q, n) == n and not (o.stuck or o.helped or o.nudged) or rank(r) >= rank(res.get(q)):
                     res[q] = r
                 mine.add(q)
                 f = f"{d}/new/{q}.sav"
@@ -347,7 +357,8 @@ def verdict(q, res):
     if q in ENDS_AT and r["stages"] and max(r["stages"]) >= ENDS_AT[q]:  # (it goes on for good: soldiers stay at their posts)
         r = dict(r, state="finished")
     if r["state"] == "finished":
-        return ("helped", at, r["byhand"][0]) if r["byhand"] else ("yes", at, "")
+        on = r.get("nudged", 0)
+        return ("helped", at, r["byhand"][0]) if r["byhand"] else ("yes", at, f"set on along his way {on} time{'s' * (on > 1)}" if on else "")
     if q in CUT or r["state"] == "cut":
         return "cut", at, CUT.get(q) or r["why"]
     why = {"not begun": "did not begin", "ended": "", "stuck": ""}.get(r["state"], r["state"])
@@ -367,10 +378,12 @@ def table(res, allq):
            "- **yes**: played from its own start to its end, all by himself.",
            "- **helped**: from its own start to its end, but there was something he could not do himself (get a thing under the crosshair, find the way",
            "  on foot), so that one thing was done for him. The reason names it. Not counted as played.",
+           "- *set on along his way*: he made no headway for 25 s (caught at a corner, a shut door, a crowd), and was put down further along the path",
+           "  he was walking, in the same place and at most 40 m on. No quest is moved by it, but it is not walking either, so it is counted.",
            "- **no**: the stage it came to, and why it stops there.",
            "- **cut**: cannot be had in the original game either; the reason says what in its data shows it.", "",
            "What a quest wants him to fetch and the shops sell or the fields grow (\"bring me 10 fire salts\") is put into his pack when he is asked for",
-           "it, for he does not trade. What is to be made is really made at the forge, the workbench, the tanning rack or the table.", "",
+           "it, for he does not trade. From one place to another he goes as by fast travel, whether he has been there or not. What is to be made is really made at the forge, the workbench, the tanning rack or the table.", "",
            f"**{n['yes']} of {len(allq) - n['cut']} are played to the end**, {n['helped']} more with a hand, {n['no']} are not; {n['cut']} are cut.", ""]
     for group, qs in g.items():
         out += [f"## {group}: {sum(v[q][0] == 'yes' for q in qs)} of {sum(v[q][0] != 'cut' for q in qs)}", "", "| quest | played to the end | stage | reason |", "|---|---|---|---|"]

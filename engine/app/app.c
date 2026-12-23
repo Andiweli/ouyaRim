@@ -699,7 +699,10 @@ static void swing_col_out(u32 cell);
 static int s_bot, s_bot_press; /* the test player is on; presses CROSS */
 static f32 s_bot_struck_t = 99.f;  /* since a blow of his landed on anybody */
 static int s_bot_lost; /* the bot found no way over the navmesh to its target: mq_frame counts it */
+static int bot_carries_all(void); /* the test player takes everything along and would crawl through every quest */
 static f32 s_bot_lost_t;
+static int s_bot_jump;
+static f32 s_bot_walk_t; /* seconds since he last got 700 units on */
 static u32 s_swing_walls; /* walls that can come down, about */
 static int swing_open_at(u32 cell_id, u32 idx); /* doors, below: it stands open, or moves */
 /* Invisible walls: CollisionMarker boxes (doors.osk 'DWAL': those a person runs into). A unit box, each ref's own size. */
@@ -4566,7 +4569,7 @@ static void cb_apply_skills(void) {
     cb_player_regen(&eb, &bbon);
     /* Forward blessing penalties/bonuses to Lockpicking, Barter, Pickpocket, and Inventory UI. */
     osk_ui_lock_set_penalty(bbon.lockpick_penalty_pct);
-    osk_ui_set_blessing_mods(bbon.barter_bonus_pct, bbon.pickpocket_penalty_pct, bbon.carry_weight_bonus, bbon.weightless_equipped_armor);
+    osk_ui_set_blessing_mods(bbon.barter_bonus_pct, bbon.pickpocket_penalty_pct, bbon.carry_weight_bonus + app_magic_av_bonus_own(32), bbon.weightless_equipped_armor);
     osk_loot_set_level(sk->level);
 }
 
@@ -13965,6 +13968,7 @@ static u32 side_quest(void);
 static u32 side_targets(OskQuestSys *qs, OskQuestTarget *t, u32 cap);
 static int side_presses(void);
 static void side_barred(u32 door);
+static int bot_shut_asks(u32 space, u32 toward);
 static int mq_quest(const OskQuestSys *qs, u32 q) {
     if (side_on()) return q && q == side_quest();
     if (s_mq_line) {
@@ -14674,7 +14678,7 @@ static void mq_frame(f32 dt) {
     if (gain || bot_foe()) MQ.best = d, MQ.best_t = 0.f, memcpy(seen, p, 12); /* nearer, it moves, or a fight */
     else MQ.best_t += dt;
     no_gain_t = gain ? 0.f : no_gain_t + dt;
-    if (no_gain_t > 240.f && !bot_foe()) MQ.best_t = 151.f, no_gain_t = 0.f;
+    if (no_gain_t > 240.f && !bot_foe() && !(side_on() && s_bot_walk_t < 40.f && no_gain_t < 900.f)) MQ.best_t = 151.f, no_gain_t = 0.f;
     const int far = !routed || (d > 9000.f && !DR.interior);
     s_bot_lost_t = s_bot_lost && routed ? s_bot_lost_t + dt : 0.f;
     /* not there yet: far across, or a floor above or below (under the Ratway porthole in Riften's jail tunnel he stood
@@ -14686,6 +14690,10 @@ static void mq_frame(f32 dt) {
     const f32 patience = d < 700.f && fabsf(dz) > 150.f ? 60.f : 150.f;
     if (!far && !(MQ.best_t > patience && (d > 400.f || fabsf(dz) > 150.f)) && s_bot_lost_t < (side_on() && !osk_nav_locate(A.player.pos, NULL) ? 60.f : 30.f)) return; /* (in a pit whose floor opens after 20 s, TG09 30) */
 #undef MQ_HOLD
+    static f32 long_way; /* (he walks: a long way round, up to ten minutes of it) */
+    if (gain) long_way = 0.f;
+    if (side_on() && !far && !s_bot_lost && BOT.n && s_bot_walk_t < 20.f && (long_way += dt) < 600.f) { MQ.best_t = fminf(MQ.best_t, patience - 45.f); return; }
+    if (side_on() && !far && bot_shut_asks(DR.interior ? DR.interior_cell : DR.cur_world, DR.interior && !SIDE.have ? go->door ? go->door : go->alias_ref : 0)) return; /* (a door that stayed shut: what opens it?) */
     if (side_on() && !far && !go->door && SIDE.have && SIDE.at_t > 0.f && !SIDE.kill && SIDE.g.how != OSK_SIDE_LEAVE) return; /* (he is there, and walks round it) */
     s_bot_lost_t = 0.f;
     if (side_on() && !far && go->door && osk_side_brain->avoid(go->door)) { /* first by another way, if there is one */
@@ -14774,6 +14782,68 @@ static int mq_superseded(OskQuestSys *qs, const OskQuestTarget *t, u32 n, u32 i)
     return gone;
 }
 /* The placed reference of a load door in the cells that are ready. */
+/* The test player's doors that did not open to him (barred from the other side, a gate that waits for something): for a
+ * minute and a half his ways lead round them. */
+static struct { u32 ref, handle, space; f32 t; } s_bot_shut[8];
+static void bot_shut(u32 ref, const f32 at[3], f32 size) {
+    int k = -1;
+    for (int i = 0; i < 8; i++) {
+        if (s_bot_shut[i].handle && s_bot_shut[i].ref == ref) return;
+        if (k < 0 && !s_bot_shut[i].handle) k = i;
+    }
+    if (k < 0) return;
+    /* (just behind it, seen from him: within the circle himself he had no way anywhere, DA09 300) */
+    const f32 r = fminf(fmaxf(size * 0.6f, 50.f), 90.f), ax = at[0] - A.player.pos[0], ay = at[1] - A.player.pos[1], al = fmaxf(hypotf(ax, ay), 1.f);
+    const f32 back = fmaxf(r + 30.f - al, 0.f), behind[3] = {at[0] + ax / al * back, at[1] + ay / al * back, at[2]};
+    s_bot_shut[k].handle = osk_nav_add_obstacle(behind, r, 160.f);
+    s_bot_shut[k].ref = ref, s_bot_shut[k].t = 90.f, s_bot_shut[k].space = DR.interior ? DR.interior_cell : DR.cur_world;
+    BOT.n = 0, BOT.plan_t = 0.f;
+    OSK_LOGI("bot: %08x stays shut: is there another way?", (unsigned)ref);
+}
+static int bot_door_between(const f32 to[3]) { /* a shut door on the straight line there */
+    for (u32 i = 0; i < SW.n; i++) {
+        const OskCellRef *r = SW.d[i].open ? NULL : swing_ref(&SW.d[i]);
+        if (!r || !ref_lock(SW.d[i].form)) continue;
+        const f32 x = to[0] - A.player.pos[0], y = to[1] - A.player.pos[1], l2 = fmaxf(x * x + y * y, 1.f);
+        const f32 k = fminf(fmaxf(((r->sphere[0] - A.player.pos[0]) * x + (r->sphere[1] - A.player.pos[1]) * y) / l2, 0.f), 1.f);
+        if (hypotf(r->sphere[0] - A.player.pos[0] - k * x, r->sphere[1] - A.player.pos[1] - k * y) < 110.f && fabsf(r->sphere[2] - A.player.pos[2]) < 300.f) return 1;
+    }
+    return 0;
+}
+static int bot_shut_any(u32 space) {
+    int any = 0;
+    for (int i = 0; i < 8; i++) any |= s_bot_shut[i].handle && s_bot_shut[i].space == space;
+    return any;
+}
+/* No way round: he thinks what else there is to do (a lever, a pedestal), instead of being set down behind it. Three times
+ * for one door, stage and goal. */
+static int bot_shut_asks(u32 space, u32 toward) { /* toward: what he has no way to, if no shut door is known */
+    static struct { u32 door, goal; s32 stage, n; } asked[16];
+    static u32 at;
+    for (int i = 0; i < 9; i++) {
+        const u32 door = i < 8 ? (s_bot_shut[i].handle && s_bot_shut[i].space == space ? s_bot_shut[i].ref : 0) : toward;
+        if (!door) continue;
+        const u32 goal = SIDE.have ? SIDE.g.ref : 0;
+        int k = 0;
+        while (k < 16 && !(asked[k].door == door && asked[k].goal == goal && asked[k].stage == SIDE.sig)) k++;
+        if (k == 16) k = (int)(at++ % 16u), asked[k].door = door, asked[k].goal = goal, asked[k].stage = SIDE.sig, asked[k].n = 0;
+        if (asked[k].n++ >= 3) continue;
+        OSK_LOGI("side: %08x %s: what opens it?", (unsigned)door, i < 8 ? "is shut and there is no other way" : "is not to be reached from here");
+        SIDE.barred = 1, MQ.best_t = 0.f, MQ.best = 1e30f, s_bot_lost_t = 0.f;
+        return 1;
+    }
+    return 0;
+}
+static void bot_shut_step(u32 space, f32 dt) {
+    for (int i = 0; i < 8; i++) {
+        if (!s_bot_shut[i].handle) continue;
+        int open = 0;
+        for (u32 k = 0; k < SW.n; k++) open |= SW.d[k].form == s_bot_shut[i].ref && SW.d[k].open;
+        if (s_bot_shut[i].space == space && !open && (s_bot_shut[i].t -= dt) > 0.f) continue;
+        if (s_bot_shut[i].space == space) osk_nav_remove_obstacle(s_bot_shut[i].handle);
+        s_bot_shut[i].handle = 0;
+    }
+}
 static const OskCellRef *bot_door_ref(u32 form) {
     const OskWorldCell *cells[64];
     const u32 n = osk_world_ready_cells(cells, 64);
@@ -14793,12 +14863,38 @@ static const OskCellRef *bot_drawn_ref(u32 form) {
 /* The mesh stops short of the door he goes to, and the way over it ends no nearer than he is: he goes straight on. (Bleak
  * Falls Barrow's way out has its last triangle 330 units from the door: each second he turned back to it, MQ103 180.) */
 static int bot_turns_back(const f32 end[3], f32 away) {
-    if (!BOT.t.door || fabsf(BOT.t.pos[2] - A.player.pos[2]) >= 150.f || hypotf(end[0] - BOT.t.pos[0], end[1] - BOT.t.pos[1]) + 30.f <= away) return 0;
+    if ((!BOT.t.door && !(side_on() && away < 600.f)) || fabsf(BOT.t.pos[2] - A.player.pos[2]) >= 150.f || hypotf(end[0] - BOT.t.pos[0], end[1] - BOT.t.pos[1]) + 30.f <= away) return 0;
     BOT.n = 0;
     return 1;
 }
+static int bot_same_floor(void *user, const f32 c[3]) {
+    (void)user;
+    if (fabsf(c[2] - A.player.pos[2]) > 45.f) return 0;
+    const f32 o[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + 60.f}, to[2] = {c[0] - o[0], c[1] - o[1]}, l = hypotf(to[0], to[1]);
+    if (l < 60.f) return 0;
+    const f32 d[3] = {to[0] / l, to[1] / l, 0.f};
+    OskRayHit hit;
+    return !A.col || !osk_collision_raycast(A.col, o, d, l, &hit);
+}
+#ifndef __vita__
+static int bot_step_free(void *user, const f32 a[3], const f32 b[3]) {
+    (void)user;
+    const f32 o[3] = {a[0], a[1], a[2] + 60.f}, to[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+    const f32 l = sqrtf(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
+    if (l < 1.f) return 1;
+    const f32 d[3] = {to[0] / l, to[1] / l, to[2] / l};
+    OskRayHit hit;
+    return !A.col || !osk_collision_raycast(A.col, o, d, l, &hit);
+}
+#endif
 static f32 s_bot_detour_t;
 static int s_bot_jump; /* he stands before a step too high to walk up: a jump, once */
+static int bot_carries_all(void) { return side_on(); }
+static int bot_brink(f32 yaw) { /* no floor there two steps on */
+    const f32 down[3] = {0.f, 0.f, -1.f}, o[3] = {A.player.pos[0] + sinf(yaw) * 110.f, A.player.pos[1] + cosf(yaw) * 110.f, A.player.pos[2] + 90.f};
+    OskRayHit fh;
+    return A.player.grounded && A.col && !osk_collision_raycast(A.col, o, down, 220.f, &fh);
+}
 static void bot_frame(f32 dt) {
     static int init;
     if (!init) {
@@ -15228,7 +15324,16 @@ static void bot_frame(f32 dt) {
         static u32 nth;
         const int again = !BOT.n || BOT.stuck_t > 3.f || !(++nth % 20) || gx * gx + gy * gy > 150.f * 150.f;
         memcpy(BOT.goal, again ? BOT.t.pos : BOT.goal, 12);
-        u32 np = BOT.have && again ? osk_nav_find_path(A.player.pos, BOT.t.pos, pts, OSK_NAV_MAX_PATH) : 0;
+        /* the mesh he is over lies above his head (he fell off a stair and stands under it): first to the nearest of it at
+         * his own height, or he runs under the stair for good (Kilkreath, DA09 300) */
+        static f32 foot[3], foot_t;
+        f32 over_z;
+        if (foot_t > 0.f && (foot_t -= 1.f, hypotf(foot[0] - A.player.pos[0], foot[1] - A.player.pos[1]) < 40.f)) foot_t = 0.f;
+        if (side_on() && BOT.have && again && foot_t <= 0.f && A.player.grounded && DR.interior && osk_nav_over(A.player.pos, &over_z) && over_z > A.player.pos[2] + 70.f &&
+            osk_nav_footing(A.player.pos, 500.f, bot_same_floor, NULL, foot)) foot_t = 6.f;
+        if (foot_t > 0.f) { memcpy(BOT.pts[0], foot, 12), BOT.n = 1, s_bot_lost = 0; }
+        const int climbs = foot_t > 0.f;
+        u32 np = BOT.have && again && !climbs ? osk_nav_find_path(A.player.pos, BOT.t.pos, pts, OSK_NAV_MAX_PATH) : 0;
         if (np && bot_turns_back(pts[np - 1], away)) np = 0;
         /* a door off the mesh: where its other side's travellers come out, on the floor before it (the porthole over the
          * Riften jail tunnel, 275 units up: a spot 150 units off it lay past a wall, out of reach for good, MQ202 10) */
@@ -15279,6 +15384,15 @@ static void bot_frame(f32 dt) {
                 if (g[2] < BOT.t.pos[2] + 300.f) continue;
                 np = osk_nav_find_path(A.player.pos, g, pts, OSK_NAV_MAX_PATH);
             }
+#ifndef __vita__
+        /* two pieces of the mesh, a step apart: over it (Kilkreath's upper gallery) */
+        f32 rim[3], over[3];
+        if (side_on() && BOT.have && again && !np && DR.interior && osk_nav_gap(A.player.pos, BOT.t.pos, bot_step_free, NULL, rim, over)) {
+            np = hypotf(rim[0] - A.player.pos[0], rim[1] - A.player.pos[1]) < 60.f ? 0 : osk_nav_find_path(A.player.pos, rim, pts, OSK_NAV_MAX_PATH - 1);
+            memcpy(pts[np++], over, 12);
+        }
+#endif
+        if (climbs) np = 0;
         if (np) memcpy(BOT.pts, pts, np * sizeof pts[0]), BOT.n = np; /* off the mesh: what was left of the last one */
         if (np && MQ.on) { /* the way over the mesh grew shorter: on the way, though not nearer as the crow flies (Alftand's
                             * halls wind away from the Elder Scroll and back; the stall timer called it stuck, MQ205 80) */
@@ -15292,7 +15406,7 @@ static void bot_frame(f32 dt) {
                 s_bot_len_ref = BOT.t.alias_ref, len_cell = cell, len_best = len, memcpy(len_goal, BOT.t.pos, 12); /* (per goal: the next room's door) */
             else if (len < len_best - 300.f) len_best = len, s_mq_nearer_t = 0.f;
         }
-        if (again) { /* no way to the target over the mesh (Ustengrav's gates shut behind him): the run carries him sooner */
+        if (again && !climbs) { /* no way to the target over the mesh (Ustengrav's gates shut behind him): the run carries him sooner */
             const f32 lx = BOT.t.pos[0] - A.player.pos[0], ly = BOT.t.pos[1] - A.player.pos[1];
             s_bot_lost = BOT.have && !np && (lx * lx + ly * ly > 400.f * 400.f || fabsf(BOT.t.pos[2] - A.player.pos[2]) > 250.f); /* (or
                 * under it: in the ice below Alftand's door, 340 units down, MQ205 80) */
@@ -15303,12 +15417,22 @@ static void bot_frame(f32 dt) {
         if (!BOT.stuck_t) memcpy(BOT.last, A.player.pos, 12);
         s_bot_jump = MQ.on && BOT.stuck_t >= 2.f && !bot_foe(); /* (once a second: Skuldafn's rubble out of the pit, MQ303 120) */
     }
+    { /* on the way up he stalls (Kilkreath's rubble out of the pit, DA09 300): a jump, before he slides off sideways */
+        static f32 up_at[2], up_t, up_wait;
+        up_wait -= dt;
+        if ((up_t += dt) > 0.25f) {
+            const f32 gone = hypotf(A.player.pos[0] - up_at[0], A.player.pos[1] - up_at[1]);
+            if (side_on() && BOT.n && !DR.phase && gone < up_t * 45.f && up_wait <= 0.f && BOT.pts[0][2] > A.player.pos[2] + 12.f && !bot_foe() && !(SIDE.have && SIDE.at_t > 0.f)) s_bot_jump = 1, up_wait = 1.f;
+            up_at[0] = A.player.pos[0], up_at[1] = A.player.pos[1], up_t = 0.f;
+        }
+    }
     if (BOT.log_t <= 0.f) {
         BOT.log_t = getenv("OSK_BOT_LOG") ? (f32)atof(getenv("OSK_BOT_LOG")) : 5.f; /* (s between two of these) */
-        OSK_LOGI("bot: at (%.0f %.0f %.0f) cell %08x, target %d quest %08x obj %u ref %08x (%.0f %.0f %.0f) door %08x path %u still %.0f s",
+        OSK_LOGI("bot: at (%.0f %.0f %.0f) cell %08x, target %d quest %08x obj %u ref %08x (%.0f %.0f %.0f) door %08x path %u still %.0f s, next (%.0f %.0f %.0f)",
                  (double)A.player.pos[0], (double)A.player.pos[1], (double)A.player.pos[2], (unsigned)(DR.interior ? DR.interior_cell : 0),
                  BOT.have, (unsigned)BOT.t.quest, (unsigned)BOT.t.objective, (unsigned)BOT.t.alias_ref, (double)BOT.t.pos[0],
-                 (double)BOT.t.pos[1], (double)BOT.t.pos[2], (unsigned)BOT.t.door, (unsigned)BOT.n, (double)BOT.stuck_t);
+                 (double)BOT.t.pos[1], (double)BOT.t.pos[2], (unsigned)BOT.t.door, (unsigned)BOT.n, (double)BOT.stuck_t,
+                 BOT.n ? (double)BOT.pts[0][0] : 0., BOT.n ? (double)BOT.pts[0][1] : 0., BOT.n ? (double)BOT.pts[0][2] : 0.);
     }
     if (!BOT.have) return;
     int aim = 0;
@@ -15494,6 +15618,7 @@ static void bot_frame(f32 dt) {
         const f32 hx = 15160.f - A.player.pos[0], hy = -83340.f - A.player.pos[1];
         if (hx * hx + hy * hy > 60.f * 60.f) dx = hx, dy = hy;
     }
+    if (side_on()) bot_shut_step(DR.interior ? DR.interior_cell : DR.cur_world, dt);
     for (u32 i = 0; i < SW.n; i++) { /* doors on the way */
         const OskCellRef *r = SW.d[i].open ? NULL : swing_ref(&SW.d[i]);
         if (!r || !osk_world_ref_enabled(SW.d[i].cell, SW.d[i].idx)) continue;
@@ -15506,6 +15631,7 @@ static void bot_frame(f32 dt) {
         if (lv > 100 && lv < 999) again = 2.f;
         if (!lv || (lv < 999 && unlock(SW.d[i].form, lv))) osk_quest_door_use(qs, SW.d[i].form, SW.d[i].base, 0x14u);
         else if (lv > 100 && lv < 999) osk_quest_door_use(qs, SW.d[i].form, SW.d[i].base, 0x14u); /* shut for him, but tried */
+        if (side_on() && lv < 999 && BOT.stuck_t > 2.f && !SW.d[i].open) bot_shut(SW.d[i].form, r->sphere, r->sphere[3]); /* by another way, then */
     }
     for (u32 i = 0; i < BOT.n; i++) {
         f32 ax = BOT.pts[i][0] - A.player.pos[0], ay = BOT.pts[i][1] - A.player.pos[1];
@@ -15545,6 +15671,7 @@ static void bot_frame(f32 dt) {
             u32 hb = 0;
             f32 op[3];
             const u32 gate = k && k < 6 && hit.distance < 90.f ? hit_ref(&hit, &hb) : 0, by = gate ? osk_quest_opener_of(qs, gate, A.player.pos, 450.f, op) : 0;
+            if (side_on() && gate && !by && k == 3 && hit.distance < 60.f && osk_quest_ref_kind(qs, gate) == OSK_FOURCC('A', 'C', 'T', 'I')) bot_shut(gate, hit.point, 60.f);
             static u32 last_gate;
             static f32 gate_t;
             if (by && (gate != last_gate || s_mq_clock > gate_t)) { /* a gate, and what opens it hangs beside it in sight */
@@ -15568,9 +15695,33 @@ static void bot_frame(f32 dt) {
                      (double)hit.normal[0], (double)hit.normal[1], (double)hit.normal[2]);
         }
     }
+    static f32 walk_at[2];
+    s_bot_walk_t += dt;
+    if (hypotf(A.player.pos[0] - walk_at[0], A.player.pos[1] - walk_at[1]) > 700.f) walk_at[0] = A.player.pos[0], walk_at[1] = A.player.pos[1], s_bot_walk_t = 0.f;
     if (s_bot_break.t > 0.f || bot_casting()) { BOT.stuck_t = 0.f; return; } /* (he stands and strikes: bot_break) */
+    static f32 leapt; /* the mesh ends at a hole with floor beyond it: a running jump (Kilkreath's broken bridge, DA09 300) */
+    if ((leapt -= dt) < 0.f && side_on() && !BOT.n && A.col && !bot_foe() && hypotf(BOT.t.pos[0] - A.player.pos[0], BOT.t.pos[1] - A.player.pos[1]) < 700.f) {
+        const f32 l = fmaxf(hypotf(dx, dy), 1.f), down[3] = {0.f, 0.f, -1.f};
+        int hole = 0, beyond = 0;
+        for (int k = 0; k < 7; k++) {
+            const f32 r = k ? 100.f + 50.f * (f32)k : 45.f, o[3] = {A.player.pos[0] + dx / l * r, A.player.pos[1] + dy / l * r, A.player.pos[2] + 90.f};
+            OskRayHit fh;
+            const int floor = osk_collision_raycast(A.col, o, down, 230.f, &fh) && fh.normal[2] > 0.6f;
+            if (k) beyond |= floor;
+            else hole = !floor;
+        }
+        if (hole && beyond) s_bot_jump = 1, leapt = 1.5f;
+    }
     QG.walk = 2;
     QG.walk_yaw = atan2f(dx, dy) + (BOT.stuck_t > 3.f ? sinf(BOT.stuck_t * 2.f) : 0.f);
+    if (side_on() && !s_bot_jump && leapt < 0.f && A.player.grounded && A.col) { /* he runs; at a brink and before a sharp turn he walks */
+        const f32 l = fmaxf(hypotf(dx, dy), 1.f);
+        if (bot_brink(atan2f(dx, dy))) QG.walk = 1;
+        if (BOT.n > 1 && l < 140.f) {
+            const f32 tx = BOT.pts[1][0] - BOT.pts[0][0], ty = BOT.pts[1][1] - BOT.pts[0][1];
+            if ((tx * dx + ty * dy) < 0.6f * l * hypotf(tx, ty)) QG.walk = 1;
+        }
+    }
     static f32 wedge[2], longer;
     if (BOT.stuck_t > 6.f) {
         const f32 wx = wedge[0] - A.player.pos[0], wy = wedge[1] - A.player.pos[1];
@@ -15585,11 +15736,14 @@ static void bot_frame(f32 dt) {
     if (sp_now != way_sp) have_way = 0, was_t = 0.f, BOT.n = 0, BOT.plan_t = 0.f, way_sp = sp_now; /* (another place: its own way) */
     if (BOT.n) memcpy(way, BOT.pts[BOT.n > 3 ? 3 : BOT.n - 1], 12), have_way = 1;
     if (s_bot_detour_t > 0.f) s_bot_detour_t -= dt, was_t = 0.f, was[0] = A.player.pos[0], was[1] = A.player.pos[1];
-    if ((was_t += dt) > 25.f) { /* no further than 25 s ago: set down where the way goes on */
+    static u32 was_for;
+    if (side_on() && (was_for != BOT.t.alias_ref || hypotf(was[0] - A.player.pos[0], was[1] - A.player.pos[1]) > 350.f)) /* (there and back again is not lost) */
+        was_for = BOT.t.alias_ref, was_t = 0.f, was[0] = A.player.pos[0], was[1] = A.player.pos[1];
+    if ((was_t += dt) > (side_on() ? 60.f : 25.f)) { /* no further than 25 s ago: set down where the way goes on */
         const f32 wx = was[0] - A.player.pos[0], wy = was[1] - A.player.pos[1];
         const f32 gx = BOT.t.pos[0] - A.player.pos[0], gy = BOT.t.pos[1] - A.player.pos[1];
         const f32 ux = way[0] - A.player.pos[0], uy = way[1] - A.player.pos[1];
-        if (wx * wx + wy * wy < 350.f * 350.f && gx * gx + gy * gy > 600.f * 600.f && have_way && ux * ux + uy * uy < 3000.f * 3000.f) {
+        if (wx * wx + wy * wy < 350.f * 350.f && gx * gx + gy * gy > 600.f * 600.f && have_way && ux * ux + uy * uy < 3000.f * 3000.f && !(side_on() && (bot_door_between(way) || SIDE.have ? bot_shut_any(sp_now) || bot_door_between(way) : bot_shut_asks(sp_now, 0)))) { /* (not through a shut door) */
             const f32 *to = way, at[3] = {to[0], to[1], to[2] + 20.f};
             OSK_LOGI("bot: lost at (%.0f %.0f %.0f), put at (%.0f %.0f %.0f)", (double)A.player.pos[0], (double)A.player.pos[1], (double)A.player.pos[2], (double)to[0], (double)to[1], (double)to[2]);
             osk_player_place(&A.player, at, A.player.heading);
@@ -15599,6 +15753,10 @@ static void bot_frame(f32 dt) {
     }
     if (BOT.stuck_t > 6.f) BOT.out_t = 2.5f + longer, BOT.out_yaw = fmodf(BOT.out_yaw + 2.4f, 6.2831853f), BOT.stuck_t = 0.f; /* wedged: another way */
     if (BOT.out_t > 0.f && (BOT.out_t -= dt, QG.walk_yaw = BOT.out_yaw, BOT.out_t <= 0.f)) BOT.n = 0;
+    if (BOT.out_t > 0.f && side_on() && bot_brink(BOT.out_yaw)) { /* (not over an edge) */
+        for (int k = 0; k < 8 && bot_brink(BOT.out_yaw); k++) BOT.out_yaw = fmodf(BOT.out_yaw + 0.8f, 6.2831853f);
+        QG.walk_yaw = BOT.out_yaw, QG.walk = 1;
+    }
     if (aim) return;
     A.camera.yaw += wrapf_pi(QG.walk_yaw - A.camera.yaw) * (dt * 3.f < 1.f ? dt * 3.f : 1.f);
     A.camera.pitch = 0.f;
@@ -16532,7 +16690,7 @@ u64 osk_app_playtime_ms(void) { return SV.play_us / 1000u; }
 
 u32 osk_app_dragon_souls(void) { return app_skills() ? app_skills()->dragon_souls : 0u; }
 int osk_app_overencumbered(void) {
-    if (!IT.ok) return 0;
+    if (!IT.ok || bot_carries_all()) return 0;
     const OskPlayerSkills *sk = app_skills();
     OskInvEnchBonuses eb;
     osk_inv_total_bonuses(&eb);
@@ -16540,7 +16698,8 @@ int osk_app_overencumbered(void) {
     OskBlessingBonuses bbon;
     osk_blessings_compute(&s_bless, 0, &bbon);
     const f32 cap = 300.f + 5.f * (f32)(sk ? sk->attribute_ups[2] : 0) +
-                    (osk_app_has_perk(OSK_PERK_EXTRA_POCKETS) ? 100.f : 0.f) + eb.av_mod[32] + bbon.carry_weight_bonus;
+                    (osk_app_has_perk(OSK_PERK_EXTRA_POCKETS) ? 100.f : 0.f) + eb.av_mod[32] + bbon.carry_weight_bonus +
+                    app_magic_av_bonus_own(32); /* (potions) */
     const int wl_heavy = osk_app_has_perk(OSK_PERK_CONDITIONING) || bbon.weightless_equipped_armor;
     const int wl_light = osk_app_has_perk(OSK_PERK_UNHINDERED) || bbon.weightless_equipped_armor;
     return osk_inv_carry_weight(osk_inv_player(), wl_heavy, wl_light) > cap;

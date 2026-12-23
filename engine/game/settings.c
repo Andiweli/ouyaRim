@@ -51,7 +51,7 @@ void osk_game_settings_defaults(OskGameSettings *s) {
     s->eye_height = 118.0f;      /* [ASSUMED] */
     s->sneak_eye_height = 80.0f; /* [ASSUMED] */
     s->step_height = 32.0f;      /* [ASSUMED] */
-    s->max_slope = GM_DEG(50.0f);/* [ASSUMED] */
+    s->max_slope = GM_DEG(52.0f);/* [ASSUMED], at least this: the way up in Kilkreath (NorPitWallFrontStairs01, which its navmesh climbs) has faces of 51.7 */
     s->skin = 0.5f;
 
     s->swim_depth = OSK_SWIM_SHARE * 128.0f;
