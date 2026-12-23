@@ -3304,6 +3304,33 @@ static void test_ghidra_audit_quest_fixes() {
         qs->cb = old;
     }
 
+    // Item 7a4: who goes with the player is through the door in the same moment, and nobody who does not go with them
+    {
+        AiActor *a = &qs->ai[OSK_Q_AI_MAX - 1];
+        const AiActor was = *a;
+        const f32 pp[3] = {qs->player_pos[0], qs->player_pos[1], qs->player_pos[2]};
+        const u32 pw = qs->player_world, pc = qs->player_cell;
+        f32 np[3] = {0.f, 0.f, 0.f};
+        u32 nw = 0, nc = 0;
+        osk_quest_ref_position(qs, REF_NPC2, np, &nw, &nc);
+        const f32 in[3] = {500.f, 500.f, 0.f}, out[3] = {9000.f, 9000.f, 50.f}, at0[3] = {600.f, 500.f, 0.f};
+        qs->player_move_pending = 0;
+        osk_quest_sys_set_player(qs, in, 0, 0xC001);
+        osk_quest_put_ref(qs, REF_NPC2, at0, 0.f, 0, 0xC001);
+        std::memset(a, 0, sizeof *a);
+        a->ref = REF_NPC2, a->proc = OSK_AIPROC_FOLLOW, a->target = OSK_PLAYER_REF, a->used = 1;
+        f32 at[3] = {0.f, 0.f, 0.f};
+        u32 w = 0, c = 0;
+        osk_quest_sys_set_player(qs, out, 0x3C, 0);
+        CHECK(osk_quest_ref_position(qs, REF_NPC2, at, &w, &c) && !c && w == 0x3C && std::fabs(at[0] - out[0]) < 200.f && std::fabs(at[1] - out[1]) < 200.f);
+        a->proc = OSK_AIPROC_TRAVEL;
+        osk_quest_sys_set_player(qs, in, 0, 0xC001);
+        CHECK(osk_quest_ref_position(qs, REF_NPC2, at, &w, &c) && !c && w == 0x3C);
+        *a = was;
+        osk_quest_put_ref(qs, REF_NPC2, np, 0.f, nw, nc);
+        std::memcpy(qs->player_pos, pp, sizeof pp), qs->player_world = pw, qs->player_cell = pc;
+    }
+
     // Item 7a3: Reset brings back one who fell, whole and where the script wants them (a siege's reinforcements)
     {
         const OskQuestCallbacks old = qs->cb;

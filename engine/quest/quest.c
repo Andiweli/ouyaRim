@@ -859,9 +859,11 @@ void osk_quest_sys_set_player(OskQuestSys *qs, const f32 pos[3], u32 world, u32 
         if (dx * dx + dy * dy > 512.f * 512.f || interior_cell != qs->player_cell) { qs->player_move_pending--; return; }
         qs->player_move_pending = 0;
     }
+    const u32 w = qs->player_world, c = qs->player_cell;
     memcpy(qs->player_pos, pos, 12);
     qs->player_world = world;
     qs->player_cell = interior_cell;
+    if ((w || c) && (c != interior_cell || (!c && w != world))) osk_q_ai_player_left(qs, w, c);
 }
 
 u64 osk_quest_sys_menu_update(OskQuestSys *qs, f32 real_dt, u32 budget_us) {

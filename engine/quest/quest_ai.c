@@ -1907,6 +1907,19 @@ static void follow_step(OskQuestSys *qs, AiActor *a, f32 dt) {
     set_logical(qs, a->ref, to.pos, to.world, to.cell);
     qs->ai_st.door_hops++;
 }
+/* Who goes with the player is through the door with him, in the same moment: a script at the other side looks at once who has
+ * come out (Darkwater Pass's Derkeethus; a second and a half later he had other orders, and went back into his pit). */
+void osk_q_ai_player_left(OskQuestSys *qs, u32 world, u32 cell) {
+    for (u32 i = 0; i < OSK_Q_AI_MAX; i++) {
+        AiActor *a = &qs->ai[i];
+        Spot me;
+        if (!a->ref || a->proc != OSK_AIPROC_FOLLOW || a->target != OSK_PLAYER_REF || !a->used || ref_dead(qs, a->ref) || !ref_spot(qs, a->ref, &me) || !same_space(me.world, me.cell, world, cell)) continue;
+        const f32 at[3] = {qs->player_pos[0] - 96.f, qs->player_pos[1] - 96.f, qs->player_pos[2]};
+        osk_quest_put_ref(qs, a->ref, at, 0.f, qs->player_world, qs->player_cell); /* (he still stands at the old place: it is not to be written over the new one) */
+        a->moving = 0, a->t = 0.f;
+        qs->ai_st.door_hops++;
+    }
+}
 
 /* Lock Doors / Unlock Doors: the doors at the package's location that have a lock, either side of them. Indoors that is the
  * cell, as the location is where they sleep or work [ASSUMED], outside its radius. A door without a lock stays as it is. */
@@ -2524,6 +2537,7 @@ static u32 pick(OskQuestSys *qs, AiActor *a, u32 *quest, u32 *scene, s16 *act, u
 static void evaluate_now(OskQuestSys *qs, AiActor *a);
 static void evaluate(OskQuestSys *qs, AiActor *a) {
     s_acting.valid = 0; /* something just changed */
+    if (qs->player_new_space && a->pkg) { a->eval_t = 0.f; return; } /* (in a moment: osk_quest_ai_update) */
     evaluate_now(qs, a);
 }
 /* Who has walked up to a body goes after it when it did not stay there: a dragon shot down over Kynesgrove slides a thousand units
@@ -5339,7 +5353,9 @@ void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
             if (!qs->ai_ref[slot]) continue;
             AiActor *a = &qs->ai[slot];
             a->eval_t -= dt;
-            if (a->eval_t <= 0.f && evals < AI_EVALS_PER_UPDATE &&
+            /* (not in the moment the player comes into another place: every force greet and what waits for one looks away then,
+             * and Derkeethus, just out of his cave, was off back into it) */
+            if (a->eval_t <= 0.f && !qs->player_new_space && evals < AI_EVALS_PER_UPDATE &&
                 (evals == 0 || qs->repeatable || osk_time_us() - teval0 < 350u)) {
                 evaluate_now(qs, a);
                 evals++;
