@@ -34,6 +34,7 @@ typedef struct OskSideBrain {
     u32 (*progress)(OskQuestSys *qs, u32 quest);                              /* changes with every stage done and objective shown */
     int (*give_up)(OskQuestSys *qs);                                          /* no way on in this one: 1 = there is another in the line */
     int (*craft)(u32 furniture, u32 item);                                    /* through the menu of the bench he used */
+    void (*barred)(u32 door);                                                 /* he stood before it: no key of his opens it */
 } OskSideBrain;
 extern const OskSideBrain *osk_side_brain;
 #endif

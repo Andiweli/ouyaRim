@@ -30,6 +30,7 @@ static void side_used(u32 ref) { /* a lever pulled four times in a second counts
 static void side_barred(u32 door) {
     OSK_LOGI("side: NOTE: door %08x wants a key he does not have", (unsigned)door);
     SIDE.barred = 1;
+    osk_side_brain->barred(door);
 }
 static int side_choice(OskQuestSys *qs, const OskDialogueView *v) {
     const int c = osk_side_brain->choice(qs, SIDE.quest, v);

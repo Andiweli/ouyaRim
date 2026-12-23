@@ -4,7 +4,7 @@ Written by `scripts/side_quests.py` (osk-sim, the whole game code on the compute
 *finished*: from its own start to its end. *finished, helped*: the same, but he could not do one thing himself (press a thing he never had
 under the crosshair, get through to somebody, find the way on foot), so it was done for him; that is not counted as finished.
 
-**127 of 385 finish by themselves**, 42 with a hand, 53 stop on the way, 81 do not begin, 81 not played yet.
+**151 of 385 finish by themselves**, 47 with a hand, 53 stop on the way, 119 do not begin, 13 not played yet.
 
 ## Companions: 17 of 25
 
@@ -290,7 +290,7 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | CWMiscObj | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | CWPostWhiterunObj | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 
-## Freeform and favors: 23 of 110
+## Freeform and favors: 46 of 110
 
 | quest | state | stages | reason |
 |---|---|---|---|
@@ -348,12 +348,12 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | FreeformMorthalB | finished, helped | 10 20 | set down behind the door 400 units on: no way there on foot |
 | FreeformOldHroldanB | finished, helped | 5 10 100 | 00076103 (base 00022f54, 50 away, -9 up) never under the crosshair |
 | FreeformRiften01 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
-| FreeformRiften02 | stuck | 10 | stage 10, running: no way on, at (172344 -100685 11127) cell 00000000 world 0000003c |
+| FreeformRiften02 | finished |  |  |
 | FreeformRiften03 | finished, helped | 10 20 200 | 00019e02 (base 000136bb, 73 away, -51 up) never under the crosshair |
-| FreeformRiften04 | stuck | 10 | stage 10, running: no way on, at (171641 -96751 11136) cell 00000000 world 0000003c |
+| FreeformRiften04 | finished, helped | 10 20 30 40 60 200 | 00019dd4 (base 00013364, 47 away, -0 up) never under the crosshair |
 | FreeformRiften05 | not begun |  | stage 0, not running: no way on, at (1358 -868 274) cell 000240b7 world 0000003c |
-| FreeformRiften06 | stuck | 10 | stage 10, running: no way on, at (170064 -96025 10889) cell 00000000 world 0000003c |
-| FreeformRiften07 | stuck | 10 | stage 10, running: no way on, at (171650 -93416 11135) cell 00000000 world 0000003c |
+| FreeformRiften06 | finished, helped |  | 00019dc9 (base 00013373, 132 away, -11 up) never under the crosshair |
+| FreeformRiften07 | finished, helped |  | 00019e14 (base 00013369, 58 away, -0 up) never under the crosshair |
 | FreeformRiften08 | stuck | 10 | stage 10, running: no way on, at (138386 106967 -13955) cell 00000000 world 0000003c |
 | FreeformRiften09 | stuck | 10 | stage 10, running: 2400 s without a new stage, at (-12784 2638 -2063) cell 0001523d world 0000003c |
 | FreeformRiften10 | stuck | 10 | stage 10, running: no way on, at (171652 -96746 11137) cell 00000000 world 0000003c |
@@ -367,81 +367,81 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | FreeformRiften18 | stuck | 10 | stage 10, running: no way on, at (171639 -96736 11136) cell 00000000 world 0000003c |
 | FreeformRiften19 | ended | 10 30 250 | stage 250, not running: no way on, at (172513 -91114 11116) cell 00000000 world 0000003c |
 | FreeformRiften20 | not begun |  | stage 0, not running: no way on, at (-100 -303 125) cell 00016bdb world 0000003c |
-| FreeformRiften21 | not played | | |
-| FreeformRiften22 | not played | | |
-| FreeformRiftenThane | not played | | |
-| FreeformRiverwood01 | not played | | |
-| FreeformSalviusFarmA | not played | | |
-| FreeformSarethiFarm | not played | | |
-| FreeformShipsDawnstar | not played | | |
-| FreeformShipsWindhelm | not played | | |
-| FreeformShorsStone01 | not played | | |
-| FreeformShorsStone02 | not played | | |
-| FreeformSkyHavenTempleB | not played | | |
-| FreeformSkyHavenTempleD | not played | | |
-| FreeformSkyhavenTempleA | not played | | |
-| FreeformSoljundsSinkholeA | not played | | |
-| FreeformStonehillsA | not played | | |
-| FreeformValdDebt | not played | | |
-| FreeformWhiterunQuest01 | not played | | |
-| FreeformWhiterunQuest02 | not played | | |
-| FreeformWhiterunQuest03 | not played | | |
-| FreeformWhiterunQuest04 | not played | | |
-| FreeformWhiterunQuest05 | not played | | |
-| FreeformWindhelmA | not played | | |
-| FreeformWinterholdA | not played | | |
-| HousePurchase | not played | | |
-| JailQuest | not played | | |
-| RelationshipMarriage | not played | | |
-| RelationshipMarriageFIN | not played | | |
-| RoriksteadFreeform | not played | | |
-| SolitudeFreeform01 | not played | | |
-| SolitudeFreeform02 | not played | | |
-| SolitudeFreeform03 | not played | | |
-| SolitudeFreeform04 | not played | | |
-| SolitudeFreeform06 | not played | | |
-| SolitudeFreeform07 | not played | | |
-| TutorialAlchemy | not played | | |
-| TutorialBlacksmithing | not played | | |
-| TutorialEnchanting | not played | | |
+| FreeformRiften21 | finished | 10 40 200 |  |
+| FreeformRiften22 | not begun |  | stage 0, running: no way on, at (171551 -93408 11135) cell 00000000 world 0000003c |
+| FreeformRiftenThane | not begun |  |  |
+| FreeformRiverwood01 | finished | 10 220 320 |  |
+| FreeformSalviusFarmA | finished | 10 20 |  |
+| FreeformSarethiFarm | finished, helped | 10 20 30 200 | 00019e11 (base 00019bfe, 58 away, -0 up) never under the crosshair |
+| FreeformShipsDawnstar | finished | 10 15 200 |  |
+| FreeformShipsWindhelm | finished | 10 15 200 |  |
+| FreeformShorsStone01 | finished | 10 20 30 200 |  |
+| FreeformShorsStone02 | finished | 10 20 30 200 |  |
+| FreeformSkyHavenTempleB | not begun |  | stage 0, not running: no way on, at (133198 -2392 2045) cell 00000000 world 00035699 |
+| FreeformSkyHavenTempleD | not begun |  | stage 0, running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| FreeformSkyhavenTempleA | not begun |  | stage 0, running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| FreeformSoljundsSinkholeA | finished | 10 20 100 |  |
+| FreeformStonehillsA | finished | 10 20 |  |
+| FreeformValdDebt | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| FreeformWhiterunQuest01 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| FreeformWhiterunQuest02 | finished | 10 20 200 |  |
+| FreeformWhiterunQuest03 | finished | 10 200 |  |
+| FreeformWhiterunQuest04 | finished | 10 20 200 |  |
+| FreeformWhiterunQuest05 | finished | 10 200 |  |
+| FreeformWindhelmA | finished | 10 200 |  |
+| FreeformWinterholdA | stuck | 10 20 | stage 20, running: 2400 s without a new stage, at (1200 -5201 399) cell 000151f5 world 0000003c |
+| HousePurchase | finished | 10 |  |
+| JailQuest | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| RelationshipMarriage | not begun |  | stage 0, running: no way on, at (171654 -93435 11135) cell 00000000 world 0000003c |
+| RelationshipMarriageFIN | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| RoriksteadFreeform | finished | 5 10 20 30 |  |
+| SolitudeFreeform01 | finished | 5 10 20 200 |  |
+| SolitudeFreeform02 | finished | 10 20 200 |  |
+| SolitudeFreeform03 | ended | 10 200 | stopped at stage 200 without being completed |
+| SolitudeFreeform04 | finished | 10 200 |  |
+| SolitudeFreeform06 | finished | 10 20 200 |  |
+| SolitudeFreeform07 | not begun |  | stage 0, running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| TutorialAlchemy | finished | 10 20 |  |
+| TutorialBlacksmithing | finished | 10 20 30 40 50 60 70 80 90 100 110 |  |
+| TutorialEnchanting | stuck | 100 | stage 100, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 
-## Radiant and world events: 0 of 25
+## Radiant and world events: 1 of 25
 
 | quest | state | stages | reason |
 |---|---|---|---|
-| BQ01 | not played | | |
-| BQ02 | not played | | |
-| BQ03 | not played | | |
-| BQ04 | not played | | |
-| WE100ObjA | not played | | |
-| WE100ObjB | not played | | |
-| WE100ObjC | not played | | |
-| WE100ObjD | not played | | |
-| WE100ObjE | not played | | |
-| WE100ObjF | not played | | |
-| WE100ObjG | not played | | |
-| WE100ObjH | not played | | |
-| WE100ObjI | not played | | |
-| WE100ObjJ | not played | | |
-| WEDA02 | not played | | |
-| WIAddItem07 | not played | | |
-| WIAssault02 | not played | | |
-| WICastMagic02 | not played | | |
-| WICastMagic03 | not played | | |
-| WICastMagic04 | not played | | |
-| WIChangeLocation03 | not played | | |
-| WIChangeLocation04 | not played | | |
-| WIGamesHideAndSeek | not played | | |
-| WIGamesTag | not played | | |
-| WIKill04 | not played | | |
+| BQ01 | not begun |  | stage 0, not running: no way on, at (33587 -4824 -4262) cell 00000000 world 0000003c |
+| BQ02 | not begun |  | stage 0, not running: no way on, at (33587 -4824 -4262) cell 00000000 world 0000003c |
+| BQ03 | finished | 10 100 200 |  |
+| BQ04 | stuck |  | stage 0, not running: no way on, at (33587 -4825 -4262) cell 00000000 world 0000003c |
+| WE100ObjA | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| WE100ObjB | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| WE100ObjC | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| WE100ObjD | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| WE100ObjE | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| WE100ObjF | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| WE100ObjG | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| WE100ObjH | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| WE100ObjI | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| WE100ObjJ | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| WEDA02 | finished, helped | 1 255 | 00037efc (base 0004a5ee, 139 away, 161 up) never under the crosshair |
+| WIAddItem07 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| WIAssault02 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| WICastMagic02 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| WICastMagic03 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| WICastMagic04 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| WIChangeLocation03 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| WIChangeLocation04 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| WIGamesHideAndSeek | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| WIGamesTag | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| WIKill04 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 
 ## Hidden helpers with a journal entry: 0 of 6
 
 | quest | state | stages | reason |
 |---|---|---|---|
-| DialogueFollower | not played | | |
-| DialogueTutorial | not played | | |
-| TG00ArrestMonitor | not played | | |
-| TG01ActorKillMonitor | not played | | |
-| TG03ActorKillMonitor | not played | | |
-| TG04ActorKiIllMonitor | not played | | |
+| DialogueFollower | not begun |  | stage 0, running: no way on, at (23294 -44507 -8) cell 00000000 world 0000003c |
+| DialogueTutorial | cut |  | nothing in the game's data sets another stage of it |
+| TG00ArrestMonitor | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| TG01ActorKillMonitor | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| TG03ActorKillMonitor | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| TG04ActorKiIllMonitor | not begun |  | stage 0, not running: no way on, at (-4554 -1754 -16) cell 00016bd0 world 00016bb4 |

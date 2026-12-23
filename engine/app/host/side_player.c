@@ -389,6 +389,8 @@ static int sp_craft(OskQuestSys *qs, u32 q, OskSideGoal *g) {
 }
 /* He stands before a door that opens only with its key (the Oculory, mg06 30): where the key is. One a quest put into a chest
  * or on somebody first, then what lies about and what is in the chests and on the bodies of the cells that are loaded. */
+static u32 s_sp_barred; /* the door he has just stood before in vain */
+static void sp_barred(u32 door) { s_sp_barred = door; }
 static int sp_key_at(OskQuestSys *qs, OskSideGoal *g, u32 key, u32 from, const f32 *pos) {
     u32 w = g_bot.world, c = g_bot.cell;
     f32 p[3];
@@ -398,6 +400,42 @@ static int sp_key_at(OskQuestSys *qs, OskSideGoal *g, u32 key, u32 from, const f
         memcpy(p, pos, 12), w = g_bot.world, c = g_bot.cell;
     }
     g->how = OSK_SIDE_LOOT, g->ref = from, g->item = key, g->world = c ? 0 : w, g->cell = c, memcpy(g->pos, p, 12);
+    return 1;
+}
+/* A door no key opens, shut by a quest (Riften's gates, until the guard at the north one has had his say): that quest first */
+static u32 sp_gate_prop(OskQuestSys *qs, u32 form, u32 want) { /* the quest in a property of the form's scripts; with `want`: 1 if one holds that */
+    const void *bind = osk_quest_bindings(qs);
+    const OskScrBindForm *bf = bind ? osk_script_bindings_find(bind, form) : NULL;
+    const OskScrBindAttach *at = bf ? (const OskScrBindAttach *)((const u8 *)bind + bf->attach_off) : NULL;
+    for (u32 k = 0; bf && k < bf->attach_count; k++) {
+        const OskScrBindProp *p = (const OskScrBindProp *)((const u8 *)bind + at[k].prop_off);
+        for (u32 i = 0; i < at[k].prop_count; i++) {
+            if (p[i].value.type != OSK_SCR_T_OBJECT) continue;
+            if (want ? p[i].value.v.u == want : osk_q_index(qs, p[i].value.v.u) >= 0) return want ? 1u : p[i].value.v.u;
+        }
+    }
+    return 0;
+}
+static u32 sp_gate_quest(OskQuestSys *qs, u32 door) { /* 0: none that runs, or he has been to it for this one before */
+    static u32 of, q;
+    if (of != door) {
+        const u32 other = osk_quest_door_partner(qs, door);
+        of = door, q = sp_gate_prop(qs, door, 0);
+        if (!q && other) q = sp_gate_prop(qs, other, 0);
+        for (u32 i = 0; !q && i < qs->nquest; i++)
+            if (osk_quest_is_running(qs, qs->qkeys[i]) && sp_gate_prop(qs, qs->qkeys[i], door)) q = qs->qkeys[i];
+    }
+    return q && q != SP.tq && q != SP.wq && osk_quest_is_running(qs, q) && !dep_skipped(q) ? q : 0;
+}
+static int sp_gate(OskQuestSys *qs, OskSideGoal *g) {
+    const u32 door = s_sp_barred, q = door ? sp_gate_quest(qs, door) : 0;
+    s_sp_barred = 0;
+    if (!q) return 0;
+    OSK_LOGI("side: door %08x is shut by %s: that first", (unsigned)door, osk_quest_edid(qs, q));
+    SP.wq = q, SP.wst = osk_quest_get_stage(qs, q), SP.want = 0;
+    if (g_ndep_skip < 32) g_dep_skip[g_ndep_skip++] = q;
+    sp_new_stage();
+    g->how = OSK_SIDE_DID;
     return 1;
 }
 static int sp_key(OskQuestSys *qs, OskSideGoal *g) {
@@ -495,7 +533,7 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
     const s32 st = osk_quest_get_stage(qs, q);
     g_want_stage = SP.wq != SP.tq && osk_quest_is_running(qs, q) ? SP.want : 0;
     replay_dialogue_targets(qs, q, st, 1);
-    if (sp_key(qs, g) || side_puzzle(qs, q, st, g) || sp_job_draw(qs, q, g)) return;
+    if (sp_key(qs, g) || sp_gate(qs, g) || side_puzzle(qs, q, st, g) || sp_job_draw(qs, q, g)) return;
     const u32 foe = sp_kill(qs, q);
     if (foe) {
         u32 w = 0, c = 0;
@@ -631,7 +669,10 @@ static void sp_said(OskQuestSys *qs, const OskDialogueView *v, u32 pick) {
  * takes the way an unlocked door leads */
 static void sp_around(OskQuestSys *qs, OskQuestTarget *t) {
     s32 lv = 0;
-    if (!t->door || osk_quest_ref_lock(qs, t->door, &lv) != 1 || lv <= 100) return;
+    OskRecLock rec;
+    if (!t->door || !osk_q_ref_is_locked(qs, t->door)) return;
+    if (osk_quest_ref_lock(qs, t->door, &lv) < 0 || lv <= 0) lv = ui_row("ULCK", t->door, &rec, sizeof rec) ? (s32)rec.level : 0; /* (no script has touched it) */
+    if (lv <= 100 || sp_gate_quest(qs, t->door)) return;
     OskQuestTarget o = *t;
     const u32 at = t->container ? t->container : t->alias_ref;
     u32 w = 0, c = 0;
@@ -661,7 +702,7 @@ static u32 sp_progress(OskQuestSys *qs, u32 q) {
     of = q;
     return was = h;
 }
-static const OskSideBrain k_brain = {sp_quest, sp_done, sp_targets, osk_q_route_avoid, sp_around, sp_busy, sp_next, sp_choice, sp_said, sp_result, sp_progress, sp_give_up, sp_craft_at};
+static const OskSideBrain k_brain = {sp_quest, sp_done, sp_targets, osk_q_route_avoid, sp_around, sp_busy, sp_next, sp_choice, sp_said, sp_result, sp_progress, sp_give_up, sp_craft_at, sp_barred};
 void side_player_init(const char *data) { /* after the app is up, for OSK_BOT=mq:... */
     OskQuestSys *qs = osk_quest_app_sys();
     const char *b = getenv("OSK_BOT");
