@@ -908,6 +908,26 @@ u32 osk_quest_shaders(const OskQuestSys *qs, u32 *ref, u32 *efsh, f32 *ago, u32 
     }
     return n;
 }
+u32 osk_quest_visuals(const OskQuestSys *qs, u32 *ref, u32 *rfct, u32 *target, f32 *left, u32 cap) {
+    u32 n = 0;
+    for (u32 i = 0; i < qs->kv_cap && n < cap; i++) {
+        if (qs->kv[i].kind != KV_VISUAL) continue;
+        const f32 end = bits_f(qs->kv[i].val);
+        if (end >= 0.f && end <= qs->fx_clock) continue;
+        const u32 *to = osk_q_kv((OskQuestSys *)qs, KV_VISUALTO, qs->kv[i].a, qs->kv[i].b, 0);
+        ref[n] = qs->kv[i].a, rfct[n] = qs->kv[i].b, target[n] = to ? *to : 0;
+        left[n++] = end < 0.f ? -1.f : end - qs->fx_clock;
+    }
+    return n;
+}
+void osk_q_visual(OskQuestSys *qs, u32 rfct, u32 ref, u32 target, f32 seconds) { /* seconds 0: stop */
+    if (!rfct || !ref) return;
+    u32 *k = seconds != 0.f ? osk_q_kv(qs, KV_VISUAL, ref, rfct, 1) : NULL;
+    if (k) *k = f_bits(seconds < 0.f ? -1.f : qs->fx_clock + seconds), qs->shader_next = 0.f;
+    else osk_q_kv_remove(qs, KV_VISUAL, ref, rfct);
+    if (!k || !target) osk_q_kv_remove(qs, KV_VISUALTO, ref, rfct);
+    else if ((k = osk_q_kv(qs, KV_VISUALTO, ref, rfct, 1)) != NULL) *k = target;
+}
 u32 osk_quest_body_events(const OskQuestSys *qs, u32 ref, u32 *name, f32 *ago, u32 cap) {
     u32 n = 0;
     for (u32 i = 0; ref && i < qs->kv_cap; i++) {
@@ -2271,17 +2291,19 @@ static const struct { const char *cls, *fn; OskScriptNativeFn f; } kVanilla[] = 
     {"Weather", "GetCurrentWeatherTransition", w_transition}, {"Weather", "GetSkyMode", w_sky}, {"Weather", "FindWeather", w_find},
     {"Weather", "GetOutgoingWeather", w_out},
 };
-/* Effect shaders that ran out: the game ends them itself; the entry goes (a look at the store every second while any is timed). */
+/* Effect shaders and visual effects that ran out: the game ends them itself; the entry goes (a look at the store every second while any is timed). */
 static void shaders_step(OskQuestSys *qs, f32 dt) {
     if (qs->shader_next < 0.f || (qs->shader_next -= dt) > 0.f) return;
     f32 timed = -1.f;
     for (u32 i = 0; i < qs->kv_cap; i++) {
-        if (qs->kv[i].kind != KV_SHADER) continue;
+        const int visual = qs->kv[i].kind == KV_VISUAL;
+        if (qs->kv[i].kind != KV_SHADER && !visual) continue;
         const f32 end = bits_f(qs->kv[i].val);
         if (end < 0.f) continue;
         if (end > qs->fx_clock) { timed = 1.f; continue; }
         const u32 ref = qs->kv[i].a, e = qs->kv[i].b;
-        osk_q_kv_remove(qs, KV_SHADER, ref, e), osk_q_kv_remove(qs, KV_SHADERAT, ref, e);
+        if (visual) osk_q_visual(qs, e, ref, 0, 0.f);
+        else osk_q_kv_remove(qs, KV_SHADER, ref, e), osk_q_kv_remove(qs, KV_SHADERAT, ref, e);
         timed = 0.1f; /* slots moved: look again soon */
         break;
     }

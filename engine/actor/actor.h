@@ -841,6 +841,8 @@ typedef u32 (*OskActorLayersFn)(u32 ref_id, int kind, f32 feet, f32 height, cons
 void osk_actors_set_layers(OskActorLayersFn fn);
 /* Where a particle of its effect shader is born, and which way it leaves (fx/body_emit.h). 0 = it is not here. */
 int osk_actors_emit_point(u32 ref_id, u32 *rng, f32 pos[3], f32 out[3]);
+/* Where a bone (osk_anim_name_hash; 0 the whole body) of somebody who is here is and how it is turned (3x4). 0 = not here, or it has none. */
+int osk_actors_node_xform(u32 ref_id, u32 node, f32 out[12]);
 /* Convenience: feet position (+ heading, may be NULL) of a loaded or scheduled actor. Returns 0 if unknown. */
 int osk_actors_position(u32 ref_id, f32 pos[3], f32 *heading);
 /* 1 when the ref was killed (osk_actors_command DIE), loaded or not. */

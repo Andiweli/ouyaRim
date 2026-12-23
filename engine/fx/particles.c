@@ -1463,6 +1463,15 @@ static int set_find(u64 key) {
     }
     return P.h && lo < P.h->set_count && P.sets[lo].mesh_key == key ? (int)lo : -1;
 }
+int osk_particles_fx_has_clip(u64 mesh_key, u32 clip) {
+    const int si = P.ok && s_p == s_state ? set_find(mesh_key) : -1;
+    for (u32 j = 0; si >= 0 && P.more && j < P.sets[si].emitter_count; j++) {
+        const u32 e = P.sets[si].emitter_first + j;
+        for (u32 i = more_first(P.clips, P.more->clip_count, sizeof *P.clips, e); i < P.more->clip_count && P.clips[i].emitter == e; i++)
+            if (P.clips[i].name == clip) return 1;
+    }
+    return 0;
+}
 int osk_particles_fx_has(u64 mesh_key) { return P.ok && s_p == s_state && set_find(mesh_key) >= 0; }
 
 OskFxId osk_particles_fx_start(u64 mesh_key, const f32 world[12], f32 duration) {

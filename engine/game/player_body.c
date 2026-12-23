@@ -410,6 +410,7 @@ static struct {
     u8 fx_ok;
     f32 arrow[3]; /* the WEAPON bone */
     u8 arrow_ok;
+    const struct BRig *rig; /* the body these are of (B.r1 or B.r3) */
 } BH;
 
 /* ------------------------------------------------------------------ loading */
@@ -2166,7 +2167,15 @@ int osk_body_effects_xform(f32 out[12]) {
     return BH.fx_ok;
 }
 
+int osk_body_node_xform(u32 node, f32 out[12]) {
+    const BRig *r = BH.rig;
+    const int b = r && r->ok && r->model_valid && node ? osk_anim_skeleton_find(&r->skel, node) : -1;
+    if (b >= 0) mat34_mul(r->world, r->model[b], out);
+    return b >= 0;
+}
+
 static void body_hands_update(const BRig *r) {
+    BH.rig = r;
     BH.ok[0] = BH.ok[1] = BH.arrow_ok = BH.fx_ok = 0;
     if (!r || !r->ok || !r->model_valid) return;
     if (r->weapon_bone >= 0) {

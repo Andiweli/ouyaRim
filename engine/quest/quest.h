@@ -734,6 +734,8 @@ u32 osk_quest_actor_visual_abilities(OskQuestSys *qs, u32 ref, u32 npc);
 /* Effect shaders scripts have on `ref` (EffectShader.Play): EFSH forms; left[] = seconds left, < 0 until stopped. */
 u32 osk_quest_effect_shaders(const OskQuestSys *qs, u32 ref, u32 *efsh, f32 *left, u32 cap);
 u32 osk_quest_shaders(const OskQuestSys *qs, u32 *ref, u32 *efsh, f32 *ago, u32 cap); /* everybody's, and since when; the whole store is looked through */
+/* The visual effects scripts have on anybody (VisualEffect.Play): whom each is turned to (0 nobody), seconds left (< 0 until stopped). */
+u32 osk_quest_visuals(const OskQuestSys *qs, u32 *ref, u32 *rfct, u32 *target, f32 *left, u32 cap);
 /* What scripts did to somebody's model (the PlaySubGraphAnimation events it knows), oldest first, and put on him (EquipItem). */
 u32 osk_quest_body_events(const OskQuestSys *qs, u32 ref, u32 *name, f32 *ago, u32 cap);
 void osk_quest_body_whole(OskQuestSys *qs, u32 ref); /* it came back to life: none of that any more */

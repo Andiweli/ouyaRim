@@ -101,7 +101,9 @@ enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_
        KV_ZONELVL /* (ECZN, 0) = its level | the hour somebody there was last met << 8 (quest_level.c) */,
        KV_REFCOUNT /* (object reference, 0) = how many of its base it is, when more than one (250 gold) */,
        KV_BODYANIM /* (actor, osk_bodyfx_name) = f32 fx_clock second a script last sent its model this event (PlaySubGraphAnimation) */,
-       KV_SHADERAT /* (ref, EFSH) = f32 fx_clock second it began: a loaded one goes on where it was */ };
+       KV_SHADERAT /* (ref, EFSH) = f32 fx_clock second it began: a loaded one goes on where it was */,
+       KV_VISUAL /* (ref, RFCT) = f32 fx_clock second it ends, < 0 until stopped (VisualEffect.Play) */,
+       KV_VISUALTO /* (ref, RFCT) = whom it is turned to */ };
 enum { OSK_QX_FLAGS = 0 /* OSK_QAS_* */, OSK_QX_SCALE, OSK_QX_LANDING, OSK_QX_EXPR /* 1 + mood | strength << 8 */, OSK_QX_EYES,
        OSK_QX_VOICE_RECOVERY /* f32 fx_clock second */, OSK_QX_DEATH_MINUTE /* game minute + 1 */, OSK_QX_FAVOR_POINTS,
        OSK_QX_CAUSE /* SetActorCause */, OSK_QX_SPEECH_DAY /* game day + 1 the bribe / threat was given */,
@@ -627,6 +629,7 @@ int osk_q_ref_loc(const OskQuestSys *qs, u32 form, f32 pos[3], f32 rot[3], u32 *
 int osk_q_ref_loaded(const OskQuestSys *qs, u32 form);
 u32 *osk_q_kv(OskQuestSys *qs, u32 kind, u32 a, u32 b, int create);
 void osk_q_scripts_anew(OskQuestSys *qs, u32 ref);
+void osk_q_visual(OskQuestSys *qs, u32 rfct, u32 ref, u32 target, f32 seconds); /* VisualEffect.Play (< 0 until stopped), 0 Stop */
 void osk_q_kv_remove(OskQuestSys *qs, u32 kind, u32 a, u32 b); /* frees the slot (and a version 1 slot of the key) */
 /* T-QUEST3 form lists ('FLST' table + FormList.AddForm): `form` (or a reference's base) is in `list`, nested lists
  * followed (4 levels). osk_q_flst_entries: the static entries (NULL when `list` is no FLST). */

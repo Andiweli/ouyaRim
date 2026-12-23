@@ -155,10 +155,13 @@ int main(int argc, char **argv) {
         const auto from = source.find(p);
         const std::string &file = from != source.end() ? from->second : p;
         if (!bsa.find(file) || !bsa.extract(file, d, &err)) continue;
-        static const char kSeq[] = "NiControllerSequence", kNode[] = "NamedNode&";
+        static const char kSeq[] = "NiControllerSequence", kNode[] = "NamedNode&", kMulti[] = "MultiTechnique", kSkin[] = "SkinInstance";
         const bool seqs = std::search(d.begin(), d.end(), kSeq, kSeq + sizeof kSeq - 1) != d.end();
         const bool node = std::search(d.begin(), d.end(), kNode, kNode + sizeof kNode - 1) != d.end();
-        if (art ? !node : !seqs) continue;
+        // parts on several bones, or a skin of its own: nothing that hangs on one bone
+        const bool spread = art && (std::search(d.begin(), d.end(), kMulti, kMulti + sizeof kMulti - 1) != d.end() ||
+                                    std::search(d.begin(), d.end(), kSkin, kSkin + sizeof kSkin - 1) != d.end());
+        if (art ? !node && !spread : !seqs) continue;
         OskBodyFxModel m{};
         m.key = osk_path_key(p.c_str());
         NifFile nif;
@@ -166,8 +169,9 @@ int main(int argc, char **argv) {
         if (art) { // (NiStringsExtraData "AttachT": the length, then the text)
             const auto at = std::search(d.begin(), d.end(), kNode, kNode + sizeof kNode - 1);
             u32 n = 0;
-            if (at - d.begin() >= 4) std::memcpy(&n, &*at - 4, 4);
-            if (n > sizeof kNode - 1 && n < 128 && (long)n <= d.end() - at) m.node = osk_anim_name_hash(std::string(at + (sizeof kNode - 1), at + (long)n).c_str());
+            if (!spread && at - d.begin() >= 4) std::memcpy(&n, &*at - 4, 4);
+            if (spread) m.node = OSK_BODYFX_NODE_NONE;
+            else if (n > sizeof kNode - 1 && n < 128 && (long)n <= d.end() - at) m.node = osk_anim_name_hash(std::string(at + (sizeof kNode - 1), at + (long)n).c_str());
         } else if (!clips_of(p, d, nif, o, m, err)) { std::printf("%s: FAILED %s\n", p.c_str(), err.c_str()), failed++; continue; }
         if (m.node || m.clip_count) o.models.push_back(m);
     }

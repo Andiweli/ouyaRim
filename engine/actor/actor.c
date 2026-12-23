@@ -7545,6 +7545,15 @@ int osk_actors_emit_point(u32 ref_id, u32 *rng, f32 pos[3], f32 out[3]) {
     for (int k = 0; k < 3; k++) out[k] = l > 0.f ? d[k] * l : k == 2;
     return 1;
 }
+int osk_actors_node_xform(u32 ref_id, u32 node, f32 out[12]) {
+    const Actor *a = find_actor(ref_id);
+    if (!a || !a->model_valid) return 0;
+    const int b = node ? osk_anim_skeleton_find(&G.sets[a->set].skel, node) : -1;
+    if (node && b < 0) return 0;
+    if (b < 0) memcpy(out, a->model_w, 12 * sizeof(f32));
+    else mat34_mul(a->model_w, a->model[b], out);
+    return 1;
+}
 static const OskMembrane *s_emit_layer[OSK_LAYER_KINDS][4]; /* of the actor being drawn */
 static u32 s_emit_layers[OSK_LAYER_KINDS], s_emit_kind;
 static const OskBodyClip *s_emit_clip; /* what the mesh being drawn does (NULL nothing) */

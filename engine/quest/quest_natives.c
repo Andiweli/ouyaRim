@@ -1701,6 +1701,7 @@ static int p_shake(OskScriptCall *c, void *u) {
 static int p_visual(OskScriptCall *c, void *u, f32 seconds) {
     OskQuestSys *qs = QS(u);
     present_log(qs, PK_FX, c);
+    osk_q_visual(qs, self_form(c), aref(qs, c, 0), seconds != 0.f ? aref(qs, c, 2) : 0, seconds);
     if (HOOK(qs, visual)) HOOK(qs, visual)(qs->cfg.hooks.user, self_form(c), aform(c, 0), seconds);
     return done(c);
 }

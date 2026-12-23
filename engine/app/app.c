@@ -3679,6 +3679,7 @@ static void scene_switches(OskAppFrame *F) {
 }
 static f32 qcb_perk_entry(void *user, u32 actor, int entry, u32 target, f32 value);
 #include "app/app_worn.inc.h"
+#include "app/app_visual.inc.h"
 /* How actors look by what they are: a ghost's or a conjured creature's abilities make it see-through and put a film of light
  * over it. Looked up once per actor, when it is first there; what scripts do to it later comes with OSK_QDO_ALPHA. */
 static struct { u32 ref[128], shader[128], weapon[128]; u32 n, at; f32 player; } s_looks = {.player = 1.f};
@@ -3689,6 +3690,7 @@ static void looks_reset(void) {
     memset(&s_looks, 0, sizeof s_looks);
     s_looks.player = 1.f;
     worn_reset();
+    visual_reset();
     osk_actors_clear_looks();
 }
 /* A solid body wears its shader; a see-through one is dithered, with the shader's colour in it. */
@@ -5619,6 +5621,7 @@ static void fxe_frame_update(f32 dt, const OskFrameView *v) {
             b->fx = 0;
         }
     }
+    visual_step(dt);
     osk_art_frame(dt);
 }
 
@@ -8825,7 +8828,9 @@ static void qg_visual(void *user, u32 form, u32 ref, f32 seconds) {
     (void)user;
     const int wisps = form == 0x000B9700u;
     const f32 full = form == 0x000B94CDu ? 0.16f : wisps ? 0.08f : form == 0x000B96C1u ? 0.05f : 0.f;
-    if (ref && ref != 0x14u) return;
+    const OskRecRfct *rec = osk_rec_rfct(form);
+    s_visual.look_in = 0.f;
+    if ((ref && ref != 0x14u) || (rec && !(rec->flags & OSK_RFCT_F_ATTACH_TO_CAMERA))) return; /* (app_visual.inc.h) */
     if (full <= 0.f) {
         char nm[48];
         snprintf(nm, sizeof nm, "visual.camera_fx_undrawn %08X", (unsigned)form);
