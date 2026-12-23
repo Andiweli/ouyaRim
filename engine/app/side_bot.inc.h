@@ -474,6 +474,9 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         /* (his patience counts from the last door: a body deep in Alftand is three doors and a quarter of an hour away) */
         static u32 was_space;
         static f32 room_t;
+        static u32 doors; /* in and out of one door: what he is after lies in a cave's mouth, under the door that takes him in */
+        doors = SIDE.t <= dt ? 0 : doors + (was_space != space);
+        if (doors > 40) { doors = 0, side_done("in and out of a door: not reached"); return; }
         room_t = was_space == space && SIDE.t > dt ? room_t + dt : 0.f, was_space = space;
         const int walks = BOT.n && s_bot_walk_t < 20.f; /* (on his way, wherever it leads: round three rooms to a pedestal over his head, DA09) */
         const f32 stuck = t.door && d < 300.f ? 60.f : 20.f;

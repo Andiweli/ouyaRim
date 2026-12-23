@@ -14,9 +14,9 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. From one place to another he goes as by fast travel, whether he has been there or not. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**326 of 365 are played to the end**, 19 more with a hand, 20 are not; 20 are cut.
+**332 of 365 are played to the end**, 17 more with a hand, 16 are not; 20 are cut.
 
-## Companions: 19 of 22
+## Companions: 20 of 22
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -37,7 +37,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | CR08 | yes | 25 |  |
 | CR09 | yes |  |  |
 | CR10 | helped |  | set down behind the door 168 units on: no way there on foot |
-| CR11 | helped |  | helped in a fight: 000910d0 out of his reach 25 s, killed |
+| CR11 | yes | 20 |  |
 | CR12 | yes | 200 |  |
 | CR13 | yes | 100 |  |
 | CR14 | yes | 200 |  |
@@ -84,7 +84,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MG03_dunFellglowKeepQST | yes | 255 |  |
 | MGRitual05 | yes | 200 |  |
 
-## Thieves Guild: 29 of 34
+## Thieves Guild: 32 of 34
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -94,7 +94,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TG04EECHandler | yes |  |  |
 | TG04Post | yes | 200 |  |
 | TGCrownMisc | yes | 200 |  |
-| TGFenceCaravan | no | 10 | stage 10, running: 2400 s without a new stage, at (-576 1926 -77) cell 00016bcf world 00016bb4 |
+| TGFenceCaravan | yes | 200 |  |
 | TGLarceny | no | 85 | stage 85, running: no way on, at (172799 -97185 10694) cell 00000000 world 00016bb4 |
 | TG03SP | yes | 200 |  |
 | TG00 | yes | 200 |  |
@@ -110,7 +110,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TG09 | yes | 200 |  |
 | TGBan | yes | 200 |  |
 | TGCrown | no | 20 | stage 20, running: 2400 s without a new stage, at (2123 1630 -810) cell 000152c0 world 0000003c; open objective: 5 "Become a full member of the Thieves Guild"; 20 "Recover the Stones of Barenziah  (16/24)" |
-| TGLeadership | no | 10 | the run's time was up at stage 10 |
+| TGLeadership | yes | 200 |  |
 | TGRBE | yes | 200 |  |
 | TGRDU | yes | 200 |  |
 | TGRFO | yes | 200 |  |
@@ -118,7 +118,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TGRHC | yes | 200 |  |
 | TGRNT | yes | 200 |  |
 | TGRSL | yes | 200 |  |
-| TGTQ01 | helped | 200 | helped in a fight: fight with 0002d23b over 150 s, beaten down to 10% health |
+| TGTQ01 | yes | 200 |  |
 | TGTQ02 | yes | 200 |  |
 | TGTQ03 | yes | 200 |  |
 | TGTQ04 | yes | 200 |  |
@@ -197,7 +197,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DA15Rumor | yes | 20 |  |
 | Da13Intro | yes | 100 |  |
 
-## Holds and towns: 32 of 38
+## Holds and towns: 33 of 38
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -238,7 +238,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MS12b | yes | 100 |  |
 | MS13 | yes | 100 |  |
 | MS14 | yes | 200 |  |
-| NN01 | no | 20 | stage 20, running: no way on, at (111845 -71985 11516) cell 00000000 world 0000003c; open objective: 10 "Collect Crimson Nirnroot in Blackreach  (28/30)" |
+| NN01 | yes | 200 |  |
 | VC01 | no |  | did not begin: stage 0, running: no way on, at (-35451 65876 -13913) cell 00000000 world 0000003c |
 
 ## Dungeons: 18 of 25
@@ -300,7 +300,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | CWMiscObj | cut |  | nothing in the game's data starts it |
 | CWPostWhiterunObj | yes | 100 |  |
 
-## Freeform and favors: 100 of 107
+## Freeform and favors: 101 of 107
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -342,7 +342,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | FreeformHighHrothgarA | helped | 20 | set down behind the door 12372 units on: no way there on foot |
 | FreeformIvarstead01 | helped | 200 | set down behind the door 423 units on: no way there on foot |
 | FreeformIvarstead02 | yes | 200 |  |
-| FreeformIvarstead03 | no | 20 | stage 20, running: 2400 s without a new stage, at (298 -208 -147) cell 0001525d world 0000003c; open objective: 10 "Gather 10 bear pelts for Temba Wide-Arms  (1/10)" |
+| FreeformIvarstead03 | yes | 200 |  |
 | FreeformIvarstead04 | yes | 200 |  |
 | FreeformKarthwastenA | yes | 100 |  |
 | FreeformKolskeggrA | yes | 100 |  |
