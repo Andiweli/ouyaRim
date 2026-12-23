@@ -1283,20 +1283,31 @@ static int bot_wear(OskQuestSys *qs) {
     }
     return 0;
 }
+/* the quest's weapons and amulets the player carries: worn. `scripted`: only those that do something by themselves (Saarthal's
+ * amulet, MG02 40: "use it to escape the trap") */
+static int bot_wear_own(OskQuestSys *qs, u32 quest, int scripted) {
+    const int qi = osk_q_index(qs, quest);
+    if (qi < 0) return 0;
+    const OskRecQust *q = &qs->qrows[qi];
+    const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
+    for (u32 i = 0; i < q->aliases.count; i++) { /* the quest's weapons and amulets the player carries: worn */
+        const u32 ref = a[i].kind == OSK_QALIAS_REF ? qs->alias_fill[q->aliases.first + i] : 0;
+        if (!ref || osk_q_ref_container(qs, ref) != OSK_PLAYER_REF || !replay_is_worn(osk_q_ref_base(qs, ref)) || 
+            (scripted && !(qs->bind && osk_script_bindings_find(qs->bind, osk_q_ref_base(qs, ref)))) || !bot_cast_ok(ref, 1)) continue;
+        OSK_LOGI("replay bot: equips %08x %s", (unsigned)ref, osk_quest_ref_name(qs, ref));
+        if (g_app_does) return g_app_does(APP_WEAR, 0, osk_q_ref_base(qs, ref));
+        osk_quest_item_equipped(qs, OSK_PLAYER_REF, osk_q_ref_base(qs, ref), ref);
+        return 1;
+    }
+    return 0;
+}
 static int bot_cast(OskQuestSys *qs, u32 quest) {
     int qi = osk_q_index(qs, quest);
     if (!g_spel || qi < 0 || !qs->bind) return 0;
     const OskRecQust *q = &qs->qrows[qi];
     const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
     const OskScrBindForm *bf = osk_script_bindings_find(qs->bind, quest);
-    for (u32 i = 0; i < q->aliases.count; i++) { /* the quest's weapons and amulets the player carries: worn */
-        const u32 ref = a[i].kind == OSK_QALIAS_REF ? qs->alias_fill[q->aliases.first + i] : 0;
-        if (!ref || osk_q_ref_container(qs, ref) != OSK_PLAYER_REF || !replay_is_worn(osk_q_ref_base(qs, ref)) || !bot_cast_ok(ref, 1)) continue;
-        OSK_LOGI("replay bot: equips %08x %s", (unsigned)ref, osk_quest_ref_name(qs, ref));
-        if (g_app_does) return g_app_does(APP_WEAR, 0, osk_q_ref_base(qs, ref));
-        osk_quest_item_equipped(qs, OSK_PLAYER_REF, osk_q_ref_base(qs, ref), ref);
-        return 1;
-    }
+    if (bot_wear_own(qs, quest, 0)) return 1;
     for (u32 i = 0; bf && i < q->aliases.count; i++) {
         const u32 ref = a[i].kind == OSK_QALIAS_REF ? qs->alias_fill[q->aliases.first + i] : 0;
         f32 p[3];

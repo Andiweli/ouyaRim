@@ -89,7 +89,12 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     OskQuestTarget t;
     SIDE.t += dt;
     if (SIDE.barred) { SIDE.ok = 0; side_done("behind a door that wants a key"); return; }
-    if (g->how == OSK_SIDE_WEAR) { side_done(osk_inv_equip(g->item, 1) >= 0 ? "on" : "not on"); return; }
+    if (g->how == OSK_SIDE_WEAR) { /* (as the inventory menu does it) */
+        const int on = osk_inv_equip(g->item, 1) == OSK_OK;
+        if (on) quest_on_equip_item(g->item);
+        side_done(on ? "on" : "not on");
+        return;
+    }
     if (g->how == OSK_SIDE_CAST && !g->ref) {
         if (!SIDE.hit && bot_cast_start(g->item, NULL)) SIDE.hit = 1;
         else if (!SIDE.hit || !bot_casting()) side_done(SIDE.hit ? "on himself" : "cannot cast it");

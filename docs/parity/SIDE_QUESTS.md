@@ -4,7 +4,7 @@ Written by `scripts/side_quests.py` (osk-sim, the whole game code on the compute
 *finished*: from its own start to its end. *finished, helped*: the same, but he could not do one thing himself (press a thing he never had
 under the crosshair, get through to somebody), so it was done for him; that is not counted as finished.
 
-**23 of 385 finish by themselves**, 2 with a hand, 11 stop on the way, 25 do not begin, 324 not played yet.
+**36 of 385 finish by themselves**, 2 with a hand, 11 stop on the way, 12 do not begin, 324 not played yet.
 
 ## Companions: 7 of 25
 
@@ -113,7 +113,7 @@ under the crosshair, get through to somebody), so it was done for him; that is n
 | TGTQ03 | not played | | |
 | TGTQ04 | not played | | |
 
-## Dark Brotherhood: 11 of 40
+## Dark Brotherhood: 24 of 40
 
 | quest | state | stages | reason |
 |---|---|---|---|
@@ -124,13 +124,13 @@ under the crosshair, get through to somebody), so it was done for him; that is n
 | DB03 | finished | 5 10 20 40 50 200 255 |  |
 | DB04 | finished | 10 20 30 40 50 200 255 |  |
 | DB04a | finished | 10 15 20 30 40 200 |  |
-| DB05 | stuck | 10 | stage 10, running: 2400 s without a new stage, at (-59923 110234 -7936) cell 00000000 world 00037edf; open: 10 |
-| DB06 | not begun |  |  |
-| DB07 | not begun |  |  |
-| DB08 | not begun |  |  |
-| DB09 | not begun |  |  |
-| DB10 | not begun |  |  |
-| DB11 | not begun |  |  |
+| DB05 | finished | 10 20 200 255 |  |
+| DB06 | finished | 5 10 30 200 255 |  |
+| DB07 | finished | 10 15 19 20 25 30 40 50 60 200 255 |  |
+| DB08 | finished | 2 4 6 10 20 30 200 255 |  |
+| DB09 | finished | 5 10 20 25 30 40 50 60 70 200 255 |  |
+| DB10 | finished | 10 15 30 35 40 50 55 60 70 80 200 255 |  |
+| DB11 | stuck | 5 10 15 |  |
 | DBDestroy | not played | | |
 | DBEviction | not played | | |
 | DBRecurringControlQuest | not played | | |
@@ -139,13 +139,13 @@ under the crosshair, get through to somebody), so it was done for him; that is n
 | DBSideContract03 | finished | 10 20 200 255 |  |
 | DBSideContract04 | finished | 10 20 200 255 |  |
 | DBSideContract05 | finished | 10 20 200 255 |  |
-| DBSideContract06 | not begun |  |  |
-| DBSideContract07 | not begun |  |  |
-| DBSideContract08 | not begun |  |  |
-| DBSideContract09 | not begun |  |  |
-| DBSideContract10 | not begun |  |  |
-| DBSideContract11 | not begun |  |  |
-| DBSideContract12 | not begun |  |  |
+| DBSideContract06 | finished | 10 20 200 255 |  |
+| DBSideContract07 | finished | 10 20 200 255 |  |
+| DBSideContract08 | finished | 10 20 200 255 |  |
+| DBSideContract09 | finished | 10 20 200 255 |  |
+| DBSideContract10 | finished | 10 20 200 255 |  |
+| DBSideContract11 | finished | 10 20 200 255 |  |
+| DBSideContract12 | finished | 10 20 200 255 |  |
 | DBrecurring | not played | | |
 | DarkBrotherhoodSanctuaryRepair | not played | | |
 | DB01MiscObjective | not played | | |

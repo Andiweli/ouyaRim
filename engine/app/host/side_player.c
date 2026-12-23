@@ -202,6 +202,20 @@ static int sp_arrival(OskQuestSys *qs, u32 q, OskSideGoal *g) {
     }
     return 0;
 }
+/* The journal says whom to kill: that, and no talk first (DB06: he chatted with Gaius Maro for a minute, then went home). */
+static u32 sp_kill(OskQuestSys *qs, u32 q) {
+    static const char *const kill[] = {"Kill ", "Assassinate ", "Slay ", "Murder ", "Execute ", "Defeat ", "Eliminate ", "Destroy "};
+    OskQuestTarget tg[8];
+    const u32 n = bot_targets(qs, q, tg, 8);
+    for (u32 i = 0; i < n; i++) {
+        char say[128] = "";
+        if (!tg[i].alias_ref || !bot_is_actor(qs, tg[i].alias_ref) || osk_quest_ref_dead(qs, tg[i].alias_ref) || osk_quest_ref_disabled(qs, tg[i].alias_ref)) continue;
+        osk_quest_objective_text(qs, tg[i].quest, tg[i].objective, say, sizeof say);
+        for (u32 k = 0; k < OSK_ARRAY_COUNT(kill); k++)
+            if (!strncmp(say, kill[k], strlen(kill[k])) && bot_cast_ok(tg[i].alias_ref ^ 0x4B1Cu, 2)) return tg[i].alias_ref;
+    }
+    return 0;
+}
 static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cell, OskSideGoal *g) {
     sp_vars(qs);
     memset(g, 0, sizeof *g);
@@ -212,15 +226,29 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
     if (osk_q_index(qs, q) < 0) return;
     const s32 st = osk_quest_get_stage(qs, q);
     replay_dialogue_targets(qs, q, st, 1);
+    const u32 foe = sp_kill(qs, q);
+    if (foe) {
+        u32 w = 0, c = 0;
+        g->how = OSK_SIDE_KILL, g->ref = foe;
+        osk_quest_ref_position(qs, foe, g->pos, &w, &c), g->world = c ? 0 : w, g->cell = c;
+        return;
+    }
     { /* he stands by the thing the quest points at: what can be done with it, before he goes off to ask somebody */
         OskQuestTarget tg[8];
         const u32 n = bot_targets(qs, q, tg, 8);
         int by = 0;
         for (u32 i = 0; i < n; i++)
-            by |= tg[i].alias_ref && !bot_is_actor(qs, tg[i].alias_ref) && bot_same(g_bot.world, g_bot.cell, tg[i].world, tg[i].cell) && !tg[i].door && bot_d2(tg[i].pos, g_bot.pos) < 500.f;
-        if (by && (bot_plant(qs, q) || bot_wear(qs) || bot_cast(qs, q)) && g->how) return;
+            by |= tg[i].alias_ref && (!bot_is_actor(qs, tg[i].alias_ref) || osk_quest_ref_dead(qs, tg[i].alias_ref)) && bot_same(g_bot.world, g_bot.cell, tg[i].world, tg[i].cell) && !tg[i].door && bot_d2(tg[i].pos, g_bot.pos) < 500.f;
+        if (by && (bot_plant(qs, q) || bot_wear(qs)) && g->how) return;
+        if (by && replay_interact_pick(qs, q, st)) goto act; /* (first what takes a hand: the amulet on Saarthal's wall) */
+        if (by && bot_cast(qs, q) && g->how) return;
     }
     g_cast_range = 1e9f;
+    /* the quest's amulet: put on, then a spell with it (Saarthal's wall, MG02 40), before he asks anybody */
+    static int wore;
+    if (bot_wear_own(qs, q, 1) && g->how) { wore = 1; return; }
+    if (wore && bot_cast(qs, q) && g->how) { wore = 0; return; }
+    wore = 0;
     const u32 who = sp_person(qs, q);
     if (who) {
         u32 w = 0, c = 0;

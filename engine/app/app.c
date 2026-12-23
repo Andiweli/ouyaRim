@@ -6417,6 +6417,20 @@ static int bot_cast_start(u32 what, const f32 at[3]) {
     if (at) memcpy(s_bot_spell.at, at, 12);
     return 1;
 }
+/* someone who is no enemy stands in the flame (Tolfdir came through the wall it opened, MG02 40, and fought him for it) */
+static int bot_spell_bars(void) {
+    for (u32 j = 0; j < CB.cap_n; j++) {
+        const OskCombatant *o = osk_combatant_get(CB.cap_ref[j]);
+        if (!o || (o->flags & (OSK_CBT_F_DEAD | OSK_CBT_F_HOSTILE))) continue;
+        const f32 ox = CB.caps[j].feet[0] - A.player.pos[0], oy = CB.caps[j].feet[1] - A.player.pos[1];
+        f32 oh = atan2f(ox, oy) - A.camera.yaw;
+        while (oh > 3.14159265f) oh -= 6.28318531f;
+        while (oh < -3.14159265f) oh += 6.28318531f;
+        if (hypotf(ox, oy) < 700.f && fabsf(oh) < (hypotf(ox, oy) < 250.f ? 1.5f : 0.5f)) return 1;
+    }
+    return 0;
+}
+static void bot_spell_out(void) { if (s_bot_spell.aim && s_bot_spell.t > 1.8f) s_bot_spell.t = 1.8f; } /* it is on its way: no more of it than that */
 static void bot_spell(OskInput *in, f32 dt) {
     in->buttons = in->pressed = 0;
     in->lx = in->ly = 0.f;
@@ -6430,6 +6444,10 @@ static void bot_spell(OskInput *in, f32 dt) {
         if ((s_bot_spell.t -= dt * 0.2f) > 0.f) return;
     } else if ((s_bot_spell.wait -= dt) > 0.f) return;
     else {
+        if (s_bot_spell.aim && s_bot_spell.t > 1.5f && bot_spell_bars()) {
+            if (s_bot_spell.t < 4.5f) s_bot_spell.t = 1.5f; /* begun: let go */
+            else if (s_bot_spell.wait > -12.f) return;      /* until he has gone by */
+        }
         s_bot_spell.t -= dt;
         if (s_bot_spell.t > 1.5f) { in->buttons = A.settings.btn_attack; if (s_bot_spell.t > 4.5f - dt) in->pressed = A.settings.btn_attack; return; } /* held, then let go */
         if (s_bot_spell.t > 0.f) return;
@@ -7647,6 +7665,7 @@ static OskFrameView s_aim_view; /* this frame's camera (quest_step) */
 static void quest_on_cast(u32 spell) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (!qs) return;
+    if (s_bot) bot_spell_out();
     osk_quest_spell_cast(qs, 0x14u, spell);
     osk_quest_story_cast(qs, 0x14u, 0, spell);
     /* T-QUEST8: objects that react to magic (the College's entrance test): the one the player aims at (shouts:
@@ -7659,11 +7678,13 @@ static void quest_on_cast(u32 spell) {
         const u32 ref = hit_ref(&h, &base);
         if (ref && osk_quest_hears_hit(qs, ref, base)) {
             if (!osk_actors_pick(eye, fwd, h.distance, 0, NULL)) osk_quest_spell_object(qs, 0x14u, spell, ref, base);
+            if (s_bot) OSK_LOGI("bot: spell %08x on %08x", (unsigned)spell, (unsigned)ref);
             return;
         }
     }
     const f32 d[2] = {sinf(A.player.heading), cosf(A.player.heading)};
-    osk_quest_spell_objects(qs, 0x14u, spell, A.player.pos, d, 3072.f);
+    const u32 ob = osk_quest_spell_objects(qs, 0x14u, spell, A.player.pos, d, 3072.f);
+    if (s_bot) OSK_LOGI("bot: spell %08x near %08x from (%.0f %.0f %.0f)", (unsigned)spell, (unsigned)ob, (double)A.player.pos[0], (double)A.player.pos[1], (double)A.player.pos[2]);
 }
 static void quest_on_effect(u32 ref, u32 spell, u32 mgef) {
     (void)spell;
