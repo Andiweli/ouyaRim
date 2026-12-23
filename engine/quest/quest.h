@@ -528,6 +528,10 @@ typedef struct OskQuestWorldFns {
     /* issue #22: the base form (NPC_ / LVLN) a placed actor has, for the many that are in no quest table. 0 = unknown.
      * Optional. */
     u32 (*actor_base)(void *user, u32 ref);
+    /* No package of a quest runs this actor any more (its scene is over, its quest has ended), who is there now, maybe
+     * halfway: 1 = its day takes over from that place, and the quest forgets the place. 0: it has no day, and stays.
+     * Optional. */
+    int (*let_go)(void *user, u32 ref, const f32 pos[3], u32 world, u32 cell);
 } OskQuestWorldFns;
 void osk_quest_sys_set_world_fns(OskQuestSys *qs, const OskQuestWorldFns *fns);
 

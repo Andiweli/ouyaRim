@@ -10252,6 +10252,22 @@ int osk_actors_get_loaded(u32 ref, OskActorState *o) {
     return 1;
 }
 
+int osk_actors_let_go(u32 ref, const f32 pos[3], u32 world, u32 cell) {
+    const s16 i = G.ok && ref ? sim_index(ref) : -1;
+    if (i < 0) return 0;
+    OskSimActor *sm = &G.sims[i];
+    OskSchedLoc to;
+    f32 at[3];
+    const int e = (sm->flags & OSK_SIM_F_DEAD) ? -1 : osk_sched_pick_ref(&G.sched, sm->row, G.hour, G.dow, sched_allow(), ref);
+    if (e < 0 || !osk_sched_entry_dest(&G.sched, sm->row, (u32)e, ref, &to, at)) return 0;
+    Actor *a = find_actor(ref);
+    if (a) { a->q_moved = 0; return 1; } /* it walks off from where it stands */
+    memcpy(sm->pos, pos, sizeof sm->pos);
+    sm->loc.world = cell ? 0u : world, sm->loc.cell = cell;
+    sm->flags &= (u8)~(OSK_SIM_F_QMOVED | OSK_SIM_F_STOOD | OSK_SIM_F_TRAVEL | OSK_SIM_F_DEFERRED);
+    sm->travel_left = 0.f;
+    return 1;
+}
 int osk_actors_get(u32 ref, OskActorState *o) {
     if (!ref) { memset(o, 0, sizeof *o); return 0; }
     const Actor *a = find_actor(ref);

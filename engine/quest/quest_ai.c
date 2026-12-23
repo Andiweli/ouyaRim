@@ -3095,6 +3095,14 @@ static void scan_begin(OskQuestSys *qs) {
     }
 }
 
+/* Its scene is over with nobody looking: it goes about its day from where it is (Urag, on his way to the college's roof as
+ * MG04 ended, hung over the courtyard for the rest of the game, and nobody was in the Arcanaeum). */
+static int is_rider(const OskQuestSys *qs, u32 ref);
+static void let_go(OskQuestSys *qs, RefState *r) {
+    if (!r || r->form == OSK_PLAYER_REF || !(r->flags & RS_MOVED) || (r->flags & (RS_DYNAMIC | RS_DELETED)) || !qs->wf.let_go || is_rider(qs, r->form) || ref_dead(qs, r->form)) return;
+    for (u32 i = 0; i < qs->ntethers; i++) if (qs->tethers[i].horse == r->form) return; /* (its cart leads it) */
+    if (qs->wf.let_go(qs->wf.user, r->form, r->pos, r->world, r->cell)) r->flags &= ~(u32)RS_MOVED;
+}
 static void scan_step(OskQuestSys *qs) {
     if (!s_scan.active || s_scan.qs != qs || s_scan.nquest != qs->nquest || s_scan.nqapk != qs->nqapk ||
         s_scan.nqnpk != qs->nqnpk) {
@@ -3171,6 +3179,7 @@ static void scan_step(OskQuestSys *qs) {
         if (keep) continue;
         if (a->pkg && !a->done) send_pkg_event(qs, a, qs->n_onpackageend, a->pkg);
         dismount(qs, a);
+        if (!ai_flies(qs, a)) let_go(qs, osk_q_ref(qs, a->ref, 0));
         memset(a, 0, sizeof *a);
         qs->ai_ref[i] = 0;
         qs->ai_st.tracked--;
@@ -3180,6 +3189,13 @@ static void scan_step(OskQuestSys *qs) {
     for (u32 k = 0; k < s_scan.nwant; k++) {
         AiActor *a = ai_add(qs, s_scan.want[k]);
         if (a) a->seen = 1;
+    }
+    if (qs->let_go_due) { /* a save from before they were let go: those who only ever walked to where they are, no script put them there */
+        qs->let_go_due = 0;
+        for (u32 i = 0; i < qs->ref_cap; i++) {
+            RefState *r = &qs->refs[i];
+            if (r->form && (r->flags & RS_MOVED) && !RS_PLACE(r->flags) && is_actor(qs, r->form) && !ai_find(qs, r->form)) let_go(qs, r);
+        }
     }
     for (u32 i = 0; i < OSK_Q_AI_MAX; i++) qs->ai[i].mounted = 0;
     for (u32 i = 0; i < OSK_Q_AI_MAX; i++) {
@@ -7542,6 +7558,7 @@ void osk_q_ai_reset(OskQuestSys *qs) {
 
 /* After a version 2 load restored the runtime tables: values that point into the replaced session are rebuilt. */
 void osk_q_ai_after_load(OskQuestSys *qs) {
+    qs->let_go_due = 1;
     qs->scene_gen++;
     qs->run_gen++;
     s_acting.valid = 0;

@@ -791,6 +791,8 @@ typedef struct OskActorState {
     f32 body_radius, body_half_len, body_height;
 } OskActorState;
 int osk_actors_get(u32 ref_id, OskActorState *out);
+/* A quest has let go of it at that place: 1 = its schedule has something for it to do and takes it from there. */
+int osk_actors_let_go(u32 ref_id, const f32 pos[3], u32 world, u32 cell);
 /* Fast path for callers that only care about currently loaded (spawned) actors: skips scheduled/sim/dead lookups when not loaded. */
 int osk_actors_get_loaded(u32 ref_id, OskActorState *out);
 /* Every loaded actor (pool order), up to cap. Returns the count. Capsules as in osk_actors_pick (0 before the first

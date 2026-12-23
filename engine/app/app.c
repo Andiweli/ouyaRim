@@ -7892,6 +7892,7 @@ static int q3_player_location(u32 *loc) {
     if (!DR.interior && (*loc = osk_quest_exterior_location(osk_quest_app_sys(), DR.cur_world, gx, gy)) != 0) return 1;
     return 0;
 }
+static int q3_let_go(void *user, u32 ref, const f32 pos[3], u32 world, u32 cell) { (void)user; return osk_actors_let_go(ref, pos, world, cell); }
 /* T-QUEST2: LCTN at an NPC's position (the soundscape cell table: XLCN of exterior and interior cells), so location
  * conditions follow actors that walked (GetInCurrentLoc on MQ102A's friend in Riverwood). */
 static u32 q3_location(void *user, const f32 pos[3], u32 world, u32 cell) {
@@ -11253,6 +11254,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         wf.actor_traits_npc = dialogue_traits_npc;
         wf.actor_base = quest_actor_base;
         wf.location = q3_location;
+        wf.let_go = q3_let_go;
         wf.ground = q3_ground;
         wf.look_at = q3_look_at;
         wf.walker = q3_walker;

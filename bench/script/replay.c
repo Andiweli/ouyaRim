@@ -2664,6 +2664,7 @@ static int bot_explore(OskQuestSys *qs, u32 q) {
             hw = 5;
         } else if (hw == 2 && replay_is_item(rows[i].base)) hw = 3;
         else if (hw == 2 && qs->t.dest && osk_rec_find(qs->t.dest, rows[i].base)) hw = 8;
+        if (hw == 2 && g_app_does && !osk_quest_ref_name(qs, ref)[0]) continue; /* (no name, nothing for his hand: a mace on its chain, in Pinewatch) */
         if (hw == 3 && g_app_does && !al && osk_q_item_count(qs, OSK_PLAYER_REF, rows[i].base) > 0) continue; /* (one of the flyers in the drawer is enough, MS11) */
         const f32 s = d + (next ? 90000.f : 0.f) + (ours ? 0.f : lever ? 20000.f : 40000.f);
         if (best && s >= bs) continue;

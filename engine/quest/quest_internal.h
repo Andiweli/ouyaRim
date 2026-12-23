@@ -583,6 +583,7 @@ struct OskQuestSys {
     u32 invfilt_flst_n;
     u8 invfilt_flst_dirty, invfilt_flst_full;
     u8 sm_quest_start;      /* the story tree has an event node for quest starts ('QSTR') */
+    u8 let_go_due; /* a save was just loaded: people it has halfway go on with their day */
     u8 sm_quest_busy;
     u32 dropped_ref[16], ndropped_ref; /* references the player dropped as plain piles (osk_quest_item_left) */
     u32 talking; /* who the player talks to */

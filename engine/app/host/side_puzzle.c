@@ -51,6 +51,9 @@ static int oculory(OskQuestSys *qs, OskSideGoal *g) {
 #define FORCE 0x13E07u /* Unrelenting Force */
 #define UNBOUND 0x99F39u
 typedef struct { const char *quest; s16 from, to; u8 how; u32 ref, item; f32 amount; } Step; /* amount: hours or, below 0, seconds; WAIT's item: until that hour of the day; USE: 1 = the next one at once, 2 = only when he is in that cell */
+#define MZINCHALEFT(q, st) {q, st, st, OSK_SIDE_USE, 0xBE4C7u, 0, 3}, {q, st, st, OSK_SIDE_USE, 0xBE4C8u, 0, 3}, {q, st, st, OSK_SIDE_USE, 0xBE4CAu, 0, 3}, {q, st, st, OSK_SIDE_USE, 0xBE4C8u, 0, 2}, \
+    {q, st, st, OSK_SIDE_USE, 0xBE4CFu, 0, 3}, {q, st, st, OSK_SIDE_USE, 0xBE4CBu, 0, 3}, {q, st, st, OSK_SIDE_USE, 0xBE4CFu, 0, 3}, \
+    {q, st, st, OSK_SIDE_USE, 0xBE4C7u, 0, 3}, {q, st, st, OSK_SIDE_USE, 0xC061Cu, 0, 3}, {q, st, st, OSK_SIDE_USE, 0xBE4CAu, 0, 2}
 static const Step k_steps[] = {
     /* Powers of the Elements: on each pedestal it is lit by its element, and the last book is read */
     {"MGRitual01", 10, 10, OSK_SIDE_USE, AL(1), 0, 0}, {"MGRitual01", 10, 10, OSK_SIDE_CAST, AL(1), FLAMES, 0}, {"MGRitual01", 10, 10, OSK_SIDE_USE, AL(1), 0, 0},
@@ -208,9 +211,7 @@ static const Step k_steps[] = {
     {"FreeformMorthalB", 0, 0, OSK_SIDE_VISIT, 0x1AA69u, 3000, 0}, {"FreeformMorthalB", 0, 0, OSK_SIDE_WAIT, 0, 18, 0}, {"FreeformMorthalB", 0, 0, OSK_SIDE_TALK, 0x1AA69u, 1, 0},
     {"FreeformMorthalB", 10, 10, OSK_SIDE_TALK, 0x41FB9u, 1, 0},
     /* Mzinchaleft: five levers, each lets one row of poles down and another up; the valve opens the last one */
-    {"FreeformRiften09", 20, 20, OSK_SIDE_USE, 0xBE4C7u, 0, 3}, {"FreeformRiften09", 20, 20, OSK_SIDE_USE, 0xBE4C8u, 0, 3}, {"FreeformRiften09", 20, 20, OSK_SIDE_USE, 0xBE4CAu, 0, 3}, {"FreeformRiften09", 20, 20, OSK_SIDE_USE, 0xBE4C8u, 0, 2},
-    {"FreeformRiften09", 20, 20, OSK_SIDE_USE, 0xBE4CFu, 0, 3}, {"FreeformRiften09", 20, 20, OSK_SIDE_USE, 0xBE4CBu, 0, 3}, {"FreeformRiften09", 20, 20, OSK_SIDE_USE, 0xBE4CFu, 0, 3},
-    {"FreeformRiften09", 20, 20, OSK_SIDE_USE, 0xBE4C7u, 0, 3}, {"FreeformRiften09", 20, 20, OSK_SIDE_USE, 0xC061Cu, 0, 3}, {"FreeformRiften09", 20, 20, OSK_SIDE_USE, 0xBE4CAu, 0, 2},
+    MZINCHALEFT("FreeformRiften09", 20), MZINCHALEFT("WE100ObjC", 0),
     {"FreeformRiften02", 20, 20, OSK_SIDE_TALK, 0x19E03u, 1, 0},
     /* Vald's debt: he names it when he is offered money; Maven wants a quill for it, which lies in the lake */
     {"FreeformValdDebt", 0, 0, OSK_SIDE_TALK, 0x72B09u, 0x72AEEu, 0}, {"FreeformValdDebt", 10, 10, OSK_SIDE_TALK, 0x19DD1u, 1, 0},
