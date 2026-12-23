@@ -6142,6 +6142,19 @@ static void cb_combat_event(void *user, u32 ref, u32 ev, u32 form, const f32 pos
         if (c) cb_arm(c, 1);
     }
 }
+/* tim: a blow leaves one point and he goes on as he was. (Dead and revived at every blow he lost each stroke he began: two
+   falmer on him, and he struck nobody.) A fist fight is still lost. */
+#define TIM_LENT 65536.f /* (points of 1/128 stay exact) */
+static int tim_lends(void) {
+    if (!s_immortal || CB.pc.dead || (osk_quest_app_sys() && osk_quest_brawls(osk_quest_app_sys(), 0x14u))) return 0;
+    CB.pc.av.cur[0] += TIM_LENT;
+    return 1;
+}
+static void tim_takes_back(int lent) {
+    if (!lent) return;
+    CB.pc.av.cur[0] -= TIM_LENT;
+    if (CB.pc.av.cur[0] < 1.f) CB.pc.av.cur[0] = 1.f;
+}
 static void cb_npc_strikes_player(OskCombatant *c, const f32 from[3]);
 static void cb_npc_hit_player(void *user, u32 ref) {
     (void)user;
@@ -6176,7 +6189,9 @@ static void cb_npc_hit_player(void *user, u32 ref) {
 static void cb_npc_strikes_player(OskCombatant *c, const f32 p[3]) {
     OskHit h = cb_npc_blow(c, 1.f, 1);
     const OskBlow blow = cb_npc_perks(c, 0x14u, &h);
+    const int lent = tim_lends();
     OskHitResult r = osk_pcombat_take_blow(&CB.pc, &h, &blow, p, &A.player, &CB.gmst);
+    tim_takes_back(lent);
     if (CB.pc.dead && osk_quest_app_sys() && osk_quest_brawls(osk_quest_app_sys(), 0x14u)) { /* beaten with fists: he goes down, no more */
         osk_pcombat_revive(&CB.pc);
         CB.pc.av.cur[0] = fmaxf(1.f, CB.pc.av.base[0] * OSK_BRAWL_YIELD_FRAC);
@@ -6746,7 +6761,9 @@ static int cb_trap_shot_lands(const OskArrowHit *h, u32 weap, u32 ench) {
         OskHit ah;
         memset(&ah, 0, sizeof ah);
         ah.kind = OSK_HIT_ARROW, ah.weapon_damage = h->damage, ah.npc_attacker = 1;
+        const int lent = tim_lends();
         osk_pcombat_take_hit(&CB.pc, &ah, from, &A.player, &CB.gmst);
+        tim_takes_back(lent);
     } else if (h->damage > 0.f) live_av_set(who, OSK_AV_IDX_HEALTH, OSK_QAV_MOD, -h->damage * osk_difficulty_dealt); /* (as any blow: who loses the health counts) */
     if (ench) s_script_caster = h->shooter, app_magic_enchant_strike(h->shooter, ench, who, script_spell_hit);
     quest_hit(who, h->shooter, weap, cb_projectile(h->ammo), 0);
@@ -6786,7 +6803,9 @@ static int cb_arrow_lands(const OskArrowHit *h) {
             ah.weapon_damage = h->damage;
             ah.skill = h->shooter_skill;
             ah.npc_attacker = 1;
+            const int lent = tim_lends();
             osk_pcombat_take_hit(&CB.pc, &ah, from, &A.player, &CB.gmst);
+            tim_takes_back(lent);
             quest_hit(0x14u, h->shooter, 0, cb_projectile(h->ammo), 0);
         }
         return 1;
@@ -11465,7 +11484,9 @@ static int script_explode(u32 expl, const f32 pos[3], u32 by) {
             OskHit ah;
             memset(&ah, 0, sizeof ah);
             ah.kind = OSK_HIT_ARROW, ah.weapon_damage = e.damage * share[i], ah.npc_attacker = 1;
+            const int lent = tim_lends();
             osk_pcombat_take_hit(&CB.pc, &ah, pos, &A.player, &CB.gmst);
+            tim_takes_back(lent);
         } else if (e.damage > 0.f) live_av_set(hit[i], OSK_AV_IDX_HEALTH, OSK_QAV_MOD, -e.damage * share[i]);
         if (e.enchantment) s_script_caster = by, app_magic_enchant_strike(by, e.enchantment, hit[i], script_spell_hit);
         /* who falls (0x7928d0): with some nobody, with some everybody or everybody but the player; the blow by its damage */
@@ -16720,9 +16741,13 @@ static void bot_frame(f32 dt) {
         const f32 gx = BOT.t.pos[0] - A.player.pos[0], gy = BOT.t.pos[1] - A.player.pos[1];
         const f32 ux = way[0] - A.player.pos[0], uy = way[1] - A.player.pos[1];
         if (wx * wx + wy * wy < 350.f * 350.f && gx * gx + gy * gy > 600.f * 600.f && have_way && ux * ux + uy * uy < 3000.f * 3000.f && !(side_on() && (bot_door_between(way) || SIDE.have ? bot_shut_any(sp_now) || bot_door_between(way) : bot_shut_asks(sp_now, 0)))) { /* (not through a shut door) */
-            const f32 *to = way, at[3] = {to[0], to[1], to[2] + 20.f};
+            const f32 *to = way;
+            f32 at[3] = {to[0], to[1], to[2] + 20.f};
             if (side_on() && feel_start(way)) { was_t = 0.f; return; }
             if (side_on() && (osk_nav_gated() || ux * ux + uy * uy > 150.f * 150.f || fabsf(way[2] - A.player.pos[2]) > 150.f)) { was_t = 0.f; return; } /* (something is shut: what opens it?) */
+            f32 front[3]; /* (into the door itself: nothing to aim at from there, MQ203 10) */
+            if (BOT.t.door && hypotf(way[0] - BOT.t.pos[0], way[1] - BOT.t.pos[1]) < 60.f && osk_quest_door_front(osk_quest_app_sys(), BOT.t.door, front) && hypotf(front[0] - way[0], front[1] - way[1]) < 600.f)
+                memcpy(way, front, 12), at[0] = way[0], at[1] = way[1], at[2] = way[2] + 20.f;
             OSK_LOGI("bot: lost at (%.0f %.0f %.0f), put at (%.0f %.0f %.0f)", (double)A.player.pos[0], (double)A.player.pos[1], (double)A.player.pos[2], (double)to[0], (double)to[1], (double)to[2]);
             osk_player_place(&A.player, at, A.player.heading);
             BOT.n = 0, have_way = 0;
