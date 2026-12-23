@@ -3062,10 +3062,15 @@ static void cb_combat_event(void *user, u32 ref, u32 ev, u32 form, const f32 pos
 static void cb_actor_arrows(u32 ammo, u64 *quiver, u64 *arrow);
 static u32 cb_actor_torch(u32 ref, u32 base, const f32 pos[3], u64 *mesh);
 static void cb_actor_event(void *user, u32 ref, const char *e, const f32 pos[3]);
+static void soul_gained(void) { /* (sDragonSoulAcquired) */
+    osk_hud_quest_update(&CB.hud, "Dragon Soul Absorbed", NULL, NULL, 0);
+    osk_soundscape_music(0x17415u, 1); /* MUSSpecialWordOfPower */
+}
 static void cb_dragon(void *user, u32 ref, u32 ev, const f32 pos[3], const f32 dir[3]); /* T-CHARS4 */
 static void cb_skill_notify(const char *text, const OskSkillEvent *e); /* T-SKILLS: HUD skill increase */
 static int live_av_get(u32 actor, int av, int base, f32 *out);
 static int live_av_set(u32 actor, int av, int op, f32 amount);
+static void soul_gained(void);
 static void cb_apply_skills(void);
 static const char *items_prompt(void);                              /* I1 (items section) */
 static int activation_off(void);                                    /* scripts have turned it off (doors excepted) */
@@ -3409,7 +3414,7 @@ static void combat_init(void) {
     { /* T-SKILLS: the player's skills (engine/game/skills.h): 15 + the race's RACE skill boosts, progression, saves */
         app_skills_init(CB_FORM_NORD_RACE, cb_skill_notify);
         if (init_look && init_look->race) app_skills_set_race(init_look->race);
-        app_skills_live_av((AppLiveAvFns){live_av_get, live_av_set});
+        app_skills_live_av((AppLiveAvFns){live_av_get, live_av_set, soul_gained});
         app_skills_quest_hook(osk_quest_app_sys());
         CB.weapon_skill_av = OSK_AV_ONE_HANDED;
         CB.armor_skill_av = OSK_AV_HEAVY_ARMOR; /* the iron set */
@@ -6091,20 +6096,6 @@ static void cb_dragon(void *user, u32 ref, u32 ev, const f32 pos[3], const f32 d
     case OSK_DRAGON_EV_TAKEOFF: anim = "DragonTakeoffEffect"; if (qs) osk_quest_dragon_grounded(qs, ref, 0); break;
     case OSK_DRAGON_EV_LAND: anim = "DragonLandEffect"; if (qs) osk_quest_dragon_grounded(qs, ref, 1); break;
     case OSK_DRAGON_EV_CRASH: anim = "flightCrashLandStart"; if (qs) osk_quest_dragon_grounded(qs, ref, 1); break;
-    case OSK_DRAGON_EV_SOUL:
-        /* MQKillDragonScript's NoDragonAbsorb: the faction MQNoDragonAbsorb, Alduin and Labyrinthian's skeletal dragon */
-        if (qs && osk_quest_in_faction(qs, ref, 0x7A0DFu)) { OSK_LOGI("combat: dragon %08x gives no soul", (unsigned)ref); return; }
-        if (app_skills()) app_skills()->dragon_souls++;
-        OSK_LOGI("combat: dragon %08x soul absorbed (%u unspent)", (unsigned)ref, (unsigned)osk_app_dragon_souls());
-        osk_hud_message(&CB.hud, "Dragon soul absorbed");
-        /* MQKillDragonScript.DeathSequence ends with "if !MQ104.GetStageDone(90) && MQ104.IsRunning(): SetStage(90)";
-         * the dragon's DragonActorScript (base NPC_ VMAD) is not bound to the placed ref here, so the absorb step that
-         * Dragon Rising waits for is applied on the engine's soul event (idempotent if the script ran). */
-        if (qs && osk_quest_is_running(qs, 0x2610Cu) && !osk_quest_stage_done(qs, 0x2610Cu, 90)) {
-            int ok = osk_quest_set_stage(qs, 0x2610Cu, 90);
-            OSK_LOGI("combat: MQ104 stage 90 (dragon soul absorbed): %s", ok ? "set" : "refused");
-        }
-        return;
     default: return;
     }
     u32 n = qs ? osk_quest_anim_event(qs, ref, anim) : 0;
@@ -17280,11 +17271,7 @@ static int con_actor_value(void *u, u32 ref, int op, const char *name, f32 val, 
     if (pc && !strcasecmp(name, "dragonsouls")) {
         OskPlayerSkills *sk = app_skills();
         if (!sk) return 0;
-        if (op == 1 || op == 3) sk->dragon_souls = val > 0.f ? (u32)(val + 0.5f) : 0u;
-        else if (op == 2) {
-            const f32 nv = (f32)sk->dragon_souls + val;
-            sk->dragon_souls = nv > 0.f ? (u32)(nv + 0.5f) : 0u;
-        }
+        if (op >= 1 && op <= 3) app_skills_souls(op != 2, val);
         if (out) *out = (f32)sk->dragon_souls;
         return 1;
     }

@@ -143,7 +143,7 @@ typedef struct OskActorStats {
     u32 sets_on_demand;      /* on-demand sets resident now */
     u32 sets_on_demand_kb;   /* their skeleton + clip memory */
     u32 set_loads, set_unloads; /* on-demand loads started / sets dropped since init */
-    u32 dragon_breaths, dragon_landings, dragon_souls; /* T-CHARS4 dragon fight events since init */
+    u32 dragon_breaths, dragon_landings; /* T-CHARS4 dragon fight events since init */
     u32 dragon_rends;        /* T-QUEST6: airborne dragons forced down by Dragonrend */
     u32 foot_ik;             /* FootIK: actors whose feet were planted this update (<= 6) */
     u32 blocks, casts, heals, retreats, killmoves; /* NPC combat AI decisions since init */
@@ -347,10 +347,10 @@ void osk_actors_set_attack_callback(OskActorAttackFn fn, void *user);
 typedef int (*OskActorDoorFn)(void *user, u32 ref_id, u32 owner);
 void osk_actors_set_door_callback(OskActorDoorFn fn, void *user);
 /* T-CHARS4 dragon fight events (OSK_ASET_DRAGON sets; see dragon_behave in actor.c). pos: BREATH_TICK = mouth (breath
- * origin), else the dragon's root; dir: BREATH / BREATH_TICK = flame direction (unit), SOUL = towards the player. Bites
+ * origin), else the dragon's root; dir: BREATH / BREATH_TICK = flame direction (unit). Bites
  * use the attack callback. Main thread, during osk_actors_update. */
 enum { OSK_DRAGON_EV_TAKEOFF = 1, OSK_DRAGON_EV_LAND = 2, OSK_DRAGON_EV_BREATH = 3, OSK_DRAGON_EV_BREATH_TICK = 4,
-       OSK_DRAGON_EV_CRASH = 5, OSK_DRAGON_EV_SOUL = 6,
+       OSK_DRAGON_EV_CRASH = 5,
        /* wing buffet (pos = the wing's sweep centre, dir = push direction), tail slap (pos = the tail, dir = push),
         * crash landing at ~45% health (CRASH_SKID every 0.1 s of the skid: pos = the furrow point, dir = travel);
         * PERCH: touches down on a rooftop / tower / word wall, in a fight or flown there by a quest */

@@ -508,7 +508,7 @@ typedef struct Actor {
     u8 sun_probe_n, sun_hits, sun_was_vis, pad_c3;
     /* T-CHARS4: dragon fight (OSK_ASET_DRAGON sets, dragon_behave) */
     u8 dstate, d_sub, d_on, d_loop;   /* DS_*, sub-phase (breath: 0 inhale, 1 exhale), overlay on, overlay loops */
-    s8 d_clip, d_soul, d_laps, pad_d; /* overlay clip (CLIP_*), soul event sent, circle laps */
+    s8 d_clip, d_laps, pad_d[2];      /* overlay clip (CLIP_*), circle laps */
     f32 d_t, d_clip_t, d_clip_w;      /* time in state, overlay clip time, overlay weight */
     u8 q_fly, fly_init, q_fights; f32 q_fly_t, fly_at[3], fly_v[3], lean[2]; /* quest flight: mode, last goal, smoothed vel, pitch & bank */
     u8 q_perch, q_act, q_act_n, q_act_fire, d_fire, act_seen, perched, act_phase; /* quest flight: perch, what to do there (OskActorDirective); on the perch */
@@ -638,7 +638,7 @@ static struct {
     void *ref_user;
     u32 dead_refs[DEAD_MAX];       /* G1: actors killed (respawn dead, stay on the ground); ring, oldest dropped */
     f32 dead_hours[DEAD_MAX];      /* cumulative game hours when dead_refs[k] was killed */
-    u8 dead_flags[DEAD_MAX];    /* bit 0: unique (never respawns), bit 1: cleared cell (720h vs 240h), bit 2: DEAD_F_SOUL */
+    u8 dead_flags[DEAD_MAX];    /* bit 0: unique (never respawns), bit 1: cleared cell (720h vs 240h) */
     u32 dead_next;
     u16 dead_hash[DEAD_HASH];      /* 1 + index into dead_refs, 0 empty */
     f32 game_hours;                /* cumulative game hours via osk_actors_set_game_hours() */
@@ -1588,7 +1588,6 @@ enum { IK_SUB_THIGH = 1, IK_SUB_CALF = 2, IK_SUB_FOOT = 4 };
 #define QUADRUPED_PITCH_MAX 0.5236f /* +-30 deg safe terrain slope pitch clamp */
 #define DEAD_F_UNIQUE 1u
 #define DEAD_F_CLEARED 2u
-#define DEAD_F_SOUL 4u /* a dragon whose soul the player has not had yet */
 #define ACTOR_RESPAWN_HOURS 240.0f         /* GMST iHoursToRespawnCell */
 #define ACTOR_RESPAWN_CLEARED_HOURS 720.0f /* GMST iHoursToRespawnCellCleared */
 static void ik_norm(f32 v[3]) {
@@ -3727,16 +3726,15 @@ static int combat_clip(const Actor *a, const AnimSet *S, f32 *t, f32 *end);
  * Scripted, not Skyrim's flight AI: with a combat target the dragon takes off (if grounded), circles the target
  * (radius DRAGON_CIRCLE_R, DRAGON_ALT above it), hovers for a fire breath, circles again, lands next to the target and
  * fights on the ground (bite in reach, fire breath at range) for DRAGON_GROUND_S, then takes off again. Killed in the
- * air it falls (mtdeathintro) and plays its death clip where it hits the ground; once the player comes within
- * DRAGON_SOUL_RANGE of the body the soul absorb event fires (the quest scripts run their own absorb sequence on OnDeath:
- * DragonActorScript -> MQKillDragonScript.DeathSequence -> DragonSouls, MQ104 stage 90). Breath ticks and land/takeoff
+ * air it falls (mtdeathintro) and plays its death clip where it hits the ground; what becomes of the body and its soul is
+ * its script's (DragonActorScript -> MQKillDragonScript.DeathSequence -> DragonSouls, MQ104 stage 90). Breath ticks and land/takeoff
  * go to the app through osk_actors_set_dragon_callback. Distances/timings are [ASSUMED] (no flight AI data). */
 enum { DS_NONE = 0, DS_PATROL, DS_TAKEOFF, DS_CIRCLE, DS_HOVER_BREATH, DS_APPROACH, DS_LAND, DS_GROUND, DS_GROUND_BREATH,
-       DS_BITE, DS_FALL, DS_DEAD, DS_ABSORBED,
+       DS_BITE, DS_FALL, DS_DEAD,
        /* close-range attacks, the crash landing, perching on a rooftop / word wall (osk_actors_dragon_add_perch) */
        DS_WING, DS_TAIL, DS_CRASH, DS_PERCH_FLY, DS_PERCH };
-static int d_dying(u8 st) { return st == DS_FALL || st == DS_DEAD || st == DS_ABSORBED; }
-static int d_on_ground(u8 st) { return (st >= DS_GROUND && st <= DS_ABSORBED) || st == DS_WING || st == DS_TAIL || st == DS_CRASH; }
+static int d_dying(u8 st) { return st == DS_FALL || st == DS_DEAD; }
+static int d_on_ground(u8 st) { return (st >= DS_GROUND && st <= DS_DEAD) || st == DS_WING || st == DS_TAIL || st == DS_CRASH; }
 #define DRAGON_CRASH_HEALTH 0.45f /* an airborne dragon hurt this far comes down hard, once */
 #define PERCH_MAX 16
 static struct { f32 pos[3], heading; u8 kind, used, pad[2]; } s_perch[PERCH_MAX];
@@ -3749,7 +3747,6 @@ static void cev(const Actor *a, u32 ev, u32 form, const f32 pos[3]);
 #define DRAGON_LAND_SEARCH_DIST 3000.0f /* fDragonLandingForPlayerSearchDist:GENERAL */
 #define DRAGON_LAND_NAV_SIZE 250.0f     /* fDragonLandingForPlayerNavMeshSize:GENERAL */
 #define DRAGON_BREATH_RANGE 2000.f
-#define DRAGON_SOUL_RANGE 1500.f
 #define DRAGON_EVENT_R 12000.f /* issue #4: its clips' events (sounds) reach the app from this far */
 
 static void d_play(Actor *a, int clip, int loop) {
@@ -3974,18 +3971,6 @@ static int dragon_behave(Actor *a, const AnimSet *S, const f32 player[3], const 
         }
         a->combat_t += dt;
         a->speed = 0.f;
-        const int di = a->d_soul ? -1 : dead_index(a->ref_id); /* once, however often its body is loaded again */
-        if (a->dstate == DS_DEAD && di >= 0 && (G.dead_flags[di] & DEAD_F_SOUL) && a->d_t > 2.f && player) {
-            f32 dx = player[0] - a->pos[0], dy = player[1] - a->pos[1];
-            if (dx * dx + dy * dy < DRAGON_SOUL_RANGE * DRAGON_SOUL_RANGE) {
-                a->d_soul = 1;
-                G.dead_flags[di] &= (u8)~DEAD_F_SOUL;
-                G.stats.dragon_souls++;
-                d_state(a, DS_ABSORBED);
-                f32 dir[3] = {dx, dy, player[2] - a->pos[2]};
-                d_event(a, OSK_DRAGON_EV_SOUL, dir);
-            }
-        }
         return 1;
     }
     if (a->d_rend > 0.f) a->d_rend -= dt;
@@ -4687,9 +4672,8 @@ static int rag_begin_ex(Actor *a, int lay) { /* lay: it lay still (its pose is w
     const AnimSet *S = &G.sets[a->set];
     if (!G.rag_data || !a->model_valid) return 0;
     if (S->set_flags & OSK_ASET_DRAGON) {
-        /* a dragon goes limp only once it lies on the ground with its death played out and its soul taken (or long
-         * after), so the fall, the crash and the absorb sequence run as before */
-        if (!(a->dstate == DS_ABSORBED || (a->dstate == DS_DEAD && a->d_t > 30.f)) || a->combat_t < 3.f || !S->rag_n ||
+        /* a dragon goes limp only once it lies on the ground with its death played out */
+        if (a->dstate != DS_DEAD || a->combat_t < 3.f || !S->rag_n ||
             S->skel.bone_count > OSK_RAGDOLL_BONES)
             return 0;
     }
@@ -9133,7 +9117,7 @@ static void dead_clear(void) {
 void osk_actors_set_dead_respawn_flags(u32 ref_id, int is_unique, int is_cleared) {
     const int k = dead_index(ref_id);
     if (k < 0) return;
-    u8 fl = G.dead_flags[k] & DEAD_F_SOUL;
+    u8 fl = 0;
     if (is_unique) fl |= DEAD_F_UNIQUE;
     if (is_cleared) fl |= DEAD_F_CLEARED;
     G.dead_flags[k] = fl;
@@ -9166,13 +9150,7 @@ void osk_actors_set_game_hours(f32 hours) {
 
 int osk_actors_command(u32 ref, u32 cmd) {
     Actor *a = find_actor(ref);
-    if (cmd == OSK_ACTOR_CMD_DIE) { /* remembered even when not loaded */
-        const int anew = !dead_known(ref);
-        const OskRecActorRef *r = achr_row(ref);
-        dead_add(ref);
-        const int k = dead_index(ref);
-        if (anew && k >= 0 && (a ? (G.sets[a->set].set_flags & OSK_ASET_DRAGON) != 0 : r && look_dragon(look_row(r->npc)))) G.dead_flags[k] |= DEAD_F_SOUL;
-    }
+    if (cmd == OSK_ACTOR_CMD_DIE) dead_add(ref); /* remembered even when not loaded */
     if (!a || a->combat_dead) return 0;
     switch (cmd) {
     case OSK_ACTOR_CMD_STAGGER:
@@ -11179,7 +11157,7 @@ OskResult osk_actors_load(const void *data, u32 size) {
                     const int idx = dead_index(ref);
                     if (idx < 0) continue;
                     if (isfinite(hr)) G.dead_hours[idx] = hr;
-                    G.dead_flags[idx] |= q[t.count * 4u + k] & (DEAD_F_UNIQUE | DEAD_F_CLEARED | DEAD_F_SOUL);
+                    G.dead_flags[idx] |= q[t.count * 4u + k] & (DEAD_F_UNIQUE | DEAD_F_CLEARED);
                 }
                 at += tn;
             }
