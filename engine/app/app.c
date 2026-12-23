@@ -7733,6 +7733,7 @@ static struct {
     int location_set;
     int location_loaded;  /* a save was loaded: the first location found is where it was made, no arrival */
 } Q3;
+static int q3_thing_position(void *user, u32 ref, f32 pos[3]) { (void)user; return app_phys_lies(ref, pos); }
 static int q3_ref_position(void *user, u32 ref, f32 pos[3], u32 *world, u32 *cell) { /* loaded actors */
     { static u32 watch = 1, wn; /* OSK_AI_WATCH=<ref hex>: what this answers for one actor (logs) */
       if (watch == 1) { const char *e = getenv("OSK_AI_WATCH"); watch = e ? (u32)strtoul(e, NULL, 16) : 0; }
@@ -11217,6 +11218,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         osk_world_set_ref_gen_fn(app_ref_gen, NULL);
         OskQuestWorldFns wf = {0}; /* Q3 */
         wf.ref_position = q3_ref_position;
+        wf.thing_position = q3_thing_position;
         wf.exterior_cell = q3_exterior_cell;
         wf.actor_traits_npc = dialogue_traits_npc;
         wf.actor_base = quest_actor_base;

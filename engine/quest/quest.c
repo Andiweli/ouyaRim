@@ -513,6 +513,8 @@ static int ref_loc_stored(const OskQuestSys *qs, u32 form, f32 pos[3], f32 rot[3
 int osk_q_ref_loc(const OskQuestSys *qs, u32 form, f32 pos[3], f32 rot[3], u32 *world, u32 *cell) {
     const int have = ref_loc_stored(qs, form, pos, rot, world, cell);
     if (form == OSK_PLAYER_REF || !qs->wf.ref_position) return have;
+    /* (Cicero's journal, kicked off his bedside table: the marker and GetDistance go to where it lies) */
+    if (have && pos && qs->wf.thing_position && qs->wf.thing_position(qs->wf.user, form, pos)) return have;
     const OskRecRefLoc *l = osk_q_refl(qs, form);
     const RefState *r = l ? NULL : osk_q_ref((OskQuestSys *)qs, form, 0);
     if (!(l ? (l->flags & OSK_REFL_ACTOR) : r && (r->flags & RS_DYNAMIC) && r->base && qs->t.npc && osk_rec_find(qs->t.npc, r->base))) return have;

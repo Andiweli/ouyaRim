@@ -476,6 +476,7 @@ typedef struct OskQuestWorldFns {
     /* Current position of a loaded reference (actors walk). Return 1 when known. world = exterior world (0 in
      * interiors), cell = interior cell (0 outside). */
     int (*ref_position)(void *user, u32 ref, f32 pos[3], u32 *world, u32 *cell);
+    int (*thing_position)(void *user, u32 ref, f32 pos[3]); /* 1: a loose thing that was knocked about lies there now */
     /* the loaded exterior CELL of `world` at pos (0 = that cell is not loaded); GetParentCell outdoors */
     u32 (*exterior_cell)(void *user, u32 world, const f32 pos[3]);
     /* NPC_ whose traits (race, sex, voice type) the actor uses: levelled actors / LVLN traits templates resolved

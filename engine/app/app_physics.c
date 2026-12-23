@@ -576,6 +576,12 @@ void app_phys_frame(const OskCollisionWorld *col, f32 dt, const f32 player_pos[3
 }
 
 /* ------------------------------------------------------------------ blows */
+int app_phys_lies(u32 ref_form, f32 pos[3]) {
+    const int i = M.ok && M.nmv ? moved_find(ref_form) : -1;
+    if (i < 0 || !M.mv[i].off) return 0;
+    for (int a = 0; a < 3; a++) pos[a] = M.mv[i].world[a * 4 + 3];
+    return 1;
+}
 static f32 lies_at(const Cand *k, f32 c[3]) {
     if (k->moved >= 0 && M.mv[k->moved].off) {
         const f32 *w = M.mv[k->moved].world;
