@@ -5,6 +5,7 @@
 #include "app/imod.h"
 #include "combat/combat.h"
 #include "core/log.h"
+#include "core/profile.h"
 #include "fx/particles.h"
 #include "inventory/inventory.h"
 #include "quest/quest.h"
@@ -202,6 +203,26 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             osk_ui_help_enable(atoi(a));
         } else if (!strcmp(cmd, "shine")) { /* 0, 1: what metals mirror (2: only the work of its vertices) */
             osk_gfx_set_shine(atoi(a));
+        } else if (!strcmp(cmd, "pace")) { /* for T seconds, a line a second: how long the frames were and what the graphics chip took */
+            static u64 last;
+            static double dsum, gsum;
+            static f32 dmax, gmax, from;
+            static u32 frames, slow, samples, draws;
+            const u64 now = osk_time_us();
+            if (SC.waited <= 0.f) last = now, dsum = gsum = 0., dmax = gmax = from = 0.f, frames = slow = samples = draws = 0, osk_gfx_set_gpu_timing(6);
+            else {
+                const f32 ms = (f32)(now - last) * 0.001f, g = osk_gfx_stats()->gpu_frame_ms;
+                last = now, dsum += (double)ms, dmax = ms > dmax ? ms : dmax, slow += ms > 18.f, frames++;
+                if (g > 0.f) gsum += (double)g, gmax = g > gmax ? g : gmax, samples++;
+                if (osk_gfx_stats()->draw_calls > draws) draws = osk_gfx_stats()->draw_calls;
+                if (SC.waited - from >= 1.f) {
+                    printf("script: PACE %4.1f s: %u frames, %.2f ms, worst %.1f, %u over 18; gpu %.2f, worst %.2f (%u); %u draws\n", (double)SC.waited, (unsigned)frames, dsum / frames, (double)dmax, (unsigned)slow,
+                           gsum / (samples ? samples : 1u), (double)gmax, (unsigned)samples, (unsigned)draws);
+                    from = SC.waited, dsum = gsum = 0., dmax = gmax = 0.f, frames = slow = samples = draws = 0;
+                }
+            }
+            if (SC.waited < (f32)atof(a)) return 0;
+            osk_gfx_set_gpu_timing(0);
         } else if (!strcmp(cmd, "gpu")) { /* what the graphics chip takes for a frame here, with and without the metals' mirrors */
             static double sum[3];
             static u32 cnt[3], on, seen;

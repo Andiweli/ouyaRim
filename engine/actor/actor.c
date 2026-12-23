@@ -5932,6 +5932,7 @@ static void anim_job(void *arg) {
             else memcpy(a->pos, rp, sizeof a->pos);
             actor_world(a, w);
             osk_ragdoll_pose(r, &S->skel, w, a->model);
+            memcpy(a->model_w, w, sizeof a->model_w); /* what hangs on its bones goes with it */
             capsule_from_pose(a, S);
             a->model_seq++;
             b->animated++;
@@ -7687,6 +7688,36 @@ int osk_actors_emit_point(u32 ref_id, u32 *rng, f32 pos[3], f32 out[3]) {
     const Actor *a = find_actor(ref_id);
     if (!a || !a->model_valid || (!a->visible && a->dist > 3000.f)) return 0;
     const AnimSet *S = &G.sets[a->set];
+    if (S->rag_n) { /* off its hide: the surfaces of the ragdoll's capsules, each as often as it is long */
+        const OskRagdollBody *rb = rag_bodies(rag_def_of(S));
+        f32 all = 0.f, at = 0.f;
+        for (int pass = 0; pass < 2; pass++) {
+            for (u32 i = 0; i < S->rag_n; i++) {
+                const OskRagdollBody *q = &rb[i];
+                const f32 x[3] = {q->b[0] - q->a[0], q->b[1] - q->a[1], q->b[2] - q->a[2]};
+                const f32 len = sqrtf(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]), much = S->rag_bone[i] >= 0 ? len + 2.f * q->radius : 0.f;
+                if (!pass) { all += much; continue; }
+                if (much <= 0.f || (at -= much) > 0.f) continue;
+                f32 w[12], c[3], n[3], along = 0.f, l = 0.f;
+                mat34_mul(a->model_w, a->model[S->rag_bone[i]], w);
+                const f32 t = rng_f(rng) * (len + 2.f * q->radius) - q->radius, on = t < 0.f ? 0.f : t > len ? len : t; /* along it, from a */
+                for (int k = 0; k < 3; k++) c[k] = q->a[k] + (len > 1e-3f ? x[k] * on / len : 0.f), n[k] = rng_f(rng) * 2.f - 1.f;
+                for (int k = 0; k < 3; k++) along += len > 1e-3f ? n[k] * x[k] / len : 0.f;
+                for (int k = 0; k < 3; k++) n[k] += len > 1e-3f ? x[k] / len * ((t - on) / q->radius - along) : 0.f, l += n[k] * n[k];
+                l = l > 1e-8f ? 1.f / sqrtf(l) : 0.f;
+                for (int k = 0; k < 3; k++) c[k] += n[k] * l * q->radius;
+                l = 0.f;
+                for (int k = 0; k < 3; k++) {
+                    pos[k] = w[k * 4] * c[0] + w[k * 4 + 1] * c[1] + w[k * 4 + 2] * c[2] + w[k * 4 + 3];
+                    out[k] = w[k * 4] * n[0] + w[k * 4 + 1] * n[1] + w[k * 4 + 2] * n[2], l += out[k] * out[k];
+                }
+                l = l > 1e-8f ? 1.f / sqrtf(l) : 0.f;
+                for (int k = 0; k < 3; k++) out[k] = l > 0.f ? out[k] * l : k == 2;
+                return 1;
+            }
+            at = all * rng_f(rng);
+        }
+    }
     int b = S->rag_n ? S->rag_bone[(u32)(rng_f(rng) * (f32)S->rag_n) % S->rag_n] : (int)((u32)(rng_f(rng) * (f32)S->skel.bone_count) % S->skel.bone_count);
     if (b < 0) return 0;
     f32 w[12];

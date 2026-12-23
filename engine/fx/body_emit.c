@@ -286,7 +286,9 @@ static int draw(Emitter *m, const OskFrameView *v, OskDrawList *out) {
         if (S.p[i].owner != own || !osk_emit_look(d, &S.p[i], &l) || l.rgba[3] <= 0.003f || l.half <= 0.f) continue;
         const f32 x = l.pos[0] - v->cam_pos[0], y = l.pos[1] - v->cam_pos[1], z = l.pos[2] - v->cam_pos[2];
         const f32 ahead = -(v->view[8] * x + v->view[9] * y + v->view[10] * z);
-        if (ahead < -l.half) continue;
+        const f32 clear = ahead / l.half * 2.f - 0.5f; /* one the eye is in shows nothing and would cover it all */
+        if (clear <= 0.f) continue;
+        if (clear < 1.f) l.rgba[3] *= clear;
         const f32 r = scale * l.half / (ahead > 16.f ? ahead : 16.f), side = r < 272.f ? r : 272.f;
         px += 4.f * side * side;
         if (keep < 1.f) { /* only some of them, each as big as it is and denser */
