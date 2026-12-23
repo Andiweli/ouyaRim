@@ -294,6 +294,8 @@ static struct {
     OskBodyConfig cfg;
     BRig r3, r1;
     BStatic weapon, offhand, shield, quiver, arrow; /* offhand: a weapon or staff in the left hand */
+    BStatic quiver_few; /* the quiver with its arrows apart (osk/mesh.h OSK_QUIVER_KEY), for when they run low */
+    u32 arrows;         /* how many are left (osk_body_set_arrows) */
     u8 bow_st, bow_ease_on; /* what the string does (OskBowState) */
     f32 bow_t, bow_ease;
     u32 from_act; /* the action this one is blended from */
@@ -1025,7 +1027,7 @@ void osk_body_shutdown(void) {
     skin_async_cancel_all();
     rig_free(&B.r3);
     rig_free(&B.r1);
-    static_drop(&B.weapon), static_drop(&B.offhand), static_drop(&B.shield), static_drop(&B.quiver), static_drop(&B.arrow);
+    static_drop(&B.weapon), static_drop(&B.offhand), static_drop(&B.shield), static_drop(&B.quiver), static_drop(&B.quiver_few), static_drop(&B.arrow);
     osk_bow_rig_shutdown();
     free(B.pa);
     if (B.tracked) osk_mem_track(OSK_MEM_ACTORS, -(ptrdiff_t)B.tracked);
@@ -1084,8 +1086,9 @@ void osk_body_set_equipment(const OskBodyEquip *e) {
     u32 l3 = rig_set(&B.r3, e->meshes_3rd, e->count_3rd < BMAX_MESH ? e->count_3rd : BMAX_MESH);
     u32 l1 = rig_set(&B.r1, e->meshes_1st, e->count_1st < BMAX_MESH ? e->count_1st : BMAX_MESH);
     if (B.weapon.key != e->weapon_key) B.wblood_on = 0; /* issue #4: another weapon, clean */
+    const u64 few = e->quiver_key && osk_assets_find(e->quiver_key ^ OSK_QUIVER_KEY, NULL) ? e->quiver_key ^ OSK_QUIVER_KEY : 0;
     const struct { BStatic *s; u64 key; } st[] = {{&B.weapon, e->weapon_key}, {&B.offhand, e->offhand_key}, {&B.shield, e->shield_key},
-                                                  {&B.quiver, e->quiver_key}, {&B.arrow, e->arrow_key}};
+                                                  {&B.quiver, e->quiver_key}, {&B.quiver_few, few}, {&B.arrow, e->arrow_key}};
     for (u32 i = 0; i < OSK_ARRAY_COUNT(st); i++)
         if (st[i].s->key != st[i].key) static_drop(st[i].s), static_load_key(st[i].s, st[i].key, NULL);
     BH.staff[0] = e->offhand_anim == 8, BH.staff[1] = e->weapon_anim == 8;
@@ -2084,6 +2087,25 @@ static void emit_static(OskDrawList *out, const BStatic *s, const f32 *rig_world
         }
 }
 
+void osk_body_set_arrows(u32 n) { B.arrows = n; }
+
+/* TESV.exe 0x6e3330, 0x6e30b0: arrow k of the player's quiver ("Arrow:0" is k = 0) is there while more than k are left,
+ * without the one on the string. A full quiver is the plain mesh: fewer draws. */
+static void emit_quiver(OskDrawList *out, const f32 *rig_world, const f32 *bone, int nocked) {
+    const u32 left = B.arrows > (u32)nocked ? B.arrows - (u32)nocked : 0;
+    const OskResSubmeshInfo *subs = NULL;
+    u32 n = 0, drop = 0;
+    if (B.quiver_few.ok && left < 8 && osk_res_mesh_draw_info(B.quiver_few.res, &subs, &n, NULL)) {
+        for (u32 k = 0; k < n; k++)
+            if (subs[k].arrow > left && subs[k].submesh < 32) drop |= 1u << subs[k].submesh;
+        if (drop) {
+            emit_static(out, &B.quiver_few, rig_world, bone, 0, drop, 0);
+            return;
+        }
+    }
+    emit_static(out, &B.quiver, rig_world, bone, 0, 0, 0);
+}
+
 /* A bow in the hand, bent as far as it is drawn. 0 = only the stiff one is there. */
 static int emit_bow(OskDrawList *out, const BStatic *s, const f32 *rig_world, const f32 *bone) {
     const OskResSubmeshInfo *subs = NULL;
@@ -2151,10 +2173,11 @@ u32 osk_body_build_draws(const OskFrameView *v, OskDrawList *out) {
     if (scb && !fp && r->sheath_bone >= 0) emit_static(out, &B.weapon, w, r->model[r->sheath_bone], 0, ~scb, 0);
     if (B.weapon_drawn && r->shield_bone >= 0 && !(BH.magic[0] && !BH.staff[0])) emit_static(out, &B.offhand, w, r->model[r->shield_bone], 0, B.offhand.scb, 0);
     if (r->shield_bone >= 0 && (drawn_or_eq || !fp) && !BH.magic[0]) emit_static(out, &B.shield, w, r->model[r->shield_bone], 0, 0, 0);
-    if (bow && !fp && r->quiver_bone >= 0) emit_static(out, &B.quiver, w, r->model[r->quiver_bone], 0, 0, 0);
-    if (bow && B.weapon_drawn && r->weapon_bone >= 0 && /* arrowAttach to arrowRelease */
+    const int nocked = bow && B.weapon_drawn && r->weapon_bone >= 0 && /* arrowAttach to arrowRelease */
         (B.action == OSK_BODY_ACT_BOW_HOLD || (B.action == OSK_BODY_ACT_BOW_DRAW && B.action_t >= OSK_BOW_ARROW_S) ||
-         (B.action == OSK_BODY_ACT_BOW_LOOSE && B.action_t < (fp || B.sneak_w > 0.5f ? OSK_BOW_FLIES_LATE_S : OSK_BOW_FLIES_S))))
+         (B.action == OSK_BODY_ACT_BOW_LOOSE && B.action_t < (fp || B.sneak_w > 0.5f ? OSK_BOW_FLIES_LATE_S : OSK_BOW_FLIES_S)));
+    if (bow && !fp && r->quiver_bone >= 0) emit_quiver(out, w, r->model[r->quiver_bone], nocked && B.action != OSK_BODY_ACT_BOW_LOOSE);
+    if (nocked)
         emit_static(out, &B.arrow, w, r->model[r->weapon_bone], 1, 0, 0);
     B.st.build_us = (u32)(osk_time_us() - t0);
     return B.st.draws;

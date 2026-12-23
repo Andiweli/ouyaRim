@@ -1615,6 +1615,7 @@ static int on_mesh_payload(u32 idx) {
         o->pass = mt ? pass_for(mt->flags) : OSK_PASS_OPAQUE;
         o->shader = mt ? mt->shader_class : OSK_SHADER_LIT;
         o->no_sun = (subs[i].flags & OSK_SUBMESH_NO_SUN) != 0;
+        o->arrow = (u8)OSK_SUBMESH_ARROW(subs[i].flags);
         o->billboard = 0;
         for (u32 b = 0; b < nbb; b++)
             if (m->bb[b].submesh == i) o->billboard = (u8)(b + 1);

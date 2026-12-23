@@ -6673,6 +6673,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     F->fp_count = 0;
     {
         const u32 n0 = F->draws.count;
+        osk_body_set_arrows(CB.ammo_form ? (u32)osk_inv_count(osk_inv_player(), CB.ammo_form) : 0);
         if (!((s_hide_fp_geometry || watch_free()) && A.camera.mode == OSK_CAMERA_FIRST)) osk_body_build_draws(&F->view, &F->draws);
         if (A.camera.mode == OSK_CAMERA_FIRST && F->draws.count > n0) {
             F->fp_first = n0;

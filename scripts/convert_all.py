@@ -593,7 +593,11 @@ class Converter:
                  self.o("player_skin.osk.tmp"), "--report", self.o("player_skin_report"))
         shutil.copyfile(S + "/actors_textures_referenced.txt", self.o("player_textures_referenced.txt"))
         self.run(self.t("osk-mesh"), "--outdir", S, "--data", D, "--list", self.lists + "/player_arrows.txt", "--out",
-                 self.o("arrows.osk.tmp"))
+                 S + "/arrows.osk")
+        # quivers whose arrows run out (the same models as in meshes.osk, their arrows apart)
+        self.run(self.t("osk-mesh"), "--outdir", S + "/quivers", "--data", D, "--list", self.lists + "/player_quivers.txt",
+                 "--quivers", "--out", S + "/quivers.osk")
+        merge_paks(self.o("arrows.osk.tmp"), [S + "/arrows.osk", S + "/quivers.osk"])
         # bows that bend: their skeletons and clips, and the bows skinned (textures: those of the rigid ones)
         self.run(self.t("osk-anim"), "convert", A, S + "/bow_anims.osk", S + "/bows_report.md", self.lists + "/player_bows_anims.txt")
         self.run(self.t("osk-skin"), "--outdir", S + "/bows", "--data", D, "--list", self.lists + "/player_bows.txt", "--bows", "--out",
