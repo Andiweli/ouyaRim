@@ -301,6 +301,10 @@ static void side_act(OskQuestSys *qs, f32 dt) {
             return;
         }
     }
+    if (g->how == OSK_SIDE_TRIGGER) { /* (one that goes once it was set off: he has been in it) */
+        u32 in[16];
+        for (u32 k = 0, n = osk_quest_triggers_at(qs, 0x14u, in, 16); k < n; k++) if (in[k] == g->ref) SIDE.hit = 1;
+    }
     if (!side_targets(qs, &t, 1)) return;
     const f32 dx = t.pos[0] - A.player.pos[0], dy = t.pos[1] - A.player.pos[1], dz = t.pos[2] - A.player.pos[2], d = hypotf(dx, dy);
     const int here = t.in_player_space && !(t.door && (g->how != OSK_SIDE_LEAVE || t.door != g->ref)), at = here && d < (g->how != OSK_SIDE_CAST ? 200.f : osk_quest_ref_is_actor(qs, g->ref) ? 800.f / (f32)(1 + SIDE.casts) : SIDE.casts ? 170.f : 450.f) && fabsf(dz) < 220.f;
@@ -378,6 +382,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         break;
     case OSK_SIDE_TRIGGER: {
         f32 sp[3];
+        if (SIDE.hit) BOT.there = 0.f, BOT.out_t = 0.f; /* he stays in it for what it sets off */
         if (SIDE.at_t > 5.f && !SIDE.hit) {
             SIDE.hit = 1;
             if (osk_quest_trigger_spot(qs, g->ref, A.player.pos, mq_stands, NULL, sp)) OSK_LOGW("side: BY HAND: taken to the spot %08x, %.0f away: no way there on foot", (unsigned)g->ref, (double)d), con_go(sp, A.player.heading, t.world, t.cell);
