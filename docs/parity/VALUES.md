@@ -120,7 +120,7 @@ time and passed on between friends), 50 = seen; the HUD eye was that score.
 | Dragons | as all others | open: they notice the player from 6000 |
 | People noticing each other | the same score | open: by faction and distance only |
 
-## People (`engine/quest/quest_actors.c`, `engine/app/app.c` cb_register)
+## People (`engine/quest/quest_level.c`, `engine/app/app.c` cb_register)
 
 | Value | Original | |
 |---|---|---|
