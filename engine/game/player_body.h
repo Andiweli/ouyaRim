@@ -42,8 +42,11 @@ typedef enum OskBodyAction {
     OSK_BODY_ACT_BASH_INTRO, /* the arm goes back (held) */
     OSK_BODY_ACT_BASH,       /* struck with the shield, the hilt or the bow */
     OSK_BODY_ACT_BASH_POWER,
+    OSK_BODY_ACT_FALL,       /* knocked off his feet, whole body; lies until ... */
+    OSK_BODY_ACT_GET_UP,
     OSK_BODY_ACT_COUNT
 } OskBodyAction;
+#define osk_body_act_down(a) ((a) == OSK_BODY_ACT_FALL || (a) == OSK_BODY_ACT_GET_UP) /* he lies, or gets up */
 
 /* What is fought with: each has its own clips (idle, walk, run, attacks, block, draw, put away). */
 typedef enum OskBodyStance { OSK_STANCE_1H = 0, OSK_STANCE_FISTS, OSK_STANCE_GREATSWORD, OSK_STANCE_TWO_HANDED, OSK_STANCE_BOW, OSK_STANCE_COUNT } OskBodyStance;

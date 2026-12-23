@@ -470,6 +470,8 @@ int osk_actors_hand_pos(u32 ref_id, int hand, f32 out[3]);
  * and casts from there; nearer than `near` (the near edge) it walks away again until it is out there or cannot go on,
  * and fights from where it is then. 0: none (it closes to its reach). */
 void osk_actors_set_combat_keep(u32 ref_id, f32 near, f32 far);
+/* An animal in a fight runs from its target instead of going for it (as long as this is set); cornered, it fights. */
+void osk_actors_set_combat_flee(u32 ref_id, int on);
 /* How fast it goes against its own usual (actor value SpeedMult / 100: 0.5 while frost slows it); 0 = 1. */
 void osk_actors_set_speed_mult(u32 ref_id, f32 k);
 /* Feeds target combat cues so NPC AI can exploit stagger, bash blockers, and path out of water. */

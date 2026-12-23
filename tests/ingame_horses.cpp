@@ -26,17 +26,20 @@ static u32 put(u32 base, f32 ahead, f32 side, f32 turn) {
     ig_idle(30);
     return ref;
 }
-static void stand_beside(u32 horse, bool left) {
+static void stand_beside(u32 horse, bool left, int look = 25) {
     OskActorState s;
     if (!state(horse, &s)) return;
     const f32 a = s.heading + (left ? 0.5f : -0.5f) * (f32)M_PI; // looks this way, the horse before him
     ig_stand({s.pos[0] - std::sin(a) * 110.f, s.pos[1] - std::cos(a) * 110.f, s.pos[2] + 8.f}, a);
-    ig_aim({s.pos[0], s.pos[1], s.pos[2] + 90.f}, 25);
+    ig_aim({s.pos[0], s.pos[1], s.pos[2] + 90.f}, look);
 }
 static bool get_on(u32 horse, bool left = true) {
-    stand_beside(horse, left);
-    ig_press(OSK_BTN_CROSS, 1);
-    return ig_until(150, [&] { return M().active && M().horse_ref == horse && M().phase == OSK_MOUNT_RIDES; });
+    for (int go = 0; go < 6; go++) { // (it may be walking)
+        stand_beside(horse, left, go ? 2 : 25);
+        ig_press(OSK_BTN_CROSS, 1);
+        if (ig_until(150, [&] { return M().active && M().horse_ref == horse && M().phase == OSK_MOUNT_RIDES; })) return true;
+    }
+    return false;
 }
 static bool get_off() {
     ig_press(OSK_BTN_CROSS, 1);
@@ -134,10 +137,35 @@ static void fight(u32 horse) {
     IG_CHECK(struck, "his sword reaches the wolf from the saddle: %.0f of %.0f", (double)ig_health(wolf), (double)whole);
     IG_CHECK(least < me - 0.5f || ig_health(horse) < of_horse - 0.5f, "the wolf bites one of them: the rider %.0f, the horse %.0f", (double)(me - least), (double)(of_horse - ig_health(horse)));
     IG_CHECK(M().active, "he is still in the saddle");
+    // off the horse in the middle of it: the horse fights too
+    IG_CHECK(get_off(), "off in the fight");
+    ig_console("tgm");
+    const OskCombatant *hc = osk_combatant_get(horse);
+    const bool joins = ig_until(30 * 15, [&] { return hc && hc->foe == wolf; });
+    IG_CHECK(joins, "the horse goes for the wolf");
+    const f32 w0 = ig_health(wolf);
+    IG_CHECK(ig_until(30 * 20, [&] { return ig_health(wolf) < w0 - 0.5f; }), "and kicks it: %.0f of %.0f", (double)ig_health(wolf), (double)w0);
+    // three of them are too many for it: it runs
+    const u32 more[2] = {put(0x0010FE05u, 300.f, 200.f, 3.14f), put(0x0010FE05u, 300.f, -200.f, 3.14f)};
+    OskActorState hs{};
+    state(horse, &hs);
+    const f32 from[2] = {hs.pos[0], hs.pos[1]};
+    f32 ran = 0.f;
+    ig_until(30 * 25, [&] {
+        if (state(horse, &hs)) ran = std::fmax(ran, std::hypot(hs.pos[0] - from[0], hs.pos[1] - from[1]));
+        return ran > 900.f;
+    });
+    IG_CHECK(ran > 900.f, "from three it runs: %.0f", (double)ran);
+    ig_console("tgm");
+    for (u32 m : more) {
+        osk_actors_command(m, OSK_ACTOR_CMD_DIE);
+        if (OskCombatant *k = osk_combatant_get(m)) k->flags |= OSK_CBT_F_DEAD, k->av.cur[OSK_AV_HEALTH] = 0.f;
+    }
     osk_actors_command(wolf, OSK_ACTOR_CMD_DIE);
     w->flags |= OSK_CBT_F_DEAD, w->av.cur[OSK_AV_HEALTH] = 0.f;
     ig_lower();
-    ig_idle(60);
+    ig_idle(150);
+    IG_CHECK(get_on(horse), "on it again after the fight");
 }
 
 static void water() {

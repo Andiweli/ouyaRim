@@ -536,6 +536,7 @@ typedef struct Actor {
     f32 keep_max;               /* a caster stops closing in this near its target (osk_actors_set_combat_keep), 0 none */
     f32 keep_min;               /* and walks away when nearer than this, 0 never */
     f32 keep_cornered;          /* seconds it does not try to walk away again (it could not) */
+    u8 flees;                   /* osk_actors_set_combat_flee */
     f32 speed_k;                /* actor value SpeedMult / 100, 0 = 1: osk_actors_set_speed_mult */
     f32 back_dir;               /* the heading it walks away along (kept while it can), 0 none yet */
     f32 restrict_t[OSK_ASPELL_KINDS];
@@ -8933,20 +8934,21 @@ static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt) {
     a->combat = 4;
     if (a->combat_cool > 0.f) a->combat_cool -= dt;
     f32 dx = a->combat_target[0] - a->pos[0], dy = a->combat_target[1] - a->pos[1], d = sqrtf(dx * dx + dy * dy);
-    if (!a->combat_soft && cs_tactics(a, S, col, d, dt)) {
+    const int flees = a->flees && !a->combat_soft && a->keep_cornered <= 0.f && d > 1.f;
+    if (!flees && !a->combat_soft && cs_tactics(a, S, col, d, dt)) {
         a->mode = MODE_FACE;
         a->t_idle = osk_anim_time(&S->clip[CLIP_IDLE], a->t_idle + dt, 1);
         return 1;
     }
     /* a caster nearer than its spell's optimal range: walks away (no clip walks backwards: it turns, as a retreat does)
-     * until it is out there; where it cannot go on, it holds and fights */
+     * until it is out there; where it cannot go on, it holds and fights. An animal that flees runs, the same way */
     if (a->keep_cornered > 0.f) a->keep_cornered -= dt;
-    if (a->keep_min > 0.f && d < a->keep_min && d > 1.f && ready && a->keep_cornered <= 0.f) {
+    if (flees || (a->keep_min > 0.f && d < a->keep_min && d > 1.f && ready && a->keep_cornered <= 0.f)) {
         /* straight away from the target, else as near that as the ground lets it (a rock, a ledge behind it) */
         static const f32 k_off[5] = {0.f, 0.6f, -0.6f, 1.2f, -1.2f};
         const f32 away = atan2f(-dx, -dy);
-        cs_walk_anim(a, S, 0.f, dt);
-        const f32 v = S->walk_speed * a->walk_w * a->scale;
+        cs_walk_anim(a, S, flees ? 1.f : 0.f, dt);
+        const f32 v = (S->walk_speed + (S->run_speed - S->walk_speed) * a->run_w) * a->walk_w * a->scale;
         a->mode = MODE_FACE;
         a->cpath_n = 0;
         if (v < 1.f) { /* only setting off: it turns */
@@ -9216,6 +9218,10 @@ void osk_actors_set_combat_keep(u32 ref, f32 near, f32 far) {
     if (!a) return;
     a->keep_max = far > 0.f ? far : 0.f;
     a->keep_min = far > 0.f && near > 0.f && near < far ? near : 0.f;
+}
+void osk_actors_set_combat_flee(u32 ref, int on) {
+    Actor *a = find_actor(ref);
+    if (a) a->flees = on && !(G.sets[a->set].set_flags & (OSK_ASET_HUMAN | OSK_ASET_DRAGON));
 }
 void osk_actors_set_speed_mult(u32 ref, f32 k) {
     Actor *a = find_actor(ref);

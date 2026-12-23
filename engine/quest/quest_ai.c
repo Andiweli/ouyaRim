@@ -6793,6 +6793,24 @@ int osk_quest_actors_hostile(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b
     return enemy || actor_aggression(qs, a, osk_q_actor_npc_part_as(qs, a, npc_a, OSK_TPL_AI_DATA)) >= 1.5f;
 }
 
+f32 osk_quest_actors_near(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b) {
+    if (!qs || !a || !b || a == b || b == OSK_PLAYER_REF || ref_dead(qs, a) || ref_dead(qs, b) || osk_quest_ignores_combat(qs, a)) return 0.f;
+    if (side_of(qs, a) != a || side_of(qs, b) != b) return 0.f; /* (somebody's own: osk_quest_actors_hostile) */
+    const OskRecNpc *na = osk_q_actor_npc_part_as(qs, a, npc_a, OSK_TPL_AI_DATA);
+    if (!na || !(na->ai[6] & 1) || na->ai[1] < 2) return 0.f; /* (as for the player: deer have a radius and are cowards) */
+    u32 fa[24], fb[24];
+    const u32 ca = actor_factions(qs, a, npc_a, fa, 24), cb = actor_factions(qs, b, npc_b, fb, 24);
+    for (u32 i = 0; i < ca; i++)
+        for (u32 j = 0; j < cb; j++) {
+            const int re = fa[i] == fb[j] ? 2 : osk_q_faction_reaction(qs, fa[i], fb[j]);
+            if (re >= 2) return 0.f;
+        }
+    return (f32)na->aggro_radius;
+}
+int osk_quest_confidence(OskQuestSys *qs, u32 actor, u32 npc) {
+    const OskRecNpc *na = qs ? osk_q_actor_npc_part_as(qs, actor, npc, OSK_TPL_AI_DATA) : NULL;
+    return na ? na->ai[1] : 2;
+}
 int osk_quest_actor_friend(OskQuestSys *qs, u32 actor) {
     const RefState *r = osk_q_ref(qs, actor, 0);
     if (r && r->flags & RS_IGNORE_FRIEND) return 2;

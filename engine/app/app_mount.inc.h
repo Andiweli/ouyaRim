@@ -9,6 +9,8 @@
 #define MOUNT_CAM_S 0.5f        /* INI iHorseTransitionMillis 500 */
 #define MOUNT_LOOK_UP 0.4363f   /* INI fHorseMaxUpwardPitch 25 degrees, fMountedMaxLookingDown 30 */
 #define MOUNT_LOOK_DOWN 0.5236f
+#define MOUNT_SINKS_S 0.7f      /* it dies: he goes down with it so long, then he is thrown (seen in the original) */
+#define MOUNT_LIES_S 1.0f
 
 static struct {
     u32 want;          /* he is about to get on this one: its clips are being read */
@@ -18,7 +20,9 @@ static struct {
     f32 aim;           /* 0..1: his weapon is out */
     f32 dist, up;
     f32 saddle[12];
+    f32 dying;         /* it is dead: so long */
     u8 left, have_saddle, at_once, staggered, warned;
+    u8 eyes_again;     /* his own eyes again once he is up */
 } MT;
 
 /* Whose is it? 1 = getting on it is stealing. (Its owner is the reference's: a stable's faction, somebody's horse.) */
@@ -47,7 +51,8 @@ static void mount_seated(u32 horse) {
     MT.cam_t = MT.aim = 0.f;
     MT.cam_from[0] = A.camera.yaw, MT.cam_from[1] = A.camera.pitch;
     MT.dist = A.camera.zoom, MT.up = 0.f;
-    MT.have_saddle = MT.staggered = 0;
+    MT.have_saddle = MT.staggered = MT.eyes_again = 0;
+    MT.dying = 0.f;
     A.player.sneaking = 0;
     osk_mount_set_settings(&s_mount, &A.settings);
 }
@@ -60,6 +65,10 @@ static void mount_begin(u32 horse) {
 /* Once a frame on foot: up as soon as both can be shown. */
 static void mount_wait(f32 dt) {
     OskActorState as;
+    if (MT.eyes_again && !osk_body_act_down(CB.pc.action)) {
+        MT.eyes_again = 0;
+        if (A.camera.mode == OSK_CAMERA_THIRD && !s_mount.active) A.camera.mode = OSK_CAMERA_FIRST;
+    }
     if (!MT.want || s_mount.active) { MT.want = 0; return; }
     if (!osk_actors_get_loaded(MT.want, &as) || as.dead || CB.pc.dead || DR.phase != OSK_APP_TRANSITION_NONE) { MT.want = 0; return; }
     const int all = osk_actors_ride_load(MT.want) & osk_body_ride_load(CB.pc.weapon_drawn);
@@ -121,7 +130,7 @@ static void mount_left(void) { MT.want = 0; mount_over(NULL); }
 
 /* The horse as an actor this frame (qg_directives). 0: he does not ride. */
 static u32 mount_directive(OskActorDirective *ad) {
-    if (!s_mount.active || !s_mount.horse_ref) return 0;
+    if (!s_mount.active || !s_mount.horse_ref || MT.dying > 0.f) return 0;
     memset(ad, 0, sizeof *ad);
     ad->kind = 4;
     memcpy(ad->goal, s_mount.pos, 12);
@@ -153,15 +162,21 @@ static void mount_frame(const OskInput *in, f32 dt) {
     const u32 horse = s_mount.horse_ref;
     OskActorState as;
     const int here = osk_actors_get_loaded(horse, &as);
+    if (here && !CB.pc.dead && (as.dead || osk_actors_is_dead(horse)) && MT.dying < MOUNT_SINKS_S) { /* it sinks down with him */
+        MT.dying += dt;
+        A.player.accumulator = 0.f, A.player.vel[0] = A.player.vel[1] = A.player.vel[2] = 0.f;
+        return;
+    }
     if (!here || as.dead || CB.pc.dead || osk_actors_is_dead(horse)) { /* it falls under him: thrown off */
-        f32 v[2] = {s_mount.vel[0], s_mount.vel[1]};
-        const int thrown = !CB.pc.dead && here;
-        mount_off_now();
+        const int thrown = !CB.pc.dead && here, eyes = s_mount_prev_cam == OSK_CAMERA_FIRST;
         if (thrown) {
-            A.player.vel[0] = 0.5f * v[0], A.player.vel[1] = 0.5f * v[1];
-            osk_pcombat_stagger(&CB.pc);
+            const f32 at[3] = {s_mount.body.pos[0], s_mount.body.pos[1], s_mount.body.pos[2] + 2.f};
+            if (eyes) s_mount_prev_cam = OSK_CAMERA_THIRD, MT.eyes_again = 1;
+            mount_over(at);
+            osk_player_dash(&A.player, s_mount.heading - 1.5708f, 220.f, 0.5f); /* to its side */
+            osk_pcombat_knock_down(&CB.pc, 0.4f, MOUNT_LIES_S);
             osk_camera_shake_add(&A.camera, 0.5f, 0.4f);
-        }
+        } else mount_off_now();
         OSK_LOGI("app: off horse %08x: %s", (unsigned)horse, !here ? "it is gone" : CB.pc.dead ? "he is dead" : "it is dead");
         return;
     }
@@ -179,7 +194,6 @@ static void mount_frame(const OskInput *in, f32 dt) {
         mi.jump = (mv->pressed & A.settings.btn_jump) != 0;
         if ((mv->pressed & OSK_BTN_CROSS) && osk_mount_alight(&s_mount)) cb_named_sound("NPCHorseDismount", s_mount.pos);
     }
-    if (mi.sprint && s_mount.stamina < 1.f) CB.stamina_flash = 1;
     mi.aim_yaw = A.camera.yaw;
     if (osk_combatant_get(horse)) { /* a blow against the horse is felt */
         const int st = osk_combatant_staggered(osk_combatant_get(horse));
@@ -230,7 +244,13 @@ static void mount_camera(f32 dt) {
 static void mount_body(OskBodyFrame *bf) {
     static OskBodyRide r;
     if (!s_mount.active) return;
-    if (osk_actors_saddle(s_mount.horse_ref, MT.saddle)) MT.have_saddle = 1;
+    f32 sat[12];
+    memcpy(sat, MT.saddle, sizeof sat);
+    if (osk_actors_saddle(s_mount.horse_ref, MT.saddle)) {
+        if (MT.dying > 0.f && MT.have_saddle) /* (it rolls over; he sinks with it, upright) */
+            for (int i = 0; i < 12; i++) if (i % 4 != 3) MT.saddle[i] = sat[i];
+        MT.have_saddle = 1;
+    }
     else if (!MT.have_saddle) { /* not a pose of it yet: where the bone is when it stands */
         static const f32 kSaddle[12] = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, OSK_HORSE_SADDLE_HEIGHT};
         memcpy(MT.saddle, kSaddle, sizeof MT.saddle);

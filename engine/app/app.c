@@ -5417,6 +5417,8 @@ static void cb_npc_strikes(OskCombatant *c, OskCombatant *t) {
         if (!t->foe) t->foe = c->ref_id, quest_npc_combat(t->ref_id, c->ref_id, 1); /* struck: it strikes back */
     }
 }
+static f32 cb_strikes_to(void) { return s_mount.active ? A.camera.yaw : A.player.heading; } /* (from the saddle: to where he looks) */
+static int cb_rides(u32 ref) { return s_mount.active && ref == s_mount.horse_ref; } /* the horse under him: no blow or arrow of his own touches it */
 /* Looks for someone to fight, as the quest system has who attacks whom; a few pairs of actors each frame. */
 static void cb_find_foe(u32 i) {
     OskQuestSys *qs = osk_quest_app_sys();
@@ -5431,7 +5433,7 @@ static void cb_find_foe(u32 i) {
         const int k = cb_cap(w);
         c->watch = w != 0x14u && k >= 0 && CB.cap_dragon[k] ? w : 0;
     }
-    if (osk_quest_actor_bleeding(qs, c->ref_id)) { if (c->foe) cb_foe_end(c); return; }
+    if (osk_quest_actor_bleeding(qs, c->ref_id) || cb_rides(c->ref_id) || cb_rides(c->foe)) { if (c->foe) cb_foe_end(c); return; } /* (a horse under the player is out of every fight: they go for him) */
     if (c->foe) {
         const int k = cb_cap(c->foe);
         const OskCombatant *t = k >= 0 ? osk_combatant_get(c->foe) : NULL;
@@ -5443,22 +5445,46 @@ static void cb_find_foe(u32 i) {
     if (best > 2900.f) best = 2900.f; /* (one more than 3000 away is let go) */
     best *= best;
     u32 foe = 0, tried = 0;
+    int hunts = 0;
     for (u32 k = 0; k < CB.cap_n && tried < 8; k++) {
         const u32 j = (CB.frame + k) % CB.cap_n;
         if (j == i || CB.cap_dragon[j]) continue;
         const f32 *q = CB.caps[j].feet;
         const f32 dx = q[0] - p[0], dy = q[1] - p[1], d2 = dx * dx + dy * dy;
         const OskCombatant *t = osk_combatant_get(CB.cap_ref[j]);
-        if (!t || (t->flags & OSK_CBT_F_DEAD) || d2 >= best || fabsf(q[2] - p[2]) > 1000.f) continue;
+        if (!t || (t->flags & OSK_CBT_F_DEAD) || cb_rides(t->ref_id) || d2 >= best || fabsf(q[2] - p[2]) > 1000.f) continue;
         tried++;
-        if (!osk_quest_actors_hostile(qs, c->ref_id, CB.caps[i].id, t->ref_id, CB.caps[j].id) || osk_quest_actor_bleeding(qs, t->ref_id) ||
-            !app_notices(c, t->ref_id)) continue;
-        best = d2, foe = t->ref_id;
+        if (osk_quest_actor_bleeding(qs, t->ref_id)) continue;
+        const int hates = osk_quest_actors_hostile(qs, c->ref_id, CB.caps[i].id, t->ref_id, CB.caps[j].id);
+        if (!hates) { /* a wolf, a bear: whoever comes too near */
+            const f32 r = osk_quest_actors_near(qs, c->ref_id, CB.caps[i].id, t->ref_id, CB.caps[j].id);
+            if (d2 > r * r) continue;
+        }
+        if (!app_notices(c, t->ref_id)) continue;
+        best = d2, foe = t->ref_id, hunts = !hates;
     }
     if (!foe) return;
     c->foe = foe;
+    if (hunts) { /* and that one sees it come */
+        OskCombatant *t = osk_combatant_get(foe);
+        if (t && !t->foe && !(t->flags & OSK_CBT_F_IN_COMBAT) && app_notices(t, c->ref_id)) t->foe = c->ref_id, quest_npc_combat(t->ref_id, c->ref_id, 1);
+    }
     OSK_LOGI("combat: %08x fights %08x", (unsigned)c->ref_id, (unsigned)foe);
     quest_npc_combat(c->ref_id, foe, 1);
+}
+/* An animal runs from a fight as its record's confidence says: a cowardly one always, a cautious one from more than itself (a
+ * horse kicks at one wolf and runs from three). */
+static int cb_flees(const OskCombatant *c, u32 i) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    const int brave = qs ? osk_quest_confidence(qs, c->ref_id, CB.caps[i].id) : 2;
+    if (brave != 1) return brave == 0;
+    OskQuestActorStats st;
+    s32 with = (c->flags & (OSK_CBT_F_HOSTILE | OSK_CBT_F_IN_COMBAT)) == (OSK_CBT_F_HOSTILE | OSK_CBT_F_IN_COMBAT) && app_skills() ? (s32)app_skills()->level : 0;
+    for (u32 k = 0; k < CB.cap_n; k++) {
+        const OskCombatant *o = osk_combatant_get(CB.cap_ref[k]);
+        if (o && !(o->flags & OSK_CBT_F_DEAD) && o->foe == c->ref_id && osk_quest_actor_stats(qs, o->ref_id, CB.caps[k].id, &st)) with += st.level;
+    }
+    return osk_quest_actor_stats(qs, c->ref_id, CB.caps[i].id, &st) && with > st.level;
 }
 /* The combat AI's events: a spell, a staff's charge or a healing spell leaves an NPC's hand at the cast clip's SpellFire. */
 static void cb_combat_event(void *user, u32 ref, u32 ev, u32 form, const f32 pos[3]) {
@@ -5992,8 +6018,6 @@ static int app_sweeps(int power) {
     s_blow_kind = 0;
     return yes;
 }
-static f32 cb_strikes_to(void) { return s_mount.active ? A.camera.yaw : A.player.heading; } /* (from the saddle: to where he looks) */
-static int cb_rides(u32 ref) { return s_mount.active && ref == s_mount.horse_ref; } /* the horse under him: no blow or arrow of his own touches it */
 static u32 cb_aimed_at(const u8 *hit) {
     f32 best = 1e9f;
     u32 at = CB.cap_n;
@@ -7118,6 +7142,8 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
                 if (c->sees) reach = CB_BOW_RANGE;
             }
             osk_actors_set_combat_target(c->ref_id, to, reach);
+            if (((CB.frame + i) % 30u) == 0) c->flees = (u8)cb_flees(c, i);
+            osk_actors_set_combat_flee(c->ref_id, c->flees);
             if (tg == 3) osk_actors_combat_soft(c->ref_id);
             else if (!CB.cap_dragon[i]) { /* its spells, style, vitals; a caster stands off where it sees the target */
                 f32 near = 0.f;
@@ -11124,7 +11150,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         /* A1: actor capsule ray from the player's eye, or within 25 degrees (horizontal), 200 units */
         u32 best = talk_pick(eye, fwd, NULL);
         OskActorState as;
-        if (best && osk_actors_get(best, &as) && !as.dead && !as.combat && is_mountable_horse(best, as.npc_id)) {
+        if (best && osk_actors_get(best, &as) && !as.dead && is_mountable_horse(best, as.npc_id)) {
             mount_begin(best);
             best = 0;
         }
@@ -11219,7 +11245,7 @@ static int talk_prompt(char *out, u32 cap) {
     OskActorPick pk;
     OskActorState as;
     const u32 ref = talk_pick(eye, fwd, &pk);
-    if (!ref || !osk_actors_get(ref, &as) || as.dead || as.combat) return 0;
+    if (!ref || !osk_actors_get(ref, &as) || as.dead || (as.combat && !is_mountable_horse(ref, as.npc_id))) return 0;
     OskQuestSys *qs = osk_quest_app_sys();
     const char *name = qs ? osk_quest_ref_name(qs, ref) : "";
     if (is_mountable_horse(ref, as.npc_id)) {

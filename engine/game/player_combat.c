@@ -102,7 +102,7 @@ void osk_pcombat_filter_input(const OskPlayerCombat *pc, const OskGameSettings *
         in->pressed &= ~s->btn_sprint;
     }
     if (osk_pcombat_drawing(pc)) in->pressed &= ~s->btn_jump; /* (how fast he goes: OSK_MOVE_BOW) */
-    if (pc->action == OSK_BODY_ACT_STAGGER) {
+    if (pc->action == OSK_BODY_ACT_STAGGER || osk_body_act_down(pc->action)) {
         in->lx = in->ly = 0.f;
         in->pressed &= ~s->btn_jump;
     }
@@ -154,7 +154,7 @@ static int swings(u32 a) { return a == OSK_BODY_ACT_ATTACK_R || a == OSK_BODY_AC
  * landed, whatever the clip was at: hammering R a greatsword struck three times a second.) */
 static int may_attack(const OskPlayerCombat *pc) {
     return !busy(pc) || (pc->action_t >= pc->next_t && pc->action != OSK_BODY_ACT_STAGGER && pc->action != OSK_BODY_ACT_EQUIP &&
-                         pc->action != OSK_BODY_ACT_UNEQUIP);
+                         pc->action != OSK_BODY_ACT_UNEQUIP && !osk_body_act_down(pc->action));
 }
 
 static void start(OskPlayerCombat *pc, u32 action) {
@@ -574,7 +574,8 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
             u32 was = pc->action;
             pc->action = OSK_BODY_ACT_NONE;
             if ((was == OSK_BODY_ACT_BLOCK_HIT || was == OSK_BODY_ACT_BASH || was == OSK_BODY_ACT_BASH_POWER) && want_block) start(pc, OSK_BODY_ACT_BLOCK);
-            if (was == OSK_BODY_ACT_BOW_DRAW) {
+            if (was == OSK_BODY_ACT_FALL) start(pc, OSK_BODY_ACT_GET_UP);
+            else if (was == OSK_BODY_ACT_BOW_DRAW) {
                 const u8 go = pc->let_go;
                 start(pc, OSK_BODY_ACT_BOW_HOLD);
                 pc->let_go = go;
@@ -628,6 +629,13 @@ void osk_pcombat_stagger(OskPlayerCombat *pc) {
     start(pc, OSK_BODY_ACT_STAGGER);
     pc->attack_queued = 0;
 }
+void osk_pcombat_knock_down(OskPlayerCombat *pc, f32 from_t, f32 lies) {
+    if (pc->dead) return;
+    start(pc, OSK_BODY_ACT_FALL);
+    pc->action_t = from_t;
+    pc->action_len += lies;
+    pc->attack_queued = 0;
+}
 OskHitResult osk_pcombat_take_blow(OskPlayerCombat *pc, const OskHit *hit, const OskBlow *blow, const f32 from[3], const OskPlayer *pl,
                                    const OskCombatGmst *g) {
     OskDefense d = pc->def;
@@ -642,6 +650,7 @@ OskHitResult osk_pcombat_take_blow(OskPlayerCombat *pc, const OskHit *hit, const
     pc->combat_t = 0.f;
     if (r.killed) {
         osk_pcombat_kill(pc);
+    } else if (osk_body_act_down(pc->action)) { /* (he lies already) */
     } else if (r.stagger) {
         start(pc, OSK_BODY_ACT_STAGGER);
         pc->attack_queued = 0;
