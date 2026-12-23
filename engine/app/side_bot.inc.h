@@ -135,6 +135,15 @@ static int side_pocket(u32 ref, u32 item) {
     app_on_pickpocket(ref, ok, item, 1, it.value);
     return ok ? 1 : -1;
 }
+/* The greatsword he was given for a player of his level (side_quests.py), as the inventory menu puts it on. */
+static void side_arm(void) {
+    static int done, seeded;
+    if (!seeded && getenv("OSK_SEED")) osk_quest_people_seed(osk_quest_app_sys()); /* another try: other people from the lists, other places */
+    seeded = 1;
+    if (done || osk_inv_find(osk_inv_player(), 0x139B7u) < 0) return;
+    done = 1;
+    if (osk_inv_equip(0x139B7u, 1) == OSK_OK) quest_on_equip_item(0x139B7u), OSK_LOGI("side: takes the better sword");
+}
 static void side_act(OskQuestSys *qs, f32 dt) {
     OskSideGoal *g = &SIDE.g;
     OskQuestTarget t;
@@ -391,6 +400,7 @@ static void side_gift(OskQuestSys *qs) {
 static void side_frame(OskQuestSys *qs, f32 dt) {
     for (u32 i = 0; i < OSK_ARRAY_COUNT(s_bot_box); i++) if (s_bot_box[i].due) s_bot_box[i].due = 0, osk_quest_message_done(qs, s_bot_box[i].stack, s_bot_box[i].button);
     s_side_used_t += dt;
+    side_arm();
     static f32 up_t; /* a level he has earned he takes, as in the skills menu: the Daedra call on that (the LEVL event) */
     if ((up_t += dt) > 2.f) up_t = 0.f, osk_app_level_up(OSK_AV_HEALTH);
     const u32 q = osk_side_brain->quest(qs, k_mq, k_mq_n);

@@ -465,6 +465,8 @@ void osk_quest_refl_cache_stats(const OskQuestSys *qs, u32 *hits, u32 *misses);
 /* Position set by scripts (MoveTo / SetPosition / PlaceAtMe): 1 and the outputs when the ref was moved, else 0
  * (unlike osk_quest_ref_position, no fallback to the placement). rot = radians (Z = heading). */
 int osk_quest_ref_moved(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], u32 *world, u32 *cell);
+/* Puts somebody somewhere for good, as MoveTo would (the player's horse after a fast travel). */
+void osk_quest_put_ref(OskQuestSys *qs, u32 ref, const f32 pos[3], f32 heading, u32 world, u32 cell);
 /* Counts (mod 256) the times a script put the ref somewhere (MoveTo / SetPosition): another number = put it there now. */
 u32 osk_quest_ref_place_count(const OskQuestSys *qs, u32 ref);
 
@@ -1298,6 +1300,8 @@ typedef struct OskQuestPerson {
 } OskQuestPerson;
 int osk_quest_person(OskQuestSys *qs, u32 actor, u32 npc, int met, OskQuestPerson *out);
 void osk_quest_people_follow(OskQuestSys *qs, int on);
+/* Whom the levelled lists give differs from game to game: drawn at a new game (osk_quest_sys_start_game), kept in its saves. */
+void osk_quest_people_seed(OskQuestSys *qs);
 /* T-CHARS4: an animation event the engine raised on `sender` (dragon "DragonLandEffect", "DragonTakeoffEffect"...):
  * OnAnimationEvent to every script that registered for it (RegisterForAnimationEvent). Returns receivers reached. */
 /* An animation the game played on a prop (OSK_QDO_ANIM / _ANIM_WAIT) is over: sends `event` (may be NULL), what the caller

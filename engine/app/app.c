@@ -5966,7 +5966,9 @@ static int cb_blow_stops(const OskCombatCapsule *t, u32 source, u32 flags) {
  * player took the blow meant for the foe in front (dunHighGateRuinsQST: Anska died of them). */
 static int cb_in_strike_angle(u32 i, int power) {
     const f32 dx = CB.caps[i].feet[0] - A.player.pos[0], dy = CB.caps[i].feet[1] - A.player.pos[1], d = sqrtf(dx * dx + dy * dy);
-    const f32 wide = (power ? 0.6109f : 0.8727f) + (d > CB.caps[i].radius ? asinf(CB.caps[i].radius / d) : 1.5708f);
+    /* (to his middle, as there; only what is much wider than a person is met further round) */
+    const f32 big = CB.caps[i].radius > 64.f ? CB.caps[i].radius : 0.f;
+    const f32 wide = (power ? 0.6109f : 0.8727f) + (!big ? 0.f : d > big ? asinf(big / d) : 1.5708f);
     return osk_combat_facing(A.player.pos, A.player.heading, CB.caps[i].feet, wide < 1.5708f ? wide : 1.5708f); /* (never who is behind) */
 }
 static void cb_apply_hits(const u8 *touched, int power) {
@@ -13270,6 +13272,20 @@ static void mount_left(void) {
     if (s_mount_prev_cam == OSK_CAMERA_FIRST) A.camera.mode = OSK_CAMERA_FIRST;
     if (href) osk_actors_set_directive(href, NULL);
 }
+/* A fast travel: the horse he sits on goes with him, and so does his own that he rode last. It stands beside him there. (Only
+ * its place in the player's notes had changed, and he arrived without it: MS03's Frost could not be taken to Louis Letrush.) */
+static void mount_comes_along(u32 world, const f32 pos[3], f32 heading) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    const u32 rides = s_mount.active ? s_mount.horse_ref : 0, horse = rides ? rides : osk_mount_owned_horse(&s_mount);
+    u32 owner = 0;
+    mount_left();
+    if (!qs || !horse || osk_actors_is_dead(horse)) return;
+    if (!rides && !(osk_quest_owner(qs, horse, &owner) && (owner == 7u || osk_quest_in_faction(qs, 0x14u, owner)))) return;
+    const f32 at[3] = {pos[0] + cosf(heading) * 130.f, pos[1] - sinf(heading) * 130.f, pos[2]};
+    osk_quest_put_ref(qs, horse, at, heading, world, 0);
+    osk_mount_fast_travel_transfer(&s_mount, at, heading);
+    OSK_LOGI("app: horse %08x comes along", (unsigned)horse);
+}
 void osk_app_teleport(const f32 pos[3], f32 heading) {
     mount_left();
     sit_forget();
@@ -13541,8 +13557,7 @@ OskResult osk_app_fast_travel(u32 world, const f32 pos[3], f32 heading) {
         return OSK_ERR_NOT_FOUND;
     }
     const int saved = s_save_now && s_save_now(OSK_AUTOSAVE_TRAVEL);
-    mount_left();
-    osk_mount_fast_travel_transfer(&s_mount, pos, heading);
+    mount_comes_along(d.world, pos, heading);
     travel_begin_ex(&d, FAST_TRAVEL_FADE_S, 0.f, FAST_TRAVEL_FADE_S);
     DR.save_on_arrival = saved ? 0 : OSK_AUTOSAVE_TRAVEL;
     for (int i = 0; i < hours; i++) osk_app_hour_passes(0, 0, 0);
@@ -13832,6 +13847,7 @@ static int mq_go(const f32 pos[3], f32 heading, u32 world, u32 cell) {
         }
         memcpy(s_mq_entry, p, 12), s_mq_entry_w = world, s_mq_entry_c = cell, s_mq_entry_ok = 1;
     }
+    if (!cell && s_mount.active) mount_comes_along(world, p, heading); /* as on a fast travel */
     return con_go(p, heading, world, cell);
 }
 static void mq_force(OskQuestSys *qs, u32 q) {

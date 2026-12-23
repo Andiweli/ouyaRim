@@ -1954,6 +1954,7 @@ u32 osk_quest_list_touched(const OskQuestSys *qs, u32 *forms, u32 cap) {
 
 u32 osk_quest_sys_start_game(OskQuestSys *qs, u32 new_game_quest) {
     u32 n = 0;
+    osk_quest_people_seed(qs);
     for (u32 i = 0; i < qs->nquest; i++) {
         const OskRecQust *q = &qs->qrows[i];
         if ((q->flags & OSK_QUST_F_START_GAME_ENABLED) && !q->event) {

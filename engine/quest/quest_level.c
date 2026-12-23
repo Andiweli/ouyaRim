@@ -14,6 +14,7 @@
 #include <osk/records_ext.h>
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define F_AUTO_CALC 0x10u
@@ -116,6 +117,21 @@ static u32 list_gives(const OskQuestSys *qs, u32 list, s32 level, u32 seed) {
     }
     return 0;
 }
+/* Each game has other people from its lists, always the same ones: a number drawn when it begins and kept in its saves (none in
+ * one from before: as it was). The computer's runs repeat, unless OSK_SEED gives a number. */
+void osk_quest_people_seed(OskQuestSys *qs) {
+#ifdef __vita__
+    const u32 v = mix((u32)osk_time_us() ^ 0x9E3779B9u) | 1u;
+#else
+    const char *e = getenv("OSK_SEED");
+    const u32 v = e ? mix((u32)strtoul(e, NULL, 10)) : 0u;
+#endif
+    u32 *k = v ? osk_q_kv(qs, KV_XSTATE, 0, OSK_QX_SEED, 1) : NULL;
+    if (!k) return;
+    *k = v;
+    qs->rng ^= mix(v) & ~1u;
+    memset(qs->entry_memo, 0, sizeof qs->entry_memo);
+}
 /* The levelled list an NPC_ takes any of its parts from, 0 = it is itself. */
 static u32 list_of(const OskQuestSys *qs, u32 base) {
     for (u32 d = 0; d < 8; d++) {
@@ -142,7 +158,8 @@ static u32 entry_of(OskQuestSys *qs, u32 actor, u32 base, int met, s32 *level) {
     }
     m->actor = actor, m->base = base, m->player = player, m->day = day;
     m->level = level_of(qs, actor, met);
-    m->entry = list ? list_gives(qs, list, m->level, actor) : 0;
+    const u32 *own = list ? osk_q_kv(qs, KV_XSTATE, 0, OSK_QX_SEED, 0) : NULL;
+    m->entry = list ? list_gives(qs, list, m->level, own ? actor ^ *own : actor) : 0;
     if (level) *level = m->level;
     return m->entry;
 }

@@ -469,6 +469,20 @@ static void move_ref(OskQuestSys *qs, u32 ref, u32 target, const f32 off[3], int
     r->flags = RS_PLACE_NEXT(r->flags);
     osk_q_cell_crossed(qs, ref, was_loaded);
 }
+/* The game itself puts somebody somewhere (the player's horse, after a fast travel). */
+void osk_quest_put_ref(OskQuestSys *qs, u32 ref, const f32 pos[3], f32 heading, u32 world, u32 cell) {
+    if (!qs || !ref || ref == OSK_PLAYER_REF || !pos) return;
+    const int was_loaded = osk_q_ref_loaded(qs, ref);
+    RefState *r = osk_q_ref(qs, ref, 1);
+    if (!r) return;
+    osk_q_bump_enable_gen(qs);
+    r->flags |= RS_MOVED;
+    memcpy(r->pos, pos, 12);
+    r->rot[0] = r->rot[1] = 0.f, r->rot[2] = heading;
+    r->world = world, r->cell = cell;
+    r->flags = RS_PLACE_NEXT(r->flags);
+    osk_q_cell_crossed(qs, ref, was_loaded);
+}
 static int r_move_to(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     f32 off[3] = {af(c, 1, 0), af(c, 2, 0), af(c, 3, 0)};
