@@ -9,6 +9,10 @@
 //   - a save made in the saddle is loaded in the saddle, with the horse's stamina
 #include "ingame_harness.h"
 
+#include <osk/actors.h>
+
+#include <set>
+
 extern "C" {
 #include "game/mount.h"
 }
@@ -229,6 +233,26 @@ static bool buy(u32 hostler) {
 static const u32 SKULVARS = 0x00068D74u;
 static const IgV3 WHITERUN_STABLES = {18691.f, -11400.f, -4580.f}, RIVERWOOD = {19616.f, -46000.f, 700.f};
 
+// Each stable's horse has a coat of its own: the 'NPCA' rows name five horse models, all there
+static void coats() {
+    OskPak *pak = nullptr;
+    const OskPakEntry *e = osk_assets_find(osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, OSK_FOURCC('N', 'P', 'C', 'A'), 0), &pak);
+    std::vector<u8> t(e ? e->size : 0);
+    if (!e || osk_pak_read_sync(pak, e, 0, t.data(), e->size) != (s64)e->size) { IG_CHECK(false, "the table of what people and animals look like"); return; }
+    std::set<u64> coat;
+    u32 there = 0;
+    for (u32 npc : {0x00068CFAu, 0x00068D04u, 0x00068D03u, 0x00068D02u, 0x00023AB2u}) { // (Whiterun, Solitude, Riften, Markarth, Windhelm: who they are made from)
+        const OskRecNpcLook *L = (const OskRecNpcLook *)osk_rec_find(t.data(), npc);
+        if (!L || !L->meshes.count) continue;
+        const u32 *m = osk_rec_list(t.data(), L->meshes, 4);
+        for (u32 i = 0; i < L->meshes.count; i++) {
+            const u64 key = (u64)m[i * 4] | (u64)m[i * 4 + 1] << 32;
+            const bool skin = m[i * 4 + 2] & 1u; // (the animal; its saddle has another slot)
+            if (skin && coat.insert(key).second) there += osk_assets_find(key, nullptr) != nullptr;
+        }
+    }
+    IG_CHECK(coat.size() == 5 && there == 5, "the five stables' horses are of five colours (%u, %u of them there)", (unsigned)coat.size(), (unsigned)there);
+}
 static void stables() {
     const u32 SKULVAR = 0x0001A69Cu;
     if (!ig_travel(IG_TAMRIEL, 0, WHITERUN_STABLES, 0.f)) { IG_CHECK(false, "at Whiterun's stables"); return; }
@@ -475,6 +499,7 @@ static bool south_of_whiterun(const std::string &data) {
 }
 void ig_stables(const std::string &data) {
     if (!south_of_whiterun(data)) return;
+    coats();
     stables();
     shadowmere();
     frost();

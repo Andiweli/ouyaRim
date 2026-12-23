@@ -75,10 +75,11 @@ struct Variants {
     }
 };
 
-// "<x>@<hash8>.nif" -> "<x>.nif" (any other path unchanged)
+// "<x>@<hash8>.nif" -> "<x>.nif", "<x>@<hash8>_1.nif" -> "<x>_1.nif" (any other path unchanged)
 inline std::string model_of(const std::string &p) {
     size_t n = p.size();
     if (n > 13 && p[n - 13] == '@' && p.compare(n - 4, 4, ".nif") == 0) return p.substr(0, n - 13) + ".nif";
+    if (n > 15 && p[n - 15] == '@' && p[n - 6] == '_' && p.compare(n - 4, 4, ".nif") == 0) return p.substr(0, n - 15) + p.substr(n - 6);
     return p;
 }
 

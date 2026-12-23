@@ -52,6 +52,9 @@ person has it again on foot. The HUD shows no stamina of the horse (seen: not ev
   (XOWN: the stables' factions). Nobody's horses are free: wild ones, Shadowmere.
 - Getting on somebody else's is horse theft, 100 gold where a person sees it; horses and hens are no witnesses. It counts in
   "Horses Stolen".
+- The coat is that of its skin (ARMA MO2S, "alternate textures"): the converter makes a model of its own for each,
+  `horse@<hash>.nif`, listed in `actors_variants.txt` (`tools/oskc/alt_textures.h`). Everything worn goes the same way: the
+  guards of each hold, mages' robes. What lies on the ground or is seen in the menus (ARMO MO2S) still has the plain textures.
 - The names quests give ("Prisoner's Horse", "Frost", "Shadowmere"; ALDN of the alias that holds it) are shown and asked for by
   `osk_quest_display_name`, for people as well as horses.
 - Buying is the original's dialogue and quest (68D73); the price is its global `HorseCost`, 1000. When a bought horse dies

@@ -101,8 +101,10 @@ OPTIONAL_STAGES = ["pvs"]
 #   records v12 (WEAP: how loud a weapon is, VNAM: who sneaks and strikes with a loud one is heard).
 #   records v13 (INSO: how far a line carries and how much of it the room echoes, for the 1,500 lines with an output model
 #   of their own).
+#   records v14 / actors v9 (what is worn in textures of its own, ARMA MO2S and MO3S: horses' coats, the guards of each hold,
+#   mages' robes, clothes in other colours; actors_variants.txt lists them).
 #   effects v7, ui v4 (particles: the forces, trails and flipbooks as the game reckons them, and what a model's clips do to them).
-STAGE_FORMAT = {"env": 2, "records": 13, "scripts": 3, "doors": 7, "questai": 7, "actors": 8, "player": 5, "meshes": 7, "world": 3,
+STAGE_FORMAT = {"env": 2, "records": 14, "scripts": 3, "doors": 7, "questai": 7, "actors": 9, "player": 5, "meshes": 7, "world": 3,
                 "world2": 4, "lodblk": 2, "anims": 6, "collision": 5, "effects": 7, "ui": 4, "audio": 5, "voices": 4,
                 "occmesh": 3, "physics": 5, "navmesh": 3, "tails": 2}
 
@@ -228,7 +230,7 @@ def stage_outs(s, extra_voices=True):
             o += [m + ".oswf", m + ".oswz"]
         return o
     return {
-        "records": "records.osk actor_records.osk actors_meshes_needed.txt actors_static_needed.txt",
+        "records": "records.osk actor_records.osk actors_meshes_needed.txt actors_static_needed.txt actors_variants.txt",
         "scripts": "scripts.osk",
         "questai": "quest_ai.osk",
         "env": "env.osk roomenv.osk sky.osk stars.osk stars_tex.osk skyfx.osk env_textures_needed.txt",
@@ -586,6 +588,7 @@ class Converter:
         S = self.scratch("actors_npc")
         self.echo("+ osk-skin actors_meshes_needed.txt")
         rc = self.call([self.t("osk-skin"), "--outdir", S, "--data", D, "--list", self.o("actors_meshes_needed.txt"),
+                        "--variants", self.o("actors_variants.txt"),
                         "--anims", self.o("anims.osk"), "--out", self.o("actors_npc.osk.tmp"), "--report",
                         self.o("actors_npc_report"), "--lip"] + self.th)  # issue 4: FaceGen jaws for lip sync
         if rc != 0:
@@ -600,6 +603,7 @@ class Converter:
         # weapons and shields people carry
         S = self.scratch("actors_static")
         self.run(self.t("osk-mesh"), "--outdir", S, "--data", D, "--list", self.o("actors_static_needed.txt"),
+                 "--variants", self.o("actors_variants.txt"),
                  "--out", self.o("actors_static.osk.tmp"), "--textures", "--tex-out", self.o("actors_static_tex.osk.tmp"),
                  *self.th)
         self.publish("actors_static.osk")
