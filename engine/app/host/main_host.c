@@ -676,6 +676,7 @@ static int soak_load(const char *path) { return load_file(path, 0); }
  *   killfoes R       kills what is hostile within R of the player       activate REF  the player uses a ref (hex)
  *   save FILE        writes a save                                      dump R        logs the actors within R
  *   autosave FILE    writes a save once no quest is still starting (10 s at most), as the Vita's autosaves do
+ *   solve SECONDS    the pillar puzzle nearby as a player does it: look at each part, CROSS when the prompt names it
  *   load FILE        loads a save and checks it ("load check:" lines: the state serialised again against the file's chunks)
  *   walk T           the player walks straight on for T seconds
  *   hostiles IN OUT  who attacks the player, for every actor of the CSV IN (ref,base,npc,... as actors_placements.csv):
@@ -689,6 +690,35 @@ static int soak_load(const char *path) { return load_file(path, 0); }
  *   limit T          every wait gives up after T seconds                quit          ends the run
  *   av               prints the player's health, magicka, stamina (HOST av t=...) */
 static int s_script_walks; /* the player walks straight on */
+static u32 s_script_press; /* buttons he presses this frame */
+/* solve SECONDS: the puzzle nearby (pillars and their lever, a claw door's rings) as a player does it: he stands before each part, looks
+ * at it until the prompt names it, and presses CROSS. 1 = its door is open. */
+static int solve_step(OskQuestSys *qs, const f32 me[3], f32 dt) {
+    static u32 part, uses;
+    static int spot;
+    static f32 t;
+    f32 at[3];
+    const u32 next = osk_quest_puzzle_next(qs, me, 3000.f, at);
+    if (!next) return part ? (part = 0, 1) : 0;
+    if (next != part) part = next, spot = 0, uses = 0, t = 0.f, printf("solve: %08x at %.0f %.0f %.0f\n", next, (double)at[0], (double)at[1], (double)at[2]);
+    if ((t -= dt) > 0.f) return 0;
+    static const f32 kUp[3] = {60.f, 20.f, 100.f};
+    if (spot & 1) { /* he has looked for a while: does it offer itself? */
+        if (osk_app_test_aim(NULL) == part) {
+            s_script_press = OSK_BTN_CROSS, t = 5.f, uses++;
+            printf("solve: presses CROSS at %08x (%u), spot %d\n", part, uses, spot / 2);
+            return 0;
+        }
+        if (uses) uses = 0;
+        if (++spot >= 48) printf("solve: %08x is NEVER offered\n", part), spot = 0;
+    }
+    const f32 a = (f32)(spot / 2 % 8) * 0.7853982f, p[3] = {at[0] + sinf(a) * 120.f, at[1] + cosf(a) * 120.f, at[2] + 10.f};
+    osk_app_teleport(p, a + 3.14159265f);
+    const f32 look[3] = {at[0], at[1], at[2] + kUp[spot / 16]};
+    osk_app_test_aim(look);
+    spot++, t = 0.3f;
+    return 0;
+}
 #ifdef __APPLE__
 #include <mach-o/getsect.h>
 #include <mach-o/dyld.h>
@@ -775,6 +805,10 @@ static int sim_script(const OskAppFrame *F, f32 dt) {
         else if (!strcmp(cmd, "statics")) dump_statics(a);
         else if (!strcmp(cmd, "bot")) osk_app_set_bot(atoi(a));
         else if (!strcmp(cmd, "die")) osk_app_test_die();
+        else if (!strcmp(cmd, "solve")) {
+            if (!solve_step(qs, F->player_pos, dt) && waited < (f32)atof(a)) return 0;
+            if (waited >= (f32)atof(a)) printf("solve: NOT solved in %.0f s\n", (double)waited);
+        }
         else if (!strcmp(cmd, "journal")) { /* what the journal and the compass show */
             static u32 qf[2048];
             const u32 nq = osk_quest_list_touched(qs, qf, 2048);
@@ -1187,6 +1221,7 @@ int main(int argc, char **argv) {
             }
         }
         if (s_script_walks) in.ly = 1.f;
+        in.pressed |= s_script_press, s_script_press = 0;
         const u64 frame_t = osk_time_us();
         static int ffwd = -1; /* OSK_FFWD=N: N - 1 frames nobody sees before each, as the Vita's ffwd.txt does */
         if (ffwd < 0) ffwd = getenv("OSK_FFWD") ? atoi(getenv("OSK_FFWD")) : 1;

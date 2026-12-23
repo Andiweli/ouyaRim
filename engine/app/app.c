@@ -13343,6 +13343,14 @@ static void door_auto(void) {
  * doors, so a quest can be seen to play without anyone at the stick. */
 static struct { int on; f32 pts[OSK_NAV_MAX_PATH][3]; u32 n; f32 plan_t, act_t, log_t, stuck_t, out_t, out_yaw, there, last[3], goal[3]; OskQuestTarget t; int have; } BOT;
 void osk_app_set_bot(int on) { BOT.on = s_bot = on; }
+u32 osk_app_test_aim(const f32 at[3]) {
+    if (at) {
+        const f32 dx = at[0] - A.player.pos[0], dy = at[1] - A.player.pos[1];
+        A.camera.yaw = A.player.heading = atan2f(dx, dy);
+        A.camera.pitch = atan2f(at[2] - A.player.pos[2] - osk_player_eye_height(&A.player), sqrtf(dx * dx + dy * dy));
+    }
+    return s_use.ref;
+}
 void osk_app_test_die(void) { osk_app_set_bot(0), s_immortal = 0, osk_pcombat_kill(&CB.pc); } /* the test player dies as a player does */
 #define WATCH_FRAMES 45u
 void osk_app_watch(u32 ref, f32 every) { memset(&WATCH, 0, sizeof WATCH), WATCH.ref = ref, WATCH.every = every; }

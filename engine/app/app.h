@@ -113,6 +113,8 @@ OskResult osk_app_init(const OskAppConfig *cfg);
 /* One frame of simulation + visibility. dt in seconds (clamped). */
 void osk_app_set_bot(int on); /* a test player follows the quest markers */
 void osk_app_test_die(void);
+/* Tests: he looks at a point (0: only asks); returns what CROSS would use now (a lever, a pillar), 0 = nothing. */
+u32 osk_app_test_aim(const f32 at[3]);
 /* main-quest run (OSK_BOT=mq): 0 off, 1 playing, 2 the main quest is complete; the main quest the player is on (editor id) */
 int osk_app_mq_state(void);
 u32 osk_app_mq_nearly_stuck(void);

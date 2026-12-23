@@ -1582,6 +1582,8 @@ Reported by the user: "progress stays but also doesn't" after dying. Loading in 
   stays; older saves are repaired on loading. `die.txt` (docs/VITA_AUTOMATION.md) dies and reloads on the Vita by itself.
 - Gone at a load now: arrows and spells in flight, timed effects counted twice, looks and spells of people made at run time (their
   ids are given out again), who killed whom last, doors in mid-swing, a door a script held, an open loot request.
+- Issue #28 is this fault: entering the barrow, dying and loading, 1.0 leaves its pillars and lever dead (150 s, no part of the
+  puzzle answers); now they are solved by looking and CROSS, after a clean load and after dying (osk-sim script step `solve SECONDS`).
 - A door right beside the player is offered only when he faces it (45 degrees to either side): after coming in or loading at a
   door the prompt "Open Skyrim" stood there wherever he looked, and CROSS took him out again (`osk_world_pick_door`).
 - Real Vita, build 518db56b: 5 deaths (Helgen Keep, the horn's barrow chapter), 5 loads of the last autosave; stage, markers and
