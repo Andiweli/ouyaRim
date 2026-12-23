@@ -1511,7 +1511,7 @@ static u32 swing_pick(const OskRayHit *hit, const f32 eye[3], const f32 fwd[3], 
         s = &SW.d[i];
     }
     OskRecDoorAnim a;
-    if (!s || !osk_world_ref_enabled(s->cell, s->idx) || !ui_row("DRAN", s->base, &a, sizeof a)) return 0; /* ("hidden", the false back of a wardrobe, is so to the marker: hands open it, MS11) */
+    if (!s || !osk_world_ref_enabled(s->cell, s->idx) || !ui_row("DRAN", s->base, &a, sizeof a) || (a.flags & (OSK_DOORF_SCRIPTED | OSK_DOORF_WALL))) return 0; /* (a gate waits for its lever; a door that is only hidden, the false back of a wardrobe, hands open: MS11) */
     return (u32)(s - SW.d) + 1u;
 }
 
@@ -6333,6 +6333,10 @@ static void cb_player_aim(const f32 eye[3], const f32 fwd[3], const f32 from[3],
 }
 static int sun_gazing(void);
 static void items_next_ammo(void);
+static void cb_arrow_through(const f32 from[3], const f32 to[3], const f32 vel[3]) {
+    app_phys_through(from, to, vel);
+    if (osk_quest_app_sys()) osk_quest_shot_passes(osk_quest_app_sys(), from, to);
+}
 static void cb_arrows_frame(OskAppFrame *F, f32 dt) {
     OskPlayerCombat *pc = &CB.pc;
     OskInventory *inv = osk_inv_player();
@@ -6383,7 +6387,7 @@ static void cb_arrows_frame(OskAppFrame *F, f32 dt) {
     }
     const OskCombatCapsule me = {{A.player.pos[0], A.player.pos[1], A.player.pos[2]}, 22.f, 128.f * (A.player.height_scale > 0.f ? A.player.height_scale : 1.f), 0x14u};
     const OskArrowWorld w = {A.col, CB.caps, CB.cap_ref, CB.cap_n, A.camera.mode == OSK_CAMERA_FREE ? NULL : &me, cb_place(),
-                             app_phys_through, cb_arrow_thing};
+                             cb_arrow_through, cb_arrow_thing};
     osk_arrows_update(&w, dt, cb_arrow_hit, NULL);
     osk_arrows_draw(&F->view, &F->draws);
 }
@@ -13974,6 +13978,7 @@ static void mq_talked_out_add(u32 ref) {
 int osk_app_mq_state(void) { return MQ.on ? 1 + MQ.done : 0; }
 u32 osk_app_mq_nearly_stuck(void) { return MQ.nearly; } /* counts up 30 s before each STUCK (a save there repeats it) */
 static int side_on(void); /* side_bot.inc.h */
+static void side_into(u32 trigger, const f32 at[3], u32 world, u32 cell);
 static u32 side_quest(void);
 static u32 side_targets(OskQuestSys *qs, OskQuestTarget *t, u32 cap);
 static int side_presses(void);
@@ -13982,8 +13987,11 @@ static int bot_shut_asks(u32 space, u32 toward);
 #ifndef __vita__
 static int feel_start(const f32 goal[3]); /* app_feel.inc.h */
 static int feel_on(void);
+static void feel_straight(const f32 to[3]);
 #else
 #define feel_on() 0
+#define feel_start(goal) 0
+#define feel_straight(to) (void)(to)
 #endif
 static int mq_quest(const OskQuestSys *qs, u32 q) {
     if (side_on()) return q && q == side_quest();
@@ -14544,7 +14552,8 @@ static void mq_frame(f32 dt) {
         /* (not to one that is only reached round by a door: Skuldafn's temple lies before the trigger above it, MQ303 120) */
         u32 trig = osk_quest_pending_stage_trigger(qs, k_mq, k_mq_n, w, c, A.player.pos, 40000.f, tp);
         if (trig && BOT.have && BOT.t.door && !osk_quest_walk_leads(qs, w, c, A.player.pos, tp)) trig = 0;
-        if (trig) {
+        if (trig && side_on()) side_into(trig, tp, w, c); /* (on his own feet) */
+        else if (trig) {
             if (trig == s_mq_trig_carry.form) s_mq_trig_carry.n++;
             else s_mq_trig_carry.form = trig, s_mq_trig_carry.n = 1;
             MQ.travels++;
@@ -14556,8 +14565,9 @@ static void mq_frame(f32 dt) {
             BOT.n = 0;
         } else if ((who = osk_quest_greet_player_goal(qs, k_mq, k_mq_n, tp, &gw, &gc, &within)) != 0 &&
                    hypotf(tp[0] - A.player.pos[0], tp[1] - A.player.pos[1]) > within * 0.8f &&
-                   (!side_on() || (gw == w && gc == c) || MQ.since > 300.f)) { /* (he waits for the water to lift him to the way out, TG08B 50) */
+                   (!side_on() || (gw == w && gc == c) || MQ.since > 300.f) && !(side_on() && gw == w && gc == c && feel_start(tp))) { /* (he waits for the water to lift him to the way out, TG08B 50) */
             MQ.travels++;
+            if (side_on()) OSK_LOGW("side: BY HAND: carried to %08x, who waits to greet him", (unsigned)who);
             OSK_LOGW("mq: GREET %08x waits for him within %.0f of (%.0f %.0f %.0f): carried there (travels %u)", (unsigned)who,
                      (double)within, (double)tp[0], (double)tp[1], (double)tp[2], (unsigned)MQ.travels);
             mq_go(tp, A.player.heading, gw, gc);
@@ -14565,8 +14575,9 @@ static void mq_frame(f32 dt) {
         } else if ((who = mq_scene_player_goal(qs, &within)) != 0) {
             f32 ap[3];
             u32 aw = 0, ac = 0;
-            if (script_ref_place(who, ap, &aw, &ac) && hypotf(ap[0] - A.player.pos[0], ap[1] - A.player.pos[1]) > within * 0.8f) {
+            if (script_ref_place(who, ap, &aw, &ac) && hypotf(ap[0] - A.player.pos[0], ap[1] - A.player.pos[1]) > within * 0.8f && !(side_on() && feel_start(ap))) {
                 MQ.travels++;
+                if (side_on()) OSK_LOGW("side: BY HAND: carried to %08x, where a scene waits for him", (unsigned)who);
                 OSK_LOGW("mq: SCENE waits for him near %08x (within %.0f): carried there (travels %u)", (unsigned)who, (double)within, (unsigned)MQ.travels);
                 const f32 at[3] = {ap[0] + 100.f, ap[1], ap[2] + 40.f};
                 mq_go(at, A.player.heading, aw, ac);
@@ -14742,9 +14753,7 @@ static void mq_frame(f32 dt) {
             break;
         }
     }
-#ifndef __vita__
     if (side_on() && !far && d < 5000.f && feel_start(p)) { MQ.best_t = 0.f, MQ.best = 1e30f, BOT.n = 0; return; }
-#endif
     s_door_barred.n = 0;
     if (routed) tried_door = go->door, tried_sp = c ? c : w, tried_there = 0, memcpy(tried_at, at, 12);
     else if (door_failed && side_on() && ref_lock(go->door) > 100) { side_barred(go->door); return; }
@@ -15118,7 +15127,10 @@ static void bot_frame(f32 dt) {
             if (who && here && hypotf(gp[0] - A.player.pos[0], gp[1] - A.player.pos[1]) > within * 0.6f && nopath_t > 10.f) {
                 /* no way there (from the summit's stage trigger the run stood still: the scene's walker "coming" held
                  * the stall clock 1200 s): carried, as the minute hint does */
-                MQ.travels++, nopath_t = 0.f;
+                nopath_t = 0.f;
+                if (side_on() && feel_start(gp)) return;
+                MQ.travels++;
+                if (side_on()) OSK_LOGW("side: BY HAND: carried to %08x, who waits to greet him", (unsigned)who);
                 OSK_LOGW("mq: GREET %08x waits within %.0f of (%.0f %.0f %.0f), no way there: carried (travels %u)", (unsigned)who,
                          (double)within, (double)gp[0], (double)gp[1], (double)gp[2], (unsigned)MQ.travels);
                 mq_go(gp, A.player.heading, gw, gc);
@@ -15287,6 +15299,8 @@ static void bot_frame(f32 dt) {
                                 break;
                             }
                         }
+                        if (side_on() && feel_start(at)) return;
+                        if (side_on()) OSK_LOGW("side: BY HAND: carried to the puzzle's %08x", (unsigned)next);
                         OSK_LOGW("mq: puzzle: no way to %08x: carried (travels %u)", (unsigned)next, (unsigned)MQ.travels);
                         mq_go(at, atan2f(px, py), 0, DR.interior_cell);
                         BOT.n = 0;
@@ -15672,7 +15686,7 @@ static void bot_frame(f32 dt) {
         if (!r || !osk_world_ref_enabled(SW.d[i].cell, SW.d[i].idx)) continue;
         const f32 rx = r->sphere[0] - A.player.pos[0], ry = r->sphere[1] - A.player.pos[1];
         OskRecDoorAnim da;
-        if (!ui_row("DRAN", SW.d[i].base, &da, sizeof da) || (da.flags & OSK_DOORF_HIDDEN && BOT.stuck_t < 1.f)) continue;
+        if (!ui_row("DRAN", SW.d[i].base, &da, sizeof da) || (da.flags & (OSK_DOORF_SCRIPTED | OSK_DOORF_WALL)) || (da.flags & OSK_DOORF_HIDDEN && BOT.stuck_t < 1.f)) continue;
         const u32 lv = rx * rx + ry * ry < 130.f * 130.f && fabsf(r->pos[2] - A.player.pos[2]) < 130.f ? ref_lock(SW.d[i].form) : 999;
         static f32 again;
         if (lv > 100 && lv < 999 && (again -= dt) > 0.f) continue;
@@ -15736,6 +15750,12 @@ static void bot_frame(f32 dt) {
                     OSK_LOGI("mq: gate %08x: uses %08x (%.0f away)", (unsigned)gate, (unsigned)by, (double)el);
                     osk_quest_activate(qs, by, 0x14u);
                 }
+            }
+            u32 root = 0;
+            if (side_on() && hit.distance < 90.f && s_bot_break.t <= 0.f && hit_ref(&hit, &root) && root == 0x41510u && osk_inv_count(osk_inv_player(), 0x1C492u) > 0) { /* the Eldergleam's roots give way to Nettlebane */
+                if (osk_inv_equip(0x1C492u, 1) == OSK_OK) quest_on_equip_item(0x1C492u);
+                s_bot_break.ref = hit_ref(&hit, &root), s_bot_break.t = 20.f, memcpy(s_bot_break.at, hit.point, 12);
+                OSK_LOGI("bot: strikes the root %08x", (unsigned)s_bot_break.ref);
             }
             if (k == 4 && hit.distance < 90.f && bot_breakable(&hit)) s_bot_break.t = 20.f, memcpy(s_bot_break.at, hit.point, 12);
             OSK_LOGI("bot: stuck, +%.0f: %.0f to ref %08x normal (%.2f %.2f %.2f)", (double)(o[2] - A.player.pos[2]), (double)hit.distance,
@@ -15807,6 +15827,7 @@ static void bot_frame(f32 dt) {
         const f32 ux = way[0] - A.player.pos[0], uy = way[1] - A.player.pos[1];
         if (wx * wx + wy * wy < 350.f * 350.f && gx * gx + gy * gy > 600.f * 600.f && have_way && ux * ux + uy * uy < 3000.f * 3000.f && !(side_on() && (bot_door_between(way) || SIDE.have ? bot_shut_any(sp_now) || bot_door_between(way) : bot_shut_asks(sp_now, 0)))) { /* (not through a shut door) */
             const f32 *to = way, at[3] = {to[0], to[1], to[2] + 20.f};
+            if (side_on() && feel_start(way)) { was_t = 0.f; return; }
             OSK_LOGI("bot: lost at (%.0f %.0f %.0f), put at (%.0f %.0f %.0f)", (double)A.player.pos[0], (double)A.player.pos[1], (double)A.player.pos[2], (double)to[0], (double)to[1], (double)to[2]);
             osk_player_place(&A.player, at, A.player.heading);
             BOT.n = 0, have_way = 0;

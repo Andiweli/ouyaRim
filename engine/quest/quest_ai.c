@@ -3640,6 +3640,30 @@ static void trig_visit(OskQuestSys *qs, u32 ref, const Spot *s, const f32 *prev_
     }
 }
 
+/* Things in flight set off one kind of volume only: the beam that holds up the ramp behind Mercer's house (TG07RampTrigger,
+ * collision layer 12). Its script takes whatever is not an actor and not in its list, so "nothing" stands for the shot. */
+#define SHOT_TRIG_BASE 0x00075923u
+u32 osk_quest_shot_passes(OskQuestSys *qs, const f32 p0[3], const f32 p1[3]) {
+    Spot ps;
+    if (!qs || !qs->ntrig_grid || !ref_spot(qs, OSK_PLAYER_REF, &ps)) return 0;
+    const f32 d[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]}, l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    const u32 n = 1u + (u32)(fminf(l, 16384.f) / (TRIG_CELL * 0.5f)); /* no grid cell on the way is left out */
+    for (u32 i = 0; i <= n; i++) {
+        const f32 u = (f32)i / (f32)n;
+        u32 first;
+        const u32 k = trig_grid_find(qs, space_key(ps.world, ps.cell), ps.cell ? 0 : (s16)floorf((p0[0] + d[0] * u) / TRIG_CELL),
+                                     ps.cell ? 0 : (s16)floorf((p0[1] + d[1] * u) / TRIG_CELL), &first);
+        for (u32 j = first; j < first + k; j++) {
+            u32 form;
+            const OskRecTrig *t = trig_at(qs, qs->trig_grid[j].row, &form);
+            if (t->base != SHOT_TRIG_BASE || trig_inside(t, p0) || !trig_inside_seg(t, p0, p1) || trig_disabled(qs, form, t)) continue;
+            trig_event(qs, form, 0, qs->n_ontriggerenter);
+            return form;
+        }
+    }
+    return 0;
+}
+
 void osk_q_ai_on_ref_enabled(OskQuestSys *qs, u32 ref) {
     if (!qs || !ref || !qs->ntrig_grid) return;
     int row = osk_q_trig_row(qs, ref);

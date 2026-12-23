@@ -57,12 +57,12 @@ static s32 feel_add(const f32 p[3], const f32 goal[3], s32 from, u8 jump) {
     return (s32)FEEL.nn - 1;
 }
 /* On from `p` along `yaw`: 1 = he stands somewhere afterwards (out). */
-static int feel_go(const OskGameSettings *gs, const f32 p[3], f32 yaw, int jump, f32 out[3]) {
+static int feel_go(const OskGameSettings *gs, const f32 p[3], f32 yaw, int jump, int settle, f32 out[3]) {
     OskPlayer pl;
     osk_player_init(&pl, gs, p, yaw);
     pl.health_max = 100.f, pl.view_yaw = yaw;
     OskInput none = {0}, in = {0};
-    for (int i = 0; i < 4; i++) osk_player_update(&pl, &none, 1.f / 30.f, A.col);
+    for (int i = 0; i < settle; i++) osk_player_update(&pl, &none, 1.f / 30.f, A.col);
     if (!pl.grounded && !pl.swimming) return 0;
     in.ly = 1.f;
     f32 top = pl.pos[2];
@@ -81,7 +81,7 @@ static int feel_go(const OskGameSettings *gs, const f32 p[3], f32 yaw, int jump,
 static int feel_start(const f32 goal[3]) {
     for (u32 i = 0; i < FEEL.nno && i < OSK_ARRAY_COUNT(FEEL.no); i++)
         if (feel_dist(FEEL.no[i].from, A.player.pos) < 250.f && feel_dist(FEEL.no[i].goal, goal) < 100.f) return 0;
-    if (!A.col || !A.player.grounded) return 0;
+    if (!A.col) return 0;
     FEEL.n = (FeelNode *)calloc(FEEL_NODES, sizeof *FEEL.n), FEEL.hash = (s32 *)calloc(FEEL_HASH, sizeof(s32)), FEEL.open = (s32 *)calloc(FEEL_NODES, sizeof(s32));
     FEEL.nn = FEEL.nopen = FEEL.len = FEEL.at = 0;
     static OskGameSettings gs;
@@ -96,7 +96,7 @@ static int feel_start(const f32 goal[3]) {
             for (int jump = 0; jump < 2 && found < 0; jump++)
                 for (int d = 0; d < FEEL_DIRS && found < 0; d++) {
                     f32 q[3];
-                    if (!feel_go(&gs, FEEL.n[i].p, (f32)d * (6.2831853f / FEEL_DIRS), jump, q)) continue;
+                    if (!feel_go(&gs, FEEL.n[i].p, (f32)d * (6.2831853f / FEEL_DIRS), jump, i ? 4 : 45, q)) continue;
                     const s32 k = feel_add(q, goal, i, (u8)jump);
                     if (k < 0) continue;
                     if (FEEL.n[k].g < FEEL.n[best].g) best = (u32)k;
@@ -125,6 +125,10 @@ static int feel_start(const f32 goal[3]) {
     FEEL.n = NULL, FEEL.hash = FEEL.open = NULL;
     return ok;
 }
+static void feel_straight(const f32 to[3]) { /* the last steps onto a spot that must be stood on */
+    memcpy(FEEL.way[0], A.player.pos, 12), memcpy(FEEL.way[1], to, 12), memcpy(FEEL.goal, to, 12);
+    FEEL.jump[0] = FEEL.jump[1] = 0, FEEL.len = 2, FEEL.at = 1, FEEL.t = 0.f, FEEL.again = 0;
+}
 /* He goes it: 1 = this frame's steps are his. */
 static int feel_step(f32 dt) {
     if (!FEEL.len) return 0;
@@ -134,7 +138,7 @@ static int feel_step(f32 dt) {
     const f32 *to = FEEL.way[FEEL.at];
     if ((FEEL.t += dt) > 4.f || (A.player.grounded && fabsf(to[2] - p[2]) > 700.f)) { /* it went otherwise: again from here */
         FEEL.len = 0;
-        if (++FEEL.again < 5u && A.player.grounded) return feel_start(FEEL.goal);
+        if (++FEEL.again < 5u) return feel_start(FEEL.goal);
         FEEL.again = 0;
         return 0;
     }

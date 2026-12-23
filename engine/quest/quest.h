@@ -1193,6 +1193,8 @@ void osk_quest_ref_grabbed(OskQuestSys *qs, u32 ref, int grabbed);
 void osk_quest_item_sold(OskQuestSys *qs, u32 item_ref, u32 seller);
 /* The player let an arrow or bolt go (OnPlayerBowShot): power 0 .. 1, sun_gazing 1 while they look into the sun. */
 void osk_quest_player_bow_shot(OskQuestSys *qs, u32 weapon, u32 ammo, f32 power, int sun_gazing);
+/* An arrow, bolt or spell flew from p0 to p1 in the player's space: the trigger volume it set off (0 none). */
+u32 osk_quest_shot_passes(OskQuestSys *qs, const f32 p0[3], const f32 p1[3]);
 void osk_quest_player_load_game(OskQuestSys *qs);
 void osk_quest_tracked_stat(OskQuestSys *qs, const char *stat, s32 value);
 /* T-QUEST6: `target` had `mgef` (or, mgef 0, an effect with `keyword`) applied in the last 10 s (durations are not

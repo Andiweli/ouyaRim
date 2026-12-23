@@ -127,6 +127,25 @@ static int side_round(u32 ref, const f32 to[3], u32 k) {
     }
     return 0;
 }
+static void side_begin(void) { /* SIDE.g, from now on */
+    SIDE.have = 1, SIDE.t = SIDE.at_t = SIDE.wait_t = 0.f, SIDE.hit = SIDE.talked = SIDE.said = SIDE.used = SIDE.barred = SIDE.casts = 0, SIDE.ok = 1, SIDE.waited = 0, SIDE.kill = s_side_kill = 0;
+    SIDE.space = DR.interior ? DR.interior_cell : DR.cur_world;
+    BOT.stuck_t = BOT.out_t = 0.f, s_bot_jump = 0;
+    s_mq_nearer_t = s_bot_lost_t = 0.f, s_bot_len_ref = ~0u, BOT.plan_t = 0.f, MQ.travel_t = 0.f, MQ.best = 1e30f, MQ.best_t = 0.f;
+}
+/* A place that a stage waits for him to walk into, and he has no other errand: he walks there (each twice). */
+static void side_into(u32 trigger, const f32 at[3], u32 world, u32 cell) {
+    static struct { u32 ref, n; } been[32];
+    u32 k = 0;
+    while (k < 31 && been[k].ref && been[k].ref != trigger) k++;
+    if (SIDE.have || (been[k].ref == trigger && been[k].n >= 2)) return;
+    if (been[k].ref != trigger) been[k].ref = trigger, been[k].n = 0;
+    been[k].n++;
+    memset(&SIDE.g, 0, sizeof SIDE.g);
+    SIDE.g.how = OSK_SIDE_TRIGGER, SIDE.g.ref = trigger, SIDE.g.world = world, SIDE.g.cell = cell, memcpy(SIDE.g.pos, at, 12);
+    side_begin();
+    OSK_LOGI("side: a stage waits for him at %08x, %.0f away: he walks there", (unsigned)trigger, (double)hypotf(at[0] - A.player.pos[0], at[1] - A.player.pos[1]));
+}
 static void side_done(const char *how) {
     BOT.stuck_t = BOT.out_t = 0.f, s_bot_jump = 0;
     static const char *const k[] = {"nothing", "walk into", "use", "take", "visit", "kill", "loot", "give to", "break", "leave by", "talk to", "wait", "did", "cast at", "put on", "craft at", "rob", "order", "arrested by", "shout", "buy from"};
@@ -364,8 +383,11 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         }
         if (g->how == OSK_SIDE_TRIGGER && g->more && !SIDE.hit && here && SIDE.t > 60.f && !bot_foe()) { /* a wayside spot he finds no way to: he is taken there */
             f32 sp[3];
+            const int spot = osk_quest_trigger_spot(qs, g->ref, A.player.pos, mq_stands, NULL, sp);
+            if (feel_on()) return;
+            if (spot && !SIDE.casts++ && feel_start(sp)) return;
             SIDE.hit = 1;
-            if (osk_quest_trigger_spot(qs, g->ref, A.player.pos, mq_stands, NULL, sp)) OSK_LOGW("side: BY HAND: taken to the spot %08x, %.0f away: no way there on foot", (unsigned)g->ref, (double)d), con_go(sp, A.player.heading, t.world, t.cell);
+            if (spot) OSK_LOGW("side: BY HAND: taken to the spot %08x, %.0f away: no way there on foot", (unsigned)g->ref, (double)d), con_go(sp, A.player.heading, t.world, t.cell);
             return;
         }
         if (!here && !t.door && d < 600.f && SIDE.t < 1200.f) return; /* (he comes in by the door next to it this very moment) */
@@ -397,10 +419,11 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     case OSK_SIDE_TRIGGER: {
         f32 sp[3];
         if (SIDE.hit) BOT.there = 0.f, BOT.out_t = 0.f; /* he stays in it for what it sets off */
-        if (SIDE.at_t > 5.f && !SIDE.hit) {
+        if (SIDE.at_t > 1.f && !SIDE.hit && !SIDE.used && !feel_on() && osk_quest_trigger_spot(qs, g->ref, A.player.pos, mq_stands, NULL, sp)) { SIDE.used = 1, feel_straight(sp); break; } /* (a narrow one: right onto it) */
+        if (SIDE.at_t > 9.f && !SIDE.hit) {
             SIDE.hit = 1;
             if (osk_quest_trigger_spot(qs, g->ref, A.player.pos, mq_stands, NULL, sp)) OSK_LOGW("side: BY HAND: taken to the spot %08x, %.0f away: no way there on foot", (unsigned)g->ref, (double)d), con_go(sp, A.player.heading, t.world, t.cell);
-        } else if (SIDE.at_t > (g->more ? 2.f : 8.f)) side_done("in it");
+        } else if (SIDE.hit && SIDE.at_t > (g->more ? 2.f : 8.f)) side_done("in it");
         break;
     }
     case OSK_SIDE_ROB:
@@ -645,10 +668,7 @@ next:
     osk_side_brain->next(qs, q, A.player.pos, DR.interior ? 0 : DR.cur_world, DR.interior ? DR.interior_cell : 0, &SIDE.g);
     if (SIDE.g.how == OSK_SIDE_DID) return;
     if (SIDE.g.how == OSK_SIDE_NOTHING) { SIDE.over = 1; return; }
-    SIDE.have = 1, SIDE.t = SIDE.at_t = SIDE.wait_t = 0.f, SIDE.hit = SIDE.talked = SIDE.said = SIDE.used = SIDE.barred = SIDE.casts = 0, SIDE.ok = 1, SIDE.waited = 0, SIDE.kill = s_side_kill = 0;
-    SIDE.space = DR.interior ? DR.interior_cell : DR.cur_world;
-    BOT.stuck_t = BOT.out_t = 0.f, s_bot_jump = 0;
-    s_mq_nearer_t = s_bot_lost_t = 0.f, s_bot_len_ref = ~0u, BOT.plan_t = 0.f, MQ.travel_t = 0.f, MQ.best = 1e30f, MQ.best_t = 0.f;
+    side_begin();
     OSK_LOGI("side: %s %d: next: how %u %08x %s (item %08x, %.1f h) at (%.0f %.0f %.0f) world %08x cell %08x", osk_quest_edid(qs, q), osk_quest_get_stage(qs, q),
              (unsigned)SIDE.g.how, (unsigned)SIDE.g.ref, SIDE.g.ref ? osk_quest_ref_name(qs, SIDE.g.ref) : "", (unsigned)SIDE.g.item, (double)SIDE.g.hours,
              (double)SIDE.g.pos[0], (double)SIDE.g.pos[1], (double)SIDE.g.pos[2], (unsigned)SIDE.g.world, (unsigned)SIDE.g.cell);

@@ -64,6 +64,11 @@ static const Step k_steps[] = {
     {"MGRitual02", 10, 10, OSK_SIDE_VISIT, AL(4), 260, 0}, {"MGRitual02", 10, 10, OSK_SIDE_CAST, 0, 0xB323Eu, 0}, {"MGRitual02", 10, 10, OSK_SIDE_TAKE, AL(4), 0, 0},
     /* Faralda's test: the spell she names, before the gate's stone or at her; an atronach is called up there */
     {"dunAngarvundeQST", 40, 49, OSK_SIDE_TALK, 0x3B5B8u, 1, 0}, /* (Medresi has the key to the doors) */
+    {"C04", 10, 29, OSK_SIDE_KILL, 0x40470u, 0, 0}, {"C04", 10, 29, OSK_SIDE_LOOT, 0x40470u, 0x2996Fu, 0}, /* (her head comes into her pocket as she dies) */
+    {"dunFrostflowAbyssQST", 95, 95, OSK_SIDE_LEAVE, 0x471A8u, 0, 0}, /* (up through the lighthouse) */
+    {"MS05", 75, 99, OSK_SIDE_TAKE, 0x5D40Au, 0, 0}, /* (the ruby claw on its pedestal: the gates behind it open, and it is the key of the door further on) */
+    {"DA16", 148, 149, OSK_SIDE_TAKE, 0xC4DAEu, 0, 0}, /* (the barrier's gem, up on the gallery he stands on) */
+    {"T03", 70, 70, OSK_SIDE_TALK, 0x1A69Fu, 0, 0},
     {"MS06", 150, 150, OSK_SIDE_LEAVE, 0x9AF54u, 0, 0}, /* (by the back door: the walls that turn have their levers on the other side) */
     {"MG01", 20, 20, OSK_SIDE_CAST, AL(6), 0x43323u, 0}, {"MG01", 21, 21, OSK_SIDE_CAST, 0x37A60u, 0x204C3u, 0},
     {"MG01", 22, 22, OSK_SIDE_CAST, AL(6), 0x12FD0u, 0}, {"MG01", 23, 23, OSK_SIDE_CAST, AL(6), 0x4DEEAu, 0}, {"MG01", 24, 24, OSK_SIDE_CAST, AL(11), 0x4D3F2u, 0},
@@ -146,7 +151,7 @@ static const Step k_steps[] = {
     {"DA11", 50, 50, OSK_SIDE_KILL, AL(7), 0, 0}, {"DA11", 60, 60, OSK_SIDE_USE, AL(7), 1, 0}, {"DA11", 60, 60, OSK_SIDE_USE, AL(7), 0, 0},
     /* the Eldergleam: its roots give way to Nettlebane, from the bottom up to the tree */
 #define ROOT(ref) {"T03", 40, 40, OSK_SIDE_WEAR, 0, 0x1C492u, 0}, {"T03", 40, 40, OSK_SIDE_BREAK, ref, 0, 0}
-    ROOT(0x15CB3u), ROOT(0x41511u), {"T03", 40, 40, OSK_SIDE_USE, 0x79AF9u, 0, 0}, ROOT(0x5B611u), ROOT(0x15CB2u), ROOT(0x7873Eu), ROOT(0x15CBBu), ROOT(0x15CB7u), {"T03", 40, 40, OSK_SIDE_USE, 0x79AF9u, 0, 0},
+    {"T03", 40, 40, OSK_SIDE_USE, 0x79AF9u, 0, 0}, ROOT(0x5B611u), ROOT(0x41511u), {"T03", 40, 40, OSK_SIDE_USE, 0x79AF9u, 0, 0}, ROOT(0x15CB3u), ROOT(0x15CB2u), ROOT(0x7873Eu), ROOT(0x15CBBu), ROOT(0x15CB7u), {"T03", 40, 40, OSK_SIDE_USE, 0x79AF9u, 0, 0},
     /* Kematu at the stables instead of Saadia */
     {"MS08", 175, 175, OSK_SIDE_KILL, AL(6), 0, 0}, {"MS08", 199, 199, OSK_SIDE_TALK, AL(0), 0, 0},
     /* (or: the prisoner of the Alik'r, whose fine a guard takes) */

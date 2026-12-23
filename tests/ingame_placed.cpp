@@ -151,6 +151,17 @@ void ig_placed(const std::string &data) {
         IG_CHECK(osk_quest_door_open(ig_qs(), back), "it opens too");
         IG_CHECK(ig_walk_to({1936.f, -1560.f, 0.f}, 60.f, 240), "he walks through the wardrobe");
     } else IG_CHECK(false, "into Hjerim");
+    // Dead Men's Respite: the secret door beside the entrance waits for its lever on the far side; no hand moves it
+    if (ig_travel(0, 0x0001529Du, {-2160.f, 7400.f, -230.f}, 3.14159f)) {
+        const u32 gate = 0x0005D416u;
+        ig_stand({-2160.f, 7330.f, -230.f}, 3.14159f);
+        IG_CHECK(ig_aim({-2160.f, 7248.f, -140.f}) != gate, "the secret door is not offered (\"%s\")", ig_prompt().c_str());
+        ig_press(OSK_BTN_CROSS, 120);
+        IG_CHECK(!osk_quest_door_open(ig_qs(), gate), "and stays shut");
+        osk_quest_activate(ig_qs(), 0x00061CEAu, 0x14u);
+        ig_idle(120);
+        IG_CHECK(osk_quest_door_open(ig_qs(), gate), "its lever opens it");
+    } else IG_CHECK(false, "into Dead Men's Respite");
 
     ig_budget("placed things");
 }

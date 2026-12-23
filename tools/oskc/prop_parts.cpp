@@ -41,6 +41,17 @@ const Word kWords[] = {
     {"bowtrap/", "TriggerAll", "fire", FORTH}, {"bowtrap/", "Reset01", "reload01", FORTH}, {"bowtrap/", "Reset02", "reload02", FORTH},
     {"bowtrap/", "Reset03", "reload03", FORTH}, {"bowtrap/", "ResetAll", "reload", FORTH},
     {"civilwar/catapult/", "Fire", "fire01", FORTH}, {"civilwar/catapult/", "Reload", "reload", FORTH}, {"civilwar/catapult/", "StartFired", "fire01", LAST},
+    {"blackpoolchamber/", "Open", "seq00", FORTH}, {"blackpoolchamber/", "Reset", "seq00", FIRST},
+    {"animated/mercerramp/", "Trigger01", "trigger01", FORTH}, {"animated/mercerramp/", "Reset01", "trigger01", FIRST},
+    {"daedric/daedricreliquary/", "Open", "seq01", FORTH}, {"daedric/daedricreliquary/", "Close", "seq01", BACK},
+    {"dragonpriestmaskaltar/altar/", "Open", "open", FORTH}, {"dragonpriestmaskaltar/altar/", "Close", "close", FORTH},
+    {"dragonpriestmaskaltar/bust/", "On", "on", FORTH}, {"dragonpriestmaskaltar/bust/", "Off", "off", FORTH},
+    {"animated/dwespherecenturionport01/", "Open", "openiris", FORTH}, {"animated/dwespherecenturionport01/", "Close", "closeiris", FORTH},
+    {"animated/shafttrap/", "Trigger01", "anim01", FORTH}, {"animated/shafttrap/", "Trigger02", "anim02", FORTH}, {"animated/shafttrap/", "Reset", "anim01", FIRST},
+    {"sarcophagusskulllock/", "Insert", "insert", FORTH}, {"sarcophagusskulllock/", "Unlock", "unlock", FORTH}, {"sarcophagusskulllock/", "Release", "release", FORTH},
+    {"sarcophagusskulllock/", "Remove", "remove", FORTH},
+    {"sarcophagusdeadbolt/", "Unlock01", "unlock01", FORTH}, {"sarcophagusdeadbolt/", "Unlock02", "unlock02", FORTH}, {"sarcophagusdeadbolt/", "Reset", "unlock01", FIRST},
+    {"animated/dwerepository/", "Trigger01", "trigger01", FORTH}, {"animated/dwerepository/", "Reset01", "trigger01", FIRST},
     STEP("128Up", "128Dn", 1), STEP("256Up", "256Dn", 2), STEP("384Up", "384Dn", 3), STEP("512Up", "512Dn", 4), STEP("640Up", "640Dn", 5), STEP("768Up", "768Dn", 6),
 };
 #undef STEP

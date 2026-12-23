@@ -2971,7 +2971,16 @@ void app_magic_pre_body(const AppMagicFrame *f) {
     in.illusion_mag_pct = M.ill_mag_pct;
     npc_magic_frame(in.dt);
     staff_charge_frame(0);
+    f32 was[OSK_MAGIC_MAX_PROJ][3];
+    u8 flew[OSK_MAGIC_MAX_PROJ];
+    for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++)
+        if ((flew[i] = M.m.proj[i].live) != 0) memcpy(was[i], M.m.proj[i].pos, sizeof was[i]);
     osk_magic_update(&M.m, &in);
+    if (osk_quest_app_sys()) /* a spell on its way through a volume that shots set off (TG07's ramp) */
+        for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++) {
+            const OskMagicProjectile *p = &M.m.proj[i];
+            if (flew[i] || p->live) osk_quest_shot_passes(osk_quest_app_sys(), flew[i] ? was[i] : p->origin, p->pos);
+        }
     cloaks_frame(in.dt);
     staff_charge_frame(1);
     body_hands();
