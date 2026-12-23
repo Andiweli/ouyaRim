@@ -472,6 +472,7 @@ struct OskQuestSys {
     u32 fx_next;
     f32 fx_clock;
     AiTrigIn trig_in[OSK_Q_TRIG_IN];
+    u32 trig_gone_rr;
     u32 ntrig_in;
     f32 player_trig_prev[3];
     u32 player_trig_space;

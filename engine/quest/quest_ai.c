@@ -3582,6 +3582,19 @@ static int trig_takes(const OskQuestSys *qs, const OskRecTrig *t, u32 ref) {
     const u32 *kw = qs->t.trkw ? (const u32 *)osk_rec_find(qs->t.trkw, t->base) : NULL;
     return !kw || osk_q_form_has_keyword(qs, ref, *kw);
 }
+/* A place in the list of who stands in what. When it is full whoever is not followed any more gives up theirs, and for the
+ * player anybody: a full list was a world whose triggers were dead (the bridge of DB09, late in a game: 92 of 128 long gone). */
+static int trig_room(OskQuestSys *qs, u32 ref) {
+    if (qs->ntrig_in < OSK_Q_TRIG_IN) return 1;
+    for (int any = 0; any < (ref == OSK_PLAYER_REF ? 2 : 1); any++)
+        for (u32 i = 0; i < qs->ntrig_in; i++) {
+            const u32 r = qs->trig_in[i].ref;
+            if (r == OSK_PLAYER_REF || (!any && ai_find(qs, r))) continue;
+            qs->trig_in[i] = qs->trig_in[--qs->ntrig_in];
+            return 1;
+        }
+    return 0;
+}
 static void trig_visit(OskQuestSys *qs, u32 ref, const Spot *s, const f32 *prev_pos, const AiTrigCell *c) {
     const f32 dx = s->pos[0] - c->x, dy = s->pos[1] - c->y;
     if (dx * dx + dy * dy > c->r2) {
@@ -3614,7 +3627,7 @@ static void trig_visit(OskQuestSys *qs, u32 ref, const Spot *s, const f32 *prev_
         }
         return;
     }
-    if (qs->ntrig_in < OSK_Q_TRIG_IN) {
+    if (trig_room(qs, ref)) {
         qs->trig_in[qs->ntrig_in].trig = form;
         qs->trig_in[qs->ntrig_in].ref = ref;
         qs->trig_in[qs->ntrig_in].tick = 0;
@@ -3676,7 +3689,7 @@ void osk_q_ai_on_ref_enabled(OskQuestSys *qs, u32 ref) {
         if (!who) continue;
         Spot ps;
         if (ref_spot(qs, who, &ps) && same_space(t->world, t->cell, ps.world, ps.cell) && trig_inside(t, ps.pos) && trig_takes(qs, t, who)) {
-            if (trig_in_find(qs, ref, who) < 0 && qs->ntrig_in < OSK_Q_TRIG_IN) {
+            if (trig_in_find(qs, ref, who) < 0 && trig_room(qs, who)) {
                 qs->trig_in[qs->ntrig_in].trig = ref;
                 qs->trig_in[qs->ntrig_in].ref = who;
                 qs->trig_in[qs->ntrig_in].tick = 0;
@@ -3848,6 +3861,20 @@ static void trig_check_ref(OskQuestSys *qs, u32 ref, AiActor *known_a) {
         trig_event(qs, tf, ref, qs->n_ontriggerleave);
     }
 }
+/* Who is not followed any more (the town they stood in is far away) and has left what they stood in, or is no more. */
+static void trig_left_behind(OskQuestSys *qs) {
+    for (u32 k = 0; k < 4u && qs->ntrig_in; k++) {
+        const u32 i = qs->trig_gone_rr++ % qs->ntrig_in, r = qs->trig_in[i].ref;
+        Spot s;
+        if (r == OSK_PLAYER_REF || ai_find(qs, r)) continue;
+        const u32 t = qs->trig_in[i].trig;
+        const int row = osk_q_trig_row(qs, t);
+        const OskRecTrig *v = row >= 0 ? trig_at(qs, (u32)row, NULL) : NULL;
+        if (v && ref_spot(qs, r, &s) && same_space(v->world, v->cell, s.world, s.cell) && trig_inside(v, s.pos) && !trig_disabled(qs, t, v)) continue;
+        qs->trig_in[i] = qs->trig_in[--qs->ntrig_in];
+        trig_event(qs, t, r, qs->n_ontriggerleave);
+    }
+}
 static void qapk_build(OskQuestSys *qs) {
     qs->nqapk = 0;
     if (!qs->t.qapk) return;
@@ -4006,6 +4033,7 @@ static void triggers_update(OskQuestSys *qs, f32 dt) {
         qs->trig_rr = (s + 1) % slots;
         if (s == 0) {
             for (u32 i = 0; i < OSK_Q_SUMMONS; i++) if (qs->conjured[i].ref) trig_check_ref(qs, qs->conjured[i].ref, NULL);
+            trig_left_behind(qs);
             continue;
         }
         AiActor *a = &qs->ai[s - 1];
@@ -5662,6 +5690,9 @@ static void fill_dir(const OskQuestSys *qs, const AiActor *a, OskQuestAiDirectiv
         d->rides = a->mount || a->mounted;
         const OskRecRefLoc *ml = a->mark ? osk_q_refl(qs, a->mark) : NULL;
         d->exact = ml && !(ml->flags & OSK_REFL_ACTOR) && a->proc != OSK_AIPROC_PATROL && a->proc != OSK_AIPROC_ESCORT && a->proc != OSK_AIPROC_SIT && a->proc != OSK_AIPROC_SLEEP && a->proc != OSK_AIPROC_EAT;
+        /* who leads somebody ends up on the marker as well: Gianna, 28 units short of it, never stepped into the trigger
+         * that begins the emperor's dinner (DB09 40) */
+        if (a->proc == OSK_AIPROC_ESCORT && ml && !(ml->flags & OSK_REFL_ACTOR) && a->radius <= 128.f /* (what no radius reads as) */ && osk_q_ref_loc(qs, a->mark, mp, rot, NULL, NULL)) d->exact = dist2d(mp, a->goal) < 8.f;
         const u32 base = a->mark && a->mark != OSK_PLAYER_REF ? (ml ? ml->base : osk_q_ref_base((OskQuestSys *)qs, a->mark)) : 0;
         if (base && (base == 0x34u || a->proc == OSK_AIPROC_USE_IDLE_MARKER) && osk_q_ref_loc(qs, a->mark, mp, rot, NULL, NULL) &&
             dist2d(mp, a->goal) < 8.f) {
