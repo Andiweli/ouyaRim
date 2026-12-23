@@ -4969,11 +4969,33 @@ static void fx_onload_step(OskQuestSys *qs) {
  * (at most 2 scripts/frame, zero stutter) without requiring OSK_EXT_CELL_PASS=1. And what a load event out of doors
  * makes of a thing before anybody touches it: the parts of puzzles turn to their first symbol (Karthspire's cave is a world
  * of its own), doors are barred, locked or unlocked (one could walk into Mercer Frey's house by its front door). */
-static const char *const kLoadAhead[] = {"cartandhorsetether", "cartdriverscript", "dunkarthspirepillarpuzzle", "defaultpuzzlepillarscript",
-                                         "mq203puzzleringscript", "dunlabyrinthianmazetabletscript", "tg07bardoorscript", "barreddoor", "doorbar",
-                                         "defaultunlockonload", "mq201embassyfrontdoorscript", "cwlockduringsiegescript", "defaultblockactivation",
-                                         "defaultaoepushonactivatedoonce", "riftencasketdoorscript", "mg07labyrinthiandoorscript", "da02pillarscript"};
-#define CARRIAGE_ONLOAD_MAX 192u
+static const char *const kLoadAhead[] = {
+    "cartandhorsetether", "cartdriverscript", "dunkarthspirepillarpuzzle", "defaultpuzzlepillarscript",
+    "mq203puzzleringscript", "dunlabyrinthianmazetabletscript", "tg07bardoorscript", "barreddoor", "doorbar",
+    "defaultunlockonload", "mq201embassyfrontdoorscript", "cwlockduringsiegescript", "defaultblockactivation",
+    "defaultaoepushonactivatedoonce", "riftencasketdoorscript", "mg07labyrinthiandoorscript", "da02pillarscript",
+    /* the rest of what is placed out of doors with a script of its own that acts on a load event (the war's missions are made
+     * when a camp's cell comes near, CWMission03; roadside fights, forts that change hands, traps); not what only shows
+     * something or is done by the engine itself (critters, birds, defaultDisableHavokOnLoad) */
+    "wetriggerscript", "traptriggerbase", "dunkarthspireplatepuzzlescript", "defaultfireweaponscript",
+    "cwarrowvolleyparentscript", "cwmissiongeneratortriggerscript", "trapbear", "duncgenabledisablescript",
+    "magictrap", "trapsoulgemcontroller", "default2stateactivator", "cwdisableholdpositionmarkertrigger",
+    "dunpoiraiders", "dunsetfortownership", "resourceobjectsawmillscript", "defaultaddbookscript",
+    "sovngardestatuescript", "defaultblockfolloweractivation", "dunkilkreathcrystalnodescript", "tg02beehive",
+    "defaultadditemnotetolinkonload", "defaultenableenclinkedref", "dunarcherpressureplatescript", "trapswingingwall",
+    "mqresurrectloadtracker", "norlever01script", "defaultdisablelinkedrefonload", "trapdwethresher",
+    "defaultcityendgatescenescript", "wrdrawbridge01script", "tripwire", "defaultaddtolinkonloadscript",
+    "defaultdwegearscript", "mgr02pillarscript", "dunbardsleapsetstageoncelldetach", "duntreasmapscript",
+    "duntreasmapdragonbridgescript", "dunclearpinepondeventmanager", "dunforelhostinitloadmarker", "dunpoilevelcheck",
+    "dragontowerwallscript", "dunpoitrollbattleonstart", "mq106burialmoundscript", "defaultprisonerdoorscript",
+    "dunpoisoldiersraidonstart", "wordwalltrigger02script", "wordwalltriggerbleakfallsscript", "dunpoiavalanche",
+    "mqskyhavensparringtriggerscript", "dunfaldarstoothprisonerdoorscript", "coinbagscript",
+    "dunpoienablerandomonload", "dbsanctuarydb10exteriorloadcheck", "defaultsetstageonload",
+    "dunbloatedmansetstageonload", "tg00strongboxscript", "dunmarkarthwizardforcereferences",
+    "dunposthelgenenablescript", "dunlabyrinthianelementaldoor", "dunbloatedmantogglebloodmoon",
+    "dunkarthspireplatepuzzleleverscript", "festivalendscript", "skyhavensconcescript",
+    "dunlabyrinthianmazestaffaltarscript"};
+#define CARRIAGE_ONLOAD_MAX 768u
 #define CARRIAGE_ONLOAD_BUDGET 2u
 static struct {
     const OskQuestSys *qs;

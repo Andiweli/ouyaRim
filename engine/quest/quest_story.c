@@ -12,6 +12,8 @@
  * (Before, every eligible quest of the node started: one WE trigger started 44 world encounters in one update.) */
 #include "game/stats.h"
 #include "quest/quest_internal.h"
+#include <stdio.h>
+#include <stdlib.h>
 
 #include "core/log.h"
 
@@ -157,7 +159,20 @@ static int walk_run(OskQuestSys *qs, SmWalk *w) {
         w->lv[l].left--;
         w->lv[l].cur = qs->sm_next[row] >= 0 ? qs->sm_next[row] : qs->sm_first[w->lv[l].node];
         const OskRecSmnd *c = &v.rows[row];
-        if (!osk_quest_cond_eval(qs, c->cond, &ctx)) continue;
+        const int fits = osk_quest_cond_eval(qs, c->cond, &ctx);
+        static int trace = -1; /* OSK_STORY_TRACE=1: which nodes an event passes */
+        if (trace < 0) trace = getenv("OSK_STORY_TRACE") != NULL;
+        if (trace) {
+            const u32 *q = c->type == OSK_SM_QUEST ? osk_rec_list(qs->t.smnd, c->quests, 1) : NULL;
+            char bad[96] = "";
+            for (u32 i = 0, n = 0; !fits && i < c->cond.count; i++) {
+                OskRecCondRef one = c->cond; one.first += i, one.count = 1;
+                if (n + 8 < sizeof bad && !osk_quest_cond_eval(qs, one, &ctx)) n += (u32)snprintf(bad + n, sizeof bad - n, " %u", (unsigned)i);
+            }
+            OSK_LOGI("STORY %c%c%c%c %*s%08x %s %s%s", (char)w->ev.type, (char)(w->ev.type >> 8), (char)(w->ev.type >> 16), (char)(w->ev.type >> 24), (int)(w->depth * 2u), "",
+                     (unsigned)v.keys[row], q && c->quests.count ? osk_quest_edid(qs, q[0]) : "branch", fits ? "yes" : "no: conditions", bad);
+        }
+        if (!fits) continue;
         if (c->type == OSK_SM_BRANCH) walk_push(qs, &v, w, (u32)row);
         else if (c->type == OSK_SM_QUEST) {
             const u32 *q = osk_rec_list(qs->t.smnd, c->quests, 1), nq = c->quests.count;
