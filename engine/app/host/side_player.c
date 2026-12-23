@@ -142,6 +142,13 @@ static u32 sp_quest(OskQuestSys *qs, const u32 *line, u32 n) {
     u32 tq = 0;
     for (u32 i = 0; i < n && !tq; i++) if (n == 1 ? !sp_line_over(qs, line[i]) : !sp_left(line[i]) && !sp_over(qs, line[i])) tq = line[i];
     memcpy(SP.line, line, (SP.nline = n < 32 ? n : 32) * 4);
+    { /* its last words are heard out first (they give the reward and end it, CWMission03 51): no save is made in a talk either */
+        static f32 since, talk;
+        const f32 now = qs->fx_clock;
+        if (!SP.tq || tq == SP.tq || since > now) since = now, talk = now - 60.f;
+        if (osk_dialogue_active()) talk = now;
+        if (SP.tq && tq != SP.tq && !sp_left(SP.tq) && (now - since < 4.f || (now - talk < 4.f && now - since < 90.f))) return SP.wq;
+    }
     const s32 st = tq ? osk_quest_get_stage(qs, tq) : -1;
     if (!tq && SP.tq) sp_log_over(qs, line[n - 1]); /* (the run ends here) */
     if (tq != SP.tq || st != SP.st) SP.tq = SP.wq = tq, SP.st = st, SP.wst = st, g_ndep_skip = 0, sp_new_stage();
@@ -583,6 +590,32 @@ static int sp_job_draw(OskQuestSys *qs, u32 q, OskSideGoal *g) {
     g->how = OSK_SIDE_LEAVE, g->ref = door, g->world = c ? 0 : w, g->cell = c;
     return 1;
 }
+/* The war's next mission is made when he comes (back) to the camp the journal sends him to ("Regain the Pale": its Legate). He
+ * goes there, hears what there is, and when that was no order goes to Whiterun and comes again. */
+static int sp_war(OskQuestSys *qs, u32 q, OskSideGoal *g) {
+    static u32 of, n;
+    if (strncmp(osk_quest_edid(qs, q), "CW", 2) || osk_quest_is_running(qs, q) || !osk_quest_is_running(qs, 0x29940u)) return 0;
+    if (of != q) of = q, n = 0;
+    if (n >= 12) return 0;
+    OskQuestTarget tg[8];
+    const u32 k = bot_targets(qs, 0x29940u, tg, 8);
+    u32 w = 0, c = 0;
+    if (n++ % 2 == 0) {
+        const OskRecLctn *l = (const OskRecLctn *)osk_rec_find(qs->t.lctn, 0x18A56u);
+        if (!l || !l->marker || !osk_quest_ref_position(qs, l->marker, g->pos, &w, &c)) return 0;
+        g->how = OSK_SIDE_VISIT, g->ref = l->marker, g->world = c ? 0 : w, g->cell = c;
+        return 1;
+    }
+    for (u32 i = 0; i < k; i++) {
+        const u32 who = tg[i].alias_ref;
+        OSK_LOGI("side: the war: objective %u at %08x %s", tg[i].objective, (unsigned)who, osk_quest_ref_name(qs, who));
+        if (!who || osk_quest_ref_dead(qs, who) || osk_quest_ref_disabled(qs, who) || !osk_quest_ref_position(qs, who, g->pos, &w, &c)) continue;
+        g->how = bot_is_actor(qs, who) ? OSK_SIDE_TALK : OSK_SIDE_VISIT, g->ref = who, g->world = c ? 0 : w, g->cell = c;
+        return 1;
+    }
+    OSK_LOGI("side: the war: no objective points anywhere (%u)", (unsigned)k);
+    return 0;
+}
 static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cell, OskSideGoal *g) {
     sp_vars(qs);
     if (getenv("OSK_SIDE_DEBUG") && osk_q_index(qs, q) >= 0) { /* whom and what its aliases hold */
@@ -599,7 +632,7 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
     const s32 st = osk_quest_get_stage(qs, q);
     g_want_stage = SP.wq != SP.tq && osk_quest_is_running(qs, q) ? SP.want : 0;
     replay_dialogue_targets(qs, q, st, 1);
-    if (sp_key(qs, g) || sp_gate(qs, g) || side_puzzle(qs, q, st, g) || sp_job_draw(qs, q, g)) return;
+    if (sp_key(qs, g) || sp_gate(qs, g) || side_puzzle(qs, q, st, g) || sp_job_draw(qs, q, g) || sp_war(qs, q, g)) return;
     const u32 foe = sp_kill(qs, q);
     if (foe) {
         u32 w = 0, c = 0;
