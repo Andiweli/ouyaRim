@@ -1584,7 +1584,9 @@ static u32 water_surfaces(f32 x, f32 y, f32 z[8], u32 form[8], u32 *open) {
         f32 at[3];
         if (fabsf(dx * p->axis[0] + dy * p->axis[1]) > p->half[0] || fabsf(dy * p->axis[0] - dx * p->axis[1]) > p->half[1]) continue;
         if (p->ref && we_ref_state(p->ref) == 1) continue; /* (not let in yet: the flood of Irkngthand) */
-        form[n] = p->water_form_id, z[n++] = p->ref && w_moved_to(p->ref, at) ? at[2] + p->rise : p->pos[2];
+        const int rises = p->ref && w_moved_to(p->ref, at); /* (a flood is everywhere under its surface, below a ledge too) */
+        *open |= (u32)rises << n;
+        form[n] = p->water_form_id, z[n++] = rises ? at[2] + p->rise : p->pos[2];
     }
     return n;
 }

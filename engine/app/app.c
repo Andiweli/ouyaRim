@@ -14031,6 +14031,7 @@ const char *osk_app_mq_quest(void) {
  * below the floor, and he fell through High Hrothgar for good */
 static f32 s_mq_entry[3]; /* where he came into this space (a door's marker, a teleport with a floor) */
 static u32 s_mq_entry_w, s_mq_entry_c, s_mq_entry_ok;
+static f32 s_mq_far[3], s_mq_far_t; /* where a journey across the land ended, just now */
 static int mq_floor(f32 p[3], f32 z) { /* the nearest floor under (p.x, p.y) from a little above z, then higher */
     static const f32 down[3] = {0.f, 0.f, -1.f};
     OskRayHit hit;
@@ -14295,6 +14296,22 @@ static void mq_frame(f32 dt) {
         return;
     }
     MQ.dlg_t = 0.f;
+    if (s_mq_far_t > 0.f && DR.phase == OSK_APP_TRANSITION_NONE && (s_mq_far_t -= dt) <= 0.f && side_on() && !DR.interior) {
+        /* carried across the land onto a rock he cannot get off (the ledge over the Dark Brotherhood's door): beside it,
+         * where people walk */
+        f32 z, best[3], bd = 1e30f;
+        if (!(osk_nav_locate(A.player.pos, &z) && fabsf(z - A.player.pos[2]) < 64.f))
+            for (int r = 1; r <= 8; r++) for (int k = 0; k < 12; k++) {
+                f32 q[3] = {s_mq_far[0] + 80.f * (f32)r * sinf((f32)k * 0.5236f), s_mq_far[1] + 80.f * (f32)r * cosf((f32)k * 0.5236f), s_mq_far[2]};
+                if (!mq_stands(NULL, q) || fabsf(q[2] - s_mq_far[2]) > 250.f) continue;
+                const f32 d = hypotf(q[0] - s_mq_far[0], q[1] - s_mq_far[1]) + 2.f * fabsf(q[2] - s_mq_far[2]);
+                if (d < bd) bd = d, memcpy(best, q, 12);
+            }
+        if (bd < 1e30f && hypotf(A.player.pos[0] - s_mq_far[0], A.player.pos[1] - s_mq_far[1]) < 700.f) {
+            OSK_LOGI("mq: arrived off the paths at (%.0f %.0f %.0f): beside it, at (%.0f %.0f %.0f)", (double)A.player.pos[0], (double)A.player.pos[1], (double)A.player.pos[2], (double)best[0], (double)best[1], (double)best[2]);
+            osk_app_teleport(best, A.player.heading), BOT.n = 0;
+        }
+    }
     { /* fell out of the world (under every floor): back to the last place he stood */
         static f32 ok_pos[3], fall_t;
         static u32 ok_w, ok_c;
@@ -14777,6 +14794,7 @@ static void mq_frame(f32 dt) {
         }
     }
     if (!mq_go(at, at_front ? atan2f(p[0] - at[0], p[1] - at[1]) : atan2f(dx, dy), w, c)) OSK_LOGW("mq: travel refused");
+    else if (far) memcpy(s_mq_far, p, 12), s_mq_far_t = 1.5f;
     BOT.n = 0;
 }
 
@@ -14939,15 +14957,28 @@ static int bot_edge(f32 yaw) { /* it goes down more than a step a pace that way 
     return !osk_collision_raycast(A.col, o, down, 200.f, &fh);
 }
 /* What only a lever moves, and is shut now, is a wall to the way he plans (Dead Men's Respite: his map led through the secret
- * door beside the entrance, and he ran against it for good). */
+ * door beside the entrance, and he ran against it for good). One he has left behind stays shut in his mind: both ways to the
+ * burial chamber of Ysgramor's Tomb are barred, and he turned round each time the other was out of sight. */
 static void bot_gates(void) {
-    OskNavGate g[32];
-    u32 n = 0;
+    static OskNavGate g[32];
+    static u32 gate_ref[32], n, cell_was;
+    const u32 cell = DR.interior ? DR.interior_cell : 0u;
+    if (cell_was != cell || n >= 32u) cell_was = cell, n = 0;
     const OskWorldCell *cells[64];
     const u32 nc = side_on() ? osk_world_ready_cells(cells, 64) : 0;
     for (u32 c = 0; c < nc; c++) for (u32 i = 0; i < cells[c]->ref_count && n < 32u; i++) {
         const OskCellRef *r = &cells[c]->refs[i];
-        if (!(r->flags & OSK_REFF_ACTIVATOR) || r->sphere[3] < 90.f || hypotf(r->pos[0] - A.player.pos[0], r->pos[1] - A.player.pos[1]) > 3000.f || !osk_world_ref_enabled(cells[c]->id, i)) continue;
+        const int pole = osk_quest_ref_base(osk_quest_app_sys(), r->form_id) == 0x18425u; /* (a row of dwarven poles: each bars a step of the way) */
+        if (!(r->flags & OSK_REFF_ACTIVATOR) || (r->sphere[3] < 90.f && !pole) || hypotf(r->pos[0] - A.player.pos[0], r->pos[1] - A.player.pos[1]) > 3000.f) continue;
+        for (u32 k = 0; k < n; k++) if (gate_ref[k] == r->form_id) { gate_ref[k] = gate_ref[--n], g[k] = g[n]; break; }
+        if (!osk_world_ref_enabled(cells[c]->id, i)) continue;
+        if (pole) { /* (it stands while a ray across its middle hits it) */
+            const f32 sn = sinf(r->rot[2]), cs = cosf(r->rot[2]), dir[3] = {sn, cs, 0.f}, at[3] = {r->sphere[0] - 60.f * sn, r->sphere[1] - 60.f * cs, r->sphere[2]};
+            OskRayHit h;
+            if (osk_collision_raycast(A.col, at, dir, 90.f, &h) && hit_ref(&h, NULL) == r->form_id)
+                gate_ref[n] = r->form_id, g[n++] = (OskNavGate){{r->sphere[0] - 14.f, r->sphere[1] - 17.f}, {r->sphere[0] + 14.f, r->sphere[1] + 17.f}, r->pos[2] + 100.f}; /* (the row runs that way) */
+            continue;
+        }
         const f32 floor_z = fabsf(r->rot[0]) > 1.5f ? 2.f * r->sphere[2] - r->pos[2] : r->pos[2];
         for (int ax = 0; ax < 2 && n < 32u; ax++) { /* (some models are thin along y, some along x) */
             const f32 sn = sinf(r->rot[2] + 1.5707963f * (f32)ax), cs = cosf(r->rot[2] + 1.5707963f * (f32)ax), dir[3] = {sn, cs, 0.f};
@@ -14964,13 +14995,13 @@ static void bot_gates(void) {
                     w[k] = off + 40.f;
                 }
             if (w[0] <= 0.f || w[1] <= 0.f) continue; /* (it is open, or a plate, a bridge) */
-            g[n++] = (OskNavGate){{r->sphere[0] - w[0] * cs, r->sphere[1] + w[0] * sn}, {r->sphere[0] + w[1] * cs, r->sphere[1] - w[1] * sn}, floor_z + 40.f};
+            gate_ref[n] = r->form_id, g[n++] = (OskNavGate){{r->sphere[0] - w[0] * cs, r->sphere[1] + w[0] * sn}, {r->sphere[0] + w[1] * cs, r->sphere[1] - w[1] * sn}, floor_z + 40.f};
             break;
         }
     }
     static u32 was;
     u32 sum = n;
-    for (u32 i = 0; i < n; i++) sum = sum * 31u + (u32)(s32)g[i].a[0] + (u32)(s32)g[i].a[1] * 7u;
+    for (u32 i = 0; i < n; i++) sum += gate_ref[i] * 2654435761u;
     if (sum != was && getenv("OSK_SIDE_DEBUG"))
         for (u32 i = 0; i < n; i++) OSK_LOGI("bot: gate %u: (%.0f %.0f) .. (%.0f %.0f) at %.0f", i, (double)g[i].a[0], (double)g[i].a[1], (double)g[i].b[0], (double)g[i].b[1], (double)g[i].z);
     was = sum;
@@ -16200,6 +16231,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
                     memset(&auto_in, 0, sizeof auto_in);
                     auto_in.ly = QG.walk > 1 ? 1.f : 0.4f;
                     if (s_bot_jump) auto_in.pressed |= OSK_BTN_TRIANGLE, s_bot_jump = 0;
+                    if (side_on() && SIDE.have && SIDE.hurry) auto_in.buttons |= A.settings.btn_sprint;
                     if (side_on() && A.player.underwater && (A.player.breath < 8.f || BOT.t.pos[2] > A.player.pos[2] + 150.f)) auto_in.buttons |= A.settings.btn_jump; /* up with the water (TG08B 50) */
                     A.player.view_yaw = QG.walk_yaw;
                     mv = &auto_in;

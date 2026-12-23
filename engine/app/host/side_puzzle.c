@@ -64,14 +64,16 @@ static const Step k_steps[] = {
     {"MGRitual02", 10, 10, OSK_SIDE_VISIT, AL(4), 260, 0}, {"MGRitual02", 10, 10, OSK_SIDE_CAST, 0, 0xB323Eu, 0}, {"MGRitual02", 10, 10, OSK_SIDE_TAKE, AL(4), 0, 0},
     /* Faralda's test: the spell she names, before the gate's stone or at her; an atronach is called up there */
     {"dunAngarvundeQST", 40, 49, OSK_SIDE_TALK, 0x3B5B8u, 1, 0}, /* (Medresi has the key to the doors) */
-    {"C04", 10, 29, OSK_SIDE_KILL, 0x40470u, 0, 0}, {"C04", 10, 29, OSK_SIDE_LOOT, 0x40470u, 0x2996Fu, 0}, /* (her head comes into her pocket as she dies) */
+    {"C04", 10, 19, OSK_SIDE_USE, 0xAA033u, 0, 0}, {"C04", 10, 19, OSK_SIDE_TALK, 0x1A68Fu, 0, 0}, /* ("have a seat") */
+    {"C04", 20, 29, OSK_SIDE_KILL, 0x40470u, 0, 0}, {"C04", 20, 29, OSK_SIDE_LOOT, 0x40470u, 0x2996Fu, 0}, /* (her head comes into her pocket as she dies) */
     {"dunFrostflowAbyssQST", 95, 95, OSK_SIDE_LEAVE, 0x471A8u, 0, 0}, /* (up through the lighthouse) */
     {"MS05", 75, 99, OSK_SIDE_TAKE, 0x5D40Au, 0, 0}, {"MS05", 75, 99, OSK_SIDE_USE, 0x18312u, 0, 0}, {"MS05", 75, 99, OSK_SIDE_USE, 0x18318u, 0, 0}, {"MS05", 75, 99, OSK_SIDE_USE, 0x1978Cu, 0, 0},
     {"MS05", 75, 99, OSK_SIDE_TRIGGER, 0x16E90u, 0, 0}, {"MS05", 75, 99, OSK_SIDE_USE, 0x578A3u, 0, 0}, {"MS05", 75, 99, OSK_SIDE_TAKE, 0xAE325u, 0, 0}, /* (the ruby claw on its pedestal: the gates behind it open, and it is the key of the door further on) */
     {"DA16", 148, 149, OSK_SIDE_TAKE, 0xC4DAEu, 0, 0}, /* (the barrier's gem, up on the gallery he stands on) */
     {"DB05", 10, 10, OSK_SIDE_KILL, 0x198B6u, 0, 0}, /* (she speaks from the balcony) */
     /* Mercer's back door: a shot at what holds the ramp up, and up the ramp */
-    {"TG07", 40, 45, OSK_SIDE_VISIT, 0x75928u, 120, 0}, {"TG07", 40, 45, OSK_SIDE_CAST, 0x75924u, 0x12FD0u, 0}, {"TG07", 40, 45, OSK_SIDE_USE, 0x27EEDu, 0, 0},
+    {"TG08B", 30, 33, OSK_SIDE_USE, 0xFDCD7u, 0, 1}, {"TG08B", 30, 33, OSK_SIDE_USE, 0xFDCDAu, 0, 0}, /* (one and the other within half a minute) */
+    {"TG07", 40, 45, OSK_SIDE_CAST, 0x75924u, 0x12FD0u, 0}, {"TG07", 40, 45, OSK_SIDE_USE, 0x27EEDu, 0, 0},
     {"T03", 70, 70, OSK_SIDE_TALK, 0x1A69Fu, 0, 0},
     {"MS06", 150, 150, OSK_SIDE_LEAVE, 0x9AF54u, 0, 0}, /* (by the back door: the walls that turn have their levers on the other side) */
     {"MG01", 20, 20, OSK_SIDE_CAST, AL(6), 0x43323u, 0}, {"MG01", 21, 21, OSK_SIDE_CAST, 0x37A60u, 0x204C3u, 0},
@@ -248,7 +250,7 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
     }
     if (ref && !put(qs, g, s->how, ref, s->item)) return -1;
     g->how = s->how, g->ref = ref, g->item = s->item;
-    g->more = s->how == OSK_SIDE_CAST;
+    g->more = s->how == OSK_SIDE_CAST || (s->how == OSK_SIDE_USE && s->amount > 0.f); /* (the next one while this one still counts) */
     if (s->how == OSK_SIDE_CAST) g->secs = s->amount; /* (who may be a moment in coming) */
     if (s->how == OSK_SIDE_WAIT && s->item) {
         const double day = osk_quest_game_days(qs), h = (day - floor(day)) * 24.;

@@ -249,6 +249,12 @@ static void test_walls_and_tunnelling(void) {
     CHECK_NEAR(wp.pos[2], 0.5, 1);
 }
 
+static u32 s_pool_open;
+static u32 test_pool(void *user, f32 x, f32 y, f32 z[OSK_COL_WATER_MAX], u32 *open) {
+    (void)user, (void)x, (void)y;
+    *open = s_pool_open, z[0] = 0.f;
+    return 1;
+}
 static void test_terrain_walk_and_water(void) {
     static f32 h[33 * 33];
     for (int j = 0; j < 33; j++)
@@ -302,6 +308,18 @@ static void test_terrain_walk_and_water(void) {
     test_run(&q, NULL, 600, 1.0f / 60, sea);
     CHECK(q.swimming);
     CHECK_NEAR(q.pos[2], -s.swim_depth, 1);
+
+    /* a placed water is no deeper than the first solid thing under it: dry below a ledge, but not for who swims there */
+    OskCollisionWorld *pool = test_world();
+    osk_collision_add_terrain_heights(pool, 0, 0, bed, NULL);
+    osk_collision_set_water_fn(pool, test_pool, NULL);
+    f32 u0[3] = {1100, 0, -200}, u1[3] = {3000, 0, -200}, u2[3] = {3000, 3000, -200}, u3[3] = {1100, 3000, -200}, z;
+    test_quad(pool, u0, u1, u2, u3, 1);
+    const f32 dry[3] = {2000, 1000, -500}, wet[3] = {500, 1000, -500};
+    CHECK(!osk_collision_water_height(pool, dry, &z) && osk_collision_water_height(pool, wet, &z) && z == 0.f);
+    CHECK(osk_collision_water_height_in(pool, dry, 5.f, &z) && z == 0.f && !osk_collision_water_height_in(pool, dry, 400.f, &z));
+    s_pool_open = 1; /* a flood is under the ledge as well */
+    CHECK(osk_collision_water_height(pool, dry, &z) && z == 0.f);
 }
 
 static void test_wedge(void) {

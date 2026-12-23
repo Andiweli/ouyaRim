@@ -8,6 +8,7 @@ static struct {
     u32 quest;
     int have, hit, talked, said, used, ok, busy, over, barred, casts, more; /* over: 1 nothing left to try */
     OskSideGoal g;
+    int hurry; /* the step before was one of two in a row: he runs */
     f32 t, at_t, hold_t, idle_t, busy_t, look_t, wait_t;
     int turns;
     u32 seen[24], nseen; /* the places he came to since the last step */
@@ -153,7 +154,7 @@ static void side_done(const char *how) {
     if (SIDE.have && side_thief(&SIDE.g) && !SIDE.g.more) A.player.sneaking = 0;
     if (SIDE.have) osk_side_brain->result(osk_quest_app_sys(), &SIDE.g, SIDE.g.how == OSK_SIDE_TALK ? SIDE.said : SIDE.ok);
     SIDE.have = SIDE.hit = SIDE.talked = SIDE.said = SIDE.used = SIDE.barred = 0, SIDE.ok = 1, SIDE.kill = s_side_kill = 0;
-    SIDE.more = SIDE.g.more;
+    SIDE.more = SIDE.g.more, SIDE.hurry = SIDE.g.more && SIDE.g.how == OSK_SIDE_USE;
     SIDE.t = SIDE.at_t = SIDE.idle_t = 0.f;
     BOT.n = 0, BOT.plan_t = 0.f;
     bot_bow_stop();
@@ -237,7 +238,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     SIDE.t += dt;
     static f32 used_t;
     used_t = SIDE.used && g->how == OSK_SIDE_USE ? used_t + dt : 0.f;
-    if (used_t > 7.f) { side_done("used"); return; } /* (from the press on, wherever he has got to since) */
+    if (used_t > (g->more ? 0.5f : 7.f)) { side_done("used"); return; } /* (from the press on, wherever he has got to since) */
     if (SIDE.barred) { SIDE.ok = 0; side_done("behind a door that wants a key"); return; }
     if (g->how == OSK_SIDE_WEAR) { /* (as the inventory menu does it) */
         const int book = osk_items_kind(g->item) == OSK_ITEM_BOOK && osk_inv_find(osk_inv_player(), g->item) >= 0; /* (it is read) */

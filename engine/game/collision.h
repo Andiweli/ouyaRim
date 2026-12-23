@@ -94,6 +94,8 @@ void osk_collision_set_water_fn(OskCollisionWorld *w, OskCollisionWaterFn fn, vo
 /* The water something at pos is in: the lowest surface above it, else the highest below. Placed water is only as deep as the
  * first solid thing under it: below an aqueduct it is dry. 0 = none. */
 int osk_collision_water_height(const OskCollisionWorld *w, const f32 pos[3], f32 *z);
+/* For a swimmer: `was` = the surface he was under a moment ago (-1e30: none). Under a ledge he is still in that water. */
+int osk_collision_water_height_in(const OskCollisionWorld *w, const f32 pos[3], f32 was, f32 *z);
 
 /* Instances reference `shape`, which must outlive them. world = 3x4 object->world or NULL.
  * group: bulk-removal key (e.g. cell form id). owner: reported by queries (e.g. OskEntity).

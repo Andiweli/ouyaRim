@@ -501,7 +501,9 @@ void osk_collision_set_water_fn(OskCollisionWorld *w, OskCollisionWaterFn fn, vo
     w->water_user = user;
 }
 
-int osk_collision_water_height(const OskCollisionWorld *w, const f32 pos[3], f32 *z) {
+int osk_collision_water_height(const OskCollisionWorld *w, const f32 pos[3], f32 *z) { return osk_collision_water_height_in(w, pos, -1e30f, z); }
+
+int osk_collision_water_height_in(const OskCollisionWorld *w, const f32 pos[3], f32 was, f32 *z) {
     const Cell *c = find_cell(w, floor_div(pos[0], OSK_CELL_SIZE), floor_div(pos[1], OSK_CELL_SIZE));
     f32 s[OSK_COL_WATER_MAX + 1];
     u32 n = 0, open = 0;
@@ -515,7 +517,7 @@ int osk_collision_water_height(const OskCollisionWorld *w, const f32 pos[3], f32
             continue;
         }
         if (over && s[i] >= above) continue;
-        if (!((open >> i) & 1u) && s[i] - pos[2] > 40.f) { /* (from above the step one stands on) */
+        if (!((open >> i) & 1u) && s[i] - pos[2] > 40.f && fabsf(s[i] - was) > 32.f) { /* (from above the step one stands on) */
             const f32 o[3] = {pos[0], pos[1], pos[2] + 32.f}, up[3] = {0.f, 0.f, 1.f};
             OskRayHit h;
             if (osk_collision_raycast(w, o, up, s[i] - o[2] - 4.f, &h)) continue;
