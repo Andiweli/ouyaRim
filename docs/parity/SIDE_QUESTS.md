@@ -4,7 +4,7 @@ Written by `scripts/side_quests.py` (osk-sim, the whole game code on the compute
 *finished*: from its own start to its end. *finished, helped*: the same, but he could not do one thing himself (press a thing he never had
 under the crosshair, get through to somebody, find the way on foot), so it was done for him; that is not counted as finished.
 
-**121 of 385 finish by themselves**, 37 with a hand, 44 stop on the way, 78 do not begin, 104 not played yet.
+**127 of 385 finish by themselves**, 42 with a hand, 53 stop on the way, 81 do not begin, 81 not played yet.
 
 ## Companions: 17 of 25
 
@@ -74,12 +74,12 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | MG03_dunFellglowKeepQST | not begun |  | stage 0, not running: 2400 s without a new stage, at (4009 244 86) cell 00015283 world 0000003c |
 | MGRitual05 | stuck | 10 | stage 10, running: 2400 s without a new stage, at (1611 9235 1152) cell 00022f52 world 0000003c; open: 10 |
 
-## Thieves Guild: 15 of 34
+## Thieves Guild: 16 of 34
 
 | quest | state | stages | reason |
 |---|---|---|---|
 | TG00MaulHandler | not begun |  | stage 0, not running: no way on, at (1014 -526 -1568) cell 0002e521 world 0000003c |
-| TG00MiscHandler | stuck | 200 | stage 200, not running: no way on, at (1014 -526 -1568) cell 0002e521 world 0000003c |
+| TG00MiscHandler | finished |  |  |
 | TG02B | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | TG04EECHandler | stuck | 30 | stage 30, running: no way on, at (2143 -1709 64) cell 00016777 world 0000003c |
 | TG04Post | finished | 10 200 |  |
@@ -290,7 +290,7 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | CWMiscObj | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | CWPostWhiterunObj | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 
-## Freeform and favors: 18 of 110
+## Freeform and favors: 23 of 110
 
 | quest | state | stages | reason |
 |---|---|---|---|
@@ -304,14 +304,14 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | Favor104 | finished | 10 15 200 |  |
 | Favor109 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | Favor110 | stuck | 10 | stage 10, running: no way on, at (24308 -7644 -3400) cell 00000000 world 0001a26f; open: 10 |
-| Favor151 | finished | 10 15 200 |  |
+| Favor151 | finished | 200 10 15 |  |
 | Favor153 | ended | 200 | stage 200, not running: no way on, at (32524 106489 -13772) cell 00000000 world 0000003c |
 | Favor154 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
-| Favor157 | stuck |  | stage 0, running: 2400 s without a new stage, at (-2006 3549 7066) cell 00016df2 world 00016d71 |
+| Favor157 | finished | 200 10 15 |  |
 | Favor158 | finished | 10 15 200 |  |
 | Favor204 | finished | 10 15 200 |  |
 | Favor205 | finished, helped | 10 15 200 | set down behind the door 2885 units on: no way there on foot |
-| Favor250 | stuck |  | stage 0, running: 2400 s without a new stage, at (-4068 4579 6684) cell 00016df2 world 00016d71 |
+| Favor250 | finished | 200 10 20 |  |
 | Favor252 | stuck |  | stage 0, running: 2400 s without a new stage, at (-50608 99960 -8608) cell 00000000 world 00037edf |
 | Favor253 | stuck |  | stage 0, not running: no way on, at (19048 -7505 -3624) cell 00000000 world 0000003c |
 | Favor254 | stuck |  |  |
@@ -338,35 +338,35 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | FreeformKolskeggrA | finished | 10 20 100 |  |
 | FreeformKynesgroveA | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | FreeformMarkarthD | finished | 10 200 |  |
-| FreeformMarkarthE | finished, helped | 10 15 20 | set down behind the door 2320 units on: no way there on foot |
+| FreeformMarkarthE | finished | 10 15 20 |  |
 | FreeformMarkarthJ | finished | 10 20 |  |
 | FreeformMarkarthL | finished | 10 20 |  |
-| FreeformMarkarthM | not begun |  | stage 0, not running: no way on, at (-1428 4444 7090) cell 00016df2 world 00016d71 |
+| FreeformMarkarthM | not begun |  | stage 0, not running: no way on, at (-3336 2343 6882) cell 00016df2 world 00016d71 |
 | FreeformMarkarthN | finished | 10 20 |  |
-| FreeformMarkarthO | finished, helped | 10 15 20 | set down behind the door 1453 units on: no way there on foot |
-| FreeformMerryfairFarm | not played | | |
-| FreeformMorthalB | not played | | |
-| FreeformOldHroldanB | not played | | |
-| FreeformRiften01 | not played | | |
-| FreeformRiften02 | not played | | |
-| FreeformRiften03 | not played | | |
-| FreeformRiften04 | not played | | |
-| FreeformRiften05 | not played | | |
-| FreeformRiften06 | not played | | |
-| FreeformRiften07 | not played | | |
-| FreeformRiften08 | not played | | |
-| FreeformRiften09 | not played | | |
-| FreeformRiften10 | not played | | |
-| FreeformRiften11 | not played | | |
-| FreeformRiften12 | not played | | |
-| FreeformRiften13 | not played | | |
-| FreeformRiften14 | not played | | |
-| FreeformRiften15 | not played | | |
-| FreeformRiften16 | not played | | |
-| FreeformRiften17 | not played | | |
-| FreeformRiften18 | not played | | |
-| FreeformRiften19 | not played | | |
-| FreeformRiften20 | not played | | |
+| FreeformMarkarthO | finished, helped | 10 15 20 | set down behind the door 1389 units on: no way there on foot |
+| FreeformMerryfairFarm | finished | 10 20 30 200 |  |
+| FreeformMorthalB | finished, helped | 10 20 | set down behind the door 400 units on: no way there on foot |
+| FreeformOldHroldanB | finished, helped | 5 10 100 | 00076103 (base 00022f54, 50 away, -9 up) never under the crosshair |
+| FreeformRiften01 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| FreeformRiften02 | stuck | 10 | stage 10, running: no way on, at (172344 -100685 11127) cell 00000000 world 0000003c |
+| FreeformRiften03 | finished, helped | 10 20 200 | 00019e02 (base 000136bb, 73 away, -51 up) never under the crosshair |
+| FreeformRiften04 | stuck | 10 | stage 10, running: no way on, at (171641 -96751 11136) cell 00000000 world 0000003c |
+| FreeformRiften05 | not begun |  | stage 0, not running: no way on, at (1358 -868 274) cell 000240b7 world 0000003c |
+| FreeformRiften06 | stuck | 10 | stage 10, running: no way on, at (170064 -96025 10889) cell 00000000 world 0000003c |
+| FreeformRiften07 | stuck | 10 | stage 10, running: no way on, at (171650 -93416 11135) cell 00000000 world 0000003c |
+| FreeformRiften08 | stuck | 10 | stage 10, running: no way on, at (138386 106967 -13955) cell 00000000 world 0000003c |
+| FreeformRiften09 | stuck | 10 | stage 10, running: 2400 s without a new stage, at (-12784 2638 -2063) cell 0001523d world 0000003c |
+| FreeformRiften10 | stuck | 10 | stage 10, running: no way on, at (171652 -96746 11137) cell 00000000 world 0000003c |
+| FreeformRiften11 | ended | 10 250 | stage 250, not running: no way on, at (-107 -122 64) cell 00016bd6 world 00016bb4 |
+| FreeformRiften12 | finished, helped | 10 20 25 200 | 00019ddf (base 00013382, 62 away, -1 up) never under the crosshair |
+| FreeformRiften13 | stuck | 10 | stage 10, running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| FreeformRiften14 | finished | 10 30 40 60 200 |  |
+| FreeformRiften15 | stuck | 10 | stage 10, running: no way on, at (-174568 4936 -3306) cell 00000000 world 00016d71 |
+| FreeformRiften16 | finished, helped | 10 20 30 200 | set down 199077 units on: no way there on foot |
+| FreeformRiften17 | finished, helped | 10 20 30 200 | 00019e09 (base 000136c3, 97 away, -0 up) never under the crosshair |
+| FreeformRiften18 | stuck | 10 | stage 10, running: no way on, at (171639 -96736 11136) cell 00000000 world 0000003c |
+| FreeformRiften19 | ended | 10 30 250 | stage 250, not running: no way on, at (172513 -91114 11116) cell 00000000 world 0000003c |
+| FreeformRiften20 | not begun |  | stage 0, not running: no way on, at (-100 -303 125) cell 00016bdb world 0000003c |
 | FreeformRiften21 | not played | | |
 | FreeformRiften22 | not played | | |
 | FreeformRiftenThane | not played | | |

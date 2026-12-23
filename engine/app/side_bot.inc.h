@@ -37,10 +37,10 @@ static int side_choice(OskQuestSys *qs, const OskDialogueView *v) {
     return c;
 }
 /* 1: the run is over: every quest of the line is, or there is no way on in one of them */
+static void side_done(const char *how);
 static int side_end(OskQuestSys *qs, int over) {
     if (over) return 0;
     if (!SIDE.over && MQ.since < 2400.f) return 0;
-    MQ.done = 1;
     OSK_LOGW("side: END %s stage %d running %d: %s, at (%.0f %.0f %.0f) cell %08x world %08x", osk_quest_edid(qs, SIDE.quest), osk_quest_get_stage(qs, SIDE.quest),
              osk_quest_is_running(qs, SIDE.quest), SIDE.over ? "no way on" : "2400 s without a new stage", (double)A.player.pos[0], (double)A.player.pos[1],
              (double)A.player.pos[2], (unsigned)(DR.interior ? DR.interior_cell : 0), (unsigned)DR.cur_world);
@@ -51,6 +51,8 @@ static int side_end(OskQuestSys *qs, int over) {
         osk_quest_objective_text(qs, SIDE.quest, o, say, sizeof say);
         OSK_LOGW("side:   open objective %u \"%s\"", (unsigned)o, say);
     }
+    if (osk_side_brain->give_up(qs)) { SIDE.over = 0, MQ.since = 0.f; if (SIDE.have) side_done("given up"); return 0; }
+    MQ.done = 1;
     return 1;
 }
 static u32 side_targets(OskQuestSys *qs, OskQuestTarget *t, u32 cap) {

@@ -26,8 +26,6 @@ static void sp_new_stage(void) {
     SP.ntalked = SP.waits = SP.sm_i = 0;
     SP.waited_h = 0.f;
 }
-/* over: completed, or it ran and stopped (many have no stage that completes them) */
-static int sp_over(OskQuestSys *qs, u32 q) { return osk_quest_is_completed(qs, q) || (!osk_quest_is_running(qs, q) && osk_q_quest_ran(qs, q)); }
 /* How it stands with a quest in the journal: objectives shown and still open; whether any of its stages says "completes the
  * quest" (hints and errands often have none: those are done when nothing is open and there is no stage after this one). */
 typedef struct SpBook { u32 shown, open; int completes, last /* or nothing left to show */; } SpBook;
@@ -51,6 +49,14 @@ static SpBook sp_book(OskQuestSys *qs, u32 q) {
     }
     b.last |= b.shown == r->objectives.count;
     return b;
+}
+/* over: completed, or it ran and stopped (many have no stage that completes them) */
+static int sp_over(OskQuestSys *qs, u32 q) {
+    if (osk_quest_is_completed(qs, q)) return 1;
+    if (!osk_quest_is_running(qs, q)) return osk_q_quest_ran(qs, q);
+    if (osk_quest_get_stage(qs, q) <= 0) return 0;
+    const SpBook k = sp_book(qs, q);
+    return !k.open && !k.completes && k.last;
 }
 static void sp_log_over(OskQuestSys *qs, u32 q) {
     const SpBook b = sp_book(qs, q);
@@ -105,10 +111,6 @@ static int sp_one_over(OskQuestSys *qs, u32 q) {
     if (g_sp_again < 0) g_sp_again = sp_over(qs, q) && again;
     /* (offered, not taken, gone: a Companion's job when he comes back to Whiterun. That was none yet) */
     if (osk_quest_is_running(qs, q) && !osk_quest_is_completed(qs, q)) g_sp_again = again && !sp_shown(qs, q);
-    if (!g_sp_again && osk_quest_is_running(qs, q) && !sp_over(qs, q)) {
-        const SpBook k = sp_book(qs, q);
-        return (k.shown || osk_quest_get_stage(qs, q) > 0) && !k.open && !k.completes && k.last;
-    }
     return !g_sp_again && sp_over(qs, q);
 }
 static int sp_line_over(OskQuestSys *qs, u32 q) { /* OSK_SIDE_ROUNDS=2: played twice (each of the twins is cured) */
@@ -119,11 +121,26 @@ static int sp_line_over(OskQuestSys *qs, u32 q) { /* OSK_SIDE_ROUNDS=2: played t
     left--, g_sp_round = 0, g_sp_again = 1;
     return 0;
 }
-static int sp_done(OskQuestSys *qs, u32 q) { return SP.nline && (SP.nline == 1 ? sp_line_over(qs, q) : sp_over(qs, q)); }
+/* OSK_SIDE_SKIP=1: the quests of the line are his errands in one hold: one he cannot do does not keep him from the next */
+static u32 g_sp_left; /* bit per quest of the line: given up */
+static int sp_left(u32 q) {
+    for (u32 i = 0; i < SP.nline; i++) if (SP.line[i] == q) return (int)(g_sp_left >> i & 1u);
+    return 0;
+}
+static int sp_give_up(OskQuestSys *qs) {
+    if (!getenv("OSK_SIDE_SKIP")) return 0;
+    int more = 0;
+    for (u32 i = 0; i < SP.nline; i++) {
+        if (SP.line[i] == SP.tq) g_sp_left |= 1u << i;
+        else more |= !(g_sp_left >> i & 1u) && !sp_over(qs, SP.line[i]);
+    }
+    return more;
+}
+static int sp_done(OskQuestSys *qs, u32 q) { return SP.nline && (sp_left(q) || (SP.nline == 1 ? sp_line_over(qs, q) : sp_over(qs, q))); }
 static u32 sp_quest(OskQuestSys *qs, const u32 *line, u32 n) {
     sp_watch(qs);
     u32 tq = 0;
-    for (u32 i = 0; i < n && !tq; i++) if (n == 1 ? !sp_line_over(qs, line[i]) : !sp_over(qs, line[i])) tq = line[i];
+    for (u32 i = 0; i < n && !tq; i++) if (n == 1 ? !sp_line_over(qs, line[i]) : !sp_left(line[i]) && !sp_over(qs, line[i])) tq = line[i];
     memcpy(SP.line, line, (SP.nline = n < 32 ? n : 32) * 4);
     const s32 st = tq ? osk_quest_get_stage(qs, tq) : -1;
     if (!tq && SP.tq) sp_log_over(qs, line[n - 1]); /* (the run ends here) */
@@ -216,6 +233,22 @@ static u32 sp_person(OskQuestSys *qs, u32 q) {
     if (k < 64) SP.talked[k] = best, SP.times[k] = k == SP.ntalked ? 1 : SP.times[k] + 1, SP.ntalked += k == SP.ntalked;
     return best;
 }
+/* Where a location is: its marker, or somebody placed there (Falkreath has none) */
+static u32 sp_place(OskQuestSys *qs, u32 loc) {
+    const OskRecLctn *l = (const OskRecLctn *)osk_rec_find(qs->t.lctn, loc);
+    if (!l || l->marker) return l ? l->marker : 0;
+    const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.refl;
+    const u32 *keys = (const u32 *)((const u8 *)h + h->keys_offset);
+    const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)h + h->rows_offset);
+    for (int out = 1; out >= 0; out--) /* out of doors first */
+        for (u32 r = 0; r < h->count; r++) {
+            f32 p[3];
+            u32 w = 0, c = 0;
+            if (rows[r].location != loc || !osk_quest_ref_position(qs, keys[r], p, &w, &c) || (out && c)) continue;
+            return keys[r];
+        }
+    return 0;
+}
 /* The story manager starts the quest when the player comes to a place: the places its node asks for, one at a time */
 static int sp_arrival(OskQuestSys *qs, u32 q, OskSideGoal *g) {
     const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.smnd;
@@ -254,7 +287,7 @@ static int sp_arrival(OskQuestSys *qs, u32 q, OskSideGoal *g) {
         for (u32 k = 0; k < lh->count; k++) {
             const OskRecLctn *l = (const OskRecLctn *)osk_rec_find(qs->t.lctn, lk[k]);
             int ok = l && l->marker != 0;
-            if (nloc) for (u32 j = ok = 0; j < nloc; j++) ok |= loc[j] == lk[k] && l && l->marker;
+            if (nloc) for (u32 j = ok = 0; j < nloc; j++) ok |= loc[j] == lk[k] && l;
             else {
                 if (!ny && !within) ok = 0;
                 if (ok && within) ok = lk[k] != within && osk_quest_location_in(qs, lk[k], within);
@@ -266,10 +299,11 @@ static int sp_arrival(OskQuestSys *qs, u32 q, OskSideGoal *g) {
                 }
             }
             u32 w = 0, c = 0;
-            if (!ok || !osk_quest_ref_position(qs, l->marker, g->pos, &w, &c) || nth++ < SP.sm_i) continue;
+            const u32 at = ok ? sp_place(qs, lk[k]) : 0;
+            if (!at || !osk_quest_ref_position(qs, at, g->pos, &w, &c) || nth++ < SP.sm_i) continue;
             if (SP.sm_i >= 6) return 0;
             SP.sm_i++;
-            g->how = OSK_SIDE_VISIT, g->ref = l->marker, g->world = c ? 0 : w, g->cell = c;
+            g->how = OSK_SIDE_VISIT, g->ref = at, g->world = c ? 0 : w, g->cell = c;
             OSK_LOGI("side: %s begins on arrival (node %08x): to %s (%08x)", osk_quest_edid(qs, q), (unsigned)keys[i], osk_quest_location_name(qs, lk[k]), (unsigned)lk[k]);
             return 1;
         }
@@ -627,7 +661,7 @@ static u32 sp_progress(OskQuestSys *qs, u32 q) {
     of = q;
     return was = h;
 }
-static const OskSideBrain k_brain = {sp_quest, sp_done, sp_targets, osk_q_route_avoid, sp_around, sp_busy, sp_next, sp_choice, sp_said, sp_result, sp_progress, sp_craft_at};
+static const OskSideBrain k_brain = {sp_quest, sp_done, sp_targets, osk_q_route_avoid, sp_around, sp_busy, sp_next, sp_choice, sp_said, sp_result, sp_progress, sp_give_up, sp_craft_at};
 void side_player_init(const char *data) { /* after the app is up, for OSK_BOT=mq:... */
     OskQuestSys *qs = osk_quest_app_sys();
     const char *b = getenv("OSK_BOT");

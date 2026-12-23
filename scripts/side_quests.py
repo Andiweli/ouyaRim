@@ -21,6 +21,19 @@ LINES = {  # quests that follow each other (the rest are played one by one)
                     "DB04a DB05 DB06 DB07 DBSideContract06 DBSideContract07 DBSideContract08 DB08 DBSideContract09 "
                     "DBSideContract10 DBSideContract11 DBSideContract12 DB09 DB10 DB11"),
     "imperial": ("Civil War", "CW00A CW01A CW02A CW03 CWMission03"),
+    # his errands in one hold, for a Jarl makes a friend of five people there his Thane (one he cannot do is passed over)
+    "hold_reach": ("", "FreeformMarkarthD FreeformMarkarthJ FreeformMarkarthL FreeformMarkarthN FreeformMarkarthO FreeformKolskeggrA FreeformKarthwastenA Favor151 "
+                   "FreeformMarkarthM Favor157 FreeformMarkarthE Favor250"),
+    "hold_rift": ("", "FreeformRiften01 FreeformRiften02 FreeformRiften03 FreeformRiften04 FreeformRiften05 FreeformRiften06 FreeformRiften07 FreeformRiften08 "
+                  "FreeformRiften10 FreeformRiften11 FreeformRiften12 FreeformRiften13 FreeformRiften14 FreeformRiften15 FreeformRiften16 FreeformRiften17 "
+                  "FreeformRiften18 FreeformRiften19 FreeformRiften20 FreeformRiften21 FreeformRiften22 FreeformRiften09 FreeformHeartwoodMill FreeformIvarstead02 FreeformRiftenThane"),
+    "hold_haafingar": ("", "SolitudeFreeform01 SolitudeFreeform02 SolitudeFreeform03 SolitudeFreeform04 SolitudeFreeform06 SolitudeFreeform07 FreeformDragonBridge01 Favor104 Favor109 Favor252"),
+    "hold_whiterun": ("", "FreeformWhiterunQuest01 FreeformWhiterunQuest02 FreeformWhiterunQuest03 FreeformWhiterunQuest04 FreeformWhiterunQuest05 FreeformRiverwood01 RoriksteadFreeform Favor253"),
+    "hold_eastmarch": ("", "FreeformWindhelmA FreeformSalviusFarmA Favor019 Favor013 Favor204 FreeformShipsWindhelm FreeformKynesgroveA Favor254"),
+    "hold_hjaalmarch": ("", "FreeformMorthalB FreeformStonehillsA MS14 Favor001 Favor110 Favor255"),
+    "hold_pale": ("", "FreeformShipsDawnstar Favor153 Favor205 DA16 Favor256"),
+    "hold_winterhold": ("", "FreeformWinterholdA Favor158 Favor018 Favor257"),
+    "hold_falkreath": ("", "Favor154 FreeformFalkreathQuest03 FreeformFalkreathQuest03B FreeformFalkreathQuest01 Favor258"),
     "stormcloak": ("Civil War", "CW00B CW01B CW02B CWMission04"),
 }
 
@@ -195,6 +208,8 @@ def run_all(o, todo, res, rf):
             os.makedirs(d, exist_ok=True)
             log = f"{SIDE}/logs/{n}.log"
             env = dict(os.environ, OSK_BOT="mq:" + ",".join(line[first:]), OSK_VISUAL_TIMEOUT_S="0.05", OSK_CONSOLE_LATE=f"30:player.setlevel {o.level - 1};player.advskill Smithing 60000;player.additem f 5000" + SETUP.get(n, ""))
+            if n.startswith("hold_"):
+                env["OSK_SIDE_SKIP"] = "1"
             if n in ROUNDS:
                 env["OSK_SIDE_ROUNDS"] = str(ROUNDS[n])
             if len(line) > 1 or n in ROUNDS:
