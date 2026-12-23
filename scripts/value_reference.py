@@ -81,7 +81,7 @@ SKILLS = ["OneHanded", "TwoHanded", "Marksman", "Block", "Smithing", "HeavyArmor
           "Alchemy", "Speechcraft", "Alteration", "Conjuration", "Destruction", "Mysticism", "Restoration", "Enchanting"]
 AV_SKILL0 = 6
 
-R = load(sys.argv[1], {"GMST", "AVIF", "RACE", "WEAP", "ARMO", "SPEL", "MGEF", "BOOK", "INGR", "PERK", "ENCH"})
+R = load(sys.argv[1], {"GMST", "AVIF", "RACE", "WEAP", "ARMO", "SPEL", "MGEF", "BOOK", "INGR", "PERK", "ENCH", "NPC_", "CLAS"})
 GMST = dict(EXE)
 for r in R["GMST"].values():
     n, b = edid(r), get(r, "DATA")
@@ -484,3 +484,76 @@ for form, r in sorted(R["ARMO"].items()):
         found = [f32(ench[i + 1][1], 0) for i, (t, b) in enumerate(ench) if t == "EFID" and u32(b, 0) in MUFFLES]
         if found:
             row("muffle", edid(r), [form], min(sum(found), 1))
+
+
+# People at the player's level (ACBS "auto calc stats" + "PC level mult"): 0x44d4d0 (level), 0x562d50, 0x561cf0 (whole points handed
+# out in rounds). The same sum gives the numbers the editor stored for every one of the 1,316 of a fixed level.
+def share(v, weights, points, cap):
+    order = []
+    for i, w in enumerate(weights):  # heaviest first, of equal ones the last
+        order.insert(next((k for k, o in enumerate(order) if weights[o] <= w), len(order)), i)
+    each, rest = divmod(points, sum(weights)) if sum(weights) else (0, 0)
+    over = 0
+    for i in order:
+        v[i] += weights[i] * each
+        if cap and v[i] > cap:
+            over, v[i] = over + v[i] - cap, cap
+    left = {i: weights[i] for i in order}
+    full = sum(1 for i in order if cap and weights[i] * each and v[i] >= cap)
+    while over > 0 and 0 < full < len(order):
+        bit, some = over // (len(order) - full), False
+        for i in order if bit else ():
+            if left[i] and v[i] < cap:
+                v[i] += bit
+                over -= bit
+                some = True
+                if v[i] >= cap:
+                    over, v[i], full = over + v[i] - cap, cap, full + 1
+        if not some:
+            break
+    rest += over
+    while rest and any(left.values()):
+        for i in order:
+            if left[i] and rest:
+                left[i] -= 1
+                if not cap or v[i] < cap:
+                    v[i] += 1
+                    rest -= 1
+    return v
+
+
+def person(r, player):
+    acbs, dnam, race = get(r, "ACBS"), get(r, "DNAM"), get(R["RACE"][u32(get(r, "RNAM"), 0)], "DATA")
+    flags, dm, ds, level, low, high = struct.unpack_from("<IhhHHH", acbs)
+    if flags & 0x80:
+        level = max(int(round(player * level / 1000, 4)), low)
+        level = min(level, high) if high else level
+    level = max(level, 1)
+    hms = [int(f32(race, 36)) + struct.unpack_from("<h", acbs, 20)[0], int(f32(race, 40)) + dm, int(f32(race, 44)) + ds]
+    skills = [a + b for a, b in zip(dnam[:18], dnam[18:36])]
+    if flags & 0x10:
+        c = get(R["CLAS"][u32(get(r, "CNAM"), 0)], "DATA")
+        hms[0] += int(g("fNPCHealthLevelBonus") * (level - 1))
+        share(hms, c[32:35], g("iAVDhmsLevelUp") * (level - 1), 0)
+        skills = [15] * 18
+        for av, boost in struct.iter_unpack("<bb", race[:14]):
+            if AV_SKILL0 <= av < AV_SKILL0 + 18:
+                skills[av - AV_SKILL0] += boost
+        share(skills, c[6:24], g("iAVDSkillsLevelUp") * (level - 1), 100)
+    return level, [max(hms[0], 1), max(hms[1], 0), max(hms[2], 0)], skills
+
+
+whose, n = {}, 0
+for form, r in sorted(R["NPC_"].items()):
+    acbs = get(r, "ACBS")
+    if form < 0x100 or not get(r, "DNAM") or u32(get(r, "TPLT") or b"\0\0\0\0", 0) or not u32(acbs, 0) & 0x80:
+        continue
+    kind = (u32(acbs, 0) & 0x90, get(r, "CNAM"), struct.unpack_from("<H", acbs, 8)[0] == 1000)
+    if kind in whose:
+        continue
+    whose[kind] = form
+    for player in ((5, 37), (1, 24), (12, 60), (18, 81))[n % 4]:
+        level, hms, skills = person(r, player)
+        for what, v in enumerate([level] + hms + [sum(s * (i + 1) for i, s in enumerate(skills))]):
+            row("person", edid(r), [form, player, what], v)
+    n += 1

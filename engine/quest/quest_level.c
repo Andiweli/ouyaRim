@@ -232,6 +232,41 @@ static u32 stats_npc(OskQuestSys *qs, u32 actor, u32 npc, u32 looks, int met) {
 
 /* ---- the numbers ---- */
 static f32 at_least(f32 v, f32 low) { return v > low ? v : low; }
+/* Hands out whole points by weight (TESV.exe 0x561cf0): each gets its weight times what goes round for all; the rest one at
+ * a time, the heaviest first (of equal ones the last), none more often than it weighs. What goes over `cap` (0 = none) is
+ * shared among the others. */
+static void share(s32 *v, const u8 *weight, int n, s32 points, s32 cap) {
+    s32 sum = 0, spill = 0;
+    u8 at[18], w[18];
+    int full = 0, k;
+    for (int i = 0; i < n; i++) {
+        for (k = 0; k < i && weight[at[k]] > weight[i];) k++;
+        memmove(at + k + 1, at + k, (size_t)(i - k));
+        at[k] = (u8)i, w[i] = weight[i], sum += w[i];
+    }
+    if (points <= 0 || sum <= 0) return;
+    const s32 round = points / sum;
+    s32 left = points - round * sum;
+#define GIVE(i, x) do { const s32 x_ = (x); if (x_ > 0) { v[i] += x_; if (cap && v[i] > cap) spill += v[i] - cap, v[i] = cap; full += cap && v[i] >= cap; } } while (0)
+    for (k = 0; round && k < n; k++) GIVE(at[k], w[at[k]] * round);
+    for (int more = 1; full && spill > 0 && full < n && more;) {
+        const s32 each = spill / (n - full);
+        more = 0;
+        for (k = 0; each && k < n; k++)
+            if (w[at[k]] && v[at[k]] < cap) { spill -= each; GIVE(at[k], each); more = 1; }
+    }
+#undef GIVE
+    if (spill > 0) left += spill;
+    for (int more = 1; left > 0 && more;) {
+        more = 0;
+        for (k = 0; k < n && left > 0; k++) {
+            const int i = at[k];
+            if (!w[i]) continue;
+            w[i]--, more = 1;
+            if (!cap || v[i] < cap) v[i]++, left--; /* (one at the cap passes its turn) */
+        }
+    }
+}
 int osk_q_npc_stats(const OskQuestSys *qs, const OskRecNpc *n, const OskRecRace *race, s32 player_level, OskQuestActorStats *o) {
     if (!n) return 0;
     const OskRecClas *c = qs->t.clas ? (const OskRecClas *)osk_rec_find(qs->t.clas, n->klass) : NULL;
@@ -253,24 +288,25 @@ int osk_q_npc_stats(const OskQuestSys *qs, const OskRecNpc *n, const OskRecRace 
         o->magicka = race->start_magicka + (f32)n->magicka_offset;
         o->stamina = race->start_stamina + (f32)n->stamina_offset;
         memcpy(o->skill, n->skill_values, sizeof o->skill);
-        if (n->acbs_flags & F_AUTO_CALC) {
-            const f32 up = at_least((f32)(l - 1), 0.f), gain = osk_quest_game_setting_f(qs, "iAVDhmsLevelUp", 10.f);
-            const f32 all = c ? (f32)(c->health_weight + c->magicka_weight + c->stamina_weight) : 0.f;
-            o->health += (f32)(l - 1) * osk_quest_game_setting_f(qs, "fNPCHealthLevelBonus", 5.f);
-            if (all > 0.f) {
-                o->health += up * gain * (f32)c->health_weight / all;
-                o->magicka += up * gain * (f32)c->magicka_weight / all;
-                o->stamina += up * gain * (f32)c->stamina_weight / all;
+        if (!(n->acbs_flags & F_AUTO_CALC)) { /* 0x560830 */
+            for (int i = 0; i < 18; i++) o->skill[i] = (u8)(o->skill[i] + n->skill_offsets[i] > 255 ? 255 : o->skill[i] + n->skill_offsets[i]);
+        } else { /* 0x562d50 */
+            const s32 up = l > 1 ? l - 1 : 0;
+            s32 v[18];
+            o->health += (f32)(s32)((f32)up * osk_quest_game_setting_f(qs, "fNPCHealthLevelBonus", 5.f));
+            if (c) {
+                const u8 w[3] = {c->health_weight, c->magicka_weight, c->stamina_weight};
+                v[0] = v[1] = v[2] = 0;
+                share(v, w, 3, up * (s32)osk_quest_game_setting_f(qs, "iAVDhmsLevelUp", 10.f), 0);
+                o->health += (f32)v[0], o->magicka += (f32)v[1], o->stamina += (f32)v[2];
             }
-            if (n->acbs_flags & F_PC_LEVEL && c) { /* the record's skills are for the editor's level */
-                f32 sum = 0.f;
-                for (int i = 0; i < 18; i++) sum += (f32)c->skill_weights[i];
-                const f32 by = sum > 0.f ? up * osk_quest_game_setting_f(qs, "iAVDSkillsLevelUp", 8.f) / sum : 0.f;
+            if (n->acbs_flags & F_PC_LEVEL && c) { /* (the record's skills are for the editor's level) */
                 for (int i = 0; i < 18; i++) {
-                    f32 v = 15.f + by * (f32)c->skill_weights[i] + (f32)(s8)n->skill_offsets[i];
-                    for (int k = 0; k < 7; k++) if (race->skill_boosts[2 * k] == OSK_AV_FIRST_SKILL + i) v += (f32)(s8)race->skill_boosts[2 * k + 1];
-                    o->skill[i] = (u8)(v < 0.f ? 0.f : v > 100.f ? 100.f : v + 0.5f);
+                    v[i] = 15;
+                    for (int k = 0; k < 7; k++) if (race->skill_boosts[2 * k] == OSK_AV_FIRST_SKILL + i) v[i] += (s8)race->skill_boosts[2 * k + 1];
                 }
+                share(v, c->skill_weights, 18, up * (s32)osk_quest_game_setting_f(qs, "iAVDSkillsLevelUp", 8.f), 100);
+                for (int i = 0; i < 18; i++) o->skill[i] = (u8)(v[i] < 0 ? 0 : v[i] > 255 ? 255 : v[i]);
             }
         }
     }

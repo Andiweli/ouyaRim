@@ -15,6 +15,7 @@
 #include "inventory/inventory.h"
 #include "magic/magic_data.h"
 #include "quest/quest.h"
+#include "quest/quest_internal.h"
 #include "game/player_combat.h"
 #include "ui/ui_swf_int.h"
 
@@ -209,6 +210,16 @@ static int engine_value(const Ref *r, double *got) {
         if (!osk_rec_lookup_row(&s_armo, (u32)in[0], &a, sizeof a)) return -1;
         osk_combat_gmst_defaults(&g);
         *got = (double)(osk_cperk_armor_rating(&s_owner, (u32)in[0], a.armor_rating) * osk_combat_armor_skill_factor((f32)in[1], 0, &g));
+    } else if (IS("person")) { /* level, health, magicka, stamina, and all skills in one sum */
+        OskQuestSys *qs = osk_quest_app_sys();
+        const OskRecNpc *n = qs ? (const OskRecNpc *)osk_rec_find(qs->t.npc, (u32)in[0]) : NULL;
+        OskQuestActorStats st;
+        memset(&st, 0, sizeof st);
+        if (!n || !osk_q_npc_stats(qs, n, NULL, (s32)in[1], &st)) return 0;
+        const f32 v[4] = {(f32)st.level, st.health, st.magicka, st.stamina};
+        if (in[2] < 4.) { *got = (double)v[(int)in[2]]; return 1; }
+        *got = 0.;
+        for (int i = 0; i < 18; i++) *got += (double)st.skill[i] * (i + 1);
     } else if (IS("weapon_noise")) {
         OskRecWeap w;
         if (!s_data || !osk_rec_lookup_row(&s_weap, (u32)in[0], &w, sizeof w) || !w.sound_level) return 0; /* (tables from before records v12) */
