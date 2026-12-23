@@ -15,7 +15,7 @@ import sys
 import zlib
 
 EXE = {  # settings that no record sets: the initialisers in TESV.exe
-    "fXPPerSkillRank": 1.0, "fTrainingBaseCost": 50.0, "fDefaultIngredientSkillUseModifier": 0.05,
+    "fXPPerSkillRank": 1.0, "fMoveWeightMin": 0.0, "fTrainingBaseCost": 50.0, "fDefaultIngredientSkillUseModifier": 0.05,
     "fSkillUsageSneakHidden": 2.5, "fSneakAttackSkillUsageRanged": 2.5, "fShieldBashSkillUseBase": 5.0, "fWeaponBashSkillUseBase": 1.0,
     "iTrainingJourneymanCost": 1, "iTrainingJourneymanSkill": 50, "iTrainingExpertSkill": 75, "iTrainingMasterSkill": 90,
     "fDamagePCSkillMin": 1.0, "fDamageSkillMin": 1.0, "fDamageSkillMax": 3.0, "fCombatSneakBowMult": 2.0, "fArmorRatingPCBase": 1.0,
@@ -81,7 +81,7 @@ SKILLS = ["OneHanded", "TwoHanded", "Marksman", "Block", "Smithing", "HeavyArmor
           "Alchemy", "Speechcraft", "Alteration", "Conjuration", "Destruction", "Mysticism", "Restoration", "Enchanting"]
 AV_SKILL0 = 6
 
-R = load(sys.argv[1], {"GMST", "AVIF", "RACE", "WEAP", "ARMO", "SPEL", "MGEF", "BOOK", "INGR", "PERK", "ENCH", "NPC_", "CLAS"})
+R = load(sys.argv[1], {"GMST", "AVIF", "RACE", "WEAP", "ARMO", "SPEL", "MGEF", "BOOK", "INGR", "PERK", "ENCH", "NPC_", "CLAS", "MOVT"})
 GMST = dict(EXE)
 for r in R["GMST"].values():
     n, b = edid(r), get(r, "DATA")
@@ -557,3 +557,17 @@ for form, r in sorted(R["NPC_"].items()):
         for what, v in enumerate([level] + hms + [sum(s * (i + 1) for i, s in enumerate(skills))]):
             row("person", edid(r), [form, player, what], v)
     n += 1
+
+# How fast the player goes: the MOVT record his state asks for (the iState_* the behaviour graphs set: BSiStateTaggingGenerator,
+# the higher priority wins), left right forward back, walking and running. [state bits, which of the eight, equipped weight].
+# bits: 1 swims, 2 blocks, 4 Block Runner, 8 bow drawn, 16 Ranger, 32 sneaks, 64 strikes, 128 with a two-handed weapon,
+# 256 one-handed weapon ready, 512 spell ready, 1024 weapon drawn
+MOVT = {get(r, "MNAM").rstrip(b"\0").decode(): struct.unpack_from("<8f", get(r, "SPED")) for r in R["MOVT"].values() if get(r, "SPED")}
+for state, bits in (("Default", 0), ("Swimming", 1), ("Swimming", 1 | 1024 | 256), ("Blocking", 2), ("Blocking", 2 | 32), ("BlockingShieldCharge", 6),
+                    ("BowDrawn", 8), ("BowDrawn", 8 | 32), ("BowDrawnQuickShot", 24), ("Sneaking", 24 | 32), ("Sneaking", 32), ("Sneaking", 32 | 64 | 1024),
+                    ("Attacking", 64 | 1024), ("Attacking2H", 64 | 128 | 1024), ("1HM", 256 | 1024), ("Default", 256), ("Magic", 512 | 1024)):
+    for way in range(8):
+        for weight in (0, 40, 200):
+            e = g("fMoveEncumEffect" if bits & 1024 else "fMoveEncumEffectNoWeapon")
+            lo, hi = g("fMoveWeightMin"), g("fMoveWeightMax")
+            row("move", state, [bits, way, weight], MOVT["NPC" + state][way] * (1 - e * (min(weight, hi) + lo) / (hi - lo)))

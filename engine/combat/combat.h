@@ -199,6 +199,8 @@ f32 osk_combat_stagger_weapon_ar(u32 anim_type, const OskCombatGmst *g);
 f32 osk_combat_stagger_duration(f32 seconds, const OskCombatGmst *g); /* at most fStaggerMaxDuration */
 
 /* ------------------------------------------------------------------ actor values that change a blow */
+/* How fast somebody goes by the actor value SpeedMult: its hundredth without a sign, and 0 is as good as 100 (0x6a72c0). */
+static inline f32 osk_combat_speed_mult(f32 av) { return av == 0.f ? 1.f : (av < 0.f ? -av : av) * 0.01f; }
 /* LeftWeaponSpeedMult / WeaponSpeedMult: 0 (the default) and below leave the weapon's own speed. */
 static inline f32 osk_combat_weapon_speed(f32 weapon_speed, f32 speed_mult_av) {
     return (weapon_speed > 0.f ? weapon_speed : 1.f) * (speed_mult_av > 0.f ? speed_mult_av : 1.f);
@@ -408,6 +410,7 @@ typedef struct OskCombatant {
     f32 bleed_t;             /* seconds of bleed remaining */
     f32 paralyze_t;          /* seconds of paralysis remaining */
     u32 ammo;                /* what its bow or crossbow shoots (AMMO) */
+    f32 speed_mult;          /* actor value SpeedMult without passing effects (100: its record, + its abilities) */
     f32 other_damage, other_reach; /* without its weapon (the race's); with it while `close` */
     f32 lost_t, far_t;       /* how long it has not noticed the player it fights / been too far from (osk_combat_lost) */
     f32 last_seen[3];        /* where the player was when it last did */

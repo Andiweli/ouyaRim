@@ -506,7 +506,8 @@ static void test_parity_movement_survival(void) {
     test_run(&sw, &run, 60, 1.0f / 60, sea);
     f32 sy0 = sw.pos[1];
     test_run(&sw, &run, 60, 1.0f / 60, sea);
-    CHECK(sw.swimming && (sw.pos[1] - sy0) < 200.f); /* swim speed ~160 u/s, NOT land 370 u/s */
+    CHECK(sw.swimming);
+    CHECK_NEAR(sw.pos[1] - sy0, 370.f, 6.0); /* NPC_Swimming_MT: as fast as he runs */
     /* dive down with negative pitch */
     sw.view_pitch = -0.8f;
     test_run(&sw, &run, 90, 1.0f / 60, sea);
@@ -631,7 +632,7 @@ static f32 armor_speed(const OskGameSettings *g, f32 weight, int drawn) {
     if (!w) w = flat();
     OskPlayer p;
     osk_player_init(&p, g, origin, 0);
-    p.armor_weight = weight, p.weapon_drawn = (u8)drawn;
+    p.equip_weight = weight, p.weapon_drawn = (u8)drawn;
     const OskInput in = test_forward(1);
     test_run(&p, &in, 60, 1.0f / 60, w);
     const f32 y = p.pos[1];

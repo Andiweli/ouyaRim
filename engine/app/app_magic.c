@@ -214,8 +214,8 @@ static int rc_find(u32 ref) {
 }
 
 /* The actor values abilities change: HealRate, MagickaRate, StaminaRate, CombatHealthRegenMult, HealRateMult,
- * MagickaRateMult, StaminaRateMult, UnarmedDamage, DamageResist (Skyrim AV indices) */
-static const s32 kRegenAv[APP_MAGIC_REGEN_AVS] = {27, 28, 29, 134, 155, 156, 157, 35, 39};
+ * MagickaRateMult, StaminaRateMult, UnarmedDamage, DamageResist, SpeedMult (Skyrim AV indices) */
+static const s32 kRegenAv[APP_MAGIC_REGEN_AVS] = {27, 28, 29, 134, 155, 156, 157, 35, 39, 30};
 static void regen_from_spells(const u32 *forms, u32 k, f32 out[APP_MAGIC_REGEN_AVS]) {
     memset(out, 0, sizeof(f32) * APP_MAGIC_REGEN_AVS);
     for (u32 i = 0; i < k; i++) {

@@ -2904,6 +2904,7 @@ static struct {
     char prompt[96], objective[96], enemy[48];
     u32 enemy_ref;
     f32 enemy_t, enemy_hp; /* seconds since the bar's target last lost health; its health then */
+    f32 speed_mod;           /* SpeedMult by what he drank or ate */
     f32 con_regen_base[7], con_regen_mod[7]; /* console setav / modav on the player's regen AVs (con_actor_value); base < -1e8 unset */
     OskCombatCapsule caps[64];
     u32 cap_ref[64], cap_n;
@@ -3242,6 +3243,12 @@ static void combat_init(void) {
                 osk_stealth_gmst_set(&s_detect.gmst, sn, g.type == 'f' ? g.v.f : (f32)g.v.i);
         }
         osk_rec_lookup_close(&CB.gmst_tab);
+        if (osk_rec_lookup_open(&CB.gmst_tab, OSK_FOURCC('M', 'O', 'V', 'T'))) { /* how fast one goes: the records' own */
+            OskRecMovt mv;
+            for (int i = 0; i < OSK_MOVE_TYPE_COUNT; i++)
+                if (osk_rec_lookup_row(&CB.gmst_tab, osk_game_settings_movt_form((OskMoveType)i), &mv, sizeof mv)) osk_game_settings_set_movt(&A.settings, (OskMoveType)i, mv.speed);
+            osk_rec_lookup_close(&CB.gmst_tab);
+        }
         if (s_difficulty >= 0) osk_combat_set_difficulty(s_difficulty, &CB.gmst);
     }
     /* Load FACT CRVA crime hold overrides from FACX table if present in records.osk. */
@@ -4340,6 +4347,7 @@ static void cb_player_regen(const OskInvEnchBonuses *eb, const OskBlessingBonuse
     if (chrm <= 0.f && !app_magic_has_ability(0x001031D3u)) chrm = 0.7f; /* (an old save without the ability) */
     if (cb[6] > -1e8f) chrm = cb[6] + app_magic_player_regen_av(134);
     osk_av_set_combat_health_regen(&CB.pc.av, fmaxf(0.f, chrm + cm[6]));
+    CB.speed_mod = eb->av_mod[30];
 }
 
 static f32 items_unarmed_damage(void);
@@ -4387,7 +4395,6 @@ static void cb_apply_skills(void) {
     /* Per-piece Heavy/Light armor scaling via osk_combat_calc_armor() using TEMPERED item AR + equipped shield + set_tag. */
     OskArmorPiece pcs[OSK_INV_WORN_MAX + 1];
     u32 pn = 0;
-    f32 worn_weight = 0.f;
     for (u32 i = 0; i < es.worn_count && i < OSK_INV_WORN_MAX; i++) {
         OskItemInfo it;
         const int have_it = osk_items_get(es.worn[i], &it);
@@ -4401,7 +4408,6 @@ static void cb_apply_skills(void) {
         pcs[pn].is_gauntlet = (u8)((have_a ? a.biped_flags : (have_it ? it.biped : 0u)) & (1u << 3) ? 1 : 0);
         pcs[pn].set_tag = cb_armor_set_tag(have_it ? &it : NULL, osk_item_base(es.worn[i]));
         pn++;
-        worn_weight += have_it ? it.weight : (have_a ? a.item.weight : 0.f);
     }
     /* es.worn[] excludes shields (inventory.c:477): include equipped shield in pcs[] so it scales into armor_rating! */
     if (es.shield && CB.pc.def.shield_base_ar > 0.f && pn < OSK_INV_WORN_MAX + 1) {
@@ -4415,7 +4421,6 @@ static void cb_apply_skills(void) {
         pcs[pn].is_gauntlet = 0;
         pcs[pn].set_tag = cb_armor_set_tag(have_it ? &sit : NULL, osk_item_base(es.shield));
         pn++;
-        worn_weight += have_it ? sit.weight : (have_a ? sa.item.weight : 0.f);
     }
     OskArmorCalcIn aci;
     memset(&aci, 0, sizeof aci);
@@ -4488,8 +4493,8 @@ static void cb_apply_skills(void) {
     CB.pc.perk_dual_savagery = (u8)osk_app_has_perk(OSK_PERK_DUAL_SAVAGERY);
     CB.pc.wearing_heavy_armor = aco.full_heavy;
     A.player.perk_block_runner = (u8)osk_app_has_perk(OSK_PERK_BLOCK_RUNNER);
-    A.player.perk_conditioning = (u8)(osk_app_has_perk(OSK_PERK_CONDITIONING) || osk_app_has_perk(OSK_PERK_UNHINDERED) || bbon.weightless_equipped_armor);
-    A.player.armor_weight = worn_weight;
+    /* what is worn and held (0x476160; the perks take their armour off it, the Steed Stone all of it): walking and sprinting */
+    A.player.equip_weight = CB.pc.equip_weight = bbon.weightless_equipped_armor ? es.weapon_weight + es.offhand_weight : es.equip_weight;
     /* AV 57 = WaterBreathing (was wrongly 62 = JumpingBonus); also honor Argonian passive waterbreathing. */
     A.player.waterbreathing = (u8)(eb.waterbreathing || app_magic_av_bonus(0, 57) > 0.f || (have_rs && rs.water_breathing));
     CB.full_light = (u8)aco.full_light;
@@ -4532,6 +4537,7 @@ static void cb_npc_regen(OskCombatant *c) {
     /* UnarmedDamage (an elder dragon's bite, a giant spider's, a vampire's hands), DamageResist (a chaurus) */
     if (c->attack.unarmed) c->attack.weapon_damage += d[7];
     else if (c->other_damage > 0.f) c->other_damage += d[7];
+    c->speed_mult += d[9];
     c->def.armor_rating = fmaxf(0.f, c->def.armor_rating + d[8]);
 }
 /* An NPC on first sight: health and skills at its level (osk_quest_actor_stats), and what it fights with (ATTA): weapon,
@@ -4633,6 +4639,7 @@ static OskCombatant *cb_register(u32 ref, u32 npc_id) {
     c->other_damage = c->attack.weapon_damage, c->other_reach = c->reach;
     c->def.block_skill = (f32)st.skill[3];
     cb_held(c, npc_id, st.skill);
+    c->speed_mult = have_n ? (f32)n.speed_mult : 100.f;
     cb_npc_regen(c);
     c->def.mass = have_r && r.mass > 0.f ? r.mass : 1.f;
     c->def.health_mult = 0.f; /* set with each blow: the difficulty can change */
@@ -6593,6 +6600,8 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     CB.pc.first_person = A.camera.mode == OSK_CAMERA_FIRST;
     osk_pcombat_update(&CB.pc, frozen || free_cam ? NULL : in, &A.settings, frozen || free_cam ? NULL : &A.player, frozen ? 0.f : dt, &CB.gmst);
     osk_pcombat_sync_player(&CB.pc, &A.player);
+    A.player.holds = CB.weapon_anim >= 1 && CB.weapon_anim <= 4 ? OSK_MOVE_1H : CB.weapon_anim == 8 || app_magic_held(1) ? OSK_MOVE_MAGIC : 0;
+    A.player.move_mult = osk_combat_speed_mult(100.f + CB.speed_mod + app_magic_av_bonus(0, 30)); /* (what he drank; frost) */
     {   /* the bow's zoom is heard, and the stamina bar blinks when it has used it up */
         static u8 zoomed, spent;
         if (CB.pc.eagle_zoom && !zoomed) osk_app_ui_sound("WPNBowZoomIn");
@@ -6861,6 +6870,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
             OSK_LOGI("combat: %08x lets it go (%.0f s since the last blow, %.0f away)", (unsigned)c->ref_id, (double)c->last_hit_t, (double)d);
         }
         if (alive && !c->regen_done && ((CB.frame + i) % 15u) == 7) cb_npc_regen(c);
+        osk_actors_set_speed_mult(c->ref_id, osk_combat_speed_mult(c->speed_mult + app_magic_av_bonus(c->ref_id, 30)));
         if (alive && (c->flags & OSK_CBT_F_IN_COMBAT) && ((CB.frame + i) % 15u) == 0) { /* T-QUEST7: beaten: bleedout */
             OskQuestSys *qs = osk_quest_app_sys();
             cb_essential(c);
@@ -6877,7 +6887,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
                      (notices || (c->aggro && osk_quest_combat_target(osk_quest_app_sys(), c->ref_id) == 0x14u)); /* (a script sent it) */
         if (engage) c->lost_t = c->far_t = 0.f, memcpy(c->last_seen, A.player.pos, sizeof c->last_seen);
         if (able && fights) { /* it fights on while it knows where the player is; then it searches, and at last lets it be */
-            const int now = dragon ? (d < keep ? OSK_LOST_FIGHTS : OSK_LOST_SEARCHES) : osk_combat_lost(c, notices, d, A.player.pos, dt);
+            const int now = dragon ? (d < keep ? OSK_LOST_FIGHTS : OSK_LOST_SEARCHES) : osk_combat_lost(c, notices, d, A.player.pos, frozen ? 0.f : dt);
             engage = now == OSK_LOST_FIGHTS;
             if (now == OSK_LOST_SEARCHES) engaged_count++;
             if (!dragon && c->searches != (now == OSK_LOST_SEARCHES)) {
@@ -11533,6 +11543,7 @@ static void items_apply_equipment(void) {
         pc->offhand_speed = 1.f;
     }
     pc->ranged = CB.weapon_anim == 7;
+    pc->two_handed = CB.weapon_anim == 5 || CB.weapon_anim == 6;
     pc->speed = !es.weapon || es.weapon_speed <= 0.f ? 1.f : es.weapon_speed * (CB.weapon_anim == 5 || CB.weapon_anim == 6 ? 1.5f : 1.f); /* fWeaponTwoHandedAnimationSpeedMult */
     if (!pc->ranged && osk_pcombat_drawing(pc)) pc->action = OSK_BODY_ACT_NONE;
     cb_arrow_look(pc->ranged ? es.ammo : 0);

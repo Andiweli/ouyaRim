@@ -157,8 +157,6 @@ typedef struct OskUiTalk { /* a conversation (engine/dialogue) */
 void osk_ui_talk_format_choice(const char *text, u8 tag, s32 bribe_cost, char *out, u32 cap);
 /* Skyrim.esm GLOB speech check (tier: 0 VeryEasy=10, 1 Easy=25, 2 Average=50, 3 Hard=75, 4 VeryHard=100). */
 int osk_ui_talk_speech_check(f32 speech_skill, int difficulty_tier, int has_amulet_bonus);
-/* Skyrim.esm GMST bribe cost (fBribeCostCurve=1.4, fBribeScale=0.5, fBribeSpeechcraftMult=0.1). */
-s32 osk_ui_talk_bribe_cost(s32 player_level, f32 speech_skill);
 
 /* What the local map can show. */
 typedef struct OskUiLocalMap {

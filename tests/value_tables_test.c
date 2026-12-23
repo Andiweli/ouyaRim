@@ -18,6 +18,7 @@
 #include "quest/quest_internal.h"
 #include "game/player_combat.h"
 #include "ui/ui_swf_int.h"
+#include "game_test.h"
 
 typedef struct Ref { const char *what, *name; double in[8], want; } Ref;
 static const Ref kRef[] = {
@@ -220,6 +221,23 @@ static int engine_value(const Ref *r, double *got) {
         if (in[2] < 4.) { *got = (double)v[(int)in[2]]; return 1; }
         *got = 0.;
         for (int i = 0; i < 18; i++) *got += (double)st.skill[i] * (i + 1);
+    } else if (IS("move")) { /* on the way, once up to speed */
+        static OskCollisionWorld *w;
+        static OskGameSettings g;
+        const int b = (int)in[0], way = (int)in[1];
+        if (!w) w = test_world(), test_floor(w, -3000, -3000, 3000, 3000, 0), osk_game_settings_defaults(&g);
+        OskPlayer p;
+        osk_player_init(&p, &g, (const f32[3]){0, 0, 0}, 0.f);
+        if (b & 1) return 0; /* (tests/game_player.c swims) */
+        p.blocking = (b & 2) != 0, p.perk_block_runner = (b & 4) != 0, p.bow_drawn = (b & 8) != 0, p.perk_ranger = (b & 16) != 0;
+        p.attacking = (u8)(b & 64 ? b & 128 ? 2 : 1 : 0), p.holds = b & 256 ? OSK_MOVE_1H : b & 512 ? OSK_MOVE_MAGIC : 0;
+        p.weapon_drawn = (b & 1024) != 0, p.equip_weight = (f32)in[2];
+        OskInput go = {0};
+        (way < 4 ? (go.lx = way < 2 ? -1.f : 1.f) : (go.ly = way < 6 ? -1.f : 1.f));
+        g.btn_walk = 1u << 30, go.buttons = way & 1 ? 0u : g.btn_walk;
+        if (b & 32) p.sneaking = 1;
+        for (int i = 0; i < 60; i++) osk_player_update(&p, &go, 1.f / 60, w);
+        *got = hypot((double)p.vel[0], (double)p.vel[1]);
     } else if (IS("weapon_noise")) {
         OskRecWeap w;
         if (!s_data || !osk_rec_lookup_row(&s_weap, (u32)in[0], &w, sizeof w) || !w.sound_level) return 0; /* (tables from before records v12) */

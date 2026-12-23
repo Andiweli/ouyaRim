@@ -52,6 +52,7 @@ typedef struct OskPlayerCombat {
     u8 weapon_drawn, dead, swing_left, attack_held;
     u8 attack_queued /* 1: right (or both), 2: the left hand's */, hit_resolved, in_combat;
     u8 ranged;               /* a bow is in hand */
+    u8 two_handed;           /* a greatsword, battleaxe or warhammer is */
     u8 has_ammo;             /* ... and arrows for it */
     u8 let_go;               /* the attack button was let go while the string was drawn */
     u8 shot, no_ammo;        /* events, for the caller to take (and clear): an arrow is loosed; there is none to nock */

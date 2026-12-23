@@ -60,7 +60,7 @@ static void app_player_hides(OskStealthHider *h, const OskFrameView *v, f32 dt) 
     if (DT.weight_t <= 0.f) {
         OskInvEquipStats es;
         osk_inv_equip_stats(&es);
-        DT.weight = es.equip_weight + es.offhand_weight, DT.weight_t = 1.f;
+        DT.weight = es.equip_weight, DT.weight_t = 1.f;
     }
     h->weight = DT.weight;
     h->action = DT.action;
@@ -70,7 +70,7 @@ static void app_player_hides(OskStealthHider *h, const OskFrameView *v, f32 dt) 
     h->invisible = (u8)(eb.invisibility || app_magic_has_status(0, OSK_MGEF_ARCH_INVISIBILITY));
     /* on the run: past 0.5 x (1 + fJogInterpolationBetweenWalkAndRun 0.65) of the way from its walk to its run (0x6ab210) */
     const f32 speed = sqrtf(A.player.vel[0] * A.player.vel[0] + A.player.vel[1] * A.player.vel[1]);
-    const OskMoveSpeeds *m = &A.player.settings->move[A.player.sneaking ? OSK_MOVE_SNEAK : OSK_MOVE_DEFAULT];
+    const OskMoveSpeeds *m = &A.player.settings->move[osk_player_move_type(&A.player)];
     h->moving = speed > 5.f, h->running = A.player.sprinting || speed > 0.175f * m->forward_walk + 0.825f * m->forward_run;
 }
 static void app_watcher(OskStealthWatcher *w, const OskActorState *s, OskQuestSys *qs, const OskCombatant *c) {

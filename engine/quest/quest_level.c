@@ -29,7 +29,7 @@ static const OskRecRace *race_row(const OskQuestSys *qs, u32 f) { return f && qs
 static s32 zone_level(OskQuestSys *qs, const OskRecActorLevel *z, s32 player, int met) {
     const u32 hour = (u32)(qs->game_days * 24.0) & 0xFFFFFFu;
     u32 *kept = osk_q_kv(qs, KV_ZONELVL, z->zone, 0, 0);
-    if (kept && !(z->zone_flags & OSK_ECZN_F_NEVER_RESETS) && hour - (*kept >> 8) >= (u32)osk_quest_game_setting_f(qs, "iHoursToRespawnCell", 240.f) &&
+    if (kept && !(z->zone_flags & OSK_ECZN_F_NEVER_RESETS) && hour - (*kept >> 8) > (u32)osk_quest_game_setting_f(qs, "iHoursToRespawnCell", 240.f) &&
         hour >= *kept >> 8)
         kept = NULL;
     s32 l = kept ? (s32)(*kept & 0xFFu) : player;
@@ -63,7 +63,7 @@ s32 osk_q_encounter_level(OskQuestSys *qs, u32 actor, int met) {
  * one because the player learnt something. A dead body keeps it for good. */
 #define MET_MAX 1024u /* so many are remembered, a quarter of the values at most; the ones not seen for longest go first */
 static int met_kept(const OskQuestSys *qs, u32 v, u32 hour) {
-    return hour >= v >> 8 && (f32)(hour - (v >> 8)) < osk_quest_game_setting_f(qs, "iHoursToRespawnCell", 240.f);
+    return hour >= v >> 8 && (f32)(hour - (v >> 8)) <= osk_quest_game_setting_f(qs, "iHoursToRespawnCell", 240.f);
 }
 static void met_prune(OskQuestSys *qs, u32 hour) {
     const u32 max = qs->kv_cap / 4u < MET_MAX ? qs->kv_cap / 4u : MET_MAX;

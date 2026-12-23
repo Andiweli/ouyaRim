@@ -67,9 +67,9 @@ OskHit osk_pcombat_make_bash_hit(const OskPlayerCombat *pc, int power_bash, cons
 void osk_pcombat_sync_player(const OskPlayerCombat *pc, OskPlayer *pl) {
     if (!pc || !pl) return;
     pl->blocking = pc->def.blocking;
-    pl->attacking = (u8)(pc->action == OSK_BODY_ACT_ATTACK_R || pc->action == OSK_BODY_ACT_ATTACK_L ||
-                         pc->action == OSK_BODY_ACT_POWER);
-    pl->bow_drawn = (u8)osk_pcombat_drawing(pc);
+    const int plain = pc->action == OSK_BODY_ACT_ATTACK_R || pc->action == OSK_BODY_ACT_ATTACK_L;
+    pl->attacking = plain ? (u8)(pc->two_handed ? 2 : 1) : (u8)(pc->action == OSK_BODY_ACT_POWER);
+    pl->bow_drawn = (u8)(osk_pcombat_drawing(pc) || pc->action == OSK_BODY_ACT_BOW_LOOSE);
     pl->weapon_drawn = pc->weapon_drawn;
     pl->perk_ranger = pc->perk_ranger;
     pl->perk_shield_charge = pc->perk_shield_charge;
@@ -101,10 +101,7 @@ void osk_pcombat_filter_input(const OskPlayerCombat *pc, const OskGameSettings *
         in->buttons &= ~s->btn_sprint;
         in->pressed &= ~s->btn_sprint;
     }
-    if (osk_pcombat_drawing(pc)) { /* with the string drawn one walks unless Ranger perk is held */
-        if (!pc->perk_ranger) in->lx *= 0.45f, in->ly *= 0.45f;
-        in->pressed &= ~s->btn_jump;
-    }
+    if (osk_pcombat_drawing(pc)) in->pressed &= ~s->btn_jump; /* (how fast he goes: OSK_MOVE_BOW) */
     if (pc->action == OSK_BODY_ACT_STAGGER) {
         in->lx = in->ly = 0.f;
         in->pressed &= ~s->btn_jump;

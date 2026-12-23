@@ -404,7 +404,7 @@ int osk_speech_intimidate(const OskSpeechGmst *g, f32 pc_speech, u32 pc_level, f
     f32 d = (pc_speech - npc_speech) * 0.01f;
     if (!(d > -1.f)) d = -1.f;
     confidence = confidence < 0 ? 0 : confidence > 4 ? 4 : confidence;
-    return powf(1.f + d, g->intimidate_curve) * (f32)pc_level * perk_mult > (f32)npc_level * g->intimidate_conf[confidence];
+    return powf(1.f + d, g->intimidate_curve) * (f32)pc_level * perk_mult >= (f32)npc_level * g->intimidate_conf[confidence]; /* 0x6af180 */
 }
 s32 osk_speech_bribe_cost(const OskSpeechGmst *g, f32 pc_speech, u32 pc_level, f32 npc_speech, u32 npc_level, int morality,
                           f32 perk_mult) {

@@ -8,6 +8,8 @@
 //   - a spell in a staff's hand sends the staff away, a staff the spell, and the other hand keeps what it has
 //   - a staff in the right hand and one in the left cast their enchantment from their own charge; an empty one does nothing
 //   - a blade in the left hand beside a staff strikes
+//   - how fast the player goes with the hands free, blocking, with the bow drawn and slowed by a drink (MOVT, SpeedMult), and
+//     how much slower a bandit comes on that an Ice Spike has struck
 #include "ingame_harness.h"
 
 extern "C" {
@@ -58,6 +60,83 @@ static void hold_at(u32 ref, u32 button, int frames) {
     in.buttons = in.pressed = button;
     for (int f = 0; f < frames; f++) ig_step_at(chest(ref), in), in.pressed = 0;
     ig_step(OskInput{});
+}
+
+// The fastest he went (units a second) in the last frames of a run straight on from `at`.
+static f32 pace(IgV3 at, f32 hd, u32 button) {
+    ig_stand(at, hd);
+    ig_idle(15);
+    OskInput in{};
+    in.buttons = in.pressed = button;
+    if (button) for (int i = 0; i < 30; i++) ig_step(in), in.pressed = 0;
+    in.ly = 1.f;
+    f32 top = 0.f;
+    for (int i = 0; i < 36; i++) {
+        const IgV3 a = ig_player();
+        ig_step(in);
+        const IgV3 b = ig_player();
+        if (i >= 20) top = std::fmax(top, std::hypot(b.x - a.x, b.y - a.y) / IG_DT);
+    }
+    ig_step(OskInput{});
+    ig_idle(20);
+    return top;
+}
+static f32 burden(bool out) { // what he wears and holds: fMoveEncumEffect 0.3 with a weapon out, else 0.15, of 115
+    OskInvEquipStats e;
+    osk_inv_equip_stats(&e);
+    return 1.f - (out ? 0.3f : 0.15f) * std::fmin(e.equip_weight, 115.f) / 115.f;
+}
+static f32 comes_on(u32 ref) {
+    f32 top = 0.f;
+    for (int i = 0; i < 12; i++) {
+        OskActorState a, b;
+        const bool ok = osk_actors_get_loaded(ref, &a);
+        ig_step(OskInput{});
+        if (ok && osk_actors_get_loaded(ref, &b)) top = std::fmax(top, std::hypot(b.pos[0] - a.pos[0], b.pos[1] - a.pos[1]) / IG_DT);
+    }
+    return top;
+}
+static void paces(IgV3 at, f32 hd) {
+    const auto goes = [&](const char *how, f32 v, f32 want) { IG_CHECK(std::fabs(v - want) < 0.03f * want + 2.f, "%s: %.0f units a second (%.0f)", how, (double)v, (double)want); };
+    ig_arm(IG_SWORD);
+    osk_inv_equip_hand(SWORD, 1, 0);
+    osk_inv_equip_hand(STAFF, 1, 0);
+    ig_idle(10);
+    f32 v = pace(at, hd, OSK_BTN_L);
+    goes("behind a raised blade", v, 81.f * burden(true));
+    ig_arm(IG_BOW);
+    v = pace(at, hd, OSK_BTN_R);
+    goes("with the bow drawn", v, 135.f * burden(true));
+    ig_lower();
+    ig_idle(30);
+    v = pace(at, hd, 0);
+    goes("with the hands free", v, 370.f * burden(false));
+    const u32 SAP = 0x000AED90u, SPIKE = 0x0002B96Cu; // Sleeping Tree Sap: SpeedMult -25 for 45 s; Ice Spike: -50 for 3 s
+    osk_inv_add(osk_inv_player(), SAP, 1, 0);
+    IG_CHECK(osk_inv_use(SAP) == OSK_OK, "Sleeping Tree Sap is drunk");
+    ig_idle(30);
+    goes("after Sleeping Tree Sap", pace(at, hd, 0), 370.f * 0.75f * burden(false));
+
+    ig_stand(at, hd);
+    app_magic_learn(SPIKE);
+    ig_console("player.setav magicka 1000");
+    ig_arm(IG_SPELL, SPIKE);
+    const u32 b = target(hd, 1500.f);
+    IG_CHECK(b != 0, "a bandit to slow");
+    if (!b) return;
+    heal();
+    ig_until(200, [&] { OskActorState s; const IgV3 p = ig_player(); aim_at(b, 1); return osk_actors_get_loaded(b, &s) && std::hypot(s.pos[0] - p.x, s.pos[1] - p.y) < 1150.f; });
+    const f32 was = comes_on(b);
+    f32 now = 0.f;
+    for (int k = 0; k < 4 && app_magic_av_bonus(b, 30) > -1.f; k++) {
+        hold_at(b, OSK_BTN_R, 24);
+        ig_until(20, [&] { return app_magic_av_bonus(b, 30) < -1.f; });
+    }
+    const f32 by = app_magic_av_bonus(b, 30);
+    for (int k = 0; k < 6; k++) now = std::fmax(now, comes_on(b)); // (it staggers first)
+    IG_CHECK(by == -50.f, "an Ice Spike takes 50 off the bandit's SpeedMult (%.0f)", (double)by);
+    IG_CHECK(was > 200.f && std::fabs(now - 0.5f * was) < 0.08f * was, "it comes on half as fast: %.0f -> %.0f units a second", (double)was, (double)now);
+    out_of_the_way(b);
 }
 
 void ig_ranged(const std::string &data) {
@@ -230,7 +309,9 @@ void ig_ranged(const std::string &data) {
         const f32 h0 = ig_health(b);
         for (int k = 0; k < 4 && ig_health(b) > h0 - 1.f; k++) hold_at(b, OSK_BTN_L, 3), ig_idle(30);
         IG_CHECK(ig_health(b) < h0 - 1.f, "the sword in the left hand beside a staff strikes (%.1f -> %.1f)", (double)h0, (double)ig_health(b));
+        out_of_the_way(b);
     } else IG_CHECK(false, "a bandit for the sword in the left hand");
+    paces(at, hd);
     ig_budget("bows and staffs");
     ig_shutdown();
 }

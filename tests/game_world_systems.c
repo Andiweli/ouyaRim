@@ -307,13 +307,13 @@ static void test_crime_and_pickpocket(void) {
     CHECK(strcmp(msg, "Last witness killed. 1000 bounty removed from Whiterun.") == 0);
 
     /* Jail time & skill XP progress loss (without reducing base skill levels). */
-    osk_crime_report(&c, OSK_HOLD_RIFT, OSK_CRIME_THEFT, 500, 0x3001u); /* 250g bounty -> 3 days */
+    osk_crime_report(&c, OSK_HOLD_RIFT, OSK_CRIME_THEFT, 500, 0x3001u); /* 250g bounty: two whole hundreds, 2 days */
     CHECK(c.holds[OSK_HOLD_RIFT].bounty == 250u);
     u32 days = 0;
     f32 xp_lost = 0.f;
     CHECK(osk_crime_go_to_jail(&c, OSK_HOLD_RIFT, &days, &xp_lost) == 1);
-    CHECK(days == 3u && c.holds[OSK_HOLD_RIFT].bounty == 0u && c.times_jailed == 1u && c.days_jailed == 3u);
-    CHECK_NEAR(xp_lost, 3.0f / 7.0f, 1e-5);
+    CHECK(days == 2u && c.holds[OSK_HOLD_RIFT].bounty == 0u && c.times_jailed == 1u && c.days_jailed == 2u);
+    CHECK_NEAR(xp_lost, 2.0f / 7.0f, 1e-5);
 
     OskPlayerSkills sk;
     osk_skills_init(&sk);
@@ -344,7 +344,7 @@ static void test_crime_and_pickpocket(void) {
         CHECK(sk.xp[3] == 0.f && sk.xp[4] == 5.f);
         osk_crime_apply_jail_xp_loss(&sk, 1u); /* no sentence before it: 100 gold a day */
         CHECK(sk.xp[13] == 0.f && sk.xp[14] == 15.f);
-        c.times_jailed = 1u, c.days_jailed = 3u;
+        c.times_jailed = 1u, c.days_jailed = 2u;
     }
 
     /* Default bounties: literal, so a changed default fails */

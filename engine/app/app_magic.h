@@ -164,7 +164,7 @@ f32 app_magic_ward_absorb(f32 incoming_damage, int *ward_broke, f32 *magicka_res
 f32 app_magic_av_bonus(u32 target, s32 skyrim_av);
 /* Regen AVs an NPC's race and own abilities change, in this order: HealRate, MagickaRate, StaminaRate,
  * CombatHealthRegenMult, HealRateMult, MagickaRateMult, StaminaRateMult, UnarmedDamage, DamageResist. 0 while its spell list is still on the way. */
-#define APP_MAGIC_REGEN_AVS 9
+#define APP_MAGIC_REGEN_AVS 10
 int app_magic_npc_regen(u32 ref, f32 out[APP_MAGIC_REGEN_AVS]);
 /* The player's own abilities and magic effects on one of those AVs (stones and blessings come through OskBlessings). */
 f32 app_magic_player_regen_av(s32 skyrim_av);

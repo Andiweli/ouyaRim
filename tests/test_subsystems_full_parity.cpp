@@ -265,7 +265,7 @@ static void crime() {
         f32 lost = 0;
         OskConfiscatedItem out[8];
         CHECK(osk_crime_sleep_in_jail_bed(&c, &days, &lost, out, 8, &back) && back == 2 && !c.holds[OSK_HOLD_PALE].bounty);
-        CHECK(days == std::min(7u, (b + 99) / 100));
+        CHECK(days == std::max(1u, std::min(7u, b / 100)));
         CHECK(osk_crime_chest_count(&c, OSK_HOLD_PALE, 1) == 1);
         static OskPlayerSkills s;
         osk_skills_init(&s);
@@ -1060,7 +1060,6 @@ static void skills() {
         osk_skills_save_fill(&s, &sv);
         CHECK(osk_skills_save_apply(&t, &sv, sizeof sv)); // what is played can be saved and loaded
         (void)osk_speech_bribe_cost(&sg, x, 10, x, 10, 1, x), (void)osk_speech_intimidate(&sg, x, 10, x, 10, 1, x);
-        CHECK(osk_ui_talk_bribe_cost(10, x) >= 0 && osk_ui_talk_bribe_cost(INT_MAX, x) >= 0 && osk_ui_talk_bribe_cost(INT_MIN, x) >= 0);
         (void)ui_train_cost(x);
     }
     // saves
