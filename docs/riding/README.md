@@ -9,9 +9,9 @@ How a horse is ridden, and where each number is from. "Seen" means measured in t
 | which clip horse and rider play: one state machine for both | `engine/game/ride.c` |
 | the horse drawn with those clips, its saddle bone | `engine/actor/actor_ride.inc.h` |
 | the rider in the saddle, blows and the bow from it | `engine/game/body_ride.inc.h`, `player_body.c` |
-| getting on and off, the view, theft, falls, being thrown off | `engine/app/app_mount.inc.h` |
+| getting on and off, the view, theft, fast travel, falls, being thrown off | `engine/app/app_mount.inc.h` |
 | the clips (`horses.osk`) | `tools/oskc/lists/horses.txt`, `horses_fight.txt` |
-| tests | `tests/game_mount.c`, scenario 16 (`tests/ingame_horses.cpp`) |
+| tests | `tests/game_mount.c`, scenarios 16 to 18 (`tests/ingame_horses.cpp`) |
 
 ## Moving
 
@@ -46,6 +46,35 @@ person has it again on foot. The HUD shows no stamina of the horse (seen: not ev
 - When the horse dies the rider goes down with it for 0.7 s, falls, lies a moment and gets up
   (`osk_pcombat_knock_down`).
 
-## Theft
+## Whose horse it is
 
-Getting on somebody's horse is a crime (horse theft) where it is seen, and counts in "Horses Stolen".
+- A horse belongs to whom a script gave it (`SetActorOwner`, `SetFactionOwner`), else to the owner of its placed reference
+  (XOWN: the stables' factions). Nobody's horses are free: wild ones, Shadowmere.
+- Getting on somebody else's is horse theft, 100 gold where a person sees it; horses and hens are no witnesses. It counts in
+  "Horses Stolen".
+- The names quests give ("Prisoner's Horse", "Frost", "Shadowmere"; ALDN of the alias that holds it) are shown and asked for by
+  `osk_quest_display_name`, for people as well as horses.
+- Buying is the original's dialogue and quest (68D73); the price is its global `HorseCost`, 1000. When a bought horse dies
+  another one is for sale at its stable as soon as nobody sees the dead one (PlayerHorseScript).
+
+## The horse that comes along
+
+The last horse ridden that is the player's own or nobody's (`Game.GetPlayersLastRiddenHorse`; `osk_quest_last_horse`). A
+stolen or dead one never is.
+
+| | |
+|---|---|
+| fast travel in the saddle | the rider arrives in the saddle |
+| fast travel on foot | it stands at the place's horse marker (LCTN NAM0), or 128 to the player's right where there is none |
+| to another world (Solstheim's kind, a city with walls) | the rider on foot, the horse at the marker, or it stays |
+| jail, doors that open by themselves | to the marker |
+| any other door | it stays where it was left |
+| another horse becomes the last one | it goes home to its stable; so does a stolen one that is left |
+
+`mount_travels` has the first three (TESV.exe 0x745860). Horses walk home by their packages while they can be seen; out of sight
+`mount_strays` puts them there.
+
+## Saves
+
+MNTS holds the horse under the player (the layout of 1.0 is kept; fields nobody uses are zero). Which horse comes along, who
+owns what and where horses stand are the quest system's (QUST).
