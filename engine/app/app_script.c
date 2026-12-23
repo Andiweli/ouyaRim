@@ -4,6 +4,7 @@
 #include "app/app_magic.h"
 #include "combat/combat.h"
 #include "core/log.h"
+#include "fx/particles.h"
 #include "inventory/inventory.h"
 #include "quest/quest.h"
 #include "ui/ui_console.h"
@@ -191,6 +192,8 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             sscanf(a, "%x", &q);
             if (!use_step(q, dt) && SC.waited < SC.limit) return 0;
             printf("script: %s %08x after %.1f s\n", SC.waited < SC.limit ? "uses" : "NEVER offered:", q, (double)SC.waited);
+        } else if (!strcmp(cmd, "particles")) { /* the emitters that are at work, in the log */
+            osk_particles_log_slots();
         } else if (!strcmp(cmd, "prop")) { /* REF: how a placed thing that moves stands */
             OskWorldPropState st;
             sscanf(a, "%x", &q);

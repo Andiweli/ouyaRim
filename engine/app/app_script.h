@@ -27,6 +27,7 @@
  *   near REF [DISTANCE [DEGREES [HEIGHT]]]   stands there (0 degrees: north of it) and looks at it, HEIGHT above its origin
  *   near @ [DISTANCE [DEGREES [HEIGHT]]]     the same by the nearest person, alive or dead
  *   prop REF         how a placed thing that moves stands (chest, lever, chain)
+ *   particles        the emitters at work, in the log
  *   equip FORM [0 right|1 left]     spell 0 left|1 right SPELL     hands   prints what they hold
  *   shot [NAME]      Vita: a picture of the finished frame, shot_7000.bmp and so on ("script: picture 7000 = NAME" in the log)
  * load and reload are each platform's own (the Vita takes the file from ux0:data/opensk), save, autosave, statics and hostiles

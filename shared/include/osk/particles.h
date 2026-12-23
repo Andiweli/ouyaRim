@@ -35,11 +35,12 @@
  * Simulation rules (engine/fx/particles.c; Gamebryo semantics where documented by nif.xml, [INF] = inferred):
  *   birth     particles per second = birth_rate (or the birth keys, piecewise linear over the controller cycle)
  *             x LOD scale; the bool visibility keys switch emission off (OSK_PSYS_F_VIS_KEYS).
- *   position  random point of the emitter volume (box w x h x d centred, sphere radius, cylinder radius r / height h
- *             along local Z centred [INF], mesh = one of the sample points, point = origin), then emitter_xform.
+ *   position  random point of the emitter volume (box w x h x d centred; sphere: its distance and both angles even, so
+ *             denser in the middle and at the poles; cylinder: distance and angle even, height h along local Z centred;
+ *             mesh = one of the sample points, point = origin), then emitter_xform.
  *   velocity  direction from declination (angle from local +Z) and planar angle (around Z from +X), each +- its
- *             variation; speed = speed + speed_var * (rand - 0.5) [INF]; rotated by emitter_xform (scale removed).
- *   life      life + life_var * (rand - 0.5) [INF].  radius (quad half size) = radius + radius_var * (2 rand - 1) [INF].
+ *             variation; speed = speed + speed_var * (rand - 0.5); rotated by emitter_xform (scale removed).
+ *   life      life + life_var * (rand - 0.5).  radius (quad half size) = radius + radius_var * (2 rand - 1).
  *   colour    with OSK_PSYS_F_SIMPLE_COLOR (BSPSysSimpleColorModifier), t = age / life:
  *               rgb/a = colors[0] up to color_t[0], -> colors[1] at color_t[1], hold to color_t[2], -> colors[2] at
  *               color_t[3] (piecewise linear, monotone t; [INF] naming of nif.xml "Color 1 End / Color 1 Start /
@@ -50,20 +51,23 @@
  *   rotation  angle = rot_angle +- rot_angle_var, speed = rot_speed +- rot_speed_var, random sign when
  *             OSK_PSYS_F_ROT_RANDOM_SIGN (NiPSysRotationModifier; drawn as a screen-plane rotation).
  *   forces    v += gravity * dt (planar NiPSysGravityModifier: axis x strength, in mesh space);
- *             spherical: v += normalize(gravity_center - p) * gravity_sph * dt; turbulence: v += random vector in
- *             [-1, 1]^3 * turbulence * dt, turbulence = sum of Turbulence x |Strength| of the gravity modifiers [INF];
- *             drag: v *= (1 - drag)^(30 dt) (NiPSysDragModifier Percentage applied per frame at a 30 Hz reference
- *             [INF]: the stored gravity strengths of 140-270 units/s^2 on smoke only give metre-scale plumes with a drag
- *             this strong; terminal speed = gravity / (-30 ln(1 - drag)), e.g. 0.08 -> 2.5 / s).
+ *             turbulence: v += random vector in [-1, 1]^3 * turbulence * dt each frame at 60 fps; drag: v *= 1 - drag
+ *             each 1/30 s. As the program has it (read in its code; OSK_PSYS_HF_EXACT): gravity = 1.6 x Strength,
+ *             turbulence = 500 x Turbulence x Turbulence Scale, and a drag works along its axis only: `drag` when the
+ *             axes together slow every way alike. Everything else is an OskPsysForce. Files of 1.0 have the bare
+ *             strengths, turbulence x strength, the last drag for all ways, and gravity_sph for point gravity and bombs.
  *   flipbook  uv_count > 0: OSK_PSYS_F_SUBTEX (BSPSysSubTexModifier) plays frames subtex[0] (+ rand * subtex[1])
  *             .. subtex[2] at subtex[3] frames over the particle's life [INF], else each particle keeps a random
  *             rectangle (Gamebryo sub-texture offsets).
  *   LOD       BSPSysLODModifier: lod[0..3] = begin distance, end distance, end emit scale, end size (fractions of the
  *             runtime's emitter radius [INF]).
- *   bomb      NiPSysBombModifier: added to the spherical gravity (cylinder and plane symmetry are not kept).
+ *   trail     a strip's particle draws the way it came instead of a quad: two crossed bands, radius wide (half the quad's),
+ *             each point as wide and coloured as the particle was there, the texture's left end at the oldest. It outlives
+ *             the particle until its last point is too old.
+ *   clips     OskPsysClip: what the model's named sequences do to an emitter. One that they start (rate 0 at rest) is silent
+ *             until then.
  * Not converted (counted in particles_report.txt): spawn-on-death / spawn modifiers, colliders, inherit velocity,
- * strip particle systems (drawn as plain particles; in the menus with their trails), modifier active controllers (modifiers stay at their stored
- * active state), emitter speed / radius / life-span / gravity-strength controllers (rest values).
+ * modifier active controllers (modifiers stay at their stored active state), emitter speed / radius / life-span / gravity-strength controllers (rest values).
  */
 #ifndef OSK_PARTICLES_H
 #define OSK_PARTICLES_H
@@ -95,8 +99,9 @@ enum {
     OSK_PSYS_F_LOD = 1u << 6,            /* BSPSysLODModifier present */
     OSK_PSYS_F_SPHERICAL_GRAVITY = 1u << 7,
     OSK_PSYS_F_ADDON = 1u << 8,          /* came from an ADDN add-on node */
-    OSK_PSYS_F_STRIP = 1u << 9,          /* BSStripParticleSystem (drawn as plain particles) */
+    OSK_PSYS_F_STRIP = 1u << 9,          /* BSStripParticleSystem: trails */
     OSK_PSYS_F_BURST = 1u << 10,         /* birth keys clamp (one-shot): plays once from activation */
+    OSK_PSYS_F_HOLD_LAST = 1u << 13,     /* the flipbook stays at its last frame (else it goes round) */
     OSK_PSYS_F_NORMALS = 1u << 12,       /* mesh emitter: the points carry normals (w = 3 x s8), particles leave along them */
     OSK_PSYS_F_GRAVITY_WORLD = 1u << 11  /* gravity / gravity_center are WORLD space (NiPSysGravityModifier World
                                             Aligned): not rotated by the ref's world matrix */
@@ -105,22 +110,24 @@ enum {
 typedef struct OskPsysHeader {
     u32 magic;            /* OSK_PSYS_MAGIC */
     u16 version;          /* OSK_PSYS_VERSION */
-    u16 flags;            /* 0 */
+    u16 flags;            /* OSK_PSYS_HF_* */
     u32 set_count, set_offset;
     u32 base_count, base_offset;
     u32 emitter_count, emitter_offset;
     u32 material_count, material_offset;
     u32 point_count, point_offset;
     u32 uv_count, uv_offset;
-    u32 reserved[2];
+    u32 more_offset;      /* OskPsysMore, 0 = none (files of 1.0) */
+    u32 reserved;
 } OskPsysHeader;          /* 64 B */
 OSK_STATIC_ASSERT(sizeof(OskPsysHeader) == 64, "OskPsysHeader size");
 
+#define OSK_PSYS_SETF_EVENT 2u /* where it is placed, only the clips of the model start it */
 typedef struct OskPsysSet {
     u64 mesh_key;         /* osk_path_key of the base NIF (meshes/...) */
     u32 emitter_first;
     u16 emitter_count;
-    u16 flags;            /* bit 0: some emitter came from an add-on node */
+    u16 flags;            /* bit 0: some emitter came from an add-on node; OSK_PSYS_SETF_EVENT */
     f32 sphere[4];        /* mesh-space bounds of every emitter's particles (culling, activation radius) */
 } OskPsysSet;             /* 32 B */
 OSK_STATIC_ASSERT(sizeof(OskPsysSet) == 32, "OskPsysSet size");
@@ -167,5 +174,51 @@ typedef struct OskPsysEmitter {
     f32 sphere[4];        /* mesh-space bounds of this emitter's particles */
 } OskPsysEmitter;         /* 464 B */
 OSK_STATIC_ASSERT(sizeof(OskPsysEmitter) == 464, "OskPsysEmitter size");
+
+/* Additive (1.1): what an emitter's record has no room for. Both tables go by emitter, ascending. */
+enum { OSK_PSYS_HF_EXACT = 1u << 0 /* gravity, turbulence and drag are the program's numbers (see "forces") */ };
+typedef struct OskPsysMore {
+    u32 force_count, force_offset; /* OskPsysForce */
+    u32 clip_count, clip_offset;   /* OskPsysClip */
+    u32 key_count, key_offset;     /* f32[2]: time, value (piecewise linear) */
+    u32 reserved[2];
+} OskPsysMore;            /* 32 B */
+OSK_STATIC_ASSERT(sizeof(OskPsysMore) == 32, "OskPsysMore size");
+
+enum { /* OskPsysForce.kind; d = the way from `center` to the particle, all in mesh space */
+    OSK_PSYS_GRAVITY = 1, /* along axis, x exp(-decay |d . axis|) */
+    OSK_PSYS_GRAVITY_POINT, /* towards center, x exp(-decay |d|) */
+    OSK_PSYS_BOMB_POINT,  /* away from center */
+    OSK_PSYS_BOMB_AXIS,   /* away from the axis through center */
+    OSK_PSYS_BOMB_PLANE,  /* away from the plane through center, both ways */
+    OSK_PSYS_DRAG,        /* slows what goes along the axis: the part strength of it each 1/30 s, in full up to |d| = decay, none from falloff on */
+    OSK_PSYS_TRAIL        /* a strip particle system's trail: `points` points, one each 1/60 s */
+};
+typedef struct OskPsysForce {
+    u32 emitter;
+    u8 kind;
+    u8 fade;              /* of a bomb, over its distance x: 0 none, 1 1 - x / decay, 2 exp(-x / decay); 1 and 2 end at |d| = decay */
+    u16 points;
+    f32 center[3], axis[3];
+    f32 strength;         /* units / s^2 */
+    f32 decay, falloff;
+    u32 reserved;
+} OskPsysForce;           /* 48 B */
+OSK_STATIC_ASSERT(sizeof(OskPsysForce) == 48, "OskPsysForce size");
+
+#define OSK_PSYS_CLIP_REST 0u /* the model as the file has it: before any clip, for a channel no clip has touched yet */
+#define OSK_PSYS_CLIP_OWN 1u  /* on the emitter's own clock, where nothing plays the model's clips (spell art) */
+typedef struct OskPsysClip {
+    u32 emitter;
+    u32 name;             /* low word of osk_path_key(clip), or OSK_PSYS_CLIP_* */
+    u32 key_first;        /* alpha keys, then rate keys */
+    u8 alpha_count;       /* strength of the material (whose own alpha is 1 then); 0 = the clip leaves it */
+    u8 rate_count;        /* particles / s in place of the birth rate; 0 = the clip leaves it */
+    u8 cycle;             /* as birth_cycle */
+    u8 reserved0;
+    f32 frequency, start, stop;
+    u32 reserved;
+} OskPsysClip;            /* 32 B */
+OSK_STATIC_ASSERT(sizeof(OskPsysClip) == 32, "OskPsysClip size");
 
 #endif
