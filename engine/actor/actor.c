@@ -7766,7 +7766,8 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, u3
     s_emit_bare |= looks < 0 || (looks && (look.holes || look.cut > 96.f));
     if (looks < 0) { /* a layer that does not mind the skin's own holes is still there without the skin */
         int stays = 0;
-        for (u32 k = 0; cut_away && k < worn_n; k++) stays |= (worn[k]->flags & OSK_EFSH_F_IGNORE_BASE_ALPHA) != 0;
+        const int faded = cut_away && osk_body_clip_began(s_emit_clip, sub->pass == OSK_PASS_ALPHA_TEST ? OSK_BODYFX_CUTOUT : sub->pass == OSK_PASS_TRANSLUCENT ? OSK_BODYFX_BLENDED : OSK_BODYFX_SOLID);
+        for (u32 k = 0; faded && k < worn_n; k++) stays |= (worn[k]->flags & OSK_EFSH_F_IGNORE_BASE_ALPHA) != 0;
         if (!stays) return 1;
     }
     OskDrawItem *it = &out->items[out->count++];
@@ -7785,6 +7786,7 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, u3
     u32 pass = sub->pass, dd = pass == OSK_PASS_TRANSLUCENT ? 0xFFFFFFu - d : d;
     u32 shader = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->shader;
     u32 mat = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->material_sort;
+    if (looks > 0 && look.cut >= 0.f && pass == OSK_PASS_ALPHA_TEST) shader = mat = 0; /* a skin that goes comes first: what is under it is then only drawn where it has gone */
     it->sort_key = ((u64)(pass & 0xFu) << OSK_SORT_PASS_SHIFT) | ((u64)(shader & 0x3Fu) << OSK_SORT_SHADER_SHIFT) |
                    ((u64)(mat & 0x3FFFFFFFu) << OSK_SORT_MATERIAL_SHIFT) | (u64)dd;
     if (s_emit_fade) /* the body's pieces together, then its own see-through ones */

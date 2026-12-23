@@ -28,5 +28,7 @@ void osk_body_clip_reset(OskBodyClip *c); /* as when it began: before the events
 void osk_body_clip_event(OskBodyClip *c, u32 name, f32 age);
 /* What the pieces of one kind (OSK_BODYFX_SOLID ..) look like now: 0 as their material says, 1 as *out, -1 there is nothing left of them. */
 int osk_body_clip_look(const OskBodyClip *c, u32 part, OskBodyLook *out);
+/* Was there something of them when what they do now began (blood that nobody has drawn yet is hidden from the start)? */
+int osk_body_clip_began(const OskBodyClip *c, u32 part);
 
 #endif

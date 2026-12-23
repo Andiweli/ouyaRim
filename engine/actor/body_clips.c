@@ -52,6 +52,12 @@ void osk_body_clip_event(OskBodyClip *c, u32 name, f32 age) {
     const OskBodyFxClip *n = c->model ? osk_bodyfx_clip(&S.t, c->model, name, c->clip) : NULL;
     if (n) c->clip = n, c->age = age > 0.f ? age : 0.f;
 }
+int osk_body_clip_began(const OskBodyClip *c, u32 part) {
+    OskBodyClip was = *c;
+    OskBodyLook k;
+    was.age = 0.f;
+    return osk_body_clip_look(&was, part, &k) >= 0;
+}
 int osk_body_clip_look(const OskBodyClip *c, u32 part, OskBodyLook *out) {
     osk_look_none(out);
     if (!c->clip) return 0;

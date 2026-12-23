@@ -110,12 +110,14 @@ int main() {
 
     osk_body_clip_begin(&c, 30);
     CHECK(osk_body_clip_look(&c, OSK_BODYFX_CUTOUT, &k) == -1); /* no wound yet */
+    CHECK(!osk_body_clip_began(&c, OSK_BODYFX_CUTOUT));
     osk_body_clip_event(&c, n("BloodFade"), 0.f);               /* and one that is not there does not close */
     CHECK(c.clip->name == n("BloodReset"));
     osk_body_clip_event(&c, n("HeadBleed01"), 3.f);
     CHECK(osk_body_clip_look(&c, OSK_BODYFX_CUTOUT, &k) == 1);
     CHECK_NEAR(k.cut, 100.f, 1e-3f);
     osk_body_clip_event(&c, n("BloodFade"), 1.f);
+    CHECK(osk_body_clip_began(&c, OSK_BODYFX_CUTOUT)); /* one that goes was there */
     osk_body_clip_look(&c, OSK_BODYFX_CUTOUT, &k);
     CHECK_NEAR(k.cut, 177.5f, 1e-3f);
     osk_body_clips_shutdown();

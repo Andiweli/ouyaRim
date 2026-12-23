@@ -11,6 +11,7 @@
 #include "asset/resource.h"
 #include "core/frame.h"
 #include "core/log.h"
+#include "core/profile.h"
 #include "fx/body_fx.h"
 #include "fx/particles_quad.h"
 
@@ -18,7 +19,7 @@ typedef struct { f32 pos[3], half; u8 col[4]; s16 rot[2]; u16 uv[4]; } Inst; /* 
 OSK_STATIC_ASSERT(sizeof(Inst) == 32, "particle instance");
 
 typedef struct Emitter {
-    u32 id, ref;          /* id 0 = free */
+    u32 id, ref, on;      /* id 0 = free; on: OSK_LAYER_*, for the point function */
     const OskRecEfsh *e;
     f32 t, n, rest;       /* seconds; how many are wanted alive */
     u32 live, mesh;       /* mesh: 1 + index into S.mesh */
@@ -35,6 +36,8 @@ static struct {
     Quad mesh[OSK_EMIT_MAX];
     u32 serial, running, frame, gen, rng;
     int idle;
+    f32 ease;             /* the share of OSK_EMIT_FILL there is (osk_emit_ease) */
+    u64 last_us;
 } S;
 
 static u32 next(u32 *s) {
@@ -92,6 +95,10 @@ f32 osk_emit_share(const f32 *want, u32 n, f32 all) {
     }
     return share;
 }
+f32 osk_emit_ease(f32 k, f32 ms) {
+    k = ms > 20.f && ms < 150.f ? k * 0.85f : k + 0.002f; /* (longer: a load or a picture, not the drawing) */
+    return k < OSK_EMIT_FILL_LEAST ? OSK_EMIT_FILL_LEAST : k > 1.f ? 1.f : k;
+}
 int osk_emit_look(const OskRecEfshData *d, const OskEmitPart *p, OskEmitLook *l) {
     const f32 T = p->age * p->pace, x = d->lifetime > 0.f ? T / d->lifetime : 1.f;
     if (x >= 1.f) return 0;
@@ -136,7 +143,7 @@ static void run(Emitter *m, f32 dt) { /* what is born and what dies in one step 
         OskEmitPart *p = &S.p[i];
         if (p->owner) continue;
         f32 at[3], out[3];
-        if (!S.point || !S.point(m->ref, &S.rng, at, out)) break;
+        if (!S.point || !S.point(m->ref, m->on, &S.rng, at, out)) break;
         osk_emit_born(d, at, out, &S.rng, p);
         p->owner = (u8)(m - S.em + 1);
         p->age = dt * rnd(&S.rng);
@@ -156,14 +163,14 @@ static void ages(f32 dt) {
     }
     S.top = top;
 }
-u32 osk_body_emit_start(u32 ref, const OskRecEfsh *e, f32 ago) {
+u32 osk_body_emit_start(u32 ref, u32 on, const OskRecEfsh *e, f32 ago) {
     if (!osk_body_emit_has(e)) return 0;
     if (!S.p && !(S.p = (OskEmitPart *)calloc(OSK_EMIT_PARTICLES, sizeof *S.p))) return 0;
     Emitter *m = NULL;
     for (u32 i = 0; i < OSK_EMIT_MAX && !m; i++) if (!S.em[i].id) m = &S.em[i];
     if (!m) return 0;
     memset(m, 0, sizeof *m);
-    m->id = ++S.serial ? S.serial : ++S.serial, m->ref = ref, m->e = e;
+    m->id = ++S.serial ? S.serial : ++S.serial, m->ref = ref, m->on = on, m->e = e;
     if (e->d.birth_ramp_up <= 0.f) m->n = e->d.birth_full_count;
     if (!S.running++) S.rng ^= ref * 2654435761u;
     if (ago > 0.f) { /* in the middle of it: those born in the last lifetime are in the air */
@@ -333,12 +340,15 @@ static int draw(Emitter *m, const OskFrameView *v, OskDrawList *out) {
 }
 u32 osk_body_emit_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
     S.frame++;
-    if (!S.running) return 0;
+    if (!S.running) { S.ease = 1.f, S.last_us = 0; return 0; }
+    const u64 now = osk_time_us();
+    if (S.last_us) S.ease = osk_emit_ease(S.ease, (f32)(now - S.last_us) * 0.001f);
+    S.last_us = now;
     u32 draws = 0;
     { /* a share of the fill for each, by what it would have covered in the last frame: the small ones have all they want */
         f32 want[OSK_EMIT_MAX];
         for (u32 i = 0; i < OSK_EMIT_MAX; i++) want[i] = S.em[i].id ? S.em[i].px : 0.f;
-        const f32 share = osk_emit_share(want, OSK_EMIT_MAX, OSK_EMIT_FILL);
+        const f32 share = osk_emit_share(want, OSK_EMIT_MAX, OSK_EMIT_FILL * S.ease);
         for (u32 i = 0; i < OSK_EMIT_MAX; i++) S.em[i].keep = want[i] > share ? share / want[i] : 1.f;
     }
     ages(dt);

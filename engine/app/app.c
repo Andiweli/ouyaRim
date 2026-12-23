@@ -3700,6 +3700,7 @@ static void looks_wear(OskQuestSys *qs, u32 ref, u32 shader) {
     if (al >= 0.995f) worn_want(ref, shader, OSK_LAYER_BODY, 0.5f, 0.f);
     else {
         const OskRecEfsh *e = osk_rec_efsh(shader);
+        worn_want(ref, shader, WORN_VEILED, 0.5f, 0.f);
         for (int c = 0; e && c < 3; c++) glow[c] = e->d.edge_color[c] > e->d.fill_color[c] ? e->d.edge_color[c] : e->d.fill_color[c];
     }
     osk_actors_set_glow(ref, glow);

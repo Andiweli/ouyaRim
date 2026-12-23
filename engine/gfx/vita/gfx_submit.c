@@ -1958,7 +1958,12 @@ static void draw_membranes(const OskDrawList *list, const OskFrameView *view, co
         if (!bp || !b->index_count || (!skinned && m->layout != GFX_VL_STATIC && m->layout != GFX_VL_STATIC_NM && m->layout != GFX_VL_SKINNED)) continue;
         const int blend = membrane_blend(k->src, k->dst), add = blend == GFX_BLEND_ADD_ALPHA || blend == GFX_BLEND_ADD;
         const int pal = k->palette && (k->flags & 6u);
-        const char *fs = pal ? (add ? "membrane_pal_add_f" : "membrane_pal_f") : (add ? "membrane_add_f" : "membrane_f");
+        const OskBodyLook *own = osk_look_of(list, &mi->item);
+        const OskGpuTexture holes = own ? own->holes : 0;
+        const f32 ref = own && own->cut >= 0.0f ? own->cut * (1.0f / 255.0f) : b->alpha_ref;
+        const int cut = !holes && !(k->flags & 0x100u) && strstr(bp->fname, "_at_") != NULL && b->alpha_ref > 0.0f && ref > 0.0f;
+        const int fire = pal && !add && (k->flags & 6u) == 6u && k->texture && k->edge[3] <= 0.002f && !cut && !holes; /* no edge, nothing cut */
+        const char *fs = fire ? "membrane_fire_f" : pal ? (add ? "membrane_pal_add_f" : "membrane_pal_f") : (add ? "membrane_add_f" : "membrane_f");
         int prog = gfx_program_get(m->layout == GFX_VL_SKINNED ? "membrane_skin_v" : "membrane_v", fs, m->layout, blend);
         if (prog >= 0 && m->layout == GFX_VL_SKINNED) {
             const int small = gfx_program_skin_compact(prog, b->bone_count ? b->bone_count : 1u, 4u);
@@ -1970,10 +1975,6 @@ static void draw_membranes(const OskDrawList *list, const OskFrameView *view, co
         const OskShMaterial *body = (const OskShMaterial *)(b->mat_ub ? gfx_matblock_cpu(b->mat_slot, b->mat_ub) : NULL);
         if (!body) continue;
         mb = *body;
-        const OskBodyLook *own = osk_look_of(list, &mi->item);
-        const OskGpuTexture holes = own ? own->holes : 0;
-        const f32 ref = own && own->cut >= 0.0f ? own->cut * (1.0f / 255.0f) : b->alpha_ref;
-        const int cut = !holes && !(k->flags & 0x100u) && strstr(bp->fname, "_at_") != NULL && b->alpha_ref > 0.0f && ref > 0.0f;
         memcpy(mb.v[OSK_M_EXTRA0], body->v[OSK_M_UV], sizeof mb.v[0]);
         memcpy(mb.v[OSK_M_EMIT], k->fill, sizeof mb.v[0]);
         memcpy(mb.v[OSK_M_SPEC], k->edge, sizeof mb.v[0]);
