@@ -434,10 +434,75 @@ static void karthspire() {
     ig_until(300, [&] { return !osk_quest_door_open(ig_qs(), NEXT[0]) && !osk_quest_door_open(ig_qs(), NEXT[1]); });
     IG_CHECK(!osk_quest_door_open(ig_qs(), NEXT[0]) && !osk_quest_door_open(ig_qs(), NEXT[1]), "it lets the next two bridges down");
 }
+// The Golden Claw's door by itself: what a player may do around it as it sinks (18 s), and a save made at any time.
+static void claw_door() {
+    static const u32 RING[3] = {0x4E2BA, 0x4E2BB, 0x4E2BC}, HOLE = 0x4E2B9, DOOR = 0x4E2B8, CLAW = 0x39647;
+    static const IgV3 door = {128.f, -320.f, -256.f};
+    static const f32 side = -(f32)M_PI / 2.f;
+    const auto down = [&](const char *when) { // every part of it as far down as the base, and the way free
+        f32 m[12] = {0}, least = 1e9f;
+        for (u32 r : {DOOR, HOLE, RING[0], RING[1], RING[2]}) {
+            OskWorldPropState st{};
+            const f32 z = osk_world_ref_matrix(r, m) ? m[11] : 1e9f;
+            const bool open = osk_world_prop_state(r, &st) && st.anim && !strncasecmp(st.anim, "Open", 4) && st.time >= st.duration;
+            if (!open) ig_note("%08X stands at z %.0f in \"%s\"", r, (double)z, st.anim ? st.anim : "");
+            least = std::min(least, open ? 1.f : 0.f);
+        }
+        ig_stand({278.f, -320.f, -248.f}, side);
+        ig_walk_to({-100.f, -320.f, -256.f}, 50.f, 160);
+        IG_CHECK(least > 0.f && ig_player().x < 60.f, "%s: the whole door is down, and one walks through (to x %.0f)", when, (double)ig_player().x);
+    };
+    const auto enter = [&] { return ig_travel(0, SANCTUM, {278.f, -320.f, -240.f}, side); };
+    IG_CHECK(enter(), "the sanctum loads with its door shut");
+    ig_idle(120);
+    osk_inv_add(osk_inv_player(), CLAW, 1, 0);
+    const auto load = [&](const std::vector<u8> &img) {
+        const u32 done = ig_frame()->transitions_done;
+        IG_CHECK(osk_app_load_state(img.data(), (u32)img.size()) == OSK_OK && ig_settle(done), "the save loads");
+        ig_idle(120);
+    };
+    const auto press = [&](u32 r) {
+        const bool on = look_over(r, door, 150.f, side) == r;
+        if (on) ig_press(OSK_BTN_CROSS, 3);
+        return on;
+    };
+    const auto open = [&] {
+        IG_CHECK(press(HOLE), "the keyhole is offered");
+        IG_CHECK(ig_until(900, [] { return ig_var(0x4E2B9, "puzzleSolved") == 1; }), "the claw turns");
+    };
+    OskAppPropAnim pa{};
+    for (u32 r : RING)
+        for (int t = (ig_var(r, "solveState") - ig_var(r, "initialState") + 3) % 3; t > 0; t--) {
+            IG_CHECK(press(r), "ring %08X is offered", r);
+            ig_until(300, [&] { return !osk_app_prop_anim(r, &pa); });
+            ig_idle(30);
+        }
+    const std::vector<u8> solved = ig_save();
+    open(), ig_idle(60);
+    const std::vector<u8> sinking = ig_save();
+    for (u32 r : RING) press(r); // its graph hears nothing after "Open"
+    ig_idle(1000), down("rings pressed while it sank");
+    const std::vector<u8> opened = ig_save();
+    load(sinking), down("saved while it sank");
+    load(opened), down("saved once open");
+    load(solved);
+    open(), ig_idle(1000), down("saved with the rings right");
+    for (u32 r : RING) { // 1.0 let them turn: they came back up for good
+        osk_world_prop_clear(r);
+        ig_idle(30);
+        IG_CHECK(press(r), "ring %08X stands in the way", r);
+        ig_idle(160);
+    }
+    const std::vector<u8> stuck = ig_save();
+    ig_walk_to({-100.f, -320.f, -256.f}, 50.f, 160);
+    IG_CHECK(ig_player().x > 128.f, "as a 1.0 save may have it, the rings hold the player");
+    load(stuck), down("a save of 1.0 whose rings came back up");
+}
 void ig_dungeon(const std::string &data) {
     if (!ig_boot(data, IG_TAMRIEL, {23260.f, -44476.f, -8.f}, 2.3f, 12.f)) { IG_CHECK(false, "the engine starts"); return; }
     if (const char *only = std::getenv("OSK_INGAME_ONLY")) // one part by itself, while working on it
-        if (!std::strcmp(only, "karthspire")) { karthspire(); ig_shutdown(); return; }
+        if (!std::strcmp(only, "claw")) { claw_door(); ig_shutdown(); return; }
+        else if (!std::strcmp(only, "karthspire")) { karthspire(); ig_shutdown(); return; }
     ig_read_boxes(true);
     ig_idle(60);
     puzzle();
@@ -447,5 +512,6 @@ void ig_dungeon(const std::string &data) {
     plate_and_chains();
     sanctum();
     ig_budget("temple");
+    claw_door();
     karthspire();
 }

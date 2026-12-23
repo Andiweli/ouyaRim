@@ -29,7 +29,7 @@ typedef struct OskPropHavokSeq {
     f32 deg0, deg;                             /* turned by deg0 + deg * turn(t); without a curve by deg0 */
     const OskPropHavokCurve *turn, *y, *z;     /* y, z: units along these axes of the model, on top */
     OskPropHavokEvent ev[4];
-    u8 loop;
+    u8 loop;                                   /* 1 = over and over; 2 = the last: the graph has no way on from it */
 } OskPropHavokSeq;
 typedef struct OskPropHavok {
     const char *word;                          /* in the path of the project, which is below a folder of that name */
@@ -72,13 +72,14 @@ static const OskPropHavokCurve kPhPush = {17, 0, {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 
     {"Trigger03", s, 240.f, 120.f, curve, NULL, NULL, {{sa, snd}, {at, "Turned03"}}, 0}, {"StartState01", 0.f, 0.f, 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0}, \
     {"StartState02", 0.f, 120.f, 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0}, {"StartState03", 0.f, 240.f, 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0}
 static const OskPropHavokSeq kPhPillarSeq[] = {PH_STEPS(1.f, &kPhEase, PH_S("OBJNordicPuzzlePillar"), -0.f, 0.f)};
-#define PH_DOWN(last, deg0) {"Open" last, 17.933f, deg0, 0.f, NULL, NULL, &kPhSink, {{0.f, NULL}}, 0}
+/* (a ring pressed while the door goes down has no way out of "Open": it would come back up and stand in the way) */
+#define PH_DOWN(last, deg0) {"Open" last, 17.933f, deg0, 0.f, NULL, NULL, &kPhSink, {{0.f, NULL}}, 2}
 static const OskPropHavokSeq kPhRingSeq[] = {PH_STEPS(4.f, &kPhRing, PH_S("DRSRuinsPuzzleRingTurn"), 3.f, .333f), PH_DOWN("", 0.f),
     PH_DOWN("@Trigger01", 120.f), PH_DOWN("@StartState02", 120.f), PH_DOWN("@Trigger02", 240.f), PH_DOWN("@StartState03", 240.f)};
 static const OskPropHavokSeq kPhKeySeq[] = {
     {"Trigger01", 4.5f, 0.f, 1.f, &kPhKey, NULL, NULL, {{.867f, PH_S("DRSRuinsPuzzleKeyTurn")}, {-0.f, "Return"}}, 0},
-    {"Open", 17.933f, 0.f, 0.f, NULL, NULL, &kPhSink, {{0.f, PH_S("DRSRuinsPuzzleOpenLPM")}, {12.f, "SoundStop.DRSRuinsPuzzleOpenLPM"}}, 0}};
-static const OskPropHavokSeq kPhBaseSeq[] = {{"Open", 17.933f, 0.f, 0.f, NULL, NULL, &kPhSink, {{16.933f, PH_S("OBJNordicPuzzlePillar")}}, 0}};
+    {"Open", 17.933f, 0.f, 0.f, NULL, NULL, &kPhSink, {{0.f, PH_S("DRSRuinsPuzzleOpenLPM")}, {12.f, "SoundStop.DRSRuinsPuzzleOpenLPM"}}, 2}};
+static const OskPropHavokSeq kPhBaseSeq[] = {{"Open", 17.933f, 0.f, 0.f, NULL, NULL, &kPhSink, {{16.933f, PH_S("OBJNordicPuzzlePillar")}}, 2}};
 static const OskPropHavokSeq kPhTurnDoorSeq[] = {
     {"RotateOpen", 2.f, 0.f, 180.f, &kPhLine, NULL, NULL, {{0.f, PH_S("DRSStoneRotatingDiscClose")}, {1.676f, PH_S("DRSStoneRotatingDiscOpen")}, {-0.f, "Done"}}, 0},
     {"RotateClosed", 2.f, 180.f, 180.f, &kPhLine, NULL, NULL, {{0.f, PH_S("DRSStoneRotatingDiscOpen")}, {1.678f, PH_S("DRSStoneRotatingDiscClose")}, {-0.f, "Done"}}, 0},
@@ -191,7 +192,7 @@ static inline const OskPropHavokSeq *osk_prop_havok_seq(const OskPropHavok *h, c
 }
 static inline int osk_prop_havok_loops(const OskPropHavok *h) { /* some of it goes on by itself */
     for (u32 i = 0; h && i < h->count; i++)
-        if (h->seq[i].loop) return 1;
+        if (h->seq[i].loop == 1) return 1;
     return 0;
 }
 /* Through the points with no swing past one that is an end (monotone cubic). */
@@ -254,7 +255,7 @@ static inline u32 osk_prop_havok_build(const char *project, int passable, void *
     for (u32 i = 0; i < h->count; i++) {
         const OskPropHavokSeq *s = &h->seq[i];
         const u32 nk = osk_prop_havok_keys(s), nl = (u32)strlen(s->name) + 1u;
-        sq[i].name = names, sq[i].duration = s->seconds, sq[i].flags = s->loop ? OSK_PROP_SEQ_LOOP : 0;
+        sq[i].name = names, sq[i].duration = s->seconds, sq[i].flags = s->loop == 1 ? OSK_PROP_SEQ_LOOP : s->loop ? OSK_PROP_SEQ_LAST : 0;
         sq[i].track_count = 1, sq[i].track_first = i, sq[i].text_first = texts;
         memcpy(nm + names, s->name, nl), names += nl;
         tr[i].key_first = keys, tr[i].key_count = nk, tr[i].flags = passable ? OSK_PROP_TRACK_PASSABLE : 0;

@@ -53,7 +53,7 @@ typedef struct OskPropAnimHeader {
     u32 names_size, names_offset;
 } OskPropAnimHeader; /* 52 B */
 
-enum { OSK_PROP_SEQ_LOOP = 1u << 0 };
+enum { OSK_PROP_SEQ_LOOP = 1u << 0, OSK_PROP_SEQ_LAST = 1u << 1 /* its graph hears nothing more after this one */ };
 typedef struct OskPropSeq {
     u32 name;       /* offset in names[] */
     f32 duration;   /* seconds */

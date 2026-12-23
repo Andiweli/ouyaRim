@@ -308,6 +308,7 @@ int osk_world_prop_play(u32 ref_id, const char *anim, const char *wait_event, f3
     Prop *p = prop_get(ref_id);
     const OskCellRef *r = p ? prop_ref(p) : NULL;
     if (!r) return OSK_PROP_PLAY_NONE;
+    if (p->seq && p->seq->flags & OSK_PROP_SEQ_LAST) return OSK_PROP_PLAY_NONE;
     if (p->playing && p->looping && name_same(anim, "stop") && !osk_prop_anim_find(p->clip, anim)) { /* what turns on stands where it has got to */
         p->playing = p->looping = 0;
         p->dur = p->t > 1e-3f ? p->t : 1e-3f;
