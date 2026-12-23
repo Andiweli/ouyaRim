@@ -5458,7 +5458,7 @@ static void cb_find_foe(u32 i) {
         const int hates = osk_quest_actors_hostile(qs, c->ref_id, CB.caps[i].id, t->ref_id, CB.caps[j].id);
         if (!hates) { /* a wolf, a bear: whoever comes too near */
             const f32 r = osk_quest_actors_near(qs, c->ref_id, CB.caps[i].id, t->ref_id, CB.caps[j].id);
-            if (d2 > r * r) continue;
+            if (!(r > 0.f) || d2 > r * r) continue; /* (0: never, not even two on one spot) */
         }
         if (!app_notices(c, t->ref_id)) continue;
         best = d2, foe = t->ref_id, hunts = !hates;
