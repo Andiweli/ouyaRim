@@ -11,7 +11,7 @@
 
 #define OSK_EMIT_MAX 12u        /* shaders with particles at once */
 #define OSK_EMIT_PARTICLES 512u /* of all of them together */
-#define OSK_EMIT_FILL 260000.f  /* estimated pixels a frame; over it they are drawn smaller */
+#define OSK_EMIT_FILL 700000.f  /* estimated pixels a frame; over it the biggest are drawn fewer and denser */
 
 /* A point on the body and which way is out of it (unit length), at random. 0 = it is not there: nothing is born. */
 typedef int (*OskEmitPointFn)(u32 ref, u32 *rng, f32 pos[3], f32 out[3]);
@@ -29,6 +29,7 @@ u32 osk_body_emit_frame(f32 dt, const OskFrameView *v, OskDrawList *out); /* ret
 void osk_body_emit_idle(void); /* with osk_particles_idle */
 
 /* ---- the rules by themselves ---- */
+f32 osk_emit_share(const f32 *want, u32 n, f32 all); /* the most any of them may have so that all together have no more than `all` */
 typedef struct OskEmitPart {
     f32 from[3], out[3];
     f32 age, pace;        /* seconds; how much faster than the shader says it lives */

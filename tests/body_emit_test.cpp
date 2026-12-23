@@ -140,7 +140,35 @@ static void as_many_as_it_says() {
     osk_body_emit_shutdown();
 }
 
+static void the_big_ones_share_what_is_left() {
+    const f32 few[3] = {100.f, 50.f, 20.f}, many[4] = {5000.f, 100.f, 900.f, 0.f};
+    CHECK(osk_emit_share(few, 3, 200.f) == 100.f); /* all there is */
+    const f32 s = osk_emit_share(many, 4, 1000.f);
+    CHECK(s > 449.f && s < 451.f); /* the small one has its 100 */
+}
+/* A shader played and stopped in the same moment (a dragon's fire) still gives off all it has: rise, stay, way out. */
+static void a_stopped_one_runs_its_time() {
+    OskRecEfsh e;
+    std::memset(&e, 0, sizeof e);
+    e.texture_key[OSK_EFSH_TEX_PARTICLE] = 1;
+    e.d.birth_ramp_up = 0.5f, e.d.birth_full = 4.f, e.d.birth_ramp_down = 0.5f, e.d.birth_full_count = 200.f, e.d.lifetime = 1.25f;
+    osk_body_emit_reset();
+    osk_body_emit_set_point_fn([](u32, u32 *, f32 p[3], f32 o[3]) { p[0] = p[1] = p[2] = 0.f, o[0] = o[1] = 0.f, o[2] = 1.f; return 1; });
+    const u32 id = osk_body_emit_start(0x99, &e, 0.f);
+    CHECK(id != 0);
+    osk_body_emit_stop(id);
+    OskFrameView v;
+    OskDrawList l;
+    std::memset(&v, 0, sizeof v), std::memset(&l, 0, sizeof l);
+    for (int i = 0; i < 120; i++) osk_body_emit_frame(1.f / 60.f, &v, &l);
+    CHECK(osk_body_emit_live() > 100);
+    for (int i = 0; i < 300; i++) osk_body_emit_frame(1.f / 60.f, &v, &l);
+    CHECK(osk_body_emit_live() == 0);
+}
+
 int main() {
+    the_big_ones_share_what_is_left();
+    a_stopped_one_runs_its_time();
     one_particle();
     frames_of_the_grid();
     as_many_as_it_says();

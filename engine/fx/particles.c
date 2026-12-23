@@ -54,7 +54,7 @@ typedef struct Cand {
 } Cand;
 #define FX_CELL 0xFFFFFFFEu /* Cand.cell_id of gameplay effects */
 
-enum { TRAIL = 32, TRAIL_PARTS = 32, TRAIL_SLOTS = 4, FORCES = 6 };
+enum { TRAIL = 32, TRAIL_PARTS = 64, TRAIL_SLOTS = 4, FORCES = 6 };
 
 typedef struct Force { /* an OskPsysForce in the world */
     f32 c[3], a[3];
