@@ -464,6 +464,7 @@ struct OskQuestSys {
     struct { u32 ref, base, parent; f32 left; } xact[OSK_Q_XACT]; /* T-QUEST7: activations on their way to children */
     u32 nxact;
     struct { u32 caster, ref; } summons[OSK_Q_SUMMONS]; /* T-QUEST6: conjured actors (osk_quest_actor_cast) */
+    struct { u32 ref, base; } conjured[OSK_Q_SUMMONS]; /* those the game itself conjured, while they are there (osk_quest_conjured) */
     u32 summon_rr;
     struct { u32 ref; f32 hp; u8 stage, self; } breaks[OSK_Q_BREAK]; /* T-QUEST8: objects that break (DEST): row in the stage list */
     f32 hit_damage;          /* what the next hit on an object takes from it (osk_quest_hit_damage); 0 = nobody said */

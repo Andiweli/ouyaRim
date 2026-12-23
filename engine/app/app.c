@@ -3556,6 +3556,7 @@ int osk_app_player_summon(u32 i, u32 *spell, f32 *left) {
     return 0;
 }
 static void summon_free(AppSummon *m) {
+    osk_quest_conjured(osk_quest_app_sys(), m->ref, 0);
     looks_forget(m->ref);
     osk_actors_set_presence(m->ref, 1.f, 0.f);
     osk_actors_set_glow(m->ref, NULL);
@@ -3660,7 +3661,7 @@ static void summon_conjure(const OskMagicSpecialEvent *e) {
     f32 gz = m->pos[2];
     if (!DR.interior && q3_ground(NULL, m->pos[0], m->pos[1], m->pos[2] + 32.f, m->world, 0, &gz)) m->pos[2] = gz;
     m->heading = ohead;
-    if (qs) osk_quest_set_commander(qs, ref, owner);
+    if (qs) osk_quest_set_commander(qs, ref, owner), osk_quest_conjured(qs, ref, m->npc);
     osk_actors_set_presence(ref, 0.f, 0.f); /* it takes shape */
     osk_actors_set_presence(ref, 1.f, SUMMON_FADE_IN_S);
     osk_actors_add_dynamic(ref, m->npc);

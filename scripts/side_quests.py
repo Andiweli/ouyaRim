@@ -88,6 +88,7 @@ SETUP.update({q: ";player.additem 2996f 4" for q in "CR01 CR02 CR04 CR05 CR06 CR
 
 
 # what a wizard brings: Magicka for an atronach, the skill a challenger or a student has heard of
+SETUP["college"] = ";player.setav Magicka 300"
 SETUP.update({"WICastMagic02": ";player.setav Magicka 600", "WIChangeLocation03": ";player.advskill Alteration 60000",
               "WIChangeLocation04": ";player.advskill Restoration 60000;player.setav Magicka 600;player.addspell 211f0"})
 

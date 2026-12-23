@@ -496,6 +496,7 @@ u32 osk_q_ref_base(const OskQuestSys *qs, u32 form) {
     if (r && r->base) return r->base;
     const OskRecRefLoc *l = osk_q_refl(qs, form);
     if (l) return l->base;
+    for (u32 i = 0; i < OSK_Q_SUMMONS && form; i++) if (qs->conjured[i].ref == form) return qs->conjured[i].base;
     /* T-QUEST: package / trigger refs that are not script-relevant (quest_ai.osk 'AREF' / 'TRIG') */
     const OskRecAiRef *a = qs->t.aref ? (const OskRecAiRef *)osk_rec_find(qs->t.aref, form) : NULL;
     if (a) return a->base;

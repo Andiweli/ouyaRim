@@ -1830,6 +1830,14 @@ static void test_mq101_triggers_and_scenes() {
         place_ref(REF_HADVAR, in, 0x3C, 0);
         step(25);
         CHECK(inside(TRIG_KW, REF_HADVAR));
+        // what somebody conjured walks into one like anyone, and leaves it when it is gone (Faralda's test: an atronach)
+        const u32 conj = 0xFF800001u;
+        osk_quest_conjured(qs, conj, NPC_HADVAR);
+        place_ref(conj, in, 0x3C, 0);
+        step(25);
+        CHECK(inside(TRIG_KW, conj) && inside(TRIG_ALL, conj));
+        osk_quest_conjured(qs, conj, 0);
+        CHECK(!inside(TRIG_KW, conj) && !inside(TRIG_ALL, conj));
     }
 
     // Subtest B: Escort waiting when player is behind vs running when player is PAST goal in Keep courtyard!

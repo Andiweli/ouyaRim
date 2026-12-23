@@ -3980,7 +3980,10 @@ static void triggers_update(OskQuestSys *qs, f32 dt) {
     for (u32 k = 0; k < n; k++) {
         u32 s = qs->trig_rr;
         qs->trig_rr = (s + 1) % slots;
-        if (s == 0) continue;
+        if (s == 0) {
+            for (u32 i = 0; i < OSK_Q_SUMMONS; i++) if (qs->conjured[i].ref) trig_check_ref(qs, qs->conjured[i].ref, NULL);
+            continue;
+        }
         AiActor *a = &qs->ai[s - 1];
         if (!a->ref || a->ref == OSK_PLAYER_REF) continue;
         trig_check_ref(qs, a->ref, a);
@@ -6776,6 +6779,23 @@ static int faction_ally_player(OskQuestSys *qs, u32 f) {
 /* Commanded actors: what somebody conjured, raised or took command of fights on that one's side. Its own record says
  * nothing about it (EncSummonFamiliar is a wolf that goes for whoever comes near), so who is whose enemy is asked of the
  * one it obeys. */
+void osk_quest_conjured(OskQuestSys *qs, u32 ref, u32 base) {
+    if (!qs || !ref) return;
+    u32 at = OSK_Q_SUMMONS;
+    for (u32 i = 0; i < OSK_Q_SUMMONS; i++) {
+        if (qs->conjured[i].ref == ref) { at = i; break; }
+        if (at == OSK_Q_SUMMONS && !qs->conjured[i].ref) at = i;
+    }
+    if (at == OSK_Q_SUMMONS) return;
+    qs->conjured[at].ref = base ? ref : 0;
+    qs->conjured[at].base = base;
+    for (u32 i = 0; !base && i < qs->ntrig_in;) /* it leaves what it stood in */
+        if (qs->trig_in[i].ref == ref) {
+            const u32 t = qs->trig_in[i].trig;
+            qs->trig_in[i] = qs->trig_in[--qs->ntrig_in];
+            trig_event(qs, t, ref, qs->n_ontriggerleave);
+        } else i++;
+}
 void osk_quest_set_commander(OskQuestSys *qs, u32 actor, u32 commander) {
     if (!qs || !actor || actor == OSK_PLAYER_REF) return;
     for (u32 i = 0; !commander && i < OSK_Q_SUMMONS; i++) /* (command over somebody's summon ends: its conjurer's again) */

@@ -1272,6 +1272,9 @@ int osk_quest_actors_hostile(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b
  * answers so (SetPlayerTeammate followers count to the player's side too, until a script sets them on the player). Saved
  * with the quests. osk_quest_release_commanded: everybody `commander` commands goes free; returns how many. */
 void osk_quest_set_commander(OskQuestSys *qs, u32 actor, u32 commander);
+/* Somebody's spell conjured `ref`, a `base` (0: it is gone). Its place comes from the game (hooks.actor_pos); trigger volumes
+ * see it come and go like anyone (Faralda's test, MG01 21: an atronach before the gate). */
+void osk_quest_conjured(OskQuestSys *qs, u32 ref, u32 base);
 u32 osk_quest_commander(const OskQuestSys *qs, u32 actor);
 int osk_quest_is_teammate(const OskQuestSys *qs, u32 actor); /* SetPlayerTeammate */
 u32 osk_quest_release_commanded(OskQuestSys *qs, u32 commander);
