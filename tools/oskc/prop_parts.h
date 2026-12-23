@@ -27,6 +27,11 @@ struct PropNodePart { std::string node; u32 mesh[2]; f32 sphere[4]; std::string 
 bool prop_nodes(const std::string &path, const std::string &model, const std::vector<u8> &nd, const PropModel &m, bool container,
                 const oskv::Variant *swaps, osk::PakWriter &w, std::vector<PropNodePart> &out, std::string &report);
 
+// A model whose own clips bend a skin (the roots of the Eldergleam curl up when Nettlebane cuts them): the whole of it as it
+// stands at a few moments of them, one after the other, and what one bumps into on its own way (a node that carries nothing but
+// that: "ColHelper"). OSPA as prop_parts, with the names of the clips.
+bool prop_bends(const std::string &path, const std::string &model, const std::vector<u8> &nd, osk::PakWriter &w, PropParts &out);
+
 // The clips in which the model's light changes (shader values, what is shown): such parts for each, with `clip` its name and the
 // material animation of that clip. `moving`: the nodes that have a part of their own (prop_nodes). `beside`: the clips the graph
 // runs along with each, `placed`: those it stands in (both prop_graph.h). A clip that shows or hides a shape has parts too.

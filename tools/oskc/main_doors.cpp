@@ -815,7 +815,9 @@ int main(int argc, char **argv) {
             if (pp == parts.end()) {
                 pp = parts.emplace(model, std::make_pair(OskRecList{0, 0}, 0)).first;
                 oska::PropParts o;
-                if (oska::prop_parts(bsa, model, it->second.behavior, w, o)) {
+                std::vector<u8> nd;
+                if (oska::prop_parts(bsa, model, it->second.behavior, w, o) ||
+                    (o.report.empty() && r.type == tag("ACTI") && !it->second.clips.empty() && bsa.extract(model, nd, &err) && oska::prop_bends(model, model, nd, w, o))) {
                     pp->second.first = OskRecList{(u32)havok.lists.size(), (u32)(o.ospa.size() / 4)};
                     for (size_t i = 0; i < o.ospa.size(); i += 4) havok.lists.push_back(rd32(&o.ospa[i]));
                 }

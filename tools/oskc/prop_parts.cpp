@@ -38,6 +38,8 @@ const Word kWords[] = {
     {"civilwar/catapult/", "Fire", "fire01", FORTH}, {"civilwar/catapult/", "Reload", "reload", FORTH}, {"civilwar/catapult/", "StartFired", "fire01", LAST},
 };
 
+const int kPoses = 9; // of a clip that bends a skin
+
 std::string base_name(const std::string &p) { return p.substr(p.rfind('/') + 1); }
 
 // The clip of that name ("norlever01_pulldown" too) and what each bone does in it.
@@ -97,6 +99,26 @@ void thin(const std::vector<OskPropKey> &k, size_t a, size_t b, std::vector<bool
     if (!at) return;
     keep[at] = true;
     thin(k, a, at, keep), thin(k, at, b, keep);
+}
+
+std::vector<u8> ospa_of(const std::vector<OskPropSeq> &seqs, const std::vector<OskPropTrack> &tracks, const std::vector<OskPropKey> &keys, std::string pool) {
+    std::vector<u8> o;
+    while (pool.size() % 4) pool += '\0';
+    OskPropAnimHeader h{};
+    h.magic = OSK_PROP_ANIM_MAGIC, h.version = OSK_PROP_ANIM_VERSION;
+    h.seq_count = (u32)seqs.size(), h.track_count = (u32)tracks.size(), h.key_count = (u32)keys.size(), h.names_size = (u32)pool.size();
+    h.seq_offset = (u32)sizeof h;
+    h.track_offset = h.seq_offset + h.seq_count * (u32)sizeof(OskPropSeq);
+    h.key_offset = h.track_offset + h.track_count * (u32)sizeof(OskPropTrack);
+    h.text_offset = h.names_offset = h.key_offset + h.key_count * (u32)sizeof(OskPropKey);
+    h.total_size = h.names_offset + h.names_size;
+    o.resize(h.total_size);
+    std::memcpy(o.data(), &h, sizeof h);
+    std::memcpy(o.data() + h.seq_offset, seqs.data(), seqs.size() * sizeof(OskPropSeq));
+    std::memcpy(o.data() + h.track_offset, tracks.data(), tracks.size() * sizeof(OskPropTrack));
+    std::memcpy(o.data() + h.key_offset, keys.data(), keys.size() * sizeof(OskPropKey));
+    std::memcpy(o.data() + h.names_offset, pool.data(), pool.size());
+    return o;
 }
 
 // The mesh and the collision of what hangs on `n` ("" = on nothing that moves). 1 = there is something, 0 = nothing, -1 = failed.
@@ -430,22 +452,155 @@ bool prop_parts(const BsaSet &bsa, const std::string &model, const std::string &
         }
         seqs.push_back(s);
     }
-    while (pool.size() % 4) pool += '\0';
-    OskPropAnimHeader h{};
-    h.magic = OSK_PROP_ANIM_MAGIC, h.version = OSK_PROP_ANIM_VERSION;
-    h.seq_count = (u32)seqs.size(), h.track_count = (u32)tracks.size(), h.key_count = (u32)keys.size(), h.names_size = (u32)pool.size();
-    h.seq_offset = (u32)sizeof h;
-    h.track_offset = h.seq_offset + h.seq_count * (u32)sizeof(OskPropSeq);
-    h.key_offset = h.track_offset + h.track_count * (u32)sizeof(OskPropTrack);
-    h.text_offset = h.names_offset = h.key_offset + h.key_count * (u32)sizeof(OskPropKey);
-    h.total_size = h.names_offset + h.names_size;
-    out.ospa.resize(h.total_size);
-    std::memcpy(out.ospa.data(), &h, sizeof h);
-    std::memcpy(out.ospa.data() + h.seq_offset, seqs.data(), seqs.size() * sizeof(OskPropSeq));
-    std::memcpy(out.ospa.data() + h.track_offset, tracks.data(), tracks.size() * sizeof(OskPropTrack));
-    std::memcpy(out.ospa.data() + h.key_offset, keys.data(), keys.size() * sizeof(OskPropKey));
-    std::memcpy(out.ospa.data() + h.names_offset, pool.data(), pool.size());
+    out.ospa = ospa_of(seqs, tracks, keys, pool);
     out.report = std::to_string(track.size() - 1) + " parts, " + std::to_string(seqs.size()) + " sequences, " + std::to_string(keys.size()) + " keys";
+    return true;
+}
+
+bool prop_bends(const std::string &path, const std::string &model, const std::vector<u8> &nd, PakWriter &w, PropParts &out) {
+    out = PropParts();
+    for (const char *x : {"/effects/", "/critters/", "/magic/"}) if (model.find(x) != std::string::npos) return false;
+    std::string err;
+    NifFile nif;
+    NifParseOptions po;
+    po.skinned = po.collision = po.node_worlds = true;
+    if (!nif_parse(nd.data(), nd.size(), po, nif, err)) return false;
+    std::set<std::string> bones;
+    std::string holds; // the node the skin is on
+    for (const NifGeom &g : nif.geoms)
+        if (g.skinned && classify_shape(g) == ShapeClass::Render) bones.insert(g.skin.bone_names.begin(), g.skin.bone_names.end()), holds = g.parent_name;
+    if (bones.size() < 2) return false;
+    const File f{nd, nif};
+    struct Clip { std::string name; Sequence q; bool bends = false; };
+    std::vector<Clip> clips;
+    bool any = false;
+    for (size_t b = 0; b < nif.blocks.type_of.size(); b++) {
+        if (!f.is_sequence(b)) continue;
+        Clip c;
+        std::string unread;
+        f.read_sequence(b, c.q, unread);
+        c.name = f.sequence_name(b);
+        const auto a = pose_at(c.q, c.q.start, nif.node_local), z = pose_at(c.q, c.q.stop, nif.node_local);
+        for (const auto &n : a)
+            if (bones.count(n.first)) for (size_t i = 0; i < 12; i++) c.bends |= std::fabs(z.at(n.first)[i] - n.second[i]) > (i % 4 == 3 ? 1.f : .05f);
+        any |= c.bends;
+        clips.push_back(std::move(c));
+    }
+    if (!any) return false;
+    // what one bumps into: a body on a node no shape hangs on goes that node's way; that of the skin's node is the skin at rest
+    std::string helper;
+    for (const NifCollisionRef &c : nif.collisions)
+        for (const Clip &k : clips)
+            if (c.owner_name != holds && !bones.count(c.owner_name) && k.q.nodes.count(c.owner_name) && helper.empty()) helper = c.owner_name;
+    if (helper.empty()) return false; // (nothing says when one may pass: as it was)
+    std::vector<OskPropTrack> track; // the poses, then the body
+    std::vector<std::map<std::string, std::array<f32, 12>>> pose;
+    auto pose_of = [&](const Sequence &q, f32 when, int *is) {
+        const auto p = pose_at(q, when, nif.node_local);
+        for (*is = 0; (size_t)*is < pose.size(); ++*is) {
+            f32 most = 0;
+            for (const auto &n : p) if (bones.count(n.first)) for (size_t i = 0; i < 12; i++) most = std::max(most, std::fabs(pose[(size_t)*is].at(n.first)[i] - n.second[i]) * (i % 4 == 3 ? 1.f : 20.f));
+            if (most < 1.f) return true;
+        }
+        if (pose.size() + 2 > OSK_PROP_TRACKS) { err = "too many poses"; return false; }
+        MeshOptions so;
+        MeshResult res;
+        so.pose = p, so.skinned_node_pose = true;
+        const std::string name = path + "#b" + std::to_string(pose.size());
+        if (!convert_nif(nd.data(), nd.size(), model, so, res, err)) return false;
+        if (err = validate_oskm(res.payload.data(), res.payload.size()); !err.empty()) return false;
+        const u64 k = osk_path_key(name.c_str());
+        w.add(k, OSK_ASSET_MESH, res.payload.data(), res.payload.size(), name);
+        OskPropTrack t{};
+        t.mesh[0] = (u32)k, t.mesh[1] = (u32)(k >> 32);
+        std::memcpy(t.sphere, ((const OskMeshHeader *)(const void *)res.payload.data())->sphere, 16);
+        track.push_back(t), pose.push_back(p);
+        return true;
+    };
+    struct At { f32 from; int pose; };
+    std::vector<std::vector<At>> shown;
+    for (const Clip &c : clips) {
+        const f32 len = std::max(0.f, c.q.stop - c.q.start);
+        const int n = c.bends ? kPoses : 1;
+        std::vector<At> at;
+        for (int k = 0; k < n; k++) {
+            int is = 0;
+            const f32 u = n > 1 ? (f32)k / (f32)(n - 1) : 0.f;
+            if (!pose_of(c.q, c.q.start + len * u, &is)) { out.report = err; return false; }
+            if (at.empty() || at.back().pose != is) at.push_back({k ? std::max(0.f, u - .5f / (f32)(n - 1)) * len : 0.f, is});
+        }
+        shown.push_back(at);
+    }
+    const size_t poses = track.size();
+    {
+        NifFile part = nif;
+        part.collisions.erase(std::remove_if(part.collisions.begin(), part.collisions.end(), [&](const NifCollisionRef &c) { return c.owner_name != helper; }), part.collisions.end());
+        ColSoup soup;
+        ColStats st;
+        std::vector<u8> col;
+        const std::string name = path + "#bc";
+        const u64 k = osk_path_key(name.c_str());
+        if (!extract_collision(part, nd.data(), nd.size(), ColOptions(), soup, st, err) || !build_collision_payload(soup, col, st, err) || col.empty()) { out.report = "its body: " + err; return false; }
+        w.add(collision_key(k), OSK_ASSET_COLLISION, col.data(), col.size(), name);
+        OskPropTrack t{};
+        t.mesh[0] = (u32)k, t.mesh[1] = (u32)(k >> 32), t.sphere[3] = -1.f;
+        track.push_back(t);
+    }
+    std::vector<OskPropSeq> seqs;
+    std::vector<OskPropTrack> tracks;
+    std::vector<OskPropKey> keys;
+    std::string pool(1, '\0');
+    const f32 away = -100000.f; // where a pose waits that is not due
+    for (size_t c = 0; c < clips.size(); c++) {
+        const Sequence &q = clips[c].q;
+        OskPropSeq s{};
+        s.name = (u32)pool.size(), pool += clips[c].name, pool += '\0';
+        s.duration = std::max(0.f, q.stop - q.start);
+        s.track_first = (u32)tracks.size(), s.track_count = (u16)track.size();
+        for (size_t p = 0; p < track.size(); p++) {
+            OskPropTrack t = track[p];
+            t.key_first = (u32)keys.size();
+            auto key = [&](f32 at, const M &m) {
+                double r[4];
+                get_quat(m, r);
+                OskPropKey e{};
+                e.t = at, e.scale = 1.f;
+                for (int i = 0; i < 3; i++) e.pos[i] = (f32)m[(size_t)i * 4 + 3];
+                for (int i = 0; i < 4; i++) e.rot[i] = (f32)r[i];
+                keys.push_back(e);
+            };
+            if (p < poses) {
+                t.flags = OSK_PROP_TRACK_PASSABLE; // (a picture)
+                const M here{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0}, gone{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, away};
+                const std::vector<At> &at = shown[c];
+                int was = -1;
+                for (size_t k = 0; k < at.size(); k++) {
+                    const int is = at[k].pose == (int)p;
+                    if (is == was) continue;
+                    if (was >= 0) key(std::max(0.f, at[k].from - 1e-4f), was ? here : gone);
+                    key(at[k].from, is ? here : gone);
+                    was = is;
+                }
+            } else {
+                const M rest = wide(nif.node_world_by_name.at(helper));
+                for (int k = 0; k <= 8; k++) {
+                    const f32 u = (f32)k / 8.f;
+                    const auto at = pose_at(q, q.start + s.duration * u, nif.node_local);
+                    NifParseOptions no = po;
+                    NifFile n;
+                    no.node_local = &at;
+                    if (!nif_parse(nd.data(), nd.size(), no, n, err)) return false;
+                    key(s.duration * u, mul(wide(n.node_world_by_name.at(helper)), inverse(rest)));
+                    if (s.duration <= 0) break;
+                }
+            }
+            t.key_count = (u32)keys.size() - t.key_first;
+            tracks.push_back(t);
+        }
+        seqs.push_back(s);
+    }
+    out.ospa = ospa_of(seqs, tracks, keys, pool);
+    out.report = "bends: " + std::to_string(poses) + " poses, what stands in the way hangs on " + helper;
     return true;
 }
 

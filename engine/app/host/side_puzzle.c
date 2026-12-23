@@ -82,7 +82,7 @@ static const Step k_steps[] = {
     {"DA11", 50, 50, OSK_SIDE_KILL, AL(7), 0, 0}, {"DA11", 60, 60, OSK_SIDE_USE, AL(7), 1, 0}, {"DA11", 60, 60, OSK_SIDE_USE, AL(7), 0, 0},
     /* the Eldergleam: its roots give way to Nettlebane, from the bottom up to the tree */
 #define ROOT(ref) {"T03", 40, 40, OSK_SIDE_WEAR, 0, 0x1C492u, 0}, {"T03", 40, 40, OSK_SIDE_BREAK, ref, 0, 0}
-    ROOT(0x15CB3u), ROOT(0x5B611u), ROOT(0x15CB2u), ROOT(0x7873Eu), ROOT(0x41511u), ROOT(0x15CBBu), ROOT(0x15CB7u), {"T03", 40, 40, OSK_SIDE_USE, 0x79AF9u, 0, 0},
+    ROOT(0x15CB3u), ROOT(0x41511u), {"T03", 40, 40, OSK_SIDE_USE, 0x79AF9u, 0, 0}, ROOT(0x5B611u), ROOT(0x15CB2u), ROOT(0x7873Eu), ROOT(0x15CBBu), ROOT(0x15CB7u), {"T03", 40, 40, OSK_SIDE_USE, 0x79AF9u, 0, 0},
     /* Kematu at the stables instead of Saadia */
     {"MS08", 175, 175, OSK_SIDE_KILL, AL(6), 0, 0}, {"MS08", 199, 199, OSK_SIDE_TALK, AL(0), 0, 0},
 };

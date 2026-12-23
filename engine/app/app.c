@@ -15221,7 +15221,7 @@ static void bot_frame(f32 dt) {
             return;
         }
         const int seen = osk_actors_get_loaded(BOT.t.alias_ref, &as) && !as.dead && !as.combat;
-        if (side_on() && BOT.t.alias_ref && !osk_quest_ref_is_actor(qs, BOT.t.alias_ref) && dx * dx + dy * dy < 200.f * 200.f) { /* a thing on the wall he
+        if (side_on() && BOT.t.alias_ref && !osk_quest_ref_is_actor(qs, BOT.t.alias_ref) && dx * dx + dy * dy < 280.f * 280.f) { /* a thing on the wall he
                                                                                     * can reach from here (the Black Door): the crosshair on it */
             A.camera.yaw = atan2f(dx, dy);
             A.camera.pitch = atan2f(BOT.t.pos[2] - A.player.pos[2] - osk_player_eye_height(&A.player) + 40.f * (f32)((s32)(BOT.stuck_t) % 3), hypotf(dx, dy) + 1.f);
