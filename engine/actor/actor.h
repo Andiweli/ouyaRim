@@ -851,7 +851,8 @@ typedef struct OskActorDirective {
                              * `heading` every frame, idle pose, no walking / ground snap (vehicle seat),
                              * 3 tethered cart horse: pinned to exact logical XY + heading with ground-snapped Z,
                              * walk/trot blended from displacement, anchor/anchor_rot = cart world transform for harness,
-                             * 4 the horse under the player: at goal / heading as they are, playing `ride`; still: off the ground, or swimming */
+                             * 4 the horse under the player: at goal / heading as they are, playing `ride`; still: off the ground, or swimming,
+                             * 5 the werewolf the player is: the same, playing `beast` */
     f32 goal[3];            /* current location (exterior world or interior cell the actors run in) */
     f32 radius;
     f32 heading;            /* kind 2; kind 1 with `faces`: which way he turns once there */
@@ -875,7 +876,13 @@ typedef struct OskActorDirective {
     u8 act_aim; /* issue #4: the shout is aimed at `act_at` (its package's ShoutTarget); 0 = straight ahead */
     f32 act_at[3];
     const struct OskRidePose *ride; /* kind 4 (game/ride.h); copied */
+    const struct OskBeastPose *beast; /* kind 5 (game/beast.h); copied */
 } OskActorDirective;
+/* Actor `ref` is the player's own body as a werewolf (0: nobody is any more, its clips go): posed by directive kind 5, and not
+ * among those osk_actors_list and osk_actors_pick find. */
+void osk_actors_beast(u32 ref);
+/* Reads its skeleton and clips; call it until it returns 1: every clip there is is there. */
+int osk_actors_beast_load(void);
 /* Somebody is about to get on horse `ref`: reads the clips it needs, 1 once they are there. */
 int osk_actors_ride_load(u32 ref);
 /* Its saddle as drawn this frame: a 3x4 matrix in the horse's own space (x right, y ahead, z up, from where it stands and the way

@@ -62,8 +62,13 @@
 /* T-QUEST7: Fire Breath (MQ204: Paarthurnax asks for it) and Call Dragon (MQ301: Odahviing) */
 #define SHO_FIRE_BREATH 0x0003F9EAu
 #define SHO_CALL_DRAGON 0x00046B8Cu
-static const u32 kShouts[] = {SHO_UNRELENTING_FORCE, SHO_WHIRLWIND_SPRINT, SHO_DRAGONREND, SHO_CLEAR_SKIES, SHO_FIRE_BREATH, SHO_CALL_DRAGON};
-#define MAX_SHOUTS 32
+/* the werewolf's (HowlWerewolfFear, HowlWerewolfSummonWolves, HowlWerewolfDetectLife) */
+#define SHO_HOWL_FEAR 0x000CF790u
+#define SHO_HOWL_WOLVES 0x000CF79Bu
+#define SHO_HOWL_SCENT 0x000CE218u
+static const u32 kShouts[] = {SHO_UNRELENTING_FORCE, SHO_WHIRLWIND_SPRINT, SHO_DRAGONREND, SHO_CLEAR_SKIES, SHO_FIRE_BREATH, SHO_CALL_DRAGON,
+                              SHO_HOWL_FEAR, SHO_HOWL_WOLVES, SHO_HOWL_SCENT};
+#define MAX_SHOUTS 35
 static const u32 kPlayerFallback[] = {SPL_FLAMES, SPL_HEALING};
 #define MAX_SPELLS 128
 #define MAX_POWERS 16
@@ -158,6 +163,7 @@ static struct {
     const OskCollisionWorld *col;
     /* input */
     u8 held[OSK_MAGIC_HANDS], shout_held, sq_down;
+    u8 howls, howl_held, howl_asked, howl_go; /* app_magic_howls */
     u8 shout_long_said;      /* issue #4: the held shout's "Fus..." was said */
     f32 sq_t;
     /* T-HUD2 HUD events, latched until app_magic_hud_state() reads them */
@@ -769,7 +775,8 @@ static u32 shout_words_of(int i) {
 /* T-QUEST6: a shout is in the menu once the player has a word of it. One whose words are all still locked is listed too
  * (0 words: greyed out), it is where a dragon soul is spent on the first. */
 static int shout_listed(int i) {
-    if (!M.shout_ok[i]) return 0;
+    const u32 f = M.shouts[i].form_id;
+    if (!M.shout_ok[i] || (!M.howls && (f == SHO_HOWL_FEAR || f == SHO_HOWL_WOLVES || f == SHO_HOWL_SCENT))) return 0;
     return shout_words_of(i) > 0 || (M.shout_learned && M.shout_learned(M.shout_woops[i]));
 }
 static int shout_menu_index(u32 k) { /* k-th listed shout -> index, -1 none */
@@ -1399,7 +1406,7 @@ void app_magic_init(const AppMagicInit *in) {
             M.shout_n++;
         }
     }
-    /* Load additional Skyrim shouts dynamically beyond the 6 MQ shouts (up to MAX_SHOUTS = 32). */
+    /* Load additional Skyrim shouts dynamically beyond the 6 MQ shouts (up to MAX_SHOUTS). */
     for (u32 k = 0; M.data.shou.ok && k < M.data.shou.hdr.count && M.shout_n < MAX_SHOUTS; k++) {
         const u32 fid = M.data.shou.keys[k];
         int dup = 0;
@@ -2047,9 +2054,22 @@ void app_magic_filter_input(OskInput *in, const OskGameSettings *s, f32 dt, int 
         M.sq_down = 0;
         M.sq_t = 0.f;
     }
+    if (M.howls) { /* the voice comes with the clip */
+        if (M.shout_held && !M.howl_held) M.howl_asked = 1;
+        M.howl_held = M.shout_held;
+        M.shout_held = 0;
+    }
     in->buttons &= ~mask;
     in->pressed &= ~mask;
 }
+void app_magic_howls(int on) { M.howls = on != 0, M.howl_held = M.howl_asked = M.howl_go = 0; }
+int app_magic_howl_asked(void) {
+    const int asked = M.howl_asked;
+    M.howl_asked = 0;
+    if (asked && (!M.m.shout || !M.m.words_known || M.m.shout_cooldown > 0.f || !osk_magic_shout_ok(&M.m))) { app_magic_howl(); return 0; } /* (that it cannot is told as for any shout) */
+    return asked;
+}
+void app_magic_howl(void) { M.howl_go = 2; }
 
 /* ------------------------------------------------------------------ frame */
 static void merge_lights(OskFrameView *v, f32 fade) {
@@ -2971,7 +2991,8 @@ void app_magic_pre_body(const AppMagicFrame *f) {
     int ctl = f->controllable && !f->dead && !f->swimming;
     in.held[0] = (u8)(ctl && M.held[0]);
     in.held[1] = (u8)(ctl && M.held[1]);
-    in.shout_held = (u8)(ctl && M.shout_held);
+    in.shout_held = (u8)(ctl && (M.shout_held || M.howl_go == 2)); /* (one frame of it: the first word) */
+    if (M.howl_go && in.dt > 0.f) M.howl_go--;
     in.ready = (u8)f->ready;
     for (int h = 0; h < OSK_MAGIC_HANDS; h++) {
         if (osk_body_hand_pos(h, in.hand[h])) continue;
@@ -3075,7 +3096,7 @@ void app_magic_post_body(const AppMagicFrame *f, OskFrameView *view, OskDrawList
     if (M.m.shouts != M.shouts_seen) { /* T-QUEST6: a shout left the voice slot: its own effect (sprint, rend, sky) */
         M.shouts_seen = M.m.shouts;
         u32 lv = M.m.shout_level_last, reached[16], nr = 0;
-        if (M.m.shout && lv >= 1 && lv <= 3) {
+        if (M.m.shout && lv >= 1 && lv <= 3 && !M.howls) {
             static const int kTopic[3] = {OSK_SHOUT_BEGIN, OSK_SHOUT_RELEASE, OSK_SHOUT_RELEASE_LONG};
             osk_dialogue_shout_say(0x14u /* the player */, M.m.shout->form_id, kTopic[lv - 1]);
         }

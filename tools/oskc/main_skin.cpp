@@ -1,9 +1,10 @@
 // osk-skin: skinned NIFs (characters, creatures, armour) -> actors.osk (OSKM, OSK_VF_SKINNED + skin extension,
 // docs/skin/skin_format.h) + report.
 //   osk-skin [--data DIR | --bsa a.bsa ...] [--list file]... [--prefix p]... [--default-set]
-//            [--out actors.osk] [--report PREFIX] [--palette N] [--threads N] [--no-optimize] [--lip] [--bows]
+//            [--out actors.osk] [--report PREFIX] [--palette N] [--threads N] [--no-optimize] [--lip] [--bows] [--matanim]
 // --lip (issue 4): FaceGen shapes get jaw bones from their head part's expression .tri (HDPT NAM0 1, read
 //       from Skyrim.esm / Update.esm in --data): the runtime opens it while the actor speaks (osk/skin.h).
+// --matanim: with the animation of their materials (without: at rest).
 // --bows: the meshes are bows, stored under osk_path_key ^ OSK_BOW_SKIN_KEY (osk/skin.h): the plain key is the rigid mesh.
 #include "plugin_list.h"
 #include "bsa.h"
@@ -115,10 +116,11 @@ int main(int argc, char **argv) {
         else if (a == "--no-subsurface") opt.subsurface = false;  // T-CHARS2: pre-v1.8 materials
         else if (a == "--lip") lip = true;
         else if (a == "--bows") bows = opt.matanim = true;
+        else if (a == "--matanim") opt.matanim = true;
         else if (a[0] != '-') paths.push_back(norm_mesh_path(a));
         else {
             std::fprintf(stderr, "usage: osk-skin [--outdir D] [--data D|--bsa B...] [--list F] [--variants F] [--prefix P] [--default-set] "
-                                 "[--out actors.osk] [--report PREFIX] [--palette N] [--threads N] [--anims anims.osk] [--lip] [--bows] "
+                                 "[--out actors.osk] [--report PREFIX] [--palette N] [--threads N] [--anims anims.osk] [--lip] [--bows] [--matanim] "
                                  "[mesh.nif ...]\n");
             return 2;
         }

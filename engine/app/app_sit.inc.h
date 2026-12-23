@@ -274,7 +274,8 @@ static void sit_done(void) {
 }
 /* A script has the player play an idle while he uses something: the block's and the ore's ask him to leave off that way. */
 static void qcb_player_idle(void *user, u32 idle) {
-    (void)user, (void)idle;
+    (void)user;
+    if (beast_idle(idle)) return;
     if (SU.state == SU_LOOP || SU.state == SU_ENTER) SU.leave = 1;
 }
 /* A save made in a chair: he sits in it once its cell is there. */

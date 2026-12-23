@@ -38,7 +38,7 @@ static void ridden_step(Actor *a, f32 dt) {
     AnimSet *S = &G.sets[a->set];
     if (a->furn_state) furn_cancel(a);
     if (a->nav_ticket) { osk_nav_cancel(a->nav_ticket); a->nav_ticket = 0; }
-    (void)ride_load(S);
+    (void)(a->q_dir == 5 ? beast_load(S) : ride_load(S));
     const f32 dx = a->q_goal[0] - a->pos[0], dy = a->q_goal[1] - a->pos[1], d = sqrtf(dx * dx + dy * dy);
     memcpy(a->pos, a->q_goal, sizeof a->pos);
     memcpy(a->target, a->pos, sizeof a->target);

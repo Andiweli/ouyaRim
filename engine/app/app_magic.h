@@ -220,6 +220,11 @@ enum { OSK_APP_HAND_LEFT = 0, OSK_APP_HAND_RIGHT = 1, OSK_APP_HAND_VOICE = 2 };
 /* Puts a spell, power or shout (learnt first when needed) into a hand or the voice slot, or takes it out: form 0 =
  * whatever is there. 1 when the slot is now as asked. */
 int app_magic_hold(u32 form, int slot, int on);
+/* A werewolf howls: the shout button only asks (app_magic_howl_asked, once), the first word leaves at app_magic_howl, and no
+ * human voice says it. */
+void app_magic_howls(int on);
+int app_magic_howl_asked(void);
+void app_magic_howl(void);
 /* Ends what `spell` (0 = every spell) does to the actor now; abilities stay. Returns how many effects. */
 u32 app_magic_dispel(u32 ref, u32 spell);
 /* A spell of a script reaches `target` at once (Spell.RemoteCast, DoCombatSpellApply). Nothing is told to the quests:

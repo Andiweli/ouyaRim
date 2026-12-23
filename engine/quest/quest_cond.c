@@ -279,9 +279,8 @@ static u32 pkg_ref(const OskQuestSys *qs, u32 actor, u32 index) {
     default: return in->a;
     }
 }
-static u32 race_of(OskQuestSys *qs, u32 ref);
 static int is_child(OskQuestSys *qs, u32 ref) { /* the race says so (DATA 0x4); without race records, the voice */
-    const OskRecRace *r = qs->t.race ? (const OskRecRace *)osk_rec_find(qs->t.race, race_of(qs, ref)) : NULL;
+    const OskRecRace *r = qs->t.race ? (const OskRecRace *)osk_rec_find(qs->t.race, osk_q_race_of(qs, ref)) : NULL;
     if (r) return (r->flags & 4u) != 0;
     switch (osk_quest_voice_type(qs, ref)) { case 0x13ae8u: case 0x13ae9u: return 1; default: return 0; } /* MaleChild, FemaleChild */
 }
@@ -370,7 +369,7 @@ static int is_actor(const OskQuestSys *qs, u32 ref) {
     return l ? (l->flags & OSK_REFL_ACTOR) != 0 : npc_of(qs, ref) != NULL;
 }
 /* Race and sex as scripts changed them. */
-static u32 race_of(OskQuestSys *qs, u32 ref) {
+u32 osk_q_race_of(OskQuestSys *qs, u32 ref) {
     const u32 *k = ref ? osk_q_kv(qs, KV_RACE, ref, 0, 0) : NULL;
     if (k && *k) return *k;
     if (ref == OSK_PLAYER_REF) return qs->cfg.player_race;
@@ -598,8 +597,8 @@ static int parity_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const Os
         RET(is_actor(qs, subj) && o && same_faction(qs, subj, o));
     }
     case CF_SAME_RACE: case CF_SAME_RACE_PC: {
-        const u32 o = func == CF_SAME_RACE ? RP(p1) : OSK_PLAYER_REF, r = is_actor(qs, subj) ? race_of(qs, subj) : 0;
-        RET(r && o && race_of(qs, o) == r);
+        const u32 o = func == CF_SAME_RACE ? RP(p1) : OSK_PLAYER_REF, r = is_actor(qs, subj) ? osk_q_race_of(qs, subj) : 0;
+        RET(r && o && osk_q_race_of(qs, o) == r);
     }
     case CF_SAME_SEX: case CF_SAME_SEX_PC: {
         const u32 o = func == CF_SAME_SEX ? RP(p1) : OSK_PLAYER_REF;
@@ -677,7 +676,7 @@ static int parity_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const Os
     }
     case CF_GET_IS_USED_ITEM_TYPE: case CF_GET_IS_OBJECT_TYPE: { const u32 t = base_type(qs, subj); RET(t && ck_form_type(t) == (int)p1); }
     case CF_GET_IS_PLAYABLE_RACE: {
-        const OskRecRace *r = qs->t.race && is_actor(qs, subj) ? (const OskRecRace *)osk_rec_find(qs->t.race, race_of(qs, subj)) : NULL;
+        const OskRecRace *r = qs->t.race && is_actor(qs, subj) ? (const OskRecRace *)osk_rec_find(qs->t.race, osk_q_race_of(qs, subj)) : NULL;
         RET(r && (r->flags & 1u));
     }
     case CF_HAS_ASSOCIATION: case CF_HAS_FAMILY_RELATIONSHIP: case CF_HAS_PARENT_RELATIONSHIP: {
@@ -1207,7 +1206,7 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         return 1;
     }
     case OSK_CF_GET_IS_RACE: {
-        const u32 race = race_of(qs, subj);
+        const u32 race = osk_q_race_of(qs, subj);
         *v = (f32)(race == p1);
         return 1;
     }
