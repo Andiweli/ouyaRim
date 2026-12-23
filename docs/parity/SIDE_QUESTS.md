@@ -2,9 +2,9 @@
 
 Written by `scripts/side_quests.py` (osk-sim, the whole game code on the computer). Nothing is ever started or forced for the player.
 *finished*: from its own start to its end. *finished, helped*: the same, but he could not do one thing himself (press a thing he never had
-under the crosshair, get through to somebody), so it was done for him; that is not counted as finished.
+under the crosshair, get through to somebody, find the way on foot), so it was done for him; that is not counted as finished.
 
-**39 of 385 finish by themselves**, 3 with a hand, 11 stop on the way, 8 do not begin, 324 not played yet.
+**39 of 385 finish by themselves**, 6 with a hand, 11 stop on the way, 5 do not begin, 324 not played yet.
 
 ## Companions: 7 of 25
 
@@ -41,9 +41,9 @@ under the crosshair, get through to somebody), so it was done for him; that is n
 | quest | state | stages | reason |
 |---|---|---|---|
 | MG01 | finished | 10 20 30 40 50 200 |  |
-| MG02 | stuck | 10 20 25 30 40 | stage 40, running: 2400 s without a new stage, at (-104 5116 -156) cell 00015220 world 0000003c; open: 35 |
-| MG03 | not begun |  |  |
-| MG04 | not begun |  |  |
+| MG02 | finished, helped | 10 20 25 30 40 50 60 70 200 | 000b7465 (base 000b7464, 96 away, -7 up) never under the crosshair |
+| MG03 | finished, helped | 20 30 55 60 200 | 0004d24c (base 0004d249, 95 away, 83 up) never under the crosshair |
+| MG04 | finished, helped | 10 15 20 30 40 45 50 200 | set down behind the door 334 units on: no way there on foot |
 | MG05 | not begun |  |  |
 | MG07 | not begun |  |  |
 | MG08 | not begun |  |  |
@@ -61,7 +61,7 @@ under the crosshair, get through to somebody), so it was done for him; that is n
 | MGRitual02 | not played | | |
 | MGRitual03 | not played | | |
 | MGRitual04 | not played | | |
-| mg06 | not begun |  |  |
+| mg06 | stuck | 10 20 30 | stage 30, running: 2400 s without a new stage, at (4644 14618 -381) cell 00054b70 world 0000003c; open: 20; 30 |
 | MG01Pointer | not played | | |
 | MGR01 | not played | | |
 | MGR02 | not played | | |

@@ -2,7 +2,11 @@
  * the scripts who has the line, which lever and which body move a quest on. Here it only says so; the app goes and does it. */
 #include "../../../bench/script/replay.c"
 
+#include "app/host/side_craft.h"
 #include "app/side_brain.h"
+#include "inventory/inventory.h"
+#include "ui/ui_data.h"
+#include "world/world.h"
 
 static struct {
     u32 line[32], nline; /* the quests asked for */
@@ -218,8 +222,62 @@ static u32 sp_kill(OskQuestSys *qs, u32 q) {
     }
     return 0;
 }
+/* The story manager starts the quest when the player has made something (the smiths' lessons): what, and the nearest bench
+ * for it. Potions: two things that go together are bought first (he trades nowhere). */
+static char g_sp_root[512];
+static int sp_craft_at(u32 furniture, u32 item) { return side_craft(g_sp_root, furniture, item); }
+static int sp_craft(OskQuestSys *qs, u32 q, OskSideGoal *g) {
+    const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.smnd;
+    const OskRecQcnd *qc = osk_q2_qcnd(qs, q);
+    const OskRecSmnd *s = NULL;
+    for (u32 i = 0; h && qc && i < h->count && !s; i++) { /* its node's event */
+        const OskRecSmnd *r = (const OskRecSmnd *)((const u8 *)h + h->rows_offset) + i;
+        const u32 *ql = r->type == OSK_SM_QUEST ? osk_rec_list(h, r->quests, 1) : NULL;
+        for (u32 k = 0; ql && k < r->quests.count; k++) if (ql[k] == q) s = r;
+    }
+    for (int d = 0; s && s->type != OSK_SM_EVENT && d < 17; d++) s = (const OskRecSmnd *)osk_rec_find(h, s->parent);
+    if (!s || s->type != OSK_SM_EVENT || s->event != OSK_FOURCC('C', 'R', 'F', 'T')) return 0;
+    u32 kw = 0, item = 0;
+    for (u32 c = 0; c < qc->event.count; c++) {
+        const OskRecCond *cd = osk_quest_cond_at(qs, qc->event.first + c);
+        if (!cd) continue;
+        if (cd->func == OSK_CF_HAS_KEYWORD && cd->run_on == OSK_COND_RUN_EVENT_DATA) kw = cd->param1;
+        if (cd->func == OSK_CF_GET_EVENT_DATA) item = cd->param2;
+    }
+    const OskWorldCell *cells[64];
+    const u32 nc = osk_world_ready_cells(cells, 64);
+    f32 best = 1e30f;
+    for (u32 c = 0; c < nc; c++)
+        for (u32 i = 0; i < cells[c]->ref_count; i++) {
+            const u32 ref = cells[c]->refs[i].form_id, base = cells[c]->refs[i].base_form_id;
+            OskRecFurn f;
+            const f32 *p = cells[c]->refs[i].pos;
+            if (!ui_row("UFRN", base, &f, sizeof f) || f.sleep || (kw && !osk_q_form_has_keyword(qs, base, kw)) || osk_quest_ref_disabled(qs, ref)) continue;
+            int makes = !item && (f.bench == OSK_BENCH_ALCHEMY || f.bench == OSK_BENCH_ALCHEMY2);
+            const OskRecLookup *t = ui_tab("COBJ");
+            for (u32 k = 0; item && t && k < t->hdr.count && !makes; k++) {
+                OskRecCobj r;
+                makes = osk_rec_lookup_row_at(t, k, &r, sizeof r) && r.created == item && r.bench == f.keyword;
+            }
+            if (!makes || bot_d2(p, g_bot.pos) >= best) continue;
+            best = bot_d2(p, g_bot.pos);
+            g->how = OSK_SIDE_CRAFT, g->ref = ref, g->item = item, g->world = g_bot.world, g->cell = g_bot.cell;
+            memcpy(g->pos, p, 12);
+        }
+    if (best > 1e29f || !bot_cast_ok(g->ref ^ item, 2)) { memset(g, 0, sizeof *g); return 0; }
+    if (!item && osk_inv_count(osk_inv_player(), 0x4B0BAu) + osk_inv_count(osk_inv_player(), 0x4DA25u) < 2) {
+        OSK_LOGI("side: NOTE: buys wheat and blisterwort");
+        osk_inv_add(osk_inv_player(), 0x4B0BAu, 1, 0), osk_inv_add(osk_inv_player(), 0x4DA25u, 1, 0);
+    }
+    return 1;
+}
 static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cell, OskSideGoal *g) {
     sp_vars(qs);
+    if (getenv("OSK_SIDE_DEBUG") && osk_q_index(qs, q) >= 0) { /* whom and what its aliases hold */
+        const OskRecQust *r = &qs->qrows[osk_q_index(qs, q)];
+        const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, r->aliases, 16);
+        for (u32 i = 0; a && i < r->aliases.count; i++) OSK_LOGI("side: alias %d = %08x", (int)a[i].id, (unsigned)qs->alias_fill[r->aliases.first + i]);
+    }
     memset(g, 0, sizeof *g);
     g_sp_goal = g, g_app_does = sp_does;
     memcpy(g_bot.pos, pos, 12), g_bot.world = cell ? 0 : world, g_bot.cell = cell, g_bot.loc = qs->player_location;
@@ -258,6 +316,18 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
     if (near_thing) {
         if (g->how) return;
         goto act;
+    }
+    if (osk_quest_is_running(qs, q)) { /* something to make: a quest that begins with it sets the next stage */
+        const OskRecQust *r = &qs->qrows[osk_q_index(qs, q)];
+        const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, r->stages, 4);
+        for (u32 k = 0; sg && k < r->stages.count; k++) {
+            const OskStageSetter *set[32];
+            if ((s32)sg[k].index <= st || osk_quest_stage_done(qs, q, sg[k].index)) continue;
+            const u32 n = osk_setters_find(q, sg[k].index, set, 32);
+            for (u32 i = 0; i < n; i++)
+                if (set[i]->form_kind == OSK_SCR_BK_QUST && set[i]->form != q && !osk_quest_is_running(qs, set[i]->form) && sp_craft(qs, set[i]->form, g)) return;
+            if (n) break;
+        }
     }
     const u32 who = sp_person(qs, q);
     if (who) {
@@ -360,13 +430,14 @@ static u32 sp_targets(OskQuestSys *qs, u32 q, OskQuestTarget *t, u32 cap) {
         if (!t[i].door && t[i].alias_ref && t[i].in_player_space && osk_rec_find(qs->t.door, t[i].alias_ref)) t[i].door = t[i].alias_ref;
     return n;
 }
-static const OskSideBrain k_brain = {sp_quest, sp_over, sp_targets, osk_q_route_avoid, sp_around, sp_busy, sp_next, sp_choice, sp_said, sp_result};
+static const OskSideBrain k_brain = {sp_quest, sp_over, sp_targets, osk_q_route_avoid, sp_around, sp_busy, sp_next, sp_choice, sp_said, sp_result, sp_craft_at};
 void side_player_init(const char *data) { /* after the app is up, for OSK_BOT=mq:... */
     OskQuestSys *qs = osk_quest_app_sys();
     const char *b = getenv("OSK_BOT");
     if (!qs || !b || strncmp(b, "mq:", 3) || getenv("OSK_SIDE_OFF")) return;
     if (osk_setters_build(qs, data) != 0) { OSK_LOGW("side: no index of the stage setters"); return; }
     replay_actor_tables(data);
+    snprintf(g_sp_root, sizeof g_sp_root, "%s", data);
     g_bot_on = g_walk_all = 1;
     SP.st = SP.wst = -2;
     osk_side_brain = &k_brain;

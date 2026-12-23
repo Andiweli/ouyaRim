@@ -193,7 +193,7 @@ typedef struct OskUiContext {
     int (*take_perk)(u32 perk);       /* for one of the player's points */
     int (*has_perk)(u32 perk);
     int (*train)(int skill);          /* one paid lesson */
-    void (*crafted)(int skill, f32 xp, u32 form, s32 count); /* a thing made at a workbench */
+    void (*crafted)(int skill, f32 xp, u32 form, s32 count); /* a thing made at a workbench; count 0: improved there */
     void (*picked)(u32 ref);          /* its lock is open */
     void (*pick_broke)(void);
     void (*take_book)(u32 ref);       /* the one being read */

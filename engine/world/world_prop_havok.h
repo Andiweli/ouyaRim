@@ -161,6 +161,21 @@ static const OskPropHavokCurve kPhMelt = {9, 0, {0.f, -.1f, -1.9f, -11.9f, -44.f
 static const OskPropHavokSeq kPhMeltSeq[] = {
     {"Open", 3.f, 0.f, 0.f, NULL, NULL, &kPhMelt, {{0.f, PH_S("QSTTG09NocturnalFloorDissipate")}, {-0.f, "Trans01"}, {-0.f, "Done"}}, 0},
     {"StartOpen", 0.f, 0.f, 0.f, NULL, NULL, &kPhMelted, {{0.f, NULL}}, 0}, {"Reset", 0.f, 0.f, 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0}};
+/* Parts of these move and their models are in the paks in one piece: they stand, and take as long as it lasts. (By their
+ * "Open" alone they went up whole, as a gate does: Nocturnal's pool carried who stood on it into the shaft.) */
+#define PH_STILL(n, s, snd) {n, s, 0.f, 0.f, NULL, NULL, NULL, {{0.f, snd}, {-0.f, "Done"}}, 0}
+#define PH_QUIET(n, s) {n, s, 0.f, 0.f, NULL, NULL, NULL, {{-0.f, "Done"}}, 0}
+static const OskPropHavokSeq kPhPoolSeq[] = {PH_STILL("Open", 7.3333f, PH_S("QSTTG09BirdPooOpenStereo")), PH_QUIET("Reset", 0.f)};
+static const OskPropHavokSeq kPhRampSeq[] = {PH_STILL("Trigger01", 1.3333f, PH_S("QSTMercerRampFall")), PH_QUIET("Reset01", 0.f)};
+static const OskPropHavokSeq kPhReliquarySeq[] = {PH_QUIET("Open", 4.f), PH_QUIET("Close", 4.f)};
+static const OskPropHavokSeq kPhMaskAltarSeq[] = {PH_QUIET("Open", 1.f), PH_QUIET("Close", 1.f)}, kPhMaskBustSeq[] = {PH_QUIET("On", .1667f), PH_QUIET("Off", .1667f)};
+static const OskPropHavokSeq kPhPortSeq[] = {PH_QUIET("Open", 1.5f), PH_QUIET("Close", 1.5f)};
+static const OskPropHavokSeq kPhShaftSeq[] = {PH_STILL("Trigger01", .5f, PH_S("TRPDwemerShaftCageUp")), PH_STILL("Trigger02", 3.f, PH_S("TRPDwemerShaftRotate")), PH_QUIET("Reset", 0.f)};
+static const OskPropHavokSeq kPhSkullLockSeq[] = {PH_STILL("Insert", 1.3333f, PH_S("OBJSarcophagusSkullInsert")), PH_STILL("Unlock", .3333f, PH_S("OBJSarcophagusSkullUnlockA")),
+    PH_STILL("Release", 1.f, PH_S("OBJSarcophagusSkullRelease")), PH_QUIET("Remove", .6667f)};
+static const OskPropHavokSeq kPhDeadBoltSeq[] = {PH_STILL("Unlock01", .5f, PH_S("OBJSarcophagusUnlockA")), PH_STILL("Unlock02", .5f, PH_S("OBJSarcophagusUnlockB")), PH_QUIET("Reset", 0.f)};
+static const OskPropHavokSeq kPhRepositorySeq[] = {{"Trigger01", 9.6667f, 0.f, 0.f, NULL, NULL, NULL,
+    {{0.f, PH_S("OBJDwemerRepositoryRotate")}, {3.2f, PH_S("OBJDwemerRepositorySlide")}, {6.4f, PH_S("OBJDwemerRepositoryDoor")}, {-0.f, "Done"}}, 0}, PH_QUIET("Reset01", 0.f)};
 
 #define PH_ROW(word, axis, x, y, z, seq) {word, axis, {x, y, z}, seq, (u32)(sizeof(seq) / sizeof *(seq))}
 static const OskPropHavok kPropHavok[] = { /* the first whose word is in the path */
@@ -173,7 +188,12 @@ static const OskPropHavok kPropHavok[] = { /* the first whose word is in the pat
     PH_ROW("skyhaventemple/rings02/", 2, 0.f, 0.f, 0.f, kPhBlood2), PH_ROW("skyhaventemple/rings03/", 2, 0.f, 0.f, 0.f, kPhBlood3),
     PH_ROW("skyhaventemple/rings04/", 2, 0.f, 0.f, 0.f, kPhBlood4), PH_ROW("dwebutton/", 2, 0.f, 0.f, 0.f, kPhButtonSeq), PH_ROW("bowtrap/", 2, 0.f, 0.f, 0.f, kPhBowSeq),
     PH_ROW("civilwar/catapult/", 2, 0.f, 0.f, 0.f, kPhCatapultSeq), PH_ROW("spinningrailblade/", 2, 0.f, 0.f, 0.f, kPhThresherSeq),
-    PH_ROW("blackpoolsecretdoor/", 2, 0.f, 0.f, 0.f, kPhMeltSeq),
+    PH_ROW("blackpoolsecretdoor/", 2, 0.f, 0.f, 0.f, kPhMeltSeq), PH_ROW("blackpoolchamber/", 2, 0.f, 0.f, 0.f, kPhPoolSeq),
+    PH_ROW("animated/mercerramp/", 2, 0.f, 0.f, 0.f, kPhRampSeq), PH_ROW("daedric/daedricreliquary/", 2, 0.f, 0.f, 0.f, kPhReliquarySeq),
+    PH_ROW("dragonpriestmaskaltar/altar/", 2, 0.f, 0.f, 0.f, kPhMaskAltarSeq), PH_ROW("dragonpriestmaskaltar/bust/", 2, 0.f, 0.f, 0.f, kPhMaskBustSeq),
+    PH_ROW("animated/dwespherecenturionport01/", 2, 0.f, 0.f, 0.f, kPhPortSeq), PH_ROW("animated/shafttrap/", 2, 0.f, 0.f, 0.f, kPhShaftSeq),
+    PH_ROW("sarcophagusskulllock/", 2, 0.f, 0.f, 0.f, kPhSkullLockSeq), PH_ROW("sarcophagusdeadbolt/", 2, 0.f, 0.f, 0.f, kPhDeadBoltSeq),
+    PH_ROW("animated/dwerepository/", 2, 0.f, 0.f, 0.f, kPhRepositorySeq),
     PH_ROW("@hang/mace", 1, 0.f, 0.f, 0.f, kPhMaceSeq), PH_ROW("@hang/skull", 0, 0.f, 218.f, 335.f, kPhSkullSeq)};
 
 static inline const char *osk_prop_hang_project(u64 mesh) {

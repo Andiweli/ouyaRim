@@ -6411,6 +6411,7 @@ static void bot_break(OskInput *in, f32 dt) {
 /* The side-quest run's spells: into his right hand, at the place, for as long as it takes; then the weapon again. */
 static struct { f32 t, wait, at[3]; int aim, staff; } s_bot_spell;
 static int bot_casting(void) { return s_bot_spell.t > 0.f; }
+static u32 s_bot_spell_on; /* the thing his last spell reached */
 static int bot_cast_start(u32 what, const f32 at[3]) {
     const int staff = osk_items_kind(what) == OSK_ITEM_WEAPON;
     if (staff ? !osk_inv_equip(what, 1) && !osk_inv_is_equipped(what) : !app_magic_equip_spell(1, what)) return 0;
@@ -7275,15 +7276,19 @@ int osk_app_has_perk(u32 perk) {
     return osk_skills_has_perk(app_skills(), perk) || osk_quest_player_perk(osk_quest_app_sys(), perk, 0);
 }
 static void items_notice(const char *what, s32 n, const char *verb);
+static u32 s_bench_ref; /* the bed or workbench used last */
 void osk_app_crafted(int skill_av, f32 xp, u32 form, s32 count) {
     app_skills_use(skill_av, xp);
     if (!form) return;
-    OskItemInfo it;
-    osk_items_get(form, &it);
-    items_notice(it.name, count, "Added");
-    osk_app_item_acquired(form, count, 0, 0);
+    if (count > 0) { /* (0: improved, not a new one) */
+        OskItemInfo it;
+        osk_items_get(form, &it);
+        items_notice(it.name, count, "Added");
+        osk_app_item_acquired(form, count, 0, 0);
+    }
     OskQuestSys *qs = osk_quest_app_sys();
-    if (qs) osk_quest_story_craft(qs, 0, form);
+    /* (which kind of bench it was made at is what the smiths' lessons ask: the event has the bench used last) */
+    if (qs) osk_quest_story_craft(qs, s_bench_ref, osk_item_base(form) ? osk_item_base(form) : form);
 }
 void osk_app_lock_picked(u32 ref) {
     OskQuestSys *qs = osk_quest_app_sys();
@@ -7679,13 +7684,13 @@ static void quest_on_cast(u32 spell) {
         const u32 ref = hit_ref(&h, &base);
         if (ref && osk_quest_hears_hit(qs, ref, base)) {
             if (!osk_actors_pick(eye, fwd, h.distance, 0, NULL)) osk_quest_spell_object(qs, 0x14u, spell, ref, base);
-            if (s_bot) OSK_LOGI("bot: spell %08x on %08x", (unsigned)spell, (unsigned)ref);
+            if (s_bot) s_bot_spell_on = ref, OSK_LOGI("bot: spell %08x on %08x", (unsigned)spell, (unsigned)ref);
             return;
         }
     }
     const f32 d[2] = {sinf(A.player.heading), cosf(A.player.heading)};
     const u32 ob = osk_quest_spell_objects(qs, 0x14u, spell, A.player.pos, d, 3072.f);
-    if (s_bot) OSK_LOGI("bot: spell %08x near %08x from (%.0f %.0f %.0f)", (unsigned)spell, (unsigned)ob, (double)A.player.pos[0], (double)A.player.pos[1], (double)A.player.pos[2]);
+    if (s_bot) s_bot_spell_on = ob, OSK_LOGI("bot: spell %08x near %08x from (%.0f %.0f %.0f)", (unsigned)spell, (unsigned)ob, (double)A.player.pos[0], (double)A.player.pos[1], (double)A.player.pos[2]);
 }
 static void quest_on_effect(u32 ref, u32 spell, u32 mgef) {
     (void)spell;
@@ -11971,11 +11976,11 @@ static void items_activate(void) {
             if (ui_row("UFRN", t->base, &fu, sizeof fu) && fu.sleep) osk_app_message("You cannot sleep in an owned bed.");
             else {
                 IT.last_bed_owned = (u8)(DR.interior != 0);
-                IT.use_req = t->base;
+                IT.use_req = t->base, s_bench_ref = t->ref;
             }
         } else {
             IT.last_bed_owned = (u8)(DR.interior != 0);
-            IT.use_req = t->base;
+            IT.use_req = t->base, s_bench_ref = t->ref;
         }
         return;
     }

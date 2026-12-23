@@ -71,6 +71,8 @@ typedef struct OskQuestTables {
     const void *obnd, *rsub;
     /* 'FSUB' of INFO: TWAT, the topic said when the player walks away from this line (optional) */
     const void *fsub;
+    /* 'FSUB' of ACTI, TACT and (records format 11) FURN: KWDA, their keywords (optional) */
+    const void *fkwd;
     const void *clas; /* classes (records.osk 'CLAS', optional): stats by level, quest_level.c */
     const void *alvl; /* encounter zones and level modifiers of placed actors (records.osk 'ALVL', format 9, optional) */
 } OskQuestTables;

@@ -5,7 +5,7 @@
 #define SIDE_OBJ 60000u /* the "objective" of a goal the brain gave */
 static struct {
     u32 quest;
-    int have, hit, talked, said, used, ok, busy, over, barred; /* over: 1 nothing left to try */
+    int have, hit, talked, said, used, ok, busy, over, barred, casts; /* over: 1 nothing left to try */
     OskSideGoal g;
     f32 t, at_t, hold_t, idle_t, busy_t, look_t, wait_t;
     u32 space, waited, kill; /* kill: whom he is after; s_side_kill once he is close: from there it is a fight */
@@ -18,7 +18,7 @@ static int side_presses(void) {
     if (!side_on()) return 1;
     if (!SIDE.have) return !s_side_kill;
     if (SIDE.used) return 0;
-    return SIDE.g.how == OSK_SIDE_TALK || SIDE.g.how == OSK_SIDE_USE || SIDE.g.how == OSK_SIDE_LEAVE || (SIDE.g.how == OSK_SIDE_TAKE && !SIDE.kill) || BOT.t.door;
+    return SIDE.g.how == OSK_SIDE_TALK || SIDE.g.how == OSK_SIDE_USE || SIDE.g.how == OSK_SIDE_CRAFT || SIDE.g.how == OSK_SIDE_LEAVE || (SIDE.g.how == OSK_SIDE_TAKE && !SIDE.kill) || BOT.t.door;
 }
 static u32 s_side_used; /* what he used last, and how long ago: a lever is not pulled again at once for the gate it opens */
 static f32 s_side_used_t;
@@ -66,7 +66,7 @@ static u32 side_targets(OskQuestSys *qs, OskQuestTarget *t, u32 cap) {
     return 1;
 }
 static void side_done(const char *how) {
-    static const char *const k[] = {"nothing", "walk into", "use", "take", "visit", "kill", "loot", "give to", "break", "leave by", "talk to", "wait", "did", "cast at", "put on"};
+    static const char *const k[] = {"nothing", "walk into", "use", "take", "visit", "kill", "loot", "give to", "break", "leave by", "talk to", "wait", "did", "cast at", "put on", "craft at"};
     if (SIDE.have) OSK_LOGI("side: %s %08x: %s (%.0f s)", k[SIDE.g.how % 15u], (unsigned)SIDE.g.ref, how, (double)SIDE.t);
     if (SIDE.have) osk_side_brain->result(osk_quest_app_sys(), &SIDE.g, SIDE.g.how == OSK_SIDE_TALK ? SIDE.said : SIDE.ok);
     SIDE.have = SIDE.hit = SIDE.talked = SIDE.said = SIDE.used = SIDE.barred = 0, SIDE.ok = 1, SIDE.kill = s_side_kill = 0;
@@ -128,7 +128,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     if (SIDE.talked) { side_done("talked"); return; }
     if (!side_targets(qs, &t, 1)) return;
     const f32 dx = t.pos[0] - A.player.pos[0], dy = t.pos[1] - A.player.pos[1], dz = t.pos[2] - A.player.pos[2], d = hypotf(dx, dy);
-    const int here = t.in_player_space && !(t.door && g->how != OSK_SIDE_LEAVE), at = here && d < (g->how == OSK_SIDE_CAST ? 450.f : 200.f) && fabsf(dz) < 220.f;
+    const int here = t.in_player_space && !(t.door && g->how != OSK_SIDE_LEAVE), at = here && d < (g->how != OSK_SIDE_CAST ? 200.f : SIDE.casts ? 170.f : 450.f) && fabsf(dz) < 220.f;
     if (g->how == OSK_SIDE_VISIT && here && d < 1200.f) { side_done("there"); return; }
     if ((IT.target.ref == g->ref || DR.target_ref == g->ref || s_use.ref == g->ref) && at) SIDE.hit = 1;
     SIDE.at_t = at ? SIDE.at_t + dt : 0.f;
@@ -186,7 +186,10 @@ static void side_act(OskQuestSys *qs, f32 dt) {
             const f32 at_[3] = {t.pos[0], t.pos[1], t.pos[2] + (osk_quest_ref_is_actor(qs, g->ref) ? 70.f : 10.f)};
             if (SIDE.at_t > 1.f && bot_cast_start(g->item, at_)) SIDE.hit = 1;
             else if (SIDE.at_t > 3.f) side_done("cannot cast it");
-        } else if (!bot_casting()) side_done("done");
+        } else if (!bot_casting()) {
+            if (s_bot_spell_on == g->ref || osk_quest_ref_is_actor(qs, g->ref) || ++SIDE.casts > 4) side_done(SIDE.casts <= 4 ? "done" : "done, on something else");
+            else SIDE.hit = 0, SIDE.at_t = 0.f; /* something was in between: from closer by */
+        }
         break;
     case OSK_SIDE_BREAK:
         if (SIDE.at_t > 1.f && s_bot_break.t <= 0.f) {
@@ -194,6 +197,17 @@ static void side_act(OskQuestSys *qs, f32 dt) {
             if (SIDE.at_t > 25.f) side_done("struck");
         }
         break;
+    case OSK_SIDE_CRAFT: {
+        u32 base = 0;
+        if (SIDE.at_t < 0.5f) osk_app_take_use_request(&base); /* (none left from before) */
+        else if (osk_app_take_use_request(&base) && s_bench_ref == g->ref) side_done(osk_side_brain->craft(base, g->item) ? "made" : "could not make it");
+        else if (SIDE.at_t > 12.f) {
+            OSK_LOGW("side: BY HAND: the workbench %08x (%.0f away, %.0f up) never under the crosshair", (unsigned)g->ref, (double)d, (double)dz);
+            s_bench_ref = g->ref;
+            side_done(osk_side_brain->craft(osk_quest_ref_base(qs, g->ref), g->item) ? "made, used by hand" : "could not make it");
+        }
+        break;
+    }
     case OSK_SIDE_TAKE:
         if (cont) { /* in a chest, on a body */
             if (osk_quest_ref_is_actor(qs, cont) && !osk_quest_ref_dead(qs, cont)) { SIDE.kill = cont; break; }
@@ -259,7 +273,7 @@ static void side_frame(OskQuestSys *qs, f32 dt) {
     osk_side_brain->next(qs, q, A.player.pos, DR.interior ? 0 : DR.cur_world, DR.interior ? DR.interior_cell : 0, &SIDE.g);
     if (SIDE.g.how == OSK_SIDE_DID) return;
     if (SIDE.g.how == OSK_SIDE_NOTHING) { SIDE.over = 1; return; }
-    SIDE.have = 1, SIDE.t = SIDE.at_t = SIDE.wait_t = 0.f, SIDE.hit = SIDE.talked = SIDE.said = SIDE.used = SIDE.barred = 0, SIDE.ok = 1, SIDE.waited = 0, SIDE.kill = s_side_kill = 0;
+    SIDE.have = 1, SIDE.t = SIDE.at_t = SIDE.wait_t = 0.f, SIDE.hit = SIDE.talked = SIDE.said = SIDE.used = SIDE.barred = SIDE.casts = 0, SIDE.ok = 1, SIDE.waited = 0, SIDE.kill = s_side_kill = 0;
     SIDE.space = DR.interior ? DR.interior_cell : DR.cur_world;
     s_mq_nearer_t = 0.f, BOT.plan_t = 0.f, MQ.travel_t = 0.f, MQ.best = 1e30f, MQ.best_t = 0.f;
     OSK_LOGI("side: %s %d: next: how %u %08x %s (item %08x, %.1f h) at (%.0f %.0f %.0f) world %08x cell %08x", osk_quest_edid(qs, q), osk_quest_get_stage(qs, q),

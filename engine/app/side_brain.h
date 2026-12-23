@@ -9,7 +9,8 @@
 /* TRIGGER..LEAVE: bench/script/replay.c's act_how */
 enum { OSK_SIDE_NOTHING = 0, OSK_SIDE_TRIGGER = 1, OSK_SIDE_USE = 2, OSK_SIDE_TAKE = 3, OSK_SIDE_VISIT = 4, OSK_SIDE_KILL = 5, OSK_SIDE_LOOT = 6,
        OSK_SIDE_GIVE = 7, OSK_SIDE_BREAK = 8, OSK_SIDE_LEAVE = 9, OSK_SIDE_TALK = 10, OSK_SIDE_WAIT = 11, OSK_SIDE_DID = 12,
-       OSK_SIDE_CAST = 13 /* item: a spell or a staff; ref 0: on himself */, OSK_SIDE_WEAR = 14 /* item: a base he has */ };
+       OSK_SIDE_CAST = 13 /* item: a spell or a staff; ref 0: on himself */, OSK_SIDE_WEAR = 14 /* item: a base he has */,
+       OSK_SIDE_CRAFT = 15 /* ref: the workbench; item: what is to be made or improved there, 0: any potion */ };
 typedef struct OskSideGoal {
     u32 how, ref, item; /* item: what to loot (LOOT, a base) or to give (GIVE, a reference) */
     f32 hours;          /* WAIT; sleeping: in a bed */
@@ -29,6 +30,7 @@ typedef struct OskSideBrain {
     int (*choice)(OskQuestSys *qs, u32 quest, const OskDialogueView *v);      /* the topic to pick, -1 none */
     void (*said)(OskQuestSys *qs, const OskDialogueView *v, u32 pick);        /* it was picked */
     void (*result)(OskQuestSys *qs, const OskSideGoal *g, int ok);            /* how it went; TALK: 1 he had something to say */
+    int (*craft)(u32 furniture, u32 item);                                    /* through the menu of the bench he used */
 } OskSideBrain;
 extern const OskSideBrain *osk_side_brain;
 #endif

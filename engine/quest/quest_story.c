@@ -292,7 +292,7 @@ u32 osk_quest_story_cast(OskQuestSys *qs, u32 caster, u32 target, u32 spell) {
     return osk_quest_story_send(qs, OSK_FOURCC('C', 'A', 'S', 'T'), caster, target, 0, 0, spell, 0, 0);
 }
 u32 osk_quest_story_craft(OskQuestSys *qs, u32 bench, u32 item) {
-    return osk_quest_story_send(qs, OSK_FOURCC('C', 'R', 'F', 'T'), bench, 0, 0, 0, item, 0, 0);
+    return osk_quest_story_send(qs, OSK_FOURCC('C', 'R', 'F', 'T'), bench, 0, qs ? qs->player_location : 0, 0, item, 0, 0);
 }
 u32 osk_quest_story_assault(OskQuestSys *qs, u32 victim, u32 attacker, int crime) {
     QLive *l = qs && crime ? osk_q_live_set(qs, victim, OSK_QLIVE_VICTIM, 120.f) : NULL; /* [ASSUMED] as long as they go on about it (IsActorAVictim) */

@@ -4,6 +4,8 @@
 #include "game/rec_lookup.h"
 #include "core/fidelity.h"
 #include "quest/quest_internal.h"
+#include <osk/records_subrec.h>
+#include <osk/records_ui.h>
 
 #include <stdio.h>
 #include <math.h>
@@ -351,6 +353,23 @@ static int form_keywords(const OskQuestSys *qs, u32 form, const u32 **out, u32 *
     if (t == OSK_FOURCC('M', 'G', 'E', 'F') || t == OSK_FOURCC('S', 'P', 'E', 'L')) return 1; /* no keywords, no base */
     return 0;
 }
+/* Furniture and activators. Data converted before records format 11 has no keywords of furniture: what kind of workbench it
+ * is says which of the crafting ones it has (the smiths' lessons and WICraftItem01 ask for them). */
+static int placed_keyword(OskQuestSys *qs, u32 base, u32 kw) {
+    const OskRecFsub *r = base && qs->t.fkwd ? (const OskRecFsub *)osk_rec_find(qs->t.fkwd, base) : NULL;
+    const OskRecFsubEntry *e = r ? (const OskRecFsubEntry *)osk_rec_list(qs->t.fkwd, r->entries, 3) : NULL;
+    for (u32 i = 0; e && i < r->entries.count; i++) if (e[i].value == kw) return 1;
+    OskRecFurn f;
+    if (e || !base || !qs->cb.form_row || !qs->cb.form_row(qs->cb.user, OSK_FOURCC('U', 'F', 'R', 'N'), base, &f, sizeof f)) return 0;
+    if (f.keyword == kw) return 1;
+    switch (kw) {
+    case 0x4F680u: return f.keyword == 0x88105u;                         /* WICraftingSmithing: a forge, an anvil */
+    case 0x4F6FDu: return f.keyword == 0x88108u || f.keyword == 0xADB78u; /* ..Tempering: a grindstone, a workbench */
+    case 0x4F6E6u: return f.bench == OSK_BENCH_ALCHEMY || f.bench == OSK_BENCH_ALCHEMY2;
+    case 0x4F6DDu: return f.bench == OSK_BENCH_ENCHANT || f.bench == OSK_BENCH_ENCHANT2;
+    default: return 0;
+    }
+}
 /* Any form's keywords: its own, its base's, an actor's race keywords (Form.HasKeyword and condition HasKeyword). */
 int osk_q_form_has_keyword(OskQuestSys *qs, u32 f, u32 kw) {
     if (!f || !kw) return 0;
@@ -362,6 +381,8 @@ int osk_q_form_has_keyword(OskQuestSys *qs, u32 f, u32 kw) {
     }
     for (u32 i = 0; i < n; i++) if (k[i] == kw) return 1;
     if (qs->t.rakw && osk_q_race_has_keyword(qs, f, kw)) return 1;
+    const u32 placed = osk_q_ref_base(qs, f);
+    if (placed_keyword(qs, placed ? placed : f, kw)) return 1;
     if (qs->t.npc) {
         const OskRecNpc *np = (const OskRecNpc *)osk_rec_find(qs->t.npc, osk_q_ref_base(qs, f));
         if (!np) np = (const OskRecNpc *)osk_rec_find(qs->t.npc, f);
