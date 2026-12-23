@@ -15790,6 +15790,14 @@ static void bot_gates(void) {
         for (u32 k = 0; k < n; k++) if (gate_ref[k] == k_gone[i].ref) { gate_ref[k] = gate_ref[--n], g[k] = g[n]; break; }
         if (n < 64u && osk_quest_ref_disabled(osk_quest_app_sys(), k_gone[i].ref)) gate_ref[n] = k_gone[i].ref, g[n++] = k_gone[i].g;
     }
+    static const OskNavGate k_hole[] = { /* and over a bridge that is up: no floor in its middle, outdoors */
+        {{17880.f, -5330.f}, {18320.f, -5330.f}, -3877.f}}; /* (Whiterun's drawbridge in the siege: the way to its lever goes up the rubble) */
+    for (u32 i = 0; side_on() && !cell && i < OSK_ARRAY_COUNT(k_hole); i++) {
+        const f32 o[3] = {(k_hole[i].a[0] + k_hole[i].b[0]) * 0.5f, (k_hole[i].a[1] + k_hole[i].b[1]) * 0.5f, k_hole[i].z + 40.f}, down[3] = {0.f, 0.f, -1.f};
+        OskRayHit h;
+        for (u32 k = 0; k < n; k++) if (gate_ref[k] == i + 1u) { gate_ref[k] = gate_ref[--n], g[k] = g[n]; break; }
+        if (n < 64u && hypotf(o[0] - A.player.pos[0], o[1] - A.player.pos[1]) < 3000.f && !osk_collision_raycast(A.col, o, down, 160.f, &h)) gate_ref[n] = i + 1u, g[n++] = k_hole[i];
+    }
     static u32 was;
     u32 sum = n;
     for (u32 i = 0; i < n; i++) sum += gate_ref[i] * 2654435761u;

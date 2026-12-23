@@ -323,7 +323,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | Favor205 | yes | 200 |  |
 | Favor250 | yes | 20 |  |
 | Favor252 | yes | 20 |  |
-| Favor253 | no |  | stage 0, not running: 2400 s without a new stage, at (20932 -7444 -3616) cell 00000000 world 0001a26f |
+| Favor253 | no |  | stage 0, not running: 2400 s without a new stage, at (20985 -7478 -3613) cell 00000000 world 0001a26f |
 | Favor254 | no | 200 | the run's time was up at stage 200 |
 | Favor255 | yes | 20 |  |
 | Favor256 | yes | 20 |  |
