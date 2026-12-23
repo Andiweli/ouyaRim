@@ -479,6 +479,30 @@ u32 osk_quest_opener_of(OskQuestSys *qs, u32 ref, const f32 pos[3], f32 range, f
     return best;
 }
 
+/* One whose script is told of the gate (the statue's two chains in the Twilight Sepulcher, TG09 30), not `skip`. */
+u32 osk_quest_opener_by_script(OskQuestSys *qs, u32 ref, u32 skip, const f32 pos[3], f32 range, f32 out_pos[3]) {
+    if (!qs || !qs->bind || !ref || !pos) return 0;
+    u32 best = 0;
+    f32 bd = range * range;
+    for (u32 i = 0; i < qs->nnear; i++) {
+        QNearUse *n = &qs->near_use[i];
+        const OskScrBindForm *bf = n->use && n->ref != ref && n->ref != skip ? osk_script_bindings_find(qs->bind, n->ref) : NULL;
+        const OskScrBindAttach *at = bf ? (const OskScrBindAttach *)((const u8 *)qs->bind + bf->attach_off) : NULL;
+        int named = 0;
+        for (u32 k = 0; at && k < bf->attach_count && !named; k++) {
+            const OskScrBindProp *pr = (const OskScrBindProp *)((const u8 *)qs->bind + at[k].prop_off);
+            for (u32 j = 0; j < at[k].prop_count && !named; j++) named = pr[j].value.type == OSK_SCR_T_OBJECT && pr[j].value.v.u == ref;
+        }
+        if (!named) continue;
+        refresh(qs, n);
+        const f32 dx = n->pos[0] - pos[0], dy = n->pos[1] - pos[1], dz = n->pos[2] - pos[2], d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 >= bd || n->gone || osk_quest_ref_disabled(qs, n->ref)) continue;
+        best = n->ref, bd = d2;
+        if (out_pos) memcpy(out_pos, n->pos, 12);
+    }
+    return best;
+}
+
 u32 osk_quest_puzzle_next(OskQuestSys *qs, const f32 pos[3], f32 range, f32 out_pos[3]) {
     if (!qs || !qs->vm || !pos) return 0;
     const u32 astro = astrolabe_next(qs, pos, range, out_pos);

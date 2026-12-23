@@ -139,7 +139,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         return;
     }
     if (!at) {
-        if (SIDE.t > 420.f || (SIDE.t > 180.f && s_mq_nearer_t > 60.f)) {
+        if (SIDE.t > 1200.f || (SIDE.t > 420.f && s_mq_nearer_t > 20.f) || (SIDE.t > 180.f && s_mq_nearer_t > 60.f)) {
             OSK_LOGW("side: NOTE: did not get to %08x, %.0f away, %.0f up, here %d", (unsigned)g->ref, (double)d, (double)dz, here);
             side_done("not reached");
         }

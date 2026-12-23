@@ -10066,6 +10066,7 @@ static int prop_anim_play(u32 ref, f32 known, const char *s) {
     f32 sec = 0.f;
     if (cell && s_prop_fns.play && (s_prop_fns.play == app_prop_world_play || !(base && ui_row("DRAN", base, &da, sizeof da))))
         sec = s_prop_fns.play(s_prop_fns.user, ref, base, cell, idx, p->anim), p->hooked = sec > 0.f;
+    if (cell && sec <= 0.f) OSK_LOGI("app: %08x (base %08x) knows no animation \"%s\"", (unsigned)ref, (unsigned)base, p->anim);
     p->seconds = sec > 0.f ? sec : known > 0.f ? known : PROP_ANIM_S;
     if (nl && nl[1]) prop_event(p, nl + 1, (u32)strlen(nl + 1));
     return (int)(p->seconds * 1000.f) + 1;
@@ -14255,9 +14256,14 @@ static void mq_frame(f32 dt) {
                       (unsigned)go->objective, (double)d, (double)dz, (double)MQ.best_t, (double)s_bot_lost_t, far, routed);
     /* (just below or above him: sooner, before the stage is called stuck; Delphine by the dragon that fell down the hill, MQ106 150) */
     const f32 patience = d < 700.f && fabsf(dz) > 150.f ? 60.f : 150.f;
-    if (!far && !(MQ.best_t > patience && (d > 400.f || fabsf(dz) > 150.f)) && s_bot_lost_t < 30.f) return;
+    if (!far && !(MQ.best_t > patience && (d > 400.f || fabsf(dz) > 150.f)) && s_bot_lost_t < (side_on() && !osk_nav_locate(A.player.pos, NULL) ? 60.f : 30.f)) return; /* (in a pit whose floor opens after 20 s, TG09 30) */
 #undef MQ_HOLD
     s_bot_lost_t = 0.f;
+    if (side_on() && !far && go->door && osk_side_brain->avoid(go->door)) { /* first by another way, if there is one */
+        OSK_LOGI("side: door %08x: no getting to it (%.0f away, %.0f up): another way?", (unsigned)go->door, (double)d, (double)dz);
+        MQ.best_t = 0.f, MQ.best = 1e30f, BOT.n = 0, BOT.plan_t = 0.f;
+        return;
+    }
     const int slow = MQ.best_t > patience;
     f32 at[3] = {p[0] - (d > 1.f && routed ? dx / d * 150.f : 150.f), p[1] - (d > 1.f && routed ? dy / d * 150.f : 0.f), p[2] + 40.f};
     /* a load door: where people come out of it. 150 units on his side of it was inside the mound over Ustengrav's sunken
@@ -14608,7 +14614,8 @@ static void bot_frame(f32 dt) {
                         const OskCellRef *r = &cells[c]->refs[i];
                         if (!(r->flags & OSK_REFF_ACTIVATOR) || hypotf(r->pos[0] - A.player.pos[0], r->pos[1] - A.player.pos[1]) > 200.f || fabsf(r->pos[2] - A.player.pos[2]) > 200.f) continue;
                         if (osk_quest_door_open(qs, r->form_id)) continue; /* (it is open: something else holds him up) */
-                        const u32 o = osk_quest_opener_of(qs, r->form_id, A.player.pos, 4000.f, lp);
+                        u32 o = osk_quest_opener_of(qs, r->form_id, A.player.pos, 4000.f, lp);
+                        if (!o && side_on()) o = osk_quest_opener_by_script(qs, r->form_id, again_t > 0.f ? last : 0, A.player.pos, 2000.f, lp);
                         if (!o || (o == last && again_t > 0.f) || (o == s_side_used && s_side_used_t < 20.f) || !osk_nav_find_path(A.player.pos, lp, lpts, OSK_NAV_MAX_PATH)) continue;
                         lever = o, lever_t = 0.f, BOT.n = 0;
                         OSK_LOGI("mq: gate %08x: to %08x, which opens it (%.0f away)", (unsigned)r->form_id, (unsigned)o, (double)hypotf(lp[0] - A.player.pos[0], lp[1] - A.player.pos[1]));
@@ -14824,6 +14831,15 @@ static void bot_frame(f32 dt) {
             if (np && bot_turns_back(pts[np - 1], away)) np = 0;
             if (np) memcpy(leg, h.point, 12), leg_to[0] = BOT.t.pos[0], leg_to[1] = BOT.t.pos[1], leg_till = s_mq_clock + 60.f;
         }
+        /* it lies down a shaft he has to jump into (the well at the end of the Pilgrim's Path, TG09 30): to its lip, and over */
+        if (side_on() && BOT.have && again && !np && DR.interior && !BOT.t.door && BOT.t.pos[2] < A.player.pos[2] - 400.f && away > 200.f)
+            for (int k = 0; k < 120 && !np; k++) { /* (from three heights: the way there goes down too) */
+                const f32 w = 0.7853982f * (f32)(k % 8), r = 120.f + 120.f * (f32)(k / 24);
+                const f32 g[3] = {BOT.t.pos[0] + sinf(w) * r, BOT.t.pos[1] + cosf(w) * r, A.player.pos[2] + 150.f - 300.f * (f32)(k / 8 % 3)};
+                if (r + 100.f > away) break;
+                if (g[2] < BOT.t.pos[2] + 300.f) continue;
+                np = osk_nav_find_path(A.player.pos, g, pts, OSK_NAV_MAX_PATH);
+            }
         if (np) memcpy(BOT.pts, pts, np * sizeof pts[0]), BOT.n = np; /* off the mesh: what was left of the last one */
         if (np && MQ.on) { /* the way over the mesh grew shorter: on the way, though not nearer as the crow flies (Alftand's
                             * halls wind away from the Elder Scroll and back; the stall timer called it stuck, MQ205 80) */

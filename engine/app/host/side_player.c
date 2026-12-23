@@ -360,7 +360,7 @@ static u32 sp_targets(OskQuestSys *qs, u32 q, OskQuestTarget *t, u32 cap) {
         if (!t[i].door && t[i].alias_ref && t[i].in_player_space && osk_rec_find(qs->t.door, t[i].alias_ref)) t[i].door = t[i].alias_ref;
     return n;
 }
-static const OskSideBrain k_brain = {sp_quest, sp_over, sp_targets, sp_around, sp_busy, sp_next, sp_choice, sp_said, sp_result};
+static const OskSideBrain k_brain = {sp_quest, sp_over, sp_targets, osk_q_route_avoid, sp_around, sp_busy, sp_next, sp_choice, sp_said, sp_result};
 void side_player_init(const char *data) { /* after the app is up, for OSK_BOT=mq:... */
     OskQuestSys *qs = osk_quest_app_sys();
     const char *b = getenv("OSK_BOT");

@@ -314,6 +314,16 @@ static int near_to(const f32 a[3], const f32 b[3]) {
     return d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < MOVED_ON * MOVED_ON;
 }
 
+/* A door whoever walks the way could not get through (the test player before the one buried under the floor of the Twilight
+ * Sepulcher, TG09 30): only when there is no other. 0: said before. */
+static u32 g_avoid[16], g_navoid;
+int osk_q_route_avoid(u32 door) {
+    for (u32 i = 0; i < sizeof g_avoid / sizeof g_avoid[0]; i++) if (g_avoid[i] == door) return 0;
+    g_avoid[g_navoid++ % (sizeof g_avoid / sizeof g_avoid[0])] = door;
+    osk_q_route_reset();
+    return 1;
+}
+
 static int search(const OskQuestSys *qs, int ignore_locks, u32 tspace, u32 treg, u32 pspace, u32 preg, OskQuestTarget *t);
 
 int osk_q_route(const OskQuestSys *qs, int ignore_locks, OskQuestTarget *t) {
@@ -380,6 +390,7 @@ again:
             if (!ignore_locks && osk_q_ref_is_locked(qs, R.keys[d])) more += COST_LOCKED;
             if ((R.nav[d]->flags & OSK_DNAV_F_NO_NAVMESH) != 0) more += COST_NO_NAVMESH;
             if ((R.nav[d]->flags & OSK_DNAV_F_MINIMAL) != 0) more += COST_MINIMAL;
+            for (u32 i = 0; g_navoid && i < sizeof g_avoid / sizeof g_avoid[0]; i++) if (g_avoid[i] == R.keys[d]) more += COST_DISABLED;
             n->state |= N_CHECKED;
             if (more > 0.f) { /* back in line behind the open ones */
                 n->cost += more;

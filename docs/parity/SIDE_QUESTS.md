@@ -4,7 +4,7 @@ Written by `scripts/side_quests.py` (osk-sim, the whole game code on the compute
 *finished*: from its own start to its end. *finished, helped*: the same, but he could not do one thing himself (press a thing he never had
 under the crosshair, get through to somebody), so it was done for him; that is not counted as finished.
 
-**38 of 385 finish by themselves**, 2 with a hand, 11 stop on the way, 10 do not begin, 324 not played yet.
+**39 of 385 finish by themselves**, 3 with a hand, 11 stop on the way, 8 do not begin, 324 not played yet.
 
 ## Companions: 7 of 25
 
@@ -41,7 +41,7 @@ under the crosshair, get through to somebody), so it was done for him; that is n
 | quest | state | stages | reason |
 |---|---|---|---|
 | MG01 | finished | 10 20 30 40 50 200 |  |
-| MG02 | stuck | 10 20 25 30 40 50 60 | stage 60, running: 2400 s without a new stage, at (-2143 7482 -516) cell 00015220 world 0000003c; open: 60 |
+| MG02 | stuck | 10 20 25 30 40 | stage 40, running: 2400 s without a new stage, at (-104 5116 -156) cell 00015220 world 0000003c; open: 35 |
 | MG03 | not begun |  |  |
 | MG04 | not begun |  |  |
 | MG05 | not begun |  |  |
@@ -74,7 +74,7 @@ under the crosshair, get through to somebody), so it was done for him; that is n
 | MG03_dunFellglowKeepQST | not played | | |
 | MGRitual05 | not played | | |
 
-## Thieves Guild: 6 of 34
+## Thieves Guild: 7 of 34
 
 | quest | state | stages | reason |
 |---|---|---|---|
@@ -95,9 +95,9 @@ under the crosshair, get through to somebody), so it was done for him; that is n
 | TG05 | finished | 10 20 30 35 40 50 60 200 |  |
 | TG06 | finished | 10 20 25 30 40 50 55 60 70 200 |  |
 | TG07 | finished | 10 20 25 30 40 42 50 60 200 |  |
-| TG08A | stuck | 10 15 20 25 30 35 40 42 | stage 42, running: 2400 s without a new stage, at (1490 7484 -418) cell 00039850 world 0000003c; open: 42 |
-| TG08B | not begun |  |  |
-| TG09 | not begun |  |  |
+| TG08A | finished | 10 15 20 25 30 35 40 42 45 47 50 52 55 60 70 200 |  |
+| TG08B | finished, helped | 10 20 30 35 37 40 41 45 50 60 200 | 000527e8 (base 000bddc1, 154 away, -51 up) never under the crosshair |
+| TG09 | stuck | 10 20 30 40 45 50 60 70 | stage 70, running: 2400 s without a new stage, at (1384 -567 -996) cell 0002e521 world 0000003c; open: 25; 70 |
 | TGBan | not played | | |
 | TGCrown | not played | | |
 | TGLeadership | not played | | |

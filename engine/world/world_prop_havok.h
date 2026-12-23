@@ -156,6 +156,11 @@ static const OskPropHavokSeq kPhCatapultSeq[] = {
 static const OskPropHavokCurve kPhFall = {17, 0, {0.f, 100.f, 185.f, 100.f, 30.f, 100.f, 158.f, 100.f, 55.f, 100.f, 136.f, 100.f, 75.f, 100.f, 117.f, 100.f, 100.f}};
 static const OskPropHavokSeq kPhMaceSeq[] = {{"Fall", 13.6f, 0.f, -1.f, &kPhFall, NULL, NULL, {{0.f, NULL}}, 0}};
 static const OskPropHavokSeq kPhSkullSeq[] = {{"Fall", 16.f, 0.f, .9f, &kPhFall, NULL, NULL, {{0.f, NULL}}, 0}};
+/* The floor of the well at the end of the Pilgrim's Path (TG09): it fades (its NIF's clips), and what one stands on sinks. */
+static const OskPropHavokCurve kPhMelt = {9, 0, {0.f, -.1f, -1.9f, -11.9f, -44.f, -121.3f, -277.f, -558.f, -1024.f}}, kPhMelted = {2, 1, {-1024.f, -1024.f}};
+static const OskPropHavokSeq kPhMeltSeq[] = {
+    {"Open", 3.f, 0.f, 0.f, NULL, NULL, &kPhMelt, {{0.f, PH_S("QSTTG09NocturnalFloorDissipate")}, {-0.f, "Trans01"}, {-0.f, "Done"}}, 0},
+    {"StartOpen", 0.f, 0.f, 0.f, NULL, NULL, &kPhMelted, {{0.f, NULL}}, 0}, {"Reset", 0.f, 0.f, 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0}};
 
 #define PH_ROW(word, axis, x, y, z, seq) {word, axis, {x, y, z}, seq, (u32)(sizeof(seq) / sizeof *(seq))}
 static const OskPropHavok kPropHavok[] = { /* the first whose word is in the path */
@@ -168,6 +173,7 @@ static const OskPropHavok kPropHavok[] = { /* the first whose word is in the pat
     PH_ROW("skyhaventemple/rings02/", 2, 0.f, 0.f, 0.f, kPhBlood2), PH_ROW("skyhaventemple/rings03/", 2, 0.f, 0.f, 0.f, kPhBlood3),
     PH_ROW("skyhaventemple/rings04/", 2, 0.f, 0.f, 0.f, kPhBlood4), PH_ROW("dwebutton/", 2, 0.f, 0.f, 0.f, kPhButtonSeq), PH_ROW("bowtrap/", 2, 0.f, 0.f, 0.f, kPhBowSeq),
     PH_ROW("civilwar/catapult/", 2, 0.f, 0.f, 0.f, kPhCatapultSeq), PH_ROW("spinningrailblade/", 2, 0.f, 0.f, 0.f, kPhThresherSeq),
+    PH_ROW("blackpoolsecretdoor/", 2, 0.f, 0.f, 0.f, kPhMeltSeq),
     PH_ROW("@hang/mace", 1, 0.f, 0.f, 0.f, kPhMaceSeq), PH_ROW("@hang/skull", 0, 0.f, 218.f, 335.f, kPhSkullSeq)};
 
 static inline const char *osk_prop_hang_project(u64 mesh) {

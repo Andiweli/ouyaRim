@@ -72,6 +72,9 @@ def parse(log, line):
         m = re.search(r"side: (BY HAND.*)", l)
         if m and on:
             q(on)["byhand"].append(m[1][9:160])
+        m = re.search(r"mq: TRAVEL to .*?, (\d+) away(.*), (no nearer|no path) for", l)
+        if m and on:
+            q(on)["byhand"].append(f"set down{' behind the door' if 'next door' in m[2] else ''} {m[1]} units on: no way there on foot")
         m = re.search(r"side: END (\S+) stage (-?\d+) running (\d): (.*)", l)
         if m:
             q(m[1])["why"] = f"stage {m[2]}, {'running' if m[3] == '1' else 'not running'}: {m[4]}"
@@ -194,7 +197,7 @@ def table(res, allq):
     out = ["# Side quests in the test player", "",
            "Written by `scripts/side_quests.py` (osk-sim, the whole game code on the computer). Nothing is ever started or forced for the player.",
            "*finished*: from its own start to its end. *finished, helped*: the same, but he could not do one thing himself (press a thing he never had",
-           "under the crosshair, get through to somebody), so it was done for him; that is not counted as finished.", "",
+           "under the crosshair, get through to somebody, find the way on foot), so it was done for him; that is not counted as finished.", "",
            f"**{n['finished'] - helped} of {len(allq)} finish by themselves**, {helped} with a hand, {n['stuck'] + n['ended']} stop on the way, {n['not begun']} do not begin, {n['not played']} not played yet.", ""]
     for group, qs in g.items():
         ok = [q for q in qs if res.get(q, {}).get("state") == "finished" and not res[q]["byhand"]]

@@ -22,6 +22,7 @@ typedef struct OskSideBrain {
     u32 (*quest)(OskQuestSys *qs, const u32 *line, u32 n);
     int (*over)(OskQuestSys *qs, u32 quest);
     u32 (*targets)(OskQuestSys *qs, u32 quest, OskQuestTarget *out, u32 cap); /* its own open objectives' */
+    int (*avoid)(u32 door);                                                   /* he cannot get to this door: 1 = the way is looked for again */
     void (*around)(OskQuestSys *qs, OskQuestTarget *t);                       /* the way leads through a door only a key opens: another */
     int (*busy)(OskQuestSys *qs, u32 quest);                                  /* a scene of it plays, one of its people is on the way */
     void (*next)(OskQuestSys *qs, u32 quest, const f32 pos[3], u32 world, u32 cell, OskSideGoal *out);
