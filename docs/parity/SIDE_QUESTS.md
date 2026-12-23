@@ -12,7 +12,7 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**183 of 375 are played to the end**, 53 more with a hand, 139 are not; 10 are cut.
+**184 of 375 are played to the end**, 53 more with a hand, 138 are not; 10 are cut.
 
 ## Companions: 17 of 23
 
@@ -44,7 +44,7 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | CompanionsRadiantMiscObjective | cut |  | nothing in the game's data sets another stage of it |
 | C00VilkasTrainingQuest | no | 200 | stage 200, not running: no way on, at (1497 -1340 31) cell 0007947a world 0001a26f |
 
-## College of Winterhold: 7 of 33
+## College of Winterhold: 8 of 33
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -58,16 +58,16 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | MGR21 | yes | 200 |  |
 | MGR30 | no |  | did not begin: stage 0, not running: no way on, at (37 -2523 -48) cell 0001380e world 0000003c |
 | MGRAppJzargo01 | no | 20 | stage 20, running: no way on, at (117960 122105 -10536) cell 00000000 world 0000003c; open objective: 20 "Test J'zargo's Flame Cloak spell on the undead (0/3)" |
-| MGRAppOnmund01 | no |  | did not begin: stage 0, running: 2400 s without a new stage, at (-266 402 -384) cell 000cab91 world 0000003c |
+| MGRAppOnmund01 | yes | 200 |  |
 | MGRArniel01 | helped | 200 | set down behind the door 520 units on: no way there on foot |
 | MGRArniel02 | yes | 200 |  |
 | MGRArniel03 | no |  | did not begin: stage 0, not running: no way on, at (37 -2523 -48) cell 0001380e world 0000003c |
 | MGRArniel04 | no |  | did not begin: stage 0, not running: no way on, at (37 -2523 -48) cell 0001380e world 0000003c |
 | MGRRogue | no |  | did not begin: stage 0, not running: no way on, at (814 -2728 0) cell 0001380e world 0000003c |
 | MGRejoinQuest | no |  | did not begin: stage 0, not running: no way on, at (37 -2523 -48) cell 0001380e world 0000003c |
-| MGRitual01 | no | 10 | stage 10, running: no way on, at (-133690 23317 -4405) cell 00000000 world 0000003c; open objective: 10 "Complete the book Powers of the Elements" |
+| MGRitual01 | no | 10 | stage 10, running: no way on, at (-133719 23384 -4433) cell 00000000 world 0000003c; open objective: 10 "Complete the book Powers of the Elements" |
 | MGRitual02 | helped | 200 | 000b323c (base 000b3238, 142 away, 1 up) never under the crosshair |
-| MGRitual03 | no | 10 | stage 10, running: no way on, at (113715 111617 -6909) cell 00000000 world 0000003c; open objective: 10 "Summon and subdue an Unbound Dremora" |
+| MGRitual03 | no | 10 | stage 10, running: no way on, at (113835 111673 -6909) cell 00000000 world 0000003c; open objective: 10 "Summon and subdue an Unbound Dremora" |
 | MGRitual04 | helped | 200 | set down behind the door 1318 units on: no way there on foot |
 | mg06 | no |  | not played yet |
 | MG01Pointer | yes | 200 |  |
@@ -173,7 +173,7 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | DA01 | yes | 110 |  |
 | DA02 | no | 10 | stage 10, running: 2400 s without a new stage, at (162601 26550 -3932) cell 00000000 world 0000003c; open objective: 10 "Lead someone to become trapped by the shrine and slay them" |
 | DA03 | helped | 200 | 00052535 (base 0001bfc5, 59 away, -3 up) never under the crosshair |
-| DA04 | no | 40 | stage 40, running: 2400 s without a new stage, at (3984 -3571 170) cell 00015257 world 0000003c; open objective: 41 "Harvest High Elf blood"; 42 "Harvest Wood Elf blood" |
+| DA04 | no | 40 | stage 40, running: no way on, at (-389 -1693 414) cell 0002d4e4 world 0000003c; open objective: 42 "Harvest Wood Elf blood" |
 | DA05 | helped | 200 | set down behind the door 1183 units on: no way there on foot |
 | DA06 | yes | 200 |  |
 | DA07 | helped | 100 | set down behind the door 340 units on: no way there on foot |
@@ -183,7 +183,7 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | DA11 | no |  | did not begin: stage 0, running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | DA13 | helped | 100 | set down behind the door 6876 units on: no way there on foot |
 | DA14 | yes | 200 |  |
-| DA15 | no | 100 | stage 100, running: 2400 s without a new stage, at (5273 -1000 991) cell 00000000 world 00034240; open objective: 10 "Gain access to the Pelagius Wing of the Blue Palace"; 100 "Use the Wabbajack to escape from Pelagius's Mind" |
+| DA15 | no | 100 | stage 100, running: 2400 s without a new stage, at (5412 -841 998) cell 00000000 world 00034240; open objective: 100 "Use the Wabbajack to escape from Pelagius's Mind" |
 | DA16 | helped | 200 | set down behind the door 12993 units on: no way there on foot |
 | DA01Intro | yes | 100 |  |
 | DA03Start | yes | 200 |  |

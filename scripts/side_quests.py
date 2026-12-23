@@ -81,6 +81,8 @@ CUT = {  # (what the game itself can tell, that nothing starts a quest, the test
     "FreeformFalkreathQuest01": "the dialogue that starts it asks for IsInFriendStatewithPlayer >= 75, which never comes about",
 }
 
+ENDS_AT = {"CWFinale": 400}  # over, though the quest itself runs on
+
 NO_END = set()  # quests that no stage completes: they just stop
 
 
@@ -101,11 +103,15 @@ def parse(log, line):
     """{quest: {...}} of one run"""
     R, last, cell, on = collections.OrderedDict(), "at the start", "", None
     err, un = collections.Counter(), set()
+    obj = collections.defaultdict(dict)  # {quest: {objective: completed}} since it began
     def q(n):
         return R.setdefault(n, dict(state="", began="", stages=[], byhand=[], why="", open=[]))
     for l in open(log, errors="replace"):
-        if "side:" not in l and "mq:" not in l and "script" not in l and "entered" not in l:
+        if "side:" not in l and "mq:" not in l and "script" not in l and "entered" not in l and ": objective " not in l:
             continue
+        m = re.search(r"quest (\S+): objective (\d+) (displayed|completed|failed)", l)
+        if m:
+            obj[m[1]][m[2]] = m[3] == "completed"
         m = re.search(r"side: BEGINS (\S+)", l)
         if m:
             x = q(m[1])
@@ -120,7 +126,8 @@ def parse(log, line):
         m = re.search(r"side: OVER (\S+) stage (-?\d+) completed (\d)(?: shown (\d+) open (\d+) completes (\d))?", l)
         if m:
             x = q(m[1])  # (stopped before its end is not finished: a favour whose place he left, a job that was not taken)
-            x["state"] = "finished" if m[3] == "1" or m[6] == "0" and m[5] == "0" and m[4] != "0" else "finished" if x["state"] == "finished" else "ended"
+            done = m[6] == "0" and (m[5] == "0" and m[4] != "0" or obj[m[1]] and all(obj.pop(m[1]).values()))  # (no stage completes it: all it asked for was done)
+            x["state"] = "finished" if m[3] == "1" or done else "finished" if x["state"] == "finished" else "ended"
             x["why"] = "" if x["state"] == "finished" else f"stopped at stage {m[2]} without being completed"
         m = re.search(r"side: on (\S+) \(stage", l)
         if m:
@@ -293,6 +300,8 @@ def verdict(q, res):
     if not r:
         return "no", "", "not played yet"
     at = str(r["stages"][-1]) if r["stages"] else ""
+    if q in ENDS_AT and r["stages"] and max(r["stages"]) >= ENDS_AT[q]:  # (it goes on for good: soldiers stay at their posts)
+        r = dict(r, state="finished")
     if r["state"] == "finished":
         return ("helped", at, r["byhand"][0]) if r["byhand"] else ("yes", at, "")
     if q in CUT or r["state"] == "cut":

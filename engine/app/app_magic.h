@@ -105,6 +105,7 @@ typedef struct AppMagicFrame {
 /* The player's staff (WEAP animation type 8) in a hand (0 left, 1 right): its enchantment (ENCH) casts with that hand's
  * button instead of a swing, paid from the staff's charge. weapon 0 = none. Returns 1 when the hand holds it. */
 /* (a scroll in the hand: `weapon` and `ench` both the SCRL) */
+f32 app_magic_charge_time(u32 spell); /* s to hold a spell the player knows before it is ready (0: he does not know it) */
 int app_magic_set_staff(int hand, u32 weapon, u32 ench);
 /* NPC combat magic. app_magic_npc_combat: every frame for an NPC that fights: hands its combat AI the spells it knows (its
  * NPC_ and race spell lists, leveled lists at its level, the staff in its hand), its combat style (CSTY) and its health

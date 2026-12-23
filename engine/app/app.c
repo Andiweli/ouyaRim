@@ -6523,14 +6523,14 @@ static void bot_break(OskInput *in, f32 dt) {
     if (s_bot_break.swing < 0.1f) in->buttons = A.settings.btn_attack;
 }
 /* The side-quest run's spells: into his right hand, at the place, for as long as it takes; then the weapon again. */
-static struct { f32 t, wait, at[3]; int aim, staff; } s_bot_spell;
+static struct { f32 t, full, wait, at[3]; int aim, staff; } s_bot_spell;
 static int bot_casting(void) { return s_bot_spell.t > 0.f; }
 static u32 s_bot_spell_on; /* the thing his last spell reached */
 static int bot_cast_start(u32 what, const f32 at[3]) {
     const int staff = osk_items_kind(what) == OSK_ITEM_WEAPON || osk_items_kind(what) == OSK_ITEM_SCROLL;
     if (staff) app_magic_weapon_taken();
     if (staff ? !osk_inv_equip(what, 1) && !osk_inv_is_equipped(what) : !app_magic_equip_spell(1, what)) return 0;
-    s_bot_spell.t = 6.f, s_bot_spell.wait = 1.5f, s_bot_spell.aim = at != NULL, s_bot_spell.staff = staff;
+    s_bot_spell.t = 6.f + app_magic_charge_time(what), s_bot_spell.full = s_bot_spell.t - 1.5f, s_bot_spell.wait = 1.5f, s_bot_spell.aim = at != NULL, s_bot_spell.staff = staff;
     if (at) memcpy(s_bot_spell.at, at, 12);
     return 1;
 }
@@ -6562,11 +6562,11 @@ static void bot_spell(OskInput *in, f32 dt) {
     } else if ((s_bot_spell.wait -= dt) > 0.f) return;
     else {
         if (s_bot_spell.aim && s_bot_spell.t > 1.5f && bot_spell_bars()) {
-            if (s_bot_spell.t < 4.5f) s_bot_spell.t = 1.5f; /* begun: let go */
+            if (s_bot_spell.t < s_bot_spell.full) s_bot_spell.t = 1.5f; /* begun: let go */
             else if (s_bot_spell.wait > -12.f) return;      /* until he has gone by */
         }
         s_bot_spell.t -= dt;
-        if (s_bot_spell.t > 1.5f) { in->buttons = A.settings.btn_attack; if (s_bot_spell.t > 4.5f - dt) in->pressed = A.settings.btn_attack; return; } /* held, then let go */
+        if (s_bot_spell.t > 1.5f) { in->buttons = A.settings.btn_attack; if (s_bot_spell.t > s_bot_spell.full - dt) in->pressed = A.settings.btn_attack; return; } /* held, then let go */
         if (s_bot_spell.t > 0.f) return;
     }
     if (!s_bot_spell.staff) app_magic_equip_spell(1, 0);
