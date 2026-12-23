@@ -10,7 +10,7 @@ your own copy of the game at 960 x 544.
 ![Controller](https://img.shields.io/badge/Controls-Gamepad-blueviolet)
 ![Status](https://img.shields.io/badge/status-in%20development-yellow)
 
-[![Support via PayPal](https://img.shields.io/badge/Support%20via-PayPal-0070BA?logo=paypal&logoColor=white)](https://paypal.me/andiweli)
+<!-- until the license is settled: [![Support via PayPal](https://img.shields.io/badge/Support%20via-PayPal-0070BA?logo=paypal&logoColor=white)](https://paypal.me/andiweli) -->
 
 > [!IMPORTANT]
 > **There is nothing to download yet.** ouyaRim runs on a real OUYA, but it is still a test version, and neither the app nor
