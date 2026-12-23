@@ -2296,6 +2296,7 @@ static int bot_can_loot(OskQuestSys *qs, u32 cont) {
     const OskRecRefLoc *l = osk_q_refl(qs, cont);
     const RefState *r = osk_q_ref(qs, cont, 0);
     if (osk_q_ref_dead(qs, cont)) return 1;
+    if (g_app_does && cont == 0xD762Eu) return 0; /* the College's store of quest things, under the floor of the hall */
     return !(l && (l->flags & OSK_REFL_ACTOR)) && !(r && r->base && osk_q_fdir(qs, r->base) == OSK_FOURCC('N', 'P', 'C', '_'));
 }
 /* T-QUEST8: an open objective of the quest points at `ref` */

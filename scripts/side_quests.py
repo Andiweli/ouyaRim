@@ -63,6 +63,7 @@ SETUP = {q: f";player.advskill {k} 900000" for q, k in dict(MGRitual01="Destruct
 SETUP.update({q: ";player.additem 2996f 4" for q in "CR01 CR02 CR04 CR05 CR06 CR07 CR08 CR12 CR13 CR14 CRTwinsPostQuest".split()})
 
 
+FRAMES = {"DA04": 2, "DA15": 2, "MGRitual01": 2}  # a long way: that many times --frames
 ROUNDS = {"CR13": 2}  # played more than once, and its last save kept for others
 
 
@@ -235,7 +236,7 @@ def run_all(o, todo, res, rf):
                 env["OSK_MQ_SAVE_AT"] = SAVE_AT.get(n, "")
                 shutil.rmtree(d + "/new", ignore_errors=True)
                 os.makedirs(d + "/new")
-            p = subprocess.Popen([sim, "--data", o.data.rstrip("/") + "/", "--load", sv, "--frames", str(o.frames * (8 if len(line) > 1 else 1)), "--fast", "--audio-volume", "0"],
+            p = subprocess.Popen([sim, "--data", o.data.rstrip("/") + "/", "--load", sv, "--frames", str(o.frames * (8 if len(line) > 1 else FRAMES.get(line[0], 1))), "--fast", "--audio-volume", "0"],
                                  stdout=open(log, "w"), stderr=subprocess.STDOUT, env=env, stdin=subprocess.DEVNULL)
             live.append((n, line, first, d, log, p, time.time()))
         time.sleep(0.2)

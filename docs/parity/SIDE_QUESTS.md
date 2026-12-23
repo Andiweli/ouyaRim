@@ -12,7 +12,7 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**181 of 375 are played to the end**, 49 more with a hand, 145 are not; 10 are cut.
+**183 of 375 are played to the end**, 53 more with a hand, 139 are not; 10 are cut.
 
 ## Companions: 17 of 23
 
@@ -42,7 +42,7 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | DA02KillObj | no |  | did not begin |
 | CompanionsMiscObjective | yes | 255 |  |
 | CompanionsRadiantMiscObjective | cut |  | nothing in the game's data sets another stage of it |
-| C00VilkasTrainingQuest | no | 200 | stage 200, not running: no way on, at (-649 -512 64) cell 000165b5 world 0001a26f |
+| C00VilkasTrainingQuest | no | 200 | stage 200, not running: no way on, at (1497 -1340 31) cell 0007947a world 0001a26f |
 
 ## College of Winterhold: 7 of 33
 
@@ -57,17 +57,17 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | MG08 | no |  | not played yet |
 | MGR21 | yes | 200 |  |
 | MGR30 | no |  | did not begin: stage 0, not running: no way on, at (37 -2523 -48) cell 0001380e world 0000003c |
-| MGRAppJzargo01 | no |  | did not begin: stage 0, running: no way on, at (117217 112476 -7744) cell 00000000 world 0000003c |
-| MGRAppOnmund01 | no |  | did not begin: stage 0, running: no way on, at (117218 112478 -7744) cell 00000000 world 0000003c |
+| MGRAppJzargo01 | no | 20 | stage 20, running: no way on, at (117960 122105 -10536) cell 00000000 world 0000003c; open objective: 20 "Test J'zargo's Flame Cloak spell on the undead (0/3)" |
+| MGRAppOnmund01 | no |  | did not begin: stage 0, running: 2400 s without a new stage, at (-266 402 -384) cell 000cab91 world 0000003c |
 | MGRArniel01 | helped | 200 | set down behind the door 520 units on: no way there on foot |
 | MGRArniel02 | yes | 200 |  |
 | MGRArniel03 | no |  | did not begin: stage 0, not running: no way on, at (37 -2523 -48) cell 0001380e world 0000003c |
 | MGRArniel04 | no |  | did not begin: stage 0, not running: no way on, at (37 -2523 -48) cell 0001380e world 0000003c |
 | MGRRogue | no |  | did not begin: stage 0, not running: no way on, at (814 -2728 0) cell 0001380e world 0000003c |
 | MGRejoinQuest | no |  | did not begin: stage 0, not running: no way on, at (37 -2523 -48) cell 0001380e world 0000003c |
-| MGRitual01 | no | 10 | stage 10, running: no way on, at (111684 107233 -8128) cell 00000000 world 0000003c; open objective: 10 "Complete the book Powers of the Elements" |
-| MGRitual02 | no | 10 | stage 10, running: no way on, at (117129 112457 -7744) cell 00000000 world 0000003c; open objective: 10 "Bring the Four Master Illusion texts to Drevis Neloren" |
-| MGRitual03 | no | 10 | stage 10, running: no way on, at (113866 111664 -6909) cell 00000000 world 0000003c; open objective: 10 "Summon and subdue an Unbound Dremora" |
+| MGRitual01 | no | 10 | stage 10, running: no way on, at (-133690 23317 -4405) cell 00000000 world 0000003c; open objective: 10 "Complete the book Powers of the Elements" |
+| MGRitual02 | helped | 200 | 000b323c (base 000b3238, 142 away, 1 up) never under the crosshair |
+| MGRitual03 | no | 10 | stage 10, running: no way on, at (113715 111617 -6909) cell 00000000 world 0000003c; open objective: 10 "Summon and subdue an Unbound Dremora" |
 | MGRitual04 | helped | 200 | set down behind the door 1318 units on: no way there on foot |
 | mg06 | no |  | not played yet |
 | MG01Pointer | yes | 200 |  |
@@ -79,21 +79,21 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | MGR20 | helped | 200 | set down behind the door 1591 units on: no way there on foot |
 | MGR20B | no |  | did not begin: stage 0, not running: no way on, at (117218 112478 -7744) cell 00000000 world 0000003c |
 | MGRAppBrelyna01 | yes | 200 |  |
-| MG03_dunFellglowKeepQST | no |  | did not begin: stage 0, not running: 2400 s without a new stage, at (2546 -499 159) cell 00015283 world 0000003c |
-| MGRitual05 | no | 10 | stage 10, running: 2400 s without a new stage, at (1052 9200 1171) cell 00022f52 world 0000003c; open objective: 10 "Use Kavohzein's Fang to collect Heartscales" |
+| MG03_dunFellglowKeepQST | no |  | did not begin: stage 0, not running: 2400 s without a new stage, at (2544 -495 107) cell 00015283 world 0000003c |
+| MGRitual05 | helped | 200 | set down behind the door 7791 units on: no way there on foot |
 
-## Thieves Guild: 16 of 34
+## Thieves Guild: 17 of 34
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
 | TG00MaulHandler | no |  | did not begin: stage 0, not running: no way on, at (1014 -526 -1568) cell 0002e521 world 0000003c |
 | TG00MiscHandler | yes |  |  |
-| TG02B | no |  | did not begin: stage 0, not running: no way on, at (25572 -3984 -2982) cell 00000000 world 0001a26f |
-| TG04EECHandler | no | 30 | stage 30, running: no way on, at (2110 -1710 64) cell 00016777 world 0000003c |
+| TG02B | yes |  |  |
+| TG04EECHandler | no | 30 | stage 30, running: no way on, at (2053 -1747 64) cell 00016777 world 0000003c |
 | TG04Post | yes | 200 |  |
 | TGCrownMisc | yes |  |  |
 | TGFenceCaravan | no |  | did not begin: stage 0, not running: no way on, at (1167 -1233 -1568) cell 0002e521 world 0000003c |
-| TGLarceny | no | 75 |  |
+| TGLarceny | no | 35 | stage 35, running: 2400 s without a new stage, at (-1862 -1494 434) cell 00025e24 world 0000003c |
 | TG03SP | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | TG00 | helped | 200 | 00020545 does not talk: loaded 1 dead 0 combat 0 scene 1 walks 0 |
 | TG01 | helped | 200 | 00019dd0 does not talk: loaded 1 dead 0 combat 0 scene 0 walks 0 |
@@ -107,19 +107,19 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | TG08B | helped | 200 | 000527e8 (base 000bddc1, 154 away, -51 up) never under the crosshair |
 | TG09 | yes | 200 |  |
 | TGBan | no |  | did not begin: stage 0, not running: no way on, at (1014 -526 -1568) cell 0002e521 world 0000003c |
-| TGCrown | no |  | did not begin: stage 0, running: 2400 s without a new stage, at (-175807 5852 -3184) cell 00000000 world 00016d71 |
+| TGCrown | no | 20 |  |
 | TGLeadership | no |  | did not begin: stage 0, not running: no way on, at (1167 -1233 -1568) cell 0002e521 world 0000003c |
 | TGRBE | yes | 200 |  |
 | TGRDU | yes | 200 |  |
 | TGRFO | yes | 200 |  |
-| TGRGF | no | 10 | stage 10, running: no way on, at (17659 -12348 -4739) cell 00000000 world 0000003c; open objective: 10 "Retrieve Flawless Sapphire from Bjorlam in Whiterun" |
+| TGRGF | no | 10 | stage 10, running: no way on, at (17406 -12803 -4762) cell 00000000 world 0000003c; open objective: 10 "Retrieve Flawless Sapphire from Bjorlam in Whiterun" |
 | TGRHC | yes | 200 |  |
-| TGRNT | no | 10 | stage 10, running: no way on, at (172869 -97278 10692) cell 00000000 world 00016bb4; open objective: 10 "Steal 500 gold in goods from Whiterun" |
+| TGRNT | no | 10 | stage 10, running: no way on, at (172768 -97212 10693) cell 00000000 world 00016bb4; open objective: 10 "Steal 500 gold in goods from Whiterun" |
 | TGRSL | yes | 200 |  |
-| TGTQ01 | no |  | did not begin: stage 0, not running: no way on, at (176879 -97499 10914) cell 00000000 world 00016bb4 |
-| TGTQ02 | no |  | did not begin: stage 0, not running: no way on, at (176878 -97499 10914) cell 00000000 world 00016bb4 |
-| TGTQ03 | no |  | did not begin: stage 0, not running: no way on, at (176878 -97499 10914) cell 00000000 world 00016bb4 |
-| TGTQ04 | no |  | did not begin: stage 0, not running: no way on, at (176822 -97583 10920) cell 00000000 world 00016bb4 |
+| TGTQ01 | no |  | did not begin: stage 0, not running: no way on, at (176878 -97499 10914) cell 00000000 world 00016bb4 |
+| TGTQ02 | no |  | did not begin: stage 0, not running: no way on, at (176811 -97561 10920) cell 00000000 world 00016bb4 |
+| TGTQ03 | no |  | did not begin: stage 0, not running: no way on, at (176812 -97564 10920) cell 00000000 world 00016bb4 |
+| TGTQ04 | no |  | did not begin: stage 0, not running: no way on, at (176878 -97499 10914) cell 00000000 world 00016bb4 |
 
 ## Dark Brotherhood: 29 of 39
 
@@ -156,10 +156,10 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | DBSideContract12 | yes | 255 |  |
 | DBrecurring | yes | 200 |  |
 | DarkBrotherhoodSanctuaryRepair | yes | 200 |  |
-| DB01MiscObjective | no |  | did not begin: stage 0, not running: 2400 s without a new stage, at (-217 2741 -15) cell 000165a3 world 0001a26f |
+| DB01MiscObjective | no |  | did not begin: stage 0, not running: 2400 s without a new stage, at (24934 -6895 -3405) cell 00000000 world 0001a26f |
 | DB01Objective | yes | 200 |  |
 | DBOlavaReadingMiscObjective | no |  | did not begin: stage 0, not running: no way on, at (1545 -950 -846) cell 000ad5a1 world 0000003c |
-| DBOlavaReadingTreasureObjective | no |  | did not begin: stage 0, not running: no way on, at (-396 -1059 125) cell 0001605e world 0001a26f |
+| DBOlavaReadingTreasureObjective | no |  | did not begin: stage 0, not running: no way on, at (22402 -9288 -3573) cell 00000000 world 0001a26f |
 | DBRecurringIntroMisc | cut |  | nothing in the game's data starts it |
 | DBTortureTreasureMiscObjective1 | no |  | did not begin: stage 0, not running: no way on, at (2596 4534 5628) cell 000193ee world 0000003c |
 | DBTortureTreasureMiscObjective2 | no |  | did not begin: stage 0, not running: no way on, at (2596 4534 5628) cell 000193ee world 0000003c |
@@ -171,19 +171,19 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | quest | played to the end | stage | reason |
 |---|---|---|---|
 | DA01 | yes | 110 |  |
-| DA02 | no | 10 | stage 10, running: 2400 s without a new stage, at (162517 26347 -3920) cell 00000000 world 0000003c; open objective: 10 "Lead someone to become trapped by the shrine and slay them" |
+| DA02 | no | 10 | stage 10, running: 2400 s without a new stage, at (162601 26550 -3932) cell 00000000 world 0000003c; open objective: 10 "Lead someone to become trapped by the shrine and slay them" |
 | DA03 | helped | 200 | 00052535 (base 0001bfc5, 59 away, -3 up) never under the crosshair |
-| DA04 | no | 40 | stage 40, running: 2400 s without a new stage, at (1047 8183 13551) cell 00078124 world 0000003c; open objective: 41 "Harvest High Elf blood"; 42 "Harvest Wood Elf blood" |
+| DA04 | no | 40 | stage 40, running: 2400 s without a new stage, at (3984 -3571 170) cell 00015257 world 0000003c; open objective: 41 "Harvest High Elf blood"; 42 "Harvest Wood Elf blood" |
 | DA05 | helped | 200 | set down behind the door 1183 units on: no way there on foot |
 | DA06 | yes | 200 |  |
 | DA07 | helped | 100 | set down behind the door 340 units on: no way there on foot |
-| DA08 | no |  | did not begin: stage 0, running: no way on, at (54788 -35877 23464) cell 00000000 world 0000003c |
-| DA09 | no | 300 | stage 300, running: 2400 s without a new stage, at (10205 -3492 -870) cell 00015255 world 0000003c; open objective: 20 "Guide Meridia's Light through the temple" |
-| DA10 | no |  | did not begin: stage 0, not running: no way on, at (-175241 5802 -3325) cell 00000000 world 00016d71 |
+| DA08 | no |  | did not begin: stage 0, running: no way on, at (54843 -35900 23464) cell 00000000 world 0000003c |
+| DA09 | no | 300 | stage 300, running: 2400 s without a new stage, at (-88264 99791 -7986) cell 00000000 world 0000003c; open objective: 20 "Guide Meridia's Light through the temple" |
+| DA10 | no |  | did not begin: stage 0, not running: no way on, at (-175244 5784 -3326) cell 00000000 world 00016d71 |
 | DA11 | no |  | did not begin: stage 0, running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | DA13 | helped | 100 | set down behind the door 6876 units on: no way there on foot |
 | DA14 | yes | 200 |  |
-| DA15 | no | 100 | stage 100, running: 2400 s without a new stage, at (-3362 7597 1409) cell 00000000 world 00034240; open objective: 100 "Use the Wabbajack to escape from Pelagius's Mind" |
+| DA15 | no | 100 | stage 100, running: 2400 s without a new stage, at (5273 -1000 991) cell 00000000 world 00034240; open objective: 10 "Gain access to the Pelagius Wing of the Blue Palace"; 100 "Use the Wabbajack to escape from Pelagius's Mind" |
 | DA16 | helped | 200 | set down behind the door 12993 units on: no way there on foot |
 | DA01Intro | yes | 100 |  |
 | DA03Start | yes | 200 |  |
@@ -205,41 +205,41 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | BardsCollegeLute | helped | 200 | 0004bae2 (base 00022f54, 32 away, -3 up) never under the crosshair |
 | MQ201RecoverGearMISC | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | MQ306 | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
-| MS01MiscObjectives | no |  | did not begin: stage 0, running: no way on, at (-174078 4701 -3432) cell 00000000 world 00016d71 |
+| MS01MiscObjectives | no | 20 |  |
 | MS05Rumor | yes | 20 |  |
 | MS05Start | yes | 10 |  |
 | MS06Rumor | yes | 20 |  |
 | MS07Rumor | yes | 20 |  |
-| MS10MiscObjPointer | no |  | did not begin: stage 0, not running: no way on, at (1400 -898 274) cell 000240b7 world 0000003c |
+| MS10MiscObjPointer | no |  | did not begin: stage 0, not running: no way on, at (-24 -2977 448) cell 00016784 world 0001691d |
 | MS13Intro | yes | 10 |  |
 | T01DegaineFavor | yes | 200 |  |
 | T01Intro | yes | 20 |  |
 | T03Intro | yes | 20 |  |
 | MS06Start | helped | 250 | set down behind the door 7036 units on: no way there on foot |
 | T01 | yes | 200 |  |
-| T03 | no | 40 | stage 40, running: 2400 s without a new stage, at (20561 -7304 -3650) cell 00000000 world 0001a26f; open objective: 40 "Retrieve Eldergleam sap" |
+| T03 | no | 40 | stage 40, running: 2400 s without a new stage, at (19244 -7427 -3595) cell 00000000 world 0000003c; open objective: 40 "Retrieve Eldergleam sap" |
 | t02 | yes | 200 |  |
 | BardsCollegePoeticEdda | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | MS01 | helped | 95 | set down behind the door 400 units on: no way there on foot |
 | MS02 | yes | 250 |  |
-| MS03 | no | 300 | stopped at stage 300 without being completed |
+| MS03 | no | 300 |  |
 | MS04 | yes | 1000 |  |
 | MS05 | helped | 300 | set down behind the door 9029 units on: no way there on foot |
 | MS06 | no |  | did not begin: stage 0, not running: no way on, at (-1583 -1124 -330) cell 000ac5d2 world 0000003c |
 | MS07 | helped | 250 | set down behind the door 568 units on: no way there on foot |
-| MS08 | no | 175 | stage 175, running: 2400 s without a new stage, at (22831 -7663 -3504) cell 00000000 world 0001a26f; open objective: 100 "Kill Kematu"; 175 "Lead Saadia to the Whiterun Stables" |
+| MS08 | no | 175 | stage 175, running: 2400 s without a new stage, at (22741 -7670 -3508) cell 00000000 world 0001a26f; open objective: 100 "Kill Kematu"; 175 "Lead Saadia to the Whiterun Stables" |
 | MS09 | helped | 200 | set down behind the door 3903 units on: no way there on foot |
 | MS10 | yes |  |  |
-| MS11 | no |  | did not begin: stage 0, not running: no way on, at (134331 37473 -12214) cell 00000000 world 0001691d |
+| MS11 | helped | 100 | 000d56a4 (base 00021683, 57 away, -49 up) never under the crosshair |
 | MS11b | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | MS12 | yes | 100 |  |
-| MS12b | no |  | did not begin: stage 0, not running: no way on, at (1499 -5060 64) cell 0001678c world 0001691d |
+| MS12b | no |  | did not begin: stage 0, not running: no way on, at (1437 -5115 64) cell 0001678c world 0001691d |
 | MS13 | yes | 100 |  |
 | MS14 | no | 40 | stage 40, running: 2400 s without a new stage, at (-39043 63948 -13905) cell 00000000 world 0000003c; open objective: 40 "Find Helgi after dark" |
-| NN01 | no | 20 | stage 20, running: no way on, at (112095 -71703 11512) cell 00000000 world 0000003c; open objective: 10 "Collect Crimson Nirnroot in Blackreach  (0/30)" |
+| NN01 | no | 20 | stage 20, running: no way on, at (112086 -71708 11512) cell 00000000 world 0000003c; open objective: 10 "Collect Crimson Nirnroot in Blackreach  (0/30)" |
 | VC01 | no |  | did not begin: stage 0, running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 
-## Dungeons: 12 of 25
+## Dungeons: 13 of 25
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -247,7 +247,7 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | dunAnsilvundQST | helped | 100 | set down behind the door 103 units on: no way there on foot |
 | dunBlindCliffQST | yes | 100 |  |
 | dunFrostflowAbyssQST | helped | 100 | set down 109621 units on: no way there on foot |
-| dunFrostmereToggleQST | no |  | did not begin: stage 0, not running: no way on, at (4494 121 -1972) cell 00000000 world 000c97eb |
+| dunFrostmereToggleQST | yes | 20 |  |
 | dunMistwatchQST | yes | 100 |  |
 | dunMossMotherQST | no | 10 |  |
 | dunNilheimQST | yes | 100 |  |
@@ -256,15 +256,15 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | dunRobbersGorgeQST | cut | 50 | nothing in the game's data sets another stage of it |
 | dunSleepingTreeCampQST | yes | 3 |  |
 | dunSouthfringeQST | yes | 100 |  |
-| dunBleakFallsBarrowQST | no | 91 | stage 91, running: 2400 s without a new stage, at (-12999 -47736 4194) cell 00000000 world 0000003c |
-| dunForelhostQST | no | 15 | stage 15, running: 2400 s without a new stage, at (1945 9135 1162) cell 00022f52 world 0000003c; open objective: 10 "(Optional) Find Skorm Snow-Strider's journal"; 50 "Obtain Rahgot's mask" |
+| dunBleakFallsBarrowQST | no | 91 | stage 91, running: 2400 s without a new stage, at (-13484 -470 1688) cell 000371dd world 0000003c |
+| dunForelhostQST | helped | 200 | set down behind the door 1829 units on: no way there on foot |
 | dunGauldursonQST | no | 100 |  |
-| dunHighGateRuinsQST | no | 150 | stopped at stage 150 without being completed |
+| dunHighGateRuinsQST | no | 150 |  |
 | dunHillgrundsTombQST | helped | 200 | set down behind the door 7663 units on: no way there on foot |
 | dunNchuandZelQst | yes | 110 |  |
 | dunShipwreck04QST | cut |  | nothing in the game's data sets another stage of it |
-| dunYngolBarrowQST | no | 100 | stopped at stage 100 without being completed |
-| dunDarklightQST | no | 16 | stage 16, running: 2400 s without a new stage, at (2272 1934 6021) cell 0003cbcb world 0000003c; open objective: 10 "Help Illia reach the top of Darklight Tower" |
+| dunYngolBarrowQST | no | 100 |  |
+| dunDarklightQST | no | 16 | stage 16, running: 2400 s without a new stage, at (2286 1948 6018) cell 0003cbcb world 0000003c; open objective: 10 "Help Illia reach the top of Darklight Tower" |
 | dunFrostmereCryptQST | yes | 100 |  |
 | dunHunterQST | yes | 100 |  |
 | dunTrevasWatchQST | yes | 100 |  |
@@ -280,15 +280,15 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | CW02A | yes | 200 |  |
 | CW02B | yes | 200 |  |
 | CW03 | yes | 255 |  |
-| CWCampaignObj | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
-| CWFortSiegeCapital | no |  | did not begin: stage 0, not running: no way on, at (112 2350 -80) cell 000165a3 world 0001a26f |
+| CWCampaignObj | no |  | did not begin: stage 0, not running: no way on, at (134884 35037 -12451) cell 00000000 world 0001691d |
+| CWFortSiegeCapital | no | 9999 | stage 9999, not running: no way on, at (-202 2314 -80) cell 000165a3 world 0001a26f |
 | CWFortSiegeFort | yes | 300 |  |
 | CWMission03 | yes | 255 |  |
 | CWMission04 | helped | 255 | 0005d57d (base 000fe52e, 140 away, -76 up) never under the crosshair |
 | CWMission07 | yes | 255 |  |
 | CWObj | yes | 255 |  |
-| CWResolution01 | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
-| CWResolution02 | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| CWResolution01 | no |  | did not begin: stage 0, not running: no way on, at (134884 35037 -12451) cell 00000000 world 0001691d |
+| CWResolution02 | no |  | did not begin: stage 0, not running: no way on, at (134884 35037 -12451) cell 00000000 world 0001691d |
 | CWSiegeAttackObj | cut |  | nothing in the game's data starts it |
 | CWSiegeDefendObj | cut |  | nothing in the game's data starts it |
 | CWSiegeObj | yes | 9999 |  |
@@ -302,9 +302,9 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
-| DarkwaterCrossingDerkeethusRescueQuest | no | 20 | stage 20, running: 2400 s without a new stage, at (103434 -47465 -2088) cell 00000000 world 0002c965; open objective: 20 "Get Derkeethus out of the cave." |
+| DarkwaterCrossingDerkeethusRescueQuest | no | 20 | stage 20, running: 2400 s without a new stage, at (104186 -51001 -1488) cell 00000000 world 0002c965; open objective: 20 "Get Derkeethus out of the cave." |
 | DialogueCidhnaMine | no | 30 |  |
-| DialogueSolitudeGuardIntro | no | 10 | stage 10, running: no way on, at (-69449 102777 -9167) cell 00000000 world 0000003c |
+| DialogueSolitudeGuardIntro | no | 10 | stage 10, running: no way on, at (-69495 102768 -9179) cell 00000000 world 0000003c |
 | Favor001 | yes | 200 |  |
 | Favor013 | yes | 15 |  |
 | Favor018 | helped |  | set down 93598 units on: no way there on foot |
@@ -321,8 +321,8 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | Favor205 | helped | 200 | set down 103967 units on: no way there on foot |
 | Favor250 | no | 20 | stopped at stage 200 without being completed |
 | Favor252 | no | 200 | stopped at stage 200 without being completed |
-| Favor253 | no |  | stage 0, not running: no way on, at (22267 -7507 -3529) cell 00000000 world 0001a26f |
-| Favor254 | no | 200 | stopped at stage 200 without being completed |
+| Favor253 | no |  | stage 0, not running: no way on, at (22254 -7604 -3531) cell 00000000 world 0001a26f |
+| Favor254 | no | 200 |  |
 | Favor255 | no | 200 |  |
 | Favor256 | no | 200 | stopped at stage 200 without being completed |
 | Favor257 | no | 200 | stopped at stage 200 without being completed |
@@ -330,7 +330,7 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | FavorJarlsMakeFriends | yes |  |  |
 | FavorOrcsIntro | helped | 100 | set down 146204 units on: no way there on foot |
 | FreeformCaravansA | yes | 200 |  |
-| FreeformCidhnaMineA | no | 20 | stage 20, running: 2400 s without a new stage, at (-4889 -1642 -179) cell 00016203 world 00016d71; open objective: 20 "Get a bottle of Skooma for Grisvar" |
+| FreeformCidhnaMineA | no | 20 | stage 20, running: 2400 s without a new stage, at (-1684 -1061 269) cell 00016203 world 00016d71; open objective: 20 "Get a bottle of Skooma for Grisvar" |
 | FreeformDragonBridge01 | no |  | did not begin |
 | FreeformDushnikhYalA | yes | 20 |  |
 | FreeformFalkreathQuest01 | cut |  | the dialogue that starts it asks for IsInFriendStatewithPlayer >= 75, which never comes about |
@@ -385,7 +385,7 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | FreeformShipsWindhelm | yes | 200 |  |
 | FreeformShorsStone01 | yes | 200 |  |
 | FreeformShorsStone02 | yes | 200 |  |
-| FreeformSkyHavenTempleB | no |  | did not begin: stage 0, not running: no way on, at (131526 -1632 3216) cell 00000000 world 00035699 |
+| FreeformSkyHavenTempleB | no |  | did not begin: stage 0, not running: no way on, at (19840 -7435 -3603) cell 00000000 world 0001a26f |
 | FreeformSkyHavenTempleD | no |  | did not begin: stage 0, running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | FreeformSkyhavenTempleA | no |  | did not begin: stage 0, running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | FreeformSoljundsSinkholeA | yes | 100 |  |

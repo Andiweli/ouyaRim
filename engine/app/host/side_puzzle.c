@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "inventory/inventory.h"
 
 #define FROSTBITE 0x2B96Bu
 #define FLAMES 0x12FCDu
@@ -32,11 +33,81 @@ static int oculory(OskQuestSys *qs, OskSideGoal *g) {
     for (int i = 0; i < 3; i++) if (var_of(qs, lens[i], "DomeReady") <= 0) return put(qs, g, OSK_SIDE_USE, button[i], 0);
     return 0;
 }
+/* What a stage takes that no marker and no script of a setter tells: read up in the quest's own records and scripts, and done
+ * by his own hands. The steps of one quest and stage are gone through in order, then once more, three times at most. */
+#define AL(id) (0xA0000000u | (id))            /* whatever the quest's alias `id` holds */
+#define SPARKS 0x2DD2Au
+#define UNBOUND 0x99F39u
+typedef struct { const char *quest; s16 from, to; u8 how; u32 ref, item; f32 amount; } Step; /* amount: hours or, below 0, seconds */
+static const Step k_steps[] = {
+    /* Powers of the Elements: on each pedestal it is lit by its element, and the last book is read */
+    {"MGRitual01", 10, 10, OSK_SIDE_USE, AL(1), 0, 0}, {"MGRitual01", 10, 10, OSK_SIDE_CAST, AL(1), FLAMES, 0}, {"MGRitual01", 10, 10, OSK_SIDE_USE, AL(1), 0, 0},
+    {"MGRitual01", 10, 10, OSK_SIDE_USE, AL(6), 0, 0}, {"MGRitual01", 10, 10, OSK_SIDE_CAST, AL(6), FROSTBITE, 0}, {"MGRitual01", 10, 10, OSK_SIDE_USE, AL(6), 0, 0},
+    {"MGRitual01", 10, 10, OSK_SIDE_USE, AL(11), 0, 0}, {"MGRitual01", 10, 10, OSK_SIDE_CAST, AL(11), SPARKS, 0}, {"MGRitual01", 10, 10, OSK_SIDE_USE, AL(11), 0, 0},
+    {"MGRitual01", 10, 10, OSK_SIDE_WEAR, 0, 0xF37D0u, 0},
+    /* the Master Illusion texts are there to be seen under the Vision of the Tenth Eye only */
+    {"MGRitual02", 10, 10, OSK_SIDE_VISIT, AL(1), 260, 0}, {"MGRitual02", 10, 10, OSK_SIDE_CAST, 0, 0xB323Eu, 0}, {"MGRitual02", 10, 10, OSK_SIDE_TAKE, AL(1), 0, 0},
+    {"MGRitual02", 10, 10, OSK_SIDE_VISIT, AL(2), 260, 0}, {"MGRitual02", 10, 10, OSK_SIDE_CAST, 0, 0xB323Eu, 0}, {"MGRitual02", 10, 10, OSK_SIDE_TAKE, AL(2), 0, 0},
+    {"MGRitual02", 10, 10, OSK_SIDE_VISIT, AL(3), 260, 0}, {"MGRitual02", 10, 10, OSK_SIDE_CAST, 0, 0xB323Eu, 0}, {"MGRitual02", 10, 10, OSK_SIDE_TAKE, AL(3), 0, 0},
+    {"MGRitual02", 10, 10, OSK_SIDE_VISIT, AL(4), 260, 0}, {"MGRitual02", 10, 10, OSK_SIDE_CAST, 0, 0xB323Eu, 0}, {"MGRitual02", 10, 10, OSK_SIDE_TAKE, AL(4), 0, 0},
+    /* the Unbound Dremora: called three times in the circle on the roof, spoken to, struck down twice */
+#define DREMORA(stage) {"MGRitual03", stage, stage, OSK_SIDE_TRIGGER, 0x99F7Au, 0, 0}, {"MGRitual03", stage, stage, OSK_SIDE_CAST, 0, UNBOUND, 0}, \
+    {"MGRitual03", stage, stage, OSK_SIDE_WAIT, 0, 0, -4}, {"MGRitual03", stage, stage, OSK_SIDE_TALK, AL(7), 0, 0}
+    DREMORA(10), {"MGRitual03", 20, 20, OSK_SIDE_KILL, AL(7), 0, 0}, DREMORA(30), {"MGRitual03", 40, 40, OSK_SIDE_KILL, AL(7), 0, 0}, DREMORA(50), DREMORA(60),
+    /* heartscales: the dagger, a dragon (Mount Anthor's), cut from it dagger in hand */
+    {"MGRitual05", 10, 10, OSK_SIDE_TAKE, AL(13), 0, 0}, {"MGRitual05", 10, 10, OSK_SIDE_KILL, 0x32AC2u, 0, 0}, {"MGRitual05", 10, 10, OSK_SIDE_WEAR, 0, 0xD0758u, 0},
+    {"MGRitual05", 10, 10, OSK_SIDE_USE, 0x32AC2u, 0, 0},
+    /* J'zargo's scrolls, read among the skeletons of Skytemple Ruins */
+    {"MGRAppJzargo01", 20, 20, OSK_SIDE_VISIT, 0xC2713u, 200, 0}, {"MGRAppJzargo01", 20, 20, OSK_SIDE_CAST, 0, 0x967E3u, 0}, {"MGRAppJzargo01", 20, 20, OSK_SIDE_KILL, 0xC2713u, 0, 0},
+    {"MGRAppJzargo01", 20, 20, OSK_SIDE_VISIT, 0xC2715u, 200, 0}, {"MGRAppJzargo01", 20, 20, OSK_SIDE_CAST, 0, 0x967E3u, 0}, {"MGRAppJzargo01", 20, 20, OSK_SIDE_KILL, 0xC2715u, 0, 0},
+    {"MGRAppJzargo01", 20, 20, OSK_SIDE_VISIT, 0xC2706u, 200, 0}, {"MGRAppJzargo01", 20, 20, OSK_SIDE_CAST, 0, 0x967E3u, 0}, {"MGRAppJzargo01", 20, 20, OSK_SIDE_KILL, 0xC2706u, 0, 0},
+    {"MGRAppJzargo01", 20, 20, OSK_SIDE_VISIT, 0xC2710u, 200, 0}, {"MGRAppJzargo01", 20, 20, OSK_SIDE_CAST, 0, 0x967E3u, 0},
+    /* the blood of five elven peoples, off bodies that lie about (High Elf, Dark Elf, Wood Elf, Orc, Falmer) */
+    {"DA04", 40, 40, OSK_SIDE_USE, 0x10F2F8u, 1, 0}, {"DA04", 40, 40, OSK_SIDE_USE, 0x5569Fu, 1, 0}, {"DA04", 40, 40, OSK_SIDE_USE, 0x16A19u, 1, 0},
+    {"DA04", 40, 40, OSK_SIDE_USE, 0xC8980u, 1, 0}, {"DA04", 40, 40, OSK_SIDE_USE, 0x99804u, 1, 0},
+    /* Pelagius' mind, with the Wabbajack: a bodyguard at the arena, his sleep and each nightmare that comes, his anger and his confidence */
+    {"DA15", 50, 50, OSK_SIDE_TRIGGER, 0x85C55u, 0, 0},
+#define WABBAJACK(ref) {"DA15", 100, 100, OSK_SIDE_CAST, ref, 0x9B2B2u, 0}
+    WABBAJACK(0x9F85Fu), WABBAJACK(0x9F82Cu), WABBAJACK(0x9F835u), WABBAJACK(0x9F82Cu), WABBAJACK(0x9F832u), WABBAJACK(0x9F82Cu), WABBAJACK(0x9F834u),
+    WABBAJACK(0x9F82Cu), WABBAJACK(0x9F833u), WABBAJACK(0x9F82Cu), WABBAJACK(0x9F83Cu), WABBAJACK(0x9F850u), WABBAJACK(0x9F855u), WABBAJACK(0x9F843u), WABBAJACK(0x9F853u),
+};
+static u32 alias_ref(OskQuestSys *qs, u32 quest, u32 id) {
+    const int q = osk_q_index(qs, quest);
+    const OskRecQuestAlias *a = q < 0 ? NULL : (const OskRecQuestAlias *)osk_q_list(qs->t.qust, qs->qrows[q].aliases, 16);
+    for (u32 i = 0; a && i < qs->qrows[q].aliases.count; i++) if (a[i].id == (s32)id) return qs->alias_fill[qs->qrows[q].aliases.first + i];
+    return 0;
+}
+static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, OskSideGoal *g) {
+    u32 n = 0;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_steps); i++) n += !strcmp(k_steps[i].quest, id) && stage >= k_steps[i].from && stage <= k_steps[i].to;
+    if (!n || at >= n * 3u) return 0;
+    u32 k = at % n;
+    const Step *s = k_steps;
+    for (;; s++) if (!strcmp(s->quest, id) && stage >= s->from && stage <= s->to && !k--) break;
+    const u32 ref = (s->ref & 0xF0000000u) == 0xA0000000u ? alias_ref(qs, quest, s->ref & 0xFFFFu) : s->ref;
+    if (s->ref && !ref) return -1;
+    if (s->how == OSK_SIDE_TAKE && osk_quest_ref_container(qs, ref) == OSK_PLAYER_REF) return -1; /* (has it) */
+    if (ref && (s->how == OSK_SIDE_CAST || s->how == OSK_SIDE_KILL || s->how == OSK_SIDE_TALK) && (osk_quest_ref_disabled(qs, ref) || osk_quest_ref_dead(qs, ref))) return -1; /* (not there) */
+    const int thing = osk_items_kind(s->item) != OSK_ITEM_NONE; /* a scroll, a staff */
+    if (s->how == OSK_SIDE_CAST && !thing && !osk_quest_has_spell(qs, OSK_PLAYER_REF, s->item)) {
+        OSK_LOGI("side: NOTE: learns %08x from its tome", (unsigned)s->item);
+        osk_quest_add_spell(qs, OSK_PLAYER_REF, s->item, 1);
+    }
+    if (ref && !put(qs, g, s->how, ref, s->item)) return -1;
+    g->how = s->how, g->ref = ref, g->item = s->item;
+    if (s->how == OSK_SIDE_WAIT) { if (s->amount < 0.f) g->secs = -s->amount; else g->hours = s->amount; }
+    return 1;
+}
 int side_puzzle(OskQuestSys *qs, u32 quest, s32 stage, OskSideGoal *g) {
-    static u32 tries, was;
-    if (was != quest * 1000u + (u32)stage) was = quest * 1000u + (u32)stage, tries = 0;
+    static u32 tries, was, at;
+    if (was != quest * 1000u + (u32)stage) was = quest * 1000u + (u32)stage, tries = at = 0;
     if (++tries > 60) return 0;
     const char *id = osk_quest_edid(qs, quest);
     if (!strcmp(id, "mg06") && stage == 50) return oculory(qs, g);
+    for (u32 i = 0; i < 40; i++) {
+        const int r = steps(qs, quest, id, stage, at, g);
+        if (r) at++;
+        if (r >= 0) return r;
+    }
     return 0;
 }

@@ -104,11 +104,14 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     SIDE.t += dt;
     if (SIDE.barred) { SIDE.ok = 0; side_done("behind a door that wants a key"); return; }
     if (g->how == OSK_SIDE_WEAR) { /* (as the inventory menu does it) */
-        const int on = osk_inv_equip(g->item, 1) == OSK_OK;
-        if (on) quest_on_equip_item(g->item);
+        const int book = osk_items_kind(g->item) == OSK_ITEM_BOOK && osk_inv_find(osk_inv_player(), g->item) >= 0; /* (it is read) */
+        if (book) read_book(g->item);
+        const int on = book || osk_inv_equip(g->item, 1) == OSK_OK;
+        if (on && !book) quest_on_equip_item(g->item);
         side_done(on ? "on" : "not on");
         return;
     }
+    s_pc.wanted = g->how == OSK_SIDE_USE ? (int)g->item : 0; /* (the choice a perk offers on a body) */
     if (g->how == OSK_SIDE_CAST && !g->ref) {
         if (!SIDE.hit && bot_cast_start(g->item, NULL)) SIDE.hit = 1;
         else if (!SIDE.hit || !bot_casting()) side_done(SIDE.hit ? "on himself" : "cannot cast it");
@@ -146,7 +149,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     if (!side_targets(qs, &t, 1)) return;
     const f32 dx = t.pos[0] - A.player.pos[0], dy = t.pos[1] - A.player.pos[1], dz = t.pos[2] - A.player.pos[2], d = hypotf(dx, dy);
     const int here = t.in_player_space && !(t.door && g->how != OSK_SIDE_LEAVE), at = here && d < (g->how != OSK_SIDE_CAST ? 200.f : SIDE.casts ? 170.f : 450.f) && fabsf(dz) < 220.f;
-    if (g->how == OSK_SIDE_VISIT && here && d < 1200.f) { side_done("there"); return; }
+    if (g->how == OSK_SIDE_VISIT && here && d < (g->item ? (f32)g->item : 1200.f)) { /* (item: how near) */ side_done("there"); return; }
     if ((IT.target.ref == g->ref || DR.target_ref == g->ref || s_use.ref == g->ref) && at) SIDE.hit = 1;
     SIDE.at_t = at ? SIDE.at_t + dt : 0.f;
     if (SIDE.kill) {
@@ -293,6 +296,7 @@ static void side_frame(OskQuestSys *qs, f32 dt) {
     }
     SIDE.busy_t += dt;
     if (SIDE.have) { side_act(qs, dt); return; }
+    s_pc.wanted = 0;
     if (bot_foe() || (SIDE.busy && SIDE.busy_t < 75.f)) { SIDE.idle_t = 0.f; return; }
     if (SIDE.barred) BOT.have = 0, SIDE.idle_t += 3.f; /* (its marker lies behind a door he cannot open) */
     const f32 d = BOT.have ? hypotf(BOT.t.pos[0] - A.player.pos[0], BOT.t.pos[1] - A.player.pos[1]) : 0.f;
