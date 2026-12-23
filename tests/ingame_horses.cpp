@@ -202,6 +202,27 @@ static bool goes(IgV3 to, f32 heading = 0.f) { // the map's fast travel
     return there;
 }
 
+// the stablemaster sells his horse: 1000 gold
+static bool buy(u32 hostler) {
+    if (!ig_talk_to(hostler)) {
+        OskActorState a{};
+        const bool in = state(hostler, &a);
+        ig_note("no talk: %s %.0f %.0f %.0f, the player at %.0f %.0f %.0f, prompt \"%s\", sees %d", in ? "at" : "gone, last at", a.pos[0], a.pos[1], a.pos[2], ig_player().x, ig_player().y, ig_player().z,
+                ig_prompt().c_str(), ig_ray_clear({ig_player().x, ig_player().y, ig_player().z + 110.f}, {a.pos[0], a.pos[1], a.pos[2] + 90.f}));
+        return false;
+    }
+    bool ok = ig_talk_choices();
+    std::string have;
+    for (u32 i = 0; ok && i < osk_dialogue_view()->nchoices; i++) have += std::string(" | ") + osk_dialogue_view()->choices[i];
+    ok = ok && ig_talk_pick("buy a horse") && ig_talk_pick("1000 gold");
+    if (!ok) ig_note("the choices: %s", have.c_str());
+    ig_until(900, [] { return osk_dialogue_active() && !osk_dialogue_view()->speaking; });
+    ig_menus_close();
+    ig_until(120, [] { return !osk_dialogue_active(); }, stick(0.f, OSK_BTN_CIRCLE));
+    ig_idle(60);
+    return ok;
+}
+
 static const u32 SKULVARS = 0x00068D74u;
 static const IgV3 WHITERUN_STABLES = {18691.f, -11400.f, -4580.f}, RIVERWOOD = {19616.f, -46000.f, 700.f};
 
@@ -215,16 +236,11 @@ static void stables() {
     IgV3 p{};
     u32 owner = 0, w = 0;
     IG_CHECK(state(SKULVARS, &s), "the horse for sale stands there");
-    IG_CHECK(ig_talk_to(SKULVAR), "Skulvar talks");
-    IG_CHECK(ig_talk_pick("buy a horse") && ig_talk_pick("Here's my offer"), "a horse is bought");
-    ig_until(900, [] { return osk_dialogue_active() && !osk_dialogue_view()->speaking; });
-    ig_menus_close();
-    ig_until(120, [] { return !osk_dialogue_active(); }, stick(0.f, OSK_BTN_CIRCLE));
-    ig_idle(60);
+    IG_CHECK(buy(SKULVAR), "Skulvar sells it");
     osk_quest_owner(ig_qs(), SKULVARS, &owner);
     IG_CHECK(osk_inv_count(osk_inv_player(), 0xF) == 500, "it costs 1000 gold (%u left of 1500)", (unsigned)osk_inv_count(osk_inv_player(), 0xF));
     IG_CHECK(owner == 0xDB1u && osk_quest_in_faction(ig_qs(), SKULVARS, 0x00068D78u), "it is the player's (owner %08X)", (unsigned)owner);
-    ig_note("name \"%s\"", osk_quest_ref_name(ig_qs(), SKULVARS));
+    IG_CHECK(!std::strcmp(osk_quest_ref_name(ig_qs(), SKULVARS), "Prisoner's Horse"), "and is called so (\"%s\")", osk_quest_ref_name(ig_qs(), SKULVARS));
     const OskCrimeSave c0 = ig_crime();
     IG_CHECK(get_on(SKULVARS), "on the new horse");
     const OskCrimeSave c1 = ig_crime();
@@ -252,13 +268,62 @@ static void stables() {
     where(SKULVARS, &p, &w);
     IG_CHECK(w == IG_TAMRIEL && ig_dist(p, ig_player()) < 300.f, "it stands beside the player (%.0f)", (double)ig_dist(p, ig_player()));
     IG_CHECK(state(SKULVARS, &s), "and can be seen");
+
+    // somebody else's: a crime, and it never becomes the one that comes along
+    if (ig_travel(IG_TAMRIEL, 0, {136416.f, 25300.f, -12776.f}, 0.f)) {
+        ig_until(600, ig_arrived);
+        ig_idle(90);
+        const OskCrimeSave a = ig_crime();
+        IG_CHECK(get_on(0x0009848Cu), "on Windhelm's horse, which is for sale");
+        const OskCrimeSave b = ig_crime();
+        ig_note("horse thefts seen: %u, bounty %u", (unsigned)(b.holds[OSK_HOLD_EASTMARCH].horse_thefts - a.holds[OSK_HOLD_EASTMARCH].horse_thefts), (unsigned)b.holds[OSK_HOLD_EASTMARCH].bounty);
+        IG_CHECK(osk_quest_last_horse(ig_qs()) == SKULVARS, "the player's own is still the one that comes along");
+        IG_CHECK(goes({136000.f, 20000.f, -12700.f}), "away on it");
+        IG_CHECK(M().active && M().horse_ref == 0x0009848Cu, "in its saddle");
+        where(SKULVARS, &p, &w);
+        ig_note("own horse %.0f away", (double)ig_dist(p, ig_player()));
+        ig_until(60, [] { return !M().active; }, stick(0.f));
+        get_off();
+    } else IG_CHECK(false, "at Windhelm's stables");
     ig_note("%s", ig_notices().c_str());
+}
+
+// the others have a horse for sale too, and somebody to sell it
+static void other_stables() {
+    static const struct { const char *name; u32 horse, hostler, backup; IgV3 at; } kAt[4] = {
+        {"Solitude", 0x000CE66Fu, 0x000198D5u, 0, {-74202.f, 96600.f, -11480.f}},
+        {"Riften", 0x000984ABu, 0x00019DFEu, 0, {172885.f, -91800.f, 11180.f}},
+        {"Windhelm", 0x0009848Cu, 0x0001B145u, 0, {136416.f, 25300.f, -12740.f}},
+        {"Markarth", 0x0003F351u, 0x000198F0u, 0, {-171280.f, 6950.f, -3890.f}},
+    };
+    for (const auto &k : kAt) {
+        if (!ig_travel(IG_TAMRIEL, 0, k.at, 0.f)) { IG_CHECK(false, "at %s's stables", k.name); continue; }
+        ig_until(600, ig_arrived);
+        ig_console("player.additem f 1000");
+        ig_idle(120);
+        OskActorState h{}, m{};
+        const u32 gold = (u32)osk_inv_count(osk_inv_player(), 0xF);
+        IG_CHECK(state(k.horse, &h), "%s: the horse for sale stands there", k.name);
+        bool sold = false, met = false;
+        for (int go = 0; go < 4 && !sold; go++) { // (Hofgrir goes from his house to the stalls and back: after him)
+            f32 at[3] = {0, 0, 0};
+            u32 w = 0, cell = 0;
+            osk_quest_ref_position(ig_qs(), k.hostler, at, &w, &cell);
+            if (!ig_until(300, [&] { return state(k.hostler, &m); })) ig_travel(cell ? 0 : w, cell, {at[0] + 60.f, at[1], at[2]}, 0.f), ig_until(600, ig_arrived);
+            if (ig_until(300, [&] { return state(k.hostler, &m); })) met = true, sold = buy(k.hostler);
+        }
+        IG_CHECK(met, "%s: the stablemaster is about", k.name);
+        u32 owner = 0;
+        osk_quest_owner(ig_qs(), k.horse, &owner);
+        IG_CHECK(sold && owner == 0xDB1u && (u32)osk_inv_count(osk_inv_player(), 0xF) + 1000u == gold, "%s: it is sold (owner %08X, gold %u of %u)", k.name, (unsigned)owner,
+                 (unsigned)osk_inv_count(osk_inv_player(), 0xF), (unsigned)gold);
+    }
 }
 
 void ig_horses(const std::string &data) {
     if (!ig_boot(data, IG_TAMRIEL, PLAIN, 0.f, 12.f)) { IG_CHECK(false, "the game starts south of Whiterun"); return; }
     ig_read_boxes(true);
-    if (getenv("OSK_IG_STABLES")) { stables(); return; }
+    if (const char *e = getenv("OSK_IG_STABLES")) { if (*e == '1') stables(); else other_stables(); return; }
     ig_console("killall");
     ig_idle(90);
     const u32 horse = put(0x00068D03u, 260.f, 0.f, 0.f);

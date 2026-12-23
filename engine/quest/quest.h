@@ -72,6 +72,7 @@ typedef struct OskQuestTables {
     const void *obnd, *rsub;
     /* 'FSUB' of INFO: TWAT, the topic said when the player walks away from this line (optional) */
     const void *fsub;
+    const void *actor_owner;  /* 'RSUB' of ACHR: XOWN, whose animal it is (optional) */
     const void *horse_marker; /* 'FSUB' of LCTN: NAM0, where the player's horse waits there (optional) */
     const void *clas; /* classes (records.osk 'CLAS', optional): stats by level, quest_level.c */
     const void *alvl; /* encounter zones and level modifiers of placed actors (records.osk 'ALVL', format 9, optional) */
@@ -274,6 +275,8 @@ const char *osk_quest_location_name(const OskQuestSys *qs, u32 location);
 u32 osk_quest_voice_type(const OskQuestSys *qs, u32 ref);
 /* Name of a reference's base (NPC_ FULL), "" if unknown. */
 const char *osk_quest_ref_name(const OskQuestSys *qs, u32 ref);
+/* The name a running quest gives it (ALDN: "Halldir", "Jarl ...", the player's horse), "" = its own. Good until the 4th call after it. */
+const char *osk_quest_display_name(const OskQuestSys *qs, u32 ref);
 
 typedef struct OskStoryEvent {
     u32 type;           /* fourcc as in SMEN ENAM: 'SCPT' script, 'CLOC' change location, 'ADIA' actor dialogue, 'KILL' ... */

@@ -288,7 +288,7 @@ static void build_magic_index(void **kw_out, void **summ_out, void **sfx_out) {
 /* Two tables of records.osk of which the game needs a few rows all the time (the bounds of what can be used or broken,
  * the references only their activate parent may use) and the rest never: read once, kept as small tables of the same
  * layout. kept over a New Game, like the magic index. */
-static void *g_small[5]; /* OBND, RSUB (XAPD), FSUB (EAMT), FSUB (TWAT), FSUB (NAM0 of locations) */
+static void *g_small[6]; /* OBND, RSUB (XAPD), FSUB (EAMT), FSUB (TWAT), FSUB (NAM0 of locations), RSUB (XOWN) */
 static void *small_table(const u8 *t, const void *const *any, u32 nany, const void *bind, u32 tag) {
     if (!t) return NULL;
     const OskRecTableHeader *h = (const OskRecTableHeader *)t;
@@ -647,11 +647,15 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
             if (t && ((const OskRecTableHeader *)t)->row_size == sizeof(OskRecObnd)) g_small[0] = small_table(t, used, 2, bind, 0);
             free(t);
             t = read_temp(OSK_FOURCC('R', 'S', 'U', 'B'));
-            if (t && ((const OskRecTableHeader *)t)->row_size == sizeof(OskRecFsub)) g_small[1] = small_table(t, NULL, 0, NULL, OSK_FOURCC('X', 'A', 'P', 'D'));
+            if (t && ((const OskRecTableHeader *)t)->row_size == sizeof(OskRecFsub)) {
+                g_small[1] = small_table(t, NULL, 0, NULL, OSK_FOURCC('X', 'A', 'P', 'D'));
+                g_small[5] = small_table(t, NULL, 0, NULL, OSK_FOURCC('X', 'O', 'W', 'N'));
+            }
             free(t);
         }
         qc.tables.obnd = g_small[0];
         qc.tables.rsub = g_small[1];
+        qc.tables.actor_owner = g_small[5];
     } else OSK_LOGI("quest: no quest_ai.osk in the data root (AI packages, trigger volumes off)");
 
     G.vm_mem_size = (size_t)(cfg->vm_mem_kb ? cfg->vm_mem_kb : 4096) << 10;

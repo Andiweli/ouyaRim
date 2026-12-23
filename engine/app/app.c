@@ -1672,7 +1672,9 @@ static void door_prompt(char *out, u32 cap) {
     char name[48], lock[24] = "";
     const Swing *s = DR.swing ? &SW.d[DR.swing - 1] : NULL;
     const u32 lv = !s ? door_lock(DR.target) : s->open ? 0 : ref_lock(DR.target_ref);
-    if (s) form_name(s->base, name, sizeof name);
+    snprintf(name, sizeof name, "%s", osk_quest_display_name(osk_quest_app_sys(), DR.target_ref)); /* (Mercer's strange door) */
+    if (name[0]) {}
+    else if (s) form_name(s->base, name, sizeof name);
     else form_name(DR.target_dest, name, sizeof name);
     if (!name[0]) form_name(DR.target->dest_world_form_id, name, sizeof name);
     if (lv) lock_line(lv, lock, sizeof lock);
@@ -11011,7 +11013,14 @@ static const char *q3_form_name(void *user, u32 form) {
     static u32 slot;
     if (!form) return NULL;
     char *buf = ring[slot++ & 3u];
+    if (form == 0x14u) { /* what the race menu was told */
+        const OskCgLook *look = osk_app_player_look();
+        snprintf(buf, 64, "%s", look && look->name[0] ? look->name : "Prisoner");
+        return buf;
+    }
     form_name(form, buf, 64);
+    OskRecMesg m;
+    if (!buf[0] && ui_row("MESG", form, &m, sizeof m)) ui_stru(m.title, buf, 64); /* (an alias's display name, ALDN) */
     if (!buf[0]) {
         OskItemInfo it;
         if (osk_items_get(form, &it) && it.name[0]) snprintf(buf, 64, "%s", it.name);
@@ -11972,7 +11981,8 @@ static void items_target(const OskFrameView *v) {
 }
 
 static void items_target_name(const OskWorldItemTarget *t, char *out, u32 cap) {
-    out[0] = 0;
+    snprintf(out, cap, "%s", osk_quest_display_name(osk_quest_app_sys(), t->ref));
+    if (out[0]) return;
     if (t->type == OSK_WTARGET_CONTAINER) osk_items_container_info(t->base, out, cap, NULL);
     else if (t->type == OSK_WTARGET_USE) form_name(t->base, out, cap);
     else if (t->type == OSK_WTARGET_CORPSE) {
