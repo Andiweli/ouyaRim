@@ -10366,7 +10366,7 @@ static void script_unequip(u32 slot_bits) { /* ~0: all there is, weapons too */
     }
     if (es.shield && (slot_bits & (1u << 9))) osk_inv_equip(es.shield, 0);
     if (slot_bits != ~0u) return;
-    const u32 rest[] = {es.weapon, es.offhand_weapon, es.ammo, es.torch, es.scroll};
+    const u32 rest[] = {es.weapon, es.offhand_weapon, es.ammo, es.torch, es.scroll, es.offhand_scroll};
     for (u32 i = 0; i < OSK_ARRAY_COUNT(rest); i++) if (rest[i]) osk_inv_equip(rest[i], 0);
     for (int h = OSK_APP_HAND_LEFT; h <= OSK_APP_HAND_VOICE; h++) app_magic_hold(0, h, 0);
 }
@@ -11586,7 +11586,8 @@ static void items_taken_off(const OskInvEquipStats *es, int quiet) {
  * a greatsword and Sparks at once, saved or not). */
 static void items_hands_taken(const OskInvEquipStats *es, int quiet) {
     static u32 was[2];
-    const u32 now[2] = {es->offhand_weapon ? es->offhand_weapon : es->shield ? es->shield : es->torch, es->weapon};
+    const u32 now[2] = {es->offhand_weapon ? es->offhand_weapon : es->shield ? es->shield : es->torch ? es->torch : es->offhand_scroll,
+                        es->weapon ? es->weapon : es->scroll};
     const int both = osk_inv_two_handed(es->weapon);
     for (int h = 0; h < 2; h++) {
         if (both ? quiet || now[1] != was[1] : !quiet && now[h] && now[h] != was[h]) app_magic_hand_taken(h);
@@ -11680,13 +11681,13 @@ static void items_apply_equipment(void) {
     }
     CB.weapon_anim = es.weapon ? es.weapon_anim : 0;
     CB.weapon_form = es.weapon, CB.shield_form = es.shield;
-    { /* a staff casts its enchantment from its charge (OnSpellCast as it does: the Staff of Magnus on the Eye, MG08) */
+    { /* a staff casts its enchantment from its charge, a scroll its spell once (OnSpellCast as it does: the Staff of Magnus on the Eye, MG08) */
         u32 left = 0;
         OskRecWeap ow;
         if (es.offhand_weapon && CB.weap.ok && osk_rec_lookup_row(&CB.weap, osk_item_base(es.offhand_weapon), &ow, sizeof ow) && ow.anim_type == 8)
             left = ow.enchantment;
-        app_magic_set_staff(1, CB.staff_ench ? es.weapon : 0u, CB.staff_ench);
-        app_magic_set_staff(0, left ? es.offhand_weapon : 0u, left);
+        app_magic_set_item(1, CB.staff_ench ? es.weapon : es.scroll, CB.staff_ench);
+        app_magic_set_item(0, left ? es.offhand_weapon : es.offhand_scroll, left);
     }
     /* Wire dual-wielding offhand weapon state into OskPlayerCombat. */
     es.dual_wield = es.offhand_weapon && es.offhand_anim != 8; /* a blade in the left hand strikes whatever the right one has (a staff is none: app_magic has it) */

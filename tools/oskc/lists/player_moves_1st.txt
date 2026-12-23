@@ -157,3 +157,7 @@ anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes
 # A blade in the left hand, and one in the right with a spell or staff in the left
 anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/dw1hm1hm_attackright.hkx
 anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/mlh_1hm_attackforward.hkx
+# First-person casting of a spell for both hands
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/ritualspell_charge.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/ritualspell_ready.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/ritualspell_release.hkx

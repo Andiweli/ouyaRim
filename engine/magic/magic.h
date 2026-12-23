@@ -195,12 +195,13 @@ typedef struct OskMagicSpell {
     u8 is_ward;              /* 1 = Accumulate Magnitude ward spell */
     /* appended */
     u8 has_dual;             /* proj_dual is valid (the MGEF's DUAL data replaces the projectile) */
-    u8 staff;                /* a staff's enchantment (osk_magic_load_ench): charge, not magicka, pays for it */
+    u8 staff;                /* OSK_MAGIC_BY_*: what the hand holds, not magicka, pays for it, and it teaches nothing */
     u8 pad_s[4];
     OskMagicProjDef proj_dual;
     u64 art_proj_dual;
     const struct OskMagicHazardDef *hazard; /* ground hazard the spell leaves (walls, Blizzard, runes), NULL none */
 } OskMagicSpell;
+enum { OSK_MAGIC_BY_STAFF = 1, OSK_MAGIC_BY_SCROLL = 2 }; /* a staff's enchantment (its charge), a scroll (used up) */
 enum { OSK_MAGIC_ART_ON = 0x1, OSK_MAGIC_ART_CHECKED = 0x80 };
 
 /* HAZD: a spell applied to whoever stands in the radius, every `interval` seconds. */
@@ -490,6 +491,7 @@ typedef struct OskMagicFrameIn {
 #define OSK_MAGIC_SPELLFIRE_AIMED 0.167f
 #define OSK_MAGIC_SPELLFIRE_SELF 0.367f
 #define OSK_MAGIC_SPELLFIRE_STAFF 0.341f
+#define OSK_MAGIC_SPELLFIRE_BOTH 0.567f /* RitualSpell_Release: a spell for both hands */
 f32 osk_magic_spellfire_delay(const OskMagicSpell *s);
 
 
@@ -517,7 +519,7 @@ typedef struct OskMagic {
     u32 words_known;         /* 0..3 (T-QUEST5: 0 = no word unlocked yet) */
     f32 shout_cooldown;      /* seconds left */
     f32 shout_hold;          /* seconds the shout input has been held */
-    u8 shout_level_last, ready, dual_cast, pad;
+    u8 shout_level_last, ready, dual_cast, both_hands; /* both_hands: that cast is of a spell for both hands (master spells) */
     f32 dual_origin[3], dual_dir[3]; /* converged palm midpoint & aim while dual_cast is active */
     f32 dual_sync_t;                 /* elapsed since one hand started casting same-spell (0.25 s sync window) */
     s8 dual_sync_hand;               /* -1 none, 0 left, 1 right */
@@ -577,6 +579,11 @@ void osk_magic_init(OskMagic *m, const OskMagicHooks *hooks, const OskMagicGmst 
 f32 osk_magic_spell_cost(const OskMagic *m, const OskMagicSpell *s, f32 skill);
 /* 1 when both hands hold the same dual-castable spell AND the caster owns that school's Dual Casting perk. */
 int osk_magic_can_dual_cast(const OskMagic *m);
+/* 1 when what the hands hold is one spell or scroll for both (ETYP BothHands). Either button alone charges it, letting go of
+ * all casts it once it is ready; it costs and does what the spell says, no dual casting. */
+int osk_magic_two_handed(const OskMagic *m);
+/* 1 while the hands cast out of one point between them: a dual cast, or a stream out of both (Lightning Storm). */
+int osk_magic_converged(const OskMagic *m);
 /* hand: OSK_MAGIC_HAND_*; spell NULL unequips. Returns 0 when the spell cannot go in that hand (ETYP). */
 int osk_magic_equip(OskMagic *m, int hand, const OskMagicSpell *spell);
 void osk_magic_set_shout(OskMagic *m, const OskMagicShout *shout, u32 words_known);

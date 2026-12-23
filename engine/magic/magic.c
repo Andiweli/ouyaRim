@@ -606,13 +606,12 @@ u32 osk_magic_dispel(OskMagic *m, u32 target, f32 max_mag) {
     return n;
 }
 
-#define SPEL_SCROLL 13
 u32 osk_magic_dispel_effect(OskMagic *m, u32 target, f32 magnitude) { /* TESV.exe 0x65bc30 */
     if (no_effects(m, target)) return 0;
     u32 n = 0;
     for (u32 i = 0; i < OSK_MAGIC_MAX_ACTIVE; i++) {
         OskMagicActive *a = &m->active[i];
-        if (a->remaining <= 0.f || a->target != target || (a->spell_type != OSK_SPEL_SPELL && a->spell_type != SPEL_SCROLL)) continue;
+        if (a->remaining <= 0.f || a->target != target || (a->spell_type != OSK_SPEL_SPELL && a->spell_type != OSK_SPEL_SCROLL)) continue;
         if (!(a->cost <= magnitude * m->gmst.dispel_mult)) continue;
         end_active_slot(m, a);
         n++;
@@ -976,7 +975,7 @@ static f32 npc_ward_absorb(OskMagic *m, u32 id, f32 dmg, const f32 travel_dir[3]
  *  - the kinds with bit 7 in the table of kinds (0x123b400) by what they do: a changed value by the share of it that really
  *    changed (no healing at full health, 0x66ff50), a summoned or raised helper and a bound weapon once their master fights,
  *    armour and wards only in a fight, water breathing only under water (0x66ff10), Detect Life for each one it shows.
- * Powers, shouts and staffs teach nothing, a dual cast as much as a single one. */
+ * Powers, shouts, scrolls and staffs teach nothing, a dual cast as much as a single one. */
 enum { XP_NOW = 0, XP_IN_COMBAT = 1, XP_UNDER_WATER = 2 };
 static int xp_by_work(u8 archetype) {
     switch (archetype) {
@@ -1818,7 +1817,8 @@ static void spawn_projectile(OskMagic *m, const OskMagicSpell *s, const f32 o[3]
 }
 
 f32 osk_magic_spellfire_delay(const OskMagicSpell *s) {
-    if (s && s->staff) return OSK_MAGIC_SPELLFIRE_STAFF;
+    if (s && s->staff == OSK_MAGIC_BY_STAFF) return OSK_MAGIC_SPELLFIRE_STAFF;
+    if (s && s->equip == OSK_EQUP_BOTH_HANDS) return OSK_MAGIC_SPELLFIRE_BOTH;
     return s && s->delivery == OSK_DELIVERY_SELF ? OSK_MAGIC_SPELLFIRE_SELF : OSK_MAGIC_SPELLFIRE_AIMED;
 }
 
@@ -1940,16 +1940,35 @@ static void aim_from(const f32 origin[3], const OskMagicFrameIn *in, f32 out_dir
 int osk_magic_can_dual_cast(const OskMagic *m) {
     if (!m) return 0;
     const OskMagicSpell *s0 = m->hand[0].spell, *s1 = m->hand[1].spell;
-    if (!s0 || !s1 || s0->form_id != s1->form_id || (s0->flags & OSK_SPEL_F_NO_DUAL_MOD) || s0->staff) return 0; /* (no staff is dual cast) */
+    if (!s0 || !s1 || s0->form_id != s1->form_id || (s0->flags & OSK_SPEL_F_NO_DUAL_MOD) || s0->staff || s0->equip == OSK_EQUP_BOTH_HANDS)
+        return 0; /* (no staff or scroll is dual cast) */
     if (m->perks) return osk_perk_value2(m->perks, OSK_EP_CAN_DUAL_CAST_SPELL, s0->form_id, 0.f) != 0.f; /* TESV.exe 0x6ea1b7 */
     const u32 perk = osk_perk_dual_cast_for_skill(s0->skill);
     return perk && has_perk(m, perk);
 }
 
+int osk_magic_converged(const OskMagic *m) {
+    return m->dual_cast && m->hand[0].spell && (!m->both_hands || m->hand[0].state == OSK_MAGIC_ST_CASTING);
+}
+int osk_magic_two_handed(const OskMagic *m) {
+    const OskMagicSpell *a = m ? m->hand[0].spell : NULL, *b = m ? m->hand[1].spell : NULL;
+    return a && b && a->form_id == b->form_id && a->equip == OSK_EQUP_BOTH_HANDS;
+}
+
+/* What a cast with both hands takes and what there is: magicka, or the scroll. */
+static f32 both_hands_cost(const OskMagic *m, const OskMagicFrameIn *in, int dual, f32 *has) {
+    const OskMagicCaster *c = &m->hand[0];
+    *has = c->spell->staff ? c->staff_charge : in->caster_av ? in->caster_av->cur[OSK_AV_MAGICKA] : 1e9f;
+    if (c->spell->staff) return c->staff_cost > 0.f ? c->staff_cost : 1e-3f;
+    if (in->free) return 0.f;
+    const f32 cost = osk_magic_spell_cost(m, c->spell, skill_of(c->spell, in));
+    return dual ? cost * dual_cost_mult(m) + m->gmst.dual_cost_base : cost;
+}
 static void update_dual_hands(OskMagic *m, const OskMagicFrameIn *in) {
     OskMagicCaster *c0 = &m->hand[0], *c1 = &m->hand[1];
     const OskMagicSpell *s = c0->spell;
-    const int h0 = in->held[0] != 0, h1 = in->held[1] != 0;
+    const int two = m->both_hands, dual = !two;
+    const int h0 = in->held[0] != 0, h1 = in->held[1] != 0, held = two ? h0 || h1 : h0 && h1;
     const int p0 = h0 && !c0->held, p1 = h1 && !c1->held;
     c0->held = (u8)h0;
     c1->held = (u8)h1;
@@ -1967,8 +1986,7 @@ static void update_dual_hands(OskMagic *m, const OskMagicFrameIn *in) {
     if (s->delivery != OSK_DELIVERY_SELF) aim_from(m->dual_origin, in, m->dual_dir);
     else memcpy(m->dual_dir, in->aim_dir, sizeof m->dual_dir);
 
-    f32 cost = in->free ? 0.f : osk_magic_spell_cost(m, s, skill_of(s, in)) * dual_cost_mult(m) + m->gmst.dual_cost_base;
-    f32 mp = in->caster_av ? in->caster_av->cur[OSK_AV_MAGICKA] : 1e9f;
+    f32 mp, cost = both_hands_cost(m, in, dual, &mp);
     const int conc = s->cast_type == OSK_CAST_CONCENTRATION;
     c0->t += in->dt;
     c1->t = c0->t;
@@ -1985,7 +2003,7 @@ static void update_dual_hands(OskMagic *m, const OskMagicFrameIn *in) {
 
     switch (c0->state) {
     case OSK_MAGIC_ST_CHARGING:
-        if (!h0 || !h1) {
+        if (!held) {
             c0->state = c1->state = OSK_MAGIC_ST_IDLE;
             c0->dual = c1->dual = 0;
             m->dual_cast = 0;
@@ -1996,7 +2014,7 @@ static void update_dual_hands(OskMagic *m, const OskMagicFrameIn *in) {
             }
             break;
         }
-        if (c0->t < s->charge_time * dual_time_mult(m) + m->gmst.dual_time_base) break;
+        if (c0->t < (two ? s->charge_time : s->charge_time * dual_time_mult(m) + m->gmst.dual_time_base)) break;
         if (conc) {
             c0->state = c1->state = OSK_MAGIC_ST_CASTING;
             c0->t = c1->t = 0.f;
@@ -2013,7 +2031,7 @@ static void update_dual_hands(OskMagic *m, const OskMagicFrameIn *in) {
         /* fall through */
     case OSK_MAGIC_ST_CASTING: {
         const int oom = cost > 0.f && (mp < cost * in->dt || mp <= 0.f); /* what is free can always be cast */
-        if (!h0 || !h1 || oom) {
+        if (!held || oom) {
             stop_loop(m, c0);
             stop_loop(m, c1);
             c0->state = c1->state = OSK_MAGIC_ST_IDLE;
@@ -2030,15 +2048,15 @@ static void update_dual_hands(OskMagic *m, const OskMagicFrameIn *in) {
             }
             break;
         }
-        if (in->caster_av) drain(in->caster_av, cost * in->dt, &m->gmst);
+        pay(m, c0, in, cost * in->dt);
         c0->cast_t += in->dt;
         c1->cast_t = c0->cast_t;
-        cast_concentrate_ex(m, c0, in, m->dual_origin, m->dual_dir, 1);
+        cast_concentrate_ex(m, c0, in, m->dual_origin, m->dual_dir, dual);
         c1->stream_len = c0->stream_len;
         break;
     }
     case OSK_MAGIC_ST_READY:
-        if (!h0 || !h1) { /* DualMagic_AimRelease / SelfRelease starts; the spell leaves at its SpellFire_Event */
+        if (!held) { /* DualMagic_AimRelease / SelfRelease starts; the spell leaves at its SpellFire_Event */
             c0->state = c1->state = OSK_MAGIC_ST_RELEASE;
             c0->t = c1->t = 0.f;
             c0->want_cast = c1->want_cast = 0;
@@ -2050,7 +2068,7 @@ static void update_dual_hands(OskMagic *m, const OskMagicFrameIn *in) {
     case OSK_MAGIC_ST_RELEASE:
         if (c0->fire_pending && c0->t + SPELLFIRE_EPS >= c0->fire_at) {
             c0->fire_pending = 0;
-            if (mp >= cost) cast_release_ex(m, c0, in, m->dual_origin, m->dual_dir, 1), c0->fired++;
+            if (mp >= cost) cast_release_ex(m, c0, in, m->dual_origin, m->dual_dir, dual), c0->fired++;
             else { c0->fizzled = c1->fizzled = 1; m->st.fizzles++; }
         }
         if (!c0->fire_pending && c0->t + SPELLFIRE_EPS >= c0->fire_at) {
@@ -2065,6 +2083,39 @@ static void update_dual_hands(OskMagic *m, const OskMagicFrameIn *in) {
         m->dual_cast = 0;
         break;
     }
+}
+
+/* A button pressed with a spell for both hands in them: both begin (RitualSpell_ChargeLoop). */
+static void start_both_hands(OskMagic *m, const OskMagicFrameIn *in) {
+    int pressed = 0;
+    for (int h = 0; h < OSK_MAGIC_HANDS; h++) {
+        OskMagicCaster *c = &m->hand[h];
+        const int held = in->held[h] != 0;
+        if (held && !c->held) c->want_cast = 1;
+        if (!held) c->want_cast = 0;
+        pressed |= c->want_cast;
+        c->held = (u8)held, c->fizzled = 0, c->dual = 0, c->state = OSK_MAGIC_ST_IDLE;
+        memcpy(c->origin, in->hand[h], sizeof c->origin);
+        memcpy(c->dir, in->aim_dir, sizeof c->dir);
+    }
+    if (!pressed || !in->ready) return;
+    const OskMagicSpell *s = m->hand[0].spell;
+    const int conc = s->cast_type == OSK_CAST_CONCENTRATION;
+    f32 mp, cost = both_hands_cost(m, in, 0, &mp);
+    m->hand[0].want_cast = m->hand[1].want_cast = 0;
+    if (cost > 0.f && (mp < (conc ? cost * 0.1f : cost) || mp <= 0.f)) {
+        m->hand[1].fizzled = 1;
+        m->st.fizzles++;
+        return;
+    }
+    m->dual_cast = 1;
+    for (int h = 0; h < OSK_MAGIC_HANDS; h++) {
+        OskMagicCaster *c = &m->hand[h];
+        c->state = OSK_MAGIC_ST_CHARGING;
+        c->t = c->cast_t = 0.f;
+        c->last_target = 0;
+    }
+    if (!conc) play(m, s->sounds[OSK_MGEF_SND_CHARGE], in->hand[0], 0);
 }
 
 static void update_hand(OskMagic *m, int h, const OskMagicFrameIn *in) {
@@ -2798,8 +2849,10 @@ void osk_magic_update(OskMagic *m, const OskMagicFrameIn *in) {
         }
         m->ward_active = 0;
         m->ward_broken = 0;
+        if (!m->dual_cast) m->both_hands = (u8)osk_magic_two_handed(m);
+        if (m->both_hands && !m->dual_cast) start_both_hands(m, in);
         if (m->dual_cast) update_dual_hands(m, in);
-        else for (int h = 0; h < OSK_MAGIC_HANDS; h++) update_hand(m, h, in);
+        else if (!m->both_hands) for (int h = 0; h < OSK_MAGIC_HANDS; h++) update_hand(m, h, in);
         if (!m->ward_active) m->ward_power = m->ward_max = m->ward_wait = 0.f;
         if (m->links) update_links(m, in->dt);
         teach_waiting(m, in->dt);
@@ -2833,7 +2886,7 @@ u32 osk_magic_lights(const OskMagic *m, f32 (*out)[8], u32 cap) {
         }
     for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++)
         if (m->proj[i].live && m->proj[i].kind == 0) n = push_light(out, n, cap, m->proj[i].pos, m->proj[i].def ? &m->proj[i].def->light : &m->proj[i].spell->proj.light, 1.f);
-    if (m->dual_cast && m->hand[0].spell && m->hand[0].state != OSK_MAGIC_ST_IDLE) {
+    if (osk_magic_converged(m) && m->hand[0].state != OSK_MAGIC_ST_IDLE) {
         const OskMagicCaster *c = &m->hand[0];
         if (c->state == OSK_MAGIC_ST_CASTING && c->stream_len > 0.f && c->spell->proj.light.radius > 0.f) {
             f32 mid[3];

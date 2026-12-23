@@ -89,7 +89,7 @@ OPTIONAL_STAGES = ["pvs"]
 #   doors v6 (up to 16 moving parts: Blackreach's entrances under Raldbthar and Mzinchaleft had 13 and never opened).
 #   tails: a new stage (tails.osk, 1.2 MB: the beast races' tail clips).
 #   player v5 (bows.osk: bows that bend; player_moves.osk: the first-person clips of staffs, of a bow while sneaking and of
-#   striking with it).
+#   striking with it, and of a spell for both hands).
 #   records v11 / actors v8 (the staffs people hold, ATTA, and their models in actors_static.osk).
 #   anims v5 (anims_turn.osk: the dragon priests' casting clips).
 #   anims v6 (anims_turn.osk: the animals' swimming clips).

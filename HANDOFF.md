@@ -1731,3 +1731,10 @@ alpha, so strong blue came out grey. At a word wall's contrast part of that cont
   (gfx_luma.h); docs/env/LIGHTING.md.
 - Waterfalls and other palette animations are on the fast shader (gfx_matanim.h `osk_matanim_dim`): 18.95 instead of 22 ms there, same picture.
 - Not done: the horse with a rider in the water, people falling in with a splash.
+
+## 1.1: scrolls, spells for both hands (2026-12-23)
+
+- docs/magic/README.md. `app_magic_set_item(hand, item, ench)`: a staff (its ENCH) or a scroll (0) in a hand; `OskMagicSpell.staff` says who
+  pays (`OSK_MAGIC_BY_*`). Core: `start_both_hands`, `update_dual_hands` (`both_hands`). OskItemInfo.anim_type of a scroll: 1 = both hands.
+- player_moves.osk has the first-person `ritualspell_*` clips (player format 5, as the staffs' clips).
+- Scenario 13 plays all of it; seen on the real Vita (`*_scroll1`, `*_ritual1`).

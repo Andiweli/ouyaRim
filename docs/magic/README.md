@@ -153,6 +153,12 @@ player's spells. A hit (and each burning tick) carries its caster, so the victim
 - A concentration staff pays per second.
 - An empty staff fizzles. The school's skill is trained as for a spell.
 - NPCs pay nothing for staff casts.
+- **Scrolls** (SCRL, cast type 3): `osk_magic_load_scroll`, cast like the spell with a spell's clips, no magicka, no skill. Each cast
+  takes one out of the pack; the hand keeps the next, and after the last one has the spell from before the scroll again.
+- **Spells and scrolls for both hands** (ETYP BothHands 13F45: the master spells): equipping fills both hands, anything else in one
+  hand sends it from both. Either button alone charges it; let go before the charge time and nothing is cast; it costs and does what
+  the record says (no dual casting). Clips `ritualspell_*`, the spell leaves 0.567 s into the release. All seen in the original
+  (`~/.opensk/original/out/scroll*`). An empty hand beside a spell is a fist held up.
 - The staff has its own clips in both views and both hands (`XC_*` in `engine/game/player_body.c`), and its spell leaves from
   its tip. Used up, or without the magicka for a spell, it says so (MAGFail and the game's own message).
 - What is cast goes over the dead: only spells made for corpses stop at one.

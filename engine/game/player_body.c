@@ -157,6 +157,7 @@ enum {
     MG_DUAL_IDLE = 0, MG_DUAL_EQUIP, MG_DUAL_UNEQUIP, MG_SPRINT,
     MG_DMAG_PRE_AIM_CON, MG_DMAG_PRE_AIM_CHG, MG_DMAG_AIM_CHG, MG_DMAG_AIM_LOOP, MG_DMAG_AIM_REL,
     MG_DMAG_PRE_SELF_CON, MG_DMAG_PRE_SELF_CHG, MG_DMAG_SELF_CHG, MG_DMAG_SELF_LOOP, MG_DMAG_SELF_REL,
+    MG_RITUAL_CHG, MG_RITUAL_READY, MG_RITUAL_REL, /* a spell for both hands */
     MG_STAFF_SPRINT, /* a staff in both hands */
     MG_SHARED_COUNT
 };
@@ -176,6 +177,7 @@ static const char *const kMagShared[MG_SHARED_COUNT] = {
     "dualmagic_idle", "mrh_and_mlh_equip", "mrh_and_mlh_unequip", "magic_sprintforward",
     "dmagpreaimcon", "dmagpreaimconcharge", "dmagaimconcharge", "dmagaimconloop", "dmagaimrelease",
     "dmagpreselfcon", "dmagpreselfconcharge", "dmagselfconcharge", "dmagselfconloop", "dmagselfrelease",
+    "ritualspell_charge", "ritualspell_ready", "ritualspell_release",
     "staffrightleft_sprint",
 };
 /* 0, 1: a spell in the left / right hand; 2, 3: a staff in it. */
@@ -1389,7 +1391,7 @@ static int mag_is_dmag(int slot) { return slot >= MG_DMAG_PRE_AIM_CON && slot < 
 static f32 mag_release_len(int h, u8 kind, int dual) {
     const BRig *r = B.r1.ok && B.r1.mag.loaded ? &B.r1 : (B.r3.ok && B.r3.mag.loaded ? &B.r3 : NULL);
     const int self = kind == OSK_BODY_MAG_SELF_FF;
-    int s = dual ? (self ? MG_DMAG_SELF_REL : MG_DMAG_AIM_REL) : MG_HAND_SLOT(h, self ? MGH_SELF_RELEASE : MGH_RELEASE);
+    int s = dual == 2 && r && r->mag.have[MG_RITUAL_REL] ? MG_RITUAL_REL : dual ? (self ? MG_DMAG_SELF_REL : MG_DMAG_AIM_REL) : MG_HAND_SLOT(h, self ? MGH_SELF_RELEASE : MGH_RELEASE);
     if (r && BH.staff[h] && r->mag.have[MG_STAFF_SLOT(h, MGH_RELEASE)]) s = MG_STAFF_SLOT(h, MGH_RELEASE);
     return r && r->mag.have[s] ? r->mag.clip[s].duration : 0.f;
 }
@@ -1419,7 +1421,11 @@ static void mag_pick(const BRig *r, int h, const OskBodyFrame *f, MagPick *p) {
             return;
         }
     }
-    if (ph != MP_IDLE && both && B.mp_dual[h]) { /* Dual_CastBehavior */
+    if (ph != MP_IDLE && ph != MP_CAST && both && B.mp_dual[h] == 2 && have[MG_RITUAL_CHG] && have[MG_RITUAL_READY] && have[MG_RITUAL_REL]) {
+        if (ph == MP_CHARGE) mag_chain(r, p, MG_RITUAL_CHG, 0.f, MG_RITUAL_READY, 0.f, t);
+        else mag_chain(r, p, -1, 0.f, ph == MP_READY ? MG_RITUAL_READY : MG_RITUAL_REL, 0.f, t);
+        p->loop = ph != MP_RELEASE && p->loop;
+    } else if (ph != MP_IDLE && both && B.mp_dual[h]) { /* Dual_CastBehavior */
         switch (ph) {
         case MP_CHARGE:
             if (kd == OSK_BODY_MAG_AIMED_FF) mag_chain(r, p, MG_DMAG_PRE_AIM_CHG, MAG_OUT_DMAG_AIM_FF, MG_DMAG_AIM_CHG, 0.f, t);
@@ -1804,17 +1810,7 @@ static void rig_pose(BRig *r, const OskBodyFrame *f, int armed, f32 dt) {
         const u8 *masks[2] = {r->arm_l, r->arm_r};
         int frame_dmag = 0;
         for (int h = 0; h < 2; h++) {
-            if (!BH.magic[h]) {
-                /* In 1st person, if only one hand holds a spell and the other hand has no weapon/shield, keep the
-                 * empty hand relaxed (mt_idle) instead of raising a clenched punching fist! */
-                const int empty = h ? !B.weapon.ok : !B.shield.ok && !B.offhand.ok;
-                const int hand_busy = (a != OSK_BODY_ACT_NONE && a != OSK_BODY_ACT_EQUIP && a != OSK_BODY_ACT_UNEQUIP);
-                if (r == &B.r1 && empty && !hand_busy && r->have[CL_IDLE]) {
-                    sample_into(r, CL_IDLE, B.t_idle, 1, B.pb);
-                    blend_masked(B.pa, B.pb, 1.f, masks[h], n);
-                }
-                continue;
-            }
+            if (!BH.magic[h]) continue; /* (an empty hand beside a spell is a fist held up, as in the original) */
             if (frame_dmag) continue; /* the dual-cast clip already posed both arms */
             MagPick pk;
             mag_pick(r, h, f, &pk);

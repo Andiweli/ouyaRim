@@ -166,7 +166,7 @@ typedef enum OskBodyMagicKind {
 typedef struct OskBodyMagicHand {
     u8 state;                  /* OskBodyMagicState */
     u8 kind;                   /* OskBodyMagicKind */
-    u8 dual;                   /* 1 = synchronized dual cast across both hands */
+    u8 dual;                   /* 1 = synchronized dual cast across both hands, 2 = a spell for both hands (RitualSpell_*) */
     u8 pad;
     f32 t;                     /* seconds in current state */
     f32 duration;              /* charge time (for CHARGING) or 0 */

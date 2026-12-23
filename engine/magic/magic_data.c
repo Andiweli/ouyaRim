@@ -36,6 +36,7 @@ int osk_magic_data_open(OskMagicData *d) {
     osk_rec_lookup_open(&d->expl, OSK_FOURCC('E', 'X', 'P', 'L'));
     osk_rec_lookup_open(&d->ipds, OSK_FOURCC('I', 'P', 'D', 'S'));
     osk_rec_lookup_open(&d->ench, OSK_FOURCC('E', 'N', 'C', 'H'));
+    osk_rec_lookup_open(&d->scrl, OSK_FOURCC('S', 'C', 'R', 'L'));
     d->ok = d->spel.ok && d->mgef.ok;
     return d->ok;
 }
@@ -49,6 +50,7 @@ void osk_magic_data_close(OskMagicData *d) {
     osk_rec_lookup_close(&d->woop);
     osk_rec_lookup_close(&d->strp);
     osk_rec_lookup_close(&d->ench);
+    osk_rec_lookup_close(&d->scrl);
     osk_rec_lookup_close(&d->arto);
     osk_rec_lookup_close(&d->expl);
     osk_rec_lookup_close(&d->ipds);
@@ -426,10 +428,24 @@ static void teaching(OskMagicData *d, OskMagicSpell *out, int by_hand) {
     }
 }
 
+/* TESV.exe 0x406ef0, 0x409ab0: the stored cost and time count only when they are set by hand; else the effects' costs add up
+ * and the slowest effect gives the time (the stored ones are often old: Incinerate 171, really 298) */
+static void cost_and_time(OskMagicData *d, OskMagicSpell *out, int by_hand, f32 stored, f32 formula) {
+    out->base_cost = by_hand ? stored : formula;
+    if (by_hand) return;
+    out->charge_time = 0.f;
+    for (u32 i = 0; i < out->effect_count; i++) {
+        OskRecMgef m;
+        if (osk_rec_lookup_row(&d->mgef, out->effects[i].mgef, &m, sizeof m) && !(m.flags & NO_COST) && m.cast_time > out->charge_time)
+            out->charge_time = m.cast_time;
+    }
+}
+
 int osk_magic_load_spell(OskMagicData *d, u32 form, OskMagicSpell *out) {
     memset(out, 0, sizeof *out);
     OskRecSpel s;
-    if (!d->ok || !osk_rec_lookup_row(&d->spel, form, &s, sizeof s)) return 0;
+    if (!d->ok) return 0;
+    if (!osk_rec_lookup_row(&d->spel, form, &s, sizeof s)) return osk_magic_load_scroll(d, form, out); /* (its effects, by its form) */
     out->form_id = form;
     osk_rec_lookup_str(&d->strp, s.name, out->name, sizeof out->name);
     out->type = s.type;
@@ -440,18 +456,8 @@ int osk_magic_load_spell(OskMagicData *d, u32 form, OskMagicSpell *out) {
     out->charge_time = s.charge_time;
     const LoadHead h = {s.effects, s.cond_mask, s.type, s.cast_type};
     const f32 formula = load_effects(d, &d->spel, &h, out);
-    /* TESV.exe 0x406ef0, 0x409ab0: the stored cost and time count only when they are set by hand; else the effects' costs add up
-     * and the slowest effect gives the time (the stored ones are often old: Incinerate 171, really 298) */
     const int by_hand = (s.flags & OSK_SPEL_F_MANUAL_COST) != 0;
-    out->base_cost = by_hand ? (f32)s.base_cost : formula;
-    if (!by_hand) {
-        out->charge_time = 0.f;
-        for (u32 i = 0; i < out->effect_count; i++) {
-            OskRecMgef m;
-            if (osk_rec_lookup_row(&d->mgef, out->effects[i].mgef, &m, sizeof m) && !(m.flags & NO_COST) && m.cast_time > out->charge_time)
-                out->charge_time = m.cast_time;
-        }
-    }
+    cost_and_time(d, out, by_hand, (f32)s.base_cost, formula);
     teaching(d, out, by_hand);
     if (!out->name[0]) osk_rec_lookup_str(&d->strp, 0, out->name, sizeof out->name);
     return 1;
@@ -469,10 +475,29 @@ int osk_magic_load_ench(OskMagicData *d, u32 form, OskMagicSpell *out) {
     out->delivery = r.delivery;
     out->equip = OSK_EQUP_EITHER_HAND;
     out->charge_time = r.charge_time;
-    out->staff = 1;
+    out->staff = OSK_MAGIC_BY_STAFF;
     const LoadHead h = {r.effects, r.cond_mask, OSK_SPEL_SPELL, r.cast_type};
     const f32 formula = load_effects(d, &d->ench, &h, out);
     out->base_cost = r.flags & OSK_SPEL_F_MANUAL_COST ? (f32)r.cost : formula; /* charge per use (concentration: per second) */
+    return 1;
+}
+
+int osk_magic_load_scroll(OskMagicData *d, u32 form, OskMagicSpell *out) {
+    memset(out, 0, sizeof *out);
+    OskRecScrl r;
+    if (!d->ok || !d->scrl.ok || !osk_rec_lookup_row(&d->scrl, form, &r, sizeof r)) return 0;
+    out->form_id = form;
+    osk_rec_lookup_str(&d->strp, r.item.name, out->name, sizeof out->name);
+    out->type = OSK_SPEL_SCROLL;
+    out->cast_type = OSK_CAST_FIRE_AND_FORGET; /* (theirs is 3, "scroll") */
+    out->delivery = r.delivery;
+    out->equip = r.equip_type;
+    out->flags = r.flags;
+    out->charge_time = r.charge_time;
+    out->staff = OSK_MAGIC_BY_SCROLL;
+    const LoadHead h = {r.effects, r.cond_mask, OSK_SPEL_SPELL, out->cast_type};
+    const f32 formula = load_effects(d, &d->scrl, &h, out);
+    cost_and_time(d, out, (r.flags & OSK_SPEL_F_MANUAL_COST) != 0, (f32)r.base_cost, formula); /* (the cost: for Dispel) */
     return 1;
 }
 
