@@ -230,6 +230,11 @@ void osk_camera_update(OskCamera *c, const OskPlayer *player, const OskCollision
         c->smooth_z += (feet[2] - c->smooth_z) * (1.0f - expf(-s->step_smooth_rate * dt));
     }
     f32 pivot[3] = { feet[0], feet[1], c->smooth_z + osk_player_eye_height(player) };
+    if (player->seat_eye[2] > 0.f) { /* seated: where the clip has his head */
+        const f32 ch = cosf(player->heading), sh = sinf(player->heading);
+        pivot[0] += player->seat_eye[0] * ch + player->seat_eye[1] * sh;
+        pivot[1] += player->seat_eye[1] * ch - player->seat_eye[0] * sh;
+    }
 
     if (c->mode == OSK_CAMERA_FIRST) {
         gm_copy(c->pos, pivot);

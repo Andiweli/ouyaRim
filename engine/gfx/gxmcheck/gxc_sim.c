@@ -236,7 +236,7 @@ void gxs_frame(const OskAppFrame *F, u32 frame) {
     int local = 0, backdrop = 0;
     if (s_every > 0 && F->transition == OSK_APP_TRANSITION_NONE) {
         if (turn >= (u32)s_every - 4u) local = osk_gfx_local_map(&F->view, (OskDrawList *)(uintptr_t)&F->draws, fog);
-        backdrop = turn == (u32)s_every / 2u && osk_gfx_backdrop_grab() == 0;
+        backdrop = turn == (u32)s_every / 2u && osk_gfx_backdrop_grab(10.f, 131072.f) == 0;
     }
     if (!local) osk_gfx_local_map_close();
     OskSunMapView sm;
@@ -267,7 +267,7 @@ void gxs_frame(const OskAppFrame *F, u32 frame) {
     }
     osk_gfx_set_first_person(&F->draws, F->fp_first, F->fp_count);
     osk_art_flush_anim_times();
-    if (backdrop) osk_gfx_backdrop_draw(0xffffffffu);
+    if (backdrop) osk_gfx_backdrop_draw(1);
     else if (!rt) osk_gfx_submit(&F->view, (OskDrawList *)(uintptr_t)&F->draws);
     osk_gfx_fade(F->fade);
     osk_gfx_overlay(F->overlay);

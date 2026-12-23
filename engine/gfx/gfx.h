@@ -308,11 +308,12 @@ void osk_gfx_rect(int x, int y, int w, int h, u32 rgba);
  * debug text / rects in call order at osk_gfx_end_frame (same program; one draw per run of equal images). */
 int osk_gfx_ui_image(const void *pixels, u32 w, u32 h, int a8, int bilinear);
 void osk_gfx_ui_quad(int image, float x, float y, float w, float h, float u0, float v0, float u1, float v1, u32 rgba);
-/* Menu backdrop: osk_gfx_backdrop_grab copies the last presented frame, quarter size and blurred (call outside a scene;
- * waits for the GPU, CPU work once per menu opening); osk_gfx_backdrop_draw fills the screen with it, modulated by rgba,
- * at once (call right after osk_gfx_begin_frame, instead of submitting the world). grab returns 0, -1 = none. */
-int osk_gfx_backdrop_grab(void);
-void osk_gfx_backdrop_draw(u32 rgba);
+/* Menu backdrop. arm(1) before the last frame of the world: that one keeps its depth. grab copies the last presented frame
+ * (outside a scene; waits for the GPU, CPU work once a menu; z_near, z_far of its view): 0, -1 = none. draw fills the screen
+ * with it (right after osk_gfx_begin_frame, instead of the world), sharp or as 'ISMTween' has the world behind a menu. */
+void osk_gfx_backdrop_arm(int on);
+int osk_gfx_backdrop_grab(f32 z_near, f32 z_far);
+void osk_gfx_backdrop_draw(int soft);
 /* The local map: the next frame first draws `list` seen through `view` into a picture; returns its UI image (0 = no
  * memory). It shows grey with outlines, where `fog` (OSK_LOCAL_MAP_FOG_W x H) lets it. _under: the same for a plain picture. */
 int osk_gfx_local_map(const OskFrameView *view, OskDrawList *list, const u8 *fog);

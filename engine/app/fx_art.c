@@ -12,6 +12,7 @@
 #include <string.h>
 
 #define ART_MAX 48
+#define CLOCKS (ART_MAX + 32)
 
 typedef struct Art {
     u32 id;         /* 0 = free */
@@ -29,8 +30,8 @@ static struct {
     u32 gen;
     /* Deferred osk_gfx_mesh_anim_time queue: populated in frame_sim (osk_art_draw) and flushed after
      * osk_gfx_rt_record() / osk_gfx_rt_sync() on Vita so GPU mesh state is never mutated concurrently with RT. */
-    OskGpuMesh anim_mesh[ART_MAX];
-    f32 anim_time[ART_MAX];
+    OskGpuMesh anim_mesh[CLOCKS];
+    f32 anim_time[CLOCKS];
     u32 anim_n;
 } S;
 
@@ -141,7 +142,7 @@ void osk_art_draw(const OskFrameView *view, OskDrawList *out) {
         OskGpuMesh g = osk_res_mesh_draw_info(a->mesh, &subs, &n, NULL);
         if (!g) continue;
         const f32 t = osk_art_eval_time(&a->time, a->age, a->stopped);
-        if (S.anim_n < ART_MAX) {
+        if (S.anim_n < CLOCKS) {
             S.anim_mesh[S.anim_n] = g;
             S.anim_time[S.anim_n] = t;
             S.anim_n++;
@@ -176,6 +177,10 @@ void osk_art_draw(const OskFrameView *view, OskDrawList *out) {
             it->world = mw;
         }
     }
+}
+
+void osk_art_clock(OskGpuMesh mesh, f32 seconds) {
+    if (S.anim_n < CLOCKS) S.anim_mesh[S.anim_n] = mesh, S.anim_time[S.anim_n++] = seconds;
 }
 
 void osk_art_flush_anim_times(void) {

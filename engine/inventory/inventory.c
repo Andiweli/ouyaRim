@@ -527,6 +527,26 @@ static void unequip_right_hand_items(int skip_idx) {
     }
 }
 
+int osk_inv_free_hand(int hand) {
+    player_init_once();
+    u32 was = 0, now = 0;
+    for (u32 i = 0; i < P.inv.n; i++) was += (u32)P.inv.s[i].flags * (i + 1u);
+    if (hand) unequip_left_hand_items(-1);
+    else unequip_right_hand_items(-1);
+    for (u32 i = 0; i < P.inv.n; i++) now += (u32)P.inv.s[i].flags * (i + 1u);
+    if (was == now) return 0;
+    P.equip_rev++;
+    P.inv.revision++;
+    return 1;
+}
+
+int osk_inv_two_handed(u32 form) {
+    OskItemInfo it;
+    if (!form) return 0;
+    info_of(form, &it);
+    return it.kind == OSK_ITEM_WEAPON && is_two_handed(it.anim_type);
+}
+
 OskResult osk_inv_equip_hand(u32 form, int hand, int on) {
     player_init_once();
     const u16 bit = hand ? OSK_INVF_EQUIP_L : OSK_INVF_EQUIP_R, other = hand ? OSK_INVF_EQUIP_R : OSK_INVF_EQUIP_L;
@@ -702,17 +722,13 @@ static void add_av_bonus(OskInvEnchBonuses *b, s32 av, f32 s) {
         return;
     }
     const int mod = osk_av_mod_skill(av), power = osk_av_power_mod_skill(av);
-    const int skill = mod >= 0 ? mod : power >= 0 ? power : av;
+    const int skill = mod >= 0 ? mod : power;
+    /* (a skill itself, as Fortify Enchanting raises it, is av_mod alone: osk_skills_set_item_mod) */
     switch (skill) {
-    case OSK_AV_ONE_HANDED: case OSK_AV_TWO_HANDED: case OSK_AV_MARKSMAN:
-        if (skill != av) b->weapon_dmg_pct[skill - OSK_AV_ONE_HANDED] += s;
-        break;
+    case OSK_AV_ONE_HANDED: case OSK_AV_TWO_HANDED: case OSK_AV_MARKSMAN: b->weapon_dmg_pct[skill - OSK_AV_ONE_HANDED] += s; break;
     case OSK_AV_BLOCK: b->fortify_block += s; break;
     case OSK_AV_SMITHING: b->fortify_smithing += s; break;
-    case OSK_AV_HEAVY_ARMOR: case OSK_AV_LIGHT_ARMOR:
-        if (mod >= 0) b->av_mod[skill] += s;
-        else if (power >= 0) b->armor_taken_pct[skill - OSK_AV_HEAVY_ARMOR] += s;
-        break;
+    case OSK_AV_HEAVY_ARMOR: case OSK_AV_LIGHT_ARMOR: b->armor_taken_pct[skill - OSK_AV_HEAVY_ARMOR] += s; break;
     case OSK_AV_PICKPOCKET: b->fortify_pickpocket += s; break;
     case OSK_AV_LOCKPICKING: b->fortify_lockpicking += s; break;
     case OSK_AV_SNEAK: b->fortify_sneak += s; break;
@@ -720,9 +736,8 @@ static void add_av_bonus(OskInvEnchBonuses *b, s32 av, f32 s) {
     case OSK_AV_SPEECHCRAFT: b->fortify_barter += s; break;
     case OSK_AV_ALTERATION: case OSK_AV_CONJURATION: case OSK_AV_DESTRUCTION: case OSK_AV_ILLUSION: case OSK_AV_RESTORATION:
         if (mod >= 0) b->school_cost_pct[skill - OSK_AV_ALTERATION] += s;
-        else if (power >= 0) b->school_power_pct[skill - OSK_AV_ALTERATION] += s;
+        else b->school_power_pct[skill - OSK_AV_ALTERATION] += s;
         break;
-    case OSK_AV_ENCHANTING: b->fortify_enchanting += s; break;
     default: break;
     }
 }
@@ -740,9 +755,9 @@ static void accumulate_effect_bonus(OskInvEnchBonuses *b, u32 mgef, f32 mag, int
         return;
     }
     if (gm.actor_value == 92) { /* MovementNoiseMult (Muffle) */
-        f32 m = (gm.flags & OSK_MGEF_F_NO_MAGNITUDE) ? 1.f : (mag > 1.f ? mag * 0.01f : mag);
-        if (m <= 0.f) m = 0.5f;
-        b->muffle += m;
+        /* starts at 1 and what fortifies it takes away (TESV.exe 0x5ae14a, flags 0x10200); 1 or more is silent, as the
+         * Nightingale boots' 35 and the Guild boots' 20 */
+        b->muffle += det ? -mag : mag;
         if (b->muffle > 1.f) b->muffle = 1.f;
         return;
     }
@@ -806,7 +821,6 @@ void osk_inv_total_bonuses(OskInvEnchBonuses *out) {
     for (int i = 0; i < 3; i++) out->regen_mult_pct[i] += c.regen_mult_pct[i];
     out->fortify_smithing += c.fortify_smithing;
     out->fortify_alchemy += c.fortify_alchemy;
-    out->fortify_enchanting += c.fortify_enchanting;
     out->fortify_barter += c.fortify_barter;
     out->fortify_block += c.fortify_block;
     out->fortify_sneak += c.fortify_sneak;
@@ -950,6 +964,9 @@ OskResult osk_inv_apply_poison(u32 weapon_form, u32 poison_form) {
     return OSK_OK;
 }
 
+static void (*s_learnt_fn)(int av, f32 xp);
+void osk_inv_set_learnt_fn(void (*fn)(int av, f32 xp)) { s_learnt_fn = fn; }
+
 OskResult osk_inv_use(u32 form) {
     player_init_once();
     if (osk_inv_find(&P.inv, form) < 0) return OSK_ERR_NOT_FOUND;
@@ -972,6 +989,13 @@ OskResult osk_inv_use(u32 form) {
     }
     for (u32 i = 0; i < n; i++) apply_consumable_effect(&it.effects[i]);
     if (it.kind == OSK_ITEM_INGREDIENT && n > 0) osk_ingr_learn(form, (1u << n) - 1u);
+    if (it.kind == OSK_ITEM_INGREDIENT && s_learnt_fn) { /* TESV.exe 0x406070: a twentieth of what all its effects cost */
+        static OskRecGmstCache c;
+        f32 cost = 0.f;
+        for (u32 i = 0; i < it.effect_count && i < OSK_ITEM_EFFECTS; i++)
+            cost += osk_item_effect_cost(it.effects[i].mgef, it.effects[i].magnitude, it.effects[i].duration);
+        s_learnt_fn(OSK_AV_ALCHEMY, cost * osk_rec_gmst_f32_cached(&c, "fDefaultIngredientSkillUseModifier", 0.05f));
+    }
     osk_inv_remove(&P.inv, form, 1);
     OSK_LOGI("items: used %s (%08x), %u effects active", it.name, (unsigned)form, (unsigned)P.nfx);
     return OSK_OK;

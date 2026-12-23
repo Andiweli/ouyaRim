@@ -110,7 +110,8 @@ typedef struct OskResSubmeshInfo {
     u8 shader;         /* OskShaderClass */
     u8 no_sun;         /* OSK_SUBMESH_NO_SUN */
     u8 billboard;      /* osk/mesh.h [v1.10]: 1 + index into osk_res_mesh_billboards(), 0 = drawn as stored */
-    u8 pad[2];
+    u8 arrow;          /* osk/mesh.h OSK_SUBMESH_ARROW: 1 + which arrow of a quiver, 0 = none */
+    u8 pad;
 } OskResSubmeshInfo;
 
 typedef struct OskResTypeStats {
@@ -241,6 +242,8 @@ int osk_res_mesh_bounds(OskResMesh h, f32 mn[3], f32 mx[3]);
 OskResState osk_res_state(OskResHandle h);
 u32 osk_res_texture_first_mip(OskResTexture h); /* resident base level (0 = full chain) */
 u32 osk_res_draw_state(OskResHandle h);         /* OSK_RES_DRAW_* (ignores the draw gate setting) */
+/* What a material's texture is at (test logs): slot 0 diffuse, 1 normal, 2 glow, 3 env or palette, 4 extra. NULL = none there. */
+const char *osk_res_mesh_texture_note(OskResMesh h, u32 material, u32 slot, char *buf, u32 cap);
 /* (Re)loads the mip-tail sidecar from the mounted paks (osk_res_init does this once). Returns entries loaded. */
 u32 osk_res_load_tails(void);
 /* T-ALPHA: (re)loads the atsolid.osk sidecar from the mounted paks (osk_res_init does this once): listed materials get the

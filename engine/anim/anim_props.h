@@ -1,8 +1,8 @@
 /* AnimObjects: what an actor holds while it plays a clip (Hadvar's list and quill, a smith's hammer, a cook's spoon).
  * 'AOBJ' (osk/packages.h) names them per clip; engine/actor hangs them on the pose as it does with weapons. No state
  * and no allocations here. */
-#ifndef OSK_ACTOR_ANIM_PROPS_H
-#define OSK_ACTOR_ANIM_PROPS_H
+#ifndef OSK_ANIM_PROPS_H
+#define OSK_ANIM_PROPS_H
 
 #include <osk/packages.h>
 

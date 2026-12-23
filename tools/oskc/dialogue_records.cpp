@@ -337,6 +337,7 @@ void convert_dialogue_tables(const esm::LoadOrder &lo, QuestSink &sink, const Di
 
     // ---- pass 1: collect winners; INFO -> owning DIAL from file order ----
     std::vector<const Record *> quests, scenes, smnodes, vtyps, dials, packs, flsts;
+    std::map<u32, OskRecInfoSound> models; // SOPM: output models
     std::unordered_map<u32, u32> branch_flags, branch_start;
     std::map<u32, std::vector<u32>> topic_infos;  // DIAL -> INFOs (winner occurrences, file order, merged)
     std::unordered_map<u32, u32> info_topic;
@@ -358,6 +359,15 @@ void convert_dialogue_tables(const esm::LoadOrder &lo, QuestSink &sink, const Di
         else if (r.type == T_SCEN) scenes.push_back(&r);
         else if (r.type == T_SMQN || r.type == T_SMBN || r.type == T_SMEN) smnodes.push_back(&r);
         else if (r.type == T_VTYP) vtyps.push_back(&r);
+        else if (r.type == tag("SOPM")) {
+            esm::RecordData m;
+            const Subrecord *n = lo.read(r, m) ? m.find(tag("NAM1")) : nullptr, *a = n ? m.find(tag("ANAM")) : nullptr;
+            if (!n || n->size < 4) continue;
+            OskRecInfoSound s{};
+            s.send = std::min<u8>(n->data[3], 100), s.positional = (n->data[0] & 1) && a && a->size >= 17;
+            if (s.positional) std::memcpy(&s.min_distance, a->data + 4, 8), std::memcpy(s.curve, a->data + 12, 5);
+            models[r.form_id] = s;
+        }
         else if (r.type == T_PACK) packs.push_back(&r);
         else if (r.type == T_FLST) flsts.push_back(&r);
         else if (r.type == T_DLBR) {
@@ -542,7 +552,7 @@ void convert_dialogue_tables(const esm::LoadOrder &lo, QuestSink &sink, const Di
     }
 
     // ---- INFO ----
-    TableB tinfo(T_INFO, sizeof(OskRecInfo));
+    TableB tinfo(T_INFO, sizeof(OskRecInfo)), tinso(tag("INSO"), sizeof(OskRecInfoSound));
     int info_voiced = 0, responses = 0, info_with_cond = 0, info_focus = 0, info_focus_voiced = 0;
     for (const auto &kv : info_topic) {
         const Record *r = lo.winner(kv.first);
@@ -594,6 +604,8 @@ void convert_dialogue_tables(const esm::LoadOrder &lo, QuestSink &sink, const Di
         x.choices = tinfo.list(choices, 1);
         responses += (int)x.responses.count;
         tinfo.add(r->form_id, x);
+        if (const Subrecord *s = d.find(tag("ONAM")); s && s->size >= 4)
+            if (auto m = models.find(lo.resolve(r->plugin, rd32(s->data))); m != models.end()) tinso.add(r->form_id, m->second);
         sink.note(*r, d.zstring(tag("EDID")));
     }
 
@@ -777,6 +789,7 @@ void convert_dialogue_tables(const esm::LoadOrder &lo, QuestSink &sink, const Di
     out.push_back(tq.payload("records:QCND"));
     out.push_back(tdial.payload("records:DIAL"));
     out.push_back(tinfo.payload("records:INFO"));
+    out.push_back(tinso.payload("records:INSO"));
     out.push_back(tscen.payload("records:SCEN"));
     out.push_back(tscax.payload("records:SCAX"));
     out.push_back(tsm.payload("records:SMND"));
@@ -787,6 +800,7 @@ void convert_dialogue_tables(const esm::LoadOrder &lo, QuestSink &sink, const Di
     counts["QCND"] = (int)tq.rows.size();
     counts["DIAL"] = (int)tdial.rows.size();
     counts["INFO"] = (int)tinfo.rows.size();
+    counts["INSO"] = (int)tinso.rows.size();
     counts["SCEN"] = (int)tscen.rows.size();
     counts["SCAX"] = (int)tscax.rows.size();
     counts["SMND"] = (int)tsm.rows.size();

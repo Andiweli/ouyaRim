@@ -54,7 +54,7 @@ NEEDED_GAME_FILES = ["Skyrim.esm", "Update.esm", "Skyrim - Meshes.bsa", "Skyrim 
                      "Skyrim - Interface.bsa", "Skyrim - Misc.bsa", "Skyrim - Sounds.bsa", "Update.bsa"]  # and the voices: convert_all.has_voices
 PAK_EXT = (".osk", ".oswf", ".oswz")
 # files the game keeps in its folder that are not test switches
-KEEP_ON_VITA = {"log.txt", "data_root.txt"}
+KEEP_ON_VITA = {"log.txt", "data_root.txt", "opensk_manifest.txt"}
 F_NOCACHE = getattr(fcntl, "F_NOCACHE", 48) if sys.platform == "darwin" else None
 CHUNK = 4 << 20
 
@@ -188,10 +188,13 @@ def converters_ready():
     return False, "missing: bin/ is not next to this script"
 
 
+MANIFEST = "opensk_manifest.txt"
+
+
 def read_manifest(out):
     """({name: size}, complete) from OUT/opensk_manifest.txt, or (None, False) when nothing has been converted."""
     try:
-        with open(os.path.join(out, "opensk_manifest.txt")) as f:
+        with open(os.path.join(out, MANIFEST)) as f:
             lines = f.read().splitlines()
     except OSError:
         return None, False
@@ -672,6 +675,10 @@ class CopyJob:
             if bad:
                 raise RuntimeError(f"{len(bad)} file(s) did not copy correctly: reconnect the Vita and copy again "
                                    "(good files are skipped). Do not start the game until this passes.")
+            manifest = os.path.join(self.conf["out"], MANIFEST)  # last: the game takes it as word that the rest is there
+            if os.path.isfile(manifest):
+                with open(manifest, "rb") as f:
+                    self._copy(None, os.path.join(self.dest, MANIFEST), MANIFEST, data=f.read())
             self.result = "ok"
             self._say("all copied files read back correctly" if todo else "everything is already on the Vita")
         except InterruptedError:

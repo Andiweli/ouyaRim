@@ -9,11 +9,15 @@
 
 #include "asset/resource.h"
 #include "core/frame.h"
+#include "game/game_math.h"
 #include "game/rec_lookup.h"
 #include "world/cull.h"
 
 #define STUCK_S 60.f
 #define FLY_S 8.f
+#define SHAFT 60.f    /* of an arrow, from the point to the feathers */
+#define PICK_R 14.f   /* as small things are taken (osk_witems_pick) */
+#define SEEN 6000.f   /* one that stands somewhere is not drawn from farther off */
 #define PROJ_CACHE_N 8
 
 typedef struct OskArrow {
@@ -183,6 +187,26 @@ u32 osk_arrows_stuck(void) {
     return n;
 }
 
+void osk_arrow_launch(f32 power, f32 bow_speed, f32 *speed, f32 *gravity) { /* TESV.exe 0x59a230, 0x59a280, 0x78be90 */
+    static OskRecGmstCache c[6];
+    const f32 least = osk_rec_gmst_f32_cached(&c[0], "fArrowMinPower", 0.35f), slowest = osk_rec_gmst_f32_cached(&c[1], "fArrowMinVelocity", 0.2f);
+    const f32 weak = osk_rec_gmst_f32_cached(&c[2], "fArrowWeakGravity", 1.75f) * OSK_ARROW_GRAV_UNIT;
+    const f32 p = power < least ? least : power < 1.f ? power : 1.f;
+    f32 v = slowest + (p - least) / (1.f - least) * (1.f - slowest);
+    if (bow_speed > 0.f) {
+        const f32 light = osk_rec_gmst_f32_cached(&c[3], "fArrowMinBowVelocity", 0.7f), lo = osk_rec_gmst_f32_cached(&c[4], "fArrowBowSlowMult", 0.5f);
+        const f32 hi = osk_rec_gmst_f32_cached(&c[5], "fArrowBowFastMult", 1.f), s = bow_speed < lo ? lo : bow_speed < hi ? bow_speed : hi;
+        v *= 1.f - (s - lo) * (1.f - light) / (hi - lo);
+    }
+    *speed *= v;
+    *gravity = weak - p * (weak - *gravity);
+}
+
+void osk_arrow_from_body(const f32 body[3], const f32 fwd[3], f32 from[3]) {
+    const f32 d[3] = {from[0] - body[0], from[1] - body[1], from[2] - body[2]}, ahead = gm_dot(d, fwd);
+    for (int k = 0; ahead > 0.f && k < 3; k++) from[k] -= fwd[k] * ahead;
+}
+
 void osk_arrow_aim_ex(const f32 from[3], const f32 at[3], f32 speed, f32 gravity, f32 out[3]) {
     f32 d[3] = {at[0] - from[0], at[1] - from[1], at[2] - from[2]};
     const f32 sp = speed > 1.f ? speed : OSK_ARROW_SPEED;
@@ -267,10 +291,7 @@ void osk_arrows_update(const OskArrowWorld *w, f32 dt, OskArrowHitFn fn, void *u
         if (!a->st) continue;
         if (a->place != w->place) { drop(a); continue; }
         a->t += dt;
-        if (a->st == 2) {
-            if (a->t > STUCK_S) drop(a);
-            continue;
-        }
+        if (a->st == 2) continue; /* until its place is needed (osk_arrows_fire_ex) or the player goes elsewhere */
         if (a->st == 3) {
             if (a->t > STUCK_S) { drop(a); continue; }
             /* Follow the struck actor/corpse capsule while it remains present. */
@@ -375,37 +396,30 @@ void osk_arrows_update(const OskArrowWorld *w, f32 dt, OskArrowHitFn fn, void *u
     }
 }
 
-int osk_arrows_pick(const f32 eye[3], const f32 fwd[3], f32 reach, OskArrowPick *out) {
+int osk_arrows_pick(const f32 eye[3], const f32 fwd[3], f32 reach, f32 occluder, OskArrowPick *out) {
     if (!eye || !fwd || reach <= 0.f) return 0;
-    const f32 min_cos = 0.93969f; /* ~20 deg crosshair pickup cone */
-    f32 best_score = 1e9f;
-    int best_i = -1;
-    f32 best_dist = 0.f;
+    f32 best = 1e9f;
+    int found = -1;
     for (u32 i = 0; i < OSK_ARROWS_MAX; i++) {
         const OskArrow *a = &s_a[i];
-        if ((a->st != 2 && a->st != 3) || !a->ammo_form) continue;
-        const f32 dx = a->pos[0] - eye[0], dy = a->pos[1] - eye[1], dz = a->pos[2] - eye[2];
-        const f32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
-        if (dist < 1.f || dist > reach) continue;
-        const f32 cs = (dx * fwd[0] + dy * fwd[1] + dz * fwd[2]) / dist;
-        if (cs < min_cos) continue;
-        const f32 score = (1.f - cs) * 200.f + dist * 0.05f;
-        if (score < best_score) {
-            best_score = score;
-            best_i = (int)i;
-            best_dist = dist;
+        if (a->st != 2 || !a->ammo_form) continue;
+        /* along the shaft from the feathers to the point: the nearest place the view passes closely enough */
+        f32 p[3], t = 0.f, m2 = 1e9f;
+        for (f32 s = SHAFT; s >= 0.f && m2 > PICK_R * PICK_R; s -= PICK_R * 0.5f) {
+            f32 v[3];
+            for (int k = 0; k < 3; k++) p[k] = a->pos[k] - a->dir[k] * s, v[k] = p[k] - eye[k];
+            t = gm_dot(v, fwd), m2 = gm_dot(v, v) - t * t;
+        }
+        if (t < 1.f || t > reach || m2 > PICK_R * PICK_R || occluder < t - 40.f) continue;
+        const f32 score = t + sqrtf(m2 > 0.f ? m2 : 0.f) * 4.f;
+        if (score >= best) continue;
+        best = score, found = (int)i;
+        if (out) {
+            out->slot = i, out->ammo_form = a->ammo_form, out->dist = t;
+            memcpy(out->pos, p, sizeof out->pos);
         }
     }
-    if (best_i < 0) return 0;
-    if (out) {
-        const OskArrow *a = &s_a[best_i];
-        out->slot = (u32)best_i;
-        out->ammo_form = a->ammo_form;
-        out->stuck_actor_ref = a->stuck_actor_ref;
-        memcpy(out->pos, a->pos, sizeof out->pos);
-        out->dist = best_dist;
-    }
-    return 1;
+    return found >= 0;
 }
 
 u32 osk_arrows_take(u32 slot, int hunters_discipline, u32 *out_count) {
@@ -448,10 +462,11 @@ u32 osk_arrows_take_actor(u32 actor_ref, int hunters_discipline, u32 *out_ammo, 
 }
 
 void osk_arrows_draw(const OskFrameView *v, OskDrawList *out) {
-    (void)v;
     for (u32 i = 0; i < OSK_ARROWS_MAX; i++) {
         OskArrow *a = &s_a[i];
         if (!a->st || !a->res) continue;
+        const f32 far[3] = {a->pos[0] - v->cam_pos[0], a->pos[1] - v->cam_pos[1], a->pos[2] - v->cam_pos[2]};
+        if (a->st >= 2 && gm_dot(far, far) > SEEN * SEEN) continue;
         osk_res_touch(a->res, 1e5f);
         const OskResSubmeshInfo *subs = NULL;
         u32 n = 0;
@@ -467,7 +482,7 @@ void osk_arrows_draw(const OskFrameView *v, OskDrawList *out) {
         for (int r = 0; r < 3; r++) w[r * 4] = x[r], w[r * 4 + 1] = a->dir[r], w[r * 4 + 2] = z[r], w[r * 4 + 3] = a->pos[r];
         for (u32 k = 0; k < n && out->count < out->capacity; k++) {
             const u32 pass = subs[k].pass;
-            if (a->st >= 2 && pass == OSK_PASS_TRANSLUCENT) continue; /* the streak behind it */
+            if (a->st >= 2 && pass == OSK_PASS_TRANSLUCENT && subs[k].shader == OSK_SHADER_EFFECT) continue; /* the streak behind it */
             OskDrawItem *it = &out->items[out->count++];
             memset(it, 0, sizeof *it);
             it->sort_key = ((u64)(pass & 0xFu) << OSK_SORT_PASS_SHIFT) | ((u64)(subs[k].shader & 0x3Fu) << OSK_SORT_SHADER_SHIFT) |

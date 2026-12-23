@@ -538,6 +538,18 @@ void osk_magic_fx_update(const OskMagic *m, f32 dt) {
             }
         }
     }
+    /* what NPCs cast: the beam of a held spell, a bolt just let go (the rest is the app's models) */
+    for (u32 i = 0; i < OSK_MAGIC_MAX_NPC; i++) {
+        const OskMagicNpcCast *c = &m->npc[i];
+        if (!c->live || !c->spell || c->spell->delivery == OSK_DELIVERY_SELF || !(c->spell->proj.type & OSK_PROJ_BEAM)) continue;
+        emit_lightning_bolt(c->origin, c->dir, c->stream_len > 1.f ? c->stream_len : c->spell->proj.range, 3, 14.f, 0.48f, 1.7f, i * 31u + 101u, 0);
+    }
+    for (u32 i = 0; i < OSK_MAGIC_NPC_FLASH; i++) {
+        const f32 k = m->npc_flash[i].t / OSK_MAGIC_FLASH_S;
+        if (k > 0.f)
+            emit_lightning_bolt(m->npc_flash[i].origin, m->npc_flash[i].dir, m->npc_flash[i].len, 3, 15.f, 0.70f * (0.5f + 0.5f * k),
+                                2.3f * (0.5f + 0.5f * k), i * 37u + 211u, (u8)(k < 0.4f));
+    }
     /* projectiles and shout waves */
     for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++) {
         const OskMagicProjectile *p = &m->proj[i];

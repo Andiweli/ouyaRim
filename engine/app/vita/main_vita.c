@@ -38,6 +38,8 @@
 #include <psp2/io/fcntl.h>
 #include <psp2/kernel/processmgr.h>
 #include "app/app.h"
+#include "app/app_script.h"
+#include "app/data_check.h"
 #include "app/app_saves.h"
 #include "app/route.h"
 #include "app/quality.h"
@@ -677,7 +679,7 @@ static void apply_settings(void) {
                        .autosave_rest = st->autosave_rest, .autosave_wait = st->autosave_wait,
                        .autosave_travel = st->autosave_travel, .autosave_character = st->autosave_character,
                        .autosave_minutes = st->autosave_minutes,
-                       .fade_actor = st->fade_actor, .fade_item = st->fade_item, .fade_object = st->fade_object};
+                       .fade_actor = st->fade_actor, .fade_item = st->fade_item, .fade_object = st->fade_object, .fov = st->fov};
     osk_app_apply_options(&o);
 }
 
@@ -957,52 +959,29 @@ static const AutoStep k_tour[] = {
 static struct { int on; f32 hold, t, next; u32 step; f32 ly; } AT;
 static struct { int on, done; } MD; /* isolated menu capture; 32 s (one four-screen tour) */
 
-/* ------------------------------------------------------------------ menu script (opt-in, unattended menu pictures)
- * ux0:data/opensk/menu_script.txt: one step per line, "<seconds to wait> <buttons joined with + or -> [shot]": presses the
- * buttons for one frame; with "shot" the screen is saved as shot_90<step>.bmp just before them. The run ends after it.
- * "<seconds to wait> console <command>": a command of the console, e.g. "setstage 4E50D 160". */
-static struct { int on, done; u32 n, at, shot; f32 t; struct { f32 wait; u32 press; u8 shot; char cmd[48]; } s[96]; } MS;
-static void menu_script_load(void) {
-    FILE *f = fopen("ux0:data/opensk/menu_script.txt", "r");
-    if (!f) return;
-    static const char *const nm[] = {"up", "down", "left", "right", "cross", "circle", "square", "triangle", "start", "select", "l", "r"};
-    static const u32 bit[] = {OSK_BTN_UP, OSK_BTN_DOWN, OSK_BTN_LEFT, OSK_BTN_RIGHT, OSK_BTN_CROSS, OSK_BTN_CIRCLE, OSK_BTN_SQUARE,
-                              OSK_BTN_TRIANGLE, OSK_BTN_START, OSK_BTN_SELECT, OSK_BTN_L, OSK_BTN_R};
-    char line[128];
-    while (MS.n < OSK_ARRAY_COUNT(MS.s) && fgets(line, sizeof line, f)) {
-        float w = 0;
-        char b[64] = {0}, sh[16] = {0};
-        if (sscanf(line, "%f %63s %15s", &w, b, sh) < 2) continue;
-        MS.s[MS.n].wait = w;
-        MS.s[MS.n].shot = !strcmp(sh, "shot");
-        if (!strcmp(b, "console")) sscanf(line, "%*f %*s %47[^\r\n]", MS.s[MS.n].cmd);
-        for (char *q = strtok(b, "+"); q; q = strtok(NULL, "+"))
-            for (u32 i = 0; i < OSK_ARRAY_COUNT(nm); i++)
-                if (!strcmp(q, nm[i])) MS.s[MS.n].press |= bit[i];
-        MS.n++;
-    }
-    fclose(f);
-    MS.on = MS.n > 0;
-    OSK_LOGI("menu_script.txt: %u steps", (unsigned)MS.n);
+/* An osk-sim save on the card (vita_usb.py --upload FILE:NAME). 1 = loaded */
+static int load_test_save(const char *name) {
+    char path[160];
+    snprintf(path, sizeof path, "ux0:data/opensk/%s", name);
+    FILE *f = fopen(path, "rb");
+    long n = 0;
+    void *buf = NULL;
+    int ok = 0;
+    if (f && fseek(f, 0, SEEK_END) == 0 && (n = ftell(f)) > 0 && fseek(f, 0, SEEK_SET) == 0 && (buf = malloc((size_t)n)) && fread(buf, 1, (size_t)n, f) == (size_t)n)
+        OSK_LOGI("loadsave: %s (%ld bytes): %s", path, n, (ok = apply_image(buf, (u32)n, "TEST SAVE")) ? "loaded" : "FAILED");
+    else OSK_LOGW("loadsave: %s could not be read", path);
+    if (f) fclose(f);
+    free(buf);
+    return ok;
 }
-static void menu_script_frame(OskInput *in, f32 dt) {
-    if (!MS.on || MS.done) return;
-    if (MS.at >= MS.n) {
-        MS.done = 1;
-        return;
-    }
-    MS.t += dt;
-    if (MS.t < MS.s[MS.at].wait) return;
-    if (MS.s[MS.at].shot == 1) {
-        MS.shot = MS.at + 1; /* taken at the end of this frame */
-        MS.s[MS.at].shot = 2;
-        return;
-    }
-    if (MS.s[MS.at].cmd[0]) osk_console_exec(MS.s[MS.at].cmd);
-    in->pressed |= MS.s[MS.at].press;
-    in->buttons |= MS.s[MS.at].press;
-    MS.t = 0;
-    MS.at++;
+/* the steps of script.txt (app/app_script.h) that are the Vita's own */
+static int script_other(const char *cmd, const char *arg, const OskAppFrame *F, f32 waited, f32 limit) {
+    (void)F;
+    if (!strcmp(cmd, "load")) return load_test_save(arg), 1;
+    if (strcmp(cmd, "reload")) return -1;
+    if (!osk_app_death_over() && waited < limit) return 0;
+    load_test_save(arg);
+    return 1;
 }
 
 /* ------------------------------------------------------------------ capture mode (W2) */
@@ -1401,10 +1380,10 @@ static void auto_storage_check(void) {
 static void auto_run_check(OskRouteState route, int gm) {
     auto_storage_check();
     const int tour = RM.tour || RM.tour_done; /* T-CHARGEN autoracemenu.txt */
-    if (AUTO.done || !(AUTO.had_route || gm || tour || AUTO.intro || CAP.on || MD.on || MS.on || LS.on)) return;
+    if (AUTO.done || !(AUTO.had_route || gm || tour || AUTO.intro || CAP.on || MD.on || app_script_state() || LS.on)) return;
     if (LS.on && !LS.done) return;
     if (MD.on && !MD.done) return;
-    if (MS.on && !MS.done) return;
+    if (app_script_state() == 1) return;
     if (AUTO.intro && !AUTO.intro_done) return;
     /* capture mode is finished once streaming settled and the last screenshot frame has passed */
     if (CAP.on && (CAPT.n ? !CAPT.done : !(CAP.settled && g_wd_frame > s_shot_frames[s_shot_count ? s_shot_count - 1 : 0]))) return;
@@ -1505,13 +1484,22 @@ static void menu_art_load(const char *root) {
     OSK_LOGI("menus: %s %u bytes, %u sprites, %u fonts, images uploaded once", path, n,
              view.hdr->sprite_count, view.hdr->font_count);
 }
-/* The original stops the world behind its menus and blurs it: the first menu frame shows the world without any HUD, the
- * next one takes a blurred copy of it and every later one draws only that copy (no world: the menu runs at 60 fps). */
+/* The original stops the world behind its menus: the first menu frame shows the world without any HUD, the next one takes a
+ * copy of it and every later one draws only that copy (no world: the menu runs at 60 fps). */
 static int s_backdrop; /* 0 no menu, 1 bare world frame drawn, 2 the copy is up, -1 no copy possible */
-static void backdrop_tick(int menu) {
-    if (!menu) s_backdrop = 0;
-    else if (s_backdrop == 0) s_backdrop = 1;
-    else if (s_backdrop == 1) s_backdrop = osk_gfx_backdrop_grab() == 0 ? 2 : -1;
+static void backdrop_tick(int menu, const OskFrameView *v) {
+    if (!menu) s_backdrop = 0, osk_gfx_backdrop_arm(0);
+    else if (s_backdrop == 0) s_backdrop = 1, osk_gfx_backdrop_arm(1); /* (grab ends that, once the frame is drawn) */
+    else if (s_backdrop == 1) s_backdrop = osk_gfx_backdrop_grab(v->z_near, v->z_far) == 0 ? 2 : -1;
+}
+/* The quick menu, the journal with its system pages, Favorites and message boxes leave the world as it is; the others have it
+ * softened and darker ('ISMTween', the game's default for menus). */
+static int backdrop_soft(void) {
+    switch (osk_ui_screen()) {
+    case OSK_UI_NONE: case OSK_UI_PAUSE: case OSK_UI_SAVE: case OSK_UI_LOAD: case OSK_UI_JOURNAL: case OSK_UI_SETTINGS: case OSK_UI_CONFIRM_QUIT:
+    case OSK_UI_TWEEN: case OSK_UI_FAVORITES: case OSK_UI_TUTORIAL: return 0;
+    default: return 1;
+    }
 }
 /* Skyrim's own interface movies (engine/ui/ui_swf.h) */
 static int swf_image_up(const SwfImage *im) {
@@ -1790,8 +1778,16 @@ int main(void) {
     const int menus_demo = file_present("ux0:data/opensk/menus_demo.txt");
     MD.on = menus_demo;
     if (!menus_demo) autoui_load();
-    menu_script_load();
+    if (app_script_open("ux0:data/opensk/script.txt", script_other)) OSK_LOGI("script.txt: a scripted player");
     if (!menus_demo) capture_load();
+    {
+        char old[320];
+        static const char *const ok[] = {"Ok"};
+        if (!osk_data_check(osk_data_root(), old, sizeof old) && osk_ui_screen() == OSK_UI_TITLE) {
+            osk_ui_box_enable(1); /* the frame loop allows boxes from its first frame on */
+            osk_ui_box(old, ok, 1, NULL, NULL);
+        }
+    }
     if (!menus_demo && file_present("ux0:data/opensk/autoracemenu.txt")) { /* T-CHARGEN tour (emulator / hardware captures) */
         RM.tour = 1;
         FILE *tf = fopen("ux0:data/opensk/autoracemenu.txt", "r");
@@ -1870,19 +1866,8 @@ int main(void) {
         }
         S.played = 1;
         if ((t = fopen("ux0:data/opensk/loadsave.txt", "r"))) { /* "MQ105.sav": that osk-sim save (vita_usb --upload) instead */
-            char name[96] = "", path[160];
-            if (fscanf(t, "%95s", name) == 1) {
-                snprintf(path, sizeof path, "ux0:data/opensk/%s", name);
-                FILE *sf = fopen(path, "rb");
-                long n = 0;
-                void *buf = NULL;
-                if (sf && fseek(sf, 0, SEEK_END) == 0 && (n = ftell(sf)) > 0 && fseek(sf, 0, SEEK_SET) == 0 && (buf = malloc((size_t)n)) &&
-                    fread(buf, 1, (size_t)n, sf) == (size_t)n)
-                    OSK_LOGI("intro: loadsave %s (%ld bytes): %s", path, n, apply_image(buf, (u32)n, "TEST SAVE") ? "loaded" : "FAILED");
-                else OSK_LOGW("intro: loadsave %s could not be read", path);
-                if (sf) fclose(sf);
-                free(buf);
-            }
+            char name[96] = "";
+            if (fscanf(t, "%95s", name) == 1) load_test_save(name);
             fclose(t);
         }
     }
@@ -2096,7 +2081,7 @@ int main(void) {
         /* opt-in demos (autoui.txt / dialogue_demo.txt) never inject input into a benchmark route (T-P2) */
         int route_owns_input = route == OSK_ROUTE_RUNNING;
         if (!route_owns_input && !osk_app_combat_info()->autoplay) autoui_frame(&in, dt > 0.1f ? 0.1f : dt); /* M1: not in combat/magic captures */
-        if (!route_owns_input) menu_script_frame(&in, dt > 0.1f ? 0.1f : dt);
+        if (!route_owns_input) app_script_frame(F, dt > 0.1f ? 0.1f : dt), app_script_input(&in);
         if (gm && route != OSK_ROUTE_RUNNING) osk_gpu_matrix_pre(F, &in, &dt); /* E5: pose, frozen dt, no input */
         const int quiet = (CAP.on && !CAP.play) || osk_gpu_matrix_running();                  /* no HUD / prompts / subtitles */
         if (CAP.on) { /* pinned camera, no input, held time of day */
@@ -2297,7 +2282,7 @@ int main(void) {
         OSK_ZONE_BEGIN("gfx");
         osk_ui_swf_tick();
         osk_ui_model_tick(&in, &F->view, dt);
-        backdrop_tick(osk_ui_over_world() && !gm && !CAP.on);
+        backdrop_tick(osk_ui_over_world() && !gm && !CAP.on, &F->view);
         const int rt_frame = osk_gfx_rt_on() && !gm && !CAP.on && s_backdrop != 2 && !osk_ui_model_alone() && !map && osk_gfx_rt_record(); /* T-RT */
         OskSunMapView smv;
         osk_sunmap_get_view(&smv);
@@ -2339,7 +2324,7 @@ int main(void) {
         if (s_under_local) osk_gfx_ui_quad(s_under_local, 0.f, 0.f, 960.f, 544.f, 0.f, 0.f, 1.f, 1.f, 0xffffffffu);
         else if (map) osk_gfx_submit(&map->view, (OskDrawList *)&map->draws);
         else if (s_backdrop == 2) {
-            osk_gfx_backdrop_draw(0xffffffffu);
+            osk_gfx_backdrop_draw(backdrop_soft());
             if (osk_ui_model_draws(&mvw, &ml)) osk_gfx_submit(mvw, ml); /* the item, under the movie */
         } else if (osk_ui_model_alone() && osk_ui_model_draws(&mvw, &ml)) {
             osk_gfx_black();
@@ -2475,12 +2460,12 @@ int main(void) {
             OSK_LOGI("die: screenshot %s: %s", shot, gfx_bench_screenshot(shot) == 0 ? "ok" : "failed");
             DIE.shot = 0;
         }
-        if (MS.shot) {
+        const u32 script_shot = app_script_shot();
+        if (script_shot) {
             char shot[96];
-            snprintf(shot, sizeof shot, "ux0:data/opensk/shot_90%02u.bmp", (unsigned)MS.shot - 1);
+            snprintf(shot, sizeof shot, "ux0:data/opensk/shot_%04u.bmp", (unsigned)script_shot);
             osk_gfx_rt_sync();
-            OSK_LOGI("menu_script: screenshot %s: %s", shot, gfx_bench_screenshot(shot) == 0 ? "ok" : "failed");
-            MS.shot = 0;
+            OSK_LOGI("script: %s: %s", shot, gfx_bench_screenshot(shot) == 0 ? "ok" : "failed");
         }
 
         if (CAP.on && !CAP.settled) {

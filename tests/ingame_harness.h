@@ -87,6 +87,7 @@ void ig_stand(IgV3 at, f32 heading);         // put down there (the one thing a 
 // ---------------------------------------------------------------- the crosshair
 bool ig_ref(u32 ref, IgV3 *pos, const OskWorldCell **cell = nullptr, u32 *index = nullptr); // a placed thing in a loaded cell
 u32 ig_aim(IgV3 at, int frames = 60);        // the right stick turns the view there; returns what is offered (ig_offered)
+const OskAppFrame *ig_step_at(IgV3 at, OskInput in); // one frame with those buttons, the right stick towards `at`
 u32 ig_offered();                            // the door, thing or body under the crosshair, 0 none
 bool ig_approach(u32 ref, f32 up = 0.f);     // somewhere around it where the crosshair offers it
 bool ig_approach_actor(u32 ref);             // in front of somebody, so that "Talk" / "Pickpocket" is offered

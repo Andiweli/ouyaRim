@@ -34,7 +34,7 @@ enum : u32 {
     Q_MAIN = 0xB00, Q_EVENT = 0xB01, NPC_A = 0xB10, NPC_B = 0xB11, VT_MALE = 0xB20, ACHR_A = 0xB30, ACHR_B = 0xB31,
     FAC = 0xB40, GLB = 0xB41, D_HELLO = 0xB50, D_TOPIC = 0xB51, D_SCENE = 0xB52, I_HELLO = 0xB60, I_TOPIC = 0xB61,
     I_TOPIC_LATE = 0xB62, I_SCENE = 0xB63, BR = 0xB70, SC = 0xB80, SM_EV = 0xB90, SM_Q = 0xB91, KW_EV = 0xBA0, WCELL = 0xBB0,
-    STAT = 0xBC0, FL_A = 0xBD0, D_SHOUT = 0xB53, I_SHOUT = 0xB64, SHOU_A = 0xBE0, SHOU_B = 0xBE1,
+    STAT = 0xBC0, FL_A = 0xBD0, D_SHOUT = 0xB53, I_SHOUT = 0xB64, SHOU_A = 0xBE0, SO_FAR = 0xBE8, SHOU_B = 0xBE1,
     D_OFFER = 0xB54, D_YES = 0xB55, D_AWAY = 0xB56, I_OFFER = 0xB65, I_YES = 0xB66, I_AWAY = 0xB67
 };
 
@@ -102,7 +102,7 @@ static Bytes make_plugin() {
                         dial(D_SHOUT, "Shout01a", "", "VPSS", 0, OSK_DIAL_CAT_MISC),
                         group(D_SHOUT, esm::GRP_TOPIC_CHILDREN,
                               info(I_SHOUT, "Yol.", cat({ctda(OSK_COND_EQ, 0, 1.f, OSK_CF_GET_IS_VOICE_TYPE, VT_MALE),
-                                                         ctda(OSK_COND_EQ, 0, 1.f, OSK_CF_GET_EQUIPPED_SHOUT, SHOU_A)}), 0)),
+                                                         ctda(OSK_COND_EQ, 0, 1.f, OSK_CF_GET_EQUIPPED_SHOUT, SHOU_A), sub("ONAM", pod((u32)SO_FAR))}), 0)),
                         // an offer that hides its walk-away topic from the choices (which has a text all the same)
                         dial(D_OFFER, "TestOffer", "", "CUST", 0, OSK_DIAL_CAT_TOPIC),
                         group(D_OFFER, esm::GRP_TOPIC_CHILDREN,
@@ -115,6 +115,10 @@ static Bytes make_plugin() {
                         dial(D_SCENE, "TestSceneTopic", "", "SCEN", 0, OSK_DIAL_CAT_SCENE),
                         group(D_SCENE, esm::GRP_TOPIC_CHILDREN, info(I_SCENE, "Scene words.", {}, 0))});
     Bytes dgroup = group(label_tag("DIAL"), 0, topics);
+    // the shout's output model: carries 9000 units, 85 % of it into the room
+    Bytes sopm = group(label_tag("SOPM"), 0,
+                       record("SOPM", 0, SO_FAR, cat({sub("EDID", zs("SOMFar")), sub("NAM1", cat({pod((u8)1), pod((u8)0), pod((u8)0), pod((u8)85)})),
+                                                      sub("ANAM", cat({pod((u32)0), pod(225.f), pod(9000.f), Bytes{100, 50, 20, 5, 0}, Bytes(3, 0)}))})));
     // scene: phase 0 dialogue action (actor alias 0, topic D_SCENE), phase 1 timer 2 s
     Bytes scen = cat({sub("EDID", zs("TestScene")), sub("FNAM", pod((u32)1)),
                       sub("HNAM", {}), sub("NAM0", zs("P0")), sub("NEXT", {}), sub("NEXT", {}), sub("HNAM", {}),
@@ -141,7 +145,7 @@ static Bytes make_plugin() {
     Bytes pchildren = group(WCELL, esm::GRP_CELL_CHILDREN, group(WCELL, esm::GRP_CELL_PERSISTENT, cat({a, b})));
     Bytes wrld = record("WRLD", 0, 0x3C, cat({sub("EDID", zs("Tamriel"))}));
     Bytes wgroup = group(label_tag("WRLD"), 0, cat({wrld, group(0x3C, esm::GRP_WORLD_CHILDREN, cat({pcell, pchildren}))}));
-    return cat({tes4(esm::REC_MASTER, {}), glob, fact, kywd, vtyp, stat, flst, npcs, qust, dlbr, dgroup, sgroup, smen, smqn, wgroup});
+    return cat({tes4(esm::REC_MASTER, {}), glob, fact, kywd, vtyp, stat, flst, npcs, qust, dlbr, dgroup, sopm, sgroup, smen, smqn, wgroup});
 }
 
 struct Env {
@@ -210,6 +214,10 @@ int main() {
     CHECK(dt && dt->infos.count == 2 && dt->subtype == OSK_FOURCC('C', 'U', 'S', 'T') && (dt->branch_flags & OSK_DIAL_BRANCH_START) &&
           (dt->branch_flags & 1) && dt->quest == Q_MAIN);
     const OskRecInfo *it = (const OskRecInfo *)osk_rec_find(infot, I_TOPIC);
+    const void *inso = table(e, "INSO"); // only the line with an output model of its own
+    const OskRecInfoSound *so = inso ? (const OskRecInfoSound *)osk_rec_find(inso, I_SHOUT) : nullptr;
+    CHECK(so && so->positional && so->send == 85 && so->min_distance == 225.f && so->max_distance == 9000.f && so->curve[1] == 50);
+    CHECK(inso && !osk_rec_find(inso, I_TOPIC));
     CHECK(it && it->cond.count == 2 && it->responses.count == 1 && it->voice != 0 && (it->flags & OSK_INFO_F_GOODBYE));
     const OskRecScen *sc = (const OskRecScen *)osk_rec_find(scent, SC);
     CHECK(sc && sc->quest == Q_MAIN && sc->phases.count == 2 && sc->actions.count == 2 && sc->actors.count == 1);

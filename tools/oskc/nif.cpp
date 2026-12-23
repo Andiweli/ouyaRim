@@ -257,9 +257,14 @@ private:
                 Reader r = block((s32)b);
                 SeqBind sb;
                 sb.name = str(r);
+                size_t rank = 0;
+                if (opt_.sequences) {
+                    while (rank < opt_.sequences->size() && strcasecmp((*opt_.sequences)[rank].c_str(), sb.name.c_str())) rank++;
+                    if (rank == opt_.sequences->size()) continue;
+                }
                 std::string lname = sb.name;
                 for (char &ch : lname) ch = (char)std::tolower((unsigned char)ch);
-                sb.prio = seq_priority(lname);
+                sb.prio = opt_.sequences ? 100 - (int)rank : seq_priority(lname);
                 has_bellows_ |= lname == "bellows", has_wait_ |= lname == "wait";
                 u32 n = r.u32_();
                 if (n > 4096) continue;
@@ -282,7 +287,7 @@ private:
                     if (!valid(pc.second) || !valid(pc.first)) continue;
                     auto ins = per_seq.emplace(pc.second, sb);
                     SeqBind &e = ins.first->second;
-                    if (type(pc.first) == "NiBoolInterpolator") e.vis_interp = pc.first;
+                    if (type(pc.first) == "NiBoolInterpolator" || type(pc.first) == "NiBoolTimelineInterpolator") e.vis_interp = pc.first;
                     else e.interp = pc.first;
                 }
                 for (auto &kv : per_seq) seq_binds_[kv.first].push_back(std::move(kv.second));
@@ -920,6 +925,7 @@ private:
         s32 emitter_obj = -1;
         std::vector<s32> mesh_blocks;
         std::vector<s32> gravity_obj;  // parallel to NifParticleSystem::gravity
+        std::vector<s32> drag_obj;     // ... ::drags
     };
     std::vector<PsysPending> psys_pend_;
 
@@ -984,8 +990,66 @@ private:
             }
             c = next;
         }
+        for (const NifShaderAnim &a : ps.mat.anims)
+            if (a.source == NifShaderAnim::EFFECT_FLOAT && a.variable == 5) ps.own_alpha = a;
+        if (!opt_.sequences) read_psys_clips(o.controller, shader, ps);
         out_.psys.push_back(std::move(ps));
         psys_pend_.push_back(std::move(pend));
+    }
+
+    // What each named sequence of the model does to a particle system: the strength of its shader, how many particles are
+    // born, and whether any are.
+    void read_psys_clips(s32 ctlr, s32 shader, NifParticleSystem &ps) {
+        std::map<std::string, NifParticleSystem::Clip> clips;
+        auto walk = [&](s32 c, bool light) {
+            std::set<s32> seen;
+            for (int guard = 0; valid(c) && guard < 32 && seen.insert(c).second; guard++) {
+                Reader r = block(c);
+                const s32 next = r.s32_();
+                const std::string &t = type(c);
+                bool want = !light && (t == "NiPSysEmitterCtlr" || t == "BSPSysMultiTargetEmitterCtlr");
+                if (light && t == "BSEffectShaderPropertyFloatController") {
+                    r.skip(2 + 4 * 4 + 4 + 4); // flags, frequency .. stop, target, interpolator
+                    want = r.u32_() == 5;
+                }
+                auto it = seq_binds_.find(c);
+                if (want && it != seq_binds_.end())
+                    for (const SeqBind &sb : it->second) {
+                        NifParticleSystem::Clip &cl = clips[sb.name];
+                        NifShaderAnim &a = light ? cl.alpha : cl.rate;
+                        a.flags = (u16)((sb.cycle & 3u) << 1);
+                        a.frequency = sb.frequency, a.start = sb.start, a.stop = sb.stop;
+                        if (valid(sb.interp)) read_anim_interpolator(sb.interp, a);
+                        if (a.interp_type != "NiFloatInterpolator") a.interp_type.clear();
+                        if (light || !valid(sb.vis_interp)) continue;
+                        Reader v = block(sb.vis_interp);
+                        cl.has_on = true;
+                        cl.on = v.u8_();
+                        const s32 vd = v.s32_();
+                        if (!valid(vd) || type(vd) != "NiBoolData") continue;
+                        Reader dr = block(vd);
+                        const u32 n = dr.u32_(), kt = n ? dr.u32_() : 1;
+                        for (u32 i = 0; i < n && n <= 4096; i++) {
+                            const f32 at = dr.f32_();
+                            cl.on_keys.push_back({at, dr.u8_()});
+                            dr.skip(kt == 2 ? 2 : kt == 3 ? 12 : 0);
+                        }
+                    }
+                c = next;
+            }
+        };
+        try {
+            walk(ctlr, false);
+            if (valid(shader) && type(shader) == "BSEffectShaderProperty") {
+                Reader r = block(shader);
+                AVObject net;
+                read_net(r, net);
+                walk(net.controller, true);
+            }
+        } catch (const std::exception &e) {
+            ps.warnings.push_back(std::string("clips: ") + e.what());
+        }
+        for (auto &kv : clips) kv.second.name = kv.first, ps.clips.push_back(std::move(kv.second));
     }
 
     // NiGeometryData for NiPSysData (BSVER > 34): no per-particle arrays (#BS202#); BS Max Vertices instead of
@@ -1022,7 +1086,10 @@ private:
         r.u16_();                    // aspect flags
         r.skip(12);                  // speed to aspect: aspect 2, speed 1, speed 2
         r.u8_();                     // has rotation speeds
-        if (type(b) == "BSStripPSysData") r.skip(2 + 4 + 4 + 1);
+        if (type(b) == "BSStripPSysData") {
+            ps.strip_points = r.u16_();
+            r.skip(4 + 4 + 1);       // start cap, end cap size, z prepass
+        }
         check_consumed(r, b);
     }
 
@@ -1098,19 +1165,23 @@ private:
         } else if (t == "NiPSysBombModifier") {  // pushes away from a node, or (deltaV < 0) pulls to it
             NifParticleSystem::Gravity g;
             pend.gravity_obj.push_back(r.s32_());
-            r.skip(12);  // the axis of cylinder and plane symmetry
+            for (f32 &v : g.axis) v = r.f32_(); // of cylinder and plane symmetry
             g.decay = r.f32_();
-            g.strength = -r.f32_();
+            g.strength = r.f32_();
+            g.decay_type = r.u32_();
+            g.symmetry = r.u32_();
             g.force = 1;
+            g.bomb = true;
             g.active = active;
             ps.gravity.push_back(g);
         } else if (t == "NiPSysDragModifier") {
-            r.s32_();      // drag object
-            r.skip(12);    // drag axis (isotropic drag on the runtime)
-            ps.drag_pct = r.f32_();
-            ps.drag_range = r.f32_();
-            ps.drag_falloff = r.f32_();
-            ps.drag = active;
+            NifParticleSystem::Drag g;
+            const s32 obj = r.s32_();
+            for (f32 &v : g.axis) v = r.f32_();
+            g.pct = r.f32_();
+            g.range = r.f32_();
+            g.falloff = r.f32_();
+            if (active) ps.drags.push_back(g), pend.drag_obj.push_back(obj);
         } else if (t == "BSPSysSubTexModifier") {
             for (f32 &v : ps.subtex_params) v = r.f32_();
             ps.subtex_mod = active;
@@ -1249,6 +1320,15 @@ private:
                     std::memcpy(gr.axis, a, sizeof a);
                 }
             }
+            for (size_t g = 0; g < ps.drags.size() && g < pd.drag_obj.size(); g++) {
+                Xf x;
+                if (!world_of(pd.drag_obj[g], x.m)) std::memcpy(x.m, ps.world, 48);
+                NifParticleSystem::Drag &dr = ps.drags[g];
+                f32 a[3];
+                x.dir(dr.axis, a);
+                std::memcpy(dr.axis, a, sizeof a);
+                dr.pos[0] = x.m[3], dr.pos[1] = x.m[7], dr.pos[2] = x.m[11];
+            }
             if (ps.emitter_type == "NiPSysMeshEmitter") {
                 std::set<s32> want(pd.mesh_blocks.begin(), pd.mesh_blocks.end());
                 for (const NifGeom &g : out_.geoms) {
@@ -1310,7 +1390,7 @@ private:
                     a.sequence = sb->name;
                     a.flags = (u16)((a.flags & ~6u) | ((sb->cycle & 3u) << 1));
                     a.frequency = sb->frequency;
-                    a.phase = 0;
+                    a.phase = opt_.sequences ? sb->start : 0;
                     a.start = sb->start;
                     a.stop = sb->stop;
                 }

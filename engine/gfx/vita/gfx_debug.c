@@ -11,7 +11,7 @@ void osk_gfx_set_debug(u32 flags) { g_gfx.dbg_next = flags; }
 u32 osk_gfx_debug(void) { return g_gfx.dbg_next; }
 
 void gfx_dbg_begin_frame(void) {
-    u32 now = g_gfx.dbg_next | g_gfx.dbg_sticky;
+    u32 now = g_gfx.dbg_next | g_gfx.dbg_sticky | (g_gfx.bd_store ? OSK_GFX_DBG_DEPTH_FORCE_STORE : 0u);
     if (now == g_gfx.dbg) return;
     /* Descriptor edits (LOD bias) and depth surface mode must not race frames still in flight: drain once. */
     if (g_gfx.frame > 1) osk_gfx_wait_frame(g_gfx.frame - 1);

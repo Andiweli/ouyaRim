@@ -380,7 +380,7 @@ static int effect_fast(const OskMaterial *m, const OskEffPal **fit) {
         !(m->flags & OSK_MAT_ALPHA_BLEND) || (g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS))
         return 0;
     if (!(m->flags & OSK_MAT_PALETTE_COLOR)) return 1;
-    if (m->emissive[3] > 1.0f) return 0;
+    if (m->emissive[3] > 1.0f || (m->flags & OSK_MAT_SHADER_ANIM)) return 0; /* (an animated one may be at any time) */
     *fit = effpal_find(m->env_mask_key);
     return *fit != NULL;
 }

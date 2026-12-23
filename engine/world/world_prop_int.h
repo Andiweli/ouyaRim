@@ -15,6 +15,7 @@ typedef struct WpDraw {
     u32 form, look;
     u16 ref_flags;
     u8 part;             /* 1 = a mesh of the prop's own (kept in memory by it) */
+    f32 clock;           /* seconds its material's animation has run, < 0 = goes by the world's clock */
 } WpDraw;
 /* The moved references of this build; matrices live until the build after the next. */
 u32 wp_build(u32 flip, const WpDraw **out);

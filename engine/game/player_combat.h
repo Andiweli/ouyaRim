@@ -9,6 +9,7 @@
 #ifndef OSK_GAME_PLAYER_COMBAT_H
 #define OSK_GAME_PLAYER_COMBAT_H
 
+#include "game/bow_rig.h"
 #include "combat/combat.h"
 #include "game/perks.h"
 #include "game/player.h"
@@ -46,9 +47,12 @@ typedef struct OskPlayerCombat {
     f32 action_t;
     f32 action_len;          /* duration of the current action */
     f32 hit_t;               /* hit frame of the current attack */
+    f32 next_t;              /* ... and from when on the next one may follow it */
+    f32 speed_mult;          /* on top of the weapon's (Elemental Fury); 0 = 1 */
     u8 weapon_drawn, dead, swing_left, attack_held;
-    u8 attack_queued, hit_resolved, in_combat;
+    u8 attack_queued /* 1: right (or both), 2: the left hand's */, hit_resolved, in_combat;
     u8 ranged;               /* a bow is in hand */
+    u8 two_handed;           /* a greatsword, battleaxe or warhammer is */
     u8 has_ammo;             /* ... and arrows for it */
     u8 let_go;               /* the attack button was let go while the string was drawn */
     u8 shot, no_ammo;        /* events, for the caller to take (and clear): an arrow is loosed; there is none to nock */
@@ -62,17 +66,16 @@ typedef struct OskPlayerCombat {
     u32 hits_dealt, hits_taken, attacks;
     /* Extended Skyrim LE combat, archery, bash & death/reload state (0 = safe defaults): */
     f32 death_cam_s;         /* ragdoll / death camera duration before reload_requested (default 3.5 s) */
-    f32 zoom_fov_mult;       /* 1.0 normal, bow_zoom_fov while Eagle Eye zoom is active */
+    f32 zoom_amt;            /* 0..1: how much of OSK_BOW_ZOOM_FOV the zoom takes off the field of view */
     f32 time_scale;          /* 1.0 normal, 0.75 / 0.50 while Steady Hand slow-time is active */
-    f32 eagle_stamina_dps;   /* stamina drain/s while holding Eagle Eye (default 15) */
-    f32 bash_hold_t;
+    f32 eagle_stamina_dps;   /* stamina drain/s while holding Eagle Eye: osk_cperk_bow_zoom_drain (default 10) */
     u8 reload_requested;     /* 1 = death camera elapsed: the last save is loaded (osk_app_death_over) */
     u8 debug_auto_revive;    /* 0 = Skyrim LE death/reload; 1 = debug auto-revive after 6 s */
     u8 power_dir;            /* OskPowerAttackDir of current/last power attack */
     u8 bash_event;           /* event for caller (clear after handling): 1=bash, 2=power bash, 3=shield charge */
-    u8 bash_held;
     u8 shield_charging;      /* 1 = sprinting while blocking with Shield Charge perk */
     u8 eagle_zoom;           /* 1 = Eagle Eye active */
+    u8 zoom_spent;           /* it used up the stamina: not again before block is let go */
     u8 shot_power_shot;      /* 1 = arrow shot qualifies for Power Shot stagger */
     u8 shot_bullseye;        /* 1 = arrow shot qualifies for Bullseye paralyze check */
     u8 wearing_heavy_armor;  /* 1 = wearing Heavy Armor (for Cushioned fall perk) */
@@ -114,7 +117,12 @@ typedef struct OskPlayerCombat {
     f32 avoid_death_next;    /* game day from which it works again */
     f32 left_speed_mult;     /* actor value LeftWeaponSpeedMult (0 = 1) */
     f32 bow_speed_bonus;     /* actor value BowSpeedBonus (0 = not given: by perk_steady_hand) */
-    f32 bow_zoom_fov;        /* osk_cperk_bow_zoom of the bow in hand (0 = Eagle Eye's 0.6) */
+    f32 bow_zoom;            /* osk_cperk_bow_zoom of the bow in hand (0 = Eagle Eye's 0.6) */
+    f32 world_time;          /* the app's: how fast the world runs (0 = 1); dt is of its clock */
+    f32 bow_held_s;          /* how long the attack button has been held: what the shot's power goes by */
+    u8 first_person;         /* the app's: whose release clip times the arrow */
+    u8 shot_pending;         /* let go: the arrow leaves at the release clip's arrowRelease */
+    u8 bash_pending;         /* bash_event to be, at the clip's HitFrame */
 } OskPlayerCombat;
 
 void osk_pcombat_init(OskPlayerCombat *pc);
@@ -124,6 +132,10 @@ void osk_pcombat_init(OskPlayerCombat *pc);
 f32 osk_pcombat_bow_power(f32 draw_time, f32 bow_speed);
 /* Builds an OskHit for a bash / power bash (caller clears pc->bash_event after resolving). */
 OskHit osk_pcombat_make_bash_hit(const OskPlayerCombat *pc, int power_bash, const OskCombatGmst *g); /* g NULL: the defaults */
+/* What the field of view (radians) is to be multiplied by for the zoom: the clip Bow_Zoom takes up to 50 degrees off it
+ * through the bone "Camera Control". */
+#define OSK_BOW_ZOOM_FOV (50.f * 3.14159265f / 180.f)
+f32 osk_pcombat_zoom_fov(const OskPlayerCombat *pc, f32 fov);
 /* Synchronizes combat movement flags (blocking, attacking, bow_drawn, perks) onto OskPlayer. */
 void osk_pcombat_sync_player(const OskPlayerCombat *pc, OskPlayer *player);
 /* Masks inputs the player controller must not see (sprint at 0 stamina, everything while dead/staggered). */
@@ -133,6 +145,7 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
                         const OskCombatGmst *g);
 /* The player dies: health 0, the death camera starts; reload_requested follows after death_cam_s. The one way in:
  * osk_pcombat_update calls it as soon as health is gone, whatever took it. */
+int osk_pcombat_put_away(OskPlayerCombat *pc); /* called each frame: 1 = his hands are empty, 0 = he is still at it */
 void osk_pcombat_kill(OskPlayerCombat *pc);
 /* Alive again and at rest (a loaded save, a new game): nothing of the last fight or death is left. Health 0 -> full. */
 void osk_pcombat_revive(OskPlayerCombat *pc);
@@ -143,29 +156,16 @@ void osk_pcombat_swing_done(OskPlayerCombat *pc, u32 targets_hit);
 /* Incoming hit from an attacker standing at `from`. Blocks when blocking and facing it (+-60 degrees). */
 OskHitResult osk_pcombat_take_hit(OskPlayerCombat *pc, const OskHit *hit, const f32 from[3], const OskPlayer *player,
                                   const OskCombatGmst *g);
+/* The same with the perk entries of both (`blow`, NULL: as above): what they make of it depends on whether it is blocked. */
+struct OskBlow;
+OskHitResult osk_pcombat_take_blow(OskPlayerCombat *pc, const OskHit *hit, const struct OskBlow *blow, const f32 from[3],
+                                   const OskPlayer *player, const OskCombatGmst *g);
 /* What the current / last power attack is: OSK_PATK_DUAL when both weapons strike, else pc->power_dir. */
 OskPowerAttackDir osk_pcombat_power_mode(const OskPlayerCombat *pc);
 
 /* Attack data of the playable races (RACE ATKD, Skyrim.esm): damage and stamina multipliers by power attack mode. */
 f32 osk_pcombat_power_damage_mult(OskPowerAttackDir mode);  /* 2.0; dual 1.5 */
 f32 osk_pcombat_power_stamina_mult(OskPowerAttackDir mode); /* 1.0; dual 0.5 */
-
-/* Perks of one blow. The multipliers go into `h`; what happens to whom is struck comes back here. */
-typedef struct OskStrikePerks {
-    f32 paralyze_s;      /* Paralyzing Strike 2 s (25%), Bullseye 10 s (15%) */
-    f32 stagger;         /* Warmaster: knocked down (25%) */
-    u8 sweep;            /* Sweep: strikes everyone in front */
-    u8 decap_perk;       /* Savage Strike / Devastating Blow held: killmoves may decapitate */
-    u8 crit_charge;      /* Critical Charge / Great Critical Charge applied */
-    u8 pad;
-} OskStrikePerks;
-/* `skill_av`: OSK_AV_ONE_HANDED / TWO_HANDED / MARKSMAN, < 0 unarmed. `mode` as osk_pcombat_power_mode (NONE for an
- * ordinary blow or an arrow). `roll` (0,1] decides the 25% / 15% chances (the caller's PRNG; 0 = never). Applies Savage
- * Strike, Devastating Blow, Critical Charge, Dual Savagery, Critical Shot. No allocation, at most eight perk lookups. */
-void osk_pcombat_strike_perks(OskPowerAttackDir mode, int skill_av, OskPerkHasFn has, void *user, f32 roll, OskHit *h,
-                              OskStrikePerks *out);
-/* Critical Shot: 10 / 15 / 20%, x1 / 1.25 / 1.5 (highest rank counts). 0 without the perk. */
-int osk_pcombat_critical_shot(OskPerkHasFn has, void *user, f32 *chance, f32 *mult);
 
 /* Crossbow: fraction of the reload done (1 = ready). */
 f32 osk_pcombat_reload_progress(const OskPlayerCombat *pc);
@@ -180,8 +180,7 @@ static inline f32 osk_pcombat_reach(const OskPlayerCombat *pc, const OskCombatGm
 }
 
 /* Drawing a bow: the whole way in fBowDrawTime, at the weapon's speed; not let go before fArrowBowMinTime, and no
- * weaker than fArrowMinPower. (The game's own settings.) */
-#define OSK_BOW_DRAW_S 1.6667f
+ * weaker than fArrowMinPower. (The game's own settings.) The moments of the clips: bow_rig.h. */
 #define OSK_BOW_MIN_S 0.8f
 #define OSK_BOW_MIN_POWER 0.35f
 static inline int osk_pcombat_drawing(const OskPlayerCombat *pc) {

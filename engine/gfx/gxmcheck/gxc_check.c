@@ -452,7 +452,7 @@ static void check_textures(SceGxmContext *c, u32 stage, const SceGxmProgram *g) 
         if (cube != t->cube) GXC_FAULT(TEXTURE_KIND, stage * 16u + i, "unit %u: the program reads a %s, a %s is set", i, cube ? "cube map" : "flat texture", t->cube ? "cube map" : "flat texture");
         const u32 at = t->key[2] & ~3u;
         if ((c->colour_bytes && at < c->colour_gpu + c->colour_bytes && c->colour_gpu < at + t->bytes) ||
-            (c->depth_bytes && at < c->depth_gpu + c->depth_bytes && c->depth_gpu < at + t->bytes))
+            (c->depth_kept && c->depth_bytes && at < c->depth_gpu + c->depth_bytes && c->depth_gpu < at + t->bytes))
             GXC_FAULT(TARGET_READ, stage * 16u + i, "%s texture unit %u is the surface this scene draws into", k_side[stage], i);
         if (t->watch) gxc_note_content(t->data, t->bytes, "a texture the CPU writes");
         if (!stage) {

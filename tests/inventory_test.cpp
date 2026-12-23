@@ -95,7 +95,7 @@ static u32 F(const char *s) { return OSK_FOURCC(s[0], s[1], s[2], s[3]); }
 static u32 fbits(f32 f) { u32 u; std::memcpy(&u, &f, 4); return u; }
 
 enum : u32 {
-    DAGGER = 0x100, GREATSWORD = 0x101, BOW = 0x102, IRON_SWORD = 0x12EB7,
+    DAGGER = 0x100, GREATSWORD = 0x101, BOW = 0x102, STAFF = 0x103, BLANK_STAFF = 0x104, SEER = 0x734, IRON_SWORD = 0x12EB7,
     HELMET = 0x200, CUIRASS = 0x201, IRON_SHIELD = 0x12EB6, IRON_HELMET = 0x12E4D,
     POTION = 0x300, FOOD = 0x301, STAMINA_FX = 0x302, POISON = 0x303,
     GEM = 0x400, INGR = 0x410, BOOK = 0x420, KEY = 0x430, SOULGEM = 0x440, ARROW = 0x450, UNNAMED = 0x460,
@@ -142,6 +142,12 @@ static std::string build_pak() {
     w(GREATSWORD, "Greatsword", 15, 5, 17.f, 1.3f);
     w(BOW, "Bow", 7, 7, 5.f, 1.f);
     w(IRON_SWORD, "Iron Sword", 7, 1, 9.f, 1.f);
+    for (u32 f : {(u32)BLANK_STAFF, (u32)STAFF}) {
+        OskRecWeap r{};
+        r.item = item("Staff", 10, 8.f, "meshes/weapons/teststaff.nif");
+        r.anim_type = 8, r.reach = 1.3f, r.speed = 1.f, r.enchantment = f == STAFF ? 0x333u : 0u;
+        weap.put(f, r);
+    }
     auto a = [&](u32 f, const char *n, f32 ar, u32 biped, f32 wt, u32 addon) {
         OskRecArmo r{};
         r.item = item(n, 20, wt);
@@ -236,6 +242,9 @@ static std::string build_pak() {
         npc.put(RAIDER, rd);
         lt.inventory = npc.list({LVL_LATE, 1}, 2);
         npc.put(LATE, lt);
+        OskRecNpc sr{};
+        sr.inventory = npc.list({BLANK_STAFF, 1, STAFF, 1, DAGGER, 1}, 2);
+        npc.put(SEER, sr);
         /* issue #16: SOLDIER -> SOLDIER_M -> SOLDIER_T "Stormcloak Soldier"; the others through a levelled list */
         auto tpl = [&](u32 f, const char *n, u32 of) {
             OskRecNpc x{};
@@ -458,6 +467,10 @@ static void test_dress() {
     CHECK(osk_loot_dress(&late, &d) && !d.weapon);
     late.own_level = 9;
     CHECK(osk_loot_dress(&late, &d) && d.weapon == GREATSWORD);
+
+    OskDressWho seer = {0x7202, SEER, 1, 1, MAN, 0, 60.f, 0, 0}; /* the staff with a spell, besides the dagger, from no bone */
+    CHECK(osk_loot_dress(&seer, &d) && d.weapon == DAGGER && d.staff == STAFF && d.held_n == 2 && d.held[1][3] == STAFF && !d.held[1][2]);
+    CHECK(((u64)d.held[1][0] | (u64)d.held[1][1] << 32) == osk_path_key("meshes/weapons/teststaff.nif"));
 
     osk_loot_set_person_fn(test_person);
     g_person = OskLootPerson{BANDIT, RAIDER, RAIDER, 10, GREATSWORD, 0};

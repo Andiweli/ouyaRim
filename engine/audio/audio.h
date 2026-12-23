@@ -19,6 +19,7 @@ extern "C" {
 #endif
 
 #define OSK_AUDIO_RATE 48000u
+#define OSK_AUDIO_DEFAULT_SEND 30u /* % of a world sound the room hears when nothing says otherwise (most of Skyrim's output models) */
 #define OSK_AUDIO_VOICES 32u
 #define OSK_AUDIO_MAX_STREAMS 8u
 #define OSK_AUDIO_MAX_GRAIN 1024u
@@ -47,7 +48,7 @@ typedef struct OskPlayParams {
     s8 loop;      /* -1 = as authored, 0 = once, 1 = loop */
     u8 stream;    /* 1 = force streaming */
     u8 positional;
-    u8 reverb_send_enc; /* 0 = default (100% world, 0% music/UI); 1..101 = explicit (pct + 1) */
+    u8 reverb_send_enc; /* 0 = default (OSK_AUDIO_DEFAULT_SEND % world, 0 % music/UI); 1..101 = explicit (pct + 1) */
     u8 pad_p[2];
     f32 pos[3];
     OskAttenuation atten; /* used when positional */
@@ -95,18 +96,20 @@ void osk_audio_set_listener_velocity(const f32 vel[3]);
 void osk_audio_set_doppler_scale(f32 scale);
 int osk_audio_is_playing(OskVoice v);
 
-/* Lightweight interior acoustic reverb (ASPC/REVB I3DL2 parameters). wet=0 disables reverb. */
+/* The echo of the room the player is in (REVB records; room.h makes the sound). All 0 = none. */
+#define OSK_REVERB_DECAY_MAX 8.0f
 typedef struct OskAudioReverb {
-    f32 wet;            /* 0..1 late reverb wet mix (0 = off / outdoors, 0.25 small room, 0.45 cavern) */
-    f32 decay;          /* 0..0.92 feedback decay */
-    f32 damping;        /* 0..1 high-frequency damping */
-    f32 delay_ms;       /* 12..80 ms late reverb comb delay */
-    /* Extended multi-tap early-reflection & I3DL2 fields (zero-init safe: derived from wet/delay when 0). */
-    f32 early_wet;      /* 0..1 early reflection wet mix */
-    f32 early_delay_ms; /* 2..65 ms early reflection delay */
-    f32 diffusion;      /* 0..1 stereo diffusion */
-    f32 density;        /* 0..1 modal density */
-    f32 transition_sec; /* crossfade duration in seconds (0 = default fReverbTransitionTime) */
+    f32 wet;            /* 0..1 level of the tail: 1 = as much of it, all together, as went in */
+    f32 decay;          /* seconds until the tail is 60 dB down, at most OSK_REVERB_DECAY_MAX */
+    f32 damping;        /* 0..1 how much of the sound above hf_ref_hz the room swallows */
+    f32 delay_ms;       /* 0..140 when the tail begins */
+    f32 early_wet;      /* 0..1 level of the first reflections */
+    f32 early_delay_ms; /* 0..70 when they begin */
+    f32 diffusion;      /* 0..1 */
+    f32 density;        /* 0..1 (kept, not used) */
+    f32 transition_sec; /* time the change to this room takes */
+    f32 hf_ref_hz;      /* 0 = 5000 */
+    f32 hf_decay;       /* 0.1..1: how long the tail lasts above hf_ref_hz, as a part of decay; 0 = 1 */
 } OskAudioReverb;
 void osk_audio_reverb_from_ssc(const OskSscReverb *src, OskAudioReverb *dst);
 void osk_audio_set_reverb(const OskAudioReverb *rev);

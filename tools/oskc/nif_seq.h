@@ -224,6 +224,18 @@ struct File {
         }
         return false;
     }
+    // What is seen and what is not as these begin; the first that says so counts.
+    std::map<std::string, bool> shown_in(const std::vector<std::string> &clips) const {
+        std::map<std::string, bool> r;
+        for (const std::string &c : clips) {
+            Sequence q;
+            std::string why;
+            if (!sequence(c.c_str(), q, why)) continue;
+            const auto at = q.shown_at(q.start);
+            r.insert(at.begin(), at.end());
+        }
+        return r;
+    }
 };
 
 // Where the nodes of a sequence stand in their parents at time t. `rest`: all nodes of the file (NifFile::node_local).

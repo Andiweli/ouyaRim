@@ -108,6 +108,7 @@ The conversion itself is `scripts/convert_all.py` (`--help` lists its options an
 | No Vita found | VitaShell must be in USB mode (SELECT, ux0:). The card appears in Finder, or as a drive in File Explorer. If the installer does not see it, type its path when asked (for example `/Volumes/PS Vita` or `E:`). |
 | "not enough space on the Vita" | Free space on the memory card, or turn off Extra voices (Settings) and convert again. |
 | A file "did not copy correctly" | Reconnect the cable and copy again; only the bad files are copied. Don't start the game before the check passes. |
+| The game says its files were made by an older version, are not finished or are missing | Convert with this version's installer (only what changed is converted again), then copy to the Vita. If you copy by hand, copy `opensk_manifest.txt` as well: the game checks its files against that list. Your saves are kept. |
 | The game says "app init failed" | The converted files are not where the game looks. Run "Check the copy on the Vita" (menu 6). The game reads `ux0:data/opensk/`, or the folder named in `ux0:data/opensk/data_root.txt`. |
 | The game starts in a test or benchmark mode | Run "Remove test and old files from the Vita" (menu 7). |
 | The game stops on a black screen | Close every other app (hold PS) and start it again. If it repeats, the log is `ux0:data/opensk/log.txt`. |
@@ -121,7 +122,7 @@ drop frames.
 
 ## Feedback
 
-This is a beta: tests don't cover the whole game, so you will find problems. Please report them as a
+Tests don't cover the whole game, so you may find problems. Please report them as a
 [GitHub issue](https://github.com/j-w-i/OpenSK-Vita/issues) with:
 
 - what happened and what you expected, and where in the game (the place, the quest, what you were doing);

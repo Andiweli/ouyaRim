@@ -214,15 +214,16 @@ int osk_perk_entry_applies(const OskPerkOwner *o, const OskPerkActive *a, const 
     return 1;
 }
 
-/* EPFD of the actor value functions starts with the index as a float ("145.0"); a small number is taken as it is. */
+/* The actor value functions: EPFD is the value's index as a float ("145.0") and what it is multiplied by. All of Skyrim.esm's have
+ * the type of two floats (value[0], value[1]); the one with the index of its own has it in `form`, where a small number is
+ * taken as it is. */
 static f32 entry_av(const OskPerkOwner *o, const OskRecPerkEntry *e) {
     int av = (int)e->form;
-    if (e->form >= 0x10000u) {
-        f32 x;
-        memcpy(&x, &e->form, sizeof x);
-        av = x >= 0.f && x < (f32)OSK_AV_TOTAL ? (int)x : -1;
-    }
-    return av >= 0 && av < OSK_AV_TOTAL && o->fns && o->fns->actor_value ? o->fns->actor_value(o->fns->user, o->ref, av) : 0.f;
+    f32 x = -1.f, by = e->value[0];
+    if (e->param_type == OSK_PERK_PARAM_FLOAT2) x = e->value[0], by = e->value[1], av = -1;
+    else if (e->form >= 0x10000u) memcpy(&x, &e->form, sizeof x), av = -1;
+    if (x >= 0.f && x < (f32)OSK_AV_TOTAL) av = (int)x;
+    return av >= 0 && av < OSK_AV_TOTAL && o->fns && o->fns->actor_value ? o->fns->actor_value(o->fns->user, o->ref, av) * by : 0.f;
 }
 
 f32 osk_perk_value(const OskPerkOwner *o, int ep, const u32 *args, u32 nargs, f32 v) {
@@ -237,12 +238,12 @@ f32 osk_perk_value(const OskPerkOwner *o, int ep, const u32 *args, u32 nargs, f3
         case OSK_EPF_ADD_RANGE:
             v += o->fns && o->fns->random ? o->fns->random(o->fns->user, e->value[0], e->value[1]) : e->value[0];
             break;
-        case OSK_EPF_ADD_AV_MULT: v += entry_av(o, e) * e->value[0]; break;
+        case OSK_EPF_ADD_AV_MULT: v += entry_av(o, e); break;
         case OSK_EPF_ABS: v = fabsf(v); break;
         case OSK_EPF_NEG_ABS: v = -fabsf(v); break;
-        case OSK_EPF_SET_TO_AV_MULT: v = entry_av(o, e) * e->value[0]; break;
-        case OSK_EPF_MULTIPLY_AV_MULT: v *= entry_av(o, e) * e->value[0]; break;
-        case OSK_EPF_MULTIPLY_1_PLUS_AV_MULT: v *= 1.f + entry_av(o, e) * e->value[0]; break;
+        case OSK_EPF_SET_TO_AV_MULT: v = entry_av(o, e); break;
+        case OSK_EPF_MULTIPLY_AV_MULT: v *= entry_av(o, e); break;
+        case OSK_EPF_MULTIPLY_1_PLUS_AV_MULT: v *= 1.f + entry_av(o, e); break;
         default: break;
         }
     }

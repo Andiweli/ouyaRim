@@ -1,0 +1,14 @@
+meshes/weapons/boundweapons/boundarrow.nif
+meshes/weapons/daedric/daedricarrow.nif
+meshes/weapons/draugr/draugrarrow.nif
+meshes/weapons/dwarven/dwarvenarrow.nif
+meshes/weapons/dwarven/dwarvenspherearrow.nif
+meshes/weapons/ebony/ebonyarrow.nif
+meshes/weapons/elven/elvenarrow.nif
+meshes/weapons/falmer/falmerarrow.nif
+meshes/weapons/forsworn/forswornarrow.nif
+meshes/weapons/glass/glassarrow.nif
+meshes/weapons/iron/ironarrow.nif
+meshes/weapons/nordhero/nordheroarrow.nif
+meshes/weapons/orcish/orcisharrow.nif
+meshes/weapons/steel/steelarrow.nif

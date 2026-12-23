@@ -1518,9 +1518,7 @@ static int a_ash_pile(OskScriptCall *c, void *u) {
     osk_quest_set_actor_state(QS(u), self_of(QS(u), c), OSK_QAS_ASH_PILE, 1);
     return plain(c, u, OSK_QDO_ASH_PILE, arg_of(QS(u), c, 0));
 }
-static int a_dispel(OskScriptCall *c, void *u, u32 spell) {
-    OskQuestSys *qs = QS(u);
-    const u32 a = self_of(qs, c);
+int osk_quest_magic_effects_over(OskQuestSys *qs, u32 a, u32 spell) {
     u32 fx[16];
     const u32 n = spell ? osk_q_magic_effects(qs, spell, fx, 16) : 0;
     int had = 0;
@@ -1532,6 +1530,12 @@ static int a_dispel(OskScriptCall *c, void *u, u32 spell) {
         qs->fx_recent[i].until = qs->fx_clock - 1.f; /* off it now; its OnEffectFinish comes with the next update */
         had = 1;
     }
+    return had;
+}
+static int a_dispel(OskScriptCall *c, void *u, u32 spell) {
+    OskQuestSys *qs = QS(u);
+    const u32 a = self_of(qs, c);
+    const int had = osk_quest_magic_effects_over(qs, a, spell);
     const int did = act(qs, spell ? OSK_QDO_DISPEL_SPELL : OSK_QDO_DISPEL_ALL, a, spell, 0, NULL, 0, NULL);
     return ret_b(c, had || did);
 }

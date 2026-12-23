@@ -159,7 +159,7 @@ namespace {
 // ------------------------------------------------------------------ furniture
 struct FurnMarkerSrc { f32 off[3]; f32 heading; u16 type, entry; };
 struct FurnBase {
-    bool loaded = false, nif = false;
+    bool loaded = false, nif = false, no_sandbox = false;
     u8 kind = OSK_FURN_OTHER;
     std::vector<FurnMarkerSrc> marks;
 };
@@ -504,6 +504,8 @@ bool convert(const esm::LoadOrder &lo, const Options &opt, std::vector<Payload> 
         if (const auto *k = d.find(tag("KWDA")))
             for (u32 i = 0; i + 4 <= k->size; i += 4) text += " " + keyword_text(lo.resolve(br->plugin, rd<u32>(k->data + i)));
         fb.kind = classify(text, fb.marks);
+        u16 fnam = 0;
+        fb.no_sandbox = d.get(tag("FNAM"), fnam) && (fnam & 2);  // "ignored by sandbox"
         fb.loaded = true;
         {
             std::string mk;
@@ -548,6 +550,7 @@ bool convert(const esm::LoadOrder &lo, const Options &opt, std::vector<Payload> 
         if (d.get(tag("XOWN"), own)) { f.owner = lo.resolve(r.plugin, own); f.flags |= OSK_FURNF_OWNED; }
         if (r.flags & esm::REC_INITIALLY_DISABLED) f.flags |= OSK_FURNF_DISABLED;
         if (fb->nif) f.flags |= OSK_FURNF_NIF_MARKERS;
+        if (fb->no_sandbox || d.find(tag("XIS2"))) f.flags |= OSK_FURNF_NO_SANDBOX;
         f.marker_first = (u16)c.markers.size();
         std::vector<FurnMarkerSrc> marks = fb->marks;
         if (marks.empty()) {  // work stations without NIF markers: stand in front of the object

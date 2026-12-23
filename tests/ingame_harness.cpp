@@ -400,16 +400,23 @@ u32 ig_offered() {
 }
 std::string ig_prompt() { return osk_app_item_info()->prompt; }
 static f32 wrap(f32 a) { while (a > (f32)M_PI) a -= 2.f * (f32)M_PI; while (a < -(f32)M_PI) a += 2.f * (f32)M_PI; return a; }
+static bool aim_stick(IgV3 at, OskInput *in) { // 0: it looks there already
+    const f32 *v = F->view.view, *c = F->view.cam_pos;
+    const f32 dx = at.x - c[0], dy = at.y - c[1], dz = at.z - c[2];
+    const f32 ey = wrap(std::atan2(dx, dy) - std::atan2(-v[8], -v[9]));
+    const f32 ep = std::atan2(dz, std::sqrt(dx * dx + dy * dy)) - std::asin(std::fmax(-1.f, std::fmin(1.f, -v[10])));
+    in->rx = std::fmax(-1.f, std::fmin(1.f, ey * 6.f));
+    in->ry = std::fmax(-1.f, std::fmin(1.f, ep * 6.f));
+    return std::fabs(ey) >= 0.01f || std::fabs(ep) >= 0.01f;
+}
+const OskAppFrame *ig_step_at(IgV3 at, OskInput in) {
+    aim_stick(at, &in);
+    return ig_step(in);
+}
 u32 ig_aim(IgV3 at, int frames) {
     for (int i = 0; i < frames; i++) {
-        const f32 *v = F->view.view, *c = F->view.cam_pos;
-        const f32 dx = at.x - c[0], dy = at.y - c[1], dz = at.z - c[2];
-        const f32 ey = wrap(std::atan2(dx, dy) - std::atan2(-v[8], -v[9]));
-        const f32 ep = std::atan2(dz, std::sqrt(dx * dx + dy * dy)) - std::asin(std::fmax(-1.f, std::fmin(1.f, -v[10])));
-        if (std::fabs(ey) < 0.01f && std::fabs(ep) < 0.01f && i) break;
         OskInput in{};
-        in.rx = std::fmax(-1.f, std::fmin(1.f, ey * 6.f));
-        in.ry = std::fmax(-1.f, std::fmin(1.f, ep * 6.f));
+        if (!aim_stick(at, &in) && i) break;
         ig_step(in);
     }
     ig_idle(2);

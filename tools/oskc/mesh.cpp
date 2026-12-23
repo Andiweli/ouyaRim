@@ -22,6 +22,8 @@
 
 namespace oska {
 
+std::set<std::string> *g_mesh_textures;
+
 namespace {
 
 struct V {
@@ -502,7 +504,15 @@ bool convert_nif(const u8 *data, size_t size, const std::string &path, const Mes
     NifParseOptions po;
     po.skinned = opt.bake_skinned;
     if (!opt.pose.empty()) po.node_local = &opt.pose;
-    if (!opt.shown.empty()) po.shown = &opt.shown;
+    std::map<std::string, bool> shown = opt.shown;
+    if (!opt.clips.empty()) {
+        po.sequences = &opt.clips;
+        NifFile plain;
+        if (shown.empty() && nif_parse(data, size, plain, err)) {
+            shown = seq::File{std::vector<u8>(data, data + size), plain}.shown_in(opt.clips);
+        }
+    }
+    if (!shown.empty()) po.shown = &shown;
     po.ref_root = path.rfind("meshes/sky/", 0) != 0; // T-ROOTXF: the sky is not placed by references
     if (!nif_parse(data, size, po, nif, err)) {
         if (!po.skinned) return false;
@@ -763,6 +773,11 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
             subflags |= OSK_SUBMESH_WEAPON_BLOOD;
             st.weapon_blood_shapes += &g >= nif.geoms.data() && &g < nif.geoms.data() + nif.geoms.size();
         }
+        if (int k = -1, end = 0; opt.quivers) { // "Arrow:0" is the last one, "Arrow1".. go first
+            if (g.name == "Arrow:0") k = 0;
+            else if (std::sscanf(g.name.c_str(), "Arrow%2d%n", &k, &end) != 1 || end != (int)g.name.size()) k = -1;
+            if (k >= 0 && k < 15) subflags |= (u16)((k + 1) << OSK_SUBMESH_ARROW_SHIFT);
+        }
         std::vector<std::string> tex;
         OskMaterial m = build_material(g.mat, !g.col.empty(), lod, opt, tex, st);
         if (lod && !ends_with(path, ".btr") && (m.flags & OSK_MAT_MODEL_SPACE_NORMALS) &&
@@ -824,7 +839,10 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
             bi = batch_of.emplace(bk, (u16)batches.size()).first;
             batches.push_back(Batch{mi, subflags, {}, {}, bb, scb});
         }
-        for (auto &t : tex) out.textures.insert(t);
+        for (auto &t : tex) {
+            out.textures.insert(t);
+            if (g_mesh_textures) g_mesh_textures->insert(t);
+        }
         // Model-space LOD normal maps need no tangents (the mesh stays STATIC); everything else with a normal map
         // keeps the STATIC_NM tangent frame (runtime LIT_NM programs expect it).
         if ((m.flags & OSK_MAT_NORMAL_MAP) && !(lod && (m.flags & OSK_MAT_MODEL_SPACE_NORMALS))) any_nm = true;

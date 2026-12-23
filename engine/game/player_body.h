@@ -38,6 +38,9 @@ typedef enum OskBodyAction {
     OSK_BODY_ACT_BOW_DRAW,   /* the string is drawn */
     OSK_BODY_ACT_BOW_HOLD,   /* ... and held */
     OSK_BODY_ACT_BOW_LOOSE,  /* the arrow is let go */
+    OSK_BODY_ACT_BASH_INTRO, /* the arm goes back (held) */
+    OSK_BODY_ACT_BASH,       /* struck with the shield, the hilt or the bow */
+    OSK_BODY_ACT_BASH_POWER,
     OSK_BODY_ACT_COUNT
 } OskBodyAction;
 
@@ -67,7 +70,10 @@ typedef struct OskBodyFrame {
     f32 yaw, pitch;          /* camera angles (first person arms) */
     u32 action;              /* OskBodyAction */
     f32 action_t;            /* seconds since the action started (3rd-person clip time) */
+    f32 move_dir;            /* the way it goes, from the way it faces: radians, clockwise */
     f32 actor_fade_out;      /* additive: 0.0 = opaque (default), 1.0 = fully faded (1.0 - OskCamera.actor_fade) */
+    int clip;                /* osk_body_clip: the whole body plays this clip (he uses furniture), 0 = none */
+    f32 clip_t, clip_w;      /* seconds into it, its share over standing and walking (0..1) */
 } OskBodyFrame;
 
 typedef struct OskBodyStats {
@@ -82,6 +88,17 @@ void osk_body_default_config(OskBodyConfig *cfg);
 OskResult osk_body_init(const OskBodyConfig *cfg);
 void osk_body_shutdown(void);
 void osk_body_update(const OskBodyFrame *f, f32 dt);
+/* Clips of the whole third-person body that the game plays by name ("male/chair_frontexit", below
+ * meshes/actors/character/animations). Read at once and kept (the last OSK_BODY_CLIPS asked for). 0 = not there. */
+#define OSK_BODY_CLIPS 10
+int osk_body_clip(const char *name);
+f32 osk_body_clip_duration(int clip);
+/* How far the clip has carried the body `t` seconds in, from where it began (x right, y forward, z up; yaw about +Z). */
+void osk_body_clip_root(int clip, f32 t, f32 dpos[3], f32 *yaw);
+/* A bone in the clip at `t`, as the body's root sees it (3x4). 0: no such bone, or the clip leaves it alone. */
+int osk_body_clip_bone(int clip, const char *bone, f32 t, f32 out[12]);
+u32 osk_body_clip_events(int clip, f32 t0, f32 t1, OskAnimEventFn fn, void *user); /* t1 at the end: with those at the very end */
+void osk_body_set_props(const void *aobj); /* the 'AOBJ' table: what is held while a clip plays */
 /* The capsules of the player's body as last drawn, from outside (0 in first person). */
 u32 osk_body_shadows(OskShadowCap *out, u32 max);
 u32 osk_body_build_draws(const OskFrameView *view, OskDrawList *out);
@@ -97,11 +114,16 @@ typedef struct OskBodyEquip {
     u32 count_1st;
     u64 weapon_key, shield_key;
     u32 weapon_anim;         /* WEAP animation type (0 = none) */
+    u64 offhand_key;         /* a weapon or staff in the left hand, and its animation type */
+    u32 offhand_anim;
+    u64 weapon_art, offhand_art; /* what their enchantment puts on them in the hand (a bound sword's blade) */
     u64 quiver_key, arrow_key; /* the arrows on the back, and the one on the string */
     u64 skeletons_3rd[3];    /* issue 4: skeleton .hkx path keys for the 3rd-person body, the first the clips can play on
                                 wins (beast races: the tail bones); none / 0 = the clips' own human skeleton */
 } OskBodyEquip;
 void osk_body_set_equipment(const OskBodyEquip *e);
+/* How many arrows are left, the one on the string included: the quiver shows no more than that. */
+void osk_body_set_arrows(u32 n);
 /* T-CHARGEN: `key` (a mesh registered with osk_res_mesh_from_memory, e.g. a morphed head) takes its skin palette and
  * bone binding from the pak mesh `src_key` it was built from. src_key 0 removes the alias. Up to 32 aliases. */
 void osk_body_alias_mesh(u64 key, u64 src_key);
@@ -111,8 +133,11 @@ void osk_body_set_actor_fade(f32 visibility);
 
 /* Action timing (3rd-person clips; fallbacks when a clip is missing). duration 0 = no clip. */
 f32 osk_body_action_duration(u32 action);
-/* "HitFrame" event time of an attack clip (behaviour trigger), else 40% of its duration. */
+/* "HitFrame" event time of an attack clip (behaviour trigger), else 40% of its duration; of taking out and putting away: when
+ * the hand has the weapon, or has it no more; of BASH_INTRO: from when it may strike. */
 f32 osk_body_action_hit_time(u32 action);
+/* From when on the next attack may follow this one: its clip's "AttackWinStart", else where the attack is over. */
+f32 osk_body_action_next_time(u32 action);
 /* What the action's clip says happens between two times in it ("weaponSwing", "SoundPlay...."). */
 u32 osk_body_action_events(u32 action, f32 t0, f32 t1, OskAnimEventFn fn, void *user);
 /* World-space blade (hilt, tip) of the drawn weapon in the last 3rd-person pose (computed even in first person).
@@ -153,6 +178,8 @@ void osk_body_weapon_blood(void);
 /* World position of hand 0 = left (NPC L MagicNode [LMag] for spells, else SHIELD) / 1 = right (NPC R MagicNode [RMag]
  * for spells, else WEAPON) of the rig drawn last update. Returns 0 when unavailable. */
 int osk_body_hand_pos(int hand, f32 out[3]);
+/* Where the nocked arrow is held (WEAPON bone of the rig drawn last update): it flies from there. 0 when unavailable. */
+int osk_body_arrow_pos(f32 out[3]);
 /* Full 3x4 world transform of hand 0 / 1 (LMag/RMag for spells, else SHIELD/WEAPON). Returns 0 when unavailable. */
 int osk_body_hand_xform(int hand, f32 out[12]);
 /* osk-sim OSK_BODY_TRACE: a "bodytrace" log line a frame (magic clip, time, blend and magic nodes of each hand). */

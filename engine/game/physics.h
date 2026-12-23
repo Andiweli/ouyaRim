@@ -38,9 +38,13 @@ void osk_phys_remove(u32 h);
 void osk_phys_clear(void);
 u32 osk_phys_find(u64 user);
 u64 osk_phys_user(u32 h);
+f32 osk_phys_mass(u32 h); /* kg */
 /* Speed (units/s) at `at` more; wakes it. at NULL: through the centre of mass. */
 void osk_phys_push(u32 h, const f32 at[3], const f32 vel[3]);
 void osk_phys_spin(u32 h, const f32 w[3]); /* rad/s more */
+/* A hand holds body h at the world point `at` and wants that point at `to` (pull.h), until told otherwise (once a frame with a new
+ * `to`; at only counts when it is taken). h OSK_PHYS_NONE: lets go. Returns 0 when there is no such body to hold. */
+int osk_phys_hold(u32 h, const f32 at[3], const f32 to[3]);
 /* Havok's damping (1/s) of a body (a ball that is no ball, e.g. a head, rolls only a little: high angular damping). */
 void osk_phys_set_damping(u32 h, f32 lin, f32 ang);
 /* Object -> world now (the mesh's own space, as placed). 0: no such body. */

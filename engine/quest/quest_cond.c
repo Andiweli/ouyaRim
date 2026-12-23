@@ -629,7 +629,7 @@ static int parity_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const Os
     }
     case CF_IS_WEAPON_SKILL_TYPE: {
         OskRecWeap w;
-        const u32 b = osk_q_ref_base(qs, subj);
+        const u32 r = osk_q_ref_base(qs, subj), b = r ? r : subj; /* (Backstab asks the weapon's form itself) */
         RET(qs->cb.form_row && b && osk_q_fdir(qs, b) == OSK_FOURCC('W', 'E', 'A', 'P') &&
             qs->cb.form_row(qs->cb.user, OSK_FOURCC('W', 'E', 'A', 'P'), b, &w, sizeof w) && w.skill == (s32)p1);
     }
@@ -1920,9 +1920,10 @@ u32 osk_quest_priority(const OskQuestSys *qs, u32 quest) {
     return i < 0 ? 0 : qs->qrows[i].priority;
 }
 
-/* issue #4: an actor's own NPC_ spell list (SPLO) holds `spell` (e.g. AbDragonFrost: a frost dragon's breath). */
+/* issue #4: an actor's NPC_ spell list (SPLO, its template's where it uses that) holds `spell` (e.g. AbDragonFrost: a frost dragon's breath). */
 int osk_quest_npc_has_spell(OskQuestSys *qs, u32 ref, u32 spell) {
-    const OskRecNpc *n = qs && ref && ref != OSK_PLAYER_REF ? npc_of(qs, ref) : NULL;
+    const OskRecNpc *n = qs && ref && ref != OSK_PLAYER_REF ? osk_q_actor_npc_part(qs, ref, OSK_TPL_SPELL_LIST) : NULL;
+    if (!n && qs && ref && ref != OSK_PLAYER_REF) n = npc_of(qs, ref);
     if (!n) return 0;
     const u32 *sp = osk_rec_list(qs->t.npc, n->spells, 1);
     for (u32 i = 0; i < n->spells.count; i++)
