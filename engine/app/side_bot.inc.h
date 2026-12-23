@@ -337,6 +337,9 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     }
     if (g->how == OSK_SIDE_BREAK && s_bot_break.t > 0.f) return;
     SIDE.at_t = at ? SIDE.at_t + dt : 0.f;
+    static f32 about_t; /* (he steps back from it again and again and never has it in his hand: the stone of the College's gate, MG01 30) */
+    about_t = SIDE.t <= dt * 2.f ? 0.f : about_t + (here && d < 1500.f && !bot_foe() ? dt : 0.f);
+    if (g->how == OSK_SIDE_USE && about_t > 240.f && !SIDE.hit && !SIDE.used) { side_done("not for his hand"); return; }
     if (side_thief(g) && here && d < 1500.f && !A.player.sneaking) A.player.sneaking = 1;
     if (SIDE.kill) {
         s_side_kill = here && d < (s_side_kill ? 600.f : 280.f) && fabsf(dz) < 150.f ? SIDE.kill : 0; /* (his blows: bot_foe has them as a foe) */

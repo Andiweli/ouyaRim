@@ -201,6 +201,7 @@ static int sp_does(u32 how, u32 ref, u32 item) { /* what the replay's player wou
         OskScriptValue v;
         const char *n = osk_quest_ref_name(g_log.qs, ref);
         const u32 id = osk_script_name(g_log.qs->vm, "::ballowinterrupt_var");
+        if (ref == 0x51190u) return 1; /* (the stone of the College's gate: Faralda's, MG01) */
         return (!n || !*n) && id != OSK_SCR_NONE && osk_script_form_get_var(g_log.qs->vm, ref, 0, id, &v) == OSK_OK;
     }
     if (!g_sp_goal) return 0;
