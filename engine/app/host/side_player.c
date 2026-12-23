@@ -592,9 +592,44 @@ static int sp_job_draw(OskQuestSys *qs, u32 q, OskSideGoal *g) {
 }
 /* The war's next mission is made when he comes (back) to the camp the journal sends him to ("Regain the Pale": its Legate). He
  * goes there, hears what there is, and when that was no order goes to Whiterun and comes again. */
+/* A battle of the war: it is won when enough of the other side have fallen. The nearest of them; none about: the next lot
+ * comes in a moment. (Left to itself it waits for the trigger of the last barricade.) */
+static int sp_battle(OskQuestSys *qs, u32 q, OskSideGoal *g) {
+    static f32 waited;
+    const char *e = osk_quest_edid(qs, q);
+    if ((strncmp(e, "CWFortSiege", 11) && strcmp(e, "CWSiege") && strcmp(e, "CWSiegeObj")) || !osk_quest_is_running(qs, q) || sp_over(qs, q)) return 0;
+    if (!strcmp(e, "CWSiegeObj") && (q = 0x954E1u, !osk_quest_is_running(qs, q))) return 0;
+    const OskRecQust *r = &qs->qrows[osk_q_index(qs, q)];
+    f32 best = 9000.f, p[3];
+    u32 foe = 0;
+    for (u32 i = 0; i < r->aliases.count; i++) {
+        const u32 who = qs->alias_fill[r->aliases.first + i];
+        u32 w = 0, c = 0;
+        if (!who || !bot_is_actor(qs, who) || osk_quest_ref_dead(qs, who) || osk_quest_ref_disabled(qs, who) || !osk_quest_ref_position(qs, who, p, &w, &c)) continue;
+        if (c != g_bot.cell || (!c && w != g_bot.world) || !osk_quest_actor_hostile(qs, who) || !bot_cast_ok(who ^ 0xBA77u, 3)) continue;
+        const f32 d = sqrtf(bot_d2(p, g_bot.pos));
+        if (d < best) best = d, foe = who, memcpy(g->pos, p, 12), g->world = c ? 0 : w, g->cell = c;
+    }
+    if (foe) { g->how = OSK_SIDE_KILL, g->ref = foe, waited = 0.f; return 1; }
+    if (best < 9000.f || waited > 60.f) return 0;
+    g->how = OSK_SIDE_WAIT, g->secs = 10.f, waited += 10.f;
+    return 1;
+}
 static int sp_war(OskQuestSys *qs, u32 q, OskSideGoal *g) {
     static u32 of, n;
-    if (strncmp(osk_quest_edid(qs, q), "CW", 2) || osk_quest_is_running(qs, q) || !osk_quest_is_running(qs, 0x29940u)) return 0;
+    if (sp_battle(qs, q, g)) return 1;
+    if (strncmp(osk_quest_edid(qs, q), "CW", 2) || !osk_quest_is_running(qs, 0x29940u)) return 0;
+    for (u32 i = 0; q == SP.tq && i < qs->nquest; i++) { /* the errand he has: the fort's battle comes once in each hold */
+        const u32 job = qs->qkeys[i];
+        if (job == q || dep_skipped(job) || !osk_quest_is_running(qs, job) || sp_over(qs, job)) continue;
+        if (strncmp(osk_quest_edid(qs, job), "CWMission0", 10) && strncmp(osk_quest_edid(qs, job), "CWFortSiege", 11)) continue;
+        OSK_LOGI("side: the war: first %s", osk_quest_edid(qs, job));
+        SP.wq = job, SP.wst = osk_quest_get_stage(qs, job), SP.want = 0;
+        sp_new_stage();
+        g->how = OSK_SIDE_DID;
+        return 1;
+    }
+    if (osk_quest_is_running(qs, q) && q != 0x29940u) return 0;
     if (of != q) of = q, n = 0;
     if (n >= 12) return 0;
     OskQuestTarget tg[8];
