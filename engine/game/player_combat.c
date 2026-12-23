@@ -151,7 +151,7 @@ static f32 zoom_time(const OskPlayerCombat *pc) {
     return pc->perk_steady_hand >= 2 ? 0.50f : pc->perk_steady_hand == 1 ? 0.75f : 1.0f;
 }
 
-/* Seconds of the player's clock while the world runs slow: the zoom costs stamina by theirs. */
+/* Real seconds in one of the player's while his clock runs slow: the zoom costs stamina by those. */
 static f32 zoom_real(const OskPlayerCombat *pc) { return pc->world_time > 0.05f && pc->world_time < 1.f ? 1.f / pc->world_time : 1.f; }
 static int swings(u32 a) { return a == OSK_BODY_ACT_ATTACK_R || a == OSK_BODY_ACT_ATTACK_L || a == OSK_BODY_ACT_POWER; }
 /* The next blow: when nothing goes on, or once the swing before it lets it follow. (It followed 0.12 s after the one before had

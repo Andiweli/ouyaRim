@@ -471,7 +471,7 @@ int osk_actors_hand_xform(u32 ref_id, int hand, f32 out[12]); /* the node itself
  * and casts from there; nearer than `near` (the near edge) it walks away again until it is out there or cannot go on,
  * and fights from where it is then. 0: none (it closes to its reach). */
 void osk_actors_set_combat_keep(u32 ref_id, f32 near, f32 far);
-/* An animal in a fight runs from its target instead of going for it (as long as this is set); cornered, it fights. */
+/* Somebody in a fight runs from its target instead of going for it (as long as this is set); cornered, it fights. */
 void osk_actors_set_combat_flee(u32 ref_id, int on);
 /* How fast it goes against its own usual (actor value SpeedMult / 100: 0.5 while frost slows it); 0 = 1. */
 void osk_actors_set_speed_mult(u32 ref_id, f32 k);
@@ -479,6 +479,11 @@ void osk_actors_set_speed_mult(u32 ref_id, f32 k);
 void osk_actors_set_target_state(u32 ref_id, int target_staggered, int target_blocking, int target_in_water);
 /* Disarms an NPC: drops weapon at `dropped_pos` (within 2048 u NPC tries to pick it up; else switches to `backup_weapon` or fists). */
 void osk_actors_disarm(u32 ref_id, const f32 dropped_pos[3], u32 dropped_weapon, u32 backup_weapon);
+/* The weapon it holds, and where its mesh is (3x4 world); 0 = none, or none that can fall (a part of its body). */
+u32 osk_actors_weapon_in_hand(u32 ref_id, f32 m[12]);
+/* Every frame its weapon lies on the ground: it is not drawn on its body; alive, it goes for it. Returns 1 when that disarms it now (it was
+ * read again meanwhile). */
+int osk_actors_weapon_lies(u32 ref_id, const f32 pos[3]);
 /* A torch in the left hand of people where it is dark. Asked every OSK_TORCH_EVERY seconds (fTorchEvaluationTimer) for those
  * with that hand free: returns the LIGH it lights now, 0 = none, and its mesh. */
 #define OSK_TORCH_EVERY 5.f
@@ -514,7 +519,8 @@ enum {
     OSK_ACTOR_CEV_KILLMOVE_END, OSK_ACTOR_CEV_WING, OSK_ACTOR_CEV_TAIL,
     OSK_ACTOR_CEV_BASH, OSK_ACTOR_CEV_POWER_ATTACK, OSK_ACTOR_CEV_PICKUP_WEAPON, OSK_ACTOR_CEV_SWITCH_WEAPON,
     OSK_ACTOR_CEV_YIELD,
-    OSK_ACTOR_CEV_SCROLL, OSK_ACTOR_CEV_STAFF
+    OSK_ACTOR_CEV_SCROLL, OSK_ACTOR_CEV_STAFF,
+    OSK_ACTOR_CEV_WEAPON_FALLS /* it dies with the weapon in its hand */
 };
 /* form: CAST / HEAL / SCROLL / STAFF the form; POWER_ATTACK: 0 standing / 1 forward; KILLMOVE*: the victim. */
 typedef void (*OskActorCombatEvFn)(void *user, u32 ref_id, u32 ev, u32 form, const f32 pos[3]);

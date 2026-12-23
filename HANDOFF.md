@@ -1801,3 +1801,10 @@ the same spot.
   doors are walked to, not gone through. Script step `hire REF` makes somebody a follower.
 - **Recharging** (ui_swf_menus.c `gem_list`): Skyrim's own list on the item card, SELECT in the inventory; teaches Enchanting. The card's `charge`
   is what the weapon has, `usedCharge` what the next hit leaves (0x86cfe0). `osk-sim --menus`: "open spend FORM TIMES" uses charge up.
+- **Playable werewolf** (`app_beast.inc.h`, docs/werewolf/README.md, scenario 21).
+- **Weapons that leave the hand** (scenario 22): `osk_actors_disarm` / `app_disarm`: the weapon lies on the ground, its owner fights with his
+  fists until he has fetched it; who dies with it in his hand drops it. They are `OskDroppedItem`s with `from` (WITM save v3), still among their
+  owner's things: taking one from either place takes it from both (`inv_fallen_sync`). People run from Fear and low confidence too, not only animals.
+- **Three clocks** (`clocks_frame`, app.c): real (view, fades, HUD), the player's (his body, casting, what works on him), the world's (all else).
+  Slow Time: world 0.3 / 0.2 / 0.1, reached by a tenth a frame, player 0.6. `OskMagicFrameIn.world` is the world's beside the player's.
+- App script: `aim UP` keeps the view on the nearest living one while a spell or shout charges.

@@ -88,7 +88,8 @@ typedef struct AppMagicInit {
 } AppMagicInit;
 
 typedef struct AppMagicFrame {
-    f32 dt;
+    f32 dt;                  /* the player's clock */
+    f32 world;               /* how fast the world runs beside it (0 = 1) */
     int controllable;        /* player in control: not frozen / free camera / dialogue / dead */
     int ready;               /* hands raised (G1 weapon_drawn) */
     int dead;
@@ -181,6 +182,7 @@ f32 app_magic_player_regen_av(s32 skyrim_av);
  * use this one wherever the OskBlessings bonuses are added as well, else those count twice. */
 f32 app_magic_av_bonus_own(s32 skyrim_av);
 f32 app_magic_time_scale(void);
+f32 app_magic_player_time_scale(void); /* the player's, in his own Slow Time */
 int app_magic_has_status(u32 target, u8 archetype);
 int app_magic_player_hurting(void); /* something is eating at the player's health (fire, poison) */
 void app_magic_break_invisibility(u32 target);

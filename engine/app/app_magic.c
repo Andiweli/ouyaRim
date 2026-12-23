@@ -159,6 +159,7 @@ static struct {
     int in_combat;
     u32 shout_words_n;       /* T-QUEST5: how many words of the voice-slot shout the player can use */
     f32 last_dt;             /* effective dt carried from app_magic_pre_body -> app_magic_post_body */
+    f32 last_wdt;            /* the same of the world\'s clock */
     u64 frame_t0;            /* frame start timestamp */
     const OskCollisionWorld *col;
     /* input */
@@ -1513,6 +1514,9 @@ f32 app_magic_av_bonus(u32 target, s32 skyrim_av) {
 f32 app_magic_av_bonus_own(s32 skyrim_av) {
     const f32 v = app_magic_av_bonus(0, skyrim_av);
     return M.ok && skyrim_av >= 0 && skyrim_av < ABILITY_AV_MAX ? v - M.shared_av[skyrim_av] : v;
+}
+f32 app_magic_player_time_scale(void) {
+    return M.ok ? osk_magic_player_time_scale(&M.m) : 1.f;
 }
 f32 app_magic_time_scale(void) {
     return M.ok ? osk_magic_time_scale(&M.m) : 1.f;
@@ -2988,6 +2992,8 @@ void app_magic_pre_body(const AppMagicFrame *f) {
     in.dt = f->dt;
     if (M.freeze_t > 0.f) M.freeze_t -= f->dt, in.dt = 0.f;
     M.last_dt = in.dt;
+    in.world = f->world;
+    M.last_wdt = in.dt * (in.world > 0.f ? in.world : 1.f);
     int ctl = f->controllable && !f->dead && !f->swimming;
     in.held[0] = (u8)(ctl && M.held[0]);
     in.held[1] = (u8)(ctl && M.held[1]);
@@ -3016,7 +3022,7 @@ void app_magic_pre_body(const AppMagicFrame *f) {
         if (M.detect_life_remaining > 0.f) M.detect_life_remaining = fmaxf(0.f, M.detect_life_remaining - in.dt);
         for (u32 i = 0; i < MAX_SOUL_TRAPPED; i++) {
             if (M.soul_trapped[i].remaining > 0.f) {
-                M.soul_trapped[i].remaining -= in.dt;
+                M.soul_trapped[i].remaining -= M.last_wdt;
                 if (M.soul_trapped[i].remaining <= 0.f) M.soul_trapped[i].ref = 0, M.soul_trapped[i].remaining = 0.f;
             }
         }
@@ -3037,7 +3043,7 @@ void app_magic_pre_body(const AppMagicFrame *f) {
     in.shout_cooldown_mult = M.shout_cd_mult > 0.f ? M.shout_cd_mult : 1.f;
     in.restoration_mag_pct = M.rest_mag_pct;
     in.illusion_mag_pct = M.ill_mag_pct;
-    npc_magic_frame(in.dt);
+    npc_magic_frame(M.last_wdt);
     item_charge_frame(0, in.dt);
     osk_magic_update(&M.m, &in);
     item_charge_frame(1, in.dt);
@@ -3052,7 +3058,7 @@ void app_magic_post_body(const AppMagicFrame *f, OskFrameView *view, OskDrawList
     /* Re-anchor hand & dual origins to the freshly posed skeleton bones so FX track hands with zero 1-frame lag! */
     refresh_hand_origins(f);
     art_frame(&M.m, f->ready, f->feet, f->fwd, dt);
-    npc_art_frame(dt);
+    npc_art_frame(M.last_wdt);
     if (M.m.hazard_n || MA.hazard_any) art_hazards(&M.m);
     { /* loose things: a shout's wave throws what its front passes, a bolt knocks what it strikes, a blast scatters */
         static f32 travel[OSK_MAGIC_MAX_PROJ];
@@ -3135,7 +3141,7 @@ void app_magic_post_body(const AppMagicFrame *f, OskFrameView *view, OskDrawList
             M.skill_acc_t = 0.f;
         }
     }
-    osk_magic_fx_update(&M.m, dt);
+    osk_magic_fx_update(&M.m, M.last_wdt);
     if (M.autoplay && !M.auto_showcase && M.freeze_t <= 0.f && M.freezes < 3) { /* automagic: hold the moment for the window captures */
         int mid = 0;
         for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++)

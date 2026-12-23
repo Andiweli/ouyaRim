@@ -489,7 +489,8 @@ typedef struct OskMagicStats {
 } OskMagicStats;
 
 typedef struct OskMagicFrameIn {
-    f32 dt;
+    f32 dt;                  /* the player's clock: his casting, his shouts and what works on him */
+    f32 world;               /* how fast the world runs beside it, in Slow Time (0 = 1): what flies, what works on the others */
     u8 held[OSK_MAGIC_HANDS]; /* cast buttons held */
     u8 shout_held;           /* shout input held (level grows with hold time) */
     u8 ready;                /* hands raised (weapon / magic drawn); casting while not ready only charges */

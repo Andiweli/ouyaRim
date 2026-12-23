@@ -566,6 +566,8 @@ typedef struct Actor {
     u8 target_staggered, target_blocking, target_in_water;
     u8 disarmed, has_dropped_weapon;
     u8 has_summon, has_cloak, yielding, power_attack_kind;
+    u8 arm_was;                 /* its arm_kind before it was disarmed */
+    f32 lies_t, disarm_t;       /* how long ago its weapon was seen on the ground (counts down); since it was disarmed */
     u32 dropped_weapon_form, backup_weapon;
     f32 dropped_pos[3];
     /* Quadruped 4-leg FootIK offsets & lightweight HandIK targets */
@@ -7695,7 +7697,7 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
             f32 *aw = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
             if (!aw) goto done;
             s_emit_kind = a->arm_kind && (int)k == a->arm_att ? OSK_LAYER_WEAPON : OSK_LAYER_GEAR;
-            const int drop_blade = a->arm_dropped && a->arm_kind && (int)k == a->arm_att;
+            const int drop_blade = a->arm_dropped && (int)k == a->arm_att;
             u32 bone = a->att_bone[k], scb = 0;
             if (!a->combat_dead && a->arm_out && a->arm_kind && (int)k == a->arm_att) {
                 const s16 hand = a->arm_kind == AK_BOW ? G.sets[a->set].off_bone : G.sets[a->set].hand_bone;
@@ -7855,7 +7857,7 @@ u32 osk_actors_build_shadow_casters(const OskFrameView *v, f32 radius, OskDrawLi
             if (!g) continue;
             f32 *aw = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
             if (!aw) return out->shadow_caster_count - start;
-            const int drop_blade = a->arm_dropped && a->arm_kind && (int)k == a->arm_att;
+            const int drop_blade = a->arm_dropped && (int)k == a->arm_att;
             u32 bone = a->att_bone[k], scb = 0;
             if (!a->combat_dead && a->arm_out && a->arm_kind && (int)k == a->arm_att) {
                 const s16 hand = a->arm_kind == AK_BOW ? G.sets[a->set].off_bone : G.sets[a->set].hand_bone;
@@ -8016,7 +8018,7 @@ static void hit_frame(void *user, const OskAnimEvent *ev, const char *text) {
 /* The weapon comes out for a fight and goes back when it has been over for a while. */
 static void arm_step(Actor *a, const AnimSet *S, f32 dt) {
     if (!a->arm_kind || a->combat_dead) return;
-    const int want = !a->swimming && !(a->q_dir && a->q_unarmed) && (a->combat_reach > 0.f || a->q_drawn);
+    const int want = !a->swimming && !(a->q_dir && a->q_unarmed) && !(a->flees && !a->arm_st) && (a->combat_reach > 0.f || a->q_drawn); /* (who runs from the start draws nothing) */
     const f32 dur = S->have[ARM_CLIP(a->arm_kind, AC_EQUIP)] ? S->clip[ARM_CLIP(a->arm_kind, AC_EQUIP)].duration : 0.f;
     if (want) a->arm_rest = 0.f;
     else if (a->arm_rest < 100.f) a->arm_rest += dt;
@@ -8466,12 +8468,15 @@ static int cs_tactics(Actor *a, const AnimSet *S, const OskCollisionWorld *col, 
     }
     /* Disarm reaction: run to dropped weapon (<= 2048 u) or switch to backup weapon / fists */
     if (a->disarmed) {
-        if (a->has_dropped_weapon) {
+        a->disarm_t += dt;
+        if (a->has_dropped_weapon && (a->lies_t -= dt) <= 0.f) a->has_dropped_weapon = 0; /* somebody took it */
+        if (a->has_dropped_weapon && a->disarm_t > 1.f && !a->flees) { /* fCombatDisarmedFindBetterWeaponInitialTime */
             const f32 ddx = a->dropped_pos[0] - a->pos[0], ddy = a->dropped_pos[1] - a->pos[1];
             const f32 dd = sqrtf(ddx * ddx + ddy * ddy);
             if (dd <= 72.f) {
                 a->disarmed = 0;
                 a->has_dropped_weapon = 0;
+                a->arm_kind = a->arm_was, a->arm_dropped = 0, a->arm_st = 2, a->arm_out = 1, a->arm_t = 10.f;
                 cev(a, OSK_ACTOR_CEV_PICKUP_WEAPON, a->dropped_weapon_form, a->dropped_pos);
             } else if (dd <= 2048.f) {
                 a->tactic = OSK_TACTIC_DISARM_PICKUP;
@@ -9176,7 +9181,10 @@ int osk_actors_command(u32 ref, u32 cmd) {
         return 1;
     case OSK_ACTOR_CMD_DIE:
         a->combat = 2; a->combat_dead = 1; a->combat_t = 0.f; a->combat_reach = 0.f;
-        if (a->arm_out) a->arm_dropped = 1;
+        if (a->arm_out && a->arm_att >= 0) {
+            a->arm_dropped = 1;
+            cev(a, OSK_ACTOR_CEV_WEAPON_FALLS, a->weapon, a->pos);
+        }
         a->arm_out = 0; a->arm_st = 0; a->arm_w = 0.f;
         a->collapse = !G.sets[a->set].have[CLIP_DEATH]; /* A1: creatures without a death clip topple over */
         if (a->talking) { a->talking = 0; G.talk_ref = 0; }
@@ -9273,7 +9281,7 @@ void osk_actors_set_combat_keep(u32 ref, f32 near, f32 far) {
 }
 void osk_actors_set_combat_flee(u32 ref, int on) {
     Actor *a = find_actor(ref);
-    if (a) a->flees = on && !(G.sets[a->set].set_flags & (OSK_ASET_HUMAN | OSK_ASET_DRAGON));
+    if (a) a->flees = on && !(G.sets[a->set].set_flags & OSK_ASET_DRAGON);
 }
 void osk_actors_set_speed_mult(u32 ref, f32 k) {
     Actor *a = find_actor(ref);
@@ -9430,6 +9438,9 @@ void osk_actors_disarm(u32 ref, const f32 dropped_pos[3], u32 dropped_weapon, u3
     Actor *a = find_actor(ref);
     if (!a || a->combat_dead) return;
     a->disarmed = 1;
+    a->disarm_t = 0.f, a->lies_t = 1.f;
+    if (a->arm_kind) a->arm_was = a->arm_kind;
+    a->arm_kind = AK_NONE, a->arm_dropped = 1, a->arm_st = 0, a->arm_w = 0.f; /* fists, until it has it back */
     a->dropped_weapon_form = dropped_weapon;
     if (backup_weapon) a->backup_weapon = backup_weapon;
     if (dropped_pos) {
@@ -9439,6 +9450,26 @@ void osk_actors_disarm(u32 ref, const f32 dropped_pos[3], u32 dropped_weapon, u3
         a->has_dropped_weapon = 0;
     }
     a->arm_out = 0;
+}
+u32 osk_actors_weapon_in_hand(u32 ref, f32 m[12]) {
+    const Actor *a = find_actor(ref);
+    if (!a || !a->model_valid || !a->weapon || !a->arm_kind || a->arm_att < 0 || !(a->arm_out || a->arm_dropped)) return 0;
+    const AnimSet *S = &G.sets[a->set];
+    const s16 hand = a->arm_kind == AK_BOW ? S->off_bone : S->hand_bone;
+    f32 w[12];
+    actor_world(a, w);
+    mat34_mul(w, a->model[hand >= 0 ? (u32)hand : a->att_bone[a->arm_att]], m);
+    return a->weapon;
+}
+int osk_actors_weapon_lies(u32 ref, const f32 pos[3]) {
+    Actor *a = find_actor(ref);
+    if (!a || (!a->arm_kind && !a->disarmed)) return 0;
+    a->lies_t = 0.5f;
+    memcpy(a->dropped_pos, pos, 12);
+    if (a->combat_dead) { a->arm_dropped = 1; return 0; }
+    if (a->disarmed) return 0;
+    osk_actors_disarm(ref, pos, a->weapon, 0);
+    return 1;
 }
 int osk_actors_is_blocking(u32 ref) {
     const Actor *a = find_actor(ref);

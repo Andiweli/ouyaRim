@@ -429,11 +429,12 @@ int osk_loot_origin(u32 ref, u32 *level, u32 *zone) {
 void osk_loot_forget(u32 ref) {
     ContSlot *s = ref ? find(ref) : NULL;
     if (s) free_slot(s);
+    osk_witems_fallen_gone(ref);
 }
 
 void osk_loot_touch(u32 ref) {
     ContSlot *s = find(ref);
-    if (s) s->modified = 1;
+    if (s) s->modified = 1, inv_fallen_sync(ref, &s->inv);
 }
 
 u32 osk_loot_stored(void) {

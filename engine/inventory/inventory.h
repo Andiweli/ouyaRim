@@ -626,7 +626,13 @@ typedef struct OskDroppedItem {
     u32 world, cell;
     u16 flags;           /* OSK_INVF_STOLEN kept */
     u16 used;
+    u32 from, from_base; /* the weapon that fell out of this one's hand (0: dropped by the player) */
 } OskDroppedItem;
+/* The weapon `form` falls from the hand of `from` (NPC_ from_base), dead or disarmed. It stays one of their things: who takes it here takes
+ * it from them, and it is gone from here once they have it no more. Returns its pile + 1, 0 = no room. */
+u32 osk_witems_fallen(u32 from, u32 from_base, u32 form, const f32 pos[3]);
+u32 osk_witems_fallen_of(u32 from);       /* its pile + 1, 0 = none */
+void osk_witems_fallen_gone(u32 from);    /* it is picked up again */
 const OskDroppedItem *osk_witems_dropped(u32 i); /* i < OSK_WITEMS_DROPPED_MAX, NULL if free */
 u32 osk_witems_dropped_extra(u32 i, OskItemExtra *out); /* as osk_inv_stack_extra; the dropper is the player */
 /* Changes each time something is dropped into pile i this session (the app lets it fall); 0 for loaded piles. */

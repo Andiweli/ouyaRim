@@ -1332,6 +1332,7 @@ static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, 
             a->rate = val;
             a->area = (f32)e->area;
             a->remaining = final_dur;
+            if (ar == OSK_MGEF_ARCH_SLOW_TIME && id == 0) a->remaining *= osk_magic_player_time_scale(m); /* real seconds: its own clock is the slowed player's */
             if (ar == OSK_MGEF_ARCH_DETECT_LIFE) a->need = e->gate.need, a->deny = e->gate.deny;
             if (ar == OSK_MGEF_ARCH_CONCUSSION) {
                 if (id == 0) m->concussion.t = m->concussion.duration = final_dur, m->concussion.magnitude = val > 0.f ? val : 1.f, m->links = 1;
@@ -2643,7 +2644,7 @@ static void recount_active(OskMagic *m) {
     m->active_n = n;
 }
 
-static void update_active(OskMagic *m, const OskMagicFrameIn *in) {
+static void update_active(OskMagic *m, const OskMagicFrameIn *in, f32 wdt) {
     u32 n = 0;
     m->st.active = 0;
     if (!m->active_n) return;
@@ -2652,9 +2653,9 @@ static void update_active(OskMagic *m, const OskMagicFrameIn *in) {
         if (a->remaining <= 0.f) continue;
         left--;
         m->event_caster = a->caster;
-        f32 dt = in->dt < a->remaining ? in->dt : a->remaining;
+        const f32 step = a->target ? wdt : in->dt, dt = step < a->remaining ? step : a->remaining;
         if (a->kind == OSK_MAGIC_ACT_LIGHT) {
-            a->remaining -= in->dt;
+            a->remaining -= step;
             if (a->target == 0) { /* Candlelight orb: beside and above the caster's head ([ASSUMED] eye + 30 units) */
                 f32 fx = sinf(in->caster_heading), fy = cosf(in->caster_heading);
                 f32 eye = in->caster_height > 0.f ? in->caster_height : 120.f;
@@ -2670,19 +2671,19 @@ static void update_active(OskMagic *m, const OskMagicFrameIn *in) {
             continue;
         }
         if (a->kind == OSK_MAGIC_ACT_RECOVER) {
-            a->remaining -= in->dt;
+            a->remaining -= step;
             if (a->remaining <= 0.f) end_active_slot(m, a);
             else n++;
             continue;
         }
         if (a->kind == OSK_MAGIC_ACT_STATUS) {
-            a->remaining -= in->dt;
+            a->remaining -= step;
             if (a->remaining <= 0.f) end_active_slot(m, a);
             else n++;
             continue;
         }
         if (a->kind == OSK_MAGIC_ACT_CLOAK) {
-            a->remaining -= in->dt;
+            a->remaining -= step;
             /* the wearer's feet: the player's, or an NPC's capsule (Flame Cloak on a mage) */
             const f32 *at = a->target == 0 ? in->caster_pos : NULL;
             for (u32 ci = 0; !at && ci < m->cap_n; ci++)
@@ -2741,7 +2742,7 @@ static void update_active(OskMagic *m, const OskMagicFrameIn *in) {
             ev.restored = heal(&ti, a->av, a->rate * dt);
             if (a->av == OSK_AV_HEALTH) m->st.healed += ev.restored;
         }
-        a->remaining -= in->dt;
+        a->remaining -= step;
         if (m->hooks.hit && (ev.damage > 0.f || ev.killed)) m->hooks.hit(m->hooks.user, a->target, &ev);
         if (a->remaining > 0.f) n++;
     }
@@ -2921,12 +2922,13 @@ void osk_magic_update(OskMagic *m, const OskMagicFrameIn *in) {
         if (m->links) update_links(m, in->dt);
         teach_waiting(m, in->dt);
         update_shout(m, in);
-        update_npc_casts(m, in->dt);
-        update_projectiles(m, in->dt);
-        update_active(m, in);
-        update_runes(m, in->dt);
-        if (m->hazard_n) update_hazards(m, in->dt);
-        if (m->shader_n) update_shaders(m, in->dt);
+        const f32 wdt = in->dt * (in->world > 0.f ? in->world : 1.f); /* the world's */
+        update_npc_casts(m, wdt);
+        update_projectiles(m, wdt);
+        update_active(m, in, wdt);
+        update_runes(m, wdt);
+        if (m->hazard_n) update_hazards(m, wdt);
+        if (m->shader_n) update_shaders(m, wdt);
     }
     u32 live = 0;
     for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++) live += m->proj[i].live;

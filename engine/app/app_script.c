@@ -31,6 +31,7 @@ static struct {
     f32 waited, limit, clock, stick[2];
     u32 press, held;
     int watch; /* the camera follows the nearest dragon */
+    f32 aims;  /* it follows the nearest living one, so high up */
 } SC;
 
 static u32 buttons(const char *s) {
@@ -55,6 +56,17 @@ static OskActorState nearest_body(const f32 at[3]) {
     for (u32 i = 0; i < n; i++) {
         const f32 dx = as[i].pos[0] - at[0], dy = as[i].pos[1] - at[1];
         if (dx * dx + dy * dy < most) most = dx * dx + dy * dy, body = as[i];
+    }
+    return body;
+}
+
+static OskActorState living_body(const f32 at[3]) {
+    OskActorState as[64], body = {0};
+    const u32 n = osk_actors_list(as, 64);
+    f32 most = 4e6f;
+    for (u32 i = 0; i < n; i++) {
+        const f32 dx = as[i].pos[0] - at[0], dy = as[i].pos[1] - at[1];
+        if (!as[i].dead && dx * dx + dy * dy < most) most = dx * dx + dy * dy, body = as[i];
     }
     return body;
 }
@@ -150,6 +162,10 @@ static void watch_dragon(const OskAppFrame *F) {
 }
 int app_script_frame(const OskAppFrame *F, f32 dt) {
     if (SC.watch) watch_dragon(F);
+    if (SC.aims && F->player_pos) {
+        const OskActorState b = living_body(F->player_pos);
+        if (b.ref_id) osk_app_test_aim((f32[3]){b.pos[0], b.pos[1], b.pos[2] + SC.aims});
+    }
     OskQuestSys *qs = osk_quest_app_sys();
     if (!SC.f || !F || !qs || F->transition == OSK_APP_TRANSITION_LOADING) return 0; /* (a place is read from the disk in real time) */
     SC.waited += dt, SC.clock += dt;
@@ -361,6 +377,7 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
         }
         else if (!strcmp(cmd, "swim")) osk_app_test_swim(NULL);
         else if (!strcmp(cmd, "watch")) SC.watch = atoi(a);
+        else if (!strcmp(cmd, "aim")) SC.aims = (f32)atof(a); /* UP: the camera stays on the nearest living one, so high above its feet; 0: no more */
         else if (!strcmp(cmd, "view")) osk_app_test_view(atoi(a));
         else if (!strcmp(cmd, "near")) {
             f32 m[12];
