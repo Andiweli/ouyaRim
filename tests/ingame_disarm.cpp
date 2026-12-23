@@ -10,6 +10,7 @@
 
 extern "C" {
 #include "game/player_body.h"
+#include "game/physics.h"
 }
 
 namespace {
@@ -168,6 +169,32 @@ void ig_disarm(const std::string &data) { // 22
         IG_CHECK(close < n / 20, "they fight an arm's length apart (%d of %d frames closer)", close, n);
     }
     ig_console("killall"), ig_idle(60);
+
+    // ---- Call of Valor: a hero of Sovngarde comes, though no enemy is near
+    for (u32 w : {0x51960u, 0x51961u, 0x51962u}) osk_quest_set_word_state(ig_qs(), w, 3);
+    osk_quest_add_spell(ig_qs(), IG_PLAYER, 0x5196Au, 1), ig_idle(40);
+    app_magic_set_voice_recovery(0.f);
+    ig_arm(IG_SHOUT, 0x5196Au), ig_hold(OSK_BTN_SQUARE, 50), ig_idle(150);
+    {
+        u32 hero = 0;
+        for (u32 r = 0xFF800001u; r < 0xFF800100u; r++) { // (what the player conjured)
+            OskActorState st;
+            if (osk_actors_get_loaded(r, &st)) hero = r, ig_note("%08x at %.0f %.0f %.0f", st.npc_id, (double)st.pos[0], (double)st.pos[1], (double)st.pos[2]);
+        }
+        IG_CHECK(hero, "Call of Valor brings a hero (%08x)", hero);
+    }
+
+    // ---- whatever can be carried falls when it is let go
+    {
+        u32 n = 0, bare = 0, form = 0;
+        for (u32 f = 0x10000u; f < 0x120000u; f++) {
+            OskItemInfo it;
+            if (!osk_items_get(f, &it) || !it.model_key) continue;
+            n++;
+            if (!osk_phys_def(it.model_key)) bare++, form = f;
+        }
+        IG_CHECK(n > 3000 && bare < n / 20, "%u of %u items have no rigid body (%08x)", bare, n, form);
+    }
 
     // ---- killed with it in his hand
     bandit(500.f);

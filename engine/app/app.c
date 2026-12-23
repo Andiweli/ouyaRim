@@ -10,6 +10,7 @@
 #include "app/app_magic.h" /* M1 */
 #include "app/app_physics.h"
 #include "game/physics.h"
+#include "game/scabbard.h"
 #include "app/quality.h"   /* T-M3 */
 #include "world/light_slots.h"
 #include "world/world_prop.h"
@@ -3849,7 +3850,7 @@ static void summon_conjure(const OskMagicSpecialEvent *e) {
     if (qs) osk_quest_set_commander(qs, ref, owner);
     osk_actors_set_presence(ref, 0.f, 0.f); /* it takes shape */
     osk_actors_set_presence(ref, 1.f, SUMMON_FADE_IN_S);
-    osk_actors_add_dynamic(ref, m->npc);
+    app_add_dynamic(ref, m->npc); /* (a hero of Sovngarde has no look of his own: nobody was seen) */
     if (owner == 0x14u) osk_actors_follower_cmd(ref, OSK_FOLLOW_CMD_FOLLOW);
     s_summon.dirty = 1;
     OSK_LOGI("app: %08x conjures %08x (npc %08x, %.0f s) at %.0f %.0f %.0f", (unsigned)owner, (unsigned)ref, (unsigned)m->npc, (double)m->left,
@@ -12642,7 +12643,7 @@ void osk_app_item_acquired(u32 form, s32 count, u32 container_ref, int stolen) {
 const OskAppItemInfo *osk_app_item_info(void) { return &IT.info; }
 
 static int items_emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, const f32 *w) {
-    if (out->count >= out->capacity) return 0;
+    if (out->count >= out->capacity || sub->scabbard) return 0; /* (it stays with who had it) */
     OskDrawItem *it = &out->items[out->count++];
     memset(it->tint, 0, sizeof it->tint);
     memset(it->actor_tint, 0, sizeof it->actor_tint);
@@ -12692,6 +12693,10 @@ static void items_draws(OskAppFrame *F, u32 world, u32 cell) {
                     IT.drop_body[i] = osk_phys_add(def, s_fall_m[i], (1ull << 40) | i, 1);
                     const f32 v[3] = {0.f, 0.f, 20.f};
                     if (IT.drop_body[i]) osk_phys_push(IT.drop_body[i], d->pos, v);
+                } else if (s_fall_new[i]) { /* (no rigid body in its model: it is laid down under the hand) */
+                    const f32 o[3] = {d->pos[0], d->pos[1], d->pos[2] + 8.f}, dn[3] = {0.f, 0.f, -1.f};
+                    OskRayHit h;
+                    if (osk_collision_raycast(A.col, o, dn, 600.f, &h)) osk_witems_set_dropped_pos(i, h.point);
                 }
                 s_fall_new[i] = 0;
             } else if (def) {
@@ -13519,6 +13524,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     rc.max_upgrades_idle = 16;
     if ((r = osk_res_init(&rc)) != OSK_OK) { OSK_LOGE("app: residency init failed (%d)", (int)r); return r; }
     osk_res_set_actor_lod_pak(actor_lod_pak);
+    osk_res_set_scabbards(osk_scabbard_mask);
     { /* T-LODSNOW: ux0:data/opensk/lod_snow.txt (host env OSK_LOD_SNOW wins): 0 = off, 1 = the distant rocks' own normals
        * only, 2 = and their snow (per vertex), 3 = snow per pixel. No file = 3 when lodsnow.osk is mounted */
         char v[32];

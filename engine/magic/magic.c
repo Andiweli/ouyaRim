@@ -2224,7 +2224,7 @@ static void fire_shout(OskMagic *m, u32 level, const OskMagicFrameIn *in) {
      * out as a cone and its script, the story event that brings Odahviing, never ran) */
     if (s->delivery == OSK_DELIVERY_SELF) apply_self(m, s, 0, 1.f, 0, in->caster_pos, 1);
     else if (s->proj.form && (s->proj.type & OSK_PROJ_CONE)) spawn_projectile(m, s, o, dir, 1);
-    else if (s->proj.form) spawn_projectile(m, s, o, dir, 0);
+    else if (s->proj.form || s->delivery == OSK_DELIVERY_TARGET_LOCATION) spawn_projectile(m, s, o, dir, 0); /* (Call of Valor's hero comes where it lands) */
     else { /* aimed without a projectile: hitscan along the aim, never the caster */
         f32 d;
         u32 tid;

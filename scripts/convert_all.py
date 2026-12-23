@@ -110,9 +110,11 @@ OPTIONAL_STAGES = ["pvs"]
 #   player v7 (first person with a shield or a torch in the left hand), doors v8 (LKCL: the lockpicking menu's own movements), ui v5
 #   (the Skeleton Key in the lock), ui v6 (tutorialmenu: the boxes that explain a thing the first time).
 #   werewolf: a new stage (werewolf.osk, 3 MB: the clips of the player as a werewolf, and of the change).
+#   physics v6 (everything somebody can carry has its rigid body, not only what the world places: dropped steel swords hung in
+#   the air).
 STAGE_FORMAT = {"env": 2, "records": 15, "scripts": 3, "doors": 8, "questai": 7, "actors": 9, "player": 7, "meshes": 8, "world": 3,
                 "world2": 4, "lodblk": 2, "anims": 7, "collision": 5, "effects": 9, "ui": 6, "audio": 5, "voices": 4,
-                "occmesh": 3, "physics": 5, "navmesh": 3, "tails": 2}
+                "occmesh": 3, "physics": 6, "navmesh": 3, "tails": 2}
 
 
 def merge_paks(out, paks):
@@ -695,7 +697,11 @@ class Converter:
         self.publish("collision.osk")
 
     def stage_physics(self):
-        self.run(self.t("osk-physics"), "--data", self.data, *self.mesh_lists(), "--out", self.o("physics.osk.tmp"), *self.th)
+        S = self.scratch("physics")
+        self.run(self.t("osk-uirec"), "--lang", self.lang, "--data", self.data, "--out", S + "/ui.osk", "--models", S + "/items.txt")
+        self.run(self.t("osk-physics"), "--data", self.data, *self.mesh_lists(), "--list", S + "/items.txt", "--out",
+                 self.o("physics.osk.tmp"), *self.th)
+        self.rmtree(S)
         self.publish("physics.osk")
 
     def stage_navmesh(self):

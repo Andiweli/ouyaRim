@@ -522,6 +522,8 @@ static int needs_upgrade(const ResSlot *s, f32 p) {
     return w < s->first_mip; /* smooth 1-mip progressive upgrades instead of jarring 4x jumps */
 }
 
+static u32 (*s_scabbards)(u64 mesh_key);
+void osk_res_set_scabbards(u32 (*mask)(u64 mesh_key)) { s_scabbards = mask; }
 static OskResHandle acquire(u64 key, OskResType type, f32 priority) {
     if (!R.initialized || !key) return 0;
     u32 idx = hash_find(key);
@@ -1627,6 +1629,7 @@ static int on_mesh_payload(u32 idx) {
             dg_remove(pi);
         }
     }
+    const u32 scb = s_scabbards ? s_scabbards(s->key) : 0;
     u32 nblood = 0;
     for (u32 i = 0; i < nsub; i++) nblood += (subs[i].flags & OSK_SUBMESH_WEAPON_BLOOD) != 0;
     for (u32 i = 0, at = 0, bt = nsub - nblood; i < nsub; i++) {
@@ -1640,6 +1643,7 @@ static int on_mesh_payload(u32 idx) {
         o->shader = mt ? mt->shader_class : OSK_SHADER_LIT;
         o->no_sun = (subs[i].flags & OSK_SUBMESH_NO_SUN) != 0;
         o->arrow = (u8)OSK_SUBMESH_ARROW(subs[i].flags);
+        o->scabbard = i < 32u && (scb >> i & 1u);
         o->billboard = 0;
         for (u32 b = 0; b < nbb; b++)
             if (m->bb[b].submesh == i) o->billboard = (u8)(b + 1);
