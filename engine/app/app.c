@@ -8325,6 +8325,7 @@ static void message_text(char *out, u32 cap, const char *t, const f32 *args, u32
 static void message_answer(void *user, int button) {
     if (osk_quest_app_sys()) osk_quest_message_done(osk_quest_app_sys(), (u32)(uintptr_t)user, button);
 }
+static int bot_answers(u32 form, u32 stack, const char *const *label, u32 n); /* side_bot.inc.h */
 static int qg_message_show(void *user, u32 form, const f32 *args, u32 nargs, u32 stack) {
     (void)user;
     OskRecMesg m;
@@ -8342,6 +8343,7 @@ static int qg_message_show(void *user, u32 form, const f32 *args, u32 nargs, u32
     u32 str[10];
     const u32 nb = osk_rec_lookup_list(ui_tab("MESG"), m.buttons, 1, str, 10);
     for (; n < nb; n++) ui_stru(str[n], label[n], sizeof label[n]), b[n] = label[n];
+    if (bot_answers(form, stack, b, n)) return 1;
     return osk_ui_box(text, b, n, message_answer, (void *)(uintptr_t)stack);
 }
 static void qg_fade(void *user, int fade_out, f32 wait, f32 seconds) {

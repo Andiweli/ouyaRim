@@ -281,8 +281,37 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         }
     }
 }
+/* A box with buttons (Verulus' body: "Leave." "Eat."): the first that is not a no, and the next one when it comes up again. */
+static struct { u32 stack; int button; u8 due; } s_bot_box[4];
+static int bot_answers(u32 form, u32 stack, const char *const *label, u32 n) {
+    static struct { u32 form, times; } seen[32];
+    static u32 nseen;
+    static const char *const no[] = {"Leave", "No", "Cancel", "Exit", "Not now", "Do nothing", "Don't", "Never mind", "Nevermind", "Back", "Keep"};
+    if (!s_bot || !side_on() || n < 2) return 0;
+    u32 k = 0, way[10], m = 0;
+    while (k < nseen && seen[k].form != form) k++;
+    if (k == OSK_ARRAY_COUNT(seen)) return 0;
+    if (k == nseen) seen[nseen++].form = form;
+    for (int pass = 0; pass < 2; pass++)
+        for (u32 i = 0; i < n && i < 10; i++) {
+            int is = 0;
+            for (u32 j = 0; j < OSK_ARRAY_COUNT(no); j++) {
+                const size_t l = strlen(no[j]);
+                is |= !strncasecmp(label[i], no[j], l) && !((label[i][l] | 32) >= 'a' && (label[i][l] | 32) <= 'z');
+            }
+            if (is == pass) way[m++] = i;
+        }
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(s_bot_box); i++) {
+        if (s_bot_box[i].due) continue;
+        s_bot_box[i].stack = stack, s_bot_box[i].button = (int)way[seen[k].times++ % m], s_bot_box[i].due = 1;
+        OSK_LOGI("side: box %08x: \"%s\"", (unsigned)form, label[s_bot_box[i].button]);
+        return 1;
+    }
+    return 0;
+}
 /* every frame of the run, before the walking */
 static void side_frame(OskQuestSys *qs, f32 dt) {
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(s_bot_box); i++) if (s_bot_box[i].due) s_bot_box[i].due = 0, osk_quest_message_done(qs, s_bot_box[i].stack, s_bot_box[i].button);
     s_side_used_t += dt;
     static f32 up_t; /* a level he has earned he takes, as in the skills menu: the Daedra call on that (the LEVL event) */
     if ((up_t += dt) > 2.f) up_t = 0.f, osk_app_level_up(OSK_AV_HEALTH);
