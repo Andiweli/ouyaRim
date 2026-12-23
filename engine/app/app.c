@@ -14960,27 +14960,30 @@ static int bot_edge(f32 yaw) { /* it goes down more than a step a pace that way 
  * door beside the entrance, and he ran against it for good). One he has left behind stays shut in his mind: both ways to the
  * burial chamber of Ysgramor's Tomb are barred, and he turned round each time the other was out of sight. */
 static void bot_gates(void) {
-    static OskNavGate g[32];
-    static u32 gate_ref[32], n, cell_was;
+    static OskNavGate g[64];
+    static u32 gate_ref[64], n, cell_was;
     const u32 cell = DR.interior ? DR.interior_cell : 0u;
-    if (cell_was != cell || n >= 32u) cell_was = cell, n = 0;
+    if (cell_was != cell || n >= 64u) cell_was = cell, n = 0;
     const OskWorldCell *cells[64];
     const u32 nc = side_on() ? osk_world_ready_cells(cells, 64) : 0;
-    for (u32 c = 0; c < nc; c++) for (u32 i = 0; i < cells[c]->ref_count && n < 32u; i++) {
+    for (u32 c = 0; c < nc; c++) for (u32 i = 0; i < cells[c]->ref_count && n < 64u; i++) {
         const OskCellRef *r = &cells[c]->refs[i];
         const int pole = osk_quest_ref_base(osk_quest_app_sys(), r->form_id) == 0x18425u; /* (a row of dwarven poles: each bars a step of the way) */
         if (!(r->flags & OSK_REFF_ACTIVATOR) || (r->sphere[3] < 90.f && !pole) || hypotf(r->pos[0] - A.player.pos[0], r->pos[1] - A.player.pos[1]) > 3000.f) continue;
         for (u32 k = 0; k < n; k++) if (gate_ref[k] == r->form_id) { gate_ref[k] = gate_ref[--n], g[k] = g[n]; break; }
         if (!osk_world_ref_enabled(cells[c]->id, i)) continue;
-        if (pole) { /* (it stands while a ray across its middle hits it) */
-            const f32 sn = sinf(r->rot[2]), cs = cosf(r->rot[2]), dir[3] = {sn, cs, 0.f}, at[3] = {r->sphere[0] - 60.f * sn, r->sphere[1] - 60.f * cs, r->sphere[2]};
-            OskRayHit h;
-            if (osk_collision_raycast(A.col, at, dir, 90.f, &h) && hit_ref(&h, NULL) == r->form_id)
-                gate_ref[n] = r->form_id, g[n++] = (OskNavGate){{r->sphere[0] - 14.f, r->sphere[1] - 17.f}, {r->sphere[0] + 14.f, r->sphere[1] + 17.f}, r->pos[2] + 100.f}; /* (the row runs that way) */
+        if (pole) { /* one of a row: from half way to its neighbour to as far on the other side */
+            f32 d[2] = {0.f, 0.f}, best = 60.f * 60.f;
+            if (osk_quest_door_open(osk_quest_app_sys(), r->form_id)) continue; /* (it is down) */
+            for (u32 k = 0; k < cells[c]->ref_count; k++) {
+                const f32 x = cells[c]->refs[k].pos[0] - r->pos[0], y = cells[c]->refs[k].pos[1] - r->pos[1], q = x * x + y * y;
+                if (k != i && q < best && q > 100.f && osk_quest_ref_base(osk_quest_app_sys(), cells[c]->refs[k].form_id) == 0x18425u) best = q, d[0] = x * 0.6f, d[1] = y * 0.6f;
+            }
+            if (d[0] != 0.f || d[1] != 0.f) gate_ref[n] = r->form_id, g[n++] = (OskNavGate){{r->pos[0] - d[0], r->pos[1] - d[1]}, {r->pos[0] + d[0], r->pos[1] + d[1]}, r->pos[2] + 100.f};
             continue;
         }
         const f32 floor_z = fabsf(r->rot[0]) > 1.5f ? 2.f * r->sphere[2] - r->pos[2] : r->pos[2];
-        for (int ax = 0; ax < 2 && n < 32u; ax++) { /* (some models are thin along y, some along x) */
+        for (int ax = 0; ax < 2 && n < 64u; ax++) { /* (some models are thin along y, some along x) */
             const f32 sn = sinf(r->rot[2] + 1.5707963f * (f32)ax), cs = cosf(r->rot[2] + 1.5707963f * (f32)ax), dir[3] = {sn, cs, 0.f};
             f32 w[2] = {0.f, 0.f}; /* how far it reaches to both sides of its middle */
             for (int k = 0; k < 2; k++)
@@ -15275,7 +15278,7 @@ static void bot_frame(f32 dt) {
                         }
                         u32 o = osk_quest_opener_of(qs, r->form_id, A.player.pos, 4000.f, lp);
                         if (!o && side_on()) o = osk_quest_opener_by_script(qs, r->form_id, again_t > 0.f ? last : 0, A.player.pos, 2000.f, lp);
-                        if (!o || (o == last && again_t > 0.f) || (o == s_side_used && s_side_used_t < 20.f) || !osk_nav_find_path(A.player.pos, lp, lpts, OSK_NAV_MAX_PATH) ||
+                        if (!o || (o == last && again_t > 0.f) || (o == s_side_used && s_side_used_t < 20.f) || (side_on() && osk_side_brain->known(qs, side_quest(), o)) || !osk_nav_find_path(A.player.pos, lp, lpts, OSK_NAV_MAX_PATH) ||
                             (osk_nav_gated() && hypotf(lp[0] - A.player.pos[0], lp[1] - A.player.pos[1]) > 400.f)) continue; /* (it is on the other side) */
                         lever = o, lever_of = r->form_id, lever_t = 0.f, BOT.n = 0, s_bot_lever_t = 0.f;
                         OSK_LOGI("mq: gate %08x: to %08x, which opens it (%.0f away)", (unsigned)r->form_id, (unsigned)o, (double)hypotf(lp[0] - A.player.pos[0], lp[1] - A.player.pos[1]));

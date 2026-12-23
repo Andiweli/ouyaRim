@@ -117,7 +117,7 @@ CUT = {  # (what the game itself can tell, that nothing starts a quest, the test
     "FreeformFalkreathQuest01": "the dialogue that starts it asks for IsInFriendStatewithPlayer >= 75, which never comes about",
 }
 
-ENDS_AT = {"CWFinale": 400}  # over, though the quest itself runs on
+ENDS_AT = {"CWFinale": 400, "C06PostQuest": 200}  # over, though the quest itself runs on
 
 NO_END = set()  # quests that no stage completes: they just stop
 

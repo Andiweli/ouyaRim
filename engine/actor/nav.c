@@ -57,7 +57,7 @@ typedef struct Node {
 enum { TK_FREE = 0, TK_QUEUED, TK_RUNNING, TK_DONE, TK_FAILED };
 
 #define SHUT_DOORS 8
-#define OSK_NAV_MAX_GATES 32
+#define OSK_NAV_MAX_GATES 64
 #define SHUT_UPDATES 900u           /* half a minute at 30 a second */
 typedef struct Ticket {
     u8 state;

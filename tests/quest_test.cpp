@@ -1852,10 +1852,15 @@ static void test_mq101_triggers_and_scenes() {
         CHECK(!osk_quest_stage_done(qs, Q_DA, 192));
 
         // Player runs PAST the escort goal (16897, -78566) into Helgen Keep courtyard (15488, -79504):
+        // (late in a game: the list of who stands in what is full of people nobody follows any more. They leave it, and
+        // the volume still counts who walks in)
+        for (u32 i = 0; i < OSK_Q_TRIG_IN; i++) qs->trig_in[i] = AiTrigIn{0x7F0000u + i, 0x7E0000u + i, 0, 0};
+        qs->ntrig_in = OSK_Q_TRIG_IN;
         // Hadvar MUST run (speed=2), cross rotated TRIG_192 -> Stage 192 sets -> Phase 3 completes!
         osk_quest_sys_set_player(qs, (const f32[3]){15488.f, -79504.f, 8200.f}, 0x3C, 0);
         step(60 * 15);
         CHECK(osk_quest_stage_done(qs, Q_DA, 192));
+        CHECK(qs->ntrig_in < OSK_Q_TRIG_IN / 2);
     }
 
     // Subtest C: Phases 4..6 Hadvar & Ralof travel to MarkerF & dialogue exchange -> Phase 7 looping lines!

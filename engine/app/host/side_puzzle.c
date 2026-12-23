@@ -50,7 +50,7 @@ static int oculory(OskQuestSys *qs, OskSideGoal *g) {
 #define ESBERN 0x19DFDu
 #define FORCE 0x13E07u /* Unrelenting Force */
 #define UNBOUND 0x99F39u
-typedef struct { const char *quest; s16 from, to; u8 how; u32 ref, item; f32 amount; } Step; /* amount: hours or, below 0, seconds; WAIT's item: until that hour of the day */
+typedef struct { const char *quest; s16 from, to; u8 how; u32 ref, item; f32 amount; } Step; /* amount: hours or, below 0, seconds; WAIT's item: until that hour of the day; USE: 1 = the next one at once, 2 = only when he is in that cell */
 static const Step k_steps[] = {
     /* Powers of the Elements: on each pedestal it is lit by its element, and the last book is read */
     {"MGRitual01", 10, 10, OSK_SIDE_USE, AL(1), 0, 0}, {"MGRitual01", 10, 10, OSK_SIDE_CAST, AL(1), FLAMES, 0}, {"MGRitual01", 10, 10, OSK_SIDE_USE, AL(1), 0, 0},
@@ -72,7 +72,7 @@ static const Step k_steps[] = {
     {"DA16", 148, 149, OSK_SIDE_TAKE, 0xC4DAEu, 0, 0}, /* (the barrier's gem, up on the gallery he stands on) */
     {"DB05", 10, 10, OSK_SIDE_KILL, 0x198B6u, 0, 0}, /* (she speaks from the balcony) */
     /* Mercer's back door: a shot at what holds the ramp up, and up the ramp */
-    {"TG08B", 30, 33, OSK_SIDE_USE, 0xFDCD7u, 0, 1}, {"TG08B", 30, 33, OSK_SIDE_USE, 0xFDCDAu, 0, 0}, /* (one and the other within half a minute) */
+    {"TG08B", 30, 33, OSK_SIDE_USE, 0xFDCD7u, 0, 3}, {"TG08B", 30, 33, OSK_SIDE_USE, 0xFDCDAu, 0, 2}, /* (one and the other within half a minute) */
     {"TG07", 40, 45, OSK_SIDE_CAST, 0x75924u, 0x12FD0u, 0}, {"TG07", 40, 45, OSK_SIDE_USE, 0x27EEDu, 0, 0},
     {"T03", 70, 70, OSK_SIDE_TALK, 0x1A69Fu, 0, 0},
     {"MS06", 150, 150, OSK_SIDE_LEAVE, 0x9AF54u, 0, 0}, /* (by the back door: the walls that turn have their levers on the other side) */
@@ -201,6 +201,10 @@ static const Step k_steps[] = {
     /* Gorm speaks of his Jarl in the inn only, over his supper */
     {"FreeformMorthalB", 0, 0, OSK_SIDE_VISIT, 0x1AA69u, 3000, 0}, {"FreeformMorthalB", 0, 0, OSK_SIDE_WAIT, 0, 18, 0}, {"FreeformMorthalB", 0, 0, OSK_SIDE_TALK, 0x1AA69u, 1, 0},
     {"FreeformMorthalB", 10, 10, OSK_SIDE_TALK, 0x41FB9u, 1, 0},
+    /* Mzinchaleft: five levers, each lets one row of poles down and another up; the valve opens the last one */
+    {"FreeformRiften09", 20, 20, OSK_SIDE_USE, 0xBE4C7u, 0, 3}, {"FreeformRiften09", 20, 20, OSK_SIDE_USE, 0xBE4C8u, 0, 3}, {"FreeformRiften09", 20, 20, OSK_SIDE_USE, 0xBE4CAu, 0, 3}, {"FreeformRiften09", 20, 20, OSK_SIDE_USE, 0xBE4C8u, 0, 2},
+    {"FreeformRiften09", 20, 20, OSK_SIDE_USE, 0xBE4CFu, 0, 3}, {"FreeformRiften09", 20, 20, OSK_SIDE_USE, 0xBE4CBu, 0, 3}, {"FreeformRiften09", 20, 20, OSK_SIDE_USE, 0xBE4CFu, 0, 3},
+    {"FreeformRiften09", 20, 20, OSK_SIDE_USE, 0xBE4C7u, 0, 3}, {"FreeformRiften09", 20, 20, OSK_SIDE_USE, 0xC061Cu, 0, 3}, {"FreeformRiften09", 20, 20, OSK_SIDE_USE, 0xBE4CAu, 0, 2},
     {"FreeformRiften02", 20, 20, OSK_SIDE_TALK, 0x19E03u, 1, 0},
     /* Vald's debt: he names it when he is offered money; Maven wants a quill for it, which lies in the lake */
     {"FreeformValdDebt", 0, 0, OSK_SIDE_TALK, 0x72B09u, 0x72AEEu, 0}, {"FreeformValdDebt", 10, 10, OSK_SIDE_TALK, 0x19DD1u, 1, 0},
@@ -249,8 +253,9 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
         osk_quest_add_spell(qs, OSK_PLAYER_REF, s->item, 1);
     }
     if (ref && !put(qs, g, s->how, ref, s->item)) return -1;
+    if (s->how == OSK_SIDE_USE && s->amount >= 2.f && qs->player_cell != g->cell) return 0; /* (a lever of a puzzle he has left, or not come to) */
     g->how = s->how, g->ref = ref, g->item = s->item;
-    g->more = s->how == OSK_SIDE_CAST || (s->how == OSK_SIDE_USE && s->amount > 0.f); /* (the next one while this one still counts) */
+    g->more = s->how == OSK_SIDE_CAST || (s->how == OSK_SIDE_USE && ((int)s->amount & 1)); /* (the next one while this one still counts) */
     if (s->how == OSK_SIDE_CAST) g->secs = s->amount; /* (who may be a moment in coming) */
     if (s->how == OSK_SIDE_WAIT && s->item) {
         const double day = osk_quest_game_days(qs), h = (day - floor(day)) * 24.;
@@ -258,6 +263,13 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
         if (g->hours > 23.f - 0.4f) g->hours = 0.f, g->secs = 1.f; /* (it is that hour) */
     } else if (s->how == OSK_SIDE_WAIT) { if (s->amount < 0.f) g->secs = -s->amount; else g->hours = s->amount; }
     return 1;
+}
+int side_puzzle_step(OskQuestSys *qs, u32 quest, u32 ref) {
+    const char *id = osk_q_index(qs, quest) < 0 ? "" : osk_quest_edid(qs, quest);
+    const s32 st = osk_quest_get_stage(qs, quest);
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_steps); i++)
+        if (k_steps[i].ref == ref && k_steps[i].how == OSK_SIDE_USE && st >= k_steps[i].from && st <= k_steps[i].to && !strcmp(k_steps[i].quest, id)) return 1;
+    return 0;
 }
 static const u32 k_hunt[10] = {0xA17ADu, 0xA17B4u, 0xA17B5u, 0xA17B6u, 0xA17B7u, 0xA17B8u, 0xA17B9u, 0xA17BAu, 0xA17BBu, 0xA17BCu}; /* WE100ObjA..J */
 u32 side_puzzle_begun(OskQuestSys *qs, u32 quest) {
