@@ -13,6 +13,7 @@
 #include "core/profile.h"
 #include "platform/file.h"
 #include "platform/thread.h"
+#include "ui/ui_help.h"
 #include "ui/ui_internal.h"
 #include "ui/ui_swf_int.h"
 
@@ -44,6 +45,7 @@ static const struct {
     {OSK_UI_LOCK, "lockpickingmenu", &swf_menu_lock},
     {OSK_UI_BOOK, "bookmenu", &swf_menu_book},
     {OSK_UI_BOX, "messagebox", &swf_menu_box},
+    {OSK_UI_TUTORIAL, "tutorialmenu", &swf_menu_help},
     {OSK_UI_SKILLS, "statsmenu", &swf_menu_skills},
     {OSK_UI_LEVELUP, "levelupmenu", &swf_menu_levelup},
 };
@@ -240,6 +242,7 @@ static int load(void) {
     W.p = swf_open(M.pak, M.size, request, NULL);
     if (!W.p) return -1;
     W.menu->open();
+    ui_help_menu(k_menus[M.cur].screen);
     OSK_LOGI("menu: %s %u KB (%u from the card, %u kept): shown after %.0f ms (pictures %.1f, scripts %.1f)", k_menus[M.cur].file,
              (unsigned)(M.size >> 10), (unsigned)(M.fetched >> 10), (unsigned)(kept >> 10), (double)(osk_time_us() - M.t0) / 1000.0, (double)(t2 - t1) / 1000.0, (double)(osk_time_us() - t2) / 1000.0);
     return 1;
@@ -304,7 +307,7 @@ int ui_swf_box(OskUiScreen wanted, const OskInput *in, u32 pressed, const OskUiC
     s_box_gone = wanted == OSK_UI_NONE;
     if (!wanted && s_movie[1].cur < 0) return 0;
     turn_to(1);
-    if (wanted) shown = ui_swf_update(wanted, in, pressed & ~(u32)OSK_BTN_CIRCLE, c, dt, &r);
+    if (wanted) shown = ui_swf_update(wanted, in, wanted == OSK_UI_TUTORIAL ? pressed : pressed & ~(u32)OSK_BTN_CIRCLE, c, dt, &r);
     else close_movie();
     turn_to(0);
     return shown;

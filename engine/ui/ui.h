@@ -54,7 +54,7 @@ typedef enum OskUiScreen {
     OSK_UI_BOOK,       /* osk_ui_open_book */
     OSK_UI_GIFT,       /* osk_ui_open_gift: GiftMenu for followers/spouses/children */
     OSK_UI_CREDITS,    /* osk_ui_open_credits: scrollable CreditsMenu */
-    OSK_UI_TUTORIAL,   /* osk_ui_open_tutorial: TutorialMenu / Journal Help viewer */
+    OSK_UI_TUTORIAL,   /* a help box (ui_help.c), in the message boxes' queue; never osk_ui_screen() */
     OSK_UI_SCREEN_COUNT
 } OskUiScreen;
 
@@ -284,12 +284,30 @@ typedef struct OskUiGift {
 } OskUiGift;
 int osk_ui_open_gift(const OskUiGift *g);
 
-/* CreditsMenu and TutorialMenu / Journal Help viewer. */
+/* CreditsMenu. */
 void osk_ui_open_credits(void);
-void osk_ui_open_tutorial(u32 topic_index);
-u32 osk_ui_tutorial_count(void);
-const char *osk_ui_tutorial_title(u32 index);
-const char *osk_ui_tutorial_body(u32 index);
+
+void osk_ui_quick_key(const OskUiContext *c, int which); /* the favorite on quick key 0 or 1 (favorites.h): equipped, used */
+
+/* ---- the game's own help (ui_help.c) ---- */
+/* What is explained in a box the first time it is met. A bit of the save each: add new ones at the end only. */
+typedef enum OskUiHelp {
+    OSK_HELP_LOCKPICKING, OSK_HELP_FORGE, OSK_HELP_COOKING, OSK_HELP_SMELTER, OSK_HELP_TANNING, OSK_HELP_ENCHANTING, OSK_HELP_GRINDSTONE,
+    OSK_HELP_WORKBENCH, OSK_HELP_ALCHEMY, OSK_HELP_BARTER, OSK_HELP_LEVEL_UP, OSK_HELP_WORLD_MAP, OSK_HELP_JOURNAL, OSK_HELP_LOW_HEALTH,
+    OSK_HELP_LOW_MAGICKA, OSK_HELP_LOW_STAMINA, OSK_HELP_JAIL, OSK_HELP_FOLLOWER, OSK_HELP_RECHARGE, OSK_HELP_FAVORITES,
+    OSK_HELP_COUNT
+} OskUiHelp;
+void osk_ui_help_first(OskUiHelp what); /* nothing when it was seen, or while help is off */
+void osk_ui_help_enable(int on);        /* off at the start: scripted and unattended runs have nobody to read it */
+u32 osk_ui_help_seen(void);
+void osk_ui_help_set_seen(u32 bits);
+#define OSK_UI_HELP_TEXT 3072
+u32 osk_ui_help_count(void);            /* the manual's topics */
+int osk_ui_help_topic(u32 i, char *title, u32 title_cap, char *text, u32 cap); /* 0 = not in the player's data */
+/* "Press [Activate] to ...": with the player's own buttons */
+void osk_ui_control_names(char *out, u32 cap, const char *text);
+/* The settings' control list on the pad's state, before the game sees it (not in menus: their keys stay). */
+void osk_ui_controls_apply(OskInput *in);
 
 /* Staff Enchanter workbench mode (Dragonborn / Skyrim parity). */
 int osk_ui_open_staff_enchanter(u32 furniture);

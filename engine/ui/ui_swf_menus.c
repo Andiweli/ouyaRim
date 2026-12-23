@@ -593,6 +593,7 @@ static int inv_buttons(u32 pressed) {
     if (pressed & OSK_BTN_TRIANGLE && s) {
         if (s->kind == OSK_ITEM_KEY || s->kind == OSK_ITEM_MISC || s->kind == OSK_ITEM_GOLD) osk_ui_notice("You cannot favorite that item.");
         else osk_favorite_toggle(s->form), fill_list();
+        osk_ui_help_first(OSK_HELP_FAVORITES);
     }
     return 0;
 }

@@ -567,6 +567,7 @@ static void names(void) {
 }
 static void skills_tick(f32 dt) {
     V.t += dt;
+    if (ui_levelup_wanted(W.ctx)) osk_ui_help_first(OSK_HELP_LEVEL_UP);
     if (W.ctx->skills && V.rev != W.ctx->skills->rev) refresh();
     f32 d = 20.f * (f32)V.at - V.yaw;
     d -= 360.f * floorf(d / 360.f + 0.5f);

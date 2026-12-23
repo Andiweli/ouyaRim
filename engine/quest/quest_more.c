@@ -308,7 +308,13 @@ static int c_public(OskScriptCall *c, void *u) {
 }
 static int g_fast_travel(OskScriptCall *c, void *u) {
     QS(u)->fast_travelling = 1;
-    place_at(QS(u), OSK_PLAYER_REF, arg_of(QS(u), c, 0));
+    const u32 to = arg_of(QS(u), c, 0);
+    f32 pos[3], rot[3] = {0};
+    u32 world = 0;
+    /* the carriages name the towns' map markers, which the records know no place of */
+    if (QS(u)->cfg.hooks.marker_arrival && QS(u)->cfg.hooks.marker_arrival(QS(u)->cfg.hooks.user, to, pos, &rot[2], &world))
+        place(QS(u), OSK_PLAYER_REF, pos, rot, world, 0);
+    else if (!place_at(QS(u), OSK_PLAYER_REF, to)) OSK_LOGW("quest: FastTravel to %08x: it is nowhere", (unsigned)to);
     QS(u)->fast_travelling = 0;
     return done(c);
 }

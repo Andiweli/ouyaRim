@@ -107,9 +107,9 @@ OPTIONAL_STAGES = ["pvs"]
 #   meshes v8 (billboards turn the way the game's do: the node's Z to the camera, not the side the shapes are thinnest on).
 #   effects v8 (magicfx.osk: what a spell holds in the hand, state by state; particles.osk: what else a clip drives).
 #   player v7 (first person with a shield or a torch in the left hand), doors v8 (LKCL: the lockpicking menu's own movements), ui v5
-#   (the Skeleton Key in the lock).
+#   (the Skeleton Key in the lock), ui v6 (tutorialmenu: the boxes that explain a thing the first time).
 STAGE_FORMAT = {"env": 2, "records": 15, "scripts": 3, "doors": 8, "questai": 7, "actors": 9, "player": 7, "meshes": 8, "world": 3,
-                "world2": 4, "lodblk": 2, "anims": 6, "collision": 5, "effects": 9, "ui": 5, "audio": 5, "voices": 4,
+                "world2": 4, "lodblk": 2, "anims": 6, "collision": 5, "effects": 9, "ui": 6, "audio": 5, "voices": 4,
                 "occmesh": 3, "physics": 5, "navmesh": 3, "tails": 2}
 
 
@@ -206,7 +206,7 @@ STAGE_DESC = {
 }
 UI_MOVIES = ("bartermenu book bookmenu containermenu craftingmenu dialoguemenu favoritesmenu giftmenu hudmenu "
              "inventorymenu levelupmenu loadingmenu lockpickingmenu magicmenu map messagebox quest_journal "
-             "sleepwaitmenu startmenu statsmenu titles trainingmenu tweenmenu").split()
+             "sleepwaitmenu startmenu statsmenu titles trainingmenu tutorialmenu tweenmenu").split()
 WORLD_OUTS = "mesh_variants.txt world_tamriel.osk worlds.osk interiors.osk landhide.osk lights.osk".split()
 CONVERTERS = """osk-records osk-script osk-questai osk-env osk-sky osk-tex osk-world osk-anim osk-ragdoll osk-skin osk-mesh
 osk-combatsnd osk-collision osk-physics osk-navmesh osk-navroute osk-chargen osk-audio osk-soundscape osk-doors osk-emittance
