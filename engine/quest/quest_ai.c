@@ -3172,8 +3172,8 @@ static struct {
     u16 alias[OSK_Q_LOAD_MAX];
     u8 handles[OSK_Q_LOAD_MAX]; /* 0 unknown, 1 no, 2 yes */
 } s_loc_h;
-static void loc_step(OskQuestSys *qs, AiLoad *l, const OskRecRefLoc *rl) {
-    if (!(rl->flags & OSK_REFL_ACTOR) || qs->n_onlocchange == OSK_SCR_NONE) return;
+static void loc_step(OskQuestSys *qs, AiLoad *l) {
+    if (qs->n_onlocchange == OSK_SCR_NONE) return;
     if (s_loc_h.qs != qs || s_loc_h.vm != qs->vm || s_loc_h.n_onloc != qs->n_onlocchange) {
         memset(&s_loc_h, 0, sizeof s_loc_h);
         s_loc_h.qs = qs;
@@ -3241,7 +3241,11 @@ static void load_pass_step(OskQuestSys *qs) {
             for (u32 i = 0; i < qs->nload && !l; i++)
                 if (qs->load[i].quest == quest && qs->load[i].alias == alias) l = &qs->load[i], cur = i + 1;
             if (!l) {
-                if (qs->nload >= OSK_Q_LOAD_MAX) continue;
+                if (qs->nload >= OSK_Q_LOAD_MAX) {
+                    static int told;
+                    if (!told++) OSK_LOGW("quest AI: more than %u aliases wait for load events: %s hears none", (u32)OSK_Q_LOAD_MAX, osk_quest_edid(qs, quest));
+                    continue;
+                }
                 l = &qs->load[qs->nload++];
                 memset(l, 0, sizeof *l);
                 l->quest = quest;
@@ -3274,11 +3278,15 @@ static void load_pass_step(OskQuestSys *qs) {
                     }
                 }
             }
-            if (!rl) continue; /* refs with a known placement only */
-            loc_step(qs, l, rl);
+            /* refs with a known placement, and those the quest or a script made (the prisoners of the war's fort, CWMission04 15) */
+            const RefState *made = !rl && ref && ref != OSK_PLAYER_REF ? osk_q_ref(qs, ref, 0) : NULL;
+            if (!rl && !(made && made->flags & RS_DYNAMIC)) continue;
+            if (rl ? (rl->flags & OSK_REFL_ACTOR) != 0 : is_actor(qs, ref)) loc_step(qs, l);
             int now;
             if (assume) {
                 now = 1;
+            } else if (made) {
+                now = osk_q_ref_loaded(qs, ref);
             } else {
                 const RefState *rs = osk_q_ref(qs, ref, 0);
                 if ((rs && (rs->flags & RS_MOVED)) || osk_q_kv(qs, KV_INCONT, ref, 0, 0)) {

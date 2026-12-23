@@ -213,7 +213,7 @@ typedef struct AiActor {
 } AiActor;
 typedef struct AiTrigIn { u32 trig, ref; u16 tick, inside; } AiTrigIn; /* T-QUEST8: tick: checks since the last OnTrigger; inside: a script wants OnTrigger */
 typedef struct AiTrigCell { u32 space; s16 gx, gy; u32 row; f32 x, y, r2; } AiTrigCell; /* sorted by (space, gx, gy); a circle around the volume */
-#define OSK_Q_LOAD_MAX 512
+#define OSK_Q_LOAD_MAX 1024 /* the civil war alone brings several hundred: with 512 its fort got no load events */
 typedef struct AiLoad {  /* scripted alias: its ref's load state and (T-QUEST7) location */
     u32 quest, ref, loc;
     u16 alias;

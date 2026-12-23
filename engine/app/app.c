@@ -14443,6 +14443,14 @@ static const OskCellRef *bot_door_ref(u32 form) {
             if (cells[i]->doors[k].ref_form_id == form && cells[i]->doors[k].ref_index < cells[i]->ref_count) return &cells[i]->refs[cells[i]->doors[k].ref_index];
     return NULL;
 }
+static const OskCellRef *bot_drawn_ref(u32 form) {
+    const OskWorldCell *cells[64];
+    const u32 n = osk_world_ready_cells(cells, 64);
+    for (u32 i = 0; i < n; i++)
+        for (u32 k = 0; k < cells[i]->ref_count; k++)
+            if (cells[i]->refs[k].form_id == form) return &cells[i]->refs[k];
+    return NULL;
+}
 /* The mesh stops short of the door he goes to, and the way over it ends no nearer than he is: he goes straight on. (Bleak
  * Falls Barrow's way out has its last triangle 330 units from the door: each second he turned back to it, MQ103 180.) */
 static int bot_turns_back(const f32 end[3], f32 away) {
@@ -15032,6 +15040,12 @@ static void bot_frame(f32 dt) {
             const f32 ez = off ? s_aim_eye[2] : A.player.pos[2] + osk_player_eye_height(&A.player);
             A.camera.yaw = atan2f(ax, ay);
             A.camera.pitch = atan2f(az - ez, sqrtf(ax * ax + ay * ay) + 1.f) - dip;
+            /* (a door hinged at a wall: its origin is in the corner. Every other press at the middle of what is drawn) */
+            const OskCellRef *drawn = side_on() && !BOT.t.door && (sweep_k & 1) && BOT.t.alias_ref && !osk_quest_ref_is_actor(qs, BOT.t.alias_ref) ? bot_drawn_ref(BOT.t.alias_ref) : NULL;
+            if (drawn && drawn->sphere[3] > 20.f) {
+                const f32 mx = drawn->sphere[0] - A.player.pos[0] - (off ? ex : 0.f), my = drawn->sphere[1] - A.player.pos[1] - (off ? ey : 0.f);
+                A.camera.yaw = atan2f(mx, my), A.camera.pitch = atan2f(drawn->sphere[2] - ez, sqrtf(mx * mx + my * my) + 1.f);
+            }
         }
         aim = 1;
         if (BOT.t.alias_ref == MQ_SPRINT_MARK && dx * dx + dy * dy < 50.f * 50.f) return; /* on the mark: the lesson starts there */
