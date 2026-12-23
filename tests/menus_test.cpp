@@ -1720,30 +1720,25 @@ int main(int argc, char **argv) {
             puts("menus: real Skyrim ui_records.osk perk gating (CTDA AND/OR + NNAM chains) passed");
         }
     }
-    /* Verify HUD underwater breath bar, charge bars, poison badge, and red Steal prompt styling */
+    /* Verify HUD charge bars and red Steal prompt styling */
     {
         OskHud hud;
         osk_hud_init(&hud);
         OskHudInput hi{};
         hi.dt = 1.f / 30.f;
         hi.av[0] = hi.av[1] = hi.av[2] = 0.8f;
-        hi.breath = 0.5f;
-        hi.breath_shown = 1;
         hi.charge_shown[1] = 1;
         hi.charge[1] = 0.6f;
-        hi.poisoned[1] = 1;
         hi.prompt = "~ Steal Iron Sword";
         hi.prompt_steal = 1;
         OskHudList hl{};
         osk_hud_set_art(nullptr, 0);
         osk_hud_build(&hud, &hi, &hl);
-        bool saw_breath = false, saw_poison = false, saw_red_steal = false;
+        bool saw_red_steal = false;
         for (u32 i = 0; i < hl.text_count; i++) {
-            if (std::strcmp(hl.texts[i].text, "BREATH") == 0) saw_breath = true;
-            if (std::strcmp(hl.texts[i].text, "POISON") == 0) saw_poison = true;
             if (std::strstr(hl.texts[i].text, "Steal") && hl.texts[i].rgba == 0xFF3838FFu) saw_red_steal = true;
         }
-        CHECK(saw_breath && saw_poison && saw_red_steal);
+        CHECK(saw_red_steal);
     }
     puts("menus: synthetic bake, anchors, navigation and fallback passed");
     return 0;

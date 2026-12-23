@@ -3,16 +3,27 @@
 //   - taken from the ground, it is his no more: he goes on with his fists, and it is not on his body
 //   - killed with it in his hand, it falls beside him and is still among his things; taken from there, it lies there no more
 //   - Fear makes people run, not only animals
+//   - Dismay frightens; paralysed, one falls and lies there until it is over, then gets up
 //   - Slow Time: he is slowed to a tenth, the player to six tenths, and it lasts its seconds
 #include "ingame_harness.h"
 
 namespace {
-constexpr u32 BANDIT = 0x1BCD8u, DISARM3 = 0x8BB29u, FEAR = 0x4DEEAu, SLOW_TIME3 = 0x48AD2u;
+constexpr u32 BANDIT = 0x1BCD8u, DISARM3 = 0x8BB29u, FEAR = 0x4DEEAu, SLOW_TIME3 = 0x48AD2u, PARALYZE = 0x5AD5Fu, FURY = 0x4DEEBu;
 constexpr IgV3 AT = {4000.f, -20000.f, -5170.f};
 u32 g_foe;
 IgV3 feet(u32 ref) {
     OskActorState s;
     return osk_actors_get(ref, &s) ? IgV3{s.pos[0], s.pos[1], s.pos[2]} : IgV3{0, 0, 0};
+}
+enum { PELVIS = 5, HEAD = 36 }; // of the people's skeleton.hkx
+IgV3 bone(int b) {
+    OskActorInfo o;
+    for (u32 i = 0; i < 512; i++)
+        if (osk_actors_debug_info(i, &o) && o.ref_id == g_foe && o.model && (u32)b < o.bone_count) {
+            const f32 *m = o.model + b * 12, c = cosf(o.heading) * o.scale, s = sinf(o.heading) * o.scale;
+            return {o.pos[0] + c * m[3] + s * m[7], o.pos[1] - s * m[3] + c * m[7], o.pos[2] + o.scale * m[11]};
+        }
+    return {0, 0, 0};
 }
 u32 bandit(f32 away) {
     const IgV3 p = ig_player();
@@ -67,6 +78,56 @@ void ig_disarm(const std::string &data) { // 22
     IG_CHECK(app_magic_script_cast(IG_PLAYER, FEAR, g_foe, nullptr) > 0, "Fear is on him");
     ig_idle(150);
     IG_CHECK(ig_dist(feet(g_foe), ig_player()) > d0 + 500.f, "he runs (from %.0f to %.0f)", (double)d0, (double)ig_dist(feet(g_foe), ig_player()));
+    ig_console("killall"), ig_idle(60);
+
+    // ---- Dismay
+    bandit(500.f);
+    ig_until(900, fights);
+    for (u32 w : {0x3291Au, 0x3291Bu, 0x3291Cu}) osk_quest_set_word_state(ig_qs(), w, 3);
+    osk_quest_add_spell(ig_qs(), IG_PLAYER, 0x2395Au, 1), ig_idle(40);
+    ig_arm(IG_SHOUT, 0x2395Au), ig_fight(g_foe, IG_SHOUT, 300.f, 1);
+    IG_CHECK(osk_combatant_get(g_foe)->mood & OSK_MOOD_FEAR, "a shout of Dismay frightens him");
+    ig_console("killall"), ig_idle(60);
+
+    // ---- paralysed
+    bandit(500.f);
+    ig_until(900, fights);
+    IG_CHECK(app_magic_script_cast(IG_PLAYER, PARALYZE, g_foe, nullptr) > 0, "Paralyze is on him");
+    {
+        const f32 secs = osk_combatant_get(g_foe)->paralyze_t;
+        const f32 stood = bone(HEAD).z - feet(g_foe).z;
+        int n = 0, lay = 0, rose = 0;
+        f32 jump = 0.f;
+        IgV3 h = bone(HEAD), p = bone(PELVIS);
+        for (; n < 1800 && (!n || osk_actors_is_getting_up(g_foe)); n++) {
+            ig_step(OskInput{});
+            const IgV3 h1 = bone(HEAD), p1 = bone(PELVIS);
+            const f32 t = (f32)n * IG_DT, j = fmaxf(ig_dist(h, h1), ig_dist(p, p1));
+            if (t > 2.f && t < secs - 0.2f && h1.z - feet(g_foe).z < 0.4f * stood) lay++;
+            if (t > secs) { if (j > jump) jump = j; if (!rose && h1.z - feet(g_foe).z > 0.8f * stood) rose = n; }
+            if (n % 30 == 0) ig_note("%.1f s: head %.0f pelvis %.0f above the feet, jump %.1f", (double)t, (double)(h1.z - feet(g_foe).z), (double)(p1.z - feet(g_foe).z), (double)j);
+            h = h1, p = p1;
+        }
+        IG_CHECK((f32)lay * IG_DT > secs - 2.6f, "he lies on the ground for its %.0f s (%.1f)", (double)secs, (double)((f32)lay * IG_DT));
+        IG_CHECK(rose && jump < 18.f, "then climbs up (standing after %.1f s, no jump: %.1f)", (double)((f32)rose * IG_DT), (double)jump);
+        IG_CHECK(ig_until(600, fights), "and fights on");
+    }
+    ig_console("killall"), ig_idle(60);
+
+    // ---- set on each other, they stand apart
+    {
+        const u32 one = bandit(400.f), two = bandit(400.f);
+        ig_console("player.moveto player"), ig_idle(20);
+        IG_CHECK(app_magic_script_cast(IG_PLAYER, FURY, one, nullptr) > 0, "Fury is on one of two");
+        int close = 0, n = 0;
+        for (; n < 450 && !osk_actors_is_dead(one) && !osk_actors_is_dead(two); n++) {
+            ig_step(OskInput{});
+            const f32 d = ig_dist(feet(one), feet(two));
+            if (n > 45) close += d < 44.f;
+            if (n % 15 == 0) ig_note("%.1f s: %.0f apart, foes %08x %08x", (double)((f32)n * IG_DT), (double)d, osk_combatant_get(one)->foe, osk_combatant_get(two)->foe);
+        }
+        IG_CHECK(close < n / 20, "they fight an arm's length apart (%d of %d frames closer)", close, n);
+    }
     ig_console("killall"), ig_idle(60);
 
     // ---- killed with it in his hand

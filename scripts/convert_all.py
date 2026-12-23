@@ -95,6 +95,7 @@ OPTIONAL_STAGES = ["pvs"]
 #   records v11 / actors v8 (the staffs people hold, ATTA, and their models in actors_static.osk).
 #   anims v5 (anims_turn.osk: the dragon priests' casting clips).
 #   anims v6 (anims_turn.osk: the animals' swimming clips).
+#   anims v7 (anims_turn.osk: steps to every side and back, getting up from the ground).
 #   navmesh v2 (33 meshes with a corner no triangle uses were left out, the whole of Ustengrav's first level among them).
 #   navmesh v3 (furniture idle people leave alone, FNAM and XIS2).
 #   meshes v7 (what a behaviour graph drives stands in the clip its graph starts with: word walls, standing stones).
@@ -111,7 +112,7 @@ OPTIONAL_STAGES = ["pvs"]
 #   effects v10 (magicfx.osk, particles.osk: the art of VisualEffects, Alduin's skeleton, what scripts make a body's model do).
 #   werewolf: a new stage (werewolf.osk, 3 MB: the clips of the player as a werewolf, and of the change).
 STAGE_FORMAT = {"env": 2, "records": 15, "scripts": 3, "doors": 8, "questai": 7, "actors": 9, "player": 7, "meshes": 8, "world": 3,
-                "world2": 4, "lodblk": 2, "anims": 6, "collision": 5, "effects": 10, "ui": 6, "audio": 5, "voices": 4,
+                "world2": 4, "lodblk": 2, "anims": 7, "collision": 5, "effects": 10, "ui": 6, "audio": 5, "voices": 4,
                 "occmesh": 3, "physics": 5, "navmesh": 3, "tails": 2}
 
 

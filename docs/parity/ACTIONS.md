@@ -30,11 +30,11 @@ The scripts and pictures stay on the development machine (the pictures show Skyr
 | Candlelight, Oakflesh, Detect Life, Telekinesis | Seen | a_magic | |
 | Conjured creatures, bound weapons | Seen | a_magic, a_magic2 | |
 | Invisibility, Muffle | Seen | a_magic, a_magic2 | |
-| Calm, Fear, Frenzy, Rally | Mac | | |
+| Calm, Fear, Frenzy, Rally | Seen | c_mind | |
 | Soul Trap | | b_beast | |
 | Scrolls | Seen | 1.1 scrolls | |
 | Shouts | | b_shout, b_shout2 | |
-| Powers, Beast Form | | b_beast | |
+| Powers, Beast Form | Seen | ww1-ww4 | |
 | **Things and places** | | | |
 | Containers, bodies: take and put | Seen | a_town, a_fight | |
 | Reading books and notes, spell tomes | Seen | a_town | |
@@ -53,7 +53,7 @@ The scripts and pictures stay on the development machine (the pictures show Skyr
 | Alchemy, enchanting, cooking | Seen | a_work, a_town | |
 | **People** | | | |
 | Talking | Seen | a_town2 | |
-| Buying and selling | | b_trade | |
+| Buying and selling | Seen | c_shop | |
 | Pickpocketing | Seen | a_town2 | |
 | Crime, arrest, jail | Seen | b_law | |
 | Hiring a follower, telling them what to do | Seen | b_order | hired by script: the dialogue on the Mac |

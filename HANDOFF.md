@@ -1808,3 +1808,10 @@ the same spot.
 - **Three clocks** (`clocks_frame`, app.c): real (view, fades, HUD), the player's (his body, casting, what works on him), the world's (all else).
   Slow Time: world 0.3 / 0.2 / 0.1, reached by a tenth a frame, player 0.6. `OskMagicFrameIn.world` is the world's beside the player's.
 - App script: `aim UP` keeps the view on the nearest living one while a spell or shout charges.
+- **Paralysed** (`osk_actors_paralyze`): one falls as a ragdoll, lies until it is over and gets up with the game's own clips
+  (`kUpClips`, `kd_behave`), as after Unrelenting Force.
+- **Steps to every side** (scenario 23): the hero in third person (`kGait`, player_body.c; three sets kept, read when first needed, women
+  have their own) and everybody else (`actor_gait.inc.h`) step sideways and back with the game's clips, eyes on the foe. Fighters nearer
+  than 0.75 of their reach step back to it now and then (fCombatBackoff*, TESV.exe 0x7f83e0, 0x7f7380). Walking is no longer half
+  blended with standing below the clip's pace, the clip is slowed instead. **Needs the animations converted again** (`anims` 7).
+- **Poison** asks before it goes on the weapon. The HUD's own invented labels are gone.
