@@ -14,7 +14,7 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. From one place to another he goes as by fast travel, whether he has been there or not. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**332 of 365 are played to the end**, 17 more with a hand, 16 are not; 20 are cut.
+**331 of 365 are played to the end**, 19 more with a hand, 15 are not; 20 are cut.
 
 ## Companions: 20 of 22
 
@@ -67,7 +67,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MGRArniel04 | yes | 200 |  |
 | MGRRogue | cut |  | nothing in the game's data starts it |
 | MGRejoinQuest | yes | 200 |  |
-| MGRitual01 | helped | 200 | 0009c8bc (base 0009c8c4, 175 away, -16 up) never under the crosshair |
+| MGRitual01 | helped | 200 | 0009c8bc (base 0009c8c4, 175 away, -14 up) never under the crosshair |
 | MGRitual02 | yes | 200 |  |
 | MGRitual03 | yes | 200 |  |
 | MGRitual04 | yes | 200 |  |
@@ -84,7 +84,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MG03_dunFellglowKeepQST | yes | 255 |  |
 | MGRitual05 | yes | 200 |  |
 
-## Thieves Guild: 32 of 34
+## Thieves Guild: 29 of 34
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -95,19 +95,19 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TG04Post | yes | 200 |  |
 | TGCrownMisc | yes | 200 |  |
 | TGFenceCaravan | yes | 200 |  |
-| TGLarceny | no | 85 | stage 85, running: no way on, at (172799 -97185 10694) cell 00000000 world 00016bb4 |
+| TGLarceny | no | 85 | stage 85, running: no way on, at (172825 -97185 10694) cell 00000000 world 00016bb4 |
 | TG03SP | yes | 200 |  |
 | TG00 | yes | 200 |  |
 | TG01 | yes | 200 |  |
 | TG02 | yes | 200 |  |
 | TG03 | yes | 200 |  |
 | TG04 | yes | 200 |  |
-| TG05 | yes | 200 |  |
+| TG05 | helped | 200 | helped in a fight: 00020a54 out of his reach 25 s, killed |
 | TG06 | yes | 200 |  |
-| TG07 | yes | 200 |  |
+| TG07 | helped | 200 | set down behind the door 333 units on: no way there on foot |
 | TG08A | yes | 200 |  |
 | TG08B | yes | 200 |  |
-| TG09 | yes | 200 |  |
+| TG09 | helped | 200 | set down behind the door 426 units on: no way there on foot |
 | TGBan | yes | 200 |  |
 | TGCrown | no | 20 | stage 20, running: 2400 s without a new stage, at (2123 1630 -810) cell 000152c0 world 0000003c; open objective: 5 "Become a full member of the Thieves Guild"; 20 "Recover the Stones of Barenziah  (16/24)" |
 | TGLeadership | yes | 200 |  |
@@ -197,7 +197,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DA15Rumor | yes | 20 |  |
 | Da13Intro | yes | 100 |  |
 
-## Holds and towns: 33 of 38
+## Holds and towns: 34 of 38
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -212,7 +212,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MS05Start | yes | 10 |  |
 | MS06Rumor | yes |  |  |
 | MS07Rumor | yes | 20 |  |
-| MS10MiscObjPointer | no |  | did not begin: stage 0, not running: no way on, at (2422 -1684 64) cell 00016777 world 0000003c |
+| MS10MiscObjPointer | yes | 20 |  |
 | MS13Intro | yes | 10 |  |
 | T01DegaineFavor | yes | 200 |  |
 | T01Intro | yes | 20 |  |
@@ -234,14 +234,14 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MS10 | yes | 100 |  |
 | MS11 | yes | 250 |  |
 | MS11b | yes | 20 |  |
-| MS12 | helped | 100 | set down behind the door 1320 units on: no way there on foot |
+| MS12 | helped | 100 | set down behind the door 1522 units on: no way there on foot |
 | MS12b | yes | 100 |  |
 | MS13 | yes | 100 |  |
 | MS14 | yes | 200 |  |
 | NN01 | yes | 200 |  |
 | VC01 | no |  | did not begin: stage 0, running: no way on, at (-35451 65876 -13913) cell 00000000 world 0000003c |
 
-## Dungeons: 18 of 25
+## Dungeons: 19 of 25
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -267,7 +267,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | dunShipwreck04QST | cut |  | nothing in the game's data sets another stage of it |
 | dunYngolBarrowQST | yes |  |  |
 | dunDarklightQST | yes | 40 |  |
-| dunFrostmereCryptQST | helped | 100 | helped in a fight: 000d07b8 out of his reach 25 s, killed |
+| dunFrostmereCryptQST | yes | 100 |  |
 | dunHunterQST | yes | 100 |  |
 | dunTrevasWatchQST | yes | 100 |  |
 | dunValthumeQST | helped | 60 | set down behind the door 2051 units on: no way there on foot |

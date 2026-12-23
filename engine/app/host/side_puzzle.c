@@ -221,6 +221,7 @@ static const Step k_steps[] = {
     {"TGRSL", 50, 50, OSK_SIDE_TALK, 0x28938u, 0xDE403u, 0}, {"TGRNT", 50, 50, OSK_SIDE_TALK, 0x1DA41u, 0xDE404u, 0}, {"TGRHC", 50, 50, OSK_SIDE_TALK, 0x28938u, 0xDE405u, 0},
     {"TGRGF", 50, 50, OSK_SIDE_TALK, 0x1DA41u, 0xDE406u, 0}, {"TGRFO", 50, 50, OSK_SIDE_TALK, 0x1DA41u, 0xDE407u, 0}, {"TGRDU", 20, 20, OSK_SIDE_TALK, 0x28938u, 0xDE408u, 0},
     {"TGRBE", 50, 50, OSK_SIDE_TALK, 0x28938u, 0xDE409u, 0},
+    {"MS10MiscObjPointer", 0, 0, OSK_SIDE_TALK, 0x10080Fu, 0x1007EAu, 0}, {"MS10MiscObjPointer", 0, 0, OSK_SIDE_TALK, 0x10080Fu, 0x1007E9u, 0}, /* (the guard at the Company's warehouse in Solitude) */
     {"TG01ActorKillMonitor", 0, 0, OSK_SIDE_KILL, 0x19DD0u, 0, 0}, {"TG04ActorKiIllMonitor", 0, 0, OSK_SIDE_KILL, 0x198B7u, 0, 0},
     /* thrown out for a blow or a murder, and taken back */
     {"MGRejoinQuest", 0, 0, OSK_SIDE_KILL, 0x1C1A9u, 0, 0}, {"MGRejoinQuest", 0, 0, OSK_SIDE_TALK, 0x1C1A7u, 0, 0},

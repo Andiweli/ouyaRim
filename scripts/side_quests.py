@@ -70,7 +70,8 @@ AFTER = [
     ("college/end", "MGR"),
     ("thieves/TG00_10", "TG00ArrestMonitor"),
     ("thieves/TG07_40", "FreeformValdDebt"),
-    ("thieves/TG01", "TG01ActorKillMonitor"),
+    ("thieves/TG01_20", "TG01ActorKillMonitor"),  # (from there on the three can die)
+    ("thieves/TG04_40", "TG04ActorKiIllMonitor"),
     ("mq/1/MQ201", "FreeformHighHrothgarA"),
     ("mq/1/MQ206", "NN01"),  # (Blackreach is open)
     ("thieves/TG04", "TGRBE TGRDU TGRFO TGRGF TGRHC TGRNT TGRSL TG04 TGLarceny"),
@@ -83,7 +84,7 @@ HOME = {}  # {quest: the line it counts in}
 for _n, (_, _l) in LINES.items():
     for _q in _l.split():
         HOME.setdefault(_q, _n)
-SAVE_AT = {"thieves": "TG00:10,TG07:40"}  # {line: "QUEST:stage,..."}: more saves on the way, in that order
+SAVE_AT = {"thieves": "TG00:10,TG01:20,TG04:40,TG07:40"}  # {line: "QUEST:stage,..."}: more saves on the way, in that order
 
 # What a quest asks of the player himself: skills no line of quests gives him
 SETUP = {q: f";player.advskill {k} 900000" for q, k in dict(MGRitual01="Destruction", MGRitual02="Illusion", MGRitual03="Conjuration", MGRitual04="Restoration", MGRitual05="Alteration").items()}
