@@ -187,6 +187,25 @@ void osk_mount_stagger(OskMountState *m, int kind) {
     if (m && m->active && m->phase == OSK_MOUNT_RIDES) m->stagger = (u8)kind;
 }
 
+/* The body that is moved is as wide as the horse; it is longer. Its head and its hind quarters are kept out of walls too: moved
+ * off the wall, so it slides along one it meets at a slant. */
+static void nose_and_tail(OskMountState *m, const OskCollisionWorld *world) {
+    OskPlayer *b = &m->body;
+    const f32 reach = OSK_HORSE_HALF_LEN * m->scale;
+    const OskCapsule cap = {m->shape.radius - 2.f, m->shape.height};
+    for (int e = 1; e >= -1; e -= 2) {
+        const f32 o[3] = {b->pos[0], b->pos[1], b->pos[2] + OSK_HORSE_CHEST * m->scale}, d[3] = {(f32)e * sinf(m->heading), (f32)e * cosf(m->heading), 0.f};
+        OskRayHit h;
+        OskSweepHit sh;
+        if (!osk_collision_raycast(world, o, d, reach, &h) || fabsf(h.normal[2]) > cosf(GM_DEG(OSK_HORSE_MAX_SLOPE_DEG))) continue; /* (a slope: it climbs that) */
+        const f32 l = sqrtf(h.normal[0] * h.normal[0] + h.normal[1] * h.normal[1]);
+        if (l < 1e-3f) continue;
+        const f32 in = (h.normal[0] * d[0] + h.normal[1] * d[1]) / l, deep = (reach - h.distance) * fabsf(in), k = (in > 0.f ? -deep : deep) / l;
+        const f32 from[3] = {b->pos[0], b->pos[1], b->pos[2] + m->shape.step_height}, move[3] = {h.normal[0] * k, h.normal[1] * k, 0.f};
+        gm_madd(b->pos, b->pos, move, osk_collision_sweep_capsule(world, &cap, from, move, 0.5f, &sh) ? sh.t : 1.f);
+    }
+}
+
 static f32 toward(f32 v, f32 to, f32 step) { return v < to ? gm_minf(v + step, to) : gm_maxf(v - step, to); }
 
 void osk_mount_update(OskMountState *m, const OskMountInput *in, f32 dt, const OskCollisionWorld *world, OskRideEventFn fn, void *user) {
@@ -259,13 +278,14 @@ void osk_mount_update(OskMountState *m, const OskMountInput *in, f32 dt, const O
     if (world) {
         osk_player_dash(b, m->heading, m->speed, 1.f);
         osk_player_update(b, NULL, dt, world);
+        if (b->grounded) nose_and_tail(m, world);
         /* A wall ahead: it gets no further, so it does not gallop on the spot. (How far the last step took it; up a slope that is
          * as much as on the level.) */
         const f32 sx = b->pos[0] - b->prev_pos[0], sy = b->pos[1] - b->prev_pos[1], went = sqrtf(sx * sx + sy * sy) / OSK_PLAYER_STEP_DT;
         if (went < m->speed - 1.f) {
             const f32 k = m->speed > 1.f ? went / m->speed : 0.f;
             b->vel[0] *= k, b->vel[1] *= k;
-            if (b->grounded || b->swimming) m->speed = gm_maxf(went, m->speed - 4.f * SPEED_DOWN * dt);
+            if ((b->grounded || b->swimming) && k < 0.35f) m->speed = gm_maxf(went, m->speed - 4.f * SPEED_DOWN * dt); /* (along a wall it goes on) */
         }
         if (b->landed) m->fell = b->last_fall_height, m->events |= OSK_MOUNT_EV_LAND;
         osk_player_render_pos(b, m->pos);

@@ -18,7 +18,7 @@ static struct {
     f32 aim;           /* 0..1: the bow is drawn */
     f32 dist, up;
     f32 saddle[12];
-    u8 have_saddle, at_once, staggered, warned;
+    u8 left, have_saddle, at_once, staggered, warned;
 } MT;
 
 /* Whose is it? 1 = getting on it is stealing. (Its owner is the reference's: a stable's faction, somebody's horse.) */
@@ -246,6 +246,7 @@ static void mount_body(OskBodyFrame *bf) {
 }
 /* Before an action starts: in the saddle, and which side of the horse a blow goes to: the one he looks to. */
 static void mount_fight(void) {
-    const int in = osk_mount_in_saddle(&s_mount);
-    osk_body_set_riding(s_mount.active, in && wrapf_pi(A.camera.yaw - s_mount.heading) < 0.f);
+    const u32 a = CB.pc.action;
+    if (a != OSK_BODY_ACT_ATTACK_R && a != OSK_BODY_ACT_ATTACK_L && a != OSK_BODY_ACT_POWER) MT.left = wrapf_pi(A.camera.yaw - s_mount.heading) < 0.f;
+    osk_body_set_riding(s_mount.active, osk_mount_in_saddle(&s_mount) && MT.left);
 }

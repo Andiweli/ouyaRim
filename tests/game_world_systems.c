@@ -5,8 +5,8 @@
  *   - engine/game/crime.{h,c}: 9 Holds mapped by Crime Faction FormIDs, Skyrim LE bounty rules,
  *     witness tracking & last-witness-killed removal message, guard reactions, resist/yield/fine/jail,
  *     pickpocketing formula + all perks, and 'CRIM' OSKV save chunk.
- *   - engine/game/mount.{h,c}: Horse riding speeds/stamina/jump/steep-slope climbing/mounted combat/owned horse
- *     fast-travel transfer, furniture sitting (chair/bench/throne/bed), hold-Activate object grab & Telekinesis
+ *   - engine/game/mount.{h,c}: (horses: game_mount.c)
+ *     furniture sitting (chair/bench/throne/bed), hold-Activate object grab & Telekinesis
  *     critically-damped spring-damper controller. */
 #include "game_test.h"
 
@@ -506,117 +506,9 @@ static void test_crime_and_pickpocket(void) {
 }
 
 /* ============================================================================
- * 3. HORSE RIDING, MOUNTED COMBAT, FURNITURE SITTING & OBJECT GRAB / TELEKINESIS
+ * 3. FURNITURE SITTING & OBJECT GRAB / TELEKINESIS
  * ============================================================================ */
-static void test_mount_sit_grab(void) {
-    /* --- Horse Riding & Mounted Combat --- */
-    OskMountState m;
-    osk_mount_init(&m);
-    const f32 start[3] = {0.f, 0.f, 0.f};
-    osk_mount_set_owned_horse(&m, 0x00068D73u /* Shadowmere */, start, 0.f);
-    CHECK(osk_mount_owned_horse(&m) == 0x00068D73u);
-    CHECK(osk_mount_enter(&m, 0x00068D73u, start, 0.f) == 1);
-    CHECK(!osk_mount_can_cast_magic(&m));
-
-    /* Walk -> Trot -> Gallop -> Sprint speeds & stamina drain */
-    OskMountInput in;
-    memset(&in, 0, sizeof in);
-    in.throttle = 0.3f;
-    for (int i = 0; i < 30; i++) osk_mount_update(&m, &in, 1.f / 60.f, NULL);
-    CHECK(m.gait == OSK_HORSE_GAIT_WALK && m.vel[1] > 100.f && m.vel[1] < 160.f);
-
-    in.throttle = 0.6f;
-    for (int i = 0; i < 40; i++) osk_mount_update(&m, &in, 1.f / 60.f, NULL);
-    CHECK(m.gait == OSK_HORSE_GAIT_TROT && m.vel[1] > 220.f && m.vel[1] < 290.f);
-
-    in.throttle = 1.0f;
-    for (int i = 0; i < 40; i++) osk_mount_update(&m, &in, 1.f / 60.f, NULL);
-    CHECK(m.gait == OSK_HORSE_GAIT_GALLOP && m.vel[1] > 400.f);
-
-    in.sprint_held = 1;
-    const f32 stam0 = m.stamina;
-    for (int i = 0; i < 60; i++) osk_mount_update(&m, &in, 1.f / 60.f, NULL);
-    CHECK(m.gait == OSK_HORSE_GAIT_SPRINT && m.vel[1] > 550.f && m.stamina < stam0);
-
-    /* Horse jump & landing */
-    in.sprint_held = 0;
-    in.jump_pressed = 1;
-    osk_mount_update(&m, &in, 1.f / 60.f, NULL);
-    CHECK(m.jumped == 1 && !m.grounded && m.pos[2] > 0.f);
-    in.jump_pressed = 0;
-    for (int i = 0; i < 120 && !m.grounded; i++) osk_mount_update(&m, &in, 1.f / 60.f, NULL);
-    CHECK(m.grounded && fabsf(m.pos[2]) < 1e-2f);
-
-    /* Steep-slope horse climbing: 60 deg & 69 deg climbable, 75 deg rejected. */
-    const f32 n60[3] = {0.f, -sinf(60.f * 3.14159265f / 180.f), cosf(60.f * 3.14159265f / 180.f)};
-    const f32 n69[3] = {0.f, -sinf(69.f * 3.14159265f / 180.f), cosf(69.f * 3.14159265f / 180.f)};
-    const f32 n75[3] = {0.f, -sinf(75.f * 3.14159265f / 180.f), cosf(75.f * 3.14159265f / 180.f)};
-    CHECK(osk_mount_can_climb_slope(n60) == 1);
-    CHECK(osk_mount_can_climb_slope(n69) == 1);
-    CHECK(osk_mount_can_climb_slope(n75) == 0);
-
-    /* Mounted melee left & right swings + hit window */
-    memset(&in, 0, sizeof in);
-    in.combat_mode = OSK_MOUNT_COMBAT_MELEE;
-    in.aim_yaw = -0.8f; /* left of heading 0 */
-    in.attack_pressed = 1;
-    osk_mount_update(&m, &in, 1.f / 60.f, NULL);
-    CHECK(m.swinging == 1 && m.swing_side == OSK_MOUNT_SIDE_LEFT);
-    in.attack_pressed = 0;
-    int hit_opened = 0, side = -1, pwr = -1;
-    for (int i = 0; i < 40; i++) {
-        osk_mount_update(&m, &in, 1.f / 60.f, NULL);
-        if (osk_mount_combat_swing_window(&m, &side, &pwr)) {
-            hit_opened = 1;
-            osk_mount_combat_swing_done(&m);
-        }
-    }
-    CHECK(hit_opened && side == OSK_MOUNT_SIDE_LEFT && pwr == 0);
-
-    /* Mounted bow aim arc clamping & draw/release power curve */
-    memset(&in, 0, sizeof in);
-    in.combat_mode = OSK_MOUNT_COMBAT_BOW;
-    in.aim_yaw = 3.1f; /* directly behind horse -> clamped to +135 deg */
-    in.has_ammo = 1;
-    in.attack_held = 1;
-    for (int i = 0; i < 110; i++) osk_mount_update(&m, &in, 1.f / 60.f, NULL);
-    CHECK(m.bow_drawn == 1 && m.bow_aim_yaw < 2.4f);
-    in.attack_held = 0;
-    osk_mount_update(&m, &in, 1.f / 60.f, NULL);
-    CHECK(m.bow_shot == 1 && m.bow_shot_power >= 0.99f);
-
-    /* Dismount & fast-travel transfer of owned horse + MNTS save round-trip */
-    f32 dismount[3] = {0};
-    CHECK(osk_mount_exit(&m, dismount) == 1 && !m.active && osk_mount_can_cast_magic(&m));
-    const f32 dest[3] = {1000.f, 2000.f, 50.f};
-    CHECK(osk_mount_fast_travel_transfer(&m, dest, 1.2f) == 1);
-    CHECK_NEAR(m.owned_horse_pos[0], 1000.f, 1e-4);
-    CHECK_NEAR(m.owned_horse_pos[1], 2000.f, 1e-4);
-
-    OskMountSave msv;
-    osk_mount_save_fill(&m, &msv);
-    OskMountState m2;
-    osk_mount_init(&m2);
-    CHECK(osk_mount_save_apply(&m2, &msv, sizeof msv) == 1);
-    CHECK(m2.owned_horse_ref == 0x00068D73u && fabsf(m2.owned_horse_pos[0] - 1000.f) < 1e-4f);
-
-    /* Real OskCollisionWorld 58-degree steep slope climb test (blocked on foot at 47 deg, climbable on horse <= 70 deg). */
-    OskCollisionWorld *w = test_world();
-    test_floor(w, -400.f, -400.f, 400.f, 100.f, 0.f);
-    {
-        /* 58 deg ramp rising in +Y: rise/run = tan(58 deg) ~= 1.600 */
-        f32 a[3] = {-200.f, 50.f, 0.f}, b[3] = {200.f, 50.f, 0.f};
-        f32 c[3] = {200.f, 250.f, 320.f}, d[3] = {-200.f, 250.f, 320.f};
-        test_quad(w, a, b, c, d, 300);
-    }
-    const f32 ramp_start[3] = {0.f, 0.f, 0.f};
-    CHECK(osk_mount_enter(&m, 0x00068D73u, ramp_start, 0.f) == 1);
-    memset(&in, 0, sizeof in);
-    in.throttle = 1.0f;
-    for (int i = 0; i < 60; i++) osk_mount_update(&m, &in, 1.f / 60.f, w);
-    CHECK(m.pos[1] > 80.f && m.pos[2] > 30.f); /* climbed well up the 58-degree ramp! */
-    /* w is not freed: it is the memory rounded up to 16 bytes, not the pointer malloc returned (which on 32-bit has 8) */
-
+static void test_sit_grab(void) {
     /* --- Furniture Sitting (Chair, Bench, Throne, Bed) --- */
     OskSitState sit;
     osk_sit_init(&sit);
@@ -680,6 +572,6 @@ int main(void) {
     test_standing_stones_and_crown();
     test_shrines_diseases_vampirism_lycanthropy_sleep();
     test_crime_and_pickpocket();
-    test_mount_sit_grab();
+    test_sit_grab();
     TEST_REPORT();
 }

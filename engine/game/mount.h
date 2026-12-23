@@ -32,6 +32,8 @@ extern "C" {
 #define OSK_HORSE_MAX_SLOPE_DEG 70.0f
 #define OSK_HORSE_RADIUS        31.8f   /* the horse skeleton's BSBound (game/collision.h osk_body_shape) */
 #define OSK_HORSE_HEIGHT        169.0f
+#define OSK_HORSE_HALF_LEN      103.3f  /* from its middle to its nose, and to its tail */
+#define OSK_HORSE_CHEST         70.0f
 #define OSK_HORSE_SWIM_DEPTH    (0.7f * OSK_HORSE_HEIGHT) /* water over its feet, as everybody's share of the height */
 #define OSK_HORSE_SADDLE_HEIGHT 130.4f
 #define OSK_HORSE_STAMINA_MAX   106.0f  /* an ordinary horse of level 4, until osk_mount_set_horse says what this one has */

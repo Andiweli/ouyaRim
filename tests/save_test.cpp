@@ -582,7 +582,7 @@ static void state_tests() {
     const f32 stable[3] = {10.f, 20.f, 30.f}, here[3] = {4000.f, -5000.f, 60.f}, saddle[3] = {4000.f, -5000.f, 92.f};
     osk_mount_set_owned_horse(&a.mount, 0x68D73u, stable, 1.f);
     CHECK(osk_mount_enter(&a.mount, 0x55555u, here, 2.f));
-    a.mount.stamina = 33.f, a.mount.stamina_exhausted = 1;
+    a.mount.stamina = 33.f, a.mount.tired = 1;
     // skills
     u8 boost[OSK_SKILL_COUNT] = {10, 5};
     osk_skills_new_character(&a.skills, 0x13746u, boost);
@@ -625,7 +625,7 @@ static void state_tests() {
     State c = b;
     CHECK(!osk_mount_resume(&c.mount, stable) && !osk_mount_pending(&c.mount) && !c.mount.active); // the player walked off
     CHECK(osk_mount_resume(&b.mount, saddle) && b.mount.active && b.mount.horse_ref == 0x55555u);
-    CHECK(b.mount.pos[0] == here[0] && b.mount.pos[1] == here[1] && b.mount.stamina == 33.f && b.mount.stamina_exhausted);
+    CHECK(b.mount.pos[0] == here[0] && b.mount.pos[1] == here[1] && b.mount.stamina == 33.f && b.mount.tired);
     CHECK(b.mount.owned_horse_pos[0] == stable[0] && !osk_mount_pending(&b.mount));
 
     CHECK(b.skills.dragon_souls == 6 && b.skills.trained == 4 && b.skills.perk_count == OSK_SKILLS_MAX_PERKS && b.skills.legendary[17] == 2);

@@ -1551,6 +1551,7 @@ static u32 hit_ref(const OskRayHit *h, u32 *base) {
 /* REFR.XAPD: only what it is the child of (a lever, a pressure plate) may use it, not the player's hand. */
 static int parent_only(u32 ref) { return osk_quest_parent_only(osk_quest_app_sys(), ref); }
 static OskMountState s_mount;
+#define MOUNT_ATTACK_RANGE 135.f /* GMST fMountedAttackRange */
 static void door_find_target(const OskFrameView *v) {
     DR.target = NULL;
     DR.target_ref = DR.target_dest = DR.swing = 0;
@@ -5991,14 +5992,16 @@ static int app_sweeps(int power) {
     s_blow_kind = 0;
     return yes;
 }
+static f32 cb_strikes_to(void) { return s_mount.active ? A.camera.yaw : A.player.heading; } /* (from the saddle: to where he looks) */
+static int cb_rides(u32 ref) { return s_mount.active && ref == s_mount.horse_ref; } /* the horse under him: no blow or arrow of his own touches it */
 static u32 cb_aimed_at(const u8 *hit) {
     f32 best = 1e9f;
     u32 at = CB.cap_n;
     for (u32 i = 0; i < CB.cap_n; i++) {
         const OskCombatant *c = hit[i] ? osk_combatant_get(CB.cap_ref[i]) : NULL;
-        if (!c || (c->flags & OSK_CBT_F_DEAD)) continue;
+        if (!c || (c->flags & OSK_CBT_F_DEAD) || cb_rides(c->ref_id)) continue;
         const f32 dx = CB.caps[i].feet[0] - A.player.pos[0], dy = CB.caps[i].feet[1] - A.player.pos[1];
-        const f32 off = fabsf(remainderf(atan2f(dx, dy) - A.player.heading, 6.28318531f));
+        const f32 off = fabsf(remainderf(atan2f(dx, dy) - cb_strikes_to(), 6.28318531f));
         const f32 score = sqrtf(dx * dx + dy * dy) - CB.caps[i].radius + 150.f * off;
         if (score < best) best = score, at = i;
     }
@@ -6035,7 +6038,7 @@ static void cb_apply_hits(const u8 *hit, int power) {
         if (!hit[i] || (!sweeps && (i != one || CB.swing_n))) continue;
         const u32 ref = CB.cap_ref[i];
         const OskCombatant *c = osk_combatant_get(ref);
-        if (!c || (c->flags & OSK_CBT_F_DEAD)) continue;
+        if (!c || (c->flags & OSK_CBT_F_DEAD) || cb_rides(ref)) continue;
         int dup = 0;
         for (u32 k = 0; k < CB.swing_n; k++) dup |= CB.swing_ref[k] == ref;
         if (dup) continue;
@@ -6224,7 +6227,7 @@ static void cb_player_aim(const f32 eye[3], const f32 fwd[3], const f32 from[3],
     f32 best = 10.f, at[3] = {0, 0, 0};
     for (u32 i = 0; i < CB.cap_n; i++) {
         const OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
-        if (!c || (c->flags & OSK_CBT_F_DEAD)) continue;
+        if (!c || (c->flags & OSK_CBT_F_DEAD) || cb_rides(c->ref_id)) continue;
         const OskCombatCapsule *k = &CB.caps[i];
         /* the height of the body the crosshair is at */
         const f32 dx = k->feet[0] - eye[0], dy = k->feet[1] - eye[1], h = sqrtf(dx * dx + dy * dy), fh = sqrtf(fwd[0] * fwd[0] + fwd[1] * fwd[1]);
@@ -6242,7 +6245,7 @@ static void cb_player_aim(const f32 eye[3], const f32 fwd[3], const f32 from[3],
     if (best < 10.f) { osk_arrow_aim_ex(from, at, speed, gravity, out); return; }
     OskRayHit rh;
     f32 d = 6000.f;
-    const f32 skip = first ? 0.f : 200.f;
+    const f32 skip = first ? 0.f : s_mount.active ? 420.f : 200.f;
     const f32 o[3] = {eye[0] + fwd[0] * skip, eye[1] + fwd[1] * skip, eye[2] + fwd[2] * skip};
     if (A.col && osk_collision_raycast(A.col, o, fwd, d, &rh)) d = rh.distance;
     f32 v[3];
@@ -6274,7 +6277,7 @@ static void cb_arrows_frame(OskAppFrame *F, f32 dt) {
             for (int k = 0; k < 3; k++) from[k] = F->view.cam_pos[k] + fwd[k] * 30.f + right[k] * 3.f - up[k] * 5.f;
         else from[0] = A.player.pos[0] + sinf(A.player.heading) * 30.f, from[1] = A.player.pos[1] + cosf(A.player.heading) * 30.f, from[2] = A.player.pos[2] + 100.f;
         /* let go the arrow is an arm's length and more ahead: whoever and whatever is nearer than that is met too */
-        const f32 body[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + 100.f};
+        const f32 body[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + (s_mount.active ? 190.f : 100.f)};
         osk_arrow_from_body(first ? F->view.cam_pos : body, fwd, from);
         f32 proj_sp = 0.f, proj_grav = 0.f;
         osk_arrow_proj_params(CB.ammo_form, &proj_sp, &proj_grav);
@@ -6305,7 +6308,7 @@ static void cb_arrows_frame(OskAppFrame *F, f32 dt) {
         if (osk_inv_count(inv, CB.ammo_form) <= 0) items_next_ammo();
     }
     const OskCombatCapsule me = {{A.player.pos[0], A.player.pos[1], A.player.pos[2]}, 22.f, 128.f * (A.player.height_scale > 0.f ? A.player.height_scale : 1.f), 0x14u};
-    const OskArrowWorld w = {A.col, CB.caps, CB.cap_ref, CB.cap_n, A.camera.mode == OSK_CAMERA_FREE ? NULL : &me, cb_place(),
+    const OskArrowWorld w = {A.col, CB.caps, CB.cap_ref, CB.cap_n, A.camera.mode == OSK_CAMERA_FREE ? NULL : &me, s_mount.active ? s_mount.horse_ref : 0u, cb_place(),
                              app_phys_through, cb_arrow_thing};
     osk_arrows_update(&w, dt, cb_arrow_hit, NULL);
     osk_arrows_draw(&F->view, &F->draws);
@@ -6635,8 +6638,9 @@ static const OskInput *combat_filter_input(const OskInput *in, OskInput *tmp) {
         CB.stamina_flash = 1; /* T-HUD2: the sprint is refused (osk_pcombat_filter_input), the stamina bar blinks */
     if (s_mount.active) { /* in the saddle: a blow or a bow, no guard, no fists, no crouching; while he gets on or off, nothing */
         u32 no = A.settings.btn_block | A.settings.btn_sneak | (CB.weapon_anim < 1 || CB.weapon_anim == 8 ? A.settings.btn_attack : 0u);
-        if (mount_steps()) no |= A.settings.btn_attack | A.settings.btn_ready;
+        if (mount_steps() || s_mount.swimming) no |= A.settings.btn_attack | A.settings.btn_ready;
         tmp->pressed &= ~no, tmp->buttons &= ~no;
+        if (!CB.pc.ranged) tmp->buttons &= ~A.settings.btn_attack; /* (held or not: there is one blow, no power attack) */
     }
     osk_pcombat_filter_input(&CB.pc, &A.settings, tmp);
     CB.in = *tmp; /* combat_frame sees the same (autoplay / masked) input */
@@ -6954,14 +6958,15 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         u8 hit[64] = {0};
         f32 o[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + 80.f};
         {
-            const f32 qd[2] = {sinf(A.player.heading), cosf(A.player.heading)};
+            const f32 qd[2] = {sinf(cb_strikes_to()), cosf(cb_strikes_to())};
             /* what lies loose there is knocked along the swing */
             const f32 reach = osk_pcombat_reach(&CB.pc, &CB.gmst) * 0.75f;
             const f32 at[3] = {A.player.pos[0] + qd[0] * reach, A.player.pos[1] + qd[1] * reach, A.player.pos[2] + 70.f};
             const f32 sv = CB.swing_power ? 420.f : 260.f, v[3] = {qd[0] * sv + qd[1] * sv * 0.5f, qd[1] * sv - qd[0] * sv * 0.5f, 60.f};
             app_phys_hit(at, v, reach * 0.6f);
         }
-        osk_combat_arc_hits(o, A.player.heading, osk_pcombat_reach(&CB.pc, &CB.gmst), 0.87f, CB.caps, CB.cap_n, hit);
+        osk_combat_arc_hits(o, cb_strikes_to(), s_mount.active ? fmaxf(osk_pcombat_reach(&CB.pc, &CB.gmst), MOUNT_ATTACK_RANGE) : osk_pcombat_reach(&CB.pc, &CB.gmst),
+                            0.87f, CB.caps, CB.cap_n, hit);
         cb_apply_hits(hit, CB.swing_power);
         if (!CB.swing_n) /* it hit nobody: what is there hears it (OnHit), and may break */
             cb_strikes_object(&F->view, osk_pcombat_reach(&CB.pc, &CB.gmst) + 60.f, osk_item_base(CB.weapon_form), CB.swing_power ? OSK_QHIT_POWER : 0u,
