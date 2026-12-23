@@ -370,19 +370,30 @@ static void prop_pads_evict(u32 cell) {
     for (u32 i = s_pads.n; i-- > 0;)
         if (s_pads.e[i].cell == cell) s_pads.e[i] = s_pads.e[--s_pads.n];
 }
+static const PropPad *prop_pad_add(u32 ref, u32 base, u32 cell, const OskPropPad *pad, const f32 m[12]) {
+    PropPad *p = &s_pads.e[s_pads.n++];
+    p->ref = ref, p->base = base, p->cell = cell, p->pad = pad;
+    memcpy(p->m, m, sizeof p->m);
+    f32 half = 0.f;
+    const f32 mid[3] = {0.5f * (pad->min[0] + pad->max[0]), 0.5f * (pad->min[1] + pad->max[1]), 0.5f * (pad->min[2] + pad->max[2])};
+    for (int a = 0; a < 3; a++) half += (pad->max[a] - mid[a]) * (pad->max[a] - mid[a]);
+    osk_m34_point(p->m, mid, p->at);
+    p->reach = sqrtf(half * (p->m[0] * p->m[0] + p->m[4] * p->m[4] + p->m[8] * p->m[8]));
+    return p;
+}
+/* What a script put there (app_script_placed.inc.h): its own reference stands for its cell. */
+static void prop_pad_placed(u32 ref, u32 base, u64 model, const f32 m[12], int here) {
+    const OskPropPad *pad = osk_prop_pad_find(model);
+    if (!pad) return;
+    prop_pads_evict(ref);
+    if (here && s_pads.n < OSK_ARRAY_COUNT(s_pads.e)) prop_pad_add(ref, base, ref, pad, m);
+}
 static void prop_pads_scan_cell(u32 cell, const OskWorldCell *c) {
     for (u32 i = 0; c && i < c->ref_count && s_pads.n < OSK_ARRAY_COUNT(s_pads.e); i++) {
         const OskCellRef *r = &c->refs[i];
         const OskPropPad *pad = r->base_form_id && r->form_id && r->mesh_index < c->mesh_count ? osk_prop_pad_find(c->mesh_keys[r->mesh_index]) : NULL;
         if (!pad) continue;
-        PropPad *p = &s_pads.e[s_pads.n++];
-        p->ref = r->form_id, p->base = r->base_form_id, p->cell = cell, p->pad = pad;
-        memcpy(p->m, r->world, sizeof p->m);
-        f32 half = 0.f;
-        const f32 mid[3] = {0.5f * (pad->min[0] + pad->max[0]), 0.5f * (pad->min[1] + pad->max[1]), 0.5f * (pad->min[2] + pad->max[2])};
-        for (int a = 0; a < 3; a++) half += (pad->max[a] - mid[a]) * (pad->max[a] - mid[a]);
-        osk_m34_point(p->m, mid, p->at);
-        p->reach = sqrtf(half * (p->m[0] * p->m[0] + p->m[4] * p->m[4] + p->m[8] * p->m[8]));
+        const PropPad *p = prop_pad_add(r->form_id, r->base_form_id, cell, pad, r->world);
         for (u32 j = 0; pad->kind == OSK_PROP_PAD_THINGS && j < c->ref_count; j++) {
             const OskCellRef *t = &c->refs[j];
             if (!t->base_form_id || app_pick_kind(NULL, t->base_form_id) != OSK_PICK_ITEM) continue;

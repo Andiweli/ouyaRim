@@ -59,6 +59,7 @@ static int side_end(OskQuestSys *qs, int over) {
 }
 static u32 side_targets(OskQuestSys *qs, OskQuestTarget *t, u32 cap) {
     if (!cap) return 0;
+    if (!SIDE.have && SIDE.more) return 0; /* (the next step comes at once) */
     if (!SIDE.have) return osk_side_brain->targets(qs, SIDE.quest, t, cap);
     memset(t, 0, sizeof *t);
     if (SIDE.g.how == OSK_SIDE_WAIT || !SIDE.g.ref) return 0;
@@ -188,6 +189,21 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         return;
     }
     if (!at) {
+        static f32 after_t; /* somebody who walks on as fast as he does: a player would run (the refugees on the roads) */
+        after_t = here && g->how == OSK_SIDE_TALK && d > 600.f && !bot_foe() ? after_t + dt : 0.f;
+        if (after_t > 25.f) {
+            after_t = 0.f;
+            const f32 near_[3] = {t.pos[0] - 150.f * dx / d, t.pos[1] - 150.f * dy / d, t.pos[2] + 20.f};
+            OSK_LOGI("side: NOTE: catches up with %08x, %.0f away", (unsigned)g->ref, (double)d);
+            con_go(near_, A.player.heading, t.world, t.cell);
+            return;
+        }
+        if (g->how == OSK_SIDE_TRIGGER && g->more && !SIDE.hit && here && SIDE.t > 60.f && !bot_foe()) { /* a wayside spot he finds no way to: he is taken there */
+            f32 sp[3];
+            SIDE.hit = 1;
+            if (osk_quest_trigger_spot(qs, g->ref, A.player.pos, mq_stands, NULL, sp)) con_go(sp, A.player.heading, t.world, t.cell);
+            return;
+        }
         if (!here && !t.door && d < 600.f && SIDE.t < 1200.f) return; /* (he comes in by the door next to it this very moment) */
         /* (his patience counts from the last door: a body deep in Alftand is three doors and a quarter of an hour away) */
         static u32 was_space;
@@ -218,7 +234,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         if (SIDE.at_t > 5.f && !SIDE.hit) {
             SIDE.hit = 1;
             if (osk_quest_trigger_spot(qs, g->ref, A.player.pos, mq_stands, NULL, sp)) con_go(sp, A.player.heading, t.world, t.cell);
-        } else if (SIDE.at_t > 8.f) side_done("in it");
+        } else if (SIDE.at_t > (g->more ? 2.f : 8.f)) side_done("in it");
         break;
     }
     case OSK_SIDE_LOOT: /* (a body, a chest) */

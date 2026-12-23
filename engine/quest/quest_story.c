@@ -82,13 +82,30 @@ static u32 sm_rand(OskQuestSys *qs, u32 n) {
     return n ? (qs->rng >> 8) % n : 0;
 }
 
+/* A quest node's quest, a branch's child the test player is lucky with; -1 = none. */
+static int sm_lucky_quest(const OskQuestSys *qs, const OskRecSmnd *c) {
+    const u32 *q = c->type == OSK_SM_QUEST ? osk_rec_list(qs->t.smnd, c->quests, 1) : NULL;
+    for (u32 l = 0; q && l < 2; l++)
+        for (u32 i = 0; qs->story_luck[l] && i < c->quests.count; i++) if (q[i] == qs->story_luck[l]) return (int)i;
+    return -1;
+}
+static int sm_lucky_child(const OskQuestSys *qs, const SmView *v, int row, int depth) {
+    for (int c = qs->sm_first[row], n = 0; c >= 0 && n < 1024; c = qs->sm_next[c], n++)
+        if (sm_lucky_quest(qs, &v->rows[c]) >= 0 || (depth < OSK_Q_SM_DEPTH && sm_lucky_child(qs, v, c, depth + 1) >= 0)) return c;
+    return -1;
+}
+
 /* Goes down into a branch / event node: its children in sibling order; a "Random" one (flag 0x1) from a random child on. */
 static void walk_push(OskQuestSys *qs, const SmView *v, SmWalk *w, u32 row) {
     if (w->depth >= OSK_Q_SM_DEPTH) return;
     u32 nk = 0;
     for (int c = qs->sm_first[row]; c >= 0 && nk < 1024; c = qs->sm_next[c]) nk++;
     int cur = qs->sm_first[row];
-    if ((v->rows[row].flags & 0x1u) && nk > 1) for (u32 r = sm_rand(qs, nk); r; r--) cur = qs->sm_next[cur];
+    if ((v->rows[row].flags & 0x1u) && nk > 1) {
+        for (u32 r = sm_rand(qs, nk); r; r--) cur = qs->sm_next[cur];
+        const int luck = qs->story_luck[0] ? sm_lucky_child(qs, v, (int)row, 0) : -1;
+        if (luck >= 0) cur = luck;
+    }
     w->lv[w->depth].node = (s16)row;
     w->lv[w->depth].cur = (s16)cur;
     w->lv[w->depth++].left = (u16)nk;
@@ -112,8 +129,8 @@ static int walk_quests(OskQuestSys *qs, const SmView *v, SmWalk *w) {
     const OskStoryEvent *ev = &w->ev;
     while (w->k < nq && w->n_here < limit) {
         const u32 quest = q[(w->first + w->k++) % nq];
-        if (osk_quest_is_running(qs, quest)) continue;
-        if (w->fresh && osk_q_quest_ran(qs, quest)) continue;
+        if (osk_quest_is_running(qs, quest) || osk_q_stopping(qs, osk_q_index(qs, quest))) continue;
+        if (w->fresh && osk_q_quest_ran(qs, quest) && quest != qs->story_luck[1]) continue; /* (the test player's luck: seen before the others are) */
         const f32 *hours = qs->t.smhr ? (const f32 *)osk_rec_find(qs->t.smhr, quest) : NULL;
         if (hours) {
             const u32 now = (u32)(qs->game_days * 1440.) + 1, *was = osk_q_kv(qs, KV_SMSTART, quest, 0, 0);
@@ -179,6 +196,8 @@ static int walk_run(OskQuestSys *qs, SmWalk *w) {
             w->qnode = row;
             w->k = w->n_here = 0;
             w->first = (c->flags & 0x1) && nq > 1 ? (u16)sm_rand(qs, nq) : 0;
+            const int luck = (c->flags & 0x1) && qs->story_luck[0] ? sm_lucky_quest(qs, c) : -1;
+            if (luck >= 0) w->first = (u16)luck;
             w->fresh = 0; /* do all before repeating: some quest of the node has not run yet */
             for (u32 i = 0; ((c->flags >> 16) & 0x1) && i < nq && !w->fresh; i++) w->fresh = !osk_q_quest_ran(qs, q[i]);
         }

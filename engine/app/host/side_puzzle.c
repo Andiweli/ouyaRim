@@ -36,6 +36,10 @@ static int oculory(OskQuestSys *qs, OskSideGoal *g) {
 /* What a stage takes that no marker and no script of a setter tells: read up in the quest's own records and scripts, and done
  * by his own hands. The steps of one quest and stage are gone through in order, then once more, three times at most. */
 #define AL(id) (0xA0000000u | (id))            /* whatever the quest's alias `id` holds */
+#define WE100 0xA17AEu
+#define WEJS14 0xBED92u
+#define REFUGEE(id) (0xC0000000u | (id))       /* WEJS14's: the afflicted one on the road */
+#define HUNTER(id) (0xB0000000u | (id))        /* whatever WE100's holds: the dead treasure hunter's encounter */
 #define SPARKS 0x2DD2Au
 #define UNBOUND 0x99F39u
 typedef struct { const char *quest; s16 from, to; u8 how; u32 ref, item; f32 amount; } Step; /* amount: hours or, below 0, seconds */
@@ -90,14 +94,23 @@ static const Step k_steps[] = {
     {"MS08", 25, 25, OSK_SIDE_TALK, 0x590E1u, 1, 0}, {"MS08", 25, 25, OSK_SIDE_TALK, 0x215F6u, 1, 0},
     /* what comes days after the Eye is gone */
     {"MGR30", 0, 0, OSK_SIDE_WAIT, 0, 0, 24}, {"MGR30", 0, 0, OSK_SIDE_WAIT, 0, 0, 24}, {"MGR30", 0, 0, OSK_SIDE_TALK, 0x1C1A1u, 0, 0},
-    {"MGR30", 10, 10, OSK_SIDE_USE, AL(4), 0, 0}, {"MGR30", 10, 10, OSK_SIDE_WAIT, 0, 0, -40},
+    {"MGR30", 10, 10, OSK_SIDE_VISIT, AL(4), 260, 0}, {"MGR30", 10, 10, OSK_SIDE_WAIT, 0, 0, -40},
     /* thrown out for a blow or a murder, and taken back */
     {"MGRejoinQuest", 0, 0, OSK_SIDE_KILL, 0x1C1A9u, 0, 0}, {"MGRejoinQuest", 0, 0, OSK_SIDE_TALK, 0x1C1A7u, 0, 0},
     {"DBEviction", 0, 0, OSK_SIDE_KILL, 0x1D4BBu, 5, 0}, {"DBEviction", 0, 0, OSK_SIDE_TALK, 0x1C3ADu, 0, 0},
     {"TGBan", 0, 0, OSK_SIDE_KILL, 0x19DD1u, 1, 0},
     {"TG00MaulHandler", 0, 0, OSK_SIDE_TALK, 0x3BE26u, 0, 0}, {"TG00MaulHandler", 0, 0, OSK_SIDE_TALK, 0x3BE26u, 0, 0},
     /* the Dark Brotherhood: put an end to, or its reward for Gaius Maro; its prisoners talk when they are hit */
-    {"DBDestroy", 0, 0, OSK_SIDE_KILL, 0x1BDE8u, 0, 0}, {"DBDestroy", 10, 10, OSK_SIDE_TALK, 0x2D789u, 1, 0}, {"DBDestroy", 10, 10, OSK_SIDE_TALK, 0x2D787u, 1, 0}, {"DBDestroy", 10, 10, OSK_SIDE_TALK, 0x2D791u, 1, 0},
+    /* The dead treasure hunters by the roads, the first of them south of Falkreath: each letter begins the first of ten hunts
+     * that is not open, so all ten are fetched before the first is gone after (hunts()) */
+#define HUNT_ROUND(how, at) {"WE100", 0, 0, how, at, 700, 0}, {"WE100", 0, 0, OSK_SIDE_WAIT, 0, 0, -5}, {"WE100", 0, 0, OSK_SIDE_LOOT, HUNTER(18), 0xA17B0u, 0}, \
+    {"WE100", 0, 0, OSK_SIDE_WEAR, 0, 0xA17B0u, 0}, {"WE100", 0, 0, OSK_SIDE_VISIT, 0xE66F9u, 500, 0}, {"WE100", 0, 0, OSK_SIDE_WAIT, 0, 0, 30}
+#define WAYSIDE(at) HUNT_ROUND(OSK_SIDE_TRIGGER, at)
+    HUNT_ROUND(OSK_SIDE_VISIT, 0x99C93u), WAYSIDE(0x457D8u), WAYSIDE(0x45861u), WAYSIDE(0x458FDu), WAYSIDE(0x45989u), WAYSIDE(0x73CB5u), WAYSIDE(0x73D03u), WAYSIDE(0x73D13u),
+    WAYSIDE(0x77545u), WAYSIDE(0x77567u), WAYSIDE(0x78BBDu), WAYSIDE(0x78C59u), WAYSIDE(0x8F4A2u),
+    {"Da13Intro", 0, 0, OSK_SIDE_VISIT, 0x99C93u, 700, 0}, {"Da13Intro", 0, 0, OSK_SIDE_TALK, REFUGEE(39), 1, 0}, {"Da13Intro", 0, 0, OSK_SIDE_VISIT, 0xE66F9u, 500, 0}, {"Da13Intro", 0, 0, OSK_SIDE_WAIT, 0, 0, 30},
+    {"MGR11", 10, 10, OSK_SIDE_TALK, 0x1C23Fu, 0, 0},
+    {"DBDestroy", 0, 0, OSK_SIDE_KILL, 0x1BDE8u, 0, 0}, {"DBDestroy", 10, 10, OSK_SIDE_TALK, 0xDD8FFu, 1, 0}, {"DBDestroy", 10, 10, OSK_SIDE_TALK, 0xDC2BEu, 1, 0}, {"DBDestroy", 10, 10, OSK_SIDE_TALK, 0x590E0u, 1, 0}, {"DBDestroy", 10, 10, OSK_SIDE_TALK, 0xE0D78u, 1, 0},
     {"DBDestroy", 20, 20, OSK_SIDE_TALK, 0x4BCC5u, 0, 0}, {"DBDestroy", 40, 40, OSK_SIDE_TALK, 0x4BCC5u, 0, 0},
     {"DBOlavaReadingMiscObjective", 0, 0, OSK_SIDE_TALK, 0x1BDEBu, 0, 0}, {"DBOlavaReadingMiscObjective", 10, 10, OSK_SIDE_TALK, 0x1A699u, 0, 0},
 #define PRISONER(n, ref) {"DBTortureTreasureMiscObjective" n, 0, 0, OSK_SIDE_KILL, ref, 1, 0}, {"DBTortureTreasureMiscObjective" n, 10, 10, OSK_SIDE_LOOT, AL(1), 0, 0}
@@ -135,7 +148,7 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
     u32 k = at % n;
     const Step *s = k_steps;
     for (;; s++) if (!strcmp(s->quest, id) && stage >= s->from && stage <= s->to && !k--) break;
-    const u32 ref = (s->ref & 0xF0000000u) == 0xA0000000u ? alias_ref(qs, quest, s->ref & 0xFFFFu) : s->ref;
+    const u32 of = s->ref & 0xF0000000u, ref = of == 0xA0000000u ? alias_ref(qs, quest, s->ref & 0xFFFFu) : of == 0xB0000000u ? (osk_quest_is_running(qs, WE100) ? alias_ref(qs, WE100, s->ref & 0xFFFFu) : 0) : of == 0xC0000000u ? (osk_quest_is_running(qs, WEJS14) ? alias_ref(qs, WEJS14, s->ref & 0xFFFFu) : 0) : s->ref;
     if (s->ref && !ref) return -1;
     if (s->how == OSK_SIDE_TAKE && osk_quest_ref_container(qs, ref) == OSK_PLAYER_REF) return -1; /* (has it) */
     if (ref && !(s->how == OSK_SIDE_CAST && s->amount > 0.f) && (s->how == OSK_SIDE_CAST || s->how == OSK_SIDE_KILL || s->how == OSK_SIDE_TALK) && (osk_quest_ref_disabled(qs, ref) || osk_quest_ref_dead(qs, ref))) return -1; /* (not there) */
@@ -151,17 +164,39 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
     if (s->how == OSK_SIDE_WAIT) { if (s->amount < 0.f) g->secs = -s->amount; else g->hours = s->amount; }
     return 1;
 }
+static const u32 k_hunt[10] = {0xA17ADu, 0xA17B4u, 0xA17B5u, 0xA17B6u, 0xA17B7u, 0xA17B8u, 0xA17B9u, 0xA17BAu, 0xA17BBu, 0xA17BCu}; /* WE100ObjA..J */
+u32 side_puzzle_begun(OskQuestSys *qs, u32 quest) {
+    u32 one = 0, n = 0;
+    for (u32 i = 0; i < 10; i++) one |= k_hunt[i] == quest, n += osk_quest_is_running(qs, k_hunt[i]) || osk_q_quest_ran(qs, k_hunt[i]);
+    return one ? n : 0;
+}
+static int hunts(OskQuestSys *qs, u32 quest) { /* one of them, and not all are begun yet */
+    int one = 0, left = 0;
+    for (u32 i = 0; i < 10; i++) one |= k_hunt[i] == quest, left |= !osk_quest_is_running(qs, k_hunt[i]) && !osk_q_quest_ran(qs, k_hunt[i]);
+    return one && left;
+}
 int side_puzzle(OskQuestSys *qs, u32 quest, s32 stage, OskSideGoal *g) {
     static u32 tries, was, at;
     if (was != quest * 1000u + (u32)stage) was = quest * 1000u + (u32)stage, tries = at = 0;
-    if (++tries > (stage == 100 ? 200u : 60u)) return 0;
-    const char *id = osk_quest_edid(qs, quest);
+    const int hunt = hunts(qs, quest);
+    if (++tries > (hunt ? 400u : stage == 100 ? 200u : 60u)) return 0;
+    const char *id = hunt ? "WE100" : osk_quest_edid(qs, quest);
+    if (hunt) stage = 0;
     if (!strcmp(id, "mg06") && stage == 50) return oculory(qs, g);
     if (!strcmp(id, "DA15") && stage == 100) return pelagius(qs, g);
     for (u32 i = 0; i < 40; i++) {
         const int r = steps(qs, quest, id, stage, at, g);
         if (r) at++;
+        if (r > 0 && hunt) g->more = 1; /* (the open one's own marker can wait) */
         if (r >= 0) return r;
     }
     return 0;
+}
+void side_puzzle_luck(OskQuestSys *qs, u32 quest) {
+    static const struct { u32 quest, by; } k_by[] = { /* begun by an encounter that is itself picked at random */
+        {0xBEDECu /* Da13Intro */, WEJS14},
+    };
+    qs->story_luck[0] = quest, qs->story_luck[1] = 0;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_hunt); i++) if (k_hunt[i] == quest) qs->story_luck[1] = WE100;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_by); i++) if (k_by[i].quest == quest) qs->story_luck[1] = k_by[i].by;
 }

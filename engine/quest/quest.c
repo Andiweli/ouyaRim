@@ -1117,14 +1117,24 @@ static void stop_clear_later(OskQuestSys *qs, u32 qi) {
         stop_clear_drop(qs, k);
     }
     qs->qstate[qi].flags |= QS_CLEARING;
-    qs->stop_clear[qs->nstop_clear].qi = qi;
+    qs->stop_clear[qs->nstop_clear].qi = qi, qs->stop_clear[qs->nstop_clear].stack = 0;
     qs->stop_clear[qs->nstop_clear++].left = STOP_CLEAR_SECONDS;
+}
+/* The shut down stage's script is heard out however long it waits: a wayside encounter's stays for its people to be out of
+ * sight (DeleteWhenAble) and only then arms its trigger again. Without the trigger nothing ever happened there any more. */
+static void stop_clear_wait(OskQuestSys *qs, u32 qi, u32 stack) {
+    for (u32 k = 0; stack && k < qs->nstop_clear; k++) if (qs->stop_clear[k].qi == qi) qs->stop_clear[k].stack = stack;
+}
+int osk_q_stopping(const OskQuestSys *qs, int qi) {
+    for (u32 k = 0; qi >= 0 && (qs->qstate[qi].flags & QS_CLEARING) && k < qs->nstop_clear; k++)
+        if (qs->stop_clear[k].qi == (u32)qi) return qs->stop_clear[k].stack && osk_script_stack_alive(qs->vm, qs->stop_clear[k].stack);
+    return 0;
 }
 static void stop_clear_step(OskQuestSys *qs, f32 dt) {
     for (u32 k = 0; k < qs->nstop_clear;) {
         u32 qi = qs->stop_clear[k].qi;
         if (!(qs->qstate[qi].flags & QS_CLEARING)) { stop_clear_drop(qs, k); continue; }
-        if ((qs->stop_clear[k].left -= dt) > 0.f) { k++; continue; }
+        if ((qs->stop_clear[k].left -= dt) > 0.f || (qs->stop_clear[k].stack && osk_script_stack_alive(qs->vm, qs->stop_clear[k].stack))) { k++; continue; }
         clear_fills(qs, qi);
         stop_clear_drop(qs, k);
     }
@@ -1561,15 +1571,16 @@ int osk_quest_set_stage(OskQuestSys *qs, u32 quest, u32 stage) {
     }
     if (qs->cfg.hooks.stage) qs->cfg.hooks.stage(qs->cfg.hooks.user, quest, stage);
     const int trace = getenv("OSK_QUEST_TRACE") != NULL;
+    u32 last = 0;
     if (nlog < 2) {
-        u32 sid = qs->bind && (pass_mask & 1u) ? osk_script_run_fragment_log(qs->vm, qs->bind, quest, OSK_SCR_FK_STAGE, (u16)stage, -1) : 0;
+        u32 sid = last = qs->bind && (pass_mask & 1u) ? osk_script_run_fragment_log(qs->vm, qs->bind, quest, OSK_SCR_FK_STAGE, (u16)stage, -1) : 0;
         if (sid) qs->st.fragments_started++;
         if (trace) OSK_LOGI("TRACE stage %s %u fragment %u", osk_quest_edid(qs, quest), stage, sid);
     } else {
         for (u32 lg = 0; lg < nlog && lg < 32; lg++) {
             if (!(pass_mask & (1u << lg))) continue;
             u32 sid = qs->bind ? osk_script_run_fragment_log(qs->vm, qs->bind, quest, OSK_SCR_FK_STAGE, (u16)stage, (s32)lg) : 0;
-            if (sid) qs->st.fragments_started++;
+            if (sid) qs->st.fragments_started++, last = sid;
             if (trace) OSK_LOGI("TRACE stage %s %u log %u/%u fragment %u", osk_quest_edid(qs, quest), stage, lg, nlog, sid);
         }
         if (trace && !pass_mask) OSK_LOGI("TRACE stage %s %u: no log entry passes (%u)", osk_quest_edid(qs, quest), stage, nlog);
@@ -1579,6 +1590,7 @@ int osk_quest_set_stage(OskQuestSys *qs, u32 quest, u32 stage) {
         s->flags &= (u16)~QS_RUNNING;
         qs->run_gen++;
         stop_clear_later(qs, (u32)qi);
+        stop_clear_wait(qs, (u32)qi, last);
     }
     osk_q_ai_on_stage_set(qs, quest);
     /* a log entry's "Next Quest" (NAM0) starts when the entry completes this quest */
@@ -2124,7 +2136,8 @@ int osk_quest_vm_attach_on_demand(void *user, OskScriptVM *vm, u32 form, u16 ali
     if (n > 0 && qs->n_oninit != OSK_SCR_NONE) osk_script_send_event(vm, osk_script_obj(form, 0), qs->n_oninit, NULL, 0);
     /* a placed ref first touched (trigger, activation, property) while its cell is loaded: its scripts get the OnLoad
      * the cell load would have sent (trigger scripts cache their quest there), queued before the touching event */
-    if (n > 0 && (osk_q_refl(qs, form) || osk_q_trig_row(qs, form) >= 0) && osk_q_ref_loaded(qs, form)) {
+    const int made = form >= OSK_DYN_REF_BASE && base && osk_q_form_type(qs, form) == OSK_FOURCC('R', 'E', 'F', 'R'); /* what a script put here (the College's rupture) has it too; people get it in the AI's pass */
+    if (n > 0 && (made || osk_q_refl(qs, form) || osk_q_trig_row(qs, form) >= 0) && osk_q_ref_loaded(qs, form)) {
         /* T-QUEST2: + OnCellLoad (puzzle pieces set their state there; disabled refs get it too, not OnLoad) */
         if (qs->n_onload != OSK_SCR_NONE && !osk_quest_ref_disabled(qs, form))
             osk_script_send_event(vm, osk_script_obj(form, 0), qs->n_onload, NULL, 0);

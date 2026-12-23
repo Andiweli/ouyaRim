@@ -159,6 +159,7 @@ static u32 sp_quest(OskQuestSys *qs, const u32 *line, u32 n) {
     if (SP.wq != SP.tq && (wst < SP.wst || !osk_quest_is_running(qs, SP.wq) || sp_over(qs, SP.wq))) SP.wq = tq, SP.wst = st, sp_new_stage();
     else if (wst != SP.wst) SP.wst = wst, sp_new_stage();
     g_log.quest = SP.wq, g_log.qs = qs;
+    side_puzzle_luck(qs, SP.wq);
     return SP.wq;
 }
 static int sp_busy(OskQuestSys *qs, u32 q) {
@@ -1008,6 +1009,7 @@ static u32 sp_progress(OskQuestSys *qs, u32 q) {
         const u32 n = osk_setters_find(q, osk_quest_get_stage(qs, q), set, 64);
         for (u32 i = 0; i < n; i++) h = (h ^ (u32)(set[i]->form_kind == OSK_SCR_BK_INFO && osk_quest_info_said(qs, set[i]->form))) * 16777619u;
     }
+    h = (h ^ side_puzzle_begun(qs, q)) * 16777619u;
     if (of == q && was != h) sp_new_stage(); /* (what he tried in vain may work now) */
     of = q;
     return was = h;

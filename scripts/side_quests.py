@@ -247,7 +247,7 @@ def run_all(o, todo, res, rf):
             d = f"{SIDE}/saves/{n}"
             os.makedirs(d, exist_ok=True)
             log = f"{SIDE}/logs/{n}.log"
-            env = dict(os.environ, OSK_BOT="mq:" + ",".join(line[first:]), OSK_VISUAL_TIMEOUT_S="0.05", OSK_CONSOLE_LATE=f"30:player.setlevel {o.level - 1};player.advskill Smithing 60000;player.additem f 5000;player.additem 139ad 1;player.additem 139bf 200" + SETUP.get(n, ""))
+            env = dict(os.environ, OSK_BOT="mq:" + ",".join(line[first:]), OSK_VISUAL_TIMEOUT_S="0.05", OSK_CONSOLE_LATE=f"30:player.setlevel {o.level - 1};player.advskill Smithing 60000;player.additem f 5000;player.additem 139ad 1;player.additem 139bf 200;player.advskill Speechcraft 60000;player.additem 2e4e2 10;player.additem 2e4e4 10;player.additem 2e4e6 10;player.additem 2e4f4 10;player.additem 2e4fc 10" + SETUP.get(n, ""))
             if n.startswith("hold_"):
                 env["OSK_SIDE_SKIP"] = "1"
             if n in ROUNDS:

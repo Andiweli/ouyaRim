@@ -569,16 +569,19 @@ static int r_base_object(OskScriptCall *c, void *u) { return ret_o(c, osk_q_ref_
 /* Outdoors: the exterior CELL there. Its form when that cell is loaded, else a stand-in unique to the world's grid square
  * (0xFE......): ObjectReference.IsNearPlayer compares the guest's GetParentCell with the player's, and with None for
  * every exterior a guest in Solitude was "near" a player outside High Hrothgar (MQ302 never moved the council in). */
+static u32 exterior_cell(const OskQuestSys *qs, u32 w, const f32 p[3]) { /* its form, or one made up for a square without */
+    const u32 real = qs->wf.exterior_cell ? qs->wf.exterior_cell(qs->wf.user, w, p) : 0;
+    if (real) return real;
+    const s32 gx = (s32)floorf(p[0] / 4096.f), gy = (s32)floorf(p[1] / 4096.f);
+    return 0xFE000000u | ((w * 2654435761u >> 24) << 16) | ((u32)(gx & 0xFF) << 8) | (u32)(gy & 0xFF);
+}
 static int r_parent_cell(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     u32 cl = 0, w = 0;
     f32 p[3] = {0, 0, 0};
     if (!osk_q_ref_loc(qs, sref(qs, c), p, NULL, &w, &cl)) return ret_o(c, 0);
     if (cl || !w) return ret_o(c, cl);
-    const u32 real = qs->wf.exterior_cell ? qs->wf.exterior_cell(qs->wf.user, w, p) : 0;
-    if (real) return ret_o(c, real);
-    const s32 gx = (s32)floorf(p[0] / 4096.f), gy = (s32)floorf(p[1] / 4096.f);
-    return ret_o(c, 0xFE000000u | ((w * 2654435761u >> 24) << 16) | ((u32)(gx & 0xFF) << 8) | (u32)(gy & 0xFF));
+    return ret_o(c, exterior_cell(qs, w, p));
 }
 /* T-QUEST2: the player's location is the one the game reports (set_player_location / CLOC); NPCs: where they are
  * (osk_q_ref_location: wf.location of their cell), else their editor location (XLCN) */
@@ -1147,7 +1150,16 @@ static int c_is_attached(OskScriptCall *c, void *u) {
     const u32 cell = self_form(c);
     if (!cell) return ret_b(c, 0);
     if (qs->player_cell == cell) return ret_b(c, 1);
-    return ret_b(c, !qs->player_cell && !osk_q_cell_is_interior(qs, cell));
+    if (qs->player_cell || osk_q_cell_is_interior(qs, cell)) return ret_b(c, 0);
+    /* out of doors: one of those around him. Every one counted, so DeleteWhenAble waited until he went indoors, and the
+     * triggers of the wayside encounters, armed again after it, stayed dead */
+    const s32 r = (s32)qs->cfg.detail_radius, gx = (s32)floorf(qs->player_pos[0] / 4096.f), gy = (s32)floorf(qs->player_pos[1] / 4096.f);
+    for (s32 y = -r; y <= r; y++)
+        for (s32 x = -r; x <= r; x++) {
+            const f32 p[3] = {((f32)(gx + x) + 0.5f) * 4096.f, ((f32)(gy + y) + 0.5f) * 4096.f, 0.f};
+            if (exterior_cell(qs, qs->player_world, p) == cell) return ret_b(c, 1);
+        }
+    return ret_b(c, 0);
 }
 static int a_actor_base(OskScriptCall *c, void *u) { return ret_o(c, osk_q_ref_base(QS(u), sref(QS(u), c))); }
 /* faction rank: override store (rank + 1000, 0 = no override; 999 = removed), else NPC_ SNAM */
