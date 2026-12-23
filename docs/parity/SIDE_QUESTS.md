@@ -14,7 +14,7 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. From one place to another he goes as by fast travel, whether he has been there or not. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**325 of 365 are played to the end**, 19 more with a hand, 21 are not; 20 are cut.
+**326 of 365 are played to the end**, 19 more with a hand, 20 are not; 20 are cut.
 
 ## Companions: 19 of 22
 
@@ -197,7 +197,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DA15Rumor | yes | 20 |  |
 | Da13Intro | yes | 100 |  |
 
-## Holds and towns: 31 of 38
+## Holds and towns: 32 of 38
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -232,8 +232,8 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MS08 | yes | 200 |  |
 | MS09 | no | 255 | failed at stage 255 |
 | MS10 | yes | 100 |  |
-| MS11 | yes | 120 |  |
-| MS11b | no | 15 | stage 15, running: no way on, at (134273 38313 -12259) cell 00000000 world 0001691d; open objective: 120 "Patrol the streets of the Stone Quarter at night" |
+| MS11 | yes | 250 |  |
+| MS11b | yes | 20 |  |
 | MS12 | helped | 100 | set down behind the door 1320 units on: no way there on foot |
 | MS12b | yes | 100 |  |
 | MS13 | yes | 100 |  |

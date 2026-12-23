@@ -210,6 +210,7 @@ static const Step k_steps[] = {
     BEAR(0x84558u), BEAR(0x84557u), BEAR(0xDD12Cu), BEAR(0x77559u), BEAR(0x7757Fu), BEAR(0x77341u), BEAR(0x44CBDu), BEAR(0x44CA6u), BEAR(0x19F3Eu),
     /* the Butcher strikes again some days after the wrong man was arrested, when Windhelm is entered; the White Phial can be mended after a time */
     {"MS11b", 10, 10, OSK_SIDE_TALK, AL(16), 0x2420Bu, 0}, /* (the guard by the next victim: MS11's alias, whose shadow this one is) */
+    {"MS11b", 15, 15, OSK_SIDE_WAIT, 0, 21, 1}, {"MS11b", 15, 15, OSK_SIDE_VISIT, 0x2B0B7u, 150, 0}, {"MS11b", 15, 15, OSK_SIDE_WAIT, 0, 0, -10}, {"MS11b", 15, 15, OSK_SIDE_KILL, AL(19), 0, 0}, /* (the stakeout: in the alley he comes for his next victim) */
     {"MS11b", 0, 0, OSK_SIDE_WAIT, 0, 0, 120}, {"MS11b", 0, 0, OSK_SIDE_VISIT, 0x1635Eu, 700, 0}, {"MS11b", 0, 0, OSK_SIDE_VISIT, 0x2A975u, 400, 0}, {"MS11b", 0, 0, OSK_SIDE_WAIT, 0, 0, -20},
     {"MS12b", 0, 0, OSK_SIDE_WAIT, 0, 0, 100}, {"MS12b", 0, 0, OSK_SIDE_VISIT, 0x1635Eu, 700, 0}, {"MS12b", 0, 0, OSK_SIDE_VISIT, 0x2A975u, 400, 0}, {"MS12b", 0, 0, OSK_SIDE_WAIT, 0, 0, -20},
     /* the Pale Lady is woken by who takes the sword from her altar, and laid to rest with it */
