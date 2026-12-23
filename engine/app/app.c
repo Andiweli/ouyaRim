@@ -4969,7 +4969,6 @@ static void cb_npc_looses(const OskCombatant *c, u32 i, const f32 to[3], f32 up)
         const f32 l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
         d[0] /= l, d[1] /= l, d[2] /= l;
     }
-    for (int k = 0; k < 3; k++) from[k] += d[k] * 40.f;
     OskArrowFire af;
     OskRecAmmo am;
     memset(&af, 0, sizeof af);
@@ -6110,6 +6109,9 @@ static void cb_arrows_frame(OskAppFrame *F, f32 dt) {
         else if (first)
             for (int k = 0; k < 3; k++) from[k] = F->view.cam_pos[k] + fwd[k] * 30.f + right[k] * 3.f - up[k] * 5.f;
         else from[0] = A.player.pos[0] + sinf(A.player.heading) * 30.f, from[1] = A.player.pos[1] + cosf(A.player.heading) * 30.f, from[2] = A.player.pos[2] + 100.f;
+        /* let go the arrow is an arm's length and more ahead: whoever and whatever is nearer than that is met too */
+        const f32 body[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + 100.f};
+        osk_arrow_from_body(first ? F->view.cam_pos : body, fwd, from);
         f32 proj_sp = 0.f, proj_grav = 0.f;
         osk_arrow_proj_params(CB.ammo_form, &proj_sp, &proj_grav);
         const f32 speed = proj_sp * fmaxf(pc->shot_power, 0.7f); /* fArrowMinBowVelocity */
@@ -11779,6 +11781,14 @@ static void items_target(const OskFrameView *v) {
         IT.target.dist = pk.dist;
         memcpy(IT.target.pos, pk.pos, sizeof IT.target.pos);
     }
+    OskArrowPick ap;
+    if (osk_arrows_pick(eye, fwd, reach, occluder, &ap) && (IT.target.type == OSK_WTARGET_NONE || ap.dist < IT.target.dist)) {
+        memset(&IT.target, 0, sizeof IT.target);
+        IT.target.type = OSK_WTARGET_ARROW;
+        IT.target.base = ap.ammo_form, IT.target.kind = ap.slot, IT.target.count = 1;
+        IT.target.dist = ap.dist;
+        memcpy(IT.target.pos, ap.pos, sizeof IT.target.pos);
+    }
 }
 
 static void items_target_name(const OskWorldItemTarget *t, char *out, u32 cap) {
@@ -11847,6 +11857,15 @@ static void items_activate(void) {
     char name[48];
     items_target_name(t, name, sizeof name);
     IT.activations++;
+    if (t->type == OSK_WTARGET_ARROW) {
+        u32 n = 0;
+        const u32 form = osk_arrows_take(t->kind, 0, &n);
+        if (!form || osk_inv_add(osk_inv_player(), form, (s32)n, 0) <= 0) return;
+        osk_app_item_acquired(form, (s32)n, 0, 0);
+        items_notice(name, (s32)n, "Added");
+        osk_app_item_sound(form, 1);
+        return;
+    }
     if (t->type == OSK_WTARGET_ITEM || t->type == OSK_WTARGET_DROPPED) {
         /* T-QUEST8: taking it activates it (OnActivate on the item: DA16's soul gem); a script may have blocked that */
         if (t->type == OSK_WTARGET_ITEM && osk_quest_app_sys() && !osk_quest_activate(osk_quest_app_sys(), t->ref, 0x14u)) return;
