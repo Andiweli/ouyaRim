@@ -1609,3 +1609,16 @@ Reported: hammering R did damage whatever the animation did; two-handed sword an
   the bow with 100 bound arrows; it goes after its time, when put away, or when something else is taken, and the last one cast
   replaces the others (`items_bound_tick`). Saved and loaded with it in hand it is still there.
 - osk-sim script steps: `mash SECONDS [buttons]`, `keep SECONDS buttons`, `spell HAND SPEL`, `equip FORM [hand]`, `hands`.
+
+## 1.1: levers, chains, lids and drawers (2026-12-23)
+Reported: Helgen's bridge lever turned block and all; pulling a chain moved nothing. It was a class of bugs.
+- A Havok graph moved the whole placed model. `doors.osk` now has the moving pieces of those that keep a still part (levers, Dwemer
+  button, bow trap, catapult): table `PHVC`, the piece's real way from the .hkx clip, a mesh and a collision each (`tools/oskc/prop_parts.cpp`).
+  Times, sounds and events stay in `engine/world/world_prop_havok.h`; `osk_prop_havok_parts` joins the two.
+- Models whose own NIF clips move only some nodes (chest lids, drawers, cupboard doors, urn tops, Whiterun's drawbridge) lost that:
+  table `PNOD`. Containers now open when used and close when their screen does, with the game's sounds (`CSND`: CONT SNAM/QNAM).
+- Chains that are furniture (Helgen's keep) play "Pull" when the player uses them.
+- Not done: things that idle in a loop (banners, pistons), bellows, graphs without a row (oil lamp traps, dwarven sphere ports, spits), a
+  chain or lever used by somebody else than the player.
+- Scripted steps are the same on the simulator and the Vita now: `engine/app/app_script.h` (`script.txt` replaces `menu_script.txt`).
+- Old data goes on working as before; converters run the doors stage again (format 7).

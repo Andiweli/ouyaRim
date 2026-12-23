@@ -6,6 +6,7 @@
  *   - everything hangs on one node (OSK_PROPN_WHOLE): the reference moves as a whole;
  *   - a DRAN row: its parts, each with the keys of its node. A part has no name: it is the node whose keys it has
  *     in the clip the row was made of ("Open", for a gate that falls "Down");
+ *   - a PNOD row (chests, drawers): its parts, each by the name of its node;
  *   - else one node which is what the model is by its kind (the planks of a drawbridge, not its chains) moves the whole;
  *   - else nothing is seen to move (the drawer of a cupboard is no mesh of its own): the clip still takes its time and has
  *     its events. */
@@ -31,6 +32,8 @@ typedef struct PropClipSrc {
     u32 pool_size;
     const OskRecDoorAnim *door; /* the base's 'DRAN' row or NULL, with its keys */
     const f32 (*door_key)[OSK_DOOR_KEYS][7];
+    const OskRecPropPart *part; /* 'PNOD': the nodes with a mesh of their own, last what stands still; or NULL */
+    u32 parts;
     int passable;               /* a door: people walk through its leaf while it is not shut */
     int cls;                    /* OSK_PROP_* of the model (osk_prop_class_of), AUTO = not known */
 } PropClipSrc;
@@ -153,6 +156,12 @@ static inline u32 prop_clip_build(const PropClipSrc *s, void *mem, u32 cap) {
         np = s->door->parts;
         frame = s->door->frame_sphere[3] > 0.f && (s->door->frame[0] | s->door->frame[1]);
     }
+    const OskRecPropPart *part = np || !s->part || !s->parts || s->parts > OSK_DOOR_PARTS ? NULL : s->part;
+    if (part) {
+        frame = !part[s->parts - 1u].name;
+        np = s->parts - frame;
+        for (u32 p = 0; p < np; p++) node[p] = prop_clip_str(s, part[p].name);
+    }
     const u32 nt = np ? np + frame : 1u;
     const OskRecPropClip *ev[2] = {NULL, NULL};
     static const char *const ev_name[2] = {"PlayAnim01", "PlayAnim02"};
@@ -202,7 +211,10 @@ static inline u32 prop_clip_build(const PropClipSrc *s, void *mem, u32 cap) {
                 const int moves = n && (!(n->flags & OSK_PROPN_STILL) || n->flags & OSK_PROPN_VISIBILITY);
                 if (write) {
                     OskPropTrack *t = &tr[q * nt + p];
-                    if (np) {
+                    if (part) {
+                        memcpy(t->mesh, part[p].mesh, sizeof t->mesh);
+                        memcpy(t->sphere, part[p].sphere, sizeof t->sphere);
+                    } else if (np) {
                         memcpy(t->mesh, p < np ? s->door->part[p].mesh : s->door->frame, sizeof t->mesh);
                         memcpy(t->sphere, p < np ? s->door->part[p].sphere : s->door->frame_sphere, sizeof t->sphere);
                     }

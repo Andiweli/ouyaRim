@@ -10,7 +10,7 @@
 
 /* ---- where a model's animation comes from */
 #define PROP_CLIP_SLOTS 2048u /* bases with an answer (about 1300 have clips); a power of two */
-static struct { struct { u32 base, size; void *mem; } e[PROP_CLIP_SLOTS]; u32 n; u8 *rows, *pool, *dmdl; ptrdiff_t tracked; } s_clips;
+static struct { struct { u32 base, size; void *mem; } e[PROP_CLIP_SLOTS]; u32 n; u8 *rows, *pool, *dmdl, *parts, *nodes; ptrdiff_t tracked; } s_clips;
 static u32 prop_base_type(u32 base) { /* record type of a base, 0 = not known */
     const OskQuestSys *qs = osk_quest_app_sys();
     const void *t = qs && base ? osk_quest_tables(qs)->fdir : NULL;
@@ -37,6 +37,8 @@ static u8 *prop_table(u32 type, u32 row_size) {
 }
 static void prop_clips_open(void) { /* doors.osk is mounted */
     if (!s_clips.dmdl) s_clips.dmdl = prop_table(OSK_FOURCC('D', 'M', 'D', 'L'), sizeof(OskRecList));
+    if (!s_clips.nodes) s_clips.nodes = prop_table(OSK_FOURCC('P', 'N', 'O', 'D'), sizeof(OskRecList));
+    if (!s_clips.parts) s_clips.parts = prop_table(OSK_FOURCC('P', 'H', 'V', 'C'), sizeof(OskRecList));
     if (s_clips.rows) return;
     s_clips.rows = prop_table(OSK_FOURCC('P', 'C', 'L', 'P'), sizeof(OskRecPropModel));
     s_clips.pool = s_clips.rows ? prop_table(OSK_FOURCC('P', 'C', 'L', 'S'), 1u) : NULL;
@@ -88,6 +90,34 @@ static void *prop_break_clips(void *own, u32 *n, u32 base) { /* its own sequence
     *n = size;
     return mem;
 }
+/* The list of a base in one of the tables kept whole, `unit` u32 an entry. NULL = it has none. */
+static const u32 *prop_list(const u8 *table, u32 base, u32 unit, u32 *count) {
+    if (!table) return NULL;
+    const OskRecTableHeader *h = (const OskRecTableHeader *)(const void *)table;
+    const u32 *key = (const u32 *)(const void *)(table + h->keys_offset);
+    u32 lo = 0, hi = h->count;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2u;
+        if (key[mid] < base) lo = mid + 1u;
+        else hi = mid;
+    }
+    if (lo == h->count || key[lo] != base) return NULL;
+    const OskRecList l = ((const OskRecList *)(const void *)(table + h->rows_offset))[lo];
+    if (!l.count || ((u64)l.first + l.count) * unit > h->lists_count) return NULL;
+    *count = l.count;
+    return (const u32 *)(const void *)(table + h->lists_offset) + (size_t)l.first * unit;
+}
+/* What a graph moves only a piece of: 'PHVC' has each part's way. */
+static void *prop_havok_split(void *own, u32 *n, u32 base) {
+    u32 count = 0;
+    const u32 *way = own ? prop_list(s_clips.parts, base, 1u, &count) : NULL, size = way ? osk_prop_havok_parts(own, way, count * 4u, NULL, 0) : 0;
+    void *mem = size ? malloc(size) : NULL;
+    if (!mem) return own;
+    osk_prop_havok_parts(own, way, count * 4u, mem, size);
+    free(own);
+    *n = size;
+    return mem;
+}
 static const void *app_prop_clip(void *user, u64 mesh, u32 base, u32 *size) {
     (void)user;
     *size = 0;
@@ -104,6 +134,7 @@ static const void *app_prop_clip(void *user, u64 mesh, u32 base, u32 *size) {
             has_door = osk_rec_lookup_list(ui_tab("DRAN"), (OskRecList){door.part[p].keys, OSK_DOOR_KEYS * 7}, 1, (u32 *)key[p], OSK_DOOR_KEYS * 7) == OSK_DOOR_KEYS * 7;
         const int row = prop_clip_src(base, &s);
         s.door = has_door ? &door : NULL, s.door_key = (const f32(*)[OSK_DOOR_KEYS][7])key;
+        s.part = has_door || !row ? NULL : (const OskRecPropPart *)(const void *)prop_list(s_clips.nodes, base, OSK_PROP_PART_U32S, &s.parts);
         s.passable = has_door ? !(door.flags & OSK_DOORF_SCRIPTED) : prop_base_type(base) == OSK_FOURCC('D', 'O', 'O', 'R');
         s.cls = row ? prop_clip_class(&s) : OSK_PROP_AUTO;
         /* what only a Havok graph moves: its own motion (the NIF of one of them has clips too, of the dust it raises) */
@@ -117,6 +148,7 @@ static const void *app_prop_clip(void *user, u64 mesh, u32 base, u32 *size) {
         void *mem = n ? malloc(n) : NULL;
         if (n && !mem) return NULL; /* (asked again) */
         if (mem && (havok ? osk_prop_havok_build(project, s.passable, mem, n) : own ? prop_clip_build(&s, mem, n) : osk_prop_anim_from_door(mem, n, &door, s.door_key)) != n) free(mem), mem = NULL, n = 0;
+        if (havok) mem = prop_havok_split(mem, &n, base);
         const u32 nw = !havok && mem ? osk_prop_words_build(mem, project, NULL, 0) : 0;
         void *words = nw ? malloc(nw) : NULL;
         if (words && osk_prop_words_build(mem, project, words, nw) == nw) free(mem), mem = words, n = nw;
@@ -130,7 +162,7 @@ static const void *app_prop_clip(void *user, u64 mesh, u32 base, u32 *size) {
 }
 static void prop_clips_free(void) { /* after the world: what moves in a cell points into them */
     for (u32 i = 0; i < PROP_CLIP_SLOTS; i++) free(s_clips.e[i].mem);
-    free(s_clips.rows), free(s_clips.pool), free(s_clips.dmdl);
+    free(s_clips.rows), free(s_clips.pool), free(s_clips.dmdl), free(s_clips.parts), free(s_clips.nodes);
     osk_mem_track(OSK_MEM_WORLD, -s_clips.tracked);
     memset(&s_clips, 0, sizeof s_clips);
 }
@@ -431,7 +463,16 @@ static void prop_wake_frame(void) {
         made += osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, osk_quest_vm(qs), r->form_id, 0) != 0;
     }
 }
-/* A lever one leans on (furniture) goes over as it is used; the graph of whoever uses it would say so. */
+/* The lid of a chest, the drawer of a dresser: "Open" as one searches it, "Close" when its screen is gone, each with its sound.
+ * 1 = it moves. */
+static int prop_lid(u32 ref, u32 base, int open) {
+    u32 snd[2] = {0, 0};
+    f32 m[12];
+    const OskSoundDesc *sd = ui_row("CSND", base, snd, sizeof snd) && snd[!open] ? osk_audio_find_desc(snd[!open]) : NULL;
+    if (sd && osk_world_ref_matrix(ref, m)) osk_audio_play_desc(sd, (f32[3]){m[3], m[7], m[11]}, 1.f);
+    return osk_world_prop_play(ref, open ? "Open" : "Close", NULL, 1.f, 0) == OSK_PROP_PLAY_TRACK;
+}
+/* A lever one leans on or a chain one pulls (furniture) goes as it is used; the graph of whoever uses it would say so. */
 static void prop_used(u32 ref) {
     static const char *const push = "LeverPushStart";
     OskWorldPropState st;
@@ -442,8 +483,10 @@ static void prop_used(u32 ref) {
         for (u32 k = 0; k < cells[c]->ref_count; k++) {
             if (cells[c]->refs[k].form_id != ref) continue;
             PropClipSrc s;
-            if (prop_clip_src(cells[c]->refs[k].base_form_id, &s) && osk_prop_havok_seq(osk_prop_havok_find(prop_clip_str(&s, s.model->behavior)), push))
-                osk_world_prop_play(ref, push, NULL, 1.f, 0);
+            if (!prop_clip_src(cells[c]->refs[k].base_form_id, &s)) return;
+            const char *project = prop_clip_str(&s, s.model->behavior);
+            if (osk_prop_havok_seq(osk_prop_havok_find(project), push)) osk_world_prop_play(ref, push, NULL, 1.f, 0);
+            else if (osk_prop_word(project, "PlayerPull")) osk_world_prop_play(ref, "Pull", NULL, 1.f, 0); /* the chain of a furniture */
             return;
         }
 }

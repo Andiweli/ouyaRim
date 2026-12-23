@@ -43,6 +43,7 @@
 #include "app/host/ui_shots.h"
 #include "app/app.h"
 #include "app/app_magic.h"
+#include "app/app_script.h"
 #include "ui/ui.h"
 #include "ui/menu_art.h"
 #include "game/player_body.h"
@@ -77,6 +78,7 @@
 #include "offview_stats.h"
 #include "gfx/gxmcheck/gxc_sim.h"
 #include "world/world.h"
+#include "world/world_prop.h"
 #include "asset/pak.h"
 
 #include <math.h>
@@ -670,55 +672,6 @@ static u32 soak_save(u8 **image) { *image = g_save_buf; return save_now(); }
 static const OskAppFrame *reach_step(void) { const OskInput none = {0}; return step(&none, 0); }
 static int soak_load(const char *path) { return load_file(path, 0); }
 
-/* OSK_SIM_SCRIPT=<file>: a played scene without a player at the stick, one step a line, done in order:
- *   stage Q S        waits until quest Q (hex) has reached stage S      wait T        waits T seconds
- *   set Q S          sets a stage                                       tp X Y Z H    puts the player there (same space)
- *   killfoes R       kills what is hostile within R of the player       activate REF  the player uses a ref (hex)
- *   save FILE        writes a save                                      dump R        logs the actors within R
- *   autosave FILE    writes a save once no quest is still starting (10 s at most), as the Vita's autosaves do
- *   solve SECONDS    the pillar puzzle nearby as a player does it: look at each part, CROSS when the prompt names it
- *   load FILE        loads a save and checks it ("load check:" lines: the state serialised again against the file's chunks)
- *   walk T           the player walks straight on for T seconds
- *   hostiles IN OUT  who attacks the player, for every actor of the CSV IN (ref,base,npc,... as actors_placements.csv):
- *                    OUT gets "ref,range" (0: it leaves the player alone), tests against the game's own records
- *   journal          prints the objectives with a state and the markers      bot 0|1   the test player plays or stops; die: he dies
- *   statics FILE     dumps every static variable and the quest system (macOS): scripts/load_leaks.py names what a load left
- *   cast SPELL       the player's spell takes effect (hex), 150 units north     hurt N   the player loses N health
- *   console LINE     a console command                                  reload FILE  waits for the player to die, then for the
- *                                                                       death camera to end, then loads FILE
- *   bag              what the player carries: form, count, name, value, weight
- *   limit T          every wait gives up after T seconds                quit          ends the run
- *   av               prints the player's health, magicka, stamina (HOST av t=...) */
-static int s_script_walks; /* the player walks straight on */
-static u32 s_script_press, s_script_held; /* buttons he presses this frame, and holds */
-/* solve SECONDS: the puzzle nearby (pillars and their lever, a claw door's rings) as a player does it: he stands before each part, looks
- * at it until the prompt names it, and presses CROSS. 1 = its door is open. */
-static int solve_step(OskQuestSys *qs, const f32 me[3], f32 dt) {
-    static u32 part, uses;
-    static int spot;
-    static f32 t;
-    f32 at[3];
-    const u32 next = osk_quest_puzzle_next(qs, me, 3000.f, at);
-    if (!next) return part ? (part = 0, 1) : 0;
-    if (next != part) part = next, spot = 0, uses = 0, t = 0.f, printf("solve: %08x at %.0f %.0f %.0f\n", next, (double)at[0], (double)at[1], (double)at[2]);
-    if ((t -= dt) > 0.f) return 0;
-    static const f32 kUp[3] = {60.f, 20.f, 100.f};
-    if (spot & 1) { /* he has looked for a while: does it offer itself? */
-        if (osk_app_test_aim(NULL) == part) {
-            s_script_press = OSK_BTN_CROSS, t = 5.f, uses++;
-            printf("solve: presses CROSS at %08x (%u), spot %d\n", part, uses, spot / 2);
-            return 0;
-        }
-        if (uses) uses = 0;
-        if (++spot >= 48) printf("solve: %08x is NEVER offered\n", part), spot = 0;
-    }
-    const f32 a = (f32)(spot / 2 % 8) * 0.7853982f, p[3] = {at[0] + sinf(a) * 120.f, at[1] + cosf(a) * 120.f, at[2] + 10.f};
-    osk_app_teleport(p, a + 3.14159265f);
-    const f32 look[3] = {at[0], at[1], at[2] + kUp[spot / 16]};
-    osk_app_test_aim(look);
-    spot++, t = 0.3f;
-    return 0;
-}
 #ifdef __APPLE__
 #include <mach-o/getsect.h>
 #include <mach-o/dyld.h>
@@ -746,180 +699,45 @@ static void dump_statics(const char *file) {
 #else
 static void dump_statics(const char *file) { (void)file; }
 #endif
-static int sim_script(const OskAppFrame *F, f32 dt) {
-    static FILE *f;
-    static int init, have;
-    static char line[256];
-    static f32 waited, limit = 1e9f, clock;
-    if (!init) {
-        init = 1;
-        const char *e = getenv("OSK_SIM_SCRIPT");
-        if (e && !(f = fopen(e, "r"))) fprintf(stderr, "cannot read %s\n", e);
+/* the steps of OSK_SIM_SCRIPT (app/app_script.h) that are the simulator's own */
+static int script_other(const char *cmd, const char *a, const OskAppFrame *F, f32 waited, f32 limit) {
+    (void)F;
+    if (!strcmp(cmd, "autosave")) { /* as main_vita's autosave: waits for the quests still starting, 10 s at most */
+        if (!osk_app_save_settled() && waited < 10.f) return 0;
+        printf("script: autosave after waiting %.2f s for quest starts\n", (double)waited);
+        const u32 n = save_now();
+        if (!n || osk_save_write_file(a, g_save_buf, n) != OSK_OK) printf("script: save FAILED\n");
+    } else if (!strcmp(cmd, "save")) {
+        const u32 n = save_now();
+        if (!n || osk_save_write_file(a, g_save_buf, n) != OSK_OK) printf("script: save FAILED\n");
     }
-    OskQuestSys *qs = osk_quest_app_sys();
-    if (!f || !F || !qs) return 0;
-    if (F->transition == OSK_APP_TRANSITION_LOADING) { /* a place is read from the disk in real time: with --fast that was a minute of the script */
-        usleep(1000);
-        return 0;
+    else if (!strcmp(cmd, "statics")) dump_statics(a);
+    else if (!strcmp(cmd, "load")) {
+        osk_app_load_check(1);
+        if (load_file(a, 0)) printf("script: load FAILED\n");
     }
-    waited += dt, clock += dt;
-    for (int guard = 0; guard < 64; guard++) {
-        if (!have) {
-            do if (!fgets(line, sizeof line, f)) { fclose(f); f = NULL; return 0; } while (line[0] == '#' || line[0] == '\n');
-            line[strcspn(line, "\n")] = 0;
-            have = 1, waited = 0.f;
-        }
-        char cmd[16] = "", a[200] = "";
-        sscanf(line, "%15s %199[^\n]", cmd, a);
-        float v[4] = {0};
-        u32 q = 0, st = 0;
-        if (!strcmp(cmd, "stage")) {
-            sscanf(a, "%x %u", &q, &st);
-            if (osk_quest_get_stage(qs, q) < (s32)st && waited < limit) return 0;
-            if (osk_quest_get_stage(qs, q) < (s32)st) printf("script: GAVE UP on '%s' after %.0f s\n", line, (double)waited);
-        } else if (!strcmp(cmd, "wait")) {
-            if (waited < (f32)atof(a)) return 0;
-        } else if (!strcmp(cmd, "walk")) {
-            s_script_walks = waited < (f32)atof(a);
-            if (s_script_walks) return 0;
-        } else if (!strcmp(cmd, "limit")) limit = (f32)atof(a);
-        else if (!strcmp(cmd, "set")) { sscanf(a, "%x %u", &q, &st); osk_quest_set_stage(qs, q, st); }
-        else if (!strcmp(cmd, "tp")) { sscanf(a, "%f %f %f %f", &v[0], &v[1], &v[2], &v[3]); osk_app_teleport(v, v[3]); }
-        else if (!strcmp(cmd, "activate")) { sscanf(a, "%x", &q); osk_quest_activate(qs, q, 0x14u); }
-        else if (!strcmp(cmd, "autosave")) { /* as main_vita's autosave: waits for the quests still starting, 10 s at most */
-            if (!osk_app_save_settled() && waited < 10.f) return 0;
-            printf("script: autosave after waiting %.2f s for quest starts\n", (double)waited);
-            const u32 n = save_now();
-            if (!n || osk_save_write_file(a, g_save_buf, n) != OSK_OK) printf("script: save FAILED\n");
-        } else if (!strcmp(cmd, "save")) {
-            const u32 n = save_now();
-            if (!n || osk_save_write_file(a, g_save_buf, n) != OSK_OK) printf("script: save FAILED\n");
-        }
-        else if (!strcmp(cmd, "cast")) {
-            sscanf(a, "%x", &q);
-            const f32 p[3] = {F->player_pos[0], F->player_pos[1] + 150.f, F->player_pos[2]};
-            printf("script: cast %08x: %d effects\n", q, app_magic_cast_now(q, p));
-        }
-        else if (!strcmp(cmd, "hurt")) { char t[64]; snprintf(t, sizeof t, "player.modav health -%s", a); osk_console_exec(t); }
-        else if (!strcmp(cmd, "console")) osk_console_exec(a);
-        else if (!strcmp(cmd, "statics")) dump_statics(a);
-        else if (!strcmp(cmd, "bot")) osk_app_set_bot(atoi(a));
-        else if (!strcmp(cmd, "die")) osk_app_test_die();
-        else if (!strcmp(cmd, "solve")) {
-            if (!solve_step(qs, F->player_pos, dt) && waited < (f32)atof(a)) return 0;
-            if (waited >= (f32)atof(a)) printf("solve: NOT solved in %.0f s\n", (double)waited);
-        }
-        else if (!strcmp(cmd, "mash")) { /* SECONDS [buttons, hex; R]: hammers it eight times a second; "hold" keeps it down */
-            u32 b = OSK_BTN_R;
-            f32 secs = 0.f;
-            static u32 blows;
-            sscanf(a, "%f %x", &secs, &b);
-            if (waited <= dt) blows = osk_app_combat_info()->npc_hits;
-            if (fmodf(waited, 0.125f) < dt) s_script_press = b;
-            if (waited < secs) return 0;
-            printf("script: %u blows landed in %.1f s\n", osk_app_combat_info()->npc_hits - blows, (double)waited);
-        } else if (!strcmp(cmd, "keep")) { /* SECONDS buttons: held down */
-            u32 b = OSK_BTN_R;
-            f32 secs = 0.f;
-            sscanf(a, "%f %x", &secs, &b);
-            if (waited <= dt) s_script_press = b;
-            s_script_held = waited < secs ? b : 0;
-            if (waited < secs) return 0;
-        } else if (!strcmp(cmd, "equip")) { /* FORM [hand: 0 right, 1 left] */
-            int hand = 0;
-            sscanf(a, "%x %d", &q, &hand);
-            printf("script: equip %08x into hand %d: %d\n", q, hand, osk_inv_equip_hand(q, hand, 1));
-        } else if (!strcmp(cmd, "spell")) { /* HAND (0 left, 1 right) SPEL, 0: none */
-            int hand = 1;
-            sscanf(a, "%d %x", &hand, &q);
-            printf("script: spell %08x into hand %d: %d\n", q, hand, app_magic_hold(q, hand, q != 0));
-        } else if (!strcmp(cmd, "hands")) {
-            OskInvEquipStats es;
-            u32 sp = 0, hs = 0;
-            osk_inv_equip_stats(&es);
-            const u32 bound = app_magic_bound(&sp, &hs);
-            printf("script: HANDS right %08x left %08x shield %08x bow %d | spells L %08x R %08x | bound %08x | arrows %08x x%u | drawn %u\n", es.weapon, es.offhand_weapon, es.shield,
-                   es.weapon_anim == 7, app_magic_held(0), app_magic_held(1), bound, es.ammo, es.ammo_count, osk_app_combat_info()->weapon_drawn);
-        }
-        else if (!strcmp(cmd, "journal")) { /* what the journal and the compass show */
-            static u32 qf[2048];
-            const u32 nq = osk_quest_list_touched(qs, qf, 2048);
-            for (u32 i = 0; i < nq; i++) {
-                const OskRecQust *q = (const OskRecQust *)osk_rec_find(osk_quest_tables(qs)->qust, qf[i]);
-                const OskRecQuestObjective *o = q ? (const OskRecQuestObjective *)osk_rec_list(osk_quest_tables(qs)->qust, q->objectives, 8) : NULL;
-                for (u32 k = 0; q && k < q->objectives.count; k++) {
-                    const int os = osk_quest_objective_state(qs, qf[i], o[k].index);
-                    if (os > 0) printf("journal: %08x \"%s\" stage %d objective %u state %d\n", qf[i], osk_quest_name(qs, qf[i]), (int)osk_quest_get_stage(qs, qf[i]), o[k].index, os);
-                }
-            }
-            OskQuestTarget qt[32];
-            const u32 nt = osk_quest_active_targets(qs, qt, 32);
-            for (u32 i = 0; i < nt; i++) printf("journal: marker of %08x objective %u: ref %08x at %.0f %.0f %.0f\n", qt[i].quest, qt[i].objective, qt[i].alias_ref, (double)qt[i].pos[0], (double)qt[i].pos[1], (double)qt[i].pos[2]);
-        }
-        else if (!strcmp(cmd, "av")) { /* the player's health, magicka, stamina now (regen measurements) */
-            const OskAppCombatInfo *ci = osk_app_combat_info();
-            printf("HOST av t=%.2f health %.2f/%.0f magicka %.2f/%.0f stamina %.2f/%.0f combat %u\n", (double)clock,
-                   (double)ci->av[0], (double)ci->av_max[0], (double)ci->av[1], (double)ci->av_max[1], (double)ci->av[2],
-                   (double)ci->av_max[2], (unsigned)ci->in_combat);
-        }
-        else if (!strcmp(cmd, "load")) {
-            osk_app_load_check(1);
-            if (load_file(a, 0)) printf("script: load FAILED\n");
-        }
-        else if (!strcmp(cmd, "reload")) {
-            if (!osk_app_death_over() && waited < limit) return 0;
-            printf("script: dead %d, death over %d after %.1f s, health %.0f\n", osk_app_player_dead(), osk_app_death_over(), (double)waited, (double)osk_app_combat_info()->av[0]);
-            if (load_file(a, 0)) printf("script: load FAILED\n");
-            printf("script: after the load: dead %d, health %.0f\n", osk_app_player_dead(), (double)osk_app_combat_info()->av[0]);
-        }
-        else if (!strcmp(cmd, "killfoes") || !strcmp(cmd, "dump")) {
-            OskActorState as[64];
-            const u32 n = osk_actors_list(as, 64);
-            const f32 r = (f32)atof(a);
-            for (u32 i = 0; i < n; i++) {
-                const f32 dx = as[i].pos[0] - F->player_pos[0], dy = as[i].pos[1] - F->player_pos[1];
-                if (dx * dx + dy * dy > r * r) continue;
-                const OskCombatant *c = osk_combatant_get(as[i].ref_id);
-                u8 gl[3];
-                const f32 op = osk_actors_opacity(as[i].ref_id, gl);
-                if (cmd[0] == 'd' && c) printf("script: actor %08x npc %08x obeys %08x hostile %d (rule %d) fighting %d foe %08x health %.0f opacity %.2f glow %u %u %u\n", as[i].ref_id, as[i].npc_id,
-                    osk_quest_commander(qs, as[i].ref_id), (c->flags & OSK_CBT_F_HOSTILE) != 0, osk_quest_actor_hostile_as(qs, as[i].ref_id, as[i].npc_id), (c->flags & OSK_CBT_F_IN_COMBAT) != 0, c->foe, (double)c->av.cur[0], (double)op, gl[0], gl[1], gl[2]);
-                if (cmd[0] == 'd') printf("script: actor %08x at %.0f %.0f %.0f dead %d sneak %d height %.0f\n", as[i].ref_id, (double)as[i].pos[0], (double)as[i].pos[1], (double)as[i].pos[2], as[i].dead, as[i].sneaking, (double)as[i].cap_height);
-                else if (!as[i].dead && c && c->flags & OSK_CBT_F_HOSTILE) osk_actors_command(as[i].ref_id, OSK_ACTOR_CMD_DIE);
-            }
-        } else if (!strcmp(cmd, "props")) { /* who holds AnimObjects or uses furniture */
-            for (u32 k = 0; k < 256; k++) {
-                OskActorInfo ai;
-                if (osk_actors_debug_info(k, &ai) && (ai.props || ai.furn_state))
-                    printf("script: actor %08x holds %u, furniture %08x (kind %u, state %u) at %.0f %.0f %.0f\n", ai.ref_id, ai.props, ai.furn_ref, ai.furn_kind, ai.furn_state, (double)ai.pos[0], (double)ai.pos[1], (double)ai.pos[2]);
-            }
-        } else if (!strcmp(cmd, "hostiles")) {
-            char in[100] = "", out[100] = "", row[512];
-            sscanf(a, "%99s %99s", in, out);
-            FILE *fi = fopen(in, "r"), *fo = fi ? fopen(out, "w") : NULL;
-            u32 n = 0, yes = 0, ref, base, npc;
-            while (fo && fgets(row, sizeof row, fi)) {
-                if (sscanf(row, "%x,%x,%x", &ref, &base, &npc) != 3) continue; /* the header, the rest of a long row */
-                const f32 range = osk_quest_actor_aggro_range(qs, ref, npc, 1024.f);
-                fprintf(fo, "%08X,%.0f\n", ref, (double)range);
-                n++, yes += range > 0.f;
-            }
-            if (fo) fclose(fo);
-            if (fi) fclose(fi);
-            printf("script: %u of %u actors attack the player\n", yes, n);
-        } else if (!strcmp(cmd, "bag")) { /* what the player carries, as the menus name and price it */
-            const OskInventory *inv = osk_inv_player();
-            for (u32 i = 0; i < inv->n; i++) {
-                OskItemInfo it;
-                osk_items_get(inv->s[i].form, &it);
-                printf("script: bag %08x x%d \"%s\" value %d weight %.1f%s\n", (unsigned)inv->s[i].form, (int)inv->s[i].count, it.name, (int)it.value,
-                       (double)it.weight, osk_items_is_list(inv->s[i].form) ? " A LIST" : "");
-            }
-        } else if (!strcmp(cmd, "quit")) return 1;
-        printf("script: [%.1f s] %s | player %.0f %.0f %.0f\n", (double)waited, line, (double)F->player_pos[0], (double)F->player_pos[1], (double)F->player_pos[2]);
-        have = 0;
+    else if (!strcmp(cmd, "reload")) {
+        if (!osk_app_death_over() && waited < limit) return 0;
+        printf("script: dead %d, death over %d after %.1f s, health %.0f\n", osk_app_player_dead(), osk_app_death_over(), (double)waited, (double)osk_app_combat_info()->av[0]);
+        if (load_file(a, 0)) printf("script: load FAILED\n");
+        printf("script: after the load: dead %d, health %.0f\n", osk_app_player_dead(), (double)osk_app_combat_info()->av[0]);
     }
-    return 0;
+    else if (!strcmp(cmd, "hostiles")) {
+        char in[100] = "", out[100] = "", row[512];
+        sscanf(a, "%99s %99s", in, out);
+        FILE *fi = fopen(in, "r"), *fo = fi ? fopen(out, "w") : NULL;
+        u32 n = 0, yes = 0, ref, base, npc;
+        while (fo && fgets(row, sizeof row, fi)) {
+            if (sscanf(row, "%x,%x,%x", &ref, &base, &npc) != 3) continue; /* the header, the rest of a long row */
+            const f32 range = osk_quest_actor_aggro_range(osk_quest_app_sys(), ref, npc, 1024.f);
+            fprintf(fo, "%08X,%.0f\n", ref, (double)range);
+            n++, yes += range > 0.f;
+        }
+        if (fo) fclose(fo);
+        if (fi) fclose(fi);
+        printf("script: %u of %u actors attack the player\n", yes, n);
+    } else return -1;
+    return 1;
 }
 
 static int people_census(const char *levels, const char *file) {
@@ -1052,6 +870,7 @@ int main(int argc, char **argv) {
         door_walk_heading = heading;
     }
     osk_platform_init();
+    if (getenv("OSK_SIM_SCRIPT") && !app_script_open(getenv("OSK_SIM_SCRIPT"), script_other)) fprintf(stderr, "cannot read %s\n", getenv("OSK_SIM_SCRIPT"));
     { /* T-CPU60: job workers (actor animation batches), OSK_JOBS=<n> (default 2, 0 = all on the game thread) */
         u32 workers = getenv("OSK_JOBS") ? (u32)atoi(getenv("OSK_JOBS")) : 2u;
         if (workers && osk_jobs_init(workers) != OSK_OK) fprintf(stderr, "T-CPU60: job workers failed to start\n");
@@ -1252,8 +1071,7 @@ int main(int argc, char **argv) {
                 qp = *end == ',' ? end + 1 : NULL;
             }
         }
-        if (s_script_walks) in.ly = 1.f;
-        in.pressed |= s_script_press, in.buttons |= s_script_press | s_script_held, s_script_press = 0;
+        app_script_input(&in);
         const u64 frame_t = osk_time_us();
         static int ffwd = -1; /* OSK_FFWD=N: N - 1 frames nobody sees before each, as the Vita's ffwd.txt does */
         if (ffwd < 0) ffwd = getenv("OSK_FFWD") ? atoi(getenv("OSK_FFWD")) : 1;
@@ -1269,7 +1087,8 @@ int main(int argc, char **argv) {
         map_tick(F);
         soak_frame(F, dt, (u32)(osk_time_us() - frame_t));
         pace_frame((u32)f, dt);
-        if (sim_script(F, dt)) break;
+        if (F && F->transition == OSK_APP_TRANSITION_LOADING && app_script_state() == 1) usleep(1000); /* with --fast a load was a minute of the script */
+        if (app_script_frame(F, dt)) break;
         hgp_frame(); /* T-VMEM */
         osk_prof_frame_end();
         if (realtime) { /* pace to the profile's frame rate (m1: 30 Hz) so the IO thread gets realistic wall time */

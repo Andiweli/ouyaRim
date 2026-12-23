@@ -89,7 +89,7 @@ OPTIONAL_STAGES = ["pvs"]
 #   doors v6 (up to 16 moving parts: Blackreach's entrances under Raldbthar and Mzinchaleft had 13 and never opened).
 #   tails: a new stage (tails.osk, 1.2 MB: the beast races' tail clips).
 #   navmesh v2 (33 meshes with a corner no triangle uses were left out, the whole of Ustengrav's first level among them).
-STAGE_FORMAT = {"env": 2, "records": 10, "scripts": 3, "doors": 6, "questai": 7, "actors": 7, "player": 4, "meshes": 6, "world": 3,
+STAGE_FORMAT = {"env": 2, "records": 10, "scripts": 3, "doors": 7, "questai": 7, "actors": 7, "player": 4, "meshes": 6, "world": 3,
                 "world2": 4, "lodblk": 2, "anims": 4, "collision": 5, "effects": 6, "ui": 3, "audio": 5, "voices": 4,
                 "occmesh": 3, "physics": 5, "navmesh": 2}
 
