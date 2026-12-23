@@ -23,6 +23,7 @@
 #endif
 
 #include "world/billboard.h"
+#include "world/idle_motion.h"
 #include "world/cull.h"
 #include "world/light_slots.h"
 #include "world/lod_select.h"
@@ -2543,6 +2544,16 @@ static int push_item(OskDrawList *out, u64 key, OskGpuMesh mesh, u16 sub, u8 pas
     return 1;
 }
 
+/* OSK_IDLE_MOTION=0 (env.txt on a device) keeps wheels and flags at rest, to compare. */
+static int idle_motion_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("OSK_IDLE_MOTION");
+        on = !(e && e[0] == '0');
+    }
+    return on;
+}
+
 static int emit_mesh_ready(OskDrawList *out, OskResMesh m, OskGpuMesh g, const OskResSubmeshInfo *subs, u32 n, u32 ds,
                            const f32 *world, f32 dist, const OskFrameView *v, u8 lod, const u8 *tint, u32 look,
                            u32 sun_verts, u8 dither_fade) {
@@ -2574,6 +2585,13 @@ static int emit_mesh_ready(OskDrawList *out, OskResMesh m, OskGpuMesh g, const O
                 osk_billboard_world(bw, world, &bb[subs[i].billboard - 1], v->cam_pos, v->view);
                 wi = bw;
                 W.stats.billboards++;
+            }
+        }
+        if (subs[i].idle && idle_motion_on()) { /* wheels turn, flags sway */
+            f32 *iw = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
+            if (iw) {
+                osk_idle_world(iw, wi, subs[i].idle, W.lod_sim_time);
+                wi = iw;
             }
         }
         if (!push_item(out, make_sort_key(subs[i].pass, subs[i].shader, subs[i].material_sort, dist, v), g,

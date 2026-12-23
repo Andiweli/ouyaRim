@@ -112,6 +112,7 @@ typedef struct OskResSubmeshInfo {
     u8 billboard;      /* osk/mesh.h [v1.10]: 1 + index into osk_res_mesh_billboards(), 0 = drawn as stored */
     u8 arrow;          /* osk/mesh.h OSK_SUBMESH_ARROW: 1 + which arrow of a quiver, 0 = none */
     u8 scabbard;       /* a weapon's scabbard (osk_res_set_scabbards): only who wears the weapon shows it */
+    u8 idle;           /* world/idle_motion.h: how it moves all the time (wheels, flags), 0 = at rest */
     f32 soft;          /* an effect that fades out before what stands behind it (OSK_MAT_SOFT_EFFECT): its radius, else 0 */
 } OskResSubmeshInfo;
 
