@@ -20,6 +20,7 @@
 
 #include <osk/soundscape.h>
 #include "audio/audio.h"
+#include "audio/room.h"
 #include "audio/soundscape.h"
 #include "chargen/chargen.h"
 #include "core/profile.h"
@@ -106,11 +107,13 @@ static void test_reverb_i3dl2_and_bench(void) {
 
     OskAudioReverb r;
     osk_audio_reverb_from_ssc(&cave, &r);
-    CHECK(r.wet > 0.15f && r.wet <= 0.90f);
-    CHECK(r.decay >= 0.40f && r.decay <= 0.92f);
-    CHECK(r.early_wet > 0.05f && r.early_wet <= 0.85f);
+    CHECK_NEAR(r.wet, 0.6310f * osk_room_tail(3.2f), 0.005f); /* -6 + 2 dB */
+    CHECK_NEAR(r.decay, 3.2f, 0.001f);
+    CHECK_NEAR(r.damping, 1.0f - 0.2512f, 0.001f); /* -12 dB */
+    CHECK_NEAR(r.hf_decay, 0.55f, 0.001f);
+    CHECK_NEAR(r.early_wet, 0.1995f, 0.001f); /* -6 - 8 dB */
     CHECK_NEAR(r.early_delay_ms, 24.0f, 1.0f);
-    CHECK_NEAR(r.delay_ms, 18.0f + 42.0f * 0.65f, 1.0f);
+    CHECK_NEAR(r.delay_ms, 66.0f, 0.01f); /* the tail counts from the first reflection */
     CHECK_NEAR(r.diffusion, 0.90f, 0.01f);
     CHECK_NEAR(r.density, 0.85f, 0.01f);
 
@@ -407,7 +410,7 @@ static void test_soundscape_musc_aspc_water_and_snct(void) {
     OskAudioReverb cur_rev;
     osk_audio_get_reverb(&cur_rev);
     CHECK(cur_rev.wet > 0.10f);
-    CHECK_NEAR(cur_rev.delay_ms, 18.0f + 36.0f * 0.65f, 1.0f);
+    CHECK_NEAR(cur_rev.delay_ms, 54.0f, 0.01f);
 
     /* Combat variants via MUSC stack */
     in.in_combat = 1;
@@ -476,16 +479,15 @@ static void test_soundscape_musc_aspc_water_and_snct(void) {
     osk_soundscape_get_stats(&st);
     CHECK_NEAR(st.reverb_fade, 1.0f, 1e-4f);
     osk_audio_get_reverb(&cur_rev);
-    CHECK_NEAR(cur_rev.delay_ms, 18.0f + 36.0f * 0.65f, 1.0f);
+    CHECK_NEAR(cur_rev.delay_ms, 54.0f, 0.01f);
     in.interior_cell = 0x5001u; /* no acoustic space */
     osk_soundscape_update(&in);
     osk_audio_get_reverb(&cur_rev);
-    CHECK_NEAR(cur_rev.delay_ms, 32.0f, 0.01f);
-    CHECK_NEAR(cur_rev.wet, 0.28f, 0.001f);
+    CHECK(cur_rev.wet == 0.0f && cur_rev.early_wet == 0.0f); /* none, like Skyrim's default room */
     in.interior_cell = 0x5000u;
     osk_soundscape_update(&in);
     osk_audio_get_reverb(&cur_rev);
-    CHECK_NEAR(cur_rev.delay_ms, 18.0f + 36.0f * 0.65f, 1.0f);
+    CHECK_NEAR(cur_rev.delay_ms, 54.0f, 0.01f);
 
     osk_soundscape_shutdown();
     osk_audio_shutdown();

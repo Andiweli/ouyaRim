@@ -441,7 +441,7 @@ OskVoice osk_audio_play(u64 key, const OskPlayParams *params)
     g.snct_form_id = p.snct_form_id;
     g.reverb_send_pct = p.reverb_send_enc > 0
                             ? (u8)(p.reverb_send_enc > 101 ? 100 : p.reverb_send_enc - 1)
-                            : (u8)((p.category == OSK_SCAT_MUSIC || p.category == OSK_SCAT_UI) ? 0 : 100);
+                            : (u8)((p.category == OSK_SCAT_MUSIC || p.category == OSK_SCAT_UI) ? 0 : OSK_AUDIO_DEFAULT_SEND);
     g.volume = p.volume;
     g.pan = p.pan;
     g.pitch = p.pitch;
@@ -544,7 +544,8 @@ static void send_reverb(OskAudio *a)
     const OskAudioReverb *r = &a->reverb_game;
     const OskCmd c = { .type = CMD_REVERB, .cache = -1, .stream = -1,
                        .a = r->wet, .b = r->decay, .c = r->damping, .d = r->delay_ms,
-                       .e = r->early_wet, .f = r->early_delay_ms, .g = r->diffusion, .h = r->transition_sec };
+                       .e = r->early_wet, .f = r->early_delay_ms, .g = r->diffusion, .h = r->transition_sec,
+                       .i = r->hf_ref_hz, .j = r->hf_decay };
     a->reverb_pending = !push(a, &c);
 }
 
@@ -635,31 +636,15 @@ void osk_audio_reverb_from_ssc(const OskSscReverb *src, OskAudioReverb *dst)
     memset(dst, 0, sizeof *dst);
     if (!src || src->decay_ms == 0 || src->room_filter_db <= -95)
         return;
-    const f32 room_lin = db_to_lin((f32)src->room_filter_db);
-    const f32 late_lin = db_to_lin((f32)src->reverb_amp_db) * room_lin;
-    const f32 early_lin = db_to_lin((f32)src->reflections_db) * room_lin;
-    /* Scale I3DL2 room/reverb levels into natural [0..0.75] wet send range */
-    dst->wet = late_lin * 0.42f;
-    if (dst->wet > 0.75f) dst->wet = 0.75f;
-    dst->early_wet = early_lin * 0.35f;
-    if (dst->early_wet > 0.55f) dst->early_wet = 0.55f;
-    /* RT60 (decay_ms) -> feedback gain for ~45ms loop: g = 10^(-3 * T_loop / RT60) */
-    const f32 rt60 = (f32)src->decay_ms * 0.001f;
-    const f32 late_delay = 18.0f + (f32)src->reverb_delay_ms * 0.65f;
-    dst->delay_ms = late_delay < 14.0f ? 14.0f : (late_delay > 75.0f ? 75.0f : late_delay);
-    dst->early_delay_ms = (f32)src->reflect_delay_ms < 4.0f ? 6.0f : ((f32)src->reflect_delay_ms > 60.0f ? 60.0f : (f32)src->reflect_delay_ms);
-    f32 dec = powf(10.0f, -3.0f * (dst->delay_ms * 0.001f) / fmaxf(rt60, 0.12f));
-    if (dec < 0.05f) dec = 0.05f;
-    if (dec > 0.92f) dec = 0.92f;
-    dst->decay = dec;
-    /* Combine room_hf_filter_db, decay_hf_ratio_pct, and hf_ref_hz into 0..1 HF damping */
-    const f32 hf_cut = 1.0f - db_to_lin((f32)src->room_hf_filter_db * 0.5f);
-    const f32 hf_ratio = (f32)src->decay_hf_ratio_pct * 0.01f;
-    const f32 hf_ref_norm = src->hf_ref_hz > 0 ? fminf(1.0f, (f32)src->hf_ref_hz / 8000.0f) : 0.6f;
-    f32 damp = 0.15f + 0.50f * hf_cut + 0.25f * fmaxf(0.0f, 1.0f - hf_ratio) + 0.15f * (1.0f - hf_ref_norm);
-    if (damp < 0.05f) damp = 0.05f;
-    if (damp > 0.95f) damp = 0.95f;
-    dst->damping = damp;
+    const f32 room_lin = db_to_lin((f32)src->room_filter_db), rt60 = (f32)src->decay_ms * 0.001f;
+    dst->wet = fminf(1.0f, db_to_lin((f32)src->reverb_amp_db) * room_lin * osk_room_tail(rt60));
+    dst->early_wet = fminf(1.0f, db_to_lin((f32)src->reflections_db) * room_lin);
+    dst->decay = fminf(OSK_REVERB_DECAY_MAX, rt60);
+    dst->early_delay_ms = (f32)src->reflect_delay_ms;
+    dst->delay_ms = (f32)src->reflect_delay_ms + (f32)src->reverb_delay_ms; /* I3DL2: the tail comes that long after the first reflection */
+    dst->damping = 1.0f - fminf(1.0f, db_to_lin((f32)src->room_hf_filter_db));
+    dst->hf_ref_hz = (f32)src->hf_ref_hz;
+    dst->hf_decay = (f32)src->decay_hf_ratio_pct * 0.01f;
     dst->diffusion = (f32)(src->diffusion_pct > 100 ? 100 : src->diffusion_pct) * 0.01f;
     dst->density = (f32)(src->density_pct > 100 ? 100 : src->density_pct) * 0.01f;
 }
@@ -679,13 +664,15 @@ void osk_audio_set_reverb(const OskAudioReverb *rev)
     if (rev) {
         /* (the tests are written so that a NaN fails them and ends up as 0 or the default) */
         r.wet = !(rev->wet > 0.0f) ? 0.0f : (rev->wet > 1.0f ? 1.0f : rev->wet);
-        r.decay = !(rev->decay > 0.0f) ? 0.0f : (rev->decay > 0.92f ? 0.92f : rev->decay);
-        r.damping = !(rev->damping > 0.0f) ? 0.0f : (rev->damping > 1.0f ? 1.0f : rev->damping);
-        r.delay_ms = !(rev->delay_ms >= 8.0f) ? 28.0f : (rev->delay_ms > 78.0f ? 78.0f : rev->delay_ms);
-        r.early_wet = rev->early_wet > 0.0f ? (rev->early_wet > 1.0f ? 1.0f : rev->early_wet) : r.wet * 0.45f;
-        r.early_delay_ms = rev->early_delay_ms >= 2.0f ? (rev->early_delay_ms > 60.0f ? 60.0f : rev->early_delay_ms) : r.delay_ms * 0.4f;
-        r.diffusion = rev->diffusion > 0.0f ? (rev->diffusion > 1.0f ? 1.0f : rev->diffusion) : 0.65f;
-        r.density = rev->density > 0.0f ? (rev->density > 1.0f ? 1.0f : rev->density) : 0.75f;
+        r.decay = !(rev->decay > 0.05f) ? 0.05f : fminf(rev->decay, OSK_REVERB_DECAY_MAX);
+        r.damping = !(rev->damping > 0.0f) ? 0.0f : fminf(rev->damping, 1.0f);
+        r.delay_ms = !(rev->delay_ms > 0.0f) ? 0.0f : fminf(rev->delay_ms, 140.0f);
+        r.early_wet = !(rev->early_wet > 0.0f) ? 0.0f : fminf(rev->early_wet, 1.0f);
+        r.early_delay_ms = !(rev->early_delay_ms > 0.0f) ? 0.0f : fminf(rev->early_delay_ms, 70.0f);
+        r.diffusion = !(rev->diffusion > 0.0f) ? 0.0f : fminf(rev->diffusion, 1.0f);
+        r.density = !(rev->density > 0.0f) ? 0.0f : fminf(rev->density, 1.0f);
+        r.hf_ref_hz = !(rev->hf_ref_hz > 200.0f) ? 5000.0f : fminf(rev->hf_ref_hz, 20000.0f);
+        r.hf_decay = !(rev->hf_decay > 0.1f) ? (rev->hf_decay > 0.0f ? 0.1f : 1.0f) : fminf(rev->hf_decay, 1.0f);
         r.transition_sec = rev->transition_sec > 0.0f ? rev->transition_sec : 0.0f;
     }
     a->reverb_game = r;

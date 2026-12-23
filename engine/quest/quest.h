@@ -33,6 +33,7 @@ typedef struct OskQuestTables {
     const void *lvln; /* issue #22: levelled actor lists (records.osk 'LVLN', optional), see osk_q_actor_npc_part_as */
     /* Q2 (osk/records_dialogue.h): conditions, quest condition blocks, dialogue, scenes, story manager */
     const void *cndp, *qcnd, *dial, *info, *scen, *smnd, *vtyp, *strd;
+    const void *inso; /* how a line sounds, where it has an output model of its own (OskRecInfoSound; optional) */
     /* T-QUEST (quest_ai.osk, osk/records_ai.h): AI packages + condition pool, alias / scene / NPC package lists,
      * trigger volumes, teleport doors, AI refs. All optional: without them packages do not run (scene package
      * actions do not block, as before). */

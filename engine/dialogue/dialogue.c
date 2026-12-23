@@ -437,6 +437,15 @@ static OskVoice play_sound(u32 sound, u32 speaker) {
     return v;
 }
 /* `scene` = a scene line: start-game scenes run all over Skyrim, so their misses outside the slice are not logged */
+/* How a line sounds: its own output model, or the one of its kind of line (`p` holds that already). */
+static void own_model(u32 info, OskPlayParams *p) {
+    const OskRecInfoSound *s = D.t->inso ? (const OskRecInfoSound *)osk_rec_find(D.t->inso, info) : NULL;
+    if (!s) return;
+    p->positional = s->positional;
+    p->reverb_send_enc = (u8)(s->send + 1u);
+    p->atten.min_distance = s->min_distance, p->atten.max_distance = s->max_distance;
+    memcpy(p->atten.curve, s->curve, sizeof p->atten.curve);
+}
 static OskVoice play_voice(u32 info, u32 number, u32 speaker, u64 *key_out, int scene) {
     char path[256];
     u64 key = osk_dialogue_voice_key(info, number, speaker, path, sizeof path);
@@ -454,6 +463,12 @@ static OskVoice play_voice(u32 info, u32 number, u32 speaker, u64 *key_out, int 
     p.priority = 200;
     p.loop = 0;
     p.positional = 1;
+    /* SOMDialogue3DDefault (the default object DOP2) */
+    static const u8 kSpeech[5] = {100, 50, 20, 5, 0};
+    p.atten.min_distance = 70.f, p.atten.max_distance = 3000.f;
+    memcpy(p.atten.curve, kSpeech, sizeof kSpeech);
+    p.reverb_send_enc = 20 + 1;
+    own_model(info, &p);
     speaker_pos(speaker, p.pos);
     p.pos[2] += 110.f; /* head height */
     OskVoice v = osk_audio_play(key, &p);
@@ -510,6 +525,8 @@ static OskVoice shout_say(int k, u32 speaker, u32 shout) {
     p.atten.min_distance = 800.f, p.atten.max_distance = 9000.f;
     static const u8 kLinear[5] = {100, 75, 50, 25, 0};
     memcpy(p.atten.curve, kLinear, sizeof kLinear);
+    p.reverb_send_enc = 0 + 1; /* (that model has no NAM1: nothing goes to the room) */
+    own_model(info, &p);
     speaker_pos(speaker, p.pos);
     p.pos[2] += 110.f;
     const OskVoice v = osk_audio_play(key, &p);

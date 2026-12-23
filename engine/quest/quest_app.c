@@ -580,6 +580,7 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     qc.tables.qcnd = table(OSK_FOURCC('Q', 'C', 'N', 'D'));
     qc.tables.dial = table(OSK_FOURCC('D', 'I', 'A', 'L'));
     qc.tables.info = table(OSK_FOURCC('I', 'N', 'F', 'O'));
+    qc.tables.inso = table(OSK_FOURCC('I', 'N', 'S', 'O')); /* optional (records v13) */
     qc.tables.scen = table(OSK_FOURCC('S', 'C', 'E', 'N'));
     qc.tables.smnd = table(OSK_FOURCC('S', 'M', 'N', 'D'));
     qc.tables.vtyp = table(OSK_FOURCC('V', 'T', 'Y', 'P'));
