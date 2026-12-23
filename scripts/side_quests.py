@@ -36,6 +36,8 @@ LINES = {  # quests that follow each other (the rest are played one by one)
     "hold_pale": ("", "FreeformShipsDawnstar Favor153 Favor205 DA16 Favor256"),
     "hold_winterhold": ("", "FreeformWinterholdA Favor158 Favor018 Favor257"),
     "hold_falkreath": ("", "Favor110 Favor154 FreeformFalkreathQuest01 FreeformFalkreathQuest03 FreeformFalkreathQuest03B Favor258"),
+    "treasure": ("", "WE100ObjA WE100ObjB WE100ObjC WE100ObjD WE100ObjE WE100ObjF WE100ObjG WE100ObjH WE100ObjI WE100ObjJ"),  # (the ten letters the hunters of the wayside carry)
+    "plague": ("", "Da13Intro DA13"),  # (a refugee met on the road tells of the shrine)
     "taste": ("", "DA11Intro DA11"),  # (the Hall of the Dead's Eola calls whom Verulus sent)
     # what goes on beside a guild's story, or against it: from a save of its line (STARTS)
     "maul": ("", "TG00MaulHandler TG00"), "arson": ("", "TG02B TG02"), "gulum": ("", "TG03SP TG03"), "fellglow": ("", "MG03_dunFellglowKeepQST MG03"),
@@ -137,10 +139,11 @@ def parse(log, line):
                 x["stages"].append(int(m[2]))
             if m[3]:
                 x["state"], x["why"] = "finished", ""
-        m = re.search(r"side: OVER (\S+) stage (-?\d+) completed (\d)(?: shown (\d+) open (\d+) completes (\d))?", l)
+        m = re.search(r"side: OVER (\S+) stage (-?\d+) completed (\d)(?: shown (\d+) open (\d+) completes (\d))?(?: last (\d))?", l)
         if m:
             x = q(m[1])  # (stopped before its end is not finished: a favour whose place he left, a job that was not taken)
             done = m[6] == "0" and (m[5] == "0" and m[4] != "0" or obj[m[1]] and all(obj.pop(m[1]).values()))  # (no stage completes it: all it asked for was done)
+            done = done or m[7] == "1" and m[5] == "0" and (m[4] != "0" or m[1] in NO_END and int(m[2]) > 0) and not m[1].startswith("Favor")  # (its last stage stops it without the word "completed": C02, TG03SP)
             x["state"] = "finished" if m[3] == "1" or done else "finished" if x["state"] == "finished" else "ended"
             x["why"] = "" if x["state"] == "finished" else f"stopped at stage {m[2]} without being completed"
         m = re.search(r"side: on (\S+) \(stage", l)
@@ -170,6 +173,9 @@ def parse(log, line):
         m = re.search(r"script: unbound native (\S+)", l)
         if m:
             un.add(m[1])
+    for n, x in R.items():
+        if not x["state"] and not x["why"] and x["stages"]:
+            x["why"] = f"the run's time was up at stage {x['stages'][-1]}"
     return R, err, un
 
 
@@ -247,7 +253,7 @@ def run_all(o, todo, res, rf):
             d = f"{SIDE}/saves/{n}"
             os.makedirs(d, exist_ok=True)
             log = f"{SIDE}/logs/{n}.log"
-            env = dict(os.environ, OSK_BOT="mq:" + ",".join(line[first:]), OSK_VISUAL_TIMEOUT_S="0.05", OSK_CONSOLE_LATE=f"30:player.setlevel {o.level - 1};player.advskill Smithing 60000;player.additem f 5000;player.additem 139ad 1;player.additem 139bf 200;player.advskill Speechcraft 60000;player.additem 2e4e2 10;player.additem 2e4e4 10;player.additem 2e4e6 10;player.additem 2e4f4 10;player.additem 2e4fc 10" + SETUP.get(n, ""))
+            env = dict(os.environ, OSK_BOT="mq:" + ",".join(line[first:]), OSK_VISUAL_TIMEOUT_S="0.05", OSK_CONSOLE_LATE=f"30:player.setlevel {o.level - 1};player.advskill Smithing 60000;player.additem f 5000;player.additem 139ad 1;player.additem 139bf 200;player.advskill Speechcraft 60000;player.additem 3eade 10;player.advskill Pickpocket 60000;player.advskill Sneak 60000;player.additem 2e4e2 10;player.additem 2e4e4 10;player.additem 2e4e6 10;player.additem 2e4f4 10;player.additem 2e4fc 10" + SETUP.get(n, ""))
             if n.startswith("hold_"):
                 env["OSK_SIDE_SKIP"] = "1"
             if n in ROUNDS:

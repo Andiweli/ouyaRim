@@ -2983,6 +2983,7 @@ static void spawn_update(const f32 cam[3], const OskCollisionWorld *col) {
         static OskActorPerson who; /* (big) */
         const int own = r && G.person_fn && G.persons && G.person_fn(G.person_user, cand[i].id, r->npc, &who);
         const OskRecNpcLook *B = own ? osk_actors_body(who.traits) : NULL, *L = B ? B : r ? look_row(r->npc) : NULL;
+        if (cand[i].id == 0xe8caeu) OSK_LOGI("ZZ npc %08x own %d B %d L %d nc %u i %u", r ? r->npc : 0, own, B != NULL, L != NULL, nc, i);
         if (!L) continue;
         int set = set_for(L->skeleton_hkx_key, B != NULL); /* (one the converter gave to nobody placed) */
         if (set >= 0 && !G.sets[set].ok) set = -1;
@@ -3001,7 +3002,7 @@ static void spawn_update(const f32 cam[3], const OskCollisionWorld *col) {
             if (!slot || sqrtf(worst) < sqrtf(cand[i].d2) + 512.f) break;
             actor_release(slot);
         }
-        actor_spawn(slot, cand[i].id, r, L, B ? &who : NULL, set, col);
+        { int zz = actor_spawn(slot, cand[i].id, r, L, B ? &who : NULL, set, col); if (cand[i].id == 0xe8caeu) OSK_LOGI("ZZ spawn %d set %d", zz, set); }
         spawned++;
     }
     if (spawned) s_next = 0;

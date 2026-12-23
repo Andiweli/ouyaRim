@@ -239,7 +239,7 @@ typedef struct QFillScan {
     u32 found, key, cn;
     f32 best;
     u32 us;             /* time spent so far */
-    f32 cd[32];         /* the 32 nearest matches (closest searches; fill cache) */
+    f32 cd[32];         /* the 32 nearest matches, or 32 by chance (fill cache) */
     u32 cand[32];
 } QFillScan;
 /* T-QSPIKE: quest start in progress (story manager starts with OskQuestConfig.start_slice_us > 0) */
@@ -732,6 +732,11 @@ u32 osk_q_npc_part_form(const OskQuestSys *qs, u32 base, u32 tpl_flag); /* the s
 u32 osk_q2_fill_alias(OskQuestSys *qs, int qi, const OskRecQuestAlias *a);
 /* Same, resumable: returns 1 with *out set when done, 0 when deadline (osk_time_us, 0 = none) passed first; call again
  * with the same scan state to continue. At least one candidate is checked per call. */
+/* a number from 0 up to 1 */
+static inline f32 osk_q_rand01(OskQuestSys *qs) {
+    qs->rng = qs->rng * 1664525u + 1013904223u;
+    return (f32)(qs->rng >> 8) / 16777216.f;
+}
 int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, QFillScan *sc, u64 deadline, u32 *out);
 int osk_q2_alias_fits(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, u32 form);
 /* T-QSPIKE quest start jobs (quest.c) */

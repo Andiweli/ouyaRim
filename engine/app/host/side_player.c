@@ -4,6 +4,7 @@
 
 #include "app/host/side_craft.h"
 #include "app/host/side_puzzle.h"
+#include "app/host/side_thief.h"
 #include "app/side_brain.h"
 #include "inventory/inventory.h"
 #include "ui/ui_data.h"
@@ -62,8 +63,8 @@ static int sp_over(OskQuestSys *qs, u32 q) {
 }
 static void sp_log_over(OskQuestSys *qs, u32 q) {
     const SpBook b = sp_book(qs, q);
-    OSK_LOGI("side: OVER %s stage %d completed %d shown %u open %u completes %d", osk_quest_edid(qs, q), osk_quest_get_stage(qs, q), osk_quest_is_completed(qs, q), (unsigned)b.shown,
-             (unsigned)b.open, b.completes);
+    OSK_LOGI("side: OVER %s stage %d completed %d shown %u open %u completes %d last %d", osk_quest_edid(qs, q), osk_quest_get_stage(qs, q), osk_quest_is_completed(qs, q), (unsigned)b.shown,
+             (unsigned)b.open, b.completes, b.last);
 }
 /* every quest with objectives as it begins and as it is over: the runner (scripts/side_quests.py) counts them all */
 static u8 g_sp_was[8192]; /* 1 runs, 2 over, 4 it began in this run */
@@ -113,7 +114,7 @@ static int sp_one_over(OskQuestSys *qs, u32 q) {
     if (g_sp_again < 0) g_sp_again = sp_over(qs, q) && again ? 2 : 0; /* 2: that was before this run */
     /* (offered, not taken, gone: a Companion's job when he comes back to Whiterun. That was none yet) */
     if (osk_quest_is_running(qs, q) && !osk_quest_is_completed(qs, q)) g_sp_again = again && !sp_shown(qs, q);
-    return (!g_sp_again || (g_sp_again == 1 && sp_shown(qs, q))) && sp_over(qs, q);
+    return (!g_sp_again || (g_sp_again == 1 && (sp_shown(qs, q) || osk_quest_is_completed(qs, q)))) && sp_over(qs, q);
 }
 static int sp_line_over(OskQuestSys *qs, u32 q) { /* OSK_SIDE_ROUNDS=2: played twice (each of the twins is cured) */
     static int left = -1;
@@ -138,7 +139,7 @@ static int sp_give_up(OskQuestSys *qs) {
     }
     return more;
 }
-static int sp_done(OskQuestSys *qs, u32 q) { return SP.nline && (sp_left(q) || (SP.nline == 1 ? sp_line_over(qs, q) : sp_over(qs, q))); }
+static int sp_done(OskQuestSys *qs, u32 q) { return SP.nline && !SP.tq /* its last words are heard out */ && (sp_left(q) || (SP.nline == 1 ? sp_line_over(qs, q) : sp_over(qs, q))); }
 static u32 sp_quest(OskQuestSys *qs, const u32 *line, u32 n) {
     sp_watch(qs);
     u32 tq = 0;
@@ -432,6 +433,10 @@ static int sp_come_again(OskQuestSys *qs, u32 q, OskSideGoal *g) {
     OSK_LOGI("side: %s has not begun: %s (%u)", osk_quest_edid(qs, q), at == home ? "to the place again" : "away for a while", (unsigned)n);
     return 1;
 }
+static int sp_unique(OskQuestSys *qs, u32 ref) { /* somebody by name (and not one of the spriggans that lie in wait) */
+    const OskRecNpc *n = qs->t.npc ? (const OskRecNpc *)osk_rec_find(qs->t.npc, osk_q_ref_base(qs, ref)) : NULL;
+    return n && (n->acbs_flags & 0x20u);
+}
 /* The journal says whom to kill: that, and no talk first (DB06: he chatted with Gaius Maro for a minute, then went home). */
 static u32 sp_kill(OskQuestSys *qs, u32 q) {
     static const char *const kill[] = {"Kill ", "Assassinate ", "Slay ", "Murder ", "Execute ", "Defeat ", "Eliminate ", "Destroy ", "Clear "};
@@ -443,6 +448,21 @@ static u32 sp_kill(OskQuestSys *qs, u32 q) {
         osk_quest_objective_text(qs, tg[i].quest, tg[i].objective, say, sizeof say);
         for (u32 k = 0; k < OSK_ARRAY_COUNT(kill); k++)
             if ((!strncmp(say, kill[k], strlen(kill[k])) || osk_quest_actor_hostile(qs, tg[i].alias_ref)) && bot_cast_ok(tg[i].alias_ref ^ 0x4B1Cu, 2)) return tg[i].alias_ref;
+    }
+    /* "Clear out Moss Mother Cavern." and no marker: those of the quest who are against him */
+    const OskRecQust *r = &qs->qrows[osk_q_index(qs, q)];
+    const OskRecQuestObjective *o = (const OskRecQuestObjective *)osk_q_list(qs->t.qust, r->objectives, 8);
+    int hunt = 0;
+    for (u32 i = 0; o && osk_quest_is_running(qs, q) && i < r->objectives.count; i++) {
+        const int st = osk_quest_objective_state(qs, q, o[i].index);
+        char say[128] = "";
+        if (st <= 0 || !(st & OSK_QOBJ_DISPLAYED) || (st & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED))) continue;
+        osk_quest_objective_text(qs, q, o[i].index, say, sizeof say);
+        for (u32 k = 0; k < OSK_ARRAY_COUNT(kill); k++) hunt |= !strncmp(say, kill[k], strlen(kill[k]));
+    }
+    for (u32 i = 0; hunt && i < r->aliases.count; i++) {
+        const u32 f = qs->alias_fill[r->aliases.first + i];
+        if (f && f != OSK_PLAYER_REF && bot_is_actor(qs, f) && !osk_quest_ref_dead(qs, f) && !osk_quest_ref_disabled(qs, f) && (osk_quest_actor_hostile(qs, f) || !sp_unique(qs, f)) && bot_cast_ok(f ^ 0x4B1Cu, 2)) return f;
     }
     return 0;
 }
@@ -799,7 +819,7 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
     const s32 st = osk_quest_get_stage(qs, q);
     g_want_stage = SP.wq != SP.tq && osk_quest_is_running(qs, q) ? SP.want : 0;
     replay_dialogue_targets(qs, q, st, 1);
-    if (sp_hour(qs, q, g) || sp_key(qs, g) || sp_gate(qs, g) || side_puzzle(qs, q, st, g) || sp_job_draw(qs, q, g) || sp_war(qs, q, g)) return;
+    if (sp_hour(qs, q, g) || sp_key(qs, g) || sp_gate(qs, g) || side_puzzle(qs, q, st, g) || side_steal(qs, q, st, g) || sp_job_draw(qs, q, g) || sp_war(qs, q, g)) return;
     const u32 foe = sp_kill(qs, q);
     if (foe) {
         u32 w = 0, c = 0;
@@ -905,6 +925,7 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
         if (g->how) return;
         goto act;
     }
+    if (side_rob(qs, q, g)) return;
     if (SP.wq != SP.tq) { /* no way on in the other: back */
         OSK_LOGI("side: no way on in %s: back to %s", osk_quest_edid(qs, SP.wq), osk_quest_edid(qs, SP.tq));
         SP.wq = SP.tq, SP.wst = SP.st, sp_new_stage();

@@ -2,6 +2,7 @@
  * lead on, osk_side_brain (side_brain.h, on the computer only) names the next thing to do and it is done here with the
  * player's own means. Nothing is ever forced or started for him: without a way on the run ends with "side: END".
  * What he could only do by hand (a thing the crosshair never found, a person who would not talk) is logged as "side: BY HAND". */
+#include "ui/ui_internal.h" /* the gift menu */
 #define SIDE_OBJ 60000u /* the "objective" of a goal the brain gave */
 static struct {
     u32 quest;
@@ -72,9 +73,11 @@ static u32 side_targets(OskQuestSys *qs, OskQuestTarget *t, u32 cap) {
     t->quest = SIDE.quest, t->objective = SIDE_OBJ;
     return 1;
 }
+static int side_thief(const OskSideGoal *g) { return g->how == OSK_SIDE_ROB || (g->how == OSK_SIDE_TAKE && g->item); }
 static void side_done(const char *how) {
-    static const char *const k[] = {"nothing", "walk into", "use", "take", "visit", "kill", "loot", "give to", "break", "leave by", "talk to", "wait", "did", "cast at", "put on", "craft at"};
-    if (SIDE.have) OSK_LOGI("side: %s %08x: %s (%.0f s)", k[SIDE.g.how & 15u], (unsigned)SIDE.g.ref, how, (double)SIDE.t);
+    static const char *const k[] = {"nothing", "walk into", "use", "take", "visit", "kill", "loot", "give to", "break", "leave by", "talk to", "wait", "did", "cast at", "put on", "craft at", "rob"};
+    if (SIDE.have) OSK_LOGI("side: %s %08x: %s (%.0f s)", k[SIDE.g.how % OSK_ARRAY_COUNT(k)], (unsigned)SIDE.g.ref, how, (double)SIDE.t);
+    if (SIDE.have && side_thief(&SIDE.g) && !SIDE.g.more) A.player.sneaking = 0;
     if (SIDE.have) osk_side_brain->result(osk_quest_app_sys(), &SIDE.g, SIDE.g.how == OSK_SIDE_TALK ? SIDE.said : SIDE.ok);
     SIDE.have = SIDE.hit = SIDE.talked = SIDE.said = SIDE.used = SIDE.barred = 0, SIDE.ok = 1, SIDE.kill = s_side_kill = 0;
     SIDE.more = SIDE.g.more;
@@ -99,6 +102,21 @@ static int side_loot(u32 ref, u32 item) {
     }
     if (n) osk_loot_touch(ref);
     return item ? (int)(got || osk_inv_count(osk_inv_player(), item) > 0) : n != 0;
+}
+/* one try at a pocket, with the odds of the menu; 1 has it, -1 caught, 0 not in there */
+static int side_pocket(u32 ref, u32 item) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    OskInventory *c = osk_loot_open(ref, osk_quest_ref_base(qs, ref), OSK_CONT_KIND_CORPSE);
+    const s32 i = c ? osk_inv_find(c, item) : -1;
+    OskItemInfo it;
+    OskQuestActorStats st;
+    if (i < 0 || !osk_items_get(item, &it)) return 0;
+    const int seen = app_detects_player(ref), skill = osk_quest_actor_stats(qs, ref, osk_quest_ref_base(qs, ref), &st) ? st.skill[OSK_AV_PICKPOCKET - 6] : 15;
+    const int pct = osk_ui_pickpocket_chance(&it, 1, skill, 0, seen), ok = rand() % 100 < pct;
+    OSK_LOGI("side: picks the pocket of %08x for %08x: %d%%, %s, %s", (unsigned)ref, (unsigned)item, pct, seen ? "seen" : "unseen", ok ? "has it" : "caught");
+    if (ok) osk_inv_transfer(c, (u32)i, 1, osk_inv_player(), OSK_INVF_STOLEN), osk_loot_touch(ref), osk_app_item_acquired(item, 1, ref, 0);
+    app_on_pickpocket(ref, ok, item, 1, it.value);
+    return ok ? 1 : -1;
 }
 static void side_act(OskQuestSys *qs, f32 dt) {
     OskSideGoal *g = &SIDE.g;
@@ -179,13 +197,15 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     }
     if (g->how == OSK_SIDE_BREAK && s_bot_break.t > 0.f) return;
     SIDE.at_t = at ? SIDE.at_t + dt : 0.f;
+    if (side_thief(g) && here && d < 1500.f && !A.player.sneaking) A.player.sneaking = 1;
     if (SIDE.kill) {
         s_side_kill = here && d < (s_side_kill ? 600.f : 280.f) && fabsf(dz) < 150.f ? SIDE.kill : 0; /* (his blows: bot_foe has them as a foe) */
         for (u32 k = 0; k < 8 && s_side_kill; k++) if (CB.auto_skip[k] == s_side_kill) CB.auto_skip[k] = 0;
         if (s_side_kill) { if (s_bot_bow.ref) bot_bow_stop(); }
         else if (!s_bot_bow.ref && here && d < 4000.f && !bot_foe() && (s_bot_lost || s_mq_nearer_t > 12.f) && fabsf(dz) > 100.f) bot_bow_start(SIDE.kill);
         if (s_bot_bow.ref && s_bot_bow.draw > 0.f) s_mq_nearer_t = 0.f;
-        if (SIDE.t > 300.f) side_done("BY HAND: could not be killed");
+        OskActorState foe;
+        if (SIDE.t > (osk_actors_get_loaded(SIDE.kill, &foe) && foe.dragon ? 1200.f : 300.f)) side_done("BY HAND: could not be killed"); /* (a dragon is in the air most of the time) */
         return;
     }
     if (!at) {
@@ -237,6 +257,13 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         } else if (SIDE.at_t > (g->more ? 2.f : 8.f)) side_done("in it");
         break;
     }
+    case OSK_SIDE_ROB:
+        if (SIDE.at_t > 2.f) {
+            SIDE.at_t = 0.f;
+            const int r = side_pocket(g->ref, g->item);
+            if (r || ++SIDE.casts > 5) side_done(r > 0 ? "has it" : r < 0 ? "was caught" : "it is not in there");
+        }
+        break;
     case OSK_SIDE_LOOT: /* (a body, a chest) */
         if (SIDE.at_t > 1.5f) side_done(side_loot(g->ref, g->item) ? "has it" : "BY HAND: it is not there");
         break;
@@ -329,6 +356,19 @@ static int bot_answers(u32 form, u32 stack, const char *const *label, u32 n) {
         return 1;
     }
     return 0;
+}
+/* The gift menu (a potion for Valdr): the first thing it lists, and closed again. The game stands still behind it. */
+static void side_gift(OskQuestSys *qs) {
+    if (!s_gift.stack || !osk_ui_active() || !side_on()) return;
+    const OskInventory *p = osk_inv_player();
+    u32 i = 0;
+    while (i < p->n && !ui_gift_takes(&p->s[i])) i++;
+    const u32 item = i < p->n ? osk_item_base(p->s[i].form) : 0;
+    const s32 n = item ? ui_inv_give_gift(i, 1) : 0;
+    OSK_LOGI("side: gives %08x x%d in the gift menu to %08x%s", (unsigned)item, (int)n, (unsigned)ui_inv_gift()->target_ref, n ? "" : " (nothing that is wanted)");
+    osk_ui_open(OSK_UI_NONE);
+    osk_app_pause(0);
+    (void)qs;
 }
 /* every frame of the run, before the walking */
 static void side_frame(OskQuestSys *qs, f32 dt) {

@@ -83,6 +83,9 @@ void osk_q2_init(OskQuestSys *qs) {
         qs->conds = (const OskRecCond *)((const u8 *)t->cndp + hdr(t->cndp)->rows_offset);
     }
     qs->rng = 0x2545F491u;
+#ifdef __vita__
+    qs->rng ^= (u32)osk_time_us() * 2654435761u; /* another draw of random places each session; the computer's runs repeat */
+#endif
     if (!qs->cfg.player_race) qs->cfg.player_race = 0x00013746u; /* NordRace */
 }
 
@@ -1823,13 +1826,14 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
         }
         if (a->kind == OSK_QALIAS_LOC) { /* ~640 locations: resumable when deadline is set */
             if (!qs->t.lctn) return fill_end(qs, quest, a, sc, t0, 0, out);
+            sc->best = 1e30f;
             sc->active = 2;
         }
         if (sc->active != 2) {
             if (!qs->t.refl) return fill_end(qs, quest, a, sc, t0, 0, out);
             sc->closest = (mine->flags & 0x2000) != 0;
             sc->actors_only = mine->hint == OSK_QAHINT_ACTOR || mine->hint == OSK_QAHINT_KEYWORD || conds_need_actor(qs, mine->cond);
-            sc->key = sc->closest ? fill_key(qs, quest, mine) : 0; /* first-match searches stop early: no cache */
+            sc->key = fill_key(qs, quest, mine);
             __typeof__(&qs->fill_cache[0]) fc = NULL;
             for (u32 k = 0; sc->key && k < 4; k++)
                 if (qs->fill_cache[k].gen == qs->fill_gen && qs->fill_cache[k].key == sc->key) fc = &qs->fill_cache[k];
@@ -1849,16 +1853,20 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
         const OskRecTableHeader *lh = hdr(qs->t.lctn);
         const u32 *lkeys = (const u32 *)((const u8 *)qs->t.lctn + lh->keys_offset);
         const u32 lstart = sc->cursor;
-        for (; sc->cursor < lh->count && !sc->found; sc->cursor++) {
+        for (; sc->cursor < lh->count; sc->cursor++) {
             if (deadline && sc->cursor != lstart && !(sc->cursor & 3) && osk_time_us() >= deadline) {
                 sc->us += (u32)(osk_time_us() - t0);
                 return 0;
             }
             /* one another alias of the quest holds is taken (CR07: the place the fugitive runs to is not the one left) */
             if (!(a->flags & OSK_QALIAS_F_ALLOW_REUSE) && alias_already_used(qs, qi, lkeys[sc->cursor])) continue;
-            if (!(a->flags & OSK_QALIAS_F_ALLOW_CLEARED) && osk_q_kv(qs, KV_CLEARED, lkeys[sc->cursor], 0, 0)) continue;
+            const int cleared = osk_q_kv(qs, KV_CLEARED, lkeys[sc->cursor], 0, 0) != NULL;
+            if (cleared && !(a->flags & OSK_QALIAS_F_ALLOW_CLEARED)) continue;
             ctx.subject = lkeys[sc->cursor];
-            if (osk_quest_cond_eval(qs, mine->cond, &ctx)) { sc->found = lkeys[sc->cursor]; break; }
+            if (osk_quest_cond_eval(qs, mine->cond, &ctx)) { /* one of all that fit, by chance; a cleared one only when there is no other */
+                const f32 d = osk_q_rand01(qs) + (cleared ? 2.f : 0.f);
+                if (d < sc->best) { sc->best = d; sc->found = lkeys[sc->cursor]; }
+            }
             if (deadline && osk_time_us() >= deadline) {
                 sc->cursor++;
                 sc->us += (u32)(osk_time_us() - t0);
@@ -1924,9 +1932,9 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
             }
             continue;
         }
-        if (!sc->closest) { sc->found = f; break; }
-        f32 d = dist3(r->pos, qs->player_pos);
-        if (sc->write_cache) { /* keep the 32 nearest matches for the next identical alias of this start */
+        /* the nearest, or one of all that fit by chance: a random "distance" (the list kept is then a random sample, too) */
+        const f32 d = sc->closest ? dist3(r->pos, qs->player_pos) : osk_q_rand01(qs);
+        if (sc->write_cache) { /* keep the 32 first matches for the next identical alias of this start */
             u32 at = sc->cn < 32 ? sc->cn++ : 32;
             if (at == 32) { if (d >= sc->cd[31]) goto pick; at = 31; }
             while (at > 0 && sc->cd[at - 1] > d) { sc->cd[at] = sc->cd[at - 1]; sc->cand[at] = sc->cand[at - 1]; at--; }

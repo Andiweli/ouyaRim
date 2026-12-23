@@ -976,18 +976,23 @@ static u32 lctn_ref_of_type(OskQuestSys *qs, u32 loc, const OskRecQust *q, const
     const OskRecLctn *l = (const OskRecLctn *)osk_rec_find(qs->t.lctn, loc);
     if (!l) return 0;
     const u32 *e = osk_q_list(qs->t.lctn, l->refs, 2);
-    u32 gone = 0;
-    for (u32 i = 0; i < l->refs.count; i++) {
+    u32 gone = 0, best = 0;
+    f32 at = 1e30f;
+    for (u32 i = 0; i < l->refs.count; i++) { /* one of them by chance, as in the original */
         const u32 f = e[2 * i + 1];
         if (e[2 * i] != al->ref_type) continue;
         int used = 0;
         for (u32 k = 0; !used && k < q->aliases.count && !(al->flags & OSK_QALIAS_F_ALLOW_REUSE); k++)
             used = qs->alias_fill[q->aliases.first + k] == f;
         if (used) continue;
-        if (!osk_q_ref_dead(qs, f) && !osk_quest_ref_disabled(qs, f)) return f;
-        if (!gone) gone = f;
+        if (osk_q_ref_dead(qs, f) || osk_quest_ref_disabled(qs, f)) {
+            if (!gone) gone = f;
+            continue;
+        }
+        const f32 d = osk_q_rand01(qs);
+        if (d < at) at = d, best = f;
     }
-    return gone;
+    return best ? best : gone;
 }
 
 /* T-QUEST8: GetRefTypeAliveCount / GetRefTypeDeadCount: the location's actors of a ref type that live (are there), or died
@@ -1486,6 +1491,7 @@ void osk_quest_sys_set_start_slice(OskQuestSys *qs, u32 us) {
 }
 void osk_quest_sys_set_repeatable(OskQuestSys *qs, int on) {
     qs->repeatable = on;
+    if (on) qs->rng = 0x2545F491u;
     if (on && qs->cfg.start_slice_us) osk_quest_sys_set_start_slice(qs, 1000000000u);
 }
 int osk_quest_sys_repeatable(const OskQuestSys *qs) { return qs->repeatable; }
@@ -1816,6 +1822,10 @@ static const char *ref_name(const OskQuestSys *qs, u32 ref, int base_only) {
     if ((!n || !*n) && base && qs->t.npc) {
         const OskRecNpc *npc = (const OskRecNpc *)osk_rec_find(qs->t.npc, base);
         if (npc && npc->name) n = osk_q_str(qs, npc->name);
+    }
+    if ((!n || !*n) && !base_only) { /* a thing to use (the ship model of the Burglary Job) */
+        const OskRecActv *a = osk_q_actv(qs, ref);
+        if (a && a->name) n = osk_q_aist(qs, a->name);
     }
     return n && *n ? n : NULL;
 }

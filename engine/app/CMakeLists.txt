@@ -35,7 +35,7 @@ else()
   # T-E6: host/vcache_stats.cpp (OSK_VCACHE_STATS=out.json) simulates post-transform caches with meshoptimizer.
   file(GLOB app_meshopt CONFIGURE_DEPENDS ${OSK_ROOT}/third_party/meshoptimizer/src/*.cpp)
   add_executable(osk-sim ${app_common} ${CMAKE_CURRENT_SOURCE_DIR}/host/main_host.c ${CMAKE_CURRENT_SOURCE_DIR}/host/soak.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/host/side_player.c ${CMAKE_CURRENT_SOURCE_DIR}/host/side_craft.c ${CMAKE_CURRENT_SOURCE_DIR}/host/side_puzzle.c ${OSK_ROOT}/bench/script/setters.c ${OSK_ROOT}/bench/script/navpath.c ${CMAKE_CURRENT_SOURCE_DIR}/host/reach.c ${CMAKE_CURRENT_SOURCE_DIR}/host/pace.c ${CMAKE_CURRENT_SOURCE_DIR}/host/mock_submit.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/host/side_player.c ${CMAKE_CURRENT_SOURCE_DIR}/host/side_craft.c ${CMAKE_CURRENT_SOURCE_DIR}/host/side_puzzle.c ${CMAKE_CURRENT_SOURCE_DIR}/host/side_thief.c ${OSK_ROOT}/bench/script/setters.c ${OSK_ROOT}/bench/script/navpath.c ${CMAKE_CURRENT_SOURCE_DIR}/host/reach.c ${CMAKE_CURRENT_SOURCE_DIR}/host/pace.c ${CMAKE_CURRENT_SOURCE_DIR}/host/mock_submit.c
     ${CMAKE_CURRENT_SOURCE_DIR}/host/occ_oracle.c ${CMAKE_CURRENT_SOURCE_DIR}/host/gpu_pools.c ${OSK_ROOT}/engine/gfx/gfx_alloc.c
     ${OSK_ROOT}/engine/gfx/gfx_cpuskin.c ${CMAKE_CURRENT_SOURCE_DIR}/host/vcache_stats.cpp ${CMAKE_CURRENT_SOURCE_DIR}/host/offview_stats.c ${CMAKE_CURRENT_SOURCE_DIR}/host/ui_shots.cpp ${app_meshopt})
   target_include_directories(osk-sim PRIVATE ${OSK_ROOT}/bench/script ${OSK_ROOT}/engine/quest ${OSK_ROOT}/third_party/meshoptimizer/src ${OSK_ROOT}/tools ${OSK_ROOT}/tools/oskc)

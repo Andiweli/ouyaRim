@@ -3861,6 +3861,14 @@ static int app_crime_report_witnessed(OskHold hold, OskCrimeKind kind, u32 amoun
     return inc;
 }
 
+/* Something was stolen: a crime where it was seen, and what it was worth adds up with the hold (Faction.GetStolenItemValue*:
+ * the thieves' jobs ask for 500 gold in goods from a city). The unseen part is the original's (TESV.exe 0x6CC0D0). */
+static void app_crime_theft(u32 val) {
+    const OskHold hold = app_current_hold();
+    const int seen = app_crime_report_witnessed(hold, OSK_CRIME_THEFT, val, 0u) >= 0;
+    if (osk_quest_app_sys()) osk_quest_add_stolen_value(osk_quest_app_sys(), osk_crime_hold_faction(hold), (s32)val, seen);
+}
+
 static void app_crime_calm_guards(void);
 /* The hold's chest for what is taken from a prisoner: FACT STOL (stolen goods) or PLCN (the rest). NULL: no such chest in
  * the data (tools, unit tests); the crime module's own lists hold the things then. */
@@ -11001,6 +11009,7 @@ static const char *q3_form_name(void *user, u32 form) {
     if (!buf[0]) {
         OskItemInfo it;
         if (osk_items_get(form, &it) && it.name[0]) snprintf(buf, 64, "%s", it.name);
+        else osk_items_container_info(form, buf, 64, NULL);
     }
     return buf[0] ? buf : NULL;
 }
@@ -12030,7 +12039,7 @@ static int take_item(const OskWorldItemTarget *t, const char *name) {
         osk_stat_add("Items Stolen", n);
         if (CB.ok) {
             const u32 val = (u32)((it.value > 0 ? it.value : 1) * (n > 0 ? n : 1));
-            app_crime_report_witnessed(app_current_hold(), OSK_CRIME_THEFT, val, 0u);
+            app_crime_theft(val);
         }
     }
     if (osk_quest_app_sys()) /* (a dropped pile too: ref 0) */
@@ -12183,9 +12192,8 @@ void osk_app_item_acquired(u32 form, s32 count, u32 container_ref, int stolen) {
     if (stolen) {
         osk_stat_add("Items Stolen", count);
         if (CB.ok) {
-            const OskHold hold = app_current_hold();
             const u32 val = (u32)((it.value > 0 ? it.value : 1) * (count > 0 ? count : 1));
-            app_crime_report_witnessed(hold, OSK_CRIME_THEFT, val, 0u);
+            app_crime_theft(val);
         }
     }
     if (it.kind == OSK_ITEM_GOLD) osk_stat_add("Gold Found", count);
@@ -13889,6 +13897,7 @@ const OskSideBrain *osk_side_brain;
 static void mq_frame(f32 dt) {
     OskQuestSys *qs = osk_quest_app_sys();
     MQ.shot = 0;
+    if (MQ.on && qs) side_gift(qs);
     if (!MQ.on || !qs || MQ.done || dt <= 0.f) return;
     static int line_read;
     if (!line_read) {
@@ -15066,7 +15075,7 @@ static void bot_frame(f32 dt) {
         s_bot_jump = MQ.on && BOT.stuck_t >= 2.f && !bot_foe(); /* (once a second: Skuldafn's rubble out of the pit, MQ303 120) */
     }
     if (BOT.log_t <= 0.f) {
-        BOT.log_t = 5.f;
+        BOT.log_t = getenv("OSK_BOT_LOG") ? (f32)atof(getenv("OSK_BOT_LOG")) : 5.f; /* (s between two of these) */
         OSK_LOGI("bot: at (%.0f %.0f %.0f) cell %08x, target %d quest %08x obj %u ref %08x (%.0f %.0f %.0f) door %08x path %u still %.0f s",
                  (double)A.player.pos[0], (double)A.player.pos[1], (double)A.player.pos[2], (unsigned)(DR.interior ? DR.interior_cell : 0),
                  BOT.have, (unsigned)BOT.t.quest, (unsigned)BOT.t.objective, (unsigned)BOT.t.alias_ref, (double)BOT.t.pos[0],
@@ -15520,7 +15529,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         if (s_late < 0) s_late = getenv("OSK_CONSOLE_LATE") ? atoi(getenv("OSK_CONSOLE_LATE")) : 0;
         if (s_late > 0 && DR.phase == OSK_APP_TRANSITION_NONE && --s_late == 0) {
             const char *e = strchr(getenv("OSK_CONSOLE_LATE"), ':');
-            char b[256];
+            char b[1024];
             snprintf(b, sizeof b, "%s", e ? e + 1 : "");
             for (char *c = strtok(b, ";"); c; c = strtok(NULL, ";")) OSK_LOGI("app: console: %s: %s", c, osk_console_exec(c) ? "done" : "failed");
         }
