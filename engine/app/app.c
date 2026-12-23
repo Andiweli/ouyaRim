@@ -14406,6 +14406,7 @@ static void mq_talked_out_add(u32 ref) {
 int osk_app_mq_state(void) { return MQ.on ? 1 + MQ.done : 0; }
 u32 osk_app_mq_nearly_stuck(void) { return MQ.nearly; } /* counts up 30 s before each STUCK (a save there repeats it) */
 static int side_on(void); /* side_bot.inc.h */
+static int side_waits_dragon(void);
 static void side_into(u32 trigger, const f32 at[3], u32 world, u32 cell);
 static int side_meet(u32 who, f32 within, const f32 at[3], u32 world, u32 cell);
 static u32 side_quest(void);
@@ -15477,6 +15478,7 @@ static void bot_frame(f32 dt) {
         if (h[0] == -1.f && (!e || sscanf(e, "%f %f %f %f", &h[0], &h[1], &h[2], &h[3]) < 3)) h[0] = h[2] = 0.f;
         if (h[2] > 0.f && hypotf(h[0] - A.player.pos[0], h[1] - A.player.pos[1]) < h[2] && (h[3] <= 0.f || (h[3] -= dt) > 0.f || (h[2] = 0.f))) return;
     }
+    if (side_waits_dragon()) return;
     const OskInventory *inv = osk_inv_player();
     static u32 wore;
     static f32 arm_t;
@@ -16223,9 +16225,15 @@ static void bot_frame(f32 dt) {
         memmove(BOT.pts[0], BOT.pts[1], (size_t)(--BOT.n) * 12), i--;
     }
     if (bot_foe()) { BOT.stuck_t = 0.f; return; }
+    if (side_on() && A.player.swimming && BOT.n && dx * dx + dy * dy < 900.f * 900.f && fabsf(BOT.pts[0][2] + 50.f - A.player.pos[2]) > 50.f &&
+        BOT.pts[0][2] < A.player.pos[2] + A.player.water_depth - 150.f) { /* his way leads through a flooded tunnel (Forelhost's well): down, along its ground, up */
+        QG.walk = 2, QG.walk_yaw = atan2f(dx, dy), s_bot_jump = 0;
+        A.camera.yaw = QG.walk_yaw, A.camera.pitch = fmaxf(fminf(atan2f(BOT.pts[0][2] + 50.f - A.player.pos[2], hypotf(dx, dy)), 1.2f), -1.4f);
+        return;
+    }
     if (side_on() && A.player.swimming && BOT.t.in_player_space && !BOT.t.door) { /* what lies on the ground of a lake: he dives for it */
         const f32 x = BOT.t.pos[0] - A.player.pos[0], y = BOT.t.pos[1] - A.player.pos[1], z = BOT.t.pos[2] - A.player.pos[2], l = hypotf(x, y);
-        if (z < -60.f && l < 500.f) {
+        if (z < -60.f && l < 500.f && !BOT.n) {
             QG.walk = 2, QG.walk_yaw = l > 20.f ? atan2f(x, y) : A.camera.yaw, s_bot_jump = 0;
             A.camera.yaw = QG.walk_yaw, A.camera.pitch = fmaxf(atan2f(z, l), -1.4f);
             return;

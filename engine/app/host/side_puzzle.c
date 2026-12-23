@@ -58,6 +58,10 @@ typedef struct { const char *quest; s16 from, to; u8 how; u32 ref, item; f32 amo
 static const Step k_steps[] = {
     {"@16EA1", 0, 0, OSK_SIDE_USE, 0x24D03u, 0, 0}, {"@16EA1", 0, 0, OSK_SIDE_USE, 0x5707Cu, 0, 0}, {"@16EA1", 0, 0, OSK_SIDE_USE, 0x5707Au, 0, 0}, /* Bloodlet Throne: into the arena, on, and out of it */
     {"@151F3", 0, 0, OSK_SIDE_USE, 0x5EBE3u, 0, 0}, {"@151F3", 0, 0, OSK_SIDE_USE, 0x5EBE4u, 0, 0}, /* Soljund's Sinkhole: a lever on either wall for the one gate */
+    /* Folgunthur: the claw in the keyhole for the bridge, then the two levers of four that leave all four gates open */
+    {"@15280", 0, 0, OSK_SIDE_USE, 0xE6CD3u, 0, 0}, {"@15280", 0, 0, OSK_SIDE_USE, 0x85657u, 0, 0}, {"@15280", 0, 0, OSK_SIDE_USE, 0x85659u, 0, 0},
+    {"@22F52", 0, 0, OSK_SIDE_TAKE, 0x7C25Fu, 0, 0}, /* Forelhost: the gate opens when the claw is taken off its pedestal */
+    {"@ABD31", 0, 0, OSK_SIDE_USE, 0xD01E3u, 0, 0}, /* Frostmere Crypt: the lever of the bridge and the gate below it */
     {"@151FA", 0, 0, OSK_SIDE_TRIGGER, 0x26460u, 0, 0}, /* Serpent's Bluff: the plate before the little gate lifts it */
     {"@15258", 0, 0, OSK_SIDE_TRIGGER, 0xC7C8Fu, 0, 0}, /* Ilinalta's Deep: the rubble he goes back up on falls only once he has been at the far end */
     /* Powers of the Elements: on each pedestal it is lit by its element, and the last book is read */
@@ -159,6 +163,7 @@ static const Step k_steps[] = {
     /* The Forsworn Conspiracy: Margret's journal from the table in her room, Weylin's note from his chest, both read; then Nepos' and Thonar's */
     {"MS01", 20, 94, OSK_SIDE_LOOT, 0xD3E6Cu, 0xD3E6Bu, 0}, {"MS01", 20, 94, OSK_SIDE_WEAR, 0, 0xD3E6Bu, 0},
     {"MS01", 20, 94, OSK_SIDE_LOOT, 0xD670Eu, 0xD670Fu, 0}, {"MS01", 20, 94, OSK_SIDE_WEAR, 0, 0xD670Fu, 0},
+    {"MS01", 20, 94, OSK_SIDE_WEAR, 0, 0xD672Au, 0}, {"MS01", 20, 94, OSK_SIDE_WEAR, 0, 0xD672Bu, 0}, {"MS01", 20, 94, OSK_SIDE_WEAR, 0, 0xD674Au, 0},
     {"DA15", 50, 50, OSK_SIDE_TRIGGER, 0x85C55u, 0, 0}, /* (Sheogorath's tea: over to him) */
     /* the Whispering Door: Hulda's rumour, and the Jarl asked about his child */
     {"DA08", 0, 0, OSK_SIDE_TALK, 0x1A66Eu, 0, 0}, {"DA08", 0, 0, OSK_SIDE_TALK, 0x1A677u, 0, 0},

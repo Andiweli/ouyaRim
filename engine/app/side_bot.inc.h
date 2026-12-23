@@ -717,3 +717,10 @@ next:
              (unsigned)SIDE.g.how, (unsigned)SIDE.g.ref, SIDE.g.ref ? osk_quest_ref_name(qs, SIDE.g.ref) : "", (unsigned)SIDE.g.item, (double)SIDE.g.hours,
              (double)SIDE.g.pos[0], (double)SIDE.g.pos[1], (double)SIDE.g.pos[2], (unsigned)SIDE.g.world, (unsigned)SIDE.g.cell);
 }
+
+/* A dragon on the wing comes to him: walking under it led him into the barrow's door and out again, for good. */
+static int side_waits_dragon(void) {
+    OskActorState as;
+    return SIDE.kill && !DR.interior && osk_actors_get_loaded(SIDE.kill, &as) && as.dragon && !as.dead && as.pos[2] - A.player.pos[2] > 200.f &&
+           hypotf(as.pos[0] - A.player.pos[0], as.pos[1] - A.player.pos[1]) < 4000.f && !bot_foe();
+}
