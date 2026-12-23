@@ -131,7 +131,7 @@ static const Step k_steps[] = {
     {"FreeformWhiterunQuest01", 0, 0, OSK_SIDE_WAIT, 0, 10, 0}, {"FreeformWhiterunQuest01", 0, 0, OSK_SIDE_TRIGGER, 0x92A6Bu, 0, 0}, {"FreeformWhiterunQuest01", 0, 0, OSK_SIDE_WAIT, 0, 0, -60},
     {"FreeformWhiterunQuest01", 0, 0, OSK_SIDE_TALK, 0x1A68Cu, 1, 0}, {"FreeformWhiterunQuest01", 0, 0, OSK_SIDE_TALK, 0x1A66Bu, 0, 0},
     /* Gorm speaks of his Jarl in the inn only, over his supper */
-    {"FreeformMorthalB", 0, 0, OSK_SIDE_VISIT, 0x1AA69u, 3000, 0}, {"FreeformMorthalB", 0, 0, OSK_SIDE_WAIT, 0, 19, 0}, {"FreeformMorthalB", 0, 0, OSK_SIDE_TALK, 0x1AA69u, 1, 0},
+    {"FreeformMorthalB", 0, 0, OSK_SIDE_VISIT, 0x1AA69u, 3000, 0}, {"FreeformMorthalB", 0, 0, OSK_SIDE_WAIT, 0, 18, 0}, {"FreeformMorthalB", 0, 0, OSK_SIDE_TALK, 0x1AA69u, 1, 0},
     {"FreeformMorthalB", 10, 10, OSK_SIDE_TALK, 0x41FB9u, 1, 0},
     {"FreeformRiften02", 20, 20, OSK_SIDE_TALK, 0x19E03u, 1, 0},
     /* Vald's debt: he names it when he is offered money; Maven wants a quill for it, which lies in the lake */
@@ -187,7 +187,7 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
     if (s->how == OSK_SIDE_WAIT && s->item) {
         const double day = osk_quest_game_days(qs), h = (day - floor(day)) * 24.;
         g->hours = (f32)fmod((double)s->item - h + 24., 24.), g->item = 0;
-        if (g->hours > 23.f) g->hours = 0.f, g->secs = 1.f; /* (it is that hour) */
+        if (g->hours > 23.f - 0.4f) g->hours = 0.f, g->secs = 1.f; /* (it is that hour) */
     } else if (s->how == OSK_SIDE_WAIT) { if (s->amount < 0.f) g->secs = -s->amount; else g->hours = s->amount; }
     return 1;
 }
