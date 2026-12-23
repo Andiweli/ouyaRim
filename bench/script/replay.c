@@ -1160,7 +1160,7 @@ static u32 bot_shout_level(OskQuestSys *qs, u32 form, const OskRecShou *sh) {
     while (n < 3 && sh->words[n] && sh->spells[n] && (osk_quest_word_state(qs, sh->words[n]) & OSK_QWORD_UNLOCKED)) n++;
     return n;
 }
-static void bot_shop(OskQuestSys *qs, u32 ref);
+static u32 bot_shop(OskQuestSys *qs, u32 ref);
 static int bot_cast_ok(u32 key, u32 limit);
 /* in the app (engine/app/host/side_player.c) he casts, puts on and gives with his own hands: 1 = it was passed on */
 static int (*g_app_does)(u32 how, u32 ref, u32 item);
@@ -1391,7 +1391,8 @@ static int bot_cast(OskQuestSys *qs, u32 quest) {
 /* T-QUEST8: a scene of the quest waits for the player to hold up a ward (Tolfdir's lesson, MG01) */
 /* T-QUEST8: the script of `ref` did nothing when used: it may want something common the player can buy (a roll of paper
  * and charcoal for Calcelmo's stone, TG06): the ordinary things it names that the player lacks. */
-static void bot_shop(OskQuestSys *qs, u32 ref) {
+static u32 bot_shop(OskQuestSys *qs, u32 ref) { /* how many things he got */
+    u32 got = 0;
     const u32 forms[2] = {ref, osk_q_ref_base(qs, ref)};
     for (u32 f = 0; f < 2; f++) {
         const OskScrBindForm *bf = osk_script_bindings_find(qs->bind, forms[f]);
@@ -1403,10 +1404,12 @@ static void bot_shop(OskQuestSys *qs, u32 ref) {
                 if (!it || it == 0xF || osk_q_fdir(qs, it) != OSK_FOURCC('M', 'I', 'S', 'C') || osk_q_item_count(qs, OSK_PLAYER_REF, it) > 0) continue;
                 osk_q_item_add(qs, OSK_PLAYER_REF, it, 1);
                 osk_quest_item_taken(qs, 0, it, 1, 0, 0);
+                got++;
                 OSK_LOGI("replay bot: buys %08x, which %08x wants", (unsigned)it, (unsigned)ref);
             }
         }
     }
+    return got;
 }
 /* T-QUEST8: a line of the next stages asks for ordinary things ("bring me a Daedra heart and troll fat", DA06): what any
  * player can buy or gather (ingredients, misc, potions, soul gems that no script moves); the line's own quest conditions hold */

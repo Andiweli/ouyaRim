@@ -7,7 +7,7 @@ static struct {
     u32 quest;
     int have, hit, talked, said, ok, busy, over, barred; /* over: 1 nothing left to try */
     OskSideGoal g;
-    f32 t, at_t, idle_t, busy_t, look_t, wait_t;
+    f32 t, at_t, hold_t, idle_t, busy_t, look_t, wait_t;
     u32 space, waited, kill; /* kill: whom he is after; s_side_kill once he is close: from there it is a fight */
     s32 sig;
 } SIDE;
@@ -231,15 +231,20 @@ static void side_frame(OskQuestSys *qs, f32 dt) {
     if (bot_foe() || (SIDE.busy && SIDE.busy_t < 75.f)) { SIDE.idle_t = 0.f; return; }
     if (SIDE.barred) BOT.have = 0, SIDE.idle_t += 3.f; /* (its marker lies behind a door he cannot open) */
     const f32 d = BOT.have ? hypotf(BOT.t.pos[0] - A.player.pos[0], BOT.t.pos[1] - A.player.pos[1]) : 0.f;
+    { /* round and round somebody who stands and waits for something else (Tolfdir before the grate, MG02 60: a lever) */
+        static f32 hold[3];
+        if (BOT.have && !BOT.t.door && d < 700.f && hypotf(BOT.t.pos[0] - hold[0], BOT.t.pos[1] - hold[1]) < 150.f) SIDE.hold_t += dt;
+        else if (BOT.have) SIDE.hold_t = 0.f, memcpy(hold, BOT.t.pos, 12);
+    }
     const int at = BOT.have && !BOT.t.door && d < 220.f && fabsf(BOT.t.pos[2] - A.player.pos[2]) < 200.f;
     if (at && BOT.t.container && SIDE.idle_t > 1.5f && SIDE.idle_t - dt <= 1.5f && (!osk_quest_ref_is_actor(qs, BOT.t.container) || osk_quest_ref_dead(qs, BOT.t.container)))
         side_loot(BOT.t.container, 0); /* the marker is on a chest or a body: what the quest wants is in it */
     OskQuestTarget any[2];
     const int none = !osk_side_brain->targets(qs, q, any, 2);
-    if (BOT.have && !at && s_mq_nearer_t < 60.f && !SIDE.barred) { SIDE.idle_t = 0.f; return; } /* on the way */
+    if (BOT.have && !at && s_mq_nearer_t < 60.f && SIDE.hold_t < 45.f && !SIDE.barred) { SIDE.idle_t = 0.f; return; } /* on the way */
     if (!none && !BOT.have && MQ.since < 40.f && !SIDE.barred) return;                          /* elsewhere: mq_frame takes him there */
     if ((SIDE.idle_t += dt) < (at ? 9.f : 5.f)) return;
-    SIDE.idle_t = 0.f;
+    SIDE.idle_t = SIDE.hold_t = 0.f;
     osk_side_brain->next(qs, q, A.player.pos, DR.interior ? 0 : DR.cur_world, DR.interior ? DR.interior_cell : 0, &SIDE.g);
     if (SIDE.g.how == OSK_SIDE_DID) return;
     if (SIDE.g.how == OSK_SIDE_NOTHING) { SIDE.over = 1; return; }

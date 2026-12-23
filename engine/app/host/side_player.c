@@ -93,7 +93,9 @@ static int sp_does(u32 how, u32 ref, u32 item) { /* what the replay's player wou
 }
 static void sp_result(OskQuestSys *qs, const OskSideGoal *g, int ok) {
     if (g->how == OSK_SIDE_TALK && !ok) sp_talked_out(g->ref);
-    if (g->how == OSK_SIDE_USE) bot_cast_ok(0xAC0000u ^ g->ref, 1); /* (used: the next time he brings what its script names) */
+    /* used, and it wants something he has not got (Calcelmo's stone: paper and charcoal, TG06 40): he gets it and comes back */
+    if (g->how == OSK_SIDE_USE && ok && bot_cast_ok(0xAC0000u ^ g->ref, 1) && bot_shop(qs, g->ref))
+        for (u32 t = 0; t < g_bot.ntried; t++) if (g_bot.tried[t] == g->ref) g_bot.tried[t] = 0;
 }
 /* OSK_SIDE_VARS="C00.::StoryQuestIsRunning_var,CR05.::IsActive_var": the scripts' variables, each time he thinks (debug) */
 static void sp_vars(OskQuestSys *qs) {
@@ -325,7 +327,14 @@ static void sp_said(OskQuestSys *qs, const OskDialogueView *v, u32 pick) {
     g_pickn[pick_slot(pick_key(v->choice_topic[pick], v->speaker))]++;
     g_pickn[pick_slot(v->choice_topic[pick])]++;
 }
-static const OskSideBrain k_brain = {sp_quest, sp_over, bot_targets, sp_busy, sp_next, sp_choice, sp_said, sp_result};
+/* the markers; one on a load door means: through it (the Katariah's anchor chain, DB11 15) */
+static u32 sp_targets(OskQuestSys *qs, u32 q, OskQuestTarget *t, u32 cap) {
+    const u32 n = bot_targets(qs, q, t, cap);
+    for (u32 i = 0; i < n; i++)
+        if (!t[i].door && t[i].alias_ref && t[i].in_player_space && osk_rec_find(qs->t.door, t[i].alias_ref)) t[i].door = t[i].alias_ref;
+    return n;
+}
+static const OskSideBrain k_brain = {sp_quest, sp_over, sp_targets, sp_busy, sp_next, sp_choice, sp_said, sp_result};
 void side_player_init(const char *data) { /* after the app is up, for OSK_BOT=mq:... */
     OskQuestSys *qs = osk_quest_app_sys();
     const char *b = getenv("OSK_BOT");

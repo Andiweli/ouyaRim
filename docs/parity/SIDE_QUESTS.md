@@ -41,7 +41,7 @@ under the crosshair, get through to somebody), so it was done for him; that is n
 | quest | state | stages | reason |
 |---|---|---|---|
 | MG01 | finished | 10 20 30 40 50 200 |  |
-| MG02 | stuck | 10 20 25 30 | stage 30, running: 2400 s without a new stage, at (-421 4631 -250) cell 00015220 world 0000003c; open: 30 |
+| MG02 | stuck | 10 20 25 30 40 50 60 | stage 60, running: 2400 s without a new stage, at (-2143 7482 -516) cell 00015220 world 0000003c; open: 60 |
 | MG03 | not begun |  |  |
 | MG04 | not begun |  |  |
 | MG05 | not begun |  |  |
