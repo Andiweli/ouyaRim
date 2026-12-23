@@ -95,7 +95,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TG04Post | yes | 200 |  |
 | TGCrownMisc | yes | 200 |  |
 | TGFenceCaravan | yes | 200 |  |
-| TGLarceny | no | 85 | stage 85, running: no way on, at (172825 -97185 10694) cell 00000000 world 00016bb4 |
+| TGLarceny | no | 80 | stage 80, running: 2400 s without a new stage, at (11830 14189 -7273) cell 000466cb world 0000003c; open objective: 80 "Return the Eye of the Falmer to Delvin" |
 | TG03SP | yes | 200 |  |
 | TG00 | yes | 200 |  |
 | TG01 | yes | 200 |  |
@@ -186,7 +186,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DA13 | yes | 100 |  |
 | DA14 | yes | 200 |  |
 | DA15 | yes | 200 |  |
-| DA16 | helped | 200 | set down behind the door 12790 units on: no way there on foot |
+| DA16 | helped | 200 | set down behind the door 10873 units on: no way there on foot |
 | DA01Intro | yes | 100 |  |
 | DA03Start | yes | 200 |  |
 | DA07intro | yes |  |  |
@@ -270,7 +270,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | dunFrostmereCryptQST | yes | 100 |  |
 | dunHunterQST | yes | 100 |  |
 | dunTrevasWatchQST | yes | 100 |  |
-| dunValthumeQST | helped | 60 | helped in a fight: 0004cf61 out of his reach 25 s, killed |
+| dunValthumeQST | helped | 60 | helped in a fight: fight with 0008d798 over 300 s, beaten down to 10% health |
 | dunVolunruudQST | yes | 100 |  |
 
 ## Civil War: 15 of 19
@@ -282,15 +282,15 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | CW02A | yes | 200 |  |
 | CW02B | yes | 200 |  |
 | CW03 | yes | 255 |  |
-| CWCampaignObj | no |  | did not begin: stage 0, not running: no way on, at (134876 35210 -12454) cell 00000000 world 0001691d |
-| CWFortSiegeCapital | no | 9999 | stage 9999, not running: no way on, at (195 2773 -16) cell 000165a3 world 0001a26f |
+| CWCampaignObj | no |  | did not begin: stage 0, not running: no way on, at (134879 35203 -12453) cell 00000000 world 0001691d |
+| CWFortSiegeCapital | no | 9999 | stage 9999, not running: no way on, at (195 2762 -16) cell 000165a3 world 0001a26f |
 | CWFortSiegeFort | yes | 300 |  |
 | CWMission03 | yes | 255 |  |
 | CWMission04 | yes | 255 |  |
 | CWMission07 | yes | 255 |  |
 | CWObj | yes | 255 |  |
-| CWResolution01 | no |  | did not begin: stage 0, not running: no way on, at (134876 35210 -12454) cell 00000000 world 0001691d |
-| CWResolution02 | no |  | did not begin: stage 0, not running: no way on, at (134876 35210 -12454) cell 00000000 world 0001691d |
+| CWResolution01 | no |  | did not begin: stage 0, not running: no way on, at (134879 35203 -12453) cell 00000000 world 0001691d |
+| CWResolution02 | no |  | did not begin: stage 0, not running: no way on, at (134879 35203 -12453) cell 00000000 world 0001691d |
 | CWSiegeAttackObj | cut |  | nothing in the game's data starts it |
 | CWSiegeDefendObj | cut |  | nothing in the game's data starts it |
 | CWSiegeObj | yes | 9999 |  |
