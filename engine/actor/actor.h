@@ -838,7 +838,8 @@ typedef struct OskActorDirective {
                              * kind: 0 none, 1 go to / stay at goal, 2 ride (T-QUEST2): placed at goal facing
                              * `heading` every frame, idle pose, no walking / ground snap (vehicle seat),
                              * 3 tethered cart horse: pinned to exact logical XY + heading with ground-snapped Z,
-                             * walk/trot blended from displacement, anchor/anchor_rot = cart world transform for harness */
+                             * walk/trot blended from displacement, anchor/anchor_rot = cart world transform for harness,
+                             * 4 the horse under the player: at goal / heading as they are, playing `ride`; still: off the ground, or swimming */
     f32 goal[3];            /* current location (exterior world or interior cell the actors run in) */
     f32 radius;
     f32 heading;            /* kind 2; kind 1 with `faces`: which way he turns once there */
@@ -861,7 +862,13 @@ typedef struct OskActorDirective {
     u8 fights; /* issue #18: with someone to fight it leaves this flight and fights; 0: it flies on as it is told */
     u8 act_aim; /* issue #4: the shout is aimed at `act_at` (its package's ShoutTarget); 0 = straight ahead */
     f32 act_at[3];
+    const struct OskRidePose *ride; /* kind 4 (game/ride.h); copied */
 } OskActorDirective;
+/* Somebody is about to get on horse `ref`: reads the clips it needs, 1 once they are there. */
+int osk_actors_ride_load(u32 ref);
+/* Its saddle as drawn this frame: a 3x4 matrix in the horse's own space (x right, y ahead, z up, from where it stands and the way
+ * it faces). 0: it has no pose, or no saddle. */
+int osk_actors_saddle(u32 ref, f32 out[12]);
 /* T-INTROVIS: model-space position (x right, y forward, z up; unscaled) of `bone` ("NPC Head [Head]") at t = 0 of an
  * idle clip on the human (male) skeleton, for placing the first-person camera of the player riding the cart. Loads the
  * clip on first use: returns 0 until it is available. */

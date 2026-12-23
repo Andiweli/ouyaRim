@@ -61,6 +61,8 @@ void osk_camera_vanity_tick(OskCamera *c, const OskInput *input, f32 dt);
 void osk_camera_vanity_reset(OskCamera *c, int restore_mode);
 /* Place the camera relative to the player. world may be NULL (no collision). */
 void osk_camera_update(OskCamera *c, const OskPlayer *player, const OskCollisionWorld *w, f32 dt);
+/* ... on horseback, in third person (INI fOverShoulderHorse...): `dist` behind `pivot`, `side` and `up` of it. */
+void osk_camera_ride(OskCamera *c, const f32 pivot[3], f32 side, f32 up, f32 dist, const OskCollisionWorld *world, f32 dt);
 /* Free-fly debug camera movement (mode == OSK_CAMERA_FREE). */
 void osk_camera_free_move(OskCamera *c, const OskInput *input, f32 dt);
 

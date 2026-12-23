@@ -158,6 +158,7 @@ OskHitResult osk_pcombat_take_hit(OskPlayerCombat *pc, const OskHit *hit, const 
                                   const OskCombatGmst *g);
 /* The same with the perk entries of both (`blow`, NULL: as above): what they make of it depends on whether it is blocked. */
 struct OskBlow;
+void osk_pcombat_stagger(OskPlayerCombat *pc); /* without a blow: thrown off a horse */
 OskHitResult osk_pcombat_take_blow(OskPlayerCombat *pc, const OskHit *hit, const struct OskBlow *blow, const f32 from[3],
                                    const OskPlayer *player, const OskCombatGmst *g);
 /* What the current / last power attack is: OSK_PATK_DUAL when both weapons strike, else pc->power_dir. */

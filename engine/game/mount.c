@@ -1,15 +1,19 @@
-/* Horse Riding, Mounted Combat, Furniture Sitting & Object Grab/Carry / Telekinesis (Skyrim LE). */
+/* Horse Riding, Furniture Sitting & Object Grab/Carry / Telekinesis (Skyrim LE). */
 #include "game/mount.h"
 
 #include <math.h>
 #include <string.h>
 
 #include "game/game_math.h"
-#include "game/player_combat.h"
 
-#define HORSE_SKIN 0.5f
 #define MOUNT_RESUME_DIST 256.f /* the rider of a saved game is in the saddle, not further from the horse */
-#define MOUNT_BOW_ARC_RAD GM_DEG(135.0f) /* +/- 135 deg around horse heading */
+/* How the original's horse answers the stick, measured in it (docs/riding.md) */
+#define TURN_EASE 20.0f    /* 1/s: at its full rate to within a few degrees */
+#define TURN_ACCEL 20.0f   /* radians/s per second: 0.12 s until it turns at its full rate; it stops at once */
+#define SPEED_UP 800.0f    /* units/s per second */
+#define SPEED_DOWN 800.0f
+#define STAMINA_REGEN 0.1f /* RACE HorseRace: 10 % a second */
+#define STAMINA_WAIT_S 1.0f
 
 static f32 wrap_pi(f32 a) {
     while (a > GM_PI) a -= 2.0f * GM_PI;
@@ -22,78 +26,141 @@ static int finite3(const f32 v[3]) {
 }
 
 /* ============================================================================
- * 1. HORSE RIDING & MOUNTED COMBAT
+ * 1. HORSE RIDING
  * ============================================================================ */
+
+void osk_mount_set_settings(OskMountState *m, const OskGameSettings *s) {
+    if (!m || !s) return;
+    m->shape = *s;
+    m->shape.radius = OSK_HORSE_RADIUS;
+    m->shape.height = m->shape.sneak_height = OSK_HORSE_HEIGHT;
+    m->shape.eye_height = m->shape.sneak_eye_height = 0.9f * OSK_HORSE_HEIGHT;
+    m->shape.max_slope = GM_DEG(OSK_HORSE_MAX_SLOPE_DEG);
+    m->shape.swim_depth = OSK_HORSE_SWIM_DEPTH;
+    m->body.settings = &m->shape;
+}
 
 void osk_mount_init(OskMountState *m) {
     if (!m) return;
     memset(m, 0, sizeof *m);
-    m->max_stamina = OSK_HORSE_STAMINA_MAX;
-    m->stamina = OSK_HORSE_STAMINA_MAX;
-    gm_set(m->ground_normal, 0.f, 0.f, 1.f);
+    m->stamina = m->max_stamina = OSK_HORSE_STAMINA_MAX;
+    m->sprint_cost = 7.f;
+    m->scale = 1.f;
+    OskGameSettings s;
+    osk_game_settings_defaults(&s);
+    osk_mount_set_settings(m, &s);
+}
+
+static void follow_owned(OskMountState *m) {
+    if (m->owned_horse_ref != m->horse_ref) return;
+    gm_copy(m->owned_horse_pos, m->pos);
+    m->owned_horse_heading = m->heading;
+}
+
+static void put(OskMountState *m, const f32 pos[3], f32 heading) {
+    m->heading = wrap_pi(heading);
+    osk_player_init(&m->body, &m->shape, pos, m->heading);
+    osk_player_set_height_scale(&m->body, m->scale);
+    m->body.grounded = 1;
+    gm_copy(m->pos, pos);
+    gm_set(m->vel, 0.f, 0.f, 0.f);
+    m->speed = m->turn = m->gather_t = m->rear_t = 0.f;
+    m->rearing = m->sprinting = m->swimming = 0;
+    m->grounded = 1;
+    m->gait = OSK_HORSE_GAIT_IDLE;
 }
 
 int osk_mount_enter(OskMountState *m, u32 horse_ref, const f32 pos[3], f32 heading) {
     if (!m || !horse_ref || !pos || !finite3(pos) || !isfinite(heading)) return 0;
-    const int same_horse = (m->horse_ref == horse_ref && m->max_stamina > 0.f);
+    if (m->horse_ref != horse_ref) {
+        m->stamina = m->max_stamina = OSK_HORSE_STAMINA_MAX;
+        m->tired = 0;
+        m->stamina_wait = 0.f;
+        m->scale = 1.f;
+    }
     m->active = 1;
+    m->phase = OSK_MOUNT_RIDES;
+    m->phase_t = 0.f;
+    m->events = m->stagger = 0;
     m->resume_ref = 0;
     m->horse_ref = horse_ref;
-    gm_copy(m->pos, pos);
-    gm_copy(m->prev_pos, pos);
-    gm_set(m->vel, 0.f, 0.f, 0.f);
-    m->heading = wrap_pi(heading);
-    gm_set(m->ground_normal, 0.f, 0.f, 1.f);
-    m->grounded = 1;
-    m->sprinting = 0;
-    m->jumped = 0;
-    m->gait = OSK_HORSE_GAIT_IDLE;
-    if (!same_horse) {
-        m->max_stamina = OSK_HORSE_STAMINA_MAX;
-        m->stamina = m->max_stamina;
-        m->stamina_exhausted = 0;
-        m->stamina_regen_delay = 0.f;
-    }
-    m->swinging = 0;
-    m->swing_hit_done = 0;
-    m->swing_t = 0.f;
-    m->attack_hold_t = 0.f;
-    m->bow_drawn = 0;
-    m->bow_shot = 0;
-    m->bow_no_ammo = 0;
-    m->bow_draw_t = 0.f;
-    m->bow_aim_yaw = m->heading;
-    if (m->owned_horse_ref == horse_ref) {
-        gm_copy(m->owned_horse_pos, pos);
-        m->owned_horse_heading = m->heading;
-    }
+    put(m, pos, heading);
+    osk_ride_begin(&m->anim, horse_ref);
+    follow_owned(m);
     m->rev++;
     return 1;
 }
 
+void osk_mount_set_horse(OskMountState *m, f32 max_stamina, f32 sprint_cost, f32 scale) {
+    if (max_stamina > 0.f && isfinite(max_stamina)) {
+        m->stamina = m->max_stamina > 0.f ? m->stamina / m->max_stamina * max_stamina : max_stamina;
+        m->max_stamina = max_stamina;
+    }
+    if (sprint_cost > 0.f) m->sprint_cost = sprint_cost;
+    if (scale > 0.f) m->scale = scale, osk_player_set_height_scale(&m->body, scale);
+}
+
+void osk_mount_climb(OskMountState *m) {
+    if (!m || !m->active) return;
+    m->phase = OSK_MOUNT_GETS_ON;
+    m->phase_t = 0.f;
+}
+
+int osk_mount_alight(OskMountState *m) {
+    if (!m || !m->active || m->phase != OSK_MOUNT_RIDES || (!m->grounded && !m->swimming) || m->gather_t > 0.f) return 0;
+    m->phase = OSK_MOUNT_GETS_OFF;
+    m->phase_t = 0.f;
+    m->rearing = 0;
+    return 1;
+}
+
+/* x to its right, y ahead of it */
+static void beside(const OskMountState *m, f32 x, f32 y, f32 out[3]) {
+    const f32 c = cosf(m->heading), s = sinf(m->heading);
+    out[0] = m->pos[0] + x * c + y * s;
+    out[1] = m->pos[1] - x * s + y * c;
+    out[2] = m->pos[2];
+}
+
 int osk_mount_exit(OskMountState *m, f32 out_dismount_pos[3]) {
     if (!m || !m->active) return 0;
-    /* Dismount to the left of the horse (heading 0 = +Y cw -> right is (+cos, -sin), left is (-cos, +sin)). */
-    const f32 cy = cosf(m->heading), sy = sinf(m->heading);
-    f32 dismount[3] = {
-        m->pos[0] - cy * OSK_HORSE_DISMOUNT_OFFSET,
-        m->pos[1] + sy * OSK_HORSE_DISMOUNT_OFFSET,
-        m->pos[2]
-    };
-    if (out_dismount_pos) gm_copy(out_dismount_pos, dismount);
-    if (m->owned_horse_ref == m->horse_ref) {
-        gm_copy(m->owned_horse_pos, m->pos);
-        m->owned_horse_heading = m->heading;
-    }
+    if (out_dismount_pos) beside(m, OSK_RIDE_OFF_X * m->scale, OSK_RIDE_OFF_Y * m->scale, out_dismount_pos);
+    follow_owned(m);
     m->active = 0;
-    m->sprinting = 0;
+    m->phase = OSK_MOUNT_RIDES;
+    m->sprinting = m->rearing = 0;
     m->gait = OSK_HORSE_GAIT_IDLE;
-    m->swinging = 0;
-    m->bow_drawn = 0;
-    m->bow_shot = 0;
     gm_set(m->vel, 0.f, 0.f, 0.f);
     m->rev++;
     return 1;
+}
+
+void osk_mount_side(const OskMountState *m, const OskCollisionWorld *world, f32 radius, f32 height, f32 out[3]) {
+    static const f32 kAt[5][2] = {{OSK_RIDE_OFF_X, OSK_RIDE_OFF_Y}, {-OSK_RIDE_OFF_X, OSK_RIDE_OFF_Y}, {-65.f, OSK_RIDE_OFF_Y}, {0.f, -120.f}, {0.f, 130.f}};
+    beside(m, kAt[0][0] * m->scale, kAt[0][1] * m->scale, out);
+    if (!world) return;
+    const OskCapsule cap = {radius, height};
+    for (u32 i = 0; i < 5; i++) {
+        f32 to[3], from[3], move[3];
+        beside(m, kAt[i][0] * m->scale, kAt[i][1] * m->scale, to);
+        gm_copy(from, m->pos);
+        from[2] += 40.f; /* over what a leg steps over, and up the slope the horse stands on */
+        gm_sub(move, to, m->pos);
+        OskSweepHit h;
+        if (osk_collision_sweep_capsule(world, &cap, from, move, 0.5f, &h)) {
+            const f32 l = sqrtf(gm_dot(move, move));
+            if (l * h.t < m->shape.radius + 2.f * radius) continue;
+            gm_madd(to, m->pos, move, h.t);
+        }
+        to[2] = m->pos[2] + 40.f;
+        if (!m->swimming) {
+            if (!osk_collision_ground_probe(world, &cap, to, 140.f, 0.5f, &h)) continue; /* a drop */
+            to[2] -= 140.f * h.t;
+        } else to[2] = m->pos[2];
+        gm_copy(out, to);
+        return;
+    }
+    gm_copy(out, m->pos); /* boxed in: where the horse is */
 }
 
 void osk_mount_set_owned_horse(OskMountState *m, u32 horse_ref, const f32 pos[3], f32 heading) {
@@ -111,278 +178,126 @@ int osk_mount_fast_travel_transfer(OskMountState *m, const f32 dest_pos[3], f32 
     if (!m || !m->owned_horse_ref || !dest_pos || !finite3(dest_pos) || !isfinite(dest_heading)) return 0;
     gm_copy(m->owned_horse_pos, dest_pos);
     m->owned_horse_heading = wrap_pi(dest_heading);
-    if (m->active && m->horse_ref == m->owned_horse_ref) {
-        gm_copy(m->pos, dest_pos);
-        gm_copy(m->prev_pos, dest_pos);
-        m->heading = m->owned_horse_heading;
-        gm_set(m->vel, 0.f, 0.f, 0.f);
-    }
+    if (m->active && m->horse_ref == m->owned_horse_ref) put(m, dest_pos, dest_heading);
     m->rev++;
     return 1;
 }
 
-int osk_mount_can_climb_slope(const f32 normal[3]) {
-    if (!normal || !finite3(normal)) return 0;
-    f32 n[3];
-    if (gm_normalize(n, normal) < 1e-6f) return 0;
-    return n[2] >= cosf(GM_DEG(OSK_HORSE_MAX_SLOPE_DEG));
+void osk_mount_stagger(OskMountState *m, int kind) {
+    if (m && m->active && m->phase == OSK_MOUNT_RIDES) m->stagger = (u8)kind;
 }
 
-void osk_mount_rider_pos(const OskMountState *m, f32 out_pos[3]) {
-    if (!out_pos) return;
-    if (!m) {
-        gm_set(out_pos, 0.f, 0.f, 0.f);
-        return;
-    }
-    out_pos[0] = m->pos[0];
-    out_pos[1] = m->pos[1];
-    out_pos[2] = m->pos[2] + OSK_HORSE_SADDLE_HEIGHT;
-}
+static f32 toward(f32 v, f32 to, f32 step) { return v < to ? gm_minf(v + step, to) : gm_maxf(v - step, to); }
 
-static f32 mount_bow_power(f32 draw_t) {
-    return osk_pcombat_bow_power(draw_t, 1.f); /* as on foot */
-}
-
-static void update_mounted_combat(OskMountState *m, const OskMountInput *in, f32 dt) {
-    m->bow_shot = 0;
-    m->bow_no_ammo = 0;
-    if (!in) return;
-    m->combat_mode = in->combat_mode;
-
-    /* Clamp rider aim yaw within +/- 135 deg around horse heading for mounted archery/melee side. */
-    const f32 rel_yaw = wrap_pi(in->aim_yaw - m->heading);
-    const f32 clamped_rel = gm_clampf(rel_yaw, -MOUNT_BOW_ARC_RAD, MOUNT_BOW_ARC_RAD);
-    m->bow_aim_yaw = wrap_pi(m->heading + clamped_rel);
-
-    if (m->combat_mode == OSK_MOUNT_COMBAT_MELEE) {
-        m->bow_drawn = 0;
-        m->bow_draw_t = 0.f;
-        if (m->swinging) {
-            m->swing_t += dt;
-            if (m->swing_t >= m->swing_len) {
-                m->swinging = 0;
-                m->swing_t = 0.f;
-                m->swing_hit_done = 0;
-            }
-        } else {
-            if (in->attack_held) m->attack_hold_t += dt;
-            const int trigger_power = in->power_attack || (in->attack_held && m->attack_hold_t >= 0.35f);
-            const int trigger_light = in->attack_pressed && !trigger_power;
-            if (trigger_power || trigger_light) {
-                m->swinging = 1;
-                m->swing_side = (u8)(rel_yaw < 0.f ? OSK_MOUNT_SIDE_LEFT : OSK_MOUNT_SIDE_RIGHT);
-                m->swing_power = (u8)(trigger_power ? 1 : 0);
-                m->swing_hit_done = 0;
-                m->swing_t = 0.f;
-                m->swing_len = trigger_power ? 0.85f : 0.55f;
-                m->swing_hit_t = trigger_power ? 0.42f : 0.26f;
-                m->attack_hold_t = 0.f;
-            }
-            if (!in->attack_held) m->attack_hold_t = 0.f;
-        }
-    } else if (m->combat_mode == OSK_MOUNT_COMBAT_BOW) {
-        m->swinging = 0;
-        m->attack_hold_t = 0.f;
-        if (in->attack_held || in->attack_pressed) {
-            if (!m->bow_drawn) {
-                if (in->has_ammo) {
-                    m->bow_drawn = 1;
-                    m->bow_draw_t = 0.f;
-                } else {
-                    m->bow_no_ammo = 1;
-                }
-            }
-            if (m->bow_drawn) m->bow_draw_t += dt;
-        } else if (m->bow_drawn) {
-            m->bow_shot = 1;
-            m->bow_shot_power = mount_bow_power(m->bow_draw_t);
-            m->bow_drawn = 0;
-            m->bow_draw_t = 0.f;
-        }
-    } else {
-        m->swinging = 0;
-        m->bow_drawn = 0;
-        m->bow_draw_t = 0.f;
-        m->attack_hold_t = 0.f;
-    }
-}
-
-void osk_mount_update(OskMountState *m, const OskMountInput *in, f32 dt, const OskCollisionWorld *world) {
+void osk_mount_update(OskMountState *m, const OskMountInput *in, f32 dt, const OskCollisionWorld *world, OskRideEventFn fn, void *user) {
     if (!m || !m->active || !(dt > 0.f) || !isfinite(dt)) return;
     if (dt > 0.1f) dt = 0.1f;
+    OskPlayer *b = &m->body;
+    b->settings = &m->shape; /* (the state may have been copied) */
+    m->events = 0;
+    m->phase_t += dt;
+    if (m->phase == OSK_MOUNT_GETS_ON && m->phase_t >= OSK_RIDE_MOUNT_S) m->phase = OSK_MOUNT_RIDES, m->events |= OSK_MOUNT_EV_SEATED;
+    else if (m->phase == OSK_MOUNT_GETS_OFF && m->phase_t >= OSK_RIDE_DISMOUNT_S) m->events |= OSK_MOUNT_EV_OFF;
+    const int free_ = m->phase == OSK_MOUNT_RIDES && !m->rearing;
 
-    gm_copy(m->prev_pos, m->pos);
-    m->jumped = 0;
+    f32 push = in && free_ ? sqrtf(in->right * in->right + in->forward * in->forward) : 0.f;
+    push = push > m->shape.stick_deadzone ? gm_minf((push - m->shape.stick_deadzone) / (1.f - m->shape.stick_deadzone), 1.f) : 0.f;
 
-    const f32 throttle = in ? gm_clampf(in->throttle, -1.f, 1.f) : 0.f;
-    const f32 steer = in ? gm_clampf(in->steer, -1.f, 1.f) : 0.f;
-    const int walk_cap = in ? (in->walk_toggle != 0) : 0;
-    const int want_sprint = in ? (in->sprint_held != 0) : 0;
-    const int want_jump = in ? (in->jump_pressed != 0) : 0;
+    /* Turning: to where the stick points, less and less as it gets there */
+    f32 want_turn = 0.f;
+    const f32 most = m->sprinting || m->swimming ? OSK_HORSE_TURN_SLOW : OSK_HORSE_TURN;
+    if (push > 0.f && (m->grounded || m->swimming)) {
+        const f32 off = wrap_pi(in->aim_yaw + atan2f(in->right, in->forward) - m->heading);
+        want_turn = gm_clampf(off * TURN_EASE, -most, most);
+    }
+    m->turn = want_turn == 0.f ? 0.f : toward(m->turn, want_turn, TURN_ACCEL * dt);
+    m->heading = wrap_pi(m->heading + m->turn * dt);
 
-    /* Steering: slightly tighter at walk/trot, wider turn radius at sprint. */
-    const f32 turn_scale = m->sprinting ? 0.65f : 1.0f;
-    m->heading = wrap_pi(m->heading + steer * OSK_HORSE_TURN_RATE * turn_scale * dt);
-
-    /* Determine gait & target horizontal speed. */
-    f32 target_speed = 0.f;
+    /* Speed */
+    if (!in || !in->sprint) m->tired = 0;
+    f32 want = 0.f;
     m->sprinting = 0;
-    if (throttle < -0.1f) {
-        m->gait = OSK_HORSE_GAIT_BACK;
-        target_speed = -OSK_HORSE_SPEED_BACK * fabsf(throttle);
-    } else if (throttle > 0.1f) {
-        if (walk_cap || throttle < 0.35f) {
-            m->gait = OSK_HORSE_GAIT_WALK;
-            target_speed = OSK_HORSE_SPEED_WALK;
-        } else if (throttle < 0.72f) {
-            m->gait = OSK_HORSE_GAIT_TROT;
-            target_speed = OSK_HORSE_SPEED_TROT;
-        } else {
-            const int can_sprint = want_sprint && m->grounded && !m->stamina_exhausted && m->stamina > 0.f;
-            if (can_sprint) {
-                m->gait = OSK_HORSE_GAIT_SPRINT;
-                m->sprinting = 1;
-                target_speed = OSK_HORSE_SPEED_SPRINT;
-            } else {
-                m->gait = OSK_HORSE_GAIT_GALLOP;
-                target_speed = OSK_HORSE_SPEED_GALLOP;
-            }
-        }
-    } else {
-        m->gait = OSK_HORSE_GAIT_IDLE;
+    if (push > 0.f) {
+        const int walk = in->walk || push < m->shape.walk_tilt;
+        if (m->swimming) want = OSK_HORSE_SPEED_SWIM;
+        else if (walk) want = OSK_HORSE_SPEED_WALK;
+        else if (in->sprint && !m->tired && m->stamina > 0.f && m->grounded) want = OSK_HORSE_SPEED_SPRINT, m->sprinting = 1;
+        else want = OSK_HORSE_SPEED_RUN;
     }
-
-    /* Steep-slope speed scaling (horses climb up to 70 deg, slowing gently above 45 deg). */
-    const f32 nz = gm_clampf(m->ground_normal[2], 0.f, 1.f);
-    if (m->grounded && nz < 0.7071f && nz >= cosf(GM_DEG(OSK_HORSE_MAX_SLOPE_DEG))) {
-        const f32 t = (0.7071f - nz) / (0.7071f - cosf(GM_DEG(OSK_HORSE_MAX_SLOPE_DEG)));
-        target_speed *= (1.0f - 0.45f * gm_clampf(t, 0.f, 1.f));
-    }
-
-    /* Stamina drain & regeneration. */
+    if (m->grounded || m->swimming) m->speed = toward(m->speed, want, (want > m->speed ? SPEED_UP : SPEED_DOWN) * dt);
     if (m->sprinting) {
-        m->stamina -= OSK_HORSE_SPRINT_DRAIN * dt;
-        m->stamina_regen_delay = OSK_HORSE_REGEN_DELAY_S;
-        if (m->stamina <= 0.f) {
-            m->stamina = 0.f;
-            m->stamina_exhausted = 1;
-            m->sprinting = 0;
-        }
-    } else {
-        if (m->stamina_regen_delay > 0.f) {
-            m->stamina_regen_delay -= dt;
-        } else if (m->stamina < m->max_stamina) {
-            m->stamina += OSK_HORSE_STAMINA_REGEN * dt;
-            if (m->stamina >= m->max_stamina) m->stamina = m->max_stamina;
-            if (m->stamina_exhausted && m->stamina >= 15.f) m->stamina_exhausted = 0;
-        }
+        m->stamina -= m->sprint_cost * dt;
+        m->stamina_wait = STAMINA_WAIT_S;
+        if (m->stamina <= 0.f) m->stamina = 0.f, m->tired = 1, m->sprinting = 0;
+    } else if (m->stamina_wait > 0.f) m->stamina_wait -= dt;
+    else m->stamina = gm_minf(m->max_stamina, m->stamina + STAMINA_REGEN * m->max_stamina * dt);
+
+    /* Jumping: it gathers itself on the run; standing, it rears */
+    if (in && in->jump && free_ && m->grounded && m->gather_t <= 0.f) {
+        if (m->speed > OSK_HORSE_SPEED_WALK * 0.5f) m->gather_t = m->sprinting ? OSK_RIDE_JUMP_SPRINT_S : OSK_RIDE_JUMP_S;
+        else m->rearing = 1, m->rear_t = OSK_RIDE_REAR_S, m->events |= OSK_MOUNT_EV_REAR;
+    }
+    if (m->rearing) {
+        m->speed = 0.f;
+        if ((m->rear_t -= dt) <= 0.f) m->rearing = 0;
+    }
+    int leaps = 0;
+    if (m->gather_t > 0.f && (m->gather_t -= dt) <= 0.f) {
+        m->gather_t = 0.f;
+        if (m->grounded) leaps = 1;
     }
 
-    /* Horse swimming check (1 quick water height lookup when world != NULL; 0 cost on dry land). */
-    f32 water_z = 0.f;
-    const int in_water = world && osk_collision_water_height(world, m->pos, &water_z) &&
-                         (water_z - m->pos[2]) >= OSK_HORSE_SWIM_DEPTH;
-    m->swimming = (u8)(in_water ? 1 : 0);
-    if (m->swimming) {
-        m->sprinting = 0;
-        if (target_speed > OSK_HORSE_SPEED_SWIM) target_speed = OSK_HORSE_SPEED_SWIM;
-        else if (target_speed < -OSK_HORSE_SPEED_BACK * 0.75f) target_speed = -OSK_HORSE_SPEED_BACK * 0.75f;
+    b->heading = b->view_yaw = m->heading;
+    b->lock_heading = 1;
+    if (leaps) {
+        b->vel[2] = sqrtf(2.f * m->shape.gravity * OSK_HORSE_JUMP_HEIGHT * m->scale);
+        b->grounded = 0, b->in_jump = 1, b->wedged = 0;
+        b->fall_peak_z = b->pos[2];
+        m->events |= OSK_MOUNT_EV_JUMP;
     }
-
-    /* Horse jump (disabled while swimming). */
-    if (want_jump && m->grounded && !m->swimming && m->stamina >= OSK_HORSE_JUMP_STAMINA) {
-        m->vel[2] = OSK_HORSE_JUMP_VEL;
-        m->grounded = 0;
-        m->jumped = 1;
-        m->stamina -= OSK_HORSE_JUMP_STAMINA;
-        m->stamina_regen_delay = OSK_HORSE_REGEN_DELAY_S;
-    }
-
-    /* Heading 0 = +Y, clockwise (+X = sin, +Y = cos). */
-    const f32 sy = sinf(m->heading), cy = cosf(m->heading);
-    const f32 want_vx = sy * target_speed;
-    const f32 want_vy = cy * target_speed;
-    const f32 accel = m->swimming ? 5.0f : (m->grounded ? 10.0f : 2.5f);
-    const f32 blend = gm_minf(1.0f, accel * dt);
-    m->vel[0] += (want_vx - m->vel[0]) * blend;
-    m->vel[1] += (want_vy - m->vel[1]) * blend;
-    if (m->swimming) {
-        /* Float smoothly at swimming depth (surface - OSK_HORSE_SWIM_DEPTH) */
-        const f32 swim_z = water_z - OSK_HORSE_SWIM_DEPTH;
-        m->vel[2] = (swim_z - m->pos[2]) * 6.0f;
-        m->grounded = 0;
-    } else if (!m->grounded) {
-        m->vel[2] -= OSK_HORSE_GRAVITY * dt;
-    }
-
-    f32 motion[3] = {m->vel[0] * dt, m->vel[1] * dt, m->vel[2] * dt};
-
+    osk_player_set_blockers(b, in ? in->blockers : NULL, in ? in->blocker_count : 0u);
     if (world) {
-        const OskCapsule cap = {OSK_HORSE_CAPSULE_RADIUS, OSK_HORSE_CAPSULE_HEIGHT};
-        const f32 walk_cos = cosf(GM_DEG(OSK_HORSE_MAX_SLOPE_DEG));
-        OskSlideResult sr;
-        memset(&sr, 0, sizeof sr);
-        osk_collision_move_slide(world, &cap, m->pos, motion, HORSE_SKIN, walk_cos, 1, &sr);
-
-        /* Ground probe to snap onto slopes up to 70 deg. */
-        OskSweepHit gh;
-        const f32 probe_dist = m->grounded ? 28.0f : 4.0f;
-        if (m->vel[2] <= 0.f && osk_collision_ground_probe(world, &cap, m->pos, probe_dist, HORSE_SKIN, &gh) &&
-            osk_mount_can_climb_slope(gh.normal)) {
-            m->pos[2] -= gh.t * probe_dist;
-            m->grounded = 1;
-            m->vel[2] = 0.f;
-            gm_copy(m->ground_normal, gh.normal);
-        } else if (sr.hit_ground && osk_mount_can_climb_slope(sr.ground_normal)) {
-            m->grounded = 1;
-            m->vel[2] = 0.f;
-            gm_copy(m->ground_normal, sr.ground_normal);
-        } else {
-            m->grounded = 0;
+        osk_player_dash(b, m->heading, m->speed, 1.f);
+        osk_player_update(b, NULL, dt, world);
+        /* A wall ahead: it gets no further, so it does not gallop on the spot. (How far the last step took it; up a slope that is
+         * as much as on the level.) */
+        const f32 sx = b->pos[0] - b->prev_pos[0], sy = b->pos[1] - b->prev_pos[1], went = sqrtf(sx * sx + sy * sy) / OSK_PLAYER_STEP_DT;
+        if (went < m->speed - 1.f) {
+            const f32 k = m->speed > 1.f ? went / m->speed : 0.f;
+            b->vel[0] *= k, b->vel[1] *= k;
+            if (b->grounded || b->swimming) m->speed = gm_maxf(went, m->speed - 4.f * SPEED_DOWN * dt);
         }
-    } else {
-        /* Synthetic flat plane at z = prev_pos[2] (when grounded) or z = 0 floor. */
-        const f32 floor_z = m->grounded ? m->pos[2] : 0.f;
-        m->pos[0] += motion[0];
-        m->pos[1] += motion[1];
-        m->pos[2] += motion[2];
-        if (!m->grounded && m->pos[2] <= floor_z && m->vel[2] <= 0.f) {
-            m->pos[2] = floor_z;
-            m->vel[2] = 0.f;
-            m->grounded = 1;
-            gm_set(m->ground_normal, 0.f, 0.f, 1.f);
-        }
+        if (b->landed) m->fell = b->last_fall_height, m->events |= OSK_MOUNT_EV_LAND;
+        osk_player_render_pos(b, m->pos);
+        gm_copy(m->vel, b->vel);
+        m->grounded = b->grounded, m->swimming = b->swimming;
+    } else { /* level ground (tests) */
+        m->vel[0] = sinf(m->heading) * m->speed, m->vel[1] = cosf(m->heading) * m->speed;
+        m->pos[0] += m->vel[0] * dt, m->pos[1] += m->vel[1] * dt;
+        gm_copy(b->pos, m->pos);
+        m->grounded = b->grounded = 1;
     }
+    osk_player_set_blockers(b, NULL, 0);
+    const f32 over = sqrtf(m->vel[0] * m->vel[0] + m->vel[1] * m->vel[1]);
+    m->gait = (u8)(m->sprinting ? OSK_HORSE_GAIT_SPRINT : over > 0.5f * (OSK_HORSE_SPEED_WALK + OSK_HORSE_SPEED_RUN) ? OSK_HORSE_GAIT_GALLOP
+                   : over > OSK_HORSE_SPEED_WALK + 20.f ? OSK_HORSE_GAIT_TROT : over > 5.f ? OSK_HORSE_GAIT_WALK : OSK_HORSE_GAIT_IDLE);
+    follow_owned(m);
 
-    if (m->owned_horse_ref == m->horse_ref) {
-        gm_copy(m->owned_horse_pos, m->pos);
-        m->owned_horse_heading = m->heading;
-    }
-
-    update_mounted_combat(m, in, dt);
+    OskRideIn ri;
+    memset(&ri, 0, sizeof ri);
+    ri.speed = over;
+    ri.turn = m->turn;
+    ri.sprint = m->sprinting;
+    ri.swim = m->swimming;
+    ri.jump = m->gather_t > 0.f;
+    ri.air = !m->grounded && !m->swimming;
+    ri.fall = ri.air && !b->in_jump;
+    ri.rear = (m->events & OSK_MOUNT_EV_REAR) != 0;
+    ri.stagger = m->stagger;
+    m->stagger = 0;
+    ri.mount = (u8)(m->phase == OSK_MOUNT_GETS_ON ? 1 : m->phase == OSK_MOUNT_GETS_OFF ? 2 : 0);
+    osk_ride_step(&m->anim, &ri, dt, fn, user);
     m->rev++;
-}
-
-int osk_mount_combat_swing_window(const OskMountState *m, int *out_side, int *out_power) {
-    if (!m || !m->active || !m->swinging || m->swing_hit_done) return 0;
-    if (m->swing_t >= m->swing_hit_t - 0.08f && m->swing_t <= m->swing_hit_t + 0.12f) {
-        if (out_side) *out_side = (int)m->swing_side;
-        if (out_power) *out_power = (int)m->swing_power;
-        return 1;
-    }
-    return 0;
-}
-
-void osk_mount_combat_swing_done(OskMountState *m) {
-    if (m) m->swing_hit_done = 1;
-}
-
-f32 osk_mount_melee_damage_mult(const OskMountState *m) {
-    if (!m || !m->active) return 1.0f;
-    f32 mult = m->swing_power ? 2.0f : 1.0f;
-    if (m->gait == OSK_HORSE_GAIT_GALLOP) mult *= 1.25f;
-    else if (m->gait == OSK_HORSE_GAIT_SPRINT) mult *= 1.50f;
-    return mult;
 }
 
 void osk_mount_save_fill(const OskMountState *m, OskMountSave *out) {
@@ -399,7 +314,7 @@ void osk_mount_save_fill(const OskMountState *m, OskMountSave *out) {
         out->ridden_heading = m->heading;
         out->stamina = m->stamina;
         out->max_stamina = m->max_stamina;
-        out->stamina_exhausted = m->stamina_exhausted;
+        out->stamina_exhausted = m->tired;
     }
 }
 
@@ -426,7 +341,7 @@ int osk_mount_save_apply(OskMountState *m, const void *chunk, u32 size) {
         m->heading = wrap_pi(v.ridden_heading);
         m->stamina = v.stamina;
         m->max_stamina = v.max_stamina;
-        m->stamina_exhausted = (u8)(v.stamina_exhausted != 0);
+        m->tired = (u8)(v.stamina_exhausted != 0);
     }
     m->rev++;
     return 1;
@@ -628,108 +543,6 @@ u32 osk_grab_release(OskGrabState *g, f32 throw_speed, f32 out_vel[3]) {
     gm_set(g->obj_vel, 0.f, 0.f, 0.f);
     g->rev++;
     return ref;
-}
-
-int osk_mount_can_dismount(const OskMountState *m) {
-    if (!m || !m->active) return 0;
-    /* Skyrim LE: cannot dismount while swimming or falling mid-air */
-    if (m->swimming || !m->grounded) return 0;
-    return 1;
-}
-
-int osk_mount_exit_safe(OskMountState *m, const OskCollisionWorld *world, f32 out_dismount_pos[3]) {
-    if (!osk_mount_can_dismount(m)) return 0;
-    const f32 ch = cosf(m->heading), sh = sinf(m->heading);
-    /* Try left side first (Skyrim default), then right side if wall blocks left. */
-    f32 chosen[3] = {
-        m->pos[0] - ch * OSK_HORSE_DISMOUNT_OFFSET,
-        m->pos[1] + sh * OSK_HORSE_DISMOUNT_OFFSET,
-        m->pos[2]
-    };
-    if (world) {
-        OskRayHit hit;
-        const f32 origin[3] = {m->pos[0], m->pos[1], m->pos[2] + 56.f};
-        const f32 left_dir[3] = {-ch, sh, 0.f};
-        if (osk_collision_raycast(world, origin, left_dir, OSK_HORSE_DISMOUNT_OFFSET + 20.f, &hit)) {
-            const f32 right_dir[3] = {ch, -sh, 0.f};
-            if (!osk_collision_raycast(world, origin, right_dir, OSK_HORSE_DISMOUNT_OFFSET + 20.f, &hit)) {
-                chosen[0] = m->pos[0] + ch * OSK_HORSE_DISMOUNT_OFFSET;
-                chosen[1] = m->pos[1] - sh * OSK_HORSE_DISMOUNT_OFFSET;
-            } else {
-                chosen[0] = m->pos[0];
-                chosen[1] = m->pos[1];
-            }
-        }
-    }
-    osk_mount_exit(m, NULL);
-    if (out_dismount_pos) gm_copy(out_dismount_pos, chosen);
-    return 1;
-}
-
-int osk_mount_trample_check(const OskMountState *m, const f32 victim_pos[3], f32 victim_radius,
-                            f32 *out_damage, f32 *out_knockback) {
-    if (out_damage) *out_damage = 0.f;
-    if (out_knockback) *out_knockback = 0.f;
-    if (!m || !m->active || m->swimming || !victim_pos) return 0;
-    const f32 spd = sqrtf(m->vel[0] * m->vel[0] + m->vel[1] * m->vel[1]);
-    if (spd < OSK_HORSE_TRAMPLE_SPEED) return 0;
-    const f32 dx = victim_pos[0] - m->pos[0], dy = victim_pos[1] - m->pos[1], dz = victim_pos[2] - m->pos[2];
-    const f32 reach = OSK_HORSE_CAPSULE_RADIUS + (victim_radius > 0.f ? victim_radius : 24.f) + 16.f;
-    if (dx * dx + dy * dy > reach * reach || fabsf(dz) > 96.f) return 0;
-    const f32 s_mult = spd / OSK_HORSE_SPEED_GALLOP;
-    if (out_damage) *out_damage = 18.0f * s_mult;
-    if (out_knockback) *out_knockback = 240.0f * s_mult;
-    return 1;
-}
-
-void osk_mount_horse_ai_update(OskHorseAiState *h, const f32 threat_pos[3], int under_attack, f32 dt) {
-    if (!h || !(dt > 0.f) || !isfinite(dt)) return;
-    if (under_attack && threat_pos) {
-        const f32 dx = h->pos[0] - threat_pos[0], dy = h->pos[1] - threat_pos[1];
-        const f32 d = sqrtf(dx * dx + dy * dy);
-        if (h->brave) {
-            /* Shadowmere / brave combat mount turns toward threat and charges/kicks */
-            h->mode = OSK_HORSE_AI_FIGHT;
-            h->timer = 6.0f;
-            if (d > 110.f) {
-                h->heading = atan2f(-dx, -dy);
-                const f32 step = OSK_HORSE_SPEED_TROT * dt;
-                h->pos[0] -= (dx / d) * step;
-                h->pos[1] -= (dy / d) * step;
-            }
-        } else {
-            /* Normal/wild horse flees away from threat */
-            h->mode = OSK_HORSE_AI_FLEE;
-            h->timer = 8.0f;
-            const f32 ux = d > 1.f ? dx / d : sinf(h->heading);
-            const f32 uy = d > 1.f ? dy / d : cosf(h->heading);
-            h->heading = atan2f(ux, uy);
-            const f32 step = OSK_HORSE_SPEED_GALLOP * dt;
-            h->pos[0] += ux * step;
-            h->pos[1] += uy * step;
-        }
-        return;
-    }
-    if (h->timer > 0.f) {
-        h->timer -= dt;
-        if (h->mode == OSK_HORSE_AI_FLEE && h->timer > 0.f) {
-            const f32 step = OSK_HORSE_SPEED_TROT * dt;
-            h->pos[0] += sinf(h->heading) * step;
-            h->pos[1] += cosf(h->heading) * step;
-            return;
-        }
-    }
-    const f32 hx = h->home_pos[0] - h->pos[0], hy = h->home_pos[1] - h->pos[1];
-    const f32 hd = sqrtf(hx * hx + hy * hy);
-    if (hd > 64.f) {
-        h->mode = OSK_HORSE_AI_RETURN;
-        h->heading = atan2f(hx, hy);
-        const f32 step = gm_minf(hd, OSK_HORSE_SPEED_WALK * dt);
-        h->pos[0] += (hx / hd) * step;
-        h->pos[1] += (hy / hd) * step;
-    } else {
-        h->mode = OSK_HORSE_AI_IDLE;
-    }
 }
 
 int osk_grab_start_at(OskGrabState *g, u32 ref_id, const f32 body_com[3], const f32 grab_point[3], f32 mass) {

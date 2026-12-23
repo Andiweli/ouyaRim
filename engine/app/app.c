@@ -1550,10 +1550,11 @@ static u32 hit_ref(const OskRayHit *h, u32 *base) {
 }
 /* REFR.XAPD: only what it is the child of (a lever, a pressure plate) may use it, not the player's hand. */
 static int parent_only(u32 ref) { return osk_quest_parent_only(osk_quest_app_sys(), ref); }
+static OskMountState s_mount;
 static void door_find_target(const OskFrameView *v) {
     DR.target = NULL;
     DR.target_ref = DR.target_dest = DR.swing = 0;
-    if (A.camera.mode == OSK_CAMERA_FREE) return;
+    if (A.camera.mode == OSK_CAMERA_FREE || s_mount.active) return;
     f32 fwd[3], eye[3];
     aim_ray(v, fwd, eye);
     f32 reach = A.settings.activate_length;
@@ -3063,8 +3064,18 @@ static void app_magic_special(u32 target_ref, const OskMagicSpecialEvent *e);
 static void app_on_ability_changed(u32 spell, int added);
 static OskBlessings s_bless;
 static OskCrimeSys s_crime;
-static OskMountState s_mount;
 static int s_mount_prev_cam;
+/* app_mount.inc.h */
+static void mount_begin(u32 horse);
+static void mount_wait(f32 dt);
+static void mount_resume_frame(void);
+static void mount_off_now(void);
+static void mount_left(void);
+static u32 mount_directive(OskActorDirective *ad);
+static void mount_body(OskBodyFrame *bf);
+static void mount_fight(void);
+static int mount_steps(void);
+static int mount_is_stealing(u32 horse);
 static OskSitState s_sit;
 static OskGrabState s_grab;
 static void grab_forget(void); /* app_grab.inc.h */
@@ -6622,6 +6633,11 @@ static const OskInput *combat_filter_input(const OskInput *in, OskInput *tmp) {
     }
     if ((tmp->pressed & A.settings.btn_sprint) && CB.pc.av.cur[OSK_AV_STAMINA] < 1.f && !CB.pc.dead)
         CB.stamina_flash = 1; /* T-HUD2: the sprint is refused (osk_pcombat_filter_input), the stamina bar blinks */
+    if (s_mount.active) { /* in the saddle: a blow or a bow, no guard, no fists, no crouching; while he gets on or off, nothing */
+        u32 no = A.settings.btn_block | A.settings.btn_sneak | (CB.weapon_anim < 1 || CB.weapon_anim == 8 ? A.settings.btn_attack : 0u);
+        if (mount_steps()) no |= A.settings.btn_attack | A.settings.btn_ready;
+        tmp->pressed &= ~no, tmp->buttons &= ~no;
+    }
     osk_pcombat_filter_input(&CB.pc, &A.settings, tmp);
     CB.in = *tmp; /* combat_frame sees the same (autoplay / masked) input */
     CB.have_in = 1;
@@ -6745,6 +6761,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         app_perk_engine_sync();
         if (sk && sk->rev != CB.skills_rev) cb_apply_skills();
     }
+    mount_fight();
     /* (the player's last landing and breath are not taken again while the player does not move) */
     CB.pc.first_person = A.camera.mode == OSK_CAMERA_FIRST;
     osk_pcombat_update(&CB.pc, frozen || free_cam ? NULL : in, &A.settings, frozen || free_cam ? NULL : &A.player, frozen ? 0.f : dt, &CB.gmst);
@@ -6852,6 +6869,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     bf.action_t = CB.pc.action_t * (CB.pc.rate > 0.f ? CB.pc.rate : 1.f);
     bf.actor_fade_out = 1.0f - A.camera.actor_fade;
     sit_body(&bf);
+    mount_body(&bf);
     osk_body_set_actor_fade(A.camera.actor_fade * s_looks.player);
     osk_body_update(&bf, dt);
     if (osk_body_swim_sound()) cb_named_sound(osk_body_swim_sound(), A.player.pos);
@@ -9486,19 +9504,14 @@ static void qg_directives(f32 dt) {
         osk_actors_set_directive(horses[h], &ad);
         now[nnow++] = horses[h];
     }
-    /* Keep the player's ridden mount actor synced to OskMountState while riding. */
-    if (s_mount.active && s_mount.horse_ref && nnow < QG_DIRECTED) {
+    { /* the horse under the player */
+        OskActorDirective ad;
+        const u32 horse = mount_directive(&ad);
         int dup = 0;
-        for (u32 k = 0; k < nnow && !dup; k++) dup = now[k] == s_mount.horse_ref;
-        if (!dup) {
-            OskActorDirective ad;
-            memset(&ad, 0, sizeof ad);
-            ad.kind = 3;
-            memcpy(ad.goal, s_mount.pos, 12);
-            ad.heading = s_mount.heading;
-            ad.still = (u8)(s_mount.gait == OSK_HORSE_GAIT_IDLE);
-            osk_actors_set_directive(s_mount.horse_ref, &ad);
-            now[nnow++] = s_mount.horse_ref;
+        for (u32 k = 0; k < nnow && !dup; k++) dup = now[k] == horse;
+        if (horse && (dup || nnow < QG_DIRECTED)) {
+            osk_actors_set_directive(horse, &ad);
+            if (!dup) now[nnow++] = horse;
         }
     }
     seated_frame(qs, dt, now, &nnow);
@@ -10664,9 +10677,7 @@ static int qcb_action(void *user, int what, u32 ref, u32 a, u32 b, const f32 *f,
     case OSK_QDO_SHEATHE_WEAPON: if (pc && CB.ok) CB.pc.weapon_drawn = 0; return 1;
     case OSK_QDO_DISMOUNT:
         if (pc && s_mount.active) {
-            f32 dp[3];
-            osk_mount_exit(&s_mount, dp);
-            osk_player_place(&A.player, dp, s_mount.heading);
+            if (!osk_mount_alight(&s_mount)) mount_off_now();
             return 1;
         }
         return 0;
@@ -10955,21 +10966,6 @@ static void qcb_service(void *user, int service, u32 actor, s32 amount) {
 }
 
 static void items_request_pickpocket(u32 ref, u32 npc_id, const char *name);
-static void mount_seated(u32 horse) {
-    if (osk_quest_app_sys()) osk_quest_set_last_horse(osk_quest_app_sys(), horse);
-    s_mount_prev_cam = A.camera.mode;
-    if (A.camera.mode == OSK_CAMERA_FIRST) A.camera.mode = OSK_CAMERA_THIRD;
-}
-/* A save made on horseback: up again once the horse is here. */
-static void mount_resume_frame(void) {
-    const u32 horse = DR.phase == OSK_APP_TRANSITION_NONE && s_world_sys_inited ? osk_mount_pending(&s_mount) : 0;
-    OskActorState as;
-    if (!horse || !osk_actors_get_loaded(horse, &as) || as.dead) return;
-    const f32 dx = as.pos[0] - A.player.pos[0], dy = as.pos[1] - A.player.pos[1], dz = as.pos[2] - A.player.pos[2];
-    if (dx * dx + dy * dy + dz * dz > 256.f * 256.f || !osk_mount_resume(&s_mount, A.player.pos)) return;
-    mount_seated(horse);
-    OSK_LOGI("app: on horse %08x again", (unsigned)horse);
-}
 static const char *q3_form_name(void *user, u32 form) {
     (void)user;
     static char ring[4][64];
@@ -11103,6 +11099,7 @@ static void quest_step(f32 dt, const OskInput *in) {
     hazards_frame(dt);
     people_frame(dt);
     mount_resume_frame();
+    mount_wait(dt);
     qg_directives(dt); /* T-QUEST */
     script_moves_frame(dt);
     script_gift_frame();
@@ -11123,12 +11120,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         u32 best = talk_pick(eye, fwd, NULL);
         OskActorState as;
         if (best && osk_actors_get(best, &as) && !as.dead && !as.combat && is_mountable_horse(best, as.npc_id)) {
-            world_sys_ensure();
-            if (osk_mount_enter(&s_mount, best, as.pos, as.heading)) {
-                osk_mount_set_owned_horse(&s_mount, best, as.pos, as.heading);
-                mount_seated(best);
-                OSK_LOGI("app: mounted horse %08x", (unsigned)best);
-            }
+            mount_begin(best);
             best = 0;
         }
         /* Sneaking + activating a living non-hostile NPC opens live Pickpocket container mode. */
@@ -11226,7 +11218,8 @@ static int talk_prompt(char *out, u32 cap) {
     OskQuestSys *qs = osk_quest_app_sys();
     const char *name = qs ? osk_quest_ref_name(qs, ref) : "";
     if (is_mountable_horse(ref, as.npc_id)) {
-        snprintf(out, cap, "~ Ride\n%s", name[0] ? name : "Horse");
+        snprintf(out, cap, mount_is_stealing(ref) ? "~! Steal\n%s" : "~ Ride\n%s", name[0] ? name : "Horse");
+        (void)osk_actors_ride_load(ref);
         return 1;
     }
     if (!name[0]) return 0;
@@ -12350,6 +12343,7 @@ static void use_frame(const OskFrameView *v) {
 
 #include "app/app_grab.inc.h"
 #include "app/app_sit.inc.h"
+#include "app/app_mount.inc.h"
 static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (!IT.ok) return in;
     u64 t0 = osk_time_us();
@@ -12389,7 +12383,7 @@ static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     items_target(&F->view);
     u32 pick_us = (u32)(osk_time_us() - tp);
     const OskWorldItemTarget *t = &IT.target;
-    if (SU.state && (!sit_seat_kind(SU.kind) || SU.state != SU_LOOP)) memset(&IT.target, 0, sizeof IT.target), memset(&s_use, 0, sizeof s_use); /* both hands busy */
+    if (s_mount.active || (SU.state && (!sit_seat_kind(SU.kind) || SU.state != SU_LOOP))) memset(&IT.target, 0, sizeof IT.target), memset(&s_use, 0, sizeof s_use); /* both hands busy */
     else use_frame(&F->view);
     sit_aim(&F->view);
     s_use_ray.set = 0;
@@ -13182,14 +13176,6 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     return OSK_OK;
 }
 
-/* Taken elsewhere on horseback (a script's MoveTo, jail, a map marker): off the horse first, it stays where it is. */
-static void mount_left(void) {
-    if (!s_mount.active) return;
-    const u32 href = s_mount.horse_ref;
-    osk_mount_exit(&s_mount, NULL);
-    if (s_mount_prev_cam == OSK_CAMERA_FIRST) A.camera.mode = OSK_CAMERA_FIRST;
-    if (href) osk_actors_set_directive(href, NULL);
-}
 void osk_app_teleport(const f32 pos[3], f32 heading) {
     mount_left();
     sit_forget();
@@ -15542,36 +15528,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
                 osk_sit_update(&s_sit, 0.f, 0.f, in ? sqrtf(in->lx * in->lx + in->ly * in->ly) : 0.f, up, dt, seat);
                 osk_player_place(&A.player, seat, s_sit.active ? s_sit.seat_yaw : A.player.heading);
             } else if (s_mount.active) {
-                /* Horse riding (OskMountState): interact or jump dismounts cleanly; otherwise tick horse locomotion. */
-                if (in && (in->pressed & (OSK_BTN_CROSS | OSK_BTN_TRIANGLE))) {
-                    f32 dpos[3];
-                    const u32 href = s_mount.horse_ref;
-                    osk_mount_exit(&s_mount, dpos);
-                    osk_player_place(&A.player, dpos, s_mount.heading);
-                    if (href) osk_actors_set_directive(href, NULL);
-                    if (s_mount_prev_cam == OSK_CAMERA_FIRST) A.camera.mode = OSK_CAMERA_FIRST;
-                } else {
-                    OskMountInput mi;
-                    memset(&mi, 0, sizeof mi);
-                    if (in) {
-                        mi.throttle = in->ly;
-                        mi.steer = in->lx;
-                        mi.sprint_held = (u8)((in->buttons & A.settings.btn_sprint) != 0);
-                        mi.attack_pressed = (u8)((in->pressed & OSK_BTN_R) != 0);
-                        mi.attack_held = (u8)((in->buttons & OSK_BTN_R) != 0);
-                    }
-                    mi.aim_yaw = A.camera.yaw;
-                    mi.aim_pitch = A.camera.pitch;
-                    osk_mount_update(&s_mount, &mi, dt, A.col);
-                    f32 rpos[3];
-                    osk_mount_rider_pos(&s_mount, rpos);
-                    A.player.pos[0] = rpos[0];
-                    A.player.pos[1] = rpos[1];
-                    A.player.pos[2] = s_mount.pos[2] + 32.f;
-                    A.player.heading = s_mount.heading;
-                    memcpy(A.player.vel, s_mount.vel, sizeof A.player.vel);
-                    A.player.grounded = s_mount.grounded;
-                }
+                mount_frame(in, dt);
             } else {
                 const OskInput *mv = combat_filter_input(in, &pin); /* G1: stamina/death mask */
                 OskInput auto_in;
@@ -15598,7 +15555,8 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
             A.camera.sitting = (u8)(s_mount.active || s_sit.active || (osk_quest_app_sys() && osk_quest_player_vehicle(osk_quest_app_sys(), vs)));
         }
         player_held_log(in, frozen, dt);
-        osk_camera_update(&A.camera, &A.player, A.col, dt);
+        if (s_mount.active && A.camera.mode == OSK_CAMERA_THIRD) mount_camera(dt);
+        else osk_camera_update(&A.camera, &A.player, A.col, dt);
         sit_camera(dt);
     } else if (s_rm_cam) {
         /* T-CHARGEN: no input reaches the player, but it keeps falling to the ground and idling (a never-grounded

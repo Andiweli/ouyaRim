@@ -623,6 +623,11 @@ OskHitResult osk_pcombat_take_hit(OskPlayerCombat *pc, const OskHit *hit, const 
                                   const OskCombatGmst *g) {
     return osk_pcombat_take_blow(pc, hit, NULL, from, pl, g);
 }
+void osk_pcombat_stagger(OskPlayerCombat *pc) {
+    if (pc->dead) return;
+    start(pc, OSK_BODY_ACT_STAGGER);
+    pc->attack_queued = 0;
+}
 OskHitResult osk_pcombat_take_blow(OskPlayerCombat *pc, const OskHit *hit, const OskBlow *blow, const f32 from[3], const OskPlayer *pl,
                                    const OskCombatGmst *g) {
     OskDefense d = pc->def;
