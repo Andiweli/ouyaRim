@@ -12,7 +12,7 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**201 of 371 are played to the end**, 69 more with a hand, 101 are not; 14 are cut.
+**206 of 369 are played to the end**, 70 more with a hand, 93 are not; 16 are cut.
 
 ## Companions: 16 of 23
 
@@ -82,7 +82,7 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | MG03_dunFellglowKeepQST | no |  | did not begin: stage 0, not running: 2400 s without a new stage, at (1090 -1877 329) cell 00015283 world 0000003c |
 | MGRitual05 | helped | 200 | set down 213713 units on: no way there on foot |
 
-## Thieves Guild: 18 of 34
+## Thieves Guild: 19 of 34
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -112,7 +112,7 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | TGRBE | yes | 200 |  |
 | TGRDU | yes | 200 |  |
 | TGRFO | yes | 200 |  |
-| TGRGF | no | 250 | failed at stage 250 |
+| TGRGF | yes | 200 |  |
 | TGRHC | yes | 200 |  |
 | TGRNT | helped | 200 | set down 8350 units on: no way there on foot |
 | TGRSL | yes | 200 |  |
@@ -171,7 +171,7 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | quest | played to the end | stage | reason |
 |---|---|---|---|
 | DA01 | yes | 110 |  |
-| DA02 | no | 10 | stage 10, running: 2400 s without a new stage, at (162571 26494 -3862) cell 00000000 world 0000003c; open objective: 10 "Lead someone to become trapped by the shrine and slay them" |
+| DA02 | helped | 50 | 00083041 never under the crosshair (order; it is on 00083041) |
 | DA03 | helped | 200 | 00052535 (base 0001bfc5, 59 away, -3 up) never under the crosshair |
 | DA04 | helped | 200 | set down behind the door 4089 units on: no way there on foot |
 | DA05 | helped | 200 | set down behind the door 1183 units on: no way there on foot |
@@ -195,16 +195,16 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | DA15Rumor | yes | 20 |  |
 | Da13Intro | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 
-## Holds and towns: 17 of 38
+## Holds and towns: 20 of 38
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
-| MQPaarthurnax | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| MQPaarthurnax | yes | 100 |  |
 | BardsCollegeDrum | yes | 200 |  |
 | BardsCollegeFlute | helped | 200 | set down behind the door 6247 units on: no way there on foot |
 | BardsCollegeLute | helped | 200 | 0004bae2 (base 00022f54, 32 away, -3 up) never under the crosshair |
-| MQ201RecoverGearMISC | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
-| MQ306 | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| MQ201RecoverGearMISC | yes | 100 |  |
+| MQ306 | yes | 100 |  |
 | MS01MiscObjectives | yes |  |  |
 | MS05Rumor | yes | 20 |  |
 | MS05Start | yes | 10 |  |
@@ -215,7 +215,7 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | T01DegaineFavor | yes | 200 |  |
 | T01Intro | yes | 20 |  |
 | T03Intro | yes | 20 |  |
-| MS06Start | helped | 250 | set down behind the door 7036 units on: no way there on foot |
+| MS06Start | helped | 250 | set down behind the door 7186 units on: no way there on foot |
 | T01 | yes | 200 |  |
 | T03 | helped | 200 | set down behind the door 371 units on: no way there on foot |
 | t02 | helped | 200 | set down behind the door 136 units on: no way there on foot |
@@ -225,7 +225,7 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | MS03 | no | 300 | the run's time was up at stage 300 |
 | MS04 | yes | 1000 |  |
 | MS05 | helped | 300 | set down behind the door 9029 units on: no way there on foot |
-| MS06 | no |  | did not begin: stage 0, not running: no way on, at (-1570 -1118 -335) cell 000ac5d2 world 0000003c |
+| MS06 | no |  | did not begin: stage 0, not running: no way on, at (-1734 -1035 -286) cell 000ac5d2 world 0000003c |
 | MS07 | helped | 250 | set down behind the door 568 units on: no way there on foot |
 | MS08 | yes | 201 |  |
 | MS09 | helped | 200 | set down behind the door 3903 units on: no way there on foot |
@@ -298,7 +298,7 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | CWMiscObj | cut |  | nothing in the game's data starts it |
 | CWPostWhiterunObj | yes | 100 |  |
 
-## Freeform and favors: 65 of 108
+## Freeform and favors: 66 of 107
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -337,7 +337,7 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | FreeformFalkreathQuest03 | yes | 200 |  |
 | FreeformFalkreathQuest03B | yes | 200 |  |
 | FreeformHeartwoodMill | yes | 200 |  |
-| FreeformHighHrothgarA | no |  | stage 0, running: 2400 s without a new stage, at (-5215 48165 344) cell 00000000 world 0000003c |
+| FreeformHighHrothgarA | no |  | did not begin: stage 0, running: 2400 s without a new stage, at (-5158 48139 344) cell 00000000 world 0000003c |
 | FreeformIvarstead01 | helped | 200 | set down 99960 units on: no way there on foot |
 | FreeformIvarstead02 | yes | 200 |  |
 | FreeformIvarstead03 | no | 20 | stage 20, running: no way on, at (76499 -65540 10921) cell 00000000 world 0000003c; open objective: 10 "Gather 10 bear pelts for Temba Wide-Arms  (0/10)" |
@@ -385,19 +385,19 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | FreeformShipsWindhelm | yes | 200 |  |
 | FreeformShorsStone01 | yes | 200 |  |
 | FreeformShorsStone02 | yes | 200 |  |
-| FreeformSkyHavenTempleB | no |  | did not begin: stage 0, not running: no way on, at (19841 -7435 -3602) cell 00000000 world 0001a26f |
-| FreeformSkyHavenTempleD | no |  | did not begin: stage 0, running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
-| FreeformSkyhavenTempleA | no |  | did not begin: stage 0, running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| FreeformSkyHavenTempleB | no |  | did not begin |
+| FreeformSkyHavenTempleD | no |  | did not begin |
+| FreeformSkyhavenTempleA | no | 10 | stage 10, running: 2400 s without a new stage, at (-140587 7303 -3753) cell 00000000 world 0000003c; open objective: 10 "Bring a follower to Delphine" |
 | FreeformSoljundsSinkholeA | yes | 100 |  |
 | FreeformStonehillsA | yes | 20 |  |
-| FreeformValdDebt | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| FreeformValdDebt | yes | 40 |  |
 | FreeformWhiterunQuest01 | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | FreeformWhiterunQuest02 | yes | 255 |  |
 | FreeformWhiterunQuest03 | yes | 255 |  |
 | FreeformWhiterunQuest04 | yes | 200 |  |
 | FreeformWhiterunQuest05 | yes | 255 |  |
 | FreeformWindhelmA | yes | 200 |  |
-| FreeformWinterholdA | no | 20 | stage 20, running: 2400 s without a new stage, at (83 -8512 910) cell 000151f5 world 0000003c |
+| FreeformWinterholdA | cut | 20 | Birna's jar, which its last stage asks for, lies only in the developers' own container |
 | HousePurchase | yes | 10 |  |
 | JailQuest | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | RelationshipMarriage | no | 15 | stage 15, running: no way on, at (-64576 105547 -8383) cell 00000000 world 00037edf |
@@ -443,11 +443,11 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | WIGamesTag | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | WIKill04 | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 
-## Hidden helpers with a journal entry: 0 of 5
+## Hidden helpers with a journal entry: 0 of 4
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
-| DialogueFollower | no |  | did not begin: stage 0, running: no way on, at (23294 -44507 -8) cell 00000000 world 0000003c |
+| DialogueFollower | cut |  | "... is waiting for you" is never shown: its script only ever takes the objective down (FollowerFollow), nothing puts it up |
 | DialogueTutorial | cut |  | nothing in the game's data sets another stage of it |
 | TG00ArrestMonitor | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | TG01ActorKillMonitor | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |

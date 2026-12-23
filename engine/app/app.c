@@ -1616,6 +1616,7 @@ static u32 ref_lock(u32 ref) {
     return st == 1 || lv > 0 ? (u32)(lv > 0 ? lv : 50) : 0;
 }
 static int app_in_jail(void);
+static void app_jail_escaping(void);
 /* A load door's. Somebody inside always gets out: the bolt is on their side (issue #13: shops that shut for the night with
  * the player in them). Only a jail cell holds. */
 static u32 door_lock(const OskDoorLink *l) {
@@ -1776,6 +1777,7 @@ int osk_app_activate(void) {
             return 0;
         }
         osk_quest_door_use(qs, s.form, s.base, 0x14u);
+        app_jail_escaping();
         return 1;
     }
     return door_go(DR.target);
@@ -3924,7 +3926,9 @@ static void app_crime_calm_guards(void) {
     for (u32 i = 0; i < OSK_COMBATANTS_MAX; i++) {
         OskCombatant *c = osk_combatant_at(i);
         if (!c || (c->flags & OSK_CBT_F_DEAD)) continue;
+        const u32 was = c->flags & (OSK_CBT_F_HOSTILE | OSK_CBT_F_IN_COMBAT);
         c->flags &= ~(u32)(OSK_CBT_F_HOSTILE | OSK_CBT_F_IN_COMBAT);
+        if (was && osk_quest_app_sys() && osk_quest_combat_target(osk_quest_app_sys(), c->ref_id) == 0x14u) quest_on_combat(c->ref_id, 0); /* (or it goes on at once: the guard in the prisoner's cell) */
     }
     CB.pc.hostiles_engaged = 0;
     CB.pc.in_combat = 0;
@@ -3935,7 +3939,7 @@ static void app_crime_calm_guards(void) {
  * out (the door's lock, a way round): then it is an escape, with its own bounty and story event. */
 static void qg_player_moved(void *user, const f32 pos[3], f32 rot_z, u32 world, u32 cell);
 static int fast_travel_hours(const f32 pos[3]);
-static struct { u32 world, cell; f32 pos[3]; u32 out_world, out_cell; f32 out_pos[3]; u8 there, has_out; } s_jail; /* cell + release marker */
+static struct { u32 world, cell; f32 pos[3]; u32 out_world, out_cell; f32 out_pos[3]; u8 there, has_out, escaping; } s_jail; /* cell + release marker */
 static int app_in_jail(void) { return osk_crime_jail_phase(&s_crime, NULL) == OSK_JAIL_IN_CELL; }
 static int app_jail_find(OskHold hold) { /* s_jail: where the hold's cell is (follow FACT.JAIL XTEL into the cell!) */
     OskQuestSys *qs = osk_quest_app_sys();
@@ -4012,13 +4016,25 @@ static void app_jail_bed_choice(void *user, int btn) {
     (void)user;
     if (btn == 0) app_jail_serve();
 }
+static int app_jail_bed(u32 base) { /* a prisoner's bed is used: does he serve the sentence? */
+    static const char *const btns[2] = {"Yes", "No"};
+    OskRecFurn fu;
+    if (!app_in_jail() || s_jail.escaping || !ui_row("UFRN", base, &fu, sizeof fu) || !fu.sleep) return 0;
+    if (s_bot) { app_jail_serve(); return 1; }
+    osk_ui_box("Sleep in this bed and serve your sentence?", btns, 2, app_jail_bed_choice, NULL);
+    osk_app_pause(1);
+    return 1;
+}
+/* The original's (its program: the door's activation, the lock's and the pocket's): a prisoner who opens a door, picks a lock
+ * or a pocket is escaping, the bed no longer serves the sentence and guards stop them; through a load door they are out.
+ * Cidhna Mine is as large as it is. */
+static void app_jail_escaping(void) { if (app_in_jail() && s_jail.there) s_jail.escaping = 1; }
 static void app_jail_frame(void) {
+    OskHold hold = OSK_HOLD_WHITERUN;
     if (!app_in_jail() || DR.phase != OSK_APP_TRANSITION_NONE) return;
-    const u32 cell = DR.interior ? DR.interior_cell : 0;
-    const f32 dx = A.player.pos[0] - s_jail.pos[0], dy = A.player.pos[1] - s_jail.pos[1], dz = A.player.pos[2] - s_jail.pos[2];
-    const int near = cell == s_jail.cell && dx * dx + dy * dy + dz * dz < 900.f * 900.f;
-    if (near) s_jail.there = 1;
-    else if (s_jail.there) app_jail_escaped(1);
+    if (!s_jail.cell && !s_jail.world) osk_crime_jail_phase(&s_crime, &hold), app_jail_find(hold); /* (a game loaded in the cell) */
+    if ((DR.interior ? DR.interior_cell : 0) == s_jail.cell) s_jail.there = 1;
+    else if (s_jail.there) app_jail_escaped(0);
 }
 
 /* ---- trespassing: somebody else's place behind a lock the player picked. Whoever sees it tells them to go; who still
@@ -6359,6 +6375,7 @@ static OskCombatant *enemy_bar_target(void) {
 static int bot_spares(u32 ref); /* foes the test player leaves alone */
 static int bot_enemy(const OskCombatant *c, u32 ref);
 static u32 s_side_spoke[8], s_side_nspoke; /* whom he had a talk with last */
+static int side_yields(void);
 static int side_friend(u32 ref); /* one of the quest's people, whatever blow went astray (side_bot.inc.h) */
 /* Whom the test player leaves alone: for good (essential people), or because he could not get to him (s_auto_far, bits of
  * auto_skip), and then until that one is here himself (a soldier from the balcony struck him for minutes, MQ201 222). */
@@ -6501,7 +6518,7 @@ static int mq_lure_odahviing(f32 at[3]) {
 /* Foes the test player leaves alone: Alduin at Helgen, Odahviing while he is lured into the trap. */
 static int bot_spares(u32 ref) {
     const OskQuestSys *qs = osk_quest_app_sys();
-    return ref == 0x00032db7u || (ref == 0x00045921u && mq_lure_odahviing(NULL)) ||
+    return side_yields() || ref == 0x00032db7u || (ref == 0x00045921u && mq_lure_odahviing(NULL)) ||
            (ref == 0x00039655u && qs && osk_quest_get_stage(qs, 0x00039645u) < 35) || /* Arvel in the web: the web is what he cuts */
            (ref == 0x000198f3u && qs && osk_quest_get_stage(qs, 0x00022F08u) >= 80 && osk_quest_get_stage(qs, 0x00022F08u) < 100) || /* Logrolf, hit by mistake */
            (ref >= 0xC2705u && ref <= 0xC2715u && qs && osk_quest_get_stage(qs, 0x000958B3u) == 20); /* J'zargo's cloak is for them */
@@ -7139,7 +7156,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
             } else {
                 osk_ui_notice("The guards refuse your yield!");
             }
-        } else if (bounty > 0 && CB.guard_cd <= 0.f && (CB.frame % 30u) == 0u && !app_in_jail()) {
+        } else if (bounty > 0 && CB.guard_cd <= 0.f && (CB.frame % 30u) == 0u && (!app_in_jail() || s_jail.escaping)) {
             for (u32 i = 0; i < CB.cap_n; i++) {
                 OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
                 if (!c || (c->flags & OSK_CBT_F_DEAD)) continue;
@@ -7396,7 +7413,7 @@ void osk_app_lock_picked(u32 ref) {
         osk_quest_story_pick_lock(qs, 0x14u, ref);
     }
     s_open_now = ref;
-    if (app_in_jail() && s_jail.there) app_jail_escaped(0); /* the cell's door */
+    if (app_in_jail() && s_jail.there) app_jail_escaping();
     else app_trespass_broke_in(ref);
 }
 void osk_app_ui_sound(const char *name) {
@@ -11143,7 +11160,8 @@ static void quest_step(f32 dt, const OskInput *in) {
                                                 : osk_quest_is_talking_activator(osk_quest_app_sys(), s_default_act)) &&
         osk_dialogue_begin(s_default_act))
         OSK_LOGI("app: a script has the player talk to %08x", (unsigned)s_default_act);
-    else if (s_default_act && !osk_dialogue_active() && DR.phase == OSK_APP_TRANSITION_NONE && osk_quest_is_furniture(osk_quest_app_sys(), s_default_act))
+    else if (s_default_act && !osk_dialogue_active() && DR.phase == OSK_APP_TRANSITION_NONE && osk_quest_is_furniture(osk_quest_app_sys(), s_default_act) &&
+             !app_jail_bed(osk_quest_ref_base(osk_quest_app_sys(), s_default_act))) /* (Cidhna Mine's ore: MineOreScript puts the prisoner to bed) */
         (void)sit_use(s_default_act, 0);
     s_default_act = 0;
     perk_choice_frame();
@@ -11898,6 +11916,7 @@ static void app_on_trade(s32 gold_value, int is_buy) {
 
 static void app_on_pickpocket(u32 target_ref, int success, u32 item_form, s32 count, s32 item_value) {
     (void)item_form;
+    app_jail_escaping();
     if (success) {
         app_skills_action(OSK_SKA_PICKPOCKET, (f32)item_value);
         osk_stat_add("Items Pickpocketed", count > 0 ? count : 1);
@@ -11906,7 +11925,7 @@ static void app_on_pickpocket(u32 target_ref, int success, u32 item_form, s32 co
     const OskHold hold = app_current_hold();
     app_crime_report_witnessed(hold, OSK_CRIME_PICKPOCKET, 0, target_ref);
     OskCombatant *tc = target_ref ? osk_combatant_get(target_ref) : NULL;
-    if (tc && !(tc->flags & OSK_CBT_F_DEAD)) cb_angers(tc);
+    if (tc && !(tc->flags & OSK_CBT_F_DEAD) && !(app_is_guard(target_ref, osk_actors_traits_npc(target_ref), hold) && osk_crime_guard_check(&s_crime, hold) != OSK_GUARD_ATTACK)) cb_angers(tc); /* (a guard arrests) */
 }
 
 /* sold, given or dropped (to 0): the quests hear of it */
@@ -12133,10 +12152,7 @@ static void items_activate(void) {
                 osk_app_item_sound(got.s[i].form, 1);
             }
             osk_stat_add("Ingredients Harvested", 1);
-        } else if (app_in_jail() && ui_row("UFRN", t->base, &(OskRecFurn){0}, sizeof(OskRecFurn))) {
-            static const char *const btns[2] = {"Yes", "No"};
-            osk_ui_box("Sleep in this bed and serve your sentence?", btns, 2, app_jail_bed_choice, NULL);
-            osk_app_pause(1);
+        } else if (app_jail_bed(t->base)) {
         } else if (t->owned) {
             OskRecFurn fu;
             if (ui_row("UFRN", t->base, &fu, sizeof fu) && fu.sleep) osk_app_message("You cannot sleep in an owned bed.");
@@ -12421,10 +12437,7 @@ static void use_frame(const OskFrameView *v) {
             if (seat && !goes) osk_quest_player_sits(qs, osk_quest_player_seat(qs) == u.ref ? 0 : u.ref);
             if (goes) (void)0; /* what is made at it comes once he stands there */
             else if (u.base && ui_row("UFRN", u.base, &fu, sizeof fu)) {
-                if (app_in_jail() && fu.sleep) {
-                    static const char *const btns[2] = {"Yes", "No"};
-                    osk_ui_box("Sleep in this bed and serve your sentence?", btns, 2, app_jail_bed_choice, NULL);
-                    osk_app_pause(1);
+                if (app_jail_bed(u.base)) {
                 } else if (fu.sleep && is_owned(u.ref, DR.interior ? DR.interior_cell : 0)) {
                     osk_app_message("You cannot sleep in an owned bed.");
                 } else {

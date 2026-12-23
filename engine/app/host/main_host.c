@@ -1020,12 +1020,13 @@ int main(int argc, char **argv) {
                 printf("HOST: mq save %s: %s\n", path, n && osk_save_write_file(path, g_save_buf, n) == OSK_OK ? "ok" : "FAILED");
             }
             static int at_done; /* OSK_MQ_SAVE_AT=MQ206:10: one more save once that stage is reached (DIR/MQ206_10.sav) */
-            const char *at = dir && !at_done ? getenv("OSK_MQ_SAVE_AT") : NULL;
+            const char *at = dir ? getenv("OSK_MQ_SAVE_AT") : NULL;
+            for (int k = 0; at && k < at_done; k++) at = strchr(at, ',') ? strchr(at, ',') + 1 : NULL; /* (several, in the order they come) */
             const char *colon = at ? strchr(at, ':') : NULL;
             if (colon && osk_app_mq_stage_of(at, (u32)(colon - at)) >= atoi(colon + 1)) {
                 char path[512];
-                at_done = 1;
-                snprintf(path, sizeof path, "%s/%.*s_%s.sav", dir, (int)(colon - at), at, colon + 1);
+                at_done++;
+                snprintf(path, sizeof path, "%s/%.*s_%d.sav", dir, (int)(colon - at), at, atoi(colon + 1));
                 const u32 n = save_now();
                 printf("HOST: mq save %s: %s\n", path, n && osk_save_write_file(path, g_save_buf, n) == OSK_OK ? "ok" : "FAILED");
             }

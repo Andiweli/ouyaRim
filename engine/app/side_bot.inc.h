@@ -23,6 +23,7 @@ static int side_presses(void) {
     if (SIDE.used) return 0;
     return SIDE.g.how == OSK_SIDE_TALK || SIDE.g.how == OSK_SIDE_USE || SIDE.g.how == OSK_SIDE_CRAFT || SIDE.g.how == OSK_SIDE_LEAVE || (SIDE.g.how == OSK_SIDE_TAKE && !SIDE.kill) || BOT.t.door;
 }
+static int side_yields(void) { return side_on() && SIDE.have && SIDE.g.how == OSK_SIDE_ARREST; } /* no hand against the law */
 static u32 s_side_used; /* what he used last, and how long ago: a lever is not pulled again at once for the gate it opens */
 static f32 s_side_used_t;
 static void side_used(u32 ref) { /* a lever pulled four times in a second counts four times (MG02's grate): once */
@@ -93,7 +94,7 @@ static int side_friend(u32 ref) {
 }
 static int side_thief(const OskSideGoal *g) { return g->how == OSK_SIDE_ROB || (g->how == OSK_SIDE_TAKE && g->item); }
 static void side_done(const char *how) {
-    static const char *const k[] = {"nothing", "walk into", "use", "take", "visit", "kill", "loot", "give to", "break", "leave by", "talk to", "wait", "did", "cast at", "put on", "craft at", "rob"};
+    static const char *const k[] = {"nothing", "walk into", "use", "take", "visit", "kill", "loot", "give to", "break", "leave by", "talk to", "wait", "did", "cast at", "put on", "craft at", "rob", "order", "arrested by"};
     if (SIDE.have) OSK_LOGI("side: %s %08x: %s (%.0f s)", k[SIDE.g.how % OSK_ARRAY_COUNT(k)], (unsigned)SIDE.g.ref, how, (double)SIDE.t);
     if (SIDE.have && side_thief(&SIDE.g) && !SIDE.g.more) A.player.sneaking = 0;
     if (SIDE.have) osk_side_brain->result(osk_quest_app_sys(), &SIDE.g, SIDE.g.how == OSK_SIDE_TALK ? SIDE.said : SIDE.ok);
@@ -135,7 +136,7 @@ static int side_pocket(u32 ref, u32 item) {
     if (!osk_quest_actor_value(qs, 0x14u, OSK_AV_PICKPOCKET, 0, &pp.player_skill)) pp.player_skill = 15.f;
     pp.target_skill = (f32)(skill > 0 ? skill : 15), pp.item_value = (f32)(it.value > 0 ? it.value : 0), pp.item_weight = it.weight > 0.f ? it.weight : 0.f;
     pp.is_gold = it.kind == OSK_ITEM_GOLD, pp.is_key = it.kind == OSK_ITEM_KEY, pp.target_detected = (u8)(seen != 0);
-    const int pct = (int)floorf(osk_crime_pickpocket_chance_ex(&pp, NULL, osk_app_player_perks(), ref, item) + 0.5f), ok = rand() % 100 < pct;
+    const int pct = (int)floorf(osk_crime_pickpocket_chance_ex(&pp, NULL, osk_app_player_perks(), ref, item) + 0.5f), ok = rand() % 100 < pct && !side_yields(); /* (to be caught he is clumsy: at best one try in ten goes wrong) */
     OSK_LOGI("side: picks the pocket of %08x for %08x: %d%%, %s, %s", (unsigned)ref, (unsigned)item, pct, seen ? "seen" : "unseen", ok ? "has it" : "caught");
     if (ok) osk_inv_transfer(c, (u32)i, 1, osk_inv_player(), OSK_INVF_STOLEN), osk_loot_touch(ref), osk_app_item_acquired(item, 1, ref, 0);
     app_on_pickpocket(ref, ok, item, 1, it.value);
@@ -206,6 +207,14 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         if (of != g->ref || SIDE.t <= dt) of = g->ref, began = 0, was = 0;
         began += is && !was, was = is;
         if (began >= 4 && !is) { side_done("talked"); return; }
+    }
+    if (g->how == OSK_SIDE_ARREST) {
+        if (app_in_jail()) { side_done("in jail"); return; }
+        if (SIDE.hit) { /* caught: he stands there and waits for the law (side_player.c's sp_choice: "I submit. Take me to jail.") */
+            CB.pc.weapon_drawn = 0; /* (as R3 does it: he yields) */
+            if ((SIDE.wait_t += dt) > 90.f) SIDE.ok = 0, side_done("nobody arrests him");
+            return;
+        }
     }
     if (!side_targets(qs, &t, 1)) return;
     const f32 dx = t.pos[0] - A.player.pos[0], dy = t.pos[1] - A.player.pos[1], dz = t.pos[2] - A.player.pos[2], d = hypotf(dx, dy);
@@ -294,6 +303,14 @@ static void side_act(OskQuestSys *qs, f32 dt) {
             SIDE.at_t = 0.f;
             const int r = side_pocket(g->ref, g->item);
             if (r || ++SIDE.casts > 5) side_done(r > 0 ? "has it" : r < 0 ? "was caught" : "it is not in there");
+        }
+        break;
+    case OSK_SIDE_ARREST:
+        if (SIDE.at_t > 1.f) {
+            OskInventory *c = osk_loot_open(g->ref, osk_quest_ref_base(qs, g->ref), OSK_CONT_KIND_CORPSE);
+            SIDE.at_t = 0.f;
+            if (c && c->n && side_pocket(g->ref, c->s[SIDE.casts % c->n].form) < 0) SIDE.hit = 1, SIDE.wait_t = 0.f;
+            else if (++SIDE.casts > 60) SIDE.ok = 0, side_done("never caught");
         }
         break;
     case OSK_SIDE_LOOT: /* (a body, a chest) */

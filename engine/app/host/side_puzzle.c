@@ -58,6 +58,10 @@ static const Step k_steps[] = {
     {"MGRitual02", 10, 10, OSK_SIDE_VISIT, AL(2), 260, 0}, {"MGRitual02", 10, 10, OSK_SIDE_CAST, 0, 0xB323Eu, 0}, {"MGRitual02", 10, 10, OSK_SIDE_TAKE, AL(2), 0, 0},
     {"MGRitual02", 10, 10, OSK_SIDE_VISIT, AL(3), 260, 0}, {"MGRitual02", 10, 10, OSK_SIDE_CAST, 0, 0xB323Eu, 0}, {"MGRitual02", 10, 10, OSK_SIDE_TAKE, AL(3), 0, 0},
     {"MGRitual02", 10, 10, OSK_SIDE_VISIT, AL(4), 260, 0}, {"MGRitual02", 10, 10, OSK_SIDE_CAST, 0, 0xB323Eu, 0}, {"MGRitual02", 10, 10, OSK_SIDE_TAKE, AL(4), 0, 0},
+    /* the law: caught with a hand in a guard's pocket, off to jail, and out of it again without leave */
+    {"JailQuest", 0, 0, OSK_SIDE_ARREST, 0x590E0u, 0, 0}, {"JailQuest", 0, 0, OSK_SIDE_LOOT, 0x267E8u, 0, 0},
+    {"DialogueCidhnaMine", 0, 0, OSK_SIDE_ARREST, 0x4733Fu, 0, 0},
+    {"TG00ArrestMonitor", 0, 0, OSK_SIDE_ARREST, 0x10DE21u, 0, 0},
     /* the Unbound Dremora: called three times in the circle on the roof, spoken to, struck down twice */
 #define DREMORA(stage) {"MGRitual03", stage, stage, OSK_SIDE_TRIGGER, 0x99F7Au, 0, 0}, {"MGRitual03", stage, stage, OSK_SIDE_CAST, 0, UNBOUND, 0}, \
     {"MGRitual03", stage, stage, OSK_SIDE_WAIT, 0, 0, -4}, {"MGRitual03", stage, stage, OSK_SIDE_TALK, AL(7), 0, 0}

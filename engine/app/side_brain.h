@@ -12,7 +12,8 @@ enum { OSK_SIDE_NOTHING = 0, OSK_SIDE_TRIGGER = 1, OSK_SIDE_USE = 2, OSK_SIDE_TA
        OSK_SIDE_CAST = 13 /* item: a spell or a staff; ref 0: on himself */, OSK_SIDE_WEAR = 14 /* item: a base he has */,
        OSK_SIDE_CRAFT = 15 /* ref: the workbench; item: what is to be made or improved there, 0: any potion */,
        OSK_SIDE_ROB = 16 /* ref: a person, item: a base in their pocket */,
-       OSK_SIDE_ORDER = 17 /* ref: what the follower he has just spoken to is to use, take or fight */ }; /* (TAKE with an item: crouched, it is somebody's) */
+       OSK_SIDE_ORDER = 17 /* ref: what the follower he has just spoken to is to use, take or fight */,
+       OSK_SIDE_ARREST = 18 /* ref: a guard; caught with a hand in their pocket he goes to jail */ }; /* (TAKE with an item: crouched, it is somebody's) */
 typedef struct OskSideGoal {
     u32 how, ref, item; /* item: what to loot (LOOT, a base) or to give (GIVE, a reference) */
     f32 hours;          /* WAIT; sleeping: in a bed */

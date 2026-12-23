@@ -6,6 +6,7 @@
 #include "app/host/side_puzzle.h"
 #include "app/host/side_thief.h"
 #include "app/side_brain.h"
+#include "game/stats.h"
 #include "inventory/inventory.h"
 #include "ui/ui_data.h"
 #include "world/world.h"
@@ -55,6 +56,8 @@ static SpBook sp_book(OskQuestSys *qs, u32 q) {
 static int sp_special(OskQuestSys *qs, u32 q) { /* those whose end is written nowhere: 1 over, 0 not yet, -1 not one of them */
     if (q == 0xD1444u) return osk_quest_get_stage(qs, q) >= 400; /* (the end of the war has no objectives of its own: the speech) */
     if (q == 0x46EF3u) return osk_quest_get_stage(qs, q) >= 100; /* (MQ306: the talk with the dragons) */
+    if (q == 0xB882Du) return osk_quest_get_stage(qs, q) >= 10 && !osk_quest_is_running(qs, q); /* (TG00ArrestMonitor: it tells Brynjolf and stops) */
+    if (q == 0x362ACu) return osk_quest_get_stage(qs, q) >= 45 && osk_stat_get("Days Jailed") > 0; /* (Cidhna Mine: the ore mined, the sentence served; the quest waits for the next one) */
     return -1;
 }
 static int sp_over(OskQuestSys *qs, u32 q) {
@@ -116,6 +119,7 @@ static int g_sp_again = -1;
 static int sp_shown(OskQuestSys *qs, u32 q) { return sp_book(qs, q).shown != 0; } /* one of its objectives is in the journal */
 static int sp_one_over(OskQuestSys *qs, u32 q) {
     if (g_sp_round == q) return 1;
+    if (sp_special(qs, q) >= 0) return sp_special(qs, q);
     const int again = !(qs->qrows[osk_q_index(qs, q)].flags & OSK_QUST_F_RUN_ONCE);
     if (g_sp_again < 0) g_sp_again = sp_over(qs, q) && again ? 2 : 0; /* 2: that was before this run */
     /* (offered, not taken, gone: a Companion's job when he comes back to Whiterun. That was none yet) */
@@ -968,6 +972,8 @@ static int sp_choice(OskQuestSys *qs, u32 q, const OskDialogueView *v) {
     g_talk_actor = v->speaker;
     if (g_sp_goal && g_sp_goal->how == OSK_SIDE_TALK && g_sp_goal->ref == v->speaker && g_sp_goal->item >= 0x100u) /* (this very topic) */
         for (u32 i = 0; i < v->nchoices; i++) if (v->choice_topic[i] == g_sp_goal->item && g_sp_goal->hours <= 0.f) return g_sp_goal->hours = 1.f, (int)i; /* (once) */
+    if (g_sp_goal && g_sp_goal->how == OSK_SIDE_ARREST)
+        for (u32 i = 0; i < v->nchoices; i++) if (v->choice_topic[i] == 0x267DDu) return (int)i; /* "I submit. Take me to jail." */
     int c = replay_choice(qs, q, v);
     const OskRecInfo *line = c < 0 && v->info ? (const OskRecInfo *)osk_rec_find(qs->t.info, v->info) : NULL;
     const u32 *links = line && line->choices.count ? (const u32 *)osk_rec_list(qs->t.info, line->choices, 1) : NULL;

@@ -63,6 +63,7 @@ AFTER = [
     ("college/MG04", "MGRAppJzargo01 MGRAppOnmund01"),  # (from the Eye's burst on he says one thing only)
     ("college/MG05", "MGR20 MGR01 MGR02 MGR1 MGRAppBrelyna01"),
     ("college/end", "MGR"),
+    ("thieves/TG00_10", "TG00ArrestMonitor"),
     ("thieves/TG07_40", "FreeformValdDebt"),
     ("mq/1/MQ106", "FreeformHighHrothgarA"),
     ("thieves/TG04", "TGRBE TGRDU TGRFO TGRGF TGRHC TGRNT TGRSL TGTQ TG04 TGLarceny TGCrown"),
@@ -76,7 +77,7 @@ HOME = {}  # {quest: the line it counts in}
 for _n, (_, _l) in LINES.items():
     for _q in _l.split():
         HOME.setdefault(_q, _n)
-SAVE_AT = {"thieves": "TG07:40"}  # {line: "QUEST:stage"}: one more save on the way
+SAVE_AT = {"thieves": "TG00:10,TG07:40"}  # {line: "QUEST:stage,..."}: more saves on the way, in that order
 
 # What a quest asks of the player himself: skills no line of quests gives him
 SETUP = {q: f";player.advskill {k} 900000" for q, k in dict(MGRitual01="Destruction", MGRitual02="Illusion", MGRitual03="Conjuration", MGRitual04="Restoration", MGRitual05="Alteration").items()}
@@ -298,9 +299,10 @@ def run_all(o, todo, res, rf):
             f = f"{d}/new/end.sav"
             if os.path.exists(f) and good(R.get(line[-1])) >= 2 and not (os.path.exists(f"{d}/end.sav") and tried[n] and good(res.get(line[-1])) > good(R.get(line[-1]))):
                 os.replace(f, f"{d}/end.sav")
-            f = f"{d}/new/{SAVE_AT.get(n, '').replace(':', '_')}.sav"
-            if os.path.exists(f):
-                os.replace(f, f"{d}/{os.path.basename(f)}")
+            for a in SAVE_AT.get(n, "").split(","):
+                f = f"{d}/new/{a.replace(':', '_')}.sav"
+                if os.path.exists(f):
+                    os.replace(f, f"{d}/{os.path.basename(f)}")
             for q in line[first:]:
                 r = R.get(q, dict(state="", began="", stages=[], byhand=[], why="", open=[]))
                 r["state"] = r["state"] or ("stuck" if r["stages"] or r["began"] else "not begun")
