@@ -257,6 +257,12 @@ static void start_bash(OskPlayerCombat *pc, int power, const OskCombatGmst *g) {
     pc->attacks++;
     pc->combat_t = 0.f;
 }
+int osk_pcombat_put_away(OskPlayerCombat *pc) {
+    if (!pc->weapon_drawn) return 1;
+    if (osk_pcombat_drawing(pc)) pc->action = OSK_BODY_ACT_NONE;
+    if (!busy(pc)) start(pc, OSK_BODY_ACT_UNEQUIP);
+    return 0;
+}
 void osk_pcombat_kill(OskPlayerCombat *pc) {
     if (!pc || pc->dead) return;
     pc->av.cur[OSK_AV_HEALTH] = 0.f;

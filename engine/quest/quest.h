@@ -683,6 +683,7 @@ typedef struct OskQuestCallbacks {
     /* ObjectReference.Activate(actor, abDefaultProcessingOnly = true) on `ref`: what the game does with it unscripted,
      * past its BlockActivation (DefaultNoFollowDoorScript lets the player through a door it keeps followers out of). */
     void (*default_activate)(void *user, u32 ref, u32 actor);
+    void (*player_idle)(void *user, u32 idle); /* Actor.PlayIdle on the player while he uses furniture (osk_quest_player_plays) */
     /* RELA between two NPC_ bases (b 0: the i-th relationship of a; returns 0 past the end). */
     int (*relationship)(void *user, u32 npc_a, u32 npc_b, u32 i, OskQuestRelation *out);
     /* Perk entry point `entry` of `actor` (PERK entry ids: 43 player intimidation, 46 bribe amount, ...) applied to value. */
@@ -1057,6 +1058,14 @@ int osk_quest_package_conditions(void *qs, u32 pack, u32 actor);
 int osk_quest_package_target(void *qs, u32 pack, u32 actor, u32 *world, u32 *cell, f32 pos[3]);
 int osk_quest_is_talking_activator(const OskQuestSys *qs, u32 ref); /* T-QUEST8: a TACT reference (a shrine that speaks) */
 int osk_quest_is_furniture(const OskQuestSys *qs, u32 ref); /* T-QUEST8: a FURN reference (quest_ai.osk 'FURN') */
+void osk_quest_aimed_at(OskQuestSys *qs, u32 ref); /* what the prompt names: its scripts are ready when he uses it */
+/* osk_quest_activate by the player without the sitting down: the app shows that (osk_quest_player_sits). */
+int osk_quest_activate_unseated(OskQuestSys *qs, u32 target);
+/* The app shows the player at furniture: he sits in it now (OnSit), 0: he got up (OnGetUp). */
+void osk_quest_player_sits(OskQuestSys *qs, u32 ref);
+/* He is on his way to furniture, in it, or getting up: what scripts registered for on him comes from the clips
+ * (osk_quest_anim_event), nothing is made up. */
+void osk_quest_player_plays(OskQuestSys *qs, int on);
 u32 osk_quest_player_seat(const OskQuestSys *qs);            /* the furniture the player uses now (0 none) */
 /* Teleport door route (quest_ai.osk 'DOOR'): a door in space (world, cell) nearest to pos that leads to
  * (to_world, to_cell), or, from an interior, to any exterior. Returns the door ref (0 = none), where to stand to use it

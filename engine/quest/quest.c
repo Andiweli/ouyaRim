@@ -2122,6 +2122,15 @@ int osk_quest_vm_attach_on_demand(void *user, OskScriptVM *vm, u32 form, u16 ali
     }
     return n > 0;
 }
+/* The player's crosshair is on it: outdoors a thing's scripts start when it is first touched, and what they do as it loads
+ * (BlockActivation on the chopping blocks: no wood without an axe) came too late for that first use. */
+void osk_quest_aimed_at(OskQuestSys *qs, u32 ref) {
+    if (!qs || !qs->bind || !ref || ref >= OSK_DYN_REF_BASE) return;
+    const RefState *r = osk_q_ref(qs, ref, 0);
+    const u32 base = osk_q_ref_base(qs, ref);
+    if ((r && r->flags & (1u << 31)) || (!osk_script_bindings_find(qs->bind, ref) && !(base && osk_script_bindings_find(qs->bind, base)))) return;
+    osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, ref, 0);
+}
 
 /* ---------------------------------------------------------------- persistence */
 #define QSAVE_MAGIC OSK_FOURCC('O', 'S', 'Q', 'S')

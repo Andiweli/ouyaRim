@@ -4,7 +4,7 @@
 #include "actor/schedule.h"
 #include "actor/nav.h"
 #include "actor/ragdoll.h"
-#include "actor/anim_props.h"
+#include "anim/anim_props.h"
 
 #include <osk/actors.h>
 #include <osk/anim_sets.h>
@@ -3056,6 +3056,15 @@ static s16 reserve_take(u32 ref, u8 m, u32 actor) {
     return -1;
 }
 
+/* The player's own place (actor 0x14): one at a time; ref 0 gives it up. */
+int osk_actors_furn_free(u32 ref, u32 marker) { return reserve_find(ref, (u8)marker) < 0; }
+int osk_actors_furn_take(u32 ref, u32 marker) {
+    for (int i = 0; i < MAX_RESERVE; i++)
+        if (G.reserve[i].furn_ref && G.reserve[i].actor_ref == 0x14u) memset(&G.reserve[i], 0, sizeof(Reserve));
+    return !ref || reserve_take(ref, (u8)marker, 0x14u) >= 0;
+}
+const void *osk_actors_anim_props(void) { return G.aobj; }
+
 static u32 furn_kinds_for(u8 proc) {
     switch (proc) {
     case OSK_PROC_SLEEP: return (1u << OSK_FURN_BED) | (1u << OSK_FURN_BEDROLL);
@@ -4302,7 +4311,7 @@ static void feet_trace(const Actor *a, const OskCollisionWorld *col) {
 
 static void mat34_mul(const f32 *a, const f32 *b, f32 *o);
 
-/* ---- AnimObjects (actor/anim_props.h): the props of the clip he plays, loaded by the resource cache as it begins ---- */
+/* ---- AnimObjects (anim/anim_props.h): the props of the clip he plays, loaded by the resource cache as it begins ---- */
 static void props_drop(Actor *a) {
     for (u32 k = 0; k < a->prop_n; k++) osk_res_release(a->prop_res[k]);
     a->prop_n = a->prop_on = 0;

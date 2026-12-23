@@ -233,7 +233,6 @@ int osk_ui_open_craft(u32 furniture) {
         craft.mode = craft.f.keyword == STAFF_ENCHANTER_KW ? &craft_mode_staff : &craft_mode_enchant;
         break;
     case 5: case 6: craft.mode = &craft_mode_alchemy; break;
-    case 7: craft.mode = &craft_mode_staff; break;
     default:
         if (!craft.f.keyword) return 0;
         craft.mode = craft.f.keyword == STAFF_ENCHANTER_KW ? &craft_mode_staff

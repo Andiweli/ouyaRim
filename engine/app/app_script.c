@@ -75,12 +75,17 @@ static int solve_step(OskQuestSys *qs, const f32 me[3], f32 dt) {
 /* use REF: he stands round it, looks at it until the prompt names it, and presses CROSS. 1 = pressed. */
 static int use_step(u32 ref, f32 dt) {
     static u32 at_ref;
-    static int spot;
+    static int spot, seen;
     static f32 t;
     f32 m[12];
-    if (ref != at_ref) at_ref = ref, spot = 0, t = 0.f;
+    if (ref != at_ref) at_ref = ref, spot = 0, seen = 0, t = 0.f;
     if ((t -= dt) > 0.f || !osk_world_ref_matrix(ref, m)) return 0;
-    if (spot & 1 && osk_app_test_aim(NULL) == ref) { SC.press = OSK_BTN_CROSS, at_ref = 0; return 1; }
+    if (spot & 1 && osk_app_test_aim(NULL) == ref) { /* a player has looked at it for a moment (its scripts are loaded meanwhile) */
+        if (!seen) { seen = 1, t = 0.4f; return 0; }
+        SC.press = OSK_BTN_CROSS, at_ref = 0;
+        return 1;
+    }
+    seen = 0;
     if (spot & 1) spot++;
     const int k = spot / 2;
     static const f32 up[4] = {40.f, 90.f, 10.f, 140.f}, below[4] = {0.f, 60.f, 110.f, 160.f};

@@ -221,7 +221,7 @@ typedef struct OskActorInfo {
     f32 speed;               /* current ground speed, units/s */
     f32 walk_w, run_w, turn_w;
     u32 attach_count;
-    u32 props;             /* AnimObjects in hand now (actor/anim_props.h), loaded */
+    u32 props;             /* AnimObjects in hand now (anim/anim_props.h), loaded */
     u32 furn_state;          /* F5: 0 none, 1 walking to, 2 aligning, 3 entering, 4 using, 5 leaving */
     u32 furn_kind;           /* OSK_FURN_* of the reserved furniture */
     u32 furn_ref;            /* its REFR form id */
@@ -746,6 +746,10 @@ void osk_actors_set_dead_fn(int (*fn)(u32 ref_id));
 
 /* ---- A1 (T-A1 actors): queries, dialogue presence, persistence, armour. All main thread. ---- */
 
+/* Furniture places (a chair's, a bench's three): nobody uses it or walks to it; the player takes one (ref 0: gives it up). */
+int osk_actors_furn_free(u32 ref, u32 marker);
+int osk_actors_furn_take(u32 ref, u32 marker);
+const void *osk_actors_anim_props(void); /* the 'AOBJ' table (anim/anim_props.h), NULL: none */
 /* Picking: the nearest loaded actor whose body capsule (from its animated bones; feet .. top, radius from the widest
  * bone, refreshed when the pose is evaluated) the ray origin + t*dir (dir need not be normalised) hits for
  * 0 < t <= range. OSK_ACTOR_PICK_CONE also accepts actors within +-25 degrees (horizontal) of dir, ranked by distance

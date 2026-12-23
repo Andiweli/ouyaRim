@@ -144,6 +144,7 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
                         const OskCombatGmst *g);
 /* The player dies: health 0, the death camera starts; reload_requested follows after death_cam_s. The one way in:
  * osk_pcombat_update calls it as soon as health is gone, whatever took it. */
+int osk_pcombat_put_away(OskPlayerCombat *pc); /* called each frame: 1 = his hands are empty, 0 = he is still at it */
 void osk_pcombat_kill(OskPlayerCombat *pc);
 /* Alive again and at rest (a loaded save, a new game): nothing of the last fight or death is left. Health 0 -> full. */
 void osk_pcombat_revive(OskPlayerCombat *pc);

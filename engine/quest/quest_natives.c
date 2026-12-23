@@ -659,7 +659,8 @@ static int r_activate(OskScriptCall *c, void *u) {
     /* What the engine itself does then is the app's: a held door lets the player through; a person, or a statue with
      * a voice, talks to them (Esbern, whose door in the Ratway Warrens hands the player on to him, MQ202 70; Azura's shrine) */
     const int person = f && (osk_q_form_type(qs, f) == OSK_FOURCC('A', 'C', 'H', 'R') || osk_quest_is_talking_activator(qs, f));
-    if (f && (ab(c, 1, 0) || (person && !blocked)) && qs->cb.default_activate) qs->cb.default_activate(qs->cb.user, f, aref(qs, c, 0));
+    const int seat = !blocked && aref(qs, c, 0) == OSK_PLAYER_REF && osk_quest_is_furniture(qs, f);
+    if (f && (ab(c, 1, 0) || (person && !blocked) || seat) && qs->cb.default_activate) qs->cb.default_activate(qs->cb.user, f, aref(qs, c, 0));
     if (f && (!blocked || ab(c, 1, 0))) {
         osk_q_activate_children(qs, f); /* T-QUEST7 */
         osk_q_door_swing(qs, f);

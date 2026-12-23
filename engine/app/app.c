@@ -3045,6 +3045,11 @@ static int s_mount_prev_cam;
 static OskSitState s_sit;
 static OskGrabState s_grab;
 static void grab_forget(void); /* app_grab.inc.h */
+static int sit_use(u32 ref, u32 base); /* app_sit.inc.h */
+static void sit_forget(void);
+static int sit_busy(void);
+static void sit_body(OskBodyFrame *bf);
+static void qcb_player_idle(void *user, u32 idle);
 static void grab_telekinesis(u32 ref, int on, f32 dist, const f32 dir[3], f32 speed);
 static OskDetectionTable s_detect_tbl;
 static OskBrawl s_brawl;
@@ -3306,6 +3311,7 @@ static void combat_init(void) {
     osk_body_default_config(&bc);
     bc.data_root = A.cfg.data_root;
     osk_body_init(&bc);
+    osk_body_set_props(osk_actors_anim_props());
     osk_actors_set_attack_callback(cb_npc_hit_player, NULL);
     osk_actors_set_door_callback(cb_hunt_door, NULL);
     osk_actors_set_combat_event_callback(cb_combat_event, NULL);
@@ -6679,6 +6685,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     bf.action = CB.pc.action;
     bf.action_t = CB.pc.action_t * (CB.pc.rate > 0.f ? CB.pc.rate : 1.f);
     bf.actor_fade_out = 1.0f - A.camera.actor_fade;
+    sit_body(&bf);
     osk_body_set_actor_fade(A.camera.actor_fade * s_looks.player);
     osk_body_update(&bf, dt);
     F->fp_first = 0;
@@ -8515,7 +8522,7 @@ static const OskInput *quest_filter_input(const OskInput *in, OskInput *tmp, f32
                                OSK_BTN_EXT_L2 | OSK_BTN_EXT_L3);
         A.player.sneaking = 0;
     }
-    if ((QG.controls & OSK_QCTL_FIGHTING) || QG.ai_driven || QG.riding || QG.on_block)
+    if ((QG.controls & OSK_QCTL_FIGHTING) || QG.ai_driven || QG.riding || QG.on_block || sit_busy())
         tmp->buttons &= ~(u32)(OSK_BTN_R | OSK_BTN_L | OSK_BTN_SQUARE |
                                A.settings.btn_attack | A.settings.btn_block | A.settings.btn_ready | A.settings.btn_shout |
                                OSK_BTN_EXT_R2);
@@ -9440,6 +9447,7 @@ void osk_app_new_game(int intro) {
     osk_crime_reset(&s_crime);
     s_law_mirror.valid = 0, memset(&s_arrest, 0, sizeof s_arrest);
     osk_mount_init(&s_mount);
+    sit_forget();
     osk_sit_init(&s_sit);
     grab_forget();
     summon_reset();
@@ -10986,6 +10994,7 @@ static void quest_step(f32 dt, const OskInput *in) {
             qcb.equipped_type = qcb_equipped_type;
             qcb.save_request = qcb_save_request;
             qcb.default_activate = qcb_default_activate;
+            qcb.player_idle = qcb_player_idle;
             qcb.relationship = qcb_relationship;
             qcb.perk_entry = qcb_perk_entry;
             qcb.service = qcb_service;
@@ -11038,6 +11047,8 @@ static void quest_step(f32 dt, const OskInput *in) {
                                                 : osk_quest_is_talking_activator(osk_quest_app_sys(), s_default_act)) &&
         osk_dialogue_begin(s_default_act))
         OSK_LOGI("app: a script has the player talk to %08x", (unsigned)s_default_act);
+    else if (s_default_act && !osk_dialogue_active() && DR.phase == OSK_APP_TRANSITION_NONE && osk_quest_is_furniture(osk_quest_app_sys(), s_default_act))
+        (void)sit_use(s_default_act, 0);
     s_default_act = 0;
     prop_anims_frame(dt);
     touches_frame(dt);
@@ -11995,7 +12006,7 @@ static void items_activate(void) {
             }
         } else {
             IT.last_bed_owned = (u8)(DR.interior != 0);
-            IT.use_req = t->base;
+            if (!sit_use(t->ref, t->base)) IT.use_req = t->base;
         }
         return;
     }
@@ -12258,9 +12269,13 @@ static void use_frame(const OskFrameView *v) {
     OSK_LOGI("app: uses %08x (%s)", (unsigned)u.ref, u.prompt);
     prop_used(u.ref);
     if (!osk_quest_is_talking_activator(qs, u.ref) || !osk_dialogue_begin(u.ref)) {
-        if (osk_quest_activate(qs, u.ref, 0x14u)) {
+        const int seat = osk_quest_is_furniture(qs, u.ref);
+        if (seat ? osk_quest_activate_unseated(qs, u.ref) : osk_quest_activate(qs, u.ref, 0x14u)) {
             OskRecFurn fu;
-            if (u.base && ui_row("UFRN", u.base, &fu, sizeof fu)) {
+            const int goes = seat && sit_use(u.ref, u.base); /* (or it is taken) */
+            if (seat && !goes) osk_quest_player_sits(qs, osk_quest_player_seat(qs) == u.ref ? 0 : u.ref);
+            if (goes) (void)0; /* what is made at it comes once he stands there */
+            else if (u.base && ui_row("UFRN", u.base, &fu, sizeof fu)) {
                 if (app_in_jail() && fu.sleep) {
                     static const char *const btns[2] = {"Yes", "No"};
                     osk_ui_box("Sleep in this bed and serve your sentence?", btns, 2, app_jail_bed_choice, NULL);
@@ -12278,6 +12293,7 @@ static void use_frame(const OskFrameView *v) {
 }
 
 #include "app/app_grab.inc.h"
+#include "app/app_sit.inc.h"
 static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (!IT.ok) return in;
     u64 t0 = osk_time_us();
@@ -12317,7 +12333,10 @@ static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     items_target(&F->view);
     u32 pick_us = (u32)(osk_time_us() - tp);
     const OskWorldItemTarget *t = &IT.target;
-    use_frame(&F->view);
+    if (SU.state && (!sit_seat_kind(SU.kind) || SU.state != SU_LOOP)) memset(&IT.target, 0, sizeof IT.target), memset(&s_use, 0, sizeof s_use); /* both hands busy */
+    else use_frame(&F->view);
+    sit_aim(&F->view);
+    osk_quest_aimed_at(osk_quest_app_sys(), DR.target ? DR.target->ref_form_id : s_use.ref ? s_use.ref : IT.target.ref ? IT.target.ref : s_seat.ref);
     grab_frame(&F->view, &IT.in, dt);
     if (t->type != OSK_WTARGET_NONE) {
         char name[48];
@@ -12344,6 +12363,9 @@ static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         snprintf(IT.prompt, sizeof IT.prompt, "%s", IT.notice);
     } else if (s_use.ref) {
         snprintf(IT.prompt, sizeof IT.prompt, "~ %.60s", s_use.prompt);
+    } else if (s_seat.ref) {
+        snprintf(IT.prompt, sizeof IT.prompt, "~ %.60s", s_seat.prompt);
+        if (!app_paused()) sit_press();
     } else {
         IT.prompt[0] = 0;
     }
@@ -13112,6 +13134,7 @@ static void mount_left(void) {
 }
 void osk_app_teleport(const f32 pos[3], f32 heading) {
     mount_left();
+    sit_forget();
     f32 p[3] = {pos[0], pos[1], pos[2]};
     A.snap_pending = p[2] <= -1e9f;
     if (A.snap_pending) p[2] = 0.f;
@@ -13467,7 +13490,7 @@ u32 osk_app_test_aim(const f32 at[3]) {
         A.camera.yaw = A.player.heading = atan2f(dx, dy);
         A.camera.pitch = atan2f(at[2] - A.player.pos[2] - osk_player_eye_height(&A.player), sqrtf(dx * dx + dy * dy));
     }
-    return s_use.ref ? s_use.ref : IT.target.ref;
+    return s_use.ref ? s_use.ref : IT.target.ref ? IT.target.ref : s_seat.ref;
 }
 void osk_app_test_view(int person) { A.camera.mode = person == 1 ? OSK_CAMERA_FIRST : OSK_CAMERA_THIRD; }
 void osk_app_test_die(void) { osk_app_set_bot(0), s_immortal = 0, osk_pcombat_kill(&CB.pc); } /* the test player dies as a player does */
@@ -15396,6 +15419,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         app_magic_camera_shake(sway);
         osk_camera_shake_update(&A.camera, dt, sway);
     }
+    sit_camera_back();
     osk_camera_look(&A.camera, frozen ? NULL : in, dt);
     bot_frame(dt);
     if (A.camera.mode != OSK_CAMERA_FREE) {
@@ -15418,7 +15442,8 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         OskInput pin;
         if (!frozen && !ride_player(dt)) { /* T-INTROVIS: seated in a quest vehicle: placed, no physics */
             f32 seat[3];
-            if (s_sit.active) { /* in a chair: there, until he moves or gets up */
+            if (sit_frame(in, dt)) {
+            } else if (s_sit.active) { /* in a chair whose cell is not there yet: there, until he moves or gets up */
                 const int up = in && (in->pressed & (OSK_BTN_CROSS | OSK_BTN_TRIANGLE)) != 0;
                 osk_sit_update(&s_sit, 0.f, 0.f, in ? sqrtf(in->lx * in->lx + in->ly * in->ly) : 0.f, up, dt, seat);
                 osk_player_place(&A.player, seat, s_sit.active ? s_sit.seat_yaw : A.player.heading);
@@ -15480,6 +15505,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         }
         player_held_log(in, frozen, dt);
         osk_camera_update(&A.camera, &A.player, A.col, dt);
+        sit_camera(dt);
     } else if (s_rm_cam) {
         /* T-CHARGEN: no input reaches the player, but it keeps falling to the ground and idling (a never-grounded
          * player poses in the fall clip, arms out); the race menu sets the camera itself */
@@ -16421,6 +16447,7 @@ OskResult osk_app_load_state(const void *data, u32 size) {
         osk_blessings_init(&s_bless);
         osk_crime_reset(&s_crime);
         osk_mount_init(&s_mount);
+        sit_forget();
         osk_sit_init(&s_sit);
         grab_forget();
         summon_reset();

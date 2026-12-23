@@ -53,6 +53,7 @@ OskCapsule osk_player_capsule(const OskPlayer *p) {
 
 f32 osk_player_eye_height(const OskPlayer *p) {
     const OskGameSettings *s = p->settings;
+    if (p->seat_eye[2] > 0.f) return p->seat_eye[2];
     return (p->sneaking ? s->sneak_eye_height : s->eye_height) * p->height_scale;
 }
 

@@ -1483,13 +1483,22 @@ static void menu_art_load(const char *root) {
     OSK_LOGI("menus: %s %u bytes, %u sprites, %u fonts, images uploaded once", path, n,
              view.hdr->sprite_count, view.hdr->font_count);
 }
-/* The original stops the world behind its menus and blurs it: the first menu frame shows the world without any HUD, the
- * next one takes a blurred copy of it and every later one draws only that copy (no world: the menu runs at 60 fps). */
+/* The original stops the world behind its menus: the first menu frame shows the world without any HUD, the next one takes a
+ * copy of it and every later one draws only that copy (no world: the menu runs at 60 fps). */
 static int s_backdrop; /* 0 no menu, 1 bare world frame drawn, 2 the copy is up, -1 no copy possible */
-static void backdrop_tick(int menu) {
-    if (!menu) s_backdrop = 0;
-    else if (s_backdrop == 0) s_backdrop = 1;
-    else if (s_backdrop == 1) s_backdrop = osk_gfx_backdrop_grab() == 0 ? 2 : -1;
+static void backdrop_tick(int menu, const OskFrameView *v) {
+    if (!menu) s_backdrop = 0, osk_gfx_backdrop_arm(0);
+    else if (s_backdrop == 0) s_backdrop = 1, osk_gfx_backdrop_arm(1); /* (grab ends that, once the frame is drawn) */
+    else if (s_backdrop == 1) s_backdrop = osk_gfx_backdrop_grab(v->z_near, v->z_far) == 0 ? 2 : -1;
+}
+/* The quick menu, the journal with its system pages, Favorites and message boxes leave the world as it is; the others have it
+ * softened and darker ('ISMTween', the game's default for menus). */
+static int backdrop_soft(void) {
+    switch (osk_ui_screen()) {
+    case OSK_UI_NONE: case OSK_UI_PAUSE: case OSK_UI_SAVE: case OSK_UI_LOAD: case OSK_UI_JOURNAL: case OSK_UI_SETTINGS: case OSK_UI_CONFIRM_QUIT:
+    case OSK_UI_TWEEN: case OSK_UI_FAVORITES: case OSK_UI_TUTORIAL: return 0;
+    default: return 1;
+    }
 }
 /* Skyrim's own interface movies (engine/ui/ui_swf.h) */
 static int swf_image_up(const SwfImage *im) {
@@ -2264,7 +2273,7 @@ int main(void) {
         OSK_ZONE_BEGIN("gfx");
         osk_ui_swf_tick();
         osk_ui_model_tick(&in, &F->view, dt);
-        backdrop_tick(osk_ui_over_world() && !gm && !CAP.on);
+        backdrop_tick(osk_ui_over_world() && !gm && !CAP.on, &F->view);
         const int rt_frame = osk_gfx_rt_on() && !gm && !CAP.on && s_backdrop != 2 && !osk_ui_model_alone() && !map && osk_gfx_rt_record(); /* T-RT */
         OskSunMapView smv;
         osk_sunmap_get_view(&smv);
@@ -2306,7 +2315,7 @@ int main(void) {
         if (s_under_local) osk_gfx_ui_quad(s_under_local, 0.f, 0.f, 960.f, 544.f, 0.f, 0.f, 1.f, 1.f, 0xffffffffu);
         else if (map) osk_gfx_submit(&map->view, (OskDrawList *)&map->draws);
         else if (s_backdrop == 2) {
-            osk_gfx_backdrop_draw(0xffffffffu);
+            osk_gfx_backdrop_draw(backdrop_soft());
             if (osk_ui_model_draws(&mvw, &ml)) osk_gfx_submit(mvw, ml); /* the item, under the movie */
         } else if (osk_ui_model_alone() && osk_ui_model_draws(&mvw, &ml)) {
             osk_gfx_black();

@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "anim/anim_props.h"
 #include "anim/anim.h"
 #include "asset/pak.h"
 #include "asset/resource.h"
@@ -279,6 +280,8 @@ typedef struct BRig {
     int model_valid;
 } BRig;
 
+typedef struct BClip { char name[64]; void *mem; u32 size, used; OskAnimClip clip; } BClip; /* osk_body_clip */
+
 typedef struct BStatic {
     u64 key;
     OskResMesh res;
@@ -321,6 +324,15 @@ static struct {
     f32 wblood_t;
     f32 hilt[3], tip[3];
     int blade_ok;
+    BClip clips[OSK_BODY_CLIPS];
+    u32 clip_clock;
+    int clip, clip_from;      /* playing, and the one it is blended from */
+    f32 clip_t, clip_from_t, clip_w, clip_x; /* clip_x: how far that blend is */
+    const void *aobj;
+    OskClipProp prop[OSK_ANIM_PROPS_MAX]; /* what the clip has him hold */
+    BStatic prop_mesh[OSK_ANIM_PROPS_MAX];
+    int prop_bone[OSK_ANIM_PROPS_MAX], prop_clip;
+    u32 prop_n;
     OskBodyStats st;
     size_t tracked;
 } B;
@@ -1037,6 +1049,8 @@ void osk_body_shutdown(void) {
     rig_free(&B.r3);
     rig_free(&B.r1);
     static_drop(&B.weapon), static_drop(&B.offhand), static_drop(&B.weapon_art), static_drop(&B.offhand_art), static_drop(&B.shield), static_drop(&B.quiver), static_drop(&B.quiver_few), static_drop(&B.arrow);
+    for (u32 i = 0; i < B.prop_n; i++) static_drop(&B.prop_mesh[i]);
+    for (u32 i = 0; i < OSK_BODY_CLIPS; i++) free(B.clips[i].mem);
     osk_bow_rig_shutdown();
     free(B.pa);
     if (B.tracked) osk_mem_track(OSK_MEM_ACTORS, -(ptrdiff_t)B.tracked);
@@ -1549,6 +1563,110 @@ static void spine_twist(const BRig *r, OskAnimPose *p, f32 angle) {
 }
 static int bow_act(u32 a) { return a >= OSK_BODY_ACT_BOW_DRAW && a <= OSK_BODY_ACT_BOW_LOOSE; }
 
+/* ---- clips of the whole body played by name (osk_body_clip) ---- */
+static BClip *clip_at(int h) { return h > 0 && h <= OSK_BODY_CLIPS && B.clips[h - 1].mem ? &B.clips[h - 1] : NULL; }
+int osk_body_clip(const char *name) {
+    if (!B.r3.ok || !name || !name[0] || strlen(name) >= sizeof B.clips[0].name) return 0;
+    BClip *at = NULL;
+    for (u32 i = 0; i < OSK_BODY_CLIPS; i++) {
+        BClip *c = &B.clips[i];
+        if (c->mem && !strcmp(c->name, name)) { c->used = ++B.clip_clock; return (int)i + 1; }
+        const int h = (int)i + 1;
+        if (h == B.clip || h == B.clip_from) continue;
+        if (!at || (at->mem && (!c->mem || c->used < at->used))) at = c;
+    }
+    char path[160];
+    snprintf(path, sizeof path, "%s%s.hkx", kDir3, name);
+    u32 size = 0;
+    void *p = load_payload(osk_path_key(path), &size);
+    if (!p || !at) { free(p); return 0; }
+    OskAnimClip clip;
+    if (osk_anim_clip_bind(&clip, p, size) != OSK_OK || !osk_anim_clip_matches(&clip, &B.r3.base, &B.r3.base)) {
+        B.tracked -= size;
+        free(p);
+        OSK_LOGW("body: clip %s does not fit", name);
+        return 0;
+    }
+    if (at->mem) {
+        B.tracked -= at->size;
+        osk_mem_track(OSK_MEM_ACTORS, -(ptrdiff_t)at->size);
+        free(at->mem);
+    }
+    memset(at, 0, sizeof *at);
+    osk_mem_track(OSK_MEM_ACTORS, (ptrdiff_t)size);
+    clip.key = osk_path_key(path);
+    at->clip = clip, at->mem = p, at->size = size, at->used = ++B.clip_clock;
+    snprintf(at->name, sizeof at->name, "%s", name);
+    return (int)(at - B.clips) + 1;
+}
+f32 osk_body_clip_duration(int h) { const BClip *c = clip_at(h); return c ? c->clip.duration : 0.f; }
+void osk_body_clip_root(int h, f32 t, f32 dpos[3], f32 *yaw) {
+    const BClip *c = clip_at(h);
+    dpos[0] = dpos[1] = dpos[2] = *yaw = 0.f;
+    if (!c || t <= 0.f) return;
+    const f32 end = c->clip.duration * 0.999f;
+    osk_anim_root_motion(&c->clip, &B.r3.base, 0.f, t < end ? t : end, 0, dpos, yaw);
+}
+int osk_body_clip_bone(int h, const char *bone, f32 t, f32 out[12]) {
+    static OskAnimMat34 m[BMAX_BONES];
+    const BClip *c = clip_at(h);
+    const int b = c ? find_bone(&B.r3.base, bone) : -1;
+    f32 q[4], tr[3];
+    if (b < 0 || !B.pe || !osk_anim_sample_bone(&c->clip, (u32)b, t, q, tr)) return 0;
+    osk_anim_pose_bind(&B.r3.base, B.pe);
+    osk_anim_sample(&c->clip, t, B.pe);
+    osk_anim_model_matrices(&B.r3.base, B.pe, m);
+    memcpy(out, m[b], 12 * sizeof(f32));
+    return 1;
+}
+u32 osk_body_clip_events(int h, f32 t0, f32 t1, OskAnimEventFn fn, void *user) {
+    const BClip *c = clip_at(h);
+    if (!c || t1 <= t0) return 0;
+    return osk_anim_events(&c->clip, t0, t1 >= c->clip.duration ? c->clip.duration - t0 + 1e-3f : t1 - t0, 0, fn, user);
+}
+static void clip_pose(const BRig *r, int h, f32 t, OskAnimPose *p) {
+    const BClip *c = clip_at(h);
+    osk_anim_pose_bind(&r->skel, p);
+    if (!c) return;
+    osk_anim_sample(&c->clip, t < c->clip.duration ? t : c->clip.duration, p);
+    if (r->tail0 >= 0) osk_tails_sample(&c->clip, t, B.t_idle, p);
+}
+void osk_body_set_props(const void *aobj) { B.aobj = aobj; }
+/* What the clip has him hold ('AOBJ'), as people have it. */
+static void clip_props(void) {
+    if (B.prop_clip == B.clip) return;
+    BStatic old[OSK_ANIM_PROPS_MAX];
+    const u32 was = B.prop_n;
+    memcpy(old, B.prop_mesh, sizeof old);
+    B.prop_clip = B.clip, B.prop_n = 0;
+    const BClip *c = clip_at(B.clip);
+    OskClipProp p[OSK_ANIM_PROPS_MAX];
+    const u32 n = c && B.aobj ? osk_anim_props_of(B.aobj, c->clip.key, p) : 0;
+    for (u32 i = 0; i < n; i++) {
+        const int b = osk_anim_skeleton_find(&B.r3.skel, p[i].bone);
+        const u64 mesh = osk_anim_prop_mesh(&p[i]);
+        if (b < 0 || !osk_assets_find(mesh, NULL)) continue;
+        B.prop[B.prop_n] = p[i], B.prop_bone[B.prop_n] = b;
+        static_load_key(&B.prop_mesh[B.prop_n++], mesh, NULL);
+    }
+    for (u32 i = 0; i < was; i++) static_drop(&old[i]); /* after: what both clips have stays loaded */
+}
+/* The clip asked for this frame: from one to the next in a fifth of a second. */
+static void clip_step(const OskBodyFrame *f, f32 dt) {
+    const int h = f->clip && f->clip_w > 0.f && clip_at(f->clip) ? f->clip : 0;
+    if (h != B.clip) {
+        B.clip_from = h ? B.clip : 0, B.clip_from_t = B.clip_t;
+        B.clip_x = B.clip_from ? 0.f : 1.f;
+        B.clip = h;
+    } else if (h && f->clip_t < B.clip_t - 0.05f) { /* round again */
+        B.clip_from = h, B.clip_from_t = clip_at(h)->clip.duration, B.clip_x = 0.f;
+    }
+    if (B.clip_x < 1.f && (B.clip_x += dt * 5.f) >= 1.f) B.clip_x = 1.f, B.clip_from = 0;
+    B.clip_t = h ? f->clip_t : 0.f;
+    B.clip_w = h ? f->clip_w < 1.f ? f->clip_w : 1.f : 0.f;
+    clip_props();
+}
+
 /* Pose of one rig into r->model. scale_t: 1st-person action clips are played over the 3rd-person clip's duration. */
 static void rig_pose(BRig *r, const OskBodyFrame *f, int armed, f32 dt) {
     u32 n = r->skel.bone_count;
@@ -1764,6 +1882,14 @@ static void rig_pose(BRig *r, const OskBodyFrame *f, int armed, f32 dt) {
         B.mag_node[0] = B.mag_node[1] = -1;
         B.mag_xfade[0] = B.mag_xfade[1] = B.mag_spine_xfade = 1.f;
     }
+    if (r == &B.r3 && B.clip && B.clip_w > 0.f) { /* the whole body at a chair, a workbench ... */
+        clip_pose(r, B.clip, B.clip_t, B.pb);
+        if (B.clip_from && B.clip_x < 1.f) {
+            clip_pose(r, B.clip_from, B.clip_from_t, B.pc);
+            osk_anim_blend(B.pb, B.pc, B.pb, B.clip_x * B.clip_x * (3.f - 2.f * B.clip_x), n);
+        }
+        osk_anim_blend(B.pa, B.pa, B.pb, B.clip_w, n);
+    }
     tail_pose(r, B.pa);
     osk_anim_model_matrices(&r->skel, B.pa, r->model);
     r->model_valid = 1;
@@ -1960,6 +2086,7 @@ void osk_body_update(const OskBodyFrame *f, f32 dt) {
         if (d > 0.f && f->action_t > d - 0.12f) want_act = 0.f; /* ease out at the end */
     }
     B.act_w = approach(B.act_w, want_act, 8.f, dt);
+    clip_step(f, dt);
     int armed = f->weapon_drawn;
     /* 3rd-person rig is only needed when visible in 3rd person or for 1st-person melee blade sweep. */
     const int need_blade = B.weapon.ok && armed && B.r3.weapon_bone >= 0 && B.stance != OSK_STANCE_BOW;
@@ -2213,6 +2340,9 @@ u32 osk_body_build_draws(const OskFrameView *v, OskDrawList *out) {
     if (bow && !fp && r->quiver_bone >= 0) emit_quiver(out, w, r->model[r->quiver_bone], nocked && B.action != OSK_BODY_ACT_BOW_LOOSE);
     if (nocked)
         emit_static(out, &B.arrow, w, r->model[r->weapon_bone], 1, 0, 0);
+    if (!fp && B.clip_w > 0.5f && clip_at(B.clip))
+        for (u32 k = 0; k < B.prop_n; k++)
+            if (osk_anim_prop_shown(&B.prop[k], B.clip_t, clip_at(B.clip)->clip.duration)) emit_static(out, &B.prop_mesh[k], w, r->model[B.prop_bone[k]], 0, 0, 0);
     B.st.build_us = (u32)(osk_time_us() - t0);
     return B.st.draws;
 }

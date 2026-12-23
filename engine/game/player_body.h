@@ -72,6 +72,8 @@ typedef struct OskBodyFrame {
     f32 action_t;            /* seconds since the action started (3rd-person clip time) */
     f32 move_dir;            /* the way it goes, from the way it faces: radians, clockwise */
     f32 actor_fade_out;      /* additive: 0.0 = opaque (default), 1.0 = fully faded (1.0 - OskCamera.actor_fade) */
+    int clip;                /* osk_body_clip: the whole body plays this clip (he uses furniture), 0 = none */
+    f32 clip_t, clip_w;      /* seconds into it, its share over standing and walking (0..1) */
 } OskBodyFrame;
 
 typedef struct OskBodyStats {
@@ -86,6 +88,17 @@ void osk_body_default_config(OskBodyConfig *cfg);
 OskResult osk_body_init(const OskBodyConfig *cfg);
 void osk_body_shutdown(void);
 void osk_body_update(const OskBodyFrame *f, f32 dt);
+/* Clips of the whole third-person body that the game plays by name ("male/chair_frontexit", below
+ * meshes/actors/character/animations). Read at once and kept (the last OSK_BODY_CLIPS asked for). 0 = not there. */
+#define OSK_BODY_CLIPS 10
+int osk_body_clip(const char *name);
+f32 osk_body_clip_duration(int clip);
+/* How far the clip has carried the body `t` seconds in, from where it began (x right, y forward, z up; yaw about +Z). */
+void osk_body_clip_root(int clip, f32 t, f32 dpos[3], f32 *yaw);
+/* A bone in the clip at `t`, as the body's root sees it (3x4). 0: no such bone, or the clip leaves it alone. */
+int osk_body_clip_bone(int clip, const char *bone, f32 t, f32 out[12]);
+u32 osk_body_clip_events(int clip, f32 t0, f32 t1, OskAnimEventFn fn, void *user); /* t1 at the end: with those at the very end */
+void osk_body_set_props(const void *aobj); /* the 'AOBJ' table: what is held while a clip plays */
 /* The capsules of the player's body as last drawn, from outside (0 in first person). */
 u32 osk_body_shadows(OskShadowCap *out, u32 max);
 u32 osk_body_build_draws(const OskFrameView *view, OskDrawList *out);

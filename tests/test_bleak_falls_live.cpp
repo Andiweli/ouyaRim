@@ -323,7 +323,7 @@ static void pillars() {
         }
     EXPECT(var(LEVER, "::numPillarsSolved_var") == 3);
     EXPECT(use_by(LEVER, 80, 0, 0, 0, 120));
-    EXPECT(prop(GATE).anim && !std::strcmp(prop(GATE).anim, "open"));
+    EXPECT(prop(GATE).anim && !strcasecmp(prop(GATE).anim, "open"));
     go(4992, -1380, -750);
     EXPECT(walk(4992, -1660, 200)); // open, and nothing in the way
 }
@@ -385,7 +385,7 @@ static void crypt() {
         idle(60);
         EXPECT(osk_actors_get(0xE9986, &a) && std::hypot(a.pos[0] - at[0], a.pos[1] - at[1]) < 2.f && !a.combat);
         go(3296, -8392, -2540); // the trigger before it
-        EXPECT(until([] { return prop(0xE9988).anim && !std::strcmp(prop(0xE9988).anim, "OpenStart"); }, 200));
+        EXPECT(until([] { return prop(0xE9988).anim && !strcasecmp(prop(0xE9988).anim, "OpenStart"); }, 200));
         go(2700, -8800, -2540);
         EXPECT(until([] { OskActorState b{}; return osk_actors_get(0xE9986, &b) && b.combat; }, 400));
         EXPECT(until([&] { OskActorState b{}; return osk_actors_get(0xE9986, &b) && std::hypot(b.pos[0] - at[0], b.pos[1] - at[1]) > 150.f; }, 900)); // he comes for one
@@ -537,7 +537,7 @@ static void boss() {
     }
     EXPECT(walk(-7488, -107, 300, 40.f)); // away from the wall: he has heard
     EXPECT(until([&] { OskActorState a{}; return osk_actors_get(LORD, &a) && a.combat; }, 600));
-    if (s_fresh) EXPECT(until([&] { return prop(LID).anim && !std::strcmp(prop(LID).anim, "OpenStart"); }, 200));
+    if (s_fresh) EXPECT(until([&] { return prop(LID).anim && !strcasecmp(prop(LID).anim, "OpenStart"); }, 200));
     EXPECT(until([&] { OskActorState a{}; return osk_actors_get(LORD, &a) && std::hypot(a.pos[0] - F->player_pos[0], a.pos[1] - F->player_pos[1]) < 250.f; }, 1800)); // out, and over here
     EXPECT(fight(LORD, 250));
     idle(200);

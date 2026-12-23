@@ -2,6 +2,7 @@
  * atlas in CDRAM, glyph quads written into the per-frame ring and drawn in a single call at end_frame. */
 #include <stdarg.h>
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -391,78 +392,190 @@ static void text_draw(const GfxProgram *p, u32 first, u32 quads) {
     sceGxmDraw(g_gfx.ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, (const u16 *)s_idx_mem.ptr + first * 6, quads * 6);
 }
 
-/* ---- menu backdrop: the last presented frame, quarter size and blurred (the original's DOF behind its menus) ---- */
-#define BD_W 240
-#define BD_H 136
-static int s_bd_img = -2; /* -2 not created, -1 no memory */
+/* ---- menu backdrop: the last frame of the world, and what 'ISMTween' does to it behind most menus --------------------
+ * The original's record: depth of field (sharp up to 128 units, all blurred from 896 on), a radial blur and 15% less brightness. The copy lies in the depth buffer's memory (as large, and
+ * only used by a frame that overflows). The soft image over it is half size, and ready a dozen frames later. */
+#define BD_W (GFX_W / 2)
+#define BD_H (GFX_H / 2)
+#define BD_DIV 2          /* the depth's own grid: half of that again */
+#define BD_DW (BD_W / BD_DIV)
+#define BD_DH (BD_H / BD_DIV)
+#define BD_SLICE_US 6000u /* of a frame's time for the softening: the sharp world is up meanwhile */
+static struct {
+    int img;              /* the soft image: 0 not created, -1 no memory */
+    OskGpuTexture full;
+    u8 *dof;              /* BD_DW x BD_DH: how far out of focus, 0..255 */
+    u32 *work;            /* three pictures of BD_W x BD_H while it is being softened */
+    int ready, stage, row;
+    f32 in;               /* how far the soft image is faded in */
+} BD;
 
-/* one [1 4 6 4 1]/16 pass of BD_W x BD_H RGBA8 along `step` (in pixels) */
-static void bd_blur(u32 *dst, const u32 *src, int horizontal) {
-    for (int y = 0; y < BD_H; y++)
-        for (int x = 0; x < BD_W; x++) {
-            static const u32 k[5] = {1, 4, 6, 4, 1};
+/* one row of a [1 4 6 4 1]/16 pass, taps two pixels apart */
+static void bd_blur_row(u32 *dst, const u32 *src, int y, int horizontal) {
+    const int st = horizontal ? 2 : 2 * BD_W, n = horizontal ? BD_W : BD_H;
+    for (int x = 0; x < BD_W; x++) {
+        const u32 *c = src + y * BD_W + x;
+        const int at = horizontal ? x : y;
+        const u32 b = at >= 2 ? c[-st] : *c, a = at >= 4 ? c[-2 * st] : b;
+        const u32 d = at + 2 < n ? c[st] : *c, e = at + 4 < n ? c[2 * st] : d;
+        const u32 rb = (a & 0xFF00FFu) + (e & 0xFF00FFu) + 4u * ((b & 0xFF00FFu) + (d & 0xFF00FFu)) + 6u * (*c & 0xFF00FFu);
+        const u32 g = ((a >> 8) & 0xFFu) + ((e >> 8) & 0xFFu) + 4u * (((b >> 8) & 0xFFu) + ((d >> 8) & 0xFFu)) + 6u * ((*c >> 8) & 0xFFu);
+        dst[y * BD_W + x] = ((rb >> 4) & 0xFF00FFu) | (((g >> 4) & 0xFFu) << 8);
+    }
+}
+static u32 bd_dof(int x, int y) { /* between the grid's points */
+    const int gx = x / BD_DIV, gy = y / BD_DIV, gx1 = gx + 1 < BD_DW ? gx + 1 : gx, gy1 = gy + 1 < BD_DH ? gy + 1 : gy;
+    const u32 fx = (u32)(x % BD_DIV), fy = (u32)(y % BD_DIV);
+    const u32 a = BD.dof[gy * BD_DW + gx] * (BD_DIV - fx) + BD.dof[gy * BD_DW + gx1] * fx;
+    const u32 b = BD.dof[gy1 * BD_DW + gx] * (BD_DIV - fx) + BD.dof[gy1 * BD_DW + gx1] * fx;
+    return (a * (BD_DIV - fy) + b * fy) / (BD_DIV * BD_DIV);
+}
+static void bd_mix_row(u32 *t, const u32 *blur, int y) { /* t, blurred where it is out of focus */
+    for (int x = 0; x < BD_W; x++) {
+        const u32 k = bd_dof(x, y), w = k + (k >> 7), a = t[y * BD_W + x], b = blur[y * BD_W + x];
+        const u32 rb = ((a & 0xFF00FFu) * (256u - w) + (b & 0xFF00FFu) * w) >> 8, g = (((a >> 8) & 0xFFu) * (256u - w) + ((b >> 8) & 0xFFu) * w) >> 8;
+        t[y * BD_W + x] = (rb & 0xFF00FFu) | (g << 8) | (k << 24);
+    }
+}
+static void bd_radial_row(u32 *out, const u32 *t, int y) { /* smeared towards the middle; alpha: how much of it to see over the sharp picture */
+    u32 line[BD_W];
+    const f32 v = ((f32)y + 0.5f) / BD_H - 0.5f;
+    for (int x = 0; x < BD_W; x++) {
+        const f32 u = ((f32)x + 0.5f) / BD_W - 0.5f, r2 = u * u + v * v;
+        u32 c = t[y * BD_W + x], a = c >> 24;
+        if (r2 > 0.01f) { /* half of it to either side; the numbers fit the original's pictures (three menus, before and after) */
+            const f32 r = sqrtf(r2), k = (r - 0.1f) * 1.25f;
+            const int sx = (int)(-u * BD_W * 0.05f * k * 65536.f / 7.f), sy = (int)(-v * BD_H * 0.05f * k * 65536.f / 7.f);
+            int px = x * 65536 + 32768 - sx * 7 / 2, py = y * 65536 + 32768 - sy * 7 / 2;
             u32 rb = 0, g = 0;
-            for (int i = -2; i <= 2; i++) {
-                int xx = horizontal ? x + i : x, yy = horizontal ? y : y + i;
-                xx = xx < 0 ? 0 : xx >= BD_W ? BD_W - 1 : xx;
-                yy = yy < 0 ? 0 : yy >= BD_H ? BD_H - 1 : yy;
-                const u32 c = src[yy * BD_W + xx], w = k[i + 2];
-                rb += (c & 0xFF00FFu) * w;
-                g += ((c >> 8) & 0xFFu) * w;
+            for (int i = 0; i < 8; i++, px += sx, py += sy) {
+                const int qx = px < 0 ? 0 : px >> 16 < BD_W ? px >> 16 : BD_W - 1, qy = py < 0 ? 0 : py >> 16 < BD_H ? py >> 16 : BD_H - 1;
+                const u32 q = t[qy * BD_W + qx];
+                rb += q & 0xFF00FFu, g += (q >> 8) & 0xFFu;
             }
-            dst[y * BD_W + x] = 0xFF000000u | ((rb >> 4) & 0xFF00FFu) | (((g >> 4) & 0xFFu) << 8);
+            c = ((rb >> 3) & 0xFF00FFu) | ((g >> 3) << 8);
+            const u32 ra = k > 0.2f ? 255u : (u32)(k * 1275.f); /* all of it where it is a pixel or more */
+            if (ra > a) a = ra;
         }
+        line[x] = (c & 0xFFFFFFu) | (a << 24);
+    }
+    memcpy(out + y * BD_W, line, sizeof line);
 }
 
-int osk_gfx_backdrop_grab(void) {
+void osk_gfx_backdrop_arm(int on) { g_gfx.bd_store = on != 0; } /* (gfx_dbg_begin_frame: the frame keeps its depth) */
+
+static int bd_create(void) {
+    if (BD.img > 0) return 1;
+    if (BD.img < 0 || !g_gfx.depth_mem.ptr) return 0;
+    BD.img = -1;
+    BD.full = gfx_texture_create_raw(g_gfx.depth_mem.ptr, SCE_GXM_TEXTURE_FORMAT_X8U8U8U8_1BGR, GFX_W, GFX_H, 1, 0);
+    BD.dof = (u8 *)malloc(BD_DW * BD_DH);
+    u32 *zero = (u32 *)calloc(BD_W * BD_H, 4u);
+    if (BD.full && BD.dof && zero) {
+        SceGxmTexture *tx = (SceGxmTexture *)gfx_texture_get(BD.full);
+        sceGxmTextureSetMinFilter(tx, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetMagFilter(tx, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetUAddrMode(tx, SCE_GXM_TEXTURE_ADDR_CLAMP);
+        sceGxmTextureSetVAddrMode(tx, SCE_GXM_TEXTURE_ADDR_CLAMP);
+        BD.img = osk_gfx_ui_image(zero, BD_W, BD_H, 0, 1);
+    }
+    free(zero);
+    return BD.img > 0;
+}
+
+int osk_gfx_backdrop_grab(f32 z_near, f32 z_far) {
     osk_gfx_rt_sync();
-    if (g_gfx.in_scene || g_gfx.frame < 2) return -1;
-    static u32 tmp[2][BD_W * BD_H];
-    if (s_bd_img == -2) {
-        memset(tmp[0], 0, sizeof tmp[0]);
-        s_bd_img = osk_gfx_ui_image(tmp[0], BD_W, BD_H, 0, 1);
-    }
-    if (s_bd_img <= 0) return -1;
+    g_gfx.bd_store = 0;
+    BD.ready = 0;
+    free(BD.work), BD.work = NULL;
+    if (g_gfx.in_scene || g_gfx.frame < 2 || !bd_create()) return -1;
     osk_gfx_wait_frame(g_gfx.frame - 1);
-    const u32 *src = (const u32 *)g_gfx.disp_mem[g_gfx.front].ptr;
-    const u32 w = g_gfx.disp_w[g_gfx.front], h = g_gfx.disp_h[g_gfx.front], stride = g_gfx.disp_stride[g_gfx.front];
-    u32 x0[BD_W], x1[BD_W];
-    for (u32 x = 0; x < BD_W; x++) {
-        x0[x] = (x * 4u + 1u) * w / GFX_W;
-        x1[x] = (x * 4u + 3u) * w / GFX_W;
-    }
-    for (u32 y = 0; y < BD_H; y++) { /* 4 of every 16 pixels: the buffer is uncached */
-        const u32 *a = src + (size_t)((y * 4u + 1u) * h / GFX_H) * stride;
-        const u32 *b = src + (size_t)((y * 4u + 3u) * h / GFX_H) * stride;
-        for (u32 x = 0; x < BD_W; x++) {
-            const u32 c[4] = {a[x0[x]], a[x1[x]], b[x0[x]], b[x1[x]]};
-            u32 rb = 0, g = 0;
-            for (int i = 0; i < 4; i++) {
-                rb += c[i] & 0xFF00FFu;
-                g += (c[i] >> 8) & 0xFFu;
+    const u64 t0 = gfx_time_us();
+    const u32 f = g_gfx.front, w = g_gfx.disp_w[f], h = g_gfx.disp_h[f], stride = g_gfx.disp_stride[f];
+    { /* depth first: 32 x 32 tiles, D24 below the stencil; what the projection left there is A - B / distance */
+        const u32 *d = (const u32 *)g_gfx.depth_mem.ptr, tw = OSK_ALIGN_UP(w, SCE_GXM_TILE_SIZEX) / 32u;
+        const f32 id = 1.f / (z_far - z_near), za = (z_far + z_near) * id, zb = 2.f * z_far * z_near * id;
+        for (u32 y = 0; y < BD_DH; y++) {
+            const u32 py = y * h / BD_DH;
+            for (u32 x = 0; x < BD_DW; x++) {
+                const u32 px = x * w / BD_DW;
+                const f32 z = (f32)(d[((py >> 5) * tw + (px >> 5)) * 1024u + (py & 31u) * 32u + (px & 31u)] & 0xFFFFFFu) * (1.f / 16777215.f);
+                const f32 dist = za - z > 1e-7f ? zb / (za - z) : z_far, k = (dist - 128.f) * (1.f / 768.f);
+                BD.dof[y * BD_DW + x] = (u8)(255.f * (k < 0.f ? 0.f : k > 1.f ? 1.f : k));
             }
-            tmp[0][y * BD_W + x] = 0xFF000000u | ((rb >> 2) & 0xFF00FFu) | ((g >> 2) << 8);
         }
     }
-    bd_blur(tmp[1], tmp[0], 1);
-    bd_blur(tmp[0], tmp[1], 0);
-    memcpy(s_ui_mem[s_bd_img].ptr, tmp[0], sizeof tmp[0]); /* stride = BD_W (a multiple of 8) */
+    const u32 *src = (const u32 *)g_gfx.disp_mem[f].ptr;
+    u32 *full = (u32 *)g_gfx.depth_mem.ptr, *half = (u32 *)s_ui_mem[BD.img].ptr;
+    const SceGxmTransferFormat fmt = SCE_GXM_TRANSFER_FORMAT_U8U8U8U8_ABGR;
+    if (w != GFX_W || h != GFX_H ||
+        sceGxmTransferCopy(GFX_W, GFX_H, 0, 0, SCE_GXM_TRANSFER_COLORKEY_NONE, fmt, SCE_GXM_TRANSFER_LINEAR, src, 0, 0, (int)(stride * 4u), fmt,
+                           SCE_GXM_TRANSFER_LINEAR, full, 0, 0, GFX_W * 4, NULL, 0, NULL) < 0 ||
+        sceGxmTransferDownscale(fmt, src, 0, 0, GFX_W, GFX_H, (int)(stride * 4u), fmt, half, 0, 0, BD_W * 4, NULL, 0, NULL) < 0) {
+        u32 row[GFX_W];
+        for (u32 y = 0; y < GFX_H; y++, full += GFX_W) {
+            const u32 *a = src + (size_t)(y * h / GFX_H) * stride;
+            for (u32 x = 0; x < GFX_W; x++) row[x] = a[x * w / GFX_W];
+            memcpy(full, row, sizeof row);
+            if (y & 1u) continue;
+            for (u32 x = 0; x < BD_W; x++) row[x] = row[2u * x];
+            memcpy(half + (y >> 1) * BD_W, row, BD_W * 4u);
+        }
+    } else sceGxmTransferFinish();
+    BD.ready = 1, BD.stage = BD.row = 0, BD.in = 0.f;
+    GFX_LOGI("backdrop: copied in %u us", (unsigned)(gfx_time_us() - t0));
     return 0;
 }
 
-void osk_gfx_backdrop_draw(u32 rgba) {
-    if (!g_gfx.in_scene || !gfx_rt_render_side() || s_bd_img <= 0) return;
-    TextVertex *v = (TextVertex *)gfx_frame_alloc(4 * sizeof(TextVertex), 16);
+/* The softening, a slice of it each frame. */
+static void bd_soften(void) {
+    const u64 t0 = gfx_time_us();
+    const size_t n = BD_W * BD_H;
+    if (!BD.work && !(BD.work = (u32 *)malloc(3u * n * 4u))) { BD.stage = 6; return; }
+    u32 *t = BD.work, *a = t + n, *b = a + n, *img = (u32 *)s_ui_mem[BD.img].ptr;
+    while (BD.stage < 5 && gfx_time_us() - t0 < BD_SLICE_US) {
+        for (int k = 0; k < 8; k++) {
+            const int y = BD.row + k;
+            switch (BD.stage) {
+            case 0: memcpy(t + (size_t)y * BD_W, img + (size_t)y * BD_W, BD_W * 4u); break;
+            case 1: bd_blur_row(a, t, y, 1); break;
+            case 2: bd_blur_row(b, a, y, 0); break;
+            case 3: bd_mix_row(t, b, y); break;
+            default: bd_radial_row(img, t, y); break;
+            }
+        }
+        if ((BD.row += 8) >= BD_H) BD.row = 0, BD.stage++;
+    }
+    if (BD.stage == 5) free(BD.work), BD.work = NULL;
+}
+
+void osk_gfx_backdrop_draw(int soft) {
+    if (!g_gfx.in_scene || !gfx_rt_render_side() || !BD.ready) return;
+    if (soft && BD.stage < 5) bd_soften();
+    else if (soft && BD.in < 1.f) BD.in = fminf(1.f, BD.in + 0.125f);
+    else if (!soft && BD.stage >= 5) BD.in = 0.f;
+    const u32 l = 255u - (u32)(38.f * BD.in), one = 0xFF000000u | l << 16 | l << 8 | l; /* brightness -0.15 */
+    const u32 two = (one & 0xFFFFFFu) | (u32)(255.f * BD.in) << 24;
+    TextVertex *v = (TextVertex *)gfx_frame_alloc(8 * sizeof(TextVertex), 16);
     if (!v) return;
-    v[0] = (TextVertex){0.f, 0.f, 0.f, 0.f, rgba, 0};
-    v[1] = (TextVertex){GFX_W, 0.f, 1.f, 0.f, rgba, 0};
-    v[2] = (TextVertex){0.f, GFX_H, 0.f, 1.f, rgba, 0};
-    v[3] = (TextVertex){GFX_W, GFX_H, 1.f, 1.f, rgba, 0};
+    for (int k = 0; k < 2; k++) {
+        const u32 c = k ? two : one;
+        v[k * 4 + 0] = (TextVertex){0.f, 0.f, 0.f, 0.f, c, 0};
+        v[k * 4 + 1] = (TextVertex){GFX_W, 0.f, 1.f, 0.f, c, 0};
+        v[k * 4 + 2] = (TextVertex){0.f, GFX_H, 0.f, 1.f, c, 0};
+        v[k * 4 + 3] = (TextVertex){GFX_W, GFX_H, 1.f, 1.f, c, 0};
+    }
     text_state();
     GfxProgram *p = gfx_program(g_gfx.prog_text);
     sceGxmSetVertexStream(g_gfx.ctx, 0, v);
-    if (p->sampler_font >= 0) sceGxmSetFragmentTexture(g_gfx.ctx, (unsigned)p->sampler_font, gfx_texture_get(s_ui_tex[s_bd_img]));
-    text_draw(p, 0, 1);
+    if (p->sampler_font >= 0) {
+        sceGxmSetFragmentTexture(g_gfx.ctx, (unsigned)p->sampler_font, gfx_texture_get(BD.full));
+        text_draw(p, 0, 1);
+        if (BD.stage == 5 && BD.in > 0.f) {
+            sceGxmSetFragmentTexture(g_gfx.ctx, (unsigned)p->sampler_font, gfx_texture_get(s_ui_tex[BD.img]));
+            text_draw(p, 1, 1);
+        }
+    }
     gfx_state_reset();
 }
 

@@ -19,6 +19,7 @@ typedef struct OskPlayer {
     f32 view_yaw;     /* heading that stick movement is relative to (set from the camera) */
     f32 heading;      /* body facing: radians, 0 = +Y, clockwise (Skyrim rz) */
     f32 height_scale; /* RACE height */
+    f32 seat_eye[3];  /* the eyes from the feet (x right, y forward) while he sits; z 0: as he stands */
     f32 accumulator;
     f32 fall_peak_z;
     f32 last_fall_height; /* set on landing; fall damage input */

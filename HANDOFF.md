@@ -1661,3 +1661,17 @@ starts, and are silent until then. Old files still work.
 **Light added to the picture** (blend SRC_ALPHA, ONE) above 1 keeps its colour (`osk_added`): each channel used to be cut before the
 alpha, so strong blue came out grey. At a word wall's contrast part of that contrast is taken from the light itself
 (`inc_effect2_pal_frag.cg`), as the original grades the sum.
+
+## 1.1: the player sits and works at stations; the menus' background (2026-12-23)
+- `engine/app/app_sit.inc.h`: benches, chairs, thrones, enchanter, alchemy table, forge, grindstone, tanning rack, armour workbench,
+  smelter, cooking pot, chopping block, mill lever, ore vein. The clips are the character graph's (enter, loops, exit) and move the player by their own root;
+  `player_body` plays them (`osk_body_clip*`) with what they hold (`anim_props`, now in engine/anim). Weapons go away first
+  (`osk_pcombat_put_away`). A seat keeps its place in a save. Bridge levers and pull chains have no hand clip in the original either.
+- A thing's scripts start when the crosshair names it (`osk_quest_aimed_at`), so BlockActivation of an OnLoad holds for the first press.
+- The armour workbench opened with the title "Staff Enchanter" (also in 1.0).
+- Behind a menu: the original's ISMTween (000434BB): depth of field 128 to 896 units, radial blur 0.05 from 0.1 of the screen on, brightness -0.15.
+  The sharp copy lies in the depth buffer's memory: free while a menu is up, as nothing loads or stores depth then (only a partial
+  render would write there; a menu's scene is far too small for one). Copy 16 ms by the GPU, softening in 6 ms slices.
+  Pause, save, load, journal, settings, quit, tween, favorites and tutorial keep a sharp picture.
+- In the inn people walk up and start to talk: a scripted player needs `press circle` before he can walk on.
+- NPCs still use one set of clips for forge, workbench and smelter; the graph has three (hammer*, aohammer*, craftingsmelter*).

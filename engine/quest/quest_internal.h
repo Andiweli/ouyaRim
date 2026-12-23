@@ -544,6 +544,7 @@ struct OskQuestSys {
     u32 n_onload, n_onlocchange, n_oncellload, n_oncellattach, n_onunload, n_oncelldetach, n_onopen;
     u32 n_onsit, n_ongetup; /* T-QUEST8 */
     u8 sleep_stop; /* updates until OnSleepStop is sent (osk_quest_sleep) */
+    u8 player_plays; /* osk_quest_player_plays */
     u32 player_seat; f32 player_seat_pos[3]; /* furniture the player uses, where they were then (T-QUEST8) */
     char anim_names[OSK_Q_ANIM_REGS][32];
     u32 player_controls;
