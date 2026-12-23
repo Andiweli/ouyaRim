@@ -156,7 +156,7 @@ void osk_mount_side(const OskMountState *m, const OskCollisionWorld *world, f32 
         if (!m->swimming) {
             if (!osk_collision_ground_probe(world, &cap, to, 140.f, 0.5f, &h)) continue; /* a drop */
             to[2] -= 140.f * h.t;
-        } else to[2] = m->pos[2];
+        } else to[2] = m->pos[2] + OSK_HORSE_SWIM_DEPTH * m->scale - OSK_SWIM_SHARE * height; /* he floats beside it */
         gm_copy(out, to);
         return;
     }

@@ -155,6 +155,9 @@ static void test_ground(void) {
     CHECK_NEAR(over(&m), 210.f, 2.);
     run(&m, &none, 1.f, w);
     CHECK(osk_mount_alight(&m) == 1);
+    f32 p[3];
+    osk_mount_side(&m, w, 24.f, 128.f, p);
+    CHECK_NEAR(p[2], -0.7f * 128.f, 6.); /* he floats as well */
 }
 
 static void test_on_and_off(void) {
