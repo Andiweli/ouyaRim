@@ -1210,10 +1210,11 @@ int osk_quest_has_spell(OskQuestSys *qs, u32 actor, u32 spell_or_shout);
  * Persuasion's easier lines, Master Trader's gold, Golden Touch, Treasure Hunter) are set unless they are done. */
 int osk_quest_player_perk(OskQuestSys *qs, u32 perk, int give);
 /* The perks an actor has: PRKR of its NPC_ (of whoever a levelled list drew) and what scripts gave or took. Returns how many.
- * The revision changes when anybody gained or lost one. perk_gone: the player's skill was made legendary. */
+ * The revision changes when anybody gained or lost one. perk_gone: the player's skill was made legendary. set_perk: anybody's. */
 u32 osk_quest_actor_perks(OskQuestSys *qs, u32 actor, u32 *out, u32 cap);
 u32 osk_quest_perk_revision(void);
 void osk_quest_player_perk_gone(OskQuestSys *qs, u32 perk);
+int osk_quest_set_perk(OskQuestSys *qs, u32 actor, u32 perk, int on);
 void osk_quest_add_spell(OskQuestSys *qs, u32 actor, u32 spell_or_shout, int add);
 u32 osk_quest_equipped_shout(OskQuestSys *qs, u32 actor);
 /* T-CHARS4: same with the NPC_ the actor actually is (a levelled creature's pick; 0 = the ref's base). */

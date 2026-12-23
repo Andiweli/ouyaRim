@@ -1020,6 +1020,11 @@ void osk_quest_player_perk_gone(OskQuestSys *qs, u32 perk) {
     u32 *v = qs && perk ? osk_q_kv(qs, KV_PERK, OSK_PLAYER_REF, perk, 0) : NULL;
     if (v && *v) *v = 0, s_perk_rev++;
 }
+int osk_quest_set_perk(OskQuestSys *qs, u32 actor, u32 perk, int on) {
+    u32 *v = qs && actor && perk ? osk_q_kv(qs, KV_PERK, actor, perk, 1) : NULL;
+    if (v) *v = on != 0, s_perk_rev++;
+    return v != NULL;
+}
 int osk_quest_player_perk(OskQuestSys *qs, u32 perk, int give) {
     u32 *v = qs && perk && give ? osk_q_kv(qs, KV_PERK, OSK_PLAYER_REF, perk, 1) : NULL;
     if (v) *v = 1, s_perk_rev++, osk_q_perk_quests(qs, perk);

@@ -138,10 +138,6 @@ static inline f32 osk_av_fraction(const OskActorValues *v, int av) {
 
 /* ------------------------------------------------------------------ formulas */
 f32 osk_combat_weapon_damage(f32 base_damage, f32 skill, int power, const OskCombatGmst *g);
-/* Unarmed damage: racial base + Fists of Steel (heavy gauntlet base AR) + Fortify Unarmed. Decoupled from 1H skill. */
-f32 osk_combat_unarmed_damage(f32 race_unarmed_base, f32 heavy_gauntlet_base_ar, int fists_of_steel, f32 fortify_unarmed);
-/* Default Skyrim LE racial unarmed base damage (Khajiit 22, Argonian 10, others 4). */
-f32 osk_combat_race_unarmed_base(u32 race_form_id);
 /* The same for anybody: an NPC's skill counts fDamageSkillMin..Max (1..3), the player's fDamagePCSkillMin..Max (1..1.5). */
 f32 osk_combat_skill_factor(f32 skill, int npc, const OskCombatGmst *g);
 /* What armour skill makes of a piece's rating: the player fArmorRatingPCBase..PCMax, others fArmorRatingBase..Max. */

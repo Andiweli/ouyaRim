@@ -400,7 +400,7 @@ static void combat() {
     // fists: the race, the gauntlets, the enchantment; never the One-Handed skill
     for (int s : {0, 50, 100}) {
         OskHit h{};
-        h.unarmed = 1, h.weapon_damage = osk_combat_unarmed_damage(4, 18, 1, 14), h.skill = (f32)s;
+        h.unarmed = 1, h.weapon_damage = 4 + 18 + 14, h.skill = (f32)s;
         OskDefense def{};
         OskActorValues v;
         osk_av_init(&v, 500, 100, 100);

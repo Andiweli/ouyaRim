@@ -55,3 +55,43 @@ is Skyrim.esm / Update.esm (record or game setting named) and TESV.exe 1.9.32 (`
 | Cost of an effect | base x (magnitude x duration / 10)^1.1, `0x59bd10` | fixed: durations under 10 s counted as 10 s |
 | Casting time | the slowest effect's, `0x409ab0` | fixed: stored number (Conjure Familiar 0, really 0.5 s); table `spell_time` |
 | Ward | fills by its magnitude a second to 1.3 x, waits 0.5 s after a hit, `0x6545a0` | fixed: twice as fast, to 1 x only |
+
+## Perks and enchantments (`engine/game/perk_engine.c`, `engine/app/app_perks.inc.h`)
+
+Every perk's entries are read from PERK and asked at the point where the original asks them, for the player and for everybody
+else: perks taken, given by scripts, of the NPC_ record (PRKR) and those an active effect brings (MGEF DATA).
+
+| Value | Original | |
+|---|---|---|
+| Entries that go by an actor value | PRKE with two numbers: the value's index and a multiplier | fixed: the first number was read as an index of 0, so no "Fortify" entry (PerkSkillBoosts 0xCF788, AlchemySkillBoosts 0xA725C) ever worked; own approximations stood in |
+| Perks of other people | PRKR | fixed: ignored. crExtraDamage02 (206 people, one-handed x2, two-handed x1.5), 025 (156), 015 (140), crNerfDamage05 (80, x0.5) .. |
+| Perks an effect brings | MGEF DATA perk | fixed: ignored. Berserker Rage (x2 dealt, x0.5 taken), Dragonhide .. |
+| Legendary skill, another character loaded | its perks are gone | fixed: they stayed |
+| Conditions of abilities | SPEL effect conditions | fixed: Wind Walker always on, and twice; others counted without asking |
+| Magic Resistance perks | +10 / 20 / 30 | fixed: counted two or three times (rank 3: 90) |
+| Recovery rank 2 | +50 % magicka regeneration | fixed: +125 % |
+| Reflect Blows | 10 % chance | fixed: always |
+
+## Blows (`engine/combat/combat.c`, `engine/game/combat_perks.c`)
+
+| Value | Original | |
+|---|---|---|
+| Damage of weapon, skill, perk, enchantment, potion, armour | entries on (WEAP + arrow) x skill factor; armour 0.12 % a point, 3 % a piece, at most 80 % | ok after the entries, tables `blow`, `blocked` |
+| Critical chance and damage | entries; WEAP CRDT | fixed for people and for bows (own damage used); tables `crit_chance`, `crit_damage` |
+| Fists | RACE unarmed + UnarmedDamage (value 35) + Fists of Steel by record | fixed: a list of races; other people's value 35 (dragons, spiders, vampires) and 39 (chaurus) ignored |
+| Fortify One-handed | the entry names swords, war axes and maces, not daggers | fixed: raised daggers too |
+| Arrow speed | PROJ x (0.2 .. 1 by draw) x (1 .. 0.7 by the bow's speed 0.5 .. 1), `0x59a230`, `0x78be90` | fixed: bow ignored, people's arrows all alike |
+| Arrow fall | PROJ gravity at full draw, towards 1.75 when weak, `0x59a280` | fixed |
+
+## Locks, trade, crafting
+
+| Value | Original | |
+|---|---|---|
+| Width of the lock's sweet spot | settings by lock and skill, `0x870560`, entries | fixed: Fortify Lockpicking and Locksmith; table `lock_width` |
+| Pickpocketing chance | settings, entries, at most 90 | fixed: potions and gloves; table `pickpocket` |
+| Prices | fBarterMin / Max by Speech, entries | ok, Fortify Barter fixed; tables `buy`, `sell` |
+| Tempering | the gain is over the quality it has now; entries | fixed: improved items gained too much; table `temper` |
+| Enchanting | entries; Fortify Enchanting raises the skill itself (value 23) | fixed: was a percentage; table `enchant` |
+| Potions | entries | fixed: Fortify Alchemy; table `brew` |
+| Mara's blessing | Restoration 10 % cheaper | fixed: 10 % stronger |
+| Charge a staff uses | | ?: whether Fortify Destruction lowers it |

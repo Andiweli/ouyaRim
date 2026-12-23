@@ -118,62 +118,6 @@ OskPowerAttackDir osk_pcombat_power_mode(const OskPlayerCombat *pc) {
 f32 osk_pcombat_power_damage_mult(OskPowerAttackDir mode) { return mode == OSK_PATK_NONE ? 1.f : mode == OSK_PATK_DUAL ? 1.5f : 2.f; }
 f32 osk_pcombat_power_stamina_mult(OskPowerAttackDir mode) { return mode == OSK_PATK_NONE ? 0.f : mode == OSK_PATK_DUAL ? 0.5f : 1.f; }
 
-int osk_pcombat_critical_shot(OskPerkHasFn has, void *u, f32 *chance, f32 *mult) {
-    static const struct { u32 perk; f32 chance, mult; } k[3] = {
-        {OSK_PERK_CRIT_SHOT_3, 0.20f, 1.5f}, {OSK_PERK_CRIT_SHOT_2, 0.15f, 1.25f}, {OSK_PERK_CRIT_SHOT_1, 0.10f, 1.f}};
-    for (int i = 0; has && i < 3; i++)
-        if (has(u, k[i].perk)) {
-            if (chance) *chance = k[i].chance;
-            if (mult) *mult = k[i].mult;
-            return 3 - i;
-        }
-    return 0;
-}
-
-void osk_pcombat_strike_perks(OskPowerAttackDir mode, int skill_av, OskPerkHasFn has, void *u, f32 roll, OskHit *h,
-                              OskStrikePerks *out) {
-    OskStrikePerks o;
-    memset(&o, 0, sizeof o);
-    const int one = skill_av == OSK_AV_ONE_HANDED, two = skill_av == OSK_AV_TWO_HANDED;
-    const int proc25 = roll > 0.f && roll <= 0.25f;
-    if (has && h) {
-        if (skill_av == OSK_AV_MARKSMAN) {
-            f32 c = 0.f, m = 1.f;
-            if (osk_pcombat_critical_shot(has, u, &c, &m)) {
-                if (c > h->crit_chance) h->crit_chance = c;
-                if (m > h->crit_mult) h->crit_mult = m;
-            }
-            if (roll > 0.f && roll <= 0.15f && has(u, OSK_PERK_BULLSEYE)) o.paralyze_s = 10.f;
-        } else if (one || two) {
-            o.decap_perk = (u8)(has(u, one ? OSK_PERK_SAVAGE_STRIKE : OSK_PERK_DEV_BLOW) != 0);
-            switch (mode) {
-            case OSK_PATK_DUAL: /* the dual power attack's event has the Standing keyword */
-                if (has(u, OSK_PERK_DUAL_SAVAGERY)) h->weapon_damage *= 1.5f;
-                /* fall through */
-            case OSK_PATK_STANDING:
-                if (o.decap_perk) h->weapon_damage *= 1.25f;
-                break;
-            case OSK_PATK_SPRINT:
-                if (has(u, one ? OSK_PERK_CRIT_CHARGE : OSK_PERK_GREAT_CRIT_CHARGE)) {
-                    h->crit_chance = 1.f;
-                    h->crit_mult = (h->crit_mult > 0.f ? h->crit_mult : 1.f) * 2.f;
-                    o.crit_charge = 1;
-                }
-                break;
-            case OSK_PATK_SIDEWAYS:
-                o.sweep = (u8)(two && has(u, OSK_PERK_SWEEP));
-                break;
-            case OSK_PATK_BACKWARD:
-                if (proc25 && one && has(u, OSK_PERK_PARALYZING_STRIKE)) o.paralyze_s = 2.f; /* SPEL 0x000C1E99 */
-                if (proc25 && two && has(u, OSK_PERK_WARMASTER)) o.stagger = 1.f;            /* SPEL 0x00106254 */
-                break;
-            default: break;
-            }
-        }
-    }
-    if (out) *out = o;
-}
-
 f32 osk_pcombat_reload_progress(const OskPlayerCombat *pc) {
     if (!pc || !pc->crossbow) return 1.f;
     if (pc->xbow_state == OSK_XBOW_FIRED) return 0.f;

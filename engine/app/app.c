@@ -16507,7 +16507,8 @@ static void con_perks_changed(OskPlayerSkills *sk) {
 static int con_add_perk(void *u, u32 ref, u32 form) {
     (void)u;
     OskPlayerSkills *sk = app_skills();
-    if (!con_is_player(ref) || !sk || !osk_skills_add_perk(sk, form)) return 0;
+    if (!con_is_player(ref)) return osk_quest_set_perk(osk_quest_app_sys(), ref, form, 1);
+    if (!sk || !osk_skills_add_perk(sk, form)) return 0;
     if (osk_quest_app_sys()) osk_quest_player_perk(osk_quest_app_sys(), form, 1);
     con_perks_changed(sk);
     return 1;
@@ -16918,7 +16919,7 @@ static int con_command(void *u, const char *cmd, u32 ref, int argc, const char *
         return 1;
     }
     if (!strcmp(cmd, "removespell")) return con_is_player(ref) && app_magic_unlearn(form);
-    if (!strcmp(cmd, "removeperk")) return con_is_player(ref) && con_remove_perk(form);
+    if (!strcmp(cmd, "removeperk")) return con_is_player(ref) ? con_remove_perk(form) : osk_quest_set_perk(osk_quest_app_sys(), ref, form, 0);
     if (!strcmp(cmd, "addshout")) {
         if (!qs || !con_is_player(ref) || !ui_row("SHOU", form, &(OskRecShou){0}, sizeof(OskRecShou))) return 0;
         osk_quest_add_spell(qs, 0x14u, form, 1);

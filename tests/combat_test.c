@@ -70,11 +70,6 @@ static void test_formulas(void) {
     NEAR(osk_combat_fall_damage_ex(650.f, 0, 1.2f, 0.f, 0, &g), 0.f, 1e-6f); /* minHeight = 600 * 1.2 = 720 */
     NEAR(osk_combat_fall_damage_ex(1000.f, 0, 1.0f, 0.f, 1, &g),
          0.5f * osk_combat_fall_damage(1000.f, 0, &g), 1e-3f); /* Cushioned halves */
-    /* racial unarmed + Fists of Steel decoupled from One-Handed */
-    NEAR(osk_combat_race_unarmed_base(0x00013745u), 22.f, 1e-5f); /* Khajiit */
-    NEAR(osk_combat_race_unarmed_base(0x00013740u), 10.f, 1e-5f); /* Argonian */
-    NEAR(osk_combat_race_unarmed_base(0x00013746u), 4.f, 1e-5f);  /* Nord */
-    NEAR(osk_combat_unarmed_damage(22.f, 18.f, 1, 10.f), 50.f, 1e-5f);
     /* per-piece Heavy/Light armor scaling + Matching Set + Tower of Strength + Reflect Blows + Deft Movement */
     OskArmorPiece mixed[4] = {
         {30.f, 1, 0, 0, 1}, {15.f, 1, 0, 1, 1}, {12.f, 0, 0, 0, 2}, {10.f, 0, 0, 0, 2},

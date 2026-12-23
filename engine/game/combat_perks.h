@@ -1,7 +1,7 @@
 /* The perk entry points of a blow (perk_engine.h), for actors with an OskPerkOwner. engine/combat knows no perks: these
  * put their results into the OskHit and OskDefense that osk_combat_resolve() gets. Every owner may be NULL: its values
- * then come back unchanged. Use them in place of the has-perk helpers of perks.h (osk_perk_weapon_damage_mult,
- * osk_pcombat_strike_perks, ...), not on top of them.
+ * then come back unchanged. Use them in place of the has-perk helpers of perks.h (osk_perk_weapon_damage_mult, ...), not
+ * on top of them.
  *
  * Forms: weapon = the WEAP (0 unarmed), attacker / target = references (the player is 0x14). */
 #ifndef OSK_GAME_COMBAT_PERKS_H
