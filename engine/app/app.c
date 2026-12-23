@@ -7100,7 +7100,8 @@ static void cb_autoplay(OskInput *in, f32 dt) {
         int skip = s_bot && bot_spares(CB.cap_ref[i]);
         f32 dx = CB.caps[i].feet[0] - A.player.pos[0], dy = CB.caps[i].feet[1] - A.player.pos[1], d = dx * dx + dy * dy;
         if (skip || auto_skipped(i)) continue;
-        if (d < bd && d < 4000.f * 4000.f) bd = d, best = (int)i;
+        const f32 key = s_bot && osk_quest_actor_bleeding(osk_quest_app_sys(), CB.cap_ref[i]) ? d + 1.6e7f : d; /* (one who is down: those who stand first) */
+        if (key < bd && d < 4000.f * 4000.f) bd = key, best = (int)i;
     }
     if (!CB.pc.weapon_drawn && CB.pc.action == OSK_BODY_ACT_NONE) { in->buttons = in->pressed = A.settings.btn_ready; return; }
     if (s_auto_view == 2 && !CB.pc.ranged) { /* (view 2: it strikes the air, every third time hard) */
@@ -7139,7 +7140,7 @@ static void cb_autoplay(OskInput *in, f32 dt) {
     while (dh < -3.14159265f) dh += 6.28318531f;
     A.camera.yaw += dh * (dt * 4.f > 1.f ? 1.f : dt * 4.f);
     A.camera.pitch = -0.1f;
-    f32 d = sqrtf(bd);
+    f32 d = sqrtf(bd >= 1.6e7f ? bd - 1.6e7f : bd);
     if (rounds) { in->ly = fabsf(dh) < 0.8f ? 1.f : 0.f; return; }
     if (CB.pc.ranged) { /* from where it is seen: the string drawn and held a while, then let go */
         A.camera.pitch = atan2f(CB.caps[best].feet[2] + 60.f - A.player.pos[2] - 110.f, d);
@@ -7257,15 +7258,18 @@ static int bot_enemy(const OskCombatant *c, u32 ref) { return ((c->flags & OSK_C
 /* The test player has someone to fight. */
 static int s_mq_line;
 static u32 bot_foe(void) { /* the first hostile one near him, 0 if none */
+    u32 down = 0;
     if (s_mq_line && A.player.swimming) return 0; /* (no blow from the water: out of it first, Broken Oar's pier) */
     for (u32 i = 0; i < CB.cap_n; i++) {
         const OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
         const f32 dx = CB.caps[i].feet[0] - A.player.pos[0], dy = CB.caps[i].feet[1] - A.player.pos[1];
         if (c && !(c->flags & OSK_CBT_F_DEAD) && bot_enemy(c, CB.cap_ref[i]) && dx * dx + dy * dy < 900.f * 900.f && fabsf(CB.caps[i].feet[2] - A.player.pos[2]) < 150.f) {
-            if (!bot_spares(CB.cap_ref[i]) && !auto_skipped(i)) return CB.cap_ref[i];
+            if (bot_spares(CB.cap_ref[i]) || auto_skipped(i)) continue;
+            if (!osk_quest_actor_bleeding(osk_quest_app_sys(), CB.cap_ref[i])) return CB.cap_ref[i];
+            if (!down) down = CB.cap_ref[i]; /* (those who stand first: Tullius on his knees, Rikke still fighting) */
         }
     }
-    return 0;
+    return down;
 }
 #include "app/side_bow.inc.h"
 /* What bars the test player's way and breaks (Bleak Falls' webs: he was set down past them, Arvel stayed hanging with the

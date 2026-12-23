@@ -67,7 +67,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MGRArniel04 | yes | 200 |  |
 | MGRRogue | cut |  | nothing in the game's data starts it |
 | MGRejoinQuest | yes | 200 |  |
-| MGRitual01 | helped | 200 | 0009c8bc (base 0009c8c4, 177 away, -22 up) never under the crosshair |
+| MGRitual01 | helped | 200 | 0009c8bc (base 0009c8c4, 176 away, -15 up) never under the crosshair |
 | MGRitual02 | yes | 200 |  |
 | MGRitual03 | yes | 200 |  |
 | MGRitual04 | yes | 200 |  |
@@ -107,7 +107,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TG07 | yes | 200 |  |
 | TG08A | yes | 200 |  |
 | TG08B | yes | 200 |  |
-| TG09 | helped | 200 | set down behind the door 504 units on: no way there on foot |
+| TG09 | helped | 200 | set down behind the door 515 units on: no way there on foot |
 | TGBan | yes | 200 |  |
 | TGCrown | no | 20 | stage 20, running: 2400 s without a new stage, at (2123 1630 -810) cell 000152c0 world 0000003c; open objective: 5 "Become a full member of the Thieves Guild"; 20 "Recover the Stones of Barenziah  (16/24)" |
 | TGLeadership | yes | 200 |  |
@@ -186,7 +186,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DA13 | yes | 100 |  |
 | DA14 | yes | 200 |  |
 | DA15 | yes | 200 |  |
-| DA16 | helped | 200 | set down behind the door 10873 units on: no way there on foot |
+| DA16 | helped | 200 | set down behind the door 14862 units on: no way there on foot |
 | DA01Intro | yes | 100 |  |
 | DA03Start | yes | 200 |  |
 | DA07intro | yes |  |  |
@@ -234,7 +234,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MS10 | yes | 100 |  |
 | MS11 | yes | 250 |  |
 | MS11b | yes | 20 |  |
-| MS12 | helped | 100 | set down behind the door 1523 units on: no way there on foot |
+| MS12 | helped | 100 | set down behind the door 1267 units on: no way there on foot |
 | MS12b | yes | 100 |  |
 | MS13 | yes | 100 |  |
 | MS14 | yes | 200 |  |
@@ -270,7 +270,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | dunFrostmereCryptQST | yes | 100 |  |
 | dunHunterQST | yes | 100 |  |
 | dunTrevasWatchQST | yes | 100 |  |
-| dunValthumeQST | helped | 60 | helped in a fight: fight with 0008d798 over 300 s, beaten down to 10% health |
+| dunValthumeQST | helped | 60 | helped in a fight: 0004cf61 out of his reach 25 s, killed |
 | dunVolunruudQST | yes | 100 |  |
 
 ## Civil War: 15 of 19
@@ -323,7 +323,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | Favor205 | yes | 200 |  |
 | Favor250 | yes | 20 |  |
 | Favor252 | yes | 20 |  |
-| Favor253 | no |  | stage 0, not running: 2400 s without a new stage, at (20985 -7478 -3613) cell 00000000 world 0001a26f |
+| Favor253 | no |  | stage 0, not running: 2400 s without a new stage, at (20936 -7457 -3616) cell 00000000 world 0001a26f |
 | Favor254 | no | 200 | the run's time was up at stage 200 |
 | Favor255 | yes | 20 |  |
 | Favor256 | yes | 20 |  |

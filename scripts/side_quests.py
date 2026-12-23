@@ -124,6 +124,10 @@ CUT = {  # (what the game itself can tell, that nothing starts a quest, the test
     "DB01MiscObjective": "the talk about the jester at Whiterun's stables that shows it is begun by a trigger the game places nowhere (what Cicero himself wants is DB01Misc, a quest without a journal entry)",
     "CR03": "nothing starts it: no node of the story manager, no script, no dialogue",
     "DialogueFollower": "\"... is waiting for you\" is never shown: its script only ever takes the objective down (FollowerFollow), nothing puts it up",
+    "CWCampaignObj": "belongs to CWCampaign, which only CWScript.StartNewCampaign starts, and nothing calls that (the war's old campaigns)",
+    "CWResolution01": "its keyword is sent by CWCampaign alone, which nothing starts",
+    "CWResolution02": "its keyword is sent by CWCampaign alone, which nothing starts",
+    "CWFortSiegeCapital": "CWScript.CreateMissions sends its keyword only when a hold's own counter is at 99, and sets it to 0 itself for every hold but Solitude's and Windhelm's, whose capitals have the other siege",
     "FreeformWinterholdA": "Birna's jar, which its last stage asks for, lies only in the developers' own container",
     "FreeformFalkreathQuest01": "the dialogue that starts it asks for IsInFriendStatewithPlayer >= 75, which never comes about",
 }

@@ -168,7 +168,10 @@ static u32 sp_quest(OskQuestSys *qs, const u32 *line, u32 n) {
     }
     const s32 st = tq ? osk_quest_get_stage(qs, tq) : -1;
     for (u32 i = 0; !tq && SP.tq && i < n; i++) if (n == 1 || !sp_left(line[i])) sp_log_over(qs, line[i]); /* (the run ends here) */
-    if (tq != SP.tq || st != SP.st) SP.tq = SP.wq = tq, SP.st = st, SP.wst = st, g_ndep_skip = 0, sp_new_stage();
+    static u32 run_q, run; /* (one that begins at stage 0 while he sees to another first: his orders are here) */
+    const u32 runs = tq && osk_quest_is_running(qs, tq), begun = tq == run_q && runs && !run;
+    run_q = tq, run = runs;
+    if (tq != SP.tq || st != SP.st || (begun && SP.wq != tq)) SP.tq = SP.wq = tq, SP.st = st, SP.wst = st, g_ndep_skip = 0, sp_new_stage();
     const s32 wst = SP.wq ? osk_quest_get_stage(qs, SP.wq) : -1;
     /* (a job that is done begins anew at once with another place: its stage goes back) */
     if (g_small.job && !g_small.begun && SP.wq != SP.tq) { /* (he asks for it; it was done before, and comes again) */
