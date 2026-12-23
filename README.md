@@ -1,152 +1,134 @@
-<div align="center">
+# ouyaRim
 
-# OpenSK-Vita
+*The Elder Scrolls V: Skyrim* on the **[OUYA](https://en.wikipedia.org/wiki/Ouya)** (Android 4.1, Tegra 3). It is a port of
+[OpenSK-Vita](https://github.com/j-w-i/OpenSK-Vita), a Skyrim engine written from scratch for the PlayStation Vita, and plays
+your own copy of the game at 960 x 544.
 
-**A game engine, written from scratch for the PlayStation Vita, that plays The Elder Scrolls V: Skyrim using the data
-from your own copy of the game.**
+![OS](https://img.shields.io/badge/Android%204.1.2-green)
+![Architecture](https://img.shields.io/badge/architecture-32-orange.svg)
+![AI](https://img.shields.io/badge/AI-assisted%20coding-6e7781)
+![Controller](https://img.shields.io/badge/Controls-Gamepad-blueviolet)
+![Status](https://img.shields.io/badge/status-in%20development-yellow)
 
-![Platform](https://img.shields.io/badge/platform-PS%20Vita-003791)
-![Renderer](https://img.shields.io/badge/renderer-SceGxm-5fe3c0)
-![Resolution](https://img.shields.io/badge/resolution-960%C3%97544-informational)
-![Target](https://img.shields.io/badge/target-60%20fps-success)
-![Status](https://img.shields.io/badge/status-work%20in%20progress-orange)
+[![Support via PayPal](https://img.shields.io/badge/Support%20via-PayPal-0070BA?logo=paypal&logoColor=white)](https://paypal.me/andiweli)
 
-[Where it stands](#where-it-stands) · [What you need](#what-you-need) · [Build](#build) ·
-[Convert the game](#convert-the-game) · [Run](#run) · [Layout](#where-things-are) ·
-[Discord](https://discord.gg/ezXdKug9Uj) · [Sponsor](https://github.com/sponsors/j-w-i)
+> [!IMPORTANT]
+> **There is nothing to download yet.** ouyaRim runs on a real OUYA, but it is still a test version, and neither the app nor
+> the OUYA's part of the code is in this repository. What is here so far is told under
+> [What is in this repository](#what-is-in-this-repository).
 
-</div>
-
----
-
-- **No game files here.** You need a legal copy of Skyrim (the 2011 version). Converters on your computer read it, never
-  change it, and write the files the Vita loads.
-- **Vita first.** It draws with the Vita's own graphics library (SceGxm) at the full 960×544. There is no OpenGL layer and
-  no emulation.
-- **Skyrim's own rules.** Places, people, quests, scripts, weather, lighting and menus come from the game's data. The real
-  game is the reference for how things should look.
-
-> [!NOTE]
-> This is an independent project. It isn't affiliated with or endorsed by Bethesda or Sony.
+> [!IMPORTANT]
+> **You need your own copy of Skyrim.** Nothing here contains the game's files, and what the converter makes from yours is
+> for you alone: please don't share it. ouyaRim is an unofficial fan project, not affiliated with or endorsed by Bethesda
+> Softworks or ZeniMax Media.
 
 ## Where it stands
 
-The main quest can be played from Helgen to its end. Much around it works too, but not every quest and rule of the
-original has been checked yet.
+The engine runs natively on the OUYA, with a new OpenGL ES 2.0 renderer in place of the Vita's own graphics library.
 
-| Part | Progress | Notes |
-|---|---|---|
-| **World** | Done | All of Skyrim, the cities and the interiors are converted and load as you walk |
-| **Main quest** | Done | Our test player finishes it on a computer without help from the test, again and again |
-| **Other quests** | Partial | The first half of the Dark Brotherhood and some side quests have been played. Most of the Thieves Guild, the Civil War and the Daedric quests haven't been tested |
-| **Speed** | Partial | Goal: a steady 60 fps. Most test routes hold it on a real Vita; High Hrothgar, Solitude and a few dungeons still drop frames |
-| **Menus** | Done | Skyrim's own menu files, in English. Accents and other alphabets still come out wrong |
-| **Fighting** | Partial | Blades, bows, staffs, spells and shouts work with the original's numbers; brawls and some perks don't yet |
-
-Every speed measurement, with its raw data, is in [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md). Only results marked
-**HARDWARE** come from a real Vita.
-
-## What you need
-
-- A Mac (what it's developed on) with CMake 3.20 or newer, Ninja, Python 3 and a C/C++ compiler
-- [VitaSDK](https://vitasdk.org) in `~/vitasdk`, or set `VITASDK`
-- Sony's `psp2cgc` shader compiler and Wine to run it; `scripts/psp2cgc.sh` shows where they are looked for. Neither
-  is included
-- Skyrim (2011). The converters look in Steam's usual Mac folder; most take `--data` for another one
-- A Vita that can run homebrew, or the Vita3K emulator
-
-## Build
-
-```sh
-# computer: converters, tests and a windowless build of the game
-cmake --preset host
-cmake --build --preset host
-ctest --preset host
-
-# Vita: build/vita/engine/app/OpenSKVita.vpk
-cmake --preset vita
-cmake --build --preset vita
-```
-
-> [!TIP]
-> `scripts/ci.sh` does all of it, and checks that nothing pulls in OpenGL.
-
-## Convert the game
-
-The converter detects English or German game text automatically. If both are installed, it uses English; run
-`scripts/convert_all.py --lang German` to select German. Changing languages rebuilds previously completed stages.
-`Skyrim - VoicesExtra.bsa` is optional when it is absent from your installation.
-
-**Just want to play?** Download a release and follow [docs/INSTALL.md](docs/INSTALL.md): the installer converts your
-copy of Skyrim and copies everything to the Vita over USB.
-
-From a checkout, the same installer runs from source (it builds the converters first):
-
-```sh
-python3 scripts/opensk_install.py            # menus: convert, copy to the Vita, check the card
-python3 scripts/convert_all.py --data "<Skyrim>/Data" # everything, into ~/OpenSK-Vita-install (--help lists the options)
-```
-
-`convert_all.py` (macOS, Windows, Linux; `convert_all.sh` still works and calls it) makes every file the game loads,
-in stages it can resume; `--list` shows them and `--redo NAME` makes one again. `scripts/make_release.sh` builds the
-VPK and the macOS and Windows release zips; the Windows converters are cross-compiled with MinGW-w64
-(`brew install mingw-w64`, toolchain file `cmake/mingw-w64-x86_64.cmake`), or built on Windows in MSYS2 UCRT64 with
-`cmake --preset host` (`.github/workflows/windows.yml` does that on every push).
-
-The older `scripts/build_data.sh` (Riverwood and Whiterun, into `~/OpenSK-Vita-data`) and `scripts/build_data_full.sh`
-(the whole world, into `~/OpenSK-Vita-data-full`) still work for development.
-
-## Run
-
-Install the VPK and copy the converted `.osk`, `.oswf` and `.oswz` files to `ux0:data/opensk/` (the installer does
-both). To keep them somewhere else, put that path in `ux0:data/opensk/data_root.txt`.
-
-- **In the emulator:** `scripts/vita3k_run.sh --vpk build/vita/engine/app/OpenSKVita.vpk`
-- **On a real Vita:** unattended speed tests over Wi-Fi are in [docs/VITA_AUTOMATION.md](docs/VITA_AUTOMATION.md)
-
-<details>
-<summary><b>Controls</b></summary>
-
-<br>
-
-| Button | Does |
+| Part | State |
 |---|---|
-| Left / right stick | Move / look |
-| CROSS | Use, talk, open |
-| SQUARE | Draw or put away weapons; hold to shout |
-| TRIANGLE | Jump |
-| CIRCLE (hold) | Sprint |
-| L / R | Left hand or block / right hand |
-| D-pad up / down / left | Favorites / sneak / first or third person |
-| D-pad left (hold) + right stick | Third-person zoom |
-| SELECT | Skills, magic, items and map; hold for the inventory |
-| SELECT + TRIANGLE | Wait |
-| START | Journal, saving and settings |
-| L + START / R + START | Quick save / quick load |
+| Main menu, new game with the whole intro, character creation | Works |
+| Walking around, houses and inns, menus | Works |
+| Saving, autosaves, loading | Works |
+| Music, voices, sounds | Works |
+| Windmills, water wheels, flags, clouds | Move as in the original game or close to it |
+| German game data | Starts and shows German text with its umlauts, being tested |
+| The OUYA's O, U, Y and A in the menus | Built in, being tested |
+| Rain, snow, blood | Built in, not tested yet |
+| Shadows, shiny surfaces, the picture of the local map | Missing |
+| Fighting, quests, playing for hours | Not tested on the OUYA yet |
 
-The full list is in [CONTROLS.md](CONTROLS.md).
+## Speed
 
-</details>
+Measured on the OUYA with a test version. More speed in full scenes is being worked on.
 
-## Where things are
-
-| Folder | What |
+| Place | Frames a second |
 |---|---|
-| `engine/` | The game: `gfx` drawing, `asset` and `world` loading, `game`, `quest`, `script`, `ui`, `app` and more |
-| `tools/oskc/` | The converters that turn Skyrim's files into the Vita's |
-| `shared/include/osk/` | The file formats both sides agree on |
-| `tests/` | Tests that run on the computer |
-| `bench/` | Test routes and measured results |
-| `scripts/` | Converting, running and measuring |
-| `docs/` | Notes on each part |
+| Windmill near Solitude | 56 to 60 |
+| Houses and inns | 30 to 55 |
+| Windmill near Whiterun | about 41 |
+| Riverwood | 22 to 38, depending on the view |
+| Helgen, the crowd at the execution | about 20 |
 
-[ARCHITECTURE.md](ARCHITECTURE.md) explains the design, and [TASK_GRAPH.md](TASK_GRAPH.md) lists the work.
+## Preparing the game data
 
-## Support
+*For later: without the app the data is of no use on the OUYA.*
 
-OpenSK-Vita is free. If you'd like to help me spend more time on it, you can
-[sponsor me on GitHub](https://github.com/sponsors/j-w-i). Clear bug reports help just as much.
+The OUYA can't read Skyrim as it is installed: a computer converts it once. The **converter of OpenSK-Vita 1.0.0** is used,
+and the English data it makes works on the OUYA as it is.
 
-## Third-party code
+You need a Windows PC or a Mac, the **2011** Skyrim installed with Steam (the Special Edition does not work), about 17 GB of
+free space while it works, and a USB drive with 7 GB free.
 
-[meshoptimizer](https://github.com/zeux/meshoptimizer) (MIT) is in `third_party/`.
+1. **Download the converter:** `OpenSK-Vita-1.0.0-windows.zip` or `OpenSK-Vita-1.0.0-macos.zip` from
+   [OpenSK-Vita 1.0.0](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.0.0). The `.vpk` there is for the Vita: you
+   don't need it.
+2. **Unzip it completely** and start `Install OpenSK-Vita.bat` (Mac: `Install OpenSK-Vita.command`).
+3. **Choose Convert.** It finds Skyrim in Steam's folders, and only reads it. The last stage, the visibility of the walled
+   cities, takes one to two hours more and is optional. Leave out the step that copies to the Vita.
+4. **Rename the folder it makes from `OpenSK-Vita-install` to `ouyaRim`.**
+5. **Copy `ouyaRim` to the top level of the USB drive**, not into another folder. The `.osk`, `.oswf` and `.oswz` files lie
+   directly in it:
+
+   ```
+   USB drive
+   └── ouyaRim
+       ├── meshes.osk
+       ├── textures.osk
+       └── ...
+   ```
+
+6. **Plug the drive into the OUYA** and leave it there: the game reads from it all the time.
+
+**German Skyrim:** the converter of 1.0.0 stops at the German voices. A fix is offered to OpenSK-Vita, see
+[below](#what-is-in-this-repository).
+
+[docs/INSTALL.md](docs/INSTALL.md) is OpenSK-Vita's own guide for the converter, with help for when something goes wrong. Its
+steps for the Vita don't apply here.
+
+## Controls
+
+| Button | |
+|---|---|
+| Left stick, right stick | Walk, look |
+| O | Use, talk, open, choose |
+| A | Hold: sprint. In menus: back |
+| U | Draw or put away the weapon. Hold: shout |
+| Y | Jump |
+| L1, R1 | Left hand or block, right hand or attack |
+| D-pad up, down | Favorites, sneak |
+| D-pad left | First or third person. Hold, with the right stick: camera nearer or farther |
+| L3 | Skills, magic, items and map. Hold: inventory |
+| L3 + Y | Wait |
+| R3 or OUYA button | Journal: quests, save, load, settings |
+| L1 + R3, R1 + R3 | Quick save, quick load |
+
+## What is in this repository
+
+This is a fork of OpenSK-Vita. The `main` branch is its version 1.0.0 with this page in place of its own
+[README](https://github.com/j-w-i/OpenSK-Vita/blob/v1.0.0/README.md), which tells how the engine and the converter work and
+how to build them for the Vita.
+
+Some faults found while making the port are the Vita's as well. Their fixes are offered to OpenSK-Vita, each from a branch
+here:
+
+| Fix | Pull request |
+|---|---|
+| German voices can be converted | [OpenSK-Vita #138](https://github.com/j-w-i/OpenSK-Vita/pull/138) |
+| Voices go with the person who speaks | [OpenSK-Vita #139](https://github.com/j-w-i/OpenSK-Vita/pull/139) |
+| Windmills and water wheels turn, flags and banners sway | [OpenSK-Vita #141](https://github.com/j-w-i/OpenSK-Vita/pull/141) |
+| Clouds drift at the original game's speed | [OpenSK-Vita #142](https://github.com/j-w-i/OpenSK-Vita/pull/142) |
+
+## Credits and license
+
+- [OpenSK-Vita](https://github.com/j-w-i/OpenSK-Vita) by j-w-i: the engine and the converter this is built on. Its author can
+  be [sponsored on GitHub](https://github.com/sponsors/j-w-i).
+- [OpenSky](https://github.com/jjgroenendijk/opensky), where the speed of the original game's clouds was worked out.
+- [meshoptimizer](https://github.com/zeux/meshoptimizer) (`third_party`, MIT).
+
+OpenSK-Vita has not named a license so far, and its author has been [asked](https://github.com/j-w-i/OpenSK-Vita/issues/136).
+Until that is settled, this repository names none either, and nothing here grants rights to OpenSK-Vita's code, to Skyrim or
+to its artwork.
+
+See also [ouyaWind](https://github.com/Andiweli/ouyaWind): Morrowind on the OUYA.
