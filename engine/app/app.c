@@ -701,6 +701,7 @@ static void scol_pump(void) {
 
 static void swing_col_out(u32 cell);
 static int s_bot, s_bot_press; /* the test player is on; presses CROSS */
+static f32 s_bot_struck_t = 99.f;  /* since a blow of his landed on anybody */
 static int s_bot_lost; /* the bot found no way over the navmesh to its target: mq_frame counts it */
 static f32 s_bot_lost_t;
 static u32 s_swing_walls; /* walls that can come down, about */
@@ -5857,6 +5858,7 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     CB.enemy_t = 0.f, CB.enemy_hp = c->av.cur[OSK_AV_HEALTH];
     cb_name(CB.cap_ref[i], CB.caps[i].id, CB.enemy, sizeof CB.enemy);
     CB.last_blow = r.damage;
+    s_bot_struck_t = 0.f;
     OSK_LOGI("combat: player hits %08x (%s)%s: %.1f damage -> %.0f/%.0f%s", (unsigned)c->ref_id, CB.enemy,
              power ? " power" : "", (double)r.damage, (double)c->av.cur[0], (double)c->av.base[0], r.killed ? " KILLED" : "");
     return 1;
@@ -13998,7 +14000,9 @@ static void mq_frame(f32 dt) {
         static f32 h_t;
         const u32 holds = bot_foe();
         OskCombatant *hc = holds ? osk_combatant_get(holds) : NULL;
-        if (!hc || holds != h_ref) h_ref = holds, h_hits = hc ? hc->hits_taken : 0u, h_t = 0.f;
+        s_bot_struck_t += dt;
+        if (!hc || holds != h_ref || s_bot_struck_t < 6.f) h_ref = holds, /* (he is busy with the one's helpers: Korvanjund's draugr) */
+            h_hits = hc ? hc->hits_taken : 0u, h_t = 0.f;
         else if (hc->hits_taken != h_hits) h_hits = hc->hits_taken, h_t = 0.f;
         else if ((h_t += dt) > 25.f) { /* (40 s: Alftand's two halls held 13 such, 900 s of the stage's 2400) */
             const u32 prot = qs ? osk_quest_actor_protection(qs, holds) : 0;

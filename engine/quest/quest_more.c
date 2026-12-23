@@ -188,6 +188,7 @@ static int a_leave_factions(OskScriptCall *c, void *u) {
         u32 *v = osk_q_kv(qs, KV_FACTION, a, e[2 * i], 1);
         if (v) *v = 999u; /* rank -1: no member */
     }
+    osk_q_alias_leaves_factions(qs, a);
     return done(c);
 }
 static int ab_sex(OskScriptCall *c, void *u) {

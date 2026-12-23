@@ -3844,6 +3844,19 @@ static u32 alias_factions(const OskQuestSys *qs) {
     }
     return s_held.n;
 }
+/* Somebody new fills the alias: its factions are his from now on, also one a script once took him out of. */
+void osk_q_alias_joins(OskQuestSys *qs, u32 slot, u32 ref) {
+    for (u32 i = 0; i < qs->nqafc; i++) {
+        u32 *v = qs->qafc[i].slot == slot ? osk_q_kv(qs, KV_FACTION, ref, qs->qafc[i].faction, 0) : NULL;
+        if (v && *v == 999u) *v = 0;
+    }
+}
+void osk_q_alias_leaves_factions(OskQuestSys *qs, u32 ref) { /* RemoveFromAllFactions */
+    for (u32 k = 0, held = alias_factions(qs); k < held; k++) {
+        u32 *v = s_held.e[k].ref == ref ? osk_q_kv(qs, KV_FACTION, ref, qs->qafc[s_held.e[k].i].faction, 1) : NULL;
+        if (v) *v = 999u;
+    }
+}
 /* T-QSPIKE: every slot (the player, each tracked actor) is checked once per TRIG_PERIOD as before, but a share of the
  * slots per update (round robin) instead of all of them every 6th frame. */
 static void triggers_update(OskQuestSys *qs, f32 dt) {
@@ -6723,7 +6736,9 @@ static u32 actor_factions(OskQuestSys *qs, u32 actor, u32 npc, u32 *out, u32 cap
     for (u32 i = 0; nf && i < nf->factions.count && n < cap; i++)
         if (still_in(qs, actor, fe[2 * i], (s32)fe[2 * i + 1])) out[n++] = fe[2 * i];
     for (u32 k = 0, held = alias_factions(qs); k < held && n < cap; k++)
-        if (s_held.e[k].ref == actor && (qs->qstate[qs->qafc[s_held.e[k].i].qi].flags & QS_RUNNING)) out[n++] = qs->qafc[s_held.e[k].i].faction;
+        if (s_held.e[k].ref == actor && (qs->qstate[qs->qafc[s_held.e[k].i].qi].flags & QS_RUNNING) &&
+            still_in(qs, actor, qs->qafc[s_held.e[k].i].faction, 0)) /* (a script may take it out again: Korvanjund's draugr, CW02A 178) */
+            out[n++] = qs->qafc[s_held.e[k].i].faction;
     return n;
 }
 /* GetFactionRelation: what `a`'s factions make of `b`'s. 1 enemy (or fighting it) wins over 3 friend, 2 ally (a shared

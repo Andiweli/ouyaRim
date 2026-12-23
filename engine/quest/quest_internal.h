@@ -631,6 +631,8 @@ int osk_q_is_flst(const OskQuestSys *qs, u32 form);
 u32 osk_q_flst_at(OskQuestSys *qs, u32 list, s32 idx); /* AddForm's forms too, 0 past the end */
 s32 osk_q_list_count(OskQuestSys *qs, u32 who, u32 item); /* osk_q_item_count, of a form list all its items */
 int osk_q_alias_faction(OskQuestSys *qs, u32 actor, u32 faction); /* QAFC (quest_ai.c) */
+void osk_q_alias_joins(OskQuestSys *qs, u32 slot, u32 ref);
+void osk_q_alias_leaves_factions(OskQuestSys *qs, u32 ref);
 void osk_q_set_vehicle(OskQuestSys *qs, u32 rider, u32 vehicle); /* Actor.SetVehicle (quest_ai.c), 0 = get off */
 void osk_q_tether(OskQuestSys *qs, u32 cart, u32 horse);        /* ObjectReference.TetherToHorse */
 void osk_q_untether_horse(OskQuestSys *qs, u32 horse);          /* remove tether when horse is disabled */

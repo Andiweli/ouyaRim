@@ -945,6 +945,7 @@ static void force_into(OskQuestSys *qs, u32 quest, u32 alias_id, u32 form, int d
         u32 k;
         if (e[2 * i] != alias_id || !osk_q_alias_filled_index(qs, quest, e[2 * i + 1], &k)) continue;
         if (!qs->alias_fill[k]) qs->st.aliases_filled++;
+        if (qs->alias_fill[k] != form) osk_q_alias_joins(qs, k, form);
         qs->alias_fill[k] = form;
         qs->alias_gen++;
         force_into(qs, quest, e[2 * i + 1], form, depth + 1);
@@ -957,6 +958,7 @@ void osk_quest_alias_force(OskQuestSys *qs, u32 quest, u32 alias_id, u32 form) {
     /* T-QUEST8: filled for the next run while the last run's fills wait to be cleared (osk_quest_stop) */
     if (form && qi >= 0 && (qs->qstate[qi].flags & QS_CLEARING)) clear_fills(qs, (u32)qi);
     if (form && !qs->alias_fill[k]) qs->st.aliases_filled++;
+    if (form && qs->alias_fill[k] != form) osk_q_alias_joins(qs, k, form);
     qs->alias_fill[k] = form;
     qs->alias_gen++;
     force_into(qs, quest, alias_id, form, 0);

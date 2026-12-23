@@ -203,6 +203,8 @@ static void sp_vars(OskQuestSys *qs) {
 }
 /* A line of the quest is for the player's friends only (the Jarl of Falkreath has "more work" for one who has done him a
  * favour, Favor154): the errand the same person has besides, which makes him one. 0 = none. */
+static u32 g_sp_asked[32], g_sp_nasked; /* the errands tried for that; anew once he thinks better of the player */
+static f32 g_sp_rank;
 static u32 sp_friend(OskQuestSys *qs, u32 q, u32 *of) {
     const OskRecQust *r = &qs->qrows[osk_q_index(qs, q)];
     const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.info;
@@ -223,10 +225,43 @@ static u32 sp_friend(OskQuestSys *qs, u32 q, u32 *of) {
             }
             for (u32 j = 0; rank && !other && j < qs->nquest; j++) {
                 const u32 f = qs->qkeys[j];
-                if (f == q || f == SP.tq || !qs->qrows[j].objectives.count || !osk_quest_is_running(qs, f) || dep_skipped(f)) continue;
+                const u32 *now = osk_q_kv(qs, KV_REL, who, OSK_PLAYER_REF, 0);
+                u32 t = 0;
+                if ((now ? (f32)*now : 0.f) != g_sp_rank) g_sp_rank = now ? (f32)*now : 0.f, g_sp_nasked = 0;
+                while (t < g_sp_nasked && g_sp_asked[t] != f) t++;
+                if (f == q || f == SP.tq || !qs->qrows[j].objectives.count || !osk_quest_is_running(qs, f) || t < g_sp_nasked || t >= OSK_ARRAY_COUNT(g_sp_asked)) continue;
                 for (u32 a = 0; a < qs->qrows[j].aliases.count; a++)
-                    if (qs->alias_fill[qs->qrows[j].aliases.first + a] == who) { *of = who; return f; }
+                    if (qs->alias_fill[qs->qrows[j].aliases.first + a] == who) { g_sp_asked[g_sp_nasked++] = f, *of = who; return f; }
             }
+        }
+    }
+    return 0;
+}
+/* A Jarl makes nobody his Thane who has not helped people of his hold (FavorJarlsMakeFriends counts them, five in a large
+ * one, three in a small one): an errand of one of them who is no friend yet, each person once. 0 = none here now. */
+#define SP_HELP_QUEST 0x00087E24u
+static u32 g_sp_helped[64], g_sp_nhelped;
+static u32 sp_help(OskQuestSys *qs, u32 q, u32 *of) {
+    const OskRecQust *r = &qs->qrows[osk_q_index(qs, q)];
+    u32 hold = 0;
+    for (u32 k = 0; k < r->aliases.count && !hold; k++) {
+        const u32 who = qs->alias_fill[r->aliases.first + k];
+        if (who && who != OSK_PLAYER_REF && bot_is_actor(qs, who)) hold = osk_q_crime_faction(qs, who);
+    }
+    for (u32 j = 0; hold && j < qs->nquest; j++) {
+        const u32 f = qs->qkeys[j];
+        const char *n = osk_quest_edid(qs, f);
+        if (f == q || f == SP_HELP_QUEST || (strncmp(n, "Favor", 5) && strncmp(n, "Freeform", 8)) || !qs->qrows[j].objectives.count || !osk_quest_is_running(qs, f) || osk_quest_is_completed(qs, f)) continue;
+        for (u32 a = 0; a < qs->qrows[j].aliases.count; a++) {
+            const u32 who = qs->alias_fill[qs->qrows[j].aliases.first + a];
+            const u32 *rank = who ? osk_q_kv(qs, KV_REL, who, OSK_PLAYER_REF, 0) : NULL;
+            u32 k = 0;
+            if (!who || who == OSK_PLAYER_REF || (rank && (s32)*rank - 1000 > 0) || !bot_is_actor(qs, who) || osk_q_ref_dead(qs, who) || osk_quest_ref_disabled(qs, who) ||
+                osk_quest_actor_hostile(qs, who) || osk_q_crime_faction(qs, who) != hold) continue;
+            while (k < g_sp_nhelped && g_sp_helped[k] != who) k++;
+            if (k < g_sp_nhelped || k >= OSK_ARRAY_COUNT(g_sp_helped)) continue;
+            g_sp_helped[g_sp_nhelped++] = *of = who;
+            return f;
         }
     }
     return 0;
@@ -244,6 +279,7 @@ static u32 sp_person(OskQuestSys *qs, u32 q) {
         const u32 who = i < r->aliases.count ? qs->alias_fill[r->aliases.first + i] : g_tspk[i - r->aliases.count];
         if (!who || who == OSK_PLAYER_REF || (!bot_is_actor(qs, who) && !osk_quest_is_talking_activator(qs, who))) continue;
         if (osk_q_ref_dead(qs, who) || osk_quest_ref_disabled(qs, who) || osk_quest_actor_hostile(qs, who) || sp_times(who) >= 3) continue;
+        if ((who == 0x1B131u && !strcmp(osk_quest_edid(qs, q), "CW02A")) || (who == 0x198BAu && !strcmp(osk_quest_edid(qs, q), "CW02B"))) continue; /* (the crown is not for the other side) */
         int want = 0;
         for (u32 t = 0; t < g_ntgt && !want; t++) want = osk_dialogue_pick_info(g_tgt[t], who) ? 2 : 0;
         if (!want) want = talk_interest(qs, q, who);
@@ -615,7 +651,17 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
         return;
     }
     u32 ds = 0, fs = 0;
-    const u32 dep = SP.wq == SP.tq ? replay_dependency(qs, q, st, &ds, &fs) : 0;
+    u32 of = 0;
+    u32 dep = SP.wq == SP.tq ? replay_dependency(qs, q, st, &ds, &fs) : 0;
+    const u32 help = dep == SP_HELP_QUEST ? sp_help(qs, q, &of) : 0;
+    if (help) {
+        OSK_LOGI("side: %s wants people of the hold helped: %08x %s, %s", osk_quest_edid(qs, q), (unsigned)of, osk_quest_ref_name(qs, of), osk_quest_edid(qs, help));
+        SP.wq = help, SP.wst = osk_quest_get_stage(qs, help), SP.want = 0;
+        sp_new_stage();
+        g->how = OSK_SIDE_DID;
+        return;
+    }
+    if (dep == SP_HELP_QUEST) dep = 0; /* (nothing in it to be done by itself) */
     if (dep && dep != q && !dep_skipped(dep)) {
         OSK_LOGI("side: %s stage %u waits on %s stage %u: that first", osk_quest_edid(qs, q), (unsigned)fs, osk_quest_edid(qs, dep), (unsigned)ds);
         SP.wq = dep, SP.wst = osk_quest_get_stage(qs, dep), SP.want = (s32)ds;
@@ -633,12 +679,10 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
         g->how = OSK_SIDE_DID;
         return;
     }
-    u32 of = 0;
     const u32 favour = SP.wq == SP.tq && osk_quest_is_running(qs, q) ? sp_friend(qs, q, &of) : 0;
     if (favour) {
         OSK_LOGI("side: %s is for friends of %08x %s: %s first", osk_quest_edid(qs, q), (unsigned)of, osk_quest_ref_name(qs, of), osk_quest_edid(qs, favour));
         SP.wq = favour, SP.wst = osk_quest_get_stage(qs, favour), SP.want = 0;
-        if (g_ndep_skip < 32) g_dep_skip[g_ndep_skip++] = favour;
         sp_new_stage();
         g->how = OSK_SIDE_DID;
         return;

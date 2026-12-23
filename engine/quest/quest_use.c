@@ -463,13 +463,15 @@ static int works_ref(const void *const tabs[2], u32 parent, u32 ref, int through
 }
 u32 osk_quest_opener_of(OskQuestSys *qs, u32 ref, const f32 pos[3], f32 range, f32 out_pos[3]) {
     if (!qs || !ref || !pos) return 0;
+    s32 shut = 0;
+    const u32 bar = qs->vm && var_of(qs, ref, "::barred_var", &shut) && shut ? obj_of(qs, ref, "mylink") : 0; /* (a door with a bar across it, barredDoor) */
     const void *const tabs[2] = {qs->t.xapr, qs->t.dxap};
     u32 best = 0;
     f32 bd = range * range;
     for (u32 i = 0; i < qs->nnear; i++) {
         QNearUse *n = &qs->near_use[i];
         if (!n->use) continue;
-        if (!works_ref(tabs, n->ref, ref, 1)) continue;
+        if (!(bar && n->ref == bar) && !works_ref(tabs, n->ref, ref, 1)) continue;
         refresh(qs, n);
         const f32 dx = n->pos[0] - pos[0], dy = n->pos[1] - pos[1], dz = n->pos[2] - pos[2], d2 = dx * dx + dy * dy + dz * dz;
         if (d2 >= bd || n->gone || osk_quest_ref_disabled(qs, n->ref)) continue;
