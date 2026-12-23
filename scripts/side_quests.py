@@ -45,7 +45,8 @@ AFTER = [
     ("CR13/end", "CR05 CR08 CR14"),  # (both twins cured: until then they ask for nothing but that)
     ("companions/C03", "CR02 CR04 CR06 CR08 CompanionsRadiantMiscObjective"),  # (no jobs while a quest of the story runs)
     ("companions/end", "CR C00Vilkas CompanionsMisc DA02KillObj"),
-    ("college/MG05", "MGR20 MGR01 MGR02 MGR1 MGRAppBrelyna01 MGRAppJzargo01 MGRAppOnmund01 MGRArniel01 MGRRogue"),
+    ("college/MG04", "MGRAppJzargo01 MGRAppOnmund01"),  # (from the Eye's burst on he says one thing only)
+    ("college/MG05", "MGR20 MGR01 MGR02 MGR1 MGRAppBrelyna01 MGRArniel01 MGRRogue"),
     ("college/end", "MGR"),
     ("thieves/TG04", "TGRBE TGRDU TGRFO TGRGF TGRHC TGRNT TGRSL TGTQ TG04 TGLarceny TGCrown"),
     ("thieves/end", "TGFence TGLeadership TGBan TG00M"),

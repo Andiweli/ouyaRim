@@ -58,10 +58,14 @@ static const Step k_steps[] = {
     {"MGRitual05", 10, 10, OSK_SIDE_TAKE, AL(13), 0, 0}, {"MGRitual05", 10, 10, OSK_SIDE_KILL, 0x32AC2u, 0, 0}, {"MGRitual05", 10, 10, OSK_SIDE_WEAR, 0, 0xD0758u, 0},
     {"MGRitual05", 10, 10, OSK_SIDE_USE, 0x32AC2u, 0, 0},
     /* J'zargo's scrolls, read among the skeletons of Skytemple Ruins */
-    {"MGRAppJzargo01", 20, 20, OSK_SIDE_VISIT, 0xC2713u, 200, 0}, {"MGRAppJzargo01", 20, 20, OSK_SIDE_CAST, 0, 0x967E3u, 0}, {"MGRAppJzargo01", 20, 20, OSK_SIDE_KILL, 0xC2713u, 0, 0},
-    {"MGRAppJzargo01", 20, 20, OSK_SIDE_VISIT, 0xC2715u, 200, 0}, {"MGRAppJzargo01", 20, 20, OSK_SIDE_CAST, 0, 0x967E3u, 0}, {"MGRAppJzargo01", 20, 20, OSK_SIDE_KILL, 0xC2715u, 0, 0},
-    {"MGRAppJzargo01", 20, 20, OSK_SIDE_VISIT, 0xC2706u, 200, 0}, {"MGRAppJzargo01", 20, 20, OSK_SIDE_CAST, 0, 0x967E3u, 0}, {"MGRAppJzargo01", 20, 20, OSK_SIDE_KILL, 0xC2706u, 0, 0},
-    {"MGRAppJzargo01", 20, 20, OSK_SIDE_VISIT, 0xC2710u, 200, 0}, {"MGRAppJzargo01", 20, 20, OSK_SIDE_CAST, 0, 0x967E3u, 0},
+    {"MGRAppJzargo01", 20, 20, OSK_SIDE_VISIT, 0xC2713u, 2500, 0}, /* the cloak first, or the sword is quicker */
+    {"MGRAppJzargo01", 20, 20, OSK_SIDE_CAST, 0, 0x967E3u, 0}, {"MGRAppJzargo01", 20, 20, OSK_SIDE_VISIT, 0xC2713u, 90, 0},
+    {"MGRAppJzargo01", 20, 20, OSK_SIDE_CAST, 0, 0x967E3u, 0}, {"MGRAppJzargo01", 20, 20, OSK_SIDE_VISIT, 0xC2715u, 90, 0},
+    {"MGRAppJzargo01", 20, 20, OSK_SIDE_CAST, 0, 0x967E3u, 0}, {"MGRAppJzargo01", 20, 20, OSK_SIDE_VISIT, 0xC2706u, 90, 0},
+    {"MGRAppJzargo01", 20, 20, OSK_SIDE_CAST, 0, 0x967E3u, 0}, {"MGRAppJzargo01", 20, 20, OSK_SIDE_VISIT, 0xC2710u, 90, 0},
+    {"MGRAppJzargo01", 20, 20, OSK_SIDE_CAST, 0, 0x967E3u, 0}, {"MGRAppJzargo01", 20, 20, OSK_SIDE_VISIT, 0xC2709u, 90, 0},
+    {"MGRAppJzargo01", 20, 20, OSK_SIDE_CAST, 0, 0x967E3u, 0}, {"MGRAppJzargo01", 20, 20, OSK_SIDE_VISIT, 0xC270Du, 90, 0},
+    {"MGRAppJzargo01", 20, 20, OSK_SIDE_CAST, 0, 0x967E3u, 0}, {"MGRAppJzargo01", 20, 20, OSK_SIDE_VISIT, 0xC2705u, 90, 0},
     /* the blood of five elven peoples, off bodies that lie about (High Elf, Dark Elf, Wood Elf, Orc, Falmer) */
     {"DA04", 40, 40, OSK_SIDE_USE, 0x10F2F8u, 1, 0}, {"DA04", 40, 40, OSK_SIDE_USE, 0x5569Fu, 1, 0}, {"DA04", 40, 40, OSK_SIDE_USE, 0x16A19u, 1, 0},
     {"DA04", 40, 40, OSK_SIDE_USE, 0xC8980u, 1, 0}, {"DA04", 40, 40, OSK_SIDE_USE, 0x99804u, 1, 0},

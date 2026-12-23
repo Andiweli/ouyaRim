@@ -6472,7 +6472,8 @@ static int mq_lure_odahviing(f32 at[3]) {
 static int bot_spares(u32 ref) {
     const OskQuestSys *qs = osk_quest_app_sys();
     return ref == 0x00032db7u || (ref == 0x00045921u && mq_lure_odahviing(NULL)) ||
-           (ref == 0x00039655u && qs && osk_quest_get_stage(qs, 0x00039645u) < 35); /* Arvel in the web: the web is what he cuts */
+           (ref == 0x00039655u && qs && osk_quest_get_stage(qs, 0x00039645u) < 35) || /* Arvel in the web: the web is what he cuts */
+           (ref >= 0xC2705u && ref <= 0xC2715u && qs && osk_quest_get_stage(qs, 0x000958B3u) == 20); /* J'zargo's cloak is for them */
 }
 /* Arvel on the run with the Golden Claw (MS13 35, no claw yet). */
 static int bot_wants_claw(void) {
@@ -14624,7 +14625,7 @@ static void bot_frame(f32 dt) {
         const int two = wield && osk_items_get(wield, &it) && (it.anim_type == 5 || it.anim_type == 6);
         for (u32 a = 0; a < narm; a++)
             if (!osk_inv_is_equipped(arm[a]) && !(two && osk_items_get(arm[a], &it) && (it.biped & (1u << 9)))) osk_inv_equip(arm[a], 1);
-        if (wield && !osk_inv_is_equipped(wield)) osk_inv_equip(wield, 1);
+        if (wield && !osk_inv_is_equipped(wield) && !bot_casting()) osk_inv_equip(wield, 1);
     }
     { /* Diplomatic Immunity: dressed for Elenwen's party from the stables to the escape, as the game asks (Delphine's
        * carriage line wants the Party Clothes and Boots worn and no light or heavy armour: the run stood at stage 90) */
