@@ -167,6 +167,9 @@ void apply_variant(NifFile &nif, const oskv::Variant &v);
 bool build_mesh(const NifFile &nif, const std::string &norm_path, const MeshOptions &opt, MeshResult &out,
                 std::string &err);
 
+// When set, every texture path of every mesh built from now on is also put here (single-threaded tools).
+extern std::set<std::string> *g_mesh_textures;
+
 // Validates an OSKM payload (structure, index ranges). Returns empty string when valid.
 std::string validate_oskm(const u8 *p, size_t n);
 

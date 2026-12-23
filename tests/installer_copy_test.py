@@ -131,6 +131,22 @@ class InstallerCopyTest(unittest.TestCase):
         finally:
             inst.shutil.disk_usage = real
 
+    def test_the_game_knows_the_formats(self):
+        """engine/app/data_check.c asks for what this converter writes, part by part"""
+        import re
+        with open(os.path.join(ROOT, "engine", "app", "data_check.c"), encoding="utf-8") as f:
+            table = f.read().split("osk_data_formats[] = {")[1].split("{NULL, 0}")[0]
+        c = inst.convert_all
+        self.assertEqual({n: int(v) for n, v in re.findall(r'\{"(\w+)", (\d+)\}', table)},
+                         {s: c.STAGE_FORMAT.get(s, 1) for s in c.STAGES if s not in c.OPTIONAL_STAGES})
+        # the installer brings the list of files to the card, and leaves it there when it tidies up
+        files, _ = inst.manifest_state(self.out)
+        vol = self.vita()
+        self.assertEqual(wait(inst.CopyJob({"out": self.out}, vol, files)), "ok")
+        dest = inst.vita_target(vol)[0]
+        self.assertEqual(inst.compare_uncached(os.path.join(dest, inst.MANIFEST), os.path.join(self.out, inst.MANIFEST)), "")
+        self.assertFalse([n for _, n in inst.vita_leftovers(vol, files) if "manifest" in n])
+
     def test_files_of_an_older_version(self):
         """An unchanged v0.6.0 conversion is not ready to copy: the game reads newer formats."""
         v060 = {"records": 5, "scripts": 2, "questai": 2, "actors": 3, "player": 4, "meshes": 2, "world": 2, "world2": 2,

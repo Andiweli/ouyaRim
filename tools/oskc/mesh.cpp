@@ -22,6 +22,8 @@
 
 namespace oska {
 
+std::set<std::string> *g_mesh_textures;
+
 namespace {
 
 struct V {
@@ -837,7 +839,10 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
             bi = batch_of.emplace(bk, (u16)batches.size()).first;
             batches.push_back(Batch{mi, subflags, {}, {}, bb, scb});
         }
-        for (auto &t : tex) out.textures.insert(t);
+        for (auto &t : tex) {
+            out.textures.insert(t);
+            if (g_mesh_textures) g_mesh_textures->insert(t);
+        }
         // Model-space LOD normal maps need no tangents (the mesh stays STATIC); everything else with a normal map
         // keeps the STATIC_NM tangent frame (runtime LIT_NM programs expect it).
         if ((m.flags & OSK_MAT_NORMAL_MAP) && !(lod && (m.flags & OSK_MAT_MODEL_SPACE_NORMALS))) any_nm = true;

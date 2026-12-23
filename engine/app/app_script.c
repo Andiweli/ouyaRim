@@ -55,7 +55,7 @@ static int solve_step(OskQuestSys *qs, const f32 me[3], f32 dt) {
     if (!next) return part ? (part = 0, 1) : 0;
     if (next != part) part = next, spot = 0, uses = 0, t = 0.f, printf("solve: %08x at %.0f %.0f %.0f\n", next, (double)at[0], (double)at[1], (double)at[2]);
     if ((t -= dt) > 0.f) return 0;
-    static const f32 kUp[3] = {60.f, 20.f, 100.f};
+    static const f32 kUp[6] = {60.f, 20.f, 100.f, 125.f, 145.f, 180.f}; /* (a claw door's rings lie one above the other) */
     if (spot & 1) { /* he has looked for a while: does it offer itself? */
         if (osk_app_test_aim(NULL) == part) {
             SC.press = OSK_BTN_CROSS, t = 5.f, uses++;
@@ -63,7 +63,7 @@ static int solve_step(OskQuestSys *qs, const f32 me[3], f32 dt) {
             return 0;
         }
         if (uses) uses = 0;
-        if (++spot >= 48) printf("solve: %08x is NEVER offered\n", part), spot = 0;
+        if (++spot >= 96) printf("solve: %08x is NEVER offered\n", part), spot = 0;
     }
     const f32 a = (f32)(spot / 2 % 8) * 0.7853982f, p[3] = {at[0] + sinf(a) * 120.f, at[1] + cosf(a) * 120.f, at[2] + 10.f};
     osk_app_teleport(p, a + 3.14159265f);

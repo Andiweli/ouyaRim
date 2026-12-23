@@ -1675,3 +1675,12 @@ alpha, so strong blue came out grey. At a word wall's contrast part of that cont
   Pause, save, load, journal, settings, quit, tween, favorites and tutorial keep a sharp picture.
 - In the inn people walk up and start to talk: a scripted player needs `press circle` before he can walk on.
 - NPCs still use one set of clips for forge, workbench and smelter; the graph has three (hammer*, aohammer*, craftingsmelter*).
+
+## 1.1: old or incomplete game files are named at the start; textures of moving pieces (2026-12-23)
+- `engine/app/data_check.c` compares `opensk_manifest.txt` (now with a `format STAGE N` line per stage; the installer copies it last) with the
+  formats this build reads and with the files' sizes, and says so in a box on the title screen. A player had 1.0 with the beta's files: the
+  golden claw pillars took the press and never turned. Raise `STAGE_FORMAT` in convert_all.py and the table in data_check.c together (a test compares).
+- What only a door's, a lit thing's or a set piece's own meshes wear was in no texture file (Boethiah's shrine, Meridia's statue, a Markarth door).
+  `osk-doors --textures-needed` lists it and the stage now runs before `meshes`.
+- `python3 scripts/check_textures.py DATA` lists every texture a model names that no file has. Ten remain; Skyrim's archives lack them too.
+  Run it on a fresh conversion before a release. Current data set: ~/OpenSK-Vita-data-v18.
