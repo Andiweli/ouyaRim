@@ -23,7 +23,7 @@ static f32 frame(OskLumaMeter *m, u32 f, f32 k, const f32 *scene, f32 black) {
     ks[f & 3u] = k, bs[f & 3u] = black;
     if (f >= 2 && osk_luma_phase(m, f - 2) >= 0) {
         const f32 shown = (1.2f * ks[(f - 2) & 3u] * scene[f - 2] - 0.05f) * (1.0f - bs[(f - 2) & 3u]);
-        osk_luma_add(m, f - 2, shown);
+        osk_luma_add(m, f - 2, shown, 0.0f);
     }
     return osk_luma_scene(m, NULL);
 }
@@ -60,6 +60,25 @@ int main(void) {
     osk_luma_note(&m, 200, (const f32(*)[4])g);
     osk_luma_cover(&m, 200, none, 0.95f);
     CHECK(osk_luma_phase(&m, 200) == -1);
+    /* a dark room (nine tenths at 0.05, a tenth at 0.9: mean 0.135) while a word wall turns the contrast to 3 and the light to
+     * 0.6 about the measured light itself: the pivot must come back to the room's, not climb until everything is black */
+    memset(&m, 0, sizeof m);
+    f32 pivot = 0.6f, ps[4] = {0};
+    for (u32 f = 0; f < 600; f++) {
+        memset(g, 0, sizeof g);
+        for (int i = 0; i < 3; i++) g[i][i] = 1.8f, g[i][3] = -2.0f * pivot;
+        osk_luma_note(&m, f, (const f32(*)[4])g);
+        osk_luma_cover(&m, f, none, 0);
+        ps[f & 3u] = pivot;
+        if (f < 2 || osk_luma_phase(&m, f - 2) < 0) continue;
+        const f32 off = -2.0f * ps[(f - 2) & 3u];
+        f32 lo = 1.8f * 0.05f + off, hi = 1.8f * 0.9f + off;
+        const f32 dark = (lo <= 0 ? 0.9f : 0.0f) + (hi <= 0 ? 0.1f : 0.0f);
+        lo = lo < 0 ? 0 : lo, hi = hi < 0 ? 0 : hi > 1 ? 1 : hi;
+        osk_luma_add(&m, f - 2, 0.9f * lo + 0.1f * hi, dark);
+        pivot += (osk_luma_scene(&m, NULL) - pivot) * 0.1f;
+    }
+    CHECK(pivot > 0.05f && pivot < 0.25f);
     /* the four quarters together: every point inside the picture, all different, spread evenly */
     static unsigned char hit[544][960];
     u32 left = 0, top = 0;

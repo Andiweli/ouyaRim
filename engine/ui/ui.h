@@ -96,6 +96,8 @@ typedef enum OskControlAction {
     OSK_ACT_COUNT
 } OskControlAction;
 
+#define OSK_FOV_MIN 65.f /* Skyrim's */
+#define OSK_FOV_MAX 100.f
 typedef struct OskUiSettings {
     f32 timescale;     /* game seconds per real second */
     int hud;           /* debug HUD visible */
@@ -115,6 +117,7 @@ typedef struct OskUiSettings {
     s32 quantity_threshold;      /* Skyrim.esm iInventoryAskQuantityAt (default 5) */
     f32 dialogue_font_scale;     /* osk_ui_set_dialogue_font_scale */
     s32 autosave_minutes;        /* "Save on Pause": minutes since the last save (default 15); off = autosave_character 0 */
+    f32 fov;                     /* degrees at 4:3, OSK_FOV_MIN..MAX; 0 = the game's own (fDefaultWorldFOV) */
 } OskUiSettings;
 
 enum { OSK_UI_SPELL = 0, OSK_UI_POWER, OSK_UI_SHOUT, OSK_UI_ACTIVE };

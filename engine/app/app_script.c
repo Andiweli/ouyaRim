@@ -265,8 +265,20 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
         else if (!strcmp(cmd, "near")) {
             f32 m[12];
             v[0] = 150.f, v[2] = 40.f;
-            sscanf(a, "%x %f %f %f", &q, &v[0], &v[1], &v[2]);
-            if (!osk_world_ref_matrix(q, m)) printf("script: %08x is not here\n", q);
+            OskActorState body = {0};
+            if (a[0] == '@') { /* the nearest person, alive or dead */
+                OskActorState as[64];
+                const u32 n = osk_actors_list(as, 64);
+                f32 most = 4e6f;
+                sscanf(a + 1, "%f %f %f", &v[0], &v[1], &v[2]);
+                for (u32 i = 0; i < n; i++) {
+                    const f32 dx = as[i].pos[0] - F->player_pos[0], dy = as[i].pos[1] - F->player_pos[1];
+                    if (dx * dx + dy * dy < most) most = dx * dx + dy * dy, body = as[i];
+                }
+                q = body.ref_id;
+                memset(m, 0, sizeof m), m[3] = body.pos[0], m[7] = body.pos[1], m[11] = body.pos[2];
+            } else sscanf(a, "%x %f %f %f", &q, &v[0], &v[1], &v[2]);
+            if (!body.ref_id && !osk_world_ref_matrix(q, m)) printf("script: %08x is not here\n", q);
             else {
                 const f32 w = v[1] * 0.01745329f, p[3] = {m[3] + sinf(w) * v[0], m[7] + cosf(w) * v[0], m[11] + 10.f};
                 if (SC.waited == 0.f) osk_app_teleport(p, w + 3.14159265f);

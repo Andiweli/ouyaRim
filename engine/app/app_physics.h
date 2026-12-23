@@ -47,9 +47,10 @@ int app_phys_hit(const f32 at[3], const f32 vel[3], f32 reach);
 
 /* Sets river/water current velocity (units/s) for submerged clutter bodies (0 cost when dry). */
 void app_phys_set_water_flow(const f32 flow_vel[3]);
-/* Drives a grabbed world object ref with desired linear velocity and off-center angular torque (from osk_grab_update_ex).
- * Returns 1 if the clutter ref has/created an active rigid body. */
-int app_phys_grab_apply(u32 ref_form, const f32 vel[3], const f32 ang_vel[3]);
+/* The body of a loose placed thing, awake (osk_phys_hold takes it), 0: it is not loose or nothing is free for it. */
+u32 app_phys_body(u32 ref_form);
+/* The nearest loose placed thing the ray goes through within reach; *dist along the ray. 0: none. */
+u32 app_phys_pick(const f32 eye[3], const f32 dir[3], f32 reach, f32 *dist);
 
 typedef struct AppPhysStats {
     u32 candidates, near, moved, bodies, awake;

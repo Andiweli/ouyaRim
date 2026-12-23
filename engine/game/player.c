@@ -97,7 +97,7 @@ static void desired_velocity(OskPlayer *p, const OskInput *in, f32 out[2]) {
     f32 right, fwd;
     f32 mag = move_stick(s, in, &right, &fwd);
     if (mag <= 0) return;
-    int walk = p->overencumbered || mag < s->walk_tilt || (in->buttons & s->btn_walk);
+    int walk = p->overencumbered || p->dragging || mag < s->walk_tilt || (in->buttons & s->btn_walk);
     OskMoveType type = p->swimming ? OSK_MOVE_SWIM : p->sneaking ? OSK_MOVE_SNEAK : OSK_MOVE_DEFAULT;
     int can_sprint = !p->overencumbered && !walk && !p->attacking && !p->bow_drawn &&
                      (!p->blocking || p->perk_shield_charge);

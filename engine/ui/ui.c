@@ -1221,6 +1221,7 @@ int osk_ui_settings_from_image(const void *data, u32 size) {
     if (!(s.effects_volume >= 0.f && s.effects_volume <= 1.f)) s.effects_volume = 1.f;
     if (!(s.voice_volume >= 0.f && s.voice_volume <= 1.f)) s.voice_volume = 1.f;
     s.dialogue_font_scale = dialogue_scale(s.dialogue_font_scale);
+    if (!(s.fov >= OSK_FOV_MIN && s.fov <= OSK_FOV_MAX)) s.fov = 0.f;
     if (s.quantity_threshold < 2) s.quantity_threshold = 5;
     if (s.autosave_minutes < 1 || s.autosave_minutes > 1440) s.autosave_minutes = 15;
     {

@@ -678,7 +678,7 @@ static void apply_settings(void) {
                        .autosave_rest = st->autosave_rest, .autosave_wait = st->autosave_wait,
                        .autosave_travel = st->autosave_travel, .autosave_character = st->autosave_character,
                        .autosave_minutes = st->autosave_minutes,
-                       .fade_actor = st->fade_actor, .fade_item = st->fade_item, .fade_object = st->fade_object};
+                       .fade_actor = st->fade_actor, .fade_item = st->fade_item, .fade_object = st->fade_object, .fov = st->fov};
     osk_app_apply_options(&o);
 }
 

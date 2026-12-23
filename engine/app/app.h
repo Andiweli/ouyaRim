@@ -268,6 +268,7 @@ typedef struct OskAppOptions {
     int autosave_rest, autosave_wait, autosave_travel, autosave_character;
     int autosave_minutes; /* between two saves on opening the character menus */
     f32 fade_actor, fade_item, fade_object;
+    f32 fov;           /* degrees at 4:3; 0 = Skyrim.ini's */
 } OskAppOptions;
 void osk_app_apply_options(const OskAppOptions *o);
 u32 osk_app_dragon_souls(void);

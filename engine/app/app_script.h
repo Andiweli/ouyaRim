@@ -25,6 +25,7 @@
  *   go [in] WORLD-OR-CELL X Y Z H to a place outdoors (3C: Skyrim), or in CELL indoors, over a loading screen
  *   use REF          stands round it, looks at it until the prompt names it, and presses CROSS
  *   near REF [DISTANCE [DEGREES [HEIGHT]]]   stands there (0 degrees: north of it) and looks at it, HEIGHT above its origin
+ *   near @ [DISTANCE [DEGREES [HEIGHT]]]     the same by the nearest person, alive or dead
  *   prop REF         how a placed thing that moves stands (chest, lever, chain)
  *   equip FORM [0 right|1 left]     spell 0 left|1 right SPELL     hands   prints what they hold
  *   shot [NAME]      Vita: a picture of the finished frame, shot_7000.bmp and so on ("script: picture 7000 = NAME" in the log)

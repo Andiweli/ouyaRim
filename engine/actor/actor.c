@@ -4384,7 +4384,7 @@ static void rag_set(AnimSet *S) {
 
 /* The dead go limp, as in Skyrim: from the pose they were in, each part moving as it was (the bones' last two poses),
  * struck where the blow landed. 0: no ragdoll for it. */
-static int rag_begin(Actor *a) {
+static int rag_begin_ex(Actor *a, int lay) { /* lay: it lay still (its pose is where it is) */
     const AnimSet *S = &G.sets[a->set];
     if (!G.rag_data || !a->model_valid) return 0;
     if (S->set_flags & OSK_ASET_DRAGON) {
@@ -4420,7 +4420,7 @@ static int rag_begin(Actor *a) {
     memset(&mo, 0, sizeof mo);
     const OskRagdollBody *bodies = rag_bodies(df);
     const char *how = "still";
-    if (!a->rag_placed) {
+    if (!a->rag_placed && !lay) {
         const f32 hdt = a->model_t - a->hist_t;
         if (a->hist_ok && a->rag_hist && hdt > 0.004f && hdt < 0.25f && G.clock - a->model_t < 0.25f) {
             /* the animation's own motion: a runner falls on, an arm swings on */
@@ -4667,7 +4667,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
     if (a->beheaded && !a->sever_tried && a->model_valid && G.rag_data) sever_begin(a); /* the axe has fallen */
     if (a->combat_dead) a->bl_on = 0, a->bl_st = BS_NONE, a->bl_w = 0.f; /* issue #4 */
     if (a->combat_dead) {
-        if (a->rag == RAG_NONE && col && dt > 0.f) rag_begin(a);
+        if (a->rag == RAG_NONE && col && dt > 0.f) rag_begin_ex(a, 0);
         if (a->rag == RAG_LANDED) {
             int gok = 0;
             const f32 gz = col ? ground_z(col, a->pos[0], a->pos[1], a->pos[2], &gok) : 0.f;
@@ -8844,6 +8844,22 @@ int osk_actors_dragon_allow_flying(u32 ref, int allow) {
     if (!allow) a->d_rend_req = 1; /* airborne: comes down where it is */
     return 1;
 }
+f32 osk_actors_hold(u32 ref, const f32 at[3], const f32 to[3], f32 now[3]) {
+    Actor *a = find_actor(ref);
+    if (!a || !a->combat_dead) return 0.f;
+    if (at && to && (a->rag == RAG_LIES || a->rag == RAG_LANDED)) {
+        if (G.sets[a->set].set_flags & OSK_ASET_DRAGON) return 0.f;
+        const u8 placed = a->rag_placed, was = a->rag;
+        if (a->rag_slot) rag_drop(a);
+        a->rag_placed = 0;
+        if (!rag_begin_ex(a, 1)) { a->rag_placed = placed, a->rag = was == RAG_LANDED ? RAG_LIES : was; return 0.f; }
+    }
+    if (a->rag != RAG_FALLS || !a->rag_slot) return 0.f;
+    OskRagdoll *r = &G.rags[a->rag_slot - 1];
+    osk_ragdoll_hold(r, at, to);
+    if (now && !osk_ragdoll_held(r, now)) memcpy(now, a->pos, 3 * sizeof *now);
+    return osk_ragdoll_mass(r);
+}
 int osk_actors_dragon_rend(u32 ref, f32 seconds) {
     Actor *a = find_actor(ref);
     if (!a || a->combat_dead || !(G.sets[a->set].set_flags & OSK_ASET_DRAGON)) return 0;
@@ -9778,7 +9794,7 @@ int osk_actors_knockdown(u32 ref, const f32 impulse[3], f32 getup_delay) {
         a->blow_at[0] = a->pos[0]; a->blow_at[1] = a->pos[1]; a->blow_at[2] = a->pos[2] + 80.f * a->scale;
         a->blow_t = G.clock;
     }
-    if (!rag_begin(a)) return 0;
+    if (!rag_begin_ex(a, 0)) return 0;
     a->knocked_down = 1;
     a->kd_delay = getup_delay > 0.f ? getup_delay : 1.0f;
     osk_actors_dispatch_anim_event(ref, "RagdollStart");

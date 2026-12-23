@@ -1637,3 +1637,17 @@ shows shapes; of a named clip only the nodes' movement was converted.
 - Real Vita: the stone's beam and carvings for 14.8 s, then dark; the wall's word glows, the scene darkens on the way there, the word is learnt, the
   glow fades over 19 s. Script step for tests: `go [in] WORLD-OR-CELL X Y Z H`.
 - Not done: the astrolabe hub (Tower of Mzark) has six beams as machines side by side that one event starts; only the first is shown.
+
+## 1.1: bows and staffs, carrying, field of view, dark places (2026-12-23)
+- Bows, staffs: docs/combat/README.md and docs/magic/README.md. Real Vita 26b68d2c: drawing, holding, loosing and letting down in both
+  views, staffs in either hand, bound bow, sword and battleaxe. Not looked at there yet: sneaking with a bow, the quiver emptying, Eagle Eye.
+- Carrying (`engine/app/app_grab.inc.h`, `engine/game/pull.h`, numbers from TESV.exe and Skyrim.esm): CROSS let go within 0.2 s takes or
+  searches; held, a loose thing comes up and follows the crosshair, a body is dragged by the limb he holds. More than 50 of weight: at a
+  walk. Telekinesis holds its thing the same way. The pull on a body counts its whole weight, not the limb's: with that alone the
+  ground's friction won. In-game scenario 14.
+- Settings, display: "Field of View" 65 to 100. Until it is moved, the console's `fov` and Skyrim.ini count.
+- Word walls went black: the brightness the contrast turns about is measured from the finished pictures, turned back through the grade
+  (`engine/gfx/gfx_luma.h`), and a point pushed to black counted as the brightest it could have been. At the wall's contrast of 3 that is above
+  the pivot itself, so the pivot rose until all was black. It counts as half now. Every place of high contrast was a little too dark for it.
+- God mode makes spells free. Script steps `hold`, `near @` (the nearest person, alive or dead).
+- Data for test runs: `scripts/ingame_parity_test.py --data ~/OpenSK-Vita-data-v16`; ~/OpenSK-Vita-data has no physics.osk (loose things stay put).

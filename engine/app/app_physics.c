@@ -714,31 +714,24 @@ void app_phys_set_water_flow(const f32 flow_vel[3]) {
     osk_phys_set_water_flow(flow_vel);
 }
 
-int app_phys_grab_apply(u32 ref_form, const f32 vel[3], const f32 ang_vel[3]) {
+u32 app_phys_body(u32 ref_form) {
     if (!M.ok || !ref_form) return 0;
-    u32 h = osk_phys_find((u64)ref_form);
-    if (!h) {
-        for (u32 i = 0; i < M.ncand; i++) {
-            if (M.cand[i].ref_form == ref_form) {
-                h = body_of(i, 1);
-                break;
-            }
-        }
+    for (u32 i = 0; i < M.ncand; i++)
+        if (M.cand[i].ref_form == ref_form) return body_of(i, 1);
+    return 0;
+}
+u32 app_phys_pick(const f32 eye[3], const f32 dir[3], f32 reach, f32 *dist) {
+    u32 best = 0;
+    for (u32 i = 0; M.ok && i < M.ncand; i++) {
+        f32 c[3];
+        const f32 r = lies_at(&M.cand[i], c);
+        const f32 d[3] = {c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]};
+        const f32 along = d[0] * dir[0] + d[1] * dir[1] + d[2] * dir[2], off = d[0] * d[0] + d[1] * d[1] + d[2] * d[2] - along * along;
+        if (along <= 0.f || along - r > reach || off > r * r) continue;
+        reach = along, best = M.cand[i].ref_form; /* (the nearest) */
+        *dist = along;
     }
-    if (!h) return 0;
-    if (vel) {
-        f32 cur_v[3] = {0}, cur_w[3] = {0};
-        osk_phys_velocity(h, cur_v, cur_w);
-        const f32 dv[3] = {vel[0] - cur_v[0], vel[1] - cur_v[1], vel[2] - cur_v[2]};
-        osk_phys_push(h, NULL, dv);
-    }
-    if (ang_vel) {
-        f32 cur_v[3] = {0}, cur_w[3] = {0};
-        osk_phys_velocity(h, cur_v, cur_w);
-        const f32 dw[3] = {ang_vel[0] - cur_w[0], ang_vel[1] - cur_w[1], ang_vel[2] - cur_w[2]};
-        osk_phys_spin(h, dw);
-    }
-    return 1;
+    return best;
 }
 
 void app_phys_stats(AppPhysStats *out) { *out = M.st; }

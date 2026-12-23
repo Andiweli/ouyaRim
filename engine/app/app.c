@@ -3042,6 +3042,8 @@ static OskMountState s_mount;
 static int s_mount_prev_cam;
 static OskSitState s_sit;
 static OskGrabState s_grab;
+static void grab_forget(void); /* app_grab.inc.h */
+static void grab_telekinesis(u32 ref, int on, f32 dist, const f32 dir[3], f32 speed);
 static OskDetectionTable s_detect_tbl;
 static OskBrawl s_brawl;
 static OskKillmoveCfg s_km_cfg;
@@ -3115,7 +3117,7 @@ static void world_sys_ensure(void) {
     osk_crime_init(&s_crime);
     osk_mount_init(&s_mount);
     osk_sit_init(&s_sit);
-    osk_grab_init(&s_grab);
+    grab_forget();
     osk_stealth_state_init(&s_detect_tbl);
     memset(&s_brawl, 0, sizeof s_brawl);
     memset(&s_killcam, 0, sizeof s_killcam);
@@ -3636,10 +3638,9 @@ static void app_magic_special(u32 target_ref, const OskMagicSpecialEvent *e) {
     } else if (e->kind == OSK_MSPEC_TELEKINESIS) {
         world_sys_ensure();
         if (e->active && target_ref) {
-            osk_grab_start_telekinesis(&s_grab, target_ref, e->pos, 10.f, e->area > 20.f ? e->area : 120.f);
+            grab_telekinesis(target_ref, 1, e->area > 20.f ? e->area : 120.f, e->dir, 0.f);
         } else {
-            f32 vel[3] = {0, 0, 0};
-            osk_grab_release(&s_grab, e->speed, vel);
+            grab_telekinesis(target_ref, 0, 0.f, e->dir, e->speed);
         }
     } else if (e->kind == OSK_MSPEC_GRAB_ACTOR && target_ref) {
         f32 gpos[3] = {0, 0, 0};
@@ -9438,7 +9439,7 @@ void osk_app_new_game(int intro) {
     s_law_mirror.valid = 0, memset(&s_arrest, 0, sizeof s_arrest);
     osk_mount_init(&s_mount);
     osk_sit_init(&s_sit);
-    osk_grab_init(&s_grab);
+    grab_forget();
     summon_reset();
     s_world_sys_inited = 1;
     for (u32 i = 0; i < QG.ndirected; i++) osk_actors_set_directive(QG.directed[i], NULL);
@@ -12274,6 +12275,7 @@ static void use_frame(const OskFrameView *v) {
     IT.in.pressed &= ~(u32)OSK_BTN_CROSS;
 }
 
+#include "app/app_grab.inc.h"
 static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (!IT.ok) return in;
     u64 t0 = osk_time_us();
@@ -12314,6 +12316,7 @@ static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     u32 pick_us = (u32)(osk_time_us() - tp);
     const OskWorldItemTarget *t = &IT.target;
     use_frame(&F->view);
+    grab_frame(&F->view, &IT.in, dt);
     if (t->type != OSK_WTARGET_NONE) {
         char name[48];
         items_target_name(t, name, sizeof name);
@@ -16107,6 +16110,14 @@ void osk_app_apply_options(const OskAppOptions *o) {
     A.settings.invert_y = o->invert_y ? 1 : 0;
     A.settings.look_speed_x = 180.f * (3.14159265f / 180.f) * (0.25f + 1.5f * o->look);
     A.settings.look_speed_y = 120.f * (3.14159265f / 180.f) * (0.25f + 1.5f * o->look);
+    static f32 fov; /* the slider's, when it moved: the console's "fov" and Skyrim.ini's count until then */
+    static f32 own[2];
+    if (o->fov != fov) {
+        if (!(fov > 0.f)) own[0] = A.settings.fov_4_3, own[1] = A.settings.fov_1st_4_3;
+        A.settings.fov_4_3 = o->fov > 0.f ? o->fov * (3.14159265f / 180.f) : own[0];
+        A.settings.fov_1st_4_3 = o->fov > 0.f ? 0.f : own[1];
+        fov = o->fov;
+    }
     const int d = o->difficulty < 0 ? 0 : o->difficulty > 5 ? 5 : o->difficulty;
     s_difficulty = d;
     if (CB.ok) osk_combat_set_difficulty(d, &CB.gmst); /* fDiffMultHPByPC*, fDiffMultHPToPC* (else combat_init) */
@@ -16409,7 +16420,7 @@ OskResult osk_app_load_state(const void *data, u32 size) {
         osk_crime_reset(&s_crime);
         osk_mount_init(&s_mount);
         osk_sit_init(&s_sit);
-        osk_grab_init(&s_grab);
+        grab_forget();
         summon_reset();
         s_world_sys_inited = 1;
         const void *bp = osk_save_find(&img, OSK_SAVE_CHUNK_BLESS, &n, NULL);

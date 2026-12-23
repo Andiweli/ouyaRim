@@ -48,6 +48,8 @@ typedef struct OskRagdoll {
     u32 n, bones, frame, npair;
     f32 t, still, carry, avg_v, avg_w; /* seconds limp; still for; substep time left over; recent top speeds */
     f32 grip;                   /* added to the friction against the world (0: Skyrim's) */
+    f32 pull_at[3], pull_to[3], pull_most; /* osk_ragdoll_hold: the held point in the body, where it is wanted, the force */
+    u8 pull_body;               /* 1 + the held body, 0 none */
     f32 safe[3];                /* where the root was last known to be outside everything */
     OskRagdollStats st;
     u8 pair[OSK_RAG_PAIRS][2];  /* bodies that collide with each other */
@@ -79,6 +81,11 @@ int osk_ragdoll_nearest(const OskRagdoll *r, const f32 at[3]);
 void osk_ragdoll_push(OskRagdoll *r, const f32 vel[3]);
 /* A blow: impulse J (kg * units/s) at the world point `at`, on the body nearest it. */
 void osk_ragdoll_blow(OskRagdoll *r, const f32 at[3], const f32 J[3]);
+/* A hand holds the body nearest `at` there and wants that point at `to` (game/pull.h), until told otherwise; `at` NULL: the one held
+ * already. to NULL: lets go. */
+void osk_ragdoll_hold(OskRagdoll *r, const f32 at[3], const f32 to[3]);
+int osk_ragdoll_held(const OskRagdoll *r, f32 at[3]); /* where the held point is now; 0: none */
+f32 osk_ragdoll_mass(const OskRagdoll *r);
 /* model[] again, for an actor standing at `world`. */
 void osk_ragdoll_pose(const OskRagdoll *r, const OskAnimSkeleton *skel, const f32 world[12], OskAnimMat34 *model);
 /* Fastest body (units/s) and spin (rad/s) now. */

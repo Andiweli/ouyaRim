@@ -47,6 +47,7 @@ typedef struct OskPlayer {
     f32 move_mult;        /* extra movement speed multiplier (0 => 1.0) */
     f32 armor_weight;     /* worn armor weight for movement slowdown (0 when Conditioning/Unhindered) */
     u8 overencumbered;    /* 1 = forced walk, no sprint, no fast travel */
+    u8 dragging;          /* 1 = holds something heavy (a body): forced walk */
     u8 underwater;        /* 1 = eyes below water surface */
     u8 waterbreathing;    /* 1 = Argonian / Waterbreathing effect: no breath loss or drowning */
     u8 blocking;          /* 1 = currently blocking (slows move unless perk_block_runner) */

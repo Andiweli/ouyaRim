@@ -6,6 +6,9 @@
  * 306 of 1000 while the exposure rose), and holding one measurement for four frames moved the exposure in jerks.
  * A quarter of the points is read each frame, at other places than the three frames before; the mean of the last four quarters
  * is the measurement. A still view measures the same luma every time.
+ * A point the contrast has pushed to black was anything from 0 up to the light the grade turns to 0. Read as that light, as it
+ * was at first, it made dark places too bright: at the word walls' contrast of 3 every black point measured 1.1 times the
+ * pivot, so the pivot rose, more points went black, and the picture stayed black (HARDWARE, 26b68d2c). It counts as half.
  * Header-only, no Vita code. Unit test: tests/gfx_test_luma.c. */
 #ifndef OSK_GFX_LUMA_H
 #define OSK_GFX_LUMA_H
@@ -65,11 +68,12 @@ static inline int osk_luma_phase(const OskLumaMeter *m, u32 frame) {
     return (int)(m->n % OSK_LUMA_PHASES);
 }
 
-/* The mean luma (0..1) of that quarter as shown. */
-static inline void osk_luma_add(OskLumaMeter *m, u32 frame, f32 shown) {
+/* The mean luma (0..1) of that quarter as shown, and the share of it (0..1, channels weighted like the luma) that is black. */
+static inline void osk_luma_add(OskLumaMeter *m, u32 frame, f32 shown, f32 dark) {
     const u32 i = frame % OSK_LUMA_RING, p = m->n % OSK_LUMA_PHASES;
     m->shown[p] = shown;
-    m->scene[p] = ((shown - m->g[i].veil) / m->g[i].keep - m->g[i].add) / m->g[i].gain;
+    const f32 add = m->g[i].add < 0.0f ? m->g[i].add * (1.0f - 0.5f * dark) : m->g[i].add;
+    m->scene[p] = ((shown - m->g[i].veil) / m->g[i].keep - add) / m->g[i].gain;
     if (m->scene[p] < 0.0f) m->scene[p] = 0.0f;
     m->frame = frame;
     m->n++;
