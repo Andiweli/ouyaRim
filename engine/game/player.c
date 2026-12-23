@@ -508,7 +508,9 @@ static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w
 
     u32 pressed = p->pending_pressed;
     p->pending_pressed = 0;
-    if (pressed & s->btn_sneak) {
+    if (p->swimming) { /* (that button dives; nobody crouches in the water, who did under a low ceiling stops now) */
+        if (p->sneaking && has_headroom(p, w)) p->sneaking = 0;
+    } else if (pressed & s->btn_sneak) {
         if (!p->sneaking) p->sneaking = 1;
         else if (has_headroom(p, w)) p->sneaking = 0;
     }
@@ -518,7 +520,7 @@ static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w
     if (p->blocker_count) blockers_push(p, w, &cap, walk_cos);
 
     f32 water = 0.f, depth = -1e30f;
-    int has_water = osk_collision_water_height(w, p->pos[0], p->pos[1], &water);
+    int has_water = osk_collision_water_height(w, p->pos, &water);
     if (has_water) depth = water - p->pos[2];
     p->water_depth = (has_water && depth > 0.f) ? depth : 0.f;
     p->submersion = cap.height > 0.f ? p->water_depth / cap.height : 0.f;
@@ -607,7 +609,7 @@ static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w
     }
 
     /* Update post-move water depth, underwater state, breath meter & drowning damage */
-    if (osk_collision_water_height(w, p->pos[0], p->pos[1], &water)) {
+    if (osk_collision_water_height(w, p->pos, &water)) {
         f32 d2 = water - p->pos[2];
         p->water_depth = d2 > 0.f ? d2 : 0.f;
         p->submersion = cap.height > 0.f ? p->water_depth / cap.height : 0.f;

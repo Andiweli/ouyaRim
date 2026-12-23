@@ -403,7 +403,8 @@ typedef struct OskCombatant {
                                 * strikes instead of shooting (cb_near) */
     f32 hello_at, chat_at, shout_at; /* when it may next greet, chat or taunt, shout (the app's clock) */
     f32 fight_at;            /* when it last fought */
-    u8 fought, regen_done;   /* regen_done: its abilities' regen AVs are in av (app) */
+    f32 wonders_until;       /* it heard or half saw something and looks about until then (the app's clock) */
+    u8 fought /* what it was about when it last spoke (cb_voices) */, regen_done;   /* regen_done: its abilities' regen AVs are in av (app) */
     u16 aggro;               /* how near the player may come before it attacks, units (0 = as far as it sees); saved as it is */
     u32 seen;                /* osk_combatants_update tick of the last osk_combatant_add / _touch (eviction order) */
     f32 bleed_dps;           /* active bleed damage/s (Hack and Slash / Limbsplitter) */

@@ -11,6 +11,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "game/collision.h"
 #include "game/game_math.h"
 
 void osk_game_settings_defaults(OskGameSettings *s) {
@@ -53,7 +54,7 @@ void osk_game_settings_defaults(OskGameSettings *s) {
     s->max_slope = GM_DEG(50.0f);/* [ASSUMED] */
     s->skin = 0.5f;
 
-    s->swim_depth = 96.0f;       /* [ASSUMED] */
+    s->swim_depth = OSK_SWIM_SHARE * 128.0f;
     s->swim_rise_speed = 80.0f;  /* [ASSUMED] */
     s->breath_max = 20.0f;       /* Skyrim LE underwater breath before drowning */
     s->swim_breath_base = 10.f, s->swim_breath_mult = 0.2f, s->swim_breath_damage = 0.08f;

@@ -280,7 +280,7 @@ void osk_mount_update(OskMountState *m, const OskMountInput *in, f32 dt, const O
 
     /* Horse swimming check (1 quick water height lookup when world != NULL; 0 cost on dry land). */
     f32 water_z = 0.f;
-    const int in_water = world && osk_collision_water_height(world, m->pos[0], m->pos[1], &water_z) &&
+    const int in_water = world && osk_collision_water_height(world, m->pos, &water_z) &&
                          (water_z - m->pos[2]) >= OSK_HORSE_SWIM_DEPTH;
     m->swimming = (u8)(in_water ? 1 : 0);
     if (m->swimming) {

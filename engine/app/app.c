@@ -138,7 +138,7 @@ typedef struct ColSlot {
     OskStreamId req;
 } ColSlot;
 
-#define SKY_TEX_SLOTS 24u /* a weather change draws the clouds of two weathers; + 4 star and 2 moon textures */
+#define SKY_TEX_SLOTS 24u /* a weather change draws the clouds of two weathers; + 4 star and 2 moon textures, the sun and its glare */
 static struct {
     OskAppConfig cfg;
     OskGameSettings settings;
@@ -1533,6 +1533,7 @@ static void swing_target(u32 i) {
     DR.target_ref = SW.d[i - 1].form;
 }
 /* What the crosshair looks along: from the eye; in third person from where the view ray passes the head (as camera.c). */
+static struct { OskRayHit at; int hit, set; } s_use_ray; /* what the crosshair's ray met this frame (use_frame, for sit_aim) */
 static OskQuestUse s_use; /* the lever, altar, pillar .. under the crosshair (items_frame), ref 0 = none */
 static void aim_ray(const OskFrameView *v, f32 fwd[3], f32 eye[3]) {
     osk_camera_basis(&A.camera, fwd, NULL, NULL);
@@ -2607,6 +2608,24 @@ static OskGpuTexture sky_layer_texture(u64 key) {
     return osk_res_texture_gpu(res);
 }
 
+/* The sun and its glare, from the climate's own two pictures. The colours are the weather's rows brightened by the imagespace's
+ * sunlight scale, the glare's also by the weather's glare. MEASURED: the original's sky around the sun at noon in SkyrimClear is
+ * its two pictures times (0.80, 0.73, 0.64) and about (0.2, 0.15, 0.15); this gives (0.84, 0.76, 0.70) and (0.28, 0.17, 0.06). */
+static void sky_sun_frame(OskSkyNightDraw *nd) {
+    const OskEnvState *s = &A.env_state;
+    if (!(s->sun_visibility > 0.f) || s->sun_dir[2] < -0.05f) return;
+    const f32 k[2] = {s->sun_visibility * s->image.sunlight_scale, s->sun_visibility * s->image.sunlight_scale * s->sun_glare};
+    for (u32 i = 0; i < 2; i++) {
+        OskSkyMoonDraw *o = i ? &nd->glare : &nd->sun;
+        const f32 *c = s->colors[i ? OSK_WC_SUN_GLARE : OSK_WC_SUN];
+        const u64 key = i ? s->glare_texture : s->sun_texture;
+        if (!key || (c[0] + c[1] + c[2]) * k[i] < 0.01f) continue;
+        o->texture = sky_layer_texture(key);
+        o->half_size = i ? s->glare_size : s->sun_size;
+        for (int j = 0; j < 3; j++) o->dir[j] = s->sun_dir[j], o->color[j] = c[j] * k[i];
+    }
+}
+
 /* The stars and the moons of the blended weather state. Nothing is drawn or kept resident by day. */
 static void sky_night_frame(OskSkyNightDraw *nd, int sky) {
     /* tangent of half the quad's angular size, 12.8 and 5.7 degrees: ASSUMPTION, only the 90 : 40 ratio has a source (the
@@ -2615,12 +2634,13 @@ static void sky_night_frame(OskSkyNightDraw *nd, int sky) {
     memset(nd, 0, sizeof *nd);
     if (!sky || !A.stars_payload) return;
     const OskEnvState *s = &A.env_state;
+    sky_sun_frame(nd);
     /* Never by day: many weathers (every SkyrimCloudy*, SkyrimOvercastRain*) have a white stars row in the day columns
      * too, so the row alone would put stars on the day sky. INFERRED: the real game must hide them by the hour. */
     f32 c[3];
-    /* Stars vanish once the sun rises above the horizon (sun_dir.z >= 0.05): eliminates 4 full-screen
+    /* Stars vanish as soon as the night gives way: eliminates 4 full-screen
      * additive star dome passes (2.1M pixels/frame) during overcast/cloudy morning daylight! */
-    f32 sun_fade = (0.05f - s->sun_dir[2]) * 10.f;
+    f32 sun_fade = 1.f - (1.f - s->tod_weight[OSK_TOD_NIGHT]) * 10.f;
     if (sun_fade < 0.f) sun_fade = 0.f;
     if (sun_fade > 1.f) sun_fade = 1.f;
     for (int k = 0; k < 3; k++) {
@@ -2667,11 +2687,11 @@ static void sky_textures_frame(OskAppFrame *F) {
     F->sky_cloud_count = 0;
     if (A.sky_payload && sky) {
         const u32 layers = ((const OskSkyHeader *)A.sky_payload)->layer_count;
-        /* A.env_state.clouds[] is sorted descending by alpha: keep up to 6 visible cloud layers (alpha >= 0.03)
+        /* A.env_state.clouds[] is sorted descending by alpha: keep the visible cloud layers (alpha >= 0.03)
          * in Skyrim's layer order to eliminate 10-12 redundant near-invisible full-screen alpha-blended domes. */
         OskEnvState top = A.env_state;
         u32 keep = 0;
-        for (u32 i = 0; i < top.cloud_count && keep < 4u; i++) {
+        for (u32 i = 0; i < top.cloud_count; i++) {
             const f32 a = top.clouds[i].alpha * (1.f - F->view.mist);
             if (top.clouds[i].layer >= layers || !top.clouds[i].texture_key || a < 0.03f) continue;
             if (keep != i) top.clouds[keep] = top.clouds[i];
@@ -3093,6 +3113,8 @@ static struct {
     f32 act_t;
     f32 xp_t;
     int seen;                    /* somebody hostile knew of the player */
+    f32 amb[3], sun[3];          /* the place's light, as the frame has it */
+    struct { f32 pos[3], level, left; } noise[4]; /* what struck somewhere (app_detect_event) */
 } DT;
 
 static void app_detect_restart(void) {
@@ -3102,6 +3124,8 @@ static void app_detect_restart(void) {
     memset(&DT, 0, sizeof DT);
 }
 static int app_detects_player(u32 ref);
+static int app_notices(const OskCombatant *c, u32 who);
+static void app_detect_event(const f32 pos[3], f32 level);
 static void app_detect_spell(u32 spell);
 static int s_water_hidden, s_lod_hidden, s_trees_hidden, s_sky_hidden, s_borders; /* tws, tll, tt, ts, tb */
 static struct { int what, slot; } s_sys_req; /* qqq, load: what only the program around the game can do */
@@ -4878,6 +4902,7 @@ static void cb_dragon_bite(u32 ref, const f32 pos[3]) {
 #define FX_HAZARD_LIFE 7.f  /* FireDragonHazard DATA lifetime */
 #define FX_HAZARD_MAX 6
 static OskArtId fxe_once(const char *model, const f32 p[3], const f32 axis[3], int col, f32 dur);
+static u32 cb_dragon_picks(u32 ref, int scripted);
 /* Something in the clip an actor plays makes a sound (or an effect). */
 static void cb_actor_event(void *user, u32 ref, const char *e, const f32 pos[3]) {
     (void)user;
@@ -4909,8 +4934,9 @@ static void cb_actor_event(void *user, u32 ref, const char *e, const f32 pos[3])
             if (!strcmp(e, "BeginCastVoice")) {
                 OskQuestAiDirective d;
                 OskQuestSys *qs = osk_quest_app_sys();
-                const u32 shout = qs && osk_quest_ai_directive(qs, ref, &d) && d.act == OSK_QAI_ACT_SHOUT ? d.act_form : 0u;
-                osk_dialogue_shout_begin(ref, shout);
+                const int told = qs && osk_quest_ai_directive(qs, ref, &d) && d.act == OSK_QAI_ACT_SHOUT;
+                const u32 picked = cb_dragon_picks(ref, told);
+                osk_dialogue_shout_begin(ref, told ? d.act_form : picked);
                 return;
             }
             if (!strncmp(e, "Voice_Spell", 11) && (e[11] == 'F' || e[11] == 'f') && !strcmp(e + 12, "ire_Event")) {
@@ -4989,11 +5015,20 @@ static void cb_voices(f32 dt, int quiet) {
     OskCombatant *c = osk_combatant_get(ref);
     if (!c || (c->flags & OSK_CBT_F_DEAD)) return;
     if (c->chat_at <= 0.f) c->chat_at = CB.clock + 5.f + 25.f * cb_rand();
-    const int fights = (c->flags & OSK_CBT_F_IN_COMBAT) || c->foe;
-    if (fights) c->fight_at = CB.clock;
-    if (fights != c->fought && (fights || CB.clock > c->fight_at + 4.f)) {
-        c->fought = (u8)fights;
-        osk_dialogue_bark(ref, fights ? CB_SAYS('N', 'O', 'T', 'C') : CB_SAYS('C', 'O', 'T', 'N'), fights);
+    /* at peace, fighting, has lost whom it fights, wonders what that was; what it says when it goes from one to the other */
+    enum { PEACE, FIGHTS, LOST, WONDERS };
+    static const u32 kSays[4][4] = {{0, CB_SAYS('N', 'O', 'T', 'C'), 0, CB_SAYS('N', 'O', 'T', 'A')},
+                                    {CB_SAYS('C', 'O', 'T', 'N'), 0, CB_SAYS('C', 'O', 'L', 'O'), 0},
+                                    {CB_SAYS('L', 'O', 'T', 'N'), CB_SAYS('L', 'O', 'T', 'C'), 0, 0},
+                                    {CB_SAYS('A', 'L', 'T', 'N'), CB_SAYS('A', 'L', 'T', 'C'), 0, 0}};
+    const int in = (c->flags & OSK_CBT_F_IN_COMBAT) != 0, wonders = CB.clock < c->wonders_until;
+    const u8 state = c->foe || (in && !c->searches) ? FIGHTS : in ? LOST : wonders ? WONDERS : PEACE;
+    const int fights = state == FIGHTS;
+    if (fights) c->fight_at = CB.clock, c->wonders_until = 0.f;
+    if (state != c->fought && (state != PEACE || c->fought != FIGHTS || CB.clock > c->fight_at + 4.f)) {
+        const u32 says = kSays[c->fought & 3][state];
+        c->fought = state;
+        if (says) osk_dialogue_bark(ref, says, state != PEACE);
         c->chat_at = CB.clock + (fights ? 3.f + 7.f * cb_rand() : 5.f + 25.f * cb_rand());
         return;
     }
@@ -5003,6 +5038,13 @@ static void cb_voices(f32 dt, int quiet) {
         if (CB.clock >= c->chat_at) {
             osk_dialogue_bark(ref, CB_SAYS('T', 'A', 'U', 'T'), 0);
             c->chat_at = CB.clock + 3.f + 7.f * cb_rand();
+        }
+        return;
+    }
+    if (state != PEACE) { /* on the look-out: talks to itself about it */
+        if (CB.clock >= c->chat_at) {
+            osk_dialogue_bark(ref, state == LOST ? CB_SAYS('L', 'O', 'I', 'L') : CB_SAYS('A', 'L', 'I', 'L'), 0);
+            c->chat_at = CB.clock + 5.f + 10.f * cb_rand();
         }
         return;
     }
@@ -5441,7 +5483,9 @@ static void cb_find_foe(u32 i) {
         if (!t || (t->flags & OSK_CBT_F_DEAD) || dx * dx + dy * dy > 3000.f * 3000.f || osk_quest_actor_bleeding(qs, c->foe)) cb_foe_end(c);
         else return;
     }
-    f32 best = 1400.f * 1400.f;
+    f32 best = s_detect.gmst.max_distance * (DR.interior ? 1.f : s_detect.gmst.exterior_dist_mult);
+    if (best > 2900.f) best = 2900.f; /* (one more than 3000 away is let go) */
+    best *= best;
     u32 foe = 0, tried = 0;
     for (u32 k = 0; k < CB.cap_n && tried < 8; k++) {
         const u32 j = (CB.frame + k) % CB.cap_n;
@@ -5449,10 +5493,10 @@ static void cb_find_foe(u32 i) {
         const f32 *q = CB.caps[j].feet;
         const f32 dx = q[0] - p[0], dy = q[1] - p[1], d2 = dx * dx + dy * dy;
         const OskCombatant *t = osk_combatant_get(CB.cap_ref[j]);
-        if (!t || (t->flags & OSK_CBT_F_DEAD) || d2 >= best || fabsf(q[2] - p[2]) > 300.f) continue;
+        if (!t || (t->flags & OSK_CBT_F_DEAD) || d2 >= best || fabsf(q[2] - p[2]) > 1000.f) continue;
         tried++;
         if (!osk_quest_actors_hostile(qs, c->ref_id, CB.caps[i].id, t->ref_id, CB.caps[j].id) || osk_quest_actor_bleeding(qs, t->ref_id) ||
-            !cb_sees(p, q)) continue;
+            !app_notices(c, t->ref_id)) continue;
         best = d2, foe = t->ref_id;
     }
     if (!foe) return;
@@ -5598,6 +5642,57 @@ static u32 cb_breath_shout(OskQuestSys *qs, u32 ref) {
     last = ref;
     return shout = have[1] && (!have[0] || osk_quest_npc_has_spell(qs, ref, 0x0F77F9u)) ? have[1] : have[0] ? have[0] : k[0][0];
 }
+/* What a dragon shouts in a fight. Each knows a breath and a ball of its kind, the older ones Unrelenting Force too (Alduin
+ * all of them). [ASSUMED] any it knows that reaches, but not the same twice running while it has another. */
+enum { CB_SHOUT_BREATH, CB_SHOUT_FIREBALL, CB_SHOUT_ICE, CB_SHOUT_FORCE, CB_SHOUTS };
+typedef struct CbDragonShout {
+    u32 ref, shout; /* 0: its breath */
+    u8 kind, last, out;
+    f32 burnt; /* when the breath last did its harm */
+} CbDragonShout;
+static CbDragonShout s_dshout[4];
+static CbDragonShout *cb_dragon_shout(u32 ref) {
+    static u32 next;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(s_dshout); i++) if (s_dshout[i].ref == ref) return &s_dshout[i];
+    CbDragonShout *d = &s_dshout[next++ % OSK_ARRAY_COUNT(s_dshout)];
+    memset(d, 0, sizeof *d);
+    d->ref = ref, d->last = CB_SHOUTS, d->burnt = -10.f;
+    return d;
+}
+/* As it draws breath: the shout it will let out (a form for its words, 0 = whatever it knows first). A scene's shouts
+ * are its breath, as they are staged. */
+static u32 cb_dragon_picks(u32 ref, int scripted) {
+    static const u32 k[3][6] = {{0x04DBA5u, 0x0F80F7u, 0x0FEAA0u, 0x0F8108u, 0x10C4DFu, 0x10FE22u},  /* DragonFireBallShout01..05, L_ */
+                                {0x0F80F9u, 0x0DD607u, 0x0F8101u, 0x0F810Bu, 0x10C4E2u, 0x10FE24u},  /* DragonFrostIceStormShout01..05, L_ */
+                                {0x016CF0u}};                                                        /* DragonUnrelentingForceShout */
+    CbDragonShout *d = cb_dragon_shout(ref);
+    OskQuestSys *qs = osk_quest_app_sys();
+    const OskCombatant *c = osk_combatant_get(ref);
+    const int me = cb_cap(ref), foe = c ? cb_cap(c->foe) : -1;
+    d->shout = 0, d->kind = CB_SHOUT_BREATH, d->out = 0;
+    if (scripted || !qs || !c || me < 0 || !(c->foe || (c->flags & OSK_CBT_F_IN_COMBAT))) return 0;
+    const f32 *at = foe >= 0 ? CB.caps[foe].feet : A.player.pos, *from = CB.caps[me].feet;
+    const f32 x = at[0] - from[0], y = at[1] - from[1], z = at[2] - from[2];
+    u32 can[CB_SHOUTS] = {0}, n = 0, kinds[CB_SHOUTS];
+    if (x * x + y * y + z * z < 2300.f * 2300.f) can[CB_SHOUT_BREATH] = cb_breath_shout(qs, ref); /* (2000 from the mouth) */
+    for (u32 f = 0; f < 3; f++)
+        for (u32 i = 0; i < 6 && k[f][i]; i++) if (osk_quest_npc_has_spell(qs, ref, k[f][i])) can[CB_SHOUT_FIREBALL + f] = k[f][i];
+    for (u32 f = 0; f < CB_SHOUTS; f++) if (can[f] && f != d->last) kinds[n++] = f;
+    if (!n) return cb_breath_shout(qs, ref);
+    const u32 i = (u32)(cb_rand() * (f32)n);
+    d->last = d->kind = (u8)kinds[i < n ? i : n - 1u];
+    if (d->kind != CB_SHOUT_BREATH) d->shout = can[d->kind];
+    return can[d->kind];
+}
+/* Fire or frost from the mouth at `pos` reaches that one: 1 = it did. */
+static int cb_breath_reaches(const f32 pos[3], const f32 dir[3], const f32 feet[3], f32 up) {
+    const f32 to[3] = {feet[0] - pos[0], feet[1] - pos[1], feet[2] + up - pos[2]};
+    const f32 d = sqrtf(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
+    if (d > 2000.f || d < 1.f || (to[0] * dir[0] + to[1] * dir[1] + to[2] * dir[2]) < d * 0.956f) return 0; /* cos 17 deg */
+    OskRayHit wall;
+    const f32 to_n[3] = {to[0] / d, to[1] / d, to[2] / d};
+    return !A.col || !osk_collision_raycast(A.col, pos, to_n, d - 30.f, &wall);
+}
 static void cb_dragon(void *user, u32 ref, u32 ev, const f32 pos[3], const f32 dir[3]) {
     (void)user;
     cb_dragon_shake(ev, pos);
@@ -5605,26 +5700,32 @@ static void cb_dragon(void *user, u32 ref, u32 ev, const f32 pos[3], const f32 d
     const char *anim = NULL;
     switch (ev) {
     case OSK_DRAGON_EV_BREATH_TICK: {
+        CbDragonShout *sh = cb_dragon_shout(ref);
+        const OskCombatant *c = osk_combatant_get(ref);
+        if (sh->shout) { /* not its breath: the one ball, or the wave */
+            if (!sh->out) OSK_LOGI("combat: dragon %08x shouts %08x: %s", (unsigned)ref, (unsigned)sh->shout, app_magic_npc_shout(ref, sh->shout, pos, dir) ? "let go" : "refused");
+            sh->out = 1;
+            return;
+        }
         /* Always emit blazing fire & billowing dark smoke from Alduin/dragon jaws (including scripted Helgen attacks!). */
         if (fxe_breath_ready()) fxe_breath_tick(ref, pos, dir); /* issue #4: the game's fire breath model */
         else osk_magic_fx_dragon_breath(pos, dir, 1.0f);
-        static f32 s_last_breath_dmg_t = -10.f;
-        const f32 since = A.env_state.time_seconds - s_last_breath_dmg_t;
-        if (since >= 0.f && since < 0.24f) return;
-        const OskCombatant *c = osk_combatant_get(ref);
-        if (!c || (c->flags & OSK_CBT_F_DEAD) || CB.pc.dead) return;
-        f32 to[3] = {A.player.pos[0] - pos[0], A.player.pos[1] - pos[1], A.player.pos[2] + 90.f - pos[2]};
-        f32 d = sqrtf(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
-        if (d > 2000.f || d < 1.f || (to[0] * dir[0] + to[1] * dir[1] + to[2] * dir[2]) < d * 0.956f) return; /* cos 17 deg */
-        OskRayHit wall;
-        const f32 to_n[3] = {to[0] / d, to[1] / d, to[2] / d};
-        if (A.col && osk_collision_raycast(A.col, pos, to_n, d - 30.f, &wall)) return;
-        s_last_breath_dmg_t = A.env_state.time_seconds;
+        const f32 since = A.env_state.time_seconds - sh->burnt;
+        if ((since >= 0.f && since < 0.24f) || !c || (c->flags & OSK_CBT_F_DEAD)) return;
         const u32 shout = cb_breath_shout(qs, ref);
         const f32 hp = CB.pc.av.cur[0];
-        app_magic_breath(ref, shout, 0.25f, A.player.pos, dir, since > 0.6f);
-        if ((CB.breath_hits++ % 4u) == 0)
-            OSK_LOGI("combat: dragon %08x breathes on the player (%08x): health %.0f -> %.0f", (unsigned)ref, (unsigned)shout, (double)hp, (double)CB.pc.av.cur[0]);
+        sh->burnt = A.env_state.time_seconds;
+        if (!CB.pc.dead && cb_breath_reaches(pos, dir, A.player.pos, 90.f)) {
+            app_magic_breath(ref, shout, 0, 0.25f, A.player.pos, dir, since > 0.6f);
+            if ((CB.breath_hits++ % 4u) == 0)
+                OSK_LOGI("combat: dragon %08x breathes on the player (%08x): health %.0f -> %.0f", (unsigned)ref, (unsigned)shout, (double)hp, (double)CB.pc.av.cur[0]);
+        }
+        if (!c->foe && !(c->flags & OSK_CBT_F_IN_COMBAT)) return; /* (a scene's fire is for show) */
+        for (u32 i = 0; i < CB.cap_n; i++) { /* and whoever else stands in it */
+            const OskCombatant *o = CB.cap_ref[i] == ref ? NULL : osk_combatant_get(CB.cap_ref[i]);
+            if (!o || (o->flags & OSK_CBT_F_DEAD) || !cb_breath_reaches(pos, dir, CB.caps[i].feet, 0.6f * CB.caps[i].height)) continue;
+            app_magic_breath(ref, shout, CB.cap_ref[i], 0.25f, CB.caps[i].feet, dir, since > 0.6f);
+        }
         return;
     }
     case OSK_DRAGON_EV_BREATH: OSK_LOGI("combat: dragon %08x breathes fire", (unsigned)ref); return;
@@ -5695,6 +5796,12 @@ static void quest_on_combat(u32 actor, int state);
 static void cb_angers(OskCombatant *c) {
     const int was = c->flags & OSK_CBT_F_IN_COMBAT;
     c->flags |= OSK_CBT_F_IN_COMBAT | OSK_CBT_F_HOSTILE;
+    if (!app_detects_player(c->ref_id)) { /* struck out of the dark: it goes to where that came from */
+        memcpy(c->last_seen, A.player.pos, sizeof c->last_seen);
+        if (!was || c->lost_t > OSK_LOST_AFTER_S) c->lost_t = OSK_LOST_AFTER_S, c->far_t = 0.f;
+        if (c->searches) osk_actors_set_search(c->ref_id, c->last_seen, OSK_LOST_SEARCH_S);
+    }
+    osk_detection_struck(&s_detect, c->ref_id);
     if (!was) quest_on_combat(c->ref_id, 1);
 }
 /* A blow of the player's (or an arrow) lands on the one of that capsule. Returns 1 if it did. */
@@ -6158,6 +6265,7 @@ static int cb_arrow_hit(void *user, const OskArrowHit *h) {
 }
 static int cb_arrow_strikes(const OskArrowHit *h) {
     if (h->wall) {
+        if (h->shooter == OSK_ARROW_PLAYER) app_detect_event(h->pos, s_detect.gmst.sound_level[1]); /* (IPCT WPNArrowVs*: all normal) */
         u16 m = osk_strike_mat_of(A.col, h->wall);
         osk_strike_hit(osk_strike_arrow_set(), m != OSK_CSND_NONE ? m : osk_strike_plain(h->wall->terrain), h->pos, 1.f);
         const f32 v[3] = {h->dir[0] * OSK_ARROW_SPEED, h->dir[1] * OSK_ARROW_SPEED, h->dir[2] * OSK_ARROW_SPEED};
@@ -6654,6 +6762,11 @@ static const OskInput *combat_filter_input(const OskInput *in, OskInput *tmp) {
         if (mq_hold > 1.75f) tmp->pressed |= A.settings.btn_shout;
     }
     if (!osk_dialogue_active()) app_magic_filter_input(tmp, &A.settings, A.frame.dt, CB.pc.weapon_drawn, CB.autoplay || s_bot); /* M1 */
+    if (A.player.swimming && !CB.pc.dead) { /* nothing is in the hands of one who swims: what is drawn goes away, and nothing is drawn */
+        const u32 fight = A.settings.btn_ready | A.settings.btn_attack | A.settings.btn_block;
+        tmp->pressed &= ~fight, tmp->buttons &= ~fight;
+        if (CB.pc.weapon_drawn && CB.pc.action == OSK_BODY_ACT_NONE) tmp->buttons |= A.settings.btn_ready, tmp->pressed |= A.settings.btn_ready;
+    }
     if ((tmp->pressed & A.settings.btn_sprint) && CB.pc.av.cur[OSK_AV_STAMINA] < 1.f && !CB.pc.dead)
         CB.stamina_flash = 1; /* T-HUD2: the sprint is refused (osk_pcombat_filter_input), the stamina bar blinks */
     osk_pcombat_filter_input(&CB.pc, &A.settings, tmp);
@@ -6872,6 +6985,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     bf.grounded = A.player.grounded || A.player.wedged;
     bf.jumped = A.player.jumped;
     bf.sprinting = A.player.sprinting;
+    bf.swimming = A.player.swimming;
     bf.sneaking = A.player.sneaking; /* issue #4: the crouched clips in the third person */
     bf.first_person = A.camera.mode == OSK_CAMERA_FIRST;
     bf.hidden = (s_hide_fp_geometry || watch_free()) && A.camera.mode == OSK_CAMERA_FIRST;
@@ -6887,6 +7001,11 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     sit_body(&bf);
     osk_body_set_actor_fade(A.camera.actor_fade * s_looks.player);
     osk_body_update(&bf, dt);
+    if (osk_body_swim_sound()) cb_named_sound(osk_body_swim_sound(), A.player.pos);
+    static u8 swam;
+    static f32 fell;
+    if (A.player.swimming && !swam && fell < -200.f) cb_named_sound("FSTPlayerWaterJumpDown", A.player.pos); /* he fell in */
+    swam = A.player.swimming, fell = A.player.vel[2];
     F->fp_first = 0;
     F->fp_count = 0;
     {
@@ -7034,8 +7153,8 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
             c->flags &= ~(u32)(OSK_CBT_F_IN_COMBAT | OSK_CBT_F_HOSTILE); /* StopCombat, or something better to do: until it has a reason again */
         if (alive && (c->flags & OSK_CBT_F_HOSTILE) && osk_quest_app_sys() && osk_quest_commander(osk_quest_app_sys(), c->ref_id) == 0x14u)
             cb_calm(c->ref_id); /* on the player's side now */
-        /* T-CHARS4: dragons spot the player from the air; ground enemies respect stealth detection before aggroing. */
-        const f32 sight = CB.cap_dragon[i] ? 6000.f : s_detect.gmst.max_distance * (DR.interior ? 1.f : s_detect.gmst.exterior_dist_mult),
+        /* (one that flies sees three times as far, osk_stealth_range) */
+        const f32 sight = s_detect.gmst.max_distance * (DR.interior ? 1.f : s_detect.gmst.exterior_dist_mult) * (CB.cap_dragon[i] ? s_detect.gmst.flying_dist_mult : 1.f),
                   keep = CB.cap_dragon[i] ? 9000.f : 3000.f;
         if (alive && !ignore_cbt && !(c->flags & OSK_CBT_F_IN_COMBAT) && ((CB.frame + i) % 15u) == 0) { /* T-QUEST: StartCombat(player) */
             OskQuestSys *qs = osk_quest_app_sys();
@@ -7068,7 +7187,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         }
         const f32 eng = c->aggro ? (f32)c->aggro : sight;
         const int fights = (c->flags & OSK_CBT_F_IN_COMBAT) != 0, dragon = CB.cap_dragon[i];
-        const int notices = !s_undetected && (c->last_hit_t < 1.f || dragon || app_detects_player(c->ref_id));
+        const int notices = !s_undetected && app_detects_player(c->ref_id);
         const int able = alive && (c->flags & OSK_CBT_F_HOSTILE) && !CB.pc.dead && !free_cam && !s_combat_ai_disabled;
         int engage = able && !fights && !s_undetected && d < eng &&
                      (notices || (c->aggro && osk_quest_combat_target(osk_quest_app_sys(), c->ref_id) == 0x14u)); /* (a script sent it) */
@@ -8118,7 +8237,11 @@ static int q3_condition(void *user, u32 func, u32 ref, u32 p1, u32 p2, f32 *v) {
         *v = (f32)app_detects_player(ref);
         return 1;
     case OSK_CF_IS_TALKING: *v = (f32)(ref && osk_dialogue_speaking(ref)); return 1;
-    case 185: *v = (f32)(pc && A.player.swimming); return 1;                                    /* IsSwimming */
+    case 185: { /* IsSwimming */
+        OskActorState as;
+        *v = pc ? (f32)(A.player.swimming != 0) : osk_actors_get_loaded(ref, &as) ? (f32)as.swimming : 0.f;
+        return 1;
+    }
     case 287: *v = (f32)(pc && !A.player.sneaking && (A.player.vel[0] * A.player.vel[0] + A.player.vel[1] * A.player.vel[1] > 10000.f)); return 1; /* IsRunning */
     case 491: { /* GetMapMarkerVisible: 0 hidden, 1 seen, 2 discovered (fast travel). Run on the marker itself (an alias,
                  * MQ105's objective 10) or given it as the parameter. A discovered marker counts as 2: MQ105 points at
@@ -10651,6 +10774,10 @@ static int script_do_world(int what, u32 ref, u32 a, u32 b, const f32 *f, u32 nf
         const f32 v[3] = {f[0] * k, f[1] * k, f[2] * k};
         return osk_actors_position(ref, at, NULL) ? osk_actors_knockback(ref, v, 0.5f) : app_phys_hit(at, v, 64.f);
     }
+    case OSK_QDO_DETECTION: /* ObjectReference.CreateDetectionEvent(whose, how loud): the player's only, as nobody hides from anybody else */
+        if (a != 0x14u || !script_ref_place(ref, at, &world, &cell) || !space_is_here(world, cell)) return 0;
+        app_detect_event(at, (f32)b);
+        return 1;
     case OSK_QDO_KNOCK_AREA:
         return nf >= 2 && script_ref_place(ref, at, &world, &cell) && space_is_here(world, cell) && script_knock_area(at, f[0], f[1], ref);
     case OSK_QDO_FIRE_WEAPON: return script_fire_weapon(ref, a, b);
@@ -10793,7 +10920,8 @@ static int script_ask(int what, u32 ref, u32 a, f32 *v) {
     switch (what) {
     case OSK_QASK_SUN_X: case OSK_QASK_SUN_Y: case OSK_QASK_SUN_Z: /* the sun's place in the sky, as far off as the game has it */
         if (!A.env_ok) return 0;
-        *v = A.env_state.sun_dir[what - OSK_QASK_SUN_X] * fmaxf(A.env.hdr->sun_x_extreme, 1.f);
+        *v = A.env_state.sun_dir[what - OSK_QASK_SUN_X] * fmaxf(A.env.hdr->sun_x_extreme, 1.f) / /* (env.c eval_bodies: |X| + Z is that) */
+             fmaxf(fabsf(A.env_state.sun_dir[0]) + fabsf(A.env_state.sun_dir[2]), 0.01f);
         return 1;
     case OSK_QASK_SUN_GAZING: *v = (f32)sun_gazing(); return 1;
     case OSK_QASK_KNOWS_SPELL: *v = (f32)app_magic_knows(a); return 1;
@@ -12433,7 +12561,9 @@ static void use_frame(const OskFrameView *v) {
     memset(&r, 0, sizeof r);
     aim_ray(v, r.fwd, r.eye);
     r.reach = fmaxf(A.settings.activate_length, 170.f);
-    if (osk_collision_raycast(A.col, r.eye, r.fwd, r.reach + 64.f, &hit)) r.hit_ref = hit_ref(&hit, NULL), r.hit_dist = fmaxf(hit.distance, 0.01f);
+    s_use_ray.hit = osk_collision_raycast(A.col, r.eye, r.fwd, r.reach + 64.f, &hit);
+    s_use_ray.at = hit, s_use_ray.set = 1;
+    if (s_use_ray.hit) r.hit_ref = hit_ref(&hit, NULL), r.hit_dist = fmaxf(hit.distance, 0.01f);
     OskQuestUse u;
     if (!osk_quest_use_pick(qs, &r, &u)) return;
     if (IT.target.type != OSK_WTARGET_NONE) { /* a pot beside the lever the ray is on does not take it */
@@ -12514,6 +12644,7 @@ static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (SU.state && (!sit_seat_kind(SU.kind) || SU.state != SU_LOOP)) memset(&IT.target, 0, sizeof IT.target), memset(&s_use, 0, sizeof s_use); /* both hands busy */
     else use_frame(&F->view);
     sit_aim(&F->view);
+    s_use_ray.set = 0;
     const int orders = order_frame(&F->view, &IT.in);
     if (orders) memset(&IT.target, 0, sizeof IT.target), memset(&s_use, 0, sizeof s_use), s_seat.ref = 0;
     osk_quest_aimed_at(osk_quest_app_sys(), DR.target ? DR.target->ref_form_id : s_use.ref ? s_use.ref : IT.target.ref ? IT.target.ref : s_seat.ref);
@@ -13233,6 +13364,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     }
     osk_collision_set_exterior(A.col, 1);
     osk_collision_set_hole_fn(A.col, osk_world_land_hole, NULL);
+    osk_collision_set_water_fn(A.col, osk_world_water_surfaces, NULL);
     osk_mem_track(OSK_MEM_PHYSICS, (ptrdiff_t)col_bytes);
     osk_sunmap_init();
     osk_sunmap_set_height_fn(app_sunmap_height, NULL);
@@ -13686,6 +13818,29 @@ u32 osk_app_test_aim(const f32 at[3]) {
         A.camera.pitch = atan2f(at[2] - A.player.pos[2] - osk_player_eye_height(&A.player), sqrtf(dx * dx + dy * dy));
     }
     return s_use.ref ? s_use.ref : IT.target.ref ? IT.target.ref : s_seat.ref;
+}
+u32 osk_app_test_swim(f32 *depth) {
+    const OskPlayer *p = &A.player;
+    f32 z = 0.f;
+    const int has = osk_collision_water_height(A.col, p->pos, &z);
+    OSK_LOGI("swim: water %s %.0f, feet %.0f, depth %.0f, %s%s, breath %.1f, health %.0f, speed %.0f, drawn %d", has ? "at" : "none", (double)z,
+             (double)p->pos[2], (double)p->water_depth, p->swimming ? "swims" : p->grounded ? "stands" : "falls", p->underwater ? " under water" : "",
+             (double)p->breath, (double)CB.pc.av.cur[OSK_AV_HEALTH], (double)sqrtf(p->vel[0] * p->vel[0] + p->vel[1] * p->vel[1]), CB.pc.weapon_drawn);
+    const OskEnvState *e = &A.env_state;
+    OSK_LOGI("swim: fog %.0f..%.0f power %.2f max %.2f mist %.2f colour %.2f %.2f %.2f; grade %.2f %.2f %.2f %.2f / %.2f %.2f %.2f %.2f", (double)e->fog_near, (double)e->fog_far,
+             (double)e->fog_power, (double)e->fog_max, (double)(1.f - (1.f - QG.veil[0]) * (1.f - QG.veil[1])), (double)e->fog_far_color[0], (double)e->fog_far_color[1], (double)e->fog_far_color[2],
+             (double)e->grade[0][0], (double)e->grade[0][1], (double)e->grade[0][2], (double)e->grade[0][3], (double)e->grade[1][0], (double)e->grade[1][1], (double)e->grade[1][2], (double)e->grade[1][3]);
+    static OskActorState as[64];
+    for (u32 i = 0, n = osk_actors_list(as, 64); i < n; i++) {
+        const f32 dx = as[i].pos[0] - p->pos[0], dy = as[i].pos[1] - p->pos[1];
+        if (dx * dx + dy * dy > 1500.f * 1500.f || !osk_collision_water_height(A.col, as[i].pos, &z)) continue;
+        char nm[48];
+        osk_items_npc_name(as[i].npc_id, nm, sizeof nm);
+        OSK_LOGI("swim: %08x %s %.0f away, %.0f deep (%.0f tall), %s, combat %d%s", (unsigned)as[i].ref_id, nm, (double)sqrtf(dx * dx + dy * dy),
+                 (double)(z - as[i].pos[2]), (double)as[i].body_height, as[i].swimming ? "swims" : "does not swim", as[i].combat, as[i].moving ? ", moves" : "");
+    }
+    if (depth) *depth = p->water_depth;
+    return (p->swimming ? 1u : 0u) | (p->underwater ? 2u : 0u);
 }
 void osk_app_test_view(int person) { A.camera.mode = person == 1 ? OSK_CAMERA_FIRST : OSK_CAMERA_THIRD; }
 void osk_app_test_die(void) { osk_app_set_bot(0), s_immortal = 0, osk_pcombat_kill(&CB.pc); } /* the test player dies as a player does */
@@ -15504,6 +15659,19 @@ static void shadow_view(OskFrameView *v) {
 }
 
 /* Cell.SetFogPlanes / SetFogPower / SetFogColor of the cell the player is in */
+/* Under water one sees by the water's own fog and imagespace. 1 = the eye is. */
+static u32 eye_water(const f32 eye[3]) {
+    f32 z;
+    const OskWaterType *t = A.col && osk_collision_water_height(A.col, eye, &z) && z > eye[2] ? osk_world_water_type(eye[0], eye[1], z) : NULL;
+    if (!t) {
+        osk_env_set_water(&A.env, NULL);
+        return 0;
+    }
+    OskEnvWater w = {.active = 1, .imagespace = t->image_space_form_id, .near = t->fog_under_near, .far = t->fog_under_far, .amount = t->fog_under_amount};
+    for (int i = 0; i < 3; i++) w.color[i] = (f32)t->shallow_color[i] / 255.f;
+    osk_env_set_water(&A.env, &w);
+    return 1;
+}
 static void cell_fog_apply(void) {
     if (!s_cell_fog.mask || !DR.interior || s_cell_fog.cell != DR.interior_cell) return;
     OskEnvState *e = &A.env_state;
@@ -15831,7 +15999,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         if (adapting && dt > 0.f && fade_now < 0.9f && !s_menu) {
             f32 shown = -1.f, scene = -1.f;
 #ifdef __vita__
-            scene = osk_gfx_scene_luma(&shown);
+            scene = osk_gfx_scene_luma(&F->view, &shown);
 #endif
             s_exp_probe[1] = shown;
             s_exp_probe[2] = (f32)F->view.light_set_count;
@@ -15849,6 +16017,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         }
         if (DR.interior) osk_env_set_room(&A.env, osk_world_room_at(F->view.cam_pos));
         osk_env_set_imod(&A.env, &s_imod);
+        F->view.under_water = eye_water(F->view.cam_pos);
         osk_env_update(&A.env, dt, &A.env_state);
         cell_fog_apply();
         osk_env_apply_frame_view(&A.env_state, &F->view);

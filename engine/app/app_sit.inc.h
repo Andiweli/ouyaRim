@@ -443,7 +443,10 @@ static void sit_aim(const OskFrameView *v) {
     OskRayHit hit;
     aim_ray(v, fwd, eye);
     const f32 reach = fmaxf(A.settings.activate_length, 170.f);
-    if (!osk_collision_raycast(A.col, eye, fwd, reach, &hit)) return;
+    if (s_use_ray.set) { /* use_frame has just looked along the same ray */
+        if (!s_use_ray.hit || s_use_ray.at.distance > reach) return;
+        hit = s_use_ray.at;
+    } else if (!osk_collision_raycast(A.col, eye, fwd, reach, &hit)) return;
     const u32 at = hit_ref(&hit, NULL);
     OskNavFurnView fv[64];
     const u32 n = osk_nav_furniture(A.player.pos, 300.f, 1u << OSK_FURN_CHAIR | 1u << OSK_FURN_BENCH, fv, 64);

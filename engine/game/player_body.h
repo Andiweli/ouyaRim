@@ -65,7 +65,7 @@ typedef struct OskBodyFrame {
     f32 heading;             /* body facing, radians (0 = +Y, clockwise) */
     f32 speed;               /* horizontal ground speed, units/s */
     u8 grounded, jumped, sprinting, first_person;
-    u8 weapon_drawn, hidden, sneaking, pad; /* sneaking: crouched (3rd-person sneak clips) */
+    u8 weapon_drawn, hidden, sneaking, swimming; /* sneaking: crouched (3rd-person sneak clips) */
     f32 eye[3];              /* camera eye (first person arms) */
     f32 yaw, pitch;          /* camera angles (first person arms) */
     u32 action;              /* OskBodyAction */
@@ -140,6 +140,8 @@ f32 osk_body_action_hit_time(u32 action);
 f32 osk_body_action_next_time(u32 action);
 /* What the action's clip says happens between two times in it ("weaponSwing", "SoundPlay...."). */
 u32 osk_body_action_events(u32 action, f32 t0, f32 t1, OskAnimEventFn fn, void *user);
+/* The sound the strokes made in the last osk_body_update (a SNDR's name), NULL none. */
+const char *osk_body_swim_sound(void);
 /* World-space blade (hilt, tip) of the drawn weapon in the last 3rd-person pose (computed even in first person).
  * Returns 0 when unavailable. */
 int osk_body_blade(f32 hilt[3], f32 tip[3]);

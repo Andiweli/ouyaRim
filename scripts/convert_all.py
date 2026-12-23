@@ -44,7 +44,7 @@ EXE = ".exe" if WINDOWS else ""
 # pvs is optional and last: the game runs without its file (mounted when present), and it takes longer than all the
 # others together, so the data is complete and can be copied while it still runs. Every other stage makes files the
 # game needs as tested on HARDWARE.
-STAGES = ("records scripts questai env world anims tails actors player doors meshes world2 lodblk collision navmesh chargen audio "
+STAGES = ("records scripts questai env world anims tails actors player doors meshes world2 waters lodblk collision navmesh chargen audio "
           "voices effects ui worldmap lodsnow occmesh actorlod textail relayout atsolid pvs physics").split()
 OPTIONAL_STAGES = ["pvs"]
 # The format of each stage's files. A stage's mark records the format it was made at; a stage made at an older format
@@ -92,6 +92,7 @@ OPTIONAL_STAGES = ["pvs"]
 #   striking with it).
 #   records v11 / actors v8 (the staffs people hold, ATTA, and their models in actors_static.osk).
 #   anims v5 (anims_turn.osk: the dragon priests' casting clips).
+#   anims v6 (anims_turn.osk: the animals' swimming clips).
 #   navmesh v2 (33 meshes with a corner no triangle uses were left out, the whole of Ustengrav's first level among them).
 #   questai v8 (DNAV: hatches in a ceiling nobody gets up to; the marker into Riften's jail led through the lake).
 #   doors v8 (PHVC: skins that a model's clips bend, with what one bumps into on its own way: the Eldergleam's roots never made way).
@@ -103,7 +104,7 @@ OPTIONAL_STAGES = ["pvs"]
 #   XLRT: what kind of place a marker says it is itself; two of three roadside encounters found no centre and never began).
 #   effects v7, ui v4 (particles: the forces, trails and flipbooks as the game reckons them, and what a model's clips do to them).
 STAGE_FORMAT = {"env": 2, "records": 14, "scripts": 3, "doors": 8, "questai": 8, "actors": 8, "player": 5, "meshes": 7, "world": 3,
-                "world2": 4, "lodblk": 2, "anims": 5, "collision": 5, "effects": 7, "ui": 4, "audio": 5, "voices": 4,
+                "world2": 4, "lodblk": 2, "anims": 6, "collision": 5, "effects": 7, "ui": 4, "audio": 5, "voices": 4,
                 "occmesh": 3, "physics": 5, "navmesh": 3}
 
 
@@ -177,6 +178,7 @@ STAGE_DESC = {
     "player": "The player: first person, arrows, combat sounds",
     "meshes": "Models and textures of the world (longest stage)",
     "world2": "The world again, with the real model bounds",
+    "waters": "Rivers, lakes and ponds to swim in",
     "lodblk": "Distant land and objects",
     "collision": "Collision",
     "physics": "Rigid bodies of the loose things (physics)",
@@ -199,7 +201,7 @@ STAGE_DESC = {
 UI_MOVIES = ("bartermenu book bookmenu containermenu craftingmenu dialoguemenu favoritesmenu giftmenu hudmenu "
              "inventorymenu levelupmenu loadingmenu lockpickingmenu magicmenu map messagebox quest_journal "
              "sleepwaitmenu startmenu statsmenu titles trainingmenu tweenmenu").split()
-WORLD_OUTS = "mesh_variants.txt world_tamriel.osk worlds.osk interiors.osk landhide.osk cellwater.osk lights.osk".split()
+WORLD_OUTS = "mesh_variants.txt world_tamriel.osk worlds.osk interiors.osk landhide.osk lights.osk".split()
 CONVERTERS = """osk-records osk-script osk-questai osk-env osk-sky osk-tex osk-world osk-anim osk-ragdoll osk-skin osk-mesh
 osk-combatsnd osk-collision osk-physics osk-navmesh osk-navroute osk-chargen osk-audio osk-soundscape osk-doors osk-emittance
 osk-snow osk-effpal osk-particles osk-hud osk-oswz osk-skillsky osk-map osk-uirec osk-worldmap osk-lodsnow osk-occmesh
@@ -235,6 +237,7 @@ def stage_outs(s, extra_voices=True):
         "actors": "actors.osk actors_npc.osk actors_npc_tex.osk actors_static.osk actors_static_tex.osk",
         "player": "player_anims.osk player_skin.osk player_moves.osk arrows.osk bows.osk combatsnd.osk",
         "meshes": "meshes.osk textures.osk",
+        "waters": "cellwater.osk",
         "lodblk": "meshes_lodblk.osk",
         "collision": "collision.osk",
         "physics": "physics.osk",
@@ -522,9 +525,6 @@ class Converter:
         self.publish("interiors.osk")
         self.run(W, "--lang", L, "--data", D, "--land-hide", self.o("landhide.osk.tmp"))
         self.publish("landhide.osk")
-        self.run(W, "--cell-water", self.o("cellwater.osk.tmp"), "--paks",
-                 self.o("worlds.osk") + "," + self.o("world_tamriel.osk"))
-        self.publish("cellwater.osk")
         self.run(W, "--lang", L, "--data", D, "--lights", self.o("lights.osk.tmp"))
         self.publish("lights.osk")
 
@@ -536,6 +536,12 @@ class Converter:
             self.echo("meshes.osk missing: run the meshes stage first")
             raise StageFail(1)
         self.world_passes()
+
+    def stage_waters(self): # (a stage of its own: an install from before the placed waters makes only this file)
+        self.run(self.t("osk-world"), "--cell-water", self.o("cellwater.osk.tmp"), "--paks",
+                 ",".join(self.o(p) for p in ("worlds.osk", "world_tamriel.osk", "interiors.osk")),
+                 "--variants", self.o("mesh_variants.txt"), "--mesh-pak", self.o("meshes.osk"))
+        self.publish("cellwater.osk")
 
     def stage_anims(self):
         A = self.data + "/Skyrim - Animations.bsa"
@@ -1188,6 +1194,8 @@ def main(argv):
             redo.add(s)
         # the alpha table records where each mesh is in the paks the game reads it from
         if s == "atsolid" and ran & {"env", "actors", "player", "meshes", "lodblk", "effects", "ui", "relayout"}:
+            redo.add(s)
+        if s == "waters" and ran & {"world", "world2", "meshes"}:
             redo.add(s)
         i += 1
         say(f"@@ STAGE {i} {n} {s} {STAGE_DESC[s]}")

@@ -86,7 +86,14 @@ int osk_collision_terrain_hole(const OskCollisionWorld *w, f32 x, f32 y);
 
 int osk_collision_set_water(OskCollisionWorld *w, s32 grid_x, s32 grid_y, f32 height); /* OskResult */
 void osk_collision_set_default_water(OskCollisionWorld *w, int enabled, f32 height); /* interiors */
-int osk_collision_water_height(const OskCollisionWorld *w, f32 x, f32 y, f32 *z);
+/* Water that is not set above: fn(user, x, y, z, open) gives the surfaces over and under (x, y), at most OSK_COL_WATER_MAX;
+ * bit i of *open = surface i is an open one, the water of the cell, which goes down for ever (osk_world_water_surfaces). */
+#define OSK_COL_WATER_MAX 8u
+typedef u32 (*OskCollisionWaterFn)(void *user, f32 x, f32 y, f32 z[OSK_COL_WATER_MAX], u32 *open);
+void osk_collision_set_water_fn(OskCollisionWorld *w, OskCollisionWaterFn fn, void *user);
+/* The water something at pos is in: the lowest surface above it, else the highest below. Placed water is only as deep as the
+ * first solid thing under it: below an aqueduct it is dry. 0 = none. */
+int osk_collision_water_height(const OskCollisionWorld *w, const f32 pos[3], f32 *z);
 
 /* Instances reference `shape`, which must outlive them. world = 3x4 object->world or NULL.
  * group: bulk-removal key (e.g. cell form id). owner: reported by queries (e.g. OskEntity).
@@ -187,6 +194,8 @@ typedef struct OskBodyShape {
     u8 cls;                /* OskBodyClass */
     f32 radius, half_len, height;
 } OskBodyShape;
+/* How much of its height is in the water when an actor floats: deeper than that it swims (MEASURED in the real game). */
+#define OSK_SWIM_SHARE 0.7f
 /* By the race's skeleton (".../actors/<body>/character assets.../skeleton*.hkx" or .nif, any case; NULL or a body not
  * in the table: a person). Returns 1 when the table has it. */
 int osk_body_shape(const char *skeleton, OskBodyShape *out);

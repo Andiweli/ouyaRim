@@ -148,7 +148,7 @@ typedef struct OskActorStats {
     u32 foot_ik;             /* FootIK: actors whose feet were planted this update (<= 6) */
     u32 blocks, casts, heals, retreats, killmoves; /* NPC combat AI decisions since init */
     u32 dragon_crashes, dragon_perches, dragon_wings, dragon_tails;
-    u32 swimming;            /* humanoids held at swimming depth this update */
+    u32 swimming;            /* actors that swim this update */
     u32 separated;           /* pairs of actors found in each other's space (and pushed apart) this update */
 } OskActorStats;
 
@@ -784,6 +784,7 @@ typedef struct OskActorState {
     u8 rests;                /* 1 in a seat, 2 in a bed (3, 4: on the way out of it) */
     u8 moving;
     u8 sneaking;             /* goes crouched (OskActorDirective.sneaks, or its schedule package's) */
+    u8 swimming;
     u8 body_class;           /* OskBodyClass (game/collision.h) */
     /* the room its body takes, scaled (game/collision.h OskBody): half-width, half the length of its back along the
      * heading (0: people), height. cap_radius of a creature is the round average of these. Loaded actors only. */

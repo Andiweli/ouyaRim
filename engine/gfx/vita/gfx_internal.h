@@ -377,7 +377,7 @@ extern GfxExtraStats g_gfx_extra, g_gfx_extra_building, g_gfx_extra_pub;
 /* T-RT: copies the finished frame's stats and front buffer for game-thread readers (osk_gfx_stats, osk_gfx_extra_stats,
  * osk_gfx_scene_luma). end_frame publishes at once off the render thread; on it, the next osk_gfx_rt_sync does. */
 void gfx_publish_frame(void);
-void gfx_luma_note(const f32 grade[3][4]); /* the grade of the world view this frame draws (osk_gfx_scene_luma) */
+void gfx_luma_note(const OskFrameView *view); /* the world view this frame draws (osk_gfx_scene_luma) */
 /* gfx_rt.c: end_frame's publish request (on the render thread: deferred to the game thread's osk_gfx_rt_sync) */
 void gfx_rt_frame_done(void);
 int gfx_flip_late_take(void);
@@ -565,7 +565,7 @@ int gfx_sky_init(void);
 /* Returns the dome mesh and the program to draw it with this frame (cloud variant when textures are set). */
 OskGpuMesh gfx_sky_mesh(int *program);
 /* Localized additive sun disc + glow quad (after the plain sky dome, before stars/clouds). */
-u32 gfx_sky_sun_draw(const OskFrameView *view, const GfxSubDraw **out, const f32 **world);
+u32 gfx_sky_glare_draw(const OskFrameView *view, f32 grade_alpha, const GfxSubDraw **out, const f32 **world);
 /* T-SKY: this frame's cloud-layer draws (after the dome, in order); 0 without the OSKY payload. */
 u32 gfx_sky_cloud_draws(const OskFrameView *view, const GfxSubDraw **out);
 /* This frame's stars and moons (after the dome, before the clouds): 3x4 world i * 12 goes with draw i. */
@@ -616,12 +616,6 @@ typedef struct GfxState {
     int frame_open;      /* osk_gfx_begin_frame .. osk_gfx_end_frame of g_gfx.frame (its pre-scenes included) */
     int in_localmap;     /* gfx_localmap_render's osk_gfx_submit calls: no main-scene governor / decal / flip state */
     int shadow_wait;     /* this frame's shadow blur set a fragment dependency: the main scene's vertex work waits on it */
-    /* published at the T-RT sync point (gfx_publish_frame): what the game thread reads while the next frame renders */
-    u32 pub_front, pub_w, pub_h, pub_stride;
-    u32 pub_frame;       /* frame whose picture is in pub_front (its GPU fence: notify[pub_frame % GFX_NOTIFY_SLOTS]) */
-    /* the picture published before it (finished by now, as a rule): its buffer is not drawn into again for two frames */
-    u32 pub_prev_front, pub_prev_w, pub_prev_h, pub_prev_stride, pub_prev_frame;
-
     /* frame ring */
     GfxMem ring_mem;
     u32 ring_seg_size, ring_used;

@@ -159,9 +159,34 @@ static void knowing(void) {
     for (u32 i = 0; i < OSK_DETECT_MAX; i++) CHECK(osk_detection_step(&t, 0x1000 + i, 0, 1, 0.1f));
     CHECK(!osk_detection_step(&t, 0x2000, 0, 1, 0.1f) && !osk_detection_step(&t, 0, 0, 1, 0.1f));
 }
+/* An arrow strikes somewhere: heard by its loudness and the distance, seen by who looks that way; and a blow from hiding. */
+static void test_noises(void) {
+    Case c = base_case();
+    OskDetection t;
+    /* normal (50) at 500 of 2500 indoors: fall 0.64; heard 2 x 50 x 0.64 = 64, seen (225 x 0.33 + 15) x 0.64 */
+    c.h.exterior = 0;
+    CHECK_NEAR(osk_stealth_event_score(&G, &c.h, &c.w, 50.f, 500.f, 1, 0), 64.f - 15.f, 1e-3);
+    CHECK_NEAR(osk_stealth_event_score(&G, &c.h, &c.w, 50.f, 500.f, 1, 1), 64.f - 15.f + 89.25f * 0.64f, 1e-3);
+    CHECK_NEAR(osk_stealth_event_score(&G, &c.h, &c.w, 50.f, 500.f, 0, 0), 64.f * 0.3f - 15.f, 1e-3); /* through a wall */
+    CHECK(osk_stealth_event_score(&G, &c.h, &c.w, 50.f, 1600.f, 1, 0) < 0.f && osk_stealth_event_score(&G, &c.h, &c.w, 50.f, 2600.f, 1, 1) == OSK_STEALTH_FAR);
+    CHECK(osk_stealth_event_score(&G, &c.h, &c.w, 200.f, 2600.f, 1, 1) > OSK_STEALTH_FAR); /* very loud carries to 3072 */
+    osk_detection_init(&t);
+    osk_detection_begin(&t);
+    OskDetected *a = osk_detection_step(&t, 0x51u, 1, 1, 0.1f);
+    osk_detection_set(&t, a, -5.f, 1);
+    osk_detection_heard(&t, a);
+    CHECK(a->points == 75.f && !osk_detected_knows(a));
+    osk_detection_struck(&t, 0x51u);
+    CHECK(a->points == 50.f && a->wait_s == 15.f && !osk_detected_knows(a));
+    for (int i = 0; i < 140; i++) osk_detection_begin(&t), osk_detection_step(&t, 0x51u, 1, 1, 0.1f), osk_detection_end(&t);
+    CHECK(a->points == 50.f); /* on its guard for 15 s */
+    for (int i = 0; i < 60; i++) osk_detection_begin(&t), osk_detection_step(&t, 0x51u, 1, 1, 0.1f), osk_detection_end(&t);
+    CHECK(a->points > 60.f);
+}
+
 int main(void) {
     osk_stealth_gmst_defaults(&G);
-    score(), settings(), line(), light(), knowing();
+    score(), settings(), line(), light(), knowing(), test_noises();
     /* Skyrim.esm fCombatSneak<weapon>Mult: hand 2, one-handed 3, two-handed 2; bow, staff, crossbow 2, 1, 2 (exe) */
     static const f32 sneak[10] = {2.f, 3.f, 3.f, 3.f, 3.f, 2.f, 2.f, 2.f, 1.f, 2.f};
     for (u32 i = 0; i < 10; i++) CHECK(osk_stealth_sneak_attack_mult(i, 0) == sneak[i]);

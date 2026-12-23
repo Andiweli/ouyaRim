@@ -299,25 +299,26 @@ static void test_continuity(OskEnv &e) {
 }
 
 static void test_sun(OskEnv &e) {
-    // window 6..20: noon of the arc is 13:00
-    OskEnvState s = at(e, 6.0f);
+    // windows 6-10 and 16-20: the sun's day is 7:45 to 18:15, noon of the arc 13:00
+    OskEnvState s = at(e, 7.75f);
     CHECK(s.sun_dir[0] > 0.9f && std::fabs(s.sun_dir[2]) < 1e-3f); // rises in the east
     s = at(e, 13.0f);
-    CHECK(s.sun_dir[2] > 0.9f && std::fabs(s.sun_dir[0]) < 1e-3f && s.sun_dir[1] < 0); // high, to the south
+    CHECK(s.sun_dir[2] > 0.9f && std::fabs(s.sun_dir[0]) < 1e-3f && s.sun_dir[1] > 0.05f); // high, a little to the north
     CHECK(s.sun_visibility == 1.0f);
-    s = at(e, 19.999f);
+    s = at(e, 18.2499f);
     CHECK(s.sun_dir[0] < -0.9f && std::fabs(s.sun_dir[2]) < 0.01f); // sets in the west
     s = at(e, 1.0f);
     CHECK(s.sun_dir[2] < -0.9f && s.light_dir[2] > 0.9f && s.sun_visibility == 0.0f);
     CHECK_NEAR(s.sun_dir[0] * s.sun_dir[0] + s.sun_dir[1] * s.sun_dir[1] + s.sun_dir[2] * s.sun_dir[2], 1.0, 1e-5);
     s = at(e, 9.0f);
     CHECK(s.sun_dir[0] > 0 && s.sun_dir[2] > 0);
-    // the directional light: +-200 at two hours inside the window (8, 18), straight in between, back over the night
+    CHECK_NEAR(s.sun_dir[2] / s.sun_dir[0], (1.0 - 16.0 / 21.0) / (16.0 / 21.0), 1e-3); // Z = 400 - |X|
+    // the directional light: +-200 at its ends, straight in between, back over the night
     s = at(e, 13.0f);
     CHECK(std::fabs(s.light_dir[0]) < 1e-3f && s.light_dir[1] > 0.1f && s.light_dir[2] > 0.98f);
-    s = at(e, 8.0f);
+    s = at(e, 7.75f);
     CHECK_NEAR(s.light_dir[0] / s.light_dir[2], 200.0 / 150.0, 1e-3);
-    s = at(e, 18.0f);
+    s = at(e, 18.2499f);
     CHECK_NEAR(s.light_dir[0] / s.light_dir[2], -200.0 / 150.0, 1e-3);
     s = at(e, 1.0f);
     CHECK_NEAR(s.light_dir[0] / s.light_dir[2], 0.0, 1e-3);

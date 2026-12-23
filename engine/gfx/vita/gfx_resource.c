@@ -380,7 +380,7 @@ static int effect_fast(const OskMaterial *m, const OskEffPal **fit) {
         !(m->flags & OSK_MAT_ALPHA_BLEND) || (g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS))
         return 0;
     if (!(m->flags & OSK_MAT_PALETTE_COLOR)) return 1;
-    if (m->emissive[3] > 1.0f || (m->flags & OSK_MAT_SHADER_ANIM)) return 0; /* (an animated one may be at any time) */
+    if (m->emissive[3] > 1.0f || (m->flags & OSK_MAT_SHADER_ANIM)) return 0; /* (an animated one: mesh_create has a look) */
     *fit = effpal_find(m->env_mask_key);
     return *fit != NULL;
 }
@@ -1200,6 +1200,13 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
     for (u32 i = 0; i < h->submesh_count; i++) {
         GfxSubDraw *d = &subs[i];
         const OskMaterial *mt = h->material_count ? &mat[sm[i].material] : &k_default_mat;
+        OskMaterial dim;
+        const OskMatAnimMaterial *ma = at && (mt->flags & OSK_MAT_SHADER_ANIM) ? osk_matanim_find(at, sm[i].material) : NULL;
+        if (ma && ((mt->flags & OSK_MAT_EFFECT) || mt->shader_class == OSK_SHADER_EFFECT) && osk_matanim_dim(at, ma)) {
+            dim = *mt; /* never brighter than 1 (waterfalls, rapids, mist): the folded programs, as for one that stands still */
+            dim.flags &= ~(u32)OSK_MAT_SHADER_ANIM;
+            mt = &dim;
+        }
         d->vb = base + h->vertex_offset + (size_t)sm[i].vertex_first * h->vertex_stride;
         d->cpu_vb = m->cpu_skin_vb ? ((const u8 *)m->cpu_skin_vb + (size_t)sm[i].vertex_first * h->vertex_stride) : NULL;
         d->vertex_count = sm[i].vertex_count;

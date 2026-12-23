@@ -11,8 +11,8 @@
  * v seam as a wedge rising from the horizon (T-GLITCH "smoke column").
  *
  * Night sky (osk_gfx_set_sky_star_mesh / osk_gfx_set_sky_night): the star dome's shapes and one quad per moon, additive
- * (SRC_ALPHA, ONE), between the dome and the clouds. Nothing is drawn while the weather's
- * star colour is black and no moon is up (by day).
+ * (SRC_ALPHA, ONE), between the dome and the clouds; the stars only while the weather's star colour is not black. The
+ * sun goes with them, its glare over the clouds.
  *
  * C6 weather sky models (osk_gfx_set_sky_statics): drawn by gfx_submit.c draw_sky after the night sky, before the
  * clouds, as ordinary effect meshes (their own programs, material animation) centred on the camera. */
@@ -41,9 +41,7 @@ typedef struct SkyVert { /* OSK_VF_STATIC, 20 B */
 } SkyVert;
 
 static OskGpuMesh s_dome;
-static int s_prog_plain = -1, s_prog_cloud = -1, s_prog_sun = -1;
-static GfxSubDraw s_sun_sub;
-static f32 s_sun_world[12];
+static int s_prog_plain = -1, s_prog_cloud = -1;
 static OskGpuTexture s_cloud[2];
 static GfxMem s_mem;
 
@@ -63,7 +61,7 @@ static u32 s_cdraw_count;
 static GfxSubDraw s_csub[32];               /* this frame's cloud draws (gfx_sky_cloud_draws) */
 
 /* night sky: the star dome's layers, then a quad per moon (4 vertices, 6 indices after the dome's indices) */
-#define NIGHT_DRAWS (OSK_SKY_MAX_STAR_LAYERS + 2u)
+#define NIGHT_DRAWS (OSK_SKY_MAX_STAR_LAYERS + 3u) /* + 2 moons and the sun */
 static int s_prog_stars = -1, s_prog_moon = -1;
 static GfxMem s_smem;
 static u32 s_slayers;                       /* 0 = no star payload: no night sky */
@@ -139,8 +137,6 @@ int gfx_sky_init(void) {
 
     if (osk_shader_blob("sky_v", NULL) && osk_shader_blob("sky_f", NULL))
         s_prog_plain = gfx_program_get("sky_v", "sky_f", GFX_VL_STATIC, GFX_BLEND_NONE);
-    if (osk_shader_blob("skysun_v", NULL) && osk_shader_blob("skysun_f", NULL))
-        s_prog_sun = gfx_program_get("skysun_v", "skysun_f", GFX_VL_STATIC, GFX_BLEND_ADD_ALPHA);
     if (osk_shader_blob("skycloud_v", NULL) && osk_shader_blob("skycloud_f", NULL))
         s_prog_cloud = gfx_program_get("skycloud_v", "skycloud_f", GFX_VL_STATIC, GFX_BLEND_NONE);
     if (osk_shader_blob("skylayer_v", NULL) && osk_shader_blob("skylayer_f", NULL))
@@ -282,49 +278,6 @@ static const f32 k_grade_id[3][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}};
  * folded per layer: graded(t * K) = G (t * K) + g, and for a grey texel t = (s, s, s) that is s * (G K) + g, so the
  * fragment program is tex * (G K, alpha) + (g, 0): exact for the grey cloud textures, a per-channel approximation of
  * the grade for tinted texels. */
-u32 gfx_sky_sun_draw(const OskFrameView *view, const GfxSubDraw **out, const f32 **world) {
-    *out = &s_sun_sub;
-    *world = s_sun_world;
-    if (s_prog_sun < 0 || !s_dome) return 0;
-    /* Only needed when the plain sky dome is used (skycloud_f fallback computes the sun itself). */
-    if (!s_clayers && s_prog_cloud >= 0 && s_cloud[0] && s_cloud[1]) return 0;
-    const f32 *dir = view->env_valid ? view->sun_disc_dir : view->sun_dir;
-    const f32 *col = view->env_valid ? view->sun_disc : NULL;
-    if (col && col[0] <= 0.004f && col[1] <= 0.004f && col[2] <= 0.004f) return 0;
-    if (dir[2] < -0.25f) return 0; /* well below horizon */
-    /* Skip when sun + 28.8 deg glow cone is entirely behind camera (>95.7 deg from view forward). */
-    const f32 fwd[3] = {-view->view[8], -view->view[9], -view->view[10]};
-    if (dir[0] * fwd[0] + dir[1] * fwd[1] + dir[2] * fwd[2] < -0.10f) return 0;
-    const f32 h = sqrtf(dir[0] * dir[0] + dir[1] * dir[1]);
-    f32 right[3], up[3];
-    if (h > 1e-3f) {
-        right[0] = dir[1] / h; right[1] = -dir[0] / h; right[2] = 0.0f;
-        up[0] = -dir[0] * dir[2] / h; up[1] = -dir[1] * dir[2] / h; up[2] = h;
-    } else {
-        right[0] = 1.0f; right[1] = 0.0f; right[2] = 0.0f;
-        up[0] = 0.0f; up[1] = 1.0f; up[2] = 0.0f;
-    }
-    const f32 half_size = 0.55f; /* tan(28.8 deg): cos^64(28.8 deg) = 0.0002 -> exact zero at quad edge */
-    for (int r = 0; r < 3; r++) {
-        s_sun_world[r * 4 + 0] = right[r] * half_size;
-        s_sun_world[r * 4 + 1] = up[r] * half_size;
-        s_sun_world[r * 4 + 2] = dir[r];
-        s_sun_world[r * 4 + 3] = 0.0f;
-    }
-    GfxMeshObj *dm = gfx_mesh_get(s_dome);
-    memset(&s_sun_sub, 0, sizeof s_sun_sub);
-    s_sun_sub.vb = s_moon_geo.vb;
-    s_sun_sub.ib = s_moon_geo.ib;
-    s_sun_sub.index_count = s_moon_geo.index_count;
-    s_sun_sub.program = (s16)s_prog_sun;
-    s_sun_sub.program_pl = s_sun_sub.program_pal = -1;
-    s_sun_sub.state = GFX_ST_NO_ZWRITE | GFX_ST_TWO_SIDED;
-    s_sun_sub.mat_ub = dm ? dm->subs[0].mat_ub : NULL;
-    s_sun_sub.mat_slot = GFX_MAT_SLOT_NONE;
-    s_sun_sub.sphere[3] = -1.0f;
-    return s_sun_sub.mat_ub ? 1u : 0u;
-}
-
 u32 gfx_sky_cloud_draws(const OskFrameView *view, const GfxSubDraw **out) {
     *out = s_csub;
     if (!s_clayers || s_prog_layer < 0) return 0;
@@ -352,6 +305,31 @@ u32 gfx_sky_cloud_draws(const OskFrameView *view, const GfxSubDraw **out) {
 
 static int visible(const f32 c[3]) { return c[0] > 0.03f || c[1] > 0.03f || c[2] > 0.03f; }
 
+/* A moon, the sun or its glare: a picture facing the camera, `keep` = how much of its half size is drawn. 1 = drawn. */
+static u32 quad_draw(const OskSkyMoonDraw *o, f32 keep, const OskFrameView *view, f32 grade_alpha, GfxSubDraw *d, f32 W[12]) {
+    const f32 h = sqrtf(o->dir[0] * o->dir[0] + o->dir[1] * o->dir[1]), size = o->half_size * keep;
+    if (s_prog_moon < 0 || !o->texture || !visible(o->color) || h < 1e-3f) return 0; /* never straight up: the quad has no up there */
+    /* all of it behind the camera: nothing of it is within 90 degrees of the view */
+    if (-(o->dir[0] * view->view[8] + o->dir[1] * view->view[9] + o->dir[2] * view->view[10]) < -1.42f * size / sqrtf(1.0f + 2.0f * size * size)) return 0;
+    OskShMaterial *mb = layer_draw(d, &s_moon_geo, o->texture, s_prog_moon);
+    if (!mb) return 0;
+    d->clamp = OSK_CLAMP_S | OSK_CLAMP_T;
+    const f32 right[3] = {o->dir[1] / h, -o->dir[0] / h, 0.0f};
+    const f32 up[3] = {-o->dir[0] * o->dir[2] / h, -o->dir[1] * o->dir[2] / h, h};
+    for (int r = 0; r < 3; r++) {
+        mb->v[OSK_M_EMIT][r] = o->color[r] * grade_alpha;
+        W[r * 4] = right[r] * size;
+        W[r * 4 + 1] = up[r] * size;
+        W[r * 4 + 2] = o->dir[r];
+        W[r * 4 + 3] = 0.0f;
+    }
+    for (int i = 0; i < 2; i++) {
+        mb->v[OSK_M_UV][i] = keep;
+        mb->v[OSK_M_UV][2 + i] = 0.5f - 0.5f * keep;
+    }
+    return 1;
+}
+
 /* The stars and the moons. The dome already carries the grade's offset, so these added layers get its matrix only: the
  * stars per channel as the clouds (they cover the sky, 2 instructions), the moons exactly: skymoon_f adds the luminance
  * term, grade_alpha (the frame block's OSK_F_GRADE + 1 .w) is the rest. */
@@ -377,23 +355,16 @@ u32 gfx_sky_night_draws(const OskFrameView *view, f32 grade_alpha, const GfxSubD
             }
         }
     }
-    for (u32 i = 0; s_prog_moon >= 0 && i < nd->moon_count && i < 2; i++) {
-        const OskSkyMoonDraw *o = &nd->moons[i];
-        const f32 h = sqrtf(o->dir[0] * o->dir[0] + o->dir[1] * o->dir[1]);
-        if (!o->texture || !visible(o->color) || h < 1e-3f) continue; /* never straight up: the quad has no up there */
-        OskShMaterial *mb = layer_draw(&s_nsub[n], &s_moon_geo, o->texture, s_prog_moon);
-        if (!mb) return n;
-        s_nsub[n].clamp = OSK_CLAMP_S | OSK_CLAMP_T;
-        f32 *W = s_nworld[n++];
-        const f32 right[3] = {o->dir[1] / h, -o->dir[0] / h, 0.0f};
-        const f32 up[3] = {-o->dir[0] * o->dir[2] / h, -o->dir[1] * o->dir[2] / h, h};
-        for (int r = 0; r < 3; r++) {
-            mb->v[OSK_M_EMIT][r] = o->color[r] * grade_alpha;
-            W[r * 4] = right[r] * o->half_size;
-            W[r * 4 + 1] = up[r] * o->half_size;
-            W[r * 4 + 2] = o->dir[r];
-            W[r * 4 + 3] = 0.0f;
-        }
-    }
+    for (u32 i = 0; i < nd->moon_count && i < 2; i++) n += quad_draw(&nd->moons[i], 1.0f, view, grade_alpha, &s_nsub[n], s_nworld[n]);
+    /* (the sun's picture ends at 0.82 of its half size) */
+    n += quad_draw(&nd->sun, 0.84f, view, grade_alpha, &s_nsub[n], s_nworld[n]);
     return n;
+}
+
+u32 gfx_sky_glare_draw(const OskFrameView *view, f32 grade_alpha, const GfxSubDraw **out, const f32 **world) {
+    static GfxSubDraw s_sub;
+    static f32 s_world[12];
+    *out = &s_sub;
+    *world = s_world;
+    return s_slayers ? quad_draw(&s_night.glare, 0.68f, view, grade_alpha, &s_sub, s_world) : 0; /* (as good as nothing beyond) */
 }

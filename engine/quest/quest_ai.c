@@ -5586,7 +5586,7 @@ static void fill_dir(const OskQuestSys *qs, const AiActor *a, OskQuestAiDirectiv
     /* issue #18: Alduin over Helgen fights from the air and never lands or perches for it (his packages there have a
      * combat style of their own, csDragonCharGenNoLandNoPerch): he keeps to the flight his package gives him. */
     d->fights = !d->ignores && a->ref != 0x00032DB7u;
-    d->sneaks = osk_q_ai_sneaks(qs, a->ref);
+    d->sneaks = pk && (pk->pkdt_flags & PKDT_ALWAYS_SNEAK) ? 1 : (osk_quest_actor_state(qs, a->ref) & OSK_QAS_SNEAK) != 0;
     if (a->pkg && a->proc == OSK_AIPROC_USE_WEAPON && a->target != a->ref) d->fires_at = a->target;
     /* A dragon whose package has it attack from a place (MQ206's first one, within 500 of its landing marker) fights there
      * on the ground. It used to take off into a fight of its own, and the heroes after it, up the cliff and off the navmesh. */
