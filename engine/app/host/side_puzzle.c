@@ -63,6 +63,7 @@ static const Step k_steps[] = {
     {"MGRitual02", 10, 10, OSK_SIDE_VISIT, AL(3), 260, 0}, {"MGRitual02", 10, 10, OSK_SIDE_CAST, 0, 0xB323Eu, 0}, {"MGRitual02", 10, 10, OSK_SIDE_TAKE, AL(3), 0, 0},
     {"MGRitual02", 10, 10, OSK_SIDE_VISIT, AL(4), 260, 0}, {"MGRitual02", 10, 10, OSK_SIDE_CAST, 0, 0xB323Eu, 0}, {"MGRitual02", 10, 10, OSK_SIDE_TAKE, AL(4), 0, 0},
     /* Faralda's test: the spell she names, before the gate's stone or at her; an atronach is called up there */
+    {"dunAngarvundeQST", 40, 49, OSK_SIDE_TALK, 0x3B5B8u, 1, 0}, /* (Medresi has the key to the doors) */
     {"MS06", 150, 150, OSK_SIDE_LEAVE, 0x9AF54u, 0, 0}, /* (by the back door: the walls that turn have their levers on the other side) */
     {"MG01", 20, 20, OSK_SIDE_CAST, AL(6), 0x43323u, 0}, {"MG01", 21, 21, OSK_SIDE_CAST, 0x37A60u, 0x204C3u, 0},
     {"MG01", 22, 22, OSK_SIDE_CAST, AL(6), 0x12FD0u, 0}, {"MG01", 23, 23, OSK_SIDE_CAST, AL(6), 0x4DEEAu, 0}, {"MG01", 24, 24, OSK_SIDE_CAST, AL(11), 0x4D3F2u, 0},
