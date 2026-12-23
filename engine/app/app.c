@@ -7781,6 +7781,7 @@ static int book_read(u32 form, u32 ref) {
     OskRecBook b;
     if (ui_row("BOOK", form, &b, sizeof b) && b.flags & 4 && b.teaches && !ref) {
         if (app_magic_learn(b.teaches)) {
+            if (qs) osk_quest_item_equipped(qs, 0x14u, form, 0); /* (OnEquipped: Power of the Elements ends the Destruction ritual) */
             osk_inv_remove(osk_inv_player(), form, 1);
             osk_app_message("New Spell Learned");
             osk_stat_add("Spells Learned", 1);

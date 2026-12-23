@@ -150,7 +150,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     const f32 dx = t.pos[0] - A.player.pos[0], dy = t.pos[1] - A.player.pos[1], dz = t.pos[2] - A.player.pos[2], d = hypotf(dx, dy);
     const int here = t.in_player_space && !(t.door && g->how != OSK_SIDE_LEAVE), at = here && d < (g->how != OSK_SIDE_CAST ? 200.f : SIDE.casts ? 170.f : 450.f) && fabsf(dz) < 220.f;
     if (g->how == OSK_SIDE_VISIT && here && d < (g->item ? (f32)g->item : 1200.f)) { /* (item: how near) */ side_done("there"); return; }
-    if ((IT.target.ref == g->ref || DR.target_ref == g->ref || s_use.ref == g->ref) && at) SIDE.hit = 1;
+    if (g->how != OSK_SIDE_CAST && (IT.target.ref == g->ref || DR.target_ref == g->ref || s_use.ref == g->ref) && at) SIDE.hit = 1;
     SIDE.at_t = at ? SIDE.at_t + dt : 0.f;
     if (SIDE.kill) {
         s_side_kill = here && d < (s_side_kill ? 600.f : 280.f) && fabsf(dz) < 150.f ? SIDE.kill : 0; /* (his blows: bot_foe has them as a foe) */
@@ -240,7 +240,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     case OSK_SIDE_USE:
     default:
         if ((SIDE.hit || SIDE.used) && SIDE.at_t > 6.f) side_done("used");
-        else if (SIDE.at_t > 12.f) { /* he looks all over it and never has it under the crosshair */
+        else if (SIDE.at_t > (d > 110.f ? 60.f : 12.f)) { /* he looks all over it and never has it under the crosshair (from farther off: he finds a way closer first) */
             const u32 base = osk_quest_ref_base(qs, g->ref);
             OSK_LOGW("side: BY HAND: %08x (base %08x, %.0f away, %.0f up) never under the crosshair", (unsigned)g->ref, (unsigned)base, (double)d, (double)dz);
             const int free_ = osk_quest_activate(qs, g->ref, 0x14u);
