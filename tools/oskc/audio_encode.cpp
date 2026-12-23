@@ -118,7 +118,11 @@ std::vector<u32> xwm_repair_rates(const XwmInfo &info) {
     return rates;
 }
 
-std::vector<u8> xwm_with_rate(const XwmInfo &info, u32 bits_per_second) {
+u16 xwm_flags2(const XwmInfo &info) {
+    return info.format_tag == 0x161 && info.channels == 1 && info.rate == 32000 ? 0x17 : 0;
+}
+
+std::vector<u8> xwm_with_rate(const XwmInfo &info, u32 bits_per_second, u16 flags2) {
     std::vector<u8> v;
     auto p32 = [&](u32 x) { for (int i = 0; i < 4; i++) v.push_back((u8)(x >> (8 * i))); };
     auto p16 = [&](u32 x) { v.push_back((u8)x); v.push_back((u8)(x >> 8)); };
@@ -135,17 +139,22 @@ std::vector<u8> xwm_with_rate(const XwmInfo &info, u32 bits_per_second) {
         avg++;
     const u32 data = (u32)info.payload_size;
     id("RIFF");
-    p32(4 + 8 + 18 + 8 + data + (data & 1));
+    const u32 extra = flags2 ? 6 : 0;
+    p32(4 + 8 + 18 + extra + 8 + data + (data & 1));
     id("XWMA");
     id("fmt ");
-    p32(18);
+    p32(18 + extra);
     p16(info.format_tag);
     p16(info.channels);
     p32(info.rate);
     p32(avg);
     p16(block);
     p16(16);
-    p16(0);  // no extradata: ffmpeg makes up the flags xWMA implies
+    p16(extra);  // without extradata ffmpeg makes up the flags xWMA usually implies
+    if (flags2) {
+        p32(0);  // samples per block, unused by the decoder
+        p16(flags2);
+    }
     id("data");
     p32(data);
     v.insert(v.end(), info.payload, info.payload + info.payload_size);
