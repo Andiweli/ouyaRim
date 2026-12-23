@@ -46,6 +46,12 @@ static int app_perk_cond_cb(void *user, const OskRecCond *c, u32 subject) {
     OskCondCtx ctx = {0, subject ? subject : 0x14u, 0, NULL, 0, 0, 0, &entry};
     return osk_quest_cond_eval_list(qs, c, 1, &ctx);
 }
+/* The conditions of a magic effect: asked of who it reaches, their target who casts it. */
+static int app_effect_conds(const OskRecCond *c, u32 n, u32 subject, u32 target) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    const OskCondCtx ctx = {0, subject ? subject : 0x14u, target, NULL, 0, 0, 0, NULL};
+    return !qs || osk_quest_cond_eval_list(qs, c, n, &ctx);
+}
 static f32 app_perk_av_cb(void *user, u32 owner, int av) {
     (void)user;
     if (owner == 0 || owner == 0x14u) {
@@ -149,7 +155,7 @@ static void app_perk_engine_sync(void) {
                        s_player_perk_act, OSK_ARRAY_COUNT(s_player_perk_act),
                        s_player_perk_ids, OSK_ARRAY_COUNT(s_player_perk_ids));
         app_magic_set_perks(&s_player_perks);
-        app_magic_set_people(app_people_perks, app_perk_cond_cb);
+        app_magic_set_people(app_people_perks, app_effect_conds);
         osk_inv_set_perks(&s_player_perks);
         s_perk_engine_ready = 1;
         s_perk_seen.quest_rev = 0;

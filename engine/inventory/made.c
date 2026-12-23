@@ -1,6 +1,7 @@
 /* Things the player made (see inventory.h). */
 #include "inventory/inventory.h"
 #include "inventory/inv_internal.h"
+#include "core/say.h"
 #include "game/num.h"
 
 #include <math.h>
@@ -70,7 +71,7 @@ void inv_made_info(const OskMadeItem *m, OskItemInfo *o) {
     if (m->name[0]) memcpy(o->name, m->name, sizeof o->name);
     if (m->quality) {
         memcpy(name, o->name, sizeof name);
-        snprintf(o->name, sizeof o->name, "%.*s (%s)", (int)sizeof o->name - 13, name, quality_name(m->quality));
+        snprintf(o->name, sizeof o->name, "%.*s (%s)", (int)sizeof o->name - 13, name, osk_say(quality_name(m->quality)));
     }
     if (o->kind == OSK_ITEM_WEAPON || o->kind == OSK_ITEM_AMMO) o->damage += up;
     if (o->kind == OSK_ITEM_ARMOR) o->armor_rating += o->biped & (1u << 2) ? 2.f * up : up;

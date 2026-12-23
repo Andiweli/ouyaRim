@@ -10,6 +10,7 @@
 #include "core/log.h"
 
 #include <osk/actor_values.h>
+#include <osk/bodyfx.h>
 #include <osk/records_door.h>
 #include <osk/records_ext.h>
 #include <osk/records_magic.h>
@@ -225,9 +226,7 @@ static int r_trap_hit(OskScriptCall *c, void *u) {
     const u32 who = self_of(qs, c);
     const f32 dmg = af(c, 1, 0.f), push = af(c, 2, 0.f), stagger = af(c, 10, 0.f);
     if (dmg > 0.f) osk_q_av_mod(qs, who, OSK_AV_IDX_HEALTH, -dmg);
-    /* the game's push is an impulse; PushActorAway's scale is about a tenth of it, and from 2 on it staggers [ASSUMED] */
-    const f32 force = fmaxf(fminf(0.1f * push, 10.f), stagger > 0.f ? 2.f : 0.f);
-    if (who && force > 0.f && qs->wf.push_actor_away) qs->wf.push_actor_away(qs->wf.user, arg_of(qs, c, 0), who, force);
+    if (who && (push > 0.f || stagger > 0.f) && qs->wf.push_actor_away) qs->wf.push_actor_away(qs->wf.user, arg_of(qs, c, 0), who, 0.f); /* (0: staggers) */
     return done(c);
 }
 int osk_q_detects(const OskQuestSys *qs, u32 who, u32 whom) { /* near enough to notice: how well anyone hides is not asked */
@@ -900,14 +899,71 @@ u32 osk_quest_effect_shaders(const OskQuestSys *qs, u32 ref, u32 *efsh, f32 *lef
     }
     return n;
 }
-u32 osk_quest_shaders(const OskQuestSys *qs, u32 *ref, u32 *efsh, u32 cap) {
+u32 osk_quest_shaders(const OskQuestSys *qs, u32 *ref, u32 *efsh, f32 *ago, u32 cap) {
     u32 n = 0;
     for (u32 i = 0; i < qs->kv_cap && n < cap; i++) {
         if (qs->kv[i].kind != KV_SHADER) continue;
         const f32 end = bits_f(qs->kv[i].val);
         if (end >= 0.f && end <= qs->fx_clock) continue;
+        const u32 *at = osk_q_kv((OskQuestSys *)qs, KV_SHADERAT, qs->kv[i].a, qs->kv[i].b, 0);
+        ago[n] = at && qs->fx_clock > bits_f(*at) ? qs->fx_clock - bits_f(*at) : 0.f;
         ref[n] = qs->kv[i].a, efsh[n++] = qs->kv[i].b;
     }
+    return n;
+}
+u32 osk_quest_visuals(const OskQuestSys *qs, u32 *ref, u32 *rfct, u32 *target, f32 *left, u32 cap) {
+    u32 n = 0;
+    for (u32 i = 0; i < qs->kv_cap && n < cap; i++) {
+        if (qs->kv[i].kind != KV_VISUAL) continue;
+        const f32 end = bits_f(qs->kv[i].val);
+        if (end >= 0.f && end <= qs->fx_clock) continue;
+        const u32 *to = osk_q_kv((OskQuestSys *)qs, KV_VISUALTO, qs->kv[i].a, qs->kv[i].b, 0);
+        ref[n] = qs->kv[i].a, rfct[n] = qs->kv[i].b, target[n] = to ? *to : 0;
+        left[n++] = end < 0.f ? -1.f : end - qs->fx_clock;
+    }
+    return n;
+}
+void osk_q_visual(OskQuestSys *qs, u32 rfct, u32 ref, u32 target, f32 seconds) { /* seconds 0: stop */
+    if (!rfct || !ref) return;
+    u32 *k = seconds != 0.f ? osk_q_kv(qs, KV_VISUAL, ref, rfct, 1) : NULL;
+    if (k) *k = f_bits(seconds < 0.f ? -1.f : qs->fx_clock + seconds), qs->shader_next = 0.f;
+    else osk_q_kv_remove(qs, KV_VISUAL, ref, rfct);
+    if (!k || !target) osk_q_kv_remove(qs, KV_VISUALTO, ref, rfct);
+    else if ((k = osk_q_kv(qs, KV_VISUALTO, ref, rfct, 1)) != NULL) *k = target;
+}
+u32 osk_quest_body_events(const OskQuestSys *qs, u32 ref, u32 *name, f32 *ago, u32 cap) {
+    u32 n = 0;
+    for (u32 i = 0; ref && i < qs->kv_cap; i++) {
+        if (qs->kv[i].kind != KV_BODYANIM || qs->kv[i].a != ref) continue;
+        const f32 t = qs->fx_clock - bits_f(qs->kv[i].val);
+        u32 at = 0;
+        while (at < n && ago[at] >= t) at++; /* the oldest first */
+        if (n == cap) { /* the oldest goes */
+            if (!at) continue;
+            at--;
+            memmove(name, name + 1, at * sizeof *name), memmove(ago, ago + 1, at * sizeof *ago);
+        } else {
+            memmove(name + at + 1, name + at, (n - at) * sizeof *name), memmove(ago + at + 1, ago + at, (n - at) * sizeof *ago);
+            n++;
+        }
+        name[at] = qs->kv[i].b, ago[at] = t;
+    }
+    return n;
+}
+void osk_quest_body_whole(OskQuestSys *qs, u32 ref) {
+    u32 name[32], n;
+    f32 ago[32];
+    int any = 0;
+    while ((n = osk_quest_body_events(qs, ref, name, ago, 32)) != 0)
+        for (any = 1; n; n--) osk_q_kv_remove(qs, KV_BODYANIM, ref, name[n - 1]);
+    while (any && (n = osk_quest_script_worn(qs, ref, name, 32)) != 0)
+        for (; n; n--) osk_q_kv_remove(qs, KV_EQUIP, ref, name[n - 1]);
+    if (any) osk_q_scripts_anew(qs, ref);
+}
+u32 osk_quest_script_worn(const OskQuestSys *qs, u32 ref, u32 *item, u32 cap) {
+    u32 n = 0;
+    for (u32 i = 0; ref && i < qs->kv_cap && n < cap; i++)
+        if (qs->kv[i].kind == KV_EQUIP && qs->kv[i].a == ref && qs->kv[i].b && qs->kv[i].val) item[n++] = qs->kv[i].b;
     return n;
 }
 u32 osk_quest_dependent_refs(const OskQuestSys *qs, u32 ref, u32 *out, u32 cap) {
@@ -1522,7 +1578,17 @@ static int a_graph_var(OskScriptCall *c, void *u) { /* SetSubGraphFloatVariable(
     act(QS(u), OSK_QDO_SUBGRAPH_VARIABLE, self_of(QS(u), c), 0, 0, &f, 1, str_of(c, 0));
     return r_anim_set(c, u);
 }
-static int a_sub_anim(OskScriptCall *c, void *u) { act(QS(u), OSK_QDO_SUBGRAPH_ANIM, self_of(QS(u), c), 0, 0, NULL, 0, str_of(c, 0)); return done(c); }
+static int a_sub_anim(OskScriptCall *c, void *u) { /* 2: its model stays in the sequence the event starts */
+    OskQuestSys *qs = QS(u);
+    const u32 a = self_of(qs, c);
+    const char *s = str_of(c, 0);
+    if (act(qs, OSK_QDO_SUBGRAPH_ANIM, a, 0, 0, NULL, 0, s) == 2 && a && s) {
+        u32 *k = osk_q_kv(qs, KV_BODYANIM, a, osk_bodyfx_name(s), 1);
+        if (k) *k = f_bits(qs->fx_clock);
+        act(qs, OSK_QDO_BODY, a, 0, 0, NULL, 0, NULL);
+    }
+    return done(c);
+}
 static int a_alpha(OskScriptCall *c, void *u) {
     f32 f = af(c, 0, 1.f);
     const u32 a = self_of(QS(u), c);
@@ -1589,6 +1655,8 @@ static s32 relation_rank(OskQuestSys *qs, u32 a, u32 b) {
     OskQuestRelation r;
     return k ? (s32)*k - 1000 : a && b && osk_q_relation(qs, a, b, 0, &r) ? r.rank : 0;
 }
+int osk_quest_player_rank(OskQuestSys *qs, u32 actor) { return relation_rank(qs, actor, OSK_PLAYER_REF); }
+int osk_quest_reaction(OskQuestSys *qs, u32 a, u32 b) { return osk_q_faction_reaction(qs, a, b); }
 static int a_rel_get(OskScriptCall *c, void *u) { return ret_i(c, relation_rank(QS(u), self_of(QS(u), c), arg_of(QS(u), c, 0))); }
 static int a_rel_set(OskScriptCall *c, void *u) { /* one record for the two of them: both see the new rank; a change tells the story manager */
     OskQuestSys *qs = QS(u);
@@ -1732,8 +1800,9 @@ static int fx_shader(OskScriptCall *c, void *u, int play) {
     if (play) {
         u32 *k = osk_q_kv(qs, KV_SHADER, ref, e, 1);
         if (k) *k = f_bits(s < 0.f ? -1.f : qs->fx_clock + s);
+        if (k && (k = osk_q_kv(qs, KV_SHADERAT, ref, e, 1)) != NULL) *k = f_bits(qs->fx_clock);
         qs->shader_next = 0.f;
-    } else osk_q_kv_remove(qs, KV_SHADER, ref, e);
+    } else osk_q_kv_remove(qs, KV_SHADER, ref, e), osk_q_kv_remove(qs, KV_SHADERAT, ref, e);
     act(qs, OSK_QDO_SHADER, ref, e, (u32)play, &s, 1, NULL);
     return done(c);
 }
@@ -1927,6 +1996,7 @@ static int g_perk_points(OskScriptCall *c, void *u) {
 }
 static int g_last_horse(OskScriptCall *c, void *u) { return ret_o(c, osk_q_x(QS(u), 0, OSK_QX_LAST_HORSE)); }
 static int g_set_last_horse(OskScriptCall *c, void *u) { const u32 h = arg_of(QS(u), c, 0); osk_q_x_set(QS(u), 0, OSK_QX_LAST_HORSE, h); return g_do(c, u, OSK_QDO_LAST_HORSE, h, NULL); }
+int osk_quest_ref_has_keyword(OskQuestSys *qs, u32 ref, u32 keyword) { return qs && osk_q_form_has_keyword(qs, ref, keyword); }
 int osk_quest_is_person(OskQuestSys *qs, u32 actor) { return qs && osk_q_form_has_keyword(qs, actor, 0x00013794u); }
 u32 osk_quest_last_horse(const OskQuestSys *qs) { return qs ? osk_q_x(qs, 0, OSK_QX_LAST_HORSE) : 0; }
 void osk_quest_ref_place(OskQuestSys *qs, u32 ref, const f32 pos[3], f32 heading, u32 world, u32 cell) {
@@ -2225,16 +2295,19 @@ static const struct { const char *cls, *fn; OskScriptNativeFn f; } kVanilla[] = 
     {"Weather", "GetCurrentWeatherTransition", w_transition}, {"Weather", "GetSkyMode", w_sky}, {"Weather", "FindWeather", w_find},
     {"Weather", "GetOutgoingWeather", w_out},
 };
-/* Effect shaders that ran out: the game ends them itself; the entry goes (a look at the store every second while any is timed). */
+/* Effect shaders and visual effects that ran out: the game ends them itself; the entry goes (a look at the store every second while any is timed). */
 static void shaders_step(OskQuestSys *qs, f32 dt) {
     if (qs->shader_next < 0.f || (qs->shader_next -= dt) > 0.f) return;
     f32 timed = -1.f;
     for (u32 i = 0; i < qs->kv_cap; i++) {
-        if (qs->kv[i].kind != KV_SHADER) continue;
+        const int visual = qs->kv[i].kind == KV_VISUAL;
+        if (qs->kv[i].kind != KV_SHADER && !visual) continue;
         const f32 end = bits_f(qs->kv[i].val);
         if (end < 0.f) continue;
         if (end > qs->fx_clock) { timed = 1.f; continue; }
-        osk_q_kv_remove(qs, KV_SHADER, qs->kv[i].a, qs->kv[i].b);
+        const u32 ref = qs->kv[i].a, e = qs->kv[i].b;
+        if (visual) osk_q_visual(qs, e, ref, 0, 0.f);
+        else osk_q_kv_remove(qs, KV_SHADER, ref, e), osk_q_kv_remove(qs, KV_SHADERAT, ref, e);
         timed = 0.1f; /* slots moved: look again soon */
         break;
     }

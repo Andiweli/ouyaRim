@@ -12,7 +12,7 @@
  *  - Effects (MGEF archetypes): value modifiers on health/magicka/stamina (detrimental = damage, reduced by the
  *    target's resistance; restore otherwise), dual value modifiers (second AV * weight), taper (lingering damage =
  *    magnitude * taper weight over taper duration: Skyrim's "burn"), Light (point light on the caster for the
- *    duration), Stagger (hit event with magnitude + push for the app). All 47 archetypes of TESV.exe's table are handled;
+ *    duration), Stagger (hit event with magnitude: they stagger where they stand). All 47 archetypes of TESV.exe's table are handled;
  *    those that change the world (disarm, lock, summon, forms, ...) reach the app as an OskMagicSpecialEvent.
  *  - Conditions: the MGEF / SPEL conditions Skyrim.esm uses on spell effects are compiled into a gate per effect
  *    (magic_data.c: perk, health below, chance, creature type, player, interior); an effect whose conditions are not in
@@ -30,6 +30,7 @@
 #define OSK_MAGIC_H
 
 #include "combat/combat.h"
+#include <osk/records_ext.h>
 #include <osk/records_magic.h>
 
 #ifdef __cplusplus
@@ -73,7 +74,6 @@ typedef struct OskMagicGmst {
     f32 skill_cost_base;     /* fMagicCasterPCSkillCostBase 0.0025 */
     f32 skill_cost_scale;    /* fMagicPCSkillCostScale 0.65 */
     f32 max_resist;          /* fPlayerMaxResistance [ENGINE 85] */
-    f32 knockback_time;      /* fKnockbackTime 0.3 */
     f32 light_forward, light_side, light_height; /* fMagicLightForwardOffset 13, SideOffset -28, HeightOffset -60 */
     f32 magicka_regen_delay; /* fDamagedMagickaRegenDelay 0.5 (regen pause while casting) */
     f32 dual_cost_mult;      /* fMagicDualCastingCostMult 2.8 */
@@ -147,7 +147,8 @@ typedef struct OskMagicMark {
 /* Condition gate of an effect (compiled from its CTDAs). need / not: OSK_MTGT_* creature type bits of the target. */
 enum { OSK_MGATE_WITHOUT_PERK = 0x1, /* the perk must be absent (the plain variant of an upgraded effect) */
        OSK_MGATE_NOT_PLAYER = 0x2, OSK_MGATE_INTERIOR = 0x4, OSK_MGATE_EXTERIOR = 0x8, OSK_MGATE_PERSON = 0x10,
-       OSK_MGATE_NOT_PERSON = 0x20 };
+       OSK_MGATE_NOT_PERSON = 0x20,
+       OSK_MGATE_ENEMY = 0x40 }; /* Detect Life / Dead: the effect that shows enemies only */
 typedef struct OskMagicGate {
     u32 perk;                /* PERK of the caster, 0 none */
     u8 health_below;         /* percent of the target's health, 0 none */
@@ -173,9 +174,10 @@ typedef struct OskMagicEffect {
     u32 dual_cast;           /* DUAL */
     OskMagicGate gate;
     u8 keyword_n, from_record; /* from_record: the POWER_* flags are known, so a dual cast follows them exactly */
-    u8 pad_e[2];
+    u8 asks, index;          /* 1 its MGEF, 2 its place in the spell has conditions in 'EFCD': hooks.holds; its number there */
     f32 xp;                  /* skill experience of one use (concentration: per second), TESV.exe 0x4098a0: the effect's own
                               * cost (not above a cost set by hand) x MGEF skill usage multiplier */
+    u32 item;                /* the spell, enchantment, potion it is an effect of */
 } OskMagicEffect;
 
 struct OskMagicHazardDef;
@@ -282,7 +284,6 @@ typedef struct OskMagicHitEvent {
     f32 damage;              /* health removed this event (after resistance) */
     f32 restored;            /* health/magicka/stamina added (restore/absorb effects) */
     f32 magnitude;           /* stagger: MGEF magnitude */
-    f32 push[3];             /* stagger: knockback velocity (units/s, horizontal) for knockback_time */
     f32 pos[3];              /* impact point */
     u32 caster;              /* appended: 0 player */
     u32 hit_shader;          /* appended: EFSH the target shows (0 none) */
@@ -352,7 +353,7 @@ typedef struct OskMagicHooks {
     void *user;
     /* id 0 = the caster (player), else an actor ref. Returns 0 when the target is unknown. */
     int (*target)(void *user, u32 id, OskMagicTargetInfo *out);
-    /* after effects were applied to `id` (hostility, stagger, death, push, log are the app's job) */
+    /* after effects were applied to `id` (hostility, stagger, death, log are the app's job) */
     void (*hit)(void *user, u32 id, const OskMagicHitEvent *e);
     /* static world: 1 when the segment from + dir * [0, len] hits; *t = distance */
     int (*raycast)(void *user, const f32 from[3], const f32 dir[3], f32 len, f32 *t);
@@ -378,6 +379,8 @@ typedef struct OskMagicHooks {
     u32 (*guide_path)(void *user, const f32 from[3], f32 (*out)[3], u32 cap);
     /* Optional, appended: 1 when `id` is a foe of `caster` (0 = the player for both): whom its rune waits for. NULL: anybody */
     int (*foe)(void *user, u32 caster, u32 id);
+    /* Optional, appended: do the conditions of an effect with `asks` hold, cast by `caster` on `id`? NULL: OskMagicGate stands in */
+    int (*holds)(void *user, const struct OskMagicEffect *e, u32 caster, u32 id);
 } OskMagicHooks;
 
 /* ---- runtime state ---- */
@@ -420,7 +423,7 @@ typedef struct OskMagicActive {
     u32 target;              /* 0 = player */
     u32 spell, mgef, assoc;
     u8 kind, av, second_av, hostile; /* av: OSK_AV_* index (255 none) */
-    u8 archetype, peak, pad_a[2]; /* peak: only the strongest of its keyword and actor value counts; its delta is second_w */
+    u8 archetype, peak, enemies, pad_a; /* enemies: Detect Life / Dead shows only those (it has another for the rest); peak: only the strongest of its keyword and actor value counts; its delta is second_w */
     s16 skyrim_av, resist_av; /* full Skyrim AV index for RECOVER / CLOAK */
     f32 rate;                /* VALUE: per second (signed); TAPER: amount left; RECOVER: applied delta; STATUS: mag/range */
     f32 second_w;
@@ -489,7 +492,8 @@ typedef struct OskMagicStats {
 } OskMagicStats;
 
 typedef struct OskMagicFrameIn {
-    f32 dt;
+    f32 dt;                  /* the player's clock: his casting, his shouts and what works on him */
+    f32 world;               /* how fast the world runs beside it, in Slow Time (0 = 1): what flies, what works on the others */
     u8 held[OSK_MAGIC_HANDS]; /* cast buttons held */
     u8 shout_held;           /* shout input held (level grows with hold time) */
     u8 ready;                /* hands raised (weapon / magic drawn); casting while not ready only charges */
@@ -709,8 +713,8 @@ static inline f32 osk_magic_night_eye(const OskMagic *m) { return m ? m->night_e
 f32 osk_magic_light_mult(const OskMagic *m, u32 target);
 /* Elemental Fury: attack speed multiplier of the actor's weapon. Only melee weapons without an enchantment. */
 f32 osk_magic_weapon_speed_mult(const OskMagic *m, u32 target, int ranged, int enchanted);
-/* Detect Life / Dead / Aura Whisper: 1 when an active effect shows an actor of these type flags at `dist` units. */
-int osk_magic_detects(const OskMagic *m, u8 type_flags, f32 dist);
+/* Detect Life / Dead: the EFSH an active effect shows an actor of these type flags in at `dist` units (enemies in their own), 0 = none. */
+u32 osk_magic_detects(const OskMagic *m, u8 type_flags, int hostile, f32 dist);
 /* Disguise: 1 while the actor passes for a member of *faction. Broken by an attack or a seen crime. */
 int osk_magic_disguise(const OskMagic *m, u32 target, u32 *faction);
 void osk_magic_break_disguise(OskMagic *m, u32 target);

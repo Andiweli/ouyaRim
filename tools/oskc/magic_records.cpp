@@ -1,4 +1,5 @@
 // Magic records. See magic_records.h and shared/include/osk/records_magic.h. Owner: M1.
+#include "dialogue_records.h"
 #include "impact_mark.h"
 #include "magic_records.h"
 
@@ -273,6 +274,31 @@ void convert_magic_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
             }
         }
     });
+
+    // ---- EFCD: conditions of effects, by themselves and in what has them ----
+    TableB efcd(tag("EFCD"), sizeof(OskRecEfcd));
+    for (const char *t : {"MGEF", "SPEL", "ENCH", "SCRL", "ALCH", "INGR"}) {
+        const u32 want = tag(*(const char(*)[5])t);
+        RecordData d;
+        for (const Record &r : lo.records()) {
+            if (r.type != want || r.deleted() || lo.winner(r.form_id) != &r || !lo.read(r, d)) continue;
+            sink.set_cur(r.type, r.form_id);
+            std::vector<u32> flat;
+            u32 n = 0;
+            for (const auto &s : d.subs()) {
+                OskRecEffectCond c{};
+                if (s.type == tag("EFIT")) n++;
+                if (s.type != tag("CTDA") || (want != tag("MGEF") && !n) || !ctda_to_cond(lo, r, s, c.cond)) continue;
+                c.effect = n ? n - 1 : 0;
+                flat.resize(flat.size() + sizeof c / 4);
+                std::memcpy(&flat[flat.size() - sizeof c / 4], &c, sizeof c);
+            }
+            if (flat.empty()) continue;
+            OskRecEfcd e{};
+            e.conds = efcd.list(flat, sizeof(OskRecEffectCond) / 4);
+            efcd.add(r.form_id, e);
+        }
+    }
 
     // ---- ENCH ----
     TableB ench(tag("ENCH"), sizeof(OskRecEnch));
@@ -623,6 +649,7 @@ void convert_magic_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
     push(spel, "records:SPEL", st.spel);
     push(mgef, "records:MGEF", st.mgef);
     push(ench, "records:ENCH", st.ench);
+    push(efcd, "records:EFCD", (int)efcd.rows.size());
     push(shou, "records:SHOU", st.shou);
     push(woop, "records:WOOP", st.woop);
     push(proj, "records:PROJ", st.proj);

@@ -79,6 +79,9 @@ void osk_ragdoll_place(const OskRagdoll *r, f32 pos[3]);
 int osk_ragdoll_nearest(const OskRagdoll *r, const f32 at[3]);
 /* A shove: this much speed more. */
 void osk_ragdoll_push(OskRagdoll *r, const f32 vel[3]);
+/* Every body away from a point at `speed` (units/s) more; below 0 towards it. */
+void osk_ragdoll_push_from(OskRagdoll *r, const f32 from[3], f32 speed);
+int osk_ragdoll_creeps(const OskRagdoll *r); /* down, and only stirring a little */
 /* A blow: impulse J (kg * units/s) at the world point `at`, on the body nearest it. */
 void osk_ragdoll_blow(OskRagdoll *r, const f32 at[3], const f32 J[3]);
 /* A hand holds the body nearest `at` there and wants that point at `to` (game/pull.h), until told otherwise; `at` NULL: the one held

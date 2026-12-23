@@ -105,6 +105,7 @@ std::vector<std::array<f32, 4>> planes_of(const std::vector<V3> &p, f32 eps) {
 struct Item {
     std::string path, err, skip;
     bool missing = false;
+    f32 thick = 0;
     OskPhysBody body{};
     std::vector<V3> verts;
     std::vector<std::array<f32, 4>> planes;
@@ -337,6 +338,25 @@ int main(int argc, char **argv) {
         const f32 size = len(sub(mx, mn));
         if (size < 1.f) { it.skip = "tiny"; return; }
         it.planes = planes_of(it.verts, std::max(0.05f, size * 0.002f));
+        if (it.planes.size() < 4) { // a flat outline (steel swords, ingots, coins of scrap): havok gives it the thickness of its skin
+            const f32 r = std::max(b.skin, 0.5f);
+            V3 n{0, 0, 0};
+            for (size_t p = 0; p < it.verts.size(); p++)
+                for (size_t q = p + 1; q < it.verts.size(); q++) {
+                    const V3 x = cross(sub(it.verts[p], it.verts[0]), sub(it.verts[q], it.verts[0]));
+                    if (dot(x, x) > dot(n, n)) n = x;
+                }
+            const f32 l = len(n);
+            std::vector<V3> thick;
+            for (const V3 &p : it.verts)
+                for (int s = -1; s <= 1; s += 2)
+                    if (l > 1e-3f) thick.push_back({p[0] + s * r * n[0] / l, p[1] + s * r * n[1] / l, p[2] + s * r * n[2] / l});
+            if (!thick.empty()) {
+                it.verts = corners(thick, OSK_PHYS_MAX_VERTS);
+                it.planes = planes_of(it.verts, std::max(0.05f, size * 0.002f));
+                it.thick = r;
+            }
+        }
         if (it.planes.size() < 4) { it.skip = "flat"; return; }
         if (it.planes.size() > OSK_PHYS_MAX_PLANES) it.planes.resize(OSK_PHYS_MAX_PLANES); // round: the first faces do
         { // hollow shapes made of pieces (crates, buckets, baskets): their pieces, not the hull, for what goes inside
@@ -393,6 +413,7 @@ int main(int argc, char **argv) {
     for (Item &it : items) {
         if (it.missing) { missing++; continue; }
         if (!it.err.empty()) { failed++; continue; }
+        if (it.thick > 0) std::printf("flat, %.2f thick: %s\n", 2 * it.thick, it.path.c_str());
         if (!it.skip.empty()) {
             if (it.skip != "-") skipped[it.skip]++, skip_list += it.skip + " " + it.path + "\n";
             continue;

@@ -376,8 +376,6 @@ void osk_ui_open_lock_ex(u32 ref, u32 level, u32 key_form); /* with optional key
 void osk_ui_open_train(int skill, int max, const char *name); /* a trainer teaches the skill up to level max */
 void osk_ui_open_train_npc(int skill, int max, const char *name, u32 trainer_ref, u32 trainer_base);
 int osk_ui_open_craft(u32 furniture); /* a workbench; 0 = it is none */
-/* Recharges `weapon_form` using the smallest available filled soul gem in player inventory. Returns 1 on success. */
-int osk_ui_recharge_weapon(u32 weapon_form);
 void osk_ui_open_inventory(void); /* from the game (CIRCLE returns to the game) */
 /* T-QUEST6: reading a book from the inventory (the app passes it to the quest scripts: OnRead / OnEquipped -- MQ206's
  * Elder Scroll at the Time-Wound). 0 = there is nothing to read (a spell tome is used up). NULL = no hook. */

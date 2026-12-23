@@ -63,6 +63,7 @@ void swfm_sets(SwfVal o, const char *k, const char *s);
 void swfm_setb(SwfVal o, const char *k, int b);
 double swfm_getn(const char *path);
 void swfm_go(OskUiScreen to);
+void swfm_skill_name(int k, char *out, size_t cap); /* skill 0..17 as the data names it */
 void swfm_date(char *out, size_t n, f32 hour, u32 day);
 
 /* ui_swf_menus.c, for every menu with item lists */

@@ -26,7 +26,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 STEAM = Path.home() / "Library/Application Support/Steam/steamapps/common/Skyrim/Data"
-NAMES = {1: "Bleak Falls Barrow", 2: "Riverwood", 3: "Whiterun, shops at night", 4: "quest lines", 5: "mages", 6: "combat", 7: "enchanting and values", 8: "guild work", 9: "menus and saves", 10: "things quests place", 11: "voices", 12: "Whiterun's gate", 13: "bows and staffs", 14: "carrying", 15: "swimming", 16: "horses", 17: "horses to buy", 18: "one's own horse", 19: "carriages"}
+NAMES = {1: "Bleak Falls Barrow", 2: "Riverwood", 3: "Whiterun, shops at night", 4: "quest lines", 5: "mages", 6: "combat", 7: "enchanting and values", 8: "guild work", 9: "menus and saves", 10: "things quests place", 11: "voices", 12: "Whiterun's gate", 13: "bows and staffs", 14: "carrying", 15: "swimming", 16: "horses", 17: "horses to buy", 18: "one's own horse", 19: "carriages", 20: "a follower's orders", 21: "the werewolf", 22: "disarmed, frightened", 23: "steps to every side", 24: "what blows and spells carry"}
 NEEDED = ("records.osk", "interiors.osk", "world_tamriel.osk", "scripts.osk")
 # what is converted again: file (and what comes with it), tool, its arguments
 TABLES = (
@@ -60,7 +60,7 @@ def overlay(data: Path, skyrim: Path, tools: Path, out: Path) -> Path:
         dst = out / src.name
         if src.name in made or src.name.startswith(".") or src.is_dir():
             continue
-        if src.suffix in (".csv", ".json", ".md") or src.name.endswith(("_needed.txt", "_report.txt")):
+        if src.suffix in (".csv", ".json", ".md") or src.name.endswith(("_needed.txt", "_report.txt", "_variants.txt")):
             if dst.is_symlink():
                 dst.unlink()  # the converters write lists of these names: through a link into `data` itself
             continue

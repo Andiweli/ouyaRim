@@ -244,6 +244,7 @@ void ig_ranged(const std::string &data) {
     osk_inv_equip(ARROW, 1);
     app_magic_weapon_taken();
     ig_idle(10);
+    ig_console("tcai"); // (a power attack of theirs would take the string out of his hand)
     for (int view = 0; view < 2; view++) {
         const char *in = view ? "third person" : "first person";
         if (view) ig_press(OSK_BTN_LEFT, 30);
@@ -276,6 +277,7 @@ void ig_ranged(const std::string &data) {
                  "%s: the string let down keeps the arrow (%d -> %d)", in, (int)n, (int)osk_inv_count(inv, ARROW));
     }
     ig_press(OSK_BTN_LEFT, 30); // (first person again)
+    ig_console("tcai");
 
     // an arrow in the ground, taken back
     ig_stand({at.x - 300.f * std::sin(hd), at.y - 300.f * std::cos(hd), at.z + 30.f}, hd);

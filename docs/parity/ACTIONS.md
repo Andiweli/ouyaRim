@@ -12,7 +12,7 @@ The scripts and pictures stay on the development machine (the pictures show Skyr
 | First and third person, zoom | Seen | a_world | |
 | Swim, dive, drown | Seen | 1.1 water | |
 | Ride a horse: mount, gallop, dismount, fight from it | Seen | horse | |
-| Carriage | | b_ride | |
+| Carriage: climb in, ride, arrive | Seen | b_ride4 | |
 | Fast travel from the map | | b_ride | |
 | Doors, load doors, ladders, trapdoors | Seen | a_town | |
 | **Hands** | | | |
@@ -30,11 +30,11 @@ The scripts and pictures stay on the development machine (the pictures show Skyr
 | Candlelight, Oakflesh, Detect Life, Telekinesis | Seen | a_magic | |
 | Conjured creatures, bound weapons | Seen | a_magic, a_magic2 | |
 | Invisibility, Muffle | Seen | a_magic, a_magic2 | |
-| Calm, Fear, Frenzy, Rally | Mac | | |
+| Calm, Fear, Frenzy, Rally | Seen | c_mind | |
 | Soul Trap | | b_beast | |
 | Scrolls | Seen | 1.1 scrolls | |
 | Shouts | | b_shout, b_shout2 | |
-| Powers, Beast Form | | b_beast | |
+| Powers, Beast Form | Seen | ww1-ww4 | |
 | **Things and places** | | | |
 | Containers, bodies: take and put | Seen | a_town, a_fight | |
 | Reading books and notes, spell tomes | Seen | a_town | |
@@ -45,7 +45,7 @@ The scripts and pictures stay on the development machine (the pictures show Skyr
 | Standing stones | Seen | a_world | |
 | Shrines | Seen | b_work | |
 | Chairs, beds, waiting | Seen | a_work, b_trade | |
-| Sleeping | | b_sleep | |
+| Sleeping | Seen | b_sleep2 | |
 | Chopping wood | Seen | a_chop | |
 | Mining | Seen | b_work | an ore every 4.7 s |
 | **Crafting** | | | |
@@ -53,14 +53,17 @@ The scripts and pictures stay on the development machine (the pictures show Skyr
 | Alchemy, enchanting, cooking | Seen | a_work, a_town | |
 | **People** | | | |
 | Talking | Seen | a_town2 | |
-| Buying and selling | | b_trade | |
+| Buying and selling | Seen | c_shop | |
 | Pickpocketing | Seen | a_town2 | |
-| Crime, arrest, jail | | b_law | |
+| Crime, arrest, jail | Seen | b_law | |
+| Hiring a follower, telling them what to do | Seen | b_order | hired by script: the dialogue on the Mac |
 | **Menus** | | | |
 | Items, magic, skills, map, journal, system | Seen | a_town2 | |
 | Favourites | | b_trade | |
 | Potions, food, poison | | b_sleep | |
-| Quick save, quick load | | b_sleep | |
-| Character creation | | b_sleep | |
+| Quick save, quick load | Seen | b_sleep2 | |
+| Help boxes, the manual | Seen | b_help | |
+| Recharging a weapon from soul gems | Seen | c_menus | |
+| Character creation | Seen | b_sleep2 | |
 | **Beasts** | | | |
 | Dragon fight, its soul | | b_dragon | |

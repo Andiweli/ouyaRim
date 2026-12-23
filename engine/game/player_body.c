@@ -167,6 +167,24 @@ static const char *const kExtra[2][XC_COUNT] = {
 #undef BASHES
 #undef BLOWS
 #undef LEFTS
+/* The third person's steps to every side (the graphs' *_Direction_Blend: walk and run, forward and clockwise); a set is read
+ * once it is gone by. */
+enum { GK_MALE = 0, GK_FEMALE, GK_1H, GK_2H, GK_BOW, GK_MAGIC, GK_SNEAK, GK_COUNT };
+enum { GK_IDLE = 16, GK_SPRINT, GK_CLIPS };
+#define GK_KEPT 3 /* sets in memory at once (some 250 KB each) */
+#define DIRS(p) p "forward", p "forwardright", p "right", p "backwardright", p "backward", p "backwardleft", p "left", p "forwardleft"
+static const char *const kGait[GK_COUNT][GK_CLIPS] = {
+    {DIRS("male/mt_walk"), DIRS("male/mt_run")},
+    {DIRS("female/mt_walk"), DIRS("female/mt_run"), "female/mt_idle", "female/mt_sprintforward"},
+    {DIRS("1hm_walk"), DIRS("1hm_run")},
+    {DIRS("2hm_walk"), DIRS("2hm_run")},
+    {DIRS("bow_walk"), DIRS("bow_run")},
+    {DIRS("mag_walk"), DIRS("mag_run")},
+    {"sneakwalk_forward", "sneakwalk_frwrdright", "sneakwalk_right", "sneakwalk_bckwrdright", "sneakwalk_bckward", "sneakwalk_bckwrdleft",
+     "sneakwalk_left", "sneakwalk_fwrwrdleft", "sneakrun_forward", "sneakrun_frwrdright", "sneakrun_right", "sneakrun_bckwrdright",
+     "sneakrun_backward", "sneakrun_bckwrdleft", "sneakrun_left", "sneakrun_frwrdleft"},
+};
+#undef DIRS
 static const char kDir3[] = H3, kDir1[] = H1;
 #undef H3
 #undef H1
@@ -287,6 +305,15 @@ typedef struct BStanceCache {
 } BStanceCache;
 
 #define BMAX_SKIN_CACHE 64
+typedef struct BGait {
+    u8 st, left; /* 0 not read, 1 on its way (`left` clips of it), 2 there */
+    f32 used;    /* when it was last gone by (B.t_idle) */
+    OskAnimClip clip[GK_CLIPS];
+    void *mem[GK_CLIPS];
+    u32 size[GK_CLIPS];
+    f32 speed[GK_CLIPS];
+} BGait;
+
 typedef struct BSkinCacheEntry {
     u64 src_key;
     u16 submesh_count;
@@ -359,6 +386,10 @@ static struct {
     u32 from_act; /* the action this one is blended from */
     f32 from_t, from_w, from_len;
     f32 move_dir;
+    BGait gait[GK_COUNT];
+    f32 go_x, go_y; /* the way he steps, eased: from the way he faces */
+    int gk;         /* the set he goes by (GK_*), -1: straight on */
+    u8 female;
     u32 stance, weapon_anim;
     u32 action;
     f32 action_t;
@@ -387,6 +418,7 @@ static struct {
     u32 clip_clock;
     int clip, clip_from;      /* playing, and the one it is blended from */
     f32 clip_t, clip_from_t, clip_w, clip_x; /* clip_x: how far that blend is */
+    OskBodyMix mix;
     const void *aobj;
     OskClipProp prop[OSK_ANIM_PROPS_MAX]; /* what the clip has him hold */
     BStatic prop_mesh[OSK_ANIM_PROPS_MAX];
@@ -409,6 +441,7 @@ static struct {
     u8 fx_ok;
     f32 arrow[3]; /* the WEAPON bone */
     u8 arrow_ok;
+    const struct BRig *rig; /* the body these are of (B.r1 or B.r3) */
 } BH;
 
 /* ------------------------------------------------------------------ loading */
@@ -934,6 +967,8 @@ static int rig_use_skeleton(BRig *r, u64 key) {
     }
     r->alt_mem = mem;
     r->skel = s;
+    if (r == &B.r3) B.female = key == osk_path_key("meshes/actors/character/character assets female/skeleton_female.hkx") ||
+                               key == osk_path_key("meshes/actors/character/character assets female/skeletonbeast_female.hkx");
     rig_bones(r);
     memset(&r->shadow, 0, sizeof r->shadow);
     r->model_valid = 0;
@@ -1090,6 +1125,14 @@ OskResult osk_body_init(const OskBodyConfig *cfg) {
     return OSK_OK;
 }
 
+static u32 s_gait_gen; /* (a read that ends after the body is gone) */
+static void gait_free(BGait *g) {
+    for (int i = 0; i < GK_CLIPS; i++) {
+        if (g->mem[i]) B.tracked -= g->size[i];
+        free(g->mem[i]);
+    }
+    memset(g, 0, sizeof *g);
+}
 static void rig_free(BRig *r) {
     for (u32 i = 0; i < r->skin_count; i++) {
         if (r->skin[i].res) osk_res_release(r->skin[i].res);
@@ -1109,6 +1152,8 @@ static void rig_free(BRig *r) {
 
 void osk_body_shutdown(void) {
     skin_async_cancel_all();
+    s_gait_gen++;
+    for (int i = 0; i < GK_COUNT; i++) gait_free(&B.gait[i]);
     rig_free(&B.r3);
     rig_free(&B.r1);
     static_drop(&B.weapon), static_drop(&B.offhand), static_drop(&B.weapon_art), static_drop(&B.offhand_art), static_drop(&B.shield), static_drop(&B.torch), static_drop(&B.quiver), static_drop(&B.quiver_few), static_drop(&B.arrow);
@@ -1389,6 +1434,116 @@ static void sample_into(const BRig *r, int c, f32 t, int loop, OskAnimPose *p) {
     const f32 at = osk_anim_time(&r->clip[c], t, loop);
     osk_anim_sample(&r->clip[c], at, p);
     if (r->tail0 >= 0) osk_tails_sample(&r->clip[c], at, B.t_idle, p);
+}
+
+/* ---- steps to every side ---- */
+typedef struct GaitReq { u32 gen; u8 kind, clip; u32 size; } GaitReq;
+static void gait_read(void *user, OskStreamId id, OskResult res, void *dst, u32 size) {
+    GaitReq *q = (GaitReq *)user;
+    (void)id;
+    if (q->gen != s_gait_gen || B.gait[q->kind].st != 1) { free(dst), free(q); return; }
+    BGait *g = &B.gait[q->kind];
+    const int i = q->clip;
+    if (res == OSK_OK && osk_anim_clip_bind(&g->clip[i], dst, size) == OSK_OK && osk_anim_clip_matches(&g->clip[i], &B.r3.base, &B.r3.base)) {
+        char path[128];
+        snprintf(path, sizeof path, "%s%s.hkx", kDir3, kGait[q->kind][i]);
+        g->clip[i].key = osk_path_key(path);
+        g->mem[i] = dst, g->size[i] = size;
+        g->speed[i] = clip_speed(&g->clip[i], &B.r3.base);
+        B.tracked += size;
+        osk_mem_track(OSK_MEM_ACTORS, (ptrdiff_t)size);
+    } else free(dst);
+    if (!--g->left) g->st = 2;
+    free(q);
+}
+static void gait_want(int k) {
+    BGait *g = &B.gait[k];
+    g->used = B.t_idle;
+    if (g->st || !osk_stream_initialized()) return;
+    int n = 0, old = -1;
+    for (int i = 0; i < GK_COUNT; i++)
+        if (B.gait[i].st == 2) n++, old = old < 0 || B.gait[i].used < B.gait[old].used ? i : old;
+    if (n >= GK_KEPT) {
+        const size_t was = B.tracked;
+        gait_free(&B.gait[old]);
+        osk_mem_track(OSK_MEM_ACTORS, (ptrdiff_t)B.tracked - (ptrdiff_t)was);
+    }
+    g->st = 1, g->left = 1;
+    for (int i = 0; i < GK_CLIPS; i++) {
+        char path[128];
+        OskPak *pak = NULL;
+        if (!kGait[k][i]) continue;
+        snprintf(path, sizeof path, "%s%s.hkx", kDir3, kGait[k][i]);
+        const OskPakEntry *e = osk_assets_find(osk_path_key(path), &pak);
+        void *p = e ? malloc(e->size + 16) : NULL;
+        GaitReq *q = p ? (GaitReq *)malloc(sizeof *q) : NULL;
+        if (!q) { free(p); continue; }
+        q->gen = s_gait_gen, q->kind = (u8)k, q->clip = (u8)i, q->size = e->size;
+        g->left++;
+        if (!osk_stream_request_entry(pak, e, 0, p, e->size, 0x7ffffd00u, gait_read, q)) free(p), free(q), g->left--;
+    }
+    if (!--g->left) g->st = 2;
+}
+/* The two neighbours of the way he steps, and how much of the second: 0 = the set is not there (all of it). */
+static int gait_pick(int k, int run, int *i, int *j, f32 *w) {
+    if (k < 0 || B.gait[k].st != 2) return 0;
+    const f32 at = atan2f(B.go_x, B.go_y) * (4.f / 3.14159265f) + 8.f; /* eighths of a turn */
+    *i = 8 * run + ((int)at & 7), *j = 8 * run + (((int)at + 1) & 7);
+    *w = at - floorf(at);
+    return B.gait[k].mem[*i] && B.gait[k].mem[*j];
+}
+static int gait_into(const BRig *r, int k, int run, f32 phase, const OskAnimClip *tail_of, OskAnimPose *out, OskAnimPose *tmp) {
+    int i, j;
+    f32 w;
+    if (r != &B.r3 || !gait_pick(k, run, &i, &j, &w)) return 0;
+    const BGait *g = &B.gait[k];
+    osk_anim_pose_bind(&r->skel, out);
+    osk_anim_sample(&g->clip[i], phase * g->clip[i].duration, out);
+    if (w > 0.01f) {
+        osk_anim_pose_bind(&r->skel, tmp);
+        osk_anim_sample(&g->clip[j], phase * g->clip[j].duration, tmp);
+        osk_anim_blend(out, out, tmp, w, r->skel.bone_count);
+    }
+    if (r->tail0 >= 0) osk_tails_sample(tail_of, phase * tail_of->duration, B.t_idle, out);
+    return 1;
+}
+/* One clip of the set (GK_IDLE, GK_SPRINT). */
+static int gait_one(const BRig *r, int k, int c, f32 t, const OskAnimClip *tail_of, OskAnimPose *out) {
+    if (r != &B.r3 || B.gait[k].st != 2 || !B.gait[k].mem[c]) return 0;
+    const f32 at = osk_anim_time(&B.gait[k].clip[c], t, 1);
+    osk_anim_pose_bind(&r->skel, out);
+    osk_anim_sample(&B.gait[k].clip[c], at, out);
+    if (r->tail0 >= 0) osk_tails_sample(tail_of, at, B.t_idle, out);
+    return 1;
+}
+/* Which set he goes by now. */
+static void gait_step(const OskBodyFrame *f, f32 dt) {
+    if (f->speed > 5.f) {
+        const f32 k = B.walk_w < 0.05f ? 1.f : fminf(dt * 10.f, 1.f), x = sinf(f->move_dir), y = cosf(f->move_dir);
+        B.go_x += (x - B.go_x) * k, B.go_y += (y - B.go_y) * k;
+        if (B.go_x * B.go_x + B.go_y * B.go_y < 0.02f) B.go_x = x, B.go_y = y; /* (right about) */
+    }
+    B.gk = -1;
+    if (!B.r3.ok || f->first_person || f->hidden) return;
+    const int magic = f->weapon_drawn && (BH.magic[0] || BH.magic[1]) && (BH.magic[0] || !B.weapon.ok) && (BH.magic[1] || !B.offhand.ok);
+    if (B.female) gait_want(GK_FEMALE);
+    B.gk = !f->weapon_drawn ? (B.female ? GK_FEMALE : GK_MALE) : magic ? GK_MAGIC : B.stance == OSK_STANCE_BOW ? GK_BOW
+           : B.stance == OSK_STANCE_GREATSWORD || B.stance == OSK_STANCE_TWO_HANDED ? GK_2H : GK_1H;
+    const int aside = f->speed > 5.f && B.go_y < 0.995f;
+    if (B.sneak_w > 0.f && aside) gait_want(GK_SNEAK);
+    if (B.gk == GK_FEMALE) return;
+    if (aside || B.gk == GK_MAGIC) gait_want(B.gk);
+    else if (B.go_y >= 0.995f) B.gk = -1; /* (straight on: the set's own clip) */
+}
+/* How long one step is and how fast it goes, in the set. */
+static int gait_measure(int k, int run, f32 *len, f32 *speed) {
+    int i, j;
+    f32 w;
+    if (!gait_pick(k, run, &i, &j, &w)) return 0;
+    const BGait *g = &B.gait[k];
+    *len = g->clip[i].duration + (g->clip[j].duration - g->clip[i].duration) * w;
+    *speed = g->speed[i] + (g->speed[j] - g->speed[i]) * w;
+    return *len > 0.1f && *speed > 10.f;
 }
 
 /* Which way a bone points in the model, in a pose (x y z w). */
@@ -1693,7 +1848,9 @@ int osk_body_clip(const char *name) {
         BClip *c = &B.clips[i];
         if (c->mem && !strcmp(c->name, name)) { c->used = ++B.clip_clock; return (int)i + 1; }
         const int h = (int)i + 1;
-        if (h == B.clip || h == B.clip_from) continue;
+        int mixed = 0;
+        for (u32 k = 0; k < B.mix.n; k++) mixed |= h == B.mix.l[k].clip;
+        if (mixed || h == B.clip || h == B.clip_from) continue;
         if (!at || (at->mem && (!c->mem || c->used < at->used))) at = c;
     }
     char path[160];
@@ -1785,6 +1942,12 @@ static void clip_step(const OskBodyFrame *f, f32 dt) {
     if (B.clip_x < 1.f && (B.clip_x += dt * 5.f) >= 1.f) B.clip_x = 1.f, B.clip_from = 0;
     B.clip_t = h ? f->clip_t : 0.f;
     B.clip_w = h ? f->clip_w < 1.f ? f->clip_w : 1.f : 0.f;
+    B.mix.n = 0;
+    for (u32 i = 0; f->mix && i < f->mix->n; i++) { /* (what is wholly under another is not played) */
+        if (!clip_at(f->mix->l[i].clip) || f->mix->l[i].w <= 0.f) continue;
+        if (f->mix->l[i].w >= 1.f) B.mix.n = 0;
+        B.mix.l[B.mix.n++] = f->mix->l[i];
+    }
     clip_props();
 }
 
@@ -1848,22 +2011,23 @@ static void rig_pose(BRig *r, const OskBodyFrame *f, int armed, f32 dt) {
     int idle = armed && r->have[CL_IDLE_ARMED] ? CL_IDLE_ARMED : CL_IDLE;
     int walk = armed && r->have[CL_WALK_ARMED] ? CL_WALK_ARMED : CL_WALK;
     int run = armed && r->have[CL_RUN_ARMED] ? CL_RUN_ARMED : CL_RUN;
-    sample_into(r, idle, B.t_idle, 1, B.pa);
+    const int woman = B.female && r == &B.r3 && !armed;
+    if (!woman || !gait_one(r, GK_FEMALE, GK_IDLE, B.t_idle, &r->clip[idle], B.pa)) sample_into(r, idle, B.t_idle, 1, B.pa);
     if (r->have[walk] && B.walk_w > 0.f) {
         const int pure_run = r->have[run] && B.run_w >= 0.995f;
         if (!pure_run) {
             const OskAnimClip *wc = &r->clip[walk];
             /* Align 3P walk phase (+0.20) with run clip foot plants so walk<->run crossfades never cancel stride. */
             f32 wt = (r == &B.r3 && r->have[run]) ? fmodf(B.phase + 0.20f, 1.f) * wc->duration : loco_time(r, wc);
-            sample_into(r, walk, wt, 1, B.pb);
+            if (!gait_into(r, B.gk, 0, fmodf(B.phase + 0.20f, 1.f), wc, B.pb, B.pc)) sample_into(r, walk, wt, 1, B.pb);
             osk_anim_blend(B.pa, B.pa, B.pb, B.walk_w, n);
         }
         if (r->have[run] && B.run_w > 0.f) {
-            sample_into(r, run, loco_time(r, &r->clip[run]), 1, B.pb);
+            if (!gait_into(r, B.gk, 1, B.phase, &r->clip[run], B.pb, B.pc)) sample_into(r, run, loco_time(r, &r->clip[run]), 1, B.pb);
             osk_anim_blend(B.pa, B.pa, B.pb, pure_run ? B.walk_w : B.run_w * B.walk_w, n);
             const int sprint = sprint_clip(r, armed);
             if (sprint >= 0 && B.sprint_w > 0.f) {
-                sample_into(r, sprint, loco_time(r, &r->clip[sprint]), 1, B.pb);
+                if (!woman || !gait_one(r, GK_FEMALE, GK_SPRINT, loco_time(r, &r->clip[sprint]), &r->clip[sprint], B.pb)) sample_into(r, sprint, loco_time(r, &r->clip[sprint]), 1, B.pb);
                 osk_anim_blend(B.pa, B.pa, B.pb, B.sprint_w * B.walk_w, n);
             }
         }
@@ -1876,10 +2040,10 @@ static void rig_pose(BRig *r, const OskBodyFrame *f, int armed, f32 dt) {
                        : armed && r->have[CL_SNEAK_IDLE_ARMED] ? CL_SNEAK_IDLE_ARMED : CL_SNEAK_IDLE;
         sample_into(r, si, B.t_idle, 1, s);
         if (r->have[CL_SNEAK_WALK] && B.walk_w > 0.f) {
-            sample_into(r, CL_SNEAK_WALK, B.phase * r->clip[CL_SNEAK_WALK].duration, 1, B.pb);
+            if (B.go_y >= 0.995f || !gait_into(r, GK_SNEAK, 0, B.phase, &r->clip[CL_SNEAK_WALK], B.pb, B.pe)) sample_into(r, CL_SNEAK_WALK, B.phase * r->clip[CL_SNEAK_WALK].duration, 1, B.pb);
             osk_anim_blend(s, s, B.pb, B.walk_w, n);
             if (r->have[CL_SNEAK_RUN] && B.run_w > 0.f) {
-                sample_into(r, CL_SNEAK_RUN, B.phase * r->clip[CL_SNEAK_RUN].duration, 1, B.pb);
+                if (B.go_y >= 0.995f || !gait_into(r, GK_SNEAK, 1, B.phase, &r->clip[CL_SNEAK_RUN], B.pb, B.pe)) sample_into(r, CL_SNEAK_RUN, B.phase * r->clip[CL_SNEAK_RUN].duration, 1, B.pb);
                 osk_anim_blend(s, s, B.pb, B.run_w * B.walk_w, n);
             }
         }
@@ -2078,6 +2242,10 @@ static void rig_pose(BRig *r, const OskBodyFrame *f, int armed, f32 dt) {
         }
         osk_anim_blend(B.pa, B.pa, B.pb, B.clip_w, n);
     }
+    for (u32 i = 0; r == &B.r3 && i < B.mix.n; i++) {
+        clip_pose(r, B.mix.l[i].clip, B.mix.l[i].t, B.pb);
+        osk_anim_blend(B.pa, B.pa, B.pb, B.mix.l[i].w < 1.f ? B.mix.l[i].w : 1.f, n);
+    }
     tail_pose(r, B.pa);
     if (r == &B.r3) ride_pose(r, f, dt);
     osk_anim_model_matrices(&r->skel, B.pa, r->model);
@@ -2148,12 +2316,29 @@ int osk_body_hand_xform(int hand, f32 out[12]) {
     return 1;
 }
 
+int osk_body_bone_pos(const char *bone, f32 out[3]) {
+    const BRig *r = &B.r3;
+    const int b = r->ok && r->model_valid ? find_bone(&r->skel, bone) : -1;
+    if (b < 0) return 0;
+    const f32 *m = r->model[b], p[3] = {m[3], m[7], m[11]};
+    mat34_point(r->world, p, out);
+    return 1;
+}
+
 int osk_body_effects_xform(f32 out[12]) {
     if (BH.fx_ok) memcpy(out, BH.fx, sizeof BH.fx);
     return BH.fx_ok;
 }
 
+int osk_body_node_xform(u32 node, f32 out[12]) {
+    const BRig *r = BH.rig;
+    const int b = r && r->ok && r->model_valid && node ? osk_anim_skeleton_find(&r->skel, node) : -1;
+    if (b >= 0) mat34_mul(r->world, r->model[b], out);
+    return b >= 0;
+}
+
 static void body_hands_update(const BRig *r) {
+    BH.rig = r;
     BH.ok[0] = BH.ok[1] = BH.arrow_ok = BH.fx_ok = 0;
     if (!r || !r->ok || !r->model_valid) return;
     if (r->weapon_bone >= 0) {
@@ -2266,8 +2451,15 @@ void osk_body_update(const OskBodyFrame *f, f32 dt) {
      * never trap the body in an out-of-phase walk+run blend that produces choppy short steps. */
     f32 ws = L->walk_speed + (L->sneak_walk_speed - L->walk_speed) * B.sneak_w;
     f32 rs = L->run_speed + (L->sneak_run_speed - L->run_speed) * B.sneak_w, sp = eff_ground ? f->speed : 0.f;
-    f32 want_walk = sp < 5.f ? 0.f : sp >= ws ? 1.f : sp / ws;
-    f32 want_run = sp > ws * 1.45f ? 1.f : 0.f;
+    const f32 runs_at = ws * 1.45f;
+    f32 len[2], pace[2];
+    gait_step(f, dt);
+    const int gk = B.sneak_w > 0.5f ? (B.go_y < 0.995f ? GK_SNEAK : -1) : B.gk;
+    const int aside = gait_measure(gk, 0, &len[0], &pace[0]) && gait_measure(gk, 1, &len[1], &pace[1]);
+    if (aside) ws = pace[0], rs = pace[1];
+    /* full steps, slower ones when he goes slower: a step half blended with standing slides (in the first person the arms swing less) */
+    f32 want_walk = sp < 5.f ? 0.f : fminf(sp / (f->first_person ? ws : 0.35f * ws), 1.f);
+    f32 want_run = sp > runs_at ? 1.f : 0.f;
     f32 want_sprint = f->sprinting && !sneak && sp > rs * 0.95f ? 1.f : 0.f;
     B.walk_w = approach(B.walk_w, want_walk, 8.f, dt);
     B.run_w = approach(B.run_w, want_run, 7.f, dt);
@@ -2293,10 +2485,11 @@ void osk_body_update(const OskBodyFrame *f, f32 dt) {
         /* playback rate follows actual speed vs the active gait speed (including 500 u/s sprint) with a tight cap so
          * fast movement never speeds the leg cycle into frantic baby steps. */
         f32 clip_v = ws + (rs - ws) * B.run_w;
+        if (aside) cycle = len[0] + (len[1] - len[0]) * B.run_w;
         if (B.sprint_w > 0.f) clip_v += (500.f - clip_v) * B.sprint_w;
         f32 rate = clip_v > 1.f && sp > 1.f ? sp / clip_v : 1.f;
         if (rate > 1.25f) rate = 1.25f;
-        if (rate < 0.65f) rate = 0.65f;
+        if (rate < 0.35f) rate = 0.35f;
         if (bow_act(f->action) && L == &B.r3 && B.sneak_w < 0.5f && L->extra.have[XC_DRAWN_WALK]) { /* Bow_*Blend: 0.1 .. 1.75 of the clip's speed */
             const int i = (int)(f->move_dir * (4.f / 3.14159265f) + 8.5f) & 7;
             const f32 v = L->extra.speed[XC_DRAWN_WALK + i] > 10.f ? L->extra.speed[XC_DRAWN_WALK + i] : 80.f;
@@ -2439,6 +2632,14 @@ void osk_body_set_actor_fade(f32 visibility) {
 
 static int s_unseen;
 void osk_body_set_unseen(int on) { s_unseen = on; }
+OskGpuMesh osk_body_mesh(const char *path) {
+    const u64 key = osk_path_key(path);
+    const OskResSubmeshInfo *subs;
+    u32 n;
+    for (u32 m = 0; m < B.r3.skin_count; m++)
+        if (B.r3.skin[m].key == key || B.r3.skin[m].src_key == key) return osk_res_mesh_draw_info(B.r3.skin[m].res, &subs, &n, NULL);
+    return 0;
+}
 
 static const OskMembrane *s_layer[OSK_LAYER_KINDS][4];
 static u32 s_layers[OSK_LAYER_KINDS], s_kind; /* s_kind: what is being drawn */
@@ -2449,6 +2650,9 @@ void osk_body_set_layers(int kind, const OskMembrane *const *look, u32 n) {
 
 static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, const f32 *w, const f32 *bones) {
     if (out->count >= out->capacity) return 0;
+    OskBodyLook look;
+    const int looks = osk_look_holes(&look, 0, s_layer[s_kind], s_layers[s_kind], sub->pass);
+    if (looks < 0) return 1;
     OskDrawItem *it = &out->items[out->count++];
     memset(it->tint, 0, sizeof it->tint);
     memset(it->actor_tint, 0, sizeof it->actor_tint);
@@ -2462,6 +2666,7 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, co
         dither = (u16)df;
     }
     it->dither_fade = dither;
+    if (looks) osk_look_push(out, it, &look);
     it->snow = OSK_DRAW_BODY;
     u32 pass = sub->pass;
     u32 shader = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->shader;

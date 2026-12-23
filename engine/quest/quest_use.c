@@ -2,6 +2,7 @@
  * blow. The list of candidates (OskQuestSys.near_use) is kept by quest_ai.c (near_step: the placed ones of 'REFL';
  * wacti_step: the ones the game reports from its loaded cells). Nothing here knows any one dungeon: a thing is usable
  * because of its record (a name, a script, children it activates), and where it is hit because of its bounds. */
+#include "core/say.h"
 #include "quest/quest_internal.h"
 
 #include <osk/records_subrec.h>
@@ -181,12 +182,12 @@ u32 osk_quest_use_pick(OskQuestSys *qs, const OskQuestUseRay *ray, OskQuestUse *
     if (out) {
         const OskRecActv *a = osk_q_actv(qs, best->ref);
         const char *verb = a && a->verb && osk_q_aist(qs, a->verb)[0] ? osk_q_aist(qs, a->verb)
-                           : a && a->kind == FCC("TACT") ? "Talk to" : a && a->kind == FCC("FURN") ? "Use" : "Activate";
+                           : a && a->kind == FCC("TACT") ? "Talk" : a && a->kind == FCC("FURN") ? "Use" : "Activate";
         const char *name = use_name(qs, best->ref, best->base);
         out->ref = best->ref;
         out->base = best->base;
         out->dist = best_d;
-        snprintf(out->prompt, sizeof out->prompt, "%s%s%s", verb, name[0] ? " " : "", name);
+        snprintf(out->prompt, sizeof out->prompt, "%s%s%s", osk_say(verb), name[0] ? " " : "", name);
     }
     return best->ref;
 }

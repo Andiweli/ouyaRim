@@ -423,6 +423,7 @@ u32 osk_quest_ref_home_cell(OskQuestSys *qs, u32 ref); /* the CELL it was placed
 /* T-QUEST6: lock state scripts gave a ref (ObjectReference.Lock / SetLockLevel): 1 locked, 0 unlocked, -1 never set
  * (the record's XLOC applies). level = GetLockLevel (0 when no script set one). */
 int osk_quest_in_faction(OskQuestSys *qs, u32 actor, u32 faction);
+int osk_quest_ref_has_keyword(OskQuestSys *qs, u32 ref, u32 keyword); /* its own, its race's or its base's */
 int osk_quest_is_person(OskQuestSys *qs, u32 actor); /* keyword ActorTypeNPC: no animal, no monster */
 int osk_quest_ref_lock(const OskQuestSys *qs, u32 ref, s32 *level);
 /* T-QUEST6: the player picked / unlocked the ref (IsLocked then reports it open). */
@@ -528,7 +529,7 @@ typedef struct OskQuestWorldFns {
     s32 (*sound_play)(void *user, u32 sound_form, u32 ref);
     void (*sound_stop)(void *user, s32 instance);
     /* (appended, optional) ObjectReference.PushActorAway(akActorToPush, afKnockbackForce) */
-    void (*push_actor_away)(void *user, u32 source_ref, u32 actor_ref, f32 force);
+    void (*push_actor_away)(void *user, u32 source_ref, u32 actor_ref, f32 force); /* off its feet; force 0: only staggers */
     /* (appended, optional) Actor.SetOutfit(akOutfit, abSleepOutfit) */
     void (*set_outfit)(void *user, u32 actor_ref, u32 outfit_form, int sleep_outfit);
     /* issue #22: the base form (NPC_ / LVLN) a placed actor has, for the many that are in no quest table. 0 = unknown.
@@ -590,6 +591,7 @@ void osk_quest_sys_set_av_fns(OskQuestSys *qs, const OskQuestAvFns *fns);
  * defaults: NPC_ health/magicka/stamina + 50, AI data, DNAM skill values). Returns 0 for an index the module cannot
  * name or the hook / store do not know (the caller treats it as unknown). */
 int osk_quest_actor_value(OskQuestSys *qs, u32 actor, int av, int base, f32 *out);
+void osk_quest_actor_value_set(OskQuestSys *qs, u32 actor, const char *name, int op, f32 amount); /* OSK_QAV_SET, _MOD: as SetActorValue, ModActorValue */
 /* What scripts did to an actor's Health, Magicka or Stamina while the game had no live numbers for it: *base is written
  * when a script set the maximum, *damage is what is missing from it (0 = nothing). The damage is handed over once. */
 void osk_quest_actor_value_take(OskQuestSys *qs, u32 actor, int av, f32 *base, f32 *damage);
@@ -664,6 +666,7 @@ enum {
      * along with the way, bend or 0 = straight), 0 stopped, 2 there. The quest state moves the reference (osk_quest_ref_position) and
      * sends OnTranslation*: the game only draws it, and collides. */
     OSK_QDO_TRANSLATE,
+    OSK_QDO_BODY /* what scripts put on it or made its model do has changed (osk_quest_script_worn, osk_quest_body_events) */,
     OSK_QDO_RESPAWN /* ref: its cell was reset, it is alive and at its place again, with its things */,
     OSK_QDO_COUNT
 };
@@ -709,7 +712,7 @@ typedef struct OskQuestCallbacks {
     /* ObjectReference.Activate(actor, abDefaultProcessingOnly = true) on `ref`: what the game does with it unscripted,
      * past its BlockActivation (DefaultNoFollowDoorScript lets the player through a door it keeps followers out of). */
     void (*default_activate)(void *user, u32 ref, u32 actor);
-    void (*player_idle)(void *user, u32 idle); /* Actor.PlayIdle on the player while he uses furniture (osk_quest_player_plays) */
+    void (*player_idle)(void *user, u32 idle); /* Actor.PlayIdle on the player */
     /* RELA between two NPC_ bases (b 0: the i-th relationship of a; returns 0 past the end). */
     int (*relationship)(void *user, u32 npc_a, u32 npc_b, u32 i, OskQuestRelation *out);
     /* Perk entry point `entry` of `actor` (PERK entry ids: 43 player intimidation, 46 bribe amount, ...) applied to value. */
@@ -750,7 +753,13 @@ f32 osk_quest_actor_alpha(const OskQuestSys *qs, u32 ref);              /* Actor
 u32 osk_quest_actor_visual_abilities(OskQuestSys *qs, u32 ref, u32 npc);
 /* Effect shaders scripts have on `ref` (EffectShader.Play): EFSH forms; left[] = seconds left, < 0 until stopped. */
 u32 osk_quest_effect_shaders(const OskQuestSys *qs, u32 ref, u32 *efsh, f32 *left, u32 cap);
-u32 osk_quest_shaders(const OskQuestSys *qs, u32 *ref, u32 *efsh, u32 cap); /* everybody's; the whole store is looked through */
+u32 osk_quest_shaders(const OskQuestSys *qs, u32 *ref, u32 *efsh, f32 *ago, u32 cap); /* everybody's, and since when; the whole store is looked through */
+/* The visual effects scripts have on anybody (VisualEffect.Play): whom each is turned to (0 nobody), seconds left (< 0 until stopped). */
+u32 osk_quest_visuals(const OskQuestSys *qs, u32 *ref, u32 *rfct, u32 *target, f32 *left, u32 cap);
+/* What scripts did to somebody's model (the PlaySubGraphAnimation events it knows), oldest first, and put on him (EquipItem). */
+u32 osk_quest_body_events(const OskQuestSys *qs, u32 ref, u32 *name, f32 *ago, u32 cap);
+void osk_quest_body_whole(OskQuestSys *qs, u32 ref); /* it came back to life: none of that any more */
+u32 osk_quest_script_worn(const OskQuestSys *qs, u32 ref, u32 *item, u32 cap);
 u32 osk_quest_dependent_refs(const OskQuestSys *qs, u32 ref, u32 *out, u32 cap); /* AddDependentAnimatedObjectReference */
 /* Pending Game.RequestSave (1) / RequestAutoSave (2): returned once, 0 none. */
 int osk_quest_take_save_request(OskQuestSys *qs);
@@ -1114,6 +1123,10 @@ void osk_quest_player_sits(OskQuestSys *qs, u32 ref);
 /* He is on his way to furniture, in it, or getting up: what scripts registered for on him comes from the clips
  * (osk_quest_anim_event), nothing is made up. */
 void osk_quest_player_plays(OskQuestSys *qs, int on);
+/* The werewolf (quest_beast.c). The player's race as Actor.SetRace left it: 000CDD84 while the player is one. */
+u32 osk_quest_player_race(OskQuestSys *qs);
+int osk_quest_beast_form(const OskQuestSys *qs); /* Game.SetBeastForm: from the start of the change until it is all over */
+int osk_quest_werewolf_feeds(OskQuestSys *qs, u32 body);
 u32 osk_quest_player_seat(const OskQuestSys *qs);            /* the furniture the player uses now (0 none) */
 /* Teleport door route (quest_ai.osk 'DOOR'): a door in space (world, cell) nearest to pos that leads to
  * (to_world, to_cell), or, from an interior, to any exterior. Returns the door ref (0 = none), where to stand to use it
@@ -1307,6 +1320,10 @@ void osk_quest_set_commander(OskQuestSys *qs, u32 actor, u32 commander);
 void osk_quest_conjured(OskQuestSys *qs, u32 ref, u32 base);
 u32 osk_quest_commander(const OskQuestSys *qs, u32 actor);
 int osk_quest_is_teammate(const OskQuestSys *qs, u32 actor); /* SetPlayerTeammate */
+void osk_quest_set_teammate(OskQuestSys *qs, u32 actor, int on, int favors);
+int osk_quest_takes_orders(const OskQuestSys *qs, u32 actor); /* ... of one who does favours (its second argument) */
+int osk_quest_player_rank(OskQuestSys *qs, u32 actor);        /* relationship rank with the player, -4 archnemesis .. 4 lover */
+int osk_quest_reaction(OskQuestSys *qs, u32 a, u32 b);        /* of their factions: 0 neutral 1 enemy 2 ally 3 friend */
 u32 osk_quest_release_commanded(OskQuestSys *qs, u32 commander);
 /* Whom a script (or a fight) has `actor` in combat with, 0 nobody. */
 u32 osk_quest_combat_target(OskQuestSys *qs, u32 actor);

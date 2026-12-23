@@ -837,7 +837,7 @@ static void magic_save() {
             osk_magic_save_apply(&M, &b, nullptr);
             NEAR(osk_magic_av_bonus(&M, 0, 39), 40, 1e-3);
             CHECK(osk_magic_actor_has_keyword(&M, 0, 0x1EA72) == whole);
-            CHECK(osk_magic_detects(&M, OSK_MTGT_TYPED | OSK_MTGT_UNDEAD, 100) == !whole && osk_magic_detects(&M, OSK_MTGT_TYPED, 100));
+            CHECK(osk_magic_detects(&M, OSK_MTGT_TYPED | OSK_MTGT_UNDEAD, 0, 100) == !whole && osk_magic_detects(&M, OSK_MTGT_TYPED, 0, 100));
             if (whole) CHECK(osk_magic_dispel_effect(&M, 0, 10) == 1 && osk_magic_actor_has_spell(&M, 0, 0x5010)); // 10 x 5 < 341
             if (whole) cast_at(life, 0);
         }

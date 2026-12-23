@@ -33,6 +33,8 @@ int osk_art_has(u64 model);
 OskArtId osk_art_start(u64 model, const f32 world[12], f32 life, const OskArtTime *time);
 void osk_art_move(OskArtId id, const f32 world[12]);
 void osk_art_stop(OskArtId id);
+/* The model is in that sequence of it (low word of osk_path_key) from its first second on; without it, on its own clock. */
+void osk_art_sequence(OskArtId id, u32 name);
 /* The casting art of a hand; copy: 0 the player's left hand, 1 the right one, 2 anybody else's (osk/castart.h). 0 when the
  * model has no states (converted before effects v8): osk_art_start, then. */
 OskArtId osk_art_start_cast(u64 model, const f32 world[12], u32 copy);

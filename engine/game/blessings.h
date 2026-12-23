@@ -385,11 +385,7 @@ OskShrineDivine osk_blessings_shrine_from_form(u32 form_id);
 const OskDiseaseInfo *osk_blessings_disease_info(OskDisease disease);
 /* The built-in disease of a SPEL (attack spells of the races and the trap variants included); OSK_DISEASE_COUNT none. */
 OskDisease osk_blessings_disease_from_form(u32 spell_form);
-/* The disease a creature's attacks carry in Skyrim.esm (RACE attack spells), by race editor id or English name:
- * wolf and fox Rockjoint, skeever Ataxia, bear Bone Break Fever, sabre cat Witbane, chaurus Rattles, hagraven Brain Rot,
- * vampires Sanguinare Vampiris. OSK_DISEASE_COUNT none. */
-OskDisease osk_blessings_disease_of_creature(const char *name);
-/* Chance that one hit of such a creature passes it on (RACE attack spell chance), percent, before disease resistance. */
+/* Chance that one blow (RACE attack spell) with it passes it on: its MGEF's GetRandomPercent, before disease resistance. */
 f32 osk_blessings_disease_chance(OskDisease d);
 /* 1 when the state here already carries the SPEL's effects (stones, shrines, diseases, vampire and werewolf abilities):
  * the generic ability path must not add them a second time. */

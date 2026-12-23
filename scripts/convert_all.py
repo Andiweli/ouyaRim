@@ -44,7 +44,7 @@ EXE = ".exe" if WINDOWS else ""
 # pvs is optional and last: the game runs without its file (mounted when present), and it takes longer than all the
 # others together, so the data is complete and can be copied while it still runs. Every other stage makes files the
 # game needs as tested on HARDWARE.
-STAGES = ("records scripts questai env world anims horses tails actors player doors meshes world2 waters lodblk collision navmesh chargen audio "
+STAGES = ("records scripts questai env world anims horses werewolf tails actors player doors meshes world2 waters lodblk collision navmesh chargen audio "
           "voices effects ui worldmap lodsnow occmesh actorlod textail relayout atsolid pvs physics").split()
 OPTIONAL_STAGES = ["pvs"]
 # The format of each stage's files. A stage's mark records the format it was made at; a stage made at an older format
@@ -95,6 +95,7 @@ OPTIONAL_STAGES = ["pvs"]
 #   records v11 / actors v8 (the staffs people hold, ATTA, and their models in actors_static.osk).
 #   anims v5 (anims_turn.osk: the dragon priests' casting clips).
 #   anims v6 (anims_turn.osk: the animals' swimming clips).
+#   anims v7 (anims_turn.osk: steps to every side and back, getting up from the ground).
 #   navmesh v2 (33 meshes with a corner no triangle uses were left out, the whole of Ustengrav's first level among them).
 #   questai v8 (DNAV: hatches in a ceiling nobody gets up to; the marker into Riften's jail led through the lake).
 #   questai v9 (TRKW: the keyword a trigger volume asks for: the player's alone, a Companion's).
@@ -112,11 +113,16 @@ OPTIONAL_STAGES = ["pvs"]
 #   effects v8 (magicfx.osk: what a spell holds in the hand, state by state; particles.osk: what else a clip drives).
 #   player v7 (first person with a shield or a torch in the left hand), doors v8 (LKCL: the lockpicking menu's own movements), ui v5
 #   (the Skeleton Key in the lock), ui v6 (tutorialmenu: the boxes that explain a thing the first time).
-#   records v16 (FSUB: the keywords of furniture; the smiths' lessons ask at which bench a thing was made. PRKE: a choice's fragment.
+#   effects v10 (magicfx.osk, particles.osk: the art of VisualEffects, Alduin's skeleton, what scripts make a body's model do).
+#   werewolf: a new stage (werewolf.osk, 3 MB: the clips of the player as a werewolf, and of the change).
+#   physics v6 (everything somebody can carry has its rigid body, not only what the world places: dropped steel swords hung in
+#   the air).
+#   records v16 (EFCD: the conditions of every magic effect: Soul Trap, chances to paralyse, traps by the player's level).
+#   records v17 (FSUB: the keywords of furniture; the smiths' lessons ask at which bench a thing was made. PRKE: a choice's fragment.
 #   XLRT: what kind of place a marker says it is itself; two of three roadside encounters found no centre and never began).
-STAGE_FORMAT = {"env": 2, "records": 16, "scripts": 3, "doors": 12, "questai": 10, "actors": 9, "player": 7, "meshes": 8, "world": 3,
-                "world2": 4, "lodblk": 2, "anims": 6, "collision": 5, "effects": 9, "ui": 6, "audio": 5, "voices": 4,
-                "occmesh": 3, "physics": 5, "navmesh": 3, "tails": 2, "waters": 2}
+STAGE_FORMAT = {"env": 2, "records": 17, "scripts": 3, "doors": 12, "questai": 10, "actors": 9, "player": 7, "meshes": 8, "world": 3,
+                "world2": 4, "lodblk": 2, "anims": 7, "collision": 5, "effects": 10, "ui": 6, "audio": 5, "voices": 4,
+                "occmesh": 3, "physics": 6, "navmesh": 3, "tails": 2, "waters": 2}
 
 
 def merge_paks(out, paks):
@@ -185,6 +191,7 @@ STAGE_DESC = {
     "world": "The world, every worldspace and interior (first pass)",
     "anims": "Animations, skeletons, ragdolls",
     "horses": "Riding: horses and riders",
+    "werewolf": "The player as a werewolf",
     "tails": "The tails of Khajiit and Argonians",
     "actors": "People, creatures and what they carry",
     "player": "The player: first person, arrows, combat sounds",
@@ -216,7 +223,7 @@ UI_MOVIES = ("bartermenu book bookmenu containermenu craftingmenu dialoguemenu f
 WORLD_OUTS = "mesh_variants.txt world_tamriel.osk worlds.osk interiors.osk landhide.osk lights.osk".split()
 CONVERTERS = """osk-records osk-script osk-questai osk-env osk-sky osk-tex osk-world osk-anim osk-ragdoll osk-skin osk-mesh
 osk-combatsnd osk-collision osk-physics osk-navmesh osk-navroute osk-chargen osk-audio osk-soundscape osk-doors osk-emittance
-osk-snow osk-effpal osk-particles osk-castart osk-hud osk-oswz osk-skillsky osk-map osk-uirec osk-worldmap osk-lodsnow osk-occmesh
+osk-snow osk-effpal osk-particles osk-castart osk-bodyfx osk-hud osk-oswz osk-skillsky osk-map osk-uirec osk-worldmap osk-lodsnow osk-occmesh
 osk-pvs osk-actorlod osk-textail osk-pakorder osk-bsa""".split()
 # The paks the game mounts after textures.osk that hold meshes or textures, in its mount order (engine/app/app.c, then
 # engine/actor/actor.c and the player's paks); the last one that has a key wins, so the game draws, say, the elven sword
@@ -246,6 +253,7 @@ def stage_outs(s, extra_voices=True):
         "env": "env.osk roomenv.osk sky.osk stars.osk stars_tex.osk skyfx.osk env_textures_needed.txt",
         "anims": "anims.osk anims_turn.osk ragdoll.osk fpcam.osk",
         "horses": "horses.osk",
+        "werewolf": "werewolf.osk",
         "tails": "tails.osk",
         "actors": "actors.osk actors_npc.osk actors_npc_tex.osk actors_static.osk actors_static_tex.osk",
         "player": "player_anims.osk player_skin.osk player_moves.osk arrows.osk bows.osk combatsnd.osk",
@@ -580,6 +588,17 @@ class Converter:
         self.publish("horses.osk")
         self.rmtree(S)
 
+    def stage_werewolf(self): # (a stage of its own: an install that lacks only this file makes only this file)
+        S = self.scratch("werewolf")
+        self.run(self.t("osk-anim"), "convert", self.data + "/Skyrim - Animations.bsa", S + "/clips.osk",
+                 self.o("logs/werewolf_report.md"), self.lists + "/werewolf.txt")
+        # the fur that comes through while he changes, with its material's animation
+        self.run(self.t("osk-skin"), "--outdir", S, "--data", self.data, "--anims", self.o("anims.osk"), "--matanim", "--out", S + "/fur.osk",
+                 "meshes/effects/fxwerewolftransitionskin.nif")
+        merge_paks(self.o("werewolf.osk.tmp"), [S + "/clips.osk", S + "/fur.osk"])
+        self.publish("werewolf.osk")
+        self.rmtree(S)
+
     def stage_tails(self): # (a stage of its own: an install that lacks only this file makes only this file)
         self.run(self.t("osk-anim"), "tails", self.data + "/Skyrim - Animations.bsa", self.o("tails.osk.tmp"), self.o("anims.osk"),
                  self.o("anims_turn.osk"), self.o("horses.osk"))
@@ -686,7 +705,11 @@ class Converter:
         self.publish("collision.osk")
 
     def stage_physics(self):
-        self.run(self.t("osk-physics"), "--data", self.data, *self.mesh_lists(), "--out", self.o("physics.osk.tmp"), *self.th)
+        S = self.scratch("physics")
+        self.run(self.t("osk-uirec"), "--lang", self.lang, "--data", self.data, "--out", S + "/ui.osk", "--models", S + "/items.txt")
+        self.run(self.t("osk-physics"), "--data", self.data, *self.mesh_lists(), "--list", S + "/items.txt", "--out",
+                 self.o("physics.osk.tmp"), *self.th)
+        self.rmtree(S)
         self.publish("physics.osk")
 
     def stage_navmesh(self):
@@ -784,9 +807,18 @@ class Converter:
                  M + "/magicfx.osk", *self.th)
         # what a spell holds in the hand, with all its states (osk/castart.h)
         self.run(self.t("osk-castart"), "--data", D, "--list", S + "/magic_models.txt", "--out", M + "/castart.osk")
-        merge_paks(self.o("magicfx.osk.tmp"), [M + "/magicfx.osk", S + "/placed.osk", M + "/castart.osk"])
+        # what scripts make a body's own model do, and the bones their visual effects hang on (osk/bodyfx.h). Alduin's
+        # skeleton is on nobody's list of clothes: his death puts it on him
+        self.write_lines(M + "/worn.txt", ["meshes/actors/dragon/character assets/alduinunderskin.nif"])
+        W = self.scratch("effects_worn")
+        self.run(self.t("osk-skin"), "--outdir", W, "--data", D, "--list", M + "/worn.txt", "--anims", self.o("anims.osk"), "--out", M + "/worn.osk", *self.th)
+        self.write_lines(M + "/bodies.txt", self.read_lines(self.o("actors_meshes_needed.txt")) + self.read_lines(M + "/worn.txt"))
+        self.run(self.t("osk-bodyfx"), "--data", D, "--bodies", M + "/bodies.txt", "--variants", self.o("actors_variants.txt"),
+                 "--arts", S + "/magic_models.txt", "--out", M + "/bodyfx.osk")
+        merge_paks(self.o("magicfx.osk.tmp"), [M + "/magicfx.osk", S + "/placed.osk", M + "/castart.osk", M + "/worn.osk", M + "/bodyfx.osk"])
         # ... and of what spells and enchantments lay over bodies and weapons (EFSH)
-        self.write_lines(M + "/tex_all.txt", sorted(set(self.read_lines(M + "/textures_referenced.txt")) | set(self.read_lines(S + "/shader_tex.txt"))))
+        self.write_lines(M + "/tex_all.txt", sorted(set(self.read_lines(M + "/textures_referenced.txt")) | set(self.read_lines(S + "/shader_tex.txt")) | set(self.read_lines(W + "/actors_textures_referenced.txt"))))
+        self.rmtree(W)
         with open(M + "/tex_new.raw", "wb") as f:
             self.run(sys.executable, "-I", "-X", "utf8", ROOT + "/scripts/pak_missing.py", M + "/tex_all.txt",
                      self.o("textures.osk"), self.o("particles_tex.osk"), stdout=f)
@@ -801,11 +833,11 @@ class Converter:
         S, D = self.scratch("ui"), self.data
         # the baked HUD, system menus and race menu, and the game's own menu movies (packed: the game reads NAME.oswz
         # first)
-        self.run(self.t("osk-hud"), "bake", D, self.o("hud.osk.tmp"))
+        self.run(self.t("osk-hud"), "bake", D, self.o("hud.osk.tmp"), "--lang", self.lang)
         self.publish("hud.osk")
-        self.run(self.t("osk-hud"), "bake-menus", D, self.o("menus.osk.tmp"))
+        self.run(self.t("osk-hud"), "bake-menus", D, self.o("menus.osk.tmp"), "--lang", self.lang)
         self.publish("menus.osk")
-        self.run(self.t("osk-hud"), "bake-racemenu", D, self.o("racemenu.osk.tmp"))
+        self.run(self.t("osk-hud"), "bake-racemenu", D, self.o("racemenu.osk.tmp"), "--lang", self.lang)
         self.publish("racemenu.osk")
         # the movies are interface/NAME.swf or interface/exported/NAME.gfx, in the archive or as loose files (those win)
         with open(S + "/bsa_interface.txt", "wb") as f:
@@ -830,7 +862,7 @@ class Converter:
             if m == "book":
                 fonts = ["$SkyrimBooks=18,34", "$HandwrittenFont=18,30", "$DaedricFont=18,34", "$DragonFont=18,34",
                          "$DwemerFont=18", "$FalmerFont=18", "$MageScriptFont=18", "$SkyrimBooks_UnreadableFont=18"]
-            self.run(self.t("osk-hud"), "swf", D, mv, S + "/" + m + ".oswf", *fonts)
+            self.run(self.t("osk-hud"), "swf", D, mv, S + "/" + m + ".oswf", *fonts, "--lang", self.lang)
         self.run(self.t("osk-oswz"), S, *sorted(glob.glob(glob.escape(S) + "/*.oswf")))
         for m in UI_MOVIES:
             for ext in (".oswf", ".oswz"):
@@ -1149,8 +1181,10 @@ def main(argv):
             previous_lang = f.read().strip() or "English"
     except OSError:
         previous_lang = "English"
-    if previous_lang.lower() != lang.lower():
-        say(f"convert_all: language changed from {previous_lang} to {lang}; completed stages will be rebuilt")
+    # "German 2": since 1.1 every text is UTF-8 and the menus' own labels are in the language too; before, only English came out right
+    lang_mark = lang if lang.lower() == "english" else lang + " 2"
+    if previous_lang.lower() != lang_mark.lower():
+        say(f"convert_all: language changed from {previous_lang} to {lang_mark}; completed stages will be rebuilt")
         for s in STAGES:
             try:
                 os.remove(os.path.join(stages_dir, s + ".done"))
@@ -1161,7 +1195,7 @@ def main(argv):
         except OSError:
             pass
     with open(os.path.join(stages_dir, "language.tmp"), "w", newline="\n") as f:
-        f.write(lang + "\n")
+        f.write(lang_mark + "\n")
     replace(os.path.join(stages_dir, "language.tmp"), os.path.join(stages_dir, "language"))
     t0 = time.time()
 

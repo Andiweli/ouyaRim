@@ -2,6 +2,7 @@
 #include "game/play_perks.h"
 #include "inventory/inventory.h"
 #include "inventory/inv_internal.h"
+#include "core/say.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -1072,11 +1073,12 @@ u32 osk_inv_weapon_poison(u32 *poison_form, u32 *charges_left, OskItemEffect *ou
     return osk_inv_weapon_poison_for(active_poison_weapon(), poison_form, charges_left, out_fx, max_fx);
 }
 
-static u32 consume_poison_for(u32 weapon_form, int hand, OskItemEffect *out_fx, u32 max_fx) {
+static u32 consume_poison_for(u32 weapon_form, int hand, OskItemEffect *out_fx, u32 max_fx, u32 *poison) {
     const int at = osk_inv_extra_used() ? weapon_stack(weapon_form, hand) : -1;
     OskItemExtra x;
     if (at < 0 || !(osk_inv_stack_extra(&P.inv.s[at], &x) & OSK_XD_POISON)) return 0;
     const u32 n = poison_effects(x.poison, out_fx, max_fx);
+    if (poison) *poison = x.poison;
     if (--x.poison_doses == 0) x.has &= ~(u32)OSK_XD_POISON;
     set_extra(&P.inv, at, hand, &x);
     return n;
@@ -1084,7 +1086,7 @@ static u32 consume_poison_for(u32 weapon_form, int hand, OskItemEffect *out_fx, 
 
 u32 osk_inv_weapon_consume_poison(OskItemEffect *out_fx, u32 max_fx) {
     player_init_once();
-    return consume_poison_for(active_poison_weapon(), -1, out_fx, max_fx);
+    return consume_poison_for(active_poison_weapon(), -1, out_fx, max_fx, NULL);
 }
 
 /* ------------------------------------------------------------------ weapon enchantment charge & strike */
@@ -1260,7 +1262,12 @@ int osk_inv_weapon_strike_hand(u32 weapon_form, int hand, OskWeaponStrikeResult 
                 if (cur <= 0.f) { cur = 0.f; out->depleted = 1; }
                 set_charge(weapon_form, at, hand, cur, mx);
                 out->triggered_ench = 1;
+                const OskMadeItem *made = osk_item_made(weapon_form);
+                OskItemInfo it;
+                info_of(weapon_form, &it);
+                out->ench = made && made->n > 0 && made->ench ? made->ench : it.enchantment;
                 for (u32 i = 0; i < nfx; i++) classify_strike_effect(out, &fx[i]);
+                out->ench_effects = out->effect_count;
             } else {
                 out->depleted = 1;
             }
@@ -1268,7 +1275,7 @@ int osk_inv_weapon_strike_hand(u32 weapon_form, int hand, OskWeaponStrikeResult 
     }
     if (weapon_form) {
         OskItemEffect pfx[OSK_ITEM_EFFECTS];
-        u32 np = consume_poison_for(weapon_form, hand, pfx, OSK_ITEM_EFFECTS);
+        u32 np = consume_poison_for(weapon_form, hand, pfx, OSK_ITEM_EFFECTS, &out->poison);
         if (np > 0) {
             out->triggered_poison = 1;
             for (u32 i = 0; i < np; i++) classify_strike_effect(out, &pfx[i]);
@@ -1433,7 +1440,7 @@ int osk_inv_soul_trap_capture(u32 soul_level, int is_black, u32 *out_gem_form) {
         m.kind = OSK_ITEM_SOULGEM;
         m.quality = (u8)soul_level;
         m.value = it.value + (s32)(soul_level * 25u);
-        snprintf(m.name, sizeof m.name, "%.28s (%s)", it.name, kSName[soul_level]);
+        snprintf(m.name, sizeof m.name, "%.28s (%s)", it.name, osk_say(kSName[soul_level]));
         filled = osk_items_make(&m);
         if (!filled) return 0;
     }
@@ -1444,6 +1451,7 @@ int osk_inv_soul_trap_capture(u32 soul_level, int is_black, u32 *out_gem_form) {
     return 1;
 }
 
+f32 osk_inv_recharge_amount(u32 weapon_form, u32 soul) { return osk_pperk_recharge(s_perks, osk_item_base(weapon_form), soul); }
 OskResult osk_inv_weapon_recharge(u32 weapon_form, u32 soulgem_form) {
     player_init_once();
     if (!weapon_form || !soulgem_form) return OSK_ERR_NOT_FOUND;
@@ -1457,8 +1465,13 @@ OskResult osk_inv_weapon_recharge(u32 weapon_form, u32 soulgem_form) {
     if (cur >= mx - 0.01f) return OSK_ERR_UNSUPPORTED;
     const u8 soul_lv = osk_inv_soulgem_soul_level(soulgem_form);
     if (soul_lv == 0) return OSK_ERR_UNSUPPORTED;
-    cur += osk_pperk_recharge(s_perks, osk_item_base(weapon_form), soul_lv);
+    const f32 got = osk_inv_recharge_amount(weapon_form, soul_lv);
+    cur += got;
     set_charge(weapon_form, at, -1, cur > mx ? mx : cur, mx);
+    if (s_learnt_fn && got > 0.f) { /* TESV.exe 0x86ab00: of all that was in the gem */
+        static OskRecGmstCache c;
+        s_learnt_fn(OSK_AV_ENCHANTING, got * osk_rec_gmst_f32_cached(&c, "fSkillUsageRechargeMult", 0.0002f));
+    }
     osk_inv_soulgem_consume(soulgem_form);
     P.inv.revision++;
     return OSK_OK;

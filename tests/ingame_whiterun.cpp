@@ -166,12 +166,13 @@ static void kill_the_dragon() { // Mirmulnir at the Western Watchtower
     bool soul = false;
     for (int i = 0; i < 180 && !soul; i++) { // (a box about what one has learned stops the game)
         if (osk_ui_box_active()) ig_box_answer(0);
-        soul = ig_until(10, [&] { return osk_app_dragon_souls() > was; });
+        soul = ig_until(10, [&] { return osk_app_dragon_souls() > was || osk_quest_stage_done(ig_qs(), MQ104, 90); });
     }
     ig_idle(120);
     ig_note("then: box %d, menu %d", osk_ui_box_active(), (int)osk_ui_screen());
     for (int i = 0; i < 4 && osk_ui_box_active(); i++) ig_box_answer(0), ig_idle(30); // (what one reads about shouts)
-    IG_CHECK(soul, "its soul goes over to the player (%u)", (unsigned)osk_app_dragon_souls());
+    IG_CHECK(soul, "its soul goes over to the player");
+    IG_CHECK((osk_quest_word_state(ig_qs(), FUS) & OSK_QWORD_UNLOCKED) && osk_app_dragon_souls() == was, "and into Fus at once, as MQ104 has it (word %u, souls %u)", (unsigned)osk_quest_word_state(ig_qs(), FUS), (unsigned)osk_app_dragon_souls());
     IG_CHECK(osk_quest_stage_done(ig_qs(), MQ104, 90), "MQ104 knows (stage %d: \"%s\")", (int)stage(MQ104), objective().c_str());
 }
 // However a dragon is killed, it ends the same way: dead, on the ground (fallen, if it flew), and one soul for the player, once.
@@ -225,7 +226,9 @@ static void dragons_die() {
         f32 z = 1e30f;
         ig_until(900, [&] { const bool lies = osk_actors_get_loaded(ref, &d) && std::fabs(d.pos[2] - z) < 0.5f; z = d.pos[2]; return lies; });
         ig_stand({d.pos[0] + 250.f, d.pos[1], -2e9f}, 0.f);
-        ig_until(600, [&] { return osk_app_dragon_souls() > souls; });
+        int frames = 0; // its script gives it (MQKillDragonScript.DeathSequence, 19.6 s once the player is near)
+        ig_until(k.souls ? 2400 : 900, [&] { frames++; return osk_app_dragon_souls() > souls; });
+        if (k.way == FAR) IG_CHECK((f32)frames * IG_DT > 19.f && (f32)frames * IG_DT < 23.f, "%s: the soul comes %.1f s after the player does", k.name, (double)((f32)frames * IG_DT));
         osk_actors_get_loaded(ref, &d);
         IG_CHECK(std::fabs(d.pos[2] - ig_player().z) < 250.f, "%s: it lies on the ground (%.0f, the player %.0f, killed at %.0f)", k.name, (double)d.pos[2], (double)ig_player().z, (double)from);
         IG_CHECK(osk_app_dragon_souls() == souls + k.souls, "%s: %u soul(s) (%u -> %u)", k.name, (unsigned)k.souls, (unsigned)souls, (unsigned)osk_app_dragon_souls());
@@ -263,7 +266,7 @@ static void dragon_soul() {
     ig_console("player.modav dragonsouls 1", &said);
     IG_GAP("console-dragonsouls", osk_app_dragon_souls() == souls + 1, "\"player.modav dragonsouls 1\" gives a dragon soul. Seen: \"%s\": DragonSouls (83) is no value the console or Actor.ModActorValue of the player reaches (app.c keeps CB.dragon_souls to itself)", said.c_str());
     if (osk_app_dragon_souls() > souls) ig_console("player.modav dragonsouls -1");
-    if (!osk_app_dragon_souls()) kill_the_dragon();
+    if (!osk_app_dragon_souls()) kill_the_dragon(), ig_console("player.modav dragonsouls 1");
     // a soul in a save
     if (osk_app_dragon_souls()) {
         auto load = [](const std::vector<u8> &img) {
@@ -278,7 +281,7 @@ static void dragon_soul() {
         const u32 before = load(without), after = load(with);
         IG_GAP("dragon-souls-saved", before == souls && after == n, "unspent dragon souls are in a save. Seen: the save from before the dragon's death loads with %u (it had %u), the one after it with %u (%u); a fresh start has 0 whatever the save: app.c counts them in CB.dragon_souls, which no chunk holds; SKIL has a field, OskPlayerSkills.dragon_souls, that nothing fills", (unsigned)before, (unsigned)souls, (unsigned)after, (unsigned)n);
     }
-    // MQ104 has given Fus with the soul. The next word, learned from a wall, costs one
+    // The first dragon's soul went into Fus. The next word, learned from a wall, costs one
     IG_CHECK(osk_quest_word_state(ig_qs(), FUS) & OSK_QWORD_UNLOCKED, "the dragon's death gives Fus (word state %u)", (unsigned)osk_quest_word_state(ig_qs(), FUS));
     osk_quest_set_word_state(ig_qs(), RO, OSK_QWORD_LEARNED);
     ig_idle(5);

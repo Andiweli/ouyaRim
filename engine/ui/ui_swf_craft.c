@@ -135,7 +135,9 @@ static void skill_bar(void) {
     const int k = craft.f.skill - OSK_AV_FIRST_SKILL;
     const OskPlayerSkills *s = W.ctx->skills;
     if (!s || !osk_av_is_skill(craft.f.skill)) return;
-    SwfVal a[3] = {swfm_str(osk_av_names[craft.f.skill]), swf_num(osk_skills_base(s, k)), swf_num(100.0 * (double)osk_skills_progress(s, k))};
+    char name[64];
+    swfm_skill_name(k, name, sizeof name);
+    SwfVal a[3] = {swfm_str(name), swf_num(osk_skills_base(s, k)), swf_num(100.0 * (double)osk_skills_progress(s, k))};
     swfm_call("Menu.BottomBarInfo.UpdateCraftingInfo", 3, a);
 }
 void craft_done(f32 xp, u32 form, s32 count) {
@@ -164,7 +166,7 @@ static void craft_open(void) {
     swfm_call("Menu.InventoryLists.CategoriesListHolder.ListBackground.gotoAndStop", 1, &mouse);
     swfm_call("Menu.InventoryLists.ItemsListHolder.ListBackground.gotoAndStop", 1, &mouse);
     swfm_call("Menu.SetPartitionedFilterMode", 1, &packed);
-    if (craft.mode->title[0]) snprintf(t, sizeof t, "%s: %s", craft.name, craft.mode->title);
+    if (craft.mode->title[0]) snprintf(t, sizeof t, "%s: %s", craft.name, ui_say(craft.mode->title));
     else snprintf(t, sizeof t, "%s", craft.name);
     craft_text("Menu.MenuDescription", t);
     craft_text("Menu.AdditionalDescription", "");
@@ -243,9 +245,9 @@ int osk_ui_open_craft(u32 furniture) {
                    : (craft.f.keyword == GRINDSTONE || craft.f.keyword == ARMOR_BENCH) ? &craft_mode_improve : &craft_mode_make;
     }
     if (ui_row("UNAM", furniture, &name, sizeof name)) ui_stru(name.name, craft.name, sizeof craft.name);
-    if (craft.mode == &craft_mode_improve) snprintf(craft.name, sizeof craft.name, craft.f.keyword == GRINDSTONE ? "Weapon Smithing" : "Armor Smithing");
+    if (craft.mode == &craft_mode_improve) snprintf(craft.name, sizeof craft.name, "%s", ui_say(craft.f.keyword == GRINDSTONE ? "Weapon Smithing" : "Armor Smithing"));
     if (craft.mode == &craft_mode_staff) snprintf(craft.name, sizeof craft.name, "Staff Enchanter");
-    if (craft.mode->clear || craft.mode == &craft_mode_enchant) snprintf(craft.name, sizeof craft.name, "%s", osk_av_names[craft.f.skill]);
+    if (craft.mode->clear || craft.mode == &craft_mode_enchant) swfm_skill_name(craft.f.skill - OSK_AV_FIRST_SKILL, craft.name, sizeof craft.name);
     osk_ui_open(OSK_UI_CRAFT);
     return 1;
 }

@@ -111,7 +111,7 @@ typedef struct OskResSubmeshInfo {
     u8 no_sun;         /* OSK_SUBMESH_NO_SUN */
     u8 billboard;      /* osk/mesh.h [v1.10]: 1 + index into osk_res_mesh_billboards(), 0 = drawn as stored */
     u8 arrow;          /* osk/mesh.h OSK_SUBMESH_ARROW: 1 + which arrow of a quiver, 0 = none */
-    u8 pad;
+    u8 scabbard;       /* a weapon's scabbard (osk_res_set_scabbards): only who wears the weapon shows it */
 } OskResSubmeshInfo;
 
 typedef struct OskResTypeStats {
@@ -256,6 +256,8 @@ u32 osk_res_load_lodsnow(u32 mode);
  * (a second async read per mesh, part of its GPU allocation); NULL = none, the default. The pak must stay mounted. */
 struct OskPak;
 void osk_res_set_actor_lod_pak(const struct OskPak *pak);
+/* Which submeshes of a mesh are a weapon's scabbard (bit = submesh), asked for the meshes loaded from now on. */
+void osk_res_set_scabbards(u32 (*mask)(u64 mesh_key));
 
 /* Per-frame: rebinding, dependency waits, eviction and request issue. Call after osk_stream_pump. */
 void osk_res_update(void);

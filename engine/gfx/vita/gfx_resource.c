@@ -624,6 +624,13 @@ static int at_two_step(const OskMaterial *m, int layout) {
            (m->shader_class == OSK_SHADER_LIT || m->shader_class == OSK_SHADER_LIT_NM || m->shader_class == OSK_SHADER_FOLIAGE);
 }
 
+/* Palettes whose red is nowhere less than their green and blue (looked through texel by texel): effect2_pal_warm_f. */
+static int warm_palette(u64 key) {
+    static u64 fire;
+    if (!fire) fire = osk_path_key("textures/effects/gradients/graddragonholesskinbits.dds"); /* burning dragons, flame atronachs */
+    return key == fire;
+}
+
 /* Greyscale-to-palette variant of an effect (OSK_MAT_PALETTE_COLOR and/or _ALPHA), -1 = none. Opaque ones too (hot coals:
  * grey without it); alpha-tested ones have no such program. Selected per draw
  * only while the palette texture is bound (gfx_sub_program); until then the base effect program draws the
@@ -652,6 +659,7 @@ static s16 palette_program(const OskMaterial *m, int layout, int base_program, u
         vs = synth == OSK_SYNTH_PARTICLE ? "particle2_pal_v" : "effect2_pal_v";
         fs = add ? (pa ? "effect2_pal_ca_add_f" : "effect2_pal_c_add_f")
                  : (pa ? "effect2_pal_ca_f" : "effect2_pal_c_f");
+        if (!add && pa && synth == OSK_SYNTH_PARTICLE && warm_palette(m->env_mask_key) && has_blob("effect2_pal_warm_f")) fs = "effect2_pal_warm_f";
     }
     if (!has_blob(vs) || !has_blob(fs)) return -1;
     return (s16)gfx_program_get(vs, fs, synth == OSK_SYNTH_PARTICLE ? GFX_VL_PARTICLE : layout, blend);

@@ -132,10 +132,11 @@ static int force_greet_hook(void *user, u32 actor, u32 topic);
 
 static int bark_topic(const OskRecDial *d) {
     /* and the miscellaneous reactions: goodbye, bumped into, trespass, stealing, assault, murder, observing a corpse,
-     * time to go */
+     * time to go; a follower given orders: what is it, yes, no, never, that was all */
     static const u32 kMisc[] = {OSK_FOURCC('G', 'B', 'Y', 'E'), OSK_FOURCC('B', 'U', 'M', 'P'), OSK_FOURCC('T', 'R', 'E', 'S'),
                                 OSK_FOURCC('S', 'T', 'O', 'L'), OSK_FOURCC('A', 'S', 'S', 'A'), OSK_FOURCC('M', 'U', 'R', 'D'),
-                                OSK_FOURCC('O', 'B', 'S', 'V'), OSK_FOURCC('T', 'I', 'M', 'E')};
+                                OSK_FOURCC('O', 'B', 'S', 'V'), OSK_FOURCC('T', 'I', 'M', 'E'), OSK_FOURCC('S', 'H', 'O', 'W'), OSK_FOURCC('A', 'G', 'R', 'E'),
+                                OSK_FOURCC('R', 'E', 'F', 'U'), OSK_FOURCC('M', 'R', 'E', 'F'), OSK_FOURCC('F', 'E', 'X', 'T')};
     for (u32 i = 0; i < OSK_ARRAY_COUNT(kMisc); i++) if (d->subtype == kMisc[i]) return 1;
     return d->category == OSK_DIAL_CAT_COMBAT || d->category == OSK_DIAL_CAT_DETECTION || d->subtype == OSK_FOURCC('H', 'E', 'L', 'O') ||
            d->subtype == OSK_FOURCC('I', 'D', 'L', 'E');

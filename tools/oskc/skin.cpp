@@ -268,6 +268,54 @@ std::vector<f32> smooth_normals(const std::vector<f32> &pos, const std::vector<u
     return out;
 }
 
+/* A cut-out whose vertices have an alpha of their own while its threshold moves (the werewolf's fur coming through: the back
+ * first, the arms last). The skinned shaders have no vertex alpha, so its triangles go into eight parts by it, each a material
+ * whose threshold is divided by it. `share`: the alpha of each geometry returned; empty = there is no such cut-out. */
+static std::vector<NifGeom> alpha_bands(const std::vector<NifGeom> &src, std::vector<f32> &share) {
+    std::vector<NifGeom> out;
+    bool any = false;
+    for (const NifGeom &g : src) {
+        const size_t nv = g.pos.size() / 3;
+        OskMaterial m;
+        MeshStats mst;
+        MatAnimStats ast;
+        std::vector<std::string> tex;
+        u32 flags = 0;
+        bool moves = false;
+        if (g.skinned && g.col.size() >= nv * 4) {
+            m = build_material(g.mat, true, false, MeshOptions(), tex, mst);
+            if ((m.flags & OSK_MAT_ALPHA_TEST) && (m.flags & OSK_MAT_VERTEX_ALPHA))
+                for (const MatAnimTrack &t : build_matanim_tracks(g.mat, m, flags, ast)) moves |= t.t.target == OSK_MATANIM_ALPHA_TEST_REF;
+        }
+        if (!moves) { out.push_back(g), share.push_back(1.f); continue; }
+        any = true;
+        const u32 n = 8;
+        auto alpha = [&](u32 a, u32 b, u32 c) { return (g.col[a * 4 + 3] + g.col[b * 4 + 3] + g.col[c * 4 + 3]) / 3.f; };
+        auto in = [&](f32 a, u32 k) { return std::min(n - 1, (u32)(std::max(0.f, a) * (f32)n)) == k; };
+        for (u32 k = 0; k < n; k++) {
+            NifGeom part = g;
+            double sum = 0;
+            part.tris.clear();
+            for (size_t t = 0; t + 2 < g.tris.size(); t += 3) {
+                const f32 a = alpha(g.tris[t], g.tris[t + 1], g.tris[t + 2]);
+                if (in(a, k)) part.tris.insert(part.tris.end(), &g.tris[t], &g.tris[t] + 3), sum += a;
+            }
+            for (size_t q = 0; q < g.skin.parts.size(); q++) {
+                const NifSkinPartition &p = g.skin.parts[q];
+                std::vector<u32> keep;
+                for (size_t t = 0; t + 2 < p.tris.size(); t += 3)
+                    if (in(alpha(p.vmap[p.tris[t]], p.vmap[p.tris[t + 1]], p.vmap[p.tris[t + 2]]), k)) keep.insert(keep.end(), &p.tris[t], &p.tris[t] + 3);
+                part.skin.parts[q].tris.assign(keep.begin(), keep.end());
+            }
+            if (part.tris.empty()) continue;
+            share.push_back(std::max(0.02f, (f32)(sum / (double)(part.tris.size() / 3))));
+            out.push_back(std::move(part));
+        }
+    }
+    if (!any) share.clear();
+    return out;
+}
+
 bool build_skinned_mesh(const NifFile &nif, const std::string &path, const SkinOptions &opt, SkinResult &out,
                         std::string &err) {
     out = SkinResult();
@@ -332,7 +380,11 @@ bool build_skinned_mesh(const NifFile &nif, const std::string &path, const SkinO
         if (jaw.ok) st.jaw_angle = jaw.a, st.jaw_hinge[0] = jaw.y0, st.jaw_hinge[1] = jaw.z0;
     }
 
-    for (const NifGeom &g : nif.geoms) {
+    std::vector<f32> band;
+    const std::vector<NifGeom> bands = opt.matanim ? alpha_bands(nif.geoms, band) : std::vector<NifGeom>();
+    const std::vector<NifGeom> &geoms = band.empty() ? nif.geoms : bands;
+    for (const NifGeom &g : geoms) {
+        const f32 share = band.empty() ? 1.f : band[(size_t)(&g - geoms.data())];
         if (!g.skinned) { st.static_geoms_ignored++; continue; }
         if (g.tris.empty()) continue;
         const NifSkin &sk = g.skin;
@@ -349,6 +401,13 @@ bool build_skinned_mesh(const NifFile &nif, const std::string &path, const SkinO
         std::vector<MatAnimTrack> anim;
         if (opt.matanim) anim = build_matanim_tracks(g.mat, m, anim_flags, anim_st);
         m.flags |= anim_flags;
+        if (share < 1.f) { // tex * share > ref is tex > ref / share
+            auto over = [&](f32 ref) { return std::min(255.f, ref / share); };
+            m.alpha_ref = (decltype(m.alpha_ref))(over((f32)m.alpha_ref) + 0.5f);
+            for (MatAnimTrack &t : anim)
+                if (t.t.target == OSK_MATANIM_ALPHA_TEST_REF)
+                    for (OskMatAnimKey &k : t.keys) k.value[0] = std::min(1e4f, k.value[0] / share);
+        }
         u16 mi = 0xFFFF;
         for (size_t i = 0; i < mats.size(); i++)
             if (!std::memcmp(&mats[i], &m, sizeof m) && mat_anim[i] == anim) mi = (u16)i;

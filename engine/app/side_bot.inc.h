@@ -21,7 +21,7 @@ static u32 side_quest(void) { return SIDE.quest; }
 /* what he presses, or whom he speaks to, where he stands: the marker's, or a goal that is done that way */
 static int side_presses(void) {
     if (!side_on()) return 1;
-    if (s_order.ref) return 0; /* (CROSS is an order now) */
+    if (ORD.ref) return 0; /* (CROSS is an order now) */
     if (!SIDE.have) return !s_side_kill;
     if (SIDE.used) return 0;
     return SIDE.g.how == OSK_SIDE_TALK || SIDE.g.how == OSK_SIDE_USE || SIDE.g.how == OSK_SIDE_CRAFT || SIDE.g.how == OSK_SIDE_LEAVE || (SIDE.g.how == OSK_SIDE_TAKE && !SIDE.kill) || BOT.t.door;
@@ -567,14 +567,18 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         break;
     case OSK_SIDE_ORDER: { /* "I need you to do something": the thing under the crosshair, and CROSS */
         static f32 on_it;
-        on_it = s_order.aim_ref == g->ref ? on_it + dt : 0.f;
-        if (s_order.given) {
-            if (!s_order.doing) side_done("as he was told");
-        } else if (!s_order.ref) side_done("nobody waits for an order");
-        else if (on_it > 0.3f) on_it = 0.f, order_give(s_order.aim, s_order.aim_ref, s_order.aim_pos); /* (what CROSS does now) */
+        on_it = ORD.now.ref == g->ref ? on_it + dt : 0.f;
+        if (ORD.given) {
+            if (!ORD.doing) side_done("as he was told");
+        } else if (!ORD.ref && !ORD.asked) side_done("nobody waits for an order");
+        else if (!ORD.ref) break;
+        else if (on_it > 0.3f) on_it = 0.f, orders_give(&ORD.now); /* (what CROSS does now) */
         else if (SIDE.at_t > 12.f) {
-            OSK_LOGW("side: BY HAND: %08x never under the crosshair (order; it is on %08x)", (unsigned)g->ref, (unsigned)s_order.aim_ref);
-            if (!order_give(order_kind(qs, g->ref, 0), g->ref, t.pos)) side_done("he will not");
+            OSK_LOGW("side: BY HAND: %08x never under the crosshair (order; it is on %08x)", (unsigned)g->ref, (unsigned)ORD.now.ref);
+            OrderAim o = {osk_quest_is_furniture(qs, g->ref) ? ORDER_SIT : osk_quest_ref_is_actor(qs, g->ref) ? ORDER_ATTACK : ORDER_USE, 0, g->ref, osk_quest_ref_base(qs, g->ref)};
+            memcpy(o.pos, t.pos, sizeof o.pos);
+            orders_give(&o);
+            if (!ORD.doing) side_done("he will not");
         }
         break;
     }

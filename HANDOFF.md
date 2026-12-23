@@ -1797,4 +1797,53 @@ the same spot.
 - **Quick keys:** favorites menu D-pad left / right gives an item key 1 / 2, SELECT + D-pad left / right uses it; both are saved.
 - **Falling out of a level** puts the player back where he last stood (`player_fell_out`).
 - **Arrest:** guards stop fighting while they talk to you and after you pay.
-- Open: follower orders ("I need you to do something").
+- **Follower orders** (`app_orders.inc.h`, `ingame_orders.cpp`, scenario 20): CROSS held on a follower, or "I need you to do something". Load
+  doors are walked to, not gone through. Script step `hire REF` makes somebody a follower.
+- **Recharging** (ui_swf_menus.c `gem_list`): Skyrim's own list on the item card, SELECT in the inventory; teaches Enchanting. The card's `charge`
+  is what the weapon has, `usedCharge` what the next hit leaves (0x86cfe0). `osk-sim --menus`: "open spend FORM TIMES" uses charge up.
+- **Playable werewolf** (`app_beast.inc.h`, docs/werewolf/README.md, scenario 21).
+- **Weapons that leave the hand** (scenario 22): `osk_actors_disarm` / `app_disarm`: the weapon lies on the ground, its owner fights with his
+  fists until he has fetched it; who dies with it in his hand drops it. They are `OskDroppedItem`s with `from` (WITM save v3), still among their
+  owner's things: taking one from either place takes it from both (`inv_fallen_sync`). People run from Fear and low confidence too, not only animals.
+- **Three clocks** (`clocks_frame`, app.c): real (view, fades, HUD), the player's (his body, casting, what works on him), the world's (all else).
+  Slow Time: world 0.3 / 0.2 / 0.1, reached by a tenth a frame, player 0.6. `OskMagicFrameIn.world` is the world's beside the player's.
+- App script: `aim UP` keeps the view on the nearest living one while a spell or shout charges.
+- **Paralysed** (`osk_actors_paralyze`): one falls as a ragdoll, lies until it is over and gets up with the game's own clips
+  (`kUpClips`, `kd_behave`), as after Unrelenting Force.
+- **Steps to every side** (scenario 23): the hero in third person (`kGait`, player_body.c; three sets kept, read when first needed, women
+  have their own) and everybody else (`actor_gait.inc.h`) step sideways and back with the game's clips, eyes on the foe. Fighters nearer
+  than 0.75 of their reach step back to it now and then (fCombatBackoff*, TESV.exe 0x7f83e0, 0x7f7380). Walking is no longer half
+  blended with standing below the clip's pace, the clip is slowed instead. **Needs the animations converted again** (`anims` 7).
+- **Poison** asks before it goes on the weapon. The HUD's own invented labels are gone.
+
+## 1.1: throwing, loose weapons, explosions, languages (2026-12-24)
+
+- **Thrown people** (`osk_actors_throw`, `cb_throw`, `cb_player_falls`): Unrelenting Force with three words throws (the ragdoll takes the speed), one word only
+  staggers; the player tumbles in third person, lies, gets up. Dead people take impulses, the living stand on their feet.
+- **Explosions** (`script_explode`): damage falls with 1-(d/r)^2; EXPL flags bits 2-3 say who is knocked down (1 all, 3 all but the player, 2 by the damage: more than
+  fKnockdownBaseHealthThreshold % of the health), and only above fExplosionForceKnockdownMinimum. `KnockAreaEffect` staggers, it never throws.
+- **Loose things**: every carried item has its rigid body (physics 6: convert_all passes osk-uirec's list of models to osk-physics); a loose or placed weapon has no
+  scabbard (0x4739e0, `osk_res_set_scabbards`).
+- **Shouts at a place** (Call of Valor, TARGET_LOCATION) go with a projectile; conjured people without a look of their own appear at once.
+- **Words**: whatever the engine says itself is the game's own text (GMST), in the data's language: `ui_say("English")`, table `engine/ui/ui_say.inc.h` (English -> GMST
+  name); below the ui `osk_say` (core/say.h). A text that is not in the table is shown as it is: add a row when a new one is written.
+- **Languages**: all texts are UTF-8 from the converter on (strings_table.cpp turns the 1250/1251/1252 tables into it), `osk/utf8.h` reads them and makes capitals;
+  osk-hud takes `--lang`: the menus' labels from Interface/Translate_LANG.txt, the glyphs the language needs. Data of another language made before 1.1 is
+  converted again as a whole ("German 2" in .stages/language). There is only English data here: tested with an invented German (umlauts in every word) through the menus
+  and all main quest chapters; Polish, Czech, Russian and Japanese are untested. No rule of the game may look at a name: the hold, what was killed, whose armour fits went
+  by English names before, now by locations and keywords.
+
+## 1.1: what magic effects ask, and what a creature's blow carries (lead/1.1-i, 2026-12-24)
+- **Conditions of magic effects come from the records** (table EFCD, records format 16: reconvert records). A hand-made table
+  decided before and left out every effect it did not know: Soul Trap never took, ~90 effects did nothing. The quest side's
+  evaluator answers now: the subject is who the effect reaches, "target" is who cast it.
+- Weapon enchantments and poisons go through the magic system (`app_magic_item_strike`, `app_magic_enchant_strike`): their
+  chances, soul traps, areas and durations count; the enchanted weapons of NPCs work too.
+- **SPIT flags were two bits off** (records_magic.h): line of sight of areas, resistances, absorption and dual casting went by the
+  wrong flags. Which spells carry which flag proves the new values.
+- **Attacks as in TESV.exe 0x815710** (`osk_combat_attack_pick`): drawn from the race's ATKD by chance, taken with that chance,
+  changed by the combat style against who staggers or blocks, with recovery times and stamina. So creatures make power attacks
+  (they never did). The blow that lands is that attack: its damage, stagger and **spell** (poison bites, an atronach's element, a
+  giant's stomp, diseases, which went by English creature names before).
+- Each skeleton still has one or two attack clips; the pick hands the event on (`OskActorPickFn`) for a clip per attack.
+- Scenario 24 tests all this. An NPC's power attack can stagger the player: tests that aim switch the combat AI off (`tcai`).

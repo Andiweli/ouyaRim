@@ -393,7 +393,8 @@ typedef struct OskWeaponStrikeResult {
     f32 soul_trap_s, paralyze_s, fear_level, turn_undead_level;
     u8 triggered_ench, triggered_poison, depleted, pad;
     u32 effect_count;
-    OskItemEffect effects[OSK_ITEM_EFFECTS * 2];
+    OskItemEffect effects[OSK_ITEM_EFFECTS * 2]; /* the enchantment's, then the poison's */
+    u32 ench, poison, ench_effects; /* the ENCH, the ALCH; how many of `effects` are the enchantment's */
 } OskWeaponStrikeResult;
 
 /* Returns 1 when `weapon_form` has an enchantment with charge tracking. */
@@ -423,6 +424,7 @@ s32 osk_ench_value_added(int worn, f32 max_charge, f32 ench_cost);
 f32 osk_item_health_value(f32 value, f32 health);
 /* Recharges `weapon_form` using a filled soul gem `soulgem_form` from player inventory. */
 OskResult osk_inv_weapon_recharge(u32 weapon_form, u32 soulgem_form);
+f32 osk_inv_recharge_amount(u32 weapon_form, u32 soul); /* what a gem with this soul (1..5) gives back to it */
 /* The player killed `target_ref` (of this level) with this enchanted weapon: Soul Siphon recharges it with a share of the
  * soul. hand as in osk_inv_weapon_strike_hand. Returns the charge it got. */
 f32 osk_inv_weapon_soul_siphon(u32 weapon_form, int hand, u32 target_ref, u32 target_level);
@@ -463,6 +465,8 @@ typedef struct OskDress {
 /* Is there a weapon or something to wear among its levelled items? */
 int osk_items_levelled_gear(u32 npc);
 int osk_loot_dress(const OskDressWho *who, OskDress *out);
+/* What a creature of that race looks like with one piece on: rows as OskDress.worn; the slots it takes in *covered. */
+u32 osk_items_worn_by(u32 armo, u32 race, u32 (*out)[4], u32 cap, u32 *covered);
 /* Who the body is: inventory = whose things are on it (0: as osk_loot_resolve_npc has it, at `level`), base and entry where
  * its death item is looked for, and the weapon and shield it was seen with. Returns 0 when not known. */
 typedef struct OskLootPerson { u32 base, entry, inventory, level, weapon, shield; } OskLootPerson;
@@ -613,6 +617,7 @@ int osk_witems_is_gone(u32 ref);
 int osk_witems_pick(const f32 eye[3], const f32 dir[3], f32 reach, f32 occluder, OskWorldItemTarget *out);
 /* Picks up an ITEM / DROPPED target into the player inventory and marks the ref taken. Returns the count taken. */
 s32 osk_witems_take(const OskWorldItemTarget *t);
+s32 osk_witems_take_to(const OskWorldItemTarget *t, OskInventory *inv); /* somebody else takes it */
 /* Marks a ref taken / not taken (scripts, tests). */
 void osk_witems_set_taken(u32 ref, int taken);
 u32 osk_witems_taken_count(void);
@@ -627,7 +632,13 @@ typedef struct OskDroppedItem {
     u32 world, cell;
     u16 flags;           /* OSK_INVF_STOLEN kept */
     u16 used;
+    u32 from, from_base; /* the weapon that fell out of this one's hand (0: dropped by the player) */
 } OskDroppedItem;
+/* The weapon `form` falls from the hand of `from` (NPC_ from_base), dead or disarmed. It stays one of their things: who takes it here takes
+ * it from them, and it is gone from here once they have it no more. Returns its pile + 1, 0 = no room. */
+u32 osk_witems_fallen(u32 from, u32 from_base, u32 form, const f32 pos[3]);
+u32 osk_witems_fallen_of(u32 from);       /* its pile + 1, 0 = none */
+void osk_witems_fallen_gone(u32 from);    /* it is picked up again */
 const OskDroppedItem *osk_witems_dropped(u32 i); /* i < OSK_WITEMS_DROPPED_MAX, NULL if free */
 u32 osk_witems_dropped_extra(u32 i, OskItemExtra *out); /* as osk_inv_stack_extra; the dropper is the player */
 /* Changes each time something is dropped into pile i this session (the app lets it fall); 0 for loaded piles. */

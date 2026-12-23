@@ -86,6 +86,7 @@ typedef struct OskBodyFrame {
     f32 actor_fade_out;      /* additive: 0.0 = opaque (default), 1.0 = fully faded (1.0 - OskCamera.actor_fade) */
     int clip;                /* osk_body_clip: the whole body plays this clip (he uses furniture), 0 = none */
     f32 clip_t, clip_w;      /* seconds into it, its share over standing and walking (0..1) */
+    const struct OskBodyMix *mix; /* clips one over the other (he becomes a werewolf), NULL = none */
     const OskBodyRide *ride; /* he rides: NULL = on his feet */
 } OskBodyFrame;
 
@@ -107,6 +108,8 @@ void osk_body_update(const OskBodyFrame *f, f32 dt);
 /* Clips of the whole third-person body that the game plays by name ("male/chair_frontexit", below
  * meshes/actors/character/animations). Read at once and kept (the last OSK_BODY_CLIPS asked for). 0 = not there. */
 #define OSK_BODY_CLIPS 56
+#define OSK_BODY_MIX 12
+typedef struct OskBodyMix { u32 n; struct { int clip; f32 t, w; } l[OSK_BODY_MIX]; } OskBodyMix; /* w: its share over all before it */
 int osk_body_clip(const char *name);
 f32 osk_body_clip_duration(int clip);
 /* How far the clip has carried the body `t` seconds in, from where it began (x right, y forward, z up; yaw about +Z). */
@@ -149,6 +152,7 @@ void osk_body_alias_mesh(u64 key, u64 src_key);
 void osk_body_set_skin(const u8 rgba[4]); /* the colour of the player's skin (OskDrawItem.actor_tint) */
 /* Set 3rd-person close-camera visibility (0.0 = hidden, 1.0 = opaque; default 1.0). */
 void osk_body_set_actor_fade(f32 visibility);
+OskGpuMesh osk_body_mesh(const char *path); /* a skinned thing he has on in third person, by its model (its material's clock); 0 = no */
 void osk_body_set_unseen(int on); /* invisible: neither drawn nor shadowed */
 
 /* In the saddle the actions' clips and their times are others (from the moment `on` is told, before the action starts); left: a blow
@@ -225,6 +229,9 @@ int osk_body_arrow_pos(f32 out[3]);
 int osk_body_hand_xform(int hand, f32 out[12]);
 /* "MagicEffectsNode" of the rig drawn last update: where effects on the whole body are. Returns 0 when unavailable. */
 int osk_body_effects_xform(f32 out[12]);
+int osk_body_node_xform(u32 node, f32 out[12]); /* any bone (osk_anim_name_hash) of the body that was drawn last; 0 = none, or not there */
+/* Where a bone of the third-person body is in the world (tests). 0 when it is not drawn. */
+int osk_body_bone_pos(const char *bone, f32 out[3]);
 /* osk-sim OSK_BODY_TRACE: a "bodytrace" log line a frame (magic clip, time, blend and magic nodes of each hand). */
 void osk_body_trace(int on);
 

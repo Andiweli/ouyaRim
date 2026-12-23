@@ -229,6 +229,7 @@ static inline int gfx_program_cut_q(int idx, int lazy) {
 }
 int gfx_program_dither(int idx);
 int gfx_program_at_depth(int idx); /* the depth of a program's own triangles where its alpha test lets them be, -1 = none */
+int gfx_program_holes(int idx);    /* the same where an effect shader's holes let them be (holes_depth_f) */
 int gfx_program_veil(int idx, int *depth, int *colour);
 static inline int gfx_program_dither_q(int idx, int lazy) {
     return gfx_twin_lookup_q(g_gfx_twin_dither, idx, lazy, gfx_program_dither);

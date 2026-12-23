@@ -337,6 +337,13 @@ int main(int argc, char **argv) {
             const auto ip = x && x->size >= 4 ? ipds.find(lo.resolve(r.plugin, rd_u32(x->data))) : ipds.end();
             if (ip != ipds.end()) for (u32 c : ip->second) add(c);
         }
+        for (const auto &r : lo.records()) { // what scripts hang on somebody (VisualEffect.Play)
+            if (r.type != tag("RFCT") || lo.winner(r.form_id) != &r || r.deleted()) continue;
+            esm::RecordData d;
+            if (!lo.read(r, d)) continue;
+            const esm::Subrecord *x = d.find(tag("DATA"));
+            if (x && x->size >= 12 && rd_u32(x->data) && !(rd_u32(x->data + 8) & 2u)) add(lo.resolve(r.plugin, rd_u32(x->data))); // (2: over the camera, app/lens_fx)
+        }
         FILE *f = std::fopen(magic_out.c_str(), "wb");
         if (!f) { std::fprintf(stderr, "error: cannot write %s\n", magic_out.c_str()); return 1; }
         for (const std::string &m : art) {

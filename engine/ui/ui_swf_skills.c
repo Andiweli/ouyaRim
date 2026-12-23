@@ -116,7 +116,7 @@ static void sky_close(void) {
 
 /* ---- perks ---- */
 static int owned(u32 perk) { return W.ctx && W.ctx->has_perk && W.ctx->has_perk(perk); }
-static void skill_display_name(int k, char *out, size_t cap) {
+void swfm_skill_name(int k, char *out, size_t cap) {
     OskRecTree row;
     out[0] = 0;
     if (ui_row("PTRE", 0x44Cu + (u32)k, &row, sizeof row) && row.name) ui_stru(row.name, out, cap);
@@ -205,7 +205,7 @@ static void refresh_ring(void) {
         const int k = k_ring[i];
         const f32 v = s ? osk_skills_value(s, k) : 15.f, b = s ? osk_skills_base(s, k) : 15.f;
         char sname[64];
-        skill_display_name(k, sname, sizeof sname);
+        swfm_skill_name(k, sname, sizeof sname);
         swf_push(W.p, list, swf_num(floorf(v)));
         swf_push(W.p, list, swfm_str(sname));
         swf_push(W.p, list, swf_num(s ? 100.0 * (double)osk_skills_progress(s, k) : 0));
@@ -225,7 +225,7 @@ static void card(void) {
     const f32 base = s ? osk_skills_base(s, k) : 15.f;
     const int level = (int)floorf(s ? osk_skills_value(s, k) : 15.f);
     char desc[600] = "", name[128] = "", req[200] = "", skill[200], sname[64];
-    skill_display_name(k, sname, sizeof sname);
+    swfm_skill_name(k, sname, sizeof sname);
     const Node *n = selected();
     snprintf(skill, sizeof skill, "%s", sname);
     if (n) {

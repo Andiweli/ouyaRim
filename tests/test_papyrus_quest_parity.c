@@ -2274,6 +2274,17 @@ static void town_game(void) { /* what natives ask of the rest of the game */
     EXPECT(H.sound == 11 && H.a == 31);
     N("visualeffect", "play", SHADER, O(ANNA), F(4.f), O(0));
     EXPECT(H.visual == 1 && H.b == ANNA && H.f == 4.f);
+    {
+        u32 on[4], what[4], to[4];
+        f32 left[4];
+        EXPECT(osk_quest_visuals(W.qs, on, what, to, left, 4) == 1 && on[0] == ANNA && what[0] == SHADER && to[0] == 0 && near(left[0], 4.f));
+        N("visualeffect", "play", SHADER, O(ANNA), F(-1.f), O(0x14));
+        EXPECT(osk_quest_visuals(W.qs, on, what, to, left, 4) == 1 && to[0] == 0x14 && left[0] < 0.f);
+        N("visualeffect", "play", SHADER, O(ANNA), F(4.f), O(0x14));
+        osk_quest_sys_update(W.qs, 5.f, 0);
+        EXPECT(osk_quest_visuals(W.qs, on, what, to, left, 4) == 0);
+        H.visual = 1;
+    }
     N("visualeffect", "stop", SHADER, O(ANNA));
     EXPECT(H.visual == 2 && H.f == 0.f);
     OskScriptStats st;
