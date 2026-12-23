@@ -206,6 +206,7 @@ def main():
     a.add_argument("--data", default=os.environ.get("OSK_PLAY_DATA") or os.path.expanduser("~/OpenSK-Vita-data-v18"))
     a.add_argument("--only", default="")
     a.add_argument("--stuck", action="store_true")
+    a.add_argument("--helped", action="store_true", help="again those that were finished with a hand only")
     a.add_argument("--single", action="store_true", help="none of the lines")
     a.add_argument("--table", action="store_true")
     a.add_argument("--all", action="store_true", help="everything again from the beginning")
@@ -233,11 +234,12 @@ def main():
     if not o.table:
         want = [w for w in o.only.split(",") if w]
         todo = []
+        again = lambda q: q not in res or o.stuck and res[q]["state"] != "finished" or o.helped and good(res[q]) == 2
         for n, (_, l) in LINES.items():
-            if n in want or not want and not o.single and any(HOME[q] == n and (q not in res or o.stuck and res[q]["state"] != "finished") for q in l.split()):
+            if n in want or not want and not o.single and any(HOME[q] == n and again(q) for q in l.split()):
                 todo.append((n, l.split()))
         for q, g in allq:
-            if q in want or not want and q not in HOME and (q not in res or o.stuck and res[q]["state"] != "finished"):
+            if q in want or not want and q not in HOME and again(q):
                 todo.append((q, [q]))
         run_all(o, todo, res, rf)
     table(res, allq)
@@ -267,7 +269,7 @@ def run_all(o, todo, res, rf):
             if len(line) > 1 and not o.fresh:  # (on from the last quest of the line that has a save and is not finished)
                 while o.start in line and first < line.index(o.start) and os.path.exists(f"{SIDE}/saves/{n}/{o.start}.sav"):
                     first = line.index(o.start)
-                while o.start not in line and first < len(line) - 1 and (good(res.get(line[first])) == 3 if tried[n] else res.get(line[first], {}).get("state") == "finished") and os.path.exists(f"{SIDE}/saves/{n}/{line[first + 1]}.sav"):
+                while o.start not in line and first < len(line) - 1 and (good(res.get(line[first])) == 3 if tried[n] or o.helped else res.get(line[first], {}).get("state") == "finished") and os.path.exists(f"{SIDE}/saves/{n}/{line[first + 1]}.sav"):
                     first += 1
                 if first:
                     sv = f"{SIDE}/saves/{n}/{line[first]}.sav"

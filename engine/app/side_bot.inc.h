@@ -92,6 +92,7 @@ static int side_friend(u32 ref) {
     }
     return is;
 }
+static const OskCellRef *bot_drawn_ref(u32 form);
 static int side_thief(const OskSideGoal *g) { return g->how == OSK_SIDE_ROB || (g->how == OSK_SIDE_TAKE && g->item); }
 static void side_done(const char *how) {
     static const char *const k[] = {"nothing", "walk into", "use", "take", "visit", "kill", "loot", "give to", "break", "leave by", "talk to", "wait", "did", "cast at", "put on", "craft at", "rob", "order", "arrested by", "shout", "buy from"};
@@ -427,10 +428,25 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         } /* fall through */
     case OSK_SIDE_USE:
     default:
+        if (SIDE.at_t > 1.f && !SIDE.hit && !SIDE.used && !osk_quest_ref_is_actor(qs, g->ref) && osk_quest_ref_kind(qs, g->ref) == OSK_FOURCC('A', 'C', 'T', 'I') && !osk_quest_usable(qs, g->ref)) {
+            /* a plate, a wire, a place that hears him walk in: no hand can use it, his feet do */
+            SIDE.g.how = OSK_SIDE_TRIGGER, SIDE.at_t = 0.f;
+            OSK_LOGI("side: %08x is not for the hand: walks onto it", (unsigned)g->ref);
+            break;
+        }
         if ((SIDE.hit || SIDE.used) && SIDE.at_t > 6.f) side_done("used");
         else if (SIDE.at_t > (d > 110.f ? 60.f : 12.f)) { /* he looks all over it and never has it under the crosshair (from farther off: he finds a way closer first) */
             const u32 base = osk_quest_ref_base(qs, g->ref);
             OSK_LOGW("side: BY HAND: %08x (base %08x, %.0f away, %.0f up) never under the crosshair", (unsigned)g->ref, (unsigned)base, (double)d, (double)dz);
+            { /* what is in the way, and what the crosshair would be on */
+                const OskCellRef *drawn = bot_drawn_ref(g->ref);
+                const f32 *m = drawn ? drawn->sphere : t.pos, to[3] = {m[0] - s_aim_eye[0], m[1] - s_aim_eye[1], m[2] - s_aim_eye[2]};
+                OskRayHit h;
+                const int hit = osk_collision_raycast(A.col, s_aim_eye, to, 1000.f, &h);
+                OSK_LOGI("side: from (%.0f %.0f %.0f) to its middle (%.0f %.0f %.0f), %.0f away: the ray meets %08x at %.0f; drawn %d usable %d disabled %d item %08x use %08x door %08x", (double)s_aim_eye[0], (double)s_aim_eye[1], (double)s_aim_eye[2],
+                         (double)m[0], (double)m[1], (double)m[2], (double)sqrtf(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]), hit ? (unsigned)hit_ref(&h, NULL) : 0u, hit ? (double)h.distance : -1.0,
+                         drawn != NULL, osk_quest_usable(qs, g->ref), osk_quest_ref_disabled(qs, g->ref), (unsigned)IT.target.ref, (unsigned)s_use.ref, (unsigned)DR.target_ref);
+            }
             const int free_ = osk_quest_activate(qs, g->ref, 0x14u);
             if (free_ && g->how == OSK_SIDE_TAKE && osk_items_kind(base) != OSK_ITEM_NONE) {
                 osk_inv_add(osk_inv_player(), base, 1, 0);

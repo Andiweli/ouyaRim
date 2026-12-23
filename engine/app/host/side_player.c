@@ -301,6 +301,7 @@ static u32 sp_person(OskQuestSys *qs, u32 q) {
         if (i < r->aliases.count && a[i].kind != OSK_QALIAS_REF) continue;
         const u32 who = i < r->aliases.count ? qs->alias_fill[r->aliases.first + i] : g_tspk[i - r->aliases.count];
         if (!who || who == OSK_PLAYER_REF || (!bot_is_actor(qs, who) && !osk_quest_is_talking_activator(qs, who))) continue;
+        if (getenv("OSK_SIDE_DEBUG")) OSK_LOGI("side: %08x dead %d disabled %d hostile %d asked %d", (unsigned)who, osk_q_ref_dead(qs, who), osk_quest_ref_disabled(qs, who), osk_quest_actor_hostile(qs, who), sp_times(who));
         if (osk_q_ref_dead(qs, who) || osk_quest_ref_disabled(qs, who) || osk_quest_actor_hostile(qs, who) || sp_times(who) >= 3) continue;
         if (i >= r->aliases.count && qs->t.npc && osk_q_npc_has_keyword(qs, (const OskRecNpc *)osk_rec_find(qs->t.npc, osk_q_ref_base(qs, who)), 0x13798u)) continue; /* (a chicken of Morthal, MS14) */
         if ((who == 0x1B131u && !strcmp(osk_quest_edid(qs, q), "CW02A")) || (who == 0x198BAu && !strcmp(osk_quest_edid(qs, q), "CW02B"))) continue; /* (the crown is not for the other side) */
@@ -652,6 +653,7 @@ static int sp_job_draw(OskQuestSys *qs, u32 q, OskSideGoal *g) {
     const int off = osk_script_form_get_var(qs->vm, q, 0, osk_script_name(qs->vm, "::IsActive_var"), &v) != OSK_OK || !v.v.i, on = osk_quest_is_running(qs, q);
     const u32 giver = on ? osk_quest_alias_ref(qs, q, 0) : 0;
     const int any = osk_quest_is_completed(qs, 0x1CEF4u) && !osk_quest_is_running(qs, 0x1CEF5u);
+    if (getenv("OSK_SIDE_DEBUG")) OSK_LOGI("side: job on %d off %d any %d giver %08x in %08x, he in %08x, times %u", on, off, any, (unsigned)giver, giver ? (unsigned)osk_q_ref_location(qs, giver) : 0u, (unsigned)qs->player_location, (unsigned)n);
     if ((on && (sp_shown(qs, q) || (!off && (!any || osk_q_ref_location(qs, giver) == qs->player_location)))) || n >= 80) return 0;
     if (!any) {
         const int in = qs->player_location && osk_quest_location_in(qs, qs->player_location, 0x18A56u);

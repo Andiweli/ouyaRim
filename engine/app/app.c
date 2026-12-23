@@ -15235,6 +15235,10 @@ static void bot_frame(f32 dt) {
         if (!BOT.t.door && BOT.t.alias_ref && osk_quest_puzzle_hold(qs, BOT.t.alias_ref)) BOT.act_t = 1.f, s_bot_press = 0;
         if (BOT.act_t <= 0.f && side_presses()) {
             OskActorState as;
+            static int dbg = -1;
+            if (dbg < 0) dbg = getenv("OSK_SIDE_DEBUG") != NULL;
+            if (dbg && !BOT.t.door) OSK_LOGI("side: press %u at %08x: he is at (%.0f %.0f %.0f), eye (%.0f %.0f %.0f), looks %.2f %.2f; use %08x item %08x", (unsigned)sweep_k, (unsigned)BOT.t.alias_ref, (double)A.player.pos[0], (double)A.player.pos[1], (double)A.player.pos[2],
+                                             (double)s_aim_eye[0], (double)s_aim_eye[1], (double)s_aim_eye[2], (double)A.camera.yaw, (double)A.camera.pitch, (unsigned)s_use.ref, (unsigned)IT.target.ref);
             BOT.act_t = 1.f;
             sweep_k++;
             /* the main-quest run talks to the person itself: the crosshair over his shoulder found Alvor's forge
