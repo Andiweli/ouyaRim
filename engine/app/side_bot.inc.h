@@ -133,6 +133,8 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     if (g->how == OSK_SIDE_LEAVE && SIDE.space != space) { side_done("through"); return; }
     if (g->ref && osk_quest_ref_is_actor(qs, g->ref)) {
         if (g->how == OSK_SIDE_KILL && osk_quest_ref_dead(qs, g->ref)) { side_done("dead"); return; }
+        if (SIDE.t <= dt) s_bot_struck = 0;
+        if (g->how == OSK_SIDE_KILL && g->item && s_bot_struck == g->ref) { side_done("struck"); return; } /* (one blow was all he wanted) */
         if (g->how == OSK_SIDE_TALK && osk_quest_ref_dead(qs, g->ref)) { side_done("is dead"); return; }
         if (g->how == OSK_SIDE_LOOT) SIDE.kill = osk_quest_ref_dead(qs, g->ref) ? 0 : g->ref;
     }

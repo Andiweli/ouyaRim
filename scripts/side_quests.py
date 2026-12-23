@@ -37,8 +37,16 @@ LINES = {  # quests that follow each other (the rest are played one by one)
     "hold_winterhold": ("", "FreeformWinterholdA Favor158 Favor018 Favor257"),
     "hold_falkreath": ("", "Favor110 Favor154 FreeformFalkreathQuest01 FreeformFalkreathQuest03 FreeformFalkreathQuest03B Favor258"),
     "taste": ("", "DA11Intro DA11"),  # (the Hall of the Dead's Eola calls whom Verulus sent)
+    # what goes on beside a guild's story, or against it: from a save of its line (STARTS)
+    "maul": ("", "TG00MaulHandler TG00"), "arson": ("", "TG02B TG02"), "gulum": ("", "TG03SP TG03"), "fellglow": ("", "MG03_dunFellglowKeepQST MG03"),
+    "arniel": ("", "MGRArniel01 MGRArniel02 MGRArniel03 MGRArniel04"), "urag": ("", "MGR20 MGR20B"),
+    "olava": ("", "DB06 DBOlavaReadingMiscObjective DBOlavaReadingTreasureObjective"),
+    "torture": ("", "DarkBrotherhoodSanctuaryRepair DBTortureTreasureMiscObjective1 DBTortureTreasureMiscObjective2 DBTortureTreasureMiscObjective3 DBTortureTreasureMiscObjective4"),
     "stormcloak": ("Civil War", "CW00B CW01B CW02B CW03 CWSiegeObj CWMission04 CWFortSiegeFort CWMission07 CWMission03 CWFinale CWObj"),
 }
+
+# lines that do not begin at the general save
+STARTS = {"arson": "thieves/TG02", "gulum": "thieves/TG03", "fellglow": "college/MG03", "arniel": "college/end", "urag": "college/MG05", "olava": "brotherhood/DB06", "torture": "brotherhood/end"}
 
 # What only a member can do starts from the save of his line: (its save, the quests' beginnings). First match wins.
 AFTER = [
@@ -47,14 +55,19 @@ AFTER = [
     ("companions/C03", "CR02 CR04 CR06 CR08 CompanionsRadiantMiscObjective"),  # (no jobs while a quest of the story runs)
     ("companions/end", "CR C00Vilkas CompanionsMisc DA02KillObj"),
     ("college/MG04", "MGRAppJzargo01 MGRAppOnmund01"),  # (from the Eye's burst on he says one thing only)
-    ("college/MG05", "MGR20 MGR01 MGR02 MGR1 MGRAppBrelyna01 MGRArniel01 MGRRogue"),
+    ("college/MG05", "MGR20 MGR01 MGR02 MGR1 MGRAppBrelyna01"),
     ("college/end", "MGR"),
     ("thieves/TG04", "TGRBE TGRDU TGRFO TGRGF TGRHC TGRNT TGRSL TGTQ TG04 TGLarceny TGCrown"),
-    ("thieves/end", "TGFence TGLeadership TGBan TG00M"),
-    ("brotherhood/end", "DBRecurring DBrecurring DarkBrotherhoodSanctuaryRepair DBTorture"),
-    ("brotherhood/DB03", "DBOlava"),
+    ("thieves/end", "TGFence TGLeadership TGBan"),
+    ("brotherhood/end", "DBRecurring DBrecurring"),
+    ("brotherhood/DB02", "DBDestroy"),
+    ("brotherhood/DB04", "DBEviction"),
     ("imperial/end", "CW03 CWM CWO CWR CWS CWF CWC CWP"),
 ]
+HOME = {}  # {quest: the line it counts in}
+for _n, (_, _l) in LINES.items():
+    for _q in _l.split():
+        HOME.setdefault(_q, _n)
 SAVE_AT = {}  # {line: "QUEST:stage"}: one more save on the way
 
 # What a quest asks of the player himself: skills no line of quests gives him
@@ -191,14 +204,13 @@ def main():
     res = json.load(open(rf)) if os.path.exists(rf) else {}
     allq = quests()
     if not o.table:
-        inline = {q: n for n, (_, l) in LINES.items() for q in l.split()}
         want = [w for w in o.only.split(",") if w]
         todo = []
         for n, (_, l) in LINES.items():
-            if n in want or not want and not o.single and any(q not in res or o.stuck and res[q]["state"] != "finished" for q in l.split()):
+            if n in want or not want and not o.single and any(HOME[q] == n and (q not in res or o.stuck and res[q]["state"] != "finished") for q in l.split()):
                 todo.append((n, l.split()))
         for q, g in allq:
-            if q in want or not want and q not in inline and (q not in res or o.stuck and res[q]["state"] != "finished"):
+            if q in want or not want and q not in HOME and (q not in res or o.stuck and res[q]["state"] != "finished"):
                 todo.append((q, [q]))
         run_all(o, todo, res, rf)
     table(res, allq)
@@ -217,11 +229,11 @@ def run_all(o, todo, res, rf):
     while todo or live:
         while todo and len(live) < o.jobs:
             busy = {x[0] for x in todo} | {x[0] for x in live}  # (first the lines whose saves others start from)
-            i = next((i for i, x in enumerate(todo) if len(x[1]) > 1 or start_of(x[0]).split("/")[-2] not in busy - {x[0]}), None)
+            i = next((i for i, x in enumerate(todo) if (STARTS.get(x[0], "/") if len(x[1]) > 1 else start_of(x[0])[:-4]).split("/")[-2] not in busy - {x[0]}), None)
             if i is None:
                 break
             n, line = todo.pop(i)
-            sv, first = START if len(line) > 1 else start_of(n), 0
+            sv, first = (f"{SIDE}/saves/{STARTS[n]}.sav" if n in STARTS else START) if len(line) > 1 else start_of(n), 0
             if not os.path.exists(sv):
                 print(f"{n}: no {sv} yet (its line has not come that far), from the general save", flush=True)
                 sv = START
@@ -273,7 +285,7 @@ def run_all(o, todo, res, rf):
                 if crash and r["state"] != "finished":
                     r["why"] = f"CRASH (exit {p.returncode}) " + r["why"]
                 r.update(rev=rev, log=os.path.basename(log), errors=dict(err.most_common(6)), unbound=sorted(un))
-                if q not in mine or good(r) >= good(res.get(q)):
+                if q not in mine and HOME.get(q, n) == n or good(r) >= good(res.get(q)):
                     res[q] = r
                 mine.add(q)
                 f = f"{d}/new/{q}.sav"
