@@ -905,22 +905,22 @@ static void leaf_begin(OskQuestSys *qs, AiActor *a) {
  * has one (roads: the trigger volumes on them see the walker), else the goal itself (straight line, as before). */
 #define ROUTE_FAR 5000.f /* further off than this, outside: by the way between cells */
 #define ROUTE_REACH 500.f
-static void path_target(OskQuestSys *qs, AiActor *a, const Spot *cur, f32 step, f32 tgt[3]) {
-    memcpy(tgt, a->goal, 12);
+static void path_target(OskQuestSys *qs, AiActor *a, const Spot *cur, const f32 to[3], u32 world, u32 cell, f32 step, f32 tgt[3]) {
+    memcpy(tgt, to, 12);
     if (!qs->wf.path) return;
-    u32 space = a->goal_world ? a->goal_world : a->goal_cell;
-    if (a->wp_space != space || fabsf(a->wp_goal[0] - a->goal[0]) > 64.f || fabsf(a->wp_goal[1] - a->goal[1]) > 64.f) {
+    u32 space = world ? world : cell;
+    if (a->wp_space != space || fabsf(a->wp_goal[0] - to[0]) > 64.f || fabsf(a->wp_goal[1] - to[1]) > 64.f) {
         a->nwp = a->iwp = 0;
         a->wp_none = 0;
         a->wp_space = space;
-        memcpy(a->wp_goal, a->goal, 12);
+        memcpy(a->wp_goal, to, 12);
     }
     if (a->wp_none) return;
     if (a->iwp < a->nwp && dist2d(cur->pos, a->wp[a->iwp]) > 16384.f) a->nwp = a->iwp = 0; /* moved away (MoveTo): replan */
     while (a->iwp < a->nwp && dist2d(cur->pos, a->wp[a->iwp]) <= (step > 24.f ? step : 24.f)) a->iwp++;
     if (a->iwp >= a->nwp) {
         if (a->nwp && a->nwp < OSK_Q_AI_WP) return; /* complete path walked: the goal is next */
-        u32 n = qs->wf.path(qs->wf.user, a->ref, cur->pos, a->goal, a->goal_world, a->goal_world ? 0 : a->goal_cell, a->wp, OSK_Q_AI_WP);
+        u32 n = qs->wf.path(qs->wf.user, a->ref, cur->pos, to, world, world ? 0 : cell, a->wp, OSK_Q_AI_WP);
         qs->ai_st.path_queries++;
         a->iwp = 0;
         a->nwp = (u8)(n > OSK_Q_AI_WP ? OSK_Q_AI_WP : n);
@@ -1338,7 +1338,7 @@ static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
     if (here) {
         const int far = cur.world && dist2d(cur.pos, a->goal) > ROUTE_FAR;
         memcpy(tgt, a->goal, sizeof tgt);
-        if (far) path_target(qs, a, &cur, ROUTE_REACH, tgt);
+        if (far) path_target(qs, a, &cur, a->goal, a->goal_world, a->goal_cell, ROUTE_REACH, tgt);
         const int w = walker_step(qs, a, &cur, tgt, far ? ROUTE_REACH : walk_r, dt);
         if (w > 0 && far) return 0;
         if (w > 0) {
@@ -1348,7 +1348,7 @@ static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
         }
         if (!w) return 0;
     }
-    if (here) path_target(qs, a, &cur, kSpeed[a->speed & 3] * dt, tgt);
+    if (here) path_target(qs, a, &cur, a->goal, a->goal_world, a->goal_cell, kSpeed[a->speed & 3] * dt, tgt);
     else {
         door = door_toward_cached(qs, a, cur.world, cur.cell, cur.pos, a->goal, a->goal_world, a->goal_cell);
         if (!door) { /* no route: appear there once the trip time is over */
@@ -1356,7 +1356,11 @@ static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
             return 0;
         }
         memcpy(tgt, door->pos, 12);
-        const int w = walker_step(qs, a, &cur, tgt, 110.f, dt);
+        const int far = cur.world && dist2d(cur.pos, tgt) > ROUTE_FAR; /* (Barbas made for Haemar's Shame in a straight line, over the mountains) */
+        if (far) path_target(qs, a, &cur, door->pos, cur.world, 0, ROUTE_REACH, tgt);
+        const int w = walker_step(qs, a, &cur, tgt, far ? ROUTE_REACH : 110.f, dt);
+        if (w > 0 && far) return 0;
+        if (far) door = NULL; /* (not there yet) */
         if (w > 0) { /* through the door */
             set_logical(qs, a->ref, door->dest_pos, door->dest_world, door->dest_cell);
             qs->ai_st.door_hops++;
