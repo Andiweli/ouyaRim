@@ -26,6 +26,8 @@
 #define COST_NO_WAY 1.6e7f
 #define COST_DISABLED 6.4e7f
 #define COST_DOOR 5.0e5f    /* a door more, when there is no way on foot anyway: then distances mean little */
+#define COST_LOAD 8.0e3f    /* a door, else: of two ways about as long, the one with fewer (from Raldbthar to Markarth by its front door, not
+                             * down through Blackreach and out at its far end) */
 #define NO_DOOR 0xFFFFu
 
 enum { N_SEEN = 1, N_DONE = 2, N_CHECKED = 4 /* locks and the like are in the cost */ };
@@ -374,7 +376,7 @@ static int search(const OskQuestSys *qs, int ignore_locks, u32 tspace, u32 treg,
     const f32 to[3] = {t->pos[0], t->pos[1], t->pos[2]};
     const int here = tspace == pspace;
     const f32 direct = here ? walk(qs->player_pos, preg, to, treg) : 1e30f;
-    f32 best = direct, per_door = 0.f;
+    f32 best = direct, per_door = COST_LOAD;
     u16 first = NO_DOOR;
 again:
     for (u32 i = 0; i < R.n; i++) R.node[i].state = 0;
@@ -409,7 +411,7 @@ again:
         }
         doors_into(space, r->pos, reg, n->cost, d, pspace, per_door, best);
     }
-    if (best >= COST_NO_WAY && first != NO_DOOR && per_door == 0.f) {
+    if (best >= COST_NO_WAY && first != NO_DOOR && per_door == COST_LOAD) {
         per_door = COST_DOOR;
         best = direct;
         first = NO_DOOR;

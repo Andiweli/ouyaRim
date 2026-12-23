@@ -14901,6 +14901,11 @@ static int bot_brink(f32 yaw) { /* no floor there two steps on */
     OskRayHit fh;
     return A.player.grounded && A.col && !osk_collision_raycast(A.col, o, down, 220.f, &fh);
 }
+static int bot_edge(f32 yaw) { /* it goes down more than a step a pace that way */
+    const f32 down[3] = {0.f, 0.f, -1.f}, o[3] = {A.player.pos[0] + sinf(yaw) * 55.f, A.player.pos[1] + cosf(yaw) * 55.f, A.player.pos[2] + 130.f};
+    OskRayHit fh;
+    return !osk_collision_raycast(A.col, o, down, 200.f, &fh);
+}
 static void bot_frame(f32 dt) {
     static int init;
     if (!init) {
@@ -15734,6 +15739,10 @@ static void bot_frame(f32 dt) {
         if (BOT.n > 1 && l < 140.f) {
             const f32 tx = BOT.pts[1][0] - BOT.pts[0][0], ty = BOT.pts[1][1] - BOT.pts[0][1];
             if ((tx * dx + ty * dy) < 0.6f * l * hypotf(tx, ty)) QG.walk = 1;
+        }
+        if (l > 60.f && BOT.stuck_t < 2.f) { /* along an edge he keeps off it (Raldbthar's winding stair: pushed over it by the rubble, DB03 40) */
+            const int r = bot_edge(QG.walk_yaw + 1.f), le = bot_edge(QG.walk_yaw - 1.f);
+            if (r != le) QG.walk_yaw += r ? -0.5f : 0.5f, QG.walk = 1;
         }
     }
     static f32 wedge[2], longer;
