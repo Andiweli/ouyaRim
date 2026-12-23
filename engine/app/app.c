@@ -11664,16 +11664,18 @@ static void items_taken_off(const OskInvEquipStats *es, int quiet) {
     memcpy(on, now, n * sizeof *now), non = n;
 }
 /* One thing a hand: what came into it since the last look sends the spell there away, a two-handed weapon both (as one had,
- * a greatsword and Sparks at once, saved or not). */
+ * a greatsword and Sparks at once, or a dagger and a spell in one hand from 1.0's saves). A spell put into a hand has emptied
+ * it, so with both there the weapon came last: the same one again too, swapped inside the menus. */
 static void items_hands_taken(const OskInvEquipStats *es, int quiet) {
     static u32 was[2];
     const u32 now[2] = {es->offhand_weapon ? es->offhand_weapon : es->shield ? es->shield : es->torch ? es->torch : es->offhand_scroll,
                         es->weapon ? es->weapon : es->scroll};
     const int both = osk_inv_two_handed(es->weapon);
     for (int h = 0; h < 2; h++) {
-        if (both ? quiet || now[1] != was[1] : !quiet && now[h] && now[h] != was[h]) app_magic_hand_taken(h);
-        was[h] = now[h];
+        const int k = both ? 1 : h;
+        if (now[k] && (app_magic_held(h) || (!quiet && now[k] != was[k]))) app_magic_hand_taken(h);
     }
+    was[0] = now[0], was[1] = now[1];
 }
 /* Bound Sword, Battleaxe, Bow: the weapon is in the hand that cast it while the spell lasts; put away or changed for something
  * else it is gone, and the spell with it. Then the spell is back in that hand. */

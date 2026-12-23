@@ -2,6 +2,7 @@
 #include "app/app_script.h"
 #include "actor/actor.h"
 #include "app/app_magic.h"
+#include "app/imod.h"
 #include "combat/combat.h"
 #include "core/log.h"
 #include "fx/particles.h"
@@ -244,6 +245,12 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             sscanf(a, "%x %x", &q, &who);
             if (osk_actors_test_furniture(who, q, osk_app_collision(), what, sizeof what) != 2 && SC.waited < SC.limit) return 0;
             printf("script: work %08x: %s after %.1f s\n", q, what, (double)SC.waited);
+        } else if (!strcmp(cmd, "eyes")) { /* what the eye adaptation measures and stands at */
+            f32 e[6];
+            osk_app_exposure_probe(e);
+            printf("script: eye: scene %.3f adapt %.3f fast %.3f, the picture itself %.3f\n", (double)e[5], (double)e[3], (double)e[4], (double)e[1]);
+        } else if (!strcmp(cmd, "noimod")) { /* takes the screen effects of scripts away (a word wall's dark) */
+            osk_imod_reset();
         } else if (!strcmp(cmd, "particles")) { /* the emitters that are at work, in the log */
             osk_particles_log_slots();
         } else if (!strcmp(cmd, "prop")) { /* REF: how a placed thing that moves stands */

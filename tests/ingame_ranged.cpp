@@ -358,6 +358,25 @@ void ig_ranged(const std::string &data) {
         IG_CHECK(staff_in(h) && !app_magic_held(h), "a staff there sends the spell away");
     }
 
+    const u32 DAGGER = 0x0001397Eu, GREATSWORD = 0x0001359Du;
+    osk_inv_add(inv, DAGGER, 1, 0), osk_inv_add(inv, GREATSWORD, 1, 0);
+    for (int h = 0; h < 2; h++) { // all inside the menus: the spell over the dagger, then the dagger again
+        const auto in_hand = [&](int hand) { OskInvEquipStats e; osk_inv_equip_stats(&e); return hand ? e.weapon : e.offhand_weapon; };
+        app_magic_hold(0, 0, 0), app_magic_hold(0, 1, 0);
+        osk_inv_equip_hand(DAGGER, !h, 1);
+        ig_idle(10);
+        app_magic_hold(FLAMES, h, 1);
+        IG_CHECK(!in_hand(h) && app_magic_held(h) == FLAMES, "a spell in the %s hand puts the dagger away", h ? "right" : "left");
+        osk_inv_equip_hand(DAGGER, !h, 1);
+        ig_idle(10);
+        IG_CHECK(in_hand(h) == DAGGER && !app_magic_held(h), "the same dagger again puts the spell away");
+        app_magic_hold(FLAMES, h, 1);
+        ig_idle(10);
+        osk_inv_equip_hand(GREATSWORD, 0, 1);
+        ig_idle(10);
+        IG_CHECK(in_hand(1) == GREATSWORD && !app_magic_held(0) && !app_magic_held(1), "so does a greatsword, from either hand");
+    }
+
     // ---- bound weapons
     IG_CHECK(app_magic_enchant_art(0x00069CE7u) == osk_path_key("meshes/weapons/boundweapons/boundswordencheffects.nif") &&
                  app_magic_enchant_art(0x000C5BE2u) == osk_path_key("meshes/weapons/boundweapons/boundaxeencheffects.nif") &&

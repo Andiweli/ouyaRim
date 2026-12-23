@@ -110,6 +110,37 @@ int main(void) {
         pivot += (osk_luma_scene(&m, &v0, NULL) - pivot) * 0.1f;
     }
     CHECK(pivot > 0.05f && pivot < 0.25f);
+    /* a word wall as one walks up to it: a wall of 0.3 over a floor of 0.5 to 1.4 (mean 0.56), first plainly graded, then at that
+     * contrast, with the tonemap's 0.7: the pivot stays by the scene's light and the brighter half of the floor stays in sight */
+    memset(&m, 0, sizeof m);
+    pivot = 0.56f;
+    f32 lit = 0;
+    f32 ks[4] = {0};
+    for (u32 f = 0; f < 600; f++) {
+        const f32 t = f < 60 ? 0.0f : 1.0f, c = 1.0f + 2.0f * t, k = c * (1.0f - 0.4f * t) * 0.7f;
+        OskLumaView v = v0;
+        v.pos[1] = f < 60 ? 0.0f : 300.0f; /* the directions seen from afar say little up here */
+        memset(g, 0, sizeof g);
+        for (int i = 0; i < 3; i++) g[i][i] = k, g[i][3] = (1.0f - c) * pivot;
+        osk_luma_note(&m, f, (const f32(*)[4])g, &v);
+        osk_luma_cover(&m, f, none, 0);
+        ps[f & 3u] = g[0][3], ks[f & 3u] = k;
+        if (f < 2 || !osk_luma_known(&m, f - 2)) continue;
+        OskLumaRead q;
+        flat(&q, f - 2, 0.5f);
+        lit = 0;
+        for (u32 n = 0; n < OSK_LUMA_POINTS; n++) { /* from afar the floor is where the wall will be */
+            const u32 at = f < 62 ? OSK_LUMA_POINTS - 1u - n : n;
+            const f32 x = at < OSK_LUMA_POINTS * 6u / 10u + 20u ? 0.3f : 0.5f + 0.9f * (f32)((at * 11u) % 32u) / 32.0f;
+            const f32 l = ks[(f - 2) & 3u] * x + ps[(f - 2) & 3u], o = l < 0 ? 0 : l > 1 ? 1 : l;
+            q.lum[n] = (u8)(o * 255.0f + 0.5f), q.white[n] = o > 0.98f ? 255 : 0, q.black[n] = o <= 0 ? 255 : 0;
+            lit += o > 0.02f;
+        }
+        osk_luma_add(&m, &q);
+        pivot += (osk_luma_scene(&m, &v, NULL) - pivot) * 0.1f;
+    }
+    printf("wall: pivot %.3f, lit %.0f of %u\n", (double)pivot, (double)lit, OSK_LUMA_POINTS);
+    CHECK(pivot > 0.35f && pivot < 0.65f && lit > 0.15f * (f32)OSK_LUMA_POINTS);
     /* From the ground (0.1) up to a sky of 0.7 and back, each picture measured six frames late, with the exposure following as in
      * env.c. The first time up nothing is known; from then on the light is there with the first frame of a turn, and it stays the
      * sky's own while the picture is white all over. */
