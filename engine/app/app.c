@@ -15168,6 +15168,13 @@ static void bot_frame(f32 dt) {
                         const OskCellRef *r = &cells[c]->refs[i];
                         if (!(r->flags & OSK_REFF_ACTIVATOR) || hypotf(r->pos[0] - A.player.pos[0], r->pos[1] - A.player.pos[1]) > 200.f || fabsf(r->pos[2] - A.player.pos[2]) > 200.f) continue;
                         if (osk_quest_door_open(qs, r->form_id)) continue; /* (it is open: something else holds him up) */
+                        OskWorldPropState turn;
+                        static u32 turns, turns_n; /* a wall that turns and turns: he waits for its gap (Potema's catacombs) */
+                        if (side_on() && osk_world_prop_state(r->form_id, &turn) && turn.animating) {
+                            if (turns != r->form_id) turns = r->form_id, turns_n = 0;
+                            if (turns_n++ < 60) continue;
+                            turns_n = 0;
+                        }
                         u32 o = osk_quest_opener_of(qs, r->form_id, A.player.pos, 4000.f, lp);
                         if (!o && side_on()) o = osk_quest_opener_by_script(qs, r->form_id, again_t > 0.f ? last : 0, A.player.pos, 2000.f, lp);
                         if (!o || (o == last && again_t > 0.f) || (o == s_side_used && s_side_used_t < 20.f) || !osk_nav_find_path(A.player.pos, lp, lpts, OSK_NAV_MAX_PATH)) continue;

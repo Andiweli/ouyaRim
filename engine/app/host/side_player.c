@@ -201,6 +201,8 @@ static int sp_does(u32 how, u32 ref, u32 item) { /* what the replay's player wou
         OskScriptValue v;
         const char *n = osk_quest_ref_name(g_log.qs, ref);
         const u32 id = osk_script_name(g_log.qs->vm, "::ballowinterrupt_var");
+        const u32 base = osk_quest_ref_base(g_log.qs, ref);
+        if (base == 0x79986u || base == 0x7C274u || base == 0x887F3u) return 1; /* (a trap's works: no one sees them) */
         if (ref == 0x51190u) return 1; /* (the stone of the College's gate: Faralda's, MG01) */
         return (!n || !*n) && id != OSK_SCR_NONE && osk_script_form_get_var(g_log.qs->vm, ref, 0, id, &v) == OSK_OK;
     }
@@ -853,6 +855,21 @@ static int sp_hour(OskQuestSys *qs, u32 q, OskSideGoal *g) {
     }
     return 0;
 }
+/* A letter the courier has for him lies in the courier's own chest (cell 39F67, no door leads there): he goes from town to town
+ * until the courier finds him, as he does in Skyrim (Falk's letter, MS06 5). */
+static u32 g_letter, g_letter_n;
+static int sp_courier(OskQuestSys *qs, u32 ref, OskSideGoal *g) {
+    f32 p[3];
+    u32 w = 0, c = 0;
+    if (ref != g_letter) g_letter = ref, g_letter_n = 0;
+    if (!ref || g_letter_n >= 16 || !osk_quest_ref_position(qs, ref, p, &w, &c) || c != 0x39F67u) return g_letter = 0;
+    const u32 k = g_letter_n++;
+    if (k & 1) { g->how = OSK_SIDE_WAIT, g->secs = 45.f; return 1; }
+    g->how = OSK_SIDE_VISIT, g->ref = (k / 2 & 1) ^ (g_bot.world == 0x37EDFu) ? 0x1A704u : 0x37F60u, g->item = 700; /* before Dragonsreach, before the Blue Palace */
+    osk_quest_ref_position(qs, g->ref, g->pos, &w, &c), g->world = c ? 0 : w, g->cell = c;
+    if (!k) OSK_LOGI("side: %08x comes with the courier: he goes to town", (unsigned)ref);
+    return 1;
+}
 static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cell, OskSideGoal *g) {
     sp_vars(qs);
     if (getenv("OSK_SIDE_DEBUG") && osk_q_index(qs, q) >= 0) { /* whom and what its aliases hold */
@@ -869,6 +886,7 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
     const s32 st = osk_quest_get_stage(qs, q);
     g_want_stage = SP.wq != SP.tq && osk_quest_is_running(qs, q) ? SP.want : 0;
     replay_dialogue_targets(qs, q, st, 1);
+    if (g_letter && sp_courier(qs, g_letter, g)) return;
     if (sp_hour(qs, q, g) || sp_key(qs, g) || sp_gate(qs, g) || side_puzzle(qs, q, st, g) || side_steal(qs, q, st, g) || sp_job_draw(qs, q, g) || sp_war(qs, q, g)) return;
     const u32 foe = sp_kill(qs, q);
     if (foe) {
@@ -1009,6 +1027,11 @@ act: {
     g->how = g_bot.act_how, g->ref = g_bot.act_ref, g->item = g_bot.act_item;
     memcpy(g->pos, g_bot.act_pos, 12);
     if (osk_quest_ref_position(qs, g->ref, p, &w, &c)) memcpy(g->pos, p, 12);
+    if (c == 0x39F67u) {
+        const u32 letter = g->ref;
+        memset(g, 0, sizeof *g);
+        if (sp_courier(qs, letter, g)) return;
+    }
     g->world = c ? 0 : w, g->cell = c;
     if (g->how == OSK_SIDE_USE && osk_quest_door_partner(qs, g->ref)) g->how = OSK_SIDE_LEAVE; /* (used is: through it) */
     const u32 has = g->how == OSK_SIDE_TAKE ? osk_q_ref_container(qs, g->ref) : 0; /* somebody has it on them: out of the pocket, before it comes to blows */
