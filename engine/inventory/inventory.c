@@ -1437,6 +1437,7 @@ int osk_inv_soul_trap_capture(u32 soul_level, int is_black, u32 *out_gem_form) {
     return 1;
 }
 
+f32 osk_inv_recharge_amount(u32 weapon_form, u32 soul) { return osk_pperk_recharge(s_perks, osk_item_base(weapon_form), soul); }
 OskResult osk_inv_weapon_recharge(u32 weapon_form, u32 soulgem_form) {
     player_init_once();
     if (!weapon_form || !soulgem_form) return OSK_ERR_NOT_FOUND;
@@ -1450,8 +1451,13 @@ OskResult osk_inv_weapon_recharge(u32 weapon_form, u32 soulgem_form) {
     if (cur >= mx - 0.01f) return OSK_ERR_UNSUPPORTED;
     const u8 soul_lv = osk_inv_soulgem_soul_level(soulgem_form);
     if (soul_lv == 0) return OSK_ERR_UNSUPPORTED;
-    cur += osk_pperk_recharge(s_perks, osk_item_base(weapon_form), soul_lv);
+    const f32 got = osk_inv_recharge_amount(weapon_form, soul_lv);
+    cur += got;
     set_charge(weapon_form, at, -1, cur > mx ? mx : cur, mx);
+    if (s_learnt_fn && got > 0.f) { /* TESV.exe 0x86ab00: of all that was in the gem */
+        static OskRecGmstCache c;
+        s_learnt_fn(OSK_AV_ENCHANTING, got * osk_rec_gmst_f32_cached(&c, "fSkillUsageRechargeMult", 0.0002f));
+    }
     osk_inv_soulgem_consume(soulgem_form);
     P.inv.revision++;
     return OSK_OK;

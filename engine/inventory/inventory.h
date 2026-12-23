@@ -422,6 +422,7 @@ s32 osk_ench_value_added(int worn, f32 max_charge, f32 ench_cost);
 f32 osk_item_health_value(f32 value, f32 health);
 /* Recharges `weapon_form` using a filled soul gem `soulgem_form` from player inventory. */
 OskResult osk_inv_weapon_recharge(u32 weapon_form, u32 soulgem_form);
+f32 osk_inv_recharge_amount(u32 weapon_form, u32 soul); /* what a gem with this soul (1..5) gives back to it */
 /* The player killed `target_ref` (of this level) with this enchanted weapon: Soul Siphon recharges it with a share of the
  * soul. hand as in osk_inv_weapon_strike_hand. Returns the charge it got. */
 f32 osk_inv_weapon_soul_siphon(u32 weapon_form, int hand, u32 target_ref, u32 target_level);

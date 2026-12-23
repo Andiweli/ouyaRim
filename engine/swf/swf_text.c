@@ -37,6 +37,7 @@ static u32 utf8(const char **s, const char *end) {
 }
 const char *swfi_translate(P *p, const char *s) {
     if (s[0] != '$') return s;
+    if (p->alias[0][0] && !strcmp(p->alias[0], s)) return p->alias[1];
     const u32 *t = PAK(p, p->h[16]);
     u32 lo = 0, hi = p->h[15];
     while (lo < hi) {
@@ -47,6 +48,13 @@ const char *swfi_translate(P *p, const char *s) {
         else hi = m;
     }
     return s;
+}
+
+void swf_alias(P *p, const char *key, const char *before) {
+    char v[64];
+    snprintf(v, sizeof v, "%s%s", before, swfi_translate(p, key));
+    snprintf(p->alias[0], sizeof p->alias[0], "%s", key);
+    memcpy(p->alias[1], v, sizeof v);
 }
 
 /* ---- content ------------------------------------------------------------------------------------------------------ */

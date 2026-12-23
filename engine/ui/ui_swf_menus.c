@@ -118,10 +118,11 @@ SwfVal ui_swf_item_card(const OskItemInfo *info, s32 count, u16 flags) {
         const int is_poisoned = (it.kind == OSK_ITEM_WEAPON && (flags & OSK_INVF_EQUIPPED) &&
                                  osk_inv_weapon_poison(&pform, &pcharges, NULL, 0) > 0 && pcharges > 0);
         swfm_setb(o, "poisoned", is_poisoned);
-        f32 ch_cur = 0.f, ch_max = 0.f;
-        if (it.kind == OSK_ITEM_WEAPON && osk_inv_weapon_charge(it.form, &ch_cur, &ch_max, NULL) && ch_max > 0.f) {
-            swfm_setn(o, "charge", 100.0);
-            swfm_setn(o, "usedCharge", (double)(ch_cur / ch_max) * 100.0);
+        f32 ch_cur = 0.f, ch_max = 0.f, ch_use = 0.f;
+        if (it.kind == OSK_ITEM_WEAPON && osk_inv_weapon_charge(it.form, &ch_cur, &ch_max, &ch_use) && ch_max > 0.f) {
+            /* what it has, and what the next hit leaves (0x86cfe0) */
+            swfm_setn(o, "charge", 100.0 * ch_cur / ch_max);
+            swfm_setn(o, "usedCharge", 100.0 * fmaxf(0.f, ch_cur - ch_use) / ch_max);
         } else if (fx[0]) {
             swfm_setn(o, "usedCharge", 100), swfm_setn(o, "charge", 100);
         }
@@ -430,6 +431,11 @@ static void inv_open(void) {
     V.barter = 0;
     V.pickpocket = 0;
     open_lists(NULL);
+    /* "Charge" is on R2 there, which a Vita has not got: SELECT, for which the movie has no picture */
+    SwfVal art = swf_object(W.p), a[2] = {art, swf_num(3)};
+    swfm_sets(art, "PCArt", "None"), swfm_sets(art, "XBoxArt", "None"), swfm_sets(art, "PS3Art", "None");
+    swfm_call("Menu_mc.BottomBar_mc.SetButtonArt", 2, a);
+    swf_alias(W.p, "$Charge", "[Select] ");
     if (V.nsaved) {
         SwfVal s[16];
         for (int i = 0; i < V.nsaved; i++) s[i] = swf_num(V.saved[i]);
@@ -472,35 +478,45 @@ static int item_request(const char *n, SwfVal id, int argc, const SwfVal *argv) 
         return 0;
     return 1;
 }
-int osk_ui_recharge_weapon(u32 weapon_form) {
-    f32 cur = 0.f, mx = 0.f;
-    if (!osk_inv_weapon_charge(weapon_form, &cur, &mx, NULL) || mx <= 0.f) {
-        return 0;
-    }
-    if (cur >= mx - 0.01f) {
-        return 0;
-    }
-    /* Pick the smallest filled soul gem in the player's inventory. */
+/* "Charge": the filled soul gems as a list on the weapon's card, each with how much of its charge it would give back
+ * (TESV.exe 0x86adf0); the one chosen is used up (0x86ab00). */
+static struct { u32 weapon, n, gem[32]; } G_;
+static int gem_list(u32 weapon) {
     const OskInventory *inv = osk_inv_player();
-    u32 best_gem = 0;
-    u8 best_soul = 255;
-    for (u32 i = 0; i < inv->n; i++) {
-        if (inv->s[i].kind != OSK_ITEM_SOULGEM) continue;
-        const u8 slv = osk_inv_soulgem_soul_level(inv->s[i].form);
-        if (slv > 0 && slv < best_soul) {
-            best_soul = slv;
-            best_gem = inv->s[i].form;
-        }
+    f32 cur = 0.f, mx = 0.f;
+    if (!osk_inv_weapon_charge(weapon, &cur, &mx, NULL) || !(mx > 0.f) || cur >= mx - 0.01f) return 0;
+    SwfVal list = swf_array(W.p);
+    G_.weapon = weapon, G_.n = 0;
+    for (u32 i = 0; i < inv->n && G_.n < OSK_ARRAY_COUNT(G_.gem); i++) {
+        const u8 soul = inv->s[i].kind == OSK_ITEM_SOULGEM ? osk_inv_stack_soul(&inv->s[i]) : 0;
+        OskItemInfo it;
+        if (!soul) continue;
+        osk_inv_stack_info(&inv->s[i], &it);
+        SwfVal e = swf_object(W.p);
+        swfm_sets(e, "text", it.name);
+        swfm_setn(e, "count", inv->s[i].count);
+        swfm_setn(e, "chargeAdded", 100.0 * osk_inv_recharge_amount(weapon, soul) / mx);
+        char k[8];
+        snprintf(k, sizeof k, "%u", (unsigned)G_.n);
+        swf_set(W.p, list, k, e);
+        G_.gem[G_.n++] = inv->s[i].form;
     }
-    if (!best_gem) {
-        osk_ui_notice("No items to charge enchantment");
+    if (!G_.n) {
+        const char *none = ui_text("sNoChargeItems", "You have no filled soul gems.");
+        osk_ui_notice(none);
         return 0;
     }
-    if (osk_inv_weapon_recharge(weapon_form, best_gem) == OSK_OK) {
-        ui_swf_sound("UIEnchantingItemCreate");
-        return 1;
-    }
-    return 0;
+    SwfVal o = swf_object(W.p);
+    swfm_setn(o, "type", 14); /* InventoryDefines.ICT_LIST */
+    swf_set(W.p, o, "listItems", list);
+    swfm_setn(o, "currentCharge", 100.0 * cur / mx);
+    swfm_call("Menu_mc.UpdateItemCardInfo", 1, &o);
+    return 1;
+}
+static void gem_used(int i) {
+    if (i < 0 || (u32)i >= G_.n || osk_inv_weapon_recharge(G_.weapon, G_.gem[i]) != OSK_OK) return;
+    G_.n = 0;
+    ui_swf_sound("UIEnchantRecharge");
 }
 
 static struct {
@@ -557,9 +573,11 @@ static void inv_request(const char *n, SwfVal id, int argc, const SwfVal *argv) 
                 ui_inv_drop_stack(V.row[sel].idx, argc ? (s32)swf_tonum(W.p, argv[0]) : 1);
             }
         }
-    } else if (!strcmp(n, "ItemRecharge") || !strcmp(n, "RechargeWeapon") || !strcmp(n, "ShowSoulGemList")) {
+    } else if (!strcmp(n, "ShowSoulGemList")) {
         const OskInvStack *s = stack_of(sel);
-        if (s && s->kind == OSK_ITEM_WEAPON && osk_ui_recharge_weapon(s->form)) fill_list();
+        if (s && s->kind == OSK_ITEM_WEAPON) gem_list(s->form);
+    } else if (!strcmp(n, "ItemCardListCallback")) {
+        if (argc) gem_used((int)swf_tonum(W.p, argv[0]));
     } else if (!strcmp(n, "ShowTweenMenu")) {
         V.to_tween = 1;
     } else if (!strcmp(n, "CloseMenu")) {
@@ -587,7 +605,7 @@ static int inv_buttons(u32 pressed) {
     if (pressed & OSK_BTN_SQUARE) swf_delegate(W.p, "DropItem", 0, NULL);
     const OskInvStack *s = stack_of(selected());
     if (pressed & OSK_BTN_SELECT && s && s->kind == OSK_ITEM_WEAPON) {
-        if (osk_ui_recharge_weapon(s->form)) fill_list();
+        swf_delegate(W.p, "AttemptChargeItem", 0, NULL);
         return 1;
     }
     if (pressed & OSK_BTN_TRIANGLE && s) {

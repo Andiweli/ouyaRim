@@ -8,6 +8,7 @@
 #include "fx/particles.h"
 #include "inventory/inventory.h"
 #include "quest/quest.h"
+#include "script/script_vm.h"
 #include "ui/ui_console.h"
 #include "world/world.h"
 #include "world/world_prop.h"
@@ -268,6 +269,12 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             sscanf(a, "%x", &q);
             if (!use_step(q, dt) && SC.waited < SC.limit) return 0;
             printf("script: %s %08x after %.1f s\n", SC.waited < SC.limit ? "uses" : "NEVER offered:", q, (double)SC.waited);
+        } else if (!strcmp(cmd, "hire")) { /* REF: he comes along, as after "Follow me, I need your help." */
+            sscanf(a, "%x", &q);
+            OskScriptVM *vm = osk_quest_app_vm();
+            const OskScriptValue who = osk_script_obj(q, 0);
+            const OskScriptInst dlg = osk_script_instance_find(vm, 0x750BAu, 0, osk_script_name(vm, "dialoguefollowerscript"));
+            printf("script: hires %08x: %d\n", q, dlg && osk_script_call(vm, dlg, osk_script_name(vm, "setfollower"), &who, 1));
         } else if (!strcmp(cmd, "work")) {
             char what[320];
             u32 who = 0;

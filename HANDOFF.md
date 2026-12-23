@@ -1797,4 +1797,7 @@ the same spot.
 - **Quick keys:** favorites menu D-pad left / right gives an item key 1 / 2, SELECT + D-pad left / right uses it; both are saved.
 - **Falling out of a level** puts the player back where he last stood (`player_fell_out`).
 - **Arrest:** guards stop fighting while they talk to you and after you pay.
-- Open: follower orders ("I need you to do something").
+- **Follower orders** (`app_orders.inc.h`, `ingame_orders.cpp`, scenario 20): CROSS held on a follower, or "I need you to do something". Load
+  doors are walked to, not gone through. Script step `hire REF` makes somebody a follower.
+- **Recharging** (ui_swf_menus.c `gem_list`): Skyrim's own list on the item card, SELECT in the inventory; teaches Enchanting. The card's `charge`
+  is what the weapon has, `usedCharge` what the next hit leaves (0x86cfe0). `osk-sim --menus`: "open spend FORM TIMES" uses charge up.
