@@ -27,6 +27,7 @@ void ig_steps(const std::string &data);    // 23 steps to every side
 void ig_effects(const std::string &data);  // 24 what blows and spells carry
 void ig_attacks(const std::string &data);  // 25 every kind's attacks
 void ig_guards(const std::string &data);   // 26 shields and guards
+void ig_vampire(const std::string &data);  // 27 the player as a vampire, and the cure
 void ig_mages(const std::string &data);    // 5 mages fight with spells
 void ig_combat(const std::string &data); // 6 blows, bars, what comes back
 void ig_character(const std::string &data); // 7 items' worth, the enchanting table
@@ -39,7 +40,7 @@ void ig_gate(const std::string &data);     // 12 into Whiterun the first time
 // (a number may be missing: its scenario is on another branch)
 static const struct { int n; const char *name; void (*run)(const std::string &); } k_scenario[] = {
     {1, "Bleak Falls Barrow", ig_dungeon}, {2, "Riverwood", ig_town}, {3, "Whiterun and night shops", ig_whiterun}, {4, "quest lines", ig_quests},
-    {5, "mages", ig_mages}, {6, "combat", ig_combat}, {7, "items' worth and enchanting", ig_character}, {8, "guild work", ig_guild}, {9, "menus and saves", ig_menus}, {10, "placed things", ig_placed}, {11, "voices", ig_voices}, {12, "Whiterun's gate", ig_gate}, {13, "bows and staffs", ig_ranged}, {14, "carrying", ig_grab}, {15, "swimming", ig_water}, {16, "horses", ig_horses}, {17, "horses to buy", ig_stables}, {18, "one's own horse", ig_own_horse}, {19, "carriages", ig_carriage}, {20, "a follower's orders", ig_orders}, {21, "the werewolf", ig_werewolf}, {22, "disarmed, frightened", ig_disarm}, {23, "steps to every side", ig_steps}, {24, "what blows and spells carry", ig_effects}, {25, "every kind's attacks", ig_attacks}, {26, "guards", ig_guards}};
+    {5, "mages", ig_mages}, {6, "combat", ig_combat}, {7, "items' worth and enchanting", ig_character}, {8, "guild work", ig_guild}, {9, "menus and saves", ig_menus}, {10, "placed things", ig_placed}, {11, "voices", ig_voices}, {12, "Whiterun's gate", ig_gate}, {13, "bows and staffs", ig_ranged}, {14, "carrying", ig_grab}, {15, "swimming", ig_water}, {16, "horses", ig_horses}, {17, "horses to buy", ig_stables}, {18, "one's own horse", ig_own_horse}, {19, "carriages", ig_carriage}, {20, "a follower's orders", ig_orders}, {21, "the werewolf", ig_werewolf}, {22, "disarmed, frightened", ig_disarm}, {23, "steps to every side", ig_steps}, {24, "what blows and spells carry", ig_effects}, {25, "every kind's attacks", ig_attacks}, {26, "guards", ig_guards}, {27, "a vampire, and the cure", ig_vampire}};
 
 static bool has(const std::string &p) { struct stat st; return stat(p.c_str(), &st) == 0; }
 

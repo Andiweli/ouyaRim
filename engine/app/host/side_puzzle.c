@@ -96,6 +96,11 @@ static const Step k_steps[] = {
     {"DB05", 10, 10, OSK_SIDE_KILL, 0x198B6u, 0, 0}, /* (she speaks from the balcony) */
     /* Mercer's back door: a shot at what holds the ramp up, and up the ramp */
     {"TG08B", 30, 33, OSK_SIDE_USE, 0xFDCD7u, 0, 3}, {"TG08B", 30, 33, OSK_SIDE_USE, 0xFDCDAu, 0, 2}, /* (one and the other within half a minute) */
+    {"TG09", 30, 39, OSK_SIDE_VISIT, 0x3B978u, 100, 0}, /* the end of the Pilgrim's Path: straight on, down into the pool */
+    {"VC01", 0, 0, OSK_SIDE_WAIT, 0, 0, 24}, {"VC01", 0, 0, OSK_SIDE_WAIT, 0, 0, 24}, {"VC01", 0, 0, OSK_SIDE_WAIT, 0, 0, 24}, {"VC01", 0, 0, OSK_SIDE_WAIT, 0, 0, 10},
+    {"VC01", 0, 0, OSK_SIDE_TALK, 0x1AA62, 0x5C9FA} /* the innkeeper of Morthal has heard of Falion */, /* (the illness takes three days) */
+    {"MG01", 0, 9, OSK_SIDE_TALK, 0x1C1A5u, 0, 0}, /* Faralda at the bridge: the others stand behind the gate she opens */
+    {"TGCrown", 20, 20, OSK_SIDE_TALK, 0x198C2u, 0xA8519u, 0}, {"TGCrown", 20, 20, OSK_SIDE_TALK, 0x198C2u, 0xA8518u, 0}, /* Proudspire Manor, with a stone in its bedroom */
     /* what Delvin likes to have, seven places of the Guild's jobs: he takes them all, then to him */
     {"TGLarceny", 0, 199, OSK_SIDE_TAKE, 0x1995Au, 0, 0}, {"TGLarceny", 0, 199, OSK_SIDE_TAKE, 0x5CBE4u, 0, 0}, {"TGLarceny", 0, 199, OSK_SIDE_TAKE, 0x233E5u, 0, 0},
     {"TGLarceny", 0, 199, OSK_SIDE_TAKE, 0xD32E2u, 0, 0}, {"TGLarceny", 0, 199, OSK_SIDE_TAKE, 0x1E3D5u, 0, 0}, {"TGLarceny", 0, 199, OSK_SIDE_USE, 0x9E57Au, 0, 1}, {"TGLarceny", 0, 199, OSK_SIDE_LEAVE, 0x27EEDu, 0, 1}, {"TGLarceny", 0, 199, OSK_SIDE_TAKE, 0x19956u, 0, 0},
@@ -349,6 +354,7 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
     }
     if (s->how == OSK_SIDE_TAKE && osk_quest_ref_container(qs, ref) == OSK_PLAYER_REF) return -1; /* (has it) */
     if (ref && !(s->how == OSK_SIDE_CAST && s->amount > 0.f) && (s->how == OSK_SIDE_CAST || s->how == OSK_SIDE_KILL || s->how == OSK_SIDE_TALK) && (osk_quest_ref_disabled(qs, ref) || osk_quest_ref_dead(qs, ref))) return -1; /* (not there) */
+    if (s->how == OSK_SIDE_USE && ref == 0x10C5F0u && osk_quest_ref_disabled(qs, ref)) return -1; /* (the portal out of the Sepulcher, before it opens) */
     const int thing = osk_items_kind(s->item) != OSK_ITEM_NONE; /* a scroll, a staff */
     if (s->how == OSK_SIDE_CAST && !thing && !osk_quest_has_spell(qs, OSK_PLAYER_REF, s->item)) {
         OSK_LOGI("side: NOTE: learns %08x from its tome", (unsigned)s->item);

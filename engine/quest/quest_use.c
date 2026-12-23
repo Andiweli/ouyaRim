@@ -510,6 +510,7 @@ u32 osk_quest_puzzle_next(OskQuestSys *qs, const f32 pos[3], f32 range, f32 out_
     if (!qs || !qs->vm || !pos) return 0;
     const u32 astro = astrolabe_next(qs, pos, range, out_pos);
     if (astro) return astro;
+    const void *const tabs[2] = {qs->t.xapr, qs->t.dxap};
     u32 part = 0, ctl = 0;
     f32 pd = range * range, cd = range * range, pp[3] = {0}, cp[3] = {0};
     for (u32 i = 0; i < qs->nnear; i++) {
@@ -518,14 +519,15 @@ u32 osk_quest_puzzle_next(OskQuestSys *qs, const f32 pos[3], f32 range, f32 out_
         refresh(qs, n);
         if (n->gone || osk_quest_ref_disabled(qs, n->ref)) continue;
         const f32 dx = n->pos[0] - pos[0], dy = n->pos[1] - pos[1], dz = n->pos[2] - pos[2], d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 >= pd && d2 >= cd) continue;
+        if (d2 >= range * range) continue;
         s32 a = 0, b = 0, c = 0;
         int solved = -1; /* -1: no part of a puzzle */
         if (var_of(qs, n->ref, "localstate", &a) && var_of(qs, n->ref, "solvestate1", &b)) /* a pillar with two answers */
             solved = a == b || (var_of(qs, n->ref, "solvestate2", &c) && a == c);
         else if (var_of(qs, n->ref, "pillarsolved", &a) || var_of(qs, n->ref, "ringsolved", &a))
             solved = a != 0;
-        if (solved == 0 && d2 < pd) part = n->ref, pd = d2, memcpy(pp, n->pos, 12);
+        /* (one whose turn turns others with it comes before those: Saarthal's second four) */
+        if (solved == 0 && (works_ref(tabs, n->ref, part, 8) || (d2 < pd && !works_ref(tabs, part, n->ref, 8)))) part = n->ref, pd = d2, memcpy(pp, n->pos, 12);
         if (solved < 0 && (var_of(qs, n->ref, "numpillarssolved", &a) || var_of(qs, n->ref, "numringssolved", &a)) &&
             !(var_of(qs, n->ref, "dooropened", &b) && b) && !(var_of(qs, n->ref, "puzzlesolved", &b) && b) && d2 < cd)
             ctl = n->ref, cd = d2, memcpy(cp, n->pos, 12);

@@ -591,6 +591,8 @@ struct OskQuestSys {
     u32 invfilt_flst_n;
     u8 invfilt_flst_dirty, invfilt_flst_full;
     u8 sm_quest_start;      /* the story tree has an event node for quest starts ('QSTR') */
+    f32 skipped_t; /* hours have just passed: who is on the way arrives (osk_quest_hour_passes) */
+    u32 ai_arrived[OSK_Q_AI_MAX]; /* who of them has */
     u8 let_go_due; /* a save was just loaded: people it has halfway go on with their day */
     u8 sm_quest_busy;
     u32 dropped_ref[16], ndropped_ref; /* references the player dropped as plain piles (osk_quest_item_left) */
@@ -644,6 +646,8 @@ int osk_q_ref_has_3d(const OskQuestSys *qs, u32 form);
 u32 *osk_q_kv(OskQuestSys *qs, u32 kind, u32 a, u32 b, int create);
 void osk_q_scripts_anew(OskQuestSys *qs, u32 ref);
 void osk_q_visual(OskQuestSys *qs, u32 rfct, u32 ref, u32 target, f32 seconds); /* VisualEffect.Play (< 0 until stopped), 0 Stop */
+void osk_q_faction_set(OskQuestSys *qs, u32 actor, u32 faction, s32 rank); /* -1: out of it */
+void osk_q_player_enemy(OskQuestSys *qs, u32 faction, int on);         /* Faction.SetPlayerEnemy */
 void osk_q_kv_remove(OskQuestSys *qs, u32 kind, u32 a, u32 b); /* frees the slot (and a version 1 slot of the key) */
 /* T-QUEST3 form lists ('FLST' table + FormList.AddForm): `form` (or a reference's base) is in `list`, nested lists
  * followed (4 levels). osk_q_flst_entries: the static entries (NULL when `list` is no FLST). */

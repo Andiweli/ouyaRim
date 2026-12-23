@@ -44,8 +44,8 @@ LINES = {  # quests that follow each other (the rest are played one by one)
     "arniel": ("", "MGRArniel01 MGRArniel02 MGRArniel03 MGRArniel04"), "urag": ("", "MGR20 MGR20B"), "sergius": ("", "MGR10 MGR11"),
     # (small jobs until each of the four towns has its great one, and the ceremony after them)
     "guild": ("", "TGBan TGTQ01 TGTQ02 TGTQ03 TGTQ04 TGLeadership TGFenceCaravan"),
-    # (two of the 24 stones lie in the Brotherhood's sanctuary and in the Embassy: who takes the first there is of them, goes to the party, and buys a house of the Jarl's)
-    "crown": ("", "DB01 DB02 TG00 TG01 TG02 TG03 TG04 MQ201 MS06Start MS06 SolitudeFreeform07 TGCrownMisc TGCrown"),
+    # (of the 24 stones two lie in the Brotherhood's sanctuary and in the Embassy, two where only the College lets him: who takes the first there is of them, goes to the party, and buys a house of the Jarl's)
+    "crown": ("", "MG01 MG02 MG03 DB01 DB02 TG00 TG01 TG02 TG03 TG04 MQ201 MS06Start MS06 SolitudeFreeform07 TGCrownMisc TGCrown"),
     "marriage": ("", "FreeformIvarstead03 RelationshipMarriage RelationshipMarriageFIN"),
     "butcher": ("", "MS11 MS11b"), "phial": ("", "MS12 MS12b"), "frostmere": ("", "dunFrostmereCryptQST dunFrostmereToggleQST"),
     # beside the main quest, from the saves scripts/mq_chapters.py keeps
@@ -97,7 +97,9 @@ SETUP.update({q: ";player.additem 2996f 4" for q in "CR01 CR02 CR04 CR05 CR06 CR
 
 
 # what a wizard brings: Magicka for an atronach, the skill a challenger or a student has heard of
-SETUP["college"] = SETUP["hold_winterhold"] = ";player.setav Magicka 300"
+# (bitten by a vampire some days ago; the gem is what the necromancers sell)
+SETUP["VC01"] = ";player.addspell b8780;player.additem 2e504 1"
+SETUP["college"] = SETUP["hold_winterhold"] = SETUP["crown"] = ";player.setav Magicka 300"
 SETUP.update({"WICastMagic02": ";player.setav Magicka 600", "WIChangeLocation03": ";player.advskill Alteration 60000",
               "WIChangeLocation04": ";player.advskill Restoration 60000;player.setav Magicka 600;player.addspell 211f0"})
 

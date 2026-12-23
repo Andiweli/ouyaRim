@@ -1293,7 +1293,7 @@ static int a_leveled_base(OskScriptCall *c, void *u) {
     if (list && !l && qs->wf.actor_traits_npc) l = qs->wf.actor_traits_npc(qs->wf.user, ref);
     return ret_o(c, l ? l : base);
 }
-static void faction_set(OskQuestSys *qs, u32 actor, u32 faction, s32 rank) {
+void osk_q_faction_set(OskQuestSys *qs, u32 actor, u32 faction, s32 rank) {
     u32 *v = osk_q_kv(qs, KV_FACTION, actor, faction, 1);
     if (v) *v = (u32)(rank + 1000);
 }
@@ -1303,14 +1303,14 @@ static int a_faction_rank(OskScriptCall *c, void *u) {
     return ret_i(c, r < -1 ? -2 : r);
 }
 static int a_add_faction(OskScriptCall *c, void *u) {
-    if (faction_rank(QS(u), sref(QS(u), c), aform(c, 0)) < 0) faction_set(QS(u), sref(QS(u), c), aform(c, 0), 0);
+    if (faction_rank(QS(u), sref(QS(u), c), aform(c, 0)) < 0) osk_q_faction_set(QS(u), sref(QS(u), c), aform(c, 0), 0);
     return done(c);
 }
-static int a_remove_faction(OskScriptCall *c, void *u) { faction_set(QS(u), sref(QS(u), c), aform(c, 0), -1); return done(c); }
-static int a_set_faction_rank(OskScriptCall *c, void *u) { faction_set(QS(u), sref(QS(u), c), aform(c, 0), ai(c, 1, 0)); return done(c); }
+static int a_remove_faction(OskScriptCall *c, void *u) { osk_q_faction_set(QS(u), sref(QS(u), c), aform(c, 0), -1); return done(c); }
+static int a_set_faction_rank(OskScriptCall *c, void *u) { osk_q_faction_set(QS(u), sref(QS(u), c), aform(c, 0), ai(c, 1, 0)); return done(c); }
 static int a_mod_faction_rank(OskScriptCall *c, void *u) {
     s32 r = faction_rank(QS(u), sref(QS(u), c), aform(c, 0));
-    if (r >= 0) faction_set(QS(u), sref(QS(u), c), aform(c, 0), r + ai(c, 1, 0));
+    if (r >= 0) osk_q_faction_set(QS(u), sref(QS(u), c), aform(c, 0), r + ai(c, 1, 0));
     return done(c);
 }
 static int a_restrained(OskScriptCall *c, void *u) {

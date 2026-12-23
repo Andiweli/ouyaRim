@@ -33,16 +33,16 @@ static u32 put(u32 base, f32 ahead, f32 side, f32 turn) {
     ig_idle(30);
     return ref;
 }
-static void stand_beside(u32 horse, bool left, int look = 25) {
+static void stand_beside(u32 horse, bool left, int look = 25, f32 round = 0.f) {
     OskActorState s;
     if (!state(horse, &s)) return;
-    const f32 a = s.heading + (left ? 0.5f : -0.5f) * (f32)M_PI; // looks this way, the horse before him
+    const f32 a = s.heading + (left ? 0.5f : -0.5f) * (f32)M_PI + round; // looks this way, the horse before him
     ig_stand({s.pos[0] - std::sin(a) * 110.f, s.pos[1] - std::cos(a) * 110.f, s.pos[2] + 8.f}, a);
     ig_aim({s.pos[0], s.pos[1], s.pos[2] + 90.f}, look);
 }
 static bool get_on(u32 horse, bool left = true) {
-    for (int go = 0; go < 6; go++) { // (it may be walking)
-        stand_beside(horse, left, go ? 2 : 25);
+    for (int go = 0; go < 9; go++) { // (it may be walking, or stand in its stall with a wall beside it)
+        stand_beside(horse, left, go && go < 6 ? 2 : 25, go < 6 ? 0.f : (f32)(go - 5) * 0.5f * (f32)M_PI);
         ig_press(OSK_BTN_CROSS, 1);
         if (ig_until(150, [&] { return M().active && M().horse_ref == horse && M().phase == OSK_MOUNT_RIDES; })) return true;
     }

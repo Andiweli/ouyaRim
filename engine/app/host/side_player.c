@@ -1315,7 +1315,29 @@ static int sp_spares(u32 ref) {
     for (u32 i = 0; ref == 0xD37D5u && i < SP.nline; i++) if (SP.line[i] == 0x2AA57u) return 1;
     return 0;
 }
-static const OskSideBrain k_brain = {sp_quest, sp_done, sp_targets, osk_q_route_avoid, sp_around, sp_busy, sp_next, sp_choice, sp_said, sp_result, sp_progress, sp_give_up, sp_craft_at, side_puzzle_step, sp_barred, sp_spares};
+/* The stones of Barenziah, for who is after them all: he takes the one in the room he is in (the Embassy he sees once) */
+static int sp_wayside(OskQuestSys *qs, u32 cell, OskSideGoal *g) {
+    static u32 been[24], nbeen;
+    int wanted = 0;
+    for (u32 i = 0; i < SP.nline; i++) wanted |= SP.line[i] == 0x9DD77u;
+    if (!wanted || !cell) return 0;
+    const OskWorldCell *cells[64];
+    const u32 nc = osk_world_ready_cells(cells, 64);
+    for (u32 c = 0; c < nc; c++)
+        for (u32 i = 0; i < cells[c]->ref_count; i++) {
+            const u32 ref = cells[c]->refs[i].form_id;
+            u32 w = 0, at = 0, k = 0;
+            if (cells[c]->refs[i].base_form_id != 0x7F8E1u || osk_quest_ref_disabled(qs, ref)) continue;
+            while (k < nbeen && been[k] != ref) k++;
+            if (k < nbeen || nbeen == 24 || !osk_quest_ref_position(qs, ref, g->pos, &w, &at) || at != cell) continue;
+            const f32 to[3] = {g->pos[0], g->pos[1], g->pos[2]};
+            memset(g, 0, sizeof *g), memcpy(g->pos, to, 12);
+            g->how = OSK_SIDE_USE, g->ref = been[nbeen++] = ref, g->cell = cell;
+            return 1;
+        }
+    return 0;
+}
+static const OskSideBrain k_brain = {sp_quest, sp_done, sp_targets, osk_q_route_avoid, sp_around, sp_busy, sp_next, sp_choice, sp_said, sp_result, sp_progress, sp_give_up, sp_craft_at, side_puzzle_step, sp_barred, sp_wayside, sp_spares};
 void side_player_init(const char *data) { /* after the app is up, for OSK_BOT=mq:... */
     OskQuestSys *qs = osk_quest_app_sys();
     const char *b = getenv("OSK_BOT");

@@ -1438,6 +1438,40 @@ static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
     return here && dist2d(cur.pos, a->goal) <= radius;
 }
 
+/* The player waited, slept or travelled and `a` was on its way: it is there, anywhere within the radius of the place. (Seen in the
+ * original: Falion, 7450 units from his circle before four hours' wait, stood 282 from it after; on foot he stops at 610 of his
+ * 700, where VC01's line, within 500, is not said and the quest hangs.) */
+#define SKIP_SETTLES_S 3.f /* the new hour's packages are found and begin */
+void osk_quest_hour_passes(OskQuestSys *qs) {
+    if (!qs) return;
+    qs->skipped_t = SKIP_SETTLES_S;
+    memset(qs->ai_arrived, 0, sizeof qs->ai_arrived);
+}
+static int arrives_now(OskQuestSys *qs, AiActor *a) {
+    f32 at[3], p[3], pts[8][3];
+    const u32 slot = (u32)(a - qs->ai);
+    if (qs->ai_arrived[slot] == a->ref) return 0; /* once: his round of several places goes on from there */
+    if (a->kind != OSK_QAI_DIR_GOTO || a->src == AI_SRC_SCENE || a->ref == OSK_PLAYER_REF || a->target == OSK_PLAYER_REF || a->mount || a->perch || ai_flies(qs, a)) return 0;
+    for (u32 i = 0; i < qs->ntethers; i++) if (qs->tethers[i].horse == a->ref) return 0;
+    const int live = qs->wf.walker ? qs->wf.walker(qs->wf.user, a->ref, at) : 0;
+    if (live == 2) return 0; /* fights, talks */
+    memcpy(p, a->goal, 12);
+    AiProcAux *ax = a->radius > 128.f && qs->wf.path ? ai_aux(qs, a) : NULL;
+    if (ax) {
+        const f32 ang = ai_aux_rng(ax) * 6.2831853f, r = ai_aux_rng(ax) * 0.9f * a->radius;
+        const f32 to[3] = {p[0] + sinf(ang) * r, p[1] + cosf(ang) * r, p[2]};
+        const u32 n = qs->wf.path(qs->wf.user, a->ref, a->goal, to, a->goal_world, a->goal_cell, pts, 8);
+        if (n && n < 8 && dist2d(pts[n - 1], a->goal) < a->radius && fabsf(pts[n - 1][2] - p[2]) < 256.f) memcpy(p, pts[n - 1], 12);
+    }
+    if (live) osk_quest_put_ref(qs, a->ref, p, atan2f(a->goal[0] - p[0], a->goal[1] - p[1]), a->goal_world, a->goal_cell);
+    else set_logical(qs, a->ref, p, a->goal_world, a->goal_cell);
+    OSK_LOGI("quest ai: hours passed: %08x is there (package %08x) at (%.0f %.0f %.0f) world %08x cell %08x, live %d", (unsigned)a->ref, (unsigned)a->pkg,
+             (double)p[0], (double)p[1], (double)p[2], (unsigned)a->goal_world, (unsigned)a->goal_cell, live);
+    a->moving = 0;
+    qs->ai_arrived[slot] = a->ref;
+    return 1;
+}
+
 /* Flee: (from whom: a reference or the list the Find before it made, to where, "Flee From?", goal radius, avoid radius,
  * distance to flee ...). Without "Flee From?" it makes for the place; with it, away from them until it is that far off. */
 #define FLEE_FAR 1500.f /* [ASSUMED] "Distance to Flee" 0: as far as that */
@@ -2054,6 +2088,7 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
     int fin = 0;
     switch (a->proc) {
     case OSK_AIPROC_TRAVEL: case OSK_AIPROC_FOLLOW_TO: case OSK_AIPROC_FIND:
+        if (qs->skipped_t > 0.f && a->proc == OSK_AIPROC_TRAVEL && arrives_now(qs, a)) { fin = 1; break; }
         fin = a->kind != OSK_QAI_DIR_GOTO || move_step(qs, a, dt, a->radius);
         break;
     case OSK_AIPROC_ESCORT: {
@@ -3074,6 +3109,16 @@ static int scan_actor_valid(OskQuestSys *qs, u32 ref) {
     return 1;
 }
 
+/* An objective of it is open: the player waits for its people (Falion at dawn, VC01: priority 60 of many, he got no slot). */
+static u32 scan_rank(const OskQuestSys *qs, u32 qi) {
+    const OskRecQust *q = &qs->qrows[qi];
+    u32 open = 0;
+    for (u32 i = 0; i < q->objectives.count && !open; i++) {
+        const u32 st = qs->obj_state[q->objectives.first + i];
+        open = (st & OSK_QOBJ_DISPLAYED) && !(st & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED));
+    }
+    return q->priority + (open ? 256u : 0u);
+}
 static void scan_begin(OskQuestSys *qs) {
     s_scan.qs = qs;
     s_scan.nquest = qs->nquest;
@@ -3110,20 +3155,23 @@ static void scan_begin(OskQuestSys *qs) {
     }
     if (qs->player_ai_driven) scan_want_add(OSK_PLAYER_REF);
     if (qs->nqapk) {
-        u32 order[512], n = 0;
+        u32 order[512], rank[512], n = 0;
         for (u32 i = 0; i < qs->nqapk; ) {
             const u32 qi = qs->qapk[i].qi;
             u32 end_i = i + 1u;
             while (end_i < qs->nqapk && qs->qapk[end_i].qi == qi) end_i++;
             if ((qs->qstate[qi].flags & QS_RUNNING) && n < 512u) {
                 u32 k = n++;
-                while (k && qs->qrows[order[k - 1]].priority < qs->qrows[qi].priority) {
+                const u32 mine = scan_rank(qs, qi);
+                while (k && rank[k - 1] < mine) {
                     order[k] = order[k - 1];
+                    rank[k] = rank[k - 1];
                     s_scan.q_first[k] = s_scan.q_first[k - 1];
                     s_scan.q_cnt[k] = s_scan.q_cnt[k - 1];
                     k--;
                 }
                 order[k] = qi;
+                rank[k] = mine;
                 s_scan.q_first[k] = i;
                 s_scan.q_cnt[k] = end_i - i;
             }
@@ -5505,6 +5553,7 @@ void osk_q_clear_destruction(OskQuestSys *qs, u32 ref) {
 static void near_step(OskQuestSys *qs);
 static void wacti_step(OskQuestSys *qs);
 void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
+    if (qs->skipped_t > 0.f) qs->skipped_t -= dt;
     player_seat_step(qs);
     if (qs->nxact) osk_q_activate_children_step(qs, dt);
     if (qs->nfx_scripted) fx_scripts_step(qs);
@@ -7059,7 +7108,9 @@ static int hostile_how_kv(OskQuestSys *qs, u32 actor, u32 npc, u32 *radius, int 
     if (!na) return HOSTILE_NO;
     const f32 ag = actor_aggression(qs, actor, na);
     const int territorial = (na->ai[6] & 1) && na->ai[1] >= 2;
-    if (ag < 0.5f && !territorial) return HOSTILE_NO;
+    /* TESV.exe 0x6CFE30: who is not aggressive attacks an enemy too when he is to be attacked on sight (a werewolf) */
+    const int outlaw = (osk_quest_actor_state(qs, OSK_PLAYER_REF) & OSK_QAS_ATTACK_ON_SIGHT) != 0;
+    if (ag < 0.5f && !territorial && !outlaw) return HOSTILE_NO;
     int enemy = 0, friendly = 0;
     u32 fa[32];
     const u32 nfa = actor_factions(qs, actor, npc, fa, 32);
@@ -7077,7 +7128,7 @@ static int hostile_how_kv(OskQuestSys *qs, u32 actor, u32 npc, u32 *radius, int 
         }
     }
     if (friendly > enemy) return HOSTILE_NO;
-    if (ag >= 1.5f || (enemy && ag >= 0.5f)) return HOSTILE_SIGHT;
+    if (ag >= 1.5f || (enemy && (outlaw || ag >= 0.5f))) return HOSTILE_SIGHT;
     if (!territorial) return HOSTILE_NO;
     *radius = na->aggro_radius;
     return HOSTILE_NEAR;

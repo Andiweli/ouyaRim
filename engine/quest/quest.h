@@ -1127,6 +1127,10 @@ void osk_quest_player_plays(OskQuestSys *qs, int on);
 u32 osk_quest_player_race(OskQuestSys *qs);
 int osk_quest_beast_form(const OskQuestSys *qs); /* Game.SetBeastForm: from the start of the change until it is all over */
 int osk_quest_werewolf_feeds(OskQuestSys *qs, u32 body);
+void osk_quest_hour_passes(OskQuestSys *qs); /* the player waits, sleeps or travels: people on their way arrive */
+/* The player's vampirism (quest_vampire.c), `stage` 0..4 as the engine has it; to be called again and again. 1: the quests'
+ * VampireCure has run, the engine ends it. */
+int osk_quest_player_vampire(OskQuestSys *qs, u32 stage);
 u32 osk_quest_player_seat(const OskQuestSys *qs);            /* the furniture the player uses now (0 none) */
 /* Teleport door route (quest_ai.osk 'DOOR'): a door in space (world, cell) nearest to pos that leads to
  * (to_world, to_cell), or, from an interior, to any exterior. Returns the door ref (0 = none), where to stand to use it

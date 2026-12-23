@@ -14,7 +14,7 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. From one place to another he goes as by fast travel, whether he has been there or not. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**348 of 361 are played to the end**, 11 more with a hand, 2 are not; 24 are cut.
+**349 of 361 are played to the end**, 11 more with a hand, 1 are not; 24 are cut.
 
 ## Companions: 21 of 22
 
@@ -67,7 +67,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MGRArniel04 | yes | 200 |  |
 | MGRRogue | cut |  | nothing in the game's data starts it |
 | MGRejoinQuest | yes | 200 |  |
-| MGRitual01 | helped | 200 | 0009c8bc (base 0009c8c4, 175 away, -16 up) never under the crosshair |
+| MGRitual01 | helped | 200 | 0009c8bc (base 0009c8c4, 175 away, -18 up) never under the crosshair |
 | MGRitual02 | yes | 200 |  |
 | MGRitual03 | yes | 200 |  |
 | MGRitual04 | yes | 200 |  |
@@ -107,9 +107,9 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TG07 | yes | 200 |  |
 | TG08A | yes | 200 |  |
 | TG08B | yes | 200 |  |
-| TG09 | helped | 200 | set down behind the door 505 units on: no way there on foot |
+| TG09 | helped | 200 | set down behind the door 427 units on: no way there on foot |
 | TGBan | yes | 200 |  |
-| TGCrown | no | 20 | stage 20, running: 2400 s without a new stage, at (2123 1630 -810) cell 000152c0 world 0000003c; open objective: 5 "Become a full member of the Thieves Guild"; 20 "Recover the Stones of Barenziah  (16/24)" |
+| TGCrown | no | 5 | the run's time was up at stage 5 |
 | TGLeadership | yes | 200 |  |
 | TGRBE | yes | 200 |  |
 | TGRDU | yes | 200 |  |
@@ -186,7 +186,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DA13 | yes | 100 |  |
 | DA14 | yes | 200 |  |
 | DA15 | yes | 200 |  |
-| DA16 | helped | 200 | set down behind the door 13444 units on: no way there on foot |
+| DA16 | helped | 200 | set down behind the door 11763 units on: no way there on foot |
 | DA01Intro | yes | 100 |  |
 | DA03Start | yes | 200 |  |
 | DA07intro | yes |  |  |
@@ -197,7 +197,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DA15Rumor | yes | 20 |  |
 | Da13Intro | yes | 100 |  |
 
-## Holds and towns: 35 of 38
+## Holds and towns: 36 of 38
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -234,12 +234,12 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MS10 | yes | 100 |  |
 | MS11 | yes | 250 |  |
 | MS11b | yes | 20 |  |
-| MS12 | helped | 100 | set down behind the door 1303 units on: no way there on foot |
+| MS12 | helped | 100 | set down behind the door 1375 units on: no way there on foot |
 | MS12b | yes | 100 |  |
 | MS13 | yes | 100 |  |
 | MS14 | yes | 200 |  |
 | NN01 | yes | 200 |  |
-| VC01 | no |  | did not begin: stage 0, running: no way on, at (-35451 65876 -13913) cell 00000000 world 0000003c |
+| VC01 | yes | 200 |  |
 
 ## Dungeons: 23 of 25
 
@@ -248,7 +248,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | dunAngarvundeQST | yes | 255 |  |
 | dunAnsilvundQST | yes | 100 |  |
 | dunBlindCliffQST | yes | 100 |  |
-| dunFrostflowAbyssQST | helped | 100 | set down behind the door 2997 units on: no way there on foot |
+| dunFrostflowAbyssQST | helped | 100 | set down behind the door 2840 units on: no way there on foot |
 | dunFrostmereToggleQST | yes | 20 |  |
 | dunMistwatchQST | yes | 100 |  |
 | dunMossMotherQST | yes | 60 |  |

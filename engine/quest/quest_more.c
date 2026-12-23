@@ -148,12 +148,14 @@ static int fa_jail(OskScriptCall *c, void *u) {
     if (r) place_at(qs, OSK_PLAYER_REF, r->jail_marker);
     return done(c);
 }
+void osk_q_player_enemy(OskQuestSys *qs, u32 f, int on) {
+    u32 *a = osk_q_kv(qs, KV_REACTION, f, OSK_PLAYER_FACTION, 1);
+    if (a) *a = on ? 2u : 1u;
+    a = osk_q_kv(qs, KV_REACTION, OSK_PLAYER_FACTION, f, 1);
+    if (a) *a = on ? 2u : 1u;
+}
 static int fa_player_enemy(OskScriptCall *c, void *u) {
-    const u32 f = self_of(QS(u), c), r = ab(c, 0, 1) ? 1u : 0u;
-    u32 *a = osk_q_kv(QS(u), KV_REACTION, f, OSK_PLAYER_FACTION, 1);
-    if (a) *a = r + 1;
-    a = osk_q_kv(QS(u), KV_REACTION, OSK_PLAYER_FACTION, f, 1);
-    if (a) *a = r + 1;
+    osk_q_player_enemy(QS(u), self_of(QS(u), c), ab(c, 0, 1));
     return done(c);
 }
 

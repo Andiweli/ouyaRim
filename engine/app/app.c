@@ -4103,7 +4103,7 @@ static void app_on_ability_changed(u32 spell, int added) {
         const OskShrineDivine sh = osk_blessings_shrine_from_form(spell);
         if (sh != OSK_SHRINE_NONE) osk_blessings_activate_shrine(&s_bless, sh);
         if (spell == OSK_LYCAN_POWER_BEAST) osk_blessings_set_werewolf(&s_bless, 1);
-        if (osk_blessings_disease_def(spell))
+        if (osk_blessings_disease_from_form(spell) != OSK_DISEASE_COUNT || osk_blessings_disease_def(spell))
             osk_blessings_contract_form(&s_bless, spell, 0.f, 0.f);
     }
     if (app_skills()) osk_blessings_sync_skills(&s_bless, app_skills());
@@ -13072,6 +13072,7 @@ void osk_app_hour_passes(int sleeping, int first, int last) {
     const double now = (double)A.env.day + A.env.hour / 24.0;
     if (sleeping && first && qs) osk_quest_sleep_event(qs, 1, (f32)now, (f32)(now + 1.0 / 24.0));
     if (A.env_ok) osk_env_set_time(&A.env, (f32)fmod(A.env.hour + 1.0, 24.0), A.env.day + (A.env.hour + 1.0 >= 24.0));
+    osk_quest_hour_passes(qs);
     f32 d[3] = {0.f, 0.f, 0.f};
     osk_inv_effects_tick(3600.f / 20.f, d); /* what lasts minutes is over (the timescale is 20) */
     if (CB.ok && !CB.pc.dead) memcpy(CB.pc.av.cur, CB.pc.av.base, sizeof CB.pc.av.cur);
@@ -16969,6 +16970,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         osk_blessings_update_real_time(&s_bless, dt);
         const f32 env_ts = A.env_ok && A.env.timescale > 0.f ? A.env.timescale : 20.f;
         osk_blessings_advance_game_hours(&s_bless, dt * env_ts / 3600.f);
+        if (osk_quest_app_sys() && osk_quest_player_vampire(osk_quest_app_sys(), s_bless.vampire_stage)) osk_blessings_cure_vampirism(&s_bless);
         const u32 bev = osk_blessings_take_events(&s_bless);
         if (bev) {
             app_skills_form_perks(&s_bless, bev);

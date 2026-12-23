@@ -768,6 +768,12 @@ static void side_frame(OskQuestSys *qs, f32 dt) {
     static f32 round_t;
     const u32 cell = DR.interior ? DR.interior_cell : 0;
     if (cell != round_c || (u32)SIDE.sig != round_q || !cell) round_c = cell, round_q = (u32)SIDE.sig, round_t = 0.f;
+    static f32 way_t;
+    if ((way_t += dt) > 1.f && (way_t = 0.f, osk_side_brain->wayside(qs, cell, &SIDE.g))) {
+        OSK_LOGI("side: %08x is close by: he takes it along", (unsigned)SIDE.g.ref);
+        side_begin();
+        return;
+    }
     if (BOT.have && !at && s_mq_nearer_t < 60.f && SIDE.hold_t < 45.f && !SIDE.barred && (round_t += dt) < 200.f) { SIDE.idle_t = 0.f; return; } /* on the way */
     if (!none && !BOT.have && MQ.since < 40.f && !SIDE.barred) return;                          /* elsewhere: mq_frame takes him there */
     if ((SIDE.idle_t += dt) < (at ? 9.f : 5.f)) return;
