@@ -503,6 +503,7 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
             w.crit_damage = rd16(s->data);
             w.crit_mult = rdf(s->data + 4);
         }
+        if (const Subrecord *s = d.find(tag("VNAM")); s && s->size >= 4) w.sound_level = (u8)(rd32(s->data) % 4 + 1);
         w.enchantment = c.sub_ref(r, d, "EITM");
         w.template_form = c.sub_ref(r, d, "CNAM");
         w.equip_type = c.sub_ref(r, d, "ETYP");

@@ -2938,7 +2938,8 @@ static struct {
     f32 auto_t, auto_atk_t, auto_best, auto_stuck;
     u32 auto_ref, auto_skip[8], auto_skip_n;
     u32 frame;
-    f32 detection;       /* sneak eye level (smoothed) */
+    f32 detection, eye;  /* sneak eye level: as shown, and as it is (app_detect.inc.h) */
+    const char *eye_says;
     char location[48];   /* HUD: name of the player's current LCTN (top-right banner on change, as SetLocationName) */
     /* T-HUD2 providers */
     u8 weapon_ench;      /* equipped weapon has an EITM enchantment: right-hand charge meter (no charge model: full) */
@@ -2956,7 +2957,7 @@ static struct {
     f32 base_regen[3];    /* player race base regen rates before Recovery / Wind Walker perks */
     u8 full_light;        /* full light armour on (Wind Walker) */
     u32 skills_rev;
-    f32 sneak_xp_t;      /* seconds sneaking unseen near an observer since the last Sneak use */
+
     f32 hud_fade; /* settings: 1 - HUD opacity */
     int no_crosshair, no_floats;
     int no_hud;          /* riding in the cart: messages only */
@@ -3048,7 +3049,6 @@ static OskSitState s_sit;
 static OskGrabState s_grab;
 static void grab_forget(void); /* app_grab.inc.h */
 static void grab_telekinesis(u32 ref, int on, f32 dist, const f32 dir[3], f32 speed);
-static OskDetectionTable s_detect_tbl;
 static OskBrawl s_brawl;
 static OskKillmoveCfg s_km_cfg;
 static OskKillcam s_killcam;
@@ -3065,6 +3065,26 @@ static int s_ai_disabled;
 static int s_combat_ai_disabled;
 /* console switches and what scripts set for good (script_state_reset) */
 static int s_immortal, s_undetected, s_menus_hidden, s_grass_hidden;
+/* who knows of the player (app_detect.inc.h) */
+static OskDetection s_detect;
+static struct {
+    f32 light, light_t, ambient; /* on the player x 100, as fLightRecalcTimerPlayer (0.5 s) finds it; of the place */
+    f32 weight, weight_t;        /* of all worn and held */
+    f32 action, action_s;        /* sound level of the last blow, shot or spell, and how long it is still heard */
+    u32 act;                     /* CB.pc.action last frame */
+    f32 act_t;
+    f32 xp_t;
+    int seen;                    /* somebody hostile knew of the player */
+} DT;
+
+static void app_detect_restart(void) {
+    const OskStealthGmst g = s_detect.gmst;
+    osk_detection_init(&s_detect);
+    if (g.max_distance > 0.f) s_detect.gmst = g;
+    memset(&DT, 0, sizeof DT);
+}
+static int app_detects_player(u32 ref);
+static void app_detect_spell(u32 spell);
 static int s_water_hidden, s_lod_hidden, s_trees_hidden, s_sky_hidden, s_borders; /* tws, tll, tt, ts, tb */
 static struct { int what, slot; } s_sys_req; /* qqq, load: what only the program around the game can do */
 static int s_no_report, s_no_fast_travel; /* Game.SetPlayerReportCrime(false), Game.EnableFastTravel(false) */
@@ -3122,7 +3142,7 @@ static void world_sys_ensure(void) {
     osk_mount_init(&s_mount);
     osk_sit_init(&s_sit);
     grab_forget();
-    osk_stealth_state_init(&s_detect_tbl);
+    app_detect_restart();
     memset(&s_brawl, 0, sizeof s_brawl);
     memset(&s_killcam, 0, sizeof s_killcam);
     osk_combat_killmove_defaults(&s_km_cfg);
@@ -3216,20 +3236,11 @@ static void combat_init(void) {
             if (osk_rec_lookup_row(&CB.gmst_tab, osk_rec_edid_hash(nm), &g, sizeof g))
                 osk_game_settings_set_gmst(&A.settings, nm, g.type == 'f' ? g.v.f : (f32)g.v.i);
         }
-        static const char *const kStealthGmst[] = {
-            "fSneakBaseValue", "fSneakSkillMult", "fSneakLightMult", "fSneakLightMoveMult",
-            "fSneakSoundLosMult", "fSneakRunningMult", "fSneakSizeBase", "fSneakMaxDistance",
-            "fSneakActionMult", "fSneakEquippedWeightBase", "fSneakEquippedWeightMult",
-            "fSneakExteriorDistanceMult", "fSneakDistanceAttenuationExponent",
-            "fDetectionViewCone", "fDetectionSneakLightMod", "fDetectionNightEyeBonus",
-            /* not fSneakAlertMod / fSneakSleepMod: Skyrim.esm zeroes them, this score is tuned on the exe's 0.2 / -0.2 */
-            "fSneakSoundsMult", "fSneakLightExteriorMult", "fSneakLightRunMult",
-            "fDetectionActionTimer"
-        };
-        for (u32 i = 0; i < OSK_ARRAY_COUNT(kStealthGmst); i++) {
+        const char *sn;
+        for (u32 i = 0; (sn = osk_stealth_gmst_name(i)) != NULL; i++) {
             OskRecGmst g;
-            if (osk_rec_lookup_row(&CB.gmst_tab, osk_rec_edid_hash(kStealthGmst[i]), &g, sizeof g))
-                osk_stealth_gmst_set(&s_detect_tbl.gmst, kStealthGmst[i], g.type == 'f' ? g.v.f : (f32)g.v.i);
+            if (osk_rec_lookup_row(&CB.gmst_tab, osk_rec_edid_hash(sn), &g, sizeof g))
+                osk_stealth_gmst_set(&s_detect.gmst, sn, g.type == 'f' ? g.v.f : (f32)g.v.i);
         }
         osk_rec_lookup_close(&CB.gmst_tab);
         if (s_difficulty >= 0) osk_combat_set_difficulty(s_difficulty, &CB.gmst);
@@ -3798,7 +3809,7 @@ static u32 app_crime_find_witnesses(u32 victim_ref, u32 *out, u32 cap) {
         if (dx * dx + dy * dy > 1500.f * 1500.f) continue;
         f32 eye[3] = {CB.caps[i].feet[0], CB.caps[i].feet[1], CB.caps[i].feet[2] + CB.caps[i].height * 0.85f};
         f32 peye[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + 96.f};
-        if (wref == victim_ref || app_stealth_los(NULL, eye, peye)) out[count++] = wref;
+        if (wref == victim_ref || (app_detects_player(wref) && app_stealth_los(NULL, eye, peye))) out[count++] = wref;
     }
     return count;
 }
@@ -4002,7 +4013,7 @@ static void app_trespass_frame(f32 dt) {
     if (!DR.interior || DR.interior_cell != s_trespass.cell) { s_trespass.t = 0.f; return; }
     if (s_trespass.t > 0.f) s_trespass.t += dt;
     if ((CB.frame % 30u) != 0 || (s_trespass.t > 0.f && s_trespass.t < TRESPASS_WARN_S)) return;
-    if ((A.player.sneaking && CB.detection < 0.8f) || s_undetected || !app_crime_find_witnesses(0, &seen_by, 1)) return;
+    if (!app_crime_find_witnesses(0, &seen_by, 1)) return;
     if (s_trespass.t <= 0.f) {
         osk_ui_notice("You're not supposed to be in here.");
         if (osk_quest_app_sys()) osk_quest_trespass_warned(osk_quest_app_sys(), seen_by, 0x14u);
@@ -4308,6 +4319,7 @@ static u8 cb_armor_foot_weight(void) {
 }
 
 #include "app/app_perks.inc.h"
+#include "app/app_detect.inc.h"
 
 /* Regen (TESV.exe): per second = max * Rate% * RateMult%. Rate = the race's (RACE DATA) + abilities / effects on
  * HealRate.. (AV 27-29); RateMult = 100 + enchantments, potions, abilities (AV 155-157: also those of Recovery and Wind
@@ -5619,7 +5631,7 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     /* Unarmed must NEVER fall back to OSK_AV_ONE_HANDED (prevents Armsman perks from multiplying unarmed). */
     const int wav = CB.by_arrow ? OSK_AV_MARKSMAN : (h.unarmed ? -1 : w_skill_av);
     /* Skyrim LE: hitting while sneaking & [HIDDEN] (detection < 0.4) is a sneak attack even if target has IN_COMBAT */
-    const int sneak_attack = osk_stealth_can_sneak_attack(A.player.sneaking, CB.detection);
+    const int sneak_attack = A.player.sneaking && !app_detects_player(c->ref_id);
     /* what the perk entries of both make of it: perks, worn enchantments, potions, sneaking (osk_cperk_prepare_hit, below) */
     OskBlow blow = app_blow(0x14u, c->ref_id, h.unarmed ? 0u : osk_item_base(offhand ? CB.offhand_form : CB.weapon_form));
     blow.sneak_attack = (u8)(sneak_attack != 0);
@@ -6798,6 +6810,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
             if (osk_quest_combat_target(qs, c->ref_id) == 0x14u) quest_on_combat(c->ref_id, 0);
         }
     }
+    app_detect_frame(&F->view, frozen ? 0.f : dt, free_cam);
     /* hostile NPCs: chase + attack back while the player is alive and near */
     u32 nm = 0;
     u32 engaged_count = 0;
@@ -6828,7 +6841,8 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         if (alive && (c->flags & OSK_CBT_F_HOSTILE) && osk_quest_app_sys() && osk_quest_commander(osk_quest_app_sys(), c->ref_id) == 0x14u)
             cb_calm(c->ref_id); /* on the player's side now */
         /* T-CHARS4: dragons spot the player from the air; ground enemies respect stealth detection before aggroing. */
-        const f32 sight = CB.cap_dragon[i] ? 6000.f : 1024.f, keep = CB.cap_dragon[i] ? 9000.f : 3000.f;
+        const f32 sight = CB.cap_dragon[i] ? 6000.f : s_detect.gmst.max_distance * (DR.interior ? 1.f : s_detect.gmst.exterior_dist_mult),
+                  keep = CB.cap_dragon[i] ? 9000.f : 3000.f;
         if (alive && !ignore_cbt && !(c->flags & OSK_CBT_F_IN_COMBAT) && ((CB.frame + i) % 15u) == 0) { /* T-QUEST: StartCombat(player) */
             OskQuestSys *qs = osk_quest_app_sys();
             const f32 range = qs ? osk_quest_actor_aggro_range(qs, c->ref_id, CB.caps[i].id, sight) : 0.f;
@@ -6859,10 +6873,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         const f32 eng = c->aggro ? (f32)c->aggro : sight;
         const int fights = (c->flags & OSK_CBT_F_IN_COMBAT) != 0, dragon = CB.cap_dragon[i];
         if (alive && (c->flags & OSK_CBT_F_HOSTILE) && ((CB.frame + i) % 10u) == 0) c->spots = (u8)(dragon || cb_sees(CB.caps[i].feet, A.player.pos));
-        /* through a wall it hears the player's steps, a third as far as in the open (fSneakSoundLosMult 0.3); struck, it knows */
-        const f32 pv2 = A.player.vel[0] * A.player.vel[0] + A.player.vel[1] * A.player.vel[1];
-        const int notices = !s_undetected && (c->last_hit_t < 1.f || c->spots || (pv2 > 100.f && d < sight * 0.3f)) &&
-                            (!A.player.sneaking || c->last_hit_t < 1.f || CB.detection >= (fights ? 0.4f : 0.8f));
+        const int notices = !s_undetected && (c->last_hit_t < 1.f || (dragon && c->spots) || app_detects_player(c->ref_id));
         const int able = alive && (c->flags & OSK_CBT_F_HOSTILE) && !CB.pc.dead && !free_cam && !s_combat_ai_disabled;
         int engage = able && !fights && !s_undetected && d < eng &&
                      (notices || (c->aggro && osk_quest_combat_target(osk_quest_app_sys(), c->ref_id) == 0x14u)); /* (a script sent it) */
@@ -7005,89 +7016,13 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     hi.enemy_health = en ? osk_av_fraction(&en->av, OSK_AV_HEALTH) : 0.f;
     hi.markers = CB.markers;
     hi.marker_count = nm;
-    if (A.player.sneaking) { /* sneak eye: detection by the loaded actors (engine/game/stealth.h) */
-        OskActorState as[64];
-        OskStealthObserver ob[64];
-        u32 na = osk_actors_list(as, 64), no = 0;
-        for (u32 i = 0; i < na; i++) {
-            if (as[i].dead || !as[i].loaded) continue;
-            memcpy(ob[no].pos, as[i].pos, sizeof ob[no].pos);
-            ob[no++].heading = as[i].heading;
-        }
-        OskStealthIn si;
-        memset(&si, 0, sizeof si);
-        memcpy(si.player, A.player.pos, sizeof si.player);
-        si.speed = sqrtf(A.player.vel[0] * A.player.vel[0] + A.player.vel[1] * A.player.vel[1]);
-        OskInvEnchBonuses seb;
-        osk_inv_total_bonuses(&seb);
-        si.muffle = fminf(1.f, (osk_app_has_perk(OSK_PERK_MUFFLED_MOVE) ? 0.5f : 0.f) + seb.muffle);
-        si.silence_perk = (u8)osk_app_has_perk(OSK_PERK_SILENCE);
-        si.quiet_casting = (u8)osk_app_has_perk(OSK_PERK_QUIET_CASTING);
-        si.armor_weight = A.player.armor_weight;
-        si.invisible = (u8)(seb.invisibility || app_magic_has_status(0, OSK_MGEF_ARCH_INVISIBILITY));
-        si.los_fn = app_stealth_los;
-        si.sprinting = A.player.sprinting;
-        si.exterior = !DR.interior;
-        si.in_combat = CB.pc.in_combat;
-        f32 hr = A.env_ok ? (f32)A.env.hour : 12.f; /* daylight: ramps 5-7 h and 18-20 h */
-        si.daylight = hr < 5.f || hr > 20.f ? 0.f : hr < 7.f ? (hr - 5.f) * 0.5f : hr > 18.f ? (20.f - hr) * 0.5f : 1.f;
-        /* Sample real scene light level (O(active_lights) <= 4 lights) + Darkness magic modifier. */
-        OskStealthLight sl[4];
-        u32 nsl = 0;
-        for (u32 li = 0; li < F->view.point_light_count && li < 4u; li++) {
-            sl[nsl].pos[0] = F->view.point_lights[li][0];
-            sl[nsl].pos[1] = F->view.point_lights[li][1];
-            sl[nsl].pos[2] = F->view.point_lights[li][2];
-            sl[nsl].radius = F->view.point_lights[li][3];
-            sl[nsl].intensity = fmaxf(F->view.point_lights[li][4], fmaxf(F->view.point_lights[li][5], F->view.point_lights[li][6]));
-            nsl++;
-        }
-        si.light_level = osk_stealth_sample_light(A.player.pos, !DR.interior, si.daylight, 1.f, 0.55f, sl, nsl) * app_magic_light_mult(0);
-        si.has_light_level = 1;
-        si.sneak_skill = app_skill_value(OSK_AV_SNEAK);
-        if (app_player_perks()) si.sneak_skill = osk_perk_value2(app_player_perks(), OSK_EP_MODIFY_DETECTION_SNEAK_SKILL, 0, si.sneak_skill); /* Stealth, worn, drunk */
-        OskStealthObserverEx obex[64];
-        u32 noex = 0;
-        for (u32 i = 0; i < na && noex < 64u; i++) {
-            if (as[i].dead || !as[i].loaded) continue;
-            memset(&obex[noex], 0, sizeof obex[noex]);
-            obex[noex].ref_id = as[i].ref_id;
-            memcpy(obex[noex].pos, as[i].pos, 12);
-            obex[noex].heading = as[i].heading;
-            obex[noex].perception_skill = 15.f;
-            obex[noex].sleeping = (u8)(as[i].rests == 2 || as[i].rests == 4);
-            obex[noex].alert = (u8)(as[i].combat != 0);
-            obex[noex].blindness = app_magic_av_bonus(as[i].ref_id, 84);
-            noex++;
-        }
-        u32 disg_fac = 0;
-        const f32 disg_mult = app_magic_disguise(0, &disg_fac) ? 0.5f : 1.f;
-        f32 target = osk_stealth_state_update(&s_detect_tbl, &si, obex, noex, dt) * disg_mult;
-        if (s_undetected) target = 0.f;
-        { /* TESV.exe 0x739db0: seen by nobody with an observer about trains Sneak by the second (fSkillUsageSneakPerSecond
-           * 0.625), out of a fight only on the move; the eye closing in the middle of one is worth 2.5 more (0x733140) */
-            int near = 0;
-            for (u32 i = 0; i < no && !near; i++) {
-                f32 dx = ob[i].pos[0] - A.player.pos[0], dy = ob[i].pos[1] - A.player.pos[1];
-                near = dx * dx + dy * dy < 2048.f * 2048.f;
-            }
-            if (near && target < 0.5f && !free_cam && (si.in_combat || si.speed >= 5.f)) CB.sneak_xp_t += dt;
-            if (CB.sneak_xp_t >= 1.f) {
-                app_skills_action(OSK_SKA_SNEAK_UNSEEN, CB.sneak_xp_t);
-                CB.sneak_xp_t = 0.f;
-            }
-        }
-        const int hid = CB.detection < 0.4f;
-        /* the eye opens quickly and closes slowly, as detection builds and decays */
-        if (target > CB.detection) CB.detection = fminf(target, CB.detection + 1.5f * dt);
-        else CB.detection = fmaxf(target, CB.detection - 0.5f * dt);
-        if (!hid && CB.detection < 0.4f && si.in_combat && !free_cam) app_skills_action(OSK_SKA_SNEAK_HIDDEN, 0.f);
-    } else {
-        CB.detection = 0.f;
-    }
+    /* the eye opens quickly and closes slowly */
+    if (!A.player.sneaking) CB.detection = 0.f;
+    else if (CB.eye > CB.detection) CB.detection = fminf(CB.eye, CB.detection + 1.5f * dt);
+    else CB.detection = fmaxf(CB.eye, CB.detection - 0.5f * dt);
     hi.sneaking = A.player.sneaking && !free_cam;
     hi.detection = CB.detection;
-    hi.sneak_label = osk_stealth_label(CB.detection);
+    hi.sneak_label = CB.eye_says = osk_stealth_label(CB.detection, A.player.sneaking ? CB.eye_says : NULL);
     { /* T-HUD2 providers (baked HUD only; the rect HUD ignores them) */
         AppMagicHudState ms;
         app_magic_hud_state(&ms);
@@ -7221,7 +7156,7 @@ static void hud_demo_apply(OskHudInput *hi, f32 dt) {
     hi->enemy_health = 0.9f - 0.6f * t / 24.f;
     hi->sneaking = 1;
     hi->detection = t / 20.f > 1.f ? 1.f : t / 20.f;
-    hi->sneak_label = osk_stealth_label(hi->detection);
+    hi->sneak_label = osk_stealth_label(hi->detection, "[HIDDEN]");
     hi->charge_shown[0] = hi->charge_shown[1] = 1;
     hi->charge[0] = 0.5f;
     hi->charge[1] = 1.f;
@@ -7650,6 +7585,7 @@ static void quest_npc_combat(u32 actor, u32 target, int state) {
 }
 static OskFrameView s_aim_view; /* this frame's camera (quest_step) */
 static void quest_on_cast(u32 spell) {
+    app_detect_spell(spell);
     OskQuestSys *qs = osk_quest_app_sys();
     if (!qs) return;
     osk_quest_spell_cast(qs, 0x14u, spell);
@@ -7972,7 +7908,7 @@ static int q3_condition(void *user, u32 func, u32 ref, u32 p1, u32 p2, f32 *v) {
     }
     case OSK_CF_GET_DETECTED: /* does it know of p1? Asked about the player */
         if (p1 != 0x14u || !ref) return 0;
-        *v = (f32)(!A.player.sneaking || CB.detection >= 0.5f);
+        *v = (f32)app_detects_player(ref);
         return 1;
     case OSK_CF_IS_TALKING: *v = (f32)(ref && osk_dialogue_speaking(ref)); return 1;
     case 185: *v = (f32)(pc && A.player.swimming); return 1;                                    /* IsSwimming */
@@ -7993,9 +7929,7 @@ static int q3_condition(void *user, u32 func, u32 ref, u32 p1, u32 p2, f32 *v) {
     case 569: *v = pc ? (f32)(CB.pc.def.blocking != 0) : (f32)osk_actors_is_blocking(ref); return 1;/* IsBlocking */
     case 574: *v = pc ? (f32)(CB.pc.action == OSK_BODY_ACT_ATTACK_R || CB.pc.action == OSK_BODY_ACT_ATTACK_L || CB.pc.action == OSK_BODY_ACT_POWER ? 2.f : 0.f) : 0.f; return 1; /* GetAttackState */
     case 711: {                                                                                 /* GetLightLevel */
-        const f32 hr = A.env_ok ? (f32)A.env.hour : 12.f;
-        const f32 dl = hr < 5.f || hr > 20.f ? 0.f : hr < 7.f ? (hr - 5.f) * 0.5f : hr > 18.f ? (20.f - hr) * 0.5f : 1.f;
-        *v = osk_stealth_sample_light(A.player.pos, !DR.interior, dl, 1.f, 0.15f, NULL, 0) * 100.f;
+        *v = DT.light;
         return 1;
     }
     default: return 0;
@@ -11022,7 +10956,7 @@ static void quest_step(f32 dt, const OskInput *in) {
             if (osk_quest_app_sys() && osk_quest_actor_stats(osk_quest_app_sys(), best, as.npc_id, &st)) tskill = st.skill[OSK_AV_PICKPOCKET - 6];
             else if (CB.npc.ok && osk_rec_lookup_row(&CB.npc, as.npc_id, &nr, sizeof nr))
                 tskill = (int)nr.skill_values[OSK_AV_PICKPOCKET - 6];
-            osk_ui_set_pickpocket(1, best, tskill, 0, CB.detection >= 0.8f);
+            osk_ui_set_pickpocket(1, best, tskill, 0, app_detects_player(best));
             const char *pnm = osk_quest_app_sys() ? osk_quest_ref_name(osk_quest_app_sys(), best) : "";
             if (!pnm || !pnm[0]) {
                 static char pp_nbuf[48];
@@ -11853,7 +11787,7 @@ static int take_item(const OskWorldItemTarget *t, const char *name) {
         OskItemInfo it;
         osk_items_get(t->base, &it);
         osk_stat_add("Items Stolen", n);
-        if (CB.ok && (!A.player.sneaking || CB.detection >= 0.5f)) {
+        if (CB.ok) {
             const u32 val = (u32)((it.value > 0 ? it.value : 1) * (n > 0 ? n : 1));
             app_crime_report_witnessed(app_current_hold(), OSK_CRIME_THEFT, val, 0u);
         }
@@ -12003,7 +11937,7 @@ void osk_app_item_acquired(u32 form, s32 count, u32 container_ref, int stolen) {
     osk_items_get(form, &it);
     if (stolen) {
         osk_stat_add("Items Stolen", count);
-        if (CB.ok && (!A.player.sneaking || CB.detection >= 0.5f)) {
+        if (CB.ok) {
             const OskHold hold = app_current_hold();
             const u32 val = (u32)((it.value > 0 ? it.value : 1) * (count > 0 ? count : 1));
             app_crime_report_witnessed(hold, OSK_CRIME_THEFT, val, 0u);

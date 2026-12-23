@@ -1232,6 +1232,7 @@ int osk_quest_actors_hostile(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b
  * with the quests. osk_quest_release_commanded: everybody `commander` commands goes free; returns how many. */
 void osk_quest_set_commander(OskQuestSys *qs, u32 actor, u32 commander);
 u32 osk_quest_commander(const OskQuestSys *qs, u32 actor);
+int osk_quest_is_teammate(const OskQuestSys *qs, u32 actor); /* SetPlayerTeammate */
 u32 osk_quest_release_commanded(OskQuestSys *qs, u32 commander);
 /* Whom a script (or a fight) has `actor` in combat with, 0 nobody. */
 u32 osk_quest_combat_target(OskQuestSys *qs, u32 actor);

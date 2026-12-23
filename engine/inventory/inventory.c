@@ -755,9 +755,9 @@ static void accumulate_effect_bonus(OskInvEnchBonuses *b, u32 mgef, f32 mag, int
         return;
     }
     if (gm.actor_value == 92) { /* MovementNoiseMult (Muffle) */
-        f32 m = (gm.flags & OSK_MGEF_F_NO_MAGNITUDE) ? 1.f : (mag > 1.f ? mag * 0.01f : mag);
-        if (m <= 0.f) m = 0.5f;
-        b->muffle += m;
+        /* starts at 1 and what fortifies it takes away (TESV.exe 0x5ae14a, flags 0x10200); 1 or more is silent, as the
+         * Nightingale boots' 35 and the Guild boots' 20 */
+        b->muffle += det ? -mag : mag;
         if (b->muffle > 1.f) b->muffle = 1.f;
         return;
     }

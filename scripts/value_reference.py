@@ -23,7 +23,9 @@ EXE = {  # settings that no record sets: the initialisers in TESV.exe
     "fSmithingConditionFactor": 0.5825, "fAlchemyIngredientInitMult": 4.0, "fPickPocketAmountBase": 0.0, "fPickPocketWeightBase": 0.0,
     "fPickPocketDetected": 25.0, "fArrowMinPower": 0.35,
     "fMagicRangeTargetCostMult": 1.0, "fMagicDurMagBaseCostMult": 0.1, "fMagicCostScale": 1.1,
-}
+       "fSneakDistanceAttenuationExponent": 2.0, "fSneakCombatMod": -0.4, "fSneakEquippedWeightBase": 12.0, "fSneakEquippedWeightMult": 0.5,
+       "fSneakLightMoveMult": 0.01, "fSneakLightRunMult": 0.2, "iLightLevelExteriorMod": 0, "fDetectionNightEyeBonus": 3.0,
+       "fSneakDetectionSizeNormal": 1.0, "fSneakDetectionSizeLarge": 1.5}
 
 
 def subrecords(b):
@@ -265,7 +267,7 @@ def holds(cond, perks, tabs, kind, dual=False):
             func, p1, want = struct.unpack_from("<H", b, 8)[0], u32(b, 12), f32(b, 4)
             form = tabs[tab - 1] if tab else 0
             v = {448: lambda: p1 in perks, 560: lambda: p1 in KEYWORDS.get(form, ()), 697: lambda: p1 == kind, 109: lambda: WEAPON_SKILL.get(form) == p1,
-                 568: lambda: kind == FORWARD, 569: lambda: True, 597: lambda: 1 if dual else 0, 65: lambda: tabs[0], 682: lambda: False}[func]()
+                 568: lambda: kind == FORWARD, 569: lambda: True, 597: lambda: 1 if dual else 0, 65: lambda: tabs[0], 286: lambda: True, 682: lambda: False}[func]()
             ok = {0: v == want, 1: v != want, 2: v > want, 3: v >= want, 4: v < want, 5: v <= want}[b[0] >> 5]
             group = ok if group is None else group or ok
             if not b[0] & 1:
@@ -422,3 +424,51 @@ for item, skill, perks in (("ArmorIronCuirass", 15, ()), ("ArmorIronCuirass", 60
     r = R["ARMO"][ARMOR[item]]
     v = entry_point(85, s32(get(r, "DNAM"), 0) / 100, {PERK[p] for p in perks + INNATE}, {}, ARMOR[item])
     with_perks("worn", perks, {}, [ARMOR[item], skill], v * (g("fArmorRatingPCBase") + (g("fArmorRatingPCMax") - g("fArmorRatingPCBase")) * skill / 100))
+
+# Who notices whom: 0x598970 (score), 0x598910 (range). in = distance, light, sneaker's skill, weight, action sound, watcher's skill,
+# MovementNoiseMult, flags. The light of the place is 40.
+SNEAKS, MOVES, RUNS, OUTSIDE, LINE, VIEW, ASLEEP, ELSEWHERE, NIGHT_EYE, FLIES, UNSEEN, PLAYER, HALF_BLIND, BIG = (1 << i for i in range(14))
+
+
+def detect(dist, light, skill, weight, action, theirs, noise, flags, perks=(), av={}):
+    owner = {PERK[p] for p in perks + INNATE} if flags & PLAYER else set()
+    far = g("fSneakMaxDistance") * (g("fSneakExteriorDistanceMult") if flags & OUTSIDE else 1) * (g("fSneakFlyingDistanceMult") if flags & FLIES else 1)
+    if dist >= far:
+        return with_perks("detect", perks, av, [dist, light, skill, weight, action, theirs, noise, flags], -1000)
+    fall = ((far - dist) / far) ** g("fSneakDistanceAttenuationExponent")
+    steps = max(noise, 0) * (g("fSneakEquippedWeightBase") + g("fSneakEquippedWeightMult") * weight) * (g("fSneakRunningMult") if flags & RUNS else 1) if flags & MOVES else 0
+    heard = g("fSneakSoundsMult") * fall * (1 if flags & LINE else g("fSneakSoundLosMult")) * (int(g("fSneakActionMult")) * action + steps)
+    level = light * (g("fDetectionNightEyeBonus") if flags & NIGHT_EYE else 1) - (g("iLightLevelExteriorMod") if flags & OUTSIDE else min(40, g("iLightLevelInteriorMod")))
+    level = min(max(level, 0), g("iLightLevelMax"))
+    eyes = 0 if flags & (ASLEEP | UNSEEN) or not flags & VIEW else 0.5 if flags & HALF_BLIND else 1
+    shows = 1 + (g("fSneakLightMoveMult") if flags & MOVES else 0) + (g("fSneakLightRunMult") if flags & RUNS else 0)
+    seen = (level * g("fSneakLightExteriorMult" if flags & OUTSIDE else "fSneakLightMult") + g("fDetectionSneakLightMod")) * eyes * shows * fall
+    seen *= g("fSneakDetectionSizeLarge" if flags & BIG else "fSneakDetectionSizeNormal")
+    hides = g("fPlayerDetectionSneakMult") * skill + g("fPlayerDetectionSneakBase") if flags & PLAYER else skill
+    hides = entry_point(57, hides, owner, av, 0) if flags & SNEAKS else 0
+    lo, hi = g("fSneakPerceptionSkillMin"), g("fSneakPerceptionSkillMax")
+    match = ((lo + theirs / 100 * (hi - lo)) * (1 + (g("fSneakCombatMod") if flags & ELSEWHERE else 0)) * fall - hides) * g("fSneakSkillMult")
+    v = g("fSneakBaseValue") + heard + seen + match
+    with_perks("detect", perks, av, [dist, light, skill, weight, action, theirs, noise, flags], 1 if 0 < v < 1 else math.trunc(v))
+
+
+FACING, STEALTH = LINE | VIEW, ("Stealth00", "Stealth20", "Stealth40", "Stealth60", "Stealth80")
+for place in (0, OUTSIDE):
+    for dist in (110, 410, 910, 1910, 3010, 5310):
+        for light in (23, 83, 163):
+            for how in (SNEAKS, SNEAKS | MOVES, MOVES | RUNS):
+                detect(dist, light, 15, 17, 0, 15, 1, place | how | FACING | PLAYER)
+    for skill in (15, 40, 70, 100):
+        detect(310, 90, skill, 60, 0, 40, 1, place | SNEAKS | MOVES | FACING | PLAYER)
+        detect(310, 90, skill, 60, 0, 40, 1, place | SNEAKS | MOVES | PLAYER)
+for extra in (0, ASLEEP, ELSEWHERE, NIGHT_EYE, FLIES, UNSEEN, HALF_BLIND, BIG):
+    detect(210, 95, 20, 30, 0, 50, 1, SNEAKS | MOVES | FACING | PLAYER | extra)
+    detect(1210, 295, 0, 30, 0, 50, 1, MOVES | OUTSIDE | FACING | extra)
+for action in (10, 50, 100, 200):
+    detect(710, 40, 60, 12, action, 25, 1, SNEAKS | PLAYER)
+    detect(710, 40, 60, 12, action, 25, 1, SNEAKS | PLAYER | FACING)
+for noise in (0.5, 0, -34):
+    detect(110, 40, 30, 80, 0, 25, noise, SNEAKS | MOVES | PLAYER)
+for n in range(1, 6):
+    detect(210, 90, 20 * n - 15, 20, 0, 20, 1, SNEAKS | MOVES | FACING | PLAYER, STEALTH[:n])
+detect(210, 90, 60, 20, 0, 20, 1, SNEAKS | MOVES | FACING | PLAYER, STEALTH[:3], {105: 40, 144: 30})  # Fortify Sneak

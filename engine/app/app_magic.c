@@ -506,6 +506,21 @@ static const OskMagicEffect *effect_of(u32 spell, u32 mgef) {
         if (M.fx_spell.effects[i].mgef == mgef) return &M.fx_spell.effects[i];
     return NULL;
 }
+int app_magic_cast_sound(u32 spell) { /* the costliest effect's MGEF sound level */
+    int level = 1;
+    f32 most = -1.f;
+    if (!M.ok || !spell) return -1;
+    effect_of(spell, 0);
+    const OskMagicSpell *s = &M.fx_spell;
+    if (s->form_id != spell || osk_magic_cast_loudness(&M.m, s, 1.f) <= 0.f) return -1;
+    for (u32 i = 0; i < s->effect_count; i++) {
+        OskRecMgef m;
+        if (!osk_rec_lookup_row(&M.data.mgef, s->effects[i].mgef, &m, sizeof m)) continue;
+        const f32 cost = osk_magic_effect_cost(m.base_cost, s->effects[i].magnitude, s->effects[i].duration, m.cast_type == OSK_CAST_CONCENTRATION);
+        if (cost > most) most = cost, level = (int)m.sound_level;
+    }
+    return level;
+}
 static void effect_report(u32 ref, u32 spell, u32 mgef) { /* as the spell's record has it */
     const OskMagicEffect *e = effect_of(spell, mgef);
     effect_tell(ref, spell, mgef, e ? (f32)e->duration : 0.f, e ? e->magnitude : 0.f);

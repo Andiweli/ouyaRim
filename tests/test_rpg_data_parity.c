@@ -1059,7 +1059,7 @@ static void test_perk_consumers(void) {
     CHECK_F(osk_cperk_block_fraction(foe, .8f, &g), .85f); /* fPlayerMaxResistance */
 
     /* 18: one-handed weapons do x3 unseen */
-    CHECK_F(osk_stealth_sneak_attack_mult_perks(NULL, WEAPON, VICTIM, 1, 0), osk_stealth_sneak_attack_mult(1, 0, 0, 0, 0));
+    CHECK_F(osk_stealth_sneak_attack_mult_perks(NULL, WEAPON, VICTIM, 1, 0), osk_stealth_sneak_attack_mult(1, 0));
     CHECK_F(osk_stealth_sneak_attack_mult_perks(me, WEAPON, VICTIM, 1, 0), 3.f);
     WITH(me, OSK_EP_MODIFY_SNEAK_ATTACK_MULT);
     CHECK_F(osk_stealth_sneak_attack_mult_perks(me, WEAPON, VICTIM, 1, 0), 6.f);
@@ -1112,19 +1112,24 @@ static void test_perk_consumers(void) {
     CHECK(fabsf(osk_combat_resolve(&h, &d, &v, &g).blocked - 100.f * plain * 1.2f) < 1e-2f);
 
     /* 48, 57: what this observer hears and how good the sneaking is against them */
-    OskStealthIn in;
-    memset(&in, 0, sizeof in);
-    in.sneak_skill = 50.f, in.muffle = .2f;
-    osk_stealth_apply_perks(&in, me, VICTIM);
-    CHECK_F(in.sneak_skill, 50.f);
-    CHECK_F(in.muffle, .2f);
+    OskStealthGmst sg;
+    OskStealthHider hide;
+    OskStealthWatcher w;
+    f32 p0[3], p[3];
+    osk_stealth_gmst_defaults(&sg);
+    memset(&hide, 0, sizeof hide), memset(&w, 0, sizeof w);
+    hide.skill = 50.f, hide.light = 100.f, hide.noise = 1.f, hide.size = 1, hide.sneaking = hide.moving = hide.exterior = 1, w.ref = VICTIM;
+    osk_stealth_score(&sg, &hide, &w, 100.f, 1, 1, p0);
+    hide.perks = me;
+    osk_stealth_score(&sg, &hide, &w, 100.f, 1, 1, p);
+    CHECK_F(p[1], p0[1]); CHECK_F(p[2], p0[2]);
     WITH(me, OSK_EP_MOD_DETECTION_MOVEMENT); WITH(me, OSK_EP_MODIFY_DETECTION_SNEAK_SKILL);
-    OskStealthIn other = in;
-    osk_stealth_apply_perks(&in, me, VICTIM), osk_stealth_apply_perks(&other, me, 0x901);
-    CHECK_F(in.sneak_skill, 70.f);
-    CHECK_F(in.muffle, .6f); /* half of the 0.8 that was left */
-    CHECK_F(other.sneak_skill, 50.f);
-    CHECK_F(other.muffle, .2f);
+    osk_stealth_score(&sg, &hide, &w, 100.f, 1, 1, p);
+    CHECK_F(p[1], p0[1] * .5f); /* how much moving shows */
+    CHECK_F(p[2], p0[2] - 20.f * sg.skill_mult);
+    w.ref = 0x901;
+    osk_stealth_score(&sg, &hide, &w, 100.f, 1, 1, p);
+    CHECK_F(p[1], p0[1]); CHECK_F(p[2], p0[2]);
 
     /* 56: before the clamp to 0..90 */
     OskCrimeGmst cg;
@@ -1417,26 +1422,26 @@ static void test_play_perks(void) {
     }
 
     /* 15, 47: how the sneaker runs and what light is on them */
-    OskStealthIn in, run;
-    memset(&in, 0, sizeof in);
-    in.exterior = 1, in.daylight = 1.f, in.sprinting = 1, in.speed = 300.f;
-    run = in;
-    osk_stealth_apply_perks(&run, me, VICTIM);
-    CHECK(run.sprinting && !run.has_light_level);
+    OskStealthGmst sg;
+    OskStealthHider hide;
+    OskStealthWatcher w;
+    f32 p0[3], p[3];
+    osk_stealth_gmst_defaults(&sg);
+    memset(&hide, 0, sizeof hide), memset(&w, 0, sizeof w);
+    hide.light = 100.f, hide.noise = 1.f, hide.size = 1, hide.sneaking = hide.moving = hide.running = hide.exterior = 1, w.ref = VICTIM;
+    osk_stealth_score(&sg, &hide, &w, 100.f, 1, 1, p0);
+    hide.perks = me;
     WITH(me, OSK_EP_IGNORE_RUNNING_DURING_DETECTION);
-    osk_stealth_apply_perks(&run, me, VICTIM);
-    CHECK(!run.sprinting);
+    osk_stealth_score(&sg, &hide, &w, 100.f, 1, 1, p);
+    CHECK_F(p[0], 0.f);
+    CHECK_F(p[1] * 1.21f, p0[1]);
+    hide.sneaking = 0; /* upright it still walks */
+    osk_stealth_score(&sg, &hide, &w, 100.f, 1, 1, p);
+    CHECK_F(p[0] * 2.f, p0[0]);
+    hide.sneaking = 1;
     WITH(me, OSK_EP_MOD_DETECTION_LIGHT);
-    run = in, osk_stealth_apply_perks(&run, me, VICTIM);
-    CHECK(run.has_light_level);
-    CHECK_F(run.light_level, .5f); /* half of daylight */
-    run = in, run.has_light_level = 1, run.light_level = .4f, osk_stealth_apply_perks(&run, me, VICTIM);
-    CHECK_F(run.light_level, .2f);
-    run = in, run.exterior = 0, osk_stealth_apply_perks(&run, me, OTHER);
-    CHECK_F(run.light_level, .6f);
-    OskStealthObserver ob = {{0.f, 500.f, 0.f}, 3.14159f};
-    run = in, osk_stealth_apply_perks(&run, me, VICTIM);
-    CHECK(osk_stealth_detection(&run, &ob, 1) < osk_stealth_detection(&in, &ob, 1) * .6f);
+    osk_stealth_score(&sg, &hide, &w, 100.f, 1, 1, p);
+    CHECK_F(p[1] * 1.21f * 65.f, p0[1] * 40.f); /* half of the light: 50 x 0.5 + 15 of 100 x 0.5 + 15 */
 
     /* 22: in place of the stones and the rested bonus, not on top of them */
     static OskPlayerSkills sk, sk0;

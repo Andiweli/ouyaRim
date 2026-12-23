@@ -1125,10 +1125,11 @@ static int a_set_teammate(OskScriptCall *c, void *u) {
     if (k) *k = (u32)ab(c, 0, 1);
     return done(c);
 }
-static int a_is_teammate(OskScriptCall *c, void *u) {
-    const u32 *k = osk_q_kv(QS(u), KV_TEAMMATE, sref(QS(u), c), 0, 0);
-    return ret_b(c, k && *k);
+int osk_quest_is_teammate(const OskQuestSys *qs, u32 actor) {
+    const u32 *k = qs && actor ? osk_q_kv((OskQuestSys *)qs, KV_TEAMMATE, actor, 0, 0) : NULL;
+    return k && *k;
 }
+static int a_is_teammate(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_is_teammate(QS(u), sref(QS(u), c))); }
 int osk_q_cell_is_interior(const OskQuestSys *qs, u32 cell);
 /* an interior is attached while the player is in it; an exterior cell while the player is outside (the loaded grid
  * around them: exterior cell coordinates are not in the tables) */

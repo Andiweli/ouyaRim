@@ -85,13 +85,13 @@ int main(void) {
     for (u32 i = 0; i < osk_magic_gmst_count(); i++) check("magic", &mg, sizeof mg, set_magic, osk_magic_gmst_name(i));
     static OskStealthGmst sg;
     osk_stealth_gmst_defaults(&sg);
+    for (u32 i = 0; osk_stealth_gmst_name(i); i++) check("stealth", &sg, sizeof sg, set_stealth, osk_stealth_gmst_name(i));
     static OskCrimeSys cs;
     osk_crime_init(&cs);
     static OskGameSettings gs;
     osk_game_settings_defaults(&gs);
     for (u32 i = 0; osk_game_settings_gmst_name(i); i++) check("settings", &gs, sizeof gs, set_settings, osk_game_settings_gmst_name(i));
-    for (size_t i = 0; i < sizeof kTruth / sizeof kTruth[0]; i++) { /* the crime / stealth tables take names, no list */
-        check("stealth", &sg, sizeof sg, set_stealth, kTruth[i].name);
+    for (size_t i = 0; i < sizeof kTruth / sizeof kTruth[0]; i++) { /* the crime table takes names, no list */
         check("crime", &cs, sizeof cs, set_crime, kTruth[i].name);
     }
     printf("gmst parity: %d settings checked against Skyrim, %d failed, %d engine-only names\n", checked, fails, unknown);

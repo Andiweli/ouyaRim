@@ -11,6 +11,7 @@
 #include "game/crime.h"
 #include "game/play_perks.h"
 #include "game/skills.h"
+#include "game/stealth.h"
 #include "inventory/inventory.h"
 #include "magic/magic_data.h"
 #include "quest/quest.h"
@@ -38,6 +39,7 @@ static u32 s_ids[64], s_kind, s_dual;
 static f32 s_av[OSK_AV_TOTAL];
 static int cond(void *u, const OskRecCond *c, u32 subject) {
     (void)u;
+    if (c->func == 286) return c->value.f == 1.f; /* IsSneaking */
     /* what the fight and the lock answer in the game: IsSprinting, IsBlocking, GetEquippedItemType, GetLockLevel */
     const f32 v = c->func == 568 ? (f32)(s_kind == SPRINT_KIND) : c->func == 569 ? 1.f : c->func == 597 ? (f32)s_dual : s_lock_level, x = c->value.f;
     if (c->func == 568 || c->func == 569 || c->func == 597 || c->func == 65)
@@ -207,6 +209,21 @@ static int engine_value(const Ref *r, double *got) {
         if (!osk_rec_lookup_row(&s_armo, (u32)in[0], &a, sizeof a)) return -1;
         osk_combat_gmst_defaults(&g);
         *got = (double)(osk_cperk_armor_rating(&s_owner, (u32)in[0], a.armor_rating) * osk_combat_armor_skill_factor((f32)in[1], 0, &g));
+    } else if (IS("detect")) {
+        enum { SNEAKS = 1, MOVES = 2, RUNS = 4, OUTSIDE = 8, LINE = 16, VIEW = 32, ASLEEP = 64, ELSEWHERE = 128, NIGHT_EYE = 256, FLIES = 512, UNSEEN = 1024, HERO = 2048, HALF_BLIND = 4096, BIG = 8192 };
+        const u32 f = (u32)in[7];
+        if (f & HERO && !with_perks(r->name, 0)) return 0;
+        OskStealthGmst g;
+        OskStealthHider h;
+        OskStealthWatcher w;
+        osk_stealth_gmst_defaults(&g);
+        memset(&h, 0, sizeof h), memset(&w, 0, sizeof w);
+        h.light = (f32)in[1], h.ambient = 40.f, h.skill = (f32)in[2], h.weight = (f32)in[3], h.action = (f32)in[4], h.noise = (f32)in[6];
+        h.sneaking = (f & SNEAKS) != 0, h.moving = (f & MOVES) != 0, h.running = (f & RUNS) != 0, h.exterior = (f & OUTSIDE) != 0;
+        h.invisible = (f & UNSEEN) != 0, h.player = (f & HERO) != 0, h.size = f & BIG ? 2 : 1, h.perks = f & HERO ? &s_owner : NULL;
+        w.ref = SOMEBODY, w.skill = (f32)in[5], w.sleeping = (f & ASLEEP) != 0, w.other_fight = (f & ELSEWHERE) != 0;
+        w.night_eye = (f & NIGHT_EYE) != 0, w.flying = (f & FLIES) != 0, w.blindness = f & HALF_BLIND ? 50.f : 0.f;
+        *got = (double)osk_stealth_score(&g, &h, &w, (f32)in[0], (f & LINE) != 0, (f & VIEW) != 0, NULL);
     } else return -1;
     return 1;
 }
