@@ -349,6 +349,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         return;
     }
     if (!at) {
+        if (g->how == OSK_SIDE_TRIGGER && SIDE.hit && (SIDE.wait_t += dt) > 20.f) { side_done("has been in it"); return; } /* (fell out of it, or was driven off) */
         static f32 after_t; /* somebody who walks on as fast as he does: a player would run (the refugees on the roads) */
         after_t = here && g->how == OSK_SIDE_TALK && d > 600.f && !bot_foe() ? after_t + dt : 0.f;
         if (after_t > 25.f) {
