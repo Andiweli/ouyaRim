@@ -307,11 +307,10 @@ static void stables() {
 
 // the others have a horse for sale too, and somebody to sell it
 static void other_stables() {
-    static const struct { const char *name; u32 horse, hostler, backup; IgV3 at; } kAt[4] = {
-        {"Solitude", 0x000CE66Fu, 0x000198D5u, 0, {-74202.f, 96600.f, -11480.f}},
-        {"Riften", 0x000984ABu, 0x00019DFEu, 0, {172885.f, -91800.f, 11180.f}},
-        {"Windhelm", 0x0009848Cu, 0x0001B145u, 0, {136416.f, 25300.f, -12740.f}},
-        {"Markarth", 0x0003F351u, 0x000198F0u, 0, {-171280.f, 6950.f, -3890.f}},
+    static const struct { const char *name; u32 horse, hostler; IgV3 at; } kAt[3] = {
+        {"Solitude", 0x000CE66Fu, 0x000198D5u, {-74202.f, 96600.f, -11480.f}},
+        {"Riften", 0x000984ABu, 0x00019DFEu, {172885.f, -91800.f, 11180.f}},
+        {"Markarth", 0x0003F351u, 0x000198F0u, {-171280.f, 6950.f, -3890.f}},
     };
     for (const auto &k : kAt) {
         if (!ig_travel(IG_TAMRIEL, 0, k.at, 0.f)) { IG_CHECK(false, "at %s's stables", k.name); continue; }
@@ -370,7 +369,6 @@ static bool door(u32 ref) {
     ig_press(OSK_BTN_CROSS, 1);
     return ig_settle(came);
 }
-static void skul(const char *w0);
 // left before a house, sold and dead ones, saves
 static void apart() {
     const u32 WINDHELMS = 0x0009848Cu, STABLES = 0x00068D73u, WHITERUN_HORSE = 0x19u;
@@ -387,7 +385,6 @@ static void apart() {
     // a save in the saddle of one's own horse, loaded from elsewhere
     const std::vector<u8> rides = ig_save();
     const IgV3 at = ig_player();
-    if (const char *d = getenv("OSK_IG_KEEP")) if (FILE *f = std::fopen((std::string(d) + "/rides.sav").c_str(), "wb")) std::fwrite(rides.data(), 1, rides.size(), f), std::fclose(f);
 
     IG_CHECK(get_off(), "off before the inn");
     where(SKULVARS, &p, &w);
@@ -399,7 +396,6 @@ static void apart() {
     where(SKULVARS, &q, &w);
     IG_CHECK(w == IG_TAMRIEL && ig_dist(p, q) < 600.f, "it is outside where it was left (%.0f from there)", (double)ig_dist(p, q));
     const std::vector<u8> stands = ig_save();
-    if (const char *d = getenv("OSK_IG_KEEP")) if (FILE *f = std::fopen((std::string(d) + "/stands.sav").c_str(), "wb")) std::fwrite(stands.data(), 1, stands.size(), f), std::fclose(f);
 
     IG_CHECK(goes({136416.f, 25300.f, -12740.f}), "to Windhelm");
     u32 owner = 0;
@@ -443,36 +439,53 @@ static void apart() {
     where(next, &p, &w);
     IG_CHECK(state(next, nullptr) && ig_dist(p, home) < 800.f, "it stands in the stables (%.0f from where the first stood)", (double)ig_dist(p, home));
     IG_CHECK(owner == 0x00068D78u - 0u || owner != 0xDB1u, "for sale, not the player's (owner %08X)", (unsigned)owner);
-    u32 sc = 0;
-    f32 sp[3] = {0, 0, 0};
-    skul("end");
-    ig_note("Skulvar at %.0f %.0f %.0f, world %08X, cell %08X, package %08X, dead %d", (double)sp[0], (double)sp[1], (double)sp[2], (unsigned)w, (unsigned)sc, (unsigned)osk_quest_ai_current_package(ig_qs(), 0x0001A69Cu), osk_quest_ref_dead(ig_qs(), 0x0001A69Cu));
     IG_CHECK(buy(0x0001A69Cu), "and Skulvar sells it");
     osk_quest_owner(ig_qs(), next, &owner);
     IG_CHECK(owner == 0xDB1u && get_on(next), "the player's (%08X), and up", (unsigned)owner);
     ig_note("%s", ig_notices().c_str());
 }
 
-static void skul(const char *w0) {
-    u32 sc = 0, w = 0, mw = 0, mc = 0;
-    f32 sp[3] = {0, 0, 0}, mp[3] = {0, 0, 0};
-    OskActorState a{};
-    osk_quest_ref_position(ig_qs(), 0x0001A69Cu, sp, &w, &sc);
-    const int g = osk_actors_get(0x0001A69Cu, &a), m = osk_quest_ref_moved(ig_qs(), 0x0001A69Cu, mp, nullptr, &mw, &mc);
-    ig_note("SKUL %s quest %.0f %.0f %.0f w %X c %X | actor %d %.0f %.0f w %X c %X | moved %d %.0f %.0f %X %X | hour %.1f", w0, (double)sp[0], (double)sp[1], (double)sp[2], (unsigned)w, (unsigned)sc, g, (double)a.pos[0], (double)a.pos[1], (unsigned)a.world, (unsigned)a.cell, m, (double)mp[0], (double)mp[1], (unsigned)mw, (unsigned)mc, (double)ig_frame()->hour);
+// Frost: somebody's until the papers or a word with Louis make him the player's (MS03)
+static void frost() {
+    const u32 FROST = 0x00097E1Fu;
+    ig_console("prid 97e1f"), ig_console("enable");
+    ig_idle(30);
+    IgV3 p{};
+    u32 w = 0, owner = 0;
+    where(FROST, &p, &w);
+    if (!ig_travel(w, 0, {p.x + 300.f, p.y, p.z + 40.f}, 0.f)) { IG_CHECK(false, "at Frost's place"); return; }
+    ig_until(600, ig_arrived);
+    OskActorState s{};
+    IG_CHECK(ig_until(600, [&] { return state(FROST, &s); }), "Frost is there");
+    osk_quest_owner(ig_qs(), FROST, &owner);
+    ig_note("\"%s\", owner %08X", osk_quest_ref_name(ig_qs(), FROST), (unsigned)owner);
+    IG_CHECK(get_on(FROST) && osk_quest_last_horse(ig_qs()) != FROST, "on Frost, who is not the player's");
+    IG_CHECK(get_off(), "and off");
+    ig_console("setstage 1da3c 225"); // (Letrush lets the player keep him and the papers)
+    ig_idle(60);
+    osk_quest_owner(ig_qs(), FROST, &owner);
+    IG_CHECK(owner == 7u && get_on(FROST) && osk_quest_last_horse(ig_qs()) == FROST, "MS03 gives him to the player (owner %08X)", (unsigned)owner);
+    get_off();
 }
-static void skulvar() {
-    ig_travel(IG_TAMRIEL, 0, WHITERUN_STABLES, 0.f), ig_until(600, ig_arrived), ig_idle(120), skul("start");
-    goes(RIVERWOOD), skul("riverwood");
-    osk_app_set_time(22.f), ig_idle(60), skul("riverwood 22");
-    goes(WHITERUN_STABLES), skul("whiterun 23");
-    goes(RIVERWOOD), osk_app_set_time(12.f), ig_idle(60), skul("riverwood 12");
-    goes(WHITERUN_STABLES), ig_idle(120), skul("whiterun 13");
+
+static bool south_of_whiterun(const std::string &data) {
+    if (!ig_boot(data, IG_TAMRIEL, PLAIN, 0.f, 12.f)) { IG_CHECK(false, "the game starts south of Whiterun"); return false; }
+    ig_read_boxes(true);
+    return true;
+}
+void ig_stables(const std::string &data) {
+    if (!south_of_whiterun(data)) return;
+    stables();
+    shadowmere();
+    frost();
+}
+void ig_own_horse(const std::string &data) {
+    if (!south_of_whiterun(data)) return;
+    apart();
+    other_stables();
 }
 void ig_horses(const std::string &data) {
-    if (!ig_boot(data, IG_TAMRIEL, PLAIN, 0.f, 12.f)) { IG_CHECK(false, "the game starts south of Whiterun"); return; }
-    ig_read_boxes(true);
-    if (const char *e = getenv("OSK_IG_STABLES")) { if (*e == '1') stables(); else if (*e == '2') other_stables(); else if (*e == '3') shadowmere(); else if (*e == '5') skulvar(); else apart(); return; }
+    if (!south_of_whiterun(data)) return;
     ig_console("killall");
     ig_idle(90);
     const u32 horse = put(0x00068D03u, 260.f, 0.f, 0.f);
