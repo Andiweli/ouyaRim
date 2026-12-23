@@ -109,6 +109,7 @@ typedef struct OskQuestHooks {
     void (*camera_shake)(void *user, f32 strength, f32 seconds);
     void (*visual)(void *user, u32 effect, u32 ref, f32 seconds); /* VisualEffect.Play on ref; seconds < 0 until stopped, 0 Stop */
     void (*player_moved)(void *user, const f32 pos[3], f32 rot_z, u32 world, u32 cell); /* MoveTo on the player */
+    int (*marker_arrival)(void *user, u32 ref, f32 pos[3], f32 *rot_z, u32 *world); /* where a fast traveller to a map marker is put; 0 = it is none */
     void (*objective)(void *user, u32 quest, u32 objective, int state, const char *text); /* state: 1 shown 2 done 3 failed */
     void (*stage)(void *user, u32 quest, u32 stage);            /* after a stage is set (before its fragment runs) */
     /* Q2: a scene dialogue action wants `speaker` to say INFO `info` (topic `topic`). Returns the line duration in

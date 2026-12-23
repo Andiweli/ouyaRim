@@ -117,7 +117,8 @@ both). To keep them somewhere else, put that path in `ux0:data/opensk/data_root.
 | TRIANGLE | Jump |
 | CIRCLE (hold) | Sprint |
 | L / R | Left hand or block / right hand |
-| D-pad up / down / left | Favorites / sneak / first or third person |
+| D-pad up / down / left / right | Favorites / sneak / first or third person / shout |
+| SELECT + D-pad left / right | Quick keys for two favorites |
 | D-pad left (hold) + right stick | Third-person zoom |
 | SELECT | Skills, magic, items and map; hold for the inventory |
 | SELECT + TRIANGLE | Wait |

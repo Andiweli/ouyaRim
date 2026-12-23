@@ -886,9 +886,6 @@ static void test_menus_controls_speech(void) {
     osk_ui_open_credits();
     CHECK(osk_ui_screen() == OSK_UI_CREDITS);
 
-    osk_ui_open_tutorial(0);
-    CHECK(osk_ui_screen() == OSK_UI_TUTORIAL);
-
     /* Controls Remapping + Conflict Swap + settings.oss roundtrip */
     osk_ui_controls_reset();
     OskUiSettings *s = osk_ui_settings();
@@ -898,6 +895,12 @@ static void test_menus_controls_speech(void) {
     CHECK(osk_ui_controls_remap(OSK_ACT_JUMP, def_act) == 1);
     CHECK(s->keybinds[OSK_ACT_JUMP] == def_act);
     CHECK(s->keybinds[OSK_ACT_ACTIVATE] == def_jmp); /* conflict swapped! */
+    OskInput pad = {def_act | OSK_BTN_L | OSK_BTN_UP, def_act | OSK_BTN_RIGHT, 0, 0, 0, 0}; /* what the game hears: the moved buttons */
+    osk_ui_controls_apply(&pad);
+    CHECK(pad.buttons == (def_jmp | OSK_BTN_L | OSK_BTN_UP) && pad.pressed == (def_jmp | OSK_BTN_EXT_R2));
+    char said[96];
+    osk_ui_control_names(said, sizeof said, "Press [Activate], [Jump] or [Nothing]; [Move]");
+    CHECK(!strcmp(said, "Press Triangle, X or Nothing; the left stick"));
 
     u8 img[4096];
     u32 n = osk_ui_settings_image(img, sizeof img);

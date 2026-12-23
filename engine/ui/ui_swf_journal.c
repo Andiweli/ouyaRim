@@ -567,21 +567,21 @@ static void journal_request(const char *n, SwfVal id, int argc, const SwfVal *ar
             mappings(a0);
         }
         swf_delegate(W.p, "SettingsSaved", 0, NULL);
-    } else if (!strcmp(n, "RequestHelpTopics")) {
-        if (a0.t == SWF_OBJ) {
-            const u32 nt = osk_ui_tutorial_count();
-            for (u32 i = 0; i < nt; i++) {
+    } else if (!strcmp(n, "PopulateHelpTopics")) {
+        char title[96];
+        for (u32 i = 0, k = osk_ui_help_count(); i < k; i++)
+            if (a0.t == SWF_OBJ && osk_ui_help_topic(i, title, sizeof title, NULL, 0)) {
                 SwfVal e = swf_object(W.p);
-                swfm_sets(e, "text", osk_ui_tutorial_title(i));
-                swfm_sets(e, "body", osk_ui_tutorial_body(i));
+                swfm_sets(e, "text", title);
                 swfm_setn(e, "index", i);
                 swf_push(W.p, a0, e);
             }
+    } else if (!strcmp(n, "RequestHelpText") && argc > 2) { /* a topic: its title's and its text's fields */
+        static char title[96], text[OSK_UI_HELP_TEXT];
+        if (osk_ui_help_topic((u32)swf_tonum(W.p, a0), title, sizeof title, text, sizeof text)) {
+            swf_set(W.p, argv[1], "text", swfm_str(title));
+            swf_set(W.p, argv[2], "text", swfm_str(text));
         }
-    } else if (!strcmp(n, "OpenHelpMenu") || !strcmp(n, "ShowTutorial")) {
-        u32 topic = argc > 0 ? (u32)swf_tonum(W.p, argv[0]) : 0u;
-        osk_ui_open_tutorial(topic);
-        swfm_go(OSK_UI_TUTORIAL);
     } else if (!strcmp(n, "CloseMenu")) {
         J_.remapping = 0;
         J_.tab = (int)swf_tonum(W.p, a0);

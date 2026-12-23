@@ -1,4 +1,4 @@
-// Scenario 19: the player as a werewolf, on the plain south of Whiterun.
+// Scenario 20: the player as a werewolf, on the plain south of Whiterun.
 //   - Beast Form: the change takes its time, the player's race becomes the werewolf's, a wolf stands in for the hero's body,
 //     health and stamina rise, the gear is off
 //   - it runs and sprints as fast as its records say; the stick's side changes nothing of that

@@ -10,7 +10,7 @@ measured in the original game with a scripted run, "record" means Skyrim.esm, "g
 | the change, buttons, blows, howl, meal, what is barred | `engine/app/app_beast.inc.h` |
 | the scripts' side: race, beast form flag, Feed | `engine/quest/quest_beast.c` |
 | clips and the fur of the change (`werewolf.osk`) | `tools/oskc/lists/werewolf.txt`, `scripts/convert_all.py` stage `werewolf` |
-| tests | `tests/game_beast.c`, scenario 19 (`tests/ingame_werewolf.cpp`) |
+| tests | `tests/game_beast.c`, scenario 20 (`tests/ingame_werewolf.cpp`) |
 
 Without `werewolf.osk` the form still works, with the eight clips the werewolves of the world use and without the change's own.
 

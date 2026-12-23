@@ -5,7 +5,7 @@
  * clips move the camera ("StartAnimatedCamera" on the skeleton's Camera3rd). A workbench opens its menu once he is at it. */
 
 enum { SU_NONE = 0, SU_TO, SU_ENTER, SU_LOOP, SU_EXIT };
-enum { SK_FRONT = 0, SK_LEFT, SK_RIGHT, SK_TABLE, SK_STOOL, SK_JARL, SK_FORGE, SK_ANVIL, SK_BENCH, SK_WHEEL, SK_TAN, SK_ALCHEMY, SK_ENCHANT, SK_COOK,
+enum { SK_FRONT = 0, SK_LEFT, SK_RIGHT, SK_TABLE, SK_STOOL, SK_JARL, SK_CART, SK_FORGE, SK_ANVIL, SK_BENCH, SK_WHEEL, SK_TAN, SK_ALCHEMY, SK_ENCHANT, SK_COOK,
        SK_SMELT, SK_CHOP, SK_ORE_WALL, SK_ORE_TABLE, SK_ORE_FLOOR, SK_LEVER, SK_MILL, SK_COUNT };
 #define SU_LOOPS 3
 /* "?" stands for the sex's folder. No enter clip: he is at it at once; no loop: it is over with the first one (a lever). */
@@ -16,6 +16,7 @@ static const struct SitKind { const char *enter, *loop[SU_LOOPS], *exit; u8 cam;
     [SK_TABLE] = {"tablebackenter", {"aobartableidleplayer"}, "tablebackexit", 0},
     [SK_STOOL] = {"stoolbackenter", {"aobarstoolidleplayer"}, "stoolbackexit", 0},
     [SK_JARL] = {"special_jarlchairenterwr", {"special_jarlchairidlewr"}, "special_jarlchairexitwr", 0},
+    [SK_CART] = {"carttravelplayerenter", {"carttravelplayeridle"}, "carttravelplayerexit", 0},
     [SK_FORGE] = {NULL, {"blacksmithforgepull", "blacksmithforgehammer", "blacksmithforgetemper"}, "blacksmithforgeexit", 1},
     [SK_ANVIL] = {"blacksmithanvilenter", {"blacksmithanvilhammer", "blacksmithanvilidle"}, "blacksmithanvilexit", 0},
     [SK_BENCH] = {"aohammerenter", {"aohammerloop", "aohammerloop", "aohammeridle"}, "aohammerexit", 0},
@@ -36,7 +37,7 @@ static const struct SitKind { const char *enter, *loop[SU_LOOPS], *exit; u8 cam;
  * levers and chains with "FurntiureNoPlayerAnim" are not here: he works them without a move of his own, as in the original. */
 static const struct { u32 base; u8 kind; } kSitBase[] = {
     {0x0010F636u, SK_JARL}, {0x001075FEu, SK_JARL}, {0x00107355u, SK_JARL}, {0x00107354u, SK_JARL}, {0x00107353u, SK_JARL}, {0x00107352u, SK_JARL},
-    {0x00107351u, SK_JARL}, {0x000B244Bu, SK_JARL}, {0x000985C2u, SK_JARL}, {0x0005E511u, SK_JARL}, {0x000613A6u, SK_ORE_FLOOR},
+    {0x00107351u, SK_JARL}, {0x000B244Bu, SK_JARL}, {0x000985C2u, SK_JARL}, {0x00103445u, SK_CART}, {0x0005E511u, SK_JARL}, {0x000613A6u, SK_ORE_FLOOR},
     {0x000613A7u, SK_ORE_TABLE}, {0x000E2BC7u, SK_ORE_WALL}, {0x00074A4Eu, SK_LEVER}, {0x00073128u, SK_LEVER}, {0x0009C6DFu, SK_MILL},
 };
 static const f32 kSeatUp = 34.f; /* a seat's marker lies this high above the floor he stands on (engine/actor SEAT_UP) */
@@ -68,7 +69,7 @@ static int sit_clip(const char *name) {
     return c ? c : osk_body_clip(name + 1);
 }
 static int sit_busy(void) { return SU.state != 0; }
-static int sit_seat_kind(int k) { return k <= SK_JARL; }
+static int sit_seat_kind(int k) { return k <= SK_CART; }
 static void sit_body(OskBodyFrame *bf) { /* what the body plays this frame */
     bf->clip = SU.state >= SU_ENTER ? SU.clip : 0;
     bf->clip_t = SU.t, bf->clip_w = SU.w;
@@ -137,7 +138,8 @@ static int sit_is_seat(const OskNavFurn *f, const OskNavMarker *mk) {
 static void sit_places(const OskNavFurn *f, const OskNavMarker *mk, int kind, f32 seat[3], f32 *seat_h, f32 from[3], f32 *from_h) {
     memcpy(seat, mk->pos, 12);
     *seat_h = mk->heading;
-    if (sit_seat_kind(kind) && (f->flags & OSK_FURNF_NIF_MARKERS)) seat[2] = mk->pos[2] - kSeatUp;
+    if (kind == SK_CART) seat[2] = f->pos[2]; /* (the clip climbs up by itself) */
+    else if (sit_seat_kind(kind) && (f->flags & OSK_FURNF_NIF_MARKERS)) seat[2] = mk->pos[2] - kSeatUp;
     else seat[2] = sit_floor(mk->pos, 30.f, mk->pos[2]);
     const int c = sit_clip(kSit[kind].enter);
     memcpy(from, seat, 12);

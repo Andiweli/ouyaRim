@@ -3252,7 +3252,9 @@ static void load_pass_step(OskQuestSys *qs) {
                     if (qa[ai].id == alias) { ref = qs->alias_fill[qr->aliases.first + ai]; break; }
                 }
             }
-            if (ref != l->ref) { if (l->loaded && l->ref) load_event(qs, l, 0); l->ref = ref; l->loaded = 0; l->loc_known = 0; }
+            /* emptied or given to another: nobody hears OnUnload for that, the reference is still there (the carriage's seat
+             * is let go as the player climbs in: an OnUnload then would forget where the ride was going) */
+            if (ref != l->ref) { l->ref = ref; l->loaded = 0; l->loc_known = 0; }
             static struct { const OskQuestSys *qs; const void *refl; u32 ref; const OskRecRefLoc *rl; } s_load_rl[OSK_Q_LOAD_MAX];
             const u32 lidx = (u32)(l - qs->load);
             const OskRecRefLoc *rl = NULL;
@@ -4770,6 +4772,7 @@ static const struct { u32 furn; const char *clip; } kFloorIdle[] = {
     {0x000D873Eu, "mt_wounded_03"}, {0x000E8E4Eu, "idlekneelidle"}, {0x000F11F1u, "idleblessingkneel_loop"},
     {0x000F9AA1u, "idleblessingkneel_loop"}, {0x000C4EFDu, "idlesit_crosslegged"}, {0x00108D3Cu, "idlesit_crosslegged"},
     {0x000C482Eu, "idlelaydown"}, {0x000E605Cu, "idlelaydown"},
+    {0x00103442u, "carttraveldriveridle"}, /* CartFurnitureDriver: a carriage's driver, up on his seat */
     {0x0010ACAAu, "idlewriteledgeridle"}, /* HadvarWriteLedger: the list at Helgen's block, book and quill in hand */
 };
 u64 osk_quest_furniture_floor_clip(const OskQuestSys *qs, u32 furn_ref) {

@@ -1783,3 +1783,18 @@ the same spot.
 - **Two-sided metal with holes** (Elven weapons) used the foliage program, which fades things close to the camera: in first person they
   were invisible. **Cut-out armour and weapons** (Elven, Daedric, dragonbone) had no normal map: they are now drawn in two steps
   (`at_two`: depth with the holes, then colour at equal depth with the normal-mapped program).
+
+## 1.1: carriages, help, quick keys (2026-12-24)
+
+- **Every kind of action, tested on the Vita:** the list and its state are in docs/parity/ACTIONS.md.
+- **Carriages** (`ingame_carriage.cpp`, scenario 19): driver and horse are in their furniture (`s_seated`, app.c; who is met for the first time
+  within half a second of loading has sat there all along; who can get no nearer than 320 units climbs). An alias that is emptied does not
+  send OnUnload any more (it made the carriage forget where to go). `Game.FastTravel` arrives at a map marker's own arrival spot
+  (`marker_arrival`).
+- **First-time help boxes and the help manual** (`ui_help.c`): the game's MESG records, shown once each per save, off in scripts (`help 1`
+  turns them on). The journal's Help list was always empty before. ui.osk format 6 (tutorialmenu).
+- **Controls list** in the settings is applied for real (`osk_ui_controls_apply`), texts name the player's own buttons.
+- **Quick keys:** favorites menu D-pad left / right gives an item key 1 / 2, SELECT + D-pad left / right uses it; both are saved.
+- **Falling out of a level** puts the player back where he last stood (`player_fell_out`).
+- **Arrest:** guards stop fighting while they talk to you and after you pay.
+- Open: follower orders ("I need you to do something").
