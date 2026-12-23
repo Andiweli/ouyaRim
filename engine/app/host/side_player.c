@@ -47,7 +47,7 @@ static SpBook sp_book(OskQuestSys *qs, u32 q) {
         for (u32 l = 0; e && l < sg[k].log_count; l++) /* (a stage nothing sets, as MS13Intro's 20, completes nothing) */
             b.completes |= (e[sg[k].log_first + l].flags & OSK_QLOG_F_COMPLETE_QUEST) && osk_setters_find(q, sg[k].index, set, 1);
     }
-    b.last |= b.shown == r->objectives.count;
+    b.last |= r->objectives.count && b.shown == r->objectives.count;
     return b;
 }
 /* over: completed, or it ran and stopped (many have no stage that completes them) */

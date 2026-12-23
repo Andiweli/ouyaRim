@@ -2818,7 +2818,8 @@ static u32 replay_dependency(OskQuestSys *qs, u32 q, s32 st, u32 *dep_stage, u32
     if (qi < 0) return 0;
     if (!osk_quest_is_running(qs, q)) { *for_stage = 0; return replay_starter(qs, q, dep_stage); }
     const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, qs->qrows[qi].stages, 4);
-    for (u32 k = 0; k < qs->qrows[qi].stages.count; k++) {
+    int said = 0; /* somebody's line sets the next stage */
+    for (u32 k = 0; k < qs->qrows[qi].stages.count && !said; k++) {
         if ((s32)sg[k].index <= st || osk_quest_stage_done(qs, q, sg[k].index)) continue;
         const OskStageSetter *set[32];
         u32 n = osk_setters_find(q, sg[k].index, set, 32);
@@ -2835,7 +2836,7 @@ static u32 replay_dependency(OskQuestSys *qs, u32 q, s32 st, u32 *dep_stage, u32
             if (set[i]->form != q && !osk_quest_is_running(qs, set[i]->form) && !osk_q_quest_ran(qs, set[i]->form) && nstopped < 8) stopped[nstopped++] = set[i]->form;
         }
         if (dep) { *dep_stage = ds; *for_stage = sg[k].index; return dep; }
-        if (other) return 0;
+        if (other) { said = 1; break; }
         /* T-QUEST8: the quest that sets it has not started yet: the quest that starts that one (the Companions' jobs
          * between two story quests) */
         for (u32 i = 0; i < nstopped; i++)
@@ -2853,6 +2854,7 @@ static u32 replay_dependency(OskQuestSys *qs, u32 q, s32 st, u32 *dep_stage, u32
             if (dep && dep != q) { *dep_stage = ds; *for_stage = sg[k].index; return dep; }
         }
     }
+    if (said) return 0;
     /* no stage of its own left: another quest completes what is open (MS13Intro: Lucan's claw is the Golden Claw's) */
     const OskStageSetter *set[32];
     const u32 n = osk_setters_find(q, OSK_SETTER_END, set, 32);
