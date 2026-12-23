@@ -2540,7 +2540,7 @@ static void town_conditions(void) {
 
 /* ---------------------------------------------------------------- 7: packages
  * One package with the steps a test wants, on one alias of a running quest. */
-typedef struct Step { u8 proc, kind, sub; u32 a; s32 b; f32 secs; u32 topic; u8 no; f32 third; /* the third number, after 0 */ u32 form; /* an object id */ } Step;
+typedef struct Step { u8 proc, kind, sub; u32 a; s32 b; f32 secs; u32 topic; u8 no; f32 third; /* the third number, after 0 */ u32 form; /* an object id */ u8 yes; /* so many yeses */ } Step;
 static void set_work(u32 quest, u32 alias, const Step *s, u32 n, u32 flags, u32 pkdt, int in_scene) {
     Lists l;
     memset(&l, 0, sizeof l);
@@ -2557,6 +2557,7 @@ static void set_work(u32 quest, u32 alias, const Step *s, u32 n, u32 flags, u32 
         if (s[i].form) in[ni].kind = OSK_AIIN_SINGLE_REF, in[ni].sub = OSK_AITGT_OBJECT_ID, in[ni++].a = s[i].form;
         if (s[i].topic) in[ni].kind = OSK_AIIN_TOPIC, in[ni++].a = s[i].topic;
         if (s[i].no) in[ni].kind = OSK_AIIN_BOOL, in[ni++].a = 0;
+        for (u8 k = 0; k < s[i].yes; k++) in[ni].kind = OSK_AIIN_BOOL, in[ni++].a = 1;
         lf[i].input_count = ni - lf[i].input_first;
     }
     for (u32 i = 0; i < ni; i++) in[i].index = (u8)i;
@@ -3238,6 +3239,25 @@ static void town_work2(void) {
     EXPECT(far_from(BORIS, CRATE) <= 80.f && !dir(BORIS).done);
     WAIT_FOR(dir(BORIS).done, 20.f);
     EXPECT(far_from(BORIS, CHAIR) <= 60.f);
+    world_close(&W);
+    /* "Repeatable?": from its end to the start again, and never done (Vald, who guards Mercer's yard) */
+    s[0].yes = 1;
+    at_work(4, s, 1, 0, 0);
+    for (int k = 0; k < 2; k++) {
+        WAIT_FOR(dir(BORIS).goal[1] == 200.f, 20.f);
+        EXPECT(far_from(BORIS, CRATE) <= 80.f);
+        WAIT_FOR(dir(BORIS).goal[0] == 300.f, 20.f);
+        EXPECT(far_from(BORIS, CHAIR) <= 60.f && !dir(BORIS).done);
+    }
+    world_close(&W);
+    /* "Start At Nearest?": it begins with the marker he is closest to */
+    s[0].yes = 2;
+    at_work(4, s, 1, 0, 0);
+    tick(0.1f);
+    EXPECT(far_from(BORIS, CRATE) < far_from(BORIS, CHAIR) && dir(BORIS).goal[0] == 300.f);
+    CALL0("quest", "stop", Q_LIFE), tick(1.f);
+    put(BORIS, 0.f, 260.f, 0.f), CALL0("quest", "start", Q_LIFE), tick(1.f);
+    EXPECT(dir(BORIS).goal[1] == 200.f);
     world_close(&W);
     /* Guard, Hold Position: there, and stays; back when somebody moves him away */
     static const u8 stands[] = {OSK_AIPROC_GUARD, OSK_AIPROC_HOLD_POSITION};

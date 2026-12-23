@@ -63,6 +63,9 @@ static int side_end(OskQuestSys *qs, int over) {
     MQ.done = 1;
     return 1;
 }
+/* Some are to be spoken to from where they let one stand: Vald comes past the gate of the yard he guards, and attacks who
+ * walks through it. */
+static const struct { u32 who, world; f32 at[3]; } k_talk_from[] = {{0x72B09u, 0x16BB4u, {177222.f, -96142.f, 11145.f}}};
 static u32 side_targets(OskQuestSys *qs, OskQuestTarget *t, u32 cap) {
     if (!cap) return 0;
     if (!SIDE.have && SIDE.more) return 0; /* (the next step comes at once) */
@@ -143,6 +146,8 @@ static int side_round(u32 ref, const f32 to[3], u32 k) {
 static void side_begin(void) { /* SIDE.g, from now on */
     SIDE.have = 1, SIDE.t = SIDE.at_t = SIDE.wait_t = 0.f, SIDE.hit = SIDE.talked = SIDE.said = SIDE.used = SIDE.barred = SIDE.casts = 0, SIDE.ok = 1, SIDE.waited = 0, SIDE.place = 0, SIDE.kill = s_side_kill = 0;
     SIDE.space = DR.interior ? DR.interior_cell : DR.cur_world;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_talk_from); i++)
+        if (SIDE.g.how == OSK_SIDE_TALK && SIDE.g.ref == k_talk_from[i].who) SIDE.place = 1, SIDE.g.world = k_talk_from[i].world, SIDE.g.cell = 0, memcpy(SIDE.g.pos, k_talk_from[i].at, 12);
     BOT.stuck_t = BOT.out_t = 0.f, s_bot_jump = 0;
     s_mq_nearer_t = s_bot_lost_t = 0.f, s_bot_len_ref = ~0u, BOT.plan_t = 0.f, MQ.travel_t = 0.f, MQ.best = 1e30f, MQ.best_t = 0.f;
 }
@@ -431,7 +436,14 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     const u32 cont = t.container;
     switch (g->how) {
     case OSK_SIDE_TALK:
-        if (SIDE.at_t > 20.f) {
+        if (SIDE.place && SIDE.at_t < 300.f) { /* (until the other is close enough to talk to) */
+            OskActorState as;
+            OskActorPick pk;
+            if (!osk_actors_get_loaded(g->ref, &as)) break;
+            const f32 eye[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + osk_player_eye_height(&A.player)}, w[3] = {as.pos[0] - eye[0], as.pos[1] - eye[1], as.pos[2] + 90.f - eye[2]};
+            const f32 l = sqrtf(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]) + 0.1f, fwd[3] = {w[0] / l, w[1] / l, w[2] / l};
+            if (l < 200.f && talk_pick(eye, fwd, &pk) == g->ref) person_talk(g->ref);
+        } else if (SIDE.at_t > 20.f) {
             OskQuestAiDirective qd;
             OskActorState as;
             const int l = osk_actors_get_loaded(g->ref, &as);

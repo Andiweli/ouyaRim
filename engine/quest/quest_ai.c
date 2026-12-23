@@ -648,6 +648,39 @@ static u32 fly_past(OskQuestSys *qs, AiActor *a, const OskRecPkai *p, u8 *with) 
         if ((l[i].proc == OSK_AIPROC_PATROL || l[i].proc == OSK_AIPROC_TRAVEL || l[i].proc == OSK_AIPROC_ORBIT) && leaf_runnable(qs, a, &l[i])) { *with = (u8)(at + 1u); return i; }
     return at;
 }
+/* Patrol: (start, radius, "Repeatable?", "Start At Nearest?", ...) */
+enum { PATROL_REPEATS, PATROL_NEAREST };
+static int patrol_says(OskQuestSys *qs, const AiActor *a, u32 which) {
+    const OskRecPkai *p = pkai_of(qs, a->pkg);
+    const OskRecPkaiLeaf *lf = p && a->leaf < p->leaves.count ? &leaves_of(qs, p)[a->leaf] : NULL;
+    const OskRecPkaiInput *in = lf ? inputs_of(qs, p) + lf->input_first : NULL;
+    for (u32 i = 0, nb = 0; lf && i < lf->input_count; i++)
+        if (in[i].kind == OSK_AIIN_BOOL && nb++ == which) return in[i].a != 0;
+    return 0;
+}
+static u32 patrol_start(OskQuestSys *qs, AiActor *a, Spot *at) {
+    const OskRecPkai *p = pkai_of(qs, a->pkg);
+    const OskRecPkaiLeaf *lf = p && a->leaf < p->leaves.count ? &leaves_of(qs, p)[a->leaf] : NULL;
+    const OskRecPkaiInput *in = lf ? inputs_of(qs, p) + lf->input_first : NULL;
+    f32 rad;
+    u32 ref = 0;
+    for (u32 i = 0; lf && i < lf->input_count; i++)
+        if ((in[i].kind == OSK_AIIN_SINGLE_REF || in[i].kind == OSK_AIIN_TARGET_SELECTOR) && input_spot(qs, a, &in[i], at, &ref, &rad)) return ref;
+    return 0;
+}
+/* The marker of the round that is closest to where it stands (*at: where that is). */
+static u32 patrol_nearest(OskQuestSys *qs, const AiActor *a, u32 start, Spot *at) {
+    Spot me, s;
+    u32 best = start, node = start;
+    f32 bd = 1e30f;
+    if (!ref_spot(qs, a->ref, &me)) return start;
+    for (int k = 0; k < 64 && node && ref_spot(qs, node, &s); k++) {
+        const f32 d = dist2d(me.pos, s.pos);
+        if (same_space(me.world, me.cell, s.world, s.cell) && d < bd) bd = d, best = node, *at = s;
+        if ((node = linked_ref(qs, node, 0)) == start) break;
+    }
+    return best;
+}
 static void leaf_begin(OskQuestSys *qs, AiActor *a) {
     const OskRecPkai *p = pkai_of(qs, a->pkg);
     a->with = 0;
@@ -724,6 +757,7 @@ static void leaf_begin(OskQuestSys *qs, AiActor *a) {
         break;
     case OSK_AIPROC_PATROL:
         a->node = have_tgt ? tgt_ref : 0;
+        if (have_tgt && patrol_says(qs, a, PATROL_NEAREST)) a->node = patrol_nearest(qs, a, a->node, &tgt);
         if (have_tgt) { memcpy(a->goal, tgt.pos, 12); a->goal_world = tgt.world; a->goal_cell = tgt.cell; a->kind = OSK_QAI_DIR_GOTO; }
         a->radius = 50.f; /* Skyrim PatrolStaticPathing template default Patrol Radius = 50 */
         break;
@@ -2098,13 +2132,17 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
         if (a->kind != OSK_QAI_DIR_GOTO) { fin = 1; break; }
         if (move_step(qs, a, dt, a->radius)) {
             u32 next = a->node ? linked_ref(qs, a->node, 0) : 0;
+            const int repeats = patrol_says(qs, a, PATROL_REPEATS); /* round and round (Vald in Mercer's yard stood still after one) */
             Spot s;
-            if (!next || next == a->node || !ref_spot(qs, next, &s)) { fin = 1; break; }
+            if (!next || next == a->node || !ref_spot(qs, next, &s)) {
+                next = repeats ? patrol_start(qs, a, &s) : 0; /* at its end: from the start again */
+                if (!next || next == a->node) { fin = 1; break; }
+            }
             a->node = next;
             memcpy(a->goal, s.pos, 12);
             a->goal_world = s.world;
             a->goal_cell = s.cell;
-            if (next == a->target) fin = 1; /* loop closed */
+            if (next == a->target && !repeats) fin = 1; /* loop closed */
             if (!a->target) a->target = a->node;
         }
         break;

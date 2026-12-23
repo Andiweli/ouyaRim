@@ -16223,6 +16223,14 @@ static void bot_frame(f32 dt) {
         memmove(BOT.pts[0], BOT.pts[1], (size_t)(--BOT.n) * 12), i--;
     }
     if (bot_foe()) { BOT.stuck_t = 0.f; return; }
+    if (side_on() && A.player.swimming && BOT.t.in_player_space && !BOT.t.door) { /* what lies on the ground of a lake: he dives for it */
+        const f32 x = BOT.t.pos[0] - A.player.pos[0], y = BOT.t.pos[1] - A.player.pos[1], z = BOT.t.pos[2] - A.player.pos[2], l = hypotf(x, y);
+        if (z < -60.f && l < 500.f) {
+            QG.walk = 2, QG.walk_yaw = l > 20.f ? atan2f(x, y) : A.camera.yaw, s_bot_jump = 0;
+            A.camera.yaw = QG.walk_yaw, A.camera.pitch = fmaxf(atan2f(z, l), -1.4f);
+            return;
+        }
+    }
     static u32 searched[32], nsearched; /* the dead are searched */
     for (u32 i = 0; i < CB.cap_n; i++) {
         const OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
