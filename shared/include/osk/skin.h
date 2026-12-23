@@ -3,7 +3,8 @@
  * A skinned mesh is a normal OSKM payload (mesh.h) with
  *   OskMeshHeader.vertex_format = OSK_VF_SKINNED (stride 32: STATIC_NM layout + u8 bone_idx[4] @24 + u8 bone_wt[4] @28)
  *   OskMeshHeader.flags        |= OSK_MESH_F_SKINNED
- *   OskMeshHeader.reserved[0]   = offset (from payload start, 16-aligned) of an OskSkinHeader; reserved[1] = 0.
+ *   OskMeshHeader.reserved[0]   = offset (from payload start, 16-aligned) of an OskSkinHeader; reserved[1] = 0, or the
+ *                                 material animation table (OSK_MESH_F_MATANIM: the bows').
  * Key: osk_path_key("meshes/actors/....nif"), type OSK_ASSET_MESH, stored in actors.osk (or meshes.osk).
  *
  * Vertex positions/normals/tangents are in mesh object space in the BIND pose (the NIF's own node transforms

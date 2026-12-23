@@ -11443,10 +11443,17 @@ static void items_body_equipment(const OskInvEquipStats *es) {
                                   female ? ITEMS_CA "1stpersonfemalehands_1.nif" : NULL, ITEMS_CA "1stpersonmalehands_1.nif");
     be.meshes_1st[be.count_1st++] = kh;
     OskItemInfo w, sh;
-    if (es->weapon && osk_items_get(es->weapon, &w) && items_mesh_exists(w.model_key)) be.weapon_key = w.model_key;
-    else if (es->weapon == 0x00012EB7u) be.weapon_key = osk_path_key("meshes/weapons/iron/longsword.nif");
+    if (es->weapon && osk_items_get(es->weapon, &w) && items_mesh_exists(w.model_key)) {
+        be.weapon_key = w.model_key;
+        const u64 art = app_magic_enchant_art(w.enchantment);
+        if (items_mesh_exists(art)) be.weapon_art = art;
+    } else if (es->weapon == 0x00012EB7u) be.weapon_key = osk_path_key("meshes/weapons/iron/longsword.nif");
     be.weapon_anim = es->weapon ? es->weapon_anim : 0;
-    if (es->offhand_weapon && osk_items_get(es->offhand_weapon, &w) && items_mesh_exists(w.model_key)) be.offhand_key = w.model_key;
+    if (es->offhand_weapon && osk_items_get(es->offhand_weapon, &w) && items_mesh_exists(w.model_key)) {
+        be.offhand_key = w.model_key;
+        const u64 art = app_magic_enchant_art(w.enchantment);
+        if (items_mesh_exists(art)) be.offhand_art = art;
+    }
     be.offhand_anim = es->offhand_weapon ? es->offhand_anim : 0;
     if (es->weapon_anim == 7 && es->ammo) {
         OskItemInfo am;

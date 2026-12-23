@@ -20,6 +20,8 @@ int osk_magic_load_spell(OskMagicData *d, u32 form, OskMagicSpell *out);
 /* ENCH `form` (a staff's enchantment) as a spell: ENIT cast type, delivery and charge time, cost = the charge a use
  * takes; staff = 1. Returns 1 on success. */
 int osk_magic_load_ench(OskMagicData *d, u32 form, OskMagicSpell *out);
+/* The model an enchantment puts on its weapon (MGEF enchant art: the blade of a bound sword is nothing else), 0 = none. */
+u64 osk_magic_ench_art(OskMagicData *d, u32 form);
 /* SHOU `form`: names, word names, recovery and the three level spells. Returns 1 on success. */
 int osk_magic_load_shout(OskMagicData *d, u32 form, OskMagicShout *out);
 /* Resistances granted by ability spells (SPEL type 4, e.g. race abilities "Resist Frost 50%"): sums non-detrimental

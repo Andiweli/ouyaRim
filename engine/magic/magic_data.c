@@ -448,6 +448,20 @@ int osk_magic_load_ench(OskMagicData *d, u32 form, OskMagicSpell *out) {
     return 1;
 }
 
+u64 osk_magic_ench_art(OskMagicData *d, u32 form) {
+    OskRecEnch r;
+    u32 e[OSK_MAGIC_MAX_EFFECTS * 4];
+    if (!form || !d->ok || !d->ench.ok || !osk_rec_lookup_row(&d->ench, form, &r, sizeof r)) return 0;
+    const u32 n = osk_rec_lookup_list(&d->ench, r.effects, 4, e, OSK_MAGIC_MAX_EFFECTS);
+    for (u32 i = 0; i < n; i++) {
+        OskRecMgef m;
+        OskRecArto a;
+        if (osk_rec_lookup_row(&d->mgef, e[i * 4], &m, sizeof m) && m.enchant_art && osk_rec_lookup_row(&d->arto, m.enchant_art, &a, sizeof a))
+            return a.model_key;
+    }
+    return 0;
+}
+
 static f32 load_effects(OskMagicData *d, OskRecLookup *tbl, const LoadHead *h, OskMagicSpell *out) {
     const LoadHead s = *h;
     out->skill = -1;

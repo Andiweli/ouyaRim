@@ -95,6 +95,20 @@ int main(void) {
     a0 = pc.attacks;
     for (int i = 0; i < 600; i++) step(&pc, &pl, i % 4 < 2 ? S.btn_attack : 0, i % 4 == 0 ? S.btn_attack : 0);
     CHECK(pc.attacks - a0 >= 15 && pc.attacks - a0 <= 17);
+    /* ... nor is the blade in the left hand (alone beside a staff or spell, or one of two), whichever buttons are hammered */
+    idle(&pc, &pl, 2.0f);
+    pc.dual_wield = 1, pc.offhand_speed = 1.f;
+    a0 = pc.attacks;
+    for (int i = 0; i < 600; i++) step(&pc, &pl, i % 4 < 2 ? S.btn_block : 0, i % 4 == 0 ? S.btn_block : 0);
+    CHECK(pc.attacks - a0 >= 15 && pc.attacks - a0 <= 17 && pc.offhand_swing && pc.action == OSK_BODY_ACT_ATTACK_L);
+    idle(&pc, &pl, 2.0f);
+    a0 = pc.attacks;
+    for (int i = 0; i < 600; i++) {
+        const u32 b = i % 8 < 4 ? S.btn_block : S.btn_attack;
+        step(&pc, &pl, i % 4 < 2 ? b : 0, i % 4 == 0 ? b : 0);
+    }
+    CHECK(pc.attacks - a0 >= 15 && pc.attacks - a0 <= 17);
+    pc.dual_wield = 0;
     idle(&pc, &pl, 2.0f);
     pc.av.cur[OSK_AV_STAMINA] = 100.f; /* held on through a swing: the power attack follows it */
     hold(&pc, &pl, S.btn_attack, 0.05f);

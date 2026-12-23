@@ -467,7 +467,7 @@ void osk_arrows_draw(const OskFrameView *v, OskDrawList *out) {
         for (int r = 0; r < 3; r++) w[r * 4] = x[r], w[r * 4 + 1] = a->dir[r], w[r * 4 + 2] = z[r], w[r * 4 + 3] = a->pos[r];
         for (u32 k = 0; k < n && out->count < out->capacity; k++) {
             const u32 pass = subs[k].pass;
-            if (a->st >= 2 && pass == OSK_PASS_TRANSLUCENT) continue; /* the streak behind it */
+            if (a->st >= 2 && pass == OSK_PASS_TRANSLUCENT && subs[k].shader == OSK_SHADER_EFFECT) continue; /* the streak behind it */
             OskDrawItem *it = &out->items[out->count++];
             memset(it, 0, sizeof *it);
             it->sort_key = ((u64)(pass & 0xFu) << OSK_SORT_PASS_SHIFT) | ((u64)(subs[k].shader & 0x3Fu) << OSK_SORT_SHADER_SHIFT) |

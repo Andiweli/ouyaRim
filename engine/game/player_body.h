@@ -103,6 +103,7 @@ typedef struct OskBodyEquip {
     u32 weapon_anim;         /* WEAP animation type (0 = none) */
     u64 offhand_key;         /* a weapon or staff in the left hand, and its animation type */
     u32 offhand_anim;
+    u64 weapon_art, offhand_art; /* what their enchantment puts on them in the hand (a bound sword's blade) */
     u64 quiver_key, arrow_key; /* the arrows on the back, and the one on the string */
     u64 skeletons_3rd[3];    /* issue 4: skeleton .hkx path keys for the 3rd-person body, the first the clips can play on
                                 wins (beast races: the tail bones); none / 0 = the clips' own human skeleton */

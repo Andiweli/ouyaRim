@@ -294,7 +294,7 @@ static struct {
     int ok;
     OskBodyConfig cfg;
     BRig r3, r1;
-    BStatic weapon, offhand, shield, quiver, arrow; /* offhand: a weapon or staff in the left hand */
+    BStatic weapon, offhand, weapon_art, offhand_art, shield, quiver, arrow; /* offhand: a weapon or staff in the left hand */
     BStatic quiver_few; /* the quiver with its arrows apart (osk/mesh.h OSK_QUIVER_KEY), for when they run low */
     u32 arrows;         /* how many are left (osk_body_set_arrows) */
     u8 bow_st, bow_ease_on; /* what the string does (OskBowState) */
@@ -1036,7 +1036,7 @@ void osk_body_shutdown(void) {
     skin_async_cancel_all();
     rig_free(&B.r3);
     rig_free(&B.r1);
-    static_drop(&B.weapon), static_drop(&B.offhand), static_drop(&B.shield), static_drop(&B.quiver), static_drop(&B.quiver_few), static_drop(&B.arrow);
+    static_drop(&B.weapon), static_drop(&B.offhand), static_drop(&B.weapon_art), static_drop(&B.offhand_art), static_drop(&B.shield), static_drop(&B.quiver), static_drop(&B.quiver_few), static_drop(&B.arrow);
     osk_bow_rig_shutdown();
     free(B.pa);
     if (B.tracked) osk_mem_track(OSK_MEM_ACTORS, -(ptrdiff_t)B.tracked);
@@ -1096,7 +1096,7 @@ void osk_body_set_equipment(const OskBodyEquip *e) {
     u32 l1 = rig_set(&B.r1, e->meshes_1st, e->count_1st < BMAX_MESH ? e->count_1st : BMAX_MESH);
     if (B.weapon.key != e->weapon_key) B.wblood_on = 0; /* issue #4: another weapon, clean */
     const u64 few = e->quiver_key && osk_assets_find(e->quiver_key ^ OSK_QUIVER_KEY, NULL) ? e->quiver_key ^ OSK_QUIVER_KEY : 0;
-    const struct { BStatic *s; u64 key; } st[] = {{&B.weapon, e->weapon_key}, {&B.offhand, e->offhand_key}, {&B.shield, e->shield_key},
+    const struct { BStatic *s; u64 key; } st[] = {{&B.weapon, e->weapon_key}, {&B.offhand, e->offhand_key}, {&B.weapon_art, e->weapon_art}, {&B.offhand_art, e->offhand_art}, {&B.shield, e->shield_key},
                                                   {&B.quiver, e->quiver_key}, {&B.quiver_few, few}, {&B.arrow, e->arrow_key}};
     for (u32 i = 0; i < OSK_ARRAY_COUNT(st); i++)
         if (st[i].s->key != st[i].key) static_drop(st[i].s), static_load_key(st[i].s, st[i].key, NULL);
@@ -2035,6 +2035,8 @@ void osk_body_update(const OskBodyFrame *f, f32 dt) {
     if (B.weapon.res) osk_res_touch(B.weapon.res, 1e6f);
     if (B.weapon.bow_res) osk_res_touch(B.weapon.bow_res, 1e6f);
     if (B.offhand.res) osk_res_touch(B.offhand.res, 1e6f);
+    if (B.weapon_art.res) osk_res_touch(B.weapon_art.res, 1e6f);
+    if (B.offhand_art.res) osk_res_touch(B.offhand_art.res, 1e6f);
     if (B.shield.res) osk_res_touch(B.shield.res, 1e6f);
     /* M1. First-person hands that are not posed (hidden by a script, or down) are nowhere: spells left from where they were
      * last seen, in Riverwood for a player at Whiterun's tower */
@@ -2081,7 +2083,8 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, co
     return 1;
 }
 
-/* `drop`: submesh bits left out (issue 4: the scabbard of a drawn weapon, or all but it); `blood`: the weapon blood's
+/* `drop`: submesh bits left out (issue 4: the scabbard of a drawn weapon, or all but it); `solid`: an arrow
+ * without the streak behind it, which is an effect (a bound arrow is translucent itself); `blood`: the weapon blood's
  * alpha (issue #4), 0 = none */
 static void emit_static(OskDrawList *out, const BStatic *s, const f32 *rig_world, const f32 *bone, int solid, u32 drop, u8 blood) {
     if (!s->ok || !s->res) return;
@@ -2093,7 +2096,7 @@ static void emit_static(OskDrawList *out, const BStatic *s, const f32 *rig_world
     if (!w) return;
     mat34_mul(rig_world, bone, w);
     for (u32 k = 0; k < n; k++)
-        if (!(solid && subs[k].pass == OSK_PASS_TRANSLUCENT) && !(subs[k].submesh < 32 && (drop >> subs[k].submesh & 1)) &&
+        if (!(solid && subs[k].pass == OSK_PASS_TRANSLUCENT && subs[k].shader == OSK_SHADER_EFFECT) && !(subs[k].submesh < 32 && (drop >> subs[k].submesh & 1)) &&
             emit(out, g, &subs[k], w, NULL))
             B.st.draws++;
     const u32 bn = blood ? osk_res_mesh_blood_subs(s->res, &subs) : 0;
@@ -2103,6 +2106,16 @@ static void emit_static(OskDrawList *out, const BStatic *s, const f32 *rig_world
             it->tint[0] = it->tint[1] = it->tint[2] = 255, it->tint[3] = blood;
             B.st.draws++;
         }
+}
+
+/* An enchantment's model on the weapon in the hand; its billboards are the flashes of a blow (hidden until one lands). */
+static void emit_art(OskDrawList *out, const BStatic *s, const f32 *rig_world, const f32 *bone) {
+    const OskResSubmeshInfo *subs = NULL;
+    u32 n = 0, drop = 0;
+    if (!s->ok || !osk_res_mesh_draw_info(s->res, &subs, &n, NULL)) return;
+    for (u32 k = 0; k < n; k++)
+        if (subs[k].billboard && subs[k].submesh < 32) drop |= 1u << subs[k].submesh;
+    emit_static(out, s, rig_world, bone, 0, drop, 0);
 }
 
 void osk_body_set_arrows(u32 n) { B.arrows = n; }
@@ -2134,6 +2147,7 @@ static int emit_bow(OskDrawList *out, const BStatic *s, const f32 *rig_world, co
     if (!w) return 0;
     mat34_mul(rig_world, bone, w);
     for (u32 k = 0; k < n; k++) {
+        if (subs[k].shader == OSK_SHADER_EFFECT && B.bow_st != OSK_BOW_REST) continue; /* (the bound bow's flames: effects do not bend) */
         const f32 *b = osk_bow_submesh_bones(s->bow, pal, subs[k].submesh);
         if (b && emit(out, g, &subs[k], w, b)) B.st.draws++;
     }
@@ -2188,6 +2202,8 @@ u32 osk_body_build_draws(const OskFrameView *v, OskDrawList *out) {
     const u8 blood = B.wblood_on ? osk_weapon_blood_alpha(B.wblood_t) : 0; /* issue #4 */
     if (wb >= 0 && !(B.weapon_drawn && BH.magic[1] && !BH.staff[1]) && !(bow && B.weapon_drawn && emit_bow(out, &B.weapon, w, r->model[wb])))
         emit_static(out, &B.weapon, w, r->model[wb], 0, scb, blood); /* M1: spell in hand */
+    if (wb >= 0 && B.weapon_drawn && (!BH.magic[1] || BH.staff[1])) emit_art(out, &B.weapon_art, w, r->model[wb]);
+    if (B.weapon_drawn && r->shield_bone >= 0 && (!BH.magic[0] || BH.staff[0])) emit_art(out, &B.offhand_art, w, r->model[r->shield_bone]);
     if (scb && !fp && r->sheath_bone >= 0) emit_static(out, &B.weapon, w, r->model[r->sheath_bone], 0, ~scb, 0);
     if (B.weapon_drawn && r->shield_bone >= 0 && !(BH.magic[0] && !BH.staff[0])) emit_static(out, &B.offhand, w, r->model[r->shield_bone], 0, B.offhand.scb, 0);
     if (r->shield_bone >= 0 && (drawn_or_eq || !fp) && !BH.magic[0]) emit_static(out, &B.shield, w, r->model[r->shield_bone], 0, 0, 0);

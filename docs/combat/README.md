@@ -207,6 +207,11 @@ skeleton's clips; draw, hold and release run beside the archer's own. It is held
 right one from arrowAttach to arrowRelease. The quiver has "Arrow:0", "Arrow1".. as shapes of their own (`osk-mesh --quivers`,
 in `arrows.osk`): arrow k is drawn while more than k are left, without the one on the string (TESV.exe 0x6e3330).
 
+Bound weapons are seen by data other weapons do not have. The bound bow's surfaces rest at alpha 0 and only its "mLoop" sequence
+shows them, so `osk-skin --bows` writes material animation tracks. The models of the bound sword and battleaxe are one triangle:
+what one sees is the art object of their enchantment (MGEF enchant art, `osk_magic_ench_art`), drawn on the weapon in the hand
+without its billboards, the flashes of a blow.
+
 **Eagle Eye**: the block button while the string is held. The view narrows by 30 degrees (the clip Bow_Zoom moves the
 "Camera Control" bone), eased, for ten stamina a second (fBowZoomStaminaDrainMult through the perks), and ends when stamina is
 used up. Steady Hand slows time meanwhile. **Bash**: the block button with the string at rest.

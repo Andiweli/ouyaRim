@@ -112,7 +112,7 @@ int main(int argc, char **argv) {
         else if (a == "--no-optimize") opt.optimize = false;
         else if (a == "--no-subsurface") opt.subsurface = false;  // T-CHARS2: pre-v1.8 materials
         else if (a == "--lip") lip = true;
-        else if (a == "--bows") bows = true;
+        else if (a == "--bows") bows = opt.matanim = true;
         else if (a[0] != '-') paths.push_back(norm_mesh_path(a));
         else {
             std::fprintf(stderr, "usage: osk-skin [--outdir D] [--data D|--bsa B...] [--list F] [--prefix P] [--default-set] "

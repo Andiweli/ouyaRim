@@ -4,6 +4,8 @@
 //   - an arrow shot into the ground stands there and is taken back
 //   - the quiver on the back has every arrow apart, so that they can go one by one
 //   - after the last one the bow is not drawn
+//   - bound weapons are seen: the bow by its material animation, sword and axe by their enchantment's model
+//   - a spell in a staff's hand sends the staff away, a staff the spell, and the other hand keeps what it has
 //   - a staff in the right hand and one in the left cast their enchantment from their own charge; an empty one does nothing
 //   - a blade in the left hand beside a staff strikes
 #include "ingame_harness.h"
@@ -12,6 +14,8 @@ extern "C" {
 #include "app/arrows.h"
 #include "asset/pak.h"
 #include "game/player_body.h"
+#include "osk/mesh.h"
+#include "osk/skin.h"
 }
 
 static const u32 BANDIT = 0x0001BCD8u; // EncBandit01Melee1HNordM
@@ -180,6 +184,36 @@ void ig_ranged(const std::string &data) {
             IG_CHECK(ig_health(b) > h1 - 1.f, "used up, it does nothing (%.1f -> %.1f)", (double)h1, (double)ig_health(b));
         }
         out_of_the_way(b);
+    }
+
+    // ---- one thing a hand
+    const u32 FLAMES = 0x00012FCDu;
+    ready(false);
+    osk_inv_add(inv, STAFF, 1, 0);
+    for (int h = 0; h < 2; h++) { // 0 left, 1 right (osk_inv_equip_hand: 0 right)
+        const auto staff_in = [&](int hand) { OskInvEquipStats e; osk_inv_equip_stats(&e); return (hand ? e.weapon : e.offhand_weapon) == STAFF; };
+        osk_inv_equip_hand(STAFF, 0, 1), osk_inv_equip_hand(STAFF, 1, 1);
+        ig_idle(10);
+        IG_CHECK(staff_in(0) && staff_in(1) && !app_magic_held(0) && !app_magic_held(1), "a staff in either hand");
+        app_magic_hold(FLAMES, h, 1);
+        ig_idle(10);
+        IG_CHECK(!staff_in(h) && app_magic_held(h) == FLAMES && staff_in(!h) && !app_magic_held(!h), "a spell in the %s hand sends that staff away", h ? "right" : "left");
+        osk_inv_equip_hand(STAFF, !h, 1);
+        ig_idle(10);
+        IG_CHECK(staff_in(h) && !app_magic_held(h), "a staff there sends the spell away");
+    }
+
+    // ---- bound weapons
+    IG_CHECK(app_magic_enchant_art(0x00069CE7u) == osk_path_key("meshes/weapons/boundweapons/boundswordencheffects.nif") &&
+                 app_magic_enchant_art(0x000C5BE2u) == osk_path_key("meshes/weapons/boundweapons/boundaxeencheffects.nif") &&
+                 osk_assets_find(app_magic_enchant_art(0x00069CE7u), nullptr) && osk_assets_find(app_magic_enchant_art(0x000C5BE2u), nullptr),
+             "the bound sword and battleaxe have the model of their enchantment");
+    {
+        OskPak *pak = nullptr;
+        const OskPakEntry *e = osk_assets_find(osk_path_key("meshes/weapons/boundweapons/boundbow.nif") ^ OSK_BOW_SKIN_KEY, &pak);
+        OskMeshHeader h{};
+        IG_CHECK(e && osk_pak_read_sync(pak, e, 0, &h, sizeof h) == (s64)sizeof h && (h.flags & OSK_MESH_F_MATANIM) && h.reserved[1],
+                 "the bending bound bow has the animation it is seen by");
     }
 
     // ---- a blade in the left hand beside a staff
