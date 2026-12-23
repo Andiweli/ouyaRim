@@ -276,6 +276,7 @@ static void test_resolve(void) {
     CHECK(r.block_hit && !r.stagger && !r.guard_break);
     NEAR(r.blocked, 7.7f * exp_bf, 1e-3f);
     NEAR(r.damage, 7.7f * (1.f - exp_bf) * (1.f - 0.246f), 1e-3f);
+    NEAR(r.stopped, r.raw - r.damage, 1e-3f); /* what Block learns from: guard and armour */
     NEAR(r.stamina, 0.25f * r.blocked, 1e-4f); /* TESV.exe FUN_0059a600: d * bf, not d * bf^2 */
     NEAR(t.cur[2], st - r.stamina, 1e-4f);
     /* blocking the stamina away: the guard holds (FUN_006e4770 staggers by the blow alone) */

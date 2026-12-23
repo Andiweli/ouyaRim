@@ -709,7 +709,7 @@ static void magic_shouts_wards_hands() {
     M.shout_level_last = 3, M.shout_cooldown = 1;
     CHECK(sane(osk_magic_shout_progress(&M)));
     make_shout();
-    // a ward: full after half a second, also from both hands
+    // a ward: its magnitude after a second, also from both hands
     for (int dual = 0; dual < 2; dual++) {
         world();
         OskMagicSpell w = spell(fx(OSK_MGEF_ARCH_ACCUMULATE_MAGNITUDE, -1, 40, 0), 0x5100, OSK_CAST_CONCENTRATION);
@@ -718,12 +718,12 @@ static void magic_shouts_wards_hands() {
         M.ward_active = 1;
         for (int i = 0; i < 6; i++) osk_magic_apply_spell_from(&M, &w, 0, 0, DT * (dual ? 1.f : 1.f), pos, dir, 1);
         (void)dual;
-        NEAR(M.ward_power, 40 * 6 * DT * 2, 1e-2);
+        NEAR(M.ward_power, 40 * 6 * DT, 1e-2); // its magnitude a second, TESV.exe 0x6545a0
         int broke = 0;
         f32 back = 0;
         NEAR(osk_magic_ward_absorb(&M, 5, &broke, &back), 0, 0);
         CHECK(!broke);
-        NEAR(osk_magic_ward_absorb(&M, 50, &broke, &back), 50 - 11, 1e-2);
+        NEAR(osk_magic_ward_absorb(&M, 50, &broke, &back), 50 - 3, 1e-2);
         CHECK(broke && M.ward_broken && !M.ward_active);
         for (f32 b : k_bad) { M.ward_active = 1, M.ward_power = 20; (void)osk_magic_ward_absorb(&M, b, &broke, &back); CHECK(sane(M.ward_power) && M.ward_power >= 0 && M.ward_power <= 20 && sane(back)); }
     }
@@ -737,9 +737,9 @@ static void magic_shouts_wards_hands() {
         F.held[0] = F.held[1] = 1;
         run(.3f);
         CHECK(M.dual_cast);
-        CHECK(M.ward_power > 30 && M.ward_power < 88 * .75f);
-        run(.5f);
-        NEAR(M.ward_power, 88, 1e-2);
+        CHECK(M.ward_power > 20 && M.ward_power < 88 * .4f);
+        run(1.4f);
+        NEAR(M.ward_power, 88 * 1.3f, 1e-2); // and never more
     }
     // a spell that costs nothing can be cast without any magicka
     for (u8 ct : {(u8)OSK_CAST_FIRE_AND_FORGET, (u8)OSK_CAST_CONCENTRATION})

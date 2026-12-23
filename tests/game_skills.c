@@ -67,6 +67,20 @@ static void test_start_values(void) {
     CHECK(s.race == 0x13743 && s.level == 1);
 }
 
+/* A lesson or a skill book (TESV.exe 0x7605f0) leaves the way to the next level as long as it was. */
+static void test_lesson_keeps_progress(void) {
+    OskPlayerSkills s;
+    make(&s, 0x13746, kNord);
+    osk_skills_add_xp(&s, DEST, 0.4f * osk_skills_xp_needed(&s, DEST));
+    osk_skills_increment(&s, DEST, 1);
+    CHECK_NEAR(osk_skills_base(&s, DEST), 16, 0);
+    CHECK_NEAR(osk_skills_progress(&s, DEST), 0.4, 1e-3);
+    CHECK_NEAR(s.level_xp, 16, 1e-3);
+    osk_skills_increment(&s, DEST, 5);
+    CHECK_NEAR(osk_skills_base(&s, DEST), 21, 0);
+    CHECK_NEAR(osk_skills_progress(&s, DEST), 0.4, 1e-3);
+}
+
 static void test_curve(void) {
     OskSkillCurve c[OSK_SKILL_COUNT];
     OskSkillGmst g;
@@ -407,6 +421,7 @@ static void test_xp_multipliers(void) {
 
 int main(void) {
     test_start_values();
+    test_lesson_keeps_progress();
     test_curve();
     test_save();
     test_actions();
