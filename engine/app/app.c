@@ -1388,6 +1388,26 @@ static void swing_people(OskQuestSys *qs) {
         memcpy(SW.was[k].pos, as[k].pos, sizeof as[k].pos);
     }
 }
+/* A trap door shuts, its leaves come up from below: a swimmer over it is taken up out of the water, onto it (Folgunthur's
+ * flooded shaft: the way out of it). */
+static void swing_scoops(const Swing *s, const OskRecDoorAnim *a, int ai, const OskCellRef *r) {
+    if (!A.player.swimming || !a->parts) return;
+    f32 m[12], w[12], hung[4], shut[4];
+    swing_part((const f32(*)[7])SW.anim[ai].key[0], 1.f, m);
+    swing_mul(r->world, m, w);
+    swing_sphere(w, a->part[0].sphere, 1.f, hung);
+    swing_part((const f32(*)[7])SW.anim[ai].key[0], 0.f, m);
+    swing_mul(r->world, m, w);
+    swing_sphere(w, a->part[0].sphere, 1.f, shut);
+    if (shut[2] < hung[2] + 20.f) return;
+    const f32 deep = 2.f * (shut[2] - hung[2]), ph = (A.player.settings ? A.player.settings->height : 128.f) * (A.player.height_scale > 0.f ? A.player.height_scale : 1.f);
+    const f32 o[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + deep + ph}, down[3] = {0.f, 0.f, -1.f};
+    OskRayHit h;
+    if (!osk_collision_raycast(A.col, o, down, deep + ph, &h) || h.terrain || h.owner != ((s->cell << 16) | s->idx) || h.normal[2] < 0.5f) return;
+    if (h.point[2] - A.player.pos[2] > deep + 0.9f * ph) return; /* (deeper than they hang) */
+    A.player.pos[2] = h.point[2] + 1.f;
+    if (A.player.vel[2] < 0.f) A.player.vel[2] = 0.f;
+}
 static void swing_frame(f32 dt) {
     static OskWorldDoor draw[OSK_WORLD_DOORS];
     u32 nd = 0;
@@ -1450,6 +1470,7 @@ static void swing_frame(f32 dt) {
                 }
                 s->col = (u8)now;
                 scol_ref_sync(cc, s->idx);
+                if (!now) swing_scoops(s, a, ai, r);
             }
             const int raised = a->flags & OSK_DOORF_REVERSED && s->t >= 1.f;
             if (now && s->parts && !raised) { /* it comes down: what stood in the way does no longer (the frame goes back in below) */
@@ -1581,6 +1602,16 @@ static u32 hit_ref(const OskRayHit *h, u32 *base) {
 static int parent_only(u32 ref) { return osk_quest_parent_only(osk_quest_app_sys(), ref); }
 static OskMountState s_mount;
 #define MOUNT_ATTACK_RANGE 135.f /* GMST fMountedAttackRange */
+static void form_name(u32 form, char *out, u32 cap);
+/* No hand opens a door without a name (the game has its cages and secret doors twice for that, "...NoName"): a lever or a
+ * plate does (Folgunthur's trap door, the cave's secret doors, the pantry doors of the Dwemer). */
+static int swing_for_hand(const Swing *s) {
+    char name[8];
+    if (parent_only(s->form)) return 0;
+    if (osk_quest_app_sys() && osk_quest_display_name(osk_quest_app_sys(), s->form)[0]) return 1;
+    form_name(s->base, name, sizeof name);
+    return name[0] != 0;
+}
 static void door_find_target(const OskFrameView *v) {
     DR.target = NULL;
     DR.target_ref = DR.target_dest = DR.swing = 0;
@@ -1595,7 +1626,7 @@ static void door_find_target(const OskFrameView *v) {
         const OskDoorLink *l = osk_world_door_for_ref(hit.owner >> 16, hit.owner & 0xFFFFu);
         const u32 sw = l ? 0 : swing_pick(&hit, eye, fwd, reach, reach);
         if (sw) {
-            if (!parent_only(SW.d[sw - 1u].form)) swing_target(sw);
+            if (swing_for_hand(&SW.d[sw - 1u])) swing_target(sw);
             return;
         }
         if (l && parent_only(l->ref_form_id)) return;
@@ -1607,7 +1638,7 @@ static void door_find_target(const OskFrameView *v) {
         }
     }
     const u32 sw = swing_pick(NULL, eye, fwd, reach, got ? hit.distance : 1e9f);
-    if (sw && !parent_only(SW.d[sw - 1u].form)) {
+    if (sw && swing_for_hand(&SW.d[sw - 1u])) {
         swing_target(sw);
         return;
     }
@@ -14424,6 +14455,8 @@ int osk_app_mq_state(void) { return MQ.on ? 1 + MQ.done : 0; }
 u32 osk_app_mq_nearly_stuck(void) { return MQ.nearly; } /* counts up 30 s before each STUCK (a save there repeats it) */
 static int side_on(void); /* side_bot.inc.h */
 static int side_waits_dragon(void);
+static f32 side_dive_over(void);
+static int side_dives(const f32 to[3]); /* nothing between him and what lies under the water */
 static int side_left_there(u32 ref); /* he put something in there and wants nothing out yet */
 static void side_into(u32 trigger, const f32 at[3], u32 world, u32 cell);
 static int side_meet(u32 who, f32 within, const f32 at[3], u32 world, u32 cell);
@@ -16239,7 +16272,8 @@ static void bot_frame(f32 dt) {
         static f32 again;
         if (lv > 100 && lv < 999 && (again -= dt) > 0.f) continue;
         if (lv > 100 && lv < 999) again = 2.f;
-        if (!lv || (lv < 999 && unlock(SW.d[i].form, lv))) osk_quest_door_use(qs, SW.d[i].form, SW.d[i].base, 0x14u);
+        if (lv < 999 && !swing_for_hand(&SW.d[i])) {} /* (wants its lever) */
+        else if (!lv || (lv < 999 && unlock(SW.d[i].form, lv))) osk_quest_door_use(qs, SW.d[i].form, SW.d[i].base, 0x14u);
         else if (lv > 100 && lv < 999) osk_quest_door_use(qs, SW.d[i].form, SW.d[i].base, 0x14u); /* shut for him, but tried */
         if (side_on() && lv < 999 && BOT.stuck_t > 2.f && !SW.d[i].open) bot_shut(SW.d[i].form, r->sphere, r->sphere[3]); /* by another way, then */
     }
@@ -16256,8 +16290,8 @@ static void bot_frame(f32 dt) {
         return;
     }
     if (side_on() && A.player.swimming && BOT.t.in_player_space && !BOT.t.door) { /* what lies on the ground of a lake: he dives for it */
-        const f32 x = BOT.t.pos[0] - A.player.pos[0], y = BOT.t.pos[1] - A.player.pos[1], z = BOT.t.pos[2] - A.player.pos[2], l = hypotf(x, y);
-        if (z < -60.f && l < 500.f && !BOT.n) {
+        const f32 x = BOT.t.pos[0] - A.player.pos[0], y = BOT.t.pos[1] - A.player.pos[1], z = BOT.t.pos[2] + side_dive_over() - A.player.pos[2], l = hypotf(x, y);
+        if (z < -60.f && l < 500.f && (!BOT.n || side_dives(BOT.t.pos))) {
             QG.walk = 2, QG.walk_yaw = l > 20.f ? atan2f(x, y) : A.camera.yaw, s_bot_jump = 0;
             A.camera.yaw = QG.walk_yaw, A.camera.pitch = fmaxf(atan2f(z, l), -1.4f);
             return;

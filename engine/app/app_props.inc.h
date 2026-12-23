@@ -652,6 +652,18 @@ static int prop_solid_hits(const PropSolid *s, const f32 feet[3], f32 radius, f3
     }
     return 0;
 }
+/* A trap door that shuts under a swimmer takes him up out of the water with it (doors do the same: swing_scoops). How high its top is within him now, 0 = it is not under him or does not rise. */
+static f32 prop_scoops(const PropSolid *s, const f32 feet[3], f32 height) {
+    const f32 o[3] = {feet[0], feet[1], feet[2] + 0.9f * height}, down[3] = {0.f, 0.f, -1.f};
+    OskRayHit h;
+    if (!osk_collision_raycast(A.col, o, down, 0.9f * height, &h) || h.terrain || h.owner != ((s->cell << 16) | s->idx) || h.normal[2] < 0.5f) return 0.f;
+    f32 best = 16.f, l[3], from[3], to[3], rise = 0.f;
+    for (u32 i = 0; i < s->n; i++) {
+        const f32 d = prop_part_near(s->mesh[i], s->now[i], h.point, l);
+        if (d < best) best = d, osk_m34_point(s->was[i], l, from), osk_m34_point(s->now[i], l, to), rise = to[2] - from[2];
+    }
+    return rise > 1e-3f ? h.point[2] - feet[2] : 0.f;
+}
 /* Once a frame, after the world moved its props: whom they strike (traps: the scripts decide what it does), and the player
  * who stands on one goes where it goes. Nothing moves in most frames. */
 static void prop_solids_frame(f32 dt) {
@@ -685,6 +697,14 @@ static void prop_solids_frame(f32 dt) {
             const f32 d[3] = {to[0] - from[0], to[1] - from[1], to[2] - from[2]};
             if (best < 64.f && d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 64.f * 64.f)
                 osk_player_apply_platform_delta(&A.player, d);
+        }
+        if (here && A.player.swimming && !carries) {
+            const f32 up = prop_scoops(s, A.player.pos, ph), head[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + ph - 10.f}, above[3] = {0.f, 0.f, 1.f};
+            OskRayHit roof;
+            if (up > 0.f && !osk_collision_raycast(A.col, head, above, up + 12.f, &roof)) {
+                A.player.pos[2] += up + 1.f;
+                if (A.player.vel[2] < 0.f) A.player.vel[2] = 0.f;
+            }
         }
         if (here && !(CB.ok && CB.pc.dead) && !carries && prop_solid_hits(s, A.player.pos, pr, ph, dt, vel, pos)) osk_app_prop_touches(ref, base, 0x14u, vel, pos);
         for (u32 i = 0; i < CB.cap_n; i++) {

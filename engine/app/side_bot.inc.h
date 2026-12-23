@@ -191,6 +191,13 @@ static void side_holds_on(u32 spell) {
     const f32 more = SIDE.g.secs - 7.f;
     if (more > 0.f && app_magic_concentration(spell) && !osk_quest_ref_is_actor(osk_quest_app_sys(), SIDE.g.ref)) s_bot_spell.t += more, s_bot_spell.full += more, s_bot_spell.hold = 1;
 }
+static f32 side_dive_over(void) { return SIDE.have && SIDE.g.how == OSK_SIDE_USE ? 60.f : 0.f; } /* (a handle: his hands to it, not his feet) */
+static int side_dives(const f32 to[3]) {
+    const f32 o[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + 60.f}, d[3] = {to[0] - o[0], to[1] - o[1], to[2] - o[2]}, l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    const f32 n[3] = {d[0] / l, d[1] / l, d[2] / l};
+    OskRayHit h;
+    return l > 1.f && SIDE.have && (!osk_collision_raycast(A.col, o, n, l, &h) || l - h.distance < 60.f);
+}
 static int side_left_there(u32 ref) { return ref && ref == s_side_gave && !(SIDE.have && SIDE.g.how == OSK_SIDE_LOOT); }
 static int side_loot(u32 ref, u32 item) {
     OskQuestSys *qs = osk_quest_app_sys();
@@ -371,7 +378,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     if (!side_targets(qs, &t, 1)) return;
     const f32 dx = t.pos[0] - A.player.pos[0], dy = t.pos[1] - A.player.pos[1], dz = t.pos[2] - A.player.pos[2], d = hypotf(dx, dy);
     const int here = t.in_player_space && !(t.door && (g->how != OSK_SIDE_LEAVE || t.door != g->ref)), at = here && d < (g->how != OSK_SIDE_CAST ? 200.f : osk_quest_ref_is_actor(qs, g->ref) ? 800.f / (f32)(1 + SIDE.casts) : g->from > 0.f ? g->from : SIDE.casts ? 170.f : 450.f) && fabsf(dz) < (g->how == OSK_SIDE_CAST && !osk_quest_ref_is_actor(qs, g->ref) ? 700.f : 220.f);
-    if (g->how == OSK_SIDE_VISIT && here && d < (g->item ? (f32)g->item : 1200.f) && !(SIDE.place && fabsf(dz) > 150.f)) { /* (item: how near) */ side_done("there"); return; }
+    if (g->how == OSK_SIDE_VISIT && here && (SIDE.t > 3.f || t.alias_ref == g->ref) && d < (g->item ? (f32)g->item : 1200.f) && !(SIDE.place && fabsf(dz) > 150.f)) { /* (item: how near) */ side_done("there"); return; }
     if (choice) SIDE.hit = SIDE.used = s_pc.did == g->ref;
     else if (g->how != OSK_SIDE_CAST && (IT.target.ref == g->ref || DR.target_ref == g->ref || s_use.ref == g->ref) && at) SIDE.hit = 1;
     if (g->how == OSK_SIDE_BREAK && here && d < 900.f && s_bot_break.t <= 0.f) { /* any place of it within reach (a root's middle is in the rock) */
@@ -713,10 +720,15 @@ static void side_frame(OskQuestSys *qs, f32 dt) {
         side_loot(BOT.t.container, 0); /* the marker is on a chest or a body: what the quest wants is in it */
     OskQuestTarget any[2];
     const int none = !osk_side_brain->targets(qs, q, any, 2);
-    if (BOT.have && !at && s_mq_nearer_t < 60.f && SIDE.hold_t < 45.f && !SIDE.barred) { SIDE.idle_t = 0.f; return; } /* on the way */
+    static u32 round_c, round_q; /* round and round in one cell (Folgunthur: over the gap, down, and up again): something wants doing there */
+    static f32 round_t;
+    const u32 cell = DR.interior ? DR.interior_cell : 0;
+    if (cell != round_c || (u32)SIDE.sig != round_q || !cell) round_c = cell, round_q = (u32)SIDE.sig, round_t = 0.f;
+    if (BOT.have && !at && s_mq_nearer_t < 60.f && SIDE.hold_t < 45.f && !SIDE.barred && (round_t += dt) < 200.f) { SIDE.idle_t = 0.f; return; } /* on the way */
     if (!none && !BOT.have && MQ.since < 40.f && !SIDE.barred) return;                          /* elsewhere: mq_frame takes him there */
     if ((SIDE.idle_t += dt) < (at ? 9.f : 5.f)) return;
 next:
+    round_t = 0.f;
     SIDE.idle_t = SIDE.hold_t = 0.f, SIDE.more = SIDE.turns = 0;
     osk_side_brain->next(qs, q, A.player.pos, DR.interior ? 0 : DR.cur_world, DR.interior ? DR.interior_cell : 0, &SIDE.g);
     if (SIDE.g.how == OSK_SIDE_DID) return;

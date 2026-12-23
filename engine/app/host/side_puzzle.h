@@ -5,6 +5,8 @@
 /* The next thing to do at a puzzle whose answer a player knows (or reads up), done with his own hands: how, ref and item of
  * `g`. 0 = none here. */
 int side_puzzle(OskQuestSys *qs, u32 quest, s32 stage, OskSideGoal *g);
+int side_puzzle_leave(u32 cell, u32 ref); /* a lever that stands right */
+void side_puzzle_used(u32 ref);
 int side_puzzle_step(OskQuestSys *qs, u32 quest, u32 ref); /* ref is one of the levers it has him use at this stage */
 u32 side_puzzle_begun(OskQuestSys *qs, u32 quest); /* how many of the quests begun with it are: a step on for it */
 /* What the game picks at random (a wayside encounter, one of ten hunts) falls on what is played: every condition still counts. */

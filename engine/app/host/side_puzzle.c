@@ -59,7 +59,9 @@ static const Step k_steps[] = {
     {"@16EA1", 0, 0, OSK_SIDE_USE, 0x24D03u, 0, 0}, {"@16EA1", 0, 0, OSK_SIDE_USE, 0x5707Cu, 0, 0}, {"@16EA1", 0, 0, OSK_SIDE_USE, 0x5707Au, 0, 0}, /* Bloodlet Throne: into the arena, on, and out of it */
     {"@151F3", 0, 0, OSK_SIDE_USE, 0x5EBE3u, 0, 0}, {"@151F3", 0, 0, OSK_SIDE_USE, 0x5EBE4u, 0, 0}, /* Soljund's Sinkhole: a lever on either wall for the one gate */
     /* Folgunthur: the claw in the keyhole for the bridge, then the two levers of four that leave all four gates open */
-    {"@15280", 0, 0, OSK_SIDE_USE, 0xE6CD3u, 0, 0}, {"@15280", 0, 0, OSK_SIDE_USE, 0x85657u, 0, 0}, {"@15280", 0, 0, OSK_SIDE_USE, 0x85659u, 0, 0},
+    {"@15280", 0, 0, OSK_SIDE_USE, 0x10F60Eu, 0, 3}, {"@15280", 0, 0, OSK_SIDE_VISIT, 0xAB687u, 60, 0}, /* (out of the flooded shaft: its trap door lifts him) */
+    {"@15280", 0, 0, OSK_SIDE_USE, 0xE6CD3u, 0, 4}, {"@15280", 0, 0, OSK_SIDE_USE, 0x85657u, 0, 4}, {"@15280", 0, 0, OSK_SIDE_USE, 0x85659u, 0, 4},
+    {"@15280", 0, 0, OSK_SIDE_USE, 0x85658u, 0, -1}, {"@15280", 0, 0, OSK_SIDE_USE, 0xADBA3u, 0, -1},
     {"@22F52", 0, 0, OSK_SIDE_TAKE, 0x7C25Fu, 0, 0}, /* Forelhost: the gate opens when the claw is taken off its pedestal */
     {"@ABD31", 0, 0, OSK_SIDE_USE, 0xD01E3u, 0, 0}, /* Frostmere Crypt: the lever of the bridge and the gate below it */
     {"@151FA", 0, 0, OSK_SIDE_TRIGGER, 0x26460u, 0, 0}, /* Serpent's Bluff: the plate before the little gate lifts it */
@@ -263,6 +265,18 @@ static int step_for(const OskQuestSys *qs, const Step *s, const char *id, s32 st
     if (s->quest[0] == '@') return (u32)strtoul(s->quest + 1, NULL, 16) == qs->player_cell;
     return !strcmp(s->quest, id) && stage >= s->from && stage <= s->to;
 }
+/* Levers of a puzzle that are right as they are now: pulled already (amount bit 4: once only), or better left alone (-1). */
+static u32 s_pulled[32], s_npulled;
+int side_puzzle_leave(u32 cell, u32 ref) {
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_steps); i++) {
+        const Step *s = &k_steps[i];
+        if (s->ref != ref || s->how != OSK_SIDE_USE || s->quest[0] != '@' || (u32)strtoul(s->quest + 1, NULL, 16) != cell) continue;
+        if (s->amount < 0.f) return 1;
+        for (u32 k = 0; ((int)s->amount & 4) && k < s_npulled && k < 32; k++) if (s_pulled[k] == ref) return 1;
+    }
+    return 0;
+}
+void side_puzzle_used(u32 ref) { s_pulled[s_npulled++ % 32] = ref; }
 static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, OskSideGoal *g) {
     u32 n = 0;
     for (u32 i = 0; i < OSK_ARRAY_COUNT(k_steps); i++) n += (u32)step_for(qs, &k_steps[i], id, stage);
@@ -272,6 +286,12 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
     for (;; s++) if (step_for(qs, s, id, stage) && !k--) break;
     const u32 of = s->ref & 0xF0000000u, ref = of == 0xA0000000u ? alias_ref(qs, quest, s->ref & 0xFFFFu) : of == 0xD0000000u ? (osk_quest_is_running(qs, 0x4BCF1u) ? alias_ref(qs, 0x4BCF1u, s->ref & 0xFFFFu) : 0) : of == 0xB0000000u ? (osk_quest_is_running(qs, WE100) ? alias_ref(qs, WE100, s->ref & 0xFFFFu) : 0) : of == 0xC0000000u ? (osk_quest_is_running(qs, WEJS14) ? alias_ref(qs, WEJS14, s->ref & 0xFFFFu) : 0) : s->ref;
     if (s->ref && !ref) return -1;
+    if (s->how == OSK_SIDE_USE && side_puzzle_leave(qs->player_cell, ref)) return -1;
+    if (ref == 0x10F60Eu || ref == 0xAB687u) { /* (only in the shaft) */
+        f32 p[3];
+        u32 w = 0, c = 0;
+        if (!osk_quest_ref_position(qs, OSK_PLAYER_REF, p, &w, &c) || p[2] > 410.f || hypotf(p[0] - 6008.f, p[1] - 11040.f) > 260.f) return -1;
+    }
     if (s->how == OSK_SIDE_TAKE && osk_quest_ref_container(qs, ref) == OSK_PLAYER_REF) return -1; /* (has it) */
     if (ref && !(s->how == OSK_SIDE_CAST && s->amount > 0.f) && (s->how == OSK_SIDE_CAST || s->how == OSK_SIDE_KILL || s->how == OSK_SIDE_TALK) && (osk_quest_ref_disabled(qs, ref) || osk_quest_ref_dead(qs, ref))) return -1; /* (not there) */
     const int thing = osk_items_kind(s->item) != OSK_ITEM_NONE; /* a scroll, a staff */
@@ -282,7 +302,7 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
     if (ref && !put(qs, g, s->how, ref, s->item)) return -1;
     if (s->how == OSK_SIDE_CAST && ref && s->amount < 1000.f && osk_quest_door_open(qs, ref)) return -1;
     const int there = qs->player_cell == g->cell && (g->cell || qs->player_world == g->world);
-    if (!there && ((s->how == OSK_SIDE_USE && s->amount >= 2.f) || (s->how == OSK_SIDE_CAST && s->amount < 0.f))) return 0; /* (a lever of a puzzle he has left, or not come to) */
+    if (!there && ((s->how == OSK_SIDE_USE && ((int)s->amount & 2)) || (s->how == OSK_SIDE_CAST && s->amount < 0.f))) return 0; /* (a lever of a puzzle he has left, or not come to) */
     g->how = s->how, g->ref = ref, g->item = s->item;
     g->more = s->how == OSK_SIDE_CAST || (s->how == OSK_SIDE_USE && ((int)s->amount & 1)) || (s->how == OSK_SIDE_TALK && s->item == DO_THIS); /* (the next one while this one still counts) */
     if (s->how == OSK_SIDE_CAST && s->amount >= 1000.f) g->from = s->amount;

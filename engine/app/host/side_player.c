@@ -196,6 +196,7 @@ static void sp_talked_out(u32 who) {
 static OskSideGoal *g_sp_goal;
 static int sp_does(u32 how, u32 ref, u32 item) { /* what the replay's player would do by a call: the app's does it himself */
     u32 w = 0, c = 0;
+    if (how == APP_IS_GATE && side_puzzle_leave(g_bot.cell, ref)) return 1;
     if (how == APP_IS_GATE) {
         /* a nameless thing with the two-state script (default2StateActivator): scripts and levers open it, no hand can */
         OskScriptValue v;
@@ -213,6 +214,7 @@ static int sp_does(u32 how, u32 ref, u32 item) { /* what the replay's player wou
 }
 static void sp_result(OskQuestSys *qs, const OskSideGoal *g, int ok) {
     if (g->how == OSK_SIDE_TALK && !ok) sp_talked_out(g->ref);
+    if (g->how == OSK_SIDE_USE && ok) side_puzzle_used(g->ref);
     /* used, and it wants something he has not got (Calcelmo's stone: paper and charcoal, TG06 40): he gets it and comes back */
     if (g->how == OSK_SIDE_USE && ok && bot_cast_ok(0xAC0000u ^ g->ref, 1) && bot_shop(qs, g->ref))
         for (u32 t = 0; t < g_bot.ntried; t++) if (g_bot.tried[t] == g->ref) g_bot.tried[t] = 0;
