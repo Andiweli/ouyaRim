@@ -541,7 +541,23 @@ static void side_gift(OskQuestSys *qs) {
     (void)qs;
 }
 /* every frame of the run, before the walking */
+/* Put in jail by the way (a jug broken for Brynjolf, seen by a guard): he sleeps the sentence off in the cell's bed, unless
+ * the quest is about getting out. */
+static int side_serves(OskQuestSys *qs, f32 dt) {
+    static const char *const out[] = {"JailQuest", "DialogueCidhnaMine", "TG00ArrestMonitor", "FreeformCidhnaMineA", "MS01", "MS02"};
+    static f32 t;
+    if (!app_in_jail() || !s_jail.there || s_jail.escaping || DR.phase != OSK_APP_TRANSITION_NONE || osk_dialogue_active()) return t = 0.f, 0;
+    const char *e = osk_quest_edid(qs, side_quest());
+    for (u32 i = 0; e && i < OSK_ARRAY_COUNT(out); i++) if (!strcmp(e, out[i])) return 0;
+    if (SIDE.have && SIDE.g.how == OSK_SIDE_ARREST) return 0;
+    if ((t += dt) < 2.f) return 1;
+    t = 0.f;
+    OSK_LOGI("side: in jail: serves the sentence in the cell's bed");
+    app_jail_serve();
+    return 1;
+}
 static void side_frame(OskQuestSys *qs, f32 dt) {
+    if (side_serves(qs, dt)) return;
     for (u32 i = 0; i < OSK_ARRAY_COUNT(s_bot_box); i++) if (s_bot_box[i].due) s_bot_box[i].due = 0, osk_quest_message_done(qs, s_bot_box[i].stack, s_bot_box[i].button);
     s_side_used_t += dt;
     side_arm();

@@ -170,6 +170,10 @@ static const Step k_steps[] = {
     {"dunHighGateRuinsQST", 20, 20, OSK_SIDE_USE, 0x72DB3},
     {"dunHighGateRuinsQST", 20, 20, OSK_SIDE_USE, 0x72DB9},
     {"dunHighGateRuinsQST", 20, 20, OSK_SIDE_USE, 0x72DBE},
+    /* Nazir hears of no contract while Astrid has one for him ("Come see me afterward", DB03 before 10) */
+#define NAZIR(q) {q, 20, 20, OSK_SIDE_TALK, 0x1BDE8u, 0, 0}, {q, 20, 20, OSK_SIDE_TALK, 0x1C3ADu, 0, 0}
+    NAZIR("DBSideContract01"), NAZIR("DBSideContract02"), NAZIR("DBSideContract03"),
+#undef NAZIR
     {"DBDestroy", 0, 0, OSK_SIDE_KILL, 0x1BDE8u, 0, 0}, {"DBDestroy", 10, 10, OSK_SIDE_TALK, 0xDD8FFu, 1, 0}, {"DBDestroy", 10, 10, OSK_SIDE_TALK, 0xDC2BEu, 1, 0}, {"DBDestroy", 10, 10, OSK_SIDE_TALK, 0x590E0u, 1, 0}, {"DBDestroy", 10, 10, OSK_SIDE_TALK, 0xE0D78u, 1, 0},
     {"DBDestroy", 20, 20, OSK_SIDE_TALK, 0x4BCC5u, 0, 0}, {"DBDestroy", 40, 40, OSK_SIDE_TALK, 0x4BCC5u, 0, 0},
     {"DBOlavaReadingMiscObjective", 0, 0, OSK_SIDE_TALK, 0x1BDEBu, 0, 0}, {"DBOlavaReadingMiscObjective", 10, 10, OSK_SIDE_TALK, 0x1A699u, 0, 0},
