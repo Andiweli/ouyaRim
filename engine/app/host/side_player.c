@@ -57,6 +57,7 @@ static int sp_special(OskQuestSys *qs, u32 q) { /* those whose end is written no
     if (q == 0xD1444u) return osk_quest_get_stage(qs, q) >= 400; /* (the end of the war has no objectives of its own: the speech) */
     if (q == 0x46EF3u) return osk_quest_get_stage(qs, q) >= 100; /* (MQ306: the talk with the dragons) */
     if (q == 0xB882Du) return osk_quest_get_stage(qs, q) >= 10 && !osk_quest_is_running(qs, q); /* (TG00ArrestMonitor: it tells Brynjolf and stops) */
+    if (q == 0xA3EBCu) return osk_quest_get_stage(qs, q) >= 200 && !osk_quest_is_running(qs, q); /* (Vilkas tries him out: nothing ever shows its objective) */
     if (q == 0x362ACu) return osk_quest_get_stage(qs, q) >= 45 && osk_stat_get("Days Jailed") > 0; /* (Cidhna Mine: the ore mined, the sentence served; the quest waits for the next one) */
     if (q == 0xAB3FAu || q == 0x167D3u || q == 0x4B869u) return osk_quest_get_stage(qs, q) >= 255 && !osk_quest_is_running(qs, q); /* (WICastMagic02/03: words from who stood by; hide-and-seek: found or not; then it stops, and nothing says so) */
     return -1;
@@ -713,6 +714,20 @@ static int sp_job_draw(OskQuestSys *qs, u32 q, OskSideGoal *g) {
     static u32 n;
     OskScriptValue v = {0};
     if (osk_script_form_get_var(qs->vm, q, 0, osk_script_name(qs->vm, "::IsRegistered_var"), &v) != OSK_OK) return 0;
+    /* Aela's against the Silver Hand: the one she has now, then the next */
+    if (SP.wq == SP.tq && !sp_shown(qs, q) && (q == 0x25252u || q == 0x9D6FCu || q == 0x9D700u) && osk_script_form_get_var(qs->vm, 0x4B2D9u, 0, osk_script_name(qs->vm, "::AelaCurrentQuest_var"), &v) == OSK_OK) {
+        const u32 o = v.type == OSK_SCR_T_OBJECT ? v.v.u : 0;
+        if (o == q || o == 0x25252u || o == 0x9D6FCu || o == 0x9D700u) {
+            if (o != q) OSK_LOGI("side: %s: Aela has %s: that first", osk_quest_edid(qs, q), osk_quest_edid(qs, o));
+            if (o != q) SP.wq = o, SP.wst = osk_quest_get_stage(qs, o), SP.want = 0, sp_new_stage(), g->how = OSK_SIDE_DID;
+            else {
+                u32 w = 0, c = 0;
+                if (!osk_quest_ref_position(qs, 0x1A697u, g->pos, &w, &c)) return 0;
+                g->how = OSK_SIDE_TALK, g->ref = 0x1A697u, g->item = 1, g->world = c ? 0 : w, g->cell = c;
+            }
+            return 1;
+        }
+    }
     const int off = osk_script_form_get_var(qs->vm, q, 0, osk_script_name(qs->vm, "::IsActive_var"), &v) != OSK_OK || !v.v.i, on = osk_quest_is_running(qs, q);
     const u32 giver = on ? osk_quest_alias_ref(qs, q, 0) : 0;
     const int any = osk_quest_is_completed(qs, 0x1CEF4u) && !osk_quest_is_running(qs, 0x1CEF5u);
@@ -1114,8 +1129,10 @@ static int sp_choice(OskQuestSys *qs, u32 q, const OskDialogueView *v) {
     g_talk_actor = v->speaker;
     if (g_sp_goal && g_sp_goal->how == OSK_SIDE_TALK && g_sp_goal->ref == v->speaker && g_sp_goal->item >= 0x100u) /* (this very topic) */
         for (u32 i = 0; i < v->nchoices; i++) if (v->choice_topic[i] == g_sp_goal->item && g_sp_goal->hours <= 0.f) return g_sp_goal->hours = 1.f, (int)i; /* (once) */
-    if (g_sp_goal && g_sp_goal->how == OSK_SIDE_TALK && g_small.job && g_small.job != q && g_sp_goal->hours <= 0.f)
-        for (u32 i = 0; i < v->nchoices; i++) if (v->choice_topic[i] == 0x2E2D1u) return (int)i; /* "I'm ready for some extra work." first */
+    static u32 extra_n, extra;
+    if (extra_n != g_small.n) extra_n = g_small.n, extra = 0;
+    if (g_sp_goal && g_sp_goal->how == OSK_SIDE_TALK && g_small.job && g_small.job != q && g_sp_goal->hours <= 0.f && extra < 4u)
+        for (u32 i = 0; i < v->nchoices; i++) if (v->choice_topic[i] == 0x2E2D1u) return extra++, (int)i; /* "I'm ready for some extra work." first (he may have none: a town's great one came of it) */
     for (u32 i = 0; g_sp_goal && i < v->nchoices; i++) {
         if (g_sp_goal->how == OSK_SIDE_ARREST && v->choice_topic[i] == 0x267DDu) return (int)i; /* "I submit. Take me to jail." */
         if (v->choice_topic[i] == 0xE38BBu || v->choice_topic[i] == 0x6F206u) return (int)i; /* "I'm sure. The Blades need new members." (three times); "Sure, I can teach you." */

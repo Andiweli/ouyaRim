@@ -14,19 +14,19 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. From one place to another he goes as by fast travel, whether he has been there or not. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**315 of 367 are played to the end**, 20 more with a hand, 32 are not; 18 are cut.
+**315 of 367 are played to the end**, 26 more with a hand, 26 are not; 18 are cut.
 
-## Companions: 18 of 23
+## Companions: 15 of 23
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
 | C00 | yes | 150 |  |
-| C01 | yes | 200 |  |
+| C01 | helped | 200 | helped in a fight: 0009addf out of his reach 25 s, killed |
 | C02 | yes | 200 |  |
-| C03 | yes | 200 |  |
+| C03 | helped | 200 | helped in a fight: fight with 0002516d over 150 s, beaten down to 10% health |
 | C04 | yes | 200 |  |
-| C05 | yes | 200 |  |
-| C06 | yes | 200 |  |
+| C05 | helped | 200 | helped in a fight: 0003dda7 out of his reach 25 s, killed |
+| C06 | helped | 200 | helped in a fight: fight with 000dbc1d over 150 s, beaten down to 10% health |
 | CR01 | yes |  |  |
 | CR02 | helped |  | helped in a fight: 00054616 out of his reach 25 s, killed |
 | CR03 | cut |  | nothing starts it: no node of the story manager, no script, no dialogue |
@@ -37,14 +37,14 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | CR08 | yes | 25 |  |
 | CR09 | yes |  |  |
 | CR10 | helped |  | set down behind the door 168 units on: no way there on foot |
-| CR11 | no | 1 | stage 1, not running: 2400 s without a new stage, at (20895 -7433 -3620) cell 00000000 world 0001a26f |
+| CR11 | helped |  | helped in a fight: 000910d0 out of his reach 25 s, killed |
 | CR12 | yes | 200 |  |
 | CR13 | yes | 100 |  |
 | CR14 | yes | 200 |  |
 | DA02KillObj | no |  | did not begin: stage 0, not running: no way on, at (3777 7215 6645) cell 00079f9f world 0000003c |
 | CompanionsMiscObjective | yes |  |  |
 | CompanionsRadiantMiscObjective | cut |  | nothing in the game's data sets another stage of it |
-| C00VilkasTrainingQuest | no | 200 | stage 200, not running: no way on, at (-83 -598 64) cell 000165b5 world 0001a26f |
+| C00VilkasTrainingQuest | yes | 200 |  |
 
 ## College of Winterhold: 28 of 31
 
@@ -84,7 +84,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MG03_dunFellglowKeepQST | yes | 255 |  |
 | MGRitual05 | yes | 200 |  |
 
-## Thieves Guild: 26 of 34
+## Thieves Guild: 29 of 34
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -94,7 +94,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TG04EECHandler | yes |  |  |
 | TG04Post | yes | 200 |  |
 | TGCrownMisc | yes | 200 |  |
-| TGFenceCaravan | no |  | did not begin |
+| TGFenceCaravan | no | 10 | stage 10, running: 2400 s without a new stage, at (-576 1926 -77) cell 00016bcf world 00016bb4 |
 | TGLarceny | no | 85 | stage 85, running: no way on, at (172799 -97185 10694) cell 00000000 world 00016bb4 |
 | TG03SP | yes | 200 |  |
 | TG00 | yes | 200 |  |
@@ -108,9 +108,9 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TG08A | yes | 200 |  |
 | TG08B | yes | 200 |  |
 | TG09 | yes | 200 |  |
-| TGBan | yes |  |  |
+| TGBan | yes | 200 |  |
 | TGCrown | no | 20 | stage 20, running: 2400 s without a new stage, at (2123 1630 -810) cell 000152c0 world 0000003c; open objective: 5 "Become a full member of the Thieves Guild"; 20 "Recover the Stones of Barenziah  (16/24)" |
-| TGLeadership | no |  | did not begin |
+| TGLeadership | no | 10 | the run's time was up at stage 10 |
 | TGRBE | yes | 200 |  |
 | TGRDU | yes | 200 |  |
 | TGRFO | yes | 200 |  |
@@ -118,10 +118,10 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TGRHC | yes | 200 |  |
 | TGRNT | yes | 200 |  |
 | TGRSL | yes | 200 |  |
-| TGTQ01 | no |  | did not begin: stage 0, not running: no way on, at (172726 -97219 10698) cell 00000000 world 00016bb4 |
-| TGTQ02 | no |  | did not begin |
-| TGTQ03 | no |  | did not begin |
-| TGTQ04 | no |  | did not begin |
+| TGTQ01 | helped | 200 | helped in a fight: fight with 0002d23b over 150 s, beaten down to 10% health |
+| TGTQ02 | yes | 200 |  |
+| TGTQ03 | yes | 200 |  |
+| TGTQ04 | yes | 200 |  |
 
 ## Dark Brotherhood: 35 of 38
 

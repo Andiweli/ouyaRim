@@ -99,7 +99,7 @@ SETUP.update({"WICastMagic02": ";player.setav Magicka 600", "WIChangeLocation03"
               "WIChangeLocation04": ";player.advskill Restoration 60000;player.setav Magicka 600;player.addspell 211f0"})
 
 
-FRAMES = {"TGBan": 24, "TGLarceny": 2, "DA04": 2, "DA15": 2, "MGRitual01": 2}  # a long way (the Guild's small jobs, over and over): that many times --frames
+FRAMES = {"TGBan": 24, "TGLarceny": 2, "DA04": 2, "DA15": 2, "MGRitual01": 2, "CR11": 2}  # a long way (the Guild's small jobs, over and over): that many times --frames
 ROUNDS = {"CR13": 2}  # played more than once, and its last save kept for others
 
 

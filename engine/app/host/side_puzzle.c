@@ -80,6 +80,7 @@ static const Step k_steps[] = {
     {"MGRitual02", 10, 10, OSK_SIDE_VISIT, AL(4), 260, 0}, {"MGRitual02", 10, 10, OSK_SIDE_CAST, 0, 0xB323Eu, 0}, {"MGRitual02", 10, 10, OSK_SIDE_TAKE, AL(4), 0, 0},
     /* Faralda's test: the spell she names, before the gate's stone or at her; an atronach is called up there */
     {"dunAngarvundeQST", 40, 49, OSK_SIDE_TALK, 0x3B5B8u, 1, 0}, /* (Medresi has the key to the doors) */
+    {"CR11", 0, 1, OSK_SIDE_TALK, 0x1A697u, 1, 0}, {"CR11", 0, 1, OSK_SIDE_WAIT, 0, 0, 12}, /* (Aela, once she has done mourning) */
     {"C04", 10, 19, OSK_SIDE_USE, 0xAA033u, 0, 0}, {"C04", 10, 19, OSK_SIDE_TALK, 0x1A68Fu, 0, 0}, /* ("have a seat") */
     {"C04", 20, 29, OSK_SIDE_KILL, 0x40470u, 0, 0}, {"C04", 20, 29, OSK_SIDE_LOOT, 0x40470u, 0x2996Fu, 0}, /* (her head comes into her pocket as she dies) */
     {"dunFrostflowAbyssQST", 95, 95, OSK_SIDE_LEAVE, 0x471A8u, 0, 0}, /* (up through the lighthouse) */
