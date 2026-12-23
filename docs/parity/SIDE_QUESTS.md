@@ -12,7 +12,7 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**187 of 375 are played to the end**, 54 more with a hand, 134 are not; 10 are cut.
+**188 of 375 are played to the end**, 57 more with a hand, 130 are not; 10 are cut.
 
 ## Companions: 17 of 23
 
@@ -166,24 +166,24 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | DBTortureTreasureMiscObjective3 | no |  | did not begin: stage 0, not running: no way on, at (2596 4534 5628) cell 000193ee world 0000003c |
 | DBTortureTreasureMiscObjective4 | no |  | did not begin: stage 0, not running: no way on, at (2596 4534 5628) cell 000193ee world 0000003c |
 
-## Daedric: 11 of 24
+## Daedric: 12 of 24
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
 | DA01 | yes | 110 |  |
 | DA02 | no | 10 | stage 10, running: 2400 s without a new stage, at (162601 26550 -3932) cell 00000000 world 0000003c; open objective: 10 "Lead someone to become trapped by the shrine and slay them" |
 | DA03 | helped | 200 | 00052535 (base 0001bfc5, 59 away, -3 up) never under the crosshair |
-| DA04 | no | 40 | stage 40, running: no way on, at (-389 -1693 414) cell 0002d4e4 world 0000003c; open objective: 42 "Harvest Wood Elf blood" |
+| DA04 | no | 20 | stage 20, running: 2400 s without a new stage, at (6338 -1362 -7203) cell 00056c1b world 0000003c; open objective: 20 "Transcribe the Lexicon" |
 | DA05 | helped | 200 | set down behind the door 1183 units on: no way there on foot |
 | DA06 | yes | 200 |  |
 | DA07 | helped | 100 | set down behind the door 340 units on: no way there on foot |
-| DA08 | no | 30 |  |
+| DA08 | yes | 60 |  |
 | DA09 | no | 300 | stage 300, running: 2400 s without a new stage, at (-88264 99791 -7986) cell 00000000 world 0000003c; open objective: 20 "Guide Meridia's Light through the temple" |
-| DA10 | no |  | did not begin: stage 0, not running: no way on, at (-176001 5817 -3165) cell 00000000 world 00016d71 |
-| DA11 | no | 50 | stage 50, running: 2400 s without a new stage, at (-1080 -4809 -229) cell 00015227 world 0000003c; open objective: 50 "Kill Verulus" |
+| DA10 | helped | 200 | set down 2536 units on: no way there on foot |
+| DA11 | no | 250 |  |
 | DA13 | helped | 100 | set down behind the door 6876 units on: no way there on foot |
 | DA14 | yes | 200 |  |
-| DA15 | no | 100 | stage 100, running: 2400 s without a new stage, at (5832 5868 987) cell 00000000 world 00034240; open objective: 100 "Use the Wabbajack to escape from Pelagius's Mind" |
+| DA15 | helped | 200 | set down behind the door 674 units on: no way there on foot |
 | DA16 | helped | 200 | set down behind the door 12993 units on: no way there on foot |
 | DA01Intro | yes | 100 |  |
 | DA03Start | yes | 200 |  |
@@ -217,7 +217,7 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | T03Intro | yes | 20 |  |
 | MS06Start | helped | 250 | set down behind the door 7036 units on: no way there on foot |
 | T01 | yes | 200 |  |
-| T03 | no | 40 | stage 40, running: 2400 s without a new stage, at (117866 -18091 177) cell 00000000 world 0003a9d6; open objective: 40 "Retrieve Eldergleam sap" |
+| T03 | helped | 200 | set down behind the door 371 units on: no way there on foot |
 | t02 | yes | 200 |  |
 | BardsCollegePoeticEdda | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | MS01 | helped | 95 | set down behind the door 400 units on: no way there on foot |
@@ -227,7 +227,7 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | MS05 | helped | 300 | set down behind the door 9029 units on: no way there on foot |
 | MS06 | no |  | did not begin: stage 0, not running: no way on, at (-1583 -1124 -330) cell 000ac5d2 world 0000003c |
 | MS07 | helped | 250 | set down behind the door 568 units on: no way there on foot |
-| MS08 | no | 25 | stage 25, running: 2400 s without a new stage, at (2104 736 7216) cell 000580a2 world 0001a26f; open objective: 21 "Inform the Alik'r of Saadia's location"; 25 "Talk to the Alik'r Prisoner" |
+| MS08 | no | 25 | stage 25, running: 2400 s without a new stage, at (20843 -7515 -3625) cell 00000000 world 0001a26f; open objective: 21 "Inform the Alik'r of Saadia's location"; 25 "Talk to the Alik'r Prisoner" |
 | MS09 | helped | 200 | set down behind the door 3903 units on: no way there on foot |
 | MS10 | yes |  |  |
 | MS11 | helped | 100 | 000d56a4 (base 00021683, 57 away, -49 up) never under the crosshair |

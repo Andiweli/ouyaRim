@@ -580,15 +580,26 @@ found:
     OSK_LOGI("side: door %08x wants key %08x: from %08x", (unsigned)door, (unsigned)key, (unsigned)g->ref);
     return 1;
 }
+/* Can that setter start quest q? What the quest itself says and does it does only while it runs. */
+static int sp_from_outside(OskQuestSys *qs, u32 q, const OskStageSetter *s) {
+    if (s->form == q) return 0;
+    const OskRecInfo *in = qs->t.info ? (const OskRecInfo *)osk_rec_find(qs->t.info, s->form) : NULL;
+    const OskRecDial *d = in && qs->t.dial ? (const OskRecDial *)osk_rec_find(qs->t.dial, in->topic) : NULL;
+    return !d || d->quest != q;
+}
 /* Does anything in the records or scripts start it, or set a stage after this one? */
 static int sp_reachable(OskQuestSys *qs, u32 q) {
     const OskRecQust *r = &qs->qrows[osk_q_index(qs, q)];
     const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, r->stages, 4);
     const int on = osk_quest_is_running(qs, q);
-    const OskStageSetter *set[1];
+    const OskStageSetter *set[24];
     if (osk_setters_find(q, on ? OSK_SETTER_END : OSK_SETTER_START, set, 1)) return 1;
-    for (u32 k = 0; sg && k < r->stages.count; k++)
-        if ((!on || (s32)sg[k].index > osk_quest_get_stage(qs, q)) && osk_setters_find(q, sg[k].index, set, 1) && !(set[0]->form == q && !strncmp(osk_setters_name(set[0]->func), "fragment_", 9))) return 1;
+    for (u32 k = 0; sg && !on && k < r->stages.count; k++) {
+        const u32 n = osk_setters_find(q, sg[k].index, set, OSK_ARRAY_COUNT(set));
+        for (u32 i = 0; i < n && i < OSK_ARRAY_COUNT(set); i++) if (sp_from_outside(qs, q, set[i])) return 1;
+    }
+    for (u32 k = 0; on && sg && k < r->stages.count; k++)
+        if ((s32)sg[k].index > osk_quest_get_stage(qs, q) && osk_setters_find(q, sg[k].index, set, 1) && !(set[0]->form == q && !strncmp(osk_setters_name(set[0]->func), "fragment_", 9))) return 1;
     if (on) return 0;
     const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.smnd;
     const OskRecSmnd *rows = h ? (const OskRecSmnd *)((const u8 *)h + h->rows_offset) : NULL;
