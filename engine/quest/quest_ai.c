@@ -5803,6 +5803,7 @@ void osk_q_alias_event(OskQuestSys *qs, u32 ref, u32 name, const OskScriptValue 
                 osk_script_send_event(qs->vm, osk_script_obj(qs->qkeys[qi], (u16)(a[i].id + 1)), name, args, argc);
     }
 }
+void osk_quest_hit_damage(OskQuestSys *qs, f32 damage) { if (qs) qs->hit_damage = damage; }
 void osk_quest_actor_hit(OskQuestSys *qs, u32 victim, u32 aggressor, u32 weapon) {
     osk_quest_actor_hit_ex(qs, victim, aggressor, weapon, 0, 0);
 }
@@ -5817,7 +5818,8 @@ void osk_quest_actor_hit_ex(OskQuestSys *qs, u32 victim, u32 aggressor, u32 sour
     qs->ai_st.hits++;
     osk_q_live_hit(qs, victim, aggressor, source, flags);
     osk_q_ref_event(qs, victim, qs->n_onhit, a, 7);
-    if (qs->t.dest) osk_quest_damage_object(qs, victim, OSK_QUEST_OBJECT_HIT_DAMAGE);
+    if (qs->t.dest) osk_quest_damage_object(qs, victim, qs->hit_damage > 0.f ? qs->hit_damage : OSK_QUEST_OBJECT_HIT_DAMAGE);
+    qs->hit_damage = 0.f;
 }
 static u32 script_obj_range(const OskQuestSys *qs, u32 cell, u32 world, u32 *first_out) {
     const u32 w = cell ? 0u : world;

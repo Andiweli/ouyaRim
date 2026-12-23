@@ -544,11 +544,11 @@ static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w
              : speed2 > p->vel[0] * p->vel[0] + p->vel[1] * p->vel[1] ? s->ground_accel : s->ground_decel;
     /* in the air with no input, momentum is kept */
     if (p->grounded || p->swimming || speed2 > 0) approach_velocity(p->vel, target, rate, dt);
-    if (p->dash_t > 0.f) { /* T-QUEST6: Whirlwind Sprint owns the horizontal velocity */
-        p->vel[0] = p->dash_v[0];
-        p->vel[1] = p->dash_v[1];
-        p->dash_t -= dt;
-        if (p->dash_t <= 0.f) p->vel[0] *= 0.25f, p->vel[1] *= 0.25f, p->dash_t = 0.f;
+    if (p->dash_t > 0.f) { /* T-QUEST6: Whirlwind Sprint owns the horizontal velocity: dash_v for its whole steps, then a stand */
+        const int on = p->dash_t > 0.5f * dt;
+        p->vel[0] = on ? p->dash_v[0] : 0.f;
+        p->vel[1] = on ? p->dash_v[1] : 0.f;
+        p->dash_t = on ? gm_maxf(p->dash_t - dt, 0.25f * dt) : 0.f;
     }
 
     if (p->swimming) {

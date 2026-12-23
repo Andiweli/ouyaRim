@@ -223,6 +223,7 @@ u32 app_magic_script_cast(u32 caster, u32 spell, u32 target, AppMagicHitFn hit);
 u32 app_magic_enchant_strike(u32 caster, u32 ench, u32 target, AppMagicHitFn hit);
 u64 app_magic_enchant_art(u32 ench); /* the model an enchantment puts on its weapon, 0 = none */
 int app_magic_hand_spell(int hand); /* 1 = the player has a spell (no staff) in that hand (0 left, 1 right) */
+f32 app_magic_spell_damage(u32 spell); /* what it takes from a thing it strikes: its strongest effect that takes health */
 int app_magic_cast_sound(u32 spell); /* how loud the player casts it: 0 loud, 1 normal, 2 silent, 3 very loud, -1 unheard (Quiet Casting) */
 int app_magic_casting(void); /* the player: 0 not, 1 casts, 2 the same spell with both hands */
 /* A hazard that was placed in the world (record PHZD). known: 1 = its record and spell are there (read now, at the start).

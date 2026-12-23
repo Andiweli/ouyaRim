@@ -318,6 +318,7 @@ static void npc_resist_cache(u32 ref, u32 npc_id) { /* first sight, at most once
         if (n.acbs_flags & 0x80u) {
             const OskPlayerSkills *ps = app_skills();
             lv = (f32)(ps && ps->level ? ps->level : 1u) * (f32)n.level * 0.001f;
+            lv = floorf(lv);
             if (n.calc_max_level && lv > (f32)n.calc_max_level) lv = (f32)n.calc_max_level;
             if (lv < (f32)n.calc_min_level) lv = (f32)n.calc_min_level;
         }
@@ -2630,6 +2631,16 @@ int app_magic_breath(u32 ref, u32 shout, f32 dt, const f32 at[3], const f32 dir[
     static OskMagicShout sh; /* a few KiB, read once per kind of dragon */
     if (!M.ok || !shout || (sh.form_id != shout && !osk_magic_load_shout(&M.data, shout, &sh))) return 0;
     return osk_magic_apply_spell_from(&M.m, &sh.spells[0], ref, 0, dt, at, dir, first) > 0;
+}
+f32 app_magic_spell_damage(u32 spell) {
+    static OskMagicSpell s;
+    f32 most = 0.f;
+    if (!M.ok || !spell || (s.form_id != spell && !osk_magic_load_spell(&M.data, spell, &s))) return 0.f;
+    for (u32 k = 0; k < s.effect_count; k++) {
+        const OskMagicEffect *e = &s.effects[k];
+        if (!e->skipped && (e->flags & OSK_MGEF_F_HOSTILE) && (e->flags & OSK_MGEF_F_DETRIMENTAL) && e->av == 24) most = fmaxf(most, e->magnitude);
+    }
+    return most;
 }
 /* What an NPC casts, seen: the casting art in its hand (at a staff's tip) from the first of the clip to the end, a held
  * stream's model along it, a ward or a heal round the body, the impact where the stream lands. As the player's, art_frame. */

@@ -117,5 +117,56 @@ time and passed on between friends), 50 = seen; the HUD eye was that score.
 | Witness of a crime | whoever knows of the player and sees them | fixed: nobody indoors while crouched |
 | Blow taken from hiding | the points fall to 50 or less, 15 s until they come back, `0x7b7f50` | open: the one struck knows at once |
 | Arrow striking near somebody | they go and look, `0x5985d0` | open |
-| Dragons | as all others | open: they see the player from 6000 |
+| Dragons | as all others | open: they notice the player from 6000 |
 | People noticing each other | the same score | open: by faction and distance only |
+
+## People (`engine/quest/quest_actors.c`, `engine/app/app.c` cb_register)
+
+| Value | Original | |
+|---|---|---|
+| Level against the player's | NPC_ ACBS thousandths, cut to a whole number, within its limits | ok |
+| Health, magicka, stamina | RACE start + class weights, handed out in whole points, the rest to the heaviest, `0x561cf0`; + 5 health a level; + NPC_ offset | fixed: fractions; table `person` (all 1,316 people of a fixed level come out as their stored numbers) |
+| Skills | 15 + RACE + class weights by level, + NPC_ offsets | fixed: offsets left out; table `person` |
+| Regeneration | RACE DATA, abilities | ok |
+| Damage and armour | what they wear, their skill, their perks | ok since the perks count |
+| Speed | NPC_ speed multiplier and SpeedMult (value 30) | fixed: ignored (hares, wispmothers ..) |
+
+## Movement, falling, water (`engine/game/settings.c`, `player.c`)
+
+| Value | Original | |
+|---|---|---|
+| Speed | the MOVT of what the player does; the behaviour graph says which | fixed: swimming 160, really 370; behind a raised blade or shield about 203, 81; striking with one hand 259, 288, with two 259, 180; bow drawn about 36, 135; table `move` |
+| SpeedMult | everybody's, `0x6a72c0` | fixed: frost slowed nobody; drinks and abilities ignored |
+| Weight worn | 0.3 (weapon out) or 0.15 of the speed at 115, `0x59afb0`; arrows do not count, `0x476160` | fixed: Conditioning and the Steed Stone took the weapon's weight away too |
+| Whirlwind Sprint | 1000 / 1500 / 2000 units in 17/30 s, the root motion of its clips | fixed: about 720 / 1200 / 1800 |
+| Sprinting | 7 x (1 + 0.02 x weight worn) stamina a second | ok |
+| Fall damage | ((height - 600) x 0.1)^1.45; others 450, ^1.65 | ok |
+| Breath | 20 s, then 8 % of health a second | ok |
+| Fists' ready stance | | ?: taken as the unarmed walk |
+| Acceleration, slopes, steps, the player's box | Havok's character controller, no record | ? |
+
+## Dragons and things that break
+
+| Value | Original | |
+|---|---|---|
+| Breath | the dragon's own shout: fire 20 / 30 / 40 / 60 / 100, frost 20 / 30 / 50 / 60 / 100 a second and as much stamina, by its kind; frost slows all but the player | fixed: fire, 12 a second, whatever dragon |
+| Fire balls, ice storms, Unrelenting Force | dragons know them | open: never used |
+| Breath on others | hurts them | open: the player only |
+| Damage to webs, barricades, urns | the whole blow, `0x6e6440`; an arrow's or spell's own, `0x7a3adb` | fixed: 20 by whatever |
+
+## Law and time
+
+| Value | Original | |
+|---|---|---|
+| Bounties, share of a crime witnessed | settings | ok |
+| Days in jail | bounty / 100, whole, 1 to 7 | fixed: rounded up (150: 2 days, really 1) |
+| Skills lost in jail | one a day at most | ok |
+| Intimidating | Speech and level, even = it works | fixed: even failed |
+| Bribe | settings, level | ok |
+| Places filled again | after more than 10 days, cleared 30 | fixed: at that very hour |
+| Merchants' goods and gold | 2 days | ok |
+
+## Not in the original's data here
+
+Vampire Lord and werewolf perks (`engine/game/blessings.c`) belong to Dawnguard, which the reference game folder does not
+have: ? for all their numbers.

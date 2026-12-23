@@ -16,6 +16,19 @@ static OskCollisionWorld *flat(void) {
     return w;
 }
 
+static void test_dash(void) { /* Whirlwind Sprint: the whole way, then a stop */
+    OskCollisionWorld *w = flat();
+    for (int k = 0; k < 3; k++)
+        for (int hz = 30; hz <= 60; hz += 30) {
+            OskPlayer p = spawn(origin, w);
+            const OskInput none = {0};
+            const f32 want = 1000.f + 500.f * (f32)k;
+            osk_player_dash(&p, 0.f, want / (17.f / 30.f), 17.f / 30.f);
+            test_run(&p, &none, 2 * hz, 1.f / (f32)hz, w);
+            CHECK_NEAR(p.pos[1], want, 0.01f * want);
+            CHECK(fabsf(p.vel[1]) < 1.f);
+        }
+}
 static void test_speeds(void) {
     OskCollisionWorld *w = flat();
     struct { f32 stick; u32 buttons; f32 lx, ly, speed; } cases[] = {
@@ -706,6 +719,7 @@ static void test_terrain_hole_no_snap(void) {
 int main(void) {
     osk_game_settings_defaults(&s);
     test_drowning_formula();
+    test_dash();
     test_encumbrance();
     test_kerb_no_jump_delay();
     test_terrain_hole_no_snap();

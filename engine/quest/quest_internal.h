@@ -460,6 +460,7 @@ struct OskQuestSys {
     struct { u32 caster, ref; } summons[OSK_Q_SUMMONS]; /* T-QUEST6: conjured actors (osk_quest_actor_cast) */
     u32 summon_rr;
     struct { u32 ref; f32 hp; u8 stage, self; } breaks[OSK_Q_BREAK]; /* T-QUEST8: objects that break (DEST): row in the stage list */
+    f32 hit_damage;          /* what the next hit on an object takes from it (osk_quest_hit_damage); 0 = nobody said */
     u32 break_rr, nbreak_self; /* nbreak_self: those damaging themselves */
     u32 fx_next;
     f32 fx_clock;

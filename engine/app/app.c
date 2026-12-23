@@ -5842,6 +5842,24 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     return 1;
 }
 static int cb_object_hit(const OskRayHit *h, u32 by, u32 source, u32 projectile, u32 flags);
+/* What a blow or an arrow of the player's takes from a thing: all of it, there is no armour to it (TESV.exe 0x6e57d0). */
+static f32 cb_object_damage(OskHit h, int power, int offhand) {
+    OskBlow blow = app_blow(0x14u, 0, h.unarmed ? 0u : osk_item_base(offhand ? CB.offhand_form : CB.weapon_form));
+    OskDefense none;
+    OskActorValues av;
+    memset(&none, 0, sizeof none);
+    memset(&av, 0, sizeof av);
+    av.cur[0] = av.base[0] = 1e6f;
+    h.power = (u8)(power != 0);
+    s_blow_kind = !power || h.kind != OSK_HIT_MELEE ? 0u : app_attack_kind(osk_pcombat_power_mode(&CB.pc));
+    osk_cperk_prepare_hit(&blow, &h, &none, &CB.gmst);
+    s_blow_kind = 0;
+    return osk_combat_resolve(&h, &none, &av, &CB.gmst).damage;
+}
+static f32 cb_swing_damage(int power) {
+    const int offhand = CB.pc.offhand_swing && CB.pc.dual_wield && CB.offhand_form;
+    return cb_object_damage(offhand ? CB.pc.offhand_weapon : CB.pc.weapon, power, offhand);
+}
 /* A swing lands on one only, the one aimed at; with the Sweep perk a two-handed power attack lands on all it reaches. */
 static int app_sweeps(int power) {
     s_blow_kind = power ? app_attack_kind(osk_pcombat_power_mode(&CB.pc)) : 0u;
@@ -5865,7 +5883,7 @@ static u32 cb_aimed_at(const u8 *hit) {
 /* Something that breaks stands between the player and who is aimed at (the web somebody hangs in, a barricade): it takes the
  * blow. */
 static int cb_blow_stops(const OskCombatCapsule *t, u32 source, u32 flags) {
-    const OskQuestSys *qs = osk_quest_app_sys();
+    OskQuestSys *qs = osk_quest_app_sys();
     const f32 from[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + 80.f};
     if (!qs || !A.col || !osk_quest_tables(qs)->dest) return 0;
     /* at three heights: a web is full of holes, and from one spot before Arvel's every blow went through the same one, into
@@ -5878,8 +5896,10 @@ static int cb_blow_stops(const OskCombatCapsule *t, u32 source, u32 flags) {
         u32 base = 0;
         if (len < 1.f) continue;
         for (int k = 0; k < 3; k++) d[k] /= len;
-        if (osk_collision_raycast(A.col, from, d, len, &h) && hit_ref(&h, &base) && osk_rec_find(osk_quest_tables(qs)->dest, base))
+        if (osk_collision_raycast(A.col, from, d, len, &h) && hit_ref(&h, &base) && osk_rec_find(osk_quest_tables(qs)->dest, base)) {
+            osk_quest_hit_damage(qs, cb_swing_damage((flags & OSK_QHIT_POWER) != 0));
             return cb_object_hit(&h, 0x14u, source, 0, flags);
+        }
     }
     return 0;
 }
@@ -5933,16 +5953,19 @@ static int cb_object_hit(const OskRayHit *h, u32 by, u32 source, u32 projectile,
     return ref && osk_quest_object_hit(qs, ref, base, by, source, projectile, flags);
 }
 /* The player's blow hit nobody: what the crosshair is on within reach, else what stands in front of the player. */
-static int cb_strikes_object(const OskFrameView *v, f32 reach, u32 source, u32 flags) {
+static int cb_strikes_object(const OskFrameView *v, f32 reach, u32 source, u32 flags, f32 damage) {
     OskQuestSys *qs = osk_quest_app_sys();
     OskRayHit h;
     f32 fwd[3], eye[3];
     if (!qs) return 0;
+    osk_quest_hit_damage(qs, damage);
     aim_ray(v, fwd, eye);
     if (A.col && osk_collision_raycast(A.col, eye, fwd, reach, &h) && cb_object_hit(&h, 0x14u, source, 0, flags)) return 1;
     const f32 d[2] = {sinf(A.player.heading), cosf(A.player.heading)};
     const u32 ref = osk_quest_swing_pick(qs, A.player.pos, d, reach);
-    return ref && osk_quest_object_hit(qs, ref, 0, 0x14u, source, 0, flags);
+    const int r = ref && osk_quest_object_hit(qs, ref, 0, 0x14u, source, 0, flags);
+    osk_quest_hit_damage(qs, 0.f);
+    return r;
 }
 static struct { u32 ref, weap, ench, used; } s_trap_arms[16]; /* what things that shoot shot last (script_fire_weapon) */
 static u32 s_trap_arms_n;
@@ -6053,6 +6076,12 @@ static int cb_arrow_strikes(const OskArrowHit *h) {
         OskActorHeard o;
         const int pc = h->shooter == OSK_ARROW_PLAYER;
         const u32 bow = pc ? osk_item_base(CB.weapon_form) : osk_actors_heard(h->shooter, &o) ? o.weapon : 0;
+        OskHit hit;
+        memset(&hit, 0, sizeof hit);
+        hit.kind = OSK_HIT_ARROW;
+        hit.weapon_damage = h->damage;
+        hit.skill = h->shooter_skill;
+        osk_quest_hit_damage(osk_quest_app_sys(), pc ? cb_object_damage(hit, 0, 0) : h->damage);
         cb_object_hit(h->wall, pc ? 0x14u : h->shooter, bow, cb_projectile(h->ammo), 0);
         return 1;
     }
@@ -6625,7 +6654,8 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         }
         if (!landed)
             cb_strikes_object(&F->view, 190.f, osk_item_base(CB.shield_form ? CB.shield_form : CB.weapon_form),
-                              OSK_QHIT_BASH | (CB.pc.bash_event >= 2 ? OSK_QHIT_POWER : 0u));
+                              OSK_QHIT_BASH | (CB.pc.bash_event >= 2 ? OSK_QHIT_POWER : 0u),
+                              cb_object_damage(osk_pcombat_make_bash_hit(&CB.pc, CB.pc.bash_event >= 2, &CB.gmst), CB.pc.bash_event >= 2, 0));
         CB.pc.bash_event = 0;
     }
     if (!frozen && !free_cam) cb_player_sounds();
@@ -6790,7 +6820,8 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         osk_combat_arc_hits(o, A.player.heading, osk_pcombat_reach(&CB.pc, &CB.gmst), 0.87f, CB.caps, CB.cap_n, hit);
         cb_apply_hits(hit, CB.swing_power);
         if (!CB.swing_n) /* it hit nobody: what is there hears it (OnHit), and may break */
-            cb_strikes_object(&F->view, osk_pcombat_reach(&CB.pc, &CB.gmst) + 60.f, osk_item_base(CB.weapon_form), CB.swing_power ? OSK_QHIT_POWER : 0u);
+            cb_strikes_object(&F->view, osk_pcombat_reach(&CB.pc, &CB.gmst) + 60.f, osk_item_base(CB.weapon_form), CB.swing_power ? OSK_QHIT_POWER : 0u,
+                              cb_swing_damage(CB.swing_power));
         osk_pcombat_swing_done(&CB.pc, 0);
         CB.arc_tests++;
     }
@@ -7604,6 +7635,7 @@ static void quest_on_cast(u32 spell) {
     f32 fwd[3], eye[3];
     OskRayHit h;
     u32 base = 0;
+    osk_quest_hit_damage(qs, app_magic_spell_damage(spell));
     aim_ray(&s_aim_view, fwd, eye);
     if (A.col && osk_collision_raycast(A.col, eye, fwd, 4096.f, &h)) { /* the very thing the crosshair is on, whatever its kind */
         const u32 ref = hit_ref(&h, &base);
@@ -7614,6 +7646,7 @@ static void quest_on_cast(u32 spell) {
     }
     const f32 d[2] = {sinf(A.player.heading), cosf(A.player.heading)};
     osk_quest_spell_objects(qs, 0x14u, spell, A.player.pos, d, 3072.f);
+    osk_quest_hit_damage(qs, 0.f);
 }
 static void quest_on_effect(u32 ref, u32 spell, u32 mgef) {
     (void)spell;
@@ -7704,7 +7737,8 @@ static void app_on_blast(const f32 pos[3], int area) { /* a spell goes off */
     osk_camera_shake_at(&A.camera, pos, area ? 1600.f : 700.f, area ? 0.5f : 0.25f, area ? 0.45f : 0.25f);
 }
 static u32 app_on_shout(u32 shout, u32 level, u32 spell, const f32 dir[3], u32 *reached, u32 cap) {
-    static const f32 sprint_s[3] = {0.30f, 0.50f, 0.75f};  /* ~7 / 12 / 18 m at 2400 u/s [ASSUMED distances] */
+    static const f32 sprint_to[3] = {1000.f, 1500.f, 2000.f}; /* the root motion of WhirlwindSprint_Medium, _Long and _Longest (VoiceWhirlwindSprint*, IDLE) */
+    const f32 sprint_s = 17.f / 30.f;                      /* their length */
     static const f32 rend_s[3] = {15.f, 18.f, 22.f};       /* Dragonrend 1..3 MGEF durations */
     static const f32 sky_s[3] = {25.f, 40.f, 60.f};        /* Clear Skies 1..3 MGEF durations */
     u32 li = level - 1u, n = 0;
@@ -7713,8 +7747,8 @@ static u32 app_on_shout(u32 shout, u32 level, u32 spell, const f32 dir[3], u32 *
     if (hl > 1e-4f) d[0] = dir[0] / hl, d[1] = dir[1] / hl;
     else d[0] = sinf(A.player.heading), d[1] = cosf(A.player.heading);
     if (shout == SHOUT_WHIRLWIND_SPRINT) {
-        osk_player_dash(&A.player, atan2f(d[0], d[1]), 2400.f, sprint_s[li]);
-        OSK_LOGI("shout: Whirlwind Sprint %u: dash %.2f s", (unsigned)level, (double)sprint_s[li]);
+        osk_player_dash(&A.player, atan2f(d[0], d[1]), sprint_to[li] / sprint_s, sprint_s);
+        OSK_LOGI("shout: Whirlwind Sprint %u: dash of %.0f", (unsigned)level, (double)sprint_to[li]);
     } else if (shout == SHOUT_DRAGONREND || shout == SHOUT_FIRE_BREATH) {
         OskActorState st[96];
         int rend = shout == SHOUT_DRAGONREND;

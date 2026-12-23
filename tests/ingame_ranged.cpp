@@ -139,6 +139,30 @@ static void paces(IgV3 at, f32 hd) {
     out_of_the_way(b);
 }
 
+// Whirlwind Sprint: what its clips move him, 1000, 1500 and 2000 units by the words said.
+static void sprints(IgV3 at, f32 hd) {
+    const u32 SPRINT = 0x0002F7BAu, WORD[3] = {0x0002F7BBu, 0x0002F7BCu, 0x0002F7BDu};
+    ig_lower();
+    for (int k = 0; k < 3; k++) {
+        osk_quest_set_word_state(ig_qs(), WORD[k], 3);
+        ig_arm(IG_SHOUT, SPRINT);
+        ig_stand(at, hd);
+        app_magic_set_voice_recovery(0.f);
+        ig_idle(20);
+        const u32 n = app_magic_state()->shouts;
+        const IgV3 a = ig_player();
+        OskInput in{};
+        in.buttons = in.pressed = OSK_BTN_SQUARE;
+        for (int i = 0; i < 90 && app_magic_state()->shouts == n; i++) ig_step(in), in.pressed = 0;
+        ig_step(OskInput{});
+        ig_until(40, [&] { return app_magic_state()->shouts > n; });
+        ig_idle(40);
+        const IgV3 b = ig_player();
+        const f32 d = std::hypot(b.x - a.x, b.y - a.y), want = 1000.f + 500.f * k;
+        IG_CHECK(std::fabs(d - want) < 0.05f * want, "%d word(s) of Whirlwind Sprint: %.0f units (%.0f)", k + 1, (double)d, (double)want);
+    }
+}
+
 // An ancient frost dragon's breath: 100 points of cold a second at Adept, less the player's own resistance, and as much
 // stamina. Its slow asks for anybody but the player (GetIsID Player != 1), so the player keeps the full pace.
 static void breath(IgV3 at, f32 hd) {
@@ -341,6 +365,7 @@ void ig_ranged(const std::string &data) {
         out_of_the_way(b);
     } else IG_CHECK(false, "a bandit for the sword in the left hand");
     paces(at, hd);
+    sprints(at, hd);
     breath(at, hd);
     ig_budget("bows and staffs");
     ig_shutdown();

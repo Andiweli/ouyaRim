@@ -1106,9 +1106,12 @@ u32 osk_quest_shout_object_near(OskQuestSys *qs, const f32 pos[3], f32 range, f3
  * scripted object (or object whose quest alias has a script) about the aim (12 degrees). Nothing for shouts, wards and
  * spells on the caster. Returns the object hit, 0 none. */
 u32 osk_quest_spell_objects(OskQuestSys *qs, u32 caster, u32 spell, const f32 pos[3], const f32 dir[2], f32 range);
-/* T-QUEST8: an object that breaks takes damage (its destruction stages: OnDestructionStageChanged). A hit
- * (osk_quest_actor_hit) on an object already does OSK_QUEST_OBJECT_HIT_DAMAGE. Returns 1 when it has destruction stages. */
-#define OSK_QUEST_OBJECT_HIT_DAMAGE 20.f /* [ASSUMED] one weapon or spell hit on an object */
+/* T-QUEST8: an object that breaks takes damage (its destruction stages: OnDestructionStageChanged). Returns 1 when it has
+ * destruction stages. A hit (osk_quest_actor_hit) on an object already does what osk_quest_hit_damage said just before it:
+ * a blow its whole damage (TESV.exe 0x6e6440), an arrow or a spell its own (0x7a3adb); a hit nobody gave a number for
+ * OSK_QUEST_OBJECT_HIT_DAMAGE. */
+#define OSK_QUEST_OBJECT_HIT_DAMAGE 20.f /* [ASSUMED] a hit without a number of its own */
+void osk_quest_hit_damage(OskQuestSys *qs, f32 damage);
 int osk_quest_damage_object(OskQuestSys *qs, u32 ref, f32 damage);
 /* T-QUEST8: `actor` holds a ward up (a ward effect was applied to it in the last OSK_Q_FX_SECONDS). */
 int osk_quest_ward_up(const OskQuestSys *qs, u32 actor);
