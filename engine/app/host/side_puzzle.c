@@ -147,6 +147,9 @@ static const Step k_steps[] = {
     /* somebody who trusts him, led to the pillar and told to touch it */
     {"DA02", 10, 10, OSK_SIDE_TALK, LYDIA, HIRE, 0}, {"DA02", 10, 10, OSK_SIDE_VISIT, 0x83041u, 1000, 0}, {"DA02", 10, 10, OSK_SIDE_TALK, LYDIA, DO_THIS, 0},
     {"DA02", 10, 10, OSK_SIDE_ORDER, 0x83041u, 0, 0}, {"DA02", 10, 10, OSK_SIDE_WAIT, 0, 0, -8}, {"DA02", 10, 10, OSK_SIDE_KILL, LYDIA, 0, 0},
+    /* The Forsworn Conspiracy: Margret's journal from the table in her room, Weylin's note from his chest, both read; then Nepos' and Thonar's */
+    {"MS01", 20, 94, OSK_SIDE_LOOT, 0xD3E6Cu, 0xD3E6Bu, 0}, {"MS01", 20, 94, OSK_SIDE_WEAR, 0, 0xD3E6Bu, 0},
+    {"MS01", 20, 94, OSK_SIDE_LOOT, 0xD670Eu, 0xD670Fu, 0}, {"MS01", 20, 94, OSK_SIDE_WEAR, 0, 0xD670Fu, 0},
     {"DA15", 50, 50, OSK_SIDE_TRIGGER, 0x85C55u, 0, 0}, /* (Sheogorath's tea: over to him) */
     /* the Whispering Door: Hulda's rumour, and the Jarl asked about his child */
     {"DA08", 0, 0, OSK_SIDE_TALK, 0x1A66Eu, 0, 0}, {"DA08", 0, 0, OSK_SIDE_TALK, 0x1A677u, 0, 0},
