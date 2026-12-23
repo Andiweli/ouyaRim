@@ -1,9 +1,10 @@
 // osk-skin: skinned NIFs (characters, creatures, armour) -> actors.osk (OSKM, OSK_VF_SKINNED + skin extension,
 // docs/skin/skin_format.h) + report.
 //   osk-skin [--data DIR | --bsa a.bsa ...] [--list file]... [--prefix p]... [--default-set]
-//            [--out actors.osk] [--report PREFIX] [--palette N] [--threads N] [--no-optimize] [--lip]
+//            [--out actors.osk] [--report PREFIX] [--palette N] [--threads N] [--no-optimize] [--lip] [--bows]
 // --lip (issue 4): FaceGen shapes get jaw bones from their head part's expression .tri (HDPT NAM0 1, read
 //       from Skyrim.esm / Update.esm in --data): the runtime opens it while the actor speaks (osk/skin.h).
+// --bows: the meshes are bows, stored under osk_path_key ^ OSK_BOW_SKIN_KEY (osk/skin.h): the plain key is the rigid mesh.
 #include "plugin_list.h"
 #include "bsa.h"
 #include "esm_reader.h"
@@ -16,6 +17,7 @@
 
 #include <osk/hash.h>
 #include <osk/pak.h>
+#include <osk/skin.h>
 
 #include <algorithm>
 #include <array>
@@ -87,7 +89,7 @@ static std::string norm_mesh_path(const std::string &s) {
 int main(int argc, char **argv) {
     std::string data = default_skyrim_data_dir(), outdir = default_out_dir(), out, report, anims;
     std::vector<std::string> bsas, lists, prefixes, paths;
-    bool default_set = false, lip = false;
+    bool default_set = false, lip = false, bows = false;
     unsigned threads = std::thread::hardware_concurrency();
     SkinOptions opt;
     for (int i = 1; i < argc; i++) {
@@ -110,10 +112,11 @@ int main(int argc, char **argv) {
         else if (a == "--no-optimize") opt.optimize = false;
         else if (a == "--no-subsurface") opt.subsurface = false;  // T-CHARS2: pre-v1.8 materials
         else if (a == "--lip") lip = true;
+        else if (a == "--bows") bows = opt.matanim = true;
         else if (a[0] != '-') paths.push_back(norm_mesh_path(a));
         else {
             std::fprintf(stderr, "usage: osk-skin [--outdir D] [--data D|--bsa B...] [--list F] [--prefix P] [--default-set] "
-                                 "[--out actors.osk] [--report PREFIX] [--palette N] [--threads N] [--anims anims.osk] [--lip] "
+                                 "[--out actors.osk] [--report PREFIX] [--palette N] [--threads N] [--anims anims.osk] [--lip] [--bows] "
                                  "[mesh.nif ...]\n");
             return 2;
         }
@@ -288,7 +291,7 @@ int main(int argc, char **argv) {
         if (!it.ok) { failed++; t += "FAILED " + it.path + ": " + it.err + "\n"; continue; }
         ok++;
         const SkinStats &s = it.res.stats;
-        pak.add(osk_path_key(it.path.c_str()), OSK_ASSET_MESH, it.res.payload.data(), it.res.payload.size(), it.path);
+        pak.add(osk_path_key(it.path.c_str()) ^ (bows ? OSK_BOW_SKIN_KEY : 0), OSK_ASSET_MESH, it.res.payload.data(), it.res.payload.size(), it.path);
         src_bytes += it.src;
         out_bytes += it.res.payload.size();
         for (auto &x : it.res.textures) tex.insert(x);

@@ -771,6 +771,11 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
             subflags |= OSK_SUBMESH_WEAPON_BLOOD;
             st.weapon_blood_shapes += &g >= nif.geoms.data() && &g < nif.geoms.data() + nif.geoms.size();
         }
+        if (int k = -1, end = 0; opt.quivers) { // "Arrow:0" is the last one, "Arrow1".. go first
+            if (g.name == "Arrow:0") k = 0;
+            else if (std::sscanf(g.name.c_str(), "Arrow%2d%n", &k, &end) != 1 || end != (int)g.name.size()) k = -1;
+            if (k >= 0 && k < 15) subflags |= (u16)((k + 1) << OSK_SUBMESH_ARROW_SHIFT);
+        }
         std::vector<std::string> tex;
         OskMaterial m = build_material(g.mat, !g.col.empty(), lod, opt, tex, st);
         if (lod && !ends_with(path, ".btr") && (m.flags & OSK_MAT_MODEL_SPACE_NORMALS) &&

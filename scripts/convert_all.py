@@ -88,10 +88,14 @@ OPTIONAL_STAGES = ["pvs"]
 #   questai v7 (DNAV: doors for minimal use; markers led to Ustengrav's hidden back door).
 #   doors v6 (up to 16 moving parts: Blackreach's entrances under Raldbthar and Mzinchaleft had 13 and never opened).
 #   tails: a new stage (tails.osk, 1.2 MB: the beast races' tail clips).
-#   meshes v7 (what a behaviour graph drives stands in the clip its graph starts with: word walls, standing stones).
+#   player v5 (bows.osk: bows that bend; player_moves.osk: the first-person clips of staffs, of a bow while sneaking and of
+#   striking with it).
+#   records v11 / actors v8 (the staffs people hold, ATTA, and their models in actors_static.osk).
+#   anims v5 (anims_turn.osk: the dragon priests' casting clips).
 #   navmesh v2 (33 meshes with a corner no triangle uses were left out, the whole of Ustengrav's first level among them).
-STAGE_FORMAT = {"env": 2, "records": 10, "scripts": 3, "doors": 7, "questai": 7, "actors": 7, "player": 4, "meshes": 7, "world": 3,
-                "world2": 4, "lodblk": 2, "anims": 4, "collision": 5, "effects": 6, "ui": 3, "audio": 5, "voices": 4,
+#   meshes v7 (what a behaviour graph drives stands in the clip its graph starts with: word walls, standing stones).
+STAGE_FORMAT = {"env": 2, "records": 11, "scripts": 3, "doors": 7, "questai": 7, "actors": 8, "player": 5, "meshes": 7, "world": 3,
+                "world2": 4, "lodblk": 2, "anims": 5, "collision": 5, "effects": 6, "ui": 3, "audio": 5, "voices": 4,
                 "occmesh": 3, "physics": 5, "navmesh": 2}
 
 
@@ -221,7 +225,7 @@ def stage_outs(s, extra_voices=True):
         "anims": "anims.osk anims_turn.osk ragdoll.osk fpcam.osk",
         "tails": "tails.osk",
         "actors": "actors.osk actors_npc.osk actors_npc_tex.osk actors_static.osk actors_static_tex.osk",
-        "player": "player_anims.osk player_skin.osk player_moves.osk arrows.osk combatsnd.osk",
+        "player": "player_anims.osk player_skin.osk player_moves.osk arrows.osk bows.osk combatsnd.osk",
         "meshes": "meshes.osk textures.osk",
         "lodblk": "meshes_lodblk.osk",
         "collision": "collision.osk",
@@ -590,7 +594,16 @@ class Converter:
                  self.o("player_skin.osk.tmp"), "--report", self.o("player_skin_report"))
         shutil.copyfile(S + "/actors_textures_referenced.txt", self.o("player_textures_referenced.txt"))
         self.run(self.t("osk-mesh"), "--outdir", S, "--data", D, "--list", self.lists + "/player_arrows.txt", "--out",
-                 self.o("arrows.osk.tmp"))
+                 S + "/arrows.osk")
+        # quivers whose arrows run out (the same models as in meshes.osk, their arrows apart)
+        self.run(self.t("osk-mesh"), "--outdir", S + "/quivers", "--data", D, "--list", self.lists + "/player_quivers.txt",
+                 "--quivers", "--out", S + "/quivers.osk")
+        merge_paks(self.o("arrows.osk.tmp"), [S + "/arrows.osk", S + "/quivers.osk"])
+        # bows that bend: their skeletons and clips, and the bows skinned (textures: those of the rigid ones)
+        self.run(self.t("osk-anim"), "convert", A, S + "/bow_anims.osk", S + "/bows_report.md", self.lists + "/player_bows_anims.txt")
+        self.run(self.t("osk-skin"), "--outdir", S + "/bows", "--data", D, "--list", self.lists + "/player_bows.txt", "--bows", "--out",
+                 S + "/bow_skins.osk")
+        merge_paks(self.o("bows.osk.tmp"), [S + "/bow_anims.osk", S + "/bow_skins.osk"])
         try:
             with open(S + "/textures_referenced.txt", "rb") as src, \
                     open(self.o("player_textures_referenced.txt"), "ab") as dst:
@@ -598,7 +611,7 @@ class Converter:
         except OSError:
             pass
         self.run(self.t("osk-combatsnd"), "--data", D, "--out", self.o("combatsnd.osk"))
-        for n in ("player_anims.osk", "player_moves.osk", "player_skin.osk", "arrows.osk"):
+        for n in ("player_anims.osk", "player_moves.osk", "player_skin.osk", "arrows.osk", "bows.osk"):
             self.publish(n)
         self.rmtree(S)
 

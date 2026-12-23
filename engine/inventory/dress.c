@@ -95,7 +95,7 @@ static u64 shield_key(u32 form) {
 }
 /* The one that hurts most, a bow for who fights with one; then the best shield with a one-handed weapon, the best arrows with
  * a bow. The first of equals. */
-static int arm(const OskDressWho *w, const u32 *form, u32 n, OskDress *o) {
+static int arm_weapon(const OskDressWho *w, const u32 *form, u32 n, OskDress *o) {
     OskItemInfo best[2], it;
     int have[2] = {0, 0};
     for (u32 i = 0; i < n; i++) {
@@ -125,6 +125,15 @@ static int arm(const OskDressWho *w, const u32 *form, u32 n, OskDress *o) {
         if (with) hold(o, key, "SHIELD", o->shield = with);
     }
     return 1;
+}
+
+static int arm(const OskDressWho *w, const u32 *form, u32 n, OskDress *o) {
+    const int got = arm_weapon(w, form, n, o);
+    OskItemInfo it;
+    for (u32 i = 0; i < n && !o->staff; i++) /* a staff besides: it hangs from nothing, its holder takes it up to use it */
+        if (osk_items_kind(form[i]) == OSK_ITEM_WEAPON && osk_items_get(form[i], &it) && it.anim_type == 8 && it.model_key && it.enchantment)
+            hold(o, it.model_key, NULL, o->staff = it.form);
+    return got;
 }
 
 int osk_loot_dress(const OskDressWho *w, OskDress *o) {

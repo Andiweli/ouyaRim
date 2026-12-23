@@ -110,7 +110,8 @@ typedef struct OskResSubmeshInfo {
     u8 shader;         /* OskShaderClass */
     u8 no_sun;         /* OSK_SUBMESH_NO_SUN */
     u8 billboard;      /* osk/mesh.h [v1.10]: 1 + index into osk_res_mesh_billboards(), 0 = drawn as stored */
-    u8 pad[2];
+    u8 arrow;          /* osk/mesh.h OSK_SUBMESH_ARROW: 1 + which arrow of a quiver, 0 = none */
+    u8 pad;
 } OskResSubmeshInfo;
 
 typedef struct OskResTypeStats {

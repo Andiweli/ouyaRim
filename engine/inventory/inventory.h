@@ -455,7 +455,7 @@ typedef struct OskDress {
     u32 worn[OSK_DRESS_WORN][4]; /* as the mesh entries of 'NPCA': key lo, key hi, biped slots, ARMA */
     u32 held[OSK_DRESS_HELD][4]; /* as 'ATTA': key lo, key hi, bone, WEAP / ARMO / AMMO */
     u32 worn_n, held_n, covered;
-    u32 weapon, shield, ammo;
+    u32 weapon, shield, ammo, staff;
 } OskDress;
 /* Is there a weapon or something to wear among its levelled items? */
 int osk_items_levelled_gear(u32 npc);
@@ -566,7 +566,8 @@ u32 osk_staff_enchant(u32 blank, u32 ench, u32 stone, s32 stones);
 #define OSK_WITEMS_DROPPED_MAX 256
 
 enum { OSK_WTARGET_NONE = 0, OSK_WTARGET_ITEM = 1, OSK_WTARGET_CONTAINER = 2, OSK_WTARGET_CORPSE = 3, OSK_WTARGET_DROPPED = 4,
-       OSK_WTARGET_USE = 5 /* a bed, a workbench or something to harvest (osk_witems_set_use_fn) */ };
+       OSK_WTARGET_USE = 5, /* a bed, a workbench or something to harvest (osk_witems_set_use_fn) */
+       OSK_WTARGET_ARROW = 6 /* an arrow standing in the world: ref 0, kind its slot (osk_arrows_pick) */ };
 /* OskWorldItemTarget.kind of an OSK_WTARGET_USE */
 enum { OSK_WUSE_BED = 1, OSK_WUSE_BENCH,
        OSK_WUSE_PLANT,  /* harvested once, the plant stays */

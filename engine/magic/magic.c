@@ -1603,12 +1603,18 @@ int osk_magic_beam(const OskMagic *m, int hand, OskMagicBeam *out) {
 }
 
 /* ------------------------------------------------------------------ targeting */
+static int for_the_dead(const OskMagicSpell *s) {
+    for (u32 k = 0; k < s->effect_count; k++)
+        if (s->effects[k].archetype == OSK_MGEF_ARCH_REANIMATE || s->effects[k].archetype == OSK_MGEF_ARCH_WEREWOLF_FEED) return 1;
+    return 0;
+}
 /* Nearest capsule touched by the segment origin + dir * [0, range] with radius r; static world occludes. 1: an actor
- * (*id), -2: the world, -1: nothing. `caster` is never struck. */
-static int ray_target(const OskMagic *m, u32 caster, const f32 o[3], const f32 dir[3], f32 range, f32 r, f32 *dist, u32 *id) {
+ * (*id), -2: the world, -1: nothing. `caster` is never struck, nor are the dead, but by spells
+ * made for them. */
+static int ray_target(const OskMagic *m, const OskMagicSpell *s, u32 caster, const f32 o[3], const f32 dir[3], f32 range, f32 r, f32 *dist, u32 *id) {
     f32 b[3];
     madd(b, o, dir, range);
-    int best = -1;
+    int best = -1, corpses = -1;
     f32 bd = range;
     *id = 0;
     for (u32 i = 0, n = tgt_n(m); i < n; i++) {
@@ -1617,12 +1623,17 @@ static int ray_target(const OskMagic *m, u32 caster, const f32 o[3], const f32 d
         if (!c) continue;
         f32 q0[3] = {c->feet[0], c->feet[1], c->feet[2] + c->radius};
         f32 q1[3] = {c->feet[0], c->feet[1], c->feet[2] + (c->height > 2.f * c->radius ? c->height - c->radius : c->radius)};
-        f32 s, t;
-        f32 d2 = osk_combat_seg_seg_dist2(o, b, q0, q1, &s, &t);
+        f32 s_, t;
+        f32 d2 = osk_combat_seg_seg_dist2(o, b, q0, q1, &s_, &t);
         f32 rr = r + c->radius;
         if (!(d2 <= rr * rr)) continue;
-        f32 along = s * range;
-        if (along < bd) bd = along, best = 1, *id = cid;
+        f32 along = s_ * range;
+        if (!(along < bd)) continue;
+        OskMagicTargetInfo ti;
+        memset(&ti, 0, sizeof ti);
+        if (corpses < 0) corpses = for_the_dead(s);
+        if (!corpses && m->hooks.target && m->hooks.target(m->hooks.user, cid, &ti) && ti.dead) continue;
+        bd = along, best = 1, *id = cid;
     }
     if (best >= 0 && m->hooks.raycast) {
         f32 t;
@@ -1810,7 +1821,7 @@ static void cast_release_ex(OskMagic *m, OskMagicCaster *c, const OskMagicFrameI
     } else { /* beam / flame / target actor / contact: hitscan */
         f32 range = s->delivery == OSK_DELIVERY_CONTACT ? 192.f : (s->proj.range > 0.f ? s->proj.range : 2048.f), d;
         u32 tid;
-        int i = ray_target(m, 0, origin, dir, range, s->proj.radius > 0.f ? s->proj.radius : 10.f, &d, &tid);
+        int i = ray_target(m, s, 0, origin, dir, range, s->proj.radius > 0.f ? s->proj.radius : 10.f, &d, &tid);
         if (i >= 0) {
             f32 hp[3];
             madd(hp, origin, dir, d);
@@ -1852,7 +1863,7 @@ static void cast_concentrate_ex(OskMagic *m, OskMagicCaster *c, const OskMagicFr
     f32 r = (s->proj.radius > 0.f ? s->proj.radius : 10.f) + ((t & OSK_PROJ_FLAME) ? 24.f : 0.f) + (dual ? 8.f : 0.f);
     f32 d;
     u32 id;
-    int i = ray_target(m, 0, origin, dir, range, r, &d, &id);
+    int i = ray_target(m, s, 0, origin, dir, range, r, &d, &id);
     c->stream_len = d;
     if (i >= 0) {
         f32 hp[3];
@@ -2084,6 +2095,7 @@ static void update_hand(OskMagic *m, int h, const OskMagicFrameIn *in) {
     case OSK_MAGIC_ST_CASTING:
         if (!held || !in->ready || (cost > 0.f && (mp < cost * in->dt || mp <= 0.f))) {
             stop_loop(m, c);
+            if (held && in->ready) c->fizzled = 1, m->st.fizzles++; /* it ran dry */
             c->state = OSK_MAGIC_ST_IDLE;
             c->t = 0.f;
             c->stream_len = 0.f;
@@ -2133,7 +2145,7 @@ static void fire_shout(OskMagic *m, u32 level, const OskMagicFrameIn *in) {
     else { /* aimed without a projectile: hitscan along the aim, never the caster */
         f32 d;
         u32 tid;
-        int i = ray_target(m, 0, o, dir, s->proj.range > 0.f ? s->proj.range : 1000.f, 32.f, &d, &tid);
+        int i = ray_target(m, s, 0, o, dir, s->proj.range > 0.f ? s->proj.range : 1000.f, 32.f, &d, &tid);
         if (i >= 0) {
             f32 hp[3];
             madd(hp, o, dir, d);
@@ -2198,9 +2210,17 @@ static void npc_release(OskMagic *m, const OskMagicSpell *s, u32 caster, const f
         spawn_projectile_ex(m, s, origin, dir, 1, 0)->caster = caster;
     } else { /* beam / flame / target actor / contact: hitscan */
         const f32 range = s->delivery == OSK_DELIVERY_CONTACT ? 192.f : (s->proj.range > 0.f ? s->proj.range : 2048.f);
-        f32 d;
+        f32 d = range;
         u32 tid;
-        if (ray_target(m, caster, origin, dir, range, s->proj.radius > 0.f ? s->proj.radius : 10.f, &d, &tid) >= 0) {
+        const int hit = ray_target(m, s, caster, origin, dir, range, s->proj.radius > 0.f ? s->proj.radius : 10.f, &d, &tid);
+        if (t & OSK_PROJ_BEAM) { /* to be seen: the oldest makes room */
+            u32 k = 0;
+            for (u32 i = 1; i < OSK_MAGIC_NPC_FLASH; i++)
+                if (m->npc_flash[i].t < m->npc_flash[k].t) k = i;
+            m->npc_flash[k].t = OSK_MAGIC_FLASH_S, m->npc_flash[k].len = d > 1.f ? d : range;
+            memcpy(m->npc_flash[k].origin, origin, 12), memcpy(m->npc_flash[k].dir, dir, 12);
+        }
+        if (hit >= 0) {
             f32 hp[3];
             madd(hp, origin, dir, d);
             apply_ex(m, s, caster, tid, 1.f, 0, ALL_EFFECTS, hp, dir, 1);
@@ -2280,6 +2300,8 @@ const OskMagicNpcCast *osk_magic_npc_get(const OskMagic *m, u32 caster, int hand
 
 /* One frame of every NPC's held cast: magicka per second (the NPC cost), then the stream, ward or self spell. */
 static void update_npc_casts(OskMagic *m, f32 dt) {
+    for (u32 i = 0; i < OSK_MAGIC_NPC_FLASH; i++)
+        if (m->npc_flash[i].t > 0.f) m->npc_flash[i].t -= dt;
     for (u32 i = 0; i < OSK_MAGIC_MAX_NPC; i++) {
         OskMagicNpcCast *c = &m->npc[i];
         if (!c->live) continue;
@@ -2304,7 +2326,7 @@ static void update_npc_casts(OskMagic *m, f32 dt) {
         const f32 r = (s->proj.radius > 0.f ? s->proj.radius : 10.f) + ((t & OSK_PROJ_FLAME) ? 24.f : 0.f);
         f32 d;
         u32 id;
-        const int hit = ray_target(m, c->caster, c->origin, c->dir, range, r, &d, &id);
+        const int hit = ray_target(m, s, c->caster, c->origin, c->dir, range, r, &d, &id);
         c->stream_len = d;
         if (hit >= 0) {
             f32 hp[3];
@@ -2381,7 +2403,7 @@ static void update_projectiles(OskMagic *m, f32 dt) {
         }
         f32 r = pd->radius > 0.f ? pd->radius : 10.f, d;
         u32 tid;
-        int i = ray_target(m, p->caster, p->pos, step_dir, step, r, &d, &tid);
+        int i = ray_target(m, s, p->caster, p->pos, step_dir, step, r, &d, &tid);
         if (i != -1) { /* actor (>= 0) or static (-2) */
             f32 hp[3];
             madd(hp, p->pos, step_dir, d);

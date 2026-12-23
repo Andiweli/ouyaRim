@@ -2913,6 +2913,7 @@ static struct {
     f32 guard_cd;               /* cooldown between guard arrest prompts */
     u32 crime_seed;             /* deterministic PRNG for disease/jail/proc rolls */
     u8 was_drawn;               /* previous frame weapon_drawn state for yield detection */
+    u8 snd_out;
     u32 snd_action; f32 snd_t; /* the player's move whose sounds have been made, and up to where */
     u32 ground_wait; u16 ground_mat;  /* what the player stands on */
     f32 clock;           /* seconds: what people say (cb_voices) */
@@ -3005,10 +3006,11 @@ static u32 app_dynamic_look_base(u32 base) {
     if (look != base) OSK_LOGI("app: made actor base %08x has no look; shown as %08x (race %08x)", (unsigned)base, (unsigned)look, (unsigned)race);
     return look;
 }
-static void app_add_dynamic(u32 ref, u32 base) { osk_actors_add_dynamic(ref, app_dynamic_look_base(base)); }
+static void app_add_dynamic(u32 ref, u32 base) { osk_actors_add_dynamic(ref, app_dynamic_look_base(base)), osk_actors_dynamic_own(ref, base); }
 
 static void cb_npc_hit_player(void *user, u32 ref);
 static void cb_combat_event(void *user, u32 ref, u32 ev, u32 form, const f32 pos[3]);
+static void cb_actor_arrows(u32 ammo, u64 *quiver, u64 *arrow);
 static void cb_actor_event(void *user, u32 ref, const char *e, const f32 pos[3]);
 static void cb_dragon(void *user, u32 ref, u32 ev, const f32 pos[3], const f32 dir[3]); /* T-CHARS4 */
 static void cb_skill_notify(const char *text, const OskSkillEvent *e); /* T-SKILLS: HUD skill increase */
@@ -3303,6 +3305,7 @@ static void combat_init(void) {
     osk_actors_set_attack_callback(cb_npc_hit_player, NULL);
     osk_actors_set_door_callback(cb_hunt_door, NULL);
     osk_actors_set_combat_event_callback(cb_combat_event, NULL);
+    osk_actors_set_arrows_fn(cb_actor_arrows);
     osk_actors_set_dragon_callback(cb_dragon, NULL);
     osk_actors_set_dragon_landing_fn(cb_dragon_landing, NULL);
     char path[512], buf[64];
@@ -4426,7 +4429,8 @@ static void cb_apply_skills(void) {
     CB.pc.left_speed_mult = eb.av_mod[OSK_AV_LEFT_WEAPON_SPEED_MULT] + app_magic_av_bonus_own(OSK_AV_LEFT_WEAPON_SPEED_MULT);
     CB.pc.bow_speed_bonus = eb.av_mod[OSK_AV_BOW_SPEED_BONUS] + app_magic_av_bonus_own(OSK_AV_BOW_SPEED_BONUS);
     CB.pc.crossbow = (u8)(CB.weapon_anim == 9 || CB.weapon_anim == 12);
-    CB.pc.bow_zoom_fov = s_perk_engine_ready ? osk_cperk_bow_zoom(&s_player_perks, osk_item_base(CB.weapon_form)) : 0.f;
+    CB.pc.bow_zoom = s_perk_engine_ready ? osk_cperk_bow_zoom(&s_player_perks, osk_item_base(CB.weapon_form)) : 0.f;
+    CB.pc.eagle_stamina_dps = s_perk_engine_ready ? osk_cperk_bow_zoom_drain(&s_player_perks, osk_item_base(CB.weapon_form)) : 0.f;
     CB.pc.perk_avoid_death = (u8)osk_app_has_perk(OSK_PERK_AVOID_DEATH);
     CB.pc.game_days = app_game_days_now();
     {
@@ -4876,10 +4880,9 @@ static void cb_player_sounds(void) {
     const f32 t = CB.pc.action_t * (CB.pc.rate > 0.f ? CB.pc.rate : 1.f);
     const int begun = a != CB.snd_action || t < CB.snd_t;
     const OskCsndWeapon *w = osk_strike_weapon(osk_item_base(CB.weapon_form));
-    if (begun && w) {
-        if (a == OSK_BODY_ACT_EQUIP) osk_strike_play(w->draw, NULL, 1.f);
-        else if (a == OSK_BODY_ACT_UNEQUIP) osk_strike_play(w->sheathe, NULL, 1.f);
-    }
+    const u8 out = CB.pc.weapon_drawn; /* (weaponDraw, weaponSheathe) */
+    if (w && out != CB.snd_out && (a == OSK_BODY_ACT_EQUIP || a == OSK_BODY_ACT_UNEQUIP)) osk_strike_play(out ? w->draw : w->sheathe, NULL, 1.f);
+    CB.snd_out = out;
     osk_body_action_events(a, begun ? 0.f : CB.snd_t, t, cb_player_event, NULL);
     CB.snd_action = a, CB.snd_t = t;
     if (CB.ground_wait) CB.ground_wait--;
@@ -4940,6 +4943,13 @@ static u64 cb_arrow_mesh(u32 ammo, OskRecAmmo *a) {
     return ammo && osk_rec_lookup_row(&CB.ammo, ammo, a, sizeof *a) && osk_rec_lookup_row(&CB.proj, a->projectile, &p, sizeof p) && p.model_key &&
                    osk_assets_find(p.model_key, NULL) ? p.model_key : CB_ARROW_MESH;
 }
+/* The arrows an archer has on its back and on the string. */
+static void cb_actor_arrows(u32 ammo, u64 *quiver, u64 *arrow) {
+    OskRecAmmo a;
+    OskItemInfo it;
+    *arrow = cb_arrow_mesh(ammo, &a);
+    *quiver = osk_items_get(ammo, &it) && it.model_key && osk_assets_find(it.model_key, NULL) ? it.model_key : 0;
+}
 static void cb_npc_looses(const OskCombatant *c, u32 i, const f32 to[3], f32 up) {
     const f32 *p = CB.caps[i].feet;
     const f32 at[3] = {to[0], to[1], to[2] + up};
@@ -4955,7 +4965,6 @@ static void cb_npc_looses(const OskCombatant *c, u32 i, const f32 to[3], f32 up)
         const f32 l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
         d[0] /= l, d[1] /= l, d[2] /= l;
     }
-    for (int k = 0; k < 3; k++) from[k] += d[k] * 40.f;
     OskArrowFire af;
     OskRecAmmo am;
     memset(&af, 0, sizeof af);
@@ -6085,16 +6094,20 @@ static void cb_arrows_frame(OskAppFrame *F, f32 dt) {
     pc->has_ammo = CB.ammo_form && osk_inv_count(inv, CB.ammo_form) > 0;
     if (pc->no_ammo) {
         pc->no_ammo = 0;
-        osk_hud_message(&CB.hud, "You have no arrows.");
+        osk_hud_message(&CB.hud, pc->crossbow ? "No bolts equipped." : "No arrows equipped."); /* sNoBolts, sNoArrows */
     }
     if (pc->shot) {
         pc->shot = 0;
         const int first = A.camera.mode == OSK_CAMERA_FIRST;
         f32 fwd[3], right[3], up[3], from[3], d[3];
         osk_camera_basis(&A.camera, fwd, right, up);
-        if (first)
+        if (osk_body_arrow_pos(from)) (void)0; /* from the string */
+        else if (first)
             for (int k = 0; k < 3; k++) from[k] = F->view.cam_pos[k] + fwd[k] * 30.f + right[k] * 3.f - up[k] * 5.f;
         else from[0] = A.player.pos[0] + sinf(A.player.heading) * 30.f, from[1] = A.player.pos[1] + cosf(A.player.heading) * 30.f, from[2] = A.player.pos[2] + 100.f;
+        /* let go the arrow is an arm's length and more ahead: whoever and whatever is nearer than that is met too */
+        const f32 body[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + 100.f};
+        osk_arrow_from_body(first ? F->view.cam_pos : body, fwd, from);
         f32 proj_sp = 0.f, proj_grav = 0.f;
         osk_arrow_proj_params(CB.ammo_form, &proj_sp, &proj_grav);
         const f32 speed = proj_sp * fmaxf(pc->shot_power, 0.7f); /* fArrowMinBowVelocity */
@@ -6567,9 +6580,17 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         if (sk && sk->rev != CB.skills_rev) cb_apply_skills();
     }
     /* (the player's last landing and breath are not taken again while the player does not move) */
+    CB.pc.first_person = A.camera.mode == OSK_CAMERA_FIRST;
     osk_pcombat_update(&CB.pc, frozen || free_cam ? NULL : in, &A.settings, frozen || free_cam ? NULL : &A.player, frozen ? 0.f : dt, &CB.gmst);
     osk_pcombat_sync_player(&CB.pc, &A.player);
-    A.camera.fov_mult = CB.pc.zoom_fov_mult > 0.f ? CB.pc.zoom_fov_mult : 1.f;
+    {   /* the bow's zoom is heard, and the stamina bar blinks when it has used it up */
+        static u8 zoomed, spent;
+        if (CB.pc.eagle_zoom && !zoomed) osk_app_ui_sound("WPNBowZoomIn");
+        zoomed = CB.pc.eagle_zoom;
+        if (CB.pc.zoom_spent && !spent) CB.stamina_flash = 1;
+        spent = CB.pc.zoom_spent;
+    }
+    A.camera.fov_mult = osk_pcombat_zoom_fov(&CB.pc, CB.pc.first_person && A.settings.fov_1st_4_3 > 0.f ? A.settings.fov_1st_4_3 : A.settings.fov_4_3);
     if (CB.pc.bash_event) {
         int landed = 0;
         u8 bhit[64] = {0};
@@ -6646,6 +6667,8 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     bf.first_person = A.camera.mode == OSK_CAMERA_FIRST;
     bf.hidden = (s_hide_fp_geometry || watch_free()) && A.camera.mode == OSK_CAMERA_FIRST;
     bf.weapon_drawn = CB.pc.weapon_drawn;
+    if (bf.speed > 1.f) bf.move_dir = atan2f(A.player.vel[0], A.player.vel[1]) - bf.heading;
+    bf.move_dir -= 6.2831853f * floorf(bf.move_dir / 6.2831853f + 0.5f);
     memcpy(bf.eye, F->view.cam_pos, sizeof bf.eye);
     bf.yaw = A.camera.yaw;
     bf.pitch = A.camera.pitch;
@@ -6658,6 +6681,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     F->fp_count = 0;
     {
         const u32 n0 = F->draws.count;
+        osk_body_set_arrows(CB.ammo_form ? (u32)osk_inv_count(osk_inv_player(), CB.ammo_form) : 0);
         if (!((s_hide_fp_geometry || watch_free()) && A.camera.mode == OSK_CAMERA_FIRST)) osk_body_build_draws(&F->view, &F->draws);
         if (A.camera.mode == OSK_CAMERA_FIRST && F->draws.count > n0) {
             F->fp_first = n0;
@@ -6679,7 +6703,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     app_magic_post_body(&mf, &F->view, &F->draws);
     app_shout_tick(mf.dt); /* T-QUEST6: Clear Skies duration */
     /* Elemental Fury (from the next swing on); active Brawl / Killcam updates (zero cost when inactive). */
-    CB.pc.speed_mult = CB.pc.offhand_swing && CB.pc.left_speed_mult > 0.f ? 1.f : app_magic_weapon_speed_mult(0, CB.pc.ranged, CB.weapon_ench != 0);
+    CB.pc.speed_mult = app_magic_weapon_speed_mult(0, CB.pc.ranged, CB.weapon_ench != 0);
     if (osk_combat_brawl_active(&s_brawl) && !frozen) {
         const int bcap = cb_cap(s_brawl.opponent);
         f32 bdist = 0.f;
@@ -10051,7 +10075,7 @@ static void people_frame(f32 dt) {
     if (!qs || !CB.ok || dt <= 0.f || DR.phase != OSK_APP_TRANSITION_NONE) return;
     u32 m = 0;
     switch (CB.pc.action) {
-    case OSK_BODY_ACT_ATTACK_R: case OSK_BODY_ACT_ATTACK_L: case OSK_BODY_ACT_BOW_DRAW: case OSK_BODY_ACT_BOW_HOLD: case OSK_BODY_ACT_BOW_LOOSE: m = OSK_QMOT_ATTACK; break;
+    case OSK_BODY_ACT_ATTACK_R: case OSK_BODY_ACT_ATTACK_L: case OSK_BODY_ACT_BASH: case OSK_BODY_ACT_BASH_POWER: case OSK_BODY_ACT_BOW_DRAW: case OSK_BODY_ACT_BOW_HOLD: case OSK_BODY_ACT_BOW_LOOSE: m = OSK_QMOT_ATTACK; break;
     case OSK_BODY_ACT_POWER: m = OSK_QMOT_ATTACK | OSK_QMOT_POWER_ATTACK; break;
     case OSK_BODY_ACT_STAGGER: m = OSK_QMOT_STAGGERED; break;
     case OSK_BODY_ACT_BLOCK_HIT: m = OSK_QMOT_RECOILING; break;
@@ -11296,10 +11320,13 @@ static int items_q_equipped_type(void *u, u32 actor, int hand) {
     if (actor != OSK_FORM_PLAYER) return -1;
     OskInvEquipStats es;
     osk_inv_equip_stats(&es);
-    if (hand == 0) return es.shield ? 10 : 0; /* left hand: the shield (spells / torches in the left hand: not kept) */
-    if (!es.weapon || !CB.weap.ok) return 0;
+    if (app_magic_hand_spell(hand == 0 ? 0 : 1)) return 9;
+    if (hand == 0 && es.torch) return 11;
+    if (hand == 0 && es.shield) return 10;
+    const u32 weapon = hand == 0 ? es.offhand_weapon : es.weapon;
+    if (!weapon || !CB.weap.ok) return 0;
     OskRecWeap w;
-    if (!osk_rec_lookup_row(&CB.weap, osk_item_base(es.weapon), &w, sizeof w)) return 0;
+    if (!osk_rec_lookup_row(&CB.weap, osk_item_base(weapon), &w, sizeof w)) return 0;
     return w.anim_type == 9 ? 12 : w.anim_type <= 8 ? (int)w.anim_type : 0;
 }
 static int items_q_remove_all(void *u, u32 container, u32 transfer_to, int remove_quest) {
@@ -11419,9 +11446,18 @@ static void items_body_equipment(const OskInvEquipStats *es) {
                                   female ? ITEMS_CA "1stpersonfemalehands_1.nif" : NULL, ITEMS_CA "1stpersonmalehands_1.nif");
     be.meshes_1st[be.count_1st++] = kh;
     OskItemInfo w, sh;
-    if (es->weapon && osk_items_get(es->weapon, &w) && items_mesh_exists(w.model_key)) be.weapon_key = w.model_key;
-    else if (es->weapon == 0x00012EB7u) be.weapon_key = osk_path_key("meshes/weapons/iron/longsword.nif");
+    if (es->weapon && osk_items_get(es->weapon, &w) && items_mesh_exists(w.model_key)) {
+        be.weapon_key = w.model_key;
+        const u64 art = app_magic_enchant_art(w.enchantment);
+        if (items_mesh_exists(art)) be.weapon_art = art;
+    } else if (es->weapon == 0x00012EB7u) be.weapon_key = osk_path_key("meshes/weapons/iron/longsword.nif");
     be.weapon_anim = es->weapon ? es->weapon_anim : 0;
+    if (es->offhand_weapon && osk_items_get(es->offhand_weapon, &w) && items_mesh_exists(w.model_key)) {
+        be.offhand_key = w.model_key;
+        const u64 art = app_magic_enchant_art(w.enchantment);
+        if (items_mesh_exists(art)) be.offhand_art = art;
+    }
+    be.offhand_anim = es->offhand_weapon ? es->offhand_anim : 0;
     if (es->weapon_anim == 7 && es->ammo) {
         OskItemInfo am;
         if (osk_items_get(es->ammo, &am) && items_mesh_exists(am.model_key)) be.quiver_key = am.model_key;
@@ -11585,10 +11621,11 @@ static void items_apply_equipment(void) {
         app_magic_set_staff(0, left ? es.offhand_weapon : 0u, left);
     }
     /* Wire dual-wielding offhand weapon state into OskPlayerCombat. */
+    es.dual_wield = es.offhand_weapon && es.offhand_anim != 8; /* a blade in the left hand strikes whatever the right one has (a staff is none: app_magic has it) */
     CB.offhand_form = es.dual_wield ? es.offhand_weapon : 0u;
     CB.offhand_anim = es.dual_wield ? es.offhand_anim : 0u;
     CB.offhand_skill_av = es.dual_wield ? OSK_AV_ONE_HANDED : -1;
-    pc->dual_wield = (u8)(es.dual_wield && es.offhand_weapon != 0);
+    pc->dual_wield = es.dual_wield;
     if (pc->dual_wield) {
         f32 offhand_crit = -1.f;
         if (CB.weap.ok) {
@@ -11823,6 +11860,14 @@ static void items_target(const OskFrameView *v) {
         IT.target.dist = pk.dist;
         memcpy(IT.target.pos, pk.pos, sizeof IT.target.pos);
     }
+    OskArrowPick ap;
+    if (osk_arrows_pick(eye, fwd, reach, occluder, &ap) && (IT.target.type == OSK_WTARGET_NONE || ap.dist < IT.target.dist)) {
+        memset(&IT.target, 0, sizeof IT.target);
+        IT.target.type = OSK_WTARGET_ARROW;
+        IT.target.base = ap.ammo_form, IT.target.kind = ap.slot, IT.target.count = 1;
+        IT.target.dist = ap.dist;
+        memcpy(IT.target.pos, ap.pos, sizeof IT.target.pos);
+    }
 }
 
 static void items_target_name(const OskWorldItemTarget *t, char *out, u32 cap) {
@@ -11892,6 +11937,15 @@ static void items_activate(void) {
     char name[48];
     items_target_name(t, name, sizeof name);
     IT.activations++;
+    if (t->type == OSK_WTARGET_ARROW) {
+        u32 n = 0;
+        const u32 form = osk_arrows_take(t->kind, 0, &n);
+        if (!form || osk_inv_add(osk_inv_player(), form, (s32)n, 0) <= 0) return;
+        osk_app_item_acquired(form, (s32)n, 0, 0);
+        items_notice(name, (s32)n, "Added");
+        osk_app_item_sound(form, 1);
+        return;
+    }
     if (t->type == OSK_WTARGET_ITEM || t->type == OSK_WTARGET_DROPPED) {
         /* T-QUEST8: taking it activates it (OnActivate on the item: DA16's soul gem); a script may have blocked that */
         if (t->type == OSK_WTARGET_ITEM && osk_quest_app_sys() && !osk_quest_activate(osk_quest_app_sys(), t->ref, 0x14u)) return;
@@ -15284,7 +15338,8 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
             app_magic_sync_afflictions(&s_bless);
             cb_apply_skills();
         }
-        const f32 ts = (CB.pc.time_scale > 0.f ? CB.pc.time_scale : 1.f) * app_magic_time_scale();
+        const f32 slow = app_magic_time_scale(), ts = slow < 1.f ? slow : CB.pc.time_scale > 0.f ? CB.pc.time_scale : 1.f; /* (the bow's zoom adds nothing to Slow Time: 0x782b30) */
+        CB.pc.world_time = ts;
         if (ts > 0.05f && ts < 0.999f) dt *= ts;
     }
     if (s_time_mult != 1.f) dt = fminf(dt * s_time_mult, 0.1f); /* sgtm (no longer steps than a slow frame's) */

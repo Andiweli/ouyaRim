@@ -490,6 +490,8 @@ f32 osk_magic_spellfire_delay(const OskMagicSpell *s);
 
 /* A spell an NPC is casting over time (osk_magic_npc_cast): a concentration stream, a ward, a held self spell. */
 #define OSK_MAGIC_MAX_NPC 8
+#define OSK_MAGIC_NPC_FLASH 4
+#define OSK_MAGIC_FLASH_S 0.22f /* a lightning bolt stays in sight */
 typedef struct OskMagicNpcCast {
     const OskMagicSpell *spell;
     u32 caster;              /* its ref */
@@ -557,6 +559,7 @@ typedef struct OskMagic {
     u8 player_cap_ok, pad_npc[3];
     u32 npc_casts;           /* fire-and-forget spells NPCs released */
     u32 npc_hits_player;     /* spells of others (NPCs, traps) that reached the player: first contact of each */
+    struct { f32 t, len, origin[3], dir[3]; } npc_flash[OSK_MAGIC_NPC_FLASH]; /* bolts NPCs let go: t = seconds still seen */
 } OskMagic;
 #define OSK_MAGIC_NIGHT_EYE_FADE_S 0.5f
 

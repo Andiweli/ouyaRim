@@ -1363,6 +1363,27 @@ static void pc_idle(OskPlayerCombat *pc, const OskPlayer *pl, f32 secs) {
 }
 
 /* LeftWeaponSpeedMult times the left weapon alone; BowSpeedBonus slows the world while the bow is zoomed */
+/* a dead body does not stop what is cast over it, held or thrown, but what is made for the dead finds it */
+static void test_over_the_dead(void) {
+    for (int k = 0; k < 3; k++) {
+        world();
+        g_caps[0].feet[1] = 120.f, g_dead[1] = 1; /* FOE lies in front of ALLY */
+        g_caps[1].feet[0] = 0.f, g_caps[1].feet[1] = 400.f;
+        const u32 ids[2] = {FOE, ALLY};
+        osk_magic_set_targets(&M, g_caps, ids, 2);
+        OskMagicSpell s = spell(k == 2 ? effect(OSK_MGEF_ARCH_REANIMATE, -1, 10.f, 9.f, 0) : effect(OSK_MGEF_ARCH_VALUE_MOD, OSK_AVI_HEALTH, 20.f, 0.f, HOSTILE),
+                                k ? OSK_CAST_FIRE_AND_FORGET : OSK_CAST_CONCENTRATION, OSK_DELIVERY_AIMED);
+        s.proj.form = 0x77u, s.proj.type = k ? OSK_PROJ_MISSILE : OSK_PROJ_FLAME;
+        s.proj.speed = 1000.f, s.proj.range = 768.f, s.proj.radius = 10.f;
+        CHECK(osk_magic_equip(&M, OSK_MAGIC_HAND_RIGHT, &s));
+        F.held[OSK_MAGIC_HAND_RIGHT] = 1;
+        run(1.5f);
+        F.held[OSK_MAGIC_HAND_RIGHT] = 0;
+        run(1.5f);
+        if (k == 2) { u32 id = 0; CHECK(event(OSK_MSPEC_REANIMATE, 1, &id) && id == FOE); }
+        else CHECK(g_av[2].cur[OSK_AV_HEALTH] < 95.f);
+    }
+}
 static void test_speed_values(void) {
     osk_game_settings_defaults(&S);
     osk_combat_gmst_defaults(&G);
@@ -1547,6 +1568,14 @@ static void shoot(u32 ammo, u8 bolt, const OskArrowWorld *w) {
     osk_arrows_fire_ex(&f);
     for (int i = 0; i < 20; i++) osk_arrows_update(w, DT, arrow_hit, NULL);
 }
+static int wall_200(const f32 o[3], const f32 d[3], f32 len, OskRayHit *hit) {
+    const f32 t = d[1] > 1e-4f ? (200.f - o[1]) / d[1] : -1.f;
+    if (t < 0.f || t > len) return 0;
+    memset(hit, 0, sizeof *hit);
+    hit->distance = t;
+    for (int k = 0; k < 3; k++) hit->point[k] = o[k] + d[k] * t;
+    return 1;
+}
 static void test_arrows(void) {
     OskCombatCapsule c;
     memset(&c, 0, sizeof c);
@@ -1581,6 +1610,36 @@ static void test_arrows(void) {
     osk_arrows_clear();
     shoot(0x1397Du, 0, &w);
     CHECK(osk_arrows_attached(FOE) == 1 && osk_arrows_recover_actor(FOE, ammo, count, 4) == 0);
+    /* one that stands in a wall is taken by looking at it, not past it, from afar or through a wall */
+    osk_arrows_clear();
+    w.cap_n = 0, w.thing = wall_200;
+    shoot(0x1397Du, 0, &w);
+    for (int i = 0; i < 3000; i++) osk_arrows_update(&w, 0.1f, arrow_hit, NULL);
+    CHECK(osk_arrows_stuck() == 1);
+    const f32 eye[3] = {60.f, 180.f, 90.f}, at[3] = {-1.f, 0.f, 0.f}, past[3] = {-0.8f, 0.6f, 0.f};
+    OskArrowPick pk;
+    CHECK(!osk_arrows_pick(eye, past, 150.f, 1e9f, &pk) && !osk_arrows_pick(eye, at, 40.f, 1e9f, &pk));
+    CHECK(!osk_arrows_pick(eye, at, 150.f, 10.f, &pk));
+    CHECK(osk_arrows_pick(eye, at, 150.f, 1e9f, &pk) && pk.ammo_form == 0x1397Du);
+    NEAR(pk.dist, 60.f, 0.5f);
+    CHECK(osk_arrows_take(pk.slot, 0, count) == 0x1397Du && count[0] == 1 && osk_arrows_stuck() == 0);
+    CHECK(!osk_arrows_pick(eye, at, 150.f, 1e9f, &pk));
+    /* somebody at arm's length, nearer than the arrow on the string reaches */
+    osk_arrows_clear();
+    const f32 body[3] = {0.f, 0.f, 90.f}, fwd[3] = {0.f, 1.f, 0.f};
+    OskArrowFire f;
+    memset(&f, 0, sizeof f);
+    f.from[0] = 4.f, f.from[1] = 112.f, f.from[2] = 80.f;
+    osk_arrow_from_body(body, fwd, f.from);
+    CHECK(f.from[0] == 4.f && fabsf(f.from[1]) < 1e-3f && f.from[2] == 80.f);
+    c.feet[1] = 70.f, w.cap_n = 1, w.thing = NULL;
+    const f32 chest[3] = {0.f, 70.f, 80.f};
+    osk_arrow_aim(f.from, chest, 3600.f, f.dir);
+    f.shooter = OSK_ARROW_PLAYER, f.ammo = 0x1397Du, f.place = w.place;
+    g_ah_n = 0;
+    osk_arrows_fire_ex(&f);
+    osk_arrows_update(&w, DT, arrow_hit, NULL);
+    CHECK(g_ah_n == 1 && g_ah.victim == FOE);
     osk_arrows_set_recovery(NULL);
     osk_arrows_clear();
 }
@@ -1939,6 +1998,7 @@ static void test_records(void) {
 
 int main(void) {
     test_all_archetypes();
+    test_over_the_dead();
     test_new_archetypes();
     test_held();
     test_status_archetypes();

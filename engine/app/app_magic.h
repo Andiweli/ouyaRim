@@ -212,6 +212,8 @@ u32 app_magic_dispel(u32 ref, u32 spell);
 u32 app_magic_script_cast(u32 caster, u32 spell, u32 target, AppMagicHitFn hit);
 /* What an enchanted weapon (ENCH) does to whom it strikes, on top of the blow; caster and hit as above. */
 u32 app_magic_enchant_strike(u32 caster, u32 ench, u32 target, AppMagicHitFn hit);
+u64 app_magic_enchant_art(u32 ench); /* the model an enchantment puts on its weapon, 0 = none */
+int app_magic_hand_spell(int hand); /* 1 = the player has a spell (no staff) in that hand (0 left, 1 right) */
 int app_magic_casting(void); /* the player: 0 not, 1 casts, 2 the same spell with both hands */
 /* A hazard that was placed in the world (record PHZD). known: 1 = its record and spell are there (read now, at the start).
  * stands: it burns on for a moment at pos, nobody's in particular; call it again at least every second. */

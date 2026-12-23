@@ -81,6 +81,11 @@ int osk_cperk_sweeps(const OskPerkOwner *o, u32 weapon) { /* 0x6e775c */
 f32 osk_cperk_bow_zoom(const OskPerkOwner *o, u32 weapon) { /* 0x74f365, 0x782b92: without an entry there is no zoom */
     return o ? at_least_0(osk_perk_value2(o, OSK_EP_MODIFY_BOW_ZOOM, weapon, 0.f)) : 0.f;
 }
+f32 osk_cperk_bow_zoom_drain(const OskPerkOwner *o, u32 weapon) { /* 0x74ef80 */
+    static OskRecGmstCache c;
+    const f32 v = osk_rec_gmst_f32_cached(&c, "fBowZoomStaminaDrainMult", 0.f);
+    return at_least_0(o ? osk_perk_value2(o, OSK_EP_MOD_POWER_ATTACK_STAMINA, weapon, v) : v);
+}
 f32 osk_cperk_arrow_recovery(const OskPerkOwner *o) { /* 0x799cce */
     static OskRecGmstCache c;
     const f32 v = osk_rec_gmst_f32_cached(&c, "iArrowInventoryChance", 33.f);

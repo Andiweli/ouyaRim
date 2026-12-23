@@ -1,0 +1,11 @@
+# The bows' own skeletons and clips: string and limbs as the bow is drawn and let go (bows.osk; osk-anim convert).
+skeleton meshes/weapons/bow/character assets/skeleton.hkx
+anim meshes/weapons/bow/character assets/skeleton.hkx meshes/weapons/bow/animations/bow_drawlight.hkx
+anim meshes/weapons/bow/character assets/skeleton.hkx meshes/weapons/bow/animations/bow_drawheavy.hkx
+anim meshes/weapons/bow/character assets/skeleton.hkx meshes/weapons/bow/animations/bow_idledrawn.hkx
+anim meshes/weapons/bow/character assets/skeleton.hkx meshes/weapons/bow/animations/bow_release.hkx
+skeleton meshes/weapons/boundweapons/boundbow/character assets/skeleton.hkx
+anim meshes/weapons/boundweapons/boundbow/character assets/skeleton.hkx meshes/weapons/boundweapons/boundbow/animations/bow_drawlight.hkx
+anim meshes/weapons/boundweapons/boundbow/character assets/skeleton.hkx meshes/weapons/boundweapons/boundbow/animations/bow_drawheavy.hkx
+anim meshes/weapons/boundweapons/boundbow/character assets/skeleton.hkx meshes/weapons/boundweapons/boundbow/animations/bow_idledrawn.hkx
+anim meshes/weapons/boundweapons/boundbow/character assets/skeleton.hkx meshes/weapons/boundweapons/boundbow/animations/bow_release.hkx
