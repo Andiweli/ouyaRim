@@ -63,8 +63,8 @@ static int sp_over(OskQuestSys *qs, u32 q) {
 }
 static void sp_log_over(OskQuestSys *qs, u32 q) {
     const SpBook b = sp_book(qs, q);
-    OSK_LOGI("side: OVER %s stage %d completed %d shown %u open %u completes %d last %d", osk_quest_edid(qs, q), osk_quest_get_stage(qs, q), osk_quest_is_completed(qs, q), (unsigned)b.shown,
-             (unsigned)b.open, b.completes, b.last);
+    OSK_LOGI("side: OVER %s stage %d completed %d shown %u open %u completes %d last %d failed %d", osk_quest_edid(qs, q), osk_quest_get_stage(qs, q), osk_quest_is_completed(qs, q), (unsigned)b.shown,
+             (unsigned)b.open, b.completes, b.last, (qs->qstate[osk_q_index(qs, q)].flags & QS_FAILED) != 0);
 }
 /* every quest with objectives as it begins and as it is over: the runner (scripts/side_quests.py) counts them all */
 static u8 g_sp_was[8192]; /* 1 runs, 2 over, 4 it began in this run */
@@ -1013,7 +1013,22 @@ static int sp_in_battle(OskQuestSys *qs, u32 q) {
 /* the markers; one on a load door means: through it (the Katariah's anchor chain, DB11 15) */
 static u32 sp_targets(OskQuestSys *qs, u32 q, OskQuestTarget *t, u32 cap) {
     if (sp_in_battle(qs, q)) return 0; /* (its markers are the levers of the drawbridge he is to keep them from, or the Jarl he may not hit yet) */
-    const u32 n = bot_targets(qs, q, t, cap);
+    u32 n = bot_targets(qs, q, t, cap);
+    /* One of several marks of an objective is a companion's, who shows as soon as he is some steps ahead (Illia while the
+     * hagraven with the key waits above): once he has been with them, the other one counts. */
+    static u32 with[8], nwith, of, st;
+    f32 me[3];
+    u32 mw, mc;
+    const u32 now = (u32)osk_quest_get_stage(qs, q);
+    if (of != q || st != now) of = q, st = now, nwith = 0;
+    for (u32 i = 0; i < n; i++) {
+        const u32 r = t[i].alias_ref;
+        int met = 0;
+        if (!r || !bot_is_actor(qs, r) || osk_quest_ref_dead(qs, r) || osk_quest_actor_hostile(qs, r)) continue;
+        for (u32 k = 0; k < nwith; k++) met |= with[k] == r;
+        if (!met && nwith < 8 && t[i].in_player_space && !t[i].door && osk_quest_ref_position(qs, OSK_PLAYER_REF, me, &mw, &mc) && bot_d2(t[i].pos, me) < 600.f) with[nwith++] = r, met = 1;
+        for (u32 k = 0; k < n && met; k++) if (t[k].objective == t[i].objective && t[k].alias_ref != r) { memmove(&t[i], &t[i + 1], (--n - i) * sizeof *t), i--; break; }
+    }
     for (u32 i = 0; i < n; i++) sp_around(qs, &t[i]);
     for (u32 i = 0; i < n; i++)
         if (!t[i].door && t[i].alias_ref && t[i].in_player_space && osk_rec_find(qs->t.door, t[i].alias_ref)) t[i].door = t[i].alias_ref;

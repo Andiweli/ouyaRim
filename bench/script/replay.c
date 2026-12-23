@@ -2269,6 +2269,13 @@ static const char *stage_mark(u8 f) { return f == 1 ? "f" : f == 2 ? "d" : f == 
  * that is not running, or one below that quest's current stage (MQ102A 100 <- MQ102 stage 1, the quickstart path);
  * a setter that is a later stage of `q` itself chains from it. Returns 0 when the next stage has a setter of another
  * kind (dialogue, trigger, item...): the bot / forcing as before. */
+/* A stage that is the quest's failure (Anska or the horse Frost dead): nobody works towards it. */
+static int bot_stage_fails(OskQuestSys *qs, const OskRecQust *r, const OskRecQuestStage *sg) {
+    const OskRecQuestLog *e = (const OskRecQuestLog *)osk_q_list(qs->t.qust, r->logs, 4);
+    u32 n = 0;
+    for (u32 l = 0; e && l < sg->log_count; l++) n += (e[sg->log_first + l].flags & (OSK_QLOG_F_FAIL_QUEST | OSK_QLOG_F_COMPLETE_QUEST)) == OSK_QLOG_F_FAIL_QUEST;
+    return n && n == sg->log_count;
+}
 /* T-QUEST2: the next stage of q is set by a script on a reference (trigger volume, activator, item, journal...) -- not
  * by dialogue, a scene or a stage fragment: pick the nearest such reference not tried yet for the bot to go and use.
  * how: 1 stand in it (trigger), 2 activate, 3 take (item events), 4 go there (location / cell load). HOST only. */
@@ -2404,7 +2411,9 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
             if (tg[i].quest != q || !ref || tg[i].container || !bot_is_animal(qs, ref) || osk_q_ref_dead(qs, ref) || osk_quest_ref_disabled(qs, ref) ||
                 bot_spares(qs, ref) || !osk_quest_ref_position(qs, ref, p, &w, &c)) continue;
             for (u32 t = 0; t < g_bot.ntried && !seen; t++) seen = g_bot.tried[t] == ref;
-            if (seen) continue;
+            char say[160] = "";
+            osk_quest_objective_text(qs, q, tg[i].objective, say, sizeof say);
+            if (seen || !(strstr(say, "Kill") || strstr(say, "Slay") || strstr(say, "Hunt") || strstr(say, "Defeat") || osk_quest_actor_hostile(qs, ref))) continue; /* (Frost is to be brought, not hunted: MS03) */
             g_bot.act_ref = ref;
             g_bot.act_how = 5;
             g_bot.act_t = 0.f;
@@ -2419,6 +2428,7 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
     u32 n = qs->qrows[qi].stages.count, ahead = 0;
     for (s32 k = osk_quest_is_running(qs, q) ? 0 : -1; k < (s32)n; k++) {
         if (k >= 0 && ((sg[k].index <= (u32)(st > 0 ? st : 0) && osk_quest_is_running(qs, q)) || osk_quest_stage_done(qs, q, sg[k].index))) continue; /* (stage 0 starts one: dunRagnvaldQST) */
+        if (k >= 0 && bot_stage_fails(qs, &qs->qrows[qi], &sg[k])) continue;
         /* T-QUEST5: setters in another space only for the next few stages. Since doors route over several hops the
          * bot really travels to a far stage's setter (MQ105 at stage 30 went to Ustengrav for stage 180 and back, 710k
          * units, frame cap). Past those, a setter where the bot is, when the next stages gave none (MS04 walks into stage
@@ -2430,6 +2440,7 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
         u32 best = 0, best_how = 0, loot = 0;
         f32 best_d = 0.f;
         for (u32 j = 0; j < ns; j++) {
+            if (set[j]->after && !osk_quest_stage_done(qs, q, set[j]->after)) continue;
             const char *cause = osk_setter_cause(set[j]);
             u32 how = !strcmp(cause, "trigger") ? 1 : !strcmp(cause, "activate") || !strcmp(cause, "script function") ? 2 :
                       !strcmp(cause, "item") ? 3 : !strcmp(cause, "location") ? 4 : !strcmp(cause, "death") ? 5 : 0;

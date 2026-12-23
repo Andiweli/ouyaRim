@@ -139,13 +139,15 @@ def parse(log, line):
                 x["stages"].append(int(m[2]))
             if m[3]:
                 x["state"], x["why"] = "finished", ""
-        m = re.search(r"side: OVER (\S+) stage (-?\d+) completed (\d)(?: shown (\d+) open (\d+) completes (\d))?(?: last (\d))?", l)
+        m = re.search(r"side: OVER (\S+) stage (-?\d+) completed (\d)(?: shown (\d+) open (\d+) completes (\d))?(?: last (\d))?(?: failed (\d))?", l)
         if m:
             x = q(m[1])  # (stopped before its end is not finished: a favour whose place he left, a job that was not taken)
             done = m[6] == "0" and (m[5] == "0" and m[4] != "0" or obj[m[1]] and all(obj.pop(m[1]).values()))  # (no stage completes it: all it asked for was done)
             done = done or m[7] == "1" and m[5] == "0" and (m[4] != "0" or m[1] in NO_END and int(m[2]) > 0) and not m[1].startswith("Favor")  # (its last stage stops it without the word "completed": C02, TG03SP)
-            x["state"] = "finished" if m[3] == "1" or done else "finished" if x["state"] == "finished" else "ended"
-            x["why"] = "" if x["state"] == "finished" else f"stopped at stage {m[2]} without being completed"
+            failed = m[8] == "1" and m[3] != "1"  # (whom it was about is dead: that is an end, but not the quest played)
+            done = done and not failed
+            x["state"] = "ended" if failed else "finished" if m[3] == "1" or done else "finished" if x["state"] == "finished" else "ended"
+            x["why"] = "" if x["state"] == "finished" else f"failed at stage {m[2]}" if failed else f"stopped at stage {m[2]} without being completed"
         m = re.search(r"side: on (\S+) \(stage", l)
         if m:
             on = m[1]

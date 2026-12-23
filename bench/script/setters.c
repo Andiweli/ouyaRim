@@ -52,7 +52,7 @@ static struct {
     u32 ncs, capcs;
     Call *calls;
     PSite ps[64];
-    u32 nps, n_start, n_test, n_type;
+    u32 nps, n_start, n_test, n_type, n_after[3];
     u32 ncalls, capcalls;
     const OskQuestSys *qs;
     /* class payload cache (props), by class dir index */
@@ -318,6 +318,7 @@ static void add_setter(u32 quest, u32 stage, u32 form, u32 kind, u32 cls, u32 fu
     o->func = func;
     o->alias = alias;
     o->derived = 0;
+    o->after = 0;
     set_link(S.nset - 1);
 }
 
@@ -383,7 +384,12 @@ static void resolve(const OskQuestSys *qs, const void *bind, const OskScrBindFor
                 if (!v || v->type != OSK_SCR_T_INT) continue;
                 stage = (u32)v->v.i;
             }
+            const u32 had = S.nset;
             add_setter(quest, stage, form, bf->kind, s->cls, s->func, at ? at->alias : 0);
+            for (u32 k = 0; at && S.nset > had && k < 3; k++) { /* (the trigger of stage 100 that counts from stage 50 on) */
+                const OskScrBindProp *p = S.n_after[k] != OSK_SCR_NONE ? bind_prop(bind, at, S.n_after[k]) : NULL;
+                if (p && p->value.type == OSK_SCR_T_INT && p->value.v.i > 0) S.set[S.nset - 1].after = (u32)p->value.v.i;
+            }
         }
         u32 lo = 0, hi = S.ncs; /* sorted by class (cmp_csite) */
         while (lo < hi) { u32 m = (lo + hi) / 2; if (S.cs[m].cls < cls) lo = m + 1; else hi = m; }
@@ -510,6 +516,7 @@ int osk_setters_build(const OskQuestSys *qs, const char *data_root) {
     S.cls_mem = (u8 **)calloc(S.ix->class_count, sizeof(u8 *));
     S.n_start = name_id("start");
     S.n_test = name_id("testfortrigger"), S.n_type = name_id("triggertype");
+    S.n_after[0] = name_id("prereqstageopt"), S.n_after[1] = name_id("prereqstage"), S.n_after[2] = name_id("prereqstage_opt");
     u32 n_setstage = name_id("setstage"), n_owning = name_id("getowningquest");
     for (u32 i = 0; i < S.ix->class_count; i++) {
         const OskScrClassHeader *h = cls_load((int)i);

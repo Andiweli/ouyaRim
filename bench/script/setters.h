@@ -14,6 +14,7 @@ typedef struct OskStageSetter {
     u32 cls, func;   /* script name ids (osk_setters_name) */
     u32 derived;     /* T-QUEST8: not the SetStage call itself but a call that leads to it */
     u32 alias;       /* quest alias id + 1 of an alias script (0 = the form's own script) */
+    u32 after;       /* the script does nothing before this stage of the quest is done (preReqStage); 0 = always */
 } OskStageSetter;
 
 #define OSK_SETTER_START 0xFFFFFFFFu /* T-QUEST8: "stage" of the setters that start the quest (Quest.Start, story events) */

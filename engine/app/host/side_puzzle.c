@@ -110,6 +110,7 @@ static const Step k_steps[] = {
     WAYSIDE(0x77545u), WAYSIDE(0x77567u), WAYSIDE(0x78BBDu), WAYSIDE(0x78C59u), WAYSIDE(0x8F4A2u),
     {"Da13Intro", 0, 0, OSK_SIDE_VISIT, 0x99C93u, 700, 0}, {"Da13Intro", 0, 0, OSK_SIDE_TALK, REFUGEE(39), 1, 0}, {"Da13Intro", 0, 0, OSK_SIDE_VISIT, 0xE66F9u, 500, 0}, {"Da13Intro", 0, 0, OSK_SIDE_WAIT, 0, 0, 30},
     {"MGR11", 10, 10, OSK_SIDE_TALK, 0x1C23Fu, 0, 0},
+    {"dunYngolBarrowQST", 0, 0, OSK_SIDE_TRIGGER, 0x434B7u, 0, 0},
     {"DBDestroy", 0, 0, OSK_SIDE_KILL, 0x1BDE8u, 0, 0}, {"DBDestroy", 10, 10, OSK_SIDE_TALK, 0xDD8FFu, 1, 0}, {"DBDestroy", 10, 10, OSK_SIDE_TALK, 0xDC2BEu, 1, 0}, {"DBDestroy", 10, 10, OSK_SIDE_TALK, 0x590E0u, 1, 0}, {"DBDestroy", 10, 10, OSK_SIDE_TALK, 0xE0D78u, 1, 0},
     {"DBDestroy", 20, 20, OSK_SIDE_TALK, 0x4BCC5u, 0, 0}, {"DBDestroy", 40, 40, OSK_SIDE_TALK, 0x4BCC5u, 0, 0},
     {"DBOlavaReadingMiscObjective", 0, 0, OSK_SIDE_TALK, 0x1BDEBu, 0, 0}, {"DBOlavaReadingMiscObjective", 10, 10, OSK_SIDE_TALK, 0x1A699u, 0, 0},

@@ -73,6 +73,23 @@ static u32 side_targets(OskQuestSys *qs, OskQuestTarget *t, u32 cap) {
     t->quest = SIDE.quest, t->objective = SIDE_OBJ;
     return 1;
 }
+static int side_friend(u32 ref) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    static u32 was, quest;
+    static int is;
+    int spoke = 0;
+    OskActorState as;
+    OskRecNpc n;
+    if (!side_on() || !SIDE.quest || !ref || ref == s_side_kill) return 0;
+    for (u32 i = 0; i < 8; i++) spoke |= s_side_spoke[i] == ref;
+    if (was != ref || quest != SIDE.quest) {
+        was = ref, quest = SIDE.quest;
+        is = 0;
+        for (u32 a = 0; a < 256u && !is; a++) is = osk_quest_alias_ref(qs, quest, a) == ref;
+        is = is && osk_actors_get(ref, &as) && osk_rec_lookup_row(&CB.npc, as.npc_id, &n, sizeof n) && ((n.acbs_flags & 0x20u) || spoke) && !osk_quest_actor_hostile_by_nature(qs, ref, as.npc_id);
+    }
+    return is;
+}
 static int side_thief(const OskSideGoal *g) { return g->how == OSK_SIDE_ROB || (g->how == OSK_SIDE_TAKE && g->item); }
 static void side_done(const char *how) {
     static const char *const k[] = {"nothing", "walk into", "use", "take", "visit", "kill", "loot", "give to", "break", "leave by", "talk to", "wait", "did", "cast at", "put on", "craft at", "rob"};

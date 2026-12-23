@@ -5961,8 +5961,18 @@ static int cb_blow_stops(const OskCombatCapsule *t, u32 source, u32 flags) {
     }
     return 0;
 }
-static void cb_apply_hits(const u8 *hit, int power) {
+/* Whoever stands too far to the side is not struck, whatever the blade passes on its way (TESV.exe 007e6960: the angle to the
+ * one struck against the attack's strike angle; ATKD of the playable races: 50 degrees, power attacks 35). A friend beside the
+ * player took the blow meant for the foe in front (dunHighGateRuinsQST: Anska died of them). */
+static int cb_in_strike_angle(u32 i, int power) {
+    const f32 dx = CB.caps[i].feet[0] - A.player.pos[0], dy = CB.caps[i].feet[1] - A.player.pos[1], d = sqrtf(dx * dx + dy * dy);
+    const f32 wide = (power ? 0.6109f : 0.8727f) + (d > CB.caps[i].radius ? asinf(CB.caps[i].radius / d) : 1.5708f);
+    return osk_combat_facing(A.player.pos, A.player.heading, CB.caps[i].feet, wide < 1.5708f ? wide : 1.5708f); /* (never who is behind) */
+}
+static void cb_apply_hits(const u8 *touched, int power) {
     u32 n = 0;
+    u8 hit[64] = {0};
+    for (u32 i = 0; i < CB.cap_n && i < 64u; i++) hit[i] = (u8)(touched[i] && cb_in_strike_angle(i, power));
     const int sweeps = app_sweeps(power);
     const u32 one = cb_aimed_at(hit);
     for (u32 i = 0; i < CB.cap_n; i++) {
@@ -6343,6 +6353,8 @@ static OskCombatant *enemy_bar_target(void) {
 /* autoplay (emulator captures without a controller): 3rd person, walk to the nearest live actor, fight */
 static int bot_spares(u32 ref); /* foes the test player leaves alone */
 static int bot_enemy(const OskCombatant *c, u32 ref);
+static u32 s_side_spoke[8], s_side_nspoke; /* whom he had a talk with last */
+static int side_friend(u32 ref); /* one of the quest's people, whatever blow went astray (side_bot.inc.h) */
 /* Whom the test player leaves alone: for good (essential people), or because he could not get to him (s_auto_far, bits of
  * auto_skip), and then until that one is here himself (a soldier from the balcony struck him for minutes, MQ201 222). */
 static u32 s_auto_far;
@@ -6433,13 +6445,13 @@ static void cb_autoplay(OskInput *in, f32 dt) {
         const f32 reach = osk_pcombat_reach(&CB.pc, &CB.gmst) + 40.f;
         for (u32 j = 0; j < CB.cap_n; j++) {
             const OskCombatant *o = osk_combatant_get(CB.cap_ref[j]);
-            if ((int)j == best || !o || (o->flags & (OSK_CBT_F_DEAD | OSK_CBT_F_HOSTILE))) continue;
+            if ((int)j == best || !o || (o->flags & OSK_CBT_F_DEAD) || ((o->flags & OSK_CBT_F_HOSTILE) && !side_friend(CB.cap_ref[j]))) continue;
             const f32 ox = CB.caps[j].feet[0] - A.player.pos[0], oy = CB.caps[j].feet[1] - A.player.pos[1], od = sqrtf(ox * ox + oy * oy);
             f32 oh = atan2f(ox, oy) - A.camera.yaw;
             while (oh > 3.14159265f) oh -= 6.28318531f;
             while (oh < -3.14159265f) oh += 6.28318531f;
             /* (the swing's arc is wide: Esbern a little to one side took four blows in the Ratway, MQ203 10, and fought him) */
-            if (od < reach + CB.caps[j].radius + 60.f && od <= d + 60.f && fabsf(oh) < 1.2f && fabsf(CB.caps[j].feet[2] - A.player.pos[2]) < 150.f) {
+            if (od < reach + CB.caps[j].radius + 110.f && od <= d + 110.f && fabsf(oh) < 1.5f && fabsf(CB.caps[j].feet[2] - A.player.pos[2]) < 150.f) {
                 in->lx = oh > 0.f ? -1.f : 1.f;
                 return;
             }
@@ -6496,7 +6508,7 @@ static int bot_wants_claw(void) {
            osk_quest_get_stage(qs, 0x00039645u) < 40 && osk_inv_count(osk_inv_player(), 0x00039647u) == 0;
 }
 static u32 s_side_kill; /* the one a side quest wants dead (side_bot.inc.h) */
-static int bot_enemy(const OskCombatant *c, u32 ref) { return (c->flags & OSK_CBT_F_HOSTILE) || (ref && ref == s_side_kill) || (ref == 0x00039655u && bot_wants_claw()); }
+static int bot_enemy(const OskCombatant *c, u32 ref) { return ((c->flags & OSK_CBT_F_HOSTILE) && !side_friend(ref)) || (ref && ref == s_side_kill) || (ref == 0x00039655u && bot_wants_claw()); }
 /* The test player has someone to fight. */
 static u32 bot_foe(void) { /* the first hostile one near him, 0 if none */
     for (u32 i = 0; i < CB.cap_n; i++) {
@@ -14003,7 +14015,7 @@ static void mq_frame(f32 dt) {
     if (osk_dialogue_active()) {
         const OskDialogueView *v = osk_dialogue_view();
         MQ.dlg_t += dt;
-        if (v->speaker != MQ.said_to) MQ.said_to = v->speaker, MQ.nsaid = 0;
+        if (v->speaker != MQ.said_to) MQ.said_to = v->speaker, MQ.nsaid = 0, s_side_spoke[s_side_nspoke++ % 8u] = v->speaker;
         if (v->speaking) {
             if (MQ.dlg_t > 2.f) osk_dialogue_skip(), MQ.dlg_t = 0.f;
         } else if (MQ.dlg_t > 0.7f) {
