@@ -5,9 +5,9 @@
 #include <sys/stat.h>
 
 const OskDataFormat osk_data_formats[] = {
-    {"records", 13}, {"scripts", 3}, {"questai", 7}, {"env", 2}, {"world", 3}, {"anims", 6}, {"tails", 1},
-    {"actors", 8}, {"player", 5}, {"meshes", 7}, {"world2", 4}, {"waters", 1}, {"lodblk", 2}, {"collision", 5}, {"navmesh", 3},
-    {"chargen", 1}, {"audio", 5}, {"voices", 4}, {"doors", 7}, {"effects", 7}, {"ui", 4}, {"worldmap", 1},
+    {"records", 15}, {"scripts", 3}, {"questai", 7}, {"env", 2}, {"world", 3}, {"anims", 6}, {"horses", 1}, {"tails", 2},
+    {"actors", 9}, {"player", 7}, {"meshes", 8}, {"world2", 4}, {"waters", 1}, {"lodblk", 2}, {"collision", 5}, {"navmesh", 3},
+    {"chargen", 1}, {"audio", 5}, {"voices", 4}, {"doors", 8}, {"effects", 9}, {"ui", 6}, {"worldmap", 1},
     {"lodsnow", 1}, {"occmesh", 3}, {"actorlod", 1}, {"textail", 1}, {"relayout", 1}, {"atsolid", 1}, {"physics", 5},
     {NULL, 0}};
 

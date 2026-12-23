@@ -328,7 +328,7 @@ void osk_arrows_update(const OskArrowWorld *w, f32 dt, OskArrowHitFn fn, void *u
             f32 best = end;
             u32 who = ~1u;
             for (u32 k = 0; k < w->cap_n && k < 64u; k++) {
-                if (passed[k] || w->cap_ref[k] == a->shooter) continue;
+                if (passed[k] || w->cap_ref[k] == a->shooter || (a->shooter == OSK_ARROW_PLAYER && w->player_rides && w->cap_ref[k] == w->player_rides)) continue;
                 const f32 s = strikes(a->pos, q, &w->caps[k]);
                 if (s >= 0.f && s < best) best = s, who = k;
             }

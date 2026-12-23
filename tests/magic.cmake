@@ -3,6 +3,8 @@ osk_add_test(test_magic magic_test.c LIBS osk_magic osk_save osk_combat osk_core
 if(UNIX AND NOT APPLE)
   target_link_libraries(test_magic PRIVATE m)
 endif()
+osk_add_test(test_cast_art cast_art_test.cpp LIBS osk_core)
+osk_add_test(test_body_fx body_fx_test.cpp LIBS osk_fx osk_asset osk_platform osk_core)
 if(TARGET oskc_lib AND TARGET osk_actor AND TARGET osk_dialogue AND TARGET osk_hud AND TARGET osk_audio AND TARGET osk_fx)
   osk_add_test(test_magic_hands magic_hands_test.cpp
     ${OSK_ROOT}/engine/app/app_magic.c ${OSK_ROOT}/engine/app/app_skills.c ${OSK_ROOT}/engine/app/fx_art.c

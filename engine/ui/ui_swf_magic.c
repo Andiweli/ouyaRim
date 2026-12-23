@@ -220,7 +220,6 @@ static u32 sign_of(const Row *r) {
 static void unlock_selected_shout(const Row *r) {
     if (!r || r->s.kind != OSK_UI_SHOUT) return;
     if (r->s.words >= 3) {
-        osk_ui_notice("All words of this shout are already unlocked.");
         return;
     }
     if (!W.ctx || W.ctx->dragon_souls == 0) {
@@ -231,7 +230,7 @@ static void unlock_selected_shout(const Row *r) {
         ui_swf_sound("UIShoutUnlock");
         fill();
     } else {
-        osk_ui_notice("No learned words available to unlock.");
+        ui_swf_sound("UIActivateFail");
     }
 }
 
@@ -272,6 +271,7 @@ static int magic_buttons(u32 pressed) {
     }
     if (pressed & OSK_BTN_TRIANGLE && r && r->s.kind != OSK_UI_ACTIVE) {
         osk_favorite_toggle(r->s.form);
+        osk_ui_help_first(OSK_HELP_FAVORITES);
         fill();
     }
     return 0;

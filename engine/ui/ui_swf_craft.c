@@ -1,6 +1,7 @@
 /* The crafting stations: Skyrim's craftingmenu movie and what all of them share (ui_swf_craft.h). What each does:
  * ui_craft_smith.c (forge, smelter, tanning rack, cooking pot, grindstone, workbench), ui_craft_magic.c (alchemy lab,
  * enchanter). */
+#include "ui/ui_help.h"
 #include "ui/ui_swf_craft.h"
 
 #include <stdio.h>
@@ -153,6 +154,9 @@ static void craft_open(void) {
     s_ready = s_clear = 0;
     s_select = NULL;
     craft.item = 0;
+    if (craft.f.bench == 3 || craft.f.bench == 4) osk_ui_help_first(OSK_HELP_ENCHANTING);
+    else if (craft.f.bench == 5 || craft.f.bench == 6) osk_ui_help_first(OSK_HELP_ALCHEMY);
+    else ui_help_bench(craft.f.keyword);
     swfm_call("Menu.gotoAndStop", 1, &frame);
     swfm_call("SetPlatform", 2, plat);
     swfm_call("Menu.Initialize", 0, NULL);

@@ -3105,6 +3105,14 @@ static void let_go(OskQuestSys *qs, RefState *r) {
         if (qs->alias_fill[qs->qapk[i].slot] == r->form && (qs->qstate[qs->qapk[i].qi].flags & QS_RUNNING)) return;
     if (qs->wf.let_go(qs->wf.user, r->form, r->pos, r->world, r->cell)) r->flags &= ~(u32)RS_MOVED;
 }
+/* Nobody walks him any more and it was his own day he went about, no script put him there: his schedule has him again. (Skulvar
+ * was taken home for the night and stayed there for good: far from the player he got no slot, and in his house he is far.) */
+static void back_to_schedule(OskQuestSys *qs, u32 ref) {
+    RefState *r = osk_q_ref(qs, ref, 0);
+    if (!r || (r->flags & (RS_MOVED | RS_DYNAMIC)) != RS_MOVED || RS_PLACE(r->flags) || osk_q_ref_loaded(qs, ref) || !osk_q_refl(qs, ref)) return;
+    r->flags &= ~(u32)RS_MOVED;
+    osk_q_bump_enable_gen(qs);
+}
 static void scan_step(OskQuestSys *qs) {
     if (!s_scan.active || s_scan.qs != qs || s_scan.nquest != qs->nquest || s_scan.nqapk != qs->nqapk ||
         s_scan.nqnpk != qs->nqnpk) {
@@ -3181,7 +3189,8 @@ static void scan_step(OskQuestSys *qs) {
         if (keep) continue;
         if (a->pkg && !a->done) send_pkg_event(qs, a, qs->n_onpackageend, a->pkg);
         dismount(qs, a);
-        if (!ai_flies(qs, a)) let_go(qs, osk_q_ref(qs, a->ref, 0));
+        if (a->src == AI_SRC_NPC || a->src == AI_SRC_NONE) back_to_schedule(qs, a->ref);
+        else if (!ai_flies(qs, a)) let_go(qs, osk_q_ref(qs, a->ref, 0));
         memset(a, 0, sizeof *a);
         qs->ai_ref[i] = 0;
         qs->ai_st.tracked--;
@@ -3353,7 +3362,9 @@ static void load_pass_step(OskQuestSys *qs) {
                     if (qa[ai].id == alias) { ref = qs->alias_fill[qr->aliases.first + ai]; break; }
                 }
             }
-            if (ref != l->ref) { if (l->loaded && l->ref) load_event(qs, l, 0); l->ref = ref; l->loaded = 0; l->loc_known = 0; }
+            /* emptied or given to another: nobody hears OnUnload for that, the reference is still there (the carriage's seat
+             * is let go as the player climbs in: an OnUnload then would forget where the ride was going) */
+            if (ref != l->ref) { l->ref = ref; l->loaded = 0; l->loc_known = 0; }
             static struct { const OskQuestSys *qs; const void *refl; u32 ref; const OskRecRefLoc *rl; } s_load_rl[OSK_Q_LOAD_MAX];
             const u32 lidx = (u32)(l - qs->load);
             const OskRecRefLoc *rl = NULL;
@@ -4963,6 +4974,7 @@ static const struct { u32 furn; const char *clip; } kFloorIdle[] = {
     {0x000D873Eu, "mt_wounded_03"}, {0x000E8E4Eu, "idlekneelidle"}, {0x000F11F1u, "idleblessingkneel_loop"},
     {0x000F9AA1u, "idleblessingkneel_loop"}, {0x000C4EFDu, "idlesit_crosslegged"}, {0x00108D3Cu, "idlesit_crosslegged"},
     {0x000C482Eu, "idlelaydown"}, {0x000E605Cu, "idlelaydown"},
+    {0x00103442u, "carttraveldriveridle"}, /* CartFurnitureDriver: a carriage's driver, up on his seat */
     {0x0010ACAAu, "idlewriteledgeridle"}, /* HadvarWriteLedger: the list at Helgen's block, book and quill in hand */
 };
 u64 osk_quest_furniture_floor_clip(const OskQuestSys *qs, u32 furn_ref) {
@@ -7055,6 +7067,24 @@ int osk_quest_actors_hostile(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b
     return enemy || actor_aggression(qs, a, osk_q_actor_npc_part_as(qs, a, npc_a, OSK_TPL_AI_DATA)) >= 1.5f;
 }
 
+f32 osk_quest_actors_near(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b) {
+    if (!qs || !a || !b || a == b || b == OSK_PLAYER_REF || ref_dead(qs, a) || ref_dead(qs, b) || osk_quest_ignores_combat(qs, a)) return 0.f;
+    if (side_of(qs, a) != a || side_of(qs, b) != b) return 0.f; /* (somebody's own: osk_quest_actors_hostile) */
+    const OskRecNpc *na = osk_q_actor_npc_part_as(qs, a, npc_a, OSK_TPL_AI_DATA);
+    if (!na || !(na->ai[6] & 1) || na->ai[1] < 2) return 0.f; /* (as for the player: deer have a radius and are cowards) */
+    u32 fa[24], fb[24];
+    const u32 ca = actor_factions(qs, a, npc_a, fa, 24), cb = actor_factions(qs, b, npc_b, fb, 24);
+    for (u32 i = 0; i < ca; i++)
+        for (u32 j = 0; j < cb; j++) {
+            const int re = fa[i] == fb[j] ? 2 : osk_q_faction_reaction(qs, fa[i], fb[j]);
+            if (re >= 2) return 0.f;
+        }
+    return (f32)na->aggro_radius;
+}
+int osk_quest_confidence(OskQuestSys *qs, u32 actor, u32 npc) {
+    const OskRecNpc *na = qs ? osk_q_actor_npc_part_as(qs, actor, npc, OSK_TPL_AI_DATA) : NULL;
+    return na ? na->ai[1] : 2;
+}
 int osk_quest_actor_friend(OskQuestSys *qs, u32 actor) {
     const RefState *r = osk_q_ref(qs, actor, 0);
     if (r && r->flags & RS_IGNORE_FRIEND) return 2;

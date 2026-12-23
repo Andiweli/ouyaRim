@@ -367,11 +367,10 @@ half3 osk_grade(half3 y)
 #endif
 }
 
-/* A particle's picture fades towards its corners. A turn of half the length marks a piece of a ribbon (engine/fx/particles.c),
- * which goes on in the next piece: no fade. */
-float osk_billboard_fade(float2 k, float2 turn)
+/* A particle's picture fades towards its corners (k: -1 .. 1 from side to side). */
+float osk_billboard_fade(float2 k)
 {
-    return saturate(1.25 - 0.85 * dot(k, k) * saturate(1.4 * dot(turn, turn) - 0.36));
+    return saturate(1.25 - 0.85 * dot(k, k));
 }
 
 /* A light added to the picture (source x its alpha). Where a channel is above 1, an 8-bit target cuts it before the alpha is

@@ -1,0 +1,34 @@
+/* inc_shine_frag.cg - what a metal mirrors (inc_shine_vert.cg), added to the picture. Not a program.
+ * Options: OSK_ENVMASK  how much, from its own texture (red); else the normal map's alpha
+ *          OSK_CUT      a surface with holes: none of it where its own alpha test cuts
+ *          OSK_CLEAR    a see-through surface: as much as it is there */
+#include "inc_common.cg"
+
+half4 main(float2 vUV : TEXCOORD0, half4 vLight : TEXCOORD1, half3 vR : TEXCOORD2, half3 vX : TEXCOORD3, half3 vY : TEXCOORD4,
+#if defined(OSK_CUT) || defined(OSK_CLEAR)
+           uniform sampler2D uDiffuse : TEXUNIT0,
+#endif
+#ifdef OSK_ENVMASK
+           uniform sampler2D uEnvMask : TEXUNIT3,
+#endif
+           uniform sampler2D uNormal : TEXUNIT1,
+           uniform samplerCUBE uEnv : TEXUNIT2) : COLOR
+{
+    half4 nm = (half4)tex2D(uNormal, vUV);
+#ifdef OSK_ENVMASK
+    half k = (half)tex2D(uEnvMask, vUV).r;
+#else
+    half k = nm.a;
+#endif
+#if defined(OSK_CUT) || defined(OSK_CLEAR)
+    half a = (half)tex2D(uDiffuse, vUV).a * vLight.a;
+#ifdef OSK_CUT
+    k *= (half)step(uMat[OSK_M_PARAMS].x, (float)a);
+#else
+    k *= a;
+#endif
+#endif
+    half2 b = nm.xy * (half)2.0 - (half)1.0;
+    half3 c = (half3)texCUBE(uEnv, vR + vX * b.x + vY * b.y).rgb * (vLight.rgb * k);
+    return half4(osk_grade(c), 1.0);
+}

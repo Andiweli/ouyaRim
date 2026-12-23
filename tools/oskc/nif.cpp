@@ -945,6 +945,10 @@ private:
         Xf w = Xf::mul(parent, o.local);
         std::memcpy(ps.world, w.m, sizeof ps.world);
         ps.animated = ctx.animated;
+        if (ctx.billboard && ctx.billboard_mode == 5) {
+            ps.upright = true;
+            for (int k = 0; k < 3; k++) ps.up_at[k] = ctx.billboard_xf[k * 4 + 3], ps.up_axis[k] = ctx.billboard_xf[k * 4 + 2], ps.up_front[k] = ctx.billboard_xf[k * 4 + 1];
+        }
         // NiGeometry (Skyrim LE): data, skin instance, material data, shader, alpha
         s32 data = r.s32_();
         r.s32_();
@@ -1013,6 +1017,21 @@ private:
                     want = r.u32_() == 5;
                 }
                 auto it = seq_binds_.find(c);
+                const int drives = light ? 0 : t == "NiPSysEmitterSpeedCtlr" ? 1 : t == "NiPSysEmitterInitialRadiusCtlr" ? 2 :
+                                   t == "NiPSysEmitterLifeSpanCtlr" ? 3 : t == "NiPSysGravityStrengthCtlr" ? 4 : 0;
+                if (drives && it != seq_binds_.end()) {
+                    r.skip(2 + 4 * 4 + 4 + 4); // as below, then whose
+                    const std::string whose = str(r);
+                    for (const SeqBind &sb : it->second) {
+                        NifShaderAnim a;
+                        a.flags = (u16)((sb.cycle & 3u) << 1);
+                        a.frequency = sb.frequency, a.start = sb.start, a.stop = sb.stop;
+                        if (valid(sb.interp)) read_anim_interpolator(sb.interp, a);
+                        if (a.interp_type != "NiFloatInterpolator") continue;
+                        NifParticleSystem::Clip &cl = clips[sb.name];
+                        (drives == 1 ? cl.speed : drives == 2 ? cl.radius : drives == 3 ? cl.life : cl.pull[whose]) = a;
+                    }
+                }
                 if (want && it != seq_binds_.end())
                     for (const SeqBind &sb : it->second) {
                         NifParticleSystem::Clip &cl = clips[sb.name];
@@ -1093,10 +1112,16 @@ private:
         check_consumed(r, b);
     }
 
+    std::string name_of(s32 b) const { // of a node or shape
+        if (!valid(b)) return "";
+        Reader r = block(b);
+        return str(r);
+    }
+
     void read_psys_modifier(s32 m, NifParticleSystem &ps, PsysPending &pend) {
         const std::string &t = type(m);
         Reader r = block(m);
-        str(r);                      // name
+        const std::string mod_name = str(r);
         r.u32_();                    // order
         r.s32_();                    // target
         bool active = r.u8_() != 0;
@@ -1161,6 +1186,7 @@ private:
             g.turbulence_scale = r.f32_();
             g.world_aligned = r.u8_() != 0;
             g.active = active;
+            g.name = mod_name;
             ps.gravity.push_back(g);
         } else if (t == "NiPSysBombModifier") {  // pushes away from a node, or (deltaV < 0) pulls to it
             NifParticleSystem::Gravity g;
@@ -1300,6 +1326,7 @@ private:
                 if (valid(obj) && obj == (s32)ps.block) { std::memcpy(m, ps.world, 48); return true; }
                 return false;
             };
+            ps.emitter_node = name_of(pd.emitter_obj >= 0 || pd.mesh_blocks.empty() ? pd.emitter_obj : pd.mesh_blocks[0]);
             if (!ps.emitter_type.empty() && ps.emitter_type != "NiPSysMeshEmitter") {
                 ps.emitter_world_valid = world_of(pd.emitter_obj, ps.emitter_world);
                 if (!ps.emitter_world_valid) {

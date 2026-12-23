@@ -380,6 +380,8 @@ int osk_combat_facing(const f32 from[3], f32 heading, const f32 target[3], f32 h
 enum { OSK_CBT_F_HOSTILE = 1u << 0, OSK_CBT_F_DEAD = 1u << 1, OSK_CBT_F_IN_COMBAT = 1u << 2, OSK_CBT_F_ESSENTIAL = 1u << 3,
        OSK_CBT_F_PROTECTED = 1u << 4 /* protected (not essential): mends faster out of combat */ };
 
+enum { OSK_MOOD_FEAR = 1, OSK_MOOD_FRENZY = 2, OSK_MOOD_CALM = 4, OSK_MOOD_RALLY = 8 };
+
 /* RACE / NPC_ ATKD: what an attack makes of the weapon's damage and stagger. */
 enum { OSK_ATTACK_LIGHT = 0, OSK_ATTACK_POWER, OSK_ATTACK_BASH };
 typedef struct OskAttackData { f32 damage, stagger; } OskAttackData;
@@ -415,8 +417,12 @@ typedef struct OskCombatant {
     f32 other_damage, other_reach; /* without its weapon (the race's); with it while `close` */
     f32 lost_t, far_t;       /* how long it has not noticed the player it fights / been too far from (osk_combat_lost) */
     f32 last_seen[3];        /* where the player was when it last did */
-    u8 searches, brawls, pad_l[2]; /* it is searching; a fist fight */
+    u8 searches;             /* it is searching */
+    u8 flees;                /* runs from whom it is in a fight with */
+    u8 mood;                 /* OSK_MOOD_*: what an illusion spell has it do */
+    u8 brawls;               /* a fist fight */
     OskAttackData atk[3];    /* OSK_ATTACK_*: what its race's attack data makes of its blows (damage 0 = not looked up) */
+    f32 mood_t;              /* seconds of an enchantment's fear left (a spell's ends with its effect) */
 } OskCombatant;
 
 static inline int osk_combatant_staggered(const OskCombatant *c) { return c && (c->stagger_t > 0.f || c->paralyze_t > 0.f); }

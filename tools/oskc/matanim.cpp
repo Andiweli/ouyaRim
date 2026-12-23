@@ -337,6 +337,7 @@ std::vector<MatAnimTrack> build_matanim_tracks(const NifMaterial &m, const OskMa
             for (int c = 0; c < 3; c++) tr.t.aux[c] = m.specular[c];
         if (tgt == OSK_MATANIM_ALPHA_TEST_REF)
             for (auto &k : tr.keys) k.value[0] = std::min(255.f, std::max(0.f, k.value[0]));
+        tr.t.state = a.state;
         if (tr.keys.size() == 1) {  // constant: drop when it equals the rest value
             bool at_rest = true;
             for (u32 c = 0; c < tr.t.components; c++) {
@@ -345,7 +346,9 @@ std::vector<MatAnimTrack> build_matanim_tracks(const NifMaterial &m, const OskMa
             }
             if (at_rest) { drop("constant at the rest value"); continue; }
         }
-        if (out.size() >= OSK_MATANIM_MAX_TRACKS) { drop("more than OSK_MATANIM_MAX_TRACKS tracks"); continue; }
+        size_t beside = 0;
+        for (const MatAnimTrack &o : out) beside += o.t.state == tr.t.state;
+        if (beside >= OSK_MATANIM_MAX_TRACKS) { drop("more than OSK_MATANIM_MAX_TRACKS tracks"); continue; }
         if (rs) st.resampled++;
         if (raised) st.tolerance_raised++;
         if (m.kind == NifMaterial::LIGHTING && (tgt == OSK_MATANIM_EMISSIVE_MULT || tgt == OSK_MATANIM_EMISSIVE_COLOR) &&
@@ -370,7 +373,7 @@ std::vector<u8> write_matanim_table(const std::vector<std::vector<MatAnimTrack>>
         OskMatAnimMaterial am{};
         am.material = (u16)mi;
         am.track_first = (u16)tracks.size();
-        am.track_count = (u16)std::min<size_t>(v.size(), OSK_MATANIM_MAX_TRACKS);
+        am.track_count = (u16)std::min<size_t>(v.size(), OSK_MATANIM_MAX_STATE_TRACKS);
         for (u32 i = 0; i < am.track_count; i++) {
             OskMatAnimTrack t = v[i].t;
             t.key_first = (u16)keys.size();
@@ -417,7 +420,7 @@ std::string validate_matanim(const u8 *p, size_t n) {
         OskMatAnimMaterial am;
         std::memcpy(&am, p + mo + i * sizeof am, sizeof am);
         if (am.material >= h.material_count) return "matanim material out of range";
-        if (!am.track_count || am.track_count > OSK_MATANIM_MAX_TRACKS || am.track_first + am.track_count > t.track_count)
+        if (!am.track_count || am.track_count > OSK_MATANIM_MAX_STATE_TRACKS || am.track_first + am.track_count > t.track_count)
             return "matanim track range";
     }
     for (u32 i = 0; i < t.track_count; i++) {

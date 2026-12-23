@@ -18,6 +18,7 @@ typedef struct OskUiSwfHost {
     void (*poly)(int image /* 0 = plain colour */, const SwfQuad *q);
     void (*sound)(const char *editor_id); /* optional */
     void (*item_sound)(u32 form, int up); /* optional: taken or put on, let go or taken off */
+    void (*sound_loop)(const char *editor_id, int on); /* optional: one at a time */
 } OskUiSwfHost;
 
 /* root: the data folder; the movies are there, else in ux0:data/opensk/. */

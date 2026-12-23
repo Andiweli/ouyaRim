@@ -8,7 +8,7 @@ extern "C" {
 typedef struct OskMenuInput { u32 previous; f32 hold; int used; } OskMenuInput;
 typedef enum OskMenuShortcut {
     OSK_MENU_SHORTCUT_NONE, OSK_MENU_SHORTCUT_TWEEN, OSK_MENU_SHORTCUT_INVENTORY,
-    OSK_MENU_SHORTCUT_WAIT, OSK_MENU_SHORTCUT_MAGIC, OSK_MENU_SHORTCUT_CAMERA
+    OSK_MENU_SHORTCUT_WAIT, OSK_MENU_SHORTCUT_MAGIC, OSK_MENU_SHORTCUT_CAMERA, OSK_MENU_SHORTCUT_KEY1, OSK_MENU_SHORTCUT_KEY2
 } OskMenuShortcut;
 OskMenuShortcut osk_menu_input(OskMenuInput *state, const OskInput *in, f32 dt, int enabled);
 #ifdef __cplusplus

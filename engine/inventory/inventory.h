@@ -82,7 +82,8 @@ typedef struct OskItemInfo {
     u32 form;
     u32 fourcc;          /* record type ('WEAP', ...), 0 unknown */
     u8 kind;             /* OskItemKind */
-    u8 anim_type;        /* WEAP DNAM animation type (0 h2h, 1 sword, 2 dagger, 3 axe, 4 mace, 5 2h sword, 6 2h axe, 7 bow, 8 staff, 9 crossbow) */
+    u8 anim_type;        /* WEAP DNAM animation type (0 h2h, 1 sword, 2 dagger, 3 axe, 4 mace, 5 2h sword, 6 2h axe, 7 bow, 8 staff, 9 crossbow);
+                          * SCRL: 1 = for both hands (ETYP) */
     u8 effect_count;
     u8 playable;         /* 0 for non-playable armour addons / skins (never shown) */
     u32 flags;           /* ALCH ENIT flags, BOOK DATA flags, AMMO flags */
@@ -310,7 +311,7 @@ typedef struct OskInvEquipStats {
     f32 offhand_damage, offhand_weight, offhand_reach, offhand_speed;
     u32 offhand_anim;
     u32 torch;           /* equipped carryable LIGH form in left hand (0 none) */
-    u32 scroll;          /* equipped SCRL form (0 none) */
+    u32 scroll, offhand_scroll; /* SCRL in the right and the left hand (0 none) */
     u8 dual_wield;       /* 1 = both weapon and offhand_weapon equipped */
     u8 pad_e[3];
 } OskInvEquipStats;

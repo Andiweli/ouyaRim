@@ -1,5 +1,5 @@
 // Particle runtime fixes reached from the world (engine/fx/particles.c):
-//  - a strip emitter whose ribbons fill the TRAIL_TILES slab must not write the instance past its end;
+//  - a strip emitter with more ribbons than their memory holds must not write past its end;
 //  - the menu's model takes its fade alpha every frame, not only when the model changes;
 // The frame allocator is replaced here (core/frame.c is then not linked from the archive): every frame allocation gets a
 // guard band, checked after each frame. (The menu init's world-cell replay is covered in world_stream_test.cpp.)
@@ -112,8 +112,7 @@ static std::vector<u8> make_payload(u16 flags, f32 speed, f32 radius, f32 birth)
 
 static int always_enabled(u32, u32) { return 1; }
 
-// A fast, thin strip: each particle's ribbon is ~1000 tiles, so the slab fills on the first particles and every later
-// particle of the frame would have written its head instance at s->inst[TRAIL_TILES].
+// Many particles of a strip: their ribbons are more than one emitter's memory holds (2048 vertices, 6144 indices).
 static void ribbon_overflow() {
     std::vector<u8> pl = make_payload(OSK_PSYS_F_STRIP, 600.f, 0.5f, 30.f);
     TCHECK(osk_particles_menu_init(pl.data(), (u32)pl.size()) == OSK_OK);
@@ -127,16 +126,18 @@ static void ribbon_overflow() {
     for (int f = 0; f < 90; f++) {
         osk_frame_next();
         dl.count = 0;
-        osk_particles_menu_frame(kKey, w, 1.f, 1.f, 1.f / 30.f, &v, &dl);
+        osk_particles_menu_frame(kKey, w, 1.f, 1.f, 1.f / 60.f, &v, &dl);
         for (u32 i = 0; i < dl.count; i++)
             if (dl.items[i].particles) {
-                TCHECK(dl.items[i].particles->count <= 1024u);
-                if (dl.items[i].particles->count > drawn_max) drawn_max = dl.items[i].particles->count;
+                const OskParticleDraw *pd = dl.items[i].particles;
+                TCHECK(!pd->inst && pd->verts && pd->nverts <= 2048u && pd->nidx <= 6144u && pd->nidx % 3u == 0u);
+                for (u32 k = 0; k < pd->nidx; k++) TCHECK(pd->idx[k] < pd->nverts);
+                if (pd->nverts > drawn_max) drawn_max = pd->nverts;
             }
         osk_res_update();
     }
     osk_frame_next();
-    TCHECK(drawn_max == 1024u); // the slab did fill
+    TCHECK(drawn_max > 2000u); // it did fill
     TCHECK(!g_guard_hit);
     std::printf("ribbon: drawn max %u, guard %s\n", drawn_max, g_guard_hit ? "HIT" : "intact");
     osk_particles_menu_shutdown();

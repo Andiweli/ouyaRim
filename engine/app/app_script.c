@@ -2,6 +2,7 @@
 #include "app/app_script.h"
 #include "actor/actor.h"
 #include "app/app_magic.h"
+#include "app/imod.h"
 #include "combat/combat.h"
 #include "core/log.h"
 #include "fx/particles.h"
@@ -45,6 +46,18 @@ static u32 buttons(const char *s) {
     return b;
 }
 
+/* The nearest person or animal, alive or dead ("@"); no ref_id: nobody. */
+static OskActorState nearest_body(const f32 at[3]) {
+    OskActorState as[64], body = {0};
+    const u32 n = osk_actors_list(as, 64);
+    f32 most = 4e6f;
+    for (u32 i = 0; i < n; i++) {
+        const f32 dx = as[i].pos[0] - at[0], dy = as[i].pos[1] - at[1];
+        if (dx * dx + dy * dy < most) most = dx * dx + dy * dy, body = as[i];
+    }
+    return body;
+}
+
 /* solve SECONDS: the puzzle nearby (pillars and their lever, a claw door's rings) as a player does it: he stands before each part, looks
  * at it until the prompt names it, and presses CROSS. 1 = its door is open. */
 static int solve_step(OskQuestSys *qs, const f32 me[3], f32 dt) {
@@ -73,14 +86,17 @@ static int solve_step(OskQuestSys *qs, const f32 me[3], f32 dt) {
     spot++, t = 0.3f;
     return 0;
 }
-/* use REF: he stands round it, looks at it until the prompt names it, and presses CROSS. 1 = pressed. */
+/* use REF: he stands round it (a thing or a person), looks at it until the prompt names it, and presses CROSS. 1 = pressed. */
 static int use_step(u32 ref, f32 dt) {
     static u32 at_ref;
     static int spot, seen;
     static f32 t;
     f32 m[12];
     if (ref != at_ref) at_ref = ref, spot = 0, seen = 0, t = 0.f;
-    if ((t -= dt) > 0.f || !osk_world_ref_matrix(ref, m)) return 0;
+    if ((t -= dt) > 0.f) return 0;
+    OskActorState body = {0};
+    if (osk_actors_get_loaded(ref, &body)) memset(m, 0, sizeof m), m[3] = body.pos[0], m[7] = body.pos[1], m[11] = body.pos[2];
+    else if (!osk_world_ref_matrix(ref, m)) return 0;
     if (spot & 1 && osk_app_test_aim(NULL) == ref) { /* a player has looked at it for a moment (its scripts are loaded meanwhile) */
         if (!seen) { seen = 1, t = 0.4f; return 0; }
         SC.press = OSK_BTN_CROSS, at_ref = 0;
@@ -90,7 +106,7 @@ static int use_step(u32 ref, f32 dt) {
     if (spot & 1) spot++;
     const int k = spot / 2;
     static const f32 up[4] = {40.f, 90.f, 10.f, 140.f}, below[4] = {0.f, 60.f, 110.f, 160.f};
-    const f32 w = (f32)(k % 8) * 0.7853982f, far = k / 8 % 2 ? 70.f : 115.f;
+    const f32 w = (f32)(k % 8) * 0.7853982f + body.heading, far = k / 8 % 2 ? 70.f : 115.f;
     const f32 p[3] = {m[3] + sinf(w) * far, m[7] + cosf(w) * far, m[11] + 10.f - below[k / 64 % 4]};
     osk_app_teleport(p, w + 3.14159265f);
     osk_app_test_aim((f32[3]){m[3], m[7], m[11] + up[k / 16 % 4] - below[k / 64 % 4]});
@@ -164,6 +180,23 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             osk_app_exposure_probe(e);
             printf("script: EYE %.3f shown %.4f scene %.4f fast %.4f slow %.4f k %.3f up %.2f\n", (double)SC.waited, (double)e[1], (double)e[5], (double)e[4], (double)e[3], (double)e[0], (double)-F->view.view[10]);
             if (SC.waited < (f32)atof(a)) return 0;
+#ifdef __vita__
+        } else if (!strcmp(cmd, "help")) { /* 0, 1: the boxes that explain a thing the first time */
+            osk_ui_help_enable(atoi(a));
+        } else if (!strcmp(cmd, "shine")) { /* 0, 1: what metals mirror (2: only the work of its vertices) */
+            osk_gfx_set_shine(atoi(a));
+        } else if (!strcmp(cmd, "gpu")) { /* what the graphics chip takes for a frame here, with and without the metals' mirrors */
+            static double sum[3];
+            static u32 cnt[3], on, seen;
+            if (SC.waited <= 0.f) memset(sum, 0, sizeof sum), memset(cnt, 0, sizeof cnt), on = 1, seen = 0, osk_gfx_set_gpu_timing(6);
+            const f32 ms = osk_gfx_stats()->gpu_frame_ms;
+            if (ms > 0.f) sum[on] += (double)ms, cnt[on]++, osk_gfx_set_shine((int)(on = (on + 1u) % 3u));
+            if (osk_gfx_extra_stats()->shine_draws > seen) seen = osk_gfx_extra_stats()->shine_draws;
+            if (SC.waited < 9.f) return 0;
+            osk_gfx_set_gpu_timing(0), osk_gfx_set_shine(1);
+            printf("script: GPU %.2f ms, without mirrors %.2f ms, their vertices alone %.2f ms (%u, %u, %u frames), %u mirrors, %u draws\n", sum[1] / (cnt[1] ? cnt[1] : 1u), sum[0] / (cnt[0] ? cnt[0] : 1u),
+                   sum[2] / (cnt[2] ? cnt[2] : 1u), (unsigned)cnt[1], (unsigned)cnt[0], (unsigned)cnt[2], (unsigned)seen, (unsigned)osk_gfx_stats()->draw_calls);
+#endif
         } else if (!strcmp(cmd, "walk")) {
             SC.walks = SC.waited < (f32)atof(a);
             if (SC.walks) return 0;
@@ -176,7 +209,11 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             if (SC.waited == 0.f) { osk_app_travel(in ? 0 : q, in ? q : 0, v, v[3]); return 0; }
             if (F->transition != OSK_APP_TRANSITION_NONE || SC.waited < 1.f) return 0;
         }
-        else if (!strcmp(cmd, "activate")) { sscanf(a, "%x", &q); osk_quest_activate(qs, q, 0x14u); }
+        else if (!strcmp(cmd, "activate")) {
+            if (a[0] == '@') q = nearest_body(F->player_pos).ref_id;
+            else sscanf(a, "%x", &q);
+            osk_quest_activate(qs, q, 0x14u);
+        }
         else if (!strcmp(cmd, "cast")) {
             sscanf(a, "%x", &q);
             const f32 p[3] = {F->player_pos[0], F->player_pos[1] + 150.f, F->player_pos[2]};
@@ -210,6 +247,15 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             if (SC.waited < secs) return 0;
         } else if (!strcmp(cmd, "hold")) { /* on through the next steps, until "hold 0" */
             SC.press |= SC.held = buttons(a);
+        } else if (!strcmp(cmd, "shout")) { /* SHOU WOOP WOOP WOOP: he knows it with these words, and it goes into the voice slot */
+            u32 w[3] = {0};
+            sscanf(a, "%x %x %x %x", &q, &w[0], &w[1], &w[2]);
+            if (SC.waited == 0.f) {
+                for (int i = 0; i < 3; i++) if (w[i]) osk_quest_set_word_state(qs, w[i], OSK_QWORD_LEARNED | OSK_QWORD_UNLOCKED);
+                osk_quest_add_spell(qs, 0x14u, q, 1);
+            }
+            if (SC.waited < 1.f) return 0;
+            printf("script: shout %08x: %d\n", q, app_magic_equip_shout(q));
         } else if (!strcmp(cmd, "equip")) { /* FORM [hand: 0 right, 1 left] */
             int hand = 0;
             sscanf(a, "%x %d", &q, &hand);
@@ -228,6 +274,12 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             sscanf(a, "%x %x", &q, &who);
             if (osk_actors_test_furniture(who, q, osk_app_collision(), what, sizeof what) != 2 && SC.waited < SC.limit) return 0;
             printf("script: work %08x: %s after %.1f s\n", q, what, (double)SC.waited);
+        } else if (!strcmp(cmd, "eyes")) { /* what the eye adaptation measures and stands at */
+            f32 e[6];
+            osk_app_exposure_probe(e);
+            printf("script: eye: scene %.3f adapt %.3f fast %.3f, the picture itself %.3f\n", (double)e[5], (double)e[3], (double)e[4], (double)e[1]);
+        } else if (!strcmp(cmd, "noimod")) { /* takes the screen effects of scripts away (a word wall's dark) */
+            osk_imod_reset();
         } else if (!strcmp(cmd, "particles")) { /* the emitters that are at work, in the log */
             osk_particles_log_slots();
         } else if (!strcmp(cmd, "prop")) { /* REF: how a placed thing that moves stands */
@@ -308,20 +360,18 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             v[0] = 150.f, v[2] = 40.f;
             OskActorState body = {0};
             if (a[0] == '@') { /* the nearest person, alive or dead */
-                OskActorState as[64];
-                const u32 n = osk_actors_list(as, 64);
-                f32 most = 4e6f;
                 sscanf(a + 1, "%f %f %f", &v[0], &v[1], &v[2]);
-                for (u32 i = 0; i < n; i++) {
-                    const f32 dx = as[i].pos[0] - F->player_pos[0], dy = as[i].pos[1] - F->player_pos[1];
-                    if (dx * dx + dy * dy < most) most = dx * dx + dy * dy, body = as[i];
-                }
+                body = nearest_body(F->player_pos);
                 q = body.ref_id;
                 memset(m, 0, sizeof m), m[3] = body.pos[0], m[7] = body.pos[1], m[11] = body.pos[2];
-            } else sscanf(a, "%x %f %f %f", &q, &v[0], &v[1], &v[2]);
+            } else {
+                sscanf(a, "%x %f %f %f", &q, &v[0], &v[1], &v[2]);
+                if (osk_actors_get_loaded(q, &body)) memset(m, 0, sizeof m), m[3] = body.pos[0], m[7] = body.pos[1], m[11] = body.pos[2];
+                else body.ref_id = 0;
+            }
             if (!body.ref_id && !osk_world_ref_matrix(q, m)) printf("script: %08x is not here\n", q);
             else {
-                const f32 w = v[1] * 0.01745329f, p[3] = {m[3] + sinf(w) * v[0], m[7] + cosf(w) * v[0], m[11] + 10.f};
+                const f32 w = v[1] * 0.01745329f + (body.ref_id && a[0] != '@' ? body.heading : 0.f), p[3] = {m[3] + sinf(w) * v[0], m[7] + cosf(w) * v[0], m[11] + 10.f};
                 if (SC.waited == 0.f) osk_app_teleport(p, w + 3.14159265f);
                 if (SC.waited < 0.5f) return 0;
                 osk_app_test_aim((f32[3]){m[3], m[7], m[11] + v[2]});

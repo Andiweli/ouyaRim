@@ -1,0 +1,4 @@
+/* shine_l0_v with the sun per vertex (osk/sunshade.h OSK_SUNVERTS). */
+#define OSK_SUNV 1
+#define OSK_SHINE_LAMPS 0
+#include "inc_shine_vert.cg"

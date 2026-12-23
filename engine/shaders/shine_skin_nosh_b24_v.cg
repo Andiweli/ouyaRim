@@ -1,0 +1,4 @@
+/* ... up to 24 bones (no shadow of the sun). */
+#define OSK_NO_SHADOW 1
+#define OSK_SKIN_MAX_BONES 24
+#include "shine_skin_v.cg"

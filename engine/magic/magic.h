@@ -132,7 +132,17 @@ typedef struct OskMagicProjDef {
     f32 speed, range, gravity, radius, cone_spread, impact_force;
     u32 sound;               /* in-flight SNDR */
     OskMagicLightDef light;
+    /* appended: one that lies where it lands until something comes this near (a rune), and the explosion it ends in */
+    f32 proximity, blast;
+    u32 blast_sound;
 } OskMagicProjDef;
+
+/* What an impact leaves on what is hit (IPDS -> IPCT -> TXST): a picture, its least and greatest width and height. */
+typedef struct OskMagicMark {
+    u64 texture;             /* osk_path_key, 0 none */
+    f32 w[2], h[2];
+    u8 color[3], flags;      /* flags: 8 the whole texture, else one of its four pictures */
+} OskMagicMark;
 
 /* Condition gate of an effect (compiled from its CTDAs). need / not: OSK_MTGT_* creature type bits of the target. */
 enum { OSK_MGATE_WITHOUT_PERK = 0x1, /* the perk must be absent (the plain variant of an upgraded effect) */
@@ -190,17 +200,20 @@ typedef struct OskMagicSpell {
      * hand, hit art (self/ward/aura), the projectile's model, the impact set's model, the explosion's model. `art` (set
      * by the app when it can draw them) turns magic_fx's stand-in glow off for this spell. */
     u64 art_hand, art_hit, art_proj, art_impact, art_expl;
+    u64 art_body;            /* hit art of the equip ability: about the caster while it is cast */
     f32 dual_scale;          /* MGEF dual_cast_scale (default 1.0) */
     u8 art;                  /* OSK_MAGIC_ART_* */
     u8 is_ward;              /* 1 = Accumulate Magnitude ward spell */
     /* appended */
     u8 has_dual;             /* proj_dual is valid (the MGEF's DUAL data replaces the projectile) */
-    u8 staff;                /* a staff's enchantment (osk_magic_load_ench): charge, not magicka, pays for it */
+    u8 staff;                /* OSK_MAGIC_BY_*: what the hand holds, not magicka, pays for it, and it teaches nothing */
     u8 pad_s[4];
     OskMagicProjDef proj_dual;
     u64 art_proj_dual;
-    const struct OskMagicHazardDef *hazard; /* ground hazard the spell leaves (walls, Blizzard, runes), NULL none */
+    const struct OskMagicHazardDef *hazard; /* ground hazard the spell leaves (walls, Blizzard), NULL none */
+    OskMagicMark mark;       /* appended */
 } OskMagicSpell;
+enum { OSK_MAGIC_BY_STAFF = 1, OSK_MAGIC_BY_SCROLL = 2 }; /* a staff's enchantment (its charge), a scroll (used up) */
 enum { OSK_MAGIC_ART_ON = 0x1, OSK_MAGIC_ART_CHECKED = 0x80 };
 
 /* HAZD: a spell applied to whoever stands in the radius, every `interval` seconds. */
@@ -363,6 +376,8 @@ typedef struct OskMagicHooks {
     /* Optional, appended: Clairvoyance: the navmesh path from `from` to the tracked quest target (corner points, at most
      * cap). Returns the count, 0 = no target. Called at most twice a second while the spell is held. */
     u32 (*guide_path)(void *user, const f32 from[3], f32 (*out)[3], u32 cap);
+    /* Optional, appended: 1 when `id` is a foe of `caster` (0 = the player for both): whom its rune waits for. NULL: anybody */
+    int (*foe)(void *user, u32 caster, u32 id);
 } OskMagicHooks;
 
 /* ---- runtime state ---- */
@@ -423,7 +438,7 @@ typedef struct OskMagicActive {
 
 typedef struct OskMagicProjectile {
     const OskMagicSpell *spell;
-    u8 live, kind, fx, struck; /* kind: 0 missile, 1 cone wave; struck: ended on an actor or the world (pos = there) */
+    u8 live, kind, fx, struck; /* kind: 0 missile, 1 cone wave; struck: ended on an actor (1) or the world (2) (pos = there) */
     u8 dual, pad_p[3];       /* dual: fired from a synchronized dual cast (2.2x effect, scaled art) */
     f32 pos[3], vel[3], dir[3], origin[3];
     f32 travelled, range, age;
@@ -440,6 +455,17 @@ typedef struct OskMagicHazard {
     f32 remaining, tick;
     u8 live, dual, fx, art;  /* art: the app draws the game's model (no stand-in particles) */
 } OskMagicHazard;
+
+/* A rune: a lobbed projectile that lies in wait where it landed and goes off when a foe of its caster comes near. */
+#define OSK_MAGIC_MAX_RUNES 8
+typedef struct OskMagicRune {
+    const OskMagicSpell *spell;
+    const OskMagicProjDef *def;
+    u32 caster, serial;      /* serial: another one (0: none was here yet) */
+    f32 pos[3], dir[3];      /* dir: which way it flew */
+    f32 age;
+    u8 live, blown, dual, pad;
+} OskMagicRune;
 
 typedef struct OskMagicShader { /* an EFSH playing on an actor */
     u32 target, efsh;
@@ -490,6 +516,7 @@ typedef struct OskMagicFrameIn {
 #define OSK_MAGIC_SPELLFIRE_AIMED 0.167f
 #define OSK_MAGIC_SPELLFIRE_SELF 0.367f
 #define OSK_MAGIC_SPELLFIRE_STAFF 0.341f
+#define OSK_MAGIC_SPELLFIRE_BOTH 0.567f /* RitualSpell_Release: a spell for both hands */
 f32 osk_magic_spellfire_delay(const OskMagicSpell *s);
 
 
@@ -517,7 +544,7 @@ typedef struct OskMagic {
     u32 words_known;         /* 0..3 (T-QUEST5: 0 = no word unlocked yet) */
     f32 shout_cooldown;      /* seconds left */
     f32 shout_hold;          /* seconds the shout input has been held */
-    u8 shout_level_last, ready, dual_cast, pad;
+    u8 shout_level_last, ready, dual_cast, both_hands; /* both_hands: that cast is of a spell for both hands (master spells) */
     f32 dual_origin[3], dual_dir[3]; /* converged palm midpoint & aim while dual_cast is active */
     f32 dual_sync_t;                 /* elapsed since one hand started casting same-spell (0.25 s sync window) */
     s8 dual_sync_hand;               /* -1 none, 0 left, 1 right */
@@ -548,6 +575,8 @@ typedef struct OskMagic {
     u8 bucket[OSK_MAGIC_ACTIVE_BUCKETS]; /* live effects per actor hash; never less than the truth, exact after an update */
     u32 active_n;            /* upper bound of live effects: 0 skips every active-effect loop */
     OskMagicHazard hazard[OSK_MAGIC_MAX_HAZARDS];
+    OskMagicRune rune[OSK_MAGIC_MAX_RUNES];
+    u32 rune_serial;
     u32 hazard_n;
     OskMagicShader shader[OSK_MAGIC_MAX_SHADERS];
     u32 shader_n;
@@ -577,6 +606,11 @@ void osk_magic_init(OskMagic *m, const OskMagicHooks *hooks, const OskMagicGmst 
 f32 osk_magic_spell_cost(const OskMagic *m, const OskMagicSpell *s, f32 skill);
 /* 1 when both hands hold the same dual-castable spell AND the caster owns that school's Dual Casting perk. */
 int osk_magic_can_dual_cast(const OskMagic *m);
+/* 1 when what the hands hold is one spell or scroll for both (ETYP BothHands). Either button alone charges it, letting go of
+ * all casts it once it is ready; it costs and does what the spell says, no dual casting. */
+int osk_magic_two_handed(const OskMagic *m);
+/* 1 while the hands cast out of one point between them: a dual cast, or a stream out of both (Lightning Storm). */
+int osk_magic_converged(const OskMagic *m);
 /* hand: OSK_MAGIC_HAND_*; spell NULL unequips. Returns 0 when the spell cannot go in that hand (ETYP). */
 int osk_magic_equip(OskMagic *m, int hand, const OskMagicSpell *spell);
 void osk_magic_set_shout(OskMagic *m, const OskMagicShout *shout, u32 words_known);

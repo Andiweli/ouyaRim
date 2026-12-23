@@ -259,12 +259,7 @@ void gxs_frame(const OskAppFrame *F, u32 frame) {
                               {F->weather_spgd[7], F->weather_spgd[8]}};
     osk_gfx_set_weather(&gw);
     if (F->decal_clear) osk_gfx_decal_clear();
-    for (u32 i = 0; i < F->decal_add_count; i++) {
-        const OskAppDecal *a = &F->decal_adds[i];
-        const OskGfxDecal d = {{a->pos[0], a->pos[1], a->pos[2]}, {a->normal[0], a->normal[1], a->normal[2]}, a->size, a->angle,
-                               {a->color[0], a->color[1], a->color[2], a->color[3]}, 0, a->life};
-        osk_gfx_decal_add(&d);
-    }
+    for (u32 i = 0; i < F->decal_add_count; i++) osk_gfx_decal_add(&F->decal_adds[i]);
     osk_gfx_set_first_person(&F->draws, F->fp_first, F->fp_count);
     osk_art_flush_anim_times();
     if (backdrop) osk_gfx_backdrop_draw(1);

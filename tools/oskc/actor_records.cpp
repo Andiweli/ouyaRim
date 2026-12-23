@@ -1,5 +1,6 @@
 // Actor placements + resolved NPC appearance. See actor_records.h and shared/include/osk/actors.h.
 #include "actor_records.h"
+#include "alt_textures.h"
 
 #include <osk/hash.h>
 #include <osk/pak.h>
@@ -158,7 +159,7 @@ struct Db {
     }
 
     u32 ref(const Record &r, u32 local) const { return local ? lo.resolve(r.plugin, local) : 0; }
-    bool has(const std::string &p) const { return archive.empty() || archive.count(p) != 0; }
+    bool has(const std::string &p) const { return archive.empty() || archive.count(p) != 0 || archive.count(oskv::model_of(p)) != 0; }
 
     // Levelled pick: flatten nested lists, choose by seed.
     u32 pick(const std::unordered_map<u32, Lvl> &m, u32 form, u32 seed, int depth = 0) const {
@@ -232,6 +233,7 @@ struct Db {
     }
 };
 
+std::string id8(u32 form) { char b[12]; std::snprintf(b, sizeof b, "%08X", form); return b; }
 std::string norm_model(const std::string &raw) { return raw.empty() ? raw : esm::normalize_asset_path(raw, "meshes/"); }
 
 }  // namespace
@@ -357,8 +359,21 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
                 a.slider[0] = s->data[2];
                 a.slider[1] = s->data[3];
             }
-            a.model[0] = norm_model(d.zstring(tag("MOD2")));
-            a.model[1] = norm_model(d.zstring(tag("MOD3")));
+            for (int sx = 0; sx < 2; sx++) { // (its textures: horses' coats, the holds' Stormcloaks, clothes in other colours)
+                a.model[sx] = norm_model(d.zstring(sx ? tag("MOD3") : tag("MOD2")));
+                const auto alts = oskv::alt_textures(lo, r, d.find(sx ? tag("MO3S") : tag("MO2S")));
+                const std::string v = oskv::worn_variant(a.model[sx], alts);
+                if (v.empty()) continue;
+                for (const char *w : {"_0.nif", "_1.nif"}) { // both weights
+                    std::string vp = v;
+                    const bool pair = vp.size() > 6 && vp[vp.size() - 6] == '_';
+                    if (pair) vp.replace(vp.size() - 6, 6, w);
+                    std::string &rows = out.variants[vp];
+                    if (rows.empty()) for (const auto &x : alts) rows += id8(r.form_id) + "\t" + vp + "\t" + oskv::model_of(vp) + "\t" + x.row() + "\n";
+                    if (!pair) break;
+                }
+                a.model[sx] = v;
+            }
             for (const auto &s : d.subs())
                 if (s.type == tag("MODL") && s.size >= 4) a.races.push_back(db.ref(r, rd32(s.data)));
             db.arma[r.form_id] = std::move(a);

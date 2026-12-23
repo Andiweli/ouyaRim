@@ -468,19 +468,27 @@ void osk_actors_set_magic_active(u32 ref_id, u32 kinds);
 /* World position of an actor's magic node (hand: 0 left, 1 right; "NPC L/R MagicNode", else the hand), from its last
  * pose. Returns 0 when it is not loaded or has no pose yet. */
 int osk_actors_hand_pos(u32 ref_id, int hand, f32 out[3]);
+int osk_actors_hand_xform(u32 ref_id, int hand, f32 out[12]); /* the node itself (3x4, row-major) */
 /* A spellcaster's stand-off: within `far` of its target (the far edge of its spell's optimal range) it stops closing in
  * and casts from there; nearer than `near` (the near edge) it walks away again until it is out there or cannot go on,
  * and fights from where it is then. 0: none (it closes to its reach). */
 void osk_actors_set_combat_keep(u32 ref_id, f32 near, f32 far);
+/* An animal in a fight runs from its target instead of going for it (as long as this is set); cornered, it fights. */
+void osk_actors_set_combat_flee(u32 ref_id, int on);
 /* How fast it goes against its own usual (actor value SpeedMult / 100: 0.5 while frost slows it); 0 = 1. */
 void osk_actors_set_speed_mult(u32 ref_id, f32 k);
 /* Feeds target combat cues so NPC AI can exploit stagger, bash blockers, and path out of water. */
 void osk_actors_set_target_state(u32 ref_id, int target_staggered, int target_blocking, int target_in_water);
 /* Disarms an NPC: drops weapon at `dropped_pos` (within 2048 u NPC tries to pick it up; else switches to `backup_weapon` or fists). */
 void osk_actors_disarm(u32 ref_id, const f32 dropped_pos[3], u32 dropped_weapon, u32 backup_weapon);
-/* Configures NPC torch/backup equipment AI and interior darkness hint (equips torch at night or in dark interiors). */
-void osk_actors_set_equipment_ai(u32 ref_id, int has_torch, u32 backup_weapon, int is_dark_area);
-int osk_actors_has_torch_lit(u32 ref_id);
+/* A torch in the left hand of people where it is dark. Asked every OSK_TORCH_EVERY seconds (fTorchEvaluationTimer) for those
+ * with that hand free: returns the LIGH it lights now, 0 = none, and its mesh. */
+#define OSK_TORCH_EVERY 5.f
+typedef u32 (*OskActorTorchFn)(u32 ref_id, u32 base, const f32 pos[3], u64 *mesh);
+void osk_actors_set_torch_fn(OskActorTorchFn fn);
+/* The burning ones, up to cap: whose, which LIGH, and the torch mesh's placement (3x4). */
+typedef struct OskActorTorch { u32 ref_id, form; f32 m[12]; } OskActorTorch;
+u32 osk_actors_torches(OskActorTorch *out, u32 cap);
 enum {
     OSK_TACTIC_NONE = 0, OSK_TACTIC_CLOSE, OSK_TACTIC_STRAFE, OSK_TACTIC_FLANK, OSK_TACTIC_RETREAT, OSK_TACTIC_CAST,
     OSK_TACTIC_BLOCK, OSK_TACTIC_SEARCH, OSK_TACTIC_HEAL, OSK_TACTIC_KILLMOVE,
@@ -492,7 +500,7 @@ typedef struct OskActorCombatInfo {
     u8 tactic;               /* OSK_TACTIC_* */
     u8 blocking, potions;
     f32 health, magicka, magicka_max;
-    u8 disarmed, torch_lit, yielding, power_attack_kind; /* power_attack_kind: 0 standing, 1 forward */
+    u8 disarmed, torch, yielding, power_attack_kind; /* power_attack_kind: 0 standing, 1 forward */
 } OskActorCombatInfo;
 int osk_actors_combat_info(u32 ref_id, OskActorCombatInfo *out);
 int osk_actors_is_blocking(u32 ref_id);
@@ -507,7 +515,7 @@ enum {
     OSK_ACTOR_CEV_SEARCH, OSK_ACTOR_CEV_SEARCH_END, OSK_ACTOR_CEV_KILLMOVE, OSK_ACTOR_CEV_KILLMOVE_HIT,
     OSK_ACTOR_CEV_KILLMOVE_END, OSK_ACTOR_CEV_WING, OSK_ACTOR_CEV_TAIL,
     OSK_ACTOR_CEV_BASH, OSK_ACTOR_CEV_POWER_ATTACK, OSK_ACTOR_CEV_PICKUP_WEAPON, OSK_ACTOR_CEV_SWITCH_WEAPON,
-    OSK_ACTOR_CEV_YIELD, OSK_ACTOR_CEV_TORCH_EQUIP, OSK_ACTOR_CEV_TORCH_UNEQUIP,
+    OSK_ACTOR_CEV_YIELD,
     OSK_ACTOR_CEV_SCROLL, OSK_ACTOR_CEV_STAFF
 };
 /* form: CAST / HEAL / SCROLL / STAFF the form; POWER_ATTACK: 0 standing / 1 forward; KILLMOVE*: the victim. */
@@ -811,6 +819,10 @@ void osk_actors_set_glow(u32 ref_id, const u8 rgb[3]);
 void osk_actors_set_presence(u32 ref_id, f32 to, f32 fade_s);
 f32 osk_actors_opacity(u32 ref_id, u8 glow[3]);
 void osk_actors_clear_looks(void);
+/* The effect shaders somebody wears (common/draw.h OskMembrane): asked as he is drawn, for each kind of thing (OSK_LAYER_*).
+ * feet, height: of the body. NULL = nobody wears any. */
+typedef u32 (*OskActorLayersFn)(u32 ref_id, int kind, f32 feet, f32 height, const OskMembrane **out, u32 cap);
+void osk_actors_set_layers(OskActorLayersFn fn);
 /* Convenience: feet position (+ heading, may be NULL) of a loaded or scheduled actor. Returns 0 if unknown. */
 int osk_actors_position(u32 ref_id, f32 pos[3], f32 *heading);
 /* 1 when the ref was killed (osk_actors_command DIE), loaded or not. */
@@ -842,7 +854,8 @@ typedef struct OskActorDirective {
                              * kind: 0 none, 1 go to / stay at goal, 2 ride (T-QUEST2): placed at goal facing
                              * `heading` every frame, idle pose, no walking / ground snap (vehicle seat),
                              * 3 tethered cart horse: pinned to exact logical XY + heading with ground-snapped Z,
-                             * walk/trot blended from displacement, anchor/anchor_rot = cart world transform for harness */
+                             * walk/trot blended from displacement, anchor/anchor_rot = cart world transform for harness,
+                             * 4 the horse under the player: at goal / heading as they are, playing `ride`; still: off the ground, or swimming */
     f32 goal[3];            /* current location (exterior world or interior cell the actors run in) */
     f32 radius;
     f32 heading;            /* kind 2; kind 1 with `faces`: which way he turns once there */
@@ -865,7 +878,13 @@ typedef struct OskActorDirective {
     u8 fights; /* issue #18: with someone to fight it leaves this flight and fights; 0: it flies on as it is told */
     u8 act_aim; /* issue #4: the shout is aimed at `act_at` (its package's ShoutTarget); 0 = straight ahead */
     f32 act_at[3];
+    const struct OskRidePose *ride; /* kind 4 (game/ride.h); copied */
 } OskActorDirective;
+/* Somebody is about to get on horse `ref`: reads the clips it needs, 1 once they are there. */
+int osk_actors_ride_load(u32 ref);
+/* Its saddle as drawn this frame: a 3x4 matrix in the horse's own space (x right, y ahead, z up, from where it stands and the way
+ * it faces). 0: it has no pose, or no saddle. */
+int osk_actors_saddle(u32 ref, f32 out[12]);
 /* T-INTROVIS: model-space position (x right, y forward, z up; unscaled) of `bone` ("NPC Head [Head]") at t = 0 of an
  * idle clip on the human (male) skeleton, for placing the first-person camera of the player riding the cart. Loads the
  * clip on first use: returns 0 until it is available. */

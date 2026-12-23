@@ -1420,16 +1420,17 @@ static void test_speed_values(void) {
 static void test_power_attacks(void) {
     osk_game_settings_defaults(&S);
     osk_combat_gmst_defaults(&G);
-    static const struct { f32 lx, ly; u8 sprint, dual, want; } k[] = {
+    static const struct { f32 lx, ly; u8 sprint, perk, want; } k[] = {
         {0.f, 0.f, 0, 0, OSK_PATK_STANDING}, {0.f, 1.f, 0, 0, OSK_PATK_FORWARD}, {1.f, 0.f, 0, 0, OSK_PATK_SIDEWAYS},
-        {-1.f, 0.f, 0, 0, OSK_PATK_SIDEWAYS}, {0.f, -1.f, 0, 0, OSK_PATK_BACKWARD}, {0.f, 1.f, 1, 0, OSK_PATK_SPRINT}};
+        {-1.f, 0.f, 0, 0, OSK_PATK_SIDEWAYS}, {0.f, -1.f, 0, 0, OSK_PATK_BACKWARD}, {0.f, 1.f, 1, 1, OSK_PATK_SPRINT},
+        {0.f, 1.f, 1, 0, OSK_PATK_FORWARD}}; /* (out of a sprint: with Critical Charge alone) */
     for (u32 i = 0; i < sizeof k / sizeof k[0]; i++) {
         OskPlayer pl;
         memset(&pl, 0, sizeof pl);
         pl.grounded = 1, pl.sprinting = k[i].sprint;
         OskPlayerCombat pc;
         osk_pcombat_init(&pc);
-        pc.weapon_drawn = 1;
+        pc.weapon_drawn = 1, pc.perk_charge = k[i].perk;
         g_lx = k[i].lx, g_ly = k[i].ly;
         pc_hold(&pc, &pl, S.btn_attack, 0.45f);
         CHECK(pc.action == OSK_BODY_ACT_POWER && osk_pcombat_power_mode(&pc) == (OskPowerAttackDir)k[i].want);

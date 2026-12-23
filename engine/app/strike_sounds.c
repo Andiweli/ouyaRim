@@ -25,10 +25,12 @@ static struct {
     const OskCsndLand *land;
     const OskCsndStep *step;
     const u16 *havok; /* v2 */
+    const u16 *seen;  /* v3 */
+    const OskCsndImpact *impact;
 } T;
 
 static u16 mat_of_crc(u32 crc);
-static int fits(u32 off, u64 n, u64 elem, u64 size) { return off >= sizeof(OskCsndHeader) && (u64)off + n * elem <= size; }
+static int fits(u32 off, u64 n, u64 elem, u64 size) { return off >= OSK_CSND_HEADER_V2 && (u64)off + n * elem <= size; }
 
 void osk_strike_sounds_init(void) {
     if (T.h) return;
@@ -39,7 +41,7 @@ void osk_strike_sounds_init(void) {
     if (!b) return;
     const OskCsndHeader *h = (const OskCsndHeader *)(const void *)b;
     const u64 z = e->size;
-    if (osk_pak_read_sync(pak, e, 0, b, e->size) != (s64)e->size || h->magic != OSK_CSND_MAGIC || (h->version != 1u && h->version != OSK_CSND_VERSION) ||
+    if (osk_pak_read_sync(pak, e, 0, b, e->size) != (s64)e->size || h->magic != OSK_CSND_MAGIC || !h->version || h->version > OSK_CSND_VERSION ||
         !fits(h->matrix_offset, (u64)h->set_count * h->mat_count, 2, z) || !fits(h->sound_offset, h->sound_count, 4, z) ||
         !fits(h->weapon_offset, h->weapon_count, sizeof *T.weapon, z) || !fits(h->armor_offset, h->armor_count, sizeof *T.armor, z) ||
         !fits(h->race_offset, h->race_count, sizeof *T.race, z) || !fits(h->ground_offset, h->ground_count, sizeof *T.ground, z) ||
@@ -61,6 +63,10 @@ void osk_strike_sounds_init(void) {
     T.step = (const OskCsndStep *)(const void *)(b + h->step_offset);
     /* v1 headers are 92 bytes: their first section starts at 96, where havok_offset would be */
     T.havok = h->version >= 2u && fits(h->havok_offset, h->mat_count, 2, z) ? (const u16 *)(const void *)(b + h->havok_offset) : NULL;
+    if (h->version >= 3u && fits(h->impact_matrix_offset, (u64)h->set_count * h->mat_count, 2, z) && fits(h->impact_offset, h->impact_count, sizeof *T.impact, z)) {
+        T.seen = (const u16 *)(const void *)(b + h->impact_matrix_offset);
+        T.impact = (const OskCsndImpact *)(const void *)(b + h->impact_offset);
+    }
     OSK_LOGI("sounds: %u impact sets, %u weapons, %u steps", h->set_count, h->weapon_count, h->step_count);
 }
 
@@ -108,6 +114,14 @@ void osk_strike_object(u32 crc, u16 on, const f32 *pos, f32 gain) {
 }
 void osk_strike_hit(u16 set, u16 mat, const f32 *pos, f32 gain) {
     if (T.h && set < T.h->set_count && mat < T.h->mat_count) osk_strike_play(T.matrix[(size_t)set * T.h->mat_count + mat], pos, gain);
+}
+
+u16 osk_strike_blood_set(void) { return T.seen ? T.h->blood_set : (u16)OSK_CSND_NONE; }
+int osk_strike_seen(void) { return T.seen != NULL; }
+const OskCsndImpact *osk_strike_impact(u16 set, u16 mat) {
+    if (!T.seen || set >= T.h->set_count || mat >= T.h->mat_count) return NULL;
+    const u16 i = T.seen[(size_t)set * T.h->mat_count + mat];
+    return i && i < T.h->impact_count ? &T.impact[i] : NULL;
 }
 
 u16 osk_strike_feet(const OskCsndRace *r, int shod) {

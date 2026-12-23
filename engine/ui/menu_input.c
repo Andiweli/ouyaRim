@@ -1,5 +1,7 @@
 #include "ui/menu_input.h"
 
+#include "game/settings.h"
+
 OskMenuShortcut osk_menu_input(OskMenuInput *s, const OskInput *in, f32 dt, int enabled) {
     OskMenuShortcut out = OSK_MENU_SHORTCUT_NONE;
     int select = (in->buttons & OSK_BTN_SELECT) != 0;
@@ -11,6 +13,8 @@ OskMenuShortcut osk_menu_input(OskMenuInput *s, const OskInput *in, f32 dt, int 
             if (in->buttons & OSK_BTN_SQUARE) out = OSK_MENU_SHORTCUT_MAGIC;
             else if (in->buttons & OSK_BTN_TRIANGLE) out = OSK_MENU_SHORTCUT_WAIT;
             else if (in->buttons & OSK_BTN_L) out = OSK_MENU_SHORTCUT_CAMERA;
+            else if (in->buttons & OSK_BTN_LEFT) out = OSK_MENU_SHORTCUT_KEY1;
+            else if (in->buttons & (OSK_BTN_RIGHT | OSK_BTN_EXT_R2)) out = OSK_MENU_SHORTCUT_KEY2; /* (d-pad right is the shout's button) */
             else {
                 if (dt > 0.f) s->hold += dt;
                 if (s->hold >= .35f) out = OSK_MENU_SHORTCUT_INVENTORY;

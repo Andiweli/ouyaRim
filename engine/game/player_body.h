@@ -19,6 +19,7 @@
 
 #include "anim/shadow_rig.h"
 #include "common/draw.h"
+#include "game/ride.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -41,8 +42,11 @@ typedef enum OskBodyAction {
     OSK_BODY_ACT_BASH_INTRO, /* the arm goes back (held) */
     OSK_BODY_ACT_BASH,       /* struck with the shield, the hilt or the bow */
     OSK_BODY_ACT_BASH_POWER,
+    OSK_BODY_ACT_FALL,       /* knocked off his feet, whole body; lies until ... */
+    OSK_BODY_ACT_GET_UP,
     OSK_BODY_ACT_COUNT
 } OskBodyAction;
+#define osk_body_act_down(a) ((a) == OSK_BODY_ACT_FALL || (a) == OSK_BODY_ACT_GET_UP) /* he lies, or gets up */
 
 /* What is fought with: each has its own clips (idle, walk, run, attacks, block, draw, put away). */
 typedef enum OskBodyStance { OSK_STANCE_1H = 0, OSK_STANCE_FISTS, OSK_STANCE_GREATSWORD, OSK_STANCE_TWO_HANDED, OSK_STANCE_BOW, OSK_STANCE_COUNT } OskBodyStance;
@@ -60,6 +64,14 @@ typedef struct OskBodyConfig {
     int mount_paks;          /* 1 (default) */
 } OskBodyConfig;
 
+/* In the saddle (game/ride.h): the horse, where it is drawn, and its SaddleBone in its own space. */
+typedef struct OskBodyRide {
+    const OskRidePose *pose;
+    f32 pos[3], heading;
+    f32 saddle[12];
+    u8 at_once; /* he is put there (a loaded game), he did not get on */
+} OskBodyRide;
+
 typedef struct OskBodyFrame {
     f32 pos[3];              /* feet (render-interpolated) */
     f32 heading;             /* body facing, radians (0 = +Y, clockwise) */
@@ -74,6 +86,7 @@ typedef struct OskBodyFrame {
     f32 actor_fade_out;      /* additive: 0.0 = opaque (default), 1.0 = fully faded (1.0 - OskCamera.actor_fade) */
     int clip;                /* osk_body_clip: the whole body plays this clip (he uses furniture), 0 = none */
     f32 clip_t, clip_w;      /* seconds into it, its share over standing and walking (0..1) */
+    const OskBodyRide *ride; /* he rides: NULL = on his feet */
 } OskBodyFrame;
 
 typedef struct OskBodyStats {
@@ -87,10 +100,13 @@ typedef struct OskBodyStats {
 void osk_body_default_config(OskBodyConfig *cfg);
 OskResult osk_body_init(const OskBodyConfig *cfg);
 void osk_body_shutdown(void);
+/* How the first-person clips hold the head, for the view of the frame that is about to be drawn (osk_camera_set_head); the arms
+ * of that frame are placed to it. 0: level, nothing plays. */
+int osk_body_head(f32 rot[9], f32 off[3]);
 void osk_body_update(const OskBodyFrame *f, f32 dt);
 /* Clips of the whole third-person body that the game plays by name ("male/chair_frontexit", below
  * meshes/actors/character/animations). Read at once and kept (the last OSK_BODY_CLIPS asked for). 0 = not there. */
-#define OSK_BODY_CLIPS 10
+#define OSK_BODY_CLIPS 56
 int osk_body_clip(const char *name);
 f32 osk_body_clip_duration(int clip);
 /* How far the clip has carried the body `t` seconds in, from where it began (x right, y forward, z up; yaw about +Z). */
@@ -113,6 +129,7 @@ typedef struct OskBodyEquip {
     u64 meshes_1st[16];
     u32 count_1st;
     u64 weapon_key, shield_key;
+    u64 torch_key;           /* in the left hand, drawn or not */
     u32 weapon_anim;         /* WEAP animation type (0 = none) */
     u64 offhand_key;         /* a weapon or staff in the left hand, and its animation type */
     u32 offhand_anim;
@@ -124,15 +141,37 @@ typedef struct OskBodyEquip {
 void osk_body_set_equipment(const OskBodyEquip *e);
 /* How many arrows are left, the one on the string included: the quiver shows no more than that. */
 void osk_body_set_arrows(u32 n);
+/* The effect shaders the player wears this frame (common/draw.h OskMembrane): `kind` = OSK_LAYER_*. */
+void osk_body_set_layers(int kind, const OskMembrane *const *look, u32 n);
 /* T-CHARGEN: `key` (a mesh registered with osk_res_mesh_from_memory, e.g. a morphed head) takes its skin palette and
  * bone binding from the pak mesh `src_key` it was built from. src_key 0 removes the alias. Up to 32 aliases. */
 void osk_body_alias_mesh(u64 key, u64 src_key);
 void osk_body_set_skin(const u8 rgba[4]); /* the colour of the player's skin (OskDrawItem.actor_tint) */
 /* Set 3rd-person close-camera visibility (0.0 = hidden, 1.0 = opaque; default 1.0). */
 void osk_body_set_actor_fade(f32 visibility);
+void osk_body_set_unseen(int on); /* invisible: neither drawn nor shadowed */
+
+/* In the saddle the actions' clips and their times are others (from the moment `on` is told, before the action starts); left: a blow
+ * goes to the horse's left. */
+void osk_body_set_riding(int on, int left);
+int osk_body_ride_load(int armed); /* reads the next of the rider's clips; 1 once they are all there */
 
 /* Action timing (3rd-person clips; fallbacks when a clip is missing). duration 0 = no clip. */
 f32 osk_body_action_duration(u32 action);
+/* What kind of blow OSK_BODY_ACT_ATTACK_R / _L / _POWER is from now on: which clip it plays (set before the blow begins). */
+typedef struct OskBodyBlow {
+    u8 power;    /* OskPowerAttackDir, but which weapon strikes is below: 0 none, 1 on the spot, 2 forward, 3 sideways, 4 back, 5 out of a sprint */
+    s8 side;     /* sideways: -1 left, 1 right */
+    u8 left;     /* the left hand's */
+    u8 both;     /* both hands' at once */
+    u8 daggers;  /* a dagger in each */
+    u8 thrust;   /* the left hand has a sword or a dagger: on the spot it stabs */
+    u8 sneaking, sprint;
+} OskBodyBlow;
+void osk_body_set_blow(const OskBodyBlow *b);
+/* When the blows of the action land (HitFrame), up to `max` of them; how far its clip carries the body from t0 to t1 (right, forward). */
+u32 osk_body_action_hits(u32 action, f32 *t, u32 max);
+int osk_body_action_move(u32 action, f32 t0, f32 t1, f32 out[2]);
 /* "HitFrame" event time of an attack clip (behaviour trigger), else 40% of its duration; of taking out and putting away: when
  * the hand has the weapon, or has it no more; of BASH_INTRO: from when it may strike. */
 f32 osk_body_action_hit_time(u32 action);
@@ -166,7 +205,7 @@ typedef enum OskBodyMagicKind {
 typedef struct OskBodyMagicHand {
     u8 state;                  /* OskBodyMagicState */
     u8 kind;                   /* OskBodyMagicKind */
-    u8 dual;                   /* 1 = synchronized dual cast across both hands */
+    u8 dual;                   /* 1 = synchronized dual cast across both hands, 2 = a spell for both hands (RitualSpell_*) */
     u8 pad;
     f32 t;                     /* seconds in current state */
     f32 duration;              /* charge time (for CHARGING) or 0 */
@@ -184,6 +223,8 @@ int osk_body_hand_pos(int hand, f32 out[3]);
 int osk_body_arrow_pos(f32 out[3]);
 /* Full 3x4 world transform of hand 0 / 1 (LMag/RMag for spells, else SHIELD/WEAPON). Returns 0 when unavailable. */
 int osk_body_hand_xform(int hand, f32 out[12]);
+/* "MagicEffectsNode" of the rig drawn last update: where effects on the whole body are. Returns 0 when unavailable. */
+int osk_body_effects_xform(f32 out[12]);
 /* osk-sim OSK_BODY_TRACE: a "bodytrace" log line a frame (magic clip, time, blend and magic nodes of each hand). */
 void osk_body_trace(int on);
 

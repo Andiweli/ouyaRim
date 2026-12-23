@@ -410,7 +410,7 @@ static void test_mesh_and_eval() {
     auto eval = [&](f32 clock, f32 out[OSK_M_COUNT][4]) {
         for (int i = 0; i < OSK_M_COUNT; i++)
             for (int c = 0; c < 4; c++) out[i][c] = -99.f;
-        osk_matanim_eval(out, &m, tr, am->track_count, osk_matanim_keys(at), clock);
+        osk_matanim_eval(out, &m, tr, am->track_count, osk_matanim_keys(at), clock, 0);
     };
     f32 b[OSK_M_COUNT][4];
     eval(0.5f, b);
@@ -435,7 +435,7 @@ static void test_mesh_and_eval() {
     if (am2) {
         for (int i = 0; i < OSK_M_COUNT; i++)
             for (int c = 0; c < 4; c++) b[i][c] = 0;
-        osk_matanim_eval(b, &mats[1], osk_matanim_tracks(at) + am2->track_first, 1, osk_matanim_keys(at), 0.5f);
+        osk_matanim_eval(b, &mats[1], osk_matanim_tracks(at) + am2->track_first, 1, osk_matanim_keys(at), 0.5f, 0);
         NEAR(b[OSK_M_UV][3], 0.5f, 1e-6);
     }
     // a corrupt table is rejected by both validators
@@ -456,7 +456,7 @@ static void test_mesh_and_eval() {
     f32 sink = 0;
     auto t0 = std::chrono::steady_clock::now();
     for (int i = 0; i < N; i++) {
-        osk_matanim_eval(b, &m, tr, am->track_count, osk_matanim_keys(at), (f32)i * 0.0333f);
+        osk_matanim_eval(b, &m, tr, am->track_count, osk_matanim_keys(at), (f32)i * 0.0333f, 0);
         sink += b[OSK_M_UV][3];
     }
     double ns4 = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count() / N;
@@ -474,7 +474,7 @@ static void test_mesh_and_eval() {
     }
     t0 = std::chrono::steady_clock::now();
     for (int i = 0; i < N; i++) {
-        osk_matanim_eval(b, &m, wt.data(), 8, wk.data(), (f32)i * 0.0333f);
+        osk_matanim_eval(b, &m, wt.data(), 8, wk.data(), (f32)i * 0.0333f, 0);
         sink += b[OSK_M_UV][3];
     }
     double ns8 = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count() / N;

@@ -56,6 +56,15 @@ static void app_detect_blows(f32 dt) {
     if (DT.action_s <= 0.f) DT.action = DT.action_s = 0.f;
     for (int i = 0; i < 4; i++) if (DT.noise[i].left > 0.f) DT.noise[i].left -= dt;
 }
+/* The light on somebody x 100: the place's and every lamp's (in the shade or not is asked for the player only). */
+static f32 app_light_at(const f32 pos[3]) {
+    const f32 at[3] = {pos[0], pos[1], pos[2] + 60.f};
+    OskLightCand l[OSK_LSLOT_CAND];
+    f32 light = osk_stealth_light(at, DT.amb, DT.sun, NULL, 0, 0);
+    const u32 n = osk_world_light_candidates(at, 0.f, NULL, l, OSK_LSLOT_CAND);
+    for (u32 i = 0; i < n; i++) light += osk_stealth_light(at, NULL, NULL, l[i].l, 9, 1);
+    return light;
+}
 static f32 app_player_light(const OskFrameView *v, f32 dt) {
     DT.light_t -= dt;
     if (DT.light_t > 0.f) return DT.light;
@@ -177,11 +186,7 @@ static int app_notices(const OskCombatant *c, u32 who) {
     h.invisible = (u8)app_magic_has_status(who, OSK_MGEF_ARCH_INVISIBILITY);
     const f32 dx = a.pos[0] - b.pos[0], dy = a.pos[1] - b.pos[1], dz = a.pos[2] - b.pos[2], dist = sqrtf(dx * dx + dy * dy + dz * dz);
     if (dist >= osk_stealth_range(&s_detect.gmst, &h, &w)) return 0;
-    const f32 at[3] = {b.pos[0], b.pos[1], b.pos[2] + 60.f}; /* (in the shade or not is asked for the player only) */
-    OskLightCand l[OSK_LSLOT_CAND];
-    h.light = osk_stealth_light(at, DT.amb, DT.sun, NULL, 0, 0), h.ambient = DT.ambient;
-    const u32 n = osk_world_light_candidates(at, 0.f, NULL, l, OSK_LSLOT_CAND);
-    for (u32 i = 0; i < n; i++) h.light += osk_stealth_light(at, NULL, NULL, l[i].l, 9, 1);
+    h.light = app_light_at(b.pos), h.ambient = DT.ambient;
     if (osk_stealth_score(&s_detect.gmst, &h, &w, dist, 1, 1, NULL) <= 0.f) return 0; /* (not even in plain view) */
     const int line = osk_stealth_line(&s_detect.gmst, &h, &w, app_stealth_los, NULL, &view);
     return osk_stealth_score(&s_detect.gmst, &h, &w, dist, line, view, NULL) > 0.f;

@@ -845,6 +845,35 @@ static bool load_pack(const HkxBsa &bsa, const std::string &path, HkxPack &pk, s
     return pk.parse(std::move(d), err);
 }
 
+// Keeps the tracks of one of the two in a paired clip (the other's names start with "2_"), bound to `sk`'s bones by name.
+// The track before the one of 'NPC Root [Root]' places it (the clip's parent of it: beside the horse, or its saddle).
+static bool anim_split_paired(const HkxSkeleton &sk, const std::string &prefix, HkxSplineAnim &a, HkxBinding &b) {
+    std::map<std::string, int> bone;
+    for (size_t i = 0; i < sk.bones.size(); i++) bone[sk.bones[i]] = (int)i;
+    std::vector<u32> keep;
+    std::vector<s16> to;
+    for (u32 t = 0; t < a.num_tracks && t < a.annotation_track_names.size(); t++) {
+        const std::string &n = a.annotation_track_names[t];
+        if (n.compare(0, prefix.size(), prefix)) continue;
+        auto it = bone.find(n.substr(prefix.size()));
+        if (it == bone.end()) continue;
+        keep.push_back(t), to.push_back((s16)it->second);
+    }
+    if (keep.empty()) return false;
+    for (auto &bl : a.blocks) {
+        std::vector<HkxTrackBlock> k;
+        for (u32 t : keep) k.push_back(bl[t]);
+        bl.swap(k);
+    }
+    std::vector<std::vector<HkxAnnotation>> an;
+    std::vector<std::string> names;
+    for (u32 t : keep) an.push_back(t < a.annotation_tracks.size() ? a.annotation_tracks[t] : std::vector<HkxAnnotation>()), names.push_back(a.annotation_track_names[t]);
+    a.annotation_tracks.swap(an), a.annotation_track_names.swap(names);
+    a.num_tracks = (u32)keep.size();
+    b.track_to_bone = to;
+    return true;
+}
+
 int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path, const char *list_path,
                  const AnimConvertExtra *extra) {
     std::vector<std::string> lines;
@@ -865,6 +894,11 @@ int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path
         for (auto &en : base.entries()) skip.insert(en.key);
     }
     std::unique_ptr<oska::BsaArchive> meshes;
+    HkxBsa base_bsa;
+    if (extra && !extra->base_bsa.empty()) {
+        std::string e;
+        if (!base_bsa.open(extra->base_bsa, &e)) { std::fprintf(stderr, "cannot read %s: %s\n", extra->base_bsa.c_str(), e.c_str()); return 1; }
+    }
     AnimBuildOptions opt;
     osk::PakWriter pak;
     if (!pak.open(out_pak)) { std::fprintf(stderr, "cannot write %s\n", out_pak); return 1; }
@@ -944,7 +978,7 @@ int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path
             std::string path = hkx_norm_path(rest), err;
             HkxPack pk;
             std::vector<HkxSkeleton> sks;
-            if (!load_pack(bsa, path, pk, nullptr, &err) || !hkx_read_skeletons(pk, sks, &err) || sks.empty()) {
+            if (!load_pack(bsa.find(path) || !extra || extra->base_bsa.empty() ? bsa : base_bsa, path, pk, nullptr, &err) || !hkx_read_skeletons(pk, sks, &err) || sks.empty()) {
                 fails << "skeleton " << path << ": " << (err.empty() ? "no hkaSkeleton" : err) << "\n";
                 n_fail++;
                 continue;
@@ -983,6 +1017,20 @@ int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path
             }
             continue;
         }
+        // "paired <name prefix>|<skeleton .hkx>|<clip .hkx>|<out .hkx>": one of the two in a clip that has both (getting on a
+        // horse): the tracks whose names, without the prefix, are bones of the skeleton
+        const bool paired = kind == "paired";
+        std::string prefix, outname;
+        if (paired) {
+            std::vector<std::string> f;
+            for (size_t a = 0, b; a <= rest.size(); a = b + 1) {
+                b = rest.find('|', a);
+                if (b == std::string::npos) b = rest.size();
+                f.push_back(rest.substr(a, b - a));
+            }
+            if (f.size() != 4) { fails << "paired: bad line " << rest << "\n"; n_fail++; continue; }
+            prefix = f[0], outname = hkx_norm_path(f[3]), rest = f[1] + " " + f[2], kind = "anim";
+        }
         if (kind != "anim") continue;
         // "anim <skeleton path with spaces>.hkx <anim path or prefix*>": split at ".hkx "
         size_t cut = rest.find(".hkx ");
@@ -1004,7 +1052,8 @@ int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path
         std::vector<double> &ps = per_set[pat];
         if (ps.empty()) ps.assign(10, 0.0);
         for (auto &path : files) {
-            if (pak.contains(osk_path_key(path.c_str())) || skip.count(osk_path_key(path.c_str()))) { n_skip++; continue; }
+            const std::string to = paired ? outname : path;
+            if (pak.contains(osk_path_key(to.c_str())) || skip.count(osk_path_key(to.c_str()))) { n_skip++; continue; }
             std::string err;
             HkxPack pk;
             size_t src = 0;
@@ -1018,6 +1067,11 @@ int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path
                 if (!is_anim) { n_skip++; continue; }
             }
             if (!hkx_read_animation(pk, an, bd, &err)) { fails << path << ": " << err << "\n"; n_fail++; ps[6]++; continue; }
+            if (paired && !anim_split_paired(si->second.sk, prefix, an, bd)) {
+                fails << path << ": no bones of " << skp << "\n";
+                n_fail++;
+                continue;
+            }
             AnimStats st;
             AnimExtras extras;
             const AnimBehaviorData *bdat = nullptr;
@@ -1035,7 +1089,7 @@ int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path
             }
             std::vector<u8> pl = anim_build_oska(si->second.sk, si->second.key, an, bd, opt, &st, &err, &extras);
             if (pl.empty()) { fails << path << ": " << err << "\n"; n_fail++; ps[6]++; continue; }
-            pak.add(osk_path_key(path.c_str()), OSK_ASSET_ANIM, pl.data(), pl.size(), path);
+            pak.add(osk_path_key(to.c_str()), OSK_ASSET_ANIM, pl.data(), pl.size(), to);
             n_ok++;
             n_root += st.root_keys ? 1 : 0;
             n_behav_events += st.behavior_events;

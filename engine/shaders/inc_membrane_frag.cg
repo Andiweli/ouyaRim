@@ -1,0 +1,49 @@
+/* inc_membrane_frag.cg - an effect shader's layer over a body, as Skyrim's membrane programs (shaders001.fxp 0x5d950, with a
+ * palette 0x72ed2, 0x859f0 and 0x101472). Not a program.
+ *   rim = (1 - N.V) ^ falloff, edge = rim * edge alpha
+ *   alpha = fill alpha * texture alpha + edge
+ *   colour = (texture + fill colour) * texture alpha * fill alpha + edge * rim * edge colour
+ *   OSK_PALETTE: colour = palette(texture green, fill red) * scale (EXTRA1.w = 1) and / or alpha = palette(texture alpha,
+ *                fill alpha + edge) (EXTRA1.z = 1)
+ * Material block: EMIT fill colour and alpha, SPEC edge colour and alpha, PARAMS.x falloff, .y 1 = there is a texture (else
+ * the game's default: black, opaque), .z the body's alpha test (0 = none), .w colour scale.
+ * Options: OSK_ADDITIVE as in inc_effect_frag. */
+#include "inc_common.cg"
+
+half4 main(float4 vUV : TEXCOORD0, half3 vNormal : TEXCOORD1, half4 vFog : TEXCOORD2, float3 vPos : TEXCOORD3,
+           uniform sampler2D uBase : TEXUNIT0,
+#ifdef OSK_PALETTE
+           uniform sampler2D uPalette : TEXUNIT1,
+#endif
+           uniform sampler2D uCut : TEXUNIT2) : COLOR
+{
+    half4 t = (half4)tex2D(uBase, vUV.xy);
+    half has = (half)uMat[OSK_M_PARAMS].y;
+    t = t * has + half4(0.0, 0.0, 0.0, 1.0 - has);
+    half ndv = (half)(-dot((float3)normalize(vNormal), normalize(vPos)));
+    half rim = (half)pow(max(saturate(1.0 - (float)ndv), 1e-3), uMat[OSK_M_PARAMS].x);
+    half edge = rim * (half)uMat[OSK_M_SPEC].a;
+    half fill = (half)uMat[OSK_M_EMIT].a;
+    half ta = t.a * fill;
+    half a = ta + edge;
+#ifdef OSK_PALETTE
+    if (uMat[OSK_M_EXTRA1].z > 0.5) {
+        a = (half)tex2D(uPalette, float2(t.a, saturate(fill + edge))).a;
+        ta = fill;
+    }
+#endif
+    half3 c = (t.rgb + (half3)uMat[OSK_M_EMIT].rgb) * ta + (half3)uMat[OSK_M_SPEC].rgb * (edge * rim);
+#ifdef OSK_PALETTE
+    if (uMat[OSK_M_EXTRA1].w > 0.5)
+        c = (half3)tex2D(uPalette, float2(t.g, uMat[OSK_M_EMIT].r)).rgb;
+#endif
+    c *= (half)uMat[OSK_M_PARAMS].w;
+    a = saturate(a);
+    if (uMat[OSK_M_PARAMS].z > 0.0)
+        a *= (half)step(uMat[OSK_M_PARAMS].z, tex2D(uCut, vUV.zw).a);
+#ifdef OSK_ADDITIVE
+    return osk_added(osk_grade(c) * vFog.a, a);
+#else
+    return half4(osk_grade(osk_apply_fog(c, vFog)), a);
+#endif
+}

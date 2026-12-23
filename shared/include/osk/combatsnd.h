@@ -15,7 +15,7 @@
 
 #define OSK_CSND_KEY_PATH "combat/sounds.bin"
 #define OSK_CSND_MAGIC OSK_FOURCC('O', 'C', 'S', 'N')
-#define OSK_CSND_VERSION 2u /* v2: havok_offset (v1 paks still read: no object impacts) */
+#define OSK_CSND_VERSION 3u /* v2: havok_offset; v3: impacts (older paks still read, without them) */
 #define OSK_CSND_NONE 0xffffu
 
 typedef struct OskCsndHeader {
@@ -34,8 +34,25 @@ typedef struct OskCsndHeader {
     u16 feet_default, feet_light, feet_bare, pad;
     u32 havok_offset;                 /* v2: u16 set[mat_count]: what a loose thing of that material does to what it
                                        * falls on (MATT HNAM, the Havok impact data set; OSK_CSND_NONE) */
+    u32 impact_matrix_offset;         /* v3: u16 impact[set_count][mat_count]: index into the impacts, 0 = nothing to see */
+    u32 impact_offset, impact_count;  /* OskCsndImpact; [0] = nothing */
+    u16 blood_set, pad2;              /* v3: what flesh that is cut sprays about it (BloodSprayImpactSetRed) */
 } OskCsndHeader;
-OSK_STATIC_ASSERT(sizeof(OskCsndHeader) == 96, "OskCsndHeader size");
+#define OSK_CSND_HEADER_V2 96u        /* bytes of the header before v3 */
+OSK_STATIC_ASSERT(sizeof(OskCsndHeader) == 112, "OskCsndHeader size");
+
+/* What is seen where a blow lands (IPCT): the model that plays there and the picture it leaves (its TXST). */
+enum { OSK_CSND_IMPACT_BLOOD = 1 }; /* flesh: it bleeds, and what cut it is bloody */
+typedef struct OskCsndImpact {
+    u64 model, mark;                  /* osk_path_key, 0 none */
+    f32 mark_w[2], mark_h[2];         /* least, greatest */
+    u8 mark_color[3], mark_flags;     /* as OskRecIpds */
+    u8 flags, orient;                 /* orient: 0 along the surface's normal, 1 the blow's way, 2 its reflection */
+    u16 pad;
+    f32 duration;
+    u32 pad2;
+} OskCsndImpact;
+OSK_STATIC_ASSERT(sizeof(OskCsndImpact) == 48, "OskCsndImpact size");
 
 typedef struct OskCsndWeapon {
     u32 form;

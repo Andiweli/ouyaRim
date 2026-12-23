@@ -609,6 +609,7 @@ void osk_gfx_sunverts_prewarm(void) {
 /* T-CPU60: the twin when already resolved, -2 when it is not and `lazy` is 0 (callers on job workers must not create
  * programs: the shader patcher is game-thread only). */
 /* ---- T-ALPHA program twins (resolved once per program; 0 = not yet, -1 = none, else index + 1) ---- */
+static s16 s_at_own_depth[GFX_MAX_PROGRAMS]; /* gfx_program_at_depth */
 static s16 s_at_depth[GFX_MAX_PROGRAMS], s_at_colour[GFX_MAX_PROGRAMS];
 s16 g_gfx_twin_nm_far[GFX_MAX_PROGRAMS];
 s16 g_gfx_twin_cut[GFX_MAX_PROGRAMS]; /* T-LODHOLE, same convention */
@@ -828,6 +829,41 @@ int gfx_program_dither(int idx) {
     return s_dither[idx] > 0 ? s_dither[idx] - 1 : -1;
 }
 
+
+/* A see-through body's two programs, from the dither twin `idx` it would draw with: depth alone, then blended colour. */
+static s16 s_veil_depth[GFX_MAX_PROGRAMS], s_veil_colour[GFX_MAX_PROGRAMS];
+int gfx_program_at_depth(int idx) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!s_at_own_depth[idx]) {
+        char vs[sizeof p->vname];
+        memcpy(vs, p->vname, sizeof vs);
+        const int layout = p->layout, bones = p->bones.param != NULL;
+        const int d = twin_get(vs, "at_depth_f", layout, GFX_BLEND_DEPTH_ONLY);
+        s_at_own_depth[idx] = (s16)(d >= 0 && (gfx_program(d)->bones.param != NULL) == bones ? d + 1 : -1);
+    }
+    return s_at_own_depth[idx] > 0 ? s_at_own_depth[idx] - 1 : -1;
+}
+
+int gfx_program_veil(int idx, int *depth, int *colour) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used || !p->fade.param) return 0;
+    if (!s_veil_depth[idx]) {
+        char vs[sizeof p->vname];
+        memcpy(vs, p->vname, sizeof vs);
+        vs[sizeof vs - 1] = 0;
+        const int layout = p->layout, bones = p->bones.param != NULL;
+        const char *df = !strncmp(p->fname, "lit_at_", 7) ? "at_depth_f" : "veil_depth_f";
+        int d = twin_get(vs, df, layout, GFX_BLEND_DEPTH_ONLY), c = d >= 0 ? twin_get(vs, "lit_veil_f", layout, GFX_BLEND_ALPHA) : -1;
+        if (c >= 0 && (!gfx_program(c)->fade.param || (gfx_program(c)->bones.param != NULL) != bones)) c = -1;
+        s_veil_depth[idx] = (s16)(c >= 0 ? d + 1 : -1);
+        s_veil_colour[idx] = (s16)(c >= 0 ? c + 1 : -1);
+    }
+    if (s_veil_depth[idx] <= 0) return 0;
+    *depth = s_veil_depth[idx] - 1;
+    *colour = s_veil_colour[idx] - 1;
+    return 1;
+}
 
 /* T-NEON: trimmed *_fast_f fragment twins (same vertex program, layout and blend; drops redundant normalize()). */
 int gfx_program_fast_frag(int idx) {
@@ -1598,6 +1634,7 @@ static void programs_prewarm(void) {
             if (fp >= 0 && gfx_program_inst(fp) >= 0) twins++;
             if (gfx_program_cut(pi) >= 0) cut++; /* T-LODHOLE */
             if (k_prewarm[i].blend == GFX_BLEND_NONE && gfx_program_dither(pi) >= 0) made++; /* Screen-door dither fade */
+            if (k_prewarm[i].blend == GFX_BLEND_NONE && k_prewarm[i].layout == GFX_VL_SKINNED && gfx_program_veil(gfx_program_dither(pi), &dp, &cp)) made += 2; /* see-through bodies */
             if (g_gfx.fast_frag) { /* T-NEON fast_frag prewarm (+ its instanced twin) */
                 int ff = gfx_program_fast_frag(pi);
                 if (ff >= 0) {
@@ -1812,6 +1849,9 @@ void gfx_programs_shutdown(void) {
     s_reg_count = 0;
     memset(s_at_depth, 0, sizeof s_at_depth);
     memset(s_at_colour, 0, sizeof s_at_colour);
+    memset(s_veil_depth, 0, sizeof s_veil_depth);
+    memset(s_at_own_depth, 0, sizeof s_at_own_depth);
+    memset(s_veil_colour, 0, sizeof s_veil_colour);
     memset(s_nm_far, 0, sizeof s_nm_far);
     memset(s_cut, 0, sizeof s_cut);
     memset(s_dither, 0, sizeof s_dither);

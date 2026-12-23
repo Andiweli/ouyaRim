@@ -80,6 +80,11 @@ typedef struct AppMagicInit {
      * and its magnitude; takes on_effect's place. An effect of archetype Script comes once each time it takes hold of
      * somebody, so that its ActiveMagicEffect script starts, and finishes when the duration is over. */
     void (*on_effect_ex)(u32 ref, u32 spell, u32 mgef, u32 caster, f32 duration, f32 magnitude);
+    /* Optional (appended): a spell leaves its mark where it lands at `at`, flying along dir. id: not 0 = one that stays (a rune)
+     * until it is called with the same id and no mark. */
+    void (*on_mark)(const OskMagicMark *mark, const f32 at[3], const f32 dir[3], u32 id);
+    /* Optional (appended): OskMagicHooks.foe */
+    int (*foe)(void *user, u32 caster, u32 ref);
 } AppMagicInit;
 
 typedef struct AppMagicFrame {
@@ -102,11 +107,10 @@ typedef struct AppMagicFrame {
     int free;                /* spells cost nothing (tgm) */
 } AppMagicFrame;
 
-/* The player's staff (WEAP animation type 8) in a hand (0 left, 1 right): its enchantment (ENCH) casts with that hand's
- * button instead of a swing, paid from the staff's charge. weapon 0 = none. Returns 1 when the hand holds it. */
-/* (a scroll in the hand: `weapon` and `ench` both the SCRL) */
 f32 app_magic_charge_time(u32 spell); /* s to hold a spell the player knows before it is ready (0: he does not know it) */
-int app_magic_set_staff(int hand, u32 weapon, u32 ench);
+/* What casts by itself in the player's hand (0 left, 1 right), with that hand's button instead of a swing: a staff (WEAP animation
+ * type 8; ench its ENCH, paid from its charge) or a scroll (ench 0; one is used up). item 0 = none. Returns 1 when the hand holds it. */
+int app_magic_set_item(int hand, u32 item, u32 ench);
 /* NPC combat magic. app_magic_npc_combat: every frame for an NPC that fights: hands its combat AI the spells it knows (its
  * NPC_ and race spell lists, leveled lists at its level, the staff in its hand), its combat style (CSTY) and its health
  * and magicka (av). Returns the far edge of a caster's optimal range (where it stops closing in), *near the near edge
@@ -195,6 +199,7 @@ f32 app_magic_night_eye(void);                          /* 0..1 weight for the n
 f32 app_magic_light_mult(u32 ref);                      /* Darkness: light level on the actor */
 f32 app_magic_camera_shake(f32 out[3]);                 /* Concussion: pitch, yaw, roll offsets */
 /* Creature type of an actor as the spell conditions see it (OSK_MTGT_*; TYPED when its race is known). */
+void app_magic_spell_name(u32 spell, char *out, u32 cap);
 u8 app_magic_actor_type(u32 ref);
 /* Vampirism and the two forms: the stage's powers join the list (Sight, Servant, Seduction, Embrace, Vampiric Drain), the
  * ones of another stage leave it, spells that hit the player see their resistances, and the transformation powers know
@@ -227,6 +232,7 @@ u32 app_magic_script_cast(u32 caster, u32 spell, u32 target, AppMagicHitFn hit);
 /* What an enchanted weapon (ENCH) does to whom it strikes, on top of the blow; caster and hit as above. */
 u32 app_magic_enchant_strike(u32 caster, u32 ench, u32 target, AppMagicHitFn hit);
 u64 app_magic_enchant_art(u32 ench); /* the model an enchantment puts on its weapon, 0 = none */
+u32 app_magic_enchant_shader(u32 ench); /* the effect shader (EFSH) it lays over it, 0 = none */
 int app_magic_hand_spell(int hand); /* 1 = the player has a spell (no staff) in that hand (0 left, 1 right) */
 f32 app_magic_spell_damage(u32 spell); /* what it takes from a thing it strikes: its strongest effect that takes health */
 int app_magic_cast_sound(u32 spell); /* how loud the player casts it: 0 loud, 1 normal, 2 silent, 3 very loud, -1 unheard (Quiet Casting) */

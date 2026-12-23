@@ -906,6 +906,7 @@ static u64 res_material_extra_key(const OskMaterial *m) {
     if ((m->flags & OSK_MAT_SUBSURFACE) && (m->shader_class == OSK_SHADER_SKIN || m->shader_class == OSK_SHADER_FACEGEN))
         return m->env_mask_key;
     if (m->shader_class == OSK_SHADER_EYE) return m->env_mask_key;
+    if (osk_material_shines(m)) return m->env_mask_key;
     return 0;
 }
 

@@ -191,13 +191,14 @@ static const std::map<u32, std::vector<Field>> &fields() {
                              FF(OskRecProj, gravity), FF(OskRecProj, speed), FF(OskRecProj, range), FX(OskRecProj, light),
                              FX(OskRecProj, muzzle_light), FX(OskRecProj, explosion), FX(OskRecProj, sound), FF(OskRecProj, fade_duration),
                              FF(OskRecProj, impact_force), FF(OskRecProj, cone_spread), FF(OskRecProj, collision_radius),
-                             FF(OskRecProj, lifetime), FF(OskRecProj, relaunch_interval)}},
+                             FF(OskRecProj, lifetime), FF(OskRecProj, relaunch_interval), FF(OskRecProj, proximity)}},
         {fourcc_of("LIGH"), {FS(OskRecLigh, name), FS(OskRecLigh, model), FD(OskRecLigh, time), FU(OskRecLigh, radius),
                              FA(OskRecLigh, color, 'B', 4), FX(OskRecLigh, flags), FF(OskRecLigh, falloff), FF(OskRecLigh, fov),
                              FF(OskRecLigh, flicker_period), FF(OskRecLigh, flicker_intensity), FF(OskRecLigh, flicker_movement),
                              FF(OskRecLigh, fade), FX(OskRecLigh, sound)}},
         {fourcc_of("ARTO"), {FS(OskRecArto, model), FU(OskRecArto, art_type)}},
-        {fourcc_of("IPDS"), {FS(OskRecIpds, model), FU(OskRecIpds, materials)}},
+        {fourcc_of("IPDS"), {FS(OskRecIpds, model), FU(OskRecIpds, materials), FS(OskRecIpds, mark), FA(OskRecIpds, mark_w, 'f', 2), FA(OskRecIpds, mark_h, 'f', 2),
+                             FA(OskRecIpds, mark_color, 'B', 3), FB(OskRecIpds, mark_flags)}},
         {fourcc_of("EXPL"), {FS(OskRecExpl, name), FS(OskRecExpl, model), FX(OskRecExpl, enchantment), FX(OskRecExpl, light),
                              FX(OskRecExpl, sound1), FX(OskRecExpl, sound2), FX(OskRecExpl, spawn_projectile), FF(OskRecExpl, force),
                              FF(OskRecExpl, damage), FF(OskRecExpl, radius), FX(OskRecExpl, flags)}},
@@ -544,6 +545,9 @@ int main(int argc, char **argv) {
         std::string list;
         for (const auto &m : res.actors.meshes_needed) list += m + "\n";
         write_text(out_dir + "/actors_meshes_needed.txt", list);
+        std::string vlist;
+        for (const auto &v : res.actors.variants) vlist += v.second;
+        write_text(out_dir + "/actors_variants.txt", vlist);
         write_text(out_dir + "/actors_placements.csv", res.actors.placements_csv);
         std::string slist;  // F4: static attachment meshes (weapons) -> osk-mesh --list
         for (const auto &m : res.actors.static_meshes_needed) slist += m + "\n";

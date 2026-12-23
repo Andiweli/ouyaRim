@@ -106,6 +106,7 @@ enum { OSK_QX_FLAGS = 0 /* OSK_QAS_* */, OSK_QX_SCALE, OSK_QX_LANDING, OSK_QX_EX
        OSK_QX_FLY_EX, OSK_QX_KEEP_OFFSET, OSK_QX_CRITICAL, OSK_QX_ALPHA /* f32 1 + Actor.SetAlpha, unset: opaque */,
        OSK_QX_LEVEL_MOD /* PlaceActorAtMe's level modifier + 1 */,
        OSK_QX_MET /* the level it was met at | the hour << 8 (quest_level.c) */,
+       OSK_QX_RIDDEN /* a horse the player rode away on: once another is the player's it goes home */,
        /* ref 0 */
        OSK_QX_LAST_HORSE = 64, OSK_QX_CHARGEN, OSK_QX_GAMEFLAGS /* OSK_QG_* */, OSK_QX_PERK_POINTS, OSK_QX_CAMERA_TARGET,
        OSK_QX_SEED /* this game's own: whom the levelled lists of people give in it (quest_level.c) */ };

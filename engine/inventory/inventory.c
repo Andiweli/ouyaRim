@@ -87,6 +87,10 @@ static void drop_stack(OskInventory *inv, u32 i) {
 /* The thing itself or what the player made of it. */
 static int is(const OskInvStack *s, u32 form) { return s->form == form || osk_item_base(s->form) == form; }
 
+static int scroll_for_both(u32 form) { /* one of it fills both hands */
+    OskItemInfo it;
+    return osk_items_kind(form) == OSK_ITEM_SCROLL && osk_items_get(form, &it) && it.anim_type;
+}
 s32 osk_inv_remove_at(OskInventory *inv, u32 idx, s32 count) {
     if (!inv || idx >= inv->n || count <= 0) return 0;
     OskInvStack *s = &inv->s[idx];
@@ -94,7 +98,7 @@ s32 osk_inv_remove_at(OskInventory *inv, u32 idx, s32 count) {
     s->count -= take;
     if (s->count <= 0) {
         drop_stack(inv, idx);
-    } else if (s->count == 1 && (s->flags & OSK_INVF_EQUIP_R) && (s->flags & OSK_INVF_EQUIP_L)) {
+    } else if (s->count == 1 && (s->flags & OSK_INVF_EQUIP_R) && (s->flags & OSK_INVF_EQUIP_L) && !scroll_for_both(s->form)) {
         /* Can no longer dual-wield two copies from a single-item stack. */
         s->flags &= (u16)~OSK_INVF_EQUIP_L;
         inv_player_mark_dirty();
@@ -117,7 +121,7 @@ s32 osk_inv_remove(OskInventory *inv, u32 form, s32 count) {
             s->count -= take;
             left -= take;
             if (s->count <= 0) drop_stack(inv, i);
-            else if (s->count == 1 && (s->flags & OSK_INVF_EQUIP_R) && (s->flags & OSK_INVF_EQUIP_L)) {
+            else if (s->count == 1 && (s->flags & OSK_INVF_EQUIP_R) && (s->flags & OSK_INVF_EQUIP_L) && !scroll_for_both(s->form)) {
                 s->flags &= (u16)~OSK_INVF_EQUIP_L;
                 inv_player_mark_dirty();
             }
@@ -507,6 +511,7 @@ static void unequip_left_hand_items(int skip_idx) {
         } else if (o->kind == OSK_ITEM_LIGHT) {
             o->flags &= (u16)~(OSK_INVF_EQUIPPED | OSK_INVF_EQUIP_L);
         } else if (o->kind == OSK_ITEM_SCROLL && (o->flags & OSK_INVF_EQUIP_L)) {
+            if (oi.anim_type) clear_hand_flag(o, OSK_INVF_EQUIP_R);
             clear_hand_flag(o, OSK_INVF_EQUIP_L);
         }
     }
@@ -522,6 +527,7 @@ static void unequip_right_hand_items(int skip_idx) {
             if (is_two_handed(oi.anim_type)) o->flags &= (u16)~(OSK_INVF_EQUIPPED | OSK_INVF_EQUIP_R | OSK_INVF_EQUIP_L);
             else if ((o->flags & OSK_INVF_EQUIP_R) || !(o->flags & OSK_INVF_EQUIP_L)) clear_hand_flag(o, OSK_INVF_EQUIP_R);
         } else if (o->kind == OSK_ITEM_SCROLL && ((o->flags & OSK_INVF_EQUIP_R) || !(o->flags & OSK_INVF_EQUIP_L))) {
+            if (oi.anim_type) clear_hand_flag(o, OSK_INVF_EQUIP_L);
             clear_hand_flag(o, OSK_INVF_EQUIP_R);
         }
     }
@@ -582,7 +588,7 @@ OskResult osk_inv_equip_stack(u32 at, int hand, int on) {
         if (s->flags & OSK_INVF_EQUIPPED) {
             if (s->kind == OSK_ITEM_WEAPON || s->kind == OSK_ITEM_SCROLL) {
                 const u16 bit = left ? OSK_INVF_EQUIP_L : OSK_INVF_EQUIP_R;
-                if (s->flags & bit) clear_hand_flag(s, bit);
+                if ((s->flags & bit) && !scroll_for_both(form)) clear_hand_flag(s, bit);
                 else s->flags &= (u16)~(OSK_INVF_EQUIPPED | OSK_INVF_EQUIP_R | OSK_INVF_EQUIP_L);
             } else {
                 s->flags &= (u16)~(OSK_INVF_EQUIPPED | OSK_INVF_EQUIP_R | OSK_INVF_EQUIP_L);
@@ -632,7 +638,11 @@ OskResult osk_inv_equip_stack(u32 at, int hand, int on) {
         unequip_left_hand_items(idx);
         s->flags |= (u16)(OSK_INVF_EQUIPPED | OSK_INVF_EQUIP_L);
     } else if (it.kind == OSK_ITEM_SCROLL) {
-        if (left) {
+        if (it.anim_type) {
+            unequip_right_hand_items(idx);
+            unequip_left_hand_items(idx);
+            s->flags |= (u16)(OSK_INVF_EQUIPPED | OSK_INVF_EQUIP_R | OSK_INVF_EQUIP_L);
+        } else if (left) {
             unequip_left_hand_items(idx);
             if ((s->flags & OSK_INVF_EQUIP_R) && s->count < 2) s->flags &= (u16)~OSK_INVF_EQUIP_R;
             s->flags |= (u16)(OSK_INVF_EQUIPPED | OSK_INVF_EQUIP_L);
@@ -711,7 +721,8 @@ void osk_inv_equip_stats(OskInvEquipStats *o) {
             o->torch = s->form;
             o->equip_weight += it.weight;
         } else if (it.kind == OSK_ITEM_SCROLL) {
-            o->scroll = s->form;
+            if (s->flags & OSK_INVF_EQUIP_L) o->offhand_scroll = s->form;
+            if ((s->flags & OSK_INVF_EQUIP_R) || !(s->flags & OSK_INVF_EQUIP_L)) o->scroll = s->form;
         }
     }
     o->dual_wield = (u8)(o->weapon != 0 && o->offhand_weapon != 0);

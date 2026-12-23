@@ -1731,3 +1731,70 @@ alpha, so strong blue came out grey. At a word wall's contrast part of that cont
   (gfx_luma.h); docs/env/LIGHTING.md.
 - Waterfalls and other palette animations are on the fast shader (gfx_matanim.h `osk_matanim_dim`): 18.95 instead of 22 ms there, same picture.
 - Not done: the horse with a rider in the water, people falling in with a splash.
+
+## 1.1: scrolls, spells for both hands (2026-12-23)
+
+- docs/magic/README.md. `app_magic_set_item(hand, item, ench)`: a staff (its ENCH) or a scroll (0) in a hand; `OskMagicSpell.staff` says who
+  pays (`OSK_MAGIC_BY_*`). Core: `start_both_hands`, `update_dual_hands` (`both_hands`). OskItemInfo.anim_type of a scroll: 1 = both hands.
+- player_moves.osk has the first-person `ritualspell_*` clips (player format 5, as the staffs' clips).
+- Scenario 13 plays all of it; seen on the real Vita (`*_scroll1`, `*_ritual1`).
+
+## 1.1: spells in the hand, as the game plays them (2026-12-23)
+
+- docs/magic/README.md, "Casting art". Data: meshes format 8, effects 8 (`convert_all.py` redoes both).
+- The squares in the healing spell were overlapping flat pieces of its ribbons and light cards tilted at the camera: both gone.
+- `OskDrawList.membranes` + shaders `membrane_*`: the layer an effect shader (EFSH) draws over a body, by the formula of the game's
+  own programs. engine/fx/body_fx.h is its timing (alpha, pulse, colours), engine/app/app_worn.inc.h who wears which: magic hits, scripts'
+  EffectShader.Play (actors only), abilities, and the enchantment of a weapon in the hand (player, people). Drawn 0.2 % nearer.
+- Not done: an effect shader's particles and holes (disintegrating bodies), shaders on objects, armour enchantments, see-through ghosts
+  (still dithered with the shader's colour). Compare: `~/.opensk/original/out/worn1`, `worn2`; Vita `*_worn1`, `*_worn2`.
+
+## 1.1: hands, blocking, torches, locks, marks and moods (2026-12-23)
+Every value and clip below comes from the game's own files or its program; the pictures were taken on the Vita beside the original at
+the same spot.
+- **Left hand** (`player_body.c`): shield, torch, second blade and spell each have their own clips for idle, block, bash and being hit
+  (`XC_*`, `BASH_*`; list in `tools/oskc/lists/player_moves_1st.txt`). A torch shows with nothing drawn.
+- **Flames that stand upright** (`particles.h` `OSK_PSYS_UPRIGHT`): an emitter under a billboard of mode 5 turns about its up axis only.
+  The converter writes the pivot and axes as a force that is not one; `particles.c stands()` uses it at spawn and on every move.
+- **Other people's torches** (`actor.c torch_step`, `app.c cb_actor_torch`, `torches_frame`): asked every 5 s. Out of doors the sum of the
+  weather's *ambient* colour (Sky + 0x80, colour 3, not the sun's) below 1.2 at night (after 20, before 6), 0.6 by day; indoors the light on
+  them below 40, and not in a cell with an owner. MEASURED in Riverwood at 22 h: SkyrimCloudyFF 1.11 lit, SkyrimClear 1.21 out,
+  SkyrimStormRain 0.10 lit. The torch is the one in their (seeded) things. Three nearest burn, light and crackle.
+- **Lockpicking** (`ui_swf_lock.c`, `lock_clips.h`, doors.osk 8): the clips of the lock, pick and lockpick files play as in the original's
+  menu class: pick 400 x^3 degrees/s, lock 80 forward and 160 back, squeaks at 30 and 60 degrees, the jitter, the break of 1.7 s.
+  `NifParseOptions.node_worlds` must be on, or a child node has no parent and the broken halves stay put.
+- **Marks** (`impact_mark.h`, `gfx_decal.c`): what a blow, arrow or spell leaves by weapon and by what it hits (IPDS/IPCT), with size, angle
+  and life; decals follow texture changes (`app_marks_textures`).
+- **See-through bodies** (`lit_veil_f.cg`, `veil_depth_f.cg`): invisibility and ghosts blend over the picture; the dot pattern is gone.
+- **Runes** lie on the floor or wall they were cast on; Calm, Fear, Frenzy show on people and end; messages the original never shows are gone.
+- Open: metals have no environment map (`OSK_MAT_ENV_MAP` is written, only eyes draw one); BSLagBone (a torch flame drags behind a fast hand);
+  first-time help boxes; `osk_actors_disarm` has no caller.
+
+## 1.1: metals mirror their surroundings; cut-out armour in full detail (2026-12-23)
+
+- **What mirrors:** `osk_material_shines` (mesh.h): environment map + normal map + a scale above 0. Skyrim's technique 1:
+  colour += cube(reflected eye, normal) x mask x scale x the diffuse light; the mask is the env mask's red, else the normal map's alpha.
+  About 130 Dwemer pieces, nearly all weapons, much armour, silver, soul gems, bottles.
+- **How:** `draw_shine` (gfx_submit.c) draws those pieces' triangles once more, added, after the solid passes; see-through ones each
+  right after itself. Distance limit is the original's (0.09 to 0.1 of 30000 units).
+- **Cost is vertices, not pixels** (4.4 of 4.9 ms in Avanchnzel). So: `shine_vert` takes the least program that lights the piece
+  (shadow / none, 0 / 2 / 4 lamps, beams or not), bodies the CPU has posed are not posed again, and pieces are cut at the view's edge.
+  Now 2.1 ms at the worst place found, 0 to 0.5 ms elsewhere. App script: `gpu` measures with / without / vertices only, `shine 0|1|2`.
+- **Two-sided metal with holes** (Elven weapons) used the foliage program, which fades things close to the camera: in first person they
+  were invisible. **Cut-out armour and weapons** (Elven, Daedric, dragonbone) had no normal map: they are now drawn in two steps
+  (`at_two`: depth with the holes, then colour at equal depth with the normal-mapped program).
+
+## 1.1: carriages, help, quick keys (2026-12-24)
+
+- **Every kind of action, tested on the Vita:** the list and its state are in docs/parity/ACTIONS.md.
+- **Carriages** (`ingame_carriage.cpp`, scenario 19): driver and horse are in their furniture (`s_seated`, app.c; who is met for the first time
+  within half a second of loading has sat there all along; who can get no nearer than 320 units climbs). An alias that is emptied does not
+  send OnUnload any more (it made the carriage forget where to go). `Game.FastTravel` arrives at a map marker's own arrival spot
+  (`marker_arrival`).
+- **First-time help boxes and the help manual** (`ui_help.c`): the game's MESG records, shown once each per save, off in scripts (`help 1`
+  turns them on). The journal's Help list was always empty before. ui.osk format 6 (tutorialmenu).
+- **Controls list** in the settings is applied for real (`osk_ui_controls_apply`), texts name the player's own buttons.
+- **Quick keys:** favorites menu D-pad left / right gives an item key 1 / 2, SELECT + D-pad left / right uses it; both are saved.
+- **Falling out of a level** puts the player back where he last stood (`player_fell_out`).
+- **Arrest:** guards stop fighting while they talk to you and after you pay.
+- Open: follower orders ("I need you to do something").

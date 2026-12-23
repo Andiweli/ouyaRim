@@ -136,7 +136,8 @@ static void chases() {
                     if (r < near) near = r, up = s.pos[2] - p.z;
                     there = r < 190.f && std::fabs(s.pos[2] - p.z) < 120.f;
                 }
-                if (ig_player().z < b[2] - 300.f) { ig_note("%s: no floor where the player was put (%.0f %.0f %.0f)", d.name, (double)b[0], (double)b[1], (double)b[2]); osk_actors_command(h, OSK_ACTOR_CMD_DIE), walls = w0, off = o0; continue; }
+                if (ig_player().z < b[2] - 300.f || ig_dist(ig_player(), {b[0], b[1], b[2]}) > 400.f) { // (fell, or was put back where he last stood)
+                    ig_note("%s: no floor where the player was put (%.0f %.0f %.0f)", d.name, (double)b[0], (double)b[1], (double)b[2]); osk_actors_command(h, OSK_ACTOR_CMD_DIE), walls = w0, off = o0; continue; }
                 if (!there) { // is there a way but through a door that is locked?
                     OskActorState at_door;
                     osk_actors_get_loaded(h, &at_door);

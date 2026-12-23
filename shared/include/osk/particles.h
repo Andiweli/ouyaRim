@@ -66,8 +66,10 @@
  *             the particle until its last point is too old.
  *   clips     OskPsysClip: what the model's named sequences do to an emitter. One that they start (rate 0 at rest) is silent
  *             until then.
+ *   drives    OskPsysDrive: what else a clip does to it: how fast and how large its particles start, how long they live, how
+ *             strongly a force pulls, where it stands. In place of the record's own while the clip runs, on the clip's time.
  * Not converted (counted in particles_report.txt): spawn-on-death / spawn modifiers, colliders, inherit velocity,
- * modifier active controllers (modifiers stay at their stored active state), emitter speed / radius / life-span / gravity-strength controllers (rest values).
+ * modifier active controllers (modifiers stay at their stored active state).
  */
 #ifndef OSK_PARTICLES_H
 #define OSK_PARTICLES_H
@@ -181,7 +183,7 @@ typedef struct OskPsysMore {
     u32 force_count, force_offset; /* OskPsysForce */
     u32 clip_count, clip_offset;   /* OskPsysClip */
     u32 key_count, key_offset;     /* f32[2]: time, value (piecewise linear) */
-    u32 reserved[2];
+    u32 drive_count, drive_offset; /* OskPsysDrive (0 before effects v8) */
 } OskPsysMore;            /* 32 B */
 OSK_STATIC_ASSERT(sizeof(OskPsysMore) == 32, "OskPsysMore size");
 
@@ -192,7 +194,9 @@ enum { /* OskPsysForce.kind; d = the way from `center` to the particle, all in m
     OSK_PSYS_BOMB_AXIS,   /* away from the axis through center */
     OSK_PSYS_BOMB_PLANE,  /* away from the plane through center, both ways */
     OSK_PSYS_DRAG,        /* slows what goes along the axis: the part strength of it each 1/30 s, in full up to |d| = decay, none from falloff on */
-    OSK_PSYS_TRAIL        /* a strip particle system's trail: `points` points, one each 1/60 s */
+    OSK_PSYS_TRAIL,       /* a strip particle system's trail: `points` points, one each 1/60 s */
+    OSK_PSYS_UPRIGHT      /* no force: it all hangs in a frame about center whose axis stays up however the model is held (a torch);
+                           * (strength, decay, falloff) looks at the camera */
 };
 typedef struct OskPsysForce {
     u32 emitter;
@@ -220,5 +224,18 @@ typedef struct OskPsysClip {
     u32 reserved;
 } OskPsysClip;            /* 32 B */
 OSK_STATIC_ASSERT(sizeof(OskPsysClip) == 32, "OskPsysClip size");
+
+enum { /* OskPsysDrive.what */
+    OSK_PSYS_DRIVE_SPEED = 0, OSK_PSYS_DRIVE_RADIUS, OSK_PSYS_DRIVE_LIFE, /* as OskPsysEmitter's */
+    OSK_PSYS_DRIVE_X, OSK_PSYS_DRIVE_Y, OSK_PSYS_DRIVE_Z,                  /* how far it is from its place (mesh space) */
+    OSK_PSYS_DRIVE_FORCE                                                   /* strength of its force number what - this */
+};
+typedef struct OskPsysDrive { /* ascending emitter; every (emitter, name) has a clip, whose time it is on */
+    u32 emitter, name;
+    u32 key_first;        /* as the clip's keys */
+    u8 key_count, what;
+    u8 reserved[2];
+} OskPsysDrive;           /* 16 B */
+OSK_STATIC_ASSERT(sizeof(OskPsysDrive) == 16, "OskPsysDrive size");
 
 #endif

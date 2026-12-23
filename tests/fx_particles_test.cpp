@@ -3,6 +3,7 @@
 // determinism, A/B switch, cell unload.
 #include "asset_mock_gpu.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -256,6 +257,64 @@ int main() {
         }
         TCHECK(id2 != id && !osk_particles_fx_alive(id2));
         std::printf("fx: live max %u, drawn %u\n", live_max, drawn);
+    }
+    osk_particles_shutdown();
+    // a clip of the model by name: how much it emits, how large, and where; particles of its own space go along with it
+    {
+        std::vector<u8> b = make_payload(30.f, 4.f);
+        OskPsysEmitter *e = (OskPsysEmitter *)(b.data() + 112);
+        e->speed = e->speed_var = e->gravity[2] = e->drag = e->dims[0] = 0.f;
+        OskPsysMore m = {};
+        const f32 keys[][2] = {{0.f, 0.f}, {0.f, 90.f}, {0.f, 9.f}, {0.f, 0.f}, {1.f, 60.f}};
+        const OskPsysClip clips[] = {{0, 0x11, 0, 0, 1, 0, 0, 1.f, 0.f, 1.f, 0}, {0, 0x22, 1, 0, 1, 2, 0, 1.f, 0.f, 1.f, 0}};
+        const OskPsysDrive drives[] = {{0, 0x22, 2, 1, OSK_PSYS_DRIVE_RADIUS, {0, 0}}, {0, 0x22, 3, 2, OSK_PSYS_DRIVE_Z, {0, 0}}};
+        auto put = [&](const void *d, size_t n) { while (b.size() & 15u) b.push_back(0); const u32 o = (u32)b.size(); b.insert(b.end(), (const u8 *)d, (const u8 *)d + n); return o; };
+        m.clip_count = 2, m.clip_offset = put(clips, sizeof clips);
+        m.drive_count = 2, m.drive_offset = put(drives, sizeof drives);
+        m.key_count = 5, m.key_offset = put(keys, sizeof keys);
+        m.force_offset = m.key_offset;
+        const u32 at = put(&m, sizeof m);
+        ((OskPsysHeader *)b.data())->more_offset = at;
+        OskParticlesConfig cfg;
+        osk_particles_default_config(&cfg);
+        TCHECK(osk_particles_init(&cfg, b.data(), (u32)b.size()) == OSK_OK);
+        f32 w[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+        const OskFxId id = osk_particles_fx_start(0x1234, w, 0.f);
+        OskFrameView v = make_view(0, -500, 0, 1.5707963f, 0);
+        OskDrawItem items[4];
+        OskDrawList dl = {items, 0, 4};
+        u32 births = 0;
+        auto run = [&](u32 clip, f32 t0, int n) {
+            births = 0;
+            for (int f = 0; f < n; f++) {
+                osk_particles_fx_clip(id, clip, t0 + (f32)f / 30.f);
+                osk_frame_next();
+                dl.count = 0;
+                osk_particles_frame(1.f / 30.f, &v, &dl);
+                births += osk_particles_stats()->births;
+                osk_res_update();
+            }
+        };
+        run(0x11, 0.f, 30);
+        TCHECK(births == 0);
+        run(0x22, 0.f, 15);
+        TCHECK(births >= 40 && births <= 46);
+        TCHECK(dl.count == 1);
+        const f32 *inst = (const f32 *)dl.items[0].particles->inst;
+        f32 top = 0.f, low = 100.f;
+        for (u32 q = 0; q < dl.items[0].particles->count; q++) {
+            TCHECK(std::fabs(inst[q * 8 + 3] - inst[3]) < 1e-3f && std::fabs(inst[q * 8]) < 1e-3f);
+            top = std::fmax(top, inst[q * 8 + 2]), low = std::fmin(low, inst[q * 8 + 2]);
+        }
+        TCHECK(top > 26.f && top < 29.f && low < 2.f); // it had risen to 28
+        const f32 large = inst[3];
+        w[3] = 200.f;
+        osk_particles_fx_move(id, w);
+        run(0x11, 0.f, 1); // nothing new
+        TCHECK(dl.count == 1 && std::fabs(((const f32 *)dl.items[0].particles->inst)[0] - 200.f) < 1e-2f);
+        std::printf("clip: births %u, top %.1f, half %.2f\n", births, (double)top, (double)large);
+        ((OskPsysMore *)(b.data() + at))->drive_count = 99;
+        TCHECK(osk_particles_validate(b.data(), (u32)b.size()) != nullptr);
     }
     osk_particles_shutdown();
     osk_res_update();

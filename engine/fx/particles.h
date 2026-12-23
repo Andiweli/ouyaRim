@@ -118,6 +118,8 @@ typedef u32 OskFxId;
 OskFxId osk_particles_fx_start(u64 mesh_key, const f32 world[12], f32 duration);
 void osk_particles_fx_move(OskFxId id, const f32 world[12]);
 void osk_particles_fx_stop(OskFxId id);
+/* Which sequence of its model it is in, by name (OskPsysClip.name), and for how many seconds. */
+void osk_particles_fx_clip(OskFxId id, u32 clip, f32 seconds);
 int osk_particles_fx_alive(OskFxId id); /* until its last particle is gone */
 int osk_particles_fx_has(u64 mesh_key);  /* the table has particles for this model */
 

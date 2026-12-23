@@ -228,6 +228,8 @@ static inline int gfx_program_cut_q(int idx, int lazy) {
     return gfx_twin_lookup_q(g_gfx_twin_cut, idx, lazy, gfx_program_cut);
 }
 int gfx_program_dither(int idx);
+int gfx_program_at_depth(int idx); /* the depth of a program's own triangles where its alpha test lets them be, -1 = none */
+int gfx_program_veil(int idx, int *depth, int *colour);
 static inline int gfx_program_dither_q(int idx, int lazy) {
     return gfx_twin_lookup_q(g_gfx_twin_dither, idx, lazy, gfx_program_dither);
 }
@@ -372,6 +374,8 @@ typedef struct GfxExtraStats {
     f32 gov_budget_ms;
     u32 shadow_draws, shadow_tris, shadow_us;
     u32 fp_draws, decal_draws, precip_draws; /* 1st-person isolation switches, dynamic decal draws, rain/snow draws */
+    u32 membrane_draws;
+    u32 shine_draws;
 } GfxExtraStats;
 extern GfxExtraStats g_gfx_extra, g_gfx_extra_building, g_gfx_extra_pub;
 /* T-RT: copies the finished frame's stats and front buffer for game-thread readers (osk_gfx_stats, osk_gfx_extra_stats,
@@ -441,7 +445,11 @@ typedef struct GfxSubDraw {
     u8 nm_tilt;              /* 1 = the normal map leans on average (mat_ub EXTRA1.xy): the far twin keeps that lean */
     u8 eff_lit;              /* effect (or particle) with SLSF2 Effect_Lighting and a lighting influence: lit by its light set
                                 through the _pl_v twin of its program (gfx_program_plv, osk_effect_light) */
+    u8 at_two;               /* armour and weapons with holes: program_solid is their normal-mapped program; on a body they draw in two
+                                steps, the holes first (gfx_program_at_depth), then that at the depth left */
+    u8 shine;                /* GFX_SHINE_*: mirrors its surroundings (osk_material_shines): layer[2] = its mask, layer[3] = the cube */
 } GfxSubDraw;
+enum { GFX_SHINE = 1, GFX_SHINE_MASK = 2, GFX_SHINE_CLEAR = 4 };
 
 #define GFX_MAT_SLOT_NONE 0xFFFFu
 enum { GFX_XTEX_NONE = 0, GFX_XTEX_FACEGEN = 1, GFX_XTEX_SKIN = 2, GFX_XTEX_EYE = 3, GFX_XTEX_GLOW = 4 /* T-INTROVIS: layer[0] = glow map */,

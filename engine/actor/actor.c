@@ -1,6 +1,8 @@
 /* engine/actor: see actor.h. Owner: Agent F3 (pool, skinning, animation jobs); Agent F4 (packages, schedules,
  * location tracking, locomotion speeds, turning, events, rigid attachments). */
 #include "actor/actor.h"
+
+#include <osk/records_parity.h>
 #include "actor/schedule.h"
 #include "actor/nav.h"
 #include "actor/ragdoll.h"
@@ -37,6 +39,7 @@
 #include "game/tails.h"
 #include "game/physics.h"
 #include "game/rec_check.h"
+#include "game/ride.h"
 #include "game/scabbard.h"
 #include "game/swing_times.h"
 #include "platform/thread.h"
@@ -93,7 +96,7 @@ enum { CLIP_IDLE = 0, CLIP_WALK, CLIP_RUN, CLIP_TURN_L, CLIP_TURN_R, CLIP_ATTACK
 enum { AK_NONE = 0, AK_1H, AK_2H, AK_BOW };
 /* What an attachment is: a thing that hangs where it hangs, the arrows on an archer's back, the one on the string, a staff (it
  * has no place on the body: in the hand or not to be seen). */
-enum { AT_PLAIN = 0, AT_QUIVER, AT_ARROW, AT_STAFF };
+enum { AT_PLAIN = 0, AT_QUIVER, AT_ARROW, AT_STAFF, AT_TORCH };
 enum { AC_IDLE = 0, AC_WALK, AC_RUN, AC_ATK1, AC_ATK2, AC_EQUIP, AC_COUNT };
 #define ARM_CLIP(kind, c) (CLIP_ARM + ((kind) - 1) * AC_COUNT + (c))
 OSK_STATIC_ASSERT(AK_BOW == OSK_ARM_KINDS && AC_COUNT == OSK_ARM_CLIPS, "arm clips");
@@ -262,6 +265,7 @@ typedef struct AnimSet {
     u8 bleed_keys;              /* 1 = bleed[].key resolved from the set's folder */
     u8 sneak_keys;              /* 1 = sneak[].key resolved */
     FurnClip sneak[SN_COUNT];          /* crouched (human sets): idle / idle with a weapon / walk / run (SN_*), read on first use */
+    FurnClip tor_idle;          /* the left arm with a torch */
     FurnClip mcast[MC_COUNT];   /* casting a spell: the hands' magicbehavior clips (MC_*), read on first use */
     s16 mag_bone[2];            /* NPC L / R MagicNode (else the hand): where a spell leaves */
     u8 mcast_keys;              /* 1 = mcast[].key resolved */
@@ -269,6 +273,8 @@ typedef struct AnimSet {
     u8 swim_keys;               /* 1 = swim[].key and swims resolved */
     u8 swims;                   /* index into kSwims + 1, 0 = walks on the bottom */
     FurnClip swim[SW_COUNT];    /* treading, swimming ahead; read on first use */
+    FurnClip *ride;             /* a horse under its rider (OSK_RIDE_*, actor_ride.inc.h), NULL until somebody gets on */
+    s16 saddle_bone;            /* 0 = not looked up, -1 none */
     f32 sneak_speed[2];         /* ground speed of the crouched walk and run (units/s, scale 1) */
     u8 furn_loaded[FU_COUNT];   /* A1: 1 = the use's clips are loaded, 2 = tried and unavailable, 3 = loading (T-P3) */
     s16 chest_bone;
@@ -392,6 +398,9 @@ typedef struct Actor {
     u8 staff_out;                  /* its staff is in its hand ... */
     f32 staff_rest;                /* ... and since when it has had no use for it */
     f32 staff_w;                   /* 0..1: how far its pose with it is in */
+    u32 torch;                     /* the torch it wants lit (LIGH), 0 = none; it shows while the hand is free (torch_out) */
+    u8 torch_out;
+    f32 torch_t, torch_w;          /* until it looks at the light again; how far the arm is up with it */
     const OskBowSkin *bow;         /* its bow, bending (game/bow_rig.h), and that one's mesh */
     OskResMesh bow_res;
     u32 covered;                   /* biped slots of what he wears: hides hair and ears (osk_head_part_hidden) ... */
@@ -534,6 +543,7 @@ typedef struct Actor {
     f32 keep_max;               /* a caster stops closing in this near its target (osk_actors_set_combat_keep), 0 none */
     f32 keep_min;               /* and walks away when nearer than this, 0 never */
     f32 keep_cornered;          /* seconds it does not try to walk away again (it could not) */
+    u8 flees;                   /* osk_actors_set_combat_flee */
     f32 speed_k;                /* actor value SpeedMult / 100, 0 = 1: osk_actors_set_speed_mult */
     f32 back_dir;               /* the heading it walks away along (kept while it can), 0 none yet */
     f32 restrict_t[OSK_ASPELL_KINDS];
@@ -553,7 +563,7 @@ typedef struct Actor {
     f32 emo_strength, emo_t, blink_t, gesture_phase;
     /* Extended combat AI state (disarm, target cues, torch, summon/cloak, power attack) */
     u8 target_staggered, target_blocking, target_in_water;
-    u8 disarmed, has_dropped_weapon, has_torch, torch_lit, is_dark_area;
+    u8 disarmed, has_dropped_weapon;
     u8 has_summon, has_cloak, yielding, power_attack_kind;
     u32 dropped_weapon_form, backup_weapon;
     f32 dropped_pos[3];
@@ -1103,6 +1113,8 @@ static void bleed_drop(AnimSet *S) {
     for (int c = 0; c < SN_COUNT; c++) lazy_drop(&S->sneak[c]);
     for (int c = 0; c < SW_COUNT; c++) lazy_drop(&S->swim[c]);
     for (int c = 0; c < MC_COUNT; c++) lazy_drop(&S->mcast[c]);
+    lazy_drop(&S->tor_idle);
+    for (int c = 0; S->ride && c < OSK_RIDE_CLIPS; c++) lazy_drop(&S->ride[c]);
 }
 
 /* ---- sneaking ----
@@ -1176,7 +1188,7 @@ static const struct { const char *dir, *clip[SW_COUNT]; f32 run, depth; } kSwims
     {"falmer", {NULL, "swimforward"}, 0.f, 0.f},
     {"horker", {"idleswim", "forwardswim"}, 233.f, 0.f},
     {"werewolfbeast", {"ww_swimtread", "ww_swimforward"}, 0.f, 0.f},
-    {"horse", {NULL, "swimf"}, 210.f, 75.f},
+    {"horse", {NULL, "swimf"}, 210.f, 0.f},
 };
 #define SWIM_BLEND_S 0.35f  /* [ASSUMED] into the strokes, and out of them */
 #define SWIM_RISE 80.f      /* units/s up to the surface, as the player's */
@@ -1510,6 +1522,9 @@ static void furn_cancel_pending(int wait) {
                         : k < 3 + SN_COUNT            ? &G.sets[i].sneak[k - 3]
                         : k < 3 + SN_COUNT + SW_COUNT ? &G.sets[i].swim[k - 3 - SN_COUNT]
                                                       : &G.sets[i].mcast[k - 3 - SN_COUNT - SW_COUNT])->pend_state == FP_FLIGHT;
+        for (u32 i = 0; i < G.set_count && !busy; i++) busy = G.sets[i].tor_idle.pend_state == FP_FLIGHT;
+        for (u32 i = 0; i < G.set_count && !busy; i++)
+            for (int k = 0; k < OSK_RIDE_CLIPS && G.sets[i].ride && !busy; k++) busy = G.sets[i].ride[k].pend_state == FP_FLIGHT;
         if (!busy) return;
         if (spin == 20000) OSK_LOGW("actors: furn_cancel_pending still draining slow IO");
         osk_stream_pump(10000);
@@ -2446,7 +2461,7 @@ static void fall_step(Actor *a, const OskCollisionWorld *col, f32 dt) {
     OskRayHit hit;
     a->fall_v += 686.7f * dt; /* (gravity as the player's) */
     const f32 z = a->pos[2] - a->fall_v * dt;
-    if (a->furn_state || a->combat_dead || a->q_dir == 2 || a->q_dir == 3 || !solid_here(a->pos[0], a->pos[1]) ||
+    if (a->furn_state || a->combat_dead || a->q_dir >= 2 || !solid_here(a->pos[0], a->pos[1]) ||
         !ground_ray(col, a->pos[0], a->pos[1], a->pos[2] + GROUND_STEP, GROUND_STEP + 4096.f, &hit)) a->fall_v = 0.f;
     else if (z <= hit.point[2]) a->pos[2] = hit.point[2], a->fall_v = 0.f, a->on_terrain = 1;
     else a->pos[2] = z;
@@ -2649,6 +2664,7 @@ static int bow_state(const Actor *a, f32 *t) {
 static int att_seen(const Actor *a, u32 k) {
     f32 t;
     if (a->att_role[k] == AT_STAFF) return a->staff_out;
+    if (a->att_role[k] == AT_TORCH) return a->torch_out;
     if (a->staff_out && a->arm_kind && (int)k == a->arm_att && staff_takes_hand(a)) return 0; /* the hand has the staff */
     if (a->att_role[k] == AT_ARROW) { /* arrowAttach to arrowRelease */
         const int st = bow_state(a, &t);
@@ -2700,6 +2716,34 @@ static void staff_step(Actor *a, f32 dt) {
     if (!a->staff_out) a->staff_w = 0.f;
     else if (kept && !fights && !cast) a->staff_w = a->staff_w > step ? a->staff_w - step : 0.f;
     else a->staff_w = a->staff_w + step < 1.f ? a->staff_w + step : 1.f;
+}
+static OskActorTorchFn s_torch_fn;
+void osk_actors_set_torch_fn(OskActorTorchFn fn) { s_torch_fn = fn; }
+/* The torch: wanted or not every few seconds, in the left hand while nothing else is. */
+static void torch_step(Actor *a, AnimSet *S, f32 dt) {
+    if (!s_torch_fn || !(S->set_flags & OSK_ASET_HUMAN) || S->off_bone < 0 || a->shield) return;
+    if ((a->torch_t -= dt) <= 0.f && !a->combat_dead) {
+        u64 mesh = 0;
+        a->torch_t = OSK_TORCH_EVERY;
+        u32 base = a->npc_id; /* (not whom one made by a script borrows the look of) */
+        for (u32 i = 0; i < g_ndyn; i++) if (g_dyn[i].ref == a->ref_id && g_dyn[i].own) base = g_dyn[i].own;
+        a->torch = s_torch_fn(a->ref_id, base, a->pos, &mesh);
+        int has = 0;
+        for (u32 k = 0; k < a->attach_count; k++) has |= a->att_role[k] == AT_TORCH;
+        if (a->torch && !has) att_add(a, mesh, S->off_bone, AT_TORCH);
+        if (a->torch && !S->tor_idle.key) S->tor_idle.key = osk_path_key("meshes/actors/character/animations/tor_idle.hkx");
+    }
+    const int busy = a->combat_dead || a->bl_on || a->swimming || a->staff_out || (a->mc_on && !a->mc_hand) || a->furn_state || a->qi_slot >= 0 ||
+                     (a->arm_out && a->arm_kind != AK_1H);
+    a->torch_out = a->torch && !busy && lazy_clip(S, &S->tor_idle) != NULL;
+    const f32 step = dt / 0.3f;
+    a->torch_w = !a->torch_out ? 0.f : a->torch_w + step < 1.f ? a->torch_w + step : 1.f;
+}
+static void torch_pose(const Actor *a, const AnimSet *S, OskAnimPose *pa, OskAnimPose *pb) {
+    if (!a->torch_out || !S->tor_idle.ok) return;
+    osk_anim_pose_bind(&S->skel, pb);
+    osk_anim_sample(&S->tor_idle.clip, osk_anim_time(&S->tor_idle.clip, a->t_idle, 1), pb);
+    arm_toward(S, pa, pb, mc_smooth(a->torch_w), 1);
 }
 static int is_shield(u32 slots) { return (slots & 0x200u) && !(slots & 0x4u); } /* biped slot 39 */
 /* The meshes of somebody the game dressed: the skin nothing covers, what is worn, the head (the order of 'NPCA'). */
@@ -4915,6 +4959,9 @@ static void tied_step(Actor *a, AnimSet *S) {
     if (a->q_tied || (a->q_dir == 2 && cart_exit(a->q_idle_next)))
         a->tied_slot = (s8)qidle_get(S, osk_path_key("meshes/actors/character/animations/offsetboundstanding.hkx"));
 }
+
+static Actor *find_actor(u32 ref);
+#include "actor/actor_ride.inc.h"
 static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, f32 dt) {
     if (a->beheaded && !a->sever_tried && a->model_valid && G.rag_data) sever_begin(a); /* the axe has fallen */
     if (a->combat_dead) a->bl_on = 0, a->bl_st = BS_NONE, a->bl_w = 0.f; /* issue #4 */
@@ -4983,13 +5030,15 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
             return;
         }
     }
+    if (a->q_dir == 4 && !a->combat_dead) { ridden_step(a, dt); return; }
     sneak_step(a, &G.sets[a->set], dt);
     mcast_step(a, &G.sets[a->set], dt);
+    torch_step(a, &G.sets[a->set], dt);
     if (!a->combat_dead && bleed_behave(a, &G.sets[a->set], dt)) return; /* issue #4: down in bleedout */
     if (!(a->q_once && a->qi_slot >= 0) && !(a->km_on && a->q_dir == 2 && !a->combat_dead) && combat_behave(a, col, dt))
         return; /* G1: death / stagger / attack / chase (not while a killmove's paired clip loads) */
     tied_step(a, &G.sets[a->set]);
-    if (a->talking) { talk_behave(a, dt); return; } /* A1: dialogue: no package, face the listener */
+    if (a->talking && !(riding_clip(a) && a->q_afoot)) { talk_behave(a, dt); return; } /* A1: dialogue: no package, face the listener */
     if (a->q_dir == 2) { /* T-QUEST2: riding (cart seat): placed, idle; the clocks below keep the idle pose moving */
         if (a->furn_state) furn_cancel(a);
         if (a->nav_ticket) { osk_nav_cancel(a->nav_ticket); a->nav_ticket = 0; }
@@ -5697,7 +5746,8 @@ static void anim_job(void *arg) {
             if (!cart_full && a->furn_w >= 1.f && S->furn && a->furn_use < FU_COUNT) {
                 fc_full = furn_clip(a, a->furn_clip);
             }
-            if (cart_full) {
+            if (a->q_dir == 4 && ride_pose(a, S, b->pa, b->pb)) {
+            } else if (cart_full) {
                 osk_anim_pose_bind(&S->skel, b->pa);
                 pose_sample(a, S, &S->qidle[a->qi_slot].clip, a->qi_t, b->pa);
                 if (cart_exit(S->qidle[a->qi_slot].key)) clip_moves(&S->qidle[a->qi_slot].clip, &S->skel, a->qi_t, b->pa);
@@ -5815,6 +5865,7 @@ static void anim_job(void *arg) {
                 pose_sample(a, S, &S->clip[c], osk_anim_time(&S->clip[c], ct, 0), b->pb);
                 osk_anim_blend(b->pa, b->pa, b->pb, w < 0.f ? 0.f : w > 1.f ? 1.f : w, S->skel.bone_count);
             }
+            torch_pose(a, S, b->pa, b->pb);
             if (a->mc_on || a->staff_out) mcast_pose(a, S, b->pa, b->pb); /* casting a spell, a staff in hand */
             if (a->bl_w > 0.01f) { /* issue #4: bleedout over the rest of the pose */
                 f32 bt;
@@ -5837,6 +5888,7 @@ static void anim_job(void *arg) {
             u32 of = 0;
             if (a->qi_slot >= 0 && a->q_dir == 2) of = 1u + (u32)a->qi_slot;
             else if (a->furn_w > 0.f && a->furn_use < FU_COUNT) of = 100u + a->furn_use * FC_COUNT + a->furn_clip;
+            if (a->q_dir == 4) of = 0x7fffu;
             if (a->d_clip_w > 0.01f) of += (1u + (u32)a->d_clip) << 16;
             fade_into(a, S, b, of, a->q_once && !a->q_loop ? a->qi_t : 1e9f);
             if (a->rag_hist && S->rag_n && a->model_valid && a->model_t > 0.f) { /* the pose before: each body's speed should it go limp */
@@ -6083,6 +6135,7 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
         if (!osk_assets_find(rtab(OSK_FOURCC('A', 'S', 'C', 'H')), NULL)) OSK_LOGW("actor: no actor tables (actor_records.osk)");
         mount_if("anims.osk", osk_path_key(kOskAnimSets[0].skeleton));
         mount_opt("anims_turn.osk");
+        mount_opt("horses.osk"); /* riding: the horse's clips and the rider's (game/ride.h) */
         mount_opt("ragdoll.osk");
         mount_opt("tails.osk"); /* the beast races' (game/tails.h) */
         mount_opt("anims_chars4.osk"); /* T-CHARS4: creature / beast-race skeletons + clips (osk-anim builtin-list sets) */
@@ -6353,7 +6406,7 @@ static void swim_step(Actor *a, f32 dt) {
     const int was = a->swimming;
     f32 w;
     a->swimming = 0;
-    if (!G.col || a->combat_dead || a->rag || a->furn_state || a->q_dir == 2 || a->q_dir == 3 || a->hover != 0.f || !swims(S) ||
+    if (!G.col || a->combat_dead || a->rag || a->furn_state || a->q_dir >= 2 || a->hover != 0.f || !swims(S) ||
         !osk_collision_water_height(G.col, a->pos, &w)) return;
     const f32 up = w - swim_depth(a) - a->pos[2];
     if (up < (was ? -8.f : -0.5f)) return;
@@ -6922,7 +6975,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
                                                   fabsf(qst.pos[2] - a->q_pos[2]) > 1.f)) {
                 f32 dx = qst.pos[0] - a->pos[0], dy = qst.pos[1] - a->pos[1];
                 a->q_place = qst.place;
-                if (!placed && (a->q_dir == 3 || (a->q_dir == 1 && a->q_fly) || /* (a dragon flies there itself, or fights: issue #18) */ 
+                if (!placed && (a->q_dir >= 3 || (a->q_dir == 1 && a->q_fly) || /* (a dragon flies there itself, or fights: issue #18) */ 
                                 (a->q_moved && dx * dx + dy * dy < 512.f * 512.f))) { /* a quest package or tether walks it */
                     memcpy(a->q_pos, qst.pos, sizeof a->q_pos);
                     continue;
@@ -7029,7 +7082,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             }
             settle(a, col);
         }
-        if (col && a->combat && !a->combat_dead && !a->furn_state && a->q_dir != 2 && a->q_dir != 3 && (G.frame + a->ref_id) % 15u == 0) settle(a, col); /* (a fight took him over an edge) */
+        if (col && a->combat && !a->combat_dead && !a->furn_state && a->q_dir < 2 && (G.frame + a->ref_id) % 15u == 0) settle(a, col); /* (a fight took him over an edge) */
         if (col && a->fall_v > 0.f) fall_step(a, col, dt);
         killmove_step(a, dt);
         if (a->lip_t > 0.f) a->lip_t -= dt;
@@ -7207,7 +7260,11 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         }
         const int draw_vis = a->visible && !a->draw_culled;
         a->anim_due = 0;
-        if (draw_vis) {
+        if (a->q_dir == 4 && !a->rag) { /* its rider sits on what it does now, wherever the camera looks */
+            a->anim_due = 1;
+            a->last_anim_frame = G.frame;
+            st->visible += (u32)draw_vis;
+        } else if (draw_vis) {
             /* stagger by slot so equal-rate actors spread over frames */
             if (!a->model_valid || ((G.frame + i) % interval) == 0) {
                 a->anim_due = 1;
@@ -7431,6 +7488,11 @@ static int veil_begin(const Actor *a) { /* 0 = nothing of it is drawn */
     return 1;
 }
 
+static OskActorLayersFn s_layers;
+void osk_actors_set_layers(OskActorLayersFn fn) { s_layers = fn; }
+static const OskMembrane *s_emit_layer[OSK_LAYER_KINDS][4]; /* of the actor being drawn */
+static u32 s_emit_layers[OSK_LAYER_KINDS], s_emit_kind;
+
 static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, u32 d, const f32 *w, const f32 *bones,
                 const Actor *a, u8 sun_shade) {
     if (out->count >= out->capacity) return 0;
@@ -7441,7 +7503,7 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, u3
     it->lod_cell_mask = 0;
     if (s_emit_fade) {
         if (sub->pass == OSK_PASS_TRANSLUCENT) it->tint[0] = it->tint[1] = it->tint[2] = 255, it->tint[3] = (u8)s_emit_fade;
-        else it->dither_fade = s_emit_fade, memcpy(it->tint, s_emit_glow, 4);
+        else it->dither_fade = s_emit_fade | OSK_FADE_VEIL, memcpy(it->tint, s_emit_glow, 4);
     }
     it->snow = OSK_DRAW_BODY;
     if (a && sub->shader == OSK_SHADER_SKIN) memcpy(it->actor_tint, a->skin_tint, 4);
@@ -7451,12 +7513,16 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, u3
     u32 mat = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->material_sort;
     it->sort_key = ((u64)(pass & 0xFu) << OSK_SORT_PASS_SHIFT) | ((u64)(shader & 0x3Fu) << OSK_SORT_SHADER_SHIFT) |
                    ((u64)(mat & 0x3FFFFFFFu) << OSK_SORT_MATERIAL_SHIFT) | (u64)dd;
+    if (s_emit_fade) /* the body's pieces together, then its own see-through ones */
+        it->sort_key = ((u64)OSK_PASS_TRANSLUCENT << OSK_SORT_PASS_SHIFT) | ((0xFFFFFFu - d) & ~1u) | (pass == OSK_PASS_TRANSLUCENT);
     it->mesh = g;
     it->submesh = sub->submesh;
     it->pass = (u8)pass;
     it->lod = 0;
     it->world = w;
     it->bones = bones;
+    for (u32 k = 0; k < s_emit_layers[s_emit_kind] && (pass == OSK_PASS_OPAQUE || pass == OSK_PASS_ALPHA_TEST); k++)
+        if (!(s_emit_layer[s_emit_kind][k]->flags & OSK_EFSH_F_SKIN_ONLY) || sub->shader == OSK_SHADER_SKIN) osk_membrane_push(out, it, s_emit_layer[s_emit_kind][k], 0);
     return 1;
 }
 
@@ -7537,6 +7603,8 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
             }
         }
         if (!veil_begin(a)) continue;
+        s_emit_kind = OSK_LAYER_BODY;
+        for (int k = 0; k < OSK_LAYER_KINDS; k++) s_emit_layers[k] = s_layers ? s_layers(a->ref_id, k, a->pos[2], body_h * a_scale, s_emit_layer[k], 4) : 0;
         f32 t = (a->dist - v->z_near) / range;
         t = t < 0 ? 0 : t > 1 ? 1 : t;
         u32 d = (u32)(t * 16777215.0f);
@@ -7632,6 +7700,7 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
             if (!g) continue;
             f32 *aw = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
             if (!aw) goto done;
+            s_emit_kind = a->arm_kind && (int)k == a->arm_att ? OSK_LAYER_WEAPON : OSK_LAYER_GEAR;
             const int drop_blade = a->arm_dropped && a->arm_kind && (int)k == a->arm_att;
             u32 bone = a->att_bone[k], scb = 0;
             if (!a->combat_dead && a->arm_out && a->arm_kind && (int)k == a->arm_att) {
@@ -7662,6 +7731,7 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
                 attach++;
             }
         }
+        s_emit_kind = OSK_LAYER_GEAR;
         for (u32 k = 0; k < a->prop_n && !skip_att; k++) {
             const OskResSubmeshInfo *subs = NULL;
             u32 n = 0;
@@ -7683,6 +7753,7 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
     }
 done:
     s_emit_fade = 0;
+    memset(s_emit_layers, 0, sizeof s_emit_layers);
     s_shadow_n = 0;
     for (u32 k = 0; k < cast_n; k++)
         s_shadow_n += osk_shadow_rig_caps(&G.sets[cast[k].a->set].shadow, &G.sets[cast[k].a->set].skel, (const f32(*)[12])cast[k].a->model,
@@ -8399,14 +8470,6 @@ static int cs_tactics(Actor *a, const AnimSet *S, const OskCollisionWorld *col, 
         if (a->cast_t <= 0.f) cast_over(a);
         return 1;
     }
-    /* Torch AI: equip at night (20:00..06:00) or in dark interiors */
-    if (a->has_torch) {
-        const int want_torch = (a->is_dark_area || G.hour < 6.f || G.hour >= 20.f) ? 1 : 0;
-        if (want_torch != (int)a->torch_lit) {
-            a->torch_lit = (u8)want_torch;
-            cev(a, want_torch ? OSK_ACTOR_CEV_TORCH_EQUIP : OSK_ACTOR_CEV_TORCH_UNEQUIP, 0u, a->pos);
-        }
-    }
     /* Disarm reaction: run to dropped weapon (<= 2048 u) or switch to backup weapon / fists */
     if (a->disarmed) {
         if (a->has_dropped_weapon) {
@@ -8466,8 +8529,8 @@ static int cs_tactics(Actor *a, const AnimSet *S, const OskCollisionWorld *col, 
         ein.target_blocking = a->target_blocking;
         ein.in_water = a->swimming;
         ein.target_in_water = (u8)(a->target_in_water || a->swimming); /* (what may fight in the water does) */
-        ein.is_dark = (u8)(a->is_dark_area || G.hour < 6.f || G.hour >= 20.f);
-        ein.has_torch = a->has_torch;
+        ein.is_dark = (u8)(G.hour < 6.f || G.hour >= 20.f);
+        ein.has_torch = a->torch != 0;
         ein.has_summon = (u8)(a->has_summon || a->restrict_t[OSK_ASPELL_SUMMON] > 0.f || a->restrict_t[OSK_ASPELL_REANIMATE] > 0.f);
         ein.has_cloak = (u8)(a->has_cloak || a->restrict_t[OSK_ASPELL_CLOAK] > 0.f);
         ein.has_armor = (u8)(a->has_armor || a->restrict_t[OSK_ASPELL_ARMOR] > 0.f);
@@ -8929,20 +8992,21 @@ static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt) {
     a->combat = 4;
     if (a->combat_cool > 0.f) a->combat_cool -= dt;
     f32 dx = a->combat_target[0] - a->pos[0], dy = a->combat_target[1] - a->pos[1], d = sqrtf(dx * dx + dy * dy);
-    if (!a->combat_soft && cs_tactics(a, S, col, d, dt)) {
+    const int flees = a->flees && !a->combat_soft && a->keep_cornered <= 0.f && d > 1.f;
+    if (!flees && !a->combat_soft && cs_tactics(a, S, col, d, dt)) {
         a->mode = MODE_FACE;
         a->t_idle = osk_anim_time(&S->clip[CLIP_IDLE], a->t_idle + dt, 1);
         return 1;
     }
     /* a caster nearer than its spell's optimal range: walks away (no clip walks backwards: it turns, as a retreat does)
-     * until it is out there; where it cannot go on, it holds and fights */
+     * until it is out there; where it cannot go on, it holds and fights. An animal that flees runs, the same way */
     if (a->keep_cornered > 0.f) a->keep_cornered -= dt;
-    if (a->keep_min > 0.f && d < a->keep_min && d > 1.f && ready && a->keep_cornered <= 0.f) {
+    if (flees || (a->keep_min > 0.f && d < a->keep_min && d > 1.f && ready && a->keep_cornered <= 0.f)) {
         /* straight away from the target, else as near that as the ground lets it (a rock, a ledge behind it) */
         static const f32 k_off[5] = {0.f, 0.6f, -0.6f, 1.2f, -1.2f};
         const f32 away = atan2f(-dx, -dy);
-        cs_walk_anim(a, S, 0.f, dt);
-        const f32 v = S->walk_speed * a->walk_w * a->scale;
+        cs_walk_anim(a, S, flees ? 1.f : 0.f, dt);
+        const f32 v = (S->walk_speed + (S->run_speed - S->walk_speed) * a->run_w) * a->walk_w * a->scale;
         a->mode = MODE_FACE;
         a->cpath_n = 0;
         if (v < 1.f) { /* only setting off: it turns */
@@ -9225,6 +9289,10 @@ void osk_actors_set_combat_keep(u32 ref, f32 near, f32 far) {
     a->keep_max = far > 0.f ? far : 0.f;
     a->keep_min = far > 0.f && near > 0.f && near < far ? near : 0.f;
 }
+void osk_actors_set_combat_flee(u32 ref, int on) {
+    Actor *a = find_actor(ref);
+    if (a) a->flees = on && !(G.sets[a->set].set_flags & (OSK_ASET_HUMAN | OSK_ASET_DRAGON));
+}
 void osk_actors_set_speed_mult(u32 ref, f32 k) {
     Actor *a = find_actor(ref);
     if (a) a->speed_k = k;
@@ -9304,15 +9372,32 @@ void osk_actors_set_combat_vitals(u32 ref, f32 health, f32 mp, f32 mp_max, u32 p
     a->potions = (u8)(potions > 255u ? 255u : potions);
 }
 int osk_actors_hand_pos(u32 ref, int hand, f32 out[3]) {
+    f32 m[12];
+    if (!out || !osk_actors_hand_xform(ref, hand, m)) return 0;
+    out[0] = m[3], out[1] = m[7], out[2] = m[11];
+    return 1;
+}
+int osk_actors_hand_xform(u32 ref, int hand, f32 out[12]) {
     const Actor *a = find_actor(ref);
     if (!a || !out || !a->model || !a->model_valid) return 0;
     const s16 b = G.sets[a->set].mag_bone[hand ? 1 : 0];
     if (b < 0) return 0;
-    f32 w[12], m[12];
+    f32 w[12];
     actor_world(a, w);
-    mat34_mul(w, a->model[b], m);
-    out[0] = m[3], out[1] = m[7], out[2] = m[11];
+    mat34_mul(w, a->model[b], out);
     return 1;
+}
+u32 osk_actors_torches(OskActorTorch *out, u32 cap) {
+    u32 n = 0;
+    for (u32 i = 0; i < G.cfg.max_actors && n < cap && G.ok; i++) {
+        const Actor *a = &G.actors[i];
+        if (!a->active || !a->torch_out || !a->model || !a->model_valid) continue;
+        f32 w[12];
+        actor_world(a, w);
+        out[n].ref_id = a->ref_id, out[n].form = a->torch;
+        mat34_mul(w, a->model[G.sets[a->set].off_bone], out[n++].m);
+    }
+    return n;
 }
 int osk_actors_casting(u32 ref, OskActorCast *o) {
     const Actor *a = find_actor(ref);
@@ -9351,7 +9436,7 @@ int osk_actors_combat_info(u32 ref, OskActorCombatInfo *o) {
     o->health = 1.f - a->hp_lost;
     o->magicka = a->mp, o->magicka_max = a->mp_max;
     o->disarmed = a->disarmed;
-    o->torch_lit = a->torch_lit;
+    o->torch = a->torch_out;
     o->yielding = a->yielding;
     o->power_attack_kind = a->power_attack_kind;
     return 1;
@@ -9376,17 +9461,6 @@ void osk_actors_disarm(u32 ref, const f32 dropped_pos[3], u32 dropped_weapon, u3
         a->has_dropped_weapon = 0;
     }
     a->arm_out = 0;
-}
-void osk_actors_set_equipment_ai(u32 ref, int has_torch, u32 backup_weapon, int is_dark_area) {
-    Actor *a = find_actor(ref);
-    if (!a) return;
-    a->has_torch = (u8)(has_torch != 0);
-    a->backup_weapon = backup_weapon;
-    a->is_dark_area = (u8)(is_dark_area != 0);
-}
-int osk_actors_has_torch_lit(u32 ref) {
-    const Actor *a = find_actor(ref);
-    return a && a->torch_lit;
 }
 int osk_actors_is_blocking(u32 ref) {
     const Actor *a = find_actor(ref);
@@ -9930,7 +10004,7 @@ s32 osk_actors_get_anim_var_int(u32 ref, const char *name) {
         if (a->arm_kind == AK_BOW) return 7;
         return 0;
     }
-    if (nh == hkb_hash("iLeftHandType")) return a->shield && (!a->shield_att || a->shield_up) ? 10 : 0;
+    if (nh == hkb_hash("iLeftHandType")) return a->shield && (!a->shield_att || a->shield_up) ? 10 : a->torch_out ? 11 : 0;
     if (nh == hkb_hash("iState")) return (s32)a->mode;
     return 0;
 }
@@ -10449,6 +10523,7 @@ u32 osk_actors_weapon_blood_near(const f32 pos[3], f32 radius, u32 except) {
 }
 void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
     Actor *a = find_actor(ref);
+    if (s_ride.ref == ref && (!d || d->kind != 4)) s_ride.ref = 0;
     if (!a || a->combat_dead || ref_dead(ref)) return;
     if (!d || !d->kind) {
         if (!a->q_dir) return;
@@ -10470,6 +10545,7 @@ void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
         if (a->mode == MODE_FACE) a->mode = MODE_IDLE;
     }
     a->q_still = d->still;
+    if (d->kind == 4 && d->ride) s_ride.ref = ref, s_ride.pose = *d->ride;
     a->q_seat = d->kind == 1 ? d->seat : 0;
     a->q_unarmed = d->unarmed;
     a->q_drawn = d->drawn;

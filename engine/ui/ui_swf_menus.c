@@ -475,11 +475,9 @@ static int item_request(const char *n, SwfVal id, int argc, const SwfVal *argv) 
 int osk_ui_recharge_weapon(u32 weapon_form) {
     f32 cur = 0.f, mx = 0.f;
     if (!osk_inv_weapon_charge(weapon_form, &cur, &mx, NULL) || mx <= 0.f) {
-        osk_ui_notice("This weapon has no enchantment to recharge.");
         return 0;
     }
     if (cur >= mx - 0.01f) {
-        osk_ui_notice("This weapon is already fully charged.");
         return 0;
     }
     /* Pick the smallest filled soul gem in the player's inventory. */
@@ -495,12 +493,11 @@ int osk_ui_recharge_weapon(u32 weapon_form) {
         }
     }
     if (!best_gem) {
-        osk_ui_notice("You have no filled soul gems.");
+        osk_ui_notice("No items to charge enchantment");
         return 0;
     }
     if (osk_inv_weapon_recharge(weapon_form, best_gem) == OSK_OK) {
         ui_swf_sound("UIEnchantingItemCreate");
-        osk_ui_notice("Weapon recharged.");
         return 1;
     }
     return 0;
@@ -555,7 +552,7 @@ static void inv_request(const char *n, SwfVal id, int argc, const SwfVal *argv) 
             const OskInvStack *s = stack_of(sel);
             if (!argc && s && s->count >= osk_ui_quantity_threshold()) {
                 Q_.kind = 1; Q_.idx = V.row[sel].idx;
-                osk_ui_open_quantity("DROP HOW MANY?", 1, s->count, s->count, swf_qty_cb, NULL);
+                osk_ui_open_quantity(NULL, 1, s->count, s->count, swf_qty_cb, NULL);
             } else {
                 ui_inv_drop_stack(V.row[sel].idx, argc ? (s32)swf_tonum(W.p, argv[0]) : 1);
             }
@@ -596,6 +593,7 @@ static int inv_buttons(u32 pressed) {
     if (pressed & OSK_BTN_TRIANGLE && s) {
         if (s->kind == OSK_ITEM_KEY || s->kind == OSK_ITEM_MISC || s->kind == OSK_ITEM_GOLD) osk_ui_notice("You cannot favorite that item.");
         else osk_favorite_toggle(s->form), fill_list();
+        osk_ui_help_first(OSK_HELP_FAVORITES);
     }
     return 0;
 }
@@ -634,7 +632,7 @@ static int try_pickpocket_transfer(const OskInvStack *s, int from_cont, u32 idx,
         }
         return 1;
     }
-    osk_ui_notice("You were caught pickpocketing!");
+    osk_ui_notice("You've been caught pickpocketing.");
     if (s_ui_pickpocket_cb) s_ui_pickpocket_cb(V.pp_target_ref, 0, form, count, osk_s32_sat((s64)it.value * count));
     swfm_go(OSK_UI_NONE);
     return 0;
@@ -648,7 +646,7 @@ static void cont_request(const char *n, SwfVal id, int argc, const SwfVal *argv)
         if (s) {
             if (!argc && !V.pickpocket && s->count >= osk_ui_quantity_threshold()) {
                 Q_.kind = 2; Q_.cont = V.row[sel].cont; Q_.idx = V.row[sel].idx;
-                osk_ui_open_quantity(V.row[sel].cont ? "TAKE HOW MANY?" : "STORE HOW MANY?", 1, s->count, s->count, swf_qty_cb, NULL);
+                osk_ui_open_quantity(NULL, 1, s->count, s->count, swf_qty_cb, NULL);
             } else {
                 const s32 qty = argc ? (s32)swf_tonum(W.p, argv[0]) : 1;
                 if (V.pickpocket) try_pickpocket_transfer(s, V.row[sel].cont, V.row[sel].idx, qty);
@@ -674,7 +672,6 @@ static void cont_request(const char *n, SwfVal id, int argc, const SwfVal *argv)
             }
     } else if (!strcmp(n, "TakeAllItems")) {
         if (V.pickpocket) {
-            osk_ui_notice("Pickpocket items one at a time.");
             return;
         }
         ui_inv_take_all();
@@ -762,7 +759,7 @@ static void barter_request(const char *n, SwfVal id, int argc, const SwfVal *arg
         const OskInvStack *s = stack_of(sel);
         if (sel >= 0 && count <= 0 && s && s->count >= osk_ui_quantity_threshold()) {
             Q_.kind = 3; Q_.cont = V.row[sel].cont; Q_.idx = V.row[sel].idx; Q_.each = each;
-            osk_ui_open_quantity(V.row[sel].cont ? "BUY HOW MANY?" : "SELL HOW MANY?", 1, s->count, 1, swf_qty_cb, NULL);
+            osk_ui_open_quantity(NULL, 1, s->count, 1, swf_qty_cb, NULL);
         } else if (sel >= 0 && trade(V.row[sel].cont, V.row[sel].idx, count > 0 ? count : 1, each) > 0) {
             fill_list();
         }
@@ -805,7 +802,7 @@ static void gift_request(const char *n, SwfVal id, int argc, const SwfVal *argv)
             const s32 count = argc ? (s32)swf_tonum(W.p, argv[0]) : 0;
             if (count <= 0 && s->count >= osk_ui_quantity_threshold()) {
                 Q_.kind = 4; Q_.idx = V.row[sel].idx;
-                osk_ui_open_quantity("GIFT HOW MANY?", 1, s->count, 1, swf_qty_cb, NULL);
+                osk_ui_open_quantity(NULL, 1, s->count, 1, swf_qty_cb, NULL);
             } else if (ui_inv_give_gift(V.row[sel].idx, count > 0 ? count : 1) > 0) {
                 fill_list();
             }

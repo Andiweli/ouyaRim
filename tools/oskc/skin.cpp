@@ -827,6 +827,7 @@ bool convert_skinned_nif(const u8 *data, size_t size, const std::string &path, c
         err = "NIF block size mismatch: " + (nif.stats.size_mismatch_types.empty() ? std::string() : nif.stats.size_mismatch_types[0]);
         return false;
     }
+    if (opt.variant) apply_variant(nif, *opt.variant);
     return build_skinned_mesh(nif, path, opt, out, err);
 }
 

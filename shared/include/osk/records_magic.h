@@ -106,7 +106,7 @@ typedef struct OskRecMgef {
 
 /* SPIT types */
 enum { OSK_SPEL_SPELL = 0, OSK_SPEL_DISEASE = 1, OSK_SPEL_POWER = 2, OSK_SPEL_LESSER_POWER = 3, OSK_SPEL_ABILITY = 4,
-       OSK_SPEL_POISON = 5, OSK_SPEL_ADDICTION = 10, OSK_SPEL_VOICE = 11 };
+       OSK_SPEL_POISON = 5, OSK_SPEL_ADDICTION = 10, OSK_SPEL_VOICE = 11, OSK_SPEL_SCROLL = 13 };
 /* SPIT flags */
 enum { OSK_SPEL_F_MANUAL_COST = 0x1, OSK_SPEL_F_PC_START = 0x80000, OSK_SPEL_F_AREA_IGNORES_LOS = 0x200000,
        OSK_SPEL_F_IGNORE_RESIST = 0x400000, OSK_SPEL_F_NO_ABSORB = 0x800000, OSK_SPEL_F_NO_DUAL_MOD = 0x2000000 };
@@ -192,7 +192,10 @@ typedef struct OskRecProj {
     f32 collision_radius;  /* DATA @72 (when present) */
     f32 lifetime;          /* DATA @76 (when present) */
     f32 relaunch_interval; /* DATA @80 (when present) */
-} OskRecProj;              /* 72 B */
+    f32 proximity;         /* DATA @28 (records format 15; the row of an older file is shorter): how near something must come to
+                            * one that lies in wait (flags 0x4: a rune) */
+    u32 pad0;
+} OskRecProj;              /* 80 B */
 
 typedef struct OskRecLigh {
     u64 model_key;
@@ -241,7 +244,14 @@ typedef struct OskRecIpds {
     u64 model_key;         /* osk_path_key(model), 0 none */
     OskRecStr model;       /* the IPCT's MODL */
     u32 materials;         /* PNAM pairs whose IPCT has this model */
-} OskRecIpds;              /* 16 B */
+    /* from records format 15: the mark most of its impacts leave on what is hit (IPCT DNAM: a TXST; its size the IPCT's
+     * own DODT, or the TXST's where the IPCT says it has none). A row of an older file is shorter: zeros. */
+    u64 mark_key;          /* osk_path_key(TXST TX00), 0 none */
+    OskRecStr mark;
+    f32 mark_w[2], mark_h[2]; /* least and greatest width and height */
+    u8 mark_color[3];
+    u8 mark_flags;         /* DODT flags: 2 alpha blended, 8 one picture (else one of the texture's four) */
+} OskRecIpds;              /* 48 B */
 
 /* ---------------- IMAD: imagespace modifiers (optional table, records.osk from 2026-12-13) ----------------
  * Key frames at normalized time 0..1 of `duration`. Only the tracks that change something are kept (a multiplier that
@@ -279,11 +289,11 @@ static_assert(sizeof(OskRecSpel) == 64, "OskRecSpel");
 static_assert(sizeof(OskRecEnch) == 44, "OskRecEnch");
 static_assert(sizeof(OskRecShou) == 52, "OskRecShou");
 static_assert(sizeof(OskRecWoop) == 8, "OskRecWoop");
-static_assert(sizeof(OskRecProj) == 72, "OskRecProj");
+static_assert(sizeof(OskRecProj) == 80, "OskRecProj");
 static_assert(sizeof(OskRecLigh) == 64, "OskRecLigh");
 static_assert(sizeof(OskRecArto) == 16, "OskRecArto");
 static_assert(sizeof(OskRecExpl) == 64, "OskRecExpl");
-static_assert(sizeof(OskRecIpds) == 16, "OskRecIpds");
+static_assert(sizeof(OskRecIpds) == 48, "OskRecIpds");
 #endif
 
 #endif

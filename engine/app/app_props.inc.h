@@ -1047,7 +1047,7 @@ static void prop_scripts_bind(OskQuestSys *qs) { /* on a new quest system: what 
 
 /* ---- in a save ('WSTA'): little-endian, every entry as long as its header says, so that later ones may add to it */
 #define WSTA_VERSION 1u
-typedef struct SaveWsta { u32 version, prop_count, prop_size, summon_size, sit_size, pad[3]; } SaveWsta; /* 32 B, then the entries, the summon, the seat */
+typedef struct SaveWsta { u32 version, prop_count, prop_size, summon_size, sit_size, help, key[2]; } SaveWsta; /* 32 B (help: the first-time boxes seen; key: the quick keys' forms), then the entries, the summon, the seat */
 typedef struct SaveWProp {
     u32 ref, flags;
     char anim[48];
@@ -1096,6 +1096,7 @@ static void wsta_save(OskSaveWriter *w) {
     SaveWsta h;
     memset(&h, 0, sizeof h);
     h.version = WSTA_VERSION, h.prop_size = sizeof(SaveWProp);
+    h.help = osk_ui_help_seen(), h.key[0] = osk_favorite_key(0), h.key[1] = osk_favorite_key(1);
     for (u32 i = 0; i < s_wp.n; i++) {
         SaveWProp o;
         if (!wprop_fill(&o, &s_wp.e[i])) continue;
@@ -1142,8 +1143,12 @@ static void wsta_load(const OskSaveImage *img) {
     const u8 *p = (const u8 *)osk_save_find(img, OSK_SAVE_CHUNK_WSTA, &sz, &ver);
     SaveWsta h;
     wprops_reset();
+    osk_ui_help_set_seen(0);
     if (!p || ver != WSTA_VERSION + 1u || sz < sizeof h) return;
     memcpy(&h, p, sizeof h);
+    osk_ui_help_set_seen(h.help);
+    for (int k = 0; k < 2; k++)
+        if (h.key[k] && osk_favorite_key(k) != h.key[k]) osk_favorite_key_set(k, h.key[k]);
     if ((u64)sizeof h + (u64)h.prop_count * h.prop_size + h.summon_size + h.sit_size > sz) return;
     p += sizeof h;
     for (u32 i = 0; i < h.prop_count; i++, p += h.prop_size) {

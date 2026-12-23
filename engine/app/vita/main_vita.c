@@ -1742,7 +1742,7 @@ int main(void) {
     osk_ui_settings_from_ini(osk_settings_ini());
     osk_ui_set_notice(osk_app_message);
     menu_art_load(ac.data_root);
-    static const OskUiSwfHost swf_host = {swf_image_up, osk_gfx_ui_image_free, swf_quad, osk_app_ui_sound, osk_app_item_sound};
+    static const OskUiSwfHost swf_host = {swf_image_up, osk_gfx_ui_image_free, swf_quad, osk_app_ui_sound, osk_app_item_sound, osk_app_ui_sound_loop};
     osk_ui_swf_init(ac.data_root, &swf_host);
     osk_ui_map_load(ac.data_root);
     {
@@ -1779,6 +1779,7 @@ int main(void) {
     MD.on = menus_demo;
     if (!menus_demo) autoui_load();
     if (app_script_open("ux0:data/opensk/script.txt", script_other)) OSK_LOGI("script.txt: a scripted player");
+    else osk_ui_help_enable(1);
     if (!menus_demo) capture_load();
     {
         char old[320];
@@ -2127,6 +2128,8 @@ int main(void) {
             in.buttons &= ~RM.drain_buttons;
             in.pressed &= ~RM.drain_buttons;
         }
+        /* the player's own buttons (settings, Controls), where the game listens and not a menu */
+        if (!route_owns_input && !osk_ui_active() && !osk_app_magic_menu_open() && !osk_app_race_menu_open() && !osk_dialogue_active()) osk_ui_controls_apply(&in);
         OskMenuShortcut shortcut = osk_menu_input(&S.menu_input, &in, dt > .1f ? .1f : dt,
             !osk_ui_active() && !osk_app_magic_menu_open() && !osk_app_race_menu_open() && !osk_dialogue_active() && /* (Skyrim's
              * "Menu Mode" controls know neither the character menu nor the journal: a conversation is left with CIRCLE) */
@@ -2158,6 +2161,9 @@ int main(void) {
                 osk_app_set_free_camera(free_cam);
                 in.pressed &= ~(u32)OSK_BTN_L;
                 in.buttons &= ~(u32)OSK_BTN_L;
+            } else if (shortcut == OSK_MENU_SHORTCUT_KEY1 || shortcut == OSK_MENU_SHORTCUT_KEY2) {
+                osk_ui_quick_key(&ctx, shortcut == OSK_MENU_SHORTCUT_KEY2);
+                in.pressed &= ~(u32)(OSK_BTN_LEFT | OSK_BTN_RIGHT | OSK_BTN_EXT_R2);
             } else if (shortcut == OSK_MENU_SHORTCUT_INVENTORY) {
                 osk_ui_open_inventory(); osk_app_pause(1);
             } else if (shortcut == OSK_MENU_SHORTCUT_TWEEN) {
@@ -2199,8 +2205,8 @@ int main(void) {
         if (!osk_ui_active() && osk_app_is_paused() && S.pending_slot < 0) osk_app_pause(0);
         if (F && !osk_ui_loading_tick(gm || CAP.on || route_owns_input ? OSK_UI_LOAD_NONE : (int)F->transition, &in, &ctx, dt > 0.1f ? 0.1f : dt)) osk_ui_swf_overlay(OSK_UI_TALK, osk_dialogue_active(), &in, &ctx, dt > 0.1f ? 0.1f : dt);
         if (in.buttons & OSK_BTN_SELECT) { /* a held shortcut cannot also block/descend or start a shout */
-            in.buttons &= ~(u32)(OSK_BTN_L | OSK_BTN_SQUARE);
-            in.pressed &= ~(u32)(OSK_BTN_L | OSK_BTN_SQUARE);
+            in.buttons &= ~(u32)(OSK_BTN_L | OSK_BTN_SQUARE | OSK_BTN_LEFT | OSK_BTN_EXT_R2);
+            in.pressed &= ~(u32)(OSK_BTN_L | OSK_BTN_SQUARE | OSK_BTN_LEFT | OSK_BTN_EXT_R2);
         }
 
         osk_prof_frame_begin();
@@ -2311,12 +2317,7 @@ int main(void) {
             osk_gfx_set_weather(&gw);
         }
         if (F->decal_clear) osk_gfx_decal_clear();
-        for (u32 di = 0; di < F->decal_add_count; di++) {
-            const OskAppDecal *ad = &F->decal_adds[di];
-            const OskGfxDecal gd = {{ad->pos[0], ad->pos[1], ad->pos[2]}, {ad->normal[0], ad->normal[1], ad->normal[2]},
-                                    ad->size, ad->angle, {ad->color[0], ad->color[1], ad->color[2], ad->color[3]}, 0, ad->life};
-            osk_gfx_decal_add(&gd);
-        }
+        for (u32 di = 0; di < F->decal_add_count; di++) osk_gfx_decal_add(&F->decal_adds[di]);
         osk_gfx_set_first_person(&F->draws, F->fp_first, F->fp_count);
         osk_art_flush_anim_times(); /* RT-safe: flush deferred fx_art mesh anim times after osk_gfx_rt_record/sync */
         const OskFrameView *mvw;

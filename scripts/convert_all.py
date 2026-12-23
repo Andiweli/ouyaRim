@@ -44,7 +44,7 @@ EXE = ".exe" if WINDOWS else ""
 # pvs is optional and last: the game runs without its file (mounted when present), and it takes longer than all the
 # others together, so the data is complete and can be copied while it still runs. Every other stage makes files the
 # game needs as tested on HARDWARE.
-STAGES = ("records scripts questai env world anims tails actors player doors meshes world2 waters lodblk collision navmesh chargen audio "
+STAGES = ("records scripts questai env world anims horses tails actors player doors meshes world2 waters lodblk collision navmesh chargen audio "
           "voices effects ui worldmap lodsnow occmesh actorlod textail relayout atsolid pvs physics").split()
 OPTIONAL_STAGES = ["pvs"]
 # The format of each stage's files. A stage's mark records the format it was made at; a stage made at an older format
@@ -88,8 +88,10 @@ OPTIONAL_STAGES = ["pvs"]
 #   questai v7 (DNAV: doors for minimal use; markers led to Ustengrav's hidden back door).
 #   doors v6 (up to 16 moving parts: Blackreach's entrances under Raldbthar and Mzinchaleft had 13 and never opened).
 #   tails: a new stage (tails.osk, 1.2 MB: the beast races' tail clips).
+#   horses: a new stage (horses.osk: the horse's gaits and jumps, the rider's clips, getting on and off, fighting from the
+#   saddle).  tails v2 (the riders' tails).
 #   player v5 (bows.osk: bows that bend; player_moves.osk: the first-person clips of staffs, of a bow while sneaking and of
-#   striking with it).
+#   striking with it, and of a spell for both hands).
 #   records v11 / actors v8 (the staffs people hold, ATTA, and their models in actors_static.osk).
 #   anims v5 (anims_turn.osk: the dragon priests' casting clips).
 #   anims v6 (anims_turn.osk: the animals' swimming clips).
@@ -102,12 +104,18 @@ OPTIONAL_STAGES = ["pvs"]
 #   records v12 (WEAP: how loud a weapon is, VNAM: who sneaks and strikes with a loud one is heard).
 #   records v13 (INSO: how far a line carries and how much of it the room echoes, for the 1,500 lines with an output model
 #   of their own).
-#   records v14 (FSUB: the keywords of furniture; the smiths' lessons ask at which bench a thing was made. PRKE: a choice's fragment.
-#   XLRT: what kind of place a marker says it is itself; two of three roadside encounters found no centre and never began).
+#   records v14 / actors v9 (what is worn in textures of its own, ARMA MO2S and MO3S: horses' coats, the guards of each hold,
+#   mages' robes, clothes in other colours; actors_variants.txt lists them).
 #   effects v7, ui v4 (particles: the forces, trails and flipbooks as the game reckons them, and what a model's clips do to them).
-STAGE_FORMAT = {"env": 2, "records": 14, "scripts": 3, "doors": 11, "questai": 9, "actors": 8, "player": 5, "meshes": 7, "world": 3,
-                "world2": 4, "lodblk": 2, "anims": 6, "collision": 5, "effects": 7, "ui": 4, "audio": 5, "voices": 4,
-                "occmesh": 3, "physics": 5, "navmesh": 3, "waters": 2}
+#   meshes v8 (billboards turn the way the game's do: the node's Z to the camera, not the side the shapes are thinnest on).
+#   effects v8 (magicfx.osk: what a spell holds in the hand, state by state; particles.osk: what else a clip drives).
+#   player v7 (first person with a shield or a torch in the left hand), doors v8 (LKCL: the lockpicking menu's own movements), ui v5
+#   (the Skeleton Key in the lock), ui v6 (tutorialmenu: the boxes that explain a thing the first time).
+#   records v16 (FSUB: the keywords of furniture; the smiths' lessons ask at which bench a thing was made. PRKE: a choice's fragment.
+#   XLRT: what kind of place a marker says it is itself; two of three roadside encounters found no centre and never began).
+STAGE_FORMAT = {"env": 2, "records": 16, "scripts": 3, "doors": 12, "questai": 9, "actors": 9, "player": 7, "meshes": 8, "world": 3,
+                "world2": 4, "lodblk": 2, "anims": 6, "collision": 5, "effects": 9, "ui": 6, "audio": 5, "voices": 4,
+                "occmesh": 3, "physics": 5, "navmesh": 3, "tails": 2, "waters": 2}
 
 
 def merge_paks(out, paks):
@@ -175,6 +183,7 @@ STAGE_DESC = {
     "env": "Weather, sky, stars and room lighting",
     "world": "The world, every worldspace and interior (first pass)",
     "anims": "Animations, skeletons, ragdolls",
+    "horses": "Riding: horses and riders",
     "tails": "The tails of Khajiit and Argonians",
     "actors": "People, creatures and what they carry",
     "player": "The player: first person, arrows, combat sounds",
@@ -202,11 +211,11 @@ STAGE_DESC = {
 }
 UI_MOVIES = ("bartermenu book bookmenu containermenu craftingmenu dialoguemenu favoritesmenu giftmenu hudmenu "
              "inventorymenu levelupmenu loadingmenu lockpickingmenu magicmenu map messagebox quest_journal "
-             "sleepwaitmenu startmenu statsmenu titles trainingmenu tweenmenu").split()
+             "sleepwaitmenu startmenu statsmenu titles trainingmenu tutorialmenu tweenmenu").split()
 WORLD_OUTS = "mesh_variants.txt world_tamriel.osk worlds.osk interiors.osk landhide.osk lights.osk".split()
 CONVERTERS = """osk-records osk-script osk-questai osk-env osk-sky osk-tex osk-world osk-anim osk-ragdoll osk-skin osk-mesh
 osk-combatsnd osk-collision osk-physics osk-navmesh osk-navroute osk-chargen osk-audio osk-soundscape osk-doors osk-emittance
-osk-snow osk-effpal osk-particles osk-hud osk-oswz osk-skillsky osk-map osk-uirec osk-worldmap osk-lodsnow osk-occmesh
+osk-snow osk-effpal osk-particles osk-castart osk-hud osk-oswz osk-skillsky osk-map osk-uirec osk-worldmap osk-lodsnow osk-occmesh
 osk-pvs osk-actorlod osk-textail osk-pakorder osk-bsa""".split()
 # The paks the game mounts after textures.osk that hold meshes or textures, in its mount order (engine/app/app.c, then
 # engine/actor/actor.c and the player's paks); the last one that has a key wins, so the game draws, say, the elven sword
@@ -230,11 +239,12 @@ def stage_outs(s, extra_voices=True):
             o += [m + ".oswf", m + ".oswz"]
         return o
     return {
-        "records": "records.osk actor_records.osk actors_meshes_needed.txt actors_static_needed.txt",
+        "records": "records.osk actor_records.osk actors_meshes_needed.txt actors_static_needed.txt actors_variants.txt",
         "scripts": "scripts.osk",
         "questai": "quest_ai.osk",
         "env": "env.osk roomenv.osk sky.osk stars.osk stars_tex.osk skyfx.osk env_textures_needed.txt",
         "anims": "anims.osk anims_turn.osk ragdoll.osk fpcam.osk",
+        "horses": "horses.osk",
         "tails": "tails.osk",
         "actors": "actors.osk actors_npc.osk actors_npc_tex.osk actors_static.osk actors_static_tex.osk",
         "player": "player_anims.osk player_skin.osk player_moves.osk arrows.osk bows.osk combatsnd.osk",
@@ -560,9 +570,18 @@ class Converter:
         self.run(self.t("osk-anim"), "fpcam", A, self.o("fpcam.osk.tmp"))
         self.publish("fpcam.osk")
 
+    def stage_horses(self): # (a stage of its own: an install that lacks only this file makes only this file)
+        A, S = self.data + "/Skyrim - Animations.bsa", self.scratch("horses")
+        self.run(self.t("osk-anim"), "convert", A, S + "/ride.osk", self.o("logs/horses_report.md"), self.lists + "/horses.txt")
+        self.run(self.t("osk-anim"), "convert", self.data + "/Update.bsa", S + "/fight.osk", self.o("logs/horses_fight_report.md"),
+                 self.lists + "/horses_fight.txt", "--base", A)
+        merge_paks(self.o("horses.osk.tmp"), [S + "/ride.osk", S + "/fight.osk"])
+        self.publish("horses.osk")
+        self.rmtree(S)
+
     def stage_tails(self): # (a stage of its own: an install that lacks only this file makes only this file)
         self.run(self.t("osk-anim"), "tails", self.data + "/Skyrim - Animations.bsa", self.o("tails.osk.tmp"), self.o("anims.osk"),
-                 self.o("anims_turn.osk"))
+                 self.o("anims_turn.osk"), self.o("horses.osk"))
         self.publish("tails.osk")
 
     def stage_actors(self):
@@ -578,6 +597,7 @@ class Converter:
         S = self.scratch("actors_npc")
         self.echo("+ osk-skin actors_meshes_needed.txt")
         rc = self.call([self.t("osk-skin"), "--outdir", S, "--data", D, "--list", self.o("actors_meshes_needed.txt"),
+                        "--variants", self.o("actors_variants.txt"),
                         "--anims", self.o("anims.osk"), "--out", self.o("actors_npc.osk.tmp"), "--report",
                         self.o("actors_npc_report"), "--lip"] + self.th)  # issue 4: FaceGen jaws for lip sync
         if rc != 0:
@@ -592,6 +612,7 @@ class Converter:
         # weapons and shields people carry
         S = self.scratch("actors_static")
         self.run(self.t("osk-mesh"), "--outdir", S, "--data", D, "--list", self.o("actors_static_needed.txt"),
+                 "--variants", self.o("actors_variants.txt"),
                  "--out", self.o("actors_static.osk.tmp"), "--textures", "--tex-out", self.o("actors_static_tex.osk.tmp"),
                  *self.th)
         self.publish("actors_static.osk")
@@ -741,7 +762,7 @@ class Converter:
               "effects/impacteffects/bloodsprayimpact01.nif", "effects/impacteffects/bloodsprayalduinimpact.nif",
               "effects/impacteffects/bloodspraylargeimpact01.nif", "effects/bloodspraydecap01.nif"]
         self.run(self.t("osk-particles"), "--data", D, "--out", self.o("particles.osk.tmp"), "--magic-art",
-                 S + "/magic_models.txt", "--placed", S + "/placed_models.txt", S + "/placed.osk", *[a for m in fx for a in ("--mesh", m)])
+                 S + "/magic_models.txt", "--shader-textures", S + "/shader_tex.txt", "--placed", S + "/placed_models.txt", S + "/placed.osk", *[a for m in fx for a in ("--mesh", m)])
         self.publish("particles.osk")
         if not os.path.isfile(self.o("particles_textures_needed.txt")):
             self.echo("osk-particles wrote no texture list")
@@ -760,9 +781,13 @@ class Converter:
         self.write_lines(S + "/magicfx.txt", art + sorted(set(self.read_lines(M + "/placed_new.raw")) - set(art)))
         self.run(self.t("osk-mesh"), "--outdir", M, "--data", D, "--list", S + "/magicfx.txt", "--out",
                  M + "/magicfx.osk", *self.th)
-        merge_paks(self.o("magicfx.osk.tmp"), [M + "/magicfx.osk", S + "/placed.osk"])
+        # what a spell holds in the hand, with all its states (osk/castart.h)
+        self.run(self.t("osk-castart"), "--data", D, "--list", S + "/magic_models.txt", "--out", M + "/castart.osk")
+        merge_paks(self.o("magicfx.osk.tmp"), [M + "/magicfx.osk", S + "/placed.osk", M + "/castart.osk"])
+        # ... and of what spells and enchantments lay over bodies and weapons (EFSH)
+        self.write_lines(M + "/tex_all.txt", sorted(set(self.read_lines(M + "/textures_referenced.txt")) | set(self.read_lines(S + "/shader_tex.txt"))))
         with open(M + "/tex_new.raw", "wb") as f:
-            self.run(sys.executable, "-I", "-X", "utf8", ROOT + "/scripts/pak_missing.py", M + "/textures_referenced.txt",
+            self.run(sys.executable, "-I", "-X", "utf8", ROOT + "/scripts/pak_missing.py", M + "/tex_all.txt",
                      self.o("textures.osk"), self.o("particles_tex.osk"), stdout=f)
         self.write_lines(M + "/tex_new.txt", self.read_lines(M + "/tex_new.raw"))  # LF ends (Windows prints CRLF)
         self.run(self.t("osk-tex"), "--outdir", M, "--data", D, "--list", M + "/tex_new.txt", "--out",
@@ -831,7 +856,8 @@ class Converter:
                                               if line.startswith("screen ")])
         self.write_lines(S + "/lock.txt", ["meshes/interface/lockpicking/lockpick01.nif",
                                            "meshes/interface/lockpicking/lockpicklock01.nif",
-                                           "meshes/interface/lockpicking/lockpickshiv01.nif"])
+                                           "meshes/interface/lockpicking/lockpickshiv01.nif",
+                                           "meshes/interface/lockpicking/lockpickskeletonkey01.nif"])
         self.menu_pak("menu_meshes.osk", "menu_textures.osk", S + "/menu_missing.txt", "--node-pose-list",
                       S + "/screens.txt", only_new=True)
         self.menu_pak("menu_lock.osk", "menu_lock_tex.osk", S + "/lock.txt")
