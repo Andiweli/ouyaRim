@@ -698,6 +698,7 @@ static void load_failed(OskResult r) {
                                         : ui_text("sSaveGameDeviceError", "The save/load operation failed."), ok, 1, NULL, NULL);
 }
 
+static struct { f32 every, t, back; u32 left, n, shot; int asked, dead, loaded; } DIE;
 static int apply_image(const void *data, u32 size, const char *what) {
     OskResult r = osk_app_load_state(data, size);
     if (r != OSK_OK) {
@@ -710,12 +711,12 @@ static int apply_image(const void *data, u32 size, const char *what) {
     osk_ui_open(OSK_UI_NONE);
     osk_app_pause(0);
     S.played = 1;
+    DIE.loaded = 1;
     OSK_LOGI("save: loaded %s", what);
     osk_save_autosave_drop();
     return 1;
 }
 
-static struct { f32 every, t, back; u32 left, n, shot; int asked, dead; } DIE;
 /* die.txt "N K", with intro.txt and bot.txt: the test player plays N seconds from a save, dies, the last save loads by itself as for
  * a player, a picture 4 s after the arrival, and he plays on; K times. */
 static void die_init(void) {
@@ -742,7 +743,8 @@ static void die_frame(const OskAppFrame *F, f32 dt) {
     if (DIE.dead) {
         if (osk_app_player_dead()) return;
         if ((DIE.back += dt) < 4.f) return;
-        die_say("back after death", F);
+        die_say(DIE.loaded ? "loaded after death" : "FAULT: up again WITHOUT a load, death", F);
+        DIE.loaded = 0;
         DIE.shot = DIE.n, DIE.dead = 0, DIE.t = DIE.back = 0.f, DIE.left--;
         osk_app_set_bot(1);
         return;
@@ -755,6 +757,7 @@ static void die_frame(const OskAppFrame *F, f32 dt) {
     if ((DIE.t += dt) < DIE.every || osk_dialogue_active()) return;
     DIE.n++, DIE.dead = 1;
     die_say("dies", F);
+    DIE.loaded = 0;
     osk_app_test_die();
 }
 

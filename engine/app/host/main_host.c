@@ -680,7 +680,7 @@ static int soak_load(const char *path) { return load_file(path, 0); }
  *   walk T           the player walks straight on for T seconds
  *   hostiles IN OUT  who attacks the player, for every actor of the CSV IN (ref,base,npc,... as actors_placements.csv):
  *                    OUT gets "ref,range" (0: it leaves the player alone), tests against the game's own records
- *   journal          prints the objectives with a state and the markers      bot 0|1   the test player plays or stops
+ *   journal          prints the objectives with a state and the markers      bot 0|1   the test player plays or stops; die: he dies
  *   statics FILE     dumps every static variable and the quest system (macOS): scripts/load_leaks.py names what a load left
  *   cast SPELL       the player's spell takes effect (hex), 150 units north     hurt N   the player loses N health
  *   console LINE     a console command                                  reload FILE  waits for the player to die, then for the
@@ -774,6 +774,7 @@ static int sim_script(const OskAppFrame *F, f32 dt) {
         else if (!strcmp(cmd, "console")) osk_console_exec(a);
         else if (!strcmp(cmd, "statics")) dump_statics(a);
         else if (!strcmp(cmd, "bot")) osk_app_set_bot(atoi(a));
+        else if (!strcmp(cmd, "die")) osk_app_test_die();
         else if (!strcmp(cmd, "journal")) { /* what the journal and the compass show */
             static u32 qf[2048];
             const u32 nq = osk_quest_list_touched(qs, qf, 2048);

@@ -13636,7 +13636,7 @@ static void mq_frame(f32 dt) {
         }
     }
     s_mq_clock += dt;
-    s_immortal = 1;
+    if (s_bot) s_immortal = 1; /* (not while osk_app_test_die has him dead) */
     if (MQ.since < MQ_STUCK_S - 30.f && MQ.since + dt >= MQ_STUCK_S - 30.f) MQ.nearly++;
     MQ.t += dt, MQ.since += dt, MQ.travel_t -= dt, MQ.log_t -= dt, s_mq_nearer_t += dt;
     { /* (Urag fetching the books, MQ205 50); not once he is left behind: Urag's scene in the Arcanaeum held the stall
