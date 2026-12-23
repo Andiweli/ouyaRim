@@ -226,8 +226,9 @@ static u32 region_at(const OskQuestSys *qs, u32 space, const f32 pos[3]) {
         if (m->main && (f32)p[i].pos[0] * OSK_REGION_UNIT > pos[0] + OSK_REGION_NEAR) break;
         const f32 dx = (f32)p[i].pos[0] * OSK_REGION_UNIT - pos[0], dy = (f32)p[i].pos[1] * OSK_REGION_UNIT - pos[1];
         f32 dz = (f32)p[i].pos[2] * OSK_REGION_UNIT - pos[2];
-        if (dz > 0.f) dz *= 2.f; /* the floor above is farther than the next room; the one below is that of a marker that hangs over it
-                                  * (Skuldafn's portal, 280 up: it counted as down in the valley, and nothing led into the temple) */
+        if (dz > 0.f || !m->main) dz *= 2.f; /* the floor above is farther than the next room; out of doors the one below is that of a marker
+                                  * that hangs over it (Skuldafn's portal, 280 up: it counted as down in the valley, and nothing led into the
+                                  * temple), indoors it is the cellar (the Alik'r in Dragonsreach's jail counted as down in the sewer) */
         const f32 d = dx * dx + dy * dy + dz * dz;
         if (d < bd) { bd = d; best = p[i].region; }
     }

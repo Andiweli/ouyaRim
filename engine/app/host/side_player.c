@@ -944,6 +944,11 @@ static int sp_choice(OskQuestSys *qs, u32 q, const OskDialogueView *v) {
             if (v->choice_topic[i] == links[k] && !pick_count(pick_key(links[k], v->speaker)) && !topic_sets_skipped_stage(qs, q, links[k])) c = (int)i;
     /* one who has a job for him that he has not come out with (Ondolemar's comes after "You're not from Markarth, I take it?"):
      * he asks him about everything once */
+    const int ask = g_sp_goal && g_sp_goal->how == OSK_SIDE_TALK && g_sp_goal->ref == v->speaker && g_sp_goal->item; /* (a step of side_puzzle.c says so) */
+    for (u32 i = 0; ask && c < 0 && i < v->nchoices; i++) {
+        const OskRecDial *d = (const OskRecDial *)osk_rec_find(qs->t.dial, v->choice_topic[i]);
+        if (d && d->quest == q && !pick_count(pick_key(v->choice_topic[i], v->speaker))) c = (int)i;
+    }
     if (c < 0 && g_sp_goal && v->nchoices && osk_quest_get_stage(qs, q) <= 0)
         for (u32 i = 0; c < 0 && i < v->nchoices; i++)
             if (!pick_count(pick_key(v->choice_topic[i], v->speaker)) && !topic_sets_skipped_stage(qs, q, v->choice_topic[i])) {

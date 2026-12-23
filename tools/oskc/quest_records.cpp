@@ -12,6 +12,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -214,7 +215,7 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
         else if (r.type == T_LCTN) lctn.push_back(&r);
         else if (r.type == T_ACHR) achr.push_back(&r);
         else if (r.type == T_CELL) { if (!r.parent_world) cells.push_back(&r); else if (!(r.flags & 0x400)) ext_cells.push_back(&r); }
-        else if ((r.flags & esm::REC_PERSISTENT) || body_has(r, T_VMAD) || body_has(r, tag("XESP")) ||
+        else if ((r.flags & esm::REC_PERSISTENT) || body_has(r, T_VMAD) || body_has(r, tag("XESP")) || body_has(r, tag("XLRT")) ||
                  body_has(r, tag("XLKR")) || body_has(r, tag("XLOC")) || body_has(r, tag("XAPR")) ||
                  body_has(r, tag("XAPD"))) refr.push_back(&r); // XAPR / XAPD: what its activate parents do to it
         else if (body_has(r, tag("XPRM")) && acti_bases.count(ref_base(r))) refr.push_back(&r); // every trigger box
@@ -280,6 +281,7 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
 
     // ---------------- references ----------------
     std::unordered_multimap<u32, u32> actors_of_base;  // NPC_ -> ACHR
+    std::map<u32, std::set<u32>> own_types;            // LCRT -> refs that name it themselves (XLRT)
     TableB trefl(tag("REFL"), sizeof(OskRecRefLoc));
     auto add_ref = [&](const Record &r) {
         if (trefl.keys.count(r.form_id)) return;
@@ -320,6 +322,8 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
             auto it = cell_loc.find(x.cell);
             if (it != cell_loc.end()) x.location = it->second;
         }
+        if (const Subrecord *s = d.find(tag("XLRT")))
+            for (u32 i = 0; i + 4 <= s->size; i += 4) own_types[sink.ref(r, rd32(s->data + i), "XLRT")].insert(r.form_id);
         std::vector<u32> lk;
         for (const auto &s : d.subs()) {
             if (s.type != tag("XLKR")) continue;
@@ -421,6 +425,7 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
                 }
             }
         }
+        for (const auto &p : seen_refs) if (auto t = own_types.find(p.first); t != own_types.end()) t->second.erase(p.second);
         l.keywords = tlctn.list(kw, 1);
         l.refs = tlctn.list(refs, 2);
         l.uniques = tlctn.list(uniq, 2);
@@ -672,6 +677,15 @@ void convert_quest_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
     out.push_back(tlctn.payload("records:LCTN"));
     out.push_back(txloc.payload("records:XLOC"));
     out.push_back(txapr.payload("records:XAPR"));
+    TableB txlrt(tag("XLRT"), sizeof(OskRecRefType)); // types that no location's list has
+    for (const auto &t : own_types) {
+        if (t.second.empty()) continue;
+        OskRecRefType x{};
+        x.refs = txlrt.list(std::vector<u32>(t.second.begin(), t.second.end()), 1);
+        txlrt.add(t.first, x);
+        counts["XLRT"] += (int)t.second.size();
+    }
+    out.push_back(txlrt.payload("records:XLRT"));
     counts["QALX"] = (int)tqalx.rows.size();
     out.push_back(tqalx.payload("records:QALX"));
 

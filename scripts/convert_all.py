@@ -99,7 +99,8 @@ OPTIONAL_STAGES = ["pvs"]
 #   records v12 (WEAP: how loud a weapon is, VNAM: who sneaks and strikes with a loud one is heard).
 #   records v13 (INSO: how far a line carries and how much of it the room echoes, for the 1,500 lines with an output model
 #   of their own).
-#   records v14 (FSUB: the keywords of furniture; the smiths' lessons ask at which bench a thing was made. PRKE: a choice's fragment).
+#   records v14 (FSUB: the keywords of furniture; the smiths' lessons ask at which bench a thing was made. PRKE: a choice's fragment.
+#   XLRT: what kind of place a marker says it is itself; two of three roadside encounters found no centre and never began).
 #   effects v7, ui v4 (particles: the forces, trails and flipbooks as the game reckons them, and what a model's clips do to them).
 STAGE_FORMAT = {"env": 2, "records": 14, "scripts": 3, "doors": 8, "questai": 8, "actors": 8, "player": 5, "meshes": 7, "world": 3,
                 "world2": 4, "lodblk": 2, "anims": 5, "collision": 5, "effects": 7, "ui": 4, "audio": 5, "voices": 4,

@@ -39,6 +39,15 @@ void osk_q2_lcrt_build(OskQuestSys *qs) {
             qs->lcrt[2 * n + 1] = e[2 * k + 1];
         }
     }
+    const OskRecTableHeader *oh = (const OskRecTableHeader *)qs->t.xlrt; /* what only the reference itself says */
+    const OskRecRefType *own = oh ? (const OskRecRefType *)((const u8 *)oh + oh->rows_offset) : NULL;
+    for (u32 i = 0; own && i < oh->count; i++) {
+        const u32 *e = osk_rec_list(oh, own[i].refs, 1);
+        for (u32 k = 0; k < own[i].refs.count && n < qs->nlcrt; k++, n++) {
+            qs->lcrt[2 * n] = ((const u32 *)((const u8 *)oh + oh->keys_offset))[i];
+            qs->lcrt[2 * n + 1] = e[k];
+        }
+    }
     qsort(qs->lcrt, n, 8, cmp_pair);
     qs->nlcrt = n;
     qs->lcrt_built = 1;

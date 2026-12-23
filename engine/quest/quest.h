@@ -59,6 +59,8 @@ typedef struct OskQuestTables {
     const void *xloc;
     /* T-QUEST7: activate parents: parent ref -> scripted refs activated with it (records.osk 'XAPR', optional) */
     const void *xapr;
+    /* location ref types that only the reference names (records.osk 'XLRT', optional) */
+    const void *xlrt;
     /* doors that swing (doors.osk, osk/records_door.h; optional): DOOR bases, and the placed ones that start open */
     const void *dran, *drop, *dxap;
     /* scene action extras: headtrack target, emotion, looping delays (records.osk 'SCAX', optional: without it scene

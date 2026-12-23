@@ -85,19 +85,22 @@ static const Step k_steps[] = {
     ROOT(0x15CB3u), ROOT(0x41511u), {"T03", 40, 40, OSK_SIDE_USE, 0x79AF9u, 0, 0}, ROOT(0x5B611u), ROOT(0x15CB2u), ROOT(0x7873Eu), ROOT(0x15CBBu), ROOT(0x15CB7u), {"T03", 40, 40, OSK_SIDE_USE, 0x79AF9u, 0, 0},
     /* Kematu at the stables instead of Saadia */
     {"MS08", 175, 175, OSK_SIDE_KILL, AL(6), 0, 0}, {"MS08", 199, 199, OSK_SIDE_TALK, AL(0), 0, 0},
-    {"MS08", 25, 25, OSK_SIDE_TALK, 0x215F6u, 0, 0},
+    /* (or: the prisoner of the Alik'r, whose fine a guard takes) */
+    {"MS08", 25, 25, OSK_SIDE_TALK, 0x215F6u, 1, 0}, {"MS08", 25, 25, OSK_SIDE_TALK, 0x590DFu, 1, 0}, {"MS08", 25, 25, OSK_SIDE_TALK, 0x590E0u, 1, 0},
+    {"MS08", 25, 25, OSK_SIDE_TALK, 0x590E1u, 1, 0}, {"MS08", 25, 25, OSK_SIDE_TALK, 0x215F6u, 1, 0},
     /* what comes days after the Eye is gone */
     {"MGR30", 0, 0, OSK_SIDE_WAIT, 0, 0, 24}, {"MGR30", 0, 0, OSK_SIDE_WAIT, 0, 0, 24}, {"MGR30", 0, 0, OSK_SIDE_TALK, 0x1C1A1u, 0, 0},
-    {"MGR11", 0, 0, OSK_SIDE_TALK, 0x1C23Fu, 0, 0},
+    {"MGR30", 10, 10, OSK_SIDE_USE, AL(4), 0, 0}, {"MGR30", 10, 10, OSK_SIDE_WAIT, 0, 0, -40},
     /* thrown out for a blow or a murder, and taken back */
     {"MGRejoinQuest", 0, 0, OSK_SIDE_KILL, 0x1C1A9u, 0, 0}, {"MGRejoinQuest", 0, 0, OSK_SIDE_TALK, 0x1C1A7u, 0, 0},
-    {"DBEviction", 0, 0, OSK_SIDE_KILL, 0x1D4BBu, 1, 0}, {"DBEviction", 0, 0, OSK_SIDE_TALK, 0x1C3ADu, 0, 0},
+    {"DBEviction", 0, 0, OSK_SIDE_KILL, 0x1D4BBu, 5, 0}, {"DBEviction", 0, 0, OSK_SIDE_TALK, 0x1C3ADu, 0, 0},
     {"TGBan", 0, 0, OSK_SIDE_KILL, 0x19DD1u, 1, 0},
     {"TG00MaulHandler", 0, 0, OSK_SIDE_TALK, 0x3BE26u, 0, 0}, {"TG00MaulHandler", 0, 0, OSK_SIDE_TALK, 0x3BE26u, 0, 0},
     /* the Dark Brotherhood: put an end to, or its reward for Gaius Maro; its prisoners talk when they are hit */
-    {"DBDestroy", 0, 0, OSK_SIDE_KILL, 0x1BDE8u, 0, 0}, {"DBDestroy", 20, 20, OSK_SIDE_TALK, 0x4BCC5u, 0, 0}, {"DBDestroy", 40, 40, OSK_SIDE_TALK, 0x4BCC5u, 0, 0},
+    {"DBDestroy", 0, 0, OSK_SIDE_KILL, 0x1BDE8u, 0, 0}, {"DBDestroy", 10, 10, OSK_SIDE_TALK, 0x2D789u, 1, 0}, {"DBDestroy", 10, 10, OSK_SIDE_TALK, 0x2D787u, 1, 0}, {"DBDestroy", 10, 10, OSK_SIDE_TALK, 0x2D791u, 1, 0},
+    {"DBDestroy", 20, 20, OSK_SIDE_TALK, 0x4BCC5u, 0, 0}, {"DBDestroy", 40, 40, OSK_SIDE_TALK, 0x4BCC5u, 0, 0},
     {"DBOlavaReadingMiscObjective", 0, 0, OSK_SIDE_TALK, 0x1BDEBu, 0, 0}, {"DBOlavaReadingMiscObjective", 10, 10, OSK_SIDE_TALK, 0x1A699u, 0, 0},
-#define PRISONER(n, ref) {"DBTortureTreasureMiscObjective" n, 0, 0, OSK_SIDE_KILL, ref, 1, 0}
+#define PRISONER(n, ref) {"DBTortureTreasureMiscObjective" n, 0, 0, OSK_SIDE_KILL, ref, 1, 0}, {"DBTortureTreasureMiscObjective" n, 10, 10, OSK_SIDE_LOOT, AL(1), 0, 0}
     PRISONER("1", 0x15D0Bu), PRISONER("2", 0x15D0Fu), PRISONER("3", 0x37D9Bu), PRISONER("4", 0x37DABu),
     {"FreeformWhiterunQuest01", 0, 0, OSK_SIDE_TALK, 0x1A66Bu, 0, 0}, {"FreeformWhiterunQuest01", 0, 0, OSK_SIDE_TALK, 0x1A68Cu, 0, 0},
 };

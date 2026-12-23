@@ -15,11 +15,15 @@
  *                            (world, grid y, grid x); key = row index. osk_quest_exterior_location() searches it.
  *   'XAPR' OskRecXapr        T-QUEST7: activate parents, turned round: key = parent ref, list = the scripted refs that
  *                            are activated when it is (lever -> gate, button -> puzzle piece, coffin -> draugr).
+ *   'XLRT' OskRecRefType     location ref types that only the reference itself names (REFR/ACHR XLRT), not the list of a
+ *                            location: the centres of the roadside encounters. Key = LCRT; optional (records.osk v14).
  * Little-endian, C11/C++17, used in place. */
 #ifndef OSK_RECORDS_QUEST_H
 #define OSK_RECORDS_QUEST_H
 
 #include <osk/records.h>
+
+typedef struct OskRecRefType { OskRecList refs; } OskRecRefType; /* 1 u32: the references */
 
 /* ---------------- QUST ---------------- */
 enum {

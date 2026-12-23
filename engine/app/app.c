@@ -15340,7 +15340,7 @@ static void bot_frame(f32 dt) {
                           * and the check below found none, time after time (a Dwemer stair's side in Blackreach, MQ205 80) */
     static u32 way_sp;
     const u32 sp_now = DR.interior ? DR.interior_cell : DR.cur_world;
-    if (sp_now != way_sp) have_way = 0, way_sp = sp_now; /* (another place: its own way) */
+    if (sp_now != way_sp) have_way = 0, was_t = 0.f, BOT.n = 0, BOT.plan_t = 0.f, way_sp = sp_now; /* (another place: its own way) */
     if (BOT.n) memcpy(way, BOT.pts[BOT.n > 3 ? 3 : BOT.n - 1], 12), have_way = 1;
     if (s_bot_detour_t > 0.f) s_bot_detour_t -= dt, was_t = 0.f, was[0] = A.player.pos[0], was[1] = A.player.pos[1];
     if ((was_t += dt) > 25.f) { /* no further than 25 s ago: set down where the way goes on */
