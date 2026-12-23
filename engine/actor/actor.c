@@ -2628,6 +2628,7 @@ void osk_actors_set_visitors(const u32 *refs, u32 n) {
     memcpy(g_visitors, refs, n * sizeof(u32));
     g_nvisitors = n;
 }
+void osk_actors_forget_dynamic(void) { g_ndyn = g_nvisitors = 0; }
 void osk_actors_add_dynamic(u32 ref, u32 base) {
     if (achr_row(ref)) return;
     u32 k = g_ndyn < MAX_DYNAMIC ? g_ndyn++ : 0;

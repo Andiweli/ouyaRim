@@ -112,6 +112,9 @@ f32 osk_app_actor_lod_px(void); /* T-ACTORLOD: actor_lod.txt / OSK_ACTOR_LOD, 0 
 OskResult osk_app_init(const OskAppConfig *cfg);
 /* One frame of simulation + visibility. dt in seconds (clamped). */
 void osk_app_set_bot(int on); /* a test player follows the quest markers */
+void osk_app_test_die(void);
+/* Tests: he looks at a point (0: only asks); returns what CROSS would use now (a lever, a pillar), 0 = nothing. */
+u32 osk_app_test_aim(const f32 at[3]);
 /* main-quest run (OSK_BOT=mq): 0 off, 1 playing, 2 the main quest is complete; the main quest the player is on (editor id) */
 int osk_app_mq_state(void);
 u32 osk_app_mq_nearly_stuck(void);
@@ -230,6 +233,7 @@ int osk_app_is_paused(void);
 /* The player is dead (nothing can be saved, no menu but the system one); ..._over: and the death camera has had its time:
  * the front end loads the last save (osk_save_reload_tick). A loaded save or a new game ends both. */
 int osk_app_player_dead(void);
+const char *osk_app_place(void); /* the name of the location the player is in, "" none */
 int osk_app_death_over(void);
 u64 osk_app_playtime_ms(void);
 /* Extra chunks (e.g. UI map discoveries) appended after the app's PLYR/LOCN/ENVT/QUST chunks. */

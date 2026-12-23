@@ -177,6 +177,7 @@ typedef struct OskUiContext {
     u32 map_world;
     int map_shown;             /* the 3D map (osk_ui_map_view) is on screen */
     const OskUiLocalMap *local; /* NULL = no local map now */
+    const char *place;         /* the location the player is in ("Helgen Keep"), NULL or "" = none */
     const char *no_travel;     /* why the player cannot fast travel now, NULL = they can */
     f32 hour;
     u32 day;

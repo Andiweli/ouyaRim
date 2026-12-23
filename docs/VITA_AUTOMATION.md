@@ -100,6 +100,7 @@ The Mac finds the Vita by scanning the local /24 for port 1338 and saves the add
 | `gpu_matrix.txt` | GPU attribution matrix after the routes |
 | `route_seq.txt` | with `route.txt`: `DIV FIRST COUNT [ROUTE]`: every frame from FIRST on, COUNT of them, at 1/DIV size (2 or 4) while the game keeps its speed, of route number ROUTE (0 = the first; without it, of every route) → `seq_<route>.raw`. `scripts/seq_flicker.py` finds light that jumps in it. `4 0 300 0` takes 5 s and 39 MB |
 | `autoexit.txt` | exit the app when every requested benchmark has finished. Such a run saves to `saves_test/` and neither sees nor touches the player's saves |
+| `die.txt` | "N K", with `intro.txt` and `bot.txt`: the test player plays N seconds, dies, the last save loads by itself, a picture (`shot_80NN.bmp`) 4 s after the arrival; K times. "die:" lines in the log give place, health and markers before and after |
 | `mute.txt` | master volume 0, so the Vita speaker stays silent during walk-away runs |
 | `bot.txt` | with `intro.txt`: a test player follows the quest markers. `1` with Hadvar, `2` with Ralof; `2 X Y RANGE SECONDS` also waits at that place for so long |
 | `ffwd.txt` | with `bot.txt`: `N` steps of 1/30 s of game for every picture (2 to 32), so a main-quest run takes a fraction of its time. Shows whether the game gets through on the Vita, says nothing about speed |
