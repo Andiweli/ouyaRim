@@ -4873,6 +4873,33 @@ static int cb_in_strike(const OskCombatant *c, const f32 at[3]) {
     if (dx * dx + dy * dy < 40.f * 40.f) return 1;
     return osk_combat_attack_off(a, off) <= strike || (a->angle != 0.f && fabsf(remainderf(off, 360.f)) <= strike); /* (it may have turned with the blow) */
 }
+/* What somebody sees of whom it fights: `at` its place among the capsules, -1 the player. */
+static void cb_foe_seen(const OskCombatant *c, u32 i, int at) {
+    OskActorFoe f;
+    memset(&f, 0, sizeof f);
+    const f32 *pos = A.player.pos;
+    f32 p[3], yaw = A.player.heading;
+    if (at >= 0) {
+        const OskCombatant *o = osk_combatant_get(CB.cap_ref[at]);
+        osk_actors_as_foe(CB.cap_ref[at], &f);
+        if (o) f.staggered = (u8)(f.staggered || osk_combatant_staggered(o)), f.reach = o->reach;
+        pos = CB.caps[at].feet;
+        (void)osk_actors_position(CB.cap_ref[at], p, &yaw);
+    } else {
+        const u32 act = CB.pc.action;
+        const int blow = act == OSK_BODY_ACT_ATTACK_R || act == OSK_BODY_ACT_ATTACK_L || act == OSK_BODY_ACT_POWER;
+        f.staggered = act == OSK_BODY_ACT_STAGGER, f.blocking = CB.pc.def.blocking;
+        f.swings = blow && CB.pc.action_t < CB.pc.hit_t ? act == OSK_BODY_ACT_POWER ? 2 : 1 : 0; /* (until it lands) */
+        f.melee = !CB.pc.ranged && !app_magic_held(1);
+        f.in_water = (u8)(A.player.swimming != 0);
+        f.others = (u8)(CB.pc.hostiles_engaged > 255u ? 255u : CB.pc.hostiles_engaged);
+        f.reach = osk_pcombat_reach(&CB.pc, &CB.gmst), f.radius = 24.f;
+    }
+    const f32 dx = CB.caps[i].feet[0] - pos[0], dy = CB.caps[i].feet[1] - pos[1];
+    f.faces = fabsf(remainderf(atan2f(dx, dy) - yaw, 6.2831853f)) <= 35.f / 57.29578f; /* (as it looks for its blows, 0x7e6960) */
+    f.held = c->held;
+    osk_actors_set_foe(c->ref_id, &f);
+}
 /* The attack it begins (engine/actor asks before every swing): 1 a blow, 2 a power attack, 0 none this time, -1 none for where its
  * target is. TESV.exe FUN_00815710: within the attack's width (a third off), and as far as it strikes and the attack carries it. */
 static int cb_npc_begins(void *user, u32 ref, OskActorSwing *s) {
@@ -5879,6 +5906,7 @@ static void cb_npc_strikes(OskCombatant *c, OskCombatant *t) {
         t->av.cur[0] = t->av.base[0] * 0.35f;
         app_bleedout(qs, t->ref_id);
     }
+    if (r.block_hit) osk_actors_guard_hit(t->ref_id);
     quest_hit(t->ref_id, c->ref_id, cb_weapon_of(c->ref_id), CB.by_arrow ? cb_projectile(CB.hit_ammo) : 0,
               (h.power ? OSK_QHIT_POWER : 0u) | (r.block_hit ? OSK_QHIT_BLOCKED : 0u) | (r.critical ? OSK_QHIT_CRITICAL : 0u));
     if (getenv("OSK_FIGHT_TRACE"))
@@ -6245,7 +6273,6 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     osk_inv_break_invisibility();
     app_magic_break_invisibility(0);
     OskDefense d = c->def;
-    osk_actors_incoming_attack(c->ref_id, 0x14u, A.player.pos);
     d.blocking = (u8)osk_actors_is_blocking(c->ref_id);
     d.reflect_damage = cb_reflects(c->ref_id);
     /* how hard it staggers: the weapon, the attack (only power attacks do by themselves) and what the target weighs */
@@ -6367,6 +6394,7 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
                   (power ? OSK_QHIT_POWER : 0u) | (sneak_attack ? OSK_QHIT_SNEAK : 0u) | (bash ? OSK_QHIT_BASH : 0u) |
                       (r.block_hit ? OSK_QHIT_BLOCKED : 0u) | (r.critical ? OSK_QHIT_CRITICAL : 0u));
     }
+    if (r.block_hit) osk_actors_guard_hit(c->ref_id);
     if (h.kind == OSK_HIT_BASH) app_skills_action(CB.shield_form ? OSK_SKA_BASH_SHIELD : OSK_SKA_BASH_WEAPON, 0.f);
     else if (wav >= 0 && r.damage > 0.f && !osk_actors_follower_state(c->ref_id)) /* 0x6e6fc0: no temper, arrow, draw or perk in it */
         app_skills_use(wav, offhand ? CB.offhand_xp : CB.weapon_xp);
@@ -7593,6 +7621,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
                 if (c->sees) reach = CB_BOW_RANGE;
             }
             osk_actors_set_combat_target(c->ref_id, to, reach);
+            if (tg < 3) cb_foe_seen(c, i, tg == 2 ? fk : -1);
             if (((CB.frame + i) % 30u) == 0) c->flees = (u8)cb_flees(c, i);
             osk_actors_set_combat_flee(c->ref_id, c->flees);
             if (tg == 3) osk_actors_combat_soft(c->ref_id);

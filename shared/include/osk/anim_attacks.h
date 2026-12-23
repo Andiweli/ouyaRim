@@ -1,11 +1,12 @@
 /* osk/anim_attacks.h: the clip of every attack somebody makes, by skeleton folder and behaviour event (RACE ATKE, lower case),
  * as the behaviour graphs have it. The converter takes the clips from here (tools/oskc/anim_build.cpp), engine/actor plays them.
  * Several rows for one event: one after the other. An event of a folder that is here without a row does nothing in its graph:
- * nobody makes that attack. Plain data, C11 and C++. */
+ * nobody makes that attack. "blockStart" and "blockHit": the pose of the guard, a blow on it;
+ * "stand", "walkArms", "runArms": how axes and hammers are held (the rest of the walk is the greatsword's). Plain data, C11 and C++. */
 #ifndef OSK_ANIM_ATTACKS_H
 #define OSK_ANIM_ATTACKS_H
 
-enum { OSK_ATKH_FISTS = 0, OSK_ATKH_1H, OSK_ATKH_2H, OSK_ATKH_GREATSWORD, OSK_ATKH_BOW, OSK_ATKH_ANY, OSK_ATKH_CLAWS }; /* in hand; 2H: axes, hammers */
+enum { OSK_ATKH_FISTS = 0, OSK_ATKH_1H, OSK_ATKH_2H, OSK_ATKH_GREATSWORD, OSK_ATKH_BOW, OSK_ATKH_ANY, OSK_ATKH_CLAWS, OSK_ATKH_SHIELD }; /* in hand; 2H: axes, hammers; SHIELD: for the guard and bashes */
 enum { OSK_ATKC_MIRRORED = 1, OSK_ATKC_RUNNING = 2 }; /* the clip turned about left and right (a clip of its own in the pak); made at a run */
 #define OSK_ATKC_MIRROR_SUFFIX "_mirrored"
 
@@ -111,7 +112,7 @@ static const OskAttackClip kOskAttackClips[] = {
     {"draugr", "attackstartgsforwardpowerb", "2gsattackforwardb", OSK_ATKH_GREATSWORD, 0, 150},
     {"draugr", "attackstarth2hleft", "h2hattacklefta", OSK_ATKH_FISTS, 0, 100},
     {"draugr", "attackstart1hmforwardpower", "1hmattackforwarda", OSK_ATKH_1H, 0, 100},
-    {"draugr", "attackstartgschop", "2gsattackb", OSK_ATKH_GREATSWORD, 0, 100}, {"draugr", "bashstart", "h2hbash", OSK_ATKH_ANY, 0, 100},
+    {"draugr", "attackstartgschop", "2gsattackb", OSK_ATKH_GREATSWORD, 0, 100}, {"draugr", "bashstart", "h2hbash", OSK_ATKH_FISTS, 0, 100},
     {"draugr", "attackstart1hmpowerchop", "1hmattackpowerchop", OSK_ATKH_1H, 0, 100},
     {"draugr", "attackstart1hmbackslash", "1hmattackf", OSK_ATKH_1H, 0, 100}, {"draugr", "attackstart1hmx2", "1hmattackx2", OSK_ATKH_1H, 0, 100},
     {"draugr", "attackstartgsx2", "2gsattackx2", OSK_ATKH_GREATSWORD, 0, 100},
@@ -145,11 +146,11 @@ static const OskAttackClip kOskAttackClips[] = {
     {"falmer", "attackstartattack4", "1hm_attack4", OSK_ATKH_1H, 0, 100},
     {"falmer", "attackstarth2hattack2", "h2hattack2", OSK_ATKH_FISTS, 0, 100},
     {"falmer", "attackstarth2hattack1", "h2hattack1", OSK_ATKH_FISTS, 0, 100},
-    {"falmer", "attackstartattack1", "1hm_attack1", OSK_ATKH_1H, 0, 100}, {"falmer", "bashstart", "1hwbash", OSK_ATKH_ANY, 0, 100},
+    {"falmer", "attackstartattack1", "1hm_attack1", OSK_ATKH_1H, 0, 100}, {"falmer", "bashstart", "1hwbash", OSK_ATKH_1H, 0, 100},
     {"falmer", "attackstartattack3", "1hm_attack3", OSK_ATKH_1H, 0, 100},
     {"falmer", "attackpowerstartpower1", "1hm_standingpowerattack1", OSK_ATKH_1H, 0, 100},
     {"falmer", "attackpowerstartforward1", "1hm_forwardpowerattack1", OSK_ATKH_1H, 0, 100},
-    {"falmer", "bashpowerstart", "1hmshieldpowerbash", OSK_ATKH_ANY, 0, 100},
+    {"falmer", "bashpowerstart", "1hmshieldpowerbash", OSK_ATKH_SHIELD, 0, 100},
     {"falmer", "attackstartattack2", "1hm_attack2", OSK_ATKH_1H, 0, 100},
     {"frostbitespider", "attackstart_rightchop", "attack_rightchop", OSK_ATKH_ANY, 0, 100},
     {"frostbitespider", "attackstart_bite2", "attack_bitelow", OSK_ATKH_ANY, 0, 100},
@@ -239,6 +240,36 @@ static const OskAttackClip kOskAttackClips[] = {
     {"wisp", "attackstart_attack2", "attack2", OSK_ATKH_ANY, 0, 100}, {"wisp", "bashstart", "combat_bash", OSK_ATKH_ANY, 0, 100},
     {"wisp", "attackstart_attack1", "attack1", OSK_ATKH_ANY, 0, 100}, {"wisp", "attackstart_touchpush", "combat_bash", OSK_ATKH_ANY, 0, 100},
     {"witchlight", "attackstart_attack1", "attack1", OSK_ATKH_ANY, 0, 100},
+    {"character", "stand", "2hw_idle", OSK_ATKH_2H, 0, 100}, {"character", "walkarms", "2hw_walkarmblend", OSK_ATKH_2H, 0, 100},
+    {"character", "runarms", "2hw_runarmblend", OSK_ATKH_2H, 0, 100},
+    {"character", "blockstart", "1hm_blockidle", OSK_ATKH_1H, 0, 100},
+    {"character", "blockhit", "1hm_blockhit", OSK_ATKH_1H, 0, 100},
+    {"character", "bashstart", "1hm_blockbash", OSK_ATKH_1H, 0, 100},
+    {"character", "blockstart", "2hw_blockidle", OSK_ATKH_2H, 0, 100},
+    {"character", "blockhit", "2hw_blockhit", OSK_ATKH_2H, 0, 100},
+    {"character", "bashstart", "2hw_blockbash", OSK_ATKH_2H, 0, 100},
+    {"character", "blockstart", "2hm_blockidle", OSK_ATKH_GREATSWORD, 0, 100},
+    {"character", "blockhit", "2hm_blockhit", OSK_ATKH_GREATSWORD, 0, 100},
+    {"character", "bashstart", "2hm_blockbash", OSK_ATKH_GREATSWORD, 0, 100},
+    {"character", "blockstart", "shd_blockidle", OSK_ATKH_SHIELD, 0, 100},
+    {"character", "blockhit", "shd_blockhit", OSK_ATKH_SHIELD, 0, 100},
+    {"character", "bashstart", "shd_blockbash", OSK_ATKH_SHIELD, 0, 100},
+    {"draugr", "blockstart", "1hmweaponblock", OSK_ATKH_1H, 0, 100},
+    {"draugr", "blockhit", "1hmweaponblockhit", OSK_ATKH_1H, 0, 100},
+    {"draugr", "bashstart", "1hmweaponbash", OSK_ATKH_1H, 0, 100},
+    {"draugr", "blockstart", "2hmweaponblock", OSK_ATKH_2H, 0, 100},
+    {"draugr", "blockhit", "2hmweaponblockhit", OSK_ATKH_2H, 0, 100},
+    {"draugr", "bashstart", "2hmweaponbash", OSK_ATKH_2H, 0, 100},
+    {"draugr", "blockstart", "2gsweaponblock", OSK_ATKH_GREATSWORD, 0, 100},
+    {"draugr", "blockhit", "2gsweaponblockhit", OSK_ATKH_GREATSWORD, 0, 100},
+    {"draugr", "bashstart", "2gsweaponbash", OSK_ATKH_GREATSWORD, 0, 100},
+    {"draugr", "blockstart", "shieldblock", OSK_ATKH_SHIELD, 0, 100},
+    {"draugr", "bashstart", "shieldbash", OSK_ATKH_SHIELD, 0, 100},
+    {"falmer", "blockstart", "1hwblock", OSK_ATKH_1H, 0, 100},
+    {"falmer", "blockhit", "1hwblockhit", OSK_ATKH_1H, 0, 100},
+    {"falmer", "blockstart", "1hmshieldblock", OSK_ATKH_SHIELD, 0, 100},
+    {"falmer", "blockhit", "1hmshieldblockhit", OSK_ATKH_SHIELD, 0, 100},
+    {"falmer", "bashstart", "1hmshieldbash", OSK_ATKH_SHIELD, 0, 100},
 };
 #define OSK_ATTACK_CLIP_ROWS ((unsigned)(sizeof kOskAttackClips / sizeof kOskAttackClips[0]))
 

@@ -34,7 +34,7 @@ void ig_attacks(const std::string &data) { // 25
         f32 t = 0.f, far = 0.f, from = 0.f, blows = 0.f;
         u32 hits = 0;
         for (int i = 0; i < 30 * 60 && r; i++) {
-            if (i % 200 == 0) ig_stand(IgV3{at.x + (i % 400 ? 350.f : 0.f), at.y, at.z}, 0.f); // (so that it has to come up again)
+            if (i % 200 == 0 && !getenv("IG_RATE")) ig_stand(IgV3{at.x + (i % 400 ? 350.f : 0.f), at.y, at.z}, 0.f); // (so that it has to come up again)
             const u32 h0 = osk_app_combat_info()->hits_taken;
             ig_step(OskInput{});
             hits += osk_app_combat_info()->hits_taken - h0;
@@ -52,4 +52,46 @@ void ig_attacks(const std::string &data) { // 25
         IG_CHECK(!k.leaps || far > 40.f, "%s: a blow carries it %.0f units on", k.what, (double)far);
         ig_console("killall"), ig_idle(40);
     }
+}
+
+// Guards: who has a shield raises it when somebody with a weapon is near (TESV.exe 0x7f4bf0), holds it for seconds, takes blows on it, and
+// strikes and bashes from behind it; who looks away or stands far off is not guarded against.
+void ig_guards(const std::string &data) { // 26
+    const IgV3 at = {4000.f, -20000.f, -5215.f};
+    if (!ig_boot(data, IG_TAMRIEL, at, 0.f, 13.f)) { IG_CHECK(false, "the game starts in the hills"); return; }
+    ig_until(900, ig_arrived), ig_idle(60);
+    ig_console("tgm"), ig_console("killall"), ig_read_boxes(true);
+    ig_arm(IG_SWORD);
+    const f32 p[3] = {at.x - 400.f, at.y, at.z + 60.f};
+    const u32 r = osk_quest_spawn(ig_qs(), 0x0003DE8Au, p, 1.57f, 0); // EncBandit01Melee1HTankNordM: a shield, combat style csHumanTankLvl1
+    auto run = [&](bool looks, bool swings, int frames, f32 *guarded, int *raised, int *bashes, int *taken) {
+        int up = 0, was = 0;
+        *raised = *bashes = *taken = 0;
+        for (int i = 0; i < frames; i++) {
+            OskActorState s;
+            if (!osk_actors_get_loaded(r, &s)) { ig_step(OskInput{}); continue; }
+            const IgV3 me = ig_player();
+            const f32 k = looks ? 1.f : -1.f;
+            OskInput in{};
+            if (swings && i % 45 < 3) in.buttons = OSK_BTN_R, in.pressed = i % 45 ? 0u : (u32)OSK_BTN_R;
+            ig_step_at(IgV3{me.x + k * (s.pos[0] - me.x), me.y + k * (s.pos[1] - me.y), s.pos[2] + 90.f}, in);
+            if (OskCombatant *c = osk_combatant_get(r)) c->av.cur[0] = c->av.base[0] = 5000.f, c->av.cur[2] = 500.f;
+            const int now = osk_actors_is_blocking(r);
+            OskActorCombatInfo ci;
+            *raised += now && !was, up += now, was = now;
+            static u8 tac, hit;
+            if (osk_actors_combat_info(r, &ci)) *bashes += ci.tactic == OSK_TACTIC_BASH && tac != OSK_TACTIC_BASH, *taken += ci.guard_hit && !hit, tac = ci.tactic, hit = ci.guard_hit;
+        }
+        *guarded = (f32)up / (f32)frames;
+    };
+    f32 g;
+    int n, b, t;
+    IG_CHECK(ig_until(900, [&] { OskActorState s; return osk_actors_get_loaded(r, &s) && std::hypot(s.pos[0] - ig_player().x, s.pos[1] - ig_player().y) < 220.f; }), "a bandit with a shield comes");
+    run(true, false, 40 * 60, &g, &n, &b, &t);
+    IG_CHECK(g > 0.2f && n > 1, "facing somebody he guards himself: %.0f%% of the time, raised it %d times, bashed %d times", (double)g * 100., n, b);
+    run(false, false, 10 * 60, &g, &n, &b, &t); // (what is up stays up for its time)
+    run(false, false, 20 * 60, &g, &n, &b, &t);
+    IG_CHECK(n <= 1, "behind somebody's back he does not: raised it %d times", n);
+    run(true, true, 30 * 60, &g, &n, &b, &t);
+    IG_CHECK(t > 0, "he takes %d blows on his shield, guards himself %.0f%% of the time", t, (double)g * 100.);
 }

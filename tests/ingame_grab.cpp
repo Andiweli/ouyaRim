@@ -45,6 +45,7 @@ void ig_grab(const std::string &data) {
     const f32 hd = 0.6f;
     if (!ig_boot(data, IG_TAMRIEL, at, hd, 12.f)) { IG_CHECK(false, "the game starts by Riverwood"); return; }
     ig_read_boxes(true);
+    ig_console("tcai"); // (a bear lives there)
     ig_idle(90);
     OskInventory *inv = osk_inv_player();
     OskInput hold{};

@@ -1856,3 +1856,12 @@ the same spot.
   blow lands only within the strike angle (`cb_npc_begins`, `cb_in_strike`; TESV.exe 0x815710, 0x8377b0).
 - Chases: who comes no nearer to a waypoint goes straight for the target for a while (2, 4, .. 8 s). `OSK_CHASE_TRACE=1` logs chases, attacks and clips.
 - Scenario 25: 15 kinds fight the player; each must show its clips and land blows.
+
+## 1.1: when enemies strike and guard (lead/1.1-j, 2026-12-24)
+- `engine/actor/actor_fight.inc.h`: every 0.25 s somebody in reach decides to strike, bash or guard, with the original's chances from its combat style
+  (TESV.exe: strike 0x837630, bash 0x837ae0, guard 0x837900; trees 0x8144e0 and 0x7f4bf0). `cb_foe_seen` in app.c tells it each frame
+  what it sees of its foe (`OskActorFoe`: staggered, guarding, swinging, reach, others near).
+- Measured against the original, player standing still, hits a minute: wolf 32, bandit 34 (ours strike 45, 33). `IG_RATE=1` in scenario 25 prints ours.
+- Guarding shows the clips "blockstart" and "blockhit" for the weapon or shield; axes and hammers have their own stance ("stand", "walkarms", "runarms").
+- Not built: special attacks (dual power), no guard against who backs away faster than 128 u/s, power bashes, guards of creatures.
+- Scenario 26 tests guards. Tests that need peace from the wildlife use `tcai`.

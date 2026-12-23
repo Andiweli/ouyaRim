@@ -1,7 +1,7 @@
 /* Part of actor.c. The clip of every attack (osk/anim_attacks.h: event of the behaviour graph -> clip), read when its kind first
  * fights, and what comes of it: when the blow lands (each of them, a combination has several), how far it carries whom makes
  * it, how fast it runs. While a clip is not there yet the set's plain attack stands in for it. */
-#define ATK_CLIPS 40
+#define ATK_CLIPS 56
 typedef struct AtkRow { u32 event; u16 table; u8 clip, held; f32 advance; u8 bound; } AtkRow;
 typedef struct AtkSet { AtkRow r[ATK_CLIPS]; FurnClip c[ATK_CLIPS]; u8 n, nc; f32 longest; } AtkSet;
 typedef struct HitScan { f32 after, at; } HitScan;

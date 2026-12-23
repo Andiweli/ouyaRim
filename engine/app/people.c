@@ -117,6 +117,12 @@ int app_person_combat_style(u32 ref, u32 npc, OskCombatStyle *out) {
     out->offensive = c.offensive_mult, out->defensive = c.defensive_mult, out->group_offensive = c.group_offensive_mult;
     out->melee_mult = c.equip_melee, out->shout_mult = c.equip_shout, out->unarmed_mult = c.equip_unarmed;
     if (c.equip_staff > 0.f) out->staff_mult = c.equip_staff; /* (a CSGD without it: the default) */
+    if (c.melee[OSK_CSTY_MELEE_ATTACK_STAGGERED] + c.melee[OSK_CSTY_MELEE_BASH] + c.melee[OSK_CSTY_MELEE_SPECIAL_ATTACK] > 0.f) { /* CSME */
+        out->attack_staggered_mult = c.melee[OSK_CSTY_MELEE_ATTACK_STAGGERED], out->power_attack_staggered_mult = c.melee[OSK_CSTY_MELEE_POWER_ATTACK_STAGGERED];
+        out->power_attack_blocking_mult = c.melee[OSK_CSTY_MELEE_POWER_ATTACK_BLOCKING], out->bash_mult = c.melee[OSK_CSTY_MELEE_BASH];
+        out->bash_recoiled_mult = c.melee[OSK_CSTY_MELEE_BASH_RECOIL], out->bash_attack_mult = c.melee[OSK_CSTY_MELEE_BASH_ATTACK];
+        out->bash_power_attack_mult = c.melee[OSK_CSTY_MELEE_BASH_POWER_ATTACK], out->special_attack_mult = c.melee[OSK_CSTY_MELEE_SPECIAL_ATTACK];
+    }
     out->magic = c.equip_magic + c.equip_melee > 0.f ? c.equip_magic / (c.equip_magic + c.equip_melee) : 0.5f;
     return 1;
 }

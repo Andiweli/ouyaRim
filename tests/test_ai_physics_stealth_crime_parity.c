@@ -555,14 +555,6 @@ static void test_combat_ai_and_companions(void) {
     osk_actors_eval_combat_decision(&in, &out);
     CHECK(out.use_fists == 1);
 
-    /* 3c. Shield bash vs blocking target */
-    memset(&in, 0, sizeof(in));
-    in.style.melee_mult = 1.0f; in.style.bash_mult = 1.5f; in.style.confidence = 3;
-    in.health_frac = 0.8f; in.distance = 120.f; in.melee_reach = 150.f;
-    in.has_melee = 1; in.has_shield = 1; in.target_blocking = 1;
-    osk_actors_eval_combat_decision(&in, &out);
-    CHECK(out.tactic == OSK_TACTIC_BASH);
-
     /* 3f. Exit water when swimming & target on land */
     memset(&in, 0, sizeof(in));
     in.style.confidence = 3; in.health_frac = 0.9f; in.in_water = 1; in.target_in_water = 0; in.has_melee = 1;
