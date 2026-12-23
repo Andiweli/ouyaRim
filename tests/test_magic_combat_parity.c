@@ -559,7 +559,7 @@ static void test_status_archetypes(void) {
     OskMagicEffect c = effect(OSK_MGEF_ARCH_CLOAK, OSK_AVI_HEALTH, 8.f, 3.f, OSK_MGEF_F_HOSTILE);
     c.area = 10, c.resist_av = OSK_AVI_RESIST_FIRE;
     s = spell(c, OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_SELF);
-    g_caps[0].feet[1] = 239.f, g_caps[1].feet[0] = 241.f; /* 10 ft = 240 units */
+    g_caps[0].feet[1] = 219.f, g_caps[1].feet[0] = 221.f; /* 10 ft = 220 units (fMagicUnitsPerFoot) */
     const u32 ids[2] = {FOE, ALLY};
     osk_magic_set_targets(&M, g_caps, ids, 2);
     cast_on(&s, 0, 0);

@@ -32,6 +32,9 @@ typedef struct OskStealthGmst {
     f32 action_s;                                     /* fDetectionActionTimer: how long a blow or a spell is heard */
     f32 update_min, update_max;                       /* fDetectionUpdateTimeMin, Max */
     f32 points, drain, regen_mult, regen_min, regen_wait; /* fCombatStealthPointMax, DrainMult, RegenMult, RegenMin, RegenLostWaitTime */
+    f32 struck_points, struck_wait;                   /* fCombatStealthPointAttackedMaxValue, RegenAttackedWaitTime */
+    f32 event_points, event_wait, event_s;            /* .. DetectedEventMaxValue, .. DetectedEventWaitTime, fDetectionEventExpireTime */
+    f32 event_loud, event_light[2];                   /* fDetectEventSneakDistanceVeryLoud, iDetectEventLightLevelInterior, Exterior */
     f32 found_sneaking, found;                        /* iCombatStealthPointSneakDetectionThreshold, iCombatStealthPointDetectionThreshold */
 } OskStealthGmst;
 void osk_stealth_gmst_defaults(OskStealthGmst *g);
@@ -68,6 +71,10 @@ int osk_stealth_line(const OskStealthGmst *g, const OskStealthHider *h, const Os
 #define OSK_STEALTH_FAR (-1000.f)
 f32 osk_stealth_score(const OskStealthGmst *g, const OskStealthHider *h, const OskStealthWatcher *w, f32 dist, int line, int view, f32 parts[3]);
 
+/* A noise somewhere (an arrow strikes, a script's CreateDetectionEvent), `dist` from the watcher: over 0 they go to look
+ * (0x5985d0; asked only where the hider's own score is not above 0). */
+f32 osk_stealth_event_score(const OskStealthGmst *g, const OskStealthHider *h, const OskStealthWatcher *w, f32 level, f32 dist, int line, int view);
+
 /* The light on somebody x 100 (0x720b80): the place's light and the sun's, each the mean of its colours, and the lamps'
  * with the square of the distance taken off. lamps: {x, y, z, radius, r, g, b, ..} of stride floats. */
 f32 osk_stealth_light(const f32 pos[3], const f32 ambient[3], const f32 sun[3], const f32 *lamps, u32 stride, u32 count);
@@ -93,6 +100,9 @@ void osk_detection_begin(OskDetection *t);
 OskDetected *osk_detection_step(OskDetection *t, u32 ref, int foe, int sneaking, f32 dt);
 void osk_detection_set(OskDetection *t, OskDetected *d, f32 score, int sneaking);
 void osk_detection_end(OskDetection *t);
+/* One struck by the hider, or who heard something: it is on its guard, but does not know where the hider is for that. */
+void osk_detection_struck(OskDetection *t, u32 ref);
+void osk_detection_heard(OskDetection *t, OskDetected *d);
 const OskDetected *osk_detection_of(const OskDetection *t, u32 ref);
 int osk_detected_knows(const OskDetected *d);      /* it knows where the hider is (an enemy: the points are gone too) */
 f32 osk_detection_eye(const OskDetection *t);      /* 0 hidden .. 1 found, as the HUD's eye opens */

@@ -38,6 +38,10 @@ static const struct { const char *name; size_t at; f32 def; } k_gmst[] = {
     {"fDetectionUpdateTimeMax", F(update_max), 2.f}, {"fCombatStealthPointMax", F(points), 100.f},
     {"fCombatStealthPointDrainMult", F(drain), 3.f}, {"fCombatStealthPointRegenMult", F(regen_mult), 0.2f},
     {"fCombatStealthPointRegenMin", F(regen_min), 5.f}, {"fCombatStealthPointRegenLostWaitTime", F(regen_wait), 10.f},
+    {"fCombatStealthPointAttackedMaxValue", F(struck_points), 50.f}, {"fCombatStealthPointRegenAttackedWaitTime", F(struck_wait), 15.f},
+    {"fCombatStealthPointDetectedEventMaxValue", F(event_points), 75.f}, {"fCombatStealthPointRegenDetectedEventWaitTime", F(event_wait), 10.f},
+    {"fDetectionEventExpireTime", F(event_s), 5.f}, {"fDetectEventSneakDistanceVeryLoud", F(event_loud), 3072.f},
+    {"iDetectEventLightLevelInterior", F(event_light[0]), 225.f}, {"iDetectEventLightLevelExterior", F(event_light[1]), 75.f},
     {"iCombatStealthPointSneakDetectionThreshold", F(found_sneaking), 70.f},
     {"iCombatStealthPointDetectionThreshold", F(found), 25.f},
 };
@@ -114,6 +118,14 @@ f32 osk_stealth_score(const OskStealthGmst *g, const OskStealthHider *h, const O
     if (!isfinite(sum)) return OSK_STEALTH_FAR;
     return sum > 0.f && sum < 1.f ? 1.f : truncf(sum);
 }
+f32 osk_stealth_event_score(const OskStealthGmst *g, const OskStealthHider *h, const OskStealthWatcher *w, f32 level, f32 dist, int line, int view) { /* 0x5985d0 */
+    const f32 range = (level < g->sound_level[3] ? g->max_distance : g->event_loud) * (h->exterior ? g->exterior_dist_mult : 1.f), near = (range - dist) / range;
+    if (!(near > 0.f)) return OSK_STEALTH_FAR;
+    const f32 fall = powf(near, g->dist_exp), light = g->event_light[h->exterior ? 1 : 0] * (h->exterior ? g->light_exterior_mult : g->light_mult) + g->light_mod;
+    const f32 heard = pos_or_0(g->sounds_mult * fall * (line ? 1.f : g->sound_los_mult) * g->action_mult * level), seen = view && !w->sleeping ? pos_or_0(fall * light) : 0.f;
+    const f32 sum = g->base_value + heard + seen;
+    return isfinite(sum) ? sum : OSK_STEALTH_FAR;
+}
 
 f32 osk_stealth_light(const f32 pos[3], const f32 ambient[3], const f32 sun[3], const f32 *lamps, u32 stride, u32 count) {
     f32 sum = 0.f;
@@ -170,6 +182,13 @@ void osk_detection_set(OskDetection *t, OskDetected *d, f32 score, int sneaking)
     d->score = isfinite(score) ? score : OSK_STEALTH_FAR;
     d->next_s = t->gmst.update_min + (t->gmst.update_max - t->gmst.update_min) * (f32)(t->rnd >> 16) / 65535.f;
     if (d->foe && d->score > (sneaking ? t->gmst.found_sneaking : t->gmst.found)) d->points = 0.f; /* 0x7b7960 */
+}
+void osk_detection_struck(OskDetection *t, u32 ref) { /* 0x7b7f50 */
+    OskDetected *d = (OskDetected *)osk_detection_of(t, ref);
+    if (d) d->foe = 1, d->points = fminf(d->points, t->gmst.struck_points), d->wait_s = t->gmst.struck_wait;
+}
+void osk_detection_heard(OskDetection *t, OskDetected *d) {
+    if (d && d->foe) d->points = fminf(d->points, t->gmst.event_points), d->wait_s = t->gmst.event_wait;
 }
 int osk_detected_knows(const OskDetected *d) { return d && d->score > 0.f && (!d->foe || d->points <= 0.f); }
 f32 osk_detection_eye(const OskDetection *t) { /* 0x739db0 */

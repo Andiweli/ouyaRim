@@ -218,6 +218,7 @@ typedef struct OskMagicHazardDef {
     OskMagicSpell payload;
 } OskMagicHazardDef;
 
+#define OSK_MAGIC_FOOT 22.f /* fMagicUnitsPerFoot: an effect's area is in feet */
 typedef struct OskMagicShout {
     u32 form_id;
     char name[32];
