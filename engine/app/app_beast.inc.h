@@ -48,6 +48,10 @@ static void change_step(f32 dt) {
     if (!HM.on) return;
     if (BF.on || CB.pc.dead) { change_over(); return; }
     HM.t += dt;
+    { /* the fur the script put on him comes through within four seconds (its alpha test's own clip) */
+        const OskGpuMesh fur = osk_body_mesh("meshes/effects/fxwerewolftransitionskin.nif");
+        if (fur) osk_art_clock(fur, HM.t);
+    }
     HM.mix.n = 0;
     f32 from = 0.f;
     for (u32 i = 0; i < CHANGE_CLIPS && HM.t >= from; i++) {

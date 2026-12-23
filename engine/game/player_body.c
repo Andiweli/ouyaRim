@@ -2452,6 +2452,14 @@ void osk_body_set_actor_fade(f32 visibility) {
 
 static int s_unseen;
 void osk_body_set_unseen(int on) { s_unseen = on; }
+OskGpuMesh osk_body_mesh(const char *path) {
+    const u64 key = osk_path_key(path);
+    const OskResSubmeshInfo *subs;
+    u32 n;
+    for (u32 m = 0; m < B.r3.skin_count; m++)
+        if (B.r3.skin[m].key == key || B.r3.skin[m].src_key == key) return osk_res_mesh_draw_info(B.r3.skin[m].res, &subs, &n, NULL);
+    return 0;
+}
 
 static const OskMembrane *s_layer[OSK_LAYER_KINDS][4];
 static u32 s_layers[OSK_LAYER_KINDS], s_kind; /* s_kind: what is being drawn */

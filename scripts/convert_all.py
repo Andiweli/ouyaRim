@@ -578,9 +578,15 @@ class Converter:
         self.rmtree(S)
 
     def stage_werewolf(self): # (a stage of its own: an install that lacks only this file makes only this file)
-        self.run(self.t("osk-anim"), "convert", self.data + "/Skyrim - Animations.bsa", self.o("werewolf.osk.tmp"),
+        S = self.scratch("werewolf")
+        self.run(self.t("osk-anim"), "convert", self.data + "/Skyrim - Animations.bsa", S + "/clips.osk",
                  self.o("logs/werewolf_report.md"), self.lists + "/werewolf.txt")
+        # the fur that comes through while he changes, with its material's animation
+        self.run(self.t("osk-skin"), "--outdir", S, "--data", self.data, "--anims", self.o("anims.osk"), "--matanim", "--out", S + "/fur.osk",
+                 "meshes/effects/fxwerewolftransitionskin.nif")
+        merge_paks(self.o("werewolf.osk.tmp"), [S + "/clips.osk", S + "/fur.osk"])
         self.publish("werewolf.osk")
+        self.rmtree(S)
 
     def stage_tails(self): # (a stage of its own: an install that lacks only this file makes only this file)
         self.run(self.t("osk-anim"), "tails", self.data + "/Skyrim - Animations.bsa", self.o("tails.osk.tmp"), self.o("anims.osk"),
