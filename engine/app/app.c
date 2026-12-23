@@ -6425,6 +6425,7 @@ static u32 bot_foe(void) { /* the first hostile one near him, 0 if none */
     }
     return 0;
 }
+#include "app/side_bow.inc.h"
 /* What bars the test player's way and breaks (Bleak Falls' webs: he was set down past them, Arvel stayed hanging with the
  * Golden Claw and the claw door stayed shut): he strikes it until it is gone, as a player does. */
 static struct { f32 t, swing, at[3]; } s_bot_break;
@@ -6518,6 +6519,7 @@ static const OskInput *combat_filter_input(const OskInput *in, OskInput *tmp) {
         bot_spell(tmp, A.frame.dt);
     } else if (s_bot && A.frame.dt > 0.f && bot_foe()) {
         cb_autoplay(tmp, A.frame.dt);
+    } else if (s_bot && A.frame.dt > 0.f && s_bot_bow.ref && bot_bow(tmp, A.frame.dt)) {
     } else if (s_bot && A.frame.dt > 0.f && s_bot_break.t > 0.f) {
         bot_break(tmp, A.frame.dt);
     }
@@ -14466,12 +14468,13 @@ static void bot_frame(f32 dt) {
     static f32 arm_t;
     int unarmed = 0;
     const int brawl = osk_quest_brawls(qs, 0x14u); /* (fists only) */
-    if (inv && !brawl && (arm_t -= dt) <= 0.f) { /* a script or a quest took the weapon out of his hand (UnequipAll, a scene): back in it */
+    if (inv && !brawl && !s_bot_bow.ref && (arm_t -= dt) <= 0.f) { /* a script or a quest took the weapon out of his hand (UnequipAll, a scene): back in it */
         OskInvEquipStats es0;
         osk_inv_equip_stats(&es0);
-        arm_t = 5.f, unarmed = !es0.weapon;
+        OskItemInfo bow;
+        arm_t = 5.f, unarmed = !es0.weapon || (MQ.on && osk_items_get(es0.weapon, &bow) && bow.anim_type == 7); /* (nor the bow he shot with) */
     }
-    if (inv && !brawl && (inv->n != wore || unarmed)) { /* puts on what he has found */
+    if (inv && !brawl && !s_bot_bow.ref && (inv->n != wore || unarmed)) { /* puts on what he has found */
         wore = inv->n;
         /* weapons: the one that hurts most in melee. Each found went into the hand, the last one stayed: a Staff of
          * Frostbite off a Thieves Guild mage, and he struck a skeever with it for nothing for ever after */

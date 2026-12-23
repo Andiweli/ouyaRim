@@ -66,6 +66,7 @@ static u32 side_targets(OskQuestSys *qs, OskQuestTarget *t, u32 cap) {
         t->in_player_space = space_is_here(t->world, t->cell);
     } else osk_side_brain->around(qs, t);
     if (SIDE.g.how == OSK_SIDE_LEAVE && t->in_player_space && !t->door) t->door = SIDE.g.ref;
+    if (s_bot_bow.ref && SIDE.kill && bot_bow_spot(t->pos)) t->door = 0;
     t->quest = SIDE.quest, t->objective = SIDE_OBJ;
     return 1;
 }
@@ -76,6 +77,7 @@ static void side_done(const char *how) {
     SIDE.have = SIDE.hit = SIDE.talked = SIDE.said = SIDE.used = SIDE.barred = 0, SIDE.ok = 1, SIDE.kill = s_side_kill = 0;
     SIDE.t = SIDE.at_t = SIDE.idle_t = 0.f;
     BOT.n = 0, BOT.plan_t = 0.f;
+    bot_bow_stop();
 }
 /* everything out of a container or off a body, as "take all" does; 1 = `item` (a base, 0 any) is his now */
 static int side_loot(u32 ref, u32 item) {
@@ -140,6 +142,9 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     if (SIDE.kill) {
         s_side_kill = here && d < (s_side_kill ? 600.f : 280.f) && fabsf(dz) < 150.f ? SIDE.kill : 0; /* (his blows: bot_foe has them as a foe) */
         for (u32 k = 0; k < 8 && s_side_kill; k++) if (CB.auto_skip[k] == s_side_kill) CB.auto_skip[k] = 0;
+        if (s_side_kill) { if (s_bot_bow.ref) bot_bow_stop(); }
+        else if (!s_bot_bow.ref && here && d < 4000.f && !bot_foe() && (s_bot_lost || s_mq_nearer_t > 12.f) && fabsf(dz) > 100.f) bot_bow_start(SIDE.kill);
+        if (s_bot_bow.ref && s_bot_bow.draw > 0.f) s_mq_nearer_t = 0.f;
         if (SIDE.t > 300.f) side_done("BY HAND: could not be killed");
         return;
     }

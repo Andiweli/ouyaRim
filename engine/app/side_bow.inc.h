@@ -1,0 +1,78 @@
+/* Part of app.c: the test player's bow, for somebody he is after and cannot walk to (the archer on Fort Hraggstad's wall:
+ * no navmesh leads up there, in Skyrim either; a player shoots him down). To a spot he sees him from, then arrow after
+ * arrow. Only with a bow and arrows of his own; the sword is back in his hand when it is over (bot_frame arms him). */
+#define BOT_BOW_FAR 1700.f /* cb_player_aim looks for a mark up to 1800 off */
+static struct { u32 ref, tried; int spot_ok; f32 spot[3], draw, unseen_t; } s_bot_bow;
+static void bot_bow_stop(void) { memset(&s_bot_bow, 0, sizeof s_bot_bow); }
+static int bot_bow_start(u32 ref) {
+    const OskInventory *inv = osk_inv_player();
+    OskItemInfo it;
+    u32 bow = 0, arrows = 0;
+    f32 top = -1.f;
+    for (u32 i = 0; inv && i < inv->n; i++) {
+        if (inv->s[i].kind == OSK_ITEM_AMMO) arrows |= inv->s[i].count > 0;
+        else if (inv->s[i].kind == OSK_ITEM_WEAPON && osk_items_get(inv->s[i].form, &it) && it.anim_type == 7 && it.damage > top) bow = inv->s[i].form, top = it.damage;
+    }
+    if (!bow || !arrows) return 0;
+    if (!osk_inv_is_equipped(bow) && osk_inv_equip(bow, 1) != OSK_OK) return 0;
+    for (u32 i = 0; !CB.ammo_form && i < inv->n; i++) if (inv->s[i].kind == OSK_ITEM_AMMO) osk_inv_equip(inv->s[i].form, 1);
+    bot_bow_stop();
+    s_bot_bow.ref = ref;
+    OSK_LOGI("side: no way to %08x: the bow %08x", (unsigned)ref, (unsigned)bow);
+    return 1;
+}
+static int bot_bow_sees(OskActorState *as) {
+    if (!s_bot_bow.ref || !osk_actors_get_loaded(s_bot_bow.ref, as) || as->dead) return 0;
+    return hypotf(as->pos[0] - A.player.pos[0], as->pos[1] - A.player.pos[1]) < BOT_BOW_FAR && cb_sees(A.player.pos, as->pos);
+}
+/* where he goes while he does not see him: 0 = nowhere near */
+static int bot_bow_spot(f32 out[3]) {
+    static f32 pts[OSK_NAV_MAX_PATH][3];
+    OskActorState as;
+    if (!s_bot_bow.ref || !osk_actors_get_loaded(s_bot_bow.ref, &as)) return 0;
+    if (s_bot_bow.spot_ok && hypotf(s_bot_bow.spot[0] - A.player.pos[0], s_bot_bow.spot[1] - A.player.pos[1]) > 90.f && s_bot_bow.unseen_t < 60.f) {
+        memcpy(out, s_bot_bow.spot, 12);
+        return 1;
+    }
+    s_bot_bow.spot_ok = 0, s_bot_bow.unseen_t = 0.f;
+    while (s_bot_bow.tried < 16u * 6u * 4u && !s_bot_bow.spot_ok) { /* from the middle distance out and in, from the ground up */
+        static const f32 k_r[6] = {900.f, 1200.f, 700.f, 1500.f, 500.f, 350.f}, k_z[4] = {-500.f, 0.f, -900.f, 400.f};
+        const u32 k = s_bot_bow.tried++;
+        const f32 w = 0.3926991f * (f32)(k % 16u * 5u % 16u), r = k_r[k / 16u % 6u];
+        const f32 p[3] = {as.pos[0] + sinf(w) * r, as.pos[1] + cosf(w) * r, as.pos[2] + k_z[k / 96u]};
+        f32 z;
+        if (!osk_nav_locate(p, &z)) {
+            OskRayHit h; /* (the mesh within 160 units up and down only: the ground there) */
+            const f32 o[3] = {p[0], p[1], p[2] + 400.f}, down[3] = {0.f, 0.f, -1.f};
+            if (!A.col || !osk_collision_raycast(A.col, o, down, 900.f, &h) || !osk_nav_locate(h.point, &z)) continue;
+        }
+        const f32 s[3] = {p[0], p[1], z};
+        if (!cb_sees(s, as.pos) || !osk_nav_find_path(A.player.pos, s, pts, OSK_NAV_MAX_PATH)) continue;
+        memcpy(s_bot_bow.spot, s, 12), s_bot_bow.spot_ok = 1;
+        OSK_LOGI("side: %08x is seen from (%.0f %.0f %.0f)", (unsigned)s_bot_bow.ref, (double)s[0], (double)s[1], (double)s[2]);
+    }
+    if (!s_bot_bow.spot_ok) return 0;
+    memcpy(out, s_bot_bow.spot, 12);
+    return 1;
+}
+/* every frame: 1 = he stands and shoots */
+static int bot_bow(OskInput *in, f32 dt) {
+    OskActorState as;
+    if (!s_bot_bow.ref) return 0;
+    if (!CB.pc.ranged) { bot_bow_stop(); return 0; }
+    if (!bot_bow_sees(&as)) { s_bot_bow.unseen_t += dt, s_bot_bow.draw = 0.f; return 0; }
+    s_bot_bow.unseen_t = 0.f;
+    in->buttons = in->pressed = 0;
+    in->lx = in->ly = 0.f;
+    const f32 dx = as.pos[0] - A.player.pos[0], dy = as.pos[1] - A.player.pos[1];
+    A.camera.mode = OSK_CAMERA_FIRST;
+    A.camera.yaw = atan2f(dx, dy), A.camera.pitch = atan2f(as.pos[2] + 80.f - A.player.pos[2] - osk_player_eye_height(&A.player), hypotf(dx, dy) + 1.f);
+    if (!CB.pc.weapon_drawn) { if (CB.pc.action == OSK_BODY_ACT_NONE) in->buttons = in->pressed = A.settings.btn_ready; return 1; }
+    s_bot_bow.draw += dt;
+    if (s_bot_bow.draw > 3.6f) s_bot_bow.draw = 0.f;
+    if (s_bot_bow.draw < 2.4f) {
+        in->buttons = A.settings.btn_attack;
+        if (s_bot_bow.draw <= dt * 1.5f) in->pressed = A.settings.btn_attack;
+    }
+    return 1;
+}

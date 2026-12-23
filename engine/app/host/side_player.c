@@ -325,7 +325,7 @@ static int sp_arrival_of(OskQuestSys *qs, u32 q, OskSideGoal *g) {
 }
 /* The journal says whom to kill: that, and no talk first (DB06: he chatted with Gaius Maro for a minute, then went home). */
 static u32 sp_kill(OskQuestSys *qs, u32 q) {
-    static const char *const kill[] = {"Kill ", "Assassinate ", "Slay ", "Murder ", "Execute ", "Defeat ", "Eliminate ", "Destroy "};
+    static const char *const kill[] = {"Kill ", "Assassinate ", "Slay ", "Murder ", "Execute ", "Defeat ", "Eliminate ", "Destroy ", "Clear "};
     OskQuestTarget tg[8];
     const u32 n = bot_targets(qs, q, tg, 8);
     for (u32 i = 0; i < n; i++) {
@@ -333,7 +333,7 @@ static u32 sp_kill(OskQuestSys *qs, u32 q) {
         if (!tg[i].alias_ref || !bot_is_actor(qs, tg[i].alias_ref) || osk_quest_ref_dead(qs, tg[i].alias_ref) || osk_quest_ref_disabled(qs, tg[i].alias_ref)) continue;
         osk_quest_objective_text(qs, tg[i].quest, tg[i].objective, say, sizeof say);
         for (u32 k = 0; k < OSK_ARRAY_COUNT(kill); k++)
-            if (!strncmp(say, kill[k], strlen(kill[k])) && bot_cast_ok(tg[i].alias_ref ^ 0x4B1Cu, 2)) return tg[i].alias_ref;
+            if ((!strncmp(say, kill[k], strlen(kill[k])) || osk_quest_actor_hostile(qs, tg[i].alias_ref)) && bot_cast_ok(tg[i].alias_ref ^ 0x4B1Cu, 2)) return tg[i].alias_ref;
     }
     return 0;
 }
