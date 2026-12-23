@@ -574,11 +574,7 @@ static int scol_payload_ok(const u8 *p, u32 size) {
         if ((off & 3u) || (u64)off + sizeof(OskColShape) > size) return 0;
         const OskColShape *s = (const OskColShape *)(p + off);
         u32 rem = size - off;
-        if (s->magic != OSK_COLSHAPE_MAGIC || !s->tri_count || !s->node_count) return 0;
-        if ((u64)s->node_offset + (u64)s->node_count * sizeof(OskColNode) > rem ||
-            (u64)s->vert_offset + (u64)s->vert_count * 12u > rem || (u64)s->index_offset + (u64)s->tri_count * 6u > rem ||
-            (s->node_offset & 3u) || (s->vert_offset & 3u) || (s->index_offset & 1u))
-            return 0;
+        if (!osk_colshape_ok(s, rem)) return 0;
         if (!s->ext_offset) return 1;
         if ((s->ext_offset & 3u) || (u64)s->ext_offset + sizeof(OskColShapeExt) > rem) return 0;
         const OskColShapeExt *x = (const OskColShapeExt *)(p + off + s->ext_offset);
@@ -2438,7 +2434,7 @@ static void env_init_from_pak(void) {
     }
     osk_env_evaluate(&A.env, &A.env_state);
     A.env_ok = 1;
-    OSK_LOGI("app: env ok (%u bytes), weather %08x hour %.1f", (unsigned)e->size,
+    OSK_LOGI("app: env ok (%u bytes), weather %08x hour %.1f", e ? (unsigned)e->size : 0u,
              (unsigned)A.env_state.weather_form_id, (double)A.env_state.hour);
 }
 
