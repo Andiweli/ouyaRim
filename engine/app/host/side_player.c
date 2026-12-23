@@ -262,7 +262,8 @@ static int sp_craft(OskQuestSys *qs, u32 q, OskSideGoal *g) {
             if (!makes || bot_d2(p, g_bot.pos) >= best) continue;
             best = bot_d2(p, g_bot.pos);
             g->how = OSK_SIDE_CRAFT, g->ref = ref, g->item = item, g->world = g_bot.world, g->cell = g_bot.cell;
-            memcpy(g->pos, p, 12);
+            const f32 *mid = cells[c]->refs[i].sphere; /* (the crosshair goes 20 units over it: the middle of what is drawn) */
+            g->pos[0] = mid[0], g->pos[1] = mid[1], g->pos[2] = fminf(mid[2], p[2] + 80.f) - 20.f;
         }
     if (best > 1e29f || !bot_cast_ok(g->ref ^ item, 2)) { memset(g, 0, sizeof *g); return 0; }
     if (!item && osk_inv_count(osk_inv_player(), 0x4B0BAu) + osk_inv_count(osk_inv_player(), 0x4DA25u) < 2) {

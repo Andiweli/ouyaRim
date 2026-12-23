@@ -199,8 +199,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         break;
     case OSK_SIDE_CRAFT: {
         u32 base = 0;
-        if (SIDE.at_t < 0.5f) osk_app_take_use_request(&base); /* (none left from before) */
-        else if (osk_app_take_use_request(&base) && s_bench_ref == g->ref) side_done(osk_side_brain->craft(base, g->item) ? "made" : "could not make it");
+        if (osk_app_take_use_request(&base) && s_bench_ref == g->ref) side_done(osk_side_brain->craft(base, g->item) ? "made" : "could not make it");
         else if (SIDE.at_t > 12.f) {
             OSK_LOGW("side: BY HAND: the workbench %08x (%.0f away, %.0f up) never under the crosshair", (unsigned)g->ref, (double)d, (double)dz);
             s_bench_ref = g->ref;

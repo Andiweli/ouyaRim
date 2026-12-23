@@ -14933,6 +14933,7 @@ static void bot_frame(f32 dt) {
          * every fourth second at the middle of what is drawn */
         const OskCellRef *leaf = BOT.t.door && !overhead && fmodf(by_door_t, 4.f) >= 3.f ? bot_door_ref(BOT.t.door) : NULL;
         if (leaf) az = leaf->sphere[2];
+        const int bench = side_on() && SIDE.g.how == OSK_SIDE_CRAFT && !BOT.t.door;
         /* a thing lying flat at eye height (the Mysterious Note on Ustengrav's altar): a ray 20 units over it misses it
          * (the Vita never took it in 300 s); each press looks a little lower */
         static u32 sweep_ref, sweep_k;
@@ -14993,7 +14994,8 @@ static void bot_frame(f32 dt) {
                 }
             }
         }
-        if (dx * dx + dy * dy < 60.f * 60.f && BOT.out_t <= 0.f && (BOT.there += dt) < 4.f) return;
+        /* (at a workbench he stops in front of it: Arcadia's he climbed) */
+        if (dx * dx + dy * dy < (bench ? 105.f * 105.f : 60.f * 60.f) && BOT.out_t <= 0.f && (BOT.there += dt) < 4.f) return;
         if (BOT.there >= 4.f) BOT.there = 0.f, BOT.out_t = 4.f, BOT.out_yaw = fmodf(BOT.out_yaw + 2.4f, 6.2831853f); /* nothing here: look round */
     } else if (MQ.on && side_presses() && !BOT.t.door && (BOT.stuck_t >= 5.f || (!BOT.n && BOT.stuck_t >= 1.f) || mq_held_near(dx, dy, dt) > 8.f) &&
                dx * dx + dy * dy < (mq_held_near(dx, dy, 0.f) > 8.f ? 600.f * 600.f : 450.f * 450.f) && /* (Balgruuf on his throne
