@@ -702,6 +702,7 @@ static int s_bot_lost; /* the bot found no way over the navmesh to its target: m
 static int bot_carries_all(void); /* the test player takes everything along and would crawl through every quest */
 static f32 s_bot_lost_t;
 static int s_bot_jump;
+static f32 s_bot_lever_t = 1e6f; /* seconds since he last went for the lever of a gate in his way */
 static f32 s_bot_walk_t; /* seconds since he last got 700 units on */
 static u32 s_swing_walls; /* walls that can come down, about */
 static int swing_open_at(u32 cell_id, u32 idx); /* doors, below: it stands open, or moves */
@@ -14703,6 +14704,9 @@ static void mq_frame(f32 dt) {
     static f32 long_way; /* (he walks: a long way round, up to ten minutes of it) */
     if (gain) long_way = 0.f;
     if (side_on() && !far && !s_bot_lost && BOT.n && s_bot_walk_t < 20.f && (long_way += dt) < 600.f) { MQ.best_t = fminf(MQ.best_t, patience - 45.f); return; }
+    static f32 levers; /* (walls that turn until the lever stops them, some of them in the way again: Potema's catacombs, MS06) */
+    if (gain) levers = 0.f;
+    if (side_on() && !far && !s_bot_lost && s_bot_lever_t < 60.f && (levers += dt) < 900.f) { MQ.best_t = fminf(MQ.best_t, patience - 45.f); return; }
     if (side_on() && !far && bot_shut_asks(DR.interior ? DR.interior_cell : DR.cur_world, DR.interior && !SIDE.have ? go->door ? go->door : go->alias_ref : 0)) return; /* (a door that stayed shut: what opens it?) */
     if (side_on() && !far && !go->door && SIDE.have && SIDE.at_t > 0.f && !SIDE.kill && SIDE.g.how != OSK_SIDE_LEAVE) return; /* (he is there, and walks round it) */
     s_bot_lost_t = 0.f;
@@ -15167,7 +15171,7 @@ static void bot_frame(f32 dt) {
                         u32 o = osk_quest_opener_of(qs, r->form_id, A.player.pos, 4000.f, lp);
                         if (!o && side_on()) o = osk_quest_opener_by_script(qs, r->form_id, again_t > 0.f ? last : 0, A.player.pos, 2000.f, lp);
                         if (!o || (o == last && again_t > 0.f) || (o == s_side_used && s_side_used_t < 20.f) || !osk_nav_find_path(A.player.pos, lp, lpts, OSK_NAV_MAX_PATH)) continue;
-                        lever = o, lever_t = 0.f, BOT.n = 0;
+                        lever = o, lever_t = 0.f, BOT.n = 0, s_bot_lever_t = 0.f;
                         OSK_LOGI("mq: gate %08x: to %08x, which opens it (%.0f away)", (unsigned)r->form_id, (unsigned)o, (double)hypotf(lp[0] - A.player.pos[0], lp[1] - A.player.pos[1]));
                     }
             }
@@ -15714,7 +15718,7 @@ static void bot_frame(f32 dt) {
         }
     }
     static f32 walk_at[2];
-    s_bot_walk_t += dt;
+    s_bot_walk_t += dt, s_bot_lever_t += dt;
     if (hypotf(A.player.pos[0] - walk_at[0], A.player.pos[1] - walk_at[1]) > 700.f) walk_at[0] = A.player.pos[0], walk_at[1] = A.player.pos[1], s_bot_walk_t = 0.f;
     if (s_bot_break.t > 0.f || bot_casting()) { BOT.stuck_t = 0.f; return; } /* (he stands and strikes: bot_break) */
     static f32 leapt; /* the mesh ends at a hole with floor beyond it: a running jump (Kilkreath's broken bridge, DA09 300) */

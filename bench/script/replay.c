@@ -1208,7 +1208,7 @@ static u32 bot_shop(OskQuestSys *qs, u32 ref);
 static int bot_cast_ok(u32 key, u32 limit);
 /* in the app (engine/app/host/side_player.c) he casts, puts on and gives with his own hands: 1 = it was passed on */
 static f32 g_cast_range = 1e9f; /* what is farther off is not cast at */
-enum { APP_GIVE = 7, APP_CAST = 13, APP_WEAR = 14 };
+enum { APP_GIVE = 7, APP_CAST = 13, APP_WEAR = 14, APP_IS_GATE = 100 /* asks only: a gate, which opens by itself or not at all */ };
 static int bot_is_actor(OskQuestSys *qs, u32 f) {
     const OskRecRefLoc *l = osk_q_refl(qs, f);
     if (l) return (l->flags & OSK_REFL_ACTOR) != 0;
@@ -2524,6 +2524,7 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
                     continue;
             }
             if (how == 2 && set[j]->form_kind == OSK_SCR_BK_ACHR) continue; /* an actor's script function: not a use */
+            if (how == 2 && g_app_does && g_app_does(APP_IS_GATE, ref, 0)) continue; /* (Potema's first gate, MS06 100) */
             if (how == 2 && replay_is_item(osk_q_ref_base(qs, ref))) how = 3; /* an item's script (alias TriggerType): take it */
             int seen = 0;
             for (u32 t = 0; t < g_bot.ntried && !seen; t++) seen = g_bot.tried[t] == ref;
@@ -2642,6 +2643,7 @@ static int bot_explore(OskQuestSys *qs, u32 q) {
         const int ours = al || bot_names_quest(qs, ref, q) || bot_names_quest(qs, rows[i].base, q);
         u32 hw = osk_q_trig_row(qs, ref) >= 0 ? 1 : 2;
         if (hw == 2 && (rows[i].base == 0x3Bu || rows[i].base == 0x34u)) continue; /* (an XMarker is nothing to use) */
+        if (hw == 2 && !actor && g_app_does && g_app_does(APP_IS_GATE, ref, 0)) continue;
         const int lever = !ours && !actor && g_bot.cell && qs->t.xapr && osk_rec_find(qs->t.xapr, ref);
         if (!ours && !lever && !(actor && g_bot.cell && rows[i].cell == g_bot.cell)) continue;
         if (g_near_only > 0.f && (actor || hw == 1 || (!g_bot.cell ? rows[i].cell != 0 : rows[i].cell != g_bot.cell) || bot_d2(rows[i].pos, g_bot.pos) > g_near_only)) continue;

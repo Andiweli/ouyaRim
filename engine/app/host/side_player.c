@@ -196,6 +196,13 @@ static void sp_talked_out(u32 who) {
 static OskSideGoal *g_sp_goal;
 static int sp_does(u32 how, u32 ref, u32 item) { /* what the replay's player would do by a call: the app's does it himself */
     u32 w = 0, c = 0;
+    if (how == APP_IS_GATE) {
+        /* a nameless thing with the two-state script (default2StateActivator): scripts and levers open it, no hand can */
+        OskScriptValue v;
+        const char *n = osk_quest_ref_name(g_log.qs, ref);
+        const u32 id = osk_script_name(g_log.qs->vm, "::ballowinterrupt_var");
+        return (!n || !*n) && id != OSK_SCR_NONE && osk_script_form_get_var(g_log.qs->vm, ref, 0, id, &v) == OSK_OK;
+    }
     if (!g_sp_goal) return 0;
     g_sp_goal->how = how, g_sp_goal->ref = ref, g_sp_goal->item = item;
     if (ref && osk_quest_ref_position(g_log.qs, ref, g_sp_goal->pos, &w, &c)) g_sp_goal->world = c ? 0 : w, g_sp_goal->cell = c;
