@@ -4270,7 +4270,8 @@ static void anim_update(OskQuestSys *qs, f32 dt) {
         g->age += dt;
         if (anim_of_fight(qs->anim_names[i])) { if (g->left > 0.f && (g->left -= dt) <= 0.f) g->left = 0.f; continue; } /* no one plays it */
         if (g->sender == OSK_PLAYER_REF && qs->player_plays) continue; /* he plays the clip: its events come */
-        if (g->left <= 0.f && g->age >= ANIM_FALLBACK && g->age - dt < ANIM_FALLBACK) g->left = 0.01f;
+        /* (a person's only: a thing says what happens to it when it does, or a mill is sabotaged six seconds after it loads) */
+        if (g->left <= 0.f && g->age >= ANIM_FALLBACK && g->age - dt < ANIM_FALLBACK && is_actor(qs, g->sender)) g->left = 0.01f;
         if (g->left <= 0.f) continue;
         g->left -= dt;
         if (g->left > 0.f) continue;

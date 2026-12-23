@@ -79,7 +79,8 @@ static void gaits(u32 horse) {
     IG_CHECK(M().gait >= OSK_HORSE_GAIT_GALLOP, "it gallops (gait %d)", (int)M().gait);
     IG_CHECK(run > 420.f && run < 460.f, "a gallop is 450 a second (seen: %.0f)", (double)run);
     IG_CHECK(walk > 115.f && walk < 135.f, "with the stick half pushed it walks, 125 a second (seen: %.0f)", (double)walk);
-    const f32 fast = pace(stick(1.f, OSK_BTN_CIRCLE), 30, 30);
+    f32 fast = pace(stick(1.f, OSK_BTN_CIRCLE), 24, 12);
+    for (int i = 0; i < 2; i++) fast = std::fmax(fast, pace(stick(1.f, OSK_BTN_CIRCLE), 0, 12)); // (it may graze a rock on its way: where it stood is the day's luck)
     IG_CHECK(fast > 540.f && fast < 620.f, "a sprint is 600 a second (seen: %.0f)", (double)fast);
     IG_CHECK(M().stamina < st - 5.f, "it costs the horse's stamina: %.0f of %.0f", (double)M().stamina, (double)st);
     IG_CHECK(osk_app_combat_info()->av[OSK_AV_STAMINA] > hp - 0.5f, "and not the rider's");

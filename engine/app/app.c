@@ -6460,7 +6460,7 @@ static int cb_in_strike_angle(u32 i, int power) {
     /* (to his middle, as there; only what is much wider than a person is met further round) */
     const f32 big = CB.caps[i].radius > 64.f ? CB.caps[i].radius : 0.f;
     const f32 wide = (power ? 0.6109f : 0.8727f) + (!big ? 0.f : d > big ? asinf(big / d) : 1.5708f);
-    return osk_combat_facing(A.player.pos, A.player.heading, CB.caps[i].feet, wide < 1.5708f ? wide : 1.5708f); /* (never who is behind) */
+    return osk_combat_facing(A.player.pos, cb_strikes_to(), CB.caps[i].feet, wide < 1.5708f ? wide : 1.5708f); /* (never who is behind) */
 }
 static void cb_apply_hits(const u8 *touched, int power) {
     u32 n = 0;
