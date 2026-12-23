@@ -7,6 +7,7 @@
 #include "nif.h"
 #include "pak_read.h"
 
+#include <osk/anim_attacks.h>
 #include <osk/anim_sets.h>
 #include "../../engine/world/world_prop_ambush.h" // the creatures' waits: their clips are converted with the sets
 
@@ -155,12 +156,108 @@ std::vector<u8> anim_build_osks(const HkxSkeleton &sk, const AnimBuildOptions &o
 // ---- OSKA --------------------------------------------------------------------------------------
 // Builds an OSKA with keys at `rate` Hz (0 = the source frame rate). The key count is chosen so the last key
 // lands exactly on `duration` (fps is adjusted slightly when duration * rate is not an integer).
+static void qrot(const double *q, const double *v, double *out);
+static void qmul(const double *a, const double *b, double *o);
+
+// The bone on the other side of each (itself in the middle): the same name but for left and right, and where the other one
+// would be with the skeleton turned about.
+std::vector<int> anim_mirror_bones(const HkxSkeleton &sk) {
+    const size_t n = sk.bones.size();
+    auto plain = [](const std::string &name) {
+        std::string s, o;
+        for (char c : name) s += (char)std::tolower((unsigned char)c);
+        for (size_t p; (p = s.find("right")) != std::string::npos;) s.replace(p, 5, "left");
+        for (char c : s) o += c == 'r' ? 'l' : c;
+        return o;
+    };
+    RefPose rp;
+    rp.init(sk);
+    std::vector<double> pos;
+    anim_ref_model_positions(sk, rp, pos);
+    std::vector<std::string> nm(n);
+    for (size_t i = 0; i < n; i++) nm[i] = plain(sk.bones[i]);
+    std::vector<int> to(n);
+    for (size_t i = 0; i < n; i++) {
+        double best = 1e30;
+        to[i] = (int)i;
+        for (size_t j = 0; j < n; j++) {
+            if (nm[i] != nm[j]) continue;
+            const double x = pos[j * 3] + pos[i * 3], y = pos[j * 3 + 1] - pos[i * 3 + 1], z = pos[j * 3 + 2] - pos[i * 3 + 2];
+            const double d = x * x + y * y + z * z - (i == j ? 1e-3 : 0.0);
+            if (d < best) best = d, to[i] = (int)j;
+        }
+    }
+    for (size_t i = 0; i < n; i++) if (to[(size_t)to[i]] != (int)i) to[i] = (int)i;  // (no pair: its own)
+    return to;
+}
+
+// Every key turned about left and right: what a bone does away from the bind pose (in model space), the one across does.
+static void mirror_keys(const HkxSkeleton &sk, const std::vector<int> &pair, u32 &T, u32 F, std::vector<int> &tb, std::vector<double> &K) {
+    const size_t n = sk.bones.size();
+    struct Mo { double q[4], t[3], s; };
+    auto model = [&](const std::vector<double> &l, std::vector<Mo> &m) {
+        for (size_t i = 0; i < n; i++) {
+            const double *k = &l[i * 8];
+            const int p = sk.parents[i];
+            if (p < 0) { std::memcpy(m[i].q, k + 3, sizeof m[i].q), std::memcpy(m[i].t, k, sizeof m[i].t), m[i].s = k[7]; continue; }
+            double v[3] = {k[0] * m[p].s, k[1] * m[p].s, k[2] * m[p].s}, r[3];
+            qrot(m[p].q, v, r);
+            for (int c = 0; c < 3; c++) m[i].t[c] = m[p].t[c] + r[c];
+            qmul(m[p].q, k + 3, m[i].q);
+            m[i].s = m[p].s * k[7];
+        }
+    };
+    std::vector<double> bind(n * 8), l(n * 8), out(n * F * 8);
+    for (size_t i = 0; i < n; i++) {
+        const HkxQs &b = sk.ref_pose[i];
+        double q[4] = {b.q[0], b.q[1], b.q[2], b.q[3]};
+        qnorm(q);
+        for (int c = 0; c < 3; c++) bind[i * 8 + c] = b.t[c];
+        for (int c = 0; c < 4; c++) bind[i * 8 + 3 + c] = q[c];
+        bind[i * 8 + 7] = b.s[0];
+    }
+    std::vector<Mo> ref(n), now(n), to(n);
+    model(bind, ref);
+    for (u32 f = 0; f < F; f++) {
+        l = bind;
+        for (u32 t = 0; t < T; t++) std::memcpy(&l[(size_t)tb[t] * 8], &K[((size_t)t * F + f) * 8], 8 * sizeof(double));
+        model(l, now);
+        for (size_t i = 0; i < n; i++) {
+            const Mo &a = now[pair[i]], &r = ref[pair[i]];
+            const double ri[4] = {-r.q[0], -r.q[1], -r.q[2], r.q[3]};
+            double dq[4];
+            qmul(a.q, ri, dq);              // turned from the bind pose
+            dq[1] = -dq[1], dq[2] = -dq[2];  // the same turn seen across x = 0
+            qmul(dq, ref[i].q, to[i].q);
+            to[i].t[0] = -a.t[0], to[i].t[1] = a.t[1], to[i].t[2] = a.t[2], to[i].s = a.s;
+        }
+        for (size_t i = 0; i < n; i++) {
+            double *k = &out[(i * F + f) * 8];
+            const int p = sk.parents[i];
+            if (p < 0) { std::memcpy(k, to[i].t, 3 * sizeof(double)), std::memcpy(k + 3, to[i].q, 4 * sizeof(double)), k[7] = to[i].s; }
+            else {
+                const double pi[4] = {-to[p].q[0], -to[p].q[1], -to[p].q[2], to[p].q[3]}, ps = to[p].s != 0 ? to[p].s : 1.0;
+                const double v[3] = {to[i].t[0] - to[p].t[0], to[i].t[1] - to[p].t[1], to[i].t[2] - to[p].t[2]};
+                double r[3];
+                qrot(pi, v, r);
+                for (int c = 0; c < 3; c++) k[c] = r[c] / ps;
+                qmul(pi, to[i].q, k + 3);
+                k[7] = to[i].s / ps;
+            }
+            qnorm(k + 3);
+            if (f > 0 && qdot(k + 3, k + 3 - 8) < 0) for (int c = 0; c < 4; c++) k[3 + c] = -k[3 + c];
+        }
+    }
+    T = (u32)n, K.swap(out), tb.resize(n);
+    for (size_t i = 0; i < n; i++) tb[i] = (int)i;
+}
+
 static std::vector<u8> build_at(const HkxSkeleton &sk, u64 skeleton_key, const HkxSplineAnim &a, const HkxBinding &bind,
                                 const AnimBuildOptions &opt, double rate, const AnimExtras *extra, AnimStats *st,
                                 std::string *err) {
     auto fail = [&](const std::string &m) { if (err) *err = m; return std::vector<u8>(); };
     const u32 nb = (u32)sk.bones.size();
-    const u32 T = a.num_tracks;
+    u32 T = a.num_tracks;
     if (a.num_frames == 0) return fail("no frames");
     const double src_fps = 1.0 / a.frame_duration;
     if (std::fabs((a.num_frames - 1) / src_fps - a.duration) > 0.5 / src_fps)
@@ -226,6 +323,7 @@ static std::vector<u8> build_at(const HkxSkeleton &sk, u64 skeleton_key, const H
             sanitized++;
         }
     }
+    if (opt.mirrored) mirror_keys(sk, opt.mirror_pairs.size() == sk.bones.size() ? opt.mirror_pairs : anim_mirror_bones(sk), T, F, tb, K);
     // Classify channels
     struct Ch { u32 track; int bone; };
     std::vector<Ch> rs, rd, ts, td, ss, sd;
@@ -411,6 +509,7 @@ static std::vector<u8> build_at(const HkxSkeleton &sk, u64 skeleton_key, const H
         st->max_nonuniform_scale = max_nonuni;
         st->sanitized_keys = sanitized;
         st->out_bytes = B.size();
+        if (opt.mirrored) return std::move(B.b);  // (its error is that of the clip it is turned from)
         // Error: runtime-equivalent sampling of the payload vs spline evaluation (local + model space).
         RefPose ours, ref;
         ours.init(sk);
@@ -464,6 +563,12 @@ static std::vector<u8> build_at(const HkxSkeleton &sk, u64 skeleton_key, const H
 std::vector<u8> anim_build_oska(const HkxSkeleton &sk, u64 skeleton_key, const HkxSplineAnim &a, const HkxBinding &bind,
                                 const AnimBuildOptions &opt, AnimStats *st, std::string *err, const AnimExtras *extra) {
     AnimStats base;
+    if (opt.mirrored) {  // at the rate the clip itself needs
+        AnimBuildOptions plain = opt;
+        plain.mirrored = false;
+        if (anim_build_oska(sk, skeleton_key, a, bind, plain, &base, err, extra).empty()) return {};
+        return build_at(sk, skeleton_key, a, bind, opt, base.fps, extra, st, err);
+    }
     std::vector<u8> best = build_at(sk, skeleton_key, a, bind, opt, 0, extra, &base, err);
     if (best.empty() || !opt.adaptive_rate) {
         if (st) *st = base;
@@ -773,6 +878,17 @@ std::vector<std::string> anim_builtin_lines(const std::string &which) {
             return;
         }
     };
+    for (unsigned i = 0; i < OSK_ATTACK_CLIP_ROWS; i++) {  // every attack; turned about, a clip of its own
+        const OskAttackClip &c = kOskAttackClips[i];
+        if (!(c.flags & OSK_ATKC_MIRRORED)) { wait(c.dir, c.clip); continue; }
+        const std::string folder = std::string(OSK_AS_A) + c.dir + "/";
+        for (unsigned k = 0; k < OSK_ANIM_SET_COUNT; k++) {
+            const OskAnimSetDesc &d = kOskAnimSets[k];
+            if (std::strncmp(d.skeleton, folder.c_str(), folder.size())) continue;
+            push(an, std::string("mirrored ") + (d.clip_skeleton ? d.clip_skeleton : d.skeleton) + " " + folder + "animations/" + c.clip + ".hkx");
+            break;
+        }
+    }
     for (unsigned i = 0; i < OSK_PROP_AMBUSH_ROWS; i++) wait(kOskPropAmbush[i].actor, kOskPropAmbush[i].in), wait(kOskPropAmbush[i].actor, kOskPropAmbush[i].out);
     for (unsigned i = 0; i < OSK_PROP_AMBUSH_MORE; i++) wait(kOskPropAmbushMore[i].actor, kOskPropAmbushMore[i].clip);
     for (auto *v : {&sk, &pr, &an}) out.insert(out.end(), v->begin(), v->end());
@@ -843,6 +959,27 @@ static bool load_pack(const HkxBsa &bsa, const std::string &path, HkxPack &pk, s
     if (!bsa.extract(*f, d, err)) return false;
     if (src_size) *src_size = d.size();
     return pk.parse(std::move(d), err);
+}
+
+// The bone across the middle of each as the game has it (hkbMirroredSkeletonInfo in <folder>/characters/); empty: not there.
+static std::vector<int> game_mirror_bones(const HkxBsa &bsa, const std::string &folder, size_t bones) {
+    const std::string pre = folder + "characters/";
+    for (auto &f : bsa.files()) {
+        if (f.path.compare(0, pre.size(), pre)) continue;
+        HkxPack pk;
+        std::string err;
+        if (!load_pack(bsa, f.path, pk, nullptr, &err)) continue;
+        for (u32 o : pk.of_class("hkbMirroredSkeletonInfo")) {
+            u32 at, n;
+            if (!pk.array(o + 32, at, n) || n != bones) continue;  // (after the axis, a vector at 16)
+            std::vector<int> to(n);
+            bool ok = true;
+            for (u32 i = 0; i < n; i++) to[i] = (s16)pk.u16_at(at + i * 2), ok &= to[i] >= 0 && to[i] < (int)n;
+            for (u32 i = 0; ok && i < n; i++) ok = to[(size_t)to[i]] == (int)i;
+            if (ok) return to;
+        }
+    }
+    return {};
 }
 
 // Keeps the tracks of one of the two in a paired clip (the other's names start with "2_"), bound to `sk`'s bones by name.
@@ -1031,6 +1168,9 @@ int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path
             if (f.size() != 4) { fails << "paired: bad line " << rest << "\n"; n_fail++; continue; }
             prefix = f[0], outname = hkx_norm_path(f[3]), rest = f[1] + " " + f[2], kind = "anim";
         }
+        // "mirrored <skeleton .hkx> <clip .hkx>": the clip turned about left and right, <clip>_mirrored.hkx
+        const bool mirrored = kind == "mirrored";
+        if (mirrored) kind = "anim";
         if (kind != "anim") continue;
         // "anim <skeleton path with spaces>.hkx <anim path or prefix*>": split at ".hkx "
         size_t cut = rest.find(".hkx ");
@@ -1052,7 +1192,7 @@ int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path
         std::vector<double> &ps = per_set[pat];
         if (ps.empty()) ps.assign(10, 0.0);
         for (auto &path : files) {
-            const std::string to = paired ? outname : path;
+            const std::string to = paired ? outname : mirrored ? path.substr(0, path.size() - 4) + OSK_ATKC_MIRROR_SUFFIX ".hkx" : path;
             if (pak.contains(osk_path_key(to.c_str())) || skip.count(osk_path_key(to.c_str()))) { n_skip++; continue; }
             std::string err;
             HkxPack pk;
@@ -1087,7 +1227,33 @@ int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path
                 }
                 if (ai != bi->second.end()) { bdat = &ai->second; make_extras(*bdat, an.duration, extras); }
             }
+            if (mirrored) for (auto &k : extras.root) k.pos[0] = -k.pos[0], k.yaw = -k.yaw;
+            opt.mirrored = mirrored;
+            opt.mirror_pairs.clear();
+            if (mirrored) opt.mirror_pairs = game_mirror_bones(bsa, path.substr(0, path.find("animations/")), si->second.sk.bones.size());
             std::vector<u8> pl = anim_build_oska(si->second.sk, si->second.key, an, bd, opt, &st, &err, &extras);
+            opt.mirrored = false;
+            if (mirrored && !pl.empty()) {
+                const HkxSkeleton &k = si->second.sk;
+                const bool game = !opt.mirror_pairs.empty();
+                const std::vector<int> pr = game ? opt.mirror_pairs : anim_mirror_bones(k);
+                RefPose rp;
+                rp.init(k);
+                std::vector<double> at;
+                anim_ref_model_positions(k, rp, at);
+                double off = 0;
+                size_t two = 0, w = 0;
+                for (size_t i = 0; i < pr.size(); i++) {
+                    if (anim_is_aux_bone(k.bones[i])) continue;
+                    const size_t j = (size_t)pr[i];
+                    two += j != i;
+                    const double e = std::max({std::fabs(at[i * 3] + at[j * 3]), std::fabs(at[i * 3 + 1] - at[j * 3 + 1]), std::fabs(at[i * 3 + 2] - at[j * 3 + 2])});
+                    if (e > off) off = e, w = i;
+                }
+                char buf[384];
+                std::snprintf(buf, sizeof buf, "- %s turned about: %zu of %zu bones have one across (%s), bind pose off by %.2f at '%s'\n", path.c_str(), two, pr.size(), game ? "the game's pairs" : "by name", off, k.bones[w].c_str());
+                rep << buf;
+            }
             if (pl.empty()) { fails << path << ": " << err << "\n"; n_fail++; ps[6]++; continue; }
             pak.add(osk_path_key(to.c_str()), OSK_ASSET_ANIM, pl.data(), pl.size(), to);
             n_ok++;

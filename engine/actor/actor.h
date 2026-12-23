@@ -344,10 +344,22 @@ int osk_actors_dragon_allow_flying(u32 ref_id, int allow);
 /* Fired at an attack clip's hit time (45% of the clip), main thread, during osk_actors_update. */
 typedef void (*OskActorAttackFn)(void *user, u32 ref_id);
 void osk_actors_set_attack_callback(OskActorAttackFn fn, void *user);
-/* Asked when somebody near enough would strike: 0 not now, 1 a blow, 2 a power attack; `event`: osk_combat_event_id of which. */
+/* Asked when somebody would strike: 1 a blow, 2 a power attack, 0 not now, -1 not from the way it faces (it turns). */
 typedef struct OskCombatStyle OskCombatStyle;
-typedef int (*OskActorPickFn)(void *user, u32 ref_id, const OskCombatStyle *cs, int target_staggered, int target_blocking, u32 *event);
+typedef struct OskActorSwing {
+    const OskCombatStyle *style;
+    int staggered, blocking;    /* its target */
+    f32 dist, reach, angle;     /* how far off that is, how far it strikes standing, degrees from its front (right is +) */
+    u32 event;                  /* the answer: osk_attack_event_id of the attack, with what in hand (OSK_ATKH_*) */
+    int held;
+    f32 pace, side;             /* how fast (the weapon's speed); degrees off its front the attack is aimed at */
+} OskActorSwing;
+typedef int (*OskActorPickFn)(void *user, u32 ref_id, OskActorSwing *s);
 void osk_actors_set_attack_pick(OskActorPickFn fn, void *user);
+/* Whether its kind makes the attack `event`, and how far that carries it until the blow lands (0 while its clip is being read). */
+int osk_actors_attack_clip(u32 ref_id, u32 event, int held, f32 *advance);
+/* 1 while it strikes: the clip of its attack (NULL its set's plain one) and how far in. */
+int osk_actors_attack_now(u32 ref_id, const char **clip, f32 *t);
 /* Who hunts somebody has run up against the collision `owner`: 0 no door, 1 a door and it opens to them, 2 one shut to
  * everybody, 3 only to them (an animal). */
 typedef int (*OskActorDoorFn)(void *user, u32 ref_id, u32 owner);
@@ -481,8 +493,20 @@ void osk_actors_set_combat_keep(u32 ref_id, f32 near, f32 far);
 void osk_actors_set_combat_flee(u32 ref_id, int on);
 /* How fast it goes against its own usual (actor value SpeedMult / 100: 0.5 while frost slows it); 0 = 1. */
 void osk_actors_set_speed_mult(u32 ref_id, f32 k);
-/* Feeds target combat cues so NPC AI can exploit stagger, bash blockers, and path out of water. */
-void osk_actors_set_target_state(u32 ref_id, int target_staggered, int target_blocking, int target_in_water);
+/* What somebody in a fight sees of whom it fights (its attacks, guard and bashes go by it), set while the fight lasts. */
+typedef struct OskActorFoe {
+    u8 staggered, blocking;  /* it staggers; its guard is up */
+    u8 swings;               /* 1 a blow is on its way, 2 a power attack */
+    u8 melee;                /* it strikes, with something in its hand or without (no bow, staff or spell) */
+    u8 faces;                /* it is turned to who fights it */
+    u8 in_water;
+    u8 others;               /* the player: how many fight him */
+    u8 held;                 /* what who fights it has in hand himself (OSK_ATKH_*) */
+    f32 reach, radius;       /* of its blows, of its body */
+} OskActorFoe;
+void osk_actors_set_foe(u32 ref_id, const OskActorFoe *f);
+void osk_actors_as_foe(u32 ref_id, OskActorFoe *out); /* fills in what shows of `ref_id` itself */
+void osk_actors_guard_hit(u32 ref_id); /* a blow has landed on its guard */
 /* Disarms an NPC: drops weapon at `dropped_pos` (within 2048 u NPC tries to pick it up; else switches to `backup_weapon` or fists). */
 void osk_actors_disarm(u32 ref_id, const f32 dropped_pos[3], u32 dropped_weapon, u32 backup_weapon);
 /* The weapon it holds, and where its mesh is (3x4 world); 0 = none, or none that can fall (a part of its body). */
@@ -510,12 +534,10 @@ typedef struct OskActorCombatInfo {
     u8 blocking, potions;
     f32 health, magicka, magicka_max;
     u8 disarmed, torch, yielding;
+    u8 guard_hit;            /* a blow has just landed on its guard */
 } OskActorCombatInfo;
 int osk_actors_combat_info(u32 ref_id, OskActorCombatInfo *out);
 int osk_actors_is_blocking(u32 ref_id);
-/* `attacker` (feet at attacker_pos) swings at actor `ref_id`: it may raise its guard (its style's block chance, facing
- * the blow, a weapon in hand). Returns 1 when it blocks. */
-int osk_actors_incoming_attack(u32 ref_id, u32 attacker, const f32 attacker_pos[3]);
 /* Search / alert (combat state 2): lost the target, goes to where it was last seen and looks around for `seconds`.
  * last_seen NULL or seconds <= 0 ends it. */
 void osk_actors_set_search(u32 ref_id, const f32 last_seen[3], f32 seconds);

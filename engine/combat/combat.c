@@ -44,6 +44,7 @@ void osk_combat_gmst_defaults(OskCombatGmst *g) {
     g->block_power_mult = 0.66f;
     g->stamina_block_base = 0.0f, g->stamina_block_mult = 0.25f;
     g->combat_distance = 141.0f;
+    g->attack_strike_angle_mult = 0.67f, g->attack_overrun = 128.0f;
     g->armor_rating_base = 1.0f;
     g->armor_rating_max = 2.5f;
     g->shield_base_factor = 0.45f;
@@ -100,6 +101,7 @@ static const GmstField kFields[] = {
     F("fStaminaBlockStaggerMult", stamina_block_stagger_mult), F("fArmorRatingBase", armor_rating_base),
     F("fArmorRatingMax", armor_rating_max), F("fShieldBaseFactor", shield_base_factor),
     F("fShieldScalingFactor", shield_scaling_factor), F("fPlayerMaxResistance", player_max_resistance),
+    F("fCombatAttackStrikeAngleMult", attack_strike_angle_mult), F("fCombatAttackAllowedOverrunDistance", attack_overrun),
     F("fCombatDistance", combat_distance), F("fPowerAttackStaminaPenalty", power_attack_stamina_penalty),
     F("fBowZoomStaminaRegenDelay", bow_zoom_stamina_regen_delay),
     F("fStaminaBashBase", stamina_bash_base), F("fStaminaPowerBashBase", stamina_power_bash_base),
@@ -852,11 +854,6 @@ int osk_combat_lost(OskCombatant *c, int notices, f32 dist, const f32 player[3],
     return c->lost_t >= OSK_LOST_AFTER_S ? OSK_LOST_SEARCHES : OSK_LOST_FIGHTS;
 }
 
-u32 osk_combat_event_id(const char *e) {
-    u32 v = 2166136261u;
-    for (; e && *e; e++) v = (v ^ (u32)(*e >= 'A' && *e <= 'Z' ? *e + 32 : *e)) * 16777619u;
-    return v;
-}
 static int has_part(const char *e, const char *part) {
     for (; *e; e++) {
         const char *a = e, *b = part;
@@ -865,9 +862,10 @@ static int has_part(const char *e, const char *part) {
     }
     return 0;
 }
-void osk_combat_attack_add(OskAttackList *l, const char *e, u32 flags, f32 angle, const OskAttack *atk, int held) {
+void osk_combat_attack_add(OskAttackList *l, const char *e, u32 flags, const OskAttack *atk, int held) {
     if (!l || !e || !atk || l->n >= OSK_ATTACKS_MAX || !(atk->chance > 0.f) || !(atk->damage > 0.f)) return;
-    if (has_part(e, "_mc_") || has_part(e, "sprint") || has_part(e, "startback") || (held != OSK_HELD_ANY && (has_part(e, "dualwield") || has_part(e, "lefthand"))) || fabsf(angle) >= 80.f) return;
+    if (has_part(e, "_mc_") || has_part(e, "sprint") || has_part(e, "backward") ||
+        (held != OSK_HELD_ANY && (has_part(e, "dualwield") || (has_part(e, "lefthand") && !has_part(e, "h2h"))))) return;
     const int kind = flags & 2u ? OSK_ATTACK_BASH : flags & 4u ? OSK_ATTACK_POWER : OSK_ATTACK_LIGHT;
     if (kind != OSK_ATTACK_BASH && held != OSK_HELD_ANY) { /* (a hand's own attack has its name in it) */
         const int h2h = has_part(e, "h2h"), one = has_part(e, "1hm"), two = has_part(e, "2hm"), gs = has_part(e, "startgs");
@@ -875,13 +873,17 @@ void osk_combat_attack_add(OskAttackList *l, const char *e, u32 flags, f32 angle
     }
     OskAttack *a = &l->a[l->n++];
     *a = *atk;
-    a->kind = (u8)kind, a->event = osk_combat_event_id(e), a->ready_at = 0.f;
+    a->kind = (u8)kind, a->event = osk_attack_event_id(e), a->ready_at = 0.f;
     if (!(a->stagger > 0.f)) a->stagger = 0.f;
     l->now = OSK_ATTACKS_MAX;
 }
 static f32 rnd01(u32 *s) {
     *s = *s ? *s * 1664525u + 1013904223u : 0x9E3779B9u;
     return (f32)(*s >> 8) * (1.f / 16777216.f);
+}
+f32 osk_combat_attack_off(const OskAttack *a, f32 angle) {
+    const f32 d = fmodf(angle - a->angle, 360.f);
+    return fabsf(d > 180.f ? d - 360.f : d < -180.f ? d + 360.f : d);
 }
 int osk_combat_attack_pick(OskAttackList *l, const OskAttackMood *m, f32 now, u32 *rng) {
     f32 w[OSK_ATTACKS_MAX], sum = 0.f;
@@ -890,6 +892,7 @@ int osk_combat_attack_pick(OskAttackList *l, const OskAttackMood *m, f32 now, u3
         const OskAttack *a = &l->a[i];
         const int power = a->kind == OSK_ATTACK_POWER;
         w[i] = 0.f;
+        if (m->out >> i & 1u) continue;
         if (a->kind == OSK_ATTACK_BASH || a->ready_at > now || (power && m->tired && a->stamina > 0.f)) continue;
         w[i] = a->chance * (m->target_staggered ? (power ? m->power_staggered : m->staggered) : power && m->target_blocking ? m->power_blocking : 1.f);
         if (w[i] > 0.f) sum += w[i];
@@ -914,8 +917,8 @@ int osk_combat_attack_pick(OskAttackList *l, const OskAttackMood *m, f32 now, u3
     return -1;
 }
 const OskAttack *osk_combat_attack_of(const OskAttackList *l, int kind, u32 *rng) {
-    static const OskAttack none[3] = {{1.f, 1.f, 0.f, 1.f, 0.f, 0.f, 0u, 0u, OSK_ATTACK_LIGHT}, {1.f, 1.5f, 0.5f, 1.f, 0.f, 0.f, 0u, 0u, OSK_ATTACK_POWER},
-                                      {1.f, OSK_BASH_DAMAGE, OSK_BASH_STAGGER, 1.f, 0.f, 0.f, 0u, 0u, OSK_ATTACK_BASH}};
+    static const OskAttack none[3] = {{1.f, 1.f, 0.f, 1.f, 0.f, 0.f, 0.f, 35.f, 0u, 0u, OSK_ATTACK_LIGHT}, {1.f, 1.5f, 0.5f, 1.f, 0.f, 0.f, 0.f, 35.f, 0u, 0u, OSK_ATTACK_POWER},
+                                      {1.f, OSK_BASH_DAMAGE, OSK_BASH_STAGGER, 1.f, 0.f, 0.f, 0.f, 35.f, 0u, 0u, OSK_ATTACK_BASH}};
     f32 sum = 0.f;
     if (l->now < l->n && l->a[l->now].kind == kind) return &l->a[l->now];
     for (u32 i = 0; i < l->n; i++) if (l->a[i].kind == kind) sum += l->a[i].chance;

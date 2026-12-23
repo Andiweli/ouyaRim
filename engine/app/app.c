@@ -1175,6 +1175,7 @@ static int s_route_active;
 void osk_app_set_route_active(int on) { s_route_active = on ? 1 : 0; }
 static int s_hide_fp_geometry; /* Game.ShowFirstPersonGeometry(false): no first-person arms */
 static OskEnvImod s_imod; /* imagespace modifiers in effect this frame (imod.c) */
+u32 g_osk_app_leave_out; /* script step "cost": OSK_LEAVE_* */
 static void qg_hold_black(void);
 static const char *qg_help_text(f32 *alpha);
 
@@ -3174,7 +3175,7 @@ static int app_unlock_shout(u32 shout_form, const u32 words[3]);
 static void app_magic_special(u32 target_ref, const OskMagicSpecialEvent *e);
 static void app_disarm(u32 ref);
 static int cb_cap(u32 ref);
-static int cb_npc_begins(void *user, u32 ref, const OskCombatStyle *cs, int staggered, int blocking, u32 *event);
+static int cb_npc_begins(void *user, u32 ref, OskActorSwing *s);
 static void app_disarm_player(void);
 static f32 s_fall_m[OSK_WITEMS_DROPPED_MAX][12]; /* a weapon that fell: as it was in the hand */
 static u8 s_fall_new[OSK_WITEMS_DROPPED_MAX];
@@ -4935,8 +4936,10 @@ static void cb_attack_data(OskCombatant *c, u32 npc, u32 race) {
     OskRecAttack own[16], a;
     char ev[64], ov[64];
     memset(&c->atk, 0, sizeof c->atk);
+    c->held = OSK_HELD_FISTS, c->atk_pace = 1.f;
     OskRecAtkd r;
     OskRecWeap w;
+    w.speed = 0.f;
     u32 n_own = 0;
     if (osk_rec_lookup_row(&CB.atkd, npc, &r, sizeof r)) {
         n_own = osk_rec_lookup_list(&CB.atkd, r.attacks, sizeof(OskRecAttack) / 4u, (u32 *)own, OSK_ARRAY_COUNT(own));
@@ -4947,6 +4950,8 @@ static void cb_attack_data(OskCombatant *c, u32 npc, u32 race) {
     if (!c->attack.unarmed) held = c->ranged ? OSK_HELD_BOW : OSK_HELD_1H;
     if (form && osk_rec_lookup_row(&CB.weap, osk_item_base(form), &w, sizeof w))
         held = w.anim_type == 5 ? OSK_HELD_GREATSWORD : w.anim_type == 6 ? OSK_HELD_2H : w.anim_type == 7 || w.anim_type == 9 ? OSK_HELD_BOW : w.anim_type ? OSK_HELD_1H : OSK_HELD_FISTS;
+    c->held = (u8)held;
+    if (held != OSK_HELD_FISTS && held != OSK_HELD_BOW && w.speed > 0.f) c->atk_pace = w.speed;
     if (!osk_rec_lookup_row(&CB.atkd, race, &r, sizeof r)) return;
     for (int any = 0; any < 2 && !c->atk.n; any++) /* (a race without any for that hand: what it has) */
         for (u32 i = 0; i < r.attacks.count; i++) {
@@ -4956,20 +4961,69 @@ static void cb_attack_data(OskCombatant *c, u32 npc, u32 race) {
                 if (osk_rec_lookup_str(&CB.strp, own[k].event, ov, sizeof ov) && !strcasecmp(ev, ov)) a = own[k];
             OskAttack k = {0};
             k.chance = a.chance, k.damage = a.damage_mult, k.stagger = a.stagger, k.stamina = a.stamina_mult, k.rest = a.recovery_time, k.spell = a.spell;
-            osk_combat_attack_add(&c->atk, ev, a.flags, a.attack_angle, &k, any ? OSK_HELD_ANY : held);
+            k.angle = a.attack_angle, k.strike = a.strike_angle;
+            osk_combat_attack_add(&c->atk, ev, a.flags, &k, any ? OSK_HELD_ANY : held);
         }
 }
-/* The attack it begins (engine/actor asks at the start of every swing): 0 none this time, 1 a blow, 2 a power attack. */
-static int cb_npc_begins(void *user, u32 ref, const OskCombatStyle *cs, int staggered, int blocking, u32 *event) {
+/* What it swings at goes by when that is no longer in front of the attack (to its side, for one to the side: ATKD's strike angle). */
+static int cb_in_strike(const OskCombatant *c, const f32 at[3]) {
+    f32 pos[3], heading;
+    if (c->atk.now >= c->atk.n || !osk_actors_position(c->ref_id, pos, &heading)) return 1;
+    const OskAttack *a = &c->atk.a[c->atk.now];
+    const f32 dx = at[0] - pos[0], dy = at[1] - pos[1], off = (atan2f(dx, dy) - heading) * 57.29578f, strike = a->strike > 0.f ? a->strike : 35.f;
+    if (dx * dx + dy * dy < 40.f * 40.f) return 1;
+    return osk_combat_attack_off(a, off) <= strike || (a->angle != 0.f && fabsf(remainderf(off, 360.f)) <= strike); /* (it may have turned with the blow) */
+}
+/* What somebody sees of whom it fights: `at` its place among the capsules, -1 the player. */
+static void cb_foe_seen(const OskCombatant *c, u32 i, int at) {
+    OskActorFoe f;
+    memset(&f, 0, sizeof f);
+    const f32 *pos = A.player.pos;
+    f32 p[3], yaw = A.player.heading;
+    if (at >= 0) {
+        const OskCombatant *o = osk_combatant_get(CB.cap_ref[at]);
+        osk_actors_as_foe(CB.cap_ref[at], &f);
+        if (o) f.staggered = (u8)(f.staggered || osk_combatant_staggered(o)), f.reach = o->reach;
+        pos = CB.caps[at].feet;
+        (void)osk_actors_position(CB.cap_ref[at], p, &yaw);
+    } else {
+        const u32 act = CB.pc.action;
+        const int blow = act == OSK_BODY_ACT_ATTACK_R || act == OSK_BODY_ACT_ATTACK_L || act == OSK_BODY_ACT_POWER;
+        f.staggered = act == OSK_BODY_ACT_STAGGER, f.blocking = CB.pc.def.blocking;
+        f.swings = blow && CB.pc.action_t < CB.pc.hit_t ? act == OSK_BODY_ACT_POWER ? 2 : 1 : 0; /* (until it lands) */
+        f.melee = !CB.pc.ranged && !app_magic_held(1);
+        f.in_water = (u8)(A.player.swimming != 0);
+        f.others = (u8)(CB.pc.hostiles_engaged > 255u ? 255u : CB.pc.hostiles_engaged);
+        f.reach = osk_pcombat_reach(&CB.pc, &CB.gmst), f.radius = 24.f;
+    }
+    const f32 dx = CB.caps[i].feet[0] - pos[0], dy = CB.caps[i].feet[1] - pos[1];
+    f.faces = fabsf(remainderf(atan2f(dx, dy) - yaw, 6.2831853f)) <= 35.f / 57.29578f; /* (as it looks for its blows, 0x7e6960) */
+    f.held = c->held;
+    osk_actors_set_foe(c->ref_id, &f);
+}
+/* The attack it begins (engine/actor asks before every swing): 1 a blow, 2 a power attack, 0 none this time, -1 none for where its
+ * target is. TESV.exe FUN_00815710: within the attack's width (a third off), and as far as it strikes and the attack carries it. */
+static int cb_npc_begins(void *user, u32 ref, OskActorSwing *s) {
     (void)user;
     OskCombatant *c = osk_combatant_get(ref);
-    if (!c || !c->atk.n) return 1;
-    const OskAttackMood m = {cs->attack_staggered_mult, cs->power_attack_staggered_mult, cs->power_attack_blocking_mult, (u8)staggered, (u8)blocking, c->av.cur[2] <= 0.f};
+    if (!c || !c->atk.n) return fabsf(s->angle) >= 35.f ? -1 : s->dist <= s->reach;
+    OskAttackMood m = {s->style->attack_staggered_mult, s->style->power_attack_staggered_mult, s->style->power_attack_blocking_mult, (u8)s->staggered, (u8)s->blocking, c->av.cur[2] <= 0.f, 0u};
+    int near = 0;
+    for (u32 i = 0; i < c->atk.n; i++) {
+        const OskAttack *a = &c->atk.a[i];
+        f32 far;
+        if (a->kind == OSK_ATTACK_BASH) continue;
+        if (!osk_actors_attack_clip(ref, a->event, c->held, &far) || s->dist > s->reach + far || far - s->dist > CB.gmst.attack_overrun) { m.out |= 1u << i; continue; }
+        if (!near) near = 1;
+        if (osk_combat_attack_off(a, s->angle) > (a->strike > 0.f ? a->strike : 35.f) * CB.gmst.attack_strike_angle_mult) m.out |= 1u << i;
+        else near = 2;
+    }
+    if (near < 2) return near ? -1 : 0;
     u32 rng = app_prng_next();
     const int k = osk_combat_attack_pick(&c->atk, &m, (f32)A.env_state.time_seconds, &rng);
     if (k < 0) return 0;
     const OskAttack *a = &c->atk.a[k];
-    *event = a->event;
+    s->event = a->event, s->held = c->held, s->pace = c->atk_pace, s->side = a->angle;
     if (a->kind != OSK_ATTACK_POWER) return 1;
     OskItemInfo w;
     const u32 form = cb_weapon_of(ref);
@@ -5770,6 +5824,7 @@ static void cb_near(OskCombatant *c, const f32 *to, const f32 *at, f32 radius) {
     if (getenv("OSK_FIGHT_TRACE")) OSK_LOGI("combat: %08x %s, %.0f damage", (unsigned)c->ref_id, near ? "strikes now" : "shoots again", (double)c->attack.weapon_damage);
 }
 /* One character's blow lands on another. */
+static int cb_in_strike(const OskCombatant *c, const f32 at[3]);
 static void cb_npc_hit_npc(OskCombatant *c, u32 i) {
     const int j = cb_cap(c->foe);
     OskCombatant *t = j >= 0 ? osk_combatant_get(c->foe) : NULL;
@@ -5778,7 +5833,7 @@ static void cb_npc_hit_npc(OskCombatant *c, u32 i) {
     const f32 dx = q[0] - p[0], dy = q[1] - p[1], d2 = dx * dx + dy * dy;
     if (c->ranged && osk_actors_has_bow(c->ref_id)) { cb_npc_looses(c, i, q, CB.caps[j].height * 0.6f); return; }
     const f32 rr = c->reach + CB.caps[i].radius + CB.caps[j].radius;
-    if (d2 > rr * rr || fabsf(q[2] - p[2]) > 160.f) return;
+    if (d2 > rr * rr || fabsf(q[2] - p[2]) > 160.f || !cb_in_strike(c, q)) return;
     cb_npc_strikes(c, t);
 }
 /* issue #4: actors the quest has in bleedout go down (osk_actors_set_bleedout) and get up when it ends. Work only while
@@ -5972,6 +6027,7 @@ static void cb_npc_strikes(OskCombatant *c, OskCombatant *t) {
         t->av.cur[0] = t->av.base[0] * 0.35f;
         app_bleedout(qs, t->ref_id);
     }
+    if (r.block_hit) osk_actors_guard_hit(t->ref_id);
     quest_hit(t->ref_id, c->ref_id, cb_weapon_of(c->ref_id), CB.by_arrow ? cb_projectile(CB.hit_ammo) : 0,
               (h.power ? OSK_QHIT_POWER : 0u) | (r.block_hit ? OSK_QHIT_BLOCKED : 0u) | (r.critical ? OSK_QHIT_CRITICAL : 0u));
     if (getenv("OSK_FIGHT_TRACE"))
@@ -6098,7 +6154,7 @@ static void cb_npc_hit_player(void *user, u32 ref) {
         f32 dx = A.player.pos[0] - p[0], dy = A.player.pos[1] - p[1];
         f32 rr = c->reach + CB.caps[i].radius + 60.f; /* T-CHARS4: from the body surface (a dragon's root is mid-body) */
         if (c->ranged && osk_actors_has_bow(ref)) { cb_npc_looses(c, i, A.player.pos, 80.f); return; }
-        if (dx * dx + dy * dy > rr * rr || fabsf(A.player.pos[2] - p[2]) > 160.f) return;
+        if (dx * dx + dy * dy > rr * rr || fabsf(A.player.pos[2] - p[2]) > 160.f || !cb_in_strike(c, A.player.pos)) return;
         cb_npc_strikes_player(c, p);
         return;
     }
@@ -6349,7 +6405,6 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     osk_inv_break_invisibility();
     app_magic_break_invisibility(0);
     OskDefense d = c->def;
-    osk_actors_incoming_attack(c->ref_id, 0x14u, A.player.pos);
     d.blocking = (u8)osk_actors_is_blocking(c->ref_id);
     d.reflect_damage = cb_reflects(c->ref_id);
     /* how hard it staggers: the weapon, the attack (only power attacks do by themselves) and what the target weighs */
@@ -6474,6 +6529,7 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
                   (power ? OSK_QHIT_POWER : 0u) | (sneak_attack ? OSK_QHIT_SNEAK : 0u) | (bash ? OSK_QHIT_BASH : 0u) |
                       (r.block_hit ? OSK_QHIT_BLOCKED : 0u) | (r.critical ? OSK_QHIT_CRITICAL : 0u));
     }
+    if (r.block_hit) osk_actors_guard_hit(c->ref_id);
     if (h.kind == OSK_HIT_BASH) app_skills_action(CB.shield_form ? OSK_SKA_BASH_SHIELD : OSK_SKA_BASH_WEAPON, 0.f);
     else if (wav >= 0 && r.damage > 0.f && !osk_actors_follower_state(c->ref_id)) /* 0x6e6fc0: no temper, arrow, draw or perk in it */
         app_skills_use(wav, offhand ? CB.offhand_xp : CB.weapon_xp);
@@ -7802,6 +7858,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
                 if (c->sees) reach = CB_BOW_RANGE;
             }
             osk_actors_set_combat_target(c->ref_id, to, reach);
+            if (tg < 3) cb_foe_seen(c, i, tg == 2 ? fk : -1);
             if (((CB.frame + i) % 30u) == 0) c->flees = (u8)cb_flees(c, i);
             osk_actors_set_combat_flee(c->ref_id, c->flees);
             if (tg == 3) osk_actors_combat_soft(c->ref_id);
@@ -17057,6 +17114,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
                          (double)A.env_state.grade_avg_luma);
         }
         if (DR.interior) osk_env_set_room(&A.env, osk_world_room_at(F->view.cam_pos));
+        if (g_osk_app_leave_out & OSK_LEAVE_IMOD) memset(&s_imod, 0, sizeof s_imod);
         osk_env_set_imod(&A.env, &s_imod);
         F->view.under_water = eye_water(F->view.cam_pos);
         osk_env_update(&A.env, dt, &A.env_state);
@@ -17201,7 +17259,11 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
 
     OSK_ZONE_BEGIN("particles"); /* T-PARTICLES: after actors & combat so spell hand art and breath track this frame's bones */
     if (!app_paused()) fxe_frame_update(dt, &F->view);
+    const u32 leave = g_osk_app_leave_out;
+    u32 kept = F->draws.count;
     osk_art_draw(&F->view, &F->draws); /* issue #4: the meshes of the game's effect models (breath cones, spells) */
+    if (leave & OSK_LEAVE_ART) F->draws.count = kept;
+    if (leave & OSK_LEAVE_MEMBRANES) F->draws.membrane_count = 0;
     OskWorldPropClock lit[32]; /* word walls, standing stones .. */
     for (u32 i = 0, n = osk_world_prop_clocks(lit, OSK_ARRAY_COUNT(lit)); i < n; i++) osk_art_clock(lit[i].mesh, lit[i].seconds);
 #ifdef __vita__
@@ -17210,8 +17272,16 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         osk_particles_set_fill_budget(osk_ptc_budget_update(&s_ptc_budget, gx ? gx->flip_late_us : -1));
     }
 #endif
+#ifdef __vita__
+    osk_body_emit_late(osk_gfx_extra_stats() ? osk_gfx_extra_stats()->flip_late_us : -1);
+#endif
     osk_particles_set_fx_share(osk_body_emit_room());
-    if (!s_undrawn) osk_particles_frame(app_paused() ? 0.f : dt, &F->view, &F->draws), osk_body_emit_frame(app_paused() ? 0.f : dt, &F->view, &F->draws);
+    if (!s_undrawn) {
+        kept = F->draws.count, osk_particles_frame(app_paused() ? 0.f : dt, &F->view, &F->draws);
+        if (leave & OSK_LEAVE_PARTICLES) F->draws.count = kept;
+        kept = F->draws.count, osk_body_emit_frame(app_paused() ? 0.f : dt, &F->view, &F->draws);
+        if (leave & OSK_LEAVE_EMIT) F->draws.count = kept;
+    }
     OSK_ZONE_END();
 
     OSK_ZONE_BEGIN("audio");

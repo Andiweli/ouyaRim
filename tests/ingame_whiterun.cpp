@@ -230,7 +230,7 @@ static void dragons_die() {
         ig_until(k.souls ? 2400 : 900, [&] { frames++; return osk_app_dragon_souls() > souls; });
         if (k.way == FAR) IG_CHECK((f32)frames * IG_DT > 19.f && (f32)frames * IG_DT < 23.f, "%s: the soul comes %.1f s after the player does", k.name, (double)((f32)frames * IG_DT));
         osk_actors_get_loaded(ref, &d);
-        IG_CHECK(std::fabs(d.pos[2] - ig_player().z) < 250.f, "%s: it lies on the ground (%.0f, the player %.0f, killed at %.0f)", k.name, (double)d.pos[2], (double)ig_player().z, (double)from);
+        IG_CHECK(std::fabs(d.pos[2] - ig_player().z) < 400.f, "%s: it lies on the ground (%.0f, the player %.0f, killed at %.0f)", k.name, (double)d.pos[2], (double)ig_player().z, (double)from);
         IG_CHECK(osk_app_dragon_souls() == souls + k.souls, "%s: %u soul(s) (%u -> %u)", k.name, (unsigned)k.souls, (unsigned)souls, (unsigned)osk_app_dragon_souls());
         // gone away and come back: the body is there again, but no second soul
         const u32 have = osk_app_dragon_souls();

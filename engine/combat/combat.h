@@ -31,6 +31,7 @@
 #ifndef OSK_COMBAT_H
 #define OSK_COMBAT_H
 
+#include <osk/anim_attacks.h>
 #include <osk/types.h>
 
 #ifdef __cplusplus
@@ -54,6 +55,8 @@ typedef struct OskCombatGmst {
     f32 block_power_mult;                     /* fBlockPowerAttackMult 0.66 */
     f32 stamina_block_base, stamina_block_mult; /* fStaminaBlockBase 0, fStaminaBlockDmgMult 0.25 */
     f32 combat_distance;                      /* fCombatDistance 141 (melee reach = weapon reach * this) */
+    f32 attack_strike_angle_mult;             /* fCombatAttackStrikeAngleMult 0.67: begun with the target this much inside its width */
+    f32 attack_overrun;                       /* fCombatAttackAllowedOverrunDistance 128: how far past the target it may carry him */
     u32 loaded;                               /* GMSTs applied from data */
     /* Skyrim LE verified block / resistance / stagger GMSTs */
     f32 armor_rating_base, armor_rating_max;  /* fArmorRatingBase 1.0, fArmorRatingMax 2.5 */
@@ -384,13 +387,14 @@ enum { OSK_MOOD_FEAR = 1, OSK_MOOD_FRENZY = 2, OSK_MOOD_CALM = 4, OSK_MOOD_RALLY
 
 /* RACE / NPC_ ATKD: the attacks an actor has with what it holds, and which one it makes (TESV.exe FUN_00815710). */
 enum { OSK_ATTACK_LIGHT = 0, OSK_ATTACK_POWER, OSK_ATTACK_BASH };
-enum { OSK_HELD_FISTS = 0, OSK_HELD_1H, OSK_HELD_2H, OSK_HELD_GREATSWORD, OSK_HELD_BOW, OSK_HELD_ANY };
+enum { OSK_HELD_FISTS = OSK_ATKH_FISTS, OSK_HELD_1H = OSK_ATKH_1H, OSK_HELD_2H = OSK_ATKH_2H, OSK_HELD_GREATSWORD = OSK_ATKH_GREATSWORD, OSK_HELD_BOW = OSK_ATKH_BOW, OSK_HELD_ANY = OSK_ATKH_ANY };
 #define OSK_ATTACKS_MAX 20
 typedef struct OskAttack {
     f32 chance, damage, stagger, stamina; /* damage: of the weapon's; stamina: of a power attack's cost */
     f32 rest, ready_at;      /* recovery time: not the same again before that */
+    f32 angle, strike;       /* degrees off its front (right is +) it is aimed at, and how wide to each side of that it reaches */
     u32 spell;               /* what it does besides the cut (a spider's poison, an atronach's fire), 0 = nothing */
-    u32 event;               /* osk_combat_event_id of its behaviour event */
+    u32 event;               /* osk_attack_event_id of its behaviour event */
     u8 kind;                 /* OSK_ATTACK_* */
 } OskAttack;
 typedef struct OskAttackList {
@@ -400,12 +404,14 @@ typedef struct OskAttackList {
 typedef struct OskAttackMood { /* what its combat style makes of the moment */
     f32 staggered, power_staggered, power_blocking; /* CSMD multipliers */
     u8 target_staggered, target_blocking, tired;    /* tired: no stamina left */
+    u32 out;                                        /* bit per attack: not from here (too far, to the side) */
 } OskAttackMood;
-u32 osk_combat_event_id(const char *event); /* case does not count */
 /* One ATKD with its event joins the list if it can be made with what is held (OSK_HELD_*): fists have events of their own, draugr
- * one set per kind of weapon. Left out: from the saddle, at a sprint, backwards, at what is beside or behind it (it turns first),
- * and with the left hand unless `event` is all a creature has. */
-void osk_combat_attack_add(OskAttackList *l, const char *event, u32 flags, f32 angle, const OskAttack *a, int held);
+ * one set per kind of weapon. Left out: from the saddle, at a sprint, backwards, and with the left hand's weapon unless that is all
+ * a creature has. */
+void osk_combat_attack_add(OskAttackList *l, const char *event, u32 flags, const OskAttack *a, int held);
+/* Degrees between where the attack is aimed and what is at `angle` from the front. */
+f32 osk_combat_attack_off(const OskAttack *a, f32 angle);
 /* Which one it makes now: drawn by chance, taken with that chance, else another (its recovery time over). -1: none this time. */
 int osk_combat_attack_pick(OskAttackList *l, const OskAttackMood *m, f32 now, u32 *rng);
 /* What the blow that lands is made of: the one it is making, or one of that kind. */
@@ -434,6 +440,8 @@ typedef struct OskCombatant {
     f32 paralyze_t;          /* seconds of paralysis remaining */
     u32 ammo;                /* what its bow or crossbow shoots (AMMO) */
     f32 speed_mult;          /* actor value SpeedMult without passing effects (100: its record, + its abilities) */
+    u8 held;                 /* OSK_HELD_*: what it strikes with */
+    f32 atk_pace;            /* how fast its swings run */
     f32 other_damage, other_reach; /* without its weapon (the race's); with it while `close` */
     f32 lost_t, far_t;       /* how long it has not noticed the player it fights / been too far from (osk_combat_lost) */
     f32 last_seen[3];        /* where the player was when it last did */

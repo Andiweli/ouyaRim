@@ -12,6 +12,7 @@
 // Writes next to --out: particles_report.txt, particles_dump.txt, particles_textures_needed.txt (for osk-tex --list).
 #include "plugin_list.h"
 #include "bsa.h"
+#include "efsh_bake.h"
 #include "cell_build.h"
 #include "esm_reader.h"
 #include "nif_chain.h"
@@ -66,6 +67,7 @@ int main(int argc, char **argv) {
     std::string menu_list; // only these models, for the menus (menu_particles.osk)
     std::vector<std::string> extra_meshes;
     std::string shader_out; // --shader-textures LIST: the textures of every effect shader (EFSH), for osk-tex
+    std::string bakes_out; // --shader-bakes PAK: their particles, palettes looked up (osk/efsh_bake.h)
     std::string magic_out; // --magic-art LIST: every magic effect's art models (issue #4), written to LIST for osk-mesh
     std::string placed_out, placed_pak; // --placed LIST PAK: what scripts place: its models, and the table of them (placed_models.h)
     std::set<std::string> magic_art; // ... the ones that came from it (many are meshes only: no warning)
@@ -80,12 +82,13 @@ int main(int argc, char **argv) {
         else if (a == "--keep-event-fx") keep_event_fx = true;
         else if (a == "--magic-art" && i + 1 < argc) magic_out = argv[++i];
         else if (a == "--shader-textures" && i + 1 < argc) shader_out = argv[++i];
+        else if (a == "--shader-bakes" && i + 1 < argc) bakes_out = argv[++i];
         else if (a == "--placed" && i + 2 < argc) placed_out = argv[++i], placed_pak = argv[++i];
         else {
             std::fprintf(stderr,
                          "usage: osk-particles --data <Skyrim Data dir> [--out particles.osk] [--plugins a,b] [--mesh m.nif]...\n"
                          "                     [--only-meshes list.txt] [--keep-event-fx] [--menu list.txt]\n"
-                         "                     [--magic-art models_out.txt] [--shader-textures out.txt] [--placed models_out.txt table_out.osk]\n");
+                         "                     [--magic-art models_out.txt] [--shader-textures out.txt] [--shader-bakes out.osk] [--placed models_out.txt table_out.osk]\n");
             return a == "-h" || a == "--help" ? 0 : 2;
         }
     }
@@ -381,6 +384,36 @@ int main(int argc, char **argv) {
         for (const std::string &t : tex) list += t + "\n";
         write_text(shader_out, list);
         std::printf("osk-particles: %zu textures of effect shaders -> %s\n", tex.size(), shader_out.c_str());
+    }
+    if (!bakes_out.empty()) {
+        BsaSet textures;
+        if (!textures.open_data_dir(data_dir, {"Textures"}, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+        std::map<u64, EfshBake> bakes;
+        for (const auto &r : lo.records()) {
+            esm::RecordData d;
+            if (r.type != tag("EFSH") || lo.winner(r.form_id) != &r || r.deleted() || !lo.read(r, d)) continue;
+            const esm::Subrecord *x = d.find(tag("DATA"));
+            if (!x) continue;
+            OskRecEfsh e{};
+            std::memcpy(&e.d, x->data, std::min<size_t>(x->size, sizeof e.d));
+            const std::string tex = esm::normalize_asset_path(d.zstring(tag("ICO2")), "textures/"), pal = esm::normalize_asset_path(d.zstring(tag("NAM9")), "textures/");
+            if (d.zstring(tag("ICO2")).empty() || d.zstring(tag("NAM9")).empty()) continue;
+            e.texture_key[OSK_EFSH_TEX_PARTICLE] = osk_path_key(tex.c_str()), e.texture_key[OSK_EFSH_TEX_PARTICLE_PALETTE] = osk_path_key(pal.c_str());
+            const u64 key = osk_efsh_bake_key(&e);
+            if (!key || bakes.count(key)) continue;
+            EfshBake b;
+            std::string why;
+            if (bake_efsh(textures, e, tex, pal, b, why)) bakes[key] = std::move(b);
+            else std::printf("osk-particles: shader %08x not baked: %s\n", r.form_id, why.c_str());
+        }
+        PakWriter pw;
+        bool ok = pw.open(bakes_out);
+        for (const auto &[key, b] : bakes) ok = ok && pw.add(key, OSK_ASSET_TEXTURE, b.payload.data(), b.payload.size(), b.name);
+        std::vector<OskEfshSquares> table;
+        for (const auto &[key, b] : bakes) table.push_back(b.squares);
+        ok = ok && pw.add(osk_path_key(OSK_EFSH_BAKE_TABLE), OSK_ASSET_RAW, table.data(), table.size() * sizeof table[0], OSK_EFSH_BAKE_TABLE);
+        if (!ok || !pw.finish()) { std::fprintf(stderr, "error: cannot write %s\n", bakes_out.c_str()); return 1; }
+        std::printf("osk-particles: particles of %zu effect shaders baked -> %s\n", bakes.size(), bakes_out.c_str());
     }
     if (!placed_out.empty()) {
         const PlacedModels pm = placed_models(lo);

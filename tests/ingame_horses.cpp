@@ -496,6 +496,7 @@ static void frost() {
 static bool south_of_whiterun(const std::string &data) {
     if (!ig_boot(data, IG_TAMRIEL, PLAIN, 0.f, 12.f)) { IG_CHECK(false, "the game starts south of Whiterun"); return false; }
     ig_read_boxes(true);
+    ig_console("tcai"); // (the wolves of the plain stay out of it)
     return true;
 }
 void ig_stables(const std::string &data) {
@@ -536,7 +537,9 @@ void ig_horses(const std::string &data) {
     ig_idle(30);
     IG_CHECK(get_on(horse, false), "up from its right");
     gaits(horse);
+    ig_console("tcai");
     fight(horse);
+    ig_console("tcai");
 
     // a save in the saddle
     const std::vector<u8> sav = ig_save();

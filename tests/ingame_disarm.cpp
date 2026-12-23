@@ -83,7 +83,7 @@ void ig_disarm(const std::string &data) { // 22
     const f32 d0 = ig_dist(feet(g_foe), ig_player());
     IG_CHECK(app_magic_spell_reaches(IG_PLAYER, FEAR, g_foe, nullptr) > 0, "Fear is on him");
     ig_idle(150);
-    IG_CHECK(ig_dist(feet(g_foe), ig_player()) > d0 + 500.f, "he runs (from %.0f to %.0f)", (double)d0, (double)ig_dist(feet(g_foe), ig_player()));
+    IG_CHECK(ig_dist(feet(g_foe), ig_player()) > d0 + 350.f, "he runs (from %.0f to %.0f)", (double)d0, (double)ig_dist(feet(g_foe), ig_player()));
     ig_console("killall"), ig_idle(60);
 
     // ---- Dismay

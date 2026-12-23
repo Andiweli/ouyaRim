@@ -3,6 +3,8 @@ extern "C" {
 #include "fx/body_emit.h"
 }
 
+#include <osk/efsh_bake.h>
+
 #include <initializer_list>
 #include <cmath>
 #include <cstdio>
@@ -171,16 +173,15 @@ static void late_frames_draw_less() {
         CHECK(keep <= 1.f && keep >= part && size >= 0.6f && size <= 1.f);
         CHECK(keep * size * size > part * 0.999f && keep * size * size < part * 1.001f);
     }
-    f32 k = 1.f;
-    k = osk_emit_ease(k, 16.7f);
-    CHECK(k == 1.f);
-    k = osk_emit_ease(k, 33.4f);
-    CHECK(k > 0.8f && k < 0.9f);
-    CHECK(osk_emit_ease(k, 400.f) > k); /* a load or a picture is not the drawing's fault */
-    for (int i = 0; i < 40; i++) k = osk_emit_ease(k, 33.4f);
-    CHECK(k == OSK_EMIT_FILL_LEAST);
-    for (int i = 0; i < 1300; i++) k = osk_emit_ease(k, 16.7f);
-    CHECK(k == 1.f);
+    /* those that hide what is behind them: whole while there is room, then smaller and smaller, never under the least */
+    CHECK(osk_emit_smaller(50000.f, 100000.f) == 1.f && osk_emit_smaller(100000.f, 100000.f) == 1.f);
+    f32 last = 1.f;
+    for (f32 want : {2e5f, 5e5f, 9e5f, 9e6f}) {
+        const f32 s = osk_emit_smaller(want, 1e5f);
+        CHECK(s <= last && s >= OSK_EMIT_SMALLEST);
+        last = s;
+    }
+    CHECK(last == OSK_EMIT_SMALLEST);
 }
 /* A shader played and stopped in the same moment (a dragon's fire) still gives off all it has: rise, stay, way out. */
 static void a_stopped_one_runs_its_time() {
@@ -197,12 +198,41 @@ static void a_stopped_one_runs_its_time() {
     OskDrawList l;
     std::memset(&v, 0, sizeof v), std::memset(&l, 0, sizeof l);
     for (int i = 0; i < 120; i++) osk_body_emit_frame(1.f / 60.f, &v, &l);
+    CHECK(osk_body_emit_room() == 1.f);
+    osk_body_emit_late(5000); /* the graphics chip was late: less at once, and it comes back */
+    CHECK(osk_body_emit_room() < 0.8f);
+    for (int i = 0; i < 2000; i++) osk_body_emit_late(5000);
+    CHECK(osk_body_emit_room() == OSK_EMIT_FILL_LEAST);
+    for (int i = 0; i < 9000; i++) osk_body_emit_late(100);
+    CHECK(osk_body_emit_room() > 0.98f);
     CHECK(osk_body_emit_live() > 100);
     for (int i = 0; i < 300; i++) osk_body_emit_frame(1.f / 60.f, &v, &l);
     CHECK(osk_body_emit_live() == 0);
 }
 
+/* The pictures the converter bakes: a shader with a palette has one, shared by those that look the same. */
+static void baked_pictures() {
+    OskRecEfsh e = shader();
+    CHECK(osk_efsh_bake_key(&e) == 0); /* no palette */
+    e.texture_key[OSK_EFSH_TEX_PARTICLE_PALETTE] = 7, e.d.flags = OSK_EFSH_F_PARTICLE_GRAY_COLOR | OSK_EFSH_F_PARTICLE_ANIMATED;
+    e.d.particle_dst_blend = 6u;
+    const u64 key = osk_efsh_bake_key(&e);
+    CHECK(key != 0);
+    OskRecEfsh f = e;
+    f.d.birth_full_count = 7.f, f.d.lifetime = 9.f; /* how many and how long: the same picture */
+    CHECK(osk_efsh_bake_key(&f) == key);
+    f.d.particle_alpha[1] = 0.25f;
+    CHECK(osk_efsh_bake_key(&f) != key);
+    f.d.particle_dst_blend = 2u; /* only adds light */
+    CHECK(osk_efsh_bake_key(&f) == 0);
+    e.d.anim_start_frame_var = 7u, e.d.anim_frame_count = 20u;
+    for (u32 v = 0; v < OSK_EFSH_BAKE_VARIANTS; v++)
+        for (u32 a = 0; a < OSK_EFSH_BAKE_AGES; a++) CHECK(osk_efsh_bake_frame(&e.d, v, ((f32)a + 0.5f) / (f32)OSK_EFSH_BAKE_AGES) < 8u);
+    CHECK(osk_efsh_bake_frame(&e.d, 3, 0.f) == 7u && osk_efsh_bake_frame(&e.d, 0, 0.f) == 0u);
+}
+
 int main() {
+    baked_pictures();
     the_big_ones_share_what_is_left();
     what_others_hide_is_left_out();
     late_frames_draw_less();

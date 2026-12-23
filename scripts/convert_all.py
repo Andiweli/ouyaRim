@@ -96,6 +96,7 @@ OPTIONAL_STAGES = ["pvs"]
 #   anims v5 (anims_turn.osk: the dragon priests' casting clips).
 #   anims v6 (anims_turn.osk: the animals' swimming clips).
 #   anims v7 (anims_turn.osk: steps to every side and back, getting up from the ground).
+#   anims v8 (every attack's own clip, those made with the other side turned about: osk/anim_attacks.h).
 #   navmesh v2 (33 meshes with a corner no triangle uses were left out, the whole of Ustengrav's first level among them).
 #   questai v8 (DNAV: hatches in a ceiling nobody gets up to; the marker into Riften's jail led through the lake).
 #   questai v9 (TRKW: the keyword a trigger volume asks for: the player's alone, a Companion's).
@@ -114,6 +115,7 @@ OPTIONAL_STAGES = ["pvs"]
 #   player v7 (first person with a shield or a torch in the left hand), doors v8 (LKCL: the lockpicking menu's own movements), ui v5
 #   (the Skeleton Key in the lock), ui v6 (tutorialmenu: the boxes that explain a thing the first time).
 #   effects v10 (magicfx.osk, particles.osk: the art of VisualEffects, Alduin's skeleton, what scripts make a body's model do).
+#   effects v11 (magicfx_tex.osk: the flames of effect shaders with their palettes looked up, osk/efsh_bake.h).
 #   werewolf: a new stage (werewolf.osk, 3 MB: the clips of the player as a werewolf, and of the change).
 #   physics v6 (everything somebody can carry has its rigid body, not only what the world places: dropped steel swords hung in
 #   the air).
@@ -121,7 +123,7 @@ OPTIONAL_STAGES = ["pvs"]
 #   records v17 (FSUB: the keywords of furniture; the smiths' lessons ask at which bench a thing was made. PRKE: a choice's fragment.
 #   XLRT: what kind of place a marker says it is itself; two of three roadside encounters found no centre and never began).
 STAGE_FORMAT = {"env": 2, "records": 17, "scripts": 3, "doors": 12, "questai": 10, "actors": 9, "player": 7, "meshes": 8, "world": 3,
-                "world2": 4, "lodblk": 2, "anims": 7, "collision": 5, "effects": 10, "ui": 6, "audio": 5, "voices": 4,
+                "world2": 4, "lodblk": 2, "anims": 8, "collision": 5, "effects": 11, "ui": 6, "audio": 5, "voices": 4,
                 "occmesh": 3, "physics": 6, "navmesh": 3, "tails": 2, "waters": 2}
 
 
@@ -786,7 +788,7 @@ class Converter:
               "effects/impacteffects/bloodsprayimpact01.nif", "effects/impacteffects/bloodsprayalduinimpact.nif",
               "effects/impacteffects/bloodspraylargeimpact01.nif", "effects/bloodspraydecap01.nif"]
         self.run(self.t("osk-particles"), "--data", D, "--out", self.o("particles.osk.tmp"), "--magic-art",
-                 S + "/magic_models.txt", "--shader-textures", S + "/shader_tex.txt", "--placed", S + "/placed_models.txt", S + "/placed.osk", *[a for m in fx for a in ("--mesh", m)])
+                 S + "/magic_models.txt", "--shader-textures", S + "/shader_tex.txt", "--shader-bakes", S + "/shader_bakes.osk", "--placed", S + "/placed_models.txt", S + "/placed.osk", *[a for m in fx for a in ("--mesh", m)])
         self.publish("particles.osk")
         if not os.path.isfile(self.o("particles_textures_needed.txt")):
             self.echo("osk-particles wrote no texture list")
@@ -824,7 +826,8 @@ class Converter:
                      self.o("textures.osk"), self.o("particles_tex.osk"), stdout=f)
         self.write_lines(M + "/tex_new.txt", self.read_lines(M + "/tex_new.raw"))  # LF ends (Windows prints CRLF)
         self.run(self.t("osk-tex"), "--outdir", M, "--data", D, "--list", M + "/tex_new.txt", "--out",
-                 self.o("magicfx_tex.osk.tmp"), *self.th)
+                 M + "/magicfx_tex.osk", *self.th)
+        merge_paks(self.o("magicfx_tex.osk.tmp"), [M + "/magicfx_tex.osk", S + "/shader_bakes.osk"])  # ... and their flames (osk/efsh_bake.h)
         self.publish("magicfx.osk")
         self.publish("magicfx_tex.osk")
         self.rmtree(S)
