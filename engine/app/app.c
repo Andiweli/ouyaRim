@@ -3877,14 +3877,22 @@ static void cb_mood(u32 ref, u8 mood, int on) {
         if (fought) quest_on_combat(ref, 0);
     }
 }
+/* Limp on the ground until it is over; whoever cannot fall stands there and does nothing. */
+static void cb_paralyze(OskCombatant *c, f32 seconds) {
+    c->paralyze_t = fmaxf(c->paralyze_t, seconds);
+    if (!osk_actors_paralyze(c->ref_id, c->paralyze_t)) osk_actors_command(c->ref_id, OSK_ACTOR_CMD_STAGGER);
+}
 #define UNSEEN_FADE_S 0.8f /* MEASURED: the original's Invisibility, from the burst of smoke to nobody there */
 static void app_magic_special(u32 target_ref, const OskMagicSpecialEvent *e) {
     if (!e) return;
     OskQuestSys *qs = osk_quest_app_sys();
     if (e->kind == OSK_MSPEC_PARALYZE && e->active && target_ref) {
         OskCombatant *pc = osk_combatant_get(target_ref);
-        if (pc) pc->paralyze_t = fmaxf(pc->paralyze_t, e->duration > 0.f ? e->duration : 3.f);
-        osk_actors_command(target_ref, OSK_ACTOR_CMD_STAGGER);
+        if (pc) cb_paralyze(pc, e->duration > 0.f ? e->duration : 3.f);
+    } else if (e->kind == OSK_MSPEC_PARALYZE && target_ref) {
+        OskCombatant *pc = osk_combatant_get(target_ref);
+        if (pc) pc->paralyze_t = 0.f; /* over, or cured */
+        osk_actors_paralyze(target_ref, 0.f);
     } else if (e->kind == OSK_MSPEC_INVISIBILITY) {
         if (target_ref && target_ref != 0x14u) osk_actors_set_presence(target_ref, e->active ? 0.f : 1.f, UNSEEN_FADE_S);
     } else if ((e->kind == OSK_MSPEC_ILLUSION || e->kind == OSK_MSPEC_TURN_UNDEAD) && target_ref) {
@@ -6285,8 +6293,7 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
             if (sr.absorb_stamina > 0.f) CB.pc.av.cur[2] = fminf(CB.pc.av.base[2], CB.pc.av.cur[2] + sr.absorb_stamina);
             if (sr.soul_trap_s > 0.f) app_magic_mark_soul_trap(c->ref_id, sr.soul_trap_s);
             if (sr.paralyze_s > 0.f) {
-                c->paralyze_t = fmaxf(c->paralyze_t, sr.paralyze_s);
-                osk_actors_command(c->ref_id, OSK_ACTOR_CMD_STAGGER);
+                cb_paralyze(c, sr.paralyze_s);
             }
             if (sr.fear_level > 0.f || sr.turn_undead_level > 0.f) {
                 OskQuestActorStats st;
@@ -7448,7 +7455,8 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
             quest_on_kill(c->ref_id, 0x14u);
         }
         if (c->mood_t > 0.f && !frozen && (c->mood_t -= dt) <= 0.f) cb_mood(c->ref_id, OSK_MOOD_FEAR, 0);
-        if (alive && osk_combatant_paralyzed(c)) {
+        if (alive && osk_combatant_paralyzed(c)) osk_actors_paralyze(c->ref_id, c->paralyze_t); /* (down again after loading) */
+        if (alive && (osk_combatant_paralyzed(c) || osk_actors_is_getting_up(c->ref_id))) {
             if (c->target) { osk_actors_set_combat_target(c->ref_id, NULL, 0.f); c->target = 0; }
             if (c->flags & OSK_CBT_F_IN_COMBAT) engaged_count++;
             continue;
@@ -7657,16 +7665,10 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
         hi.shout_flash = ms.shout_flash;
         hi.flash_stamina = CB.stamina_flash;
         CB.stamina_flash = 0;
-        /* Real weapon enchantment charge & poison badge on HUD + underwater breath bar. */
         f32 w_cur = 0.f, w_max = 0.f;
-        u32 p_charges = 0;
         hi.charge_shown[1] = CB.pc.weapon_drawn && CB.weapon_form && osk_inv_weapon_charge(CB.weapon_form, &w_cur, &w_max, NULL);
         hi.charge[1] = hi.charge_shown[1] && w_max > 0.f ? w_cur / w_max : 1.f;
         if (hi.charge_shown[1] && w_max > 0.f && w_cur <= 0.f) osk_ui_help_first(OSK_HELP_RECHARGE);
-        hi.poisoned[1] = (u8)(CB.weapon_form && osk_inv_weapon_poison_for(CB.weapon_form, NULL, &p_charges, NULL, 0) > 0 && p_charges > 0);
-        const f32 bmax = A.settings.breath_max > 0.f ? A.settings.breath_max : 20.f;
-        hi.breath = A.player.breath / bmax;
-        hi.breath_shown = (u8)(A.player.underwater && !A.player.waterbreathing);
         hi.prompt_steal = (u8)(CB.prompt[0] && (!strncmp(CB.prompt, "Steal", 5) || !strncmp(CB.prompt, "Pickpocket", 10)));
         if (CB.pc.ranged && CB.pc.weapon_drawn && CB.ammo_form) {
             hi.ammo_shown = 1;

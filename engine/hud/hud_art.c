@@ -930,25 +930,6 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
         spr_full(o, sprite("flash_stamina"), flash_alpha(&h->flash_f[1], kFlashStamina, 30, fr));
         if (se) grow(o, g0, se->x + se->w, se->y + se->h, ms);
     }
-    /* ---- underwater breath bar & poison badge overlays (drawn as rects/texts after art quads) */
-    if (!in->dead && in->breath_shown && o->rect_count + 3 <= OSK_HUD_MAX_RECTS) {
-        const int bw = 200, bh = 8, bx = (OSK_HUD_W - bw) / 2, by = 486;
-        f32 bf = clamp01(in->breath);
-        int fw = (int)(bf * (f32)bw + 0.5f);
-        o->rects[o->rect_count++] = (OskHudRect){(s16)(bx - 2), (s16)(by - 2), (s16)(bw + 4), (s16)(bh + 4), 0xC0303030u};
-        o->rects[o->rect_count++] = (OskHudRect){(s16)bx, (s16)by, (s16)bw, (s16)bh, 0xA0000000u};
-        if (fw > 0)
-            o->rects[o->rect_count++] = (OskHudRect){(s16)(bx + (bw - fw) / 2), (s16)by, (s16)fw, (s16)bh,
-                                                     bf < 0.25f ? 0xFF3040F0u : 0xFFE8C840u};
-    }
-    if (!in->dead && (in->poisoned[0] || in->poisoned[1]) && o->rect_count + 1 <= OSK_HUD_MAX_RECTS &&
-        o->text_count + 1 <= OSK_HUD_MAX_TEXTS) {
-        const int px = in->poisoned[1] ? (OSK_HUD_W - 110) : 40, py = 468;
-        o->rects[o->rect_count++] = (OskHudRect){(s16)(px - 4), (s16)(py - 2), 80, 18, 0xB0103810u};
-        OskHudText *pt = &o->texts[o->text_count++];
-        pt->x = (s16)px, pt->y = (s16)py, pt->rgba = 0xFF40E848u;
-        snprintf(pt->text, sizeof pt->text, "POISON");
-    }
     /* ---- arrow count (ShowArrowCount; ArrowInfoInstance: 0..14 fade in, PlayReverse at 299; hide = reverse from 15) */
     g0 = o->quad_count;
     {

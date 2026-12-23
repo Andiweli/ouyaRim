@@ -183,20 +183,6 @@ void osk_hud_build(OskHud *h, const OskHudInput *in, OskHudList *o) {
         if (in->charge_shown[0]) bar(o, 40, BAR_Y - 18, in->charge[0], 0xFF40C8E8u, 1.f, 0);
         if (in->charge_shown[1]) bar(o, OSK_HUD_W - 40 - BAR_W, BAR_Y - 18, in->charge[1], 0xFF40C8E8u, 1.f, 0);
     }
-    /* ---- underwater breath bar (cyan bar centred above health) */
-    if (in->breath_shown && !in->dead) {
-        const int bx = (OSK_HUD_W - BAR_W) / 2, by = BAR_Y - 22;
-        const u32 col = in->breath < 0.25f ? 0xFF3040F0u : 0xFFE8C840u; /* cyan -> warning red when low */
-        bar(o, bx, by, in->breath, col, 1.f, 1);
-        text_centred(o, OSK_HUD_W / 2, by - 18, 0xFFE8E8FFu, "BREATH");
-    }
-    /* ---- weapon poison badge (green indicator near weapon side) */
-    if (!in->dead && (in->poisoned[0] || in->poisoned[1])) {
-        const int px = in->poisoned[1] ? (OSK_HUD_W - 110) : 40;
-        const int py = BAR_Y - 38;
-        rect(o, px - 4, py - 2, 80, 18, 0xB0103810u);
-        text(o, px, py, 0xFF40E848u, "POISON");
-    }
     /* ---- texts: prompt, objective, death */
     if (in->prompt && !in->dead) {
         int steal = in->prompt_steal != 0;

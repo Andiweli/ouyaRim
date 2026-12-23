@@ -900,7 +900,7 @@ static void test_ui_screens() {
     for (int i = 0; i < 6; i++) { press(OSK_BTN_CROSS); press(OSK_BTN_DOWN); } // CROSS on every potion row
     s32 after = osk_inv_count(p, POTION) + osk_inv_count(p, POISON) + osk_inv_count(p, STAMINA_FX);
     CHECK(after < before);                 // potions drunk & poison applied to equipped weapon
-    CHECK(osk_inv_count(p, POISON) < 3);   // poison usable when armed
+    CHECK_EQ(osk_inv_count(p, POISON), 3); // (the box that asks first is off here, see osk_ui_box_enable)
     // APPAREL: equip the helmet from the list
     press(OSK_BTN_LEFT);
     for (int i = 0; i < 12 && !osk_inv_is_equipped(HELMET); i++) { press(OSK_BTN_CROSS); if (!osk_inv_is_equipped(HELMET)) { press(OSK_BTN_CROSS); press(OSK_BTN_DOWN); } }

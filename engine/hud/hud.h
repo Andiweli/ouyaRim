@@ -81,11 +81,7 @@ typedef struct OskHudInput {
     s32 item_value;
     const struct OskHudFloat *floats; /* quest markers over their targets (FloatingQuestMarkerInstance) */
     u32 float_count;
-    /* Underwater breath bar, red Steal prompt styling, active weapon poison badges */
-    f32 breath;                   /* 0..1 underwater breath remaining */
-    u8 breath_shown;              /* 1 = draw underwater breath bar */
     u8 prompt_steal;              /* 1 = render activation prompt in steal red */
-    u8 poisoned[2];               /* 1 = left / right weapon has active poison */
 } OskHudInput;
 
 typedef struct OskHudFloat { f32 x, y, alpha; } OskHudFloat; /* screen px of the marker's tip */

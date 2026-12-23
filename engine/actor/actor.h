@@ -721,6 +721,9 @@ int osk_actors_get_look_ik(u32 ref_id, OskLookIkPose *out);
 /* ---- Powered Ragdoll Hooks (bEnableHavokHit flinch + living knockdown & hkbGetUpModifier recovery) ---- */
 int osk_actors_hit_flinch(u32 ref_id, const f32 impulse[3], f32 duration);
 int osk_actors_knockdown(u32 ref_id, const f32 impulse[3], f32 getup_delay);
+/* Limp on the ground for this long from now (again while it lies: until then), then up as after a knockdown. seconds 0: over. 0: it
+ * cannot fall (dragons, riders, no ragdoll). */
+int osk_actors_paralyze(u32 ref_id, f32 seconds);
 int osk_actors_is_getting_up(u32 ref_id);
 
 /* ---- Dragon perches: rooftops and word walls a fighting dragon may land on (registered by the app from the loaded
