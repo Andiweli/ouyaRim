@@ -233,6 +233,8 @@ u32 app_magic_dispel(u32 ref, u32 spell);
  * the caller does. hit: what the app makes of it, in place of AppMagicInit.on_hit. Conjurations are left out (the quest
  * system makes those). Returns the number of effects applied. */
 u32 app_magic_script_cast(u32 caster, u32 spell, u32 target, AppMagicHitFn hit);
+/* The same for a spell that comes of a blow or a perk: nobody else tells the quests, so its effects' scripts start here. */
+u32 app_magic_spell_reaches(u32 caster, u32 spell, u32 target, AppMagicHitFn hit);
 /* What an enchanted weapon (ENCH) does to whom it strikes, on top of the blow; caster and hit as above. */
 u32 app_magic_enchant_strike(u32 caster, u32 ench, u32 target, AppMagicHitFn hit);
 u64 app_magic_enchant_art(u32 ench); /* the model an enchantment puts on its weapon, 0 = none */

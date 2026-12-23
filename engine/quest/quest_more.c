@@ -224,9 +224,7 @@ static int r_trap_hit(OskScriptCall *c, void *u) {
     const u32 who = self_of(qs, c);
     const f32 dmg = af(c, 1, 0.f), push = af(c, 2, 0.f), stagger = af(c, 10, 0.f);
     if (dmg > 0.f) osk_q_av_mod(qs, who, OSK_AV_IDX_HEALTH, -dmg);
-    /* the game's push is an impulse; PushActorAway's scale is about a tenth of it, and from 2 on it staggers [ASSUMED] */
-    const f32 force = fmaxf(fminf(0.1f * push, 10.f), stagger > 0.f ? 2.f : 0.f);
-    if (who && force > 0.f && qs->wf.push_actor_away) qs->wf.push_actor_away(qs->wf.user, arg_of(qs, c, 0), who, force);
+    if (who && (push > 0.f || stagger > 0.f) && qs->wf.push_actor_away) qs->wf.push_actor_away(qs->wf.user, arg_of(qs, c, 0), who, 0.f); /* (0: staggers) */
     return done(c);
 }
 int osk_q_detects(const OskQuestSys *qs, u32 who, u32 whom) { /* near enough to notice: how well anyone hides is not asked */

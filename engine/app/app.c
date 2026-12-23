@@ -3096,6 +3096,7 @@ static void app_on_ability_changed(u32 spell, int added);
 static OskBlessings s_bless;
 static OskCrimeSys s_crime;
 static int s_mount_prev_cam;
+static u8 s_eyes_again; /* he was knocked down: his own eyes again once he is up */
 /* app_mount.inc.h */
 static void mount_begin(u32 horse);
 static void mount_wait(f32 dt);
@@ -3882,6 +3883,25 @@ static void cb_paralyze(OskCombatant *c, f32 seconds) {
     c->paralyze_t = fmaxf(c->paralyze_t, seconds);
     if (!osk_actors_paralyze(c->ref_id, c->paralyze_t)) osk_actors_command(c->ref_id, OSK_ACTOR_CMD_STAGGER);
 }
+/* The player goes down, and lies for so long; in the third person until he is up again (as the game has it). */
+static void cb_player_falls(f32 lies) {
+    if (CB.pc.dead || s_mount.active) return;
+    if (A.camera.mode == OSK_CAMERA_FIRST) A.camera.mode = OSK_CAMERA_THIRD, s_eyes_again = 1;
+    if (CB.pc.action == OSK_BODY_ACT_FALL) CB.pc.action_len = fmaxf(CB.pc.action_len, CB.pc.action_t + lies);
+    else osk_pcombat_knock_down(&CB.pc, 0.4f, lies);
+}
+/* Off its feet and away from a point (TESV.exe 0x723fe0): PushActorAway, some blows. What cannot fall staggers. */
+static void cb_throw(u32 ref, const f32 from[3], f32 force) {
+    if (ref == 0x14u) {
+        f32 d[3] = {A.player.pos[0] - from[0], A.player.pos[1] - from[1], A.player.pos[2] + 70.f - from[2]};
+        const f32 l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        if (CB.pc.dead || s_mount.active || l < 1e-3f) return;
+        for (int k = 0; k < 3; k++) A.player.vel[k] += d[k] / l * force * 69.99125f; /* (Havok metres a second) */
+        A.player.grounded = 0;
+        cb_player_falls(3.5f); /* MEASURED: with the flight */
+    } else if (osk_actors_throw(ref, from, force)) quest_knocked(ref, OSK_QKNOCK_EXPLODE, 2.f);
+    else osk_actors_command(ref, OSK_ACTOR_CMD_STAGGER);
+}
 #define UNSEEN_FADE_S 0.8f /* MEASURED: the original's Invisibility, from the burst of smoke to nobody there */
 static void app_magic_special(u32 target_ref, const OskMagicSpecialEvent *e) {
     if (!e) return;
@@ -3893,6 +3913,9 @@ static void app_magic_special(u32 target_ref, const OskMagicSpecialEvent *e) {
         OskCombatant *pc = osk_combatant_get(target_ref);
         if (pc) pc->paralyze_t = 0.f; /* over, or cured */
         osk_actors_paralyze(target_ref, 0.f);
+    } else if (e->kind == OSK_MSPEC_PARALYZE) {
+        if (e->active) cb_player_falls(e->duration > 0.f ? e->duration : 3.f);
+        else if (CB.pc.action == OSK_BODY_ACT_FALL) CB.pc.action_len = fminf(CB.pc.action_len, CB.pc.action_t + 0.1f);
     } else if (e->kind == OSK_MSPEC_INVISIBILITY) {
         if (target_ref && target_ref != 0x14u) osk_actors_set_presence(target_ref, e->active ? 0.f : 1.f, UNSEEN_FADE_S);
     } else if ((e->kind == OSK_MSPEC_ILLUSION || e->kind == OSK_MSPEC_TURN_UNDEAD) && target_ref) {
@@ -5749,7 +5772,7 @@ static OskBlow cb_npc_perks(const OskCombatant *c, u32 target, const OskHit *h) 
 static void cb_npc_perk_spell(const OskBlow *b, const OskHit *h, const OskHitResult *r) {
     const u32 spell = r->dodged || r->reflected || r->killed ? 0u : h->kind == OSK_HIT_BASH ? osk_cperk_bash_spell(b->attacker, b->target_ref) : osk_cperk_hit_spell(b);
     s_blow_kind = 0;
-    if (spell) s_script_caster = b->attacker_ref, app_magic_script_cast(b->attacker_ref, spell, b->target_ref, script_spell_hit);
+    if (spell) s_script_caster = b->attacker_ref, app_magic_spell_reaches(b->attacker_ref, spell, b->target_ref, script_spell_hit);
 }
 static void cb_npc_strikes(OskCombatant *c, OskCombatant *t) {
     OskQuestSys *qs = osk_quest_app_sys();
@@ -6254,7 +6277,7 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     }
     if (r.crit_spell && !r.dodged) { /* the spell of a weapon's critical hit */
         s_script_caster = 0x14u;
-        app_magic_script_cast(0x14u, r.crit_spell, c->ref_id, script_spell_hit);
+        app_magic_spell_reaches(0x14u, r.crit_spell, c->ref_id, script_spell_hit);
         if (c->flags & OSK_CBT_F_DEAD) return 1; /* it died of that, and all was told */
     }
     { /* Paralyzing Strike, Bullseye, Warmaster, Deadly Bash's spell... */
@@ -6262,7 +6285,7 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
         s_blow_kind = 0;
         if (pspell) {
             s_script_caster = 0x14u;
-            app_magic_script_cast(0x14u, pspell, c->ref_id, script_spell_hit);
+            app_magic_spell_reaches(0x14u, pspell, c->ref_id, script_spell_hit);
             if (c->flags & OSK_CBT_F_DEAD) return 1;
         }
     }
@@ -6736,6 +6759,7 @@ static void cb_arrows_frame(OskAppFrame *F, f32 dt) {
 static void cb_player_spell_hit(const OskMagicHitEvent *e) {
     if (e->first) quest_hit(0x14u, e->caster, e->spell, 0, 0);
     if (e->hostile) CB.pc.combat_t = 0.f;
+    if (e->first && e->archetype == OSK_MGEF_ARCH_STAGGER && !osk_body_act_down(CB.pc.action)) osk_pcombat_stagger(&CB.pc);
     if (e->damage > 0.f && e->first) {
         const f32 k = osk_camera_hit_strength(e->damage / fmaxf(1.f, CB.pc.av.base[0]), 0, e->archetype == OSK_MGEF_ARCH_STAGGER, 0);
         osk_camera_shake_add(&A.camera, k, 0.2f + 0.35f * k);
@@ -6780,7 +6804,6 @@ static void cb_magic_hit(u32 ref, u32 npc_id, const OskMagicHitEvent *e) {
     }
     if (e->hostile && !cb_forgives(c)) cb_angers(c), c->last_hit_t = 0.f;
     if (e->first) CB.npc_hits++, quest_hit(ref, 0x14u, e->spell, 0, 0);
-    if (e->push[0] != 0.f || e->push[1] != 0.f) quest_knocked(ref, OSK_QKNOCK_EXPLODE, 0.f);
     if (e->killed) {
         c->flags |= OSK_CBT_F_DEAD;
         osk_actors_command(ref, OSK_ACTOR_CMD_DIE);
@@ -8909,35 +8932,15 @@ static void q3_set_motion_type(void *user, u32 ref, s32 mode) {
 }
 static void q3_push_actor_away(void *user, u32 src, u32 actor, f32 force) {
     (void)user;
-    if (!actor || fabsf(force) < 1e-4f || (src && actor == src)) return;
-    f32 sp[3] = {0}, ap[3] = {0};
-    int have_s = 0, have_a = 0;
-    if (src == 0x14u) { memcpy(sp, A.player.pos, 12); have_s = 1; }
-    else if (src) {
-        have_s = osk_actors_position(src, sp, NULL);
-        if (!have_s && osk_quest_app_sys()) have_s = osk_quest_ref_position(osk_quest_app_sys(), src, sp, NULL, NULL);
-    }
-    if (actor == 0x14u) { memcpy(ap, A.player.pos, 12); have_a = 1; }
-    else have_a = osk_actors_position(actor, ap, NULL);
-    f32 dx = 0.f, dy = 1.f;
-    if (have_s && have_a) {
-        dx = ap[0] - sp[0], dy = ap[1] - sp[1];
-        const f32 l = sqrtf(dx * dx + dy * dy);
-        if (l > 1e-3f) dx /= l, dy /= l;
-        else dx = 0.f, dy = 1.f;
-    }
-    const f32 mag = fminf(1200.f, fabsf(force) * 80.f) * (force < 0.f ? -1.f : 1.f);
-    const f32 dur = fminf(1.5f, fmaxf(0.25f, fabsf(force) * 0.08f));
-    const f32 vel[2] = {dx * mag, dy * mag};
-    if (actor == 0x14u) {
-        A.player.vel[0] += vel[0];
-        A.player.vel[1] += vel[1];
-        if (fabsf(force) >= 5.f) A.player.vel[2] += 180.f;
-    } else {
-        osk_actors_knockback(actor, vel, dur);
-        quest_knocked(actor, OSK_QKNOCK_EXPLODE, dur);
-        if (fabsf(force) >= 2.f) osk_actors_command(actor, OSK_ACTOR_CMD_STAGGER);
-    }
+    if (!actor || (src && actor == src)) return;
+    f32 from[3];
+    int there = 0;
+    if (src == 0x14u) memcpy(from, A.player.pos, 12), there = 1;
+    else if (src) there = osk_actors_position(src, from, NULL) || (osk_quest_app_sys() && osk_quest_ref_position(osk_quest_app_sys(), src, from, NULL, NULL));
+    if (force == 0.f || !there) {
+        if (actor == 0x14u) osk_pcombat_stagger(&CB.pc);
+        else osk_actors_command(actor, OSK_ACTOR_CMD_STAGGER);
+    } else cb_throw(actor, from, force);
 }
 static void qg_sound(void *user, u32 form, u32 ref) { (void)q3_sound_play(user, form, ref); }
 /* Sound.PlayAndWait: the script waits until the voice ends (30 s at most; at once when nothing could play) */

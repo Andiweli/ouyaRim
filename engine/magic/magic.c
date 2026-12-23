@@ -17,7 +17,6 @@ void osk_magic_gmst_defaults(OskMagicGmst *g) {
     g->skill_cost_base = 0.0025f;
     g->skill_cost_scale = 0.65f;
     g->max_resist = 85.f;
-    g->knockback_time = 0.3f;
     g->light_forward = 13.f;
     g->light_side = -28.f;
     g->light_height = -60.f;
@@ -58,7 +57,6 @@ static const MGmstField kFields[] = {
     {"fMagicCasterPCSkillCostBase", offsetof(OskMagicGmst, skill_cost_base)},
     {"fMagicPCSkillCostScale", offsetof(OskMagicGmst, skill_cost_scale)},
     {"fPlayerMaxResistance", offsetof(OskMagicGmst, max_resist)},
-    {"fKnockbackTime", offsetof(OskMagicGmst, knockback_time)},
     {"fMagicLightForwardOffset", offsetof(OskMagicGmst, light_forward)},
     {"fMagicLightSideOffset", offsetof(OskMagicGmst, light_side)},
     {"fMagicLightHeightOffset", offsetof(OskMagicGmst, light_height)},
@@ -1247,11 +1245,6 @@ static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, 
         }
         case OSK_MGEF_ARCH_STAGGER: {
             ev.magnitude = e->magnitude > ev.magnitude ? e->magnitude : ev.magnitude;
-            if (dir) { /* knockback: magnitude * PROJ impact force * 8 units/s, horizontal, for fKnockbackTime */
-                f32 h = sqrtf(dir[0] * dir[0] + dir[1] * dir[1]);
-                f32 v = e->magnitude * (s->proj.impact_force > 0.f ? s->proj.impact_force : 10.f) * 8.f;
-                if (h > 1e-4f) ev.push[0] = dir[0] / h * v, ev.push[1] = dir[1] / h * v;
-            }
             ev.archetype = OSK_MGEF_ARCH_STAGGER;
             applied++;
             break;

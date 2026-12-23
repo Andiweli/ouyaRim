@@ -686,10 +686,6 @@ static void h_hit(void *user, u32 id, const OskMagicHitEvent *e) {
     for (u32 i = 0; i < M.cap_n; i++)
         if (M.cap_ref[i] == id) npc = M.cap_npc[i];
     if (e->killed) app_magic_try_capture_soul(id, npc);
-    if (e->push[0] != 0.f || e->push[1] != 0.f) {
-        f32 v[2] = {e->push[0], e->push[1]};
-        osk_actors_knockback(id, v, M.m.gmst.knockback_time);
-    }
     if (M.on_hit) M.on_hit(id, npc, e);
     if (M.autoplay && e->first && !M.freeze_pending) { /* first contact of a stream / bolt / wave: capture freeze */
         M.freeze_pending = 1;
@@ -700,10 +696,10 @@ static void h_hit(void *user, u32 id, const OskMagicHitEvent *e) {
     }
     if (e->first || e->killed || e->archetype == OSK_MGEF_ARCH_STAGGER || (M.hits_logged++ % 60) == 0) {
         OskCombatant *c = osk_combatant_get(id);
-        OSK_LOGI("magic: %08x hit by %08x (mgef %08x arch %u)%s: %.1f damage%s%s -> health %.0f%s", (unsigned)id,
+        OSK_LOGI("magic: %08x hit by %08x (mgef %08x arch %u)%s: %.1f damage%s -> health %.0f%s", (unsigned)id,
                  (unsigned)e->spell, (unsigned)e->mgef, e->archetype, e->first ? " first" : "", (double)e->damage,
                  e->archetype == OSK_MGEF_ARCH_STAGGER ? " STAGGER" : "",
-                 (e->push[0] != 0.f || e->push[1] != 0.f) ? " +knockback" : "", c ? (double)c->av.cur[0] : -1.0,
+                 c ? (double)c->av.cur[0] : -1.0,
                  e->killed ? " KILLED" : "");
     }
 }
@@ -1743,25 +1739,27 @@ u32 app_magic_dispel(u32 ref, u32 spell) {
     }
     return n;
 }
-static u32 script_apply(u32 caster, const OskMagicSpell *s, u32 target, AppMagicHitFn hit) {
+static u32 script_apply(u32 caster, const OskMagicSpell *s, u32 target, AppMagicHitFn hit, int silent) {
     const AppMagicHitFn on_hit = M.on_hit;
     f32 pos[3] = {0.f, 0.f, 0.f};
     const f32 dir[3] = {0.f, 1.f, 0.f};
     if (target != 0x14u) osk_actors_position(target, pos, NULL);
     M.on_hit = hit;
-    M.silent = 1;
+    M.silent = silent;
     const u32 n = osk_magic_apply_spell_from(&M.m, s, caster == 0x14u ? 0u : caster ? caster : 1u, actor_id(target), 1.f, pos, dir, 1);
     M.silent = 0;
     M.on_hit = on_hit;
     return n;
 }
-u32 app_magic_script_cast(u32 caster, u32 spell, u32 target, AppMagicHitFn hit) {
+static u32 spell_reaches(u32 caster, u32 spell, u32 target, AppMagicHitFn hit, int silent) {
     static OskMagicSpell s; /* (big; the effects it leaves keep no pointer to it) */
     if (!M.ok || !spell || !osk_magic_load_spell(&M.data, spell, &s)) return 0;
     for (u32 i = 0; i < s.effect_count; i++)
         if (s.effects[i].archetype == OSK_MGEF_ARCH_SUMMON || s.effects[i].archetype == OSK_MGEF_ARCH_REANIMATE) return 0;
-    return script_apply(caster, &s, target, hit);
+    return script_apply(caster, &s, target, hit, silent);
 }
+u32 app_magic_spell_reaches(u32 caster, u32 spell, u32 target, AppMagicHitFn hit) { return spell_reaches(caster, spell, target, hit, 0); }
+u32 app_magic_script_cast(u32 caster, u32 spell, u32 target, AppMagicHitFn hit) { return spell_reaches(caster, spell, target, hit, 1); }
 /* The enchantment last struck with stays read: a trap shoots twenty darts of one kind. */
 u32 app_magic_enchant_strike(u32 caster, u32 ench, u32 target, AppMagicHitFn hit) {
     static OskMagicSpell s;
@@ -1796,7 +1794,7 @@ u32 app_magic_enchant_strike(u32 caster, u32 ench, u32 target, AppMagicHitFn hit
     }
     for (u32 i = 0; i < s.effect_count; i++)
         s.effects[i].skipped = (once[i / 32u] >> (i % 32u) & 1u) && osk_magic_actor_has_effect(&M.m, actor_id(target), s.effects[i].mgef);
-    return script_apply(caster, &s, target, hit);
+    return script_apply(caster, &s, target, hit, 0);
 }
 int app_magic_casting(void) {
     if (!M.ok) return 0;
@@ -3068,7 +3066,7 @@ void app_magic_post_body(const AppMagicFrame *f, OskFrameView *view, OskDrawList
             if (p->live && !live[i]) travel[i] = 0.f;
             if ((p->live || live[i]) && p->spell) {
                 const OskMagicSpell *s = p->spell;
-                f32 push = 0.f; /* the stagger's knockback speed (magic.c: magnitude * impact force * 8) */
+                f32 push = 0.f; /* loose things: the stagger's magnitude * the projectile's force * 8 [ASSUMED] */
                 for (u32 e = 0; e < s->effect_count; e++)
                     if (s->effects[e].archetype == OSK_MGEF_ARCH_STAGGER)
                         push = fmaxf(push, s->effects[e].magnitude * (s->proj.impact_force > 0.f ? s->proj.impact_force : 10.f) * 8.f);

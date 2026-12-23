@@ -349,8 +349,8 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
                 const OskCombatant *c = osk_combatant_get(as[i].ref_id);
                 u8 gl[3];
                 const f32 op = osk_actors_opacity(as[i].ref_id, gl);
-                if (cmd[0] == 'd' && c) printf("script: actor %08x npc %08x obeys %08x hostile %d (rule %d) fighting %d foe %08x health %.0f opacity %.2f glow %u %u %u\n", as[i].ref_id, as[i].npc_id,
-                    osk_quest_commander(qs, as[i].ref_id), (c->flags & OSK_CBT_F_HOSTILE) != 0, osk_quest_actor_hostile_as(qs, as[i].ref_id, as[i].npc_id), (c->flags & OSK_CBT_F_IN_COMBAT) != 0, c->foe, (double)c->av.cur[0], (double)op, gl[0], gl[1], gl[2]);
+                if (cmd[0] == 'd' && c) printf("script: actor %08x npc %08x obeys %08x hostile %d (rule %d) fighting %d foe %08x health %.0f mood %x lies %.1f opacity %.2f glow %u %u %u\n", as[i].ref_id, as[i].npc_id,
+                    osk_quest_commander(qs, as[i].ref_id), (c->flags & OSK_CBT_F_HOSTILE) != 0, osk_quest_actor_hostile_as(qs, as[i].ref_id, as[i].npc_id), (c->flags & OSK_CBT_F_IN_COMBAT) != 0, c->foe, (double)c->av.cur[0], (unsigned)c->mood, (double)c->paralyze_t, (double)op, gl[0], gl[1], gl[2]);
                 if (cmd[0] == 'd') printf("script: actor %08x at %.0f %.0f %.0f dead %d sneak %d height %.0f\n", as[i].ref_id, (double)as[i].pos[0], (double)as[i].pos[1], (double)as[i].pos[2], as[i].dead, as[i].sneaking, (double)as[i].cap_height);
                 else if (!as[i].dead && c && c->flags & OSK_CBT_F_HOSTILE) osk_actors_command(as[i].ref_id, OSK_ACTOR_CMD_DIE);
             }
@@ -372,7 +372,7 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
         else if (!strcmp(cmd, "stick")) {
             sscanf(a, "%f %f %f", &v[0], &v[1], &v[2]);
             const int on = SC.waited < v[2];
-            SC.stick[0] = on ? v[0] : 0.f, SC.stick[1] = on ? v[1] : 0.f;
+            SC.stick[0] = on || v[2] <= 0.f ? v[0] : 0.f, SC.stick[1] = on || v[2] <= 0.f ? v[1] : 0.f; /* (0 seconds: until the next) */
             if (on) return 0;
         }
         else if (!strcmp(cmd, "swim")) osk_app_test_swim(NULL);

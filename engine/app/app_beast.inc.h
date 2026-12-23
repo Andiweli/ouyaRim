@@ -297,10 +297,9 @@ static void beast_strikes(OskAppFrame *F) {
             s_beast_blow = bl;
             struck = cb_player_strikes(i, h, bl->power);
             s_beast_blow = NULL;
-            if (struck && bl->spell) s_script_caster = 0x14u, app_magic_script_cast(0x14u, bl->spell, ref, script_spell_hit);
+            if (struck && bl->spell) s_script_caster = 0x14u, app_magic_spell_reaches(0x14u, bl->spell, ref, script_spell_hit);
             if (struck && bl->knocks && !osk_actors_is_dead(ref)) {
-                const f32 push[3] = {qd[0] * 200.f, qd[1] * 200.f, 80.f};
-                if (osk_actors_knockdown(ref, push, 2.f)) quest_knocked(ref, OSK_QKNOCK_DOWN, 2.f);
+                cb_throw(ref, A.player.pos, bl->knocks);
             }
         } else struck = i < CB.cap_n;
     }

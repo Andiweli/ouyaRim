@@ -721,6 +721,9 @@ int osk_actors_get_look_ik(u32 ref_id, OskLookIkPose *out);
 /* ---- Powered Ragdoll Hooks (bEnableHavokHit flinch + living knockdown & hkbGetUpModifier recovery) ---- */
 int osk_actors_hit_flinch(u32 ref_id, const f32 impulse[3], f32 duration);
 int osk_actors_knockdown(u32 ref_id, const f32 impulse[3], f32 getup_delay);
+/* Thrown off its feet, away from a point (TESV.exe 0x723fe0, 0x5887d0: PushActorAway, explosions): each part of the body flies straight
+ * away from it at `force` Havok metres a second more. 0: it cannot fall. */
+int osk_actors_throw(u32 ref_id, const f32 from[3], f32 force);
 /* Limp on the ground for this long from now (again while it lies: until then), then up as after a knockdown. seconds 0: over. 0: it
  * cannot fall (dragons, riders, no ragdoll). */
 int osk_actors_paralyze(u32 ref_id, f32 seconds);
