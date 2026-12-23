@@ -2440,6 +2440,10 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
                 /* worn / read (the Nightingale armour, TG08A) */
                 int tried = 0;
                 for (u32 t = 0; t < g_bot.ntried && !tried; t++) tried = g_bot.tried[t] == ref;
+                if (!tried && g_app_does) {
+                    if (g_bot.ntried < 64) g_bot.tried[g_bot.ntried++] = ref;
+                    return g_app_does(APP_WEAR, 0, osk_q_item_base(qs, ref, NULL)) ? ref : 0;
+                }
                 if (!tried && osk_quest_item_equipped(qs, OSK_PLAYER_REF, osk_q_ref_base(qs, ref), ref)) {
                     if (g_bot.ntried < 64) g_bot.tried[g_bot.ntried++] = ref;
                     g_bot.acts++;
@@ -2539,6 +2543,7 @@ static int bot_names_quest(OskQuestSys *qs, u32 form, u32 q) {
  * that name it) where the bot is, then behind the doors of this place: step into the trigger, pull the lever, kill the
  * hostile one; then the levers here that work something (activate parents), and who is hostile here. One thing a call,
  * each once a stage. */
+static f32 g_near_only; /* > 0: only the quest's own things and levers within that, no enemies and no doors */
 static int bot_explore(OskQuestSys *qs, u32 q) {
     if (getenv("OSK_STALL_DEBUG"))
         OSK_LOGI("STALL explore %s: %u seen, act_ref %08x, bot at (%.0f %.0f) w %08x c %08x", osk_quest_edid(qs, q), (unsigned)g_bot.nseen,
@@ -2582,6 +2587,7 @@ static int bot_explore(OskQuestSys *qs, u32 q) {
         u32 hw = osk_q_trig_row(qs, ref) >= 0 ? 1 : 2;
         const int lever = !ours && !actor && g_bot.cell && qs->t.xapr && osk_rec_find(qs->t.xapr, ref);
         if (!ours && !lever && !(actor && g_bot.cell && rows[i].cell == g_bot.cell)) continue;
+        if (g_near_only > 0.f && (actor || hw == 1 || (!g_bot.cell ? rows[i].cell != 0 : rows[i].cell != g_bot.cell) || bot_d2(rows[i].pos, g_bot.pos) > g_near_only)) continue;
         f32 p[3];
         u32 w = 0, c = 0, seen = 0;
         if (!osk_quest_ref_position(qs, ref, p, &w, &c) || osk_quest_ref_disabled(qs, ref)) continue;
@@ -2603,6 +2609,7 @@ static int bot_explore(OskQuestSys *qs, u32 q) {
         best = ref, how = hw, bs = s;
         memcpy(bp, p, 12);
     }
+    if (g_near_only > 0.f && !best) return 0;
     if (!best && g_bot.cell && qs->t.door) { /* nothing here: out of the place by each of its doors (Mercer leaves when nobody looks, TG05) */
         const OskRecTableHeader *dh = (const OskRecTableHeader *)qs->t.door;
         const u32 *dk = (const u32 *)((const u8 *)qs->t.door + dh->keys_offset);

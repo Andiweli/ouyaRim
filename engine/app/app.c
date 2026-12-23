@@ -1189,6 +1189,7 @@ u32 osk_app_static_collision(u32 *table_used, u32 *pending, u32 *reclaimed, u32 
 
 static void col_reset_terrain(void);
 
+static void side_used(u32 ref); /* side_bot.inc.h */
 static u32 ref_lock(u32 ref);
 /* ------------------------------------------------------------------ doors that swing (doors.osk, osk/records_door.h)
  * A DOOR ref that leads nowhere (no OskDoorLink) opens and shuts where it stands. Whether it is open is the quest
@@ -12229,6 +12230,7 @@ static void use_frame(const OskFrameView *v) {
     s_use = u;
     if (!(IT.in.pressed & OSK_BTN_CROSS)) return;
     OSK_LOGI("app: uses %08x (%s)", (unsigned)u.ref, u.prompt);
+    side_used(u.ref);
     prop_used(u.ref);
     if (!osk_quest_is_talking_activator(qs, u.ref) || !osk_dialogue_begin(u.ref)) {
         if (osk_quest_activate(qs, u.ref, 0x14u)) {
@@ -14607,11 +14609,12 @@ static void bot_frame(f32 dt) {
                         if (!(r->flags & OSK_REFF_ACTIVATOR) || hypotf(r->pos[0] - A.player.pos[0], r->pos[1] - A.player.pos[1]) > 200.f || fabsf(r->pos[2] - A.player.pos[2]) > 200.f) continue;
                         if (osk_quest_door_open(qs, r->form_id)) continue; /* (it is open: something else holds him up) */
                         const u32 o = osk_quest_opener_of(qs, r->form_id, A.player.pos, 4000.f, lp);
-                        if (!o || (o == last && again_t > 0.f) || !osk_nav_find_path(A.player.pos, lp, lpts, OSK_NAV_MAX_PATH)) continue;
+                        if (!o || (o == last && again_t > 0.f) || (o == s_side_used && s_side_used_t < 20.f) || !osk_nav_find_path(A.player.pos, lp, lpts, OSK_NAV_MAX_PATH)) continue;
                         lever = o, lever_t = 0.f, BOT.n = 0;
                         OSK_LOGI("mq: gate %08x: to %08x, which opens it (%.0f away)", (unsigned)r->form_id, (unsigned)o, (double)hypotf(lp[0] - A.player.pos[0], lp[1] - A.player.pos[1]));
                     }
             }
+            if (lever && lever == s_side_used && s_side_used_t < 20.f) last = lever, again_t = 120.f, lever = 0, BOT.n = 0; /* pulled on the way */
             if (lever && BOT.have) {
                 s_mq_nearer_t = 0.f, s_bot_detour_t = 25.f; /* (there and back is not lost) */
                 if (hypotf(lp[0] - A.player.pos[0], lp[1] - A.player.pos[1]) < 130.f && fabsf(lp[2] - A.player.pos[2]) < 150.f) {

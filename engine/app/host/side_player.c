@@ -251,6 +251,14 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
     if (bot_wear_own(qs, q, 1) && g->how) { wore = 1; return; }
     if (wore && bot_cast(qs, q) && g->how) { wore = 0; return; }
     wore = 0;
+    /* what belongs to the quest close by (the lever before Saarthal's grate, MG02 60), then whom he could ask */
+    g_near_only = 1500.f;
+    const int near_thing = osk_quest_is_running(qs, q) && bot_explore(qs, q);
+    g_near_only = 0.f;
+    if (near_thing) {
+        if (g->how) return;
+        goto act;
+    }
     const u32 who = sp_person(qs, q);
     if (who) {
         u32 w = 0, c = 0;
@@ -303,6 +311,7 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
     }
     return;
 act: {
+    if (g->how) return; /* (a thing to put on) */
     f32 p[3];
     u32 w = 0, c = 0;
     g->how = g_bot.act_how, g->ref = g_bot.act_ref, g->item = g_bot.act_item;
@@ -327,14 +336,31 @@ static void sp_said(OskQuestSys *qs, const OskDialogueView *v, u32 pick) {
     g_pickn[pick_slot(pick_key(v->choice_topic[pick], v->speaker))]++;
     g_pickn[pick_slot(v->choice_topic[pick])]++;
 }
+/* Riften's cemetery door is barred while TG07 has the guild meet, and the marker shows it all the same (it ignores locks): he
+ * takes the way an unlocked door leads */
+static void sp_around(OskQuestSys *qs, OskQuestTarget *t) {
+    s32 lv = 0;
+    if (!t->door || osk_quest_ref_lock(qs, t->door, &lv) != 1 || lv <= 100) return;
+    OskQuestTarget o = *t;
+    const u32 at = t->container ? t->container : t->alias_ref;
+    u32 w = 0, c = 0;
+    if (!at || !osk_quest_ref_position(qs, at, o.pos, &w, &c)) return;
+    o.world = c ? 0 : w, o.cell = c, o.door = 0, o.approx = 0;
+    osk_q_route(qs, 0, &o);
+    if (getenv("OSK_SIDE_DEBUG")) OSK_LOGI("side: around %08x (lock %d): %08x", (unsigned)t->door, (int)lv, (unsigned)o.door);
+    if (!o.door || o.door == t->door) return;
+    o.in_player_space = (u8)(qs->player_cell ? o.cell == qs->player_cell : !o.cell && o.world == qs->player_world);
+    *t = o;
+}
 /* the markers; one on a load door means: through it (the Katariah's anchor chain, DB11 15) */
 static u32 sp_targets(OskQuestSys *qs, u32 q, OskQuestTarget *t, u32 cap) {
     const u32 n = bot_targets(qs, q, t, cap);
+    for (u32 i = 0; i < n; i++) sp_around(qs, &t[i]);
     for (u32 i = 0; i < n; i++)
         if (!t[i].door && t[i].alias_ref && t[i].in_player_space && osk_rec_find(qs->t.door, t[i].alias_ref)) t[i].door = t[i].alias_ref;
     return n;
 }
-static const OskSideBrain k_brain = {sp_quest, sp_over, sp_targets, sp_busy, sp_next, sp_choice, sp_said, sp_result};
+static const OskSideBrain k_brain = {sp_quest, sp_over, sp_targets, sp_around, sp_busy, sp_next, sp_choice, sp_said, sp_result};
 void side_player_init(const char *data) { /* after the app is up, for OSK_BOT=mq:... */
     OskQuestSys *qs = osk_quest_app_sys();
     const char *b = getenv("OSK_BOT");

@@ -4,7 +4,7 @@ Written by `scripts/side_quests.py` (osk-sim, the whole game code on the compute
 *finished*: from its own start to its end. *finished, helped*: the same, but he could not do one thing himself (press a thing he never had
 under the crosshair, get through to somebody), so it was done for him; that is not counted as finished.
 
-**36 of 385 finish by themselves**, 2 with a hand, 11 stop on the way, 12 do not begin, 324 not played yet.
+**38 of 385 finish by themselves**, 2 with a hand, 11 stop on the way, 10 do not begin, 324 not played yet.
 
 ## Companions: 7 of 25
 
@@ -74,7 +74,7 @@ under the crosshair, get through to somebody), so it was done for him; that is n
 | MG03_dunFellglowKeepQST | not played | | |
 | MGRitual05 | not played | | |
 
-## Thieves Guild: 4 of 34
+## Thieves Guild: 6 of 34
 
 | quest | state | stages | reason |
 |---|---|---|---|
@@ -93,9 +93,9 @@ under the crosshair, get through to somebody), so it was done for him; that is n
 | TG03 | finished | 10 20 30 40 100 110 200 |  |
 | TG04 | finished | 10 20 35 36 37 40 42 45 50 60 200 |  |
 | TG05 | finished | 10 20 30 35 40 50 60 200 |  |
-| TG06 | stuck | 10 20 25 30 40 | stage 40, running: 2400 s without a new stage, at (-150 0 40) cell 00000000 world 00016d71; open: 40 |
-| TG07 | not begun |  |  |
-| TG08A | not begun |  |  |
+| TG06 | finished | 10 20 25 30 40 50 55 60 70 200 |  |
+| TG07 | finished | 10 20 25 30 40 42 50 60 200 |  |
+| TG08A | stuck | 10 15 20 25 30 35 40 42 | stage 42, running: 2400 s without a new stage, at (1490 7484 -418) cell 00039850 world 0000003c; open: 42 |
 | TG08B | not begun |  |  |
 | TG09 | not begun |  |  |
 | TGBan | not played | | |

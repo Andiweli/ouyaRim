@@ -5,7 +5,7 @@
 #define SIDE_OBJ 60000u /* the "objective" of a goal the brain gave */
 static struct {
     u32 quest;
-    int have, hit, talked, said, ok, busy, over, barred; /* over: 1 nothing left to try */
+    int have, hit, talked, said, used, ok, busy, over, barred; /* over: 1 nothing left to try */
     OskSideGoal g;
     f32 t, at_t, hold_t, idle_t, busy_t, look_t, wait_t;
     u32 space, waited, kill; /* kill: whom he is after; s_side_kill once he is close: from there it is a fight */
@@ -17,7 +17,14 @@ static u32 side_quest(void) { return SIDE.quest; }
 static int side_presses(void) {
     if (!side_on()) return 1;
     if (!SIDE.have) return !s_side_kill;
+    if (SIDE.used) return 0;
     return SIDE.g.how == OSK_SIDE_TALK || SIDE.g.how == OSK_SIDE_USE || SIDE.g.how == OSK_SIDE_LEAVE || (SIDE.g.how == OSK_SIDE_TAKE && !SIDE.kill) || BOT.t.door;
+}
+static u32 s_side_used; /* what he used last, and how long ago: a lever is not pulled again at once for the gate it opens */
+static f32 s_side_used_t;
+static void side_used(u32 ref) { /* a lever pulled four times in a second counts four times (MG02's grate): once */
+    s_side_used = ref, s_side_used_t = 0.f;
+    if (SIDE.have && SIDE.g.how == OSK_SIDE_USE && ref == SIDE.g.ref) SIDE.used = 1;
 }
 static void side_barred(u32 door) {
     OSK_LOGI("side: NOTE: door %08x wants a key he does not have", (unsigned)door);
@@ -53,7 +60,7 @@ static u32 side_targets(OskQuestSys *qs, OskQuestTarget *t, u32 cap) {
     if (!SIDE.g.ref || !osk_quest_ref_target(qs, SIDE.g.ref, t)) {
         t->alias_ref = SIDE.g.ref, memcpy(t->pos, SIDE.g.pos, 12), t->world = SIDE.g.world, t->cell = SIDE.g.cell;
         t->in_player_space = space_is_here(t->world, t->cell);
-    }
+    } else osk_side_brain->around(qs, t);
     if (SIDE.g.how == OSK_SIDE_LEAVE && t->in_player_space) t->door = SIDE.g.ref;
     t->quest = SIDE.quest, t->objective = SIDE_OBJ;
     return 1;
@@ -62,7 +69,7 @@ static void side_done(const char *how) {
     static const char *const k[] = {"nothing", "walk into", "use", "take", "visit", "kill", "loot", "give to", "break", "leave by", "talk to", "wait", "did", "cast at", "put on"};
     if (SIDE.have) OSK_LOGI("side: %s %08x: %s (%.0f s)", k[SIDE.g.how % 15u], (unsigned)SIDE.g.ref, how, (double)SIDE.t);
     if (SIDE.have) osk_side_brain->result(osk_quest_app_sys(), &SIDE.g, SIDE.g.how == OSK_SIDE_TALK ? SIDE.said : SIDE.ok);
-    SIDE.have = SIDE.hit = SIDE.talked = SIDE.said = SIDE.barred = 0, SIDE.ok = 1, SIDE.kill = s_side_kill = 0;
+    SIDE.have = SIDE.hit = SIDE.talked = SIDE.said = SIDE.used = SIDE.barred = 0, SIDE.ok = 1, SIDE.kill = s_side_kill = 0;
     SIDE.t = SIDE.at_t = SIDE.idle_t = 0.f;
     BOT.n = 0, BOT.plan_t = 0.f;
 }
@@ -195,7 +202,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         } /* fall through */
     case OSK_SIDE_USE:
     default:
-        if (SIDE.hit && SIDE.at_t > 6.f) side_done("used");
+        if ((SIDE.hit || SIDE.used) && SIDE.at_t > 6.f) side_done("used");
         else if (SIDE.at_t > 12.f) { /* he looks all over it and never has it under the crosshair */
             const u32 base = osk_quest_ref_base(qs, g->ref);
             OSK_LOGW("side: BY HAND: %08x (base %08x, %.0f away, %.0f up) never under the crosshair", (unsigned)g->ref, (unsigned)base, (double)d, (double)dz);
@@ -211,6 +218,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
 }
 /* every frame of the run, before the walking */
 static void side_frame(OskQuestSys *qs, f32 dt) {
+    s_side_used_t += dt;
     const u32 q = osk_side_brain->quest(qs, k_mq, k_mq_n);
     const s32 st = q ? osk_quest_get_stage(qs, q) + (osk_quest_is_running(qs, q) ? 100000 : 0) : -1;
     if (q != SIDE.quest || st != SIDE.sig) {
@@ -219,11 +227,19 @@ static void side_frame(OskQuestSys *qs, f32 dt) {
         SIDE.quest = q, SIDE.sig = st, SIDE.idle_t = SIDE.busy_t = 0.f;
         MQ.since = 0.f;
     }
+    { /* round and round somebody who stands and waits for something else (Tolfdir before the grate, MG02 60: a lever) */
+        static f32 hold[3];
+        if (BOT.have && !BOT.t.door && hypotf(BOT.t.pos[0] - A.player.pos[0], BOT.t.pos[1] - A.player.pos[1]) < 700.f && hypotf(BOT.t.pos[0] - hold[0], BOT.t.pos[1] - hold[1]) < 150.f) SIDE.hold_t += dt;
+        else if (BOT.have) SIDE.hold_t = 0.f, memcpy(hold, BOT.t.pos, 12);
+    }
     if (!q || osk_dialogue_active() || DR.phase != OSK_APP_TRANSITION_NONE) return;
     if (QG.ai_driven || QG.riding || (QG.controls & OSK_QCTL_MOVEMENT)) return;
     if ((SIDE.look_t -= dt) <= 0.f) {
+        { static int dbg = -1; if (dbg < 0) dbg = getenv("OSK_SIDE_DEBUG") != NULL; /* why he does not think yet (logs) */
+          if (dbg) OSK_LOGI("side: busy %d %.0f idle %.1f hold %.0f foe %08x have %d nearer %.0f", SIDE.busy, (double)SIDE.busy_t, (double)SIDE.idle_t, (double)SIDE.hold_t, (unsigned)bot_foe(), BOT.have, (double)s_mq_nearer_t); }
         const int b = osk_side_brain->busy(qs, q);
-        if (b != SIDE.busy) SIDE.busy = b, SIDE.busy_t = 0.f;
+        if (b != SIDE.busy && ((b | SIDE.busy) & 1)) SIDE.busy_t = 0.f; /* a scene goes on; walking off and standing does not count */
+        SIDE.busy = b;
         SIDE.look_t = 0.5f;
     }
     SIDE.busy_t += dt;
@@ -231,11 +247,6 @@ static void side_frame(OskQuestSys *qs, f32 dt) {
     if (bot_foe() || (SIDE.busy && SIDE.busy_t < 75.f)) { SIDE.idle_t = 0.f; return; }
     if (SIDE.barred) BOT.have = 0, SIDE.idle_t += 3.f; /* (its marker lies behind a door he cannot open) */
     const f32 d = BOT.have ? hypotf(BOT.t.pos[0] - A.player.pos[0], BOT.t.pos[1] - A.player.pos[1]) : 0.f;
-    { /* round and round somebody who stands and waits for something else (Tolfdir before the grate, MG02 60: a lever) */
-        static f32 hold[3];
-        if (BOT.have && !BOT.t.door && d < 700.f && hypotf(BOT.t.pos[0] - hold[0], BOT.t.pos[1] - hold[1]) < 150.f) SIDE.hold_t += dt;
-        else if (BOT.have) SIDE.hold_t = 0.f, memcpy(hold, BOT.t.pos, 12);
-    }
     const int at = BOT.have && !BOT.t.door && d < 220.f && fabsf(BOT.t.pos[2] - A.player.pos[2]) < 200.f;
     if (at && BOT.t.container && SIDE.idle_t > 1.5f && SIDE.idle_t - dt <= 1.5f && (!osk_quest_ref_is_actor(qs, BOT.t.container) || osk_quest_ref_dead(qs, BOT.t.container)))
         side_loot(BOT.t.container, 0); /* the marker is on a chest or a body: what the quest wants is in it */
@@ -248,7 +259,7 @@ static void side_frame(OskQuestSys *qs, f32 dt) {
     osk_side_brain->next(qs, q, A.player.pos, DR.interior ? 0 : DR.cur_world, DR.interior ? DR.interior_cell : 0, &SIDE.g);
     if (SIDE.g.how == OSK_SIDE_DID) return;
     if (SIDE.g.how == OSK_SIDE_NOTHING) { SIDE.over = 1; return; }
-    SIDE.have = 1, SIDE.t = SIDE.at_t = SIDE.wait_t = 0.f, SIDE.hit = SIDE.talked = SIDE.said = SIDE.barred = 0, SIDE.ok = 1, SIDE.waited = 0, SIDE.kill = s_side_kill = 0;
+    SIDE.have = 1, SIDE.t = SIDE.at_t = SIDE.wait_t = 0.f, SIDE.hit = SIDE.talked = SIDE.said = SIDE.used = SIDE.barred = 0, SIDE.ok = 1, SIDE.waited = 0, SIDE.kill = s_side_kill = 0;
     SIDE.space = DR.interior ? DR.interior_cell : DR.cur_world;
     s_mq_nearer_t = 0.f, BOT.plan_t = 0.f, MQ.travel_t = 0.f, MQ.best = 1e30f, MQ.best_t = 0.f;
     OSK_LOGI("side: %s %d: next: how %u %08x %s (item %08x, %.1f h) at (%.0f %.0f %.0f) world %08x cell %08x", osk_quest_edid(qs, q), osk_quest_get_stage(qs, q),

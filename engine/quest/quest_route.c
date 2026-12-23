@@ -48,6 +48,8 @@ static struct {
     u8 *marker;          /* a PrisonMarker (DOOR 00000004): the jail's way out of the cell, nobody walks through it */
     u8 *leads;                 /* 'RGNR' as bits [regions * regions] */
     u32 regions;
+    struct Gate { u32 ref; u16 a, b; u8 open; } gate[32]; /* locked doors inside a cell that part two of its regions */
+    u32 ngate, gate_gen;
     Node *node;
     u16 *heap;
     u32 nheap;
@@ -74,9 +76,91 @@ static u32 first_into(u32 space) {
     return lo;
 }
 
+static int region_leads(u32 from, u32 to) {
+    if (!from || !to || from == to) return 1;
+    const u32 bit = from * R.regions + to;
+    return R.leads && from < R.regions && to < R.regions && (R.leads[bit >> 3] >> (bit & 7u) & 1u);
+}
+static void lead_set(u32 from, u32 to) {
+    const u32 bit = from * R.regions + to;
+    R.leads[bit >> 3] |= (u8)(1u << (bit & 7u));
+}
+/* 'RGNR' as bits: what the navmesh alone joins */
+static void leads_fill(const OskQuestSys *qs) {
+    const OskRecTableHeader *rh = (const OskRecTableHeader *)qs->t.rgnr;
+    if (!R.leads) return;
+    memset(R.leads, 0, (R.regions * R.regions + 7u) / 8u);
+    for (u32 i = 0; i < rh->count; i++) {
+        const u32 from = ((const u32 *)((const u8 *)rh + rh->keys_offset))[i];
+        const OskRecList l = ((const OskRecList *)((const u8 *)rh + rh->rows_offset))[i];
+        const u32 *to = (const u32 *)osk_rec_list(rh, l, 1);
+        for (u32 k = 0; k < l.count && from < R.regions; k++)
+            if (to[k] < R.regions) lead_set(from, to[k]);
+    }
+}
+
+/* The converter parts the floor at a locked inner door that nobody picks (a jail's gate, the Ragged Flagon's hidden door).
+ * Once that door is unlocked, open or gone, its two sides are one place: found here by the region points round it. */
+#define GATE_NEAR 256.f /* the converter's doors have both sides within 184; the next room's lock is farther (319) */
+static void gates_find(const OskQuestSys *qs) {
+    const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.refl;
+    if (!h || !qs->t.rgnp || !R.leads) return;
+    const u32 *keys = (const u32 *)((const u8 *)h + h->keys_offset);
+    const OskRecRefLoc *row = (const OskRecRefLoc *)((const u8 *)h + h->rows_offset);
+    for (u32 i = 0; i < h->count && R.ngate < sizeof R.gate / sizeof R.gate[0]; i++) {
+        const OskRecRefLoc *l = &row[i];
+        if (!(l->flags & OSK_REFL_LOCKED_BIT) || !l->cell || osk_q_fdir(qs, l->base) == 0x544E4F43u /* CONT: a chest (no table has the DOORs) */) continue;
+        const OskRecRegionMap *m = (const OskRecRegionMap *)osk_rec_find(qs->t.rgnp, l->cell);
+        if (!m || osk_rec_find(qs->t.door, keys[i])) continue;
+        const OskRecRegionPoint *p = (const OskRecRegionPoint *)osk_rec_list(qs->t.rgnp, m->points, 2);
+        f32 da = GATE_NEAR * GATE_NEAR, db = da;
+        u32 a = 0, b = 0; /* the nearest two regions */
+        for (u32 k = 0; k < m->points.count; k++) {
+            const f32 dx = (f32)p[k].pos[0] * OSK_REGION_UNIT - l->pos[0], dy = (f32)p[k].pos[1] * OSK_REGION_UNIT - l->pos[1],
+                      dz = 2.f * ((f32)p[k].pos[2] * OSK_REGION_UNIT - l->pos[2]), dd = dx * dx + dy * dy + dz * dz;
+            if (p[k].region == a) { if (dd < da) da = dd; }
+            else if (dd < da) { b = a; db = da; a = p[k].region; da = dd; }
+            else if (dd < db) { b = p[k].region; db = dd; }
+        }
+        if (a && b && a < R.regions && b < R.regions) R.gate[R.ngate++] = (struct Gate){keys[i], (u16)a, (u16)b, 0};
+    }
+    R.gate_gen = ~0u;
+    OSK_LOGI("quest: %u locked doors part the regions of their cell", (unsigned)R.ngate);
+}
+static void gates_update(const OskQuestSys *qs) {
+    const u32 gen = qs->enable_gen + qs->lock_gen + qs->door_gen;
+    if (!R.ngate || R.gate_gen == gen) return;
+    R.gate_gen = gen;
+    int changed = 0;
+    for (u32 i = 0; i < R.ngate; i++) {
+        struct Gate *g = &R.gate[i];
+        const u8 open = !osk_q_ref_is_locked(qs, g->ref) || osk_quest_door_open(qs, g->ref) || osk_quest_ref_disabled(qs, g->ref);
+        changed |= open != g->open;
+        g->open = open;
+    }
+    if (!changed) return;
+    leads_fill(qs);
+    for (u32 again = 1; again;) {
+        again = 0;
+        for (u32 i = 0; i < R.ngate; i++)
+            for (u32 side = 0; R.gate[i].open && side < 2; side++) {
+                const u32 a = side ? R.gate[i].b : R.gate[i].a, b = side ? R.gate[i].a : R.gate[i].b;
+                for (u32 x = 1; x < R.regions; x++) {
+                    if (!region_leads(x, a)) continue;
+                    for (u32 y = 1; y < R.regions; y++)
+                        if (!region_leads(x, y) && region_leads(b, y)) { lead_set(x, y); again = 1; }
+                }
+            }
+    }
+    osk_q_route_reset();
+}
+
 static int route_open(const OskQuestSys *qs) {
     if (!qs->t.door) return 0;
-    if (R.tab == qs->t.door && R.tab_nav == qs->t.dnav) return R.n != 0;
+    if (R.tab == qs->t.door && R.tab_nav == qs->t.dnav) {
+        gates_update(qs);
+        return R.n != 0;
+    }
     const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.door;
     free(R.nav), free(R.by_dest), free(R.node), free(R.heap), free(R.blind), free(R.leads), free(R.marker);
     memset(&R, 0, sizeof R);
@@ -117,15 +201,10 @@ static int route_open(const OskQuestSys *qs) {
             R.blind[i] = door_space(&R.row[e]) == dest_space(&R.row[i]) && R.nav[e]->stand == R.nav[i]->arrive;
         }
     }
-    const OskRecTableHeader *rh = (const OskRecTableHeader *)qs->t.rgnr;
-    R.leads = rh && R.regions ? (u8 *)calloc((R.regions * R.regions + 7u) / 8u, 1) : NULL;
-    for (u32 i = 0; R.leads && i < rh->count; i++) {
-        const u32 from = ((const u32 *)((const u8 *)rh + rh->keys_offset))[i];
-        const OskRecList l = ((const OskRecList *)((const u8 *)rh + rh->rows_offset))[i];
-        const u32 *to = (const u32 *)osk_rec_list(rh, l, 1);
-        for (u32 k = 0; k < l.count && from < R.regions; k++)
-            if (to[k] < R.regions) R.leads[(from * R.regions + to[k]) >> 3] |= (u8)(1u << ((from * R.regions + to[k]) & 7u));
-    }
+    R.leads = qs->t.rgnr && R.regions ? (u8 *)malloc((R.regions * R.regions + 7u) / 8u) : NULL;
+    leads_fill(qs);
+    gates_find(qs);
+    gates_update(qs);
     return n != 0;
 }
 
@@ -153,11 +232,6 @@ static u32 region_at(const OskQuestSys *qs, u32 space, const f32 pos[3]) {
         if (d < bd) { bd = d; best = p[i].region; }
     }
     return best;
-}
-static int region_leads(u32 from, u32 to) {
-    if (!from || !to || from == to) return 1;
-    const u32 bit = from * R.regions + to;
-    return R.leads && from < R.regions && to < R.regions && (R.leads[bit >> 3] >> (bit & 7u) & 1u);
 }
 int osk_quest_walk_leads(const OskQuestSys *qs, u32 world, u32 cell, const f32 from[3], const f32 to[3]) {
     const u32 space = cell ? cell : world;
