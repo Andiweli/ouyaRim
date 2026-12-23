@@ -693,8 +693,9 @@ static int r_activate(OskScriptCall *c, void *u) {
      * true) -> OnActivate ...): 306M activations, the whole VM budget every frame (DA16) */
     if (qs->n_onactivate != OSK_SCR_NONE && !ab(c, 1, 0)) {
         OskScriptValue who = osk_script_obj(aref(qs, c, 0), 0);
-        osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, f, 0);
-        if (who.v.u == f) osk_script_send_event_handled(qs->vm, osk_script_obj(f, 0), qs->n_onactivate, &who, 1); /* itself */
+        /* (scripts that come to it only now have no state yet: the event waits for them, else the ramp of TG07 stood) */
+        const int fresh = osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, f, 0);
+        if (who.v.u == f && !fresh) osk_script_send_event_handled(qs->vm, osk_script_obj(f, 0), qs->n_onactivate, &who, 1); /* itself */
         else osk_script_send_event(qs->vm, osk_script_obj(f, 0), qs->n_onactivate, &who, 1);
         osk_q_alias_event(qs, f, qs->n_onactivate, &who, 1); /* the scripts of aliases holding it hear it too */
     }

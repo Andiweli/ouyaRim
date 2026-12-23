@@ -69,6 +69,9 @@ static const Step k_steps[] = {
     {"MS05", 75, 99, OSK_SIDE_TAKE, 0x5D40Au, 0, 0}, {"MS05", 75, 99, OSK_SIDE_USE, 0x18312u, 0, 0}, {"MS05", 75, 99, OSK_SIDE_USE, 0x18318u, 0, 0}, {"MS05", 75, 99, OSK_SIDE_USE, 0x1978Cu, 0, 0},
     {"MS05", 75, 99, OSK_SIDE_TRIGGER, 0x16E90u, 0, 0}, {"MS05", 75, 99, OSK_SIDE_USE, 0x578A3u, 0, 0}, {"MS05", 75, 99, OSK_SIDE_TAKE, 0xAE325u, 0, 0}, /* (the ruby claw on its pedestal: the gates behind it open, and it is the key of the door further on) */
     {"DA16", 148, 149, OSK_SIDE_TAKE, 0xC4DAEu, 0, 0}, /* (the barrier's gem, up on the gallery he stands on) */
+    {"DB05", 10, 10, OSK_SIDE_KILL, 0x198B6u, 0, 0}, /* (she speaks from the balcony) */
+    /* Mercer's back door: a shot at what holds the ramp up, and up the ramp */
+    {"TG07", 40, 45, OSK_SIDE_VISIT, 0x75928u, 120, 0}, {"TG07", 40, 45, OSK_SIDE_CAST, 0x75924u, 0x12FD0u, 0}, {"TG07", 40, 45, OSK_SIDE_USE, 0x27EEDu, 0, 0},
     {"T03", 70, 70, OSK_SIDE_TALK, 0x1A69Fu, 0, 0},
     {"MS06", 150, 150, OSK_SIDE_LEAVE, 0x9AF54u, 0, 0}, /* (by the back door: the walls that turn have their levers on the other side) */
     {"MG01", 20, 20, OSK_SIDE_CAST, AL(6), 0x43323u, 0}, {"MG01", 21, 21, OSK_SIDE_CAST, 0x37A60u, 0x204C3u, 0},

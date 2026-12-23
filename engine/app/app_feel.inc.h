@@ -91,6 +91,12 @@ static int feel_walks(const f32 from[3], f32 pts[][3], u32 n) {
 static int feel_start(const f32 goal[3]) {
     for (u32 i = 0; i < FEEL.nno && i < OSK_ARRAY_COUNT(FEEL.no); i++)
         if (feel_dist(FEEL.no[i].from, A.player.pos) < 250.f && feel_dist(FEEL.no[i].goal, goal) < 100.f) return 0;
+    /* asked again and again from about here for the same place: the map's word is worth nothing, all the way is felt */
+    static f32 last_from[3], last_goal[3];
+    static u32 same;
+    same = feel_dist(last_from, A.player.pos) < 400.f && feel_dist(last_goal, goal) < 600.f ? same + 1u : 0;
+    memcpy(last_from, A.player.pos, 12), memcpy(last_goal, goal, 12);
+    const int strict = same >= 2u;
     if (!A.col) return 0;
     FEEL.n = (FeelNode *)calloc(FEEL_NODES, sizeof *FEEL.n), FEEL.hash = (s32 *)calloc(FEEL_HASH, sizeof(s32)), FEEL.open = (s32 *)calloc(FEEL_NODES, sizeof(s32));
     FEEL.nn = FEEL.nopen = FEEL.len = FEEL.at = 0;
@@ -111,7 +117,7 @@ static int feel_start(const f32 goal[3]) {
                     if (k < 0) continue;
                     if (FEEL.n[k].g < FEEL.n[best].g) best = (u32)k;
                     if (hypotf(q[0] - goal[0], q[1] - goal[1]) < 120.f && fabsf(q[2] - goal[2]) < (goal[2] > q[2] ? 170.f : 110.f)) found = k;
-                    else if (!(++asked & 7u)) { /* (where the map leads on from) */
+                    else if (!strict && !(++asked & 7u)) { /* (where the map leads on from) */
                         const u32 np = osk_nav_find_path(q, goal, pts, OSK_NAV_MAX_PATH);
                         if (np && !osk_nav_gated() && feel_dist(pts[np - 1], goal) < 150.f && feel_walks(q, pts, np)) found = k;
                     }

@@ -169,5 +169,20 @@ void ig_placed(const std::string &data) {
         IG_CHECK(osk_quest_door_open(ig_qs(), next), "taken, it opens the gate");
     } else IG_CHECK(false, "into Dead Men's Respite");
 
+    // the ramp behind Mercer's house (TG07): a shot through the beam that holds it brings it down, a man under it does not
+    if (ig_travel(0x00016BB4u, 0, {176589.f, -95932.f, 11160.f}, 0.f)) {
+        const u32 ramp = 0x0004EC0Bu;
+        ig_console("prid 00075928"), ig_console("enable");
+        ig_idle(60);
+        const f32 a[3] = {176589.f, -95932.f, 11260.f}, b[3] = {176182.f, -95956.f, 11612.f}, c[3] = {176589.f, -95532.f, 11260.f};
+        OskWorldPropState st{};
+        IG_CHECK(!osk_quest_shot_passes(ig_qs(), a, c), "a shot the other way hits nothing");
+        ig_idle(30);
+        IG_CHECK(!osk_world_prop_state(ramp, &st) || strcasecmp(st.anim, "Trigger01"), "the ramp stands (\"%s\")", st.anim);
+        IG_CHECK(osk_quest_shot_passes(ig_qs(), a, b) == 0x00075924u, "a shot at the beam sets it off");
+        ig_idle(60);
+        IG_CHECK(osk_world_prop_state(ramp, &st) && !strcasecmp(st.anim, "Trigger01"), "the ramp falls (\"%s\")", st.anim);
+    } else IG_CHECK(false, "into Riften");
+
     ig_budget("placed things");
 }
