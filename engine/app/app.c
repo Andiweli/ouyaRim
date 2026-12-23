@@ -1339,6 +1339,18 @@ static int opens_doors(u32 actor) {
     OskRecRace r;
     return !osk_actors_heard(actor, &o) || !o.race || !ui_row("RACE", o.race, &r, sizeof r) || !(r.flags & 0x00100000u);
 }
+static int lock_row(u32 ref, OskRecLock *l);
+/* A locked door opens for whom it belongs to, and for who carries its key (Vald walks out of Mercer Frey's yard by a gate
+ * that has no key at all: it is Vald's own). */
+static int passes_lock(OskQuestSys *qs, u32 actor, u32 door) {
+    OskRecOwn o = {0};
+    OskRecLock l;
+    if (!ref_lock(door)) return 1;
+    if ((osk_quest_owner(qs, door, &o.owner) || ui_row("UOWN", door, &o, sizeof o)) && o.owner &&
+        (o.owner == osk_quest_ref_base(qs, actor) || osk_quest_in_faction(qs, actor, o.owner)))
+        return 1;
+    return lock_row(door, &l) && l.key && osk_quest_item_count(qs, actor, l.key) > 0;
+}
 /* People open the doors they walk up to. */
 static void swing_people(OskQuestSys *qs) {
     OskActorState as[64];
@@ -1358,8 +1370,12 @@ static void swing_people(OskQuestSys *qs) {
             const f32 mx = as[k].pos[0] - SW.was[w].pos[0], my = as[k].pos[1] - SW.was[w].pos[1];
             if (mx * mx + my * my < 25.f || mx * dx + my * dy <= 0.f || !opens_doors(as[k].ref_id)) continue; /* not on the way to it, or paws */
             OskRecDoorAnim a;
-            if (ui_row("DRAN", s->base, &a, sizeof a) && !(a.flags & OSK_DOORF_HIDDEN) && !ref_lock(s->form) && osk_world_ref_enabled(s->cell, s->idx))
+            if (ui_row("DRAN", s->base, &a, sizeof a) && !(a.flags & OSK_DOORF_HIDDEN) && passes_lock(qs, as[k].ref_id, s->form) && osk_world_ref_enabled(s->cell, s->idx)) {
+                const int held = ref_lock(s->form) != 0; /* (it stays a locked door: shut again, it wants its key again) */
+                if (held) osk_quest_ref_set_locked(qs, s->form, 0);
                 osk_quest_door_use(qs, s->form, s->base, as[k].ref_id);
+                if (held) osk_quest_ref_set_locked(qs, s->form, 1);
+            }
             break;
         }
     }
@@ -14959,6 +14975,10 @@ static int bot_edge(f32 yaw) { /* it goes down more than a step a pace that way 
 /* What only a lever moves, and is shut now, is a wall to the way he plans (Dead Men's Respite: his map led through the secret
  * door beside the entrance, and he ran against it for good). One he has left behind stays shut in his mind: both ways to the
  * burial chamber of Ysgramor's Tomb are barred, and he turned round each time the other was out of sight. */
+static int bot_keyed(u32 ref) { /* no lockpick opens it, and he has no key */
+    OskRecLock l;
+    return ref_lock(ref) > 100u && !(lock_row(ref, &l) && l.key && osk_inv_count(osk_inv_player(), l.key) > 0);
+}
 static void bot_gates(void) {
     static OskNavGate g[64];
     static u32 gate_ref[64], n, cell_was;
@@ -14969,9 +14989,10 @@ static void bot_gates(void) {
     for (u32 c = 0; c < nc; c++) for (u32 i = 0; i < cells[c]->ref_count && n < 64u; i++) {
         const OskCellRef *r = &cells[c]->refs[i];
         const int pole = osk_quest_ref_base(osk_quest_app_sys(), r->form_id) == 0x18425u; /* (a row of dwarven poles: each bars a step of the way) */
-        if (!(r->flags & OSK_REFF_ACTIVATOR) || (r->sphere[3] < 90.f && !pole) || hypotf(r->pos[0] - A.player.pos[0], r->pos[1] - A.player.pos[1]) > 3000.f) continue;
+        const int door = (r->flags & OSK_REFF_DOOR) && bot_keyed(r->form_id); /* (Mercer's yard: two gates nobody has a key for, one with a lock) */
+        if ((!(r->flags & OSK_REFF_ACTIVATOR) && !door) || (r->sphere[3] < 90.f && !pole && !door) || hypotf(r->pos[0] - A.player.pos[0], r->pos[1] - A.player.pos[1]) > 3000.f) continue;
         for (u32 k = 0; k < n; k++) if (gate_ref[k] == r->form_id) { gate_ref[k] = gate_ref[--n], g[k] = g[n]; break; }
-        if (!osk_world_ref_enabled(cells[c]->id, i)) continue;
+        if (!osk_world_ref_enabled(cells[c]->id, i) || (door && osk_quest_door_open(osk_quest_app_sys(), r->form_id))) continue;
         if (pole) { /* one of a row: from half way to its neighbour to as far on the other side */
             f32 d[2] = {0.f, 0.f}, best = 60.f * 60.f;
             if (osk_quest_door_open(osk_quest_app_sys(), r->form_id)) continue; /* (it is down) */

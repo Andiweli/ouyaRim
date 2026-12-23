@@ -101,6 +101,7 @@ s32 osk_q_item_count(OskQuestSys *qs, u32 container, u32 item) {
     u32 *k = osk_q_kv(qs, KV_ITEM, container, item, 0);
     return k && (s32)*k > 0 ? (s32)*k : 0;
 }
+s32 osk_quest_item_count(OskQuestSys *qs, u32 who, u32 item) { return qs && who && item ? osk_q_item_count(qs, who, item) : 0; }
 
 #define ROLL_MAX 32
 u32 osk_q_item_base(OskQuestSys *qs, u32 ref, s32 *count) {

@@ -73,7 +73,7 @@ static const Step k_steps[] = {
     {"DB05", 10, 10, OSK_SIDE_KILL, 0x198B6u, 0, 0}, /* (she speaks from the balcony) */
     /* Mercer's back door: a shot at what holds the ramp up, and up the ramp */
     {"TG08B", 30, 33, OSK_SIDE_USE, 0xFDCD7u, 0, 3}, {"TG08B", 30, 33, OSK_SIDE_USE, 0xFDCDAu, 0, 2}, /* (one and the other within half a minute) */
-    {"TG07", 40, 45, OSK_SIDE_CAST, 0x75924u, 0x12FD0u, 0}, {"TG07", 40, 45, OSK_SIDE_USE, 0x27EEDu, 0, 0},
+    {"TG07", 40, 45, OSK_SIDE_TALK, AL(10), 0, 0}, {"TG07", 40, 45, OSK_SIDE_CAST, 0x75924u, 0x12FD0u, 0}, {"TG07", 40, 45, OSK_SIDE_USE, 0x27EEDu, 0, 0},
     {"T03", 70, 70, OSK_SIDE_TALK, 0x1A69Fu, 0, 0},
     {"MS06", 150, 150, OSK_SIDE_LEAVE, 0x9AF54u, 0, 0}, /* (by the back door: the walls that turn have their levers on the other side) */
     {"MG01", 20, 20, OSK_SIDE_CAST, AL(6), 0x43323u, 0}, {"MG01", 21, 21, OSK_SIDE_CAST, 0x37A60u, 0x204C3u, 0},

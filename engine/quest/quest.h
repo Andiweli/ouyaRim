@@ -421,6 +421,7 @@ int osk_quest_in_faction(OskQuestSys *qs, u32 actor, u32 faction);
 int osk_quest_ref_lock(const OskQuestSys *qs, u32 ref, s32 *level);
 /* T-QUEST6: the player picked / unlocked the ref (IsLocked then reports it open). */
 /* The owner a script gave a reference or cell (0 = nobody): 1 if one did. */
+s32 osk_quest_item_count(OskQuestSys *qs, u32 who, u32 item); /* GetItemCount */
 int osk_quest_owner(OskQuestSys *qs, u32 form, u32 *owner);
 /* The load door at the other end of one (XTEL), 0 = none. One lock holds both: osk_quest_ref_lock / _set_locked /
  * _set_lock_broken take either side. osk_quest_ref_lock also keeps the opening hours of places with an owner (issue #13). */
