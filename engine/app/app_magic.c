@@ -142,6 +142,7 @@ static struct {
     int (*unlock_shout)(u32 shout_form, const u32 words[3]);
     void (*on_special)(u32 target_ref, const OskMagicSpecialEvent *e);
     void (*on_mark)(const OskMagicMark *mark, const f32 at[3], const f32 dir[3], u32 id);
+    void (*on_explosion)(u32 expl, const f32 pos[3]);
     int (*foe)(void *user, u32 caster, u32 ref);
     void (*on_ability_changed)(u32 spell, int added);
     void (*on_notice)(const char *msg);
@@ -502,6 +503,27 @@ int app_magic_cast_sound(u32 spell) { /* the costliest effect's MGEF sound level
         if (cost > most) most = cost, level = (int)m.sound_level;
     }
     return level;
+}
+u32 app_magic_cast_imod(u32 spell) { /* TESV.exe 0x406c70 */
+    u32 imod = 0;
+    f32 most = -1.f;
+    if (!M.ok) return 0;
+    effect_of(spell, 0);
+    const OskMagicSpell *s = &M.fx_spell;
+    for (u32 i = 0; s->form_id == spell && i < s->effect_count; i++) {
+        OskRecMgef m;
+        if (!osk_rec_lookup_row(&M.data.mgef, s->effects[i].mgef, &m, sizeof m)) continue;
+        const f32 cost = osk_magic_effect_cost(m.base_cost, s->effects[i].magnitude, s->effects[i].duration, m.cast_type == OSK_CAST_CONCENTRATION);
+        if (cost > most) most = cost, imod = m.image_space;
+    }
+    return imod;
+}
+int app_magic_hurts(u32 spell, u32 mgef) { /* TESV.exe 0x6e9300 */
+    OskRecMgef m;
+    OskRecSpel s;
+    if (!M.ok || !osk_rec_lookup_row(&M.data.mgef, mgef, &m, sizeof m)) return 0;
+    if (!(m.flags & OSK_MGEF_F_HOSTILE) || (m.flags & OSK_MGEF_F_PAINLESS)) return 0;
+    return !(osk_rec_lookup_row(&M.data.spel, spell, &s, sizeof s) && s.type == OSK_SPEL_ABILITY);
 }
 static void effect_report(u32 ref, u32 spell, u32 mgef) { /* as the spell's record has it */
     const OskMagicEffect *e = effect_of(spell, mgef);
@@ -1350,6 +1372,7 @@ void app_magic_init(const AppMagicInit *in) {
     M.unlock_shout = in->unlock_shout;
     M.on_special = in->on_special;
     M.on_mark = in->on_mark;
+    M.on_explosion = in->on_explosion;
     M.foe = in->foe;
     M.on_ability_changed = in->on_ability_changed;
     M.on_notice = in->on_notice;
@@ -2353,6 +2376,7 @@ static void art_frame(const OskMagic *m, int ready, const f32 feet[3], const f32
             art_burst(r->spell->art_impact, r->pos, r->dir, 0.6f, &kArtImpact);
             if (M.on_mark) M.on_mark(&r->spell->mark, r->pos, r->dir, id);
         } else if (!r->live) {
+            if (r->blown && r->spell && M.on_explosion) M.on_explosion(r->spell->expl, r->pos);
             if (r->blown && r->spell) art_burst(osk_art_has(r->spell->art_expl) ? r->spell->art_expl : r->spell->art_impact, r->pos, r->dir, 0.6f, &kArtBurst);
             if (M.on_mark) M.on_mark(NULL, r->pos, r->dir, id);
         }
@@ -2365,6 +2389,7 @@ static void art_frame(const OskMagic *m, int ready, const f32 feet[3], const f32
             art_release(&MA.proj[i]);
             const OskMagicSpell *e = MA.proj_spell[i];
             if (!p->live && p->struck && e) {
+                if (M.on_explosion) M.on_explosion(e->expl, p->pos);
                 if (osk_art_has(e->art_expl)) art_burst(e->art_expl, p->pos, p->dir, 0.6f, &kArtBurst);
                 else art_burst(e->art_impact, p->pos, p->dir, 0.4f, &kArtImpact);
                 if (p->struck == 2 && M.on_mark) M.on_mark(&e->mark, p->pos, p->dir, 0);

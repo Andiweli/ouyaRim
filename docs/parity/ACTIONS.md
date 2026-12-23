@@ -70,4 +70,5 @@ The scripts and pictures stay on the development machine (the pictures show Skyr
 | **Beasts** | | | |
 | Dragon fight, its soul | Seen | g_drag | |
 | Enemies' fights and guards | Seen | f_fight | |
-| Vampirism: caught, turned, in the sun | Seen | j_vamp, k_vamp | the sun's radial blur is missing |
+| The screen when hit, near an explosion, with little health | Seen | n_flash, n_low, l_blur | |
+| Vampirism: caught, turned, in the sun | Seen | j_vamp, k_vamp | |

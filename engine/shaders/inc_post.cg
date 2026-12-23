@@ -1,0 +1,10 @@
+/* The original's ISRadialBlur: how far apart its taps lie at uv (xy = towards the middle), z = the same as a length. */
+float3 post_radial(float2 uv, float4 p0, float4 p1)
+{
+    float2 d = p1.xy - uv;
+    float l = max(length(d), 1e-4);
+    float2 ramp = max(l - float2(p0.z, p1.z), 0.0);
+    float2 k = p0.x - p0.x / (1.0 + p0.yw * ramp);
+    float n = max(k.x - k.y, 0.0);
+    return float3(d * (n / l), n);
+}

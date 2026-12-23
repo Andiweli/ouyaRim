@@ -1889,4 +1889,18 @@ the same spot.
 - Additive palette effects use a lighter shader (effect2_pal_c_sum, _ca_sum): a dragon's breath in the face costs 15.7 to 21.4 ms instead of 19.2 to 25.3.
 - Messages with the game's wording: "<spell> added", "You have contracted <disease>."; the invented "All diseases cured" is gone.
 - Script step `face 1|0`: a camera before the player's face. Scenario 27 plays vampirism from catching it to Falion's cure.
-- Not drawn: the radial blur of screen effects (sun on a vampire, soul absorption), `imad.radial_blur` in the ledger.
+
+## 1.1: what the screen does (lead/1.1-m, 2026-12-24)
+
+- **The blurs of the screen effects (IMAD) are drawn** (`engine/gfx/vita/gfx_post.c`, `post_f.cg`, `inc_post.cg`): a half-size copy of the finished
+  picture (480x272), blurred, laid over it before the fades and the HUD; only while one plays, 60 fps with all of them on. Radial blur by
+  the original's ISRadialBlur: d = centre - uv, L = |d|, f = s*(1 - 1/(1 + up*max(L - start, 0))) - s*(1 - 1/(1 + down*max(L - down_start, 0))), five taps
+  along d*f/2. Blur: towards a Gaussian of 1.5 pixels by the record's amount. Double vision: two pictures side by side.
+- Several at once as in 0xc9fc70: blur and double vision the strongest, the strongest radial blur with its own ramps and centre.
+- **The program plays some by itself** (`engine/app/app_flash.inc.h`, all rules read in TESV.exe): GetHit (00000162, strength fGetHitPainMult 1.5) at every
+  blow, about where the attacker is on the screen, and for a fall, drowning, a harmful effect at most every 1.5 s (fPainDelay); the costliest effect's
+  own (MGEF DATA @132) when the player casts; an explosion's (EXPL MNAM) within its is_radius by 1 - (d/r)^2; at 20% health and less
+  LowHealthImod every 2 s, 0.8 to 1.5 strong (at 10%), and the heartbeat sound (slow, from 10% fast).
+- `osk_imod_trigger` starts one beside those that play, `osk_imod_op` is what scripts do. Console: `imod FORM`, `rimod FORM`.
+- **Records format 17: reconvert `records`** (radial ramps and centre, EXPL imod).
+- Not drawn: depth of field (21 records), motion blur (6), bloom. HAZD MNAM (dragon fire, 2 records) is not played by the original either.

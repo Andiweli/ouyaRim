@@ -2351,7 +2351,9 @@ int main(void) {
         if (osk_ui_screen() == OSK_UI_TITLE) fade = 1.f; /* the title stands on black */
         if (osk_ui_model_alone()) fade = 0.f;
         osk_gfx_fade(fade);
-        osk_gfx_overlay(osk_ui_screen() == OSK_UI_NONE && !osk_ui_model_alone() ? F->overlay : NULL);
+        const int world_only = osk_ui_screen() == OSK_UI_NONE && !osk_ui_model_alone();
+        osk_gfx_overlay(world_only ? F->overlay : NULL);
+        osk_gfx_post(world_only ? &F->post : NULL);
         OskUiDraw ud = {draw_ui_text, NULL};
         if (osk_console_is_open()) {
             osk_console_draw(&ud);

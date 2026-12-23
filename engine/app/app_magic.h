@@ -87,6 +87,8 @@ typedef struct AppMagicInit {
     void (*on_mark)(const OskMagicMark *mark, const f32 at[3], const f32 dir[3], u32 id);
     /* Optional (appended): OskMagicHooks.foe */
     int (*foe)(void *user, u32 caster, u32 ref);
+    /* Optional (appended): a bolt or a rune ends in this EXPL. */
+    void (*on_explosion)(u32 expl, const f32 pos[3]);
 } AppMagicInit;
 
 typedef struct AppMagicFrame {
@@ -253,6 +255,8 @@ int app_magic_casting(void); /* the player: 0 not, 1 casts, 2 the same spell wit
 int app_magic_hazard_known(u32 hazd);
 void app_magic_hazard_stands(u32 hazd, const f32 pos[3]);
 f32 app_magic_hazard_life(u32 hazd); /* seconds one lasts, 0 = till it is taken away (after app_magic_hazard_known) */
+int app_magic_hurts(u32 spell, u32 mgef); /* this effect of it is felt as pain */
+u32 app_magic_cast_imod(u32 spell); /* the IMAD of its costliest effect, 0 none */
 int app_magic_explosion(u32 expl, OskRecExpl *out); /* the EXPL record, 0 = it is none */
 void app_magic_interrupt(void);               /* the player's cast breaks off */
 void app_magic_set_voice_recovery(f32 seconds); /* until the next shout */

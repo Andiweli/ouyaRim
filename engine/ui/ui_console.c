@@ -110,6 +110,8 @@ static const ConCmd k_cmds[] = {
     {"coc", {"CenterOnCell"}, "<cell> - Go to a cell", c_coc, 1},
     {"coe", {"CenterOnExterior", "CenterOnWorld"}, "<x> <y> - Go to an exterior cell", c_app, 2},
     {"tmm", {"ToggleMapMarkers"}, "<0|1> [discovered] [fast travel] - Map markers", c_tmm, 1},
+    {"imod", {"ApplyImageSpaceModifier"}, "<form> - Put a screen effect on", c_app_form, 1},
+    {"rimod", {"RemoveImageSpaceModifier"}, "<form> - Take a screen effect off", c_app_form, 1},
     {"fw", {"ForceWeather"}, "<weather> - Change the weather at once", c_app_form, 1},
     {"sw", {"SetWeather"}, "<weather> - Change the weather slowly", c_app_form, 1},
     {"rw", {"ReleaseWeatherOverride"}, "- Let the weather go its way", c_app, 0},

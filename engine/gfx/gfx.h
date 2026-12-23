@@ -306,6 +306,8 @@ void osk_gfx_black(void); /* now, over what was drawn so far; later draws go on 
 /* Full-screen colour overlay (rgba, alpha blended: c = lerp(c, rgb, a)) drawn just before the black fade: the
  * imagespace fade colour (IMAD). Persistent until changed; NULL or alpha 0 = off. */
 void osk_gfx_overlay(const f32 rgba[4]);
+/* Radial blur, blur and double vision over the world, under the fades and the HUD. Persistent until changed; NULL = none. */
+void osk_gfx_post(const OskPostFx *fx);
 
 /* Sampled GPU frame timing for benchmark routes on hardware (E4): every `period` frames (0 = off) the renderer
  * drains the previous frame before building the sample frame and waits for that frame after its scene ends, so

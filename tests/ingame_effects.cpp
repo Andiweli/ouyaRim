@@ -3,11 +3,14 @@
 //   - an enchantment that paralyses one blow in four does so, a sword of soul trapping traps
 //   - a hammer of frost freezes the player, a spider's bite poisons him, an ice wraith's freezes
 //   - Aura Whisper lights up who is near
+//   - a blow blurs the screen, and with little health it pulses
 #include "ingame_harness.h"
+#include "app/imod.h"
 
 namespace {
 constexpr u32 WOLF = 0x23ABEu, BANDIT = 0x1BCD8u, SPIDER = 0x23AABu, ICE_WRAITH = 0x23AB3u;
 constexpr u32 SOUL_TRAP = 0x4DBA4u, PETTY = 0x2E4E2u, PETTY_FULL = 0x2E4E3u, BLACK = 0x2E500u, BLACK_FULL = 0x2E504u, PARALYSIS = 0xACBBAu, TRAPS = 0x5B45Fu, AURA = 0x7097Bu, ALAIN = 0x1B074u;
+constexpr u32 GET_HIT = 0x162u, LOW_HEALTH = 0x10C445u;
 constexpr IgV3 AT = {4000.f, -20000.f, -5170.f};
 u32 spawn(u32 npc, f32 away) {
     const IgV3 p = ig_player();
@@ -80,4 +83,21 @@ void ig_effects(const std::string &data) { // 24
         IG_CHECK(ig_until(2400, [&] { return c.npc == ALAIN ? app_magic_actor_shader(IG_PLAYER, nullptr) == c.spell : on_player(c.spell); }), "%s leaves more than a wound", c.what);
         ig_console("killall"), ig_idle(60);
     }
+
+    // ---- what the screen does by itself (app_flash.inc.h)
+    app_magic_dispel(IG_PLAYER, 0);
+    ig_console("player.restoreav health 1000"), ig_idle(120);
+    IG_CHECK(!osk_imod_live(GET_HIT) && !osk_imod_live(LOW_HEALTH), "nothing on the screen");
+    ig_stand(AT, 0.f);
+    spawn(BANDIT, 200.f);
+    IG_CHECK(ig_until(2400, [] { return osk_imod_live(GET_HIT) > 0; }), "a blow blurs it");
+    ig_console("killall"), ig_idle(60);
+    IG_CHECK(!osk_imod_live(GET_HIT), "for a moment");
+    ig_console("tgm"), ig_console("player.damageav health 85");
+    IG_CHECK(ig_until(10, [] { return osk_imod_live(LOW_HEALTH) == 1; }), "with little health it pulses");
+    ig_idle(40);
+    IG_CHECK(!osk_imod_live(LOW_HEALTH), "a second");
+    IG_CHECK(ig_until(65, [] { return osk_imod_live(LOW_HEALTH) == 1; }), "every two");
+    ig_console("player.restoreav health 1000"), ig_idle(75);
+    IG_CHECK(!ig_until(150, [] { return osk_imod_live(LOW_HEALTH) > 0; }), "healed: no more");
 }

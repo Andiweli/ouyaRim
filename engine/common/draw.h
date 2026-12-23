@@ -292,6 +292,13 @@ static inline void osk_shadow_center(const OskFrameView *v, f32 c[3]) {
     for (int a = 0; a < 3; a++) c[a] = v->shadow_radius > 1.0f ? v->shadow_center[a] : at[a];
 }
 
+/* Screen effects on the finished picture (IMAD): the original's ISRadialBlur (strength, ramps, starts and middle as in the data), its
+ * blur (0 none .. 1 a soft picture, beyond that wider) and double vision (how far apart, of the screen's width). */
+typedef struct OskPostFx {
+    f32 strength, up, start, down, down_start, center[2];
+    f32 blur, twice;
+} OskPostFx;
+
 /* T-SKY: one Skyrim cloud layer to draw this frame (osk/sky.h). Producer: app (engine/env cloud state, textures
  * resolved by the asset layer), consumer: gfx sky pass (osk_gfx_set_sky_clouds). Listed in draw order. */
 typedef struct OskSkyCloudDraw {

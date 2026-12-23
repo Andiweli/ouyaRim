@@ -63,6 +63,7 @@ typedef struct OskPlayerCombat {
     f32 combat_t;            /* seconds since the last combat event */
     f32 dead_t;
     f32 last_fall_damage;
+    u8 immortal;            /* tgm, tim: nothing takes the last point of health */
     u32 hits_dealt, hits_taken, attacks;
     /* Extended Skyrim LE combat, archery, bash & death/reload state (0 = safe defaults): */
     f32 death_cam_s;         /* ragdoll / death camera duration before reload_requested (default 3.5 s) */
