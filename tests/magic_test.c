@@ -989,8 +989,14 @@ static void test_parity_archetypes_and_save(void) {
     ward.effects[0] = (OskMagicEffect){.mgef = 0x13017, .archetype = OSK_MGEF_ARCH_ACCUMULATE_MAGNITUDE, .magnitude = 40.f};
     osk_magic_equip(&g_m, OSK_MAGIC_HAND_LEFT, &ward);
     g_in.held[0] = 1;
-    run(0.6f);
-    CHECK(g_m.ward_active && g_m.ward_power >= 39.f);
+    run(0.5f); /* 40 a second, up to 1.3 times that (TESV.exe 0x6545a0, 0x59c000) */
+    CHECK(g_m.ward_active && g_m.ward_power > 19.f && g_m.ward_power < 21.5f);
+    run(1.f);
+    NEAR(g_m.ward_power, 52.f, 1e-2f);
+    osk_magic_ward_absorb(&g_m, 12.f, NULL, NULL);
+    run(0.4f);
+    NEAR(g_m.ward_power, 40.f, 1e-2f); /* struck: it waits half a second */
+    run(0.02f);
     int broke = 0;
     f32 mp_gain = 0.f;
     NEAR(osk_magic_ward_absorb(&g_m, 25.f, &broke, &mp_gain), 0.f, 1e-2f);
@@ -1077,6 +1083,85 @@ static void test_summon_lifecycle(void) {
     CHECK(g_summon_off == 1);
 }
 
+/* What casting teaches (TESV.exe 0x4098a0, 0x656a30, 0x664740, 0x6ec6a0). */
+static f32 g_xp[5];
+static void t_skill(void *u, s16 av, f32 xp) { (void)u; CHECK(av >= 18 && av <= 22); g_xp[av - 18] += xp; }
+static f32 taught(int k) { const f32 x = g_xp[k]; g_xp[k] = 0.f; return x; }
+static void test_teaching(void) {
+    setup();
+    g_m.hooks.skill_use = t_skill;
+    OskMagicSpell s;
+    make_firebolt(&s);
+    s.effects[0].skill = 20, s.effects[0].xp = 41.4f;
+    const f32 at[3] = {0.f, 0.f, 0.f};
+    /* once for every one it hits, also when dual cast; a shout, a power or a staff teaches nothing */
+    CHECK(osk_magic_apply_spell(&g_m, &s, 0x1000, 1.f, at, NULL, 1));
+    NEAR(taught(2), 41.4f, 1e-3f);
+    osk_magic_apply_spell(&g_m, &s, 0x1000, 2.2f, at, NULL, 1);
+    NEAR(taught(2), 41.4f, 1e-3f);
+    s.type = OSK_SPEL_VOICE;
+    osk_magic_apply_spell(&g_m, &s, 0x2000, 1.f, at, NULL, 1);
+    s.type = OSK_SPEL_SPELL, s.staff = 1;
+    osk_magic_apply_spell(&g_m, &s, 0x2000, 1.f, at, NULL, 1);
+    NEAR(taught(2), 0.f, 1e-6f);
+    /* healing: the share that healed */
+    memset(&s, 0, sizeof s);
+    s.cast_type = OSK_CAST_FIRE_AND_FORGET, s.skill = 22, s.effect_count = 1;
+    s.effects[0] = fx_value(0x12FD2, 24, 50.f, 0.f, 0, -1);
+    s.effects[0].skill = 22, s.effects[0].xp = 73.9f;
+    osk_magic_apply_spell(&g_m, &s, 0, 1.f, at, NULL, 1);
+    NEAR(taught(4), 0.f, 1e-6f);
+    g_av[0].cur[0] = 90.f;
+    osk_magic_apply_spell(&g_m, &s, 0, 1.f, at, NULL, 1);
+    NEAR(taught(4), 73.9f * 0.2f, 1e-2f);
+    /* armour teaches when a fight starts while it lasts, once; muffling at once */
+    memset(&s, 0, sizeof s);
+    s.cast_type = OSK_CAST_FIRE_AND_FORGET, s.skill = 18, s.effect_count = 1;
+    s.effects[0] = fx_value(0x5AD5C, 39, 40.f, 60.f, 0, -1);
+    s.effects[0].archetype = OSK_MGEF_ARCH_PEAK_VALUE_MOD, s.effects[0].flags = OSK_MGEF_F_RECOVER;
+    s.effects[0].skill = 18, s.effects[0].xp = 103.8f;
+    osk_magic_apply_spell(&g_m, &s, 0, 1.f, at, NULL, 1);
+    run(1.f);
+    NEAR(taught(0), 0.f, 1e-6f);
+    g_in.in_combat = 1;
+    run(1.f);
+    NEAR(taught(0), 103.8f, 1e-2f);
+    g_in.in_combat = 0;
+    s.effects[0].av = 57; /* water breathing */
+    osk_magic_apply_spell(&g_m, &s, 0, 1.f, at, NULL, 1);
+    run(1.f);
+    NEAR(taught(0), 0.f, 1e-6f);
+    g_in.underwater = 1;
+    run(0.1f);
+    NEAR(taught(0), 103.8f, 1e-2f);
+    g_in.underwater = 0;
+    s.effects[0].av = 144, s.effects[0].skill = 21, s.effects[0].xp = 144.2f;
+    osk_magic_apply_spell(&g_m, &s, 0, 1.f, at, NULL, 1);
+    NEAR(taught(3), 144.2f, 1e-2f);
+    /* a summon that is gone before the fight taught nothing */
+    memset(&s, 0, sizeof s);
+    s.cast_type = OSK_CAST_FIRE_AND_FORGET, s.skill = 19, s.effect_count = 1;
+    s.effects[0] = (OskMagicEffect){.mgef = 0x640B4, .archetype = OSK_MGEF_ARCH_SUMMON, .assoc = 1, .duration = 2.f, .skill = 19, .xp = 37.7f};
+    osk_magic_apply_spell(&g_m, &s, 0, 1.f, at, NULL, 1);
+    run(2.5f);
+    g_in.in_combat = 1;
+    run(0.5f);
+    NEAR(taught(1), 0.f, 1e-6f);
+    osk_magic_apply_spell(&g_m, &s, 0, 1.f, at, NULL, 1);
+    run(0.1f);
+    NEAR(taught(1), 37.7f, 1e-2f);
+    /* a ward: 34.7 a second while it fills in a fight, nothing once it is full */
+    memset(&s, 0, sizeof s);
+    s.cast_type = OSK_CAST_CONCENTRATION, s.delivery = OSK_DELIVERY_SELF, s.is_ward = 1, s.skill = 22, s.effect_count = 1;
+    s.effects[0] = (OskMagicEffect){.mgef = 0x13017, .archetype = OSK_MGEF_ARCH_ACCUMULATE_MAGNITUDE, .av = 63, .magnitude = 40.f, .skill = 22, .xp = 34.7f};
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_LEFT, &s);
+    g_in.ready = 1, g_in.held[0] = 1;
+    run(3.f);
+    NEAR(taught(4), 34.7f * 1.3f, 0.7f);
+    g_in.held[0] = 0, g_in.in_combat = 0;
+    run(0.5f);
+}
+
 int main(void) {
     test_formulas();
     test_flames();
@@ -1092,6 +1177,7 @@ int main(void) {
     test_parity_archetypes_and_save();
     test_summon_lifecycle();
     test_staff_and_npc_casts();
+    test_teaching();
     bench();
     printf("test_magic: OK\n");
     return 0;

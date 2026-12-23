@@ -20,7 +20,7 @@
  *  - Dual casting (checked in TESV.exe): cost * fMagicDualCastingCostMult; fMagicDualCastingEffectivenessBase multiplies
  *    the magnitude of effects flagged "power affects magnitude" and the duration of those flagged "power affects
  *    duration"; fMagicDualCastingTimeMult scales the charge time.
- *  - Cost: SPIT base cost (CK-computed; the auto-calc formula osk_magic_effect_cost reproduces 216/300 stored costs) *
+ *  - Cost: sum of the effects' costs (osk_magic_effect_cost), SPIT's only when set by hand (TESV.exe 0x406ef0), *
  *    (1 - (skill * fMagicCasterPCSkillCostBase) ^ fMagicPCSkillCostScale), GMSTs 0.0025 / 0.65 from Skyrim.esm.
  *  - Resistance: damage * (1 - min(resist, max)/100) * (1 - min(magic resist, max)/100), max = fPlayerMaxResistance
  *    [ENGINE 85, not in Skyrim.esm].
@@ -164,6 +164,8 @@ typedef struct OskMagicEffect {
     OskMagicGate gate;
     u8 keyword_n, from_record; /* from_record: the POWER_* flags are known, so a dual cast follows them exactly */
     u8 pad_e[2];
+    f32 xp;                  /* skill experience of one use (concentration: per second), TESV.exe 0x4098a0: the effect's own
+                              * cost (not above a cost set by hand) x MGEF skill usage multiplier */
 } OskMagicEffect;
 
 struct OskMagicHazardDef;
@@ -175,7 +177,7 @@ typedef struct OskMagicSpell {
     u32 equip;               /* ETYP form (OSK_EQUP_*) */
     u32 flags;
     f32 charge_time;
-    f32 base_cost;           /* SPIT cost (concentration: per second); formula when SPIT is 0 */
+    f32 base_cost;           /* cost (concentration: per second): the sum of the effects' costs, or SPIT's when it is set by hand */
     s16 skill;               /* governing skill actor value of the first applied effect (-1 none) */
     u16 effect_count;
     u32 min_skill;           /* MGEF minimum skill tier (0 Novice, 25 Apprentice, 50 Adept, 75 Expert, 100 Master) */
@@ -474,10 +476,11 @@ typedef struct OskMagicFrameIn {
     f32 shout_cooldown_mult; /* <= 0 counts as 1.0 (e.g. 0.80 with Blessing of Talos) */
     f32 restoration_mag_pct; /* additive % magnitude for Restoration (e.g. +10 Blessing of Mara) */
     f32 illusion_mag_pct;    /* additive % magnitude for Illusion (e.g. +25 Vampire Champion of the Night) */
-    u8 in_combat;            /* 1 = player is in combat (allows Alteration/Conjuration XP on self/summon casts) */
+    u8 in_combat;            /* 1 = player is in combat (armour spells, wards and summons teach only then) */
     u8 interior;             /* the player is in an interior cell (Detect Life ranges, storm shouts) */
     u8 free;                 /* spells cost nothing (console: tgm) */
-    u8 pad_in;
+    u8 underwater;           /* Waterbreathing teaches only then */
+    u32 detected;            /* actors the player's Detect Life / Dead shows now: each teaches */
 } OskMagicFrameIn;
 
 /* When a released fire-and-forget spell leaves the hand: the release clip's SpellFire_Event (magicbehavior.hkx, 1st and 3rd
@@ -527,7 +530,10 @@ typedef struct OskMagic {
     /* Functional Ward state (Accumulate Magnitude) */
     f32 ward_power;          /* current accumulated ward pool (absorbs incoming spell dmg + grants ward armor) */
     f32 ward_max;            /* max pool of active ward */
-    u8 ward_active, ward_broken, in_combat, pad_w;
+    u8 ward_active, ward_broken, in_combat, underwater;
+    f32 ward_wait;           /* seconds a struck ward waits before it fills again */
+    u32 detected;
+    struct { u32 mgef; s16 skill; u8 need, pad; f32 xp, left; } xp_wait[8]; /* experience of a running effect that has not been earned yet */
     f32 caster_heading;      /* last frame's player heading (radians) for ward facing cone */
     f32 caster_pos[3];       /* last frame's player feet position */
     f32 school_cost_pct[5];  /* Fortify <School> enchantment cost reduction % (Alteration..Restoration) */

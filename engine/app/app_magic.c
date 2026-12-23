@@ -2795,6 +2795,14 @@ void app_magic_pre_body(const AppMagicFrame *f) {
     /* Apply Fortify <School> enchantment cost reduction via osk_magic_set_school_cost (keep s->base_cost pure!). */
     osk_magic_set_school_cost(&M.m, M.school_cost_pct);
     in.in_combat = (u8)(M.in_combat != 0);
+    in.underwater = (u8)(f->swimming != 0);
+    if (osk_magic_has_status(&M.m, 0, OSK_MGEF_ARCH_DETECT_LIFE)) { /* how many it shows: each teaches */
+        static OskActorState as[64];
+        for (u32 i = 0, n = osk_actors_list(as, 64); i < n; i++) {
+            const f32 dx = as[i].pos[0] - f->feet[0], dy = as[i].pos[1] - f->feet[1], dz = as[i].pos[2] - f->feet[2];
+            in.detected += as[i].loaded && app_magic_detects(as[i].ref_id, sqrtf(dx * dx + dy * dy + dz * dz));
+        }
+    }
     in.interior = (u8)(f->interior != 0);
     in.free = f->free != 0;
     in.shout_cooldown_mult = M.shout_cd_mult > 0.f ? M.shout_cd_mult : 1.f;
