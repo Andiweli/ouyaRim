@@ -691,6 +691,29 @@ static void test_runtime(Env &e) {
     f32 p[3];
     u32 w = 0, c = 0;
     CHECK(osk_quest_ref_position(qs, REF_CHEST, p, &w, &c) && w == 0x3C && p[0] == 4096.f * 5);
+    { // an alias with a script hears of the load of what a script made as well (the prisoners of a war fort, CWMission04), and only near it
+        const u32 made = osk_quest_spawn(qs, NPC_WOLF, (const f32[3]){20000.f, 0, 0}, 0, 0);
+        CHECK(made != 0);
+        osk_quest_alias_force(qs, QUEST, 1, made);
+        const void *pkai0 = qs->t.pkai; // nobody's AI runs without packages, and the load pass runs with it
+        OskRecTableHeader none;
+        std::memcpy(&none, table(e, "NPC_"), sizeof none);
+        none.count = 0;
+        qs->t.pkai = &none;
+        for (int i = 0; i < 120; i++) osk_quest_sys_update(qs, 0.05f, 0);
+        OskQuestAiStats a0, a1;
+        osk_quest_ai_stats(qs, &a0);
+        osk_quest_sys_set_player(qs, (const f32[3]){19900.f, 0, 0}, 0x3C, 0);
+        for (int i = 0; i < 120; i++) osk_quest_sys_update(qs, 0.05f, 0);
+        osk_quest_ai_stats(qs, &a1);
+        CHECK(a1.load_events == a0.load_events + 1);
+        osk_quest_sys_set_player(qs, (const f32[3]){0, 0, 0}, 0x3C, 0);
+        for (int i = 0; i < 120; i++) osk_quest_sys_update(qs, 0.05f, 0);
+        osk_quest_ai_stats(qs, &a0);
+        CHECK(a0.unload_events == a1.unload_events + 1);
+        osk_quest_alias_force(qs, QUEST, 1, REF_CHEST);
+        qs->t.pkai = pkai0;
+    }
     // Stop clears aliases, after a moment: the last fragments still use them (T-QUEST8)
     const u32 fill0 = osk_quest_alias_ref(qs, QUEST, 0);
     osk_quest_stop(qs, QUEST);
