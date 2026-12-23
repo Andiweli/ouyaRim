@@ -3007,6 +3007,14 @@ static void scan_begin(OskQuestSys *qs) {
     }
 }
 
+/* Nobody walks him any more and it was his own day he went about, no script put him there: his schedule has him again. (Skulvar
+ * was taken home for the night and stayed there for good: far from the player he got no slot, and in his house he is far.) */
+static void back_to_schedule(OskQuestSys *qs, u32 ref) {
+    RefState *r = osk_q_ref(qs, ref, 0);
+    if (!r || (r->flags & (RS_MOVED | RS_DYNAMIC)) != RS_MOVED || RS_PLACE(r->flags) || osk_q_ref_loaded(qs, ref) || !osk_q_refl(qs, ref)) return;
+    r->flags &= ~(u32)RS_MOVED;
+    osk_q_bump_enable_gen(qs);
+}
 static void scan_step(OskQuestSys *qs) {
     if (!s_scan.active || s_scan.qs != qs || s_scan.nquest != qs->nquest || s_scan.nqapk != qs->nqapk ||
         s_scan.nqnpk != qs->nqnpk) {
@@ -3083,6 +3091,7 @@ static void scan_step(OskQuestSys *qs) {
         if (keep) continue;
         if (a->pkg && !a->done) send_pkg_event(qs, a, qs->n_onpackageend, a->pkg);
         dismount(qs, a);
+        if (a->src == AI_SRC_NPC || a->src == AI_SRC_NONE) back_to_schedule(qs, a->ref);
         memset(a, 0, sizeof *a);
         qs->ai_ref[i] = 0;
         qs->ai_st.tracked--;

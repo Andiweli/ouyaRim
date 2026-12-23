@@ -3078,6 +3078,7 @@ static int s_mount_prev_cam;
 static void mount_begin(u32 horse);
 static void mount_wait(f32 dt);
 static void mount_resume_frame(void);
+static void mount_strays(void);
 static void mount_off_now(void);
 static void mount_left(void);
 static u32 mount_directive(OskActorDirective *ad);
@@ -11148,6 +11149,7 @@ static void quest_step(f32 dt, const OskInput *in) {
     hazards_frame(dt);
     people_frame(dt);
     mount_resume_frame();
+    mount_strays();
     mount_wait(dt);
     qg_directives(dt); /* T-QUEST */
     script_moves_frame(dt);
@@ -16901,6 +16903,7 @@ static int con_kill(void *u, u32 ref) {
     c->av.cur[0] = 0.f;
     c->flags |= OSK_CBT_F_DEAD;
     osk_actors_command(ref, OSK_ACTOR_CMD_DIE);
+    quest_on_kill(ref, 0); /* (OnDeath, as in the game) */
     return 1;
 }
 /* A dead actor gets up, whole (the quest system has it alive again). 0 = it was not lying here. */

@@ -49,6 +49,7 @@ static void mount_horse_values(u32 horse) {
 
 static void mount_seated(u32 horse) {
     if (osk_quest_app_sys() && !mount_is_stealing(horse)) osk_quest_set_last_horse(osk_quest_app_sys(), horse);
+    osk_quest_horse_ridden(osk_quest_app_sys(), horse);
     s_mount_prev_cam = A.camera.mode;
     if (A.camera.mode == OSK_CAMERA_FIRST) A.camera.mode = OSK_CAMERA_THIRD, A.camera.distance = 0.f;
     MT.want = 0;
@@ -110,6 +111,19 @@ static void mount_resume_frame(void) {
     mount_seated(horse);
     MT.at_once = 1, MT.cam_t = 1.f;
     OSK_LOGI("app: on horse %08x again", (unsigned)horse);
+}
+
+/* Horses left somewhere that are not (or no longer) the player's walk home by their packages while they can be seen; out of
+ * sight nobody walks them, so they are there. */
+static void mount_strays(void) {
+    static u32 wait;
+    OskQuestSys *qs = osk_quest_app_sys();
+    u32 h[8];
+    OskActorState as;
+    if (++wait % 64u || !qs || DR.phase != OSK_APP_TRANSITION_NONE) return;
+    const u32 n = osk_quest_horses_astray(qs, h, 8);
+    for (u32 i = 0; i < n; i++)
+        if (h[i] != s_mount.horse_ref && !osk_actors_get_loaded(h[i], &as)) osk_quest_horse_goes_home(qs, h[i], DR.interior ? NULL : A.player.pos, DR.cur_world, 9000.f);
 }
 
 /* The loading screen stays until a horse that was ridden here is there to be ridden on. */

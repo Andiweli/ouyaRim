@@ -742,6 +742,12 @@ u32 osk_quest_last_horse(const OskQuestSys *qs);
 void osk_quest_ref_place(OskQuestSys *qs, u32 ref, const f32 pos[3], f32 heading, u32 world, u32 cell);
 /* To the horse marker of that location (LCTN NAM0). 0: it has none. */
 int osk_quest_to_horse_marker(OskQuestSys *qs, u32 horse, u32 location);
+/* The player got on this horse. Those that are left and are not the last horse any more (stolen, or another one bought): they go
+ * back to where they were placed (PlayerHorseReturnToStable, the default sandbox at the editor's location). horse_goes_home puts
+ * it there, out of sight only: 0 = its place is within `near` of the player. */
+void osk_quest_horse_ridden(OskQuestSys *qs, u32 horse);
+u32 osk_quest_horses_astray(const OskQuestSys *qs, u32 *out, u32 cap);
+int osk_quest_horse_goes_home(OskQuestSys *qs, u32 horse, const f32 player[3], u32 world, f32 near);
 void osk_quest_add_stolen_value(OskQuestSys *qs, u32 faction, s32 value, int crime); /* GetStolenItemValue*: stolen from its members */
 /* ---- live state: what only the game sees, for the condition functions and natives that ask for it (quest_live.c).
  * Nothing of it is saved. Without these calls the conditions answer from what the quest module itself knows. */

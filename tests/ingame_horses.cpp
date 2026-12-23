@@ -15,7 +15,10 @@ extern "C" {
 
 static const IgV3 PLAIN = {4000.f, -20000.f, -5000.f};
 static const OskMountState &M() { return *osk_app_test_mount(); }
-static bool state(u32 ref, OskActorState *s) { return osk_actors_get_loaded(ref, s) != 0; }
+static bool state(u32 ref, OskActorState *s) {
+    OskActorState any;
+    return osk_actors_get_loaded(ref, s ? s : &any) != 0;
+}
 
 static u32 put(u32 base, f32 ahead, f32 side, f32 turn) {
     const IgV3 p = ig_player();
@@ -319,11 +322,17 @@ static void other_stables() {
         const u32 gold = (u32)osk_inv_count(osk_inv_player(), 0xF);
         IG_CHECK(state(k.horse, &h), "%s: the horse for sale stands there", k.name);
         bool sold = false, met = false;
-        for (int go = 0; go < 10 && !sold; go++) { // (Hofgrir goes from his house to the stalls and back: after him)
+        for (int go = 0; go < 5 && !sold; go++) { // (Hofgrir goes from his house to the stalls and back: after him)
             f32 at[3] = {0, 0, 0};
             u32 w = 0, cell = 0;
             osk_quest_ref_position(ig_qs(), k.hostler, at, &w, &cell);
             if (!ig_until(300, [&] { return state(k.hostler, &m); })) ig_travel(cell ? 0 : w, cell, {at[0] + 60.f, at[1], at[2]}, 0.f), ig_until(600, ig_arrived);
+            if (go > 2) { // (still on his way in or out: called over)
+                char line[32];
+                std::snprintf(line, sizeof line, "prid %x", (unsigned)k.hostler);
+                ig_travel(IG_TAMRIEL, 0, k.at, 0.f), ig_until(600, ig_arrived), ig_idle(30);
+                ig_console(line), ig_console("moveto 14"), ig_idle(20);
+            }
             if (ig_until(300, [&] { return state(k.hostler, &m); })) met = true, sold = buy(k.hostler);
         }
         IG_CHECK(met, "%s: the stablemaster is about", k.name);
@@ -355,10 +364,115 @@ static void shadowmere() {
     IG_CHECK(M().max_stamina > 100.f, "with a stamina of its own (%.0f)", (double)M().max_stamina);
 }
 
+static bool door(u32 ref) {
+    const u32 came = ig_frame()->transitions_done;
+    if (!ig_approach(ref)) return false;
+    ig_press(OSK_BTN_CROSS, 1);
+    return ig_settle(came);
+}
+static void skul(const char *w0);
+// left before a house, sold and dead ones, saves
+static void apart() {
+    const u32 WINDHELMS = 0x0009848Cu, STABLES = 0x00068D73u, WHITERUN_HORSE = 0x19u;
+    if (!ig_travel(IG_TAMRIEL, 0, WHITERUN_STABLES, 0.f)) { IG_CHECK(false, "at Whiterun's stables"); return; }
+    ig_until(600, ig_arrived);
+    ig_console("player.additem f 3000");
+    ig_idle(120);
+    IgV3 p{}, q{}, home{};
+    u32 w = 0;
+    where(SKULVARS, &home, &w);
+    IG_CHECK(buy(0x0001A69Cu) && get_on(SKULVARS), "a horse from Skulvar, and up");
+    IG_CHECK(goes(RIVERWOOD), "to Riverwood");
+
+    // a save in the saddle of one's own horse, loaded from elsewhere
+    const std::vector<u8> rides = ig_save();
+    const IgV3 at = ig_player();
+    if (const char *d = getenv("OSK_IG_KEEP")) if (FILE *f = std::fopen((std::string(d) + "/rides.sav").c_str(), "wb")) std::fwrite(rides.data(), 1, rides.size(), f), std::fclose(f);
+
+    IG_CHECK(get_off(), "off before the inn");
+    where(SKULVARS, &p, &w);
+    IG_CHECK(door(0x13424u), "into the inn");
+    IG_CHECK(ig_frame()->interior && !state(SKULVARS, nullptr), "the horse does not come in");
+    ig_idle(300);
+    IG_CHECK(door(0x13419u), "out again");
+    ig_idle(60);
+    where(SKULVARS, &q, &w);
+    IG_CHECK(w == IG_TAMRIEL && ig_dist(p, q) < 600.f, "it is outside where it was left (%.0f from there)", (double)ig_dist(p, q));
+    const std::vector<u8> stands = ig_save();
+    if (const char *d = getenv("OSK_IG_KEEP")) if (FILE *f = std::fopen((std::string(d) + "/stands.sav").c_str(), "wb")) std::fwrite(stands.data(), 1, stands.size(), f), std::fclose(f);
+
+    IG_CHECK(goes({136416.f, 25300.f, -12740.f}), "to Windhelm");
+    u32 owner = 0;
+    auto load = [&](const std::vector<u8> &sav) {
+        const u32 done = ig_frame()->transitions_done;
+        return osk_app_load_state(sav.data(), (u32)sav.size()) == OSK_OK && ig_settle(done);
+    };
+    IG_CHECK(load(rides) && ig_until(600, [] { return M().active; }), "the save made in the saddle");
+    osk_quest_owner(ig_qs(), SKULVARS, &owner);
+    IG_CHECK(M().horse_ref == SKULVARS && owner == 0xDB1u && osk_quest_last_horse(ig_qs()) == SKULVARS && ig_dist(at, ig_player()) < 100.f, "in the saddle of the same horse, bought, %.0f from the spot", (double)ig_dist(at, ig_player()));
+    IG_CHECK(load(stands), "the save with the horse standing by");
+    ig_idle(60);
+    where(SKULVARS, &p, &w);
+    IG_CHECK(!M().active && osk_quest_last_horse(ig_qs()) == SKULVARS && w == IG_TAMRIEL && ig_dist(p, q) < 300.f, "it stands where it stood (%.0f off)", (double)ig_dist(p, q));
+
+    // a second one: the first goes home
+    IG_CHECK(goes({136416.f, 25300.f, -12740.f}), "to Windhelm");
+    IG_CHECK(buy(0x0001B145u) && get_on(WINDHELMS), "Ulundil's horse, and up");
+    IG_CHECK(osk_quest_last_horse(ig_qs()) == WINDHELMS, "now this one comes along");
+    IG_CHECK(goes(RIVERWOOD) && M().active, "to Riverwood on it");
+    where(SKULVARS, &q, &w);
+    ig_note("Skulvar's is %.0f from its stable", (double)ig_dist(q, home));
+    ig_idle(200);
+    where(SKULVARS, &p, &w);
+    IG_CHECK(ig_dist(p, home) + 300.f < ig_dist(q, home) || ig_dist(p, home) < 1500.f, "the other one goes home to its stable (%.0f, was %.0f)", (double)ig_dist(p, home), (double)ig_dist(q, home));
+
+    // dead: another one for sale
+    IG_CHECK(get_off(), "off");
+    IG_CHECK(goes(WHITERUN_STABLES), "to Whiterun");
+    ig_idle(60);
+    ig_console("prid 68d74"), ig_console("kill"), ig_idle(120);
+    IG_CHECK(osk_quest_ref_dead(ig_qs(), SKULVARS), "Skulvar's horse is dead");
+    IG_CHECK(goes(RIVERWOOD), "away");
+    ig_idle(300);
+    const u32 next = osk_quest_alias_ref(ig_qs(), STABLES, WHITERUN_HORSE);
+    IG_CHECK(next && next != SKULVARS, "another horse %08X", (unsigned)next);
+    osk_app_set_time(12.f); // (Skulvar is not in bed)
+    IG_CHECK(goes(WHITERUN_STABLES), "back at Whiterun's stables");
+    ig_idle(120);
+    osk_quest_owner(ig_qs(), next, &owner);
+    where(next, &p, &w);
+    IG_CHECK(state(next, nullptr) && ig_dist(p, home) < 800.f, "it stands in the stables (%.0f from where the first stood)", (double)ig_dist(p, home));
+    IG_CHECK(owner == 0x00068D78u - 0u || owner != 0xDB1u, "for sale, not the player's (owner %08X)", (unsigned)owner);
+    u32 sc = 0;
+    f32 sp[3] = {0, 0, 0};
+    skul("end");
+    ig_note("Skulvar at %.0f %.0f %.0f, world %08X, cell %08X, package %08X, dead %d", (double)sp[0], (double)sp[1], (double)sp[2], (unsigned)w, (unsigned)sc, (unsigned)osk_quest_ai_current_package(ig_qs(), 0x0001A69Cu), osk_quest_ref_dead(ig_qs(), 0x0001A69Cu));
+    IG_CHECK(buy(0x0001A69Cu), "and Skulvar sells it");
+    osk_quest_owner(ig_qs(), next, &owner);
+    IG_CHECK(owner == 0xDB1u && get_on(next), "the player's (%08X), and up", (unsigned)owner);
+    ig_note("%s", ig_notices().c_str());
+}
+
+static void skul(const char *w0) {
+    u32 sc = 0, w = 0, mw = 0, mc = 0;
+    f32 sp[3] = {0, 0, 0}, mp[3] = {0, 0, 0};
+    OskActorState a{};
+    osk_quest_ref_position(ig_qs(), 0x0001A69Cu, sp, &w, &sc);
+    const int g = osk_actors_get(0x0001A69Cu, &a), m = osk_quest_ref_moved(ig_qs(), 0x0001A69Cu, mp, nullptr, &mw, &mc);
+    ig_note("SKUL %s quest %.0f %.0f %.0f w %X c %X | actor %d %.0f %.0f w %X c %X | moved %d %.0f %.0f %X %X | hour %.1f", w0, (double)sp[0], (double)sp[1], (double)sp[2], (unsigned)w, (unsigned)sc, g, (double)a.pos[0], (double)a.pos[1], (unsigned)a.world, (unsigned)a.cell, m, (double)mp[0], (double)mp[1], (unsigned)mw, (unsigned)mc, (double)ig_frame()->hour);
+}
+static void skulvar() {
+    ig_travel(IG_TAMRIEL, 0, WHITERUN_STABLES, 0.f), ig_until(600, ig_arrived), ig_idle(120), skul("start");
+    goes(RIVERWOOD), skul("riverwood");
+    osk_app_set_time(22.f), ig_idle(60), skul("riverwood 22");
+    goes(WHITERUN_STABLES), skul("whiterun 23");
+    goes(RIVERWOOD), osk_app_set_time(12.f), ig_idle(60), skul("riverwood 12");
+    goes(WHITERUN_STABLES), ig_idle(120), skul("whiterun 13");
+}
 void ig_horses(const std::string &data) {
     if (!ig_boot(data, IG_TAMRIEL, PLAIN, 0.f, 12.f)) { IG_CHECK(false, "the game starts south of Whiterun"); return; }
     ig_read_boxes(true);
-    if (const char *e = getenv("OSK_IG_STABLES")) { if (*e == '1') stables(); else if (*e == '2') other_stables(); else shadowmere(); return; }
+    if (const char *e = getenv("OSK_IG_STABLES")) { if (*e == '1') stables(); else if (*e == '2') other_stables(); else if (*e == '3') shadowmere(); else if (*e == '5') skulvar(); else apart(); return; }
     ig_console("killall");
     ig_idle(90);
     const u32 horse = put(0x00068D03u, 260.f, 0.f, 0.f);

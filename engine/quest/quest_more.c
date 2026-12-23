@@ -1917,6 +1917,20 @@ int osk_quest_to_horse_marker(OskQuestSys *qs, u32 horse, u32 location) {
     return at && place_at(qs, horse, *at);
 }
 void osk_quest_set_last_horse(OskQuestSys *qs, u32 horse) { if (qs && osk_q_x(qs, 0, OSK_QX_LAST_HORSE) != horse) osk_q_x_set(qs, 0, OSK_QX_LAST_HORSE, horse); }
+void osk_quest_horse_ridden(OskQuestSys *qs, u32 horse) { if (qs && horse) osk_q_x_set(qs, horse, OSK_QX_RIDDEN, 1u); }
+u32 osk_quest_horses_astray(const OskQuestSys *qs, u32 *out, u32 cap) {
+    u32 n = 0;
+    for (u32 i = 0; qs && i < qs->kv_cap && n < cap; i++)
+        if (qs->kv[i].kind == KV_XSTATE && qs->kv[i].b == OSK_QX_RIDDEN && qs->kv[i].a != osk_quest_last_horse(qs) && !osk_quest_ref_dead(qs, qs->kv[i].a)) out[n++] = qs->kv[i].a;
+    return n;
+}
+int osk_quest_horse_goes_home(OskQuestSys *qs, u32 horse, const f32 player[3], u32 world, f32 near) {
+    const OskRecRefLoc *l = qs ? osk_q_refl(qs, horse) : NULL;
+    if (!l || (player && !l->cell && l->world == world && hypotf(l->pos[0] - player[0], l->pos[1] - player[1]) < near)) return 0;
+    place(qs, horse, l->pos, l->rot, l->world, l->cell);
+    osk_q_x_set(qs, horse, OSK_QX_RIDDEN, 0);
+    return 1;
+}
 static int g_camera_target(OskScriptCall *c, void *u) { const u32 t = arg_of(QS(u), c, 0); osk_q_x_set(QS(u), 0, OSK_QX_CAMERA_TARGET, t); return g_do(c, u, OSK_QDO_CAMERA_TARGET, t, NULL); }
 static int g_grabbed(OskScriptCall *c, void *u) { return ret_query_o(c, QS(u), OSK_QASK_GRABBED_REF, 0, 0); }
 static int g_crosshair(OskScriptCall *c, void *u) { return ret_query_o(c, QS(u), OSK_QASK_CROSSHAIR_REF, 0, 0); }
