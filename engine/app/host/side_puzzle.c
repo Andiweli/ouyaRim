@@ -1,5 +1,6 @@
 /* The test player at puzzles (side_puzzle.h). What stands where is read from the puzzle's own scripts. */
 #include "app/host/side_puzzle.h"
+#include <math.h>
 
 #include <string.h>
 
@@ -43,12 +44,9 @@ static int oculory(OskQuestSys *qs, OskSideGoal *g) {
 #define SPARKS 0x2DD2Au
 #define LYDIA 0xA2C94u
 #define HIRE 0xB0EE6u      /* "Follow me. I need your help." */
-#define WAIT_HERE 0x75084u
-#define COME_ON 0x75083u
 #define DO_THIS 0x26E0Eu   /* "I need you to do something." */
-#define PART_WAYS 0x5C80Cu
 #define UNBOUND 0x99F39u
-typedef struct { const char *quest; s16 from, to; u8 how; u32 ref, item; f32 amount; } Step; /* amount: hours or, below 0, seconds */
+typedef struct { const char *quest; s16 from, to; u8 how; u32 ref, item; f32 amount; } Step; /* amount: hours or, below 0, seconds; WAIT's item: until that hour of the day */
 static const Step k_steps[] = {
     /* Powers of the Elements: on each pedestal it is lit by its element, and the last book is read */
     {"MGRitual01", 10, 10, OSK_SIDE_USE, AL(1), 0, 0}, {"MGRitual01", 10, 10, OSK_SIDE_CAST, AL(1), FLAMES, 0}, {"MGRitual01", 10, 10, OSK_SIDE_USE, AL(1), 0, 0},
@@ -129,7 +127,18 @@ static const Step k_steps[] = {
     {"DBOlavaReadingMiscObjective", 0, 0, OSK_SIDE_TALK, 0x1BDEBu, 0, 0}, {"DBOlavaReadingMiscObjective", 10, 10, OSK_SIDE_TALK, 0x1A699u, 0, 0},
 #define PRISONER(n, ref) {"DBTortureTreasureMiscObjective" n, 0, 0, OSK_SIDE_KILL, ref, 1, 0}, {"DBTortureTreasureMiscObjective" n, 10, 10, OSK_SIDE_LOOT, AL(1), 0, 0}
     PRISONER("1", 0x15D0Bu), PRISONER("2", 0x15D0Fu), PRISONER("3", 0x37D9Bu), PRISONER("4", 0x37DABu),
-    {"FreeformWhiterunQuest01", 0, 0, OSK_SIDE_TALK, 0x1A66Bu, 0, 0}, {"FreeformWhiterunQuest01", 0, 0, OSK_SIDE_TALK, 0x1A68Cu, 0, 0},
+    /* Lars complains of Braith once she has had a go at him, which begins as somebody walks in on them by day */
+    {"FreeformWhiterunQuest01", 0, 0, OSK_SIDE_WAIT, 0, 10, 0}, {"FreeformWhiterunQuest01", 0, 0, OSK_SIDE_TRIGGER, 0x92A6Bu, 0, 0}, {"FreeformWhiterunQuest01", 0, 0, OSK_SIDE_WAIT, 0, 0, -60},
+    {"FreeformWhiterunQuest01", 0, 0, OSK_SIDE_TALK, 0x1A68Cu, 1, 0}, {"FreeformWhiterunQuest01", 0, 0, OSK_SIDE_TALK, 0x1A66Bu, 0, 0},
+    /* Gorm speaks of his Jarl in the inn only, over his supper */
+    {"FreeformMorthalB", 0, 0, OSK_SIDE_VISIT, 0x1AA69u, 3000, 0}, {"FreeformMorthalB", 0, 0, OSK_SIDE_WAIT, 0, 19, 0}, {"FreeformMorthalB", 0, 0, OSK_SIDE_TALK, 0x1AA69u, 1, 0},
+    {"FreeformMorthalB", 10, 10, OSK_SIDE_TALK, 0x41FB9u, 1, 0},
+    {"FreeformRiften02", 20, 20, OSK_SIDE_TALK, 0x19E03u, 1, 0},
+    /* Vald's debt: he names it when he is offered money; Maven wants a quill for it, which lies in the lake */
+    {"FreeformValdDebt", 0, 0, OSK_SIDE_TALK, 0x72B09u, 0x72AEEu, 0}, {"FreeformValdDebt", 10, 10, OSK_SIDE_TALK, 0x19DD1u, 1, 0},
+    {"FreeformValdDebt", 20, 20, OSK_SIDE_LOOT, 0xC04C5u, 0xC04BBu, 0}, {"FreeformValdDebt", 30, 30, OSK_SIDE_TALK, 0x19DD1u, 1, 0},
+    /* the end of the world is off: Paarthurnax, and Odahviing */
+    {"MQ306", 5, 50, OSK_SIDE_TALK, 0x3C57Du, 1, 0}, {"MQ306", 50, 99, OSK_SIDE_TALK, 0x45921u, 1, 0}, {"MQ306", 50, 99, OSK_SIDE_WAIT, 0, 0, -30},
 };
 /* Pelagius' mind, with the Wabbajack: his bodyguard at the arena; his sleep and each nightmare that comes, all five of them within
  * two minutes and a half; the bully and Pelagius' fear, two of each */
@@ -175,7 +184,11 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
     g->how = s->how, g->ref = ref, g->item = s->item;
     g->more = s->how == OSK_SIDE_CAST;
     if (s->how == OSK_SIDE_CAST) g->secs = s->amount; /* (who may be a moment in coming) */
-    if (s->how == OSK_SIDE_WAIT) { if (s->amount < 0.f) g->secs = -s->amount; else g->hours = s->amount; }
+    if (s->how == OSK_SIDE_WAIT && s->item) {
+        const double day = osk_quest_game_days(qs), h = (day - floor(day)) * 24.;
+        g->hours = (f32)fmod((double)s->item - h + 24., 24.), g->item = 0;
+        if (g->hours > 23.f) g->hours = 0.f, g->secs = 1.f; /* (it is that hour) */
+    } else if (s->how == OSK_SIDE_WAIT) { if (s->amount < 0.f) g->secs = -s->amount; else g->hours = s->amount; }
     return 1;
 }
 static const u32 k_hunt[10] = {0xA17ADu, 0xA17B4u, 0xA17B5u, 0xA17B6u, 0xA17B7u, 0xA17B8u, 0xA17B9u, 0xA17BAu, 0xA17BBu, 0xA17BCu}; /* WE100ObjA..J */

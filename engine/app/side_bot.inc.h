@@ -130,7 +130,12 @@ static int side_pocket(u32 ref, u32 item) {
     OskQuestActorStats st;
     if (i < 0 || !osk_items_get(item, &it)) return 0;
     const int seen = app_detects_player(ref), skill = osk_quest_actor_stats(qs, ref, osk_quest_ref_base(qs, ref), &st) ? st.skill[OSK_AV_PICKPOCKET - 6] : 15;
-    const int pct = osk_ui_pickpocket_chance(&it, 1, skill, 0, seen), ok = rand() % 100 < pct;
+    OskPickpocketParams pp; /* (as the menu works it out: ui_swf_menus.c pick_chance, which has his skills only while it is open) */
+    memset(&pp, 0, sizeof pp);
+    if (!osk_quest_actor_value(qs, 0x14u, OSK_AV_PICKPOCKET, 0, &pp.player_skill)) pp.player_skill = 15.f;
+    pp.target_skill = (f32)(skill > 0 ? skill : 15), pp.item_value = (f32)(it.value > 0 ? it.value : 0), pp.item_weight = it.weight > 0.f ? it.weight : 0.f;
+    pp.is_gold = it.kind == OSK_ITEM_GOLD, pp.is_key = it.kind == OSK_ITEM_KEY, pp.target_detected = (u8)(seen != 0);
+    const int pct = (int)floorf(osk_crime_pickpocket_chance_ex(&pp, NULL, osk_app_player_perks(), ref, item) + 0.5f), ok = rand() % 100 < pct;
     OSK_LOGI("side: picks the pocket of %08x for %08x: %d%%, %s, %s", (unsigned)ref, (unsigned)item, pct, seen ? "seen" : "unseen", ok ? "has it" : "caught");
     if (ok) osk_inv_transfer(c, (u32)i, 1, osk_inv_player(), OSK_INVF_STOLEN), osk_loot_touch(ref), osk_app_item_acquired(item, 1, ref, 0);
     app_on_pickpocket(ref, ok, item, 1, it.value);

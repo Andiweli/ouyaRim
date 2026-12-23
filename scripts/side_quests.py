@@ -29,7 +29,7 @@ LINES = {  # quests that follow each other (the rest are played one by one)
     "hold_rift": ("", "FreeformRiften01 FreeformRiften02 FreeformRiften03 FreeformRiften04 t02 FreeformRiften05 FreeformRiften06 FreeformRiften07 FreeformRiften08 "
                   "FreeformRiften10 FreeformRiften11 FreeformRiften12 FreeformRiften13 FreeformRiften14 FreeformRiften15 FreeformRiften16 FreeformRiften17 "
                   "FreeformRiften18 FreeformRiften19 FreeformRiften20 FreeformRiften21 FreeformRiften22 FreeformRiften09 FreeformHeartwoodMill FreeformIvarstead02 FreeformRiftenThane"),
-    "hold_haafingar": ("", "SolitudeFreeform04 SolitudeFreeform01 SolitudeFreeform02 SolitudeFreeform03 SolitudeFreeform06 SolitudeFreeform07 FreeformDragonBridge01 Favor104 Favor109 Favor252"),
+    "hold_haafingar": ("", "SolitudeFreeform04 SolitudeFreeform01 SolitudeFreeform02 SolitudeFreeform03 SolitudeFreeform06 FreeformDragonBridge01 Favor104 Favor109 Favor252"),
     "hold_whiterun": ("", "FreeformWhiterunQuest01 FreeformWhiterunQuest02 FreeformWhiterunQuest03 FreeformWhiterunQuest04 FreeformWhiterunQuest05 FreeformRiverwood01 RoriksteadFreeform Favor253"),
     "hold_eastmarch": ("", "FreeformWindhelmA FreeformSalviusFarmA Favor019 Favor013 Favor204 FreeformShipsWindhelm FreeformKynesgroveA Favor254"),
     "hold_hjaalmarch": ("", "FreeformMorthalB FreeformStonehillsA MS14 Favor001 Favor255"),
@@ -42,13 +42,17 @@ LINES = {  # quests that follow each other (the rest are played one by one)
     # what goes on beside a guild's story, or against it: from a save of its line (STARTS)
     "maul": ("", "TG00MaulHandler TG00"), "arson": ("", "TG02B TG02"), "gulum": ("", "TG03SP TG03"), "fellglow": ("", "MG03_dunFellglowKeepQST MG03"),
     "arniel": ("", "MGRArniel01 MGRArniel02 MGRArniel03 MGRArniel04"), "urag": ("", "MGR20 MGR20B"), "sergius": ("", "MGR10 MGR11"),
+    # beside the main quest, from the saves scripts/mq_chapters.py keeps
+    "embassy": ("", "MQ201 MQ201RecoverGearMISC"), "epilogue": ("", "MQ305 MQ306"), "blades": ("", "MQPaarthurnax FreeformSkyhavenTempleA FreeformSkyHavenTempleB FreeformSkyHavenTempleD"),
+    "potema": ("", "MS06Start MS06 SolitudeFreeform07"),  # (Wolfskull Cave; the rest comes with his next level)
     "olava": ("", "DB06 DBOlavaReadingMiscObjective DBOlavaReadingTreasureObjective"),
     "torture": ("", "DarkBrotherhoodSanctuaryRepair DBTortureTreasureMiscObjective1 DBTortureTreasureMiscObjective2 DBTortureTreasureMiscObjective3 DBTortureTreasureMiscObjective4"),
     "stormcloak": ("Civil War", "CW00B CW01B CW02B CW03 CWSiegeObj CWMission04 CWFortSiegeFort CWMission07 CWMission03 CWFinale CWObj"),
 }
 
 # lines that do not begin at the general save
-STARTS = {"arson": "thieves/TG02", "gulum": "thieves/TG03", "fellglow": "college/MG03", "arniel": "college/end", "urag": "college/end", "sergius": "college/end", "olava": "brotherhood/DB06", "torture": "brotherhood/end"}
+STARTS = {"arson": "thieves/TG02", "gulum": "thieves/TG03", "fellglow": "college/MG03", "arniel": "college/end", "urag": "college/end", "sergius": "college/end", "olava": "brotherhood/DB06", "torture": "brotherhood/end",
+          "embassy": "mq/1/MQ201", "epilogue": "mq/1/MQ305", "blades": "mq/1/MQ301"}
 
 # What only a member can do starts from the save of his line: (its save, the quests' beginnings). First match wins.
 AFTER = [
@@ -59,6 +63,8 @@ AFTER = [
     ("college/MG04", "MGRAppJzargo01 MGRAppOnmund01"),  # (from the Eye's burst on he says one thing only)
     ("college/MG05", "MGR20 MGR01 MGR02 MGR1 MGRAppBrelyna01"),
     ("college/end", "MGR"),
+    ("thieves/TG07_40", "FreeformValdDebt"),
+    ("mq/1/MQ106", "FreeformHighHrothgarA"),
     ("thieves/TG04", "TGRBE TGRDU TGRFO TGRGF TGRHC TGRNT TGRSL TGTQ TG04 TGLarceny TGCrown"),
     ("thieves/end", "TGFence TGLeadership TGBan"),
     ("brotherhood/end", "DBRecurring DBrecurring"),
@@ -70,7 +76,7 @@ HOME = {}  # {quest: the line it counts in}
 for _n, (_, _l) in LINES.items():
     for _q in _l.split():
         HOME.setdefault(_q, _n)
-SAVE_AT = {}  # {line: "QUEST:stage"}: one more save on the way
+SAVE_AT = {"thieves": "TG07:40"}  # {line: "QUEST:stage"}: one more save on the way
 
 # What a quest asks of the player himself: skills no line of quests gives him
 SETUP = {q: f";player.advskill {k} 900000" for q, k in dict(MGRitual01="Destruction", MGRitual02="Illusion", MGRitual03="Conjuration", MGRitual04="Restoration", MGRitual05="Alteration").items()}
@@ -84,16 +90,23 @@ FRAMES = {"DA04": 2, "DA15": 2, "MGRitual01": 2}  # a long way: that many times 
 ROUNDS = {"CR13": 2}  # played more than once, and its last save kept for others
 
 
+def path_of(save):
+    """a save of the main quest (scripts/mq_chapters.py), or of one of the lines here"""
+    return f"{os.path.dirname(START) if save.startswith('mq/') else SIDE + '/saves'}/{save}.sav"
+
+
 def start_of(q):
     for save, names in AFTER:
         if any(q.startswith(n) for n in names.split()):
-            return f"{SIDE}/saves/{save}.sav"
+            return path_of(save)
     return START
 
 
 # Not to be had in the original either: what in its data says so. They count neither as played nor as missing.
 CUT = {  # (what the game itself can tell, that nothing starts a quest, the test player says: "side: CUT")
     "CR03": "nothing starts it: no node of the story manager, no script, no dialogue",
+    "DialogueFollower": "\"... is waiting for you\" is never shown: its script only ever takes the objective down (FollowerFollow), nothing puts it up",
+    "FreeformWinterholdA": "Birna's jar, which its last stage asks for, lies only in the developers' own container",
     "FreeformFalkreathQuest01": "the dialogue that starts it asks for IsInFriendStatewithPlayer >= 75, which never comes about",
 }
 
@@ -241,7 +254,7 @@ def run_all(o, todo, res, rf):
             if i is None:
                 break
             n, line = todo.pop(i)
-            sv, first = (f"{SIDE}/saves/{STARTS[n]}.sav" if n in STARTS else START) if len(line) > 1 else start_of(n), 0
+            sv, first = (path_of(STARTS[n]) if n in STARTS else START) if len(line) > 1 else start_of(n), 0
             if not os.path.exists(sv):
                 print(f"{n}: no {sv} yet (its line has not come that far), from the general save", flush=True)
                 sv = START
@@ -255,7 +268,7 @@ def run_all(o, todo, res, rf):
             d = f"{SIDE}/saves/{n}"
             os.makedirs(d, exist_ok=True)
             log = f"{SIDE}/logs/{n}.log"
-            env = dict(os.environ, OSK_BOT="mq:" + ",".join(line[first:]), OSK_VISUAL_TIMEOUT_S="0.05", OSK_CONSOLE_LATE=f"30:player.setlevel {o.level - 1};player.advskill Smithing 60000;player.additem f 5000;player.additem 139ad 1;player.additem 139bf 200;player.advskill Speechcraft 60000;player.additem 3eade 10;player.additem 139b7 1;player.advskill TwoHanded 300000;player.addperk babe8;player.addperk 79346;player.addperk 79347;player.addperk 79348;player.addperk 79349;player.advskill Pickpocket 60000;player.advskill Sneak 60000;player.additem 2e4e2 10;player.additem 2e4e4 10;player.additem 2e4e6 10;player.additem 2e4f4 10;player.additem 2e4fc 10" + SETUP.get(n, ""))
+            env = dict(os.environ, OSK_BOT="mq:" + ",".join(line[first:]), OSK_VISUAL_TIMEOUT_S="0.05", OSK_CONSOLE_LATE=f"30:player.setlevel {o.level - 1};player.advskill Smithing 60000;player.additem f 5000;player.additem 139ad 1;player.additem 139bf 200;player.advskill Speechcraft 60000;player.additem 3eade 10;player.additem 139b7 1;player.advskill TwoHanded 300000;player.addperk babe8;player.addperk 79346;player.addperk 79347;player.addperk 79348;player.addperk 79349;player.addperk be124;player.addperk 18e6a;player.addperk 18e6b;player.addperk 18e6c;player.addperk 18e6d;player.advskill Pickpocket 60000;player.advskill Sneak 60000;player.additem 2e4e2 10;player.additem 2e4e4 10;player.additem 2e4e6 10;player.additem 2e4f4 10;player.additem 2e4fc 10" + SETUP.get(n, ""))
             if tried[n]: env["OSK_SEED"] = str(tried[n])  # another game: other people from the levelled lists, other places
             if n.startswith("hold_"):
                 env["OSK_SIDE_SKIP"] = "1"

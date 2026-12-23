@@ -52,18 +52,24 @@ static SpBook sp_book(OskQuestSys *qs, u32 q) {
     return b;
 }
 /* over: completed, or it ran and stopped (many have no stage that completes them) */
+static int sp_special(OskQuestSys *qs, u32 q) { /* those whose end is written nowhere: 1 over, 0 not yet, -1 not one of them */
+    if (q == 0xD1444u) return osk_quest_get_stage(qs, q) >= 400; /* (the end of the war has no objectives of its own: the speech) */
+    if (q == 0x46EF3u) return osk_quest_get_stage(qs, q) >= 100; /* (MQ306: the talk with the dragons) */
+    return -1;
+}
 static int sp_over(OskQuestSys *qs, u32 q) {
+    const int special = sp_special(qs, q);
+    if (special >= 0) return special;
     if (osk_quest_is_completed(qs, q)) return 1;
     if (!osk_quest_is_running(qs, q)) /* (offered, never taken, and gone when he left the place: a favour. It comes again) */
         return osk_q_quest_ran(qs, q) && ((qs->qrows[osk_q_index(qs, q)].flags & OSK_QUST_F_RUN_ONCE) || sp_book(qs, q).shown);
     if (osk_quest_get_stage(qs, q) <= 0) return 0;
-    if (q == 0xD1444u) return osk_quest_get_stage(qs, q) >= 400; /* (the end of the war has no objectives of its own: the speech) */
     const SpBook k = sp_book(qs, q);
     return !k.open && !k.completes && k.last;
 }
 static void sp_log_over(OskQuestSys *qs, u32 q) {
     const SpBook b = sp_book(qs, q);
-    OSK_LOGI("side: OVER %s stage %d completed %d shown %u open %u completes %d last %d failed %d", osk_quest_edid(qs, q), osk_quest_get_stage(qs, q), osk_quest_is_completed(qs, q), (unsigned)b.shown,
+    OSK_LOGI("side: OVER %s stage %d completed %d shown %u open %u completes %d last %d failed %d", osk_quest_edid(qs, q), osk_quest_get_stage(qs, q), osk_quest_is_completed(qs, q) || sp_special(qs, q) == 1, (unsigned)b.shown,
              (unsigned)b.open, b.completes, b.last, (qs->qstate[osk_q_index(qs, q)].flags & QS_FAILED) != 0);
 }
 /* every quest with objectives as it begins and as it is over: the runner (scripts/side_quests.py) counts them all */
