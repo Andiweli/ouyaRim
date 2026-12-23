@@ -293,6 +293,7 @@ static u32 sp_help(OskQuestSys *qs, u32 q, u32 *of) {
         const u32 who = qs->alias_fill[r->aliases.first + k];
         if (who && who != OSK_PLAYER_REF && bot_is_actor(qs, who)) hold = osk_q_crime_faction(qs, who);
     }
+    if (getenv("OSK_SIDE_DEBUG")) OSK_LOGI("side: helps in the hold of %08x", (unsigned)hold);
     for (u32 j = 0; hold && j < qs->nquest; j++) {
         const u32 f = qs->qkeys[j];
         const char *n = osk_quest_edid(qs, f);
@@ -1069,6 +1070,7 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
         g->how = OSK_SIDE_DID;
         return;
     }
+    if (dep == SP_HELP_QUEST && getenv("OSK_SIDE_DEBUG")) OSK_LOGI("side: %s: nobody of the hold to help", osk_quest_edid(qs, q));
     if (dep == SP_HELP_QUEST) dep = 0; /* (nothing in it to be done by itself) */
     if (dep && dep != q && !dep_skipped(dep)) {
         OSK_LOGI("side: %s stage %u waits on %s stage %u: that first", osk_quest_edid(qs, q), (unsigned)fs, osk_quest_edid(qs, dep), (unsigned)ds);

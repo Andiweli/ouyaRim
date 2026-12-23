@@ -14,7 +14,7 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. From one place to another he goes as by fast travel, whether he has been there or not. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**345 of 361 are played to the end**, 11 more with a hand, 5 are not; 24 are cut.
+**347 of 361 are played to the end**, 11 more with a hand, 3 are not; 24 are cut.
 
 ## Companions: 21 of 22
 
@@ -107,7 +107,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TG07 | yes | 200 |  |
 | TG08A | yes | 200 |  |
 | TG08B | yes | 200 |  |
-| TG09 | helped | 200 | set down behind the door 529 units on: no way there on foot |
+| TG09 | helped | 200 | set down behind the door 517 units on: no way there on foot |
 | TGBan | yes | 200 |  |
 | TGCrown | no | 20 | stage 20, running: 2400 s without a new stage, at (2123 1630 -810) cell 000152c0 world 0000003c; open objective: 5 "Become a full member of the Thieves Guild"; 20 "Recover the Stones of Barenziah  (16/24)" |
 | TGLeadership | yes | 200 |  |
@@ -186,7 +186,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DA13 | yes | 100 |  |
 | DA14 | yes | 200 |  |
 | DA15 | yes | 200 |  |
-| DA16 | helped | 200 | set down behind the door 11764 units on: no way there on foot |
+| DA16 | helped | 200 | helped in a fight: 0009e148 out of his reach 25 s, killed |
 | DA01Intro | yes | 100 |  |
 | DA03Start | yes | 200 |  |
 | DA07intro | yes |  |  |
@@ -283,7 +283,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | CW02B | yes | 200 |  |
 | CW03 | yes | 255 |  |
 | CWCampaignObj | cut |  | belongs to CWCampaign, which only CWScript.StartNewCampaign starts, and nothing calls that (the war's old campaigns) |
-| CWFortSiegeCapital | cut | 9999 | CWScript.CreateMissions sends its keyword only when a hold's own counter is at 99, and sets it to 0 itself for every hold but Solitude's and Windhelm's, whose capitals have the other siege |
+| CWFortSiegeCapital | cut | 9999 | the battle for a small hold's capital: CWScript.CreateMissions sends its keyword only when a hold's own counter is at 99, and sets it to 0 itself for every hold but Solitude's and Windhelm's, whose capitals have the other siege (CWFinale only sets stages of it, for its soldiers) |
 | CWFortSiegeFort | yes | 300 |  |
 | CWMission03 | yes | 255 |  |
 | CWMission04 | yes | 255 |  |
@@ -300,7 +300,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | CWMiscObj | cut |  | nothing in the game's data starts it |
 | CWPostWhiterunObj | yes | 100 |  |
 
-## Freeform and favors: 105 of 107
+## Freeform and favors: 107 of 107
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -323,8 +323,8 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | Favor205 | yes | 200 |  |
 | Favor250 | yes | 20 |  |
 | Favor252 | yes | 20 |  |
-| Favor253 | no |  | stage 0, not running: 2400 s without a new stage, at (20936 -7457 -3616) cell 00000000 world 0001a26f |
-| Favor254 | no | 200 | the run's time was up at stage 200 |
+| Favor253 | yes | 20 |  |
+| Favor254 | yes | 200 |  |
 | Favor255 | yes | 20 |  |
 | Favor256 | yes | 20 |  |
 | Favor257 | yes | 20 |  |

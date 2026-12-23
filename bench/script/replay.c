@@ -2800,7 +2800,7 @@ static u32 setter_quest(OskQuestSys *qs, u32 q, const OskStageSetter *set, u32 *
     s32 xs = osk_quest_get_stage(qs, set->form);
     for (u32 j = 0; bf && j < bf->frag_count; j++)
         if (fg[j].kind == OSK_SCR_FK_STAGE && !strcasecmp(osk_script_name_str(osk_quest_vm(qs), fg[j].func_name), osk_setters_name(set->func)) &&
-            (s32)fg[j].index > xs && !osk_quest_stage_done(qs, set->form, fg[j].index)) {
+            ((s32)fg[j].index > xs || set->form == 0x00087E24u /* (FavorJarlsMakeFriends: a pair of stages for each hold, in any order) */) && !osk_quest_stage_done(qs, set->form, fg[j].index)) {
             *stage = fg[j].index;
             return set->form;
         }

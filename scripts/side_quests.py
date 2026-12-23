@@ -127,7 +127,7 @@ CUT = {  # (what the game itself can tell, that nothing starts a quest, the test
     "CWCampaignObj": "belongs to CWCampaign, which only CWScript.StartNewCampaign starts, and nothing calls that (the war's old campaigns)",
     "CWResolution01": "its keyword is sent by CWCampaign alone, which nothing starts",
     "CWResolution02": "its keyword is sent by CWCampaign alone, which nothing starts",
-    "CWFortSiegeCapital": "CWScript.CreateMissions sends its keyword only when a hold's own counter is at 99, and sets it to 0 itself for every hold but Solitude's and Windhelm's, whose capitals have the other siege",
+    "CWFortSiegeCapital": "the battle for a small hold's capital: CWScript.CreateMissions sends its keyword only when a hold's own counter is at 99, and sets it to 0 itself for every hold but Solitude's and Windhelm's, whose capitals have the other siege (CWFinale only sets stages of it, for its soldiers)",
     "FreeformWinterholdA": "Birna's jar, which its last stage asks for, lies only in the developers' own container",
     "FreeformFalkreathQuest01": "the dialogue that starts it asks for IsInFriendStatewithPlayer >= 75, which never comes about",
 }
