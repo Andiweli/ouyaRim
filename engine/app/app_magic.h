@@ -20,6 +20,7 @@
 #include "combat/combat.h"
 #include "game/settings.h"
 #include "hud/hud.h"
+#include "inventory/inventory.h"
 #include "magic/magic.h"
 #include "platform/input.h"
 #include "save/save.h"
@@ -165,7 +166,7 @@ const OskMagic *app_magic_state(void);
 struct OskPerkOwner;
 void app_magic_set_perks(const struct OskPerkOwner *o);
 /* The perk entries of anybody else, and how a condition is asked (the abilities that go by what is worn). */
-void app_magic_set_people(const struct OskPerkOwner *(*perks)(u32 ref), int (*cond)(void *user, const OskRecCond *c, u32 subject));
+void app_magic_set_people(const struct OskPerkOwner *(*perks)(u32 ref), int (*cond)(const OskRecCond *c, u32 n, u32 subject, u32 target));
 /* The worn armour or the perks changed: which of the player's abilities count now. */
 void app_magic_abilities_refresh(void);
 /* The perks that effects at work on somebody bring (MGEF DATA perk: Berserker Rage, Dragonhide, the Blades' blessing). */
@@ -192,7 +193,7 @@ int app_magic_actor_has_spell(u32 ref, u32 spell);      /* an active effect of i
 int app_magic_actor_has_keyword(u32 ref, u32 kywd);     /* HasMagicEffectKeyword */
 f32 app_magic_actor_active_magnitude(u32 ref, u32 mgef);
 u32 app_magic_actor_shader(u32 ref, f32 *age);          /* EFSH on the actor now, 0 none */
-int app_magic_detects(u32 ref, f32 dist);               /* Detect Life / Dead shows this actor */
+u32 app_magic_detects(u32 ref, f32 dist);               /* Detect Life / Dead shows this actor: its EFSH, 0 no */
 f32 app_magic_weapon_speed_mult(u32 ref, int ranged, int enchanted); /* Elemental Fury */
 f32 app_magic_night_eye(void);                          /* 0..1 weight for the night eye grade */
 f32 app_magic_light_mult(u32 ref);                      /* Darkness: light level on the actor */
@@ -237,6 +238,7 @@ u32 app_magic_script_cast(u32 caster, u32 spell, u32 target, AppMagicHitFn hit);
 u32 app_magic_spell_reaches(u32 caster, u32 spell, u32 target, AppMagicHitFn hit);
 /* What an enchanted weapon (ENCH) does to whom it strikes, on top of the blow; caster and hit as above. */
 u32 app_magic_enchant_strike(u32 caster, u32 ench, u32 target, AppMagicHitFn hit);
+u32 app_magic_item_strike(u32 item, const OskItemEffect *fx, u32 n, u32 target, AppMagicHitFn hit); /* the player's enchanted or poisoned weapon */
 u64 app_magic_enchant_art(u32 ench); /* the model an enchantment puts on its weapon, 0 = none */
 u32 app_magic_enchant_shader(u32 ench); /* the effect shader (EFSH) it lays over it, 0 = none */
 int app_magic_hand_spell(int hand); /* 1 = the player has a spell (no staff) in that hand (0 left, 1 right) */

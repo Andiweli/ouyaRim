@@ -213,7 +213,7 @@ static struct {
     struct { u32 spell, mgef; f32 mag; } ab_fx[64];
     u32 ab_fx_n, ab_kw[64], ab_kw_n;
     int ab_gated;           /* an ability goes by what is worn or had (app_magic_abilities_refresh) */
-    int (*cond_fn)(void *user, const OskRecCond *c, u32 subject);
+    int (*cond_fn)(const OskRecCond *c, u32 n, u32 subject, u32 target);
     u32 affliction[5];       /* powers granted by the vampire stage: sight, servant, seduction, embrace, drain */
     u8 vampire;              /* undead for Necromage */
     u8 bless_known;          /* app_magic_sync_afflictions ran: bless_res replaces shared_res */
@@ -709,6 +709,17 @@ static int h_aim_ref(void *user, u32 kinds, const f32 from[3], const f32 dir[3],
     (void)user;
     return M.aim_ref ? M.aim_ref(kinds, from, dir, range, out) : 0;
 }
+/* id 0 the player, 1 as the caster: nobody known */
+static int h_holds(void *user, const OskMagicEffect *e, u32 caster, u32 id) {
+    (void)user;
+    OskRecCond c[48];
+    if (!M.cond_fn) return 0;
+    for (int item = 0; item < 2; item++) {
+        const u32 n = e->asks & (item ? 2 : 1) ? osk_magic_conditions(&M.data, item ? e->item : e->mgef, item ? e->index : 0u, c, OSK_ARRAY_COUNT(c)) : 0u;
+        if (n && !M.cond_fn(c, n, id ? id : 0x14u, !caster ? 0x14u : caster == 1u ? 0u : caster)) return 0;
+    }
+    return 1;
+}
 static u32 h_guide_path(void *user, const f32 from[3], f32 (*out)[3], u32 cap) {
     (void)user;
     return M.guide_path ? M.guide_path(from, out, cap) : 0u;
@@ -884,7 +895,7 @@ static int ability_holds(u32 spell, u32 effect) {
         OskRecCond c;
         memset(&c, 0, sizeof c);
         c.func = func[a->func_i], c.param1 = a->param, c.value.f = (f32)a->value, c.param3 = -1;
-        if (!M.cond_fn(NULL, &c, 0x14u)) return 0;
+        if (!M.cond_fn(&c, 1, 0x14u, 0x14u)) return 0;
         known = 1;
     }
     return known;
@@ -1382,7 +1393,7 @@ void app_magic_init(const AppMagicInit *in) {
         }
         osk_rec_lookup_close(&gt);
     }
-    OskMagicHooks h = {NULL, h_target, h_hit, h_raycast, h_sound, h_sound_stop, h_skill, h_cast, h_effect, h_has_perk, h_av_mod, h_special, h_aim_ref, h_guide_path, M.foe};
+    OskMagicHooks h = {NULL, h_target, h_hit, h_raycast, h_sound, h_sound_stop, h_skill, h_cast, h_effect, h_has_perk, h_av_mod, h_special, h_aim_ref, h_guide_path, M.foe, h_holds};
     osk_magic_init(&M.m, &h, &g);
     if (!osk_magic_data_open(&M.data)) {
         OSK_LOGW("magic: records.osk has no magic tables (records v1.5 needed): magic off");
@@ -1467,7 +1478,7 @@ int app_magic_autoplay(void) { return M.auto_showcase ? 2 : M.autoplay; }
 int app_magic_showcase_third(void) { return M.auto_showcase == 3; }
 const OskMagic *app_magic_state(void) { return &M.m; }
 void app_magic_set_perks(const struct OskPerkOwner *o) { osk_magic_set_perks(&M.m, o); }
-void app_magic_set_people(const struct OskPerkOwner *(*perks)(u32 ref), int (*cond)(void *user, const OskRecCond *c, u32 subject)) {
+void app_magic_set_people(const struct OskPerkOwner *(*perks)(u32 ref), int (*cond)(const OskRecCond *c, u32 n, u32 subject, u32 target)) {
     osk_magic_set_people_perks(&M.m, perks);
     M.cond_fn = cond;
 }
@@ -1574,7 +1585,10 @@ u8 app_magic_actor_type(u32 ref) {
     const int i = rc_find(ref);
     return (u8)((i >= 0 ? M.rc[i].type : 0) | (M.actor_flags ? M.actor_flags(ref) : 0u));
 }
-int app_magic_detects(u32 ref, f32 dist) { return M.ok && M.m.active_n ? osk_magic_detects(&M.m, app_magic_actor_type(ref), dist) : 0; }
+u32 app_magic_detects(u32 ref, f32 dist) {
+    if (!M.ok || !M.m.active_n || !osk_magic_has_status(&M.m, 0, OSK_MGEF_ARCH_DETECT_LIFE)) return 0;
+    return osk_magic_detects(&M.m, app_magic_actor_type(ref), M.foe && M.foe(NULL, 0, actor_id(ref)), dist);
+}
 f32 app_magic_weapon_speed_mult(u32 ref, int ranged, int enchanted) {
     return M.ok ? osk_magic_weapon_speed_mult(&M.m, actor_id(ref), ranged, enchanted) : 1.f;
 }
@@ -1761,41 +1775,55 @@ static u32 spell_reaches(u32 caster, u32 spell, u32 target, AppMagicHitFn hit, i
 }
 u32 app_magic_spell_reaches(u32 caster, u32 spell, u32 target, AppMagicHitFn hit) { return spell_reaches(caster, spell, target, hit, 0); }
 u32 app_magic_script_cast(u32 caster, u32 spell, u32 target, AppMagicHitFn hit) { return spell_reaches(caster, spell, target, hit, 1); }
+/* What a weapon, a trap or a poison is made with, as a spell: `e` holds n effects as the records list them (MGEF, magnitude, area,
+ * duration), `conds` the ones the item itself has conditions for. */
+static void item_spell(OskMagicSpell *s, u32 item, const u32 *e, u32 n, u32 conds) {
+    memset(s, 0, sizeof *s);
+    s->form_id = item, s->cast_type = OSK_CAST_FIRE_AND_FORGET, s->delivery = OSK_DELIVERY_CONTACT, s->skill = -1;
+    s->flags = OSK_SPEL_F_NO_ABSORB;
+    for (u32 i = 0; i < n && s->effect_count < OSK_MAGIC_MAX_EFFECTS; i++) {
+        OskMagicEffect *fx = &s->effects[s->effect_count];
+        OskRecMgef m;
+        if (!osk_rec_lookup_row(&M.data.mgef, e[i * 4], &m, sizeof m)) continue;
+        fx->mgef = e[i * 4], fx->flags = m.flags, fx->area = e[i * 4 + 2], fx->duration = (f32)e[i * 4 + 3];
+        memcpy(&fx->magnitude, &e[i * 4 + 1], 4);
+        fx->archetype = osk_magic_archetype(fx->mgef, m.archetype), fx->cast_type = m.cast_type, fx->delivery = m.delivery, fx->from_record = 1;
+        fx->av = (s16)m.actor_value, fx->second_av = (s16)m.second_av, fx->resist_av = (s16)m.resist_av, fx->skill = -1;
+        fx->second_av_weight = m.second_av_weight, fx->taper_weight = m.taper_weight, fx->taper_duration = m.taper_duration;
+        fx->assoc = m.assoc_item, fx->hit_shader = m.hit_shader, fx->base_cost = m.base_cost;
+        fx->keyword_n = (u8)osk_rec_lookup_list(&M.data.mgef, m.keywords, 1, fx->keywords, OSK_MAGIC_EFFECT_KW);
+        fx->item = item, fx->index = (u8)i;
+        fx->asks = (u8)((m.conditions ? 1 : 0) | (i < 32u && conds >> i & 1u ? 2 : 0));
+        s->effect_count++;
+    }
+}
 /* The enchantment last struck with stays read: a trap shoots twenty darts of one kind. */
 u32 app_magic_enchant_strike(u32 caster, u32 ench, u32 target, AppMagicHitFn hit) {
     static OskMagicSpell s;
-    static u32 once[OSK_MAGIC_MAX_EFFECTS / 32u + 1u];
     if (!M.ok || !ench) return 0;
     if (s.form_id != ench) {
-        OskRecLookup t;
         OskRecEnch r;
-        u32 e[OSK_MAGIC_MAX_EFFECTS * 4], n = 0;
-        memset(&s, 0, sizeof s), memset(once, 0, sizeof once);
-        if (!osk_rec_lookup_open(&t, OSK_FOURCC('E', 'N', 'C', 'H'))) return 0;
-        const int ok = osk_rec_lookup_row(&t, ench, &r, sizeof r);
-        if (ok) n = osk_rec_lookup_list(&t, r.effects, 4, e, OSK_MAGIC_MAX_EFFECTS);
-        osk_rec_lookup_close(&t);
-        if (!ok) return 0;
-        s.form_id = ench, s.cast_type = OSK_CAST_FIRE_AND_FORGET, s.delivery = OSK_DELIVERY_CONTACT, s.skill = -1;
-        for (u32 i = 0; i < n; i++) {
-            OskMagicEffect *fx = &s.effects[s.effect_count];
-            OskRecMgef m;
-            if ((i < 32u && r.cond_mask >> i & 1u) || !osk_rec_lookup_row(&M.data.mgef, e[i * 4], &m, sizeof m)) continue;
-            fx->mgef = e[i * 4], fx->flags = m.flags, fx->area = e[i * 4 + 2], fx->duration = (f32)e[i * 4 + 3];
-            memcpy(&fx->magnitude, &e[i * 4 + 1], 4);
-            fx->archetype = (u8)m.archetype, fx->cast_type = m.cast_type, fx->delivery = m.delivery, fx->from_record = 1;
-            fx->av = (s16)m.actor_value, fx->second_av = (s16)m.second_av, fx->resist_av = (s16)m.resist_av, fx->skill = -1;
-            fx->second_av_weight = m.second_av_weight, fx->taper_weight = m.taper_weight, fx->taper_duration = m.taper_duration;
-            fx->assoc = m.assoc_item, fx->hit_shader = m.hit_shader, fx->base_cost = m.base_cost;
-            fx->keyword_n = (u8)osk_rec_lookup_list(&M.data.mgef, m.keywords, 1, fx->keywords, OSK_MAGIC_EFFECT_KW);
-            /* conditions nobody has compiled: those of weapon effects say "not while it has it already" (TrapPoisonFFContactEffect) */
-            if (m.conditions && !osk_magic_gate_lookup(fx->mgef, &fx->gate)) once[s.effect_count / 32u] |= 1u << (s.effect_count % 32u);
-            s.effect_count++;
-        }
+        u32 e[OSK_MAGIC_MAX_EFFECTS * 4];
+        if (!M.data.ench.ok || !osk_rec_lookup_row(&M.data.ench, ench, &r, sizeof r)) return 0;
+        item_spell(&s, ench, e, osk_rec_lookup_list(&M.data.ench, r.effects, 4, e, OSK_MAGIC_MAX_EFFECTS), r.cond_mask);
     }
-    for (u32 i = 0; i < s.effect_count; i++)
-        s.effects[i].skipped = (once[i / 32u] >> (i % 32u) & 1u) && osk_magic_actor_has_effect(&M.m, actor_id(target), s.effects[i].mgef);
     return script_apply(caster, &s, target, hit, 0);
+}
+/* The player's blade or arrow: the effects as smithing, enchanting and his perks have made them. */
+u32 app_magic_item_strike(u32 item, const OskItemEffect *fx, u32 n, u32 target, AppMagicHitFn hit) {
+    static OskMagicSpell s;
+    OskRecEnch r;
+    u32 e[OSK_ITEM_EFFECTS * 4] = {0}, conds = 0;
+    if (!M.ok || !n) return 0;
+    if (n > OSK_ITEM_EFFECTS) n = OSK_ITEM_EFFECTS;
+    for (u32 i = 0; i < n; i++) e[i * 4] = fx[i].mgef, memcpy(&e[i * 4 + 1], &fx[i].magnitude, 4), e[i * 4 + 3] = fx[i].duration;
+    if (M.data.ench.ok && osk_rec_lookup_row(&M.data.ench, item, &r, sizeof r)) { /* (the areas and conditions of the kind it is) */
+        u32 of[OSK_ITEM_EFFECTS * 4];
+        const u32 k = osk_rec_lookup_list(&M.data.ench, r.effects, 4, of, OSK_ITEM_EFFECTS);
+        for (u32 i = 0; i < n && i < k; i++) if (of[i * 4] == e[i * 4]) e[i * 4 + 2] = of[i * 4 + 2], conds |= r.cond_mask & 1u << i;
+    }
+    item_spell(&s, item, e, n, conds);
+    return script_apply(0x14u, &s, target, hit, 0);
 }
 int app_magic_casting(void) {
     if (!M.ok) return 0;
@@ -3034,7 +3062,7 @@ void app_magic_pre_body(const AppMagicFrame *f) {
         static OskActorState as[64];
         for (u32 i = 0, n = osk_actors_list(as, 64); i < n; i++) {
             const f32 dx = as[i].pos[0] - f->feet[0], dy = as[i].pos[1] - f->feet[1], dz = as[i].pos[2] - f->feet[2];
-            in.detected += as[i].loaded && app_magic_detects(as[i].ref_id, sqrtf(dx * dx + dy * dy + dz * dz));
+            in.detected += as[i].loaded && !as[i].dead && app_magic_detects(as[i].ref_id, sqrtf(dx * dx + dy * dy + dz * dz));
         }
     }
     in.interior = (u8)(f->interior != 0);

@@ -107,9 +107,10 @@ typedef struct OskRecMgef {
 /* SPIT types */
 enum { OSK_SPEL_SPELL = 0, OSK_SPEL_DISEASE = 1, OSK_SPEL_POWER = 2, OSK_SPEL_LESSER_POWER = 3, OSK_SPEL_ABILITY = 4,
        OSK_SPEL_POISON = 5, OSK_SPEL_ADDICTION = 10, OSK_SPEL_VOICE = 11, OSK_SPEL_SCROLL = 13 };
-/* SPIT flags */
-enum { OSK_SPEL_F_MANUAL_COST = 0x1, OSK_SPEL_F_PC_START = 0x80000, OSK_SPEL_F_AREA_IGNORES_LOS = 0x200000,
-       OSK_SPEL_F_IGNORE_RESIST = 0x400000, OSK_SPEL_F_NO_ABSORB = 0x800000, OSK_SPEL_F_NO_DUAL_MOD = 0x2000000 };
+/* SPIT flags (which spells have them tells: 0x80000 the storms and the howl that calls the wild, 0x100000 bleeding and the
+ * scripted paralyses, 0x200000 perks' spells, 0x800000 the ritual spells and Transmute) */
+enum { OSK_SPEL_F_MANUAL_COST = 0x1, OSK_SPEL_F_PC_START = 0x20000, OSK_SPEL_F_AREA_IGNORES_LOS = 0x80000,
+       OSK_SPEL_F_IGNORE_RESIST = 0x100000, OSK_SPEL_F_NO_ABSORB = 0x200000, OSK_SPEL_F_NO_DUAL_MOD = 0x800000 };
 /* ETYP equip slots (EQUP form ids in Skyrim.esm) */
 #define OSK_EQUP_RIGHT_HAND 0x00013F42u
 #define OSK_EQUP_LEFT_HAND 0x00013F43u

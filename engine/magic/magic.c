@@ -729,6 +729,16 @@ int osk_magic_gate_open(OskMagic *m, const OskMagicGate *g, u32 caster_id, u32 i
     return 1;
 }
 
+/* Do an effect's conditions hold? As the records have them where the app can ask them, else what kGate knows of them. */
+static int effect_holds(OskMagic *m, const OskMagicEffect *e, u32 caster_id, u32 id, const OskMagicTargetInfo *ti) {
+    const int detects = e->archetype == OSK_MGEF_ARCH_DETECT_LIFE; /* asked of the actors it shows (osk_magic_detects) */
+    if (e->asks && !detects && m->hooks.holds) return m->hooks.holds(m->hooks.user, e, caster_id, id);
+    if (e->asks && !e->gate.on) return detects;
+    OskMagicGate g = e->gate;
+    if (detects) g.need = g.deny = 0;
+    return osk_magic_gate_open(m, &g, caster_id, id, ti);
+}
+
 /* Dual casting an effect: fMagicDualCastingEffectivenessBase on what its "power affects" flags name. Effects built
  * without flags (tests, scripts) scale the duration of timed helpers and the magnitude of everything else. */
 static void dual_factors(const OskMagic *m, const OskMagicSpell *s, const OskMagicEffect *e, int dual, f32 *mag, f32 *dur) {
@@ -1045,11 +1055,7 @@ static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, 
         const int corpse = e->archetype == OSK_MGEF_ARCH_REANIMATE || e->archetype == OSK_MGEF_ARCH_WEREWOLF_FEED;
         if (ti.dead && !corpse) continue;
         if (e->skipped) { m->st.effects_skipped++; continue; }
-        if (e->gate.on) {
-            OskMagicGate g = e->gate;
-            if (e->archetype == OSK_MGEF_ARCH_DETECT_LIFE) g.need = g.deny = 0; /* asked of the actors it shows (osk_magic_detects) */
-            if (!osk_magic_gate_open(m, &g, caster_id, id, &ti)) { m->st.effects_skipped++; continue; }
-        }
+        if (!effect_holds(m, e, caster_id, id, &ti)) { m->st.effects_skipped++; continue; }
         go |= 1u << k;
         any_hostile |= (e->flags & OSK_MGEF_F_HOSTILE) != 0;
     }
@@ -1326,7 +1332,7 @@ static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, 
             a->area = (f32)e->area;
             a->remaining = final_dur;
             if (ar == OSK_MGEF_ARCH_SLOW_TIME && id == 0) a->remaining *= osk_magic_player_time_scale(m); /* real seconds: its own clock is the slowed player's */
-            if (ar == OSK_MGEF_ARCH_DETECT_LIFE) a->need = e->gate.need, a->deny = e->gate.deny;
+            if (ar == OSK_MGEF_ARCH_DETECT_LIFE) a->need = e->gate.need, a->deny = e->gate.deny, a->enemies = (e->gate.flags & OSK_MGATE_ENEMY) != 0;
             if (ar == OSK_MGEF_ARCH_CONCUSSION) {
                 if (id == 0) m->concussion.t = m->concussion.duration = final_dur, m->concussion.magnitude = val > 0.f ? val : 1.f, m->links = 1;
                 else {
@@ -1536,7 +1542,7 @@ u32 osk_magic_apply_to_ref(OskMagic *m, const OskMagicSpell *s, u32 caster_id, c
     u32 applied = 0;
     for (u32 k = 0; k < s->effect_count; k++) {
         const OskMagicEffect *e = &s->effects[k];
-        if (e->skipped || (e->gate.perk && !((e->gate.flags & OSK_MGATE_WITHOUT_PERK) ? !has_perk(m, e->gate.perk) : has_perk(m, e->gate.perk)))) continue;
+        if (e->skipped || (e->asks && !e->gate.on) || (e->gate.perk && !((e->gate.flags & OSK_MGATE_WITHOUT_PERK) ? !has_perk(m, e->gate.perk) : has_perk(m, e->gate.perk)))) continue;
         f32 km, kd;
         dual_factors(m, s, e, dual, &km, &kd);
         const f32 mag = e->magnitude * km;
@@ -1610,14 +1616,15 @@ f32 osk_magic_weapon_speed_mult(const OskMagic *m, u32 target, int ranged, int e
         if (a->kind == OSK_MAGIC_ACT_STATUS && a->archetype == OSK_MGEF_ARCH_ENHANCE_WEAPON && a->rate > k) k = a->rate;
     return k;
 }
-int osk_magic_detects(const OskMagic *m, u8 type_flags, f32 dist) {
+u32 osk_magic_detects(const OskMagic *m, u8 type_flags, int hostile, f32 dist) {
+    u32 shader = 0;
     FOR_ACTOR(m, 0u, a) {
-        if (a->kind != OSK_MAGIC_ACT_STATUS || a->archetype != OSK_MGEF_ARCH_DETECT_LIFE) continue;
+        if (a->kind != OSK_MAGIC_ACT_STATUS || a->archetype != OSK_MGEF_ARCH_DETECT_LIFE || (a->enemies && !hostile)) continue;
         if (dist > (a->area > 0.f ? a->area * 21.333f : 1200.f)) continue;
         if ((type_flags & a->deny) || (a->need && !(type_flags & a->need))) continue;
-        return 1;
+        if (!shader || a->enemies) shader = a->shader ? a->shader : 1u;
     }
-    return 0;
+    return shader;
 }
 int osk_magic_disguise(const OskMagic *m, u32 target, u32 *faction) {
     FOR_ACTOR(m, target, a)
@@ -1733,7 +1740,7 @@ static f32 skill_of(const OskMagicSpell *s, const OskMagicFrameIn *in) {
 /* A spell cast on oneself: effects with an area reach the others in it (Fire Storm, Harmony, Grand Healing), the rest the
  * caster. Returns bit 0 = the caster was affected, bit 1 = somebody else was. */
 static u32 apply_self(OskMagic *m, const OskMagicSpell *s, u32 caster, f32 base, int dual, const f32 at[3], int first) {
-    u32 around = 0;
+    u32 around = 0, both = 0;
     f32 reach = 0.f;
     for (u32 k = 0; k < s->effect_count; k++) {
         const OskMagicEffect *e = &s->effects[k];
@@ -1741,13 +1748,14 @@ static u32 apply_self(OskMagic *m, const OskMagicSpell *s, u32 caster, f32 base,
         switch (e->archetype) { /* for these the area is a size, not a set of targets */
         case OSK_MGEF_ARCH_DETECT_LIFE: case OSK_MGEF_ARCH_SPAWN_HAZARD: case OSK_MGEF_ARCH_CLOAK: case OSK_MGEF_ARCH_SLOW_TIME:
         case OSK_MGEF_ARCH_GUIDE: case OSK_MGEF_ARCH_SUMMON: case OSK_MGEF_ARCH_DARKNESS: case OSK_MGEF_ARCH_TELEKINESIS:
-        case OSK_MGEF_ARCH_LIGHT: case OSK_MGEF_ARCH_SCRIPT: continue;
+        case OSK_MGEF_ARCH_LIGHT: continue;
+        case OSK_MGEF_ARCH_SCRIPT: both |= 1u << k; break; /* Aura Whisper: they glow, its script colours his own view */
         default: break;
         }
         around |= 1u << k;
         if ((f32)e->area * OSK_MAGIC_FOOT > reach) reach = (f32)e->area * OSK_MAGIC_FOOT;
     }
-    u32 hit = apply_ex(m, s, caster, caster, base, dual, ~around, at, NULL, first) ? 1u : 0u;
+    u32 hit = apply_ex(m, s, caster, caster, base, dual, ~around | both, at, NULL, first) ? 1u : 0u;
     if (!around) return hit;
     for (u32 ci = 0, n = tgt_n(m); ci < n; ci++) {
         u32 cid;
@@ -2564,7 +2572,7 @@ static void update_projectiles(OskMagic *m, f32 dt) {
                 int placed = 0;
                 for (u32 k = 0; k < s->effect_count; k++) {
                     const OskMagicEffect *e = &s->effects[k];
-                    if (e->skipped || !osk_magic_gate_open(m, &e->gate, pc, 1u, &none)) continue;
+                    if (e->skipped || (e->asks && !e->gate.on) || !osk_magic_gate_open(m, &e->gate, pc, 1u, &none)) continue;
                     f32 km, kd;
                     dual_factors(m, s, e, p->dual, &km, &kd);
                     f32 mag = e->magnitude * km;

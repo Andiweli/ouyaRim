@@ -504,12 +504,12 @@ static void test_status_archetypes(void) {
     OskMagicEffect d = effect(OSK_MGEF_ARCH_DETECT_LIFE, -1, 0.f, 5.f, 0);
     d.area = 100, d.gate.on = 1, d.gate.deny = OSK_MTGT_UNDEAD;
     s = spell(d, OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_SELF);
-    CHECK(!osk_magic_detects(&M, OSK_MTGT_TYPED, 100.f));
+    CHECK(!osk_magic_detects(&M, OSK_MTGT_TYPED, 0, 100.f));
     CHECK(cast_on(&s, 0, 0) == 1);
-    CHECK(osk_magic_detects(&M, OSK_MTGT_TYPED, 2133.f) && !osk_magic_detects(&M, OSK_MTGT_TYPED, 2134.f));
-    CHECK(!osk_magic_detects(&M, OSK_MTGT_TYPED | OSK_MTGT_UNDEAD, 100.f));
+    CHECK(osk_magic_detects(&M, OSK_MTGT_TYPED, 0, 2133.f) && !osk_magic_detects(&M, OSK_MTGT_TYPED, 0, 2134.f));
+    CHECK(!osk_magic_detects(&M, OSK_MTGT_TYPED | OSK_MTGT_UNDEAD, 0, 100.f));
     run(5.1f);
-    CHECK(!osk_magic_detects(&M, OSK_MTGT_TYPED, 100.f));
+    CHECK(!osk_magic_detects(&M, OSK_MTGT_TYPED, 0, 100.f));
 
     /* 22 Reanimate: the dead up to the level, for the duration */
     world();
@@ -1756,9 +1756,6 @@ static void test_diseases(void) {
     u32 ev = osk_blessings_take_events(&b2);
     CHECK((ev & OSK_BEV_DISEASE_CURED) && !osk_blessings_take_events(&b2));
     /* who carries what */
-    CHECK(osk_blessings_disease_of_creature("Cave Bear") == OSK_DISEASE_BONE_BREAK_FEVER);
-    CHECK(osk_blessings_disease_of_creature("Wolf") == OSK_DISEASE_ROCKJOINT && osk_blessings_disease_of_creature("Werewolf") == OSK_DISEASE_COUNT);
-    CHECK(osk_blessings_disease_of_creature("Troll") == OSK_DISEASE_COUNT && osk_blessings_disease_of_creature(NULL) == OSK_DISEASE_COUNT);
     CHECK(osk_blessings_disease_chance(OSK_DISEASE_ATAXIA) == 2.f && osk_blessings_disease_chance(OSK_DISEASE_COUNT) == 0.f);
 }
 

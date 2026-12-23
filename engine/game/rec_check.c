@@ -5,6 +5,7 @@
 #include <osk/packages.h>
 #include <osk/records_ai.h>
 #include <osk/records_dialogue.h>
+#include <osk/records_ext.h>
 #include <osk/records_magic.h>
 #include <osk/records_quest.h>
 
@@ -30,7 +31,7 @@ static const RowList kLists[] = {
     L("QCND", OskRecQcnd, aliases, 8), L("QCND", OskRecQcnd, logs, 4), L("QCND", OskRecQcnd, targets, 4), L("DIAL", OskRecDial, infos, 1),
     L("INFO", OskRecInfo, responses, 4), L("INFO", OskRecInfo, choices, 1), L("SCEN", OskRecScen, actors, 2), L("SCEN", OskRecScen, phases, 6),
     L("SCEN", OskRecScen, actions, 8), L("SCAX", OskRecScax, actions, 4), L("SMND", OskRecSmnd, quests, 1), L("FLST", OskRecFlst, forms, 1),
-    L("SPEL", OskRecSpel, effects, 4), L("SPEL", OskRecSpel, keywords, 1), L("ENCH", OskRecEnch, effects, 4), L("MGEF", OskRecMgef, keywords, 1),
+    L("SPEL", OskRecSpel, effects, 4), L("SPEL", OskRecSpel, keywords, 1), L("ENCH", OskRecEnch, effects, 4), L("MGEF", OskRecMgef, keywords, 1), L("EFCD", OskRecEfcd, conds, 9),
     L("IMAD", OskRecImad, keys, 6),
     L("PKAI", OskRecPkai, leaves, 5), L("PKAI", OskRecPkai, inputs, 4), L("AREF", OskRecAiRef, linked, 2), L("RGNP", OskRecRegionMap, points, 2),
     ONE("RGNR", 1), ONE("QAPK", 2), ONE("SCAP", 2), ONE("NPKG", 1), ONE("RAKW", 1), ONE("QAFC", 2), ONE("QAFI", 2), ONE("DXAP", 3),

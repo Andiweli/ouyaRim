@@ -3096,6 +3096,7 @@ static int app_unlock_shout(u32 shout_form, const u32 words[3]);
 static void app_magic_special(u32 target_ref, const OskMagicSpecialEvent *e);
 static void app_disarm(u32 ref);
 static int cb_cap(u32 ref);
+static int cb_npc_begins(void *user, u32 ref, const OskCombatStyle *cs, int staggered, int blocking, u32 *event);
 static void app_disarm_player(void);
 static f32 s_fall_m[OSK_WITEMS_DROPPED_MAX][12]; /* a weapon that fell: as it was in the hand */
 static u8 s_fall_new[OSK_WITEMS_DROPPED_MAX];
@@ -3431,6 +3432,7 @@ static void combat_init(void) {
     osk_body_init(&bc);
     osk_body_set_props(osk_actors_anim_props());
     osk_actors_set_attack_callback(cb_npc_hit_player, NULL);
+    osk_actors_set_attack_pick(cb_npc_begins, NULL);
     osk_actors_set_door_callback(cb_hunt_door, NULL);
     osk_actors_set_combat_event_callback(cb_combat_event, NULL);
     osk_actors_set_arrows_fn(cb_actor_arrows);
@@ -3712,6 +3714,11 @@ static void looks_tick(void) {
     if (!qs || (A.frame_index % 5u) != 0) return;
     OskActorState as[64];
     const u32 n = osk_actors_list(as, 64);
+    for (u32 i = 0; i < n; i++) { /* whom Detect Life / Dead shows */
+        const f32 dx = as[i].pos[0] - A.player.pos[0], dy = as[i].pos[1] - A.player.pos[1], dz = as[i].pos[2] - A.player.pos[2];
+        const u32 sh = as[i].loaded && !as[i].dead ? app_magic_detects(as[i].ref_id, sqrtf(dx * dx + dy * dy + dz * dz)) : 0;
+        if (sh) worn_want(as[i].ref_id, sh, OSK_LAYER_BODY, 0.3f);
+    }
     for (u32 i = 0, done = 0; i < n && done < 4; i++) {
         u32 k = 0;
         while (k < s_looks.n && s_looks.ref[k] != as[i].ref_id) k++;
@@ -4024,6 +4031,7 @@ static void app_on_ability_changed(u32 spell, int added) {
     if (CB.ok) cb_apply_skills();
 }
 
+static u32 cb_weapon_of(u32 actor);
 static u32 app_prng_next(void) {
     CB.crime_seed = CB.crime_seed ? CB.crime_seed * 1664525u + 1013904223u : (u32)(A.frame_index * 2654435761u + 0x9E3779B9u);
     return CB.crime_seed;
@@ -4824,25 +4832,50 @@ static void cb_held(OskCombatant *c, u32 npc_id, const u8 *skill) {
 }
 /* RACE ATKD, with what the NPC_ itself says of an attack in its place: what its blows, power attacks and bashes do. */
 static void cb_attack_data(OskCombatant *c, u32 npc, u32 race) {
-    f32 w[3] = {0.f, 0.f, 0.f};
     OskRecAttack own[16], a;
     char ev[64], ov[64];
-    memset(c->atk, 0, sizeof c->atk);
+    memset(&c->atk, 0, sizeof c->atk);
     OskRecAtkd r;
+    OskRecWeap w;
     u32 n_own = 0;
     if (osk_rec_lookup_row(&CB.atkd, npc, &r, sizeof r)) {
         n_own = osk_rec_lookup_list(&CB.atkd, r.attacks, sizeof(OskRecAttack) / 4u, (u32 *)own, OSK_ARRAY_COUNT(own));
         if (r.attack_race) race = r.attack_race;
     }
-    const int armed = !c->attack.unarmed, have = osk_rec_lookup_row(&CB.atkd, race, &r, sizeof r);
-    for (u32 i = 0; have && i < r.attacks.count; i++) {
-        const OskRecList one = {r.attacks.first + i, 1u};
-        if (!osk_rec_lookup_list(&CB.atkd, one, sizeof(OskRecAttack) / 4u, (u32 *)&a, 1) || !osk_rec_lookup_str(&CB.strp, a.event, ev, sizeof ev)) continue;
-        for (u32 k = 0; k < n_own; k++)
-            if (osk_rec_lookup_str(&CB.strp, own[k].event, ov, sizeof ov) && !strcasecmp(ev, ov)) a = own[k];
-        osk_combat_attack_add(c->atk, w, ev, a.flags, a.chance, a.damage_mult, a.stagger, armed);
-    }
-    osk_combat_attack_end(c->atk, w);
+    int held = OSK_HELD_FISTS;
+    const u32 form = c->attack.unarmed ? 0u : cb_weapon_of(c->ref_id);
+    if (!c->attack.unarmed) held = c->ranged ? OSK_HELD_BOW : OSK_HELD_1H;
+    if (form && osk_rec_lookup_row(&CB.weap, osk_item_base(form), &w, sizeof w))
+        held = w.anim_type == 5 ? OSK_HELD_GREATSWORD : w.anim_type == 6 ? OSK_HELD_2H : w.anim_type == 7 || w.anim_type == 9 ? OSK_HELD_BOW : w.anim_type ? OSK_HELD_1H : OSK_HELD_FISTS;
+    if (!osk_rec_lookup_row(&CB.atkd, race, &r, sizeof r)) return;
+    for (int any = 0; any < 2 && !c->atk.n; any++) /* (a race without any for that hand: what it has) */
+        for (u32 i = 0; i < r.attacks.count; i++) {
+            const OskRecList one = {r.attacks.first + i, 1u};
+            if (!osk_rec_lookup_list(&CB.atkd, one, sizeof(OskRecAttack) / 4u, (u32 *)&a, 1) || !osk_rec_lookup_str(&CB.strp, a.event, ev, sizeof ev)) continue;
+            for (u32 k = 0; k < n_own; k++)
+                if (osk_rec_lookup_str(&CB.strp, own[k].event, ov, sizeof ov) && !strcasecmp(ev, ov)) a = own[k];
+            OskAttack k = {0};
+            k.chance = a.chance, k.damage = a.damage_mult, k.stagger = a.stagger, k.stamina = a.stamina_mult, k.rest = a.recovery_time, k.spell = a.spell;
+            osk_combat_attack_add(&c->atk, ev, a.flags, a.attack_angle, &k, any ? OSK_HELD_ANY : held);
+        }
+}
+/* The attack it begins (engine/actor asks at the start of every swing): 0 none this time, 1 a blow, 2 a power attack. */
+static int cb_npc_begins(void *user, u32 ref, const OskCombatStyle *cs, int staggered, int blocking, u32 *event) {
+    (void)user;
+    OskCombatant *c = osk_combatant_get(ref);
+    if (!c || !c->atk.n) return 1;
+    const OskAttackMood m = {cs->attack_staggered_mult, cs->power_attack_staggered_mult, cs->power_attack_blocking_mult, (u8)staggered, (u8)blocking, c->av.cur[2] <= 0.f};
+    u32 rng = app_prng_next();
+    const int k = osk_combat_attack_pick(&c->atk, &m, (f32)A.env_state.time_seconds, &rng);
+    if (k < 0) return 0;
+    const OskAttack *a = &c->atk.a[k];
+    *event = a->event;
+    if (a->kind != OSK_ATTACK_POWER) return 1;
+    OskItemInfo w;
+    const u32 form = cb_weapon_of(ref);
+    const f32 weight = form && osk_items_get(form, &w) ? w.weight : 1.f; /* (TESV.exe 0x59a540: 1 without one) */
+    c->av.cur[2] = fmaxf(0.f, c->av.cur[2] - osk_cperk_power_attack_cost(app_people_perks(ref), form, weight, 1.f, &CB.gmst) * a->stamina);
+    return 2;
 }
 /* It has its weapon, or only its fists. */
 static void cb_arm(OskCombatant *c, int armed) {
@@ -5682,17 +5715,23 @@ static f32 cb_mass(u32 actor) { /* RACE base mass: what a blow has to move */
 }
 /* One of them hits: the blow as it is dealt now, by its race's attack data. TESV.exe FUN_007987b0: a bash is not the
  * weapon's damage but a share of it (or of the shield's rating); a bigger one's blows count by its scale. */
+static const OskAttack *s_blow; /* the attack whose blow lands now, NULL an arrow */
+static int cb_attack_kind(u32 ref) {
+    OskActorCombatInfo ci;
+    const int tactic = osk_actors_combat_info(ref, &ci) ? ci.tactic : OSK_TACTIC_NONE;
+    return tactic == OSK_TACTIC_BASH ? OSK_ATTACK_BASH : tactic == OSK_TACTIC_POWER_ATTACK ? OSK_ATTACK_POWER : OSK_ATTACK_LIGHT;
+}
 static OskHit cb_npc_blow(const OskCombatant *c, f32 mass, int at_player) {
     OskHit h = c->attack;
-    OskActorCombatInfo ci;
     OskRecWeap w;
     h.stagger = 0.f, h.power = 0;
     const f32 scale = osk_actors_ref_scale(c->ref_id);
     h.weapon_damage *= scale;
-    if (CB.by_arrow || c->atk[OSK_ATTACK_LIGHT].damage <= 0.f) return h;
-    const int tactic = osk_actors_combat_info(c->ref_id, &ci) ? ci.tactic : OSK_TACTIC_NONE;
-    const int kind = tactic == OSK_TACTIC_BASH ? OSK_ATTACK_BASH : tactic == OSK_TACTIC_POWER_ATTACK ? OSK_ATTACK_POWER : OSK_ATTACK_LIGHT;
-    const OskAttackData *a = &c->atk[kind];
+    s_blow = NULL;
+    if (CB.by_arrow) return h;
+    const int kind = cb_attack_kind(c->ref_id);
+    u32 rng = app_prng_next();
+    const OskAttack *a = s_blow = osk_combat_attack_of(&c->atk, kind, &rng);
     if (kind == OSK_ATTACK_BASH) {
         const int shield = c->def.shield && c->def.shield_base_ar > 0.f;
         OskBashStagger b;
@@ -5733,6 +5772,52 @@ static void cb_npc_perk_spell(const OskBlow *b, const OskHit *h, const OskHitRes
     s_blow_kind = 0;
     if (spell) s_script_caster = b->attacker_ref, app_magic_spell_reaches(b->attacker_ref, spell, b->target_ref, script_spell_hit);
 }
+/* What an enchanted or poisoned edge does beyond the cut. The blow's own bookkeeping tells of it all: who dies, who strikes back. */
+static struct { f32 damage; int killed; } s_edge;
+static void edge_hit(u32 ref, u32 npc, const OskMagicHitEvent *e) {
+    (void)npc;
+    s_edge.damage += e->damage;
+    s_edge.killed |= e->killed;
+    if (ref && !e->killed && e->archetype == OSK_MGEF_ARCH_STAGGER) osk_actors_command(ref, OSK_ACTOR_CMD_STAGGER);
+}
+/* The player may catch the disease `spell` is, from a creature's blow or a vampire's drain (its MGEF asks GetRandomPercent;
+ * then his resistance). 0: it is no disease. */
+static int app_catches(u32 spell, u32 from) {
+    const OskDisease dis = osk_blessings_disease_from_form(spell);
+    if (dis == OSK_DISEASE_COUNT) return 0;
+    if ((f32)(app_prng_next() % 1000u) * 0.1f >= osk_blessings_disease_chance(dis)) return 1;
+    OskInvEnchBonuses eb;
+    osk_inv_total_bonuses(&eb);
+    OskBlessingBonuses bbon;
+    osk_blessings_compute(&s_bless, 0, &bbon);
+    const f32 dres = eb.av_mod[OSK_AV_DISEASE_RESIST] + app_magic_av_bonus_own(OSK_AV_DISEASE_RESIST) + bbon.disease_resist_pct;
+    if (!osk_blessings_contract_disease(&s_bless, dis, dres, (f32)(app_prng_next() % 1000u) * 0.001f)) return 1;
+    const OskDiseaseInfo *di = osk_blessings_disease_info(dis);
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (qs && di) osk_quest_story_infection(qs, from, di->spell_form);
+    char msg[96];
+    snprintf(msg, sizeof msg, "You have contracted %s!", di ? di->name : "a disease");
+    osk_ui_notice(msg);
+    cb_apply_skills();
+    return 1;
+}
+/* What an NPC's blow does to `target` besides the cut: its weapon's enchantment, and the spell of the attack itself (a spider's
+ * poison, an atronach's fire, a giant's stomp, a wolf's Rockjoint). 1 = it died of that. */
+static int cb_npc_edge(const OskCombatant *c, u32 target, OskHitResult *r) {
+    OskItemInfo it = {0};
+    if (r->dodged || r->reflected || !(r->damage > 0.f || r->raw > 0.f)) return 0;
+    const u32 weapon = s_blow && s_blow->kind == OSK_ATTACK_BASH ? 0u : cb_weapon_of(c->ref_id);
+    const u32 spell = s_blow ? s_blow->spell : 0u;
+    memset(&s_edge, 0, sizeof s_edge);
+    if (weapon && osk_items_get(weapon, &it) && it.kind == OSK_ITEM_WEAPON && it.enchantment && it.anim_type != 8) /* (a staff's is its spell) */
+        app_magic_enchant_strike(c->ref_id, it.enchantment, target, edge_hit);
+    if (spell && !s_edge.killed && !(osk_blessings_disease_from_form(spell) != OSK_DISEASE_COUNT && (target != 0x14u || app_catches(spell, c->ref_id))))
+        app_magic_spell_reaches(c->ref_id, spell, target, edge_hit);
+    if ((weapon && it.enchantment) || spell)
+        if (getenv("OSK_FIGHT_TRACE")) OSK_LOGI("combat: %08x's blow carries %08x and %08x: %.1f more", (unsigned)c->ref_id, weapon ? (unsigned)it.enchantment : 0u, (unsigned)spell, (double)s_edge.damage);
+    r->damage += s_edge.damage;
+    return s_edge.killed;
+}
 static void cb_npc_strikes(OskCombatant *c, OskCombatant *t) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (qs && osk_quest_actor_bleeding(qs, t->ref_id)) return; /* issue #4: down in bleedout: left alone, as in Skyrim */
@@ -5745,9 +5830,10 @@ static void cb_npc_strikes(OskCombatant *c, OskCombatant *t) {
     const OskBlow blow = cb_npc_perks(c, t->ref_id, &h);
     osk_cperk_prepare_hit(&blow, &h, &d, &CB.gmst);
     d.armor_rating = osk_cperk_armor_rating(blow.target, 0, d.armor_rating);
-    const OskHitResult r = osk_combat_resolve(&h, &d, &t->av, &CB.gmst);
+    OskHitResult r = osk_combat_resolve(&h, &d, &t->av, &CB.gmst);
     cb_npc_perk_spell(&blow, &h, &r);
     if (t->flags & OSK_CBT_F_DEAD) return; /* (of that spell) */
+    if (!r.killed && cb_npc_edge(c, t->ref_id, &r)) r.killed = 1;
     if (r.reflected && r.reflect_damage > 0.f) {
         c->av.cur[0] = fmaxf(0.f, c->av.cur[0] - r.reflect_damage);
         cb_dies_of_reflection(c);
@@ -5902,6 +5988,7 @@ static void cb_npc_strikes_player(OskCombatant *c, const f32 p[3]) {
     const OskBlow blow = cb_npc_perks(c, 0x14u, &h);
     OskHitResult r = osk_pcombat_take_blow(&CB.pc, &h, &blow, p, &A.player, &CB.gmst);
     cb_npc_perk_spell(&blow, &h, &r);
+    if (!r.killed) (void)cb_npc_edge(c, 0x14u, &r); /* (his death: osk_pcombat_step sees it) */
     if (r.reflected && r.reflect_damage > 0.f && !(c->flags & OSK_CBT_F_DEAD)) {
         c->av.cur[0] = fmaxf(0.f, c->av.cur[0] - r.reflect_damage);
         cb_dies_of_reflection(c);
@@ -5923,33 +6010,6 @@ static void cb_npc_strikes_player(OskCombatant *c, const f32 p[3]) {
     cb_blow_sound(c->ref_id, 0x14u, r.blocked > 0.f, A.player.pos, 128.f);
     if (r.damage > 0.f && A.camera.mode != OSK_CAMERA_FIRST) fxe_blow(A.player.pos, 128.f, 24.f, p, 0x14u, c->ref_id); /* seen from behind */
     if (r.damage > 0.f && !CB.by_arrow) osk_actors_weapon_blood(c->ref_id); /* issue #4: the blade that cut the player */
-    /* Disease contraction on melee hit from creatures/vampires (Skyrim LE creature chance gated by AV 45 DiseaseResist). */
-    if (r.damage > 0.f && !CB.by_arrow && !CB.pc.dead) {
-        const int cap_i = cb_cap(c->ref_id);
-        if (cap_i >= 0) {
-            char nm[64] = {0};
-            app_person_name(CB.cap_ref[cap_i], CB.caps[cap_i].id, nm, sizeof nm);
-            const OskDisease dis = osk_blessings_disease_of_creature(nm);
-            const f32 chance = dis != OSK_DISEASE_COUNT ? osk_blessings_disease_chance(dis) : 0.f;
-            if (dis != OSK_DISEASE_COUNT && ((f32)(app_prng_next() % 1000u) * 0.001f) < chance) {
-                OskInvEnchBonuses eb;
-                osk_inv_total_bonuses(&eb);
-                OskBlessingBonuses bbon;
-                osk_blessings_compute(&s_bless, 0, &bbon);
-                const f32 dres = eb.av_mod[OSK_AV_DISEASE_RESIST] + app_magic_av_bonus_own(OSK_AV_DISEASE_RESIST) + bbon.disease_resist_pct;
-                const f32 roll01 = (f32)(app_prng_next() % 1000u) * 0.001f;
-                if (osk_blessings_contract_disease(&s_bless, dis, dres, roll01)) {
-                    const OskDiseaseInfo *di = osk_blessings_disease_info(dis);
-                    OskQuestSys *qs = osk_quest_app_sys();
-                    if (qs && di) osk_quest_story_infection(qs, c->ref_id, di->spell_form);
-                    char msg[96];
-                    snprintf(msg, sizeof msg, "You have contracted %s!", di ? di->name : "a disease");
-                    osk_ui_notice(msg);
-                    cb_apply_skills();
-                }
-            }
-        }
-    }
     { /* TESV.exe 0x6e6fc0: a blocked blow teaches Block all that was stopped, another one the skill of one worn piece */
         const int av = osk_skills_hit_taken_av(r.block_hit, CB.light_pieces, CB.heavy_pieces, app_prng_next());
         if (av >= 0) app_skills_use(av, r.block_hit ? r.stopped : r.raw);
@@ -6237,38 +6297,17 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     if (r.disarmed) app_disarm(c->ref_id);
     if (!r.dodged && !r.reflected && h.bleed_dps > 0.f && r.damage > 0.f)
         osk_combatant_apply_bleed(c, h.bleed_dps, 6.f);
-    /* Weapon enchantment & active poison trigger ONLY when hit actually connected (not dodged or reflected),
-     * respecting target elemental/magic resistances and player difficulty dealt multiplier. */
+    /* what the weapon is enchanted and poisoned with, where the blow went in */
     const u32 active_wform = offhand ? CB.offhand_form : CB.weapon_form;
-    if (active_wform && !r.dodged && !r.reflected && (r.damage > 0.f || r.raw > 0.f)) {
+    if (active_wform && h.kind != OSK_HIT_BASH && !r.dodged && !r.reflected && (r.damage > 0.f || r.raw > 0.f)) {
         OskWeaponStrikeResult sr;
         if (osk_inv_weapon_strike_hand(active_wform, offhand ? 1 : 0, &sr)) {
-            const f32 m_mult = 1.f - fminf(85.f, c->def.magic_resist) * 0.01f;
-            const f32 f_mult = (1.f - fminf(85.f, c->def.fire_resist) * 0.01f) * m_mult;
-            const f32 fr_mult = (1.f - fminf(85.f, c->def.frost_resist) * 0.01f) * m_mult;
-            const f32 s_mult = (1.f - fminf(85.f, c->def.shock_resist) * 0.01f) * m_mult;
-            /* (the difficulty is for health alone) */
-            const f32 extra = (sr.health_dmg * m_mult + sr.fire_dmg * f_mult + sr.frost_dmg * fr_mult + sr.shock_dmg * s_mult) * osk_difficulty_dealt;
-            if (extra > 0.f) {
-                c->av.cur[0] -= extra;
-                r.damage += extra;
-                if (c->av.cur[0] <= 0.f) { c->av.cur[0] = 0.f; r.killed = 1; }
-            }
-            if (sr.magicka_dmg > 0.f) c->av.cur[1] = fmaxf(0.f, c->av.cur[1] - sr.magicka_dmg * m_mult);
-            if (sr.stamina_dmg > 0.f) c->av.cur[2] = fmaxf(0.f, c->av.cur[2] - sr.stamina_dmg * fr_mult);
-            if (sr.absorb_health > 0.f) CB.pc.av.cur[0] = fminf(CB.pc.av.base[0], CB.pc.av.cur[0] + sr.absorb_health);
-            if (sr.absorb_magicka > 0.f) CB.pc.av.cur[1] = fminf(CB.pc.av.base[1], CB.pc.av.cur[1] + sr.absorb_magicka);
-            if (sr.absorb_stamina > 0.f) CB.pc.av.cur[2] = fminf(CB.pc.av.base[2], CB.pc.av.cur[2] + sr.absorb_stamina);
-            if (sr.soul_trap_s > 0.f) app_magic_mark_soul_trap(c->ref_id, sr.soul_trap_s);
-            if (sr.paralyze_s > 0.f) {
-                cb_paralyze(c, sr.paralyze_s);
-            }
-            if (sr.fear_level > 0.f || sr.turn_undead_level > 0.f) {
-                OskQuestActorStats st;
-                const f32 lv = osk_quest_app_sys() && osk_quest_actor_stats(osk_quest_app_sys(), c->ref_id, CB.caps[i].id, &st) ? (f32)st.level : 1.f;
-                if (lv <= sr.fear_level || (lv <= sr.turn_undead_level && app_magic_actor_type(c->ref_id) & OSK_MTGT_UNDEAD))
-                    cb_mood(c->ref_id, OSK_MOOD_FEAR, 1), c->mood_t = 30.f; /* (all of the game's last 30 s) */
-            }
+            const u32 en = sr.ench_effects;
+            memset(&s_edge, 0, sizeof s_edge);
+            if (sr.ench) app_magic_item_strike(osk_item_base(sr.ench), sr.effects, en, c->ref_id, edge_hit);
+            if (sr.poison) app_magic_item_strike(osk_item_base(sr.poison), sr.effects + en, sr.effect_count - en, c->ref_id, edge_hit);
+            r.damage += s_edge.damage;
+            if (s_edge.killed) r.killed = 1;
         }
     }
     if ((c->flags & OSK_CBT_F_ESSENTIAL) && c->av.cur[0] <= 0.f) c->av.cur[0] = 1.f, r.killed = 0; /* essential: no death */
@@ -10853,7 +10892,7 @@ static int script_do_actor(int what, u32 ref, u32 a, u32 b, const f32 *f, u32 nf
         u32 who = ref;
         if (what == OSK_QDO_REMOTE_CAST && nf) memcpy(&who, f, sizeof who);
         s_script_caster = who ? who : ref;
-        app_magic_script_cast(s_script_caster, a, b, script_spell_hit);
+        if (b != 0x14u || !app_catches(a, s_script_caster)) app_magic_script_cast(s_script_caster, a, b, script_spell_hit);
         return 0;
     }
     case OSK_QDO_LEARN_EFFECT: if (b < 4u) osk_ingr_learn(a, 1u << b); return b < 4u;

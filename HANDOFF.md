@@ -1832,3 +1832,18 @@ the same spot.
   converted again as a whole ("German 2" in .stages/language). There is only English data here: tested with an invented German (umlauts in every word) through the menus
   and all main quest chapters; Polish, Czech, Russian and Japanese are untested. No rule of the game may look at a name: the hold, what was killed, whose armour fits went
   by English names before, now by locations and keywords.
+
+## 1.1: what magic effects ask, and what a creature's blow carries (lead/1.1-i, 2026-12-24)
+- **Conditions of magic effects come from the records** (table EFCD, records format 16: reconvert records). A hand-made table
+  decided before and left out every effect it did not know: Soul Trap never took, ~90 effects did nothing. The quest side's
+  evaluator answers now: the subject is who the effect reaches, "target" is who cast it.
+- Weapon enchantments and poisons go through the magic system (`app_magic_item_strike`, `app_magic_enchant_strike`): their
+  chances, soul traps, areas and durations count; the enchanted weapons of NPCs work too.
+- **SPIT flags were two bits off** (records_magic.h): line of sight of areas, resistances, absorption and dual casting went by the
+  wrong flags. Which spells carry which flag proves the new values.
+- **Attacks as in TESV.exe 0x815710** (`osk_combat_attack_pick`): drawn from the race's ATKD by chance, taken with that chance,
+  changed by the combat style against who staggers or blocks, with recovery times and stamina. So creatures make power attacks
+  (they never did). The blow that lands is that attack: its damage, stagger and **spell** (poison bites, an atronach's element, a
+  giant's stomp, diseases, which went by English creature names before).
+- Each skeleton still has one or two attack clips; the pick hands the event on (`OskActorPickFn`) for a clip per attack.
+- Scenario 24 tests all this. An NPC's power attack can stagger the player: tests that aim switch the combat AI off (`tcai`).
