@@ -2,7 +2,7 @@
  * no navmesh leads up there, in Skyrim either; a player shoots him down). To a spot he sees him from, then arrow after
  * arrow. Only with a bow and arrows of his own; the sword is back in his hand when it is over (bot_frame arms him). */
 #define BOT_BOW_FAR 1700.f /* cb_player_aim looks for a mark up to 1800 off */
-static struct { u32 ref, tried; int spot_ok; f32 spot[3], draw, unseen_t, t, there_t; } s_bot_bow;
+static struct { u32 ref, tried, aside; /* aside: not the one he is after, only one who stands out of his reach */ int spot_ok; f32 spot[3], draw, unseen_t, t, there_t; } s_bot_bow;
 static void bot_bow_stop(void) { memset(&s_bot_bow, 0, sizeof s_bot_bow); }
 static int bot_bow_start(u32 ref) {
     const OskInventory *inv = osk_inv_player();
@@ -20,6 +20,14 @@ static int bot_bow_start(u32 ref) {
     s_bot_bow.ref = ref;
     OSK_LOGI("side: no way to %08x: the bow %08x", (unsigned)ref, (unsigned)bow);
     return 1;
+}
+static int bot_bow_near(void) { /* (one who stands before him is for the sword) */
+    for (u32 i = 0; i < CB.cap_n; i++) {
+        const OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
+        if (c && !(c->flags & OSK_CBT_F_DEAD) && (c->flags & OSK_CBT_F_HOSTILE) && !side_friend(CB.cap_ref[i]) && fabsf(CB.caps[i].feet[2] - A.player.pos[2]) < 90.f &&
+            hypotf(CB.caps[i].feet[0] - A.player.pos[0], CB.caps[i].feet[1] - A.player.pos[1]) < 260.f) return 1;
+    }
+    return 0;
 }
 /* his chest, or only his head over a parapet (2) */
 static int bot_bow_clear(const f32 from[3], const f32 feet[3]) {
@@ -73,6 +81,7 @@ static int bot_bow(OskInput *in, f32 dt) {
     if (!s_bot_bow.ref) return 0;
     if ((s_bot_bow.t += dt) > 2.f && !CB.pc.ranged) { bot_bow_stop(); return 0; }
     const int sees = bot_bow_sees(&as);
+    if (s_bot_bow.aside && (osk_actors_is_dead(s_bot_bow.ref) || bot_bow_near() || s_bot_bow.t > 60.f || (!sees && s_bot_bow.unseen_t > 5.f))) { bot_bow_stop(); return 0; }
     if (!sees) {
         s_bot_bow.unseen_t += dt, s_bot_bow.draw = 0.f;
         if (s_bot_bow.spot_ok && hypotf(s_bot_bow.spot[0] - A.player.pos[0], s_bot_bow.spot[1] - A.player.pos[1]) < 140.f) s_bot_bow.there_t += dt;

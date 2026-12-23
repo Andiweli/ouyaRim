@@ -388,7 +388,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         else if (!s_bot_bow.ref && here && d < 4000.f && !bot_foe() && (s_bot_lost || s_mq_nearer_t > 12.f) && fabsf(dz) > 100.f) bot_bow_start(SIDE.kill);
         if (s_bot_bow.ref && s_bot_bow.draw > 0.f) s_mq_nearer_t = 0.f;
         OskActorState foe;
-        if (SIDE.t > (osk_actors_get_loaded(SIDE.kill, &foe) && foe.dragon ? 1200.f : 300.f)) side_done("could not be killed"); /* (a dragon is in the air most of the time) */
+        if (SIDE.t > (osk_actors_get_loaded(SIDE.kill, &foe) && !foe.dragon ? 300.f : 1200.f)) side_done("could not be killed"); /* (a dragon is in the air most of the time, and the way may be long) */
         return;
     }
     if (!at) {

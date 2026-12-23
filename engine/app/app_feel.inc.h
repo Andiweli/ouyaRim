@@ -81,6 +81,8 @@ static int feel_go(const OskGameSettings *gs, const f32 p[3], f32 yaw, int jump,
  * on the rim). */
 static int feel_walks(const f32 from[3], f32 pts[][3], u32 n) {
     const f32 *p = from;
+    f32 nz;
+    if (osk_nav_locate(from, &nz) && fabsf(nz - from[2]) > 80.f) return 0; /* (the floor under the one he stands on: Forelhost's shaft) */
     for (u32 i = 0; i < n; p = pts[i++]) {
         const f32 dz = fabsf(pts[i][2] - p[2]);
         if (dz > 150.f && dz > 1.2f * hypotf(pts[i][0] - p[0], pts[i][1] - p[1])) return 0;

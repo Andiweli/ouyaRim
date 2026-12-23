@@ -14794,9 +14794,9 @@ static void mq_frame(f32 dt) {
                 air = CB.cap_ref[i];
         }
         air_t = air ? air_t + dt : 0.f;
-        if (air_t > 180.f) {
+        if (air_t > (s_mq_line ? 420.f : 180.f)) {
             MQ.assists++;
-            OSK_LOGW("mq: ASSIST: dragon %08x fought for 180 s, killed (assists %u)", (unsigned)air, (unsigned)MQ.assists);
+            OSK_LOGW("mq: ASSIST: dragon %08x fought for %.0f s, killed (assists %u)", (unsigned)air, (double)air_t, (unsigned)MQ.assists);
             if (con_kill(NULL, air)) quest_on_kill(air, 0x14u);
             air_t = 0.f;
         }
@@ -14818,7 +14818,9 @@ static void mq_frame(f32 dt) {
         if (!hc || holds != h_ref || s_bot_struck_t < 6.f) h_ref = holds, /* (he is busy with the one's helpers: Korvanjund's draugr) */
             h_hits = hc ? hc->hits_taken : 0u, h_t = 0.f;
         else if (hc->hits_taken != h_hits) h_hits = hc->hits_taken, h_t = 0.f;
-        else if ((h_t += dt) > 25.f) { /* (40 s: Alftand's two halls held 13 such, 900 s of the stage's 2400) */
+        else if ((h_t += dt) > 7.f && h_t - dt <= 7.f && s_mq_line && !s_bot_bow.ref && !s_side_kill && !osk_quest_brawls(qs, 0x14u) &&
+                 !(osk_quest_actor_protection(qs, holds) & (OSK_QACT_ESSENTIAL | OSK_QACT_PROTECTED)) && !bot_bow_near() && bot_bow_start(holds)) s_bot_bow.aside = 1; /* as a player would */
+        else if (h_t > (s_bot_bow.aside ? 45.f : 25.f)) { /* (40 s: Alftand's two halls held 13 such, 900 s of the stage's 2400) */
             const u32 prot = qs ? osk_quest_actor_protection(qs, holds) : 0;
             MQ.assists++, h_t = 0.f;
             int was_beaten = 0;
@@ -16544,15 +16546,18 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     if (dt > 0.1f) dt = 0.1f;
     if (dt < 0.f) dt = 0.f;
     in = pause_filter(in, &dt); /* U1: paused = no input, simulation dt 0 (rendering continues) */
-    { /* tests: OSK_CONSOLE_LATE="FRAMES:cmd;cmd": console commands once FRAMES frames have run in the world (after a
-       * --load, which OSK_CONSOLE_RUN comes before) */
+    { /* tests: OSK_CONSOLE_LATE="FRAMES:cmd;cmd|FRAMES:cmd": console commands once FRAMES frames have run in the world
+       * (after a --load, which OSK_CONSOLE_RUN comes before), and more so many frames later */
         static int s_late = -1;
-        if (s_late < 0) s_late = getenv("OSK_CONSOLE_LATE") ? atoi(getenv("OSK_CONSOLE_LATE")) : 0;
+        static const char *s_late_at;
+        if (s_late < 0) s_late_at = getenv("OSK_CONSOLE_LATE"), s_late = s_late_at ? atoi(s_late_at) : 0;
         if (s_late > 0 && DR.phase == OSK_APP_TRANSITION_NONE && --s_late == 0) {
-            const char *e = strchr(getenv("OSK_CONSOLE_LATE"), ':');
+            const char *e = strchr(s_late_at, ':');
             char b[1024];
             snprintf(b, sizeof b, "%s", e ? e + 1 : "");
+            b[strcspn(b, "|")] = 0;
             for (char *c = strtok(b, ";"); c; c = strtok(NULL, ";")) OSK_LOGI("app: console: %s: %s", c, osk_console_exec(c) ? "done" : "failed");
+            if ((s_late_at = strchr(s_late_at, '|')) != NULL) s_late = atoi(++s_late_at);
         }
     }
     if (!app_paused() && DR.phase == OSK_APP_TRANSITION_NONE && s_pending_load_ev && osk_quest_app_sys()) {
