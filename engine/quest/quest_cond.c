@@ -629,7 +629,7 @@ static int parity_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const Os
     }
     case CF_IS_WEAPON_SKILL_TYPE: {
         OskRecWeap w;
-        const u32 b = osk_q_ref_base(qs, subj);
+        const u32 r = osk_q_ref_base(qs, subj), b = r ? r : subj; /* (Backstab asks the weapon's form itself) */
         RET(qs->cb.form_row && b && osk_q_fdir(qs, b) == OSK_FOURCC('W', 'E', 'A', 'P') &&
             qs->cb.form_row(qs->cb.user, OSK_FOURCC('W', 'E', 'A', 'P'), b, &w, sizeof w) && w.skill == (s32)p1);
     }

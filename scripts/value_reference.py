@@ -18,6 +18,10 @@ EXE = {  # settings that no record sets: the initialisers in TESV.exe
     "fXPPerSkillRank": 1.0, "fTrainingBaseCost": 50.0, "fDefaultIngredientSkillUseModifier": 0.05,
     "fSkillUsageSneakHidden": 2.5, "fSneakAttackSkillUsageRanged": 2.5, "fShieldBashSkillUseBase": 5.0, "fWeaponBashSkillUseBase": 1.0,
     "iTrainingJourneymanCost": 1, "iTrainingJourneymanSkill": 50, "iTrainingExpertSkill": 75, "iTrainingMasterSkill": 90,
+    "fDamagePCSkillMin": 1.0, "fDamageSkillMin": 1.0, "fDamageSkillMax": 3.0, "fCombatSneakBowMult": 2.0, "fArmorRatingPCBase": 1.0,
+    "fBarterBuyMin": 1.05, "fBarterSellMax": 0.95, "fMinBuyMult": 1.05, "fMaxSellMult": 1.0, "fLockpickSkillSweetSpotBase": 0.82,
+    "fSmithingConditionFactor": 0.5825, "fAlchemyIngredientInitMult": 4.0, "fPickPocketAmountBase": 0.0, "fPickPocketWeightBase": 0.0,
+    "fPickPocketDetected": 25.0, "fArrowMinPower": 0.35,
     "fMagicRangeTargetCostMult": 1.0, "fMagicDurMagBaseCostMult": 0.1, "fMagicCostScale": 1.1,
 }
 
@@ -75,7 +79,7 @@ SKILLS = ["OneHanded", "TwoHanded", "Marksman", "Block", "Smithing", "HeavyArmor
           "Alchemy", "Speechcraft", "Alteration", "Conjuration", "Destruction", "Mysticism", "Restoration", "Enchanting"]
 AV_SKILL0 = 6
 
-R = load(sys.argv[1], {"GMST", "AVIF", "RACE", "WEAP", "SPEL", "MGEF", "BOOK", "INGR"})
+R = load(sys.argv[1], {"GMST", "AVIF", "RACE", "WEAP", "ARMO", "SPEL", "MGEF", "BOOK", "INGR", "PERK"})
 GMST = dict(EXE)
 for r in R["GMST"].values():
     n, b = edid(r), get(r, "DATA")
@@ -223,3 +227,198 @@ for form, r in sorted(R["INGR"].items()):  # eaten raw, 0x406070
     fx = effects(r)
     if len(fx) == 4:
         row("eaten_xp", edid(r), [form], g("fDefaultIngredientSkillUseModifier") * sum(effect_cost(m, a, b, False) for m, a, b in fx))
+
+# ---------------------------------------------------------------- perk entries (PERK PRKE; TESV.exe 0x54f9f0, 0x54b400)
+PERK = {edid(r): form for form, r in R["PERK"].items()}
+KEYWORDS = {form: {u32(get(r, "KWDA"), i) for i in range(0, len(get(r, "KWDA") or b""), 4)} for t in ("WEAP", "ARMO") for form, r in R[t].items()}
+WEAPON_SKILL = {form: s32(get(r, "DNAM"), 76) for form, r in R["WEAP"].items() if get(r, "DNAM")}
+TWO_HANDED, BOW = {5, 6}, 7
+STANDING, FORWARD, SIDE, BACK = 0x914E5, 0x914E6, 0x914E7, 0x914E8
+INNATE = ("PerkSkillBoosts", "AlchemySkillBoosts")  # of the player's NPC_: worn enchantments and potions act through them
+
+
+def entries(perk, point):
+    out, e = [], None
+    for t, b in R["PERK"][perk]:
+        if t == "PRKE":
+            e = {"type": b[0], "rank": b[1], "priority": b[2], "cond": [], "tab": 0}
+        elif t == "PRKF" or e is None:
+            if t == "PRKF" and e and e["type"] == 2 and e["point"] == point:
+                out.append(e)
+            e = None
+        elif t == "DATA" and e["type"] == 2:
+            e["point"], e["function"] = b[0], b[1]
+        elif t == "PRKC":
+            e["tab"] = b[0]
+        elif t == "CTDA":
+            e["cond"].append((e["tab"], b))
+        elif t == "EPFD":
+            e["data"] = b
+    return out
+
+
+def holds(cond, perks, tabs, kind, dual=False):
+    """All groups of conditions joined by OR (flag 1) hold; tab 0 = the perk's owner, 1.. = the entry point's own."""
+    for tab in sorted({t for t, _ in cond}):
+        group = None
+        for _, b in [c for c in cond if c[0] == tab]:
+            func, p1, want = struct.unpack_from("<H", b, 8)[0], u32(b, 12), f32(b, 4)
+            form = tabs[tab - 1] if tab else 0
+            v = {448: lambda: p1 in perks, 560: lambda: p1 in KEYWORDS.get(form, ()), 697: lambda: p1 == kind, 109: lambda: WEAPON_SKILL.get(form) == p1,
+                 568: lambda: kind == FORWARD, 569: lambda: True, 597: lambda: 1 if dual else 0, 65: lambda: tabs[0], 682: lambda: False}[func]()
+            ok = {0: v == want, 1: v != want, 2: v > want, 3: v >= want, 4: v < want, 5: v <= want}[b[0] >> 5]
+            group = ok if group is None else group or ok
+            if not b[0] & 1:
+                if not group:
+                    return False
+                group = None
+        if group is False:
+            return False
+    return True
+
+
+def entry_point(point, v, perks, av, *tabs, kind=0, dual=False):
+    found = [e for p in perks for e in entries(p, point)]
+    for e in sorted(found, key=lambda e: (-e["priority"], e["rank"])):
+        if not holds(e["cond"], perks, tabs, kind, dual):
+            continue
+        x = f32(e["data"], 0)
+        if e["function"] == 1:
+            v = x
+        elif e["function"] == 2:
+            v += x
+        elif e["function"] == 3:
+            v *= x
+        elif e["function"] == 14:  # x (1 + actor value x b)
+            v *= 1 + av.get(int(x), 0) * f32(e["data"], 4)
+        else:
+            raise ValueError(e["function"])
+    return v
+
+
+def with_perks(what, perks, av, args, want):
+    name = " ".join("%x" % PERK[p] for p in perks) + "".join(" %d=%g" % a for a in av.items())
+    row(what, name, args, want)
+
+
+# Blows: 0x59a6b0 (skill), 0x7987b0 / 0x798180 (order), 0x7975e0 (armour)
+SNEAK = {0: "Hand", 1: "1HSword", 2: "1HDagger", 3: "1HAxe", 4: "1HMace", 5: "2HSword", 6: "2HAxe", 7: "Bow"}
+
+
+def blow(weapon, skill, perks=(), av={}, npc=False, kind=0, dual=False, sneak=False, rating=0, pieces=0):
+    form, r = WEAPONS[weapon]
+    owner = {PERK[p] for p in perks} | ({PERK[p] for p in INNATE} if not npc else set())
+    who = "" if npc else "PC"
+    lo, hi = g(f"fDamage{who}SkillMin"), g(f"fDamage{who}SkillMax")
+    v = struct.unpack_from("<H", get(r, "DATA"), 8)[0] * (lo + (hi - lo) * skill / 100)
+    if kind:  # RACE ATKD: a power attack 2, with both weapons 1.5
+        v = entry_point(28, v * (1.5 if dual else 2.0), owner, av, form, 0, kind=kind, dual=dual)
+    v = entry_point(0, v, owner, av, form, 0, kind=kind, dual=dual)
+    if sneak:
+        v *= entry_point(18, g("fCombatSneak%sMult" % SNEAK[get(r, "DNAM")[0]]), owner, av, form, 0)
+    v = entry_point(35, v, owner, av, form, 0, kind=kind, dual=dual)
+    counts = max(min(entry_point(37, 1.0, owner, av, form, 0), 1.0), 0.0)
+    stopped = min((rating * g("fArmorScalingFactor") + pieces * g("fArmorBaseFactor") * 100) * counts, g("fMaxArmorRating"))
+    args = [form, skill, npc, 5 if dual else kind and kind - 0x914E4, sneak, rating, pieces]
+    with_perks("blow", perks, av, args, v * (1 - stopped / 100))
+    crdt = get(r, "CRDT")
+    chance = entry_point(1, 0.0, owner, av, form, 0, kind=kind, dual=dual) * f32(crdt, 4)
+    with_perks("crit_chance", perks, av, args, min(chance, 100.0) / 100)
+    with_perks("crit_damage", perks, av, args, entry_point(2, struct.unpack_from("<H", crdt, 0)[0], owner, av, form, 0, kind=kind, dual=dual))
+
+
+for w, sk in (("IronSword", 15), ("IronDagger", 50), ("DaedricMace", 100), ("IronGreatsword", 15), ("DaedricWarhammer", 100), ("HuntingBow", 25), ("DaedricBow", 100)):
+    blow(w, sk)
+    blow(w, sk, rating=100, pieces=4)
+ARMSMAN = ["Armsman00", "Armsman20", "Armsman40", "Armsman60", "Armsman80"]
+for n in range(1, 6):
+    blow("IronSword", 20 * n - 15, ARMSMAN[:n], rating=50, pieces=2)
+blow("IronSword", 60, ARMSMAN[:3], {96: 40})  # Fortify One-handed worn, drunk, both
+blow("IronSword", 60, ARMSMAN[:3], {135: 25})
+blow("IronSword", 60, ARMSMAN[:3], {96: 40, 135: 25})
+blow("IronDagger", 60, ARMSMAN[:3], {96: 40})  # the ring's bonus is not a dagger's
+blow("IronGreatsword", 60, (), {97: 40, 136: 25})
+blow("HuntingBow", 60, ("Overdraw00", "Overdraw20"), {98: 40, 137: 25})
+blow("HuntingBow", 60, ("Overdraw00", "CriticalShot30"))
+blow("IronGreatsword", 70, ("Barbarian00", "Barbarian20", "DeepWounds30"), rating=300, pieces=5)
+blow("DaedricMace", 90, ("BoneBreaker30", "BoneBreaker60", "BoneBreaker90"), rating=400, pieces=5)
+blow("DaedricWarhammer", 90, ("Skullcrusher30",), rating=400, pieces=5)
+blow("IronSword", 60, ("SavageStrike",), kind=STANDING)
+blow("IronSword", 60, ("SavageStrike",), kind=FORWARD)
+blow("IronSword", 60, ("CriticalCharge", "Bladesman30"), kind=FORWARD)
+blow("IronGreatsword", 60, ("DevastatingBlow", "GreatCriticalCharge"), kind=STANDING)
+blow("IronGreatsword", 60, ("DevastatingBlow", "GreatCriticalCharge"), kind=FORWARD, rating=60, pieces=4)
+blow("IronSword", 60, ("DualSavagery", "SavageStrike"), kind=STANDING, dual=True)
+blow("IronDagger", 40, ("Backstab", "AssassinsBlade"), sneak=True)
+blow("IronSword", 40, ("Backstab", "AssassinsBlade"), sneak=True)
+blow("HuntingBow", 40, ("Backstab", "DeadlyAim"), sneak=True, rating=30, pieces=1)
+for perk in ("crExtraDamage0112", "crExtraDamage015", "crExtraDamage02", "crExtraDamage025", "crNerfDamage05"):  # what people have in their records
+    if perk in PERK:
+        blow("IronSword", 35, (perk,), npc=True, rating=100, pieces=4)
+        blow("IronGreatsword", 35, (perk,), npc=True, kind=FORWARD)
+blow("IronSword", 100, npc=True)
+blow("HuntingBow", 60, npc=True, rating=200, pieces=5)
+
+# Blocked part: 0x599e80 then "Mod Percent Blocked"
+WALL = ("ShieldWall00", "ShieldWall20", "ShieldWall40", "ShieldWall60", "ShieldWall80")
+for shield, item, skill, power, perks, av in ((1, 20, 15, 0, (), {}), (1, 20, 100, 0, WALL[:5], {}), (1, 36, 50, 1, WALL[:2], {}), (0, 7, 15, 0, (), {}),
+                                              (0, 16, 100, 1, WALL[:1], {}), (1, 20, 50, 0, WALL[:3], {99: 30}), (1, 20, 50, 0, WALL[:3], {99: 30, 138: 20})):
+    sf = g("fArmorRatingBase") + (g("fArmorRatingMax") - g("fArmorRatingBase")) * skill / 100
+    v = (g("fShieldBaseFactor") + g("fShieldScalingFactor") * sf * item / 100) if shield else (g("fBlockWeaponBase") + g("fBlockWeaponScaling") * sf * item / 100)
+    v *= g("fBlockPowerAttackMult") if power else 1
+    with_perks("blocked", perks, av, [shield, item, skill, power], min(entry_point(39, v, {PERK[p] for p in perks + INNATE}, av), 0.85))
+
+# Locks: 0x59b2d0 with "Modify Lockpick Sweet Spot"; tab 1 is the lock, whose level (function 65) the perk of its kind asks for
+LOCKS = ("NoviceLocks00", "ApprenticeLocks25", "AdeptLocks50", "ExpertLocks75", "MasterLocks100")
+for tier, (n, level) in enumerate((("VeryEasy", 1), ("Easy", 25), ("Average", 50), ("Hard", 75), ("VeryHard", 100))):
+    for skill, perks, av in ((15, (), {}), (60, LOCKS[:tier + 1], {}), (60, (), {104: 40}), (60, LOCKS, {104: 40, 143: 20}), (60, (), {104: -25})):
+        mult = entry_point(59, 1.0, {PERK[p] for p in perks + INNATE}, av, level)
+        with_perks("lock_width", perks, av, [tier, skill, level], g("fSweetSpot" + n) * (g("fLockpickSkillSweetSpotBase") + g("fLockpickSkillSweetSpotMult") * skill) * mult)
+
+# Pockets: 0x598db0 with "Modify Pickpocket Chance"
+FINGERS = ("LightFingers00", "LightFingers20", "LightFingers40", "LightFingers60", "LightFingers80")
+for skill, theirs, value, weight, perks, av in ((15, 15, 1, 0, (), {}), (15, 15, 100, 1, (), {}), (50, 30, 300, 2, FINGERS[:3], {}), (50, 30, 300, 2, (), {103: 40}),
+                                                (50, 30, 600, 3, FINGERS[:3], {103: 40, 142: 20}), (50, 30, 100, 2, (), {103: -25}), (100, 60, 2000, 1, FINGERS, {})):
+    v = (g("fPickPocketActorSkillBase") + g("fPickPocketActorSkillMult") * skill + g("fPickPocketTargetSkillBase") + g("fPickPocketTargetSkillMult") * theirs +
+         g("fPickPocketAmountBase") + g("fPickPocketAmountMult") * value + g("fPickPocketWeightBase") + g("fPickPocketWeightMult") * weight)
+    v = entry_point(56, v, {PERK[p] for p in perks + INNATE}, av, 0, 0)
+    with_perks("pickpocket", perks, av, [skill, theirs, value, weight], min(max(v, g("fPickPocketMinChance")), g("fPickPocketMaxChance")))
+
+# Prices of a thing of value 1: "Modify Buy Prices", "Modify Sell Prices"
+HAGGLING = ("Haggling00", "Haggling20", "Haggling40", "Haggling60", "Haggling80")
+for skill, perks, av in ((15, (), {}), (50, (), {}), (100, (), {}), (50, HAGGLING[:1], {}), (100, HAGGLING, {}), (50, (), {107: 10}), (50, HAGGLING[:2], {107: 25, 146: 10}), (100, HAGGLING, {107: 25, 146: 25})):
+    owner = {PERK[p] for p in perks + INNATE}
+    buy = max(g("fBarterMax") - (g("fBarterMax") - g("fBarterMin")) * skill / 100, g("fBarterBuyMin"))
+    sell = min(1 / buy, g("fBarterSellMax"))
+    with_perks("buy", perks, av, [skill], max(entry_point(8, buy, owner, av, 0), g("fMinBuyMult"), 1.0))
+    with_perks("sell", perks, av, [skill], min(entry_point(60, sell, owner, av, 0), g("fMaxSellMult"), 1.0))
+
+# Tempering: 0x59b840 / 0x856555, in steps of a tenth (1 Fine .. 6 Legendary); the entry changes what is gained over what it has
+for item, skill, now, perks, av in (("IronSword", 15, 0, (), {}), ("IronSword", 30, 0, (), {}), ("IronSword", 31, 0, (), {}), ("IronSword", 100, 0, (), {}),
+                                    ("SteelWarAxe", 50, 0, ("SteelSmithing",), {}), ("SteelWarAxe", 100, 0, ("SteelSmithing",), {}), ("DaedricMace", 100, 0, ("DaedricSmithing",), {}),
+                                    ("DaedricMace", 100, 3, ("DaedricSmithing",), {}), ("DaedricMace", 100, 0, ("DaedricSmithing",), {100: 60}),
+                                    ("DaedricMace", 100, 0, ("DaedricSmithing",), {100: 60, 139: 50}), ("IronSword", 40, 1, (), {139: 50})):
+    form = WEAPONS[item][0]
+    has = max(now - 1, 0)
+    gain = ((skill - 15) * g("fSmithingConditionFactor") + 1) * 0.05 - has
+    if gain > 0:
+        steps = entry_point(76, gain, {PERK[p] for p in perks + INNATE}, av, form) + has
+        want = max(1 + math.floor(steps + 0.5), now)
+    else:
+        want = now
+    with_perks("temper", perks, av, [form, skill, now], want)
+
+# Enchanting (0x59b5e0, "Modify Enchantment Power") and potions (0x59b6f0, "Modify Alchemy Effectiveness")
+for skill, perks in ((15, ()), (50, ()), (100, ()), (120, ()), (40, ("Enchanter00", "Enchanter20", "Enchanter40")), (100, ("Enchanter00", "Enchanter20", "Enchanter40", "Enchanter60", "Enchanter80"))):
+    ramp = max((skill - 14) / 85, 0.01)
+    with_perks("enchant", perks, {}, [skill], entry_point(77, 1 + (g("fEnchantingSkillFactor") - 1) * skill / 100 * ramp, {PERK[p] for p in perks + INNATE}, {}, 0, 0))
+for skill, perks, av in ((15, (), {}), (100, (), {}), (60, ("Alchemist00", "Alchemist20", "Alchemist40"), {}), (60, ("Alchemist00",), {106: 48}), (100, ("Alchemist00", "Alchemist20", "Alchemist40", "Alchemist60", "Alchemist80"), {106: 100})):
+    with_perks("brew", perks, av, [skill], entry_point(66, g("fAlchemyIngredientInitMult") * (1 + (g("fAlchemySkillFactor") - 1) * skill / 100), {PERK[p] for p in perks + INNATE}, av))
+
+# What one worn piece counts: "Modify Armor Rating" x (1 + (fArmorRatingPCMax - 1) x skill / 100)
+ARMOR = {edid(r): form for form, r in R["ARMO"].items()}
+for item, skill, perks in (("ArmorIronCuirass", 15, ()), ("ArmorIronCuirass", 60, ("Juggernaut00", "Juggernaut20", "Juggernaut40")), ("ArmorLeatherCuirass", 60, ("AgileDefender00", "AgileDefender20")),
+                           ("ArmorLeatherCuirass", 60, ("Juggernaut00",)), ("ArmorDaedricCuirass", 100, ("Juggernaut00", "Juggernaut20", "Juggernaut40", "Juggernaut60", "Juggernaut80"))):
+    r = R["ARMO"][ARMOR[item]]
+    v = entry_point(85, s32(get(r, "DNAM"), 0) / 100, {PERK[p] for p in perks + INNATE}, {}, ARMOR[item])
+    with_perks("worn", perks, {}, [ARMOR[item], skill], v * (g("fArmorRatingPCBase") + (g("fArmorRatingPCMax") - g("fArmorRatingPCBase")) * skill / 100))

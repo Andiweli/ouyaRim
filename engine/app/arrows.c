@@ -187,6 +187,21 @@ u32 osk_arrows_stuck(void) {
     return n;
 }
 
+void osk_arrow_launch(f32 power, f32 bow_speed, f32 *speed, f32 *gravity) { /* TESV.exe 0x59a230, 0x59a280, 0x78be90 */
+    static OskRecGmstCache c[6];
+    const f32 least = osk_rec_gmst_f32_cached(&c[0], "fArrowMinPower", 0.35f), slowest = osk_rec_gmst_f32_cached(&c[1], "fArrowMinVelocity", 0.2f);
+    const f32 weak = osk_rec_gmst_f32_cached(&c[2], "fArrowWeakGravity", 1.75f) * OSK_ARROW_GRAV_UNIT;
+    const f32 p = power < least ? least : power < 1.f ? power : 1.f;
+    f32 v = slowest + (p - least) / (1.f - least) * (1.f - slowest);
+    if (bow_speed > 0.f) {
+        const f32 light = osk_rec_gmst_f32_cached(&c[3], "fArrowMinBowVelocity", 0.7f), lo = osk_rec_gmst_f32_cached(&c[4], "fArrowBowSlowMult", 0.5f);
+        const f32 hi = osk_rec_gmst_f32_cached(&c[5], "fArrowBowFastMult", 1.f), s = bow_speed < lo ? lo : bow_speed < hi ? bow_speed : hi;
+        v *= 1.f - (s - lo) * (1.f - light) / (hi - lo);
+    }
+    *speed *= v;
+    *gravity = weak - p * (weak - *gravity);
+}
+
 void osk_arrow_from_body(const f32 body[3], const f32 fwd[3], f32 from[3]) {
     const f32 d[3] = {from[0] - body[0], from[1] - body[1], from[2] - body[2]}, ahead = gm_dot(d, fwd);
     for (int k = 0; ahead > 0.f && k < 3; k++) from[k] -= fwd[k] * ahead;

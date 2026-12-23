@@ -7,9 +7,14 @@
 #include <string.h>
 
 #include "asset/pak.h"
+#include "game/combat_perks.h"
+#include "game/crime.h"
+#include "game/play_perks.h"
 #include "game/skills.h"
 #include "inventory/inventory.h"
 #include "magic/magic_data.h"
+#include "quest/quest.h"
+#include "game/player_combat.h"
 #include "ui/ui_swf_int.h"
 
 typedef struct Ref { const char *what, *name; double in[8], want; } Ref;
@@ -18,10 +23,84 @@ static const Ref kRef[] = {
 };
 
 static OskMagicData s_magic;
-static OskRecLookup s_race;
+static OskRecLookup s_race, s_weap, s_armo;
+static f32 s_lock_level;
 static int s_data;
 static f32 s_learnt;
 static void learnt(int av, f32 xp) { s_learnt = av == OSK_AV_ALCHEMY ? xp : -1.f; }
+
+/* The perk entries of somebody with the perks and actor values a case names ("babe4 79343 96=40"), asked with the engine's own
+ * conditions (the quest module on the converted records) as the game does (engine/app/app_perks.inc.h). */
+enum { PLAYER = 0x14, SOMEBODY = 0x1A66C, INNATE1 = 0xCF788, INNATE2 = 0xA725C, SPRINT_KIND = 0x914E6 };
+static OskPerkOwner s_owner;
+static OskPerkActive s_act[256];
+static u32 s_ids[64], s_kind, s_dual;
+static f32 s_av[OSK_AV_TOTAL];
+static int cond(void *u, const OskRecCond *c, u32 subject) {
+    (void)u;
+    /* what the fight and the lock answer in the game: IsSprinting, IsBlocking, GetEquippedItemType, GetLockLevel */
+    const f32 v = c->func == 568 ? (f32)(s_kind == SPRINT_KIND) : c->func == 569 ? 1.f : c->func == 597 ? (f32)s_dual : s_lock_level, x = c->value.f;
+    if (c->func == 568 || c->func == 569 || c->func == 597 || c->func == 65)
+        return c->op == OSK_COND_EQ ? v == x : c->op == OSK_COND_NE ? v != x : c->op == OSK_COND_GT ? v > x : c->op == OSK_COND_GE ? v >= x : c->op == OSK_COND_LT ? v < x : v <= x;
+    OskCondEntry e;
+    memset(&e, 0, sizeof e);
+    e.skill = -1, e.attack_type = s_kind;
+    OskCondCtx ctx = {0, subject ? subject : PLAYER, 0, NULL, 0, 0, 0, &e};
+    return osk_quest_cond_eval_list(osk_quest_app_sys(), c, 1, &ctx);
+}
+static f32 actor_value(void *u, u32 who, int av) { (void)u, (void)who; return av >= 0 && av < OSK_AV_TOTAL ? s_av[av] : 0.f; }
+static const OskPerkFns kFns = {cond, actor_value, NULL, NULL, NULL, NULL, NULL};
+static u32 s_given[16], s_ngiven;
+static int with_perks(const char *text, int npc) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    const u32 innate[2] = {INNATE1, INNATE2};
+    if (!qs || !osk_perk_table()) return 0;
+    for (u32 i = 0; i < s_ngiven; i++) osk_quest_player_perk_gone(qs, s_given[i]);
+    s_ngiven = 0;
+    memset(s_av, 0, sizeof s_av);
+    osk_perks_init(&s_owner, PLAYER, osk_perk_table(), &kFns, s_act, OSK_ARRAY_COUNT(s_act), s_ids, OSK_ARRAY_COUNT(s_ids));
+    for (u32 i = 0; !npc && i < 2; i++) osk_perks_add(&s_owner, innate[i], 1);
+    for (char *end; *text; text = end) {
+        while (*text == ' ') text++;
+        const char *eq = strchr(text, '='), *sp = strchr(text, ' ');
+        if (eq && (!sp || eq < sp)) {
+            const int av = atoi(text);
+            s_av[av] = strtof(eq + 1, &end);
+        } else {
+            const u32 perk = (u32)strtoul(text, &end, 16);
+            if (end == text) break;
+            osk_quest_player_perk(qs, perk, 1); /* (HasPerk: a stronger rank takes the weaker one's place) */
+            osk_perks_add(&s_owner, perk, 1);
+            if (s_ngiven < OSK_ARRAY_COUNT(s_given)) s_given[s_ngiven++] = perk;
+        }
+    }
+    return 1;
+}
+static f32 blow_value(const Ref *r) {
+    static const u32 kinds[6] = {0, 0x914E5, 0x914E6, 0x914E7, 0x914E8, 0x914E5};
+    const double *in = r->in;
+    OskCombatGmst g;
+    OskRecWeap w;
+    OskBlow b;
+    OskHit h;
+    OskDefense d;
+    OskActorValues v;
+    osk_combat_gmst_defaults(&g);
+    if (!osk_rec_lookup_row(&s_weap, (u32)in[0], &w, sizeof w)) return -1.f;
+    s_kind = kinds[(int)in[3]], s_dual = in[3] == 5.;
+    memset(&b, 0, sizeof b), memset(&h, 0, sizeof h), memset(&d, 0, sizeof d);
+    b.attacker = &s_owner, b.attacker_ref = PLAYER, b.weapon = (u32)in[0], b.anim_type = w.anim_type, b.crit_chance_mult = w.crit_mult, b.sneak_attack = in[4] != 0.;
+    h.kind = w.anim_type == 7 ? OSK_HIT_ARROW : OSK_HIT_MELEE;
+    h.weapon_damage = (f32)w.damage, h.skill = (f32)in[1], h.npc_attacker = in[2] != 0., h.crit_damage = (f32)w.crit_damage, h.crit_exact = 1;
+    h.power = s_kind != 0, h.power_mult = osk_pcombat_power_damage_mult(s_dual ? OSK_PATK_DUAL : OSK_PATK_STANDING);
+    d.armor_rating = (f32)in[5], d.armor_pieces = (u8)in[6];
+    osk_cperk_prepare_hit(&b, &h, &d, &g);
+    if (!strcmp(r->what, "crit_chance")) return h.crit_chance;
+    if (!strcmp(r->what, "crit_damage")) return h.crit_damage;
+    h.crit_chance = 0.f;
+    osk_av_init(&v, 1e6f, 1e6f, 1e6f);
+    return osk_combat_resolve(&h, &d, &v, &g).damage;
+}
 
 /* 1 = *got is the engine's answer; 0 = needs the records; -1 = nobody answers this kind */
 static int engine_value(const Ref *r, double *got) {
@@ -87,6 +166,47 @@ static int engine_value(const Ref *r, double *got) {
         osk_inv_add(osk_inv_player(), (u32)in[0], 1, 0);
         if (osk_inv_use((u32)in[0]) != OSK_OK) return -1;
         *got = (double)s_learnt;
+    } else if (IS("blow") || IS("crit_chance") || IS("crit_damage")) {
+        if (!s_data || !with_perks(r->name, in[2] != 0.)) return 0;
+        *got = (double)blow_value(r);
+    } else if (IS("blocked")) {
+        if (!s_data || !with_perks(r->name, 0)) return 0;
+        OskCombatGmst g;
+        osk_combat_gmst_defaults(&g);
+        *got = (double)osk_cperk_block_fraction(&s_owner, osk_combat_block_fraction_ex((f32)in[2], (int)in[0], (f32)in[1], 0.f, 1.f, (int)in[3], &g), &g);
+    } else if (IS("lock_width")) {
+        OskLockPerks p;
+        if (!s_data || !with_perks(r->name, 0)) return 0;
+        s_lock_level = (f32)in[2];
+        osk_pperk_lock(&s_owner, SOMEBODY, &p);
+        *got = (double)ui_lock_tuning((int)in[0], (f32)in[1], p.sweet_spot_mult, 0).sweet;
+    } else if (IS("pickpocket")) {
+        OskPickpocketParams p;
+        if (!s_data || !with_perks(r->name, 0)) return 0;
+        memset(&p, 0, sizeof p);
+        p.player_skill = (f32)in[0], p.target_skill = (f32)in[1], p.item_value = (f32)in[2], p.item_weight = (f32)in[3];
+        *got = (double)osk_crime_pickpocket_chance_ex(&p, NULL, &s_owner, SOMEBODY, 0x12EB7u);
+    } else if (IS("buy") || IS("sell")) {
+        f32 buy, sell;
+        if (!s_data || !with_perks(r->name, 0)) return 0;
+        osk_merchant_prices((f32)in[0], &s_owner, SOMEBODY, &buy, &sell);
+        *got = IS("buy") ? (double)buy : (double)sell;
+    } else if (IS("temper")) {
+        if (!s_data || !with_perks(r->name, 0)) return 0;
+        *got = osk_pperk_temper(&s_owner, (u32)in[0], (f32)in[1], (u32)in[2]);
+    } else if (IS("enchant")) {
+        if (!s_data || !with_perks(r->name, 0)) return 0;
+        *got = (double)osk_pperk_enchant_power(&s_owner, 0, 0, (f32)in[0], 1.f);
+    } else if (IS("brew")) {
+        if (!s_data || !with_perks(r->name, 0)) return 0;
+        *got = (double)osk_pperk_alchemy_power(&s_owner, (f32)in[0]);
+    } else if (IS("worn")) {
+        OskCombatGmst g;
+        OskRecArmo a;
+        if (!s_data || !with_perks(r->name, 0)) return 0;
+        if (!osk_rec_lookup_row(&s_armo, (u32)in[0], &a, sizeof a)) return -1;
+        osk_combat_gmst_defaults(&g);
+        *got = (double)(osk_cperk_armor_rating(&s_owner, (u32)in[0], a.armor_rating) * osk_combat_armor_skill_factor((f32)in[1], 0, &g));
     } else return -1;
     return 1;
 }
@@ -99,6 +219,14 @@ int main(void) {
     OskPak *pak = osk_pak_mount(path);
     s_data = pak && osk_magic_data_open(&s_magic) && osk_rec_lookup_open(&s_race, OSK_FOURCC('R', 'A', 'C', 'E')) && osk_items_init() == OSK_OK;
     osk_inv_set_learnt_fn(learnt);
+    if (s_data) { /* the conditions of perk entries */
+        OskQuestAppConfig qc;
+        osk_quest_app_default_config(&qc);
+        path[strlen(path) - strlen("records.osk")] = 0;
+        qc.data_root = path, qc.start_game_quests = 0;
+        osk_rec_lookup_open(&s_weap, OSK_FOURCC('W', 'E', 'A', 'P')), osk_rec_lookup_open(&s_armo, OSK_FOURCC('A', 'R', 'M', 'O'));
+        if (osk_quest_init(&qc) != OSK_OK) printf("value_tables_test: no quest data\n");
+    }
     u32 bad = 0, ran = 0, left = 0;
     for (size_t i = 0; i < OSK_ARRAY_COUNT(kRef); i++) {
         const Ref *r = &kRef[i];
@@ -112,6 +240,7 @@ int main(void) {
             if (bad++ < 60) printf("%s %s (%g, %g, %g): %s %g, Skyrim %g\n", r->what, r->name, r->in[0], r->in[1], r->in[2], has < 0 ? "no answer" : "engine", got, r->want);
         }
     }
+    if (s_data) osk_quest_shutdown();
     printf("value_tables_test: %u cases, %u wrong, %u left out%s\n", (unsigned)ran, (unsigned)bad, (unsigned)left, left ? " (no records.osk)" : "");
     if (pak) osk_pak_unmount(pak);
     return bad != 0;

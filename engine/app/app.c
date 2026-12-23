@@ -4952,11 +4952,16 @@ static void cb_actor_arrows(u32 ammo, u64 *quiver, u64 *arrow) {
     *arrow = cb_arrow_mesh(ammo, &a);
     *quiver = osk_items_get(ammo, &it) && it.model_key && osk_assets_find(it.model_key, NULL) ? it.model_key : 0;
 }
+static u32 cb_weapon_of(u32 actor);
 static void cb_npc_looses(const OskCombatant *c, u32 i, const f32 to[3], f32 up) {
     const f32 *p = CB.caps[i].feet;
     const f32 at[3] = {to[0], to[1], to[2] + up};
     f32 from[3] = {p[0], p[1], p[2] + CB.caps[i].height * 0.78f}, d[3];
-    osk_arrow_aim(from, at, OSK_ARROW_SPEED, d);
+    f32 speed = OSK_ARROW_SPEED, gravity = OSK_ARROW_FALL;
+    OskRecWeap bow;
+    osk_arrow_proj_params(c->ammo ? osk_item_base(c->ammo) : 0u, &speed, &gravity);
+    if (osk_rec_lookup_row(&CB.weap, osk_item_base(cb_weapon_of(c->ref_id)), &bow, sizeof bow)) osk_arrow_launch(1.f, bow.anim_type == 9 ? 0.f : bow.speed, &speed, &gravity);
+    osk_arrow_aim_ex(from, at, speed, gravity, d);
     /* fBowNPCSpreadAngle: up to 4 degrees off, mostly less */
     u32 r = CB.arrow_seed = (CB.arrow_seed + c->ref_id) * 1664525u + 1013904223u;
     const f32 a = (f32)(r >> 22) * (6.2831853f / 1024.f), off = (f32)((r >> 8) & 1023u) / 1023.f * 0.0698f;
@@ -4973,7 +4978,7 @@ static void cb_npc_looses(const OskCombatant *c, u32 i, const f32 to[3], f32 up)
     af.shooter = c->ref_id, af.mesh = cb_arrow_mesh(c->ammo, &am);
     if (c->ammo && !(am.flags & 0x2u)) af.ammo = c->ammo; /* (non-playable: nobody picks it up) */
     memcpy(af.from, from, sizeof af.from), memcpy(af.dir, d, sizeof af.dir);
-    af.speed = OSK_ARROW_SPEED, af.gravity = OSK_ARROW_FALL; /* what osk_arrow_aim reckons with */
+    af.speed = speed, af.gravity = gravity;
     af.damage = c->attack.weapon_damage, af.shooter_skill = c->attack.skill;
     af.place = cb_place();
     osk_arrows_fire_ex(&af);
@@ -6039,7 +6044,7 @@ static int cb_arrow_strikes(const OskArrowHit *h) {
 }
 /* Where the player's arrow is meant to go: at whoever the crosshair is on or all but on (fAutoAimMaxDegrees, within
  * fAutoAimMaxDistance), else at what is behind the crosshair, a little upwards (f1PArrowTiltUpAngle). */
-static void cb_player_aim(const f32 eye[3], const f32 fwd[3], const f32 from[3], f32 speed, int first, f32 out[3]) {
+static void cb_player_aim(const f32 eye[3], const f32 fwd[3], const f32 from[3], f32 speed, f32 gravity, int first, f32 out[3]) {
     const f32 cone = (first ? 1.f : 2.f) * 0.0174533f;
     f32 best = 10.f, at[3] = {0, 0, 0};
     for (u32 i = 0; i < CB.cap_n; i++) {
@@ -6059,7 +6064,7 @@ static void cb_player_aim(const f32 eye[3], const f32 fwd[3], const f32 from[3],
         best = ang + l * 1e-5f;
         at[0] = k->feet[0], at[1] = k->feet[1], at[2] = z;
     }
-    if (best < 10.f) { osk_arrow_aim(from, at, speed, out); return; }
+    if (best < 10.f) { osk_arrow_aim_ex(from, at, speed, gravity, out); return; }
     OskRayHit rh;
     f32 d = 6000.f;
     const f32 skip = first ? 0.f : 200.f;
@@ -6098,8 +6103,11 @@ static void cb_arrows_frame(OskAppFrame *F, f32 dt) {
         osk_arrow_from_body(first ? F->view.cam_pos : body, fwd, from);
         f32 proj_sp = 0.f, proj_grav = 0.f;
         osk_arrow_proj_params(CB.ammo_form, &proj_sp, &proj_grav);
-        const f32 speed = proj_sp * fmaxf(pc->shot_power, 0.7f); /* fArrowMinBowVelocity */
-        cb_player_aim(F->view.cam_pos, fwd, from, speed, first, d);
+        const f32 bow = CB.weapon_anim == 9 ? 0.f : fmaxf(0.05f, pc->speed * (pc->perk_quick_shot ? 1.3f : 1.f) * (pc->speed_mult > 0.f ? pc->speed_mult : 1.f));
+        f32 speed = proj_sp, full = proj_sp, full_grav = proj_grav;
+        osk_arrow_launch(pc->shot_power, bow, &speed, &proj_grav);
+        osk_arrow_launch(1.f, bow, &full, &full_grav);
+        cb_player_aim(F->view.cam_pos, fwd, from, full, full_grav, first, d); /* as for the bow fully drawn: a weak shot falls short */
         OskArrowFire af;
         memset(&af, 0, sizeof af);
         af.shooter = OSK_ARROW_PLAYER;
@@ -7979,7 +7987,7 @@ static int q3_condition(void *user, u32 func, u32 ref, u32 p1, u32 p2, f32 *v) {
         *v = (f32)vis;
         return 1;
     }
-    case 568: *v = (f32)(pc && A.player.sprinting); return 1;                                   /* IsSprinting */
+    case 568: *v = (f32)(pc && (A.player.sprinting || (s_blow_kind && osk_pcombat_power_mode(&CB.pc) == OSK_PATK_SPRINT))); return 1; /* IsSprinting: also as the blow of it lands */
     case 569: *v = pc ? (f32)(CB.pc.def.blocking != 0) : (f32)osk_actors_is_blocking(ref); return 1;/* IsBlocking */
     case 574: *v = pc ? (f32)(CB.pc.action == OSK_BODY_ACT_ATTACK_R || CB.pc.action == OSK_BODY_ACT_ATTACK_L || CB.pc.action == OSK_BODY_ACT_POWER ? 2.f : 0.f) : 0.f; return 1; /* GetAttackState */
     case 711: {                                                                                 /* GetLightLevel */
