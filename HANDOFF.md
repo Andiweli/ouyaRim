@@ -1738,3 +1738,10 @@ alpha, so strong blue came out grey. At a word wall's contrast part of that cont
   pays (`OSK_MAGIC_BY_*`). Core: `start_both_hands`, `update_dual_hands` (`both_hands`). OskItemInfo.anim_type of a scroll: 1 = both hands.
 - player_moves.osk has the first-person `ritualspell_*` clips (player format 5, as the staffs' clips).
 - Scenario 13 plays all of it; seen on the real Vita (`*_scroll1`, `*_ritual1`).
+
+## 1.1: spells in the hand, as the game plays them (2026-12-23)
+
+- docs/magic/README.md, "Casting art". Data: meshes format 8, effects 8 (`convert_all.py` redoes both).
+- The squares in the healing spell were overlapping flat pieces of its ribbons and light cards tilted at the camera: both gone.
+- `OskDrawList.membranes` + shaders `membrane_*`: the layer an effect shader (EFSH) draws over a body, by the formula of the game's
+  own programs. The renderer has it; engine/fx/body_fx.h fills it.

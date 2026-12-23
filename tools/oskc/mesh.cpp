@@ -1354,31 +1354,18 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
         r.nif_mode = (u8)std::min<u16>(g.billboard_mode, 255);
         r.mode = (g.billboard_mode == 1 || g.billboard_mode == 5 || g.billboard_mode == 9) ? OSK_BILLBOARD_UP : OSK_BILLBOARD_FACE;
         r.pivot[0] = m[3], r.pivot[1] = m[7], r.pivot[2] = m[11];
-        f32 ax[3][3], ext[3] = {0, 0, 0}, nsum[3] = {0, 0, 0};
-        for (int k = 0; k < 3; k++) {
-            f32 a[3] = {m[k], m[4 + k], m[8 + k]};
-            if (!norm3(a)) a[0] = k == 0, a[1] = k == 1, a[2] = k == 2;
-            std::memcpy(ax[k], a, sizeof a);
-        }
-        for (int k = 0; k < 3; k++) {  // the node's extent along each axis over every submesh of this node
-            f32 lo = 1e30f, hi = -1e30f;
+        // The game turns the node's Z to the camera with its Y up or, in mode 5, its Y to it with Z up.
+        const int f = g.billboard_mode == 5 ? 1 : 2;
+        f32 fa[3] = {m[f], m[4 + f], m[8 + f]}, ua[3] = {m[3 - f], m[7 - f], m[11 - f]};
+        if (!norm3(fa)) fa[0] = 0.f, fa[1] = f == 1, fa[2] = f == 2;
+        if (f == 1) {  // and mirrors that card: the side of its faces is the one to be seen
+            f32 nsum[3] = {0, 0, 0};
             for (const Sub &o : subs)
                 if (o.bb == sb.bb)
-                    for (const V &v : o.verts) {
-                        f32 d[3] = {v.p[0] - r.pivot[0], v.p[1] - r.pivot[1], v.p[2] - r.pivot[2]};
-                        f32 t = dot3(d, ax[k]);
-                        lo = std::min(lo, t), hi = std::max(hi, t);
-                        if (!k) for (int c = 0; c < 3; c++) nsum[c] += v.n[c];
-                    }
-            ext[k] = hi - lo;
+                    for (const V &v : o.verts) for (int c = 0; c < 3; c++) nsum[c] += v.n[c];
+            if (dot3(nsum, fa) < 0.f) for (int c = 0; c < 3; c++) fa[c] = -fa[c];
         }
-        int f = 0;
-        for (int k = 1; k < 3; k++)
-            if (ext[k] < ext[f] - 1e-4f) f = k;
-        f32 fa[3] = {ax[f][0], ax[f][1], ax[f][2]};
-        if (dot3(nsum, fa) < 0.f) for (int c = 0; c < 3; c++) fa[c] = -fa[c];
-        f32 ua[3] = {ax[f == 2 ? 1 : 2][0], ax[f == 2 ? 1 : 2][1], ax[f == 2 ? 1 : 2][2]};
-        f32 d = dot3(ua, fa);
+        const f32 d = dot3(ua, fa);
         for (int c = 0; c < 3; c++) ua[c] -= fa[c] * d;
         if (!norm3(ua)) any_perp(fa, ua);
         std::memcpy(r.facing, fa, sizeof fa);

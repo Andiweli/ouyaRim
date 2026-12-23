@@ -174,7 +174,7 @@ const void *gfx_matanim_ub(u16 id, const void *fallback) {
     if (cb != MATANIM_GLOBAL) memcpy(&clock, &cb, sizeof clock);
     f32 tmp[8][4]; /* built in cached memory, written to the uncached ring once */
     memcpy(tmp, a->base, sizeof tmp);
-    osk_matanim_eval(tmp, &a->rest, a->tracks, a->track_count, a->keys, clock);
+    osk_matanim_eval(tmp, &a->rest, a->tracks, a->track_count, a->keys, clock, cb != MATANIM_GLOBAL ? cb & 15u : 0u);
     memcpy(b, tmp, sizeof tmp);
     a->ub = b;
     a->ub_bits = cb;
@@ -246,7 +246,7 @@ void gfx_matanim_selftime(void) {
         for (int i = 0; i < 2048; i++) {
             f32 tmp[8][4];
             memcpy(tmp, blk, sizeof tmp);
-            osk_matanim_eval(tmp, &m, tr, nt, keys, (f32)i * 0.0333f);
+            osk_matanim_eval(tmp, &m, tr, nt, keys, (f32)i * 0.0333f, 0);
             sum += tmp[OSK_M_UV][3] + tmp[OSK_M_EMIT][3];
         }
         us[v] = (double)(gfx_time_us() - t0) / 2048.0;
@@ -1447,19 +1447,25 @@ GfxMeshObj *gfx_mesh_get(OskGpuMesh h) {
 
 /* issue #4: an effect model the game starts (dragon breath) runs its material animations (an AutoPlay sequence that fades
  * in, holds, fades out: clamp cycle) from its own start, not on the world clock that leaves it at its last key. */
-void osk_gfx_mesh_anim_time(OskGpuMesh mesh, f32 seconds) {
+static void mesh_clock(OskGpuMesh mesh, u32 cb) {
     GfxMeshObj *m = gfx_mesh_get(mesh);
     if (!m) return;
     for (u32 i = 0; i < m->sub_count; i++) {
         const u16 id = m->subs[i].anim;
         if (!id || id > GFX_MAX_MATANIM) continue;
         GfxMatAnimSlot *a = &s_anim[id - 1];
-        u32 cb = MATANIM_GLOBAL;
-        if (seconds >= 0.f) memcpy(&cb, &seconds, sizeof cb);
         /* the render thread may be evaluating it (T-RT): only this word changes; gfx_matanim_ub evaluates again
          * whenever it differs from the bits its block was built with */
         __atomic_store_n(&a->clock_bits, cb, __ATOMIC_RELAXED);
     }
+}
+void osk_gfx_mesh_anim_time(OskGpuMesh mesh, f32 seconds) {
+    u32 cb = MATANIM_GLOBAL;
+    if (seconds >= 0.f) memcpy(&cb, &seconds, sizeof cb);
+    mesh_clock(mesh, cb);
+}
+void osk_gfx_mesh_anim_state(OskGpuMesh mesh, u32 state, f32 seconds) {
+    mesh_clock(mesh, osk_matanim_state_bits(seconds > 0.f ? seconds : 0.f, state));
 }
 
 /* ---- textures -------------------------------------------------------------------------------- */

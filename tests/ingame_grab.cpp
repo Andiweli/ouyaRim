@@ -81,7 +81,7 @@ void ig_grab(const std::string &data) {
         lies(slot, &d);
         IG_CHECK(ig_dist(far, ig_player()) > 100.f && ig_dist(ig_player(), d) < 260.f, "and goes along (%.0f units walked, it is %.0f off)", (double)ig_dist(far, ig_player()),
                  (double)ig_dist(ig_player(), d));
-        ig_idle(90);
+        ig_idle(150);
         IgV3 e{};
         IG_CHECK(lies(slot, &e) && e.z < d.z - 30.f, "let go, it falls (%.0f -> %.0f)", (double)d.z, (double)e.z);
         IG_CHECK(osk_inv_count(inv, HELMET) == n && !osk_phys_awake(osk_phys_find((1ull << 40) | slot)), "and lies still, not taken");

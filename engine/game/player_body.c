@@ -276,7 +276,7 @@ typedef struct BRig {
     u8 arms[BMAX_BONES]; /* both, and what hangs on the body for them: weapon, shield and quiver bones */
     int spine, spines[3];
     int weapon_bone, shield_bone, sheath_bone, cam_bone, quiver_bone;
-    int lmag_bone, rmag_bone;
+    int lmag_bone, rmag_bone, fx_bone; /* fx_bone: MagicEffectsNode, where effects on the body are */
     f32 walk_speed, run_speed, sneak_walk_speed, sneak_run_speed;
     BSkin skin[BMAX_MESH];
     u32 skin_count;
@@ -352,6 +352,8 @@ static struct {
     u8 ok[2];
     f32 pos[2][3];
     f32 xform[2][12];
+    f32 fx[12]; /* MagicEffectsNode */
+    u8 fx_ok;
     f32 arrow[3]; /* the WEAPON bone */
     u8 arrow_ok;
 } BH;
@@ -534,6 +536,7 @@ static void rig_bones(BRig *r) {
     r->quiver_bone = find_bone(&r->skel, "QUIVER");
     r->lmag_bone = find_bone(&r->skel, "NPC L MagicNode [LMag]");
     r->rmag_bone = find_bone(&r->skel, "NPC R MagicNode [RMag]");
+    r->fx_bone = find_bone(&r->skel, "MagicEffectsNode");
     /* upper body = descendants of the first spine bone (parents are stored before children) */
     int spine = find_bone(&r->skel, "NPC Spine [Spn0]");
     int lclv = find_bone(&r->skel, "NPC L Clavicle [LClv]");
@@ -557,7 +560,7 @@ static void rig_bones(BRig *r) {
 
 static int rig_load(BRig *r, const char *skeleton, const char *const clips[][3]) {
     memset(r, 0, sizeof *r);
-    r->weapon_bone = r->shield_bone = r->sheath_bone = r->cam_bone = r->lmag_bone = r->rmag_bone = -1;
+    r->weapon_bone = r->shield_bone = r->sheath_bone = r->cam_bone = r->lmag_bone = r->rmag_bone = r->fx_bone = -1;
     u32 size = 0;
     u64 skel_key = osk_path_key(skeleton);
     r->skel_mem = load_payload(skel_key, &size);
@@ -1975,14 +1978,20 @@ int osk_body_hand_xform(int hand, f32 out[12]) {
     return 1;
 }
 
+int osk_body_effects_xform(f32 out[12]) {
+    if (BH.fx_ok) memcpy(out, BH.fx, sizeof BH.fx);
+    return BH.fx_ok;
+}
+
 static void body_hands_update(const BRig *r) {
-    BH.ok[0] = BH.ok[1] = BH.arrow_ok = 0;
+    BH.ok[0] = BH.ok[1] = BH.arrow_ok = BH.fx_ok = 0;
     if (!r || !r->ok || !r->model_valid) return;
     if (r->weapon_bone >= 0) {
         const f32 *m = r->model[r->weapon_bone], p[3] = {m[3], m[7], m[11]};
         mat34_point(r->world, p, BH.arrow);
         BH.arrow_ok = 1;
     }
+    if (r->fx_bone >= 0) mat34_mul(r->world, r->model[r->fx_bone], BH.fx), BH.fx_ok = 1;
     for (int h = 0; h < 2; h++) {
         int b = BH.magic[h] ? (h ? r->rmag_bone : r->lmag_bone) : -1;
         if (b < 0) b = h ? r->weapon_bone : r->shield_bone;

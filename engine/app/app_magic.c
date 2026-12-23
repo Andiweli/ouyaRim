@@ -30,6 +30,7 @@
 #include <osk/records_magic.h>
 #include "magic/magic_fx.h"
 #include "dialogue/dialogue.h"
+#include "app/cast_art.h"
 #include "app/fx_art.h"
 #include "platform/file.h"
 
@@ -2093,6 +2094,10 @@ static void merge_lights(OskFrameView *v, f32 fade) {
  * along a stream (Flames, Frostbite) or on a missile in flight, the impact set's model where a stream or missile lands,
  * the explosion's model where one bursts. A spell with art has magic_fx's stand-in glow turned off (OSK_MAGIC_ART_ON). */
 static struct {
+    OskArtId body; /* a master spell's, about the caster (art_body) */
+    const OskMagicSpell *body_spell;
+    OskArtId going[OSK_MAGIC_HANDS], burst[OSK_MAGIC_HANDS]; /* on the body still: what ended there, a self spell's flash */
+    u32 cast_fired[OSK_MAGIC_HANDS]; /* OskMagicCaster.fired its casting art has seen */
     OskArtId hand[OSK_MAGIC_HANDS], stream[OSK_MAGIC_HANDS], hit[OSK_MAGIC_HANDS];
     const OskMagicSpell *hand_spell[OSK_MAGIC_HANDS], *stream_spell[OSK_MAGIC_HANDS], *hit_spell[OSK_MAGIC_HANDS];
     u8 prev_state[OSK_MAGIC_HANDS];
@@ -2132,6 +2137,14 @@ static void art_hold_ex(OskArtId *id, const OskMagicSpell **cur, const OskMagicS
 }
 static void art_hold(OskArtId *id, const OskMagicSpell **cur, const OskMagicSpell *s, u64 model, const f32 m[12]) {
     art_hold_ex(id, cur, s, model, m, NULL);
+}
+/* Casting art with states (app/cast_art.h) at m: 0 when the model has none. */
+static int art_cast(OskArtId *id, const OskMagicSpell **cur, const OskMagicSpell *s, u64 model, const f32 m[12], u32 copy, u32 what, int fired) {
+    if (*id && (*cur != s || !osk_art_alive(*id))) osk_art_stop(*id), *id = 0;
+    if (*id) osk_art_move(*id, m);
+    else *id = osk_art_start_cast(model, m, copy), *cur = s;
+    if (*id) osk_art_cast(*id, what, fired);
+    return *id != 0;
 }
 static void art_release(OskArtId *id) {
     if (*id) osk_art_stop(*id), *id = 0;
@@ -2181,12 +2194,32 @@ static void art_frame(const OskMagic *m, int ready, const f32 feet[3], const f32
     if (fl > 1e-4f) body_fwd[0] /= fl, body_fwd[1] /= fl;
     else body_fwd[0] = 0.f, body_fwd[1] = 1.f;
     const f32 torso[3] = {feet[0], feet[1], feet[2] + 72.f};
+    f32 body[12]; /* where what is on the body goes */
+    if (!osk_body_effects_xform(body)) osk_art_frame_at(body, torso, body_fwd, 1);
+    const int as_one = osk_magic_converged(m) != 0;
+    int lead_fired = 0;
+    f32 hw[12];
     for (int h = 0; h < OSK_MAGIC_HANDS; h++) {
         const OskMagicCaster *c = &m->hand[h];
         const OskMagicSpell *s = c->spell;
-        const int on = s && (s->art & OSK_MAGIC_ART_ON);
-        /* 1. Hand casting art (art_hand) */
-        if (on && (ready || c->state != OSK_MAGIC_ST_IDLE) && !(dual_conv && h == 1)) {
+        const int on = s && (s->art & OSK_MAGIC_ART_ON), out = on && (ready || c->state != OSK_MAGIC_ST_IDLE);
+        /* 1. Hand casting art (art_hand). Both hands as one: the left one casts, the right one is at rest. */
+        const int both = as_one || osk_magic_two_handed(m), fired = !(both && h) && c->fired != MA.cast_fired[h];
+        const OskMagicCaster *lead = both ? &m->hand[0] : c;
+        const u32 what = s && s->staff == OSK_MAGIC_BY_STAFF && lead->state == OSK_MAGIC_ST_IDLE  ? OSK_CAST_DO_REST
+                         : as_one && !m->both_hands && h && lead->state != OSK_MAGIC_ST_IDLE          ? OSK_CAST_DO_REST
+                         : lead->state == OSK_MAGIC_ST_CHARGING                          ? OSK_CAST_DO_CHARGE
+                         : lead->state == OSK_MAGIC_ST_CASTING                           ? OSK_CAST_DO_STREAM
+                         : lead->state == OSK_MAGIC_ST_READY || (lead->state == OSK_MAGIC_ST_RELEASE && lead->fire_pending) ? OSK_CAST_DO_READY
+                                                                                         : OSK_CAST_DO_HOLD;
+        if (!h) lead_fired = fired;
+        MA.cast_fired[h] = c->fired;
+        if (!h && out && both && s->art_body && osk_body_effects_xform(hw)) art_cast(&MA.body, &MA.body_spell, s, s->art_body, hw, 0, what, fired);
+        else if (!h) art_release(&MA.body);
+        if (out && !osk_body_hand_xform(h, hw)) osk_art_frame_at(hw, c->origin, c->dir, 1);
+        if (out && as_one && h == 0 && what != OSK_CAST_DO_HOLD && s->dual_scale > 1.f) osk_art_scale(hw, s->dual_scale);
+        if (out && art_cast(&MA.hand[h], &MA.hand_spell[h], s, s->art_hand, hw, (u32)h, what, fired || (both && h && what != OSK_CAST_DO_REST && lead_fired))) {
+        } else if (out && !(dual_conv && h == 1)) { /* a model without states (converted before effects v8) */
             f32 w[12];
             if (s->is_ward) {
                 const int active = c->state == OSK_MAGIC_ST_CASTING || c->state == OSK_MAGIC_ST_CHARGING ||
@@ -2258,19 +2291,23 @@ static void art_frame(const OskMagic *m, int ready, const f32 feet[3], const f32
                                   s->cast_type == OSK_CAST_CONCENTRATION && c->state == OSK_MAGIC_ST_CASTING &&
                                   !(c->dual && h == 1);
         if (self_conc_hit) {
-            f32 hw[12];
-            osk_art_frame_at(hw, torso, body_fwd, 1);
-            if (s->is_ward && c->dual) osk_art_scale(hw, 1.15f);
-            art_hold_ex(&MA.hit[h], &MA.hit_spell[h], s, s->art_hit, hw, &kArtConcLinger);
+            f32 bw[12];
+            memcpy(bw, body, sizeof bw);
+            if (s->is_ward && c->dual) osk_art_scale(bw, 1.15f);
+            if (!art_cast(&MA.hit[h], &MA.hit_spell[h], s, s->art_hit, bw, (u32)h, OSK_CAST_DO_STREAM, 0))
+                art_hold_ex(&MA.hit[h], &MA.hit_spell[h], s, s->art_hit, bw, &kArtConcLinger);
         } else {
+            if (MA.hit[h]) MA.going[h] = MA.hit[h];
             art_release(&MA.hit[h]);
         }
+        if (MA.going[h]) osk_art_move(MA.going[h], body);
+        if (MA.burst[h]) osk_art_move(MA.burst[h], body);
         if (s && s->art_hit && osk_art_has(s->art_hit) && s->delivery == OSK_DELIVERY_SELF && s->cast_type != OSK_CAST_CONCENTRATION &&
             m->hand[c->dual ? 0 : h].fired != MA.prev_fired[h] && !(c->dual && h == 1)) { /* at the SpellFire_Event */
             f32 bw[12];
-            osk_art_frame_at(bw, torso, body_fwd, 1);
+            memcpy(bw, body, sizeof bw);
             if (c->dual) osk_art_scale(bw, 1.25f);
-            osk_art_start(s->art_hit, bw, 1.6f, &kArtBurst);
+            MA.burst[h] = osk_art_start(s->art_hit, bw, 1.6f, &kArtBurst);
         }
         /* 4. Where a stream or a beam lands: the impact, a few times a second */
         const f32 range = s ? (s->delivery == OSK_DELIVERY_CONTACT ? 192.f : (s->proj.range > 0.f ? s->proj.range : 1024.f)) : 0.f;
@@ -2675,7 +2712,7 @@ f32 app_magic_spell_damage(u32 spell) {
  * stream's model along it, a ward or a heal round the body, the impact where the stream lands. As the player's, art_frame. */
 #define NPC_ART_DIST 6000.f
 static struct {
-    u32 ref; u8 seen;
+    u32 ref; u8 seen, phase; /* phase: OSK_ACAST_* of the last frame */
     OskArtId in_hand, stream, body;
     const OskMagicSpell *s_hand, *s_stream, *s_body;
     f32 hit_t;
@@ -2701,11 +2738,17 @@ static void npc_art_frame(f32 dt) {
         f32 w[12];
         npc_aim_dir(ref, o, NULL, d);
         const OskMagicNpcCast *c = ac.phase == OSK_ACAST_HOLD ? osk_magic_npc_get(&M.m, ref, hand) : NULL;
+        const u32 what = ac.phase == OSK_ACAST_CHARGE ? OSK_CAST_DO_CHARGE : ac.phase == OSK_ACAST_HOLD ? OSK_CAST_DO_STREAM : OSK_CAST_DO_HOLD;
+        const int left = ac.phase == OSK_ACAST_RELEASE && s_nart[k].phase == OSK_ACAST_CHARGE;
+        s_nart[k].phase = ac.phase;
+        if (!osk_actors_hand_xform(ref, hand, w)) osk_art_frame_at(w, o, d, 1);
+        if (!art_cast(&s_nart[k].in_hand, &s_nart[k].s_hand, s, s->art_hand, w, 2u, what, left)) {
         if (s->is_ward && c) {
             const f32 wp[3] = {o[0] + d[0] * 6.f, o[1] + d[1] * 6.f, o[2] + d[2] * 6.f};
             osk_art_frame_at(w, wp, d, 1), osk_art_scale(w, 1.35f);
         } else osk_art_frame_at(w, o, d, 1);
         art_hold(&s_nart[k].in_hand, &s_nart[k].s_hand, s, s->art_hand, w);
+        }
         if (c && s->delivery != OSK_DELIVERY_SELF) {
             if (!(s->proj.type & OSK_PROJ_BEAM)) {
                 osk_art_frame_at(w, o, d, 1);

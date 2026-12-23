@@ -163,6 +163,19 @@ player's spells. A hit (and each burning tick) carries its caster, so the victim
   its tip. Used up, or without the magicka for a spell, it says so (MAGFail and the game's own message).
 - What is cast goes over the dead: only spells made for corpses stop at one.
 
+**Casting art, state by state** (`shared/include/osk/castart.h`, written by osk-castart into magicfx.osk; played by
+`engine/app/cast_art.h`): the model a spell holds in the hand has a sequence for each thing the hand does (appear, idle, charge,
+ready, cast, go on casting), and one of five behaviour graphs says which follows what.
+- Its shapes move by curves and have their material's animation for every state; its particle systems start, stop and change their
+  rate with the state (particles.osk `OskPsysClip`, `OskPsysDrive`). Meshes format 8, effects 8.
+- A mesh has one clock, so there are three copies of each: left hand, right hand, everybody else.
+- Billboards (`engine/world/billboard.h`) turn by the NIF's own mode. Glow cards in the hand face the camera's plane, they no longer
+  tilt towards its position.
+- The ribbons of healing and of absorbing (NiPSysStripMod) are real strips: two crossed bands along the last points a particle
+  went through, by the times it was there (`ribbon`, engine/fx/particles.c). They are never thinned by the fill budget, and
+  fade out from 30 to 15 units before the camera, as in the game's shader.
+- Reference pictures: `~/.opensk/original/out/hands1`, `hands2`, `ritual1`. On the Vita: `*_hands9`.
+
 **Tests:**
 - `test_magic`: `test_staff_and_npc_casts`.
 - `tests/ingame_mages.cpp`:
@@ -232,5 +245,4 @@ and from the `magic:` status line (magic draws only). They are not speed numbers
   reanimate. Back-off has no navmesh and no backward-walk clips, so on rough ground a caster is often cornered and stands.
   The optimal range uses Skyrim's Mid value (1,280), because the score that blends Short / Mid / Long is not known.
 - The player has no magic resistance from gear.
-- Visuals are fallback glow discs, not the Skyrim particle art; effect shaders and ArtObjects are not converted.
 - The menu does not pause the world.

@@ -27,7 +27,7 @@ void main(float3 aPos, float4 iPos, half4 iColor, float2 iRot, float4 iUV,
     vUV = t * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
     float3 lit = osk_effect_light(wp); /* Skyrim DLightColor (+ the point lights in the _pl_v twins) */
     half4 pcol = iColor * (half4)uMat[OSK_M_EMIT];
-    pcol.a *= (half)osk_billboard_fade(k, iRot); /* radial corner feather on 3x3 billboard grid -> zero quad corners */
+    pcol.a *= (half)osk_billboard_fade(k); /* radial corner feather on 3x3 billboard grid -> zero quad corners */
 #ifdef OSK_ADDITIVE
     osk_effect2_add(pcol, lit, cpos, vMul);
 #else

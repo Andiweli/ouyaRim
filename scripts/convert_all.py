@@ -100,8 +100,10 @@ OPTIONAL_STAGES = ["pvs"]
 #   records v13 (INSO: how far a line carries and how much of it the room echoes, for the 1,500 lines with an output model
 #   of their own).
 #   effects v7, ui v4 (particles: the forces, trails and flipbooks as the game reckons them, and what a model's clips do to them).
-STAGE_FORMAT = {"env": 2, "records": 13, "scripts": 3, "doors": 7, "questai": 7, "actors": 8, "player": 5, "meshes": 7, "world": 3,
-                "world2": 4, "lodblk": 2, "anims": 6, "collision": 5, "effects": 7, "ui": 4, "audio": 5, "voices": 4,
+#   meshes v8 (billboards turn the way the game's do: the node's Z to the camera, not the side the shapes are thinnest on).
+#   effects v8 (magicfx.osk: what a spell holds in the hand, state by state; particles.osk: what else a clip drives).
+STAGE_FORMAT = {"env": 2, "records": 13, "scripts": 3, "doors": 7, "questai": 7, "actors": 8, "player": 5, "meshes": 8, "world": 3,
+                "world2": 4, "lodblk": 2, "anims": 6, "collision": 5, "effects": 8, "ui": 4, "audio": 5, "voices": 4,
                 "occmesh": 3, "physics": 5, "navmesh": 3}
 
 
@@ -201,7 +203,7 @@ UI_MOVIES = ("bartermenu book bookmenu containermenu craftingmenu dialoguemenu f
 WORLD_OUTS = "mesh_variants.txt world_tamriel.osk worlds.osk interiors.osk landhide.osk lights.osk".split()
 CONVERTERS = """osk-records osk-script osk-questai osk-env osk-sky osk-tex osk-world osk-anim osk-ragdoll osk-skin osk-mesh
 osk-combatsnd osk-collision osk-physics osk-navmesh osk-navroute osk-chargen osk-audio osk-soundscape osk-doors osk-emittance
-osk-snow osk-effpal osk-particles osk-hud osk-oswz osk-skillsky osk-map osk-uirec osk-worldmap osk-lodsnow osk-occmesh
+osk-snow osk-effpal osk-particles osk-castart osk-hud osk-oswz osk-skillsky osk-map osk-uirec osk-worldmap osk-lodsnow osk-occmesh
 osk-pvs osk-actorlod osk-textail osk-pakorder osk-bsa""".split()
 # The paks the game mounts after textures.osk that hold meshes or textures, in its mount order (engine/app/app.c, then
 # engine/actor/actor.c and the player's paks); the last one that has a key wins, so the game draws, say, the elven sword
@@ -755,7 +757,9 @@ class Converter:
         self.write_lines(S + "/magicfx.txt", art + sorted(set(self.read_lines(M + "/placed_new.raw")) - set(art)))
         self.run(self.t("osk-mesh"), "--outdir", M, "--data", D, "--list", S + "/magicfx.txt", "--out",
                  M + "/magicfx.osk", *self.th)
-        merge_paks(self.o("magicfx.osk.tmp"), [M + "/magicfx.osk", S + "/placed.osk"])
+        # what a spell holds in the hand, with all its states (osk/castart.h)
+        self.run(self.t("osk-castart"), "--data", D, "--list", S + "/magic_models.txt", "--out", M + "/castart.osk")
+        merge_paks(self.o("magicfx.osk.tmp"), [M + "/magicfx.osk", S + "/placed.osk", M + "/castart.osk"])
         with open(M + "/tex_new.raw", "wb") as f:
             self.run(sys.executable, "-I", "-X", "utf8", ROOT + "/scripts/pak_missing.py", M + "/textures_referenced.txt",
                      self.o("textures.osk"), self.o("particles_tex.osk"), stdout=f)

@@ -372,6 +372,7 @@ typedef struct GfxExtraStats {
     f32 gov_budget_ms;
     u32 shadow_draws, shadow_tris, shadow_us;
     u32 fp_draws, decal_draws, precip_draws; /* 1st-person isolation switches, dynamic decal draws, rain/snow draws */
+    u32 membrane_draws;
 } GfxExtraStats;
 extern GfxExtraStats g_gfx_extra, g_gfx_extra_building, g_gfx_extra_pub;
 /* T-RT: copies the finished frame's stats and front buffer for game-thread readers (osk_gfx_stats, osk_gfx_extra_stats,

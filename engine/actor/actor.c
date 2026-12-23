@@ -9275,14 +9275,19 @@ void osk_actors_set_combat_vitals(u32 ref, f32 health, f32 mp, f32 mp_max, u32 p
     a->potions = (u8)(potions > 255u ? 255u : potions);
 }
 int osk_actors_hand_pos(u32 ref, int hand, f32 out[3]) {
+    f32 m[12];
+    if (!out || !osk_actors_hand_xform(ref, hand, m)) return 0;
+    out[0] = m[3], out[1] = m[7], out[2] = m[11];
+    return 1;
+}
+int osk_actors_hand_xform(u32 ref, int hand, f32 out[12]) {
     const Actor *a = find_actor(ref);
     if (!a || !out || !a->model || !a->model_valid) return 0;
     const s16 b = G.sets[a->set].mag_bone[hand ? 1 : 0];
     if (b < 0) return 0;
-    f32 w[12], m[12];
+    f32 w[12];
     actor_world(a, w);
-    mat34_mul(w, a->model[b], m);
-    out[0] = m[3], out[1] = m[7], out[2] = m[11];
+    mat34_mul(w, a->model[b], out);
     return 1;
 }
 int osk_actors_casting(u32 ref, OskActorCast *o) {

@@ -1,0 +1,2 @@
+/* An effect shader over a body, blended. */
+#include "inc_membrane_frag.cg"

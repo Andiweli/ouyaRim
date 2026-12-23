@@ -14,7 +14,7 @@
 #include "bsa.h"
 #include "cell_build.h"
 #include "esm_reader.h"
-#include "nif.h"
+#include "nif_chain.h"
 #include "particles_build.h"
 #include "placed_models.h"
 #include "util.h"
@@ -172,6 +172,7 @@ int main(int argc, char **argv) {
                          p.nif.value_nodes.size(), p.err.c_str());
             for (auto &kv : p.nif.stats.unhandled) std::fprintf(stderr, "[dbg]   unhandled %s %u\n", kv.first.c_str(), kv.second);
         }
+        if (p.ok) seq::psys_places(bytes, p.nif);
         if (p.ok) {  // only keep what we need
             p.nif.geoms.clear();
             p.nif.blocks = NifBlockTable();
@@ -373,6 +374,7 @@ int main(int argc, char **argv) {
     std::vector<std::array<u16, 4>> uvs;
     std::vector<OskPsysForce> forces;
     std::vector<OskPsysClip> clips;
+    std::vector<OskPsysDrive> drives;
     std::vector<std::array<f32, 2>> clip_keys;
     std::set<std::string> textures;
     std::map<std::string, u32> set_index_of;
@@ -417,6 +419,15 @@ int main(int argc, char **argv) {
                 c.key_first = (u32)clip_keys.size();
                 clip_keys.insert(clip_keys.end(), x.keys.begin(), x.keys.end());
                 clips.push_back(c);
+                for (const auto &v : x.drives) {
+                    OskPsysDrive w{};
+                    w.emitter = c.emitter, w.name = c.name, w.key_first = (u32)clip_keys.size(), w.key_count = (u8)v.keys.size(), w.what = v.what;
+                    clip_keys.insert(clip_keys.end(), v.keys.begin(), v.keys.end());
+                    drives.push_back(w);
+                    cell::appendf(dump, "      drives %u in %08x:", w.what, w.name);
+                    for (const auto &k : v.keys) cell::appendf(dump, " %.2f:%.3g", k[0], k[1]);
+                    dump += "\n";
+                }
                 cell::appendf(dump, "      clip %08x %.2f..%.2f cycle %u, alpha", c.name, c.start, c.stop, c.cycle);
                 for (size_t k = 0; k < x.keys.size(); k++) cell::appendf(dump, "%s %.2f:%.3g", k == c.alpha_count ? " rate" : "", x.keys[k][0], x.keys[k][1]);
                 dump += "\n";
@@ -460,6 +471,8 @@ int main(int argc, char **argv) {
     put(forces.data(), forces.size() * sizeof(OskPsysForce), more.force_offset);
     more.clip_count = (u32)clips.size();
     put(clips.data(), clips.size() * sizeof(OskPsysClip), more.clip_offset);
+    more.drive_count = (u32)drives.size();
+    put(drives.data(), drives.size() * sizeof(OskPsysDrive), more.drive_offset);
     more.key_count = (u32)clip_keys.size();
     put(clip_keys.data(), clip_keys.size() * 8, more.key_offset);
     put(&more, sizeof more, h.more_offset);

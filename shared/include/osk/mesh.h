@@ -385,13 +385,12 @@ OSK_STATIC_ASSERT(sizeof(OskMeshCellRange) == 68, "OskMeshCellRange size");
  * The footer needs no header slot (reserved[0..1] are taken), so it combines with every other table. Readers that do not
  * know the flag draw the shapes at rest, as before.
  * Turning (object space, about `pivot`; R maps the rest frame to the turned one; the stored vertices are already in object
- * space, so the draw's matrix becomes world * T(pivot) * R * T(-pivot)):
- *   OSK_BILLBOARD_FACE      (ALWAYS_FACE_CAMERA 0, RIGID_FACE_CAMERA 2, ALWAYS_FACE_CENTER 3, RIGID_FACE_CENTER 4):
- *                           `facing` turns to the camera, `up` stays as close to the camera's up as it can.
- *   OSK_BILLBOARD_UP        (ROTATE_ABOUT_UP 1, BSROTATE_ABOUT_UP 5, 9): a turn about the world's vertical (Skyrim's
- *                           flames stay upright) that brings `facing`'s horizontal part to the camera's.
- * `facing` is the node axis along which its shapes are thinnest, signed like their mean normal (effect cards are flat);
- * `up` is the node's Z (Y when Z is the facing axis), made orthogonal to `facing`. */
+ * space, so the draw's matrix becomes world * T(pivot) * R * T(-pivot)): engine/world/billboard.h has the rule of each of the
+ * NIF's modes (`nif_mode`). `facing` is the node's axis that is turned to the camera: its Z, or its Y in the mode 5
+ * (signed like the shapes' mean normal); `up` the node's Y, or Z. (Before effects v8 / meshes v8: the axis along which the
+ * shapes are thinnest.)
+ *   OSK_BILLBOARD_FACE      the modes 0, 2, 3, 4
+ *   OSK_BILLBOARD_UP        the modes 1, 5, 9: `up` stays exactly where it belongs. */
 #define OSK_MESH_F_BILLBOARDS 0x0010u
 #define OSK_MESH_BILLBOARD_MAGIC OSK_FOURCC('O', 'S', 'K', 'N')
 enum { OSK_BILLBOARD_FACE = 0, OSK_BILLBOARD_UP = 1 };
@@ -435,7 +434,8 @@ static inline const OskMeshBillboard *osk_mesh_billboards(const OskMeshHeader *h
 #define OSK_MATANIM_MAGIC OSK_FOURCC('O', 'S', 'K', 'A')
 #define OSK_MATANIM_VERSION 1
 #define OSK_MATANIM_MAX_KEYS 32      /* keys per track (the converter resamples longer curves) */
-#define OSK_MATANIM_MAX_TRACKS 8     /* tracks per material */
+#define OSK_MATANIM_MAX_TRACKS 8     /* tracks per material (in one state, see OskMatAnimTrack.state) */
+#define OSK_MATANIM_MAX_STATE_TRACKS 128 /* ... in all its states together */
 
 /* OskMatAnimTrack.target: the OskMaterial field the track drives (components 1 unless noted) */
 enum {
@@ -473,7 +473,7 @@ OSK_STATIC_ASSERT(sizeof(OskMatAnimTable) == 16, "OskMatAnimTable size");
 typedef struct OskMatAnimMaterial {
     u16 material;           /* index into OskMaterial[] (each animated material appears once) */
     u16 track_first;        /* into OskMatAnimTrack[] */
-    u16 track_count;        /* 1..OSK_MATANIM_MAX_TRACKS */
+    u16 track_count;        /* 1..OSK_MATANIM_MAX_STATE_TRACKS */
     u16 reserved;
 } OskMatAnimMaterial;       /* 8 B */
 OSK_STATIC_ASSERT(sizeof(OskMatAnimMaterial) == 8, "OskMatAnimMaterial size");
@@ -488,7 +488,7 @@ typedef struct OskMatAnimTrack {
     f32 frequency, phase;   /* NiTimeController (or the owning NiControllerSequence) */
     f32 start, stop;        /* seconds */
     f32 aux[3];             /* target-specific rest data (SPECULAR_COLOR / SPECULAR_STRENGTH), else 0 */
-    u32 reserved;
+    u32 state;              /* 0 = always, else only while the mesh is in that state (osk/castart.h OSK_CAST_*; none said: idle) */
 } OskMatAnimTrack;          /* 40 B */
 OSK_STATIC_ASSERT(sizeof(OskMatAnimTrack) == 40, "OskMatAnimTrack size");
 

@@ -64,7 +64,9 @@ inline void soft_draw(std::vector<float> &fb, const OskFrameView &v, const OskDr
         const OskMeshHeader *h = (const OskMeshHeader *)p;
         /* the union: particles only on OSK_SYNTH_PARTICLE meshes (reserved[1] = 4, engine/world/synth_mesh.h) */
         const OskParticleDraw *parts = h->reserved[1] == 4u ? it->particles : nullptr;
-        const bool skinned = h->vertex_format == OSK_VF_SKINNED && it->bones && !parts && !it->lod;
+        const OskParticleDraw *strip = h->reserved[1] == 5u ? it->particles : nullptr; /* OSK_SYNTH_RIBBON: vertices of its own */
+        if (h->reserved[1] == 5u && !strip) continue;
+        const bool skinned = !strip && h->vertex_format == OSK_VF_SKINNED && it->bones && !parts && !it->lod;
         if (h->vertex_format != OSK_VF_STATIC && h->vertex_format != OSK_VF_STATIC_NM && !skinned) continue;
         const OskSubmesh &sm = ((const OskSubmesh *)(p + h->submesh_offset))[it->submesh];
         OskMaterial mt = ((const OskMaterial *)(p + h->material_offset))[sm.material];
@@ -74,6 +76,7 @@ inline void soft_draw(std::vector<float> &fb, const OskFrameView &v, const OskDr
             osk_matanim_state_init(&st, &mt);
             for (u32 i = 0; i < am->track_count; i++) {
                 const OskMatAnimTrack *t = osk_matanim_tracks(at) + am->track_first + i;
+                if (!osk_matanim_in(t, 0)) continue;
                 f32 val[3];
                 osk_matanim_value(t, osk_matanim_keys(at) + t->key_first, osk_matanim_time(t, v.time_seconds), val);
                 osk_matanim_set(&st, t, val);
@@ -87,7 +90,7 @@ inline void soft_draw(std::vector<float> &fb, const OskFrameView &v, const OskDr
         const Texture *nrm = mtex && h->vertex_format == OSK_VF_STATIC_NM ? soft_texture(mtex[sm.material].normal) : nullptr;
         const bool effect = mt.flags & OSK_MAT_EFFECT, blend = it->pass == OSK_PASS_TRANSLUCENT;
         const float *w = it->world;
-        std::vector<Vx> vx(parts ? parts->count * 4 : sm.vertex_count);
+        std::vector<Vx> vx(parts ? parts->count * 4 : strip ? strip->nverts : sm.vertex_count);
         std::vector<u16> quads;
         for (u32 i = 0; parts && i < vx.size(); i++) { /* quads towards the camera */
             const u8 *s = (const u8 *)parts->inst + (i / 4) * 32;
@@ -103,8 +106,8 @@ inline void soft_draw(std::vector<float> &fb, const OskFrameView &v, const OskDr
             if (i % 4 == 0)
                 for (u16 k : {0, 1, 2, 0, 2, 3}) quads.push_back((u16)(i + k));
         }
-        for (u32 i = 0; !parts && i < sm.vertex_count; i++) {
-            const u8 *s = p + h->vertex_offset + (size_t)(sm.vertex_first + i) * h->vertex_stride;
+        for (u32 i = 0; !parts && i < vx.size(); i++) {
+            const u8 *s = strip ? (const u8 *)strip->verts + (size_t)i * 20 : p + h->vertex_offset + (size_t)(sm.vertex_first + i) * h->vertex_stride;
             Vx &o = vx[i];
             const s16 *q = (const s16 *)s;
             float pos[3];
@@ -139,8 +142,8 @@ inline void soft_draw(std::vector<float> &fb, const OskFrameView &v, const OskDr
             for (int k = 0; k < 4; k++) o.col[k] = s[16 + k] / 255.f;
             if (h->vertex_stride >= 24) dir((const s8 *)s + 20, o.t), o.t[3] = ((const s8 *)s)[23] < 0 ? -1.f : 1.f;
         }
-        const u16 *idx = parts ? quads.data() : (const u16 *)(p + h->index_offset) + sm.index_first;
-        for (u32 t = 0; t + 2 < (parts ? quads.size() : sm.index_count); t += 3) {
+        const u16 *idx = parts ? quads.data() : strip ? strip->idx : (const u16 *)(p + h->index_offset) + sm.index_first;
+        for (u32 t = 0; t + 2 < (parts ? quads.size() : strip ? strip->nidx : sm.index_count); t += 3) {
             const Vx *a[3] = {&vx[idx[t]], &vx[idx[t + 1]], &vx[idx[t + 2]]};
             float sx[3], sy[3];
             bool out = false;

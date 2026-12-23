@@ -184,6 +184,8 @@ int osk_body_hand_pos(int hand, f32 out[3]);
 int osk_body_arrow_pos(f32 out[3]);
 /* Full 3x4 world transform of hand 0 / 1 (LMag/RMag for spells, else SHIELD/WEAPON). Returns 0 when unavailable. */
 int osk_body_hand_xform(int hand, f32 out[12]);
+/* "MagicEffectsNode" of the rig drawn last update: where effects on the whole body are. Returns 0 when unavailable. */
+int osk_body_effects_xform(f32 out[12]);
 /* osk-sim OSK_BODY_TRACE: a "bodytrace" log line a frame (magic clip, time, blend and magic nodes of each hand). */
 void osk_body_trace(int on);
 

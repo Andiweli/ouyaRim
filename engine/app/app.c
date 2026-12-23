@@ -2347,6 +2347,7 @@ static void menu_particles_init(void) {
 }
 
 static void particles_init_from_pak(void) {
+    osk_art_cast_init();
     OskPak *pak = NULL;
     const OskPakEntry *e = osk_assets_find(osk_path_key(OSK_PSYS_KEY_PATH), &pak);
     if (!e) { OSK_LOGI("app: no particles.osk, NIF particle systems off"); return; }
@@ -15934,6 +15935,7 @@ void osk_app_shutdown(void) {
     ui_data_reset();
     osk_particles_menu_shutdown();
     osk_particles_shutdown(); /* T-PARTICLES: material meshes released before the residency manager */
+    osk_art_cast_shutdown();
     free(s_ptc_payload);
     s_ptc_payload = NULL;
     osk_world_shutdown(); /* fires UNLOADING for every cell: static collision released */

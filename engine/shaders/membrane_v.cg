@@ -1,0 +1,2 @@
+/* An effect shader over a body that does not bend (a head, a weapon). */
+#include "inc_membrane_vert.cg"

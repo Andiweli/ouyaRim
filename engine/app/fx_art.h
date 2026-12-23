@@ -6,7 +6,10 @@
  *
  * Material time: an instance that lasts until stopped can hold its animation at `hold` seconds while it lives and play on
  * from `release` once stopped (the dragon breath cone: in over 1 s, held, faded out from 2 s); hold 0 plays the animation
- * on its age. A stopped instance's mesh stays `linger` seconds; its particles fly out on their own. */
+ * on its age. A stopped instance's mesh stays `linger` seconds; its particles fly out on their own.
+ *
+ * What a spell holds in the hand is a model with states (osk/castart.h, app/cast_art.h): idle, charging, ready, cast...
+ * osk_art_start_cast and, each frame, osk_art_cast. */
 #ifndef OSK_APP_FX_ART_H
 #define OSK_APP_FX_ART_H
 
@@ -30,6 +33,14 @@ int osk_art_has(u64 model);
 OskArtId osk_art_start(u64 model, const f32 world[12], f32 life, const OskArtTime *time);
 void osk_art_move(OskArtId id, const f32 world[12]);
 void osk_art_stop(OskArtId id);
+/* The casting art of a hand; copy: 0 the player's left hand, 1 the right one, 2 anybody else's (osk/castart.h). 0 when the
+ * model has no states (converted before effects v8): osk_art_start, then. */
+OskArtId osk_art_start_cast(u64 model, const f32 world[12], u32 copy);
+/* What its caster does with it this frame (OSK_CAST_DO_*, app/cast_art.h); fired: a charged spell has just left. */
+void osk_art_cast(OskArtId id, u32 what, int fired);
+/* Reads the table of those models from the mounted paks (none: all have osk_art_start's way). */
+void osk_art_cast_init(void);
+void osk_art_cast_shutdown(void);
 int osk_art_alive(OskArtId id); /* until it stopped (its particles and mesh may still show) */
 /* Once a frame (paused: not called) */
 void osk_art_frame(f32 dt);

@@ -21,6 +21,12 @@ static void art_of(OskMagicData *d, const OskRecMgef *m, OskMagicSpell *out) {
     }
     OskRecIpds i;
     if (ip && osk_rec_lookup_row(&d->ipds, ip, &i, sizeof i)) out->art_impact = i.model_key;
+    OskRecSpel ab; /* the ability that comes with it in the hand: a master spell's light about the caster */
+    OskRecMgef am;
+    u32 e0[4];
+    if (m->equip_ability && osk_rec_lookup_row(&d->spel, m->equip_ability, &ab, sizeof ab) && osk_rec_lookup_list(&d->spel, ab.effects, 4, e0, 1) &&
+        osk_rec_lookup_row(&d->mgef, e0[0], &am, sizeof am) && am.hit_art && osk_rec_lookup_row(&d->arto, am.hit_art, &a, sizeof a))
+        out->art_body = a.model_key;
 }
 
 int osk_magic_data_open(OskMagicData *d) {

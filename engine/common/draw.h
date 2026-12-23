@@ -46,6 +46,9 @@ typedef struct OskParticleDraw {
     const void *inst;
     u32 count;
     f32 sphere[4];        /* absolute world centre + radius around all of them (the light set of an Effect_Lighting batch) */
+    const void *verts;    /* OSK_SYNTH_RIBBON instead of `inst`: OskSynthVert[nverts], moved by the item's world matrix, */
+    const u16 *idx;       /* and its triangles */
+    u32 nverts, nidx;
 } OskParticleDraw;
 
 typedef struct OskDrawItem {
@@ -113,11 +116,30 @@ typedef struct OskShadowDraw {
 #define OSK_SHADOW_RADIUS_HIGH 4200.0f
 #define OSK_SHADOW_MARGIN 100.0f
 
+/* An effect shader (EFSH) as it is this frame: a layer drawn over a body (engine/fx/body_fx.h; shaders/inc_membrane_frag.cg). */
+typedef struct OskMembrane {
+    f32 fill[4], edge[4]; /* rgb, alpha */
+    f32 uv[4];            /* the fill texture's scale and offset */
+    f32 falloff, scale;   /* the edge's; what a palette's colours are multiplied by */
+    f32 up[2];            /* flags PROJECT_UVS: 1 / the body's height, and its feet's height in the world */
+    OskGpuTexture texture, palette; /* 0 = none */
+    u8 src, dst;          /* D3DBLEND */
+    u8 pad[2];
+    u32 flags;            /* OSK_EFSH_F_* */
+} OskMembrane;
+typedef struct OskMembraneItem { /* a body's draw, and what goes over it once all that is solid is drawn */
+    OskDrawItem item;
+    const OskMembrane *look;
+    u32 first_person;     /* 1 = in the first person's depth range (osk_gfx_set_first_person) */
+} OskMembraneItem;
+
 typedef struct OskDrawList {
     OskDrawItem *items;
     u32 count;
     u32 capacity;
     const OskShadowDraw *shadow; /* NULL = none */
+    OskMembraneItem *membranes;  /* NULL = none (frame memory) */
+    u32 membrane_count, membrane_capacity;
     /* Frustum-independent light-space shadow casters (frame-allocated; NULL when shadows off / interior). */
     OskDrawItem *shadow_casters;
     u32 shadow_caster_count;

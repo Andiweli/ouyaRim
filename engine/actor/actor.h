@@ -466,6 +466,7 @@ void osk_actors_set_magic_active(u32 ref_id, u32 kinds);
 /* World position of an actor's magic node (hand: 0 left, 1 right; "NPC L/R MagicNode", else the hand), from its last
  * pose. Returns 0 when it is not loaded or has no pose yet. */
 int osk_actors_hand_pos(u32 ref_id, int hand, f32 out[3]);
+int osk_actors_hand_xform(u32 ref_id, int hand, f32 out[12]); /* the node itself (3x4, row-major) */
 /* A spellcaster's stand-off: within `far` of its target (the far edge of its spell's optimal range) it stops closing in
  * and casts from there; nearer than `near` (the near edge) it walks away again until it is out there or cannot go on,
  * and fights from where it is then. 0: none (it closes to its reach). */

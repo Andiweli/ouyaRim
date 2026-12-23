@@ -190,6 +190,7 @@ typedef struct OskMagicSpell {
      * hand, hit art (self/ward/aura), the projectile's model, the impact set's model, the explosion's model. `art` (set
      * by the app when it can draw them) turns magic_fx's stand-in glow off for this spell. */
     u64 art_hand, art_hit, art_proj, art_impact, art_expl;
+    u64 art_body;            /* hit art of the equip ability: about the caster while it is cast */
     f32 dual_scale;          /* MGEF dual_cast_scale (default 1.0) */
     u8 art;                  /* OSK_MAGIC_ART_* */
     u8 is_ward;              /* 1 = Accumulate Magnitude ward spell */
