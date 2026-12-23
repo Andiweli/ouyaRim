@@ -1796,7 +1796,9 @@ static int door_go_ex(const OskDoorLink *l, int is_auto) {
     d.heading = l->dest_rot[2];
     OskQuestSys *qs = osk_quest_app_sys();
     if (qs) { /* T-QUEST6: the door's scripts hear the activation (OnActivate / alias scripts); a locked door is picked */
-        const u32 lv = door_lock(l);
+        /* (a held door his script lets him through was open when he used it, and is locked behind him in the same breath: the
+         * gate of Windhelm in the last battle of the war shut before he was through) */
+        const u32 lv = s_door_default ? 0u : door_lock(l);
         if (lv && !unlock(l->ref_form_id, lv)) return 0;
         /* issue #4: a script's BlockActivation holds the door shut (MQ101 stage 250 on Helgen Keep's doors: the
          * alias script shows "The door is blocked from the other side."); the scripts heard it, nobody goes through */

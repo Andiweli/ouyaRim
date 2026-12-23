@@ -55,6 +55,7 @@ static int sp_over(OskQuestSys *qs, u32 q) {
     if (osk_quest_is_completed(qs, q)) return 1;
     if (!osk_quest_is_running(qs, q)) return osk_q_quest_ran(qs, q);
     if (osk_quest_get_stage(qs, q) <= 0) return 0;
+    if (q == 0xD1444u) return osk_quest_get_stage(qs, q) >= 400; /* (the end of the war has no objectives of its own: the speech) */
     const SpBook k = sp_book(qs, q);
     return !k.open && !k.completes && k.last;
 }
@@ -598,7 +599,8 @@ static int sp_battle(OskQuestSys *qs, u32 q, OskSideGoal *g) {
     static f32 waited;
     const char *e = osk_quest_edid(qs, q);
     if ((strncmp(e, "CWFortSiege", 11) && strcmp(e, "CWSiege") && strcmp(e, "CWSiegeObj")) || !osk_quest_is_running(qs, q) || sp_over(qs, q)) return 0;
-    if (!strcmp(e, "CWSiegeObj") && (q = 0x954E1u, !osk_quest_is_running(qs, q))) return 0;
+    if (!strcmp(e, "CWSiegeObj")) q = osk_quest_is_running(qs, 0x87C21u) ? 0x87C21u : 0x954E1u; /* (the soldiers are its battle's) */
+    if (!osk_quest_is_running(qs, q)) return 0;
     const OskRecQust *r = &qs->qrows[osk_q_index(qs, q)];
     f32 best = 9000.f, p[3];
     u32 foe = 0;
@@ -618,11 +620,21 @@ static int sp_battle(OskQuestSys *qs, u32 q, OskSideGoal *g) {
 static int sp_war(OskQuestSys *qs, u32 q, OskSideGoal *g) {
     static u32 of, n;
     if (sp_battle(qs, q, g)) return 1;
+    if (!strcmp(osk_quest_edid(qs, q), "CWSiegeObj") && osk_quest_get_stage(qs, 0x954E1u) >= 9 && osk_quest_get_stage(qs, 0x954E1u) < 60 &&
+        sp_book(qs, q).open == 0) { /* the streets are his: the door of the palace (Ulfric's, Elisif's) */
+        const u32 door = osk_quest_alias_ref(qs, 0x954E1u, 111);
+        u32 w = 0, c = 0;
+        if (door && bot_cast_ok(door ^ 0xD00Bu, 6) && osk_quest_ref_position(qs, door, g->pos, &w, &c)) {
+            g->how = OSK_SIDE_USE, g->ref = door, g->world = c ? 0 : w, g->cell = c;
+            return 1;
+        }
+    }
+    if (osk_quest_is_running(qs, 0xD1444u) && osk_quest_get_stage(qs, 0xD1444u) >= 10) return 0; /* (the end, in the hall) */
     if (strncmp(osk_quest_edid(qs, q), "CW", 2) || !osk_quest_is_running(qs, 0x29940u)) return 0;
     for (u32 i = 0; q == SP.tq && i < qs->nquest; i++) { /* the errand he has: the fort's battle comes once in each hold */
         const u32 job = qs->qkeys[i];
         if (job == q || dep_skipped(job) || !osk_quest_is_running(qs, job) || sp_over(qs, job)) continue;
-        if (strncmp(osk_quest_edid(qs, job), "CWMission0", 10) && strncmp(osk_quest_edid(qs, job), "CWFortSiege", 11)) continue;
+        if (strncmp(osk_quest_edid(qs, job), "CWMission0", 10) && strcmp(osk_quest_edid(qs, job), "CWFortSiegeFort") && strcmp(osk_quest_edid(qs, job), "CWSiegeObj")) continue;
         OSK_LOGI("side: the war: first %s", osk_quest_edid(qs, job));
         SP.wq = job, SP.wst = osk_quest_get_stage(qs, job), SP.want = 0;
         sp_new_stage();
