@@ -431,3 +431,14 @@ again:
     t->approx = 1;
     return 1;
 }
+/* The doors of the way that ignores locks to `to`, in order (the test player: is one of them shut to him?). */
+u32 osk_q_route_doors(const OskQuestSys *qs, const OskQuestTarget *to, u32 *door, u32 cap) {
+    OskQuestTarget t = *to;
+    u32 n = 0;
+    osk_q_route_reset();
+    if (!osk_q_route(qs, 1, &t) || !t.door) return 0;
+    u16 d = 0;
+    while (d < R.n && R.keys[d] != t.door) d++;
+    for (; d < R.n && d != NO_DOOR && n < cap; d = R.node[d].next) door[n++] = R.keys[d];
+    return n;
+}

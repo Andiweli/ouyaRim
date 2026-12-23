@@ -765,6 +765,7 @@ f32 osk_q_prop_anim(OskQuestSys *qs, u32 ref, const char *anim, const char *even
 int osk_q_route(const OskQuestSys *qs, int ignore_locks, OskQuestTarget *t);
 void osk_q_route_budget(u32 renewals); /* ways looked for again, until set anew, only because someone walked on (~0: all) */
 void osk_q_route_reset(void);
+u32 osk_q_route_doors(const OskQuestSys *qs, const OskQuestTarget *to, u32 *door, u32 cap);
 int osk_q_route_avoid(u32 door); /* the test player: another way round, if there is one */
 int osk_q_ref_is_locked(const OskQuestSys *qs, u32 ref); /* runtime RS_LOCKED override, else ESM DOOR/REFL lock data */
 void osk_q2_quest_started(OskQuestSys *qs, u32 quest);

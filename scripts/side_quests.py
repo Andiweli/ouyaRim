@@ -34,7 +34,7 @@ LINES = {  # quests that follow each other (the rest are played one by one)
     "hold_eastmarch": ("", "FreeformWindhelmA FreeformSalviusFarmA Favor019 Favor013 Favor204 FreeformShipsWindhelm FreeformKynesgroveA"),
     "hold_hjaalmarch": ("", "FreeformMorthalB FreeformStonehillsA MS14 Favor001 Favor255"),
     "hold_pale": ("", "FreeformShipsDawnstar Favor153 Favor205 DA16 Favor256"),
-    "hold_winterhold": ("", "FreeformWinterholdA Favor158 Favor018 Favor257"),
+    "hold_winterhold": ("", "MGRAppJzargo01 MGRAppOnmund01 MGRAppBrelyna01 Favor158 Favor018 Favor257 FreeformWinterholdA"),
     "hold_falkreath": ("", "Favor110 Favor154 FreeformFalkreathQuest01 FreeformFalkreathQuest03 FreeformFalkreathQuest03B Favor258"),
     "treasure": ("", "WE100ObjA WE100ObjB WE100ObjC WE100ObjD WE100ObjE WE100ObjF WE100ObjG WE100ObjH WE100ObjI WE100ObjJ"),  # (the ten letters the hunters of the wayside carry)
     "plague": ("", "Da13Intro DA13"),  # (a refugee met on the road tells of the shrine)
@@ -50,7 +50,8 @@ LINES = {  # quests that follow each other (the rest are played one by one)
 }
 
 # lines that do not begin at the general save
-STARTS = {"arson": "thieves/TG02", "gulum": "thieves/TG03", "fellglow": "college/MG03", "arniel": "college/end", "urag": "college/end", "sergius": "college/end", "olava": "brotherhood/DB06", "torture": "brotherhood/end",
+STARTS = {"hold_winterhold": "college/MG04",  # (most of the people there he can help study at the College; from the Eye's burst on they say one thing only)
+          "arson": "thieves/TG02", "gulum": "thieves/TG03", "fellglow": "college/MG03", "arniel": "college/end", "urag": "college/end", "sergius": "college/end", "olava": "brotherhood/DB06", "torture": "brotherhood/end",
           "embassy": "mq/1/MQ201", "epilogue": "mq/1/MQ305", "blades": "mq/1/MQ301"}
 
 # What only a member can do starts from the save of his line: (its save, the quests' beginnings). First match wins.
@@ -60,8 +61,7 @@ AFTER = [
     ("CR13/end", "CR05 CR08 CR14"),  # (both twins cured: until then they ask for nothing but that)
     ("companions/C03", "CR02 CR04 CR06 CR08 CompanionsRadiantMiscObjective"),  # (no jobs while a quest of the story runs)
     ("companions/end", "CR C00Vilkas CompanionsMisc DA02KillObj"),
-    ("college/MG04", "MGRAppJzargo01 MGRAppOnmund01"),  # (from the Eye's burst on he says one thing only)
-    ("college/MG05", "MGR20 MGR01 MGR02 MGR1 MGRAppBrelyna01"),
+    ("college/MG05", "MGR20 MGR01 MGR02 MGR1"),
     ("college/end", "MGR"),
     ("thieves/TG00_10", "TG00ArrestMonitor"),
     ("thieves/TG07_40", "FreeformValdDebt"),
@@ -88,7 +88,7 @@ SETUP.update({q: ";player.additem 2996f 4" for q in "CR01 CR02 CR04 CR05 CR06 CR
 
 
 # what a wizard brings: Magicka for an atronach, the skill a challenger or a student has heard of
-SETUP["college"] = ";player.setav Magicka 300"
+SETUP["college"] = SETUP["hold_winterhold"] = ";player.setav Magicka 300"
 SETUP.update({"WICastMagic02": ";player.setav Magicka 600", "WIChangeLocation03": ";player.advskill Alteration 60000",
               "WIChangeLocation04": ";player.advskill Restoration 60000;player.setav Magicka 600;player.addspell 211f0"})
 

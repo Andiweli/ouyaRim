@@ -1044,19 +1044,26 @@ static void sp_said(OskQuestSys *qs, const OskDialogueView *v, u32 pick) {
 }
 /* Riften's cemetery door is barred while TG07 has the guild meet, and the marker shows it all the same (it ignores locks): he
  * takes the way an unlocked door leads */
-static void sp_around(OskQuestSys *qs, OskQuestTarget *t) {
+static int sp_key_lock(OskQuestSys *qs, u32 door) {
     s32 lv = 0;
     OskRecLock rec;
-    if (!t->door || !osk_q_ref_is_locked(qs, t->door)) return;
-    if (osk_quest_ref_lock(qs, t->door, &lv) < 0 || lv <= 0) lv = ui_row("ULCK", t->door, &rec, sizeof rec) ? (s32)rec.level : 0; /* (no script has touched it) */
-    if (lv <= 100 || sp_gate_quest(qs, t->door)) return;
+    if (!door || !osk_q_ref_is_locked(qs, door)) return 0;
+    if (osk_quest_ref_lock(qs, door, &lv) < 0 || lv <= 0) lv = ui_row("ULCK", door, &rec, sizeof rec) ? (s32)rec.level : 0; /* (no script has touched it) */
+    return lv > 100 && !sp_gate_quest(qs, door);
+}
+static void sp_around(OskQuestSys *qs, OskQuestTarget *t) {
+    if (!t->door) return;
     OskQuestTarget o = *t;
     const u32 at = t->container ? t->container : t->alias_ref;
-    u32 w = 0, c = 0;
+    u32 w = 0, c = 0, door[32];
     if (!at || !osk_quest_ref_position(qs, at, o.pos, &w, &c)) return;
     o.world = c ? 0 : w, o.cell = c, o.door = 0, o.approx = 0;
+    int shut = 0;
+    const u32 n = osk_q_route_doors(qs, &o, door, 32);
+    for (u32 i = 0; i < n && !shut; i++) shut = sp_key_lock(qs, door[i]); /* (the Arch-Mage's rooms are no way through the College) */
+    if (!shut) return;
     osk_q_route(qs, 0, &o);
-    if (getenv("OSK_SIDE_DEBUG")) OSK_LOGI("side: around %08x (lock %d): %08x", (unsigned)t->door, (int)lv, (unsigned)o.door);
+    if (getenv("OSK_SIDE_DEBUG")) OSK_LOGI("side: around %08x: %08x", (unsigned)t->door, (unsigned)o.door);
     if (!o.door || o.door == t->door) return;
     o.in_player_space = (u8)(qs->player_cell ? o.cell == qs->player_cell : !o.cell && o.world == qs->player_world);
     *t = o;
