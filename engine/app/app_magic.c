@@ -2796,6 +2796,7 @@ void app_magic_pre_body(const AppMagicFrame *f) {
     osk_magic_set_school_cost(&M.m, M.school_cost_pct);
     in.in_combat = (u8)(M.in_combat != 0);
     in.interior = (u8)(f->interior != 0);
+    in.free = f->free != 0;
     in.shout_cooldown_mult = M.shout_cd_mult > 0.f ? M.shout_cd_mult : 1.f;
     in.restoration_mag_pct = M.rest_mag_pct;
     in.illusion_mag_pct = M.ill_mag_pct;

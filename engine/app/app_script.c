@@ -177,6 +177,8 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             if (SC.waited <= dt) SC.press = b;
             SC.held = SC.waited < secs ? b : 0;
             if (SC.waited < secs) return 0;
+        } else if (!strcmp(cmd, "hold")) { /* on through the next steps, until "hold 0" */
+            SC.press |= SC.held = buttons(a);
         } else if (!strcmp(cmd, "equip")) { /* FORM [hand: 0 right, 1 left] */
             int hand = 0;
             sscanf(a, "%x %d", &q, &hand);

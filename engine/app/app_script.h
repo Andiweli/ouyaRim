@@ -20,6 +20,7 @@
  *   limit T          every wait gives up after T seconds                quit          ends the run
  *   av               prints the player's health, magicka, stamina (HOST av t=...)
  *   press BUTTONS    for one frame       keep SECONDS BUTTONS   held down       mash SECONDS BUTTONS   eight times a second
+ *   hold BUTTONS     held down through the steps after it; hold 0 lets go
  *   stick X Y T      the left stick for T seconds (1 = full, Y ahead)            view 1|3   first or third person
  *   go [in] WORLD-OR-CELL X Y Z H to a place outdoors (3C: Skyrim), or in CELL indoors, over a loading screen
  *   use REF          stands round it, looks at it until the prompt names it, and presses CROSS

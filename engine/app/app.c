@@ -6644,6 +6644,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         mf.swimming = A.player.swimming;
         mf.unarmored = CB.pc.def.armor_pieces == 0;
         mf.interior = DR.interior;
+        mf.free = s_god_mode;
         mf.absorb_chance = eb.av_mod[OSK_AV_ABSORB_CHANCE] + frame_bbon.spell_absorb_pct + (osk_app_has_perk(OSK_PERK_ATRONACH) ? 30.f : 0.f);
         memcpy(mf.school_cost_pct, eb.school_cost_pct, sizeof mf.school_cost_pct);
         mf.fade = DR.fade;

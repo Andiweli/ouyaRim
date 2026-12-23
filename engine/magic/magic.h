@@ -476,7 +476,8 @@ typedef struct OskMagicFrameIn {
     f32 illusion_mag_pct;    /* additive % magnitude for Illusion (e.g. +25 Vampire Champion of the Night) */
     u8 in_combat;            /* 1 = player is in combat (allows Alteration/Conjuration XP on self/summon casts) */
     u8 interior;             /* the player is in an interior cell (Detect Life ranges, storm shouts) */
-    u8 pad_in[2];
+    u8 free;                 /* spells cost nothing (console: tgm) */
+    u8 pad_in;
 } OskMagicFrameIn;
 
 /* When a released fire-and-forget spell leaves the hand: the release clip's SpellFire_Event (magicbehavior.hkx, 1st and 3rd

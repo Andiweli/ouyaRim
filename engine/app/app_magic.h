@@ -98,6 +98,7 @@ typedef struct AppMagicFrame {
     const u32 *cap_ref;
     u32 cap_n;
     int interior;            /* appended: in an interior cell (Detect Life range, Storm Call, Clear Skies) */
+    int free;                /* spells cost nothing (tgm) */
 } AppMagicFrame;
 
 /* The player's staff (WEAP animation type 8) in a hand (0 left, 1 right): its enchantment (ENCH) casts with that hand's

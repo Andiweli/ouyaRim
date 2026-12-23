@@ -1929,7 +1929,7 @@ static void update_dual_hands(OskMagic *m, const OskMagicFrameIn *in) {
     if (s->delivery != OSK_DELIVERY_SELF) aim_from(m->dual_origin, in, m->dual_dir);
     else memcpy(m->dual_dir, in->aim_dir, sizeof m->dual_dir);
 
-    f32 cost = osk_magic_spell_cost(m, s, skill_of(s, in)) * dual_cost_mult(m) + m->gmst.dual_cost_base;
+    f32 cost = in->free ? 0.f : osk_magic_spell_cost(m, s, skill_of(s, in)) * dual_cost_mult(m) + m->gmst.dual_cost_base;
     f32 mp = in->caster_av ? in->caster_av->cur[OSK_AV_MAGICKA] : 1e9f;
     const int conc = s->cast_type == OSK_CAST_CONCENTRATION;
     c0->t += in->dt;
@@ -2043,7 +2043,7 @@ static void update_hand(OskMagic *m, int h, const OskMagicFrameIn *in) {
     memcpy(c->dir, in->aim_dir, sizeof c->dir);
     if (!s) { c->state = OSK_MAGIC_ST_IDLE; c->want_cast = 0; return; }
     if (s->delivery != OSK_DELIVERY_SELF) aim_from(c->origin, in, c->dir);
-    f32 cost = s->staff ? c->staff_cost : osk_magic_spell_cost(m, s, skill_of(s, in));
+    f32 cost = s->staff ? c->staff_cost : in->free ? 0.f : osk_magic_spell_cost(m, s, skill_of(s, in));
     f32 mp = s->staff ? c->staff_charge : in->caster_av ? in->caster_av->cur[OSK_AV_MAGICKA] : 1e9f;
     if (s->staff && !(cost > 0.f)) cost = 1e-3f; /* (a staff with nothing left does nothing, whatever its cost) */
     int conc = s->cast_type == OSK_CAST_CONCENTRATION;
@@ -2724,7 +2724,7 @@ void osk_magic_update(OskMagic *m, const OskMagicFrameIn *in) {
             if (both_fresh) {
                 const OskMagicSpell *s = m->hand[0].spell;
                 const int conc = s->cast_type == OSK_CAST_CONCENTRATION;
-                const f32 cost = osk_magic_spell_cost(m, s, skill_of(s, in)) * dual_cost_mult(m) + m->gmst.dual_cost_base;
+                const f32 cost = in->free ? 0.f : osk_magic_spell_cost(m, s, skill_of(s, in)) * dual_cost_mult(m) + m->gmst.dual_cost_base;
                 const f32 mp = in->caster_av ? in->caster_av->cur[OSK_AV_MAGICKA] : 1e9f;
                 if (!(cost > 0.f) || (mp >= (conc ? cost * 0.1f : cost) && mp > 0.f)) {
                     const int was_casting = conc && (m->hand[0].state == OSK_MAGIC_ST_CASTING || m->hand[1].state == OSK_MAGIC_ST_CASTING);
