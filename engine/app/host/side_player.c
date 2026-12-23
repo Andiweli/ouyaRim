@@ -972,8 +972,10 @@ static int sp_choice(OskQuestSys *qs, u32 q, const OskDialogueView *v) {
     g_talk_actor = v->speaker;
     if (g_sp_goal && g_sp_goal->how == OSK_SIDE_TALK && g_sp_goal->ref == v->speaker && g_sp_goal->item >= 0x100u) /* (this very topic) */
         for (u32 i = 0; i < v->nchoices; i++) if (v->choice_topic[i] == g_sp_goal->item && g_sp_goal->hours <= 0.f) return g_sp_goal->hours = 1.f, (int)i; /* (once) */
-    if (g_sp_goal && g_sp_goal->how == OSK_SIDE_ARREST)
-        for (u32 i = 0; i < v->nchoices; i++) if (v->choice_topic[i] == 0x267DDu) return (int)i; /* "I submit. Take me to jail." */
+    for (u32 i = 0; g_sp_goal && i < v->nchoices; i++) {
+        if (g_sp_goal->how == OSK_SIDE_ARREST && v->choice_topic[i] == 0x267DDu) return (int)i; /* "I submit. Take me to jail." */
+        if (v->choice_topic[i] == 0xE38BBu) return (int)i; /* "I'm sure. The Blades need new members." (three times) */
+    }
     int c = replay_choice(qs, q, v);
     const OskRecInfo *line = c < 0 && v->info ? (const OskRecInfo *)osk_rec_find(qs->t.info, v->info) : NULL;
     const u32 *links = line && line->choices.count ? (const u32 *)osk_rec_list(qs->t.info, line->choices, 1) : NULL;

@@ -45,6 +45,8 @@ static int oculory(OskQuestSys *qs, OskSideGoal *g) {
 #define LYDIA 0xA2C94u
 #define HIRE 0xB0EE6u      /* "Follow me. I need your help." */
 #define DO_THIS 0x26E0Eu   /* "I need you to do something." */
+#define DELPHINE 0x13485u
+#define ESBERN 0x19DFDu
 #define UNBOUND 0x99F39u
 typedef struct { const char *quest; s16 from, to; u8 how; u32 ref, item; f32 amount; } Step; /* amount: hours or, below 0, seconds; WAIT's item: until that hour of the day */
 static const Step k_steps[] = {
@@ -62,6 +64,16 @@ static const Step k_steps[] = {
     {"JailQuest", 0, 0, OSK_SIDE_ARREST, 0x590E0u, 0, 0}, {"JailQuest", 0, 0, OSK_SIDE_LOOT, 0x267E8u, 0, 0},
     {"DialogueCidhnaMine", 0, 0, OSK_SIDE_ARREST, 0x4733Fu, 0, 0},
     {"TG00ArrestMonitor", 0, 0, OSK_SIDE_ARREST, 0x10DE21u, 0, 0},
+    /* Arngeir hears the whisper of a Word */
+    {"FreeformHighHrothgarA", 0, 0, OSK_SIDE_TALK, 0x886B3u, 0xE76D8u, 0}, {"FreeformHighHrothgarA", 0, 0, OSK_SIDE_TALK, 0x886B3u, 0xE76D7u, 0},
+    /* the Blades: three recruits for Delphine, a dragon with Esbern, its scale and bone */
+    {"FreeformSkyhavenTempleA", 0, 0, OSK_SIDE_TALK, DELPHINE, 0xE38BFu, 0}, {"FreeformSkyhavenTempleA", 0, 0, OSK_SIDE_TALK, DELPHINE, 0xE38BEu, 0},
+    {"FreeformSkyhavenTempleA", 10, 10, OSK_SIDE_TALK, LYDIA, HIRE, 0}, {"FreeformSkyhavenTempleA", 10, 10, OSK_SIDE_TALK, DELPHINE, 0xE38BCu, 0}, {"FreeformSkyhavenTempleA", 10, 10, OSK_SIDE_WAIT, 0, 0, -40},
+    {"FreeformSkyhavenTempleA", 20, 20, OSK_SIDE_TALK, 0xE1BA9u, 0xBCC84u, 0}, {"FreeformSkyhavenTempleA", 20, 20, OSK_SIDE_TALK, DELPHINE, 0xE38BCu, 0}, {"FreeformSkyhavenTempleA", 20, 20, OSK_SIDE_WAIT, 0, 0, -40},
+    {"FreeformSkyhavenTempleA", 30, 30, OSK_SIDE_TALK, 0xB9986u, 0xBCC84u, 0}, {"FreeformSkyhavenTempleA", 30, 30, OSK_SIDE_TALK, DELPHINE, 0xE38BCu, 0}, {"FreeformSkyhavenTempleA", 30, 30, OSK_SIDE_WAIT, 0, 0, -40},
+    {"FreeformSkyhavenTempleA", 40, 40, OSK_SIDE_TALK, ESBERN, 0xE67DEu, 0},
+    {"FreeformSkyHavenTempleB", 0, 5, OSK_SIDE_TALK, ESBERN, 0xE67DDu, 0}, {"FreeformSkyHavenTempleB", 20, 25, OSK_SIDE_LOOT, AL(24), 0, 0}, {"FreeformSkyHavenTempleB", 20, 25, OSK_SIDE_TALK, ESBERN, 0, 0},
+    {"FreeformSkyHavenTempleD", 0, 10, OSK_SIDE_TALK, ESBERN, 1, 0}, {"FreeformSkyHavenTempleD", 10, 10, OSK_SIDE_TALK, ESBERN, 0xE6DBDu, 0},
     /* the Unbound Dremora: called three times in the circle on the roof, spoken to, struck down twice */
 #define DREMORA(stage) {"MGRitual03", stage, stage, OSK_SIDE_TRIGGER, 0x99F7Au, 0, 0}, {"MGRitual03", stage, stage, OSK_SIDE_CAST, 0, UNBOUND, 0}, \
     {"MGRitual03", stage, stage, OSK_SIDE_WAIT, 0, 0, -4}, {"MGRitual03", stage, stage, OSK_SIDE_TALK, AL(7), 0, 0}

@@ -65,7 +65,7 @@ AFTER = [
     ("college/end", "MGR"),
     ("thieves/TG00_10", "TG00ArrestMonitor"),
     ("thieves/TG07_40", "FreeformValdDebt"),
-    ("mq/1/MQ106", "FreeformHighHrothgarA"),
+    ("mq/1/MQ201", "FreeformHighHrothgarA"),
     ("thieves/TG04", "TGRBE TGRDU TGRFO TGRGF TGRHC TGRNT TGRSL TGTQ TG04 TGLarceny TGCrown"),
     ("thieves/end", "TGFence TGLeadership TGBan"),
     ("brotherhood/end", "DBRecurring DBrecurring"),
