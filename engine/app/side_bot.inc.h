@@ -14,6 +14,7 @@ static struct {
     u32 seen[24], nseen; /* the places he came to since the last step */
     u32 space, waited, kill; /* kill: whom he is after; s_side_kill once he is close: from there it is a fight */
     s32 sig;
+    int place; /* SIDE.g.pos counts, once he is in that space, and not where they are now */
 } SIDE;
 static int side_on(void) { return osk_side_brain && s_mq_line; }
 static u32 side_quest(void) { return SIDE.quest; }
@@ -68,7 +69,7 @@ static u32 side_targets(OskQuestSys *qs, OskQuestTarget *t, u32 cap) {
     if (!SIDE.have) return osk_side_brain->targets(qs, SIDE.quest, t, cap);
     memset(t, 0, sizeof *t);
     if (SIDE.g.how == OSK_SIDE_WAIT || !SIDE.g.ref) return 0;
-    if (!SIDE.g.ref || !osk_quest_ref_target(qs, SIDE.g.ref, t)) {
+    if ((SIDE.place && space_is_here(SIDE.g.world, SIDE.g.cell)) || !osk_quest_ref_target(qs, SIDE.g.ref, t)) {
         t->alias_ref = SIDE.g.ref, memcpy(t->pos, SIDE.g.pos, 12), t->world = SIDE.g.world, t->cell = SIDE.g.cell;
         t->in_player_space = space_is_here(t->world, t->cell);
     } else osk_side_brain->around(qs, t);
@@ -129,23 +130,31 @@ static int side_round(u32 ref, const f32 to[3], u32 k) {
     return 0;
 }
 static void side_begin(void) { /* SIDE.g, from now on */
-    SIDE.have = 1, SIDE.t = SIDE.at_t = SIDE.wait_t = 0.f, SIDE.hit = SIDE.talked = SIDE.said = SIDE.used = SIDE.barred = SIDE.casts = 0, SIDE.ok = 1, SIDE.waited = 0, SIDE.kill = s_side_kill = 0;
+    SIDE.have = 1, SIDE.t = SIDE.at_t = SIDE.wait_t = 0.f, SIDE.hit = SIDE.talked = SIDE.said = SIDE.used = SIDE.barred = SIDE.casts = 0, SIDE.ok = 1, SIDE.waited = 0, SIDE.place = 0, SIDE.kill = s_side_kill = 0;
     SIDE.space = DR.interior ? DR.interior_cell : DR.cur_world;
     BOT.stuck_t = BOT.out_t = 0.f, s_bot_jump = 0;
     s_mq_nearer_t = s_bot_lost_t = 0.f, s_bot_len_ref = ~0u, BOT.plan_t = 0.f, MQ.travel_t = 0.f, MQ.best = 1e30f, MQ.best_t = 0.f;
 }
 /* A place that a stage waits for him to walk into, and he has no other errand: he walks there (each twice). */
-static void side_into(u32 trigger, const f32 at[3], u32 world, u32 cell) {
+static int side_off_to(u32 how, u32 ref, u32 item, const f32 at[3], u32 world, u32 cell) {
     static struct { u32 ref, n; } been[32];
     u32 k = 0;
-    while (k < 31 && been[k].ref && been[k].ref != trigger) k++;
-    if (SIDE.have || (been[k].ref == trigger && been[k].n >= 2)) return;
-    if (been[k].ref != trigger) been[k].ref = trigger, been[k].n = 0;
+    while (k < 31 && been[k].ref && been[k].ref != ref) k++;
+    if (SIDE.have) return 1;
+    if (been[k].ref == ref && been[k].n >= 2) return 0;
+    if (been[k].ref != ref) been[k].ref = ref, been[k].n = 0;
     been[k].n++;
     memset(&SIDE.g, 0, sizeof SIDE.g);
-    SIDE.g.how = OSK_SIDE_TRIGGER, SIDE.g.ref = trigger, SIDE.g.world = world, SIDE.g.cell = cell, memcpy(SIDE.g.pos, at, 12);
+    SIDE.g.how = how, SIDE.g.ref = ref, SIDE.g.item = item, SIDE.g.world = world, SIDE.g.cell = cell, memcpy(SIDE.g.pos, at, 12);
     side_begin();
-    OSK_LOGI("side: a stage waits for him at %08x, %.0f away: he walks there", (unsigned)trigger, (double)hypotf(at[0] - A.player.pos[0], at[1] - A.player.pos[1]));
+    SIDE.place = how == OSK_SIDE_VISIT;
+    OSK_LOGI("side: %s at %08x, %.0f away: he walks there", how == OSK_SIDE_TRIGGER ? "a stage waits for him" : "somebody waits for him", (unsigned)ref, (double)hypotf(at[0] - A.player.pos[0], at[1] - A.player.pos[1]));
+    return 1;
+}
+static void side_into(u32 trigger, const f32 at[3], u32 world, u32 cell) { side_off_to(OSK_SIDE_TRIGGER, trigger, 0, at, world, cell); }
+/* to somebody who waits to greet him, or a scene that waits for him near them; 0 = he has been, and it did not help */
+static int side_meet(u32 who, f32 within, const f32 at[3], u32 world, u32 cell) {
+    return side_off_to(OSK_SIDE_VISIT, who, within > 1700.f ? 1200u : within < 150.f ? 100u : (u32)(within * 0.7f), at, world, cell);
 }
 static void side_done(const char *how) {
     BOT.stuck_t = BOT.out_t = 0.f, s_bot_jump = 0;
@@ -338,7 +347,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     if (!side_targets(qs, &t, 1)) return;
     const f32 dx = t.pos[0] - A.player.pos[0], dy = t.pos[1] - A.player.pos[1], dz = t.pos[2] - A.player.pos[2], d = hypotf(dx, dy);
     const int here = t.in_player_space && !(t.door && (g->how != OSK_SIDE_LEAVE || t.door != g->ref)), at = here && d < (g->how != OSK_SIDE_CAST ? 200.f : osk_quest_ref_is_actor(qs, g->ref) ? 800.f / (f32)(1 + SIDE.casts) : SIDE.casts ? 170.f : 450.f) && fabsf(dz) < (g->how == OSK_SIDE_CAST && !osk_quest_ref_is_actor(qs, g->ref) ? 700.f : 220.f);
-    if (g->how == OSK_SIDE_VISIT && here && d < (g->item ? (f32)g->item : 1200.f)) { /* (item: how near) */ side_done("there"); return; }
+    if (g->how == OSK_SIDE_VISIT && here && d < (g->item ? (f32)g->item : 1200.f) && !(SIDE.place && fabsf(dz) > 150.f)) { /* (item: how near) */ side_done("there"); return; }
     if (choice) SIDE.hit = SIDE.used = s_pc.did == g->ref;
     else if (g->how != OSK_SIDE_CAST && (IT.target.ref == g->ref || DR.target_ref == g->ref || s_use.ref == g->ref) && at) SIDE.hit = 1;
     if (g->how == OSK_SIDE_BREAK && here && d < 900.f && s_bot_break.t <= 0.f) { /* any place of it within reach (a root's middle is in the rock) */
@@ -466,7 +475,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     case OSK_SIDE_CAST:
         if (!SIDE.hit) {
             const f32 at_[3] = {t.pos[0], t.pos[1], t.pos[2] + (osk_quest_ref_is_actor(qs, g->ref) ? 45.f : 10.f)};
-            if (SIDE.at_t > (g->secs > 0.f ? 0.1f : 1.f) && bot_cast_start(g->item, at_)) SIDE.hit = 1;
+            if (SIDE.at_t > (g->secs > 0.f ? 0.1f : 1.f) && bot_cast_start(g->item, at_)) SIDE.hit = 1, s_bot_spell.ref = g->ref;
             else if (SIDE.at_t > 3.f) side_done("cannot cast it");
         } else if (s_bot_spell_on == g->ref && osk_quest_ref_is_actor(qs, g->ref)) side_done("done");
         else if (!bot_casting()) {
@@ -649,7 +658,14 @@ static void side_frame(OskQuestSys *qs, f32 dt) {
         { static int dbg = -1; if (dbg < 0) dbg = getenv("OSK_SIDE_DEBUG") != NULL; /* why he does not think yet (logs) */
           if (dbg) OSK_LOGI("side: busy %d %.0f idle %.1f hold %.0f foe %08x have %d nearer %.0f", SIDE.busy, (double)SIDE.busy_t, (double)SIDE.idle_t, (double)SIDE.hold_t, (unsigned)bot_foe(), BOT.have, (double)s_mq_nearer_t); }
         const int b = osk_side_brain->busy(qs, q);
-        if (b != SIDE.busy && ((b | SIDE.busy) & 1)) SIDE.busy_t = 0.f; /* a scene goes on; walking off and standing does not count */
+        if (b != SIDE.busy && ((b | SIDE.busy) & 1)) { /* a scene goes on; walking off and standing does not count, nor one that plays over and over (the prayers of Dibella's priestesses, T01) */
+            static s32 been[16], sig, quest;
+            static u32 nbeen;
+            if (sig != SIDE.sig || quest != (s32)q) sig = SIDE.sig, quest = (s32)q, nbeen = 0;
+            u32 k = 0;
+            while (k < nbeen && k < 16 && been[k] != b) k++;
+            if (k == nbeen || k == 16) been[nbeen++ % 16] = b, SIDE.busy_t = 0.f;
+        }
         SIDE.busy = b;
         SIDE.look_t = 0.5f;
     }

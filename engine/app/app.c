@@ -6709,7 +6709,7 @@ static void bot_break(OskInput *in, f32 dt) {
     if (s_bot_break.swing < 0.1f) in->buttons = A.settings.btn_attack;
 }
 /* The side-quest run's spells: into his right hand, at the place, for as long as it takes; then the weapon again. */
-static struct { f32 t, full, wait, at[3]; int aim, staff; } s_bot_spell;
+static struct { f32 t, full, wait, at[3]; int aim, staff; u32 ref; } s_bot_spell; /* ref: whom it is meant for */
 static int bot_casting(void) { return s_bot_spell.t > 0.f; }
 static u32 s_bot_spell_on; /* the thing his last spell reached */
 static int bot_cast_start(u32 what, const f32 at[3]) {
@@ -6718,7 +6718,7 @@ static int bot_cast_start(u32 what, const f32 at[3]) {
     const int on = staff && osk_inv_is_equipped(what); /* (in his hand from the last time: straight on) */
     if (staff && !on) app_magic_weapon_taken();
     if (staff ? !on && !osk_inv_equip(what, 1) && !osk_inv_is_equipped(what) : !app_magic_equip_spell(1, what)) return 0;
-    s_bot_spell.t = (on ? 2.5f : 6.f) + app_magic_charge_time(what), s_bot_spell.full = s_bot_spell.t - 1.5f, s_bot_spell.wait = on ? 0.2f : 1.5f, s_bot_spell.aim = at != NULL, s_bot_spell.staff = staff;
+    s_bot_spell.t = (on ? 2.5f : 6.f) + app_magic_charge_time(what), s_bot_spell.full = s_bot_spell.t - 1.5f, s_bot_spell.wait = on ? 0.2f : 1.5f, s_bot_spell.aim = at != NULL, s_bot_spell.staff = staff, s_bot_spell.ref = 0;
     if (at) memcpy(s_bot_spell.at, at, 12);
     return 1;
 }
@@ -6726,7 +6726,7 @@ static int bot_cast_start(u32 what, const f32 at[3]) {
 static int bot_spell_bars(void) {
     for (u32 j = 0; j < CB.cap_n; j++) {
         const OskCombatant *o = osk_combatant_get(CB.cap_ref[j]);
-        if (!o || (o->flags & (OSK_CBT_F_DEAD | OSK_CBT_F_HOSTILE))) continue;
+        if (!o || CB.cap_ref[j] == s_bot_spell.ref || (o->flags & (OSK_CBT_F_DEAD | OSK_CBT_F_HOSTILE))) continue;
         const f32 ox = CB.caps[j].feet[0] - A.player.pos[0], oy = CB.caps[j].feet[1] - A.player.pos[1];
         f32 oh = atan2f(ox, oy) - A.camera.yaw;
         while (oh > 3.14159265f) oh -= 6.28318531f;
@@ -13995,6 +13995,7 @@ int osk_app_mq_state(void) { return MQ.on ? 1 + MQ.done : 0; }
 u32 osk_app_mq_nearly_stuck(void) { return MQ.nearly; } /* counts up 30 s before each STUCK (a save there repeats it) */
 static int side_on(void); /* side_bot.inc.h */
 static void side_into(u32 trigger, const f32 at[3], u32 world, u32 cell);
+static int side_meet(u32 who, f32 within, const f32 at[3], u32 world, u32 cell);
 static u32 side_quest(void);
 static u32 side_targets(OskQuestSys *qs, OskQuestTarget *t, u32 cap);
 static int side_presses(void);
@@ -14597,8 +14598,8 @@ static void mq_frame(f32 dt) {
             else mq_go(tp, A.player.heading, w, c);
             BOT.n = 0;
         } else if ((who = osk_quest_greet_player_goal(qs, k_mq, k_mq_n, tp, &gw, &gc, &within)) != 0 &&
-                   hypotf(tp[0] - A.player.pos[0], tp[1] - A.player.pos[1]) > within * 0.8f &&
-                   (!side_on() || (gw == w && gc == c) || MQ.since > 300.f) && !(side_on() && gw == w && gc == c && feel_start(tp))) { /* (he waits for the water to lift him to the way out, TG08B 50) */
+                   (hypotf(tp[0] - A.player.pos[0], tp[1] - A.player.pos[1]) > within * 0.8f || (side_on() && gw == w && gc == c && fabsf(tp[2] - A.player.pos[2]) > 250.f)) && /* (another floor) */
+                   (!side_on() || (gw == w && gc == c) || MQ.since > 120.f) && !(side_on() && gw == w && gc == c && feel_start(tp)) && !(side_on() && side_meet(who, within, tp, gw, gc))) { /* (he waits for the water to lift him to the way out, TG08B 50) */
             MQ.travels++;
             if (side_on()) OSK_LOGW("side: BY HAND: carried to %08x, who waits to greet him", (unsigned)who);
             OSK_LOGW("mq: GREET %08x waits for him within %.0f of (%.0f %.0f %.0f): carried there (travels %u)", (unsigned)who,
@@ -14608,7 +14609,7 @@ static void mq_frame(f32 dt) {
         } else if ((who = mq_scene_player_goal(qs, &within)) != 0) {
             f32 ap[3];
             u32 aw = 0, ac = 0;
-            if (script_ref_place(who, ap, &aw, &ac) && hypotf(ap[0] - A.player.pos[0], ap[1] - A.player.pos[1]) > within * 0.8f && !(side_on() && feel_start(ap))) {
+            if (script_ref_place(who, ap, &aw, &ac) && hypotf(ap[0] - A.player.pos[0], ap[1] - A.player.pos[1]) > within * 0.8f && !(side_on() && feel_start(ap)) && !(side_on() && side_meet(who, within, ap, aw, ac))) {
                 MQ.travels++;
                 if (side_on()) OSK_LOGW("side: BY HAND: carried to %08x, where a scene waits for him", (unsigned)who);
                 OSK_LOGW("mq: SCENE waits for him near %08x (within %.0f): carried there (travels %u)", (unsigned)who, (double)within, (unsigned)MQ.travels);
@@ -15223,7 +15224,7 @@ static void bot_frame(f32 dt) {
                 /* no way there (from the summit's stage trigger the run stood still: the scene's walker "coming" held
                  * the stall clock 1200 s): carried, as the minute hint does */
                 nopath_t = 0.f;
-                if (side_on() && feel_start(gp)) return;
+                if (side_on() && (feel_start(gp) || side_meet(who, within, gp, gw, gc))) return;
                 MQ.travels++;
                 if (side_on()) OSK_LOGW("side: BY HAND: carried to %08x, who waits to greet him", (unsigned)who);
                 OSK_LOGW("mq: GREET %08x waits within %.0f of (%.0f %.0f %.0f), no way there: carried (travels %u)", (unsigned)who,
