@@ -374,7 +374,10 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     if (!at) {
         if (g->how == OSK_SIDE_TRIGGER && SIDE.hit && (SIDE.wait_t += dt) > 20.f) { side_done("has been in it"); return; } /* (fell out of it, or was driven off) */
         static f32 after_t; /* somebody who walks on as fast as he does: a player would run (the refugees on the roads) */
+        static f32 after_at[2];
         after_t = here && g->how == OSK_SIDE_TALK && d > 600.f && !bot_foe() ? after_t + dt : 0.f;
+        if (after_t <= dt) after_at[0] = t.pos[0], after_at[1] = t.pos[1];
+        if (after_t > 25.f && hypotf(t.pos[0] - after_at[0], t.pos[1] - after_at[1]) < 200.f) after_t = 0.f; /* (he stands there, behind a door: Paratus in Mzulft) */
         if (after_t > 25.f) {
             after_t = 0.f;
             const f32 near_[3] = {t.pos[0] - 150.f * dx / d, t.pos[1] - 150.f * dy / d, t.pos[2] + 20.f};

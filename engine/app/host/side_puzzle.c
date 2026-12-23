@@ -76,6 +76,7 @@ static const Step k_steps[] = {
     {"TG07", 40, 45, OSK_SIDE_TALK, AL(10), 0, 0}, {"TG07", 40, 45, OSK_SIDE_CAST, 0x75924u, 0x12FD0u, 0}, {"TG07", 40, 45, OSK_SIDE_USE, 0x27EEDu, 0, 0},
     {"T03", 70, 70, OSK_SIDE_TALK, 0x1A69Fu, 0, 0},
     {"MS06", 150, 150, OSK_SIDE_LEAVE, 0x9AF54u, 0, 0}, /* (by the back door: the walls that turn have their levers on the other side) */
+    {"MG07", 20, 40, OSK_SIDE_CAST, 0xF4973u, 0x12FCDu, -1}, {"MG07", 20, 40, OSK_SIDE_CAST, 0xF4986u, FROSTBITE, -1}, /* (Labyrinthian: a door under ice, a door in flames) */
     {"MG01", 20, 20, OSK_SIDE_CAST, AL(6), 0x43323u, 0}, {"MG01", 21, 21, OSK_SIDE_CAST, 0x37A60u, 0x204C3u, 0},
     {"MG01", 22, 22, OSK_SIDE_CAST, AL(6), 0x12FD0u, 0}, {"MG01", 23, 23, OSK_SIDE_CAST, AL(6), 0x4DEEAu, 0}, {"MG01", 24, 24, OSK_SIDE_CAST, AL(11), 0x4D3F2u, 0},
     /* Meridia's light: from pedestal to pedestal through Kilkreath's three halls, then the necromancer and the sword */
@@ -253,10 +254,12 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
         osk_quest_add_spell(qs, OSK_PLAYER_REF, s->item, 1);
     }
     if (ref && !put(qs, g, s->how, ref, s->item)) return -1;
-    if (s->how == OSK_SIDE_USE && s->amount >= 2.f && qs->player_cell != g->cell) return 0; /* (a lever of a puzzle he has left, or not come to) */
+    if (s->how == OSK_SIDE_CAST && ref && osk_quest_door_open(qs, ref)) return -1;
+    const int there = qs->player_cell == g->cell && (g->cell || qs->player_world == g->world);
+    if (!there && ((s->how == OSK_SIDE_USE && s->amount >= 2.f) || (s->how == OSK_SIDE_CAST && s->amount < 0.f))) return 0; /* (a lever of a puzzle he has left, or not come to) */
     g->how = s->how, g->ref = ref, g->item = s->item;
     g->more = s->how == OSK_SIDE_CAST || (s->how == OSK_SIDE_USE && ((int)s->amount & 1)); /* (the next one while this one still counts) */
-    if (s->how == OSK_SIDE_CAST) g->secs = s->amount; /* (who may be a moment in coming) */
+    if (s->how == OSK_SIDE_CAST) g->secs = s->amount > 0.f ? s->amount : 0.f; /* (who may be a moment in coming) */
     if (s->how == OSK_SIDE_WAIT && s->item) {
         const double day = osk_quest_game_days(qs), h = (day - floor(day)) * 24.;
         g->hours = (f32)fmod((double)s->item - h + 24., 24.), g->item = 0;
