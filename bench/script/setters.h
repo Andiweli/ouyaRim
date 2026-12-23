@@ -17,6 +17,7 @@ typedef struct OskStageSetter {
 } OskStageSetter;
 
 #define OSK_SETTER_START 0xFFFFFFFFu /* T-QUEST8: "stage" of the setters that start the quest (Quest.Start, story events) */
+#define OSK_SETTER_END 0xFFFFFFFEu /* ... of what completes an objective of another quest, or ends it (a hint, once its quest is on) */
 int osk_setters_build(const OskQuestSys *qs, const char *data_root); /* 0 ok */
 void osk_setters_free(void);
 u32 osk_setters_find(u32 quest, u32 stage, const OskStageSetter **out, u32 cap);

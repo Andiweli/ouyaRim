@@ -2031,6 +2031,13 @@ double osk_script_next_game_timer(const OskScriptVM *vm, u32 form) {
     }
     return best;
 }
+int osk_script_has_timer(const OskScriptVM *vm, u32 form) {
+    for (u32 i = 0; vm && i < vm->cfg.max_timers; i++) {
+        const Instance *in = vm->timers[i].used && !vm->timers[i].game ? inst_get(vm, vm->timers[i].inst) : NULL;
+        if (in && in->form == form) return 1;
+    }
+    return 0;
+}
 
 /* VM-implemented natives */
 static int n_wait(OskScriptCall *c, void *u) { return osk_script_call_wait(c, c->argc ? as_f(c->args[0]) : 0); }

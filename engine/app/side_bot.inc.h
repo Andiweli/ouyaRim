@@ -110,6 +110,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     }
     if (g->how == OSK_SIDE_WAIT) {
         if (bot_foe()) { SIDE.wait_t = 1.f; if (SIDE.t > 120.f) side_done("a fight"); return; }
+        if (g->secs > 0.f) { if (SIDE.t > g->secs) side_done("stood about"); return; }
         const u32 n = (u32)ceilf(g->hours);
         if ((SIDE.wait_t -= dt) > 0.f) return;
         SIDE.wait_t = 0.4f;

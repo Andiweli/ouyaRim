@@ -28,6 +28,35 @@ static void sp_new_stage(void) {
 }
 /* over: completed, or it ran and stopped (many have no stage that completes them) */
 static int sp_over(OskQuestSys *qs, u32 q) { return osk_quest_is_completed(qs, q) || (!osk_quest_is_running(qs, q) && osk_q_quest_ran(qs, q)); }
+/* How it stands with a quest in the journal: objectives shown and still open; whether any of its stages says "completes the
+ * quest" (hints and errands often have none: those are done when nothing is open and there is no stage after this one). */
+typedef struct SpBook { u32 shown, open; int completes, last /* or nothing left to show */; } SpBook;
+static SpBook sp_book(OskQuestSys *qs, u32 q) {
+    SpBook b = {0, 0, 0, 1};
+    const OskRecQust *r = &qs->qrows[osk_q_index(qs, q)];
+    const OskRecQuestObjective *o = (const OskRecQuestObjective *)osk_q_list(qs->t.qust, r->objectives, 8);
+    for (u32 k = 0; o && k < r->objectives.count; k++) {
+        const int st = osk_quest_objective_state(qs, q, o[k].index);
+        if (st <= 0) continue;
+        b.shown++, b.open += (st & OSK_QOBJ_DISPLAYED) && !(st & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED));
+    }
+    const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, r->stages, 4);
+    const OskRecQuestLog *e = (const OskRecQuestLog *)osk_q_list(qs->t.qust, r->logs, 4);
+    const s32 at = osk_quest_get_stage(qs, q);
+    for (u32 k = 0; sg && k < r->stages.count; k++) {
+        b.last &= (s32)sg[k].index <= at;
+        const OskStageSetter *set[1];
+        for (u32 l = 0; e && l < sg[k].log_count; l++) /* (a stage nothing sets, as MS13Intro's 20, completes nothing) */
+            b.completes |= (e[sg[k].log_first + l].flags & OSK_QLOG_F_COMPLETE_QUEST) && osk_setters_find(q, sg[k].index, set, 1);
+    }
+    b.last |= b.shown == r->objectives.count;
+    return b;
+}
+static void sp_log_over(OskQuestSys *qs, u32 q) {
+    const SpBook b = sp_book(qs, q);
+    OSK_LOGI("side: OVER %s stage %d completed %d shown %u open %u completes %d", osk_quest_edid(qs, q), osk_quest_get_stage(qs, q), osk_quest_is_completed(qs, q), (unsigned)b.shown,
+             (unsigned)b.open, b.completes);
+}
 /* every quest with objectives as it begins and as it is over: the runner (scripts/side_quests.py) counts them all */
 static u8 g_sp_was[8192]; /* 1 runs, 2 over, 4 it began in this run */
 static u32 g_sp_round; /* the quest asked for was completed and has begun anew */
@@ -50,7 +79,7 @@ static void sp_watch(OskQuestSys *qs) {
         const u8 now = (osk_quest_is_running(qs, q) ? 1 : 0) | (sp_over(qs, q) ? 2 : 0), was = g_sp_was[i] & 3;
         if (nth == 1) { g_sp_was[i] = now; continue; }
         if ((now & 1) && !(was & 1)) OSK_LOGI("side: BEGINS %s", osk_quest_edid(qs, q)), g_sp_was[i] |= 4;
-        if ((now & 2) && !(was & 2)) OSK_LOGI("side: OVER %s stage %d completed %d", osk_quest_edid(qs, q), osk_quest_get_stage(qs, q), osk_quest_is_completed(qs, q));
+        if ((now & 2) && !(was & 2)) sp_log_over(qs, q);
         g_sp_was[i] = (g_sp_was[i] & 4) | now;
     }
 }
@@ -69,18 +98,17 @@ static u32 sp_job(OskQuestSys *qs, u32 not) {
 }
 /* A job that comes again and again (a Companion's, a thief's) and was done or dropped before this run began: he does it anew */
 static int g_sp_again = -1;
-static int sp_shown(OskQuestSys *qs, u32 q) { /* one of its objectives is in the journal */
-    const OskRecQust *r = &qs->qrows[osk_q_index(qs, q)];
-    const OskRecQuestObjective *o = (const OskRecQuestObjective *)osk_q_list(qs->t.qust, r->objectives, 8);
-    for (u32 k = 0; o && k < r->objectives.count; k++) if (osk_quest_objective_state(qs, q, o[k].index) > 0) return 1;
-    return 0;
-}
+static int sp_shown(OskQuestSys *qs, u32 q) { return sp_book(qs, q).shown != 0; } /* one of its objectives is in the journal */
 static int sp_one_over(OskQuestSys *qs, u32 q) {
     if (g_sp_round == q) return 1;
     const int again = !(qs->qrows[osk_q_index(qs, q)].flags & OSK_QUST_F_RUN_ONCE);
     if (g_sp_again < 0) g_sp_again = sp_over(qs, q) && again;
     /* (offered, not taken, gone: a Companion's job when he comes back to Whiterun. That was none yet) */
     if (osk_quest_is_running(qs, q) && !osk_quest_is_completed(qs, q)) g_sp_again = again && !sp_shown(qs, q);
+    if (!g_sp_again && osk_quest_is_running(qs, q) && !sp_over(qs, q)) {
+        const SpBook k = sp_book(qs, q);
+        return (k.shown || osk_quest_get_stage(qs, q) > 0) && !k.open && !k.completes && k.last;
+    }
     return !g_sp_again && sp_over(qs, q);
 }
 static int sp_line_over(OskQuestSys *qs, u32 q) { /* OSK_SIDE_ROUNDS=2: played twice (each of the twins is cured) */
@@ -98,6 +126,7 @@ static u32 sp_quest(OskQuestSys *qs, const u32 *line, u32 n) {
     for (u32 i = 0; i < n && !tq; i++) if (n == 1 ? !sp_line_over(qs, line[i]) : !sp_over(qs, line[i])) tq = line[i];
     memcpy(SP.line, line, (SP.nline = n < 32 ? n : 32) * 4);
     const s32 st = tq ? osk_quest_get_stage(qs, tq) : -1;
+    if (!tq && SP.tq) sp_log_over(qs, line[n - 1]); /* (the run ends here) */
     if (tq != SP.tq || st != SP.st) SP.tq = SP.wq = tq, SP.st = st, SP.wst = st, g_ndep_skip = 0, sp_new_stage();
     const s32 wst = SP.wq ? osk_quest_get_stage(qs, SP.wq) : -1;
     /* (a job that is done begins anew at once with another place: its stage goes back) */
@@ -477,6 +506,11 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
     if (replay_interact_pick(qs, q, st) || (osk_quest_is_running(qs, q) && bot_related_pick(qs, q))) goto act;
     if (bot_plant(qs, q) || bot_wear(qs) || bot_fetch(qs, q, st)) { SP.ntalked = 0; if (!g->how) g->how = OSK_SIDE_DID; return; }
     if (bot_cast(qs, q)) { if (!g->how) g->how = OSK_SIDE_DID; return; }
+    static u32 stood; /* (the Companions' farewell to Kodlak ends by itself, after ten minutes) */
+    if (osk_quest_is_running(qs, q) && !sp_shown(qs, q) && osk_script_has_timer(qs->vm, q) && stood != q) {
+        stood = q, g->how = OSK_SIDE_WAIT, g->secs = 700.f;
+        return;
+    }
     if (osk_quest_is_running(qs, q) ? bot_explore(qs, q) : sp_arrival(qs, q, g)) {
         if (g->how) return;
         goto act;
@@ -502,6 +536,7 @@ act: {
     memcpy(g->pos, g_bot.act_pos, 12);
     if (osk_quest_ref_position(qs, g->ref, p, &w, &c)) memcpy(g->pos, p, 12);
     g->world = c ? 0 : w, g->cell = c;
+    if (g->how == OSK_SIDE_USE && osk_quest_door_partner(qs, g->ref)) g->how = OSK_SIDE_LEAVE; /* (used is: through it) */
 }
 }
 static int sp_choice(OskQuestSys *qs, u32 q, const OskDialogueView *v) {

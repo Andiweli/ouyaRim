@@ -266,12 +266,13 @@ static void replay_dialogue_targets(OskQuestSys *qs, u32 q, s32 st, int have_set
     if (qi < 0) return;
     const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, qs->qrows[qi].stages, 4);
     /* T-QUEST8: a quest that does not run yet: what starts it (OSK_SETTER_START), or sets a stage of it */
-    for (s32 k = osk_quest_is_running(qs, q) ? 0 : -1; k < (s32)qs->qrows[qi].stages.count; k++) { /* the lowest undone stage with dialogue setters */
-        if (g_want_stage > 0 && (k < 0 || (s32)sg[k].index != g_want_stage)) continue;
-        if (g_want_stage <= 0 && k >= 0 && (osk_quest_stage_done(qs, q, sg[k].index) ||
+    const s32 nst = (s32)qs->qrows[qi].stages.count, end = osk_quest_is_running(qs, q) ? nst : nst - 1; /* (last: what ends it from outside) */
+    for (s32 k = osk_quest_is_running(qs, q) ? 0 : -1; k <= end; k++) { /* the lowest undone stage with dialogue setters */
+        if (g_want_stage > 0 && (k < 0 || k == nst || (s32)sg[k].index != g_want_stage)) continue;
+        if (g_want_stage <= 0 && k >= 0 && k < nst && (osk_quest_stage_done(qs, q, sg[k].index) ||
                        (sg[k].index <= (u32)(st > 0 ? st : 0) && !(st > 0 && stage_still_asked(qs, q, sg[k].index))))) continue;
         const OskStageSetter *set[64];
-        u32 ns = osk_setters_find(q, k < 0 ? OSK_SETTER_START : sg[k].index, set, 64);
+        u32 ns = osk_setters_find(q, k < 0 ? OSK_SETTER_START : k == nst ? OSK_SETTER_END : sg[k].index, set, 64);
         const int later = g_ntgt != 0;
         for (u32 j = 0; j < ns; j++) {
             if (set[j]->form_kind != OSK_SCR_BK_INFO) continue;
@@ -2797,6 +2798,14 @@ static u32 replay_dependency(OskQuestSys *qs, u32 q, s32 st, u32 *dep_stage, u32
         for (u32 i = 0; i < nstopped; i++)
             if ((dep = replay_starter(qs, stopped[i], dep_stage)) != 0 && dep != q) { *for_stage = sg[k].index; return dep; }
         /* only setters that cannot run any more, or later stages of q itself: look at the next stage */
+    }
+    /* no stage of its own left: another quest completes what is open (MS13Intro: Lucan's claw is the Golden Claw's) */
+    const OskStageSetter *set[32];
+    const u32 n = osk_setters_find(q, OSK_SETTER_END, set, 32);
+    for (u32 i = 0; i < n; i++) {
+        u32 ds = 0, dep = set[i]->form_kind == OSK_SCR_BK_QUST && !dep_skipped(set[i]->form) ? setter_quest(qs, q, set[i], &ds) : 0;
+        if (!dep && set[i]->form_kind == OSK_SCR_BK_QUST && set[i]->form != q && !dep_skipped(set[i]->form) && !osk_quest_is_running(qs, set[i]->form) && !osk_q_quest_ran(qs, set[i]->form)) dep = set[i]->form;
+        if (dep && dep != q) { *dep_stage = ds; *for_stage = OSK_SETTER_END; return dep; }
     }
     return 0;
 }

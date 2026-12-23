@@ -94,10 +94,10 @@ def parse(log, line):
                 x["stages"].append(int(m[2]))
             if m[3]:
                 x["state"], x["why"] = "finished", ""
-        m = re.search(r"side: OVER (\S+) stage (-?\d+) completed (\d)", l)
+        m = re.search(r"side: OVER (\S+) stage (-?\d+) completed (\d)(?: shown (\d+) open (\d+) completes (\d))?", l)
         if m:
             x = q(m[1])  # (stopped before its end is not finished: a favour whose place he left, a job that was not taken)
-            x["state"] = "finished" if m[3] == "1" or m[1] in NO_END and x["stages"] else "ended"
+            x["state"] = "finished" if m[3] == "1" or m[6] == "0" and m[5] == "0" and m[4] != "0" else "finished" if x["state"] == "finished" else "ended"
             x["why"] = "" if x["state"] == "finished" else f"stopped at stage {m[2]} without being completed"
         m = re.search(r"side: on (\S+) \(stage", l)
         if m:

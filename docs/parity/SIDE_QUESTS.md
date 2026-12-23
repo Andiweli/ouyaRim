@@ -4,19 +4,19 @@ Written by `scripts/side_quests.py` (osk-sim, the whole game code on the compute
 *finished*: from its own start to its end. *finished, helped*: the same, but he could not do one thing himself (press a thing he never had
 under the crosshair, get through to somebody, find the way on foot), so it was done for him; that is not counted as finished.
 
-**77 of 385 finish by themselves**, 19 with a hand, 27 stop on the way, 47 do not begin, 215 not played yet.
+**97 of 385 finish by themselves**, 29 with a hand, 23 stop on the way, 64 do not begin, 172 not played yet.
 
 ## Companions: 17 of 25
 
 | quest | state | stages | reason |
 |---|---|---|---|
 | C00 | finished | 1 10 20 30 40 50 100 150 |  |
-| C01 | finished | 1 10 20 30 40 200 |  |
-| C02 | stuck | 200 |  |
+| C01 | finished | 40 200 |  |
+| C02 | finished | 10 20 200 |  |
 | C03 | finished | 1 5 10 15 20 25 30 200 |  |
-| C04 | finished | 1 10 30 200 |  |
-| C05 | finished | 10 20 200 |  |
-| C06 | finished, helped | 10 17 18 20 30 35 40 50 60 65 70 200 | set down behind the door 1120 units on: no way there on foot |
+| C04 | finished, helped | 1 10 30 200 | set down behind the door 1859 units on: no way there on foot |
+| C05 | finished, helped | 10 20 200 | set down behind the door 1060 units on: no way there on foot |
+| C06 | finished, helped | 10 17 18 20 30 35 40 50 60 65 70 200 | set down behind the door 944 units on: no way there on foot |
 | CR01 | finished | 1 10 20 200 |  |
 | CR02 | finished | 1 10 20 200 |  |
 | CR03 | not begun |  | stage 0, not running: no way on, at (-410 2826 -984) cell 00015254 world 0000003c |
@@ -25,7 +25,7 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | CR06 | finished | 1 10 20 200 |  |
 | CR07 | finished, helped | 1 10 20 | set down behind the door 2302 units on: no way there on foot |
 | CR08 | finished | 1 10 20 21 22 25 200 |  |
-| CR09 | not begun |  | stage 0, not running: no way on, at (27389 -4031 -2581) cell 00000000 world 0001a26f |
+| CR09 | finished | 1 10 20 |  |
 | CR10 | finished |  |  |
 | CR11 | finished |  |  |
 | CR12 | finished | 1 10 20 200 |  |
@@ -33,7 +33,7 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | CR14 | finished | 1 10 20 100 |  |
 | DA02KillObj | not begun |  |  |
 | CompanionsMiscObjective | finished | 255 |  |
-| CompanionsRadiantMiscObjective | not begun |  | stage 0, running: no way on, at (27391 -4202 -2581) cell 00000000 world 0001a26f |
+| CompanionsRadiantMiscObjective | not begun |  | stage 0, running: no way on, at (29480 -4075 -2737) cell 00000000 world 0001a26f; open: 10 |
 | C00VilkasTrainingQuest | stuck | 200 | stage 200, not running: no way on, at (-410 2826 -984) cell 00015254 world 0000003c |
 
 ## College of Winterhold: 7 of 33
@@ -81,7 +81,7 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | TG00MaulHandler | not begun |  | stage 0, not running: no way on, at (1014 -526 -1568) cell 0002e521 world 0000003c |
 | TG00MiscHandler | stuck | 200 | stage 200, not running: no way on, at (1014 -526 -1568) cell 0002e521 world 0000003c |
 | TG02B | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
-| TG04EECHandler | stuck | 30 | stage 30, running: no way on, at (1315 2175 193) cell 00000000 world 0004f838 |
+| TG04EECHandler | stuck | 30 | stage 30, running: no way on, at (2143 -1709 64) cell 00016777 world 0000003c |
 | TG04Post | finished | 10 200 |  |
 | TGCrownMisc | finished |  |  |
 | TGFenceCaravan | not begun |  | stage 0, not running: no way on, at (1167 -1233 -1568) cell 0002e521 world 0000003c |
@@ -158,36 +158,36 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | DBTortureTreasureMiscObjective3 | not begun |  | stage 0, not running: no way on, at (2596 4534 5628) cell 000193ee world 0000003c |
 | DBTortureTreasureMiscObjective4 | not begun |  | stage 0, not running: no way on, at (2596 4534 5628) cell 000193ee world 0000003c |
 
-## Daedric: 6 of 24
+## Daedric: 9 of 24
 
 | quest | state | stages | reason |
 |---|---|---|---|
 | DA01 | finished | 10 20 30 80 95 110 |  |
-| DA02 | stuck | 5 6 10 | stage 10, running: 2400 s without a new stage, at (162601 26550 -3932) cell 00000000 world 0000003c; open: 10 |
+| DA02 | stuck | 5 6 10 | stage 10, running: 2400 s without a new stage, at (162512 26316 -3918) cell 00000000 world 0000003c; open: 10 |
 | DA03 | finished, helped | 5 7 10 15 25 50 60 70 100 110 150 200 | 00052535 (base 0001bfc5, 59 away, -3 up) never under the crosshair |
 | DA04 | stuck | 20 |  |
 | DA05 | finished, helped | 10 20 50 55 60 61 65 200 | set down behind the door 1183 units on: no way there on foot |
 | DA06 | finished | 50 60 70 80 90 100 110 120 200 |  |
 | DA07 | finished, helped | 10 11 40 45 50 52 55 60 70 75 80 90 95 100 | set down behind the door 340 units on: no way there on foot |
 | DA08 | not begun |  | stage 0, running: no way on, at (54918 -35671 23464) cell 00000000 world 0000003c |
-| DA09 | stuck | 50 100 200 300 | stage 300, running: 2400 s without a new stage, at (7171 1285 -512) cell 00015255 world 0000003c; open: 20 |
+| DA09 | stuck | 50 100 150 200 300 | stage 300, running: 2400 s without a new stage, at (7180 1285 -512) cell 00015255 world 0000003c; open: 20 |
 | DA10 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | DA11 | not begun |  | stage 0, running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | DA13 | finished, helped | 1 5 10 31 45 75 81 100 | set down behind the door 6876 units on: no way there on foot |
 | DA14 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | DA15 | stuck | 10 45 50 95 100 | stage 100, running: 2400 s without a new stage, at (3825 3901 1016) cell 00000000 world 00034240; open: 100 |
 | DA16 | finished, helped | 10 22 25 28 30 148 170 180 190 191 192 195 196 197 198 200 | set down behind the door 758 units on: no way there on foot |
-| DA01Intro | stuck | 10 100 |  |
+| DA01Intro | finished | 10 100 |  |
 | DA03Start | finished | 5 10 15 200 |  |
 | DA07intro | finished | 7 10 200 |  |
-| DA08RumorPointer | stuck | 10 20 |  |
+| DA08RumorPointer | finished | 10 20 |  |
 | DA10MiscObjective | not begun |  | stage 0, running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | DA11Intro | finished | 10 15 200 |  |
 | DA14Start | finished | 10 20 30 40 50 60 70 |  |
-| DA15Rumor | stuck | 10 20 | stage 20, running: no way on, at (-56557 105770 -8657) cell 00000000 world 00037edf |
+| DA15Rumor | finished | 10 20 |  |
 | Da13Intro | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 
-## Holds and towns: 3 of 39
+## Holds and towns: 14 of 39
 
 | quest | state | stages | reason |
 |---|---|---|---|
@@ -198,66 +198,66 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | MQ201RecoverGearMISC | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | MQ306 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | MS01MiscObjectives | not begun |  |  |
-| MS05Rumor | stuck | 10 20 | stage 20, running: no way on, at (-54462 104736 -8602) cell 00000000 world 00037edf |
-| MS05Start | stuck | 10 | stage 10, running: no way on, at (-54462 104736 -8602) cell 00000000 world 00037edf |
-| MS06Rumor | stuck | 10 20 | stage 20, running: no way on, at (-50608 99960 -8608) cell 00000000 world 00037edf |
-| MS07Rumor | stuck | 10 20 | stage 20, running: no way on, at (-62781 106555 -8396) cell 00000000 world 00037edf |
+| MS05Rumor | finished | 10 20 |  |
+| MS05Start | finished | 10 |  |
+| MS06Rumor | finished | 10 20 |  |
+| MS07Rumor | finished | 10 20 |  |
 | MS10MiscObjPointer | not begun |  | stage 0, not running: no way on, at (1362 -857 274) cell 000240b7 world 0000003c |
-| MS13Intro | stuck | 10 | stage 10, running: no way on, at (87 -120 1) cell 000133c9 world 0000003c; open: 10 |
-| T01DegaineFavor | stuck | 10 200 |  |
-| T01Intro | stuck | 10 |  |
+| MS13Intro | finished | 10 |  |
+| T01DegaineFavor | finished | 10 200 |  |
+| T01Intro | ended | 10 | stopped at stage 10 without being completed |
 | T03Intro | finished | 10 20 |  |
 | MS06Start | stuck | 5 10 15 50 60 65 70 80 83 |  |
-| T01 | not played | | |
-| T03 | not played | | |
-| t02 | not played | | |
-| BardsCollegePoeticEdda | not played | | |
-| MS01 | not played | | |
-| MS02 | not played | | |
-| MS03 | not played | | |
-| MS04 | not played | | |
-| MS05 | not played | | |
-| MS06 | not played | | |
-| MS07 | not played | | |
-| MS08 | not played | | |
-| MS09 | not played | | |
+| T01 | finished | 60 70 80 100 200 |  |
+| T03 | stuck | 20 30 40 | stage 40, running: 2400 s without a new stage, at (120864 -23096 -584) cell 00000000 world 0003a9d6; open: 40 |
+| t02 | not begun |  |  |
+| BardsCollegePoeticEdda | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| MS01 | finished, helped | 37 43 48 60 61 90 95 | set down behind the door 400 units on: no way there on foot |
+| MS02 | finished | 5 10 200 210 220 230 250 |  |
+| MS03 | not begun |  | stage 0, running: no way on, at (171639 -93472 11135) cell 00000000 world 0000003c |
+| MS04 | finished | 10 100 190 200 210 240 250 260 290 300 310 340 350 360 390 400 410 490 500 510 590 600 610 640 650 660 740 750 760 800 1000 |  |
+| MS05 | finished, helped | 10 75 100 125 135 145 150 175 250 255 290 300 | set down behind the door 9029 units on: no way there on foot |
+| MS06 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| MS07 | finished, helped | 50 100 125 150 175 200 225 250 | set down behind the door 568 units on: no way there on foot |
+| MS08 | stuck | 10 20 25 101 175 |  |
+| MS09 | finished, helped | 20 30 40 55 60 100 110 200 | set down behind the door 3903 units on: no way there on foot |
 | MS10 | finished |  |  |
-| MS11 | not played | | |
-| MS11b | not played | | |
-| MS12 | not played | | |
-| MS12b | not played | | |
-| MS13 | not played | | |
-| MS14 | not played | | |
-| NN01 | not played | | |
-| VC01 | not played | | |
+| MS11 | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| MS11b | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| MS12 | finished | 10 20 21 100 |  |
+| MS12b | not begun |  | stage 0, not running: no way on, at (1438 -5115 64) cell 0001678c world 0001691d |
+| MS13 | finished | 5 10 20 35 40 50 60 100 |  |
+| MS14 | stuck | 1 10 20 30 40 | stage 40, running: 2400 s without a new stage, at (-38729 63950 -13920) cell 00000000 world 0000003c; open: 40 |
+| NN01 | stuck | 10 20 | stage 20, running: no way on, at (112087 -71735 11513) cell 00000000 world 0000003c; open: 10 |
+| VC01 | not begun |  | stage 0, running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 
-## Dungeons: 0 of 27
+## Dungeons: 6 of 27
 
 | quest | state | stages | reason |
 |---|---|---|---|
-| dunAngarvundeQST | not played | | |
-| dunAnsilvundQST | not played | | |
-| dunBlindCliffQST | not played | | |
-| dunFrostflowAbyssQST | not played | | |
-| dunFrostmereToggleQST | not played | | |
-| dunMistwatchQST | not played | | |
-| dunMossMotherQST | not played | | |
-| dunNilheimQST | not played | | |
-| dunRagnvaldQST | not played | | |
-| dunRebelsCairnQST | not played | | |
-| dunRobbersGorgeQST | not played | | |
-| dunSleepingTreeCampQST | not played | | |
-| dunSouthfringeQST | not played | | |
-| dunBleakFallsBarrowQST | not played | | |
-| dunForelhostQST | not played | | |
-| dunGauldursonQST | not played | | |
-| dunHighGateRuinsQST | not played | | |
-| dunHillgrundsTombQST | not played | | |
-| dunNchuandZelQst | not played | | |
-| dunShipwreck04QST | not played | | |
-| dunYngolBarrowQST | not played | | |
+| dunAngarvundeQST | finished, helped | 5 10 20 30 40 50 55 65 71 80 100 255 | set down behind the door 380 units on: no way there on foot |
+| dunAnsilvundQST | finished, helped | 50 51 52 55 57 80 90 95 100 | set down behind the door 103 units on: no way there on foot |
+| dunBlindCliffQST | finished | 10 15 20 30 50 60 100 |  |
+| dunFrostflowAbyssQST | finished, helped | 5 20 90 95 100 | set down 109621 units on: no way there on foot |
+| dunFrostmereToggleQST | not begun |  | stage 0, not running: no way on, at (4485 115 -1971) cell 00000000 world 000c97eb |
+| dunMistwatchQST | finished | 11 70 75 85 100 |  |
+| dunMossMotherQST | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| dunNilheimQST | finished | 10 20 30 100 |  |
+| dunRagnvaldQST | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| dunRebelsCairnQST | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| dunRobbersGorgeQST | stuck | 10 50 | stage 50, running: 2400 s without a new stage, at (-81457 48339 -12334) cell 00000000 world 0000003c |
+| dunSleepingTreeCampQST | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| dunSouthfringeQST | finished | 15 50 100 |  |
+| dunBleakFallsBarrowQST | stuck | 90 91 | stage 91, running: no way on, at (-12959 -47863 4175) cell 00000000 world 0000003c |
+| dunForelhostQST | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| dunGauldursonQST | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| dunHighGateRuinsQST | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| dunHillgrundsTombQST | finished, helped | 5 10 20 30 35 36 80 81 200 | set down behind the door 7663 units on: no way there on foot |
+| dunNchuandZelQst | finished | 10 20 50 100 110 |  |
+| dunShipwreck04QST | not begun |  | stage 0, running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| dunYngolBarrowQST | not begun |  | stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | dunDarklightQST | not played | | |
-| dunFrostmereCryptQST | not played | | |
+| dunFrostmereCryptQST | finished |  |  |
 | dunHunterQST | not played | | |
 | dunTrevasWatchQST | not played | | |
 | dunValthumeQST | not played | | |

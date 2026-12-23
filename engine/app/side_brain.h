@@ -15,6 +15,7 @@ typedef struct OskSideGoal {
     u32 how, ref, item; /* item: what to loot (LOOT, a base) or to give (GIVE, a reference) */
     f32 hours;          /* WAIT; sleeping: in a bed */
     int sleeping;
+    f32 secs;           /* WAIT: he stands about that long instead */
     f32 pos[3];
     u32 world, cell;
 } OskSideGoal;

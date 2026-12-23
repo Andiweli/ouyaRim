@@ -421,9 +421,12 @@ static u32 call_first(u32 target) {
 static void follow_calls(const OskQuestSys *qs) {
     qsort(S.calls, S.ncalls, sizeof(Call), cmp_call);
     u32 n_start = name_id("start"), n_force = name_id("forcestart"), n_story = name_id("sendstoryevent"), n_storyw = name_id("sendstoryeventandwait");
+    const u32 n_end[4] = {name_id("setobjectivecompleted"), name_id("completeallobjectives"), name_id("completequest"), name_id("stop")};
     /* quests started by a call */
     for (u32 i = 0; i < S.ncalls; i++) {
         const Call *c = &S.calls[i];
+        if ((c->callee == n_end[0] || c->callee == n_end[1] || c->callee == n_end[2] || c->callee == n_end[3]) && c->target != c->form && osk_q_index(qs, c->target) >= 0)
+            add_setter(c->target, OSK_SETTER_END, c->form, c->kind, c->cls, c->func, c->alias);
         if (c->callee == n_start && osk_q_index(qs, c->target) >= 0 && c->target != c->form)
             add_setter(c->target, OSK_SETTER_START, c->form, c->kind, c->cls, c->func, c->alias);
         for (u32 j = 0; j < S.nps; j++)
