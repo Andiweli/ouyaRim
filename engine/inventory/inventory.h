@@ -392,7 +392,8 @@ typedef struct OskWeaponStrikeResult {
     f32 soul_trap_s, paralyze_s, fear_level, turn_undead_level;
     u8 triggered_ench, triggered_poison, depleted, pad;
     u32 effect_count;
-    OskItemEffect effects[OSK_ITEM_EFFECTS * 2];
+    OskItemEffect effects[OSK_ITEM_EFFECTS * 2]; /* the enchantment's, then the poison's */
+    u32 ench, poison, ench_effects; /* the ENCH, the ALCH; how many of `effects` are the enchantment's */
 } OskWeaponStrikeResult;
 
 /* Returns 1 when `weapon_form` has an enchantment with charge tracking. */

@@ -1,0 +1,75 @@
+// Scenario 24: what a blow and a spell carry, and on whom (the conditions of magic effects, EFCD).
+//   - Soul Trap takes: the wolf that dies of it fills a gem
+//   - an enchantment that paralyses one blow in four does so, a sword of soul trapping traps
+//   - a hammer of frost freezes the player, a spider's bite poisons him, an ice wraith's freezes
+//   - Aura Whisper lights up who is near
+#include "ingame_harness.h"
+
+namespace {
+constexpr u32 WOLF = 0x23ABEu, BANDIT = 0x1BCD8u, SPIDER = 0x23AABu, ICE_WRAITH = 0x23AB3u;
+constexpr u32 SOUL_TRAP = 0x4DBA4u, PETTY = 0x2E4E2u, PETTY_FULL = 0x2E4E3u, PARALYSIS = 0xACBBAu, TRAPS = 0x5B45Fu, AURA = 0x7097Bu, ALAIN = 0x1B074u;
+constexpr IgV3 AT = {4000.f, -20000.f, -5170.f};
+u32 spawn(u32 npc, f32 away) {
+    const IgV3 p = ig_player();
+    const f32 pos[3] = {p.x, p.y + away, p.z + 10.f};
+    const u32 ref = osk_quest_spawn(ig_qs(), npc, pos, 3.14f, 0);
+    ig_until(600, [&] { OskActorState s; return osk_actors_get_loaded(ref, &s) && osk_combatant_get(ref); });
+    return ref;
+}
+bool on_player(u32 spell) {
+    const OskMagic *m = app_magic_state();
+    for (const OskMagicActive &a : m->active)
+        if (a.remaining > 0.f && !a.target && a.spell == spell) return true;
+    return false;
+}
+}
+
+void ig_effects(const std::string &data) { // 24
+    if (!ig_boot(data, IG_TAMRIEL, AT, 0.f, 13.f)) { IG_CHECK(false, "the game starts in the hills"); return; }
+    ig_until(900, ig_arrived), ig_idle(60);
+    ig_console("tgm"), ig_console("killall"), ig_read_boxes(true);
+    OskInventory *inv = osk_inv_player();
+
+    // ---- a soul
+    ig_console("player.additem 2e4e2 1");
+    const s32 full = osk_inv_count(inv, PETTY_FULL);
+    u32 foe = spawn(WOLF, 300.f);
+    IG_CHECK(app_magic_spell_reaches(IG_PLAYER, SOUL_TRAP, foe, nullptr) > 0, "Soul Trap is on the wolf");
+    ig_idle(5);
+    IG_CHECK(app_magic_is_soul_trapped(foe), "and holds its soul");
+    IG_CHECK(ig_fight(foe, IG_SWORD, 90.f, 12).dead || ig_health(foe) <= 0.f, "it dies of the sword");
+    ig_until(120, [&] { return osk_inv_count(inv, PETTY_FULL) > full; });
+    IG_CHECK(osk_inv_count(inv, PETTY_FULL) == full + 1 && !osk_inv_count(inv, PETTY), "a petty gem is full");
+    ig_console("killall");
+
+    // ---- chances
+    foe = spawn(BANDIT, 600.f);
+    int n = 0;
+    for (int i = 0; i < 400; i++) {
+        app_magic_enchant_strike(IG_PLAYER, PARALYSIS, foe, nullptr);
+        n += app_magic_has_status(foe, OSK_MGEF_ARCH_PARALYSIS) != 0;
+        app_magic_dispel(foe, 0), ig_idle(i % 8 == 7);
+    }
+    IG_CHECK(n > 0 && n < 400, "a paralysing sword does so now and then: %d of 400", n);
+    app_magic_enchant_strike(IG_PLAYER, TRAPS, foe, nullptr), ig_idle(3);
+    IG_CHECK(app_magic_is_soul_trapped(foe), "a sword of soul trapping traps");
+
+    // ---- who shows how
+    app_magic_dispel(foe, 0);
+    for (u32 w : {0x60294u, 0x60295u, 0x60296u}) osk_quest_set_word_state(ig_qs(), w, 3);
+    osk_quest_add_spell(ig_qs(), IG_PLAYER, AURA, 1), ig_idle(40), app_magic_set_voice_recovery(0.f);
+    ig_arm(IG_SHOUT, AURA), ig_hold(OSK_BTN_SQUARE, 50);
+    IG_CHECK(ig_until(200, [&] { return app_magic_actor_shader(foe, nullptr) == 0xDC209u; }), "Aura Whisper lights up the bandit: %x", app_magic_actor_shader(foe, nullptr));
+    ig_console("killall"), ig_idle(30);
+
+    // ---- what theirs do
+    static const struct { u32 npc, spell; const char *what; } k[] = {{SPIDER, 0x53476u, "a giant spider's bite"}, {ICE_WRAITH, 0xA26F4u, "an ice wraith's bite"}, {ALAIN, 0x435A3u, "Alain Dufont's freezing hammer"}};
+    for (const auto &c : k) {
+        app_magic_dispel(IG_PLAYER, 0);
+        ig_stand(AT, 0.f);
+        const u32 it = spawn(c.npc, 250.f);
+        if (c.npc == ALAIN) ig_fight(it, IG_SWORD, 90.f, 4, true); // (he has nothing against anybody yet)
+        IG_CHECK(ig_until(2400, [&] { return c.npc == ALAIN ? app_magic_actor_shader(IG_PLAYER, nullptr) == c.spell : on_player(c.spell); }), "%s leaves more than a wound", c.what);
+        ig_console("killall"), ig_idle(60);
+    }
+}

@@ -208,22 +208,6 @@ OskDisease osk_blessings_disease_from_form(u32 form) {
     return OSK_DISEASE_COUNT;
 }
 
-OskDisease osk_blessings_disease_of_creature(const char *name) {
-    static const struct { const char *part; u8 id; } k[] = { /* RACE ATKD attack spells; "werewolf" must not read as wolf */
-        {"werewolf", OSK_DISEASE_COUNT}, {"wolf", OSK_DISEASE_ROCKJOINT}, {"fox", OSK_DISEASE_ROCKJOINT}, {"skeever", OSK_DISEASE_ATAXIA},
-        {"bear", OSK_DISEASE_BONE_BREAK_FEVER}, {"sabre", OSK_DISEASE_WITBANE}, {"chaurus", OSK_DISEASE_RATTLES},
-        {"hagraven", OSK_DISEASE_BRAIN_ROT}, {"vampire", OSK_DISEASE_SANGUINARE_VAMPIRIS},
-    };
-    if (!name) return OSK_DISEASE_COUNT;
-    for (u32 i = 0; i < OSK_ARRAY_COUNT(k); i++)
-        for (const char *p = name; *p; p++) {
-            const char *a = p, *q = k[i].part;
-            while (*q && (*a == *q || (*a >= 'A' && *a <= 'Z' && *a + 32 == *q))) a++, q++;
-            if (!*q) return (OskDisease)k[i].id;
-        }
-    return OSK_DISEASE_COUNT;
-}
-
 f32 osk_blessings_disease_chance(OskDisease d) {
     switch (d) {
     case OSK_DISEASE_ATAXIA: case OSK_DISEASE_ROCKJOINT: return 2.f;

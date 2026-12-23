@@ -342,6 +342,10 @@ int osk_actors_dragon_allow_flying(u32 ref_id, int allow);
 /* Fired at an attack clip's hit time (45% of the clip), main thread, during osk_actors_update. */
 typedef void (*OskActorAttackFn)(void *user, u32 ref_id);
 void osk_actors_set_attack_callback(OskActorAttackFn fn, void *user);
+/* Asked when somebody near enough would strike: 0 not now, 1 a blow, 2 a power attack; `event`: osk_combat_event_id of which. */
+typedef struct OskCombatStyle OskCombatStyle;
+typedef int (*OskActorPickFn)(void *user, u32 ref_id, const OskCombatStyle *cs, int target_staggered, int target_blocking, u32 *event);
+void osk_actors_set_attack_pick(OskActorPickFn fn, void *user);
 /* Who hunts somebody has run up against the collision `owner`: 0 no door, 1 a door and it opens to them, 2 one shut to
  * everybody, 3 only to them (an animal). */
 typedef int (*OskActorDoorFn)(void *user, u32 ref_id, u32 owner);
@@ -367,7 +371,7 @@ void osk_actors_revive_all(void);
 /* ---- NPC combat AI: combat styles (CSTY), blocking, strafing / flanking, retreat, healing, spellcasting, searching.
  * Loaded actors only (call again after an actor spawns); combat maths stays in engine/combat: the actor decides and
  * reports what it does through the combat event callback, the app applies damage / healing / spell effects. */
-typedef struct OskCombatStyle {
+struct OskCombatStyle {
     /* Existing core fields (keep first for binary/source compatibility): */
     f32 offensive, defensive; /* 0..1 (CSGD general offensive / defensive multipliers, normalised) */
     f32 block;               /* 0..1 chance to raise the guard against a blow it sees coming */
@@ -403,7 +407,7 @@ typedef struct OskCombatStyle {
     f32 flight_ground_attack_chance; /* CSFL ground attack chance */
     f32 flight_perch_attack_chance;  /* CSFL perch attack chance */
     f32 flight_flying_attack_chance; /* CSFL flying attack chance */
-} OskCombatStyle;
+};
 void osk_actors_default_combat_style(OskCombatStyle *cs);
 void osk_actors_set_combat_style(u32 ref_id, const OskCombatStyle *cs); /* NULL = default */
 enum {
@@ -503,7 +507,7 @@ typedef struct OskActorCombatInfo {
     u8 tactic;               /* OSK_TACTIC_* */
     u8 blocking, potions;
     f32 health, magicka, magicka_max;
-    u8 disarmed, torch, yielding, power_attack_kind; /* power_attack_kind: 0 standing, 1 forward */
+    u8 disarmed, torch, yielding;
 } OskActorCombatInfo;
 int osk_actors_combat_info(u32 ref_id, OskActorCombatInfo *out);
 int osk_actors_is_blocking(u32 ref_id);
@@ -556,7 +560,6 @@ typedef struct OskCombatEvalIn {
 } OskCombatEvalIn;
 typedef struct OskCombatEvalOut {
     u8 tactic;          /* OSK_TACTIC_* */
-    u8 power_forward;   /* 1 = forward power attack, 0 = standing */
     u8 equip_torch;     /* 1 = should equip torch */
     u8 use_fists;       /* 1 = disarmed fallback to fists */
     u32 selected_form;  /* chosen spell / scroll / staff / backup weapon FormID */

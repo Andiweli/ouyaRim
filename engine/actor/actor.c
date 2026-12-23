@@ -569,7 +569,7 @@ typedef struct Actor {
     /* Extended combat AI state (disarm, target cues, torch, summon/cloak, power attack) */
     u8 target_staggered, target_blocking, target_in_water;
     u8 disarmed, has_dropped_weapon;
-    u8 has_summon, has_cloak, yielding, power_attack_kind;
+    u8 has_summon, has_cloak, yielding;
     u8 arm_was;                 /* its arm_kind before it was disarmed */
     f32 lies_t, disarm_t;       /* how long ago its weapon was seen on the ground (counts down); since it was disarmed */
     u32 dropped_weapon_form, backup_weapon;
@@ -630,6 +630,8 @@ static struct {
     OskActorEventFn event_fn;
     void *event_user;
     OskActorAttackFn attack_fn;    /* G1 */
+    OskActorPickFn pick_fn;
+    void *pick_user;
     void *attack_user;
     OskActorDoorFn door_fn;
     void *door_user;
@@ -8413,24 +8415,6 @@ void osk_actors_eval_combat_decision(const OskCombatEvalIn *in, OskCombatEvalOut
             out->tactic = OSK_TACTIC_BASH;
             return;
         }
-        /* Stagger exploitation -> Power Attack (standing if close, forward if closing) */
-        if (in->target_staggered && cs->power_attack_staggered_mult >= 1.0f) {
-            out->tactic = OSK_TACTIC_POWER_ATTACK;
-            out->power_forward = (u8)(in->distance > reach * 0.85f ? 1 : 0);
-            return;
-        }
-        /* Guard-breaker power attack against blocking opponent */
-        if (in->target_blocking && cs->power_attack_blocking_mult >= 1.0f) {
-            out->tactic = OSK_TACTIC_POWER_ATTACK;
-            out->power_forward = 0;
-            return;
-        }
-        /* Forward power attack when closing aggressively */
-        if (in->distance > reach * 1.05f && cs->offensive >= 0.65f && cs->special_attack_mult >= 1.0f) {
-            out->tactic = OSK_TACTIC_POWER_ATTACK;
-            out->power_forward = 1;
-            return;
-        }
     }
 
     /* 7. Ranged spells, staves (staff_mult), and scrolls (0 magicka fallback) */
@@ -8721,14 +8705,6 @@ static int cs_tactics(Actor *a, const AnimSet *S, const OskCollisionWorld *col, 
             a->tactic = OSK_TACTIC_BASH;
             a->combat_cool = 1.4f;
             cev(a, OSK_ACTOR_CEV_BASH, 0u, T);
-            osk_actors_command(a->ref_id, OSK_ACTOR_CMD_ATTACK);
-            return 1;
-        }
-        if (eout.tactic == OSK_TACTIC_POWER_ATTACK && a->combat_cool <= 0.f) {
-            a->tactic = OSK_TACTIC_POWER_ATTACK;
-            a->power_attack_kind = eout.power_forward;
-            a->combat_cool = a->target_staggered ? 0.9f : 1.5f;
-            cev(a, OSK_ACTOR_CEV_POWER_ATTACK, (u32)eout.power_forward, T);
             osk_actors_command(a->ref_id, OSK_ACTOR_CMD_ATTACK);
             return 1;
         }
@@ -9242,6 +9218,11 @@ static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt) {
         a->speed = 0.f;
         if (a->combat_cool <= 0.f && fabsf(dh) < 0.6f && ready && S->have[CLIP_ATTACK] &&
             (!a->combat_soft || a->arm_kind == AK_BOW)) {
+            u32 event = 0;
+            const int bow_shot = a->arm_kind == AK_BOW && !a->by_hand;
+            const int what = G.pick_fn && !bow_shot ? G.pick_fn(G.pick_user, a->ref_id, style_of(a), a->target_staggered, a->target_blocking, &event) : 1;
+            if (!what) { a->combat_cool = 0.25f; return 1; }
+            if (what == 2) a->tactic = OSK_TACTIC_POWER_ATTACK, cev(a, OSK_ACTOR_CEV_POWER_ATTACK, event, a->combat_target);
             a->atk_clip = 0;
             if (a->arm_kind && a->arm_out && !a->by_hand) {
                 int k = ARM_CLIP(a->arm_kind, AC_ATK1);
@@ -9493,6 +9474,7 @@ int osk_actors_by_hand(u32 ref, int on) {
 }
 
 void osk_actors_set_door_callback(OskActorDoorFn fn, void *user) { G.door_fn = fn, G.door_user = user; }
+void osk_actors_set_attack_pick(OskActorPickFn fn, void *user) { G.pick_fn = fn, G.pick_user = user; }
 void osk_actors_set_attack_callback(OskActorAttackFn fn, void *user) {
     G.attack_fn = fn;
     G.attack_user = user;
@@ -9607,7 +9589,6 @@ int osk_actors_combat_info(u32 ref, OskActorCombatInfo *o) {
     o->disarmed = a->disarmed;
     o->torch = a->torch_out;
     o->yielding = a->yielding;
-    o->power_attack_kind = a->power_attack_kind;
     return 1;
 }
 void osk_actors_set_target_state(u32 ref, int target_staggered, int target_blocking, int target_in_water) {
