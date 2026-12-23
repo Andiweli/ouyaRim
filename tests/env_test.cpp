@@ -398,6 +398,22 @@ static void test_hdr_light(OskEnv &e) {
     osk_env_set_legacy_lighting(&e, 0);
 }
 
+static void test_cloud_speed(OskEnv &e) {
+    osk_env_force_weather(&e, ID_CLEAR, 1);
+    const OskEnvState a = at(e, 12.0f);
+    OskEnvState s;
+    osk_env_update(&e, 1.0f, &s);
+    bool seen = false;
+    for (u32 i = 0; i < s.cloud_count; i++) {
+        if (s.clouds[i].layer != 0) continue;
+        seen = true;
+        double d = s.clouds[i].scroll[0] - a.clouds[i].scroll[0];
+        if (d < 0) d += 1.0;
+        CHECK_NEAR(d, 127.0 / 12700.0, 1e-5); // the fastest a layer goes: a hundredth of the texture a second
+    }
+    CHECK(seen);
+}
+
 static void test_transition(OskEnv &e) {
     osk_env_set_timescale(&e, 3600.0f); // 1 real second = 1 game hour
     osk_env_force_weather(&e, ID_CLEAR, 1);
@@ -686,6 +702,7 @@ int main() {
     test_stars(e);
     test_ambient_and_grade(e);
     test_hdr_light(e);
+    test_cloud_speed(e);
     test_transition(e);
     test_scripts(e);
     test_selection(p);
