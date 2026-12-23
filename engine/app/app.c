@@ -3861,6 +3861,7 @@ static u32 app_crime_find_witnesses(u32 victim_ref, u32 *out, u32 cap) {
         OskCombatant *wc = osk_combatant_get(wref);
         if (!wc || (wc->flags & OSK_CBT_F_DEAD)) continue;
         if (wref != victim_ref && (wc->flags & OSK_CBT_F_HOSTILE)) continue;
+        if (wref != victim_ref && osk_quest_app_sys() && !osk_quest_is_person(osk_quest_app_sys(), wref)) continue; /* (not the horse that is stolen) */
         const f32 dx = CB.caps[i].feet[0] - A.player.pos[0], dy = CB.caps[i].feet[1] - A.player.pos[1];
         if (dx * dx + dy * dy > 1500.f * 1500.f) continue;
         f32 eye[3] = {CB.caps[i].feet[0], CB.caps[i].feet[1], CB.caps[i].feet[2] + CB.caps[i].height * 0.85f};

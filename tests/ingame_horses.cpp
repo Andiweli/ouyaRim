@@ -273,10 +273,24 @@ static void stables() {
     if (ig_travel(IG_TAMRIEL, 0, {136416.f, 25300.f, -12776.f}, 0.f)) {
         ig_until(600, ig_arrived);
         ig_idle(90);
+        osk_app_set_time(12.f);
+        OskActorState ws{};
+        state(0x0009848Cu, &ws);
+        stand_beside(0x0009848Cu, true);
+        const IgV3 me = ig_player();
+        int looks = 0;
+        for (int i = 0; i < 12 && looks < 3; i++) { // (Ysolda looks on, from where the view is clear)
+            const f32 h = (f32)i * 0.5236f, by[3] = {me.x + std::sin(h) * 260.f, me.y + std::cos(h) * 260.f, me.z + 10.f};
+            if (!ig_ray_clear({by[0], by[1], by[2] + 100.f}, {me.x, me.y, me.z + 90.f})) continue;
+            const u32 man = osk_quest_spawn(ig_qs(), 0x00013BABu, by, h + (f32)M_PI, 0);
+            looks += ig_until(600, [&] { OskActorState m; return state(man, &m) && osk_combatant_get(man); });
+        }
+        ig_idle(10);
+        ig_note("%d look on", looks);
         const OskCrimeSave a = ig_crime();
         IG_CHECK(get_on(0x0009848Cu), "on Windhelm's horse, which is for sale");
         const OskCrimeSave b = ig_crime();
-        ig_note("horse thefts seen: %u, bounty %u", (unsigned)(b.holds[OSK_HOLD_EASTMARCH].horse_thefts - a.holds[OSK_HOLD_EASTMARCH].horse_thefts), (unsigned)b.holds[OSK_HOLD_EASTMARCH].bounty);
+        IG_CHECK(b.holds[OSK_HOLD_EASTMARCH].bounty == a.holds[OSK_HOLD_EASTMARCH].bounty + 100u, "seen, it costs 100 gold in Eastmarch (%u)", (unsigned)b.holds[OSK_HOLD_EASTMARCH].bounty);
         IG_CHECK(osk_quest_last_horse(ig_qs()) == SKULVARS, "the player's own is still the one that comes along");
         IG_CHECK(goes({136000.f, 20000.f, -12700.f}), "away on it");
         IG_CHECK(M().active && M().horse_ref == 0x0009848Cu, "in its saddle");
@@ -305,7 +319,7 @@ static void other_stables() {
         const u32 gold = (u32)osk_inv_count(osk_inv_player(), 0xF);
         IG_CHECK(state(k.horse, &h), "%s: the horse for sale stands there", k.name);
         bool sold = false, met = false;
-        for (int go = 0; go < 4 && !sold; go++) { // (Hofgrir goes from his house to the stalls and back: after him)
+        for (int go = 0; go < 10 && !sold; go++) { // (Hofgrir goes from his house to the stalls and back: after him)
             f32 at[3] = {0, 0, 0};
             u32 w = 0, cell = 0;
             osk_quest_ref_position(ig_qs(), k.hostler, at, &w, &cell);
@@ -320,10 +334,31 @@ static void other_stables() {
     }
 }
 
+// Shadowmere comes up out of the pool at the sanctuary (DB07) and is nobody's: free to ride, and then the player's
+static void shadowmere() {
+    const u32 SHADOWMERE = 0x0009CCD8u;
+    if (!ig_travel(IG_TAMRIEL, 0, {-41500.f, -83200.f, -3900.f}, 0.f)) { IG_CHECK(false, "at the sanctuary's pool"); return; }
+    ig_until(600, ig_arrived);
+    ig_idle(60);
+    OskActorState s{};
+    IG_CHECK(!state(SHADOWMERE, &s), "no horse at the pool before the quest");
+    ig_console("prid f456f"), ig_console("enable"); // (Astrid's line, TIF__00064167)
+    ig_idle(60);
+    osk_quest_activate(ig_qs(), 0x000F4570u, 0x14u);
+    IG_CHECK(ig_until(900, [&] { return state(SHADOWMERE, &s); }), "Shadowmere comes out of it");
+    ig_idle(600);
+    ig_note("at %.0f %.0f %.0f, name \"%s\"", s.pos[0], s.pos[1], s.pos[2], osk_quest_ref_name(ig_qs(), SHADOWMERE));
+    const OskCrimeSave a = ig_crime();
+    IG_CHECK(get_on(SHADOWMERE), "on Shadowmere");
+    const OskCrimeSave b = ig_crime();
+    IG_CHECK(!std::memcmp(&a, &b, sizeof a) && osk_quest_last_horse(ig_qs()) == SHADOWMERE, "no crime, and it comes along from now on");
+    IG_CHECK(M().max_stamina > 100.f, "with a stamina of its own (%.0f)", (double)M().max_stamina);
+}
+
 void ig_horses(const std::string &data) {
     if (!ig_boot(data, IG_TAMRIEL, PLAIN, 0.f, 12.f)) { IG_CHECK(false, "the game starts south of Whiterun"); return; }
     ig_read_boxes(true);
-    if (const char *e = getenv("OSK_IG_STABLES")) { if (*e == '1') stables(); else other_stables(); return; }
+    if (const char *e = getenv("OSK_IG_STABLES")) { if (*e == '1') stables(); else if (*e == '2') other_stables(); else shadowmere(); return; }
     ig_console("killall");
     ig_idle(90);
     const u32 horse = put(0x00068D03u, 260.f, 0.f, 0.f);

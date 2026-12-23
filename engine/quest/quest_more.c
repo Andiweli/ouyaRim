@@ -1906,6 +1906,7 @@ static int g_perk_points(OskScriptCall *c, void *u) {
 }
 static int g_last_horse(OskScriptCall *c, void *u) { return ret_o(c, osk_q_x(QS(u), 0, OSK_QX_LAST_HORSE)); }
 static int g_set_last_horse(OskScriptCall *c, void *u) { const u32 h = arg_of(QS(u), c, 0); osk_q_x_set(QS(u), 0, OSK_QX_LAST_HORSE, h); return g_do(c, u, OSK_QDO_LAST_HORSE, h, NULL); }
+int osk_quest_is_person(OskQuestSys *qs, u32 actor) { return qs && osk_q_form_has_keyword(qs, actor, 0x00013794u); }
 u32 osk_quest_last_horse(const OskQuestSys *qs) { return qs ? osk_q_x(qs, 0, OSK_QX_LAST_HORSE) : 0; }
 void osk_quest_ref_place(OskQuestSys *qs, u32 ref, const f32 pos[3], f32 heading, u32 world, u32 cell) {
     const f32 rot[3] = {0.f, 0.f, heading};
