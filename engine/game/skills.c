@@ -127,18 +127,20 @@ static void skill_up(OskPlayerSkills *s, int skill, int trained) {
     if (s->on_event) s->on_event(s->user, &e);
 }
 
-void osk_skills_add_xp(OskPlayerSkills *s, int skill, f32 xp) {
+static void add_xp(OskPlayerSkills *s, int skill, f32 xp, int trained) {
     if (bad(skill) || !(xp > 0.f) || s->base[skill] >= OSK_SKILL_MAX) return;
     s->xp[skill] = osk_f32_in(s->xp[skill] + xp, 0.f, MAX_XP);
     for (int guard = 0; guard < 100 && s->base[skill] < OSK_SKILL_MAX; guard++) {
         f32 need = osk_skills_xp_needed(s, skill);
         if (!(need > 0.f) || s->xp[skill] < need) break;
         s->xp[skill] -= need;
-        skill_up(s, skill, 0);
+        skill_up(s, skill, trained);
     }
     if (s->base[skill] >= OSK_SKILL_MAX) s->xp[skill] = 0.f;
     s->rev++;
 }
+
+void osk_skills_add_xp(OskPlayerSkills *s, int skill, f32 xp) { add_xp(s, skill, xp, 0); }
 
 u32 osk_skills_stone_group(int skill) {
     if (skill >= 0 && skill < 6) return OSK_SKILL_STONE_WARRIOR;
@@ -190,16 +192,21 @@ f32 osk_skills_xp_mult(const OskPlayerSkills *s, int skill) {
     return mult;
 }
 
-f32 osk_skills_use(OskPlayerSkills *s, int skill, f32 base_xp) {
-    if (bad(skill) || !(base_xp > 0.f) || s->base[skill] >= OSK_SKILL_MAX) return 0.f;
-    base_xp = osk_f32_in(base_xp, 0.f, MAX_XP);
-    f32 xp = (base_xp * s->curve[skill].use_mult + s->curve[skill].use_offset) * osk_skills_xp_mult(s, skill);
+/* What of it is learnt: stones, rest and other "Mod Skill Use" perk entries. */
+static f32 learnt(OskPlayerSkills *s, int skill, f32 xp) {
+    xp *= osk_skills_xp_mult(s, skill);
     if (use_by_perks(s)) {
         s->using_skill = (u8)(skill + 1);
         xp = osk_pperk_skill_use(s->perk_owner, xp);
         s->using_skill = 0;
     }
-    xp = osk_f32_in(xp, 0.f, MAX_XP);
+    return xp;
+}
+
+f32 osk_skills_use(OskPlayerSkills *s, int skill, f32 base_xp) {
+    if (bad(skill) || !(base_xp > 0.f) || s->base[skill] >= OSK_SKILL_MAX) return 0.f;
+    base_xp = osk_f32_in(base_xp, 0.f, MAX_XP);
+    const f32 xp = osk_f32_in(learnt(s, skill, base_xp * s->curve[skill].use_mult + s->curve[skill].use_offset), 0.f, MAX_XP);
     s->uses++;
     osk_skills_add_xp(s, skill, xp);
     return xp;
@@ -216,6 +223,15 @@ void osk_skill_usage_defaults(OskSkillUsage *u) {
     u->disenchant = 0.0025f;
     u->recharge_mult = 0.0002f;
     u->speech_mult = 75.f;
+    u->sneak_hidden = 2.5f;
+    u->bash_shield = 5.f, u->bash_weapon = 1.f;
+    u->pickpocket_curve = 0.8f;
+}
+
+int osk_skills_hit_taken_av(int blocked, u32 light_pieces, u32 heavy_pieces, u32 roll) {
+    if (blocked) return OSK_AV_BLOCK;
+    roll %= 6u;
+    return roll < light_pieces ? OSK_AV_LIGHT_ARMOR : roll < light_pieces + heavy_pieces ? OSK_AV_HEAVY_ARMOR : -1;
 }
 
 int osk_skill_action_base(const OskSkillUsage *u, OskSkillAction a, f32 amount, f32 *base_xp) {
@@ -244,6 +260,10 @@ int osk_skill_action_base(const OskSkillUsage *u, OskSkillAction a, f32 amount, 
     case OSK_SKA_PERSUADE:
     case OSK_SKA_INTIMIDATE:
     case OSK_SKA_BRIBE: k = OSK_AV_SPEECHCRAFT; b = u->speech_mult * amount; break;
+    case OSK_SKA_SNEAK_HIDDEN: k = OSK_AV_SNEAK; b = u->sneak_hidden; break;
+    case OSK_SKA_BASH_SHIELD: k = OSK_AV_BLOCK; b = u->bash_shield; break;
+    case OSK_SKA_BASH_WEAPON: k = OSK_AV_BLOCK; b = u->bash_weapon; break;
+    case OSK_SKA_PICKPOCKET: k = OSK_AV_PICKPOCKET; b = powf(amount > 1.f ? amount : 1.f, u->pickpocket_curve); break;
     default: return -1;
     }
     if (base_xp) *base_xp = b > 0.f ? b : 0.f;
@@ -257,11 +277,16 @@ f32 osk_skills_action(OskPlayerSkills *s, const OskSkillUsage *u, OskSkillAction
 }
 
 void osk_skills_increment(OskPlayerSkills *s, int skill, int levels) {
-    if (bad(skill)) return;
+    /* TESV.exe 0x7605f0 (trainers, skill books, scripts): each level gives what is missing to the next one, as experience, and
+     * the share that was already there is there again afterwards: nothing earned is lost */
+    if (bad(skill) || levels <= 0 || s->base[skill] >= OSK_SKILL_MAX) return;
+    const f32 share = osk_skills_progress(s, skill);
     for (int i = 0; i < levels && s->base[skill] < OSK_SKILL_MAX; i++) {
-        s->xp[skill] = 0.f;
-        skill_up(s, skill, 1);
+        const f32 before = s->base[skill], missing = osk_skills_xp_needed(s, skill) - s->xp[skill];
+        add_xp(s, skill, learnt(s, skill, missing), 1);
+        if (s->base[skill] == before) { s->xp[skill] = 0.f; skill_up(s, skill, 1); } /* a rounding step short */
     }
+    if (s->base[skill] < OSK_SKILL_MAX) s->xp[skill] = osk_f32_in(s->xp[skill] + share * osk_skills_xp_needed(s, skill), 0.f, MAX_XP);
 }
 
 void osk_skills_set_base(OskPlayerSkills *s, int skill, f32 v) {

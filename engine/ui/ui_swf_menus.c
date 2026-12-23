@@ -504,8 +504,11 @@ static struct {
 } Q_;
 
 static s32 trade(int buy, u32 idx, s32 count, s32 each) {
-    const s32 n = ui_inv_trade(buy, idx, count, osk_s32_sat((s64)count * each)), worth = osk_s32_sat((s64)n * each);
-    if (n > 0 && worth > 0 && s_ui_trade_cb) s_ui_trade_cb(worth, buy != 0);
+    const OskInventory *from = buy ? ui_inv_container(NULL) : osk_inv_player();
+    OskItemInfo it = {0};
+    if (idx < from->n) osk_items_get(from->s[idx].form, &it); /* before it goes */
+    const s32 n = ui_inv_trade(buy, idx, count, osk_s32_sat((s64)count * each));
+    if (n > 0 && s_ui_trade_cb) s_ui_trade_cb(it.value, buy != 0); /* TESV.exe 0x843510: Speech learns from the worth of one, however many */
     return n;
 }
 static void swf_qty_cb(void *user, s32 amount) {

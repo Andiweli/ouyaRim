@@ -2948,6 +2948,8 @@ static struct {
     u32 cost_us, cost_us_max;
     /* T-SKILLS: skills the equipment trains (actor value indices, -1 none), skills revision applied to pc */
     s8 weapon_skill_av, armor_skill_av;
+    u8 heavy_pieces, light_pieces;       /* worn, the chest twice, no shield: what a blow teaches */
+    f32 weapon_xp, offhand_xp;           /* the WEAP records' own damage: what a hit with them teaches */
     f32 raw_armor_rating; /* unscaled ARMO sum before Heavy/Light Armor skill & Juggernaut/Agile Defender perks */
     f32 base_regen[3];    /* player race base regen rates before Recovery / Wind Walker perks */
     u8 full_light;        /* full light armour on (Wind Walker) */
@@ -5443,9 +5445,10 @@ static void cb_npc_strikes_player(OskCombatant *c, const f32 p[3]) {
             }
         }
     }
-    /* T-SKILLS: Block trains on the damage blocked, the worn armour's skill on what the blow would have done without it (UESP) */
-    if (r.blocked > 0.f) app_skills_use(OSK_AV_BLOCK, r.blocked);
-    if (r.damage > 0.f && CB.armor_skill_av >= 0 && CB.pc.def.armor_pieces) app_skills_use(CB.armor_skill_av, fmaxf(0.f, r.raw - r.blocked));
+    { /* TESV.exe 0x6e6fc0: a blocked blow teaches Block all that was stopped, another one the skill of one worn piece */
+        const int av = osk_skills_hit_taken_av(r.block_hit, CB.light_pieces, CB.heavy_pieces, app_prng_next());
+        if (av >= 0) app_skills_use(av, r.block_hit ? r.stopped : r.raw);
+    }
     OSK_LOGI("combat: %08x hits player: %.1f raw, %.1f taken, %.1f blocked -> health %.0f%s", (unsigned)c->ref_id, (double)r.raw,
              (double)r.damage, (double)r.blocked, (double)CB.pc.av.cur[0], r.killed ? " (killed)" : "");
 }
@@ -5594,7 +5597,6 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     if (!c || (c->flags & OSK_CBT_F_DEAD)) return 0;
     const int was_hostile = (c->flags & OSK_CBT_F_HOSTILE) != 0;
     h.power = (u8)power;
-    const f32 base_xp_dmg = h.weapon_damage; /* pre-difficulty / pre-perk base damage for Skyrim LE XP */
     const int offhand = !CB.by_arrow && CB.pc.offhand_swing && CB.offhand_form;
     const int w_skill_av = offhand ? CB.offhand_skill_av : CB.weapon_skill_av;
     /* Unarmed must NEVER fall back to OSK_AV_ONE_HANDED (prevents Armsman perks from multiplying unarmed). */
@@ -5784,8 +5786,9 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
                   (power ? OSK_QHIT_POWER : 0u) | (sneak_attack ? OSK_QHIT_SNEAK : 0u) | (bash ? OSK_QHIT_BASH : 0u) |
                       (r.block_hit ? OSK_QHIT_BLOCKED : 0u) | (r.critical ? OSK_QHIT_CRITICAL : 0u));
     }
-    if (h.kind == OSK_HIT_BASH) app_skills_use(OSK_AV_BLOCK, 5.f); /* [ASSUMED] base; it trained the weapon's skill */
-    else if (wav >= 0) app_skills_use(wav, base_xp_dmg); /* T-SKILLS: pre-difficulty base damage */
+    if (h.kind == OSK_HIT_BASH) app_skills_action(CB.shield_form ? OSK_SKA_BASH_SHIELD : OSK_SKA_BASH_WEAPON, 0.f);
+    else if (wav >= 0 && r.damage > 0.f && !osk_actors_follower_state(c->ref_id)) /* 0x6e6fc0: no temper, arrow, draw or perk in it */
+        app_skills_use(wav, offhand ? CB.offhand_xp : CB.weapon_xp);
     if (sneak_attack) {
         app_skills_action(CB.by_arrow ? OSK_SKA_SNEAK_ATTACK_RANGED : OSK_SKA_SNEAK_ATTACK, 0.f);
         char m[64];
@@ -7060,22 +7063,24 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         const f32 disg_mult = app_magic_disguise(0, &disg_fac) ? 0.5f : 1.f;
         f32 target = osk_stealth_state_update(&s_detect_tbl, &si, obex, noex, dt) * osk_perk_stealth_detect_mult(cb_has_perk, NULL) * disg_mult;
         if (s_undetected) target = 0.f;
-        { /* T-SKILLS: sneaking unseen (detection < 0.5) with an observer within 2048 units trains Sneak at
-           * fSkillUsageSneakPerSecond (0.625 base XP per second), reported once per accumulated second */
+        { /* TESV.exe 0x739db0: seen by nobody with an observer about trains Sneak by the second (fSkillUsageSneakPerSecond
+           * 0.625), out of a fight only on the move; the eye closing in the middle of one is worth 2.5 more (0x733140) */
             int near = 0;
             for (u32 i = 0; i < no && !near; i++) {
                 f32 dx = ob[i].pos[0] - A.player.pos[0], dy = ob[i].pos[1] - A.player.pos[1];
                 near = dx * dx + dy * dy < 2048.f * 2048.f;
             }
-            if (near && target < 0.5f && !free_cam) CB.sneak_xp_t += dt;
+            if (near && target < 0.5f && !free_cam && (si.in_combat || si.speed >= 5.f)) CB.sneak_xp_t += dt;
             if (CB.sneak_xp_t >= 1.f) {
                 app_skills_action(OSK_SKA_SNEAK_UNSEEN, CB.sneak_xp_t);
                 CB.sneak_xp_t = 0.f;
             }
         }
+        const int hid = CB.detection < 0.4f;
         /* the eye opens quickly and closes slowly, as detection builds and decays */
         if (target > CB.detection) CB.detection = fminf(target, CB.detection + 1.5f * dt);
         else CB.detection = fmaxf(target, CB.detection - 0.5f * dt);
+        if (!hid && CB.detection < 0.4f && si.in_combat && !free_cam) app_skills_action(OSK_SKA_SNEAK_HIDDEN, 0.f);
     } else {
         CB.detection = 0.f;
     }
@@ -11583,10 +11588,12 @@ static void items_apply_equipment(void) {
     CB.weapon_stagger = CB.offhand_stagger = es.weapon ? 0.f : 1.f;
     pc->weapon.crit_damage = 0.f, pc->weapon.crit_exact = 0;
     CB.weapon_skill_av = es.weapon ? OSK_AV_ONE_HANDED : -1; /* T-SKILLS: unarmed trains nothing (LE) */
+    CB.weapon_xp = CB.offhand_xp = 0.f;
     if (es.weapon && CB.weap.ok) { /* T-HUD2: right-hand charge meter for an enchanted weapon (WEAP EITM) */
         OskRecWeap w;
         if (osk_rec_lookup_row(&CB.weap, osk_item_base(es.weapon), &w, sizeof w)) {
             CB.weapon_stagger = w.stagger;
+            CB.weapon_xp = (f32)w.damage;
             pc->weapon.crit_damage = (f32)w.crit_damage, pc->weapon.crit_exact = 1; /* CRDT; how often is the perks' to say */
             if (w.enchantment) CB.weapon_ench = 1;
             if (w.anim_type == 8) CB.staff_ench = w.enchantment;
@@ -11598,9 +11605,11 @@ static void items_apply_equipment(void) {
         for (u32 i = 0; i < es.worn_count && i < 8 && CB.armo.ok; i++) {
             OskRecArmo a;
             if (!osk_rec_lookup_row(&CB.armo, osk_item_base(es.worn[i]), &a, sizeof a) || a.armor_rating <= 0.f) continue;
-            heavy += a.armor_type == 1;
-            light += a.armor_type == 0;
+            const u32 parts = a.biped_flags & 4u ? 2u : 1u; /* the chest (slot 32) counts twice, 0x6e6fc0 */
+            heavy += a.armor_type == 1 ? parts : 0u;
+            light += a.armor_type == 0 ? parts : 0u;
         }
+        CB.heavy_pieces = (u8)heavy, CB.light_pieces = (u8)light;
         CB.armor_skill_av = heavy || light ? (s8)(heavy >= light ? OSK_AV_HEAVY_ARMOR : OSK_AV_LIGHT_ARMOR) : -1;
     }
     if (es.weapon) {
@@ -11635,6 +11644,7 @@ static void items_apply_equipment(void) {
             const int have = osk_rec_lookup_row(&CB.weap, osk_item_base(es.offhand_weapon), &ow, sizeof ow);
             if (have && osk_av_is_skill(ow.skill)) CB.offhand_skill_av = (s8)ow.skill;
             CB.offhand_stagger = have ? ow.stagger : 0.f;
+            CB.offhand_xp = have ? (f32)ow.damage : 0.f;
             offhand_crit = have ? (f32)ow.crit_damage : -1.f;
         }
         memset(&pc->offhand_weapon, 0, sizeof pc->offhand_weapon);
@@ -11741,14 +11751,12 @@ static f32 app_loot_global(u32 glob) {
 static void app_on_trade(s32 gold_value, int is_buy) {
     (void)is_buy;
     app_skills_action(OSK_SKA_BARTER, (f32)(gold_value > 0 ? gold_value : 1));
-    osk_stat_add("Barters", 1);
 }
 
 static void app_on_pickpocket(u32 target_ref, int success, u32 item_form, s32 count, s32 item_value) {
     (void)item_form;
     if (success) {
-        const f32 base_val = (f32)(item_value > 0 ? item_value : 10);
-        app_skills_use(OSK_AV_PICKPOCKET, base_val);
+        app_skills_action(OSK_SKA_PICKPOCKET, (f32)item_value);
         osk_stat_add("Items Pickpocketed", count > 0 ? count : 1);
         return;
     }
@@ -11773,6 +11781,7 @@ static void items_init(void) {
     osk_inv_set_quest_item_fn(app_quest_item);
     osk_inv_set_left_fn(app_item_left);
     osk_inv_set_skill_fn(app_skill_value);
+    osk_inv_set_learnt_fn(app_skills_use);
     osk_inv_set_charge_fn(osk_quest_app_enchant_amount);
     app_magic_set_soul_capture_fn(osk_inv_soul_trap_capture);
     osk_ui_set_trade_cb(app_on_trade);

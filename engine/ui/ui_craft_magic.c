@@ -669,7 +669,7 @@ static void enchant(void *user, int button) {
     const u32 form = osk_items_make(&m);
     OskInventory *inv = osk_inv_player();
     const int at = osk_inv_find(inv, E.pick[ITEM]);
-    const f32 xp = k_charge[soul()] * 0.0002f;
+    const f32 xp = 1.f; /* TESV.exe 0x852d70: the same whatever is made (AVSK of Enchanting makes it 900) */
     if (at < 0 || !form || osk_inv_remake(inv, (u32)at, form, OSK_XD_CHARGE | (E.custom_name[0] ? OSK_XD_NAME : 0u)) < 0) {
         osk_ui_notice("Inventory is full.");
         return;

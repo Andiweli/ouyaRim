@@ -970,6 +970,9 @@ OskResult osk_inv_apply_poison(u32 weapon_form, u32 poison_form) {
     return OSK_OK;
 }
 
+static void (*s_learnt_fn)(int av, f32 xp);
+void osk_inv_set_learnt_fn(void (*fn)(int av, f32 xp)) { s_learnt_fn = fn; }
+
 OskResult osk_inv_use(u32 form) {
     player_init_once();
     if (osk_inv_find(&P.inv, form) < 0) return OSK_ERR_NOT_FOUND;
@@ -992,6 +995,13 @@ OskResult osk_inv_use(u32 form) {
     }
     for (u32 i = 0; i < n; i++) apply_consumable_effect(&it.effects[i]);
     if (it.kind == OSK_ITEM_INGREDIENT && n > 0) osk_ingr_learn(form, (1u << n) - 1u);
+    if (it.kind == OSK_ITEM_INGREDIENT && s_learnt_fn) { /* TESV.exe 0x406070: a twentieth of what all its effects cost */
+        static OskRecGmstCache c;
+        f32 cost = 0.f;
+        for (u32 i = 0; i < it.effect_count && i < OSK_ITEM_EFFECTS; i++)
+            cost += osk_item_effect_cost(it.effects[i].mgef, it.effects[i].magnitude, it.effects[i].duration);
+        s_learnt_fn(OSK_AV_ALCHEMY, cost * osk_rec_gmst_f32_cached(&c, "fDefaultIngredientSkillUseModifier", 0.05f));
+    }
     osk_inv_remove(&P.inv, form, 1);
     OSK_LOGI("items: used %s (%08x), %u effects active", it.name, (unsigned)form, (unsigned)P.nfx);
     return OSK_OK;

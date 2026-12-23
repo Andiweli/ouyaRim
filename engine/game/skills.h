@@ -149,6 +149,9 @@ typedef struct OskSkillUsage {
     f32 disenchant;       /* fDisenchantSkillUse 0.0025 */
     f32 recharge_mult;    /* fSkillUsageRechargeMult 0.0002 */
     f32 speech_mult;      /* GLOB SpeechSkillMult 75: a passed persuasion, threat or bribe */
+    f32 sneak_hidden;     /* fSkillUsageSneakHidden 2.5: lost by everybody in a fight */
+    f32 bash_shield, bash_weapon; /* fShieldBashSkillUseBase 5, fWeaponBashSkillUseBase 1 */
+    f32 pickpocket_curve; /* fPickpocketSkillUsesCurve 0.8 (Skyrim.esm; TESV.exe 1) */
 } OskSkillUsage;
 typedef enum OskSkillAction {
     OSK_SKA_ARCHERY_HIT = 0, /* Archery (Marksman): amount = damage dealt (as melee weapons) */
@@ -159,19 +162,26 @@ typedef enum OskSkillAction {
     OSK_SKA_SMITH_CREATE,    /* Smithing: amount = base XP the forge computes (no Skyrim.esm value: caller's rule) */
     OSK_SKA_SMITH_TEMPER,    /* Smithing: amount = value the improvement added (x fTemperingSkillUseMult) */
     OSK_SKA_ALCHEMY_CREATE,  /* Alchemy: amount = gold value of the potion / poison made */
-    OSK_SKA_ENCHANT,         /* Enchanting: amount = base XP the enchanter computes (no Skyrim.esm value) */
+    OSK_SKA_ENCHANT,         /* Enchanting: amount = 1 whatever is made (TESV.exe 0x852d70) */
     OSK_SKA_DISENCHANT,      /* Enchanting: amount = enchantment value (x fDisenchantSkillUse) */
     OSK_SKA_RECHARGE,        /* Enchanting: amount = charge restored (x fSkillUsageRechargeMult) */
-    OSK_SKA_BARTER,          /* Speech: amount = gold of the transaction */
+    OSK_SKA_BARTER,          /* Speech: amount = the worth of ONE of what was sold or bought (TESV.exe 0x843510) */
     OSK_SKA_SNEAK_ATTACK_RANGED, /* Sneak: ranged (bow/crossbow) sneak attack (fSneakAttackSkillUsageRanged = 2.5) */
     /* Speech checks that worked (FavorDialogueScript: AdvanceSkill("Speechcraft", SpeechSkillMult x the Speech skill));
      * amount = the player's Speech. The vanilla scripts advance the skill themselves: only for checks without one. */
     OSK_SKA_PERSUADE,
     OSK_SKA_INTIMIDATE,
     OSK_SKA_BRIBE,
+    OSK_SKA_SNEAK_HIDDEN,    /* Sneak: the eye closes in the middle of a fight (amount unused) */
+    OSK_SKA_BASH_SHIELD,     /* Block: a bash that hit, with a shield (amount unused) .. */
+    OSK_SKA_BASH_WEAPON,     /* .. or with the weapon */
+    OSK_SKA_PICKPOCKET,      /* Pickpocket: amount = the worth of all that was taken or put there */
     OSK_SKA_COUNT
 } OskSkillAction;
 void osk_skill_usage_defaults(OskSkillUsage *u);
+/* A blow the player took (TESV.exe 0x6e6fc0) teaches one skill: Block when it was blocked, else what the piece it struck is
+ * made of. Pieces: worn with a rating, the chest counted twice, the shield not at all. Returns the actor value, -1 none. */
+int osk_skills_hit_taken_av(int blocked, u32 light_pieces, u32 heavy_pieces, u32 roll);
 /* Skill (0..17) and base XP of an action; returns the skill, -1 for a bad action. A lock level above 100 (key only)
  * is worth nothing. */
 int osk_skill_action_base(const OskSkillUsage *u, OskSkillAction a, f32 amount, f32 *base_xp);
@@ -200,7 +210,7 @@ s32 osk_speech_bribe_cost(const OskSpeechGmst *g, f32 pc_speech, u32 pc_level, f
 
 /* Raw skill XP (already scaled; no use mult / offset). */
 void osk_skills_add_xp(OskPlayerSkills *s, int skill, f32 xp);
-/* Training: `levels` whole levels (each counts for character XP, skill XP reset). */
+/* Training, skill books: `levels` whole levels (each counts for character XP); how far the next one was stays. */
 void osk_skills_increment(OskPlayerSkills *s, int skill, int levels);
 /* SetActorValue: base = v (clamped 0..100), skill XP reset, no character XP. */
 void osk_skills_set_base(OskPlayerSkills *s, int skill, f32 v);

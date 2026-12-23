@@ -289,6 +289,8 @@ void osk_inv_set_perks(const struct OskPerkOwner *o);
 void osk_inv_set_charge_fn(u32 (*fn)(u32 weapon_base));
 /* Optional skill value callback (Skyrim AV index -> effective skill) for weapon enchantment charge drain scaling. */
 void osk_inv_set_skill_fn(f32 (*fn)(int av));
+/* Told what eating a raw ingredient teaches (Alchemy, base skill use). */
+void osk_inv_set_learnt_fn(void (*fn)(int av, f32 xp));
 
 typedef struct OskInvEquipStats {
     u32 weapon;          /* right-hand WEAP form (0 = unarmed) */

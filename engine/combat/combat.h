@@ -333,6 +333,7 @@ typedef struct OskHitResult {
     f32 raw;             /* weapon/hit damage before defence (includes crit bonus) */
     f32 damage;          /* health removed */
     f32 blocked;         /* damage stopped by block / ward / elemental protection */
+    f32 stopped;         /* what the guard and the armour together took off, before the difficulty: Block learns from it */
     f32 stamina;         /* stamina spent blocking */
     u8 killed, stagger, block_hit, guard_break; /* guard_break: blocking emptied the stamina */
     u8 critical;         /* 1 = critical hit triggered */
