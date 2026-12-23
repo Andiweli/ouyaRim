@@ -28,6 +28,7 @@ typedef struct Art {
     OskArtTime time;
     f32 m[12];
     f32 age, life, stopped; /* stopped: seconds since it stopped, < 0 while it lives */
+    u32 sequence; /* osk_art_sequence */
     u8 flags;
     u8 cast; /* 1 + its Cast, 0 = a model without states */
 } Art;
@@ -156,6 +157,13 @@ void osk_art_move(OskArtId id, const f32 world[12]) {
     if (a->fx && (a->stopped < 0.f || ending(a))) osk_particles_fx_move(a->fx, world);
 }
 
+void osk_art_sequence(OskArtId id, u32 name) {
+    Art *a = find(id);
+    if (!a || a->cast || !a->fx) return;
+    a->sequence = name;
+    osk_particles_fx_clip(a->fx, name, a->age);
+}
+
 void osk_art_stop(OskArtId id) {
     Art *a = find(id);
     if (!a || a->stopped >= 0.f) return;
@@ -181,6 +189,7 @@ void osk_art_frame(f32 dt) {
             c->fired = 0;
             if (a->fx) osk_particles_fx_clip(a->fx, c->play.clip->name, c->play.t);
         }
+        if (a->sequence && a->fx) osk_particles_fx_clip(a->fx, a->sequence, a->age);
         if (a->stopped >= 0.f) {
             a->stopped += dt;
             const int mesh_gone = ending(a) ? osk_cast_ended(&S.cast[a->cast - 1].play) : (!a->mesh && !a->cast) || a->stopped >= a->time.linger;

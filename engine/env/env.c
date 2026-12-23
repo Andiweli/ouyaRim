@@ -734,22 +734,19 @@ void osk_env_evaluate(const OskEnv *env, OskEnvState *s)
             *v[i] = *v[i] * im->mult[i] + im->add[i];
             if (*v[i] < 0.0f) *v[i] = 0.0f;
         }
+        /* the modifier's tint over the weather's: all four values by its amount (so alone it shows with the square of it) */
+        const f32 ta = im->tint[3] > 1.0f ? 1.0f : im->tint[3];
+        if (ta > 0.0f) {
+            for (int i = 0; i < 3; i++) p->tint[i] += (im->tint[i] - p->tint[i]) * ta;
+            p->tint_amount += (ta - p->tint_amount) * ta;
+        }
     }
     finish_light(s, env->legacy_lighting);
     finish_grade(s, env->legacy_lighting, env->adapt_luma, env->exposure_scale);
-    if (im && (im->tint[3] > 0.0f || im->fade[3] > 0.0f)) {
-        /* after the cinematic pass, in its affine form: tint T = (1 - a) I + a tint (x) w, then the fade colour */
-        static const f32 w[3] = { 0.2125f, 0.7154f, 0.0721f };
-        const f32 ta = im->tint[3] > 1.0f ? 1.0f : im->tint[3], fa = im->fade[3] > 1.0f ? 1.0f : im->fade[3];
-        f32 g[3][4];
+    if (im && im->fade[3] > 0.0f) { /* the fade colour goes over the graded one */
+        const f32 fa = im->fade[3] > 1.0f ? 1.0f : im->fade[3];
         for (int r = 0; r < 3; r++)
-            for (int c = 0; c < 4; c++) {
-                f32 lum = 0.0f;
-                for (int k = 0; k < 3; k++) lum += w[k] * s->grade[k][c];
-                g[r][c] = (1.0f - ta) * s->grade[r][c] + ta * im->tint[r] * lum;
-            }
-        for (int r = 0; r < 3; r++)
-            for (int c = 0; c < 4; c++) s->grade[r][c] = (1.0f - fa) * g[r][c] + (c == 3 ? fa * im->fade[r] : 0.0f);
+            for (int c = 0; c < 4; c++) s->grade[r][c] = (1.0f - fa) * s->grade[r][c] + (c == 3 ? fa * im->fade[r] : 0.0f);
     }
 }
 

@@ -98,6 +98,7 @@ int osk_particles_enabled(void);
 void osk_particles_set_config(const OskParticlesConfig *cfg);
 /* The fill budget alone (fx/ptc_budget.h, once a frame before osk_particles_frame); 0 = no cap. */
 void osk_particles_set_fill_budget(f32 px);
+void osk_particles_set_fx_share(f32 k); /* 0..1 of what gameplay effects may fill (osk_body_emit_room) */
 /* Forward of the world cell listener (OSK_WORLD_CELL_READY / OSK_WORLD_CELL_UNLOADING). */
 void osk_particles_cell_event(int event, const OskWorldCell *cell);
 /* Simulates `dt` seconds and appends the frame's draw items to `out`. Returns the number of items added. */
@@ -120,6 +121,7 @@ void osk_particles_fx_move(OskFxId id, const f32 world[12]);
 void osk_particles_fx_stop(OskFxId id);
 /* Which sequence of its model it is in, by name (OskPsysClip.name), and for how many seconds. */
 void osk_particles_fx_clip(OskFxId id, u32 clip, f32 seconds);
+int osk_particles_fx_has_clip(u64 mesh_key, u32 clip); /* one of its emitters does something in that sequence */
 int osk_particles_fx_alive(OskFxId id); /* until its last particle is gone */
 int osk_particles_fx_has(u64 mesh_key);  /* the table has particles for this model */
 

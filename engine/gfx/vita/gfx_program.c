@@ -832,18 +832,21 @@ int gfx_program_dither(int idx) {
 
 /* A see-through body's two programs, from the dither twin `idx` it would draw with: depth alone, then blended colour. */
 static s16 s_veil_depth[GFX_MAX_PROGRAMS], s_veil_colour[GFX_MAX_PROGRAMS];
-int gfx_program_at_depth(int idx) {
+static int own_depth(int idx, s16 *known, const char *fs) {
     GfxProgram *p = gfx_program(idx);
     if (!p || !p->used) return -1;
-    if (!s_at_own_depth[idx]) {
+    if (!known[idx]) {
         char vs[sizeof p->vname];
         memcpy(vs, p->vname, sizeof vs);
         const int layout = p->layout, bones = p->bones.param != NULL;
-        const int d = twin_get(vs, "at_depth_f", layout, GFX_BLEND_DEPTH_ONLY);
-        s_at_own_depth[idx] = (s16)(d >= 0 && (gfx_program(d)->bones.param != NULL) == bones ? d + 1 : -1);
+        const int d = twin_get(vs, fs, layout, GFX_BLEND_DEPTH_ONLY);
+        known[idx] = (s16)(d >= 0 && (gfx_program(d)->bones.param != NULL) == bones ? d + 1 : -1);
     }
-    return s_at_own_depth[idx] > 0 ? s_at_own_depth[idx] - 1 : -1;
+    return known[idx] > 0 ? known[idx] - 1 : -1;
 }
+int gfx_program_at_depth(int idx) { return own_depth(idx, s_at_own_depth, "at_depth_f"); }
+static s16 s_holes_depth[GFX_MAX_PROGRAMS];
+int gfx_program_holes(int idx) { return own_depth(idx, s_holes_depth, "holes_depth_f"); }
 
 int gfx_program_veil(int idx, int *depth, int *colour) {
     GfxProgram *p = gfx_program(idx);
@@ -1411,6 +1414,7 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"effect2_pal_v", "effect2_pal_c_add_f", 1, 3},
     {"effect2_pal_v", "effect2_pal_c_add_f", 2, 3},
     {"particle2_pal_v", "effect2_pal_ca_f", 11, 1},
+    {"particle2_pal_v", "effect2_pal_warm_f", 11, 1},
     {"particle2_pal_v", "effect2_pal_c_f", 11, 1},
     {"particle2_pal_v", "effect2_pal_ca_add_f", 11, 3},
     {"particle2_pal_v", "effect2_pal_c_add_f", 11, 3},

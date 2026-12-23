@@ -353,6 +353,19 @@ static void test_ambient_and_grade(OskEnv &e) {
     s = at(e, 12.0f);
     for (int r = 0; r < 3; r++)
         for (int c = 0; c < 4; c++) CHECK_NEAR(s.grade[r][c], r == c ? 1.0 : 0.0, 1e-5);
+    /* a screen effect's tint: colour and amount both go to it by its amount, so alone half of it shows as a quarter */
+    OskEnvImod m;
+    std::memset(&m, 0, sizeof m);
+    m.active = 1;
+    for (f32 &v : m.mult) v = 1.0f;
+    m.tint[0] = 1.0f, m.tint[1] = 0.8f, m.tint[2] = 0.4f, m.tint[3] = 0.5f;
+    const f32 was = s.image.tint_amount, red = s.image.tint[0];
+    osk_env_set_imod(&e, &m);
+    s = at(e, 12.0f);
+    osk_env_set_imod(&e, nullptr);
+    CHECK_NEAR(was, 0.0, 1e-6);
+    CHECK_NEAR(s.image.tint_amount, 0.25, 1e-5);
+    CHECK_NEAR(s.image.tint[0], (red + 1.0) / 2, 1e-5);
 }
 
 // T-LIGHT: sun * imagespace sunlight scale, tonemap white folded into the grade, calibrated exterior pivot; A/B legacy.

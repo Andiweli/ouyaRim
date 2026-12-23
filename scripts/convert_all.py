@@ -109,12 +109,13 @@ OPTIONAL_STAGES = ["pvs"]
 #   effects v8 (magicfx.osk: what a spell holds in the hand, state by state; particles.osk: what else a clip drives).
 #   player v7 (first person with a shield or a torch in the left hand), doors v8 (LKCL: the lockpicking menu's own movements), ui v5
 #   (the Skeleton Key in the lock), ui v6 (tutorialmenu: the boxes that explain a thing the first time).
+#   effects v10 (magicfx.osk, particles.osk: the art of VisualEffects, Alduin's skeleton, what scripts make a body's model do).
 #   werewolf: a new stage (werewolf.osk, 3 MB: the clips of the player as a werewolf, and of the change).
 #   physics v6 (everything somebody can carry has its rigid body, not only what the world places: dropped steel swords hung in
 #   the air).
 #   records v16 (EFCD: the conditions of every magic effect: Soul Trap, chances to paralyse, traps by the player's level).
 STAGE_FORMAT = {"env": 2, "records": 16, "scripts": 3, "doors": 8, "questai": 7, "actors": 9, "player": 7, "meshes": 8, "world": 3,
-                "world2": 4, "lodblk": 2, "anims": 7, "collision": 5, "effects": 9, "ui": 6, "audio": 5, "voices": 4,
+                "world2": 4, "lodblk": 2, "anims": 7, "collision": 5, "effects": 10, "ui": 6, "audio": 5, "voices": 4,
                 "occmesh": 3, "physics": 6, "navmesh": 3, "tails": 2}
 
 
@@ -216,7 +217,7 @@ UI_MOVIES = ("bartermenu book bookmenu containermenu craftingmenu dialoguemenu f
 WORLD_OUTS = "mesh_variants.txt world_tamriel.osk worlds.osk interiors.osk landhide.osk lights.osk".split()
 CONVERTERS = """osk-records osk-script osk-questai osk-env osk-sky osk-tex osk-world osk-anim osk-ragdoll osk-skin osk-mesh
 osk-combatsnd osk-collision osk-physics osk-navmesh osk-navroute osk-chargen osk-audio osk-soundscape osk-doors osk-emittance
-osk-snow osk-effpal osk-particles osk-castart osk-hud osk-oswz osk-skillsky osk-map osk-uirec osk-worldmap osk-lodsnow osk-occmesh
+osk-snow osk-effpal osk-particles osk-castart osk-bodyfx osk-hud osk-oswz osk-skillsky osk-map osk-uirec osk-worldmap osk-lodsnow osk-occmesh
 osk-pvs osk-actorlod osk-textail osk-pakorder osk-bsa""".split()
 # The paks the game mounts after textures.osk that hold meshes or textures, in its mount order (engine/app/app.c, then
 # engine/actor/actor.c and the player's paks); the last one that has a key wins, so the game draws, say, the elven sword
@@ -800,9 +801,18 @@ class Converter:
                  M + "/magicfx.osk", *self.th)
         # what a spell holds in the hand, with all its states (osk/castart.h)
         self.run(self.t("osk-castart"), "--data", D, "--list", S + "/magic_models.txt", "--out", M + "/castart.osk")
-        merge_paks(self.o("magicfx.osk.tmp"), [M + "/magicfx.osk", S + "/placed.osk", M + "/castart.osk"])
+        # what scripts make a body's own model do, and the bones their visual effects hang on (osk/bodyfx.h). Alduin's
+        # skeleton is on nobody's list of clothes: his death puts it on him
+        self.write_lines(M + "/worn.txt", ["meshes/actors/dragon/character assets/alduinunderskin.nif"])
+        W = self.scratch("effects_worn")
+        self.run(self.t("osk-skin"), "--outdir", W, "--data", D, "--list", M + "/worn.txt", "--anims", self.o("anims.osk"), "--out", M + "/worn.osk", *self.th)
+        self.write_lines(M + "/bodies.txt", self.read_lines(self.o("actors_meshes_needed.txt")) + self.read_lines(M + "/worn.txt"))
+        self.run(self.t("osk-bodyfx"), "--data", D, "--bodies", M + "/bodies.txt", "--variants", self.o("actors_variants.txt"),
+                 "--arts", S + "/magic_models.txt", "--out", M + "/bodyfx.osk")
+        merge_paks(self.o("magicfx.osk.tmp"), [M + "/magicfx.osk", S + "/placed.osk", M + "/castart.osk", M + "/worn.osk", M + "/bodyfx.osk"])
         # ... and of what spells and enchantments lay over bodies and weapons (EFSH)
-        self.write_lines(M + "/tex_all.txt", sorted(set(self.read_lines(M + "/textures_referenced.txt")) | set(self.read_lines(S + "/shader_tex.txt"))))
+        self.write_lines(M + "/tex_all.txt", sorted(set(self.read_lines(M + "/textures_referenced.txt")) | set(self.read_lines(S + "/shader_tex.txt")) | set(self.read_lines(W + "/actors_textures_referenced.txt"))))
+        self.rmtree(W)
         with open(M + "/tex_new.raw", "wb") as f:
             self.run(sys.executable, "-I", "-X", "utf8", ROOT + "/scripts/pak_missing.py", M + "/tex_all.txt",
                      self.o("textures.osk"), self.o("particles_tex.osk"), stdout=f)

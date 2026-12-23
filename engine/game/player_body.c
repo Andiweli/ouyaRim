@@ -441,6 +441,7 @@ static struct {
     u8 fx_ok;
     f32 arrow[3]; /* the WEAPON bone */
     u8 arrow_ok;
+    const struct BRig *rig; /* the body these are of (B.r1 or B.r3) */
 } BH;
 
 /* ------------------------------------------------------------------ loading */
@@ -2329,7 +2330,15 @@ int osk_body_effects_xform(f32 out[12]) {
     return BH.fx_ok;
 }
 
+int osk_body_node_xform(u32 node, f32 out[12]) {
+    const BRig *r = BH.rig;
+    const int b = r && r->ok && r->model_valid && node ? osk_anim_skeleton_find(&r->skel, node) : -1;
+    if (b >= 0) mat34_mul(r->world, r->model[b], out);
+    return b >= 0;
+}
+
 static void body_hands_update(const BRig *r) {
+    BH.rig = r;
     BH.ok[0] = BH.ok[1] = BH.arrow_ok = BH.fx_ok = 0;
     if (!r || !r->ok || !r->model_valid) return;
     if (r->weapon_bone >= 0) {
@@ -2641,6 +2650,9 @@ void osk_body_set_layers(int kind, const OskMembrane *const *look, u32 n) {
 
 static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, const f32 *w, const f32 *bones) {
     if (out->count >= out->capacity) return 0;
+    OskBodyLook look;
+    const int looks = osk_look_holes(&look, 0, s_layer[s_kind], s_layers[s_kind], sub->pass);
+    if (looks < 0) return 1;
     OskDrawItem *it = &out->items[out->count++];
     memset(it->tint, 0, sizeof it->tint);
     memset(it->actor_tint, 0, sizeof it->actor_tint);
@@ -2654,6 +2666,7 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, co
         dither = (u16)df;
     }
     it->dither_fade = dither;
+    if (looks) osk_look_push(out, it, &look);
     it->snow = OSK_DRAW_BODY;
     u32 pass = sub->pass;
     u32 shader = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->shader;

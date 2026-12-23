@@ -814,6 +814,11 @@ static void music_update(const OskSoundscapeInput *in, const OskSscCell *cell, u
         return;
     if (S.mus_palette != OSK_SSC_NONE && palette_step(hb, 1.0f, 1.0f))
         return;
+    if (S.mus_state == MUS_TRACK && S.mus_type < S.type_count && (S.types[S.mus_type].flags & OSK_SSC_MUSF_PLAYS_ONE)) {
+        const u32 before = s_added.n; /* a script's piece that plays once has played: the place's own again */
+        osk_soundscape_music(S.types[S.mus_type].form_id, 0);
+        if (s_added.n != before) return;
+    }
     if (S.mus_state == MUS_TRACK && !type_has_silence(S.mus_type)) {
         /* [M] types whose list has no silent track (town, tavern) still breathe between tracks */
         S.mus_state = MUS_GAP;

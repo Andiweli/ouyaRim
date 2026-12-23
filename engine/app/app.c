@@ -45,6 +45,7 @@
 #include "core/profile.h"
 #include "actor/nav.h"
 #include "actor/actor.h"
+#include "actor/body_clips.h"
 #include "actor/schedule.h"
 #include "anim/anim.h"
 #include "audio/audio.h"
@@ -77,6 +78,7 @@
 #include "game/stealth.h"
 #include "grass/grass.h"
 #include "fx/body_fx.h"
+#include "fx/body_emit.h"
 #include "fx/particles.h"
 #include "fx/ptc_budget.h"
 #ifdef __vita__
@@ -2370,6 +2372,7 @@ static void menu_particles_init(void) {
 
 static void particles_init_from_pak(void) {
     osk_art_cast_init();
+    osk_body_clips_init();
     OskPak *pak = NULL;
     const OskPakEntry *e = osk_assets_find(osk_path_key(OSK_PSYS_KEY_PATH), &pak);
     if (!e) { OSK_LOGI("app: no particles.osk, NIF particle systems off"); return; }
@@ -3063,10 +3066,15 @@ static void cb_combat_event(void *user, u32 ref, u32 ev, u32 form, const f32 pos
 static void cb_actor_arrows(u32 ammo, u64 *quiver, u64 *arrow);
 static u32 cb_actor_torch(u32 ref, u32 base, const f32 pos[3], u64 *mesh);
 static void cb_actor_event(void *user, u32 ref, const char *e, const f32 pos[3]);
+static void soul_gained(void) { /* (sDragonSoulAcquired) */
+    osk_hud_quest_update(&CB.hud, ui_text("sDragonSoulAcquired", "Dragon Soul Absorbed"), NULL, NULL, 0);
+    osk_soundscape_music(0x17415u, 1); /* MUSSpecialWordOfPower */
+}
 static void cb_dragon(void *user, u32 ref, u32 ev, const f32 pos[3], const f32 dir[3]); /* T-CHARS4 */
 static void cb_skill_notify(const char *text, const OskSkillEvent *e); /* T-SKILLS: HUD skill increase */
 static int live_av_get(u32 actor, int av, int base, f32 *out);
 static int live_av_set(u32 actor, int av, int op, f32 amount);
+static void soul_gained(void);
 static void cb_apply_skills(void);
 static const char *items_prompt(void);                              /* I1 (items section) */
 static int activation_off(void);                                    /* scripts have turned it off (doors excepted) */
@@ -3412,7 +3420,7 @@ static void combat_init(void) {
     { /* T-SKILLS: the player's skills (engine/game/skills.h): 15 + the race's RACE skill boosts, progression, saves */
         app_skills_init(CB_FORM_NORD_RACE, cb_skill_notify);
         if (init_look && init_look->race) app_skills_set_race(init_look->race);
-        app_skills_live_av((AppLiveAvFns){live_av_get, live_av_set});
+        app_skills_live_av((AppLiveAvFns){live_av_get, live_av_set, soul_gained});
         app_skills_quest_hook(osk_quest_app_sys());
         CB.weapon_skill_av = OSK_AV_ONE_HANDED;
         CB.armor_skill_av = OSK_AV_HEAVY_ARMOR; /* the iron set */
@@ -3675,6 +3683,7 @@ static void scene_switches(OskAppFrame *F) {
 }
 static f32 qcb_perk_entry(void *user, u32 actor, int entry, u32 target, f32 value);
 #include "app/app_worn.inc.h"
+#include "app/app_visual.inc.h"
 /* How actors look by what they are: a ghost's or a conjured creature's abilities make it see-through and put a film of light
  * over it. Looked up once per actor, when it is first there; what scripts do to it later comes with OSK_QDO_ALPHA. */
 static struct { u32 ref[128], shader[128], weapon[128]; u32 n, at; f32 player; } s_looks = {.player = 1.f};
@@ -3685,15 +3694,17 @@ static void looks_reset(void) {
     memset(&s_looks, 0, sizeof s_looks);
     s_looks.player = 1.f;
     worn_reset();
+    visual_reset();
     osk_actors_clear_looks();
 }
 /* A solid body wears its shader; a see-through one is dithered, with the shader's colour in it. */
 static void looks_wear(OskQuestSys *qs, u32 ref, u32 shader) {
     const f32 al = (ref & 0xFFFF0000u) != SUMMON_REF_BASE ? osk_quest_actor_alpha(qs, ref) : 1.f;
     u8 glow[3] = {0, 0, 0};
-    if (al >= 0.995f) worn_want(ref, shader, OSK_LAYER_BODY, 0.5f);
+    if (al >= 0.995f) worn_want(ref, shader, OSK_LAYER_BODY, 0.5f, 0.f);
     else {
         const OskRecEfsh *e = osk_rec_efsh(shader);
+        worn_want(ref, shader, WORN_VEILED, 0.5f, 0.f);
         for (int c = 0; e && c < 3; c++) glow[c] = e->d.edge_color[c] > e->d.fill_color[c] ? e->d.edge_color[c] : e->d.fill_color[c];
     }
     osk_actors_set_glow(ref, glow);
@@ -3706,14 +3717,14 @@ static void looks_tick(void) {
     for (u32 i = 0; i < n; i++) { /* whom Detect Life / Dead shows */
         const f32 dx = as[i].pos[0] - A.player.pos[0], dy = as[i].pos[1] - A.player.pos[1], dz = as[i].pos[2] - A.player.pos[2];
         const u32 sh = as[i].loaded && !as[i].dead ? app_magic_detects(as[i].ref_id, sqrtf(dx * dx + dy * dy + dz * dz)) : 0;
-        if (sh) worn_want(as[i].ref_id, sh, OSK_LAYER_BODY, 0.3f);
+        if (sh) worn_want(as[i].ref_id, sh, OSK_LAYER_BODY, 0.3f, 0.f);
     }
     for (u32 i = 0, done = 0; i < n && done < 4; i++) {
         u32 k = 0;
         while (k < s_looks.n && s_looks.ref[k] != as[i].ref_id) k++;
         if (k < s_looks.n) {
             if (s_looks.shader[k]) looks_wear(qs, as[i].ref_id, s_looks.shader[k]);
-            if (s_looks.weapon[k]) worn_want(as[i].ref_id, s_looks.weapon[k], OSK_LAYER_WEAPON, 0.5f);
+            if (s_looks.weapon[k]) worn_want(as[i].ref_id, s_looks.weapon[k], OSK_LAYER_WEAPON, 0.5f, 0.f);
             continue;
         }
         done++;
@@ -5622,6 +5633,7 @@ static void fxe_frame_update(f32 dt, const OskFrameView *v) {
             b->fx = 0;
         }
     }
+    visual_step(dt);
     osk_art_frame(dt);
 }
 
@@ -6129,20 +6141,6 @@ static void cb_dragon(void *user, u32 ref, u32 ev, const f32 pos[3], const f32 d
     case OSK_DRAGON_EV_TAKEOFF: anim = "DragonTakeoffEffect"; if (qs) osk_quest_dragon_grounded(qs, ref, 0); break;
     case OSK_DRAGON_EV_LAND: anim = "DragonLandEffect"; if (qs) osk_quest_dragon_grounded(qs, ref, 1); break;
     case OSK_DRAGON_EV_CRASH: anim = "flightCrashLandStart"; if (qs) osk_quest_dragon_grounded(qs, ref, 1); break;
-    case OSK_DRAGON_EV_SOUL:
-        /* MQKillDragonScript's NoDragonAbsorb: the faction MQNoDragonAbsorb, Alduin and Labyrinthian's skeletal dragon */
-        if (qs && osk_quest_in_faction(qs, ref, 0x7A0DFu)) { OSK_LOGI("combat: dragon %08x gives no soul", (unsigned)ref); return; }
-        if (app_skills()) app_skills()->dragon_souls++;
-        OSK_LOGI("combat: dragon %08x soul absorbed (%u unspent)", (unsigned)ref, (unsigned)osk_app_dragon_souls());
-        osk_app_message("Dragon Soul Absorbed");
-        /* MQKillDragonScript.DeathSequence ends with "if !MQ104.GetStageDone(90) && MQ104.IsRunning(): SetStage(90)";
-         * the dragon's DragonActorScript (base NPC_ VMAD) is not bound to the placed ref here, so the absorb step that
-         * Dragon Rising waits for is applied on the engine's soul event (idempotent if the script ran). */
-        if (qs && osk_quest_is_running(qs, 0x2610Cu) && !osk_quest_stage_done(qs, 0x2610Cu, 90)) {
-            int ok = osk_quest_set_stage(qs, 0x2610Cu, 90);
-            OSK_LOGI("combat: MQ104 stage 90 (dragon soul absorbed): %s", ok ? "set" : "refused");
-        }
-        return;
     default: return;
     }
     u32 n = qs ? osk_quest_anim_event(qs, ref, anim) : 0;
@@ -8847,7 +8845,9 @@ static void qg_visual(void *user, u32 form, u32 ref, f32 seconds) {
     (void)user;
     const int wisps = form == 0x000B9700u;
     const f32 full = form == 0x000B94CDu ? 0.16f : wisps ? 0.08f : form == 0x000B96C1u ? 0.05f : 0.f;
-    if (ref && ref != 0x14u) return;
+    const OskRecRfct *rec = osk_rec_rfct(form);
+    s_visual.look_in = 0.f;
+    if ((ref && ref != 0x14u) || (rec && !(rec->flags & OSK_RFCT_F_ATTACH_TO_CAMERA))) return; /* (app_visual.inc.h) */
     if (full <= 0.f) {
         char nm[48];
         snprintf(nm, sizeof nm, "visual.camera_fx_undrawn %08X", (unsigned)form);
@@ -9985,7 +9985,13 @@ static void qg_directives(f32 dt) {
             vis[nv++] = m->ref;
         }
         if (beast_directive(&(OskActorDirective){0})) vis[nv++] = beast_directive(&(OskActorDirective){0});
-        u32 made[32], nm = osk_quest_dynamic_actors_near(qs, A.player.pos, here_world, here_cell, 8000.f, made, OSK_ARRAY_COUNT(made));
+        u32 made[32], nm = osk_quest_dynamic_actors_near(qs, A.player.pos, here_world, here_cell, 8000.f, made, 24);
+        { /* and their bodies: a dead dragon is still there after a load, or when he comes back */
+            u32 body[8];
+            const u32 nb = osk_actors_dead_made(A.player.pos, 8000.f, body, OSK_ARRAY_COUNT(body));
+            for (u32 i = 0; i < nb && nm < OSK_ARRAY_COUNT(made); i++)
+                if (osk_quest_dynamic_base(qs, body[i]) && !osk_quest_commander(qs, body[i]) && !osk_quest_ref_disabled(qs, body[i])) made[nm++] = body[i];
+        }
         for (u32 i = 0; i < nm; i++) app_add_dynamic(made[i], osk_quest_dynamic_base(qs, made[i]));
         for (u32 i = 0; i < nm + n + nr && nv < 64; i++) {
             u32 ref = i < nm ? made[i] : i < nm + n ? d[i - nm].ref : riders[i - nm - n];
@@ -10932,7 +10938,13 @@ static int script_do_actor(int what, u32 ref, u32 a, u32 b, const f32 *f, u32 nf
         return 1;
     }
     case OSK_QDO_SUBGRAPH_VARIABLE: if (s && nf) osk_actors_set_anim_var_float(ref, s, f[0]); return s && nf;
-    case OSK_QDO_SUBGRAPH_ANIM: if (s) osk_actors_dispatch_anim_event(ref, s); return s != NULL;
+    case OSK_QDO_SUBGRAPH_ANIM:
+        if (s) osk_actors_dispatch_anim_event(ref, s);
+        return !s ? 0 : !pc && osk_body_clips_known(osk_bodyfx_name(s)) ? 2 : 1;
+    case OSK_QDO_BODY: osk_actors_body_changed(ref); return 1;
+    case OSK_QDO_SHADER: /* at once: one that is stopped in the same moment still rises and stays its time (a dragon's fire) */
+        if (b && (ref == 0x14u || osk_actors_get_loaded(ref, &(OskActorState){0}))) worn_want(ref, a, OSK_LAYER_BODY, 0.6f, 0.f);
+        return 1;
     case OSK_QDO_SYNCED_ANIM: { /* "event\nthe other's" */
         char ev[96];
         const char *nl = s ? strchr(s, '\n') : NULL;
@@ -16339,6 +16351,8 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     F->draws.shadow_caster_count = 0;
     F->draws.shadow_caster_capacity = 0;
     F->draws.shadow_static_count = 0;
+    F->draws.looks = (OskBodyLook *)osk_frame_alloc(sizeof(OskBodyLook) * OSK_LOOKS_MAX, 16);
+    F->draws.look_count = 0;
     worn_step(dt);
     F->draws.membrane_capacity = s_worn.live ? 128u : 0u;
     F->draws.membranes = s_worn.live ? (OskMembraneItem *)osk_frame_alloc(sizeof(OskMembraneItem) * 128u, 16) : NULL;
@@ -16394,7 +16408,8 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         osk_particles_set_fill_budget(osk_ptc_budget_update(&s_ptc_budget, gx ? gx->flip_late_us : -1));
     }
 #endif
-    if (!s_undrawn) osk_particles_frame(app_paused() ? 0.f : dt, &F->view, &F->draws);
+    osk_particles_set_fx_share(osk_body_emit_room());
+    if (!s_undrawn) osk_particles_frame(app_paused() ? 0.f : dt, &F->view, &F->draws), osk_body_emit_frame(app_paused() ? 0.f : dt, &F->view, &F->draws);
     OSK_ZONE_END();
 
     OSK_ZONE_BEGIN("audio");
@@ -16505,6 +16520,8 @@ void osk_app_shutdown(void) {
     osk_particles_menu_shutdown();
     osk_particles_shutdown(); /* T-PARTICLES: material meshes released before the residency manager */
     osk_art_cast_shutdown();
+    osk_body_clips_shutdown();
+    osk_body_emit_shutdown();
     free(s_ptc_payload);
     s_ptc_payload = NULL;
     osk_world_shutdown(); /* fires UNLOADING for every cell: static collision released */
@@ -17307,11 +17324,7 @@ static int con_actor_value(void *u, u32 ref, int op, const char *name, f32 val, 
     if (pc && !strcasecmp(name, "dragonsouls")) {
         OskPlayerSkills *sk = app_skills();
         if (!sk) return 0;
-        if (op == 1 || op == 3) sk->dragon_souls = val > 0.f ? (u32)(val + 0.5f) : 0u;
-        else if (op == 2) {
-            const f32 nv = (f32)sk->dragon_souls + val;
-            sk->dragon_souls = nv > 0.f ? (u32)(nv + 0.5f) : 0u;
-        }
+        if (op >= 1 && op <= 3) app_skills_souls(op != 2, val);
         if (out) *out = (f32)sk->dragon_souls;
         return 1;
     }

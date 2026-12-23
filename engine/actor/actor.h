@@ -143,7 +143,7 @@ typedef struct OskActorStats {
     u32 sets_on_demand;      /* on-demand sets resident now */
     u32 sets_on_demand_kb;   /* their skeleton + clip memory */
     u32 set_loads, set_unloads; /* on-demand loads started / sets dropped since init */
-    u32 dragon_breaths, dragon_landings, dragon_souls; /* T-CHARS4 dragon fight events since init */
+    u32 dragon_breaths, dragon_landings; /* T-CHARS4 dragon fight events since init */
     u32 dragon_rends;        /* T-QUEST6: airborne dragons forced down by Dragonrend */
     u32 foot_ik;             /* FootIK: actors whose feet were planted this update (<= 6) */
     u32 blocks, casts, heals, retreats, killmoves; /* NPC combat AI decisions since init */
@@ -351,10 +351,10 @@ void osk_actors_set_attack_pick(OskActorPickFn fn, void *user);
 typedef int (*OskActorDoorFn)(void *user, u32 ref_id, u32 owner);
 void osk_actors_set_door_callback(OskActorDoorFn fn, void *user);
 /* T-CHARS4 dragon fight events (OSK_ASET_DRAGON sets; see dragon_behave in actor.c). pos: BREATH_TICK = mouth (breath
- * origin), else the dragon's root; dir: BREATH / BREATH_TICK = flame direction (unit), SOUL = towards the player. Bites
+ * origin), else the dragon's root; dir: BREATH / BREATH_TICK = flame direction (unit). Bites
  * use the attack callback. Main thread, during osk_actors_update. */
 enum { OSK_DRAGON_EV_TAKEOFF = 1, OSK_DRAGON_EV_LAND = 2, OSK_DRAGON_EV_BREATH = 3, OSK_DRAGON_EV_BREATH_TICK = 4,
-       OSK_DRAGON_EV_CRASH = 5, OSK_DRAGON_EV_SOUL = 6,
+       OSK_DRAGON_EV_CRASH = 5,
        /* wing buffet (pos = the wing's sweep centre, dir = push direction), tail slap (pos = the tail, dir = push),
         * crash landing at ~45% health (CRASH_SKID every 0.1 s of the skid: pos = the furrow point, dir = travel);
         * PERCH: touches down on a rooftop / tower / word wall, in a fight or flown there by a quest */
@@ -830,14 +830,34 @@ void osk_actors_set_glow(u32 ref_id, const u8 rgb[3]);
 void osk_actors_set_presence(u32 ref_id, f32 to, f32 fade_s);
 f32 osk_actors_opacity(u32 ref_id, u8 glow[3]);
 void osk_actors_clear_looks(void);
+/* What scripts have put on a creature and made its model do (a dead dragon's skeleton under the skin, the skin that goes): asked
+ * for as it comes into sight and after osk_actors_body_changed. People are not asked about. */
+#define OSK_ACTOR_PIECES 4
+#define OSK_ACTOR_EVENTS 24
+typedef struct OskActorBody {
+    u32 piece[OSK_ACTOR_PIECES][4], pieces; /* as OskActorPerson.worn */
+    u32 covered;                            /* the slots they take: what the creature itself has there is not drawn */
+    u32 events;                             /* oldest first */
+    struct { u32 name; f32 age; } event[OSK_ACTOR_EVENTS]; /* osk_bodyfx_name, seconds ago */
+} OskActorBody;
+/* out == NULL: the dead body is gone and another takes its place, whole. */
+typedef void (*OskActorBodyFn)(void *user, u32 ref, u32 race, OskActorBody *out);
+void osk_actors_set_body_fn(OskActorBodyFn fn, void *user);
+void osk_actors_body_changed(u32 ref_id);
 /* The effect shaders somebody wears (common/draw.h OskMembrane): asked as he is drawn, for each kind of thing (OSK_LAYER_*).
  * feet, height: of the body. NULL = nobody wears any. */
 typedef u32 (*OskActorLayersFn)(u32 ref_id, int kind, f32 feet, f32 height, const OskMembrane **out, u32 cap);
 void osk_actors_set_layers(OskActorLayersFn fn);
+/* Where a particle of its effect shader is born, and which way it leaves (fx/body_emit.h). 0 = it is not here. */
+int osk_actors_emit_point(u32 ref_id, u32 *rng, f32 pos[3], f32 out[3]);
+/* Where a bone (osk_anim_name_hash; 0 the whole body) of somebody who is here is and how it is turned (3x4). 0 = not here, or it has none. */
+int osk_actors_node_xform(u32 ref_id, u32 node, f32 out[12]);
 /* Convenience: feet position (+ heading, may be NULL) of a loaded or scheduled actor. Returns 0 if unknown. */
 int osk_actors_position(u32 ref_id, f32 pos[3], f32 *heading);
 /* 1 when the ref was killed (osk_actors_command DIE), loaded or not. */
 int osk_actors_is_dead(u32 ref_id);
+/* The dead that scripts had made (ids FFxxxxxx) and that lie within range of pos, as far as it is remembered who is dead and where. */
+u32 osk_actors_dead_made(const f32 pos[3], f32 range, u32 *out, u32 cap);
 
 /* Dialogue presence: actor `ref_id` stops its package (walk, wander, schedule re-picks) and turns its body (standing)
  * and head (always; seated actors only turn the head) towards `listener` (feet position, refreshed by the caller every

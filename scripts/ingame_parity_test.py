@@ -60,7 +60,7 @@ def overlay(data: Path, skyrim: Path, tools: Path, out: Path) -> Path:
         dst = out / src.name
         if src.name in made or src.name.startswith(".") or src.is_dir():
             continue
-        if src.suffix in (".csv", ".json", ".md") or src.name.endswith(("_needed.txt", "_report.txt")):
+        if src.suffix in (".csv", ".json", ".md") or src.name.endswith(("_needed.txt", "_report.txt", "_variants.txt")):
             if dst.is_symlink():
                 dst.unlink()  # the converters write lists of these names: through a link into `data` itself
             continue

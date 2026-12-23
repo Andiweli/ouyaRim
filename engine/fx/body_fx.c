@@ -49,12 +49,25 @@ static f32 pulse(f32 a, f32 amp, f32 freq, f32 t) {
     return a < 0.f ? 0.f : a > 1.f ? 1.f : a;
 }
 
+f32 osk_body_fx_holes(const OskRecEfshData *d, f32 t) {
+    const f32 a = d->holes_start_time, b = d->holes_end_time;
+    f32 k = b == a ? 0.f : (t - a) / (b - a);
+    k = k < 0.f ? 0.f : k > 1.f ? 1.f : k;
+    const f32 v = floorf(d->holes_start_value + (d->holes_end_value - d->holes_start_value) * k + 0.5f);
+    return v < 0.f ? 0.f : v > 255.f ? 255.f : v;
+}
+
 int osk_body_fx_look(const OskBodyFx *x, const OskRecEfsh *e, OskMembrane *out) {
     const OskRecEfshData *d = x->d;
     memset(out, 0, sizeof *out);
     out->fill[3] = pulse(x->fill_a, d->fill_alpha_pulse_amp, d->fill_alpha_pulse_freq, x->t);
     out->edge[3] = pulse(x->edge_a, d->edge_alpha_pulse_amp, d->edge_alpha_pulse_freq, x->t);
-    if ((d->flags & OSK_EFSH_F_NO_MEMBRANE) || (out->fill[3] <= 0.f && out->edge[3] <= 0.f)) return 0;
+    out->flags = d->flags;
+    out->holes_at = e->texture_key[OSK_EFSH_TEX_HOLES] ? osk_body_fx_holes(d, x->t) : 255.f;
+    if ((d->flags & OSK_EFSH_F_NO_MEMBRANE) || (out->fill[3] <= 0.f && out->edge[3] <= 0.f)) {
+        out->flags |= OSK_EFSH_F_NO_MEMBRANE;
+        return out->holes_at < 255.f;
+    }
     /* the three colours, each at its own time */
     const u8 *key[3] = {d->fill_color, d->fill_color2, d->fill_color3};
     const f32 *at = d->fill_color_time;
@@ -75,6 +88,5 @@ int osk_body_fx_look(const OskBodyFx *x, const OskRecEfsh *e, OskMembrane *out) 
     out->uv[2] = x->uv[0], out->uv[3] = x->uv[1];
     out->falloff = d->edge_falloff;
     out->src = (u8)d->membrane_src_blend, out->dst = (u8)d->membrane_dst_blend;
-    out->flags = d->flags;
     return 1;
 }
