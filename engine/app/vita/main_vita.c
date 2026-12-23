@@ -2139,7 +2139,8 @@ int main(void) {
             if (!osk_ui_active()) in.pressed &= ~(u32)OSK_BTN_UP;
         }
         if (osk_app_beast_form() && !osk_ui_active()) { /* a werewolf has no bag, spells or favorites: it waits, looks and pauses */
-            const int menu = shortcut == OSK_MENU_SHORTCUT_MAGIC || shortcut == OSK_MENU_SHORTCUT_INVENTORY || shortcut == OSK_MENU_SHORTCUT_TWEEN;
+            const int menu = shortcut == OSK_MENU_SHORTCUT_MAGIC || shortcut == OSK_MENU_SHORTCUT_INVENTORY ||
+                             shortcut == OSK_MENU_SHORTCUT_TWEEN || shortcut == OSK_MENU_SHORTCUT_KEY1 || shortcut == OSK_MENU_SHORTCUT_KEY2;
             if (menu || (in.pressed & OSK_BTN_UP)) osk_app_beast_refuses();
             if (menu) shortcut = OSK_MENU_SHORTCUT_NONE;
             in.pressed &= ~(u32)OSK_BTN_UP;
