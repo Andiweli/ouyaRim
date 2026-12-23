@@ -1490,6 +1490,7 @@ void osk_quest_stop(OskQuestSys *qs, u32 quest) {
             osk_quest_set_stage(qs, quest, sg[i].index);
             break;
         }
+    osk_script_drop_timers(qs->vm, quest); /* (Markarth's murder set a stage an hour after its end: it began anew, and DA10 waited for ever) */
     qs->qstate[qi].flags &= (u16)~QS_RUNNING;
     qs->run_gen++;
     qs->journal_gen++;

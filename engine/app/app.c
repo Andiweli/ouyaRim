@@ -5674,6 +5674,7 @@ static void cb_angers(OskCombatant *c) {
 static int cb_player_strikes(u32 i, OskHit h, int power) {
     OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
     if (!c || (c->flags & OSK_CBT_F_DEAD)) return 0;
+    cb_essential(c); /* as it is now: a script may have changed it since the last look (Logrolf, DA10 stage 110) */
     const int was_hostile = (c->flags & OSK_CBT_F_HOSTILE) != 0;
     h.power = (u8)power;
     const int offhand = !CB.by_arrow && CB.pc.offhand_swing && CB.offhand_form;
@@ -6475,6 +6476,7 @@ static int bot_spares(u32 ref) {
     const OskQuestSys *qs = osk_quest_app_sys();
     return ref == 0x00032db7u || (ref == 0x00045921u && mq_lure_odahviing(NULL)) ||
            (ref == 0x00039655u && qs && osk_quest_get_stage(qs, 0x00039645u) < 35) || /* Arvel in the web: the web is what he cuts */
+           (ref == 0x000198f3u && qs && osk_quest_get_stage(qs, 0x00022F08u) >= 80 && osk_quest_get_stage(qs, 0x00022F08u) < 100) || /* Logrolf, hit by mistake */
            (ref >= 0xC2705u && ref <= 0xC2715u && qs && osk_quest_get_stage(qs, 0x000958B3u) == 20); /* J'zargo's cloak is for them */
 }
 /* Arvel on the run with the Golden Claw (MS13 35, no claw yet). */
@@ -6499,10 +6501,11 @@ static u32 bot_foe(void) { /* the first hostile one near him, 0 if none */
 #include "app/side_bow.inc.h"
 /* What bars the test player's way and breaks (Bleak Falls' webs: he was set down past them, Arvel stayed hanging with the
  * Golden Claw and the claw door stayed shut): he strikes it until it is gone, as a player does. */
-static struct { f32 t, swing, at[3]; } s_bot_break;
+static struct { f32 t, swing, at[3]; u32 ref; } s_bot_break; /* ref: a thing the quest wants struck (T03's roots) */
 static int bot_breakable(const OskRayHit *h) {
     const OskQuestSys *qs = osk_quest_app_sys();
     u32 base = 0;
+    if (s_bot_break.ref && hit_ref(h, &base) == s_bot_break.ref) return 1;
     return qs && osk_quest_tables(qs)->dest && hit_ref(h, &base) && osk_rec_find(osk_quest_tables(qs)->dest, base) != NULL;
 }
 static void bot_break(OskInput *in, f32 dt) {
@@ -7011,7 +7014,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         if (alive && !c->regen_done && ((CB.frame + i) % 15u) == 7) cb_npc_regen(c);
         if (alive && ((CB.frame + i) % 15u) == 3) cb_brawls(c, CB.caps[i].id);
         osk_actors_set_speed_mult(c->ref_id, osk_combat_speed_mult(c->speed_mult + app_magic_av_bonus(c->ref_id, 30)));
-        if (alive && (c->flags & OSK_CBT_F_IN_COMBAT) && ((CB.frame + i) % 15u) == 0) { /* T-QUEST7: beaten: bleedout */
+        if (alive && ((c->flags & OSK_CBT_F_IN_COMBAT) || c->av.cur[0] <= 1.f) && ((CB.frame + i) % 15u) == 0) { /* T-QUEST7: beaten: bleedout */
             OskQuestSys *qs = osk_quest_app_sys();
             cb_essential(c);
             if (qs && (c->flags & OSK_CBT_F_ESSENTIAL) && c->av.cur[0] <= 1.f && !osk_quest_actor_bleeding(qs, c->ref_id)) {

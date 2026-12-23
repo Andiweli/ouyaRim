@@ -157,6 +157,21 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     if (g->how == OSK_SIDE_VISIT && here && d < (g->item ? (f32)g->item : 1200.f)) { /* (item: how near) */ side_done("there"); return; }
     if (choice) SIDE.hit = SIDE.used = s_pc.did == g->ref;
     else if (g->how != OSK_SIDE_CAST && (IT.target.ref == g->ref || DR.target_ref == g->ref || s_use.ref == g->ref) && at) SIDE.hit = 1;
+    if (g->how == OSK_SIDE_BREAK && here && d < 900.f && s_bot_break.t <= 0.f) { /* any place of it within reach (a root's middle is in the rock) */
+        const f32 eye[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + osk_player_eye_height(&A.player)};
+        f32 best = 125.f;
+        for (int k = 0; k < 24 * 5; k++) {
+            const f32 y = (f32)(k % 24) * 0.2618f, p = (f32)(k / 24) * 0.35f - 0.9f, dir[3] = {sinf(y) * cosf(p), cosf(y) * cosf(p), sinf(p)};
+            OskRayHit h;
+            u32 base = 0;
+            if (!osk_collision_raycast(A.col, eye, dir, best, &h) || hit_ref(&h, &base) != g->ref) continue;
+            best = h.distance, s_bot_break.t = 15.f, s_bot_break.ref = g->ref, memcpy(s_bot_break.at, h.point, 12);
+        }
+        if (s_bot_break.t > 0.f) s_mq_nearer_t = 0.f, SIDE.casts++;
+        else if (SIDE.casts) { side_done("struck"); return; }
+        if (SIDE.casts > 3) { s_bot_break.t = 0.f; side_done("struck, and it still stands"); return; }
+    }
+    if (g->how == OSK_SIDE_BREAK && s_bot_break.t > 0.f) return;
     SIDE.at_t = at ? SIDE.at_t + dt : 0.f;
     if (SIDE.kill) {
         s_side_kill = here && d < (s_side_kill ? 600.f : 280.f) && fabsf(dz) < 150.f ? SIDE.kill : 0; /* (his blows: bot_foe has them as a foe) */
@@ -230,7 +245,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         break;
     case OSK_SIDE_BREAK:
         if (SIDE.at_t > 1.f && s_bot_break.t <= 0.f) {
-            s_bot_break.t = 15.f, memcpy(s_bot_break.at, t.pos, 12);
+            s_bot_break.t = 15.f, s_bot_break.ref = g->ref, memcpy(s_bot_break.at, t.pos, 12);
             if (SIDE.at_t > 25.f) side_done("struck");
         }
         break;

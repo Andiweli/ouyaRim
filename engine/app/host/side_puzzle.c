@@ -73,9 +73,13 @@ static const Step k_steps[] = {
     {"DA15", 50, 50, OSK_SIDE_TRIGGER, 0x85C55u, 0, 0}, /* (Sheogorath's tea: over to him) */
     /* the Whispering Door: Hulda's rumour, and the Jarl asked about his child */
     {"DA08", 0, 0, OSK_SIDE_TALK, 0x1A66Eu, 0, 0}, {"DA08", 0, 0, OSK_SIDE_TALK, 0x1A677u, 0, 0},
+    {"DA08", 30, 30, OSK_SIDE_LOOT, 0x1A67Eu, 0x28D8Bu, 0}, /* ("Nobody would notice if Farengar went missing": he has the key) */
     /* the House of Horrors opens to who comes to Markarth again after the murder in the market */
     {"DA10", 0, 0, OSK_SIDE_VISIT, 0x1B38Du, 1500, 0}, {"DA10", 0, 0, OSK_SIDE_WAIT, 0, 0, -90}, {"DA10", 0, 0, OSK_SIDE_VISIT, 0x199B1u, 300, 0},
     {"DA10", 0, 0, OSK_SIDE_VISIT, 0x1B38Du, 1500, 0},
+    {"DA10", 100, 110, OSK_SIDE_KILL, 0x198F3u, 0, 0}, /* (raised again, until he gives in) */
+    /* Verulus for Namira's table */
+    {"DA11", 50, 50, OSK_SIDE_KILL, AL(7), 0, 0}, {"DA11", 60, 60, OSK_SIDE_USE, AL(7), 1, 0}, {"DA11", 60, 60, OSK_SIDE_USE, AL(7), 0, 0},
     /* the Eldergleam: its roots give way to Nettlebane, from the bottom up to the tree */
 #define ROOT(ref) {"T03", 40, 40, OSK_SIDE_WEAR, 0, 0x1C492u, 0}, {"T03", 40, 40, OSK_SIDE_BREAK, ref, 0, 0}
     ROOT(0x15CB3u), ROOT(0x5B611u), ROOT(0x15CB2u), ROOT(0x7873Eu), ROOT(0x41511u), ROOT(0x15CBBu), ROOT(0x15CB7u), {"T03", 40, 40, OSK_SIDE_USE, 0x79AF9u, 0, 0},

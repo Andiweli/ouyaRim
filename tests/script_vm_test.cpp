@@ -623,6 +623,14 @@ static void test_vm(Env &e) {
     CHECK(var_i(e, in, "total") == 1002);
     osk_script_run(e.vm, 1.0f, 0, 0);
     CHECK(var_i(e, in, "total") == 1002);
+    // a quest that stops: its updates stop with it
+    osk_script_call(e.vm, in, nm(e, "StartTimer"), nullptr, 0);
+    osk_script_run(e.vm, 0, 0, 0);
+    CHECK(osk_script_has_timer(e.vm, 0x1000));
+    osk_script_drop_timers(e.vm, 0x1000);
+    CHECK(!osk_script_has_timer(e.vm, 0x1000));
+    osk_script_run(e.vm, 1.0f, 0, 0);
+    CHECK(var_i(e, in, "total") == 1002);
 
     // inheritance: callparent + parent var write
     OskScriptInst ch = osk_script_instance_create(e.vm, 0x2000, 0, nm(e, "ChildScript"));

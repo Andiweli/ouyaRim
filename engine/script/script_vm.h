@@ -241,6 +241,7 @@ void osk_script_set_game_hours(OskScriptVM *vm, double hours);
 double osk_script_game_hours(const OskScriptVM *vm);
 double osk_script_next_game_timer(const OskScriptVM *vm, u32 form); /* form != 0: only that object's scripts (quest + its aliases) */
 int osk_script_has_timer(const OskScriptVM *vm, u32 form); /* that object's scripts wait for an update in real time (RegisterForUpdate) */
+void osk_script_drop_timers(OskScriptVM *vm, u32 form); /* a quest that stops: neither it nor its aliases are updated any more */
 
 /* ---- strings & arrays ---- */
 OskScriptValue osk_script_string(OskScriptVM *vm, const char *s); /* copies */
