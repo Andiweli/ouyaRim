@@ -15028,7 +15028,17 @@ static void mq_frame(f32 dt) {
     /* a fight that goes on and on (a dragon in the air, a foe he cannot reach) */
     /* (a foe that steps in and out of reach, a skeever in the Ratway below his ledge, still counts: the clock stops
      * only after 20 s without one) */
-    static f32 no_foe_t;
+    static f32 no_foe_t, drank_t;
+    static u32 last_foe;
+    const OskCombatant *lc = last_foe ? osk_combatant_get(last_foe) : NULL;
+    if (lc && (lc->flags & OSK_CBT_F_DEAD)) MQ.fight_t = 0.f; /* (one down: the next is a fight of its own) */
+    last_foe = bot_foe();
+    drank_t -= dt;
+    if (last_foe && drank_t <= 0.f && CB.pc.av.cur[0] < 0.4f * CB.pc.av.base[0]) { /* a healing potion, if he has one, as a player would */
+        static const u32 k_heal[] = {0x39BE5u, 0x39BE4u, 0x3EAE3u, 0x3EADEu};
+        for (u32 i = 0; i < OSK_ARRAY_COUNT(k_heal); i++) if (osk_inv_use(k_heal[i]) == OSK_OK) break;
+        drank_t = 1.5f;
+    }
     if (bot_foe()) MQ.fight_t += dt, no_foe_t = 0.f;
     else if ((no_foe_t += dt) > 20.f) MQ.fight_t = 0.f;
     { /* a foe that holds him and that he has not struck for 25 s is out of his reach (a Falmer on a ledge above,
@@ -15052,7 +15062,7 @@ static void mq_frame(f32 dt) {
             if ((prot & (OSK_QACT_ESSENTIAL | OSK_QACT_PROTECTED)) && !was_beaten) { /* beaten down below (Tsun's trial,
                                                                                         * MQ304 140: left alone, the run
                                                                                         * stood before him 300 s) */
-                MQ.fight_t = 151.f;
+                MQ.fight_t = 1e4f;
                 OSK_LOGW("mq: ASSIST: essential %08x not struck for 25 s: the fight's help now", (unsigned)holds);
             } else if (prot & (OSK_QACT_ESSENTIAL | OSK_QACT_PROTECTED)) {
                 s_auto_far &= ~(1u << (CB.auto_skip_n % 8));
@@ -15078,7 +15088,7 @@ static void mq_frame(f32 dt) {
     /* a bystander who cannot die and has been down once (Tonilia and Vex in the Ragged Flagon, caught by a blow meant for
      * a Thalmor soldier, MQ203 10: they got up again and again for 600 s and the run stood there): left alone soon. Not
      * the one the quest is about (Tsun, Alduin). */
-    f32 fight_max = 150.f;
+    f32 fight_max = s_mq_line ? 300.f : 150.f;
     {
         const u32 foe = bot_foe();
         const OskCombatant *fc = foe ? osk_combatant_get(foe) : NULL;
@@ -15117,14 +15127,14 @@ static void mq_frame(f32 dt) {
                  * sets stage 150 under half health; an essential one goes down) */
                 s_mq_beaten.ref[s_mq_beaten.n++ % OSK_ARRAY_COUNT(s_mq_beaten.ref)] = CB.cap_ref[i];
                 wc->av.cur[0] = wc->av.base[0] * 0.1f;
-                OSK_LOGW("mq: ASSIST: fight with %08x over 150 s, beaten down to 10%% health (assists %u)", (unsigned)CB.cap_ref[i], (unsigned)MQ.assists);
+                OSK_LOGW("mq: ASSIST: fight with %08x over %.0f s, beaten down to 10%% health (assists %u)", (unsigned)CB.cap_ref[i], (double)fight_max, (unsigned)MQ.assists);
                 if (prot & (OSK_QACT_ESSENTIAL | OSK_QACT_PROTECTED)) osk_quest_actor_bleedout(qs, CB.cap_ref[i]);
             } else if (prot & (OSK_QACT_ESSENTIAL | OSK_QACT_PROTECTED)) { /* (cannot die: he leaves it be) */
                 s_auto_far &= ~(1u << (CB.auto_skip_n % 8));
                 CB.auto_skip[CB.auto_skip_n++ % 8] = CB.cap_ref[i];
-                OSK_LOGW("mq: ASSIST: fight with essential %08x over 150 s again, left alone (assists %u)", (unsigned)CB.cap_ref[i], (unsigned)MQ.assists);
+                OSK_LOGW("mq: ASSIST: fight with essential %08x over %.0f s again, left alone (assists %u)", (unsigned)CB.cap_ref[i], (double)fight_max, (unsigned)MQ.assists);
             } else {
-                OSK_LOGW("mq: ASSIST: fight with %08x over 150 s, killed (assists %u)", (unsigned)CB.cap_ref[i], (unsigned)MQ.assists);
+                OSK_LOGW("mq: ASSIST: fight with %08x over %.0f s, killed (assists %u)", (unsigned)CB.cap_ref[i], (double)fight_max, (unsigned)MQ.assists);
                 if (con_kill(NULL, CB.cap_ref[i])) quest_on_kill(CB.cap_ref[i], 0x14u);
             }
         }
@@ -16913,7 +16923,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         A.player.view_pitch = A.camera.pitch;
         A.player.overencumbered = (u8)osk_app_overencumbered();
         if (frozen || QG.riding || QG.on_block || QG.ai_driven || QG.controls || osk_dialogue_active() || s_rm_cam ||
-            CB.pc.in_combat) /* (it turned the view off the body, and the test player, whose hands are no pad, struck beside every foe) */
+            CB.pc.in_combat || s_bot) /* (it turned the view off the body, and the test player, whose hands are no pad, struck beside every foe) */
             osk_camera_vanity_reset(&A.camera, 1);
         else
             osk_camera_vanity_tick(&A.camera, in, rdt);

@@ -14,7 +14,7 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. From one place to another he goes as by fast travel, whether he has been there or not. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**315 of 367 are played to the end**, 26 more with a hand, 26 are not; 18 are cut.
+**316 of 367 are played to the end**, 24 more with a hand, 27 are not; 18 are cut.
 
 ## Companions: 15 of 23
 
@@ -173,9 +173,9 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
 | DA01 | yes | 100 |  |
-| DA02 | helped | 50 | helped in a fight: 000a65fe out of his reach 25 s, killed |
+| DA02 | helped | 50 | helped in a fight: 0008e19e out of his reach 25 s, killed |
 | DA03 | yes | 200 |  |
-| DA04 | helped | 200 | helped in a fight: 000aa006 out of his reach 25 s, killed |
+| DA04 | helped | 200 | set down behind the door 1094 units on: no way there on foot |
 | DA05 | yes | 200 |  |
 | DA06 | yes | 200 |  |
 | DA07 | yes | 100 |  |
@@ -238,10 +238,10 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MS12b | no | 60 | stage 60, running: no way on, at (2051 -4779 64) cell 0001678c world 0001691d; open objective: 60 "Return to Quintus Navale" |
 | MS13 | yes | 100 |  |
 | MS14 | yes | 200 |  |
-| NN01 | helped | 200 | helped in a fight: 0010e1fb out of his reach 25 s, killed |
+| NN01 | no | 20 | stage 20, running: no way on, at (111845 -71985 11516) cell 00000000 world 0000003c; open objective: 10 "Collect Crimson Nirnroot in Blackreach  (28/30)" |
 | VC01 | no |  | did not begin: stage 0, running: no way on, at (-35451 65876 -13913) cell 00000000 world 0000003c |
 
-## Dungeons: 16 of 25
+## Dungeons: 17 of 25
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -262,7 +262,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | dunForelhostQST | helped | 200 | helped in a fight: fight with 000241e7 over 150 s, beaten down to 10% health |
 | dunGauldursonQST | helped | 255 | helped in a fight: 000ad794 out of his reach 25 s, killed |
 | dunHighGateRuinsQST | no | 150 | failed at stage 150 |
-| dunHillgrundsTombQST | helped | 200 | helped in a fight: fight with 000a7389 over 150 s, beaten down to 10% health |
+| dunHillgrundsTombQST | yes | 200 |  |
 | dunNchuandZelQst | helped | 110 | helped in a fight: 000a1f66 out of his reach 25 s, killed |
 | dunShipwreck04QST | cut |  | nothing in the game's data sets another stage of it |
 | dunYngolBarrowQST | yes |  |  |
