@@ -14,7 +14,7 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. From one place to another he goes as by fast travel, whether he has been there or not. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**344 of 365 are played to the end**, 12 more with a hand, 9 are not; 20 are cut.
+**344 of 361 are played to the end**, 12 more with a hand, 5 are not; 24 are cut.
 
 ## Companions: 21 of 22
 
@@ -95,7 +95,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TG04Post | yes | 200 |  |
 | TGCrownMisc | yes | 200 |  |
 | TGFenceCaravan | yes | 200 |  |
-| TGLarceny | no | 80 | stage 80, running: 2400 s without a new stage, at (11830 14189 -7273) cell 000466cb world 0000003c; open objective: 80 "Return the Eye of the Falmer to Delvin" |
+| TGLarceny | no | 75 | stage 75, running: 2400 s without a new stage, at (11754 14499 -7537) cell 000466cb world 0000003c |
 | TG03SP | yes | 200 |  |
 | TG00 | yes | 200 |  |
 | TG01 | yes | 200 |  |
@@ -107,7 +107,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TG07 | yes | 200 |  |
 | TG08A | yes | 200 |  |
 | TG08B | yes | 200 |  |
-| TG09 | helped | 200 | set down behind the door 515 units on: no way there on foot |
+| TG09 | helped | 200 | set down behind the door 529 units on: no way there on foot |
 | TGBan | yes | 200 |  |
 | TGCrown | no | 20 | stage 20, running: 2400 s without a new stage, at (2123 1630 -810) cell 000152c0 world 0000003c; open objective: 5 "Become a full member of the Thieves Guild"; 20 "Recover the Stones of Barenziah  (16/24)" |
 | TGLeadership | yes | 200 |  |
@@ -186,7 +186,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DA13 | yes | 100 |  |
 | DA14 | yes | 200 |  |
 | DA15 | yes | 200 |  |
-| DA16 | helped | 200 | set down behind the door 14862 units on: no way there on foot |
+| DA16 | helped | 200 | set down behind the door 11764 units on: no way there on foot |
 | DA01Intro | yes | 100 |  |
 | DA03Start | yes | 200 |  |
 | DA07intro | yes |  |  |
@@ -273,7 +273,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | dunValthumeQST | helped | 60 | helped in a fight: 0004cf61 out of his reach 25 s, killed |
 | dunVolunruudQST | yes | 100 |  |
 
-## Civil War: 15 of 19
+## Civil War: 15 of 15
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -282,15 +282,15 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | CW02A | yes | 200 |  |
 | CW02B | yes | 200 |  |
 | CW03 | yes | 255 |  |
-| CWCampaignObj | no |  | did not begin: stage 0, not running: no way on, at (134879 35203 -12453) cell 00000000 world 0001691d |
-| CWFortSiegeCapital | no | 9999 | stage 9999, not running: no way on, at (195 2762 -16) cell 000165a3 world 0001a26f |
+| CWCampaignObj | cut |  | belongs to CWCampaign, which only CWScript.StartNewCampaign starts, and nothing calls that (the war's old campaigns) |
+| CWFortSiegeCapital | cut | 9999 | CWScript.CreateMissions sends its keyword only when a hold's own counter is at 99, and sets it to 0 itself for every hold but Solitude's and Windhelm's, whose capitals have the other siege |
 | CWFortSiegeFort | yes | 300 |  |
 | CWMission03 | yes | 255 |  |
 | CWMission04 | yes | 255 |  |
 | CWMission07 | yes | 255 |  |
 | CWObj | yes | 255 |  |
-| CWResolution01 | no |  | did not begin: stage 0, not running: no way on, at (134879 35203 -12453) cell 00000000 world 0001691d |
-| CWResolution02 | no |  | did not begin: stage 0, not running: no way on, at (134879 35203 -12453) cell 00000000 world 0001691d |
+| CWResolution01 | cut |  | its keyword is sent by CWCampaign alone, which nothing starts |
+| CWResolution02 | cut |  | its keyword is sent by CWCampaign alone, which nothing starts |
 | CWSiegeAttackObj | cut |  | nothing in the game's data starts it |
 | CWSiegeDefendObj | cut |  | nothing in the game's data starts it |
 | CWSiegeObj | yes | 9999 |  |

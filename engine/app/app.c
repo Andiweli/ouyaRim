@@ -15830,6 +15830,9 @@ static void bot_frame(f32 dt) {
         if (h[0] == -1.f && (!e || sscanf(e, "%f %f %f %f", &h[0], &h[1], &h[2], &h[3]) < 3)) h[0] = h[2] = 0.f;
         if (h[2] > 0.f && hypotf(h[0] - A.player.pos[0], h[1] - A.player.pos[1]) < h[2] && (h[3] <= 0.f || (h[3] -= dt) > 0.f || (h[2] = 0.f))) return;
     }
+    static f32 rides_t; /* (a horse he got on by a press meant for another: he cannot steer it, off again) */
+    rides_t = side_on() && s_mount.active && s_mount.phase == OSK_MOUNT_RIDES ? rides_t + dt : 0.f;
+    if (rides_t > 8.f && osk_mount_alight(&s_mount)) rides_t = 0.f, OSK_LOGI("bot: off the horse again");
     if (side_waits_dragon()) return;
     const OskInventory *inv = osk_inv_player();
     static u32 wore;
