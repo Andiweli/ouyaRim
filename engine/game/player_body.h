@@ -229,6 +229,8 @@ int osk_body_arrow_pos(f32 out[3]);
 int osk_body_hand_xform(int hand, f32 out[12]);
 /* "MagicEffectsNode" of the rig drawn last update: where effects on the whole body are. Returns 0 when unavailable. */
 int osk_body_effects_xform(f32 out[12]);
+/* Where a bone of the third-person body is in the world (tests). 0 when it is not drawn. */
+int osk_body_bone_pos(const char *bone, f32 out[3]);
 /* osk-sim OSK_BODY_TRACE: a "bodytrace" log line a frame (magic clip, time, blend and magic nodes of each hand). */
 void osk_body_trace(int on);
 
