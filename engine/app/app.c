@@ -15156,7 +15156,7 @@ static void bot_frame(f32 dt) {
         }
         { /* he stands at bars that something far off opens: he goes there and uses it, as a player must (Blackreach's tower
            * before the lift to the Elder Scroll: the lever stands 600 units up on its other side, MQ205 80) */
-            static u32 lever, last;
+            static u32 lever, last, lever_of;
             static f32 lp[3], lever_t, again_t;
             static f32 lpts[OSK_NAV_MAX_PATH][3];
             again_t -= 1.f;
@@ -15178,11 +15178,12 @@ static void bot_frame(f32 dt) {
                         u32 o = osk_quest_opener_of(qs, r->form_id, A.player.pos, 4000.f, lp);
                         if (!o && side_on()) o = osk_quest_opener_by_script(qs, r->form_id, again_t > 0.f ? last : 0, A.player.pos, 2000.f, lp);
                         if (!o || (o == last && again_t > 0.f) || (o == s_side_used && s_side_used_t < 20.f) || !osk_nav_find_path(A.player.pos, lp, lpts, OSK_NAV_MAX_PATH)) continue;
-                        lever = o, lever_t = 0.f, BOT.n = 0, s_bot_lever_t = 0.f;
+                        lever = o, lever_of = r->form_id, lever_t = 0.f, BOT.n = 0, s_bot_lever_t = 0.f;
                         OSK_LOGI("mq: gate %08x: to %08x, which opens it (%.0f away)", (unsigned)r->form_id, (unsigned)o, (double)hypotf(lp[0] - A.player.pos[0], lp[1] - A.player.pos[1]));
                     }
             }
             if (lever && lever == s_side_used && s_side_used_t < 20.f) last = lever, again_t = 120.f, lever = 0, BOT.n = 0; /* pulled on the way */
+            if (lever && side_on() && osk_quest_door_open(qs, lever_of)) last = lever, again_t = 20.f, lever = 0, BOT.n = 0; /* (it opened) */
             if (lever && BOT.have) {
                 s_mq_nearer_t = 0.f, s_bot_detour_t = 25.f; /* (there and back is not lost) */
                 if (hypotf(lp[0] - A.player.pos[0], lp[1] - A.player.pos[1]) < 130.f && fabsf(lp[2] - A.player.pos[2]) < 150.f) {
