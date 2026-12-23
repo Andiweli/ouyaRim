@@ -119,20 +119,21 @@ const char *osk_ui_controls_action_name(int action) {
     return (action >= 0 && action < OSK_ACT_COUNT) ? k_action_names[action] : "";
 }
 
+/* Frames of the menu's button pictures. Its PlayStation 3 has L1 and L2 and no pictures of the direction pad: the
+ * keyboard's keys are what is written on the Vita. */
 const char *osk_ui_controls_button_name(u32 vita_btn) {
     switch (vita_btn) {
-    case OSK_BTN_CROSS:    return "PS3_A";
     case OSK_BTN_CIRCLE:   return "PS3_B";
     case OSK_BTN_SQUARE:   return "PS3_X";
     case OSK_BTN_TRIANGLE: return "PS3_Y";
-    case OSK_BTN_L:        return "PS3_LB";
-    case OSK_BTN_R:        return "PS3_RB";
+    case OSK_BTN_L:        return "L";
+    case OSK_BTN_R:        return "R";
     case OSK_BTN_START:    return "PS3_Start";
     case OSK_BTN_SELECT:   return "PS3_Back";
-    case OSK_BTN_UP:       return "PS3_UP";
-    case OSK_BTN_DOWN:     return "PS3_UD";
-    case OSK_BTN_LEFT:     return "PS3_LR";
-    case OSK_BTN_RIGHT:    return "PS3_RIGHT";
+    case OSK_BTN_UP:       return "Up";
+    case OSK_BTN_DOWN:     return "Down";
+    case OSK_BTN_LEFT:     return "Left";
+    case OSK_BTN_RIGHT:    return "Right";
     default:               return "PS3_A";
     }
 }

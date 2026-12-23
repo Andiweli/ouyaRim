@@ -116,7 +116,7 @@ OPTIONAL_STAGES = ["pvs"]
 #   physics v6 (everything somebody can carry has its rigid body, not only what the world places: dropped steel swords hung in
 #   the air).
 #   records v16 (EFCD: the conditions of every magic effect: Soul Trap, chances to paralyse, traps by the player's level).
-STAGE_FORMAT = {"env": 2, "records": 16, "scripts": 3, "doors": 8, "questai": 7, "actors": 9, "player": 7, "meshes": 8, "world": 3,
+STAGE_FORMAT = {"env": 2, "records": 16, "scripts": 3, "doors": 8, "questai": 7, "actors": 9, "player": 7, "chargen": 2, "meshes": 8, "world": 3,
                 "world2": 4, "lodblk": 2, "anims": 8, "collision": 5, "effects": 11, "ui": 6, "audio": 5, "voices": 4,
                 "occmesh": 3, "physics": 6, "navmesh": 3, "tails": 2}
 

@@ -1413,6 +1413,12 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"effect2_pal_v", "effect2_pal_ca_add_f", 2, 3},
     {"effect2_pal_v", "effect2_pal_c_add_f", 1, 3},
     {"effect2_pal_v", "effect2_pal_c_add_f", 2, 3},
+    {"effect2_pal_v", "effect2_pal_c_sum_f", 1, 2}, /* GfxSubDraw.program_sum */
+    {"effect2_pal_v", "effect2_pal_c_sum_f", 2, 2},
+    {"effect2_pal_v", "effect2_pal_ca_sum_f", 1, 2},
+    {"effect2_pal_v", "effect2_pal_ca_sum_f", 2, 2},
+    {"particle2_pal_v", "effect2_pal_c_sum_f", 11, 2},
+    {"particle2_pal_v", "effect2_pal_ca_sum_f", 11, 2},
     {"particle2_pal_v", "effect2_pal_ca_f", 11, 1},
     {"particle2_pal_v", "effect2_pal_warm_f", 11, 1},
     {"particle2_pal_v", "effect2_pal_c_f", 11, 1},

@@ -524,7 +524,10 @@ int osk_hud_skill_update(OskHud *h, const char *title, u32 level, f32 start, f32
 
 /* ---- top-left messages (Messages.as, MAX_SHOWN 4, Y_SPACING 15 frames x 2 stage px, END_ANIM_FRAME 80; MessageText
  * clip: 0..13 fade in then stop, FadeOut 14..79: hold to 72, fade over 73..79) */
+static void (*s_said)(const char *);
+void osk_hud_on_message(void (*said)(const char *)) { s_said = said; }
 int osk_hud_message(OskHud *h, const char *text) {
+    if (s_said && text && *text) s_said(text);
     if (!text || !*text || h->msg_qn >= OSK_HUD_MSG_QUEUE) return -1;
     OskHudMsg *m = &h->msg_q[h->msg_qn++];
     memset(m, 0, sizeof *m);

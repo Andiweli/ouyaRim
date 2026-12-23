@@ -40,6 +40,7 @@
 #include "core/frame.h"
 #include "core/heap.h"
 #include "core/log.h"
+#include "core/say.h"
 #include "core/math.h"
 #include "core/mem.h"
 #include "core/profile.h"
@@ -113,7 +114,6 @@
 
 /* Helpers added in owned modules (headers app_magic.h / ui.h are outside this agent's file ownership). */
 extern void app_magic_set_frame_mods(int in_combat, f32 shout_cd_mult, f32 rest_pct, f32 ill_pct);
-extern void app_magic_mark_soul_trap(u32 ref, f32 duration_s);
 extern int app_magic_try_capture_soul(u32 ref, u32 npc_id);
 extern void app_magic_set_soul_capture_fn(int (*fn)(u32 soul_level, int is_black, u32 *out_gem_form));
 extern f32 app_magic_ward_absorb_dir(f32 dmg, const f32 travel_dir[3], int *broke, f32 *mp_restored);
@@ -3122,6 +3122,9 @@ static int mount_steps(void);
 static int mount_is_stealing(u32 horse);
 /* app_beast.inc.h */
 static void beast_tick(f32 dt);
+static void vampire_tick(void); /* app_vampire.inc.h */
+static void vampire_forget(int loaded);
+static int app_in_sun(void);
 static void beast_step(f32 dt);
 static void beast_input(OskInput *in, f32 dt);
 static void beast_combat(OskAppFrame *F, f32 dt);
@@ -3198,6 +3201,7 @@ static struct { u32 stack; s32 value; int points; } s_gift; /* Actor.ShowGiftMen
 static struct { u32 cell, mask; f32 near, far, power, color[6]; } s_cell_fog; /* Cell.SetFog*: mask = 1 << OSK_QFOG_* */
 static void quest_on_word_unlocked(u32 shout);
 static void quest_on_effect_ex(u32 ref, u32 spell, u32 mgef, u32 caster, f32 duration, f32 magnitude);
+static void quest_on_effect_over(u32 ref, u32 mgef);
 static int app_magic_aim_ref(u32 kinds, const f32 from[3], const f32 dir[3], f32 range, OskMagicRefInfo *out);
 static u32 app_magic_guide_path(const f32 from[3], f32 (*out)[3], u32 cap);
 static u32 app_magic_actor_flags(u32 ref);
@@ -3458,7 +3462,7 @@ static void combat_init(void) {
                            A.audio_ok, cb_magic_hit, quest_on_cast, quest_on_effect, quest_on_equip_shout,
                            quest_shout_words, app_on_shout, osk_app_has_perk, app_unlock_shout, app_magic_special,
                            app_on_ability_changed, osk_ui_notice, app_magic_aim_ref, app_magic_guide_path, app_magic_actor_flags, app_on_blast, quest_shout_learned,
-                           quest_on_word_unlocked, quest_on_effect_ex, app_mark, app_magic_foe};
+                           quest_on_word_unlocked, quest_on_effect_ex, quest_on_effect_over, app_mark, app_magic_foe};
         app_magic_init(&mi);
         osk_ui_set_book_hook(read_book);
         osk_ui_set_equip_hook(quest_on_equip_item); /* T-QUEST8 */
@@ -3945,7 +3949,6 @@ static void app_magic_special(u32 target_ref, const OskMagicSpecialEvent *e) {
         world_sys_ensure();
         if (osk_blessings_cure_diseases(&s_bless) > 0) {
             if (qs) osk_quest_story_cure(qs, 0);
-            osk_ui_notice("All diseases cured");
             if (CB.ok) cb_apply_skills();
         }
     } else if (e->kind == OSK_MSPEC_DISARM && e->active) {
@@ -4019,6 +4022,7 @@ static void app_magic_special(u32 target_ref, const OskMagicSpecialEvent *e) {
 
 static void app_on_ability_changed(u32 spell, int added) {
     world_sys_ensure();
+    osk_quest_player_ability_changed(osk_quest_app_sys(), spell, added);
     if (added) {
         const OskStandingStone st = osk_blessings_stone_from_form(spell);
         if (st != OSK_STONE_NONE) osk_blessings_activate_stone(&s_bless, st);
@@ -4027,6 +4031,13 @@ static void app_on_ability_changed(u32 spell, int added) {
         if (spell == OSK_LYCAN_POWER_BEAST) osk_blessings_set_werewolf(&s_bless, 1);
         if (osk_blessings_disease_def(spell))
             osk_blessings_contract_form(&s_bless, spell, 0.f, 0.f);
+        const OskDisease dis = osk_blessings_disease_from_form(spell);
+        if (dis != OSK_DISEASE_COUNT) osk_blessings_contract_disease(&s_bless, dis, 0.f, 0.f);
+    } else if (osk_blessings_disease_from_form(spell) != OSK_DISEASE_COUNT) {
+        const OskDisease dis = osk_blessings_disease_from_form(spell);
+        u32 ab[64], i = app_magic_abilities(ab, OSK_ARRAY_COUNT(ab));
+        while (i > 0 && osk_blessings_disease_from_form(ab[i - 1]) != dis) i--;
+        if (!i) osk_blessings_lose_disease(&s_bless, dis);
     }
     if (app_skills()) osk_blessings_sync_skills(&s_bless, app_skills());
     if (CB.ok) cb_apply_skills();
@@ -4621,7 +4632,7 @@ static void cb_apply_skills(void) {
     }
     world_sys_ensure();
     OskBlessingBonuses bbon;
-    const int in_sun = !DR.interior && A.env_ok && A.env_state.hour >= 5.f && A.env_state.hour <= 19.f;
+    const int in_sun = app_in_sun();
     osk_blessings_compute(&s_bless, in_sun, &bbon);
     /* (Shield Wall and what fortifies blocking: "Mod Percent Blocked", osk_cperk_prepare_hit) */
     CB.pc.def.block_skill = app_skill_value(OSK_AV_BLOCK);
@@ -5851,7 +5862,9 @@ static int app_catches(u32 spell, u32 from) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (qs && di) osk_quest_story_infection(qs, from, di->spell_form);
     char msg[96];
-    snprintf(msg, sizeof msg, "You have contracted %s!", di ? di->name : "a disease");
+    char nm[64] = "";
+    if (di) app_magic_spell_name(di->spell_form, nm, sizeof nm);
+    snprintf(msg, sizeof msg, "%s %s.", osk_say("You have contracted"), nm);
     osk_ui_notice(msg);
     cb_apply_skills();
     return 1;
@@ -6414,7 +6427,6 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
         osk_actors_command(c->ref_id, OSK_ACTOR_CMD_DIE);
         CB.kills++;
         osk_stat_record_kill(app_classify_kill(CB.cap_ref[i], CB.caps[i].id, CB.cap_dragon[i]));
-        app_magic_try_capture_soul(c->ref_id, CB.caps[i].id);
         if (active_wform) {
             OskRecNpc nr;
             const u32 tlv = osk_rec_lookup_row(&CB.npc, CB.caps[i].id, &nr, sizeof nr) && nr.level > 0 ? (u32)nr.level : 1u;
@@ -7293,7 +7305,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
     world_sys_ensure();
     OskBlessingBonuses frame_bbon;
     {
-        const int in_sun = !DR.interior && A.env_ok && A.env_state.hour >= 5.f && A.env_state.hour <= 19.f;
+        const int in_sun = app_in_sun();
         osk_blessings_compute(&s_bless, in_sun, &frame_bbon);
     }
     AppMagicFrame mf;
@@ -7304,9 +7316,8 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
         u32 cd = 0, cp = 0;
         osk_inv_consume_cures(&cd, &cp);
         if (cd > 0 && osk_blessings_cure_diseases(&s_bless) > 0) {
-            osk_ui_notice("All diseases cured");
             cb_apply_skills();
-            osk_blessings_compute(&s_bless, !DR.interior && A.env_ok && A.env_state.hour >= 5.f && A.env_state.hour <= 19.f, &frame_bbon);
+            osk_blessings_compute(&s_bless, app_in_sun(), &frame_bbon);
         }
         if ((CB.frame % 10u) == 3) {
             f32 worn[OSK_SKILL_COUNT];
@@ -7515,8 +7526,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
             osk_dialogue_bark(c->ref_id, OSK_FOURCC('D', 'E', 'T', 'H'), 1);
             CB.kills++;
             osk_stat_record_kill(app_classify_kill(CB.cap_ref[i], CB.caps[i].id, CB.cap_dragon[i]));
-            app_magic_try_capture_soul(c->ref_id, CB.caps[i].id);
-            quest_on_kill(c->ref_id, 0x14u);
+                quest_on_kill(c->ref_id, 0x14u);
         }
         if (c->mood_t > 0.f && !frozen && (c->mood_t -= dt) <= 0.f) cb_mood(c->ref_id, OSK_MOOD_FEAR, 0);
         if (alive && osk_combatant_paralyzed(c)) osk_actors_paralyze(c->ref_id, c->paralyze_t); /* (down again after loading) */
@@ -8271,7 +8281,9 @@ static int q3_ground(void *user, f32 x, f32 y, f32 z_hint, u32 world, u32 cell, 
     return osk_collision_terrain_height(A.col, x, y, z, n);
 }
 static void quest_on_kill(u32 victim, u32 killer) {
+    app_magic_died(victim); /* (Soul Trap's script catches the soul as its effect ends) */
     OskQuestSys *qs = osk_quest_app_sys();
+    if (qs && victim != 0x14u) osk_quest_magic_effects_died(qs, victim, app_magic_outlasts_death);
     if (qs) osk_quest_actor_killed(qs, victim, killer);
 }
 static void quest_hit(u32 victim, u32 by, u32 source, u32 projectile, u32 flags) {
@@ -8321,6 +8333,10 @@ static void quest_on_effect_ex(u32 ref, u32 spell, u32 mgef, u32 caster, f32 dur
     (void)spell;
     OskQuestSys *qs = osk_quest_app_sys();
     if (qs) osk_quest_magic_effect_applied_ex(qs, ref, caster, mgef, duration, magnitude);
+}
+static void quest_on_effect_over(u32 ref, u32 mgef) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (qs) osk_quest_magic_effect_over(qs, ref, mgef);
 }
 static void quest_on_word_unlocked(u32 shout) { /* story event New Voice Power */
     OskQuestSys *qs = osk_quest_app_sys();
@@ -9070,6 +9086,7 @@ static void qg_player_spell(void *user, u32 spell, int add) {
     if (add) app_magic_learn(spell);
     else app_magic_unlearn(spell);
 }
+static int qg_player_knows(void *user, u32 spell) { (void)user; return app_magic_knows(spell); }
 static struct { int menu; u32 ref; } s_actor_menu;
 static void qg_actor_menu(void *user, int menu, u32 actor) {
     (void)user;
@@ -9117,6 +9134,7 @@ static void qg_install_hooks(void) {
     hk.sound_wait = qg_sound_wait;
     memset(s_sound_wait, 0, sizeof s_sound_wait);
     hk.player_spell = qg_player_spell;
+    hk.player_knows = qg_player_knows;
     osk_quest_sys_set_hooks(qs, &hk);
 }
 static const OskInput *quest_filter_input(const OskInput *in, OskInput *tmp, f32 *dt) {
@@ -10095,6 +10113,7 @@ void osk_app_new_game(int intro) {
     grab_forget(), orders_forget();
     summon_reset();
     beast_forget();
+    vampire_forget(0);
     s_world_sys_inited = 1;
     for (u32 i = 0; i < QG.ndirected; i++) osk_actors_set_directive(QG.directed[i], NULL);
     memset(&QG, 0, sizeof QG);
@@ -10955,7 +10974,7 @@ static int script_do_actor(int what, u32 ref, u32 a, u32 b, const f32 *f, u32 nf
     case OSK_QDO_LEARN_EFFECT: if (b < 4u) osk_ingr_learn(a, 1u << b); return b < 4u;
     case OSK_QDO_TRAP_SOUL:
         if (!pc || !a) return 0;
-        app_magic_mark_soul_trap(a, 1.f);
+        if (!osk_actors_is_dead(a)) return 0; /* (the script asks whenever the trap ends) */
         return app_magic_try_capture_soul(a, osk_actors_get(a, &as) ? as.npc_id : 0);
     case OSK_QDO_SET_RACE: {
         OskCgRaceStats rs;
@@ -11247,11 +11266,7 @@ static int qcb_action(void *user, int what, u32 ref, u32 a, u32 b, const f32 *f,
         return 0;
     case OSK_QDO_VAMPIRE_FEED:
         if (pc) {
-            world_sys_ensure();
-            osk_blessings_vampire_feed(&s_bless);
-            app_magic_sync_afflictions(&s_bless);
-            if (CB.ok) cb_apply_skills();
-            return 1;
+            return 1; /* (PlayerVampireQuest.VampireFeed does the rest) */
         }
         return 0;
     case OSK_QDO_PERK_POINTS: {
@@ -12958,6 +12973,7 @@ static void use_frame(const OskFrameView *v) {
 #include "app/app_mount.inc.h"
 #include "app/app_orders.inc.h"
 #include "app/app_beast.inc.h"
+#include "app/app_vampire.inc.h"
 static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (!IT.ok) return in;
     u64 t0 = osk_time_us();
@@ -16104,6 +16120,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         const OskPlayerSkills *bsk = app_skills();
         osk_blessings_set_player(&s_bless, bsk ? bsk->level : 1u, CB.pc.in_combat, osk_quest_app_sys() != NULL); /* (the scripts end the werewolf's form) */
         beast_tick(dt);
+        vampire_tick();
         osk_blessings_update_real_time(&s_bless, dt);
         const f32 env_ts = A.env_ok && A.env.timescale > 0.f ? A.env.timescale : 20.f;
         osk_blessings_advance_game_hours(&s_bless, dt * env_ts / 3600.f);
@@ -17206,6 +17223,7 @@ OskResult osk_app_load_state(const void *data, u32 size) {
         grab_forget(), orders_forget();
         summon_reset();
         beast_forget();
+        vampire_forget(1);
         s_world_sys_inited = 1;
         const void *bp = osk_save_find(&img, OSK_SAVE_CHUNK_BLESS, &n, NULL);
         if (bp) osk_blessings_save_apply(&s_bless, bp, n);
@@ -17335,7 +17353,14 @@ static int con_add_item(void *u, u32 ref, u32 form, s32 count) {
     else if (count < 0) osk_inv_remove(osk_inv_player(), form, -count);
     return 1;
 }
-static int con_add_spell(void *u, u32 ref, u32 form) { (void)u; return con_is_player(ref) ? app_magic_learn(form) : 0; }
+static int con_spell(u32 ref, u32 form, int add) { /* as a script does it: an ability's own scripts start */
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (!con_is_player(ref) || app_magic_knows(form) == add) return 0;
+    if (!qs) return add ? app_magic_learn(form) : app_magic_unlearn(form);
+    osk_quest_add_spell(qs, 0x14u, form, add);
+    return app_magic_knows(form) == add;
+}
+static int con_add_spell(void *u, u32 ref, u32 form) { (void)u; return con_spell(ref, form, 1); }
 static void con_perks_changed(OskPlayerSkills *sk) {
     sk->rev++;
     app_perk_engine_sync();
@@ -17774,7 +17799,7 @@ static int con_command(void *u, const char *cmd, u32 ref, int argc, const char *
         }
         return 1;
     }
-    if (!strcmp(cmd, "removespell")) return con_is_player(ref) && app_magic_unlearn(form);
+    if (!strcmp(cmd, "removespell")) return con_spell(ref, form, 0);
     if (!strcmp(cmd, "removeperk")) return con_is_player(ref) ? con_remove_perk(form) : osk_quest_set_perk(osk_quest_app_sys(), ref, form, 0);
     if (!strcmp(cmd, "addshout")) {
         if (!qs || !con_is_player(ref) || !ui_row("SHOU", form, &(OskRecShou){0}, sizeof(OskRecShou))) return 0;

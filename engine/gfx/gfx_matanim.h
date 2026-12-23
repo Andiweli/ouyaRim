@@ -67,15 +67,17 @@ static inline const OskMatAnimMaterial *osk_matanim_find(const OskMatAnimTable *
 }
 
 /* Controller-local time (NiTimeController cycle over [start, stop]). */
-/* 1 = its tracks never take the material's brightness (emissive[3]) above 1 */
-static inline int osk_matanim_dim(const OskMatAnimTable *t, const OskMatAnimMaterial *m) {
+/* The most its tracks take the material's brightness (emissive[3]) to; 0 = they leave it. */
+static inline f32 osk_matanim_peak(const OskMatAnimTable *t, const OskMatAnimMaterial *m) {
     const OskMatAnimTrack *tr = osk_matanim_tracks(t) + m->track_first;
     const OskMatAnimKey *k = osk_matanim_keys(t);
+    f32 most = 0.0f;
     for (u32 i = 0; i < m->track_count; i++)
         for (u32 j = 0; tr[i].target == OSK_MATANIM_EMISSIVE_MULT && j < tr[i].key_count; j++)
-            if (k[tr[i].key_first + j].value[0] > 1.0f) return 0;
-    return 1;
+            if (k[tr[i].key_first + j].value[0] > most) most = k[tr[i].key_first + j].value[0];
+    return most;
 }
+static inline int osk_matanim_dim(const OskMatAnimTable *t, const OskMatAnimMaterial *m) { return osk_matanim_peak(t, m) <= 1.0f; }
 
 static inline f32 osk_matanim_time(const OskMatAnimTrack *t, f32 clock) {
     f32 x = clock * t->frequency + t->phase, span = t->stop - t->start;

@@ -424,6 +424,8 @@ typedef struct GfxSubDraw {
     s16 program_pal;         /* T-CHARS2: or the eye env-map variant (xtex EYE), used while layer[3] holds the cube;
                                 greyscale-to-palette effect variant (OSK_MAT_PALETTE_COLOR), used while layer[0]
                                 holds the palette texture (OskMaterialTextures.env); -1 = none */
+    s16 program_sum;         /* the same, lighter, for an additive one that never gets far above 1, while the grade allows
+                                it (GfxState.sum_ok); 0 = none */
     u16 mat_slot;            /* shared material block id (gfx_matblock_*), GFX_MAT_SLOT_NONE = private block */
     u8 xtex;                 /* GFX_XTEX_*: extra texture layers of actor materials (fills padding, size unchanged):
                                 FACEGEN (T-CHARS): layer[0] = facetint (OskMaterialTextures.glow), layer[1] = detail map
@@ -455,14 +457,6 @@ enum { GFX_SHINE = 1, GFX_SHINE_MASK = 2, GFX_SHINE_CLEAR = 4 };
 #define GFX_MAT_SLOT_NONE 0xFFFFu
 enum { GFX_XTEX_NONE = 0, GFX_XTEX_FACEGEN = 1, GFX_XTEX_SKIN = 2, GFX_XTEX_EYE = 3, GFX_XTEX_GLOW = 4 /* T-INTROVIS: layer[0] = glow map */,
        GFX_XTEX_WATER = 5 /* diffuse = normal map */ };
-
-/* Program for a submesh this frame: palette variant once its palette texture is bound, else the point-light
- * variant when a frame point light reaches the draw (gfx_submit.c draw_point_lit, T-E6), else the base program. */
-static inline int gfx_sub_program(const GfxSubDraw *d, int pl_active) {
-    /* texture-gated variant: palette effect (layer[0] = palette) or T-CHARS2 eye (layer[3] = eye cube map) */
-    if (d->program_pal >= 0 && d->layer[d->xtex == GFX_XTEX_EYE ? 3 : 0]) return d->program_pal;
-    return (pl_active && d->program_pl >= 0) ? d->program_pl : d->program;
-}
 
 typedef struct GfxMeshObj {
     GfxMem mem;              /* payload (header + tables + vertices + indices) */
@@ -695,6 +689,7 @@ typedef struct GfxState {
     u8 tree_shade;            /* tree_shade.txt / OSK_TREE_SHADE */
     u8 foliage_nosoft;        /* foliage_nosoft.txt / OSK_FOLIAGE_NOSOFT */
     u8 effect_fast;           /* T-EFFECT2: effect_fast.txt / OSK_EFFECT_FAST */
+    u8 sum_ok;                /* this frame's grade takes so little that GfxSubDraw.program_sum is right */
     u8 mesh_runs;             /* mesh_runs.txt / OSK_MESH_RUNS: leave out the parts of large meshes outside the view */
     u8 inst_merge;            /* inst_merge.txt / OSK_INST_MERGE (cap 256->1024 + same-ref submesh merge) */
     f32 spec_dist, spec_dist_def; /* spec_dist.txt / OSK_SPEC_DIST (distance specular drop, 0 = off) */
@@ -735,6 +730,14 @@ enum {
 #define GFX_INST_RUN_MAX 64u
 
 extern GfxState g_gfx;
+
+/* Program for a submesh this frame: palette variant once its palette texture is bound, else the point-light
+ * variant when a frame point light reaches the draw (gfx_submit.c draw_point_lit, T-E6), else the base program. */
+static inline int gfx_sub_program(const GfxSubDraw *d, int pl_active) {
+    /* texture-gated variant: palette effect (layer[0] = palette) or T-CHARS2 eye (layer[3] = eye cube map) */
+    if (d->program_pal >= 0 && d->layer[d->xtex == GFX_XTEX_EYE ? 3 : 0]) return d->program_sum > 0 && g_gfx.sum_ok ? d->program_sum : d->program_pal;
+    return (pl_active && d->program_pl >= 0) ? d->program_pl : d->program;
+}
 static inline int gfx_sort_legacy(void) { return g_gfx.sort_legacy; }
 
 /* submit/text internals */

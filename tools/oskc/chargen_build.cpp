@@ -600,6 +600,14 @@ bool chargen_build(const ChargenOptions &o, ChargenResult &out) {
                 for (u32 h : it->second.parts) add_part(h);
             }
         }
+    // a vampire of the race ("NordRaceVampire") keeps the head but for the eyes
+    std::map<u32, std::array<u32, 2>> vampire_eyes;
+    for (const RaceData *r : races)
+        for (auto &kv : db.races)
+            if (kv.second.edid == r->edid + "Vampire")
+                for (int s = 0; s < 2; s++)
+                    for (u32 h : kv.second.sex[s].head)
+                        if (db.parts.count(h) && db.parts[h].type == OSK_CG_HP_EYES) vampire_eyes[r->form][s] = h, add_part(h);
     // ---- models: unique meshes of the wanted parts + race skins ----
     std::map<std::string, ModelOut> models;
     for (u32 f : want_parts) {
@@ -871,6 +879,7 @@ bool chargen_build(const ChargenOptions &o, ChargenResult &out) {
         x.name = iw.str(r->name);
         x.desc = iw.str(r->desc);
         x.edid = iw.str(r->edid);
+        if (auto v = vampire_eyes.find(r->form); v != vampire_eyes.end()) x.vampire_eyes = iw.push({v->second[0], v->second[1]}) + 1;
         for (int s = 0; s < 2; s++) {
             const RaceSexData &rs = r->sex[s];
             OskCgRaceSex &xs = x.sex[s];

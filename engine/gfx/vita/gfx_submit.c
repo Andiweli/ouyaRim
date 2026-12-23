@@ -1054,6 +1054,8 @@ static void build_frame_block(OskShFrame *f, const OskFrameView *v) {
         f->v[OSK_F_CAM_UP][i] = v->view[4 + i];
     }
     grade_fold(f);
+    const f32 *off = f->v[OSK_F_GRADE + 1]; /* (inc_effect2_pal_frag.cg takes a fifth of it from the light, less 0.05) */
+    g_gfx.sum_ok = off[0] >= -0.25f && off[1] >= -0.25f && off[2] >= -0.25f;
     lod_light(f, v);
     for (int i = 0; i < 3; i++) f->v[OSK_F_WATER][i] = v->env_valid ? v->water_mult[i] : 1.0f;
     for (int i = 0; i < 3; i++) f->v[OSK_F_EFFECT_LIGHT][i] = v->env_valid ? v->effect_light[i] : 1.0f;

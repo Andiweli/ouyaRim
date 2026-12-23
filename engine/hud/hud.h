@@ -199,6 +199,7 @@ int osk_hud_skill_update(OskHud *h, const char *title, u32 level, f32 start, f32
 /* T-HUD2: top-left message (HUDMenu ShowMessage: "Iron Sword added", "You don't have enough magicka"). Returns 0, -1
  * when the queue is full (the rect HUD ignores messages). */
 int osk_hud_message(OskHud *h, const char *text);
+void osk_hud_on_message(void (*said)(const char *text)); /* (tests) hears each one */
 /* Only those messages (they stay up over the menus), added to the list. */
 void osk_hud_messages(OskHud *h, f32 dt, OskHudList *o);
 /* T-HUD2: subtitle in the original box (text_subtitle): words wrapped to the box, the block bottom-aligned

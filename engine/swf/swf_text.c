@@ -42,7 +42,8 @@ const char *swfi_translate(P *p, const char *s) {
         if (c < 0) lo = m + 1;
         else hi = m;
     }
-    return s;
+    /* the sticks' rows of the controls page (ui_swf_journal.c): the game has no words for them */
+    return !strcmp(s, "$Move") || !strcmp(s, "$Look") ? s + 1 : s;
 }
 
 void swf_alias(P *p, const char *key, const char *before) {

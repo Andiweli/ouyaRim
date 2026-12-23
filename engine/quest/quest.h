@@ -130,6 +130,7 @@ typedef struct OskQuestHooks {
     int (*force_greet)(void *user, u32 actor, u32 topic);
     /* T-QUEST8: a script taught the player a spell (Actor.AddSpell) or took it away: the game's spell list */
     void (*player_spell)(void *user, u32 spell, int add);
+    int (*player_knows)(void *user, u32 spell); /* ... which also has what books, perks and the race taught */
     /* Message.Show: the game puts the message on screen; 1 = the player has to press a button, and the script waits for
      * osk_quest_message_done(stack, button). Without the hook the first button counts as pressed. */
     int (*message_show)(void *user, u32 form, const f32 *args, u32 nargs, u32 stack);
@@ -1205,6 +1206,9 @@ void osk_quest_tracked_stat(OskQuestSys *qs, const char *stat, s32 value);
 /* T-QUEST6: `target` had `mgef` (or, mgef 0, an effect with `keyword`) applied in the last 10 s (durations are not
  * tracked). Backs Actor.HasMagicEffect / HasMagicEffectWithKeyword and the matching condition functions. */
 int osk_quest_has_magic_effect(const OskQuestSys *qs, u32 target, u32 mgef, u32 keyword);
+void osk_quest_magic_effect_over(OskQuestSys *qs, u32 target, u32 mgef);  /* this one has left them */
+void osk_quest_magic_effects_died(OskQuestSys *qs, u32 target, int (*outlasts)(u32 mgef)); /* they are dead: all but those that outlast a death have */
+int osk_quest_ability_effect(OskQuestSys *qs, u32 mgef, int on); /* an effect with conditions of an ability the player has: they hold, or no longer */
 int osk_quest_magic_effects_over(OskQuestSys *qs, u32 target, u32 spell); /* the app ended them before their time (0: every spell's): OnEffectFinish */
 /* T-QUEST6: `caster` uses spell / shout `form` at `target` (0 = itself): a Summon Creature effect conjures its NPC_ as
  * a dynamic actor at the target (one living summon per caster). Returns the new actor, 0 when nothing was conjured.
@@ -1260,6 +1264,8 @@ u32 osk_quest_perk_revision(void);
 void osk_quest_player_perk_gone(OskQuestSys *qs, u32 perk);
 int osk_quest_set_perk(OskQuestSys *qs, u32 actor, u32 perk, int on);
 void osk_quest_add_spell(OskQuestSys *qs, u32 actor, u32 spell_or_shout, int add);
+/* ... the app gave the player an ability or took it (a cure, the race, a perk): the scripts of its effects start or end. */
+void osk_quest_player_ability_changed(OskQuestSys *qs, u32 spell, int added);
 u32 osk_quest_equipped_shout(OskQuestSys *qs, u32 actor);
 /* T-CHARS4: same with the NPC_ the actor actually is (a levelled creature's pick; 0 = the ref's base). */
 int osk_quest_actor_hostile_as(OskQuestSys *qs, u32 actor, u32 npc);

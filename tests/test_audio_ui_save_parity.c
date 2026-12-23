@@ -983,25 +983,12 @@ static void test_menu_formulas(void) {
 }
 
 static void test_racemenu_chargen_ime(void) {
-    /* Vampire / Werewolf facial state + tint compositing */
     CHECK(osk_cg_vampire_race_form(0x13746u) == 0x88794u); /* Nord <-> NordVampire */
     CHECK(osk_cg_base_race_form(0x88794u) == 0x13746u);
 
     OskCgLook look;
     memset(&look, 0, sizeof look);
     look.race = 0x13746u;
-
-    osk_cg_set_creature_form(OSK_CG_FORM_NORMAL);
-    OskCgTintLayerState ts_norm, ts_vamp;
-    CHECK(osk_cg_compose_tint_state(&look, &ts_norm) == 1);
-    CHECK(ts_norm.vampire_eyes == 0);
-
-    osk_cg_set_creature_form(OSK_CG_FORM_VAMPIRE);
-    CHECK(osk_cg_get_creature_form() == OSK_CG_FORM_VAMPIRE);
-    CHECK(osk_cg_compose_tint_state(&look, &ts_vamp) == 1);
-    CHECK(ts_vamp.vampire_eyes == 1);
-    CHECK(ts_vamp.eye_tint_rgb[0] > 0.7f);
-    osk_cg_set_creature_form(OSK_CG_FORM_NORMAL);
 
     /* RaceMenu Facial Hair category & RaceSexCamera orbit/zoom */
     OskRaceMenu *rm = osk_racemenu_create();

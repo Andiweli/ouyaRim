@@ -6079,6 +6079,38 @@ void osk_q_ability_start(OskQuestSys *qs, u32 actor, u32 mgef) { /* (no slot: it
     OskScriptValue a[2] = {osk_script_obj(actor, 0), osk_script_obj(actor, 0)};
     osk_script_send_event(qs->vm, osk_script_obj(mgef, 0), osk_script_name(qs->vm, "oneffectstart"), a, 2);
 }
+/* An ability or a disease the player has from now on, or no longer: the scripts of an effect of it start anew, or end. One with
+ * conditions comes and goes with them (the app says so). */
+int osk_quest_ability_effect(OskQuestSys *qs, u32 mgef, int on) {
+    if (!qs || !qs->bind || !mgef || !osk_script_bindings_find(qs->bind, mgef)) return 0;
+    const u32 *had = osk_q_kv(qs, KV_ABILITY, mgef, 0, 0);
+    if ((had && *had) == (on != 0)) return 0;
+    const OskScriptValue a[2] = {osk_script_obj(OSK_PLAYER_REF, 0), osk_script_obj(OSK_PLAYER_REF, 0)};
+    if (on) {
+        if (!osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, mgef, 0)) { /* (they ran before: nothing of that is left) */
+            osk_script_reinit_object(qs->vm, mgef, 0);
+            osk_script_attach_bound(qs->vm, qs->bind, mgef);
+        }
+        u32 *k = osk_q_kv(qs, KV_ABILITY, mgef, 0, 1);
+        if (k) *k = OSK_PLAYER_REF;
+    } else {
+        osk_script_object_unregister(qs->vm, mgef, 0);
+        osk_q_kv_remove(qs, KV_ABILITY, mgef, 0);
+    }
+    osk_script_send_event(qs->vm, osk_script_obj(mgef, 0), osk_script_name(qs->vm, on ? "oneffectstart" : "oneffectfinish"), a, 2);
+    OSK_LOGI("quest: effect %08x of an ability %s", (unsigned)mgef, on ? "starts" : "ends");
+    return 1;
+}
+void osk_q_player_ability(OskQuestSys *qs, u32 spell, int on) {
+    OskRecSpel s;
+    u32 e[4 * 8];
+    if (!qs->cb.form_row || !qs->cb.form_list || !qs->cb.form_row(qs->cb.user, OSK_FOURCC('S', 'P', 'E', 'L'), spell, &s, sizeof s) ||
+        (s.type != OSK_SPEL_ABILITY && s.type != OSK_SPEL_DISEASE && s.type != OSK_SPEL_ADDICTION))
+        return;
+    const u32 n = qs->cb.form_list(qs->cb.user, OSK_FOURCC('S', 'P', 'E', 'L'), s.effects, 4, e, 8);
+    for (u32 i = 0; i < n; i++)
+        if (!on || !(s.cond_mask >> i & 1u)) osk_quest_ability_effect(qs, e[4 * i], on);
+}
 static void fx_script_finish(OskQuestSys *qs, u32 slot) {
     if (!qs->fx_recent[slot].scripted) return;
     qs->fx_recent[slot].scripted = 0;
@@ -6122,6 +6154,7 @@ static int fx_actor(OskQuestSys *qs, OskScriptCall *c, int caster) {
     u32 mgef = c->self.type == OSK_SCR_T_OBJECT ? c->self.v.u : 0, best = ~0u;
     for (u32 i = 0; i < OSK_Q_FX_RECENT; i++)
         if (qs->fx_recent[i].mgef == mgef && mgef && (best == ~0u || qs->fx_recent[i].until > qs->fx_recent[best].until)) best = i;
+    if (best == ~0u && mgef && osk_q_kv(qs, KV_ABILITY, mgef, 0, 0)) { c->ret = osk_script_obj(OSK_PLAYER_REF, 0); return OSK_SCRIPT_DONE; }
     c->ret = osk_script_obj(best == ~0u ? 0 : caster ? qs->fx_recent[best].caster : qs->fx_recent[best].target, 0);
     return OSK_SCRIPT_DONE;
 }

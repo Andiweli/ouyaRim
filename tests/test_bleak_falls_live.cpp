@@ -31,6 +31,8 @@ static bool s_fresh, s_clips, s_talks; // the data: model animations; ambush cli
 // ---- the pad ----
 static u32 s_watch[3]; // things that may begin to move meanwhile: s_moved, and where the player was then
 static bool s_moved;
+static const u32 kMace = 0x3E538; // Ansilvund's: the necromancer who comes for a draugr there may run into its tripwire before the player does
+static bool s_mace_fell;
 static f32 s_moved_at[3], s_least = 1e9f; // s_least: the player's health at its lowest since
 static const OskAppFrame *play(const OskInput &in, int n) {
     OskInput one = in;
@@ -38,6 +40,8 @@ static const OskAppFrame *play(const OskInput &in, int n) {
         F = run(&one, 1);
         one.pressed = 0;
         if (const OskAppCombatInfo *c = osk_app_combat_info()) s_least = std::min(s_least, c->av[0]);
+        OskWorldPropState mace{};
+        s_mace_fell |= s_watch[0] != kMace && osk_world_prop_state(kMace, &mace) && mace.animating;
         for (u32 r : s_watch) {
             OskWorldPropState st{};
             if (s_moved || !r || !osk_world_prop_state(r, &st) || !st.animating) continue;
@@ -764,7 +768,8 @@ static void others() {
                 go(q[0], q[1], q[2]), idle(20), osk_quest_activate(QS(), t.moves, 0x14u);
             }
             idle(150);
-            if (t.wire && !counts(t.pad)) std::printf("  (the property TriggerCount is not bound: %s)\n", t.name);
+            if (t.moves == kMace && s_mace_fell) std::printf("  (someone else set it off before: %s)\n", t.name);
+            else if (t.wire && !counts(t.pad)) std::printf("  (the property TriggerCount is not bound: %s)\n", t.name);
             else {
                 if (t.moves) EXPECT(s_moved);
                 if (t.hurts) EXPECT(s_least < h - 4.f);

@@ -7,7 +7,7 @@
 
 namespace {
 constexpr u32 WOLF = 0x23ABEu, BANDIT = 0x1BCD8u, SPIDER = 0x23AABu, ICE_WRAITH = 0x23AB3u;
-constexpr u32 SOUL_TRAP = 0x4DBA4u, PETTY = 0x2E4E2u, PETTY_FULL = 0x2E4E3u, PARALYSIS = 0xACBBAu, TRAPS = 0x5B45Fu, AURA = 0x7097Bu, ALAIN = 0x1B074u;
+constexpr u32 SOUL_TRAP = 0x4DBA4u, PETTY = 0x2E4E2u, PETTY_FULL = 0x2E4E3u, BLACK = 0x2E500u, BLACK_FULL = 0x2E504u, PARALYSIS = 0xACBBAu, TRAPS = 0x5B45Fu, AURA = 0x7097Bu, ALAIN = 0x1B074u;
 constexpr IgV3 AT = {4000.f, -20000.f, -5170.f};
 u32 spawn(u32 npc, f32 away) {
     const IgV3 p = ig_player();
@@ -53,6 +53,14 @@ void ig_effects(const std::string &data) { // 24
     IG_CHECK(n > 0 && n < 400, "a paralysing sword does so now and then: %d of 400", n);
     app_magic_enchant_strike(IG_PLAYER, TRAPS, foe, nullptr), ig_idle(3);
     IG_CHECK(app_magic_is_soul_trapped(foe), "a sword of soul trapping traps");
+    ig_console("player.additem 2e500 1"); // a black soul gem
+    ig_until(400, [&] { return !app_magic_is_soul_trapped(foe); }), ig_idle(60);
+    IG_CHECK(osk_inv_count(inv, BLACK) == 1 && !osk_actors_is_dead(foe), "it lets go of who lives, and the gem stays empty");
+    app_magic_spell_reaches(IG_PLAYER, SOUL_TRAP, foe, nullptr), ig_idle(5);
+    char kill[32];
+    snprintf(kill, sizeof kill, "%08x.kill", foe), ig_console(kill);
+    IG_CHECK(ig_until(120, [&] { return osk_inv_count(inv, BLACK_FULL) == 1 && !osk_inv_count(inv, BLACK); }), "however it dies, its soul is caught");
+    foe = spawn(BANDIT, 600.f), ig_idle(5);
 
     // ---- who shows how
     app_magic_dispel(foe, 0);
