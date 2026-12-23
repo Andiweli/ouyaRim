@@ -402,6 +402,19 @@ static void prop_pads_scan_cell(u32 cell, const OskWorldCell *c) {
         }
     }
 }
+/* A trap's plate or wire on the next `far` units that way (the test player walks round it, as anybody does who has seen one). */
+static int prop_trap_ahead(const f32 at[3], f32 yaw, f32 far) {
+    for (u32 i = 0; i < s_pads.n; i++) {
+        const PropPad *p = &s_pads.e[i];
+        const f32 dx = p->at[0] - at[0], dy = p->at[1] - at[1], r = p->reach + far + 30.f;
+        if (strncmp(p->pad->model, "traps/", 6) || p->pad->kind == OSK_PROP_PAD_THINGS || dx * dx + dy * dy > r * r || app_thing_gone(p->ref)) continue;
+        for (f32 d = 16.f; d <= far; d += 16.f) {
+            const f32 feet[3] = {at[0] + sinf(yaw) * d, at[1] + cosf(yaw) * d, at[2] - 24.f};
+            if (osk_prop_pad_holds(p->pad, p->m, feet, 26.f, 48.f)) return 1;
+        }
+    }
+    return 0;
+}
 static void prop_pads_body(u32 who, const f32 feet[3], f32 radius, f32 height) {
     for (u32 i = 0; i < s_pads.n; i++) {
         const PropPad *p = &s_pads.e[i];

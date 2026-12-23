@@ -15748,6 +15748,11 @@ static void bot_frame(f32 dt) {
             const int r = bot_edge(QG.walk_yaw + 1.f), le = bot_edge(QG.walk_yaw - 1.f);
             if (r != le) QG.walk_yaw += r ? -0.5f : 0.5f, QG.walk = 1;
         }
+        if (BOT.stuck_t < 3.f && prop_trap_ahead(A.player.pos, QG.walk_yaw, 120.f)) /* round a trap's plates (Mzulft's pistons threw him off the walk each time, mg06 30) */
+            for (int k = 2; k < 14; k++) {
+                const f32 y = QG.walk_yaw + (k & 1 ? -0.2f : 0.2f) * (f32)(k / 2);
+                if (!bot_edge(y) && !prop_trap_ahead(A.player.pos, y, 120.f)) { QG.walk_yaw = y; break; }
+            }
     }
     static f32 wedge[2], longer;
     if (BOT.stuck_t > 6.f) {
