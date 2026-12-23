@@ -163,6 +163,8 @@ static const Step k_steps[] = {
     {"MGRAppJzargo01", 20, 20, OSK_SIDE_CAST, 0, 0x967E3u, 0}, {"MGRAppJzargo01", 20, 20, OSK_SIDE_VISIT, 0xC2705u, 90, 0},
     /* the blood of five elven peoples: a Falmer of Shimmermist Cave, and bodies that lie about (High Elf, Orc, Wood Elf, Dark Elf) */
     {"FreeformIvarstead01", 20, 20, OSK_SIDE_USE, 0x6F596u, 0, 0}, {"FreeformIvarstead01", 20, 20, OSK_SIDE_USE, 0x6F597u, 0, 0}, /* (Shroud Hearth's three gates: the second lever and the third) */
+    {"RelationshipMarriage", 15, 15, OSK_SIDE_WEAR, 0, 0xC891Bu, 0}, {"RelationshipMarriage", 15, 15, OSK_SIDE_TALK, 0x65AB3u, 0x74DDBu, 0}, {"RelationshipMarriage", 15, 15, OSK_SIDE_TALK, 0x65AB3u, 0x74DDAu, 0}, /* (he asks Temba, whose bear pelts he brought: she must be a friend) */
+    {"RelationshipMarriage", 20, 20, OSK_SIDE_TALK, 0x19DD5u, 0x26AE7u, 0}, {"RelationshipMarriage", 30, 30, OSK_SIDE_WAIT, 0, 8, 1},
     {"DA04", 40, 40, OSK_SIDE_TALK, 0x3278Eu, 0, 0}, /* (the eye in the way out lets nobody by who has not heard him) */
     {"DA04", 40, 40, OSK_SIDE_KILL, 0x530C4u, 0, 0}, {"DA04", 40, 40, OSK_SIDE_USE, 0x530C4u, 1, 0},
     {"DA04", 40, 40, OSK_SIDE_USE, 0x5569Fu, 1, 0}, {"DA04", 40, 40, OSK_SIDE_USE, 0x16A19u, 1, 0},

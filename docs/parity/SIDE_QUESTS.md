@@ -14,7 +14,7 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. From one place to another he goes as by fast travel, whether he has been there or not. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**342 of 365 are played to the end**, 12 more with a hand, 11 are not; 20 are cut.
+**344 of 365 are played to the end**, 12 more with a hand, 9 are not; 20 are cut.
 
 ## Companions: 21 of 22
 
@@ -300,7 +300,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | CWMiscObj | cut |  | nothing in the game's data starts it |
 | CWPostWhiterunObj | yes | 100 |  |
 
-## Freeform and favors: 103 of 107
+## Freeform and favors: 105 of 107
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -323,7 +323,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | Favor205 | yes | 200 |  |
 | Favor250 | yes | 20 |  |
 | Favor252 | yes | 20 |  |
-| Favor253 | no |  | stage 0, not running: 2400 s without a new stage, at (20936 -7457 -3616) cell 00000000 world 0001a26f |
+| Favor253 | no |  | stage 0, not running: 2400 s without a new stage, at (20932 -7444 -3616) cell 00000000 world 0001a26f |
 | Favor254 | no | 200 | the run's time was up at stage 200 |
 | Favor255 | yes | 20 |  |
 | Favor256 | yes | 20 |  |
@@ -402,8 +402,8 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | FreeformWinterholdA | cut | 20 | Birna's jar, which its last stage asks for, lies only in the developers' own container |
 | HousePurchase | yes |  |  |
 | JailQuest | yes |  |  |
-| RelationshipMarriage | no | 15 | stage 15, running: 2400 s without a new stage, at (-194 -910 1) cell 00016a0e world 00037edf |
-| RelationshipMarriageFIN | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| RelationshipMarriage | yes | 250 |  |
+| RelationshipMarriageFIN | yes | 25 |  |
 | RoriksteadFreeform | yes | 30 |  |
 | SolitudeFreeform01 | yes | 200 |  |
 | SolitudeFreeform02 | yes | 200 |  |

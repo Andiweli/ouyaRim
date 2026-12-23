@@ -1185,7 +1185,7 @@ static int sp_choice(OskQuestSys *qs, u32 q, const OskDialogueView *v) {
         for (u32 i = 0; i < v->nchoices; i++) if (v->choice_topic[i] == 0x2E2D1u) return extra++, (int)i; /* "I'm ready for some extra work." first (he may have none: a town's great one came of it) */
     for (u32 i = 0; g_sp_goal && i < v->nchoices; i++) {
         if (g_sp_goal->how == OSK_SIDE_ARREST && v->choice_topic[i] == 0x267DDu) return (int)i; /* "I submit. Take me to jail." */
-        if (v->choice_topic[i] == 0xE38BBu || v->choice_topic[i] == 0x6F206u) return (int)i; /* "I'm sure. The Blades need new members." (three times); "Sure, I can teach you." */
+        if (v->choice_topic[i] == 0xE38BBu || v->choice_topic[i] == 0x6F206u || v->choice_topic[i] == 0x75C9Du) return (int)i; /* "I'm sure. The Blades need new members." (three times); "Sure, I can teach you."; "I do. Now and forever." */
     }
     int c = replay_choice(qs, q, v);
     const OskRecInfo *line = c < 0 && v->info ? (const OskRecInfo *)osk_rec_find(qs->t.info, v->info) : NULL;
