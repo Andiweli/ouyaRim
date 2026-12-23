@@ -2084,6 +2084,7 @@ static void update_hand(OskMagic *m, int h, const OskMagicFrameIn *in) {
     case OSK_MAGIC_ST_CASTING:
         if (!held || !in->ready || (cost > 0.f && (mp < cost * in->dt || mp <= 0.f))) {
             stop_loop(m, c);
+            if (held && in->ready) c->fizzled = 1, m->st.fizzles++; /* it ran dry */
             c->state = OSK_MAGIC_ST_IDLE;
             c->t = 0.f;
             c->stream_len = 0.f;

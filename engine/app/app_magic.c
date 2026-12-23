@@ -1206,7 +1206,7 @@ static void body_hands(void) {
     for (int h = 0; h < OSK_MAGIC_HANDS; h++) {
         const OskMagicCaster *c = &M.m.hand[h];
         if ((M.equipped[h] < 0 && !M.staff_ench[h]) || !c->spell) continue;
-        hands[h].kind = spell_body_kind(c->spell); /* (a staff: as the spell it casts; the player has no staff clips) */
+        hands[h].kind = spell_body_kind(c->spell); /* (a staff: as the spell it casts, with the staff's own clips) */
         hands[h].dual = c->dual;
         switch (c->state) {
         case OSK_MAGIC_ST_CHARGING: hands[h].state = OSK_BODY_MAG_CHARGING; break;
@@ -2672,6 +2672,7 @@ static void staff_charge_frame(int after) {
         c->staff_cost = osk_ench_charge_drain(M.staff_spell[h].base_cost > 0.f ? M.staff_spell[h].base_cost : cost, skill, fort);
     }
 }
+int app_magic_hand_spell(int hand) { return M.ok && hand >= 0 && hand < OSK_MAGIC_HANDS && M.equipped[hand] >= 0; }
 int app_magic_set_staff(int hand, u32 weapon, u32 ench) {
     if (!M.ok || hand < 0 || hand >= OSK_MAGIC_HANDS) return 0;
     if (!weapon || !ench) weapon = ench = 0;
@@ -2845,8 +2846,17 @@ void app_magic_post_body(const AppMagicFrame *f, OskFrameView *view, OskDrawList
         for (int h = 0; h < OSK_MAGIC_HANDS; h++) hand_fz += M.m.hand[h].fizzled;
         u32 d = M.m.st.fizzles - M.fizzles_seen;
         M.fizzles_seen = M.m.st.fizzles;
-        if (hand_fz) M.ev_magicka = 1;
-        if (d > hand_fz) M.ev_shout = 1;
+        /* MagicFailSound / ShoutFailSound (DOBJ), and why: a text comes once in five seconds (TESV.exe 0x8997a0) */
+        static f32 said[2] = {99.f, 99.f};
+        said[0] += dt, said[1] += dt;
+        for (int h = 0; h < OSK_MAGIC_HANDS; h++) {
+            if (!M.m.hand[h].fizzled) continue;
+            const int staff = M.m.hand[h].spell && M.m.hand[h].spell->staff;
+            if (!staff) M.ev_magicka = 1;
+            h_sound(NULL, 0x0003D0D3u, M.m.hand[h].origin, 0);
+            if (said[staff] > 5.f) said[staff] = 0.f, osk_app_message(staff ? "Your item has insufficient charge" : "You don't have enough Magicka");
+        }
+        if (d > hand_fz) M.ev_shout = 1, h_sound(NULL, 0x0010FAE5u, f->feet, 0);
     }
     { /* T-SKILLS: report school XP: at once for releases, about once a second while a concentration spell casts */
         int casting = M.m.hand[0].state == OSK_MAGIC_ST_CASTING || M.m.hand[1].state == OSK_MAGIC_ST_CASTING;

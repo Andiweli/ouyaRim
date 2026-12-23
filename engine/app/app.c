@@ -6098,7 +6098,7 @@ static void cb_arrows_frame(OskAppFrame *F, f32 dt) {
     pc->has_ammo = CB.ammo_form && osk_inv_count(inv, CB.ammo_form) > 0;
     if (pc->no_ammo) {
         pc->no_ammo = 0;
-        osk_hud_message(&CB.hud, "You have no arrows.");
+        osk_hud_message(&CB.hud, pc->crossbow ? "No bolts equipped." : "No arrows equipped."); /* sNoBolts, sNoArrows */
     }
     if (pc->shot) {
         pc->shot = 0;
@@ -11288,10 +11288,13 @@ static int items_q_equipped_type(void *u, u32 actor, int hand) {
     if (actor != OSK_FORM_PLAYER) return -1;
     OskInvEquipStats es;
     osk_inv_equip_stats(&es);
-    if (hand == 0) return es.shield ? 10 : 0; /* left hand: the shield (spells / torches in the left hand: not kept) */
-    if (!es.weapon || !CB.weap.ok) return 0;
+    if (app_magic_hand_spell(hand == 0 ? 0 : 1)) return 9;
+    if (hand == 0 && es.torch) return 11;
+    if (hand == 0 && es.shield) return 10;
+    const u32 weapon = hand == 0 ? es.offhand_weapon : es.weapon;
+    if (!weapon || !CB.weap.ok) return 0;
     OskRecWeap w;
-    if (!osk_rec_lookup_row(&CB.weap, osk_item_base(es.weapon), &w, sizeof w)) return 0;
+    if (!osk_rec_lookup_row(&CB.weap, osk_item_base(weapon), &w, sizeof w)) return 0;
     return w.anim_type == 9 ? 12 : w.anim_type <= 8 ? (int)w.anim_type : 0;
 }
 static int items_q_remove_all(void *u, u32 container, u32 transfer_to, int remove_quest) {
