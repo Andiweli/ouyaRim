@@ -1218,6 +1218,16 @@ const OskRecNpc *osk_q_actor_npc_part_as(const OskQuestSys *qs, u32 actor, u32 n
     return n ? n : own;
 }
 const OskRecNpc *osk_q_actor_npc_part(const OskQuestSys *qs, u32 actor, u32 tpl_flag) { return osk_q_actor_npc_part_as(qs, actor, 0, tpl_flag); }
+/* the person a levelled one turned out to be: scripts ask it for his race and sex (DA04's Falmer had none) */
+static int a_leveled_base(OskScriptCall *c, void *u) {
+    OskQuestSys *qs = QS(u);
+    const u32 ref = sref(qs, c), base = osk_q_ref_base(qs, ref);
+    u32 list = 0, l = 0;
+    if (base && ref != OSK_PLAYER_REF) part_walk(qs, base, OSK_TPL_TRAITS, &list);
+    if (list && qs->people) l = osk_q_entry(qs, ref, base);
+    if (list && !l && qs->wf.actor_traits_npc) l = qs->wf.actor_traits_npc(qs->wf.user, ref);
+    return ret_o(c, l ? l : base);
+}
 static void faction_set(OskQuestSys *qs, u32 actor, u32 faction, s32 rank) {
     u32 *v = osk_q_kv(qs, KV_FACTION, actor, faction, 1);
     if (v) *v = (u32)(rank + 1000);
@@ -1975,7 +1985,7 @@ static const NativeDef kNatives[] = {
     {"Actor", "GetLevel", a_get_level}, {"Game", "AdvanceSkill", g_advance_skill},
     {"Game", "IncrementSkill", g_increment_skill}, {"Game", "IncrementSkillBy", g_increment_skill_by}, {"Actor", "IsDead", a_is_dead}, {"Actor", "Kill", a_kill},
     {"Actor", "KillEssential", a_kill}, {"Actor", "Resurrect", a_resurrect}, {"Actor", "GetActorBase", a_actor_base},
-    {"Actor", "GetLeveledActorBase", a_actor_base}, {"Actor", "IsInFaction", a_in_faction},
+    {"Actor", "GetLeveledActorBase", a_leveled_base}, {"Actor", "IsInFaction", a_in_faction},
     {"Actor", "GetFactionRank", a_faction_rank}, {"Actor", "AddToFaction", a_add_faction},
     {"Actor", "RemoveFromFaction", a_remove_faction}, {"Actor", "SetFactionRank", a_set_faction_rank},
     {"Actor", "ModFactionRank", a_mod_faction_rank}, {"Actor", "SetRestrained", a_restrained}, {"Actor", "SetGhost", a_ghost}, {"ObjectReference", "IgnoreFriendlyHits", a_ignore_friend},

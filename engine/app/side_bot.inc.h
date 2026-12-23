@@ -120,7 +120,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     }
     if (g->how == OSK_SIDE_CAST && osk_quest_ref_disabled(qs, g->ref)) { if (SIDE.hit || SIDE.t > g->secs) side_done(SIDE.hit ? "done, and gone" : "not there"); return; }
     if (g->how == OSK_SIDE_WAIT) {
-        if (bot_foe()) { SIDE.wait_t = 1.f; if (SIDE.t > 120.f) side_done("a fight"); return; }
+        if (bot_foe() && !g->more) { SIDE.wait_t = 1.f; if (SIDE.t > 120.f) side_done("a fight"); return; }
         if (g->secs > 0.f) { if (SIDE.t > g->secs) side_done("stood about"); return; }
         const u32 n = (u32)ceilf(g->hours);
         if ((SIDE.wait_t -= dt) > 0.f) return;
@@ -136,6 +136,9 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         if (g->how == OSK_SIDE_TALK && osk_quest_ref_dead(qs, g->ref)) { side_done("is dead"); return; }
         if (g->how == OSK_SIDE_LOOT) SIDE.kill = osk_quest_ref_dead(qs, g->ref) ? 0 : g->ref;
     }
+    const int choice = g->how == OSK_SIDE_USE && g->item && osk_quest_ref_is_actor(qs, g->ref); /* (his blood, once he is dead) */
+    if (SIDE.t <= dt) s_pc.did = 0;
+    if (choice) SIDE.kill = osk_quest_ref_dead(qs, g->ref) ? 0 : g->ref;
     if (g->how == OSK_SIDE_KILL) SIDE.kill = g->ref;
     if (g->how == OSK_SIDE_TAKE && osk_quest_ref_container(qs, g->ref) == 0x14u) { side_done("has it"); return; }
     if (SIDE.talked) { side_done("talked"); return; }
@@ -150,9 +153,10 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     }
     if (!side_targets(qs, &t, 1)) return;
     const f32 dx = t.pos[0] - A.player.pos[0], dy = t.pos[1] - A.player.pos[1], dz = t.pos[2] - A.player.pos[2], d = hypotf(dx, dy);
-    const int here = t.in_player_space && !(t.door && g->how != OSK_SIDE_LEAVE), at = here && d < (g->how != OSK_SIDE_CAST ? 200.f : SIDE.casts ? 170.f : osk_quest_ref_is_actor(qs, g->ref) ? 800.f : 450.f) && fabsf(dz) < 220.f;
+    const int here = t.in_player_space && !(t.door && g->how != OSK_SIDE_LEAVE), at = here && d < (g->how != OSK_SIDE_CAST ? 200.f : osk_quest_ref_is_actor(qs, g->ref) ? 800.f / (f32)(1 + SIDE.casts) : SIDE.casts ? 170.f : 450.f) && fabsf(dz) < 220.f;
     if (g->how == OSK_SIDE_VISIT && here && d < (g->item ? (f32)g->item : 1200.f)) { /* (item: how near) */ side_done("there"); return; }
-    if (g->how != OSK_SIDE_CAST && (IT.target.ref == g->ref || DR.target_ref == g->ref || s_use.ref == g->ref) && at) SIDE.hit = 1;
+    if (choice) SIDE.hit = SIDE.used = s_pc.did == g->ref;
+    else if (g->how != OSK_SIDE_CAST && (IT.target.ref == g->ref || DR.target_ref == g->ref || s_use.ref == g->ref) && at) SIDE.hit = 1;
     SIDE.at_t = at ? SIDE.at_t + dt : 0.f;
     if (SIDE.kill) {
         s_side_kill = here && d < (s_side_kill ? 600.f : 280.f) && fabsf(dz) < 150.f ? SIDE.kill : 0; /* (his blows: bot_foe has them as a foe) */
@@ -214,7 +218,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     }
     case OSK_SIDE_CAST:
         if (!SIDE.hit) {
-            const f32 at_[3] = {t.pos[0], t.pos[1], t.pos[2] + (osk_quest_ref_is_actor(qs, g->ref) ? 70.f : 10.f)};
+            const f32 at_[3] = {t.pos[0], t.pos[1], t.pos[2] + (osk_quest_ref_is_actor(qs, g->ref) ? 45.f : 10.f)};
             if (SIDE.at_t > (g->secs > 0.f ? 0.1f : 1.f) && bot_cast_start(g->item, at_)) SIDE.hit = 1;
             else if (SIDE.at_t > 3.f) side_done("cannot cast it");
         } else if (s_bot_spell_on == g->ref && osk_quest_ref_is_actor(qs, g->ref)) side_done("done");
@@ -222,7 +226,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
             if (s_bot_spell_on == g->ref || ++SIDE.casts > 4) side_done(SIDE.casts <= 4 ? "done" : "done, on something else");
             else SIDE.hit = 0, SIDE.at_t = 0.f; /* something was in between: from closer by */
         }
-        else if (osk_quest_ref_is_actor(qs, g->ref)) memcpy(s_bot_spell.at, t.pos, 12), s_bot_spell.at[2] += 70.f; /* (he moves) */
+        else if (osk_quest_ref_is_actor(qs, g->ref)) memcpy(s_bot_spell.at, t.pos, 12), s_bot_spell.at[2] += 45.f; /* (he moves) */
         break;
     case OSK_SIDE_BREAK:
         if (SIDE.at_t > 1.f && s_bot_break.t <= 0.f) {

@@ -6534,7 +6534,7 @@ static int bot_cast_start(u32 what, const f32 at[3]) {
     const int on = staff && osk_inv_is_equipped(what); /* (in his hand from the last time: straight on) */
     if (staff && !on) app_magic_weapon_taken();
     if (staff ? !on && !osk_inv_equip(what, 1) && !osk_inv_is_equipped(what) : !app_magic_equip_spell(1, what)) return 0;
-    s_bot_spell.t = 6.f + app_magic_charge_time(what), s_bot_spell.full = s_bot_spell.t - 1.5f, s_bot_spell.wait = on ? 0.2f : 1.5f, s_bot_spell.aim = at != NULL, s_bot_spell.staff = staff;
+    s_bot_spell.t = (on ? 2.5f : 6.f) + app_magic_charge_time(what), s_bot_spell.full = s_bot_spell.t - 1.5f, s_bot_spell.wait = on ? 0.2f : 1.5f, s_bot_spell.aim = at != NULL, s_bot_spell.staff = staff;
     if (at) memcpy(s_bot_spell.at, at, 12);
     return 1;
 }

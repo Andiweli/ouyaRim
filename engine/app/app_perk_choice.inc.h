@@ -5,12 +5,13 @@
 #define PERK_CHOICES 6
 enum { PC_BODY, PC_PERSON, PC_LOCK };
 static struct {
-    u32 ref, skip, n; /* skip: the usual was picked, it is not asked again */
+    u32 ref, skip, n, did; /* skip: the usual was picked, it is not asked again; did: on whom a choice ran last */
     int kind, wanted; /* wanted: the test player's pick (1.. = the n-th choice), 0: the usual */
     struct { u32 perk, spell; u16 fragment; char label[64]; } c[PERK_CHOICES];
 } s_pc;
 
 static void perk_choice_run(u32 i) {
+    s_pc.did = s_pc.ref;
     OskQuestSys *qs = osk_quest_app_sys();
     OSK_LOGI("items: \"%s\" on %08x (perk %08x)", s_pc.c[i].label, (unsigned)s_pc.ref, (unsigned)s_pc.c[i].perk);
     if (s_pc.c[i].spell) app_magic_script_cast(0x14u, s_pc.c[i].spell, s_pc.ref, script_spell_hit);

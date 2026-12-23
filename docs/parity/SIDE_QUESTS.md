@@ -12,7 +12,7 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**184 of 375 are played to the end**, 53 more with a hand, 138 are not; 10 are cut.
+**187 of 375 are played to the end**, 54 more with a hand, 134 are not; 10 are cut.
 
 ## Companions: 17 of 23
 
@@ -44,7 +44,7 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | CompanionsRadiantMiscObjective | cut |  | nothing in the game's data sets another stage of it |
 | C00VilkasTrainingQuest | no | 200 | stage 200, not running: no way on, at (1497 -1340 31) cell 0007947a world 0001a26f |
 
-## College of Winterhold: 8 of 33
+## College of Winterhold: 10 of 33
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -57,7 +57,7 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | MG08 | no |  | not played yet |
 | MGR21 | yes | 200 |  |
 | MGR30 | no |  | did not begin: stage 0, not running: no way on, at (37 -2523 -48) cell 0001380e world 0000003c |
-| MGRAppJzargo01 | no | 20 | stage 20, running: no way on, at (117960 122105 -10536) cell 00000000 world 0000003c; open objective: 20 "Test J'zargo's Flame Cloak spell on the undead (0/3)" |
+| MGRAppJzargo01 | yes | 200 |  |
 | MGRAppOnmund01 | yes | 200 |  |
 | MGRArniel01 | helped | 200 | set down behind the door 520 units on: no way there on foot |
 | MGRArniel02 | yes | 200 |  |
@@ -65,9 +65,9 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | MGRArniel04 | no |  | did not begin: stage 0, not running: no way on, at (37 -2523 -48) cell 0001380e world 0000003c |
 | MGRRogue | no |  | did not begin: stage 0, not running: no way on, at (814 -2728 0) cell 0001380e world 0000003c |
 | MGRejoinQuest | no |  | did not begin: stage 0, not running: no way on, at (37 -2523 -48) cell 0001380e world 0000003c |
-| MGRitual01 | no | 10 | stage 10, running: no way on, at (-133719 23384 -4433) cell 00000000 world 0000003c; open objective: 10 "Complete the book Powers of the Elements" |
-| MGRitual02 | helped | 200 | 000b323c (base 000b3238, 142 away, 1 up) never under the crosshair |
-| MGRitual03 | no | 10 | stage 10, running: no way on, at (113835 111673 -6909) cell 00000000 world 0000003c; open objective: 10 "Summon and subdue an Unbound Dremora" |
+| MGRitual01 | helped | 200 | set down behind the door 3929 units on: no way there on foot |
+| MGRitual02 | helped | 200 | 000b323d (base 000b3239, 108 away, -11 up) never under the crosshair |
+| MGRitual03 | yes | 200 |  |
 | MGRitual04 | helped | 200 | set down behind the door 1318 units on: no way there on foot |
 | mg06 | no |  | not played yet |
 | MG01Pointer | yes | 200 |  |
@@ -80,7 +80,7 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | MGR20B | no |  | did not begin: stage 0, not running: no way on, at (117218 112478 -7744) cell 00000000 world 0000003c |
 | MGRAppBrelyna01 | yes | 200 |  |
 | MG03_dunFellglowKeepQST | no |  | did not begin: stage 0, not running: 2400 s without a new stage, at (2544 -495 107) cell 00015283 world 0000003c |
-| MGRitual05 | helped | 200 | set down behind the door 7791 units on: no way there on foot |
+| MGRitual05 | helped | 200 | set down 213713 units on: no way there on foot |
 
 ## Thieves Guild: 17 of 34
 
@@ -177,13 +177,13 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | DA05 | helped | 200 | set down behind the door 1183 units on: no way there on foot |
 | DA06 | yes | 200 |  |
 | DA07 | helped | 100 | set down behind the door 340 units on: no way there on foot |
-| DA08 | no |  | did not begin: stage 0, running: no way on, at (54843 -35900 23464) cell 00000000 world 0000003c |
+| DA08 | no | 30 |  |
 | DA09 | no | 300 | stage 300, running: 2400 s without a new stage, at (-88264 99791 -7986) cell 00000000 world 0000003c; open objective: 20 "Guide Meridia's Light through the temple" |
-| DA10 | no |  | did not begin: stage 0, not running: no way on, at (-175244 5784 -3326) cell 00000000 world 00016d71 |
-| DA11 | no |  | did not begin: stage 0, running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
+| DA10 | no |  | did not begin: stage 0, not running: no way on, at (-176001 5817 -3165) cell 00000000 world 00016d71 |
+| DA11 | no | 50 | stage 50, running: 2400 s without a new stage, at (-1080 -4809 -229) cell 00015227 world 0000003c; open objective: 50 "Kill Verulus" |
 | DA13 | helped | 100 | set down behind the door 6876 units on: no way there on foot |
 | DA14 | yes | 200 |  |
-| DA15 | no | 100 | stage 100, running: 2400 s without a new stage, at (5412 -841 998) cell 00000000 world 00034240; open objective: 100 "Use the Wabbajack to escape from Pelagius's Mind" |
+| DA15 | no | 100 | stage 100, running: 2400 s without a new stage, at (5832 5868 987) cell 00000000 world 00034240; open objective: 100 "Use the Wabbajack to escape from Pelagius's Mind" |
 | DA16 | helped | 200 | set down behind the door 12993 units on: no way there on foot |
 | DA01Intro | yes | 100 |  |
 | DA03Start | yes | 200 |  |
@@ -195,7 +195,7 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | DA15Rumor | yes | 20 |  |
 | Da13Intro | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 
-## Holds and towns: 16 of 39
+## Holds and towns: 17 of 39
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -205,7 +205,7 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | BardsCollegeLute | helped | 200 | 0004bae2 (base 00022f54, 32 away, -3 up) never under the crosshair |
 | MQ201RecoverGearMISC | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | MQ306 | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
-| MS01MiscObjectives | no | 20 |  |
+| MS01MiscObjectives | yes |  |  |
 | MS05Rumor | yes | 20 |  |
 | MS05Start | yes | 10 |  |
 | MS06Rumor | yes | 20 |  |
@@ -217,7 +217,7 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | T03Intro | yes | 20 |  |
 | MS06Start | helped | 250 | set down behind the door 7036 units on: no way there on foot |
 | T01 | yes | 200 |  |
-| T03 | no | 40 | stage 40, running: 2400 s without a new stage, at (19244 -7427 -3595) cell 00000000 world 0000003c; open objective: 40 "Retrieve Eldergleam sap" |
+| T03 | no | 40 | stage 40, running: 2400 s without a new stage, at (117866 -18091 177) cell 00000000 world 0003a9d6; open objective: 40 "Retrieve Eldergleam sap" |
 | t02 | yes | 200 |  |
 | BardsCollegePoeticEdda | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | MS01 | helped | 95 | set down behind the door 400 units on: no way there on foot |
@@ -227,7 +227,7 @@ it, for he does not trade. What is to be made is really made at the forge, the w
 | MS05 | helped | 300 | set down behind the door 9029 units on: no way there on foot |
 | MS06 | no |  | did not begin: stage 0, not running: no way on, at (-1583 -1124 -330) cell 000ac5d2 world 0000003c |
 | MS07 | helped | 250 | set down behind the door 568 units on: no way there on foot |
-| MS08 | no | 175 | stage 175, running: 2400 s without a new stage, at (22741 -7670 -3508) cell 00000000 world 0001a26f; open objective: 100 "Kill Kematu"; 175 "Lead Saadia to the Whiterun Stables" |
+| MS08 | no | 25 | stage 25, running: 2400 s without a new stage, at (2104 736 7216) cell 000580a2 world 0001a26f; open objective: 21 "Inform the Alik'r of Saadia's location"; 25 "Talk to the Alik'r Prisoner" |
 | MS09 | helped | 200 | set down behind the door 3903 units on: no way there on foot |
 | MS10 | yes |  |  |
 | MS11 | helped | 100 | 000d56a4 (base 00021683, 57 away, -49 up) never under the crosshair |

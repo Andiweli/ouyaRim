@@ -70,13 +70,36 @@ static const Step k_steps[] = {
     {"DA04", 40, 40, OSK_SIDE_KILL, 0x530C4u, 0, 0}, {"DA04", 40, 40, OSK_SIDE_USE, 0x530C4u, 1, 0},
     {"DA04", 40, 40, OSK_SIDE_USE, 0x5569Fu, 1, 0}, {"DA04", 40, 40, OSK_SIDE_USE, 0x16A19u, 1, 0},
     {"DA04", 40, 40, OSK_SIDE_USE, 0x44CC4u, 1, 0}, {"DA04", 40, 40, OSK_SIDE_USE, 0x99804u, 1, 0},
-    /* Pelagius' mind, with the Wabbajack: a bodyguard at the arena, his sleep and each nightmare that comes, his anger and his confidence */
-    {"DA15", 50, 50, OSK_SIDE_TRIGGER, 0x85C55u, 0, 0},
-#define WABBAJACK(ref) {"DA15", 100, 100, OSK_SIDE_CAST, ref, 0x9B2B2u, 0}
-#define NIGHTMARE(ref) WABBAJACK(0x9F82Cu), {"DA15", 100, 100, OSK_SIDE_CAST, ref, 0x9B2B2u, 6}
-    WABBAJACK(0x9F85Fu), NIGHTMARE(0x9F835u), NIGHTMARE(0x9F832u), NIGHTMARE(0x9F834u), NIGHTMARE(0x9F833u), NIGHTMARE(0x9F83Cu),
-    WABBAJACK(0x9F850u), WABBAJACK(0x9F855u), WABBAJACK(0x9F843u), WABBAJACK(0x9F853u),
+    {"DA15", 50, 50, OSK_SIDE_TRIGGER, 0x85C55u, 0, 0}, /* (Sheogorath's tea: over to him) */
+    /* the Whispering Door: Hulda's rumour, and the Jarl asked about his child */
+    {"DA08", 0, 0, OSK_SIDE_TALK, 0x1A66Eu, 0, 0}, {"DA08", 0, 0, OSK_SIDE_TALK, 0x1A677u, 0, 0},
+    /* the House of Horrors opens to who comes to Markarth again after the murder in the market */
+    {"DA10", 0, 0, OSK_SIDE_VISIT, 0x1B38Du, 1500, 0}, {"DA10", 0, 0, OSK_SIDE_WAIT, 0, 0, -90}, {"DA10", 0, 0, OSK_SIDE_VISIT, 0x199B1u, 300, 0},
+    {"DA10", 0, 0, OSK_SIDE_VISIT, 0x1B38Du, 1500, 0},
+    /* the Eldergleam: its roots give way to Nettlebane, from the bottom up to the tree */
+#define ROOT(ref) {"T03", 40, 40, OSK_SIDE_WEAR, 0, 0x1C492u, 0}, {"T03", 40, 40, OSK_SIDE_BREAK, ref, 0, 0}
+    ROOT(0x15CB3u), ROOT(0x5B611u), ROOT(0x15CB2u), ROOT(0x7873Eu), ROOT(0x41511u), ROOT(0x15CBBu), ROOT(0x15CB7u), {"T03", 40, 40, OSK_SIDE_USE, 0x79AF9u, 0, 0},
+    /* Kematu at the stables instead of Saadia */
+    {"MS08", 175, 175, OSK_SIDE_KILL, AL(6), 0, 0}, {"MS08", 199, 199, OSK_SIDE_TALK, AL(0), 0, 0},
 };
+/* Pelagius' mind, with the Wabbajack: his bodyguard at the arena; his sleep and each nightmare that comes, all five of them within
+ * two minutes and a half; the bully and Pelagius' fear, two of each */
+static int pelagius(OskQuestSys *qs, OskSideGoal *g) {
+    static const u32 mares[] = {0x9F835u, 0x9F832u, 0x9F834u, 0x9F833u, 0x9F83Cu}, anger[] = {0x9F850u, 0x9F855u, 0x9F843u, 0x9F853u};
+    static int slept; /* he was hit last: a nightmare is on its way */
+    u32 ref = 0;
+    if (osk_quest_get_stage(qs, 0xB3B1Cu) < 40) ref = 0x9F85Fu;
+    for (u32 i = 0; !ref && i < 4 && osk_quest_get_stage(qs, 0xB3B44u) < 40; i++) if (!osk_quest_ref_disabled(qs, anger[i])) ref = anger[i];
+    if (!ref && osk_quest_get_stage(qs, 0xB3B1Du) < 40) {
+        for (u32 i = 0; !ref && i < 5; i++) if (!osk_quest_ref_disabled(qs, mares[i])) ref = mares[i];
+        if (!ref && slept) { slept = 0, g->how = OSK_SIDE_WAIT, g->secs = 2.f, g->more = 1; return 1; }
+        slept = !ref;
+        if (!ref) ref = 0x9F82Cu;
+    }
+    if (!ref || !put(qs, g, OSK_SIDE_CAST, ref, 0x9B2B2u)) return 0;
+    g->secs = 1.f, g->more = 1;
+    return 1;
+}
 static u32 alias_ref(OskQuestSys *qs, u32 quest, u32 id) {
     const int q = osk_q_index(qs, quest);
     const OskRecQuestAlias *a = q < 0 ? NULL : (const OskRecQuestAlias *)osk_q_list(qs->t.qust, qs->qrows[q].aliases, 16);
@@ -109,9 +132,10 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
 int side_puzzle(OskQuestSys *qs, u32 quest, s32 stage, OskSideGoal *g) {
     static u32 tries, was, at;
     if (was != quest * 1000u + (u32)stage) was = quest * 1000u + (u32)stage, tries = at = 0;
-    if (++tries > 60) return 0;
+    if (++tries > (stage == 100 ? 200u : 60u)) return 0;
     const char *id = osk_quest_edid(qs, quest);
     if (!strcmp(id, "mg06") && stage == 50) return oculory(qs, g);
+    if (!strcmp(id, "DA15") && stage == 100) return pelagius(qs, g);
     for (u32 i = 0; i < 40; i++) {
         const int r = steps(qs, quest, id, stage, at, g);
         if (r) at++;
