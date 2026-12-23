@@ -29,7 +29,7 @@ LINES = {  # quests that follow each other (the rest are played one by one)
     "hold_rift": ("", "FreeformRiften01 FreeformRiften02 FreeformRiften03 FreeformRiften04 t02 FreeformRiften05 FreeformRiften06 FreeformRiften07 FreeformRiften08 "
                   "FreeformRiften10 FreeformRiften11 FreeformRiften12 FreeformRiften13 FreeformRiften14 FreeformRiften15 FreeformRiften16 FreeformRiften17 "
                   "FreeformRiften18 FreeformRiften19 FreeformRiften20 FreeformRiften21 FreeformRiften22 FreeformRiften09 FreeformHeartwoodMill FreeformIvarstead02 FreeformRiftenThane"),
-    "hold_haafingar": ("", "SolitudeFreeform04 SolitudeFreeform01 SolitudeFreeform02 SolitudeFreeform03 SolitudeFreeform06 FreeformDragonBridge01 Favor104 Favor109 Favor252"),
+    "hold_haafingar": ("", "SolitudeFreeform04 SolitudeFreeform01 SolitudeFreeform02 SolitudeFreeform03 SolitudeFreeform06 FreeformDragonBridge01 Favor104 Favor109 MS06Start MS06 SolitudeFreeform07 Favor252"),
     "hold_whiterun": ("", "FreeformWhiterunQuest01 FreeformWhiterunQuest02 FreeformWhiterunQuest03 FreeformWhiterunQuest04 FreeformWhiterunQuest05 FreeformRiverwood01 RoriksteadFreeform Favor253"),
     "hold_eastmarch": ("", "FreeformWindhelmA FreeformSalviusFarmA Favor019 Favor013 Favor204 FreeformShipsWindhelm FreeformKynesgroveA Favor254"),
     "hold_hjaalmarch": ("", "FreeformMorthalB FreeformStonehillsA MS14 Favor001 Favor255"),
@@ -44,7 +44,6 @@ LINES = {  # quests that follow each other (the rest are played one by one)
     "arniel": ("", "MGRArniel01 MGRArniel02 MGRArniel03 MGRArniel04"), "urag": ("", "MGR20 MGR20B"), "sergius": ("", "MGR10 MGR11"),
     # beside the main quest, from the saves scripts/mq_chapters.py keeps
     "embassy": ("", "MQ201 MQ201RecoverGearMISC"), "epilogue": ("", "MQ305 MQ306"), "blades": ("", "MQPaarthurnax FreeformSkyhavenTempleA FreeformSkyHavenTempleB FreeformSkyHavenTempleD"),
-    "potema": ("", "MS06Start MS06 SolitudeFreeform07"),  # (Wolfskull Cave; the rest comes with his next level)
     "olava": ("", "DB06 DBOlavaReadingMiscObjective DBOlavaReadingTreasureObjective"),
     "torture": ("", "DarkBrotherhoodSanctuaryRepair DBTortureTreasureMiscObjective1 DBTortureTreasureMiscObjective2 DBTortureTreasureMiscObjective3 DBTortureTreasureMiscObjective4"),
     "stormcloak": ("Civil War", "CW00B CW01B CW02B CW03 CWSiegeObj CWMission04 CWFortSiegeFort CWMission07 CWMission03 CWFinale CWObj"),

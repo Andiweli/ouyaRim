@@ -479,6 +479,34 @@ static u32 sp_kill(OskQuestSys *qs, u32 q) {
     }
     return 0;
 }
+/* ... when he is a level up (Potema stirs after Wolfskull Cave, but not while he is in Solitude, MS06): he practises, elsewhere */
+static int sp_level(OskQuestSys *qs, u32 q, OskSideGoal *g) {
+    static u32 of, n;
+    const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.smnd;
+    const u32 *keys = h ? (const u32 *)((const u8 *)h + h->keys_offset) : NULL;
+    const OskRecSmnd *s = NULL;
+    for (u32 i = 0; keys && i < h->count && !s; i++) {
+        const OskRecSmnd *r = (const OskRecSmnd *)((const u8 *)h + h->rows_offset) + i;
+        const u32 *ql = r->type == OSK_SM_QUEST ? osk_rec_list(h, r->quests, 1) : NULL;
+        for (u32 k = 0; ql && k < r->quests.count; k++) if (ql[k] == q) s = r;
+    }
+    u32 at = 0, w = 0, c = 0;
+    for (int d = 0; s && s->type != OSK_SM_EVENT && d < 17; d++) {
+        for (u32 i = 0; i < s->cond.count; i++) {
+            const OskRecCond *cd = osk_quest_cond_at(qs, s->cond.first + i);
+            if (cd && cd->func == OSK_CF_GET_IN_CURRENT_LOC && cd->op == OSK_COND_NE && cd->value.f == 1.f && qs->player_location &&
+                (qs->player_location == cd->param1 || osk_quest_location_in(qs, qs->player_location, cd->param1))) at = sp_place(qs, 0x18A56u); /* Whiterun */
+        }
+        s = (const OskRecSmnd *)osk_rec_find(h, s->parent);
+    }
+    if (!s || s->type != OSK_SM_EVENT || s->event != OSK_FOURCC('L', 'E', 'V', 'L')) return 0;
+    if (of != q) of = q, n = 0;
+    if (n++ >= 6) return 0;
+    if (at && osk_quest_ref_position(qs, at, g->pos, &w, &c)) g->how = OSK_SIDE_VISIT, g->ref = at, g->world = c ? 0 : w, g->cell = c;
+    else g->how = OSK_SIDE_PRACTISE;
+    OSK_LOGI("side: %s begins with a new level: %s", osk_quest_edid(qs, q), at ? "away from here first" : "NOTE: practises until he has one");
+    return 1;
+}
 /* The story manager starts the quest when the player has made something (the smiths' lessons): what, and the nearest bench
  * for it. Potions: two things that go together are bought first (he trades nowhere). */
 static char g_sp_root[512];
@@ -926,7 +954,7 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
         g->how = OSK_SIDE_WAIT, g->hours = due + 0.05f, SP.waited_h += g->hours;
         return;
     }
-    if (!osk_quest_is_running(qs, q) && sp_arrival_of(qs, q, g)) return;
+    if (!osk_quest_is_running(qs, q) && (sp_arrival_of(qs, q, g) || sp_level(qs, q, g))) return;
     if (replay_interact_pick(qs, q, st) || (osk_quest_is_running(qs, q) && bot_related_pick(qs, q))) goto act;
     if (bot_plant(qs, q) || bot_wear(qs) || bot_fetch(qs, q, st)) { SP.ntalked = 0; if (!g->how) g->how = OSK_SIDE_DID; return; }
     if (bot_cast(qs, q)) { if (!g->how) g->how = OSK_SIDE_DID; return; }

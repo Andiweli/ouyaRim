@@ -16,7 +16,8 @@ enum { OSK_SIDE_NOTHING = 0, OSK_SIDE_TRIGGER = 1, OSK_SIDE_USE = 2, OSK_SIDE_TA
        OSK_SIDE_ARREST = 18 /* ref: a guard; caught with a hand in their pocket he goes to jail */,
        OSK_SIDE_SHOUT = 19 /* item: a shout, where he stands */,
        OSK_SIDE_BUY = 20 /* ref: a merchant; item: a keyword: the first of their goods that has it */,
-       OSK_SIDE_DROP = 21 /* item: a base he has: laid down and picked up again */ }; /* (TAKE with an item: crouched, it is somebody's) */
+       OSK_SIDE_DROP = 21 /* item: a base he has: laid down and picked up again */,
+       OSK_SIDE_PRACTISE = 22 /* his skills, until his next level */ }; /* (TAKE with an item: crouched, it is somebody's) */
 typedef struct OskSideGoal {
     u32 how, ref, item; /* item: what to loot (LOOT, a base) or to give (GIVE, a reference) */
     f32 hours;          /* WAIT; sleeping: in a bed */

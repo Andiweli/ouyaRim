@@ -256,6 +256,16 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         return;
     }
     if (g->how == OSK_SIDE_CAST && osk_quest_ref_disabled(qs, g->ref)) { if (SIDE.hit || SIDE.t > g->secs) side_done(SIDE.hit ? "done, and gone" : "not there"); return; }
+    if (g->how == OSK_SIDE_PRACTISE) { /* (what takes a player an evening: a new level is what some quests wait for) */
+        static const char *const k_skill[] = {"Block", "OneHanded", "LightArmor", "HeavyArmor", "Marksman", "Destruction", "Alteration", "Restoration"};
+        const OskPlayerSkills *ps = app_skills();
+        if (!SIDE.hit) SIDE.hit = 1, SIDE.waited = ps ? (u32)ps->level : 0, SIDE.casts = 0;
+        if (!ps || (u32)ps->level > SIDE.waited || SIDE.casts >= 160) { side_done(ps && (u32)ps->level > SIDE.waited ? "a new level" : "no new level"); return; }
+        char cmd[64];
+        snprintf(cmd, sizeof cmd, "player.advskill %s 400", k_skill[SIDE.casts++ % 8]);
+        osk_console_exec(cmd);
+        return;
+    }
     if (g->how == OSK_SIDE_WAIT) {
         if (bot_foe() && !g->more) { SIDE.wait_t = 1.f; if (SIDE.t > 120.f) side_done("a fight"); return; }
         if (g->secs > 0.f) { if (SIDE.t > g->secs) side_done("stood about"); return; }
