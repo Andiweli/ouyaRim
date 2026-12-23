@@ -6269,11 +6269,13 @@ static void cb_npc_spell_hit(OskCombatant *c, const OskMagicHitEvent *e) {
     if (e->hostile && by && by->foe == c->ref_id && !c->foe) c->foe = e->caster, quest_npc_combat(c->ref_id, e->caster, 1);
 }
 /* M1: an NPC hit by a player spell (damage already applied by engine/magic): same bookkeeping as a sword hit */
+static u32 s_bot_spell_on;
 static void cb_magic_hit(u32 ref, u32 npc_id, const OskMagicHitEvent *e) {
     if (!ref) { cb_player_spell_hit(e); return; }
     OskCombatant *c = osk_combatant_get(ref);
     if (!c || ((c->flags & OSK_CBT_F_DEAD) && !e->killed)) return;
     if (e->caster && e->caster != 0x14u) { cb_npc_spell_hit(c, e); return; }
+    if (e->first && s_bot) s_bot_spell_on = ref;
     if (e->first) c->hits_taken++;
     if (e->hostile && osk_combat_brawl_with(&s_brawl, ref)) {
         osk_combat_brawl_check(&s_brawl, 0x14u, ref, OSK_BRAWL_HIT_SPELL, &c->av, NULL);
@@ -6527,10 +6529,12 @@ static struct { f32 t, full, wait, at[3]; int aim, staff; } s_bot_spell;
 static int bot_casting(void) { return s_bot_spell.t > 0.f; }
 static u32 s_bot_spell_on; /* the thing his last spell reached */
 static int bot_cast_start(u32 what, const f32 at[3]) {
+    s_bot_spell_on = 0;
     const int staff = osk_items_kind(what) == OSK_ITEM_WEAPON || osk_items_kind(what) == OSK_ITEM_SCROLL;
-    if (staff) app_magic_weapon_taken();
-    if (staff ? !osk_inv_equip(what, 1) && !osk_inv_is_equipped(what) : !app_magic_equip_spell(1, what)) return 0;
-    s_bot_spell.t = 6.f + app_magic_charge_time(what), s_bot_spell.full = s_bot_spell.t - 1.5f, s_bot_spell.wait = 1.5f, s_bot_spell.aim = at != NULL, s_bot_spell.staff = staff;
+    const int on = staff && osk_inv_is_equipped(what); /* (in his hand from the last time: straight on) */
+    if (staff && !on) app_magic_weapon_taken();
+    if (staff ? !on && !osk_inv_equip(what, 1) && !osk_inv_is_equipped(what) : !app_magic_equip_spell(1, what)) return 0;
+    s_bot_spell.t = 6.f + app_magic_charge_time(what), s_bot_spell.full = s_bot_spell.t - 1.5f, s_bot_spell.wait = on ? 0.2f : 1.5f, s_bot_spell.aim = at != NULL, s_bot_spell.staff = staff;
     if (at) memcpy(s_bot_spell.at, at, 12);
     return 1;
 }

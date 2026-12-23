@@ -66,14 +66,16 @@ static const Step k_steps[] = {
     {"MGRAppJzargo01", 20, 20, OSK_SIDE_CAST, 0, 0x967E3u, 0}, {"MGRAppJzargo01", 20, 20, OSK_SIDE_VISIT, 0xC2709u, 90, 0},
     {"MGRAppJzargo01", 20, 20, OSK_SIDE_CAST, 0, 0x967E3u, 0}, {"MGRAppJzargo01", 20, 20, OSK_SIDE_VISIT, 0xC270Du, 90, 0},
     {"MGRAppJzargo01", 20, 20, OSK_SIDE_CAST, 0, 0x967E3u, 0}, {"MGRAppJzargo01", 20, 20, OSK_SIDE_VISIT, 0xC2705u, 90, 0},
-    /* the blood of five elven peoples, off bodies that lie about (High Elf, Dark Elf, Wood Elf, Orc, Falmer) */
-    {"DA04", 40, 40, OSK_SIDE_USE, 0x10F2F8u, 1, 0}, {"DA04", 40, 40, OSK_SIDE_USE, 0x5569Fu, 1, 0}, {"DA04", 40, 40, OSK_SIDE_USE, 0x16A19u, 1, 0},
-    {"DA04", 40, 40, OSK_SIDE_USE, 0xC8980u, 1, 0}, {"DA04", 40, 40, OSK_SIDE_USE, 0x99804u, 1, 0},
+    /* the blood of five elven peoples: a Falmer of Shimmermist Cave, and bodies that lie about (High Elf, Orc, Wood Elf, Dark Elf) */
+    {"DA04", 40, 40, OSK_SIDE_KILL, 0x530C4u, 0, 0}, {"DA04", 40, 40, OSK_SIDE_USE, 0x530C4u, 1, 0},
+    {"DA04", 40, 40, OSK_SIDE_USE, 0x5569Fu, 1, 0}, {"DA04", 40, 40, OSK_SIDE_USE, 0x16A19u, 1, 0},
+    {"DA04", 40, 40, OSK_SIDE_USE, 0x44CC4u, 1, 0}, {"DA04", 40, 40, OSK_SIDE_USE, 0x99804u, 1, 0},
     /* Pelagius' mind, with the Wabbajack: a bodyguard at the arena, his sleep and each nightmare that comes, his anger and his confidence */
     {"DA15", 50, 50, OSK_SIDE_TRIGGER, 0x85C55u, 0, 0},
 #define WABBAJACK(ref) {"DA15", 100, 100, OSK_SIDE_CAST, ref, 0x9B2B2u, 0}
-    WABBAJACK(0x9F85Fu), WABBAJACK(0x9F82Cu), WABBAJACK(0x9F835u), WABBAJACK(0x9F82Cu), WABBAJACK(0x9F832u), WABBAJACK(0x9F82Cu), WABBAJACK(0x9F834u),
-    WABBAJACK(0x9F82Cu), WABBAJACK(0x9F833u), WABBAJACK(0x9F82Cu), WABBAJACK(0x9F83Cu), WABBAJACK(0x9F850u), WABBAJACK(0x9F855u), WABBAJACK(0x9F843u), WABBAJACK(0x9F853u),
+#define NIGHTMARE(ref) WABBAJACK(0x9F82Cu), {"DA15", 100, 100, OSK_SIDE_CAST, ref, 0x9B2B2u, 6}
+    WABBAJACK(0x9F85Fu), NIGHTMARE(0x9F835u), NIGHTMARE(0x9F832u), NIGHTMARE(0x9F834u), NIGHTMARE(0x9F833u), NIGHTMARE(0x9F83Cu),
+    WABBAJACK(0x9F850u), WABBAJACK(0x9F855u), WABBAJACK(0x9F843u), WABBAJACK(0x9F853u),
 };
 static u32 alias_ref(OskQuestSys *qs, u32 quest, u32 id) {
     const int q = osk_q_index(qs, quest);
@@ -91,7 +93,7 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
     const u32 ref = (s->ref & 0xF0000000u) == 0xA0000000u ? alias_ref(qs, quest, s->ref & 0xFFFFu) : s->ref;
     if (s->ref && !ref) return -1;
     if (s->how == OSK_SIDE_TAKE && osk_quest_ref_container(qs, ref) == OSK_PLAYER_REF) return -1; /* (has it) */
-    if (ref && (s->how == OSK_SIDE_CAST || s->how == OSK_SIDE_KILL || s->how == OSK_SIDE_TALK) && (osk_quest_ref_disabled(qs, ref) || osk_quest_ref_dead(qs, ref))) return -1; /* (not there) */
+    if (ref && !(s->how == OSK_SIDE_CAST && s->amount > 0.f) && (s->how == OSK_SIDE_CAST || s->how == OSK_SIDE_KILL || s->how == OSK_SIDE_TALK) && (osk_quest_ref_disabled(qs, ref) || osk_quest_ref_dead(qs, ref))) return -1; /* (not there) */
     const int thing = osk_items_kind(s->item) != OSK_ITEM_NONE; /* a scroll, a staff */
     if (s->how == OSK_SIDE_CAST && !thing && !osk_quest_has_spell(qs, OSK_PLAYER_REF, s->item)) {
         OSK_LOGI("side: NOTE: learns %08x from its tome", (unsigned)s->item);
@@ -99,6 +101,8 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
     }
     if (ref && !put(qs, g, s->how, ref, s->item)) return -1;
     g->how = s->how, g->ref = ref, g->item = s->item;
+    g->more = s->how == OSK_SIDE_CAST;
+    if (s->how == OSK_SIDE_CAST) g->secs = s->amount; /* (who may be a moment in coming) */
     if (s->how == OSK_SIDE_WAIT) { if (s->amount < 0.f) g->secs = -s->amount; else g->hours = s->amount; }
     return 1;
 }

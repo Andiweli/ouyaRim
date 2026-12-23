@@ -18,6 +18,7 @@ typedef struct OskSideGoal {
     f32 secs;           /* WAIT: he stands about that long instead */
     f32 pos[3];
     u32 world, cell;
+    u8 more; /* a spell of several in a row (the nightmares of Pelagius are on a clock): the next step at once */
 } OskSideGoal;
 typedef struct OskSideBrain {
     /* the quest played for the line: the first that is not over, or the one it waits on */

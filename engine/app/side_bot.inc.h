@@ -5,7 +5,7 @@
 #define SIDE_OBJ 60000u /* the "objective" of a goal the brain gave */
 static struct {
     u32 quest;
-    int have, hit, talked, said, used, ok, busy, over, barred, casts; /* over: 1 nothing left to try */
+    int have, hit, talked, said, used, ok, busy, over, barred, casts, more; /* over: 1 nothing left to try */
     OskSideGoal g;
     f32 t, at_t, hold_t, idle_t, busy_t, look_t, wait_t;
     u32 seen[24], nseen; /* the places he came to since the last step */
@@ -76,6 +76,7 @@ static void side_done(const char *how) {
     if (SIDE.have) OSK_LOGI("side: %s %08x: %s (%.0f s)", k[SIDE.g.how & 15u], (unsigned)SIDE.g.ref, how, (double)SIDE.t);
     if (SIDE.have) osk_side_brain->result(osk_quest_app_sys(), &SIDE.g, SIDE.g.how == OSK_SIDE_TALK ? SIDE.said : SIDE.ok);
     SIDE.have = SIDE.hit = SIDE.talked = SIDE.said = SIDE.used = SIDE.barred = 0, SIDE.ok = 1, SIDE.kill = s_side_kill = 0;
+    SIDE.more = SIDE.g.more;
     SIDE.t = SIDE.at_t = SIDE.idle_t = 0.f;
     BOT.n = 0, BOT.plan_t = 0.f;
     bot_bow_stop();
@@ -117,6 +118,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         else if (!SIDE.hit || !bot_casting()) side_done(SIDE.hit ? "on himself" : "cannot cast it");
         return;
     }
+    if (g->how == OSK_SIDE_CAST && osk_quest_ref_disabled(qs, g->ref)) { if (SIDE.hit || SIDE.t > g->secs) side_done(SIDE.hit ? "done, and gone" : "not there"); return; }
     if (g->how == OSK_SIDE_WAIT) {
         if (bot_foe()) { SIDE.wait_t = 1.f; if (SIDE.t > 120.f) side_done("a fight"); return; }
         if (g->secs > 0.f) { if (SIDE.t > g->secs) side_done("stood about"); return; }
@@ -148,7 +150,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     }
     if (!side_targets(qs, &t, 1)) return;
     const f32 dx = t.pos[0] - A.player.pos[0], dy = t.pos[1] - A.player.pos[1], dz = t.pos[2] - A.player.pos[2], d = hypotf(dx, dy);
-    const int here = t.in_player_space && !(t.door && g->how != OSK_SIDE_LEAVE), at = here && d < (g->how != OSK_SIDE_CAST ? 200.f : SIDE.casts ? 170.f : 450.f) && fabsf(dz) < 220.f;
+    const int here = t.in_player_space && !(t.door && g->how != OSK_SIDE_LEAVE), at = here && d < (g->how != OSK_SIDE_CAST ? 200.f : SIDE.casts ? 170.f : osk_quest_ref_is_actor(qs, g->ref) ? 800.f : 450.f) && fabsf(dz) < 220.f;
     if (g->how == OSK_SIDE_VISIT && here && d < (g->item ? (f32)g->item : 1200.f)) { /* (item: how near) */ side_done("there"); return; }
     if (g->how != OSK_SIDE_CAST && (IT.target.ref == g->ref || DR.target_ref == g->ref || s_use.ref == g->ref) && at) SIDE.hit = 1;
     SIDE.at_t = at ? SIDE.at_t + dt : 0.f;
@@ -163,7 +165,12 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     }
     if (!at) {
         if (!here && !t.door && d < 600.f && SIDE.t < 1200.f) return; /* (he comes in by the door next to it this very moment) */
-        if (SIDE.t > 1200.f || (SIDE.t > 420.f && s_mq_nearer_t > 20.f) || (SIDE.t > 180.f && s_mq_nearer_t > 60.f)) {
+        /* (his patience counts from the last door: a body deep in Alftand is three doors and a quarter of an hour away) */
+        static u32 was_space;
+        static f32 room_t;
+        room_t = was_space == space && SIDE.t > dt ? room_t + dt : 0.f, was_space = space;
+        const f32 stuck = t.door && d < 300.f ? 60.f : 20.f;
+        if (SIDE.t > 3000.f || room_t > 1200.f || (SIDE.t > 420.f && room_t > 60.f && s_mq_nearer_t > stuck) || (SIDE.t > 180.f && room_t > 60.f && s_mq_nearer_t > 60.f)) {
             OSK_LOGW("side: NOTE: did not get to %08x, %.0f away, %.0f up, here %d", (unsigned)g->ref, (double)d, (double)dz, here);
             side_done("not reached");
         }
@@ -208,12 +215,14 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     case OSK_SIDE_CAST:
         if (!SIDE.hit) {
             const f32 at_[3] = {t.pos[0], t.pos[1], t.pos[2] + (osk_quest_ref_is_actor(qs, g->ref) ? 70.f : 10.f)};
-            if (SIDE.at_t > 1.f && bot_cast_start(g->item, at_)) SIDE.hit = 1;
+            if (SIDE.at_t > (g->secs > 0.f ? 0.1f : 1.f) && bot_cast_start(g->item, at_)) SIDE.hit = 1;
             else if (SIDE.at_t > 3.f) side_done("cannot cast it");
-        } else if (!bot_casting()) {
-            if (s_bot_spell_on == g->ref || osk_quest_ref_is_actor(qs, g->ref) || ++SIDE.casts > 4) side_done(SIDE.casts <= 4 ? "done" : "done, on something else");
+        } else if (s_bot_spell_on == g->ref && osk_quest_ref_is_actor(qs, g->ref)) side_done("done");
+        else if (!bot_casting()) {
+            if (s_bot_spell_on == g->ref || ++SIDE.casts > 4) side_done(SIDE.casts <= 4 ? "done" : "done, on something else");
             else SIDE.hit = 0, SIDE.at_t = 0.f; /* something was in between: from closer by */
         }
+        else if (osk_quest_ref_is_actor(qs, g->ref)) memcpy(s_bot_spell.at, t.pos, 12), s_bot_spell.at[2] += 70.f; /* (he moves) */
         break;
     case OSK_SIDE_BREAK:
         if (SIDE.at_t > 1.f && s_bot_break.t <= 0.f) {
@@ -297,7 +306,8 @@ static void side_frame(OskQuestSys *qs, f32 dt) {
     SIDE.busy_t += dt;
     if (SIDE.have) { side_act(qs, dt); return; }
     s_pc.wanted = 0;
-    if (bot_foe() || (SIDE.busy && SIDE.busy_t < 75.f)) { SIDE.idle_t = 0.f; return; }
+    if (!SIDE.more && (bot_foe() || (SIDE.busy && SIDE.busy_t < 75.f))) { SIDE.idle_t = 0.f; return; }
+    if (SIDE.more) goto next;
     if (SIDE.barred) BOT.have = 0, SIDE.idle_t += 3.f; /* (its marker lies behind a door he cannot open) */
     const f32 d = BOT.have ? hypotf(BOT.t.pos[0] - A.player.pos[0], BOT.t.pos[1] - A.player.pos[1]) : 0.f;
     const int at = BOT.have && !BOT.t.door && d < 220.f && fabsf(BOT.t.pos[2] - A.player.pos[2]) < 200.f;
@@ -308,7 +318,8 @@ static void side_frame(OskQuestSys *qs, f32 dt) {
     if (BOT.have && !at && s_mq_nearer_t < 60.f && SIDE.hold_t < 45.f && !SIDE.barred) { SIDE.idle_t = 0.f; return; } /* on the way */
     if (!none && !BOT.have && MQ.since < 40.f && !SIDE.barred) return;                          /* elsewhere: mq_frame takes him there */
     if ((SIDE.idle_t += dt) < (at ? 9.f : 5.f)) return;
-    SIDE.idle_t = SIDE.hold_t = 0.f;
+next:
+    SIDE.idle_t = SIDE.hold_t = 0.f, SIDE.more = 0;
     osk_side_brain->next(qs, q, A.player.pos, DR.interior ? 0 : DR.cur_world, DR.interior ? DR.interior_cell : 0, &SIDE.g);
     if (SIDE.g.how == OSK_SIDE_DID) return;
     if (SIDE.g.how == OSK_SIDE_NOTHING) { SIDE.over = 1; return; }
