@@ -1389,6 +1389,7 @@ static int bot_cast(OskQuestSys *qs, u32 quest) {
             f32 p[3];
             u32 w = 0, c = 0;
             if (!ref || ref == OSK_PLAYER_REF || !osk_quest_ref_position(qs, ref, p, &w, &c) || !bot_same(g_bot.world, g_bot.cell, c ? 0 : w, c)) continue;
+            if (g_app_does && qs->t.door && osk_rec_find(qs->t.door, osk_q_ref_base(qs, ref))) continue; /* (the Eye behind the Hall's gate, not the gate) */
             f32 d[2] = {p[0] - g_bot.pos[0], p[1] - g_bot.pos[1]};
             if ((qs->t.npc && osk_rec_find(qs->t.npc, osk_q_ref_base(qs, ref))) || d[0] * d[0] + d[1] * d[1] > fminf(3000.f * 3000.f, g_cast_range * g_cast_range) || osk_quest_ref_disabled(qs, ref) ||
                 !bot_cast_ok(w8->enchantment ^ ref, 3)) continue;

@@ -14764,7 +14764,7 @@ static void mq_frame(f32 dt) {
         }
     }
     { /* fell out of the world (under every floor): back to the last place he stood */
-        static f32 ok_pos[3], fall_t;
+        static f32 ok_pos[3], ok_was[2][3], ok_t, fell_t = 60.f, fall_t;
         static u32 ok_w, ok_c;
         const u32 w = DR.interior ? 0 : DR.cur_world, c = DR.interior ? DR.interior_cell : 0;
         if (DR.phase == OSK_APP_TRANSITION_NONE && !(s_mq_entry_ok && s_mq_entry_w == w && s_mq_entry_c == c) &&
@@ -14778,13 +14778,19 @@ static void mq_frame(f32 dt) {
             /* on the navmesh when the place has one: a ledge inside the rock is where he falls from, not where he stood */
             f32 z;
             const int on_mesh = osk_nav_locate(A.player.pos, &z) && fabsf(z - A.player.pos[2]) < 64.f;
-            if ((A.player.grounded || A.player.swimming) && (on_mesh || !(w == ok_w && c == ok_c))) memcpy(ok_pos, A.player.pos, 12), ok_w = w, ok_c = c;
+            if ((A.player.grounded || A.player.swimming) && (on_mesh || !(w == ok_w && c == ok_c))) {
+                if (!(w == ok_w && c == ok_c)) memcpy(ok_was[0], A.player.pos, 12), memcpy(ok_was[1], A.player.pos, 12);
+                if ((ok_t += dt) > 3.f) ok_t = 0.f, memcpy(ok_was[1], ok_was[0], 12), memcpy(ok_was[0], A.player.pos, 12);
+                memcpy(ok_pos, A.player.pos, 12), ok_w = w, ok_c = c;
+            }
+            fell_t += dt;
         } else if (w && !c && fall_t < 1.5f && fall_t + dt >= 1.5f && q3_ground(NULL, A.player.pos[0], A.player.pos[1], A.player.pos[2] + 30000.f, w, 0, &z_land)) {
             /* taken to somebody on the way elsewhere, whose place out of sight is in the air or in the rock: onto the land there */
             /* ... but off a bridge or a wall he stood on a moment ago: back up there (Skuldafn's, MQ303 160: from below it
              * the way on leads through the whole temple again) */
             const int up = w == ok_w && !ok_c && ok_pos[2] > z_land + 600.f && hypotf(ok_pos[0] - A.player.pos[0], ok_pos[1] - A.player.pos[1]) < 1500.f;
-            if (up) z_land = ok_pos[2];
+            if (up && fell_t < 6.f) memcpy(ok_pos, ok_was[1], 12); /* off the same edge again: to where he was before he came to it */
+            if (up) z_land = ok_pos[2], fell_t = 0.f;
             fall_t = 0.f;
             osk_app_teleport(up ? (const f32[3]){ok_pos[0], ok_pos[1], ok_pos[2] + 20.f} : (const f32[3]){A.player.pos[0], A.player.pos[1], z_land + 20.f}, A.player.heading);
             OSK_LOGI("mq: onto the land at (%.0f %.0f %.0f)", (double)A.player.pos[0], (double)A.player.pos[1], (double)z_land);

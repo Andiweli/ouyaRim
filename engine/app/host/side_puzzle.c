@@ -161,6 +161,8 @@ static const Step k_steps[] = {
     {"DA02", 10, 10, OSK_SIDE_ORDER, 0x83041u, 0, 0}, {"DA02", 10, 10, OSK_SIDE_WAIT, 0, 0, -8}, {"DA02", 10, 10, OSK_SIDE_KILL, LYDIA, 0, 0},
     {"T01", 0, 0, OSK_SIDE_TALK, 0x1E766u, 0, 0}, /* (into the inner sanctum, to Hamal) */
     /* Arniel's soul gem: into a convector, heated with his own spell, out again as the next; three convectors */
+    {"MG08", 10, 19, OSK_SIDE_CAST, 0x37A7Du, 0x35369u, 2600}, /* (the barrier before the bridge, on the way to the gate) */
+    {"MGRArniel04", 0, 9, OSK_SIDE_TALK, AL(0), 0, 0}, {"MGRArniel04", 40, 199, OSK_SIDE_TALK, AL(0), 0, 0}, {"MGRArniel04", 40, 199, OSK_SIDE_WAIT, 0, 0, -120},
     {"MGRArniel03", 10, 39, OSK_SIDE_GIVE, 0x646BCu, 0x6A107u, 0}, {"MGRArniel03", 10, 39, OSK_SIDE_CAST, 0x646BCu, 0x6A104u, 25}, {"MGRArniel03", 10, 39, OSK_SIDE_LOOT, 0x646BCu, 0x6A109u, 0},
     {"MGRArniel03", 10, 39, OSK_SIDE_GIVE, 0xFB80Au, 0x6A109u, 0}, {"MGRArniel03", 10, 39, OSK_SIDE_CAST, 0xFB80Au, 0x6A104u, 25}, {"MGRArniel03", 10, 39, OSK_SIDE_LOOT, 0xFB80Au, 0x6A108u, 0},
     {"MGRArniel03", 10, 39, OSK_SIDE_GIVE, 0x109495u, 0x6A108u, 0}, {"MGRArniel03", 10, 39, OSK_SIDE_CAST, 0x109495u, 0x6A104u, 25}, {"MGRArniel03", 10, 39, OSK_SIDE_LOOT, 0x109495u, 0x6A10Au, 0},
@@ -278,12 +280,13 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
         osk_quest_add_spell(qs, OSK_PLAYER_REF, s->item, 1);
     }
     if (ref && !put(qs, g, s->how, ref, s->item)) return -1;
-    if (s->how == OSK_SIDE_CAST && ref && osk_quest_door_open(qs, ref)) return -1;
+    if (s->how == OSK_SIDE_CAST && ref && s->amount < 1000.f && osk_quest_door_open(qs, ref)) return -1;
     const int there = qs->player_cell == g->cell && (g->cell || qs->player_world == g->world);
     if (!there && ((s->how == OSK_SIDE_USE && s->amount >= 2.f) || (s->how == OSK_SIDE_CAST && s->amount < 0.f))) return 0; /* (a lever of a puzzle he has left, or not come to) */
     g->how = s->how, g->ref = ref, g->item = s->item;
     g->more = s->how == OSK_SIDE_CAST || (s->how == OSK_SIDE_USE && ((int)s->amount & 1)) || (s->how == OSK_SIDE_TALK && s->item == DO_THIS); /* (the next one while this one still counts) */
-    if (s->how == OSK_SIDE_CAST) g->secs = s->amount > 0.f ? s->amount : 0.f; /* (who may be a moment in coming) */
+    if (s->how == OSK_SIDE_CAST && s->amount >= 1000.f) g->from = s->amount;
+    else if (s->how == OSK_SIDE_CAST) g->secs = s->amount > 0.f ? s->amount : 0.f; /* (who may be a moment in coming) */
     if (s->how == OSK_SIDE_WAIT && s->item) {
         const double day = osk_quest_game_days(qs), h = (day - floor(day)) * 24.;
         g->hours = (f32)fmod((double)s->item - h + 24., 24.), g->item = 0;

@@ -370,7 +370,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     }
     if (!side_targets(qs, &t, 1)) return;
     const f32 dx = t.pos[0] - A.player.pos[0], dy = t.pos[1] - A.player.pos[1], dz = t.pos[2] - A.player.pos[2], d = hypotf(dx, dy);
-    const int here = t.in_player_space && !(t.door && (g->how != OSK_SIDE_LEAVE || t.door != g->ref)), at = here && d < (g->how != OSK_SIDE_CAST ? 200.f : osk_quest_ref_is_actor(qs, g->ref) ? 800.f / (f32)(1 + SIDE.casts) : SIDE.casts ? 170.f : 450.f) && fabsf(dz) < (g->how == OSK_SIDE_CAST && !osk_quest_ref_is_actor(qs, g->ref) ? 700.f : 220.f);
+    const int here = t.in_player_space && !(t.door && (g->how != OSK_SIDE_LEAVE || t.door != g->ref)), at = here && d < (g->how != OSK_SIDE_CAST ? 200.f : osk_quest_ref_is_actor(qs, g->ref) ? 800.f / (f32)(1 + SIDE.casts) : g->from > 0.f ? g->from : SIDE.casts ? 170.f : 450.f) && fabsf(dz) < (g->how == OSK_SIDE_CAST && !osk_quest_ref_is_actor(qs, g->ref) ? 700.f : 220.f);
     if (g->how == OSK_SIDE_VISIT && here && d < (g->item ? (f32)g->item : 1200.f) && !(SIDE.place && fabsf(dz) > 150.f)) { /* (item: how near) */ side_done("there"); return; }
     if (choice) SIDE.hit = SIDE.used = s_pc.did == g->ref;
     else if (g->how != OSK_SIDE_CAST && (IT.target.ref == g->ref || DR.target_ref == g->ref || s_use.ref == g->ref) && at) SIDE.hit = 1;
@@ -655,7 +655,7 @@ static void side_frame(OskQuestSys *qs, f32 dt) {
     const s32 st = q ? osk_quest_get_stage(qs, q) + (osk_quest_is_running(qs, q) ? 100000 : 0) : -1;
     if (q != SIDE.quest || st != SIDE.sig) {
         if (q != SIDE.quest) OSK_LOGI("side: on %s (stage %d, running %d)", osk_quest_edid(qs, q), osk_quest_get_stage(qs, q), osk_quest_is_running(qs, q));
-        if (SIDE.have && SIDE.g.how != OSK_SIDE_WAIT) side_done("the quest moved on");
+        if (SIDE.have && SIDE.g.how != OSK_SIDE_WAIT) side_done("the quest moved on"), SIDE.more = 0;
         SIDE.quest = q, SIDE.sig = st, SIDE.idle_t = SIDE.busy_t = 0.f;
         MQ.since = 0.f, SIDE.nseen = 0;
     }
