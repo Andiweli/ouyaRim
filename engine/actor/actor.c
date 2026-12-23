@@ -10300,6 +10300,20 @@ static int ref_dead(u32 ref) {
 void osk_actors_set_dead_fn(int (*fn)(u32)) { s_dead_fn = fn; }
 
 int osk_actors_is_dead(u32 ref) { return ref_dead(ref); }
+u32 osk_actors_dead_made(const f32 pos[3], f32 range, u32 *out, u32 cap) {
+    u32 n = 0;
+    for (u32 i = 0; i < DEAD_MAX && n < cap; i++) {
+        const u32 ref = G.dead_refs[i];
+        if (ref >> 24 != 0xFFu) continue;
+        const Actor *a = find_actor(ref);
+        const f32 *at = a ? a->pos : NULL;
+        for (u32 k = 0; k < REMEMBER && !at; k++) if (G.remember[k].ref == ref) at = G.remember[k].pos;
+        if (!at) continue;
+        const f32 dx = at[0] - pos[0], dy = at[1] - pos[1];
+        if (dx * dx + dy * dy <= range * range) out[n++] = ref;
+    }
+    return n;
+}
 
 /* Capsule of a loaded actor in world units: radius, height (defaults before the first pose). */
 static void actor_capsule(const Actor *a, f32 *rad, f32 *height) {

@@ -9988,7 +9988,13 @@ static void qg_directives(f32 dt) {
             vis[nv++] = m->ref;
         }
         if (beast_directive(&(OskActorDirective){0})) vis[nv++] = beast_directive(&(OskActorDirective){0});
-        u32 made[32], nm = osk_quest_dynamic_actors_near(qs, A.player.pos, here_world, here_cell, 8000.f, made, OSK_ARRAY_COUNT(made));
+        u32 made[32], nm = osk_quest_dynamic_actors_near(qs, A.player.pos, here_world, here_cell, 8000.f, made, 24);
+        { /* and their bodies: a dead dragon is still there after a load, or when he comes back */
+            u32 body[8];
+            const u32 nb = osk_actors_dead_made(A.player.pos, 8000.f, body, OSK_ARRAY_COUNT(body));
+            for (u32 i = 0; i < nb && nm < OSK_ARRAY_COUNT(made); i++)
+                if (osk_quest_dynamic_base(qs, body[i]) && !osk_quest_commander(qs, body[i]) && !osk_quest_ref_disabled(qs, body[i])) made[nm++] = body[i];
+        }
         for (u32 i = 0; i < nm; i++) app_add_dynamic(made[i], osk_quest_dynamic_base(qs, made[i]));
         for (u32 i = 0; i < nm + n + nr && nv < 64; i++) {
             u32 ref = i < nm ? made[i] : i < nm + n ? d[i - nm].ref : riders[i - nm - n];
@@ -10934,6 +10940,9 @@ static int script_do_actor(int what, u32 ref, u32 a, u32 b, const f32 *f, u32 nf
         if (s) osk_actors_dispatch_anim_event(ref, s);
         return !s ? 0 : !pc && osk_body_clips_known(osk_bodyfx_name(s)) ? 2 : 1;
     case OSK_QDO_BODY: osk_actors_body_changed(ref); return 1;
+    case OSK_QDO_SHADER: /* at once: one that is stopped in the same moment still rises and stays its time (a dragon's fire) */
+        if (b && (ref == 0x14u || osk_actors_get_loaded(ref, &(OskActorState){0}))) worn_want(ref, a, OSK_LAYER_BODY, 0.6f, 0.f);
+        return 1;
     case OSK_QDO_SYNCED_ANIM: { /* "event\nthe other's" */
         char ev[96];
         const char *nl = s ? strchr(s, '\n') : NULL;

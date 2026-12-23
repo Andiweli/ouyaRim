@@ -847,6 +847,8 @@ int osk_actors_node_xform(u32 ref_id, u32 node, f32 out[12]);
 int osk_actors_position(u32 ref_id, f32 pos[3], f32 *heading);
 /* 1 when the ref was killed (osk_actors_command DIE), loaded or not. */
 int osk_actors_is_dead(u32 ref_id);
+/* The dead that scripts had made (ids FFxxxxxx) and that lie within range of pos, as far as it is remembered who is dead and where. */
+u32 osk_actors_dead_made(const f32 pos[3], f32 range, u32 *out, u32 cap);
 
 /* Dialogue presence: actor `ref_id` stops its package (walk, wander, schedule re-picks) and turns its body (standing)
  * and head (always; seated actors only turn the head) towards `listener` (feet position, refreshed by the caller every
