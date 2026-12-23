@@ -16,7 +16,8 @@
  *   'ATTA' key = NPC_ form id (same key as 'NPCA'), row OskRecList: rigid attachments drawn as static meshes with
  *          world = actor_world * model[bone]. entry = 4 u32: mesh key lo, mesh key hi (osk_path_key of the static
  *          .nif), bone name hash (osk_anim_name_hash of the skeleton node, e.g. "WeaponSword", "WeaponBack"),
- *          source form (WEAP). Shields come from 'NPCA' (biped slot 0x200 entries that are not skinned -> "SHIELD").
+ *          source form (WEAP). Bone 0: with no mesh the ammunition, with one a staff, in the hand while it is used. An
+ *          NPC_ that looks like another but carries other things has a row of its own. Shields come from 'NPCA' (biped slot 0x200 entries that are not skinned -> "SHIELD").
  *   'AOBJ' key = low 32 bits of a clip's path key, row OskRecList of OskClipProp (6 u32 each): the AnimObjects (ANIO)
  *          an actor holds while it plays that clip, read out of the behaviour graphs (tools/oskc/anim_props.h). Drawn as
  *          'ATTA' attachments are. clip_hi is the rest of the key: entries of another clip are to be skipped.

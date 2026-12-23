@@ -53,7 +53,8 @@ enum : u32 {
     W_DAGGER = 0xA60, W_BOW = 0xA61, W_BIGBOW = 0xA62, W_AXE = 0xA63, SHIELD = 0xA64, LAMP = 0xA65,
     L_BOWS = 0xA70, L_ARCHER = 0xA71, L_SOLDIER = 0xA72, L_GUARD = 0xA73, L_LAMP = 0xA74, L_NEVER = 0xA75,
     ARCHER = 0xC10, ARCHERS = 0xC11, LVL_ARCHER = 0xC12, SOLDIER = 0xC13, GUARD = 0xC14, UNLUCKY = 0xC15, UNARMED = 0xC16,
-    DRAUGR = 0xC17, CS_ARCHER = 0xD00, CS_ANY = 0xD01, CL_SOLDIER = 0xD10, CL_ARCHER = 0xD11, TARGE = 0xA66, AA_SHIELD = 0xA67, AA_TARGE = 0xA68, ARROW = 0xA69, GOOD_ARROW = 0xA6A
+    DRAUGR = 0xC17, CS_ARCHER = 0xD00, CS_ANY = 0xD01, CL_SOLDIER = 0xD10, CL_ARCHER = 0xD11, TARGE = 0xA66, AA_SHIELD = 0xA67, AA_TARGE = 0xA68, ARROW = 0xA69, GOOD_ARROW = 0xA6A,
+    W_STAFF = 0xA6B, W_BLANK = 0xA6C, MAGE = 0xC18, PRIEST = 0xC19
 };
 
 static Bytes lvl(const char *t, u32 form, u8 none, u8 flags, std::vector<std::pair<u16, u32>> entries) {
@@ -67,6 +68,12 @@ static Bytes weapon(u32 form, u8 anim, u16 damage) {
     char model[32];
     std::snprintf(model, sizeof model, "Weapons\\%X.nif", (unsigned)form);
     return record("WEAP", 0, form, cat({sub("MODL", zs(model)), sub("DATA", cat({pod((u32)1), floats({1}), pod(damage)})), sub("DNAM", dnam)}));
+}
+static Bytes staff(u32 form, bool enchanted) {
+    Bytes dnam(100, 0);
+    dnam[0] = 8;
+    Bytes b = cat({sub("MODL", zs(enchanted ? "Weapons\\Staff.nif" : "Weapons\\Blank.nif")), sub("DATA", cat({pod((u32)1), floats({1}), pod((u16)0)})), sub("DNAM", dnam)});
+    return record("WEAP", 0, form, enchanted ? cat({b, sub("EITM", pod((u32)0x333))}) : b);
 }
 static Bytes shield(u32 form, u32 addon, u32 rating) {
     return record("ARMO", 0, form, cat({sub("BOD2", cat({pod((u32)0x200), pod((u32)0)})), sub("MODL", pod(addon)), sub("DNAM", pod(rating * 100))}));
@@ -86,6 +93,15 @@ static Bytes fighter(u32 form, u32 tmpl, std::vector<u32> items, u32 style, u32 
     if (style) b = cat({b, sub("ZNAM", pod(style))});
     return record("NPC_", 0, form, b);
 }
+// looks like `like` (its traits), but carries things of its own
+static Bytes double_of(u32 form, u32 like, std::vector<u32> items) {
+    Bytes acbs(24, 0);
+    const u16 level = 1, tflags = 0x1;
+    std::memcpy(acbs.data() + 8, &level, 2), std::memcpy(acbs.data() + 18, &tflags, 2);
+    Bytes b = cat({sub("ACBS", acbs), sub("RNAM", pod((u32)RACE)), sub("TPLT", pod(like))});
+    for (u32 i : items) b = cat({b, sub("CNTO", cat({pod(i), pod((s32)1)}))});
+    return record("NPC_", 0, form, b);
+}
 static Bytes combat_style(u32 form, f32 melee, f32 ranged) {
     return record("CSTY", 0, form, sub("CSGD", floats({0.5f, 0.5f, 0.5f, melee, 1.f, ranged, 1.f, 1.f})));
 }
@@ -95,7 +111,8 @@ static Bytes fighter_class(u32 form, u8 one, u8 two, u8 bow) {
     return record("CLAS", 0, form, sub("DATA", d));
 }
 static const std::pair<u32, u32> kCarries[] = {  // who, the weapon
-    {LVL_ARCHER, W_BOW}, {SOLDIER, WEAP}, {GUARD, W_AXE}, {UNLUCKY, W_AXE}, {UNARMED, 0}, {DRAUGR, W_BOW}};
+    {LVL_ARCHER, W_BOW}, {SOLDIER, WEAP}, {GUARD, W_AXE}, {UNLUCKY, W_AXE}, {UNARMED, 0}, {DRAUGR, W_BOW}, {MAGE, W_DAGGER},
+    {PRIEST, W_STAFF}};
 
 static Bytes make_plugin() {
     Bytes race = record("RACE", 0, RACE, cat({sub("EDID", zs("TestRace")), sub("DATA", Bytes(128, 0)), sub("MNAM", {}),
@@ -107,11 +124,12 @@ static Bytes make_plugin() {
                             sub("CNTO", cat({pod(WEAP), pod((s32)1)}))}));
     Bytes weap = record("WEAP", 0, WEAP, cat({sub("MODL", zs("Weapons\\Iron\\LongSword.nif")),
                                          sub("DATA", cat({pod((u32)1), floats({1}), pod((u16)7)})), sub("DNAM", Bytes(100, 1))}));
-    weap = cat({weap, weapon(W_DAGGER, 2, 4), weapon(W_BOW, 7, 6), weapon(W_BIGBOW, 7, 19), weapon(W_AXE, 3, 9)});
+    weap = cat({weap, weapon(W_DAGGER, 2, 4), weapon(W_BOW, 7, 6), weapon(W_BIGBOW, 7, 19), weapon(W_AXE, 3, 9), staff(W_STAFF, true), staff(W_BLANK, false)});
     npc = cat({npc, fighter(ARCHER, 0, {W_DAGGER, L_ARCHER}, CS_ARCHER, 0), fighter(LVL_ARCHER, ARCHERS, {}, 0, 0),
                fighter(SOLDIER, 0, {W_DAGGER, L_SOLDIER}, CS_ANY, CL_SOLDIER), fighter(GUARD, 0, {L_GUARD}, 0, 0),
                fighter(UNLUCKY, 0, {L_LAMP}, 0, 0), fighter(UNARMED, 0, {L_NEVER, SHIELD}, 0, 0),
-               fighter(DRAUGR, 0, {W_AXE, L_ARCHER}, CS_ANY, CL_ARCHER)});
+               fighter(DRAUGR, 0, {W_AXE, L_ARCHER}, CS_ANY, CL_ARCHER), fighter(MAGE, 0, {W_BLANK, W_STAFF, W_DAGGER}, 0, 0),
+               double_of(PRIEST, UNARMED, {W_STAFF})});
     Bytes lists = cat({
         group(label_tag("ARMO"), 0, cat({shield(SHIELD, AA_SHIELD, 20), shield(TARGE, AA_TARGE, 16)})),
         group(label_tag("ARMA"), 0, cat({shield_addon(AA_SHIELD, "Armor\\Shield.nif"), shield_addon(AA_TARGE, "Armor\\Targe.nif")})),
@@ -255,11 +273,15 @@ int main() {
           ((u64)guards[0] | (u64)guards[1] << 32) == osk_path_key("meshes/armor/shield.nif") && !also(GUARD, 2));
     CHECK(arrows && arrows[3] == GOOD_ARROW && !arrows[0] && !arrows[1] && !arrows[2] && !also(LVL_ARCHER, 2));
     CHECK(!also(SOLDIER, 1) && !also(UNARMED, 0));
+    // a staff that has a spell is held besides the weapon, from no bone; who looks like an unarmed one has its own staff
+    const u32 *mage = also(MAGE, 1), *priest = also(PRIEST, 0);
+    CHECK(mage && mage[3] == W_STAFF && !mage[2] && ((u64)mage[0] | (u64)mage[1] << 32) == osk_path_key("meshes/weapons/staff.nif") && !also(MAGE, 2));
+    CHECK(priest && !priest[2] && ((u64)priest[0] | (u64)priest[1] << 32) == osk_path_key("meshes/weapons/staff.nif") && !also(PRIEST, 1));
     const world::Payload *npca = find(res.payloads, rtab(OSK_FOURCC('N', 'P', 'C', 'A')));
     const OskRecNpcLook *look = npca ? (const OskRecNpcLook *)osk_rec_find(npca->bytes.data(), LVL_ARCHER) : nullptr;
     CHECK(look && look->inventory_npc == ARCHER);
     // the models of all of them, and of what a body may have at another level (the player can take it)
-    CHECK(statics.size() == 7 && std::count(statics.begin(), statics.end(), "meshes/armor/shield.nif") == 1 && std::count(statics.begin(), statics.end(), "meshes/weapons/iron/longsword.nif") == 1 &&
+    CHECK(statics.size() == 8 && std::count(statics.begin(), statics.end(), "meshes/weapons/staff.nif") == 1 && std::count(statics.begin(), statics.end(), "meshes/armor/shield.nif") == 1 && std::count(statics.begin(), statics.end(), "meshes/weapons/iron/longsword.nif") == 1 &&
           std::count(statics.begin(), statics.end(), "meshes/weapons/a62.nif") == 1);
 
     // ---- runtime (engine/actor/schedule.c) over the converted tables ----

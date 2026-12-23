@@ -1363,6 +1363,27 @@ static void pc_idle(OskPlayerCombat *pc, const OskPlayer *pl, f32 secs) {
 }
 
 /* LeftWeaponSpeedMult times the left weapon alone; BowSpeedBonus slows the world while the bow is zoomed */
+/* a dead body does not stop what is cast over it, held or thrown, but what is made for the dead finds it */
+static void test_over_the_dead(void) {
+    for (int k = 0; k < 3; k++) {
+        world();
+        g_caps[0].feet[1] = 120.f, g_dead[1] = 1; /* FOE lies in front of ALLY */
+        g_caps[1].feet[0] = 0.f, g_caps[1].feet[1] = 400.f;
+        const u32 ids[2] = {FOE, ALLY};
+        osk_magic_set_targets(&M, g_caps, ids, 2);
+        OskMagicSpell s = spell(k == 2 ? effect(OSK_MGEF_ARCH_REANIMATE, -1, 10.f, 9.f, 0) : effect(OSK_MGEF_ARCH_VALUE_MOD, OSK_AVI_HEALTH, 20.f, 0.f, HOSTILE),
+                                k ? OSK_CAST_FIRE_AND_FORGET : OSK_CAST_CONCENTRATION, OSK_DELIVERY_AIMED);
+        s.proj.form = 0x77u, s.proj.type = k ? OSK_PROJ_MISSILE : OSK_PROJ_FLAME;
+        s.proj.speed = 1000.f, s.proj.range = 768.f, s.proj.radius = 10.f;
+        CHECK(osk_magic_equip(&M, OSK_MAGIC_HAND_RIGHT, &s));
+        F.held[OSK_MAGIC_HAND_RIGHT] = 1;
+        run(1.5f);
+        F.held[OSK_MAGIC_HAND_RIGHT] = 0;
+        run(1.5f);
+        if (k == 2) { u32 id = 0; CHECK(event(OSK_MSPEC_REANIMATE, 1, &id) && id == FOE); }
+        else CHECK(g_av[2].cur[OSK_AV_HEALTH] < 95.f);
+    }
+}
 static void test_speed_values(void) {
     osk_game_settings_defaults(&S);
     osk_combat_gmst_defaults(&G);
@@ -1977,6 +1998,7 @@ static void test_records(void) {
 
 int main(void) {
     test_all_archetypes();
+    test_over_the_dead();
     test_new_archetypes();
     test_held();
     test_status_archetypes();

@@ -1,0 +1,202 @@
+// Scenario 13: bows and staffs in the player's hands, in the first and the third person.
+//   - an arrow drawn and loosed hurts a bandit 500 units off, and one so near that the arrow's point is past it
+//   - it takes one arrow; letting the string down (SQUARE while drawn) takes none
+//   - an arrow shot into the ground stands there and is taken back
+//   - the quiver on the back has every arrow apart, so that they can go one by one
+//   - after the last one the bow is not drawn
+//   - a staff in the right hand and one in the left cast their enchantment from their own charge; an empty one does nothing
+//   - a blade in the left hand beside a staff strikes
+#include "ingame_harness.h"
+
+extern "C" {
+#include "app/arrows.h"
+#include "asset/pak.h"
+#include "game/player_body.h"
+}
+
+static const u32 BANDIT = 0x0001BCD8u; // EncBandit01Melee1HNordM
+static const u32 BOW = 0x00013985u, ARROW = 0x0001397Du;
+static const u32 STAFF = 0x0004DEE1u;  // StaffFrostbite
+static const u32 SWORD = 0x00012EB7u;
+
+static bool drawn() { return osk_app_combat_info() && osk_app_combat_info()->weapon_drawn; }
+static void ready(bool up) {
+    for (int i = 0; i < 3 && drawn() != up; i++) ig_press(OSK_BTN_SQUARE, 60);
+}
+static void heal() { ig_console("player.restoreav health 1000"); }
+
+// A bandit `dist` away on open ground. 0 when none came up.
+static u32 target(f32 hd, f32 dist, f32 health = 2000.f) {
+    const IgV3 me = ig_player();
+    const f32 p[3] = {me.x + dist * std::sin(hd), me.y + dist * std::cos(hd), me.z + 20.f};
+    const u32 ref = osk_quest_spawn(ig_qs(), BANDIT, p, hd + 3.14159f, 0);
+    const bool up = ig_until(600, [&] { OskActorState s; return osk_actors_get_loaded(ref, &s) && osk_combatant_get(ref); });
+    if (!up) return 0;
+    if (OskCombatant *c = osk_combatant_get(ref)) c->av.base[OSK_AV_HEALTH] = c->av.cur[OSK_AV_HEALTH] = health;
+    return ref;
+}
+static IgV3 chest(u32 ref) {
+    OskActorState s;
+    if (!osk_actors_get_loaded(ref, &s)) return ig_player();
+    return {s.pos[0], s.pos[1], s.pos[2] + 0.55f * (s.cap_height > 0.f ? s.cap_height : 100.f)};
+}
+static void aim_at(u32 ref, int frames) { ig_aim(chest(ref), frames); }
+static void out_of_the_way(u32 ref) {
+    if (OskCombatant *c = osk_combatant_get(ref)) c->flags |= OSK_CBT_F_DEAD, c->av.cur[OSK_AV_HEALTH] = 0.f;
+    osk_actors_command(ref, OSK_ACTOR_CMD_DIE);
+    ig_idle(5);
+}
+// Holds `button` for `frames` with the crosshair kept on `ref`, then lets go.
+static void hold_at(u32 ref, u32 button, int frames) {
+    heal();
+    aim_at(ref, 10);
+    OskInput in{};
+    in.buttons = in.pressed = button;
+    for (int f = 0; f < frames; f++) ig_step_at(chest(ref), in), in.pressed = 0;
+    ig_step(OskInput{});
+}
+
+void ig_ranged(const std::string &data) {
+    const IgV3 at = {23950.f, -42700.f, -31.f};
+    const f32 hd = 0.6f;
+    if (!ig_boot(data, IG_TAMRIEL, at, hd, 12.f)) { IG_CHECK(false, "the game starts by Riverwood"); return; }
+    ig_read_boxes(true);
+    ig_idle(90);
+    OskInventory *inv = osk_inv_player();
+    ig_console("player.setav health 3000");
+
+    // ---- the quiver (arrows.osk): "Arrow:0", "Arrow1" ... "Arrow5" of the iron one, and what holds them
+    const u64 quiver = osk_path_key("meshes/weapons/iron/ironarrow.nif") ^ OSK_QUIVER_KEY;
+    IG_CHECK(osk_assets_find(quiver, nullptr) != nullptr, "the iron arrows' quiver with its arrows apart is there");
+    if (osk_assets_find(quiver, nullptr)) {
+        const OskResMesh q = osk_res_mesh_acquire(quiver, 1e6f);
+        const OskResSubmeshInfo *subs = nullptr;
+        u32 n = 0, seen = 0;
+        ig_until(120, [&] { return osk_res_mesh_draw_info(q, &subs, &n, nullptr) != 0; });
+        for (u32 i = 0; i < n; i++) seen |= 1u << subs[i].arrow;
+        IG_CHECK(n == 7 && seen == 0x7F, "one submesh each for its six arrows and one for the rest (%u, %02x)", (unsigned)n, (unsigned)seen);
+        osk_res_release(q);
+    }
+
+    // ---- bows
+    osk_inv_add(inv, BOW, 1, 0);
+    osk_inv_add(inv, ARROW, 20, 0);
+    osk_inv_equip(BOW, 1);
+    osk_inv_equip(ARROW, 1);
+    app_magic_weapon_taken();
+    ig_idle(10);
+    for (int view = 0; view < 2; view++) {
+        const char *in = view ? "third person" : "first person";
+        if (view) ig_press(OSK_BTN_LEFT, 30);
+        for (f32 dist : {500.f, 80.f}) {
+            ig_stand(at, hd);
+            const u32 b = target(hd, dist);
+            IG_CHECK(b != 0, "%s: a bandit %.0f units off", in, (double)dist);
+            if (!b) continue;
+            ready(true);
+            aim_at(b, 30);
+            const s32 n = osk_inv_count(inv, ARROW);
+            const f32 h0 = ig_health(b);
+            hold_at(b, OSK_BTN_R, 55);
+            ig_until(60, [&] { return ig_health(b) < h0 - 1.f; });
+            IG_CHECK(ig_health(b) < h0 - 1.f, "%s: the arrow hurts the bandit %.0f units off (%.1f -> %.1f)", in, (double)dist, (double)h0, (double)ig_health(b));
+            IG_CHECK(osk_inv_count(inv, ARROW) == n - 1, "%s: it took one arrow (%d -> %d)", in, (int)n, (int)osk_inv_count(inv, ARROW));
+            ig_idle(20);
+            out_of_the_way(b);
+        }
+        // the string let down
+        ready(true);
+        const s32 n = osk_inv_count(inv, ARROW);
+        const u32 fly = osk_arrows_flying() + osk_arrows_stuck();
+        ig_hold(OSK_BTN_R, 40);
+        OskInput down{};
+        down.buttons = OSK_BTN_R | OSK_BTN_SQUARE, down.pressed = OSK_BTN_SQUARE;
+        ig_step(down);
+        ig_idle(60);
+        IG_CHECK(osk_inv_count(inv, ARROW) == n && osk_arrows_flying() + osk_arrows_stuck() <= fly,
+                 "%s: the string let down keeps the arrow (%d -> %d)", in, (int)n, (int)osk_inv_count(inv, ARROW));
+    }
+    ig_press(OSK_BTN_LEFT, 30); // (first person again)
+
+    // an arrow in the ground, taken back
+    ig_stand({at.x - 300.f * std::sin(hd), at.y - 300.f * std::cos(hd), at.z + 30.f}, hd);
+    ig_idle(30);
+    ready(true);
+    {
+        const IgV3 me = ig_player();
+        const IgV3 spot = {me.x + 90.f * std::sin(hd), me.y + 90.f * std::cos(hd), me.z};
+        ig_aim(spot, 60);
+        const u32 s0 = osk_arrows_stuck();
+        const s32 n = osk_inv_count(inv, ARROW);
+        ig_hold(OSK_BTN_R, 55);
+        ig_idle(30);
+        IG_CHECK(osk_arrows_stuck() == s0 + 1 && osk_inv_count(inv, ARROW) == n - 1, "an arrow stands in the ground (%u -> %u)", s0, osk_arrows_stuck());
+        ig_idle(20);
+        ig_press(OSK_BTN_CROSS, 20);
+        IG_CHECK(osk_arrows_stuck() == s0 && osk_inv_count(inv, ARROW) == n, "and is taken back (%d -> %d)", (int)n - 1, (int)osk_inv_count(inv, ARROW));
+    }
+
+    // the last one
+    osk_inv_remove(inv, ARROW, osk_inv_count(inv, ARROW) - 1);
+    ig_aim({at.x + 2000.f * std::sin(hd), at.y + 2000.f * std::cos(hd), at.z + 600.f}, 40);
+    ig_hold(OSK_BTN_R, 55);
+    ig_idle(40);
+    IG_CHECK(osk_inv_count(inv, ARROW) == 0, "the last arrow is shot (%d left)", (int)osk_inv_count(inv, ARROW));
+    const u32 fly = osk_arrows_flying() + osk_arrows_stuck();
+    ig_hold(OSK_BTN_R, 10);
+    ig_idle(40);
+    IG_CHECK(osk_arrows_flying() + osk_arrows_stuck() <= fly && osk_app_combat_info()->action != OSK_BODY_ACT_BOW_DRAW &&
+                 osk_app_combat_info()->action != OSK_BODY_ACT_BOW_HOLD, "without arrows the bow is not drawn and shoots nothing");
+
+    // ---- staffs
+    ready(false);
+    osk_inv_add(inv, STAFF, 1, 0);
+    for (int left = 0; left < 2; left++) {
+        const char *hand = left ? "left" : "right";
+        const u32 button = left ? OSK_BTN_L : OSK_BTN_R;
+        ready(false);
+        if (left) osk_inv_equip(SWORD, 1), osk_inv_equip_hand(STAFF, 1, 1);
+        else osk_inv_equip(STAFF, 1);
+        app_magic_weapon_taken();
+        ig_idle(10);
+        ig_stand(at, hd);
+        const u32 b = target(hd, 350.f, 200.f);
+        IG_CHECK(b != 0, "a bandit for the staff in the %s hand", hand);
+        if (!b) continue;
+        ready(true);
+        aim_at(b, 30);
+        f32 c0 = 0.f, c1 = 0.f, mx = 0.f, cost = 0.f;
+        osk_inv_weapon_charge(STAFF, &c0, &mx, &cost);
+        const f32 h0 = ig_health(b);
+        hold_at(b, button, 90);
+        ig_idle(15);
+        osk_inv_weapon_charge(STAFF, &c1, nullptr, nullptr);
+        IG_CHECK(ig_health(b) < h0 - 3.f, "the staff in the %s hand hurts the bandit (%.1f -> %.1f)", hand, (double)h0, (double)ig_health(b));
+        IG_CHECK(c1 < c0 && mx > 0.f, "from its charge (%.0f -> %.0f of %.0f)", (double)c0, (double)c1, (double)mx);
+        if (left) { // used up: it casts nothing
+            osk_inv_weapon_charge_hand(STAFF, 1, c1, nullptr, nullptr, nullptr);
+            const f32 h1 = ig_health(b);
+            hold_at(b, button, 45);
+            IG_CHECK(ig_health(b) > h1 - 1.f, "used up, it does nothing (%.1f -> %.1f)", (double)h1, (double)ig_health(b));
+        }
+        out_of_the_way(b);
+    }
+
+    // ---- a blade in the left hand beside a staff
+    ready(false);
+    osk_inv_add(inv, SWORD, 2, 0);
+    osk_inv_equip(STAFF, 1);
+    osk_inv_equip_hand(SWORD, 1, 1);
+    app_magic_weapon_taken();
+    ig_idle(10);
+    ig_stand(at, hd);
+    if (const u32 b = target(hd, 90.f)) {
+        ready(true);
+        aim_at(b, 30);
+        const f32 h0 = ig_health(b);
+        for (int k = 0; k < 4 && ig_health(b) > h0 - 1.f; k++) hold_at(b, OSK_BTN_L, 3), ig_idle(30);
+        IG_CHECK(ig_health(b) < h0 - 1.f, "the sword in the left hand beside a staff strikes (%.1f -> %.1f)", (double)h0, (double)ig_health(b));
+    } else IG_CHECK(false, "a bandit for the sword in the left hand");
+    ig_budget("bows and staffs");
+    ig_shutdown();
+}
