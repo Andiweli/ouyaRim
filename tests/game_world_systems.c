@@ -164,8 +164,8 @@ static void test_shrines_diseases_vampirism_lycanthropy_sleep(void) {
     osk_blessings_compute(&b, 1 /* in_sunlight */, &bon);
     CHECK_NEAR(bon.frost_resist_pct, 100.f, 1e-5);
     CHECK_NEAR(bon.fire_resist_pct, -100.f, 1e-5);
-    CHECK_NEAR(bon.illusion_mag_pct, 25.f, 1e-5);
-    CHECK_NEAR(bon.sneak_bonus_pct, 25.f, 1e-5);
+    CHECK_NEAR(bon.illusion_mag_pct, 0.f, 1e-5); /* (perks) */
+    CHECK_NEAR(bon.sneak_bonus_pct, 0.f, 1e-5);
     CHECK_NEAR(bon.health_bonus, -60.f, 1e-5);
     CHECK_NEAR(bon.magicka_bonus, -60.f, 1e-5);
     CHECK_NEAR(bon.stamina_bonus, -60.f, 1e-5);

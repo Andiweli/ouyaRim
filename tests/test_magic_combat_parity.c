@@ -1797,8 +1797,6 @@ static void test_vampire(void) {
         const f32 q = 25.f * (f32)st;
         NEAR(o.frost_resist_pct, q, 1e-4f);
         NEAR(o.fire_resist_pct, -q, 1e-4f);
-        NEAR(o.illusion_mag_pct, 25.f, 1e-4f);
-        NEAR(o.sneak_bonus_pct, 25.f, 1e-4f);
         NEAR(o.disease_resist_pct, 100.f, 1e-4f);
         NEAR(o.vampire_drain_dps, 1.f + (f32)st, 1e-4f);
         CHECK(o.vampire_servant_form == servant[st - 1] && o.vampire_sight_form == OSK_VAMP_POWER_SIGHT);

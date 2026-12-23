@@ -5,6 +5,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "game/combat_perks.h"
 #include "game/crime.h"
 #include "game/favorites.h"
 #include "game/num.h"
@@ -59,12 +60,20 @@ static f32 skill(int av) {
 static f32 shown_damage(const OskItemInfo *it) {
     if (it->kind != OSK_ITEM_WEAPON) return it->damage;
     int av = it->anim_type == 7 || it->anim_type == 9 ? OSK_AV_MARKSMAN : it->anim_type == 5 || it->anim_type == 6 ? OSK_AV_TWO_HANDED : OSK_AV_ONE_HANDED;
-    return it->damage * (1.f + 0.005f * skill(av)) * osk_perk_weapon_damage_mult(ui_has_perk_cb, NULL, av);
+    const f32 d = it->damage * (1.f + 0.005f * skill(av));
+    if (W.ctx && W.ctx->perks) { /* with what is worn and drunk, against nobody */
+        OskBlow b;
+        memset(&b, 0, sizeof b);
+        b.attacker = W.ctx->perks, b.attacker_ref = 0x14u, b.weapon = osk_item_base(it->form), b.anim_type = it->anim_type;
+        return osk_cperk_attack_damage(&b, osk_cperk_weapon_damage(b.attacker, b.weapon, 0, 0, d));
+    }
+    return d * osk_perk_weapon_damage_mult(ui_has_perk_cb, NULL, av);
 }
 static f32 shown_armor(const OskItemInfo *it) {
     if (it->armor_type > 1) return it->armor_rating;
     const int av = it->armor_type ? OSK_AV_HEAVY_ARMOR : OSK_AV_LIGHT_ARMOR;
-    return it->armor_rating * (1.f + 0.004f * skill(av)) * osk_perk_armor_mult(ui_has_perk_cb, NULL, av);
+    const f32 ar = it->armor_rating * (1.f + 0.004f * skill(av));
+    return W.ctx && W.ctx->perks ? osk_cperk_armor_rating(W.ctx->perks, osk_item_base(it->form), ar) : ar * osk_perk_armor_mult(ui_has_perk_cb, NULL, av);
 }
 static double tenth(f32 v) { return floor((double)v * 10.0 + 0.5) / 10.0; }
 
@@ -235,7 +244,8 @@ static f32 pick_chance(const OskItemInfo *it, s32 count, u32 flags, int placing,
     OskPickpocketParams pp;
     memset(&pp, 0, sizeof pp);
     osk_crime_pickpocket_fill_perks(&pp, ui_has_perk_cb, NULL);
-    pp.player_skill = skill(OSK_AV_PICKPOCKET) * (1.f + (eb.fortify_pickpocket > 0.f ? eb.fortify_pickpocket : 0.f) * 0.01f);
+    const int by_name = !W.ctx || !W.ctx->perks; /* else what is worn, drunk or caught is among the perks' entries */
+    pp.player_skill = skill(OSK_AV_PICKPOCKET) * (!by_name ? 1.f : 1.f + (eb.fortify_pickpocket > 0.f ? eb.fortify_pickpocket : 0.f) * 0.01f);
     pp.target_skill = target_skill > 0 ? (f32)target_skill : 15.f;
     pp.item_value = (f32)(it->value > 0 ? it->value : 0) * (f32)count;
     pp.item_weight = (it->weight > 0.f ? it->weight : 0.f) * (f32)count;
@@ -246,7 +256,7 @@ static f32 pick_chance(const OskItemInfo *it, s32 count, u32 flags, int placing,
     pp.is_poison_plant = (u8)(placing && it->kind == OSK_ITEM_POISON);
     pp.target_sleeping = (u8)(sleeping != 0);
     pp.target_detected = (u8)(detected != 0);
-    pp.disease_penalty_pct = s_ui_bless_pp_penalty;
+    pp.disease_penalty_pct = by_name ? s_ui_bless_pp_penalty : 0.f;
     return osk_crime_pickpocket_chance_ex(&pp, NULL, W.ctx ? W.ctx->perks : NULL, V.pp_target_ref, it->form);
 }
 int osk_ui_pickpocket_chance(const OskItemInfo *item, s32 count, int target_skill, int target_sleeping, int player_detected) {
@@ -712,7 +722,7 @@ static void barter_check_refresh(const OskUiBarter *b) {
 }
 
 /* What this merchant asks for a thing of value 1, and gives for one. The Speech formula, its limits and the perks' own entries
- * are osk_merchant_prices; on top come the bonuses the game keeps in the SpeechcraftMod and SpeechcraftPowerMod values, which
+ * are osk_merchant_prices; without them there come on top the bonuses the game keeps in the SpeechcraftMod and SpeechcraftPowerMod values, which
  * PerkSkillBoosts and AlchemySkillBoosts turn into buy x (1 - v / 100) and sell x (1 + v / 100). */
 static void barter_prices(const OskUiBarter *b, f32 *buy, f32 *sell) {
     static OskRecGmstCache c[2];
@@ -727,7 +737,7 @@ static void barter_prices(const OskUiBarter *b, f32 *buy, f32 *sell) {
         if ((b->opposite_sex || (W.ctx && W.ctx->barter_opposite_sex && W.ctx->barter_opposite_sex())) && ui_has_perk_cb(NULL, OSK_PERK_ALLURE))
             *buy *= OSK_PERK_ALLURE_BUY_MULT, *sell *= OSK_PERK_ALLURE_SELL_MULT;
     }
-    const f32 boost = (eb.fortify_barter + s_ui_bless_barter_bonus) * 0.01f;
+    const f32 boost = perks ? 0.f : (eb.fortify_barter + s_ui_bless_barter_bonus) * 0.01f;
     *buy = fmaxf(*buy * (1.f - boost), fmaxf(osk_rec_gmst_f32_cached(&c[0], "fMinBuyMult", 1.05f), 1.f));
     *sell = fminf(*sell * (1.f + boost), fminf(osk_rec_gmst_f32_cached(&c[1], "fMaxSellMult", 1.f), 1.f));
 }

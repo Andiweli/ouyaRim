@@ -821,7 +821,6 @@ void osk_inv_total_bonuses(OskInvEnchBonuses *out) {
     for (int i = 0; i < 3; i++) out->regen_mult_pct[i] += c.regen_mult_pct[i];
     out->fortify_smithing += c.fortify_smithing;
     out->fortify_alchemy += c.fortify_alchemy;
-    out->fortify_enchanting += c.fortify_enchanting;
     out->fortify_barter += c.fortify_barter;
     out->fortify_block += c.fortify_block;
     out->fortify_sneak += c.fortify_sneak;

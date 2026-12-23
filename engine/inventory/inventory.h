@@ -348,7 +348,6 @@ typedef struct OskInvEnchBonuses {
     f32 armor_taken_pct[2];         /* Heavy, Light Armor potions: -% damage taken in that armor */
     f32 fortify_smithing;           /* +% Smithing improvement */
     f32 fortify_alchemy;            /* +% Alchemy potion strength */
-    f32 fortify_enchanting;         /* +% Enchanting strength */
     f32 fortify_barter;             /* +% Barter better prices */
     f32 fortify_block;              /* +% Block */
     f32 fortify_sneak;              /* +% Sneak */

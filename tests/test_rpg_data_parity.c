@@ -2376,21 +2376,22 @@ static void test_inventory_perks(void) {
     osk_perks_clear(&o);
 }
 
-/* Every <skill>Mod (96..113, enchantments) and <skill>PowerMod (135..152, potions) reaches the bonus it stands for. */
+/* Every <skill>Mod (96..112, enchantments) and <skill>PowerMod (135..151, potions) reaches the bonus it stands for; a skill
+ * itself (Fortify Enchanting) is that value alone. */
 static void test_skill_mods(void) {
 #define B(f) (int)offsetof(OskInvEnchBonuses, f)
-    static const int mod[18] = {B(weapon_dmg_pct[0]), B(weapon_dmg_pct[1]), B(weapon_dmg_pct[2]), B(fortify_block), B(fortify_smithing),
-        B(av_mod[OSK_AV_HEAVY_ARMOR]), B(av_mod[OSK_AV_LIGHT_ARMOR]), B(fortify_pickpocket), B(fortify_lockpicking), B(fortify_sneak), B(fortify_alchemy),
-        B(fortify_barter), B(school_cost_pct[0]), B(school_cost_pct[1]), B(school_cost_pct[2]), B(school_cost_pct[3]), B(school_cost_pct[4]), B(fortify_enchanting)};
-    static const int power[18] = {B(weapon_dmg_pct[0]), B(weapon_dmg_pct[1]), B(weapon_dmg_pct[2]), B(fortify_block), B(fortify_smithing),
+    static const int mod[17] = {B(weapon_dmg_pct[0]), B(weapon_dmg_pct[1]), B(weapon_dmg_pct[2]), B(fortify_block), B(fortify_smithing),
         B(armor_taken_pct[0]), B(armor_taken_pct[1]), B(fortify_pickpocket), B(fortify_lockpicking), B(fortify_sneak), B(fortify_alchemy),
-        B(fortify_barter), B(school_power_pct[0]), B(school_power_pct[1]), B(school_power_pct[2]), B(school_power_pct[3]), B(school_power_pct[4]), B(fortify_enchanting)};
+        B(fortify_barter), B(school_cost_pct[0]), B(school_cost_pct[1]), B(school_cost_pct[2]), B(school_cost_pct[3]), B(school_cost_pct[4])};
+    static const int power[17] = {B(weapon_dmg_pct[0]), B(weapon_dmg_pct[1]), B(weapon_dmg_pct[2]), B(fortify_block), B(fortify_smithing),
+        B(armor_taken_pct[0]), B(armor_taken_pct[1]), B(fortify_pickpocket), B(fortify_lockpicking), B(fortify_sneak), B(fortify_alchemy),
+        B(fortify_barter), B(school_power_pct[0]), B(school_power_pct[1]), B(school_power_pct[2]), B(school_power_pct[3]), B(school_power_pct[4])};
 #undef B
     OskInventory *inv = osk_inv_player();
     OskInvEnchBonuses b;
     const f32 *v = (const f32 *)&b;
     for (u32 pass = 0; pass < 2; pass++)
-        for (u32 i = 0; i < 18; i++) {
+        for (u32 i = 0; i < 17; i++) {
             const u32 av = (pass ? 135u : 96u) + i, item = (pass ? AV_POTION : AV_RING) + av;
             const u32 want = (u32)(pass ? power : mod)[i] / 4u;
             osk_inv_clear(inv);
