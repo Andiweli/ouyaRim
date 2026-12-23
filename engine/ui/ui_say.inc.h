@@ -184,6 +184,8 @@ static const struct { const char *en, *gmst; } k_say[] = {
     {"Added", "sAddItemtoInventory"},
     {"Removed", "sRemoveItemfromInventory"},
     {"New Spell Learned", "sSpellAdded"},
+    {"added", "sAddItemtoSpellList"},
+    {"You have contracted", "sContractedDisease"},
     {"Word of Power Learned", "sShoutAdded"},
     {"%s Increased to %i", "sSkillIncreased"},
     {"Do you want to serve your time in jail?", "sServeSentenceQuestion"},

@@ -1874,3 +1874,19 @@ the same spot.
 - `engine/fx/particles.c`: the light streams' ribbons skip what their falloff hides and get narrower beyond `RIBBON_ROOM` pixels.
 - A dragon burning 850 units away: 60 fps, but 56 to 59 for about three seconds when flames and streams overlap. The original draws 10 to 30 times as many flame pixels.
 - Script steps: `cost SECONDS` (graphics time without each layer in turn), `leave MASK` (layers left out), `pace SECONDS 0` (no graphics timing, which itself costs time).
+
+## 1.1: abilities' scripts, vampirism, effects that end at death (lead/1.1-l, 2026-12-24)
+- **Scripts on the effects of abilities and diseases start for the player** (`osk_quest_ability_effect`; before, only cast spells' did). Every
+  ability the app gives or takes tells the quests (`app_on_ability_changed` -> `osk_quest_player_ability_changed`): a cure, the race, a perk,
+  the console. `Actor.HasSpell` also knows what tomes, perks and the race taught (hook `player_knows`). Only the player's abilities so far.
+- **Vampirism is the game's own**: Sanguinare Vampiris counts three days (VampireDiseaseEffectScript), PlayerVampireQuestScript changes the
+  race, gives powers and moves on a stage a day. `engine/app/app_vampire.inc.h` only does what follows from it: the race's abilities, the eyes,
+  the stage, what the sun does. A save with 1.0's own vampirism is moved over (VampireChange).
+- In the original only the eyes change (the race's vampire eyes): no paler skin, no gaunt face. **Character creation 2: reconvert `chargen`**
+  (`OskCgRace.vampire_eyes`). The default hero (no face made) keeps their eyes.
+- Magic effects end when their target dies, unless MGEF flag 0x10000000 says otherwise; Soul Trap fills the gem by its script then.
+- Effect models play their game sequence (mIdle, SpecialIdle_AreaEffect, SpecialIdle_HitEffect, AutoPlay) instead of the first one.
+- Additive palette effects use a lighter shader (effect2_pal_c_sum, _ca_sum): a dragon's breath in the face costs 15.7 to 21.4 ms instead of 19.2 to 25.3.
+- Messages with the game's wording: "<spell> added", "You have contracted <disease>."; the invented "All diseases cured" is gone.
+- Script step `face 1|0`: a camera before the player's face. Scenario 27 plays vampirism from catching it to Falion's cure.
+- Not drawn: the radial blur of screen effects (sun on a vampire, soul absorption), `imad.radial_blur` in the ledger.

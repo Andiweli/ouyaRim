@@ -2026,6 +2026,12 @@ static void timer_clear(OskScriptVM *vm, OskScriptInst inst, u8 game) {
         if (vm->timers[i].used && vm->timers[i].game == game && timer_same_obj(vm, vm->timers[i].inst, inst)) vm->timers[i].used = 0;
 }
 
+void osk_script_object_unregister(OskScriptVM *vm, u32 form, u16 alias) {
+    for (u32 i = 0; vm && i < vm->cfg.max_timers; i++) {
+        const Instance *in = vm->timers[i].used ? inst_get(vm, vm->timers[i].inst) : NULL;
+        if (in && in->form == form && in->alias == alias) vm->timers[i].used = 0;
+    }
+}
 void osk_script_set_game_hours(OskScriptVM *vm, double hours) { if (vm) vm->game_hours = hours; }
 double osk_script_game_hours(const OskScriptVM *vm) { return vm ? vm->game_hours : 0; }
 double osk_script_next_game_timer(const OskScriptVM *vm, u32 form) {

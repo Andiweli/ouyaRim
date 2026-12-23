@@ -705,5 +705,6 @@ void osk_magic_describe_active(OskMagicData *d, OskMagicActive *a) {
     if (!a || a->remaining <= 0.f || !osk_rec_lookup_row(&d->mgef, a->mgef, &m, sizeof m)) return;
     a->keyword_n = (u8)osk_rec_lookup_list(&d->mgef, m.keywords, 1, a->keywords, OSK_MAGIC_EFFECT_KW);
     a->shader = m.hit_shader;
+    a->outlives = (m.flags & OSK_MGEF_F_NO_DEATH_DISPEL) != 0;
     if (a->archetype == OSK_MGEF_ARCH_DETECT_LIFE && osk_magic_gate_lookup(a->mgef, &g)) a->need = g.need, a->deny = g.deny, a->enemies = (g.flags & OSK_MGATE_ENEMY) != 0;
 }

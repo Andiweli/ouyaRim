@@ -1601,6 +1601,14 @@ static int a_ash_pile(OskScriptCall *c, void *u) {
     osk_quest_set_actor_state(QS(u), self_of(QS(u), c), OSK_QAS_ASH_PILE, 1);
     return plain(c, u, OSK_QDO_ASH_PILE, arg_of(QS(u), c, 0));
 }
+void osk_quest_magic_effect_over(OskQuestSys *qs, u32 a, u32 mgef) {
+    for (u32 i = 0; a && mgef && i < OSK_Q_FX_RECENT; i++)
+        if (qs->fx_recent[i].target == a && qs->fx_recent[i].mgef == mgef && qs->fx_recent[i].until >= qs->fx_clock) qs->fx_recent[i].until = qs->fx_clock - 1.f;
+}
+void osk_quest_magic_effects_died(OskQuestSys *qs, u32 a, int (*outlasts)(u32 mgef)) {
+    for (u32 i = 0; a && i < OSK_Q_FX_RECENT; i++) /* (what struck but once is left: scripts ask what somebody died of) */
+        if (qs->fx_recent[i].target == a && qs->fx_recent[i].duration > 0.f && !outlasts(qs->fx_recent[i].mgef)) osk_quest_magic_effect_over(qs, a, qs->fx_recent[i].mgef);
+}
 int osk_quest_magic_effects_over(OskQuestSys *qs, u32 a, u32 spell) {
     u32 fx[16];
     const u32 n = spell ? osk_q_magic_effects(qs, spell, fx, 16) : 0;

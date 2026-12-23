@@ -425,6 +425,7 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
         else if (!strcmp(cmd, "watch")) SC.watch = atoi(a);
         else if (!strcmp(cmd, "aim")) SC.aims = (f32)atof(a); /* UP: the camera stays on the nearest living one, so high above its feet; 0: no more */
         else if (!strcmp(cmd, "view")) osk_app_test_view(atoi(a));
+        else if (!strcmp(cmd, "face")) osk_app_race_menu_camera(atoi(a)); /* 0, 1: before the player's face */
         else if (!strcmp(cmd, "near")) {
             f32 m[12];
             v[0] = 150.f, v[2] = 40.f;

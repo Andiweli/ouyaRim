@@ -13,8 +13,8 @@ The scripts and pictures stay on the development machine (the pictures show Skyr
 | Swim, dive, drown | Seen | 1.1 water | |
 | Ride a horse: mount, gallop, dismount, fight from it | Seen | horse | |
 | Carriage: climb in, ride, arrive | Seen | b_ride4 | |
-| Fast travel from the map | | b_ride | |
-| Doors, load doors, ladders, trapdoors | Seen | a_town | |
+| Fast travel from the map | Seen | g_travel | |
+| Doors, load doors, trapdoors | Seen | a_town | a ladder is a load door in Skyrim |
 | **Hands** | | | |
 | One-handed, two weapons, two-handed: light, power, sprint attacks | Seen | bl_dag, bl_2h | |
 | Fists | Seen | bl_fist | |
@@ -31,9 +31,9 @@ The scripts and pictures stay on the development machine (the pictures show Skyr
 | Conjured creatures, bound weapons | Seen | a_magic, a_magic2 | |
 | Invisibility, Muffle | Seen | a_magic, a_magic2 | |
 | Calm, Fear, Frenzy, Rally | Seen | c_mind | |
-| Soul Trap | | b_beast | |
+| Soul Trap | Seen | h_soul, i_soul | |
 | Scrolls | Seen | 1.1 scrolls | |
-| Shouts | | b_shout, b_shout2 | |
+| Shouts | Seen | b_shout to e_shout | twelve of them; Storm Call's strikes and Aura Whisper's glow still to compare |
 | Powers, Beast Form | Seen | ww1-ww4 | |
 | **Things and places** | | | |
 | Containers, bodies: take and put | Seen | a_town, a_fight | |
@@ -56,14 +56,18 @@ The scripts and pictures stay on the development machine (the pictures show Skyr
 | Buying and selling | Seen | c_shop | |
 | Pickpocketing | Seen | a_town2 | |
 | Crime, arrest, jail | Seen | b_law | |
-| Hiring a follower, telling them what to do | Seen | b_order | hired by script: the dialogue on the Mac |
+| Hiring a follower, telling them what to do | Seen | b_order, j_hire | |
+| Training with a teacher | Seen | k_train | |
 | **Menus** | | | |
 | Items, magic, skills, map, journal, system | Seen | a_town2 | |
-| Favourites | | b_trade | |
-| Potions, food, poison | | b_sleep | |
+| Favourites | Seen | e_menu, f_menu | |
+| Potions, food, poison | Seen | j_poison | |
+| Settings, controls, help, quitting | Seen | j_set | the settings' own pages still to photograph |
 | Quick save, quick load | Seen | b_sleep2 | |
 | Help boxes, the manual | Seen | b_help | |
 | Recharging a weapon from soul gems | Seen | c_menus | |
 | Character creation | Seen | b_sleep2 | |
 | **Beasts** | | | |
-| Dragon fight, its soul | | b_dragon | |
+| Dragon fight, its soul | Seen | g_drag | |
+| Enemies' fights and guards | Seen | f_fight | |
+| Vampirism: caught, turned, in the sun | Seen | j_vamp, k_vamp | the sun's radial blur is missing |

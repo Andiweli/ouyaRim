@@ -86,8 +86,8 @@ static OskMenuInput s_menu_in;
 static std::vector<std::string> s_notices;
 static bool s_up;
 
+static void on_said(const char *t) { s_notices.push_back(t); }
 static void on_notice(const char *t) {
-    s_notices.push_back(t ? t : "");
     osk_app_message(t);
 }
 static void talk_choose(u32 i) { osk_dialogue_choose(i); }
@@ -157,7 +157,7 @@ static bool actor_menu(int menu, u32 ref, u32 npc, const char *name) {
 }
 static void open_rest(int sleep) {
     const char *no = osk_app_no_rest(sleep);
-    if (no) osk_app_message(no), s_notices.push_back(no);
+    if (no) osk_app_message(no);
     else osk_ui_open_wait(sleep), osk_app_pause(1);
 }
 static void use_furniture(u32 base) {
@@ -328,6 +328,7 @@ bool ig_boot(const std::string &data, u32 world, IgV3 at, f32 heading, f32 hour)
     static const OskUiSwfHost host = {ui_image, ui_image_free, ui_poly, nullptr, nullptr};
     osk_ui_init();
     osk_ui_set_notice(on_notice);
+    osk_hud_on_message(on_said);
     osk_ui_swf_init(root.c_str(), &host);
     osk_ui_map_load(root.c_str());
     static const OskUiItemListener il = {item_acquired, nullptr};
@@ -676,6 +677,7 @@ IgFight ig_fight(u32 ref, IgArm with, f32 dist, int blows, bool until_hit) {
     OskActorState s;
     for (int b = 0; b < blows; b++) {
         if (osk_actors_is_dead(ref) || !osk_actors_get_loaded(ref, &s)) break;
+        if (osk_dialogue_active()) ig_menus_close(); // (a guard with a word for the player)
         if (b % 3 == 0 && !s.dead) { // near it, where the eye has it in view
             const IgV3 foe = {s.pos[0], s.pos[1], s.pos[2] + 0.6f * (s.cap_height > 0.f ? s.cap_height : 100.f)};
             for (int k = 0; k < 8; k++) {

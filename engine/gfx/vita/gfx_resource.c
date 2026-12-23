@@ -665,6 +665,21 @@ static s16 palette_program(const OskMaterial *m, int layout, int base_program, u
     return (s16)gfx_program_get(vs, fs, synth == OSK_SYNTH_PARTICLE ? GFX_VL_PARTICLE : layout, blend);
 }
 
+/* GfxSubDraw.program_sum: palette colours x a brightness of at most 1.3, whatever its animation does. */
+static s16 sum_program(const OskMaterial *m, int layout, const OskMatAnimTable *at, const OskMatAnimMaterial *ma, u32 synth) {
+    const int blend = (m->flags & OSK_MAT_ALPHA_BLEND) ? blend_from_ni(m->blend_src, m->blend_dst) : GFX_BLEND_NONE;
+    const OskEffPal *fit;
+    if (!g_gfx.effect_fast || !(m->flags & OSK_MAT_PALETTE_COLOR) || !((m->flags & OSK_MAT_EFFECT) || m->shader_class == OSK_SHADER_EFFECT) ||
+        blend != GFX_BLEND_ADD_ALPHA || m->emissive[3] > 1.3f || ((m->flags & OSK_MAT_EFFECT_LIT) && m->effect_lighting) || effect_fast(m, &fit) ||
+        (at && osk_matanim_peak(at, ma) > 1.3f))
+        return 0;
+    const char *fs = (m->flags & OSK_MAT_PALETTE_ALPHA) ? "effect2_pal_ca_sum_f" : "effect2_pal_c_sum_f";
+    const char *vs = synth == OSK_SYNTH_PARTICLE ? "particle2_pal_v" : "effect2_pal_v";
+    if (!has_blob(vs) || !has_blob(fs)) return 0;
+    const int p = gfx_program_get(vs, fs, synth == OSK_SYNTH_PARTICLE ? GFX_VL_PARTICLE : layout, GFX_BLEND_ADD);
+    return (s16)(p > 0 ? p : 0);
+}
+
 static void tex_sampling_palette(OskGpuTexture h);
 static OskGpuTexture palette_texture(const GfxSubDraw *d, const OskMaterialTextures *textures) {
     OskGpuTexture h = (d->program_pal >= 0 && textures) ? textures[d->material].env : 0;
@@ -1287,8 +1302,9 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
             }
         }
         d->program_pal = h->material_count ? palette_program(mt, h->vertex_format, d->program, osk_synth_kind(h)) : -1;
+        if (d->program_pal >= 0) d->program_sum = sum_program(mt, h->vertex_format, ma ? at : NULL, ma, osk_synth_kind(h));
         if (h->material_count && d->program_pal < 0) d->program_pal = eye_program(mt, h->vertex_format, d->program);
-        if (material_skipped(mt)) { d->program = d->program_pl = d->program_pal = -1; g_gfx_skipped_submeshes++; }
+        if (material_skipped(mt)) { d->program = d->program_pl = d->program_pal = -1, d->program_sum = 0; g_gfx_skipped_submeshes++; }
         d->eff_lit = h->material_count && (mt->flags & OSK_MAT_EFFECT_LIT) && mt->effect_lighting &&
                      ((mt->flags & OSK_MAT_EFFECT) || mt->shader_class == OSK_SHADER_EFFECT || osk_synth_kind(h) == OSK_SYNTH_PARTICLE);
         d->program_solid = d->program_solid_pl = 0;

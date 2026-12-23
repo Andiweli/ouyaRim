@@ -939,6 +939,7 @@ static int say(u32 topic, u32 info) {
     D.resp = 0;
     D.state = ST_SAYING;
     D.view.speaking = 1;
+    OSK_LOGI("dialogue: %s (%08x) to the player: %08x of %08x", D.name, (unsigned)D.speaker, (unsigned)info, (unsigned)topic);
     D.view.info = info;
     D.view.topic = topic;
     D.view.nchoices = 0;

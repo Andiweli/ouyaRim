@@ -428,7 +428,7 @@ static void peak_settle(OskMagic *m, u32 target, u32 keyword, s16 av, f32 held, 
     else unshift_av(m, target, av, -held);
 }
 
-static void end_active_slot(OskMagic *m, OskMagicActive *a) {
+static void end_slot(OskMagic *m, OskMagicActive *a) {
     if (a->remaining <= 0.f && a->rate == 0.f && a->kind != OSK_MAGIC_ACT_STATUS) return;
     if (a->kind == OSK_MAGIC_ACT_RECOVER && a->peak) {
         const f32 held = a->rate;
@@ -450,6 +450,14 @@ static void end_active_slot(OskMagic *m, OskMagicActive *a) {
         m->event_caster = casting;
     }
     a->remaining = 0.f;
+}
+
+static void end_active_slot(OskMagic *m, OskMagicActive *a) {
+    const u32 id = a->target, mgef = a->mgef;
+    end_slot(m, a);
+    if (!m->hooks.over || !mgef) return;
+    for (u32 i = 0; i < OSK_MAGIC_MAX_ACTIVE; i++) if (m->active[i].remaining > 0.f && m->active[i].target == id && m->active[i].mgef == mgef) return;
+    m->hooks.over(m->hooks.user, id, mgef);
 }
 
 static f32 mage_armor_mult(const OskMagic *m, const OskMagicTargetInfo *ti, const OskMagicSpell *s, s32 skyrim_av) {
@@ -604,6 +612,14 @@ u32 osk_magic_dispel(OskMagic *m, u32 target, f32 max_mag) {
     return n;
 }
 
+void osk_magic_died(OskMagic *m, u32 target) {
+    if (no_effects(m, target)) return;
+    for (u32 i = 0; i < OSK_MAGIC_MAX_ACTIVE; i++) {
+        OskMagicActive *a = &m->active[i];
+        if (a->remaining > 0.f && a->target == target && !a->outlives) a->remaining = fminf(a->remaining, 1e-5f);
+    }
+}
+
 u32 osk_magic_dispel_effect(OskMagic *m, u32 target, f32 magnitude) { /* TESV.exe 0x65bc30 */
     if (no_effects(m, target)) return 0;
     u32 n = 0;
@@ -667,6 +683,7 @@ static OskMagicActive *start_active(OskMagic *m, const OskMagicSpell *s, const O
     a->archetype = e->archetype;
     a->skyrim_av = (s16)av;
     a->hostile = (u8)((e->flags & OSK_MGEF_F_HOSTILE) != 0);
+    a->outlives = (u8)((e->flags & OSK_MGEF_F_NO_DEATH_DISPEL) != 0);
     a->caster = caster;
     a->shader = e->hit_shader;
     a->magnitude = mag;

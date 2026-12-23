@@ -239,6 +239,7 @@ double osk_script_time(const OskScriptVM *vm);
  * next_game_timer: the earliest pending game-time timer (game hours), -1 = none (a player "waits" until then). */
 void osk_script_set_game_hours(OskScriptVM *vm, double hours);
 double osk_script_game_hours(const OskScriptVM *vm);
+void osk_script_object_unregister(OskScriptVM *vm, u32 form, u16 alias); /* no OnUpdate or OnUpdateGameTime comes any more: it is gone */
 double osk_script_next_game_timer(const OskScriptVM *vm, u32 form); /* form != 0: only that object's scripts (quest + its aliases) */
 
 /* ---- strings & arrays ---- */

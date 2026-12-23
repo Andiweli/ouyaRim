@@ -74,7 +74,6 @@ static const u32 kPlayerFallback[] = {SPL_FLAMES, SPL_HEALING};
 #define MAX_SPELLS 128
 #define MAX_POWERS 16
 #define MAX_ABILITIES 32
-#define MAX_SOUL_TRAPPED 16
 #define ABILITY_AV_MAX OSK_AV_NAMED_COUNT
 #define APP_MAGIC_CHUNK_ABLP OSK_FOURCC('A', 'B', 'L', 'P')
 #define APP_MAGIC_ABLP_VER 1u
@@ -130,6 +129,7 @@ static struct {
     void (*on_cast)(u32 spell);
     void (*on_effect)(u32 ref, u32 spell, u32 mgef);
     void (*on_effect_ex)(u32 ref, u32 spell, u32 mgef, u32 caster, f32 duration, f32 magnitude);
+    void (*on_effect_over)(u32 ref, u32 mgef);
     void (*on_word_unlocked)(u32 shout);
     int silent;              /* a script's cast: it tells the quests itself */
     OskMagicSpell fx_spell;  /* the last one effect_report looked up */
@@ -147,7 +147,7 @@ static struct {
     void (*on_notice)(const char *msg);
     char last_notice[96];
     f32 notice_t;
-    struct { u32 ref; f32 remaining; } soul_trapped[MAX_SOUL_TRAPPED];
+    u32 soul_gone[16], soul_gone_n; /* whose souls were caught last */
     u32 bound_weapon, bound_hands;
     int loading;               /* a save puts the spells in the hands: the weapons stay as saved */
     f32 bound_remaining;
@@ -435,7 +435,8 @@ void app_magic_set_soul_capture_fn(int (*fn)(u32 soul_level, int is_black, u32 *
 }
 
 int app_magic_try_capture_soul(u32 ref, u32 npc_id) {
-    if (!app_magic_consume_soul_trap(ref)) return 0;
+    if (!M.ok || !ref) return 0;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(M.soul_gone); i++) if (M.soul_gone[i] == ref) return 0; /* it has none any more */
     u32 soul_lv = 1u, spells;
     s32 level = 0;
     int is_black = 0;
@@ -453,6 +454,7 @@ int app_magic_try_capture_soul(u32 ref, u32 npc_id) {
     if (s_soul_capture_fn && s_soul_capture_fn(soul_lv, is_black, NULL)) {
         osk_stat_add("Souls Trapped", 1);
         OSK_LOGI("magic: Soul captured from %08x (lv %u%s)!", (unsigned)ref, (unsigned)soul_lv, is_black ? " black" : "");
+        M.soul_gone[M.soul_gone_n++ % OSK_ARRAY_COUNT(M.soul_gone)] = ref;
         magic_notice("Soul captured!");
         return 1;
     }
@@ -460,47 +462,11 @@ int app_magic_try_capture_soul(u32 ref, u32 npc_id) {
     return 0;
 }
 
-static void soul_trap_set(u32 ref, f32 dur) {
-    if (!ref) return;
-    f32 d = dur > 0.f ? dur : 60.f;
-    int free_i = -1, min_i = 0;
-    for (u32 i = 0; i < MAX_SOUL_TRAPPED; i++) {
-        if (M.soul_trapped[i].ref == ref && M.soul_trapped[i].remaining > 0.f) {
-            M.soul_trapped[i].remaining = d;
-            return;
-        }
-        if (free_i < 0 && M.soul_trapped[i].remaining <= 0.f) free_i = (int)i;
-        if (M.soul_trapped[i].remaining < M.soul_trapped[min_i].remaining) min_i = (int)i;
-    }
-    int slot = free_i >= 0 ? free_i : min_i;
-    M.soul_trapped[slot].ref = ref;
-    M.soul_trapped[slot].remaining = d;
-}
-
-void app_magic_mark_soul_trap(u32 ref, f32 dur) {
-    if (M.ok && ref) soul_trap_set(ref, dur);
-}
-
-static void soul_trap_clear(u32 ref) {
-    for (u32 i = 0; i < MAX_SOUL_TRAPPED; i++)
-        if (M.soul_trapped[i].ref == ref) M.soul_trapped[i].ref = 0, M.soul_trapped[i].remaining = 0.f;
-}
-
+/* Whether a Soul Trap is on them now. */
 int app_magic_is_soul_trapped(u32 ref) {
-    if (!M.ok || !ref) return 0;
-    for (u32 i = 0; i < MAX_SOUL_TRAPPED; i++)
-        if (M.soul_trapped[i].ref == ref && M.soul_trapped[i].remaining > 0.f) return 1;
-    return 0;
-}
-
-int app_magic_consume_soul_trap(u32 ref) {
-    if (!M.ok || !ref) return 0;
-    for (u32 i = 0; i < MAX_SOUL_TRAPPED; i++) {
-        if (M.soul_trapped[i].ref == ref && M.soul_trapped[i].remaining > 0.f) {
-            M.soul_trapped[i].ref = 0;
-            M.soul_trapped[i].remaining = 0.f;
-            return 1;
-        }
+    for (u32 i = 0; M.ok && ref && i < OSK_MAGIC_MAX_ACTIVE; i++) {
+        const OskMagicActive *a = &M.m.active[i];
+        if (a->remaining > 0.f && a->target == ref && a->archetype == OSK_MGEF_ARCH_SOUL_TRAP) return 1;
     }
     return 0;
 }
@@ -590,10 +556,8 @@ static void h_special(void *user, u32 id, const OskMagicSpecialEvent *e) {
         break;
     case OSK_MSPEC_SOUL_TRAP:
         if (e->active) {
-            soul_trap_set(id, e->duration);
             OSK_LOGI("magic: Soul Trap active on %08x (%.0f s)", (unsigned)id, (double)(e->duration > 0.f ? e->duration : 60.f));
         } else {
-            soul_trap_clear(id);
             OSK_LOGI("magic: Soul Trap expired on %08x", (unsigned)id);
         }
         break;
@@ -677,6 +641,10 @@ static void h_special(void *user, u32 id, const OskMagicSpecialEvent *e) {
     if (M.on_special) M.on_special(id, e);
 }
 
+static void h_over(void *user, u32 id, u32 mgef) {
+    (void)user;
+    if (M.on_effect_over) M.on_effect_over(id ? id : 0x14u, mgef);
+}
 static void h_hit(void *user, u32 id, const OskMagicHitEvent *e) {
     (void)user;
     if (id == 0) { /* the player: an NPC's spell is the app's to feel (OnHit, the camera); their own healing is not */
@@ -686,7 +654,6 @@ static void h_hit(void *user, u32 id, const OskMagicHitEvent *e) {
     u32 npc = 0;
     for (u32 i = 0; i < M.cap_n; i++)
         if (M.cap_ref[i] == id) npc = M.cap_npc[i];
-    if (e->killed) app_magic_try_capture_soul(id, npc);
     if (M.on_hit) M.on_hit(id, npc, e);
     if (M.autoplay && e->first && !M.freeze_pending) { /* first contact of a stream / bolt / wave: capture freeze */
         M.freeze_pending = 1;
@@ -1154,11 +1121,20 @@ static void load_player_base_spells(void) {
     }
 }
 
+int app_magic_knows(u32 spell) {
+    if (!spell) return 0;
+    for (u32 i = 0; i < M.spell_n; i++) if (M.spells[i].form_id == spell) return 1;
+    for (u32 i = 0; i < M.power_n; i++) if (M.powers[i] == spell) return 1;
+    return app_magic_has_ability(spell);
+}
+u32 app_magic_race(void) { return M.player_race; }
 void app_magic_set_race(u32 race) {
     if (!M.ok && !M.data.ok) return;
     if (!race) race = RACE_NORD;
     const u32 old_bonus = M.race_spell;
-    const u32 new_bonus = race_bonus_spell(race);
+    static const u32 living[] = {0x13740u, 0x13741u, 0x13742u, 0x13743u, 0x13744u, 0x13745u, 0x13746u, 0x13747u, 0x13748u, 0x13749u};
+    u32 new_bonus = old_bonus; /* (a race's vampires keep the spell they began with) */
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(living); i++) if (race == living[i]) new_bonus = race_bonus_spell(race);
     M.player_race = race;
     /* Remove previous racial abilities/powers while preserving dynamically learned ones (Standing Stones, Shrines, quests). */
     for (u32 i = 0; i < M.race_ability_n; i++) u32_remove(M.abilities, &M.ability_n, M.race_abilities[i]);
@@ -1172,11 +1148,11 @@ void app_magic_set_race(u32 race) {
             OskRecSpel sp;
             if (!osk_rec_lookup_row(&M.data.spel, forms[i], &sp, sizeof sp)) continue;
             if (sp.type == OSK_SPEL_POWER || sp.type == OSK_SPEL_LESSER_POWER) {
-                if (power_add_raw(forms[i]) && M.race_power_n < OSK_ARRAY_COUNT(M.race_powers))
-                    M.race_powers[M.race_power_n++] = forms[i];
+                power_add_raw(forms[i]);
+                if (M.race_power_n < OSK_ARRAY_COUNT(M.race_powers)) M.race_powers[M.race_power_n++] = forms[i];
             } else if (sp.type == OSK_SPEL_ABILITY) {
-                if (ability_add_raw(forms[i]) && M.race_ability_n < OSK_ARRAY_COUNT(M.race_abilities))
-                    M.race_abilities[M.race_ability_n++] = forms[i];
+                ability_add_raw(forms[i]); /* (a save has them already) */
+                if (M.race_ability_n < OSK_ARRAY_COUNT(M.race_abilities)) M.race_abilities[M.race_ability_n++] = forms[i];
             } else if (sp.type == OSK_SPEL_SPELL) {
                 spell_index(forms[i]);
             }
@@ -1239,7 +1215,7 @@ void app_magic_new_game(u32 race) {
     memset(M.affliction, 0, sizeof M.affliction); /* the next app_magic_sync_afflictions grants them again */
     M.race_ability_n = M.race_power_n = 0;
     M.race_spell = 0;
-    memset(M.soul_trapped, 0, sizeof M.soul_trapped);
+    memset(M.soul_gone, 0, sizeof M.soul_gone);
     M.bound_weapon = M.bound_hands = 0;
     M.bound_remaining = M.detect_life_remaining = 0.f;
     load_player_base_spells();
@@ -1364,6 +1340,7 @@ void app_magic_init(const AppMagicInit *in) {
     M.on_cast = in->on_cast;
     M.on_effect = in->on_effect;
     M.on_effect_ex = in->on_effect_ex;
+    M.on_effect_over = in->on_effect_over;
     M.on_word_unlocked = in->on_word_unlocked;
     M.on_equip_shout = in->on_equip_shout;
     M.shout_words = in->shout_words;
@@ -1393,7 +1370,7 @@ void app_magic_init(const AppMagicInit *in) {
         }
         osk_rec_lookup_close(&gt);
     }
-    OskMagicHooks h = {NULL, h_target, h_hit, h_raycast, h_sound, h_sound_stop, h_skill, h_cast, h_effect, h_has_perk, h_av_mod, h_special, h_aim_ref, h_guide_path, M.foe, h_holds};
+    OskMagicHooks h = {NULL, h_target, h_hit, h_raycast, h_sound, h_sound_stop, h_skill, h_cast, h_effect, h_has_perk, h_av_mod, h_special, h_aim_ref, h_guide_path, M.foe, h_holds, h_over};
     osk_magic_init(&M.m, &h, &g);
     if (!osk_magic_data_open(&M.data)) {
         OSK_LOGW("magic: records.osk has no magic tables (records v1.5 needed): magic off");
@@ -1605,7 +1582,7 @@ void app_magic_sync_afflictions(const OskBlessings *b) {
     M.bless_res[OSK_MAGIC_RES_FIRE] = bo.fire_resist_pct, M.bless_res[OSK_MAGIC_RES_SHOCK] = bo.shock_resist_pct;
     M.bless_res[OSK_MAGIC_RES_FROST] = bo.frost_resist_pct, M.bless_res[OSK_MAGIC_RES_MAGIC] = bo.magic_resist_pct;
     M.bless_known = 1;
-    if (b->vampire_stage || b->lord_active) {
+    if ((b->vampire_stage && !b->scripted) || b->lord_active) { /* (else the scripts give and take the powers) */
         want[0] = bo.vampire_sight_form, want[1] = bo.vampire_servant_form, want[2] = bo.vampire_seduction_form;
         want[3] = bo.vampire_embrace_form, want[4] = bo.vampire_drain_form;
     }
@@ -1742,6 +1719,13 @@ int app_magic_hold(u32 form, int slot, int on) {
     if (i < 0) return 0;
     if (M.equipped[slot] != i) equip(slot, i);
     return M.equipped[slot] == i;
+}
+int app_magic_outlasts_death(u32 mgef) {
+    OskRecMgef m;
+    return osk_rec_lookup_row(&M.data.mgef, mgef, &m, sizeof m) && m.flags & OSK_MGEF_F_NO_DEATH_DISPEL;
+}
+void app_magic_died(u32 ref) {
+    if (M.ok && ref && ref != 0x14u) osk_magic_died(&M.m, ref);
 }
 u32 app_magic_dispel(u32 ref, u32 spell) {
     if (!M.ok) return 0;
@@ -3047,12 +3031,6 @@ void app_magic_pre_body(const AppMagicFrame *f) {
         if (M.notice_t > 0.f) M.notice_t = fmaxf(0.f, M.notice_t - in.dt);
         if (M.bound_remaining > 0.f) M.bound_remaining = fmaxf(0.f, M.bound_remaining - in.dt);
         if (M.detect_life_remaining > 0.f) M.detect_life_remaining = fmaxf(0.f, M.detect_life_remaining - in.dt);
-        for (u32 i = 0; i < MAX_SOUL_TRAPPED; i++) {
-            if (M.soul_trapped[i].remaining > 0.f) {
-                M.soul_trapped[i].remaining -= M.last_wdt;
-                if (M.soul_trapped[i].remaining <= 0.f) M.soul_trapped[i].ref = 0, M.soul_trapped[i].remaining = 0.f;
-            }
-        }
     }
     /* Apply Fortify <School> enchantment cost reduction via osk_magic_set_school_cost (keep s->base_cost pure!). */
     osk_magic_set_school_cost(&M.m, M.m.perks ? NULL : M.school_cost_pct); /* (PerkSkillBoosts has it) */
@@ -3321,7 +3299,7 @@ void app_magic_load(const OskSaveImage *img) {
     memset(M.affliction, 0, sizeof M.affliction); /* the next app_magic_sync_afflictions grants them again */
     M.race_ability_n = M.race_power_n = 0;
     M.race_spell = 0;
-    memset(M.soul_trapped, 0, sizeof M.soul_trapped);
+    memset(M.soul_gone, 0, sizeof M.soul_gone);
     M.bound_weapon = M.bound_hands = 0;
     M.bound_remaining = M.detect_life_remaining = 0.f;
     load_player_base_spells();

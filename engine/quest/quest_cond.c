@@ -1218,7 +1218,7 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         return 1;
     }
     case OSK_CF_GET_PC_IS_SEX: *v = (f32)(qs->cfg.player_female == (int)p1); return 1;
-    case OSK_CF_GET_PC_IS_RACE: *v = (f32)(qs->cfg.player_race == p1); return 1;
+    case OSK_CF_GET_PC_IS_RACE: *v = (f32)(osk_quest_player_race(qs) == p1); return 1;
     case OSK_CF_GET_PC_IS_CLASS: *v = (f32)(p1 && class_of(qs, OSK_PLAYER_REF) == p1); return 1;
     case OSK_CF_IS_ESSENTIAL: {
         const OskRecNpc *n = npc_of(qs, subj);

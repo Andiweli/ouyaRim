@@ -1,0 +1,3 @@
+/* Folded palette-colour-only effect, additive, never far above 1. */
+#define OSK_SUM 1
+#include "inc_effect2_pal_frag.cg"

@@ -81,6 +81,7 @@ typedef struct AppMagicInit {
      * and its magnitude; takes on_effect's place. An effect of archetype Script comes once each time it takes hold of
      * somebody, so that its ActiveMagicEffect script starts, and finishes when the duration is over. */
     void (*on_effect_ex)(u32 ref, u32 spell, u32 mgef, u32 caster, f32 duration, f32 magnitude);
+    void (*on_effect_over)(u32 ref, u32 mgef); /* it has left them, its time up or not */
     /* Optional (appended): a spell leaves its mark where it lands at `at`, flying along dir. id: not 0 = one that stays (a rune)
      * until it is called with the same id and no mark. */
     void (*on_mark)(const OskMagicMark *mark, const f32 at[3], const f32 dir[3], u32 id);
@@ -208,13 +209,15 @@ struct OskBlessings;
 void app_magic_sync_afflictions(const struct OskBlessings *b);
 /* Dynamic ability / power queries (Standing Stones, Shrines, Quest powers, Diseases). */
 int app_magic_has_ability(u32 form);
+int app_magic_knows(u32 spell); /* a spell, power, ability or disease the player has */
+u32 app_magic_race(void); /* whose abilities the player has (app_magic_set_race) */
 u32 app_magic_abilities(u32 *out, u32 cap);
 int app_magic_has_power(u32 form);
 u32 app_magic_powers(u32 *out, u32 cap);
 const f32 *app_magic_player_resist(void); /* OSK_MAGIC_RES_COUNT floats: Fire, Shock, Frost, Magic (%) */
-/* Soul Trap target tracking (app_magic_consume_soul_trap returns 1 and clears ref when a soul-trapped actor dies). */
-int app_magic_is_soul_trapped(u32 ref);
-int app_magic_consume_soul_trap(u32 ref);
+int app_magic_is_soul_trapped(u32 ref); /* a Soul Trap is on them now */
+int app_magic_outlasts_death(u32 mgef);
+void app_magic_died(u32 ref); /* what magic was on them ends, but for the effects that outlast a death (OSK_MGEF_F_NO_DEATH_DISPEL) */
 /* issue #4: SHOU `form` breathes fire (a spell of it does fire damage). 1 when it cannot be told, so no breath is lost. */
 int app_magic_shout_is_fire(u32 form);
 

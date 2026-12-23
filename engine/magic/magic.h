@@ -381,6 +381,8 @@ typedef struct OskMagicHooks {
     int (*foe)(void *user, u32 caster, u32 id);
     /* Optional, appended: do the conditions of an effect with `asks` hold, cast by `caster` on `id`? NULL: OskMagicGate stands in */
     int (*holds)(void *user, const struct OskMagicEffect *e, u32 caster, u32 id);
+    /* Optional: an effect that lasted has left `id`, its time up or not; no other of the same kind is on them. */
+    void (*over)(void *user, u32 id, u32 mgef);
 } OskMagicHooks;
 
 /* ---- runtime state ---- */
@@ -423,7 +425,7 @@ typedef struct OskMagicActive {
     u32 target;              /* 0 = player */
     u32 spell, mgef, assoc;
     u8 kind, av, second_av, hostile; /* av: OSK_AV_* index (255 none) */
-    u8 archetype, peak, enemies, pad_a; /* enemies: Detect Life / Dead shows only those (it has another for the rest); peak: only the strongest of its keyword and actor value counts; its delta is second_w */
+    u8 archetype, peak, enemies, outlives; /* outlives: goes on when its target has died; enemies: Detect Life / Dead shows only those (it has another for the rest); peak: only the strongest of its keyword and actor value counts; its delta is second_w */
     s16 skyrim_av, resist_av; /* full Skyrim AV index for RECOVER / CLOAK */
     f32 rate;                /* VALUE: per second (signed); TAPER: amount left; RECOVER: applied delta; STATUS: mag/range */
     f32 second_w;
@@ -680,6 +682,8 @@ f32 osk_magic_time_scale(const OskMagic *m);
 void osk_magic_break_invisibility(OskMagic *m, u32 target);
 /* Dispels active magic effects on `target` (reversing RECOVER AV mods and emitting end events). Returns count dispelled. */
 u32 osk_magic_dispel(OskMagic *m, u32 target, f32 max_mag);
+/* `target` is dead: at the next update its effects end, but for those that outlast a death. */
+void osk_magic_died(OskMagic *m, u32 target);
 /* A Dispel effect of this magnitude: ends the spells and scrolls on `target` that cost at most magnitude x
  * fMagicDispelMagnitudeMult; powers, abilities, potions and diseases stay. */
 u32 osk_magic_dispel_effect(OskMagic *m, u32 target, f32 magnitude);

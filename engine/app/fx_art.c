@@ -105,6 +105,17 @@ void osk_art_cast(OskArtId id, u32 what, int fired) {
     c->what = (u8)what, c->fired |= (u8)(fired != 0);
 }
 
+/* What the graphs of Skyrim's effect models without states start them with (IdleOnLoad, Autoplay, the explosions' ...): the
+ * particles keep to its times. 0 = none of them. */
+static u32 plays(u64 model) {
+    static const char *const name[] = {"SpecialIdle_AreaEffect", "SpecialIdle_HitEffect", "PlayAnim", "AutoPlay", "mIdle"};
+    for (u32 k = 0; k < sizeof name / sizeof *name; k++) {
+        const u32 clip = (u32)osk_path_key(name[k]);
+        if (osk_particles_fx_has_clip(model, clip)) return clip;
+    }
+    return 0;
+}
+
 static OskArtId start(u64 model, const f32 world[12], f32 life, const OskArtTime *time, const OskCastModel *states, u32 copy) {
     if (!model) return 0;
     const int ptc = osk_particles_fx_has(model), mesh = !states && has_mesh(model);
@@ -143,6 +154,7 @@ static OskArtId start(u64 model, const f32 world[12], f32 life, const OskArtTime
         memset(a, 0, sizeof *a);
         return 0;
     }
+    if (a->fx && !states) osk_art_sequence(id, plays(model));
     return id;
 }
 
