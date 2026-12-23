@@ -7287,6 +7287,11 @@ void osk_q_ai_reset(OskQuestSys *qs) {
     qs->scene_gen++;
     qs->run_gen++;
     qs->cl_active = qs->cx_active = 0;
+    /* the place the save is in loads with its scripts, as after a start of the game: an autosave made at the door comes
+     * before the pass is through, and dying in the same place left the rest of its gates and levers without it */
+    qs->cl_cell = 0;
+    memset(g_fx.loaded, 0, sizeof g_fx.loaded);
+    memset(g_carriage.loaded, 0, sizeof g_carriage.loaded), g_carriage.valid_cell = 0;
     qs->sleep_stop = 0;
     qs->nlive = 0;
     qs->body_t = 0.f;

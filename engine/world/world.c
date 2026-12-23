@@ -4788,7 +4788,15 @@ const OskDoorLink *osk_world_pick_door(const f32 o[3], const f32 d[3], f32 reach
             f32 perp2 = c2 - t * t;
             if (perp2 > rad * rad) continue;
             if (sqrtf(c2) - rad > reach) continue; /* sphere surface out of reach */
-            if (t < -rad) continue;                /* behind the viewer */
+            /* He looks towards it. Close by, inside its sphere, every way he looked hit it, also with his back to it (come in by
+             * a door he read "Open Skyrim" wherever he looked, and CROSS took him out again): there it is the way he faces that
+             * counts, 45 degrees to either side (not up or down: its middle may be at his chest). */
+            if (c2 > rad * rad) {
+                if (t <= 0.f) continue;
+            } else {
+                const f32 h = v[0] * d[0] + v[1] * d[1];
+                if (h < 0.f || h * h < 0.5f * (v[0] * v[0] + v[1] * v[1]) * (d[0] * d[0] + d[1] * d[1])) continue;
+            }
             if (t < best_t) {
                 best_t = t;
                 best = l;

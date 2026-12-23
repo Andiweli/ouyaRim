@@ -223,6 +223,13 @@ int main() {
     // T-P4: from here on (door trips both ways, world index reopened) the game thread does no sync file call
     osk_file_mark_game_thread();
     const OskFileSyncStats sync0 = *osk_file_game_thread_stats();
+    {   // with his back to it (inside its sphere) it is not offered; turned to it again it is
+        f32 at[3] = {F->player_pos[0], F->player_pos[1], F->player_pos[2]};
+        osk_app_teleport(at, -1.5708f);
+        F = run(&in, 3);
+        CHECK_EQ(F->door_target, 0u);
+        osk_app_teleport(at, 1.5708f);
+    }
     F = run(&in, 2);
     CHECK_EQ(F->door_target, EXT_DOOR_FORM);
     CHECK_EQ(F->door_dest_cell, INTERIOR);

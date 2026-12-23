@@ -2410,6 +2410,7 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
     qs->save_request = 0;
     qs->nstart_jobs = qs->nstart_waiters = 0; /* T-QSPIKE: starts in flight belong to the replaced session */
     osk_q_ai_reset(qs); /* T-QUEST: packages are re-evaluated after a load (not saved) */
+    osk_q_kills_forget();
     qs->cur_event = NULL;
     if (qs->t.glob) {
         const OskRecGlob *g = (const OskRecGlob *)((const u8 *)qs->t.glob + hdr(qs->t.glob)->rows_offset);

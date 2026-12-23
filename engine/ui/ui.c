@@ -389,9 +389,9 @@ static void fmt_clock(char *out, size_t cap, f32 hour, u32 day) {
 void osk_ui_location_label(char *out, size_t cap, const OskUiContext *c) {
     f32 dist = 0;
     const OskUiMarker *m = c->interior_cell ? NULL : osk_ui_map_nearest(c->player_pos, c->world_form, 0, &dist);
-    if (c->interior_cell) snprintf(out, cap, "INTERIOR %08X", (unsigned)c->interior_cell);
+    if (c->place && c->place[0]) snprintf(out, cap, "%s", c->place);
     else if (m && dist < 12000.f) snprintf(out, cap, "%s", m->at.name);
-    else snprintf(out, cap, "CELL %d %d", (int)floorf(c->player_pos[0] / 4096.f), (int)floorf(c->player_pos[1] / 4096.f));
+    else snprintf(out, cap, "Skyrim"); /* the wilds, as the original names a save there */
 }
 
 /* ------------------------------------------------------------------ state */

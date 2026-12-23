@@ -838,6 +838,7 @@ void osk_q_live_arrest_over(OskQuestSys *qs, u32 who);
 u32 osk_q_magic_effects(OskQuestSys *qs, u32 form, u32 *out, u32 cap); /* MGEF of a spell, enchantment, potion ... (quest_more.c) */
 int osk_q_knock_state(OskQuestSys *qs, u32 actor);
 u32 osk_q_kill_source(u32 victim);                                      /* what the killer had in hand (osk_quest_ref_killer) */
+void osk_q_kills_forget(void);
 void osk_q_live_knock_area(OskQuestSys *qs, u32 from, f32 radius);
 void osk_q_story_quest_started(OskQuestSys *qs, u32 quest);             /* 'QSTR', when the story tree listens for it */
 
