@@ -83,6 +83,7 @@ static struct {
     int have_listener;
     f32 listener[3];
     u32 listener_world, listener_cell;
+    u32 activated; /* who was activated just now, 'AFAV' and all: the conversation that follows does not send it again */
 } D;
 
 static const OskRecTableHeader *hdr(const void *t) { return (const OskRecTableHeader *)t; }
@@ -1008,10 +1009,12 @@ void osk_dialogue_leave(void) {
     if (who) osk_dialogue_bark(who, OSK_FOURCC('G', 'B', 'Y', 'E'), 1); /* "Farewell." as the player turns away */
 }
 
+void osk_dialogue_activated(u32 actor) { D.activated = actor; }
 int osk_dialogue_begin(u32 actor) {
     if (!D.ok || !actor) return 0;
     if (D.state != ST_IDLE) osk_dialogue_end();
-    if (!osk_quest_is_talking_activator(D.qs, actor)) osk_quest_story_activate_actor(D.qs, 0, actor); /* 'AFAV': the player came up to them */
+    if (D.activated != actor && !osk_quest_is_talking_activator(D.qs, actor)) osk_quest_story_activate_actor(D.qs, 0, actor); /* 'AFAV': the player came up to them */
+    D.activated = 0;
     memset(&D.view, 0, sizeof D.view);
     D.view.emotion = -1;
     D.speaker = actor;

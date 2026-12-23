@@ -178,6 +178,23 @@ void ig_placed(const std::string &data) {
         IG_CHECK(osk_quest_door_open(ig_qs(), cell), "it opens");
     } else IG_CHECK(false, "into Fort Kastav");
 
+    // Frost (MS03): getting on him is activating him, and his quest hears of it
+    {
+        const u32 theft = 0x0001DA3Cu, frost = 0x00097E1Fu;
+        osk_quest_start(ig_qs(), theft), osk_quest_set_stage(ig_qs(), theft, 30);
+        ig_console("prid 00097e1f"), ig_console("enable");
+        ig_idle(30);
+        IgV3 at{};
+        if (where(frost, &at) && ig_travel(0x0000003Cu, 0, {at.x + 110.f, at.y, at.z + 20.f}, 0.f)) {
+            OskActorState as;
+            for (int i = 0; i < 20 && !osk_actors_get_loaded(frost, &as); i++) ig_idle(30);
+            IG_CHECK(ig_approach_actor(frost), "Frost is offered (loaded %d, off %d, \"%s\")", osk_actors_get_loaded(frost, &as), osk_quest_ref_disabled(ig_qs(), frost), ig_prompt().c_str());
+            ig_press(OSK_BTN_CROSS, 90);
+            IG_CHECK(osk_quest_get_stage(ig_qs(), theft) >= 50, "on Frost's back the theft is done (stage %d, \"%s\")", (int)osk_quest_get_stage(ig_qs(), theft), ig_prompt().c_str());
+            ig_press(OSK_BTN_CROSS, 120); // down again
+        } else IG_CHECK(false, "to Frost");
+    }
+
     // the ramp behind Mercer's house (TG07): a shot through the beam that holds it brings it down, a man under it does not
     if (ig_travel(0x00016BB4u, 0, {176589.f, -95932.f, 11160.f}, 0.f)) {
         const u32 ramp = 0x0004EC0Bu;

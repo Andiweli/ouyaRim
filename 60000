@@ -1,0 +1,303 @@
+HOST: T-CPU60 job workers 2
+[ 97628.491] I quality: profile m1 (default): vblank 2, budget 33.3 ms, dt 0.0333, render 960x544, detail 2 terrain 4, LOD switch 0.0 0.0 0.0 radius 0.0 obj_rad 0.0, tree LOD 16.0 far 0.0 (x0.30), min 1.00 px, fade x5.0 items x0.00, zfar 131072, grass r 1280 x1.00 far 0.35 cap 12000, point lights 4, mesh LOD 2.0 px, NM LOD 0 px, at_solid 2 at_order 1, governor 35.0 ms (base 7.2, <= 8.0 px, LOD x2.00)
+[ 97628.492] I quality: drawdist x1.00, actors spawn 6000 far_cull 25.00 px, particles max 2048, emitters 64, radius 4096, fill 120000..120000 px, birth x1.00
+[ 97628.493] I T-NEON2: cpu_opt ON (anim_neon, cull_1xfer, refl_256, we_gen_gate)
+[ 97628.493] I T-NEON2: actor_far_cull ON (25.00 px height)
+[ 97628.493] I app: mounted /Users/jwalr/.opensk/side/data18/world_tamriel.osk
+[ 97628.493] I app: mounted /Users/jwalr/.opensk/side/data18/worlds.osk
+[ 97628.494] I app: mounted /Users/jwalr/.opensk/side/data18/interiors.osk
+[ 97628.494] I app: mounted /Users/jwalr/.opensk/side/data18/meshes.osk
+[ 97628.494] I app: mounted /Users/jwalr/.opensk/side/data18/chargen.osk
+[ 97628.494] I app: mounted /Users/jwalr/.opensk/side/data18/chargen_tex.osk
+[ 97628.494] I chargen: 10 races, 714 head parts, 200 presets, 167 colours, 577 tints (330 KB index)
+[ 97628.494] I app: mounted /Users/jwalr/.opensk/side/data18/meshes_lodblk.osk (LOD block levels)
+[ 97628.494] I app: mounted /Users/jwalr/.opensk/side/data18/textures.osk
+[ 97628.495] I app: mounted /Users/jwalr/.opensk/side/data18/textures_tail.osk (texture tails)
+[ 97628.495] I app: mounted /Users/jwalr/.opensk/side/data18/landhide.osk (hidden land)
+[ 97628.495] I app: mounted /Users/jwalr/.opensk/side/data18/cellwater.osk (cell water)
+[ 97628.495] I app: mounted /Users/jwalr/.opensk/side/data18/lights.osk (light values)
+[ 97628.495] I app: mounted /Users/jwalr/.opensk/side/data18/ui_records.osk (menus)
+[ 97628.495] I app: mounted /Users/jwalr/.opensk/side/data18/menu_meshes.osk (menus)
+[ 97628.495] I app: mounted /Users/jwalr/.opensk/side/data18/menu_textures.osk (menus)
+[ 97628.495] I app: mounted /Users/jwalr/.opensk/side/data18/menu_particles.osk (menus)
+[ 97628.495] I app: mounted /Users/jwalr/.opensk/side/data18/menu_lock.osk (menus)
+[ 97628.495] I app: mounted /Users/jwalr/.opensk/side/data18/menu_lock_tex.osk (menus)
+[ 97628.495] I app: mounted /Users/jwalr/.opensk/side/data18/menu_books.osk (menus)
+[ 97628.495] I app: mounted /Users/jwalr/.opensk/side/data18/menu_books_tex.osk (menus)
+[ 97628.495] I app: mounted /Users/jwalr/.opensk/side/data18/menu_notes.osk (menus)
+[ 97628.495] I app: mounted /Users/jwalr/.opensk/side/data18/menu_notes_tex.osk (menus)
+[ 97628.496] I T-CORE3: 4th core not available: not a Vita
+[ 97628.496] I app: mounted /Users/jwalr/.opensk/side/data18/pvs.osk (precomputed visibility)
+[ 97628.496] I app: mounted /Users/jwalr/.opensk/side/data18/env.osk
+[ 97628.496] I app: mounted /Users/jwalr/.opensk/side/data18/fpcam.osk
+[ 97628.496] I app: mounted /Users/jwalr/.opensk/side/data18/roomenv.osk
+[ 97628.496] I app: mounted /Users/jwalr/.opensk/side/data18/sky.osk (sky cloud layers)
+[ 97628.496] I app: mounted /Users/jwalr/.opensk/side/data18/stars.osk (stars and moons)
+[ 97628.496] I app: mounted /Users/jwalr/.opensk/side/data18/stars_tex.osk (stars and moons)
+[ 97628.496] I app: mounted /Users/jwalr/.opensk/side/data18/skyfx.osk (weather sky models)
+[ 97628.496] I app: mounted /Users/jwalr/.opensk/side/data18/emittance.osk (external emittance)
+[ 97628.496] I app: mounted /Users/jwalr/.opensk/side/data18/snow.osk (projected snow)
+[ 97628.496] I app: mounted /Users/jwalr/.opensk/side/data18/worldmap.osk (map screen)
+[ 97628.496] I app: mounted /Users/jwalr/.opensk/side/data18/effpal.osk (effect palettes)
+[ 97628.496] I app: mounted /Users/jwalr/.opensk/side/data18/particles.osk (NIF particle systems)
+[ 97628.496] I app: mounted /Users/jwalr/.opensk/side/data18/particles_tex.osk (NIF particle systems)
+[ 97628.496] I app: mounted /Users/jwalr/.opensk/side/data18/magicfx.osk (NIF particle systems)
+[ 97628.496] I app: mounted /Users/jwalr/.opensk/side/data18/magicfx_tex.osk (NIF particle systems)
+[ 97628.496] I app: mounted /Users/jwalr/.opensk/side/data18/atsolid.osk (alpha-test never-discards table)
+[ 97628.497] I app: mounted /Users/jwalr/.opensk/side/data18/lodsnow.osk (distant-object normals + snow)
+[ 97628.497] I app: T-ACTORLOD on: /Users/jwalr/.opensk/side/data18/actorlod.osk, skinned meshes' levels below 2.0 px of error
+[ 97628.497] I app: mounted /Users/jwalr/.opensk/side/data18/collision.osk
+[ 97628.497] I app: mounted /Users/jwalr/.opensk/side/data18/physics.osk
+[ 97628.497] I stream: coalescing on (gap 64 KiB, max 512 KiB)
+[ 97628.498] I res: texture tail sidecar: 9511 tails (max 16 px), 2601 KB
+[ 97628.498] I res: T-ALPHA atsolid.osk: 400 meshes, 429 alpha-tested materials that never discard (OSK_MAT_AT_SOLID)
+[ 97628.498] I res: T-LODSNOW lodsnow.osk: 832 distant-object meshes, own normals and snow per pixel
+[ 97628.498] I app: object LOD switch cells 5.0 8.0 32.0, radius 0.0
+[ 97628.499] I world: 31 cells with hidden land
+[ 97628.499] I world: radius and brightness of 12012 lights
+[ 97628.499] I world: water heights of 7693 cells, 863 placed waters
+[ 97628.499] I world: T-LODRANGE object handoff delay 1.200 simulation seconds
+[ 97628.499] I world: T-LODHOLE lod_cell_hide 1 (per settled cell, cell ranges with cut fallback)
+[ 97628.499] I world: 329 tree LOD blocks indexed (0 far 32x32 super-blocks)
+[ 97628.499] I world: opened Tamriel (11186 cells, 2973 LOD blocks, grid 119x94, LOD roots x[-96..95] y[-96..95], index read 221 KB + 202 KB derived, 0 prefetched, 208 us)
+[ 97628.499] I app: 623 rooms with lighting of their own
+[ 97628.499] I app: T-LIGHT HDR sun scale + tonemap white + pivot on
+[ 97628.499] I app: env ok (7484 bytes), weather 00012f89 hour 12.0
+[ 97628.499] I app: sky.osk clouds: 29 layers
+[ 97628.499] I app: stars.osk star dome: 4 layers
+[ 97628.499] I app: skyfx.osk: 21 weathers with a sky model, night fade 19.50..20.00 / 4.50..5.00 h
+[ 97628.499] I app: external emittance: 5213 refs
+[ 97628.500] I app: projected snow: 1044 STATs
+[ 97628.500] I app: legacy sunshade.osk OFF (using dynamic sunmap + real-time shadows)
+[ 97628.500] I app: 132 fitted effect palettes
+[ 97628.500] I particles: 555 sets, 450 bases, 1569 emitters, 390 materials; pools 64 emitters x 64 particles (320 KB)
+[ 97628.500] I app: particles on: max 2048, emitters 64, radius 4096, fill budget 120000 px, birth x1.00
+[ 97628.500] I particles: 31 sets, 0 bases, 75 emitters, 36 materials; pools 8 emitters x 96 particles (60 KB)
+[ 97628.500] I audio: mounted /Users/jwalr/.opensk/side/data18/sounds.osk (4682 entries)
+[ 97628.500] I audio: mounted /Users/jwalr/.opensk/side/data18/music.osk (236 entries)
+[ 97628.500] I audio: mounted /Users/jwalr/.opensk/side/data18/voices.osk (7781 entries)
+[ 97628.500] I audio: mounted /Users/jwalr/.opensk/side/data18/voices_quests.osk (23956 entries)
+[ 97628.500] I audio: mounted /Users/jwalr/.opensk/side/data18/voices_generic.osk (32794 entries)
+[ 97628.500] I audio: mounted /Users/jwalr/.opensk/side/data18/soundscape.osk (1 entries)
+[ 97628.500] I soundscape: 50 music types, 258 tracks, 60 regions, 9286 cells, 14447 emitters, 39 footstep rows
+[ 97628.500] I app: audio ok, 5/5 packs
+[ 97628.501] I physics: 835 movable meshes (528 KB)
+[ 97628.502] I app: spawn 21600 -45600 -132
+[ 97628.502] I actor: mounted /Users/jwalr/.opensk/side/data18/records.osk
+[ 97628.502] I actor: mounted overlay /Users/jwalr/.opensk/side/data18/actor_records.osk
+[ 97628.502] I actor: mounted /Users/jwalr/.opensk/side/data18/anims.osk
+[ 97628.502] I actor: mounted overlay /Users/jwalr/.opensk/side/data18/anims_turn.osk
+[ 97628.502] I actor: mounted overlay /Users/jwalr/.opensk/side/data18/ragdoll.osk
+[ 97628.502] I actor: mounted overlay /Users/jwalr/.opensk/side/data18/tails.osk
+[ 97628.502] I actor: mounted /Users/jwalr/.opensk/side/data18/actors.osk
+[ 97628.502] I actor: mounted /Users/jwalr/.opensk/side/data18/actors_npc.osk
+[ 97628.503] I actor: mounted /Users/jwalr/.opensk/side/data18/actors_npc_tex.osk
+[ 97628.503] I actor: mounted /Users/jwalr/.opensk/side/data18/actors_static.osk
+[ 97628.503] I actor: mounted /Users/jwalr/.opensk/side/data18/actors_static_tex.osk
+[ 97628.503] I actor: mounted /Users/jwalr/.opensk/side/data18/navmesh.osk
+[ 97628.503] I actor: mounted /Users/jwalr/.opensk/side/data18/navroute.osk
+[ 97628.503] I actor: ragdolls of 40 skeletons
+[ 97628.503] I actor: anim set meshes/actors/ambient/hare/character assets/skeleton.hkx (32 bones, idle 6.67s, walk 63 u/s, run yes 200 u/s, turn yes 1.5 rad/s, attack no, stagger no, death topple, 0 clips shared, 0 remapped, 29 KB)
+[ 97628.503] I actor: anim set meshes/actors/canine/character assets wolf/skeleton.hkx (50 bones, idle 4.40s, walk 75 u/s, run yes 563 u/s, turn yes 2.0 rad/s, attack yes, stagger yes, death clip, 0 clips shared, 0 remapped, 86 KB)
+[ 97628.503] I actor: anim set meshes/actors/mudcrab/character assets/skeleton.hkx (40 bones, idle 6.67s, walk 73 u/s, run yes 146 u/s, turn yes 2.4 rad/s, attack yes, stagger yes, death topple, 0 clips shared, 0 remapped, 100 KB)
+[ 97628.504] I actor: anim set meshes/actors/deer/character assets/skeleton.hkx (42 bones, idle 3.33s, walk 170 u/s, run yes 833 u/s, turn yes 1.5 rad/s, attack yes, stagger yes, death topple, 0 clips shared, 0 remapped, 61 KB)
+[ 97628.504] I actor: anim set meshes/actors/character/character assets/skeleton.hkx (99 bones, idle 9.13s, walk 82 u/s, run yes 351 u/s, turn yes 3.1 rad/s, attack yes, stagger yes, death clip, 0 clips shared, 0 remapped, 845 KB)
+[ 97628.504] I actor: anim set meshes/actors/character/character assets female/skeleton_female.hkx (99 bones, idle 9.13s, walk 82 u/s, run yes 351 u/s, turn yes 3.1 rad/s, attack yes, stagger yes, death clip, 23 clips shared, 0 remapped, 98 KB)
+[ 97628.504] I actor: anim set meshes/actors/horse/character assets/skeleton.hkx (53 bones, idle 4.00s, walk 125 u/s, run yes 455 u/s, turn yes 1.5 rad/s, attack yes, stagger yes, death topple, 0 clips shared, 0 remapped, 117 KB)
+[ 97628.504] I actor: dragon set: 35/35 fight clips (ground idle/walk, land, takeoff, breath, hover breath, tail, air death), ground walk 384 u/s
+[ 97628.504] I actor: anim set meshes/actors/dragon/character assets/skeleton.hkx (84 bones, idle 1.00s, walk 1536 u/s, run yes 4608 u/s, turn yes 1.6 rad/s, attack yes, stagger yes, death clip, 0 clips shared, 0 remapped, 1354 KB)
+[ 97628.504] I actor: anim set meshes/actors/goat/character assets/skeleton.hkx (56 bones, idle 3.33s, walk 62 u/s, run yes 360 u/s, turn yes 1.5 rad/s, attack yes, stagger yes, death topple, 0 clips shared, 0 remapped, 112 KB)
+[ 97628.504] I actor: anim set meshes/actors/ambient/chicken/character assets/skeleton.hkx (33 bones, idle 6.67s, walk 35 u/s, run yes 252 u/s, turn yes 1.9 rad/s, attack no, stagger no, death topple, 0 clips shared, 0 remapped, 72 KB)
+[ 97628.504] I actor: anim set meshes/actors/cow/character assets/skeleton.hkx (44 bones, idle 7.33s, walk 65 u/s, run yes 525 u/s, turn yes 1.5 rad/s, attack yes, stagger yes, death clip, 0 clips shared, 0 remapped, 82 KB)
+[ 97628.504] I actor: anim set meshes/actors/canine/character assets dog/skeleton.hkx (50 bones, idle 4.40s, walk 80 u/s, run yes 563 u/s, turn yes 2.0 rad/s, attack yes, stagger yes, death clip, 6 clips shared, 0 remapped, 43 KB)
+[ 97628.504] I actor: anim set meshes/actors/character/character assets/skeletonbeast.hkx (104 bones, idle 9.13s, walk 82 u/s, run yes 351 u/s, turn yes 3.1 rad/s, attack yes, stagger yes, death clip, 26 clips shared, 0 remapped, 7 KB)
+[ 97628.504] I actor: anim set meshes/actors/character/character assets female/skeletonbeast_female.hkx (104 bones, idle 9.13s, walk 82 u/s, run yes 351 u/s, turn yes 3.1 rad/s, attack yes, stagger yes, death clip, 26 clips shared, 0 remapped, 7 KB)
+[ 97628.505] I actor: placements per anim set: sabrecat=21 giant=34 mammoth=23 ambient/hare=272 canine=1056 mudcrab=235 deer=306 character=2846 character:skeleton_female.hkx=1515 horse=83 dragon=51 horker=124 goat=284 slaughterfish=102 troll=51 skeever=225 ambient/chicken=94 cow=15 wisp=9 canine=15 character:skeletonbeast.hkx=60 character:skeletonbeast_female.hkx=25 witchlight=27 frostbitespider=242 draugr=839 hagraven=33 spriggan=15 icewraith=30 atronachflame=11 dragonpriest=11 draugr:skeletons.hkx=282 b
+[ 97628.505] I actor: 5252 placements in world 0000003c, 14 anim sets (3020 KB clips + skeletons), 0 without skeleton/clips, 735 scheduled, 7306 KB
+[ 97628.505] I app: legacy actor sun probe OFF (dynamic shadows)
+[ 97628.505] I app: T-ACTLOD far-actor detail threshold 64 px
+[ 97628.509] I quest: spell index: 695 spells, 1116 effects, 3 wards, 12832 bytes
+[ 97628.509] I quest: magic index: 519 effects / spells with 680 keywords, 25 summoning spells / shouts
+[ 97628.528] I quest: 238 natives bound (9 not declared by the converted scripts)
+[ 97628.532] I quest AI: 276 alias actors with packages of their own for their quest
+[ 97628.532] I quest AI: 29 natives; trigger grid 5411; tables PKAI 5961, AICN 32317, QAPK 365, SCAP 560, NPKG 4032, TRIG 3615, DOOR 1722, AREF 13844
+[ 97628.533] I quest: 383 more natives
+[ 97628.533] I quest: 1815 quests, 667 globals, 83482 script refs (1151 actors start dead), state 1271 KB
+[ 97628.533] I TRACE      0.00 stage DialogueMarkarth 0
+[ 97628.534] I TRACE      0.00 stage dunNilheimQST 0
+[ 97628.534] I quest: scene 00093463 start (quest MS08, 6 phases, 8 actions)
+[ 97628.534] I TRACE      0.00 scene 00093463 start MS08
+[ 97628.534] I TRACE      0.00 stage MS08 0
+[ 97628.534] I TRACE      0.00 stage MS09 0
+[ 97628.534] I TRACE      0.00 stage DarkBrotherhood 1
+[ 97628.534] I quest: scene 000D67DC start (quest MG01, 8 phases, 15 actions)
+[ 97628.534] I TRACE      0.00 scene 000D67DC start MG01
+[ 97628.534] I TRACE      0.00 stage MG01 0
+[ 97628.534] I TRACE      0.00 stage DialogueHalfMoonMill 0
+[ 97628.534] I quest: scene 000703A2 start (quest T01, 8 phases, 16 actions)
+[ 97628.534] I TRACE      0.00 scene 000703A2 start T01
+[ 97628.534] I TRACE      0.00 stage T01 0
+[ 97628.534] I TRACE      0.00 stage DarkSideContractDialogue 1
+[ 97628.537] I TRACE      0.00 stage DialogueWinterhold 0
+[ 97628.537] I TRACE      0.00 stage MS14 1
+[ 97628.537] I TRACE      0.00 stage DialogueWhiterun 0
+[ 97628.537] I TRACE      0.00 stage MGRShell 10
+[ 97628.537] I quest: SCPT keyword 00028a51 from 00000000  started 1 quests
+[ 97628.537] I quest: SCPT keyword 00028a52 from 00000000  started 1 quests
+[ 97628.537] I quest: SCPT keyword 00028a53 from 00000000  started 1 quests
+[ 97628.537] I quest: SCPT keyword 00028a54 from 00000000  started 1 quests
+[ 97628.537] I TRACE      0.00 stage DA05 0
+[ 97628.537] I TRACE      0.00 stage DialogueMorthal 0
+[ 97628.537] I TRACE      0.00 stage DialogueSolitudeGuardIntro 0
+[ 97628.537] I TRACE      0.00 stage DialogueWindhelm 0
+[ 97628.538] I TRACE      0.00 stage DialogueRiften 0
+[ 97628.538] I TRACE      0.00 stage DialogueDawnstar 0
+[ 97628.538] I TRACE      0.00 stage dunDarklightQST 0
+[ 97628.538] I quest: scene 00041500 start (quest DialogueMorthalInitialScene, 8 phases, 26 actions)
+[ 97628.538] I TRACE      0.00 scene 00041500 start DialogueMorthalInitialScene
+[ 97628.538] I TRACE      0.00 stage DialogueMorthalInitialScene 0
+[ 97628.538] I TRACE      0.00 stage FreeformRiften11 10
+[ 97628.538] I TRACE      0.00 stage FreeformRiften12 10
+[ 97628.538] I TRACE      0.00 stage dunShipwreck04QST 0
+[ 97628.538] I TRACE      0.00 stage FreeformRiften13 10
+[ 97628.538] I TRACE      0.00 stage FreeformRiften14 10
+[ 97628.538] I TRACE      0.00 stage DA08 0
+[ 97628.538] I TRACE      0.00 stage C00 0
+[ 97628.538] I TRACE      0.00 stage DialogueFalkreath 0
+[ 97628.538] I TRACE      0.00 stage FreeformRiften02 10
+[ 97628.538] I TRACE      0.00 stage FreeformRiften03 10
+[ 97628.538] I TRACE      0.00 stage FreeformRiften04 10
+[ 97628.538] I TRACE      0.00 stage FreeformRiften06 10
+[ 97628.538] I TRACE      0.00 stage FreeformRiften07 10
+[ 97628.538] I TRACE      0.00 stage FreeformRiften08 10
+[ 97628.538] I TRACE      0.00 stage FreeformRiften10 10
+[ 97628.538] I TRACE      0.00 stage FreeformRiften15 10
+[ 97628.538] I TRACE      0.00 stage FreeformRiften16 10
+[ 97628.538] I TRACE      0.00 stage FreeformRiften17 10
+[ 97628.538] I TRACE      0.00 stage FreeformRiften18 10
+[ 97628.538] I quest: scene 000649FD start (quest DialogueRiftenMaul, 2 phases, 3 actions)
+[ 97628.538] I TRACE      0.00 scene 000649FD start DialogueRiftenMaul
+[ 97628.538] I TRACE      0.00 stage FreeformRiften19 10
+[ 97628.538] I TRACE      0.00 stage BardSongsInstrumental 0
+[ 97628.538] I TRACE      0.00 stage BardSongs 0
+[ 97628.538] I TRACE      0.00 stage DarkwaterCrossingDerkeethusRescueQuest 0
+[ 97628.538] I TRACE      0.00 stage dunYngvildQST 0
+[ 97628.538] I TRACE      0.00 stage DA01dunIlinaltasDeepQST 0
+[ 97628.538] I TRACE      0.00 stage DA15WabbajackQST 10
+[ 97628.538] I TRACE      0.00 stage dunBluePalaceQST 10
+[ 97628.538] I TRACE      0.00 stage FreeformRiften21 10
+[ 97628.538] I TRACE      0.00 stage WICastMagicNonHostileSpell01 0
+[ 97628.539] I quest: scene 000AA0BA start (quest DialogueRiftenSS01, 6 phases, 9 actions)
+[ 97628.539] I TRACE      0.00 scene 000AA0BA start DialogueRiftenSS01
+[ 97628.539] I TRACE      0.00 stage SolitudeOpening 0
+[ 97628.539] I TRACE      0.00 stage WETalsgarTheWandererDialogue 0
+[ 97628.539] I TRACE      0.00 stage C00JorrvaskrFight 0
+[ 97628.539] I TRACE      0.00 stage dunNorthwatchKeepQST 0
+[ 97628.539] I quest: scene 000C19A9 start (quest DialogueRiftenSS02, 6 phases, 9 actions)
+[ 97628.539] I TRACE      0.00 scene 000C19A9 start DialogueRiftenSS02
+[ 97628.539] I TRACE      0.00 stage SolitudeFreeform02 0
+[ 97628.539] I TRACE      0.00 stage SolitudeFreeform03 0
+[ 97628.539] I TRACE      0.00 stage C00GiantAttack 0
+[ 97628.539] I TRACE      0.00 stage C00GiantAttack 1
+[ 97628.539] I TRACE      0.00 stage NN01 10
+[ 97628.539] I TRACE      0.00 stage MQ103 5
+[ 97628.539] I TRACE      0.00 stage BardsCollegeLute 0
+[ 97628.539] I TRACE      0.00 stage BardsCollegeFlute 0
+[ 97628.539] I TRACE      0.00 stage BardsCollegeDrum 0
+[ 97628.539] I TRACE      0.00 stage FreeformIvarstead01 10
+[ 97628.539] I TRACE      0.00 stage FreeformIvarstead02 10
+[ 97628.539] I TRACE      0.00 stage FreeformIvarstead03 10
+[ 97628.539] I TRACE      0.00 stage FreeformIvarstead04 10
+[ 97628.539] I TRACE      0.00 stage DialogueTutorial 0
+[ 97628.539] I quest: scene 000DD5FB start (quest DialogueIvarsteadScriptedScene, 5 phases, 8 actions)
+[ 97628.539] I TRACE      0.00 scene 000DD5FB start DialogueIvarsteadScriptedScene
+[ 97628.539] I TRACE      0.00 stage FreeformSarethiFarm 10
+[ 97628.539] I TRACE      0.00 stage FreeformMerryfairFarm 10
+[ 97628.539] I TRACE      0.00 stage FreeformHeartwoodMill 10
+[ 97628.539] I TRACE      0.00 stage FreeformShorsStone01 10
+[ 97628.539] I TRACE      0.00 stage FreeformShorsStone02 10
+[ 97628.539] I TRACE      0.00 stage SolitudeFreeform01 0
+[ 97628.539] I TRACE      0.00 stage PlayerSleepQuest 0
+[ 97628.539] I TRACE      0.00 stage CompanionsBladeFragmentTracking 0
+[ 97628.539] I TRACE      0.00 stage TGTQ01Handler 10
+[ 97628.539] I TRACE      0.00 stage Patch1_4_UpdateQuest 0
+[ 97628.539] I [papyrus] PATCH 1.4 QUEST HAS STARTED
+[ 97628.539] I [papyrus] Patch Script is working
+[ 97628.540] I TRACE      0.00 stage Patch1_5_UpdateQuest 10
+[ 97628.540] I [papyrus] PATCH 1.5 QUEST HAS STARTED
+[ 97628.540] I TRACE      0.00 fidelity native.nohook OSK_QDO 58 (first)
+[ 97628.540] I TRACE      0.00 stage Patch1_6_UpdateQuest 10
+[ 97628.540] I [papyrus] PATCH 1.6 QUEST HAS STARTED
+[ 97628.540] I TRACE      0.00 stage Patch1_9_UpdateQuest 10
+[ 97628.540] I [papyrus] PATCH 1.9 QUEST HAS STARTED
+[ 97628.540] I quest: start game: 334 quests started
+[ 97628.540] I quest: init 34.0 ms, data 29345 KB, VM 4096 KB, state 1271 KB
+[ 97628.541] I dialogue: 15037 topics, 2093 top-level, 719 blocking, 297 hello, 33 idle (0.24 ms)
+[ 97628.541] W sounds: combatsnd.osk not usable
+[ 97628.542] I skills: 18/18 AVIF curves from records (AVSK), 18 GMSTs (curve 1.95, level xp 75 + 25 L), race 00013746: one-handed 20 block 20 sneak 15 destruction 15 restoration 15
+[ 97628.542] I body: mounted /Users/jwalr/.opensk/side/data18/player_anims.osk
+[ 97628.542] I body: mounted /Users/jwalr/.opensk/side/data18/player_moves.osk
+[ 97628.542] I body: mounted /Users/jwalr/.opensk/side/data18/arrows.osk
+[ 97628.542] I body: mounted /Users/jwalr/.opensk/side/data18/player_skin.osk
+[ 97628.542] I bows: 17 bend (32 KB)
+[ 97628.543] I body: meshes/actors/character/character assets/skeleton.hkx: 99 bones, 30/33 clips, walk 82 run 351 u/s, sneak 47 / 133 u/s, weapon bone 43 shield 42 cam -1
+[ 97628.543] I body: meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx: 99 bones, 18/33 clips, walk 82 run 351 u/s, sneak 41 / 103 u/s, weapon bone 43 shield 42 cam 97
+[ 97628.543] I body: 31/33 bow and bash clips
+[ 97628.544] I body: loaded 79/103 3rd-person magic clips
+[ 97628.544] I body: 25/33 bow and bash clips
+[ 97628.544] I body: loaded 79/103 1st-person magic clips
+[ 97628.544] I scabbard: 1107 weapon models with a scabbard of their own (17712 B)
+[ 97628.544] I body: 3rd ok (5 meshes), 1st ok (2 meshes), weapon ok, shield ok, 6879 KB
+[ 97628.545] I magic: race 00013746 -> 2 spells, 1 powers, 2 abilities, resist F/S/Fr/M 0/0/50/0%
+[ 97628.545] I magic fx: 28 glow/bolt meshes, budget 120000 px^2, sprite cap 135 px, 96 draws
+[ 97628.545] I magic: left hand = shield
+[ 97628.545] I magic: right hand = sword
+[ 97628.545] I magic: 00012fcd Flames       cost 15 -> 13.0 (skill 15) conc/aimed charge 0.00 fx 1 proj 00012fcf type 8 light 300
+[ 97628.545] I magic: 00012fcc Healing      cost 13 -> 11.1 (skill 15) conc/self charge 0.00 fx 4 proj 00012fdc type 1 light 0
+[ 97628.545] I magic: shout Unrelenting Force (Fus Ro Dah) recovery 15/20/45 s
+[ 97628.545] I magic: shout Whirlwind Sprint (Wuld Nah Kest) recovery 20/25/35 s
+[ 97628.545] I magic: shout Dragonrend (J8r Zah Frul) recovery 10/12/15 s
+[ 97628.545] I magic: shout Clear Skies (Lok Vah K8r) recovery 5/10/15 s
+[ 97628.545] I magic: shout Fire Breath (Yol T8r Shul) recovery 30/50/100 s
+[ 97628.545] I magic: shout Call Dragon (Od ah V3ng) recovery 5/5/300 s
+[ 97628.545] I magic: shout Dragon Disarm (DragonFire01 DragonFire02 DragonFire03) recovery 15/15/15 s
+[ 97628.545] I magic: shout Dragon Unrelenting Force (DragonFire01 DragonFire02 DragonFire03) recovery 5/5/5 s
+[ 97628.545] I magic: shout Dismay (F1s Ru M1r) recovery 40/45/50 s
+[ 97628.545] I magic: shout Fire Breath (DragonFire01 DragonFire02 DragonFire03) recovery 5/5/5 s
+[ 97628.545] I magic: shout Phantom Form (Fiik Lo Sah) recovery 1/1/1 s
+[ 97628.545] I magic: shout Become Ethereal (F2m Z3 Gron) recovery 20/30/40 s
+[ 97628.545] I magic: shout Elemental Fury (Su Grah Dun) recovery 30/40/50 s
+[ 97628.545] I magic: shout Slow Time (T3d Klo Ul) recovery 30/45/60 s
+[ 97628.545] I magic: shout Dragon Storm Call (DragonFire01 DragonFire02 DragonFire03) recovery 1/1/1 s
+[ 97628.545] I magic: shout Fire Ball (DragonFire01 DragonFire02 DragonFire03) recovery 5/5/5 s
+[ 97628.545] I magic: shout Call of Valor (Hun K1l Z8r) recovery 180/180/180 s
+[ 97628.545] I magic: shout Frost Breath (DragonFire01 DragonFire02 DragonFire03) recovery 5/5/5 s
+[ 97628.545] I magic: shout Vile Vapor (DragonFire01 DragonFire01 DragonFire01) recovery 99/99/5 s
+[ 97628.545] I magic: shout Frost Breath (Fo Krah D3n) recovery 30/50/100 s
+[ 97628.545] I magic: shout Animal Allegiance (R1n M7 Tah) recovery 50/60/70 s
+[ 97628.545] I magic: shout Aura Whisper (L1s Yah N7) recovery 30/40/50 s
+[ 97628.545] I magic: shout Marked for Death (Kr3 Lun Aus) recovery 20/30/40 s
+[ 97628.545] I magic: shout Storm Call (Strun Bah Qo) recovery 300/480/600 s
+[ 97628.545] I magic: shout Kyne's Peace (K1n Drem Ov) recovery 40/50/60 s
+[ 97628.545] I magic: shout Throw Voice (Zul M9 Gut) recovery 30/15/5 s
+[ 97628.545] I magic: shout Ice Form (3z Slen Nus) recovery 60/90/120 s
+[ 97628.545] I magic: shout Disarm (Zun H1l V3k) recovery 30/35/40 s
+[ 97628.545] I magic: shout Whirlwind Sprint (  ) recovery 20/20/20 s
+[ 97628.545] I magic: shout Unrelenting Force (DragonFire01 DragonFire02 DragonFire03) recovery 15/15/15 s
+[ 97628.545] I magic: shout Steam Breath (  ) recovery 10/10/10 s
+[ 97628.545] I magic: shout Dragon Storm Call (DragonFire01 DragonFire02 DragonFire03) recovery 60/60/60 s
+[ 97628.545] I magic: 2 spells, 21 GMSTs from records, skills alt 15 des 15 res 15, player resist frost 50%
+[ 97628.545] I combat: 52 GMSTs from records, sword dmg 0 w 9.0 reach 1.00, armour 80 (5 pcs, 25% reduction), one-handed 0 block 20, regen 0.7/3.0/5.0 %/s, power attack 58 stamina, sprint 7.0/s
+[ 97628.545] I items: 21 tables, 77 KB key columns, cache 512 entries (88 KB)
+[ 97628.545] I app: 335 hazards stand in the world
+[ 97628.545] I body: equipment 3rd 5 meshes (0 new), 1st 2 (0 new), weapon yes, shield yes
+[ 97628.545] I items: equipment weapon 00012eb7 dmg 7 reach 1.00 | armour 80 (5 pcs, 25% reduction) shield 00012eb6 | equip weight 67.0
+[ 97628.546] I items: 6 stacks carried (67.0 weight), 21 record tables, static storage 604 KB
+[ 97628.546] I magic: learnt ability 0001711d Shrouded Armor Full Set (3 active)
+[ 97628.546] I magic: learnt ability 0001711f Nightingale Armor Full Set (4 active)
+[ 97628.546] I app: clips of 1287 placed things
+[ 97628.546] I ui: 362 places on the map
+[ 97628.910] I setters: 9336 SetStage sites in 10015 classes, 10832 (quest, stage) setters, 6842 more through 586477 resolved calls (55893 call sites)
+load /var/folders/_6/shjvx58n3_d52d0b8v3f49080000gn/T//ms1.log failed (-5)
+[ 97628.911] I fidelity: 1 keys (categories: native.unbound/stub/nohook, fallback, approx, budget)
+[ 97628.911] I fidelity: native.nohook   OSK_QDO 58                                       x1      first 0.0 last 0.0

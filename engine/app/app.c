@@ -9785,6 +9785,15 @@ void osk_app_new_game(int intro) {
     }
 }
 static int is_mountable_horse(u32 ref, u32 npc_id);
+/* The player's hand on somebody alive: OnActivate goes to their scripts first (MS03's Frost, stolen by getting on it), and
+ * one whose activation a script holds back neither talks nor carries him. 1 = go on. */
+static int person_activate(u32 ref) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (qs && !osk_quest_activate(qs, ref, 0x14u)) return 0;
+    osk_dialogue_activated(ref);
+    return 1;
+}
+static int person_talk(u32 ref) { return person_activate(ref) && osk_dialogue_begin(ref); }
 /* The race's "allow PC dialogue" flag, or what a script said since (Actor.AllowPCDialogue): nobody talks to a troll, a cow
  * or a draugr, and there is no "Talk" over them. */
 static int may_talk(u32 ref, u32 npc_id) {
@@ -11353,6 +11362,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         /* A1: actor capsule ray from the player's eye, or within 25 degrees (horizontal), 200 units */
         u32 best = talk_pick(eye, fwd, NULL);
         OskActorState as;
+        if (best && osk_actors_get(best, &as) && !as.dead && !as.combat && !person_activate(best)) best = 0;
         if (best && osk_actors_get(best, &as) && !as.dead && !as.combat && is_mountable_horse(best, as.npc_id)) {
             world_sys_ensure();
             if (osk_mount_enter(&s_mount, best, as.pos, as.heading)) {
@@ -15701,7 +15711,7 @@ static void bot_frame(f32 dt) {
              * selling his elixir in Riften's market stood in TG00's scene for good) */
             OskQuestAiDirective qd;
             const int scene = loaded && osk_quest_actor_in_scene(qs, BOT.t.alias_ref) && osk_quest_ai_directive(qs, BOT.t.alias_ref, &qd) && qd.walking;
-            if (loaded && !as.dead && !as.combat && !scene && osk_dialogue_begin(BOT.t.alias_ref))
+            if (loaded && !as.dead && !as.combat && !scene && person_talk(BOT.t.alias_ref))
                 s_bot_press = 0;
             else {
                 static f32 why_t;
@@ -15760,7 +15770,7 @@ static void bot_frame(f32 dt) {
         const int in_scene = seen && osk_quest_actor_in_scene(qs, BOT.t.alias_ref);
         OskQuestAiDirective qd; /* (in a scene but standing: as the press up close, the yoked Odahviing, MQ301 200) */
         const int walking = in_scene && osk_quest_ai_directive(qs, BOT.t.alias_ref, &qd) && qd.walking;
-        if (seen && !walking && osk_dialogue_begin(BOT.t.alias_ref))
+        if (seen && !walking && person_talk(BOT.t.alias_ref))
             OSK_LOGI("mq: talking to %08x from %.0f away", (unsigned)BOT.t.alias_ref, (double)sqrtf(dx * dx + dy * dy));
         /* one whose scene waits for him to come and talk (a force greet: Paarthurnax on his perch, MQ204 140, the bot
          * held off the rock below): the greeting he has for him */
