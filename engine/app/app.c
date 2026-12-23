@@ -5225,6 +5225,20 @@ static int cb_sees(const f32 a[3], const f32 b[3]) {
     d[0] /= l, d[1] /= l, d[2] /= l;
     return !osk_collision_raycast(A.col, o, d, l, &hit);
 }
+/* A wall between two bodies: neither from middle to middle nor from head to head does one get to the other. */
+static int cb_walled(const f32 a[3], f32 ah, const f32 b[3], f32 bh) {
+    if (!A.col) return 0;
+    for (int i = 0; i < 2; i++) {
+        const f32 up = i ? 0.9f : 0.55f, o[3] = {a[0], a[1], a[2] + ah * up};
+        f32 d[3] = {b[0] - o[0], b[1] - o[1], b[2] + bh * up - o[2]};
+        const f32 l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        OskRayHit hit;
+        if (l < 1.f) return 0;
+        for (int k = 0; k < 3; k++) d[k] /= l;
+        if (!osk_collision_raycast(A.col, o, d, l, &hit)) return 0;
+    }
+    return 1;
+}
 #define CB_BOW_RANGE 1600.f
 #define CB_ARROW_MESH osk_path_key("meshes/weapons/iron/ironarrowflight.nif")
 static u64 cb_place(void) { return DR.interior ? DR.interior_cell : (u64)DR.cur_world << 32; }
@@ -7106,12 +7120,22 @@ static void cb_autoplay(OskInput *in, f32 dt) {
     }
     if (best < 0) return;
     f32 dx = CB.caps[best].feet[0] - A.player.pos[0], dy = CB.caps[best].feet[1] - A.player.pos[1];
+    static f32 round[3], round_t; /* (a wall between them: the test player goes round it, by the way he would walk) */
+    static int rounds;
+    if (s_bot && !CB.cap_dragon[best] && (round_t -= dt) <= 0.f) {
+        static f32 pts[OSK_NAV_MAX_PATH][3];
+        round_t = 0.4f, rounds = 0;
+        const u32 n = cb_walled(A.player.pos, 128.f, CB.caps[best].feet, CB.caps[best].height) ? osk_nav_find_path(A.player.pos, CB.caps[best].feet, pts, OSK_NAV_MAX_PATH) : 0;
+        for (u32 i = 0; i < n && !rounds; i++) if (hypotf(pts[i][0] - A.player.pos[0], pts[i][1] - A.player.pos[1]) > 45.f) memcpy(round, pts[i], 12), rounds = 1;
+    }
+    if (rounds) dx = round[0] - A.player.pos[0], dy = round[1] - A.player.pos[1];
     f32 want = atan2f(dx, dy), dh = want - A.camera.yaw;
     while (dh > 3.14159265f) dh -= 6.28318531f;
     while (dh < -3.14159265f) dh += 6.28318531f;
     A.camera.yaw += dh * (dt * 4.f > 1.f ? 1.f : dt * 4.f);
     A.camera.pitch = -0.1f;
     f32 d = sqrtf(bd);
+    if (rounds) { in->ly = fabsf(dh) < 0.8f ? 1.f : 0.f; return; }
     if (CB.pc.ranged) { /* from where it is seen: the string drawn and held a while, then let go */
         A.camera.pitch = atan2f(CB.caps[best].feet[2] + 60.f - A.player.pos[2] - 110.f, d);
         if (d > 1400.f || !cb_sees(A.player.pos, CB.caps[best].feet)) { in->ly = 1.f; return; }
@@ -7856,6 +7880,10 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
             else if (c->ranged && osk_actors_has_bow(c->ref_id)) {
                 if (((CB.frame + i) % 20u) == 0) c->sees = (u8)cb_sees(CB.caps[i].feet, to);
                 if (c->sees) reach = CB_BOW_RANGE;
+            } else if (!CB.cap_dragon[i]) { /* (a guard struck him through a fort's wall and never came round it) */
+                if (((CB.frame + i) % 20u) == 0)
+                    c->walled = hypotf(to[0] - CB.caps[i].feet[0], to[1] - CB.caps[i].feet[1]) < reach + 80.f && cb_walled(CB.caps[i].feet, CB.caps[i].height, to, tg == 2 ? CB.caps[fk].height : 128.f);
+                if (c->walled) reach = fminf(reach, 24.f);
             }
             osk_actors_set_combat_target(c->ref_id, to, reach);
             if (tg < 3) cb_foe_seen(c, i, tg == 2 ? fk : -1);

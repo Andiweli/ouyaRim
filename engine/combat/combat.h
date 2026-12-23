@@ -432,6 +432,7 @@ typedef struct OskCombatant {
     f32 hello_at, chat_at, shout_at; /* when it may next greet, chat or taunt, shout (the app's clock) */
     f32 fight_at;            /* when it last fought */
     f32 wonders_until;       /* it heard or half saw something and looks about until then (the app's clock) */
+    u8 walled;               /* within a blade's reach of whom it goes for, but on the other side of a wall */
     u8 fought /* what it was about when it last spoke (cb_voices) */, regen_done;   /* regen_done: its abilities' regen AVs are in av (app) */
     u16 aggro;               /* how near the player may come before it attacks, units (0 = as far as it sees); saved as it is */
     u32 seen;                /* osk_combatants_update tick of the last osk_combatant_add / _touch (eviction order) */

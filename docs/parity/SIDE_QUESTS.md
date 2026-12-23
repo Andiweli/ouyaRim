@@ -14,7 +14,7 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. From one place to another he goes as by fast travel, whether he has been there or not. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**316 of 367 are played to the end**, 24 more with a hand, 27 are not; 18 are cut.
+**316 of 367 are played to the end**, 23 more with a hand, 28 are not; 18 are cut.
 
 ## Companions: 15 of 23
 
@@ -28,7 +28,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | C05 | helped | 200 | helped in a fight: 0003dda7 out of his reach 25 s, killed |
 | C06 | helped | 200 | helped in a fight: fight with 000dbc1d over 150 s, beaten down to 10% health |
 | CR01 | yes |  |  |
-| CR02 | helped |  | helped in a fight: 00054616 out of his reach 25 s, killed |
+| CR02 | no | 1 | stage 1, not running: 2400 s without a new stage, at (21242 -7454 -3599) cell 00000000 world 0001a26f |
 | CR03 | cut |  | nothing starts it: no node of the story manager, no script, no dialogue |
 | CR04 | yes |  |  |
 | CR05 | yes | 20 |  |
@@ -173,9 +173,9 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
 | DA01 | yes | 100 |  |
-| DA02 | helped | 50 | helped in a fight: 0008e19e out of his reach 25 s, killed |
+| DA02 | helped | 50 | helped in a fight: 000a65fe out of his reach 25 s, killed |
 | DA03 | yes | 200 |  |
-| DA04 | helped | 200 | set down behind the door 1094 units on: no way there on foot |
+| DA04 | helped | 200 | set down behind the door 1104 units on: no way there on foot |
 | DA05 | yes | 200 |  |
 | DA06 | yes | 200 |  |
 | DA07 | yes | 100 |  |
@@ -259,11 +259,11 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | dunSleepingTreeCampQST | yes | 4 |  |
 | dunSouthfringeQST | yes | 100 |  |
 | dunBleakFallsBarrowQST | yes | 92 |  |
-| dunForelhostQST | helped | 200 | helped in a fight: fight with 000241e7 over 150 s, beaten down to 10% health |
+| dunForelhostQST | helped | 200 | set down behind the door 734 units on: no way there on foot |
 | dunGauldursonQST | helped | 255 | helped in a fight: 000ad794 out of his reach 25 s, killed |
 | dunHighGateRuinsQST | no | 150 | failed at stage 150 |
 | dunHillgrundsTombQST | yes | 200 |  |
-| dunNchuandZelQst | helped | 110 | helped in a fight: 000a1f66 out of his reach 25 s, killed |
+| dunNchuandZelQst | helped | 110 | helped in a fight: 000a2447 out of his reach 25 s, killed |
 | dunShipwreck04QST | cut |  | nothing in the game's data sets another stage of it |
 | dunYngolBarrowQST | yes |  |  |
 | dunDarklightQST | yes | 40 |  |
