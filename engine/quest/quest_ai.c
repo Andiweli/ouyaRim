@@ -6505,15 +6505,18 @@ static void combat_assist(OskQuestSys *qs, u32 enemy) {
         osk_quest_actor_combat_state(qs, a->ref, enemy, 1);
     }
 }
+static void also_ends(OskQuestSys *qs, u32 actor, u32 whom);
 /* T-QUEST8: `actor` is out of every fight: its own, and those of tracked actors against it (osk_q_combat_over: only the latter). */
 void osk_q_stop_combat_alarm(OskQuestSys *qs, u32 actor) {
     if (!actor) return;
     const u32 *ct;
     for (u32 i = 0; i < OSK_Q_AI_MAX; i++) {
         if (!qs->ai[i].ref || qs->ai[i].ref == actor) continue;
+        also_ends(qs, qs->ai[i].ref, actor);
         ct = osk_q_kv(qs, KV_COMBAT, qs->ai[i].ref, 0, 0);
         if (ct && *ct == actor) osk_quest_set_actor_state(qs, qs->ai[i].ref, OSK_QAS_FIGHT_STOPPED, 1);
     }
+    also_ends(qs, actor, 0);
     ct = osk_q_kv(qs, KV_COMBAT, actor, 0, 0);
     if (!ct || !*ct) { osk_q_combat_over(qs, actor); return; }
     osk_quest_actor_combat_state(qs, actor, 0, 0);
@@ -6527,8 +6530,47 @@ void osk_q_combat_over(OskQuestSys *qs, u32 actor) {
         if (ct && *ct == actor) osk_quest_actor_combat_state(qs, qs->ai[i].ref, 0, 0);
     }
 }
+/* Whom scripts set `actor` on besides the one it fights now (KV_COMBAT, slots 1..): StartCombat adds an enemy, it does not
+ * take the last one back. CWFinale's Rikke is set on the player, then on Ulfric, then on Galmar, and must fight all three. */
+enum { ALSO_FIGHTS = 4 };
+static int also_fights(const OskQuestSys *qs, u32 actor, u32 whom) {
+    for (u32 i = 1; i <= ALSO_FIGHTS; i++) {
+        const u32 *k = osk_q_kv((OskQuestSys *)qs, KV_COMBAT, actor, i, 0);
+        if (k && *k == whom && whom) return 1;
+    }
+    return 0;
+}
+static void also_ends(OskQuestSys *qs, u32 actor, u32 whom) { /* whom 0: all of them */
+    for (u32 i = 1; i <= ALSO_FIGHTS; i++) {
+        const u32 *k = osk_q_kv(qs, KV_COMBAT, actor, i, 0);
+        if (k && (!whom || *k == whom)) osk_q_kv_remove(qs, KV_COMBAT, actor, i);
+    }
+}
+void osk_quest_start_combat(OskQuestSys *qs, u32 actor, u32 target) {
+    if (!qs || !actor || !target) return;
+    const u32 *has = osk_q_kv(qs, KV_COMBAT, actor, 0, 0);
+    const u32 was = has ? *has : 0;
+    const int stopped = osk_quest_combat_stopped(qs, actor);
+    /* (it fights them already: no change of state, or an OnCombatStateChanged that starts the fight again never ends) */
+    if (was == target && !stopped) return;
+    if (stopped) also_ends(qs, actor, 0);
+    else if (was && !also_fights(qs, actor, was))
+        for (u32 i = 1; i <= ALSO_FIGHTS; i++) {
+            u32 *k = osk_q_kv(qs, KV_COMBAT, actor, i, 1);
+            if (k && !*k) { *k = was; break; }
+        }
+    also_ends(qs, actor, target);
+    osk_quest_actor_combat_state(qs, actor, target, 1);
+}
+void osk_quest_stop_combat(OskQuestSys *qs, u32 actor) {
+    if (!qs || !actor) return;
+    also_ends(qs, actor, 0);
+    const u32 *t = osk_q_kv(qs, KV_COMBAT, actor, 0, 0);
+    if (t && *t) osk_quest_actor_combat_state(qs, actor, 0, 0), osk_quest_set_actor_state(qs, actor, OSK_QAS_FIGHT_STOPPED, 1);
+}
 void osk_quest_actor_combat_state(OskQuestSys *qs, u32 actor, u32 target, int state) {
     if (getenv("OSK_QUEST_TRACE")) OSK_LOGI("TRACE combat %08x target %08x state %d", (unsigned)actor, (unsigned)target, state);
+    if (!state && osk_quest_combat_target(qs, actor) == OSK_PLAYER_REF) also_ends(qs, actor, 0); /* (it lost him, or gave up) */
     u32 *ct = osk_q_kv(qs, KV_COMBAT, actor, 0, state != 0);
     if (ct) *ct = state ? target : 0;
     if (state && osk_quest_combat_stopped(qs, actor)) osk_quest_set_actor_state(qs, actor, OSK_QAS_FIGHT_STOPPED, 0);
@@ -6954,6 +6996,7 @@ void osk_quest_set_commander(OskQuestSys *qs, u32 actor, u32 commander) {
     if (!commander) { osk_q_kv_remove(qs, KV_COMMANDER, actor, 0); return; }
     u32 *k = osk_q_kv(qs, KV_COMMANDER, actor, 0, 1);
     if (k) *k = commander;
+    also_ends(qs, actor, 0);
     u32 *ct = osk_q_kv(qs, KV_COMBAT, actor, 0, 0); /* what it was fighting before is over */
     if (ct && *ct) osk_quest_actor_combat_state(qs, actor, 0, 0);
     osk_q_combat_over(qs, actor);
@@ -7011,7 +7054,7 @@ static int hostile_how_kv(OskQuestSys *qs, u32 actor, u32 npc, u32 *radius, int 
     if (side == OSK_PLAYER_REF) return HOSTILE_NO;                /* the player's own */
     if (side != actor) return hostile_how_kv(qs, side, 0, radius, kv); /* as whom it fights for */
     const u32 *ct = osk_q_kv(qs, KV_COMBAT, actor, 0, 0);
-    if (kv && ct && *ct == OSK_PLAYER_REF) return HOSTILE_SIGHT; /* StartCombat(player) from a script */
+    if (kv && ((ct && *ct == OSK_PLAYER_REF) || also_fights(qs, actor, OSK_PLAYER_REF))) return HOSTILE_SIGHT; /* StartCombat(player) from a script */
     const OskRecNpc *na = osk_q_actor_npc_part_as(qs, actor, npc, OSK_TPL_AI_DATA);
     if (!na) return HOSTILE_NO;
     const f32 ag = actor_aggression(qs, actor, na);
@@ -7061,7 +7104,7 @@ int osk_q_actor_relation(OskQuestSys *qs, u32 a, u32 b) {
     if (!qs || !a || !b || a == b) return 0;
     if ((osk_quest_commander(qs, a) || osk_quest_commander(qs, b)) && osk_q_same_side(qs, a, b)) return 2;
     const u32 *ct = osk_q_kv(qs, KV_COMBAT, a, 0, 0), *cb = osk_q_kv(qs, KV_COMBAT, b, 0, 0);
-    if ((ct && *ct == b) || (cb && *cb == a)) return 1;
+    if ((ct && *ct == b) || (cb && *cb == a) || also_fights(qs, a, b) || also_fights(qs, b, a)) return 1;
     if (b == OSK_PLAYER_REF && osk_quest_actor_hostile(qs, a)) return 1;
     u32 fa[32], fb[32];
     const u32 na = actor_factions(qs, a, 0, fa, 32), nb = actor_factions(qs, b, 0, fb, 32);
@@ -7097,7 +7140,7 @@ int osk_quest_actors_hostile(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b
     const u32 *ct = osk_q_kv(qs, KV_COMBAT, a, 0, 0);
     const u32 sa = side_of(qs, a), sb = side_of(qs, b);
     if (sa == sb) return ct && *ct == b && !osk_quest_commander(qs, a) && !osk_quest_commander(qs, b); /* (a script's brawl) */
-    if (ct && *ct == b) return 1;
+    if ((ct && *ct == b) || also_fights(qs, a, b)) return 1;
     if ((sa != a || sb != b) && !osk_quest_brawls(qs, a) && !osk_quest_brawls(qs, b)) { /* somebody's own: the quarrels of the one it fights for, whoever began them */
         if (sa == OSK_PLAYER_REF) { if (osk_quest_actor_hostile_as(qs, sb, sb == b ? npc_b : 0)) return 1; }
         else if (sb == OSK_PLAYER_REF) { if (osk_quest_actor_hostile_as(qs, sa, sa == a ? npc_a : 0)) return 1; }

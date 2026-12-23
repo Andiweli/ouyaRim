@@ -1363,16 +1363,11 @@ static int r_set_motion_type(OskScriptCall *c, void *u) {
     return done(c);
 }
 static int a_start_combat(OskScriptCall *c, void *u) {
-    u32 f = sref(QS(u), c), t = aref(QS(u), c, 0);
-    const u32 *has = f && t ? osk_q_kv(QS(u), KV_COMBAT, f, 0, 0) : NULL;
-    /* (it fights them already: no change of state, or an OnCombatStateChanged that starts the fight again never ends) */
-    if (f && t && !(has && *has == t && !osk_quest_combat_stopped(QS(u), f))) osk_quest_actor_combat_state(QS(u), f, t, 1);
+    osk_quest_start_combat(QS(u), sref(QS(u), c), aref(QS(u), c, 0));
     return done(c);
 }
 static int a_stop_combat(OskScriptCall *c, void *u) {
-    u32 f = sref(QS(u), c);
-    const u32 *t = osk_q_kv(QS(u), KV_COMBAT, f, 0, 0);
-    if (f && t && *t) osk_quest_actor_combat_state(QS(u), f, 0, 0), osk_quest_set_actor_state(QS(u), f, OSK_QAS_FIGHT_STOPPED, 1);
+    osk_quest_stop_combat(QS(u), sref(QS(u), c));
     return done(c);
 }
 /* T-QUEST8: StopCombatAlarm: nobody fights the actor any more, nor does it fight (MG02's Tolfdir) */

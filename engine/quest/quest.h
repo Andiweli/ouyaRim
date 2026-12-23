@@ -1165,6 +1165,9 @@ void osk_quest_actor_hit(OskQuestSys *qs, u32 victim, u32 aggressor, u32 weapon)
 #define OSK_QHIT_CRITICAL 16u /* not an argument of OnHit: GetLastHitCritical */
 void osk_quest_actor_hit_ex(OskQuestSys *qs, u32 victim, u32 aggressor, u32 source, u32 projectile, u32 flags);
 void osk_quest_actor_combat_state(OskQuestSys *qs, u32 actor, u32 target, int state);
+/* Papyrus' StartCombat / StopCombat: every target it is given stays its enemy, up to four besides the one it fights. */
+void osk_quest_start_combat(OskQuestSys *qs, u32 actor, u32 target);
+void osk_quest_stop_combat(OskQuestSys *qs, u32 actor);
 /* T-QUEST7: a shout (spell `spell`) blown from `pos` along `dir` (NULL: all around): OnHit with the spell as the source
  * on every enabled scripted object (not actors: the magic module hits those) within `range` in the player's space, about
  * 60 degrees either side. The wind barriers of MQ204 and Sovngarde's fog (MQ305) open on it. Returns how many were hit. */

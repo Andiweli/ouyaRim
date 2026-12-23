@@ -1028,6 +1028,24 @@ static void test_levelled_hostility(Env &e) {
     osk_quest_actor_combat_state(e.qs, ref, OSK_PLAYER_REF, 1); // until it is attacked again
     CHECK(!osk_quest_combat_stopped(e.qs, ref));
     osk_quest_actor_combat_state(e.qs, ref, 0, 0);
+    // StartCombat again and again adds enemies (CWFinale sets Rikke on the player, Ulfric and Galmar): she took only the last
+    as(0x5111);
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5111) == 0);
+    osk_quest_start_combat(e.qs, ref, OSK_PLAYER_REF);
+    osk_quest_start_combat(e.qs, ref, 0xF00077);
+    osk_quest_start_combat(e.qs, ref, 0xF00078);
+    CHECK(osk_quest_combat_target(e.qs, ref) == 0xF00078);
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5111) == 1);
+    osk_quest_actor_combat_state(e.qs, ref, 0, 0); // the one it fights is down: the others are still its enemies
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5111) == 1);
+    osk_quest_actor_combat_state(e.qs, ref, OSK_PLAYER_REF, 1);
+    osk_quest_actor_combat_state(e.qs, ref, 0, 0); // it has lost the player
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5111) == 0);
+    osk_quest_start_combat(e.qs, ref, OSK_PLAYER_REF);
+    osk_quest_start_combat(e.qs, ref, 0xF00077);
+    osk_quest_stop_combat(e.qs, ref); // StopCombat: out of all of it
+    CHECK(osk_quest_combat_stopped(e.qs, ref) && osk_quest_actor_hostile_as(e.qs, ref, 0x5111) == 0);
+    osk_quest_set_actor_state(e.qs, ref, OSK_QAS_FIGHT_STOPPED, 0);
     osk_quest_sys_set_world_fns(e.qs, nullptr);
     e.qs->t.npc = old, e.qs->t.lvln = oldl;
 }
