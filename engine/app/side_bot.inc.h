@@ -432,6 +432,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         if (SIDE.casts > 3) { s_bot_break.t = 0.f; side_done("struck, and it still stands"); return; }
     }
     if (g->how == OSK_SIDE_BREAK && s_bot_break.t > 0.f) return;
+    if (g->how == OSK_SIDE_TALK && SIDE.t > 90.f && mq_talked_out(g->ref) && !osk_dialogue_active()) { side_done("talked out"); return; } /* (a word in passing, over and over: Medresi before her gates) */
     SIDE.at_t = at ? SIDE.at_t + dt : 0.f;
     static f32 about_t; /* (he steps back from it again and again and never has it in his hand: the stone of the College's gate, MG01 30) */
     about_t = SIDE.t <= dt * 2.f ? 0.f : about_t + (here && d < 1500.f && !bot_foe() ? dt : 0.f);

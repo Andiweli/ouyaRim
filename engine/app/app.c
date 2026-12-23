@@ -15542,7 +15542,7 @@ static void mq_frame(f32 dt) {
             break;
         }
     }
-    if (side_on() && !far && d < 5000.f && feel_start(p)) { MQ.best_t = 0.f, MQ.best = 1e30f, BOT.n = 0; return; }
+    if (side_on() && !far && d < 5000.f && (feel_start(p) || feel_start(p))) { MQ.best_t = 0.f, MQ.best = 1e30f, BOT.n = 0; return; }
     s_door_barred.n = 0;
     if (routed) tried_door = go->door, tried_sp = c ? c : w, tried_there = 0, memcpy(tried_at, at, 12);
     else if (door_failed && side_on() && ref_lock(go->door) > 100) { side_barred(go->door); return; }

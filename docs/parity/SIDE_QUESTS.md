@@ -14,7 +14,7 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. From one place to another he goes as by fast travel, whether he has been there or not. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**336 of 365 are played to the end**, 18 more with a hand, 11 are not; 20 are cut.
+**339 of 365 are played to the end**, 15 more with a hand, 11 are not; 20 are cut.
 
 ## Companions: 21 of 22
 
@@ -123,7 +123,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TGTQ03 | yes | 200 |  |
 | TGTQ04 | yes | 200 |  |
 
-## Dark Brotherhood: 34 of 37
+## Dark Brotherhood: 36 of 37
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -137,7 +137,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DB05 | yes | 255 |  |
 | DB06 | yes | 255 |  |
 | DB07 | yes | 255 |  |
-| DB08 | helped | 255 | helped in a fight: 00038c6f out of his reach 25 s, killed |
+| DB08 | yes | 255 |  |
 | DB09 | yes | 255 |  |
 | DB10 | helped | 255 | helped in a fight: fight with 0004d6cf over 300 s, beaten down to 10% health |
 | DB11 | yes | 200 |  |
@@ -154,7 +154,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DBSideContract08 | yes | 255 |  |
 | DBSideContract09 | yes | 255 |  |
 | DBSideContract10 | yes | 255 |  |
-| DBSideContract11 | helped | 255 | helped in a fight: fight with 00019824 over 300 s, beaten down to 10% health |
+| DBSideContract11 | yes | 255 |  |
 | DBSideContract12 | yes | 255 |  |
 | DBrecurring | yes | 200 |  |
 | DarkBrotherhoodSanctuaryRepair | yes | 200 |  |
@@ -186,7 +186,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DA13 | yes | 100 |  |
 | DA14 | yes | 200 |  |
 | DA15 | yes | 200 |  |
-| DA16 | helped | 200 | set down behind the door 11776 units on: no way there on foot |
+| DA16 | helped | 200 | set down behind the door 12464 units on: no way there on foot |
 | DA01Intro | yes | 100 |  |
 | DA03Start | yes | 200 |  |
 | DA07intro | yes |  |  |
@@ -241,11 +241,11 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | NN01 | yes | 200 |  |
 | VC01 | no |  | did not begin: stage 0, running: no way on, at (-35451 65876 -13913) cell 00000000 world 0000003c |
 
-## Dungeons: 21 of 25
+## Dungeons: 22 of 25
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
-| dunAngarvundeQST | helped | 255 | set down behind the door 838 units on: no way there on foot |
+| dunAngarvundeQST | yes | 255 |  |
 | dunAnsilvundQST | yes | 100 |  |
 | dunBlindCliffQST | yes | 100 |  |
 | dunFrostflowAbyssQST | helped | 100 | set down behind the door 2840 units on: no way there on foot |

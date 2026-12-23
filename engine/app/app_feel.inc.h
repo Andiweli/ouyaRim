@@ -18,7 +18,7 @@ static struct {
     u32 len, at;
     f32 t, goal[3];
     u32 again;
-    struct { f32 from[3], goal[3]; } no[16]; /* there is none */
+    struct { f32 from[3], goal[3]; int late; } no[16]; /* there is none (late: the search ran out of time: once more, longer) */
     u32 nno;
 } FEEL;
 
@@ -101,8 +101,12 @@ static int feel_walks(const f32 from[3], f32 pts[][3], u32 n) {
 }
 /* A way from here to `goal`: 1 = he has one and goes it (feel_step). */
 static int feel_start(const f32 goal[3]) {
+    double most = FEEL_SECONDS;
     for (u32 i = 0; i < FEEL.nno && i < OSK_ARRAY_COUNT(FEEL.no); i++)
-        if (feel_dist(FEEL.no[i].from, A.player.pos) < 250.f && feel_dist(FEEL.no[i].goal, goal) < 100.f) return 0;
+        if (feel_dist(FEEL.no[i].from, A.player.pos) < 250.f && feel_dist(FEEL.no[i].goal, goal) < 100.f) {
+            if (!FEEL.no[i].late) return 0;
+            FEEL.no[i].late = 0, most = 4. * FEEL_SECONDS;
+        }
     /* asked again and again from about here for the same place: the map's word is worth nothing, all the way is felt */
     static f32 last_from[3], last_goal[3];
     static u32 same;
@@ -120,7 +124,7 @@ static int feel_start(const f32 goal[3]) {
     const u64 t0 = osk_time_us();
     if (FEEL.n && FEEL.hash && FEEL.open) {
         feel_add(A.player.pos, goal, -1, 0);
-        for (s32 i; found < 0 && (i = feel_pop()) >= 0 && (double)(osk_time_us() - t0) < FEEL_SECONDS * 1e6;)
+        for (s32 i; found < 0 && (i = feel_pop()) >= 0 && (double)(osk_time_us() - t0) < most * 1e6;)
             for (int jump = 0; jump < 2 && found < 0; jump++)
                 for (int d = 0; d < FEEL_DIRS && found < 0; d++) {
                     f32 q[3];
@@ -148,6 +152,7 @@ static int feel_start(const f32 goal[3]) {
     if (!ok) {
         const u32 k = FEEL.nno++ % OSK_ARRAY_COUNT(FEEL.no);
         memcpy(FEEL.no[k].from, A.player.pos, 12), memcpy(FEEL.no[k].goal, goal, 12);
+        FEEL.no[k].late = most <= FEEL_SECONDS && FEEL.nopen && (double)(osk_time_us() - t0) >= most * 1e6;
     }
     free(FEEL.n), free(FEEL.hash), free(FEEL.open);
     FEEL.n = NULL, FEEL.hash = FEEL.open = NULL;
