@@ -2760,6 +2760,7 @@ static void test_ghidra_audit_quest_fixes() {
     const u32 Q_ALFI   = 0x00090204u; // Quest with ALFI (alias 0 forces into alias 1)
     const u32 Q_NAMED  = 0x00090205u; // Quest whose named reference fails its alias' conditions (required: no start)
     const u32 Q_NAMED2 = 0x00090206u; // The same alias optional, and one whose conditions its named reference meets
+    const u32 Q_NEAR   = 0x00090207u; // Quest that looks for NpcB "in the loaded area"
     const u32 SC_TEST  = 0x00090300u; // Scene for Scene.Stop AI notification
     const u32 PK_SCEN  = 0x00090400u; // Scene package (Hold Position)
 
@@ -2774,6 +2775,7 @@ static void test_ghidra_audit_quest_fixes() {
         s.fns.push_back(native_fn("IsLocked", "Bool", {}, false));
         s.fns.push_back(native_fn("Lock", "None", {{"Bool", "abLock"}}, false));
         s.fns.push_back(native_fn("PlaceAtMe", "ObjectReference", {{"Form", "akFormToPlace"}}, false));
+        s.fns.push_back(native_fn("Reset", "None", {{"ObjectReference", "akTarget"}}, false));
         s.fns.push_back(native_fn("AddInventoryEventFilter", "None", {{"Form", "akFilter"}}, false));
         s.fns.push_back(native_fn("RemoveAllInventoryEventFilters", "None", {}, false));
         {
@@ -2883,6 +2885,11 @@ static void test_ghidra_audit_quest_fixes() {
             f.code = {call(CALLMETHOD, {I("DamageActorValue"), I("a"), I("::n")}, {S("Health"), F(80.f)}),
                       call(CALLMETHOD, {I("Kill"), I("a"), I("::n")}, {I("a")}),
                       call(CALLMETHOD, {I("Resurrect"), I("a"), I("::n")}, {})};
+            s.fns.push_back(f);
+        }
+        {
+            Fn f; f.name = "TestReset"; f.params = {{"Actor", "a"}, {"ObjectReference", "to"}}; f.locals = {{"None", "::n"}};
+            f.code = {call(CALLMETHOD, {I("Reset"), I("a"), I("::n")}, {I("to")})};
             s.fns.push_back(f);
         }
         {
@@ -3005,7 +3012,11 @@ static void test_ghidra_audit_quest_fixes() {
     }
     Bytes ctda_npc_a = ctda_impossible; // GetIsID(NpcA) == 1
     std::memcpy(&ctda_npc_a[12], &NPC_A, 4);
+    Bytes ctda_npc_b = ctda_impossible;
+    std::memcpy(&ctda_npc_b[12], &NPC_B, 4);
     Bytes g_qust = group(label_tag("QUST"), 0, cat({
+        record("QUST", 0, Q_NEAR, cat({sub("EDID", zs("NearQ")), sub("DNAM", qdnam),
+                                       sub("ALST", pod((u32)0)), sub("FNAM", pod((u32)0x20)), sub("CTDA", ctda_npc_b), sub("ALED", Bytes{})})),
         record("QUST", 0, Q_HOST, cat({sub("EDID", zs("AuditQ")), sub("DNAM", qdnam), mk_vmad_script("AuditHarness"),
                                        sub("ALST", pod((u32)0)), sub("ALFR", pod(REF_NPC1)), sub("ALED", Bytes{})})),
         record("QUST", 0, Q_FAIL, cat({sub("EDID", zs("FailQ")), sub("DNAM", qdnam),
@@ -3165,6 +3176,21 @@ static void test_ghidra_audit_quest_fixes() {
         CHECK(!osk_quest_is_running(qs, Q_FAIL));
     }
 
+    // Item 2b: an alias "in loaded area" takes nobody from another town, and the one who is near
+    {
+        f32 far_off[3] = {80000.f, 0.f, 0.f};
+        osk_quest_sys_set_player(qs, far_off, WRLD_T, 0);
+        (void)osk_quest_start(qs, Q_NEAR);
+        for (int i = 0; i < 10; i++) osk_quest_sys_update(qs, 0.05f, 0);
+        CHECK(!osk_quest_is_running(qs, Q_NEAR));
+        osk_quest_sys_set_player(qs, p0, WRLD_T, 0);
+        (void)osk_quest_start(qs, Q_NEAR);
+        for (int i = 0; i < 10; i++) osk_quest_sys_update(qs, 0.05f, 0);
+        const u32 who = osk_quest_alias_ref(qs, Q_NEAR, 0);
+        CHECK(osk_quest_is_running(qs, Q_NEAR) && (who == REF_NPC2 || who == REF_HORS));
+        osk_quest_stop(qs, Q_NEAR);
+    }
+
     // Item 3: quest save load does NOT clobber alias via force_into, and guards truncated saves against OOB/spin
     {
         CHECK(osk_quest_start(qs, Q_ALFI));
@@ -3263,6 +3289,43 @@ static void test_ghidra_audit_quest_fixes() {
         c.op = OSK_COND_EQ; c.func = OSK_CF_HAS_SPELL; c.value.f = 0.f; c.param1 = SPEL_ST;
         OskCondCtx ctx{Q_HOST, REF_NPC1, OSK_PLAYER_REF, nullptr, 0, 0, 0};
         CHECK(osk_quest_cond_eval_list(qs, &c, 1, &ctx) == 1);
+    }
+
+    // Item 7a2: a spell the player has from a tome or a race is one that HasSpell knows, for the player alone
+    {
+        const OskQuestCallbacks old = qs->cb;
+        qs->cb.query = [](void *, int what, u32 a, u32 b, u32, const char *, f32 *v) -> int {
+            if (what != OSK_QASK_KNOWS_SPELL) return 0;
+            *v = a == OSK_PLAYER_REF && b == 0x00090011u ? 1.f : 0.f;
+            return 1;
+        };
+        CHECK(osk_quest_has_spell(qs, OSK_PLAYER_REF, 0x00090011u) && !osk_quest_has_spell(qs, OSK_PLAYER_REF, 0x00090012u));
+        CHECK(!osk_quest_has_spell(qs, REF_NPC1, 0x00090011u));
+        qs->cb = old;
+    }
+
+    // Item 7a3: Reset brings back one who fell, whole and where the script wants them (a siege's reinforcements)
+    {
+        const OskQuestCallbacks old = qs->cb;
+        static u32 stood_up;
+        stood_up = 0;
+        qs->cb.action = [](void *, int what, u32 a, u32, u32, const f32 *, u32, const char *) -> int {
+            if (what == OSK_QDO_RESPAWN) stood_up = a;
+            return 1;
+        };
+        OskScriptValue a2[2] = {osk_script_obj(REF_NPC2, 0), osk_script_obj(REF_CART, 0)};
+        osk_script_call(vm, hi, osk_script_name(vm, "TestReset"), a2, 2);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        CHECK(!stood_up); // nobody fell yet
+        osk_quest_actor_killed(qs, REF_NPC2, OSK_PLAYER_REF);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        CHECK(osk_quest_ref_dead(qs, REF_NPC2));
+        osk_script_call(vm, hi, osk_script_name(vm, "TestReset"), a2, 2);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        f32 at[3] = {0.f, 0.f, 0.f}, cart[3] = {0.f, 0.f, 0.f};
+        CHECK(!osk_quest_ref_dead(qs, REF_NPC2) && stood_up == REF_NPC2);
+        CHECK(osk_quest_ref_position(qs, REF_NPC2, at, nullptr, nullptr) && osk_quest_ref_position(qs, REF_CART, cart, nullptr, nullptr) && std::fabs(at[0] - cart[0]) < 1.f && std::fabs(at[1] - cart[1]) < 1.f);
+        qs->cb = old;
     }
 
     // Item 7b: Location.SetCleared(false) clears the cleared flag
