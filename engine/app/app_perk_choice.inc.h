@@ -1,7 +1,7 @@
 /* What a perk lets the player do with somebody or something besides the usual ("Add Activate Choice", entry point 14): a
  * vampire's Feed on a sleeper, Namira's ring, the blood Septimus wants of five elves (DA04), the Tower Stone's lock, the
  * werewolf's meal. The game asks "What would you like to do?"; an entry that runs at once takes the place of the usual.
- * Part of app.c. Here too: the perks scripts give and take reach the perk engine. */
+ * Part of app.c. */
 #define PERK_CHOICES 6
 enum { PC_BODY, PC_PERSON, PC_LOCK };
 static struct {
@@ -51,7 +51,6 @@ static int perk_choice_offer(u32 ref, int kind) {
 }
 static void pickpocket_begin(u32 ref);
 static void perk_choice_frame(void) {
-    OskQuestSys *qs = osk_quest_app_sys();
     if (s_pc.skip && !app_paused()) { /* the usual, after all */
         const u32 ref = s_pc.ref;
         s_pc.ref = 0;
@@ -64,18 +63,4 @@ static void perk_choice_frame(void) {
         else if (IT.target.ref == ref) items_activate();
         s_pc.skip = 0;
     }
-    if (!qs || !s_perk_engine_ready || A.frame_index % 64u) return;
-    static OskQuestScriptPerk was[128];
-    static u32 nwas;
-    OskQuestScriptPerk now[128];
-    const u32 n = osk_quest_script_perks(qs, now, OSK_ARRAY_COUNT(now));
-    for (u32 i = 0; i < nwas; i++) { /* taken away, or of another save */
-        u32 k = 0;
-        while (k < n && now[k].perk != was[i].perk) k++;
-        if (was[i].has && (k == n || !now[k].has)) osk_perks_remove(&s_player_perks, was[i].perk);
-    }
-    for (u32 i = 0; i < n; i++)
-        if (now[i].has && !osk_perks_has(&s_player_perks, now[i].perk) && osk_perks_add(&s_player_perks, now[i].perk, 1))
-            OSK_LOGI("skills: perk %08x by a script", (unsigned)now[i].perk);
-    memcpy(was, now, n * sizeof now[0]), nwas = n;
 }

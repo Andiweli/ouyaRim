@@ -4104,6 +4104,7 @@ static void anim_update(OskQuestSys *qs, f32 dt) {
         if (came > 0 && g->left <= 0.f && g->age < ANIM_LANDS) g->left = 0.01f, g->age = ANIM_LANDS;
         g->age += dt;
         if (anim_of_fight(qs->anim_names[i])) { if (g->left > 0.f && (g->left -= dt) <= 0.f) g->left = 0.f; continue; } /* no one plays it */
+        if (g->sender == OSK_PLAYER_REF && qs->player_plays) continue; /* he plays the clip: its events come */
         if (g->left <= 0.f && g->age >= ANIM_FALLBACK && g->age - dt < ANIM_FALLBACK) g->left = 0.01f;
         if (g->left <= 0.f) continue;
         g->left -= dt;
@@ -5177,6 +5178,17 @@ static void engage_check(OskQuestSys *qs, AiActor *a) {
 }
 
 static void fx_scripts_step(OskQuestSys *qs);
+static void player_get_up(OskQuestSys *qs);
+void osk_quest_player_sits(OskQuestSys *qs, u32 ref) {
+    if (!qs || qs->player_seat == ref) return;
+    player_get_up(qs);
+    if (!ref) return;
+    qs->player_seat = ref;
+    memcpy(qs->player_seat_pos, qs->player_pos, 12);
+    OskScriptValue f = osk_script_obj(ref, 0);
+    if (qs->n_onsit != OSK_SCR_NONE) osk_q_ref_event(qs, OSK_PLAYER_REF, qs->n_onsit, &f, 1);
+}
+void osk_quest_player_plays(OskQuestSys *qs, int on) { if (qs) qs->player_plays = on != 0; }
 static void player_seat_step(OskQuestSys *qs);
 /* T-QUEST8: objects that break (DEST). A slot per damaged object; the stage is reached when the health falls to its
  * percentage, "cap damage" stops the damage there, a stage may eat the health itself (a burning beehive). */
@@ -5873,6 +5885,7 @@ void osk_q_alias_event(OskQuestSys *qs, u32 ref, u32 name, const OskScriptValue 
                 osk_script_send_event(qs->vm, osk_script_obj(qs->qkeys[qi], (u16)(a[i].id + 1)), name, args, argc);
     }
 }
+void osk_quest_hit_damage(OskQuestSys *qs, f32 damage) { if (qs) qs->hit_damage = damage; }
 void osk_quest_actor_hit(OskQuestSys *qs, u32 victim, u32 aggressor, u32 weapon) {
     osk_quest_actor_hit_ex(qs, victim, aggressor, weapon, 0, 0);
 }
@@ -5887,7 +5900,8 @@ void osk_quest_actor_hit_ex(OskQuestSys *qs, u32 victim, u32 aggressor, u32 sour
     qs->ai_st.hits++;
     osk_q_live_hit(qs, victim, aggressor, source, flags);
     osk_q_ref_event(qs, victim, qs->n_onhit, a, 7);
-    if (qs->t.dest) osk_quest_damage_object(qs, victim, OSK_QUEST_OBJECT_HIT_DAMAGE);
+    if (qs->t.dest) osk_quest_damage_object(qs, victim, qs->hit_damage > 0.f ? qs->hit_damage : OSK_QUEST_OBJECT_HIT_DAMAGE);
+    qs->hit_damage = 0.f;
 }
 static u32 script_obj_range(const OskQuestSys *qs, u32 cell, u32 world, u32 *first_out) {
     const u32 w = cell ? 0u : world;
@@ -6531,6 +6545,7 @@ static void player_seat_step(OskQuestSys *qs) {
 }
 
 static int activate_ref(OskQuestSys *qs, u32 target, u32 actor);
+int osk_quest_activate_unseated(OskQuestSys *qs, u32 target) { return qs ? activate_ref(qs, target, OSK_PLAYER_REF) : 0; }
 int osk_quest_activate(OskQuestSys *qs, u32 target, u32 actor) {
     const int ok = activate_ref(qs, target, actor);
     /* T-QUEST8: an actor that uses furniture sits (lies, leans...) in it: OnSit on its scripts and aliases (C04, MS12);
@@ -7029,6 +7044,7 @@ static int n_play_idle(OskScriptCall *c, void *u) {
     if (getenv("OSK_QG_TRACE")) OSK_LOGI("QG idle %08x plays %08x", (unsigned)self, (unsigned)idle);
     QLive *last = self && idle ? osk_q_live_set(qs, self, OSK_QLIVE_IDLE, OSK_Q_LIVE_STAYS) : NULL; /* IsLastIdlePlayed */
     if (last) last->a = idle;
+    if (self == OSK_PLAYER_REF && idle && qs->player_plays && qs->cb.player_idle) qs->cb.player_idle(qs->cb.user, idle);
     if (self && idle && is_rider(qs, self)) {
         u32 i = 0;
         while (i < qs->nidle_play && qs->idle_play[i].ref != self) i++;

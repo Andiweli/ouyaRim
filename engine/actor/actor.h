@@ -222,7 +222,7 @@ typedef struct OskActorInfo {
     f32 speed;               /* current ground speed, units/s */
     f32 walk_w, run_w, turn_w;
     u32 attach_count;
-    u32 props;             /* AnimObjects in hand now (actor/anim_props.h), loaded */
+    u32 props;             /* AnimObjects in hand now (anim/anim_props.h), loaded */
     u32 furn_state;          /* F5: 0 none, 1 walking to, 2 aligning, 3 entering, 4 using, 5 leaving */
     u32 furn_kind;           /* OSK_FURN_* of the reserved furniture */
     u32 furn_ref;            /* its REFR form id */
@@ -324,6 +324,9 @@ int osk_actors_knockback(u32 ref_id, const f32 vel[2], f32 time);
 /* A blow (an arrow, a blade): impulse J (kg * units/s) at the world point `at` (NULL: the chest). A ragdoll takes it at
  * once; a living actor keeps it a moment, for the ragdoll should the blow kill it. */
 void osk_actors_blow(u32 ref_id, const f32 at[3], const f32 J[3]);
+/* The player holds a dead body where `at` is and wants that point at `to` (game/pull.h); once a frame, `at` NULL after the first. It
+ * goes limp again for it. to NULL: lets go. now (may be NULL): where the held point is. Returns the body's weight (kg), 0: cannot be held. */
+f32 osk_actors_hold(u32 ref_id, const f32 at[3], const f32 to[3], f32 now[3]);
 /* The push should that blow be its death: `dir` (unit) and the damage it did, by a missile or a blade (osk_death_speed). */
 void osk_actors_blow_kills(u32 ref_id, const f32 dir[3], f32 damage, int ranged, f32 mass);
 /* How fast a killing blow sends the whole body off (units/s), TESV.exe 0x0059A320 and 0x006E0E90: fDeathForceForceMin..Max
@@ -426,7 +429,8 @@ enum {
 enum { OSK_ASPELL_F_CONC = 1,   /* concentration: held (Flames, Sparks, Healing, wards) */
        OSK_ASPELL_F_SELF = 2,   /* delivered on the caster (MRh_Self* clips) */
        OSK_ASPELL_F_LEFT = 4,   /* goes in the left hand (ETYP LeftHand, or the right one is busy) */
-       OSK_ASPELL_F_WARD = 8 }; /* a ward (MRh_WardCharge clips) */
+       OSK_ASPELL_F_WARD = 8,   /* a ward (MRh_WardCharge clips) */
+       OSK_ASPELL_F_STAFF = 16 }; /* out of the staff in its hand (Stf* clips); OSK_ASPELL_STAFF is one that attacks */
 typedef struct OskActorSpell {
     u32 form;                /* SPEL / SCRL / WEAP (staff) */
     f32 base_cost;           /* SPIT cost (magicka; 0 for scrolls/staves) */
@@ -468,6 +472,8 @@ int osk_actors_hand_pos(u32 ref_id, int hand, f32 out[3]);
  * and casts from there; nearer than `near` (the near edge) it walks away again until it is out there or cannot go on,
  * and fights from where it is then. 0: none (it closes to its reach). */
 void osk_actors_set_combat_keep(u32 ref_id, f32 near, f32 far);
+/* How fast it goes against its own usual (actor value SpeedMult / 100: 0.5 while frost slows it); 0 = 1. */
+void osk_actors_set_speed_mult(u32 ref_id, f32 k);
 /* Feeds target combat cues so NPC AI can exploit stagger, bash blockers, and path out of water. */
 void osk_actors_set_target_state(u32 ref_id, int target_staggered, int target_blocking, int target_in_water);
 /* Disarms an NPC: drops weapon at `dropped_pos` (within 2048 u NPC tries to pick it up; else switches to `backup_weapon` or fists). */
@@ -735,12 +741,19 @@ typedef void (*OskActorRefStateFn)(void *user, u32 ref_id, OskActorRefState *out
 void osk_actors_set_ref_state_fn(OskActorRefStateFn fn, void *user);
 /* 1 = a quest has something for this one to do here: his daily schedule does not take him elsewhere meanwhile. Asked only as
  * he would leave. */
+/* What an AMMO looks like on an archer's back and on the string (mesh keys, 0 none). Set before the first actor is there. */
+typedef void (*OskActorArrowsFn)(u32 ammo, u64 *quiver, u64 *arrow);
+void osk_actors_set_arrows_fn(OskActorArrowsFn fn);
 void osk_actors_set_held_fn(int (*fn)(void *user, u32 ref), void *user);
 /* Who the game already counts among the dead (placed bodies, killed long ago): they lie where they are. */
 void osk_actors_set_dead_fn(int (*fn)(u32 ref_id));
 
 /* ---- A1 (T-A1 actors): queries, dialogue presence, persistence, armour. All main thread. ---- */
 
+/* Furniture places (a chair's, a bench's three): nobody uses it or walks to it; the player takes one (ref 0: gives it up). */
+int osk_actors_furn_free(u32 ref, u32 marker);
+int osk_actors_furn_take(u32 ref, u32 marker);
+const void *osk_actors_anim_props(void); /* the 'AOBJ' table (anim/anim_props.h), NULL: none */
 /* Picking: the nearest loaded actor whose body capsule (from its animated bones; feet .. top, radius from the widest
  * bone, refreshed when the pose is evaluated) the ray origin + t*dir (dir need not be normalised) hits for
  * 0 < t <= range. OSK_ACTOR_PICK_CONE also accepts actors within +-25 degrees (horizontal) of dir, ranked by distance
@@ -874,6 +887,7 @@ u32 osk_actors_weapon_blood_near(const f32 pos[3], f32 radius, u32 except);
  * spawn candidates like the location's own placements. The list is copied (max 64); replace it whenever it changes. */
 /* An actor a script made (PlaceActorAtMe; form ids FFxxxxxx) of this NPC_: it can be a visitor now. */
 void osk_actors_add_dynamic(u32 ref, u32 base);
+void osk_actors_dynamic_own(u32 ref, u32 npc); /* the NPC_ it is, when `base` only lent it the look */
 /* None is known any more (a game is loaded or begun: the same ids go to other people). */
 void osk_actors_forget_dynamic(void);
 void osk_actors_set_visitors(const u32 *refs, u32 n);

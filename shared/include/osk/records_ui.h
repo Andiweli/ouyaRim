@@ -66,7 +66,7 @@ typedef struct OskRecUnam { /* 'UNAM': the names of cells, worlds, doors and fur
     OskRecStr name;
 } OskRecUnam;
 
-enum { OSK_BENCH_NONE, OSK_BENCH_FORGE, OSK_BENCH_SMELTER, OSK_BENCH_ENCHANT, OSK_BENCH_ENCHANT2, OSK_BENCH_ALCHEMY, OSK_BENCH_ALCHEMY2, OSK_BENCH_ARMOR };
+enum { OSK_BENCH_NONE, OSK_BENCH_FORGE /* and what else makes things */, OSK_BENCH_WHEEL, OSK_BENCH_ENCHANT, OSK_BENCH_ENCHANT2, OSK_BENCH_ALCHEMY, OSK_BENCH_ALCHEMY2, OSK_BENCH_ARMOR };
 typedef struct OskRecFurn { /* 'UFRN' */
     u32 keyword;            /* the KYWD of a workbench's recipes */
     u8 bench, skill;        /* OSK_BENCH_*, actor value */

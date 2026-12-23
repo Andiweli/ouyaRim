@@ -1286,8 +1286,8 @@ static const RaceRow kRaces[] = {
      "One-Handed", {"Alteration", "Archery", "Block", "Destruction", "Smithing"}},
 };
 #define CG_BASE_VITAL 100.f    /* health / magicka / stamina at level 1 */
-#define CG_UNARMED_DAMAGE 4.f  /* [ASSUMED] hand-to-hand base damage */
-#define CG_UNARMED_REACH 96.f  /* [ASSUMED] RACE unarmed reach */
+#define CG_UNARMED_DAMAGE 4.f  /* RACE DATA of every playable race (the beasts' claws: 10) */
+#define CG_UNARMED_REACH 96.f  /* the same */
 
 static void race_defaults(OskCgRaceStats *o) {
     memset(o, 0, sizeof *o);

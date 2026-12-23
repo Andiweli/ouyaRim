@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "game/play_perks.h"
 #include "game/skills.h"
 #include "inventory/inventory.h"
 #include "ui/ui_data.h"
@@ -62,6 +63,7 @@ static struct {
     u32 ref, level, key;
     int diff;
     f32 skill, easier;
+    f32 arc; /* degrees to each side of the spot a new pick may start in, 0 = straight up (Locksmith) */
     u32 broken_picks;
     f32 angle, spot, sweet, partial, breaks; /* the pick; where it opens, how wide, how wide around that; seconds it lasts */
     f32 turn, health, t, broken;             /* 0..1 of the way round; 1 = new; since it was put in; since it broke (0 = whole) */
@@ -92,13 +94,9 @@ static void info(void) {
 static void new_pick(void) {
     V.health = 1;
     V.t = V.turn = V.broken = 0;
-    if (has_perk(PERK_LOCKSMITH)) {
-        /* Locksmith: pick starts close to the opening sweet spot */
-        const f32 jitter = V.sweet * 0.5f + V.partial * 0.2f;
-        const f32 off = ((f32)rand() / (f32)RAND_MAX * 2.f - 1.f) * jitter;
-        V.angle = V.spot + off;
-        if (V.angle < -PICK_RANGE) V.angle = -PICK_RANGE;
-        if (V.angle > PICK_RANGE) V.angle = PICK_RANGE;
+    if (V.arc > 0.f) { /* 0x870560: anywhere that near, as far as the spot itself may be */
+        const f32 end = PICK_RANGE - V.sweet * 0.5f, lo = fmaxf(V.spot - V.arc, -end), hi = fminf(V.spot + V.arc, end);
+        V.angle = lo + (f32)rand() / (f32)RAND_MAX * (hi - lo);
     } else {
         V.angle = 0;
     }
@@ -118,6 +116,12 @@ static void lock_open(void) {
     V.diff = ui_lock_tier(V.level);
     V.skill = skill;
     V.easier = has_perk(k_perk[V.diff]) ? 2.f : 1.f;
+    V.arc = has_perk(PERK_LOCKSMITH) ? 45.f : 0.f;
+    if (W.ctx->perks) { /* the perks, what is worn and drunk, a disease: "Modify Lockpick Sweet Spot"; the skill stays what it is */
+        OskLockPerks p;
+        osk_pperk_lock(W.ctx->perks, V.ref, &p);
+        V.skill = base_skill, V.easier = p.sweet_spot_mult, V.arc = p.start_arc_deg;
+    }
     V.broken_picks = 0;
     tune();
     V.spot = ((f32)rand() / (f32)RAND_MAX * 2.f - 1.f) * (PICK_RANGE - V.sweet * 0.5f);

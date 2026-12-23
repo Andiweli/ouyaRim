@@ -35,6 +35,7 @@ struct MeshOptions {
     bool bake_skinned = true;
     std::map<std::string, std::array<f32, 12>> pose; // nodes' places from an animation (books: open), baked in
     std::map<std::string, bool> shown;   // what that animation shows and hides (NifParseOptions::shown)
+    std::vector<std::string> clips;      // the sequences it is placed in (prop_graph.h): their light and what they show; none: the converter's choice
     bool skinned_node_pose = false;  // bake with the NIF node pose instead of the bind pose (banners; --node-pose-list)
     // T-E6 vertex work (SGX543: vertex and fragment work do not overlap; cost ~ transformed vertices):
     bool weld = true;        // merge byte-identical vertices before the vertex-cache pass (lossless)
@@ -57,6 +58,7 @@ struct MeshOptions {
     bool layer_parallax = false; // C6 [v1.11]: multi-layer parallax materials (--layer-parallax; opt-in like the engine
                                  // side, gfx_mlp_on: +6 ms GPU in Alftand; scripts/build_mlp_fix.sh)
     bool matanim = true;  // T-FXANIM [v1.7]: write material animation tracks (--no-matanim: rest state only, pre-v1.7 output)
+    bool quivers = false;   // every arrow of a quiver a submesh of its own (OSK_SUBMESH_ARROW)
     bool sun_split = false; // triangles the model's own walls and roof keep out of the sun become submeshes of their own
     bool lod_blocks = false;
     bool lod_cell_ranges = true; // v1.9: L4 .bto centroid cells, independent of simplified levels

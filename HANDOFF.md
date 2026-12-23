@@ -1594,3 +1594,84 @@ Reported by the user: "progress stays but also doesn't" after dying. Loading in 
 things, quests, references); 1.0 fails it on every save tried. `scripts/load_leaks.py` names leftover variables after a load.
 With `--fast` osk-sim no longer counts loading time as script time (a minute of play was mostly a door's load).
 Test player: a foe he could not reach is fought again once he is near (MQ201 stage 222 stood still, 6 of 6 loads).
+
+## 1.1: blows, hands and bound weapons (2026-12-23)
+Reported: hammering R did damage whatever the animation did; two-handed sword and a spell in the other hand at once.
+- The next blow could start 0.12 s after the last one hit. It now starts when the clip's own attack window opens
+  (AttackWinStart*), as in Skyrim; pressed earlier it waits for it. One-handed: 15 to 17 blows in 10 s of hammering
+  (`tests/game_player_combat.c`).
+- The greatsword's and battleaxe's first blows hit at 0.2 s, not 0.533: the converter counted their events from a cropped start.
+  `osk_fix_swing_times` (engine/game/swing_times.h) puts them right in the loaded clip, so old data works too; people use their own values.
+- Elemental Fury's speed was multiplied onto itself every frame. A bash took no time and trained the weapon's skill: it is an
+  action now, hits at its own time and trains Block. Worn armour trains on the damage before armour, not after.
+- One thing a hand: a spell sends the weapon in its hand away, a weapon the spell, a two-handed weapon or bow both.
+- Bound Sword, Battleaxe and Bow did nothing but a message. The weapon is now in the hand that cast it (both hands: two swords),
+  the bow with 100 bound arrows; it goes after its time, when put away, or when something else is taken, and the last one cast
+  replaces the others (`items_bound_tick`). Saved and loaded with it in hand it is still there.
+- osk-sim script steps: `mash SECONDS [buttons]`, `keep SECONDS buttons`, `spell HAND SPEL`, `equip FORM [hand]`, `hands`.
+
+## 1.1: levers, chains, lids and drawers (2026-12-23)
+Reported: Helgen's bridge lever turned block and all; pulling a chain moved nothing. It was a class of bugs.
+- A Havok graph moved the whole placed model. `doors.osk` now has the moving pieces of those that keep a still part (levers, Dwemer
+  button, bow trap, catapult): table `PHVC`, the piece's real way from the .hkx clip, a mesh and a collision each (`tools/oskc/prop_parts.cpp`).
+  Times, sounds and events stay in `engine/world/world_prop_havok.h`; `osk_prop_havok_parts` joins the two.
+- Models whose own NIF clips move only some nodes (chest lids, drawers, cupboard doors, urn tops, Whiterun's drawbridge) lost that:
+  table `PNOD`. Containers now open when used and close when their screen does, with the game's sounds (`CSND`: CONT SNAM/QNAM).
+- Chains that are furniture (Helgen's keep) play "Pull" when the player uses them.
+- Not done: things that idle in a loop (banners, pistons), bellows, graphs without a row (oil lamp traps, dwarven sphere ports, spits), a
+  chain or lever used by somebody else than the player.
+- Scripted steps are the same on the simulator and the Vita now: `engine/app/app_script.h` (`script.txt` replaces `menu_script.txt`).
+- Old data goes on working as before; converters run the doors stage again (format 7).
+
+## 1.1: standing stones, word walls and what else a clip lights (2026-12-23)
+Reported: a standing stone's effect does not show. Its clip moves nothing, it drives shader values (glow, opacity, texture offset) and
+shows shapes; of a named clip only the nodes' movement was converted.
+- `PNOD` of `doors.osk` has parts for one clip each (`OskRecPropPart.clip`): the shapes that clip lights, shows or hides, with its shader
+  animation; what no clip touches is there once for all (`prop_glows`, tools/oskc/prop_parts.cpp). Their materials run on the clip's own clock
+  (`osk_art_clock`), not the world's; the look before stays until the next one is loaded.
+- Scripts do not name clips but events ("Dark1Wild", "PlayAnim01"), and the model's behaviour graph says which clip that is and what follows it.
+  New table `PGRF`: 54 graphs, 281 bases, each as flat states {clip, sound, start, event -> state} (`tools/oskc/prop_graph.cpp`,
+  `engine/app/prop_graph.h`). Sounds of a state are played (the stone's OBJGuardianStoneLPM). Back at its start a thing is as it was placed.
+- Placed models rest in the clip their graph starts with, and those running beside it (`placed_clips`): the converter had guessed by
+  name, so word walls stood in "Dark1" and stones in "AnimPlay". 76 models of 13120 changed (meshes stage, format 7).
+- Real Vita: the stone's beam and carvings for 14.8 s, then dark; the wall's word glows, the scene darkens on the way there, the word is learnt, the
+  glow fades over 19 s. Script step for tests: `go [in] WORLD-OR-CELL X Y Z H`.
+- Not done: the astrolabe hub (Tower of Mzark) has six beams as machines side by side that one event starts; only the first is shown.
+
+## 1.1: bows and staffs, carrying, field of view, dark places (2026-12-23)
+- Bows, staffs: docs/combat/README.md and docs/magic/README.md. Real Vita 26b68d2c: drawing, holding, loosing and letting down in both
+  views, staffs in either hand, bound bow, sword and battleaxe. Not looked at there yet: sneaking with a bow, the quiver emptying, Eagle Eye.
+- Carrying (`engine/app/app_grab.inc.h`, `engine/game/pull.h`, numbers from TESV.exe and Skyrim.esm): CROSS let go within 0.2 s takes or
+  searches; held, a loose thing comes up and follows the crosshair, a body is dragged by the limb he holds. More than 50 of weight: at a
+  walk. Telekinesis holds its thing the same way. The pull on a body counts its whole weight, not the limb's: with that alone the
+  ground's friction won. In-game scenario 14.
+- Settings, display: "Field of View" 65 to 100. Until it is moved, the console's `fov` and Skyrim.ini count.
+- Word walls went black: the brightness the contrast turns about is measured from the finished pictures, turned back through the grade
+  (`engine/gfx/gfx_luma.h`), and a point pushed to black counted as the brightest it could have been. At the wall's contrast of 3 that is above
+  the pivot itself, so the pivot rose until all was black. It counts as half now. Every place of high contrast was a little too dark for it.
+- God mode makes spells free. Script steps `hold`, `near @` (the nearest person, alive or dead).
+- Data for test runs: `scripts/ingame_parity_test.py --data ~/OpenSK-Vita-data-v16`; ~/OpenSK-Vita-data has no physics.osk (loose things stay put).
+
+**Particles by the program's own rules (effects v7, ui v4; `osk/particles.h`).** Gravity is 1.6 x the file's strength, turbulence
+500 x, drag works along its axis and only as far as its range, bombs push from a point, an axis or a plane with their own fall-off.
+A strip leaves a point every 1/60 s and lives on after its particle. What a model's clips do to an emitter (its light, how many
+are born) is in the file (`OskPsysClip`); the app says which clip a placed thing is in (`osk_particles_set_clip_query`). Models that
+only do something when an animation starts them (word walls, falling towers, traps) are now in the table with the emitters a clip
+starts, and are silent until then. Old files still work.
+**Light added to the picture** (blend SRC_ALPHA, ONE) above 1 keeps its colour (`osk_added`): each channel used to be cut before the
+alpha, so strong blue came out grey. At a word wall's contrast part of that contrast is taken from the light itself
+(`inc_effect2_pal_frag.cg`), as the original grades the sum.
+
+## 1.1: the player sits and works at stations; the menus' background (2026-12-23)
+- `engine/app/app_sit.inc.h`: benches, chairs, thrones, enchanter, alchemy table, forge, grindstone, tanning rack, armour workbench,
+  smelter, cooking pot, chopping block, mill lever, ore vein. The clips are the character graph's (enter, loops, exit) and move the player by their own root;
+  `player_body` plays them (`osk_body_clip*`) with what they hold (`anim_props`, now in engine/anim). Weapons go away first
+  (`osk_pcombat_put_away`). A seat keeps its place in a save. Bridge levers and pull chains have no hand clip in the original either.
+- A thing's scripts start when the crosshair names it (`osk_quest_aimed_at`), so BlockActivation of an OnLoad holds for the first press.
+- The armour workbench opened with the title "Staff Enchanter" (also in 1.0).
+- Behind a menu: the original's ISMTween (000434BB): depth of field 128 to 896 units, radial blur 0.05 from 0.1 of the screen on, brightness -0.15.
+  The sharp copy lies in the depth buffer's memory: free while a menu is up, as nothing loads or stores depth then (only a partial
+  render would write there; a menu's scene is far too small for one). Copy 16 ms by the GPU, softening in 6 ms slices.
+  Pause, save, load, journal, settings, quit, tween, favorites and tutorial keep a sharp picture.
+- In the inn people walk up and start to talk: a scripted player needs `press circle` before he can walk on.
+- NPCs still use one set of clips for forge, workbench and smelter; the graph has three (hammer*, aohammer*, craftingsmelter*).

@@ -361,7 +361,7 @@ static const OskTerrainHeader *terrain_get(s32 gx, s32 gy) {
             t->last_frame = G.frame;
             if (t->state != 2) return NULL;
             const OskTerrainHeader *th = (const OskTerrainHeader *)t->mem;
-            if (t->size < sizeof *th || th->magic != OSK_TERRAIN_MAGIC) return NULL;
+            if (t->size < sizeof *th || th->magic != OSK_TERRAIN_MAGIC || !osk_terrain_sound(th, t->size)) return NULL;
             return th;
         }
         if (!t->state) free_slot = t;

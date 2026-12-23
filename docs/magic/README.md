@@ -153,7 +153,9 @@ player's spells. A hit (and each burning tick) carries its caster, so the victim
 - A concentration staff pays per second.
 - An empty staff fizzles. The school's skill is trained as for a spell.
 - NPCs pay nothing for staff casts.
-- The player has no staff clips yet; the spell-hand clips are used.
+- The staff has its own clips in both views and both hands (`XC_*` in `engine/game/player_body.c`), and its spell leaves from
+  its tip. Used up, or without the magicka for a spell, it says so (MAGFail and the game's own message).
+- What is cast goes over the dead: only spells made for corpses stop at one.
 
 **Tests:**
 - `test_magic`: `test_staff_and_npc_casts`.

@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "game/play_perks.h"
 #include "quest/quest.h"
 #include "ui/ui_internal.h"
 #include "ui/ui_swf_craft.h"
@@ -228,20 +229,24 @@ static u32 quality_of(const OskInvStack *s) { /* made by the player, or found so
     const u32 q = m ? m->quality : 0, h = osk_inv_stack_extra(s, &x) & OSK_XD_HEALTH ? osk_item_health_quality(x.health) : 0;
     return h > q ? h : q;
 }
-static u32 reachable(u32 form) {
-    const u32 m = metal_of(form);
+static u32 reachable(const OskInvStack *s) {
+    const u32 form = s->form, m = metal_of(form);
+    /* the metals' perks, what is worn and drunk: "Modify Tempering Health", over what it has */
+    if (W.ctx && W.ctx->perks) return osk_pperk_temper(W.ctx->perks, osk_item_base(form), craft_skill(), quality_of(s));
     OskInvEnchBonuses eb;
     osk_inv_total_bonuses(&eb);
     const f32 eff_skill = craft_skill() * (1.f + eb.fortify_smithing * 0.01f);
     return osk_item_quality(eff_skill, m < METALS && k_metal[m].perk && craft_perk(k_metal[m].perk));
 }
-static OskMadeItem improved(u32 form) {
+static OskMadeItem improved(const CraftRow *r) {
+    const OskInventory *inv = osk_inv_player();
+    const u32 form = r->form;
     const OskMadeItem *was = osk_item_made(form);
     OskMadeItem m;
     memset(&m, 0, sizeof m);
     if (was) m = *was;
     m.base = osk_item_base(form);
-    m.quality = (u8)reachable(form);
+    if (r->stack < inv->n && inv->s[r->stack].form == form) m.quality = (u8)reachable(&inv->s[r->stack]);
     return m;
 }
 static void improve_rows(void) {
@@ -252,7 +257,7 @@ static void improve_rows(void) {
         if (!osk_rec_lookup_row_at(t, k, &c, sizeof c) || c.bench != craft.f.keyword) continue;
         for (u32 i = 0; i < inv->n; i++) {
             const u32 form = inv->s[i].form;
-            if (osk_item_base(form) != c.created || reachable(form) <= quality_of(&inv->s[i])) continue;
+            if (osk_item_base(form) != c.created || reachable(&inv->s[i]) <= quality_of(&inv->s[i])) continue;
             CraftRow *r = craft_add(form, (u32)inv->s[i].count, osk_items_kind(form) == OSK_ITEM_WEAPON ? FLAG_WEAPON : FLAG_ARMOR);
             if (!r) break;
             r->rec = k;
@@ -280,7 +285,7 @@ static void improve_show(const CraftRow *r) {
     if (!r) return;
     if (r->on) { /* what it will be */
         OskItemInfo it;
-        const OskMadeItem m = improved(r->form);
+        const OskMadeItem m = improved(r);
         osk_item_preview(&m, &it);
         craft_card(ui_swf_item_card(&it, 1, osk_inv_is_equipped(r->form) ? OSK_INVF_EQUIPPED : 0));
     } else show_item(r->form, r->count);
@@ -295,7 +300,7 @@ static void improve(void *user, int button) {
     OskInventory *inv = osk_inv_player();
     if (r.stack >= inv->n || inv->s[r.stack].form != r.form) return;
     const u32 old_q = quality_of(&inv->s[r.stack]);
-    const OskMadeItem m = improved(r.form);
+    const OskMadeItem m = improved(&r);
     const u32 form = osk_items_make(&m);
     OskItemInfo base_it;
     osk_items_get(osk_item_base(r.form), &base_it);
@@ -317,7 +322,7 @@ static void improve_choose(CraftRow *r) {
     if (was) was->on = 0, was->name[0] = 0;
     if (was != r) {
         OskItemInfo it;
-        const OskMadeItem m = improved(r->form);
+        const OskMadeItem m = improved(r);
         osk_item_preview(&m, &it);
         snprintf(r->name, sizeof r->name, "%s", it.name);
         r->on = 1;

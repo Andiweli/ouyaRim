@@ -18,7 +18,9 @@
 #include "core/log.h"
 #include "core/mem.h"
 #include "core/profile.h"
+#include "game/rec_check.h"
 #include "game/rec_lookup.h"
+#include "script/script_check.h"
 
 #define MAX_HELD 64
 /* (Q2) held tables: records 16 + scripts 2 (+ T-QUEST quest_ai 8) */
@@ -55,7 +57,8 @@ static struct { const OskPakEntry *e; void *p; } g_keep[MAX_HELD];
 static u32 g_nkeep;
 static void *g_magic[3]; /* build_magic_index */
 
-static void *read_entry(OskPak *pak, u64 key, u32 *size) {
+/* `is_table`: a record table; NULL (as if the pak did not have it) when the file is damaged. Looked at once, when it is read. */
+static void *read_kept(OskPak *pak, u64 key, u32 *size, int is_table) {
     const OskPakEntry *e = pak ? osk_pak_find(pak, key) : NULL;
     if (!e) return NULL;
     for (u32 i = 0; i < g_nkeep; i++)
@@ -69,8 +72,14 @@ static void *read_entry(OskPak *pak, u64 key, u32 *size) {
         free(p);
         return NULL;
     }
-    osk_mem_track(OSK_MEM_SCRIPT, (ptrdiff_t)e->size);
-    G.held_bytes += e->size;
+    if (is_table && !osk_rec_table_check(p, e->size)) {
+        OSK_LOGE("quest: a table of %s is damaged (%08x, %u bytes)", osk_pak_path(pak), (unsigned)(e->size >= 12u ? ((const u32 *)p)[2] : 0u), (unsigned)e->size);
+        free(p);
+        p = NULL; /* kept as missing: not read again and again */
+    } else {
+        osk_mem_track(OSK_MEM_SCRIPT, (ptrdiff_t)e->size);
+        G.held_bytes += e->size;
+    }
     if (size) *size = e->size;
     if (g_nkeep < MAX_HELD) {
         g_keep[g_nkeep].e = e;
@@ -78,13 +87,12 @@ static void *read_entry(OskPak *pak, u64 key, u32 *size) {
     }
     return p;
 }
-
-static void *table(u32 fourcc) {
-    return read_entry(G.rec, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0), NULL);
-}
+static void *read_entry(OskPak *pak, u64 key, u32 *size) { return read_kept(pak, key, size, 0); }
+static void *read_table(OskPak *pak, u32 fourcc) { return read_kept(pak, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0), NULL, 1); }
+static void *table(u32 fourcc) { return read_table(G.rec, fourcc); }
 const void *osk_quest_app_table(u32 fourcc) { return G.rec ? table(fourcc) : NULL; }
 static void *ai_table(u32 fourcc) {
-    return read_entry(G.ai, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0), NULL);
+    return read_table(G.ai, fourcc);
 }
 
 /* T-QUEST6: magic data the quest system needs, without holding the MGEF / SPEL / SHOU tables (~1 MB):
@@ -102,7 +110,7 @@ static u8 *read_temp(u32 fourcc) {
     const OskPakEntry *e = G.rec ? osk_pak_find(G.rec, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0)) : NULL;
     if (!e || e->size < sizeof(OskRecTableHeader)) return NULL;
     u8 *p = (u8 *)malloc(e->size);
-    if (p && osk_pak_read_sync(G.rec, e, 0, p, e->size) != (s64)e->size) { free(p); p = NULL; }
+    if (p && (osk_pak_read_sync(G.rec, e, 0, p, e->size) != (s64)e->size || !osk_rec_table_check(p, e->size))) { free(p); p = NULL; }
     return p;
 }
 static const void *trow(const u8 *t, u32 key) { return t ? osk_rec_find(t, key) : NULL; }
@@ -591,6 +599,8 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     void *index = read_entry(G.scr, osk_scr_index_key(), &isz);
     void *bind = read_entry(G.scr, osk_scr_bindings_key(), &bsz);
     if (!index || !bind) { OSK_LOGW("quest: scripts.osk has no index/bindings"); return OSK_ERR_FORMAT; }
+    const char *bad = osk_scr_check_bindings(bind, bsz);
+    if (bad) { OSK_LOGE("quest: scripts.osk is damaged (bindings: %s), quests disabled", bad); return OSK_ERR_FORMAT; }
     OskQuestConfig qc;
     osk_quest_default_config(&qc);
     qc.tables.qust = table(OSK_FOURCC('Q', 'U', 'S', 'T'));
@@ -664,9 +674,9 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
         snprintf(path, sizeof path, "%sdoors.osk", cfg->data_root);
         OskPak *doors = osk_pak_mount(path); /* its meshes too */
         if (doors) {
-            qc.tables.dran = read_entry(doors, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, OSK_FOURCC('D', 'R', 'A', 'N'), 0), NULL);
-            qc.tables.drop = read_entry(doors, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, OSK_FOURCC('D', 'R', 'O', 'P'), 0), NULL);
-            qc.tables.dxap = read_entry(doors, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, OSK_FOURCC('D', 'X', 'A', 'P'), 0), NULL);
+            qc.tables.dran = read_table(doors, OSK_FOURCC('D', 'R', 'A', 'N'));
+            qc.tables.drop = read_table(doors, OSK_FOURCC('D', 'R', 'O', 'P'));
+            qc.tables.dxap = read_table(doors, OSK_FOURCC('D', 'X', 'A', 'P'));
         }
         if (!g_small[0]) {
             const void *const used[2] = {qc.tables.actv, qc.tables.dest};

@@ -690,6 +690,7 @@ typedef struct OskQuestCallbacks {
     /* ObjectReference.Activate(actor, abDefaultProcessingOnly = true) on `ref`: what the game does with it unscripted,
      * past its BlockActivation (DefaultNoFollowDoorScript lets the player through a door it keeps followers out of). */
     void (*default_activate)(void *user, u32 ref, u32 actor);
+    void (*player_idle)(void *user, u32 idle); /* Actor.PlayIdle on the player while he uses furniture (osk_quest_player_plays) */
     /* RELA between two NPC_ bases (b 0: the i-th relationship of a; returns 0 past the end). */
     int (*relationship)(void *user, u32 npc_a, u32 npc_b, u32 i, OskQuestRelation *out);
     /* Perk entry point `entry` of `actor` (PERK entry ids: 43 player intimidation, 46 bribe amount, ...) applied to value. */
@@ -1068,6 +1069,14 @@ int osk_quest_package_conditions(void *qs, u32 pack, u32 actor);
 int osk_quest_package_target(void *qs, u32 pack, u32 actor, u32 *world, u32 *cell, f32 pos[3]);
 int osk_quest_is_talking_activator(const OskQuestSys *qs, u32 ref); /* T-QUEST8: a TACT reference (a shrine that speaks) */
 int osk_quest_is_furniture(const OskQuestSys *qs, u32 ref); /* T-QUEST8: a FURN reference (quest_ai.osk 'FURN') */
+void osk_quest_aimed_at(OskQuestSys *qs, u32 ref); /* what the prompt names: its scripts are ready when he uses it */
+/* osk_quest_activate by the player without the sitting down: the app shows that (osk_quest_player_sits). */
+int osk_quest_activate_unseated(OskQuestSys *qs, u32 target);
+/* The app shows the player at furniture: he sits in it now (OnSit), 0: he got up (OnGetUp). */
+void osk_quest_player_sits(OskQuestSys *qs, u32 ref);
+/* He is on his way to furniture, in it, or getting up: what scripts registered for on him comes from the clips
+ * (osk_quest_anim_event), nothing is made up. */
+void osk_quest_player_plays(OskQuestSys *qs, int on);
 u32 osk_quest_player_seat(const OskQuestSys *qs);            /* the furniture the player uses now (0 none) */
 /* Teleport door route (quest_ai.osk 'DOOR'): a door in space (world, cell) nearest to pos that leads to
  * (to_world, to_cell), or, from an interior, to any exterior. Returns the door ref (0 = none), where to stand to use it
@@ -1117,9 +1126,12 @@ u32 osk_quest_shout_object_near(OskQuestSys *qs, const f32 pos[3], f32 range, f3
  * scripted object (or object whose quest alias has a script) about the aim (12 degrees). Nothing for shouts, wards and
  * spells on the caster. Returns the object hit, 0 none. */
 u32 osk_quest_spell_objects(OskQuestSys *qs, u32 caster, u32 spell, const f32 pos[3], const f32 dir[2], f32 range);
-/* T-QUEST8: an object that breaks takes damage (its destruction stages: OnDestructionStageChanged). A hit
- * (osk_quest_actor_hit) on an object already does OSK_QUEST_OBJECT_HIT_DAMAGE. Returns 1 when it has destruction stages. */
-#define OSK_QUEST_OBJECT_HIT_DAMAGE 20.f /* [ASSUMED] one weapon or spell hit on an object */
+/* T-QUEST8: an object that breaks takes damage (its destruction stages: OnDestructionStageChanged). Returns 1 when it has
+ * destruction stages. A hit (osk_quest_actor_hit) on an object already does what osk_quest_hit_damage said just before it:
+ * a blow its whole damage (TESV.exe 0x6e6440), an arrow or a spell its own (0x7a3adb); a hit nobody gave a number for
+ * OSK_QUEST_OBJECT_HIT_DAMAGE. */
+#define OSK_QUEST_OBJECT_HIT_DAMAGE 20.f /* [ASSUMED] a hit without a number of its own */
+void osk_quest_hit_damage(OskQuestSys *qs, f32 damage);
 int osk_quest_damage_object(OskQuestSys *qs, u32 ref, f32 damage);
 /* T-QUEST8: `actor` holds a ward up (a ward effect was applied to it in the last OSK_Q_FX_SECONDS). */
 int osk_quest_ward_up(const OskQuestSys *qs, u32 actor);
@@ -1172,6 +1184,7 @@ void osk_quest_tracked_stat(OskQuestSys *qs, const char *stat, s32 value);
 /* T-QUEST6: `target` had `mgef` (or, mgef 0, an effect with `keyword`) applied in the last 10 s (durations are not
  * tracked). Backs Actor.HasMagicEffect / HasMagicEffectWithKeyword and the matching condition functions. */
 int osk_quest_has_magic_effect(const OskQuestSys *qs, u32 target, u32 mgef, u32 keyword);
+int osk_quest_magic_effects_over(OskQuestSys *qs, u32 target, u32 spell); /* the app ended them before their time (0: every spell's): OnEffectFinish */
 /* T-QUEST6: `caster` uses spell / shout `form` at `target` (0 = itself): a Summon Creature effect conjures its NPC_ as
  * a dynamic actor at the target (one living summon per caster). Returns the new actor, 0 when nothing was conjured.
  * T-QUEST8: the spell's effects reach the target (the caster when its delivery is Self): OnMagicEffectApply, and OnHit
@@ -1219,11 +1232,14 @@ int osk_quest_has_spell(OskQuestSys *qs, u32 actor, u32 spell_or_shout);
 /* 1 = the player has it. give: they have it now, and the quest stages it sets (PRKE quest entries: Investor's shops,
  * Persuasion's easier lines, Master Trader's gold, Golden Touch, Treasure Hunter) are set unless they are done. */
 int osk_quest_player_perk(OskQuestSys *qs, u32 perk, int give);
-/* The player's perks a script gave or took away (AddPerk, RemovePerk: a quest's reward, the harvest of DA04). */
-typedef struct OskQuestScriptPerk { u32 perk; int has; } OskQuestScriptPerk;
-u32 osk_quest_script_perks(const OskQuestSys *qs, OskQuestScriptPerk *out, u32 cap);
 /* The player picked an activate choice a perk offers on `target` ("Harvest Blood"): its script fragment runs. 0 = it has none. */
 u32 osk_quest_perk_choice(OskQuestSys *qs, u32 perk, u32 fragment, u32 target);
+/* The perks an actor has: PRKR of its NPC_ (of whoever a levelled list drew) and what scripts gave or took. Returns how many.
+ * The revision changes when anybody gained or lost one. perk_gone: the player's skill was made legendary. set_perk: anybody's. */
+u32 osk_quest_actor_perks(OskQuestSys *qs, u32 actor, u32 *out, u32 cap);
+u32 osk_quest_perk_revision(void);
+void osk_quest_player_perk_gone(OskQuestSys *qs, u32 perk);
+int osk_quest_set_perk(OskQuestSys *qs, u32 actor, u32 perk, int on);
 void osk_quest_add_spell(OskQuestSys *qs, u32 actor, u32 spell_or_shout, int add);
 u32 osk_quest_equipped_shout(OskQuestSys *qs, u32 actor);
 /* T-CHARS4: same with the NPC_ the actor actually is (a levelled creature's pick; 0 = the ref's base). */
@@ -1244,6 +1260,7 @@ int osk_quest_actors_hostile(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b
  * with the quests. osk_quest_release_commanded: everybody `commander` commands goes free; returns how many. */
 void osk_quest_set_commander(OskQuestSys *qs, u32 actor, u32 commander);
 u32 osk_quest_commander(const OskQuestSys *qs, u32 actor);
+int osk_quest_is_teammate(const OskQuestSys *qs, u32 actor); /* SetPlayerTeammate */
 u32 osk_quest_release_commanded(OskQuestSys *qs, u32 commander);
 /* Whom a script (or a fight) has `actor` in combat with, 0 nobody. */
 u32 osk_quest_combat_target(OskQuestSys *qs, u32 actor);

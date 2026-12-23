@@ -7,6 +7,7 @@
 
 #include "game/num.h"
 #include "game/perks.h"
+#include "game/play_perks.h"
 #include "game/skills.h"
 #include "ui/ui_internal.h"
 #include "ui/ui_swf_craft.h"
@@ -103,7 +104,8 @@ static Fx brewed(const OskItemEffect *e) {
     if (!ui_row("MGEF", e->mgef, &m, sizeof m)) return f;
     OskInvEnchBonuses eb;
     osk_inv_total_bonuses(&eb);
-    f32 power = ui_alchemy_power(craft_skill(), ranks(k_alchemist, OSK_ARRAY_COUNT(k_alchemist), 0.2f), eb.fortify_alchemy);
+    const struct OskPerkOwner *perks = W.ctx ? W.ctx->perks : NULL;
+    f32 power = perks ? osk_pperk_alchemy_power(perks, craft_skill()) /* Alchemist, what is worn and drunk */ : ui_alchemy_power(craft_skill(), ranks(k_alchemist, OSK_ARRAY_COUNT(k_alchemist), 0.2f), eb.fortify_alchemy);
     const int hostile = (m.flags & (OSK_MGEF_F_HOSTILE | OSK_MGEF_F_DETRIMENTAL)) != 0;
     if (!hostile && (m.actor_value == OSK_AV_IDX_HEALTH || m.actor_value == OSK_AV_IDX_MAGICKA || m.actor_value == OSK_AV_IDX_STAMINA) &&
         craft_perk(OSK_PERK_PHYSICIAN))
@@ -396,10 +398,9 @@ f32 ui_enchant_strength(f32 skill, f32 fortify_pct, f32 perks) {
     const f32 t = fmaxf((sk - 14.0f) / 85.0f, 0.01f);
     return (1.f + (ui_gmst_f("fEnchantingSkillFactor", 1.25f) - 1.f) * (sk / 100.f) * t) * perks;
 }
-static f32 enchanting_strength(void) {
-    OskInvEnchBonuses eb;
-    osk_inv_total_bonuses(&eb);
-    return ui_enchant_strength(craft_skill(), eb.fortify_enchanting, ranks(k_enchanter, OSK_ARRAY_COUNT(k_enchanter), 0.2f));
+static f32 enchanting_strength(void) { /* of the first enchantment picked: Fire, Frost, Storm, Insightful and Corpus go by it */
+    if (W.ctx && W.ctx->perks) return osk_pperk_enchant_power(W.ctx->perks, E.pick[ENCH], osk_item_base(E.pick[ITEM]), craft_skill(), 1.f);
+    return ui_enchant_strength(craft_skill(), 0.f, ranks(k_enchanter, OSK_ARRAY_COUNT(k_enchanter), 0.2f));
 }
 static u32 effects_of_cap(u32 ench, f32 strength, OskItemEffect *out, u32 cap) {
     OskRecEnch e;
@@ -669,7 +670,7 @@ static void enchant(void *user, int button) {
     const u32 form = osk_items_make(&m);
     OskInventory *inv = osk_inv_player();
     const int at = osk_inv_find(inv, E.pick[ITEM]);
-    const f32 xp = k_charge[soul()] * 0.0002f;
+    const f32 xp = 1.f; /* TESV.exe 0x852d70: the same whatever is made (AVSK of Enchanting makes it 900) */
     if (at < 0 || !form || osk_inv_remake(inv, (u32)at, form, OSK_XD_CHARGE | (E.custom_name[0] ? OSK_XD_NAME : 0u)) < 0) {
         osk_ui_notice("Inventory is full.");
         return;

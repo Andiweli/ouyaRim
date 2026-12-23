@@ -925,6 +925,16 @@ static void build_mesh_textures(const ResMeta *m) {
     }
 }
 
+const char *osk_res_mesh_texture_note(OskResMesh h, u32 material, u32 slot, char *buf, u32 cap) {
+    static const char *const kState[] = {"waiting", "queued", "loading", "there", "leaving", "failed"};
+    const ResSlot *s = slot_of(h, NULL), *t;
+    if (!s || s->type != OSK_RES_MESH || !s->meta || material >= s->meta->material_count || slot >= RES_MAT_DEPS) return NULL;
+    if (!(t = slot_of(s->meta->deps[material * RES_MAT_DEPS + slot], NULL))) return NULL;
+    snprintf(buf, cap, "%016llx %s%s gpu %x", (unsigned long long)t->key, (u32)t->state < OSK_ARRAY_COUNT(kState) ? kState[t->state] : "?",
+             (t->flags & F_TAIL) ? " (tail)" : "", (unsigned)t->gpu);
+    return buf;
+}
+
 static void build_terrain_textures(const ResMeta *m, OskGpuTexture out[4][5]) {
     for (u32 q = 0; q < 4; q++)
         for (u32 l = 0; l < 5; l++) out[q][l] = osk_res_texture_gpu(m->deps[q * 5 + l]);
@@ -1213,12 +1223,17 @@ static ResMeshOcc *mesh_occ_build(const u8 *pl, u32 sz) {
     f32 max_ext = ex > ey ? ex : ey;
     if (ez > max_ext) max_ext = ez;
     if (max_ext < 200.0f) return NULL;
+    for (u32 i = 0; i < 3u; i++) /* (a damaged header: its positions would not fit the grid below) */
+        if (!(fabsf(hdr.pos_bias[i]) + 32768.0f * fabsf(hdr.pos_scale[i]) < 1e8f)) return NULL;
     if ((u64)hdr.vertex_offset + (u64)hdr.vertex_count * hdr.vertex_stride > sz ||
         (u64)hdr.index_offset + (u64)hdr.index_count * 2u > sz)
         return NULL;
 
     if (!R.mocc_scratch) return NULL;
     ResMeshOccScratch *sc = R.mocc_scratch;
+    if ((u64)hdr.submesh_offset + (u64)hdr.submesh_count * sizeof(OskSubmesh) > sz ||
+        (u64)hdr.material_offset + (u64)hdr.material_count * sizeof(OskMaterial) > sz)
+        return NULL;
     memcpy(sc->subs, pl + hdr.submesh_offset, (size_t)hdr.submesh_count * sizeof(OskSubmesh));
     memcpy(sc->mats, pl + hdr.material_offset, (size_t)hdr.material_count * sizeof(OskMaterial));
 
@@ -1281,8 +1296,8 @@ static ResMeshOcc *mesh_occ_build(const u8 *pl, u32 sz) {
         if (!sm->vertex_count || sm->vertex_count > RES_MOCC_MAX_VERTS) continue;
         const u32 ifirst = use_lod ? lod_ranges[s].index_first : sm->index_first;
         const u32 icount = use_lod ? lod_ranges[s].index_count : sm->index_count;
-        if (icount < 3u || (u64)hdr.index_offset + (u64)(ifirst + icount) * 2u > sz) continue;
-        if ((u64)hdr.vertex_offset + (u64)(sm->vertex_first + sm->vertex_count) * stride > sz) continue;
+        if (icount < 3u || (u64)hdr.index_offset + ((u64)ifirst + icount) * 2u > sz) continue;
+        if ((u64)hdr.vertex_offset + ((u64)sm->vertex_first + sm->vertex_count) * stride > sz) continue;
         /* Burst-copy submesh vertices from CDRAM once and dequantize positions. */
         for (u32 v0 = 0; v0 < sm->vertex_count; v0 += per) {
             const u32 cnt = sm->vertex_count - v0 < per ? sm->vertex_count - v0 : per;
@@ -1516,7 +1531,9 @@ static int on_mesh_payload(u32 idx) {
     if (h->magic != OSK_MESH_MAGIC || h->version != OSK_MESH_VERSION || !h->submesh_count ||
         h->material_count > MESH_MAX_MATERIALS ||
         (u64)h->submesh_offset + (u64)h->submesh_count * sizeof(OskSubmesh) > size ||
-        (u64)h->material_offset + (u64)h->material_count * sizeof(OskMaterial) > size)
+        (u64)h->material_offset + (u64)h->material_count * sizeof(OskMaterial) > size ||
+        (u64)h->vertex_offset + (u64)h->vertex_count * h->vertex_stride > size ||
+        (u64)h->index_offset + (u64)h->index_count * 2u > size || ((h->vertex_offset | h->index_offset) & 3u))
         return 0;
     u32 nsub = h->submesh_count, nmat = h->material_count, nbb = 0;
     const OskMeshBillboard *bb = osk_mesh_billboards((const OskMeshHeader *)p, size, &nbb);
@@ -1562,6 +1579,12 @@ static int on_mesh_payload(u32 idx) {
             subs = (const OskSubmesh *)(p + h->submesh_offset);
         }
     }
+    for (u32 i = 0; i < nsub; i++) /* a damaged one would have the GPU read past the buffers */
+        if ((u64)subs[i].vertex_first + subs[i].vertex_count > h->vertex_count || (u64)subs[i].index_first + subs[i].index_count > h->index_count) {
+            free(mats_heap), free(subs_heap);
+            oskshim_heap_free(R.meta_heap, m);
+            return 0;
+        }
     int btr_l4 = 0;
 #ifdef __vita__
     if (h->vertex_format == OSK_VF_STATIC && nmat > 0 && nsub > 0 &&
@@ -1615,6 +1638,7 @@ static int on_mesh_payload(u32 idx) {
         o->pass = mt ? pass_for(mt->flags) : OSK_PASS_OPAQUE;
         o->shader = mt ? mt->shader_class : OSK_SHADER_LIT;
         o->no_sun = (subs[i].flags & OSK_SUBMESH_NO_SUN) != 0;
+        o->arrow = (u8)OSK_SUBMESH_ARROW(subs[i].flags);
         o->billboard = 0;
         for (u32 b = 0; b < nbb; b++)
             if (m->bb[b].submesh == i) o->billboard = (u8)(b + 1);
@@ -1720,7 +1744,7 @@ static int on_terrain_payload(u32 idx) {
     OskTerrainHeader hdr;
     memcpy(&hdr, s->dst, sizeof hdr);
     const OskTerrainHeader *h = &hdr;
-    if (h->magic != OSK_TERRAIN_MAGIC || h->version != OSK_WORLD_VERSION) return 0;
+    if (h->magic != OSK_TERRAIN_MAGIC || h->version != OSK_WORLD_VERSION || !osk_terrain_sound(h, s->pend_bytes)) return 0;
     int can_occ = (h->vertex_format == OSK_VF_TERRAIN);
     for (u32 q = 0; can_occ && q < 4u; q++)
         if ((u64)h->quad[q].vertex_offset + 17u * 17u * 16u > s->pend_bytes) can_occ = 0;
@@ -2138,7 +2162,7 @@ static void on_read_done(void *user, OskStreamId id, OskResult result, void *dst
     if (hdr) {
         const OskTextureHeader *th = &R.tex_headers[s->tex_hdr - 1];
         if (th->magic != OSK_TEXTURE_MAGIC || th->version != OSK_TEXTURE_VERSION || th->mip_count == 0 ||
-            th->mip_count > OSK_TEXTURE_MAX_MIPS) {
+            th->mip_count > OSK_TEXTURE_MAX_MIPS || th->data_offset < sizeof *th) { /* (the tail's buffer begins with the header) */
             mark_failed(idx, "bad texture header");
             return;
         }
@@ -2150,7 +2174,7 @@ static void on_read_done(void *user, OskStreamId id, OskResult result, void *dst
     switch (s->type) {
     case OSK_RES_TEXTURE: {
         const OskTextureHeader *th = (const OskTextureHeader *)s->dst;
-        if (th->magic != OSK_TEXTURE_MAGIC) {
+        if (s->pend_bytes < sizeof *th || th->magic != OSK_TEXTURE_MAGIC || th->data_offset < sizeof *th || th->data_offset >= s->pend_bytes) {
             gpu_alloc_cancel(s->type, s->cookie);
             R.stats.type[s->type].in_flight_bytes -= s->pend_bytes;
             s->cookie = s->dst = NULL;

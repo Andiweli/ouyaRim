@@ -1002,8 +1002,7 @@ void osk_blessings_compute(const OskBlessings *b, int in_sunlight, OskBlessingBo
         out->poison_resist_pct += 100.f;
         out->frost_resist_pct += 25.f * stage;
         out->fire_resist_pct -= 25.f * stage;
-        out->illusion_mag_pct += 25.f;
-        out->sneak_bonus_pct += 25.f;
+        /* (stronger illusions and the sneaking: VampireSkillsPerk and -Perk02) */
         out->vampire_servant_form = kServant[b->vampire_stage - 1];
         out->vampire_sight_form = OSK_VAMP_POWER_SIGHT;
         out->vampire_drain_form = OSK_VAMP_DRAIN_1 + (b->vampire_stage - 1u);

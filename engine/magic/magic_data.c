@@ -412,6 +412,22 @@ static u8 fx_family(const OskRecMgef *m) {
 typedef struct LoadHead { OskRecList effects; u32 cond_mask; u8 type, cast_type; } LoadHead;
 static f32 load_effects(OskMagicData *d, OskRecLookup *tbl, const LoadHead *h, OskMagicSpell *out);
 
+#define NO_COST 0x01000000u /* MGEF flag: left out of the spell's cost and casting time */
+static f32 effect_cost(const OskRecMgef *m, const OskMagicEffect *fx) { /* TESV.exe 0x4032f0 */
+    return osk_magic_effect_cost(m->base_cost, m->flags & OSK_MGEF_F_NO_MAGNITUDE ? 0.f : fx->magnitude,
+                                 m->flags & OSK_MGEF_F_NO_DURATION ? 0.f : fx->duration, m->cast_type == OSK_CAST_CONCENTRATION);
+}
+/* What each effect teaches (TESV.exe 0x4098a0): its cost, not above one set by hand, x the MGEF's skill usage multiplier. */
+static void teaching(OskMagicData *d, OskMagicSpell *out, int by_hand) {
+    for (u32 i = 0; i < out->effect_count; i++) {
+        OskRecMgef m;
+        if (!osk_rec_lookup_row(&d->mgef, out->effects[i].mgef, &m, sizeof m)) continue;
+        f32 c = effect_cost(&m, &out->effects[i]);
+        if (by_hand && c > out->base_cost) c = out->base_cost;
+        out->effects[i].xp = c * m.skill_usage_mult;
+    }
+}
+
 int osk_magic_load_spell(OskMagicData *d, u32 form, OskMagicSpell *out) {
     memset(out, 0, sizeof *out);
     OskRecSpel s;
@@ -426,7 +442,19 @@ int osk_magic_load_spell(OskMagicData *d, u32 form, OskMagicSpell *out) {
     out->charge_time = s.charge_time;
     const LoadHead h = {s.effects, s.cond_mask, s.type, s.cast_type};
     const f32 formula = load_effects(d, &d->spel, &h, out);
-    out->base_cost = s.base_cost > 0 ? (f32)s.base_cost : formula;
+    /* TESV.exe 0x406ef0, 0x409ab0: the stored cost and time count only when they are set by hand; else the effects' costs add up
+     * and the slowest effect gives the time (the stored ones are often old: Incinerate 171, really 298) */
+    const int by_hand = (s.flags & OSK_SPEL_F_MANUAL_COST) != 0;
+    out->base_cost = by_hand ? (f32)s.base_cost : formula;
+    if (!by_hand) {
+        out->charge_time = 0.f;
+        for (u32 i = 0; i < out->effect_count; i++) {
+            OskRecMgef m;
+            if (osk_rec_lookup_row(&d->mgef, out->effects[i].mgef, &m, sizeof m) && !(m.flags & NO_COST) && m.cast_time > out->charge_time)
+                out->charge_time = m.cast_time;
+        }
+    }
+    teaching(d, out, by_hand);
     if (!out->name[0]) osk_rec_lookup_str(&d->strp, 0, out->name, sizeof out->name);
     return 1;
 }
@@ -446,7 +474,7 @@ int osk_magic_load_ench(OskMagicData *d, u32 form, OskMagicSpell *out) {
     out->staff = 1;
     const LoadHead h = {r.effects, r.cond_mask, OSK_SPEL_SPELL, r.cast_type};
     const f32 formula = load_effects(d, &d->ench, &h, out);
-    out->base_cost = r.cost > 0 ? (f32)r.cost : formula; /* charge per use (concentration: per second) */
+    out->base_cost = r.flags & OSK_SPEL_F_MANUAL_COST ? (f32)r.cost : formula; /* charge per use (concentration: per second) */
     return 1;
 }
 
@@ -466,6 +494,20 @@ int osk_magic_load_scroll(OskMagicData *d, u32 form, OskMagicSpell *out) {
     load_effects(d, &d->scrl, &h, out);
     out->base_cost = 1.f;
     return 1;
+}
+
+u64 osk_magic_ench_art(OskMagicData *d, u32 form) {
+    OskRecEnch r;
+    u32 e[OSK_MAGIC_MAX_EFFECTS * 4];
+    if (!form || !d->ok || !d->ench.ok || !osk_rec_lookup_row(&d->ench, form, &r, sizeof r)) return 0;
+    const u32 n = osk_rec_lookup_list(&d->ench, r.effects, 4, e, OSK_MAGIC_MAX_EFFECTS);
+    for (u32 i = 0; i < n; i++) {
+        OskRecMgef m;
+        OskRecArto a;
+        if (osk_rec_lookup_row(&d->mgef, e[i * 4], &m, sizeof m) && m.enchant_art && osk_rec_lookup_row(&d->arto, m.enchant_art, &a, sizeof a))
+            return a.model_key;
+    }
+    return 0;
 }
 
 static f32 load_effects(OskMagicData *d, OskRecLookup *tbl, const LoadHead *h, OskMagicSpell *out) {
@@ -520,7 +562,7 @@ static f32 load_effects(OskMagicData *d, OskRecLookup *tbl, const LoadHead *h, O
         }
         if (!cond && gr) osk_magic_gate_lookup(fx->mgef, &fx->gate);
         fx->skipped = (u8)cond;
-        formula += osk_magic_effect_cost(m.base_cost, fx->magnitude, fx->duration, s.cast_type == OSK_CAST_CONCENTRATION);
+        if (!(m.flags & NO_COST)) formula += effect_cost(&m, fx);
         if (fx->skipped) continue;
         if (m.archetype == OSK_MGEF_ARCH_ACCUMULATE_MAGNITUDE) out->is_ward = 1;
         if (!out->hazard) extras_of(d, fx, &m, out);
@@ -593,7 +635,7 @@ u32 osk_magic_resist_from_spells(OskMagicData *d, const u32 *spells, u32 n, f32 
         u32 k = osk_rec_lookup_list(&d->spel, s.effects, 4, e, 8);
         for (u32 j = 0; j < k; j++) {
             OskRecMgef m;
-            if (!osk_rec_lookup_row(&d->mgef, e[j * 4], &m, sizeof m) || m.conditions) continue;
+            if (!osk_rec_lookup_row(&d->mgef, e[j * 4], &m, sizeof m) || m.conditions || (s.cond_mask >> j & 1u)) continue;
             if (m.archetype != OSK_MGEF_ARCH_VALUE_MOD && m.archetype != OSK_MGEF_ARCH_PEAK_VALUE_MOD) continue;
             int r = osk_magic_resist_index(m.actor_value);
             if (r < 0 || (m.flags & OSK_MGEF_F_DETRIMENTAL)) continue;

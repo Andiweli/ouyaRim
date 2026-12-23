@@ -660,6 +660,7 @@ typedef struct GfxState {
     int gpu_timing_clean;     /* sample frames also drain the display queue first */
     u64 begin_scene_us;       /* sceGxmBeginScene time of the frame being built */
     u32 dbg, dbg_next;        /* OSK_GFX_DBG_* active this frame / requested */
+    u32 bd_store;             /* osk_gfx_backdrop_arm */
     u32 dbg_sticky;           /* OSK_GFX_DBG_* ORed into every frame (T-V3: gfx_vs_legacy file) */
     u32 param_buffer_bytes;
     u32 fixed_kb[GFX_POOL_COUNT]; /* pool bytes held by gfx itself right after init (display, rings, depth, ...) */

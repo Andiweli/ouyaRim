@@ -37,5 +37,8 @@ half4 main(float2 vUV : TEXCOORD0, half4 vMul : TEXCOORD1,
 #else
     c.a = b.a * vMul.a;
 #endif
+#ifdef OSK_ADDITIVE
+    c = osk_added(c.rgb, c.a);
+#endif
     return c;
 }

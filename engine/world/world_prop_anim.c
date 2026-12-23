@@ -31,6 +31,9 @@ typedef struct Prop {
     u8 fitted;
     f32 v, v0, v1;
     u8 parts;              /* PT set + 1 */
+    u8 prev;               /* the set drawn until that one is in memory (a word wall's next light), + 1 */
+    const OskPropSeq *prev_seq;
+    f32 prev_t;
     u32 stamp;             /* tick it was started in: it does not move in that one */
     /* translation */
     u8 gliding, held;
@@ -136,12 +139,24 @@ static void mesh_drop(OskResMesh m) { /* the render thread may still draw it */
     P.grave[P.ngrave].mesh = m;
     P.grave[P.ngrave++].tick = P.tick;
 }
-static void parts_out(Prop *p) {
-    if (!p->parts) return;
-    const u32 s = p->parts - 1u;
+static void set_out(u8 *set) {
+    if (!*set) return;
+    const u32 s = *set - 1u;
     for (u32 i = 0; i < P.pt[s].n; i++) mesh_drop(P.pt[s].mesh[i]);
     memset(&P.pt[s], 0, sizeof P.pt[s]);
-    p->parts = 0;
+    *set = 0;
+}
+static void parts_out(Prop *p) { set_out(&p->parts), set_out(&p->prev); }
+/* All of a set's meshes are in memory (or never will be). */
+static int set_ready(u8 set) {
+    int all = set != 0;
+    for (u32 k = 0; set && k < P.pt[set - 1u].n; k++) {
+        const OskResMesh h = P.pt[set - 1u].mesh[k];
+        if (!h) continue;
+        osk_res_touch(h, 1.0f);
+        all &= osk_res_mesh_gpu(h) != 0 || osk_res_state(h) == OSK_RES_FAILED;
+    }
+    return all;
 }
 static u64 track_mesh(const OskPropTrack *t) { return (u64)t->mesh[1] << 32 | t->mesh[0]; }
 static const OskPropTrack *prop_tracks(const Prop *p, u32 *n) {
@@ -182,7 +197,8 @@ static void parts_in(Prop *p) {
         P.pt[s].key[i] = track_mesh(&t[i]);
         P.pt[s].mesh[i] = osk_res_mesh_acquire(P.pt[s].key[i], 1.0f);
     }
-    parts_out(p); /* after: what both have stays in memory */
+    if (set_ready(p->parts)) set_out(&p->prev), p->prev = p->parts; /* after: what both have stays in memory */
+    else set_out(&p->parts);
     p->parts = (u8)(s + 1u);
 }
 
@@ -326,6 +342,7 @@ int osk_world_prop_play(u32 ref_id, const char *anim, const char *wait_event, f3
     if (p->playing) event(p->form, p->anim, OSK_PROP_EV_INTERRUPTED);
     name_copy(p->anim, anim);
     name_copy(p->wait, wait_event);
+    if (set_ready(p->parts)) p->prev_seq = p->seq, p->prev_t = p->t;
     p->seq = seq;
     p->source = (u8)source;
     p->playing = 1;
@@ -459,7 +476,7 @@ static int tracks_posed(const Prop *p) {
     const OskPropTrack *t = prop_tracks(p, &n);
     f32 m[12];
     for (u32 i = 0; i < n; i++)
-        if (osk_prop_anim_sample(p->clip, &t[i], p->t, m)) return 1;
+        if (t[i].flags & OSK_PROP_TRACK_LIT || osk_prop_anim_sample(p->clip, &t[i], p->t, m)) return 1;
     return 0;
 }
 static int passable(const Prop *p) { /* a door that stands open, or swings: one walks through its leaf */
@@ -504,6 +521,7 @@ static void prop_pose(Prop *p) {
     if (p->posed && !p->hidden) p->hidden = (u8)w_ref_set_prop(p->cell, p->ref, 1);
     if (!p->posed && p->hidden) w_ref_set_prop(p->cell, p->ref, 0), p->hidden = 0;
     if (!p->posed && !p->playing) parts_out(p);
+    if (p->prev && set_ready(p->parts)) set_out(&p->prev);
     if (!H.has_col || !H.col.place) return;
     if (!p->posed) {
         if (p->col_in) col_release(p, !p->off);
@@ -587,7 +605,7 @@ void wp_shutdown(void) { /* after osk_world_close */
 }
 
 /* ---------------- draws ---------------- */
-static void draw_add(u32 flip, const Prop *p, OskResMesh mesh, const f32 world[12], const f32 sphere[4], int part) {
+static void draw_add(u32 flip, const Prop *p, OskResMesh mesh, const f32 world[12], const f32 sphere[4], int part, f32 clock) {
     if (P.ndraw == MATRICES || !mesh) return;
     f32 *m = P.m[flip & 1u][P.ndraw];
     WpDraw *d = &P.draw[P.ndraw++];
@@ -599,6 +617,7 @@ static void draw_add(u32 flip, const Prop *p, OskResMesh mesh, const f32 world[1
     d->look = p->look;
     d->ref_flags = p->ref_flags;
     d->part = (u8)part;
+    d->clock = clock;
 }
 static void whole_sphere(const Prop *p, const OskCellRef *r, f32 o[4]) { /* the placement's, carried along */
     const f32 d[3] = {r->sphere[0] - r->world[3], r->sphere[1] - r->world[7], r->sphere[2] - r->world[11]}, k = 1.f / (p->scale * p->scale);
@@ -615,23 +634,20 @@ u32 wp_build(u32 flip, const WpDraw **out) {
         if (!r || w_door_shown(p->form)) continue;
         f32 s[4];
         int parts = p->posed == 2 && p->parts;
-        if (parts) { /* all of them at once; the mesh as it was until then */
-            const u32 ps = p->parts - 1u;
-            u32 n;
-            const OskPropTrack *t = prop_tracks(p, &n);
-            for (u32 k = 0; k < P.pt[ps].n; k++) {
-                const OskResMesh h = P.pt[ps].mesh[k];
-                if (!h) continue;
-                osk_res_touch(h, 1.0f);
-                parts &= osk_res_mesh_gpu(h) != 0 || osk_res_state(h) == OSK_RES_FAILED;
-            }
-            for (u32 k = 0; parts && k < n && k < P.pt[ps].n; k++) {
+        if (parts) { /* all of them at once; until then as it was: the parts of the last sequence, or the mesh */
+            const int last = !set_ready(p->parts);
+            const u8 set = last ? p->prev : p->parts;
+            const OskPropSeq *seq = last ? p->prev_seq : p->seq;
+            const f32 at = last ? p->prev_t : p->t;
+            parts = seq && set_ready(set);
+            const OskPropTrack *t = parts ? osk_prop_anim_tracks(p->clip, seq) : NULL;
+            for (u32 k = 0; parts && k < seq->track_count && k < P.pt[set - 1u].n; k++) {
                 f32 m[12];
-                osk_prop_anim_sample(p->clip, &t[k], p->t, m);
+                osk_prop_anim_sample(p->clip, &t[k], at, m);
                 osk_m34_mul(p->base, m, m);
                 osk_m34_point(m, t[k].sphere, s);
                 s[3] = t[k].sphere[3] * p->scale;
-                draw_add(flip, p, P.pt[ps].mesh[k], m, s, 1);
+                draw_add(flip, p, P.pt[set - 1u].mesh[k], m, s, 1, t[k].flags & OSK_PROP_TRACK_LIT ? at : -1.f);
             }
         }
         if (parts) continue;
@@ -645,10 +661,10 @@ u32 wp_build(u32 flip, const WpDraw **out) {
                 s[3] = sqrtf(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]) * p->scale;
             }
             if (p->swap_res) osk_res_touch(p->swap_res, 1.0f);
-            draw_add(flip, p, p->swap_res, p->world, s, 1);
+            draw_add(flip, p, p->swap_res, p->world, s, 1, -1.f);
             continue;
         }
-        draw_add(flip, p, w_ref_mesh(p->cell, p->ref), p->world, s, 0);
+        draw_add(flip, p, w_ref_mesh(p->cell, p->ref), p->world, s, 0, -1.f);
     }
     *out = P.draw;
     return P.ndraw;
@@ -656,6 +672,12 @@ u32 wp_build(u32 flip, const WpDraw **out) {
 u32 wp_draws(const WpDraw **out) {
     *out = P.draw;
     return P.ndraw;
+}
+u32 osk_world_prop_clocks(OskWorldPropClock *out, u32 max) {
+    u32 n = 0;
+    for (u32 i = 0; i < P.ndraw && n < max; i++)
+        if (P.draw[i].clock >= 0.f) out[n].mesh = osk_res_mesh_gpu(P.draw[i].mesh), out[n].seconds = P.draw[i].clock, n += out[n].mesh != 0;
+    return n;
 }
 int wp_draws_form(u32 form) {
     const Prop *p = P.n ? prop_find(form) : NULL;

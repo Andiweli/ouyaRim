@@ -13,6 +13,8 @@ void ig_dungeon(const std::string &data);  // 1 Bleak Falls Barrow
 void ig_town(const std::string &data);     // 2 Riverwood
 void ig_whiterun(const std::string &data); // 3 Whiterun, its shops at night
 void ig_quests(const std::string &data);   // 4 the quest lines
+void ig_ranged(const std::string &data);   // 13 bows and staffs
+void ig_grab(const std::string &data);     // 14 carrying things, dragging bodies
 void ig_mages(const std::string &data);    // 5 mages fight with spells
 void ig_combat(const std::string &data); // 6 blows, bars, what comes back
 void ig_character(const std::string &data); // 7 items' worth, the enchanting table
@@ -25,7 +27,7 @@ void ig_gate(const std::string &data);     // 12 into Whiterun the first time
 // (a number may be missing: its scenario is on another branch)
 static const struct { int n; const char *name; void (*run)(const std::string &); } k_scenario[] = {
     {1, "Bleak Falls Barrow", ig_dungeon}, {2, "Riverwood", ig_town}, {3, "Whiterun and night shops", ig_whiterun}, {4, "quest lines", ig_quests},
-    {5, "mages", ig_mages}, {6, "combat", ig_combat}, {7, "items' worth and enchanting", ig_character}, {8, "guild work", ig_guild}, {9, "menus and saves", ig_menus}, {10, "placed things", ig_placed}, {11, "voices", ig_voices}, {12, "Whiterun's gate", ig_gate}};
+    {5, "mages", ig_mages}, {6, "combat", ig_combat}, {7, "items' worth and enchanting", ig_character}, {8, "guild work", ig_guild}, {9, "menus and saves", ig_menus}, {10, "placed things", ig_placed}, {11, "voices", ig_voices}, {12, "Whiterun's gate", ig_gate}, {13, "bows and staffs", ig_ranged}, {14, "carrying", ig_grab}};
 
 static bool has(const std::string &p) { struct stat st; return stat(p.c_str(), &st) == 0; }
 

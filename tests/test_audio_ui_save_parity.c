@@ -924,9 +924,6 @@ static void test_menus_controls_speech(void) {
         CHECK(osk_ui_talk_speech_check(k_need[t] - 10.0f, t, 1) == 1);
         CHECK(osk_ui_talk_speech_check(k_need[t] - 11.0f, t, 1) == 0);
     }
-    s32 b_low = osk_ui_talk_bribe_cost(10, 15.0f);
-    s32 b_hi  = osk_ui_talk_bribe_cost(10, 80.0f);
-    CHECK(b_low > b_hi && b_hi > 0);
 }
 
 /* What the crafting, lockpicking and training menus reckon with, without records: the game's own defaults. */

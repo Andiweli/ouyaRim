@@ -193,10 +193,26 @@ struct NifParticleSystem {
         f32 decay = 0, strength = 0, turbulence = 0, turbulence_scale = 1;
         u32 force = 0;            // 0 planar, 1 spherical
         bool world_aligned = false, active = true;
+        bool bomb = false;        // NiPSysBombModifier: strength = delta V away from pos, decay = its range
+        u32 decay_type = 0;       // of a bomb: 0 none, 1 linear, 2 exponential
+        u32 symmetry = 0;         // of a bomb: 0 spherical, 1 cylindrical (away from the axis), 2 planar (from the plane)
     };
     std::vector<Gravity> gravity;
-    bool drag = false;
-    f32 drag_pct = 0, drag_range = 0, drag_falloff = 0;
+    struct Drag {                 // NiPSysDragModifier: slows what goes along its axis
+        f32 axis[3] = {1, 0, 0}, pos[3] = {0, 0, 0}; // root space
+        f32 pct = 0, range = 0, falloff = 0;
+    };
+    std::vector<Drag> drags;
+    u16 strip_points = 0;         // BSStripPSysData: the most points of a trail, one each 1/60 s
+    struct Clip {                 // what a NiControllerSequence does to the system
+        std::string name;
+        NifShaderAnim alpha, rate; // of the effect shader (variable 5) and the emitter; interp_type "" = not in the clip
+        bool has_on = false;
+        u8 on = 1;
+        std::vector<std::pair<f32, u8>> on_keys;
+    };
+    std::vector<Clip> clips;
+    NifShaderAnim own_alpha;      // the shader's alpha as the material's picked animation has it; interp_type "" = none
     bool subtex_mod = false;
     f32 subtex_params[7] = {0, 0, 0, 0, 0, 0, 0};  // start, start fudge, end, loop start, loop fudge, count, count fudge
     bool lod = false;
@@ -263,6 +279,8 @@ struct NifParseOptions {
     const std::set<std::string> *moving = nullptr; // nodes a sequence moves: NifGeom::moving, NifFile::moving
     bool moving_nearest = false; // NifGeom::moving / NifFile::moving: the nearest of `moving` above, not the topmost (parts
                                  // that move on parts that move: a bear trap's hinges on its jaws)
+    const std::vector<std::string> *sequences = nullptr; // shader controllers as these sequences drive them (the first that does), on
+                                                         // their own clock (0 = their beginning); those they leave alone rest
     bool particles = false;   // T-PARTICLES: fill NifFile::psys / value_nodes (also keeps emitter-mesh shapes)
 };
 

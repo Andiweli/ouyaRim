@@ -12,3 +12,32 @@ anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/charact
 anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/cartprisonerdexit.hkx
 anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/cartdriverexit.hkx
 anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/offsetboundstanding.hkx
+# Dragon priests' casting clips, with and without a staff (actor.c kMagFam)
+skeleton meshes/actors/dragonpriest/character assets/skeleton.hkx
+anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_lh_ff_r_charge_pre.hkx
+anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_lh_ff_r_release.hkx
+anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_lh_ff_s_charge_pre.hkx
+anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_lh_ff_s_release.hkx
+anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_lh_con_range_pre.hkx
+anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_lh_con_range.hkx
+anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_lh_con_self_pre.hkx
+anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_lh_con_self.hkx
+anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_staff_lh_ff_r_charge_pre.hkx
+anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_staff_lh_ff_r_release.hkx
+anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_staff_lh_con_range_pre.hkx
+anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_staff_lh_con_range.hkx
+anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_rh_ff_r_charge_pre.hkx
+anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_rh_ff_r_release.hkx
+anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_rh_ff_s_charge_pre.hkx
+anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_rh_ff_s_release.hkx
+anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_rh_con_range_pre.hkx
+anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_rh_con_range.hkx
+anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_rh_con_self_pre.hkx
+anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_rh_con_self.hkx
+anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_staff_rh_ff_r_charge_pre.hkx
+anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_staff_rh_ff_r_release.hkx
+anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_staff_rh_con_range_pre.hkx
+anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_staff_rh_con_range.hkx
+anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_lh_ward_pre.hkx
+anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_lh_ward.hkx
+anim meshes/actors/dragonpriest/character assets/skeleton.hkx meshes/actors/dragonpriest/animations/mag_staff_idle.hkx

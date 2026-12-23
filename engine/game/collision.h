@@ -41,6 +41,9 @@ size_t osk_colshape_scratch_size(u32 tri_count);
 const OskColShape *osk_colshape_build(void *mem, size_t mem_size, const f32 *verts, u32 vert_count,
                                       const u16 *indices, u32 tri_count, void *scratch, size_t scratch_size);
 
+/* Is the shape at `s`, `size` bytes to the end of its payload, sound? Every offset, triangle and box index a query follows. */
+int osk_colshape_ok(const OskColShape *s, u32 size);
+
 /* ---- World ---- */
 typedef struct OskCollisionWorld OskCollisionWorld;
 

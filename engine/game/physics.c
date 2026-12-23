@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "core/profile.h"
+#include "game/pull.h"
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 #include <arm_neon.h>
 #include "core/neon_cmp.h"
@@ -123,6 +124,7 @@ static struct {
     u16 tidx[MAX_TRIS];
     TriCache cache[OSK_PHYS_AWAKE];
     u32 gathers, finds;       /* this frame */
+    struct { u32 h; f32 at[3], to[3]; } pull; /* osk_phys_hold: at = the held point, in the body */
     u64 step_t0;              /* start timestamp of current osk_phys_step (for FIND_US budget) */
     const OskCollisionWorld *col;
     u32 frame_n;
@@ -495,9 +497,54 @@ void osk_phys_push(u32 h, const f32 at[3], const f32 vel[3]) {
         for (int k = 0; k < 3; k++) b->w[k] += L[k];
     }
 }
+f32 osk_phys_mass(u32 h) {
+    const Body *b = body_of(h);
+    return b && b->im > 0.f ? 1.f / b->im : 0.f;
+}
 void osk_phys_set_damping(u32 h, f32 lin, f32 ang) {
     Body *b = body_of(h);
     if (b) b->lin_damp = lin > 0.f ? lin : 0.f, b->ang_damp = ang > 0.01f ? ang : 0.01f;
+}
+int osk_phys_hold(u32 h, const f32 at[3], const f32 to[3]) {
+    Body *b = h ? body_of(h) : NULL;
+    if (!b || b->keyframed || !to) { P.pull.h = 0; return 0; }
+    if (P.pull.h != h) {
+        f32 R[9], r[3] = {0};
+        for (int k = 0; k < 3 && at; k++) r[k] = at[k] - b->x[k];
+        q_to_mat(b->q, R);
+        mtv(R, r, P.pull.at);
+        P.pull.h = h;
+    }
+    memcpy(P.pull.to, to, sizeof P.pull.to);
+    wake(b);
+    return 1;
+}
+static void pull_step(Body *b, f32 h) { /* the held body's substep, before it moves */
+    f32 R[9], r[3], p[3], v[3], d[3], dv[3], L[3], lb[3];
+    const f32 k = osk_pull_damp(h);
+    q_to_mat(b->q, R);
+    mv(R, P.pull.at, r);
+    for (int i = 0; i < 3; i++) b->v[i] *= k, b->w[i] *= k, p[i] = b->x[i] + r[i], d[i] = P.pull.to[i] - p[i];
+    cross3(b->w, r, v);
+    for (int i = 0; i < 3; i++) v[i] += b->v[i];
+    osk_pull_step(d, v, OSK_PULL_FORCE, h, dv);
+    /* as an impulse at the point: it goes through the centre by 1/m, round it by the rest */
+    f32 J[3];
+    const f32 rr = dot3(r, r), dvr = rr > 1e-4f ? dot3(dv, r) / rr : 0.f;
+    f32 across[3], along[3];
+    for (int i = 0; i < 3; i++) along[i] = r[i] * dvr, across[i] = dv[i] - along[i];
+    cross3(r, across, L);
+    mtv(R, L, lb);
+    for (int i = 0; i < 3; i++) lb[i] *= b->ii[i];
+    mv(R, lb, L);
+    cross3(L, r, J);
+    const f32 al = dot3(across, across), turn = al > 1e-6f ? dot3(J, across) / al : 0.f, m = 1.f / (b->im + (turn > 0.f ? turn : 0.f));
+    for (int i = 0; i < 3; i++) J[i] = along[i] / b->im + across[i] * m, b->v[i] += J[i] * b->im;
+    cross3(r, J, L);
+    mtv(R, L, lb);
+    for (int i = 0; i < 3; i++) lb[i] *= b->ii[i];
+    mv(R, lb, L);
+    for (int i = 0; i < 3; i++) b->w[i] += L[i];
 }
 void osk_phys_spin(u32 h, const f32 w[3]) {
     Body *b = body_of(h);
@@ -1383,6 +1430,8 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
         }
     }
     P.in_step = 1;
+    Body *held = P.pull.h ? body_of(P.pull.h) : NULL;
+    if (!held) P.pull.h = 0;
     for (u32 s = 0; s < n && n_awake; s++) {
         for (u32 i = 0; i < OSK_PHYS_SLOTS; i++) {
             Body *b = &P.b[i];
@@ -1390,6 +1439,7 @@ void osk_phys_step(const OskCollisionWorld *col, f32 dt, const OskPhysChar *char
             memcpy(b->px, b->x, sizeof b->px), memcpy(b->pq, b->q, sizeof b->pq);
             if (b->hold) continue;
             b->v[2] -= GRAVITY * h;
+            if (held == b) pull_step(b, h);
             /* Archimedes buoyancy + water drag + river flow (single float check when dry -> 0 cost on land!). */
             if (body_has_w[i] && b->x[2] - b->r < body_wz[i]) {
                 const f32 diam = b->r > 0.5f ? 2.f * b->r : 1.f;

@@ -1,5 +1,6 @@
 /* Papyrus VM. Owner: S. See script_vm.h. */
 #include "script/script_vm.h"
+#include "script/script_check.h"
 #include "core/fidelity.h"
 
 #include "core/heap.h"
@@ -563,9 +564,10 @@ static ClassRT *load_class(OskScriptVM *vm, u32 name, int depth) {
         }
         u32 size = 0;
         const OskScrClassHeader *h = (const OskScrClassHeader *)vm->cfg.load_class(vm->cfg.loader_user, name, d.key, &size);
-        if (!h || size < sizeof *h || h->magic != OSK_SCR_MAGIC_CLASS || h->version != OSK_SCR_VERSION || h->size > size) {
+        const char *bad = osk_scr_check_class(h, size);
+        if (bad) {
             OSK_LOGE("script: bad class payload for %s (%s, size %u, magic %08x version %u hsize %u)",
-                     osk_script_name_str(vm, name), h ? "payload" : "no payload", (unsigned)size,
+                     osk_script_name_str(vm, name), h ? bad : "no payload", (unsigned)size,
                      h && size >= 12 ? (unsigned)h->magic : 0u, h && size >= 12 ? (unsigned)h->version : 0u,
                      h && size >= 12 ? (unsigned)h->size : 0u);
             c->status = 2;
@@ -582,6 +584,11 @@ static ClassRT *load_class(OskScriptVM *vm, u32 name, int depth) {
         parent = load_class(vm, c->h->parent, depth + 1);
         ClassRT *pc = parent ? NULL : class_slot(vm, c->h->parent, 0);
         if (pc && pc->status == 3) { c->status = 3; return NULL; } /* parent requested: retry later */
+    }
+    if (parent && c->h->var_base != parent->total_vars) { /* (its variables would lie over the parent's) */
+        OSK_LOGE("script: %s does not fit its parent %s", osk_script_name_str(vm, name), osk_script_name_str(vm, c->h->parent));
+        c->status = 2;
+        return NULL;
     }
     c->parent = parent;
     c->total_vars = (u16)(c->h->var_base + c->h->var_count);
@@ -902,6 +909,7 @@ OskScriptInst osk_script_instance_create(OskScriptVM *vm, u32 form_id, u16 alias
     if (c->total_vars) {
         vars = (OskScriptValue *)vm_alloc(vm, c->total_vars * sizeof(OskScriptValue));
         if (!vars) { OSK_LOGE("script: out of heap for instance vars"); return 0; }
+        memset(vars, 0, c->total_vars * sizeof(OskScriptValue)); /* a parent class that could not be read leaves its own unset */
         for (ClassRT *k = c; k; k = k->parent) {
             const OskScrVar *v = (const OskScrVar *)(k->base + k->h->var_off);
             for (u32 i = 0; i < k->h->var_count; i++) vars[k->h->var_base + i] = init_value(vm, k, &v[i]);
@@ -3185,8 +3193,9 @@ static u32 pow2(u32 v) { u32 p = 1; while (p < v) p <<= 1; return p; }
 
 OskScriptVM *osk_script_vm_create(const OskScriptConfig *in_cfg, const void *index, u32 index_size) {
     const OskScrIndexHeader *ix = (const OskScrIndexHeader *)index;
-    if (!ix || index_size < sizeof *ix || ix->magic != OSK_SCR_MAGIC_INDEX || ix->version != OSK_SCR_VERSION) {
-        OSK_LOGE("script: bad index payload");
+    const char *bad = osk_scr_check_index(ix, index_size);
+    if (bad) {
+        OSK_LOGE("script: bad index payload (%s)", bad);
         return NULL;
     }
     OskScriptConfig c = *in_cfg;

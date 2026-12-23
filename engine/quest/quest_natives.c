@@ -669,7 +669,8 @@ static int r_activate(OskScriptCall *c, void *u) {
     /* What the engine itself does then is the app's: a held door lets the player through; a person, or a statue with
      * a voice, talks to them (Esbern, whose door in the Ratway Warrens hands the player on to him, MQ202 70; Azura's shrine) */
     const int person = f && (osk_q_form_type(qs, f) == OSK_FOURCC('A', 'C', 'H', 'R') || osk_quest_is_talking_activator(qs, f));
-    if (f && (ab(c, 1, 0) || (person && !blocked)) && qs->cb.default_activate) qs->cb.default_activate(qs->cb.user, f, aref(qs, c, 0));
+    const int seat = !blocked && aref(qs, c, 0) == OSK_PLAYER_REF && osk_quest_is_furniture(qs, f);
+    if (f && (ab(c, 1, 0) || (person && !blocked) || seat) && qs->cb.default_activate) qs->cb.default_activate(qs->cb.user, f, aref(qs, c, 0));
     if (f && (!blocked || ab(c, 1, 0))) {
         osk_q_activate_children(qs, f); /* T-QUEST7 */
         osk_q_door_swing(qs, f);
@@ -979,24 +980,58 @@ s32 osk_q_actor_level(OskQuestSys *qs, u32 a) {
 static int a_bribe_amount(OskScriptCall *c, void *u) { return ret_i(c, osk_q_bribe_amount(QS(u), sref(QS(u), c))); }
 
 /* T-QUEST8: perks by script (no perk tree yet: what AddPerk gave) */
+/* PRKR of the NPC_ an actor has its spells and perks from (somebody out of a levelled list: whoever was drawn). */
+static const u32 *record_perks(OskQuestSys *qs, u32 actor, u32 *count) {
+    OskQuestPerson who;
+    *count = 0;
+    if (!qs->t.npc) return NULL;
+    u32 base = osk_q_ref_base(qs, actor);
+    if (actor == OSK_PLAYER_REF) base = OSK_PLAYER_BASE;
+    else if (qs->people && osk_quest_person(qs, actor, base, 0, &who) && who.spells) base = who.spells;
+    const OskRecNpc *n = (const OskRecNpc *)osk_rec_find(qs->t.npc, base);
+    if (n) *count = n->perks.count;
+    return n ? osk_rec_list(qs->t.npc, n->perks, 2) : NULL;
+}
 int osk_q_has_perk(OskQuestSys *qs, u32 actor, u32 perk) {
     const u32 *v = actor && perk ? osk_q_kv(qs, KV_PERK, actor, perk, 0) : NULL;
     if (v) return *v != 0;
-    const OskRecNpc *n = qs->t.npc && actor != OSK_PLAYER_REF ? (const OskRecNpc *)osk_rec_find(qs->t.npc, osk_q_ref_base(qs, actor)) : NULL;
-    const u32 *p = n ? osk_rec_list(qs->t.npc, n->perks, 2) : NULL;
-    for (u32 i = 0; n && i < n->perks.count; i++) if (p[2 * i] == perk) return 1;
+    u32 n = 0;
+    const u32 *p = record_perks(qs, actor, &n);
+    for (u32 i = 0; i < n; i++) if (p[2 * i] == perk) return 1;
     return 0;
+}
+static u32 s_perk_rev = 1;
+u32 osk_quest_perk_revision(void) { return s_perk_rev; }
+void osk_q_perks_changed(void) { s_perk_rev++; }
+u32 osk_quest_actor_perks(OskQuestSys *qs, u32 actor, u32 *out, u32 cap) {
+    u32 n = 0, k = 0;
+    if (!qs || !actor) return 0;
+    const u32 *p = record_perks(qs, actor, &k);
+    for (u32 i = 0; i < k && n < cap; i++) {
+        const u32 *v = osk_q_kv(qs, KV_PERK, actor, p[2 * i], 0);
+        if (!v || *v) out[n++] = p[2 * i];
+    }
+    for (u32 i = 0; i < qs->kv_cap && n < cap; i++) {
+        if (qs->kv[i].kind != KV_PERK || qs->kv[i].a != actor || !qs->kv[i].val) continue;
+        u32 j = 0;
+        while (j < n && out[j] != qs->kv[i].b) j++;
+        if (j == n) out[n++] = qs->kv[i].b;
+    }
+    return n;
+}
+void osk_quest_player_perk_gone(OskQuestSys *qs, u32 perk) {
+    u32 *v = qs && perk ? osk_q_kv(qs, KV_PERK, OSK_PLAYER_REF, perk, 0) : NULL;
+    if (v && *v) *v = 0, s_perk_rev++;
+}
+int osk_quest_set_perk(OskQuestSys *qs, u32 actor, u32 perk, int on) {
+    u32 *v = qs && actor && perk ? osk_q_kv(qs, KV_PERK, actor, perk, 1) : NULL;
+    if (v) *v = on != 0, s_perk_rev++;
+    return v != NULL;
 }
 int osk_quest_player_perk(OskQuestSys *qs, u32 perk, int give) {
     u32 *v = qs && perk && give ? osk_q_kv(qs, KV_PERK, OSK_PLAYER_REF, perk, 1) : NULL;
-    if (v) *v = 1, osk_q_perk_quests(qs, perk);
+    if (v) *v = 1, s_perk_rev++, osk_q_perk_quests(qs, perk);
     return qs && osk_q_has_perk(qs, OSK_PLAYER_REF, perk);
-}
-u32 osk_quest_script_perks(const OskQuestSys *qs, OskQuestScriptPerk *out, u32 cap) {
-    u32 n = 0;
-    for (u32 i = 0; qs && i < qs->kv_cap && n < cap; i++)
-        if (qs->kv[i].kind == KV_PERK && qs->kv[i].a == OSK_PLAYER_REF) out[n].perk = qs->kv[i].b, out[n++].has = qs->kv[i].val != 0;
-    return n;
 }
 u32 osk_quest_perk_choice(OskQuestSys *qs, u32 perk, u32 fragment, u32 target) {
     if (!qs || !qs->bind || !perk) return 0;
@@ -1006,7 +1041,7 @@ u32 osk_quest_perk_choice(OskQuestSys *qs, u32 perk, u32 fragment, u32 target) {
 }
 static int a_perk(OskScriptCall *c, void *u, u32 on) {
     u32 *v = aform(c, 0) ? osk_q_kv(QS(u), KV_PERK, sref(QS(u), c), aform(c, 0), 1) : NULL;
-    if (v) *v = on;
+    if (v) *v = on, s_perk_rev++;
     if (v && on && sref(QS(u), c) == OSK_PLAYER_REF) osk_q_perk_quests(QS(u), aform(c, 0));
     return done(c);
 }
@@ -1099,10 +1134,11 @@ static int a_set_teammate(OskScriptCall *c, void *u) {
     if (k) *k = (u32)ab(c, 0, 1);
     return done(c);
 }
-static int a_is_teammate(OskScriptCall *c, void *u) {
-    const u32 *k = osk_q_kv(QS(u), KV_TEAMMATE, sref(QS(u), c), 0, 0);
-    return ret_b(c, k && *k);
+int osk_quest_is_teammate(const OskQuestSys *qs, u32 actor) {
+    const u32 *k = qs && actor ? osk_q_kv((OskQuestSys *)qs, KV_TEAMMATE, actor, 0, 0) : NULL;
+    return k && *k;
 }
+static int a_is_teammate(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_is_teammate(QS(u), sref(QS(u), c))); }
 int osk_q_cell_is_interior(const OskQuestSys *qs, u32 cell);
 /* an interior is attached while the player is in it; an exterior cell while the player is outside (the loaded grid
  * around them: exterior cell coordinates are not in the tables) */

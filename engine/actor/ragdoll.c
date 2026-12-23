@@ -8,6 +8,7 @@
  * than mu times the push). No more time-based slowing: bodies lose speed to friction and a little damping, and the body
  * is done once every part has been nearly still for a moment. */
 #include "actor/ragdoll.h"
+#include "game/pull.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -646,6 +647,52 @@ static void self_collide(OskRagdoll *r) {
     }
 }
 
+f32 osk_ragdoll_mass(const OskRagdoll *r) {
+    f32 m = 0.f;
+    for (u32 i = 0; i < r->n; i++) m += r->b[i].im > 0.f ? 1.f / r->b[i].im : 0.f;
+    return m;
+}
+void osk_ragdoll_hold(OskRagdoll *r, const f32 at[3], const f32 to[3]) {
+    if (!to) { r->pull_body = 0; return; }
+    if (at) {
+        const int i = osk_ragdoll_nearest(r, at);
+        if (i < 0) return;
+        const OskRagBody *b = &r->b[i];
+        const f32 iq[4] = {-b->q[0], -b->q[1], -b->q[2], b->q[3]};
+        f32 a[3], c[3], p[3], q[3], s, d[3];
+        ends(b, a, c);
+        closest_seg_seg(a, c, at, at, p, q, &s); /* on the limb, not in the air beside it */
+        sub3(p, b->x, d);
+        qrot(iq, d, r->pull_at);
+        r->pull_body = (u8)(i + 1);
+        /* the hand has the whole body's weight to move, by the limb it holds: with the limb's own share alone the ground's
+         * friction on the rest won, and the body stayed */
+        const f32 m = osk_ragdoll_mass(r);
+        r->pull_most = OSK_PULL_FORCE * osk_pull_scale(m) * m * b->im;
+    }
+    memcpy(r->pull_to, to, sizeof r->pull_to);
+    r->still = 0.f;
+    if (r->t > 1.f) r->t = 1.f; /* (as if it had just fallen: it does not come to rest in a hand) */
+}
+int osk_ragdoll_held(const OskRagdoll *r, f32 at[3]) {
+    if (!r->pull_body) return 0;
+    const OskRagBody *b = &r->b[r->pull_body - 1];
+    qrot(b->q, r->pull_at, at);
+    for (int k = 0; k < 3; k++) at[k] += b->x[k];
+    return 1;
+}
+static void pull_step(const OskRagdoll *r, OskRagBody *b, f32 h) {
+    f32 p[3], v[3], d[3], dv[3], J[3], rr[3];
+    const f32 k = osk_pull_damp(h);
+    qrot(b->q, r->pull_at, rr);
+    for (int i = 0; i < 3; i++) b->v[i] *= k, b->w[i] *= k, p[i] = b->x[i] + rr[i], d[i] = r->pull_to[i] - p[i];
+    cross3(b->w, rr, v);
+    for (int i = 0; i < 3; i++) v[i] += b->v[i];
+    osk_pull_step(d, v, r->pull_most, h, dv);
+    const f32 l2 = dot3(rr, rr), along = l2 > 1e-4f ? dot3(dv, rr) / l2 : 0.f, m = 1.f / b->im, ma = 1.f / (b->im + b->ii * l2);
+    for (int i = 0; i < 3; i++) J[i] = rr[i] * along * m + (dv[i] - rr[i] * along) * ma;
+    impulse(b, p, J);
+}
 int osk_ragdoll_step(OskRagdoll *r, const OskCollisionWorld *col, f32 dt) {
     if (!col) return 0;
     { /* nothing under it (its cell is not loaded, or gone again): it stays where it is until there is */
@@ -699,6 +746,7 @@ int osk_ragdoll_step(OskRagdoll *r, const OskCollisionWorld *col, f32 dt) {
                     b->w[k] *= (1.f - adrag);
                 }
             }
+            if (r->pull_body == i + 1) pull_step(r, b, h);
             for (int k = 0; k < 3; k++) b->x[k] += b->v[k] * h;
             qturn(b->q, b->w[0] * h, b->w[1] * h, b->w[2] * h);
         }

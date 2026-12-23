@@ -275,6 +275,7 @@ bool build_skinned_mesh(const NifFile &nif, const std::string &path, const SkinO
     u32 max_pal = std::min<u32>(std::max<u32>(opt.max_palette, 4), OSK_SKIN_MAX_PALETTE);
     std::vector<MeshBone> bones;
     std::vector<OskMaterial> mats;
+    std::vector<std::vector<MatAnimTrack>> mat_anim;  // by material
     std::vector<Sub> subs;
     MeshStats mst;
     MeshOptions mo;
@@ -343,10 +344,15 @@ bool build_skinned_mesh(const NifFile &nif, const std::string &path, const SkinO
         std::vector<std::string> tex;
         OskMaterial m = build_material(g.mat, !g.col.empty(), false, mo, tex, mst);
         for (auto &t : tex) out.textures.insert(t);
+        u32 anim_flags = 0;
+        MatAnimStats anim_st;
+        std::vector<MatAnimTrack> anim;
+        if (opt.matanim) anim = build_matanim_tracks(g.mat, m, anim_flags, anim_st);
+        m.flags |= anim_flags;
         u16 mi = 0xFFFF;
         for (size_t i = 0; i < mats.size(); i++)
-            if (!std::memcmp(&mats[i], &m, sizeof m)) mi = (u16)i;
-        if (mi == 0xFFFF) { mi = (u16)mats.size(); mats.push_back(m); }
+            if (!std::memcmp(&mats[i], &m, sizeof m) && mat_anim[i] == anim) mi = (u16)i;
+        if (mi == 0xFFFF) { mi = (u16)mats.size(); mats.push_back(m); mat_anim.push_back(anim); }
         // inverse bind per NIF bone: mesh space (baked = W * local) -> bone space
         if (!is_identity(sk.overall)) st.overall_not_identity++;
         M W = from(sk.shape_world), Winv;
@@ -714,6 +720,12 @@ bool build_skinned_mesh(const NifFile &nif, const std::string &path, const SkinO
         total = OSK_ALIGN_UP(total + 2u * (u32)bones.size(), 16u);
     }
     h.reserved[0] = skin_off;
+    const std::vector<u8> anim_table = write_matanim_table(mat_anim);
+    if (!anim_table.empty()) {
+        h.flags |= OSK_MESH_F_MATANIM;
+        h.reserved[1] = total;
+        total = OSK_ALIGN_UP(total + (u32)anim_table.size(), 16u);
+    }
     for (int k = 0; k < 3; k++) { h.pos_scale[k] = scale[k]; h.pos_bias[k] = bias[k]; }
     out.payload.assign(total, 0);
     u8 *P = out.payload.data();
@@ -793,6 +805,7 @@ bool build_skinned_mesh(const NifFile &nif, const std::string &path, const SkinO
         np += (u32)bones[b].tail.size();
         st.bone_names.push_back(bones[b].name);
     }
+    if (!anim_table.empty()) std::memcpy(P + h.reserved[1], anim_table.data(), anim_table.size());
     if (!skel_bone.empty()) std::memcpy(P + sh.skel_bone_offset, skel_bone.data(), skel_bone.size() * 2);
     out.materials = mats;
     st.submeshes = (u32)subs.size();

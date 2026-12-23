@@ -273,19 +273,6 @@ f32 osk_combat_armor_skill_factor(f32 skill, int npc, const OskCombatGmst *g) { 
     return npc ? skill_lerp(g->armor_rating_base, g->armor_rating_max, skill) : skill_lerp(g->armor_pc_base, g->armor_pc_max, skill);
 }
 
-f32 osk_combat_race_unarmed_base(u32 race_form_id) {
-    if (race_form_id == 0x00013745u || race_form_id == 0x00088845u) return 22.0f; /* Khajiit / Vampire */
-    if (race_form_id == 0x00013740u || race_form_id == 0x0008883Au) return 10.0f; /* Argonian / Vampire */
-    return 4.0f;
-}
-
-f32 osk_combat_unarmed_damage(f32 race_unarmed_base, f32 heavy_gauntlet_base_ar, int fists_of_steel, f32 fortify_unarmed) {
-    f32 d = race_unarmed_base > 0.f ? race_unarmed_base : 4.0f;
-    if (fists_of_steel && heavy_gauntlet_base_ar > 0.f) d += heavy_gauntlet_base_ar;
-    if (fortify_unarmed > 0.f) d += fortify_unarmed;
-    return d;
-}
-
 f32 osk_combat_armor_reduction(f32 ar, u32 pieces, const OskCombatGmst *g) {
     f32 pct = (ar > 0.f ? ar : 0.f) * g->armor_scaling + (f32)pieces * g->armor_base * 100.f;
     return clampf(pct, 0.f, g->armor_max) * 0.01f;
@@ -618,6 +605,7 @@ OskHitResult osk_combat_resolve(const OskHit *hit, const OskDefense *def, OskAct
         d *= 1.f - red;
     }
 
+    r.stopped = r.raw - d;
     d *= hm;
     r.damage = d;
     r.killed = (u8)(t->cur[OSK_AV_HEALTH] > 0.f && osk_av_damage(t, OSK_AV_HEALTH, d, g));

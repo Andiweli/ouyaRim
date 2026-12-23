@@ -4,6 +4,7 @@
 #include <math.h>
 #include <string.h>
 
+#include "game/combat_perks.h"
 #include "game/num.h"
 #include "game/rec_lookup.h"
 
@@ -26,9 +27,8 @@ void osk_pcombat_init(OskPlayerCombat *pc) {
     pc->power_hold_s = 0.35f;
     pc->combat_t = 1e9f;
     pc->death_cam_s = 3.5f;
-    pc->zoom_fov_mult = 1.0f;
     pc->time_scale = 1.0f;
-    pc->eagle_stamina_dps = 15.0f;
+    pc->eagle_stamina_dps = 10.0f;
 }
 
 f32 osk_pcombat_bow_power(f32 draw_time, f32 bow_speed) {
@@ -67,9 +67,9 @@ OskHit osk_pcombat_make_bash_hit(const OskPlayerCombat *pc, int power_bash, cons
 void osk_pcombat_sync_player(const OskPlayerCombat *pc, OskPlayer *pl) {
     if (!pc || !pl) return;
     pl->blocking = pc->def.blocking;
-    pl->attacking = (u8)(pc->action == OSK_BODY_ACT_ATTACK_R || pc->action == OSK_BODY_ACT_ATTACK_L ||
-                         pc->action == OSK_BODY_ACT_POWER);
-    pl->bow_drawn = (u8)osk_pcombat_drawing(pc);
+    const int plain = pc->action == OSK_BODY_ACT_ATTACK_R || pc->action == OSK_BODY_ACT_ATTACK_L;
+    pl->attacking = plain ? (u8)(pc->two_handed ? 2 : 1) : (u8)(pc->action == OSK_BODY_ACT_POWER);
+    pl->bow_drawn = (u8)(osk_pcombat_drawing(pc) || pc->action == OSK_BODY_ACT_BOW_LOOSE);
     pl->weapon_drawn = pc->weapon_drawn;
     pl->perk_ranger = pc->perk_ranger;
     pl->perk_shield_charge = pc->perk_shield_charge;
@@ -101,10 +101,7 @@ void osk_pcombat_filter_input(const OskPlayerCombat *pc, const OskGameSettings *
         in->buttons &= ~s->btn_sprint;
         in->pressed &= ~s->btn_sprint;
     }
-    if (osk_pcombat_drawing(pc)) { /* with the string drawn one walks unless Ranger perk is held */
-        if (!pc->perk_ranger) in->lx *= 0.45f, in->ly *= 0.45f;
-        in->pressed &= ~s->btn_jump;
-    }
+    if (osk_pcombat_drawing(pc)) in->pressed &= ~s->btn_jump; /* (how fast he goes: OSK_MOVE_BOW) */
     if (pc->action == OSK_BODY_ACT_STAGGER) {
         in->lx = in->ly = 0.f;
         in->pressed &= ~s->btn_jump;
@@ -117,62 +114,6 @@ OskPowerAttackDir osk_pcombat_power_mode(const OskPlayerCombat *pc) {
 }
 f32 osk_pcombat_power_damage_mult(OskPowerAttackDir mode) { return mode == OSK_PATK_NONE ? 1.f : mode == OSK_PATK_DUAL ? 1.5f : 2.f; }
 f32 osk_pcombat_power_stamina_mult(OskPowerAttackDir mode) { return mode == OSK_PATK_NONE ? 0.f : mode == OSK_PATK_DUAL ? 0.5f : 1.f; }
-
-int osk_pcombat_critical_shot(OskPerkHasFn has, void *u, f32 *chance, f32 *mult) {
-    static const struct { u32 perk; f32 chance, mult; } k[3] = {
-        {OSK_PERK_CRIT_SHOT_3, 0.20f, 1.5f}, {OSK_PERK_CRIT_SHOT_2, 0.15f, 1.25f}, {OSK_PERK_CRIT_SHOT_1, 0.10f, 1.f}};
-    for (int i = 0; has && i < 3; i++)
-        if (has(u, k[i].perk)) {
-            if (chance) *chance = k[i].chance;
-            if (mult) *mult = k[i].mult;
-            return 3 - i;
-        }
-    return 0;
-}
-
-void osk_pcombat_strike_perks(OskPowerAttackDir mode, int skill_av, OskPerkHasFn has, void *u, f32 roll, OskHit *h,
-                              OskStrikePerks *out) {
-    OskStrikePerks o;
-    memset(&o, 0, sizeof o);
-    const int one = skill_av == OSK_AV_ONE_HANDED, two = skill_av == OSK_AV_TWO_HANDED;
-    const int proc25 = roll > 0.f && roll <= 0.25f;
-    if (has && h) {
-        if (skill_av == OSK_AV_MARKSMAN) {
-            f32 c = 0.f, m = 1.f;
-            if (osk_pcombat_critical_shot(has, u, &c, &m)) {
-                if (c > h->crit_chance) h->crit_chance = c;
-                if (m > h->crit_mult) h->crit_mult = m;
-            }
-            if (roll > 0.f && roll <= 0.15f && has(u, OSK_PERK_BULLSEYE)) o.paralyze_s = 10.f;
-        } else if (one || two) {
-            o.decap_perk = (u8)(has(u, one ? OSK_PERK_SAVAGE_STRIKE : OSK_PERK_DEV_BLOW) != 0);
-            switch (mode) {
-            case OSK_PATK_DUAL: /* the dual power attack's event has the Standing keyword */
-                if (has(u, OSK_PERK_DUAL_SAVAGERY)) h->weapon_damage *= 1.5f;
-                /* fall through */
-            case OSK_PATK_STANDING:
-                if (o.decap_perk) h->weapon_damage *= 1.25f;
-                break;
-            case OSK_PATK_SPRINT:
-                if (has(u, one ? OSK_PERK_CRIT_CHARGE : OSK_PERK_GREAT_CRIT_CHARGE)) {
-                    h->crit_chance = 1.f;
-                    h->crit_mult = (h->crit_mult > 0.f ? h->crit_mult : 1.f) * 2.f;
-                    o.crit_charge = 1;
-                }
-                break;
-            case OSK_PATK_SIDEWAYS:
-                o.sweep = (u8)(two && has(u, OSK_PERK_SWEEP));
-                break;
-            case OSK_PATK_BACKWARD:
-                if (proc25 && one && has(u, OSK_PERK_PARALYZING_STRIKE)) o.paralyze_s = 2.f; /* SPEL 0x000C1E99 */
-                if (proc25 && two && has(u, OSK_PERK_WARMASTER)) o.stagger = 1.f;            /* SPEL 0x00106254 */
-                break;
-            default: break;
-            }
-        }
-    }
-    if (out) *out = o;
-}
 
 f32 osk_pcombat_reload_progress(const OskPlayerCombat *pc) {
     if (!pc || !pc->crossbow) return 1.f;
@@ -206,22 +147,63 @@ static f32 zoom_time(const OskPlayerCombat *pc) {
     return pc->perk_steady_hand >= 2 ? 0.50f : pc->perk_steady_hand == 1 ? 0.75f : 1.0f;
 }
 
+/* Seconds of the player's clock while the world runs slow: the zoom costs stamina by theirs. */
+static f32 zoom_real(const OskPlayerCombat *pc) { return pc->world_time > 0.05f && pc->world_time < 1.f ? 1.f / pc->world_time : 1.f; }
+static int swings(u32 a) { return a == OSK_BODY_ACT_ATTACK_R || a == OSK_BODY_ACT_ATTACK_L || a == OSK_BODY_ACT_POWER; }
+/* The next blow: when nothing goes on, or once the swing before it lets it follow. (It followed 0.12 s after the one before had
+ * landed, whatever the clip was at: hammering R a greatsword struck three times a second.) */
+static int may_attack(const OskPlayerCombat *pc) {
+    return !busy(pc) || (pc->action_t >= pc->next_t && pc->action != OSK_BODY_ACT_STAGGER && pc->action != OSK_BODY_ACT_EQUIP &&
+                         pc->action != OSK_BODY_ACT_UNEQUIP);
+}
+
 static void start(OskPlayerCombat *pc, u32 action) {
     pc->action = action;
     pc->action_t = 0.f;
     const int attack = action == OSK_BODY_ACT_ATTACK_R || action == OSK_BODY_ACT_ATTACK_L || action == OSK_BODY_ACT_POWER || action == OSK_BODY_ACT_BOW_DRAW;
     f32 spd = (pc->dual_wield && pc->offhand_swing && pc->offhand_speed > 0.f) ? osk_combat_weapon_speed(pc->offhand_speed, pc->left_speed_mult)
               : (pc->speed > 0.f ? pc->speed : 1.f);
-    if (action == OSK_BODY_ACT_BOW_DRAW && pc->perk_quick_shot) spd *= 1.30f;
     if (pc->dual_wield && attack && action != OSK_BODY_ACT_BOW_DRAW) {
         if (pc->perk_dual_flurry >= 2) spd *= 1.35f;
         else if (pc->perk_dual_flurry == 1) spd *= 1.20f;
     }
-    pc->rate = attack ? spd : 1.f;
+    if (attack && action != OSK_BODY_ACT_BOW_DRAW && pc->speed_mult > 0.f && !(pc->offhand_swing && pc->left_speed_mult > 0.f)) spd *= pc->speed_mult;
+    pc->rate = attack && action != OSK_BODY_ACT_BOW_DRAW ? spd : 1.f; /* (a draw's clock: draw_tick) */
     pc->action_len = osk_body_action_duration(action) / pc->rate;
     pc->hit_t = osk_body_action_hit_time(action) / pc->rate;
+    pc->next_t = swings(action) ? osk_body_action_next_time(action) / pc->rate : pc->hit_t + 0.12f;
     pc->let_go = 0;
+    pc->shot_pending = 0;
+    pc->bash_pending = 0;
     pc->hit_resolved = 0;
+}
+
+/* weaponSpeedMult of the bow: Quick Shot's ability adds 30%. */
+static f32 bow_speed(const OskPlayerCombat *pc) {
+    return (pc->speed > 0.f ? pc->speed : 1.f) * (pc->perk_quick_shot ? 1.30f : 1.f) * (pc->speed_mult > 0.f ? pc->speed_mult : 1.f);
+}
+/* The draw's clip time: nocking (twice as fast with Quick Shot), then the pull at the weapon's speed. */
+static f32 draw_tick(const OskPlayerCombat *pc, f32 t, f32 dt) {
+    const f32 nock = pc->perk_quick_shot ? 2.f : 1.f;
+    if (t < OSK_BOW_NOCKED_S) {
+        const f32 left = (OSK_BOW_NOCKED_S - t) / nock;
+        if (dt < left) return t + dt * nock;
+        dt -= left, t = OSK_BOW_NOCKED_S;
+    }
+    return t + dt * bow_speed(pc);
+}
+static void start_bash(OskPlayerCombat *pc, int power, const OskCombatGmst *g) {
+    osk_av_spend(&pc->av, OSK_AV_STAMINA, osk_combat_bash_cost_ex(power, g), g);
+    start(pc, power ? OSK_BODY_ACT_BASH_POWER : OSK_BODY_ACT_BASH);
+    pc->bash_pending = (u8)(power ? 2 : 1);
+    pc->attacks++;
+    pc->combat_t = 0.f;
+}
+int osk_pcombat_put_away(OskPlayerCombat *pc) {
+    if (!pc->weapon_drawn) return 1;
+    if (osk_pcombat_drawing(pc)) pc->action = OSK_BODY_ACT_NONE;
+    if (!busy(pc)) start(pc, OSK_BODY_ACT_UNEQUIP);
+    return 0;
 }
 void osk_pcombat_kill(OskPlayerCombat *pc) {
     if (!pc || pc->dead) return;
@@ -242,12 +224,10 @@ void osk_pcombat_revive(OskPlayerCombat *pc) {
     pc->attack_queued = 0;
     pc->attack_held = 0;
     pc->offhand_held = 0;
-    pc->bash_held = 0;
     pc->bash_event = 0;
     pc->def.blocking = 0;
     pc->shield_charging = 0;
     pc->eagle_zoom = 0;
-    pc->zoom_fov_mult = 1.f;
     pc->time_scale = 1.f;
     pc->hostiles_engaged = 0;
     pc->in_combat = 0;
@@ -268,10 +248,33 @@ static void start_power(OskPlayerCombat *pc, f32 weight, const OskCombatGmst *g)
  * (3 s), not the 5 s of any other. */
 static void eagle_drain(OskPlayerCombat *pc, f32 dt, const OskCombatGmst *g) {
     const f32 was = pc->av.delay[OSK_AV_STAMINA], zoom = g->bow_zoom_stamina_regen_delay > 0.f ? g->bow_zoom_stamina_regen_delay : 3.f;
-    if (!osk_av_damage(&pc->av, OSK_AV_STAMINA, (pc->eagle_stamina_dps > 0.f ? pc->eagle_stamina_dps : 15.f) * dt, g)) return;
+    if (!osk_av_damage(&pc->av, OSK_AV_STAMINA, (pc->eagle_stamina_dps > 0.f ? pc->eagle_stamina_dps : 10.f) * dt * zoom_real(pc), g)) return;
     pc->av.delay[OSK_AV_STAMINA] = was > zoom ? was : zoom;
     pc->eagle_zoom = 0;
-    pc->zoom_fov_mult = pc->time_scale = 1.f;
+    pc->zoom_spent = 1; /* the block button has to be pressed again */
+    pc->time_scale = 1.f;
+}
+
+/* The block button zooms a drawn bow in, and while its arrow leaves too if it was zoomed already. */
+static int zoom_wanted(const OskPlayerCombat *pc, u32 held, const OskGameSettings *s) {
+    return pc->perk_eagle_eye && !pc->zoom_spent && (held & s->btn_block) && pc->av.cur[OSK_AV_STAMINA] > 0.f;
+}
+static void zoom_in(OskPlayerCombat *pc, f32 dt, const OskCombatGmst *g) {
+    pc->eagle_zoom = 1;
+    pc->time_scale = zoom_time(pc);
+    eagle_drain(pc, dt, g);
+}
+
+/* Bow_Direction_Behavior's bowZoomAmt: slow to start, then quick, and at once back when the attack is over. */
+static void zoom_move(OskPlayerCombat *pc, f32 dt) {
+    if (!osk_pcombat_drawing(pc) && pc->action != OSK_BODY_ACT_BOW_LOOSE && pc->xbow_state != OSK_XBOW_AIMING) { pc->zoom_amt = 0.f; return; }
+    const f32 to = pc->eagle_zoom ? (pc->bow_zoom > 0.f ? pc->bow_zoom : 0.6f) : 0.f;
+    const f32 ease = fmaxf(0.1f, 1.f - cosf(pc->zoom_amt * 1.57f)), k = fminf(1.f, 40.f * dt * ease);
+    pc->zoom_amt = osk_f32_in(pc->zoom_amt + k * (to - pc->zoom_amt), 0.f, 1.f);
+}
+f32 osk_pcombat_zoom_fov(const OskPlayerCombat *pc, f32 fov) {
+    const f32 z = pc && isfinite(pc->zoom_amt) ? pc->zoom_amt * OSK_BOW_ZOOM_FOV : 0.f;
+    return fov > z ? fmaxf(0.1f, 1.f - z / fov) : 1.f;
 }
 
 /* Crossbow: attack held = aim (Eagle Eye works as with a bow), let go = the bolt flies at full power, then reload. */
@@ -279,15 +282,11 @@ static void update_crossbow(OskPlayerCombat *pc, u32 held, u32 *pressed, const O
     const int busy_now = busy(pc) && pc->action != OSK_BODY_ACT_BOW_LOOSE;
     if (pc->xbow_state == OSK_XBOW_NONE) pc->xbow_state = pc->has_ammo ? OSK_XBOW_READY : OSK_XBOW_FIRED;
     pc->eagle_zoom = 0;
-    pc->zoom_fov_mult = 1.0f;
     pc->time_scale = 1.0f;
     switch (pc->xbow_state) {
     case OSK_XBOW_READY:
         if ((*pressed & s->btn_block) && !busy_now && pc->av.cur[OSK_AV_STAMINA] > 0.f) {
-            osk_av_spend(&pc->av, OSK_AV_STAMINA, osk_combat_bash_cost_ex(0, g), g);
-            pc->bash_event = 1;
-            pc->attacks++;
-            pc->combat_t = 0.f;
+            start(pc, OSK_BODY_ACT_BASH_INTRO);
         } else if ((*pressed & s->btn_attack) && !busy_now) {
             if (pc->has_ammo) pc->xbow_state = OSK_XBOW_AIMING;
             else pc->no_ammo = 1;
@@ -297,12 +296,7 @@ static void update_crossbow(OskPlayerCombat *pc, u32 held, u32 *pressed, const O
         if (busy_now) { pc->xbow_state = OSK_XBOW_READY; break; }
         if (*pressed & s->btn_ready) { pc->xbow_state = OSK_XBOW_READY; *pressed &= ~s->btn_ready; break; }
         if (held & s->btn_attack) {
-            if (pc->perk_eagle_eye && (held & s->btn_block) && pc->av.cur[OSK_AV_STAMINA] > 0.f) {
-                pc->eagle_zoom = 1;
-                pc->zoom_fov_mult = pc->bow_zoom_fov > 0.f ? pc->bow_zoom_fov : 0.6f;
-                pc->time_scale = zoom_time(pc);
-                eagle_drain(pc, dt, g);
-            }
+            if (zoom_wanted(pc, held, s)) zoom_in(pc, dt, g);
             break;
         }
         pc->shot = pc->shot_bolt = 1;
@@ -362,9 +356,9 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
         pc->dead_t += dt;
         pc->def.blocking = 0;
         pc->eagle_zoom = 0;
-        pc->zoom_fov_mult = 1.0f;
         pc->time_scale = 1.0f;
         pc->shield_charging = 0;
+        pc->zoom_amt = 0.f;
         f32 cam_s = pc->death_cam_s > 0.f ? pc->death_cam_s : 3.5f;
         if (pc->dead_t >= cam_s) {
             if (pc->debug_auto_revive) {
@@ -382,16 +376,15 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
     if (pl && pl->sprinting) osk_av_drain_sprint(&pc->av, osk_combat_sprint_drain(pc->equip_weight, g) * dt, g);
     /* buttons */
     u32 held = in ? in->buttons : 0, pressed = in ? in->pressed : 0;
+    if (!(held & s->btn_block)) pc->zoom_spent = 0;
     const int swimming = pl && pl->swimming;
     if (swimming) {
         /* Skyrim LE forbids attacking, shooting, blocking, and bashing while swimming. */
         if (osk_pcombat_drawing(pc) || pc->action == OSK_BODY_ACT_BLOCK) pc->action = OSK_BODY_ACT_NONE;
         pc->attack_held = 0;
-        pc->bash_held = 0;
         pc->attack_queued = 0;
         pc->def.blocking = 0;
         pc->eagle_zoom = 0;
-        pc->zoom_fov_mult = 1.0f;
         pc->time_scale = 1.0f;
         pc->shield_charging = 0;
         held &= ~(s->btn_attack | s->btn_block);
@@ -402,68 +395,59 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
     if (pc->ranged && pc->crossbow) {
         if (pc->weapon_drawn && !swimming) update_crossbow(pc, held, &pressed, s, dt, g);
         else if (pc->xbow_state == OSK_XBOW_AIMING) pc->xbow_state = OSK_XBOW_READY;
-        if (!pc->weapon_drawn || swimming) pc->eagle_zoom = 0, pc->zoom_fov_mult = pc->time_scale = 1.0f;
+        if (!pc->weapon_drawn || swimming) pc->eagle_zoom = 0, pc->time_scale = 1.0f;
     } else if (pc->ranged && pc->weapon_drawn && !swimming) {
         /* Bow: hold attack draws string, release fires immediately at Skyrim LE draw power (min 0.35),
          * ready cancels draw without sheathing, block activates Eagle Eye (+ Steady Hand) while drawing
          * or triggers Bow Bash when not drawing. */
+        if (pressed & s->btn_attack) pc->bow_held_s = 0.f;
         if (osk_pcombat_drawing(pc)) {
             if (!(held & s->btn_attack)) pc->let_go = 1;
+            if (!pc->let_go) pc->bow_held_s += dt;
             if (pressed & s->btn_ready) {
                 /* Draw-cancel: lower bow back to ready stance without sheathing */
                 pc->action = OSK_BODY_ACT_NONE;
                 pc->action_t = 0.f;
                 pc->let_go = 0;
                 pc->eagle_zoom = 0;
-                pc->zoom_fov_mult = 1.0f;
                 pc->time_scale = 1.0f;
                 pressed &= ~s->btn_ready;
-            } else if (pc->let_go) {
-                f32 bspd = (pc->speed > 0.f ? pc->speed : 1.f) * (pc->perk_quick_shot ? 1.30f : 1.0f);
-                pc->shot = 1;
+            } else if (pc->let_go && (pc->action == OSK_BODY_ACT_BOW_HOLD || pc->action_t >= OSK_BOW_LET_GO_S)) {
                 pc->shot_bolt = 0;
-                pc->shot_power = pc->action == OSK_BODY_ACT_BOW_HOLD ? 1.0f : osk_pcombat_bow_power(pc->action_t, bspd);
+                pc->shot_power = osk_pcombat_bow_power(pc->bow_held_s, bow_speed(pc));
                 pc->shot_power_shot = (u8)(pc->perk_power_shot && pc->shot_power >= 0.5f);
                 pc->shot_bullseye = pc->perk_bullseye;
-                pc->eagle_zoom = 0;
-                pc->zoom_fov_mult = 1.0f;
-                pc->time_scale = 1.0f;
                 pc->attacks++;
                 pc->combat_t = 0.f;
                 start(pc, OSK_BODY_ACT_BOW_LOOSE);
-            } else if (pc->perk_eagle_eye && (held & s->btn_block) && pc->av.cur[OSK_AV_STAMINA] > 0.f) {
-                pc->eagle_zoom = 1;
-                pc->zoom_fov_mult = pc->bow_zoom_fov > 0.f ? pc->bow_zoom_fov : 0.6f;
-                pc->time_scale = zoom_time(pc);
-                eagle_drain(pc, dt, g);
+                pc->shot_pending = 1;
+            } else if (zoom_wanted(pc, held, s)) {
+                zoom_in(pc, dt, g);
             } else {
                 pc->eagle_zoom = 0;
-                pc->zoom_fov_mult = 1.0f;
                 pc->time_scale = 1.0f;
             }
         } else {
-            pc->eagle_zoom = 0;
-            pc->zoom_fov_mult = 1.0f;
-            pc->time_scale = 1.0f;
+            if (pc->eagle_zoom && pc->action == OSK_BODY_ACT_BOW_LOOSE && zoom_wanted(pc, held, s)) zoom_in(pc, dt, g);
+            else pc->eagle_zoom = 0, pc->time_scale = 1.0f;
             if ((pressed & s->btn_block) && !busy(pc) && pc->av.cur[OSK_AV_STAMINA] > 0.f) {
-                /* Bow Bash */
-                osk_av_spend(&pc->av, OSK_AV_STAMINA, osk_combat_bash_cost_ex(0, g), g);
-                pc->bash_event = 1;
-                pc->attacks++;
-                pc->combat_t = 0.f;
+                start(pc, OSK_BODY_ACT_BASH_INTRO);
             } else if (pressed & s->btn_attack) {
-                if (pc->action == OSK_BODY_ACT_BOW_LOOSE) pc->attack_queued = 1;
+                if (pc->action == OSK_BODY_ACT_BOW_LOOSE) pc->attack_queued = 1, pc->let_go = 0;
                 else if (!busy(pc)) {
                     if (pc->has_ammo) start(pc, OSK_BODY_ACT_BOW_DRAW);
                     else pc->no_ammo = 1;
                 }
             }
         }
+        if (pc->attack_queued && pc->action == OSK_BODY_ACT_BOW_LOOSE) { /* pressed again: held or let go since */
+            if (!(held & s->btn_attack)) pc->let_go = 1;
+            if (!pc->let_go) pc->bow_held_s += dt;
+        }
         pressed &= ~s->btn_attack;
         pc->attack_held = 0;
     } else {
         pc->eagle_zoom = 0;
-        pc->zoom_fov_mult = 1.0f;
         pc->time_scale = 1.0f;
     }
 
@@ -482,8 +466,8 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
             if (released || power) {
                 pc->offhand_held = 0;
                 if (both && power) pc->attack_held = 0;
-                if (pc->weapon_drawn && (!busy(pc) || (pc->action_t > pc->hit_t + 0.12f && pc->action != OSK_BODY_ACT_STAGGER &&
-                                                       pc->action != OSK_BODY_ACT_EQUIP && pc->action != OSK_BODY_ACT_UNEQUIP))) {
+                if (pc->weapon_drawn && !may_attack(pc)) pc->attack_queued = 2;
+                else if (pc->weapon_drawn) {
                     if (power && pc->av.cur[OSK_AV_STAMINA] > 0.f) {
                         pc->power_dir = classify_power_dir(in, s, pl);
                         pc->offhand_swing = (u8)!both;
@@ -506,25 +490,18 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
 
     /* Bash while holding block (shield / weapon bash, Power Bash, Disarming Bash) */
     if (!swimming && pc->weapon_drawn && !pc->ranged && !pc->dual_wield && pc->action == OSK_BODY_ACT_BLOCK) {
-        if (pressed & s->btn_attack) {
-            pc->bash_held = 1;
-            pc->bash_hold_t = 0.f;
-            pressed &= ~s->btn_attack;
-        }
+        if ((pressed & s->btn_attack) && pc->av.cur[OSK_AV_STAMINA] > 0.f) start(pc, OSK_BODY_ACT_BASH_INTRO);
+        pressed &= ~s->btn_attack;
     }
-    if (pc->bash_held) {
-        pc->bash_hold_t += dt;
-        int rel = !(held & s->btn_attack);
-        int pbash = pc->perk_power_bash && pc->bash_hold_t >= pc->power_hold_s;
-        if (rel || pbash || !(held & s->btn_block)) {
-            pc->bash_held = 0;
-            if ((held & s->btn_block) && pc->av.cur[OSK_AV_STAMINA] > 0.f) {
-                osk_av_spend(&pc->av, OSK_AV_STAMINA, osk_combat_bash_cost_ex(pbash, g), g);
-                pc->bash_event = (u8)(pbash ? 2 : 1);
-                pc->attacks++;
-                pc->combat_t = 0.f;
-            }
-        }
+    /* The arm goes back (…BashIntro) until its bashRelease and while the button is held; held on with Power Bash, it is one.
+     * A bow bashes with the block button. */
+    if (pc->action == OSK_BODY_ACT_BASH_INTRO) {
+        const u32 btn = pc->ranged ? s->btn_block : s->btn_attack;
+        const int pbash = pc->perk_power_bash && (held & btn) && pc->action_t >= pc->power_hold_s;
+        if (swimming || !pc->weapon_drawn) pc->action = OSK_BODY_ACT_NONE;
+        else if (pbash || (!(held & btn) && pc->action_t >= pc->hit_t)) start_bash(pc, pbash, g);
+        pressed &= ~s->btn_attack;
+        pc->attack_held = 0;
     }
 
     if (pressed & s->btn_attack) {
@@ -536,11 +513,10 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
         pc->hold_t += dt;
         int released = !(held & s->btn_attack);
         int power = pc->hold_t >= pc->power_hold_s;
-        if (released || power) {
+        if (released || (power && !(swings(pc->action) && !may_attack(pc)))) { /* (held on through a swing: the power attack follows it) */
             pc->attack_held = 0;
             if (pc->weapon_drawn) {
-                if (!busy(pc) || (pc->action_t > pc->hit_t + 0.12f && pc->action != OSK_BODY_ACT_STAGGER &&
-                                  pc->action != OSK_BODY_ACT_EQUIP && pc->action != OSK_BODY_ACT_UNEQUIP)) {
+                if (may_attack(pc)) {
                     if (power && pc->av.cur[OSK_AV_STAMINA] > 0.f) {
                         int dual_p = pc->dual_wield && ((held & s->btn_block) != 0);
                         if (dual_p) pc->offhand_held = 0;
@@ -558,6 +534,7 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
                     }
                     pc->attacks++;
                     pc->combat_t = 0.f;
+                    pc->attack_queued = 0;
                 } else if (busy(pc)) {
                     pc->attack_queued = 1; /* chain after the current swing's hit frame */
                 }
@@ -580,13 +557,23 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
     }
     /* action clock */
     if (pc->action != OSK_BODY_ACT_NONE) {
-        pc->action_t += dt;
-        if (pc->action == OSK_BODY_ACT_EQUIP && pc->action_t >= pc->action_len * 0.5f) pc->weapon_drawn = 1;
-        if (pc->action == OSK_BODY_ACT_UNEQUIP && pc->action_t >= pc->action_len * 0.5f) pc->weapon_drawn = 0;
-        if (pc->action != OSK_BODY_ACT_BLOCK && pc->action != OSK_BODY_ACT_BOW_HOLD && pc->action_t >= pc->action_len) {
+        pc->action_t = pc->action == OSK_BODY_ACT_BOW_DRAW ? draw_tick(pc, pc->action_t, dt) : pc->action_t + dt;
+        /* (hit_t of these two: weaponDraw and weaponSheathe, when the hand has it or has it no more) */
+        if (pc->action == OSK_BODY_ACT_EQUIP && pc->action_t >= pc->hit_t) pc->weapon_drawn = 1;
+        if (pc->action == OSK_BODY_ACT_UNEQUIP && pc->action_t >= pc->hit_t) pc->weapon_drawn = 0;
+        if (pc->shot_pending && pc->action == OSK_BODY_ACT_BOW_LOOSE &&
+            pc->action_t >= (pc->first_person || (pl && pl->sneaking) ? OSK_BOW_FLIES_LATE_S : OSK_BOW_FLIES_S))
+            pc->shot = 1, pc->shot_pending = 0;
+        if (pc->bash_pending && (pc->action == OSK_BODY_ACT_BASH || pc->action == OSK_BODY_ACT_BASH_POWER) && pc->action_t >= pc->hit_t)
+            pc->bash_event = pc->bash_pending, pc->bash_pending = 0;
+        /* pressed during the shot or the swing before */
+        const int follows = pc->attack_queued && (swings(pc->action) ? pc->action_t >= pc->next_t
+                                                  : pc->action == OSK_BODY_ACT_BOW_LOOSE && !pc->crossbow && pc->action_t >= OSK_BOW_AGAIN_S);
+        if (follows || (pc->action != OSK_BODY_ACT_BLOCK && pc->action != OSK_BODY_ACT_BOW_HOLD && pc->action != OSK_BODY_ACT_BASH_INTRO &&
+                        pc->action_t >= pc->action_len)) {
             u32 was = pc->action;
             pc->action = OSK_BODY_ACT_NONE;
-            if (was == OSK_BODY_ACT_BLOCK_HIT && want_block) start(pc, OSK_BODY_ACT_BLOCK);
+            if ((was == OSK_BODY_ACT_BLOCK_HIT || was == OSK_BODY_ACT_BASH || was == OSK_BODY_ACT_BASH_POWER) && want_block) start(pc, OSK_BODY_ACT_BLOCK);
             if (was == OSK_BODY_ACT_BOW_DRAW) {
                 const u8 go = pc->let_go;
                 start(pc, OSK_BODY_ACT_BOW_HOLD);
@@ -596,20 +583,23 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
             } else if (pc->attack_queued && pc->ranged && !swimming) {
                 pc->attack_queued = 0;
                 if (pc->weapon_drawn && pc->has_ammo) {
+                    const u8 go = pc->let_go;
                     start(pc, OSK_BODY_ACT_BOW_DRAW);
-                    pc->let_go = !(held & s->btn_attack);
-                }
+                    pc->let_go = go;
+                } else if (!pc->has_ammo) pc->no_ammo = 1;
             } else if (pc->attack_queued && pc->weapon_drawn && !swimming) {
+                const int left = pc->attack_queued == 2 && pc->dual_wield;
                 pc->attack_queued = 0;
                 pc->power_dir = OSK_PATK_NONE;
-                pc->dual_power = pc->offhand_swing = 0;
-                start(pc, pc->swing_left && !pc->dual_wield ? OSK_BODY_ACT_ATTACK_L : OSK_BODY_ACT_ATTACK_R);
+                pc->dual_power = 0, pc->offhand_swing = (u8)left;
+                start(pc, left || (pc->swing_left && !pc->dual_wield) ? OSK_BODY_ACT_ATTACK_L : OSK_BODY_ACT_ATTACK_R);
                 if (!pc->dual_wield) pc->swing_left ^= 1;
                 pc->attacks++;
                 pc->combat_t = 0.f;
             }
         }
     }
+    zoom_move(pc, dt);
     osk_av_regen(&pc->av, pc->in_combat, dt, g);
 }
 
@@ -631,11 +621,17 @@ void osk_pcombat_swing_done(OskPlayerCombat *pc, u32 targets_hit) {
 
 OskHitResult osk_pcombat_take_hit(OskPlayerCombat *pc, const OskHit *hit, const f32 from[3], const OskPlayer *pl,
                                   const OskCombatGmst *g) {
+    return osk_pcombat_take_blow(pc, hit, NULL, from, pl, g);
+}
+OskHitResult osk_pcombat_take_blow(OskPlayerCombat *pc, const OskHit *hit, const OskBlow *blow, const f32 from[3], const OskPlayer *pl,
+                                   const OskCombatGmst *g) {
     OskDefense d = pc->def;
+    OskHit h;
     d.blocking = (u8)(pc->def.blocking && pl && osk_combat_facing(pl->pos, pl->heading, from, 1.05f));
     OskHitResult r;
     if (pc->dead) { memset(&r, 0, sizeof r); return r; }
     d.health_mult = osk_difficulty_taken; /* of what comes through: blocking costs no more stamina on Legendary */
+    if (blow) h = *hit, osk_cperk_prepare_hit(blow, &h, &d, g), hit = &h;
     r = osk_combat_resolve(hit, &d, &pc->av, g);
     pc->hits_taken++;
     pc->combat_t = 0.f;

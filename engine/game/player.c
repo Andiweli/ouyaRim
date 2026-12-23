@@ -53,6 +53,7 @@ OskCapsule osk_player_capsule(const OskPlayer *p) {
 
 f32 osk_player_eye_height(const OskPlayer *p) {
     const OskGameSettings *s = p->settings;
+    if (p->seat_eye[2] > 0.f) return p->seat_eye[2];
     return (p->sneaking ? s->sneak_eye_height : s->eye_height) * p->height_scale;
 }
 
@@ -86,6 +87,17 @@ static f32 directional_speed(const OskMoveSpeeds *m, f32 right, f32 fwd, int run
     return 1.0f / sqrtf(a * a + b * b);
 }
 
+/* Which movement type counts when several hold: the graphs' iState priorities (block 15, bow with Ranger 14, bow 13,
+ * sneaking 12, attack 8 and 9, what is held 2 to 5), but Ranger's while sneaking is sneaking (22). */
+OskMoveType osk_player_move_type(const OskPlayer *p) {
+    if (p->swimming) return OSK_MOVE_SWIM;
+    if (p->blocking) return p->perk_block_runner ? OSK_MOVE_BLOCK_RUNNER : OSK_MOVE_BLOCK;
+    if (p->bow_drawn) return !p->perk_ranger ? OSK_MOVE_BOW : p->sneaking ? OSK_MOVE_SNEAK : OSK_MOVE_BOW_RANGER;
+    if (p->sneaking) return OSK_MOVE_SNEAK;
+    if (p->attacking) return p->attacking == 2 ? OSK_MOVE_ATTACK_2H : OSK_MOVE_ATTACK;
+    return p->weapon_drawn && p->holds ? (OskMoveType)p->holds : OSK_MOVE_DEFAULT;
+}
+
 static void desired_velocity(OskPlayer *p, const OskInput *in, f32 out[2]) {
     const OskGameSettings *s = p->settings;
     out[0] = out[1] = 0;
@@ -97,21 +109,18 @@ static void desired_velocity(OskPlayer *p, const OskInput *in, f32 out[2]) {
     f32 right, fwd;
     f32 mag = move_stick(s, in, &right, &fwd);
     if (mag <= 0) return;
-    int walk = p->overencumbered || mag < s->walk_tilt || (in->buttons & s->btn_walk);
-    OskMoveType type = p->swimming ? OSK_MOVE_SWIM : p->sneaking ? OSK_MOVE_SNEAK : OSK_MOVE_DEFAULT;
+    int walk = p->overencumbered || p->dragging || mag < s->walk_tilt || (in->buttons & s->btn_walk);
+    OskMoveType type = osk_player_move_type(p);
     int can_sprint = !p->overencumbered && !walk && !p->attacking && !p->bow_drawn &&
                      (!p->blocking || p->perk_shield_charge);
-    if (type == OSK_MOVE_DEFAULT && can_sprint && (in->buttons & s->btn_sprint) && fwd > 0.7f) {
+    if (!p->swimming && !p->sneaking && can_sprint && (in->buttons & s->btn_sprint) && fwd > 0.7f) {
         type = OSK_MOVE_SPRINT;
         p->sprinting = 1;
     }
     f32 mult = s->speed_mult * (p->move_mult > 0.f ? p->move_mult : 1.0f);
-    if (p->blocking && !p->perk_block_runner && !p->sprinting) mult *= 0.55f;
-    if (p->attacking) mult *= 0.70f;
-    if (p->bow_drawn && !p->perk_ranger) mult *= 0.45f;
-    if (!p->perk_conditioning && p->armor_weight > 0.f) {
+    if (p->equip_weight > 0.f) { /* 0x59afb0 */
         const f32 lo = s->encum_weight_min, hi = s->encum_weight_max, e = p->weapon_drawn ? s->encum_effect : s->encum_effect_no_weapon;
-        if (hi > lo) mult *= gm_maxf(0.f, 1.0f - e * gm_clampf((p->armor_weight - lo) / (hi - lo), 0.f, 1.f));
+        if (hi > lo) mult *= gm_maxf(0.f, 1.0f - e * gm_clampf((p->equip_weight - lo) / (hi - lo), 0.f, 1.f));
     }
     f32 speed = directional_speed(&s->move[type], right, fwd, !walk) * mult;
     f32 cy = cosf(p->view_yaw), sy = sinf(p->view_yaw);
@@ -536,11 +545,11 @@ static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w
              : speed2 > p->vel[0] * p->vel[0] + p->vel[1] * p->vel[1] ? s->ground_accel : s->ground_decel;
     /* in the air with no input, momentum is kept */
     if (p->grounded || p->swimming || speed2 > 0) approach_velocity(p->vel, target, rate, dt);
-    if (p->dash_t > 0.f) { /* T-QUEST6: Whirlwind Sprint owns the horizontal velocity */
-        p->vel[0] = p->dash_v[0];
-        p->vel[1] = p->dash_v[1];
-        p->dash_t -= dt;
-        if (p->dash_t <= 0.f) p->vel[0] *= 0.25f, p->vel[1] *= 0.25f, p->dash_t = 0.f;
+    if (p->dash_t > 0.f) { /* T-QUEST6: Whirlwind Sprint owns the horizontal velocity: dash_v for its whole steps, then a stand */
+        const int on = p->dash_t > 0.5f * dt;
+        p->vel[0] = on ? p->dash_v[0] : 0.f;
+        p->vel[1] = on ? p->dash_v[1] : 0.f;
+        p->dash_t = on ? gm_maxf(p->dash_t - dt, 0.25f * dt) : 0.f;
     }
 
     if (p->swimming) {

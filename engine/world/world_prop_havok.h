@@ -127,7 +127,7 @@ static const OskPropHavokSeq kPhPushSeq[] = {
     {"StartRotate02", 0.f, -90.f, 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0}, {"StartRotate03", 0.f, -180.f, 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0}, {"StartRotate04", 0.f, -270.f, 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0}}
 static const OskPropHavokSeq kPhBlood1[] = PH_BLOOD(PH_S("QSTSkyhavenBloodSeal04")), kPhBlood2[] = PH_BLOOD(PH_S("QSTSkyhavenBloodSeal03")),
                              kPhBlood3[] = PH_BLOOD(PH_S("QSTSkyhavenBloodSeal02")), kPhBlood4[] = PH_BLOOD(PH_S("QSTSkyhavenBloodSeal01"));
-/* Single parts of these move and have no mesh of their own in the paks: their time and their events are the game's. */
+/* Single parts of these move: their time and events are here, their ways in 'PHVC' (osk_prop_havok_parts). */
 static const OskPropHavokSeq kPhButtonSeq[] = {
     {"Open", .3333f, 0.f, 0.f, NULL, NULL, NULL, {{0.f, PH_S("QSTAstrolabeButtonOpen")}, {-0.f, "Trans01"}, {-0.f, "Done"}}, 0},
     {"Close", .3333f, 0.f, 0.f, NULL, NULL, NULL, {{0.f, PH_S("QSTAstrolabeButtonOpen")}, {-0.f, "Trans02"}, {-0.f, "Done"}}, 0},
@@ -300,6 +300,66 @@ static inline u32 osk_prop_havok_build(const char *project, int passable, void *
             tk[texts].name = names, sq[i].text_count++;
             memcpy(nm + names, s->ev[k].name, el), names += el;
         }
+    }
+    return o.total_size;
+}
+/* The payload `graph` (osk_prop_havok_build) of a model whose parts move each their own way: the tracks of `parts` ('PHVC' of
+ * doors.osk: sequences of the same names) instead of the whole model's turn; names, times and events stay. A sequence `parts` does
+ * not have stands as the model lies. Returns the size, 0 = `parts` is not sound. mem NULL: only the size. */
+static inline u32 osk_prop_havok_parts(const void *graph, const void *parts, u32 size, void *mem, u32 cap) {
+    const OskPropAnimHeader *g = (const OskPropAnimHeader *)graph, *p = (const OskPropAnimHeader *)parts;
+    if (!g || !p || size < sizeof *p || p->magic != OSK_PROP_ANIM_MAGIC || p->version != OSK_PROP_ANIM_VERSION || p->total_size != size || !p->seq_count ||
+        (u64)p->seq_offset + (u64)p->seq_count * sizeof(OskPropSeq) > size || (u64)p->track_offset + (u64)p->track_count * sizeof(OskPropTrack) > size ||
+        (u64)p->key_offset + (u64)p->key_count * sizeof(OskPropKey) > size || !p->names_size || (u64)p->names_offset + p->names_size > size ||
+        ((const char *)parts)[p->names_offset + p->names_size - 1u])
+        return 0;
+    const u8 *a = (const u8 *)graph, *b = (const u8 *)parts;
+    const OskPropSeq *gs = (const OskPropSeq *)(const void *)(a + g->seq_offset), *ps = (const OskPropSeq *)(const void *)(b + p->seq_offset);
+    const OskPropTrack *pt = (const OskPropTrack *)(const void *)(b + p->track_offset);
+    const OskPropKey *pk = (const OskPropKey *)(const void *)(b + p->key_offset);
+    const u32 n = ps[0].track_count;
+    u32 keys = 0;
+    if (!n || n > OSK_PROP_TRACKS) return 0;
+    for (u32 i = 0; i < p->seq_count; i++)
+        if (ps[i].track_count != n || (u64)ps[i].track_first + n > p->track_count || ps[i].name >= p->names_size) return 0;
+    for (u32 i = 0; i < p->track_count; i++)
+        if ((u64)pt[i].key_first + pt[i].key_count > p->key_count) return 0;
+    OskPropAnimHeader o = *g;
+    u8 *m = (u8 *)mem;
+    for (int pass = 0; pass < 2; pass++) { /* how much it is, then what it is */
+        keys = 0;
+        for (u32 i = 0; i < g->seq_count; i++) {
+            const OskPropSeq *q = NULL;
+            for (u32 k = 0; k < p->seq_count && !q; k++)
+                if (!strcasecmp((const char *)a + g->names_offset + gs[i].name, (const char *)b + p->names_offset + ps[k].name)) q = &ps[k];
+            const f32 stretch = q && q->duration > 0.f ? gs[i].duration / q->duration : 1.f;
+            for (u32 t = 0; t < n; t++) {
+                const OskPropTrack *from = &pt[(q ? q : ps)->track_first + t];
+                const u32 nk = q ? from->key_count : 0;
+                if (pass) {
+                    OskPropTrack *to = (OskPropTrack *)(void *)(m + o.track_offset) + i * n + t;
+                    OskPropKey *kk = (OskPropKey *)(void *)(m + o.key_offset) + keys;
+                    *to = *from, to->key_first = keys, to->key_count = nk;
+                    for (u32 k = 0; k < nk; k++) kk[k] = pk[from->key_first + k], kk[k].t *= stretch;
+                }
+                keys += nk;
+            }
+            if (pass) {
+                OskPropSeq *to = (OskPropSeq *)(void *)(m + o.seq_offset) + i;
+                *to = gs[i], to->track_first = i * n, to->track_count = (u16)n;
+            }
+        }
+        if (pass) break;
+        o.track_count = g->seq_count * n, o.key_count = keys;
+        o.key_offset = o.track_offset + o.track_count * (u32)sizeof(OskPropTrack);
+        o.text_offset = o.key_offset + o.key_count * (u32)sizeof(OskPropKey);
+        o.names_offset = o.text_offset + o.text_count * (u32)sizeof(OskPropTextKey);
+        o.total_size = o.names_offset + o.names_size;
+        if (!mem) return o.total_size;
+        if (cap < o.total_size) return 0;
+        memcpy(m, &o, sizeof o);
+        memcpy(m + o.text_offset, a + g->text_offset, g->text_count * sizeof(OskPropTextKey));
+        memcpy(m + o.names_offset, a + g->names_offset, g->names_size);
     }
     return o.total_size;
 }

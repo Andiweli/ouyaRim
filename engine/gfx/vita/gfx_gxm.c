@@ -1082,22 +1082,25 @@ f32 osk_gfx_scene_luma(f32 *shown) {
     const u32 *px = (const u32 *)g_gfx.disp_mem[b].ptr;
     const int phase = px && w >= 64u && h >= 64u ? osk_luma_phase(&s_luma, f) : -1;
     if (phase >= 0) {
-        u32 r = 0, g = 0, bl = 0, full = 0;
+        u32 r = 0, g = 0, bl = 0, full = 0, r0 = 0, g0 = 0, b0 = 0;
         for (u32 j = 0; j < OSK_LUMA_GY; j++)
             for (u32 i = 0; i < OSK_LUMA_GX; i++) {
                 u32 x, y, c[OSK_LUMA_RUN];
                 osk_luma_point((u32)phase, i, j, w, h, &x, &y);
                 vst1q_u32(c, vld1q_u32(px + y * stride + x)); /* 4 pixels cost one read of uncached memory */
                 for (u32 k = 0; k < OSK_LUMA_RUN; k++) {
-                    r += c[k] & 0xFFu, g += (c[k] >> 8) & 0xFFu, bl += (c[k] >> 16) & 0xFFu;
-                    full += ((c[k] >> 8) & 0xFFu) > 250u;
+                    const u32 cr = c[k] & 0xFFu, cg = (c[k] >> 8) & 0xFFu, cb = (c[k] >> 16) & 0xFFu;
+                    r += cr, g += cg, bl += cb;
+                    r0 += cr < 2u, g0 += cg < 2u, b0 += cb < 2u;
+                    full += cg > 250u;
                 }
             }
         const f32 n = (f32)(OSK_LUMA_GX * OSK_LUMA_GY * OSK_LUMA_RUN);
-        /* black is the emulator, which does not show the CPU its pictures (or a black screen: nothing to learn) */
+        /* nothing but black from the start on is the emulator, which does not show the CPU its pictures */
         /* Mild clipped-sky headroom estimate (0.12 prevents bright sky patches from inflating luma to 0.65 and darkening faces). */
-        if (r | g | bl)
-            osk_luma_add(&s_luma, f, (0.2125f * (f32)r + 0.7154f * (f32)g + 0.0721f * (f32)bl) / (255.f * n) + 0.12f * (f32)full / n);
+        if ((r | g | bl) || s_luma.n)
+            osk_luma_add(&s_luma, f, (0.2125f * (f32)r + 0.7154f * (f32)g + 0.0721f * (f32)bl) / (255.f * n) + 0.12f * (f32)full / n,
+                         (0.2125f * (f32)r0 + 0.7154f * (f32)g0 + 0.0721f * (f32)b0) / n);
     }
     return osk_luma_scene(&s_luma, shown);
 }

@@ -23,6 +23,7 @@
 #include "magic/magic.h"
 #include "platform/input.h"
 #include "save/save.h"
+#include <osk/records_dialogue.h>
 
 struct OskCollisionWorld;
 
@@ -98,6 +99,7 @@ typedef struct AppMagicFrame {
     const u32 *cap_ref;
     u32 cap_n;
     int interior;            /* appended: in an interior cell (Detect Life range, Storm Call, Clear Skies) */
+    int free;                /* spells cost nothing (tgm) */
 } AppMagicFrame;
 
 /* The player's staff (WEAP animation type 8) in a hand (0 left, 1 right): its enchantment (ENCH) casts with that hand's
@@ -111,6 +113,9 @@ int app_magic_set_staff(int hand, u32 weapon, u32 ench);
  * leaving its hand (OSK_ACTOR_CEV_CAST / HEAL / STAFF, at = the target's feet): cast through engine/magic. */
 f32 app_magic_npc_combat(u32 ref, u32 npc, const OskActorValues *av, f32 *near);
 int app_magic_npc_cast(u32 ref, u32 ev, u32 form, const f32 at[3]);
+/* `ref` breathes on the player for `dt` seconds: the spell of the shout's first word (a dragon's three are the same),
+ * with its damage a second, what it drains, slows and is resisted by. first: the breath has just reached the player. */
+int app_magic_breath(u32 ref, u32 shout, f32 dt, const f32 at[3], const f32 dir[3], int first);
 void app_magic_init(const AppMagicInit *init);
 void app_magic_shutdown(void);
 int app_magic_cast_now(u32 spell, const f32 pos[3]); /* the player's spell takes effect at pos (tests, console): effects applied */
@@ -129,7 +134,11 @@ void app_magic_filter_input(OskInput *in, const OskGameSettings *s, f32 dt, int 
 /* SELECT + SQUARE (main_vita; SELECT alone held = I1 inventory): toggles the magic menu. */
 void app_magic_menu_toggle(void);
 int app_magic_menu_open(void);
-void app_magic_weapon_taken(void); /* a weapon came into the hand: the spell there goes */
+void app_magic_weapon_taken(void); /* a weapon came into the right hand: the spell there goes */
+u32 app_magic_held(int hand); /* the spell in it, 0 none */
+void app_magic_hand_taken(int hand); /* the same for either (OSK_APP_HAND_*) */
+/* The weapon a Bound Weapon spell on the player conjures (WEAP), 0 none; which hands cast it (bit 0 left, 1 right; 0 unknown). */
+u32 app_magic_bound(u32 *spell, u32 *hands);
 /* Split-frame update (zero 1-frame hand/FX lag): call app_magic_pre_body() before osk_body_update() so the skeleton
  * poses the new cast state on frame 0, then app_magic_post_body() after osk_body_update() so FX anchor to the fresh
  * hand bone positions. app_magic_frame() runs both sequentially for callers without a split body pass. */
@@ -150,11 +159,17 @@ const char *app_magic_status(void);
 const OskMagic *app_magic_state(void);
 struct OskPerkOwner;
 void app_magic_set_perks(const struct OskPerkOwner *o);
+/* The perk entries of anybody else, and how a condition is asked (the abilities that go by what is worn). */
+void app_magic_set_people(const struct OskPerkOwner *(*perks)(u32 ref), int (*cond)(void *user, const OskRecCond *c, u32 subject));
+/* The worn armour or the perks changed: which of the player's abilities count now. */
+void app_magic_abilities_refresh(void);
+/* The perks that effects at work on somebody bring (MGEF DATA perk: Berserker Rage, Dragonhide, the Blades' blessing). */
+u32 app_magic_effect_perks(u32 ref, u32 *out, u32 cap);
 f32 app_magic_ward_absorb(f32 incoming_damage, int *ward_broke, f32 *magicka_restored);
 f32 app_magic_av_bonus(u32 target, s32 skyrim_av);
 /* Regen AVs an NPC's race and own abilities change, in this order: HealRate, MagickaRate, StaminaRate,
- * CombatHealthRegenMult, HealRateMult, MagickaRateMult, StaminaRateMult. 0 while its spell list is still on the way. */
-#define APP_MAGIC_REGEN_AVS 7
+ * CombatHealthRegenMult, HealRateMult, MagickaRateMult, StaminaRateMult, UnarmedDamage, DamageResist. 0 while its spell list is still on the way. */
+#define APP_MAGIC_REGEN_AVS 10
 int app_magic_npc_regen(u32 ref, f32 out[APP_MAGIC_REGEN_AVS]);
 /* The player's own abilities and magic effects on one of those AVs (stones and blessings come through OskBlessings). */
 f32 app_magic_player_regen_av(s32 skyrim_av);
@@ -176,8 +191,6 @@ f32 app_magic_weapon_speed_mult(u32 ref, int ranged, int enchanted); /* Elementa
 f32 app_magic_night_eye(void);                          /* 0..1 weight for the night eye grade */
 f32 app_magic_light_mult(u32 ref);                      /* Darkness: light level on the actor */
 f32 app_magic_camera_shake(f32 out[3]);                 /* Concussion: pitch, yaw, roll offsets */
-int app_magic_disguise(u32 ref, u32 *faction);
-void app_magic_break_disguise(u32 ref);
 /* Creature type of an actor as the spell conditions see it (OSK_MTGT_*; TYPED when its race is known). */
 u8 app_magic_actor_type(u32 ref);
 /* Vampirism and the two forms: the stage's powers join the list (Sight, Servant, Seduction, Embrace, Vampiric Drain), the
@@ -210,6 +223,10 @@ u32 app_magic_dispel(u32 ref, u32 spell);
 u32 app_magic_script_cast(u32 caster, u32 spell, u32 target, AppMagicHitFn hit);
 /* What an enchanted weapon (ENCH) does to whom it strikes, on top of the blow; caster and hit as above. */
 u32 app_magic_enchant_strike(u32 caster, u32 ench, u32 target, AppMagicHitFn hit);
+u64 app_magic_enchant_art(u32 ench); /* the model an enchantment puts on its weapon, 0 = none */
+int app_magic_hand_spell(int hand); /* 1 = the player has a spell (no staff) in that hand (0 left, 1 right) */
+f32 app_magic_spell_damage(u32 spell); /* what it takes from a thing it strikes: its strongest effect that takes health */
+int app_magic_cast_sound(u32 spell); /* how loud the player casts it: 0 loud, 1 normal, 2 silent, 3 very loud, -1 unheard (Quiet Casting) */
 int app_magic_casting(void); /* the player: 0 not, 1 casts, 2 the same spell with both hands */
 /* A hazard that was placed in the world (record PHZD). known: 1 = its record and spell are there (read now, at the start).
  * stands: it burns on for a moment at pos, nobody's in particular; call it again at least every second. */
