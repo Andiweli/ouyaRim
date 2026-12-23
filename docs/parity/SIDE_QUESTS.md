@@ -4,7 +4,7 @@ Written by `scripts/side_quests.py` (osk-sim, the whole game code on the compute
 *finished*: from its own start to its end. *finished, helped*: the same, but he could not do one thing himself (press a thing he never had
 under the crosshair, get through to somebody, find the way on foot), so it was done for him; that is not counted as finished.
 
-**39 of 385 finish by themselves**, 6 with a hand, 11 stop on the way, 5 do not begin, 324 not played yet.
+**41 of 385 finish by themselves**, 7 with a hand, 8 stop on the way, 5 do not begin, 324 not played yet.
 
 ## Companions: 7 of 25
 
@@ -16,7 +16,7 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | C03 | finished | 1 5 10 15 20 25 30 200 |  |
 | C04 | finished | 1 10 30 200 |  |
 | C05 | finished | 10 20 200 |  |
-| C06 | stuck | 10 17 18 20 30 35 40 50 60 65 70 200 |  |
+| C06 | finished, helped | 10 17 18 20 30 35 40 50 60 65 70 200 | set down behind the door 1120 units on: no way there on foot |
 | CR01 | stuck | 1 | stage 1, running: no way on, at (140 -26 -5884) cell 00000000 world 0001a26f |
 | CR02 | stuck | 1 | stage 1, running: no way on, at (140 -26 -5884) cell 00000000 world 0001a26f |
 | CR03 | not begun |  | stage 0, not running: no way on, at (140 -26 -5884) cell 00000000 world 0001a26f |
@@ -74,7 +74,7 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | MG03_dunFellglowKeepQST | not played | | |
 | MGRitual05 | not played | | |
 
-## Thieves Guild: 7 of 34
+## Thieves Guild: 8 of 34
 
 | quest | state | stages | reason |
 |---|---|---|---|
@@ -97,7 +97,7 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | TG07 | finished | 10 20 25 30 40 42 50 60 200 |  |
 | TG08A | finished | 10 15 20 25 30 35 40 42 45 47 50 52 55 60 70 200 |  |
 | TG08B | finished, helped | 10 20 30 35 37 40 41 45 50 60 200 | 000527e8 (base 000bddc1, 154 away, -51 up) never under the crosshair |
-| TG09 | stuck | 10 20 30 40 45 50 60 70 | stage 70, running: 2400 s without a new stage, at (1384 -567 -996) cell 0002e521 world 0000003c; open: 25; 70 |
+| TG09 | finished | 10 20 30 40 45 50 60 70 200 |  |
 | TGBan | not played | | |
 | TGCrown | not played | | |
 | TGLeadership | not played | | |
@@ -113,7 +113,7 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | TGTQ03 | not played | | |
 | TGTQ04 | not played | | |
 
-## Dark Brotherhood: 24 of 40
+## Dark Brotherhood: 25 of 40
 
 | quest | state | stages | reason |
 |---|---|---|---|
@@ -130,7 +130,7 @@ under the crosshair, get through to somebody, find the way on foot), so it was d
 | DB08 | finished | 2 4 6 10 20 30 200 255 |  |
 | DB09 | finished | 5 10 20 25 30 40 50 60 70 200 255 |  |
 | DB10 | finished | 10 15 30 35 40 50 55 60 70 80 200 255 |  |
-| DB11 | stuck | 5 10 15 |  |
+| DB11 | finished | 5 10 15 20 50 60 80 200 |  |
 | DBDestroy | not played | | |
 | DBEviction | not played | | |
 | DBRecurringControlQuest | not played | | |

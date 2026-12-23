@@ -24,6 +24,26 @@ LINES = {  # quests that follow each other (the rest are played one by one)
     "stormcloak": ("Civil War", "CW00B CW01B CW02B CWMission04"),
 }
 
+# What only a member can do starts from the save of his line: (its save, the quests' beginnings). First match wins.
+AFTER = [
+    ("companions/C03", "C02 CR01 CR02 CR03 CR04 CR05 CR06 CR07 CR08 CompanionsRadiantMiscObjective"),
+    ("companions/end", "CR C00Vilkas CompanionsMisc DA02KillObj"),
+    ("college/MG05", "MGR20 MGR01 MGR02 MGR1 MGRAppBrelyna01 MGRAppJzargo01 MGRAppOnmund01 MGRArniel01 MGRRogue"),
+    ("college/end", "MGR"),
+    ("thieves/TG04", "TGRBE TGRDU TGRFO TGRGF TGRHC TGRNT TGRSL TGTQ TG04 TGLarceny TGCrown"),
+    ("thieves/end", "TGFence TGLeadership TGBan TG00M"),
+    ("brotherhood/end", "DBRecurring DBrecurring DarkBrotherhoodSanctuaryRepair DBTorture"),
+    ("brotherhood/DB03", "DBOlava"),
+    ("imperial/end", "CW03 CWM CWO CWR CWS CWF CWC CWP"),
+]
+
+
+def start_of(q):
+    for save, names in AFTER:
+        if any(q.startswith(n) for n in names.split()):
+            return f"{SIDE}/saves/{save}.sav"
+    return START
+
 
 NO_END = set()  # quests that no stage completes: they just stop
 
@@ -133,7 +153,10 @@ def run_all(o, todo, res, rf):
     while todo or live:
         while todo and len(live) < o.jobs:
             n, line = todo.pop(0)
-            sv, first = START, 0
+            sv, first = START if len(line) > 1 else start_of(n), 0
+            if not os.path.exists(sv):
+                print(f"{n}: no {sv} yet (its line has not come that far), from the general save", flush=True)
+                sv = START
             if len(line) > 1 and not o.fresh:  # (on from the last quest of the line that has a save and is not finished)
                 while o.start in line and first < line.index(o.start) and os.path.exists(f"{SIDE}/saves/{n}/{o.start}.sav"):
                     first = line.index(o.start)
@@ -165,6 +188,9 @@ def run_all(o, todo, res, rf):
             res.clear()
             res.update(json.load(open(rf)) if os.path.exists(rf) else {})
             crash = p.returncode not in (0, None, -15)
+            f = f"{d}/new/end.sav"
+            if os.path.exists(f) and R.get(line[-1], {}).get("state") == "finished":
+                os.replace(f, f"{d}/end.sav")
             for q in line[first:]:
                 r = R.get(q, dict(state="", began="", stages=[], byhand=[], why="", open=[]))
                 r["state"] = r["state"] or ("stuck" if r["stages"] or r["began"] else "not begun")
