@@ -365,7 +365,12 @@ int osk_q_form_has_keyword(OskQuestSys *qs, u32 f, u32 kw) {
     if (qs->t.npc) {
         const OskRecNpc *np = (const OskRecNpc *)osk_rec_find(qs->t.npc, osk_q_ref_base(qs, f));
         if (!np) np = (const OskRecNpc *)osk_rec_find(qs->t.npc, f);
+        if (f == OSK_PLAYER_REF) return osk_q_race_has_keyword(qs, osk_q_race_of(qs, f), kw); /* (a werewolf is no ActorTypeNPC) */
         if (np && osk_q_npc_has_keyword(qs, np, kw)) return 1;
+        /* the race the actor really has: a levelled list among its templates ends the chain above (a bandit was no
+         * ActorTypeNPC, a draugr no ActorTypeUndead), and scripts change it */
+        const u32 race = np || osk_q_ref_base(qs, f) ? osk_q_race_of(qs, f) : 0;
+        if (race && osk_q_race_has_keyword(qs, race, kw)) return 1;
     }
     const u32 base = osk_q_fdir(qs, f) ? f : osk_q_ref_base(qs, f);
     return osk_q_item_has_keyword(qs, base, kw) > 0; /* weapons, armour, potions, books ... */

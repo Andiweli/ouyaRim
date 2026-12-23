@@ -2135,6 +2135,12 @@ int main(void) {
             shortcut = OSK_MENU_SHORTCUT_NONE;
             if (!osk_ui_active()) in.pressed &= ~(u32)OSK_BTN_UP;
         }
+        if (osk_app_beast_form() && !osk_ui_active()) { /* a werewolf has no bag, spells or favorites: it waits, looks and pauses */
+            const int menu = shortcut == OSK_MENU_SHORTCUT_MAGIC || shortcut == OSK_MENU_SHORTCUT_INVENTORY || shortcut == OSK_MENU_SHORTCUT_TWEEN;
+            if (menu || (in.pressed & OSK_BTN_UP)) osk_app_beast_refuses();
+            if (menu) shortcut = OSK_MENU_SHORTCUT_NONE;
+            in.pressed &= ~(u32)OSK_BTN_UP;
+        }
         if (rm_frame(&in, dt)) {
             memset(&in, 0, sizeof in); /* T-CHARGEN: the race menu owns the pad; the world keeps running */
         } else if (!osk_ui_active() && osk_app_magic_menu_open()) {

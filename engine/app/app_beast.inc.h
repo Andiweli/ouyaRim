@@ -9,7 +9,7 @@
 #define BEAST_IDLE_CHANGE 0x0002A59Du /* IdleWerewolfTransformation */
 #define BEAST_IDLE_FEED 0x000D23B7u   /* SpecialFeeding */
 #define BEAST_BACK_TIME 0x0002BA19u   /* GLOB PlayerWerewolfShiftBackTime, in days passed */
-#define BEAST_FEED_LABEL "Feed"
+#define BEAST_FEED_SPELL 0x000EC357u /* WerewolfFeed: 50 health */
 #define BEAST_WISH_S 0.35f            /* a blow asked for a little early still comes */
 
 static struct {
@@ -67,6 +67,7 @@ static int beast_shown(void) {
     return BF.on && BF.ref && osk_actors_get_loaded(BF.ref, &as) && as.loaded;
 }
 int osk_app_beast_form(void) { return osk_quest_app_sys() && osk_quest_beast_form(osk_quest_app_sys()); }
+void osk_app_beast_refuses(void) { cb_named_sound("UIMenuCancel", A.player.pos); }
 
 static void beast_actor(int on) {
     if (on && !BF.ref) {
@@ -207,7 +208,7 @@ static void beast_input(OskInput *in, f32 dt) {
     u32 no = s->btn_block | s->btn_attack | s->btn_ready | s->btn_sneak | s->btn_view;
     if (osk_beast_rooted(&BF.b, &ahead)) no |= s->btn_jump | s->btn_sprint;
     in->buttons &= ~no, in->pressed &= ~no;
-    if (app_magic_howl_asked()) BF.howls = 1;
+    if (app_magic_howl_asked()) BF.howls = 1, OSK_LOGI("beast: howls");
 }
 
 /* ---- what it does */
@@ -265,6 +266,7 @@ static void beast_step(f32 dt) {
     if (BF.b.state == OSK_BEAST_ST_ATTACK && (was != OSK_BEAST_ST_ATTACK || BF.b.attack != attack || BF.b.t < t)) { /* a blow begins */
         const OskBeastBlow *bl = osk_beast_blow(BF.b.attack);
         BF.wish = 0;
+        OSK_LOGI("beast: blow %u", (unsigned)BF.b.attack);
         CB.pc.attacks++, CB.pc.combat_t = 0.f;
         if (bl->stamina > 0.f) osk_av_spend(&CB.pc.av, OSK_AV_STAMINA, osk_combat_power_attack_cost_ex(0.f, bl->stamina, 0, &CB.gmst), &CB.gmst);
     }
@@ -326,7 +328,9 @@ static int beast_feed(u32 body) { /* CROSS at a body */
     if (osk_quest_werewolf_feeds(osk_quest_app_sys(), body)) {
         f32 heal = 0.f;
         BF.feeds = 1;
-        if (osk_blessings_beast_feed_corpse(&s_bless, 1, 0, &heal) && heal > OSK_BEAST_FEED_HEALTH) /* (the script gives the rest) */
+        s_script_caster = 0x14u;
+        app_magic_script_cast(0x14u, BEAST_FEED_SPELL, 0x14u, script_spell_hit); /* (the script casts it too: only its events come of that) */
+        if (osk_blessings_beast_feed_corpse(&s_bless, 1, 0, &heal) && heal > OSK_BEAST_FEED_HEALTH) /* Gorging */
             CB.pc.av.cur[0] = fminf(CB.pc.av.base[0], CB.pc.av.cur[0] + heal - OSK_BEAST_FEED_HEALTH);
         OSK_LOGI("app: the werewolf feeds on %08x", (unsigned)body);
     }

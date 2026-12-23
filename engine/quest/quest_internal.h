@@ -726,6 +726,7 @@ void osk_q_start_walk(OskQuestSys *qs, u32 quest, SmWalk *w); /* the walk goes o
 void osk_q_story_resume(OskQuestSys *qs, SmWalk *w, u32 quest, int started);
 u32 osk_q_reftype_count(OskQuestSys *qs, u32 loc, u32 ref_type, int dead); /* T-QUEST8: alive / dead actors of a location ref type */
 int osk_q_race_has_keyword(const OskQuestSys *qs, u32 race, u32 kw);
+u32 osk_q_race_of(OskQuestSys *qs, u32 ref); /* of an actor, as scripts changed it (Actor.SetRace) */
 int osk_q_form_has_keyword(OskQuestSys *qs, u32 form, u32 kw); /* any form: own, base, race keywords */
 int osk_q_npc_has_keyword(const OskQuestSys *qs, const OskRecNpc *n, u32 kw); /* the NPC's own keywords and its race's */
 int osk_q_quest_ran(const OskQuestSys *qs, u32 quest); /* T-QUEST3: started at least once (QS_STARTED) */
