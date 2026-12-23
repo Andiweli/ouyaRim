@@ -3717,7 +3717,7 @@ static void looks_tick(void) {
     for (u32 i = 0; i < n; i++) { /* whom Detect Life / Dead shows */
         const f32 dx = as[i].pos[0] - A.player.pos[0], dy = as[i].pos[1] - A.player.pos[1], dz = as[i].pos[2] - A.player.pos[2];
         const u32 sh = as[i].loaded && !as[i].dead ? app_magic_detects(as[i].ref_id, sqrtf(dx * dx + dy * dy + dz * dz)) : 0;
-        if (sh) worn_want(as[i].ref_id, sh, OSK_LAYER_BODY, 0.3f);
+        if (sh) worn_want(as[i].ref_id, sh, OSK_LAYER_BODY, 0.3f, 0.f);
     }
     for (u32 i = 0, done = 0; i < n && done < 4; i++) {
         u32 k = 0;
