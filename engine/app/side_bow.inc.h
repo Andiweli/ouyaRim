@@ -4,7 +4,9 @@
 #define BOT_BOW_FAR 1700.f /* cb_player_aim looks for a mark up to 1800 off */
 static struct { u32 ref, tried, aside; /* aside: not the one he is after, only one who stands out of his reach */ int spot_ok; f32 spot[3], draw, unseen_t, t, there_t; } s_bot_bow;
 static void bot_bow_stop(void) { memset(&s_bot_bow, 0, sizeof s_bot_bow); }
+static u32 s_bow_vain, s_bow_vain_new; /* his arrows did nothing to this one (Hevnoraak on his dais): to him on foot */
 static int bot_bow_start(u32 ref) {
+    if (ref == s_bow_vain) return 0;
     const OskInventory *inv = osk_inv_player();
     OskItemInfo it;
     u32 bow = 0, arrows = 0;
@@ -89,6 +91,14 @@ static int bot_bow(OskInput *in, f32 dt) {
         return 0;
     }
     s_bot_bow.unseen_t = 0.f;
+    if (s_bot_bow.aside == 1u) {
+        static u32 of, hits;
+        static f32 vain;
+        const OskCombatant *c = osk_combatant_get(s_bot_bow.ref);
+        if (s_bot_bow.ref != of || !c || c->hits_taken != hits || s_bot_bow.t <= dt) vain = 0.f;
+        of = s_bot_bow.ref, hits = c ? c->hits_taken : 0u;
+        if ((vain += dt) > 16.f) { s_bow_vain = of, s_bow_vain_new = 1, vain = 0.f, bot_bow_stop(); return 0; }
+    }
     in->buttons = in->pressed = 0;
     in->lx = in->ly = 0.f;
     const f32 dx = as.pos[0] - A.player.pos[0], dy = as.pos[1] - A.player.pos[1], l = hypotf(dx, dy) + 1.f;

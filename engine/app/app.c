@@ -7122,10 +7122,12 @@ static void cb_autoplay(OskInput *in, f32 dt) {
     f32 dx = CB.caps[best].feet[0] - A.player.pos[0], dy = CB.caps[best].feet[1] - A.player.pos[1];
     static f32 round[3], round_t; /* (a wall between them: the test player goes round it, by the way he would walk) */
     static int rounds;
+    static f32 brink_t; /* (a drop between them: held at its edge, he goes by the way too) */
+    brink_t = fmaxf(0.f, brink_t - dt * 0.2f);
     if (s_bot && !CB.cap_dragon[best] && (round_t -= dt) <= 0.f) {
         static f32 pts[OSK_NAV_MAX_PATH][3];
         round_t = 0.4f, rounds = 0;
-        const u32 n = cb_walled(A.player.pos, 128.f, CB.caps[best].feet, CB.caps[best].height) ? osk_nav_find_path(A.player.pos, CB.caps[best].feet, pts, OSK_NAV_MAX_PATH) : 0;
+        const u32 n = brink_t > 1.f || cb_walled(A.player.pos, 128.f, CB.caps[best].feet, CB.caps[best].height) ? osk_nav_find_path(A.player.pos, CB.caps[best].feet, pts, OSK_NAV_MAX_PATH) : 0;
         for (u32 i = 0; i < n && !rounds; i++) if (hypotf(pts[i][0] - A.player.pos[0], pts[i][1] - A.player.pos[1]) > 45.f) memcpy(round, pts[i], 12), rounds = 1;
     }
     static f32 round_for; /* (who stands against a wall can be struck all the same: by turns) */
@@ -7163,7 +7165,8 @@ static void cb_autoplay(OskInput *in, f32 dt) {
                  (double)A.player.pos[0], (double)A.player.pos[1], (double)A.player.pos[2]);
     const f32 rise = s_bot ? CB.caps[best].feet[2] - A.player.pos[2] : 0.f; /* (one further up the slope: nearer than on the level) */
     if (d > osk_pcombat_reach(&CB.pc, &CB.gmst) * 0.8f + CB.caps[best].radius || (fabsf(rise) > 90.f && d > CB.caps[best].radius + 30.f)) {
-        if (!(s_bot && bot_brink(want))) in->ly = d > 600.f ? 1.f : 0.6f; /* (he does not walk off Kilkreath's bridges after an enemy below) */
+        if (s_bot && bot_brink(want)) brink_t = fminf(brink_t + dt * 1.2f, 3.f);
+        else in->ly = d > 600.f ? 1.f : 0.6f; /* (he does not walk off Kilkreath's bridges after an enemy below) */
         return;
     }
     if (s_bot) { /* the test player does not swing through a friend standing in front (MQ203 70: Esbern stepped between him
@@ -15143,6 +15146,7 @@ static void mq_frame(f32 dt) {
         if (!hc || holds != h_ref || s_bot_struck_t < 6.f) h_ref = holds, /* (he is busy with the one's helpers: Korvanjund's draugr) */
             h_hits = hc ? hc->hits_taken : 0u, h_t = 0.f;
         else if (hc->hits_taken != h_hits) h_hits = hc->hits_taken, h_t = 0.f;
+        else if (s_bow_vain == holds && s_bow_vain_new) h_t = 0.f, s_bow_vain_new = 0; /* (the time with the bow does not count) */
         else if ((h_t += dt) > 7.f && ((s_bow_even = h_t > 16.f ? holds : 0u), h_t - dt <= 7.f || (h_t > 16.f && h_t - dt <= 16.f)) && s_mq_line && !s_bot_bow.ref && !s_side_kill && !osk_quest_brawls(qs, 0x14u) &&
                  !(osk_quest_actor_protection(qs, holds) & (OSK_QACT_ESSENTIAL | OSK_QACT_PROTECTED)) && !bot_bow_near() && bot_bow_start(holds)) s_bot_bow.aside = 1; /* as a player would */
         else if (h_t > (s_bot_bow.aside ? 45.f : 25.f)) { /* (40 s: Alftand's two halls held 13 such, 900 s of the stage's 2400) */

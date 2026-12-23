@@ -14,7 +14,7 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. From one place to another he goes as by fast travel, whether he has been there or not. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**341 of 365 are played to the end**, 13 more with a hand, 11 are not; 20 are cut.
+**342 of 365 are played to the end**, 12 more with a hand, 11 are not; 20 are cut.
 
 ## Companions: 21 of 22
 
@@ -84,7 +84,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MG03_dunFellglowKeepQST | yes | 255 |  |
 | MGRitual05 | yes | 200 |  |
 
-## Thieves Guild: 29 of 34
+## Thieves Guild: 30 of 34
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -104,10 +104,10 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TG04 | yes | 200 |  |
 | TG05 | helped | 200 | helped in a fight: 00020a54 out of his reach 25 s, killed |
 | TG06 | yes | 200 |  |
-| TG07 | helped | 200 | set down behind the door 227 units on: no way there on foot |
+| TG07 | yes | 200 |  |
 | TG08A | yes | 200 |  |
 | TG08B | yes | 200 |  |
-| TG09 | helped | 200 | set down behind the door 428 units on: no way there on foot |
+| TG09 | helped | 200 | set down behind the door 504 units on: no way there on foot |
 | TGBan | yes | 200 |  |
 | TGCrown | no | 20 | stage 20, running: 2400 s without a new stage, at (2123 1630 -810) cell 000152c0 world 0000003c; open objective: 5 "Become a full member of the Thieves Guild"; 20 "Recover the Stones of Barenziah  (16/24)" |
 | TGLeadership | yes | 200 |  |
@@ -186,7 +186,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DA13 | yes | 100 |  |
 | DA14 | yes | 200 |  |
 | DA15 | yes | 200 |  |
-| DA16 | helped | 200 | set down behind the door 12464 units on: no way there on foot |
+| DA16 | helped | 200 | set down behind the door 12790 units on: no way there on foot |
 | DA01Intro | yes | 100 |  |
 | DA03Start | yes | 200 |  |
 | DA07intro | yes |  |  |
@@ -270,7 +270,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | dunFrostmereCryptQST | yes | 100 |  |
 | dunHunterQST | yes | 100 |  |
 | dunTrevasWatchQST | yes | 100 |  |
-| dunValthumeQST | helped | 60 | helped in a fight: 00015dda out of his reach 25 s, killed |
+| dunValthumeQST | helped | 60 | helped in a fight: 0004cf61 out of his reach 25 s, killed |
 | dunVolunruudQST | yes | 100 |  |
 
 ## Civil War: 15 of 19
@@ -402,8 +402,8 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | FreeformWinterholdA | cut | 20 | Birna's jar, which its last stage asks for, lies only in the developers' own container |
 | HousePurchase | yes |  |  |
 | JailQuest | yes |  |  |
-| RelationshipMarriage | no | 15 | stage 15, running: 2400 s without a new stage, at (-276 -1389 1) cell 00016a0e world 00037edf |
-| RelationshipMarriageFIN | no |  | did not begin: stage 0, not running: no way on, at (25570 -3984 -2983) cell 00000000 world 0001a26f |
+| RelationshipMarriage | no | 15 | stage 15, running: 2400 s without a new stage, at (-194 -910 1) cell 00016a0e world 00037edf |
+| RelationshipMarriageFIN | no |  | did not begin: stage 0, not running: no way on, at (25573 -3984 -2982) cell 00000000 world 0001a26f |
 | RoriksteadFreeform | yes | 30 |  |
 | SolitudeFreeform01 | yes | 200 |  |
 | SolitudeFreeform02 | yes | 200 |  |
