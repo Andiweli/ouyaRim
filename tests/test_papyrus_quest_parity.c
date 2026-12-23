@@ -1927,6 +1927,17 @@ static void town_things(void) {
     EXPECT(N0f("objectreference", "getpositionx", CRATE) == 300.f);
     N("objectreference", "moveto", CRATE, O(CHAIR), F(1), F(2), F(3), B(1));
     EXPECT(N0f("objectreference", "getpositionx", CRATE) == 1.f && N0f("objectreference", "getpositiony", CRATE) == 202.f && N0f("objectreference", "getpositionz", CRATE) == 53.f);
+    { /* while he is still being taken to a place, nothing stands there yet (Azura's last scene) */
+        const f32 back[3] = {0, 0, 0};
+        f32 at[3];
+        u32 w = 0, c = 0;
+        EXPECT(is(555 /* HasLoaded3D */, 0, 0, CRATE, 1.f));
+        N("objectreference", "moveto", PLAYER, O(CRATE), F(40), F(0), F(0), B(1));
+        EXPECT(is(555, 0, 0, CRATE, 0.f) && osk_quest_ref_position(W.qs, CRATE, at, &w, &c));
+        osk_quest_sys_set_player(W.qs, at, w, c);
+        EXPECT(is(555, 0, 0, CRATE, 1.f));
+        osk_quest_sys_set_player(W.qs, back, 0, CELL);
+    }
     N("objectreference", "moveto", CRATE, O(CHILD), F(0), F(0), F(0), B(1));
     EXPECT(N0u("objectreference", "getparentcell", CRATE) == CELL2 && is(32 /* GetInSameCell */, CHILD, 0, CRATE, 1.f) && is(32, ANNA, 0, CRATE, 0.f));
     N("objectreference", "reset", CRATE, O(0));

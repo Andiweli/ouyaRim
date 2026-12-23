@@ -85,6 +85,7 @@ static int feel_walks(const f32 from[3], f32 pts[][3], u32 n) {
     if (osk_nav_locate(from, &nz) && fabsf(nz - from[2]) > 80.f) return 0; /* (the floor under the one he stands on: Forelhost's shaft) */
     for (u32 i = 0; i < n; p = pts[i++]) {
         const f32 dz = fabsf(pts[i][2] - p[2]);
+        if (i < 2u && dz > 60.f && dz > 0.8f * hypotf(pts[i][0] - p[0], pts[i][1] - p[1])) return 0; /* (up out of a pool) */
         if (dz > 150.f && dz > 1.2f * hypotf(pts[i][0] - p[0], pts[i][1] - p[1])) return 0;
     }
     return 1;

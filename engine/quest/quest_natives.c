@@ -443,7 +443,7 @@ static int r_is_enabled(OskScriptCall *c, void *u) { return ret_b(c, !osk_quest_
 static int r_is_3d_loaded(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     u32 f = sref(qs, c);
-    return ret_b(c, f && !osk_quest_ref_disabled(qs, f) && osk_q_ref_loaded(qs, f));
+    return ret_b(c, f && osk_q_ref_has_3d(qs, f));
 }
 static int r_delete(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);

@@ -633,6 +633,7 @@ u32 osk_q_ref_base(const OskQuestSys *qs, u32 form);
 u32 osk_q_unique_ref(const OskQuestSys *qs, u32 npc); /* placed reference of a unique actor base (LCTN LCUN/ACUN), 0 none */
 int osk_q_ref_loc(const OskQuestSys *qs, u32 form, f32 pos[3], f32 rot[3], u32 *world, u32 *cell);
 int osk_q_ref_loaded(const OskQuestSys *qs, u32 form);
+int osk_q_ref_has_3d(const OskQuestSys *qs, u32 form);
 u32 *osk_q_kv(OskQuestSys *qs, u32 kind, u32 a, u32 b, int create);
 void osk_q_kv_remove(OskQuestSys *qs, u32 kind, u32 a, u32 b); /* frees the slot (and a version 1 slot of the key) */
 /* T-QUEST3 form lists ('FLST' table + FormList.AddForm): `form` (or a reference's base) is in `list`, nested lists

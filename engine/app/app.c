@@ -11721,7 +11721,8 @@ static void quest_step(f32 dt, const OskInput *in) {
     else if (s_default_act && !osk_dialogue_active() && DR.phase == OSK_APP_TRANSITION_NONE && osk_quest_is_furniture(osk_quest_app_sys(), s_default_act) &&
              !app_jail_bed(osk_quest_ref_base(osk_quest_app_sys(), s_default_act))) /* (Cidhna Mine's ore: MineOreScript puts the prisoner to bed) */
         (void)sit_use(s_default_act, 0);
-    s_default_act = 0;
+    /* (a talk asked for while he is still arriving waits for him: Azura's last words, DA01 90) */
+    if (DR.phase == OSK_APP_TRANSITION_NONE || !(osk_actors_get(s_default_act, &person) || osk_quest_is_talking_activator(osk_quest_app_sys(), s_default_act))) s_default_act = 0;
     perk_choice_frame();
     prop_anims_frame(dt);
     touches_frame(dt);
@@ -14794,6 +14795,7 @@ static void mq_frame(f32 dt) {
                 air = CB.cap_ref[i];
         }
         air_t = air ? air_t + dt : 0.f;
+        if (s_mq_line && air_t > 5.f && !s_bot_bow.ref && !bot_bow_near() && bot_bow_start(air)) s_bot_bow.aside = 2; /* (its wings carry it round him: arrows) */
         if (air_t > (s_mq_line ? 420.f : 180.f)) {
             MQ.assists++;
             OSK_LOGW("mq: ASSIST: dragon %08x fought for %.0f s, killed (assists %u)", (unsigned)air, (double)air_t, (unsigned)MQ.assists);
@@ -15439,6 +15441,13 @@ static void bot_gates(void) {
             gate_ref[n] = r->form_id, g[n++] = (OskNavGate){{r->sphere[0] - w[0] * cs, r->sphere[1] + w[0] * sn}, {r->sphere[0] + w[1] * cs, r->sphere[1] - w[1] * sn}, floor_z + 40.f};
             break;
         }
+    }
+    static const struct { u32 cell, ref; OskNavGate g; } k_gone[] = { /* the map leads over what is not there yet */
+        {0x15258u, 0xC6BBDu, {{840.f, 1400.f}, {1070.f, 1400.f}, 190.f}}}; /* (Ilinalta's Deep: the rubble falls when he has been at the far end) */
+    for (u32 i = 0; side_on() && i < OSK_ARRAY_COUNT(k_gone); i++) {
+        if (k_gone[i].cell != cell) continue;
+        for (u32 k = 0; k < n; k++) if (gate_ref[k] == k_gone[i].ref) { gate_ref[k] = gate_ref[--n], g[k] = g[n]; break; }
+        if (n < 64u && osk_quest_ref_disabled(osk_quest_app_sys(), k_gone[i].ref)) gate_ref[n] = k_gone[i].ref, g[n++] = k_gone[i].g;
     }
     static u32 was;
     u32 sum = n;
@@ -16334,7 +16343,9 @@ static void bot_frame(f32 dt) {
     static u32 was_for;
     if (side_on() && (was_for != BOT.t.alias_ref || hypotf(was[0] - A.player.pos[0], was[1] - A.player.pos[1]) > 350.f)) /* (there and back again is not lost) */
         was_for = BOT.t.alias_ref, was_t = 0.f, was[0] = A.player.pos[0], was[1] = A.player.pos[1];
-    if ((was_t += dt) > (side_on() ? 60.f : 25.f)) { /* no further than 25 s ago: set down where the way goes on */
+    f32 mesh_z; /* (swimming in a pit with the map's floor over him: he feels for the way out at once, Ilinalta's Deep) */
+    const int pit = side_on() && A.player.swimming && osk_nav_locate(A.player.pos, &mesh_z) && mesh_z - A.player.pos[2] > 80.f;
+    if ((was_t += dt) > (pit ? 8.f : side_on() ? 60.f : 25.f)) { /* no further than 25 s ago: set down where the way goes on */
         const f32 wx = was[0] - A.player.pos[0], wy = was[1] - A.player.pos[1];
         const f32 gx = BOT.t.pos[0] - A.player.pos[0], gy = BOT.t.pos[1] - A.player.pos[1];
         const f32 ux = way[0] - A.player.pos[0], uy = way[1] - A.player.pos[1];

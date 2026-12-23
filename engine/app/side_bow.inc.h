@@ -81,7 +81,7 @@ static int bot_bow(OskInput *in, f32 dt) {
     if (!s_bot_bow.ref) return 0;
     if ((s_bot_bow.t += dt) > 2.f && !CB.pc.ranged) { bot_bow_stop(); return 0; }
     const int sees = bot_bow_sees(&as);
-    if (s_bot_bow.aside && (osk_actors_is_dead(s_bot_bow.ref) || bot_bow_near() || s_bot_bow.t > 60.f || (!sees && s_bot_bow.unseen_t > 5.f))) { bot_bow_stop(); return 0; }
+    if (s_bot_bow.aside && (osk_actors_is_dead(s_bot_bow.ref) || bot_bow_near() || s_bot_bow.t > 60.f || (!sees && s_bot_bow.unseen_t > 5.f && s_bot_bow.aside < 2u))) { bot_bow_stop(); return 0; }
     if (!sees) {
         s_bot_bow.unseen_t += dt, s_bot_bow.draw = 0.f;
         if (s_bot_bow.spot_ok && hypotf(s_bot_bow.spot[0] - A.player.pos[0], s_bot_bow.spot[1] - A.player.pos[1]) < 140.f) s_bot_bow.there_t += dt;

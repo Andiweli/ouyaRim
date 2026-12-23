@@ -596,7 +596,7 @@ static int parity_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const Os
 #define RET(x) do { *v = (f32)(x); return 1; } while (0)
     switch (func) {
     /* what OskQuestWorldFns.condition did not know (things, people elsewhere, no world at all) */
-    case OSK_CF_HAS_LOADED_3D: RET(subj && !osk_quest_ref_disabled(qs, subj) && osk_q_ref_loaded(qs, subj));
+    case OSK_CF_HAS_LOADED_3D: RET(subj && osk_q_ref_has_3d(qs, subj));
     case OSK_CF_GET_ACTOR_VALUE_PERCENT: case OSK_CF_GET_HEALTH_PERCENTAGE: {
         f32 cur = 0.f, base = 0.f;
         const int av = func == OSK_CF_GET_HEALTH_PERCENTAGE ? OSK_AV_IDX_HEALTH : (int)p1;

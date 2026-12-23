@@ -607,6 +607,12 @@ int osk_q_ref_loaded(const OskQuestSys *qs, u32 form) {
     return gx >= px - r && gx <= px + r && gy >= py - r && gy <= py + r;
 }
 
+/* It stands there to be seen: not while a script's MoveTo is still taking the player to the place (Azura's last scene waits for
+ * Aranea at the shrine, and was over before he had left the Star). */
+int osk_q_ref_has_3d(const OskQuestSys *qs, u32 form) {
+    return (form == OSK_PLAYER_REF || qs->cfg.assume_loaded || !qs->player_move_pending) && !osk_quest_ref_disabled(qs, form) && osk_q_ref_loaded(qs, form);
+}
+
 int osk_quest_in_faction(OskQuestSys *qs, u32 actor, u32 faction) { return osk_q_faction_rank(qs, actor, faction) >= 0; }
 
 /* The other side of a load door (XTEL): one lock holds both. The data has it on one side only, for most shops the inside. */
