@@ -66,7 +66,7 @@ int osk_rec_lookup_open(OskRecLookup *t, u32 fourcc) {
     OskPak *pak = NULL;
     const OskPakEntry *e = osk_assets_find(osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0), &pak);
     if (!e || e->size < sizeof t->hdr) return 0;
-    if (osk_pak_read_sync(pak, e, 0, &t->hdr, sizeof t->hdr) != (s64)sizeof t->hdr || t->hdr.magic != OSK_RECORDS_MAGIC)
+    if (osk_pak_read_sync(pak, e, 0, &t->hdr, sizeof t->hdr) != (s64)sizeof t->hdr || !osk_rec_table_sound(&t->hdr, e->size))
         return 0;
     t->pak = pak;
     t->entry = e;
@@ -85,7 +85,7 @@ int osk_rec_lookup_open(OskRecLookup *t, u32 fourcc) {
         t->res_size = t->res ? n : 0;
     }
     if (t->res && t->res_off == 0 && !is_pool && t->hdr.key_kind != 0xFFFF && t->hdr.count &&
-        t->hdr.keys_offset + t->hdr.count * 4u <= e->size && (t->hdr.keys_offset & 3u) == 0) {
+        t->hdr.keys_offset + t->hdr.count * 4u <= e->size) {
         t->keys = (u32 *)(uintptr_t)(t->res + t->hdr.keys_offset); /* key column inside the resident copy */
         t->keys_shared = 1;
     } else if (t->hdr.key_kind != 0xFFFF && !is_pool && t->hdr.count) {

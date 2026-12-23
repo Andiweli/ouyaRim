@@ -413,6 +413,7 @@ void osk_q_actor_died(OskQuestSys *qs, u32 victim, u32 killer) {
 /* who killed whom, lately (the ragdoll takes the blow from the killer's side) */
 static struct { u32 victim, killer, source; } s_kills[16];
 static u32 s_kill_n;
+void osk_q_kills_forget(void) { memset(s_kills, 0, sizeof s_kills), s_kill_n = 0; } /* (a save is loaded: whoever died since lives) */
 u32 osk_quest_ref_killer(u32 victim) {
     for (u32 i = 0; i < OSK_ARRAY_COUNT(s_kills); i++)
         if (s_kills[i].victim == victim) return s_kills[i].killer;

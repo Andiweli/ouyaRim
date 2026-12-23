@@ -47,8 +47,10 @@ typedef struct OskPlayerCombat {
     f32 action_t;
     f32 action_len;          /* duration of the current action */
     f32 hit_t;               /* hit frame of the current attack */
+    f32 next_t;              /* ... and from when on the next one may follow it */
+    f32 speed_mult;          /* on top of the weapon's (Elemental Fury); 0 = 1 */
     u8 weapon_drawn, dead, swing_left, attack_held;
-    u8 attack_queued, hit_resolved, in_combat;
+    u8 attack_queued /* 1: right (or both), 2: the left hand's */, hit_resolved, in_combat;
     u8 ranged;               /* a bow is in hand */
     u8 has_ammo;             /* ... and arrows for it */
     u8 let_go;               /* the attack button was let go while the string was drawn */
@@ -117,7 +119,6 @@ typedef struct OskPlayerCombat {
     f32 bow_zoom;            /* osk_cperk_bow_zoom of the bow in hand (0 = Eagle Eye's 0.6) */
     f32 world_time;          /* the app's: how fast the world runs (0 = 1); dt is of its clock */
     f32 bow_held_s;          /* how long the attack button has been held: what the shot's power goes by */
-    f32 extra_speed_mult;    /* the app's: Elemental Fury (0 = 1) */
     u8 first_person;         /* the app's: whose release clip times the arrow */
     u8 shot_pending;         /* let go: the arrow leaves at the release clip's arrowRelease */
     u8 bash_pending;         /* bash_event to be, at the clip's HitFrame */

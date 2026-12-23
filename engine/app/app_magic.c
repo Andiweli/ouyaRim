@@ -135,7 +135,8 @@ static struct {
     char last_notice[96];
     f32 notice_t;
     struct { u32 ref; f32 remaining; } soul_trapped[MAX_SOUL_TRAPPED];
-    u32 bound_weapon;
+    u32 bound_weapon, bound_hands;
+    int loading;               /* a save puts the spells in the hands: the weapons stay as saved */
     f32 bound_remaining;
     f32 detect_life_radius, detect_life_remaining;
     u32 shout_n;
@@ -542,12 +543,16 @@ static void h_special(void *user, u32 id, const OskMagicSpecialEvent *e) {
     case OSK_MSPEC_BOUND_WEAPON:
         if (e->caster) break; /* the player's hands only */
         if (e->active) {
+            if (M.bound_weapon != e->assoc) M.bound_hands = 0;
+            for (int h = 0; h < OSK_MAGIC_HANDS; h++)
+                if (M.m.hand[h].spell && M.m.hand[h].spell->form_id == e->spell && M.m.hand[h].state != OSK_MAGIC_ST_IDLE) M.bound_hands |= 1u << h;
             M.bound_weapon = e->assoc;
             M.bound_remaining = e->duration > 0.f ? e->duration : 120.f;
             OSK_LOGI("magic: bound weapon %08x conjured (%.0f s)", (unsigned)e->assoc, (double)M.bound_remaining);
             magic_notice("Bound weapon conjured.");
         } else {
-            M.bound_weapon = 0;
+            if (M.bound_weapon != e->assoc) break; /* (another took its place) */
+            M.bound_weapon = M.bound_hands = 0;
             M.bound_remaining = 0.f;
             OSK_LOGI("magic: bound weapon faded");
             magic_notice("Bound weapon faded.");
@@ -1157,9 +1162,16 @@ void app_magic_set_race(u32 race) {
              (double)M.player_res[0], (double)M.player_res[1], (double)M.player_res[2], (double)M.player_res[3]);
 }
 
+/* What people cast and withstand, by who they are: a loaded game gives the ids of those made at run time to others. */
+static void books_forget(void);
+static void forget_people(void) {
+    books_forget();
+    for (u32 i = 0; i < RES_CACHE; i++) if (M.rc[i].ref >> 24 == 0xFFu) M.rc[i].ref = 0;
+}
 void app_magic_new_game(u32 race) {
     if (!M.ok) return;
     osk_magic_cancel(&M.m);
+    forget_people();
     M.menu = 0;
     equip(0, -1);
     equip(1, -1);
@@ -1169,7 +1181,7 @@ void app_magic_new_game(u32 race) {
     M.race_ability_n = M.race_power_n = 0;
     M.race_spell = 0;
     memset(M.soul_trapped, 0, sizeof M.soul_trapped);
-    M.bound_weapon = 0;
+    M.bound_weapon = M.bound_hands = 0;
     M.bound_remaining = M.detect_life_remaining = 0.f;
     load_player_base_spells();
     app_magic_set_race(race ? race : RACE_NORD);
@@ -1228,6 +1240,7 @@ static void equip(int hand, int idx) {
     }
     if (idx < 0) osk_magic_equip(&M.m, hand, M.staff_ench[hand] ? &M.staff_spell[hand] : NULL); /* (back to the staff) */
     M.equipped[hand] = idx;
+    if (idx >= 0 && !M.loading) osk_inv_free_hand(hand == OSK_MAGIC_HAND_RIGHT ? 0 : 1); /* what was in it goes, a bow or greatsword from either */
     body_hands();
     OSK_LOGI("magic: %s hand = %s", hand ? "right" : "left", idx >= 0 ? M.spells[idx].name : (hand ? "sword" : "shield"));
 }
@@ -1745,8 +1758,22 @@ void app_magic_set_voice_recovery(f32 seconds) {
     if (M.ok) M.m.shout_cooldown = seconds > 0.f ? seconds : 0.f;
 }
 
-void app_magic_weapon_taken(void) {
-    if (M.ok && M.equipped[1] >= 0) equip(1, -1);
+void app_magic_hand_taken(int hand) {
+    if (M.ok && hand >= 0 && hand < OSK_MAGIC_HANDS && M.equipped[hand] >= 0) equip(hand, -1);
+}
+u32 app_magic_held(int hand) { return M.ok && hand >= 0 && hand < OSK_MAGIC_HANDS && M.equipped[hand] >= 0 ? M.spells[M.equipped[hand]].form_id : 0u; }
+void app_magic_weapon_taken(void) { app_magic_hand_taken(1); }
+u32 app_magic_bound(u32 *spell, u32 *hands) {
+    const OskMagicActive *best = NULL;
+    for (u32 i = 0; M.ok && i < OSK_MAGIC_MAX_ACTIVE; i++) { /* two of them: the one cast last */
+        const OskMagicActive *a = &M.m.active[i];
+        if (a->remaining <= 1e-4f || a->target || a->archetype != OSK_MGEF_ARCH_BOUND_WEAPON || !a->assoc) continue;
+        if (!best || a->remaining > best->remaining) best = a;
+    }
+    if (!best) return 0;
+    if (spell) *spell = best->spell;
+    if (hands) *hands = M.bound_hands;
+    return best->assoc;
 }
 
 static void menu_input(const OskInput *in) {
@@ -2388,6 +2415,7 @@ static u32 npc_staff(u32 ref, u32 npc) {
     }
     return 0;
 }
+static void books_forget(void) { memset(s_book, 0, sizeof s_book), memset(s_held, 0, sizeof s_held); }
 static NpcBook *npc_book_find(u32 ref) {
     for (u32 i = 0; i < NPC_BOOKS; i++)
         if (s_book[i].ref == ref) return &s_book[i];
@@ -3009,6 +3037,9 @@ void app_magic_save(OskSaveWriter *w) {
 void app_magic_load(const OskSaveImage *img) {
     if (!M.ok) return;
     osk_magic_cancel(&M.m);
+    forget_people();
+    M.held[0] = M.held[1] = M.shout_held = 0;
+    M.sq_down = 0, M.sq_t = 0.f;
     M.menu = 0;
     equip(0, -1);
     equip(1, -1);
@@ -3018,7 +3049,7 @@ void app_magic_load(const OskSaveImage *img) {
     M.race_ability_n = M.race_power_n = 0;
     M.race_spell = 0;
     memset(M.soul_trapped, 0, sizeof M.soul_trapped);
-    M.bound_weapon = 0;
+    M.bound_weapon = M.bound_hands = 0;
     M.bound_remaining = M.detect_life_remaining = 0.f;
     load_player_base_spells();
     app_magic_set_race(M.player_race ? M.player_race : RACE_NORD);
@@ -3055,6 +3086,8 @@ void app_magic_load(const OskSaveImage *img) {
     u32 sz = 0;
     const void *p = osk_save_find(img, OSK_SAVE_CHUNK_MAGIC, &sz, NULL);
     OskMagicSave s;
+    memset(&s, 0, sizeof s);
+    osk_magic_save_apply(&M.m, &s, NULL); /* nothing of the game before stays on anybody, whatever this save has */
     if (!p) { loadout_default(); return; }
     if (!osk_magic_save_parse(p, sz, &s)) {
         OSK_LOGW("magic: MAGC chunk invalid (ignored, starting loadout)");
@@ -3066,7 +3099,9 @@ void app_magic_load(const OskSaveImage *img) {
         if (s.known[i] && osk_rec_lookup_row(&M.data.spel, s.known[i], &sp, sizeof sp) && sp.type == OSK_SPEL_SPELL)
             spell_index(s.known[i]);
     }
+    M.loading = 1;
     for (int h = 0; h < OSK_MAGIC_HANDS; h++) equip(h, s.equipped[h] ? spell_index(s.equipped[h]) : -1);
+    M.loading = 0;
     { /* T-QUEST5: the words come from the quest state (resynced); T-QUEST6: any of the app's shouts */
         int si = -1;
         for (int i = 0; i < MAX_SHOUTS; i++) if (M.shout_ok[i] && s.shout == M.shouts[i].form_id) si = i;

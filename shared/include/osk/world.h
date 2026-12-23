@@ -196,6 +196,14 @@ typedef struct OskTerrainHeader {
     OskTerrainQuad quad[4]; /* 0 = SW, 1 = SE, 2 = NW, 3 = NE (Skyrim quadrant order) */
     u32 reserved[4];
 } OskTerrainHeader;
+/* Do the vertices, weights and indices lie inside a payload of `size` bytes (a damaged file)? */
+static inline int osk_terrain_sound(const OskTerrainHeader *h, u32 size) {
+    if ((u64)h->index_offset + (u64)h->index_count * 2u > size || (h->index_offset & 1u)) return 0;
+    for (int q = 0; q < 4; q++)
+        if ((u64)h->quad[q].vertex_offset + 17u * 17u * 16u > size || (u64)h->quad[q].weight_offset + 17u * 17u * 4u > size ||
+            (h->quad[q].vertex_offset & 3u) || h->quad[q].layer_count > OSK_TERRAIN_QUAD_LAYERS) return 0;
+    return 1;
+}
 
 /* ---------------- Static batches (contract v1.4 addition, Agent O1, 2026-12-08; no layout above changes) ----------
  * Exterior cells only. Produced by `osk-batch` (tools/oskc/batch_build.cpp) as a post-pass over the world pak.

@@ -36,7 +36,9 @@
 #include "game/collision.h"
 #include "game/tails.h"
 #include "game/physics.h"
+#include "game/rec_check.h"
 #include "game/scabbard.h"
+#include "game/swing_times.h"
 #include "platform/thread.h"
 #include "world/world.h"
 
@@ -614,7 +616,7 @@ static void *load_payload(u64 key, u32 *size_out) {
     if (!e) return NULL;
     void *p = malloc(e->size + 16);
     if (!p) return NULL;
-    if (osk_pak_read_sync(pak, e, 0, p, e->size) != (s64)e->size) { free(p); return NULL; }
+    if (osk_pak_read_sync(pak, e, 0, p, e->size) != (s64)e->size || (e->type == OSK_ASSET_RECORDS && e->size >= 4u && *(const u32 *)p == OSK_RECORDS_MAGIC && !osk_rec_table_check(p, e->size))) { free(p); return NULL; }
     G.tracked += e->size;
     if (size_out) *size_out = e->size;
     return p;
@@ -754,6 +756,7 @@ static int clip_try(AnimSet *S, int k, const char *const *names, int n, ClipSour
         if (osk_anim_clip_bind(&S->clip[k], p, size) == OSK_OK && clip_prepare(S, &S->clip[k], &S->clip[k], cache)) {
             S->mem[k] = p;
             S->clip_key[k] = S->clip[k].key = key;
+            osk_fix_swing_times(&S->clip[k], key, 1);
             S->bytes += size + clip_remap_cost(&S->clip[k]);
             return 1;
         }
@@ -1837,6 +1840,7 @@ static void set_bind_loaded(AnimSet *S) {
         }
         if (osk_anim_clip_bind(&S->clip[k], p, S->pend_size[k]) == OSK_OK && clip_prepare(S, &S->clip[k], &S->clip[k], &cache)) {
             S->mem[k] = p, S->clip_key[k] = S->clip[k].key = key, S->have[k] = 1;
+            osk_fix_swing_times(&S->clip[k], key, 1);
             S->bytes += S->pend_size[k] + clip_remap_cost(&S->clip[k]);
         } else {
             memset(&S->clip[k], 0, sizeof S->clip[k]);
@@ -2797,6 +2801,7 @@ void osk_actors_set_visitors(const u32 *refs, u32 n) {
     memcpy(g_visitors, refs, n * sizeof(u32));
     g_nvisitors = n;
 }
+void osk_actors_forget_dynamic(void) { g_ndyn = g_nvisitors = 0; }
 void osk_actors_add_dynamic(u32 ref, u32 base) {
     if (achr_row(ref)) return;
     u32 k = g_ndyn < MAX_DYNAMIC ? g_ndyn++ : 0;

@@ -122,6 +122,8 @@ f32 osk_body_action_duration(u32 action);
 /* "HitFrame" event time of an attack clip (behaviour trigger), else 40% of its duration; of taking out and putting away: when
  * the hand has the weapon, or has it no more; of BASH_INTRO: from when it may strike. */
 f32 osk_body_action_hit_time(u32 action);
+/* From when on the next attack may follow this one: its clip's "AttackWinStart", else where the attack is over. */
+f32 osk_body_action_next_time(u32 action);
 /* What the action's clip says happens between two times in it ("weaponSwing", "SoundPlay...."). */
 u32 osk_body_action_events(u32 action, f32 t0, f32 t1, OskAnimEventFn fn, void *user);
 /* World-space blade (hilt, tip) of the drawn weapon in the last 3rd-person pose (computed even in first person).

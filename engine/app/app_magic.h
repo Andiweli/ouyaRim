@@ -127,7 +127,11 @@ void app_magic_filter_input(OskInput *in, const OskGameSettings *s, f32 dt, int 
 /* SELECT + SQUARE (main_vita; SELECT alone held = I1 inventory): toggles the magic menu. */
 void app_magic_menu_toggle(void);
 int app_magic_menu_open(void);
-void app_magic_weapon_taken(void); /* a weapon came into the hand: the spell there goes */
+void app_magic_weapon_taken(void); /* a weapon came into the right hand: the spell there goes */
+u32 app_magic_held(int hand); /* the spell in it, 0 none */
+void app_magic_hand_taken(int hand); /* the same for either (OSK_APP_HAND_*) */
+/* The weapon a Bound Weapon spell on the player conjures (WEAP), 0 none; which hands cast it (bit 0 left, 1 right; 0 unknown). */
+u32 app_magic_bound(u32 *spell, u32 *hands);
 /* Split-frame update (zero 1-frame hand/FX lag): call app_magic_pre_body() before osk_body_update() so the skeleton
  * poses the new cast state on frame 0, then app_magic_post_body() after osk_body_update() so FX anchor to the fresh
  * hand bone positions. app_magic_frame() runs both sequentially for callers without a split body pass. */

@@ -22,6 +22,7 @@
 #include "core/mem.h"
 #include "core/profile.h"
 #include "game/scabbard.h"
+#include "game/swing_times.h"
 #include "world/cull.h"
 
 #define BMAX_BONES 128
@@ -224,7 +225,7 @@ typedef struct BExtraCache {
     OskAnimClip clip[XC_COUNT];
     void *mem[XC_COUNT];
     u8 have[XC_COUNT];
-    f32 hit_t[XC_COUNT], end_t[XC_COUNT], speed[XC_COUNT];
+    f32 hit_t[XC_COUNT], next_t[XC_COUNT], end_t[XC_COUNT], speed[XC_COUNT];
 } BExtraCache;
 
 typedef struct BStanceCache {
@@ -233,7 +234,7 @@ typedef struct BStanceCache {
     void *mem[SC_COUNT];
     u32 size[SC_COUNT];
     u8 have[SC_COUNT];
-    f32 hit_t[SC_COUNT];
+    f32 hit_t[SC_COUNT], next_t[SC_COUNT];
 } BStanceCache;
 
 #define BMAX_SKIN_CACHE 64
@@ -257,7 +258,7 @@ typedef struct BRig {
     void *clip_mem[CL_COUNT];
     u32 clip_size[CL_COUNT];
     u8 have[CL_COUNT];
-    f32 hit_t[CL_COUNT];
+    f32 hit_t[CL_COUNT], next_t[CL_COUNT];
     BStanceCache stances[OSK_STANCE_COUNT];
     BMagicCache mag;
     BExtraCache extra;
@@ -359,16 +360,26 @@ static f32 clip_speed(const OskAnimClip *c, const OskAnimSkeleton *s) {
     return sqrtf(d[0] * d[0] + d[1] * d[1]) / (c->duration * 0.999f);
 }
 
-/* The moment that counts in a clip: the blow lands, the weapon is in the hand (or away), the arm is back. */
+/* out[0]: the moment that counts in a clip: the blow lands, the weapon is in the hand (or away), the arm is back; out[1]: from
+ * when on the next blow may follow (the attack window opens, else the attack is over); out[2]: a bash ends. */
 static void hit_event(void *user, const OskAnimEvent *ev, const char *text) {
     static const char *const kHit[] = {"HitFrame", "hitframe", "weaponDraw", "weaponSheathe", "bashRelease", "StaffBashRelease"};
     f32 *out = (f32 *)user;
-    for (u32 i = 0; text && *out < 0.f && i < OSK_ARRAY_COUNT(kHit); i++)
-        if (!strcmp(text, kHit[i])) *out = ev->time;
+    static const char *const kNext[] = {"attackStop", "PowerAttackStop", "bashExit"};
+    if (!text) return;
+    for (u32 i = 0; out[0] < 0.f && i < OSK_ARRAY_COUNT(kHit); i++)
+        if (!strcmp(text, kHit[i])) out[0] = ev->time;
+    if (out[1] < 0.f && !strncmp(text, "AttackWinStart", 14)) out[1] = ev->time;
+    for (u32 i = 0; out[1] < 0.f && i < OSK_ARRAY_COUNT(kNext); i++)
+        if (!strcmp(text, kNext[i])) out[1] = ev->time;
+    if (out[2] < 0.f && !strcmp(text, "bashExit")) out[2] = ev->time;
 }
-static void end_event(void *user, const OskAnimEvent *ev, const char *text) {
-    f32 *out = (f32 *)user;
-    if (text && *out < 0.f && !strcmp(text, "bashExit")) *out = ev->time;
+static void clip_times(OskAnimClip *c, f32 *hit_t, f32 *next_t, f32 *end_t) {
+    f32 t[3] = {-1.f, -1.f, -1.f};
+    osk_fix_swing_times(c, c->key, 0);
+    osk_anim_events(c, 0.f, c->duration, 0, hit_event, t);
+    *hit_t = t[0], *next_t = t[1];
+    if (end_t) *end_t = t[2];
 }
 
 static int clip_load(BRig *r, int c, const char *path) {
@@ -384,8 +395,7 @@ static int clip_load(BRig *r, int c, const char *path) {
     r->clip_mem[c] = p;
     r->clip_size[c] = size;
     r->have[c] = 1;
-    r->hit_t[c] = -1.f;
-    osk_anim_events(&r->clip[c], 0.f, r->clip[c].duration, 0, hit_event, &r->hit_t[c]);
+    clip_times(&r->clip[c], &r->hit_t[c], &r->next_t[c], NULL);
     return 1;
 }
 /* Preload a stance's clip set once into r->stances[stance] (cached for the session: zero ux0: I/O on stance switches). */
@@ -394,7 +404,7 @@ static void rig_stance_prewarm(BRig *r, u32 stance, const char *dir, const char 
     BStanceCache *sc = &r->stances[stance];
     sc->loaded = 1;
     for (u32 k = 0; k < SC_COUNT; k++) {
-        sc->hit_t[k] = -1.f;
+        sc->hit_t[k] = sc->next_t[k] = -1.f;
         if (!names[k]) continue;
         char path[160];
         const char *bar = strchr(names[k], '|');
@@ -415,7 +425,7 @@ static void rig_stance_prewarm(BRig *r, u32 stance, const char *dir, const char 
         sc->mem[k] = p;
         sc->size[k] = size;
         sc->have[k] = 1;
-        osk_anim_events(&sc->clip[k], 0.f, sc->clip[k].duration, 0, hit_event, &sc->hit_t[k]);
+        clip_times(&sc->clip[k], &sc->hit_t[k], &sc->next_t[k], NULL);
     }
 }
 
@@ -429,7 +439,7 @@ static void rig_stance(BRig *r, u32 stance, const char *dir, const char *const n
         if (c == CL_IDLE_ARMED && r->have[CL_IDLE] && !r->clip_mem[CL_IDLE]) continue;
         r->clip[c] = sc->clip[k];
         r->have[c] = sc->have[k];
-        r->hit_t[c] = sc->hit_t[k];
+        r->hit_t[c] = sc->hit_t[k], r->next_t[c] = sc->next_t[k];
     }
 }
 
@@ -437,7 +447,7 @@ static void rig_extra_load(BRig *r, const char *dir, const char *const names[XC_
     BExtraCache *x = &r->extra;
     u32 n = 0;
     for (u32 k = 0; r->ok && k < XC_COUNT; k++) {
-        x->hit_t[k] = x->end_t[k] = -1.f;
+        x->hit_t[k] = x->next_t[k] = x->end_t[k] = -1.f;
         if (!names[k]) continue;
         char path[160];
         snprintf(path, sizeof path, "%s%s.hkx", dir, names[k]);
@@ -451,8 +461,7 @@ static void rig_extra_load(BRig *r, const char *dir, const char *const names[XC_
         }
         x->clip[k].key = osk_path_key(path);
         x->mem[k] = p, x->have[k] = 1, n++;
-        osk_anim_events(&x->clip[k], 0.f, x->clip[k].duration, 0, hit_event, &x->hit_t[k]);
-        osk_anim_events(&x->clip[k], 0.f, x->clip[k].duration, 0, end_event, &x->end_t[k]);
+        clip_times(&x->clip[k], &x->hit_t[k], &x->next_t[k], &x->end_t[k]);
         x->speed[k] = clip_speed(&x->clip[k], &r->base);
     }
     OSK_LOGI("body: %u/%d bow and bash clips", n, XC_COUNT);
@@ -542,7 +551,7 @@ static int rig_load(BRig *r, const char *skeleton, const char *const clips[][3])
     }
     r->base = r->skel;
     for (int c = 0; c < CL_COUNT; c++) {
-        r->hit_t[c] = -1.f;
+        r->hit_t[c] = r->next_t[c] = -1.f;
         for (int k = 0; k < 3 && clips[c][k]; k++) {
             if (clip_load(r, c, clips[c][k])) break;
         }
@@ -560,7 +569,7 @@ static int rig_load(BRig *r, const char *skeleton, const char *const clips[][3])
         r->stances[0].mem[k] = r->clip_mem[c];
         r->stances[0].size[k] = r->clip_size[c];
         r->stances[0].have[k] = r->have[c];
-        r->stances[0].hit_t[k] = r->hit_t[c];
+        r->stances[0].hit_t[k] = r->hit_t[c], r->stances[0].next_t[k] = r->next_t[c];
         r->clip_mem[c] = NULL;
         r->clip_size[c] = 0;
     }
@@ -1177,6 +1186,15 @@ f32 osk_body_action_hit_time(u32 a) {
     const f32 *hit, *end;
     if (B.r3.ok && act_clip(&B.r3, a, 0, &hit, &end) && *hit >= 0.f) return *hit;
     return a == OSK_BODY_ACT_BASH_INTRO ? 0.3f : a == OSK_BODY_ACT_BASH ? 0.2667f : (a == OSK_BODY_ACT_EQUIP || a == OSK_BODY_ACT_UNEQUIP ? 0.5f : 0.4f) * d;
+}
+
+f32 osk_body_action_next_time(u32 a) {
+    if (a >= OSK_BODY_ACT_COUNT || a == OSK_BODY_ACT_NONE) return 0.f;
+    const f32 *hit, *end;
+    const OskAnimClip *c = B.r3.ok ? act_clip(&B.r3, a, 0, &hit, &end) : NULL;
+    const f32 t = !c ? -1.f : c >= B.r3.extra.clip && c < B.r3.extra.clip + XC_COUNT ? B.r3.extra.next_t[c - B.r3.extra.clip] : B.r3.next_t[c - B.r3.clip];
+    if (t >= 0.f) return t;
+    return 0.67f * osk_body_action_duration(a); /* as the one-handed swings: 0.867 of 1.3 s */
 }
 
 u32 osk_body_action_events(u32 a, f32 t0, f32 t1, OskAnimEventFn fn, void *user) {

@@ -99,6 +99,7 @@ static inline u16 osk_f32_to_f16(f32 f) {
 
 static inline s16 osk_synth_q16(f32 v, f32 bias, f32 inv_scale) {
     f32 q = (v - bias) * inv_scale;
+    if (!(q == q)) q = 0.f; /* (a damaged mesh) */
     if (q > 32767.f) q = 32767.f;
     if (q < -32767.f) q = -32767.f;
     return (s16)(q < 0 ? q - 0.5f : q + 0.5f);

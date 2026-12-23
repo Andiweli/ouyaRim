@@ -73,6 +73,19 @@ static inline u32 osk_rec_edid_hash(const char *s) {
     return h;
 }
 
+static inline int osk_rec_is_pool(const OskRecTableHeader *h) { return h->row_size == 1u && !h->keys_offset; }
+/* Do the columns the header names lie inside a payload of `size` bytes, one after the other (a damaged file)? Says nothing
+ * about what is in the rows. Every table the converter writes passes. */
+static inline int osk_rec_table_sound(const OskRecTableHeader *h, u32 size) {
+    if (size < sizeof *h || h->magic != OSK_RECORDS_MAGIC || ((h->rows_offset | h->keys_offset | h->lists_offset) & 3u) ||
+        (h->row_size != 1u && (h->row_size & 3u)))
+        return 0;
+    const u64 keys_end = osk_rec_is_pool(h) ? 0u : (u64)h->keys_offset + (u64)h->count * 4u;
+    const u64 rows_end = (u64)h->rows_offset + (u64)h->count * h->row_size, lists_end = (u64)h->lists_offset + (u64)h->lists_count * 4u;
+    return h->rows_offset >= sizeof *h && keys_end <= size && rows_end <= size && lists_end <= size &&
+           (!h->keys_offset || (h->keys_offset >= sizeof *h && keys_end <= h->rows_offset)) && (!h->lists_count || rows_end <= h->lists_offset);
+}
+
 /* Binary search: returns the row pointer or NULL. `payload` = start of the table payload. */
 static inline const void *osk_rec_find(const void *payload, u32 key) {
     const OskRecTableHeader *h = (const OskRecTableHeader *)payload;
@@ -89,6 +102,11 @@ static inline const void *osk_rec_find(const void *payload, u32 key) {
 static inline const u32 *osk_rec_list(const void *payload, OskRecList l, u32 entry_u32s) {
     const OskRecTableHeader *h = (const OskRecTableHeader *)payload;
     return (const u32 *)((const u8 *)payload + h->lists_offset) + (size_t)l.first * entry_u32s;
+}
+
+/* Does the list lie inside the table's lists (a damaged row)? */
+static inline int osk_rec_list_sound(const void *payload, OskRecList l, u32 entry_u32s) {
+    return ((u64)l.first + l.count) * entry_u32s <= ((const OskRecTableHeader *)payload)->lists_count;
 }
 
 /* ---------------- GMST (key = osk_rec_edid_hash(name)) ---------------- */
