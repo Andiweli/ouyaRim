@@ -26,6 +26,7 @@
  *   use REF          stands round it, looks at it until the prompt names it, and presses CROSS
  *   near REF [DISTANCE [DEGREES [HEIGHT]]]   stands there (0 degrees: north of it) and looks at it, HEIGHT above its origin
  *   near @ [DISTANCE [DEGREES [HEIGHT]]]     the same by the nearest person, alive or dead
+ *   work REF [ACTOR] the nearest person (or ACTOR) goes to that seat, workstation or marker and stays
  *   prop REF         how a placed thing that moves stands (chest, lever, chain)
  *   particles        the emitters at work, in the log
  *   equip FORM [0 right|1 left]     spell 0 left|1 right SPELL     hands   prints what they hold

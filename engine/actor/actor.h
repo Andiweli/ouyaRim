@@ -752,6 +752,8 @@ void osk_actors_set_dead_fn(int (*fn)(u32 ref_id));
 
 /* Furniture places (a chair's, a bench's three): nobody uses it or walks to it; the player takes one (ref 0: gives it up). */
 int osk_actors_furn_free(u32 ref, u32 marker);
+/* Tests: the person takes this piece of furniture (0 = the nearest person to it who has none). 2 = has it, 1 = on the way, 0 = cannot. */
+int osk_actors_test_furniture(u32 actor, u32 ref, const struct OskCollisionWorld *col, char *what, u32 cap);
 int osk_actors_furn_take(u32 ref, u32 marker);
 const void *osk_actors_anim_props(void); /* the 'AOBJ' table (anim/anim_props.h), NULL: none */
 /* Picking: the nearest loaded actor whose body capsule (from its animated bones; feet .. top, radius from the widest

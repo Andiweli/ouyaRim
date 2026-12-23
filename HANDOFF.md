@@ -1675,3 +1675,32 @@ alpha, so strong blue came out grey. At a word wall's contrast part of that cont
   Pause, save, load, journal, settings, quit, tween, favorites and tutorial keep a sharp picture.
 - In the inn people walk up and start to talk: a scripted player needs `press circle` before he can walk on.
 - NPCs still use one set of clips for forge, workbench and smelter; the graph has three (hammer*, aohammer*, craftingsmelter*).
+
+## 1.1: old or incomplete game files are named at the start; textures of moving pieces (2026-12-23)
+- `engine/app/data_check.c` compares `opensk_manifest.txt` (now with a `format STAGE N` line per stage; the installer copies it last) with the
+  formats this build reads and with the files' sizes, and says so in a box on the title screen. A player had 1.0 with the beta's files: the
+  golden claw pillars took the press and never turned. Raise `STAGE_FORMAT` in convert_all.py and the table in data_check.c together (a test compares).
+- What only a door's, a lit thing's or a set piece's own meshes wear was in no texture file (Boethiah's shrine, Meridia's statue, a Markarth door).
+  `osk-doors --textures-needed` lists it and the stage now runs before `meshes`.
+- `python3 scripts/check_textures.py DATA` lists every texture a model names that no file has. Ten remain; Skyrim's archives lack them too.
+  Run it on a fresh conversion before a release. Current data set: ~/OpenSK-Vita-data-v18.
+
+## 1.1: people at work, everywhere (2026-12-23)
+
+- `kFurnBase[]` in actor.c says how each of Skyrim's furniture and idle markers is used (45 uses: forge, anvil, smelter,
+  ore, spit, stools and tables, counters, rails, ledges, praying, lying, shackles ...); each use has up to five loop clips
+  played as a round (`furn_loop_step`), an enter and an exit clip. The clips of a use are looked up when it is first needed.
+- The forge is a round: bellows, hammer, temper, hammer, discard. Standing uses are put on the ground.
+- navmesh.osk format 3: `OSK_FURNF_NO_SANDBOX` (FURN FNAM bit 1, REFR XIS2): idle people leave it alone.
+- Script step `work REF [ACTOR]`: the nearest person (or that one) takes the furniture and stays; the log says which use,
+  clip, position and pelvis height. All 24 kinds tried run on the Vita (`*_work_a`, `*_work_b`).
+
+## 1.1: the sound of rooms and of speech (2026-12-23, issue #112)
+
+- engine/audio/room.c: early reflections and an eight-line feedback delay network at 24 kHz, driven by the REVB record's own
+  numbers (decay time, levels in dB, delays, high-frequency cut, diffusion). `OskAudioReverb.decay` is seconds now. The old
+  single loop repeated itself every 45 ms: that was the tinny echo.
+- An interior without an acoustic space is dry: Skyrim's DefaultReverb has every level at -100 dB. The invented room is gone.
+- Speech: SOMDialogue3DDefault (70 to 3,000 units, 20 % of it into the room), not 150 to 4,096 with 100 %. 1,505 lines have an
+  output model of their own: records.osk format 13, table 'INSO'. Sounds without data send 30 %.
+- Mixer on the Vita, inn / Dragonsreach / barrow: 56 to 82 us for a buffer of 10.7 ms.

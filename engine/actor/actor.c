@@ -114,8 +114,13 @@ typedef struct SetRead { u8 set, slot; } SetRead;
  * skeleton's sex folder first ("female/" or "male/"), then the shared animations folder. All are in anims.osk already
  * (F2's "animations/ *" wildcard lines). */
 enum { FU_SIT_FRONT = 0, FU_SIT_LEFT, FU_SIT_RIGHT, FU_BED_LEFT, FU_BED_RIGHT, FU_BEDROLL, FU_LEAN_WALL, FU_LEAN_TABLE,
-       FU_LEAN_RAIL, FU_FORGE, FU_ANVIL, FU_GRIND, FU_CHOP, FU_TANNING, FU_COOK, FU_ALCHEMY, FU_ENCHANT, FU_COUNT };
-enum { FC_ENTER = 0, FC_LOOP, FC_EXIT, FC_COUNT };
+       FU_LEAN_RAIL, FU_FORGE, FU_ANVIL, FU_GRIND, FU_CHOP, FU_TANNING, FU_COOK, FU_ALCHEMY, FU_ENCHANT,
+       /* furniture whose keyword picks a state of its own in the character graph (kFurnBase) */
+       FU_TABLE, FU_STOOL, FU_JARL, FU_WRITE_CHAIR, FU_HAMMER, FU_HAMMER_WALL, FU_SMELT, FU_MILL, FU_SPIT, FU_COUNTER, FU_BAR, FU_ORE_FLOOR,
+       FU_ORE_TABLE, FU_ORE_WALL, FU_LEDGE, FU_CROSS, FU_LAY, FU_SOLDIER, FU_KNEEL, FU_PRAY, FU_BLESS, FU_MEDITATE, FU_HIDE, FU_PEEK,
+       FU_SEARCH_CHEST, FU_SEARCH_TABLE, FU_WRITE, FU_SHACKLED, FU_WOUND1, FU_WOUND2, FU_WOUND3, FU_COUNT };
+/* The loops follow one another (the graph's "00NextClip"): LOOP, LOOP2 ..., and from the last one LOOP again. */
+enum { FC_ENTER = 0, FC_LOOP, FC_EXIT, FC_LOOP2, FC_LOOP3, FC_LOOP4, FC_LOOP5, FC_COUNT };
 enum { SN_COUNT = 4 };
 /* an NPC casting: per hand (MC_HAND clips apart, left first) the magicbehavior clips of each way to cast (mcast_*) */
 enum { MC_PRE = 0, MC_REL, MC_SELF_PRE, MC_SELF_REL, MC_CON_PRE, MC_CON_LOOP, MC_SELFCON_PRE, MC_SELFCON_LOOP, MC_WARD_PRE,
@@ -132,15 +137,76 @@ static const char *const kFurnClips[FU_COUNT][FC_COUNT] = {
     {"wall_idlebackenter", "wall_idlebackloop", "wall_idlebackexit"},
     {"idleleantable_enter", "idleleantable", "idleleantable_exit"},
     {"railleanenter", "railleanidle", "railleanexit"},
-    {"blacksmith_enter", "blacksmithforgehammer", "blacksmithforgeexit"},
-    {"blacksmithanvilenter", "blacksmithanvilhammer", "blacksmithanvilexit"},
+    {NULL, "blacksmithforgepull", "blacksmithforgeexit", "blacksmithforgehammer", "blacksmithforgetemper", "blacksmithforgehammer", "blacksmithforgediscard"},
+    {"blacksmithanvilenter", "blacksmithanvilhammer", "blacksmithanvilexit", "blacksmithanvilidle"},
     {"blacksmithsharpeningwheelenter", "blacksmithsharpeningwheelspin", "blacksmithsharpeningwheelexit"},
     {"animobjectchopstart", "animobjectchoploop", "animobjectchopstop"},
-    {"craftingtanningentera", "craftingtanningidlea", "craftingtanningexita"},
-    {"craftingcookingpotenter", "craftingcookingpotstir", "craftingcookingpotexit"},
-    {"craftingalchemybenchenter", "craftingalchemybenchpoundboth", "craftingalchemybenchexit"},
+    {"craftingtanningenterb", "craftingtanningidleb", "craftingtanningexitb", "craftingtanningidlea"},
+    {"craftingcookingpotenter", "craftingcookingpotstir", "craftingcookingpotexit", "craftingcookingpottap"},
+    {"craftingalchemybenchenter", "craftingalchemybenchpoundboth", "craftingalchemybenchexit", "craftingalchemybenchstirboth"},
     {"craftingenchantingbenchenter", "craftingenchantingbenchidle", "craftingenchantingbenchexit"},
+    [FU_TABLE] = {"tablebackenter", "aobartableidle", "tablebackexit", "aobartableidlevar2"},
+    [FU_STOOL] = {"stoolbackenter", "aobarstoolidle", "stoolbackexit", "aobarstoolidlevar2"},
+    [FU_JARL] = {"special_jarlchairenterwr", "special_jarlchairidlewr", "special_jarlchairexitwr"},
+    [FU_WRITE_CHAIR] = {"chair_leftenter", "idlewritetablechairidle", "chair_leftexit"},
+    [FU_HAMMER] = {"aohammerenter", "aohammerloop", "aohammerexit", "aohammerloop", "aohammeridle"},
+    [FU_HAMMER_WALL] = {"aohammerwallenter", "aohammerwallloop", "aohammerwallexit", "aohammerwallidle"},
+    [FU_SMELT] = {"craftingsmelterenter", "craftingsmeltershovel", NULL, "craftingsmelterpour"},
+    [FU_MILL] = {NULL, "craftingmillpush", NULL},
+    [FU_SPIT] = {"craftingcookingpotenter", "craftingcookingpotstir", "craftingcookingpotexit", "craftingcookingpotbasting", "craftingcookingpotspinenter",
+                 "craftingcookingpotspin", "craftingcookingpotspinexit"},
+    [FU_COUNTER] = {"animobjectcounterenter", "animobjectcounteridleloopright", "animobjectcounterexit", "animobjectcounterrighttoarm",
+                    "animobjectcounteridlearmsloopright", "animobjectcounterarmtoright"},
+    [FU_BAR] = {"animobjectcounterenter", "animobjectcounteridleloopright", "animobjectcounterexit", "animobjectcounterwiperighttoleft",
+                "animobjectcounterwipeloopleft", "animobjectcounterwipelefttoright"},
+    [FU_ORE_FLOOR] = {"idlepickaxe_floorenter", "idlepickaxe_floor", "idlepickaxe_floorexit"},
+    [FU_ORE_TABLE] = {"idlepickaxe_wallenter", "idlepickaxe_table", "idlepickaxe_wallexit"},
+    [FU_ORE_WALL] = {"idlepickaxe_wallenter", "idlepickaxe_wall", "idlepickaxe_wallexit"},
+    [FU_LEDGE] = {"idlesitledge_enter", "idlesitledge", "idlesitledge_exit"},
+    [FU_CROSS] = {"idlesit_crosslegged_enter", "idlesit_crosslegged", "idlesit_crosslegged_exit"},
+    [FU_LAY] = {"idlelaydown_enter", "idlelaydown", "idlelaydown_exit"},
+    [FU_SOLDIER] = {"wall_soldier_idlebackenter", "wall_soldier_idlearmscrossedloop", "wall_soldier_idlearmscrossedexit",
+                    "wall_soldier_idlearmscrossedtohandsonhips", "wall_soldier_idlehandsonhipsloop", "wall_soldier_idlehandsonhipstoarmscrossed"},
+    [FU_KNEEL] = {"idlekneelenter", "idlekneelidle", "idlekneelexit"},
+    [FU_PRAY] = {"idlepraycrouched_enter", "idlepraycrouched_loop", "idlepraycrouched_exit"},
+    [FU_BLESS] = {"idleblessingkneel_enter", "idleblessingkneel_loop", "idleblessingkneel_exit"},
+    [FU_MEDITATE] = {"idlegreybeardmeditateentera", "idlegreybeardmeditateidlea", "idlegreybeardmeditateexita", "idlegreybeardmeditateidleb",
+                     "idlegreybeardmeditateidlec"},
+    [FU_HIDE] = {"hideenter", "hideidle", "hideexit"},
+    [FU_PEEK] = {"special_cornerpeekenter", "special_cornerpeekidle", "special_cornerpeekexit", "special_cornerpeekloop"},
+    [FU_SEARCH_CHEST] = {NULL, "searchingchest", NULL},
+    [FU_SEARCH_TABLE] = {NULL, "searchingtable", NULL},
+    [FU_WRITE] = {"idlewritetablestandingenter", "idlewritetablestandingidle", "idlewritetablestandingexit"},
+    [FU_SHACKLED] = {NULL, "idleshackled", "idleshackledexit"},
+    [FU_WOUND1] = {NULL, "mt_wounded_01", NULL},
+    [FU_WOUND2] = {NULL, "mt_wounded_02", "mt_wounded_02exit"},
+    [FU_WOUND3] = {NULL, "mt_wounded_03", NULL},
 };
+/* the furniture of Skyrim.esm with those keywords (isPickaxeFloor, IsTable, isJarlChair ...) */
+static const struct { u32 base; u8 use; } kFurnBase[] = {
+    {0x000F11F1u, FU_BLESS}, {0x000F9AA1u, FU_BLESS}, {0x000B0105u, FU_TABLE}, {0x000B0104u, FU_TABLE}, {0x000A4ABBu, FU_TABLE},
+    {0x000A4ABAu, FU_TABLE}, {0x000C0C2Cu, FU_TABLE}, {0x000C07F2u, FU_TABLE}, {0x000C07F3u, FU_TABLE}, {0x000C84D6u, FU_TABLE},
+    {0x000C84D9u, FU_TABLE}, {0x000DFB39u, FU_TABLE}, {0x000F5B9Au, FU_TABLE}, {0x000FF516u, FU_TABLE}, {0x000FF508u, FU_TABLE},
+    {0x000FF50Eu, FU_TABLE}, {0x001098A2u, FU_TABLE}, {0x000C07F4u, FU_TABLE}, {0x000C07F5u, FU_TABLE}, {0x000EAA4Cu, FU_WRITE_CHAIR},
+    {0x00105829u, FU_WRITE_CHAIR}, {0x000F507Au, FU_BAR}, {0x0006CF36u, FU_COUNTER}, {0x000CAE0Bu, FU_FORGE}, {0x000BBCF1u, FU_FORGE},
+    {0x000BF9E1u, FU_FORGE}, {0x000D932Fu, FU_HAMMER}, {0x000C4328u, FU_HAMMER}, {0x00068ADBu, FU_SPIT}, {0x0009C6CEu, FU_SMELT},
+    {0x0009C6DFu, FU_MILL}, {0x000F688Du, FU_MEDITATE}, {0x000C4323u, FU_HAMMER_WALL}, {0x0007A37Du, FU_HIDE}, {0x00063F28u, FU_HIDE},
+    {0x000E8E4Eu, FU_KNEEL}, {0x000C482Eu, FU_LAY}, {0x000C4EF1u, FU_LEAN_TABLE}, {0x001075FEu, FU_JARL}, {0x0005E511u, FU_JARL},
+    {0x000985C2u, FU_JARL}, {0x00107354u, FU_JARL}, {0x00107352u, FU_JARL}, {0x00107351u, FU_JARL}, {0x00107355u, FU_JARL},
+    {0x00107353u, FU_JARL}, {0x000B244Bu, FU_JARL}, {0x0010F636u, FU_JARL}, {0x000613A6u, FU_ORE_FLOOR}, {0x000613A7u, FU_ORE_TABLE},
+    {0x000F9ACCu, FU_ORE_TABLE}, {0x000E2BC7u, FU_ORE_WALL}, {0x000F11E9u, FU_PRAY}, {0x00070EA1u, FU_LEAN_RAIL},
+    {0x000EFC74u, FU_SEARCH_CHEST}, {0x000EFC71u, FU_SEARCH_TABLE}, {0x000C4820u, FU_SHACKLED}, {0x000C4EFDu, FU_CROSS},
+    {0x00108D3Cu, FU_CROSS}, {0x000C4827u, FU_LEDGE}, {0x000BFB04u, FU_SOLDIER}, {0x000F9AFFu, FU_SOLDIER}, {0x00105291u, FU_PEEK},
+    {0x00105299u, FU_PEEK}, {0x00074EC6u, FU_STOOL}, {0x000D8738u, FU_WOUND1}, {0x000D873Du, FU_WOUND2}, {0x00107EFAu, FU_WOUND2},
+    {0x000D873Eu, FU_WOUND3}, {0x000EA33Bu, FU_WRITE},
+};
+static int furn_own_use(u32 base) {
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(kFurnBase); i++)
+        if (kFurnBase[i].base == base) return kFurnBase[i].use;
+    return -1;
+}
+static int furn_sits(int use) { return use <= FU_SIT_RIGHT || (use >= FU_TABLE && use <= FU_WRITE_CHAIR); } /* on a seat */
+static int furn_loops(int c) { return c == FC_LOOP || c >= FC_LOOP2; }
 
 typedef struct FurnClip {
     OskAnimClip clip;
@@ -189,7 +255,7 @@ typedef struct AnimSet {
     f32 turn_rate;              /* rad/s used when turning in place */
     f32 turn_clip_rate;         /* rad/s of the turn clip's root yaw (playback speed = turn_rate / turn_clip_rate) */
     void *mem[CLIP_COUNT + 1];
-    FurnClip *furn;             /* F5: [FU_COUNT][FC_COUNT] for human sets, NULL otherwise */
+    FurnClip **furn;            /* F5: per use its FC_COUNT clips, NULL until first asked for; NULL altogether when no people's set */
     FurnClip qidle[QIDLE_MAX];  /* T-INTROVIS: quest idles of vehicle riders (cart idles), by key, loaded on first use */
     FurnClip bleed[3];          /* issue #4: bleedout enter / idle / exit of the skeleton (BL_*), read on first use */
     u8 bleed_keys;              /* 1 = bleed[].key resolved from the set's folder */
@@ -783,29 +849,26 @@ static void track(ptrdiff_t bytes) { /* A1: memory that comes and goes after ini
     if (G.ok) osk_mem_track(OSK_MEM_ACTORS, bytes);
 }
 
-/* F5: furniture clips for a human set (sex folder first, then the shared folder).
- * A1: only the pak TOC is consulted at init (which candidate path exists); the clips of one use (enter/loop/exit) are
- * read on first use by furn_use_ready() and dropped on location changes (furn_unload_all). F5 loaded all 51 per set at
- * init (~3 MB). */
-static void load_furn_clips(AnimSet *S, int female) {
-    S->furn = (FurnClip *)calloc(FU_COUNT * FC_COUNT, sizeof(FurnClip));
-    if (!S->furn) return;
-    G.tracked += sizeof(FurnClip) * FU_COUNT * FC_COUNT;
-    u32 found = 0;
-    for (int u = 0; u < FU_COUNT; u++)
-        for (int c = 0; c < FC_COUNT; c++) {
-            FurnClip *fc = &S->furn[u * FC_COUNT + c];
-            char a[160], b[160], d[160];
-            snprintf(a, sizeof a, "meshes/actors/character/animations/%s/%s.hkx", female ? "female" : "male", kFurnClips[u][c]);
-            snprintf(b, sizeof b, "meshes/actors/character/animations/%s/%s.hkx", female ? "male" : "female", kFurnClips[u][c]);
-            snprintf(d, sizeof d, "meshes/actors/character/animations/%s.hkx", kFurnClips[u][c]);
-            const char *names[3] = {a, d, b};
-            for (int k = 0; k < 3 && !fc->key; k++)
-                if (osk_assets_find(osk_path_key(names[k]), NULL)) { fc->key = osk_path_key(names[k]); fc->shared_key = k == 1; }
-            found += fc->key != 0;
-        }
-    OSK_LOGI("actor: %u/%u furniture clips available for the %s set (loaded on first use)", found, FU_COUNT * FC_COUNT,
-             female ? "female" : "male");
+/* F5: furniture clips for a human set (sex folder first, then the shared folder). The clips of one use are looked up in the paks and
+ * read on first use by furn_use_ready() and dropped on location changes (furn_unload_all). */
+static FurnClip *furn_at(const AnimSet *S, int use, int c) { return S->furn && S->furn[use] ? &S->furn[use][c] : NULL; }
+static FurnClip *furn_nth(const AnimSet *S, int k) { return furn_at(S, k / FC_COUNT, k % FC_COUNT); }
+static FurnClip *furn_find(AnimSet *S, int u) {
+    if (S->furn[u]) return S->furn[u];
+    FurnClip *f = (FurnClip *)calloc(FC_COUNT, sizeof *f);
+    if (!f) return NULL;
+    track((ptrdiff_t)(sizeof *f * FC_COUNT));
+    const int female = strstr(S->desc->skeleton, "female") != NULL;
+    for (int c = 0; c < FC_COUNT; c++) {
+        if (!kFurnClips[u][c]) continue;
+        char names[3][160];
+        snprintf(names[0], sizeof names[0], "meshes/actors/character/animations/%s/%s.hkx", female ? "female" : "male", kFurnClips[u][c]);
+        snprintf(names[1], sizeof names[1], "meshes/actors/character/animations/%s.hkx", kFurnClips[u][c]);
+        snprintf(names[2], sizeof names[2], "meshes/actors/character/animations/%s/%s.hkx", female ? "male" : "female", kFurnClips[u][c]);
+        for (int k = 0; k < 3 && !f[c].key; k++)
+            if (osk_assets_find(osk_path_key(names[k]), NULL)) f[c].key = osk_path_key(names[k]), f[c].shared_key = k == 1;
+    }
+    return S->furn[u] = f;
 }
 
 static void furn_clip_measure(AnimSet *S, FurnClip *fc);
@@ -817,8 +880,8 @@ static int furn_clip_share(AnimSet *S, FurnClip *fc) {
         const AnimSet *o = &G.sets[si];
         if (o == S || !o->furn) continue;
         for (int k = 0; k < FU_COUNT * FC_COUNT; k++) {
-            const FurnClip *oc = &o->furn[k];
-            if (oc->ok && !oc->shared && oc->key == fc->key) {
+            const FurnClip *oc = furn_nth(o, k);
+            if (oc && oc->ok && !oc->shared && oc->key == fc->key) {
                 ClipSource cache = {0};
                 OskAnimClip clip;
                 int ok = clip_prepare(S, &clip, &oc->clip, &cache);
@@ -908,9 +971,10 @@ static void furn_clip_stats(void);
  * through the stream (one use per update) and binds them once all three reads completed (0 until then). */
 static int furn_use_ready(AnimSet *S, int use) {
     if (!S->furn || use < 0 || use >= FU_COUNT) return 0;
-    if (S->furn_loaded[use] == 1) return S->furn[use * FC_COUNT + FC_LOOP].ok;
-    if (S->furn_loaded[use] == 2 || !S->furn[use * FC_COUNT + FC_LOOP].key) return 0;
-    FurnClip *fcs = &S->furn[use * FC_COUNT];
+    FurnClip *fcs = furn_find(S, use);
+    if (!fcs) return 0;
+    if (S->furn_loaded[use] == 1) return fcs[FC_LOOP].ok;
+    if (S->furn_loaded[use] == 2 || !fcs[FC_LOOP].key) return 0;
     if (S->furn_loaded[use] == 0) {
         if (G.furn_loads >= 1) return 0; /* budget: one use per update */
         G.furn_loads++;
@@ -1337,7 +1401,8 @@ static void furn_cancel_pending(int wait) {
         bleed_drop(S); /* issue #4 (every set) */
         if (S->furn) {
             for (int k = 0; k < FU_COUNT * FC_COUNT; k++) {
-                FurnClip *fc = &S->furn[k];
+                FurnClip *fc = furn_nth(S, k);
+                if (!fc) continue;
                 if (fc->pend_state == FP_READY) { free(fc->pend); fc->pend = NULL; fc->pend_state = FP_NONE; }
                 else if (fc->pend_state == FP_FLIGHT) {
                     int c = osk_stream_cancel(fc->pend_id);
@@ -1360,7 +1425,7 @@ static void furn_cancel_pending(int wait) {
     for (u32 spin = 0;; spin++) {
         int busy = 0;
         for (u32 i = 0; i < G.set_count && !busy; i++)
-            for (int k = 0; G.sets[i].furn && k < FU_COUNT * FC_COUNT && !busy; k++) busy = G.sets[i].furn[k].pend_state == FP_FLIGHT;
+            for (int k = 0; k < FU_COUNT * FC_COUNT && !busy; k++) busy = furn_nth(&G.sets[i], k) && furn_nth(&G.sets[i], k)->pend_state == FP_FLIGHT;
         for (u32 i = 0; i < G.set_count && !busy; i++)
             for (int k = 0; k < QIDLE_MAX && !busy; k++) busy = G.sets[i].qidle[k].pend_state == FP_FLIGHT;
         for (u32 i = 0; i < G.set_count && !busy; i++)
@@ -1381,8 +1446,8 @@ static void furn_unload_all(void) {
             AnimSet *S = &G.sets[i];
             if (!S->furn) continue;
             for (int k = 0; k < FU_COUNT * FC_COUNT + QIDLE_MAX; k++) { /* + T-INTROVIS quest idles */
-                FurnClip *fc = k < FU_COUNT * FC_COUNT ? &S->furn[k] : &S->qidle[k - FU_COUNT * FC_COUNT];
-                if (!fc->ok || (pass == 0) != (fc->shared != 0)) continue;
+                FurnClip *fc = k < FU_COUNT * FC_COUNT ? furn_nth(S, k) : &S->qidle[k - FU_COUNT * FC_COUNT];
+                if (!fc || !fc->ok || (pass == 0) != (fc->shared != 0)) continue;
                 if (!fc->shared) free(fc->mem);
                 free(fc->clip.remap);
                 track(-(ptrdiff_t)fc->bytes);
@@ -1404,7 +1469,7 @@ static void furn_clip_stats(void) {
         const AnimSet *S = &G.sets[i];
         if (!S->furn) continue;
         for (int u = 0; u < FU_COUNT; u++) uses += S->furn_loaded[u] == 1;
-        for (int k = 0; k < FU_COUNT * FC_COUNT; k++) bytes += S->furn[k].bytes;
+        for (int k = 0; k < FU_COUNT * FC_COUNT; k++) bytes += furn_nth(S, k) ? furn_nth(S, k)->bytes : 0;
     }
     G.stats.furn_clip_sets = uses;
     G.stats.furn_clip_bytes = bytes;
@@ -1573,7 +1638,7 @@ static void set_finish(AnimSet *S) {
     S->ok = 1;
     S->load_state = SL_READY;
     S->unused_t = 0.f;
-    if ((d->flags & OSK_ASET_HUMAN) && !S->furn) load_furn_clips(S, strstr(d->skeleton, "female") != NULL);
+    if ((d->flags & OSK_ASET_HUMAN) && !S->furn) S->furn = (FurnClip **)calloc(FU_COUNT, sizeof *S->furn);
     look_bones(S);
     ik_bones(S);
     S->shadow.state = 0;
@@ -3077,15 +3142,19 @@ static u32 furn_kinds_for(u8 proc) {
     case OSK_PROC_SANDBOX: case OSK_PROC_IDLE_MARKER:
         return (1u << OSK_FURN_CHAIR) | (1u << OSK_FURN_BENCH) | (1u << OSK_FURN_LEAN) | (1u << OSK_FURN_FORGE) |
                (1u << OSK_FURN_ANVIL) | (1u << OSK_FURN_GRINDSTONE) | (1u << OSK_FURN_CHOP) | (1u << OSK_FURN_TANNING) |
-               (1u << OSK_FURN_COOK) | (1u << OSK_FURN_ALCHEMY) | (1u << OSK_FURN_ENCHANT) | (1u << OSK_FURN_WORKBENCH);
+               (1u << OSK_FURN_COOK) | (1u << OSK_FURN_ALCHEMY) | (1u << OSK_FURN_ENCHANT) | (1u << OSK_FURN_WORKBENCH) |
+               (1u << OSK_FURN_OTHER); /* (those of kFurnBase) */
     default: return 0;
     }
 }
 
 /* Clip set + approach side for a marker. side: 0 front, 1 behind, 2 right, 3 left. */
-static int furn_use_for(u8 kind, const OskNavMarker *m, int *side) {
-    u16 e = m->entry;
+static int furn_use_for(const OskNavFurn *f, const OskNavMarker *m, int *side) {
+    const u16 e = m->entry;
+    const u8 kind = f->kind;
+    const int own = furn_own_use(f->base);
     *side = (e & OSK_FURN_ENTRY_FRONT) ? 0 : (e & OSK_FURN_ENTRY_BEHIND) ? 1 : (e & OSK_FURN_ENTRY_RIGHT) ? 2 : 3;
+    if (own >= 0) return own;
     switch (kind) {
     case OSK_FURN_CHAIR: case OSK_FURN_BENCH:
         if (e & OSK_FURN_ENTRY_FRONT) { *side = 0; return FU_SIT_FRONT; }
@@ -3113,8 +3182,8 @@ static int furn_use_for(u8 kind, const OskNavMarker *m, int *side) {
 static const FurnClip *furn_clip(const Actor *a, int c) {
     const AnimSet *S = &G.sets[a->set];
     if (!S->furn || a->furn_use >= FU_COUNT) return NULL;
-    const FurnClip *fc = &S->furn[a->furn_use * FC_COUNT + c];
-    return fc->ok ? fc : NULL;
+    const FurnClip *fc = furn_at(S, a->furn_use, c);
+    return fc && fc->ok ? fc : NULL;
 }
 
 /* Skyrim's seats: the marker of a chair or bench lies SEAT_UP above the floor its user's root stands on. One at the floor is no
@@ -3142,9 +3211,12 @@ static int furn_pick(Actor *a, const f32 around[3], f32 radius, u32 mask, u32 on
     for (u32 i = 0; i < n; i++)
         for (u32 m = 0; m < fv[i].furn->marker_count && (!only || fv[i].furn->ref == only); m++) {
             const OskNavMarker *mk = &fv[i].markers[m];
-            if (reserve_find(fv[i].furn->ref, (u8)m) >= 0 || !furn_seat(fv[i].furn, mk)) continue;
+            const int own = furn_own_use(fv[i].furn->base);
+            if (reserve_find(fv[i].furn->ref, (u8)m) >= 0 || (own < 0 && !furn_seat(fv[i].furn, mk))) continue;
+            /* not by himself: what the game keeps from idle people; to sit or eat only a seat */
+            if (!only && (fv[i].furn->flags & OSK_FURNF_NO_SANDBOX || (own >= 0 && !furn_sits(own) && !(mask & 1u << OSK_FURN_OTHER)))) continue;
             int side;
-            int use = furn_use_for(fv[i].furn->kind, mk, &side);
+            int use = furn_use_for(fv[i].furn, mk, &side);
             if (use < 0 || !furn_use_ready(&G.sets[a->set], use)) continue; /* A1: loads the use's clips on first use */
             f32 dx = mk->pos[0] - a->pos[0], dy = mk->pos[1] - a->pos[1];
             f32 score = dx * dx + dy * dy;
@@ -3160,7 +3232,7 @@ static int furn_pick(Actor *a, const f32 around[3], f32 radius, u32 mask, u32 on
     int side;
     reserve_drop(a);
     a->furn_res = res;
-    a->furn_use = (u8)furn_use_for(f->kind, mk, &side);
+    a->furn_use = (u8)furn_use_for(f, mk, &side);
     a->furn_kind = f->kind;
     a->furn_ref = f->ref;
     a->furn_marker = (u8)best_m;
@@ -3169,16 +3241,19 @@ static int furn_pick(Actor *a, const f32 around[3], f32 radius, u32 mask, u32 on
     /* the enter pose: undo the enter clip's root motion from the marker; clips without root motion start one step
      * away on the entry side, facing the marker heading */
     const FurnClip *ec = furn_clip(a, FC_ENTER), *lc = furn_clip(a, FC_LOOP);
-    if (lc && lc->pelvis_z > 25.f && a->furn_kind != OSK_FURN_BED && a->furn_kind != OSK_FURN_BEDROLL) {
+    if (furn_sits(a->furn_use) ? (f->flags & OSK_FURNF_NIF_MARKERS) != 0 : lc && lc->pelvis_z > (a->furn_use < FU_TABLE ? 25.f : 45.f) && a->furn_use != FU_LEDGE && a->furn_kind != OSK_FURN_BED && a->furn_kind != OSK_FURN_BEDROLL) {
         /* the loop clip sits above its root: the root stays on the floor under the marker. Not looked for under a seat: the seat
          * itself is solid, and everybody sat 30 units above his chair (HARDWARE, High Hrothgar's council) */
         int ok = 0;
         f32 gz = ground_any(col, mk->pos[0], mk->pos[1], mk->pos[2] - 20.f, &ok);
-        if (a->furn_use <= FU_SIT_RIGHT && (f->flags & OSK_FURNF_NIF_MARKERS)) a->furn_pos[2] = mk->pos[2] - SEAT_UP;
+        if (furn_sits(a->furn_use)) a->furn_pos[2] = mk->pos[2] - SEAT_UP;
         else if (ok && gz < mk->pos[2]) a->furn_pos[2] = gz;
     }
     f32 dl = ec ? sqrtf(ec->dpos[0] * ec->dpos[0] + ec->dpos[1] * ec->dpos[1]) : 0.f;
-    if (ec && dl > 8.f) {
+    if ((!ec || a->furn_use >= FU_TABLE) && dl <= 8.f && f->flags & OSK_FURNF_NIF_MARKERS) { /* he sets to it where he stands */
+        memcpy(a->furn_from, a->furn_pos, sizeof a->furn_from);
+        a->furn_from_h = mk->heading;
+    } else if (ec && dl > 8.f) {
         a->furn_from_h = wrap_pi(mk->heading + ec->dyaw);
         f32 w[2];
         local_to_world(wrap_pi(mk->heading + 0.5f * ec->dyaw), ec->dpos[0], ec->dpos[1], w);
@@ -3201,6 +3276,38 @@ static int furn_pick(Actor *a, const f32 around[3], f32 radius, u32 mask, u32 on
     move_to(a, a->furn_from[0], a->furn_from[1], a->furn_from[2]);
     G.stats.furn_picks++;
     return 1;
+}
+
+static void furn_cancel(Actor *a);
+int osk_actors_test_furniture(u32 actor, u32 ref, const OskCollisionWorld *col, char *what, u32 cap) {
+    static const char *const st[] = {"none", "goes", "turns", "enters", "at it", "leaves"};
+    OskNavFurnView fv[64];
+    Actor *who = NULL;
+    f32 near2 = 1e12f;
+    const u32 n = osk_nav_furniture(G.last_player_pos, 3000.f, 0, fv, 64);
+    const OskNavFurn *f = NULL;
+    for (u32 i = 0; i < n; i++)
+        if (fv[i].furn->ref == ref) f = fv[i].furn;
+    if (what && cap) snprintf(what, cap, f ? "nobody here" : "no such furniture near");
+    for (u32 i = 0; f && i < MAX_ACTORS; i++) {
+        Actor *a = &G.actors[i];
+        if (!a->active || a->combat_dead || !G.sets[a->set].furn) continue;
+        const f32 dx = a->pos[0] - f->pos[0], dy = a->pos[1] - f->pos[1], d2 = a->furn_ref == ref && a->furn_state ? 0.f : dx * dx + dy * dy;
+        if (actor ? a->ref_id == actor : d2 < near2) who = a, near2 = d2;
+    }
+    if (!who) return 0;
+    if (!(who->furn_state && who->furn_ref == ref)) {
+        if (who->furn_state) furn_cancel(who);
+        furn_pick(who, f->pos, 400.f, ~0u, ref, col);
+    }
+    const FurnClip *c = furn_clip(who, who->furn_clip);
+    if (what && cap)
+        snprintf(what, cap, "%08x use %d %s, clip %d (%.2f of %.2f s) pelvis %.0f at %.0f %.0f %.0f h%.2f, props %u | from %.0f %.0f %.0f to %.0f %.0f %.0f path %d/%d wait %d blocked %.1f", (unsigned)who->ref_id, who->furn_use, st[who->furn_state],
+                 who->furn_clip, (double)who->furn_t, c ? (double)c->clip.duration : 0., c ? (double)c->pelvis_z : 0., (double)who->pos[0], (double)who->pos[1], (double)who->pos[2],
+                 (double)who->heading, who->prop_n, (double)who->furn_from[0], (double)who->furn_from[1], (double)who->furn_from[2], (double)who->furn_pos[0], (double)who->furn_pos[1],
+                 (double)who->furn_pos[2], who->path_i, who->path_n, who->path_wait, (double)who->blocked_t);
+    if (who->furn_state == FS_LOOP) who->furn_timer = 1e6f;
+    return who->furn_state == FS_LOOP ? 2 : 1;
 }
 
 static void furn_start_exit(Actor *a) {
@@ -3233,6 +3340,20 @@ static void furn_cancel(Actor *a) {
     a->furn_state = FS_NONE;
     a->furn_w = 0.f;
     a->ground_t = 0.f;
+}
+
+/* The clip he is at, and the next one of its round when it is over. 1 = he may get up out of it. */
+static int furn_loop_step(Actor *a, f32 dt) {
+    const FurnClip *c = furn_clip(a, a->furn_clip);
+    if (!c) a->furn_clip = FC_LOOP, c = furn_clip(a, FC_LOOP);
+    if (!c) { a->furn_t = 0.f; return 1; }
+    a->furn_t += dt;
+    if (a->furn_t >= c->clip.duration) {
+        const int next = a->furn_clip == FC_LOOP ? FC_LOOP2 : a->furn_clip + 1;
+        a->furn_t = c->clip.duration > 0.f ? fmodf(a->furn_t, c->clip.duration) : 0.f;
+        a->furn_clip = (u8)(next < FC_COUNT && furn_clip(a, next) ? next : FC_LOOP);
+    }
+    return a->furn_clip == FC_LOOP;
 }
 
 /* Furniture states after the walk. Returns 1 while the actor is busy with its marker. */
@@ -3274,10 +3395,12 @@ static int furn_update(Actor *a, f32 dt) {
         a->furn_w = approach(a->furn_w, 1.f, dt * 5.f);
         memcpy(a->pos, a->furn_pos, sizeof a->pos);
         a->heading = a->furn_heading;
-        c = furn_clip(a, FC_LOOP);
-        a->furn_t = c ? osk_anim_time(&c->clip, a->furn_t + dt, 1) : 0.f;
+        const int first = furn_loop_step(a, dt);
         if (a->q_dir == 1 && a->q_seat && a->q_seat == a->furn_ref) return 1; /* his package's own seat: until it has him elsewhere */
-        if (a->furn_timer > 0.f && (a->furn_timer -= dt) <= 0.f) furn_start_exit(a);
+        if (a->furn_timer > 0.f && (a->furn_timer -= dt) <= 0.f) {
+            if (first) furn_start_exit(a);
+            else a->furn_timer = 1e-3f; /* at the end of the round */
+        }
         return 1;
     case FS_EXIT:
         c = furn_clip(a, FC_EXIT);
@@ -4241,7 +4364,7 @@ static void actor_events(Actor *a) {
     else if (a->qi_slot >= 0) c = &S->qidle[a->qi_slot].clip, t = a->qi_t, loop = 1;
     else if (a->furn_state) {
         const FurnClip *f = furn_clip(a, a->furn_clip);
-        if (f) c = &f->clip, t = a->furn_t, loop = a->furn_clip == FC_LOOP;
+        if (f) c = &f->clip, t = a->furn_t, loop = furn_loops(a->furn_clip);
     }
     if (!c && S->have[CLIP_WALK] && (a->walk_w > 0.3f || S->flying)) { /* footsteps, wing beats */
         c = &S->clip[a->run_w > 0.5f && S->have[CLIP_RUN] ? CLIP_RUN : CLIP_WALK];
@@ -5457,8 +5580,7 @@ static void anim_job(void *arg) {
                                    !(steps_in(a) && a->q_ease_t > 0.f));
             const FurnClip *fc_full = NULL;
             if (!cart_full && a->furn_w >= 1.f && S->furn && a->furn_use < FU_COUNT) {
-                const FurnClip *fc = &S->furn[a->furn_use * FC_COUNT + a->furn_clip];
-                if (fc->ok) fc_full = fc;
+                fc_full = furn_clip(a, a->furn_clip);
             }
             if (cart_full) {
                 osk_anim_pose_bind(&S->skel, b->pa);
@@ -5539,8 +5661,8 @@ static void anim_job(void *arg) {
                             b->pa->qx[i] = b->pb->qx[i], b->pa->qy[i] = b->pb->qy[i], b->pa->qz[i] = b->pb->qz[i], b->pa->qw[i] = b->pb->qw[i];
                 }
                 if (a->furn_w > 0.f && S->furn && a->furn_use < FU_COUNT) { /* F5: furniture clip over the locomotion pose */
-                    const FurnClip *fc = &S->furn[a->furn_use * FC_COUNT + a->furn_clip];
-                    if (fc->ok) {
+                    const FurnClip *fc = furn_clip(a, a->furn_clip);
+                    if (fc) {
                         osk_anim_pose_bind(&S->skel, b->pb);
                         pose_sample(a, S, &fc->clip, a->furn_t, b->pb);
                         osk_anim_blend(b->pa, b->pa, b->pb, a->furn_w, S->skel.bone_count);
@@ -6024,7 +6146,10 @@ void osk_actors_shutdown(void) {
     free(G.pack); free(G.asch); free(G.ador); free(G.atta); free(G.aobj); free(G.sims);
     furn_cancel_pending(1); /* T-P3: wait for in-flight clip reads (their callbacks write into G.sets[].furn) */
     furn_unload_all();
-    for (u32 i = 0; i < G.set_count; i++) free(G.sets[i].furn);
+    for (u32 i = 0; i < G.set_count; i++) {
+        for (int u = 0; G.sets[i].furn && u < FU_COUNT; u++) free(G.sets[i].furn[u]);
+        free(G.sets[i].furn);
+    }
     if (G.nav_ok) osk_nav_shutdown();
     free(G.rag_hist_mem); free(G.sever_mem); free(G.rags); free(G.rag_data);
     free(G.heap_mem); free(G.model_mem); free(G.pal_cache_mem); free(G.poses); free(G.fades); free(G.scratch_model); free(G.armor_map); free(G.anim_list);
@@ -10232,9 +10357,8 @@ static void talk_behave(Actor *a, f32 dt) {
     f32 want_turn = 0.f;
     if (a->furn_state >= FS_ALIGN) { /* seated / working: keep the furniture pose (loop timer paused), head only */
         if (a->furn_state == FS_LOOP) {
-            const FurnClip *c = furn_clip(a, FC_LOOP);
             a->furn_w = approach(a->furn_w, 1.f, dt * 5.f);
-            a->furn_t = c ? osk_anim_time(&c->clip, a->furn_t + dt, 1) : 0.f;
+            furn_loop_step(a, dt);
         } else {
             furn_update(a, dt); /* finish entering / leaving */
         }

@@ -198,7 +198,7 @@ SoundRecords read_sound_records(const osk::esm::LoadOrder &lo) {
                     std::memcpy(s.d.curve, m->second.curve, 5);
                 }
                 if (m->second.has_reverb_send) {
-                    /* Encode reverb_send_pct (0..100) as 1..101 in reserved so 0 remains legacy default (100%). */
+                    /* Encode reverb_send_pct (0..100) as 1..101 in reserved so 0 means the default (OSK_AUDIO_DEFAULT_SEND). */
                     s.d.reserved = (u8)(m->second.reverb_send_pct + 1u);
                 }
             }

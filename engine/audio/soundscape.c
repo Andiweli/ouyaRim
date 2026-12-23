@@ -1270,8 +1270,7 @@ void osk_soundscape_update(const OskSoundscapeInput *in)
         cell = find_int_cell(in->interior_cell ? in->interior_cell : S.attached_interior);
 
     /* Active cell / phantom ASPC + REVB I3DL2 reverb with smooth fReverbTransitionTime crossfade. */
-    const int is_interior = in->world_form_id == 0;
-    S.last_interior = is_interior;
+    S.last_interior = in->world_form_id == 0;
     u32 target_aspc = OSK_SSC_NONE;
     if (S.override_aspc_form)
         target_aspc = find_aspc_index(S.override_aspc_form);
@@ -1297,21 +1296,13 @@ void osk_soundscape_update(const OskSoundscapeInput *in)
     } else {
         if (S.last_revb_idx != OSK_SSC_NONE) {
             S.last_revb_idx = OSK_SSC_NONE;
-            S.reverb_sent = -1.0f; /* the mixer still has the last room's REVB: send this one even at a steady fade */
+            S.reverb_sent = -1.0f; /* the mixer still has the last room's REVB */
         }
-        S.reverb_fade = ramp_toward(S.reverb_fade, is_interior ? 1.0f : 0.0f, in->dt, SS_AS_FADE_IN, SS_AS_FADE_OUT);
-        if (fabsf(S.reverb_fade - S.reverb_sent) >= 0.005f ||
-            ((S.reverb_fade == 0.0f || S.reverb_fade == 1.0f) && S.reverb_fade != S.reverb_sent)) {
-            if (S.reverb_fade <= 0.0005f) {
-                osk_audio_set_reverb(NULL);
-            } else {
-                const OskAudioReverb rev = { .wet = 0.28f * S.reverb_fade, .decay = 0.45f, .damping = 0.35f,
-                                             .delay_ms = 32.0f, .early_wet = 0.14f * S.reverb_fade,
-                                             .early_delay_ms = 14.0f, .diffusion = 0.65f, .density = 0.75f,
-                                             .transition_sec = 0.05f };
-                osk_audio_set_reverb(&rev);
-            }
-            S.reverb_sent = S.reverb_fade;
+        /* No acoustic space: Skyrim's default room (DefaultReverb) has every level at -100 dB, inside as outside. */
+        S.reverb_fade = ramp_toward(S.reverb_fade, 0.0f, in->dt, SS_AS_FADE_IN, S.reverb_trans_sec);
+        if (S.reverb_sent != 0.0f) {
+            osk_audio_set_reverb_ssc(NULL, S.reverb_trans_sec);
+            S.reverb_sent = 0.0f;
         }
     }
 

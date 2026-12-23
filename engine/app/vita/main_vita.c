@@ -39,6 +39,7 @@
 #include <psp2/kernel/processmgr.h>
 #include "app/app.h"
 #include "app/app_script.h"
+#include "app/data_check.h"
 #include "app/app_saves.h"
 #include "app/route.h"
 #include "app/quality.h"
@@ -1779,6 +1780,14 @@ int main(void) {
     if (!menus_demo) autoui_load();
     if (app_script_open("ux0:data/opensk/script.txt", script_other)) OSK_LOGI("script.txt: a scripted player");
     if (!menus_demo) capture_load();
+    {
+        char old[320];
+        static const char *const ok[] = {"Ok"};
+        if (!osk_data_check(osk_data_root(), old, sizeof old) && osk_ui_screen() == OSK_UI_TITLE) {
+            osk_ui_box_enable(1); /* the frame loop allows boxes from its first frame on */
+            osk_ui_box(old, ok, 1, NULL, NULL);
+        }
+    }
     if (!menus_demo && file_present("ux0:data/opensk/autoracemenu.txt")) { /* T-CHARGEN tour (emulator / hardware captures) */
         RM.tour = 1;
         FILE *tf = fopen("ux0:data/opensk/autoracemenu.txt", "r");

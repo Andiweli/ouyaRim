@@ -1,7 +1,7 @@
 // osk-doors: the doors that swing -> doors.osk (osk/records_door.h): tables, a mesh for each moving part and for the
 // frame, and the frame's collision. Owner: lead.
 //
-//   osk-doors --out doors.osk [--data <Skyrim/Data>] [--plugins Skyrim.esm,Update.esm] [--variants mesh_variants.txt] [-v]
+//   osk-doors --out doors.osk [--data <Skyrim/Data>] [--plugins Skyrim.esm,Update.esm] [--variants mesh_variants.txt] [--textures-needed list.txt] [-v]
 //
 // Opens the install READ-ONLY.
 #include "plugin_list.h"
@@ -303,7 +303,9 @@ bool set_piece(const std::vector<u8> &nd, const oska::NifFile &nif, SetPiece &sp
 } // namespace
 
 int main(int argc, char **argv) {
-    std::string data = oska::default_skyrim_data_dir(), out, plugins = "Skyrim.esm,Update.esm", variants_file;
+    std::string data = oska::default_skyrim_data_dir(), out, plugins = "Skyrim.esm,Update.esm", variants_file, textures_file;
+    std::set<std::string> textures;
+    oska::g_mesh_textures = &textures;
     bool verbose = false;
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
@@ -312,7 +314,8 @@ int main(int argc, char **argv) {
         else if (a == "--data" && i + 1 < argc) data = argv[++i];
         else if (a == "--plugins" && i + 1 < argc) plugins = argv[++i];
         else if (a == "--variants" && i + 1 < argc) variants_file = argv[++i];
-        else { std::fprintf(stderr, "usage: osk-doors --out doors.osk [--data DIR] [--plugins a,b] [--variants mesh_variants.txt] [-v]\n"); return 2; }
+        else if (a == "--textures-needed" && i + 1 < argc) textures_file = argv[++i];
+        else { std::fprintf(stderr, "usage: osk-doors --out doors.osk [--data DIR] [--plugins a,b] [--variants mesh_variants.txt] [--textures-needed list.txt] [-v]\n"); return 2; }
     }
     if (out.empty()) { std::fprintf(stderr, "--out?\n"); return 2; }
     std::string err;
@@ -846,5 +849,12 @@ int main(int argc, char **argv) {
     }
     std::printf("%zu models, %u without an Open sequence, %u not read\n", models.size(), still, bad);
     if (!w.finish()) { std::fprintf(stderr, "pak write failed\n"); return 1; }
+    if (!textures_file.empty()) { /* what only a moving or glowing piece wears: for the texture converter */
+        FILE *f = std::fopen(textures_file.c_str(), "wb");
+        if (!f) { std::fprintf(stderr, "cannot write %s\n", textures_file.c_str()); return 1; }
+        for (const std::string &t : textures) std::fprintf(f, "%s\n", t.c_str());
+        std::fclose(f);
+        std::printf("%zu textures\n", textures.size());
+    }
     return 0;
 }

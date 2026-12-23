@@ -114,11 +114,13 @@ static void run_commands(OskAudio *a)
             a->reverb_mix.wet = sane(c->a, 0.0f, 1.0f, 0.0f);
             a->reverb_mix.early_wet = sane(c->e, 0.0f, 1.0f, 0.0f);
             if (a->reverb_mix.wet > 0.0f || a->reverb_mix.early_wet > 0.0f) { /* "off" keeps the old room's shape while its wet signal fades */
-                a->reverb_mix.decay = sane(c->b, 0.0f, 0.92f, 0.45f);
+                a->reverb_mix.decay = sane(c->b, 0.05f, OSK_REVERB_DECAY_MAX, 0.5f);
                 a->reverb_mix.damping = sane(c->c, 0.0f, 1.0f, 0.35f);
-                a->reverb_mix.delay_ms = sane(c->d, 8.0f, 79.0f, 32.0f);
-                a->reverb_mix.early_delay_ms = sane(c->f, 2.0f, 50.0f, 14.0f);
+                a->reverb_mix.delay_ms = sane(c->d, 0.0f, 140.0f, 20.0f);
+                a->reverb_mix.early_delay_ms = sane(c->f, 0.0f, 70.0f, 8.0f);
                 a->reverb_mix.diffusion = sane(c->g, 0.0f, 1.0f, 0.65f);
+                a->reverb_mix.hf_ref_hz = sane(c->i, 0.0f, 20000.0f, 5000.0f);
+                a->reverb_mix.hf_decay = sane(c->j, 0.1f, 1.0f, 1.0f);
             }
             a->reverb_mix.transition_sec = sane(c->h, 0.0f, 30.0f, 0.0f);
             const s32 tgt_wet_q23 = (s32)(a->reverb_mix.wet * 32767.0f) << 8;
@@ -434,14 +436,20 @@ static void mix_voice(OskAudio *a, u32 slot, u32 n)
         release_voice(a, slot);
 }
 
+/* One of the room's levels over the next n samples, on its way to what the room asks for. */
+static void level_ramp(s32 *acc, s32 step, f32 want, u32 n, f32 out[2])
+{
+    const s32 to = (s32)(want * 32767.0f) << 8;
+    const s64 next = (s64)*acc + (s64)step * n;
+    out[0] = (f32)*acc * (1.0f / (32767.0f * 256.0f));
+    *acc = step > 0 ? (next > to ? to : (s32)next) : step < 0 ? (next < to ? to : (s32)next) : *acc;
+    out[1] = (f32)*acc * (1.0f / (32767.0f * 256.0f));
+}
+
 /* Forgets the room's sound, not the room: it fills again from what plays now. */
 static void reset_room(OskAudio *a)
 {
-    memset(a->rev_buf, 0, sizeof a->rev_buf);
-    a->rev_lpf[0] = a->rev_lpf[1] = 0;
-    a->rev_pos = 0;
-    a->rev_running = 0;
-    a->rev_flat = 0;
+    osk_room_reset(&a->room);
     atomic_fetch_add_explicit(&a->healed, 1, memory_order_relaxed);
 }
 
@@ -484,18 +492,15 @@ static void heal(OskAudio *a)
     OskAudioReverb *r = &a->reverb_mix;
     const s32 full = 32767 * 256;
     int bad = !(r->wet >= 0.0f && r->wet <= 1.0f) || !(r->early_wet >= 0.0f && r->early_wet <= 1.0f) ||
-              !(r->decay >= 0.0f && r->decay <= 0.92f) || !(r->damping >= 0.0f && r->damping <= 1.0f) ||
-              !(r->diffusion >= 0.0f && r->diffusion <= 1.0f) || !(r->delay_ms >= 0.0f && r->delay_ms <= 79.0f) ||
-              !(r->early_delay_ms >= 0.0f && r->early_delay_ms <= 60.0f);
+              !(r->decay >= 0.0f && r->decay <= OSK_REVERB_DECAY_MAX) || !(r->damping >= 0.0f && r->damping <= 1.0f) ||
+              !(r->diffusion >= 0.0f && r->diffusion <= 1.0f) || !(r->delay_ms >= 0.0f && r->delay_ms <= 140.0f) ||
+              !(r->early_delay_ms >= 0.0f && r->early_delay_ms <= 70.0f) || !(r->hf_ref_hz >= 0.0f && r->hf_ref_hz <= 20000.0f) ||
+              !(r->hf_decay >= 0.0f && r->hf_decay <= 1.0f);
     if (bad) { /* the room itself: the game side sends its own again */
         memset(r, 0, sizeof *r);
         atomic_store_explicit(&a->room_lost, 1, memory_order_release);
     }
-    bad |= !within(a->rev_wet_acc, 0, full) || !within(a->rev_early_acc, 0, full) || a->rev_pos > OSK_AUDIO_REVERB_MASK;
-    if (a->rev_running)
-        bad |= !within(a->rev_lpf[0], -32768, 32767) || !within(a->rev_lpf[1], -32768, 32767) || a->rev_late_d < 384u ||
-               a->rev_late_d > 3800u || a->rev_early_d < 96u || a->rev_early_d > 2400u || !within(a->rev_dec_q15, 0, 30147) ||
-               !within(a->rev_xfeed_q15, 0, 16384);
+    bad |= !within(a->rev_wet_acc, 0, full) || !within(a->rev_early_acc, 0, full);
     if (bad) {
         a->rev_wet_acc = (s32)(r->wet * 32767.0f) << 8;
         a->rev_early_acc = (s32)(r->early_wet * 32767.0f) << 8;
@@ -534,145 +539,17 @@ void osk_audio_render(s16 *out, u32 frames)
             mix_voice(a, i, n);
             active++;
         }
-        /* Lightweight multi-tap early-reflection + diffuse cross-coupled late-tail reverb (ASPC/REVB I3DL2).
-         * Power-of-two ring (mask = 4095) + incremental fixed-point crossfade -> ZERO integer divisions per sample! */
-        if (a->reverb_mix.wet > 0.001f || a->reverb_mix.early_wet > 0.001f ||
-            a->rev_wet_acc > 255 || a->rev_early_acc > 255) {
-            if (!a->rev_running) { /* skipped since an earlier room: its last sounds are still in the ring */
-                memset(a->rev_buf, 0, sizeof a->rev_buf);
-                a->rev_lpf[0] = a->rev_lpf[1] = 0;
-            }
-            u32 late_d = (u32)(a->reverb_mix.delay_ms * ((f32)OSK_AUDIO_RATE * 0.001f));
-            if (late_d < 384u) late_d = 384u;
-            if (late_d > 3800u) late_d = 3800u;
-            u32 early_d = (u32)(a->reverb_mix.early_delay_ms * ((f32)OSK_AUDIO_RATE * 0.001f));
-            if (early_d < 96u) early_d = 96u;
-            if (early_d > 2400u) early_d = 2400u;
-            /* 4 prime-ratio early reflection offsets (L/R stereo spread) */
-            const u32 er0 = early_d;
-            const u32 er1 = (early_d + 193u) & OSK_AUDIO_REVERB_MASK;
-            const u32 er2 = (early_d + 419u) & OSK_AUDIO_REVERB_MASK;
-            const u32 er3 = (early_d + 677u) & OSK_AUDIO_REVERB_MASK;
-            const u32 late_d1 = late_d - 137u;
-
-            const s32 tgt_wet_q23 = (s32)(a->reverb_mix.wet * 32767.0f) << 8;
-            const s32 tgt_early_q23 = (s32)(a->reverb_mix.early_wet * 32767.0f) << 8;
-            const s32 dec_q15 = (s32)(a->reverb_mix.decay * 32767.0f);
-            const s32 damp_q15 = (s32)((1.0f - a->reverb_mix.damping * 0.78f) * 32767.0f);
-            const f32 diff = a->reverb_mix.diffusion > 0.0f ? a->reverb_mix.diffusion : 0.65f;
-            const s32 xfeed_q15 = (s32)(diff * 16384.0f); /* 0..0.5 cross-channel diffusion */
-            if (!a->rev_running) {
-                a->rev_late_d = late_d;
-                a->rev_early_d = early_d;
-                a->rev_dec_q15 = dec_q15;
-                a->rev_xfeed_q15 = xfeed_q15;
-                a->rev_running = 1;
-            }
-            /* Another room while this one still sounds: crossfade the taps, ramp the feedback (no jumps). */
-            const u32 old_late = a->rev_late_d, old_late1 = old_late - 137u;
-            const u32 old_er0 = a->rev_early_d, old_er1 = old_er0 + 193u, old_er2 = old_er0 + 419u, old_er3 = old_er0 + 677u;
-            const int xfade = old_late != late_d || old_er0 != early_d;
-            s32 old_q23 = 32767 * 256;
-            const s32 old_step = old_q23 / (s32)n;
-            s32 dec_acc = a->rev_dec_q15 * 256, xf_acc = a->rev_xfeed_q15 * 256;
-            const s32 dec_step = (dec_q15 * 256 - dec_acc) / (s32)n, xf_step = (xfeed_q15 * 256 - xf_acc) / (s32)n;
-
-            s32 wet_acc = a->rev_wet_acc;
-            s32 early_acc = a->rev_early_acc;
-            const s32 wet_step = a->rev_wet_step_q15;
-            const s32 early_step = a->rev_early_step;
-            s32 lpf0 = a->rev_lpf[0], lpf1 = a->rev_lpf[1];
-            s16 *const rb0 = a->rev_buf[0];
-            s16 *const rb1 = a->rev_buf[1];
-            s32 *const acc0 = a->acc[0];
-            s32 *const acc1 = a->acc[1];
-            u32 wp = a->rev_pos;
-
-            for (u32 i = 0; i < n; i++) {
-                if (wet_step > 0) {
-                    wet_acc += wet_step;
-                    if (wet_acc > tgt_wet_q23) wet_acc = tgt_wet_q23;
-                } else if (wet_step < 0) {
-                    wet_acc += wet_step;
-                    if (wet_acc < tgt_wet_q23) wet_acc = tgt_wet_q23;
-                }
-                if (early_step > 0) {
-                    early_acc += early_step;
-                    if (early_acc > tgt_early_q23) early_acc = tgt_early_q23;
-                } else if (early_step < 0) {
-                    early_acc += early_step;
-                    if (early_acc < tgt_early_q23) early_acc = tgt_early_q23;
-                }
-                const s32 wet_q15 = wet_acc >> 8;
-                const s32 early_q15 = early_acc >> 8;
-
-                /* Multi-tap early reflections (2 taps per channel, zero divisions) */
-                s32 e_l = ((s32)rb0[(wp - er0) & OSK_AUDIO_REVERB_MASK] +
-                                 (s32)rb1[(wp - er2) & OSK_AUDIO_REVERB_MASK]) >> 1;
-                s32 e_r = ((s32)rb1[(wp - er1) & OSK_AUDIO_REVERB_MASK] +
-                                 (s32)rb0[(wp - er3) & OSK_AUDIO_REVERB_MASK]) >> 1;
-
-                /* Late diffuse tail with 1-pole HF damping and stereo cross-coupling */
-                s32 tap0 = rb0[(wp - late_d) & OSK_AUDIO_REVERB_MASK];
-                s32 tap1 = rb1[(wp - late_d1) & OSK_AUDIO_REVERB_MASK];
-                if (xfade) {
-                    old_q23 -= old_step;
-                    const s32 o = old_q23 >> 8;
-                    const s32 oe_l = ((s32)rb0[(wp - old_er0) & OSK_AUDIO_REVERB_MASK] +
-                                      (s32)rb1[(wp - old_er2) & OSK_AUDIO_REVERB_MASK]) >> 1;
-                    const s32 oe_r = ((s32)rb1[(wp - old_er1) & OSK_AUDIO_REVERB_MASK] +
-                                      (s32)rb0[(wp - old_er3) & OSK_AUDIO_REVERB_MASK]) >> 1;
-                    e_l += ((oe_l - e_l) * o) >> 15;
-                    e_r += ((oe_r - e_r) * o) >> 15;
-                    tap0 += ((rb0[(wp - old_late) & OSK_AUDIO_REVERB_MASK] - tap0) * o) >> 15;
-                    tap1 += ((rb1[(wp - old_late1) & OSK_AUDIO_REVERB_MASK] - tap1) * o) >> 15;
-                }
-                dec_acc += dec_step;
-                xf_acc += xf_step;
-                const s32 dec = dec_acc >> 8, xfeed = xf_acc >> 8, self = 32767 - xfeed;
-                lpf0 = lpf_step(lpf0, tap0, damp_q15);
-                lpf1 = lpf_step(lpf1, tap1, damp_q15);
-
-                const s32 d0 = ((lpf0 * self) + (lpf1 * xfeed)) >> 15;
-                const s32 d1 = ((lpf1 * self) + (lpf0 * xfeed)) >> 15;
-
-                /* The buses are already in s16 units (osk_mix_add shifts the Q15 gain out): the send takes
-                 * them as they are, and the Q15 wet products below are shifted down before they are added. */
-                s32 fb0 = acc0[i] + decay_q15(d1, dec);
-                s32 fb1 = acc1[i] + decay_q15(d0, dec);
-                if (fb0 > 32767) fb0 = 32767; else if (fb0 < -32768) fb0 = -32768;
-                if (fb1 > 32767) fb1 = 32767; else if (fb1 < -32768) fb1 = -32768;
-                rb0[wp] = (s16)fb0;
-                rb1[wp] = (s16)fb1;
-
-                /* shifted one by one: the sum of both products does not fit in 32 bits at full level */
-                acc0[i] += ((d0 * wet_q15) >> 15) + ((e_l * early_q15) >> 15);
-                acc1[i] += ((d1 * wet_q15) >> 15) + ((e_r * early_q15) >> 15);
-                wp = (wp + 1u) & OSK_AUDIO_REVERB_MASK;
-            }
-            a->rev_pos = wp;
-            a->rev_late_d = late_d;
-            a->rev_early_d = early_d;
-            a->rev_dec_q15 = dec_q15;
-            a->rev_xfeed_q15 = xfeed_q15;
-            a->rev_lpf[0] = lpf0;
-            a->rev_lpf[1] = lpf1;
-            a->rev_wet_acc = wet_acc;
-            a->rev_early_acc = early_acc;
-            a->rev_wet_q15 = wet_acc >> 8;
-            a->rev_early_q15 = early_acc >> 8;
-            /* A ring that holds one and the same value from end to end is not sound: the state it was left in (pinned to
-             * the rail, as in issue #19, or an offset). Real sound never does that; start the room afresh. */
-            const s16 rail = rb0[(wp - 1u) & OSK_AUDIO_REVERB_MASK];
-            u32 same = rail != 0;
-            for (u32 i = 0; same && i < n; i += 16u)
-                same = rb0[(wp - 1u - i) & OSK_AUDIO_REVERB_MASK] == rail;
-            a->rev_flat = same ? a->rev_flat + n : 0u;
-            if (a->rev_flat >= 2u * OSK_AUDIO_REVERB_SAMPLES)
-                reset_room(a);
-        } else {
-            a->rev_running = 0;
-            a->rev_flat = 0;
+        /* The room (room.h): what the voices send there comes back as reflections and a tail. */
+        if (a->reverb_mix.wet > 0.001f || a->reverb_mix.early_wet > 0.001f || a->rev_wet_acc > 255 || a->rev_early_acc > 255) {
+            const OskAudioReverb *v = &a->reverb_mix;
+            const OskRoomShape shape = { v->decay, 1.0f - v->damping, v->hf_ref_hz, v->hf_decay, v->early_delay_ms, v->delay_ms, v->diffusion };
+            f32 late[2], early[2];
+            level_ramp(&a->rev_wet_acc, a->rev_wet_step_q15, v->wet, n, late);
+            level_ramp(&a->rev_early_acc, a->rev_early_step, v->early_wet, n, early);
+            if (!osk_room_run(&a->room, &shape, a->acc[0], a->acc[1], n, late, early))
+                atomic_fetch_add_explicit(&a->healed, 1, memory_order_relaxed);
+        } else if (a->room.running) {
+            osk_room_reset(&a->room);
         }
         for (u32 c = 0; c < 2; c++) {
             s32 y = a->declick[c];

@@ -44,8 +44,8 @@ EXE = ".exe" if WINDOWS else ""
 # pvs is optional and last: the game runs without its file (mounted when present), and it takes longer than all the
 # others together, so the data is complete and can be copied while it still runs. Every other stage makes files the
 # game needs as tested on HARDWARE.
-STAGES = ("records scripts questai env world anims tails actors player meshes world2 lodblk collision navmesh chargen audio "
-          "voices doors effects ui worldmap lodsnow occmesh actorlod textail relayout atsolid pvs physics").split()
+STAGES = ("records scripts questai env world anims tails actors player doors meshes world2 lodblk collision navmesh chargen audio "
+          "voices effects ui worldmap lodsnow occmesh actorlod textail relayout atsolid pvs physics").split()
 OPTIONAL_STAGES = ["pvs"]
 # The format of each stage's files. A stage's mark records the format it was made at; a stage made at an older format
 # runs again, so an install converted by an older release gets every file the engine now needs (and the stages that
@@ -95,13 +95,15 @@ OPTIONAL_STAGES = ["pvs"]
 #   navmesh v2 (33 meshes with a corner no triangle uses were left out, the whole of Ustengrav's first level among them).
 #   questai v8 (DNAV: hatches in a ceiling nobody gets up to; the marker into Riften's jail led through the lake).
 #   doors v8 (PHVC: skins that a model's clips bend, with what one bumps into on its own way: the Eldergleam's roots never made way).
-#   records v13 (FSUB: the keywords of furniture; the smiths' lessons ask at which bench a thing was made. PRKE: a choice's fragment).
 #   meshes v7 (what a behaviour graph drives stands in the clip its graph starts with: word walls, standing stones).
 #   records v12 (WEAP: how loud a weapon is, VNAM: who sneaks and strikes with a loud one is heard).
+#   records v13 (INSO: how far a line carries and how much of it the room echoes, for the 1,500 lines with an output model
+#   of their own).
+#   records v14 (FSUB: the keywords of furniture; the smiths' lessons ask at which bench a thing was made. PRKE: a choice's fragment).
 #   effects v7, ui v4 (particles: the forces, trails and flipbooks as the game reckons them, and what a model's clips do to them).
-STAGE_FORMAT = {"env": 2, "records": 13, "scripts": 3, "doors": 8, "questai": 8, "actors": 8, "player": 5, "meshes": 7, "world": 3,
+STAGE_FORMAT = {"env": 2, "records": 14, "scripts": 3, "doors": 8, "questai": 8, "actors": 8, "player": 5, "meshes": 7, "world": 3,
                 "world2": 4, "lodblk": 2, "anims": 5, "collision": 5, "effects": 7, "ui": 4, "audio": 5, "voices": 4,
-                "occmesh": 3, "physics": 5, "navmesh": 2}
+                "occmesh": 3, "physics": 5, "navmesh": 3}
 
 
 def merge_paks(out, paks):
@@ -238,7 +240,7 @@ def stage_outs(s, extra_voices=True):
         "navmesh": "navmesh.osk navroute.osk",
         "chargen": "chargen.osk chargen_tex.osk",
         "audio": "sounds.osk music.osk voices.osk soundscape.osk",
-        "doors": "doors.osk",
+        "doors": "doors.osk doors_textures_needed.txt",
         "effects": "emittance.osk snow.osk snow_tex.osk effpal.osk particles.osk particles_tex.osk magicfx.osk magicfx_tex.osk",
         "worldmap": "worldmap.osk",
         "lodsnow": "lodsnow.osk",
@@ -623,7 +625,8 @@ class Converter:
     def stage_meshes(self):
         T = []
         for name in ("textures_needed.txt", "worlds_textures_needed.txt", "interiors_textures_needed.txt",
-                     "env_textures_needed.txt", "actors_textures_referenced.txt", "player_textures_referenced.txt"):
+                     "env_textures_needed.txt", "actors_textures_referenced.txt", "player_textures_referenced.txt",
+                     "doors_textures_needed.txt"):
             if os.path.isfile(self.o(name)):
                 T += ["--tex-list", self.o(name)]
         self.run(self.t("osk-mesh"), "--outdir", self.out, "--data", self.data, "--variants",
@@ -707,7 +710,7 @@ class Converter:
 
     def stage_doors(self):
         self.run(self.t("osk-doors"), "--data", self.data, "--variants", self.o("mesh_variants.txt"), "--out",
-                 self.o("doors.osk.tmp"))
+                 self.o("doors.osk.tmp"), "--textures-needed", self.o("doors_textures_needed.txt"))
         self.publish("doors.osk")
 
     def stage_effects(self):
@@ -1157,6 +1160,9 @@ def main(argv):
             m.write("converters " + converters_id + "\n")
             m.write(f"skyrim_esm_bytes {esm_bytes}\n")
             m.write("complete " + ("yes" if complete else "no") + "\n")
+            for s in STAGES:  # the game compares them with what it reads (engine/app/data_check.c)
+                if done(s) and s not in OPTIONAL_STAGES:
+                    m.write(f"format {s} {stage_format_done(os.path.join(stages_dir, s + '.done'))}\n")
             for f in sorted(files):
                 m.write(f"file {f} {files[f]}\n")
         replace(tmp, os.path.join(out, "opensk_manifest.txt"))
@@ -1173,6 +1179,9 @@ def main(argv):
         if s in ("lodsnow", "textail", "relayout") and ran & {"world", "world2", "meshes", "collision", "actors", "lodblk"}:
             if s != "lodsnow" or ("meshes" in ran or "lodblk" in ran):
                 redo.add(s)
+        # textures.osk holds what only a door's or a lit thing's own pieces wear
+        if s == "meshes" and "doors" in ran:
+            redo.add(s)
         # people's lower-detail levels are made from their meshes
         if s == "actorlod" and ran & {"actors", "player"}:
             redo.add(s)

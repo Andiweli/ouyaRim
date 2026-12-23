@@ -55,7 +55,7 @@ static int solve_step(OskQuestSys *qs, const f32 me[3], f32 dt) {
     if (!next) return part ? (part = 0, 1) : 0;
     if (next != part) part = next, spot = 0, uses = 0, t = 0.f, printf("solve: %08x at %.0f %.0f %.0f\n", next, (double)at[0], (double)at[1], (double)at[2]);
     if ((t -= dt) > 0.f) return 0;
-    static const f32 kUp[3] = {60.f, 20.f, 100.f};
+    static const f32 kUp[6] = {60.f, 20.f, 100.f, 125.f, 145.f, 180.f}; /* (a claw door's rings lie one above the other) */
     if (spot & 1) { /* he has looked for a while: does it offer itself? */
         if (osk_app_test_aim(NULL) == part) {
             SC.press = OSK_BTN_CROSS, t = 5.f, uses++;
@@ -63,7 +63,7 @@ static int solve_step(OskQuestSys *qs, const f32 me[3], f32 dt) {
             return 0;
         }
         if (uses) uses = 0;
-        if (++spot >= 48) printf("solve: %08x is NEVER offered\n", part), spot = 0;
+        if (++spot >= 96) printf("solve: %08x is NEVER offered\n", part), spot = 0;
     }
     const f32 a = (f32)(spot / 2 % 8) * 0.7853982f, p[3] = {at[0] + sinf(a) * 120.f, at[1] + cosf(a) * 120.f, at[2] + 10.f};
     osk_app_teleport(p, a + 3.14159265f);
@@ -197,6 +197,12 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             sscanf(a, "%x", &q);
             if (!use_step(q, dt) && SC.waited < SC.limit) return 0;
             printf("script: %s %08x after %.1f s\n", SC.waited < SC.limit ? "uses" : "NEVER offered:", q, (double)SC.waited);
+        } else if (!strcmp(cmd, "work")) {
+            char what[320];
+            u32 who = 0;
+            sscanf(a, "%x %x", &q, &who);
+            if (osk_actors_test_furniture(who, q, osk_app_collision(), what, sizeof what) != 2 && SC.waited < SC.limit) return 0;
+            printf("script: work %08x: %s after %.1f s\n", q, what, (double)SC.waited);
         } else if (!strcmp(cmd, "particles")) { /* the emitters that are at work, in the log */
             osk_particles_log_slots();
         } else if (!strcmp(cmd, "prop")) { /* REF: how a placed thing that moves stands */
