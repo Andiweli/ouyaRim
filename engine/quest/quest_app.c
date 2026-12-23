@@ -656,6 +656,7 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
         qc.tables.aicn = ai_table(OSK_FOURCC('A', 'I', 'C', 'N'));
         qc.tables.furn = ai_table(OSK_FOURCC('F', 'U', 'R', 'N')); /* T-QUEST8: optional */
         qc.tables.actv = ai_table(OSK_FOURCC('A', 'C', 'T', 'V')); /* T-QUEST8: optional */
+        qc.tables.trkw = ai_table(OSK_FOURCC('T', 'R', 'K', 'W')); /* optional */
         qc.tables.dest = ai_table(OSK_FOURCC('D', 'E', 'S', 'T')); /* T-QUEST8: optional */
         qc.tables.smhr = ai_table(OSK_FOURCC('S', 'M', 'H', 'R')); /* T-QUEST8: optional */
         qc.tables.rakw = ai_table(OSK_FOURCC('R', 'A', 'K', 'W')); /* T-QUEST8: optional */

@@ -3544,6 +3544,12 @@ static void pending_trig_record(OskQuestSys *qs, u32 form, u32 quest, u32 actor,
     qs->pending_trigs[qs->npending_trigs].was_disabled = was_disabled;
     qs->npending_trigs++;
 }
+/* A volume may ask for a keyword (ACTI KNAM): 943 are set off by the player alone, the box before the lever in Dustman's
+ * Cairn only by a Companion (it counted the player, and the lever never moved). */
+static int trig_takes(const OskQuestSys *qs, const OskRecTrig *t, u32 ref) {
+    const u32 *kw = qs->t.trkw ? (const u32 *)osk_rec_find(qs->t.trkw, t->base) : NULL;
+    return !kw || osk_q_form_has_keyword(qs, ref, *kw);
+}
 static void trig_visit(OskQuestSys *qs, u32 ref, const Spot *s, const f32 *prev_pos, const AiTrigCell *c) {
     const f32 dx = s->pos[0] - c->x, dy = s->pos[1] - c->y;
     if (dx * dx + dy * dy > c->r2) {
@@ -3557,7 +3563,7 @@ static void trig_visit(OskQuestSys *qs, u32 ref, const Spot *s, const f32 *prev_
     const OskRecTrig *t = trig_at(qs, row, &form);
     qs->ai_st.trig_checks++;
     /* entering only: leaving (moved out, other space, disabled) is the sweep at the end of trig_check_ref */
-    if (!trig_inside_seg(t, prev_pos, s->pos)) return;
+    if (!trig_inside_seg(t, prev_pos, s->pos) || !trig_takes(qs, t, ref)) return;
     if (trig_in_find(qs, form, ref) >= 0) return;
     if (trig_disabled(qs, form, t)) {
         /* If the player or a specific-actor trigger's actor crossed a disabled stage trigger of a running quest
@@ -3613,7 +3619,7 @@ void osk_q_ai_on_ref_enabled(OskQuestSys *qs, u32 ref) {
         const u32 who = slot == 0 ? OSK_PLAYER_REF : qs->ai[slot - 1].ref;
         if (!who) continue;
         Spot ps;
-        if (ref_spot(qs, who, &ps) && same_space(t->world, t->cell, ps.world, ps.cell) && trig_inside(t, ps.pos)) {
+        if (ref_spot(qs, who, &ps) && same_space(t->world, t->cell, ps.world, ps.cell) && trig_inside(t, ps.pos) && trig_takes(qs, t, who)) {
             if (trig_in_find(qs, ref, who) < 0 && qs->ntrig_in < OSK_Q_TRIG_IN) {
                 qs->trig_in[qs->ntrig_in].trig = ref;
                 qs->trig_in[qs->ntrig_in].ref = who;
@@ -7308,6 +7314,7 @@ void osk_q_ai_init(OskQuestSys *qs) {
     if (t->smhr && !tab_ok(t->smhr, OSK_FOURCC('S', 'M', 'H', 'R'), sizeof(f32))) t->smhr = NULL;
     if (t->rakw && !tab_ok(t->rakw, OSK_FOURCC('R', 'A', 'K', 'W'), sizeof(OskRecList))) t->rakw = NULL;
     if (t->qafi && !tab_ok(t->qafi, OSK_FOURCC('Q', 'A', 'F', 'I'), sizeof(OskRecList))) t->qafi = NULL;
+    if (t->trkw && !tab_ok(t->trkw, OSK_FOURCC('T', 'R', 'K', 'W'), 4)) t->trkw = NULL;
     if (t->dest && !tab_ok(t->dest, OSK_FOURCC('D', 'E', 'S', 'T'), sizeof(OskRecDest))) t->dest = NULL;
     if (t->qapk && !tab_ok(t->qapk, OSK_FOURCC('Q', 'A', 'P', 'K'), sizeof(OskRecList))) t->qapk = NULL;
     if (t->scap && !tab_ok(t->scap, OSK_FOURCC('S', 'C', 'A', 'P'), sizeof(OskRecList))) t->scap = NULL;

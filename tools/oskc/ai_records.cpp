@@ -239,6 +239,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     std::unordered_map<u32, f32> door_low; /* DOOR -> its lower end above its origin */
     std::unordered_map<u32, f32> idlm_time;
     TableBuilder actv(OSK_FOURCC('A', 'C', 'T', 'V'), sizeof(OskRecActv));  // T-QUEST8
+    TableBuilder trkw(OSK_FOURCC('T', 'R', 'K', 'W'), 4);
     TableBuilder dest(OSK_FOURCC('D', 'E', 'S', 'T'), sizeof(OskRecDest));  // T-QUEST8
     auto pool_str = [&](const std::string &t) -> u32 {
         if (t.empty()) return 0;
@@ -287,6 +288,10 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
         if (d.find(tag("VMAD"))) vmad_forms.insert(r.form_id);
         if (t == tag("FURN")) furn_forms.insert(r.form_id);
         if (t == tag("ACTI")) acti_forms.insert(r.form_id);
+        if (const Subrecord *s = t == tag("ACTI") ? d.find(tag("KNAM")) : nullptr; s && s->size >= 4) {
+            const u32 kw = ref(r, rd32(s->data));
+            if (kw) trkw.add(r.form_id, kw);
+        }
         if (t == tag("FURN") || t == tag("ACTI") || t == tag("TACT")) {
             OskRecActv a{};
             a.kind = t;
@@ -916,6 +921,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     R.payloads.push_back(hrse.payload("quest_ai:HRSE"));
     R.payloads.push_back(furn.payload("quest_ai:FURN"));
     R.payloads.push_back(actv.payload("quest_ai:ACTV"));
+    R.payloads.push_back(trkw.payload("quest_ai:TRKW"));
     R.payloads.push_back(dest.payload("quest_ai:DEST"));
     R.payloads.push_back(qafc.payload("quest_ai:QAFC"));
     for (const auto &sh : sm_hours) if (sh.second > 0.f) smhr.add(sh.first, sh.second);

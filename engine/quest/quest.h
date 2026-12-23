@@ -41,6 +41,7 @@ typedef struct OskQuestTables {
     const void *dnav, *rgnr, *rgnp; /* issue #21: regions round the teleport doors, for marker routes (optional) */
     const void *furn; /* T-QUEST8: furniture base forms (optional) */
     const void *actv; /* T-QUEST8: activatable base forms (OskRecActv; optional) */
+    const void *trkw; /* activator base -> u32 keyword (ACTI KNAM): only who has it sets the volume off (optional) */
     const void *dest; /* T-QUEST8: base forms that break (OskRecDest; optional) */
     const void *smhr; /* T-QUEST8: QUST -> f32 hours until the story manager may start it again (optional) */
     const void *rakw; /* T-QUEST8: keywords of a race (OskRecList of keyword forms; optional) */

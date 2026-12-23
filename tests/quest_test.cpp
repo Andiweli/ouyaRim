@@ -1379,7 +1379,7 @@ static void test_mq101_triggers_and_scenes() {
         Q_DA = 0x1100, NPC_HADVAR = 0x1110, NPC_RALOF = 0x1111, NPC_ALDUIN = 0x1112,
         REF_HADVAR = 0x1120, REF_RALOF = 0x1121, REF_ALDUIN = 0x1122,
         MARK_ESCORT = 0x1130, MARK_HADVAR_F = 0x1131, MARK_RALOF_F = 0x1132, MARK_BAIT = 0x1133,
-        TRIG_192 = 0x1140, TRIG_158 = 0x1141, TRIG_ONLOAD = 0x1142,
+        TRIG_192 = 0x1140, TRIG_158 = 0x1141, TRIG_ONLOAD = 0x1142, TRIG_KW = 0x1143, TRIG_ALL = 0x1144, KW_ONLY = 0x1158, ACTI_TRIG_KW = 0x1159,
         ACTI_TRIG = 0x1150, ACTI_TRIG_LOAD = 0x1152, STAT_M = 0x1151, WCELL_M = 0x1160,
         PK_ESCORT = 0x1170, PK_HADVAR_F = 0x1171, PK_RALOF_F = 0x1172, PK_FGRAB = 0x1173,
         SC_DKEEP = 0x1180, SC_FGRAB = 0x1181, SC_AWAIT = 0x1182, SC_EITHER = 0x1183,
@@ -1493,10 +1493,11 @@ static void test_mq101_triggers_and_scenes() {
     Bytes stat = group(label_tag("STAT"), 0, record("STAT", 0, STAT_M, sub("EDID", zs("XMarker"))));
     Bytes acti = group(label_tag("ACTI"), 0,
                        cat({record("ACTI", 0, ACTI_TRIG, sub("EDID", zs("TriggerBox"))),
+                            record("ACTI", 0, ACTI_TRIG_KW, cat({sub("EDID", zs("MqKeywordTrig")), sub("KNAM", pod((u32)KW_ONLY))})),
                             record("ACTI", 0, ACTI_TRIG_LOAD,
                                    cat({sub("EDID", zs("TriggerBoxLoad")), sub("VMAD", vmad_simple("MqLoadTrig"))}))}));
     Bytes npcs = group(label_tag("NPC_"), 0,
-                       cat({record("NPC_", 0, NPC_HADVAR, cat({sub("EDID", zs("Hadvar")), sub("FULL", zs("Hadvar"))})),
+                       cat({record("NPC_", 0, NPC_HADVAR, cat({sub("EDID", zs("Hadvar")), sub("FULL", zs("Hadvar")), sub("KSIZ", pod((u32)1)), sub("KWDA", pod((u32)KW_ONLY))})),
                             record("NPC_", 0, NPC_RALOF, cat({sub("EDID", zs("Ralof")), sub("FULL", zs("Ralof"))})),
                             record("NPC_", 0, NPC_ALDUIN, cat({sub("EDID", zs("Alduin")), sub("FULL", zs("Alduin"))}))}));
     Bytes q = cat({sub("EDID", zs("MQ101DATest")),
@@ -1667,10 +1668,12 @@ static void test_mq101_triggers_and_scenes() {
     Bytes t_load = record("REFR", 0, TRIG_ONLOAD,
                           cat({sub("NAME", pod((u32)ACTI_TRIG_LOAD)), sub("XPRM", xprm(128.f, 128.f, 256.f)),
                                sub("DATA", floats({15488.f, -79504.f, 8200.f, 0, 0, 0.f}))}));
+    Bytes t_kw = record("REFR", 0, TRIG_KW, cat({sub("NAME", pod((u32)ACTI_TRIG_KW)), sub("XPRM", xprm(128.f, 128.f, 256.f)), sub("DATA", floats({17000.f, -81000.f, 8200.f, 0, 0, 0.f}))}));
+    Bytes t_all = record("REFR", 0, TRIG_ALL, cat({sub("NAME", pod((u32)ACTI_TRIG)), sub("XPRM", xprm(128.f, 128.f, 256.f)), sub("DATA", floats({17000.f, -81000.f, 8200.f, 0, 0, 0.f}))}));
     Bytes pchildren = group(WCELL_M, esm::GRP_CELL_CHILDREN,
                             group(WCELL_M, esm::GRP_CELL_PERSISTENT, cat({r_hadvar, r_ralof, r_alduin, m_esc, m_hf, m_rf, m_bait})));
     Bytes echildren = group(WCELL_M + 1, esm::GRP_CELL_CHILDREN,
-                            group(WCELL_M + 1, esm::GRP_CELL_TEMPORARY, cat({t_192, t_158, t_load})));
+                            group(WCELL_M + 1, esm::GRP_CELL_TEMPORARY, cat({t_192, t_158, t_load, t_kw, t_all})));
     Bytes block = group(grid_label(4, -20), esm::GRP_EXTERIOR_BLOCK,
                         group(grid_label(4, -20), esm::GRP_EXTERIOR_SUBBLOCK, cat({ecell, echildren})));
     Bytes wrld = record("WRLD", 0, 0x3C, sub("EDID", zs("Tamriel")));
@@ -1749,6 +1752,7 @@ static void test_mq101_triggers_and_scenes() {
     qc.tables.aicn = find_tab(ar.payloads, "AICN");
     qc.tables.scap = find_tab(ar.payloads, "SCAP");
     qc.tables.trig = find_tab(ar.payloads, "TRIG");
+    qc.tables.trkw = find_tab(ar.payloads, "TRKW");
     qc.tables.aref = find_tab(ar.payloads, "AREF");
     qc.max_refs = 64;
     qc.max_values = 256;
@@ -1812,6 +1816,20 @@ static void test_mq101_triggers_and_scenes() {
         osk_quest_set_stage(qs, Q_DA, 151);
         step(10);
         CHECK(osk_quest_stage_done(qs, Q_DA, 158));
+    }
+
+    // A volume that asks for a keyword (ACTI KNAM: the box before the lever in Dustman's Cairn) takes only who has it.
+    {
+        const f32 in[3] = {17000.f, -81000.f, 8210.f}, out[3] = {17000.f, -82500.f, 8210.f};
+        auto inside = [&](u32 trig, u32 ref) { u32 got[8], n = osk_quest_triggers_at(qs, ref, got, 8); for (u32 i = 0; i < n; i++) if (got[i] == trig) return true; return false; };
+        osk_quest_sys_set_player(qs, in, 0x3C, 0);
+        step(30);
+        CHECK(inside(TRIG_ALL, OSK_PLAYER_REF) && !inside(TRIG_KW, OSK_PLAYER_REF));
+        place_ref(REF_HADVAR, out, 0x3C, 0);
+        step(25);
+        place_ref(REF_HADVAR, in, 0x3C, 0);
+        step(25);
+        CHECK(inside(TRIG_KW, REF_HADVAR));
     }
 
     // Subtest B: Escort waiting when player is behind vs running when player is PAST goal in Keep courtyard!
