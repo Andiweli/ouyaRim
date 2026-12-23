@@ -228,6 +228,7 @@ static inline int gfx_program_cut_q(int idx, int lazy) {
     return gfx_twin_lookup_q(g_gfx_twin_cut, idx, lazy, gfx_program_cut);
 }
 int gfx_program_dither(int idx);
+int gfx_program_veil(int idx, int *depth, int *colour);
 static inline int gfx_program_dither_q(int idx, int lazy) {
     return gfx_twin_lookup_q(g_gfx_twin_dither, idx, lazy, gfx_program_dither);
 }

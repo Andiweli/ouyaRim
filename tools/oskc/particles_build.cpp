@@ -471,6 +471,13 @@ bool psys_convert(const NifParticleSystem &ps, const f32 place[12], bool addon, 
         f.points = ps.strip_points;
         out.forces.push_back(f);
     }
+    if (ps.upright) {
+        OskPsysForce f{};
+        f.kind = OSK_PSYS_UPRIGHT;
+        for (int k = 0; k < 3; k++) f.center[k] = ps.up_at[k], f.axis[k] = ps.up_axis[k];
+        f.strength = ps.up_front[0], f.decay = ps.up_front[1], f.falloff = ps.up_front[2];
+        out.forces.push_back(f);
+    }
     psys_clips(ps, rate, sys_scale, force_of, place, out);
     if (addon) {
         e.flags |= OSK_PSYS_F_ADDON;
@@ -596,7 +603,7 @@ std::string validate_osps(const u8 *p, size_t n) {
             return "more: section out of range / misaligned";
         const OskPsysForce *f = (const OskPsysForce *)(p + m.force_offset);
         for (u32 i = 0; i < m.force_count; i++)
-            if (f[i].emitter >= h.emitter_count || (i && f[i].emitter < f[i - 1].emitter) || !f[i].kind || f[i].kind > OSK_PSYS_TRAIL) return "force";
+            if (f[i].emitter >= h.emitter_count || (i && f[i].emitter < f[i - 1].emitter) || !f[i].kind || f[i].kind > OSK_PSYS_UPRIGHT) return "force";
         const OskPsysClip *c = (const OskPsysClip *)(p + m.clip_offset);
         for (u32 i = 0; i < m.clip_count; i++)
             if (c[i].emitter >= h.emitter_count || (i && c[i].emitter < c[i - 1].emitter) || (u64)c[i].key_first + c[i].alpha_count + c[i].rate_count > m.key_count) return "clip";

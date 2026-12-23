@@ -19,6 +19,7 @@
 #ifndef OSK_GFX_H
 #define OSK_GFX_H
 
+#include <math.h>
 #include "gfx/gfx_governor.h"
 #include "common/draw.h"
 
@@ -257,12 +258,26 @@ void osk_gfx_set_first_person(const OskDrawList *list, u32 first, u32 count);
 typedef struct OskGfxDecal {
     f32 pos[3];          /* world centre on the surface */
     f32 normal[3];       /* surface normal (unit) */
-    f32 size;            /* half extent, world units */
+    f32 size[2];         /* half width and height, world units; 0 with an id: takes that one away */
     f32 angle;           /* rotation about the normal, radians */
     f32 color[4];        /* tint rgb, alpha */
     OskGpuTexture texture; /* 0 = a soft round splat (no texture) */
+    OskGpuTexture was;   /* not 0: nothing new; those with this texture have `texture` from now on (it was read in full) */
     f32 life;            /* seconds until gone (fades out over the last quarter); <= 0 = until replaced */
+    u32 id;              /* not 0: the only one of that id, and none of the others takes its place */
+    u8 quarter;          /* 0 the whole texture, 1..4 one of its four pictures */
+    u8 glow;             /* shines by itself */
+    f32 lift[9];         /* how far the surface lies above the plane at 3 x 3 points: v = -1, 0, 1, in each u = -1, 0, 1 */
 } OskGfxDecal;
+static inline void osk_gfx_decal_frame(const f32 n[3], f32 angle, f32 u[3], f32 v[3]) { /* its axes on the surface (n: unit) */
+    f32 ref[3] = {0.f, 0.f, 1.f};
+    if (fabsf(n[2]) > 0.9f) ref[0] = 1.f, ref[2] = 0.f;
+    f32 a[3] = {ref[1] * n[2] - ref[2] * n[1], ref[2] * n[0] - ref[0] * n[2], ref[0] * n[1] - ref[1] * n[0]};
+    const f32 l = 1.f / sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]), c = cosf(angle), s = sinf(angle);
+    for (int k = 0; k < 3; k++) a[k] *= l;
+    const f32 b[3] = {n[1] * a[2] - n[2] * a[1], n[2] * a[0] - n[0] * a[2], n[0] * a[1] - n[1] * a[0]};
+    for (int k = 0; k < 3; k++) u[k] = a[k] * c + b[k] * s, v[k] = b[k] * c - a[k] * s;
+}
 /* Adds a decal (copied); returns its slot + 1, or 0 when it cannot be placed (degenerate normal / size). */
 u32 osk_gfx_decal_add(const OskGfxDecal *d);
 void osk_gfx_decal_clear(void); /* e.g. on a cell or worldspace change */

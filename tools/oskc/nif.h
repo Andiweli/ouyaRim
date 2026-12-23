@@ -206,6 +206,9 @@ struct NifParticleSystem {
         f32 pct = 0, range = 0, falloff = 0;
     };
     std::vector<Drag> drags;
+    bool upright = false;         // under a billboard that turns about the world's up (BSROTATE_ABOUT_UP): however the model is
+    f32 up_at[3] = {0, 0, 0}, up_axis[3] = {0, 0, 1}, up_front[3] = {0, 1, 0}; // held, up_axis (root space) stays up and
+                                  // up_front looks at the camera, about the billboard at up_at
     u16 strip_points = 0;         // BSStripPSysData: the most points of a trail, one each 1/60 s
     struct Clip {                 // what a NiControllerSequence does to the system
         std::string name;

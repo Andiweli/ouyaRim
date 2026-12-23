@@ -1083,6 +1083,47 @@ static void test_summon_lifecycle(void) {
     CHECK(g_summon_off == 1);
 }
 
+/* Fire Rune (0005DB90): it flies straight, lies where it meets something, leaves its mark there, waits for a foe, hurts all
+ * about it when one comes, and a second one takes the first one's place. */
+static int t_foe(void *u, u32 caster, u32 id) { (void)u; return !caster && id == 0x1000; }
+static void cast_right(void) {
+    g_in.held[1] = 1;
+    run(0.6f);
+    g_in.held[1] = 0;
+    run(OSK_MAGIC_SPELLFIRE_AIMED + 1.f);
+}
+static u32 runes_live(const OskMagicRune **r) {
+    u32 n = 0;
+    for (u32 i = 0; i < OSK_MAGIC_MAX_RUNES; i++) if (g_m.rune[i].live) n++, *r = &g_m.rune[i];
+    return n;
+}
+static void test_runes(void) {
+    OskMagicSpell s;
+    make_firebolt(&s);
+    s.form_id = 0x5DB90, s.base_cost = 5.f, s.proj.type = OSK_PROJ_LOBBER, s.proj.proximity = 150.f, s.proj.blast = 250.f;
+    setup();
+    g_m.hooks.foe = t_foe;
+    g_wall = 700.f;
+    OskCombatCapsule c[2] = {{{900.f, 700.f, 0.f}, 30.f, 120.f, 1}, {{200.f, 640.f, 0.f}, 30.f, 120.f, 2}}; /* the foe far off, a friend by it */
+    const u32 ids[2] = {0x1000, 0x2000};
+    osk_magic_set_targets(&g_m, c, ids, 2);
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_RIGHT, &s);
+    cast_right();
+    const OskMagicRune *r = NULL;
+    CHECK(runes_live(&r) == 1 && r->spell == &s && r->caster == 0);
+    if (r) NEAR(r->pos[1], 700.f, 20.f);
+    CHECK(g_hits[1] == 0 && g_hits[2] == 0);
+    const u32 first = r ? r->serial : 0;
+    cast_right(); /* iMaxPlayerRunes 1 */
+    CHECK(runes_live(&r) == 1 && r->serial != first);
+    run(3.f);
+    CHECK(runes_live(&r) == 1 && g_hits[2] == 0); /* a friend does not set it off */
+    c[0].feet[0] = 100.f;
+    osk_magic_set_targets(&g_m, c, ids, 2);
+    run(0.1f);
+    CHECK(runes_live(&r) == 0 && g_hits[1] >= 1 && g_hits[2] >= 1); /* but is hurt by it too */
+}
+
 /* What casting teaches (TESV.exe 0x4098a0, 0x656a30, 0x664740, 0x6ec6a0). */
 static f32 g_xp[5];
 static void t_skill(void *u, s16 av, f32 xp) { (void)u; CHECK(av >= 18 && av <= 22); g_xp[av - 18] += xp; }
@@ -1176,6 +1217,7 @@ int main(void) {
     test_dual_cast_and_new_spells();
     test_parity_archetypes_and_save();
     test_summon_lifecycle();
+    test_runes();
     test_staff_and_npc_casts();
     test_teaching();
     bench();

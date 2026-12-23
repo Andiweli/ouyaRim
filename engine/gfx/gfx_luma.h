@@ -8,7 +8,9 @@
  * is the measurement. A still view measures the same luma every time.
  * A point the contrast has pushed to black was anything from 0 up to the light the grade turns to 0. Read as that light, as it
  * was at first, it made dark places too bright: at the word walls' contrast of 3 every black point measured 1.1 times the
- * pivot, so the pivot rose, more points went black, and the picture stayed black (HARDWARE, 26b68d2c). It counts as half.
+ * pivot, so the pivot rose, more points went black, and the picture stayed black (HARDWARE, 26b68d2c). It counts as half, but
+ * as no more than the whole scene did while little of it was black: half was still 0.8 of the pivot at a word wall, and with the
+ * lit floor on top that held 0.80 where the light was 0.60, the floor black but for specks (HARDWARE, 63eafc51; now 0.64, as dim as the original).
  * Two things a finished picture cannot tell, HARDWARE 7a051574 (the user: "it brightens too much, then goes down"):
  *  - the picture measured is six frames old. A turn from the ground to the sky was shown at the ground's exposure for 0.1 s and
  *    only then began to brighten, where the original measures the very picture it is about to show;
@@ -35,6 +37,7 @@
 #define OSK_LUMA_MAP 32u    /* cells a side of the octahedral map */
 #define OSK_LUMA_BANDS 8u   /* heights over the horizon: what a direction not seen lately is taken for */
 #define OSK_LUMA_FAR 2000.0f /* units walked after which a remembered direction is old */
+#define OSK_LUMA_NEAR 100.0f /* ... and until which it says what is behind the black */
 #define OSK_LUMA_JUMP 1500.0f /* moved this far in one frame: another place, nothing is remembered */
 #define OSK_LUMA_WHITE 0.12f /* a white pixel nothing is known about counts as this much above white */
 
@@ -53,6 +56,7 @@ typedef struct OskLumaMeter {
     f32 cell[OSK_LUMA_MAP * OSK_LUMA_MAP], cell_at[OSK_LUMA_MAP * OSK_LUMA_MAP]; /* light (< 0: never seen), `walked` when seen */
     u8 guess[OSK_LUMA_MAP * OSK_LUMA_MAP]; /* 1 = only ever seen white: the least it can be */
     f32 band[OSK_LUMA_BANDS];
+    f32 clear; /* the scene's light when little of the picture was last black (< 0: not yet) */
     u8 mapped; /* the map is set up */
 } OskLumaMeter;
 
@@ -148,6 +152,7 @@ static inline void osk_luma_forget(OskLumaMeter *m) {
     for (u32 c = 0; c < OSK_LUMA_MAP * OSK_LUMA_MAP; c++) m->cell[c] = -1.0f;
     for (u32 h = 0; h < OSK_LUMA_BANDS; h++) m->band[h] = -1.0f;
     m->walked = 0.0f;
+    m->clear = -1.0f;
     m->mapped = 1;
 }
 
@@ -163,7 +168,7 @@ static inline void osk_luma_add(OskLumaMeter *m, const OskLumaRead *q) {
     memcpy(m->pos, v->pos, sizeof m->pos);
     const f32 floor = add < 0.0f ? -add * inv : 0.0f; /* anything up to this is shown black */
     f32 sum = 0.0f;
-    u32 lums = 0;
+    u32 lums = 0, blacks = 0;
     for (u32 j = 0, k = 0; j < OSK_LUMA_GY; j++)
         for (u32 i = 0; i < OSK_LUMA_GX; i++, k++) {
             u32 x, y, h;
@@ -173,7 +178,7 @@ static inline void osk_luma_add(OskLumaMeter *m, const OskLumaRead *q) {
             const f32 white = (f32)q->white[k] * (1.0f / 255.0f), black = (f32)q->black[k] * (1.0f / 255.0f) * floor;
             f32 l = (((f32)q->lum[k] / 255.0f - veil) * keep - add) * inv;
             if (l < 0.0f) l = 0.0f;
-            lums += q->lum[k];
+            lums += q->lum[k], blacks += q->black[k];
             if (white > 0.0f) { /* at least l */
                 const f32 least = l + OSK_LUMA_WHITE * keep * inv * white;
                 const int seen = old >= 0.0f && !m->guess[c];
@@ -182,7 +187,14 @@ static inline void osk_luma_add(OskLumaMeter *m, const OskLumaRead *q) {
                 l = e;
                 if (!seen) m->cell[c] = l, m->cell_at[c] = m->walked, m->guess[c] = 1;
             } else if (black > 0.0f) { /* l - black .. l; far above that is some other thing that was seen there: nothing is known */
-                l = was >= 0.0f && was < 1.25f * l ? (was > l ? l : was > l - black ? was : l - black) : l - 0.5f * black;
+                const f32 least = l - black, half = l - 0.5f * black;
+                f32 g = m->clear < 0.0f || m->clear > half ? half : m->clear > least ? m->clear : least;
+                const f32 g0 = g;
+                /* what was seen there from about here; from farther off only if it was no lighter than that */
+                if (was >= 0.0f && was < 1.25f * l && (was < g || (old >= 0.0f && !m->guess[c] && m->walked - m->cell_at[c] < OSK_LUMA_NEAR)))
+                    g = was > l ? l + (g - l) * (was / l - 1.0f) * 4.0f : was > least ? was : least; /* lighter: a brighter spot beside it */
+                if (g0 < half && old > g0) m->cell[c] = old + (g0 - old) * 0.1f; /* only its brighter spots are still seen: they alone made it lighter and lighter */
+                l = g;
             } else {
                 m->cell[c] = old < 0.0f || m->guess[c] || m->walked - m->cell_at[c] >= OSK_LUMA_FAR ? l : old + (l - old) * 0.5f;
                 m->cell_at[c] = m->walked;
@@ -192,6 +204,7 @@ static inline void osk_luma_add(OskLumaMeter *m, const OskLumaRead *q) {
             sum += l;
         }
     const f32 shown = (f32)lums / (255.0f * (f32)OSK_LUMA_POINTS), scene = sum / (f32)OSK_LUMA_POINTS;
+    if (blacks < 38u * OSK_LUMA_POINTS) m->clear = scene; /* under 15 % */
     const f32 was = m->scene[p], d = scene > was ? scene - was : was - scene;
     m->shown[p] = shown;
     m->scene[p] = scene;

@@ -106,8 +106,10 @@ OPTIONAL_STAGES = ["pvs"]
 #   effects v7, ui v4 (particles: the forces, trails and flipbooks as the game reckons them, and what a model's clips do to them).
 #   meshes v8 (billboards turn the way the game's do: the node's Z to the camera, not the side the shapes are thinnest on).
 #   effects v8 (magicfx.osk: what a spell holds in the hand, state by state; particles.osk: what else a clip drives).
-STAGE_FORMAT = {"env": 2, "records": 14, "scripts": 3, "doors": 7, "questai": 7, "actors": 9, "player": 6, "meshes": 8, "world": 3,
-                "world2": 4, "lodblk": 2, "anims": 6, "collision": 5, "effects": 8, "ui": 4, "audio": 5, "voices": 4,
+#   player v7 (first person with a shield or a torch in the left hand), doors v8 (LKCL: the lockpicking menu's own movements), ui v5
+#   (the Skeleton Key in the lock).
+STAGE_FORMAT = {"env": 2, "records": 15, "scripts": 3, "doors": 8, "questai": 7, "actors": 9, "player": 7, "meshes": 8, "world": 3,
+                "world2": 4, "lodblk": 2, "anims": 6, "collision": 5, "effects": 9, "ui": 5, "audio": 5, "voices": 4,
                 "occmesh": 3, "physics": 5, "navmesh": 3, "tails": 2}
 
 
@@ -849,7 +851,8 @@ class Converter:
                                               if line.startswith("screen ")])
         self.write_lines(S + "/lock.txt", ["meshes/interface/lockpicking/lockpick01.nif",
                                            "meshes/interface/lockpicking/lockpicklock01.nif",
-                                           "meshes/interface/lockpicking/lockpickshiv01.nif"])
+                                           "meshes/interface/lockpicking/lockpickshiv01.nif",
+                                           "meshes/interface/lockpicking/lockpickskeletonkey01.nif"])
         self.menu_pak("menu_meshes.osk", "menu_textures.osk", S + "/menu_missing.txt", "--node-pose-list",
                       S + "/screens.txt", only_new=True)
         self.menu_pak("menu_lock.osk", "menu_lock_tex.osk", S + "/lock.txt")

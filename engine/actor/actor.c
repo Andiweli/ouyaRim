@@ -96,7 +96,7 @@ enum { CLIP_IDLE = 0, CLIP_WALK, CLIP_RUN, CLIP_TURN_L, CLIP_TURN_R, CLIP_ATTACK
 enum { AK_NONE = 0, AK_1H, AK_2H, AK_BOW };
 /* What an attachment is: a thing that hangs where it hangs, the arrows on an archer's back, the one on the string, a staff (it
  * has no place on the body: in the hand or not to be seen). */
-enum { AT_PLAIN = 0, AT_QUIVER, AT_ARROW, AT_STAFF };
+enum { AT_PLAIN = 0, AT_QUIVER, AT_ARROW, AT_STAFF, AT_TORCH };
 enum { AC_IDLE = 0, AC_WALK, AC_RUN, AC_ATK1, AC_ATK2, AC_EQUIP, AC_COUNT };
 #define ARM_CLIP(kind, c) (CLIP_ARM + ((kind) - 1) * AC_COUNT + (c))
 OSK_STATIC_ASSERT(AK_BOW == OSK_ARM_KINDS && AC_COUNT == OSK_ARM_CLIPS, "arm clips");
@@ -265,6 +265,7 @@ typedef struct AnimSet {
     u8 bleed_keys;              /* 1 = bleed[].key resolved from the set's folder */
     u8 sneak_keys;              /* 1 = sneak[].key resolved */
     FurnClip sneak[SN_COUNT];          /* crouched (human sets): idle / idle with a weapon / walk / run (SN_*), read on first use */
+    FurnClip tor_idle;          /* the left arm with a torch */
     FurnClip mcast[MC_COUNT];   /* casting a spell: the hands' magicbehavior clips (MC_*), read on first use */
     s16 mag_bone[2];            /* NPC L / R MagicNode (else the hand): where a spell leaves */
     u8 mcast_keys;              /* 1 = mcast[].key resolved */
@@ -396,6 +397,9 @@ typedef struct Actor {
     u8 staff_out;                  /* its staff is in its hand ... */
     f32 staff_rest;                /* ... and since when it has had no use for it */
     f32 staff_w;                   /* 0..1: how far its pose with it is in */
+    u32 torch;                     /* the torch it wants lit (LIGH), 0 = none; it shows while the hand is free (torch_out) */
+    u8 torch_out;
+    f32 torch_t, torch_w;          /* until it looks at the light again; how far the arm is up with it */
     const OskBowSkin *bow;         /* its bow, bending (game/bow_rig.h), and that one's mesh */
     OskResMesh bow_res;
     u32 covered;                   /* biped slots of what he wears: hides hair and ears (osk_head_part_hidden) ... */
@@ -558,7 +562,7 @@ typedef struct Actor {
     f32 emo_strength, emo_t, blink_t, gesture_phase;
     /* Extended combat AI state (disarm, target cues, torch, summon/cloak, power attack) */
     u8 target_staggered, target_blocking, target_in_water;
-    u8 disarmed, has_dropped_weapon, has_torch, torch_lit, is_dark_area;
+    u8 disarmed, has_dropped_weapon;
     u8 has_summon, has_cloak, yielding, power_attack_kind;
     u32 dropped_weapon_form, backup_weapon;
     f32 dropped_pos[3];
@@ -1107,6 +1111,7 @@ static void bleed_drop(AnimSet *S) {
     for (int c = 0; c < SN_COUNT; c++) lazy_drop(&S->sneak[c]);
     for (int c = 0; c < SW_COUNT; c++) lazy_drop(&S->swim[c]);
     for (int c = 0; c < MC_COUNT; c++) lazy_drop(&S->mcast[c]);
+    lazy_drop(&S->tor_idle);
     for (int c = 0; S->ride && c < OSK_RIDE_CLIPS; c++) lazy_drop(&S->ride[c]);
 }
 
@@ -1515,6 +1520,7 @@ static void furn_cancel_pending(int wait) {
                         : k < 3 + SN_COUNT            ? &G.sets[i].sneak[k - 3]
                         : k < 3 + SN_COUNT + SW_COUNT ? &G.sets[i].swim[k - 3 - SN_COUNT]
                                                       : &G.sets[i].mcast[k - 3 - SN_COUNT - SW_COUNT])->pend_state == FP_FLIGHT;
+        for (u32 i = 0; i < G.set_count && !busy; i++) busy = G.sets[i].tor_idle.pend_state == FP_FLIGHT;
         for (u32 i = 0; i < G.set_count && !busy; i++)
             for (int k = 0; k < OSK_RIDE_CLIPS && G.sets[i].ride && !busy; k++) busy = G.sets[i].ride[k].pend_state == FP_FLIGHT;
         if (!busy) return;
@@ -2655,6 +2661,7 @@ static int bow_state(const Actor *a, f32 *t) {
 static int att_seen(const Actor *a, u32 k) {
     f32 t;
     if (a->att_role[k] == AT_STAFF) return a->staff_out;
+    if (a->att_role[k] == AT_TORCH) return a->torch_out;
     if (a->staff_out && a->arm_kind && (int)k == a->arm_att && staff_takes_hand(a)) return 0; /* the hand has the staff */
     if (a->att_role[k] == AT_ARROW) { /* arrowAttach to arrowRelease */
         const int st = bow_state(a, &t);
@@ -2706,6 +2713,34 @@ static void staff_step(Actor *a, f32 dt) {
     if (!a->staff_out) a->staff_w = 0.f;
     else if (kept && !fights && !cast) a->staff_w = a->staff_w > step ? a->staff_w - step : 0.f;
     else a->staff_w = a->staff_w + step < 1.f ? a->staff_w + step : 1.f;
+}
+static OskActorTorchFn s_torch_fn;
+void osk_actors_set_torch_fn(OskActorTorchFn fn) { s_torch_fn = fn; }
+/* The torch: wanted or not every few seconds, in the left hand while nothing else is. */
+static void torch_step(Actor *a, AnimSet *S, f32 dt) {
+    if (!s_torch_fn || !(S->set_flags & OSK_ASET_HUMAN) || S->off_bone < 0 || a->shield) return;
+    if ((a->torch_t -= dt) <= 0.f && !a->combat_dead) {
+        u64 mesh = 0;
+        a->torch_t = OSK_TORCH_EVERY;
+        u32 base = a->npc_id; /* (not whom one made by a script borrows the look of) */
+        for (u32 i = 0; i < g_ndyn; i++) if (g_dyn[i].ref == a->ref_id && g_dyn[i].own) base = g_dyn[i].own;
+        a->torch = s_torch_fn(a->ref_id, base, a->pos, &mesh);
+        int has = 0;
+        for (u32 k = 0; k < a->attach_count; k++) has |= a->att_role[k] == AT_TORCH;
+        if (a->torch && !has) att_add(a, mesh, S->off_bone, AT_TORCH);
+        if (a->torch && !S->tor_idle.key) S->tor_idle.key = osk_path_key("meshes/actors/character/animations/tor_idle.hkx");
+    }
+    const int busy = a->combat_dead || a->bl_on || a->swimming || a->staff_out || (a->mc_on && !a->mc_hand) || a->furn_state || a->qi_slot >= 0 ||
+                     (a->arm_out && a->arm_kind != AK_1H);
+    a->torch_out = a->torch && !busy && lazy_clip(S, &S->tor_idle) != NULL;
+    const f32 step = dt / 0.3f;
+    a->torch_w = !a->torch_out ? 0.f : a->torch_w + step < 1.f ? a->torch_w + step : 1.f;
+}
+static void torch_pose(const Actor *a, const AnimSet *S, OskAnimPose *pa, OskAnimPose *pb) {
+    if (!a->torch_out || !S->tor_idle.ok) return;
+    osk_anim_pose_bind(&S->skel, pb);
+    osk_anim_sample(&S->tor_idle.clip, osk_anim_time(&S->tor_idle.clip, a->t_idle, 1), pb);
+    arm_toward(S, pa, pb, mc_smooth(a->torch_w), 1);
 }
 static int is_shield(u32 slots) { return (slots & 0x200u) && !(slots & 0x4u); } /* biped slot 39 */
 /* The meshes of somebody the game dressed: the skin nothing covers, what is worn, the head (the order of 'NPCA'). */
@@ -4994,6 +5029,7 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
     if (a->q_dir == 4 && !a->combat_dead) { ridden_step(a, dt); return; }
     sneak_step(a, &G.sets[a->set], dt);
     mcast_step(a, &G.sets[a->set], dt);
+    torch_step(a, &G.sets[a->set], dt);
     if (!a->combat_dead && bleed_behave(a, &G.sets[a->set], dt)) return; /* issue #4: down in bleedout */
     if (!(a->q_once && a->qi_slot >= 0) && !(a->km_on && a->q_dir == 2 && !a->combat_dead) && combat_behave(a, col, dt))
         return; /* G1: death / stagger / attack / chase (not while a killmove's paired clip loads) */
@@ -5816,6 +5852,7 @@ static void anim_job(void *arg) {
                 pose_sample(a, S, &S->clip[c], osk_anim_time(&S->clip[c], ct, 0), b->pb);
                 osk_anim_blend(b->pa, b->pa, b->pb, w < 0.f ? 0.f : w > 1.f ? 1.f : w, S->skel.bone_count);
             }
+            torch_pose(a, S, b->pa, b->pb);
             if (a->mc_on || a->staff_out) mcast_pose(a, S, b->pa, b->pb); /* casting a spell, a staff in hand */
             if (a->bl_w > 0.01f) { /* issue #4: bleedout over the rest of the pose */
                 f32 bt;
@@ -7453,7 +7490,7 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, u3
     it->lod_cell_mask = 0;
     if (s_emit_fade) {
         if (sub->pass == OSK_PASS_TRANSLUCENT) it->tint[0] = it->tint[1] = it->tint[2] = 255, it->tint[3] = (u8)s_emit_fade;
-        else it->dither_fade = s_emit_fade, memcpy(it->tint, s_emit_glow, 4);
+        else it->dither_fade = s_emit_fade | OSK_FADE_VEIL, memcpy(it->tint, s_emit_glow, 4);
     }
     it->snow = OSK_DRAW_BODY;
     if (a && sub->shader == OSK_SHADER_SKIN) memcpy(it->actor_tint, a->skin_tint, 4);
@@ -7463,6 +7500,8 @@ static int emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *sub, u3
     u32 mat = pass == OSK_PASS_TRANSLUCENT ? 0 : sub->material_sort;
     it->sort_key = ((u64)(pass & 0xFu) << OSK_SORT_PASS_SHIFT) | ((u64)(shader & 0x3Fu) << OSK_SORT_SHADER_SHIFT) |
                    ((u64)(mat & 0x3FFFFFFFu) << OSK_SORT_MATERIAL_SHIFT) | (u64)dd;
+    if (s_emit_fade) /* the body's pieces together, then its own see-through ones */
+        it->sort_key = ((u64)OSK_PASS_TRANSLUCENT << OSK_SORT_PASS_SHIFT) | ((0xFFFFFFu - d) & ~1u) | (pass == OSK_PASS_TRANSLUCENT);
     it->mesh = g;
     it->submesh = sub->submesh;
     it->pass = (u8)pass;
@@ -8418,14 +8457,6 @@ static int cs_tactics(Actor *a, const AnimSet *S, const OskCollisionWorld *col, 
         if (a->cast_t <= 0.f) cast_over(a);
         return 1;
     }
-    /* Torch AI: equip at night (20:00..06:00) or in dark interiors */
-    if (a->has_torch) {
-        const int want_torch = (a->is_dark_area || G.hour < 6.f || G.hour >= 20.f) ? 1 : 0;
-        if (want_torch != (int)a->torch_lit) {
-            a->torch_lit = (u8)want_torch;
-            cev(a, want_torch ? OSK_ACTOR_CEV_TORCH_EQUIP : OSK_ACTOR_CEV_TORCH_UNEQUIP, 0u, a->pos);
-        }
-    }
     /* Disarm reaction: run to dropped weapon (<= 2048 u) or switch to backup weapon / fists */
     if (a->disarmed) {
         if (a->has_dropped_weapon) {
@@ -8485,8 +8516,8 @@ static int cs_tactics(Actor *a, const AnimSet *S, const OskCollisionWorld *col, 
         ein.target_blocking = a->target_blocking;
         ein.in_water = a->swimming;
         ein.target_in_water = (u8)(a->target_in_water || a->swimming); /* (what may fight in the water does) */
-        ein.is_dark = (u8)(a->is_dark_area || G.hour < 6.f || G.hour >= 20.f);
-        ein.has_torch = a->has_torch;
+        ein.is_dark = (u8)(G.hour < 6.f || G.hour >= 20.f);
+        ein.has_torch = a->torch != 0;
         ein.has_summon = (u8)(a->has_summon || a->restrict_t[OSK_ASPELL_SUMMON] > 0.f || a->restrict_t[OSK_ASPELL_REANIMATE] > 0.f);
         ein.has_cloak = (u8)(a->has_cloak || a->restrict_t[OSK_ASPELL_CLOAK] > 0.f);
         ein.has_armor = (u8)(a->has_armor || a->restrict_t[OSK_ASPELL_ARMOR] > 0.f);
@@ -9327,6 +9358,18 @@ int osk_actors_hand_xform(u32 ref, int hand, f32 out[12]) {
     mat34_mul(w, a->model[b], out);
     return 1;
 }
+u32 osk_actors_torches(OskActorTorch *out, u32 cap) {
+    u32 n = 0;
+    for (u32 i = 0; i < G.cfg.max_actors && n < cap && G.ok; i++) {
+        const Actor *a = &G.actors[i];
+        if (!a->active || !a->torch_out || !a->model || !a->model_valid) continue;
+        f32 w[12];
+        actor_world(a, w);
+        out[n].ref_id = a->ref_id, out[n].form = a->torch;
+        mat34_mul(w, a->model[G.sets[a->set].off_bone], out[n++].m);
+    }
+    return n;
+}
 int osk_actors_casting(u32 ref, OskActorCast *o) {
     const Actor *a = find_actor(ref);
     if (!o) return 0;
@@ -9364,7 +9407,7 @@ int osk_actors_combat_info(u32 ref, OskActorCombatInfo *o) {
     o->health = 1.f - a->hp_lost;
     o->magicka = a->mp, o->magicka_max = a->mp_max;
     o->disarmed = a->disarmed;
-    o->torch_lit = a->torch_lit;
+    o->torch = a->torch_out;
     o->yielding = a->yielding;
     o->power_attack_kind = a->power_attack_kind;
     return 1;
@@ -9389,17 +9432,6 @@ void osk_actors_disarm(u32 ref, const f32 dropped_pos[3], u32 dropped_weapon, u3
         a->has_dropped_weapon = 0;
     }
     a->arm_out = 0;
-}
-void osk_actors_set_equipment_ai(u32 ref, int has_torch, u32 backup_weapon, int is_dark_area) {
-    Actor *a = find_actor(ref);
-    if (!a) return;
-    a->has_torch = (u8)(has_torch != 0);
-    a->backup_weapon = backup_weapon;
-    a->is_dark_area = (u8)(is_dark_area != 0);
-}
-int osk_actors_has_torch_lit(u32 ref) {
-    const Actor *a = find_actor(ref);
-    return a && a->torch_lit;
 }
 int osk_actors_is_blocking(u32 ref) {
     const Actor *a = find_actor(ref);
@@ -9943,7 +9975,7 @@ s32 osk_actors_get_anim_var_int(u32 ref, const char *name) {
         if (a->arm_kind == AK_BOW) return 7;
         return 0;
     }
-    if (nh == hkb_hash("iLeftHandType")) return a->shield && (!a->shield_att || a->shield_up) ? 10 : 0;
+    if (nh == hkb_hash("iLeftHandType")) return a->shield && (!a->shield_att || a->shield_up) ? 10 : a->torch_out ? 11 : 0;
     if (nh == hkb_hash("iState")) return (s32)a->mode;
     return 0;
 }

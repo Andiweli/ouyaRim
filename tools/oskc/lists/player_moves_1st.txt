@@ -211,3 +211,26 @@ anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes
 anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/1hm_sneakattackpowerforward.hkx
 anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/1hm_sneakattackpowerleft.hkx
 anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/1hm_sneakattackpowerright.hkx
+# What the left hand holds (a shield, a torch, a second blade), and the other ways of a blow caught.
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/shd_blockidle.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/shd_blockhit.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/shd_blockhit_vara.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/shd_blockhit_varb.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/tor_idle.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/tor_1hmpose.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/tor_1stp_walk.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/tor_1stp_run.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/torch_sprintforward.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/tor_blockidle.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/tor_blockbashintro.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/tor_blockbash.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/tor_blockbashpower.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/dw1hm1hmblockidle.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/dw1hm1hmblockbashintro.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/dw1hm1hmblockbash.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/1hm_blockhita.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/1hm_blockhitb.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hm_blockhita.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hm_blockhitb.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hw_blockhita.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hw_blockhitb.hkx

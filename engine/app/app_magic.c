@@ -135,6 +135,8 @@ static struct {
     int (*has_perk)(u32 perk);
     int (*unlock_shout)(u32 shout_form, const u32 words[3]);
     void (*on_special)(u32 target_ref, const OskMagicSpecialEvent *e);
+    void (*on_mark)(const OskMagicMark *mark, const f32 at[3], const f32 dir[3], u32 id);
+    int (*foe)(void *user, u32 caster, u32 ref);
     void (*on_ability_changed)(u32 spell, int added);
     void (*on_notice)(const char *msg);
     char last_notice[96];
@@ -446,7 +448,7 @@ int app_magic_try_capture_soul(u32 ref, u32 npc_id) {
         magic_notice("Soul captured!");
         return 1;
     }
-    magic_notice(is_black ? "No black soul gem available." : "No soul gem large enough.");
+    magic_notice("No soul gem large enough."); /* sSoulGemTooSmall */
     return 0;
 }
 
@@ -553,13 +555,11 @@ static void h_special(void *user, u32 id, const OskMagicSpecialEvent *e) {
     case OSK_MSPEC_SUMMON:
         OSK_LOGI("magic: summon of %08x by spell %08x %s (%.0f s)", (unsigned)e->assoc, (unsigned)e->spell, e->active ? "begins" : "ends",
                  (double)e->duration);
-        if (!e->caster) magic_notice(e->active ? "Conjured creature summoned." : "Conjured creature vanished.");
         break;
     case OSK_MSPEC_REANIMATE:
         if (e->caster) break; /* (an NPC's: the app has it) */
         if (e->active) {
             OSK_LOGI("magic: reanimate target %08x (spell %08x, %.0f s)", (unsigned)id, (unsigned)e->spell, (double)e->duration);
-            magic_notice("Corpse reanimated.");
         } else {
             OSK_LOGI("magic: reanimate ended on %08x", (unsigned)id);
         }
@@ -573,13 +573,11 @@ static void h_special(void *user, u32 id, const OskMagicSpecialEvent *e) {
             M.bound_weapon = e->assoc;
             M.bound_remaining = e->duration > 0.f ? e->duration : 120.f;
             OSK_LOGI("magic: bound weapon %08x conjured (%.0f s)", (unsigned)e->assoc, (double)M.bound_remaining);
-            magic_notice("Bound weapon conjured.");
         } else {
             if (M.bound_weapon != e->assoc) break; /* (another took its place) */
             M.bound_weapon = M.bound_hands = 0;
             M.bound_remaining = 0.f;
             OSK_LOGI("magic: bound weapon faded");
-            magic_notice("Bound weapon faded.");
         }
         break;
     case OSK_MSPEC_SOUL_TRAP:
@@ -597,16 +595,6 @@ static void h_special(void *user, u32 id, const OskMagicSpecialEvent *e) {
                           : e->archetype == OSK_MGEF_ARCH_FRENZY ? "Frenzy" : "Rally";
         if (e->active) {
             OSK_LOGI("magic: Illusion %s on %08x (max lv %.0f, %.0f s)", label, (unsigned)id, (double)e->magnitude, (double)e->duration);
-            OskCombatant *c = id ? osk_combatant_get(id) : NULL;
-            if (e->archetype == OSK_MGEF_ARCH_CALM && c) {
-                c->flags &= ~OSK_CBT_F_HOSTILE;
-                c->foe = 0;
-            } else if (e->archetype == OSK_MGEF_ARCH_DEMORALIZE && id) {
-                osk_actors_command(id, OSK_ACTOR_CMD_STAGGER);
-            }
-            magic_notice(e->archetype == OSK_MGEF_ARCH_CALM ? "Target calmed."
-                       : e->archetype == OSK_MGEF_ARCH_DEMORALIZE ? "Target flees in fear."
-                       : e->archetype == OSK_MGEF_ARCH_FRENZY ? "Target frenzied." : "Target rallied.");
         } else {
             OSK_LOGI("magic: Illusion %s expired on %08x", label, (unsigned)id);
         }
@@ -615,8 +603,6 @@ static void h_special(void *user, u32 id, const OskMagicSpecialEvent *e) {
     case OSK_MSPEC_TURN_UNDEAD:
         if (e->active) {
             OSK_LOGI("magic: Turn Undead on %08x (max lv %.0f, %.0f s)", (unsigned)id, (double)e->magnitude, (double)e->duration);
-            if (id) osk_actors_command(id, OSK_ACTOR_CMD_STAGGER);
-            magic_notice("Undead turned.");
         } else {
             OSK_LOGI("magic: Turn Undead expired on %08x", (unsigned)id);
         }
@@ -624,7 +610,6 @@ static void h_special(void *user, u32 id, const OskMagicSpecialEvent *e) {
     case OSK_MSPEC_BANISH:
         if (e->active) {
             OSK_LOGI("magic: Banish Daedra on %08x (max lv %.0f)", (unsigned)id, (double)e->magnitude);
-            magic_notice("Daedra banished.");
         }
         break;
     case OSK_MSPEC_DETECT_LIFE:
@@ -633,7 +618,6 @@ static void h_special(void *user, u32 id, const OskMagicSpecialEvent *e) {
             M.detect_life_radius = e->area > 0.f ? e->area * OSK_MAGIC_FOOT : (e->magnitude > 0.f ? e->magnitude * OSK_MAGIC_FOOT : 1200.f);
             M.detect_life_remaining = e->duration > 0.f ? e->duration : 30.f;
             OSK_LOGI("magic: Detect Life active (radius %.0f, %.0f s)", (double)M.detect_life_radius, (double)M.detect_life_remaining);
-            magic_notice("Detect Life active.");
         } else {
             M.detect_life_remaining = 0.f;
             OSK_LOGI("magic: Detect Life ended");
@@ -647,7 +631,6 @@ static void h_special(void *user, u32 id, const OskMagicSpecialEvent *e) {
                 if (M.data.ok && osk_rec_lookup_row(&M.data.spel, M.abilities[i], &sp, sizeof sp) && sp.type == OSK_SPEL_ADDICTION)
                     app_magic_unlearn(M.abilities[i]);
             }
-            magic_notice("Addictions cured.");
         } else if (e->archetype == OSK_MGEF_ARCH_CURE_DISEASE) {
             u32 cured = 0;
             for (u32 i = M.ability_n; i-- > 0;) {
@@ -658,26 +641,20 @@ static void h_special(void *user, u32 id, const OskMagicSpecialEvent *e) {
                 }
             }
             OSK_LOGI("magic: Cure Disease on %08x (%u diseases cured)", (unsigned)id, (unsigned)cured);
-            magic_notice("All diseases cured.");
         } else if (e->archetype == OSK_MGEF_ARCH_CURE_POISON) {
             OSK_LOGI("magic: Cure Poison on %08x", (unsigned)id);
-            magic_notice("Poisons cured.");
         } else if (e->archetype == OSK_MGEF_ARCH_CURE_PARALYSIS) {
             OSK_LOGI("magic: Cure Paralysis on %08x", (unsigned)id);
-            magic_notice("Paralysis cured.");
         }
         break;
     case OSK_MSPEC_DISPEL:
         OSK_LOGI("magic: Dispel on %08x (max mag %.0f)", (unsigned)id, (double)e->magnitude);
-        if (id == 0) magic_notice("Active magic effects dispelled.");
         break;
     case OSK_MSPEC_INVISIBILITY:
         OSK_LOGI("magic: Invisibility %s on %08x (%.0f s)", e->active ? "started" : "ended", (unsigned)id, (double)e->duration);
-        if (id == 0) magic_notice(e->active ? "You become invisible." : "Invisibility has worn off.");
         break;
     case OSK_MSPEC_ETHEREALIZE:
         OSK_LOGI("magic: Etherealize %s on %08x (%.0f s)", e->active ? "started" : "ended", (unsigned)id, (double)e->duration);
-        if (id == 0) magic_notice(e->active ? "You become ethereal." : "Ethereal form has worn off.");
         break;
     case OSK_MSPEC_DISARM: case OSK_MSPEC_COMMAND: case OSK_MSPEC_DARKNESS: case OSK_MSPEC_NIGHT_EYE: case OSK_MSPEC_LOCK:
     case OSK_MSPEC_OPEN: case OSK_MSPEC_TELEKINESIS: case OSK_MSPEC_GUIDE: case OSK_MSPEC_WEREWOLF_FEED: case OSK_MSPEC_CONCUSSION:
@@ -1379,6 +1356,8 @@ void app_magic_init(const AppMagicInit *in) {
     M.has_perk = in->has_perk;
     M.unlock_shout = in->unlock_shout;
     M.on_special = in->on_special;
+    M.on_mark = in->on_mark;
+    M.foe = in->foe;
     M.on_ability_changed = in->on_ability_changed;
     M.on_notice = in->on_notice;
     M.aim_ref = in->aim_ref;
@@ -1398,7 +1377,7 @@ void app_magic_init(const AppMagicInit *in) {
         }
         osk_rec_lookup_close(&gt);
     }
-    OskMagicHooks h = {NULL, h_target, h_hit, h_raycast, h_sound, h_sound_stop, h_skill, h_cast, h_effect, h_has_perk, h_av_mod, h_special, h_aim_ref, h_guide_path};
+    OskMagicHooks h = {NULL, h_target, h_hit, h_raycast, h_sound, h_sound_stop, h_skill, h_cast, h_effect, h_has_perk, h_av_mod, h_special, h_aim_ref, h_guide_path, M.foe};
     osk_magic_init(&M.m, &h, &g);
     if (!osk_magic_data_open(&M.data)) {
         OSK_LOGW("magic: records.osk has no magic tables (records v1.5 needed): magic off");
@@ -1574,6 +1553,11 @@ u32 app_magic_actor_shader(u32 ref, f32 *age) {
     if (M.ok) return osk_magic_actor_shader(&M.m, actor_id(ref), age);
     if (age) *age = 0.f;
     return 0;
+}
+void app_magic_spell_name(u32 spell, char *out, u32 cap) {
+    OskRecSpel sp;
+    out[0] = 0;
+    if (M.data.ok && osk_rec_lookup_row(&M.data.spel, spell, &sp, sizeof sp)) osk_rec_lookup_str(&M.data.strp, sp.name, out, cap);
 }
 u8 app_magic_actor_type(u32 ref) {
     ref = actor_id(ref);
@@ -2320,9 +2304,24 @@ static void art_frame(const OskMagic *m, int ready, const f32 feet[3], const f32
             f32 p[3];
             for (int k = 0; k < 3; k++) p[k] = so[k] + sd[k] * c->stream_len;
             art_burst(s->art_impact, p, sd, 0.3f, &kArtImpact);
+            if (!c->last_target && M.on_mark) M.on_mark(&s->mark, p, sd, 0);
         }
         MA.prev_state[h] = c->state;
         MA.prev_fired[h] = m->hand[c->dual ? 0 : h].fired;
+    }
+    for (u32 i = 0; i < OSK_MAGIC_MAX_RUNES; i++) { /* a rune: its picture on the ground, then the explosion */
+        static struct { u32 serial; u8 live; } was[OSK_MAGIC_MAX_RUNES];
+        const OskMagicRune *r = &m->rune[i];
+        const u32 id = 0x52000000u + i;
+        if (r->serial == was[i].serial && r->live == was[i].live) continue;
+        if (r->live && r->serial != was[i].serial) {
+            art_burst(r->spell->art_impact, r->pos, r->dir, 0.6f, &kArtImpact);
+            if (M.on_mark) M.on_mark(&r->spell->mark, r->pos, r->dir, id);
+        } else if (!r->live) {
+            if (r->blown && r->spell) art_burst(osk_art_has(r->spell->art_expl) ? r->spell->art_expl : r->spell->art_impact, r->pos, r->dir, 0.6f, &kArtBurst);
+            if (M.on_mark) M.on_mark(NULL, r->pos, r->dir, id);
+        }
+        was[i].serial = r->serial, was[i].live = r->live;
     }
     for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++) {
         const OskMagicProjectile *p = &m->proj[i];
@@ -2331,8 +2330,9 @@ static void art_frame(const OskMagic *m, int ready, const f32 feet[3], const f32
             art_release(&MA.proj[i]);
             const OskMagicSpell *e = MA.proj_spell[i];
             if (!p->live && p->struck && e) {
-                if (e->art_expl) art_burst(e->art_expl, p->pos, p->dir, 0.6f, &kArtBurst);
+                if (osk_art_has(e->art_expl)) art_burst(e->art_expl, p->pos, p->dir, 0.6f, &kArtBurst);
                 else art_burst(e->art_impact, p->pos, p->dir, 0.4f, &kArtImpact);
+                if (p->struck == 2 && M.on_mark) M.on_mark(&e->mark, p->pos, p->dir, 0);
             }
         }
         if (on) {
@@ -2760,6 +2760,7 @@ static void npc_art_frame(f32 dt) {
                 for (int j = 0; j < 3; j++) at[j] = o[j] + d[j] * c->stream_len;
                 s_nart[k].hit_t = 0.15f;
                 art_burst(s->art_impact, at, d, 0.3f, &kArtImpact);
+                if (!c->last_target && M.on_mark) M.on_mark(&s->mark, at, d, 0);
             }
         } else art_release(&s_nart[k].stream);
         if (c && s->delivery == OSK_DELIVERY_SELF && s->art_hit && osk_actors_position(ref, at, &h)) {

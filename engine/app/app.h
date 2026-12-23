@@ -4,6 +4,7 @@
 #ifndef OSK_APP_H
 #define OSK_APP_H
 
+#include "gfx/gfx.h"
 #include "common/draw.h"
 #include "platform/input.h"
 #include "save/save.h"
@@ -36,12 +37,7 @@ typedef struct OskAppConfig {
 
 #define OSK_APP_SKY_CLOUDS 32 /* = OSK_ENV_MAX_CLOUDS */
 
-typedef struct OskAppDecal {
-    f32 pos[3], normal[3];
-    f32 size, angle;
-    f32 color[4];
-    f32 life;
-} OskAppDecal;
+typedef OskGfxDecal OskAppDecal;
 
 typedef struct OskAppFrame {
     OskFrameView view;
@@ -171,6 +167,7 @@ void osk_app_pick_broke(void);
 int osk_app_take_book_request(u32 *form, u32 *ref, int *take, int *steal); /* a book in the world is to be read */
 void osk_app_take_book(u32 ref);
 void osk_app_item_sound(u32 form, int up);
+void osk_app_ui_sound_loop(const char *editor_id, int on);
 void osk_app_ui_sound(const char *editor_id); /* a menu's */
 void osk_app_crafted(int skill_av, f32 xp, u32 form, s32 count);
 const struct OskCgBuilt *osk_app_player_look_meshes(void);  /* last build (timings, counts) */

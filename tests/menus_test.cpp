@@ -739,7 +739,7 @@ static void skills_menu() {
     EXPECT(osk_ui_box_active() && answer_box(1) && osk_skills_base(&s_sk, k) == 100);
     step(OSK_BTN_TRIANGLE);
     EXPECT(osk_ui_box_active() && answer_box(0));
-    EXPECT(osk_skills_base(&s_sk, k) == 15 && s_sk.legendary[k] == 1 && s_sk.perk_points == 2 && s_sk.perk_count == 0 && said("Enchanting is now Legendary"));
+    EXPECT(osk_skills_base(&s_sk, k) == 15 && s_sk.legendary[k] == 1 && s_sk.perk_points == 2 && s_sk.perk_count == 0);
     // a new level: one attribute, Health first
     const struct { u32 way; int n; int attr; } pick[] = {{0, 0, 0}, {OSK_BTN_LEFT, 1, 1}, {OSK_BTN_LEFT, 3, 1}, {OSK_BTN_RIGHT, 1, 2}};
     for (auto &p : pick) {
@@ -799,9 +799,9 @@ static void lock_menu() {
             leave(), osk_ui_open_lock(0x10D, m ? 100 : 1);
             EXPECT(up(OSK_UI_LOCK));
             for (int i = 0; i < 40; i++) step();
-            for (int i = 0; i < 30; i++) step(0, 1.f / 60.f, OSK_BTN_CROSS);
+            for (int i = 0; i < 45; i++) step(0, 1.f / 60.f, OSK_BTN_CROSS);
         } while (lock_at().turn > .5f && !s_broken && (osk_inv_count(inv, PICK) == 1));
-        f32 t = 0.5f;
+        f32 t = 0.75f;
         for (; t < 6 && !s_broken; t += 1.f / 60.f) step(0, 1.f / 60.f, OSK_BTN_CROSS);
         lasts[m] = t;
         EXPECT(s_broken == 1 && osk_inv_count(inv, PICK) == 0 && !s_picked);

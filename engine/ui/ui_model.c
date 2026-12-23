@@ -13,6 +13,8 @@
 #include "ui/ui_data.h"
 #include "ui/ui_swf.h"
 
+#include <osk/records_door.h>
+
 /* Skyrim's own settings: fInventory3DItemPos?Wide, fInventory3DItemPosScaleWide, fMagic3DItemPos?Wide, fInventory3DBoundRadiusScale,
  * fInventory3DItemRotSpeed, and the one light of the item menus (position, colour, radius, dimmer). */
 static const OskUiModelPlace k_item = {{-22, -500, 12}, 1.5f}, k_magic = {{22, -500, 6}, 1.75f};
@@ -210,19 +212,28 @@ void osk_ui_model_shutdown(void) {
     M.alone = 0;
 }
 
-/* ---- the lock being picked: the lock, what turns in it with the shiv (one model, shape by shape), and the pick. Where they
- * stand when they are in is the end of the models' own "Intro" movements; looked at along +y, x to the right, z up. ---- */
-#define LOCK_TAN 0.1137f
-#define LOCK_DIST 850.f
-static const f32 k_lock_at[3] = {0.3f, 0, -3.5f}; /* what the middle of the screen looks at */
-static const f32 k_hole[3] = {14.52f, 0, 1.48f}; /* it turns about this */
-
-typedef struct Pose { f32 q[4], t[3]; } Pose; /* w x y z */
-static void pose(const Pose *p, f32 o[12]) {
-    const f32 w = p->q[0], x = p->q[1], y = p->q[2], z = p->q[3], n = 2.f / (w * w + x * x + y * y + z * z);
-    const f32 r[12] = {1 - n * (y * y + z * z), n * (x * y - w * z), n * (x * z + w * y), p->t[0], n * (x * y + w * z), 1 - n * (x * x + z * z),
-                       n * (y * z - w * x), p->t[1], n * (x * z - w * y), n * (y * z + w * x), 1 - n * (x * x + y * y), p->t[2]};
-    memcpy(o, r, sizeof r);
+/* ---- the lock being picked, played with its models' own clips (LKCL, doors.osk); looked at along +y, x to the right, z up. ---- */
+#define LOCK_DIST 1300.f
+#define PICK_AT_X 14.5f /* the pick turns about this (and z 0) */
+#define LOCK_FLOATS ((41 + 90) * 3 * 12 + (31 + 30 + 52) * (2 + 1) * 12)
+typedef struct LockClip { const f32 *m; u32 frames, nodes; } LockClip;
+static struct { int read; LockClip clip[OSK_LOCK_MODELS][OSK_LOCK_CLIPS]; f32 m[LOCK_FLOATS]; } LK;
+static void lock_read(void) {
+    const OskRecLookup *t = ui_tab("LKCL");
+    if (LK.read || !t) return;
+    LK.read = 1;
+    u32 used = 0;
+    for (u32 i = 0; i < OSK_LOCK_MODELS * OSK_LOCK_CLIPS; i++) {
+        LockClip *c = &LK.clip[i / OSK_LOCK_CLIPS][i % OSK_LOCK_CLIPS];
+        OskRecList l;
+        u32 h[3]; /* seconds, frames, nodes */
+        if (!ui_row("LKCL", OSK_LOCK_KEY(i / OSK_LOCK_CLIPS, i % OSK_LOCK_CLIPS), &l, sizeof l) || osk_rec_lookup_list(t, (OskRecList){l.first, 3}, 1, h, 3) != 3) continue;
+        const u32 n = l.count - 3;
+        if (!h[1] || !h[2] || h[2] > OSK_LOCK_NODES || n != h[1] * h[2] * 12 || used + n > LOCK_FLOATS) continue;
+        if (osk_rec_lookup_list(t, (OskRecList){l.first + 3, n}, 1, (u32 *)(void *)&LK.m[used], n) != n) continue;
+        *c = (LockClip){&LK.m[used], h[1], h[2]};
+        used += n;
+    }
 }
 static void mul34(f32 o[12], const f32 a[12], const f32 b[12]) {
     f32 r[12];
@@ -230,63 +241,48 @@ static void mul34(f32 o[12], const f32 a[12], const f32 b[12]) {
         for (int k = 0; k < 4; k++) r[i * 4 + k] = a[i * 4] * b[k] + a[i * 4 + 1] * b[4 + k] + a[i * 4 + 2] * b[8 + k] + (k == 3 ? a[i * 4 + 3] : 0);
     memcpy(o, r, sizeof r);
 }
-static void inv34(f32 o[12], const f32 a[12]) {
-    for (int i = 0; i < 3; i++) {
-        for (int k = 0; k < 3; k++) o[i * 4 + k] = a[k * 4 + i];
-        o[i * 4 + 3] = -(a[i] * a[3] + a[4 + i] * a[7] + a[8 + i] * a[11]);
+/* node n of a clip at `at` (0..1) of it, the model turned about y by `turned` degrees, in front of the camera */
+static void lock_node(const LockClip *c, f32 at, u32 n, f32 turned, f32 o[12]) {
+    static const f32 front[12] = {-1, 0, 0, 0, 0, -1, 0, -LOCK_DIST, 0, 0, 1, 3};
+    const f32 a = turned * 0.0174533f, s = sinf(a), k = cosf(a);
+    const f32 turn[12] = {k, 0, s, PICK_AT_X * (1 - k), 0, 1, 0, 0, -s, 0, k, PICK_AT_X * s};
+    f32 m[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    if (c->frames && n < c->nodes) {
+        const f32 x = (at < 0 ? 0 : at > 1 ? 1 : at) * (f32)(c->frames - 1);
+        const u32 i = (u32)x, j = i + 1 < c->frames ? i + 1 : i;
+        const f32 *p = c->m + (i * c->nodes + n) * 12, *q = c->m + (j * c->nodes + n) * 12, u = x - (f32)i;
+        for (int e = 0; e < 12; e++) m[e] = p[e] + (q[e] - p[e]) * u;
     }
-}
-static void between(Pose *o, const Pose *a, const Pose *b, f32 t) {
-    t = t < 0 ? 0 : t > 1 ? 1 : t;
-    t = 1 - (1 - t) * (1 - t);
-    for (int i = 0; i < 4; i++) o->q[i] = a->q[i] + (b->q[i] - a->q[i]) * t;
-    for (int i = 0; i < 3; i++) o->t[i] = a->t[i] + (b->t[i] - a->t[i]) * t;
-}
-/* from where a node of the model stands in its file to `to`, turned about y by `a` around (x, z), then in front of the camera */
-static void placed(f32 o[12], const Pose *from, const Pose *to, f32 a, const f32 about[3]) {
-    const f32 c = cosf(a), s = sinf(a);
-    const f32 front[12] = {-1, 0, 0, k_lock_at[0], 0, -1, 0, k_lock_at[1] - LOCK_DIST, 0, 0, 1, -k_lock_at[2]};
-    const f32 turn[12] = {c, 0, s, about[0] - c * about[0] - s * about[2], 0, 1, 0, 0, -s, 0, c, about[2] + s * about[0] - c * about[2]};
-    f32 m[12], n[12];
-    pose(from, m);
-    inv34(n, m);
-    pose(to, m);
-    mul34(m, m, n);
     mul34(m, turn, m);
     mul34(o, front, m);
 }
 static void lock_scene(const OskFrameView *game) {
-    static const Pose rest = {{1, 0, 0, 0}, {0, -4.98f, 0}}, in = {{1, 0, 0, 0}, {0, -18.79f, 0}};
-    static const Pose shiv_rest = {{0.697f, -0.104f, 0.680f, 0.201f}, {56.98f, -74.38f, -74.38f}}, shiv_in = {{0.672f, -0.033f, 0.687f, 0.273f}, {14.58f, -17.55f, -5.15f}};
-    static const Pose pick_rest = {{0.874f, -0.457f, 0.113f, -0.122f}, {-0.23f, -36.82f, 83.85f}}, pick_in = {{0.707f, -0.707f, 0, 0}, {14.52f, -15.99f, 7.36f}};
-    static f32 lock[12], tumbler[12], shiv[12], pick[12];
+    static f32 at[2][OSK_LOCK_NODES][12];
     OskUiLockPose p;
-    Pose a;
     osk_ui_lock_pose(&p);
-    const f32 rad = 0.0174533f, tremble = p.strain > 0 ? sinf(M.time * 70.f) * 1.5f * rad : 0, turned = p.turn * 90.f * rad + tremble * 0.5f;
-    camera(&M.view, LOCK_TAN);
+    lock_read();
+    camera(&M.view, CAMERA_TAN);
     M.view.time_seconds = M.time;
-    static const f32 at[3] = {0, -620, 0};
-    light(&M.view, game, at);
-    between(&a, &rest, &in, 1);
-    placed(lock, &rest, &a, 0, k_hole);
-    placed(tumbler, &rest, &a, turned, k_hole);
-    placed(shiv, &shiv_rest, &shiv_in, turned, k_hole);
-    between(&a, &pick_rest, &pick_in, p.intro);
-    placed(pick, &pick_rest, &a, p.pick * rad + tremble, pick_in.t);
-    const struct { const char *model; const f32 *m[3]; u32 parts; } k[2] = {
-        {"meshes/interface/lockpicking/lockpickshiv01.nif", {tumbler, lock, shiv}, 6},
-        {"meshes/interface/lockpicking/lockpick01.nif", {pick, pick, pick}, 6},
-    };
-    for (u32 i = 0; i < 2 - (p.broken > 0); i++) {
+    static const f32 lit[3] = {0, -620, 0};
+    light(&M.view, game, lit);
+    const u32 pick = p.skeleton ? OSK_LOCKM_SKELETON : OSK_LOCKM_PICK;
+    const LockClip *lock = &LK.clip[OSK_LOCKM_SHIV][p.lock_in < 1 ? OSK_LOCKC_INTRO : OSK_LOCKC_ROTATE];
+    const int c = p.broken > 0 ? OSK_LOCKC_BREAK : p.pick_in < 1 ? OSK_LOCKC_INTRO : OSK_LOCKC_DAMAGE;
+    for (u32 n = 0; n < OSK_LOCK_NODES; n++) {
+        lock_node(lock, p.lock_in < 1 ? p.lock_in : p.turn, n, 0, at[0][n]);
+        lock_node(&LK.clip[pick][c], p.broken > 0 ? p.broken : p.pick_in < 1 ? p.pick_in : p.worn, n, p.pick, at[1][n]);
+    }
+    static const char *const model[OSK_LOCK_MODELS] = {"meshes/interface/lockpicking/lockpickshiv01.nif", "meshes/interface/lockpicking/lockpick01.nif",
+                                                       "meshes/interface/lockpicking/lockpickskeletonkey01.nif"};
+    for (u32 i = 0; i < 2; i++) {
         OskGpuMesh g;
         u32 n;
-        const OskResMesh res = hold(osk_path_key(k[i].model));
+        const OskResMesh res = hold(osk_path_key(model[i ? pick : 0]));
         const OskResSubmeshInfo *subs = res ? drawable(res, &g, &n) : NULL;
         for (u32 j = 0; subs && j < n; j++) {
-            const u32 was = M.list.count;
+            const u32 was = M.list.count, node = i ? subs[j].submesh : subs[j].submesh / 2; /* the shapes as the files have them */
             push(g, &subs[j]);
-            if (M.list.count > was) M.list.items[was].world = k[i].m[subs[j].submesh / 2 < 3 ? subs[j].submesh / 2 : 2];
+            if (M.list.count > was) M.list.items[was].world = at[i][node < OSK_LOCK_NODES ? node : OSK_LOCK_NODES - 1];
         }
     }
 }

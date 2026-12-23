@@ -2434,6 +2434,63 @@ static void update_npc_casts(OskMagic *m, f32 dt) {
     }
 }
 
+/* ------------------------------------------------------------------ runes */
+static void rune_blow(OskMagic *m, OskMagicRune *r) {
+    r->live = 0, r->blown = 1;
+    const f32 reach = r->def->blast > 0.f ? r->def->blast : r->def->proximity;
+    for (u32 i = 0, n = tgt_n(m); i < n; i++) {
+        u32 id;
+        const OskCombatCapsule *c = tgt_at(m, r->caster, i, &id);
+        if (!c) continue;
+        const f32 at[3] = {c->feet[0], c->feet[1], c->feet[2] + c->height * 0.5f};
+        f32 to[3] = {at[0] - r->pos[0], at[1] - r->pos[1], at[2] - r->pos[2]}, t;
+        const f32 d = sqrtf(dot3(to, to));
+        if (d > reach + c->radius) continue;
+        for (int k = 0; k < 3; k++) to[k] = d > 1.f ? to[k] / d : (f32)(k == 2);
+        if (m->hooks.raycast && d > c->radius + 16.f) {
+            f32 from[3];
+            madd(from, r->pos, to, 8.f);
+            if (m->hooks.raycast(m->hooks.user, from, to, d - c->radius - 16.f, &t)) continue; /* behind a wall */
+        }
+        apply_ex(m, r->spell, r->caster, id, 1.f, r->dual, ALL_EFFECTS, at, to, 1);
+        m->st.projectile_hits++;
+    }
+    play(m, r->def->blast_sound ? r->def->blast_sound : r->spell->sounds[OSK_MGEF_SND_HIT], r->pos, 0);
+    flash(m, r->spell, r->pos);
+}
+static void rune_place(OskMagic *m, const OskMagicProjectile *p, const OskMagicProjDef *def, const f32 at[3]) {
+    OskMagicRune *r = NULL;
+    u32 of_his = 0;
+    for (u32 i = 0; i < OSK_MAGIC_MAX_RUNES; i++) {
+        OskMagicRune *o = &m->rune[i];
+        if (o->live && o->caster == p->caster) r = o, of_his++; /* iMaxPlayerRunes 1: the one before is gone */
+    }
+    for (u32 i = 0; i < OSK_MAGIC_MAX_RUNES && !of_his; i++) {
+        OskMagicRune *o = &m->rune[i];
+        if (!r || (!o->live && r->live) || (o->live == r->live && o->serial < r->serial)) r = o;
+    }
+    memset(r, 0, sizeof *r);
+    r->spell = p->spell, r->def = def, r->caster = p->caster, r->dual = p->dual, r->live = 1, r->serial = ++m->rune_serial;
+    memcpy(r->pos, at, sizeof r->pos), memcpy(r->dir, p->dir, sizeof r->dir);
+}
+static void update_runes(OskMagic *m, f32 dt) {
+    for (u32 k = 0; k < OSK_MAGIC_MAX_RUNES; k++) {
+        OskMagicRune *r = &m->rune[k];
+        if (!r->live) continue;
+        r->age += dt;
+        for (u32 i = 0, n = tgt_n(m); i < n; i++) {
+            u32 id;
+            const OskCombatCapsule *c = tgt_at(m, r->caster, i, &id);
+            if (!c || (m->hooks.foe && !m->hooks.foe(m->hooks.user, r->caster, id))) continue;
+            const f32 dx = c->feet[0] - r->pos[0], dy = c->feet[1] - r->pos[1], top = c->feet[2] + c->height,
+                      dz = r->pos[2] < c->feet[2] ? c->feet[2] - r->pos[2] : r->pos[2] > top ? r->pos[2] - top : 0.f, near = r->def->proximity + c->radius;
+            if (dx * dx + dy * dy + dz * dz > near * near) continue;
+            rune_blow(m, r);
+            break;
+        }
+    }
+}
+
 /* ------------------------------------------------------------------ projectiles */
 static void update_projectiles(OskMagic *m, f32 dt) {
     for (u32 pi = 0; pi < OSK_MAGIC_MAX_PROJ; pi++) {
@@ -2477,7 +2534,7 @@ static void update_projectiles(OskMagic *m, f32 dt) {
         f32 step_dir[3] = {p->dir[0], p->dir[1], p->dir[2]};
         f32 step = v * dt;
         if (is_lobber) {
-            const f32 grav = (pd->gravity > 0.f ? pd->gravity : 1.0f) * 980.f;
+            const f32 grav = (pd->gravity > 0.f || pd->proximity > 0.f ? pd->gravity : 1.0f) * 980.f; /* (a rune flies straight) */
             p->vel[2] -= grav * dt;
             const f32 sp = sqrtf(dot3(p->vel, p->vel));
             step = sp * dt;
@@ -2495,6 +2552,13 @@ static void update_projectiles(OskMagic *m, f32 dt) {
             f32 hp[3];
             madd(hp, p->pos, step_dir, d);
             const u32 pc = p->caster;
+            if (pd->proximity > 0.f) {
+                rune_place(m, p, pd, hp);
+                play(m, s->sounds[OSK_MGEF_SND_HIT], hp, 0);
+                memcpy(p->pos, hp, sizeof p->pos);
+                p->live = 0, p->struck = 0;
+                continue;
+            }
             if (i >= 0) {
                 apply_ex(m, s, pc, tid, 1.f, p->dual, ALL_EFFECTS, hp, step_dir, 1);
                 m->st.projectile_hits++;
@@ -2561,7 +2625,7 @@ static void update_projectiles(OskMagic *m, f32 dt) {
             flash(m, s, hp);
             memcpy(p->pos, hp, sizeof p->pos);
             p->live = 0;
-            p->struck = 1;
+            p->struck = i == -2 ? 2 : 1;
             continue;
         }
         madd(p->pos, p->pos, step_dir, step);
@@ -2860,6 +2924,7 @@ void osk_magic_update(OskMagic *m, const OskMagicFrameIn *in) {
         update_npc_casts(m, in->dt);
         update_projectiles(m, in->dt);
         update_active(m, in);
+        update_runes(m, in->dt);
         if (m->hazard_n) update_hazards(m, in->dt);
         if (m->shader_n) update_shaders(m, in->dt);
     }

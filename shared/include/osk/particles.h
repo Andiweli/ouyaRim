@@ -194,7 +194,9 @@ enum { /* OskPsysForce.kind; d = the way from `center` to the particle, all in m
     OSK_PSYS_BOMB_AXIS,   /* away from the axis through center */
     OSK_PSYS_BOMB_PLANE,  /* away from the plane through center, both ways */
     OSK_PSYS_DRAG,        /* slows what goes along the axis: the part strength of it each 1/30 s, in full up to |d| = decay, none from falloff on */
-    OSK_PSYS_TRAIL        /* a strip particle system's trail: `points` points, one each 1/60 s */
+    OSK_PSYS_TRAIL,       /* a strip particle system's trail: `points` points, one each 1/60 s */
+    OSK_PSYS_UPRIGHT      /* no force: it all hangs in a frame about center whose axis stays up however the model is held (a torch);
+                           * (strength, decay, falloff) looks at the camera */
 };
 typedef struct OskPsysForce {
     u32 emitter;
