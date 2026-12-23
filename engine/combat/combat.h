@@ -382,14 +382,34 @@ enum { OSK_CBT_F_HOSTILE = 1u << 0, OSK_CBT_F_DEAD = 1u << 1, OSK_CBT_F_IN_COMBA
 
 enum { OSK_MOOD_FEAR = 1, OSK_MOOD_FRENZY = 2, OSK_MOOD_CALM = 4, OSK_MOOD_RALLY = 8 };
 
-/* RACE / NPC_ ATKD: what an attack makes of the weapon's damage and stagger. */
+/* RACE / NPC_ ATKD: the attacks an actor has with what it holds, and which one it makes (TESV.exe FUN_00815710). */
 enum { OSK_ATTACK_LIGHT = 0, OSK_ATTACK_POWER, OSK_ATTACK_BASH };
-typedef struct OskAttackData { f32 damage, stagger; } OskAttackData;
-/* One attack of the list (its event and flags) added to the mean of its kind, weighted by its chance. armed: with a weapon
- * in hand; fists have events of their own ("H2H"). Attacks from the saddle, at a sprint and with the left hand are left
- * out. w: the weights so far. */
-void osk_combat_attack_add(OskAttackData out[3], f32 w[3], const char *event, u32 flags, f32 chance, f32 damage, f32 stagger, int armed);
-void osk_combat_attack_end(OskAttackData out[3], const f32 w[3]); /* a kind it has none of: 1 / 0, power 1.5 / 0.5, bash 0.5 / 0.5 */
+enum { OSK_HELD_FISTS = 0, OSK_HELD_1H, OSK_HELD_2H, OSK_HELD_GREATSWORD, OSK_HELD_BOW, OSK_HELD_ANY };
+#define OSK_ATTACKS_MAX 20
+typedef struct OskAttack {
+    f32 chance, damage, stagger, stamina; /* damage: of the weapon's; stamina: of a power attack's cost */
+    f32 rest, ready_at;      /* recovery time: not the same again before that */
+    u32 spell;               /* what it does besides the cut (a spider's poison, an atronach's fire), 0 = nothing */
+    u32 event;               /* osk_combat_event_id of its behaviour event */
+    u8 kind;                 /* OSK_ATTACK_* */
+} OskAttack;
+typedef struct OskAttackList {
+    OskAttack a[OSK_ATTACKS_MAX];
+    u8 n, now;               /* the one it is making (OSK_ATTACKS_MAX none) */
+} OskAttackList;
+typedef struct OskAttackMood { /* what its combat style makes of the moment */
+    f32 staggered, power_staggered, power_blocking; /* CSMD multipliers */
+    u8 target_staggered, target_blocking, tired;    /* tired: no stamina left */
+} OskAttackMood;
+u32 osk_combat_event_id(const char *event); /* case does not count */
+/* One ATKD with its event joins the list if it can be made with what is held (OSK_HELD_*): fists have events of their own, draugr
+ * one set per kind of weapon. Left out: from the saddle, at a sprint, backwards, at what is beside or behind it (it turns first),
+ * and with the left hand unless `event` is all a creature has. */
+void osk_combat_attack_add(OskAttackList *l, const char *event, u32 flags, f32 angle, const OskAttack *a, int held);
+/* Which one it makes now: drawn by chance, taken with that chance, else another (its recovery time over). -1: none this time. */
+int osk_combat_attack_pick(OskAttackList *l, const OskAttackMood *m, f32 now, u32 *rng);
+/* What the blow that lands is made of: the one it is making, or one of that kind. */
+const OskAttack *osk_combat_attack_of(const OskAttackList *l, int kind, u32 *rng);
 typedef struct OskCombatant {
     u32 ref_id;              /* 0 = free slot */
     u32 flags;               /* OSK_CBT_F_* */
@@ -420,7 +440,7 @@ typedef struct OskCombatant {
     u8 searches;             /* it is searching */
     u8 flees;                /* runs from whom it is in a fight with */
     u8 mood, pad_l;          /* OSK_MOOD_*: what an illusion spell has it do */
-    OskAttackData atk[3];    /* OSK_ATTACK_*: what its race's attack data makes of its blows (damage 0 = not looked up) */
+    OskAttackList atk;       /* its race's attacks (n 0 = not looked up) */
     f32 mood_t;              /* seconds of an enchantment's fear left (a spell's ends with its effect) */
 } OskCombatant;
 

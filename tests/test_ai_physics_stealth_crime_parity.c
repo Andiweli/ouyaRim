@@ -563,22 +563,6 @@ static void test_combat_ai_and_companions(void) {
     osk_actors_eval_combat_decision(&in, &out);
     CHECK(out.tactic == OSK_TACTIC_BASH);
 
-    /* 3d. Stagger exploitation -> standing power attack */
-    memset(&in, 0, sizeof(in));
-    in.style.melee_mult = 1.0f; in.style.power_attack_staggered_mult = 1.2f; in.style.confidence = 3;
-    in.health_frac = 0.8f; in.distance = 110.f; in.melee_reach = 150.f;
-    in.has_melee = 1; in.target_staggered = 1;
-    osk_actors_eval_combat_decision(&in, &out);
-    CHECK(out.tactic == OSK_TACTIC_POWER_ATTACK && out.power_forward == 0);
-
-    /* 3e. Forward power attack while closing gap */
-    memset(&in, 0, sizeof(in));
-    in.style.melee_mult = 1.0f; in.style.offensive = 0.9f; in.style.special_attack_mult = 1.5f;
-    in.style.confidence = 3; in.health_frac = 0.9f; in.distance = 220.f; in.melee_reach = 150.f;
-    in.has_melee = 1;
-    osk_actors_eval_combat_decision(&in, &out);
-    CHECK(out.tactic == OSK_TACTIC_POWER_ATTACK && out.power_forward == 1);
-
     /* 3f. Exit water when swimming & target on land */
     memset(&in, 0, sizeof(in));
     in.style.confidence = 3; in.health_frac = 0.9f; in.in_water = 1; in.target_in_water = 0; in.has_melee = 1;
