@@ -14,7 +14,7 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. From one place to another he goes as by fast travel, whether he has been there or not. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**344 of 361 are played to the end**, 12 more with a hand, 5 are not; 24 are cut.
+**345 of 361 are played to the end**, 11 more with a hand, 5 are not; 24 are cut.
 
 ## Companions: 21 of 22
 
@@ -95,7 +95,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TG04Post | yes | 200 |  |
 | TGCrownMisc | yes | 200 |  |
 | TGFenceCaravan | yes | 200 |  |
-| TGLarceny | no | 75 | stage 75, running: 2400 s without a new stage, at (11754 14499 -7537) cell 000466cb world 0000003c |
+| TGLarceny | no | 75 | stage 75, running: 2400 s without a new stage, at (11146 14790 -7576) cell 000466cb world 0000003c |
 | TG03SP | yes | 200 |  |
 | TG00 | yes | 200 |  |
 | TG01 | yes | 200 |  |
@@ -234,14 +234,14 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MS10 | yes | 100 |  |
 | MS11 | yes | 250 |  |
 | MS11b | yes | 20 |  |
-| MS12 | helped | 100 | set down behind the door 1267 units on: no way there on foot |
+| MS12 | helped | 100 | set down behind the door 1268 units on: no way there on foot |
 | MS12b | yes | 100 |  |
 | MS13 | yes | 100 |  |
 | MS14 | yes | 200 |  |
 | NN01 | yes | 200 |  |
 | VC01 | no |  | did not begin: stage 0, running: no way on, at (-35451 65876 -13913) cell 00000000 world 0000003c |
 
-## Dungeons: 22 of 25
+## Dungeons: 23 of 25
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -270,7 +270,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | dunFrostmereCryptQST | yes | 100 |  |
 | dunHunterQST | yes | 100 |  |
 | dunTrevasWatchQST | yes | 100 |  |
-| dunValthumeQST | helped | 60 | helped in a fight: 0004cf61 out of his reach 25 s, killed |
+| dunValthumeQST | yes | 60 |  |
 | dunVolunruudQST | yes | 100 |  |
 
 ## Civil War: 15 of 15

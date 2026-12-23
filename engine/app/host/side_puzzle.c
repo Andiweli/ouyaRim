@@ -76,7 +76,7 @@ static const Step k_steps[] = {
     {"MGRitual01", 10, 10, OSK_SIDE_USE, AL(11), 0, 0}, {"MGRitual01", 10, 10, OSK_SIDE_CAST, AL(11), SPARKS, 0}, {"MGRitual01", 10, 10, OSK_SIDE_USE, AL(11), 0, 0},
     {"MGRitual01", 10, 10, OSK_SIDE_WEAR, 0, 0xF37D0u, 0},
     /* the Master Illusion texts are there to be seen under the Vision of the Tenth Eye only */
-    {"CWSiegeObj", 1, 1, OSK_SIDE_TALK, AL(4), 0x28E70u, 0}, /* (the last city: the general at the camp has the order, and nothing in the journal says so) */
+    {"CWSiegeObj", 1, 1, OSK_SIDE_TALK, 0x1B133u, 0x28E70u, 0}, {"CWSiegeObj", 1, 1, OSK_SIDE_TALK, 0x198BBu, 0x28E70u, 0}, /* (the last city: the general at the camp has the order, and nothing in the journal says so) */
     {"CWFortSiegeFort", 0, 0, OSK_SIDE_TALK, AL(184), 0, 0}, /* (he goes to the fort with an order, or nobody fights there) */
     {"MGRitual02", 10, 10, OSK_SIDE_VISIT, AL(1), 260, 0}, {"MGRitual02", 10, 10, OSK_SIDE_CAST, 0, 0xB323Eu, 0}, {"MGRitual02", 10, 10, OSK_SIDE_TAKE, AL(1), 0, 0},
     {"MGRitual02", 10, 10, OSK_SIDE_VISIT, AL(2), 260, 0}, {"MGRitual02", 10, 10, OSK_SIDE_CAST, 0, 0xB323Eu, 0}, {"MGRitual02", 10, 10, OSK_SIDE_TAKE, AL(2), 0, 0},
@@ -337,6 +337,7 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
         u32 w = 0, c = 0;
         if (!osk_quest_ref_position(qs, ref, p, &w, &c) || c != qs->player_cell) return -1;
     }
+    if (s->item == 0x28E70u && (osk_quest_get_stage(qs, 0x954E1u) > 0 || ref != (var_of(qs, 0x19E53u, "::playerAllegiance_var") == 2 ? 0x1B133u : 0x198BBu))) return -1; /* (he has the order: the battle is on) */
     if (s->item == 0xDE408u && osk_quest_objective_state(qs, quest, 20) <= 0) return 0; /* (not planted yet: the same stage) */
     if (ref == 0x10F60Eu || ref == 0xAB687u) { /* (only in the shaft) */
         f32 p[3];
