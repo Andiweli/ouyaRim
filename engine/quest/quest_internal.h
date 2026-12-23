@@ -9,6 +9,7 @@
 #include <osk/records_ai.h>
 
 #define OSK_PLAYER_REF 0x14u
+#define OSK_PLAYER_BASE 0x7u /* NPC_ */
 /* alias FNAM flags the shared header does not name (Creation Kit alias flags) */
 #define OSK_QALIAS_F_RESERVES_RT 0x0001u       /* "Reserves Location/Reference" */
 #define OSK_QALIAS_F_ALLOW_DEAD_RT 0x0010u
@@ -113,6 +114,7 @@ enum { OSK_QC_EXPELLED = 0, OSK_QC_INFAMY, OSK_QC_INFAMY_VIOLENT, OSK_QC_STOLEN,
 s32 osk_q_actor_level(OskQuestSys *qs, u32 actor);
 int osk_q_detects(const OskQuestSys *qs, u32 who, u32 whom);
 int osk_q_has_perk(OskQuestSys *qs, u32 actor, u32 perk);
+void osk_q_perks_changed(void);
 void osk_q_perk_quests(OskQuestSys *qs, u32 perk);                      /* the stages a perk of the player's sets */
 void osk_q_service(OskQuestSys *qs, int service, u32 actor, s32 amount); /* OskQuestCallbacks.service */
 #define OSK_Q_SLEEP_REG 16

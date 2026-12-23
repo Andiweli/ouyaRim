@@ -615,7 +615,7 @@ u32 osk_magic_resist_from_spells(OskMagicData *d, const u32 *spells, u32 n, f32 
         u32 k = osk_rec_lookup_list(&d->spel, s.effects, 4, e, 8);
         for (u32 j = 0; j < k; j++) {
             OskRecMgef m;
-            if (!osk_rec_lookup_row(&d->mgef, e[j * 4], &m, sizeof m) || m.conditions) continue;
+            if (!osk_rec_lookup_row(&d->mgef, e[j * 4], &m, sizeof m) || m.conditions || (s.cond_mask >> j & 1u)) continue;
             if (m.archetype != OSK_MGEF_ARCH_VALUE_MOD && m.archetype != OSK_MGEF_ARCH_PEAK_VALUE_MOD) continue;
             int r = osk_magic_resist_index(m.actor_value);
             if (r < 0 || (m.flags & OSK_MGEF_F_DETRIMENTAL)) continue;

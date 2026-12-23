@@ -83,6 +83,7 @@ typedef struct OskPlayerSkills {
     u8 xp_pad[2];
     u32 dragon_souls;             /* absorbed and not spent yet (SKIL v4) */
     f32 bless_mod[OSK_SKILL_COUNT]; /* transient skill bonuses from blessings/shrines (rebuilt from BLES; not saved in SKIL) */
+    f32 item_mod[OSK_SKILL_COUNT]; /* what worn enchantments and effects add to the skill itself (Notched Pickaxe); not saved */
     const struct OskPerkOwner *perk_owner; /* osk_skills_set_perks; not saved */
     u8 using_skill;               /* 1 + the skill osk_skills_use is asking the perks about, else 0: the answer to condition
                                    * function 681 (EPModSkillUsage_IsAdvanceSkill), whose parameter is actor value 6 + skill */
@@ -217,7 +218,8 @@ void osk_skills_set_base(OskPlayerSkills *s, int skill, f32 v);
 /* Mod/Damage/RestoreActorValue: modifier += delta. */
 void osk_skills_mod(OskPlayerSkills *s, int skill, f32 delta);
 
-f32 osk_skills_value(const OskPlayerSkills *s, int skill); /* base + modifier, >= 0 */
+f32 osk_skills_value(const OskPlayerSkills *s, int skill); /* base + modifiers, >= 0 */
+void osk_skills_set_item_mod(OskPlayerSkills *s, const f32 mod[OSK_SKILL_COUNT]);
 f32 osk_skills_base(const OskPlayerSkills *s, int skill);
 f32 osk_skills_progress(const OskPlayerSkills *s, int skill); /* skill XP / needed, 0..1 (0 at 100) */
 f32 osk_skills_level_progress(const OskPlayerSkills *s);      /* character XP / needed, 0..1 */

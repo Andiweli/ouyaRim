@@ -559,6 +559,7 @@ typedef struct OskMagic {
     struct { f32 path[OSK_MAGIC_GUIDE_MAX][3]; u32 n, spell; f32 remaining, query_t; } guide;
     struct { f32 t, duration, magnitude; } concussion;
     const struct OskPerkOwner *perks; /* osk_magic_set_perks */
+    const struct OskPerkOwner *(*people_perks)(u32 ref); /* osk_magic_set_people_perks */
     u32 also_cast;           /* of the special event being sent */
     /* appended: NPC casters. Their spells reach the player through player_cap (id 0) and the other NPCs, never the caster. */
     OskMagicNpcCast npc[OSK_MAGIC_MAX_NPC];
@@ -622,6 +623,9 @@ void osk_magic_set_school_cost(OskMagic *m, const f32 pct[5]);
  * Armor, Regeneration, Necromage, Atromancy), which spells can be dual cast, what a ward gives back, the reach of runes and
  * summons, Telekinesis, how slow the player is in Slow Time, whether a beast can shout. `o` stays the caller's; osk_magic_init forgets it. */
 void osk_magic_set_perks(OskMagic *m, const struct OskPerkOwner *o);
+/* The perk entries of anybody else who casts (Augmented Flames, crDestruction...); a target brings its own (OskMagicTargetInfo).
+ * NULL, or NULL from it = none. */
+void osk_magic_set_people_perks(OskMagic *m, const struct OskPerkOwner *(*fn)(u32 ref));
 /* How loud a cast is to those who listen: `loudness` through "Mod Spell Casting Sound Event" (Quiet Casting: 0). */
 f32 osk_magic_cast_loudness(const OskMagic *m, const OskMagicSpell *s, f32 loudness);
 /* Applies a spell's effects with explicit caster_id (0 = player, non-zero = NPC/enemy so player perks do not leak). */

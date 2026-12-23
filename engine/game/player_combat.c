@@ -4,6 +4,7 @@
 #include <math.h>
 #include <string.h>
 
+#include "game/combat_perks.h"
 #include "game/num.h"
 #include "game/rec_lookup.h"
 
@@ -673,11 +674,17 @@ void osk_pcombat_swing_done(OskPlayerCombat *pc, u32 targets_hit) {
 
 OskHitResult osk_pcombat_take_hit(OskPlayerCombat *pc, const OskHit *hit, const f32 from[3], const OskPlayer *pl,
                                   const OskCombatGmst *g) {
+    return osk_pcombat_take_blow(pc, hit, NULL, from, pl, g);
+}
+OskHitResult osk_pcombat_take_blow(OskPlayerCombat *pc, const OskHit *hit, const OskBlow *blow, const f32 from[3], const OskPlayer *pl,
+                                   const OskCombatGmst *g) {
     OskDefense d = pc->def;
+    OskHit h;
     d.blocking = (u8)(pc->def.blocking && pl && osk_combat_facing(pl->pos, pl->heading, from, 1.05f));
     OskHitResult r;
     if (pc->dead) { memset(&r, 0, sizeof r); return r; }
     d.health_mult = osk_difficulty_taken; /* of what comes through: blocking costs no more stamina on Legendary */
+    if (blow) h = *hit, osk_cperk_prepare_hit(blow, &h, &d, g), hit = &h;
     r = osk_combat_resolve(hit, &d, &pc->av, g);
     pc->hits_taken++;
     pc->combat_t = 0.f;

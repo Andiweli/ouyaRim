@@ -304,8 +304,13 @@ void osk_skills_mod(OskPlayerSkills *s, int skill, f32 delta) {
 
 f32 osk_skills_value(const OskPlayerSkills *s, int skill) {
     if (bad(skill)) return 0.f;
-    f32 v = s->base[skill] + s->mod[skill] + s->bless_mod[skill];
+    f32 v = s->base[skill] + s->mod[skill] + s->bless_mod[skill] + s->item_mod[skill];
     return v > 0.f ? v : 0.f;
+}
+void osk_skills_set_item_mod(OskPlayerSkills *s, const f32 mod[OSK_SKILL_COUNT]) {
+    if (!s || !memcmp(s->item_mod, mod, sizeof s->item_mod)) return;
+    memcpy(s->item_mod, mod, sizeof s->item_mod);
+    s->rev++;
 }
 
 f32 osk_skills_base(const OskPlayerSkills *s, int skill) { return bad(skill) ? 0.f : s->base[skill]; }

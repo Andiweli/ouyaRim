@@ -722,17 +722,13 @@ static void add_av_bonus(OskInvEnchBonuses *b, s32 av, f32 s) {
         return;
     }
     const int mod = osk_av_mod_skill(av), power = osk_av_power_mod_skill(av);
-    const int skill = mod >= 0 ? mod : power >= 0 ? power : av;
+    const int skill = mod >= 0 ? mod : power;
+    /* (a skill itself, as Fortify Enchanting raises it, is av_mod alone: osk_skills_set_item_mod) */
     switch (skill) {
-    case OSK_AV_ONE_HANDED: case OSK_AV_TWO_HANDED: case OSK_AV_MARKSMAN:
-        if (skill != av) b->weapon_dmg_pct[skill - OSK_AV_ONE_HANDED] += s;
-        break;
+    case OSK_AV_ONE_HANDED: case OSK_AV_TWO_HANDED: case OSK_AV_MARKSMAN: b->weapon_dmg_pct[skill - OSK_AV_ONE_HANDED] += s; break;
     case OSK_AV_BLOCK: b->fortify_block += s; break;
     case OSK_AV_SMITHING: b->fortify_smithing += s; break;
-    case OSK_AV_HEAVY_ARMOR: case OSK_AV_LIGHT_ARMOR:
-        if (mod >= 0) b->av_mod[skill] += s;
-        else if (power >= 0) b->armor_taken_pct[skill - OSK_AV_HEAVY_ARMOR] += s;
-        break;
+    case OSK_AV_HEAVY_ARMOR: case OSK_AV_LIGHT_ARMOR: b->armor_taken_pct[skill - OSK_AV_HEAVY_ARMOR] += s; break;
     case OSK_AV_PICKPOCKET: b->fortify_pickpocket += s; break;
     case OSK_AV_LOCKPICKING: b->fortify_lockpicking += s; break;
     case OSK_AV_SNEAK: b->fortify_sneak += s; break;
@@ -740,9 +736,8 @@ static void add_av_bonus(OskInvEnchBonuses *b, s32 av, f32 s) {
     case OSK_AV_SPEECHCRAFT: b->fortify_barter += s; break;
     case OSK_AV_ALTERATION: case OSK_AV_CONJURATION: case OSK_AV_DESTRUCTION: case OSK_AV_ILLUSION: case OSK_AV_RESTORATION:
         if (mod >= 0) b->school_cost_pct[skill - OSK_AV_ALTERATION] += s;
-        else if (power >= 0) b->school_power_pct[skill - OSK_AV_ALTERATION] += s;
+        else b->school_power_pct[skill - OSK_AV_ALTERATION] += s;
         break;
-    case OSK_AV_ENCHANTING: b->fortify_enchanting += s; break;
     default: break;
     }
 }

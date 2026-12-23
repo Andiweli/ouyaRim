@@ -23,6 +23,7 @@
 #include "magic/magic.h"
 #include "platform/input.h"
 #include "save/save.h"
+#include <osk/records_dialogue.h>
 
 struct OskCollisionWorld;
 
@@ -153,11 +154,17 @@ const char *app_magic_status(void);
 const OskMagic *app_magic_state(void);
 struct OskPerkOwner;
 void app_magic_set_perks(const struct OskPerkOwner *o);
+/* The perk entries of anybody else, and how a condition is asked (the abilities that go by what is worn). */
+void app_magic_set_people(const struct OskPerkOwner *(*perks)(u32 ref), int (*cond)(void *user, const OskRecCond *c, u32 subject));
+/* The worn armour or the perks changed: which of the player's abilities count now. */
+void app_magic_abilities_refresh(void);
+/* The perks that effects at work on somebody bring (MGEF DATA perk: Berserker Rage, Dragonhide, the Blades' blessing). */
+u32 app_magic_effect_perks(u32 ref, u32 *out, u32 cap);
 f32 app_magic_ward_absorb(f32 incoming_damage, int *ward_broke, f32 *magicka_restored);
 f32 app_magic_av_bonus(u32 target, s32 skyrim_av);
 /* Regen AVs an NPC's race and own abilities change, in this order: HealRate, MagickaRate, StaminaRate,
- * CombatHealthRegenMult, HealRateMult, MagickaRateMult, StaminaRateMult. 0 while its spell list is still on the way. */
-#define APP_MAGIC_REGEN_AVS 7
+ * CombatHealthRegenMult, HealRateMult, MagickaRateMult, StaminaRateMult, UnarmedDamage, DamageResist. 0 while its spell list is still on the way. */
+#define APP_MAGIC_REGEN_AVS 9
 int app_magic_npc_regen(u32 ref, f32 out[APP_MAGIC_REGEN_AVS]);
 /* The player's own abilities and magic effects on one of those AVs (stones and blessings come through OskBlessings). */
 f32 app_magic_player_regen_av(s32 skyrim_av);

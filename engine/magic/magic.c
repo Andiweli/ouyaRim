@@ -122,6 +122,7 @@ static int has_perk(const OskMagic *m, u32 perk) {
 }
 
 void osk_magic_set_perks(OskMagic *m, const OskPerkOwner *o) { if (m) m->perks = o; }
+void osk_magic_set_people_perks(OskMagic *m, const OskPerkOwner *(*fn)(u32 ref)) { if (m) m->people_perks = fn; }
 
 f32 osk_magic_cast_loudness(const OskMagic *m, const OskMagicSpell *s, f32 loudness) {
     if (!m || !s) return loudness;
@@ -147,7 +148,7 @@ f32 osk_magic_spell_cost(const OskMagic *m, const OskMagicSpell *s, f32 skill) {
         if (red >= 100.f) return 0.f; /* free: 1 - 100 * 0.01f is not 0 where the compiler fuses the two */
         if (red > 0.f) cost *= (100.f - red) / 100.f;
     }
-    return cost > 0.f ? cost : 0.f;
+    return cost > 1e-3f ? cost : 0.f; /* (-100 % comes out as next to nothing) */
 }
 
 f32 osk_magic_skill_cost(f32 base_cost, f32 skill, const OskMagicGmst *g) {
@@ -1091,10 +1092,10 @@ static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, 
     ev.caster = caster_id;
     if (pos) memcpy(ev.pos, pos, sizeof ev.pos);
     /* Only apply player perks when the caster is the player (never when an enemy casts at the player!). */
-    const OskPerkOwner *po = caster_is_player ? m->perks : NULL; /* its entries, or else the perks by name */
+    const OskPerkOwner *po = caster_is_player ? m->perks : m->people_perks ? m->people_perks(caster_id) : NULL; /* its entries, or else the perks by name */
     const int by_name = caster_is_player && !po;
     const OskPerkOwner *to = id == 0 ? m->perks : ti.perks;
-    const u32 target_ref = id || !po ? id : po->ref;
+    const u32 target_ref = id || !po ? id : caster_is_player ? po->ref : 0x14u;
     f32 pmag = 1.f, pdur = (by_name && s->skill == OSK_AV_ALTERATION && has_perk(m, OSK_PERK_STABILITY)) ? 1.5f : 1.f;
     if (by_name && (ti.type_flags & OSK_MTGT_UNDEAD) && has_perk(m, OSK_PERK_NECROMAGE)) pmag = 1.25f, pdur *= 1.5f;
     u32 applied = 0;
@@ -1418,6 +1419,11 @@ static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, 
             break;
         }
         case OSK_MGEF_ARCH_SCRIPT: {
+            if (fire_forget && e->duration > 0.f) { /* it is on them for as long as its script runs: HasMagicEffect, and its perk */
+                OskMagicActive *a = start_active(m, s, e, caster_id, id, OSK_MAGIC_ACT_STATUS, -1, mag, NULL);
+                a->rate = mag;
+                a->remaining = e->duration * kdur;
+            }
             emit_special(m, id, OSK_MSPEC_SCRIPT, s->form_id, e->mgef, e->assoc, e->archetype, 1, is_dual,
                          amount, e->duration * kdur, (f32)e->area, pos);
             applied++;

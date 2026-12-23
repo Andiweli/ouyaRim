@@ -154,6 +154,10 @@ void osk_pcombat_swing_done(OskPlayerCombat *pc, u32 targets_hit);
 /* Incoming hit from an attacker standing at `from`. Blocks when blocking and facing it (+-60 degrees). */
 OskHitResult osk_pcombat_take_hit(OskPlayerCombat *pc, const OskHit *hit, const f32 from[3], const OskPlayer *player,
                                   const OskCombatGmst *g);
+/* The same with the perk entries of both (`blow`, NULL: as above): what they make of it depends on whether it is blocked. */
+struct OskBlow;
+OskHitResult osk_pcombat_take_blow(OskPlayerCombat *pc, const OskHit *hit, const struct OskBlow *blow, const f32 from[3],
+                                   const OskPlayer *player, const OskCombatGmst *g);
 /* What the current / last power attack is: OSK_PATK_DUAL when both weapons strike, else pc->power_dir. */
 OskPowerAttackDir osk_pcombat_power_mode(const OskPlayerCombat *pc);
 
