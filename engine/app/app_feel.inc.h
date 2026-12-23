@@ -83,6 +83,15 @@ static int feel_walks(const f32 from[3], f32 pts[][3], u32 n) {
     const f32 *p = from;
     f32 nz;
     if (osk_nav_locate(from, &nz) && fabsf(nz - from[2]) > 80.f) return 0; /* (the floor under the one he stands on: Forelhost's shaft) */
+    for (u32 i = 0; i < n; i++) { /* (its first leg is on his side of the wall: a corner beside the doorway belongs to the next room's floor, Windhelm's palace) */
+        const f32 e[3] = {pts[i][0] - from[0], pts[i][1] - from[1], pts[i][2] - from[2]}, l = sqrtf(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
+        if (l < 60.f) continue;
+        const f32 o[3] = {from[0], from[1], from[2] + 70.f}, u[3] = {e[0] / l, e[1] / l, e[2] / l};
+        OskRayHit h;
+        u32 base = 0;
+        if (osk_collision_raycast(A.col, o, u, l < 250.f ? l : 250.f, &h) && osk_quest_ref_kind(osk_quest_app_sys(), hit_ref(&h, &base)) != OSK_FOURCC('D', 'O', 'O', 'R')) return 0;
+        break;
+    }
     for (u32 i = 0; i < n; p = pts[i++]) {
         const f32 dz = fabsf(pts[i][2] - p[2]);
         if (i < 2u && dz > 60.f && dz > 0.8f * hypotf(pts[i][0] - p[0], pts[i][1] - p[1])) return 0; /* (up out of a pool) */

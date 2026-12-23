@@ -213,6 +213,10 @@ static const Step k_steps[] = {
     /* the Pale Lady is woken by who takes the sword from her altar, and laid to rest with it */
     {"dunFrostmereToggleQST", 0, 0, OSK_SIDE_USE, 0x2A926u, 0, 0}, {"dunFrostmereToggleQST", 10, 10, OSK_SIDE_USE, 0x2A9D2u, 0, 0},
     /* a debtor of the Guild's dies while they are to be made to pay */
+    /* the Guild's small jobs: told that it is done (Vex, Delvin) */
+    {"TGRSL", 50, 50, OSK_SIDE_TALK, 0x28938u, 0xDE403u, 0}, {"TGRNT", 50, 50, OSK_SIDE_TALK, 0x1DA41u, 0xDE404u, 0}, {"TGRHC", 50, 50, OSK_SIDE_TALK, 0x28938u, 0xDE405u, 0},
+    {"TGRGF", 50, 50, OSK_SIDE_TALK, 0x1DA41u, 0xDE406u, 0}, {"TGRFO", 50, 50, OSK_SIDE_TALK, 0x1DA41u, 0xDE407u, 0}, {"TGRDU", 20, 20, OSK_SIDE_TALK, 0x28938u, 0xDE408u, 0},
+    {"TGRBE", 50, 50, OSK_SIDE_TALK, 0x28938u, 0xDE409u, 0},
     {"TG01ActorKillMonitor", 0, 0, OSK_SIDE_KILL, 0x19DD0u, 0, 0}, {"TG04ActorKiIllMonitor", 0, 0, OSK_SIDE_KILL, 0x198B7u, 0, 0},
     /* thrown out for a blow or a murder, and taken back */
     {"MGRejoinQuest", 0, 0, OSK_SIDE_KILL, 0x1C1A9u, 0, 0}, {"MGRejoinQuest", 0, 0, OSK_SIDE_TALK, 0x1C1A7u, 0, 0},
@@ -308,6 +312,7 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
     const u32 of = s->ref & 0xF0000000u, ref = of == 0xA0000000u ? alias_ref(qs, quest, s->ref & 0xFFFFu) : of == 0xD0000000u ? (osk_quest_is_running(qs, 0x4BCF1u) ? alias_ref(qs, 0x4BCF1u, s->ref & 0xFFFFu) : 0) : of == 0xB0000000u ? (osk_quest_is_running(qs, WE100) ? alias_ref(qs, WE100, s->ref & 0xFFFFu) : 0) : of == 0xC0000000u ? (osk_quest_is_running(qs, WEJS14) ? alias_ref(qs, WEJS14, s->ref & 0xFFFFu) : 0) : s->ref;
     if (s->ref && !ref) return -1;
     if (s->how == OSK_SIDE_USE && side_puzzle_leave(qs->player_cell, ref)) return -1;
+    if (s->item == 0xDE408u && osk_quest_objective_state(qs, quest, 20) <= 0) return 0; /* (not planted yet: the same stage) */
     if (ref == 0x10F60Eu || ref == 0xAB687u) { /* (only in the shaft) */
         f32 p[3];
         u32 w = 0, c = 0;

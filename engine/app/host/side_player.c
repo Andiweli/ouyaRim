@@ -735,21 +735,38 @@ static int sp_job_draw(OskQuestSys *qs, u32 q, OskSideGoal *g) {
 }
 /* Five small jobs in a town, then its great one; all four of those make him the guild's master */
 static int sp_small(OskQuestSys *qs, u32 q, OskSideGoal *g) {
-    static const u32 kGreat[] = {0x799DFu, 0x799E0u, 0x799E1u, 0x799E2u, 0xD8E40u, 0xD7D69u}, kJob[] = {0x60990u, 0x6098Eu, 0x15D24u, 0x2893Eu, 0x2893Bu, 0x28936u, 0x28922u};
+    static const u32 kGreat[] = {0x799DFu, 0x799E0u, 0x799E1u, 0x799E2u, 0xD8E40u, 0xD7D69u}, kJob[] = {0x60990u, 0x6098Eu, 0x15D24u, 0x2893Eu, 0x2893Bu, 0x28936u, 0x28922u},
+        kAsk[] = {0x2C05Eu, 0x61822u, 0x61374u, 0x2D894u, 0x60965u, 0x1CCFEu, 0x618C9u}; /* "Do you have any bedlam jobs?" ... */
     int great = 0;
     for (u32 i = 0; i < OSK_ARRAY_COUNT(kGreat); i++) great |= q == kGreat[i];
     if (!great || SP.wq != SP.tq || osk_quest_is_running(qs, q) || osk_q_quest_ran(qs, q) || g_small.n >= 120u) return 0;
-    for (u32 i = 0; i < OSK_ARRAY_COUNT(kGreat); i++) if (kGreat[i] != q && osk_quest_is_running(qs, kGreat[i]) && !sp_over(qs, kGreat[i])) return 0; /* (another town's is open) */
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(kGreat); i++) /* (another town's came first) */
+        if (kGreat[i] != q && osk_quest_is_running(qs, kGreat[i]) && sp_shown(qs, kGreat[i]) && !sp_over(qs, kGreat[i])) {
+            OSK_LOGI("side: %s: first %s", osk_quest_edid(qs, q), osk_quest_edid(qs, kGreat[i]));
+            g_small.job = SP.wq = kGreat[i], g_small.begun = 0, SP.wst = osk_quest_get_stage(qs, SP.wq), SP.want = 0;
+            sp_new_stage();
+            g->how = OSK_SIDE_DID;
+            return 1;
+        }
     u32 job = 0;
     for (u32 i = 0; i < OSK_ARRAY_COUNT(kJob) && !job; i++) if (osk_quest_is_running(qs, kJob[i]) && sp_shown(qs, kJob[i]) && !sp_over(qs, kJob[i])) job = kJob[i]; /* (one he has) */
-    if (!job) job = kJob[g_small.n % OSK_ARRAY_COUNT(kJob)];
+    if (!job) job = g_small.n % 9u == 8u ? kJob[g_small.n / 9u % OSK_ARRAY_COUNT(kJob)] : kJob[g_small.n & 1u ? 1 : 4]; /* (numbers and burglary are the short ones; each kind has a run of its own too) */
     g_small.job = job, g_small.begun = 0, g_small.n++;
     OSK_LOGI("side: %s: small job %u, %s", osk_quest_edid(qs, q), (unsigned)g_small.n, osk_quest_edid(qs, job));
-    u32 ds = 0, fs = 0;
-    const u32 from = osk_quest_is_running(qs, job) ? 0 : replay_dependency(qs, job, 0, &ds, &fs); /* (who gives it) */
-    SP.wq = from ? from : job, SP.wst = osk_quest_get_stage(qs, SP.wq), SP.want = (s32)ds;
-    sp_new_stage();
-    g->how = OSK_SIDE_DID;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(kJob); i++)
+        if (osk_quest_is_running(qs, kJob[i])) OSK_LOGI("side: ... %s runs, stage %d, shown %d, over %d", osk_quest_edid(qs, kJob[i]), osk_quest_get_stage(qs, kJob[i]), sp_shown(qs, kJob[i]), sp_over(qs, kJob[i]));
+    if (osk_quest_is_running(qs, job)) {
+        SP.wq = job, SP.wst = osk_quest_get_stage(qs, SP.wq), SP.want = 0;
+        sp_new_stage();
+        g->how = OSK_SIDE_DID;
+        return 1;
+    }
+    u32 k = 0;
+    while (kJob[k] != job) k++;
+    g->how = OSK_SIDE_TALK, g->ref = k == 0 || k == 1 || k == 6 ? 0x1DA41u : 0x28938u, g->item = kAsk[k], g->hours = 0.f; /* Delvin, Vex */
+    u32 w = 0, c = 0;
+    if (!osk_quest_ref_position(qs, g->ref, g->pos, &w, &c)) return 0;
+    g->world = c ? 0 : w, g->cell = c;
     return 1;
 }
 /* The war's next mission is made when he comes (back) to the camp the journal sends him to ("Regain the Pale": its Legate). He
@@ -1095,6 +1112,8 @@ static int sp_choice(OskQuestSys *qs, u32 q, const OskDialogueView *v) {
     g_talk_actor = v->speaker;
     if (g_sp_goal && g_sp_goal->how == OSK_SIDE_TALK && g_sp_goal->ref == v->speaker && g_sp_goal->item >= 0x100u) /* (this very topic) */
         for (u32 i = 0; i < v->nchoices; i++) if (v->choice_topic[i] == g_sp_goal->item && g_sp_goal->hours <= 0.f) return g_sp_goal->hours = 1.f, (int)i; /* (once) */
+    if (g_sp_goal && g_sp_goal->how == OSK_SIDE_TALK && g_small.job && g_small.job != q && g_sp_goal->hours <= 0.f)
+        for (u32 i = 0; i < v->nchoices; i++) if (v->choice_topic[i] == 0x2E2D1u) return (int)i; /* "I'm ready for some extra work." first */
     for (u32 i = 0; g_sp_goal && i < v->nchoices; i++) {
         if (g_sp_goal->how == OSK_SIDE_ARREST && v->choice_topic[i] == 0x267DDu) return (int)i; /* "I submit. Take me to jail." */
         if (v->choice_topic[i] == 0xE38BBu || v->choice_topic[i] == 0x6F206u) return (int)i; /* "I'm sure. The Blades need new members." (three times); "Sure, I can teach you." */

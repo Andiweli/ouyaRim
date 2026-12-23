@@ -43,7 +43,7 @@ LINES = {  # quests that follow each other (the rest are played one by one)
     "maul": ("", "TG00MaulHandler TG00"), "arson": ("", "TG02B TG02"), "gulum": ("", "TG03SP TG03"), "fellglow": ("", "MG03_dunFellglowKeepQST MG03"),
     "arniel": ("", "MGRArniel01 MGRArniel02 MGRArniel03 MGRArniel04"), "urag": ("", "MGR20 MGR20B"), "sergius": ("", "MGR10 MGR11"),
     # (small jobs until each of the four towns has its great one, and the ceremony after them)
-    "guild": ("", "TGTQ01 TGTQ02 TGTQ03 TGTQ04 TGFenceCaravan TGLeadership"),
+    "guild": ("", "TGBan TGTQ01 TGTQ02 TGTQ03 TGTQ04 TGFenceCaravan TGLeadership"),
     # (two of the 24 stones lie in the Brotherhood's sanctuary and in the Embassy: who takes the first there is of them, goes to the party, and buys a house of the Jarl's)
     "crown": ("", "DB01 DB02 TG00 TG01 TG02 TG03 TG04 MQ201 MS06Start MS06 SolitudeFreeform07 TGCrownMisc TGCrown"),
     "butcher": ("", "MS11 MS11b"), "phial": ("", "MS12 MS12b"), "frostmere": ("", "dunFrostmereCryptQST dunFrostmereToggleQST"),
@@ -74,7 +74,6 @@ AFTER = [
     ("mq/1/MQ201", "FreeformHighHrothgarA"),
     ("mq/1/MQ206", "NN01"),  # (Blackreach is open)
     ("thieves/TG04", "TGRBE TGRDU TGRFO TGRGF TGRHC TGRNT TGRSL TG04 TGLarceny"),
-    ("thieves/end", "TGBan"),
     ("brotherhood/end", "DBRecurring DBrecurring"),
     ("brotherhood/DB02", "DBDestroy"),
     ("brotherhood/DB04", "DBEviction"),
@@ -100,7 +99,7 @@ SETUP.update({"WICastMagic02": ";player.setav Magicka 600", "WIChangeLocation03"
               "WIChangeLocation04": ";player.advskill Restoration 60000;player.setav Magicka 600;player.addspell 211f0"})
 
 
-FRAMES = {"TGLarceny": 2, "DA04": 2, "DA15": 2, "MGRitual01": 2}  # a long way: that many times --frames
+FRAMES = {"TGBan": 24, "TGLarceny": 2, "DA04": 2, "DA15": 2, "MGRitual01": 2}  # a long way (the Guild's small jobs, over and over): that many times --frames
 ROUNDS = {"CR13": 2}  # played more than once, and its last save kept for others
 
 
@@ -311,7 +310,7 @@ def run_all(o, todo, res, rf):
                 env["OSK_MQ_SAVE_AT"] = SAVE_AT.get(n, "")
                 shutil.rmtree(d + "/new", ignore_errors=True)
                 os.makedirs(d + "/new")
-            p = subprocess.Popen([sim, "--data", o.data.rstrip("/") + "/", "--load", sv, "--frames", str(o.frames * (8 if len(line) > 1 else FRAMES.get(line[0], 1))), "--fast", "--audio-volume", "0"],
+            p = subprocess.Popen([sim, "--data", o.data.rstrip("/") + "/", "--load", sv, "--frames", str(o.frames * FRAMES.get(line[0], 8 if len(line) > 1 else 1)), "--fast", "--audio-volume", "0"],
                                  stdout=open(log, "w"), stderr=subprocess.STDOUT, env=env, stdin=subprocess.DEVNULL)
             live.append((n, line, first, d, log, p, time.time()))
         time.sleep(0.2)
