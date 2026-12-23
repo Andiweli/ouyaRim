@@ -573,6 +573,7 @@ void osk_quest_sys_set_av_fns(OskQuestSys *qs, const OskQuestAvFns *fns);
  * defaults: NPC_ health/magicka/stamina + 50, AI data, DNAM skill values). Returns 0 for an index the module cannot
  * name or the hook / store do not know (the caller treats it as unknown). */
 int osk_quest_actor_value(OskQuestSys *qs, u32 actor, int av, int base, f32 *out);
+void osk_quest_actor_value_set(OskQuestSys *qs, u32 actor, const char *name, int op, f32 amount); /* OSK_QAV_SET, _MOD: as SetActorValue, ModActorValue */
 /* What scripts did to an actor's Health, Magicka or Stamina while the game had no live numbers for it: *base is written
  * when a script set the maximum, *damage is what is missing from it (0 = nothing). The damage is handed over once. */
 void osk_quest_actor_value_take(OskQuestSys *qs, u32 actor, int av, f32 *base, f32 *damage);
@@ -1268,6 +1269,10 @@ int osk_quest_confidence(OskQuestSys *qs, u32 actor, u32 npc); /* 0 cowardly .. 
 void osk_quest_set_commander(OskQuestSys *qs, u32 actor, u32 commander);
 u32 osk_quest_commander(const OskQuestSys *qs, u32 actor);
 int osk_quest_is_teammate(const OskQuestSys *qs, u32 actor); /* SetPlayerTeammate */
+void osk_quest_set_teammate(OskQuestSys *qs, u32 actor, int on, int favors);
+int osk_quest_takes_orders(const OskQuestSys *qs, u32 actor); /* ... of one who does favours (its second argument) */
+int osk_quest_player_rank(OskQuestSys *qs, u32 actor);        /* relationship rank with the player, -4 archnemesis .. 4 lover */
+int osk_quest_reaction(OskQuestSys *qs, u32 a, u32 b);        /* of their factions: 0 neutral 1 enemy 2 ally 3 friend */
 u32 osk_quest_release_commanded(OskQuestSys *qs, u32 commander);
 /* Whom a script (or a fight) has `actor` in combat with, 0 nobody. */
 u32 osk_quest_combat_target(OskQuestSys *qs, u32 actor);

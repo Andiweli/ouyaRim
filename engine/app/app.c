@@ -3104,6 +3104,10 @@ static int mount_is_stealing(u32 horse);
 static OskSitState s_sit;
 static OskGrabState s_grab;
 static void grab_forget(void); /* app_grab.inc.h */
+static void orders_forget(void); /* app_orders.inc.h */
+static void orders_service(u32 ref, int on);
+static u32 orders_directive(OskActorDirective *d);
+static int orders_on(void);
 static int sit_use(u32 ref, u32 base); /* app_sit.inc.h */
 static void sit_forget(void);
 static int sit_busy(void);
@@ -3206,7 +3210,7 @@ static void world_sys_ensure(void) {
     osk_crime_init(&s_crime);
     osk_mount_init(&s_mount);
     osk_sit_init(&s_sit);
-    grab_forget();
+    grab_forget(), orders_forget();
     app_detect_restart();
     memset(&s_brawl, 0, sizeof s_brawl);
     memset(&s_killcam, 0, sizeof s_killcam);
@@ -7529,7 +7533,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     }
     if (DR.target && F->transition == OSK_APP_TRANSITION_NONE) door_prompt(CB.prompt, sizeof CB.prompt);
     else if (activation_off()) CB.prompt[0] = 0;
-    else if (!items_prompt()[0] && talk_prompt(CB.prompt, sizeof CB.prompt)) {}
+    else if (!orders_on() && !items_prompt()[0] && talk_prompt(CB.prompt, sizeof CB.prompt)) {}
     else snprintf(CB.prompt, sizeof CB.prompt, "%s", items_prompt()); /* I1: take / open / search, or a pickup notice */
     OskCombatant *en = enemy_bar_target();
     {
@@ -7547,6 +7551,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         for (int k = 0; k < 3; k++)
             if (hi.av[k] < 0.25f) osk_ui_help_first((OskUiHelp)(OSK_HELP_LOW_HEALTH + k));
     hi.in_combat = CB.pc.in_combat;
+    hi.back = orders_on() ? ui_text("sBack", "Back") : NULL;
     hi.hidden = free_cam || watch_free() || DR.phase == OSK_APP_TRANSITION_LOADING || app_magic_menu_open();
     hi.dead = CB.pc.dead;
     hi.prompt = CB.prompt[0] ? CB.prompt : NULL;
@@ -9698,7 +9703,13 @@ static void qg_directives(f32 dt) {
                  (unsigned)st.tracked, QG.ai_driven, (unsigned)QG.controls, (double)A.player.pos[0], (double)A.player.pos[1],
                  (double)A.player.pos[2], (unsigned)here_world, (unsigned)here_cell);
     }
+    { /* somebody the player gives orders to */
+        OskActorDirective ad;
+        const u32 ref = orders_directive(&ad);
+        if (ref) osk_actors_set_directive(ref, &ad), now[nnow++] = ref;
+    }
     for (u32 i = 0; i < n; i++) {
+        if (nnow && d[i].ref == now[0] && now[0]) continue;
         int here = d[i].cell ? d[i].cell == here_cell : (!here_cell && d[i].world == here_world);
         if (d[i].ref == 0x14u) {
             if (qg_trace && (A.frame_index % 150u) == 0)
@@ -9937,7 +9948,7 @@ void osk_app_new_game(int intro) {
     osk_mount_init(&s_mount);
     sit_forget();
     osk_sit_init(&s_sit);
-    grab_forget();
+    grab_forget(), orders_forget();
     summon_reset();
     s_world_sys_inited = 1;
     for (u32 i = 0; i < QG.ndirected; i++) osk_actors_set_directive(QG.directed[i], NULL);
@@ -11331,7 +11342,7 @@ static void qcb_service(void *user, int service, u32 actor, s32 amount) {
     } else if (service == OSK_QSVC_MASTER_TRADER) {
         osk_merchant_set_master_trader(1);
     } else if (service == OSK_QSVC_FAVOR && actor) {
-        osk_actors_follower_set_doing_favor(actor, amount != 0);
+        orders_service(actor, amount != 0);
     }
 }
 
@@ -12758,6 +12769,7 @@ static void use_frame(const OskFrameView *v) {
 #include "app/app_grab.inc.h"
 #include "app/app_sit.inc.h"
 #include "app/app_mount.inc.h"
+#include "app/app_orders.inc.h"
 static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (!IT.ok) return in;
     u64 t0 = osk_time_us();
@@ -12794,16 +12806,18 @@ static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (!app_paused()) items_autoloot(&IT.in, dt);
     if (s_bot_press) s_bot_press = 0, IT.in.pressed |= OSK_BTN_CROSS;
     u64 tp = osk_time_us();
-    items_target(&F->view);
+    const int orders = orders_frame(&F->view, &IT.in, dt);
+    if (!orders) items_target(&F->view);
     u32 pick_us = (u32)(osk_time_us() - tp);
     const OskWorldItemTarget *t = &IT.target;
     if (s_mount.active || (SU.state && (!sit_seat_kind(SU.kind) || SU.state != SU_LOOP))) memset(&IT.target, 0, sizeof IT.target), memset(&s_use, 0, sizeof s_use); /* both hands busy */
-    else use_frame(&F->view);
-    sit_aim(&F->view);
+    else if (!orders) use_frame(&F->view);
+    if (!orders) sit_aim(&F->view);
     s_use_ray.set = 0;
     osk_quest_aimed_at(osk_quest_app_sys(), DR.target ? DR.target->ref_form_id : s_use.ref ? s_use.ref : IT.target.ref ? IT.target.ref : s_seat.ref);
-    grab_frame(&F->view, &IT.in, dt);
-    if (t->type != OSK_WTARGET_NONE) {
+    if (!orders && !orders_press(&F->view, &IT.in, dt)) grab_frame(&F->view, &IT.in, dt);
+    if (orders) {} /* (its prompt is there) */
+    else if (t->type != OSK_WTARGET_NONE) {
         char name[48];
         items_target_name(t, name, sizeof name);
         char lock[24] = "";
@@ -16956,7 +16970,7 @@ OskResult osk_app_load_state(const void *data, u32 size) {
         osk_mount_init(&s_mount);
         sit_forget();
         osk_sit_init(&s_sit);
-        grab_forget();
+        grab_forget(), orders_forget();
         summon_reset();
         s_world_sys_inited = 1;
         const void *bp = osk_save_find(&img, OSK_SAVE_CHUNK_BLESS, &n, NULL);
@@ -17197,7 +17211,11 @@ static int con_actor_value(void *u, u32 ref, int op, const char *name, f32 val, 
         if (out) *out = i < 3 ? av->rate[k] : i < 6 ? 100.f + av->rate_mult_add[k] : av->combat_health_regen_mult;
         return 1;
     }
-    return 0;
+    /* anything else (somebody's Morality, Aggression, Lockpicking): the module's own store, as for a script */
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (!qs || osk_av_index(name) < 0) return 0;
+    if (op) osk_quest_actor_value_set(qs, pc ? 0x14u : ref, name, op == 1 || op == 3 ? OSK_QAV_SET : OSK_QAV_MOD, op == 4 ? -val : val);
+    return !out || osk_quest_actor_value(qs, pc ? 0x14u : ref, osk_av_index(name), 0, out);
 }
 static const OskRecQust *con_quest(const char *id, u32 *form) { /* by editor id or form id */
     OskQuestSys *qs = osk_quest_app_sys();
@@ -17266,7 +17284,13 @@ static int con_move_to(void *u, u32 mover, u32 dest) {
     (void)u;
     f32 p[3];
     u32 world = 0, cell = 0;
-    return con_is_player(mover) && script_ref_place(dest, p, &world, &cell) && con_go(p, A.player.heading, world, cell);
+    if (con_is_player(mover)) return script_ref_place(dest, p, &world, &cell) && con_go(p, A.player.heading, world, cell);
+    if (con_is_player(dest)) memcpy(p, A.player.pos, sizeof p), world = DR.interior ? 0 : DR.cur_world, cell = DR.interior ? DR.interior_cell : 0;
+    else if (!script_ref_place(dest, p, &world, &cell)) return 0;
+    if (!osk_quest_app_sys() || !mover) return 0;
+    p[0] += 80.f * sinf(A.camera.yaw), p[1] += 80.f * cosf(A.camera.yaw);
+    osk_quest_ref_place(osk_quest_app_sys(), mover, p, A.camera.yaw + 3.14159265f, world, cell);
+    return 1;
 }
 /* A cell's name without its spaces, in small letters. */
 static void con_plain(const char *s, char *out, u32 cap) {
@@ -17491,6 +17515,11 @@ static int con_command(void *u, const char *cmd, u32 ref, int argc, const char *
         if (!qs || con_is_player(ref)) return 0;
         osk_actors_set_directive(ref, NULL);
         osk_quest_ai_evaluate(qs, ref);
+        return 1;
+    }
+    if (!strcmp(cmd, "setplayerteammate")) {
+        if (!qs || con_is_player(ref) || !argc) return 0;
+        osk_quest_set_teammate(qs, ref, atoi(argv[0]) != 0, 1);
         return 1;
     }
     if (!strcmp(cmd, "sexchange")) {

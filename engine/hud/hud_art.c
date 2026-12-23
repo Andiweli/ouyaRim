@@ -830,7 +830,7 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
     }
     g0 = o->quad_count;
     /* ---- crosshair */
-    if (in->crosshair && !in->dead) spr_full(o, sprite(in->prompt && in->prompt[0] == '~' ? "crosshair_target" : "crosshair"), 1.f);
+    if (in->crosshair && !in->dead) spr_full(o, sprite(in->back || (in->prompt && in->prompt[0] == '~') ? "crosshair_target" : "crosshair"), 1.f);
     grow(o, g0, mid_x, mid_y, hs);
     g0 = o->quad_count; /* the prompt grows down from its top, clear of the subtitles below for as long as it can */
     /* ---- activation prompt "~ Verb Name" or "~ Verb\nName\nmore" (HUDMenu.SetCrosshairTarget): RolloverText holds two centred lines, the
@@ -875,6 +875,16 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
     {
         const OskHudSprite *ra = sprite("text_rollover");
         grow(o, g0, mid_x, ra ? ra->y : mid_y, hs);
+    }
+    if (in->back && !in->dead) {
+        const OskHudSprite *ra = sprite("text_rollover"), *b = sprite("btn_PS3_B");
+        TextStyle ts = {0};
+        if (ra) ts = anchor_style(ra, MEDIUM, 0.f), ts.shadow = 1;
+        if (ts.f) {
+            const f32 right = OSK_HUD_W * 0.979f, y = OSK_HUD_H * 0.941f - ts.f->line_height * 0.5f, w = run_width(&ts, in->back, (u32)strlen(in->back));
+            line_box(o, &ts, right - w - 3.f, y, w + 3.f, 0, 0xFFFFFFFFu, in->back, (u32)strlen(in->back));
+            if (b) quad(o, b->image, floorf(right - w - b->w - 6.f), floorf(OSK_HUD_H * 0.941f - b->h * 0.5f), b->w, b->h, b->u, b->v, b->w, b->h, 0xFFFFFFFFu);
+        }
     }
     /* ---- meters: health / magicka / stamina / charge (clip fade timeline + Meter.Update easing) */
     {

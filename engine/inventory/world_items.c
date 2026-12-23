@@ -317,8 +317,8 @@ int osk_witems_pick(const f32 eye[3], const f32 dir[3], f32 reach, f32 occluder,
     return out->type != OSK_WTARGET_NONE;
 }
 
-s32 osk_witems_take(const OskWorldItemTarget *t) {
-    OskInventory *inv = osk_inv_player();
+s32 osk_witems_take(const OskWorldItemTarget *t) { return osk_witems_take_to(t, osk_inv_player()); }
+s32 osk_witems_take_to(const OskWorldItemTarget *t, OskInventory *inv) {
     if (t->type == OSK_WTARGET_ITEM) {
         if (osk_witems_is_taken(t->ref)) return 0;
         OskItemExtra x;

@@ -610,6 +610,7 @@ int osk_witems_is_gone(u32 ref);
 int osk_witems_pick(const f32 eye[3], const f32 dir[3], f32 reach, f32 occluder, OskWorldItemTarget *out);
 /* Picks up an ITEM / DROPPED target into the player inventory and marks the ref taken. Returns the count taken. */
 s32 osk_witems_take(const OskWorldItemTarget *t);
+s32 osk_witems_take_to(const OskWorldItemTarget *t, OskInventory *inv); /* somebody else takes it */
 /* Marks a ref taken / not taken (scripts, tests). */
 void osk_witems_set_taken(u32 ref, int taken);
 u32 osk_witems_taken_count(void);

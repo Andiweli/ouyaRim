@@ -49,6 +49,7 @@ typedef struct OskHudInput {
     u8 in_combat;                 /* bars stay visible in combat */
     u8 hidden;                    /* nothing at all (menus, loading) */
     u8 dead;
+    const char *back;             /* "Back" with its button at the bottom right: a follower is given orders. NULL: no */
     const char *prompt;           /* activation prompt ("~ Open door"), NULL none */
     const char *objective;        /* active quest objective line, NULL none */
     const char *enemy_name;       /* enemy health bar (last target hit), NULL none */
