@@ -2909,6 +2909,10 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
             a->rag = RAG_NONE;
             a->rag_placed = 1;
             a->collapse = 0;
+        } else if (G.sets[set].set_flags & OSK_ASET_DRAGON) { /* (dragon_behave has it: on the ground, its soul still to be had) */
+            a->rag = RAG_NONE;
+            a->rag_placed = 0;
+            a->collapse = 0;
         } else if (G.sets[set].have[CLIP_DEATH]) {
             a->rag = RAG_LIES;
             a->rag_placed = 0;
@@ -3940,6 +3944,11 @@ static int dragon_behave(Actor *a, const AnimSet *S, const f32 player[3], const 
         a->combat = 2;
         f32 known, kn[3];
         const int ground = col && osk_collision_terrain_height(col, a->pos[0], a->pos[1], &known, kn); /* (not so far out) */
+        if (a->combat_t > 100.f && ground && a->pos[2] - known > 64.f && (!d_dying(a->dstate) || (G.frame + a->ref_id) % 15u == 0)) {
+            /* it fell while nobody was near (killed on the wing, and the player gone at once: it hung in the sky) */
+            const f32 gz = ground_any(col, a->pos[0], a->pos[1], a->pos[2], &gok);
+            a->pos[2] = gok ? gz : known, air = 0;
+        }
         if (!d_dying(a->dstate)) {
             /* killed where the ground is not loaded: on the wing it falls all the same (it hung in the sky, never crashed) */
             if (!ground && a->combat_t < 100.f) air = (a->q_dir == 1 && a->q_fly) || a->dstate == DS_CRASH || (a->dstate != DS_NONE && !d_on_ground(a->dstate));

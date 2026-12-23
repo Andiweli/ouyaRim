@@ -178,6 +178,9 @@ def parse(log, line):
         if m and on:  # (no headway for 25 s: set on along the way he was walking, in the same place)
             x = [int(v) for v in m.groups()]
             q(on)["nudged"] = q(on).get("nudged", 0) + (((x[0] - x[2]) ** 2 + (x[1] - x[3]) ** 2) ** 0.5 > 150)
+        m = re.search(r"mq: ASSIST: (.*?(?:killed|beaten down to 10% health|the fight's help now))", l)
+        if m and on:
+            q(on)["byhand"].append("helped in a fight: " + m[1])
         m = re.search(r"mq: TRAVEL to .*?, (\d+) away(.*), (?:(?:no nearer|no path) for|no way there)", l)
         if m and on:
             q(on)["byhand"].append(f"set down{' behind the door' if 'next door' in m[2] else ''} {m[1]} units on: no way there on foot")
