@@ -1,0 +1,3 @@
+/* What a metal mirrors: armour on a body, the whole palette. */
+#define OSK_SKIN 1
+#include "inc_shine_vert.cg"

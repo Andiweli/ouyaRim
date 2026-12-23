@@ -194,6 +194,7 @@ typedef struct OskGfxExtraStats {
     u32 decal_draws;     /* dynamic decal draws (osk_gfx_decal_add) */
     u32 precip_draws;    /* rain / snow batch draws (osk_gfx_set_weather) */
     u32 membrane_draws;  /* effect shaders over bodies (OskDrawList.membranes) */
+    u32 shine_draws;     /* metals that mirror their surroundings */
 } OskGfxExtraStats;
 const OskGfxExtraStats *osk_gfx_extra_stats(void);
 
@@ -314,6 +315,7 @@ void osk_gfx_overlay(const f32 rgba[4]);
  * by ux0:data/opensk/gfx_gpu_timing (contents = period, empty = 30). OSK_GFX_F_GPU_SYNC_TIMING still times every
  * frame. */
 void osk_gfx_set_gpu_timing(u32 period);
+void osk_gfx_set_shine(int on); /* what metals mirror (osk_material_shines), on from the start; 0 to measure what it costs */
 /* Filled screen-space rectangle (pixels, 960x544, colour 0xAABBGGRR, alpha blended), queued with the debug text and
  * drawn in call order with it at osk_gfx_end_frame (G1: HUD bars / compass / crosshair). Reuses the text program and the
  * font atlas' solid cell: no new program, no extra draw call. */

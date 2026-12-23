@@ -242,6 +242,13 @@ typedef struct OskMaterial {
                           Skyrim enables the term). EFFECT: [0] soft falloff depth (units), [1] 0. */
 } OskMaterial;
 OSK_STATIC_ASSERT(sizeof(OskMaterial) == 112, "OskMaterial size");
+/* A metal or a glass that mirrors its surroundings (Skyrim's environment map technique 1): colour += cube(reflect(-V, N)) *
+ * mask * env_scale * diffuse light, mask = env_mask_key's red, or without one the normal map's alpha. */
+static inline int osk_material_shines(const OskMaterial *m) {
+    return (m->flags & OSK_MAT_ENV_MAP) && (m->flags & OSK_MAT_NORMAL_MAP) && m->env_key && m->env_scale > 0.0f &&
+           (m->shader_class == OSK_SHADER_LIT || m->shader_class == OSK_SHADER_LIT_NM || m->shader_class == OSK_SHADER_FOLIAGE) &&
+           !(m->flags & (OSK_MAT_EFFECT | OSK_MAT_TREE_ANIM | OSK_MAT_MODEL_SPACE_NORMALS | OSK_MAT_LAYER_PARALLAX));
+}
 
 /* [v1.11] multi-layer parallax parameters of an OSK_MAT_LAYER_PARALLAX material: inner thickness (Skyrim units of
  * 1/1024 uv per unit of view slope), refraction scale, inner layer uv scale (x, y). */

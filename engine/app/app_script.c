@@ -177,6 +177,21 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             osk_app_exposure_probe(e);
             printf("script: EYE %.3f shown %.4f scene %.4f fast %.4f slow %.4f k %.3f up %.2f\n", (double)SC.waited, (double)e[1], (double)e[5], (double)e[4], (double)e[3], (double)e[0], (double)-F->view.view[10]);
             if (SC.waited < (f32)atof(a)) return 0;
+#ifdef __vita__
+        } else if (!strcmp(cmd, "shine")) { /* 0, 1: what metals mirror (2: only the work of its vertices) */
+            osk_gfx_set_shine(atoi(a));
+        } else if (!strcmp(cmd, "gpu")) { /* what the graphics chip takes for a frame here, with and without the metals' mirrors */
+            static double sum[3];
+            static u32 cnt[3], on, seen;
+            if (SC.waited <= 0.f) memset(sum, 0, sizeof sum), memset(cnt, 0, sizeof cnt), on = 1, seen = 0, osk_gfx_set_gpu_timing(6);
+            const f32 ms = osk_gfx_stats()->gpu_frame_ms;
+            if (ms > 0.f) sum[on] += (double)ms, cnt[on]++, osk_gfx_set_shine((int)(on = (on + 1u) % 3u));
+            if (osk_gfx_extra_stats()->shine_draws > seen) seen = osk_gfx_extra_stats()->shine_draws;
+            if (SC.waited < 9.f) return 0;
+            osk_gfx_set_gpu_timing(0), osk_gfx_set_shine(1);
+            printf("script: GPU %.2f ms, without mirrors %.2f ms, their vertices alone %.2f ms (%u, %u, %u frames), %u mirrors, %u draws\n", sum[1] / (cnt[1] ? cnt[1] : 1u), sum[0] / (cnt[0] ? cnt[0] : 1u),
+                   sum[2] / (cnt[2] ? cnt[2] : 1u), (unsigned)cnt[1], (unsigned)cnt[0], (unsigned)cnt[2], (unsigned)seen, (unsigned)osk_gfx_stats()->draw_calls);
+#endif
         } else if (!strcmp(cmd, "walk")) {
             SC.walks = SC.waited < (f32)atof(a);
             if (SC.walks) return 0;

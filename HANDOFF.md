@@ -1769,3 +1769,17 @@ the same spot.
 - **Runes** lie on the floor or wall they were cast on; Calm, Fear, Frenzy show on people and end; messages the original never shows are gone.
 - Open: metals have no environment map (`OSK_MAT_ENV_MAP` is written, only eyes draw one); BSLagBone (a torch flame drags behind a fast hand);
   first-time help boxes; `osk_actors_disarm` has no caller.
+
+## 1.1: metals mirror their surroundings; cut-out armour in full detail (2026-12-23)
+
+- **What mirrors:** `osk_material_shines` (mesh.h): environment map + normal map + a scale above 0. Skyrim's technique 1:
+  colour += cube(reflected eye, normal) x mask x scale x the diffuse light; the mask is the env mask's red, else the normal map's alpha.
+  About 130 Dwemer pieces, nearly all weapons, much armour, silver, soul gems, bottles.
+- **How:** `draw_shine` (gfx_submit.c) draws those pieces' triangles once more, added, after the solid passes; see-through ones each
+  right after itself. Distance limit is the original's (0.09 to 0.1 of 30000 units).
+- **Cost is vertices, not pixels** (4.4 of 4.9 ms in Avanchnzel). So: `shine_vert` takes the least program that lights the piece
+  (shadow / none, 0 / 2 / 4 lamps, beams or not), bodies the CPU has posed are not posed again, and pieces are cut at the view's edge.
+  Now 2.1 ms at the worst place found, 0 to 0.5 ms elsewhere. App script: `gpu` measures with / without / vertices only, `shine 0|1|2`.
+- **Two-sided metal with holes** (Elven weapons) used the foliage program, which fades things close to the camera: in first person they
+  were invisible. **Cut-out armour and weapons** (Elven, Daedric, dragonbone) had no normal map: they are now drawn in two steps
+  (`at_two`: depth with the holes, then colour at equal depth with the normal-mapped program).
