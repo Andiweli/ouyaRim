@@ -1196,6 +1196,12 @@ u32 osk_nav_find_path(const f32 from[3], const f32 to[3], f32 pts[][3], u32 max)
         memcpy(b, snap, 12);
         has_g = 1;
     }
+    if (has_g && b[2] > to[2] + 90.f) { /* (only the floor above it: a thing on a counter is reached from the floor it stands on) */
+        const f32 low[3] = {to[0], to[1], to[2] - 90.f};
+        u32 under;
+        f32 z;
+        if (locate_within(low, 192.f, 89.f, &under, &z, snap)) g = under, memcpy(b, snap, 12), b[2] = z;
+    }
     if (!has_s || !has_g) { N.stats.queries_failed++; return 0; }
     u32 n = 0;
     if (s == g) {

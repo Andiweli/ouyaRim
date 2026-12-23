@@ -242,7 +242,8 @@ static const Step k_steps[] = {
 #define NAZIR(q) {q, 20, 20, OSK_SIDE_TALK, 0x1BDE8u, 0, 0}, {q, 20, 20, OSK_SIDE_TALK, 0x1C3ADu, 0, 0}
     NAZIR("DBSideContract01"), NAZIR("DBSideContract02"), NAZIR("DBSideContract03"),
 #undef NAZIR
-    {"DBDestroy", 0, 0, OSK_SIDE_KILL, 0x1BDE8u, 0, 0}, {"DBDestroy", 10, 10, OSK_SIDE_TALK, 0xDD8FFu, 1, 0}, {"DBDestroy", 10, 10, OSK_SIDE_TALK, 0xDC2BEu, 1, 0}, {"DBDestroy", 10, 10, OSK_SIDE_TALK, 0x590E0u, 1, 0}, {"DBDestroy", 10, 10, OSK_SIDE_TALK, 0xE0D78u, 1, 0},
+    {"DBDestroy", 0, 0, OSK_SIDE_VISIT, 0x29AAFu, 0, 0}, {"DBDestroy", 0, 0, OSK_SIDE_WAIT, 0, 0, 6}, {"DBDestroy", 0, 0, OSK_SIDE_KILL, 0x1BDE8u, 0, 0}, /* (she comes for him in his sleep, once he has left Windhelm) */
+    {"DBDestroy", 10, 10, OSK_SIDE_TALK, 0xDD8FFu, 1, 0}, {"DBDestroy", 10, 10, OSK_SIDE_TALK, 0xDC2BEu, 1, 0}, {"DBDestroy", 10, 10, OSK_SIDE_TALK, 0x590E0u, 1, 0}, {"DBDestroy", 10, 10, OSK_SIDE_TALK, 0xE0D78u, 1, 0},
     {"DBDestroy", 20, 20, OSK_SIDE_TALK, 0x4BCC5u, 0, 0}, {"DBDestroy", 40, 40, OSK_SIDE_TALK, 0x4BCC5u, 0, 0},
     {"DBOlavaReadingMiscObjective", 0, 0, OSK_SIDE_TALK, 0x1BDEBu, 0, 0}, {"DBOlavaReadingMiscObjective", 10, 10, OSK_SIDE_TALK, 0x1A699u, 0, 0},
 #define PRISONER(n, ref) {"DBTortureTreasureMiscObjective" n, 0, 0, OSK_SIDE_KILL, ref, 1, 0}, {"DBTortureTreasureMiscObjective" n, 10, 10, OSK_SIDE_LOOT, AL(1), 0, 0}
@@ -312,6 +313,11 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
     const u32 of = s->ref & 0xF0000000u, ref = of == 0xA0000000u ? alias_ref(qs, quest, s->ref & 0xFFFFu) : of == 0xD0000000u ? (osk_quest_is_running(qs, 0x4BCF1u) ? alias_ref(qs, 0x4BCF1u, s->ref & 0xFFFFu) : 0) : of == 0xB0000000u ? (osk_quest_is_running(qs, WE100) ? alias_ref(qs, WE100, s->ref & 0xFFFFu) : 0) : of == 0xC0000000u ? (osk_quest_is_running(qs, WEJS14) ? alias_ref(qs, WEJS14, s->ref & 0xFFFFu) : 0) : s->ref;
     if (s->ref && !ref) return -1;
     if (s->how == OSK_SIDE_USE && side_puzzle_leave(qs->player_cell, ref)) return -1;
+    if (s->how == OSK_SIDE_KILL && ref == 0x1BDE8u) { /* (Astrid: where she has him, not at home) */
+        f32 p[3];
+        u32 w = 0, c = 0;
+        if (!osk_quest_ref_position(qs, ref, p, &w, &c) || c != qs->player_cell) return -1;
+    }
     if (s->item == 0xDE408u && osk_quest_objective_state(qs, quest, 20) <= 0) return 0; /* (not planted yet: the same stage) */
     if (ref == 0x10F60Eu || ref == 0xAB687u) { /* (only in the shaft) */
         f32 p[3];
@@ -338,7 +344,7 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
         const double day = osk_quest_game_days(qs), h = (day - floor(day)) * 24.;
         g->hours = (f32)fmod((double)s->item - h + 24., 24.), g->item = 0;
         if (g->hours > 23.f - 0.4f) g->hours = 0.f, g->secs = 1.f; /* (it is that hour) */
-    } else if (s->how == OSK_SIDE_WAIT) { if (s->amount < 0.f) g->secs = -s->amount; else g->hours = s->amount; }
+    } else if (s->how == OSK_SIDE_WAIT) { g->sleeping = quest == 0x934FBu; if (s->amount < 0.f) g->secs = -s->amount; else g->hours = s->amount; }
     return 1;
 }
 int side_puzzle_step(OskQuestSys *qs, u32 quest, u32 ref) {
