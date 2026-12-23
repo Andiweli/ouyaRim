@@ -65,6 +65,7 @@ static void on_floors(const char *where, f32 round) {
     IG_CHECK(people && !up, "%s: %d people, %d in the air (%08X %s)", where, people, up, who, osk_quest_ref_name(ig_qs(), who));
 }
 static bool through(u32 door, const char *name) { // the crosshair on it, CROSS, the loading state
+    if (osk_dialogue_active()) osk_dialogue_end(), ig_idle(60); // the inn's server comes to a player who sits or works there (WITavernServerGreetPlayer)
     const bool on = ig_approach(door);
     IG_CHECK(on, "the crosshair offers %s %08X (\"%s\")", name, door, ig_prompt().c_str());
     const u32 done = ig_frame()->transitions_done;
@@ -249,7 +250,7 @@ static bool bench(u32 ref, u32 base, const char *name, bool owned = false) {
     IG_CHECK(on, "the crosshair offers the %s %08X (\"%s\")", name, ref, ig_prompt().c_str());
     if (!on) return false;
     ig_press(OSK_BTN_CROSS, 2);
-    bool up = ig_until(60, [] { return osk_ui_screen() == OSK_UI_CRAFT; });
+    bool up = ig_until(900, [] { return osk_ui_screen() == OSK_UI_CRAFT; }); // he puts his weapon away, goes there and sets to work first
     if (owned) {
         IG_GAP("owned-workbench", up, "the %s %08X, which belongs to somebody, can be used all the same. Seen: CROSS does nothing but say \"You cannot sleep in an owned bed.\": app.c items_activate asks t->owned of every OSK_WTARGET_USE, not of beds alone: Alvor's forge, Farengar's enchanting table, every bench in a house that is owned", name, ref);
         if (!up) osk_ui_open_craft(base), osk_app_pause(1); // go on with what the menu does
