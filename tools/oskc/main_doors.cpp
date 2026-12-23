@@ -618,7 +618,7 @@ int main(int argc, char **argv) {
         OskRecDoorAnim x = it->second.second;
         const u32 own = x.flags; // the model's: REVERSED, PIECES
         if (own & OSK_DOORF_PIECES) piece.rows[r.form_id].assign((const u8 *)&set_pieces[path], (const u8 *)&set_pieces[path] + sizeof(OskRecPieces));
-        if (const Subrecord *s = d.find(tag("FNAM")); s && s->size) x.flags = s->data[0];
+        if (const Subrecord *s = d.find(tag("FNAM")); s && s->size) x.flags = s->data[0] & 31; // (32, "not opened by who searches", is a wall of ours: 23 prison cells stayed shut)
         if (act) x.flags = OSK_DOORF_HIDDEN | (wall ? OSK_DOORF_WALL : OSK_DOORF_SCRIPTED) | own; // nobody's to open
         if (!act) x.open_sound = form_of(r, "SNAM"), x.close_sound = form_of(r, "ANAM");
         anim.rows[r.form_id].assign((const u8 *)&x, (const u8 *)&x + sizeof x);

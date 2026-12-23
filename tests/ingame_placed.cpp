@@ -169,6 +169,15 @@ void ig_placed(const std::string &data) {
         IG_CHECK(osk_quest_door_open(ig_qs(), next), "taken, it opens the gate");
     } else IG_CHECK(false, "into Dead Men's Respite");
 
+    // Fort Kastav's cells (CWMission04): a door people do not open while they search for him is still one for his hand
+    if (ig_travel(0, 0x00015279u, {3265.f, -3400.f, -850.f}, 3.14159f)) {
+        const u32 cell = 0x000BDF41u;
+        ig_console("prid 000bdf41"), ig_console("unlock");
+        IG_CHECK(ig_approach(cell), "the prisoner's cell is offered (\"%s\")", ig_prompt().c_str());
+        ig_press(OSK_BTN_CROSS, 90);
+        IG_CHECK(osk_quest_door_open(ig_qs(), cell), "it opens");
+    } else IG_CHECK(false, "into Fort Kastav");
+
     // the ramp behind Mercer's house (TG07): a shot through the beam that holds it brings it down, a man under it does not
     if (ig_travel(0x00016BB4u, 0, {176589.f, -95932.f, 11160.f}, 0.f)) {
         const u32 ramp = 0x0004EC0Bu;
