@@ -6963,6 +6963,18 @@ static void cb_autoplay(OskInput *in, f32 dt) {
             }
         }
     }
+    if (s_bot) { /* his blows do not reach who stands there (Lydia behind Boethiah's pillar): round it */
+        static u32 at;
+        static f32 hp, t;
+        const f32 now = osk_combatant_get(CB.cap_ref[best])->av.cur[OSK_AV_HEALTH];
+        if (at != CB.cap_ref[best] || now < hp) t = 0.f;
+        at = CB.cap_ref[best], hp = now, t += dt;
+        if (t > 9.f) {
+            in->lx = ((int)(t / 11.f) & 1) ? 1.f : -1.f, in->ly = 0.3f;
+            if (fmodf(t, 11.f) < 9.f) in->lx = in->ly = 0.f;
+            else return;
+        }
+    }
     CB.auto_atk_t += dt;
     if (CB.auto_atk_t > 1.1f) { /* every 3rd swing is a power attack (hold) */
         static u32 k;

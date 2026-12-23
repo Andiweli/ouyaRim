@@ -507,7 +507,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         if (s_order.given) {
             if (!s_order.doing) side_done("as he was told");
         } else if (!s_order.ref) side_done("nobody waits for an order");
-        else if (on_it > 0.3f) s_bot_press = 1, on_it = 0.f;
+        else if (on_it > 0.3f) on_it = 0.f, order_give(s_order.aim, s_order.aim_ref, s_order.aim_pos); /* (what CROSS does now) */
         else if (SIDE.at_t > 12.f) {
             OSK_LOGW("side: BY HAND: %08x never under the crosshair (order; it is on %08x)", (unsigned)g->ref, (unsigned)s_order.aim_ref);
             if (!order_give(order_kind(qs, g->ref, 0), g->ref, t.pos)) side_done("he will not");
