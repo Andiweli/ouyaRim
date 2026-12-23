@@ -1,5 +1,6 @@
 /* The scripted player of the tests (app_script.h). */
 #include "app/app_script.h"
+#include "fx/body_emit.h"
 #include "actor/actor.h"
 #include "app/app_magic.h"
 #include "app/imod.h"
@@ -216,8 +217,9 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
                 if (g > 0.f) gsum += (double)g, gmax = g > gmax ? g : gmax, samples++;
                 if (osk_gfx_stats()->draw_calls > draws) draws = osk_gfx_stats()->draw_calls;
                 if (SC.waited - from >= 1.f) {
-                    printf("script: PACE %4.1f s: %u frames, %.2f ms, worst %.1f, %u over 18; gpu %.2f, worst %.2f (%u); %u draws\n", (double)SC.waited, (unsigned)frames, dsum / frames, (double)dmax, (unsigned)slow,
-                           gsum / (samples ? samples : 1u), (double)gmax, (unsigned)samples, (unsigned)draws);
+                    printf("script: PACE %4.1f s: %u frames, %.2f ms, worst %.1f, %u over 18; gpu %.2f, worst %.2f (%u); %u draws; %u shader particles, room %.2f\n", (double)SC.waited, (unsigned)frames, dsum / frames, (double)dmax, (unsigned)slow,
+                           gsum / (samples ? samples : 1u), (double)gmax, (unsigned)samples, (unsigned)draws,
+                           (unsigned)osk_body_emit_live(), (double)osk_body_emit_room());
                     from = SC.waited, dsum = gsum = 0., dmax = gmax = 0.f, frames = slow = samples = draws = 0;
                 }
             }

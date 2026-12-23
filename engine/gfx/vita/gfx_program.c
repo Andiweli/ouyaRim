@@ -1414,6 +1414,7 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"effect2_pal_v", "effect2_pal_c_add_f", 1, 3},
     {"effect2_pal_v", "effect2_pal_c_add_f", 2, 3},
     {"particle2_pal_v", "effect2_pal_ca_f", 11, 1},
+    {"particle2_pal_v", "effect2_pal_warm_f", 11, 1},
     {"particle2_pal_v", "effect2_pal_c_f", 11, 1},
     {"particle2_pal_v", "effect2_pal_ca_add_f", 11, 3},
     {"particle2_pal_v", "effect2_pal_c_add_f", 11, 3},

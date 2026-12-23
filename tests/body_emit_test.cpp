@@ -3,6 +3,7 @@ extern "C" {
 #include "fx/body_emit.h"
 }
 
+#include <initializer_list>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -140,6 +141,19 @@ static void as_many_as_it_says() {
     osk_body_emit_shutdown();
 }
 
+static void what_others_hide_is_left_out() {
+    static u8 hid[OSK_EMIT_HID];
+    CHECK(!osk_emit_covered(hid, 480.f, 272.f, 60.f, 1.f, 2.f));
+    CHECK(!osk_emit_covered(hid, 480.f, 272.f, 60.f, 1.f, 2.f));
+    CHECK(osk_emit_covered(hid, 480.f, 272.f, 60.f, 1.f, 2.f)); /* behind two */
+    CHECK(osk_emit_covered(hid, 485.f, 270.f, 40.f, 1.f, 2.f));
+    CHECK(!osk_emit_covered(hid, 480.f, 272.f, 6.f, 1.f, 2.f)); /* a spark */
+    for (int i = 0; i < 6; i++) CHECK(!osk_emit_covered(hid, 200.f, 100.f, 60.f, 0.25f, 2.f)); /* one can see through these */
+    CHECK(!osk_emit_covered(hid, 600.f, 272.f, 60.f, 1.f, 2.f)); /* beside them */
+    CHECK(!osk_emit_covered(hid, 480.f, 272.f, 250.f, 1.f, 2.f)); /* sticks out all around */
+    CHECK(osk_emit_covered(hid, -80.f, 272.f, 60.f, 1.f, 2.f)); /* outside the picture */
+    CHECK(osk_emit_covered(hid, 480.f, 700.f, 60.f, 1.f, 2.f));
+}
 static void the_big_ones_share_what_is_left() {
     const f32 few[3] = {100.f, 50.f, 20.f}, many[4] = {5000.f, 100.f, 900.f, 0.f};
     CHECK(osk_emit_share(few, 3, 200.f) == 100.f); /* all there is */
@@ -147,6 +161,12 @@ static void the_big_ones_share_what_is_left() {
     CHECK(s > 449.f && s < 451.f); /* the small one has its 100 */
 }
 static void late_frames_draw_less() {
+    for (f32 part : {1.f, 0.5f, 0.15f, 0.04f}) {
+        f32 keep, size;
+        osk_emit_fit(part, &keep, &size);
+        CHECK(keep <= 1.f && keep >= part && size >= 0.6f && size <= 1.f);
+        CHECK(keep * size * size > part * 0.999f && keep * size * size < part * 1.001f);
+    }
     f32 k = 1.f;
     k = osk_emit_ease(k, 16.7f);
     CHECK(k == 1.f);
@@ -180,6 +200,7 @@ static void a_stopped_one_runs_its_time() {
 
 int main() {
     the_big_ones_share_what_is_left();
+    what_others_hide_is_left_out();
     late_frames_draw_less();
     a_stopped_one_runs_its_time();
     one_particle();

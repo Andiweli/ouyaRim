@@ -1341,6 +1341,8 @@ typedef struct Batch {
  * m1.s whole budget (~0.7-1.6 ms PREDICTED, BENCHMARK_RESULTS T-PARTICLES); 200k lets a spell in the hand and a breath show
  * together (their sprites keep the plain 96 px cap); beyond it they shrink, never thin out. */
 #define FX_BUDGET 350000.f
+static f32 s_fx_share = 1.f;
+void osk_particles_set_fx_share(f32 k) { s_fx_share = k; }
 
 static int slot_key_cmp(const void *a, const void *b) {
     const Slot *x = &P.slot[*(const u32 *)a], *y = &P.slot[*(const u32 *)b];
@@ -1725,7 +1727,7 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
     u32 nb0 = nb; /* the ambient batches; gameplay effects' after them (slot_key_cmp) */
     f32 fx_px = 0.f, fx_fit = 1.f;
     while (nb0 && bt[nb0 - 1].fx) fx_px += bt[--nb0].est_px;
-    if (fx_px > FX_BUDGET) fx_fit = sqrtf(FX_BUDGET / fx_px);
+    if (fx_px > FX_BUDGET * s_fx_share) fx_fit = sqrtf(FX_BUDGET * s_fx_share / fx_px);
     if (budget > 0.f && nb0) {
         MatCost *mc = (MatCost *)osk_frame_alloc(nb * sizeof(MatCost), 8);
         if (!mc) return 0;

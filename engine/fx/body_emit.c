@@ -23,7 +23,8 @@ typedef struct Emitter {
     const OskRecEfsh *e;
     f32 t, n, rest;       /* seconds; how many are wanted alive */
     u32 live, mesh;       /* mesh: 1 + index into S.mesh */
-    f32 px, keep; /* what all of it would cover, and how much of it is drawn */
+    f32 px, keep, size; /* what all of it would cover; how many of it are drawn, how big */
+    f32 share, layers, dense; /* what it may cover; how many may lie over each other for that; those stand for so many */
     u8 ending;
 } Emitter;
 typedef struct Quad { const OskRecEfsh *e; OskResMesh res; u32 used, want; } Quad;
@@ -64,7 +65,7 @@ static u32 grid(const OskRecEfshData *d) {
 void osk_emit_born(const OskRecEfshData *d, const f32 at[3], const f32 out[3], u32 *rng, OskEmitPart *p) {
     const u8 owner = p->owner;
     memset(p, 0, sizeof *p);
-    p->owner = owner;
+    p->owner = owner, p->shown = 1.f;
     const f32 off = d->birth_offset + d->birth_offset_range * both(rng);
     for (int k = 0; k < 3; k++) p->from[k] = at[k] + out[k] * off, p->out[k] = out[k];
     p->pace = 1.f + (d->lifetime > 0.f ? d->lifetime_var / d->lifetime : 0.f) * both(rng);
@@ -94,6 +95,25 @@ f32 osk_emit_share(const f32 *want, u32 n, f32 all) {
         share = left / (f32)big;
     }
     return share;
+}
+void osk_emit_fit(f32 part, f32 *keep, f32 *size) {
+    const f32 s = sqrtf(sqrtf(part)); /* half of it by the number, half by the area */
+    *size = s > 0.6f ? s : 0.6f;
+    *keep = part / (*size * *size);
+}
+int osk_emit_covered(u8 *hid, f32 x, f32 y, f32 r, f32 opaque, f32 layers) {
+    r *= 0.55f; /* a flame does not fill its square */
+    int x0 = (int)floorf((x - r) * (1.f / 16.f)), x1 = (int)floorf((x + r) * (1.f / 16.f)), y0 = (int)floorf((y - r) * (1.f / 16.f)),
+        y1 = (int)floorf((y + r) * (1.f / 16.f));
+    x0 = x0 < 0 ? 0 : x0, y0 = y0 < 0 ? 0 : y0, x1 = x1 > 59 ? 59 : x1, y1 = y1 > 33 ? 33 : y1;
+    if (x0 > x1 || y0 > y1) return 1;
+    if (r < 8.f) return 0; /* scales, sparks */
+    u32 sum = 0;
+    for (int j = y0; j <= y1; j++) for (int i = x0; i <= x1; i++) sum += hid[j * 60 + i];
+    if ((f32)sum >= 6.f * layers * (f32)((x1 - x0 + 1) * (y1 - y0 + 1))) return 1;
+    const u32 more = (u32)(6.f * opaque + 0.5f);
+    for (int j = y0; j <= y1; j++) for (int i = x0; i <= x1; i++) hid[j * 60 + i] = (u8)(hid[j * 60 + i] + more < 255u ? hid[j * 60 + i] + more : 255u);
+    return 0;
 }
 f32 osk_emit_ease(f32 k, f32 ms) {
     k = ms > 20.f && ms < 150.f ? k * 0.85f : k + 0.002f; /* (longer: a load or a picture, not the drawing) */
@@ -170,7 +190,7 @@ u32 osk_body_emit_start(u32 ref, u32 on, const OskRecEfsh *e, f32 ago) {
     for (u32 i = 0; i < OSK_EMIT_MAX && !m; i++) if (!S.em[i].id) m = &S.em[i];
     if (!m) return 0;
     memset(m, 0, sizeof *m);
-    m->id = ++S.serial ? S.serial : ++S.serial, m->ref = ref, m->on = on, m->e = e;
+    m->id = ++S.serial ? S.serial : ++S.serial, m->ref = ref, m->on = on, m->e = e, m->layers = 12.f, m->size = m->dense = 1.f;
     if (e->d.birth_ramp_up <= 0.f) m->n = e->d.birth_full_count;
     if (!S.running++) S.rng ^= ref * 2654435761u;
     if (ago > 0.f) { /* in the middle of it: those born in the last lifetime are in the air */
@@ -188,6 +208,7 @@ void osk_body_emit_stop(u32 id) {
     Emitter *m = find(id);
     if (m) m->ending = 1;
 }
+f32 osk_body_emit_room(void) { return S.running ? S.ease : 1.f; }
 u32 osk_body_emit_live(void) {
     u32 n = 0;
     for (u32 i = 0; i < OSK_EMIT_MAX; i++) if (S.em[i].id) n += S.em[i].live;
@@ -272,7 +293,7 @@ static int farther(const void *a, const void *b) {
 }
 static u8 b255(f32 v) { return (u8)(v <= 0.f ? 0.f : v >= 1.f ? 255.f : v * 255.f + 0.5f); }
 
-static int draw(Emitter *m, const OskFrameView *v, OskDrawList *out) {
+static int draw(Emitter *m, f32 dt, const OskFrameView *v, OskDrawList *out) {
     const OskRecEfshData *d = &m->e->d;
     if (!m->live || out->count >= out->capacity) return 0;
     const OskGpuMesh g = quad(m->e);
@@ -280,7 +301,9 @@ static int draw(Emitter *m, const OskFrameView *v, OskDrawList *out) {
     Inst *raw = (Inst *)osk_frame_alloc(m->live * sizeof(Inst), 16), *in = (Inst *)osk_frame_alloc(m->live * sizeof(Inst), 16);
     Far *at = (Far *)osk_frame_alloc(m->live * sizeof(Far), 8);
     OskParticleDraw *pd = (OskParticleDraw *)osk_frame_alloc(sizeof *pd, 8);
-    if (!raw || !in || !at || !pd) return 0;
+    u32 *who = (u32 *)osk_frame_alloc(m->live * sizeof(u32), 4);
+    f32(*on)[3] = (f32(*)[3])osk_frame_alloc(m->live * sizeof *on, 4); /* where it is in the picture, and how big */
+    if (!raw || !in || !at || !pd || !who || !on) return 0;
     const u32 nu = d->tex_count_u ? d->tex_count_u : 1u, nv = d->tex_count_v ? d->tex_count_v : 1u, own = (u32)(m - S.em + 1);
     const f32 scale = v->proj[5] * 272.f;
     f32 lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f}, big = 0.f;
@@ -298,13 +321,17 @@ static int draw(Emitter *m, const OskFrameView *v, OskDrawList *out) {
         if (clear < 1.f) l.rgba[3] *= clear;
         const f32 r = scale * l.half / (ahead > 16.f ? ahead : 16.f), side = r < 272.f ? r : 272.f;
         px += 4.f * side * side;
-        if (keep < 1.f) { /* only some of them, each as big as it is and denser */
+        l.half *= adds ? m->size : 1.f;
+        if (adds && keep < 1.f) { /* only some of them, denser */
             const f32 rank = (f32)((i * 2654435761u) >> 16) * (1.f / 65536.f), w = (keep - rank) / (0.2f * keep);
             if (w <= 0.f) continue;
-            l.rgba[3] = adds ? l.rgba[3] * dense : 1.f - powf(1.f - (l.rgba[3] < 0.98f ? l.rgba[3] : 0.98f), dense);
+            l.rgba[3] *= dense;
             if (w < 1.f) l.rgba[3] *= w;
         }
         Inst *q = &raw[n];
+        who[n] = i, on[n][2] = r;
+        on[n][0] = 480.f + scale * (v->view[0] * x + v->view[1] * y + v->view[2] * z) / (ahead > 16.f ? ahead : 16.f);
+        on[n][1] = 272.f - scale * (v->view[4] * x + v->view[5] * y + v->view[6] * z) / (ahead > 16.f ? ahead : 16.f);
         memcpy(q->pos, l.pos, 12), q->half = l.half;
         for (int c = 0; c < 4; c++) q->col[c] = b255(l.rgba[c]);
         q->rot[0] = (s16)(cosf(l.turn) * 32767.f), q->rot[1] = (s16)(sinf(l.turn) * 32767.f);
@@ -318,8 +345,40 @@ static int draw(Emitter *m, const OskFrameView *v, OskDrawList *out) {
     }
     m->px = px;
     if (!n) return 0;
-    if (!adds) qsort(at, n, sizeof *at, farther); /* (what only adds needs no order) */
-    for (u32 i = 0; i < n; i++) in[i] = raw[at[i].i];
+    if (adds) for (u32 i = 0; i < n; i++) in[i] = raw[i]; /* (what only adds needs no order) */
+    else {
+        qsort(at, n, sizeof *at, farther);
+        u8 *hid = (u8 *)osk_frame_alloc(OSK_EMIT_HID, 4);
+        if (!hid) return 0;
+        memset(hid, 0, OSK_EMIT_HID);
+        /* The densest first (young flames: old ones are bigger, dimmer and cost the most), whatever lies in front. */
+        Far *by = (Far *)osk_frame_alloc(n * sizeof(Far), 8);
+        if (!by) return 0;
+        for (u32 k = 0; k < n; k++) by[k].d = (f32)raw[at[k].i].col[3] - (f32)at[k].i * 1e-3f, by[k].i = at[k].i;
+        qsort(by, n, sizeof *by, farther);
+        f32 drawn = 0.f;
+        for (u32 k = 0; k < n; k++) {
+            Inst *q = &raw[by[k].i];
+            const f32 *o = on[by[k].i];
+            OskEmitPart *p = &S.p[who[by[k].i]];
+            const f32 a0 = (f32)q->col[3] * (1.f / 255.f), a = 1.f - powf(1.f - (a0 < 0.98f ? a0 : 0.98f), m->dense);
+            const int gone = osk_emit_covered(hid, o[0], o[1], o[2], a, m->layers);
+            p->shown = to(p->shown, gone ? 0.f : 1.f, dt * 5.f);
+            const f32 side = o[2] < 272.f ? o[2] : 272.f;
+            if (p->shown > 0.f) drawn += 4.f * side * side;
+            q->col[3] = b255(a * p->shown), q->half *= p->shown > 0.f ? m->size : 0.f;
+        }
+        u32 left = 0;
+        for (u32 k = 0; k < n; k++) if (raw[at[k].i].half > 0.f) in[left++] = raw[at[k].i];
+        if (!(n = left)) return 0;
+        if (dt > 0.f) {
+            m->layers = to(m->layers, drawn > m->share ? 1.f : 40.f, drawn > m->share ? 0.1f : drawn < 0.85f * m->share ? 0.02f : 0.f);
+            const f32 s = drawn > m->share ? sqrtf(m->share / drawn) : 1.f;
+            m->size = to(m->size, s > 0.75f ? s : 0.75f, 0.1f);
+            const f32 k = px / drawn;
+            m->dense = to(m->dense, k < 1.f ? 1.f : k > 4.f ? 4.f : k, 0.1f);
+        }
+    }
     memset(pd, 0, sizeof *pd);
     pd->inst = in, pd->count = n;
     f32 r2 = 0.f, c2 = 0.f;
@@ -349,7 +408,11 @@ u32 osk_body_emit_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
         f32 want[OSK_EMIT_MAX];
         for (u32 i = 0; i < OSK_EMIT_MAX; i++) want[i] = S.em[i].id ? S.em[i].px : 0.f;
         const f32 share = osk_emit_share(want, OSK_EMIT_MAX, OSK_EMIT_FILL * S.ease);
-        for (u32 i = 0; i < OSK_EMIT_MAX; i++) S.em[i].keep = want[i] > share ? share / want[i] : 1.f;
+        for (u32 i = 0; i < OSK_EMIT_MAX; i++) {
+            Emitter *m = &S.em[i];
+            m->share = share;
+            if (m->id && m->e->d.particle_dst_blend == 2u) osk_emit_fit(want[i] > share ? share / want[i] : 1.f, &m->keep, &m->size);
+        }
     }
     ages(dt);
     for (u32 i = 0; i < OSK_EMIT_MAX; i++) {
@@ -357,7 +420,7 @@ u32 osk_body_emit_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
         if (!m->id) continue;
         if (dt > 0.f) run(m, dt);
         if (m->ending && !m->live && m->n <= 0.f) { m->id = 0, S.running--; continue; }
-        draws += (u32)draw(m, v, out);
+        draws += (u32)draw(m, dt, v, out);
     }
     return draws;
 }

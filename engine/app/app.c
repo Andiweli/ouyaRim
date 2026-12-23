@@ -16369,6 +16369,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         osk_particles_set_fill_budget(osk_ptc_budget_update(&s_ptc_budget, gx ? gx->flip_late_us : -1));
     }
 #endif
+    osk_particles_set_fx_share(osk_body_emit_room());
     if (!s_undrawn) osk_particles_frame(app_paused() ? 0.f : dt, &F->view, &F->draws), osk_body_emit_frame(app_paused() ? 0.f : dt, &F->view, &F->draws);
     OSK_ZONE_END();
 
