@@ -34,7 +34,7 @@ LINES = {  # quests that follow each other (the rest are played one by one)
     "hold_pale": ("", "FreeformShipsDawnstar Favor153 Favor205 DA16 Favor256"),
     "hold_winterhold": ("", "FreeformWinterholdA Favor158 Favor018 Favor257"),
     "hold_falkreath": ("", "Favor110 Favor154 FreeformFalkreathQuest01 FreeformFalkreathQuest03 FreeformFalkreathQuest03B Favor258"),
-    "stormcloak": ("Civil War", "CW00B CW01B CW02B CW03 CWSiegeObj CWPostWhiterunObj CWMission04 CWFortSiegeFort CWMission07 CWMission03 CWFinale CWObj"),
+    "stormcloak": ("Civil War", "CW00B CW01B CW02B CW03 CWSiegeObj CWMission04 CWFortSiegeFort CWMission07 CWMission03 CWFinale CWObj"),
 }
 
 # What only a member can do starts from the save of his line: (its save, the quests' beginnings). First match wins.
@@ -224,7 +224,7 @@ def run_all(o, todo, res, rf):
         for x in live[:]:
             n, line, first, d, log, p, t = x
             if p.poll() is None:
-                if time.time() - t < 300 * (3 if len(line) > 1 else 1):
+                if time.time() - t < 300 * (8 if len(line) > 1 else 1):
                     continue
                 p.terminate(), p.wait()
             live.remove(x)

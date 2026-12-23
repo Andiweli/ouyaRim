@@ -3844,6 +3844,20 @@ static u32 alias_factions(const OskQuestSys *qs) {
     }
     return s_held.n;
 }
+/* The factions scripts put somebody in (AddToFaction, SetFactionRank): who, and which. Whether he still is: still_in. */
+enum { GIVEN_MAX = 1024 };
+static struct { const OskQuestSys *qs; u32 gen, alias_gen, n; struct { u32 ref, faction; } e[GIVEN_MAX]; } s_given;
+static u32 given_factions(const OskQuestSys *qs) {
+    if (s_given.qs != qs || s_given.gen != qs->fact_gen || s_given.alias_gen != qs->alias_gen) { /* (a load bumps the latter) */
+        s_given.qs = qs, s_given.gen = qs->fact_gen, s_given.alias_gen = qs->alias_gen, s_given.n = 0;
+        for (u32 i = 0; i < qs->kv_cap; i++) {
+            if (qs->kv[i].kind != KV_FACTION) continue;
+            if (s_given.n == GIVEN_MAX) { OSK_LOGW("quest AI: more than %u memberships given by scripts", (u32)GIVEN_MAX); break; }
+            s_given.e[s_given.n].ref = qs->kv[i].a, s_given.e[s_given.n++].faction = qs->kv[i].b;
+        }
+    }
+    return s_given.n;
+}
 /* Somebody new fills the alias: its factions are his from now on, also one a script once took him out of. */
 void osk_q_alias_joins(OskQuestSys *qs, u32 slot, u32 ref) {
     for (u32 i = 0; i < qs->nqafc; i++) {
@@ -6596,26 +6610,44 @@ static int still_in(OskQuestSys *qs, u32 actor, u32 f, s32 rank) {
     const u32 *v = osk_q_kv(qs, KV_FACTION, actor, f, 0); /* rank + 1000, 0 = no say (quest_natives.c faction_rank) */
     return v && *v ? *v >= 1000u : rank >= 0;
 }
-/* Faction f of `actor` against the player: 1 enemy, 2 friendly, 0 neutral (member factions with a relation to one of
- * the player's factions). */
-static int faction_vs_player(OskQuestSys *qs, u32 actor, u32 f, s32 rank, int *enemy, int *friendly) {
-    if (!still_in(qs, actor, f, rank)) return 0;
-    if (osk_q_faction_rank(qs, OSK_PLAYER_REF, f) >= 0) *friendly = 1;
+/* The factions of an actor: its record's, those of the aliases it fills (running quests), and those scripts put it in. */
+static u32 actor_factions(OskQuestSys *qs, u32 actor, u32 npc, u32 *out, u32 cap) {
+    u32 n = 0;
+    const OskRecNpc *nf = osk_q_actor_npc_part_as(qs, actor, npc, OSK_TPL_FACTIONS);
+    const u32 *fe = nf ? osk_q_list(qs->t.npc, nf->factions, 2) : NULL;
+    for (u32 i = 0; nf && i < nf->factions.count && n < cap; i++)
+        if (still_in(qs, actor, fe[2 * i], (s32)fe[2 * i + 1])) out[n++] = fe[2 * i];
+    for (u32 k = 0, held = alias_factions(qs); k < held && n < cap; k++)
+        if (s_held.e[k].ref == actor && (qs->qstate[qs->qafc[s_held.e[k].i].qi].flags & QS_RUNNING) &&
+            still_in(qs, actor, qs->qafc[s_held.e[k].i].faction, 0)) /* (a script may take it out again: Korvanjund's draugr, CW02A 178) */
+            out[n++] = qs->qafc[s_held.e[k].i].faction;
+    for (u32 k = 0, given = given_factions(qs); k < given && n < cap; k++) {
+        if (s_given.e[k].ref != actor || !still_in(qs, actor, s_given.e[k].faction, -1)) continue;
+        u32 had = 0;
+        while (had < n && out[had] != s_given.e[k].faction) had++;
+        if (had == n) out[n++] = s_given.e[k].faction;
+    }
+    return n;
+}
+/* Faction f of `actor` against the player (member factions with a relation to one of the player's factions): *enemy, and
+ * *friendly: 2 a faction that is his friend or ally, 1 he is in it himself. A friend or ally wins over an enemy, as between
+ * any two actors: both armies of a siege are given CWSoldierPlayerEnemyFaction, and his own does not go for him. */
+static void faction_vs_player(OskQuestSys *qs, u32 f, int *enemy, int *friendly) {
+    if (osk_q_faction_rank(qs, OSK_PLAYER_REF, f) >= 0) *friendly |= 1; /* (in it himself: less than an enemy, see below) */
     const OskRecFact *fr = qs->t.fact ? (const OskRecFact *)osk_rec_find(qs->t.fact, f) : NULL;
     const u32 *e = fr ? osk_q_list(qs->t.fact, fr->relations, 3) : NULL;
     for (u32 k = 0; fr && k < fr->relations.count; k++) {
         if (osk_q_faction_rank(qs, OSK_PLAYER_REF, e[3 * k]) < 0) continue;
         int re = osk_q_faction_reaction(qs, f, e[3 * k]);
         if (re == 1) *enemy = 1;
-        else if (re >= 2) *friendly = 1;
+        else if (re >= 2) *friendly |= 2;
     }
     /* SetEnemy / SetAlly from a script on a pair the record does not list (MQ104DragonFaction vs PlayerFaction) */
     if (osk_q_faction_rank(qs, OSK_PLAYER_REF, OSK_PLAYER_FACTION) >= 0 && osk_q_kv(qs, KV_REACTION, f, OSK_PLAYER_FACTION, 0)) {
         int re = osk_q_faction_reaction(qs, f, OSK_PLAYER_FACTION);
         if (re == 1) *enemy = 1;
-        else if (re >= 2) *friendly = 1;
+        else if (re >= 2) *friendly |= 2;
     }
-    return 1;
 }
 
 /* Faction f's combat reaction to one of the player's factions is Ally (2; Faction.SetAlly without the friend flags: MQ105
@@ -6705,30 +6737,28 @@ static int hostile_how_kv(OskQuestSys *qs, u32 actor, u32 npc, u32 *radius, int 
     if (side != actor) return hostile_how_kv(qs, side, 0, radius, kv); /* as whom it fights for */
     const u32 *ct = osk_q_kv(qs, KV_COMBAT, actor, 0, 0);
     if (kv && ct && *ct == OSK_PLAYER_REF) return HOSTILE_SIGHT; /* StartCombat(player) from a script */
-    const OskRecNpc *nf = osk_q_actor_npc_part_as(qs, actor, npc, OSK_TPL_FACTIONS), *na = osk_q_actor_npc_part_as(qs, actor, npc, OSK_TPL_AI_DATA);
-    if (!nf || !na) return HOSTILE_NO;
+    const OskRecNpc *na = osk_q_actor_npc_part_as(qs, actor, npc, OSK_TPL_AI_DATA);
+    if (!na) return HOSTILE_NO;
     const f32 ag = actor_aggression(qs, actor, na);
     const int territorial = (na->ai[6] & 1) && na->ai[1] >= 2;
     if (ag < 0.5f && !territorial) return HOSTILE_NO;
     int enemy = 0, friendly = 0;
-    const u32 *fe = osk_q_list(qs->t.npc, nf->factions, 2);
-    for (u32 i = 0; i < nf->factions.count; i++) faction_vs_player(qs, actor, fe[2 * i], (s32)fe[2 * i + 1], &enemy, &friendly);
-    for (u32 k = 0, held = alias_factions(qs); k < held; k++) /* alias factions of the aliases it fills (running quests) */
-        if (s_held.e[k].ref == actor && (qs->qstate[qs->qafc[s_held.e[k].i].qi].flags & QS_RUNNING))
-            faction_vs_player(qs, actor, qs->qafc[s_held.e[k].i].faction, 0, &enemy, &friendly);
+    u32 fa[32];
+    const u32 nfa = actor_factions(qs, actor, npc, fa, 32);
+    for (u32 i = 0; i < nfa; i++) faction_vs_player(qs, fa[i], &enemy, &friendly);
     if (getenv("OSK_HOSTILE_TRACE") && (enemy || ag >= 1.5f)) {
         static u32 seen;
         if (seen != actor) {
             seen = actor;
             OSK_LOGI("hostile: %08x to the player: aggression %.1f enemy %d friendly %d", (unsigned)actor, (double)ag, enemy, friendly);
-            for (u32 i = 0; i < nf->factions.count; i++) {
+            for (u32 i = 0; i < nfa; i++) {
                 int e = 0, f = 0;
-                faction_vs_player(qs, actor, fe[2 * i], (s32)fe[2 * i + 1], &e, &f);
-                OSK_LOGI("hostile:   faction %08x rank %d: enemy %d friendly %d", (unsigned)fe[2 * i], (int)(s32)fe[2 * i + 1], e, f);
+                faction_vs_player(qs, fa[i], &e, &f);
+                OSK_LOGI("hostile:   faction %08x: enemy %d friendly %d", (unsigned)fa[i], e, f);
             }
         }
     }
-    if (friendly && !enemy) return HOSTILE_NO;
+    if (friendly > enemy) return HOSTILE_NO;
     if (ag >= 1.5f || (enemy && ag >= 0.5f)) return HOSTILE_SIGHT;
     if (!territorial) return HOSTILE_NO;
     *radius = na->aggro_radius;
@@ -6750,21 +6780,8 @@ f32 osk_quest_actor_aggro_range(OskQuestSys *qs, u32 actor, u32 npc, f32 sight) 
     return how == HOSTILE_NO ? 0.f : how == HOSTILE_NEAR && r && (f32)r < sight ? (f32)r : sight;
 }
 
-/* The factions of an actor: its record's, and those of the aliases it fills. */
-static u32 actor_factions(OskQuestSys *qs, u32 actor, u32 npc, u32 *out, u32 cap) {
-    u32 n = 0;
-    const OskRecNpc *nf = osk_q_actor_npc_part_as(qs, actor, npc, OSK_TPL_FACTIONS);
-    const u32 *fe = nf ? osk_q_list(qs->t.npc, nf->factions, 2) : NULL;
-    for (u32 i = 0; nf && i < nf->factions.count && n < cap; i++)
-        if (still_in(qs, actor, fe[2 * i], (s32)fe[2 * i + 1])) out[n++] = fe[2 * i];
-    for (u32 k = 0, held = alias_factions(qs); k < held && n < cap; k++)
-        if (s_held.e[k].ref == actor && (qs->qstate[qs->qafc[s_held.e[k].i].qi].flags & QS_RUNNING) &&
-            still_in(qs, actor, qs->qafc[s_held.e[k].i].faction, 0)) /* (a script may take it out again: Korvanjund's draugr, CW02A 178) */
-            out[n++] = qs->qafc[s_held.e[k].i].faction;
-    return n;
-}
-/* GetFactionRelation: what `a`'s factions make of `b`'s. 1 enemy (or fighting it) wins over 3 friend, 2 ally (a shared
- * faction counts as allies), 0 neutral. */
+/* GetFactionRelation: what `a`'s factions make of `b`'s. 3 friend, 2 ally, 1 enemy, 0 neutral, the first of them that any
+ * two factions give (a shared faction counts as allies where nothing else speaks); fighting it is 1 whatever they say. */
 int osk_q_actor_relation(OskQuestSys *qs, u32 a, u32 b) {
     if (!qs || !a || !b || a == b) return 0;
     if ((osk_quest_commander(qs, a) || osk_quest_commander(qs, b)) && osk_q_same_side(qs, a, b)) return 2;
@@ -6773,14 +6790,14 @@ int osk_q_actor_relation(OskQuestSys *qs, u32 a, u32 b) {
     if (b == OSK_PLAYER_REF && osk_quest_actor_hostile(qs, a)) return 1;
     u32 fa[32], fb[32];
     const u32 na = actor_factions(qs, a, 0, fa, 32), nb = actor_factions(qs, b, 0, fb, 32);
-    int best = 0;
+    int best = 0, shared = 0;
     for (u32 i = 0; i < na; i++)
         for (u32 k = 0; k < nb; k++) {
-            int re = fa[i] == fb[k] ? 2 : osk_q_faction_reaction(qs, fa[i], fb[k]);
-            if (re == 1) return 1;
+            const int re = osk_q_faction_reaction(qs, fa[i], fb[k]);
+            shared |= fa[i] == fb[k];
             if (re > best) best = re;
         }
-    return best;
+    return best || !shared ? best : 2;
 }
 int osk_quest_combat_stopped(OskQuestSys *qs, u32 actor) {
     return qs && actor && (osk_quest_actor_state(qs, actor) & OSK_QAS_FIGHT_STOPPED) != 0;
@@ -6814,8 +6831,8 @@ int osk_quest_actors_hostile(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b
         if (osk_quest_commander(qs, a) || osk_quest_commander(qs, b)) return 0; /* a follower has its own enemies besides */
     }
     if (actor_aggression(qs, a, osk_q_actor_npc_part_as(qs, a, npc_a, OSK_TPL_AI_DATA)) < 0.5f) return 0;
-    u32 fa[24], fb[24];
-    const u32 na = actor_factions(qs, a, npc_a, fa, 24), nb = actor_factions(qs, b, npc_b, fb, 24);
+    u32 fa[32], fb[32];
+    const u32 na = actor_factions(qs, a, npc_a, fa, 32), nb = actor_factions(qs, b, npc_b, fb, 32);
     int enemy = 0, friendly = 0;
     for (u32 i = 0; i < na; i++)
         for (u32 j = 0; j < nb; j++) {
@@ -6846,16 +6863,11 @@ int osk_quest_actor_friend(OskQuestSys *qs, u32 actor) {
     const u32 *rel = osk_q_kv(qs, KV_REL, actor, OSK_PLAYER_REF, 0), *mate = osk_q_kv(qs, KV_TEAMMATE, actor, 0, 0);
     if (mate && *mate) return 1;
     if (rel && *rel != 1000u) return *rel >= 1003u ? 3 : *rel > 1000u; /* relationship rank 3+: Ally */
-    const OskRecNpc *nf = osk_q_actor_npc_part(qs, actor, OSK_TPL_FACTIONS);
     int enemy = 0, friendly = 0, ally = 0;
-    const u32 *fe = nf ? osk_q_list(qs->t.npc, nf->factions, 2) : NULL;
-    for (u32 i = 0; nf && i < nf->factions.count; i++)
-        if (faction_vs_player(qs, actor, fe[2 * i], (s32)fe[2 * i + 1], &enemy, &friendly)) ally |= faction_ally_player(qs, fe[2 * i]);
-    for (u32 k = 0, held = alias_factions(qs); k < held; k++)
-        if (s_held.e[k].ref == actor && (qs->qstate[qs->qafc[s_held.e[k].i].qi].flags & QS_RUNNING) &&
-            faction_vs_player(qs, actor, qs->qafc[s_held.e[k].i].faction, 0, &enemy, &friendly))
-            ally |= faction_ally_player(qs, qs->qafc[s_held.e[k].i].faction);
-    return friendly && !enemy ? (ally ? 3 : 1) : 0;
+    u32 fa[32];
+    const u32 n = actor_factions(qs, actor, 0, fa, 32);
+    for (u32 i = 0; i < n; i++) faction_vs_player(qs, fa[i], &enemy, &friendly), ally |= faction_ally_player(qs, fa[i]);
+    return friendly > enemy ? (ally ? 3 : 1) : 0;
 }
 
 /* ---------------------------------------------------------------- natives */

@@ -745,6 +745,36 @@ static void test_hostility(Env &e) {
         osk_quest_actor_combat_state(qs, foe, 0, 0);
         qs->alias_fill[slot] = was, qs->qstate[qi].flags = was_f, qs->alias_gen++;
     }
+    { // both armies of a siege are given a faction that is the player's enemy: his own side, his ally, leaves him in peace all the same
+        OskQuestSys *qs = e.qs;
+        const int qi = osk_q_index(qs, QUEST);
+        const u32 slot = qs->qrows[qi].aliases.first, was_n = qs->nqafc, was = qs->alias_fill[slot], soldier = 0x00FACE04, enemy = 0x00FAC001, legion = 0x00FAC002;
+        const u8 was_f = qs->qstate[qi].flags;
+        *osk_q_kv(qs, KV_FACTION, OSK_PLAYER_REF, OSK_PLAYER_FACTION, 1) = 1000u; // (rank 0)
+        CHECK(osk_q_faction_rank(qs, OSK_PLAYER_REF, OSK_PLAYER_FACTION) == 0 && was_n + 2 <= OSK_Q_QAFC);
+        for (u32 k = 0; k < 2; k++) qs->qafc[was_n + k].faction = k ? legion : enemy, qs->qafc[was_n + k].slot = slot, qs->qafc[was_n + k].qi = (u32)qi;
+        qs->alias_fill[slot] = soldier, qs->qstate[qi].flags |= QS_RUNNING;
+        *osk_q_kv(qs, KV_REACTION, enemy, OSK_PLAYER_FACTION, 1) = 1 + 1;  // (enemy)
+        *osk_q_kv(qs, KV_REACTION, legion, OSK_PLAYER_FACTION, 1) = 2 + 1; // (ally)
+        qs->nqafc = was_n + 1, qs->alias_gen++;
+        CHECK(osk_quest_actor_hostile_as(qs, soldier, NPC_RAIDER) == 1 && osk_quest_actor_friend(qs, soldier) == 0);
+        CHECK(osk_q_actor_relation(qs, soldier, OSK_PLAYER_REF) == 1);
+        qs->nqafc = was_n + 2, qs->alias_gen++;
+        CHECK(osk_quest_actor_hostile_as(qs, soldier, NPC_RAIDER) == 0);
+        CHECK(osk_q_actor_relation(qs, soldier, OSK_PLAYER_REF) == 2);
+        qs->nqafc = was_n, qs->alias_gen++; // and in factions a script put him in (AddToFaction), until it takes him out again
+        CHECK(osk_q_actor_relation(qs, soldier, OSK_PLAYER_REF) == 0);
+        *osk_q_kv(qs, KV_FACTION, soldier, enemy, 1) = 1000u;
+        CHECK(osk_q_actor_relation(qs, soldier, OSK_PLAYER_REF) == 1 && osk_quest_actor_hostile_as(qs, soldier, NPC_RAIDER) == 1);
+        *osk_q_kv(qs, KV_FACTION, soldier, legion, 1) = 1000u;
+        CHECK(osk_q_actor_relation(qs, soldier, OSK_PLAYER_REF) == 2 && osk_quest_actor_hostile_as(qs, soldier, NPC_RAIDER) == 0);
+        *osk_q_kv(qs, KV_FACTION, soldier, legion, 1) = 999u;
+        CHECK(osk_q_actor_relation(qs, soldier, OSK_PLAYER_REF) == 1);
+        osk_q_kv_remove(qs, KV_FACTION, soldier, enemy), osk_q_kv_remove(qs, KV_FACTION, soldier, legion);
+        osk_q_kv_remove(qs, KV_REACTION, enemy, OSK_PLAYER_FACTION), osk_q_kv_remove(qs, KV_REACTION, legion, OSK_PLAYER_FACTION);
+        osk_q_kv_remove(qs, KV_FACTION, OSK_PLAYER_REF, OSK_PLAYER_FACTION);
+        qs->nqafc = was_n, qs->alias_fill[slot] = was, qs->qstate[qi].flags = was_f, qs->alias_gen++;
+    }
     CHECK(osk_quest_release_commanded(e.qs, OSK_PLAYER_REF) == 1);
     CHECK(osk_quest_actor_hostile_as(e.qs, ref, NPC_WOLF) == 1);       // free: a wild wolf again
     osk_quest_set_commander(e.qs, ref, third);                         // (a ring: nobody obeys itself round a corner)
@@ -2701,6 +2731,8 @@ static void test_ghidra_audit_quest_fixes() {
     const u32 Q_EXT    = 0x00090202u; // External quest with alias 0
     const u32 Q_LIVE   = 0x00090203u; // Quest with OSK_QFILL_EXTERNAL & OSK_QFILL_LOC_OF_ALIAS
     const u32 Q_ALFI   = 0x00090204u; // Quest with ALFI (alias 0 forces into alias 1)
+    const u32 Q_NAMED  = 0x00090205u; // Quest whose named reference fails its alias' conditions (required: no start)
+    const u32 Q_NAMED2 = 0x00090206u; // The same alias optional, and one whose conditions its named reference meets
     const u32 SC_TEST  = 0x00090300u; // Scene for Scene.Stop AI notification
     const u32 PK_SCEN  = 0x00090400u; // Scene package (Hold Position)
 
@@ -2944,6 +2976,8 @@ static void test_ghidra_audit_quest_fixes() {
         std::memcpy(&ctda_impossible[8], &fn, 2);
         std::memcpy(&ctda_impossible[12], &p1, 4);
     }
+    Bytes ctda_npc_a = ctda_impossible; // GetIsID(NpcA) == 1
+    std::memcpy(&ctda_npc_a[12], &NPC_A, 4);
     Bytes g_qust = group(label_tag("QUST"), 0, cat({
         record("QUST", 0, Q_HOST, cat({sub("EDID", zs("AuditQ")), sub("DNAM", qdnam), mk_vmad_script("AuditHarness"),
                                        sub("ALST", pod((u32)0)), sub("ALFR", pod(REF_NPC1)), sub("ALED", Bytes{})})),
@@ -2955,6 +2989,11 @@ static void test_ghidra_audit_quest_fixes() {
         record("QUST", 0, Q_LIVE, cat({sub("EDID", zs("LiveQ")), sub("DNAM", qdnam),
                                        sub("ALST", pod((u32)0)), sub("ALEQ", pod(Q_EXT)), sub("ALEA", pod((u32)0)), sub("ALED", Bytes{}),
                                        sub("ALLS", pod((u32)1)), sub("ALFA", pod((u32)0)), sub("ALED", Bytes{})})),
+        record("QUST", 0, Q_NAMED, cat({sub("EDID", zs("NamedQ")), sub("DNAM", qdnam),
+                                        sub("ALST", pod((u32)0)), sub("ALFR", pod(REF_NPC1)), sub("CTDA", ctda_impossible), sub("ALED", Bytes{})})),
+        record("QUST", 0, Q_NAMED2, cat({sub("EDID", zs("NamedQ2")), sub("DNAM", qdnam),
+                                         sub("ALST", pod((u32)0)), sub("FNAM", pod((u32)OSK_QALIAS_F_OPTIONAL)), sub("ALFR", pod(REF_NPC1)), sub("CTDA", ctda_impossible), sub("ALED", Bytes{}),
+                                         sub("ALST", pod((u32)1)), sub("ALFR", pod(REF_NPC1)), sub("CTDA", ctda_npc_a), sub("ALED", Bytes{})})),
         // Q_ALFI: alias 0 forces into alias 1 (ALFI)
         record("QUST", 0, Q_ALFI, cat({sub("EDID", zs("AlfiQ")), sub("DNAM", qdnam),
                                        sub("ALST", pod((u32)0)), sub("ALFR", pod(REF_NPC1)), sub("ALFI", pod((u32)1)), sub("ALED", Bytes{}),
@@ -3081,6 +3120,11 @@ static void test_ghidra_audit_quest_fixes() {
 
     // Item 2: deferred Quest.Start() returning false on abort (both sync-in-slice and latent across updates)
     {
+        // an alias with a named reference heeds its conditions as well (Compelling Tribute's steward, each hold's own chest)
+        (void)osk_quest_start(qs, Q_NAMED), (void)osk_quest_start(qs, Q_NAMED2);
+        for (int i = 0; i < 20; i++) osk_quest_sys_update(qs, 0.05f, 0);
+        CHECK(!osk_quest_is_running(qs, Q_NAMED));
+        CHECK(osk_quest_is_running(qs, Q_NAMED2) && osk_quest_alias_ref(qs, Q_NAMED2, 0) == 0 && osk_quest_alias_ref(qs, Q_NAMED2, 1) == REF_NPC1);
         CHECK(osk_q_start_deferred(qs, Q_FAIL, nullptr) == 0);
         CHECK(!osk_quest_is_running(qs, Q_FAIL));
         // Now via Papyrus Quest.Start() with 0 remaining slice budget -> truly latent, aborted on next update!

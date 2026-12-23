@@ -461,6 +461,7 @@ u32 *osk_q_kv(OskQuestSys *qs, u32 kind, u32 a, u32 b, int create) {
                 OSK_LOGW("quest: value table full (%u)", qs->kv_used);
                 return NULL;
             }
+            if (kind == KV_FACTION) qs->fact_gen++;
             KvSlot ns;
             memset(&ns, 0, sizeof ns);
             ns.kind = (u16)kind, ns.a = a, ns.b = b, ns.val = old;
@@ -2509,6 +2510,7 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
         }
         if (qs->kv_used * 4 >= qs->kv_cap * 3 || !kv_insert_raw(qs, &s)) nlost++;
     }
+    qs->fact_gen++;
     if (nlost) OSK_LOGE("quest: %u references or values of the save do not fit (%u, %u)", (unsigned)nlost, (unsigned)nref, (unsigned)nkv);
     u32 vm_bytes = qr32(&r);
     if (r.bad || r.pos > size || r.pos > total || vm_bytes > size - r.pos || vm_bytes > total - r.pos) return OSK_ERR_FORMAT;

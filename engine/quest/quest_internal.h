@@ -362,6 +362,7 @@ struct OskQuestSys {
     u32 kv_legacy;          /* KV_LEGACY slots still in the table (version 1 save) */
     u32 next_dyn;
     u32 alias_gen;          /* bumped on every alias_fill change (AiActor qapk lists) */
+    u32 fact_gen;           /* bumped when a script first has a say in who is in a faction (KV_FACTION) */
     u32 run_gen;            /* bumped on every QS_RUNNING state transition (s_run_alias cache) */
     u32 scene_gen;          /* bumped on every scene start/stop/phase/action state change (s_acting cache) */
     /* condition alias fill: candidates shared by the aliases of one quest start with identical conditions

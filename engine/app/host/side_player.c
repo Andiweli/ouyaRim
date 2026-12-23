@@ -595,27 +595,69 @@ static int sp_job_draw(OskQuestSys *qs, u32 q, OskSideGoal *g) {
  * goes there, hears what there is, and when that was no order goes to Whiterun and comes again. */
 /* A battle of the war: it is won when enough of the other side have fallen. The nearest of them; none about: the next lot
  * comes in a moment. (Left to itself it waits for the trigger of the last barricade.) */
+static struct { u32 ref; f32 at; } g_sp_rest[64]; /* (the same soldier comes back again and again: one he went for is let be for a while) */
+static int sp_rested(u32 who, f32 now) {
+    for (u32 k = 0; k < 64; k++) if (g_sp_rest[k].ref == who && now >= g_sp_rest[k].at && now - g_sp_rest[k].at < 60.f) return 0;
+    return 1;
+}
+static void sp_rest(u32 who, f32 now) {
+    u32 old = 0;
+    for (u32 k = 0; k < 64; k++) {
+        if (g_sp_rest[k].ref == who) { old = k; break; }
+        if (g_sp_rest[k].at < g_sp_rest[old].at) old = k;
+    }
+    g_sp_rest[old].ref = who, g_sp_rest[old].at = now;
+}
 static int sp_battle(OskQuestSys *qs, u32 q, OskSideGoal *g) {
     static f32 waited;
     const char *e = osk_quest_edid(qs, q);
     const int hall = q == 0xD1444u && (osk_quest_get_stage(qs, q) == 150 || osk_quest_get_stage(qs, q) == 305); /* (Ulfric and Galmar, or Tullius and Rikke, at the throne) */
-    if ((!hall && strncmp(e, "CWFortSiege", 11) && strcmp(e, "CWSiege") && strcmp(e, "CWSiegeObj")) || !osk_quest_is_running(qs, q) || sp_over(qs, q)) return 0;
+    if ((!hall && strncmp(e, "CWFortSiege", 11) && strcmp(e, "CWSiege") && strcmp(e, "CWSiegeObj") && strcmp(e, "CWAttackCity")) || !osk_quest_is_running(qs, q) || sp_over(qs, q)) return 0;
     if (!strcmp(e, "CWSiegeObj")) q = osk_quest_is_running(qs, 0x87C21u) ? 0x87C21u : 0x954E1u; /* (the soldiers are its battle's) */
     if (!osk_quest_is_running(qs, q)) return 0;
     const OskRecQust *r = &qs->qrows[osk_q_index(qs, q)];
-    f32 best = 9000.f, p[3];
+    const u32 own = osk_q_cond_value(qs, OSK_CF_GET_IN_FACTION, OSK_PLAYER_REF, 0x2BF9Au, 0) > 0.f ? 0x2BF9Au : 0x2BF9Bu; /* the Legion, or the Stormcloaks */
+    const f32 reach = !strcmp(e, "CWSiegeObj") && q == 0x954E1u ? 4000.f : 9000.f; /* (Whiterun held: those who come up to the walls, not the crew of a far catapult) */
+    f32 best = reach, p[3];
     u32 foe = 0;
     for (u32 i = 0; i < r->aliases.count; i++) {
         const u32 who = qs->alias_fill[r->aliases.first + i];
         u32 w = 0, c = 0;
         if (!who || !bot_is_actor(qs, who) || osk_quest_ref_dead(qs, who) || osk_quest_ref_disabled(qs, who) || !osk_quest_ref_position(qs, who, p, &w, &c)) continue;
+        if (osk_q_cond_value(qs, OSK_CF_GET_IN_FACTION, who, own, 0) > 0.f) continue; /* (one of his own he has hit in the crowd) */
         if (c != g_bot.cell || (!c && w != g_bot.world) || (hall ? who != osk_quest_alias_ref(qs, q, 14) && who != osk_quest_alias_ref(qs, q, 15) : !osk_quest_actor_hostile(qs, who)) ||
-            !bot_cast_ok(who ^ 0xBA77u, hall ? 9 : 3)) continue;
+            !sp_rested(who, qs->fx_clock)) continue;
         const f32 d = sqrtf(bot_d2(p, g_bot.pos));
         if (d < best) best = d, foe = who, memcpy(g->pos, p, 12), g->world = c ? 0 : w, g->cell = c;
     }
-    if (foe) { g->how = OSK_SIDE_KILL, g->ref = foe, waited = 0.f; return 1; }
-    if (best < 9000.f || waited > 60.f) return 0;
+    if (foe) { sp_rest(foe, qs->fx_clock); g->how = OSK_SIDE_KILL, g->ref = foe, waited = 0.f; return 1; }
+    if (best < reach || waited > 60.f) return 0;
+    g->how = OSK_SIDE_WAIT, g->secs = 10.f, waited += 10.f;
+    return 1;
+}
+/* Whiterun taken: its Jarl in his hall (CWAttackCity). In to where they stand face to face, then he is beaten to his knees;
+ * the words after that are theirs. */
+static int sp_hall(OskQuestSys *qs, OskSideGoal *g) {
+    enum { HALL = 0x4F8BF };
+    if (!osk_quest_is_running(qs, HALL)) return 0;
+    const s32 st = osk_quest_get_stage(qs, HALL);
+    if (st < 10 || st >= 200) return 0;
+    static s32 at;
+    static f32 waited;
+    if (at != st) at = st, waited = 0.f;
+    const u32 jarl = osk_quest_alias_ref(qs, HALL, 45);
+    u32 to = 0, w = 0, c = 0;
+    if (st < 30) {
+        static const u32 trig[] = {129, 175};
+        for (u32 i = 0; i < 2 && !to; i++) to = osk_quest_alias_ref(qs, HALL, trig[i]);
+        if (!to) to = jarl;
+    } else if (st < 35) to = jarl;
+    OSK_LOGI("side: the war: the Jarl in his hall, CWAttackCity %d: %08x", st, (unsigned)to);
+    if (to && osk_quest_ref_position(qs, to, g->pos, &w, &c) && bot_cast_ok(to ^ 0xA77ACu ^ (u32)st, 6)) {
+        g->how = st < 30 ? OSK_SIDE_VISIT : OSK_SIDE_KILL, g->ref = to, g->world = c ? 0 : w, g->cell = c;
+        return 1;
+    }
+    if (waited > 180.f) return 0;
     g->how = OSK_SIDE_WAIT, g->secs = 10.f, waited += 10.f;
     return 1;
 }
@@ -631,6 +673,7 @@ static int sp_war(OskQuestSys *qs, u32 q, OskSideGoal *g) {
             return 1;
         }
     }
+    if (!strcmp(osk_quest_edid(qs, q), "CWSiegeObj") && sp_hall(qs, g)) return 1;
     if (osk_quest_is_running(qs, 0xD1444u) && osk_quest_get_stage(qs, 0xD1444u) >= 10) return 0; /* (the end, in the hall) */
     if (strncmp(osk_quest_edid(qs, q), "CW", 2) || !osk_quest_is_running(qs, 0x29940u)) return 0;
     for (u32 i = 0; q == SP.tq && i < qs->nquest; i++) { /* the errand he has: the fort's battle comes once in each hold */
@@ -858,8 +901,16 @@ static void sp_around(OskQuestSys *qs, OskQuestTarget *t) {
     o.in_player_space = (u8)(qs->player_cell ? o.cell == qs->player_cell : !o.cell && o.world == qs->player_world);
     *t = o;
 }
+/* Whiterun held against the Stormcloaks, or its Jarl to be confronted in his hall: what sp_battle and the setters say, not the markers */
+static int sp_in_battle(OskQuestSys *qs, u32 q) {
+    if (q != 0x96E71u || !osk_quest_is_running(qs, 0x954E1u)) return q == 0x4F8BFu;
+    const s32 hall = osk_quest_is_running(qs, 0x4F8BFu) ? osk_quest_get_stage(qs, 0x4F8BFu) : 0;
+    if (hall >= 10 && hall < 200) return 1;
+    return osk_quest_get_stage(qs, 0x954E1u) >= 9 && osk_quest_in_faction(qs, OSK_PLAYER_REF, 0x2BF9Au) && osk_quest_objective_state(qs, q, 2000) > 0;
+}
 /* the markers; one on a load door means: through it (the Katariah's anchor chain, DB11 15) */
 static u32 sp_targets(OskQuestSys *qs, u32 q, OskQuestTarget *t, u32 cap) {
+    if (sp_in_battle(qs, q)) return 0; /* (its markers are the levers of the drawbridge he is to keep them from, or the Jarl he may not hit yet) */
     const u32 n = bot_targets(qs, q, t, cap);
     for (u32 i = 0; i < n; i++) sp_around(qs, &t[i]);
     for (u32 i = 0; i < n; i++)
