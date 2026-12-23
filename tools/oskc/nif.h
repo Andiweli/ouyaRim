@@ -263,6 +263,8 @@ struct NifParseOptions {
     const std::set<std::string> *moving = nullptr; // nodes a sequence moves: NifGeom::moving, NifFile::moving
     bool moving_nearest = false; // NifGeom::moving / NifFile::moving: the nearest of `moving` above, not the topmost (parts
                                  // that move on parts that move: a bear trap's hinges on its jaws)
+    const std::vector<std::string> *sequences = nullptr; // shader controllers as these sequences drive them (the first that does), on
+                                                         // their own clock (0 = their beginning); those they leave alone rest
     bool particles = false;   // T-PARTICLES: fill NifFile::psys / value_nodes (also keeps emitter-mesh shapes)
 };
 

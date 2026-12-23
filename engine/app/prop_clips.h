@@ -6,7 +6,8 @@
  *   - everything hangs on one node (OSK_PROPN_WHOLE): the reference moves as a whole;
  *   - a DRAN row: its parts, each with the keys of its node. A part has no name: it is the node whose keys it has
  *     in the clip the row was made of ("Open", for a gate that falls "Down");
- *   - a PNOD row (chests, drawers): its parts, each by the name of its node;
+ *   - a PNOD row (chests, drawers): its parts, each by the name of its node; a clip whose light changes has its own
+ *     (OSK_PROP_TRACK_LIT);
  *   - else one node which is what the model is by its kind (the planks of a drawbridge, not its chains) moves the whole;
  *   - else nothing is seen to move (the drawer of a cupboard is no mesh of its own): the clip still takes its time and has
  *     its events. */
@@ -118,17 +119,6 @@ static inline const OskRecPropNode *prop_clip_whole(const PropClipSrc *s, const 
     }
     return best;
 }
-/* The event that starts a sequence of the models with a generic behaviour graph (idletransidle.hkx, idleplayidle.hkx),
- * as scripts send it. The names of the sequences say which: there (Trans01) and back again (Trans02). */
-static inline const OskRecPropClip *prop_clip_event(const PropClipSrc *s, const OskRecPropClip *c, u32 n, u32 which) {
-    static const char *const seq[2][4] = {{"AnimTrans02", "AnimPlay01", "AnimPlay", "AnimTrans01"},
-                                          {"AnimTrans01", "AnimPlay02", "AnimPlay", "AnimPlay01"}};
-    for (u32 k = 0; k < 4; k++) {
-        const OskRecPropClip *f = prop_clip_named(c, n, s, seq[which][k]);
-        if (f) return f;
-    }
-    return NULL;
-}
 /* Text keys worth an event: not "start", "end", "lastFrame", exporter settings. len = without the line's end. */
 static inline int prop_clip_text(const char *t, u32 *len) {
     u32 n = (u32)strlen(t);
@@ -138,6 +128,18 @@ static inline int prop_clip_text(const char *t, u32 *len) {
     return !((n == 5 && !strncasecmp(t, "start", n)) || (n == 3 && !strncasecmp(t, "end", n)) || (n == 9 && !strncasecmp(t, "lastFrame", n)));
 }
 
+/* The parts of a clip: its own, whose light it holds, else those of all clips; NULL = the model is not in parts. */
+static inline const OskRecPropPart *prop_clip_own(const PropClipSrc *s, const char *clip, u32 *n) {
+    u32 at = 0;
+    *n = 0;
+    for (u32 pass = 0; s->part && pass < 2u && !*n; pass++)
+        for (u32 i = 0; i < s->parts; i++) {
+            if (pass ? s->part[i].clip != 0 : !s->part[i].clip || strcmp(prop_clip_str(s, s->part[i].clip), clip)) continue;
+            if (!*n) at = i;
+            ++*n;
+        }
+    return *n && *n <= OSK_PROP_TRACKS ? s->part + at : (*n = 0, (const OskRecPropPart *)NULL);
+}
 /* The OSPA payload of a base. Returns its size; 0 = the row has no clips in the NIF, or does not fit together (then
  * osk_prop_anim_from_door, or parametric motion). mem NULL: only the size. mem is 4-aligned. */
 static inline u32 prop_clip_build(const PropClipSrc *s, void *mem, u32 cap) {
@@ -156,24 +158,14 @@ static inline u32 prop_clip_build(const PropClipSrc *s, void *mem, u32 cap) {
         np = s->door->parts;
         frame = s->door->frame_sphere[3] > 0.f && (s->door->frame[0] | s->door->frame[1]);
     }
-    const OskRecPropPart *part = np || !s->part || !s->parts || s->parts > OSK_DOOR_PARTS ? NULL : s->part;
-    if (part) {
-        frame = !part[s->parts - 1u].name;
-        np = s->parts - frame;
-        for (u32 p = 0; p < np; p++) node[p] = prop_clip_str(s, part[p].name);
-    }
-    const u32 nt = np ? np + frame : 1u;
-    const OskRecPropClip *ev[2] = {NULL, NULL};
-    static const char *const ev_name[2] = {"PlayAnim01", "PlayAnim02"};
-    for (u32 k = 0; k < 2 && s->model->flags & OSK_PROPM_BEHAVIOR; k++)
-        if (!prop_clip_named(c, nc, s, ev_name[k])) ev[k] = prop_clip_event(s, c, nc, k);
-    const u32 ns = nc + (ev[0] != NULL) + (ev[1] != NULL);
-    u32 keys = 0, texts = 0, names = 1; /* [0] = "" */
+    const int row = np != 0;
+    if (!row) frame = 0;
+    u32 keys = 0, texts = 0, names = 1, tracks = 0; /* names[0] = "" */
     for (int write = 0; write < 2; write++) {
         OskPropAnimHeader h;
         memset(&h, 0, sizeof h);
         h.magic = OSK_PROP_ANIM_MAGIC, h.version = OSK_PROP_ANIM_VERSION;
-        h.seq_count = ns, h.track_count = nt * ns, h.key_count = keys, h.text_count = texts;
+        h.seq_count = nc, h.track_count = tracks, h.key_count = keys, h.text_count = texts;
         h.names_size = (names + 3u) & ~3u;
         h.seq_offset = (u32)sizeof h;
         h.track_offset = h.seq_offset + h.seq_count * (u32)sizeof(OskPropSeq);
@@ -193,32 +185,36 @@ static inline u32 prop_clip_build(const PropClipSrc *s, void *mem, u32 cap) {
         OskPropKey *kk = write ? (OskPropKey *)(void *)(b + h.key_offset) : NULL;
         OskPropTextKey *tk = write ? (OskPropTextKey *)(void *)(b + h.text_offset) : NULL;
         char *nm = write ? (char *)(b + h.names_offset) : NULL;
-        keys = texts = 0, names = 1;
+        keys = texts = tracks = 0, names = 1;
         for (u32 q = 0; q < nc; q++) {
             const f32 rate = c[q].frequency > 0.f ? 1.f / c[q].frequency : 1.f, len = c[q].seconds > 0.f ? c[q].seconds * rate : 0.f;
             const char *name = prop_clip_str(s, c[q].name);
-            const u32 nl = (u32)strlen(name);
+            const u32 nl = (u32)strlen(name), first = tracks;
+            u32 parts = 0;
+            const OskRecPropPart *part = row ? NULL : prop_clip_own(s, name, &parts);
+            const u32 nt = row ? np + frame : part ? parts : 1u;
             if (write) {
                 memcpy(nm + names, name, nl);
                 sq[q].name = names, sq[q].duration = len;
                 /* (two lids have an "Open" that says it loops: what opens stays open) */
                 sq[q].flags = c[q].cycle == OSK_PROPC_LOOP && strcasecmp(name, "Open") && strcasecmp(name, "Close") ? OSK_PROP_SEQ_LOOP : 0;
-                sq[q].track_count = (u16)nt, sq[q].track_first = q * nt, sq[q].text_first = texts;
+                sq[q].track_count = (u16)nt, sq[q].track_first = first, sq[q].text_first = texts;
             }
             names += nl + 1u;
             for (u32 p = 0; p < nt; p++) {
-                const OskRecPropNode *n = !np ? prop_clip_whole(s, &c[q]) : p < np ? prop_clip_node(s, &c[q], node[p]) : NULL;
+                const OskRecPropNode *n = part ? (part[p].name ? prop_clip_node(s, &c[q], prop_clip_str(s, part[p].name)) : NULL)
+                                          : !row ? prop_clip_whole(s, &c[q]) : p < np ? prop_clip_node(s, &c[q], node[p]) : NULL;
                 const int moves = n && (!(n->flags & OSK_PROPN_STILL) || n->flags & OSK_PROPN_VISIBILITY);
                 if (write) {
-                    OskPropTrack *t = &tr[q * nt + p];
+                    OskPropTrack *t = &tr[first + p];
                     if (part) {
                         memcpy(t->mesh, part[p].mesh, sizeof t->mesh);
                         memcpy(t->sphere, part[p].sphere, sizeof t->sphere);
-                    } else if (np) {
+                    } else if (row) {
                         memcpy(t->mesh, p < np ? s->door->part[p].mesh : s->door->frame, sizeof t->mesh);
                         memcpy(t->sphere, p < np ? s->door->part[p].sphere : s->door->frame_sphere, sizeof t->sphere);
                     }
-                    t->flags = s->passable && p < (np ? np : 1u) ? OSK_PROP_TRACK_PASSABLE : 0;
+                    t->flags = (s->passable && (part ? part[p].name != 0 : p < (row ? np : 1u)) ? OSK_PROP_TRACK_PASSABLE : 0) | (part && part[p].clip ? OSK_PROP_TRACK_LIT : 0);
                     t->key_first = moves ? keys : 0, t->key_count = moves ? OSK_PROP_KEYS : 0;
                 }
                 if (!moves) continue;
@@ -231,6 +227,7 @@ static inline u32 prop_clip_build(const PropClipSrc *s, void *mem, u32 cap) {
                     kk[keys].scale = n->flags & OSK_PROPN_VISIBILITY && !(n->flags & shown) ? 0.f : 1.f;
                 }
             }
+            tracks += nt;
             const OskRecPropText *x = (const OskRecPropText *)prop_clip_list(s, c[q].texts, c[q].text_count, sizeof *x);
             const u32 text0 = texts;
             for (u32 i = 0; x && i < c[q].text_count; i++) {
@@ -247,19 +244,6 @@ static inline u32 prop_clip_build(const PropClipSrc *s, void *mem, u32 cap) {
                 }
                 texts++, names += tl + 1u;
             }
-        }
-        for (u32 k = 0, q = nc; k < 2; k++) { /* the same sequence, by the event's name */
-            if (!ev[k]) continue;
-            const u32 nl = (u32)strlen(ev_name[k]);
-            if (write) {
-                const u32 of = (u32)(ev[k] - c);
-                sq[q] = sq[of];
-                sq[q].name = names;
-                sq[q].track_first = q * nt; /* (a track belongs to one sequence) */
-                memcpy(&tr[q * nt], &tr[of * nt], nt * sizeof *tr);
-                memcpy(nm + names, ev_name[k], nl);
-            }
-            names += nl + 1u, q++;
         }
         if (write) return h.total_size;
     }

@@ -1622,3 +1622,18 @@ Reported: Helgen's bridge lever turned block and all; pulling a chain moved noth
   chain or lever used by somebody else than the player.
 - Scripted steps are the same on the simulator and the Vita now: `engine/app/app_script.h` (`script.txt` replaces `menu_script.txt`).
 - Old data goes on working as before; converters run the doors stage again (format 7).
+
+## 1.1: standing stones, word walls and what else a clip lights (2026-12-23)
+Reported: a standing stone's effect does not show. Its clip moves nothing, it drives shader values (glow, opacity, texture offset) and
+shows shapes; of a named clip only the nodes' movement was converted.
+- `PNOD` of `doors.osk` has parts for one clip each (`OskRecPropPart.clip`): the shapes that clip lights, shows or hides, with its shader
+  animation; what no clip touches is there once for all (`prop_glows`, tools/oskc/prop_parts.cpp). Their materials run on the clip's own clock
+  (`osk_art_clock`), not the world's; the look before stays until the next one is loaded.
+- Scripts do not name clips but events ("Dark1Wild", "PlayAnim01"), and the model's behaviour graph says which clip that is and what follows it.
+  New table `PGRF`: 54 graphs, 281 bases, each as flat states {clip, sound, start, event -> state} (`tools/oskc/prop_graph.cpp`,
+  `engine/app/prop_graph.h`). Sounds of a state are played (the stone's OBJGuardianStoneLPM). Back at its start a thing is as it was placed.
+- Placed models rest in the clip their graph starts with, and those running beside it (`placed_clips`): the converter had guessed by
+  name, so word walls stood in "Dark1" and stones in "AnimPlay". 76 models of 13120 changed (meshes stage, format 7).
+- Real Vita: the stone's beam and carvings for 14.8 s, then dark; the wall's word glows, the scene darkens on the way there, the word is learnt, the
+  glow fades over 19 s. Script step for tests: `go [in] WORLD-OR-CELL X Y Z H`.
+- Not done: the astrolabe hub (Tower of Mzark) has six beams as machines side by side that one event starts; only the first is shown.

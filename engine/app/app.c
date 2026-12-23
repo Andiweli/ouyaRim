@@ -15634,6 +15634,8 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     OSK_ZONE_BEGIN("particles"); /* T-PARTICLES: after actors & combat so spell hand art and breath track this frame's bones */
     if (!app_paused()) fxe_frame_update(dt, &F->view);
     osk_art_draw(&F->view, &F->draws); /* issue #4: the meshes of the game's effect models (breath cones, spells) */
+    OskWorldPropClock lit[32]; /* word walls, standing stones .. */
+    for (u32 i = 0, n = osk_world_prop_clocks(lit, OSK_ARRAY_COUNT(lit)); i < n; i++) osk_art_clock(lit[i].mesh, lit[i].seconds);
 #ifdef __vita__
     if (s_ptc_budget.cap > s_ptc_budget.floor) { /* the host has no display: the budget stays at ptc_px */
         const OskGfxExtraStats *gx = osk_gfx_extra_stats();

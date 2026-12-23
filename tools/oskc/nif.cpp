@@ -257,9 +257,14 @@ private:
                 Reader r = block((s32)b);
                 SeqBind sb;
                 sb.name = str(r);
+                size_t rank = 0;
+                if (opt_.sequences) {
+                    while (rank < opt_.sequences->size() && strcasecmp((*opt_.sequences)[rank].c_str(), sb.name.c_str())) rank++;
+                    if (rank == opt_.sequences->size()) continue;
+                }
                 std::string lname = sb.name;
                 for (char &ch : lname) ch = (char)std::tolower((unsigned char)ch);
-                sb.prio = seq_priority(lname);
+                sb.prio = opt_.sequences ? 100 - (int)rank : seq_priority(lname);
                 has_bellows_ |= lname == "bellows", has_wait_ |= lname == "wait";
                 u32 n = r.u32_();
                 if (n > 4096) continue;
@@ -1310,7 +1315,7 @@ private:
                     a.sequence = sb->name;
                     a.flags = (u16)((a.flags & ~6u) | ((sb->cycle & 3u) << 1));
                     a.frequency = sb->frequency;
-                    a.phase = 0;
+                    a.phase = opt_.sequences ? sb->start : 0;
                     a.start = sb->start;
                     a.stop = sb->stop;
                 }

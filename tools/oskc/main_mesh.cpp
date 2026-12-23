@@ -9,6 +9,7 @@
 #include "hkx.h"
 #include "hkx_bsa.h"
 #include "mesh.h"
+#include "prop_graph.h"
 #include "texture_driver.h"
 #include "util.h"
 
@@ -141,6 +142,9 @@ int main(int argc, char **argv) {
             if (!set.add(b, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
     }
 
+    BsaSet graphs; // which clip a placed thing stands in
+    const bool graphed = bsas.empty() && graphs.open_data_dir(data, {"Animations"}, &err);
+
     if (!pose_anim.empty() && !load_pose(data + "/Skyrim - Animations.bsa", pose_skeleton, pose_anim, opt)) return 1;
 
     std::vector<std::string> paths;
@@ -222,6 +226,7 @@ int main(int argc, char **argv) {
             std::vector<u8> d;
             if (!set.extract(model, d, &it.err)) return;
             it.src = d.size();
+            if (graphed) iopt.clips = placed_clips(graphs, model, d);
             it.ok = convert_nif(d.data(), d.size(), model, iopt, it.res, it.err);
             if (it.ok) {
                 std::string v = validate_oskm(it.res.payload.data(), it.res.payload.size());

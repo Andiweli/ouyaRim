@@ -139,6 +139,12 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
         } else if (!strcmp(cmd, "limit")) SC.limit = (f32)atof(a);
         else if (!strcmp(cmd, "set")) { sscanf(a, "%x %u", &q, &st); osk_quest_set_stage(qs, q, st); }
         else if (!strcmp(cmd, "tp")) { sscanf(a, "%f %f %f %f", &v[0], &v[1], &v[2], &v[3]); osk_app_teleport(v, v[3]); }
+        else if (!strcmp(cmd, "go")) { /* over the loading screen; done once he is there */
+            const int in = !strncmp(a, "in ", 3);
+            sscanf(in ? a + 3 : a, "%x %f %f %f %f", &q, &v[0], &v[1], &v[2], &v[3]);
+            if (SC.waited == 0.f) { osk_app_travel(in ? 0 : q, in ? q : 0, v, v[3]); return 0; }
+            if (F->transition != OSK_APP_TRANSITION_NONE || SC.waited < 1.f) return 0;
+        }
         else if (!strcmp(cmd, "activate")) { sscanf(a, "%x", &q); osk_quest_activate(qs, q, 0x14u); }
         else if (!strcmp(cmd, "cast")) {
             sscanf(a, "%x", &q);

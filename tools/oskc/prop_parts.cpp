@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <iterator>
 #include <set>
 
 namespace oska {
@@ -158,13 +159,149 @@ bool prop_nodes(const std::string &path, const std::string &model, const std::ve
     if (swaps) apply_variant(nif, *swaps);
     drawn.insert("");
     for (auto n = drawn.rbegin(); n != drawn.rend(); ++n) { // what stands still last
-        PropNodePart p{*n, {0, 0}, {0, 0, 0, 0}};
+        PropNodePart p{*n, {0, 0}, {0, 0, 0, 0}, ""};
         const int got = emit(nif, nd, *n, model, path + (n->empty() ? "#nf" : "#n" + std::to_string(out.size())), w, p.mesh, p.sphere, report);
         if (got < 0) return false;
         if (got) out.push_back(p);
     }
     report = std::to_string(drawn.size() - 1) + " parts";
     return true;
+}
+
+namespace {
+bool changes(const NifShaderAnim &a) { // a curve that is one, not a value held
+    const u32 kf = a.key_floats();
+    for (u32 i = 1; i < a.key_count; i++)
+        for (u32 c = 0; c < a.ncomp; c++) if (std::fabs(a.keys[(size_t)i * kf + 1 + c] - a.keys[1 + c]) > 1e-3f) return true;
+    return false;
+}
+// Seen only for part of the clip: its opacity goes to nothing at those times.
+void hide(NifMaterial &m, const std::vector<std::pair<f32, u8>> &seen, const Sequence &q, const std::string &clip) {
+    NifShaderAnim *a = nullptr;
+    for (NifShaderAnim &x : m.anims) if (x.source == NifShaderAnim::EFFECT_FLOAT && x.variable == 5) a = &x;
+    if (!a) {
+        m.anims.emplace_back();
+        a = &m.anims.back();
+        a->source = NifShaderAnim::EFFECT_FLOAT, a->variable = 5, a->ncomp = 1, a->value[0] = m.effect_emissive[3];
+        a->sequence = clip, a->flags = (u16)((q.cycle & 3u) << 1), a->frequency = q.frequency, a->phase = a->start = q.start, a->stop = q.stop;
+    }
+    std::vector<f32> at{q.start, q.stop};
+    for (u32 i = 0; i < a->key_count; i++) at.push_back(a->keys[(size_t)i * a->key_floats()]);
+    if (a->key_type == 2 || a->key_type == 3) for (int i = 1; i < 16; i++) at.push_back(q.start + (q.stop - q.start) * (f32)i / 16.f);
+    for (const auto &k : seen) at.push_back(k.first), at.push_back(k.first - 0.001f);
+    std::sort(at.begin(), at.end());
+    std::vector<f32> keys;
+    for (f32 t : at) {
+        if (t < q.start || t > q.stop || (!keys.empty() && t <= keys[keys.size() - 2])) continue;
+        f32 v[3];
+        nif_anim_value(*a, t, v);
+        u8 on = seen.front().second;
+        for (const auto &k : seen) if (k.first <= t) on = k.second;
+        keys.push_back(t), keys.push_back(on ? v[0] : 0.f);
+    }
+    a->key_type = 1, a->key_count = (u32)keys.size() / 2, a->keys = keys;
+}
+}  // namespace
+
+bool prop_glows(const std::string &path, const std::string &model, const std::vector<u8> &nd, const PropModel &m, const std::vector<PropNodePart> &moving,
+                const std::map<std::string, std::vector<std::string>> &beside, const std::vector<std::string> &placed,
+                const oskv::Variant *swaps, PakWriter &w, std::vector<PropNodePart> &out,
+                std::string &report) {
+    out.clear();
+    for (const char *x : {"/effects/", "/critters/", "/magic/"}) if (model.find(x) != std::string::npos) return false; // (drawn as they always go)
+    std::set<std::string> names, done;
+    for (const PropNodePart &p : moving) if (!p.node.empty()) names.insert(p.node);
+    NifFile plain;
+    std::string err;
+    if (m.clips.empty() || !nif_parse(nd.data(), nd.size(), plain, err)) return false;
+    const seq::File file{nd, plain};
+    struct Lit { const PropClip *clip; std::string whole; NifFile nif; };
+    std::vector<Lit> clips;
+    std::set<u32> bright; // the shapes (blocks) some clip lights, or that are not there in all of them
+    const std::map<std::string, bool> at_rest = file.shown_in(placed);
+    const auto drawn = [](const NifFile &f) {
+        std::set<u32> r;
+        for (const NifGeom &g : f.geoms) if (classify_shape(g) == ShapeClass::Render) r.insert(g.block_index);
+        return r;
+    };
+    NifFile rests;
+    NifParseOptions as_placed;
+    if (!at_rest.empty()) as_placed.shown = &at_rest;
+    if (!nif_parse(nd.data(), nd.size(), as_placed, rests, err)) return false;
+    const std::set<u32> stands = drawn(rests);
+    for (const PropClip &c : m.clips) {
+        std::string low = c.name;
+        for (char &ch : low) ch = (char)std::tolower((unsigned char)ch);
+        if (!done.insert(low).second) continue;
+        Sequence q;
+        std::string why;
+        if (!file.sequence(c.name.c_str(), q, why)) continue;
+        std::map<std::string, bool> shown = at_rest;
+        std::set<std::string> part = names;
+        Lit x{&c, "", NifFile()};
+        for (const PropClip::Node &n : c.nodes) if (n.flags & OSK_PROPN_WHOLE) x.whole = n.name;
+        bool vis = false;
+        for (const auto &v : q.shown) {
+            bool on = false;
+            for (const auto &k : v.second) on |= k.second != 0, vis |= k.second != v.second.front().second;
+            shown[v.first] = on;
+        }
+        std::vector<std::string> plays{c.name};
+        if (const auto b = beside.find(low); b != beside.end()) plays.insert(plays.end(), b->second.begin(), b->second.end());
+        NifParseOptions po;
+        po.collision = true, po.moving = &part, po.moving_nearest = true, po.shown = &shown, po.sequences = &plays;
+        if (vis) for (const auto &v : q.shown) part.insert(v.first);
+        if (!nif_parse(nd.data(), nd.size(), po, x.nif, err)) return false;
+        bool lights = false;
+        for (NifGeom &g : x.nif.geoms) {
+            bool lit = false, both = false;
+            const auto v = q.shown.find(g.moving);
+            if (v != q.shown.end())
+                for (const auto &k : v->second) both |= k.second != v->second.front().second;
+            if (both && g.mat.kind == NifMaterial::EFFECT) hide(g.mat, v->second, q, c.name), lit = true;
+            for (const NifShaderAnim &a : g.mat.anims) lit |= !a.sequence.empty() && matanim_target(a) >= 0 && changes(a);
+            if (!names.count(g.moving)) g.moving.clear();
+            if (lit && classify_shape(g) == ShapeClass::Render) bright.insert(g.block_index), lights = true;
+        }
+        const std::set<u32> seen = drawn(x.nif);
+        std::vector<u32> differ;
+        std::set_symmetric_difference(seen.begin(), seen.end(), stands.begin(), stands.end(), std::back_inserter(differ));
+        bright.insert(differ.begin(), differ.end());
+        if (!lights && differ.empty()) continue;
+        for (NifCollisionRef &o : x.nif.collisions) if (!names.count(o.moving)) o.moving.clear();
+        if (swaps) apply_variant(x.nif, *swaps);
+        clips.push_back(std::move(x));
+    }
+    // what no clip lights is there once for all of them, with the collision; what one lights once for each
+    std::map<std::string, PropNodePart> dull;
+    std::set<std::string> all{""};
+    for (const Lit &x : clips) for (const NifGeom &g : x.nif.geoms) all.insert(g.moving);
+    for (Lit &x : clips) {
+        NifFile lit = x.nif, rest = x.nif;
+        auto drop = [&](NifFile &f, bool which) {
+            f.geoms.erase(std::remove_if(f.geoms.begin(), f.geoms.end(), [&](const NifGeom &g) { return (bright.count(g.block_index) != 0) == which; }), f.geoms.end());
+        };
+        drop(lit, false), drop(rest, true);
+        lit.collisions.clear();
+        const size_t first = out.size();
+        for (auto n = all.rbegin(); n != all.rend(); ++n) {
+            PropNodePart p{n->empty() ? x.whole : *n, {0, 0}, {0, 0, 0, 0}, x.clip->name};
+            int got = emit(lit, nd, *n, model, path + "#a" + std::to_string(out.size()), w, p.mesh, p.sphere, err);
+            if (got > 0) out.push_back(p);
+            if (got >= 0 && !dull.count(*n)) {
+                PropNodePart d = p;
+                got = emit(rest, nd, *n, model, path + "#d" + std::to_string(dull.size()), w, d.mesh, d.sphere, err);
+                if (!got) d.mesh[0] = d.mesh[1] = 0;
+                dull[*n] = d;
+            }
+            if (got < 0) { report = err; return false; }
+            PropNodePart d = dull[*n];
+            d.node = p.node, d.clip = p.clip;
+            if (d.mesh[0] | d.mesh[1]) out.push_back(d);
+        }
+        report += (report.empty() ? "" : ", ") + x.clip->name + " (" + std::to_string(out.size() - first) + ")" + (x.whole.empty() ? "" : " whole");
+    }
+    return !out.empty();
 }
 
 bool prop_parts(const BsaSet &bsa, const std::string &model, const std::string &project, PakWriter &w, PropParts &out) {

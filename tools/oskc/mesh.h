@@ -35,6 +35,7 @@ struct MeshOptions {
     bool bake_skinned = true;
     std::map<std::string, std::array<f32, 12>> pose; // nodes' places from an animation (books: open), baked in
     std::map<std::string, bool> shown;   // what that animation shows and hides (NifParseOptions::shown)
+    std::vector<std::string> clips;      // the sequences it is placed in (prop_graph.h): their light and what they show; none: the converter's choice
     bool skinned_node_pose = false;  // bake with the NIF node pose instead of the bind pose (banners; --node-pose-list)
     // T-E6 vertex work (SGX543: vertex and fragment work do not overlap; cost ~ transformed vertices):
     bool weld = true;        // merge byte-identical vertices before the vertex-cache pass (lossless)

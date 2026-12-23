@@ -21,6 +21,7 @@
  *   av               prints the player's health, magicka, stamina (HOST av t=...)
  *   press BUTTONS    for one frame       keep SECONDS BUTTONS   held down       mash SECONDS BUTTONS   eight times a second
  *   stick X Y T      the left stick for T seconds (1 = full, Y ahead)            view 1|3   first or third person
+ *   go [in] WORLD-OR-CELL X Y Z H to a place outdoors (3C: Skyrim), or in CELL indoors, over a loading screen
  *   use REF          stands round it, looks at it until the prompt names it, and presses CROSS
  *   near REF [DISTANCE [DEGREES [HEIGHT]]]   stands there (0 degrees: north of it) and looks at it, HEIGHT above its origin
  *   prop REF         how a placed thing that moves stands (chest, lever, chain)

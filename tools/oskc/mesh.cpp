@@ -502,7 +502,15 @@ bool convert_nif(const u8 *data, size_t size, const std::string &path, const Mes
     NifParseOptions po;
     po.skinned = opt.bake_skinned;
     if (!opt.pose.empty()) po.node_local = &opt.pose;
-    if (!opt.shown.empty()) po.shown = &opt.shown;
+    std::map<std::string, bool> shown = opt.shown;
+    if (!opt.clips.empty()) {
+        po.sequences = &opt.clips;
+        NifFile plain;
+        if (shown.empty() && nif_parse(data, size, plain, err)) {
+            shown = seq::File{std::vector<u8>(data, data + size), plain}.shown_in(opt.clips);
+        }
+    }
+    if (!shown.empty()) po.shown = &shown;
     po.ref_root = path.rfind("meshes/sky/", 0) != 0; // T-ROOTXF: the sky is not placed by references
     if (!nif_parse(data, size, po, nif, err)) {
         if (!po.skinned) return false;
