@@ -46,8 +46,10 @@ typedef struct OskPlayerCombat {
     f32 action_t;
     f32 action_len;          /* duration of the current action */
     f32 hit_t;               /* hit frame of the current attack */
+    f32 next_t;              /* ... and from when on the next one may follow it */
+    f32 speed_mult;          /* on top of the weapon's (Elemental Fury); 0 = 1 */
     u8 weapon_drawn, dead, swing_left, attack_held;
-    u8 attack_queued, hit_resolved, in_combat;
+    u8 attack_queued /* 1: right (or both), 2: the left hand's */, hit_resolved, in_combat;
     u8 ranged;               /* a bow is in hand */
     u8 has_ammo;             /* ... and arrows for it */
     u8 let_go;               /* the attack button was let go while the string was drawn */

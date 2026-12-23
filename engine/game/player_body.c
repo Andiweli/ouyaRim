@@ -20,6 +20,7 @@
 #include "core/mem.h"
 #include "core/profile.h"
 #include "game/scabbard.h"
+#include "game/swing_times.h"
 #include "world/cull.h"
 
 #define BMAX_BONES 128
@@ -30,12 +31,13 @@ enum {
     CL_ATT_R, CL_ATT_L, CL_POWER, CL_BLOCK, CL_BLOCK_HIT, CL_STAGGER, CL_EQUIP, CL_UNEQUIP, CL_DEATH,
     CL_DRAW, CL_HOLD, CL_LOOSE,
     CL_SNEAK_IDLE, CL_SNEAK_IDLE_ARMED, CL_SNEAK_IDLE_FISTS, CL_SNEAK_WALK, CL_SNEAK_RUN, /* issue #4: crouched (sneak) */
+    CL_BASH, CL_BASH_POWER, CL_BASH_SHIELD, CL_BASH_SHIELD_POWER,
     CL_SPRINT_SHEATHED, /* CL_SPRINT carries a drawn weapon and goes with the stance */
     CL_COUNT
 };
 /* action -> clip */
 static const int kActClip[OSK_BODY_ACT_COUNT] = {-1, CL_ATT_R, CL_ATT_L, CL_POWER, CL_BLOCK, CL_BLOCK_HIT, CL_STAGGER,
-                                                  CL_EQUIP, CL_UNEQUIP, CL_DEATH, CL_DRAW, CL_HOLD, CL_LOOSE};
+                                                  CL_EQUIP, CL_UNEQUIP, CL_DEATH, CL_DRAW, CL_HOLD, CL_LOOSE, CL_BASH, CL_BASH_POWER};
 
 #define H3 "meshes/actors/character/animations/"
 #define H1 "meshes/actors/character/_1stperson/animations/"
@@ -52,6 +54,7 @@ static const char *const kClips3[CL_COUNT][3] = {
     /* sneaking: Skyrim's sneak behaviour state (SneakRoot / SneakStart) plays these in the third person */
     {H3 "sneakmtidle.hkx", NULL, NULL}, {H3 "sneak1hm_idle.hkx", NULL, NULL}, {H3 "sneakh2h_idle.hkx", NULL, NULL},
     {H3 "sneakwalk_forward.hkx", NULL, NULL}, {H3 "sneakrun_forward.hkx", NULL, NULL},
+    {NULL, NULL, NULL}, {NULL, NULL, NULL}, {NULL, NULL, NULL}, {NULL, NULL, NULL}, /* (bashes: stance clips) */
     {H3 "male/mt_sprintforward.hkx", H3 "mt_sprintforward.hkx", NULL},
 };
 static const char *const kClips1[CL_COUNT][3] = {
@@ -64,35 +67,47 @@ static const char *const kClips1[CL_COUNT][3] = {
     {H1 "1hm_unequip.hkx", NULL, NULL}, {NULL, NULL, NULL},
     {NULL, NULL, NULL}, {NULL, NULL, NULL}, {NULL, NULL, NULL}, /* (bow: stance clips) */
     {NULL, NULL, NULL}, {NULL, NULL, NULL}, {NULL, NULL, NULL}, {NULL, NULL, NULL}, {NULL, NULL, NULL}, /* (sneak: the eye only) */
+    {NULL, NULL, NULL}, {NULL, NULL, NULL}, {NULL, NULL, NULL}, {NULL, NULL, NULL}, /* (bashes: stance clips) */
     {NULL, NULL, NULL}, /* (the arms are out of sight while nothing is drawn) */
 };
 /* The clips that go with what is fought with (CL_*), by name in each rig's folder; NULL = there is none. */
-enum { SC_COUNT = 14 };
+enum { SC_COUNT = 18 };
 static const u8 kStanceSlot[SC_COUNT] = {CL_IDLE_ARMED, CL_WALK_ARMED, CL_RUN_ARMED, CL_SPRINT, CL_ATT_R, CL_ATT_L, CL_POWER,
-                                         CL_BLOCK, CL_BLOCK_HIT, CL_EQUIP, CL_UNEQUIP, CL_DRAW, CL_HOLD, CL_LOOSE};
+                                         CL_BLOCK, CL_BLOCK_HIT, CL_EQUIP, CL_UNEQUIP, CL_DRAW, CL_HOLD, CL_LOOSE,
+                                         CL_BASH, CL_BASH_POWER, CL_BASH_SHIELD, CL_BASH_SHIELD_POWER};
 static const char *const kStance3[OSK_STANCE_COUNT][SC_COUNT] = {
     {"1hm_idle", "1hm_walkforward", "1hm_runforward", "mt_sprintforwardsword", "1hm_attackright", "1hm_attackleft", "1hm_attackpower",
-     "1hm_blockidle", "1hm_blockhit", "1hm_equip", "1hm_unequip"},
+     "1hm_blockidle", "1hm_blockhit", "1hm_equip", "1hm_unequip", NULL, NULL, NULL,
+     "1hm_blockbash", "1hm_blockbashpower", "shd_blockbash", "shd_blockbashpower"},
     {"h2h_idle", NULL, NULL, "mt_sprintforwardsword", "h2h_attackright", "h2h_attackleft", "h2h_attackpowerforwardrighthand",
-     "1hm_blockidle", "1hm_blockhit", "h2h_equip", "h2h_unequip"},
+     "1hm_blockidle", "1hm_blockhit", "h2h_equip", "h2h_unequip", NULL, NULL, NULL,
+     "1hm_blockbash", "1hm_blockbashpower", "shd_blockbash", "shd_blockbashpower"},
     {"2hm_idle", "2hm_walkforward", "2hm_runforward", "2hm_sprintforwardsword", "2hm_attackright", "2hm_attackleft", "2hm_attackpower",
-     "2hm_blockidle", "2hm_blockhit", "2hw_equip", "2hw_unequip"},
+     "2hm_blockidle", "2hm_blockhit", "2hw_equip", "2hw_unequip", NULL, NULL, NULL,
+     "2hm_blockbash", "2hm_blockbashpower"},
     {"2hw_idle", "2hm_walkforward", "2hm_runforward", "2hw_sprintforwardsword", "2hw_attackright", "2hw_attackleft", "2hw_attackpower",
-     "2hw_blockidle", "2hw_blockhit", "2hw_equip", "2hw_unequip"},
+     "2hw_blockidle", "2hw_blockhit", "2hw_equip", "2hw_unequip", NULL, NULL, NULL,
+     "2hw_blockbash", "2hw_blockbashpower"},
     {"bow_idleheld", "bow_walkforward", "bow_runforward", "bow_sprint", NULL, NULL, NULL,
-     "bow_blockidle", "bow_blockhit", "bow_equip", "bow_unequip", "bow_drawlight", "bow_idledrawn", "bow_release"},
+     "bow_blockidle", "bow_blockhit", "bow_equip", "bow_unequip", "bow_drawlight", "bow_idledrawn", "bow_release",
+     "bow_blockbash", "bow_blockbashpower"},
 };
 static const char *const kStance1[OSK_STANCE_COUNT][SC_COUNT] = {
     {"1hm_idle", "1hm_walkforward", "1hm_runforward", "mt_sprintforwardsword", "1hm_attackright", "1hm_attackleft", "1hm_attackpower",
-     "1hm_blockidle", "1hm_blockhit", "1hm_equip", "1hm_unequip"},
+     "1hm_blockidle", "1hm_blockhit", "1hm_equip", "1hm_unequip", NULL, NULL, NULL,
+     "1hm_blockbash", "1hm_blockbashpower", "shd_blockbash", "shd_blockbashpower"},
     {"h2h_idle", "h2h_1stp_walk", "h2h_1stp_run", "mt_sprintforward", "h2h_attackright", "h2h_attackleft", "h2h_attackrightpowerforward",
-     "1hm_blockidle", "1hm_blockhit", "h2h_equip", "h2h_unequip"},
+     "1hm_blockidle", "1hm_blockhit", "h2h_equip", "h2h_unequip", NULL, NULL, NULL,
+     "1hm_blockbash", "1hm_blockbashpower", "shd_blockbash", "shd_blockbashpower"},
     {"2hm_idle", "2hm_walkforward", "2hm_runforward", "2hm_sprintforwardsword", "2hm_attackright", "2hm_attackleft", "2hm_attackpower",
-     "2hm_blockidle", "2hm_blockhit", "2hw_equip", "2hw_unequip"},
+     "2hm_blockidle", "2hm_blockhit", "2hw_equip", "2hw_unequip", NULL, NULL, NULL,
+     "2hm_blockbash", "2hm_blockbashpower"},
     {"2hw_idle", "2hm_walkforward", "2hm_runforward", "2hw_sprintforwardsword", "2hw_attackright", "2hw_attackleft", "2hw_attackpower",
-     "2hw_blockidle", "2hw_blockhit", "2hw_equip", "2hw_unequip"},
+     "2hw_blockidle", "2hw_blockhit", "2hw_equip", "2hw_unequip", NULL, NULL, NULL,
+     "2hw_blockbash", "2hw_blockbashpower"},
     {"bow_idleheld", "bow_walkforward", "bow_runforward", "bow_sprint", NULL, NULL, NULL,
-     "bow_blockidle", "bow_blockhit", "bow_equip", "bow_unequip", "bow_drawlight", "bow_idledrawn", "bow_release"},
+     "bow_blockidle", "bow_blockhit", "bow_equip", "bow_unequip", "bow_drawlight", "bow_idledrawn", "bow_release",
+     "bow_blockbash", "bow_blockbashpower"},
 };
 static const char kDir3[] = H3, kDir1[] = H1;
 #undef H3
@@ -181,7 +196,7 @@ typedef struct BStanceCache {
     void *mem[SC_COUNT];
     u32 size[SC_COUNT];
     u8 have[SC_COUNT];
-    f32 hit_t[SC_COUNT];
+    f32 hit_t[SC_COUNT], next_t[SC_COUNT];
 } BStanceCache;
 
 #define BMAX_SKIN_CACHE 64
@@ -205,7 +220,7 @@ typedef struct BRig {
     void *clip_mem[CL_COUNT];
     u32 clip_size[CL_COUNT];
     u8 have[CL_COUNT];
-    f32 hit_t[CL_COUNT];
+    f32 hit_t[CL_COUNT], next_t[CL_COUNT];
     BStanceCache stances[OSK_STANCE_COUNT];
     BMagicCache mag;
     BSkinCacheEntry skin_cache[BMAX_SKIN_CACHE];
@@ -292,9 +307,19 @@ static f32 clip_speed(const OskAnimClip *c, const OskAnimSkeleton *s) {
     return sqrtf(d[0] * d[0] + d[1] * d[1]) / (c->duration * 0.999f);
 }
 
+/* out[0] when the blow lands; out[1] from when on the next one may follow (the attack window opens, else the attack is over) */
 static void hit_event(void *user, const OskAnimEvent *ev, const char *text) {
     f32 *out = (f32 *)user;
-    if (text && (!strcmp(text, "HitFrame") || !strcmp(text, "hitframe")) && *out < 0.f) *out = ev->time;
+    if (!text) return;
+    if ((!strcmp(text, "HitFrame") || !strcmp(text, "hitframe")) && out[0] < 0.f) out[0] = ev->time;
+    if (out[1] < 0.f && (!strncmp(text, "AttackWinStart", 14) || !strcmp(text, "attackStop") || !strcmp(text, "PowerAttackStop") || !strcmp(text, "bashExit")))
+        out[1] = ev->time;
+}
+static void clip_times(OskAnimClip *c, f32 *hit_t, f32 *next_t) {
+    f32 t[2] = {-1.f, -1.f};
+    osk_fix_swing_times(c, c->key, 0);
+    osk_anim_events(c, 0.f, c->duration, 0, hit_event, t);
+    *hit_t = t[0], *next_t = t[1];
 }
 
 static int clip_load(BRig *r, int c, const char *path) {
@@ -310,8 +335,7 @@ static int clip_load(BRig *r, int c, const char *path) {
     r->clip_mem[c] = p;
     r->clip_size[c] = size;
     r->have[c] = 1;
-    r->hit_t[c] = -1.f;
-    osk_anim_events(&r->clip[c], 0.f, r->clip[c].duration, 0, hit_event, &r->hit_t[c]);
+    clip_times(&r->clip[c], &r->hit_t[c], &r->next_t[c]);
     return 1;
 }
 /* Preload a stance's clip set once into r->stances[stance] (cached for the session: zero ux0: I/O on stance switches). */
@@ -320,7 +344,7 @@ static void rig_stance_prewarm(BRig *r, u32 stance, const char *dir, const char 
     BStanceCache *sc = &r->stances[stance];
     sc->loaded = 1;
     for (u32 k = 0; k < SC_COUNT; k++) {
-        sc->hit_t[k] = -1.f;
+        sc->hit_t[k] = sc->next_t[k] = -1.f;
         if (!names[k]) continue;
         char path[160];
         snprintf(path, sizeof path, "%s%s.hkx", dir, names[k]);
@@ -336,7 +360,7 @@ static void rig_stance_prewarm(BRig *r, u32 stance, const char *dir, const char 
         sc->mem[k] = p;
         sc->size[k] = size;
         sc->have[k] = 1;
-        osk_anim_events(&sc->clip[k], 0.f, sc->clip[k].duration, 0, hit_event, &sc->hit_t[k]);
+        clip_times(&sc->clip[k], &sc->hit_t[k], &sc->next_t[k]);
     }
 }
 
@@ -350,7 +374,7 @@ static void rig_stance(BRig *r, u32 stance, const char *dir, const char *const n
         if (c == CL_IDLE_ARMED && r->have[CL_IDLE] && !r->clip_mem[CL_IDLE]) continue;
         r->clip[c] = sc->clip[k];
         r->have[c] = sc->have[k];
-        r->hit_t[c] = sc->hit_t[k];
+        r->hit_t[c] = sc->hit_t[k], r->next_t[c] = sc->next_t[k];
     }
 }
 
@@ -434,7 +458,7 @@ static int rig_load(BRig *r, const char *skeleton, const char *const clips[][3])
     }
     r->base = r->skel;
     for (int c = 0; c < CL_COUNT; c++) {
-        r->hit_t[c] = -1.f;
+        r->hit_t[c] = r->next_t[c] = -1.f;
         for (int k = 0; k < 3 && clips[c][k]; k++) {
             if (clip_load(r, c, clips[c][k])) break;
         }
@@ -452,7 +476,7 @@ static int rig_load(BRig *r, const char *skeleton, const char *const clips[][3])
         r->stances[0].mem[k] = r->clip_mem[c];
         r->stances[0].size[k] = r->clip_size[c];
         r->stances[0].have[k] = r->have[c];
-        r->stances[0].hit_t[k] = r->hit_t[c];
+        r->stances[0].hit_t[k] = r->hit_t[c], r->stances[0].next_t[k] = r->next_t[c];
         r->clip_mem[c] = NULL;
         r->clip_size[c] = 0;
     }
@@ -1003,8 +1027,18 @@ void osk_body_set_equipment(const OskBodyEquip *e) {
 }
 
 /* ------------------------------------------------------------------ timing API */
+/* The clip of an action: a bash with the shield when one is worn. (Data converted before 1.1 has no bash clips: the block's jolt.) */
+static int act_clip(const BRig *r, u32 a) {
+    int c = kActClip[a];
+    if (a == OSK_BODY_ACT_BASH || a == OSK_BODY_ACT_BASH_POWER) {
+        const int s = a == OSK_BODY_ACT_BASH ? CL_BASH_SHIELD : CL_BASH_SHIELD_POWER;
+        if (B.shield.ok && r->have[s]) c = s;
+        if (!r->have[c]) c = CL_BLOCK_HIT;
+    }
+    return c;
+}
 f32 osk_body_action_duration(u32 a) {
-    static const f32 kFallback[OSK_BODY_ACT_COUNT] = {0.f, 0.9f, 0.9f, 1.5f, 1.f, 0.6f, 1.0f, 1.0f, 1.0f, 2.5f, 1.6667f, 1.f, 0.8f};
+    static const f32 kFallback[OSK_BODY_ACT_COUNT] = {0.f, 0.9f, 0.9f, 1.5f, 1.f, 0.6f, 1.0f, 1.0f, 1.0f, 2.5f, 1.6667f, 1.f, 0.8f, 0.6f, 1.1f};
     if (a >= OSK_BODY_ACT_COUNT || a == OSK_BODY_ACT_NONE) return 0.f;
     if ((a == OSK_BODY_ACT_EQUIP || a == OSK_BODY_ACT_UNEQUIP) && (BH.magic[0] || BH.magic[1]) &&
         (BH.magic[1] || !B.weapon.ok)) {
@@ -1020,21 +1054,30 @@ f32 osk_body_action_duration(u32 a) {
         }
         return 0.4f;
     }
-    int c = kActClip[a];
+    int c = act_clip(&B.r3, a);
+    if (c == CL_BLOCK_HIT && a != OSK_BODY_ACT_BLOCK_HIT) return kFallback[a];
     if (B.r3.ok && B.r3.have[c]) return B.r3.clip[c].duration;
     return kFallback[a];
 }
 
 f32 osk_body_action_hit_time(u32 a) {
     if (a >= OSK_BODY_ACT_COUNT || a == OSK_BODY_ACT_NONE) return 0.f;
-    int c = kActClip[a];
+    int c = act_clip(&B.r3, a);
     if (B.r3.ok && B.r3.have[c] && B.r3.hit_t[c] >= 0.f) return B.r3.hit_t[c];
+    if (a == OSK_BODY_ACT_BASH) return 0.1f;
     return 0.4f * osk_body_action_duration(a);
+}
+
+f32 osk_body_action_next_time(u32 a) {
+    if (a >= OSK_BODY_ACT_COUNT || a == OSK_BODY_ACT_NONE) return 0.f;
+    const int c = act_clip(&B.r3, a);
+    if (B.r3.ok && B.r3.have[c] && B.r3.next_t[c] >= 0.f) return B.r3.next_t[c];
+    return 0.67f * osk_body_action_duration(a); /* as the one-handed swings: 0.867 of 1.3 s */
 }
 
 u32 osk_body_action_events(u32 a, f32 t0, f32 t1, OskAnimEventFn fn, void *user) {
     if (a >= OSK_BODY_ACT_COUNT || a == OSK_BODY_ACT_NONE || t1 <= t0) return 0;
-    const int c = kActClip[a];
+    const int c = act_clip(&B.r3, a);
     return B.r3.ok && B.r3.have[c] ? osk_anim_events(&B.r3.clip[c], t0, t1 - t0, 0, fn, user) : 0;
 }
 
@@ -1373,7 +1416,7 @@ static void rig_pose(BRig *r, const OskBodyFrame *f, int armed, f32 dt) {
     }
     u32 a = f->action;
     if (a > OSK_BODY_ACT_NONE && a < OSK_BODY_ACT_COUNT && B.act_w > 0.f) {
-        int c = kActClip[a];
+        int c = act_clip(r, a);
         if (r->have[c]) {
             f32 d3 = osk_body_action_duration(a), d = r->clip[c].duration;
             f32 t = d3 > 0.f ? f->action_t * d / d3 : f->action_t;

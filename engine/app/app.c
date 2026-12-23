@@ -5433,10 +5433,9 @@ static void cb_npc_strikes_player(OskCombatant *c, const f32 p[3]) {
             }
         }
     }
-    /* T-SKILLS: Block trains on the damage blocked, the worn armour's skill on the damage that came through
-     * ([ASSUMED] bases; UESP lists "hit while blocking" / "hit while wearing") */
+    /* T-SKILLS: Block trains on the damage blocked, the worn armour's skill on what the blow would have done without it (UESP) */
     if (r.blocked > 0.f) app_skills_use(OSK_AV_BLOCK, r.blocked);
-    if (r.damage > 0.f && CB.armor_skill_av >= 0 && CB.pc.def.armor_pieces) app_skills_use(CB.armor_skill_av, r.damage);
+    if (r.damage > 0.f && CB.armor_skill_av >= 0 && CB.pc.def.armor_pieces) app_skills_use(CB.armor_skill_av, fmaxf(0.f, r.raw - r.blocked));
     OSK_LOGI("combat: %08x hits player: %.1f raw, %.1f taken, %.1f blocked -> health %.0f%s", (unsigned)c->ref_id, (double)r.raw,
              (double)r.damage, (double)r.blocked, (double)CB.pc.av.cur[0], r.killed ? " (killed)" : "");
 }
@@ -5775,7 +5774,8 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
                   (power ? OSK_QHIT_POWER : 0u) | (sneak_attack ? OSK_QHIT_SNEAK : 0u) | (bash ? OSK_QHIT_BASH : 0u) |
                       (r.block_hit ? OSK_QHIT_BLOCKED : 0u) | (r.critical ? OSK_QHIT_CRITICAL : 0u));
     }
-    if (wav >= 0) app_skills_use(wav, base_xp_dmg); /* T-SKILLS: pre-difficulty base damage */
+    if (h.kind == OSK_HIT_BASH) app_skills_use(OSK_AV_BLOCK, 5.f); /* [ASSUMED] base; it trained the weapon's skill */
+    else if (wav >= 0) app_skills_use(wav, base_xp_dmg); /* T-SKILLS: pre-difficulty base damage */
     if (sneak_attack) {
         app_skills_action(CB.by_arrow ? OSK_SKA_SNEAK_ATTACK_RANGED : OSK_SKA_SNEAK_ATTACK, 0.f);
         char m[64];
@@ -6678,11 +6678,8 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     /* M1 magic post-body pass: anchor FX, streams, beams & lights to the fresh frame-0 hand bone positions */
     app_magic_post_body(&mf, &F->view, &F->draws);
     app_shout_tick(mf.dt); /* T-QUEST6: Clear Skies duration */
-    /* Elemental Fury weapon speed multiplier + active Brawl / Killcam updates (zero cost when inactive). */
-    if (!frozen && CB.pc.speed > 0.f) {
-        const f32 efm = app_magic_weapon_speed_mult(0, CB.pc.ranged, CB.weapon_ench != 0);
-        if (efm > 1.001f && !(CB.pc.offhand_swing && CB.pc.left_speed_mult > 0.f)) CB.pc.rate = (CB.pc.rate > 0.f ? CB.pc.rate : 1.f) * efm;
-    }
+    /* Elemental Fury (from the next swing on); active Brawl / Killcam updates (zero cost when inactive). */
+    CB.pc.speed_mult = CB.pc.offhand_swing && CB.pc.left_speed_mult > 0.f ? 1.f : app_magic_weapon_speed_mult(0, CB.pc.ranged, CB.weapon_ench != 0);
     if (osk_combat_brawl_active(&s_brawl) && !frozen) {
         const int bcap = cb_cap(s_brawl.opponent);
         f32 bdist = 0.f;
@@ -7686,7 +7683,6 @@ static int book_read(u32 form, u32 ref) {
 static int read_book(u32 form) { return book_read(form, 0); }
 /* T-QUEST8: equipped from the inventory: OnObjectEquipped / OnEquipped */
 static void quest_on_equip_item(u32 form) {
-    if (osk_items_kind(form) == OSK_ITEM_WEAPON) app_magic_weapon_taken();
     OskQuestSys *qs = osk_quest_app_sys();
     if (qs) osk_quest_item_equipped(qs, 0x14u, form, 0);
 }
@@ -11484,9 +11480,58 @@ static void items_taken_off(const OskInvEquipStats *es, int quiet) {
     }
     memcpy(on, now, n * sizeof *now), non = n;
 }
+/* One thing a hand: what came into it since the last look sends the spell there away, a two-handed weapon both (as one had,
+ * a greatsword and Sparks at once, saved or not). */
+static void items_hands_taken(const OskInvEquipStats *es, int quiet) {
+    static u32 was[2];
+    const u32 now[2] = {es->offhand_weapon ? es->offhand_weapon : es->shield ? es->shield : es->torch, es->weapon};
+    const int both = osk_inv_two_handed(es->weapon);
+    for (int h = 0; h < 2; h++) {
+        if (both ? quiet || now[1] != was[1] : !quiet && now[h] && now[h] != was[h]) app_magic_hand_taken(h);
+        was[h] = now[h];
+    }
+}
+/* Bound Sword, Battleaxe, Bow: the weapon is in the hand that cast it while the spell lasts; put away or changed for something
+ * else it is gone, and the spell with it. Then the spell is back in that hand. */
+static struct { u32 form, spell, hands; } s_bound;
+static void bound_end(u32 spell) { /* (its script takes the bound arrows back) */
+    OskQuestSys *qs = osk_quest_app_sys();
+    app_magic_dispel(0x14u, spell);
+    if (qs) osk_quest_magic_effects_over(qs, 0x14u, spell);
+}
+static void items_bound_tick(void) {
+    u32 spell = 0, hands = 0;
+    const u32 form = CB.ok && !CB.pc.dead ? app_magic_bound(&spell, &hands) : 0;
+    OskInventory *inv = osk_inv_player();
+    if (s_bound.form && s_bound.form != form) { /* over, or another one */
+        const int held = osk_inv_is_equipped(s_bound.form);
+        const u32 n = (u32)osk_inv_count(inv, s_bound.form);
+        if (n) osk_inv_remove(inv, s_bound.form, (s32)n);
+        for (int h = 0; h < 2 && held && !form; h++)
+            if (s_bound.hands >> h & 1u) app_magic_hold(s_bound.spell, h, 1);
+        if (form) bound_end(s_bound.spell);
+        s_bound.form = 0;
+    }
+    if (!form) return;
+    const int two = osk_inv_two_handed(form);
+    if (!hands) hands = 2u;
+    if (!s_bound.form) {
+        s_bound.form = form, s_bound.spell = spell, s_bound.hands = hands;
+        if (osk_inv_is_equipped(form)) return; /* (a save made with it in hand) */
+    } else if (!osk_inv_is_equipped(form) || (!CB.pc.weapon_drawn && CB.pc.action == OSK_BODY_ACT_NONE)) {
+        bound_end(spell);
+        return;
+    } else if (two || !(hands & ~s_bound.hands)) return;
+    const s32 want = two || hands != 3u ? 1 : 2, have = osk_inv_count(inv, form);
+    if (have < want) osk_inv_add(inv, form, want - have, 0);
+    if (hands & 2u || two) osk_inv_equip_hand(form, 0, 1);
+    if (hands & 1u && !two) osk_inv_equip_hand(form, 1, 1);
+    s_bound.hands = hands;
+}
 static void items_apply_equipment(void) {
     OskInvEquipStats es;
     osk_inv_equip_stats(&es);
+    items_hands_taken(&es, !IT.equip_rev);
     items_taken_off(&es, !IT.equip_rev);
     items_pick_ammo(&es);
     IT.equip_rev = es.revision;
@@ -12176,6 +12221,7 @@ static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         if (n) OSK_LOGI("items: %u levelled lists in the saved bags became what they give (level %u)", (unsigned)n, (unsigned)osk_loot_level());
     }
     if (app_chargen_worn_pump()) IT.equip_rev = 0;
+    items_bound_tick();
     if (osk_inv_equip_revision() != IT.equip_rev) items_apply_equipment();
     f32 d[3] = {0.f, 0.f, 0.f};
     osk_inv_effects_tick(dt, d);
@@ -12317,6 +12363,7 @@ static void items_load(const OskSaveImage *img) {
         osk_inv_player_reset(); /* saves made before I1: the G1 starting set */
     }
     IT.equip_rev = 0; /* re-applied on the next frame */
+    memset(&s_bound, 0, sizeof s_bound);
     IT.unlist = 3;    /* frames: the level of the loaded game is known by then */
     IT.have_req = 0;
     IT.notice_t = 0.f;

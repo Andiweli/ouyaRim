@@ -38,6 +38,8 @@ typedef enum OskBodyAction {
     OSK_BODY_ACT_BOW_DRAW,   /* the string is drawn */
     OSK_BODY_ACT_BOW_HOLD,   /* ... and held */
     OSK_BODY_ACT_BOW_LOOSE,  /* the arrow is let go */
+    OSK_BODY_ACT_BASH,       /* a blow with the shield, or the weapon it blocks with */
+    OSK_BODY_ACT_BASH_POWER,
     OSK_BODY_ACT_COUNT
 } OskBodyAction;
 
@@ -113,6 +115,8 @@ void osk_body_set_actor_fade(f32 visibility);
 f32 osk_body_action_duration(u32 action);
 /* "HitFrame" event time of an attack clip (behaviour trigger), else 40% of its duration. */
 f32 osk_body_action_hit_time(u32 action);
+/* From when on the next attack may follow this one: its clip's "AttackWinStart", else where the attack is over. */
+f32 osk_body_action_next_time(u32 action);
 /* What the action's clip says happens between two times in it ("weaponSwing", "SoundPlay...."). */
 u32 osk_body_action_events(u32 action, f32 t0, f32 t1, OskAnimEventFn fn, void *user);
 /* World-space blade (hilt, tip) of the drawn weapon in the last 3rd-person pose (computed even in first person).

@@ -91,6 +91,18 @@ int main(void) {
     CHECK(pc.attacks == a0 + 1);
     idle(&pc, &pl, 2.0f);
 
+    /* hammering the button is no faster than the clip lets one blow follow the other (0.67 x 0.9 s) */
+    a0 = pc.attacks;
+    for (int i = 0; i < 600; i++) step(&pc, &pl, i % 4 < 2 ? S.btn_attack : 0, i % 4 == 0 ? S.btn_attack : 0);
+    CHECK(pc.attacks - a0 >= 15 && pc.attacks - a0 <= 17);
+    idle(&pc, &pl, 2.0f);
+    pc.av.cur[OSK_AV_STAMINA] = 100.f; /* held on through a swing: the power attack follows it */
+    hold(&pc, &pl, S.btn_attack, 0.05f);
+    step(&pc, &pl, 0, 0);
+    hold(&pc, &pl, S.btn_attack, 0.8f);
+    CHECK(pc.action == OSK_BODY_ACT_POWER);
+    idle(&pc, &pl, 2.0f);
+
     /* block: held L with weapon drawn; incoming hit from the front is blocked, from behind it is not */
     pl.pos[0] = pl.pos[1] = pl.pos[2] = 0.f;
     pl.heading = 0.f;
@@ -253,6 +265,8 @@ int main(void) {
     pc.perk_disarming_bash = 1;
     step(&pc, &pl, S.btn_block, S.btn_block);
     step(&pc, &pl, S.btn_block | S.btn_attack, S.btn_attack);
+    for (int i = 0; i < 25; i++) step(&pc, &pl, S.btn_block | S.btn_attack, 0);
+    CHECK(pc.action == OSK_BODY_ACT_BASH_POWER && !pc.bash_event); /* the blow lands with the swing */
     for (int i = 0; i < 25; i++) step(&pc, &pl, S.btn_block | S.btn_attack, 0);
     CHECK(pc.bash_event == 2); /* Power Bash triggered */
     OskHit bh = osk_pcombat_make_bash_hit(&pc, 1, NULL);

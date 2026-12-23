@@ -527,6 +527,26 @@ static void unequip_right_hand_items(int skip_idx) {
     }
 }
 
+int osk_inv_free_hand(int hand) {
+    player_init_once();
+    u32 was = 0, now = 0;
+    for (u32 i = 0; i < P.inv.n; i++) was += (u32)P.inv.s[i].flags * (i + 1u);
+    if (hand) unequip_left_hand_items(-1);
+    else unequip_right_hand_items(-1);
+    for (u32 i = 0; i < P.inv.n; i++) now += (u32)P.inv.s[i].flags * (i + 1u);
+    if (was == now) return 0;
+    P.equip_rev++;
+    P.inv.revision++;
+    return 1;
+}
+
+int osk_inv_two_handed(u32 form) {
+    OskItemInfo it;
+    if (!form) return 0;
+    info_of(form, &it);
+    return it.kind == OSK_ITEM_WEAPON && is_two_handed(it.anim_type);
+}
+
 OskResult osk_inv_equip_hand(u32 form, int hand, int on) {
     player_init_once();
     const u16 bit = hand ? OSK_INVF_EQUIP_L : OSK_INVF_EQUIP_R, other = hand ? OSK_INVF_EQUIP_R : OSK_INVF_EQUIP_L;

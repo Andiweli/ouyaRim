@@ -1594,3 +1594,18 @@ Reported by the user: "progress stays but also doesn't" after dying. Loading in 
 things, quests, references); 1.0 fails it on every save tried. `scripts/load_leaks.py` names leftover variables after a load.
 With `--fast` osk-sim no longer counts loading time as script time (a minute of play was mostly a door's load).
 Test player: a foe he could not reach is fought again once he is near (MQ201 stage 222 stood still, 6 of 6 loads).
+
+## 1.1: blows, hands and bound weapons (2026-12-23)
+Reported: hammering R did damage whatever the animation did; two-handed sword and a spell in the other hand at once.
+- The next blow could start 0.12 s after the last one hit. It now starts when the clip's own attack window opens
+  (AttackWinStart*), as in Skyrim; pressed earlier it waits for it. One-handed: 15 to 17 blows in 10 s of hammering
+  (`tests/game_player_combat.c`).
+- The greatsword's and battleaxe's first blows hit at 0.2 s, not 0.533: the converter counted their events from a cropped start.
+  `osk_fix_swing_times` (engine/game/swing_times.h) puts them right in the loaded clip, so old data works too; people use their own values.
+- Elemental Fury's speed was multiplied onto itself every frame. A bash took no time and trained the weapon's skill: it is an
+  action now, hits at its own time and trains Block. Worn armour trains on the damage before armour, not after.
+- One thing a hand: a spell sends the weapon in its hand away, a weapon the spell, a two-handed weapon or bow both.
+- Bound Sword, Battleaxe and Bow did nothing but a message. The weapon is now in the hand that cast it (both hands: two swords),
+  the bow with 100 bound arrows; it goes after its time, when put away, or when something else is taken, and the last one cast
+  replaces the others (`items_bound_tick`). Saved and loaded with it in hand it is still there.
+- osk-sim script steps: `mash SECONDS [buttons]`, `keep SECONDS buttons`, `spell HAND SPEL`, `equip FORM [hand]`, `hands`.

@@ -206,6 +206,14 @@ static f32 zoom_time(const OskPlayerCombat *pc) {
     return pc->perk_steady_hand >= 2 ? 0.50f : pc->perk_steady_hand == 1 ? 0.75f : 1.0f;
 }
 
+static int swings(u32 a) { return a == OSK_BODY_ACT_ATTACK_R || a == OSK_BODY_ACT_ATTACK_L || a == OSK_BODY_ACT_POWER; }
+/* The next blow: when nothing goes on, or once the swing before it lets it follow. (It followed 0.12 s after the one before had
+ * landed, whatever the clip was at: hammering R a greatsword struck three times a second.) */
+static int may_attack(const OskPlayerCombat *pc) {
+    return !busy(pc) || (pc->action_t >= pc->next_t && pc->action != OSK_BODY_ACT_STAGGER && pc->action != OSK_BODY_ACT_EQUIP &&
+                         pc->action != OSK_BODY_ACT_UNEQUIP);
+}
+
 static void start(OskPlayerCombat *pc, u32 action) {
     pc->action = action;
     pc->action_t = 0.f;
@@ -217,9 +225,11 @@ static void start(OskPlayerCombat *pc, u32 action) {
         if (pc->perk_dual_flurry >= 2) spd *= 1.35f;
         else if (pc->perk_dual_flurry == 1) spd *= 1.20f;
     }
+    if (attack && action != OSK_BODY_ACT_BOW_DRAW && pc->speed_mult > 0.f) spd *= pc->speed_mult;
     pc->rate = attack ? spd : 1.f;
     pc->action_len = osk_body_action_duration(action) / pc->rate;
     pc->hit_t = osk_body_action_hit_time(action) / pc->rate;
+    pc->next_t = swings(action) ? osk_body_action_next_time(action) / pc->rate : pc->hit_t + 0.12f;
     pc->let_go = 0;
     pc->hit_resolved = 0;
 }
@@ -448,7 +458,7 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
             if ((pressed & s->btn_block) && !busy(pc) && pc->av.cur[OSK_AV_STAMINA] > 0.f) {
                 /* Bow Bash */
                 osk_av_spend(&pc->av, OSK_AV_STAMINA, osk_combat_bash_cost_ex(0, g), g);
-                pc->bash_event = 1;
+                start(pc, OSK_BODY_ACT_BASH);
                 pc->attacks++;
                 pc->combat_t = 0.f;
             } else if (pressed & s->btn_attack) {
@@ -482,8 +492,8 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
             if (released || power) {
                 pc->offhand_held = 0;
                 if (both && power) pc->attack_held = 0;
-                if (pc->weapon_drawn && (!busy(pc) || (pc->action_t > pc->hit_t + 0.12f && pc->action != OSK_BODY_ACT_STAGGER &&
-                                                       pc->action != OSK_BODY_ACT_EQUIP && pc->action != OSK_BODY_ACT_UNEQUIP))) {
+                if (pc->weapon_drawn && !may_attack(pc)) pc->attack_queued = 2;
+                else if (pc->weapon_drawn) {
                     if (power && pc->av.cur[OSK_AV_STAMINA] > 0.f) {
                         pc->power_dir = classify_power_dir(in, s, pl);
                         pc->offhand_swing = (u8)!both;
@@ -520,7 +530,7 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
             pc->bash_held = 0;
             if ((held & s->btn_block) && pc->av.cur[OSK_AV_STAMINA] > 0.f) {
                 osk_av_spend(&pc->av, OSK_AV_STAMINA, osk_combat_bash_cost_ex(pbash, g), g);
-                pc->bash_event = (u8)(pbash ? 2 : 1);
+                start(pc, pbash ? OSK_BODY_ACT_BASH_POWER : OSK_BODY_ACT_BASH); /* (it struck at every press, as fast as one could) */
                 pc->attacks++;
                 pc->combat_t = 0.f;
             }
@@ -536,11 +546,10 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
         pc->hold_t += dt;
         int released = !(held & s->btn_attack);
         int power = pc->hold_t >= pc->power_hold_s;
-        if (released || power) {
+        if (released || (power && !(swings(pc->action) && !may_attack(pc)))) { /* (held on through a swing: the power attack follows it) */
             pc->attack_held = 0;
             if (pc->weapon_drawn) {
-                if (!busy(pc) || (pc->action_t > pc->hit_t + 0.12f && pc->action != OSK_BODY_ACT_STAGGER &&
-                                  pc->action != OSK_BODY_ACT_EQUIP && pc->action != OSK_BODY_ACT_UNEQUIP)) {
+                if (may_attack(pc)) {
                     if (power && pc->av.cur[OSK_AV_STAMINA] > 0.f) {
                         int dual_p = pc->dual_wield && ((held & s->btn_block) != 0);
                         if (dual_p) pc->offhand_held = 0;
@@ -558,6 +567,7 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
                     }
                     pc->attacks++;
                     pc->combat_t = 0.f;
+                    pc->attack_queued = 0;
                 } else if (busy(pc)) {
                     pc->attack_queued = 1; /* chain after the current swing's hit frame */
                 }
@@ -581,12 +591,15 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
     /* action clock */
     if (pc->action != OSK_BODY_ACT_NONE) {
         pc->action_t += dt;
+        if ((pc->action == OSK_BODY_ACT_BASH || pc->action == OSK_BODY_ACT_BASH_POWER) && !pc->hit_resolved && pc->action_t >= pc->hit_t)
+            pc->hit_resolved = 1, pc->bash_event = pc->action == OSK_BODY_ACT_BASH ? 1 : 2;
         if (pc->action == OSK_BODY_ACT_EQUIP && pc->action_t >= pc->action_len * 0.5f) pc->weapon_drawn = 1;
         if (pc->action == OSK_BODY_ACT_UNEQUIP && pc->action_t >= pc->action_len * 0.5f) pc->weapon_drawn = 0;
-        if (pc->action != OSK_BODY_ACT_BLOCK && pc->action != OSK_BODY_ACT_BOW_HOLD && pc->action_t >= pc->action_len) {
+        const int follows = pc->attack_queued && swings(pc->action) && pc->action_t >= pc->next_t; /* pressed during the swing before */
+        if (follows || (pc->action != OSK_BODY_ACT_BLOCK && pc->action != OSK_BODY_ACT_BOW_HOLD && pc->action_t >= pc->action_len)) {
             u32 was = pc->action;
             pc->action = OSK_BODY_ACT_NONE;
-            if (was == OSK_BODY_ACT_BLOCK_HIT && want_block) start(pc, OSK_BODY_ACT_BLOCK);
+            if ((was == OSK_BODY_ACT_BLOCK_HIT || was == OSK_BODY_ACT_BASH || was == OSK_BODY_ACT_BASH_POWER) && want_block) start(pc, OSK_BODY_ACT_BLOCK);
             if (was == OSK_BODY_ACT_BOW_DRAW) {
                 const u8 go = pc->let_go;
                 start(pc, OSK_BODY_ACT_BOW_HOLD);
@@ -600,10 +613,11 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
                     pc->let_go = !(held & s->btn_attack);
                 }
             } else if (pc->attack_queued && pc->weapon_drawn && !swimming) {
+                const int left = pc->attack_queued == 2 && pc->dual_wield;
                 pc->attack_queued = 0;
                 pc->power_dir = OSK_PATK_NONE;
-                pc->dual_power = pc->offhand_swing = 0;
-                start(pc, pc->swing_left && !pc->dual_wield ? OSK_BODY_ACT_ATTACK_L : OSK_BODY_ACT_ATTACK_R);
+                pc->dual_power = 0, pc->offhand_swing = (u8)left;
+                start(pc, left || (pc->swing_left && !pc->dual_wield) ? OSK_BODY_ACT_ATTACK_L : OSK_BODY_ACT_ATTACK_R);
                 if (!pc->dual_wield) pc->swing_left ^= 1;
                 pc->attacks++;
                 pc->combat_t = 0.f;

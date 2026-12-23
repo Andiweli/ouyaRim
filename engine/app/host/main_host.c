@@ -690,7 +690,7 @@ static int soak_load(const char *path) { return load_file(path, 0); }
  *   limit T          every wait gives up after T seconds                quit          ends the run
  *   av               prints the player's health, magicka, stamina (HOST av t=...) */
 static int s_script_walks; /* the player walks straight on */
-static u32 s_script_press; /* buttons he presses this frame */
+static u32 s_script_press, s_script_held; /* buttons he presses this frame, and holds */
 /* solve SECONDS: the puzzle nearby (pillars and their lever, a claw door's rings) as a player does it: he stands before each part, looks
  * at it until the prompt names it, and presses CROSS. 1 = its door is open. */
 static int solve_step(OskQuestSys *qs, const f32 me[3], f32 dt) {
@@ -808,6 +808,38 @@ static int sim_script(const OskAppFrame *F, f32 dt) {
         else if (!strcmp(cmd, "solve")) {
             if (!solve_step(qs, F->player_pos, dt) && waited < (f32)atof(a)) return 0;
             if (waited >= (f32)atof(a)) printf("solve: NOT solved in %.0f s\n", (double)waited);
+        }
+        else if (!strcmp(cmd, "mash")) { /* SECONDS [buttons, hex; R]: hammers it eight times a second; "hold" keeps it down */
+            u32 b = OSK_BTN_R;
+            f32 secs = 0.f;
+            static u32 blows;
+            sscanf(a, "%f %x", &secs, &b);
+            if (waited <= dt) blows = osk_app_combat_info()->npc_hits;
+            if (fmodf(waited, 0.125f) < dt) s_script_press = b;
+            if (waited < secs) return 0;
+            printf("script: %u blows landed in %.1f s\n", osk_app_combat_info()->npc_hits - blows, (double)waited);
+        } else if (!strcmp(cmd, "keep")) { /* SECONDS buttons: held down */
+            u32 b = OSK_BTN_R;
+            f32 secs = 0.f;
+            sscanf(a, "%f %x", &secs, &b);
+            if (waited <= dt) s_script_press = b;
+            s_script_held = waited < secs ? b : 0;
+            if (waited < secs) return 0;
+        } else if (!strcmp(cmd, "equip")) { /* FORM [hand: 0 right, 1 left] */
+            int hand = 0;
+            sscanf(a, "%x %d", &q, &hand);
+            printf("script: equip %08x into hand %d: %d\n", q, hand, osk_inv_equip_hand(q, hand, 1));
+        } else if (!strcmp(cmd, "spell")) { /* HAND (0 left, 1 right) SPEL, 0: none */
+            int hand = 1;
+            sscanf(a, "%d %x", &hand, &q);
+            printf("script: spell %08x into hand %d: %d\n", q, hand, app_magic_hold(q, hand, q != 0));
+        } else if (!strcmp(cmd, "hands")) {
+            OskInvEquipStats es;
+            u32 sp = 0, hs = 0;
+            osk_inv_equip_stats(&es);
+            const u32 bound = app_magic_bound(&sp, &hs);
+            printf("script: HANDS right %08x left %08x shield %08x bow %d | spells L %08x R %08x | bound %08x | arrows %08x x%u | drawn %u\n", es.weapon, es.offhand_weapon, es.shield,
+                   es.weapon_anim == 7, app_magic_held(0), app_magic_held(1), bound, es.ammo, es.ammo_count, osk_app_combat_info()->weapon_drawn);
         }
         else if (!strcmp(cmd, "journal")) { /* what the journal and the compass show */
             static u32 qf[2048];
@@ -1221,7 +1253,7 @@ int main(int argc, char **argv) {
             }
         }
         if (s_script_walks) in.ly = 1.f;
-        in.pressed |= s_script_press, s_script_press = 0;
+        in.pressed |= s_script_press, in.buttons |= s_script_press | s_script_held, s_script_press = 0;
         const u64 frame_t = osk_time_us();
         static int ffwd = -1; /* OSK_FFWD=N: N - 1 frames nobody sees before each, as the Vita's ffwd.txt does */
         if (ffwd < 0) ffwd = getenv("OSK_FFWD") ? atoi(getenv("OSK_FFWD")) : 1;

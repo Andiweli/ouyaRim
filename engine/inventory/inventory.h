@@ -319,6 +319,9 @@ typedef struct OskInvEquipStats {
 OskResult osk_inv_equip(u32 form, int on);
 /* Hand-targeted equip: hand 0 = right (default), hand 1 = left (dual-wield 1H weapons, shields, torches, scrolls). */
 OskResult osk_inv_equip_hand(u32 form, int hand, int on);
+/* A spell comes into a hand (0 right, 1 left): what it held goes, a two-handed weapon from either. 1 = something went. */
+int osk_inv_free_hand(int hand);
+int osk_inv_two_handed(u32 form); /* 1: a weapon that takes both hands (greatsword, axe and hammer, bow, crossbow) */
 /* The same for the item of one stack of the player's (two swords of one form can differ in charge, poison, name). */
 OskResult osk_inv_equip_stack(u32 idx, int hand, int on);
 int osk_inv_is_equipped(u32 form);
