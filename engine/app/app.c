@@ -1187,6 +1187,9 @@ u32 osk_app_static_collision(u32 *table_used, u32 *pending, u32 *reclaimed, u32 
 static void col_reset_terrain(void);
 
 static void side_used(u32 ref); /* side_bot.inc.h */
+static int order_on(void);      /* a follower is being told what to do (app_order.inc.h) */
+static void order_begin(u32 ref, int on);
+static void order_step(f32 dt);
 static u32 ref_lock(u32 ref);
 /* ------------------------------------------------------------------ doors that swing (doors.osk, osk/records_door.h)
  * A DOOR ref that leads nowhere (no OskDoorLink) opens and shuts where it stands. Whether it is open is the quest
@@ -1873,7 +1876,7 @@ static int door_update(const OskInput *in, f32 dt) {
         door_auto();
         if (DR.phase != OSK_APP_TRANSITION_NONE) return 1;
         if (s_open_now && DR.target && DR.target_ref == s_open_now) s_open_now = 0, osk_app_activate();
-        else if (in && (in->pressed & OSK_BTN_CROSS)) osk_app_activate();
+        else if (in && (in->pressed & OSK_BTN_CROSS) && !order_on()) osk_app_activate();
         DR.fade = 0;
         return DR.phase != OSK_APP_TRANSITION_NONE;
     case OSK_APP_TRANSITION_FADE_OUT: {
@@ -10976,6 +10979,7 @@ static void qcb_service(void *user, int service, u32 actor, s32 amount) {
         osk_merchant_set_master_trader(1);
     } else if (service == OSK_QSVC_FAVOR && actor) {
         osk_actors_follower_set_doing_favor(actor, amount != 0);
+        order_begin(actor, amount != 0);
     }
 }
 
@@ -11150,6 +11154,7 @@ static void quest_step(f32 dt, const OskInput *in) {
     mount_resume_frame();
     qg_directives(dt); /* T-QUEST */
     script_moves_frame(dt);
+    order_step(dt);
     script_gift_frame();
     OSK_ZONE_END();
     OskDialogueInput di;
@@ -11247,7 +11252,7 @@ static void quest_step(f32 dt, const OskInput *in) {
 
 /* "Talk" over somebody the player could talk to (what CROSS does: the pick above). */
 static int talk_prompt(char *out, u32 cap) {
-    if (s_mount.active || osk_dialogue_active() || DR.target || A.camera.mode == OSK_CAMERA_FREE) return 0;
+    if (s_mount.active || osk_dialogue_active() || DR.target || order_on() || A.camera.mode == OSK_CAMERA_FREE) return 0;
     f32 fwd[3], eye[3];
     osk_camera_basis(&A.camera, fwd, NULL, NULL);
     memcpy(eye, A.player.pos, sizeof eye);
@@ -12434,6 +12439,7 @@ static void use_frame(const OskFrameView *v) {
 
 #include "app/app_grab.inc.h"
 #include "app/app_sit.inc.h"
+#include "app/app_order.inc.h"
 static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (!IT.ok) return in;
     u64 t0 = osk_time_us();
@@ -12476,9 +12482,13 @@ static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (SU.state && (!sit_seat_kind(SU.kind) || SU.state != SU_LOOP)) memset(&IT.target, 0, sizeof IT.target), memset(&s_use, 0, sizeof s_use); /* both hands busy */
     else use_frame(&F->view);
     sit_aim(&F->view);
+    const int orders = order_frame(&F->view, &IT.in);
+    if (orders) memset(&IT.target, 0, sizeof IT.target), memset(&s_use, 0, sizeof s_use), s_seat.ref = 0;
     osk_quest_aimed_at(osk_quest_app_sys(), DR.target ? DR.target->ref_form_id : s_use.ref ? s_use.ref : IT.target.ref ? IT.target.ref : s_seat.ref);
     grab_frame(&F->view, &IT.in, dt);
-    if (t->type != OSK_WTARGET_NONE) {
+    if (orders) {
+        snprintf(IT.prompt, sizeof IT.prompt, "%s", s_order.prompt);
+    } else if (t->type != OSK_WTARGET_NONE) {
         char name[48];
         items_target_name(t, name, sizeof name);
         char lock[24] = "";

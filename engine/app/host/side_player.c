@@ -953,11 +953,15 @@ act: {
     if (osk_quest_ref_position(qs, g->ref, p, &w, &c)) memcpy(g->pos, p, 12);
     g->world = c ? 0 : w, g->cell = c;
     if (g->how == OSK_SIDE_USE && osk_quest_door_partner(qs, g->ref)) g->how = OSK_SIDE_LEAVE; /* (used is: through it) */
+    const u32 has = g->how == OSK_SIDE_TAKE ? osk_q_ref_container(qs, g->ref) : 0; /* somebody has it on them: out of the pocket, before it comes to blows */
+    if (has && osk_quest_ref_is_actor(qs, has) && !osk_quest_ref_dead(qs, has) && !osk_quest_actor_hostile(qs, has)) side_rob(qs, q, g);
 }
 }
 static int sp_choice(OskQuestSys *qs, u32 q, const OskDialogueView *v) {
     replay_dialogue_targets(qs, q, osk_quest_get_stage(qs, q), 1);
     g_talk_actor = v->speaker;
+    if (g_sp_goal && g_sp_goal->how == OSK_SIDE_TALK && g_sp_goal->ref == v->speaker && g_sp_goal->item >= 0x100u) /* (this very topic) */
+        for (u32 i = 0; i < v->nchoices; i++) if (v->choice_topic[i] == g_sp_goal->item && g_sp_goal->hours <= 0.f) return g_sp_goal->hours = 1.f, (int)i; /* (once) */
     int c = replay_choice(qs, q, v);
     const OskRecInfo *line = c < 0 && v->info ? (const OskRecInfo *)osk_rec_find(qs->t.info, v->info) : NULL;
     const u32 *links = line && line->choices.count ? (const u32 *)osk_rec_list(qs->t.info, line->choices, 1) : NULL;
@@ -966,7 +970,7 @@ static int sp_choice(OskQuestSys *qs, u32 q, const OskDialogueView *v) {
             if (v->choice_topic[i] == links[k] && !pick_count(pick_key(links[k], v->speaker)) && !topic_sets_skipped_stage(qs, q, links[k])) c = (int)i;
     /* one who has a job for him that he has not come out with (Ondolemar's comes after "You're not from Markarth, I take it?"):
      * he asks him about everything once */
-    const int ask = g_sp_goal && g_sp_goal->how == OSK_SIDE_TALK && g_sp_goal->ref == v->speaker && g_sp_goal->item; /* (a step of side_puzzle.c says so) */
+    const int ask = g_sp_goal && g_sp_goal->how == OSK_SIDE_TALK && g_sp_goal->ref == v->speaker && g_sp_goal->item && g_sp_goal->item < 0x100u; /* (a step of side_puzzle.c says so) */
     for (u32 i = 0; ask && c < 0 && i < v->nchoices; i++) {
         const OskRecDial *d = (const OskRecDial *)osk_rec_find(qs->t.dial, v->choice_topic[i]);
         if (d && d->quest == q && !pick_count(pick_key(v->choice_topic[i], v->speaker))) c = (int)i;

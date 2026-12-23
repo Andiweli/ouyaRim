@@ -735,6 +735,9 @@ static int inv_filter_clear(OskScriptCall *c, void *u) {
     qs->invfilt_flst_dirty = 1;
     return done(c);
 }
+void osk_quest_item_moves(OskQuestSys *qs, u32 item, s32 count, u32 from, u32 to) {
+    if (qs && item && count > 0 && to) osk_q_item_move(qs, item, count, from, to);
+}
 static int r_add_item(OskScriptCall *c, void *u) {
     s32 n = ai(c, 1, 1);
     if (n > 0 && sref(QS(u), c) && aform(c, 0)) osk_q_item_move(QS(u), aform(c, 0), n, 0, sref(QS(u), c)); /* T-QUEST8: OnContainerChanged, OnItemAdded */
@@ -953,6 +956,9 @@ static int a_get_av(OskScriptCall *c, void *u) {
 static int a_get_base_av(OskScriptCall *c, void *u) {
     const char *nm = av_name_arg(c);
     return ret_f(c, av_get(QS(u), sref(QS(u), c), osk_av_index(nm), nm, 1));
+}
+void osk_quest_actor_waits(OskQuestSys *qs, u32 actor, int on) {
+    if (qs && actor) av_set(qs, actor, osk_av_index("WaitingForPlayer"), "WaitingForPlayer", OSK_QAV_SET, on ? 1.f : 0.f);
 }
 static int a_set_av(OskScriptCall *c, void *u) {
     const char *nm = av_name_arg(c);

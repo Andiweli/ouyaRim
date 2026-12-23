@@ -320,7 +320,6 @@ static void replay_dialogue_targets_(OskQuestSys *qs, u32 q, s32 st, int have_se
                     who = dl ? osk_quest_alias_ref(qs, dl->quest, cd->param1) : 0;
                 }
             }
-            if (!npc && !who) npc = in->speaker;
             if (who && g_ntspk < SPK_MAX) {
                 int have = 0;
                 for (u32 t = 0; t < g_ntspk; t++) have |= g_tspk[t] == who;
@@ -2181,7 +2180,7 @@ static void diag_info(OskQuestSys *qs, u32 q, u32 stage, u32 info, int depth) {
     if (!in) { OSK_LOGI("diag: %s stage %u INFO %08x not in the table", osk_quest_edid(qs, q), (unsigned)stage, (unsigned)info); return; }
     const OskRecDial *dl = (const OskRecDial *)osk_rec_find(qs->t.dial, in->topic);
     u32 owner = dl ? dl->quest : 0;
-    u32 npc = in->speaker, who = 0, alias = ~0u;
+    u32 npc = 0, who = 0, alias = ~0u; /* (ANAM is only whose voice it is) */
     for (u32 c = 0; !npc && !who && c < in->cond.count; c++) {
         const OskRecCond *cd = osk_quest_cond_at(qs, in->cond.first + c);
         if (!cd || cd->run_on != 0 || (cd->flags & OSK_COND_F_OR)) continue;

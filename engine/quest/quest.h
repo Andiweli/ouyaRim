@@ -801,6 +801,10 @@ u32 osk_quest_item_acquired(OskQuestSys *qs, u32 item, s32 count, u32 owner, u32
  * are not resolved at runtime: any filter receives), then the story manager 'AIPL' event (osk_quest_item_acquired).
  * Returns the quests the AIPL event started. */
 u32 osk_quest_item_taken(OskQuestSys *qs, u32 ref, u32 base, s32 count, u32 container, s32 acquire_type);
+/* `count` of `item` (a form, or a thing lying in the world) goes from `from` (0: nobody) into `to`'s bag, with the events of it. */
+void osk_quest_item_moves(OskQuestSys *qs, u32 item, s32 count, u32 from, u32 to);
+/* A follower waits where he stands, or comes along again (the WaitingForPlayer value his packages ask for). */
+void osk_quest_actor_waits(OskQuestSys *qs, u32 actor, int on);
 /* T-QUEST8: the player puts `count` of `base` into `container` (a chest, or an actor: planted in a pocket, handed over).
  * Moves the item (inventories and the quest reference of it the player carries) and sends the events of the move. */
 void osk_quest_item_given(OskQuestSys *qs, u32 base, s32 count, u32 container);

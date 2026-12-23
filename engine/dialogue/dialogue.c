@@ -240,12 +240,6 @@ static int quest_ok(u32 quest, u32 speaker) {
 
 static int info_ok(u32 info_form, const OskRecInfo *in, u32 quest, u32 speaker) {
     if ((in->flags & OSK_INFO_F_SAY_ONCE) && osk_quest_info_said(D.qs, info_form)) return 0;
-    if (in->speaker && osk_quest_tables(D.qs)->npc) {
-        /* ANAM speaker: the line belongs to that NPC_ base only */
-        const OskRecRefLoc *l = D.t->refl ? (const OskRecRefLoc *)osk_rec_find(D.t->refl, speaker) : NULL;
-        /* T-QUEST8: for a talking activator it only names whose voice it is (the Augur of Dunlain) */
-        if (l && l->base != in->speaker && !osk_quest_is_talking_activator(D.qs, speaker)) return 0;
-    }
     OskCondCtx ctx = {quest, speaker, PLAYER_REF, NULL, speaker, 1, 0, NULL};
     return osk_quest_cond_eval(D.qs, in->cond, &ctx);
 }
@@ -387,7 +381,9 @@ u64 osk_dialogue_voice_key(u32 info, u32 response_number, u32 speaker, char *pat
     const OskRecInfo *in = info_of(info);
     if (in && !in->voice && in->shared) { info = in->shared; in = info_of(info); } /* shared info: its files */
     if (!in || !in->voice) return 0;
-    u32 vt = osk_dialogue_voice_type(speaker);
+    /* ANAM names whose voice it is, not who may say it: Boethiah out of the mouth of the one slain for her (DA02), the Augur */
+    const OskRecNpc *whose = in->speaker && D.t->npc ? (const OskRecNpc *)osk_rec_find(D.t->npc, in->speaker) : NULL;
+    u32 vt = whose && whose->voice ? whose->voice : osk_dialogue_voice_type(speaker);
     const OskRecVtyp *v = vt && D.t->vtyp ? (const OskRecVtyp *)osk_rec_find(D.t->vtyp, vt) : NULL;
     if (!v) return 0;
     const char *stem = osk_quest_strd(D.qs, in->voice);

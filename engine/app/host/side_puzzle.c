@@ -41,6 +41,12 @@ static int oculory(OskQuestSys *qs, OskSideGoal *g) {
 #define REFUGEE(id) (0xC0000000u | (id))       /* WEJS14's: the afflicted one on the road */
 #define HUNTER(id) (0xB0000000u | (id))        /* whatever WE100's holds: the dead treasure hunter's encounter */
 #define SPARKS 0x2DD2Au
+#define LYDIA 0xA2C94u
+#define HIRE 0xB0EE6u      /* "Follow me. I need your help." */
+#define WAIT_HERE 0x75084u
+#define COME_ON 0x75083u
+#define DO_THIS 0x26E0Eu   /* "I need you to do something." */
+#define PART_WAYS 0x5C80Cu
 #define UNBOUND 0x99F39u
 typedef struct { const char *quest; s16 from, to; u8 how; u32 ref, item; f32 amount; } Step; /* amount: hours or, below 0, seconds */
 static const Step k_steps[] = {
@@ -74,6 +80,9 @@ static const Step k_steps[] = {
     {"DA04", 40, 40, OSK_SIDE_KILL, 0x530C4u, 0, 0}, {"DA04", 40, 40, OSK_SIDE_USE, 0x530C4u, 1, 0},
     {"DA04", 40, 40, OSK_SIDE_USE, 0x5569Fu, 1, 0}, {"DA04", 40, 40, OSK_SIDE_USE, 0x16A19u, 1, 0},
     {"DA04", 40, 40, OSK_SIDE_USE, 0x44CC4u, 1, 0}, {"DA04", 40, 40, OSK_SIDE_USE, 0x99804u, 1, 0},
+    /* somebody who trusts him, led to the pillar and told to touch it */
+    {"DA02", 10, 10, OSK_SIDE_TALK, LYDIA, HIRE, 0}, {"DA02", 10, 10, OSK_SIDE_VISIT, 0x83041u, 1000, 0}, {"DA02", 10, 10, OSK_SIDE_TALK, LYDIA, DO_THIS, 0},
+    {"DA02", 10, 10, OSK_SIDE_ORDER, 0x83041u, 0, 0}, {"DA02", 10, 10, OSK_SIDE_WAIT, 0, 0, -8}, {"DA02", 10, 10, OSK_SIDE_KILL, LYDIA, 0, 0},
     {"DA15", 50, 50, OSK_SIDE_TRIGGER, 0x85C55u, 0, 0}, /* (Sheogorath's tea: over to him) */
     /* the Whispering Door: Hulda's rumour, and the Jarl asked about his child */
     {"DA08", 0, 0, OSK_SIDE_TALK, 0x1A66Eu, 0, 0}, {"DA08", 0, 0, OSK_SIDE_TALK, 0x1A677u, 0, 0},
