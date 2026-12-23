@@ -1845,5 +1845,23 @@ the same spot.
   changed by the combat style against who staggers or blocks, with recovery times and stamina. So creatures make power attacks
   (they never did). The blow that lands is that attack: its damage, stagger and **spell** (poison bites, an atronach's element, a
   giant's stomp, diseases, which went by English creature names before).
-- Each skeleton still has one or two attack clips; the pick hands the event on (`OskActorPickFn`) for a clip per attack.
 - Scenario 24 tests all this. An NPC's power attack can stagger the player: tests that aim switch the combat AI off (`tcai`).
+
+## 1.1: a clip for each attack (lead/1.1-j, 2026-12-24)
+- `shared/include/osk/anim_attacks.h`: which clip each attack event (ATKE) plays, by skeleton folder and by what the hand holds, read from the
+  behaviour graphs. The converter makes them (**anims 8: reconvert animations**; mirrored clips with the game's own pairs of bones), the
+  engine reads them when somebody first fights (`engine/actor/actor_attack.inc.h`).
+- Clips move the attacker by their root motion up to its target, strike at each HitFrame (combinations several times) and run at the weapon's speed.
+- An attack is begun from as far off as its clip carries it (reach + movement, moving ones x 0.9, overrun 128), within the strike angle x 0.67; a
+  blow lands only within the strike angle (`cb_npc_begins`, `cb_in_strike`; TESV.exe 0x815710, 0x8377b0).
+- Chases: who comes no nearer to a waypoint goes straight for the target for a while (2, 4, .. 8 s). `OSK_CHASE_TRACE=1` logs chases, attacks and clips.
+- Scenario 25: 15 kinds fight the player; each must show its clips and land blows.
+
+## 1.1: when enemies strike and guard (lead/1.1-j, 2026-12-24)
+- `engine/actor/actor_fight.inc.h`: every 0.25 s somebody in reach decides to strike, bash or guard, with the original's chances from its combat style
+  (TESV.exe: strike 0x837630, bash 0x837ae0, guard 0x837900; trees 0x8144e0 and 0x7f4bf0). `cb_foe_seen` in app.c tells it each frame
+  what it sees of its foe (`OskActorFoe`: staggered, guarding, swinging, reach, others near).
+- Measured against the original, player standing still, hits a minute: wolf 32, bandit 34 (ours strike 45, 33). `IG_RATE=1` in scenario 25 prints ours.
+- Guarding shows the clips "blockstart" and "blockhit" for the weapon or shield; axes and hammers have their own stance ("stand", "walkarms", "runarms").
+- Not built: special attacks (dual power), no guard against who backs away faster than 128 u/s, power bashes, guards of creatures.
+- Scenario 26 tests guards. Tests that need peace from the wildlife use `tcai`.

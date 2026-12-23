@@ -432,17 +432,17 @@ static void test_bash_and_attack_data(void) { /* TESV.exe FUN_00599aa0; RACE ATK
     const OskHit h = {.weapon_damage = 1.f, .stagger = 1.f, .rng_roll = 1.f};
     CHECK(osk_combat_resolve(&h, NULL, &v, &g).stagger);
     static OskAttackList l; /* what it holds decides, then the chances */
-    const OskAttack cut = {1.f, 1.f, 0.f, 1.f, 0.f, 0.f, 0u, 0u, 0}, strong = {0.5f, 2.f, 1.f, 1.f, 2.f, 0.f, 0x53474u, 0u, 0}, never = {0.f, 9.f, 0.f, 1.f, 0.f, 0.f, 0u, 0u, 0};
-    osk_combat_attack_add(&l, "attackStart", 0u, 0.f, &cut, OSK_HELD_1H);
-    osk_combat_attack_add(&l, "attackPowerStartForward", 4u, 0.f, &strong, OSK_HELD_1H);
-    osk_combat_attack_add(&l, "attackPowerStartH2HCombo", 4u, 0.f, &cut, OSK_HELD_1H);         /* fists: not with a weapon */
-    osk_combat_attack_add(&l, "attackStart2HMSlash", 0u, 0.f, &cut, OSK_HELD_1H);
-    osk_combat_attack_add(&l, "attackPowerStart_MC_1HMRight", 4u, 0.f, &cut, OSK_HELD_1H);     /* from the saddle */
-    osk_combat_attack_add(&l, "attackPowerStart_Sprint", 4u, 0.f, &never, OSK_HELD_1H);
-    osk_combat_attack_add(&l, "attackStartLeftHand", 8u, 0.f, &cut, OSK_HELD_1H);
-    osk_combat_attack_add(&l, "attackStartTail", 0u, 180.f, &cut, OSK_HELD_1H);
-    CHECK(l.n == 2 && l.a[1].kind == OSK_ATTACK_POWER && l.a[1].event == osk_combat_event_id("ATTACKPOWERSTARTFORWARD"));
-    OskAttackMood m = {1.f, 1.f, 1.f, 0, 0, 0};
+    const OskAttack cut = {1.f, 1.f, 0.f, 1.f, 0.f, 0.f, 0.f, 35.f, 0u, 0u, 0}, strong = {0.5f, 2.f, 1.f, 1.f, 2.f, 0.f, 90.f, 35.f, 0x53474u, 0u, 0}, never = {0.f, 9.f, 0.f, 1.f, 0.f, 0.f, 0.f, 35.f, 0u, 0u, 0};
+    osk_combat_attack_add(&l, "attackStart", 0u, &cut, OSK_HELD_1H);
+    osk_combat_attack_add(&l, "attackPowerStartForward", 4u, &strong, OSK_HELD_1H);
+    osk_combat_attack_add(&l, "attackPowerStartH2HCombo", 4u, &cut, OSK_HELD_1H);         /* fists: not with a weapon */
+    osk_combat_attack_add(&l, "attackStart2HMSlash", 0u, &cut, OSK_HELD_1H);
+    osk_combat_attack_add(&l, "attackPowerStart_MC_1HMRight", 4u, &cut, OSK_HELD_1H);     /* from the saddle */
+    osk_combat_attack_add(&l, "attackPowerStart_Sprint", 4u, &never, OSK_HELD_1H);
+    osk_combat_attack_add(&l, "attackStartLeftHand", 8u, &cut, OSK_HELD_1H);
+    osk_combat_attack_add(&l, "attackPowerStartBackward", 4u, &cut, OSK_HELD_1H);
+    CHECK(l.n == 2 && l.a[1].kind == OSK_ATTACK_POWER && l.a[1].event == osk_attack_event_id("ATTACKPOWERSTARTFORWARD"));
+    OskAttackMood m = {1.f, 1.f, 1.f, 0, 0, 0, 0u};
     u32 seed = 7u;
     int n[2] = {0, 0};
     for (int i = 0; i < 4000; i++) { const int k = osk_combat_attack_pick(&l, &m, (f32)i * 3.f, &seed); if (k >= 0) n[k]++; }
@@ -452,12 +452,16 @@ static void test_bash_and_attack_data(void) { /* TESV.exe FUN_00599aa0; RACE ATK
     for (int i = 0; i < 50; i++) CHECK(osk_combat_attack_pick(&l, &m, 1e6f, &seed) == 0); /* it recovers */
     m.tired = 1, l.a[1].ready_at = 0.f;
     for (int i = 0; i < 50; i++) CHECK(osk_combat_attack_pick(&l, &m, 1e6f, &seed) == 0); /* no stamina */
-    m.tired = 0, m.target_staggered = 1, m.staggered = 0.f, m.power_staggered = 2.f;
+    m.tired = 0, m.out = 1u;
+    CHECK(osk_combat_attack_pick(&l, &m, 1e6f, &seed) != 0); /* not from there */
+    l.a[1].ready_at = 0.f, m.out = 0u;
+    CHECK(osk_combat_attack_off(&l.a[1], 80.f) == 10.f && osk_combat_attack_off(&l.a[1], -170.f) == 100.f && osk_combat_attack_off(&l.a[0], 350.f) == 10.f);
+    m.target_staggered = 1, m.staggered = 0.f, m.power_staggered = 2.f;
     CHECK(osk_combat_attack_pick(&l, &m, 1e6f, &seed) == 1);
     CHECK(osk_combat_attack_of(&l, OSK_ATTACK_POWER, &seed)->spell == 0x53474u && osk_combat_attack_of(&l, OSK_ATTACK_LIGHT, &seed)->damage == 1.f);
     CHECK(osk_combat_attack_of(&l, OSK_ATTACK_BASH, &seed)->damage == 0.5f); /* it has none: the default */
     memset(&l, 0, sizeof l); /* a storm atronach's are all of the left hand's kind */
-    osk_combat_attack_add(&l, "attackStart_Attack_Swipe", 8u, 0.f, &cut, OSK_HELD_FISTS);
+    osk_combat_attack_add(&l, "attackStart_Attack_Swipe", 8u, &cut, OSK_HELD_FISTS);
     CHECK(l.n == 1);
 }
 
