@@ -212,6 +212,7 @@ static const Step k_steps[] = {
     {"MS11b", 0, 0, OSK_SIDE_WAIT, 0, 0, 120}, {"MS11b", 0, 0, OSK_SIDE_VISIT, 0x1635Eu, 700, 0}, {"MS11b", 0, 0, OSK_SIDE_VISIT, 0x2A975u, 400, 0}, {"MS11b", 0, 0, OSK_SIDE_WAIT, 0, 0, -20},
     {"MS12b", 0, 0, OSK_SIDE_WAIT, 0, 0, 100}, {"MS12b", 0, 0, OSK_SIDE_VISIT, 0x1635Eu, 700, 0}, {"MS12b", 0, 0, OSK_SIDE_VISIT, 0x2A975u, 400, 0}, {"MS12b", 0, 0, OSK_SIDE_WAIT, 0, 0, -20},
     /* the Pale Lady is woken by who takes the sword from her altar, and laid to rest with it */
+    {"dunFrostmereCryptQST", 76, 89, OSK_SIDE_USE, 0x2A9D2u, 0, 0}, /* (the sword back on its altar) */
     {"dunFrostmereToggleQST", 0, 0, OSK_SIDE_USE, 0x2A926u, 0, 0}, {"dunFrostmereToggleQST", 10, 10, OSK_SIDE_USE, 0x2A9D2u, 0, 0},
     /* a debtor of the Guild's dies while they are to be made to pay */
     /* the Guild's small jobs: told that it is done (Vex, Delvin) */

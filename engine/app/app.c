@@ -7238,7 +7238,7 @@ static int mq_lure_odahviing(f32 at[3]) {
 /* Foes the test player leaves alone: Alduin at Helgen, Odahviing while he is lured into the trap. */
 static int bot_spares(u32 ref) {
     const OskQuestSys *qs = osk_quest_app_sys();
-    return side_yields() || ref == 0x00032db7u || (ref == 0x00045921u && mq_lure_odahviing(NULL)) ||
+    return side_yields() || (osk_side_brain && osk_side_brain->spares && osk_side_brain->spares(ref)) || ref == 0x00032db7u || (ref == 0x00045921u && mq_lure_odahviing(NULL)) ||
            (ref == 0x00039655u && qs && osk_quest_get_stage(qs, 0x00039645u) < 35) || /* Arvel in the web: the web is what he cuts */
            (ref == 0x000198f3u && qs && osk_quest_get_stage(qs, 0x00022F08u) >= 80 && osk_quest_get_stage(qs, 0x00022F08u) < 100) || /* Logrolf, hit by mistake */
            (ref >= 0xC2705u && ref <= 0xC2715u && qs && osk_quest_get_stage(qs, 0x000958B3u) == 20); /* J'zargo's cloak is for them */

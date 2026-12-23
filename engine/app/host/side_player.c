@@ -914,8 +914,27 @@ static int sp_war(OskQuestSys *qs, u32 q, OskSideGoal *g) {
     OSK_LOGI("side: the war: no objective points anywhere (%u)", (unsigned)k);
     return 0;
 }
+/* Gabriella pays more for Gaius Maro killed in one of the cities on his round, and Olava's reading comes of nothing else */
+static int sp_gaius(OskQuestSys *qs, u32 q) {
+    int olava = 0;
+    for (u32 i = 0; i < SP.nline; i++) olava |= SP.line[i] == 0x2E655u;
+    if (!olava || q != 0x1EA55u || osk_quest_ref_dead(qs, 0x44051u) || osk_quest_objective_state(qs, q, 10) != OSK_QOBJ_DISPLAYED) return 0;
+    const u32 at = osk_q_ref_location(qs, 0x44051u);
+    for (u32 c = 0x18A56u; at && c <= 0x18A5Au; c++) if (osk_quest_location_in(qs, at, c)) return 0;
+    return 1;
+}
 /* An open objective names the hour ("Find Helgi after dark", "Meet Falion at dawn"): he waits for it */
 static int sp_hour(OskQuestSys *qs, u32 q, OskSideGoal *g) {
+    if (sp_gaius(qs, q)) { /* (he takes leave of his Faida at Dragon Bridge first, before the player's eyes) */
+        static u32 n;
+        OskScriptValue v = {0};
+        u32 w = 0, c = 0;
+        if (osk_script_form_get_var(qs->vm, q, 0, osk_script_name(qs->vm, "::pScene01_var"), &v) == OSK_OK && !v.v.i && n < 12 && osk_quest_ref_position(qs, 0x44051u, g->pos, &w, &c)) {
+            if (n++ & 1) g->how = OSK_SIDE_WAIT, g->secs = 40.f;
+            else g->how = OSK_SIDE_VISIT, g->ref = 0x44051u, g->item = 200, g->world = c ? 0 : w, g->cell = c;
+        } else g->how = OSK_SIDE_WAIT, g->hours = 3.f;
+        return 1;
+    }
     const OskRecQust *r = &qs->qrows[osk_q_index(qs, q)];
     const OskRecQuestObjective *o = (const OskRecQuestObjective *)osk_q_list(qs->t.qust, r->objectives, 8);
     const f32 now = osk_quest_global(qs, 0x38u);
@@ -1198,6 +1217,7 @@ static int sp_in_battle(OskQuestSys *qs, u32 q) {
 }
 /* the markers; one on a load door means: through it (the Katariah's anchor chain, DB11 15) */
 static u32 sp_targets(OskQuestSys *qs, u32 q, OskQuestTarget *t, u32 cap) {
+    if (sp_gaius(qs, q)) return 0; /* (not here) */
     if (sp_in_battle(qs, q)) return 0; /* (its markers are the levers of the drawbridge he is to keep them from, or the Jarl he may not hit yet) */
     if (q == 0x6F211u && osk_quest_get_stage(qs, q) >= 100) return 0; /* (WIChangeLocation04: he stands before the student with his ward up, nothing more to talk about) */
     u32 n = bot_targets(qs, q, t, cap);
@@ -1249,7 +1269,12 @@ static u32 sp_progress(OskQuestSys *qs, u32 q) {
     of = q;
     return was = h;
 }
-static const OskSideBrain k_brain = {sp_quest, sp_done, sp_targets, osk_q_route_avoid, sp_around, sp_busy, sp_next, sp_choice, sp_said, sp_result, sp_progress, sp_give_up, sp_craft_at, side_puzzle_step, sp_barred};
+/* The Pale Lady is laid to rest with the sword back in its place, when the quest that comes of taking it again is wanted too */
+static int sp_spares(u32 ref) {
+    for (u32 i = 0; ref == 0xD37D5u && i < SP.nline; i++) if (SP.line[i] == 0x2AA57u) return 1;
+    return 0;
+}
+static const OskSideBrain k_brain = {sp_quest, sp_done, sp_targets, osk_q_route_avoid, sp_around, sp_busy, sp_next, sp_choice, sp_said, sp_result, sp_progress, sp_give_up, sp_craft_at, side_puzzle_step, sp_barred, sp_spares};
 void side_player_init(const char *data) { /* after the app is up, for OSK_BOT=mq:... */
     OskQuestSys *qs = osk_quest_app_sys();
     const char *b = getenv("OSK_BOT");

@@ -119,6 +119,7 @@ def start_of(q):
 CUT = {  # (what the game itself can tell, that nothing starts a quest, the test player says: "side: CUT")
     "TG03ActorKillMonitor": "starts when Sabjorn or Mallus dies during TG03, and both are essential all through it",
     "DA02KillObj": "\"Boethiah's Bidding\": only a property of DA02's script names it, and no line of that script uses it",
+    "DB01MiscObjective": "the talk about the jester at Whiterun's stables that shows it is begun by a trigger the game places nowhere (what Cicero himself wants is DB01Misc, a quest without a journal entry)",
     "CR03": "nothing starts it: no node of the story manager, no script, no dialogue",
     "DialogueFollower": "\"... is waiting for you\" is never shown: its script only ever takes the objective down (FollowerFollow), nothing puts it up",
     "FreeformWinterholdA": "Birna's jar, which its last stage asks for, lies only in the developers' own container",

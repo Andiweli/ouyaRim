@@ -46,6 +46,7 @@ typedef struct OskSideBrain {
     int (*craft)(u32 furniture, u32 item);                                    /* through the menu of the bench he used */
     int (*known)(OskQuestSys *qs, u32 quest, u32 ref);                        /* a step of a puzzle he knows the answer of: in its turn only */
     void (*barred)(u32 door);                                                 /* he stood before it: no key of his opens it */
+    int (*spares)(u32 ref);                                                   /* he does not lift a hand against them */
 } OskSideBrain;
 extern const OskSideBrain *osk_side_brain;
 #endif

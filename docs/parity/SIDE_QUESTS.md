@@ -14,21 +14,21 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. From one place to another he goes as by fast travel, whether he has been there or not. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**318 of 366 are played to the end**, 21 more with a hand, 27 are not; 19 are cut.
+**325 of 365 are played to the end**, 18 more with a hand, 22 are not; 20 are cut.
 
-## Companions: 15 of 22
+## Companions: 19 of 22
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
 | C00 | yes | 150 |  |
-| C01 | helped | 200 | helped in a fight: 0009addf out of his reach 25 s, killed |
+| C01 | yes | 200 |  |
 | C02 | yes | 200 |  |
-| C03 | helped | 200 | helped in a fight: fight with 0002516d over 150 s, beaten down to 10% health |
+| C03 | yes | 200 |  |
 | C04 | yes | 200 |  |
-| C05 | helped | 200 | helped in a fight: 0003dda7 out of his reach 25 s, killed |
-| C06 | helped | 200 | helped in a fight: fight with 000dbc1d over 150 s, beaten down to 10% health |
+| C05 | helped | 200 | helped in a fight: 0003e452 out of his reach 25 s, killed |
+| C06 | yes | 200 |  |
 | CR01 | yes |  |  |
-| CR02 | no | 1 | stage 1, not running: 2400 s without a new stage, at (21242 -7454 -3599) cell 00000000 world 0001a26f |
+| CR02 | yes |  |  |
 | CR03 | cut |  | nothing starts it: no node of the story manager, no script, no dialogue |
 | CR04 | yes |  |  |
 | CR05 | yes | 20 |  |
@@ -46,7 +46,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | CompanionsRadiantMiscObjective | cut |  | nothing in the game's data sets another stage of it |
 | C00VilkasTrainingQuest | yes | 200 |  |
 
-## College of Winterhold: 28 of 31
+## College of Winterhold: 29 of 31
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -62,7 +62,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MGRAppJzargo01 | yes | 200 |  |
 | MGRAppOnmund01 | yes | 200 |  |
 | MGRArniel01 | yes | 200 |  |
-| MGRArniel02 | helped | 200 | helped in a fight: 00034811 out of his reach 25 s, killed |
+| MGRArniel02 | yes | 200 |  |
 | MGRArniel03 | yes | 255 |  |
 | MGRArniel04 | yes | 200 |  |
 | MGRRogue | cut |  | nothing in the game's data starts it |
@@ -123,7 +123,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TGTQ03 | yes | 200 |  |
 | TGTQ04 | yes | 200 |  |
 
-## Dark Brotherhood: 35 of 38
+## Dark Brotherhood: 37 of 37
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -158,10 +158,10 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DBSideContract12 | yes | 255 |  |
 | DBrecurring | yes | 200 |  |
 | DarkBrotherhoodSanctuaryRepair | yes | 200 |  |
-| DB01MiscObjective | no |  | did not begin: stage 0, not running: 2400 s without a new stage, at (25203 -4676 -3134) cell 00000000 world 0001a26f |
+| DB01MiscObjective | cut |  | the talk about the jester at Whiterun's stables that shows it is begun by a trigger the game places nowhere (what Cicero himself wants is DB01Misc, a quest without a journal entry) |
 | DB01Objective | yes |  |  |
-| DBOlavaReadingMiscObjective | no |  | did not begin: stage 0, not running: 2400 s without a new stage, at (2467 -1001 -707) cell 000ad5a1 world 0000003c |
-| DBOlavaReadingTreasureObjective | no |  | did not begin |
+| DBOlavaReadingMiscObjective | yes | 255 |  |
+| DBOlavaReadingTreasureObjective | yes | 200 |  |
 | DBRecurringIntroMisc | cut |  | nothing in the game's data starts it |
 | DBTortureTreasureMiscObjective1 | yes | 255 |  |
 | DBTortureTreasureMiscObjective2 | yes | 255 |  |
@@ -186,7 +186,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DA13 | yes | 100 |  |
 | DA14 | yes | 200 |  |
 | DA15 | yes | 200 |  |
-| DA16 | helped | 200 | set down behind the door 11761 units on: no way there on foot |
+| DA16 | helped | 200 | set down behind the door 11776 units on: no way there on foot |
 | DA01Intro | yes | 100 |  |
 | DA03Start | yes | 200 |  |
 | DA07intro | yes |  |  |
@@ -197,7 +197,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DA15Rumor | yes | 20 |  |
 | Da13Intro | yes | 100 |  |
 
-## Holds and towns: 31 of 38
+## Holds and towns: 30 of 38
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -233,15 +233,15 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MS09 | no | 255 | failed at stage 255 |
 | MS10 | yes | 100 |  |
 | MS11 | yes | 105 |  |
-| MS11b | no | 10 | stage 10, running: no way on, at (135007 34655 -12430) cell 00000000 world 0000003c |
-| MS12 | yes | 100 |  |
-| MS12b | no | 60 | stage 60, running: no way on, at (2051 -4779 64) cell 0001678c world 0001691d; open objective: 60 "Return to Quintus Navale" |
+| MS11b | no | 10 | stage 10, running: no way on, at (135007 34647 -12430) cell 00000000 world 0000003c |
+| MS12 | helped | 100 | set down behind the door 1523 units on: no way there on foot |
+| MS12b | no | 60 | stage 60, running: no way on, at (1950 -4673 64) cell 0001678c world 0001691d; open objective: 60 "Return to Quintus Navale" |
 | MS13 | yes | 100 |  |
 | MS14 | yes | 200 |  |
 | NN01 | no | 20 | stage 20, running: no way on, at (111845 -71985 11516) cell 00000000 world 0000003c; open objective: 10 "Collect Crimson Nirnroot in Blackreach  (28/30)" |
 | VC01 | no |  | did not begin: stage 0, running: no way on, at (-35451 65876 -13913) cell 00000000 world 0000003c |
 
-## Dungeons: 18 of 25
+## Dungeons: 19 of 25
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -249,7 +249,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | dunAnsilvundQST | yes | 100 |  |
 | dunBlindCliffQST | yes | 100 |  |
 | dunFrostflowAbyssQST | helped | 100 | set down behind the door 3087 units on: no way there on foot |
-| dunFrostmereToggleQST | no |  | did not begin: stage 0, not running: no way on, at (4429 214 -1899) cell 00000000 world 000c97eb |
+| dunFrostmereToggleQST | yes | 20 |  |
 | dunMistwatchQST | yes | 100 |  |
 | dunMossMotherQST | yes | 60 |  |
 | dunNilheimQST | yes | 100 |  |
