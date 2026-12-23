@@ -7,7 +7,7 @@
 #include "game/game_math.h"
 
 #define MOUNT_RESUME_DIST 256.f /* the rider of a saved game is in the saddle, not further from the horse */
-/* How the original's horse answers the stick, measured in it (docs/riding.md) */
+/* How the original's horse answers the stick, measured in it (docs/riding/README.md) */
 #define TURN_EASE 20.0f    /* 1/s: at its full rate to within a few degrees */
 #define TURN_ACCEL 20.0f   /* radians/s per second: 0.12 s until it turns at its full rate; it stops at once */
 #define SPEED_UP 800.0f    /* units/s per second */

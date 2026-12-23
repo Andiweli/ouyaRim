@@ -1,5 +1,5 @@
 /* The horse under the player (engine/game/mount.c) and what horse and rider play (engine/game/ride.c). Speeds, turning and
- * times are the original's (docs/riding.md). */
+ * times are the original's (docs/riding/README.md). */
 #include "game_test.h"
 
 #include "game/mount.h"

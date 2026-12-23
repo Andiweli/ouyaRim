@@ -1,5 +1,6 @@
 # Fighting from the saddle: the rider's clips of the game's last update (Update.bsa; horses.osk).
 skeleton meshes/actors/character/character assets/skeleton.hkx
+project meshes/actors/character/character assets/skeleton.hkx DefaultMale.txt meshes/actors/character
 anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/patch/mc_1hm_idle.hkx
 anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/patch/mc_1hm_walkforward.hkx
 anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/patch/mc_1hm_trotforward.hkx
