@@ -449,7 +449,7 @@ static int res_prepare(u32 r) {
     memset(&rp, 0, sizeof rp);
     rp.width = k_res[r][0];
     rp.height = k_res[r][1];
-    rp.scenesPerFrame = 1;
+    rp.scenesPerFrame = 2; /* the world's, and the HUD's after a blur (gfx_post.c) */
     rp.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
     rp.driverMemBlock = -1;
     int e = sceGxmCreateRenderTarget(&rp, &g_gfx.rt_res[r]);
@@ -606,7 +606,7 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     memset(&rp, 0, sizeof rp);
     rp.width = GFX_W;
     rp.height = GFX_H;
-    rp.scenesPerFrame = 1;
+    rp.scenesPerFrame = 2; /* the world's, and the HUD's after a blur (gfx_post.c) */
     rp.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
     rp.driverMemBlock = -1;
     CHECK(sceGxmCreateRenderTarget(&rp, &g_gfx.rt_res[0]), "sceGxmCreateRenderTarget");
@@ -741,6 +741,7 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     if (gfx_programs_init() < 0) return OSK_ERR_GPU;
     if (gfx_resources_init() < 0) return OSK_ERR_NOMEM;
     if (gfx_text_init() < 0) return OSK_ERR_GPU;
+    gfx_post_init();
     gfx_decal_init();
     if (gfx_sky_init() < 0) return OSK_ERR_NOMEM;
     if (gfx_shadow_init() < 0) GFX_LOGE("shadow: init failed, continuing without near shadows");
@@ -900,6 +901,7 @@ void osk_gfx_shutdown(void) {
     sceGxmDisplayQueueFinish();
     sceGxmFinish(g_gfx.ctx);
     gfx_shadow_shutdown();
+    gfx_post_shutdown();
     gfx_localmap_shutdown(); /* its UI images and pictures go back before the texture tables do */
     gfx_submit_shutdown();
     gfx_text_shutdown();
@@ -1000,6 +1002,14 @@ static OskLumaMeter s_luma; /* noted by the thread that draws, read by the game 
 void osk_gfx_end_frame(void) {
     if (!g_gfx.in_scene) return;
     osk_luma_cover(&s_luma, g_gfx.frame, g_gfx.overlay, g_gfx.fade);
+    if (gfx_post_wanted()) {
+        sceGxmEndScene(g_gfx.ctx, NULL, NULL);
+        gfx_post_copy();
+        sceGxmBeginScene(g_gfx.ctx, 0, g_gfx.rt, NULL, NULL, g_gfx.disp_sync[g_gfx.back], &g_gfx.disp_surf[g_gfx.back], &g_gfx.depth);
+        sceGxmSetViewport(g_gfx.ctx, g_gfx.rw * 0.5f, g_gfx.rw * 0.5f, g_gfx.rh * 0.5f, -(f32)g_gfx.rh * 0.5f, 0.0f, 1.0f);
+        gfx_state_reset();
+        gfx_post_mix();
+    }
     gfx_fade_screen();
     gfx_text_flush();
 

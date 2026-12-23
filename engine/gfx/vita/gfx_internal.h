@@ -647,6 +647,7 @@ typedef struct GfxState {
     u32 split_measure_frame;            /* T-D1: frame whose DRAW_SPLIT draws count shared vertices (0 = none) */
     u32 split_unique_verts, split_extra_verts; /* T-D1: result of that frame (persistent) */
     f32 fade;            /* osk_gfx_fade: black overlay alpha, 0 = off */
+    OskPostFx post;      /* osk_gfx_post */
     f32 overlay[4];      /* osk_gfx_overlay: colour overlay (rgba) under the black one, 0 alpha = off */
 
     /* diagnostics (E4) */
@@ -756,6 +757,11 @@ void gfx_shadow_shutdown(void);
 void gfx_submit_shutdown(void);
 u32 gfx_release_frame(void);     /* gfx_gxm.c: fence stamp for memory released now (deferred frees, material blocks) */  /* light-box cache + scratch */
 void gfx_text_shutdown(void);    /* T-RT UI recording buffer */
+void gfx_post_init(void); /* gfx_post.c: radial blur, blur */
+void gfx_post_shutdown(void);
+int gfx_post_wanted(void);
+void gfx_post_copy(void);
+void gfx_post_mix(void);
 void gfx_localmap_shutdown(void); /* local / world map pictures + render target */
 int gfx_rt_render_side(void);    /* gfx_rt.c: caller owns the open scene (render thread, or no T-RT) */
 void gfx_shadow_set_inputs(const OskFrameView *view, const OskDrawList *list);

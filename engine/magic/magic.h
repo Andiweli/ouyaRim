@@ -214,6 +214,7 @@ typedef struct OskMagicSpell {
     u64 art_proj_dual;
     const struct OskMagicHazardDef *hazard; /* ground hazard the spell leaves (walls, Blizzard), NULL none */
     OskMagicMark mark;       /* appended */
+    u32 expl;                /* appended: the EXPL it ends in, 0 none */
 } OskMagicSpell;
 enum { OSK_MAGIC_BY_STAFF = 1, OSK_MAGIC_BY_SCROLL = 2 }; /* a staff's enchantment (its charge), a scroll (used up) */
 enum { OSK_MAGIC_ART_ON = 0x1, OSK_MAGIC_ART_CHECKED = 0x80 };

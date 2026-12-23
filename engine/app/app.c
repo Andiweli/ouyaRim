@@ -3093,6 +3093,7 @@ static int quest_shout_words(const u32 words[3]);                    /* T-QUEST5
 static int quest_shout_learned(const u32 words[3]);                  /* a word of it was taught, unlocked or not */
 static u32 app_on_shout(u32 shout, u32 level, u32 spell, const f32 dir[3], u32 *reached, u32 cap); /* T-QUEST6 */
 static void app_on_blast(const f32 pos[3], int area);
+static void app_on_explosion(u32 expl, const f32 pos[3]);
 static int app_unlock_shout(u32 shout_form, const u32 words[3]);
 static void app_magic_special(u32 target_ref, const OskMagicSpecialEvent *e);
 static void app_disarm(u32 ref);
@@ -3462,7 +3463,7 @@ static void combat_init(void) {
                            A.audio_ok, cb_magic_hit, quest_on_cast, quest_on_effect, quest_on_equip_shout,
                            quest_shout_words, app_on_shout, osk_app_has_perk, app_unlock_shout, app_magic_special,
                            app_on_ability_changed, osk_ui_notice, app_magic_aim_ref, app_magic_guide_path, app_magic_actor_flags, app_on_blast, quest_shout_learned,
-                           quest_on_word_unlocked, quest_on_effect_ex, quest_on_effect_over, app_mark, app_magic_foe};
+                           quest_on_word_unlocked, quest_on_effect_ex, quest_on_effect_over, app_mark, app_magic_foe, app_on_explosion};
         app_magic_init(&mi);
         osk_ui_set_book_hook(read_book);
         osk_ui_set_equip_hook(quest_on_equip_item); /* T-QUEST8 */
@@ -3688,6 +3689,7 @@ static void scene_switches(OskAppFrame *F) {
 }
 static f32 qcb_perk_entry(void *user, u32 actor, int entry, u32 target, f32 value);
 #include "app/app_worn.inc.h"
+#include "app/app_flash.inc.h"
 #include "app/app_visual.inc.h"
 /* How actors look by what they are: a ghost's or a conjured creature's abilities make it see-through and put a film of light
  * over it. Looked up once per actor, when it is first there; what scripts do to it later comes with OSK_QDO_ALPHA. */
@@ -6055,6 +6057,7 @@ static void cb_npc_hit_player(void *user, u32 ref) {
 static void cb_npc_strikes_player(OskCombatant *c, const f32 p[3]) {
     OskHit h = cb_npc_blow(c, 1.f, 1);
     const OskBlow blow = cb_npc_perks(c, 0x14u, &h);
+    flash_blow(p);
     OskHitResult r = osk_pcombat_take_blow(&CB.pc, &h, &blow, p, &A.player, &CB.gmst);
     cb_npc_perk_spell(&blow, &h, &r);
     if (!r.killed) (void)cb_npc_edge(c, 0x14u, &r); /* (his death: osk_pcombat_step sees it) */
@@ -6601,7 +6604,7 @@ static int cb_trap_shot_lands(const OskArrowHit *h, u32 weap, u32 ench) {
         OskHit ah;
         memset(&ah, 0, sizeof ah);
         ah.kind = OSK_HIT_ARROW, ah.weapon_damage = h->damage, ah.npc_attacker = 1;
-        osk_pcombat_take_hit(&CB.pc, &ah, from, &A.player, &CB.gmst);
+        flash_blow(from), osk_pcombat_take_hit(&CB.pc, &ah, from, &A.player, &CB.gmst);
     } else if (h->damage > 0.f) live_av_set(who, OSK_AV_IDX_HEALTH, OSK_QAV_MOD, -h->damage * osk_difficulty_dealt); /* (as any blow: who loses the health counts) */
     if (ench) s_script_caster = h->shooter, app_magic_enchant_strike(h->shooter, ench, who, script_spell_hit);
     quest_hit(who, h->shooter, weap, cb_projectile(h->ammo), 0);
@@ -6641,7 +6644,7 @@ static int cb_arrow_lands(const OskArrowHit *h) {
             ah.weapon_damage = h->damage;
             ah.skill = h->shooter_skill;
             ah.npc_attacker = 1;
-            osk_pcombat_take_hit(&CB.pc, &ah, from, &A.player, &CB.gmst);
+            flash_blow(from), osk_pcombat_take_hit(&CB.pc, &ah, from, &A.player, &CB.gmst);
             quest_hit(0x14u, h->shooter, 0, cb_projectile(h->ammo), 0);
         }
         return 1;
@@ -7265,6 +7268,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
     /* (the player's last landing and breath are not taken again while the player does not move) */
     CB.pc.first_person = A.camera.mode == OSK_CAMERA_FIRST;
     osk_pcombat_update(&CB.pc, frozen || free_cam ? NULL : in, &A.settings, frozen || free_cam ? NULL : &A.player, frozen ? 0.f : pdt, &CB.gmst);
+    if (!frozen) flash_frame(dt);
     osk_pcombat_sync_player(&CB.pc, &A.player);
     A.player.holds = CB.weapon_anim >= 1 && CB.weapon_anim <= 4 ? OSK_MOVE_1H : CB.weapon_anim == 8 || app_magic_held(1) ? OSK_MOVE_MAGIC : 0;
     A.player.move_mult = osk_combat_speed_mult(100.f + CB.speed_mod + app_magic_av_bonus(0, 30)); /* (what he drank; frost) */
@@ -8302,6 +8306,7 @@ static void quest_npc_combat(u32 actor, u32 target, int state) {
 static OskFrameView s_aim_view; /* this frame's camera (quest_step) */
 static void quest_on_cast(u32 spell) {
     app_detect_spell(spell);
+    flash_cast(app_magic_cast_imod(spell));
     OskQuestSys *qs = osk_quest_app_sys();
     if (!qs) return;
     osk_quest_spell_cast(qs, 0x14u, spell);
@@ -8330,7 +8335,7 @@ static void quest_on_effect(u32 ref, u32 spell, u32 mgef) {
     if (qs) osk_quest_magic_effect_applied(qs, ref, 0x14u, mgef);
 }
 static void quest_on_effect_ex(u32 ref, u32 spell, u32 mgef, u32 caster, f32 duration, f32 magnitude) {
-    (void)spell;
+    if (ref == 0x14u && app_magic_hurts(spell, mgef)) flash_pain();
     OskQuestSys *qs = osk_quest_app_sys();
     if (qs) osk_quest_magic_effect_applied_ex(qs, ref, caster, mgef, duration, magnitude);
 }
@@ -8420,6 +8425,10 @@ static int quest_shout_learned(const u32 words[3]) {
 static struct { f32 sky_t; u32 sky_weather; } SH;
 static void app_on_blast(const f32 pos[3], int area) { /* a spell goes off */
     osk_camera_shake_at(&A.camera, pos, area ? 1600.f : 700.f, area ? 0.5f : 0.25f, area ? 0.45f : 0.25f);
+}
+static void app_on_explosion(u32 expl, const f32 pos[3]) {
+    OskRecExpl e;
+    if (app_magic_explosion(expl, &e)) flash_explosion(e.imod, e.is_radius, pos);
 }
 static u32 app_on_shout(u32 shout, u32 level, u32 spell, const f32 dir[3], u32 *reached, u32 cap) {
     static const f32 sprint_to[3] = {1000.f, 1500.f, 2000.f}; /* the root motion of WhirlwindSprint_Medium, _Long and _Longest (VoiceWhirlwindSprint*, IDLE) */
@@ -9073,6 +9082,7 @@ static void qg_presentation_reset(void) { /* a new game or a loaded one: nothing
     QG.cart_hud = 0;
     s_hide_fp_geometry = 0;
     osk_imod_reset();
+    flash_reset();
     QG.fade = QG.fade_to = QG.fade_wait = 0.f;
     osk_camera_shake_stop(&A.camera);
     osk_ui_titles(0);
@@ -11142,6 +11152,7 @@ static int script_explode(u32 expl, const f32 pos[3], u32 by) {
         const OskSoundDesc *d = snd ? osk_audio_find_desc(snd) : NULL;
         if (d) osk_audio_play_desc(d, pos, 1.f);
     }
+    flash_explosion(e.imod, e.is_radius, pos);
     const f32 from[3] = {pos[0], pos[1], pos[2] + 16.f};
     u32 hit[32], n = 0;
     f32 share[32]; /* of it: 1 in the middle, none at the edge (TESV.exe 0x599760) */
@@ -16284,7 +16295,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     else DR.target = NULL, DR.target_ref = DR.target_dest = DR.swing = 0;
     autoscript_frame(rdt);
     { /* imagespace modifiers (scripts' ImageSpaceModifier): into the env grade / sun / sky, and the screen overlay */
-        const u32 live = osk_imod_update(app_paused() ? 0.f : rdt, &s_imod, F->overlay);
+        const u32 live = osk_imod_update(app_paused() ? 0.f : rdt, F->view.view_proj, &s_imod, F->overlay, &F->post);
 #ifndef __vita__
         /* no overlay pass off the Vita (tools render the view only): the fade colour goes into the grade */
         memcpy(s_imod.fade, F->overlay, sizeof s_imod.fade);
@@ -17800,6 +17811,10 @@ static int con_command(void *u, const char *cmd, u32 ref, int argc, const char *
         return 1;
     }
     if (!strcmp(cmd, "removespell")) return con_spell(ref, form, 0);
+    if (!strcmp(cmd, "imod") || !strcmp(cmd, "rimod")) {
+        osk_imod_op(*cmd == 'r' ? OSK_IMOD_REMOVE : OSK_IMOD_APPLY, form, 0, 1.f);
+        return 1;
+    }
     if (!strcmp(cmd, "removeperk")) return con_is_player(ref) ? con_remove_perk(form) : osk_quest_set_perk(osk_quest_app_sys(), ref, form, 0);
     if (!strcmp(cmd, "addshout")) {
         if (!qs || !con_is_player(ref) || !ui_row("SHOU", form, &(OskRecShou){0}, sizeof(OskRecShou))) return 0;

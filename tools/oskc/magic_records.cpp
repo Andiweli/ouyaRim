@@ -436,6 +436,7 @@ void convert_magic_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
             e.is_radius = rdf(q + 36);
             if (x->size >= 48) e.flags = rd32(q + 44);
         }
+        e.imod = sref(r, d, "MNAM");
         expl.add(r.form_id, e);
         st.expl++;
     });
@@ -588,6 +589,16 @@ void convert_magic_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
             scalar(tag("RNAM"), OSK_IMAD_RADIAL);
             scalar(tag("WNAM"), OSK_IMAD_DOF);
             scalar(tag("NAM4"), OSK_IMAD_MOTION);
+            if (std::any_of(keys.begin(), keys.end(), [](const OskRecImadKey &k) { return k.track == OSK_IMAD_RADIAL; })) {
+                scalar(tag("SNAM"), OSK_IMAD_RADIAL_UP);
+                scalar(tag("UNAM"), OSK_IMAD_RADIAL_START);
+                scalar(tag("NAM1"), OSK_IMAD_RADIAL_DOWN);
+                scalar(tag("NAM2"), OSK_IMAD_RADIAL_DOWN_START);
+                const Subrecord *c = d.find(tag("DNAM"));
+                if (c && c->size >= 212 && rd32(c->data + 200)) x.flags |= OSK_IMAD_F_TARGET;
+                if (c && c->size >= 212 && !rd32(c->data + 200) && (rdf(c->data + 204) != 0.5f || rdf(c->data + 208) != 0.5f))
+                    keys.push_back({OSK_IMAD_RADIAL_CENTER, 0.f, {rdf(c->data + 204), rdf(c->data + 208), 0, 0}});
+            }
             // mult / add pairs: subrecord "<i>IAD" (mult) and "<i + 0x40>IAD" (add), i = HDR / cinematic index
             static const struct { u8 i; u32 track; } kPairs[] = {
                 {0, OSK_IMAD_EYE_ADAPT}, {1, OSK_IMAD_BLOOM_RADIUS}, {2, OSK_IMAD_BLOOM_THRESHOLD}, {3, OSK_IMAD_BLOOM_SCALE},

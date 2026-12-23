@@ -266,6 +266,7 @@ void gxs_frame(const OskAppFrame *F, u32 frame) {
     else if (!rt) osk_gfx_submit(&F->view, (OskDrawList *)(uintptr_t)&F->draws);
     osk_gfx_fade(F->fade);
     osk_gfx_overlay(F->overlay);
+    osk_gfx_post(&F->post);
     if (local) osk_gfx_ui_quad(local, 100.f, 100.f, 640.f, 368.f, 0.f, 0.f, 1.f, 1.f, 0xffffffffu);
     hud_draw();
     if (rt) osk_gfx_rt_kick(&F->view, &F->draws);
