@@ -658,7 +658,18 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
         auto own = npcs.find(npc);
         if (own == npcs.end()) return {};
         auto pi = A.look_parts.find(npc);
-        const actors::LookParts parts = pi != A.look_parts.end() ? pi->second : actors::LookParts{npc, npc, npc};
+        // (one who looks like somebody else has no look of its own: its templates are followed here)
+        auto from = [&](u16 bit) {
+            u32 f = npc;
+            for (int k = 0; k < 8; k++) {
+                auto it = npcs.find(f);
+                if (it == npcs.end() || !(it->second.tflags & bit) || !it->second.tplt) break;
+                f = it->second.tplt;
+            }
+            return f;
+        };
+        const actors::LookParts parts = pi != A.look_parts.end() ? pi->second : actors::LookParts{from(0x100), from(0x10), from(0x2)};
+        if (!npcs.count(parts.inventory)) return {};  // a levelled list: dressed at run time
         auto part = [&](u32 f) -> const Npc & { auto it = npcs.find(f); return it == npcs.end() ? own->second : it->second; };
         const Npc &inv = part(parts.inventory);
         for (u32 f : inv.items) loot_meshes(f);
@@ -714,22 +725,8 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
         const u32 *keys = (const u32 *)(pl.bytes.data() + nh->keys_offset);
         armed.insert(armed.end(), keys, keys + nh->count);
     }
-    for (u32 npc : armed) {
-        if (!att_done.insert(npc).second) continue;
-        if (npc == 0x000AA7D6u) {  // Helgen's headsman: his axe comes with his clips (ANIO) in the game
-            // issue #4: ANIO AnimObjectExecutionerAxe's own model: the same axe (vertex for vertex as
-            // weapons/executioner/executioneraxe.nif) plus BloodFx, its blood after the chop (SLSF2 Weapon_Blood)
-            const char *axe = "meshes/animobjects/animobjectexecutioneraxeroot.nif";
-            u64 k = osk_path_key(axe);
-            std::vector<u32> flat = {(u32)k, (u32)(k >> 32), osk_anim_name_hash("AnimObjectR"), 0xBE25Eu};
-            att_t.add(npc, att_t.list(flat, 4));
-            att_meshes.insert(axe);
-            S.attach_npcs++;
-            continue;
-        }
-        const Held held = held_by(npc);
+    auto add_held = [&](u32 npc, u32 look, const Held &held) {  // look: whose outfit it wears
         const u32 best = held.weapon;
-        if (!best && !held.staff) continue;
         std::vector<u32> flat;
         if (best) {
             const Weap &w = weaps[best];
@@ -738,7 +735,7 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
             att_meshes.insert(w.model);
         }
         // the shield of the inventory (an outfit's is in the look)
-        if (held.shield && !(A.look_slots[npc] & 0x200u)) {
+        if (held.shield && !(A.look_slots[look] & 0x200u)) {
             const std::string &m = A.shields[held.shield];
             const u64 sk = osk_path_key(m.c_str());
             flat.insert(flat.end(), {(u32)sk, (u32)(sk >> 32), osk_anim_name_hash("SHIELD"), held.shield});
@@ -755,6 +752,38 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
         }
         att_t.add(npc, att_t.list(flat, 4));
         S.attach_npcs++;
+    };
+    for (u32 npc : armed) {
+        if (!att_done.insert(npc).second) continue;
+        if (npc == 0x000AA7D6u) {  // Helgen's headsman: his axe comes with his clips (ANIO) in the game
+            // issue #4: ANIO AnimObjectExecutionerAxe's own model: the same axe (vertex for vertex as
+            // weapons/executioner/executioneraxe.nif) plus BloodFx, its blood after the chop (SLSF2 Weapon_Blood)
+            const char *axe = "meshes/animobjects/animobjectexecutioneraxeroot.nif";
+            u64 k = osk_path_key(axe);
+            std::vector<u32> flat = {(u32)k, (u32)(k >> 32), osk_anim_name_hash("AnimObjectR"), 0xBE25Eu};
+            att_t.add(npc, att_t.list(flat, 4));
+            att_meshes.insert(axe);
+            S.attach_npcs++;
+            continue;
+        }
+        const Held held = held_by(npc);
+        if (held.weapon || held.staff) add_held(npc, npc, held);
+    }
+    // People who look like another NPC_ and carry their own things (dragon priests with a staff): a row under their own form
+    // where it differs from the other's; an empty one where they carry nothing to fight with.
+    std::map<u32, u32> like;
+    for (const auto &kv : npcs)
+        if ((kv.second.tflags & 1) && !(kv.second.tflags & 0x100) && kv.second.tplt && !att_done.count(kv.first)) like[kv.first] = 0;
+    for (u32 i = 0; i < ah->count; i++)
+        if (arows[i].base != arows[i].npc && like.count(arows[i].base)) like[arows[i].base] = arows[i].npc;
+    for (auto &kv : like) {
+        u32 look = kv.second ? kv.second : kv.first;
+        for (int k = 0; !kv.second && k < 8 && npcs.count(look) && (npcs[look].tflags & 1) && npcs[look].tplt; k++) look = npcs[look].tplt;
+        if (!npcs.count(look)) continue;  // looks picked from a levelled list
+        const Held own = held_by(kv.first), its = held_by(look);
+        if (own.weapon == its.weapon && own.shield == its.shield && own.ammo == its.ammo && own.staff == its.staff) continue;
+        add_held(kv.first, look, own);
+        S.attach_own++;
     }
     for (u32 npc : A.gear) {  // what the game may give the people it picks from levelled lists
         auto n = npcs.find(npc);
@@ -809,8 +838,8 @@ bool convert_packages(const esm::LoadOrder &lo, actors::Result &A, std::vector<s
     appendf(rep, "\nASCH: %d scheduled actors (%d move between cells or > 1024 u), %d entries (%d stay), %d unresolved entries dropped\n",
             S.sched_actors, S.sched_moving, S.sched_entries, S.entries_stay, S.entries_unresolved);
     appendf(rep, "ADOR: %d door links (cells used by schedules: %zu); XTEL doors in load order %zu\n", S.doors, used_cells.size(), doors.size());
-    appendf(rep, "ATTA: %d NPC looks with a sheathed weapon (%d also with a shield of their inventory, %d with a staff); %d static attachment meshes (weapons + NPCA shields) -> "
-            "actors_static_needed.txt\n", S.attach_npcs, S.attach_shields, S.attach_staffs, S.attach_meshes);
+    appendf(rep, "ATTA: %d NPC looks with a sheathed weapon (%d of people who look like another NPC_; %d also with a shield of their inventory, %d with a staff); %d static attachment meshes (weapons + NPCA shields) -> "
+            "actors_static_needed.txt\n", S.attach_npcs, S.attach_own, S.attach_shields, S.attach_staffs, S.attach_meshes);
     if (stats_out) *stats_out = S;
     return true;
 }

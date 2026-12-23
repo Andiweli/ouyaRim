@@ -3010,7 +3010,7 @@ static u32 app_dynamic_look_base(u32 base) {
     if (look != base) OSK_LOGI("app: made actor base %08x has no look; shown as %08x (race %08x)", (unsigned)base, (unsigned)look, (unsigned)race);
     return look;
 }
-static void app_add_dynamic(u32 ref, u32 base) { osk_actors_add_dynamic(ref, app_dynamic_look_base(base)); }
+static void app_add_dynamic(u32 ref, u32 base) { osk_actors_add_dynamic(ref, app_dynamic_look_base(base)), osk_actors_dynamic_own(ref, base); }
 
 static void cb_npc_hit_player(void *user, u32 ref);
 static void cb_combat_event(void *user, u32 ref, u32 ev, u32 form, const f32 pos[3]);

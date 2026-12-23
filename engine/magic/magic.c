@@ -2198,9 +2198,17 @@ static void npc_release(OskMagic *m, const OskMagicSpell *s, u32 caster, const f
         spawn_projectile_ex(m, s, origin, dir, 1, 0)->caster = caster;
     } else { /* beam / flame / target actor / contact: hitscan */
         const f32 range = s->delivery == OSK_DELIVERY_CONTACT ? 192.f : (s->proj.range > 0.f ? s->proj.range : 2048.f);
-        f32 d;
+        f32 d = range;
         u32 tid;
-        if (ray_target(m, caster, origin, dir, range, s->proj.radius > 0.f ? s->proj.radius : 10.f, &d, &tid) >= 0) {
+        const int hit = ray_target(m, caster, origin, dir, range, s->proj.radius > 0.f ? s->proj.radius : 10.f, &d, &tid);
+        if (t & OSK_PROJ_BEAM) { /* to be seen: the oldest makes room */
+            u32 k = 0;
+            for (u32 i = 1; i < OSK_MAGIC_NPC_FLASH; i++)
+                if (m->npc_flash[i].t < m->npc_flash[k].t) k = i;
+            m->npc_flash[k].t = OSK_MAGIC_FLASH_S, m->npc_flash[k].len = d > 1.f ? d : range;
+            memcpy(m->npc_flash[k].origin, origin, 12), memcpy(m->npc_flash[k].dir, dir, 12);
+        }
+        if (hit >= 0) {
             f32 hp[3];
             madd(hp, origin, dir, d);
             apply_ex(m, s, caster, tid, 1.f, 0, ALL_EFFECTS, hp, dir, 1);
@@ -2280,6 +2288,8 @@ const OskMagicNpcCast *osk_magic_npc_get(const OskMagic *m, u32 caster, int hand
 
 /* One frame of every NPC's held cast: magicka per second (the NPC cost), then the stream, ward or self spell. */
 static void update_npc_casts(OskMagic *m, f32 dt) {
+    for (u32 i = 0; i < OSK_MAGIC_NPC_FLASH; i++)
+        if (m->npc_flash[i].t > 0.f) m->npc_flash[i].t -= dt;
     for (u32 i = 0; i < OSK_MAGIC_MAX_NPC; i++) {
         OskMagicNpcCast *c = &m->npc[i];
         if (!c->live) continue;

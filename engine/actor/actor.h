@@ -876,6 +876,7 @@ u32 osk_actors_weapon_blood_near(const f32 pos[3], f32 radius, u32 except);
  * spawn candidates like the location's own placements. The list is copied (max 64); replace it whenever it changes. */
 /* An actor a script made (PlaceActorAtMe; form ids FFxxxxxx) of this NPC_: it can be a visitor now. */
 void osk_actors_add_dynamic(u32 ref, u32 base);
+void osk_actors_dynamic_own(u32 ref, u32 npc); /* the NPC_ it is, when `base` only lent it the look */
 void osk_actors_set_visitors(const u32 *refs, u32 n);
 
 /* Worn armour of an NPC from its resolved outfit (NPCA mesh list ARMA -> ARMO through the ARMO table's addon lists,
