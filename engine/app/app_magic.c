@@ -27,6 +27,7 @@
 #include "magic/magic_data.h"
 #include "quest/quest.h"
 #include "ui/ui.h"
+#include "core/say.h"
 #include <osk/records_magic.h>
 #include "magic/magic_fx.h"
 #include "dialogue/dialogue.h"
@@ -405,7 +406,7 @@ static void magic_notice(const char *msg) {
     if (!msg || !msg[0]) return;
     snprintf(M.last_notice, sizeof M.last_notice, "%s", msg);
     M.notice_t = 3.f;
-    if (M.on_notice) M.on_notice(msg);
+    if (M.on_notice) M.on_notice(osk_say(msg));
 }
 
 void app_magic_set_frame_mods(int in_combat, f32 shout_cd_mult, f32 rest_pct, f32 ill_pct) {

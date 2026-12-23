@@ -6,6 +6,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static struct { char type[5]; u8 open; OskRecLookup t; } s_tab[64];
@@ -32,12 +33,59 @@ const OskRecLookup *ui_tab(const char type[5]) {
     }
     return NULL;
 }
-static struct { const char *name; char text[164]; } s_text[96];
+static struct { const char *name; char text[164]; } s_text[112];
+#include "ui/ui_say.inc.h"
+static char *s_said[OSK_ARRAY_COUNT(k_say)]; /* "" = as in the code */
+static u8 s_say_head[64], s_say_next[OSK_ARRAY_COUNT(k_say)]; /* 1 + index, by length and first letter */
+static int s_say_ready;
+static int same_values(const char *a, const char *b) { /* both take the same values in the same order ("%s", "%i") */
+    for (;; a++, b++) {
+        a = strchr(a, '%'), b = strchr(b, '%');
+        if (!a || !b) return !a && !b;
+        a += 1u + strspn(a + 1, "0123456789.l"), b += 1u + strspn(b + 1, "0123456789.l");
+        if (*a != *b && !((*a == 'd' || *a == 'i') && (*b == 'd' || *b == 'i'))) return 0;
+        if (!*a) return 1;
+    }
+}
+static u32 say_slot(const char *s, size_t n) { return (u32)(n * 7u + (u8)s[0] + 3u * (u8)s[n - 1u]) & 63u; }
+const char *ui_say(const char *en) {
+    const size_t n = en ? strlen(en) : 0;
+    if (n < 2u || n > 130u) return en;
+    if (!s_say_ready) {
+        OSK_STATIC_ASSERT(OSK_ARRAY_COUNT(k_say) < 255, "s_say_next");
+        for (u32 i = 0; i < OSK_ARRAY_COUNT(k_say); i++) {
+            u8 *h = &s_say_head[say_slot(k_say[i].en, strlen(k_say[i].en))];
+            s_say_next[i] = *h, *h = (u8)(i + 1u);
+        }
+        s_say_ready = 1;
+    }
+    for (u32 k = s_say_head[say_slot(en, n)]; k; k = s_say_next[k - 1u]) {
+        if (strcmp(k_say[k - 1u].en, en)) continue;
+        if (!s_said[k - 1u]) {
+            char t[256], o[256];
+            u32 w = 0;
+            OskRecGmst g;
+            if (!ui_tab("GMST")) return en;
+            t[0] = 0;
+            if (ui_row("GMST", osk_rec_edid_hash(k_say[k - 1u].gmst), &g, sizeof g) && g.type == 's') ui_strp(g.v.s, t, sizeof t);
+            for (const char *p = t; *p; p++) { /* without the colour tags ("Steal") and carriage returns */
+                if (*p == '<' && strchr(p, '>')) p = strchr(p, '>');
+                else if (*p != '\r') o[w++] = *p;
+            }
+            o[w] = 0;
+            if (!same_values(en, o)) o[0] = 0;
+            if (!(s_said[k - 1u] = strdup(o))) return en;
+        }
+        return s_said[k - 1u][0] ? s_said[k - 1u] : en;
+    }
+    return en;
+}
 void ui_data_reset(void) {
     for (u32 i = 0; i < OSK_ARRAY_COUNT(s_tab); i++) {
         if (s_tab[i].open) osk_rec_lookup_close(&s_tab[i].t);
     }
     memset(s_text, 0, sizeof s_text);
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(s_said); i++) free(s_said[i]), s_said[i] = NULL;
     memset(s_tab, 0, sizeof s_tab);
     memset(s_tab_cache, 0, sizeof s_tab_cache);
 }

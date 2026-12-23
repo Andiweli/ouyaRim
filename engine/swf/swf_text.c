@@ -26,14 +26,9 @@ static int font_index(P *p, const char *name, int dflt) {
     return dflt;
 }
 static u32 utf8(const char **s, const char *end) {
-    const u8 *c = (const u8 *)*s;
-    u32 n = c[0] < 0x80 ? 1 : c[0] < 0xE0 ? 2 : c[0] < 0xF0 ? 3 : 4, v = c[0];
-    if (*s + n > end) n = 1;
-    if (n == 2) v = (u32)(c[0] & 31) << 6 | (c[1] & 63);
-    else if (n == 3) v = (u32)(c[0] & 15) << 12 | (u32)(c[1] & 63) << 6 | (c[2] & 63);
-    else if (n == 4) v = 0xFFFD;
-    *s += n;
-    return v;
+    const u32 c = osk_utf8_next(s);
+    if (*s > end) *s = end;
+    return c;
 }
 const char *swfi_translate(P *p, const char *s) {
     if (s[0] != '$') return s;

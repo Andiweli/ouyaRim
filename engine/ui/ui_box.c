@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "ui/ui_data.h"
 #include "ui/ui_help.h"
 #include "ui/ui_internal.h"
 #include "ui/ui_swf.h"
@@ -34,9 +35,9 @@ int osk_ui_box(const char *text, const char *const *buttons, u32 n, OskUiBoxFn f
     if (!B.on || B.n >= MAX_BOXES) return 0;
     Box *b = &B.q[B.n++];
     memset(b, 0, sizeof *b);
-    snprintf(b->text, sizeof b->text, "%s", text);
-    for (u32 i = 0; i < n && i < MAX_BUTTONS; i++) snprintf(b->label[b->n++], sizeof b->label[0], "%s", buttons[i]);
-    if (!b->n) snprintf(b->label[b->n++], sizeof b->label[0], "Ok");
+    snprintf(b->text, sizeof b->text, "%s", ui_say(text));
+    for (u32 i = 0; i < n && i < MAX_BUTTONS; i++) snprintf(b->label[b->n++], sizeof b->label[0], "%s", ui_say(buttons[i]));
+    if (!b->n) snprintf(b->label[b->n++], sizeof b->label[0], "%s", ui_say("Ok"));
     b->fn = fn;
     b->user = user;
     return 1;

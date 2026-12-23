@@ -1,5 +1,7 @@
 #include "strings_table.h"
 
+#include <osk/utf8.h>
+
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -11,6 +13,49 @@ namespace esm {
 static std::string lower(std::string s) {
     for (auto &c : s) c = (char)std::tolower((unsigned char)c);
     return s;
+}
+
+#include "code_pages.inc"
+
+// Russian, Polish and Czech tables are in their own code pages, Japanese ones in UTF-8, the others in Windows-1252; a table that already is
+// UTF-8 throughout (Skyrim Special Edition's, a translation's) stays so.
+static bool all_utf8(const std::unordered_map<u32, std::string> &t) {
+    for (auto &e : t)
+        for (const char *s = e.second.c_str(); *s;) {
+            const char *at = s;
+            const u32 c = osk_utf8_next(&s);
+            if (c == 0xFFFD || (c >= 0x80 && s - at == 1)) return false;
+        }
+    return true;
+}
+static void to_utf8(std::unordered_map<u32, std::string> &t, const std::string &lang) {
+    if (all_utf8(t)) return;
+    const std::string l = lower(lang);
+    const u16 *page = l == "russian" ? k_cp1251 : l == "polish" || l == "czech" ? k_cp1250 : k_cp1252;
+    for (auto &e : t) {
+        std::string o;
+        for (unsigned char c : e.second) {
+            char b[4];
+            if (c < 0x80) o += (char)c;
+            else if (page[c - 0x80]) o.append(b, osk_utf8_put(b, page[c - 0x80]));
+        }
+        e.second = std::move(o);
+    }
+}
+
+void read_words(const std::vector<u8> &f, std::map<std::string, std::string> &out) {
+    std::string line;
+    for (size_t i = f.size() >= 2 && f[0] == 0xFF && f[1] == 0xFE ? 2 : 0; i <= f.size(); i += 2) {
+        const u32 c = i + 1 < f.size() ? f[i] | (u32)f[i + 1] << 8 : (u32)'\n';
+        if (c != '\n' && c != '\r') {
+            char b[4];
+            line.append(b, osk_utf8_put(b, c));
+            continue;
+        }
+        const size_t tab = line.find('\t');
+        if (tab != std::string::npos && line[0] == '$') out[line.substr(0, tab)] = line.substr(tab + 1);
+        line.clear();
+    }
 }
 
 bool StringTables::add_table(const std::string &plugin_name, const u8 *data, size_t size, int kind) {
@@ -74,6 +119,7 @@ int StringTables::load_for_plugin(const std::string &dir, const std::string &plu
         std::fclose(f);
         if (got == buf.size() && add_table(plugin_name, buf.data(), buf.size(), k == 0 ? 0 : 1)) n++;
     }
+    if (n) to_utf8(tables_[lower(plugin_name)], lang);
     return n;
 }
 

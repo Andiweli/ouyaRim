@@ -1,5 +1,7 @@
 #include "util.h"
 
+#include <dirent.h>
+#include <strings.h>
 #include <sys/stat.h>
 
 #include <algorithm>
@@ -19,6 +21,23 @@ bool read_file(const std::string &path, std::vector<u8> &out) {
     bool ok = n <= 0 || std::fread(out.data(), 1, (size_t)n, f) == (size_t)n;
     std::fclose(f);
     return ok;
+}
+
+bool read_file_nocase(const std::string &dir, const std::string &rel, std::vector<u8> &out) {
+    if (read_file(dir + "/" + rel, out)) return true;
+    const size_t cut = rel.find('/');
+    const std::string first = rel.substr(0, cut);
+    std::string found;
+    if (DIR *d = opendir(dir.c_str())) {
+        while (const dirent *e = readdir(d))
+            if (!strcasecmp(e->d_name, first.c_str())) {
+                found = e->d_name;
+                break;
+            }
+        closedir(d);
+    }
+    if (found.empty()) return false;
+    return cut == std::string::npos ? read_file(dir + "/" + found, out) : read_file_nocase(dir + "/" + found, rel.substr(cut + 1), out);
 }
 
 bool write_file(const std::string &path, const void *data, size_t size) {

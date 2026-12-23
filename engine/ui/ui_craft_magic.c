@@ -1,5 +1,6 @@
 /* The alchemy lab and the enchanter (ui_swf_craft.h). */
 #include <math.h>
+#include <osk/utf8.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -9,6 +10,7 @@
 #include "game/perks.h"
 #include "game/play_perks.h"
 #include "game/skills.h"
+#include "ui/ui_data.h"
 #include "ui/ui_internal.h"
 #include "ui/ui_swf_craft.h"
 
@@ -65,9 +67,8 @@ static void alchemy_categories(void) {
     SwfVal a[3 * (MAX_FX + 1)];
     int n = 0;
     for (u32 i = 0; i <= A.nfx; i++) {
-        char up[40] = "INGREDIENTS";
-        for (u32 k = 0; i && (up[k] = A.name[i - 1][k]); k++)
-            if (up[k] >= 'a' && up[k] <= 'z') up[k] -= 32;
+        char up[64];
+        osk_utf8_upper(up, sizeof up, i ? A.name[i - 1] : ui_say("INGREDIENTS"));
         a[n++] = swfm_str(up);
         a[n++] = swf_num(i ? i : ALL_INGREDIENTS);
         a[n++] = swf_bool(1);
@@ -179,7 +180,7 @@ static int brew(OskMadeItem *m, int *known) {
         m->fx[i].duration = out[i].dur;
     }
     m->value = value > 1.f ? osk_s32_of(value) : 1;
-    snprintf(m->name, sizeof m->name, "%s%.30s", bad ? "Poison of " : "Potion of ", name);
+    snprintf(m->name, sizeof m->name, "%s%.30s", ui_say(bad ? "Poison of " : "Potion of "), name);
     return 1;
 }
 static u32 bottle(const OskMadeItem *m) { /* the game's own potion with that effect, for its looks */
@@ -215,7 +216,7 @@ static void alchemy_show(const CraftRow *r) {
             snprintf(it.name, sizeof it.name, "Potion of Unknown Effect");
         }
         SwfVal card = ui_swf_item_card(&it, 1, 0);
-        if (!makes || !known) swfm_sets(card, "effects", "Unknown Effect");
+        if (!makes || !known) swfm_sets(card, "effects", "(Unknown Effect)");
         craft_card(card);
         ui_swf.item = craft.item = makes && known ? bottle(&m) : 0x0003EADDu;
     } else if (r) {
@@ -375,7 +376,7 @@ static void enchant_rows(void) {
             const u8 slv = osk_inv_soulgem_soul_level(s->form);
             OskItemInfo it;
             osk_items_get(s->form, &it);
-            snprintf(r->name, sizeof r->name, "%.40s (%s)", it.name, k_soul[slv < 6 ? slv : 5]);
+            snprintf(r->name, sizeof r->name, "%.40s (%s)", it.name, ui_say(k_soul[slv < 6 ? slv : 5]));
         }
         state(r);
     }
@@ -627,7 +628,7 @@ static void take(void *user, int button) {
     osk_ench_learn(base);
     osk_inv_remove(osk_inv_player(), s_take, 1);
     ui_strp(e.name, name, sizeof name);
-    snprintf(t, sizeof t, "You learned the %s enchantment from destroying this item.", name);
+    snprintf(t, sizeof t, ui_say("You learned the %s enchantment from destroying this item."), name);
     osk_ui_notice(t);
     craft_done(osk_ench_cost(ench) * ui_gmst_f("fDisenchantSkillUse", 0.0025f), 0, 0);
 }

@@ -1815,3 +1815,20 @@ the same spot.
   than 0.75 of their reach step back to it now and then (fCombatBackoff*, TESV.exe 0x7f83e0, 0x7f7380). Walking is no longer half
   blended with standing below the clip's pace, the clip is slowed instead. **Needs the animations converted again** (`anims` 7).
 - **Poison** asks before it goes on the weapon. The HUD's own invented labels are gone.
+
+## 1.1: throwing, loose weapons, explosions, languages (2026-12-24)
+
+- **Thrown people** (`osk_actors_throw`, `cb_throw`, `cb_player_falls`): Unrelenting Force with three words throws (the ragdoll takes the speed), one word only
+  staggers; the player tumbles in third person, lies, gets up. Dead people take impulses, the living stand on their feet.
+- **Explosions** (`script_explode`): damage falls with 1-(d/r)^2; EXPL flags bits 2-3 say who is knocked down (1 all, 3 all but the player, 2 by the damage: more than
+  fKnockdownBaseHealthThreshold % of the health), and only above fExplosionForceKnockdownMinimum. `KnockAreaEffect` staggers, it never throws.
+- **Loose things**: every carried item has its rigid body (physics 6: convert_all passes osk-uirec's list of models to osk-physics); a loose or placed weapon has no
+  scabbard (0x4739e0, `osk_res_set_scabbards`).
+- **Shouts at a place** (Call of Valor, TARGET_LOCATION) go with a projectile; conjured people without a look of their own appear at once.
+- **Words**: whatever the engine says itself is the game's own text (GMST), in the data's language: `ui_say("English")`, table `engine/ui/ui_say.inc.h` (English -> GMST
+  name); below the ui `osk_say` (core/say.h). A text that is not in the table is shown as it is: add a row when a new one is written.
+- **Languages**: all texts are UTF-8 from the converter on (strings_table.cpp turns the 1250/1251/1252 tables into it), `osk/utf8.h` reads them and makes capitals;
+  osk-hud takes `--lang`: the menus' labels from Interface/Translate_LANG.txt, the glyphs the language needs. Data of another language made before 1.1 is
+  converted again as a whole ("German 2" in .stages/language). There is only English data here: tested with an invented German (umlauts in every word) through the menus
+  and all main quest chapters; Polish, Czech, Russian and Japanese are untested. No rule of the game may look at a name: the hold, what was killed, whose armour fits went
+  by English names before, now by locations and keywords.

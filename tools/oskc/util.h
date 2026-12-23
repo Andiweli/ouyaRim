@@ -59,6 +59,8 @@ private:
 };
 
 bool read_file(const std::string &path, std::vector<u8> &out);
+// The same for `dir`/`rel` whatever the case its folders and its name are written in (a Windows installation on another system).
+bool read_file_nocase(const std::string &dir, const std::string &rel, std::vector<u8> &out);
 bool write_file(const std::string &path, const void *data, size_t size);
 bool write_text(const std::string &path, const std::string &s);
 std::vector<std::string> read_lines(const std::string &path);  // trims, skips empty and '#' lines

@@ -816,11 +816,11 @@ class Converter:
         S, D = self.scratch("ui"), self.data
         # the baked HUD, system menus and race menu, and the game's own menu movies (packed: the game reads NAME.oswz
         # first)
-        self.run(self.t("osk-hud"), "bake", D, self.o("hud.osk.tmp"))
+        self.run(self.t("osk-hud"), "bake", D, self.o("hud.osk.tmp"), "--lang", self.lang)
         self.publish("hud.osk")
-        self.run(self.t("osk-hud"), "bake-menus", D, self.o("menus.osk.tmp"))
+        self.run(self.t("osk-hud"), "bake-menus", D, self.o("menus.osk.tmp"), "--lang", self.lang)
         self.publish("menus.osk")
-        self.run(self.t("osk-hud"), "bake-racemenu", D, self.o("racemenu.osk.tmp"))
+        self.run(self.t("osk-hud"), "bake-racemenu", D, self.o("racemenu.osk.tmp"), "--lang", self.lang)
         self.publish("racemenu.osk")
         # the movies are interface/NAME.swf or interface/exported/NAME.gfx, in the archive or as loose files (those win)
         with open(S + "/bsa_interface.txt", "wb") as f:
@@ -845,7 +845,7 @@ class Converter:
             if m == "book":
                 fonts = ["$SkyrimBooks=18,34", "$HandwrittenFont=18,30", "$DaedricFont=18,34", "$DragonFont=18,34",
                          "$DwemerFont=18", "$FalmerFont=18", "$MageScriptFont=18", "$SkyrimBooks_UnreadableFont=18"]
-            self.run(self.t("osk-hud"), "swf", D, mv, S + "/" + m + ".oswf", *fonts)
+            self.run(self.t("osk-hud"), "swf", D, mv, S + "/" + m + ".oswf", *fonts, "--lang", self.lang)
         self.run(self.t("osk-oswz"), S, *sorted(glob.glob(glob.escape(S) + "/*.oswf")))
         for m in UI_MOVIES:
             for ext in (".oswf", ".oswz"):
@@ -1164,8 +1164,10 @@ def main(argv):
             previous_lang = f.read().strip() or "English"
     except OSError:
         previous_lang = "English"
-    if previous_lang.lower() != lang.lower():
-        say(f"convert_all: language changed from {previous_lang} to {lang}; completed stages will be rebuilt")
+    # "German 2": since 1.1 every text is UTF-8 and the menus' own labels are in the language too; before, only English came out right
+    lang_mark = lang if lang.lower() == "english" else lang + " 2"
+    if previous_lang.lower() != lang_mark.lower():
+        say(f"convert_all: language changed from {previous_lang} to {lang_mark}; completed stages will be rebuilt")
         for s in STAGES:
             try:
                 os.remove(os.path.join(stages_dir, s + ".done"))
@@ -1176,7 +1178,7 @@ def main(argv):
         except OSError:
             pass
     with open(os.path.join(stages_dir, "language.tmp"), "w", newline="\n") as f:
-        f.write(lang + "\n")
+        f.write(lang_mark + "\n")
     replace(os.path.join(stages_dir, "language.tmp"), os.path.join(stages_dir, "language"))
     t0 = time.time()
 
