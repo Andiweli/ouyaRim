@@ -276,6 +276,14 @@ static void test_rates() {
     CHECK(oskaud::parse_xwm(fixed.data(), fixed.size(), j, &err));
     CHECK(j.avg_bytes / 2 == 1250 && !j.packets && j.block_align == kBlock && j.payload_size == i.payload_size);
     CHECK(!std::memcmp(j.payload, i.payload, i.payload_size));
+    CHECK(oskaud::xwm_flags2(i) == 0x17);
+    const Bytes flagged = oskaud::xwm_with_rate(i, 20000, 0x17);
+    CHECK(flagged.size() == fixed.size() + 6 && flagged[36] == 6 && flagged[42] == 0x17 && !flagged[43]);
+    CHECK(oskaud::parse_xwm(flagged.data(), flagged.size(), j, &err));
+    CHECK(j.payload_size == i.payload_size && !std::memcmp(j.payload, i.payload, i.payload_size));
+    i.rate = 22050; // the English voices: ffmpeg's flags are right
+    CHECK(!oskaud::xwm_flags2(i));
+    i.rate = 32000;
     for (size_t n = 0; n < lie.size(); n += 7) { // cut short anywhere: no read past the end
         oskaud::XwmInfo k;
         const Bytes cut(lie.begin(), lie.begin() + (long)n);
@@ -318,12 +326,25 @@ static void test_decode(const fs::path &tmp) {
     CHECK(good(make_xwm(2500))); // a true header: decoded as it is, once
     CHECK(runs() == 1);
     CHECK(good(make_xwm(4000))); // false, and ffmpeg says 0 about the silence it returns
-    CHECK(runs() == 2);
+    CHECK(runs() == 3); // as it is, with the flags of 32000 Hz mono, at the measured rate
     CHECK(good(make_xwm(4000, 77))); // the archive's next file goes straight to the rate found
     CHECK(runs() == 1);
     CHECK(good(make_xwm(24000))); // false, and ffmpeg fails with more messages than a pipe holds
     CHECK(good(make_xwm(0)));
     runs();
+
+    // the German and Spanish voices: a true rate, but three block sizes where ffmpeg assumes four
+    {
+        std::ofstream s(stub);
+        s << "#!/bin/sh\nin=\"" << tmp.string() << "/in.$$\"\ncat > \"$in\"\n"
+          << "h=$(od -An -v -tu1 -j28 -N16 \"$in\" | tr -s ' \\n' ' ')\nrm -f \"$in\"\necho x >> \"" << log.string() << "\"\n"
+          << "case \"$h\" in\n' 184 11 0 0 '*' 6 0 0 0 0 0 23 0'*) cat \"" << (tmp / "pcm").string() << "\" ;;\n"
+          << "*) echo 'next_block_len_bits 6 out of range' >&2; exit 69 ;;\nesac\n";
+    }
+    CHECK(good(make_xwm(3000)));
+    CHECK(runs() == 2);
+    CHECK(good(make_xwm(3000, 77))); // the next file goes straight to the header found
+    CHECK(runs() == 1);
 
     // nothing decodes it: an error that names the file's numbers, not silence
     {
