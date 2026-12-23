@@ -20,7 +20,7 @@ LINES = {  # quests that follow each other (the rest are played one by one)
     "brotherhood": ("Dark Brotherhood", "DB01 DB02 DB02a DBSideContract01 DBSideContract02 DBSideContract03 DB03 DB04 DBSideContract04 DBSideContract05 "
                     "DB04a DB05 DB06 DB07 DBSideContract06 DBSideContract07 DBSideContract08 DB08 DBSideContract09 "
                     "DBSideContract10 DBSideContract11 DBSideContract12 DB09 DB10 DB11"),
-    "imperial": ("Civil War", "CW00A CW01A CW02A CW03 CWMission03"),
+    "imperial": ("Civil War", "CW00A CW01A CW02A CW03 CWSiegeObj CWPostWhiterunObj CWMission03 CWFortSiegeFort CWMission07 CWMission04 CWFinale CWObj"),
     # his errands in one hold, for a Jarl makes a friend of five people there his Thane (one he cannot do is passed over)
     "hold_reach": ("", "FreeformMarkarthD FreeformMarkarthJ FreeformMarkarthL FreeformMarkarthN FreeformMarkarthO FreeformKolskeggrA FreeformKarthwastenA Favor151 "
                    "FreeformMarkarthM Favor157 FreeformMarkarthE Favor250"),
@@ -34,7 +34,7 @@ LINES = {  # quests that follow each other (the rest are played one by one)
     "hold_pale": ("", "FreeformShipsDawnstar Favor153 Favor205 DA16 Favor256"),
     "hold_winterhold": ("", "FreeformWinterholdA Favor158 Favor018 Favor257"),
     "hold_falkreath": ("", "Favor110 Favor154 FreeformFalkreathQuest01 FreeformFalkreathQuest03 FreeformFalkreathQuest03B Favor258"),
-    "stormcloak": ("Civil War", "CW00B CW01B CW02B CWMission04"),
+    "stormcloak": ("Civil War", "CW00B CW01B CW02B CW03 CWSiegeObj CWPostWhiterunObj CWMission04 CWFortSiegeFort CWMission07 CWMission03 CWFinale CWObj"),
 }
 
 # What only a member can do starts from the save of his line: (its save, the quests' beginnings). First match wins.

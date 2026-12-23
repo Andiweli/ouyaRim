@@ -598,7 +598,8 @@ static int sp_job_draw(OskQuestSys *qs, u32 q, OskSideGoal *g) {
 static int sp_battle(OskQuestSys *qs, u32 q, OskSideGoal *g) {
     static f32 waited;
     const char *e = osk_quest_edid(qs, q);
-    if ((strncmp(e, "CWFortSiege", 11) && strcmp(e, "CWSiege") && strcmp(e, "CWSiegeObj")) || !osk_quest_is_running(qs, q) || sp_over(qs, q)) return 0;
+    const int hall = q == 0xD1444u && (osk_quest_get_stage(qs, q) == 150 || osk_quest_get_stage(qs, q) == 305); /* (Ulfric and Galmar, or Tullius and Rikke, at the throne) */
+    if ((!hall && strncmp(e, "CWFortSiege", 11) && strcmp(e, "CWSiege") && strcmp(e, "CWSiegeObj")) || !osk_quest_is_running(qs, q) || sp_over(qs, q)) return 0;
     if (!strcmp(e, "CWSiegeObj")) q = osk_quest_is_running(qs, 0x87C21u) ? 0x87C21u : 0x954E1u; /* (the soldiers are its battle's) */
     if (!osk_quest_is_running(qs, q)) return 0;
     const OskRecQust *r = &qs->qrows[osk_q_index(qs, q)];
@@ -608,7 +609,8 @@ static int sp_battle(OskQuestSys *qs, u32 q, OskSideGoal *g) {
         const u32 who = qs->alias_fill[r->aliases.first + i];
         u32 w = 0, c = 0;
         if (!who || !bot_is_actor(qs, who) || osk_quest_ref_dead(qs, who) || osk_quest_ref_disabled(qs, who) || !osk_quest_ref_position(qs, who, p, &w, &c)) continue;
-        if (c != g_bot.cell || (!c && w != g_bot.world) || !osk_quest_actor_hostile(qs, who) || !bot_cast_ok(who ^ 0xBA77u, 3)) continue;
+        if (c != g_bot.cell || (!c && w != g_bot.world) || (hall ? who != osk_quest_alias_ref(qs, q, 14) && who != osk_quest_alias_ref(qs, q, 15) : !osk_quest_actor_hostile(qs, who)) ||
+            !bot_cast_ok(who ^ 0xBA77u, hall ? 9 : 3)) continue;
         const f32 d = sqrtf(bot_d2(p, g_bot.pos));
         if (d < best) best = d, foe = who, memcpy(g->pos, p, 12), g->world = c ? 0 : w, g->cell = c;
     }
