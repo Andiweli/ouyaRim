@@ -3101,6 +3101,8 @@ static int is_rider(const OskQuestSys *qs, u32 ref);
 static void let_go(OskQuestSys *qs, RefState *r) {
     if (!r || r->form == OSK_PLAYER_REF || !(r->flags & RS_MOVED) || (r->flags & (RS_DYNAMIC | RS_DELETED)) || !qs->wf.let_go || is_rider(qs, r->form) || ref_dead(qs, r->form)) return;
     for (u32 i = 0; i < qs->ntethers; i++) if (qs->tethers[i].horse == r->form) return; /* (its cart leads it) */
+    for (u32 i = 0; i < qs->nqapk; i++) /* (out of a slot, but with something to do yet: Erandur on his way out of the inn) */
+        if (qs->alias_fill[qs->qapk[i].slot] == r->form && (qs->qstate[qs->qapk[i].qi].flags & QS_RUNNING)) return;
     if (qs->wf.let_go(qs->wf.user, r->form, r->pos, r->world, r->cell)) r->flags &= ~(u32)RS_MOVED;
 }
 static void scan_step(OskQuestSys *qs) {
