@@ -26,9 +26,8 @@ void osk_pcombat_init(OskPlayerCombat *pc) {
     pc->power_hold_s = 0.35f;
     pc->combat_t = 1e9f;
     pc->death_cam_s = 3.5f;
-    pc->zoom_fov_mult = 1.0f;
     pc->time_scale = 1.0f;
-    pc->eagle_stamina_dps = 15.0f;
+    pc->eagle_stamina_dps = 10.0f;
 }
 
 f32 osk_pcombat_bow_power(f32 draw_time, f32 bow_speed) {
@@ -206,6 +205,9 @@ static f32 zoom_time(const OskPlayerCombat *pc) {
     return pc->perk_steady_hand >= 2 ? 0.50f : pc->perk_steady_hand == 1 ? 0.75f : 1.0f;
 }
 
+/* Seconds of the player's clock while the world runs slow: the zoom costs stamina by theirs. */
+static f32 zoom_real(const OskPlayerCombat *pc) { return pc->world_time > 0.05f && pc->world_time < 1.f ? 1.f / pc->world_time : 1.f; }
+
 static void start(OskPlayerCombat *pc, u32 action) {
     pc->action = action;
     pc->action_t = 0.f;
@@ -270,7 +272,6 @@ void osk_pcombat_revive(OskPlayerCombat *pc) {
     pc->def.blocking = 0;
     pc->shield_charging = 0;
     pc->eagle_zoom = 0;
-    pc->zoom_fov_mult = 1.f;
     pc->time_scale = 1.f;
     pc->hostiles_engaged = 0;
     pc->in_combat = 0;
@@ -291,10 +292,33 @@ static void start_power(OskPlayerCombat *pc, f32 weight, const OskCombatGmst *g)
  * (3 s), not the 5 s of any other. */
 static void eagle_drain(OskPlayerCombat *pc, f32 dt, const OskCombatGmst *g) {
     const f32 was = pc->av.delay[OSK_AV_STAMINA], zoom = g->bow_zoom_stamina_regen_delay > 0.f ? g->bow_zoom_stamina_regen_delay : 3.f;
-    if (!osk_av_damage(&pc->av, OSK_AV_STAMINA, (pc->eagle_stamina_dps > 0.f ? pc->eagle_stamina_dps : 15.f) * dt, g)) return;
+    if (!osk_av_damage(&pc->av, OSK_AV_STAMINA, (pc->eagle_stamina_dps > 0.f ? pc->eagle_stamina_dps : 10.f) * dt * zoom_real(pc), g)) return;
     pc->av.delay[OSK_AV_STAMINA] = was > zoom ? was : zoom;
     pc->eagle_zoom = 0;
-    pc->zoom_fov_mult = pc->time_scale = 1.f;
+    pc->zoom_spent = 1; /* the block button has to be pressed again */
+    pc->time_scale = 1.f;
+}
+
+/* The block button zooms a drawn bow in, and while its arrow leaves too if it was zoomed already. */
+static int zoom_wanted(const OskPlayerCombat *pc, u32 held, const OskGameSettings *s) {
+    return pc->perk_eagle_eye && !pc->zoom_spent && (held & s->btn_block) && pc->av.cur[OSK_AV_STAMINA] > 0.f;
+}
+static void zoom_in(OskPlayerCombat *pc, f32 dt, const OskCombatGmst *g) {
+    pc->eagle_zoom = 1;
+    pc->time_scale = zoom_time(pc);
+    eagle_drain(pc, dt, g);
+}
+
+/* Bow_Direction_Behavior's bowZoomAmt: slow to start, then quick, and at once back when the attack is over. */
+static void zoom_move(OskPlayerCombat *pc, f32 dt) {
+    if (!osk_pcombat_drawing(pc) && pc->action != OSK_BODY_ACT_BOW_LOOSE && pc->xbow_state != OSK_XBOW_AIMING) { pc->zoom_amt = 0.f; return; }
+    const f32 to = pc->eagle_zoom ? (pc->bow_zoom > 0.f ? pc->bow_zoom : 0.6f) : 0.f;
+    const f32 ease = fmaxf(0.1f, 1.f - cosf(pc->zoom_amt * 1.57f)), k = fminf(1.f, 40.f * dt * ease);
+    pc->zoom_amt = osk_f32_in(pc->zoom_amt + k * (to - pc->zoom_amt), 0.f, 1.f);
+}
+f32 osk_pcombat_zoom_fov(const OskPlayerCombat *pc, f32 fov) {
+    const f32 z = pc && isfinite(pc->zoom_amt) ? pc->zoom_amt * OSK_BOW_ZOOM_FOV : 0.f;
+    return fov > z ? fmaxf(0.1f, 1.f - z / fov) : 1.f;
 }
 
 /* Crossbow: attack held = aim (Eagle Eye works as with a bow), let go = the bolt flies at full power, then reload. */
@@ -302,7 +326,6 @@ static void update_crossbow(OskPlayerCombat *pc, u32 held, u32 *pressed, const O
     const int busy_now = busy(pc) && pc->action != OSK_BODY_ACT_BOW_LOOSE;
     if (pc->xbow_state == OSK_XBOW_NONE) pc->xbow_state = pc->has_ammo ? OSK_XBOW_READY : OSK_XBOW_FIRED;
     pc->eagle_zoom = 0;
-    pc->zoom_fov_mult = 1.0f;
     pc->time_scale = 1.0f;
     switch (pc->xbow_state) {
     case OSK_XBOW_READY:
@@ -317,12 +340,7 @@ static void update_crossbow(OskPlayerCombat *pc, u32 held, u32 *pressed, const O
         if (busy_now) { pc->xbow_state = OSK_XBOW_READY; break; }
         if (*pressed & s->btn_ready) { pc->xbow_state = OSK_XBOW_READY; *pressed &= ~s->btn_ready; break; }
         if (held & s->btn_attack) {
-            if (pc->perk_eagle_eye && (held & s->btn_block) && pc->av.cur[OSK_AV_STAMINA] > 0.f) {
-                pc->eagle_zoom = 1;
-                pc->zoom_fov_mult = pc->bow_zoom_fov > 0.f ? pc->bow_zoom_fov : 0.6f;
-                pc->time_scale = zoom_time(pc);
-                eagle_drain(pc, dt, g);
-            }
+            if (zoom_wanted(pc, held, s)) zoom_in(pc, dt, g);
             break;
         }
         pc->shot = pc->shot_bolt = 1;
@@ -382,9 +400,9 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
         pc->dead_t += dt;
         pc->def.blocking = 0;
         pc->eagle_zoom = 0;
-        pc->zoom_fov_mult = 1.0f;
         pc->time_scale = 1.0f;
         pc->shield_charging = 0;
+        pc->zoom_amt = 0.f;
         f32 cam_s = pc->death_cam_s > 0.f ? pc->death_cam_s : 3.5f;
         if (pc->dead_t >= cam_s) {
             if (pc->debug_auto_revive) {
@@ -402,6 +420,7 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
     if (pl && pl->sprinting) osk_av_drain_sprint(&pc->av, osk_combat_sprint_drain(pc->equip_weight, g) * dt, g);
     /* buttons */
     u32 held = in ? in->buttons : 0, pressed = in ? in->pressed : 0;
+    if (!(held & s->btn_block)) pc->zoom_spent = 0;
     const int swimming = pl && pl->swimming;
     if (swimming) {
         /* Skyrim LE forbids attacking, shooting, blocking, and bashing while swimming. */
@@ -410,7 +429,6 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
         pc->attack_queued = 0;
         pc->def.blocking = 0;
         pc->eagle_zoom = 0;
-        pc->zoom_fov_mult = 1.0f;
         pc->time_scale = 1.0f;
         pc->shield_charging = 0;
         held &= ~(s->btn_attack | s->btn_block);
@@ -421,7 +439,7 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
     if (pc->ranged && pc->crossbow) {
         if (pc->weapon_drawn && !swimming) update_crossbow(pc, held, &pressed, s, dt, g);
         else if (pc->xbow_state == OSK_XBOW_AIMING) pc->xbow_state = OSK_XBOW_READY;
-        if (!pc->weapon_drawn || swimming) pc->eagle_zoom = 0, pc->zoom_fov_mult = pc->time_scale = 1.0f;
+        if (!pc->weapon_drawn || swimming) pc->eagle_zoom = 0, pc->time_scale = 1.0f;
     } else if (pc->ranged && pc->weapon_drawn && !swimming) {
         /* Bow: hold attack draws string, release fires immediately at Skyrim LE draw power (min 0.35),
          * ready cancels draw without sheathing, block activates Eagle Eye (+ Steady Hand) while drawing
@@ -436,7 +454,6 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
                 pc->action_t = 0.f;
                 pc->let_go = 0;
                 pc->eagle_zoom = 0;
-                pc->zoom_fov_mult = 1.0f;
                 pc->time_scale = 1.0f;
                 pressed &= ~s->btn_ready;
             } else if (pc->let_go && (pc->action == OSK_BODY_ACT_BOW_HOLD || pc->action_t >= OSK_BOW_LET_GO_S)) {
@@ -444,27 +461,19 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
                 pc->shot_power = osk_pcombat_bow_power(pc->bow_held_s, bow_speed(pc));
                 pc->shot_power_shot = (u8)(pc->perk_power_shot && pc->shot_power >= 0.5f);
                 pc->shot_bullseye = pc->perk_bullseye;
-                pc->eagle_zoom = 0;
-                pc->zoom_fov_mult = 1.0f;
-                pc->time_scale = 1.0f;
                 pc->attacks++;
                 pc->combat_t = 0.f;
                 start(pc, OSK_BODY_ACT_BOW_LOOSE);
                 pc->shot_pending = 1;
-            } else if (pc->perk_eagle_eye && (held & s->btn_block) && pc->av.cur[OSK_AV_STAMINA] > 0.f) {
-                pc->eagle_zoom = 1;
-                pc->zoom_fov_mult = pc->bow_zoom_fov > 0.f ? pc->bow_zoom_fov : 0.6f;
-                pc->time_scale = zoom_time(pc);
-                eagle_drain(pc, dt, g);
+            } else if (zoom_wanted(pc, held, s)) {
+                zoom_in(pc, dt, g);
             } else {
                 pc->eagle_zoom = 0;
-                pc->zoom_fov_mult = 1.0f;
                 pc->time_scale = 1.0f;
             }
         } else {
-            pc->eagle_zoom = 0;
-            pc->zoom_fov_mult = 1.0f;
-            pc->time_scale = 1.0f;
+            if (pc->eagle_zoom && pc->action == OSK_BODY_ACT_BOW_LOOSE && zoom_wanted(pc, held, s)) zoom_in(pc, dt, g);
+            else pc->eagle_zoom = 0, pc->time_scale = 1.0f;
             if ((pressed & s->btn_block) && !busy(pc) && pc->av.cur[OSK_AV_STAMINA] > 0.f) {
                 start(pc, OSK_BODY_ACT_BASH_INTRO);
             } else if (pressed & s->btn_attack) {
@@ -483,7 +492,6 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
         pc->attack_held = 0;
     } else {
         pc->eagle_zoom = 0;
-        pc->zoom_fov_mult = 1.0f;
         pc->time_scale = 1.0f;
     }
 
@@ -632,6 +640,7 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
             }
         }
     }
+    zoom_move(pc, dt);
     osk_av_regen(&pc->av, pc->in_combat, dt, g);
 }
 

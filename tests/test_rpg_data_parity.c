@@ -1378,6 +1378,7 @@ static void test_play_perks(void) {
     CHECK(!osk_cperk_sweeps(me, OTHER));
     EP(OSK_EP_MODIFY_BOW_ZOOM, osk_cperk_bow_zoom(o, WEAPON), 0.f, .6f);
     CHECK_F(osk_cperk_bow_zoom(me, OTHER), 0.f);
+    CHECK_F(osk_cperk_bow_zoom_drain(NULL, WEAPON), 0.f); /* fBowZoomStaminaDrainMult: the perk alone makes it cost */
     EP(OSK_EP_MODIFY_RECOVER_ARROW_CHANCE, osk_cperk_arrow_recovery(o), .33f, .66f);
     b.target_ref = VICTIM;
     CHECK_EQ(osk_cperk_hit_spell(&b), 0);

@@ -101,7 +101,7 @@ static const char *const kStance1[OSK_STANCE_COUNT][SC_COUNT] = {
 /* More clips, in no slot of a stance: drawing a bow crouched and walking about with it drawn, and bashing (the arm back, the
  * blow, the power blow) with each kind of thing. */
 enum { BASH_1H = 0, BASH_2HM, BASH_2HW, BASH_BOW, BASH_SHIELD, BASH_STAFF, BASH_SETS };
-enum { XC_SNEAK_DRAW = 0, XC_SNEAK_HOLD, XC_SNEAK_LOOSE, XC_SNEAK_WALK, XC_SNEAK_RUN, XC_ZOOM,
+enum { XC_SNEAK_DRAW = 0, XC_SNEAK_HOLD, XC_SNEAK_LOOSE, XC_SNEAK_WALK, XC_SNEAK_RUN,
        XC_DRAWN_WALK, /* 8: forward, then clockwise */
        XC_BASH = XC_DRAWN_WALK + 8, XC_COUNT = XC_BASH + 3 * BASH_SETS };
 #define DW "bowdrawn_walk"
@@ -109,9 +109,9 @@ enum { XC_SNEAK_DRAW = 0, XC_SNEAK_HOLD, XC_SNEAK_LOOSE, XC_SNEAK_WALK, XC_SNEAK
     "2hw_blockbashintro", "2hw_blockbash", "2hw_blockbashpower", "bow_blockbashintro", "bow_blockbash", "bow_blockbashpower", \
     "shd_blockbashintro", "shd_blockbash", "shd_blockbashpower", "staff_bashintro", "staff_bash", "staff_bash"
 static const char *const kExtra[2][XC_COUNT] = {
-    {"sneakbow_drawlight", "sneakbow_idledrawn", "sneakbow_release", NULL, NULL, "bow_zoom",
+    {"sneakbow_drawlight", "sneakbow_idledrawn", "sneakbow_release", NULL, NULL,
      DW "forward", DW "forwardright", DW "right", DW "backwardright", DW "backward", DW "backwardleft", DW "left", DW "forwardleft", BASHES},
-    {"sneakbow_drawlight", "sneakbow_idledrawn", "sneakbow_release", "sneakbow_1stp_walk", "sneakbow_1stp_run", "bow_zoom",
+    {"sneakbow_drawlight", "sneakbow_idledrawn", "sneakbow_release", "sneakbow_1stp_walk", "sneakbow_1stp_run",
      NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, BASHES},
 };
 #undef DW
@@ -294,7 +294,7 @@ static struct {
     u8 bow_st, bow_ease_on; /* what the string does (OskBowState) */
     f32 bow_t, bow_ease;
     u32 from_act; /* the action this one is blended from */
-    f32 from_t, from_w, from_len, zoom_w;
+    f32 from_t, from_w, from_len;
     f32 move_dir;
     u32 stance, weapon_anim;
     u32 action;
@@ -1595,11 +1595,6 @@ static void rig_pose(BRig *r, const OskBodyFrame *f, int armed, f32 dt) {
         const f32 t = c && d3 > 0.f && a != OSK_BODY_ACT_BOW_HOLD && !bow_act(a) && a < OSK_BODY_ACT_BASH_INTRO ? f->action_t * c->duration / d3 : f->action_t;
         if (c && act_sample(r, a, t, B.pb, B.pc)) {
             if (B.from_w < 1.f && act_sample(r, B.from_act, B.from_t, B.pd, B.pc)) osk_anim_blend(B.pb, B.pd, B.pb, B.from_w, n);
-            if (bow_act(a) && B.zoom_w > 0.f && r->extra.have[XC_ZOOM]) {
-                osk_anim_pose_bind(&r->skel, B.pc);
-                osk_anim_sample(&r->extra.clip[XC_ZOOM], 0.f, B.pc);
-                blend_masked(B.pb, B.pc, B.zoom_w, r->arms, n);
-            }
             const f32 stand = (1.f - B.walk_w) * (1.f - B.air_w);
             if (a == OSK_BODY_ACT_DEATH || r == &B.r1) osk_anim_blend(B.pa, B.pa, B.pb, B.act_w, n); /* (the arms and where the eyes are, as one) */
             else if (bow_act(a)) {
@@ -1854,7 +1849,6 @@ void osk_body_update(const OskBodyFrame *f, f32 dt) {
         else if (now == OSK_BODY_ACT_BOW_LOOSE && was != now) B.bow_st = OSK_BOW_RELEASE, B.bow_t = 0.f, B.bow_ease = 0.f;
         else if (B.bow_st == OSK_BOW_RELEASE) B.bow_t += dt;
         else if (B.bow_st != OSK_BOW_REST && (B.bow_ease += dt * 5.f) >= 1.f) B.bow_st = OSK_BOW_REST;
-        B.zoom_w = approach(B.zoom_w, f->zoomed ? 1.f : 0.f, 5.f, dt);
         B.move_dir = f->move_dir;
     }
     B.action = f->action;

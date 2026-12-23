@@ -63,15 +63,16 @@ typedef struct OskPlayerCombat {
     u32 hits_dealt, hits_taken, attacks;
     /* Extended Skyrim LE combat, archery, bash & death/reload state (0 = safe defaults): */
     f32 death_cam_s;         /* ragdoll / death camera duration before reload_requested (default 3.5 s) */
-    f32 zoom_fov_mult;       /* 1.0 normal, bow_zoom_fov while Eagle Eye zoom is active */
+    f32 zoom_amt;            /* 0..1: how much of OSK_BOW_ZOOM_FOV the zoom takes off the field of view */
     f32 time_scale;          /* 1.0 normal, 0.75 / 0.50 while Steady Hand slow-time is active */
-    f32 eagle_stamina_dps;   /* stamina drain/s while holding Eagle Eye (default 15) */
+    f32 eagle_stamina_dps;   /* stamina drain/s while holding Eagle Eye: osk_cperk_bow_zoom_drain (default 10) */
     u8 reload_requested;     /* 1 = death camera elapsed: the last save is loaded (osk_app_death_over) */
     u8 debug_auto_revive;    /* 0 = Skyrim LE death/reload; 1 = debug auto-revive after 6 s */
     u8 power_dir;            /* OskPowerAttackDir of current/last power attack */
     u8 bash_event;           /* event for caller (clear after handling): 1=bash, 2=power bash, 3=shield charge */
     u8 shield_charging;      /* 1 = sprinting while blocking with Shield Charge perk */
     u8 eagle_zoom;           /* 1 = Eagle Eye active */
+    u8 zoom_spent;           /* it used up the stamina: not again before block is let go */
     u8 shot_power_shot;      /* 1 = arrow shot qualifies for Power Shot stagger */
     u8 shot_bullseye;        /* 1 = arrow shot qualifies for Bullseye paralyze check */
     u8 wearing_heavy_armor;  /* 1 = wearing Heavy Armor (for Cushioned fall perk) */
@@ -113,7 +114,8 @@ typedef struct OskPlayerCombat {
     f32 avoid_death_next;    /* game day from which it works again */
     f32 left_speed_mult;     /* actor value LeftWeaponSpeedMult (0 = 1) */
     f32 bow_speed_bonus;     /* actor value BowSpeedBonus (0 = not given: by perk_steady_hand) */
-    f32 bow_zoom_fov;        /* osk_cperk_bow_zoom of the bow in hand (0 = Eagle Eye's 0.6) */
+    f32 bow_zoom;            /* osk_cperk_bow_zoom of the bow in hand (0 = Eagle Eye's 0.6) */
+    f32 world_time;          /* the app's: how fast the world runs (0 = 1); dt is of its clock */
     f32 bow_held_s;          /* how long the attack button has been held: what the shot's power goes by */
     f32 extra_speed_mult;    /* the app's: Elemental Fury (0 = 1) */
     u8 first_person;         /* the app's: whose release clip times the arrow */
@@ -128,6 +130,10 @@ void osk_pcombat_init(OskPlayerCombat *pc);
 f32 osk_pcombat_bow_power(f32 draw_time, f32 bow_speed);
 /* Builds an OskHit for a bash / power bash (caller clears pc->bash_event after resolving). */
 OskHit osk_pcombat_make_bash_hit(const OskPlayerCombat *pc, int power_bash, const OskCombatGmst *g); /* g NULL: the defaults */
+/* What the field of view (radians) is to be multiplied by for the zoom: the clip Bow_Zoom takes up to 50 degrees off it
+ * through the bone "Camera Control". */
+#define OSK_BOW_ZOOM_FOV (50.f * 3.14159265f / 180.f)
+f32 osk_pcombat_zoom_fov(const OskPlayerCombat *pc, f32 fov);
 /* Synchronizes combat movement flags (blocking, attacking, bow_drawn, perks) onto OskPlayer. */
 void osk_pcombat_sync_player(const OskPlayerCombat *pc, OskPlayer *player);
 /* Masks inputs the player controller must not see (sprint at 0 stamina, everything while dead/staggered). */

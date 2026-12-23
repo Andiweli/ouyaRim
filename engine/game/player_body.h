@@ -71,7 +71,6 @@ typedef struct OskBodyFrame {
     u32 action;              /* OskBodyAction */
     f32 action_t;            /* seconds since the action started (3rd-person clip time) */
     f32 move_dir;            /* the way it goes, from the way it faces: radians, clockwise */
-    u8 zoomed;               /* Eagle Eye */
     f32 actor_fade_out;      /* additive: 0.0 = opaque (default), 1.0 = fully faded (1.0 - OskCamera.actor_fade) */
 } OskBodyFrame;
 

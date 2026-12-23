@@ -58,8 +58,10 @@ int osk_cperk_should_attack(const OskPerkOwner *owner, u32 target_ref, int would
 f32 osk_cperk_deflect_chance(const OskPerkOwner *blocker);
 /* "Set Sweep Attack" (50): this swing hits everybody in its arc. */
 int osk_cperk_sweeps(const OskPerkOwner *attacker, u32 weapon);
-/* "Modify Bow Zoom" (20): what the field of view is multiplied by when the bow is zoomed; 0 = it cannot be zoomed. */
+/* "Modify Bow Zoom" (20), 0..1: how far a drawn bow zooms (bowZoom of its behaviour graph); 0 = it cannot be zoomed. */
 f32 osk_cperk_bow_zoom(const OskPerkOwner *owner, u32 weapon);
+/* Stamina a second for that: fBowZoomStaminaDrainMult through "Mod Power Attack Stamina" (27). */
+f32 osk_cperk_bow_zoom_drain(const OskPerkOwner *owner, u32 weapon);
 /* "Modify Recover Arrow Chance" (21), 0..1: an arrow that hit somebody can be taken back (iArrowInventoryChance). */
 f32 osk_cperk_arrow_recovery(const OskPerkOwner *shooter);
 

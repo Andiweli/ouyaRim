@@ -4433,7 +4433,8 @@ static void cb_apply_skills(void) {
     CB.pc.left_speed_mult = eb.av_mod[OSK_AV_LEFT_WEAPON_SPEED_MULT] + app_magic_av_bonus_own(OSK_AV_LEFT_WEAPON_SPEED_MULT);
     CB.pc.bow_speed_bonus = eb.av_mod[OSK_AV_BOW_SPEED_BONUS] + app_magic_av_bonus_own(OSK_AV_BOW_SPEED_BONUS);
     CB.pc.crossbow = (u8)(CB.weapon_anim == 9 || CB.weapon_anim == 12);
-    CB.pc.bow_zoom_fov = s_perk_engine_ready ? osk_cperk_bow_zoom(&s_player_perks, osk_item_base(CB.weapon_form)) : 0.f;
+    CB.pc.bow_zoom = s_perk_engine_ready ? osk_cperk_bow_zoom(&s_player_perks, osk_item_base(CB.weapon_form)) : 0.f;
+    CB.pc.eagle_stamina_dps = s_perk_engine_ready ? osk_cperk_bow_zoom_drain(&s_player_perks, osk_item_base(CB.weapon_form)) : 0.f;
     CB.pc.perk_avoid_death = (u8)osk_app_has_perk(OSK_PERK_AVOID_DEATH);
     CB.pc.game_days = app_game_days_now();
     {
@@ -6572,7 +6573,14 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     CB.pc.first_person = A.camera.mode == OSK_CAMERA_FIRST;
     osk_pcombat_update(&CB.pc, frozen || free_cam ? NULL : in, &A.settings, frozen || free_cam ? NULL : &A.player, frozen ? 0.f : dt, &CB.gmst);
     osk_pcombat_sync_player(&CB.pc, &A.player);
-    A.camera.fov_mult = CB.pc.zoom_fov_mult > 0.f ? CB.pc.zoom_fov_mult : 1.f;
+    {   /* the bow's zoom is heard, and the stamina bar blinks when it has used it up */
+        static u8 zoomed, spent;
+        if (CB.pc.eagle_zoom && !zoomed) osk_app_ui_sound("WPNBowZoomIn");
+        zoomed = CB.pc.eagle_zoom;
+        if (CB.pc.zoom_spent && !spent) CB.stamina_flash = 1;
+        spent = CB.pc.zoom_spent;
+    }
+    A.camera.fov_mult = osk_pcombat_zoom_fov(&CB.pc, CB.pc.first_person && A.settings.fov_1st_4_3 > 0.f ? A.settings.fov_1st_4_3 : A.settings.fov_4_3);
     if (CB.pc.bash_event) {
         int landed = 0;
         u8 bhit[64] = {0};
@@ -6649,7 +6657,6 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     bf.first_person = A.camera.mode == OSK_CAMERA_FIRST;
     bf.hidden = (s_hide_fp_geometry || watch_free()) && A.camera.mode == OSK_CAMERA_FIRST;
     bf.weapon_drawn = CB.pc.weapon_drawn;
-    bf.zoomed = CB.pc.eagle_zoom;
     if (bf.speed > 1.f) bf.move_dir = atan2f(A.player.vel[0], A.player.vel[1]) - bf.heading;
     bf.move_dir -= 6.2831853f * floorf(bf.move_dir / 6.2831853f + 0.5f);
     memcpy(bf.eye, F->view.cam_pos, sizeof bf.eye);
@@ -15206,7 +15213,8 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
             app_magic_sync_afflictions(&s_bless);
             cb_apply_skills();
         }
-        const f32 ts = (CB.pc.time_scale > 0.f ? CB.pc.time_scale : 1.f) * app_magic_time_scale();
+        const f32 slow = app_magic_time_scale(), ts = slow < 1.f ? slow : CB.pc.time_scale > 0.f ? CB.pc.time_scale : 1.f; /* (the bow's zoom adds nothing to Slow Time: 0x782b30) */
+        CB.pc.world_time = ts;
         if (ts > 0.05f && ts < 0.999f) dt *= ts;
     }
     if (s_time_mult != 1.f) dt = fminf(dt * s_time_mult, 0.1f); /* sgtm (no longer steps than a slow frame's) */
