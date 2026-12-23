@@ -757,6 +757,13 @@ int osk_world_ref_matrix(u32 ref_id, f32 out[12]) {
     else memcpy(out, r->world, sizeof r->world);
     return 1;
 }
+int w_moved_to(u32 form, f32 pos[3]) {
+    const Prop *p = prop_find(form);
+    f32 rot[3];
+    if (!p || !p->cell) return w_script_moved(form, pos, rot);
+    for (int k = 0; k < 3; k++) pos[k] = p->world[4 * k + 3];
+    return 1;
+}
 static const Prop *prop_at(u32 cell, u32 ref) {
     for (u32 i = 0; i < P.n; i++)
         if (P.e[i].form && P.e[i].cell == cell && P.e[i].ref == ref) return &P.e[i];

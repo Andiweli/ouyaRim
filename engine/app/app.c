@@ -8308,7 +8308,7 @@ static struct {
     f32 walk_yaw, walk_stuck, walk_from[2], look_t;
     f32 veil[2], veil_full[2], veil_left[2]; /* mist hung before the camera by scripts: how thick, at its most, for how long (< 0 until stopped) */
     f32 sit_turn;          /* Game.SetSittingRotation: looks this much to the side of it */
-    u32 props[16], nprops; /* quest-moved props (tethered carts, MoveTo'd refs) drawn by the world module */
+    u32 props[32], nprops; /* quest-moved props (tethered carts, MoveTo'd refs) drawn by the world module */
     /* what scripts do to the picture */
     int cart_hud;                               /* Game.SetHudCartMode: no compass, prompts, crosshair */
     struct {                                    /* Message.ShowAsHelpMessage */
@@ -8811,19 +8811,19 @@ static const OskInput *quest_filter_input(const OskInput *in, OskInput *tmp, f32
  * candidate list is refreshed every 30 frames (reference table walk), positions every frame. */
 static void moved_props_frame(void) {
     OskQuestSys *qs = osk_quest_app_sys();
-    OskWorldMovedRef mr[16];
+    OskWorldMovedRef mr[32];
     u32 n = 0;
-    if (qs && !DR.interior && DR.phase != OSK_APP_TRANSITION_LOADING) {
-        if ((A.frame_index % 30u) == 0) QG.nprops = osk_quest_moved_props(qs, QG.props, 16);
-        for (u32 i = 0; i < QG.nprops && n < 16; i++) {
+    if (qs && DR.phase != OSK_APP_TRANSITION_LOADING) { /* (indoors as well: the water that rises in Irkngthand) */
+        if ((A.frame_index % 30u) == 0) QG.nprops = osk_quest_moved_props(qs, QG.props, OSK_ARRAY_COUNT(QG.props));
+        for (u32 i = 0; i < QG.nprops && n < OSK_ARRAY_COUNT(mr); i++) {
             u32 w = 0, c = 0;
-            if (!osk_quest_ref_moved(qs, QG.props[i], mr[n].pos, mr[n].rot, &w, &c) || c || w != DR.cur_world) continue;
+            if (!osk_quest_ref_moved(qs, QG.props[i], mr[n].pos, mr[n].rot, &w, &c) || (DR.interior ? c != DR.interior_cell : c || w != DR.cur_world)) continue;
             if (app_ref_state(NULL, QG.props[i]) == 1) continue; /* disabled by a script */
             mr[n++].form_id = QG.props[i];
         }
     }
     osk_world_set_moved_refs(mr, n);
-    u32 ids[16];
+    u32 ids[32];
     for (u32 i = 0; i < n; i++) ids[i] = mr[i].form_id;
     app_phys_scripted(ids, n); /* the script carries them (Skyrim keyframes the body): no physics of their own */
 }
@@ -14548,7 +14548,8 @@ static void mq_frame(f32 dt) {
             else mq_go(tp, A.player.heading, w, c);
             BOT.n = 0;
         } else if ((who = osk_quest_greet_player_goal(qs, k_mq, k_mq_n, tp, &gw, &gc, &within)) != 0 &&
-                   hypotf(tp[0] - A.player.pos[0], tp[1] - A.player.pos[1]) > within * 0.8f) {
+                   hypotf(tp[0] - A.player.pos[0], tp[1] - A.player.pos[1]) > within * 0.8f &&
+                   (!side_on() || (gw == w && gc == c) || MQ.since > 300.f)) { /* (he waits for the water to lift him to the way out, TG08B 50) */
             MQ.travels++;
             OSK_LOGW("mq: GREET %08x waits for him within %.0f of (%.0f %.0f %.0f): carried there (travels %u)", (unsigned)who,
                      (double)within, (double)tp[0], (double)tp[1], (double)tp[2], (unsigned)MQ.travels);
@@ -16101,6 +16102,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
                     memset(&auto_in, 0, sizeof auto_in);
                     auto_in.ly = QG.walk > 1 ? 1.f : 0.4f;
                     if (s_bot_jump) auto_in.pressed |= OSK_BTN_TRIANGLE, s_bot_jump = 0;
+                    if (side_on() && A.player.underwater && (A.player.breath < 8.f || BOT.t.pos[2] > A.player.pos[2] + 150.f)) auto_in.buttons |= A.settings.btn_jump; /* up with the water (TG08B 50) */
                     A.player.view_yaw = QG.walk_yaw;
                     mv = &auto_in;
                 }

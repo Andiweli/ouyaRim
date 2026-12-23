@@ -4939,7 +4939,7 @@ u32 osk_world_occ_debug(const f32 *const **worlds, const u32 **meshes) {
  * rotation convention as the converter's REFR matrix: R = Rx(-x) Ry(-y) Rz(-z), scale of the placement). Cost: one
  * flag test per visible ref while the list is not empty (+ a compare over at most WM_MAX forms for persistent refs),
  * one sphere test and one emit per moved ref. */
-#define WM_MAX 16
+#define WM_MAX 32 /* (the pipes, jets and water of Irkngthand: 19) */
 static struct {
     u32 n;
     struct {

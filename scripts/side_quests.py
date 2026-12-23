@@ -30,8 +30,8 @@ LINES = {  # quests that follow each other (the rest are played one by one)
                   "FreeformRiften10 FreeformRiften11 FreeformRiften12 FreeformRiften13 FreeformRiften14 FreeformRiften15 FreeformRiften16 FreeformRiften17 "
                   "FreeformRiften18 FreeformRiften19 FreeformRiften20 FreeformRiften21 FreeformRiften22 FreeformRiften09 FreeformHeartwoodMill FreeformIvarstead02 FreeformRiftenThane"),
     "hold_haafingar": ("", "SolitudeFreeform04 SolitudeFreeform01 SolitudeFreeform02 SolitudeFreeform03 SolitudeFreeform06 FreeformDragonBridge01 Favor104 Favor109 MS06Start MS06 SolitudeFreeform07 Favor252"),
-    "hold_whiterun": ("", "FreeformWhiterunQuest01 FreeformWhiterunQuest02 FreeformWhiterunQuest03 FreeformWhiterunQuest04 FreeformWhiterunQuest05 FreeformRiverwood01 RoriksteadFreeform Favor253"),
-    "hold_eastmarch": ("", "FreeformWindhelmA FreeformSalviusFarmA Favor019 Favor013 Favor204 FreeformShipsWindhelm FreeformKynesgroveA Favor254"),
+    "hold_whiterun": ("", "FreeformWhiterunQuest01 FreeformWhiterunQuest02 FreeformWhiterunQuest03 FreeformWhiterunQuest04 FreeformWhiterunQuest05 FreeformRiverwood01 RoriksteadFreeform"),
+    "hold_eastmarch": ("", "FreeformWindhelmA FreeformSalviusFarmA Favor019 Favor013 Favor204 FreeformShipsWindhelm FreeformKynesgroveA"),
     "hold_hjaalmarch": ("", "FreeformMorthalB FreeformStonehillsA MS14 Favor001 Favor255"),
     "hold_pale": ("", "FreeformShipsDawnstar Favor153 Favor205 DA16 Favor256"),
     "hold_winterhold": ("", "FreeformWinterholdA Favor158 Favor018 Favor257"),
@@ -55,6 +55,7 @@ STARTS = {"arson": "thieves/TG02", "gulum": "thieves/TG03", "fellglow": "college
 
 # What only a member can do starts from the save of his line: (its save, the quests' beginnings). First match wins.
 AFTER = [
+    ("stormcloak/end", "Favor253 Favor254"),  # (Whiterun's Jarl offers it only when it is Vignar; Ulfric only to one who won holds for him)
     ("companions/C04", "CR09"),
     ("CR13/end", "CR05 CR08 CR14"),  # (both twins cured: until then they ask for nothing but that)
     ("companions/C03", "CR02 CR04 CR06 CR08 CompanionsRadiantMiscObjective"),  # (no jobs while a quest of the story runs)
@@ -337,7 +338,7 @@ def run_all(o, todo, res, rf):
                     r.update(rev=rev, log=os.path.basename(log), errors={}, unbound=[])
                     res[q] = r
             tried[n] += 1
-            if tried[n] < o.tries and any(good(res.get(q)) < 3 and res[q]["state"] != "cut" for q in line):
+            if tried[n] < o.tries and any(good(res.get(q)) < 3 and (res.get(q) or {}).get("state") != "cut" for q in line):
                 todo.append((n, line))
             json.dump(res, open(rf + ".new", "w"), indent=1)
             os.replace(rf + ".new", rf)

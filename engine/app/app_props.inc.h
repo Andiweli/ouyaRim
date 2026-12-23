@@ -958,6 +958,7 @@ static int glide_native(OskScriptCall *c, void *user) {
     }
     speed = script_f(c, speed_arg, 100.f);
     turns = script_f(c, speed_arg + 1u, 0.f) / 57.2957795f;
+    if (getenv("OSK_GLIDE_TRACE")) OSK_LOGI("glide: %08x from (%.0f %.0f %.0f) to (%.0f %.0f %.0f) speed %.1f", (unsigned)ref, m[3], m[7], m[11], to[0], to[1], to[2], speed);
     if (!osk_world_ref_translate_to(ref, to, turn, speed, turns)) return s_glide[what].fn(c, s_glide[what].user);
     const f32 d[3] = {to[0] - m[3], to[1] - m[7], to[2] - m[11]}, way = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
     const f32 scale = sqrtf(m[0] * m[0] + m[4] * m[4] + m[8] * m[8]);
