@@ -7,6 +7,7 @@
  *   race's starting health + ACBS offset, and with "auto calc stats" for every level after the first fNPCHealthLevelBonus
  *   + iAVDhmsLevelUp times the class's share of health. DNAM's number has the offset in it already, and is left over from
  *   the editor where the stats are not calculated (Wispmother: 231). */
+#include "core/profile.h"
 #include "quest/quest_internal.h"
 
 #include <osk/actor_values.h>
