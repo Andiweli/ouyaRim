@@ -65,6 +65,7 @@ void ig_werewolf(const std::string &data) {
     if (!ig_boot(data, IG_TAMRIEL, PLAIN, 0.f, 12.f)) { IG_CHECK(false, "the game starts"); return; }
     ig_read_boxes(true);
     ig_travel(IG_TAMRIEL, 0, PLAIN, 0.f); // (over the loading screen: the ground is there)
+    ig_menus_close(); // (somebody on the road may have spoken to him already)
     ig_console("killall"); // (what lives there would eat him while he waits)
     ig_idle(90);
     const f32 health = av(OSK_AV_HEALTH), stamina = av(OSK_AV_STAMINA);
