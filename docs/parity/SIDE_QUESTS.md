@@ -14,7 +14,7 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. From one place to another he goes as by fast travel, whether he has been there or not. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**335 of 365 are played to the end**, 19 more with a hand, 11 are not; 20 are cut.
+**336 of 365 are played to the end**, 18 more with a hand, 11 are not; 20 are cut.
 
 ## Companions: 21 of 22
 
@@ -102,12 +102,12 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TG02 | yes | 200 |  |
 | TG03 | yes | 200 |  |
 | TG04 | yes | 200 |  |
-| TG05 | helped | 200 | taken to the spot 0005622b, 72 away: no way there on foot |
+| TG05 | helped | 200 | helped in a fight: 00020a54 out of his reach 25 s, killed |
 | TG06 | yes | 200 |  |
 | TG07 | helped | 200 | set down behind the door 227 units on: no way there on foot |
 | TG08A | yes | 200 |  |
 | TG08B | yes | 200 |  |
-| TG09 | helped | 200 | set down behind the door 504 units on: no way there on foot |
+| TG09 | helped | 200 | set down behind the door 428 units on: no way there on foot |
 | TGBan | yes | 200 |  |
 | TGCrown | no | 20 | stage 20, running: 2400 s without a new stage, at (2123 1630 -810) cell 000152c0 world 0000003c; open objective: 5 "Become a full member of the Thieves Guild"; 20 "Recover the Stones of Barenziah  (16/24)" |
 | TGLeadership | yes | 200 |  |
@@ -245,7 +245,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
-| dunAngarvundeQST | helped | 255 | helped in a fight: 0009c1de out of his reach 25 s, killed |
+| dunAngarvundeQST | helped | 255 | set down behind the door 838 units on: no way there on foot |
 | dunAnsilvundQST | yes | 100 |  |
 | dunBlindCliffQST | yes | 100 |  |
 | dunFrostflowAbyssQST | helped | 100 | set down behind the door 2840 units on: no way there on foot |
@@ -300,7 +300,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | CWMiscObj | cut |  | nothing in the game's data starts it |
 | CWPostWhiterunObj | yes | 100 |  |
 
-## Freeform and favors: 101 of 107
+## Freeform and favors: 102 of 107
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -339,7 +339,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | FreeformFalkreathQuest03 | yes | 200 |  |
 | FreeformFalkreathQuest03B | yes | 200 |  |
 | FreeformHeartwoodMill | yes | 200 |  |
-| FreeformHighHrothgarA | helped | 20 | set down behind the door 12373 units on: no way there on foot |
+| FreeformHighHrothgarA | yes | 20 |  |
 | FreeformIvarstead01 | helped | 200 | set down behind the door 423 units on: no way there on foot |
 | FreeformIvarstead02 | yes | 200 |  |
 | FreeformIvarstead03 | yes | 200 |  |

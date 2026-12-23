@@ -645,6 +645,26 @@ static int sp_gate(OskQuestSys *qs, OskSideGoal *g) {
     g->how = OSK_SIDE_DID;
     return 1;
 }
+static u32 sp_targets(OskQuestSys *qs, u32 q, OskQuestTarget *t, u32 cap);
+/* The Greybeards send him to a word in any of the old places, each with a story of its own that opens the way to it: that first */
+static int sp_tale(OskQuestSys *qs, u32 q, OskSideGoal *g) {
+    if (q != 0xE76DEu || !g_bot.cell || SP.wq != SP.tq) return 0;
+    for (u32 i = 0; i < qs->nquest; i++) {
+        const u32 o = qs->qkeys[i];
+        if (o == q || strncmp(osk_quest_edid(qs, o), "dun", 3) || !osk_quest_is_running(qs, o) || dep_skipped(o)) continue;
+        OskQuestTarget t[8];
+        u32 n = sp_targets(qs, o, t, 8), here = 0;
+        for (u32 k = 0; k < n; k++) here |= t[k].cell == g_bot.cell;
+        if (!here) continue;
+        OSK_LOGI("side: this place has a story of its own, %s: that first", osk_quest_edid(qs, o));
+        SP.wq = o, SP.wst = osk_quest_get_stage(qs, o), SP.want = 0;
+        if (g_ndep_skip < 32) g_dep_skip[g_ndep_skip++] = o;
+        sp_new_stage();
+        g->how = OSK_SIDE_DID;
+        return 1;
+    }
+    return 0;
+}
 static int sp_key(OskQuestSys *qs, OskSideGoal *g) {
     const OskWorldCell *cells[64];
     const u32 nc = osk_world_ready_cells(cells, 64);
@@ -984,7 +1004,7 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
     g_want_stage = SP.wq != SP.tq && osk_quest_is_running(qs, q) ? SP.want : 0;
     replay_dialogue_targets(qs, q, st, 1);
     if (g_letter && sp_courier(qs, g_letter, g)) return;
-    if (sp_hour(qs, q, g) || sp_key(qs, g) || sp_gate(qs, g) || sp_small(qs, q, g) || side_puzzle(qs, q, st, g) || side_steal(qs, q, st, g) || sp_job_draw(qs, q, g) || sp_war(qs, q, g)) return;
+    if (sp_hour(qs, q, g) || sp_key(qs, g) || sp_gate(qs, g) || sp_tale(qs, q, g) || sp_small(qs, q, g) || side_puzzle(qs, q, st, g) || side_steal(qs, q, st, g) || sp_job_draw(qs, q, g) || sp_war(qs, q, g)) return;
     const u32 foe = sp_kill(qs, q);
     if (foe) {
         u32 w = 0, c = 0;

@@ -147,7 +147,7 @@ def quests():
 
 def parse(log, line):
     """{quest: {...}} of one run"""
-    R, last, cell, on = collections.OrderedDict(), "at the start", "", None
+    R, last, cell, on, whose = collections.OrderedDict(), "at the start", "", None, set()
     err, un = collections.Counter(), set()
     obj = collections.defaultdict(dict)  # {quest: {objective: completed}} since it began
     def q(n):
@@ -181,19 +181,23 @@ def parse(log, line):
         m = re.search(r"side: on (\S+) \(stage", l)
         if m:
             on = m[1]
+            whose = {on} | ({on} if on in line else {w for w in whose if w in line})  # (another quest played on the way: its helps are this one's too)
         m = re.search(r"side: (?:.*: )?(BY HAND.*)", l)
         if m and on:
-            q(on)["byhand"].append(m[1][9:160])
+            for w in whose:
+                q(w)["byhand"].append(m[1][9:160])
         m = re.search(r"bot: lost at \((-?\d+) (-?\d+) -?\d+\), put at \((-?\d+) (-?\d+) ", l)
         if m and on:  # (no headway for 25 s: set on along the way he was walking, in the same place)
             x = [int(v) for v in m.groups()]
             q(on)["nudged"] = q(on).get("nudged", 0) + (((x[0] - x[2]) ** 2 + (x[1] - x[3]) ** 2) ** 0.5 > 150)
         m = re.search(r"mq: ASSIST: (.*?(?:killed|beaten down to 10% health|the fight's help now))", l)
         if m and on:
-            q(on)["byhand"].append("helped in a fight: " + m[1])
+            for w in whose:
+                q(w)["byhand"].append("helped in a fight: " + m[1])
         m = re.search(r"mq: TRAVEL to .*?, (\d+) away(.*), (?:(?:no nearer|no path) for|no way there)", l)
         if m and on:
-            q(on)["byhand"].append(f"set down{' behind the door' if 'next door' in m[2] else ''} {m[1]} units on: no way there on foot")
+            for w in whose:
+                q(w)["byhand"].append(f"set down{' behind the door' if 'next door' in m[2] else ''} {m[1]} units on: no way there on foot")
         m = re.search(r"side: END (\S+) stage (-?\d+) running (\d): (.*)", l)
         if m and q(m[1])["state"] != "cut":
             q(m[1])["why"] = f"stage {m[2]}, {'running' if m[3] == '1' else 'not running'}: {m[4]}"
