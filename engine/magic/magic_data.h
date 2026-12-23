@@ -11,6 +11,7 @@ typedef struct OskMagicData {
     OskRecLookup spel, mgef, proj, ligh, shou, woop, strp, arto, expl, ipds; /* arto, expl, ipds: issue #4 art (optional) */
     int ok;                  /* SPEL + MGEF tables found */
     OskRecLookup ench;       /* appended: staff enchantments (optional) */
+    OskRecLookup scrl;       /* scrolls (optional) */
 } OskMagicData;
 
 int osk_magic_data_open(OskMagicData *d);   /* 1 when the magic tables are mounted (records.osk v1.5) */
@@ -20,6 +21,8 @@ int osk_magic_load_spell(OskMagicData *d, u32 form, OskMagicSpell *out);
 /* ENCH `form` (a staff's enchantment) as a spell: ENIT cast type, delivery and charge time, cost = the charge a use
  * takes; staff = 1. Returns 1 on success. */
 int osk_magic_load_ench(OskMagicData *d, u32 form, OskMagicSpell *out);
+/* A scroll (SCRL): cast like a staff's spell, but what pays is one scroll a cast (the caller's: staff_charge = how many, cost 1). */
+int osk_magic_load_scroll(OskMagicData *d, u32 form, OskMagicSpell *out);
 /* SHOU `form`: names, word names, recovery and the three level spells. Returns 1 on success. */
 int osk_magic_load_shout(OskMagicData *d, u32 form, OskMagicShout *out);
 /* Resistances granted by ability spells (SPEL type 4, e.g. race abilities "Resist Frost 50%"): sums non-detrimental

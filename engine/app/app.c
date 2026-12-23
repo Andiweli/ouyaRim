@@ -1645,6 +1645,8 @@ int osk_app_take_lock_request(u32 *ref, u32 *level) {
     s_lock_ref = 0;
     return *ref != 0;
 }
+static int perk_choice_offer(u32 ref, int kind); /* app_perk_choice.inc.h */
+static void perk_choice_frame(void);
 static int unlock(u32 ref, u32 level) {
     OskQuestSys *qs = osk_quest_app_sys();
     OskRecLock l;
@@ -1657,6 +1659,7 @@ static int unlock(u32 ref, u32 level) {
         if (qs && osk_quest_door_hours(qs, ref) < 0) lock_set(ref, 0); /* a shop's door falls shut behind who has its key */
         return 1;
     }
+    if (perk_choice_offer(ref, 2 /* PC_LOCK */)) return 0;
     if (level > 100) osk_app_message("This lock cannot be picked. It requires a key to open.");
     else if (!s_lock_ui) { /* nobody to pick it */
         app_skills_action(OSK_SKA_LOCK_PICKED, (f32)level);
@@ -6462,7 +6465,8 @@ static struct { f32 t, wait, at[3]; int aim, staff; } s_bot_spell;
 static int bot_casting(void) { return s_bot_spell.t > 0.f; }
 static u32 s_bot_spell_on; /* the thing his last spell reached */
 static int bot_cast_start(u32 what, const f32 at[3]) {
-    const int staff = osk_items_kind(what) == OSK_ITEM_WEAPON;
+    const int staff = osk_items_kind(what) == OSK_ITEM_WEAPON || osk_items_kind(what) == OSK_ITEM_SCROLL;
+    if (staff) app_magic_weapon_taken();
     if (staff ? !osk_inv_equip(what, 1) && !osk_inv_is_equipped(what) : !app_magic_equip_spell(1, what)) return 0;
     s_bot_spell.t = 6.f, s_bot_spell.wait = 1.5f, s_bot_spell.aim = at != NULL, s_bot_spell.staff = staff;
     if (at) memcpy(s_bot_spell.at, at, 12);
@@ -7789,7 +7793,7 @@ static int book_read(u32 form, u32 ref) {
 static int read_book(u32 form) { return book_read(form, 0); }
 /* T-QUEST8: equipped from the inventory: OnObjectEquipped / OnEquipped */
 static void quest_on_equip_item(u32 form) {
-    if (osk_items_kind(form) == OSK_ITEM_WEAPON) app_magic_weapon_taken();
+    if (osk_items_kind(form) == OSK_ITEM_WEAPON || osk_items_kind(form) == OSK_ITEM_SCROLL) app_magic_weapon_taken();
     OskQuestSys *qs = osk_quest_app_sys();
     if (qs) osk_quest_item_equipped(qs, 0x14u, form, 0);
 }
@@ -10992,6 +10996,24 @@ static void qcb_service(void *user, int service, u32 actor, s32 amount) {
 }
 
 static void items_request_pickpocket(u32 ref, u32 npc_id, const char *name);
+static void pickpocket_begin(u32 ref) {
+    OskActorState as;
+    if (!osk_actors_get(ref, &as)) return;
+    int tskill = 15;
+    OskRecNpc nr;
+    OskQuestActorStats st;
+    if (osk_quest_app_sys() && osk_quest_actor_stats(osk_quest_app_sys(), ref, as.npc_id, &st)) tskill = st.skill[OSK_AV_PICKPOCKET - 6];
+    else if (CB.npc.ok && osk_rec_lookup_row(&CB.npc, as.npc_id, &nr, sizeof nr))
+        tskill = (int)nr.skill_values[OSK_AV_PICKPOCKET - 6];
+    osk_ui_set_pickpocket(1, ref, tskill, 0, CB.detection >= 0.8f);
+    const char *pnm = osk_quest_app_sys() ? osk_quest_ref_name(osk_quest_app_sys(), ref) : "";
+    if (!pnm || !pnm[0]) {
+        static char pp_nbuf[48];
+        if (app_person_name(ref, as.npc_id, pp_nbuf, sizeof pp_nbuf)) pnm = pp_nbuf;
+        else pnm = "Target";
+    }
+    items_request_pickpocket(ref, as.npc_id, pnm);
+}
 static void mount_seated(u32 horse) {
     if (osk_quest_app_sys()) osk_quest_set_last_horse(osk_quest_app_sys(), horse);
     s_mount_prev_cam = A.camera.mode;
@@ -11132,6 +11154,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         osk_dialogue_begin(s_default_act))
         OSK_LOGI("app: a script has the player talk to %08x", (unsigned)s_default_act);
     s_default_act = 0;
+    perk_choice_frame();
     prop_anims_frame(dt);
     touches_frame(dt);
     hazards_frame(dt);
@@ -11165,22 +11188,10 @@ static void quest_step(f32 dt, const OskInput *in) {
             }
             best = 0;
         }
+        if (best && osk_actors_get(best, &as) && !as.dead && !as.combat && perk_choice_offer(best, 1 /* PC_PERSON */)) best = 0;
         /* Sneaking + activating a living non-hostile NPC opens live Pickpocket container mode. */
         if (best && A.player.sneaking && osk_actors_get(best, &as) && !as.dead && !as.combat) {
-            int tskill = 15;
-            OskRecNpc nr;
-            OskQuestActorStats st;
-            if (osk_quest_app_sys() && osk_quest_actor_stats(osk_quest_app_sys(), best, as.npc_id, &st)) tskill = st.skill[OSK_AV_PICKPOCKET - 6];
-            else if (CB.npc.ok && osk_rec_lookup_row(&CB.npc, as.npc_id, &nr, sizeof nr))
-                tskill = (int)nr.skill_values[OSK_AV_PICKPOCKET - 6];
-            osk_ui_set_pickpocket(1, best, tskill, 0, CB.detection >= 0.8f);
-            const char *pnm = osk_quest_app_sys() ? osk_quest_ref_name(osk_quest_app_sys(), best) : "";
-            if (!pnm || !pnm[0]) {
-                static char pp_nbuf[48];
-                if (app_person_name(best, as.npc_id, pp_nbuf, sizeof pp_nbuf)) pnm = pp_nbuf;
-                else pnm = "Target";
-            }
-            items_request_pickpocket(best, as.npc_id, pnm);
+            pickpocket_begin(best);
             best = 0;
         }
         OskQuestAiDirective qd;
@@ -11693,8 +11704,12 @@ static void items_apply_equipment(void) {
         OskRecWeap ow;
         if (es.offhand_weapon && CB.weap.ok && osk_rec_lookup_row(&CB.weap, osk_item_base(es.offhand_weapon), &ow, sizeof ow) && ow.anim_type == 8)
             left = ow.enchantment;
-        app_magic_set_staff(1, CB.staff_ench ? es.weapon : 0u, CB.staff_ench);
-        app_magic_set_staff(0, left ? es.offhand_weapon : 0u, left);
+        u32 scroll[2] = {0, 0}; /* a scroll casts the same way, and is gone */
+        const OskInventory *inv = osk_inv_player();
+        for (u32 i = 0; es.scroll && i < inv->n; i++)
+            if (inv->s[i].kind == OSK_ITEM_SCROLL && inv->s[i].flags & OSK_INVF_EQUIPPED) scroll[inv->s[i].flags & OSK_INVF_EQUIP_L ? 0 : 1] = inv->s[i].form;
+        app_magic_set_staff(1, scroll[1] ? scroll[1] : CB.staff_ench ? es.weapon : 0u, scroll[1] ? scroll[1] : CB.staff_ench);
+        app_magic_set_staff(0, scroll[0] ? scroll[0] : left ? es.offhand_weapon : 0u, scroll[0] ? scroll[0] : left);
     }
     /* Wire dual-wielding offhand weapon state into OskPlayerCombat. */
     CB.offhand_form = es.dual_wield ? es.offhand_weapon : 0u;
@@ -12014,6 +12029,7 @@ static void items_activate(void) {
         const u32 lv = ref_lock(t->ref);
         if (lv && !unlock(t->ref, lv)) return;
     }
+    if (t->type == OSK_WTARGET_CORPSE && perk_choice_offer(t->ref, 0 /* PC_BODY */)) return;
     /* T-QUEST6: OnActivate / OnOpen on the container's scripts; T-QUEST8: a body's too (DA05, DA11), and a block holds */
     if (osk_quest_app_sys() && !osk_quest_activate(osk_quest_app_sys(), t->ref, 0x14u)) return;
     if (t->type == OSK_WTARGET_USE) {
@@ -12145,6 +12161,7 @@ static int items_emit(OskDrawList *out, OskGpuMesh g, const OskResSubmeshInfo *s
 }
 
 #include "app/app_script_placed.inc.h"
+#include "app/app_perk_choice.inc.h"
 /* Dropped piles: the item's world model at the pile position (meshes from the mounted paks, residency managed). */
 static void items_draws(OskAppFrame *F, u32 world, u32 cell) {
     for (u32 i = 0; i < OSK_WITEMS_DROPPED_MAX; i++) {

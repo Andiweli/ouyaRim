@@ -36,6 +36,7 @@ int osk_magic_data_open(OskMagicData *d) {
     osk_rec_lookup_open(&d->expl, OSK_FOURCC('E', 'X', 'P', 'L'));
     osk_rec_lookup_open(&d->ipds, OSK_FOURCC('I', 'P', 'D', 'S'));
     osk_rec_lookup_open(&d->ench, OSK_FOURCC('E', 'N', 'C', 'H'));
+    osk_rec_lookup_open(&d->scrl, OSK_FOURCC('S', 'C', 'R', 'L'));
     d->ok = d->spel.ok && d->mgef.ok;
     return d->ok;
 }
@@ -49,6 +50,7 @@ void osk_magic_data_close(OskMagicData *d) {
     osk_rec_lookup_close(&d->woop);
     osk_rec_lookup_close(&d->strp);
     osk_rec_lookup_close(&d->ench);
+    osk_rec_lookup_close(&d->scrl);
     osk_rec_lookup_close(&d->arto);
     osk_rec_lookup_close(&d->expl);
     osk_rec_lookup_close(&d->ipds);
@@ -445,6 +447,24 @@ int osk_magic_load_ench(OskMagicData *d, u32 form, OskMagicSpell *out) {
     const LoadHead h = {r.effects, r.cond_mask, OSK_SPEL_SPELL, r.cast_type};
     const f32 formula = load_effects(d, &d->ench, &h, out);
     out->base_cost = r.cost > 0 ? (f32)r.cost : formula; /* charge per use (concentration: per second) */
+    return 1;
+}
+
+int osk_magic_load_scroll(OskMagicData *d, u32 form, OskMagicSpell *out) {
+    memset(out, 0, sizeof *out);
+    OskRecScrl r;
+    if (!d->ok || !d->scrl.ok || !osk_rec_lookup_row(&d->scrl, form, &r, sizeof r)) return 0;
+    out->form_id = form;
+    osk_rec_lookup_str(&d->strp, r.item.name, out->name, sizeof out->name);
+    out->type = OSK_SPEL_SPELL;
+    out->cast_type = r.cast_type;
+    out->delivery = r.delivery;
+    out->equip = OSK_EQUP_EITHER_HAND;
+    out->charge_time = r.charge_time;
+    out->staff = 1;
+    const LoadHead h = {r.effects, r.cond_mask, OSK_SPEL_SPELL, r.cast_type};
+    load_effects(d, &d->scrl, &h, out);
+    out->base_cost = 1.f;
     return 1;
 }
 

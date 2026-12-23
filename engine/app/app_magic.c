@@ -2598,6 +2598,13 @@ static void staff_charge_frame(int after) {
         if (!M.staff_ench[h] || c->spell != &M.staff_spell[h]) continue;
         const int ih = h == OSK_MAGIC_HAND_RIGHT ? 0 : 1; /* (the inventory's hands: 0 right, 1 left) */
         f32 cur = 0.f, mx = 0.f, cost = 0.f;
+        if (osk_items_kind(M.staff_weap[h]) == OSK_ITEM_SCROLL) { /* one scroll a cast, whatever his skill */
+            if (after) {
+                if (c->staff_spent >= 0.5f) osk_inv_remove(osk_inv_player(), M.staff_weap[h], 1);
+                c->staff_spent = 0.f;
+            } else c->staff_charge = (f32)osk_inv_count(osk_inv_player(), M.staff_weap[h]), c->staff_cost = 1.f;
+            continue;
+        }
         if (after) {
             if (c->staff_spent > 0.f) osk_inv_weapon_charge_hand(M.staff_weap[h], ih, c->staff_spent, &cur, &mx, &cost);
             c->staff_spent = 0.f;
@@ -2615,7 +2622,7 @@ int app_magic_set_staff(int hand, u32 weapon, u32 ench) {
     if (!M.ok || hand < 0 || hand >= OSK_MAGIC_HANDS) return 0;
     if (!weapon || !ench) weapon = ench = 0;
     if (weapon == M.staff_weap[hand] && ench == M.staff_ench[hand]) return ench != 0;
-    if (ench && !osk_magic_load_ench(&M.data, ench, &M.staff_spell[hand])) {
+    if (ench && !(ench == weapon ? osk_magic_load_scroll(&M.data, ench, &M.staff_spell[hand]) : osk_magic_load_ench(&M.data, ench, &M.staff_spell[hand]))) {
         OSK_LOGW("magic: the staff %08x's enchantment %08x does not load", (unsigned)weapon, (unsigned)ench);
         weapon = ench = 0;
     }

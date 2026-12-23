@@ -992,6 +992,18 @@ int osk_quest_player_perk(OskQuestSys *qs, u32 perk, int give) {
     if (v) *v = 1, osk_q_perk_quests(qs, perk);
     return qs && osk_q_has_perk(qs, OSK_PLAYER_REF, perk);
 }
+u32 osk_quest_script_perks(const OskQuestSys *qs, OskQuestScriptPerk *out, u32 cap) {
+    u32 n = 0;
+    for (u32 i = 0; qs && i < qs->kv_cap && n < cap; i++)
+        if (qs->kv[i].kind == KV_PERK && qs->kv[i].a == OSK_PLAYER_REF) out[n].perk = qs->kv[i].b, out[n++].has = qs->kv[i].val != 0;
+    return n;
+}
+u32 osk_quest_perk_choice(OskQuestSys *qs, u32 perk, u32 fragment, u32 target) {
+    if (!qs || !qs->bind || !perk) return 0;
+    osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, perk, 0);
+    const OskScriptValue a[2] = {osk_script_obj(target, 0), osk_script_obj(OSK_PLAYER_REF, 0)};
+    return osk_script_run_fragment_args(qs->vm, qs->bind, perk, OSK_SCR_FK_PERK, (u16)fragment, a, 2);
+}
 static int a_perk(OskScriptCall *c, void *u, u32 on) {
     u32 *v = aform(c, 0) ? osk_q_kv(QS(u), KV_PERK, sref(QS(u), c), aform(c, 0), 1) : NULL;
     if (v) *v = on;

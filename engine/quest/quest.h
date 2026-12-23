@@ -1219,6 +1219,11 @@ int osk_quest_has_spell(OskQuestSys *qs, u32 actor, u32 spell_or_shout);
 /* 1 = the player has it. give: they have it now, and the quest stages it sets (PRKE quest entries: Investor's shops,
  * Persuasion's easier lines, Master Trader's gold, Golden Touch, Treasure Hunter) are set unless they are done. */
 int osk_quest_player_perk(OskQuestSys *qs, u32 perk, int give);
+/* The player's perks a script gave or took away (AddPerk, RemovePerk: a quest's reward, the harvest of DA04). */
+typedef struct OskQuestScriptPerk { u32 perk; int has; } OskQuestScriptPerk;
+u32 osk_quest_script_perks(const OskQuestSys *qs, OskQuestScriptPerk *out, u32 cap);
+/* The player picked an activate choice a perk offers on `target` ("Harvest Blood"): its script fragment runs. 0 = it has none. */
+u32 osk_quest_perk_choice(OskQuestSys *qs, u32 perk, u32 fragment, u32 target);
 void osk_quest_add_spell(OskQuestSys *qs, u32 actor, u32 spell_or_shout, int add);
 u32 osk_quest_equipped_shout(OskQuestSys *qs, u32 actor);
 /* T-CHARS4: same with the NPC_ the actor actually is (a levelled creature's pick; 0 = the ref's base). */
