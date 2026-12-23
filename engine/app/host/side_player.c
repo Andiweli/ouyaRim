@@ -752,6 +752,7 @@ static int sp_small(OskQuestSys *qs, u32 q, OskSideGoal *g) {
     for (u32 i = 0; i < OSK_ARRAY_COUNT(kJob) && !job; i++) if (osk_quest_is_running(qs, kJob[i]) && sp_shown(qs, kJob[i]) && !sp_over(qs, kJob[i])) job = kJob[i]; /* (one he has) */
     if (!job) job = g_small.n % 9u == 8u ? kJob[g_small.n / 9u % OSK_ARRAY_COUNT(kJob)] : kJob[g_small.n & 1u ? 1 : 4]; /* (numbers and burglary are the short ones; each kind has a run of its own too) */
     g_small.job = job, g_small.begun = 0, g_small.n++;
+    side_puzzle_anew();
     OSK_LOGI("side: %s: small job %u, %s", osk_quest_edid(qs, q), (unsigned)g_small.n, osk_quest_edid(qs, job));
     for (u32 i = 0; i < OSK_ARRAY_COUNT(kJob); i++)
         if (osk_quest_is_running(qs, kJob[i])) OSK_LOGI("side: ... %s runs, stage %d, shown %d, over %d", osk_quest_edid(qs, kJob[i]), osk_quest_get_stage(qs, kJob[i]), sp_shown(qs, kJob[i]), sp_over(qs, kJob[i]));

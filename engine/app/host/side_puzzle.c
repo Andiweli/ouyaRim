@@ -204,7 +204,7 @@ static const Step k_steps[] = {
     HERB(0xF3B50u), HERB(0xF3B45u), HERB(0xF3B51u), HERB(0xF3B5Fu), HERB(0xF3B54u), HERB(0xF3B0Au), HERB(0xEEC59u), HERB(0xEDA09u),
     HERB(0xF517Cu), HERB(0xF517Eu), HERB(0xF5406u), HERB(0xF3B5Au),
     /* ten bear pelts, from where bears are at home */
-#define BEAR(ref) {"FreeformIvarstead03", 10, 10, OSK_SIDE_KILL, ref, 0, 8}, {"FreeformIvarstead03", 10, 10, OSK_SIDE_LOOT, ref, 0, 8}
+#define BEAR(ref) {"FreeformIvarstead03", 20, 20, OSK_SIDE_KILL, ref, 0, 8}, {"FreeformIvarstead03", 20, 20, OSK_SIDE_LOOT, ref, 0, 8}
     BEAR(0x19F40u), BEAR(0x46746u), BEAR(0xD18FEu), BEAR(0xD190Eu), BEAR(0x54DCDu), BEAR(0x411D1u), BEAR(0x8438Cu),
     BEAR(0x84558u), BEAR(0x84557u), BEAR(0xDD12Cu), BEAR(0x77559u), BEAR(0x7757Fu), BEAR(0x77341u), BEAR(0x44CBDu), BEAR(0x44CA6u), BEAR(0x19F3Eu),
     /* the Butcher strikes again some days after the wrong man was arrested, when Windhelm is entered; the White Phial can be mended after a time */
@@ -359,8 +359,11 @@ static int hunts(OskQuestSys *qs, u32 quest) { /* one of them, and not all are b
     for (u32 i = 0; i < 10; i++) one |= k_hunt[i] == quest, left |= !osk_quest_is_running(qs, k_hunt[i]) && !osk_q_quest_ran(qs, k_hunt[i]);
     return one && left;
 }
+static u32 s_round;
+void side_puzzle_anew(void) { s_round++; } /* (a job that comes again, from its start) */
 int side_puzzle(OskQuestSys *qs, u32 quest, s32 stage, OskSideGoal *g) {
-    static u32 tries, was, at;
+    static u32 tries, was, at, round;
+    if (round != s_round) round = s_round, was = 0;
     if (was != quest * 1000u + (u32)stage) was = quest * 1000u + (u32)stage, tries = at = 0;
     const int hunt = hunts(qs, quest);
     if (++tries > (hunt ? 400u : stage == 100 ? 200u : 60u)) return 0;

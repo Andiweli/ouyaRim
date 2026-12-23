@@ -64,7 +64,7 @@ AFTER = [
     ("stormcloak/end", "Favor253 Favor254"),  # (Whiterun's Jarl offers it only when it is Vignar; Ulfric only to one who won holds for him)
     ("companions/C04", "CR09"),
     ("CR13/end", "CR05 CR08 CR14"),  # (both twins cured: until then they ask for nothing but that)
-    ("companions/C03", "CR02 CR04 CR06 CR08 CompanionsRadiantMiscObjective"),  # (no jobs while a quest of the story runs)
+    ("companions/C03", "CR11 CR02 CR04 CR06 CR08 CompanionsRadiantMiscObjective"),  # (no jobs while a quest of the story runs)
     ("companions/end", "CR CompanionsMisc DA02KillObj"),
     ("college/MG05", "MGR20 MGR01 MGR02 MGR1"),
     ("college/end", "MGR"),

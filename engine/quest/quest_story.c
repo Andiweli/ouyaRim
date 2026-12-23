@@ -117,8 +117,25 @@ static void quest_started(OskQuestSys *qs, SmWalk *w, u32 quest) {
     /* T-QUEST8: hours until reset: the same two people do not have the same talk over and over */
     u32 *at = qs->t.smhr && osk_rec_find(qs->t.smhr, quest) ? osk_q_kv(qs, KV_SMSTART, quest, 0, 1) : NULL;
     if (at) *at = (u32)(qs->game_days * 1440.) + 1;
+    const SmView v = view(qs);
+    u32 *ran = w->qnode >= 0 && v.rows[w->qnode].flags >> 16 & 0x1 ? osk_q_kv(qs, KV_SMSTART, quest, v.keys[w->qnode], 1) : NULL;
+    if (ran) *ran = 1;
     OSK_LOGI("quest: story event %c%c%c%c started %s", (char)w->ev.type, (char)(w->ev.type >> 8),
              (char)(w->ev.type >> 16), (char)(w->ev.type >> 24), osk_quest_edid(qs, quest));
+}
+static int node_ran(OskQuestSys *qs, u32 node, u32 quest) { /* it had its turn in this node */
+    const u32 *ran = osk_q_kv(qs, KV_SMSTART, quest, node, 0);
+    return ran && *ran;
+}
+static u32 node_again(OskQuestSys *qs, u32 node, const OskRecSmnd *c) {
+    const u32 *q = osk_rec_list(qs->t.smnd, c->quests, 1);
+    u32 n = 0;
+    for (u32 i = 0; i < c->quests.count; i++) {
+        const f32 *hours = qs->t.smhr ? (const f32 *)osk_rec_find(qs->t.smhr, q[i]) : NULL;
+        u32 *ran = osk_q_kv(qs, KV_SMSTART, q[i], node, 0);
+        if (ran && *ran && !(hours && *hours > 0.f)) *ran = 0, n++;
+    }
+    return n;
 }
 /* The quests of the node w->qnode, from w->k on. 1 = a start needs more frames: the walk stops here. */
 static int walk_quests(OskQuestSys *qs, const SmView *v, SmWalk *w) {
@@ -130,7 +147,7 @@ static int walk_quests(OskQuestSys *qs, const SmView *v, SmWalk *w) {
     while (w->k < nq && w->n_here < limit) {
         const u32 quest = q[(w->first + w->k++) % nq];
         if (osk_quest_is_running(qs, quest) || osk_q_stopping(qs, osk_q_index(qs, quest))) continue;
-        if (w->fresh && osk_q_quest_ran(qs, quest) && quest != qs->story_luck[1]) continue; /* (the test player's luck: seen before the others are) */
+        if (w->fresh && node_ran(qs, v->keys[w->qnode], quest) && quest != qs->story_luck[1]) continue; /* (the test player's luck: seen before the others are) */
         const f32 *hours = qs->t.smhr ? (const f32 *)osk_rec_find(qs->t.smhr, quest) : NULL;
         if (hours) {
             const u32 now = (u32)(qs->game_days * 1440.) + 1, *was = osk_q_kv(qs, KV_SMSTART, quest, 0, 0);
@@ -163,6 +180,9 @@ static int walk_run(OskQuestSys *qs, SmWalk *w) {
     for (;;) {
         if (w->qnode >= 0) {
             if (walk_quests(qs, &v, w)) return 1;
+            /* "Do all before repeating" (TESV.exe 0x63fa90, 0x640530): when none of those that have not had their turn can begin
+             * (the Forsworn's bounty outside the Reach), all have it again, but for those with hours until their reset */
+            if (!w->n_here && w->fresh && node_again(qs, v.keys[w->qnode], &v.rows[w->qnode])) { w->fresh = 0, w->k = 0; continue; }
             /* a node that started a quest takes the event, unless it shares it (quest flag 0x2) */
             if (w->n_here && !((v.rows[w->qnode].flags >> 16) & 0x2)) w->depth = 0;
             w->qnode = -1;
@@ -207,8 +227,7 @@ static int walk_run(OskQuestSys *qs, SmWalk *w) {
             w->first = (c->flags & 0x1) && nq > 1 ? (u16)sm_rand(qs, nq) : 0;
             const int luck = (c->flags & 0x1) && qs->story_luck[0] ? sm_lucky_quest(qs, c) : -1;
             if (luck >= 0) w->first = (u16)luck;
-            w->fresh = 0; /* do all before repeating: some quest of the node has not run yet */
-            for (u32 i = 0; ((c->flags >> 16) & 0x1) && i < nq && !w->fresh; i++) w->fresh = !osk_q_quest_ran(qs, q[i]);
+            w->fresh = /* do all before repeating */ c->flags >> 16 & 0x1;
         }
     }
 }
