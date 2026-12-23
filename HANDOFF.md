@@ -1651,3 +1651,13 @@ shows shapes; of a named clip only the nodes' movement was converted.
   the pivot itself, so the pivot rose until all was black. It counts as half now. Every place of high contrast was a little too dark for it.
 - God mode makes spells free. Script steps `hold`, `near @` (the nearest person, alive or dead).
 - Data for test runs: `scripts/ingame_parity_test.py --data ~/OpenSK-Vita-data-v16`; ~/OpenSK-Vita-data has no physics.osk (loose things stay put).
+
+**Particles by the program's own rules (effects v7, ui v4; `osk/particles.h`).** Gravity is 1.6 x the file's strength, turbulence
+500 x, drag works along its axis and only as far as its range, bombs push from a point, an axis or a plane with their own fall-off.
+A strip leaves a point every 1/60 s and lives on after its particle. What a model's clips do to an emitter (its light, how many
+are born) is in the file (`OskPsysClip`); the app says which clip a placed thing is in (`osk_particles_set_clip_query`). Models that
+only do something when an animation starts them (word walls, falling towers, traps) are now in the table with the emitters a clip
+starts, and are silent until then. Old files still work.
+**Light added to the picture** (blend SRC_ALPHA, ONE) above 1 keeps its colour (`osk_added`): each channel used to be cut before the
+alpha, so strong blue came out grey. At a word wall's contrast part of that contrast is taken from the light itself
+(`inc_effect2_pal_frag.cg`), as the original grades the sum.
