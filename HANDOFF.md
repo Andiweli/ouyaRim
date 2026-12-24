@@ -2137,3 +2137,8 @@ threads were waiting, so no script of the game ran any more. 1.0 has this too.
 - **A spell cast again begins again** (`osk_quest_magic_effect_anew`): within its duration (10 s for one without) a second bolt or staff
   shot on the same person only prolonged the first, whose OnEffectStart never came again: The Mind of Madness hung at its fifth dream.
   Channelled spells (`app_magic_channelled`) still go on; the same effect twice in one spell is one.
+- **A blow that lands just after the fight is still the fight's** (`OSK_FIGHT_OVER_S`, 3 s, `cb_forgives`): Mercer killed the last draugr a
+  frame before the player's swing arrived, took it as an attack and never came to his scene at the door (Speaking With Silence).
+- **`osk_quest_app_forget`**: the tables kept over a New Game (`g_keep`) are known by the address of their pak entry, so they must go
+  before the paks do. Started twice in one process, another table's entry could stand at the same address: test_app_interact's rare
+  crash on Windows ("scripts.osk is damaged (bindings: header)"). The game itself shuts down once, so players never met it.

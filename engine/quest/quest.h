@@ -1486,6 +1486,7 @@ OskScriptVM *osk_quest_app_vm(void);
  * init (0 in play: route + host test counter). */
 void osk_quest_class_load_stats(u32 *requests, u32 *sync_loads, u32 *sync_after_init);
 void osk_quest_shutdown(void);
+void osk_quest_app_forget(void); /* after it, before the paks are unmounted: frees the tables and classes kept over a New Game */
 
 #ifdef __cplusplus
 }

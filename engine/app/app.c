@@ -6530,13 +6530,15 @@ static void cb_gather(void) { /* A1: capsules come from engine/actor (osk_actors
 
 /* A friend the player struck by mistake lets it go: a few times within a while (osk_combat_slip), or always when its
  * scripts say so. */
+#define OSK_FIGHT_OVER_S 3.f /* [ASSUMED] so long is it still a fight: the blow for the foe a friend has just felled lands on him */
+static f32 s_fought_at = -1e9f; /* CB.clock when the player last was in a fight */
 static int cb_forgives(OskCombatant *c) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (c->flags & OSK_CBT_F_HOSTILE || !qs) return 0;
     const int f = osk_quest_actor_friend(qs, c->ref_id);
     if (f == 2) return 1;
     if (!f) return 0;
-    int fight = c->foe != 0;
+    int fight = c->foe != 0 || (CB.clock >= s_fought_at && CB.clock - s_fought_at < OSK_FIGHT_OVER_S);
     for (u32 i = 0; i < CB.cap_n && !fight; i++) {
         const OskCombatant *o = osk_combatant_get(CB.cap_ref[i]);
         fight = o && o != c && (o->flags & OSK_CBT_F_HOSTILE) && !(o->flags & OSK_CBT_F_DEAD);
@@ -7757,6 +7759,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
             const f32 all = CB.con_shout_rec + (frame_bbon.shout_cooldown_mult - 1.f) - (86 < OSK_AV_NAMED_COUNT ? eb.av_mod[86] : 0.f) - app_magic_av_bonus_own(86);
             CB.shout_rec = fmaxf(all, 1e-4f);
         }
+        if (CB.pc.in_combat) s_fought_at = CB.clock;
         app_magic_set_frame_mods(CB.pc.in_combat, CB.shout_rec, 0.f, 0.f); /* (the shrines' and the vampires' share: perks) */
         if (!app_paused()) items_hands_swap(); /* (before the body moves: no frame shows the new thing already up) */
         memset(&mf, 0, sizeof mf);
@@ -18141,6 +18144,7 @@ void osk_app_shutdown(void) {
     osk_ui_model_shutdown();
     osk_res_shutdown();
     osk_stream_shutdown();
+    osk_quest_app_forget();
     osk_pak_unmount_all();
     for (u32 i = 0; i < COL_IO_BUFS; i++) { free(A.col_io_bufs[i]); A.col_io_bufs[i] = NULL; A.col_io_used[i] = 0; }
     free(A.col_mem);
