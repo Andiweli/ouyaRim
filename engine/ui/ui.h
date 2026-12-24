@@ -118,6 +118,7 @@ typedef struct OskUiSettings {
     f32 dialogue_font_scale;     /* osk_ui_set_dialogue_font_scale */
     s32 autosave_minutes;        /* "Save on Pause": minutes since the last save (default 15); off = autosave_character 0 */
     f32 fov;                     /* degrees at 4:3, OSK_FOV_MIN..MAX; 0 = the game's own (fDefaultWorldFOV) */
+    s32 no_shadows;              /* the sun's shadows switched off (0 = on, as before the setting) */
 } OskUiSettings;
 
 enum { OSK_UI_SPELL = 0, OSK_UI_POWER, OSK_UI_SHOUT, OSK_UI_ACTIVE };
