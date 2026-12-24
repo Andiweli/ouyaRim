@@ -102,6 +102,7 @@ void osk_particles_set_fill_budget(f32 px);
 #define OSK_FX_BUDGET 1200000.f
 #define OSK_FX_BUDGET_LEAST 450000.f
 void osk_particles_set_fx_budget(f32 px);
+f32 osk_particles_fx_px(void); /* what they wanted to fill these last few frames */
 void osk_particles_set_fx_share(f32 k); /* 0..1 of what gameplay effects may fill (osk_body_emit_room) */
 /* Forward of the world cell listener (OSK_WORLD_CELL_READY / OSK_WORLD_CELL_UNLOADING). */
 void osk_particles_cell_event(int event, const OskWorldCell *cell);
@@ -126,7 +127,15 @@ void osk_particles_fx_stop(OskFxId id);
 /* Which sequence of its model it is in, by name (OskPsysClip.name), and for how many seconds. */
 void osk_particles_fx_clip(OskFxId id, u32 clip, f32 seconds);
 int osk_particles_fx_has_clip(u64 mesh_key, u32 clip); /* one of its emitters does something in that sequence */
+/* The loose balls of a model that carry some of its emitters (OSK_PSYS_BALL): their number (at most max are written). */
+typedef struct OskFxBall {
+    u32 number;
+    f32 at[3], radius, mass, friction, restitution, lin_damp, ang_damp; /* at: in the model */
+} OskFxBall;
+u32 osk_particles_fx_balls(u64 mesh_key, OskFxBall *out, u32 max);
+void osk_particles_fx_ball(OskFxId id, u32 number, const f32 off[3]); /* it is that far from where the model has it (world) */
 int osk_particles_fx_alive(OskFxId id); /* until its last particle is gone */
+f32 osk_particles_fx_lasts(u64 mesh_key); /* seconds its sequence SpecialIdle_AreaEffect (an explosion's) takes, 0 = none */
 int osk_particles_fx_has(u64 mesh_key);  /* the table has particles for this model */
 
 /* A second set of emitters for the one model a menu shows (OSK_PSYS_MENU_KEY_PATH): its own table and small pools. */

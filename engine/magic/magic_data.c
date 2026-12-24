@@ -5,7 +5,7 @@
 #include <string.h>
 
 /* issue #4: the models the game shows for an effect (records.osk ARTO / PROJ / IPDS / EXPL; tables that are missing
- * leave 0). The explosion's own impact set stands in when the effect has none. */
+ * leave 0). */
 static void art_of(OskMagicData *d, const OskRecMgef *m, OskMagicSpell *out) {
     OskRecArto a;
     if (m->casting_art && osk_rec_lookup_row(&d->arto, m->casting_art, &a, sizeof a)) out->art_hand = a.model_key;
@@ -14,10 +14,9 @@ static void art_of(OskMagicData *d, const OskRecMgef *m, OskMagicSpell *out) {
     OskRecProj p;
     if (m->projectile && osk_rec_lookup_row(&d->proj, m->projectile, &p, sizeof p)) out->art_proj = p.model_key;
     OskRecExpl e;
-    u32 ip = m->impact_data;
+    const u32 ip = m->impact_data;
     if (m->explosion && osk_rec_lookup_row(&d->expl, m->explosion, &e, sizeof e)) {
-        out->art_expl = e.model_key, out->expl = m->explosion;
-        if (!ip) ip = e.impact_data;
+        out->art_expl = e.model_key, out->expl = m->explosion, out->expl_own = 1;
     }
     OskRecIpds i;
     out->impact_set = ip;
@@ -51,6 +50,7 @@ int osk_magic_data_open(OskMagicData *d) {
     osk_rec_lookup_open(&d->ench, OSK_FOURCC('E', 'N', 'C', 'H'));
     osk_rec_lookup_open(&d->scrl, OSK_FOURCC('S', 'C', 'R', 'L'));
     osk_rec_lookup_open(&d->efcd, OSK_FOURCC('E', 'F', 'C', 'D'));
+    osk_rec_lookup_open(&d->hazd, OSK_FOURCC('H', 'A', 'Z', 'D'));
     d->ok = d->spel.ok && d->mgef.ok;
     return d->ok;
 }
@@ -66,6 +66,7 @@ void osk_magic_data_close(OskMagicData *d) {
     osk_rec_lookup_close(&d->ench);
     osk_rec_lookup_close(&d->scrl);
     osk_rec_lookup_close(&d->efcd);
+    osk_rec_lookup_close(&d->hazd);
     osk_rec_lookup_close(&d->arto);
     osk_rec_lookup_close(&d->expl);
     osk_rec_lookup_close(&d->ipds);
@@ -326,43 +327,40 @@ int osk_magic_gate_lookup(u32 mgef, OskMagicGate *out) {
     return 1;
 }
 
-/* HAZD records (Skyrim.esm DATA; the converter has no HAZD table). Radius in feet. The walls reach theirs through the
- * impact data of their stream, so those are keyed by effect. */
-static const struct { u32 form; u8 limit, flags; f32 radius, life, interval; u32 spell; } kHazd[] = {
-    {0x0008F3EEu, 10, 0x04, 3.0f, 30.f, 0.3f, 0x0008F3F1u}, /* FireBarrierHazard */
-    {0x0008F3F4u, 10, 0x04, 3.5f, 30.f, 0.3f, 0x0008F3F5u}, /* FrostBarrierHazard01 */
-    {0x000591A5u, 10, 0x04, 3.0f, 30.f, 0.3f, 0x000591A4u}, /* ShockBarrierHazard */
-    {0x000B79F9u, 0, 0x02, 20.f, 40.f, 0.5f, 0x000B7A00u},  /* FrostBlizzardSpellHazard01..03 */
-    {0x000B7A03u, 0, 0x02, 30.f, 40.f, 0.5f, 0x000B7A01u},
-    {0x000B7A04u, 0, 0x0A, 40.f, 40.f, 0.5f, 0x000B7A02u},
-    {0x0004E80Cu, 0, 0x00, 12.f, 30.f, 0.2f, 0x0004E80Du},  /* CircleOfProtectionHazard */
-    {0x000FEAD3u, 1, 0x00, 12.f, 30.f, 1.0f, 0x000E0CD1u},  /* GuardianCircleTurnHazard: with GuardianCircleHazard's spell */
-    {0x000153BFu, 0, 0x00, 4.0f, 7.f, 0.3f, 0x000153BDu},   /* FireSpellHazard */
-};
+/* The walls reach their hazards through what their stream does to what it strikes; those are keyed by effect. */
 static const struct { u32 mgef, hazd; } kWall[] = {
     {0x0008F3EDu, 0x0008F3EEu}, {0x0008F3F7u, 0x0008F3F4u}, {0x000BB96Fu, 0x000591A5u}}; /* Barrier<Fire|Frost|Shock>ConcAimed */
 #define FEET 21.333f
-static OskMagicHazardDef s_hazd[OSK_ARRAY_COUNT(kHazd)]; /* loaded once each; spells keep pointers to them */
+#define GUARDIAN_LOOK 0x000FEAD3u /* GuardianCircleTurnHazard: the circle that is seen; */
+#define GUARDIAN_HEAL 0x000E0CD3u /* GuardianCircleHazard: the one that heals */
+static OskMagicHazardDef s_hazd[40]; /* loaded once each; spells keep pointers to them */
 
 const OskMagicHazardDef *osk_magic_load_hazard(OskMagicData *d, u32 form) {
     static int busy; /* a hazard's own spell leaves no hazard */
     if (!form || busy) return NULL;
-    for (u32 i = 0; i < OSK_ARRAY_COUNT(kHazd); i++) {
-        if (kHazd[i].form != form) continue;
-        OskMagicHazardDef *h = &s_hazd[i];
-        if (h->form == form) return h;
+    OskMagicHazardDef *h = NULL;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(s_hazd) && !h; i++) {
+        if (s_hazd[i].form == form) return &s_hazd[i];
+        if (!s_hazd[i].form) h = &s_hazd[i];
+    }
+    OskRecHazd r, heal;
+    if (!h || !osk_rec_lookup_row(&d->hazd, form, &r, sizeof r)) return NULL;
+    if (form == GUARDIAN_LOOK && osk_rec_lookup_row(&d->hazd, GUARDIAN_HEAL, &heal, sizeof heal)) r.spell = heal.spell, r.target_interval = heal.target_interval;
+    memset(h, 0, sizeof *h);
+    if (r.spell) { /* (some only light the place) */
         busy = 1;
-        const int ok = osk_magic_load_spell(d, kHazd[i].spell, &h->payload);
+        const int ok = osk_magic_load_spell(d, r.spell, &h->payload);
         busy = 0;
         if (!ok) return NULL;
-        h->form = form, h->flags = kHazd[i].flags, h->limit = kHazd[i].limit;
-        /* Guardian Circle: the healing effect's condition leaves out the player in the record, but it heals its caster */
-        for (u32 k = 0; form == 0x000FEAD3u && k < h->payload.effect_count; k++)
-            if (h->payload.effects[k].mgef == 0x000E0CD2u) h->payload.effects[k].gate.on = 0, h->payload.effects[k].skipped = 0;
-        h->radius = kHazd[i].radius * FEET, h->lifetime = kHazd[i].life, h->interval = kHazd[i].interval;
-        return h;
     }
-    return NULL;
+    h->form = form, h->flags = r.flags, h->limit = r.limit < 1000u ? r.limit : 0u; /* (two placed ones hold a float there) */
+    /* Guardian Circle: the healing effect's condition leaves out the player in the record, but it heals its caster */
+    for (u32 k = 0; form == GUARDIAN_LOOK && k < h->payload.effect_count; k++)
+        if (h->payload.effects[k].mgef == 0x000E0CD2u) h->payload.effects[k].gate.on = 0, h->payload.effects[k].skipped = 0;
+    h->radius = r.radius * FEET, h->lifetime = r.lifetime, h->interval = r.target_interval;
+    h->sound = r.sound, h->model = r.model_key;
+    osk_magic_load_light(d, r.light, &h->light);
+    return h;
 }
 
 /* DUAL (MGEF dual casting data; no converted table): what a dual cast fires instead. */
@@ -388,7 +386,7 @@ static int proj_def(OskMagicData *d, u32 form, OskMagicProjDef *out, u64 *model)
     osk_magic_load_light(d, p.light, &out->light);
     OskRecExpl e;
     if ((p.flags & 4u) && (p.type & OSK_PROJ_LOBBER)) out->proximity = p.proximity > 0.f ? p.proximity : 150.f; /* (every rune's) */
-    if (p.explosion && osk_rec_lookup_row(&d->expl, p.explosion, &e, sizeof e)) out->blast = e.radius, out->blast_sound = e.sound1;
+    if (p.explosion && osk_rec_lookup_row(&d->expl, p.explosion, &e, sizeof e)) out->blast = e.radius;
     if (model) *model = p.model_key;
     return 1;
 }

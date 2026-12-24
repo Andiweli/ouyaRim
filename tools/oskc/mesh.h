@@ -59,6 +59,7 @@ struct MeshOptions {
                                  // side, gfx_mlp_on: +6 ms GPU in Alftand; scripts/build_mlp_fix.sh)
     bool matanim = true;  // T-FXANIM [v1.7]: write material animation tracks (--no-matanim: rest state only, pre-v1.7 output)
     bool quivers = false;   // every arrow of a quiver a submesh of its own (OSK_SUBMESH_ARROW)
+    bool balls = false;     // shapes on the loose balls of an explosion become submeshes of their own (OSK_BILLBOARD_BALL)
     bool sun_split = false; // triangles the model's own walls and roof keep out of the sun become submeshes of their own
     bool lod_blocks = false;
     bool lod_cell_ranges = true; // v1.9: L4 .bto centroid cells, independent of simplified levels

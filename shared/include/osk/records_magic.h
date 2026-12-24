@@ -222,6 +222,7 @@ typedef struct OskRecArto {
     u32 art_type;          /* DNAM: 0 magic casting, 1 magic hit effect, 2 enchantment effect */
 } OskRecArto;              /* 16 B */
 
+#define OSK_EXPL_NO_LOS 0x10u /* walls do not shelter from it */
 typedef struct OskRecExpl {
     u64 model_key;
     OskRecStr model;       /* MODL */
@@ -236,9 +237,9 @@ typedef struct OskRecExpl {
     f32 damage;            /* DATA @28 */
     f32 radius;            /* DATA @32 */
     f32 is_radius;         /* DATA @36 */
-    u32 flags;             /* DATA @44 (when present) */
+    u32 flags;             /* DATA @44 (when present): OSK_EXPL_*, @2..3 whom it knocks down */
     u32 imod;              /* from records format 17: MNAM IMAD, seen within is_radius */
-    u32 pad;
+    f32 vertical;          /* from records format 19: DATA @40, how far up the caster it goes off (of his height) */
 } OskRecExpl;              /* 80 B */
 
 /* IPDS (optional table, records.osk from 2026-12-17, issue #4): the impact (IPCT) model a set leaves on most materials

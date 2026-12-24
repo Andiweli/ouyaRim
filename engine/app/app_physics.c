@@ -91,7 +91,8 @@ static void *load_payload(u64 key, u32 *size_out) {
 static const OskCollisionWorld *s_col;
 static u32 s_impacts;
 static void impact(void *user, u32 h, u64 body_user, const f32 at[3], f32 speed, u32 material) {
-    (void)user, (void)h, (void)body_user;
+    (void)user, (void)h;
+    if (body_user & APP_PHYS_BALL) return;
     if (s_impacts >= 3u || !s_col) return;
     s_impacts++;
     const f32 g = fminf(1.f, fmaxf(0.15f, (speed - 120.f) / 650.f));
@@ -513,7 +514,7 @@ void app_phys_frame(const OskCollisionWorld *col, f32 dt, const f32 player_pos[3
         const u32 nh = osk_phys_list(hs, OSK_PHYS_SLOTS);
         for (u32 j = 0; j < nh; j++) {
             f32 c[3], r;
-            if (!osk_phys_awake(hs[j]) || !osk_phys_sphere(hs[j], c, &r)) continue;
+            if (!osk_phys_awake(hs[j]) || osk_phys_user(hs[j]) & APP_PHYS_BALL || !osk_phys_sphere(hs[j], c, &r)) continue;
             const f32 reach = r + M.near_rmax + 48.f + 64.f, x0 = c[0] - reach, x1 = c[0] + reach;
             u32 lo = 0, hi = M.nnear;
             while (lo < hi) {
@@ -600,46 +601,48 @@ static f32 lies_at(const Cand *k, f32 c[3]) {
     return k->r;
 }
 
-/* Native Skyrim LE fGameplayImpulse* layer multipliers (Skyrim.esm GMSTs):
- * fGameplayImpulseMinMass = 5.0, MultClutter = 1.0, MultDebrisLarge = 1.0, MultProp = 0.1, MultTrap = 0.15. */
-static f32 gameplay_impulse_scale(const OskPhysBody *def) {
-    const f32 mass = def->mass > 5.f ? def->mass : 5.f;
-    f32 lmult = 1.f;
-    if (def->layer == OSK_PHYS_LAYER_PROPS) lmult = 0.1f;
-    else if (def->layer == OSK_PHYS_LAYER_TRAP) lmult = 0.15f;
-    return fminf(1.5f, fmaxf(0.05f, lmult * sqrtf(5.f / mass)));
+static f32 gameplay_impulse(f32 force, const OskPhysBody *def, int whole) { return osk_phys_gameplay_impulse(force, def->layer, def->mass, whole); }
+/* -1 .. 1, for the turn a blast gives (any three numbers will do) */
+static f32 turn_rnd(void) {
+    static u32 s = 0x2545F491u;
+    s ^= s << 13, s ^= s >> 17, s ^= s << 5;
+    return (f32)(s & 0xffffu) * (2.f / 65535.f) - 1.f;
+}
+static void thrown(u32 h, const f32 dir[3], f32 impulse, f32 turn) {
+    const f32 J[3] = {dir[0] * impulse, dir[1] * impulse, dir[2] * impulse}, k = impulse * turn * 69.99125f;
+    const f32 T[3] = {turn_rnd() * k, turn_rnd() * k, turn_rnd() * k};
+    osk_phys_impulse(h, NULL, J, T);
 }
 
-u32 app_phys_blast(const f32 c[3], f32 radius, const f32 dir[3], f32 speed, f32 lift) {
-    if (!M.ok) return 0;
+void app_phys_explode_body(u32 h, const f32 c[3], f32 force, f32 mass) { /* (TESV.exe 0x790770) */
+    f32 p[3], r;
+    if (!osk_phys_sphere(h, p, &r)) return;
+    OskPhysBody def = {0};
+    def.mass = mass;
+    const f32 d[3] = {p[0] - c[0], p[1] - c[1], p[2] - c[2]}, l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]), il = l > 1e-3f ? 1.f / l : 0.f;
+    thrown(h, (const f32[3]){d[0] * il, d[1] * il, l > 1e-3f ? d[2] * il : 1.f}, fminf(8000.f, gameplay_impulse(force, &def, 0)), 1.f);
+}
+u32 app_phys_blast(const f32 c[3], f32 radius, f32 force) {
+    if (!M.ok || force <= 0.f) return 0;
     u32 hit = 0;
     for (u32 i = 0; i < M.ncand; i++) {
         const Cand *k = &M.cand[i];
         f32 p[3];
         lies_at(k, p);
-        f32 d[3] = {p[0] - c[0], p[1] - c[1], p[2] - c[2]};
-        const f32 l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        const f32 d[3] = {p[0] - c[0], p[1] - c[1], p[2] - c[2]}, l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
         if (l > radius + k->r) continue;
         const u32 h = body_of(i, 1);
         if (!h) continue;
-        const f32 mk = gameplay_impulse_scale(k->def);
-        const f32 f = speed * mk * (1.f - 0.5f * (l / (radius > 1.f ? radius : 1.f)));
-        f32 v[3];
-        if (dir) for (int a = 0; a < 3; a++) v[a] = dir[a] * f;
-        else {
-            const f32 il = l > 1e-3f ? 1.f / l : 0.f;
-            for (int a = 0; a < 3; a++) v[a] = d[a] * il * f;
-        }
-        v[2] += lift;
-        f32 at[3] = {p[0] - (dir ? dir[0] : d[0] / (l > 1e-3f ? l : 1.f)) * k->r * 0.3f, p[1], p[2] + k->r * 0.2f}; /* low and near side: it tumbles */
-        osk_phys_push(h, at, v);
+        const f32 il = l > 1e-3f ? 1.f / l : 0.f;
+        /* fExplosionMaxImpulse; the distance does not matter */
+        thrown(h, (const f32[3]){d[0] * il, d[1] * il, l > 1e-3f ? d[2] * il : 1.f}, fminf(8000.f, gameplay_impulse(force, k->def, 0)), 1.f);
         hit++;
     }
     return hit;
 }
 
-u32 app_phys_wave(const f32 origin[3], const f32 dir[3], f32 from_d, f32 to_d, f32 half, f32 speed, f32 lift) {
-    if (!M.ok || to_d <= from_d) return 0;
+u32 app_phys_wave(const f32 origin[3], const f32 dir[3], f32 from_d, f32 to_d, f32 half, f32 force) {
+    if (!M.ok || to_d <= from_d || force <= 0.f) return 0;
     u32 hit = 0;
     const f32 ch = cosf(half);
     for (u32 i = 0; i < M.ncand; i++) {
@@ -653,14 +656,12 @@ u32 app_phys_wave(const f32 origin[3], const f32 dir[3], f32 from_d, f32 to_d, f
         if (ca < cosf(fminf(half + widen, 3.1f)) && ca < ch) continue;
         const u32 h = body_of(i, 1);
         if (!h) continue;
-        const f32 mk = gameplay_impulse_scale(k->def);
-        /* along the wave, spreading from its axis, nearer ones harder */
-        const f32 f = speed * mk * (1.f - 0.4f * fminf(1.f, d / (to_d > 1.f ? to_d : 1.f)));
-        f32 v[3];
-        for (int a = 0; a < 3; a++) v[a] = (dir[a] * 0.7f + to[a] / d * 0.3f) * f;
-        v[2] += lift * mk;
-        const f32 at[3] = {p[0] - dir[0] * k->r * 0.3f, p[1] - dir[1] * k->r * 0.3f, p[2] + k->r * 0.3f};
-        osk_phys_push(h, at, v);
+        /* The game means the angle off the wave's axis here and takes the one between the way to the thing and the thing's
+         * own place in the world (TESV.exe 0x78ed04): how hard a shout throws depends on where one stands and looks. */
+        const f32 n = sqrtf(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+        const f32 c = n > 1.f ? (to[0] * p[0] + to[1] * p[1] + to[2] * p[2]) / (d * n) : 0.f, off = acosf(c < -1.f ? -1.f : c > 1.f ? 1.f : c) * 57.29578f;
+        const f32 f = (off < 90.f ? 90.f - off : 0.f) + 0.5f; /* fConeProjectileForceMult 1, Base; MultLinear 1, MultAngular */
+        thrown(h, (const f32[3]){to[0] / d, to[1] / d, to[2] / d}, gameplay_impulse(f * force, k->def, 0), 0.5f);
         hit++;
     }
     return hit;
@@ -694,23 +695,33 @@ void app_phys_through(const f32 from[3], const f32 to[3], const f32 vel[3]) {
     if (!osk_phys_char_can_push(k->def)) return;
     const u32 h = body_of((u32)best, 1);
     if (!h) return;
-    /* havok: the arrow's momentum (~0.1 kg) into the thing's mass, times Skyrim's per-layer gameplay impulse factor */
-    const f32 mass = k->def->mass > 0.1f ? k->def->mass : 0.1f,
-              f = fminf(1.f, 0.1f / mass) * fminf(1.f, gameplay_impulse_scale(k->def));
-    const f32 v[3] = {vel[0] * f, vel[1] * f, vel[2] * f}, at[3] = {from[0] + d[0] * bt, from[1] + d[1] * bt, from[2] + d[2] * bt};
-    osk_phys_push(h, at, v);
+    const f32 l = sqrtf(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]), f = gameplay_impulse(1.f, k->def, 0) / fmaxf(l, 1.f); /* (every arrow's force: 1) */
+    const f32 J[3] = {vel[0] * f, vel[1] * f, vel[2] * f}, at[3] = {from[0] + d[0] * bt, from[1] + d[1] * bt, from[2] + d[2] * bt};
+    osk_phys_impulse(h, at, J, NULL);
 }
 
-int app_phys_hit(const f32 at[3], const f32 vel[3], f32 reach) {
-    if (!M.ok) return 0;
+/* The nearest loose thing within reach of `at`, -1: none. */
+static s32 loose_at(const f32 at[3], f32 reach) {
     s32 best = -1;
     f32 bd = 1e30f;
-    for (u32 i = 0; i < M.ncand; i++) {
+    for (u32 i = 0; M.ok && i < M.ncand; i++) {
         f32 p[3];
         const f32 r = lies_at(&M.cand[i], p);
         const f32 dx = p[0] - at[0], dy = p[1] - at[1], dz = p[2] - at[2], d = sqrtf(dx * dx + dy * dy + dz * dz) - r;
         if (d < reach && d < bd) bd = d, best = (s32)i;
     }
+    return best;
+}
+int app_phys_struck(const f32 at[3], const f32 dir[3], f32 force, f32 reach, int whole) { /* (TESV.exe 0x79d6d0, 0x90eeb0) */
+    const s32 i = force > 0.f ? loose_at(at, reach) : -1;
+    const u32 h = i < 0 ? 0u : body_of((u32)i, 1);
+    if (!h) return 0;
+    const f32 k = gameplay_impulse(force, M.cand[i].def, whole);
+    osk_phys_impulse(h, whole ? NULL : at, (const f32[3]){dir[0] * k, dir[1] * k, dir[2] * k}, NULL);
+    return 1;
+}
+int app_phys_hit(const f32 at[3], const f32 vel[3], f32 reach) {
+    const s32 best = loose_at(at, reach);
     if (best < 0) return 0;
     const u32 h = body_of((u32)best, 1);
     if (!h) return 0;

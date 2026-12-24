@@ -124,12 +124,13 @@ typedef struct OskPsysHeader {
 } OskPsysHeader;          /* 64 B */
 OSK_STATIC_ASSERT(sizeof(OskPsysHeader) == 64, "OskPsysHeader size");
 
+#define OSK_PSYS_SET_LASTS_SHIFT 6 /* above it: tenths of a second its sequence SpecialIdle_AreaEffect takes, 0 = none (v15) */
 #define OSK_PSYS_SETF_EVENT 2u /* where it is placed, only the clips of the model start it */
 typedef struct OskPsysSet {
     u64 mesh_key;         /* osk_path_key of the base NIF (meshes/...) */
     u32 emitter_first;
     u16 emitter_count;
-    u16 flags;            /* bit 0: some emitter came from an add-on node; OSK_PSYS_SETF_EVENT */
+    u16 flags;            /* bit 0: some emitter came from an add-on node; OSK_PSYS_SETF_EVENT; OSK_PSYS_SET_LASTS_SHIFT */
     f32 sphere[4];        /* mesh-space bounds of every emitter's particles (culling, activation radius) */
 } OskPsysSet;             /* 32 B */
 OSK_STATIC_ASSERT(sizeof(OskPsysSet) == 32, "OskPsysSet size");
@@ -195,8 +196,11 @@ enum { /* OskPsysForce.kind; d = the way from `center` to the particle, all in m
     OSK_PSYS_BOMB_PLANE,  /* away from the plane through center, both ways */
     OSK_PSYS_DRAG,        /* slows what goes along the axis: the part strength of it each 1/30 s, in full up to |d| = decay, none from falloff on */
     OSK_PSYS_TRAIL,       /* a strip particle system's trail: `points` points, one each 1/60 s */
-    OSK_PSYS_UPRIGHT      /* no force: it all hangs in a frame about center whose axis stays up however the model is held (a torch);
+    OSK_PSYS_UPRIGHT,     /* no force: it all hangs in a frame about center whose axis stays up however the model is held (a torch);
                            * (strength, decay, falloff) looks at the camera */
+    OSK_PSYS_BALL         /* no force: the emitter rides on a loose ball of its model's (Fire Storm's flames), which the explosion's
+                           * force throws away: number `fade` of them, middle center, radius strength, mass decay (kg), restitution
+                           * falloff; axis: friction, linear and angular damping (1/s) */
 };
 typedef struct OskPsysForce {
     u32 emitter;
@@ -227,8 +231,9 @@ OSK_STATIC_ASSERT(sizeof(OskPsysClip) == 32, "OskPsysClip size");
 
 enum { /* OskPsysDrive.what */
     OSK_PSYS_DRIVE_SPEED = 0, OSK_PSYS_DRIVE_RADIUS, OSK_PSYS_DRIVE_LIFE, /* as OskPsysEmitter's */
-    OSK_PSYS_DRIVE_X, OSK_PSYS_DRIVE_Y, OSK_PSYS_DRIVE_Z,                  /* how far it is from its place (mesh space) */
-    OSK_PSYS_DRIVE_FORCE                                                   /* strength of its force number what - this */
+    OSK_PSYS_DRIVE_X, OSK_PSYS_DRIVE_Y, OSK_PSYS_DRIVE_Z,                  /* how its place moves (mesh space): p' = TURN p + XYZ, */
+    OSK_PSYS_DRIVE_TURN,                                                   /* nine, by row: turned and grown; not driven: not at all */
+    OSK_PSYS_DRIVE_FORCE = OSK_PSYS_DRIVE_TURN + 9                                                   /* strength of its force number what - this */
 };
 typedef struct OskPsysDrive { /* ascending emitter; every (emitter, name) has a clip, whose time it is on */
     u32 emitter, name;

@@ -69,9 +69,10 @@ static inline int osk_cast_enter(const OskCastTable *t, OskCastPlay *p, u32 stat
 /* One frame of dt. `fired`: a charged spell has left the hand since the last one. */
 static inline void osk_cast_step(const OskCastTable *t, OskCastPlay *p, u32 what, int fired, f32 dt) {
     const int ward = p->m->graph == OSK_CAST_GRAPH_WARD, ritual = p->m->graph == OSK_CAST_GRAPH_RITUAL, basic = p->m->graph == OSK_CAST_GRAPH_BASIC,
-              loop = p->m->graph == OSK_CAST_GRAPH_LOOP;
+              once = p->m->graph == OSK_CAST_GRAPH_ONCE, loop = once || p->m->graph == OSK_CAST_GRAPH_LOOP;
     if (!p->clip && !osk_cast_enter(t, p, loop ? OSK_CAST_BEGIN : OSK_CAST_INTRO) && !osk_cast_enter(t, p, OSK_CAST_IDLE)) p->clip = &t->clip[p->m->clip_first];
     else p->t += dt;
+    if (once) return;
     const u32 s = p->clip->state;
     const int over = p->t * p->clip->frequency >= p->clip->stop - p->clip->start - 1e-4f;
     u32 to = s;

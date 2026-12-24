@@ -1946,6 +1946,9 @@ the same spot.
 - **Explosions close by** (`fx_front`, particles.c): too many pixels for the budget (`OSK_FX_BUDGET`, moved by how late the graphics chip is) used to shrink
   every sprite: a fireball was a few specks. Blended ones now keep their size and those the others hide the most are left out. A projectile that comes and
   strikes within one frame has its explosion (`OskMagicProjectile.serial`), the player's own bolts too (`bolt_strikes`).
+- **Who gives way when effects fill too much** (`fx_shares`, particles.c): each batch's share goes by its opacity squared, so a frost breath's mist gives way before its ice
+  crystals (they flickered out and came back). Frames that are late with hardly an effect on the screen (loading) no longer lower the budget (`osk_particles_fx_px`); they used to
+  leave it at its least for over a minute after every load.
 - **Fire on somebody** (EFSH particles with INVDESTALPHA, 16 shaders): the original's picture has an alpha of 0, so they add light; they were dark squares.
   The player's come off his limbs, through his own eyes from the bones of the arms (`osk_body_emit_point`), never with the hands down.
 - **What a spell does where it strikes** (`combatsnd.osk` v5: `osk_strike_spell_set`, `app_magic_impact`): model, sound and mark by the impact set of its effect and what
@@ -1956,8 +1959,31 @@ the same spot.
   more to fade. A mark is square: one size from its *width* range, the height range is never read (0x7a0460). None is made where
   distance^2 <= (size + size)^2 / placement radius from another (0x45d870). Pool of 100 (uMaxDecals). Programs with the per-draw matrix take the vertices'
   scale from the mesh: `draw_decals` hands them one.
+- **Hazards that impacts leave** (IPCT NAM2, `OskCsndImpact.hazard`, combatsnd v6 → `app_magic_hazard_left` → `osk_magic_place_hazard(..., OSK_HAZARD_LEFT)`): the fire under a
+  Firebolt, the ice of frost spells, dragon fire, Magelight's light. TESV.exe 0x7a2560 places them, 0x796ee0 / 0x7969f0 / 0x796150 say when: one every
+  `fHazardMinimumSpawnInterval`, none within `fHazardSpacingMult` of the radius of another of its kind and caster (that one does not burn on for it), and the player has at most HAZD
+  limit of each (the oldest goes out; others have no limit). 0x796af0 / 0x796350: the first harm after one interval, only to foes of whoever left it whose place is within the radius.
+  HAZD is read from the records (no table in code any more); its light hangs 32 above the surface (LightSpellHazard's AttachLight). `python3 ~/.opensk/tools/csnd.py IPDS` lists a set's.
 - **Blending above 1** (`OSK_OUT`, inc_common.cg): Skyrim blends on a float target; an 8-bit one cut snow, frost, mist and fire that are only partly there before
   their alpha was applied. Every GFX_BLEND_ALPHA program is built with its `<name>_over_f` twin (CMakeLists.txt makes them): colour x alpha, ONE, INV_SRC_ALPHA.
 - **Reconvert `player` (10) and `effects` (14).**
 - Console: `pms FORM [seconds]`, `sms FORM`. Script step `pace` names each slow frame and what it waited for.
 - Speed: a fireball at one's feet in the densest grass 45 to 55 fps for a second or two (the screen's blur and the flames), a dragon's breath into the face 42 to 60.
+
+## 1.1: explosions (lead/1.1-r, 2026-12-24)
+
+- **Whose explosion** (exe 0x660fd0, 0x661600): a spell that is not aimed and whose leading effect has an EXPL of its own sets it off where it is cast: on
+  oneself at the caster, EXPL "vertical offset" x his height up (`hooks.burst`; Fire Storm, Blizzard, the big illusion spells); on contact at who is struck
+  (`script_apply`; a giant's slam and stomp, the storm atronach). Projectiles have theirs.
+- **What it does** (0x78fc90, 0x792e30, 0x7910d0): both of its sounds at once; lasts as long as the model's sequence `SpecialIdle_AreaEffect`, at least 3 s; one mark
+  on the nearest surface that is no actor; damage behind walls only with flag 0x10. `app_on_explosion`, `explosion_strikes` in app.c.
+- **Loose things** (0x790770, 0x588260; `osk_phys_gameplay_impulse`): force x 150 x the layer's factor, less below 5 kg, never by distance, at most 8000. Shouts'
+  cones and projectiles by the same rule (0x78e9e0, 0x79d6d0).
+- **Parts of explosion models** (`fx_art.c` throw_balls, `OSK_PSYS_BALL`, `OSK_BILLBOARD_BALL`): rigid bodies inside the model carry flames, clods, rocks,
+  shards; they fly as bodies of the world do. Balls, boxes, layers 19/20 and in explosion models also 4.
+- **Emitters that turn and grow** (`OSK_PSYS_DRIVE_TURN`): 68 models. Sprites over the budget are fewer and brighter by the same factor (`fx_shares`, `fx_keep`; for
+  palette materials by `uModel[0].x`). Up to 8 emitters may have 256 particles (`swarm`).
+- **Records format 19, effects 15: reconvert `records` and `effects`** (convert_all.py and data_check.c hold the numbers).
+- Script step `explode EXPL AHEAD [UP]` sets any of them off. Tests: test_fx_particles ("explosion"), test_magic (`test_burst`), test_magic_combat_parity (records),
+  test_physics, test_cast_art.
+- Left: splashes and light of explosions under water; a gas trap at one's feet is a little thinner than the original's.

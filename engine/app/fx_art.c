@@ -1,12 +1,14 @@
 /* The game's own effect models at gameplay events: see fx_art.h (issue #4). */
 #include "app/fx_art.h"
 
+#include "app/app_physics.h"
 #include "app/cast_art.h"
 #include "asset/pak.h"
 #include "asset/resource.h"
 #include "core/frame.h"
 #include "core/log.h"
 #include "fx/particles.h"
+#include "game/physics.h"
 #include "gfx/gfx.h"
 #include "magic/magic_bolt.h"
 #include "world/billboard.h"
@@ -30,6 +32,7 @@ typedef struct Art {
     f32 m[12];
     f32 age, life, stopped; /* stopped: seconds since it stopped, < 0 while it lives */
     u32 sequence; /* osk_art_sequence */
+    f32 force, from[3]; /* osk_art_burst, until its balls are thrown */
     u8 flags;
     u8 cast; /* 1 + its Cast, 0 = a model without states */
 } Art;
@@ -52,6 +55,16 @@ static struct {
     OskCastTable table;
     void *payload;
 } S;
+
+/* What explosions throw out of their models (OSK_PSYS_BALL, OSK_BILLBOARD_BALL), on spheres of the physics. */
+#define BALLS_FLY 20 /* of one model: any more go along with their neighbour (the physics keep OSK_PHYS_AWAKE awake at once) */
+static struct Ball {
+    OskArtId art;
+    u32 body, number;     /* number: its emitters' ball + 1, 0 = none */
+    u8 own;               /* the body is this one's */
+    f32 pivot[3];         /* its middle in the model */
+    f32 at[3], rest[3];   /* where the body, and the ball, were put */
+} s_ball[64];
 
 static Art *find(OskArtId id) {
     if (!id) return NULL;
@@ -92,7 +105,7 @@ static OskArtId start(u64 model, const f32 world[12], f32 life, const OskArtTime
 OskArtId osk_art_start(u64 model, const f32 world[12], f32 life, const OskArtTime *time) {
     static u32 turn; /* its meshes' clocks: another copy each time */
     const OskCastModel *m = model ? osk_cast_model(&S.table, model) : NULL;
-    const OskArtId id = m && m->graph == OSK_CAST_GRAPH_LOOP ? start(model, world, life, time, m, turn++ % OSK_CAST_COPIES) : 0;
+    const OskArtId id = m && (m->graph == OSK_CAST_GRAPH_LOOP || (m->graph == OSK_CAST_GRAPH_ONCE && !(time && time->hold > 0.f))) ? start(model, world, life, time, m, turn++ % OSK_CAST_COPIES) : 0;
     return id ? id : start(model, world, life, time, NULL, 0);
 }
 OskArtId osk_art_start_cast(u64 model, const f32 world[12], u32 copy) {
@@ -109,7 +122,7 @@ void osk_art_cast(OskArtId id, u32 what, int fired) {
 /* What the graphs of Skyrim's effect models without states start them with (IdleOnLoad, Autoplay, the explosions' ...): the
  * particles keep to its times. 0 = none of them. */
 static u32 plays(u64 model) {
-    static const char *const name[] = {"SpecialIdle_AreaEffect", "SpecialIdle_HitEffect", "PlayAnim", "AutoPlay", "mIdle"};
+    static const char *const name[] = OSK_CAST_ONCE_NAMES;
     for (u32 k = 0; k < sizeof name / sizeof *name; k++) {
         const u32 clip = (u32)osk_path_key(name[k]);
         if (osk_particles_fx_has_clip(model, clip)) return clip;
@@ -170,6 +183,114 @@ void osk_art_move(OskArtId id, const f32 world[12]) {
     if (a->fx && (a->stopped < 0.f || ending(a))) osk_particles_fx_move(a->fx, world);
 }
 
+OskArtId osk_art_burst(u64 model, const f32 world[12], const f32 c[3], f32 force) {
+    const OskArtId id = osk_art_start(model, world, fmaxf(3.f, osk_particles_fx_lasts(model)), NULL);
+    Art *a = find(id);
+    if (a) a->force = fmaxf(force, 1e-6f), memcpy(a->from, c, sizeof a->from);
+    return id;
+}
+static int same_place(const f32 a[3], const f32 b[3]) { return fabsf(a[0] - b[0]) + fabsf(a[1] - b[1]) + fabsf(a[2] - b[2]) < 0.1f; }
+static void throw_balls(Art *a) { /* (once its shapes are there) */
+    OskFxBall b[48];
+    const Cast *cast = a->cast ? &S.cast[a->cast - 1] : NULL;
+    const u32 meshes = cast ? cast->play.m->parts : a->mesh ? 1u : 0u;
+    for (u32 i = 0; i < meshes; i++)
+        if (!osk_res_mesh_draw_info(cast ? cast->part[i] : a->mesh, NULL, NULL, NULL)) return;
+    const f32 force = a->force;
+    a->force = 0.f;
+    u32 n = a->fx ? osk_particles_fx_balls(a->model, b, OSK_ARRAY_COUNT(b)) : 0;
+    for (u32 i = 0; i < n; i++) b[i].number++;
+    for (u32 q = 0; q < meshes; q++) {
+        u32 nbb = 0;
+        const OskMeshBillboard *bb = osk_res_mesh_billboards(cast ? cast->part[q] : a->mesh, &nbb);
+        for (u32 i = 0; i < nbb; i++) {
+            if (bb[i].mode != OSK_BILLBOARD_BALL) continue;
+            u32 k = 0;
+            while (k < n && !same_place(b[k].at, bb[i].pivot)) k++;
+            if (k < n) continue;
+            if (n == OSK_ARRAY_COUNT(b)) break;
+            memset(&b[n], 0, sizeof b[n]);
+            memcpy(b[n].at, bb[i].pivot, sizeof b[n].at);
+            b[n].radius = bb[i].facing[0], b[n].mass = bb[i].facing[1], b[n].friction = bb[i].facing[2];
+            b[n].restitution = bb[i].up[0], b[n].lin_damp = bb[i].up[1], b[n].ang_damp = bb[i].up[2];
+            n++;
+        }
+    }
+    struct Ball *got[OSK_ARRAY_COUNT(b)];
+    u32 fly = 0;
+    for (u32 i = 0, k = 0; i < n; i++) {
+        while (k < OSK_ARRAY_COUNT(s_ball) && s_ball[k].art) k++;
+        if (k == OSK_ARRAY_COUNT(s_ball)) return;
+        struct Ball *s = &s_ball[k];
+        f32 w[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+        for (int r = 0; r < 3; r++) s->rest[r] = w[r * 4 + 3] = a->m[r * 4] * b[i].at[0] + a->m[r * 4 + 1] * b[i].at[1] + a->m[r * 4 + 2] * b[i].at[2] + a->m[r * 4 + 3];
+        s->number = b[i].number, s->own = fly < BALLS_FLY;
+        memcpy(s->pivot, b[i].at, sizeof s->pivot);
+        if (s->own) {
+            s->body = osk_phys_add_sphere(b[i].radius, b[i].mass, w, APP_PHYS_BALL | a->id);
+            if (!s->body) return;
+            osk_phys_set_surface(s->body, OSK_PHYS_LAYER_DEBRIS_SMALL, b[i].friction, b[i].restitution);
+            osk_phys_set_damping(s->body, b[i].lin_damp, b[i].ang_damp);
+            app_phys_explode_body(s->body, a->from, force, b[i].mass);
+            memcpy(s->at, s->rest, sizeof s->at);
+            fly++;
+        } else {
+            u32 best = 0;
+            f32 bd = 1e30f;
+            for (u32 j = 0; j < i; j++) {
+                f32 d = 0.f;
+                for (int r = 0; r < 3; r++) d += (got[j]->rest[r] - s->rest[r]) * (got[j]->rest[r] - s->rest[r]);
+                if (got[j]->own && d < bd) bd = d, best = j;
+            }
+            s->body = got[best]->body;
+            memcpy(s->at, got[best]->at, sizeof s->at);
+        }
+        s->art = a->id;
+        got[i] = s;
+    }
+}
+/* How far a ball has gone and turned: p' = m p, about where it rested. */
+static int ball_moved(const struct Ball *s, f32 m[12]) {
+    f32 w[12];
+    if (!osk_phys_matrix(s->body, w)) return 0;
+    for (int r = 0; r < 3; r++) {
+        memcpy(m + r * 4, w + r * 4, 3 * sizeof *m);
+        m[r * 4 + 3] = w[r * 4 + 3] - s->at[r] + s->rest[r] - (w[r * 4] * s->rest[0] + w[r * 4 + 1] * s->rest[1] + w[r * 4 + 2] * s->rest[2]);
+    }
+    return 1;
+}
+/* The place of the shapes of `bb` in the world: on their ball, or turned to the camera. 1 = on a ball. */
+static int shapes_at(f32 out[12], const Art *a, const f32 m[12], const OskMeshBillboard *bb, const OskFrameView *view) {
+    f32 b[12];
+    for (u32 i = 0; bb->mode == OSK_BILLBOARD_BALL && i < OSK_ARRAY_COUNT(s_ball); i++) {
+        if (s_ball[i].art != a->id || !same_place(s_ball[i].pivot, bb->pivot)) continue;
+        if (!ball_moved(&s_ball[i], b)) break;
+        for (int r = 0; r < 3; r++)
+            for (int q = 0; q < 4; q++) out[r * 4 + q] = b[r * 4] * m[q] + b[r * 4 + 1] * m[4 + q] + b[r * 4 + 2] * m[8 + q] + (q == 3 ? b[r * 4 + 3] : 0.f);
+        return 1;
+    }
+    osk_billboard_world(out, m, bb, view->cam_pos, view->view);
+    return bb->mode == OSK_BILLBOARD_BALL;
+}
+static void balls_frame(void) {
+    for (u32 k = 0; k < ART_MAX; k++)
+        if (S.a[k].id && S.a[k].force > 0.f) throw_balls(&S.a[k]);
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(s_ball); i++) {
+        struct Ball *s = &s_ball[i];
+        if (!s->art) continue;
+        const Art *a = find(s->art);
+        f32 m[12], off[3];
+        if (!a || !ball_moved(s, m)) { /* (its shapes and flames fade out where they are) */
+            if (s->own) osk_phys_remove(s->body);
+            s->art = 0;
+            continue;
+        }
+        if (!s->number || a->stopped >= 0.f) continue;
+        for (int r = 0; r < 3; r++) off[r] = m[r * 4] * s->rest[0] + m[r * 4 + 1] * s->rest[1] + m[r * 4 + 2] * s->rest[2] + m[r * 4 + 3] - s->rest[r];
+        osk_particles_fx_ball(a->fx, s->number - 1u, off);
+    }
+}
+
 void osk_art_sequence(OskArtId id, u32 name) {
     Art *a = find(id);
     if (!a || a->cast || !a->fx) return;
@@ -193,12 +314,13 @@ int osk_art_alive(OskArtId id) {
 }
 
 void osk_art_frame(f32 dt) {
+    balls_frame();
     for (u32 k = 0; k < ART_MAX; k++) {
         Art *a = &S.a[k];
         if (!a->id) continue;
         a->age += dt;
         if (a->stopped < 0.f && a->life > 0.f && a->age >= a->life) stop(a, 1);
-        if (a->cast && (a->stopped < 0.f || ending(a))) {
+        if (a->cast && (a->stopped < 0.f || ending(a) || S.cast[a->cast - 1].play.m->graph == OSK_CAST_GRAPH_ONCE)) {
             Cast *c = &S.cast[a->cast - 1];
             osk_cast_step(&S.table, &c->play, c->what, c->fired, dt);
             c->fired = 0;
@@ -275,17 +397,18 @@ static void cast_draw(const Art *a, const Cast *c, const OskFrameView *view, Osk
         const OskMeshBillboard *bb = osk_res_mesh_billboards(c->part[i], &nbb);
         for (u32 k = 0; k < n && out->count < out->capacity; k++) {
             f32 *w = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16), in[12];
+            int ball = 0;
             if (!w) return;
             memcpy(in, a->m, sizeof in);
             if (subs[k].billboard && view && subs[k].billboard <= nbb) {
                 f32 m[12];
                 memcpy(m, in, sizeof m);
                 for (int r = 0; r < 3; r++) m[r * 4 + 3] += in[r * 4] * at[0] + in[r * 4 + 1] * at[1] + in[r * 4 + 2] * at[2];
-                osk_billboard_world(in, m, &bb[subs[k].billboard - 1], view->cam_pos, view->view);
+                ball = shapes_at(in, a, m, &bb[subs[k].billboard - 1], view);
             }
             for (int r = 0; r < 3; r++)
                 for (int q = 0; q < 4; q++) w[r * 4 + q] = in[r * 4] * over[q] + in[r * 4 + 1] * over[4 + q] + in[r * 4 + 2] * over[8 + q] + (q == 3 ? in[r * 4 + 3] : 0.f);
-            if (subs[k].billboard && subs[k].soft > 0.f && view) nearer(w, subs[k].soft, view->cam_pos);
+            if (subs[k].billboard && !ball && subs[k].soft > 0.f && view) nearer(w, subs[k].soft, view->cam_pos);
             item(out, &subs[k], g, w);
         }
     }
@@ -318,8 +441,7 @@ void osk_art_draw(const OskFrameView *view, OskDrawList *out) {
                 if (subs[i].billboard <= nbb) {
                     f32 *bw = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
                     if (bw) {
-                        osk_billboard_world(bw, a->m, &bb[subs[i].billboard - 1], view->cam_pos, view->view);
-                        if (subs[i].soft > 0.f) nearer(bw, subs[i].soft, view->cam_pos);
+                        if (!shapes_at(bw, a, a->m, &bb[subs[i].billboard - 1], view) && subs[i].soft > 0.f) nearer(bw, subs[i].soft, view->cam_pos);
                         mw = bw;
                     }
                 }

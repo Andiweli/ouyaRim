@@ -1082,6 +1082,14 @@ static void test_summon_lifecycle(void) {
 /* Fire Rune (0005DB90): it flies straight, lies where it meets something, leaves its mark there, waits for a foe, hurts all
  * about it when one comes, and a second one takes the first one's place. */
 static int t_foe(void *u, u32 caster, u32 id) { (void)u; return !caster && id == 0x1000; }
+/* A spell on oneself whose effect has an explosion of its own (Fire Storm) goes off where the caster stands, once. */
+static u32 g_bursts;
+static f32 g_burst_at[3];
+static void t_burst(void *u, const OskMagicSpell *s, u32 caster, const f32 feet[3]) {
+    (void)u;
+    CHECK(s && caster == 0);
+    g_bursts++, memcpy(g_burst_at, feet, sizeof g_burst_at);
+}
 static void cast_right(void) {
     g_in.held[1] = 1;
     run(0.6f);
@@ -1092,6 +1100,20 @@ static u32 runes_live(const OskMagicRune **r) {
     u32 n = 0;
     for (u32 i = 0; i < OSK_MAGIC_MAX_RUNES; i++) if (g_m.rune[i].live) n++, *r = &g_m.rune[i];
     return n;
+}
+static void test_burst(void) {
+    for (int own = 0; own < 2; own++) {
+        OskMagicSpell s;
+        make_firebolt(&s);
+        s.delivery = OSK_DELIVERY_SELF, s.base_cost = 5.f, s.expl_own = (u8)own;
+        setup();
+        g_m.hooks.burst = t_burst, g_bursts = 0;
+        g_in.caster_pos[0] = 40.f;
+        osk_magic_equip(&g_m, OSK_MAGIC_HAND_RIGHT, &s);
+        cast_right();
+        CHECK(g_bursts == (u32)own);
+        if (own) NEAR(g_burst_at[0], 40.f, 0.5f);
+    }
 }
 static void test_runes(void) {
     OskMagicSpell s;
@@ -1214,6 +1236,7 @@ int main(void) {
     test_parity_archetypes_and_save();
     test_summon_lifecycle();
     test_runes();
+    test_burst();
     test_staff_and_npc_casts();
     test_teaching();
     bench();

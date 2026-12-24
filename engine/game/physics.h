@@ -34,6 +34,8 @@ int osk_phys_char_can_push(const OskPhysBody *def);
 u32 osk_phys_add(const OskPhysBody *def, const f32 world[12], u64 user, int wake);
 /* A loose sphere (e.g. a severed head): radius, mass in kg, its centre placed at world[3,7,11]. */
 u32 osk_phys_add_sphere(f32 radius, f32 mass, const f32 world[12], u64 user);
+/* Its layer (OSK_PHYS_LAYER_*: what it collides with) and surface as Havok has them. */
+void osk_phys_set_surface(u32 h, u8 layer, f32 friction, f32 restitution);
 void osk_phys_remove(u32 h);
 void osk_phys_clear(void);
 u32 osk_phys_find(u64 user);
@@ -42,6 +44,11 @@ f32 osk_phys_mass(u32 h); /* kg */
 /* Speed (units/s) at `at` more; wakes it. at NULL: through the centre of mass. */
 void osk_phys_push(u32 h, const f32 at[3], const f32 vel[3]);
 void osk_phys_spin(u32 h, const f32 w[3]); /* rad/s more */
+/* An impulse J (kg x units/s) at `at` (NULL: the centre of mass) and a turning one T (kg x units^2/s, NULL: none). */
+void osk_phys_impulse(u32 h, const f32 at[3], const f32 J[3], const f32 T[3]);
+/* What a force of the game's records (an explosion's, a projectile's) gives a body, in kg x units/s (TESV.exe 0x588260):
+ * fGameplayImpulseScale x the factor of its layer; `whole` 0: less of it to what is lighter than fGameplayImpulseMinMass. */
+f32 osk_phys_gameplay_impulse(f32 force, u8 layer, f32 mass, int whole);
 /* A hand holds body h at the world point `at` and wants that point at `to` (pull.h), until told otherwise (once a frame with a new
  * `to`; at only counts when it is taken). h OSK_PHYS_NONE: lets go. Returns 0 when there is no such body to hold. */
 int osk_phys_hold(u32 h, const f32 at[3], const f32 to[3]);

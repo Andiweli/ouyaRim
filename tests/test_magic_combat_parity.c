@@ -1288,6 +1288,69 @@ static void test_dual_and_perks(void) {
     CHECK(cast_on(&s, 0, FOE) == 1 && g_hit[1].killed && event(OSK_MSPEC_DISINTEGRATE, 1, NULL));
 }
 
+static int w_foe(void *user, u32 caster, u32 id) { return user = NULL, caster == 0 && id == FOE; }
+/* What a spell that strikes leaves (IPCT NAM2), by the rules of TESV.exe 0x796ee0 / 0x796350 / 0x796af0. */
+static void test_hazards_left(void) {
+    static OskMagicHazardDef fire;
+    memset(&fire, 0, sizeof fire);
+    fire.form = 0x3E073u, fire.limit = 12, fire.radius = 38.4f, fire.lifetime = 5.f, fire.interval = 0.3f;
+    fire.payload = spell(effect(OSK_MGEF_ARCH_VALUE_MOD, OSK_AVI_HEALTH, 3.f, 0.f, HOSTILE), OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_AIMED);
+    f32 at[3] = {0.f, 2000.f, 0.f};
+    const f32 wall[3] = {1.f, 0.f, 0.f};
+    world();
+    M.hooks.foe = w_foe;
+    CHECK(osk_magic_place_hazard(&M, &fire, 0, 0, 0, at, wall, OSK_HAZARD_LEFT, 0.f, 0) == 1);
+    CHECK(M.hazard[0].normal[0] == 1.f && M.hazard[0].remaining == 5.f);
+    at[0] = 500.f;
+    CHECK(osk_magic_place_hazard(&M, &fire, 0, 0, 0, at, NULL, OSK_HAZARD_LEFT, 0.f, 0) == 0); /* not within a tenth of a second */
+    run(0.2f);
+    at[0] = 30.f; /* 0.8 * 38.4 = 30.7 */
+    CHECK(osk_magic_place_hazard(&M, &fire, 0, 0, 0, at, NULL, OSK_HAZARD_LEFT, 0.f, 0) == 0);
+    CHECK(M.hazard[0].remaining < 4.9f); /* it does not burn on for that */
+    CHECK(osk_magic_place_hazard(&M, &fire, FOE, 0, 0, at, NULL, OSK_HAZARD_LEFT, 0.f, 0) == 1); /* somebody else's */
+    run(0.2f);
+    at[0] = 31.f;
+    CHECK(osk_magic_place_hazard(&M, &fire, 0, 0, 0, at, NULL, OSK_HAZARD_LEFT, 0.f, 0) == 1);
+    for (int i = 0; i < 14; i++) { /* the player's thirteenth puts the oldest out */
+        run(0.12f);
+        at[0] += 40.f;
+        CHECK(osk_magic_place_hazard(&M, &fire, 0, 0, 0, at, NULL, OSK_HAZARD_LEFT, 0.f, 0) == 1);
+    }
+    CHECK(M.hazard_n == 13); /* 12 and the foe's */
+    for (int i = 0; i < 14; i++) { /* whoever else casts has no such limit */
+        run(0.12f);
+        at[0] += 40.f;
+        CHECK(osk_magic_place_hazard(&M, &fire, FOE, 0, 0, at, NULL, OSK_HAZARD_LEFT, 0.f, 0) == 1);
+    }
+    CHECK(M.hazard_n > 20);
+    run(5.2f);
+    CHECK(M.hazard_n == 0);
+
+    /* whom it burns: a foe of whoever left it, whose place is within the radius of its own */
+    world();
+    M.hooks.foe = w_foe;
+    memcpy(at, g_caps[0].feet, sizeof at), at[0] += 38.f;
+    memcpy(g_caps[1].feet, at, sizeof at);
+    const u32 ids[2] = {FOE, ALLY};
+    osk_magic_set_targets(&M, g_caps, ids, 2);
+    CHECK(osk_magic_place_hazard(&M, &fire, 0, 0, 0, at, NULL, OSK_HAZARD_LEFT, 0.f, 0) == 1);
+    run(0.29f);
+    NEAR(g_av[1].cur[OSK_AV_HEALTH], 100.f, 1e-3f); /* not at once */
+    run(0.62f);
+    NEAR(g_av[1].cur[OSK_AV_HEALTH], 91.f, 0.2f);
+    NEAR(g_av[2].cur[OSK_AV_HEALTH], 100.f, 1e-3f); /* no friend */
+    g_caps[0].feet[2] = 10.f;
+    osk_magic_set_targets(&M, g_caps, ids, 2);
+    run(1.f);
+    NEAR(g_av[1].cur[OSK_AV_HEALTH], 91.f, 0.2f); /* a step too far, or too high */
+
+    /* what stands in the world is told so again and again and burns on */
+    world();
+    CHECK(osk_magic_place_hazard(&M, &fire, OSK_MAGIC_NOBODY, 0, 0, at, NULL, OSK_HAZARD_STANDS, 0.f, 0) == 1);
+    run(1.f);
+    CHECK(osk_magic_place_hazard(&M, &fire, OSK_MAGIC_NOBODY, 0, 0, at, NULL, OSK_HAZARD_STANDS, 0.f, 0) == 0 && M.hazard[0].remaining == 5.f);
+}
+
 static void test_walls_and_beams(void) {
     static OskMagicHazardDef wall;
     world();
@@ -1311,12 +1374,12 @@ static void test_walls_and_beams(void) {
         osk_magic_update(&M, &F);
     }
     F.held[OSK_MAGIC_HAND_RIGHT] = 0;
-    CHECK(M.hazard_n == 10); /* the limit: the first pieces went out */
+    CHECK(M.hazard_n >= 6 && M.hazard_n <= 10); /* one every tenth of a second at most, and none too near another */
     for (u32 i = 0; i < OSK_MAGIC_MAX_HAZARDS; i++)
         for (u32 j = i + 1; j < OSK_MAGIC_MAX_HAZARDS; j++) {
             if (!M.hazard[i].live || !M.hazard[j].live) continue;
             const f32 dx = M.hazard[i].pos[0] - M.hazard[j].pos[0], dy = M.hazard[i].pos[1] - M.hazard[j].pos[1];
-            CHECK(dx * dx + dy * dy >= 24.9f * 24.9f); /* fMagicBarrierSpacing */
+            CHECK(dx * dx + dy * dy >= 51.1f * 51.1f); /* fHazardSpacingMult of the radius */
             NEAR(M.hazard[i].pos[2], 0.f, 0.5f);
         }
     /* someone walks into it and burns; the caster standing in it does not */
@@ -1958,8 +2021,16 @@ static void test_records(void) {
     for (u32 i = 0; i < s.effect_count; i++) wolf |= s.effects[i].archetype == OSK_MGEF_ARCH_WEREWOLF;
     CHECK(wolf);
     /* every spell of the game loads, and no effect has an archetype outside the table */
+    const OskMagicHazardDef *ml = osk_magic_load_hazard(&D, 0x0003FA51u); /* what Magelight leaves: nothing but a light */
+    CHECK(ml && ml->light.radius == 450.f && ml->model && !ml->payload.effect_count && ml->limit == 1 && ml->flags & OSK_HAZD_F_INHERIT_DURATION);
+    const OskMagicHazardDef *ff = osk_magic_load_hazard(&D, 0x0003E074u);
+    CHECK(ff && ff->lifetime == 7.f && ff->payload.effect_count && ff->sound && ff->model);
     const OskMagicHazardDef *gc = osk_magic_load_hazard(&D, 0x000FEAD3u);
     CHECK(gc && osk_magic_load_hazard(&D, 0x000FEAD3u) == gc);
+    /* explosions: the effect's own goes off even without a projectile (Fire Storm; a giant's slam), the projectile's is another matter */
+    CHECK(osk_magic_load_spell(&D, 0x7A82Bu, &s) && s.expl_own && s.expl && s.art_expl && s.delivery == OSK_DELIVERY_SELF);
+    CHECK(osk_magic_load_spell(&D, 0x104D43u, &s) && s.expl_own && s.expl == 0x104D46u && s.delivery == OSK_DELIVERY_CONTACT);
+    CHECK(osk_magic_load_spell(&D, 0x12FCDu, &s) && !s.expl_own);
     osk_magic_data_close(&D);
     static const u32 ills[] = {OSK_DISEASE_SPEL_ROCKJOINT, OSK_DISEASE_SPEL_WITBANE, OSK_DISEASE_SPEL_ATAXIA, OSK_DISEASE_SPEL_BONE_BREAK_FEVER,
                                OSK_DISEASE_SPEL_BRAIN_ROT, OSK_DISEASE_SPEL_RATTLES, OSK_DISEASE_SPEL_SANGUINARE};
@@ -1989,6 +2060,7 @@ int main(void) {
     test_resistances();
     test_queries();
     test_dual_and_perks();
+    test_hazards_left();
     test_walls_and_beams();
     test_speed_values();
     test_power_attacks();

@@ -505,6 +505,13 @@ void osk_phys_set_damping(u32 h, f32 lin, f32 ang) {
     Body *b = body_of(h);
     if (b) b->lin_damp = lin > 0.f ? lin : 0.f, b->ang_damp = ang > 0.01f ? ang : 0.01f;
 }
+void osk_phys_set_surface(u32 h, u8 layer, f32 friction, f32 restitution) {
+    Body *b = body_of(h);
+    if (!b) return;
+    b->layer = layer;
+    b->fric = friction > 0.05f ? friction : 0.05f, b->rest = restitution < 0.f ? 0.f : restitution > 0.9f ? 0.9f : restitution;
+    b->wfric = sqrtf(b->fric * WORLD_FRIC), b->wrest = sqrtf(b->rest * WORLD_REST);
+}
 int osk_phys_hold(u32 h, const f32 at[3], const f32 to[3]) {
     Body *b = h ? body_of(h) : NULL;
     if (!b || b->keyframed || !to) { P.pull.h = 0; return 0; }
@@ -551,6 +558,27 @@ void osk_phys_spin(u32 h, const f32 w[3]) {
     if (!b || b->keyframed) return;
     wake(b);
     for (int k = 0; k < 3; k++) b->w[k] += w[k];
+}
+
+f32 osk_phys_gameplay_impulse(f32 force, u8 layer, f32 mass, int whole) {
+    static const struct { u8 layer; f32 k; } kLayer[] = {{8u, 0.04f}, {32u, 0.04f}, {33u, 0.04f}, {OSK_PHYS_LAYER_PROPS, 0.1f}, {OSK_PHYS_LAYER_TRAP, 0.15f}};
+    f32 k = 1.f;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(kLayer); i++)
+        if (layer == kLayer[i].layer) k = kLayer[i].k;
+    if (!whole && mass < 5.f) k *= mass / 5.f;
+    return 150.f * k * force;
+}
+void osk_phys_impulse(u32 h, const f32 at[3], const f32 J[3], const f32 T[3]) {
+    Body *b = body_of(h);
+    if (!b || b->keyframed) return;
+    osk_phys_push(h, at, (const f32[3]){J[0] * b->im, J[1] * b->im, J[2] * b->im});
+    if (!T) return;
+    f32 R[9], l[3], w[3];
+    q_to_mat(b->q, R);
+    mtv(R, T, l);
+    for (int k = 0; k < 3; k++) l[k] *= b->ii[k];
+    mv(R, l, w);
+    osk_phys_spin(h, w);
 }
 
 int osk_phys_matrix(u32 h, f32 world[12]) {

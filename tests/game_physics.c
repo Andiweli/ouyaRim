@@ -217,6 +217,23 @@ int main(void) {
             osk_phys_remove(h);
         }
     }
+    { /* a blast's push by the game's rule: 150 x the layer's factor x the force, less for what weighs under 5 kg */
+        CHECK_NEAR(osk_phys_gameplay_impulse(10.f, 4, 20.f, 0), 1500.f, 1e-2f);
+        CHECK_NEAR(osk_phys_gameplay_impulse(10.f, 4, 1.f, 0), 300.f, 1e-2f);
+        CHECK_NEAR(osk_phys_gameplay_impulse(10.f, 4, 1.f, 1), 1500.f, 1e-2f);
+        CHECK_NEAR(osk_phys_gameplay_impulse(10.f, OSK_PHYS_LAYER_PROPS, 20.f, 0), 150.f, 1e-2f);
+        CHECK_NEAR(osk_phys_gameplay_impulse(10.f, OSK_PHYS_LAYER_TRAP, 20.f, 0), 225.f, 1e-2f);
+        CHECK_NEAR(osk_phys_gameplay_impulse(10.f, 8, 20.f, 0), 60.f, 1e-2f);
+        f32 m[12], e[12];
+        ident(m, -1000, -1500, 5000);
+        const u32 h = osk_phys_add(osk_phys_def(1001), m, 11, 1);
+        const f32 J[3] = {100.f * osk_phys_mass(h), 0.f, 0.f};
+        osk_phys_impulse(h, NULL, J, NULL);
+        run(w, 0.1f, NULL, 0);
+        osk_phys_matrix(h, e);
+        CHECK(e[3] - m[3] > 8.f && e[3] - m[3] < 10.1f); /* 100 units/s */
+        osk_phys_remove(h);
+    }
     { /* 11: linear damping: havok's v *= 1 - d dt a step; d = 1/s: thrown at 300 units/s it goes 300 (1 - e^-1) = 190
        * across in the first second of flight */
         OskPhysBody *d = (OskPhysBody *)(uintptr_t)osk_phys_def(1001);
