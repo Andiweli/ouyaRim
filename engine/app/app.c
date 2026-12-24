@@ -15553,6 +15553,9 @@ static void mq_frame(f32 dt) {
     const int barred = go->door && s_door_barred.ref == go->door && s_door_barred.n > 60u; /* (one that opens from the other side only:
                                                                                            * the Ratway's upper one, 900 s) */
     const int door_failed = barred || (tried_door && go->door == tried_door && hypotf(tried_at[0] - A.player.pos[0], tried_at[1] - A.player.pos[1]) < 600.f);
+    static f32 tried_t; /* (set down before it 20 s ago and in a fight ever since: Ansilvund's gate, TGCrown) */
+    if (!door_failed) tried_t = 0.f;
+    else if (side_on() && !barred && (tried_t += bot_foe() ? 0.f : dt) < 60.f) return;
     const int routed = go->in_player_space && !door_failed;
     if (routed) memcpy(p, go->pos, 12), w = DR.interior ? 0 : DR.cur_world, c = DR.interior ? DR.interior_cell : 0;
     else if (!(go->alias_ref && script_ref_place(go->alias_ref, p, &w, &c))) memcpy(p, go->pos, 12), w = go->world, c = go->cell;

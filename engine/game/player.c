@@ -152,19 +152,44 @@ static int walkable_hit(const OskSweepHit *h, f32 walk_cos) {
     return h->normal[2] >= walk_cos || (h->face_normal[2] >= walk_cos && h->normal[2] > 0.01f);
 }
 
-/* A short face steeper than one can walk, in ground that is not: the worn ramps of the Nordic ruins (Kilkreath's
- * NorPitWallFrontStairs01) rise at 42 degrees with faces of up to 52 in them, a hand's length each, and the original walks
- * up them although it stops at a hillside of that slope. So over the width of a body the ground has to be no steeper than
- * can be walked, and walkable where the face ends. */
-#define BUMP_REACH 24.f
+/* A short face steeper than one can walk, in ground that is not. The original stops at a hillside of 47.6 degrees, but
+ * walks up the worn ramps of the Nordic ruins (Kilkreath's NorPitWallFrontStairs01: faces of up to 52 degrees, a hand's
+ * length each) and out of Hob's Fall Cave by a face of 55 degrees that is 48 units long, between 40 degrees below and 31
+ * above it; a rock in Blind Cliff Cave with 55 degrees over the same length, but 35 below and 42 above, stops it. What
+ * tells them apart is the ground over 96 units with the face in its middle: 46 degrees there, 50 here. So that has to be
+ * no steeper than can be walked (and a hair), and walkable where the face ends. */
+#define BUMP_REACH 48.f
+#define BUMP_STEP 12.f
+/* How far the face goes on from its point p along (ux, uy), and the height there; below 0 = further than BUMP_REACH, or it ends in a wall or a drop */
+static f32 bump_end(const OskCollisionWorld *w, const f32 p[3], f32 ux, f32 uy, f32 walk_cos, f32 *z) {
+    const f32 dn[3] = { 0, 0, -1.f }, slack = 2.f * BUMP_STEP;
+    *z = p[2];
+    for (f32 d = BUMP_STEP; d <= BUMP_REACH; d += BUMP_STEP) {
+        const f32 o[3] = { p[0] + ux * d, p[1] + uy * d, *z + slack };
+        OskRayHit h;
+        if (!osk_collision_raycast(w, o, dn, 2.f * slack, &h)) return -1.f;
+        *z = h.point[2];
+        if (h.normal[2] >= walk_cos) return d;
+        if (h.normal[2] < 0.5f) return -1.f;
+    }
+    return -1.f;
+}
 static int bump_hit(const OskCollisionWorld *w, const OskSweepHit *h, f32 walk_cos) {
     const f32 fx = h->face_normal[0], fy = h->face_normal[1], l = sqrtf(fx * fx + fy * fy), dn[3] = { 0, 0, -1.f }, up[3] = { 0, 0, 1.f };
     if (h->normal[2] <= 0.01f || h->face_normal[2] < 0.5f || l < 0.1f) return 0;
-    const f32 ux = -fx / l * BUMP_REACH, uy = -fy / l * BUMP_REACH, rise = 2.f * BUMP_REACH * sqrtf(1.f - walk_cos * walk_cos) / walk_cos;
-    OskRayHit a, b;
-    const f32 oa[3] = { h->point[0] + ux, h->point[1] + uy, h->point[2] + rise }, ob[3] = { h->point[0] - ux, h->point[1] - uy, h->point[2] + 4.f };
-    return osk_collision_raycast(w, oa, dn, rise + 4.f, &a) && a.normal[2] >= walk_cos && osk_collision_raycast(w, ob, dn, rise + 4.f, &b) &&
-           a.point[2] - b.point[2] <= rise && !osk_collision_raycast(w, oa, up, 64.f, &a);
+    const f32 ux = -fx / l, uy = -fy / l, tan_walk = sqrtf(1.f - walk_cos * walk_cos) / walk_cos;
+    f32 za, zb;
+    const f32 a = bump_end(w, h->point, ux, uy, walk_cos, &za), b = a > 0.f ? bump_end(w, h->point, -ux, -uy, walk_cos, &zb) : -1.f;
+    if (b < 0.f) return 0;
+    const f32 mid = 0.5f * (a - b), oa[3] = { h->point[0] + ux * a, h->point[1] + uy * a, za + 2.f };
+    OskRayHit r;
+    if (osk_collision_raycast(w, oa, up, 64.f, &r)) return 0; /* (no room up there) */
+    /* the ground at both ends of the 96 units */
+    const f32 fa = mid + BUMP_REACH, fb = mid - BUMP_REACH;
+    const f32 ta[3] = { h->point[0] + ux * fa, h->point[1] + uy * fa, za + (fa - a) * tan_walk + 24.f }, tb[3] = { h->point[0] + ux * fb, h->point[1] + uy * fb, zb + 24.f };
+    if (osk_collision_raycast(w, ta, dn, 120.f, &r)) za = r.point[2]; /* (a hole, a drop: the end of the face stands for it) */
+    if (osk_collision_raycast(w, tb, dn, 120.f, &r)) zb = r.point[2];
+    return za - zb <= 2.f * BUMP_REACH * tan_walk * 1.025f;
 }
 
 /* A capsule coming down on the lip of a step touches the edge its tread and riser share, and the sweep names either face.
@@ -412,6 +437,14 @@ static void air_move(OskPlayer *p, const OskCollisionWorld *w, f32 dt, f32 walk_
         return;
     }
     if (dz < 0 && res.hit_wall) {
+        /* (come down on a short steep face: he stands there, as when he walks onto it) */
+        OskSweepHit h;
+        if (osk_collision_ground_probe(w, &cap, p->pos, 2.f, s->skin, &h) && h.face_normal[2] < walk_cos && bump_hit(w, &h, walk_cos)) {
+            p->pos[2] -= 2.f * h.t;
+            set_grounded(p);
+            p->ground_owner = h.owner;
+            return;
+        }
         /* sliding down a steep face keeps accelerating; the projection limits the motion.
          * wedged between steep faces: treat as standing so the player can jump out */
         if (fabsf(p->pos[2] - start_z) < 0.05f) {

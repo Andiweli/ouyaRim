@@ -173,6 +173,31 @@ static void test_slopes(void) {
         CHECK(p.pos[1] > 420 && p.pos[2] > 180);
         CHECK(airborne == 0);
     }
+    /* a face of 55 degrees 48 units long, as measured in the original: between 40 and 31 degrees it is walked up (Hob's
+     * Fall Cave, the only way out), between 35 and 42 it stops him (Blind Cliff Cave) */
+    for (int k = 0; k < 2; k++) {
+        const f32 deg3[3] = { k ? 35.f : 40.f, 55.f, k ? 42.f : 31.f }, len[3] = { 60.f, 48.f, 160.f };
+        OskCollisionWorld *w = flat();
+        f32 y = 200, z = 0;
+        for (int i = 0; i < 3; i++) {
+            const f32 dz = len[i] * tanf(deg3[i] * 3.14159265f / 180.f);
+            f32 a[3] = { -500, y, z }, b[3] = { 500, y, z }, c[3] = { 500, y + len[i], z + dz }, d[3] = { -500, y + len[i], z + dz };
+            test_quad(w, a, b, c, d, 1);
+            y += len[i], z += dz;
+        }
+        OskPlayer p = spawn(origin, w);
+        OskInput in = test_forward(1);
+        test_run(&p, &in, 80, 1.0f / 60, w);
+        if (k) CHECK(p.pos[1] < 280);
+        else CHECK(p.pos[1] > 330);
+        /* set down in the middle of it he stays there, or slides off the other */
+        const f32 mid[3] = { 0, 284, 60.f * tanf(deg3[0] * 3.14159265f / 180.f) + 60.f };
+        p = spawn(mid, w);
+        test_run(&p, NULL, 60, 1.0f / 60, w);
+        CHECK(p.grounded);
+        if (k) CHECK(p.pos[1] < 262);
+        else CHECK(fabsf(p.pos[1] - 284) < 6);
+    }
     /* walking down a 45 degree ramp stays glued to it (no hopping) */
     OskCollisionWorld *w = test_world();
     f32 a[3] = { -500, -100, 100 }, b[3] = { 500, -100, 100 }, c[3] = { 500, 900, -900 }, d[3] = { -500, 900, -900 };

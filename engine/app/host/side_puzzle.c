@@ -72,6 +72,7 @@ static const Step k_steps[] = {
     {"@336FB", 0, 0, OSK_SIDE_TAKE, 0xE390Au, 0, 0}, {"@336FB", 0, 0, OSK_SIDE_USE, 0x8CDF7u, 0, 0}, /* Valthume: the claw lies before its door */
     {"@22F52", 0, 0, OSK_SIDE_TAKE, 0x7C25Fu, 0, 0}, /* Forelhost: the gate opens when the claw is taken off its pedestal */
     {"@ABD31", 0, 0, OSK_SIDE_USE, 0xD01E3u, 0, 0}, /* Frostmere Crypt: the lever of the bridge and the gate below it */
+    {"@15229", 0, 0, OSK_SIDE_USE, 0xAA6D4u, 0, 4}, {"@15229", 0, 0, OSK_SIDE_USE, 0xAA6D3u, 0, -1}, /* Rannveig's Fast: the lever of the portcullis, a floor up */
     {"@151FA", 0, 0, OSK_SIDE_TRIGGER, 0x26460u, 0, 0}, /* Serpent's Bluff: the plate before the little gate lifts it */
     {"@15258", 0, 0, OSK_SIDE_TRIGGER, 0xC7C8Fu, 0, 0}, /* Ilinalta's Deep: the rubble he goes back up on falls only once he has been at the far end */
     /* Powers of the Elements: on each pedestal it is lit by its element, and the last book is read */

@@ -229,6 +229,17 @@ int reach_run(const char *spec, const OskAppFrame *(*step)(void)) {
         for (u32 k = 1; k < s_nn; k++) if ((j & 1 ? s_n[k].p[j >> 1] - s_n[far_k].p[j >> 1] : s_n[far_k].p[j >> 1] - s_n[k].p[j >> 1]) > 0.f) far_k = k;
         printf("reach: farthest %s: (%.0f %.0f %.0f)\n", j == 0 ? "west" : j == 1 ? "east" : j == 2 ? "south" : "north", (double)s_n[far_k].p[0], (double)s_n[far_k].p[1], (double)s_n[far_k].p[2]);
     }
+    if (getenv("OSK_REACH_GROUND")) { /* the ground from the start towards the goal, every 8 units */
+        const f32 dx = goal[0] - at[0], dy = goal[1] - at[1], l = sqrtf(dx * dx + dy * dy), dn[3] = {0, 0, -1.f};
+        f32 z = at[2];
+        OskRayHit hit;
+        for (f32 d = 0.f; d < l && d < 800.f; d += 8.f) {
+            const f32 o[3] = {at[0] + dx / l * d, at[1] + dy / l * d, z + 60.f};
+            if (!osk_collision_raycast(w, o, dn, 200.f, &hit)) { printf("reach: ground after %.0f: none\n", (double)d); continue; }
+            z = hit.point[2];
+            printf("reach: ground after %.0f: height %.1f, %.0f degrees\n", (double)d, (double)z, (double)(acosf(fminf(1.f, hit.normal[2])) * 57.2958f));
+        }
+    }
     for (int h = 0; h < 2; h++) { /* on the line from the start to the goal: all that is solid */
         f32 o[3] = {at[0], at[1], at[2] + (h ? 90.f : 40.f)}, dir[3] = {goal[0] - at[0], goal[1] - at[1], goal[2] - at[2]};
         const f32 l = sqrtf(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
