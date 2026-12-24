@@ -1,0 +1,25 @@
+#include "ui/menu_input.h"
+
+OskMenuShortcut osk_menu_input(OskMenuInput *s, const OskInput *in, f32 dt, int enabled) {
+    OskMenuShortcut out = OSK_MENU_SHORTCUT_NONE;
+    int select = (in->buttons & OSK_BTN_SELECT) != 0;
+    if (select && !(s->previous & OSK_BTN_SELECT)) s->hold = 0.f, s->used = 0;
+    if (!enabled) s->used = 1; /* no release action may leak out of another menu/transition */
+    if (enabled && select) {
+        if (in->buttons & OSK_BTN_START) s->used = 1;
+        if (!s->used) {
+            if (in->buttons & OSK_BTN_SQUARE) out = OSK_MENU_SHORTCUT_MAGIC;
+            else if (in->buttons & OSK_BTN_TRIANGLE) out = OSK_MENU_SHORTCUT_WAIT;
+            else if (in->buttons & OSK_BTN_L) out = OSK_MENU_SHORTCUT_CAMERA;
+            else {
+                if (dt > 0.f) s->hold += dt;
+                if (s->hold >= .35f) out = OSK_MENU_SHORTCUT_INVENTORY;
+            }
+        }
+        if (out) s->used = 1;
+    }
+    if (enabled && !select && (s->previous & OSK_BTN_SELECT) && !s->used) out = OSK_MENU_SHORTCUT_TWEEN;
+    s->previous = in->buttons;
+    if (!select) s->hold = 0.f;
+    return out;
+}

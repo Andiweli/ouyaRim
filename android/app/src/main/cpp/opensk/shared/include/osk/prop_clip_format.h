@@ -1,0 +1,64 @@
+/* Prop clips (osk-doors -> doors.osk): what every named sequence (NiControllerManager / NiControllerSequence) of a placed
+ * model does to its nodes: the clip's name, how long it takes, and each node's way. C11 / C++17, little-endian, used in
+ * place. Additive: the other tables of doors.osk are as before, and a reader that does not know these two ignores them.
+ * The engine's copy (engine/app/prop_clips.h reads it) of tools/oskc/prop_clip_format.h, word for word and with the same
+ * guard, so that a file which includes both sees it once. Change both.
+ *
+ *   'PCLP' key = base form (DOOR ACTI TACT MSTT FURN CONT FLOR LIGH STAT)   row = OskRecPropModel
+ *          lists (u32 units; every `first` below is an index of one u32, models with the same file share theirs):
+ *          OskRecPropClip[], OskRecPropNode[], OskRecPropText[]
+ *   'PCLS' string pool as 'STRP' (row_size 1, rows = bytes, offset 0 = "")
+ *
+ * A node's keys are in the model's space (the root, i.e. the reference): draw what hangs on the node at
+ *   reference * key(t) * vertex     (the vertex as the mesh has it, that is, the model at rest)
+ * Nodes that hang on other moving nodes have their parents' way in their keys already: take the nearest node above a
+ * shape, do not multiply. Key 0 is where the clip begins, key OSK_PROP_KEYS - 1 where it ends; they are the identity
+ * where the node stands as in the file. The keys are evenly spread over `seconds`. */
+#ifndef OSKC_PROP_CLIP_FORMAT_H
+#define OSKC_PROP_CLIP_FORMAT_H
+
+#include <osk/records.h>
+
+#define OSK_PROP_KEYS 9
+
+enum { /* OskRecPropModel.flags */
+    OSK_PROPM_BEHAVIOR = 1u << 0 /* BSBehaviorGraphExtraData: Havok animates it, its clips are not in the NIF */
+};
+typedef struct OskRecPropModel {
+    u32 flags;
+    u32 clips, clip_count;  /* OskRecPropClip; 0 with only a behaviour graph */
+    u32 behavior;           /* 'PCLS': path of the Havok project ("meshes/..."), 0 = none */
+} OskRecPropModel;          /* 16 B */
+
+enum { OSK_PROPC_LOOP = 0, OSK_PROPC_REVERSE = 1, OSK_PROPC_CLAMP = 2 }; /* NiControllerSequence cycle type */
+typedef struct OskRecPropClip {
+    u32 name;               /* 'PCLS', as the NIF spells it ("Open", "Down", "AnimIdle01"); compare without case */
+    f32 seconds;            /* stop - start at frequency 1 */
+    f32 frequency;
+    u32 cycle;              /* OSK_PROPC_* */
+    u32 nodes, node_count;  /* OskRecPropNode: those that move, turn, appear or disappear */
+    u32 texts, text_count;  /* OskRecPropText, by time */
+} OskRecPropClip;           /* 32 B */
+
+enum { /* OskRecPropNode.flags */
+    OSK_PROPN_WHOLE = 1u << 0,       /* everything the model draws hangs on this node: moving the reference does it */
+    OSK_PROPN_VISIBILITY = 1u << 1,  /* the clip shows / hides it */
+    OSK_PROPN_SHOWN_FIRST = 1u << 2, /* ... seen when it begins */
+    OSK_PROPN_SHOWN_LAST = 1u << 3,  /* ... seen when it ends */
+    OSK_PROPN_STILL = 1u << 4        /* only shown / hidden: its keys are all the identity */
+};
+typedef struct OskRecPropNode {
+    u32 name;                       /* 'PCLS': NIF node or shape */
+    u32 flags;
+    f32 key[OSK_PROP_KEYS][7];      /* position, quaternion x y z w */
+} OskRecPropNode;                   /* 260 B */
+
+typedef struct OskRecPropText {
+    f32 at;                         /* seconds from the beginning */
+    u32 text;                       /* 'PCLS': "start", "end", "SoundPlay.<SNDR editor id>" ... */
+} OskRecPropText;                   /* 8 B */
+
+OSK_STATIC_ASSERT(sizeof(OskRecPropModel) == 16 && sizeof(OskRecPropClip) == 32, "OskRecPropClip size");
+OSK_STATIC_ASSERT(sizeof(OskRecPropNode) == 260 && sizeof(OskRecPropText) == 8, "OskRecPropNode size");
+
+#endif

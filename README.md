@@ -8,19 +8,15 @@ your own copy of the game at 960 x 544.
 ![Architecture](https://img.shields.io/badge/architecture-32-orange.svg)
 ![AI](https://img.shields.io/badge/AI-assisted%20coding-6e7781)
 ![Controller](https://img.shields.io/badge/Controls-Gamepad-blueviolet)
-![Status](https://img.shields.io/badge/status-in%20development-yellow)
 
-<!-- until the license is settled: [![Support via PayPal](https://img.shields.io/badge/Support%20via-PayPal-0070BA?logo=paypal&logoColor=white)](https://paypal.me/andiweli) -->
-
-> [!IMPORTANT]
-> **There is nothing to download yet.** ouyaRim runs on a real OUYA, but it is still a test version, and neither the app nor
-> the OUYA's part of the code is in this repository. What is here so far is told under
-> [What is in this repository](#what-is-in-this-repository).
+[![Support via PayPal](https://img.shields.io/badge/Support%20via-PayPal-0070BA?logo=paypal&logoColor=white)](https://paypal.me/andiweli)
 
 > [!IMPORTANT]
 > **You need your own copy of Skyrim.** Nothing here contains the game's files, and what the converter makes from yours is
 > for you alone: please don't share it. ouyaRim is an unofficial fan project, not affiliated with or endorsed by Bethesda
 > Softworks or ZeniMax Media.
+
+![Riverwood on the OUYA](docs/ouya/riverwood.jpg)
 
 ## Where it stands
 
@@ -33,15 +29,16 @@ The engine runs natively on the OUYA, with a new OpenGL ES 2.0 renderer in place
 | Saving, autosaves, loading | Works |
 | Music, voices, sounds | Works |
 | Windmills, water wheels, flags, clouds | Move as in the original game or close to it |
-| German game data | Starts and shows German text with its umlauts, being tested |
-| The OUYA's O, U, Y and A in the menus | Built in, being tested |
-| Rain, snow, blood | Built in, not tested yet |
-| Shadows, shiny surfaces, the picture of the local map | Missing |
-| Fighting, quests, playing for hours | Not tested on the OUYA yet |
+| German game data | Works, with its umlauts |
+| The OUYA's O, U, Y and A in the menus | Works |
+| Rain, snow, blood | Built in, little tested |
+| Shadows of people and animals | Works, off by default: Settings > Display. About 4 frames a second slower in Riverwood |
+| Shadows of buildings and trees, shiny surfaces, the picture of the local map | Missing |
+| Fighting, quests, playing for hours | Little tested on the OUYA |
 
 ## Speed
 
-Measured on the OUYA with a test version. More speed in full scenes is being worked on.
+Measured on the OUYA with a test version, with shadows off.
 
 | Place | Frames a second |
 |---|---|
@@ -53,10 +50,8 @@ Measured on the OUYA with a test version. More speed in full scenes is being wor
 
 ## Preparing the game data
 
-*For later: without the app the data is of no use on the OUYA.*
-
 The OUYA can't read Skyrim as it is installed: a computer converts it once. The **converter of OpenSK-Vita 1.0.0** is used,
-and the English data it makes works on the OUYA as it is.
+and the English data it makes works on the OUYA as it is. Data of later converters has not been tried.
 
 You need a Windows PC or a Mac, the **2011** Skyrim installed with Steam (the Special Edition does not work), about 17 GB of
 free space while it works, and a USB drive with 7 GB free.
@@ -79,15 +74,27 @@ free space while it works, and a USB drive with 7 GB free.
        └── ...
    ```
 
-6. **Plug the drive into the OUYA** and leave it there: the game reads from it all the time.
+6. **Plug the drive into the OUYA** and leave it there: the game reads from it all the time. Saves are kept on it too.
+
+**Swimming** needs a newer `cellwater.osk` than the converter of 1.0.0 makes. Without it you walk on the bottom of lakes and
+rivers.
 
 **German Skyrim:** the converter of 1.0.0 stops at the German voices. A fix is offered to OpenSK-Vita, see
-[below](#what-is-in-this-repository).
+[below](#fixes-for-opensk-vita).
 
 [docs/INSTALL.md](docs/INSTALL.md) is OpenSK-Vita's own guide for the converter, with help for when something goes wrong. Its
 steps for the Vita don't apply here.
 
+## Installing the game
+
+1. When there is a release, download the `ouyaRim` APK from [Releases](https://github.com/Andiweli/ouyaRim/releases). Until then
+   it can be [built](#building).
+2. Install it on the OUYA: open it there in a file manager, or run `adb install` from a computer.
+3. Plug in the USB drive with the game data and start the game. The first start can take a while.
+
 ## Controls
+
+![A menu with the OUYA's buttons](docs/ouya/menu.jpg)
 
 | Button | |
 |---|---|
@@ -96,19 +103,46 @@ steps for the Vita don't apply here.
 | A | Hold: sprint. In menus: back |
 | U | Draw or put away the weapon. Hold: shout |
 | Y | Jump |
-| L1, R1 | Left hand or block, right hand or attack |
+| L1 | Hold: sprint |
+| R1 | Shout. Hold it for more words |
+| L2, R2 | Left hand or block, right hand or attack |
 | D-pad up, down | Favorites, sneak |
 | D-pad left | First or third person. Hold, with the right stick: camera nearer or farther |
 | L3 | Skills, magic, items and map. Hold: inventory |
 | L3 + Y | Wait |
 | R3 or OUYA button | Journal: quests, save, load, settings |
-| L1 + R3, R1 + R3 | Quick save, quick load |
+| L2 + R3, R2 + R3 | Quick save, quick load |
+
+In menus L1 and L2 do the same, and so do R1 and R2.
+
+![Whiterun on the OUYA](docs/ouya/whiterun.jpg)
+
+## Building
+
+You need a JDK 17 or newer (Android Studio brings one), the Android SDK with NDK 21.4.7075529 and CMake 3.18.1, and
+`ANDROID_HOME` set to the SDK. In Android Studio, open the `android` folder and choose Build > Generate Signed App Bundle or APK.
+From the command line, signed with the debug key:
+
+```
+cd android
+gradlew assembleRelease
+```
+
+That APK lands in `android/app/build/outputs/apk/release`.
 
 ## What is in this repository
 
-This is a fork of OpenSK-Vita. The `main` branch is its version 1.0.0 with this page in place of its own
-[README](https://github.com/j-w-i/OpenSK-Vita/blob/v1.0.0/README.md), which tells how the engine and the converter work and
-how to build them for the Vita.
+This is a fork of OpenSK-Vita.
+
+- **`android`** is the whole OUYA port. Its own part (the OpenGL ES 2.0 renderer, sound, controller) is in
+  `android/app/src/main/cpp/android`; `android/app/src/main/cpp/opensk` is a changed copy of OpenSK-Vita's engine, without what
+  only the Vita needs.
+- **Everything else** is OpenSK-Vita 1.0.0 as it was, with the converter. Its own
+  [README](https://github.com/j-w-i/OpenSK-Vita/blob/v1.0.0/README.md) tells how it works and how to build it for the Vita.
+
+What changed: [CHANGELOG.md](CHANGELOG.md).
+
+## Fixes for OpenSK-Vita
 
 Some faults found while making the port are the Vita's as well. Their fixes are offered to OpenSK-Vita, each from a branch
 here:
@@ -119,16 +153,22 @@ here:
 | Voices go with the person who speaks | [OpenSK-Vita #139](https://github.com/j-w-i/OpenSK-Vita/pull/139) |
 | Windmills and water wheels turn, flags and banners sway | [OpenSK-Vita #141](https://github.com/j-w-i/OpenSK-Vita/pull/141) |
 | Clouds drift at the original game's speed | [OpenSK-Vita #142](https://github.com/j-w-i/OpenSK-Vita/pull/142) |
+| Shrubs and grass stay until the camera is almost in them | [OpenSK-Vita #146](https://github.com/j-w-i/OpenSK-Vita/pull/146) |
+| A Shadows switch in the display settings | [OpenSK-Vita #147](https://github.com/j-w-i/OpenSK-Vita/pull/147) |
+
+![The open country on the OUYA](docs/ouya/wilds.jpg)
 
 ## Credits and license
 
 - [OpenSK-Vita](https://github.com/j-w-i/OpenSK-Vita) by j-w-i: the engine and the converter this is built on. Its author can
   be [sponsored on GitHub](https://github.com/sponsors/j-w-i).
 - [OpenSky](https://github.com/jjgroenendijk/opensky), where the speed of the original game's clouds was worked out.
-- [meshoptimizer](https://github.com/zeux/meshoptimizer) (`third_party`, MIT).
+- ShadowForge, by the author of OpenSK-Vita, for the shadows (`third_party/shadowforge`).
+- [meshoptimizer](https://github.com/zeux/meshoptimizer) by Arseny Kapoulkine, in the converter only (`third_party/meshoptimizer`,
+  [MIT](third_party/meshoptimizer/LICENSE.md)).
 
-OpenSK-Vita has not named a license so far, and its author has been [asked](https://github.com/j-w-i/OpenSK-Vita/issues/136).
-Until that is settled, this repository names none either, and nothing here grants rights to OpenSK-Vita's code, to Skyrim or
-to its artwork.
+[MIT license](LICENSE), as OpenSK-Vita. This is a modified version: the OUYA port was made in December 2026 by Andiweli. Code in
+`third_party` keeps its own license. The license covers the code only. It grants no rights to Skyrim, its files, its names or its
+artwork, which belong to Bethesda, and that includes what the pictures on this page show.
 
 See also [ouyaWind](https://github.com/Andiweli/ouyaWind): Morrowind on the OUYA.
