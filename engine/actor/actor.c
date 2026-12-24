@@ -2571,6 +2571,21 @@ static void settle(Actor *a, const OskCollisionWorld *col) {
         else a->pos[2] = hit.point[2], a->on_terrain = 1;
     }
 }
+/* Who was placed beside the navmesh, inside a wall, comes out onto it (Skyrim: Snow Veil Sanctum's archer 00020a54 stands 185
+ * units from where the record has him, Mzinchaleft's falmer too; the dead stay). Here he shot at the player from in there, and
+ * nobody could get at him. Asked in a fight only: who lies in wait beside it has got up by then. */
+static void out_of_wall(Actor *a, const OskCollisionWorld *col) {
+    const f32 hx = a->pos[0] - a->home[0], hy = a->pos[1] - a->home[1];
+    f32 z, at[3];
+    if (!G.loc.cell || hx * hx + hy * hy > 64.f * 64.f || a->swimming || a->km_on || a->kb_t > 0.f || osk_nav_locate(a->pos, &z) ||
+        G.sets[a->set].set_flags & (OSK_ASET_FLOAT | OSK_ASET_SWIM | OSK_ASET_DRAGON) || !osk_nav_footing(a->pos, 320.f, bears, (void *)(uintptr_t)col, at)) return;
+    int ok = 0;
+    at[2] = ground_z(col, at[0], at[1], at[2], &ok);
+    OSK_LOGI("actor: %08x stood beside the map at %.0f %.0f %.0f, goes on from %.0f %.0f %.0f", (unsigned)a->ref_id, (double)a->pos[0], (double)a->pos[1],
+             (double)a->pos[2], (double)at[0], (double)at[1], (double)at[2]);
+    memcpy(a->pos, at, sizeof at);
+    a->on_terrain = 1;
+}
 static void fall_step(Actor *a, const OskCollisionWorld *col, f32 dt) {
     OskRayHit hit;
     a->fall_v += 686.7f * dt; /* (gravity as the player's) */
@@ -7338,7 +7353,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             }
             settle(a, col);
         }
-        if (col && a->combat && !a->combat_dead && !a->rag && !a->furn_state && a->q_dir < 2 && (G.frame + a->ref_id) % 15u == 0) settle(a, col); /* (a fight took him over an edge) */
+        if (col && a->combat && !a->combat_dead && !a->rag && !a->furn_state && a->q_dir < 2 && (G.frame + a->ref_id) % 15u == 0) out_of_wall(a, col), settle(a, col); /* (a fight took him over an edge) */
         if (col && a->fall_v > 0.f && !a->rag) fall_step(a, col, dt);
         killmove_step(a, dt);
         if (a->lip_t > 0.f) a->lip_t -= dt;
