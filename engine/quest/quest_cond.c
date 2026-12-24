@@ -1342,7 +1342,8 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
             const u32 loc = is_lctn(qs, subj) ? subj : ref_location(qs, subj);
             const OskRecLctn *l = loc ? (const OskRecLctn *)osk_rec_find(qs->t.lctn, loc) : NULL;
             const u32 *e = l ? osk_rec_list(qs->t.lctn, l->refs, 2) : NULL;
-            for (u32 k = 0; l && k < l->refs.count && !has; k++) has = e[2 * k] == p1;
+            for (u32 k = 0; l && k < l->refs.count && !has; k++) /* (one that is there, lives and is free) */
+                has = e[2 * k] == p1 && !osk_q_reserved(qs, e[2 * k + 1]) && !osk_quest_ref_disabled(qs, e[2 * k + 1]) && !ref_dead(qs, e[2 * k + 1]);
         } else if (qs->t.lctn) {
             const OskRecTableHeader *h = hdr(qs->t.lctn);
             const OskRecLctn *rows = (const OskRecLctn *)((const u8 *)qs->t.lctn + h->rows_offset);
@@ -1765,6 +1766,12 @@ u32 osk_q2_fill_alias(OskQuestSys *qs, int qi, const OskRecQuestAlias *a) {
     return f;
 }
 
+int osk_q2_alias_free(OskQuestSys *qs, const OskRecQuestAlias *a, u32 form, int state) {
+    if (state && !(a->flags & OSK_QALIAS_F_ALLOW_DEAD_RT) && ref_dead(qs, form)) return 0;
+    if (state && !(a->flags & OSK_QALIAS_F_ALLOW_DISABLED) && osk_quest_ref_disabled(qs, form)) return 0;
+    return (a->flags & OSK_QALIAS_F_ALLOW_RESERVED_RT) || !osk_q_reserved(qs, form);
+}
+
 /* The conditions of an alias that is given its form (a named reference, a unique actor, the event's) hold for that form
  * too, or the alias stays empty: "the steward" of Compelling Tribute is the Rift's for an Imperial and the Reach's for a
  * Stormcloak, each a named reference forced into one alias if the player is on that side; the evidence chest of the jail
@@ -1806,7 +1813,7 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
         if (mine->event_data && qs->cur_event) {
             u32 f = event_member(qs->cur_event, mine->event_data & 0xFFFF);
             if (f) {
-                if (osk_q2_alias_fits(qs, qi, a, f)) qs->q2.alias_event_filled++, *out = f;
+                if (osk_q2_alias_free(qs, a, f, a->kind == OSK_QALIAS_REF) && osk_q2_alias_fits(qs, qi, a, f)) qs->q2.alias_event_filled++, *out = f;
                 return 1;
             }
         }
@@ -1861,6 +1868,7 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
             }
             /* one another alias of the quest holds is taken (CR07: the place the fugitive runs to is not the one left) */
             if (!(a->flags & OSK_QALIAS_F_ALLOW_REUSE) && alias_already_used(qs, qi, lkeys[sc->cursor])) continue;
+            if (!osk_q2_alias_free(qs, a, lkeys[sc->cursor], 0)) continue;
             const int cleared = osk_quest_location_cleared(qs, lkeys[sc->cursor], 0);
             if (cleared && !(a->flags & OSK_QALIAS_F_ALLOW_CLEARED)) continue;
             ctx.subject = lkeys[sc->cursor];
@@ -1920,6 +1928,7 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
         osk_q_refl_prime(qs, f, r); /* the checks below look the subject up by form: no binary search */
         if (!allow_disabled && osk_quest_ref_disabled(qs, f)) continue;
         if (!allow_dead && (r->flags & OSK_REFL_ACTOR) && ref_dead(qs, f)) continue;
+        if (!osk_q2_alias_free(qs, a, f, 0)) continue;
         if (in_loaded && !osk_q_ref_loaded(qs, f)) continue; /* (people about him, not a child of another town) */
         if (used_all) {
             u32 k = 0;

@@ -49,6 +49,7 @@ enum : u32 {
     QUEST = 0xA00, GLOBV = 0xA10, GLOBC = 0xA11, NPC = 0xA20, KW = 0xA30, LCRT = 0xA31, LOC = 0xA40, FACTN = 0xA50,
     WCELL = 0xA60, ACHR_BOSS = 0xA61, REF_CHEST = 0xA62, REF_MARKER = 0xA63, REF_CHILD = 0xA64, STAT = 0xA70,
     Q_NOLIST = 0xA01, Q_NOTYPE = 0xA02, LCRT_B = 0xA32, // required "reference of a type in that location" aliases
+    Q_KEEPS = 0xA03, Q_WANTS = 0xA04, Q_WANTS_PLACE = 0xA05, Q_WANTS_TYPE = 0xA06, Q_SHARES = 0xA07, // what is reserved
     NPC_TRAITS = 0xA21, VTYP_A = 0xA80,
     // T-QUEST7: a second location (the world's own), an exterior cell with its own location, a lever, what it activates
     // (T7B, linked to T7C), a ref that starts disabled, a shout trigger (base script, non-persistent), a scripted effect
@@ -354,8 +355,18 @@ static Bytes make_plugin() {
                     sub("ALLS", pod((u32)0)), sub("ALID", zs("Place")), sub("FNAM", pod((u32)0)), sub("ALFL", pod(loc)), sub("ALED", {}),
                     sub("ALST", pod((u32)1)), sub("ALID", zs("Thing")), sub("FNAM", pod((u32)0)), sub("ALFA", pod((u32)0)), sub("ALRT", pod((u32)LCRT_B)), sub("ALED", {})});
     };
+    // the chest by name, a place by name, the marker by its type there; with the flags of each
+    auto wants = [](const char *edid, u32 named, u32 place, u32 typed) {
+        return cat({sub("EDID", zs(edid)), sub("DNAM", cat({pod((u16)0), pod((u8)50), pod((u8)0), pod((u32)0), pod((u32)6)})), sub("ANAM", pod((u32)3)),
+                    sub("ALST", pod((u32)0)), sub("ALID", zs("Chest")), sub("FNAM", pod(named)), sub("ALFR", pod((u32)REF_CHEST)), sub("ALED", {}),
+                    sub("ALLS", pod((u32)1)), sub("ALID", zs("Place")), sub("FNAM", pod(place)), sub("ALFL", pod((u32)LOC)), sub("ALED", {}),
+                    sub("ALST", pod((u32)2)), sub("ALID", zs("Marker")), sub("FNAM", pod(typed)), sub("ALFA", pod((u32)1)), sub("ALRT", pod((u32)LCRT)), sub("ALED", {})});
+    };
     Bytes qust = group(label_tag("QUST"), 0, cat({record("QUST", 0, QUEST, q), record("QUST", 0, Q_NOLIST, needs("NeedsNoList", LOC2)),
-                                                  record("QUST", 0, Q_NOTYPE, needs("NeedsNoType", LOC))}));
+                                                  record("QUST", 0, Q_NOTYPE, needs("NeedsNoType", LOC)),
+                                                  record("QUST", 0, Q_KEEPS, wants("Keeps", 1, 1, 1)), record("QUST", 0, Q_WANTS, wants("Wants", 0, 0x200, 0x200)),
+                                                  record("QUST", 0, Q_WANTS_PLACE, wants("WantsPlace", 0x200, 0, 0x200)), record("QUST", 0, Q_WANTS_TYPE, wants("WantsType", 0x200, 0x200, 0)),
+                                                  record("QUST", 0, Q_SHARES, wants("Shares", 0x200, 0x200, 0x200))}));
     // world: persistent cell with the boss (ACHR, linked to the marker), the chest, the marker, and an enable child
     Bytes pcell = record("CELL", esm::REC_PERSISTENT, WCELL, cat({sub("DATA", pod((u16)0))}));
     Bytes boss = record("ACHR", esm::REC_PERSISTENT, ACHR_BOSS,
@@ -1352,12 +1363,17 @@ static s32 t8(Env &e, u32 form, u16 alias, const char *var) {
     OskScriptValue v{};
     return osk_script_form_get_var(e.vm, form, alias, osk_script_name(e.vm, var), &v) == OSK_OK ? v.v.i : -1;
 }
+// earlier tests killed the quest's man and put him away: the quest, which names him, would not start again
+static void boss_back(OskQuestSys *qs) {
+    if (RefState *r = osk_q_ref(qs, ACHR_BOSS, 1)) r->flags = (r->flags & ~(u32)(RS_DEAD | RS_DISABLED)) | RS_DISABLED_SET;
+}
 static void test_q8(Env &e) {
     OskQuestSys *qs = e.qs;
     // a quest that runs again starts over: stages, objectives, aliases
     osk_quest_set_stage(qs, QUEST, 20);
     osk_quest_stop(qs, QUEST);
     run(e, 60);
+    boss_back(qs);
     CHECK(osk_quest_start(qs, QUEST) && osk_quest_is_running(qs, QUEST));
     CHECK(osk_quest_get_stage(qs, QUEST) == 0 && !osk_quest_stage_done(qs, QUEST, 20) && !osk_quest_is_completed(qs, QUEST));
     run(e, 60);
@@ -2293,6 +2309,36 @@ static bool cond1(Env &e, u16 func, u8 op, f32 value, u32 subj, u32 p1 = 0, u32 
     ctx.strict = 1;
     return osk_quest_cond_eval_list(e.qs, &c, 1, &ctx) != 0;
 }
+// What a running quest reserves other quests do not get, unless their alias may take it: a named thing, a place, one of a
+// type (the staff of Arniel's Endeavour went to a hagraven whom Darklight Tower's own quest keeps and puts away)
+static void test_reserved(Env &e) {
+    OskQuestSys *qs = e.qs;
+    const u32 q[4] = {Q_WANTS, Q_WANTS_PLACE, Q_WANTS_TYPE, Q_SHARES};
+    auto all = [&](int want) { for (u32 i = 0; i < 4; i++) { CHECK(osk_quest_start(qs, q[i]) == (i == 3 || want)); osk_quest_stop(qs, q[i]); } };
+    all(1);
+    CHECK(osk_quest_start(qs, Q_KEEPS) && osk_quest_alias_ref(qs, Q_KEEPS, 2) == REF_MARKER);
+    CHECK(osk_q_reserved(qs, REF_CHEST) && osk_q_reserved(qs, LOC) && osk_q_reserved(qs, REF_MARKER) && !osk_q_reserved(qs, ACHR_BOSS));
+    all(0);
+    qs->reserves = 0; // the quests a new game begins with take what they name
+    all(1);
+    qs->reserves = 1;
+    osk_quest_stop(qs, Q_KEEPS);
+    CHECK(!osk_q_reserved(qs, REF_CHEST));
+    all(1);
+    // an actor named by his record must live and be there
+    osk_quest_stop(qs, QUEST);
+    boss_back(qs);
+    RefState *r = osk_q_ref(qs, ACHR_BOSS, 1);
+    CHECK(r);
+    if (!r) return;
+    r->flags |= RS_DEAD;
+    CHECK(!osk_quest_start(qs, QUEST));
+    boss_back(qs);
+    r->flags |= RS_DISABLED;
+    CHECK(!osk_quest_start(qs, QUEST));
+    boss_back(qs);
+    CHECK(osk_quest_start(qs, QUEST));
+}
 static void test_parity(Env &e) {
     OskQuestSys *qs = e.qs;
     // KV: insert, remove (backward shift keeps the other keys reachable), reinsert
@@ -2308,6 +2354,7 @@ static void test_parity(Env &e) {
     CHECK(!osk_q_kv(qs, KV_ANIMVAR, 0x777, 2, 0));
 
     // text tags: alias names, a global by editor id (wf.edid_form), unknown tags kept
+    boss_back(qs);
     if (!osk_quest_is_running(qs, QUEST)) CHECK(osk_quest_start(qs, QUEST));
     run(e);
     OskQuestWorldFns wf = {};
@@ -4052,6 +4099,7 @@ int main() {
     test_q6(e);
     test_q7(e);
     test_q8(e);
+    test_reserved(e);
     test_parity(e);
     test_mq101_triggers_and_scenes();
     test_issue10_greeters_and_world_acti();
