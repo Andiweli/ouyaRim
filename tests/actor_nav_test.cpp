@@ -166,6 +166,9 @@ static void synthetic() {
         f32 a[3] = {50, 50, 10}, b[3] = {950, 850, 0}, pts[OSK_NAV_MAX_PATH][3];
         f32 z = -1;
         CHECK(osk_nav_locate(a, &z) && std::fabs(z) < 0.01f);
+        const f32 chain[3] = {950, 850, 280}, cloud[3] = {950, 850, 900};  // a pull chain hangs that high: from the floor under it
+        CHECK(osk_nav_find_path(a, chain, pts, OSK_NAV_MAX_PATH) == 1 && std::fabs(pts[0][2]) < 1.f);
+        CHECK(osk_nav_find_path(a, cloud, pts, OSK_NAV_MAX_PATH) == 0);
         u32 n = osk_nav_find_path(a, b, pts, OSK_NAV_MAX_PATH);
         for (u32 i = 0; i < n; i++) std::printf("  open pt %u: %.1f %.1f\n", i, (double)pts[i][0], (double)pts[i][1]);
         CHECK(n == 1);

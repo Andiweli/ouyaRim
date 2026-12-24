@@ -494,8 +494,9 @@ typedef struct OskQuestWorldFns {
     /* T-QUEST2: navmesh path for a logical walker (a quest-AI actor the game does not report live): up to `max` points
      * from `from` towards `to` in one space (world, or interior cell with world 0); the last point of a complete path
      * is `to`. Returns the count, 0 = no path (walk straight). Asked again when the walker reaches the last point of a
-     * partial path (count == max) or its goal moves. Optional (NULL: straight lines, as before). Appended after `user`
-     * so positional initialisers stay valid. */
+     * partial path (count == max) or its goal moves. OSK_QUEST_PATH_LATER = that place is not loaded, ask again. Optional
+     * (NULL: straight lines, as before). Appended after `user` so positional initialisers stay valid. */
+#define OSK_QUEST_PATH_LATER 0xFFFFFFFFu
     u32 (*path)(void *user, u32 ref, const f32 from[3], const f32 to[3], u32 world, u32 cell, f32 (*pts)[3], u32 max);
     /* T-QUEST2: LCTN of the cell at a position (XLCN; 0 = wilderness / none). GetInCurrentLoc, GetCurrentLocation and
      * IsInLocation then follow an NPC that walked (live or logical) instead of its editor location. Optional (NULL:

@@ -335,6 +335,7 @@ u32 osk_inv_equip_revision(void); /* changes whenever the equipped set changes *
 /* Consumables: drinks/eats one (potion, food, ingredient) or applies a poison to the equipped weapon.
  * Returns OSK_OK, OSK_ERR_NOT_FOUND, or OSK_ERR_UNSUPPORTED (not consumable / no weapon equipped for poison). */
 OskResult osk_inv_use(u32 form);
+void osk_inv_set_used_fn(void (*fn)(u32 form, const OskItemEffect *fx, u32 n)); /* eaten or drunk: the effects that began */
 /* Advances active restore/damage/buff effects; adds this frame's health/magicka/stamina delta to delta[3]. Instant
  * effects are returned on the first tick (dt may be 0, e.g. while the menu is open). Returns the active count. */
 u32 osk_inv_effects_tick(f32 dt, f32 delta[3]);

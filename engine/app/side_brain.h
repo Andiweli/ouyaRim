@@ -44,7 +44,7 @@ typedef struct OskSideBrain {
     u32 (*progress)(OskQuestSys *qs, u32 quest);                              /* changes with every stage done and objective shown */
     int (*give_up)(OskQuestSys *qs);                                          /* no way on in this one: 1 = there is another in the line */
     int (*craft)(u32 furniture, u32 item);                                    /* through the menu of the bench he used */
-    int (*known)(OskQuestSys *qs, u32 quest, u32 ref);                        /* a step of a puzzle he knows the answer of: in its turn only */
+    int (*known)(OskQuestSys *qs, u32 quest, u32 ref);                        /* a step of a puzzle he knows the answer of: in its turn only; ref 0: has he any left? */
     void (*barred)(u32 door);                                                 /* he stood before it: no key of his opens it */
     int (*wayside)(OskQuestSys *qs, u32 cell, OskSideGoal *out);              /* something here he takes along, whatever he is about */
     int (*spares)(u32 ref);                                                   /* he does not lift a hand against them */

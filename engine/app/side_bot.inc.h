@@ -203,7 +203,10 @@ static int side_off_to(u32 how, u32 ref, u32 item, const f32 at[3], u32 world, u
     OSK_LOGI("side: %s at %08x, %.0f away: he walks there", how == OSK_SIDE_TRIGGER ? "a stage waits for him" : "somebody waits for him", (unsigned)ref, (double)hypotf(at[0] - A.player.pos[0], at[1] - A.player.pos[1]));
     return 1;
 }
-static void side_into(u32 trigger, const f32 at[3], u32 world, u32 cell) { side_off_to(OSK_SIDE_TRIGGER, trigger, 0, at, world, cell); }
+static void side_into(u32 trigger, const f32 at[3], u32 world, u32 cell) {
+    if (!SIDE.have && osk_side_brain->known(osk_quest_app_sys(), SIDE.quest, 0)) { SIDE.more = 1; return; } /* (he knows what comes before that: DA16's library) */
+    side_off_to(OSK_SIDE_TRIGGER, trigger, 0, at, world, cell);
+}
 /* to somebody who waits to greet him, or a scene that waits for him near them; 0 = he has been, and it did not help */
 static int side_meet(u32 who, f32 within, const f32 at[3], u32 world, u32 cell) {
     return side_off_to(OSK_SIDE_VISIT, who, within > 1700.f ? 1200u : within < 150.f ? 100u : (u32)(within * 0.7f), at, world, cell);
@@ -321,9 +324,10 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     if (g->how == OSK_SIDE_WEAR) { /* (as the inventory menu does it) */
         const int book = osk_items_kind(g->item) == OSK_ITEM_BOOK && osk_inv_find(osk_inv_player(), g->item) >= 0; /* (it is read) */
         if (book) read_book(g->item);
-        const int on = book || osk_inv_equip(g->item, 1) == OSK_OK;
+        const int on = book || osk_inv_equip(g->item, 1) == OSK_OK, drunk = !on && osk_inv_use(g->item) == OSK_OK; /* (a potion) */
         if (on && !book) quest_on_equip_item(g->item);
-        side_done(on ? "on" : "not on");
+        SIDE.ok = on || drunk;
+        side_done(on ? "on" : drunk ? "drunk" : "not on");
         return;
     }
     if (g->how == OSK_SIDE_DROP) { /* (as the inventory menu does it, and then the crosshair) */

@@ -92,6 +92,20 @@ static const Step k_steps[] = {
     {"dunFrostflowAbyssQST", 95, 95, OSK_SIDE_LEAVE, 0x471A8u, 0, 0}, /* (up through the lighthouse) */
     {"MS05", 75, 99, OSK_SIDE_TAKE, 0x5D40Au, 0, 0}, {"MS05", 75, 99, OSK_SIDE_USE, 0x18312u, 0, 0}, {"MS05", 75, 99, OSK_SIDE_USE, 0x18318u, 0, 0}, {"MS05", 75, 99, OSK_SIDE_USE, 0x1978Cu, 0, 0},
     {"MS05", 75, 99, OSK_SIDE_TRIGGER, 0x16E90u, 0, 0}, {"MS05", 75, 99, OSK_SIDE_USE, 0x578A3u, 0, 0}, {"MS05", 75, 99, OSK_SIDE_TAKE, 0xAE325u, 0, 0}, /* (the ruby claw on its pedestal: the gates behind it open, and it is the key of the door further on) */
+    /* the sleepers waking in the library (five of them count) and in the laboratory (seven) */
+    {"DA16", 50, 50, OSK_SIDE_KILL, 0x9E139u, 0, 0},
+    {"DA16", 50, 50, OSK_SIDE_KILL, 0x9E13Cu, 0, 0},
+    {"DA16", 50, 50, OSK_SIDE_KILL, 0x9E14Cu, 0, 0},
+    {"DA16", 50, 50, OSK_SIDE_KILL, 0x9E14Du, 0, 0},
+    {"DA16", 50, 50, OSK_SIDE_KILL, 0x9E14Fu, 0, 0},
+    {"DA16", 90, 90, OSK_SIDE_KILL, 0x9E153u, 0, 0},
+    {"DA16", 90, 90, OSK_SIDE_KILL, 0x9E155u, 0, 0},
+    {"DA16", 90, 90, OSK_SIDE_KILL, 0x9E151u, 0, 0},
+    {"DA16", 90, 90, OSK_SIDE_KILL, 0x9E148u, 0, 0},
+    {"DA16", 90, 90, OSK_SIDE_KILL, 0x9E145u, 0, 0},
+    {"DA16", 90, 90, OSK_SIDE_KILL, 0x9E141u, 0, 0},
+    {"DA16", 90, 90, OSK_SIDE_KILL, 0x9E143u, 0, 0},
+    {"DA16", 140, 140, OSK_SIDE_WEAR, 0, 0x5F6DFu, 0}, /* (he drinks it, and dreams) */
     {"DA16", 148, 149, OSK_SIDE_TAKE, 0xC4DAEu, 0, 0}, /* (the barrier's gem, up on the gallery he stands on) */
     {"DB05", 10, 10, OSK_SIDE_KILL, 0x198B6u, 0, 0}, /* (she speaks from the balcony) */
     /* Mercer's back door: a shot at what holds the ramp up, and up the ramp */
@@ -383,9 +397,15 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
     } else if (s->how == OSK_SIDE_WAIT) { g->sleeping = quest == 0x934FBu; if (s->amount < 0.f) g->secs = -s->amount; else g->hours = s->amount; }
     return 1;
 }
+static u32 s_was, s_at; /* the quest and stage it is at, how many of its steps he has had */
 int side_puzzle_step(OskQuestSys *qs, u32 quest, u32 ref) {
     const char *id = osk_q_index(qs, quest) < 0 ? "" : osk_quest_edid(qs, quest);
     const s32 st = osk_quest_get_stage(qs, quest);
+    if (!ref) { /* any left that he has not tried once? */
+        u32 n = 0;
+        for (u32 i = 0; i < OSK_ARRAY_COUNT(k_steps); i++) n += k_steps[i].quest[0] != '@' && step_for(qs, &k_steps[i], id, st);
+        return n && (s_was != quest * 1000u + (u32)st || s_at < n);
+    }
     for (u32 i = 0; i < OSK_ARRAY_COUNT(k_steps); i++)
         if (k_steps[i].ref == ref && k_steps[i].how == OSK_SIDE_USE && step_for(qs, &k_steps[i], id, st)) return 1;
     return 0;
@@ -404,9 +424,9 @@ static int hunts(OskQuestSys *qs, u32 quest) { /* one of them, and not all are b
 static u32 s_round;
 void side_puzzle_anew(void) { s_round++; } /* (a job that comes again, from its start) */
 int side_puzzle(OskQuestSys *qs, u32 quest, s32 stage, OskSideGoal *g) {
-    static u32 tries, was, at, round;
-    if (round != s_round) round = s_round, was = 0;
-    if (was != quest * 1000u + (u32)stage) was = quest * 1000u + (u32)stage, tries = at = 0;
+    static u32 tries, round;
+    if (round != s_round) round = s_round, s_was = 0;
+    if (s_was != quest * 1000u + (u32)stage) s_was = quest * 1000u + (u32)stage, tries = s_at = 0;
     const int hunt = hunts(qs, quest);
     if (++tries > (hunt ? 400u : stage == 100 ? 200u : 60u)) return 0;
     const char *id = hunt ? "WE100" : osk_quest_edid(qs, quest);
@@ -414,8 +434,8 @@ int side_puzzle(OskQuestSys *qs, u32 quest, s32 stage, OskSideGoal *g) {
     if (!strcmp(id, "mg06") && stage == 50) return oculory(qs, g);
     if (!strcmp(id, "DA15") && stage == 100) return pelagius(qs, g);
     for (u32 i = 0; i < 40; i++) {
-        const int r = steps(qs, quest, id, stage, at, g);
-        if (r) at++;
+        const int r = steps(qs, quest, id, stage, s_at, g);
+        if (r) s_at++;
         if (r > 0 && hunt) g->more = 1; /* (the open one's own marker can wait) */
         if (r >= 0) return r;
     }

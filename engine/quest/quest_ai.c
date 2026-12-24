@@ -957,6 +957,9 @@ static void path_target(OskQuestSys *qs, AiActor *a, const Spot *cur, const f32 
         u32 n = qs->wf.path(qs->wf.user, a->ref, cur->pos, to, world, world ? 0 : cell, a->wp, OSK_Q_AI_WP);
         qs->ai_st.path_queries++;
         a->iwp = 0;
+        /* he went out of the door before the player: the way is known once that is there (Erandur, leading from Dawnstar's inn to
+         * Nightcaller Temple, kept to the straight line, up the cliffs) */
+        if (n == OSK_QUEST_PATH_LATER) { a->nwp = 0; return; }
         a->nwp = (u8)(n > OSK_Q_AI_WP ? OSK_Q_AI_WP : n);
         if (!a->nwp) { a->wp_none = 1; return; }
         while (a->iwp < a->nwp && dist2d(cur->pos, a->wp[a->iwp]) <= 24.f) a->iwp++;
@@ -1534,7 +1537,8 @@ static int flee_step(OskQuestSys *qs, AiActor *a, f32 dt) {
             a->goal[0] = me.pos[0] + sinf(way + kTurn[i]) * out;
             a->goal[1] = me.pos[1] + cosf(way + kTurn[i]) * out;
             a->goal[2] = me.pos[2];
-            if (!qs->wf.path || qs->wf.path(qs->wf.user, a->ref, me.pos, a->goal, me.world, me.world ? 0 : me.cell, pts, OSK_Q_AI_WP)) break;
+            const u32 n = qs->wf.path ? qs->wf.path(qs->wf.user, a->ref, me.pos, a->goal, me.world, me.world ? 0 : me.cell, pts, OSK_Q_AI_WP) : 1u;
+            if (n && n != OSK_QUEST_PATH_LATER) break;
         }
         a->goal_world = me.world, a->goal_cell = me.cell;
         a->kind = OSK_QAI_DIR_GOTO;

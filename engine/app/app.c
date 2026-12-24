@@ -8466,7 +8466,8 @@ static int q3_ref_position(void *user, u32 ref, f32 pos[3], u32 *world, u32 *cel
 static u32 q3_path(void *user, u32 ref, const f32 from[3], const f32 to[3], u32 world, u32 cell, f32 (*pts)[3], u32 max) {
     (void)user, (void)ref, (void)cell;
     const f32 dx = to[0] - from[0], dy = to[1] - from[1];
-    if (!world || DR.interior || world != DR.cur_world || dx * dx + dy * dy < 5000.f * 5000.f) return 0;
+    if (!world || dx * dx + dy * dy < 5000.f * 5000.f) return 0;
+    if (DR.interior || world != DR.cur_world || DR.phase != OSK_APP_TRANSITION_NONE) return OSK_QUEST_PATH_LATER;
     return osk_nav_route(from, to, pts, max);
 }
 /* Quest actors the actor module walks itself: loaded, on their feet, here. */
@@ -8642,6 +8643,12 @@ static void quest_on_effect_ex(u32 ref, u32 spell, u32 mgef, u32 caster, f32 dur
     (void)spell;
     OskQuestSys *qs = osk_quest_app_sys();
     if (qs) osk_quest_magic_effect_applied_ex(qs, ref, caster, mgef, duration, magnitude);
+}
+/* Eaten or drunk: equipped, as Skyrim has it, and its effects begin with their scripts (Vaermina's Torpor sends him into the dream,
+ * DA16 145; Sleeping Tree Sap; the ghost's potion). */
+static void quest_on_consumed(u32 form, const OskItemEffect *fx, u32 n) {
+    quest_on_equip_item(form);
+    for (u32 i = 0; i < n; i++) quest_on_effect_ex(0x14u, form, fx[i].mgef, 0x14u, (f32)fx[i].duration, fx[i].magnitude);
 }
 static void quest_on_word_unlocked(u32 shout) { /* story event New Voice Power */
     OskQuestSys *qs = osk_quest_app_sys();
@@ -12839,6 +12846,7 @@ static void items_init(void) {
     osk_inv_set_left_fn(app_item_left);
     osk_inv_set_skill_fn(app_skill_value);
     osk_inv_set_learnt_fn(app_skills_use);
+    osk_inv_set_used_fn(quest_on_consumed);
     osk_inv_set_charge_fn(osk_quest_app_enchant_amount);
     app_magic_set_soul_capture_fn(osk_inv_soul_trap_capture);
     osk_ui_set_trade_cb(app_on_trade);

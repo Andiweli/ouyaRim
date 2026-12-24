@@ -1196,6 +1196,10 @@ u32 osk_nav_find_path(const f32 from[3], const f32 to[3], f32 pts[][3], u32 max)
         memcpy(b, snap, 12);
         has_g = 1;
     }
+    if (!has_g) { /* a pull chain hangs higher: from the floor under it (Nightcaller Temple's 0009ef2e, 280 up) */
+        const f32 low[3] = {to[0], to[1], to[2] - 320.f};
+        if (locate_within(low, 64.f, 160.f, &g, &b[2], snap)) memcpy(b, snap, 12), has_g = 1;
+    }
     if (has_g && b[2] > to[2] + 90.f) { /* (only the floor above it: a thing on a counter is reached from the floor it stands on) */
         const f32 low[3] = {to[0], to[1], to[2] - 90.f};
         u32 under;
