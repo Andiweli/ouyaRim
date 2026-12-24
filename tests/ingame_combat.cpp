@@ -151,6 +151,7 @@ static void chases() {
                         continue;
                     }
                 }
+                if (there) off = o0; // (down the side of a stair, and on)
                 tried++, here++, got += there;
                 ig_note("chase %s: %4.0f away, %u corners, %.0f up: %s after %.1f s (nearest %.0f, %.0f up)", d.name, (double)dd, n, (double)(a[2] - b[2]),
                         there ? "there" : "NOT there", (double)f / 30., (double)near, (double)up);
@@ -426,7 +427,8 @@ void ig_combat(const std::string &data) {
         IG_CHECK(bar_of(d), "his bar");
         dc->av.cur[0] = 1.f;
         const IgFight f = ig_fight(d, IG_SWORD, 90.f, 8);
-        IG_CHECK(f.dead, "he dies of the next blow");
+        ig_until(600, [] { return !osk_app_finishing(); }); // (it may be a finishing move)
+        IG_CHECK(f.dead || ig_health(d) <= 0.f, "he dies of the next blow");
         ig_idle(2);
         IG_CHECK(!bar_of(d), "and his bar is gone at once");
     }

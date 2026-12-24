@@ -112,6 +112,7 @@ typedef struct OskResSubmeshInfo {
     u8 billboard;      /* osk/mesh.h [v1.10]: 1 + index into osk_res_mesh_billboards(), 0 = drawn as stored */
     u8 arrow;          /* osk/mesh.h OSK_SUBMESH_ARROW: 1 + which arrow of a quiver, 0 = none */
     u8 scabbard;       /* a weapon's scabbard (osk_res_set_scabbards): only who wears the weapon shows it */
+    u8 idle;           /* world/idle_motion.h: how it moves all the time (wheels, flags), 0 = at rest */
     f32 soft;          /* an effect that fades out before what stands behind it (OSK_MAT_SOFT_EFFECT): its radius, else 0 */
 } OskResSubmeshInfo;
 
@@ -271,6 +272,8 @@ void osk_res_set_defer_gpu(int on);
  * allocations at WindhelmWorld after three Tamriel teleports). GPU memory is freed after the frame fence as usual. */
 u32 osk_res_drop_cached(void);
 const OskResStats *osk_res_stats(void);
+/* The name of the first file whose contents could not be used after several tries, NULL = none: it has to be copied again. */
+const char *osk_res_damaged(void);
 
 /* Optional IO-thread precomputed mesh create hints (valid only during R.gpu->mesh_create on the main thread). */
 typedef struct OskResMeshIoHint {

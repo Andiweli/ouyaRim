@@ -1275,7 +1275,8 @@ void osk_env_update(OskEnv *env, f32 dt_seconds, OskEnvState *out)
         if (env->transition >= 1.0f) env->fast = 0, env->fast_from = 0.0f;
     }
 
-    /* cloud scroll: QNAM/RNAM units are (byte - 127) / 1270 uv per second */
+    /* Cloud scroll: a layer moves 0.1 * fWeatherCloudSpeedMax (0.1) * (byte / 127 - 1) uv a second, so (byte - 127) / 12700.
+     * The / 1270 that editors show is ten times the game's speed. */
     if (dt_seconds > 0.0f) {
         const OskEnvWeather *all = TABLE(env, OskEnvWeather, weathers);
         const OskEnvWeather *cur = all + env->current, *prev = all + env->previous;
@@ -1284,8 +1285,8 @@ void osk_env_update(OskEnv *env, f32 dt_seconds, OskEnvState *out)
             if (!a && !b) continue;
             if (!a) a = b;
             if (!b) b = a;
-            const f32 sx = lerpf((f32)a->speed_x, (f32)b->speed_x, env->transition) / 1270.0f;
-            const f32 sy = lerpf((f32)a->speed_y, (f32)b->speed_y, env->transition) / 1270.0f;
+            const f32 sx = lerpf((f32)a->speed_x, (f32)b->speed_x, env->transition) / 12700.0f;
+            const f32 sy = lerpf((f32)a->speed_y, (f32)b->speed_y, env->transition) / 12700.0f;
             const f32 u = env->scroll[layer][0] + sx * dt_seconds * env->cloud_speed_scale;
             const f32 v = env->scroll[layer][1] + sy * dt_seconds * env->cloud_speed_scale;
             env->scroll[layer][0] = u - floorf(u);

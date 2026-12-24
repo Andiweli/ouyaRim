@@ -1,0 +1,26 @@
+/* inc_membrane_rim_vert.cg - inc_membrane_vert without a texture's place, for membrane_rim_f: how far each point is turned away
+ * from the eye. Not a program. */
+#include "inc_common.cg"
+
+void main(float4 aPos, float3 aNormal, float2 aUV,
+#ifdef OSK_SKIN
+          float4 aBones, float4 aWeights,
+#else
+          uniform float4 uModel[3],
+#endif
+          out float4 oPos : POSITION,
+          out half4 vRim : TEXCOORD0) /* x: 1 - N.V, y: fog */
+{
+    float4 p = aPos * uMat[OSK_M_POS_SCALE] + uMat[OSK_M_POS_BIAS];
+#ifdef OSK_SKIN
+    float4 r0, r1, r2;
+    osk_skin_rows(aBones, aWeights, r0, r1, r2);
+    float3 wp = float3(dot(r0, p), dot(r1, p), dot(r2, p));
+    float3 n = float3(dot(r0.xyz, aNormal), dot(r1.xyz, aNormal), dot(r2.xyz, aNormal));
+#else
+    float3 wp = float3(dot(uModel[0], p), dot(uModel[1], p), dot(uModel[2], p));
+    float3 n = osk_world_dir(aNormal, uModel);
+#endif
+    oPos = osk_clip(wp * 0.998); /* (as inc_membrane_vert) */
+    vRim = half4((half)(1.0 + dot(normalize(n), normalize(wp))), osk_fog(osk_clip(wp)).a, 0.0, 0.0);
+}

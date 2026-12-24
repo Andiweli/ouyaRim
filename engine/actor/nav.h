@@ -80,6 +80,19 @@ int osk_nav_poll(u32 ticket, f32 pts[][3], u32 max, u32 *n);
 void osk_nav_cancel(u32 ticket);
 /* Synchronous query (bypasses the budget). Returns the number of points (0 = no path). */
 u32 osk_nav_find_path(const f32 from[3], const f32 to[3], f32 pts[][3], u32 max);
+/* The test player's gates that are shut now, each a line across it: osk_nav_find_path goes round them, and through them only
+ * where there is no way round. osk_nav_gated: the last way it gave goes through one. n 0: none (the game itself sets none). */
+typedef struct OskNavGate { f32 a[2], b[2], z; } OskNavGate;
+void osk_nav_set_gates(const OskNavGate *g, u32 n);
+int osk_nav_gated(void);
+
+/* Upright boxes no way leads through (the original's CollisionMarkers on L_NAVCUT: rubble that lies in a street once a
+ * script has put it there). What of an edge lies beside a box stays open. When there is no way but through them, the way
+ * is the one it would be without: better to walk up to the rubble than to stand still. */
+#define OSK_NAV_MAX_CUTS 32
+typedef struct OskNavCut { f32 c[3], half[3], axis[2]; } OskNavCut;
+void osk_nav_set_cuts(const OskNavCut *cuts, u32 n);
+u32 osk_nav_cut_count(void);
 
 /* The way to somewhere far off in the current exterior world, over its whole navmesh (navroute.osk): up to `max` places
  * to walk to one after another, the last of them `to` when all fit. 0 = none known. */
@@ -144,6 +157,14 @@ typedef int (*OskNavCoverLosFn)(void *user, const f32 from[3], const f32 to[3]);
  * edges that face away from or break LOS to `threat_pos`. Bounded scan (zero perf regression). Returns 1 if found. */
 int osk_nav_find_cover(const f32 actor_pos[3], const f32 threat_pos[3], f32 search_radius,
                        OskNavCoverLosFn los_fn, void *los_user, f32 out_cover_pos[3]);
+
+#ifndef OSK_VITA
+/* The test player's: no way from `from` to `to`, but the mesh he is on ends a step (a -> b) from one that leads there.
+ * Over a brink too when `drop` > 0, down by that much at most (Frostflow's Falmer hall). clear(user, a, b): nothing stands
+ * between the two. */
+int osk_nav_gap(const f32 from[3], const f32 to[3], f32 drop, int (*clear)(void *user, const f32 a[3], const f32 b[3]), void *user,
+                f32 a[3], f32 b[3]);
+#endif
 
 /* Tests: load a payload from memory as the only resident cell (copied). */
 OskResult osk_nav_load_memory(const void *payload, u32 size);

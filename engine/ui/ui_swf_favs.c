@@ -20,7 +20,7 @@ static void fill(void) {
     SwfVal a = swf_array(W.p);
     s_n = 0;
     for (u32 i = 0; i < n; i++) {
-        char name[48] = "";
+        char name[OSK_NAME_LEN] = "";
         int equip = 0, magic = 0;
         for (u32 k = 0; k < inv->n && !name[0]; k++) {
             OskItemInfo it;

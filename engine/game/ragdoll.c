@@ -1,4 +1,4 @@
-/* engine/actor/ragdoll: see ragdoll.h. Rigid capsules, position based (small substeps, each joint and contact solved
+/* engine/game/ragdoll: see ragdoll.h. Rigid capsules, position based (small substeps, each joint and contact solved
  * once per substep by moving and turning the bodies; velocities follow from where they went).
  *
  * Contacts: once a frame the triangles about the body are gathered (osk_collision_gather: terrain and static shapes),
@@ -7,7 +7,7 @@
  * capsule out of its planes where it sinks in and holds the touching point against sliding (Coulomb friction: no more
  * than mu times the push). No more time-based slowing: bodies lose speed to friction and a little damping, and the body
  * is done once every part has been nearly still for a moment. */
-#include "actor/ragdoll.h"
+#include "game/ragdoll.h"
 #include "game/pull.h"
 
 #include <math.h>

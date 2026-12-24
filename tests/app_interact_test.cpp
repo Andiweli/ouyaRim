@@ -317,6 +317,7 @@ static void plate() {
 static void blows() {
     stand(URN_POS, 100.f);
     CHECK(!offered("Urn"));
+    CHECK(!offered("Trap Linker")); /* only the editor draws it */
     CHECK(var(R_URN, "hits") <= 0);
     for (int i = 0; i < 60 && !osk_app_combat_info()->weapon_drawn; i++) press(i ? 0u : (u32)OSK_BTN_SQUARE, 1);
     CHECK(osk_app_combat_info()->weapon_drawn);
@@ -387,6 +388,15 @@ static void traps() {
 }
 
 static double at_hour(double h) { return std::floor(s_days) + h / 24.0; }
+static void script_uses(u32 ref, u32 who) { /* ref.Activate(who) */
+    void *user = nullptr;
+    OskScriptNativeFn f = osk_script_native_fn(osk_quest_app_vm(), "ObjectReference", "Activate", &user);
+    CHECK(f != nullptr);
+    OskScriptValue v = osk_script_obj(who, 0);
+    OskScriptCall c{};
+    c.vm = osk_quest_app_vm(), c.self = osk_script_obj(ref, 0), c.args = &v, c.argc = 1, c.native_id = OSK_SCR_NONE;
+    if (f) f(&c, user);
+}
 static void shop() {
     osk_app_lock_ui(1); /* as on the console: a lock is picked in its menu, and there is no lockpick here */
     u32 done = idle(1)->transitions_done;
@@ -448,6 +458,19 @@ static void shop() {
     s_days = at_hour(23.0);
     idle(5);
     CHECK_EQ(osk_quest_ref_lock(osk_quest_app_sys(), R_DOOR_OUT, nullptr), 1);
+
+    /* a script uses a load door for them (Nocturnal's portals): through it goes, but not through a locked one, nor for another */
+    s_days = at_hour(24.0 + 12.0);
+    idle(5);
+    script_uses(R_DOOR_IN, 0x00ABE003u);
+    CHECK_EQ(idle(60)->interior, 1);
+    done = idle(1)->transitions_done;
+    script_uses(R_DOOR_IN, 0x14u);
+    CHECK_EQ(settle(done)->interior, 0);
+    s_days = at_hour(23.0);
+    idle(5);
+    script_uses(R_DOOR_OUT, 0x14u);
+    CHECK_EQ(idle(60)->interior, 0);
 }
 
 // ---------------------------------------------------------------- machines

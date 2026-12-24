@@ -35,7 +35,16 @@ static int who(u32 ref, u32 npc, int met, OskQuestPerson *p) {
     return P.on && qs && osk_quest_person(qs, ref, npc, met, p) && (p->entry || osk_items_levelled_gear(p->inventory));
 }
 
+/* Whom a race that scripts gave him looks like (Actor.SetRace): Farkas in Dustman's Cairn, Aela and Skjor in the Underforge, Sinding.
+ * They are werewolves only. */
+#define BEAST_RACE 0x000CDD84u /* WerewolfBeastRace */
+#define BEAST_NPC 0x00023ABCu  /* EncWerewolf01: nothing on it but the race's own skin */
 int app_person_dress(u32 ref, u32 npc, int met, OskActorPerson *out) {
+    if (P.on && ref != 0x14u && osk_quest_ref_race_set(osk_quest_app_sys(), ref) == BEAST_RACE && osk_actors_body(BEAST_NPC)) {
+        memset(out, 0, sizeof *out);
+        out->npc = npc, out->traits = BEAST_NPC;
+        return 1;
+    }
     OskQuestPerson p;
     OskRecNpc st, inv;
     OskDress d;

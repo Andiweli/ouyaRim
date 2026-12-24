@@ -1993,8 +1993,10 @@ static void draw_membranes(const OskDrawList *list, const OskFrameView *view, co
         const f32 ref = own && own->cut >= 0.0f ? own->cut * (1.0f / 255.0f) : b->alpha_ref;
         const int cut = !holes && !(k->flags & 0x100u) && strstr(bp->fname, "_at_") != NULL && b->alpha_ref > 0.0f && ref > 0.0f;
         const int fire = pal && !add && (k->flags & 6u) == 6u && k->texture && k->edge[3] <= 0.002f && !cut && !holes; /* no edge, nothing cut */
-        const char *fs = fire ? "membrane_fire_f" : pal ? (add ? "membrane_pal_add_f" : "membrane_pal_f") : (add ? "membrane_add_f" : "membrane_f");
-        int prog = gfx_program_lit(m->layout == GFX_VL_SKINNED ? "membrane_skin_v" : "membrane_v", fs, m->layout, blend);
+        const int rim = add && !k->texture && !k->palette && !cut && !holes;
+        const char *fs = rim ? "membrane_rim_f" : fire ? "membrane_fire_f" : pal ? (add ? "membrane_pal_add_f" : "membrane_pal_f") : (add ? "membrane_add_f" : "membrane_f");
+        const char *vs = m->layout == GFX_VL_SKINNED ? (rim ? "membrane_rim_skin_v" : "membrane_skin_v") : rim ? "membrane_rim_v" : "membrane_v";
+        int prog = gfx_program_lit(vs, fs, m->layout, blend);
         if (prog >= 0 && m->layout == GFX_VL_SKINNED) {
             const int small = gfx_program_skin_compact(prog, b->bone_count ? b->bone_count : 1u, 4u);
             if (small >= 0) prog = small;

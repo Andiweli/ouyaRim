@@ -116,6 +116,7 @@ static int always_enabled(u32, u32) { return 1; }
 // Many particles of a strip: their ribbons are more than one emitter's memory holds (2048 vertices, 6144 indices).
 static void ribbon_overflow() {
     std::vector<u8> pl = make_payload(OSK_PSYS_F_STRIP, 600.f, 0.5f, 30.f);
+    ((OskPsysEmitter *)(pl.data() + 112))->turbulence = 20000.f; // (what flies straight on needs few points)
     TCHECK(osk_particles_menu_init(pl.data(), (u32)pl.size()) == OSK_OK);
     const f32 w[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
     OskFrameView v = make_view(0, -3000, 100, 1.5707963f, 0);

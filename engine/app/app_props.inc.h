@@ -115,7 +115,7 @@ static int prop_graph_src(u32 base, PropGraph *g) {
     const u32 *l = ph ? prop_list(s_clips.graphs, base, 1u, &n) : NULL;
     return prop_graph_bind(g, l, n, ph ? (const char *)s_clips.pool + ph->rows_offset : NULL, ph ? ph->count : 0);
 }
-/* What a graph moves only a piece of: 'PHVC' has each part's way. */
+/* What a graph moves only a piece of, or a clip bends: 'PHVC' has each part's way. */
 static void *prop_havok_split(void *own, u32 *n, u32 base) {
     u32 count = 0;
     const u32 *way = own ? prop_list(s_clips.parts, base, 1u, &count) : NULL, size = way ? osk_prop_havok_parts(own, way, count * 4u, NULL, 0) : 0;
@@ -156,7 +156,7 @@ static const void *app_prop_clip(void *user, u64 mesh, u32 base, u32 *size) {
         void *mem = n ? malloc(n) : NULL;
         if (n && !mem) return NULL; /* (asked again) */
         if (mem && (havok ? osk_prop_havok_build(project, s.passable, mem, n) : own ? prop_clip_build(&s, mem, n) : osk_prop_anim_from_door(mem, n, &door, s.door_key)) != n) free(mem), mem = NULL, n = 0;
-        if (havok) mem = prop_havok_split(mem, &n, base);
+        if (havok || (own && row)) mem = prop_havok_split(mem, &n, base); /* (own: a skin its clips bend) */
         const u32 nw = !havok && mem ? osk_prop_words_build(mem, project, NULL, 0) : 0;
         void *words = nw ? malloc(nw) : NULL;
         if (words && osk_prop_words_build(mem, project, words, nw) == nw) free(mem), mem = words, n = nw;
@@ -370,19 +370,30 @@ static void prop_pads_evict(u32 cell) {
     for (u32 i = s_pads.n; i-- > 0;)
         if (s_pads.e[i].cell == cell) s_pads.e[i] = s_pads.e[--s_pads.n];
 }
+static const PropPad *prop_pad_add(u32 ref, u32 base, u32 cell, const OskPropPad *pad, const f32 m[12]) {
+    PropPad *p = &s_pads.e[s_pads.n++];
+    p->ref = ref, p->base = base, p->cell = cell, p->pad = pad;
+    memcpy(p->m, m, sizeof p->m);
+    f32 half = 0.f;
+    const f32 mid[3] = {0.5f * (pad->min[0] + pad->max[0]), 0.5f * (pad->min[1] + pad->max[1]), 0.5f * (pad->min[2] + pad->max[2])};
+    for (int a = 0; a < 3; a++) half += (pad->max[a] - mid[a]) * (pad->max[a] - mid[a]);
+    osk_m34_point(p->m, mid, p->at);
+    p->reach = sqrtf(half * (p->m[0] * p->m[0] + p->m[4] * p->m[4] + p->m[8] * p->m[8]));
+    return p;
+}
+/* What a script put there (app_script_placed.inc.h): its own reference stands for its cell. */
+static void prop_pad_placed(u32 ref, u32 base, u64 model, const f32 m[12], int here) {
+    const OskPropPad *pad = osk_prop_pad_find(model);
+    if (!pad) return;
+    prop_pads_evict(ref);
+    if (here && s_pads.n < OSK_ARRAY_COUNT(s_pads.e)) prop_pad_add(ref, base, ref, pad, m);
+}
 static void prop_pads_scan_cell(u32 cell, const OskWorldCell *c) {
     for (u32 i = 0; c && i < c->ref_count && s_pads.n < OSK_ARRAY_COUNT(s_pads.e); i++) {
         const OskCellRef *r = &c->refs[i];
         const OskPropPad *pad = r->base_form_id && r->form_id && r->mesh_index < c->mesh_count ? osk_prop_pad_find(c->mesh_keys[r->mesh_index]) : NULL;
         if (!pad) continue;
-        PropPad *p = &s_pads.e[s_pads.n++];
-        p->ref = r->form_id, p->base = r->base_form_id, p->cell = cell, p->pad = pad;
-        memcpy(p->m, r->world, sizeof p->m);
-        f32 half = 0.f;
-        const f32 mid[3] = {0.5f * (pad->min[0] + pad->max[0]), 0.5f * (pad->min[1] + pad->max[1]), 0.5f * (pad->min[2] + pad->max[2])};
-        for (int a = 0; a < 3; a++) half += (pad->max[a] - mid[a]) * (pad->max[a] - mid[a]);
-        osk_m34_point(p->m, mid, p->at);
-        p->reach = sqrtf(half * (p->m[0] * p->m[0] + p->m[4] * p->m[4] + p->m[8] * p->m[8]));
+        const PropPad *p = prop_pad_add(r->form_id, r->base_form_id, cell, pad, r->world);
         for (u32 j = 0; pad->kind == OSK_PROP_PAD_THINGS && j < c->ref_count; j++) {
             const OskCellRef *t = &c->refs[j];
             if (!t->base_form_id || app_pick_kind(NULL, t->base_form_id) != OSK_PICK_ITEM) continue;
@@ -390,6 +401,19 @@ static void prop_pads_scan_cell(u32 cell, const OskWorldCell *c) {
             if (osk_prop_pad_holds(pad, p->m, o, 8.f, 16.f) && prop_pad_in(p->ref, t->form_id) < 0 && !app_thing_gone(t->form_id)) prop_pad_enter(p->ref, t->form_id, 1);
         }
     }
+}
+/* A trap's plate or wire on the next `far` units that way (the test player walks round it, as anybody does who has seen one). */
+static int prop_trap_ahead(const f32 at[3], f32 yaw, f32 far) {
+    for (u32 i = 0; i < s_pads.n; i++) {
+        const PropPad *p = &s_pads.e[i];
+        const f32 dx = p->at[0] - at[0], dy = p->at[1] - at[1], r = p->reach + far + 30.f;
+        if (strncmp(p->pad->model, "traps/", 6) || p->pad->kind == OSK_PROP_PAD_THINGS || dx * dx + dy * dy > r * r || app_thing_gone(p->ref)) continue;
+        for (f32 d = 16.f; d <= far; d += 16.f) {
+            const f32 feet[3] = {at[0] + sinf(yaw) * d, at[1] + cosf(yaw) * d, at[2] - 24.f};
+            if (osk_prop_pad_holds(p->pad, p->m, feet, 26.f, 48.f)) return 1;
+        }
+    }
+    return 0;
 }
 static void prop_pads_body(u32 who, const f32 feet[3], f32 radius, f32 height) {
     for (u32 i = 0; i < s_pads.n; i++) {
@@ -628,6 +652,79 @@ static int prop_solid_hits(const PropSolid *s, const f32 feet[3], f32 radius, f3
     }
     return 0;
 }
+/* A trap door that shuts under a swimmer takes him up out of the water with it (doors do the same: swing_scoops). How high its top is within him now, 0 = it is not under him or does not rise. */
+static f32 prop_scoops(const PropSolid *s, const f32 feet[3], f32 height) {
+    const f32 o[3] = {feet[0], feet[1], feet[2] + 0.9f * height}, down[3] = {0.f, 0.f, -1.f};
+    OskRayHit h;
+    if (!osk_collision_raycast(A.col, o, down, 0.9f * height, &h) || h.terrain || h.owner != ((s->cell << 16) | s->idx) || h.normal[2] < 0.5f) return 0.f;
+    f32 best = 16.f, l[3], from[3], to[3], rise = 0.f;
+    for (u32 i = 0; i < s->n; i++) {
+        const f32 d = prop_part_near(s->mesh[i], s->now[i], h.point, l);
+        if (d < best) best = d, osk_m34_point(s->was[i], l, from), osk_m34_point(s->now[i], l, to), rise = to[2] - from[2];
+    }
+    return rise > 1e-3f ? h.point[2] - feet[2] : 0.f;
+}
+/* Something that swings against the player takes him along ahead of it, as Havok does: were he only moved out of it afterwards, the shortest way out can be the far side,
+ * and a spiked wall shuts him in its niche (Sunderstone Gorge). No further than the room there is; what comes from behind him only is not in his way. */
+static void prop_shoves(const PropSolid *s, f32 radius, f32 height) {
+    const u32 owner = (s->cell << 16) | s->idx;
+    f32 *pos = A.player.pos, l[3], from[3], to[3];
+    for (u32 i = 0; i < s->n; i++) {
+        for (f32 z = radius < 0.5f * height ? radius : 0.5f * height; z < height; z += radius * 1.5f) {
+            const f32 p[3] = {pos[0], pos[1], pos[2] + z};
+            if (prop_part_near(s->mesh[i], s->was[i], p, l) > 200.f) break;
+            osk_m34_point(s->was[i], l, from);
+            osk_m34_point(s->now[i], l, to);
+            f32 d[3] = {to[0] - from[0], to[1] - from[1], 0.f};
+            const f32 go = sqrtf(d[0] * d[0] + d[1] * d[1]);
+            if (go < 0.05f || go < 0.5f * fabsf(to[2] - from[2]) || (p[0] - from[0]) * d[0] + (p[1] - from[1]) * d[1] < 0.f) continue;
+            /* no swing: another animation began with it somewhere else (a lever pulled again while Potema's doors turn). That
+             * threw him 170 units, past the wall beside it */
+            if (go > 4.f * radius) continue;
+            d[0] /= go, d[1] /= go;
+            /* touched on its way through the frame? then to where its face has gone, and off it */
+            const u32 steps = go > 6.f * radius ? 12u : 1u + (u32)(go / (0.5f * radius));
+            int met = 0;
+            f32 n[2] = {0.f, 0.f};
+            for (u32 k = 1; k <= steps && !met; k++) {
+                f32 m[12];
+                for (int a = 0; a < 12; a++) m[a] = s->was[i][a] + (s->now[i][a] - s->was[i][a]) * (f32)k / (f32)steps;
+                met = prop_part_near(s->mesh[i], m, p, l) < radius;
+                osk_m34_point(m, l, to);
+                n[0] = p[0] - to[0], n[1] = p[1] - to[1];
+            }
+            const f32 nl = hypotf(n[0], n[1]);
+            if (!met) continue;
+            if (nl > 1.f) { /* off its face (a pillar's corner that turns past him does not take him round with it) */
+                if (n[0] * d[0] + n[1] * d[1] < 0.3f * nl) continue;
+                d[0] = n[0] / nl, d[1] = n[1] / nl;
+            }
+            f32 way = 0.f;
+            const f32 most = go + 2.f * radius;
+            for (; way < most; way += 2.f) {
+                const f32 q[3] = {p[0] + d[0] * way, p[1] + d[1] * way, p[2]};
+                const f32 near = prop_part_near(s->mesh[i], s->now[i], q, l);
+                osk_m34_point(s->now[i], l, to);
+                if (near >= radius && (q[0] - to[0]) * d[0] + (q[1] - to[1]) * d[1] >= 0.f) break;
+            }
+            /* never clear of it that way (between a leaf's end and the wall it turns against): along with it, no further. And
+             * he gets out of it bit by bit, not a man's width in one frame: that threw him through the wall beside
+             * Potema's turning doors, out of the world */
+            way = way >= most ? go : fminf(way, go + 6.f);
+            /* the room there is, past the thing itself */
+            f32 o[3] = {p[0], p[1], p[2]}, room = way + radius, gone = 0.f;
+            OskRayHit h;
+            for (u32 guard = 0; guard < 16 && gone < room && osk_collision_raycast(A.col, o, d, room - gone, &h); guard++) {
+                gone += h.distance;
+                if (h.terrain || h.owner != owner) { room = gone; break; }
+                gone += 0.05f; /* (the wall may stand right against its face) */
+                for (int a = 0; a < 2; a++) o[a] = p[a] + d[a] * gone;
+            }
+            if (way > room - radius) way = room - radius;
+            if (way > 0.f) pos[0] += d[0] * way, pos[1] += d[1] * way;
+        }
+    }
+}
 /* Once a frame, after the world moved its props: whom they strike (traps: the scripts decide what it does), and the player
  * who stands on one goes where it goes. Nothing moves in most frames. */
 static void prop_solids_frame(f32 dt) {
@@ -662,7 +759,18 @@ static void prop_solids_frame(f32 dt) {
             if (best < 64.f && d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 64.f * 64.f)
                 osk_player_apply_platform_delta(&A.player, d);
         }
-        if (here && !(CB.ok && CB.pc.dead) && !carries && prop_solid_hits(s, A.player.pos, pr, ph, dt, vel, pos)) osk_app_prop_touches(ref, base, 0x14u, vel, pos);
+        if (here && A.player.swimming && !carries) {
+            const f32 up = prop_scoops(s, A.player.pos, ph), head[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + ph - 10.f}, above[3] = {0.f, 0.f, 1.f};
+            OskRayHit roof;
+            if (up > 0.f && !osk_collision_raycast(A.col, head, above, up + 12.f, &roof)) {
+                A.player.pos[2] += up + 1.f;
+                if (A.player.vel[2] < 0.f) A.player.vel[2] = 0.f;
+            }
+        }
+        if (here && !(CB.ok && CB.pc.dead) && !carries && prop_solid_hits(s, A.player.pos, pr, ph, dt, vel, pos)) {
+            osk_app_prop_touches(ref, base, 0x14u, vel, pos);
+            if (!s_mount.active && !s_no_clip) prop_shoves(s, pr, ph);
+        }
         for (u32 i = 0; i < CB.cap_n; i++) {
             const OskCombatant *cb = osk_combatant_get(CB.cap_ref[i]);
             if (cb && cb->flags & OSK_CBT_F_DEAD) continue;
@@ -947,6 +1055,7 @@ static int glide_native(OskScriptCall *c, void *user) {
     }
     speed = script_f(c, speed_arg, 100.f);
     turns = script_f(c, speed_arg + 1u, 0.f) / 57.2957795f;
+    if (getenv("OSK_GLIDE_TRACE")) OSK_LOGI("glide: %08x from (%.0f %.0f %.0f) to (%.0f %.0f %.0f) speed %.1f", (unsigned)ref, m[3], m[7], m[11], to[0], to[1], to[2], speed);
     if (!osk_world_ref_translate_to(ref, to, turn, speed, turns)) return s_glide[what].fn(c, s_glide[what].user);
     const f32 d[3] = {to[0] - m[3], to[1] - m[7], to[2] - m[11]}, way = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
     const f32 scale = sqrtf(m[0] * m[0] + m[4] * m[4] + m[8] * m[8]);

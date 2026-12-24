@@ -405,27 +405,6 @@ static void combat() {
         const OskHitResult r = osk_combat_resolve(&h, &def, &v, &g);
         CHECK(deflect ? r.damage == 0 : r.damage > 0);
     }
-    // killmoves
-    OskKillmoveCfg kc;
-    osk_combat_killmove_defaults(&kc);
-    OskKillmoveIn in{};
-    in.lethal = 1, in.bladed = 1, in.decap_perk = 1, in.target[1] = 80, in.roll_play = .01f, in.roll_decap = .01f;
-    OskKillmoveOut out;
-    CHECK(osk_combat_killmove_eval(&kc, &in, &out) && out.play && out.decapitate);
-    struct { const char *n; OskKillmoveWhy why; void (*f)(OskKillmoveIn &); } no[] = {
-        {"lethal", OSK_KM_NOT_LETHAL, [](OskKillmoveIn &i) { i.lethal = 0; }},
-        {"last", OSK_KM_NOT_LAST, [](OskKillmoveIn &i) { i.other_hostiles = 1; }},
-        {"essential", OSK_KM_TARGET, [](OskKillmoveIn &i) { i.essential = 1; }},
-        {"busy", OSK_KM_TARGET, [](OskKillmoveIn &i) { i.target_busy = 1; }},
-        {"behind", OSK_KM_POSITION, [](OskKillmoveIn &i) { i.target[1] = -80; }},
-        {"chance", OSK_KM_CHANCE, [](OskKillmoveIn &i) { i.roll_play = .99f; }}};
-    for (auto &n : no) {
-        OskKillmoveIn i = in;
-        n.f(i);
-        CHECK(!osk_combat_killmove_eval(&kc, &i, &out) && !out.play && out.why == n.why);
-    }
-    in.no_decap = 1;
-    CHECK(osk_combat_killmove_eval(&kc, &in, &out) && out.play && !out.decapitate);
     // regeneration: a share of the maximum, not while it waits, less in a fight
     OskActorValues v;
     osk_av_init(&v, 200, 200, 200);

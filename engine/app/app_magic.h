@@ -117,6 +117,8 @@ typedef struct AppMagicFrame {
     int free;                /* spells cost nothing (tgm) */
 } AppMagicFrame;
 
+f32 app_magic_charge_time(u32 spell); /* s to hold a spell the player knows before it is ready (0: he does not know it) */
+int app_magic_concentration(u32 spell); /* a spell the player knows that streams for as long as it is held */
 /* What casts by itself in the player's hand (0 left, 1 right), with that hand's button instead of a swing: a staff (WEAP animation
  * type 8; ench its ENCH, paid from its charge) or a scroll (ench 0; one is used up). item 0 = none. Returns 1 when the hand holds it. */
 int app_magic_set_item(int hand, u32 item, u32 ench);
@@ -136,6 +138,7 @@ void app_magic_shutdown(void);
 int app_magic_cast_now(u32 spell, const f32 pos[3]); /* the player's spell takes effect at pos (tests, console): effects applied */
 int app_magic_learn(u32 spell);   /* T-QUEST8: a script taught the player a spell: it joins the magic menu */
 int app_magic_unlearn(u32 spell); /* Actor.RemoveSpell / chargen race change: removes a known spell */
+int app_magic_equip_spell(int hand, u32 spell); /* a spell he knows into a hand (0 left, 1 right); 0: the weapon again (tests: the side-quest run) */
 int app_magic_equip_shout(u32 shout); /* into the voice slot when the player can shout it (tests: the main-quest run); 1 = it is there */
 void app_magic_set_race(u32 race); /* updates racial resistances, powers, abilities, and racial starting spell */
 void app_magic_new_game(u32 race); /* resets known/equipped spells to NPC_ Player + race starting spells */
@@ -184,6 +187,7 @@ f32 app_magic_av_bonus(u32 target, s32 skyrim_av);
 /* Regen AVs an NPC's race and own abilities change, in this order: HealRate, MagickaRate, StaminaRate,
  * CombatHealthRegenMult, HealRateMult, MagickaRateMult, StaminaRateMult, UnarmedDamage, DamageResist. 0 while its spell list is still on the way. */
 #define APP_MAGIC_REGEN_AVS 10
+void app_magic_npc_added(u32 ref); /* a script gave him a spell: what it does to his resistances */
 int app_magic_npc_regen(u32 ref, f32 out[APP_MAGIC_REGEN_AVS]);
 /* The player's own abilities and magic effects on one of those AVs (stones and blessings come through OskBlessings). */
 f32 app_magic_player_regen_av(s32 skyrim_av);
@@ -260,6 +264,7 @@ u32 app_magic_enchant_shader(u32 ench); /* the effect shader (EFSH) it lays over
 int app_magic_hand_spell(int hand); /* 1 = the player has a spell (no staff) in that hand (0 left, 1 right) */
 f32 app_magic_spell_damage(u32 spell); /* what it takes from a thing it strikes: its strongest effect that takes health */
 int app_magic_cast_sound(u32 spell); /* how loud the player casts it: 0 loud, 1 normal, 2 silent, 3 very loud, -1 unheard (Quiet Casting) */
+u32 app_magic_streams(void); /* the spell that streams from the player's hand (flames, sparks), 0 none */
 int app_magic_casting(void); /* the player: 0 not, 1 casts, 2 the same spell with both hands */
 /* A hazard that was placed in the world (record PHZD). known: 1 = its record and spell are there (read now, at the start).
  * stands: it burns on for a moment at pos, nobody's in particular; call it again at least every second. */
@@ -273,4 +278,8 @@ int app_magic_explosion(u32 expl, OskRecExpl *out); /* the EXPL record, 0 = it i
 void app_magic_interrupt(void);               /* the player's cast breaks off */
 void app_magic_set_voice_recovery(f32 seconds); /* until the next shout */
 
+/* The player's missiles in flight (not cones, not runes): number 0 asks for the newest, else for that one. Returns its number, 0 = gone. */
+u32 app_magic_missile(u32 number, f32 pos[3], f32 vel[3]);
+int app_magic_missile_kills(u32 number, u32 ref); /* it will kill whom it strikes, if that is ref */
+f32 app_magic_level_of(u32 ref);
 #endif

@@ -22,10 +22,16 @@ struct PropParts {
 bool prop_parts(const BsaSet &bsa, const std::string &model, const std::string &project, osk::PakWriter &w, PropParts &out);
 
 // The nodes a model's own clips (NiControllerSequence) move, when that is not the whole model: a mesh and a collision each, named
-// like the node, then what stands still (name ""). `path`: the model, or its variant with other textures.
+// like the node, then what stands still (name ""). `path`: the model, or its variant with other textures. `blockers`: only when the
+// clips move nothing one sees, but what stands in the way (Vaermina's statue fades, and its "ColHelper" sinks into the ground).
 struct PropNodePart { std::string node; u32 mesh[2]; f32 sphere[4]; std::string clip; };
-bool prop_nodes(const std::string &path, const std::string &model, const std::vector<u8> &nd, const PropModel &m, bool container,
+bool prop_nodes(const std::string &path, const std::string &model, const std::vector<u8> &nd, const PropModel &m, bool container, bool blockers,
                 const oskv::Variant *swaps, osk::PakWriter &w, std::vector<PropNodePart> &out, std::string &report);
+
+// A model whose own clips bend a skin (the roots of the Eldergleam curl up when Nettlebane cuts them): the whole of it as it
+// stands at a few moments of them, one after the other, and what one bumps into on its own way (a node that carries nothing but
+// that: "ColHelper"). OSPA as prop_parts, with the names of the clips.
+bool prop_bends(const std::string &path, const std::string &model, const std::vector<u8> &nd, osk::PakWriter &w, PropParts &out);
 
 // The clips in which the model's light changes (shader values, what is shown): such parts for each, with `clip` its name and the
 // material animation of that clip. `moving`: the nodes that have a part of their own (prop_nodes). `beside`: the clips the graph

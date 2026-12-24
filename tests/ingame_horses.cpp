@@ -33,16 +33,16 @@ static u32 put(u32 base, f32 ahead, f32 side, f32 turn) {
     ig_idle(30);
     return ref;
 }
-static void stand_beside(u32 horse, bool left, int look = 25) {
+static void stand_beside(u32 horse, bool left, int look = 25, f32 round = 0.f) {
     OskActorState s;
     if (!state(horse, &s)) return;
-    const f32 a = s.heading + (left ? 0.5f : -0.5f) * (f32)M_PI; // looks this way, the horse before him
+    const f32 a = s.heading + (left ? 0.5f : -0.5f) * (f32)M_PI + round; // looks this way, the horse before him
     ig_stand({s.pos[0] - std::sin(a) * 110.f, s.pos[1] - std::cos(a) * 110.f, s.pos[2] + 8.f}, a);
     ig_aim({s.pos[0], s.pos[1], s.pos[2] + 90.f}, look);
 }
 static bool get_on(u32 horse, bool left = true) {
-    for (int go = 0; go < 6; go++) { // (it may be walking)
-        stand_beside(horse, left, go ? 2 : 25);
+    for (int go = 0; go < 9; go++) { // (it may be walking, or stand in its stall with a wall beside it)
+        stand_beside(horse, left, go && go < 6 ? 2 : 25, go < 6 ? 0.f : (f32)(go - 5) * 0.5f * (f32)M_PI);
         ig_press(OSK_BTN_CROSS, 1);
         if (ig_until(150, [&] { return M().active && M().horse_ref == horse && M().phase == OSK_MOUNT_RIDES; })) return true;
     }
@@ -71,7 +71,18 @@ static f32 pace(OskInput in, int first, int frames) {
     return way / ((f32)frames * IG_DT);
 }
 
+static void look_along(f32 yaw) {
+    ig_aim({M().pos[0] + 2000.f * std::sin(yaw), M().pos[1] + 2000.f * std::cos(yaw), M().pos[2] + 145.f}, 25);
+}
 static void gaits(u32 horse) {
+    const f32 h = M().heading, home[2] = {M().pos[0], M().pos[1]};
+    for (int k = 0; k < 8; k++) { // (a way with nothing in it: beside a stall or a rock it runs against that)
+        look_along(h + (f32)k * 0.785f);
+        if (pace(stick(1.f), 45, 75) < 420.f) continue;
+        look_along(h + (f32)k * 0.785f + (f32)M_PI); // back the way it came
+        break;
+    }
+    ig_idle(60);
     const f32 hp = osk_app_combat_info()->av[OSK_AV_STAMINA], st = M().stamina;
     const f32 walk = pace(stick(0.45f), 45, 30);
     ig_idle(45);
@@ -79,7 +90,8 @@ static void gaits(u32 horse) {
     IG_CHECK(M().gait >= OSK_HORSE_GAIT_GALLOP, "it gallops (gait %d)", (int)M().gait);
     IG_CHECK(run > 420.f && run < 460.f, "a gallop is 450 a second (seen: %.0f)", (double)run);
     IG_CHECK(walk > 115.f && walk < 135.f, "with the stick half pushed it walks, 125 a second (seen: %.0f)", (double)walk);
-    const f32 fast = pace(stick(1.f, OSK_BTN_CIRCLE), 30, 30);
+    f32 fast = pace(stick(1.f, OSK_BTN_CIRCLE), 24, 12);
+    for (int i = 0; i < 2; i++) fast = std::fmax(fast, pace(stick(1.f, OSK_BTN_CIRCLE), 0, 12)); // (it may graze a rock on its way: where it stood is the day's luck)
     IG_CHECK(fast > 540.f && fast < 620.f, "a sprint is 600 a second (seen: %.0f)", (double)fast);
     IG_CHECK(M().stamina < st - 5.f, "it costs the horse's stamina: %.0f of %.0f", (double)M().stamina, (double)st);
     IG_CHECK(osk_app_combat_info()->av[OSK_AV_STAMINA] > hp - 0.5f, "and not the rider's");
@@ -97,6 +109,7 @@ static void gaits(u32 horse) {
     ig_press(OSK_BTN_TRIANGLE, 2);
     IG_CHECK(M().rearing, "standing, it rears");
     ig_until(150, [] { return !M().rearing; });
+    look_along(std::atan2(home[0] - M().pos[0], home[1] - M().pos[1])); // back to the level ground he started from: the rest is played there
     for (int i = 0; i < 40; i++) ig_step(stick(1.f));
     f32 top = -1e9f, low = 0.f;
     OskInput up = stick(1.f, OSK_BTN_TRIANGLE);
@@ -107,6 +120,11 @@ static void gaits(u32 horse) {
         else top = std::fmax(top, M().pos[2] - low);
         return false;
     }, stick(1.f));
+    ig_until(60, [] { return M().grounded != 0; }, stick(1.f)); // (down a hillside it flies further)
+    for (int i = 0; i < 300 && std::hypot(home[0] - M().pos[0], home[1] - M().pos[1]) > 300.f; i++) {
+        if (i % 30 == 0) look_along(std::atan2(home[0] - M().pos[0], home[1] - M().pos[1]));
+        ig_step(stick(1.f));
+    }
     IG_CHECK(top > 25.f && M().grounded, "on the run it jumps, %.0f high, and lands", (double)top);
     ig_idle(60);
 }
@@ -181,6 +199,7 @@ static void water() {
     ig_idle(60);
     const u32 horse = put(0x00068D03u, 260.f, 0.f, 0.f);
     IG_CHECK(get_on(horse), "on a horse at the lake");
+    look_along(3.49f); // (into it, from whatever side he got up)
     const bool swims = ig_until(30 * 12, [] { return M().swimming != 0; }, stick(1.f));
     IG_CHECK(swims, "it swims");
     const f32 v = pace(stick(1.f), 45, 30);

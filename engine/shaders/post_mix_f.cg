@@ -1,8 +1,5 @@
-/* post_mix_f.cg - post_f's picture over the sharp one: as much of it as the plain blur says, all where the radial blur spans
- * more than the copy's own softness. */
-#include "inc_post.cg"
-half4 main(float2 vUV : TEXCOORD0, float4 vP0 : TEXCOORD1, float4 vP1 : TEXCOORD2, float4 vP2 : TEXCOORD3, uniform sampler2D uSrc : TEXUNIT0) : COLOR
+/* post_mix_f.cg - post_f's picture over the sharp one (how much of it: post_v.cg). */
+half4 main(float2 vUV : TEXCOORD0, float vMix : TEXCOORD1, uniform sampler2D uSrc : TEXUNIT0) : COLOR
 {
-    float n = post_radial(vUV, vP0, vP1).z;
-    return half4(tex2D(uSrc, vUV).rgb, (half)(1.0 - vP2.z * (1.0 - saturate(n * vP2.w))));
+    return half4(tex2D(uSrc, vUV).rgb, (half)vMix);
 }

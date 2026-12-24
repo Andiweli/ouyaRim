@@ -66,6 +66,7 @@ static void change_step(f32 dt) {
 /* ---- in and out */
 static int beast_on(void) { return BF.on; }
 /* The werewolf is to be seen (else the player's own body is: the actor is still being read, or cannot be). */
+static u32 beast_ref(void) { return BF.ref; }
 static int beast_shown(void) {
     OskActorState as;
     return BF.on && BF.ref && osk_actors_get_loaded(BF.ref, &as) && as.loaded;

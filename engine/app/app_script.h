@@ -34,6 +34,8 @@
  *   prop REF         how a placed thing that moves stands (chest, lever, chain)
  *   particles        the emitters at work, in the log
  *   equip FORM [0 right|1 left]     spell 0 left|1 right SPELL     hands   prints what they hold
+ *   finish NAME|- [CAMERA]      the next finishing move is this one, seen by that camera path (app_killmove.inc.h)
+ *   strike                      goes up to the nearest living one and strikes, until a finishing move begins (12 s at most)
  *   shot [NAME]      Vita: a picture of the finished frame, shot_7000.bmp and so on ("script: picture 7000 = NAME" in the log)
  * load and reload are each platform's own (the Vita takes the file from ux0:data/opensk), save, autosave, statics and hostiles
  * the simulator's (host/main_host.c). */

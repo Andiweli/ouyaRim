@@ -12,6 +12,8 @@
  * (Before, every eligible quest of the node started: one WE trigger started 44 world encounters in one update.) */
 #include "game/stats.h"
 #include "quest/quest_internal.h"
+#include <stdio.h>
+#include <stdlib.h>
 
 #include "core/log.h"
 
@@ -33,7 +35,10 @@ static SmView view(const OskQuestSys *qs) {
 }
 
 /* Node index: for every row its first child and its next sibling (rows, -1 none). The walk read the whole table once
- * per child before (571 nodes). Built once; when two rows name the same parent + previous sibling the lower row wins. */
+ * per child before (571 nodes). Built once. The records' order has faults: several nodes name the same place (parent and
+ * previous sibling: 13 first dungeon nodes), or a previous sibling that hangs under another parent (Aela's CR09 to CR11).
+ * They are all children of their parent: those of one place stand one after the other (lower row first), a node without
+ * a true place comes last. Taking one of them and dropping the rest lost 64 nodes: 40 dungeon quests, five holds' bounties. */
 size_t osk_q_story_index_size(const OskQuestTables *t) {
     return t->smnd ? (((size_t)hdr(t->smnd)->count * 2u * sizeof(s16)) + 15u) & ~(size_t)15u : 0;
 }
@@ -53,12 +58,21 @@ void osk_q_story_index(OskQuestSys *qs, s16 *mem) {
     qs->sm_quest_start = 0;
     for (u32 i = 0; i < v.n; i++) qs->sm_quest_start |= v.rows[i].type == OSK_SM_EVENT && v.rows[i].event == OSK_FOURCC('Q', 'S', 'T', 'R');
     for (u32 i = 0; i < 2 * v.n; i++) mem[i] = -1;
-    for (u32 i = v.n; i-- > 0;) {
-        const OskRecSmnd *r = &v.rows[i];
-        int k = row_of(&v, r->prev ? r->prev : r->parent);
-        if (k < 0) continue;
-        if (!r->prev) qs->sm_first[k] = (s16)i;
-        else if (v.rows[k].parent == r->parent) qs->sm_next[k] = (s16)i;
+    for (u32 pass = 0; pass < 2; pass++) {
+        for (u32 i = v.n; i-- > 0;) {
+            const OskRecSmnd *r = &v.rows[i];
+            const int parent = row_of(&v, r->parent), prev = r->prev ? row_of(&v, r->prev) : -1;
+            const int lost = r->prev && (prev < 0 || v.rows[prev].parent != r->parent);
+            if (parent < 0 || parent == (int)i || prev == (int)i || lost != (pass == 1)) continue;
+            s16 *at = r->prev && !lost ? &qs->sm_next[prev] : &qs->sm_first[parent];
+            u32 n = 0;
+            while (lost && *at >= 0 && n++ < v.n) at = &qs->sm_next[*at];
+            u32 tail = i; /* (the siblings that follow this node come with it) */
+            while (qs->sm_next[tail] >= 0 && n++ < 2 * v.n) tail = (u32)qs->sm_next[tail];
+            if (n >= v.n) continue; /* a circle */
+            qs->sm_next[tail] = *at;
+            *at = (s16)i;
+        }
     }
 }
 
@@ -68,13 +82,30 @@ static u32 sm_rand(OskQuestSys *qs, u32 n) {
     return n ? (qs->rng >> 8) % n : 0;
 }
 
+/* A quest node's quest, a branch's child the test player is lucky with; -1 = none. */
+static int sm_lucky_quest(const OskQuestSys *qs, const OskRecSmnd *c) {
+    const u32 *q = c->type == OSK_SM_QUEST ? osk_rec_list(qs->t.smnd, c->quests, 1) : NULL;
+    for (u32 l = 0; q && l < 2; l++)
+        for (u32 i = 0; qs->story_luck[l] && i < c->quests.count; i++) if (q[i] == qs->story_luck[l]) return (int)i;
+    return -1;
+}
+static int sm_lucky_child(const OskQuestSys *qs, const SmView *v, int row, int depth) {
+    for (int c = qs->sm_first[row], n = 0; c >= 0 && n < 1024; c = qs->sm_next[c], n++)
+        if (sm_lucky_quest(qs, &v->rows[c]) >= 0 || (depth < OSK_Q_SM_DEPTH && sm_lucky_child(qs, v, c, depth + 1) >= 0)) return c;
+    return -1;
+}
+
 /* Goes down into a branch / event node: its children in sibling order; a "Random" one (flag 0x1) from a random child on. */
 static void walk_push(OskQuestSys *qs, const SmView *v, SmWalk *w, u32 row) {
     if (w->depth >= OSK_Q_SM_DEPTH) return;
     u32 nk = 0;
     for (int c = qs->sm_first[row]; c >= 0 && nk < 1024; c = qs->sm_next[c]) nk++;
     int cur = qs->sm_first[row];
-    if ((v->rows[row].flags & 0x1u) && nk > 1) for (u32 r = sm_rand(qs, nk); r; r--) cur = qs->sm_next[cur];
+    if ((v->rows[row].flags & 0x1u) && nk > 1) {
+        for (u32 r = sm_rand(qs, nk); r; r--) cur = qs->sm_next[cur];
+        const int luck = qs->story_luck[0] ? sm_lucky_child(qs, v, (int)row, 0) : -1;
+        if (luck >= 0) cur = luck;
+    }
     w->lv[w->depth].node = (s16)row;
     w->lv[w->depth].cur = (s16)cur;
     w->lv[w->depth++].left = (u16)nk;
@@ -86,8 +117,25 @@ static void quest_started(OskQuestSys *qs, SmWalk *w, u32 quest) {
     /* T-QUEST8: hours until reset: the same two people do not have the same talk over and over */
     u32 *at = qs->t.smhr && osk_rec_find(qs->t.smhr, quest) ? osk_q_kv(qs, KV_SMSTART, quest, 0, 1) : NULL;
     if (at) *at = (u32)(qs->game_days * 1440.) + 1;
+    const SmView v = view(qs);
+    u32 *ran = w->qnode >= 0 && v.rows[w->qnode].flags >> 16 & 0x1 ? osk_q_kv(qs, KV_SMSTART, quest, v.keys[w->qnode], 1) : NULL;
+    if (ran) *ran = 1;
     OSK_LOGI("quest: story event %c%c%c%c started %s", (char)w->ev.type, (char)(w->ev.type >> 8),
              (char)(w->ev.type >> 16), (char)(w->ev.type >> 24), osk_quest_edid(qs, quest));
+}
+static int node_ran(OskQuestSys *qs, u32 node, u32 quest) { /* it had its turn in this node */
+    const u32 *ran = osk_q_kv(qs, KV_SMSTART, quest, node, 0);
+    return ran && *ran;
+}
+static u32 node_again(OskQuestSys *qs, u32 node, const OskRecSmnd *c) {
+    const u32 *q = osk_rec_list(qs->t.smnd, c->quests, 1);
+    u32 n = 0;
+    for (u32 i = 0; i < c->quests.count; i++) {
+        const f32 *hours = qs->t.smhr ? (const f32 *)osk_rec_find(qs->t.smhr, q[i]) : NULL;
+        u32 *ran = osk_q_kv(qs, KV_SMSTART, q[i], node, 0);
+        if (ran && *ran && !(hours && *hours > 0.f)) *ran = 0, n++;
+    }
+    return n;
 }
 /* The quests of the node w->qnode, from w->k on. 1 = a start needs more frames: the walk stops here. */
 static int walk_quests(OskQuestSys *qs, const SmView *v, SmWalk *w) {
@@ -98,8 +146,8 @@ static int walk_quests(OskQuestSys *qs, const SmView *v, SmWalk *w) {
     const OskStoryEvent *ev = &w->ev;
     while (w->k < nq && w->n_here < limit) {
         const u32 quest = q[(w->first + w->k++) % nq];
-        if (osk_quest_is_running(qs, quest)) continue;
-        if (w->fresh && osk_q_quest_ran(qs, quest)) continue;
+        if (osk_quest_is_running(qs, quest) || osk_q_stopping(qs, osk_q_index(qs, quest))) continue;
+        if (w->fresh && node_ran(qs, v->keys[w->qnode], quest) && quest != qs->story_luck[1]) continue; /* (the test player's luck: seen before the others are) */
         const f32 *hours = qs->t.smhr ? (const f32 *)osk_rec_find(qs->t.smhr, quest) : NULL;
         if (hours) {
             const u32 now = (u32)(qs->game_days * 1440.) + 1, *was = osk_q_kv(qs, KV_SMSTART, quest, 0, 0);
@@ -107,7 +155,14 @@ static int walk_quests(OskQuestSys *qs, const SmView *v, SmWalk *w) {
         }
         const OskRecQcnd *qc = osk_q2_qcnd(qs, quest);
         OskCondCtx qctx = {.quest = quest, .subject = ev->ref1, .target = ev->ref2, .event = ev};
-        if (qc && !osk_quest_cond_eval(qs, qc->event, &qctx)) continue;
+        if (qc && !osk_quest_cond_eval(qs, qc->event, &qctx)) {
+            for (u32 i = 0; quest == qs->story_luck[0] && getenv("OSK_STORY_TRACE") && i < qc->event.count; i++) { /* (the quest looked for: why not) */
+                OskRecCondRef one = qc->event;
+                one.first += i, one.count = 1;
+                if (!osk_quest_cond_eval(qs, one, &qctx)) OSK_LOGI("STORY   %s: its condition %u fails", osk_quest_edid(qs, quest), (unsigned)i);
+            }
+            continue;
+        }
         const int qi = osk_q_index(qs, quest);
         if (qi >= 0 && !osk_q2_event_fits(qs, qi, ev)) continue;
         /* A quest whose required alias stays empty does not start, and the event goes to the next one. The fills may take
@@ -125,6 +180,9 @@ static int walk_run(OskQuestSys *qs, SmWalk *w) {
     for (;;) {
         if (w->qnode >= 0) {
             if (walk_quests(qs, &v, w)) return 1;
+            /* "Do all before repeating" (TESV.exe 0x63fa90, 0x640530): when none of those that have not had their turn can begin
+             * (the Forsworn's bounty outside the Reach), all have it again, but for those with hours until their reset */
+            if (!w->n_here && w->fresh && node_again(qs, v.keys[w->qnode], &v.rows[w->qnode])) { w->fresh = 0, w->k = 0; continue; }
             /* a node that started a quest takes the event, unless it shares it (quest flag 0x2) */
             if (w->n_here && !((v.rows[w->qnode].flags >> 16) & 0x2)) w->depth = 0;
             w->qnode = -1;
@@ -145,15 +203,31 @@ static int walk_run(OskQuestSys *qs, SmWalk *w) {
         w->lv[l].left--;
         w->lv[l].cur = qs->sm_next[row] >= 0 ? qs->sm_next[row] : qs->sm_first[w->lv[l].node];
         const OskRecSmnd *c = &v.rows[row];
-        if (!osk_quest_cond_eval(qs, c->cond, &ctx)) continue;
+        int fits = osk_quest_cond_eval(qs, c->cond, &ctx);
+        if (!fits && qs->story_luck[0] && (sm_lucky_quest(qs, c) >= 0 || sm_lucky_child(qs, &v, row, 0) >= 0)) /* (the test player's: "Get Random Percent" is thrown again) */
+            for (u32 i = 0; i < 64 && !fits; i++) fits = osk_quest_cond_eval(qs, c->cond, &ctx);
+        static int trace = -1; /* OSK_STORY_TRACE=1: which nodes an event passes */
+        if (trace < 0) trace = getenv("OSK_STORY_TRACE") != NULL;
+        if (trace) {
+            const u32 *q = c->type == OSK_SM_QUEST ? osk_rec_list(qs->t.smnd, c->quests, 1) : NULL;
+            char bad[96] = "";
+            for (u32 i = 0, n = 0; !fits && i < c->cond.count; i++) {
+                OskRecCondRef one = c->cond; one.first += i, one.count = 1;
+                if (n + 8 < sizeof bad && !osk_quest_cond_eval(qs, one, &ctx)) n += (u32)snprintf(bad + n, sizeof bad - n, " %u", (unsigned)i);
+            }
+            OSK_LOGI("STORY %c%c%c%c %*s%08x %s %s%s", (char)w->ev.type, (char)(w->ev.type >> 8), (char)(w->ev.type >> 16), (char)(w->ev.type >> 24), (int)(w->depth * 2u), "",
+                     (unsigned)v.keys[row], q && c->quests.count ? osk_quest_edid(qs, q[0]) : "branch", fits ? "yes" : "no: conditions", bad);
+        }
+        if (!fits) continue;
         if (c->type == OSK_SM_BRANCH) walk_push(qs, &v, w, (u32)row);
         else if (c->type == OSK_SM_QUEST) {
             const u32 *q = osk_rec_list(qs->t.smnd, c->quests, 1), nq = c->quests.count;
             w->qnode = row;
             w->k = w->n_here = 0;
             w->first = (c->flags & 0x1) && nq > 1 ? (u16)sm_rand(qs, nq) : 0;
-            w->fresh = 0; /* do all before repeating: some quest of the node has not run yet */
-            for (u32 i = 0; ((c->flags >> 16) & 0x1) && i < nq && !w->fresh; i++) w->fresh = !osk_q_quest_ran(qs, q[i]);
+            const int luck = (c->flags & 0x1) && qs->story_luck[0] ? sm_lucky_quest(qs, c) : -1;
+            if (luck >= 0) w->first = (u16)luck;
+            w->fresh = /* do all before repeating */ c->flags >> 16 & 0x1;
         }
     }
 }
@@ -279,8 +353,9 @@ u32 osk_quest_story_level_up(OskQuestSys *qs, s32 new_level) {
 u32 osk_quest_story_cast(OskQuestSys *qs, u32 caster, u32 target, u32 spell) {
     return osk_quest_story_send(qs, OSK_FOURCC('C', 'A', 'S', 'T'), caster, target, 0, 0, spell, 0, 0);
 }
+void osk_quest_ref_used(OskQuestSys *qs, u32 ref, u32 base) { if (qs) qs->used_ref = ref, qs->used_base = base; }
 u32 osk_quest_story_craft(OskQuestSys *qs, u32 bench, u32 item) {
-    return osk_quest_story_send(qs, OSK_FOURCC('C', 'R', 'F', 'T'), bench, 0, 0, 0, item, 0, 0);
+    return osk_quest_story_send(qs, OSK_FOURCC('C', 'R', 'F', 'T'), bench, 0, qs ? qs->player_location : 0, 0, item, 0, 0);
 }
 u32 osk_quest_story_assault(OskQuestSys *qs, u32 victim, u32 attacker, int crime) {
     QLive *l = qs && crime ? osk_q_live_set(qs, victim, OSK_QLIVE_VICTIM, 120.f) : NULL; /* [ASSUMED] as long as they go on about it (IsActorAVictim) */

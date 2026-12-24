@@ -315,8 +315,8 @@ int main() {
         std::printf("clip: births %u, top %.1f, half %.2f\n", births, (double)top, (double)large);
         ((OskPsysMore *)(b.data() + at))->drive_count = 99;
         TCHECK(osk_particles_validate(b.data(), (u32)b.size()) != nullptr);
+        osk_particles_shutdown(); // (while its data is there)
     }
-    osk_particles_shutdown();
     // an explosion: its emitter rides on a loose ball, grows and turns by its sequence, and has more particles than a placed one may
     {
         std::vector<u8> b = make_payload(0.f, 2.f);
@@ -379,8 +379,8 @@ int main() {
         osk_particles_fx_ball(id, 4, off);
         frame(0.96f);
         TCHECK(lo[2] > 79.9f && hi[2] < 80.1f);
+        osk_particles_shutdown(); // (while its data is there)
     }
-    osk_particles_shutdown();
     osk_res_update();
     osk_res_shutdown();
     TCHECK(gpu.errors == 0);

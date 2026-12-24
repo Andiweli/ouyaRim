@@ -32,6 +32,7 @@ static void give_perk(u32 perk) {
 }
 
 static int idx_of(u32 id) { return id == 0 ? 0 : id == 0x1000 ? 1 : id == 0x2000 ? 2 : -1; }
+static u8 g_essential[3];
 static int t_target(void *u, u32 id, OskMagicTargetInfo *o) {
     (void)u;
     int i = idx_of(id);
@@ -39,6 +40,7 @@ static int t_target(void *u, u32 id, OskMagicTargetInfo *o) {
     o->av = &g_av[i];
     memcpy(o->resist, g_res[i], sizeof o->resist);
     o->dead = g_av[i].cur[0] <= 0.f;
+    o->essential = g_essential[i];
     return 1;
 }
 static void t_hit(void *u, u32 id, const OskMagicHitEvent *e) {
@@ -1115,6 +1117,24 @@ static void test_burst(void) {
         if (own) NEAR(g_burst_at[0], 40.f, 0.5f);
     }
 }
+/* Who is protected dies of the player's spells only, who is essential of nobody's (Vokun's fireballs killed Anska). */
+static void test_protected(void) {
+    for (int kind = 0; kind < 3; kind++)
+        for (u32 by = 0; by < 2; by++)
+            for (int lasting = 0; lasting < 2; lasting++) {
+                OskMagicSpell s;
+                make_firebolt(&s);
+                s.effect_count = 1, s.effects[0] = fx_value(0x13CA9, OSK_AVI_HEALTH, 300.f, lasting ? 5.f : 0.f, 1, 41);
+                setup();
+                g_essential[1] = (u8)kind;
+                osk_magic_apply_spell_from(&g_m, &s, by ? 0x2000u : 0u, 0x1000, 1.f, g_in.caster_pos, NULL, 1);
+                for (int i = 0; i < 90; i++) osk_magic_update(&g_m, &g_in);
+                const int dies = kind == 0 || (kind == 2 && !by);
+                CHECK((g_kills[1] > 0) == dies);
+                CHECK((g_av[1].cur[0] > 0.f) == !dies);
+            }
+    g_essential[1] = 0;
+}
 static void test_runes(void) {
     OskMagicSpell s;
     make_firebolt(&s);
@@ -1235,6 +1255,7 @@ int main(void) {
     test_dual_cast_and_new_spells();
     test_parity_archetypes_and_save();
     test_summon_lifecycle();
+    test_protected();
     test_runes();
     test_burst();
     test_staff_and_npc_casts();

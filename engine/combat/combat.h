@@ -114,7 +114,8 @@ typedef struct OskActorValues {
     u8 combat_health_regen_set;   /* 1 when explicitly initialized (else the player's 0.7) */
     u8 essential_down;            /* in bleedout: mends in combat even when CombatHealthRegenMult is 0 */
     u8 in_combat;                 /* as of the last osk_av_regen (the stamina overdraft delay divides by the combat rate) */
-    u8 essential;                 /* essential / protected NPC: fEssentialNonCombatHealRateBonus out of combat */
+    u8 essential;                 /* 1: essential / protected NPC: fEssentialNonCombatHealRateBonus out of combat; 2: a ghost or
+                                     invulnerable: nothing takes health from it */
     f32 rate_mult_add[OSK_AV_COUNT]; /* HealRateMult / MagickaRateMult / StaminaRateMult above their 100 %: enchantments,
                                         potions, perks (0 = 100 %; -100 = no regen) */
 } OskActorValues;
@@ -128,6 +129,9 @@ f32 osk_av_regen_per_sec(const OskActorValues *v, int av, int in_combat, const O
 void osk_av_regen(OskActorValues *v, int in_combat, f32 dt, const OskCombatGmst *g);
 /* Subtracts `amount` (clamped at 0) and starts the regen delay. Returns 1 when the value reached 0. */
 int osk_av_damage(OskActorValues *v, int av, f32 amount, const OskCombatGmst *g);
+/* What a script's DamageActorValue takes: also from a ghost, whom no blow hurts (Reachwater Rock's brothers are made
+ * ghosts and sent to their knees by it). */
+int osk_av_damage_script(OskActorValues *v, int av, f32 amount, const OskCombatGmst *g);
 /* An action's cost (attack, power attack, bash): as osk_av_damage, and when it empties the bar regen waits for the
  * overdraft to be paid back (overdraft / regen per second, at most f<AV>RegenDelayMax). */
 int osk_av_spend(OskActorValues *v, int av, f32 amount, const OskCombatGmst *g);
@@ -381,7 +385,8 @@ int osk_combat_facing(const f32 from[3], f32 heading, const f32 target[3], f32 h
 #define OSK_COMBATANTS_MAX 64
 
 enum { OSK_CBT_F_HOSTILE = 1u << 0, OSK_CBT_F_DEAD = 1u << 1, OSK_CBT_F_IN_COMBAT = 1u << 2, OSK_CBT_F_ESSENTIAL = 1u << 3,
-       OSK_CBT_F_PROTECTED = 1u << 4 /* protected (not essential): mends faster out of combat */ };
+       OSK_CBT_F_PROTECTED = 1u << 4 /* protected (not essential): mends faster out of combat */,
+       OSK_CBT_F_UNHURT = 1u << 5 /* a ghost (Actor.SetGhost) or invulnerable: blows and spells take nothing */ };
 
 enum { OSK_MOOD_FEAR = 1, OSK_MOOD_FRENZY = 2, OSK_MOOD_CALM = 4, OSK_MOOD_RALLY = 8 };
 
@@ -416,6 +421,7 @@ f32 osk_combat_attack_off(const OskAttack *a, f32 angle);
 int osk_combat_attack_pick(OskAttackList *l, const OskAttackMood *m, f32 now, u32 *rng);
 /* What the blow that lands is made of: the one it is making, or one of that kind. */
 const OskAttack *osk_combat_attack_of(const OskAttackList *l, int kind, u32 *rng);
+#define OSK_SLIPS_MAX 5
 typedef struct OskCombatant {
     u32 ref_id;              /* 0 = free slot */
     u32 flags;               /* OSK_CBT_F_* */
@@ -427,11 +433,12 @@ typedef struct OskCombatant {
     f32 last_hit_t;          /* seconds since last hit taken (combat timeout) */
     u32 hits_taken;
     u32 foe, watch;          /* someone else this one fights; a dragon overhead it has its weapon out for (refs, 0 none) */
-    u8 ranged, sees, target, close; /* a bow; what it shoots at is in view; whom it goes for now: 0 nobody 1 the player 2 foe 3 watch;
+    u8 ranged, sees, target, close; /* a bow; what it shoots at is in view; whom it goes for now: 0 nobody 1 the player 2 foe 3 watch 4 the player, whom it warns off;
                                 * strikes instead of shooting (cb_near) */
     f32 hello_at, chat_at, shout_at; /* when it may next greet, chat or taunt, shout (the app's clock) */
     f32 fight_at;            /* when it last fought */
     f32 wonders_until;       /* it heard or half saw something and looks about until then (the app's clock) */
+    u8 walled;               /* within a blade's reach of whom it goes for, but on the other side of a wall */
     u8 fought /* what it was about when it last spoke (cb_voices) */, regen_done;   /* regen_done: its abilities' regen AVs are in av (app) */
     u16 aggro;               /* how near the player may come before it attacks, units (0 = as far as it sees); saved as it is */
     u32 seen;                /* osk_combatants_update tick of the last osk_combatant_add / _touch (eviction order) */
@@ -447,10 +454,23 @@ typedef struct OskCombatant {
     f32 last_seen[3];        /* where the player was when it last did */
     u8 searches;             /* it is searching */
     u8 flees;                /* runs from whom it is in a fight with */
-    u8 mood, pad_l;          /* OSK_MOOD_*: what an illusion spell has it do */
+    u8 mood;                 /* OSK_MOOD_*: what an illusion spell has it do */
+    u8 brawls;               /* a fist fight */
     OskAttackList atk;       /* its race's attacks (n 0 = not looked up) */
     f32 mood_t;              /* seconds of an enchantment's fear left (a spell's ends with its effect) */
+    f32 slips[OSK_SLIPS_MAX]; /* when the player struck it by mistake lately (osk_combat_slip) */
+    u8 slip_n;
+    u8 threatens, threats;   /* it warns the player off (osk_combat_threat); how often it did with the player in the middle ring */
+    u16 ring[3];             /* how near the player may come: it threatens, attacks after a while, attacks at once (0 0 0: it does not ask) */
+    f32 threat_t;            /* since it last threatened */
 } OskCombatant;
+/* One that only minds who comes near (OskRecAggro), not in a fight, with the player `dist` away: every OSK_THREAT_S it threatens;
+ * inside the middle ring the fourth time is an attack, as is anything loud the player does there. */
+enum { OSK_THREAT_NONE = 0, OSK_THREAT_WAITS, OSK_THREAT_NOW, OSK_THREAT_ATTACKS };
+#define OSK_THREAT_S 5.f /* fWarningTimer */
+int osk_combat_threat(OskCombatant *c, f32 dist, int notices, int loud, int (*sees)(void *user), void *user, f32 dt);
+/* A blow of the player's on a friend (kind 1) or an ally (3) at `now`, seconds: 1 it lets it go, 0 it was one too many. */
+int osk_combat_slip(OskCombatant *c, int kind, int fighting, f32 now);
 
 static inline int osk_combatant_staggered(const OskCombatant *c) { return c && (c->stagger_t > 0.f || c->paralyze_t > 0.f); }
 static inline int osk_combatant_paralyzed(const OskCombatant *c) { return c && c->paralyze_t > 0.f; }
@@ -540,89 +560,6 @@ typedef struct OskBrawlResult {
 } OskBrawlResult;
 /* Ends the brawl, whatever its state (an active one is ABORTED), restores both to at least the yield health. */
 OskBrawlResult osk_combat_brawl_end(OskBrawl *b, OskActorValues *player, OskActorValues *opponent);
-
-/* ------------------------------------------------------------------ killmoves */
-typedef enum OskKillKind {
-    OSK_KILL_MELEE_1H = 0, OSK_KILL_MELEE_2H, OSK_KILL_MELEE_DUAL, OSK_KILL_UNARMED, OSK_KILL_BEAST, OSK_KILL_RANGED, OSK_KILL_MAGIC
-} OskKillKind;
-/* GLOBs of Skyrim.esm (there is no fKillMoveRandom GMST): KillMove 1, KillMoveRandom 50, DecapitationChance 40,
- * 1stPKillCam 0. The killmove idles need the target within 35 degrees of the attacker's facing. */
-typedef struct OskKillmoveCfg {
-    f32 random_pct;      /* KillMoveRandom 50 (0x0005159D) */
-    f32 decap_pct;       /* DecapitationChance 40 (0x00000ECA) */
-    f32 facing_deg;      /* 35 */
-    f32 melee_range;     /* units between the two */
-    f32 ranged_min_dist; /* 768 (RangedKill paths) */
-    f32 health_frac;     /* 0 = only a blow that kills; > 0 = also one that leaves less than this fraction */
-    u8 enabled;          /* KillMove 1 (0x00100F19) */
-    u8 melee, ranged, magic; /* kinds with a kill cam */
-} OskKillmoveCfg;
-void osk_combat_killmove_defaults(OskKillmoveCfg *c);
-/* By GLOB / GMST name (KillMove, KillMoveRandom, DecapitationChance, fKillMoveRandom for mods). 1 when used. */
-int osk_combat_killmove_set(OskKillmoveCfg *c, const char *name, f32 value);
-
-typedef struct OskKillmoveIn {
-    u8 kind;             /* OskKillKind */
-    u8 lethal;           /* osk_combat_would_kill() */
-    u8 other_hostiles;   /* enemies still fighting besides the target: > 0 = not the last one */
-    u8 essential, ghost, no_decap; /* target: essential / protected, IsGhost, ActorTypeNoDecapitate keyword (KYWD) */
-    u8 decap_perk;       /* Savage Strike (1H) / Devastating Blow (2H) */
-    u8 bladed;           /* sword, axe, greatsword, battleaxe */
-    u8 target_busy;      /* already in a killmove, bleeding out, mounted, swimming, ragdolling */
-    u8 pad[3];
-    f32 attacker[3], heading, target[3];
-    f32 health_after_frac; /* of the target, when not lethal */
-    f32 roll_play, roll_decap; /* (0,1] for tests; 0 = internal PRNG */
-} OskKillmoveIn;
-typedef enum OskKillmoveWhy {
-    OSK_KM_PLAY = 0, OSK_KM_OFF, OSK_KM_NOT_LETHAL, OSK_KM_NOT_LAST, OSK_KM_TARGET, OSK_KM_POSITION, OSK_KM_CHANCE
-} OskKillmoveWhy;
-typedef struct OskKillmoveOut {
-    u8 play, decapitate, why, path; /* why: OskKillmoveWhy; path: OskCamPathId */
-} OskKillmoveOut;
-/* Evaluates one blow. Cheap: called only for blows of the player that would kill. */
-int osk_combat_killmove_eval(const OskKillmoveCfg *c, const OskKillmoveIn *in, OskKillmoveOut *out);
-
-/* ------------------------------------------------------------------ kill camera (CAMS shots in a CPTH path) */
-enum { OSK_CAM_ACT_SHOOT = 0, OSK_CAM_ACT_FLY, OSK_CAM_ACT_HIT, OSK_CAM_ACT_ZOOM };
-enum { OSK_CAM_AT_ATTACKER = 0, OSK_CAM_AT_PROJECTILE, OSK_CAM_AT_TARGET, OSK_CAM_AT_LEAD };
-typedef struct OskCamShot {
-    u8 action, location, target, flags; /* CAMS DATA @0 @4 @8 @12 */
-    f32 player_time, target_time, global_time; /* time multipliers, DATA @16 @20 @24 */
-    f32 max_s, min_s;                   /* DATA @28 @32, real seconds */
-    f32 between;                        /* target percent between actors, DATA @36 */
-    f32 offset[3];                      /* camera place: right, back (away from the target), up of the located actor,
-                                           in units [ASSUMED: the shots' camera NIFs are not converted] */
-} OskCamShot;
-typedef struct OskCamPath { const OskCamShot *shots; u32 count; } OskCamPath;
-typedef enum OskCamPathId {
-    OSK_CAMPATH_NONE = 0, OSK_CAMPATH_MELEE_FRONT, OSK_CAMPATH_MELEE_LEFT, OSK_CAMPATH_MELEE_RIGHT, OSK_CAMPATH_RANGED,
-    OSK_CAMPATH_MAGIC, OSK_CAMPATH_PLAYER_DEATH, OSK_CAMPATH_COUNT
-} OskCamPathId;
-const OskCamPath *osk_combat_cam_path(OskCamPathId id); /* the Skyrim.esm shots (KillCam_*, RangedKill*, PlayerDeathDefault*) */
-
-#define OSK_KILLMOVE_MAX_S 10.f /* fKillMoveMaxDuration */
-typedef struct OskKillcam {
-    u8 active, hit, done, path_id;
-    u32 shot;
-    const OskCamPath *path;
-    f32 shot_t, total_t;
-    f32 eye[3], look[3];            /* smoothed camera */
-    f32 global_time, player_time, target_time; /* multipliers for this frame (1 when inactive) */
-    u32 target_ref;
-} OskKillcam;
-typedef struct OskKillcamIn {
-    f32 dt;                         /* real seconds (not slowed) */
-    f32 attacker[3], target[3], projectile[3]; /* chest positions */
-    u8 hit;                         /* the blow / arrow has landed */
-    u8 finished;                    /* the killmove animation is over */
-    u8 projectile_valid, pad;
-} OskKillcamIn;
-static inline int osk_killcam_active(const OskKillcam *k) { return k->active; } /* the only cost without a kill cam */
-void osk_killcam_start(OskKillcam *k, const OskCamPath *path, u32 target_ref, const f32 eye[3], const f32 look[3]);
-/* 1 while the camera is the kill cam's (eye / look / time multipliers are valid). */
-int osk_killcam_update(OskKillcam *k, const OskKillcamIn *in);
-void osk_killcam_stop(OskKillcam *k);
 
 #ifdef __cplusplus
 }

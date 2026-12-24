@@ -13,6 +13,9 @@
 #include <osk/types.h>
 
 #define OSK_FPCAM_KEY_PATH "anim/fpcam.bin"
+/* the same payload in killmoves.osk (`osk-anim killcam`): the cameras that show a finishing move, by their NIF's path, beside the one it
+ * goes with, turned from its aim; "<path>#fov": x is half the picture's height one unit ahead */
+#define OSK_KILLCAM_KEY_PATH "anim/killcam.bin"
 #define OSK_FPCAM_MAGIC OSK_FOURCC('O', 'S', 'K', 'F')
 #define OSK_FPCAM_VERSION 1u
 

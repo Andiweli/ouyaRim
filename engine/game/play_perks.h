@@ -33,7 +33,8 @@ int osk_pperk_graph_variable(const OskPerkOwner *o, const char *name);
 /* "Filter Activation" (74): 1 = the target cannot be activated at all (no label, no default action). */
 int osk_pperk_activation_blocked(const OskPerkOwner *o, u32 target);
 /* "Activate" (14): the extra choices, in order; at most cap into out, returns how many there are. entry->label is the 'STRP'
- * text, entry->form the spell, entry->stage_or_flags bit 0 = it runs at once in place of the default action. */
+ * text, entry->form the spell, entry->stage_or_flags bit 0 = it runs at once in place of the default action, entry->value[1]
+ * its script fragment's index. */
 u32 osk_pperk_activate_choices(const OskPerkOwner *o, u32 target, const OskPerkActive **out, u32 cap);
 /* "Set Activate Label" (81): 'STRP' offset of the verb, 0 = the target's own. */
 OskRecStr osk_pperk_activate_label(const OskPerkOwner *o, u32 target);

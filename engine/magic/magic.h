@@ -32,6 +32,7 @@
 #include "combat/combat.h"
 #include <osk/records_ext.h>
 #include <osk/records_magic.h>
+#include <osk/utf8.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -190,7 +191,7 @@ struct OskMagicHazardDef;
 
 typedef struct OskMagicSpell {
     u32 form_id;
-    char name[32];
+    char name[OSK_NAME_LEN];
     u8 type, cast_type, delivery, fx;
     u32 equip;               /* ETYP form (OSK_EQUP_*) */
     u32 flags;
@@ -248,7 +249,7 @@ typedef struct OskMagicHazardDef {
 #define OSK_MAGIC_FOOT 22.f /* fMagicUnitsPerFoot: an effect's area is in feet */
 typedef struct OskMagicShout {
     u32 form_id;
-    char name[32];
+    char name[OSK_NAME_LEN];
     char words[3][16];
     f32 recovery[3];
     OskMagicSpell spells[3];
@@ -281,7 +282,7 @@ enum {
 typedef struct OskMagicTargetInfo {
     OskActorValues *av;      /* live values (modified in place) */
     f32 resist[OSK_MAGIC_RES_COUNT]; /* percent */
-    u8 dead, essential, type_flags, pad_t;
+    u8 dead, essential /* 2: protected, dies by the player's hand only */, type_flags, pad_t;
     f32 absorb_chance;       /* Spell Absorption % (0..100; AV AbsorbChance) */
     f32 level;               /* actor level for Illusion/Turn Undead/Banish caps (0 = level 1) */
     /* appended: the target's own perk entries ("Mod Incoming Spell Magnitude" / "Duration"), NULL = none. The player's are the
@@ -318,7 +319,7 @@ typedef enum OskMagicSpecialKind {
     OSK_MSPEC_DISPEL,
     OSK_MSPEC_CURE,          /* archetype = CURE_DISEASE / CURE_POISON / CURE_PARALYSIS */
     OSK_MSPEC_HAZARD,        /* TargetLocation / Rune / SpawnHazard */
-    OSK_MSPEC_CLOAK_TICK,
+    OSK_MSPEC_CLOAK_TICK,    /* a cloak reaches the event's actor: cast `assoc` on it from `caster`, `magnitude` seconds of it */
     OSK_MSPEC_SCRIPT,
     /* appended */
     OSK_MSPEC_DISARM,        /* the target drops its weapon (its level is within the magnitude) */
@@ -648,6 +649,8 @@ typedef struct OskMagic {
         u32 who;                    /* 2: the capsule's id */
     } npc_flash[OSK_MAGIC_NPC_FLASH]; /* bolts NPCs let go: t = seconds still seen */
 } OskMagic;
+/* The player's fire-and-forget spell landing on `id` now would take the last of its health (what burns on is not counted). */
+int osk_magic_would_kill(OskMagic *m, const OskMagicSpell *s, int dual, u32 id);
 #define OSK_MAGIC_NIGHT_EYE_FADE_S 0.5f
 
 void osk_magic_init(OskMagic *m, const OskMagicHooks *hooks, const OskMagicGmst *g);

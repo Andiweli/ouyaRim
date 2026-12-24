@@ -8,6 +8,7 @@
 #include <map>
 #include <mutex>
 #include <tuple>
+#include <utility>
 #ifdef _WIN32
 #include <windows.h>
 
@@ -226,9 +227,12 @@ struct Attempt {
     }
 };
 
-// Header -> the rate that decoded such files. An archive's voices share one header, so only the first files search.
+// A header to try: bit rate (0: the file as it is) and WMAv2 flags (0: ffmpeg's own).
+using Header = std::pair<u32, u16>;
+
+// Header -> the one that decoded such files. An archive's voices share one header, so only the first files search.
 std::mutex g_rate_mutex;
-std::map<std::tuple<u32, u32, u32, u32>, u32> g_rate;
+std::map<std::tuple<u32, u32, u32, u32>, Header> g_rate;
 
 }  // namespace
 
@@ -244,17 +248,18 @@ bool ffmpeg_decode_xwm(const std::string &ffmpeg, const u8 *data, size_t size, P
         return false;
     }
     const auto key = std::make_tuple(info.rate, info.channels, info.block_align, info.avg_bytes);
-    u32 known = 0;
+    Header known{0, 0};
     {
         std::lock_guard<std::mutex> lock(g_rate_mutex);
         if (auto it = g_rate.find(key); it != g_rate.end()) known = it->second;
     }
     // The file as it is first (rate 0), then under the other rates; the first clean decode wins. A wrong rate has no
     // chance of a clean one: every packet's bit offsets and code tables depend on it.
-    std::vector<u32> rates{0};
-    for (u32 r : xwm_repair_rates(info)) rates.push_back(r);
-    if (info.avg_bytes) rates.push_back(info.avg_bytes * 8);  // as it is, but under a clean header
-    if (known) {
+    std::vector<Header> rates{{0, 0}};
+    if (const u16 flags2 = xwm_flags2(info); flags2 && info.avg_bytes) rates.push_back({info.avg_bytes * 8, flags2});
+    for (u32 r : xwm_repair_rates(info)) rates.push_back({r, 0});
+    if (info.avg_bytes) rates.push_back({info.avg_bytes * 8, 0});  // as it is, but under a clean header
+    if (known.first) {
         rates.erase(std::remove(rates.begin(), rates.end(), known), rates.end());
         rates.insert(rates.begin(), known);
     }
@@ -262,8 +267,9 @@ bool ffmpeg_decode_xwm(const std::string &ffmpeg, const u8 *data, size_t size, P
     bool found = false;
     for (size_t i = 0; i < rates.size() && !found; i++) {
         Attempt a;
-        if (rates[i]) {
-            const std::vector<u8> copy = xwm_with_rate(info, rates[i]);
+        const u32 rate = rates[i].first;
+        if (rate) {
+            const std::vector<u8> copy = xwm_with_rate(info, rate, rates[i].second);
             a.ran = run_ffmpeg(ffmpeg, copy.data(), copy.size(), a.bytes, a.log, &a.spawn_err);
         } else {
             a.ran = run_ffmpeg(ffmpeg, data, size, a.bytes, a.log, &a.spawn_err);
@@ -272,15 +278,15 @@ bool ffmpeg_decode_xwm(const std::string &ffmpeg, const u8 *data, size_t size, P
             if (err) *err = a.spawn_err;
             return false;
         }
-        if (!rates[i]) first = a;
+        if (!rate) first = a;
         if (a.clean(info)) {
             found = true;
-            if (rates[i] && rates[i] != known) {
+            if (rate && rates[i] != known) {
                 std::lock_guard<std::mutex> lock(g_rate_mutex);
                 g_rate[key] = rates[i];
             }
             best = std::move(a);
-        } else if ((!rates[i] || rates[i] == info.measured_bps) && a.whole(info) &&
+        } else if ((!rate || rate == info.measured_bps) && a.whole(info) &&
                    (!best.ran || a.messages() < best.messages())) {
             best = std::move(a);
         }

@@ -23,7 +23,7 @@ The scripts and pictures stay on the development machine (the pictures show Skyr
 | Staffs | Seen | a_fight | |
 | Weapon + spell, spell + spell | Seen | bl_equip | |
 | Torch in hand | Seen | m_torch | |
-| Being hurt, dying, coming back | Seen | a_fight | |
+| Being hurt, dying (its camera, limp body, slow motion), coming back | Seen | a_fight, dv1 | |
 | **Magic** | | | |
 | Flames, Sparks, Frostbite, bolts, Ice Storm, walls, runes, cloaks | Seen | a_magic, a_magic2, t_rune | runes and cloaks compared with the original side by side |
 | Healing, wards | Seen | heal, a_magic | |
@@ -78,6 +78,9 @@ The scripts and pictures stay on the development machine (the pictures show Skyr
 | Dragon fight, its soul | Seen | g_drag | |
 | Enemies' fights and guards | Seen | f_fight | |
 | The screen when hit, near an explosion, with little health | Seen | n_flash, n_low, l_blur, blood | |
+| Coming too near giants, wolves, horkers, a bandit camp: they threaten first, then attack | Seen | th_v | three rings, 15 s in the middle one |
+| Finishing moves: persons, draugr, Falmer, beasts, giants, dragons, beheading | Seen | s_km1, s_km2, s_km4, dv2 | through his own eyes a third of the time (fp1); people use them on the player too (kf2); creatures do not, as in the game |
+| The arrow or spell that ends a fight: the camera flies with it, circles the dead one | Seen | ak2 | arrows stay in the body as it falls |
 | Vampirism: caught, turned, in the sun | Seen | j_vamp, k_vamp | |
 | **The land** | | | |
 | Rain, snow, storms, how they come and go | Seen | s_rain | |

@@ -1,6 +1,8 @@
 /* See rec_lookup.h (Agent G1). */
 #include "game/rec_lookup.h"
 
+#include <osk/utf8.h>
+
 #include <osk/hash.h>
 #include <osk/records_ext.h>
 #include <osk/records_ui.h>
@@ -163,6 +165,7 @@ int osk_rec_lookup_str(const OskRecLookup *pool, u32 off, char *out, u32 cap) {
     u32 n = e->size - at < cap - 1 ? e->size - at : cap - 1;
     const int ok = rec_read(pool, at, out, n);
     out[ok ? n : 0] = 0;
+    osk_utf8_trim(out);
     return ok;
 }
 

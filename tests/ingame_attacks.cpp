@@ -30,6 +30,7 @@ void ig_attacks(const std::string &data) { // 25
         const f32 p[3] = {at.x - 700.f, at.y, at.z + 60.f}; // (north of there lies a boulder)
         const u32 r = osk_quest_spawn(ig_qs(), k.base, p, 3.14159f, 0);
         std::map<std::string, int> seen;
+        osk_quest_actor_combat_state(ig_qs(), r, 0x14u, 1); // (a giant would only threaten for a while)
         const char *clip = nullptr, *was = nullptr;
         f32 t = 0.f, far = 0.f, from = 0.f, blows = 0.f;
         u32 hits = 0;
@@ -50,6 +51,45 @@ void ig_attacks(const std::string &data) { // 25
         for (auto &e : seen) all += (all.empty() ? "" : ", ") + e.first + " x" + std::to_string(e.second);
         IG_CHECK(seen.size() >= k.clips && hits > 0, "%s: %s; %u blows land", k.what, all.c_str(), hits);
         IG_CHECK(!k.leaps || far > 40.f, "%s: a blow carries it %.0f units on", k.what, (double)far);
+        ig_console("killall"), ig_idle(40);
+    }
+}
+
+// Who only minds who comes near (AIDT's three radii) threatens first: a giant 600 off (750 is its middle ring) three times in
+// 10 seconds, with its own clip, and comes after 15; one at 900 for ever; a bandit before a camp says so. A blow in the air is enough.
+void ig_threats(const std::string &data) { // 31
+    const IgV3 at = {4000.f, -20000.f, -5215.f};
+    if (!ig_boot(data, IG_TAMRIEL, at, 0.f, 13.f)) { IG_CHECK(false, "the game starts in the hills"); return; }
+    ig_until(900, ig_arrived), ig_idle(60);
+    ig_console("tgm"), ig_console("killall"), ig_read_boxes(true);
+    const struct { u32 base; f32 off, wait; bool swings; f32 from, to; const char *what; } kTries[] = {
+        {0x00023AAEu, 600.f, 25.f, false, 14.f, 18.f, "a giant 600 off"},
+        {0x00023AAEu, 900.f, 25.f, false, -1.f, 0.f, "a giant 900 off"},
+        {0x00023AAEu, 250.f, 6.f, false, 0.f, 1.5f, "a giant 250 off"},
+        {0x000B6FCDu, 700.f, 25.f, false, 14.f, 18.f, "a bandit of a camp 700 off"},
+        {0x000B6FCDu, 700.f, 14.f, true, 6.5f, 9.f, "a bandit of a camp, a sword swung at 7 s"},
+    };
+    ig_arm(IG_SWORD);
+    for (const auto &k : kTries) {
+        ig_stand(at, -1.57f);
+        const f32 p[3] = {at.x - k.off, at.y, at.z + 60.f}; // (north of there lies a boulder)
+        const u32 r = osk_quest_spawn(ig_qs(), k.base, p, 1.57f, 0);
+        f32 began = -1.f, came = -1.f;
+        u32 threats = 0;
+        for (int i = 0; i < (int)(k.wait * 30.f) && r && came < 0.f; i++) {
+            const OskCombatant *c = osk_combatant_get(r);
+            const f32 before = c ? c->threat_t : 0.f, t = began < 0.f ? 0.f : (f32)i / 30.f - began;
+            OskInput in{};
+            if (k.swings && t > 7.f && t < 7.2f) in.buttons = OSK_BTN_R, in.pressed = t < 7.04f ? (u32)OSK_BTN_R : 0u;
+            ig_step(in);
+            c = osk_combatant_get(r);
+            if (!c) continue;
+            if (began < 0.f && (c->threatens || c->flags & OSK_CBT_F_IN_COMBAT)) began = (f32)i / 30.f;
+            threats += c->threatens && c->threat_t < before;
+            if (c->flags & OSK_CBT_F_IN_COMBAT) came = (f32)i / 30.f - began;
+        }
+        const bool ok = k.from < 0.f ? came < 0.f && threats >= 4 : came >= k.from && came <= k.to;
+        IG_CHECK(ok, "%s: %u threats, attacks after %.1f s (-1: never)", k.what, threats, (double)came);
         ig_console("killall"), ig_idle(40);
     }
 }

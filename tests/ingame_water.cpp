@@ -4,7 +4,8 @@
 //   - who can swim in Skyrim.esm (RACE DATA 0x40) swims: a wolf, a bear, a bandit; a draugr and a mudcrab walk on the bottom
 //   - people do not strike in the water, a wolf does
 //   - he walks out at the shore
-// and in Ilinalta's Deep the placed water (an activator with a water type) counts, through no floor.
+// and in Ilinalta's Deep the placed water (an activator with a water type) counts, through no floor; that of Irkngthand
+// only while its marker is enabled.
 #include "ingame_harness.h"
 
 static const f32 LAKE = 600.f;
@@ -90,4 +91,14 @@ void ig_water(const std::string &data) {
         for (u32 i = 0; i < n; i++) there |= std::fabs(s[i] + 4626.4f) < 1.f;
         IG_CHECK(there, "the placed water of cell 000151F2 is known (%u surfaces)", (unsigned)n);
     } else IG_CHECK(false, "into cell 000151F2");
+
+    // Irkngthand: the water before Mercer's door is there only once the quest lets it in
+    const f32 gate[3] = {11008.f, 13000.f, -6980.f};
+    if (ig_travel(0, 0x000527F2u, {gate[0], gate[1], gate[2]}, 0.f)) {
+        const auto wet = [&] { f32 s[8]; u32 open = 0; return osk_world_water_surfaces(nullptr, gate[0], gate[1], s, &open); };
+        IG_CHECK(!wet(), "no water before the door yet");
+        ig_console("8f1e7.enable");
+        ig_idle(40);
+        IG_CHECK(wet() == 1u, "the quest's marker lets it in");
+    } else IG_CHECK(false, "into cell 000527F2");
 }

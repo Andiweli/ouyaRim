@@ -126,6 +126,7 @@ static const std::map<u32, std::vector<Field>> &fields() {
                              FA(OskRecRace, movt, 'X', 6), FX(OskRecRace, skin), FX(OskRecRace, armor_race),
                              FA(OskRecRace, skill_boosts, 'B', 14), FE(OskRecRace, keywords, 1), FE(OskRecRace, spells, 1),
                              FA(OskRecRace, voice, 'X', 2)}},
+        {fourcc_of("AGRO"), {FH(OskRecAggro, warn), FH(OskRecAggro, warn_attack), FH(OskRecAggro, attack)}},
         {fourcc_of("NPC_"), {FS(OskRecNpc, name), FS(OskRecNpc, short_name), FX(OskRecNpc, race), FX(OskRecNpc, klass),
                              FX(OskRecNpc, acbs_flags), FSH(OskRecNpc, level), FH(OskRecNpc, calc_min_level), FH(OskRecNpc, calc_max_level),
                              FH(OskRecNpc, speed_mult), FSH(OskRecNpc, magicka_offset), FSH(OskRecNpc, stamina_offset),

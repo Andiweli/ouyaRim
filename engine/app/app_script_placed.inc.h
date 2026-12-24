@@ -21,6 +21,7 @@ static struct { ScriptPlaced e[SPL_MAX]; u32 arts, world, cell, at; int all; } s
 static void spl_free(ScriptPlaced *p) {
     if (p->res) osk_res_release(p->res);
     if (p->art) osk_art_stop(p->art), s_spl.arts--;
+    prop_pad_placed(p->t.ref, p->t.base, p->key, p->m, 0);
     memset(p, 0, sizeof *p);
 }
 static void spl_reset(void) {
@@ -57,6 +58,8 @@ static void spl_new(ScriptPlaced *p, const OskQuestThing *t) {
         if (s_spl.arts < SPL_ARTS && (p->art = osk_art_start(p->key, p->m, 0.f, NULL)) != 0) s_spl.arts++;
     } else p->res = osk_res_mesh_acquire(p->key, 1e5f);
     p->fall = p->type == OSK_WTARGET_ITEM && p->res ? 60 : 0;
+    prop_pad_placed(t->ref, t->base, p->key, p->m, 1);
+    if (p->type != OSK_WTARGET_ITEM) osk_quest_vm_attach_on_demand(&(OskQuestVmUser){osk_quest_app_sys()}, osk_quest_vm(osk_quest_app_sys()), t->ref, 0); /* its scripts begin with it */
     OSK_LOGI("app: script-placed %08x of %08x at %.0f %.0f %.0f: %s", (unsigned)t->ref, (unsigned)t->base, (double)t->pos[0], (double)t->pos[1], (double)t->pos[2],
              p->art ? "effect" : p->res ? "mesh" : "no slot");
 }

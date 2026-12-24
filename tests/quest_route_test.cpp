@@ -246,6 +246,15 @@ static void test_synthetic() {
     CHECK(at(0, TUNNEL, 0, 0, 0).door == FRONT_W);
     osk_q_route_budget(~0u);
 
+    // on his way to one of two exits he is not turned back half way, whatever else opens in the meantime (Black-Briar Lodge)
+    player(0, TUNNEL, 100, 0, 0);
+    CHECK(at(WORLD, 0, 15000, 2900, 0, 0, 0x5001).door == TUNNEL_W);
+    osk_quest_ref_set_locked(g_qs, W_MINE, 1);
+    osk_quest_ref_set_locked(g_qs, W_MINE, 0);
+    player(0, TUNNEL, 400, 0, 0);
+    CHECK(at(WORLD, 0, 15000, 2900, 0, 0, 0x5001).door == TUNNEL_W);
+    CHECK(at(WORLD, 0, 15000, 2900, 0, 0, 0x5002).door == TUNNEL_W2); // (another marker, seen from there first)
+
     // an older quest_ai.osk has no regions: the doors still lead there
     t.dnav = t.rgnr = t.rgnp = nullptr;
     player(WORLD, 0, 100, 0, 0);

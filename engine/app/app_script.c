@@ -301,6 +301,11 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             const f32 p[3] = {F->player_pos[0], F->player_pos[1] + 150.f, F->player_pos[2]};
             printf("script: cast %08x: %d effects\n", q, app_magic_cast_now(q, p));
         }
+        else if (!strcmp(cmd, "casts")) { /* REF SPEL */
+            u32 ref = 0;
+            sscanf(a, "%x %x", &ref, &q);
+            osk_app_test_cast(ref, q);
+        }
         else if (!strcmp(cmd, "explode")) { /* EXPL AHEAD [UP] */
             v[0] = 400.f;
             sscanf(a, "%x %f %f", &q, &v[0], &v[1]);
@@ -347,6 +352,32 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             int hand = 0;
             sscanf(a, "%x %d", &q, &hand);
             printf("script: equip %08x into hand %d: %d\n", q, hand, osk_inv_equip_hand(q, hand, 1));
+        } else if (!strcmp(cmd, "finish")) { /* NAME|- [CAMERA] */
+            char move[48] = "-";
+            int cam = -1;
+            sscanf(a, "%47s %d", move, &cam);
+            osk_app_finish_with(move, cam);
+        } else if (!strcmp(cmd, "strike")) { /* goes up to the nearest living one and strikes, until a finishing move begins */
+            if (osk_app_finishing() || (SC.waited > (living_body(F->player_pos).dragon ? 60.f : 12.f))) printf("script: %s\n", osk_app_finishing() ? "struck" : "NO finishing move");
+            else {
+                const f32 t = fmodf(SC.waited, 1.f);
+                const OskActorState him = living_body(F->player_pos);
+                const f32 far = him.ref_id ? hypotf(F->player_pos[0] - him.pos[0], F->player_pos[1] - him.pos[1]) : 0.f;
+                if (him.ref_id && him.dragon) { /* down with it, and to its head */
+                    osk_actors_dragon_rend(him.ref_id, 60.f);
+                    const int down = osk_actors_can_pair(him.ref_id);
+                    if (t < dt && down) {
+                        const f32 at[3] = {him.pos[0] + sinf(him.heading) * 420.f, him.pos[1] + cosf(him.heading) * 420.f, him.pos[2] + 10.f};
+                        osk_app_teleport(at, him.heading + 3.14159265f);
+                    }
+                    if (down && far < 500.f && t >= 0.8f && t < 0.8f + dt) SC.press = OSK_BTN_R;
+                } else if (him.ref_id && t < dt && far > 125.f) {
+                    const f32 w = atan2f(F->player_pos[0] - him.pos[0], F->player_pos[1] - him.pos[1]);
+                    osk_app_teleport((f32[3]){him.pos[0] + sinf(w) * 95.f, him.pos[1] + cosf(w) * 95.f, him.pos[2] + 10.f}, w + 3.14159265f);
+                } else if (him.ref_id && t < 0.4f) osk_app_test_aim((f32[3]){him.pos[0], him.pos[1], him.pos[2] + 60.f});
+                else if (t < 0.4f + dt) SC.press = OSK_BTN_R;
+                return 0;
+            }
         } else if (!strcmp(cmd, "spell")) { /* HAND (0 left, 1 right) SPEL, 0: none */
             int hand = 1;
             sscanf(a, "%d %x", &hand, &q);

@@ -231,8 +231,9 @@ static void fights() {
         bool on = false;
         for (int k = 0; k < 8 && !on; k++) {
             const f32 h = (f32)k * (f32)M_PI / 4.f;
+            osk_actors_get(s_killed, &d); // (it is still falling)
             ig_stand({d.pos[0] - std::sin(h) * 90.f, d.pos[1] - std::cos(h) * 90.f, d.pos[2] + 10.f}, h);
-            on = ig_aim({d.pos[0], d.pos[1], d.pos[2] + 10.f}, 30) == s_killed;
+            for (int up = 10; up <= 40 && !on; up += 15) on = ig_aim({d.pos[0], d.pos[1], d.pos[2] + (f32)up}, 30) == s_killed; // (its middle may lie a little under the floor)
         }
         IG_CHECK(on && osk_app_item_info()->target_type == OSK_WTARGET_CORPSE, "the dead draugr can be searched (\"%s\")", ig_prompt().c_str());
         if (on) {
@@ -671,10 +672,48 @@ static void as_new() {
     IG_CHECK(osk_quest_location_shows_cleared(ig_qs(), LOCATION), "it was cleared once, and the map says so for good");
 }
 
+// Dust falls from the barrow's roof as long as the player is there: each emitter's OnLoad is a loop that its OnUnload ends.
+// Without that event every visit left them all behind, and no script of the game had a thread left after some hours.
+static void visits() {
+    const auto threads = [] {
+        OskScriptStats s{};
+        osk_script_stats(osk_quest_app_vm(), &s);
+        return s.stacks_live;
+    };
+    const IgV3 out = {23260.f, -44476.f, -8.f}, in = {5460.f, -1320.f, -390.f};
+    IG_CHECK(ig_travel(0, 0x371DE, in, 0.f), "the barrow loads");
+    ig_idle(300);
+    const u32 inside = threads();
+    IG_CHECK(ig_travel(IG_TAMRIEL, 0, out, 0.f), "out");
+    ig_idle(1200); // the longest wait of the dust is thirty seconds
+    const u32 outside = threads();
+    IG_CHECK(outside < inside, "its scripts end once the player is gone (%u threads there, %u outside)", inside, outside);
+    for (int i = 0; i < 4; i++) {
+        IG_CHECK(ig_travel(0, 0x371DE, in, 0.f), "in again");
+        ig_idle(120);
+        IG_CHECK(ig_travel(IG_TAMRIEL, 0, out, 0.f), "out again");
+        ig_idle(30);
+    }
+    ig_idle(1200);
+    IG_CHECK(threads() <= outside + 2, "four more visits leave nothing behind (%u threads, %u before)", threads(), outside);
+    // a saved game made in there: the loops go on, they don't begin twice
+    IG_CHECK(ig_travel(0, 0x371DE, in, 0.f), "in once more");
+    ig_idle(300);
+    const u32 there = threads();
+    for (int i = 0; i < 4; i++) {
+        const std::vector<u8> img = ig_save();
+        const u32 done = ig_frame()->transitions_done;
+        IG_CHECK(osk_app_load_state(img.data(), (u32)img.size()) == OSK_OK && ig_settle(done), "saved and loaded");
+        ig_idle(300);
+    }
+    IG_CHECK(threads() <= there + 3, "saved and loaded four times: %u threads, %u before", threads(), there);
+}
+
 void ig_dungeon(const std::string &data) {
     if (!ig_boot(data, IG_TAMRIEL, {23260.f, -44476.f, -8.f}, 2.3f, 12.f)) { IG_CHECK(false, "the engine starts"); return; }
     if (const char *only = std::getenv("OSK_INGAME_ONLY")) // one part by itself, while working on it
-        if (!std::strcmp(only, "claw")) { claw_door(); ig_shutdown(); return; }
+        if (!std::strcmp(only, "visits")) { visits(); ig_shutdown(); return; }
+        else if (!std::strcmp(only, "claw")) { claw_door(); ig_shutdown(); return; }
         else if (!std::strcmp(only, "standins")) { stand_ins(); ig_shutdown(); return; }
         else if (!std::strcmp(only, "anew")) { as_new(); ig_shutdown(); return; }
         else if (!std::strcmp(only, "karthspire")) { karthspire(); ig_shutdown(); return; }
@@ -697,4 +736,5 @@ void ig_dungeon(const std::string &data) {
     karthspire();
     anew(), stand_ins();
     anew(), as_new();
+    anew(), visits();
 }

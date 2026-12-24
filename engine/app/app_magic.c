@@ -79,7 +79,7 @@ static const u32 kPlayerFallback[] = {SPL_FLAMES, SPL_HEALING};
 #define APP_MAGIC_CHUNK_ABLP OSK_FOURCC('A', 'B', 'L', 'P')
 #define APP_MAGIC_ABLP_VER 1u
 #define SHOUT_TAP_S 0.25f   /* SQUARE shorter than this = draw / sheathe */
-#define RES_CACHE 48
+#define RES_CACHE 96 /* more than OSK_MAGIC_MAX_TARGETS: nobody in sight loses his place to another in sight */
 
 typedef struct AppMagicAblpSave {
     u32 version;
@@ -178,7 +178,7 @@ static struct {
     int menu, menu_sel;
     /* NPC resistances (race + NPC ability spells), by actor ref */
     /* T-P4: NPC_ spell lists are outside the resident NPC_ rows: streamed on first sight (was 1 sync read) */
-    struct { u32 ref; f32 res[OSK_MAGIC_RES_COUNT]; OskStreamId sid; u32 forms[24]; u32 race_k; u8 pending, type, forms_n, pad_rc; f32 level;
+    struct { u32 ref; f32 res[OSK_MAGIC_RES_COUNT]; OskStreamId sid; u32 forms[24]; u32 race_k; u8 pending, type, forms_n, pad_rc; f32 level; u32 seen;
              f32 regen[APP_MAGIC_REGEN_AVS]; /* what its race and own abilities do to the regen AVs (app_magic_npc_regen) */ } rc[RES_CACHE];
     u32 rc_n;
     u32 cap_npc[OSK_MAGIC_MAX_TARGETS], cap_ref[OSK_MAGIC_MAX_TARGETS], cap_n;
@@ -263,6 +263,24 @@ int app_magic_npc_regen(u32 ref, f32 out[APP_MAGIC_REGEN_AVS]) {
     return 1;
 }
 
+/* The abilities scripts gave somebody (AddSpell: a ghost's resistances) count beside those he was made with. */
+void app_magic_npc_added(u32 ref) {
+    const int i = rc_find(ref);
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (i < 0 || M.rc[i].pending || !qs) return; /* (when his own are known) */
+    u32 sp[8];
+    const u32 n = osk_quest_added_spells(qs, ref, sp, 8);
+    for (u32 k = 0; k < n; k++) {
+        u32 f = 0;
+        while (f < M.rc[i].forms_n && M.rc[i].forms[f] != sp[k]) f++;
+        if (f < M.rc[i].forms_n || f >= OSK_ARRAY_COUNT(M.rc[i].forms)) continue;
+        M.rc[i].forms[M.rc[i].forms_n++] = sp[k];
+        f32 g[APP_MAGIC_REGEN_AVS];
+        osk_magic_resist_from_spells(&M.data, &sp[k], 1, M.rc[i].res);
+        regen_from_spells(&sp[k], 1, g);
+        for (u32 a = 0; a < APP_MAGIC_REGEN_AVS; a++) M.rc[i].regen[a] += g[a];
+    }
+}
 f32 app_magic_player_regen_av(s32 skyrim_av) { return app_magic_av_bonus_own(skyrim_av); }
 
 static const f32 *npc_resist(u32 ref) {
@@ -277,12 +295,13 @@ static void npc_list_done(void *user, OskStreamId id, OskResult r, void *dst, u3
     if (slot >= RES_CACHE || M.rc[slot].sid != id || !M.rc[slot].pending) return; /* slot reused: buffer is in M */
     M.rc[slot].sid = 0;
     M.rc[slot].pending = 0;
-    if (r != OSK_OK) return;
+    if (r != OSK_OK) { app_magic_npc_added(M.rc[slot].ref); return; }
     u32 kn = size / 4u, k = M.rc[slot].race_k;
     memmove(M.rc[slot].forms + kn, M.rc[slot].forms + 12, k * 4u); /* [npc list | race list] */
     M.rc[slot].forms_n = (u8)(kn + k);
     if (kn + k) osk_magic_resist_from_spells(&M.data, M.rc[slot].forms, kn + k, M.rc[slot].res);
     regen_from_spells(M.rc[slot].forms, kn + k, M.rc[slot].regen);
+    app_magic_npc_added(M.rc[slot].ref);
 }
 
 /* ActorType* keywords (Skyrim.esm KYWD) -> the creature bits spell conditions ask for */
@@ -301,10 +320,17 @@ static u32 type_of_keywords(const u32 *kw, u32 n) {
 }
 
 static void npc_resist_cache(u32 ref, u32 npc_id) { /* first sight, at most once per ref */
-    if (rc_find(ref) >= 0 || !M.data.ok) return;
-    u32 slot = M.rc_n < RES_CACHE ? M.rc_n++ : (ref % RES_CACHE);
+    const int known = rc_find(ref);
+    if (known >= 0) M.rc[known].seen = M.frame;
+    if (known >= 0 || !M.data.ok) return;
+    u32 slot = 0;
+    if (M.rc_n < RES_CACHE) slot = M.rc_n++;
+    else
+        for (u32 i = 1; i < RES_CACHE && M.rc[slot].ref; i++) /* a free one, or whoever was out of sight the longest */
+            if (!M.rc[i].ref || (s32)(M.rc[i].seen - M.rc[slot].seen) < 0) slot = i;
     if (M.rc[slot].pending && M.rc[slot].sid && osk_stream_cancel(M.rc[slot].sid) == 0) return; /* read running into it */
     M.rc[slot].ref = ref;
+    M.rc[slot].seen = M.frame;
     M.rc[slot].pending = 0;
     M.rc[slot].sid = 0;
     memset(M.rc[slot].res, 0, sizeof M.rc[slot].res);
@@ -358,6 +384,7 @@ static void npc_resist_cache(u32 ref, u32 npc_id) { /* first sight, at most once
     M.rc[slot].forms_n = (u8)k;
     if (k) osk_magic_resist_from_spells(&M.data, forms, k, M.rc[slot].res);
     regen_from_spells(forms, k, M.rc[slot].regen);
+    app_magic_npc_added(ref);
 }
 
 static int h_has_perk(void *user, u32 perk) {
@@ -385,7 +412,7 @@ static int h_target(void *user, u32 id, OskMagicTargetInfo *out) {
     const f32 *r = npc_resist(id);
     if (r) memcpy(out->resist, r, sizeof out->resist);
     out->dead = (c->flags & OSK_CBT_F_DEAD) != 0;
-    out->essential = (c->flags & OSK_CBT_F_ESSENTIAL) != 0;
+    out->essential = c->flags & OSK_CBT_F_ESSENTIAL ? 1 : c->flags & OSK_CBT_F_PROTECTED ? 2 : 0;
     const int ri = rc_find(id);
     if (ri >= 0) out->type_flags = M.rc[ri].type;
     if (M.actor_flags) out->type_flags |= (u8)M.actor_flags(id);
@@ -545,10 +572,38 @@ static void script_effect(u32 id, const OskMagicSpecialEvent *e) {
     }
 }
 
+/* Whom the cloaks up now reach (Flame Cloak, an atronach's heat): the cloak's own spell is cast on them after the module's
+ * update. `last`: a contact that goes on is no new one to the spell's scripts. */
+static struct { u32 caster, spell, target; f32 share, last, pos[3]; u8 due; } s_cloak[24];
+static void cloak_reaches(u32 id, const OskMagicSpecialEvent *e) {
+    u32 at = 0;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(s_cloak); i++) {
+        if (s_cloak[i].caster == e->caster && s_cloak[i].spell == e->assoc && s_cloak[i].target == id) { at = i; break; }
+        if (s_cloak[i].last > s_cloak[at].last) at = i; /* the one longest out of reach */
+    }
+    if (s_cloak[at].caster != e->caster || s_cloak[at].spell != e->assoc || s_cloak[at].target != id)
+        s_cloak[at].caster = e->caster, s_cloak[at].spell = e->assoc, s_cloak[at].target = id, s_cloak[at].last = 1e6f;
+    s_cloak[at].share = e->magnitude, s_cloak[at].due = 1;
+    memcpy(s_cloak[at].pos, e->pos, sizeof e->pos);
+}
+static void cloaks_frame(f32 dt) {
+    static OskMagicSpell s;
+    const f32 dir[3] = {0.f, 1.f, 0.f};
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(s_cloak); i++) {
+        if (s_cloak[i].last < 1e6f) s_cloak[i].last += dt;
+        if (!s_cloak[i].due) continue;
+        s_cloak[i].due = 0;
+        if (s_cloak[i].spell && (s.form_id == s_cloak[i].spell || osk_magic_load_spell(&M.data, s_cloak[i].spell, &s)))
+            osk_magic_apply_spell_from(&M.m, &s, s_cloak[i].caster, s_cloak[i].target, s_cloak[i].share, s_cloak[i].pos, dir, s_cloak[i].last > 1.f);
+        s_cloak[i].last = 0.f;
+    }
+}
+
 static void h_special(void *user, u32 id, const OskMagicSpecialEvent *e) {
     (void)user;
     if (!e) return;
     switch (e->kind) {
+    case OSK_MSPEC_CLOAK_TICK: cloak_reaches(id, e); break;
     case OSK_MSPEC_SCRIPT: script_effect(id, e); break;
     case OSK_MSPEC_SUMMON:
         OSK_LOGI("magic: summon of %08x by spell %08x %s (%.0f s)", (unsigned)e->assoc, (unsigned)e->spell, e->active ? "begins" : "ends",
@@ -1317,6 +1372,22 @@ static void equip(int hand, int idx) {
     OSK_LOGI("magic: %s hand = %s", two ? "both" : hand ? "right" : "left", idx >= 0 ? M.spells[idx].name : (hand ? "sword" : "shield"));
 }
 
+f32 app_magic_charge_time(u32 spell) {
+    for (u32 i = 0; spell && i < M.spell_n; i++) if (M.spells[i].form_id == spell) return M.spells[i].charge_time;
+    return 0.f;
+}
+int app_magic_concentration(u32 spell) {
+    for (u32 i = 0; spell && i < M.spell_n; i++) if (M.spells[i].form_id == spell) return M.spells[i].cast_type == OSK_CAST_CONCENTRATION;
+    return 0;
+}
+int app_magic_equip_spell(int hand, u32 spell) {
+    int idx = -1;
+    for (u32 i = 0; spell && i < M.spell_n; i++) if (M.spells[i].form_id == spell) idx = (int)i;
+    if (!M.ok || (spell && idx < 0)) return 0;
+    equip(hand, idx);
+    return M.equipped[hand] == idx;
+}
+
 static void loadout_default(void) {
     equip(0, -1);
     equip(1, -1);
@@ -1846,6 +1917,13 @@ u32 app_magic_item_strike(u32 item, const OskItemEffect *fx, u32 n, u32 target, 
     }
     item_spell(&s, item, e, n, conds);
     return script_apply(0x14u, &s, target, hit, 0);
+}
+u32 app_magic_streams(void) {
+    for (int h = 0; h < OSK_MAGIC_HANDS && M.ok; h++) {
+        const OskMagicCaster *c = &M.m.hand[h];
+        if (c->spell && c->state == OSK_MAGIC_ST_CASTING && c->spell->cast_type == OSK_CAST_CONCENTRATION && c->spell->delivery != OSK_DELIVERY_SELF && c->cast_t > 0.f) return c->spell->form_id;
+    }
+    return 0;
 }
 int app_magic_casting(void) {
     if (!M.ok) return 0;
@@ -2728,6 +2806,11 @@ f32 app_magic_npc_combat(u32 ref, u32 npc, const OskActorValues *av, f32 *near) 
         npc_resist_cache(ref, npc);
         npc_book_build(b, npc);
     }
+    const OskCombatant *who = osk_combatant_get(ref);
+    if (who && who->brawls) { /* fists only: the brawl's package has him fight as csUnarmedOnly, with nothing for magic (Odvan's flames made a real fight of Farkas' job, CR04) */
+        osk_actors_set_combat_spells(ref, b->sp, 0);
+        return 0.f;
+    }
     osk_actors_set_combat_spells(ref, b->sp, b->n);
     if (b->styled) osk_actors_set_combat_style(ref, &b->style);
     if (av) {
@@ -3201,7 +3284,17 @@ void app_magic_pre_body(const AppMagicFrame *f) {
     in.illusion_mag_pct = M.ill_mag_pct;
     npc_magic_frame(M.last_wdt);
     item_charge_frame(0, in.dt);
+    f32 was[OSK_MAGIC_MAX_PROJ][3];
+    u8 flew[OSK_MAGIC_MAX_PROJ];
+    for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++)
+        if ((flew[i] = M.m.proj[i].live) != 0) memcpy(was[i], M.m.proj[i].pos, sizeof was[i]);
     osk_magic_update(&M.m, &in);
+    if (osk_quest_app_sys()) /* a spell on its way through a volume that shots set off (TG07's ramp) */
+        for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++) {
+            const OskMagicProjectile *p = &M.m.proj[i];
+            if (flew[i] || p->live) osk_quest_shot_passes(osk_quest_app_sys(), flew[i] ? was[i] : p->origin, p->pos);
+        }
+    cloaks_frame(in.dt);
     item_charge_frame(1, in.dt);
     body_hands();
     OSK_ZONE_END();
@@ -3512,4 +3605,30 @@ void app_magic_load(const OskSaveImage *img) {
     for (u32 i = 0; i < OSK_MAGIC_MAX_ACTIVE; i++) osk_magic_describe_active(&M.data, &M.m.active[i]);
     OSK_LOGI("magic: loaded MAGC (L %08x R %08x, shout %08x cd %.1f, light %.0f s, %u known)", (unsigned)s.equipped[0],
              (unsigned)s.equipped[1], (unsigned)s.shout, (double)s.shout_cooldown, (double)s.light_remaining, s.known_count);
+}
+
+static const OskMagicProjectile *missile_of(u32 number) {
+    const OskMagicProjectile *best = NULL;
+    for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++) {
+        const OskMagicProjectile *p = &M.m.proj[i];
+        if (!p->live || p->kind || p->caster || !p->spell || p->spell->cast_type == OSK_CAST_CONCENTRATION || p->spell->delivery != OSK_DELIVERY_AIMED ||
+            (p->def && p->def->type & OSK_PROJ_LOBBER) || (number ? p->serial != number : best && best->serial > p->serial)) continue;
+        best = p;
+    }
+    return best;
+}
+u32 app_magic_missile(u32 number, f32 pos[3], f32 vel[3]) {
+    const OskMagicProjectile *p = M.ok ? missile_of(number) : NULL;
+    if (!p) return 0;
+    memcpy(pos, p->pos, sizeof p->pos), memcpy(vel, p->vel, sizeof p->vel);
+    return p->serial;
+}
+int app_magic_missile_kills(u32 number, u32 ref) {
+    const OskMagicProjectile *p = M.ok ? missile_of(number) : NULL;
+    return p && osk_magic_would_kill(&M.m, p->spell, p->dual, ref);
+}
+f32 app_magic_level_of(u32 ref) {
+    OskMagicTargetInfo ti;
+    memset(&ti, 0, sizeof ti);
+    return M.ok && h_target(NULL, ref, &ti) ? ti.level : 1.f;
 }

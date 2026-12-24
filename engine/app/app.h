@@ -8,6 +8,7 @@
 #include "common/draw.h"
 #include "platform/input.h"
 #include "save/save.h"
+#include <osk/utf8.h>
 
 typedef struct OskAppConfig {
     const OskGpuApi *gpu;      /* gfx (Vita) or mock (host) */
@@ -111,6 +112,7 @@ OskResult osk_app_init(const OskAppConfig *cfg);
 /* One frame of simulation + visibility. dt in seconds (clamped). */
 void osk_app_set_bot(int on); /* a test player follows the quest markers */
 void osk_app_test_die(void);
+void osk_app_test_cast(u32 ref, u32 spell); /* `ref` casts it on itself, as a script has it */
 int osk_app_test_explode(u32 expl, f32 ahead, f32 up); /* an explosion record (EXPL) goes off so far before him; 0: no such record */
 /* Tests: he looks at a point (0: only asks); returns what CROSS would use now (a lever, a chest), 0 = nothing. */
 u32 osk_app_test_aim(const f32 at[3]);
@@ -128,6 +130,9 @@ int osk_app_mq_stage_of(const char *edid, u32 n); /* a main quest's stage by its
  * long enough to take a picture: from a place in the open near it, or every other time with the player's own eyes if he can
  * see it. osk_app_watch_due is 1 in the one frame to take it. The player himself does not turn. ref 0: off. */
 void osk_app_watch(u32 ref, f32 every);
+int osk_app_shot_shown(void); /* the camera goes with the player's last arrow or spell: 1 it flies, 2 it has struck */
+void osk_app_finish_with(const char *move, int camera); /* test aid: finishing moves are this one ("-": as they come), by that camera path (-1: any) */
+int osk_app_finishing(void);  /* one plays */
 int osk_app_watch_due(void);
 const OskAppFrame *osk_app_frame(const OskInput *input, f32 dt);
 void osk_app_undrawn(int on); /* the next frames are not drawn: the lists of what to draw stay empty (a test run in fast forward) */
@@ -327,12 +332,12 @@ const struct OskUiMagic *osk_app_ui_magic(void); /* ui.h: what the player can ca
 typedef struct OskAppLootRequest {
     u32 ref, base, kind;
     u32 owned;                 /* owned by someone else: taking = stealing (marker only) */
-    char name[48];
+    char name[OSK_NAME_LEN];
     f32 auto_close_s;          /* > 0: autoloot capture script (take all + close after that many seconds) */
 } OskAppLootRequest;
 int osk_app_take_loot_request(OskAppLootRequest *out);
 /* A script opened a menu with somebody: OSK_QMENU_* (quest.h) and who, once. */
-int osk_app_take_actor_menu(u32 *ref, u32 *npc, char name[48]);
+int osk_app_take_actor_menu(u32 *ref, u32 *npc, char name[OSK_NAME_LEN]);
 /* A bed or a workbench used: 1 once, with its furniture form (records 'UFRN'). */
 int osk_app_take_use_request(u32 *base);
 /* An hour goes by at once (the sleep / wait menu): the clock, the player's bars, effects. first / last: of the stay. */
@@ -346,7 +351,7 @@ void osk_app_item_stored(u32 form, s32 count, u32 container_ref);
 void osk_app_items_autoloot(int on);
 typedef struct OskAppItemInfo {
     u32 target_type, target_ref, target_base; /* OSK_WTARGET_* under the crosshair */
-    char prompt[96];
+    char prompt[OSK_PROMPT_LEN];
     u32 frame_us, max_frame_us; /* items_frame cost (platform clock) */
     u32 pick_us, last_activate_us;
     u32 activations;

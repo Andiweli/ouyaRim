@@ -35,7 +35,8 @@ enum : u32 {
     FAC = 0xB40, GLB = 0xB41, D_HELLO = 0xB50, D_TOPIC = 0xB51, D_SCENE = 0xB52, I_HELLO = 0xB60, I_TOPIC = 0xB61,
     I_TOPIC_LATE = 0xB62, I_SCENE = 0xB63, BR = 0xB70, SC = 0xB80, SM_EV = 0xB90, SM_Q = 0xB91, KW_EV = 0xBA0, WCELL = 0xBB0,
     STAT = 0xBC0, FL_A = 0xBD0, D_SHOUT = 0xB53, I_SHOUT = 0xB64, SHOU_A = 0xBE0, SO_FAR = 0xBE8, SHOU_B = 0xBE1,
-    D_OFFER = 0xB54, D_YES = 0xB55, D_AWAY = 0xB56, I_OFFER = 0xB65, I_YES = 0xB66, I_AWAY = 0xB67
+    D_OFFER = 0xB54, D_YES = 0xB55, D_AWAY = 0xB56, I_OFFER = 0xB65, I_YES = 0xB66, I_AWAY = 0xB67,
+    Q_TURN1 = 0xB02, Q_TURN2 = 0xB03, SM_EV2 = 0xB92, SM_TURNS = 0xB93
 };
 
 static Bytes ctda(u8 op, u8 flags, f32 value, u16 func, u32 p1, u32 p2 = 0, u32 run_on = 0, u32 ref = 0, s32 p3 = -1) {
@@ -74,7 +75,14 @@ static Bytes make_plugin() {
                     sub("ANAM", pod((u32)1)), sub("ALST", pod((u32)0)), sub("ALID", zs("Who")), sub("FNAM", pod((u32)0)),
                     sub("ALFE", pod((u32)OSK_FOURCC('S', 'C', 'P', 'T'))), sub("ALFD", pod((u32)('R' | ('1' << 8)))),
                     ctda(OSK_COND_EQ, 0, 1.f, OSK_CF_GET_IS_ID, NPC_A, 0, 0), sub("ALED", {})});
-    Bytes qust = group(label_tag("QUST"), 0, cat({record("QUST", 0, Q_MAIN, q), record("QUST", 0, Q_EVENT, qe)}));
+    // two that take turns (a node that does "all before repeating"); the second only while the global is 5
+    auto turn = [](u32 id, const char *edid, const Bytes &when) {
+        return record("QUST", 0, id, cat({sub("EDID", zs(edid)), sub("ENAM", pod((u32)OSK_FOURCC('C', 'L', 'O', 'C'))),
+                                          sub("DNAM", cat({pod((u16)0), pod((u8)10), pod((u8)0), pod((u32)0), pod((u32)6)})), sub("NEXT", {}), when,
+                                          sub("INDX", cat({pod((u16)0), pod((u8)OSK_QSTAGE_F_START_UP), pod((u8)0)})), sub("QSDT", pod((u8)0)), sub("ANAM", pod((u32)0))}));
+    };
+    Bytes qust = group(label_tag("QUST"), 0, cat({record("QUST", 0, Q_MAIN, q), record("QUST", 0, Q_EVENT, qe), turn(Q_TURN1, "TestTurn1", {}),
+                                                  turn(Q_TURN2, "TestTurn2", ctda(OSK_COND_EQ, 0, 5.f, OSK_CF_GET_GLOBAL_VALUE, GLB))}));
     Bytes dlbr = group(label_tag("DLBR"), 0,
                        record("DLBR", 0, BR, cat({sub("EDID", zs("TestBranch")), sub("QNAM", pod((u32)Q_MAIN)), sub("DNAM", pod((u32)1)),
                                                   sub("SNAM", pod((u32)D_TOPIC))})));
@@ -131,14 +139,17 @@ static Bytes make_plugin() {
                       sub("FNAM", pod((u32)0)), sub("SNAM", pod((u32)1)), sub("ENAM", pod((u32)1)), sub("SNAM", pod(2.f)), sub("ANAM", {}),
                       sub("PNAM", pod((u32)Q_MAIN))});
     Bytes sgroup = group(label_tag("SCEN"), 0, record("SCEN", 0, SC, scen));
-    Bytes smen = group(label_tag("SMEN"), 0, record("SMEN", 0, SM_EV, cat({sub("EDID", zs("ScriptEvent")), sub("ENAM", pod((u32)OSK_FOURCC('S', 'C', 'P', 'T')))})));
-    Bytes smqn = group(label_tag("SMQN"), 0,
+    Bytes smen = group(label_tag("SMEN"), 0, cat({record("SMEN", 0, SM_EV, cat({sub("EDID", zs("ScriptEvent")), sub("ENAM", pod((u32)OSK_FOURCC('S', 'C', 'P', 'T')))})),
+                                                      record("SMEN", 0, SM_EV2, cat({sub("EDID", zs("PlaceEvent")), sub("ENAM", pod((u32)OSK_FOURCC('C', 'L', 'O', 'C')))}))}));
+    Bytes smqn = group(label_tag("SMQN"), 0, cat({
+                       record("SMQN", 0, SM_TURNS, cat({sub("EDID", zs("TurnsNode")), sub("PNAM", pod((u32)SM_EV2)), sub("SNAM", pod((u32)0)), sub("DNAM", pod((u32)0x10000)),
+                                                        sub("NNAM", pod((u32)Q_TURN1)), sub("FNAM", pod((u32)0)), sub("NNAM", pod((u32)Q_TURN2)), sub("FNAM", pod((u32)0))})),
                        record("SMQN", 0, SM_Q, cat({sub("EDID", zs("EventNode")), sub("PNAM", pod((u32)SM_EV)), sub("SNAM", pod((u32)0)),
                                                     // T-QUEST3: Skyrim.esm layout: member ("K1") in the high u16,
                                                     // test in the low u16 (0 GetIsID, 1 IsInList, 3 HasKeyword)
                                                     ctda(OSK_COND_EQ, 0, 1.f, OSK_CF_GET_EVENT_DATA, (u32)('K' | ('1' << 8)) << 16, KW_EV, 0),
                                                     ctda(OSK_COND_EQ, 0, 1.f, OSK_CF_GET_EVENT_DATA, ((u32)('R' | ('1' << 8)) << 16) | 1u, FL_A, 0),
-                                                    sub("DNAM", pod((u32)0)), sub("NNAM", pod((u32)Q_EVENT)), sub("FNAM", pod((u32)0))})));
+                                                    sub("DNAM", pod((u32)0)), sub("NNAM", pod((u32)Q_EVENT)), sub("FNAM", pod((u32)0))}))}));
     Bytes pcell = record("CELL", esm::REC_PERSISTENT, WCELL, cat({sub("DATA", pod((u16)0))}));
     Bytes a = record("ACHR", esm::REC_PERSISTENT, ACHR_A, cat({sub("NAME", pod((u32)NPC_A)), sub("DATA", floats({100, 0, 0, 0, 0, 0}))}));
     Bytes b = record("ACHR", esm::REC_PERSISTENT, ACHR_B, cat({sub("NAME", pod((u32)NPC_B)), sub("DATA", floats({200, 0, 0, 0, 0, 0}))}));
@@ -184,13 +195,21 @@ static std::vector<u8> silent_sound(u32 rate, u32 frames) {
     return p;
 }
 
+static s16 g_heard[2]; // the last frame mixed: left, right
 static void audio_step(int grains) {
     static s16 out[2 * 512];
     for (int i = 0; i < grains; i++) {
         while (osk_audio_pump_io()) {
         }
         osk_audio_render(out, 512);
+        g_heard[0] = out[2 * 511], g_heard[1] = out[2 * 511 + 1];
     }
+}
+
+static f32 g_head[3]; // where the speaker's head is
+static int test_head(void *, u32, f32 pos[3]) {
+    std::memcpy(pos, g_head, sizeof g_head);
+    return 1;
 }
 
 int main() {
@@ -436,6 +455,25 @@ int main() {
         CHECK(osk_quest_story_event(qs, &ev) == 1);
         qs->t.smhr = nullptr;
     }
+    // "Do all before repeating": each has its turn; when none of those left can begin, all have it again (the Forsworn's bounty, outside the Reach)
+    {
+        OskStoryEvent at = {};
+        at.type = OSK_FOURCC('C', 'L', 'O', 'C');
+        const f32 was = osk_quest_global(qs, GLB);
+        const auto turn = [&] {
+            osk_quest_stop(qs, Q_TURN1), osk_quest_stop(qs, Q_TURN2);
+            const u32 n = osk_quest_story_event(qs, &at);
+            for (int i = 0; i < 50 && osk_quest_starts_pending(qs); i++) osk_quest_sys_update(qs, 0.1f, 0);
+            return n != 1 ? 0 : osk_quest_is_running(qs, Q_TURN1) ? 1 : osk_quest_is_running(qs, Q_TURN2) ? 2 : -1;
+        };
+        CHECK(turn() == 1);
+        CHECK(turn() == 1); // (the other one can not: the round begins again)
+        osk_quest_set_global(qs, GLB, 5.f);
+        CHECK(turn() == 2); // the first one has had its turn
+        CHECK(turn() == 1 && turn() == 2);
+        osk_quest_stop(qs, Q_TURN1), osk_quest_stop(qs, Q_TURN2);
+        osk_quest_set_global(qs, GLB, was);
+    }
     // T-QUEST8: the event's reference has to fit the quest's required "from event" alias, whose condition wants NPC_A
     {
         const int qi = osk_q_index(qs, Q_EVENT);
@@ -522,6 +560,45 @@ int main() {
         OskDialogueStats ds;
         osk_dialogue_stats(&ds);
         CHECK(ds.timed_by_clip >= 1 && ds.voices_started == 1);
+        osk_dialogue_end();
+        osk_dialogue_shutdown();
+        osk_audio_shutdown();
+        std::remove(vp.c_str());
+    }
+
+    // A voice goes with its speaker: in front of the listener when the line begins, then on the left, then on the right.
+    {
+        const char *tmp = std::getenv("TMPDIR");
+        std::string vp = std::string(tmp ? tmp : ".") + "/osk_dialogue_follow_test.osk";
+        const char *hello = "sound/voice/q.esm/malenord/testdialoguequest_testhello_00000b60_1.fuz";
+        std::vector<u8> snd = silent_sound(22050, 132300);
+        for (size_t at = sizeof(OskSoundHeader); at < snd.size(); at += OSK_SOUND_BLOCK_BYTES) snd[at + 1] = 0x20; // a constant level
+        osk::PakWriter w;
+        CHECK(w.open(vp) && w.add(osk_path_key(hello), OSK_ASSET_SOUND, snd.data(), snd.size(), hello) && w.finish());
+        OskAudioConfig ac = {};
+        ac.memory_bytes = 2u << 20;
+        CHECK(osk_audio_init(&ac) == OSK_OK && osk_audio_mount(vp.c_str()) == OSK_OK);
+        OskAudioListener l = {};
+        l.forward[1] = 1.f;
+        l.up[2] = 1.f;
+        osk_audio_update(&l);
+        osk_dialogue_default_config(&dc);
+        dc.actor_head = test_head;
+        CHECK(osk_dialogue_init(qs, &dc) == OSK_OK);
+        auto hear = [&](f32 x, f32 y) {
+            g_head[0] = x, g_head[1] = y;
+            osk_dialogue_update(1.f / 60.f, nullptr);
+            osk_audio_update(&l);
+            audio_step(3);
+        };
+        g_head[0] = 0.f, g_head[1] = 140.f, g_head[2] = 0.f;
+        CHECK(osk_dialogue_begin(ACHR_A) == 1);
+        hear(0.f, 140.f);
+        CHECK(g_heard[0] > 1000 && std::abs(g_heard[0] - g_heard[1]) < 20);
+        hear(-140.f, 0.f);
+        CHECK(g_heard[0] > 1000 && g_heard[1] < g_heard[0] / 10);
+        hear(140.f, 0.f);
+        CHECK(g_heard[1] > 1000 && g_heard[0] < g_heard[1] / 10);
         osk_dialogue_end();
         osk_dialogue_shutdown();
         osk_audio_shutdown();

@@ -181,9 +181,9 @@ static void dragons_die() {
     f32 at[3];
     u32 w = 0, c = 0;
     if (!osk_quest_ref_position(ig_qs(), 0x5A6D1, at, &w, &c)) return;
-    enum { BOW, SWORD, SPELL, KILL, FAR };
+    enum { BOW, SWORD, SPELL, KILL, FAR, LEFT };
     static const struct { int way; bool air; const char *name; u32 base = DRAGON, souls = 1; } W[] = {{BOW, false, "an arrow, on the ground"}, {BOW, true, "an arrow, in the air"}, {SWORD, false, "the sword"},
-        {SPELL, false, "a spell"}, {KILL, false, "the console, on the ground"}, {KILL, true, "the console, in the air"}, {FAR, true, "from 9500 units away, in the air"}, {KILL, false, "the skeletal dragon", 0x9192Cu, 0}};
+        {SPELL, false, "a spell"}, {KILL, false, "the console, on the ground"}, {KILL, true, "the console, in the air"}, {FAR, true, "from 9500 units away, in the air"}, {LEFT, true, "in the air, and he is gone at once"}, {KILL, false, "the skeletal dragon", 0x9192Cu, 0}};
     ig_console("tim"), ig_console("tgm");
     for (const auto &k : W) {
         ig_travel(w ? w : IG_TAMRIEL, 0, {at[0] + 700.f, at[1], -2e9f}, 0.f);
@@ -214,6 +214,13 @@ static void dragons_die() {
         }
         IG_CHECK(osk_actors_is_dead(ref), "%s kills it", k.name);
         if (!osk_actors_is_dead(ref)) { osk_actors_command(ref, OSK_ACTOR_CMD_DIE); continue; }
+        if (k.way == LEFT) { // (Mount Anthor's: its body hung in the sky when he came back)
+            ig_idle(3), osk_actors_get_loaded(ref, &d);
+            ig_stand({d.pos[0] + 24000.f, d.pos[1], -2e9f}, 0.f);
+            IG_CHECK(ig_until(300, [&] { OskActorState o; return !osk_actors_get_loaded(ref, &o); }), "%s: unloaded while it falls (%.0f)", k.name, (double)d.pos[2]);
+            ig_stand({at[0] + 700.f, at[1], -2e9f}, 0.f);
+            ig_until(600, [&] { return osk_actors_get_loaded(ref, &d); });
+        }
         ig_idle(30);
         IG_CHECK(osk_actors_get_loaded(ref, &d), "%s: its body is there", k.name);
         f32 z = 1e30f;

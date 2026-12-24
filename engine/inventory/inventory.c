@@ -4,6 +4,7 @@
 #include "inventory/inv_internal.h"
 #include "core/say.h"
 
+#include <osk/utf8.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -309,7 +310,7 @@ int osk_inv_remake(OskInventory *inv, u32 idx, u32 form, u32 drop) {
 static void apply_extra(const OskInvStack *s, OskItemInfo *it) {
     OskItemExtra x;
     const u32 has = osk_inv_stack_extra(s, &x);
-    if (has & OSK_XD_NAME) memcpy(it->name, x.name, sizeof it->name);
+    if (has & OSK_XD_NAME) snprintf(it->name, sizeof it->name, "%s", x.name), osk_utf8_trim(it->name);
     if (has & OSK_XD_HEALTH) {
         OskMadeItem m;
         memset(&m, 0, sizeof m);
@@ -534,6 +535,13 @@ static void unequip_right_hand_items(int skip_idx) {
     }
 }
 
+void osk_inv_empty_hands(void) {
+    player_init_once();
+    unequip_right_hand_items(-1);
+    unequip_left_hand_items(-1);
+    P.equip_rev++;
+    P.inv.revision++;
+}
 int osk_inv_free_hand(int hand) {
     player_init_once();
     u32 was = 0, now = 0;
@@ -979,6 +987,9 @@ OskResult osk_inv_apply_poison(u32 weapon_form, u32 poison_form) {
 static void (*s_learnt_fn)(int av, f32 xp);
 void osk_inv_set_learnt_fn(void (*fn)(int av, f32 xp)) { s_learnt_fn = fn; }
 
+static void (*s_used_fn)(u32 form, const OskItemEffect *fx, u32 n);
+void osk_inv_set_used_fn(void (*fn)(u32 form, const OskItemEffect *fx, u32 n)) { s_used_fn = fn; }
+
 OskResult osk_inv_use(u32 form) {
     player_init_once();
     if (osk_inv_find(&P.inv, form) < 0) return OSK_ERR_NOT_FOUND;
@@ -1009,6 +1020,7 @@ OskResult osk_inv_use(u32 form) {
         s_learnt_fn(OSK_AV_ALCHEMY, cost * osk_rec_gmst_f32_cached(&c, "fDefaultIngredientSkillUseModifier", 0.05f));
     }
     osk_inv_remove(&P.inv, form, 1);
+    if (s_used_fn) s_used_fn(form, it.effects, n < OSK_ITEM_EFFECTS ? n : OSK_ITEM_EFFECTS);
     OSK_LOGI("items: used %s (%08x), %u effects active", it.name, (unsigned)form, (unsigned)P.nfx);
     return OSK_OK;
 }
@@ -1433,7 +1445,9 @@ int osk_inv_soul_trap_capture(u32 soul_level, int is_black, u32 *out_gem_form) {
         m.kind = OSK_ITEM_SOULGEM;
         m.quality = (u8)soul_level;
         m.value = it.value + (s32)(soul_level * 25u);
-        snprintf(m.name, sizeof m.name, "%.28s (%s)", it.name, osk_say(kSName[soul_level]));
+        it.name[28] = 0, osk_utf8_trim(it.name);
+        snprintf(m.name, sizeof m.name, "%s (%s)", it.name, osk_say(kSName[soul_level]));
+        osk_utf8_trim(m.name);
         filled = osk_items_make(&m);
         if (!filled) return 0;
     }

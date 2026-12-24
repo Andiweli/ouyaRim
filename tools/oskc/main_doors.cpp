@@ -619,7 +619,7 @@ int main(int argc, char **argv) {
         OskRecDoorAnim x = it->second.second;
         const u32 own = x.flags; // the model's: REVERSED, PIECES
         if (own & OSK_DOORF_PIECES) piece.rows[r.form_id].assign((const u8 *)&set_pieces[path], (const u8 *)&set_pieces[path] + sizeof(OskRecPieces));
-        if (const Subrecord *s = d.find(tag("FNAM")); s && s->size) x.flags = s->data[0];
+        if (const Subrecord *s = d.find(tag("FNAM")); s && s->size) x.flags = s->data[0] & 31; // (32, "not opened by who searches", is a wall of ours: 23 prison cells stayed shut)
         if (act) x.flags = OSK_DOORF_HIDDEN | (wall ? OSK_DOORF_WALL : OSK_DOORF_SCRIPTED) | own; // nobody's to open
         if (!act) x.open_sound = form_of(r, "SNAM"), x.close_sound = form_of(r, "ANAM");
         anim.rows[r.form_id].assign((const u8 *)&x, (const u8 *)&x + sizeof x);
@@ -806,7 +806,7 @@ int main(int argc, char **argv) {
                     std::string why, glow;
                     const oskv::Variant *const swaps = v != variants.by_base.end() ? &variants.by_path[path] : nullptr;
                     if (!it->second.clips.empty() && bsa.extract(model, nd, &err)) {
-                        if (!it->second.behavior.empty() || r.type == tag("MSTT") || r.type == tag("STAT") || r.type == tag("FLOR") || !oska::prop_nodes(path, model, nd, it->second, r.type == tag("CONT"), swaps, w, ps, why)) ps.clear();
+                        if (r.type == tag("MSTT") || r.type == tag("STAT") || r.type == tag("FLOR") || !oska::prop_nodes(path, model, nd, it->second, r.type == tag("CONT"), !it->second.behavior.empty(), swaps, w, ps, why)) ps.clear();
                         if (oska::prop_glows(path, model, nd, it->second, ps, beside[it->second.behavior], oska::placed_clips(bsa, model, nd), swaps, w, lit, glow)) ps.insert(ps.begin(), lit.begin(), lit.end());
                         if (!glow.empty()) std::printf("glows: %s: %s\n", path.c_str(), glow.c_str());
                     }
@@ -829,7 +829,9 @@ int main(int argc, char **argv) {
             if (pp == parts.end()) {
                 pp = parts.emplace(model, std::make_pair(OskRecList{0, 0}, 0)).first;
                 oska::PropParts o;
-                if (oska::prop_parts(bsa, model, it->second.behavior, w, o)) {
+                std::vector<u8> nd;
+                if (oska::prop_parts(bsa, model, it->second.behavior, w, o) ||
+                    (o.report.empty() && r.type == tag("ACTI") && !it->second.clips.empty() && bsa.extract(model, nd, &err) && oska::prop_bends(model, model, nd, w, o))) {
                     pp->second.first = OskRecList{(u32)havok.lists.size(), (u32)(o.ospa.size() / 4)};
                     for (size_t i = 0; i < o.ospa.size(); i += 4) havok.lists.push_back(rd32(&o.ospa[i]));
                 }

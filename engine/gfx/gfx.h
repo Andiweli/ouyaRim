@@ -294,6 +294,7 @@ void osk_gfx_set_sunmap(const u8 *pixels, u32 w, u32 h, f32 ox, f32 oy, f32 span
 void osk_gfx_shadow_prepare(const OskFrameView *view, const OskDrawList *list);
 int osk_gfx_shadow_wants_casters(void); /* bitmask: OSK_SH_WANT_MOVERS | OSK_SH_WANT_STATIC */
 void osk_gfx_set_shadow_quality(u32 quality);
+void osk_gfx_set_shadows(int on); /* the settings menu's switch: off, or the quality it started with */
 
 /* Full-screen black overlay (0 = off .. 1 = fully black), drawn at osk_gfx_end_frame over the scene and
  * under the debug text. Persistent until changed (door / loading transitions: pass OskAppFrame.fade). */

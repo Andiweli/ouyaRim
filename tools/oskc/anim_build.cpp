@@ -984,13 +984,19 @@ static std::vector<int> game_mirror_bones(const HkxBsa &bsa, const std::string &
 
 // Keeps the tracks of one of the two in a paired clip (the other's names start with "2_"), bound to `sk`'s bones by name.
 // The track before the one of 'NPC Root [Root]' places it (the clip's parent of it: beside the horse, or its saddle).
-static bool anim_split_paired(const HkxSkeleton &sk, const std::string &prefix, HkxSplineAnim &a, HkxBinding &b) {
+static bool anim_split_paired(const HkxSkeleton &sk, const std::string &prefix, HkxSplineAnim &a, HkxBinding &b, OskAnimRootKey &place) {
     std::map<std::string, int> bone;
     for (size_t i = 0; i < sk.bones.size(); i++) bone[sk.bones[i]] = (int)i;
     std::vector<u32> keep;
     std::vector<s16> to;
     for (u32 t = 0; t < a.num_tracks && t < a.annotation_track_names.size(); t++) {
         const std::string &n = a.annotation_track_names[t];
+        if (!prefix.empty() && n == prefix) { // where the two's common place has him: it never moves
+            double tr[3], q[4], s[3];
+            a.eval(t, 0.0, tr, q, s);
+            for (int k = 0; k < 3; k++) place.pos[k] = (f32)tr[k];
+            place.yaw = (f32)(2.0 * std::atan2(q[2], q[3]));
+        }
         if (n.compare(0, prefix.size(), prefix)) continue;
         auto it = bone.find(n.substr(prefix.size()));
         if (it == bone.end()) continue;
@@ -1207,7 +1213,8 @@ int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path
                 if (!is_anim) { n_skip++; continue; }
             }
             if (!hkx_read_animation(pk, an, bd, &err)) { fails << path << ": " << err << "\n"; n_fail++; ps[6]++; continue; }
-            if (paired && !anim_split_paired(si->second.sk, prefix, an, bd)) {
+            OskAnimRootKey place{};
+            if (paired && !anim_split_paired(si->second.sk, prefix, an, bd, place)) {
                 fails << path << ": no bones of " << skp << "\n";
                 n_fail++;
                 continue;
@@ -1225,8 +1232,10 @@ int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path
                     male.replace(male.find("/female/"), 8, "/male/");
                     ai = bi->second.find(male);
                 }
+                if (paired && !prefix.empty()) { const auto two = bi->second.find(prefix + path); if (two != bi->second.end()) ai = two; }
                 if (ai != bi->second.end()) { bdat = &ai->second; make_extras(*bdat, an.duration, extras); }
             }
+            if (paired && path.find("kill") != std::string::npos) extras.root.assign(1, place); // (one key: where he stands, not a way he goes)
             if (mirrored) for (auto &k : extras.root) k.pos[0] = -k.pos[0], k.yaw = -k.yaw;
             opt.mirrored = mirrored;
             opt.mirror_pairs.clear();
@@ -1255,6 +1264,25 @@ int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report_path
                 rep << buf;
             }
             if (pl.empty()) { fails << path << ": " << err << "\n"; n_fail++; ps[6]++; continue; }
+            if (paired) { // where it has him, from the place the two share
+                const auto &bones = si->second.sk.bones;
+                RefPose rp;
+                std::vector<double> at;
+                char buf[256];
+                rep << "- " << to << ":";
+                for (const char *want : {"NPC Root [Root]", "NPC COM [COM ]"})
+                    for (size_t b = 0; b < bones.size(); b++) {
+                        if (bones[b] != want) continue;
+                        for (double t : {0.0, (double)an.duration}) {
+                            rp.init(si->second.sk);
+                            anim_ref_sample(pl.data(), pl.size(), t, rp);
+                            anim_ref_model_positions(si->second.sk, rp, at);
+                            std::snprintf(buf, sizeof buf, " %s %.2f s (%.0f %.0f %.0f)", want, t, at[b * 3], at[b * 3 + 1], at[b * 3 + 2]);
+                            rep << buf;
+                        }
+                    }
+                rep << "\n";
+            }
             pak.add(osk_path_key(to.c_str()), OSK_ASSET_ANIM, pl.data(), pl.size(), to);
             n_ok++;
             n_root += st.root_keys ? 1 : 0;

@@ -50,6 +50,7 @@
 #include "core/jobs.h"
 #include "core/log.h"
 #include "core/mem.h"
+#include <malloc.h>
 #include "core/profile.h"
 #include "dialogue/dialogue.h"
 #include "chargen/chargen.h"
@@ -681,6 +682,7 @@ static void apply_settings(void) {
                        .autosave_minutes = st->autosave_minutes,
                        .fade_actor = st->fade_actor, .fade_item = st->fade_item, .fade_object = st->fade_object, .fov = st->fov};
     osk_app_apply_options(&o);
+    osk_gfx_set_shadows(!st->no_shadows);
 }
 
 static int save_now(int reason) { return osk_app_saves_now((OskAutosaveReason)reason); }
@@ -978,6 +980,15 @@ static int load_test_save(const char *name) {
 static int script_other(const char *cmd, const char *arg, const OskAppFrame *F, f32 waited, f32 limit) {
     (void)F;
     if (!strcmp(cmd, "load")) return load_test_save(arg), 1;
+    if (!strcmp(cmd, "mem")) { /* what is held now, for long runs: engine memory, the C heap, the GPU pools */
+        OskGfxAudit ga;
+        osk_gfx_audit(&ga, 0);
+        const size_t heap = mallinfo().uordblks;
+        OSK_LOGI("script: MEM engine %u KB, heap %u KB, cdram %u of %u KB (largest gap %u), main %u of %u KB (gap %u), %u textures %u meshes %u terrains, ui %u KB, ring peak %u failed %u",
+               (unsigned)(osk_mem_total_used() >> 10), (unsigned)(heap >> 10), ga.pool_used_kb[0], ga.pool_kb[0], ga.pool_largest_free_kb[0], ga.pool_used_kb[1], ga.pool_kb[1],
+               ga.pool_largest_free_kb[1], ga.textures, ga.meshes, ga.terrains, ga.ui_kb, ga.frame_ring_peak_kb, ga.frame_ring_fail);
+        return 1;
+    }
     if (strcmp(cmd, "reload")) return -1;
     if (!osk_app_death_over() && waited < limit) return 0;
     load_test_save(arg);
@@ -2267,7 +2278,7 @@ int main(void) {
             osk_ui_open_container(loot.ref, loot.base, loot.kind, (int)loot.owned, loot.name, loot.auto_close_s))
             osk_app_pause(1);
         u32 furn, who, npc;
-        char name[48];
+        char name[OSK_NAME_LEN];
         const int am = osk_ui_active() ? 0 : osk_app_take_actor_menu(&who, &npc, name); /* a script's: after the box that is up */
         if (am && osk_app_mq_state() == 1) OSK_LOGI("mq: no menu %d with %08x", am, (unsigned)who); /* the run neither buys nor trains */
         else if (am && actor_menu(am, who, npc, name)) osk_app_pause(1);

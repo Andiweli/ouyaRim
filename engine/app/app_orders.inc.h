@@ -13,7 +13,7 @@ typedef struct OrderAim {
     u32 ref, base, lock;
     f32 dist, pos[3], radius;
     OskWorldItemTarget thing;
-    char prompt[96];
+    char prompt[OSK_PROMPT_LEN];
 } OrderAim;
 static struct {
     u32 ref, npc;     /* who is told, 0 nobody */
@@ -22,6 +22,8 @@ static struct {
     u8 doing, box;    /* on the way to `o`; the help box about this is up: 1 to come, 2 seen */
     f32 tap_t, left, slow_t, at[3]; /* at: where they were when they last got on */
     OrderAim o;       /* the last order: they stay by it */
+    OrderAim now;     /* what a press would tell them this frame */
+    u32 given;        /* how many they have taken */
 } ORD;
 
 static int orders_on(void) { return ORD.ref != 0; }
@@ -76,7 +78,7 @@ static void orders_aim(const OskFrameView *v, OrderAim *a) {
     OskQuestSys *qs = osk_quest_app_sys();
     f32 fwd[3], eye[3];
     OskRayHit hit;
-    char name[48] = "", lock[24] = "";
+    char name[OSK_NAME_LEN] = "", lock[48] = "";
     memset(a, 0, sizeof *a);
     aim_ray(v, fwd, eye);
     const int got = osk_collision_raycast(A.col, eye, fwd, ORDERS_REACH, &hit);
@@ -103,7 +105,7 @@ static void orders_aim(const OskFrameView *v, OrderAim *a) {
         a->kind = osk_quest_is_furniture(qs, u.ref) ? ORDER_SIT : ORDER_USE, a->ref = u.ref, a->base = u.base, a->dist = u.dist;
         for (int k = 0; k < 3; k++) a->pos[k] = eye[k] + fwd[k] * u.dist;
         a->owned = a->kind == ORDER_SIT && is_owned(u.ref, DR.interior ? DR.interior_cell : 0);
-        snprintf(a->prompt, sizeof a->prompt, "~ %.60s", u.prompt);
+        snprintf(a->prompt, sizeof a->prompt, "~ %s", u.prompt);
     } else if (t.type != OSK_WTARGET_NONE) {
         a->kind = t.type == OSK_WTARGET_USE && !use_harvest(&t) ? ORDER_SIT : ORDER_THING, a->ref = t.ref, a->base = t.base, a->dist = t.dist, a->owned = t.owned, a->thing = t;
         memcpy(a->pos, t.pos, sizeof a->pos);
@@ -115,7 +117,7 @@ static void orders_aim(const OskFrameView *v, OrderAim *a) {
         } else if (t.type == OSK_WTARGET_CORPSE) verb = ui_text("sSearch", "Search");
         else if (t.type == OSK_WTARGET_USE && !use_harvest(&t)) verb = ui_say(t.kind == OSK_WUSE_BED ? "Sleep" : "Use");
         else if (t.type == OSK_WTARGET_USE && !t.owned) verb = ui_say("Harvest");
-        snprintf(a->prompt, sizeof a->prompt, "~%s %s\n%.40s%s", t.owned ? "!" : "", verb, name, lock);
+        snprintf(a->prompt, sizeof a->prompt, "~%s %s\n%s%s", t.owned ? "!" : "", verb, name, lock);
     }
     DR.target = NULL, DR.target_ref = DR.target_dest = DR.swing = 0;
     memset(&IT.target, 0, sizeof IT.target), memset(&s_use, 0, sizeof s_use), memset(&s_seat, 0, sizeof s_seat);
@@ -126,7 +128,7 @@ static void orders_aim(const OskFrameView *v, OrderAim *a) {
         memcpy(a->pos, pk.pos, sizeof a->pos);
         if (!nm[0] && app_person_name(who, pk.npc_id, name, sizeof name)) nm = name;
         if (a->kind == ORDER_TALK && a->dist > ORDERS_TALK) a->kind = ORDER_NONE;
-        else snprintf(a->prompt, sizeof a->prompt, "~ %s\n%.47s", a->kind == ORDER_TALK ? ui_text("sTalk", "Talk") : ui_text("sAttack", "Attack"), nm);
+        else snprintf(a->prompt, sizeof a->prompt, "~ %s\n%s", a->kind == ORDER_TALK ? ui_text("sTalk", "Talk") : ui_text("sAttack", "Attack"), nm);
         return;
     }
     if (a->kind || !got) return;
@@ -183,6 +185,7 @@ static void orders_give(const OrderAim *a) {
     OSK_LOGI("orders: %08x %s %d %08x at %.0f %.0f %.0f", (unsigned)ORD.ref, no ? "refuses" : "goes for", a->kind, (unsigned)a->ref, (double)a->pos[0], (double)a->pos[1], (double)a->pos[2]);
     orders_say(no ? no : OSK_FOURCC('A', 'G', 'R', 'E'));
     if (no) return;
+    ORD.given++;
     ORD.o = *a, ORD.doing = 1, ORD.slow_t = 0.f, ORD.left = ORDERS_WAIT;
     ORD.o.radius = a->kind == ORDER_STAND ? 25.f : a->kind == ORDER_ATTACK ? 300.f : 90.f;
     if (osk_actors_get_loaded(ORD.ref, &as)) memcpy(ORD.at, as.pos, sizeof ORD.at);
@@ -233,8 +236,9 @@ static void orders_do(void) {
         prop_used(o->ref);
         osk_quest_activate(qs, o->ref, ORD.ref);
         break;
+    case ORDER_SIT: osk_quest_activate(qs, o->ref, ORD.ref); break; /* (the walk there ends in it; its scripts know who sits: Boethiah's pillar) */
     case ORDER_ATTACK: osk_quest_actor_combat_state(qs, ORD.ref, o->ref, 1); break;
-    default: break; /* (a seat: the walk there ends in it) */
+    default: break;
     }
 }
 static void orders_walk(f32 dt) {
@@ -300,6 +304,7 @@ static int orders_frame(const OskFrameView *v, OskInput *in, f32 dt) {
     in->pressed &= ~(u32)OSK_BTN_CROSS;
     OrderAim a;
     orders_aim(v, &a);
+    ORD.now = a;
     snprintf(IT.prompt, sizeof IT.prompt, "%s", a.prompt);
     if (press && a.kind == ORDER_TALK) {
         orders_end(0);

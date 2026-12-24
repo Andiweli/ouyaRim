@@ -19,6 +19,7 @@
 
 #include "anim/shadow_rig.h"
 #include "common/draw.h"
+#include "game/ragdoll.h"
 #include "game/ride.h"
 
 #ifdef __cplusplus
@@ -85,6 +86,7 @@ typedef struct OskBodyFrame {
     f32 move_dir;            /* the way it goes, from the way it faces: radians, clockwise */
     f32 actor_fade_out;      /* additive: 0.0 = opaque (default), 1.0 = fully faded (1.0 - OskCamera.actor_fade) */
     int clip;                /* osk_body_clip: the whole body plays this clip (he uses furniture), 0 = none */
+    int clip1;               /* the same through his own eyes (a name with OSK_BODY_CLIP_1ST before it), at the same second; 0 = none */
     f32 clip_t, clip_w;      /* seconds into it, its share over standing and walking (0..1) */
     const struct OskBodyMix *mix; /* clips one over the other (he becomes a werewolf), NULL = none */
     const OskBodyRide *ride; /* he rides: NULL = on his feet */
@@ -111,9 +113,12 @@ void osk_body_update(const OskBodyFrame *f, f32 dt);
 #define OSK_BODY_MIX 12
 typedef struct OskBodyMix { u32 n; struct { int clip; f32 t, w; } l[OSK_BODY_MIX]; } OskBodyMix; /* w: its share over all before it */
 int osk_body_clip(const char *name);
+#define OSK_BODY_CLIP_1ST "1st/" /* before a name: that of the first person's arms */
+int osk_body_clip_ask(const char *name); /* the same without waiting: 0 while it is being read (one at a time), -1 there is none */
 f32 osk_body_clip_duration(int clip);
 /* How far the clip has carried the body `t` seconds in, from where it began (x right, y forward, z up; yaw about +Z). */
 void osk_body_clip_root(int clip, f32 t, f32 dpos[3], f32 *yaw);
+void osk_body_clip_place(int clip, f32 place[4]); /* of a clip for two: where it has him in the space they share (x y z, yaw) */
 /* A bone in the clip at `t`, as the body's root sees it (3x4). 0: no such bone, or the clip leaves it alone. */
 int osk_body_clip_bone(int clip, const char *bone, f32 t, f32 out[12]);
 u32 osk_body_clip_events(int clip, f32 t0, f32 t1, OskAnimEventFn fn, void *user); /* t1 at the end: with those at the very end */
@@ -236,6 +241,10 @@ int osk_body_emit_point(u32 *rng, f32 pos[3], f32 out[3]); /* somewhere on it, a
 int osk_body_node_xform(u32 node, f32 out[12]); /* any bone (osk_anim_name_hash) of the body that was drawn last; 0 = none, or not there */
 /* Where a bone of the third-person body is in the world (tests). 0 when it is not drawn. */
 int osk_body_bone_pos(const char *bone, f32 out[3]);
+/* The dead player's body goes limp (game/ragdoll.h) from the pose it is drawn in next; def NULL: it is moved by its clips again. */
+u64 osk_body_skeleton(void); /* its pak key, 0: no body */
+int osk_body_limp(const OskRagdollBody *def, u32 count, const OskRagdollMotion *mo);
+void osk_body_limp_step(const OskCollisionWorld *col, f32 dt);
 /* osk-sim OSK_BODY_TRACE: a "bodytrace" log line a frame (magic clip, time, blend and magic nodes of each hand). */
 void osk_body_trace(int on);
 

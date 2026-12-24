@@ -554,21 +554,24 @@ static void test_status_archetypes(void) {
     run(1.f);
     NEAR(hp - g_av[1].cur[OSK_AV_HEALTH], 2.f, 0.1f); /* only the burn is left */
 
-    /* 35 Cloak: hurts who is inside its radius each second, resisted, not who is outside */
+    /* 35 Cloak: every half second its own spell reaches who is within its magnitude in feet, not who is outside */
     world();
-    OskMagicEffect c = effect(OSK_MGEF_ARCH_CLOAK, OSK_AVI_HEALTH, 8.f, 3.f, OSK_MGEF_F_HOSTILE);
-    c.area = 10, c.resist_av = OSK_AVI_RESIST_FIRE;
+    OskMagicEffect c = effect(OSK_MGEF_ARCH_CLOAK, OSK_AVI_HEALTH, 10.f, 3.f, OSK_MGEF_F_HOSTILE);
+    c.assoc = 0x2B385u;
     s = spell(c, OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_SELF);
-    g_caps[0].feet[1] = 219.f, g_caps[1].feet[0] = 221.f; /* 10 ft = 220 units (fMagicUnitsPerFoot) */
+    g_caps[0].feet[1] = 213.f, g_caps[1].feet[0] = 214.f; /* 10 ft = 213.3 units */
     const u32 ids[2] = {FOE, ALLY};
     osk_magic_set_targets(&M, g_caps, ids, 2);
     cast_on(&s, 0, 0);
-    run(1.f);
-    NEAR(g_av[1].cur[OSK_AV_HEALTH], 92.f, 0.3f);
-    NEAR(g_av[2].cur[OSK_AV_HEALTH], 100.f, 1e-4f);
-    NEAR(g_av[0].cur[OSK_AV_HEALTH], 100.f, 1e-4f);
-    run(5.f);
-    NEAR(g_av[1].cur[OSK_AV_HEALTH], 76.f, 0.3f); /* three seconds in all */
+    int reached = 0;
+    for (int half = 0; half < 10; half++) {
+        g_ev_n = 0;
+        run(0.5f);
+        const OskMagicSpecialEvent *t = event(OSK_MSPEC_CLOAK_TICK, 1, &id);
+        reached += t && id == FOE && t->assoc == 0x2B385u && t->caster == 0 && t->magnitude == 0.5f;
+    }
+    CHECK(reached == 6); /* three seconds in all */
+    NEAR(g_av[1].cur[OSK_AV_HEALTH], 100.f, 1e-4f); /* (what it does is that spell's) */
 
     /* 40 Spawn Hazard: burns who stands in it for its lifetime, once every interval */
     world();
@@ -1727,34 +1730,7 @@ static void test_brawl(void) {
     osk_combat_brawl_end(&b, &me, &foe);
 }
 
-static void test_killcam(void) {
-    OskKillmoveCfg c;
-    osk_combat_killmove_defaults(&c);
-    OskKillmoveIn in;
-    OskKillmoveOut o;
-    memset(&in, 0, sizeof in);
-    in.lethal = 1, in.bladed = 1, in.decap_perk = 1, in.target[1] = 100.f, in.roll_play = 0.3f, in.roll_decap = 0.39f;
-    CHECK(osk_combat_killmove_eval(&c, &in, &o) && o.decapitate && o.why == OSK_KM_PLAY && o.path);
-#define WHY(field, v, want) do { OskKillmoveIn x = in; x.field = (v); CHECK(!osk_combat_killmove_eval(&c, &x, &o) && o.why == (want)); } while (0)
-    WHY(lethal, 0, OSK_KM_NOT_LETHAL);
-    WHY(other_hostiles, 1, OSK_KM_NOT_LAST);
-    WHY(essential, 1, OSK_KM_TARGET);
-    WHY(ghost, 1, OSK_KM_TARGET);
-    WHY(target_busy, 1, OSK_KM_TARGET);
-    WHY(heading, 1.5f, OSK_KM_POSITION);
-    WHY(target[1], 900.f, OSK_KM_POSITION);
-    WHY(roll_play, 0.51f, OSK_KM_CHANCE); /* KillMoveRandom 50 */
-#undef WHY
-    in.roll_decap = 0.41f; /* DecapitationChance 40 */
-    CHECK(osk_combat_killmove_eval(&c, &in, &o) && !o.decapitate);
-    in.roll_decap = 0.1f, in.no_decap = 1;
-    CHECK(osk_combat_killmove_eval(&c, &in, &o) && !o.decapitate);
-    in.kind = OSK_KILL_RANGED;
-    CHECK(!osk_combat_killmove_eval(&c, &in, &o)); /* too near for the arrow camera */
-    in.target[1] = 1000.f;
-    CHECK(osk_combat_killmove_eval(&c, &in, &o) && o.path == OSK_CAMPATH_RANGED);
-    CHECK(osk_combat_killmove_set(&c, "KillMove", 0.f) && !osk_combat_killmove_eval(&c, &in, &o) && o.why == OSK_KM_OFF);
-
+static void test_would_kill(void) {
     /* a dry run leaves nothing behind */
     OskHit h;
     OskDefense none;
@@ -1764,24 +1740,6 @@ static void test_killcam(void) {
     osk_av_init(&av, 10.f, 10.f, 10.f);
     h.weapon_damage = 50.f;
     CHECK(osk_combat_would_kill(&h, &none, &av, &G, &r) && av.cur[OSK_AV_HEALTH] == 10.f);
-
-    OskKillcam k;
-    memset(&k, 0, sizeof k);
-    OskKillcamIn ci;
-    memset(&ci, 0, sizeof ci);
-    ci.dt = DT, ci.target[1] = 100.f, ci.attacker[2] = ci.target[2] = 100.f;
-    CHECK(!osk_killcam_active(&k) && !osk_killcam_update(&k, &ci));
-    const f32 eye[3] = {0.f, -100.f, 120.f};
-    osk_killcam_start(&k, osk_combat_cam_path(OSK_CAMPATH_MELEE_RIGHT), FOE, eye, ci.target);
-    int slow = 0, frames = 0;
-    for (int i = 0; i < 400 && osk_killcam_update(&k, &ci); i++) {
-        ci.hit = i > 20;
-        ci.finished = i > 120;
-        slow |= k.global_time < 0.5f;
-        frames++;
-        for (int a = 0; a < 3; a++) CHECK(isfinite(k.eye[a]) && isfinite(k.look[a]) && fabsf(k.eye[a]) < 2000.f);
-    }
-    CHECK(slow && frames > 60 && frames <= (int)(OSK_KILLMOVE_MAX_S / DT) + 1 && !osk_killcam_active(&k));
 }
 
 /* ------------------------------------------------------------------ afflictions */
@@ -2064,7 +2022,7 @@ int main(void) {
     test_crossbow();
     test_arrows();
     test_brawl();
-    test_killcam();
+    test_would_kill();
     test_diseases();
     test_vampire();
     test_werewolf();

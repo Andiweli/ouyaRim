@@ -16,6 +16,7 @@
 
 #include <osk/map.h>
 #include <osk/types.h>
+#include <osk/utf8.h>
 
 #include "platform/input.h"
 #include "save/save.h"
@@ -118,6 +119,7 @@ typedef struct OskUiSettings {
     f32 dialogue_font_scale;     /* osk_ui_set_dialogue_font_scale */
     s32 autosave_minutes;        /* "Save on Pause": minutes since the last save (default 15); off = autosave_character 0 */
     f32 fov;                     /* degrees at 4:3, OSK_FOV_MIN..MAX; 0 = the game's own (fDefaultWorldFOV) */
+    s32 no_shadows;              /* the sun's shadows switched off (0 = on, as before the setting) */
 } OskUiSettings;
 
 enum { OSK_UI_SPELL = 0, OSK_UI_POWER, OSK_UI_SHOUT, OSK_UI_ACTIVE };
@@ -161,12 +163,12 @@ int osk_ui_talk_speech_check(f32 speech_skill, int difficulty_tier, int has_amul
 /* What the local map can show. */
 typedef struct OskUiLocalMap {
     f32 area[4]; /* x0 y0 x1 y1: what is loaded */
-    char name[64];
+    char name[OSK_NAME_LEN];
     u32 cleared; /* the dungeon it is was cleared once */
     u32 door_count;
     struct {
         f32 pos[3];
-        char name[48];
+        char name[OSK_NAME_LEN];
     } doors[32];
 } OskUiLocalMap;
 
@@ -196,7 +198,7 @@ typedef struct OskUiContext {
     int (*take_perk)(u32 perk);       /* for one of the player's points */
     int (*has_perk)(u32 perk);
     int (*train)(int skill);          /* one paid lesson */
-    void (*crafted)(int skill, f32 xp, u32 form, s32 count); /* a thing made at a workbench */
+    void (*crafted)(int skill, f32 xp, u32 form, s32 count); /* a thing made at a workbench; count 0: improved there */
     void (*picked)(u32 ref);          /* its lock is open */
     void (*pick_broke)(void);
     void (*take_book)(u32 ref);       /* the one being read */
@@ -346,12 +348,12 @@ typedef struct OskUiJournalQuest {
     u32 form;
     u8 completed;
     u8 objective_count;
-    char name[48];
+    char name[OSK_NAME_LEN];
 } OskUiJournalQuest;
 typedef struct OskUiJournalObjective {
     u32 index;
     u8 state;          /* OSK_QOBJ_* bits */
-    char text[96];
+    char text[256];
 } OskUiJournalObjective;
 u32 osk_ui_journal_build(struct OskQuestSys *qs, OskUiJournalQuest *out, u32 cap);
 u32 osk_ui_journal_objectives(struct OskQuestSys *qs, u32 quest, OskUiJournalObjective *out, u32 cap);

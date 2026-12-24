@@ -64,9 +64,10 @@ typedef struct OskPlayerCombat {
     f32 dead_t;
     f32 last_fall_damage;
     u8 immortal;            /* tgm, tim: nothing takes the last point of health */
+    u8 spared;              /* in a finishing move: no blow reaches him */
     u32 hits_dealt, hits_taken, attacks;
     /* Extended Skyrim LE combat, archery, bash & death/reload state (0 = safe defaults): */
-    f32 death_cam_s;         /* ragdoll / death camera duration before reload_requested (default 3.5 s) */
+    f32 death_cam_s;         /* ragdoll / death camera duration before reload_requested (fPlayerDeathReloadTime 5 s, of the slowed time) */
     f32 zoom_amt;            /* 0..1: how much of OSK_BOW_ZOOM_FOV the zoom takes off the field of view */
     f32 time_scale;          /* 1.0 normal, 0.75 / 0.50 while Steady Hand slow-time is active */
     f32 eagle_stamina_dps;   /* stamina drain/s while holding Eagle Eye: osk_cperk_bow_zoom_drain (default 10) */

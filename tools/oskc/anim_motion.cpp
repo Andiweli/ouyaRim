@@ -167,7 +167,10 @@ bool ad_resolve_project(const HkxBsa &bsa, const std::vector<AdProject> &project
             const AdClip *cl = it->second;
             auto mi = P->motion.find(cl->id);
             const AdMotion *mo = mi == P->motion.end() ? nullptr : &mi->second;
-            AnimBehaviorData &bd = out[anim];
+            // a finishing move's file has two: the one who strikes and the one who dies, whose events begin with "2_"
+            const bool dies = anim.find("/paired_") != std::string::npos && anim.find("kill") != std::string::npos && !cl->triggers.empty() &&
+                              !cl->triggers[0].name.compare(0, 2, "2_");
+            AnimBehaviorData &bd = out[(dies ? "2_" : "") + anim];
             bd.clip_generators++;
             // Preference: clip generator named like the file (MT_WalkForward -> mt_walkforward.hkx), then one
             // with motion data, never a mirrored one unless nothing else exists.

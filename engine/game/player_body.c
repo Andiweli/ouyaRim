@@ -424,6 +424,7 @@ static struct {
     u8 riding, ride_left, ride_in;
     u32 clip_clock;
     int clip, clip_from;      /* playing, and the one it is blended from */
+    int clip1; /* ... and what the first person's rig plays */
     f32 clip_t, clip_from_t, clip_w, clip_x; /* clip_x: how far that blend is */
     OskBodyMix mix;
     const void *aobj;
@@ -1883,28 +1884,34 @@ static int bow_act(u32 a) { return a >= OSK_BODY_ACT_BOW_DRAW && a <= OSK_BODY_A
 
 /* ---- clips of the whole body played by name (osk_body_clip) ---- */
 static BClip *clip_at(int h) { return h > 0 && h <= OSK_BODY_CLIPS && B.clips[h - 1].mem ? &B.clips[h - 1] : NULL; }
-int osk_body_clip(const char *name) {
-    if (!B.r3.ok || !name || !name[0] || strlen(name) >= sizeof B.clips[0].name) return 0;
+static int clip_have(const char *name) {
+    for (u32 i = 0; i < OSK_BODY_CLIPS; i++)
+        if (B.clips[i].mem && !strcmp(B.clips[i].name, name)) { B.clips[i].used = ++B.clip_clock; return (int)i + 1; }
+    return 0;
+}
+static u64 clip_key(const char *name) {
+    char path[160];
+    const int first = !strncmp(name, OSK_BODY_CLIP_1ST, sizeof OSK_BODY_CLIP_1ST - 1u);
+    snprintf(path, sizeof path, "%s%s.hkx", first ? kDir1 : kDir3, first ? name + sizeof OSK_BODY_CLIP_1ST - 1u : name);
+    return osk_path_key(path);
+}
+/* What was read (malloc'd, taken over) in the place of the one asked for longest ago. */
+static int clip_keep(const char *name, void *p, u32 size) {
     BClip *at = NULL;
     for (u32 i = 0; i < OSK_BODY_CLIPS; i++) {
         BClip *c = &B.clips[i];
-        if (c->mem && !strcmp(c->name, name)) { c->used = ++B.clip_clock; return (int)i + 1; }
         const int h = (int)i + 1;
         int mixed = 0;
         for (u32 k = 0; k < B.mix.n; k++) mixed |= h == B.mix.l[k].clip;
-        if (mixed || h == B.clip || h == B.clip_from) continue;
+        if (mixed || h == B.clip || h == B.clip_from || h == B.clip1) continue;
         if (!at || (at->mem && (!c->mem || c->used < at->used))) at = c;
     }
-    char path[160];
-    snprintf(path, sizeof path, "%s%s.hkx", kDir3, name);
-    u32 size = 0;
-    void *p = load_payload(osk_path_key(path), &size);
-    if (!p || !at) { free(p); return 0; }
     OskAnimClip clip;
-    if (osk_anim_clip_bind(&clip, p, size) != OSK_OK || !osk_anim_clip_matches(&clip, &B.r3.base, &B.r3.base)) {
+    const OskAnimSkeleton *of = strncmp(name, OSK_BODY_CLIP_1ST, sizeof OSK_BODY_CLIP_1ST - 1u) ? &B.r3.base : &B.r1.base;
+    if (!at || (of == &B.r1.base && !B.r1.ok) || osk_anim_clip_bind(&clip, p, size) != OSK_OK || !osk_anim_clip_matches(&clip, of, of)) {
         B.tracked -= size;
         free(p);
-        OSK_LOGW("body: clip %s does not fit", name);
+        if (at) OSK_LOGW("body: clip %s does not fit", name);
         return 0;
     }
     if (at->mem) {
@@ -1914,10 +1921,42 @@ int osk_body_clip(const char *name) {
     }
     memset(at, 0, sizeof *at);
     osk_mem_track(OSK_MEM_ACTORS, (ptrdiff_t)size);
-    clip.key = osk_path_key(path);
+    clip.key = clip_key(name);
     at->clip = clip, at->mem = p, at->size = size, at->used = ++B.clip_clock;
     snprintf(at->name, sizeof at->name, "%s", name);
     return (int)(at - B.clips) + 1;
+}
+int osk_body_clip(const char *name) {
+    if (!B.r3.ok || !name || !name[0] || strlen(name) >= sizeof B.clips[0].name) return 0;
+    const int h = clip_have(name);
+    u32 size = 0;
+    void *p = h ? NULL : load_payload(clip_key(name), &size);
+    return h ? h : p ? clip_keep(name, p, size) : 0;
+}
+static struct { char name[sizeof B.clips[0].name]; u32 gen; u8 busy, none; } s_clip_ask;
+static void clip_read(void *user, OskStreamId id, OskResult res, void *dst, u32 size) {
+    (void)user, (void)id;
+    s_clip_ask.busy = 0;
+    if (s_clip_ask.gen != s_gait_gen || res != OSK_OK) { free(dst); s_clip_ask.none = res != OSK_OK; return; }
+    B.tracked += size;
+    s_clip_ask.none = !clip_keep(s_clip_ask.name, dst, size);
+}
+int osk_body_clip_ask(const char *name) {
+    if (!B.r3.ok || !name || !name[0] || strlen(name) >= sizeof s_clip_ask.name) return -1;
+    const int h = clip_have(name);
+    if (h) return h;
+    if (s_clip_ask.busy) return 0;
+    if (!strcmp(s_clip_ask.name, name) && s_clip_ask.none) return -1;
+    OskPak *pak = NULL;
+    const OskPakEntry *e = osk_assets_find(clip_key(name), &pak);
+    if (!e) return -1;
+    if (!osk_stream_initialized()) return osk_body_clip(name) ? osk_body_clip(name) : -1;
+    void *p = malloc(e->size + 16);
+    if (!p) return -1;
+    snprintf(s_clip_ask.name, sizeof s_clip_ask.name, "%s", name);
+    s_clip_ask.gen = s_gait_gen, s_clip_ask.none = 0, s_clip_ask.busy = 1;
+    if (!osk_stream_request_entry(pak, e, 0, p, e->size, 0x7ffffd00u, clip_read, NULL)) free(p), s_clip_ask.busy = 0;
+    return 0;
 }
 f32 osk_body_clip_duration(int h) { const BClip *c = clip_at(h); return c ? c->clip.duration : 0.f; }
 void osk_body_clip_root(int h, f32 t, f32 dpos[3], f32 *yaw) {
@@ -1926,6 +1965,12 @@ void osk_body_clip_root(int h, f32 t, f32 dpos[3], f32 *yaw) {
     if (!c || t <= 0.f) return;
     const f32 end = c->clip.duration * 0.999f;
     osk_anim_root_motion(&c->clip, &B.r3.base, 0.f, t < end ? t : end, 0, dpos, yaw);
+}
+void osk_body_clip_place(int h, f32 place[4]) {
+    const BClip *c = clip_at(h);
+    const OskAnimRootKey *r = c && c->clip.hdr->root_key_count ? (const OskAnimRootKey *)(const void *)(c->clip.base + c->clip.hdr->root_key_offset) : NULL;
+    for (int i = 0; i < 3; i++) place[i] = r ? r->pos[i] : 0.f;
+    place[3] = r ? r->yaw : 0.f;
 }
 int osk_body_clip_bone(int h, const char *bone, f32 t, f32 out[12]) {
     static OskAnimMat34 m[BMAX_BONES];
@@ -1984,6 +2029,7 @@ static void clip_step(const OskBodyFrame *f, f32 dt) {
     if (B.clip_x < 1.f && (B.clip_x += dt * 5.f) >= 1.f) B.clip_x = 1.f, B.clip_from = 0;
     B.clip_t = h ? f->clip_t : 0.f;
     B.clip_w = h ? f->clip_w < 1.f ? f->clip_w : 1.f : 0.f;
+    B.clip1 = f->clip1 && f->clip_w > 0.f && clip_at(f->clip1) ? f->clip1 : 0;
     B.mix.n = 0;
     for (u32 i = 0; f->mix && i < f->mix->n; i++) { /* (what is wholly under another is not played) */
         if (!clip_at(f->mix->l[i].clip) || f->mix->l[i].w <= 0.f) continue;
@@ -2048,6 +2094,14 @@ static void left_arm(BRig *r, int armed) {
 }
 
 /* Pose of one rig into r->model. scale_t: 1st-person action clips are played over the 3rd-person clip's duration. */
+/* he is dead, and limp: 1 from the pose he is in when it is next drawn, 2 falling or lying */
+static struct {
+    u8 on, still;
+    u32 n;
+    const OskRagdollBody *def;
+    OskRagdollMotion mo;
+    OskRagdoll r;
+} s_limp;
 static void rig_pose(BRig *r, const OskBodyFrame *f, int armed, f32 dt) {
     u32 n = r->skel.bone_count;
     int idle = armed && r->have[CL_IDLE_ARMED] ? CL_IDLE_ARMED : CL_IDLE;
@@ -2277,6 +2331,10 @@ static void rig_pose(BRig *r, const OskBodyFrame *f, int armed, f32 dt) {
         B.mag_node[0] = B.mag_node[1] = -1;
         B.mag_xfade[0] = B.mag_xfade[1] = B.mag_spine_xfade = 1.f;
     }
+    if (r == &B.r1 && B.clip1) { /* the same as his own eyes see it */
+        clip_pose(r, B.clip1, f->clip_t, B.pb);
+        osk_anim_blend(B.pa, B.pa, B.pb, f->clip_w < 1.f ? f->clip_w : 1.f, n);
+    }
     if (r == &B.r3 && B.clip && B.clip_w > 0.f) { /* the whole body at a chair, a workbench ... */
         clip_pose(r, B.clip, B.clip_t, B.pb);
         if (B.clip_from && B.clip_x < 1.f) {
@@ -2292,6 +2350,8 @@ static void rig_pose(BRig *r, const OskBodyFrame *f, int armed, f32 dt) {
     tail_pose(r, B.pa);
     if (r == &B.r3) ride_pose(r, f, dt);
     osk_anim_model_matrices(&r->skel, B.pa, r->model);
+    if (r == &B.r3 && s_limp.on == 1) s_limp.on = osk_ragdoll_start(&s_limp.r, s_limp.def, s_limp.n, &r->skel, (const OskAnimMat34 *)r->model, r->world, &s_limp.mo) ? 2 : 0;
+    if (r == &B.r3 && s_limp.on == 2) osk_ragdoll_pose(&s_limp.r, &r->skel, r->world, r->model);
     r->model_valid = 1;
     if (active_rig) body_trace_line(r, f, trace_clip, trace_t, B.mag_xfade);
 }
@@ -2357,6 +2417,23 @@ int osk_body_hand_xform(int hand, f32 out[12]) {
     if (hand < 0 || hand > 1 || !BH.ok[hand]) return 0;
     memcpy(out, BH.xform[hand], sizeof BH.xform[hand]);
     return 1;
+}
+
+u64 osk_body_skeleton(void) { return B.r3.ok ? osk_path_key("meshes/actors/character/character assets/skeleton.hkx") : 0; }
+int osk_body_limp(const OskRagdollBody *def, u32 count, const OskRagdollMotion *mo) {
+    s_limp.on = 0;
+    if (!def || !B.r3.ok || B.r3.skel.bone_count > OSK_RAGDOLL_BONES) return 0;
+    s_limp.def = def, s_limp.n = count, s_limp.on = 1;
+    if (mo) s_limp.mo = *mo;
+    else memset(&s_limp.mo, 0, sizeof s_limp.mo);
+    s_limp.still = 0;
+    return 1;
+}
+void osk_body_limp_step(const OskCollisionWorld *col, f32 dt) {
+    if (s_limp.on == 2 && col && dt > 0.f && !s_limp.still) s_limp.still = (u8)osk_ragdoll_step(&s_limp.r, col, dt);
+    static int trace = -1;
+    if (trace < 0) trace = getenv("OSK_RAG_TRACE") != NULL;
+    if (trace && s_limp.on == 2 && (s_limp.still || (int)(s_limp.r.t * 4.f) != (int)((s_limp.r.t - dt) * 4.f))) OSK_LOGI("body: limp %.2f s: pelvis at %.0f %.0f %.0f, %u contacts%s", (double)s_limp.r.t, (double)s_limp.r.b[0].x[0], (double)s_limp.r.b[0].x[1], (double)s_limp.r.b[0].x[2], s_limp.r.st.contacts, s_limp.still ? ", still" : "");
 }
 
 int osk_body_bone_pos(const char *bone, f32 out[3]) {
@@ -2619,7 +2696,7 @@ void osk_body_update(const OskBodyFrame *f, f32 dt) {
     }
     const int fp_armed = f->weapon_drawn || f->action == OSK_BODY_ACT_EQUIP || f->action == OSK_BODY_ACT_UNEQUIP ||
                          BH.magic[0] || BH.magic[1] || B.mp[0] != MP_IDLE || B.mp[1] != MP_IDLE ||
-                         f->action != OSK_BODY_ACT_NONE;
+                         f->action != OSK_BODY_ACT_NONE || B.clip1;
     const int fp_drawn = fp_armed || B.torch.ok; /* a torch is held up whatever the other hand does */
     const int r1_drawn = f->first_person && !f->hidden && fp_drawn;
     if (B.r1.ok && f->first_person && !f->hidden && (fp_drawn || !B.r1.model_valid)) {
@@ -2636,7 +2713,7 @@ void osk_body_update(const OskBodyFrame *f, f32 dt) {
             memcpy(now, B.r1.model[B.r1.cam_bone], sizeof now);
             for (int k = 0; k < 3; k++) { /* (from its 120.5 standing; crouched its height is the camera's own business) */
                 const f32 d = f->sneaking || B.sneak_w > 0.f ? 0.f : cam[k] - (k == 2 ? 120.5f : 0.f);
-                now[k * 4 + 3] = d < -12.f ? -12.f : d > 12.f ? 12.f : d;
+                now[k * 4 + 3] = B.clip1 ? cam[k] - (k == 2 ? 120.5f : 0.f) : d < -12.f ? -12.f : d > 12.f ? 12.f : d;
             }
         }
         if (B.head_used) {

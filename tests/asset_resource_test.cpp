@@ -400,6 +400,53 @@ static void test_priority_cancel_fail() {
     CHECK_EQ(g.errors, 0);
 }
 
+// A mesh whose bytes on the card are wrong: asked for again a few times, comes as soon as they are right, and a file that
+// stays wrong is named. (Rewriting the file under the open pak stands for a card that was away for a moment.)
+static void spoil(const std::string &path, const OskPakEntry *e, const std::vector<char> *right) {
+    FILE *f = std::fopen(path.c_str(), "r+b");
+    std::fseek(f, (long)e->offset, SEEK_SET);
+    std::vector<char> zero(256, 0);
+    std::fwrite(right ? right->data() : zero.data(), 1, 256, f);
+    std::fclose(f);
+}
+static void test_read_again(const std::string &path) {
+    MockGpu g;
+    OskResConfig c = base_cfg(g, true);
+    CHECK_EQ(osk_res_init(&c), OSK_OK);
+    const OskPakEntry *e = osk_assets_find(mkey(30), NULL), *e2 = osk_assets_find(mkey(31), NULL);
+    std::vector<char> was(256), was2(256);
+    FILE *f = std::fopen(path.c_str(), "rb");
+    std::fseek(f, (long)e->offset, SEEK_SET), (void)!std::fread(was.data(), 1, 256, f);
+    std::fseek(f, (long)e2->offset, SEEK_SET), (void)!std::fread(was2.data(), 1, 256, f);
+    std::fclose(f);
+    spoil(path, e, NULL), spoil(path, e2, NULL);
+    oskshim_log_set_level(OSKSHIM_LOG_ERROR);
+    OskResMesh h = osk_res_mesh_acquire(mkey(30), 5), h2 = osk_res_mesh_acquire(mkey(31), 5);
+    settle();
+    CHECK_EQ(osk_res_state(h), OSK_RES_FAILED);
+    CHECK(osk_res_damaged() == NULL); // not given up yet
+    spoil(path, e, &was);
+    for (int i = 0; i < 600; i++) frames(1), osk_stream_idle() ? (void)0 : oskshim_sleep_us(500);
+    settle();
+    CHECK(osk_res_mesh_gpu(h) != 0);
+    CHECK_EQ(osk_res_state(h2), OSK_RES_FAILED);
+    CHECK(osk_res_damaged() != NULL && std::strstr(osk_res_damaged(), "res.osk") && !std::strchr(osk_res_damaged(), 47));
+    const u32 n = osk_res_stats()->failures;
+    CHECK(n >= 5u && n <= 6u); // one for the first, four for the second: no storm of tries
+    frames(600);
+    CHECK_EQ(osk_res_stats()->failures, n);
+    osk_res_release(h2); // let go and wanted anew: a new try
+    spoil(path, e2, &was2);
+    h2 = osk_res_mesh_acquire(mkey(31), 5);
+    settle();
+    CHECK(osk_res_mesh_gpu(h2) != 0);
+    oskshim_log_set_level(OSKSHIM_LOG_INFO);
+    osk_res_release(h), osk_res_release(h2);
+    osk_res_shutdown();
+    CHECK_EQ(g.live_count(), 0);
+    CHECK_EQ(g.errors, 0);
+}
+
 // T-P5: a mesh wanted by something on screen (touched) is issued before off-screen prefetch of higher priority (acquired
 // only, e.g. at cell load); visible_boost 1 restores the plain priority order. The request timeline is filled in order.
 static void test_visible_first_timeline() {
@@ -593,6 +640,7 @@ int main() {
     test_visible_first_timeline();
     test_churn_no_leaks();
     test_terrain_occ_conservative();
+    test_read_again(pak);
     osk_stream_shutdown();
     osk_pak_unmount_all();
     std::remove(pak.c_str());

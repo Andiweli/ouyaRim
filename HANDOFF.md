@@ -1857,6 +1857,17 @@ the same spot.
 - Chases: who comes no nearer to a waypoint goes straight for the target for a while (2, 4, .. 8 s). `OSK_CHASE_TRACE=1` logs chases, attacks and clips.
 - Scenario 25: 15 kinds fight the player; each must show its clips and land blows.
 
+## 1.1: who warns before attacking (lead/1.1-s, 2026-12-25)
+- AIDT has three radii (@8 warn, @12 warn/attack, @16 attack; byte 6 bit 0 = they count): records format 21, table `AGRO`. TESV.exe
+  0x6aeaf0/0x700280 begin it, 0x715690 runs it (fWarningTimer 5 s), 0x709cf0 is the loud act. `osk_combat_threat`: from the largest ring on
+  whoever is noticed and no friend is threatened, at once and every 5 s while seen. In the middle ring the fourth time is an attack (15 s);
+  in the inner one at once, and at any noise the player makes (a swing, a spell) inside the middle or inner ring. Out of all rings it ends.
+  Until now everybody attacked at the middle ring: giants at 750, wolves at 2000.
+- A threat is ActionIdleWarn: a clip for bears, wolves, dogs, chaurus, Falmer, giants, horkers, mammoths, sabre cats, spriggans, trolls (anims
+  format 9, `kWarnClips`), and for people the weapon in the hand and a TRES line ("I'm warning you. Back off!"). Who hates the player on sight
+  does not warn. Actors among themselves still go by one ring, the inner one. Mudcrabs' and hags' rings are all the same: they never warn.
+- Scenario 31; seen on the Vita (th_v).
+
 ## 1.1: when enemies strike and guard (lead/1.1-j, 2026-12-24)
 - `engine/actor/actor_fight.inc.h`: every 0.25 s somebody in reach decides to strike, bash or guard, with the original's chances from its combat style
   (TESV.exe: strike 0x837630, bash 0x837ae0, guard 0x837900; trees 0x8144e0 and 0x7f4bf0). `cb_foe_seen` in app.c tells it each frame
@@ -1896,6 +1907,7 @@ the same spot.
   picture (480x272), blurred, laid over it before the fades and the HUD; only while one plays, 60 fps with all of them on. Radial blur by
   the original's ISRadialBlur: d = centre - uv, L = |d|, f = s*(1 - 1/(1 + up*max(L - start, 0))) - s*(1 - 1/(1 + down*max(L - down_start, 0))), five taps
   along d*f/2. Blur: towards a Gaussian of 1.5 pixels by the record's amount. Double vision: two pictures side by side.
+  The taps are worked out at a grid of 25x15 points (`post_copy_v.cg`), not for each pixel.
 - Several at once as in 0xc9fc70: blur and double vision the strongest, the strongest radial blur with its own ramps and centre.
 - **The program plays some by itself** (`engine/app/app_flash.inc.h`, all rules read in TESV.exe): GetHit (00000162, strength fGetHitPainMult 1.5) at every
   blow, about where the attacker is on the screen, and for a fall, drowning, a harmful effect at most every 1.5 s (fPainDelay); the costliest effect's
@@ -1987,3 +1999,125 @@ the same spot.
 - Script step `explode EXPL AHEAD [UP]` sets any of them off. Tests: test_fx_particles ("explosion"), test_magic (`test_burst`), test_magic_combat_parity (records),
   test_physics, test_cast_art.
 - Left: splashes and light of explosions under water; a gas trap at one's feet is a little thinner than the original's.
+
+## 1.1: side quests merged; sleepers, talks (lead/1.1-s, 2026-12-24)
+
+- **Side quests**: branch 1.1/side-quests merged (records 20, quest_ai 11, doors 12, waters 2; reconvert these). Its table: docs/parity/SIDE_QUESTS.md, its player:
+  scripts/side_quests.py.
+- **Sleeping and sitting last as long as the package** (`furn_update`; everybody rose after 20 to 60 s and said hello). A quest's sleep/sit/eat package that names
+  no furniture (`OskActorDirective.rests`) takes any free one, indoors in the whole place.
+- **Beds have owners** (`bed_allowed`, `osk_actors_set_member_fn`): nobody lies in a bed of somebody else's or of a faction he is not in.
+- **Beds: root on the floor.** The marker lies on the mattress (37 up in every bed model, 9 in bedrolls), the sleep clips hold the pelvis 53 (21) above the root.
+- **A talk ends when the other is no longer where the player is** (box or subtitle stayed for good after `go`, a load door, a scene that moves people).
+- Vampires: "Feed" on a sleeper is the perk VampireFeed's own choice (box "What would you like to do?"); Vita script t_bed shows it.
+- scripts/check_reload.py: roadside encounters begin by chance and are left out of the comparison (68 of 68 same).
+
+## 1.1: finishing moves (lead/1.1-finish, 2026-12-24)
+
+- `killmoves.osk` (stage `killmoves` of convert_all.py, format 4, 8 MB): the player's half of the paired animations as `meshes/actors/character/animations/killmoves/<name>.hkx`, the victim's
+  as `meshes/actors/<folder>/animations/killmoves/2_<name>.hkx`. The victim's clip has ONE root key: where it stands seen from the attacker (x right, y ahead, z, yaw). The cameras of the CAMS
+  records are in it under `anim/killcam.bin`. Without the file blows end as before.
+- engine/app/app_killmove.inc.h: `km_look` (every 0.1 s: the nearest one who would die of the next normal blow; the move is chosen by the IDLE records' conditions and both clips are read ahead; a stagger
+  keeps the choice), `km_begin` (when the right hand's normal blow starts: within reach, 35 units of height, a floor for him, sight, last enemy), `km_frame`, `km_kill` (the normal blow kills, so perks, skill,
+  quests and crime work as ever), `km_camera` (the CPTH tree PairedKillTest: which path by the free room; the shots' slow motion runs the whole game slower).
+- The player takes no damage meanwhile (`spared`), input does nothing, the HUD is hidden, the view goes back to first person at the end.
+- Test aids of app scripts: `finish NAME|- [CAMERA]` (the next move, the path 0..14), `strike` (goes up to the nearest living one until a move begins). A script's `shot` works in osk-sim with OSK_SHOT_DIR.
+- Checked: all 76 moves in the simulator, bandits, draugr, wolves, bear, giant, Falmer on the Vita (60 fps; 52 to 58 for about 2 s when bushes stand right before the lens). Scenario 30.
+- **Through his own eyes** (2026-12-25): CPTH 1stPRandom comes right after the dragons' cameras: a player in first person stays there for 35 % of the moves (and whenever no camera has room, 1stPFailsafeCam); no slow
+  motion (1stPCam). The clips are Skyrim's own (`_1stperson/animations/paired_*` and `sharedkillmoves/1stperson/*`), in the pak as `_1stperson/animations/killmoves/<name>.hkx`, asked for as `1st/killmoves/<name>`
+  (`OSK_BODY_CLIP_1ST`, `OskBodyFrame.clip1`); the arms' rig plays it and the camera bone moves the view. Never for dragons, nor when he is the one who dies (those clips have only third-person bones for him).
+  Script: `finish NAME 22`.
+- The other way round (`kf_*`, 2026-12-24): a PERSON whose next ordinary blow would kill the player begins the same moves (the game's conditions: the attack root is everybody's, only the player needs
+  the last enemy before him). `cb_npc_begins` asks `kf_wants` before an ordinary blow; the attacker plays the player's clips, the player the `2_` ones (he steps to his place within 0.2 s), the camera
+  stands by the attacker. At KillActor the blow lands as every other one, the body goes limp, and after the clip the death's camera follows. Whoever kills the attacker meanwhile frees the player.
+  (Fixed 2026-12-25: his place came from `osk_body_clip_root`, which is always nothing for a clip with one root key, so he stood inside the attacker: `osk_body_clip_place`.)
+  The player's head stays on (no Savage Strike / Devastating Blow for them). Never while immortal, blocking a power attack, riding, sitting, swimming, in a brawl or as a werewolf.
+- **Dragons** (kind KM_DRAGON, the race DragonRace only): five moves with one-handed blades, axes, greatswords and battle axes: up onto the head, or past it. The game's own choice (axe 50/50, blade half the short
+  stab), the path by the clip's length (over 15 s long, under 8 s short) and the free side; cameras dragonkillcam*. Only on a dragon that lies or stands on the ground (`osk_actors_can_pair`), within +-35 units of
+  height. `strike` for a dragon brings it down first. Scenario 30, and dv2 on the Vita.
+- **Beside a dead dragon** (it burns, its soul goes into the player: 27 s): 60 fps through the fire; 52 to 57 for the 8 s in which the soul streams over (it was 45 to 50, the flames cut to a quarter): the bones' glow is
+  13,000 triangles once more, the streams and the blur the rest. Blurs under 0.12 are not drawn (they cannot be seen and cost 5 ms); the ribbons keep how they lie, leave out points on a straight way and are made
+  on three cores; a layer that is only an edge has a program of its own (`membrane_rim*`).
+- No creature has a move on the player in the game's files. Not made: moves of others on each other, the 1st-person camera of 35% of them (these take another path), werewolf moves.
+- Found on the way: a talk now ends when the speaker dies or attacks the player (it stayed open and held the controls); a severed head keeps its eyes, brows and hairline (look_sub 3, not 2).
+- The player's own death (`dc_*` in the same file; 2026-12-24), measured in the original: the view leaves his eyes at once for one of the cameras playerdeathcam01..03 (15% the third; else more than
+  250 units free ahead: the first; behind: the second; else the third), placed where his chest was, turned by his heading, looking at his chest as it falls. The body is a ragdoll from the first moment
+  (`osk_body_limp`; actor/ragdoll.c moved to game/), with the killing blow's push. Half speed for 2.5 s, the save loads after 5 s of the slowed time (fPlayerDeathReloadTime): 6.25 s in all.
+  The CAMS records' times (shots, slow motion) are REAL seconds, for the finishing moves too (0x7a77e0)
+  Checked on the Vita beside the original's pictures (dv1), and in scenario 30. Not made: his weapon leaving his hand.
+- In first person the hands on a weapon held still are below the picture's edge, as in the original (compared 2026-12-24).
+- **The arrow that kills** (`ak_*` in the same file, 2026-12-25; TESV.exe 0x752960, 0x7a6ce0, CPTH RangedKills): the player looses an arrow or bolt (drawn to 0.8 at least) or a fire-and-forget missile that
+  will meet somebody (`osk_arrow_meets`) and kill it, and no more than one enemy fights: always from 2500 units on, for a target of a higher level, a large or extra large race, a location's boss, one whose blow
+  would kill the player, or below 5% health; else max(50, distance / 25) percent, less 20 for a shot out of hiding, less 10 for one that is no threat, less 10 below 0.3 of the player's level (fVATSRanged*).
+  The camera goes with the arrow at a third of the speed (10%: projectilecam01 / base, else bulletflybycam01 / baseleft), then 4 s round the dead one; a shot that misses after all ends it. Streams (Flames) have none
+  here. `base*.nif` move by a NiPathInterpolator, which osk-anim killcam now reads. Scripts: `finish - 0|1` forces it, with that camera. Scenario 32, ak2 on the Vita.
+- Arrows stand in the limb they went into and go with it (`osk_actors_limb_at`): they stood in the air beside the fallen, at the capsule's edge.
+
+## 1.1: dragons that fly home (#153)
+WEDragonsFlyHomeMarker lies in Skuldafn's worldspace, which has Tamriel's coordinates. A dragon in the air whose Orbit or Travel leads to
+another worldspace flies there in a straight line (`fly_away_step`, quest_ai.c); 14000 units from the player it is put at the marker and the
+package ends (its end fragment disables Alduin after Helgen). Meanwhile the directive names the world it still flies in (`fly_world`): the
+actors only follow orders for their own world.
+
+## 1.1: people in the ground, and other bodies (#153, #125)
+- `osk_actors_set_solid` got the player's place as soon as no known cell waited for collision, but a cell whose record was still being read
+  is not known: people were taken for standing on air and dropped onto the bare land under Whiterun (`solid_about`, app.c: all nine cells
+  have to be there). Who is under the floor all the same (an off-screen walk is a straight line through a hill) comes up (`dig_out`).
+- Actor.SetRace on somebody else gives him that body: `osk_actors_new_body` asks the person function again, which answers with EncWerewolf01's
+  look for WerewolfBeastRace (nothing else is given to people by the scripts). IdleWerewolfTransformation plays where he stands (poses
+  PO_WOLF…, "SetRace" after 5.0 s). ActorBase.GetRace of a unique person gives the new race: the scripts turn him back only then.
+  Test step: `casts REF SPEL` (Farkas 1a693, f8208).
+
+## 1.1: what the memory card did not give (#143, #140)
+
+The map without ground and clouds, and the lock picking without a lock, are what a `worldmap.osk` / `menu_lock.osk` looks
+like whose index is right and whose contents are not (tried on the Vita with such files). A read that fails, or brings
+something the converter did not write, is now tried again: `file_vita.c` opens the file anew up to 20 times over a second
+(3 times on the game thread; a full table of open files gives up the one read longest ago), `resource.c`
+`mark_failed_again` asks for the resource again later (30 frames, doubling; 12 times after a read error, 3 times after bad
+contents). A file that stays bad is named on the screen (`osk_res_damaged`), and the map shows the ordinary distant ground
+in place of its own. Why those players' files were bad is not known.
+
+## 1.1: script threads in long sessions (lead/1.1-s, 2026-12-25)
+
+An endurance run (six rounds of nine places, 44 minutes on the Vita) ended with "script: event queue full": all 64 script
+threads were waiting, so no script of the game ran any more. 1.0 has this too.
+
+- **References hear that they are gone.** `unload_step` (quest_ai.c) sends OnUnload and OnCellDetach to a reference's scripts when
+  the player leaves its cell (at once) or its surroundings (3 cells; `UNLOAD_ROWS` references an update). Before, only aliases
+  got them. The dust in caves, spears, spell traps, catapults and roadside fights loop until that event, so each visit left
+  their threads behind. `RS_LOADED` / `RS_UNLOADED` in the reference's state (saved) say what its scripts were told last;
+  things out of doors that no list brings back get their load events again from the same pass.
+- **After loading a save** the place's things get their load events as before, except scripts whose thread from the save is
+  still inside that very event (`osk_script_send_event_again`).
+- **More than 64 threads:** the VM starts with 64 and gets further ones as they are needed, up to 384 (`stack_more`,
+  `stacks_trim`); a fixed `max_stacks` in the config is still a limit. `WIDeadBodyCleanupScript` holds one for days for each
+  townsperson who died.
+- The log's last lines say how many threads there were ("script: N threads at the end, M at most"). Tests: scenario 1
+  (`OSK_INGAME_ONLY=visits`), script_vm_test.
+- The rest of that run was level: memory, and frame times in every place without new bodies in it.
+
+## 1.1: people's own scripts; packages that look for a seat (lead/1.1-s, 2026-12-25)
+
+- **Scripts on people begin when they appear.** `osk_quest_actor_here` (quest_ai.c, called by `looks_tick` once somebody is loaded)
+  attaches the scripts of the reference, its base and its template and sends OnLoad, OnCellLoad and OnCellAttach once until he is gone.
+  Before, they began when something first touched him: the ~80 ghosts of the game looked like ordinary people.
+- **An ability a script gives to somebody else takes effect** (`osk_q_actor_ability`; it was the player's only): its effect scripts run,
+  its shader is worn (`osk_quest_looks_changed` drains into `looks_forget`), its resistances count (`app_magic_npc_added`): ghosts
+  take no frost and no poison.
+- **`Find` fills a list that a later step sits, sleeps or eats at** (the Sit template: Simultaneous{Find, Sequence{Travel, Wander}}, then
+  Sit). The way there was taken for the end, so nobody with one of the 129 Sit packages ever sat down (#122: Hadvar stood in
+  Alvor's door for the whole talk). `find_used_by` goes from the Find to the step that reads its list, `found_by` gives that step the
+  Find's place and criteria, `find_thing` resolves "one of this kind" and "the furniture this is". A free seat is looked for near
+  the package's place first, then anywhere in the room (actor.c). `OSK_QUEST_TRACE=1` prints the step each package is at ("TRACE leaf").
+- The test player searches the dead by activating them, and `OSK_BOT_WITH=2bf9e` takes him in by Ralof's door: that way out of Helgen
+  plays to the end by itself as well.
+- **Nobody is taken out of a running scene for the next one** (TESV 558300, `scene_take_actors`): `Scene.Start` waits (a run at
+  phase -1, saved as such; `IsPlaying` says yes) until every actor of it is free, those marked optional aside; a scene marked
+  "Interruptible" ends for it; `Scene.ForceStart` (only MQ302 uses it) ends whatever its actors are in. A scene is over when its quest
+  stops (558550). The Cursed Tribe hung on this: a trigger in the longhouse starts the talk before the ritual again and again. Helgen
+  plays in order now as well: Alduin comes to the tower's stairs after he broke the wall, not during it. Waits over 60 s are logged
+  ("has waited"), so a scene that never ends shows.
+- **What a scene does when one of its actors dies, fights or is talked to** (SCEN `DNAM` per actor, records v22, `scene_upset`): ends or
+  holds still, as each says (TESV 5582c0). Vittoria's speech ended with her nowhere and kept the wedding's next scene waiting. Not
+  done: "observes combat" (`OSK_SCEN_ACTOR_WATCH_*`, 200 actors), as nobody here is told apart as watching a fight.

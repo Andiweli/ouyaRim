@@ -17,8 +17,8 @@
 #define LOAD_FRAMES 180 /* shown after this even if something is still loading */
 
 typedef struct Block {
-    OskResMesh mesh;
-    u64 key;
+    OskResMesh mesh, plain; /* plain: the ordinary distant ground, while the map's own cannot be read */
+    u64 key, plain_key;
     s32 gx, gy;
     u8 level, kind;
     u32 seen;
@@ -51,14 +51,16 @@ static void open_world(u32 world) {
             char name[48];
             snprintf(name, sizeof name, OSK_MAP_LAND, (int)b->gx, (int)b->gy);
             const u64 key = osk_path_key(name);
-            if (osk_assets_find(key, NULL)) b->key = key, P.own_land = 1;
+            if (osk_assets_find(key, NULL)) b->plain_key = b->key, b->key = key, P.own_land = 1;
         }
     }
 }
 
 void osk_world_map_close(void) {
-    for (u32 i = 0; i < P.n; i++)
+    for (u32 i = 0; i < P.n; i++) {
         if (P.b[i].mesh) osk_res_release(P.b[i].mesh);
+        if (P.b[i].plain) osk_res_release(P.b[i].plain);
+    }
     if (P.clouds) osk_res_release(P.clouds);
     memset(&P, 0, sizeof P);
 }
@@ -87,8 +89,15 @@ int osk_world_map_draw(u32 world, OskFrameView *v, OskDrawList *out) {
         if (!in || !b->mesh) continue;
         osk_res_touch(b->mesh, 200.f);
         const f32 dx = (mn[0] + mx[0]) * 0.5f - v->cam_pos[0], dy = (mn[1] + mx[1]) * 0.5f - v->cam_pos[1];
+        const int lost = osk_res_state(b->mesh) == OSK_RES_FAILED;
+        if (lost && b->plain_key && !b->plain) b->plain = osk_res_mesh_acquire(b->plain_key, 200.f);
+        if (b->plain && !osk_res_mesh_gpu(b->mesh)) {
+            osk_res_touch(b->plain, 200.f);
+            v->world_map = 1; /* (its textures are the game's: darkened as out there) */
+            w_emit_lod(out, b->plain, b->world, sqrtf(dx * dx + dy * dy), v, b->level);
+        }
         w_emit_lod(out, b->mesh, b->world, sqrtf(dx * dx + dy * dy), v, b->level);
-        if (osk_res_state(b->mesh) != OSK_RES_FAILED && osk_res_draw_state(b->mesh) < OSK_RES_DRAW_FULL) ready = 0;
+        if (!lost && osk_res_draw_state(b->mesh) < OSK_RES_DRAW_FULL) ready = 0;
     }
     if (P.clouds) {
         osk_res_touch(P.clouds, 100.f);

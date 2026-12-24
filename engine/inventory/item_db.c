@@ -55,7 +55,7 @@ static struct {
     CacheEnt cache[CACHE_N];
     u32 hand;
     OskItemDbStats st;
-    struct { u32 npc; char name[64]; } npc_name[8]; /* the last asked for */
+    struct { u32 npc; char name[OSK_NAME_LEN]; } npc_name[8]; /* the last asked for */
     u32 npc_name_next;
     u32 item_bloom[ITEM_BLOOM_BITS / 32u];
     u32 cont_bloom[CONT_BLOOM_BITS / 32u];

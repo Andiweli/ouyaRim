@@ -122,7 +122,8 @@ static u8 g_pickn[PICKS]; /* times each picked topic was chosen (a topic on the 
  * the quest (setter index, set before each talk); g_tspk = the actors those INFOs are for (ANAM speaker or a GetIsID
  * condition). A player choice leads to a target when its topic is one or a line of it offers one (TCLT), depth <= 4:
  * the player follows the conversation tree towards the line that moves the quest on. */
-static u32 g_tgt[32], g_ntgt, g_tspk[8], g_ntspk;
+#define SPK_MAX 32
+static u32 g_tgt[32], g_ntgt, g_tspk[SPK_MAX], g_ntspk;
 /* T-QUEST8: g_tgt2 = the same for the stages after that (the story may have gone another way: Cicero reported to the guard,
  * DB01Misc 40, not his wheel mended, 30) */
 static u32 g_tgt2[64], g_ntgt2;
@@ -184,9 +185,11 @@ static int stage_still_asked(OskQuestSys *qs, u32 quest, u32 stage) { /* T-QUEST
         if ((osk_quest_objective_state(qs, quest, o) & 7) == OSK_QOBJ_DISPLAYED) return osk_quest_objective_state(qs, quest, o) >= 0;
     return 0;
 }
+static int (*g_app_does)(u32 how, u32 ref, u32 item); /* the app's test player: does it himself */
+static s32 g_want_stage; /* > 0: the one stage of this quest that is wanted (a shell that hands out jobs has one for each) */
 static int topic_sets_skipped_stage(OskQuestSys *qs, u32 quest, u32 topic) {
     int qi = osk_q_index(qs, quest);
-    if (qi < 0 || !qs->t.info) return 0;
+    if (qi < 0 || !qs->t.info || g_want_stage > 0) return 0;
     s32 st = osk_quest_get_stage(qs, quest);
     const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, qs->qrows[qi].stages, 4);
     for (u32 k = 0; k < qs->qrows[qi].stages.count; k++) {
@@ -222,7 +225,7 @@ static int replay_choice(OskQuestSys *qs, u32 quest, const OskDialogueView *v) {
                      topic_sets_skipped_stage(qs, quest, v->choice_topic[c]));
     /* ... and the answers of this very line not tried yet before one that was (it may lead there over a longer way) */
     const OskRecInfo *line = v->info && qs->t.info ? (const OskRecInfo *)osk_rec_find(qs->t.info, v->info) : NULL;
-    if (best >= 0 && line && line->choices.count > 1 && pick_count(pick_key(v->choice_topic[best], v->speaker)) >= 1)
+    if (best >= 0 && line && line->choices.count && pick_count(pick_key(v->choice_topic[best], v->speaker)) >= 1)
         for (u32 c = 0; c < v->nchoices; c++) {
             const OskRecDial *d = (const OskRecDial *)osk_rec_find(qs->t.dial, v->choice_topic[c]);
             if (d && d->quest == quest && !pick_count(pick_key(v->choice_topic[c], v->speaker)) &&
@@ -255,26 +258,51 @@ static int replay_choice(OskQuestSys *qs, u32 quest, const OskDialogueView *v) {
 }
 static void tspk_add(u32 who) {
     for (u32 t = 0; t < g_ntspk; t++) if (g_tspk[t] == who) return;
-    if (g_ntspk < 8) g_tspk[g_ntspk++] = who;
+    if (g_ntspk < SPK_MAX) g_tspk[g_ntspk++] = who;
 }
 static void replay_find_speakers(OskQuestSys *qs, const OskRecInfo *in, u32 info);
-static void replay_dialogue_targets(OskQuestSys *qs, u32 q, s32 st, int have_setters) {
+/* A line that comes only once something else was talked about (Svana's plan, once she has complained of her aunt: a variable of
+ * Riften's dialogue quest says so): the lines that set the variable, put into the list in its place. 0: nothing like that. */
+static int replay_asked_first(OskQuestSys *qs, const OskRecInfo *in, u32 *lines, u32 *n, u32 cap) {
+    u32 added = 0;
+    for (u32 c = 0; c < in->cond.count; c++) {
+        const OskRecCond *cd = osk_quest_cond_at(qs, in->cond.first + c);
+        if (!cd || cd->func != OSK_CF_GET_VM_QUEST_VARIABLE || (cd->flags & OSK_COND_F_OR) || !cd->str || (cd->str & OSK_AI_STR) || !qs->t.strd) continue;
+        const OskCondCtx ctx = {.quest = cd->param1, .subject = OSK_PLAYER_REF};
+        if (osk_quest_cond_eval(qs, (OskRecCondRef){in->cond.first + c, 1}, &ctx)) continue;
+        const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.strd;
+        const u32 key = osk_setters_var((const char *)h + h->rows_offset + cd->str);
+        const OskStageSetter *set[32];
+        const u32 ns = key ? osk_setters_find(cd->param1, key, set, 32) : 0;
+        for (u32 j = 0; j < ns && *n < cap; j++) {
+            int have = set[j]->form_kind != OSK_SCR_BK_INFO;
+            for (u32 k = 0; k < *n; k++) have |= lines[k] == set[j]->form;
+            if (!have) lines[(*n)++] = set[j]->form, added++;
+        }
+    }
+    return added != 0;
+}
+static void replay_dialogue_targets_(OskQuestSys *qs, u32 q, s32 st, int have_setters, int again) {
     g_ntgt = g_ntgt2 = g_ntspk = 0;
     if (!have_setters) return;
     int qi = osk_q_index(qs, q);
     if (qi < 0) return;
     const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, qs->qrows[qi].stages, 4);
     /* T-QUEST8: a quest that does not run yet: what starts it (OSK_SETTER_START), or sets a stage of it */
-    for (s32 k = osk_quest_is_running(qs, q) ? 0 : -1; k < (s32)qs->qrows[qi].stages.count; k++) { /* the lowest undone stage with dialogue setters */
-        if (k >= 0 && (osk_quest_stage_done(qs, q, sg[k].index) ||
+    const s32 nst = (s32)qs->qrows[qi].stages.count, end = osk_quest_is_running(qs, q) ? nst : nst - 1; /* (last: what ends it from outside) */
+    for (s32 k = osk_quest_is_running(qs, q) ? 0 : -1; k <= end; k++) { /* the lowest undone stage with dialogue setters */
+        if (g_want_stage > 0 && (k < 0 || k == nst || (s32)sg[k].index != g_want_stage)) continue;
+        if (again && (k < 0 || k == nst || (s32)sg[k].index != st)) continue;
+        if (!again && g_want_stage <= 0 && k >= 0 && k < nst && (osk_quest_stage_done(qs, q, sg[k].index) ||
                        (sg[k].index <= (u32)(st > 0 ? st : 0) && !(st > 0 && stage_still_asked(qs, q, sg[k].index))))) continue;
         const OskStageSetter *set[64];
-        u32 ns = osk_setters_find(q, k < 0 ? OSK_SETTER_START : sg[k].index, set, 64);
+        u32 ns = osk_setters_find(q, k < 0 ? OSK_SETTER_START : k == nst ? OSK_SETTER_END : sg[k].index, set, 64);
         const int later = g_ntgt != 0;
-        for (u32 j = 0; j < ns; j++) {
-            if (set[j]->form_kind != OSK_SCR_BK_INFO) continue;
-            const OskRecInfo *in = (const OskRecInfo *)osk_rec_find(qs->t.info, set[j]->form);
-            if (!in) continue;
+        u32 lines[96], nl = 0;
+        for (u32 j = 0; j < ns; j++) if (set[j]->form_kind == OSK_SCR_BK_INFO) lines[nl++] = set[j]->form;
+        for (u32 j = 0; j < nl; j++) {
+            const OskRecInfo *in = (const OskRecInfo *)osk_rec_find(qs->t.info, lines[j]);
+            if (!in || (again && (!(in->flags & OSK_INFO_F_SAY_ONCE) || osk_quest_info_said(qs, lines[j]))) || (g_app_does && !later && replay_asked_first(qs, in, lines, &nl, 96))) continue;
             int dup = 0;
             for (u32 t = 0; t < g_ntgt; t++) dup |= g_tgt[t] == in->topic;
             if (later) {
@@ -292,14 +320,13 @@ static void replay_dialogue_targets(OskQuestSys *qs, u32 q, s32 st, int have_set
                     who = dl ? osk_quest_alias_ref(qs, dl->quest, cd->param1) : 0;
                 }
             }
-            if (!npc && !who) npc = in->speaker;
-            if (who && g_ntspk < 8) {
+            if (who && g_ntspk < SPK_MAX) {
                 int have = 0;
                 for (u32 t = 0; t < g_ntspk; t++) have |= g_tspk[t] == who;
                 if (!have) g_tspk[g_ntspk++] = who;
             }
-            if (!npc && !who) { replay_find_speakers(qs, in, set[j]->form); continue; }
-            if (!npc || g_ntspk >= 8) continue;
+            if (!npc && !who) { replay_find_speakers(qs, in, lines[j]); continue; }
+            if (!npc || g_ntspk >= SPK_MAX) continue;
             /* a placed actor of that NPC (first in form order); T-QUEST8: or a talking activator (the Augur, a shrine) */
             const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.refl;
             const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
@@ -313,6 +340,17 @@ static void replay_dialogue_targets(OskQuestSys *qs, u32 q, s32 st, int have_set
             }
         }
     }
+}
+/* (a stage that may come again and is set by each of many people, FreeformRiften05's pamphlets for 20 of Riften: who is left,
+ * as long as nobody says what comes after it) */
+static void replay_dialogue_targets(OskQuestSys *qs, u32 q, s32 st, int have_setters) {
+    replay_dialogue_targets_(qs, q, st, have_setters, 0);
+    const int qi = osk_q_index(qs, q);
+    if (!g_app_does || !have_setters || st <= 0 || g_want_stage > 0 || qi < 0 || !(qs->qrows[qi].flags & OSK_QUST_F_ALLOW_REPEATED_STAGES) || !osk_quest_is_running(qs, q)) return;
+    for (u32 t = 0; t < g_ntgt; t++)
+        for (u32 i = 0; i < g_ntspk; i++) if (osk_dialogue_pick_info(g_tgt[t], g_tspk[i])) return;
+    replay_dialogue_targets_(qs, q, st, have_setters, 1);
+    if (!g_ntspk) replay_dialogue_targets_(qs, q, st, have_setters, 0);
 }
 
 static int g_bot_on, g_walk_all; /* --bot, --walk-speakers */
@@ -336,6 +374,23 @@ static int talk_interest(OskQuestSys *qs, u32 quest, u32 actor) {
         if ((!any && d && d->quest == quest) || (picks < 4 && g_ntgt2 && topic_depth_to(qs, tp[i], g_tgt2, g_ntgt2) >= 0)) r = 1;
     }
     return r;
+}
+/* OSK_TALK_DEBUG=<INFO id>: its conditions, one by one, for this speaker */
+static void talk_debug(OskQuestSys *qs, u32 actor) {
+    const char *dbg = getenv("OSK_TALK_DEBUG");
+    const OskRecInfo *din = dbg && qs->t.info ? (const OskRecInfo *)osk_rec_find(qs->t.info, (u32)strtoul(dbg, NULL, 16)) : NULL;
+    if (din) {
+        const OskRecDial *dd = (const OskRecDial *)osk_rec_find(qs->t.dial, din->topic);
+        OskCondCtx ctx = {dd ? dd->quest : 0, actor, OSK_PLAYER_REF, NULL, actor, 1};
+        OSK_LOGI("talk debug %s info %s: quest running %d", osk_quest_ref_name(qs, actor), dbg, dd ? osk_quest_is_running(qs, dd->quest) : -1);
+        for (u32 k = 0; k < din->cond.count; k++) {
+            OskRecCondRef one = {din->cond.first + k, 1};
+            const OskRecCond *dc = osk_quest_cond_at(qs, one.first);
+            OSK_LOGI("   cond f%u p1 %08x (%s) p2 %08x str '%s' run %u op %u v %g fl %x -> %d", dc->func, (unsigned)dc->param1,
+                     osk_quest_edid(qs, dc->param1), (unsigned)dc->param2, dc->str ? osk_quest_strd(qs, dc->str) : "", dc->run_on,
+                     dc->op, (double)dc->value.f, dc->flags, osk_quest_cond_eval(qs, one, &ctx));
+        }
+    }
 }
 static int replay_talk(OskQuestSys *qs, u32 quest) {
     int qi = osk_q_index(qs, quest);
@@ -361,20 +416,7 @@ static int replay_talk(OskQuestSys *qs, u32 quest) {
         if (drs && (drs->flags & RS_DISABLED_SET) && (drs->flags & RS_DISABLED)) continue; /* T-QUEST7: Disable()d: nobody there */
         if (bot_gate(qs, quest, actor)) return 2;
         if (g_walk_all && osk_quest_ref_disabled(qs, actor)) continue; /* T-QUEST8: not there (yet): MG08's Quaranir */
-        const char *dbg = getenv("OSK_TALK_DEBUG"); /* INFO id: its conditions, one by one, for this speaker (debug) */
-        const OskRecInfo *din = dbg && qs->t.info ? (const OskRecInfo *)osk_rec_find(qs->t.info, (u32)strtoul(dbg, NULL, 16)) : NULL;
-        if (din) {
-            const OskRecDial *dd = (const OskRecDial *)osk_rec_find(qs->t.dial, din->topic);
-            OskCondCtx ctx = {dd ? dd->quest : 0, actor, OSK_PLAYER_REF, NULL, actor, 1};
-            OSK_LOGI("talk debug %s info %s: quest running %d", osk_quest_ref_name(qs, actor), dbg, dd ? osk_quest_is_running(qs, dd->quest) : -1);
-            for (u32 k = 0; k < din->cond.count; k++) {
-                OskRecCondRef one = {din->cond.first + k, 1};
-                const OskRecCond *dc = osk_quest_cond_at(qs, one.first);
-                OSK_LOGI("   cond f%u p1 %08x (%s) p2 %08x str '%s' run %u op %u v %g fl %x -> %d", dc->func, (unsigned)dc->param1,
-                         osk_quest_edid(qs, dc->param1), (unsigned)dc->param2, dc->str ? osk_quest_strd(qs, dc->str) : "", dc->run_on,
-                         dc->op, (double)dc->value.f, dc->flags, osk_quest_cond_eval(qs, one, &ctx));
-            }
-        }
+        talk_debug(qs, actor);
         {
             int has_target = 0;
             for (u32 t = 0; t < g_ntgt && !has_target; t++) has_target = osk_dialogue_pick_info(g_tgt[t], actor) != 0;
@@ -691,6 +733,12 @@ static u32 bot_targets(OskQuestSys *qs, u32 quest, OskQuestTarget *out, u32 cap)
     }
     n = m;
     return n;
+}
+/* An objective he sees points at `ref`. */
+static int bot_is_target(OskQuestSys *qs, u32 quest, u32 ref) {
+    OskQuestTarget tg[8];
+    for (u32 i = 0, n = bot_targets(qs, quest, tg, 8); i < n; i++) if (tg[i].alias_ref == ref) return 1;
+    return 0;
 }
 static void bot_progress(void) { g_bot.idle_t = 0; g_bot.trig = 0; g_bot.trig_t = 0; g_bot.via = 0; g_bot.via_t = 0; }
 
@@ -1156,8 +1204,11 @@ static u32 bot_shout_level(OskQuestSys *qs, u32 form, const OskRecShou *sh) {
     while (n < 3 && sh->words[n] && sh->spells[n] && (osk_quest_word_state(qs, sh->words[n]) & OSK_QWORD_UNLOCKED)) n++;
     return n;
 }
-static void bot_shop(OskQuestSys *qs, u32 ref);
+static u32 bot_shop(OskQuestSys *qs, u32 ref);
 static int bot_cast_ok(u32 key, u32 limit);
+/* in the app (engine/app/host/side_player.c) he casts, puts on and gives with his own hands: 1 = it was passed on */
+static f32 g_cast_range = 1e9f; /* what is farther off is not cast at */
+enum { APP_GIVE = 7, APP_CAST = 13, APP_WEAR = 14, APP_IS_GATE = 100 /* asks only: a gate, which opens by itself or not at all */ };
 static int bot_is_actor(OskQuestSys *qs, u32 f) {
     const OskRecRefLoc *l = osk_q_refl(qs, f);
     if (l) return (l->flags & OSK_REFL_ACTOR) != 0;
@@ -1265,6 +1316,7 @@ static int bot_wear(OskQuestSys *qs) {
                 const OskRecCond *cd = osk_quest_cond_at(qs, in->cond.first + c);
                 if (!cd || cd->func != 182 || !cd->run_on || cd->op != 0 || cd->value.f != 1.f || !replay_is_worn(cd->param1)) continue;
                 if (osk_q_is_equipped(qs, OSK_PLAYER_REF, cd->param1) || !bot_cast_ok(cd->param1, 1)) continue;
+                if (g_app_does && osk_q_item_count(qs, OSK_PLAYER_REF, cd->param1) > 0) return g_app_does(APP_WEAR, 0, cd->param1);
                 if (osk_q_item_count(qs, OSK_PLAYER_REF, cd->param1) < 1) osk_q_item_add(qs, OSK_PLAYER_REF, cd->param1, 1);
                 osk_quest_item_equipped(qs, OSK_PLAYER_REF, cd->param1, 0);
                 OSK_LOGI("replay bot: puts on %08x %s", (unsigned)cd->param1, osk_quest_ref_name(qs, cd->param1));
@@ -1274,19 +1326,31 @@ static int bot_wear(OskQuestSys *qs) {
     }
     return 0;
 }
+/* the quest's weapons and amulets the player carries: worn. `scripted`: only those that do something by themselves (Saarthal's
+ * amulet, MG02 40: "use it to escape the trap") */
+static int bot_wear_own(OskQuestSys *qs, u32 quest, int scripted) {
+    const int qi = osk_q_index(qs, quest);
+    if (qi < 0) return 0;
+    const OskRecQust *q = &qs->qrows[qi];
+    const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
+    for (u32 i = 0; i < q->aliases.count; i++) { /* the quest's weapons and amulets the player carries: worn */
+        const u32 ref = a[i].kind == OSK_QALIAS_REF ? qs->alias_fill[q->aliases.first + i] : 0;
+        if (!ref || osk_q_ref_container(qs, ref) != OSK_PLAYER_REF || !replay_is_worn(osk_q_ref_base(qs, ref)) || 
+            (scripted && !(qs->bind && osk_script_bindings_find(qs->bind, osk_q_ref_base(qs, ref)))) || !bot_cast_ok(ref, 1)) continue;
+        OSK_LOGI("replay bot: equips %08x %s", (unsigned)ref, osk_quest_ref_name(qs, ref));
+        if (g_app_does) return g_app_does(APP_WEAR, 0, osk_q_ref_base(qs, ref));
+        osk_quest_item_equipped(qs, OSK_PLAYER_REF, osk_q_ref_base(qs, ref), ref);
+        return 1;
+    }
+    return 0;
+}
 static int bot_cast(OskQuestSys *qs, u32 quest) {
     int qi = osk_q_index(qs, quest);
     if (!g_spel || qi < 0 || !qs->bind) return 0;
     const OskRecQust *q = &qs->qrows[qi];
     const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, q->aliases, 16);
     const OskScrBindForm *bf = osk_script_bindings_find(qs->bind, quest);
-    for (u32 i = 0; i < q->aliases.count; i++) { /* the quest's weapons and amulets the player carries: worn */
-        const u32 ref = a[i].kind == OSK_QALIAS_REF ? qs->alias_fill[q->aliases.first + i] : 0;
-        if (!ref || osk_q_ref_container(qs, ref) != OSK_PLAYER_REF || !replay_is_worn(osk_q_ref_base(qs, ref)) || !bot_cast_ok(ref, 1)) continue;
-        OSK_LOGI("replay bot: equips %08x %s", (unsigned)ref, osk_quest_ref_name(qs, ref));
-        osk_quest_item_equipped(qs, OSK_PLAYER_REF, osk_q_ref_base(qs, ref), ref);
-        return 1;
-    }
+    if (bot_wear_own(qs, quest, 0)) return 1;
     for (u32 i = 0; bf && i < q->aliases.count; i++) {
         const u32 ref = a[i].kind == OSK_QALIAS_REF ? qs->alias_fill[q->aliases.first + i] : 0;
         f32 p[3];
@@ -1294,7 +1358,7 @@ static int bot_cast(OskQuestSys *qs, u32 quest) {
         if (!ref || ref == OSK_PLAYER_REF || !osk_quest_ref_position(qs, ref, p, &w, &c) || !bot_same(g_bot.world, g_bot.cell, c ? 0 : w, c)) continue;
         if (qs->t.npc && osk_rec_find(qs->t.npc, osk_q_ref_base(qs, ref))) continue; /* not at people */
         f32 d[2] = {p[0] - g_bot.pos[0], p[1] - g_bot.pos[1]};
-        if (d[0] * d[0] + d[1] * d[1] > 3000.f * 3000.f) continue;
+        if (d[0] * d[0] + d[1] * d[1] > fminf(3000.f * 3000.f, g_cast_range * g_cast_range)) continue;
         const OskScrBindAttach *at = (const OskScrBindAttach *)((const u8 *)qs->bind + bf->attach_off);
         for (u32 k = 0; k < bf->attach_count; k++) {
             if (at[k].alias != a[i].id + 1) continue;
@@ -1302,7 +1366,8 @@ static int bot_cast(OskQuestSys *qs, u32 quest) {
             for (u32 j = 0; j < at[k].prop_count; j++) {
                 const u32 sp = pr[j].value.type == OSK_SCR_T_OBJECT ? pr[j].value.v.u : 0;
                 const OskRecSpel *r = sp ? (const OskRecSpel *)osk_rec_find(g_spel, sp) : NULL;
-                if (!r || !r->delivery || !bot_cast_ok(sp ^ ref, 2)) continue;
+                if (!r || !r->delivery || (g_app_does && !osk_quest_has_spell(qs, OSK_PLAYER_REF, sp)) || !bot_cast_ok(sp ^ ref, 2)) continue;
+                if (g_app_does) return g_app_does(APP_CAST, ref, sp);
                 osk_quest_spell_cast(qs, OSK_PLAYER_REF, sp);
                 const u32 hit = osk_quest_spell_objects(qs, OSK_PLAYER_REF, sp, g_bot.pos, d, 3072.f);
                 OSK_LOGI("replay bot: casts %08x %s at %08x (%s): hits %08x", (unsigned)sp, osk_quest_strp(qs, r->name), (unsigned)ref,
@@ -1324,9 +1389,11 @@ static int bot_cast(OskQuestSys *qs, u32 quest) {
             f32 p[3];
             u32 w = 0, c = 0;
             if (!ref || ref == OSK_PLAYER_REF || !osk_quest_ref_position(qs, ref, p, &w, &c) || !bot_same(g_bot.world, g_bot.cell, c ? 0 : w, c)) continue;
+            if (g_app_does && qs->t.door && osk_rec_find(qs->t.door, osk_q_ref_base(qs, ref))) continue; /* (the Eye behind the Hall's gate, not the gate) */
             f32 d[2] = {p[0] - g_bot.pos[0], p[1] - g_bot.pos[1]};
-            if ((qs->t.npc && osk_rec_find(qs->t.npc, osk_q_ref_base(qs, ref))) || d[0] * d[0] + d[1] * d[1] > 3000.f * 3000.f || osk_quest_ref_disabled(qs, ref) ||
+            if ((qs->t.npc && osk_rec_find(qs->t.npc, osk_q_ref_base(qs, ref))) || d[0] * d[0] + d[1] * d[1] > fminf(3000.f * 3000.f, g_cast_range * g_cast_range) || osk_quest_ref_disabled(qs, ref) ||
                 !bot_cast_ok(w8->enchantment ^ ref, 3)) continue;
+            if (g_app_does) return g_app_does(APP_CAST, ref, st);
             osk_quest_actor_cast(qs, OSK_PLAYER_REF, w8->enchantment, ref);
             OSK_LOGI("replay bot: uses staff %08x at %08x %s", (unsigned)st, (unsigned)ref, osk_quest_strp(qs, a[i].name));
             return 1;
@@ -1343,7 +1410,8 @@ static int bot_cast(OskQuestSys *qs, u32 quest) {
         const OskScrBindAttach *at = (const OskScrBindAttach *)((const u8 *)qs->bind + bf->attach_off);
         for (u32 k = 0; k < bf->attach_count; k++) scripted |= at[k].alias == a[i].id + 1;
         f32 d[2] = {p[0] - g_bot.pos[0], p[1] - g_bot.pos[1]};
-        if (!scripted || d[0] * d[0] + d[1] * d[1] > 2000.f * 2000.f || osk_quest_ref_disabled(qs, ref) || !bot_cast_ok(0x00012FCDu ^ ref, 1)) continue;
+        if (!scripted || d[0] * d[0] + d[1] * d[1] > fminf(2000.f * 2000.f, g_cast_range * g_cast_range) || osk_quest_ref_disabled(qs, ref) || !bot_cast_ok(0x00012FCDu ^ ref, 1)) continue;
+        if (g_app_does) return g_app_does(APP_CAST, ref, 0x00012FCDu);
         osk_quest_spell_cast(qs, OSK_PLAYER_REF, 0x00012FCDu); /* Flames, known from the start */
         OSK_LOGI("replay bot: casts Flames at %08x %s: hits %08x", (unsigned)ref, osk_quest_strp(qs, a[i].name),
                  (unsigned)osk_quest_spell_objects(qs, OSK_PLAYER_REF, 0x00012FCDu, g_bot.pos, d, 3072.f));
@@ -1353,7 +1421,11 @@ static int bot_cast(OskQuestSys *qs, u32 quest) {
     const u32 *keys = (const u32 *)((const u8 *)g_spel + h->keys_offset);
     for (u32 i = 0; i < h->count; i++) {
         const OskRecSpel *r = (const OskRecSpel *)osk_rec_find(g_spel, keys[i]);
-        if (!r || r->delivery || !osk_quest_has_spell(qs, OSK_PLAYER_REF, keys[i]) || !bot_cast_ok(keys[i], 2)) continue;
+        if (!r || r->delivery || !osk_quest_has_spell(qs, OSK_PLAYER_REF, keys[i]) || !bot_cast_ok(keys[i], g_app_does ? 1 : 2)) continue;
+        if (g_app_does) { /* (a spell of the magic menu: powers and abilities are not tried) */
+            if (r->type == OSK_SPEL_SPELL) return g_app_does(APP_CAST, 0, keys[i]);
+            continue;
+        }
         osk_quest_actor_cast(qs, OSK_PLAYER_REF, keys[i], 0);
         OSK_LOGI("replay bot: casts %08x %s", (unsigned)keys[i], osk_quest_strp(qs, r->name));
         return 1;
@@ -1363,7 +1435,8 @@ static int bot_cast(OskQuestSys *qs, u32 quest) {
 /* T-QUEST8: a scene of the quest waits for the player to hold up a ward (Tolfdir's lesson, MG01) */
 /* T-QUEST8: the script of `ref` did nothing when used: it may want something common the player can buy (a roll of paper
  * and charcoal for Calcelmo's stone, TG06): the ordinary things it names that the player lacks. */
-static void bot_shop(OskQuestSys *qs, u32 ref) {
+static u32 bot_shop(OskQuestSys *qs, u32 ref) { /* how many things he got */
+    u32 got = 0;
     const u32 forms[2] = {ref, osk_q_ref_base(qs, ref)};
     for (u32 f = 0; f < 2; f++) {
         const OskScrBindForm *bf = osk_script_bindings_find(qs->bind, forms[f]);
@@ -1375,10 +1448,12 @@ static void bot_shop(OskQuestSys *qs, u32 ref) {
                 if (!it || it == 0xF || osk_q_fdir(qs, it) != OSK_FOURCC('M', 'I', 'S', 'C') || osk_q_item_count(qs, OSK_PLAYER_REF, it) > 0) continue;
                 osk_q_item_add(qs, OSK_PLAYER_REF, it, 1);
                 osk_quest_item_taken(qs, 0, it, 1, 0, 0);
+                got++;
                 OSK_LOGI("replay bot: buys %08x, which %08x wants", (unsigned)it, (unsigned)ref);
             }
         }
     }
+    return got;
 }
 /* T-QUEST8: a line of the next stages asks for ordinary things ("bring me a Daedra heart and troll fat", DA06): what any
  * player can buy or gather (ingredients, misc, potions, soul gems that no script moves); the line's own quest conditions hold */
@@ -1412,18 +1487,16 @@ static int bot_fetch(OskQuestSys *qs, u32 q, s32 st) {
                 if (!cd || cd->func != 47 || !(cd->run_on == 1 || cd->run_on == 2) || (cd->op != OSK_COND_EQ && cd->op != 2 && cd->op != 3)) continue;
                 /* a form list ("any gift of these", Favor110GiftList): GetItemCount counts all of them; the bot gets the first
                  * one it could pick up somewhere */
-                u32 it = cd->param1, t = osk_q_fdir(qs, it), nl = 0;
-                const u32 *list = osk_q_flst_entries(qs, it, &nl);
-                s32 have = 0;
-                for (u32 e = 0; list && e < nl; e++) have += osk_q_item_count(qs, OSK_PLAYER_REF, list[e]);
-                for (u32 e = 0; list && e < nl; e++) {
-                    const u32 te = osk_q_fdir(qs, list[e]);
+                u32 it = cd->param1, t = osk_q_fdir(qs, it);
+                const u32 list = osk_q_is_flst(qs, it) ? it : 0;
+                const s32 have = osk_q_list_count(qs, OSK_PLAYER_REF, it);
+                for (u32 e = 0, f; list && (f = osk_q_flst_at(qs, list, (s32)e)) != 0; e++) {
+                    const u32 te = osk_q_fdir(qs, f);
                     if (te == OSK_FOURCC('I', 'N', 'G', 'R') || te == OSK_FOURCC('A', 'L', 'C', 'H') || te == OSK_FOURCC('M', 'I', 'S', 'C') || te == OSK_FOURCC('S', 'L', 'G', 'M')) {
-                        it = list[e], t = te;
+                        it = f, t = te;
                         break;
                     }
                 }
-                if (!list) have = osk_q_item_count(qs, OSK_PLAYER_REF, it);
                 const s32 need = (s32)cd->value.f + (cd->op == 2);
                 if (it == 0xF || need <= 0 || have >= need || need > 20 || (t != OSK_FOURCC('I', 'N', 'G', 'R') && t != OSK_FOURCC('A', 'L', 'C', 'H') &&
                     t != OSK_FOURCC('M', 'I', 'S', 'C') && t != OSK_FOURCC('S', 'L', 'G', 'M')) || osk_script_bindings_find(qs->bind, it)) continue;
@@ -1452,6 +1525,7 @@ static int bot_plant(OskQuestSys *qs, u32 quest) {
         for (u32 k = 0; k < qs->qrows[qi].aliases.count; k++) {
             const u32 it = qs->alias_fill[qs->qrows[qi].aliases.first + k];
             if (!it || it == into || osk_q_ref_container(qs, it) != OSK_PLAYER_REF || !bot_cast_ok(it ^ into, 1)) continue;
+            if (g_app_does) return g_app_does(APP_GIVE, into, it);
             OSK_LOGI("replay bot: puts %08x %s into %08x %s", (unsigned)it, osk_quest_ref_name(qs, it), (unsigned)into, osk_quest_ref_name(qs, into));
             osk_q_item_move(qs, it, 1, OSK_PLAYER_REF, into);
             return 1;
@@ -2107,7 +2181,7 @@ static void diag_info(OskQuestSys *qs, u32 q, u32 stage, u32 info, int depth) {
     if (!in) { OSK_LOGI("diag: %s stage %u INFO %08x not in the table", osk_quest_edid(qs, q), (unsigned)stage, (unsigned)info); return; }
     const OskRecDial *dl = (const OskRecDial *)osk_rec_find(qs->t.dial, in->topic);
     u32 owner = dl ? dl->quest : 0;
-    u32 npc = in->speaker, who = 0, alias = ~0u;
+    u32 npc = 0, who = 0, alias = ~0u; /* (ANAM is only whose voice it is) */
     for (u32 c = 0; !npc && !who && c < in->cond.count; c++) {
         const OskRecCond *cd = osk_quest_cond_at(qs, in->cond.first + c);
         if (!cd || cd->run_on != 0 || (cd->flags & OSK_COND_F_OR)) continue;
@@ -2195,6 +2269,13 @@ static const char *stage_mark(u8 f) { return f == 1 ? "f" : f == 2 ? "d" : f == 
  * that is not running, or one below that quest's current stage (MQ102A 100 <- MQ102 stage 1, the quickstart path);
  * a setter that is a later stage of `q` itself chains from it. Returns 0 when the next stage has a setter of another
  * kind (dialogue, trigger, item...): the bot / forcing as before. */
+/* A stage that is the quest's failure (Anska or the horse Frost dead): nobody works towards it. */
+static int bot_stage_fails(OskQuestSys *qs, const OskRecQust *r, const OskRecQuestStage *sg) {
+    const OskRecQuestLog *e = (const OskRecQuestLog *)osk_q_list(qs->t.qust, r->logs, 4);
+    u32 n = 0;
+    for (u32 l = 0; e && l < sg->log_count; l++) n += (e[sg->log_first + l].flags & (OSK_QLOG_F_FAIL_QUEST | OSK_QLOG_F_COMPLETE_QUEST)) == OSK_QLOG_F_FAIL_QUEST;
+    return n && n == sg->log_count;
+}
 /* T-QUEST2: the next stage of q is set by a script on a reference (trigger volume, activator, item, journal...) -- not
  * by dialogue, a scene or a stage fragment: pick the nearest such reference not tried yet for the bot to go and use.
  * how: 1 stand in it (trigger), 2 activate, 3 take (item events), 4 go there (location / cell load). HOST only. */
@@ -2222,6 +2303,7 @@ static int bot_can_loot(OskQuestSys *qs, u32 cont) {
     const OskRecRefLoc *l = osk_q_refl(qs, cont);
     const RefState *r = osk_q_ref(qs, cont, 0);
     if (osk_q_ref_dead(qs, cont)) return 1;
+    if (g_app_does && cont == 0xD762Eu) return 0; /* the College's store of quest things, under the floor of the hall */
     return !(l && (l->flags & OSK_REFL_ACTOR)) && !(r && r->base && osk_q_fdir(qs, r->base) == OSK_FOURCC('N', 'P', 'C', '_'));
 }
 /* T-QUEST8: an open objective of the quest points at `ref` */
@@ -2329,7 +2411,9 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
             if (tg[i].quest != q || !ref || tg[i].container || !bot_is_animal(qs, ref) || osk_q_ref_dead(qs, ref) || osk_quest_ref_disabled(qs, ref) ||
                 bot_spares(qs, ref) || !osk_quest_ref_position(qs, ref, p, &w, &c)) continue;
             for (u32 t = 0; t < g_bot.ntried && !seen; t++) seen = g_bot.tried[t] == ref;
-            if (seen) continue;
+            char say[160] = "";
+            osk_quest_objective_text(qs, q, tg[i].objective, say, sizeof say);
+            if (seen || !(strstr(say, "Kill") || strstr(say, "Slay") || strstr(say, "Hunt") || strstr(say, "Defeat") || osk_quest_actor_hostile(qs, ref))) continue; /* (Frost is to be brought, not hunted: MS03) */
             g_bot.act_ref = ref;
             g_bot.act_how = 5;
             g_bot.act_t = 0.f;
@@ -2343,7 +2427,8 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
     const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, qs->qrows[qi].stages, 4);
     u32 n = qs->qrows[qi].stages.count, ahead = 0;
     for (s32 k = osk_quest_is_running(qs, q) ? 0 : -1; k < (s32)n; k++) {
-        if (k >= 0 && (sg[k].index <= (u32)(st > 0 ? st : 0) || osk_quest_stage_done(qs, q, sg[k].index))) continue;
+        if (k >= 0 && ((sg[k].index <= (u32)(st > 0 ? st : 0) && osk_quest_is_running(qs, q)) || osk_quest_stage_done(qs, q, sg[k].index))) continue; /* (stage 0 starts one: dunRagnvaldQST) */
+        if (k >= 0 && bot_stage_fails(qs, &qs->qrows[qi], &sg[k])) continue;
         /* T-QUEST5: setters in another space only for the next few stages. Since doors route over several hops the
          * bot really travels to a far stage's setter (MQ105 at stage 30 went to Ustengrav for stage 180 and back, 710k
          * units, frame cap). Past those, a setter where the bot is, when the next stages gave none (MS04 walks into stage
@@ -2355,9 +2440,13 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
         u32 best = 0, best_how = 0, loot = 0;
         f32 best_d = 0.f;
         for (u32 j = 0; j < ns; j++) {
+            if (set[j]->after && !osk_quest_stage_done(qs, q, set[j]->after)) continue;
             const char *cause = osk_setter_cause(set[j]);
             u32 how = !strcmp(cause, "trigger") ? 1 : !strcmp(cause, "activate") || !strcmp(cause, "script function") ? 2 :
                       !strcmp(cause, "item") ? 3 : !strcmp(cause, "location") ? 4 : !strcmp(cause, "death") ? 5 : 0;
+            if (!how && ahead <= 1 && !strcmp(osk_setters_name(set[j]->func), "onhit") && set[j]->form_kind == OSK_SCR_BK_QUST && set[j]->alias)
+                how = 8; /* the first blow sets it (the Ritual Master, MS06Start 85) */
+            if (how == 2 && !strcmp(osk_setters_name(set[j]->func), "testfortrigger")) how = 0; /* (the events that call it are listed beside it) */
             if (!how && !strcmp(cause, "animation") && set[j]->form_kind == OSK_SCR_BK_REFR) how = 2; /* T-QUEST8: used, it waits for its animation (DA07) */
             if (!how && !strcmp(osk_setters_name(set[j]->func), "ondestructionstagechanged") && set[j]->form_kind != OSK_SCR_BK_OTHER)
                 how = 8; /* something to break (Arvel's web, MS13 35): hit it */
@@ -2397,6 +2486,9 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
             else if (set[j]->form_kind == OSK_SCR_BK_REFR || set[j]->form_kind == OSK_SCR_BK_ACHR) ref = set[j]->form;
             else if ((set[j]->form_kind == OSK_SCR_BK_OTHER || set[j]->form_kind == OSK_SCR_BK_ACTI) && how <= 2) ref = bot_nearest_of(qs, set[j]->form); /* T-QUEST8: the script is on the base form (TG04's way out of the warehouse) */
             else if (set[j]->form_kind == OSK_SCR_BK_NPC_ && how == 5) ref = bot_nearest_of(qs, set[j]->form); /* OnDeath on the base (Grelod, DB01) */
+            /* one of his own whose death the quest merely counts as well (the prisoners he is to free, CWMission04) is no way on */
+            if (how == 8 && ref && set[j]->alias && (!bot_is_actor(qs, ref) || osk_q_ref_dead(qs, ref) || osk_quest_actor_friend(qs, ref))) continue;
+            if (how == 5 && ref && osk_quest_actor_friend(qs, ref) && !osk_quest_actor_hostile(qs, ref) && !bot_is_target(qs, q, ref)) continue;
             if (getenv("OSK_STALL_DEBUG"))
                 OSK_LOGI("STALL pick %s %d: %s ref %08x disabled %d act_ref %08x", osk_quest_edid(qs, q), (int)stage, cause, (unsigned)ref,
                          ref ? osk_quest_ref_disabled(qs, ref) : 0, (unsigned)g_bot.act_ref);
@@ -2408,6 +2500,10 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
                 /* worn / read (the Nightingale armour, TG08A) */
                 int tried = 0;
                 for (u32 t = 0; t < g_bot.ntried && !tried; t++) tried = g_bot.tried[t] == ref;
+                if (!tried && g_app_does) {
+                    if (g_bot.ntried < 64) g_bot.tried[g_bot.ntried++] = ref;
+                    return g_app_does(APP_WEAR, 0, osk_q_item_base(qs, ref, NULL)) ? ref : 0;
+                }
                 if (!tried && osk_quest_item_equipped(qs, OSK_PLAYER_REF, osk_q_ref_base(qs, ref), ref)) {
                     if (g_bot.ntried < 64) g_bot.tried[g_bot.ntried++] = ref;
                     g_bot.acts++;
@@ -2432,14 +2528,16 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
                     continue;
             }
             if (how == 2 && set[j]->form_kind == OSK_SCR_BK_ACHR) continue; /* an actor's script function: not a use */
+            if (how == 2 && g_app_does && g_app_does(APP_IS_GATE, ref, 0)) continue; /* (Potema's first gate, MS06 100) */
             if (how == 2 && replay_is_item(osk_q_ref_base(qs, ref))) how = 3; /* an item's script (alias TriggerType): take it */
+            if (how == 3 && g_app_does && !osk_q_in_running_alias(qs, ref) && osk_q_item_count(qs, OSK_PLAYER_REF, osk_q_ref_base(qs, ref)) > 0) continue; /* (he has one) */
             int seen = 0;
             for (u32 t = 0; t < g_bot.ntried && !seen; t++) seen = g_bot.tried[t] == ref;
             f32 p[3];
             u32 w = 0, c = 0;
             if (seen || !osk_quest_ref_position(qs, ref, p, &w, &c)) continue;
             f32 d = bot_same(g_bot.world, g_bot.cell, c ? 0 : w, c) ? bot_d2(p, g_bot.pos) : 1e9f;
-            if ((!far_ok && (d >= 1e9f || best)) || (k < 0 && d >= 1e9f)) continue; /* past the window: only when the window gave nothing */
+            if ((!far_ok && (d >= 1e9f || best)) || (k < 0 && d >= 1e9f && !g_app_does)) continue; /* past the window: only when the window gave nothing */
             if (!best || d < best_d) { best = ref; best_how = how; best_d = d; memcpy(g_bot.act_pos, p, 12); }
         }
         if (best) {
@@ -2507,6 +2605,7 @@ static int bot_names_quest(OskQuestSys *qs, u32 form, u32 q) {
  * that name it) where the bot is, then behind the doors of this place: step into the trigger, pull the lever, kill the
  * hostile one; then the levers here that work something (activate parents), and who is hostile here. One thing a call,
  * each once a stage. */
+static f32 g_near_only; /* > 0: only the quest's own things and levers within that, no enemies and no doors */
 static int bot_explore(OskQuestSys *qs, u32 q) {
     if (getenv("OSK_STALL_DEBUG"))
         OSK_LOGI("STALL explore %s: %u seen, act_ref %08x, bot at (%.0f %.0f) w %08x c %08x", osk_quest_edid(qs, q), (unsigned)g_bot.nseen,
@@ -2548,8 +2647,11 @@ static int bot_explore(OskQuestSys *qs, u32 q) {
         for (u32 k = 0; k < nal && !al; k++) al = als[k] == ref;
         const int ours = al || bot_names_quest(qs, ref, q) || bot_names_quest(qs, rows[i].base, q);
         u32 hw = osk_q_trig_row(qs, ref) >= 0 ? 1 : 2;
+        if (hw == 2 && (rows[i].base == 0x3Bu || rows[i].base == 0x34u)) continue; /* (an XMarker is nothing to use) */
+        if (hw == 2 && !actor && g_app_does && g_app_does(APP_IS_GATE, ref, 0)) continue;
         const int lever = !ours && !actor && g_bot.cell && qs->t.xapr && osk_rec_find(qs->t.xapr, ref);
         if (!ours && !lever && !(actor && g_bot.cell && rows[i].cell == g_bot.cell)) continue;
+        if (g_near_only > 0.f && (actor || hw == 1 || (!g_bot.cell ? rows[i].cell != 0 : rows[i].cell != g_bot.cell) || bot_d2(rows[i].pos, g_bot.pos) > g_near_only)) continue;
         f32 p[3];
         u32 w = 0, c = 0, seen = 0;
         if (!osk_quest_ref_position(qs, ref, p, &w, &c) || osk_quest_ref_disabled(qs, ref)) continue;
@@ -2566,11 +2668,14 @@ static int bot_explore(OskQuestSys *qs, u32 q) {
             hw = 5;
         } else if (hw == 2 && replay_is_item(rows[i].base)) hw = 3;
         else if (hw == 2 && qs->t.dest && osk_rec_find(qs->t.dest, rows[i].base)) hw = 8;
+        if (hw == 2 && g_app_does && !osk_quest_ref_name(qs, ref)[0]) continue; /* (no name, nothing for his hand: a mace on its chain, in Pinewatch) */
+        if (hw == 3 && g_app_does && !al && osk_q_item_count(qs, OSK_PLAYER_REF, rows[i].base) > 0) continue; /* (one of the flyers in the drawer is enough, MS11) */
         const f32 s = d + (next ? 90000.f : 0.f) + (ours ? 0.f : lever ? 20000.f : 40000.f);
         if (best && s >= bs) continue;
         best = ref, how = hw, bs = s;
         memcpy(bp, p, 12);
     }
+    if (g_near_only > 0.f && !best) return 0;
     if (!best && g_bot.cell && qs->t.door) { /* nothing here: out of the place by each of its doors (Mercer leaves when nobody looks, TG05) */
         const OskRecTableHeader *dh = (const OskRecTableHeader *)qs->t.door;
         const u32 *dk = (const u32 *)((const u8 *)qs->t.door + dh->keys_offset);
@@ -2698,7 +2803,7 @@ static u32 setter_quest(OskQuestSys *qs, u32 q, const OskStageSetter *set, u32 *
     s32 xs = osk_quest_get_stage(qs, set->form);
     for (u32 j = 0; bf && j < bf->frag_count; j++)
         if (fg[j].kind == OSK_SCR_FK_STAGE && !strcasecmp(osk_script_name_str(osk_quest_vm(qs), fg[j].func_name), osk_setters_name(set->func)) &&
-            (s32)fg[j].index > xs && !osk_quest_stage_done(qs, set->form, fg[j].index)) {
+            ((s32)fg[j].index > xs || set->form == 0x00087E24u /* (FavorJarlsMakeFriends: a pair of stages for each hold, in any order) */) && !osk_quest_stage_done(qs, set->form, fg[j].index)) {
             *stage = fg[j].index;
             return set->form;
         }
@@ -2728,12 +2833,14 @@ static u32 replay_starter(OskQuestSys *qs, u32 q, u32 *dep_stage) {
     }
     return 0;
 }
+static int quest_open_objective(const OskQuestSys *qs, u32 quest);
 static u32 replay_dependency(OskQuestSys *qs, u32 q, s32 st, u32 *dep_stage, u32 *for_stage) {
     int qi = osk_q_index(qs, q);
     if (qi < 0) return 0;
     if (!osk_quest_is_running(qs, q)) { *for_stage = 0; return replay_starter(qs, q, dep_stage); }
     const OskRecQuestStage *sg = (const OskRecQuestStage *)osk_q_list(qs->t.qust, qs->qrows[qi].stages, 4);
-    for (u32 k = 0; k < qs->qrows[qi].stages.count; k++) {
+    int said = 0; /* somebody's line sets the next stage */
+    for (u32 k = 0; k < qs->qrows[qi].stages.count && !said; k++) {
         if ((s32)sg[k].index <= st || osk_quest_stage_done(qs, q, sg[k].index)) continue;
         const OskStageSetter *set[32];
         u32 n = osk_setters_find(q, sg[k].index, set, 32);
@@ -2750,12 +2857,32 @@ static u32 replay_dependency(OskQuestSys *qs, u32 q, s32 st, u32 *dep_stage, u32
             if (set[i]->form != q && !osk_quest_is_running(qs, set[i]->form) && !osk_q_quest_ran(qs, set[i]->form) && nstopped < 8) stopped[nstopped++] = set[i]->form;
         }
         if (dep) { *dep_stage = ds; *for_stage = sg[k].index; return dep; }
-        if (other) return 0;
+        if (other) { said = 1; break; }
         /* T-QUEST8: the quest that sets it has not started yet: the quest that starts that one (the Companions' jobs
          * between two story quests) */
         for (u32 i = 0; i < nstopped; i++)
             if ((dep = replay_starter(qs, stopped[i], dep_stage)) != 0 && dep != q) { *for_stage = sg[k].index; return dep; }
         /* only setters that cannot run any more, or later stages of q itself: look at the next stage */
+    }
+    /* a stage passed over that only another quest sets, with something still to do (FreeformRiftenThane: 20 asks for the house, buying it sets 15) */
+    for (u32 k = 0; g_app_does && quest_open_objective(qs, q) && k < qs->qrows[qi].stages.count; k++) {
+        if ((s32)sg[k].index >= st || (s32)sg[k].index < st - 10 || osk_quest_stage_done(qs, q, sg[k].index)) continue;
+        const OskStageSetter *set[32];
+        const u32 n = osk_setters_find(q, sg[k].index, set, 32);
+        for (u32 i = 0; i < n; i++) {
+            u32 ds = 0;
+            const u32 dep = set[i]->form_kind == OSK_SCR_BK_QUST && set[i]->form != q && !dep_skipped(set[i]->form) ? setter_quest(qs, q, set[i], &ds) : 0;
+            if (dep && dep != q) { *dep_stage = ds; *for_stage = sg[k].index; return dep; }
+        }
+    }
+    if (said) return 0;
+    /* no stage of its own left: another quest completes what is open (MS13Intro: Lucan's claw is the Golden Claw's) */
+    const OskStageSetter *set[32];
+    const u32 n = osk_setters_find(q, OSK_SETTER_END, set, 32);
+    for (u32 i = 0; i < n; i++) {
+        u32 ds = 0, dep = set[i]->form_kind == OSK_SCR_BK_QUST && !dep_skipped(set[i]->form) ? setter_quest(qs, q, set[i], &ds) : 0;
+        if (!dep && set[i]->form_kind == OSK_SCR_BK_QUST && set[i]->form != q && !dep_skipped(set[i]->form) && !osk_quest_is_running(qs, set[i]->form) && !osk_q_quest_ran(qs, set[i]->form)) dep = set[i]->form;
+        if (dep && dep != q) { *dep_stage = ds; *for_stage = OSK_SETTER_END; return dep; }
     }
     return 0;
 }

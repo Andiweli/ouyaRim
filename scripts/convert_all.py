@@ -44,7 +44,7 @@ EXE = ".exe" if WINDOWS else ""
 # pvs is optional and last: the game runs without its file (mounted when present), and it takes longer than all the
 # others together, so the data is complete and can be copied while it still runs. Every other stage makes files the
 # game needs as tested on HARDWARE.
-STAGES = ("records scripts questai env world anims horses werewolf tails actors player doors meshes world2 waters lodblk collision navmesh chargen audio "
+STAGES = ("records scripts questai env world anims horses werewolf killmoves tails actors player doors meshes world2 waters lodblk collision navmesh chargen audio "
           "voices effects ui worldmap lodsnow occmesh actorlod textail relayout atsolid pvs physics").split()
 OPTIONAL_STAGES = ["pvs"]
 # The format of each stage's files. A stage's mark records the format it was made at; a stage made at an older format
@@ -100,6 +100,12 @@ OPTIONAL_STAGES = ["pvs"]
 #   anims v8 (every attack's own clip, those made with the other side turned about: osk/anim_attacks.h).
 #   navmesh v2 (33 meshes with a corner no triangle uses were left out, the whole of Ustengrav's first level among them).
 #   navmesh v3 (furniture idle people leave alone, FNAM and XIS2).
+#   questai v8 (DNAV: hatches in a ceiling nobody gets up to; the marker into Riften's jail led through the lake).
+#   questai v9 (TRKW: the keyword a trigger volume asks for: the player's alone, a Companion's).
+#   questai v10 (ACTV without the editor's markers: the crosshair found an invisible "Trap Linker").
+#   questai v11 (NCUT: the boxes that cut people's ways, the rubble in Windhelm's streets under siege).
+#   doors v8 (PHVC: skins that a model's clips bend, with what one bumps into on its own way: the Eldergleam's roots never made way).
+#   doors v11 (what a clip moves that only stands in the way: Vaermina's statue faded and still shut the door behind it).
 #   meshes v7 (what a behaviour graph drives stands in the clip its graph starts with: word walls, standing stones).
 #   records v12 (WEAP: how loud a weapon is, VNAM: who sneaks and strikes with a loud one is heard).
 #   records v13 (INSO: how far a line carries and how much of it the room echoes, for the 1,500 lines with an output model
@@ -114,18 +120,27 @@ OPTIONAL_STAGES = ["pvs"]
 #   effects v10 (magicfx.osk, particles.osk: the art of VisualEffects, Alduin's skeleton, what scripts make a body's model do).
 #   effects v11 (magicfx_tex.osk: the flames of effect shaders with their palettes looked up, osk/efsh_bake.h).
 #   werewolf: a new stage (werewolf.osk, 3 MB: the clips of the player as a werewolf, and of the change).
+#   killmoves: a new stage (killmoves.osk, 5 MB: the finishing moves, both fighters' clips and the cameras).
+#   killmoves v3 (the cameras that go with an arrow and circle whom it struck).
+#   killmoves v4 (the finishing moves as they are seen through his own eyes).
 #   physics v6 (everything somebody can carry has its rigid body, not only what the world places: dropped steel swords hung in
 #   the air).
 #   records v16 (EFCD: the conditions of every magic effect: Soul Trap, chances to paralyse, traps by the player's level).
 #   records v17 (IMAD: ramps and middle of the radial blur).
 #   records v18 (XLIB: placed things that stand in for one from a levelled list).
+#   records v19 (FSUB: the keywords of furniture; the smiths' lessons ask at which bench a thing was made. PRKE: a choice's fragment.
+#   XLRT: what kind of place a marker says it is itself; two of three roadside encounters found no centre and never began).
 #   player v8 (the first person takes out daggers, axes, maces, greatswords and conjured weapons each its way), v9 and effects v13 (combatsnd v4:
 #   what spells and explosions do to every material, seen and heard; those models).
 #   player v10 and effects v14 (combatsnd v5 and the textures of marks: relief, shine and glow of frost, burns, blood and runes).
 #   records v19 and effects v15 (the models of all explosions, with what they throw about, and how long they last).
-STAGE_FORMAT = {"env": 3, "records": 19, "scripts": 3, "doors": 8, "questai": 7, "actors": 9, "player": 10, "chargen": 2, "meshes": 8, "world": 3,
-                "world2": 4, "lodblk": 2, "anims": 8, "collision": 5, "effects": 15, "ui": 6, "audio": 5, "voices": 4,
-                "occmesh": 3, "physics": 6, "navmesh": 3, "tails": 2}
+#   records v20 (both of the above in one).
+#   records v21 (AGRO: how near one may come to a creature or a guarded camp before it threatens, and before it attacks) and anims v9
+#   (anims_turn.osk: the clips they threaten with).
+#   records v22 (SCEN: what a scene does when one of its actors dies, fights or is talked to).
+STAGE_FORMAT = {"env": 3, "records": 22, "scripts": 3, "doors": 12, "questai": 11, "actors": 9, "player": 10, "chargen": 2, "meshes": 8, "world": 3,
+                "world2": 4, "lodblk": 2, "anims": 9, "collision": 5, "effects": 15, "ui": 6, "audio": 5, "voices": 4,
+                "occmesh": 3, "physics": 6, "navmesh": 3, "tails": 2, "waters": 2, "killmoves": 4}
 
 
 def merge_paks(out, paks):
@@ -195,6 +210,7 @@ STAGE_DESC = {
     "anims": "Animations, skeletons, ragdolls",
     "horses": "Riding: horses and riders",
     "werewolf": "The player as a werewolf",
+    "killmoves": "Finishing moves",
     "tails": "The tails of Khajiit and Argonians",
     "actors": "People, creatures and what they carry",
     "player": "The player: first person, arrows, combat sounds",
@@ -257,6 +273,7 @@ def stage_outs(s, extra_voices=True):
         "anims": "anims.osk anims_turn.osk ragdoll.osk fpcam.osk",
         "horses": "horses.osk",
         "werewolf": "werewolf.osk",
+        "killmoves": "killmoves.osk",
         "tails": "tails.osk",
         "actors": "actors.osk actors_npc.osk actors_npc_tex.osk actors_static.osk actors_static_tex.osk",
         "player": "player_anims.osk player_skin.osk player_moves.osk arrows.osk bows.osk combatsnd.osk",
@@ -600,6 +617,22 @@ class Converter:
                  "meshes/effects/fxwerewolftransitionskin.nif")
         merge_paks(self.o("werewolf.osk.tmp"), [S + "/clips.osk", S + "/fur.osk"])
         self.publish("werewolf.osk")
+        self.rmtree(S)
+
+    def stage_killmoves(self): # (a stage of its own: an install that lacks only this file makes only this file)
+        S = self.scratch("killmoves")
+        self.run(self.t("osk-anim"), "convert", self.data + "/Skyrim - Animations.bsa", S + "/clips.osk",
+                 self.o("logs/killmoves_report.md"), self.lists + "/killmoves.txt")
+        cams = [a + b for a in ("playeractioncam01", "playeractioncam02", "playerfacecam01") for b in "rl"]
+        cams += [s + c for s in "rl" for c in ("sidecam01", "sidecam02", "sidebackcam01", "sidebackcam02")]
+        cams += ["killcam_frontsidecloseup", "killcam_frontsidefara", "killcam_leftsidecloseupa", "killcam_leftsidefara",
+                 "killcam_rightsidefara", "killcam_1hmkillmoveshortb"]
+        cams += ["dragonkillcam" + a + "01" + b for a in "abcd" for b in "rl"] + ["killcam_dragonrodeostab"]
+        cams += ["playerdeathcam01", "playerdeathcam02", "playerdeathcam03"] # (the player's own death)
+        cams += ["projectilecam01", "bulletflybycam01", "base", "baseleft"] # (an arrow's flight, and whom it struck)
+        self.run(self.t("osk-anim"), "killcam", self.data + "/Skyrim - Meshes.bsa", S + "/cams.osk", *cams)
+        merge_paks(self.o("killmoves.osk.tmp"), [S + "/clips.osk", S + "/cams.osk"])
+        self.publish("killmoves.osk")
         self.rmtree(S)
 
     def stage_tails(self): # (a stage of its own: an install that lacks only this file makes only this file)

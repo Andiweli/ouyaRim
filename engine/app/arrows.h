@@ -48,6 +48,9 @@ typedef struct OskArrowWorld {
     void (*through)(const f32 from[3], const f32 to[3], const f32 vel[3]);
     /* NULL, or asked what stands in the way that has no collision (dir is of unit length): 1 = it strikes that */
     int (*thing)(const f32 from[3], const f32 dir[3], f32 len, OskRayHit *out);
+    /* NULL (it stays with the capsule), or osk_actors_limb_at and osk_actors_node_xform: the limb it went into, and where that is now */
+    u32 (*limb)(u32 ref, f32 at[3], const f32 dir[3]);
+    int (*limb_now)(u32 ref, u32 bone, f32 out[12]);
 } OskArrowWorld;
 
 typedef struct OskArrowFire {
@@ -80,7 +83,11 @@ void osk_arrow_launch(f32 power, f32 bow_speed, f32 *speed, f32 *gravity);
 /* Moves the start of a shot back along the view to beside the eye or body it comes from: what is close by is not flown over. */
 void osk_arrow_from_body(const f32 body[3], const f32 fwd[3], f32 from[3]);
 /* Fire an arrow with snapshotted damage, skill, and per-arrow PROJ speed/gravity. */
-void osk_arrows_fire_ex(const OskArrowFire *p);
+u32 osk_arrows_fire_ex(const OskArrowFire *p); /* returns its number, 0 = none */
+/* Where that one is and how it flies; 0 = it flies no more. */
+int osk_arrow_flight(u32 number, f32 pos[3], f32 vel[3]);
+/* Whom one loosed like this will meet if all stand still: an index into w->caps, ~0 = nobody. out: how far off. */
+u32 osk_arrow_meets(const OskArrowWorld *w, u32 shooter, const f32 from[3], const f32 vel[3], f32 gravity, f32 *out);
 /* Backward-compatible wrappers (resolve PROJ speed/gravity from `ammo` when speed <= 0 / always for gravity). */
 void osk_arrows_fire(u32 shooter, u32 ammo, u64 mesh, const f32 from[3], const f32 dir[3], f32 speed, f32 damage, u64 place);
 void osk_arrow_loose(u32 shooter, u32 ammo, u64 mesh, const f32 from[3], const f32 dir[3], f32 speed, f32 damage, u64 place);

@@ -1,4 +1,5 @@
-/* Models that are a trigger themselves: pressure plates, bear traps, tripwires, strings of bones, trapped pedestals. Their
+/* Models that are a trigger themselves: pressure plates, bear traps, tripwires, strings of bones, trapped pedestals, the
+ * College's rupture, flocks and gas. Their
  * NIFs have the volume as a Havok phantom (bhkSPCollisionObject, layer L_TRIGGER), where a placed trigger box has an XPRM; the
  * boxes here are those phantoms' (osk-collision writes them as #phantom entries). The scripts hear OnTriggerEnter and
  * OnTriggerLeave of it like of any other volume. */
@@ -17,8 +18,13 @@ typedef struct OskPropPad {
     u8 kind; /* OSK_PROP_PAD_* */
 } OskPropPad;
 static const OskPropPad kOskPropPad[] = {
+    {"clutter/magicanomalyspawner/magicanomalyspawner.nif", {-1500.0f, -1500.0f, 0.0f}, {1500.0f, 1500.0f, 500.0f}, 0},
+    {"effects/fxbatgroup.nif", {-589.4f, -1329.5f, -663.4f}, {413.3f, 1275.8f, 332.5f}, 0},
+    {"effects/fxbirdflockfleepine.nif", {-1714.1f, -1716.7f, -488.1f}, {1803.2f, 1688.9f, 5073.9f}, 0},
     {"effects/fxcobwebroundwall01.nif", {-105.4f, -15.3f, 101.7f}, {105.4f, 15.3f, 321.2f}, 0},
     {"effects/fxdustdrop02.nif", {-243.3f, -555.2f, -651.2f}, {239.8f, 576.8f, -1.6f}, 0},
+    {"effects/fxpoisongaswithonoff.nif", {-134.6f, 85.1f, -198.9f}, {107.4f, 274.0f, 41.7f}, 0},
+    {"effects/fxpoisongaswithonoffdark.nif", {-134.6f, 92.0f, -191.9f}, {107.4f, 281.0f, 48.7f}, 0},
     {"traps/beartrap/beartrap01.nif", {-24.0f, -24.0f, 0.0f}, {24.0f, 24.0f, 27.0f}, OSK_PROP_PAD_JAWS},
     {"traps/bonealarm01/trapbonealarm01.nif", {-128.0f, -8.0f, -40.0f}, {128.0f, 8.0f, 8.0f}, 0},
     {"traps/bonealarm01/trapbonealarmhavok01.nif", {-122.5f, -3.0f, 23.2f}, {122.5f, 3.0f, 35.2f}, 0},

@@ -84,6 +84,13 @@ static void header_meta_tests() {
     CHECK(h.flags & OSK_SAVEF_PACKED_LABEL);
     CHECK_EQ(std::strlen(osk_save_name(&h)), 31u);
     CHECK(std::strlen(h.label) + 1 + 31 + 1 <= sizeof h.label);
+    // Cyrillic: the place is cut between letters, beside a short and a long name
+    h = meta_header("Храм Ветреного пика, святилище", "Лидия", 5);
+    CHECK(!std::strcmp(h.label, "Храм Ветреного п"));
+    CHECK(!std::strcmp(osk_save_name(&h), "Лидия"));
+    h = meta_header("Храм Ветреного пика, святилище", "Довакин с Севера", 5);
+    CHECK(!std::strcmp(h.label, "Храм Вет"));
+    CHECK(!std::strcmp(osk_save_name(&h), "Довакин с Севера"));
     // an older header: level in flags only, name at byte 32
     h = meta_header("Helgen", "Ralof", 7);
     h.reserved = 0;

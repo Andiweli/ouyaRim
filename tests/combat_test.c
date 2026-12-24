@@ -735,7 +735,71 @@ static void bench(void) {
            (unsigned)sink);
 }
 
+/* how many blows a friend takes for a slip, and that he forgets them (TG08B: Brynjolf, struck six times in ten minutes) */
+/* A ghost (Actor.SetGhost: Nazir and his attacker until the player is there, DB10) loses no health to anything, but magicka. */
+static void test_ghost_unhurt(void) {
+    OskCombatGmst g;
+    OskActorValues v;
+    osk_combat_gmst_defaults(&g);
+    memset(&v, 0, sizeof v);
+    for (int i = 0; i < OSK_AV_COUNT; i++) v.cur[i] = v.base[i] = 100.f;
+    v.essential = 2;
+    CHECK(!osk_av_damage(&v, OSK_AV_HEALTH, 500.f, &g) && v.cur[OSK_AV_HEALTH] == 100.f);
+    osk_av_damage(&v, OSK_AV_MAGICKA, 30.f, &g);
+    CHECK(v.cur[OSK_AV_MAGICKA] == 70.f);
+    CHECK(!osk_av_damage_script(&v, OSK_AV_HEALTH, 50.f, &g) && v.cur[OSK_AV_HEALTH] == 50.f); /* a script's does count */
+    CHECK(osk_av_damage_script(&v, OSK_AV_HEALTH, 10000.f, &g) && v.cur[OSK_AV_HEALTH] == 0.f);
+    v.cur[OSK_AV_HEALTH] = 100.f;
+    v.essential = 1;
+    osk_av_damage(&v, OSK_AV_HEALTH, 40.f, &g);
+    CHECK(v.cur[OSK_AV_HEALTH] == 60.f);
+}
+static void test_friend_slips(void) {
+    OskCombatant c;
+    memset(&c, 0, sizeof c);
+    CHECK(!osk_combat_slip(&c, 1, 0, 1.f)); /* a friend, no fight: an attack */
+    for (int i = 0; i < 4; i++) CHECK(osk_combat_slip(&c, 1, 1, 10.f + (f32)i));
+    CHECK(osk_combat_slip(&c, 1, 1, 13.2f)); /* one with the last */
+    CHECK(!osk_combat_slip(&c, 1, 1, 14.f)); /* the fifth */
+    CHECK(osk_combat_slip(&c, 1, 1, 30.f)); /* forgotten */
+    for (int i = 0; i < 40; i++) CHECK(osk_combat_slip(&c, 1, 1, 100.f + 4.f * (f32)i));
+    for (int i = 0; i < 40; i++) CHECK(osk_combat_slip(&c, 3, 1, 300.f + (f32)i)); /* an ally in a fight: any number */
+    for (int i = 0; i < 3; i++) CHECK(osk_combat_slip(&c, 3, 0, 400.f + (f32)i));
+    CHECK(!osk_combat_slip(&c, 3, 0, 403.f));
+}
+
+static int sees_yes(void *u) { ++*(int *)u; return 1; }
+static int sees_no(void *u) { (void)u; return 0; }
+static void test_threat(void) { /* a giant: 1024, 750, 375 */
+    OskCombatant c;
+    int looks = 0;
+    memset(&c, 0, sizeof c);
+    c.ring[0] = 1024, c.ring[1] = 750, c.ring[2] = 375;
+    CHECK(osk_combat_threat(&c, 1100.f, 1, 0, sees_yes, &looks, 0.1f) == OSK_THREAT_NONE);
+    CHECK(osk_combat_threat(&c, 900.f, 0, 0, sees_yes, &looks, 0.1f) == OSK_THREAT_NONE); /* not noticed */
+    int said = 0;
+    for (int i = 0; i < 1200; i++) { /* two minutes in the outer ring */
+        const int r = osk_combat_threat(&c, 900.f, 1, 1, sees_yes, &looks, 0.1f); /* (loud, but out there) */
+        CHECK(r == OSK_THREAT_WAITS || r == OSK_THREAT_NOW);
+        said += r == OSK_THREAT_NOW;
+    }
+    CHECK(said >= 23 && said <= 25 && looks == said && c.threats == 0);
+    CHECK(osk_combat_threat(&c, 1030.f, 1, 0, sees_yes, &looks, 0.1f) == OSK_THREAT_NONE && !c.threatens);
+    f32 t = 0.f; /* in the middle one: at 0, 5 and 10 s, and at 15 it comes */
+    said = 0;
+    for (int r = 0; r != OSK_THREAT_ATTACKS && t < 60.f; t += 0.05f) r = osk_combat_threat(&c, 600.f, 1, 0, NULL, NULL, 0.05f), said += r == OSK_THREAT_NOW;
+    CHECK(said == 3 && t > 14.8f && t < 15.6f && !c.threatens);
+    CHECK(osk_combat_threat(&c, 600.f, 1, 0, sees_no, NULL, 0.1f) == OSK_THREAT_WAITS && c.threatens); /* only to whom it sees */
+    CHECK(osk_combat_threat(&c, 600.f, 1, 1, sees_no, NULL, 0.1f) == OSK_THREAT_ATTACKS); /* a blow struck there */
+    CHECK(osk_combat_threat(&c, 300.f, 1, 0, sees_yes, &looks, 0.1f) == OSK_THREAT_ATTACKS); /* too near */
+    c.ring[0] = 0, c.ring[1] = c.ring[2] = 600; /* older records: one ring */
+    CHECK(osk_combat_threat(&c, 601.f, 1, 0, sees_yes, &looks, 0.1f) == OSK_THREAT_NONE && osk_combat_threat(&c, 599.f, 1, 0, sees_yes, &looks, 0.1f) == OSK_THREAT_ATTACKS);
+}
+
 int main(void) {
+    test_threat();
+    test_friend_slips();
+    test_ghost_unhurt();
     test_gmst();
     test_formulas();
     test_skill_factors();
