@@ -664,6 +664,51 @@ static f32 prop_scoops(const PropSolid *s, const f32 feet[3], f32 height) {
     }
     return rise > 1e-3f ? h.point[2] - feet[2] : 0.f;
 }
+/* Something that swings against the player takes him along ahead of it, as Havok does: were he only moved out of it afterwards, the shortest way out can be the far side,
+ * and a spiked wall shuts him in its niche (Sunderstone Gorge). No further than the room there is; what comes from behind him only is not in his way. */
+static void prop_shoves(const PropSolid *s, f32 radius, f32 height) {
+    const u32 owner = (s->cell << 16) | s->idx;
+    f32 *pos = A.player.pos, l[3], from[3], to[3];
+    for (u32 i = 0; i < s->n; i++) {
+        for (f32 z = radius < 0.5f * height ? radius : 0.5f * height; z < height; z += radius * 1.5f) {
+            const f32 p[3] = {pos[0], pos[1], pos[2] + z};
+            if (prop_part_near(s->mesh[i], s->was[i], p, l) > 200.f) break;
+            osk_m34_point(s->was[i], l, from);
+            osk_m34_point(s->now[i], l, to);
+            f32 d[3] = {to[0] - from[0], to[1] - from[1], 0.f};
+            const f32 go = sqrtf(d[0] * d[0] + d[1] * d[1]);
+            if (go < 0.05f || go < 0.5f * fabsf(to[2] - from[2]) || (p[0] - from[0]) * d[0] + (p[1] - from[1]) * d[1] < 0.f) continue;
+            d[0] /= go, d[1] /= go;
+            /* touched on its way through the frame? then to where its face has gone, and off it */
+            const u32 steps = go > 6.f * radius ? 12u : 1u + (u32)(go / (0.5f * radius));
+            int met = 0;
+            for (u32 k = 1; k <= steps && !met; k++) {
+                f32 m[12];
+                for (int a = 0; a < 12; a++) m[a] = s->was[i][a] + (s->now[i][a] - s->was[i][a]) * (f32)k / (f32)steps;
+                met = prop_part_near(s->mesh[i], m, p, l) < radius;
+            }
+            if (!met) continue;
+            f32 way = 0.f;
+            for (; way < go + 2.f * radius; way += 2.f) {
+                const f32 q[3] = {p[0] + d[0] * way, p[1] + d[1] * way, p[2]};
+                const f32 near = prop_part_near(s->mesh[i], s->now[i], q, l);
+                osk_m34_point(s->now[i], l, to);
+                if (near >= radius && (q[0] - to[0]) * d[0] + (q[1] - to[1]) * d[1] >= 0.f) break;
+            }
+            /* the room there is, past the thing itself */
+            f32 o[3] = {p[0], p[1], p[2]}, room = way + radius, gone = 0.f;
+            OskRayHit h;
+            for (u32 guard = 0; guard < 16 && gone < room && osk_collision_raycast(A.col, o, d, room - gone, &h); guard++) {
+                gone += h.distance;
+                if (h.terrain || h.owner != owner) { room = gone; break; }
+                gone += 1.f;
+                for (int a = 0; a < 2; a++) o[a] = p[a] + d[a] * gone;
+            }
+            if (way > room - radius) way = room - radius;
+            if (way > 0.f) pos[0] += d[0] * way, pos[1] += d[1] * way;
+        }
+    }
+}
 /* Once a frame, after the world moved its props: whom they strike (traps: the scripts decide what it does), and the player
  * who stands on one goes where it goes. Nothing moves in most frames. */
 static void prop_solids_frame(f32 dt) {
@@ -706,7 +751,10 @@ static void prop_solids_frame(f32 dt) {
                 if (A.player.vel[2] < 0.f) A.player.vel[2] = 0.f;
             }
         }
-        if (here && !(CB.ok && CB.pc.dead) && !carries && prop_solid_hits(s, A.player.pos, pr, ph, dt, vel, pos)) osk_app_prop_touches(ref, base, 0x14u, vel, pos);
+        if (here && !(CB.ok && CB.pc.dead) && !carries && prop_solid_hits(s, A.player.pos, pr, ph, dt, vel, pos)) {
+            osk_app_prop_touches(ref, base, 0x14u, vel, pos);
+            if (!s_mount.active && !s_no_clip) prop_shoves(s, pr, ph);
+        }
         for (u32 i = 0; i < CB.cap_n; i++) {
             const OskCombatant *cb = osk_combatant_get(CB.cap_ref[i]);
             if (cb && cb->flags & OSK_CBT_F_DEAD) continue;
