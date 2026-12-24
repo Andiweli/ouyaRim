@@ -6990,7 +6990,7 @@ void osk_q_activate_children_step(OskQuestSys *qs, f32 dt) {
 }
 
 const OskRecActv *osk_q_actv(const OskQuestSys *qs, u32 ref) {
-    const u32 base = qs->t.actv && ref ? osk_q_ref_base(qs, ref) : 0;
+    const u32 base = qs && ref && qs->t.actv ? osk_q_ref_base(qs, ref) : 0;
     return base ? (const OskRecActv *)osk_rec_find(qs->t.actv, base) : NULL;
 }
 int osk_quest_is_talking_activator(const OskQuestSys *qs, u32 ref) {
