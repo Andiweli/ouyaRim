@@ -114,6 +114,8 @@ enum {
     OSK_MAT_AT_SOLID = 1u << 27,        /* RUNTIME HINT, never stored by the converter: set by the residency layer on an
                                            OSK_MAT_ALPHA_TEST material listed in atsolid.osk (osk/atsolid.h, T-ALPHA):
                                            its alpha test never discards, so the renderer may draw it opaque */
+    OSK_MAT_NO_ZTEST = 1u << 30,        /* RUNTIME HINT, never stored by the converter: drawn through everything (an EFSH whose
+                                           particles ask for the depth function "always": whom Detect Life shows) */
     OSK_MAT_LAYER_PARALLAX = 1u << 29   /* [v1.11] LIT_NM, Skyrim's multi-layer parallax (shader type 11: ice cave walls,
                                            glaciers, frozen ground, Windhelm / Riften windows). glow_key = the inner
                                            layer texture (slot 6), env_scale = inner thickness, sky_object = refraction
@@ -151,6 +153,12 @@ enum {
                                         runtime without weapon blood must SKIP it (the resource layer lists these
                                         submeshes apart: osk_res_mesh_blood_subs). */
 };
+/* Bits 8-11: 1 + which arrow of a quiver a submesh is (its shapes "Arrow:0", "Arrow1" ... "Arrow7"), 0 = none. Only in the
+ * quivers osk-mesh --quivers makes (arrows.osk): they stand under their path's key ^ OSK_QUIVER_KEY, apart from the plain
+ * mesh of the same model, whose arrows are one submesh. */
+#define OSK_SUBMESH_ARROW_SHIFT 8
+#define OSK_SUBMESH_ARROW(flags) ((flags) >> OSK_SUBMESH_ARROW_SHIFT & 15u)
+#define OSK_QUIVER_KEY 0x5EC0A220A5B0A57Bull
 
 /* Shapes the converter DROPS since v1.3 (never drawn by Skyrim in game, counted in meshes_report):
  *  - shapes named "EditorMarker*" or under such a node (Creation Kit previews: furniture horses/drivers, FX bird
@@ -236,6 +244,13 @@ typedef struct OskMaterial {
                           Skyrim enables the term). EFFECT: [0] soft falloff depth (units), [1] 0. */
 } OskMaterial;
 OSK_STATIC_ASSERT(sizeof(OskMaterial) == 112, "OskMaterial size");
+/* A metal or a glass that mirrors its surroundings (Skyrim's environment map technique 1): colour += cube(reflect(-V, N)) *
+ * mask * env_scale * diffuse light, mask = env_mask_key's red, or without one the normal map's alpha. */
+static inline int osk_material_shines(const OskMaterial *m) {
+    return (m->flags & OSK_MAT_ENV_MAP) && (m->flags & OSK_MAT_NORMAL_MAP) && m->env_key && m->env_scale > 0.0f &&
+           (m->shader_class == OSK_SHADER_LIT || m->shader_class == OSK_SHADER_LIT_NM || m->shader_class == OSK_SHADER_FOLIAGE) &&
+           !(m->flags & (OSK_MAT_EFFECT | OSK_MAT_TREE_ANIM | OSK_MAT_MODEL_SPACE_NORMALS | OSK_MAT_LAYER_PARALLAX));
+}
 
 /* [v1.11] multi-layer parallax parameters of an OSK_MAT_LAYER_PARALLAX material: inner thickness (Skyrim units of
  * 1/1024 uv per unit of view slope), refraction scale, inner layer uv scale (x, y). */
@@ -379,16 +394,18 @@ OSK_STATIC_ASSERT(sizeof(OskMeshCellRange) == 68, "OskMeshCellRange size");
  * The footer needs no header slot (reserved[0..1] are taken), so it combines with every other table. Readers that do not
  * know the flag draw the shapes at rest, as before.
  * Turning (object space, about `pivot`; R maps the rest frame to the turned one; the stored vertices are already in object
- * space, so the draw's matrix becomes world * T(pivot) * R * T(-pivot)):
- *   OSK_BILLBOARD_FACE      (ALWAYS_FACE_CAMERA 0, RIGID_FACE_CAMERA 2, ALWAYS_FACE_CENTER 3, RIGID_FACE_CENTER 4):
- *                           `facing` turns to the camera, `up` stays as close to the camera's up as it can.
- *   OSK_BILLBOARD_UP        (ROTATE_ABOUT_UP 1, BSROTATE_ABOUT_UP 5, 9): a turn about the world's vertical (Skyrim's
- *                           flames stay upright) that brings `facing`'s horizontal part to the camera's.
- * `facing` is the node axis along which its shapes are thinnest, signed like their mean normal (effect cards are flat);
- * `up` is the node's Z (Y when Z is the facing axis), made orthogonal to `facing`. */
+ * space, so the draw's matrix becomes world * T(pivot) * R * T(-pivot)): engine/world/billboard.h has the rule of each of the
+ * NIF's modes (`nif_mode`). `facing` is the node's axis that is turned to the camera: its Z, or its Y in the mode 5
+ * (signed like the shapes' mean normal); `up` the node's Y, or Z. (Before effects v8 / meshes v8: the axis along which the
+ * shapes are thinnest.)
+ *   OSK_BILLBOARD_FACE      the modes 0, 2, 3, 4
+ *   OSK_BILLBOARD_UP        the modes 1, 5, 9: `up` stays exactly where it belongs.
+ *   OSK_BILLBOARD_BALL      (effects v15) no billboard: the shapes on one of the loose balls that an explosion throws out of its
+ *                           model (osk/particles.h OSK_PSYS_BALL). pivot = the ball's middle, facing = its radius, mass, friction,
+ *                           up = its restitution, linear and angular damping. */
 #define OSK_MESH_F_BILLBOARDS 0x0010u
 #define OSK_MESH_BILLBOARD_MAGIC OSK_FOURCC('O', 'S', 'K', 'N')
-enum { OSK_BILLBOARD_FACE = 0, OSK_BILLBOARD_UP = 1 };
+enum { OSK_BILLBOARD_FACE = 0, OSK_BILLBOARD_UP = 1, OSK_BILLBOARD_BALL = 2 };
 
 typedef struct OskMeshBillboard {
     u16 submesh;        /* index into OskSubmesh[] (OSK_SUBMESH_BILLBOARD set) */
@@ -429,7 +446,8 @@ static inline const OskMeshBillboard *osk_mesh_billboards(const OskMeshHeader *h
 #define OSK_MATANIM_MAGIC OSK_FOURCC('O', 'S', 'K', 'A')
 #define OSK_MATANIM_VERSION 1
 #define OSK_MATANIM_MAX_KEYS 32      /* keys per track (the converter resamples longer curves) */
-#define OSK_MATANIM_MAX_TRACKS 8     /* tracks per material */
+#define OSK_MATANIM_MAX_TRACKS 8     /* tracks per material (in one state, see OskMatAnimTrack.state) */
+#define OSK_MATANIM_MAX_STATE_TRACKS 128 /* ... in all its states together */
 
 /* OskMatAnimTrack.target: the OskMaterial field the track drives (components 1 unless noted) */
 enum {
@@ -467,7 +485,7 @@ OSK_STATIC_ASSERT(sizeof(OskMatAnimTable) == 16, "OskMatAnimTable size");
 typedef struct OskMatAnimMaterial {
     u16 material;           /* index into OskMaterial[] (each animated material appears once) */
     u16 track_first;        /* into OskMatAnimTrack[] */
-    u16 track_count;        /* 1..OSK_MATANIM_MAX_TRACKS */
+    u16 track_count;        /* 1..OSK_MATANIM_MAX_STATE_TRACKS */
     u16 reserved;
 } OskMatAnimMaterial;       /* 8 B */
 OSK_STATIC_ASSERT(sizeof(OskMatAnimMaterial) == 8, "OskMatAnimMaterial size");
@@ -482,7 +500,7 @@ typedef struct OskMatAnimTrack {
     f32 frequency, phase;   /* NiTimeController (or the owning NiControllerSequence) */
     f32 start, stop;        /* seconds */
     f32 aux[3];             /* target-specific rest data (SPECULAR_COLOR / SPECULAR_STRENGTH), else 0 */
-    u32 reserved;
+    u32 state;              /* 0 = always, else only while the mesh is in that state (osk/castart.h OSK_CAST_*; none said: idle) */
 } OskMatAnimTrack;          /* 40 B */
 OSK_STATIC_ASSERT(sizeof(OskMatAnimTrack) == 40, "OskMatAnimTrack size");
 

@@ -139,5 +139,76 @@ void ig_placed(const std::string &data) {
     ig_idle(30);
     IG_CHECK(offered(notes, nat), "enabled, they are (\"%s\")", ig_prompt().c_str());
 
+    // Hjerim's wardrobe (MS11): its door, then the false back behind it, both by hand
+    if (ig_travel(0, 0x00016778u, {1936.f, -1800.f, -50.f}, 0.f)) {
+        const u32 door = 0x000DF5A4u, back = 0x000DF5A3u;
+        IG_CHECK(ig_approach(door), "the wardrobe's door is offered (\"%s\")", ig_prompt().c_str());
+        ig_press(OSK_BTN_CROSS, 90);
+        IG_CHECK(osk_quest_door_open(ig_qs(), door), "it opens");
+        ig_stand({1936.f, -1790.f, -50.f}, 0.f);
+        IG_CHECK(ig_aim({1936.f, -1696.f, 30.f}) == back, "the false back is offered (\"%s\")", ig_prompt().c_str());
+        ig_press(OSK_BTN_CROSS, 120);
+        IG_CHECK(osk_quest_door_open(ig_qs(), back), "it opens too");
+        IG_CHECK(ig_walk_to({1936.f, -1560.f, 0.f}, 60.f, 240), "he walks through the wardrobe");
+    } else IG_CHECK(false, "into Hjerim");
+    // Dead Men's Respite: the secret door beside the entrance waits for its lever on the far side; no hand moves it
+    if (ig_travel(0, 0x0001529Du, {-2160.f, 7400.f, -230.f}, 3.14159f)) {
+        const u32 gate = 0x0005D416u;
+        ig_stand({-2160.f, 7330.f, -230.f}, 3.14159f);
+        IG_CHECK(ig_aim({-2160.f, 7248.f, -140.f}) != gate, "the secret door is not offered (\"%s\")", ig_prompt().c_str());
+        ig_press(OSK_BTN_CROSS, 120);
+        IG_CHECK(!osk_quest_door_open(ig_qs(), gate), "and stays shut");
+        osk_quest_activate(ig_qs(), 0x00061CEAu, 0x14u);
+        ig_idle(120);
+        IG_CHECK(osk_quest_door_open(ig_qs(), gate), "its lever opens it");
+        const u32 claw = 0x0005D40Au, next = 0x0005D412u;
+        ig_stand({-2672.f, 8590.f, -210.f}, 3.14159f);
+        IG_CHECK(!osk_quest_door_open(ig_qs(), next), "the gate behind the claw is shut");
+        IG_CHECK(ig_approach(claw), "the ruby claw on its pedestal is offered (\"%s\")", ig_prompt().c_str());
+        ig_press(OSK_BTN_CROSS, 180);
+        IG_CHECK(osk_quest_door_open(ig_qs(), next), "taken, it opens the gate");
+    } else IG_CHECK(false, "into Dead Men's Respite");
+
+    // Fort Kastav's cells (CWMission04): a door people do not open while they search for him is still one for his hand
+    if (ig_travel(0, 0x00015279u, {3265.f, -3400.f, -850.f}, 3.14159f)) {
+        const u32 cell = 0x000BDF41u;
+        ig_console("prid 000bdf41"), ig_console("unlock");
+        IG_CHECK(ig_approach(cell), "the prisoner's cell is offered (\"%s\")", ig_prompt().c_str());
+        ig_press(OSK_BTN_CROSS, 90);
+        IG_CHECK(osk_quest_door_open(ig_qs(), cell), "it opens");
+    } else IG_CHECK(false, "into Fort Kastav");
+
+    // Frost (MS03): getting on him is activating him, and his quest hears of it
+    {
+        const u32 theft = 0x0001DA3Cu, frost = 0x00097E1Fu;
+        osk_quest_start(ig_qs(), theft), osk_quest_set_stage(ig_qs(), theft, 30);
+        ig_console("prid 00097e1f"), ig_console("enable");
+        ig_idle(30);
+        IgV3 at{};
+        if (where(frost, &at) && ig_travel(0x0000003Cu, 0, {at.x + 110.f, at.y, at.z + 20.f}, 0.f)) {
+            OskActorState as;
+            for (int i = 0; i < 20 && !osk_actors_get_loaded(frost, &as); i++) ig_idle(30);
+            IG_CHECK(ig_approach_actor(frost), "Frost is offered (loaded %d, off %d, \"%s\")", osk_actors_get_loaded(frost, &as), osk_quest_ref_disabled(ig_qs(), frost), ig_prompt().c_str());
+            ig_press(OSK_BTN_CROSS, 90);
+            IG_CHECK(osk_quest_get_stage(ig_qs(), theft) >= 50, "on Frost's back the theft is done (stage %d, \"%s\")", (int)osk_quest_get_stage(ig_qs(), theft), ig_prompt().c_str());
+            ig_press(OSK_BTN_CROSS, 120); // down again
+        } else IG_CHECK(false, "to Frost");
+    }
+
+    // the ramp behind Mercer's house (TG07): a shot through the beam that holds it brings it down, a man under it does not
+    if (ig_travel(0x00016BB4u, 0, {176589.f, -95932.f, 11160.f}, 0.f)) {
+        const u32 ramp = 0x0004EC0Bu;
+        ig_console("prid 00075928"), ig_console("enable");
+        ig_idle(60);
+        const f32 a[3] = {176589.f, -95932.f, 11260.f}, b[3] = {176182.f, -95956.f, 11612.f}, c[3] = {176589.f, -95532.f, 11260.f};
+        OskWorldPropState st{};
+        IG_CHECK(!osk_quest_shot_passes(ig_qs(), a, c), "a shot the other way hits nothing");
+        ig_idle(30);
+        IG_CHECK(!osk_world_prop_state(ramp, &st) || strcasecmp(st.anim, "Trigger01"), "the ramp stands (\"%s\")", st.anim);
+        IG_CHECK(osk_quest_shot_passes(ig_qs(), a, b) == 0x00075924u, "a shot at the beam sets it off");
+        ig_idle(60);
+        IG_CHECK(osk_world_prop_state(ramp, &st) && !strcasecmp(st.anim, "Trigger01"), "the ramp falls (\"%s\")", st.anim);
+    } else IG_CHECK(false, "into Riften");
+
     ig_budget("placed things");
 }

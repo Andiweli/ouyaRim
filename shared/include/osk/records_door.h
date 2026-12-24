@@ -26,6 +26,9 @@
  *   'DMDL' key = base form (DEST)  row = OskRecList        lists = OskRecDestModel (8 u32) for each destruction stage with a
  *                                                          replacement model (DSTD .. DMDL), in stage order. Additive
  *                                                          (doors format 4): an older doors.osk has no such table.
+ *   'LKCL' key = OSK_LOCK_KEY      row = OskRecList        lists = f32 seconds, u32 frames, u32 nodes, then frames x nodes 3x4
+ *                                                          matrices (row-major): how the lockpicking menu's models move.
+ *                                                          Additive (doors format 8)
  *
  * Destruction models: from a stage on, the base is drawn with that stage's model instead of its own (and a stage without a
  * model keeps the one before). The mesh is meshes.osk's (osk-records lists the models for the meshes and collision stages,
@@ -45,6 +48,13 @@ enum { /* DOOR FNAM */
     OSK_DOORF_REVERSED = 128 /* scripted, and the model rests open / lowered: t = 1 is shut / raised */,
     OSK_DOORF_PIECES = 256 /* scripted, a set piece: 'DPCE' has what is drawn; t = 1 is after */
 };
+
+/* 'LKCL': the lock with the shiv in it (nodes: what turns, the lock, the shiv), the pick (its loose half, the rest), the
+ * Skeleton Key. Clips: how it comes in; the lock's turn through 90 degrees, or a pick from new to worn out; the pick breaks. */
+enum { OSK_LOCKM_SHIV, OSK_LOCKM_PICK, OSK_LOCKM_SKELETON, OSK_LOCK_MODELS };
+enum { OSK_LOCKC_INTRO, OSK_LOCKC_ROTATE, OSK_LOCKC_BREAK, OSK_LOCK_CLIPS, OSK_LOCKC_DAMAGE = OSK_LOCKC_ROTATE };
+#define OSK_LOCK_NODES 3
+#define OSK_LOCK_KEY(model, clip) ((model) * 4u + (clip) + 1u)
 
 typedef struct OskRecDoorPart {
     u32 mesh[2];    /* mesh key, low word first */

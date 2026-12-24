@@ -1,0 +1,4 @@
+/* An effect shader over a body, added, with a palette. */
+#define OSK_ADDITIVE 1
+#define OSK_PALETTE 1
+#include "inc_membrane_frag.cg"

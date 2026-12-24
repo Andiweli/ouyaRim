@@ -49,9 +49,9 @@ static void check_state(void)
         CHECK(v->lpf > 0.0f && v->lpf <= 1.0f && v->ncarry <= 2u && v->step > 0 && v->step <= 4ull << 32);
         CHECK(v->frame <= v->total_frames && v->end <= v->total_frames && v->loop_start < v->end);
     }
-    CHECK(in_range(a->rev_lpf[0], -32768, 32767) && in_range(a->rev_lpf[1], -32768, 32767));
     CHECK(in_range(a->rev_wet_acc, 0, 32767 * 256) && in_range(a->rev_early_acc, 0, 32767 * 256));
-    CHECK(a->reverb_mix.decay >= 0.0f && a->reverb_mix.decay <= 0.92f);
+    CHECK(a->reverb_mix.decay >= 0.0f && a->reverb_mix.decay <= OSK_REVERB_DECAY_MAX);
+    for (u32 k = 0; k < OSK_ROOM_LINES; k++) CHECK(fabsf(a->room.lp[k]) < 4e6f);
 }
 
 static void grain(void)
@@ -124,7 +124,7 @@ static void start(const char *pak)
 
 static OskAudioReverb any_room(void)
 {
-    const OskAudioReverb r = { .wet = rndf(0.f, 1.f), .decay = rndf(0.f, 1.2f), .damping = rndf(-.1f, 1.1f), .delay_ms = rndf(0.f, 100.f),
+    const OskAudioReverb r = { .wet = rndf(0.f, 1.f), .decay = rndf(0.f, 5.f), .damping = rndf(-.1f, 1.1f), .delay_ms = rndf(0.f, 150.f),
                                .early_wet = rndf(0.f, 1.f), .early_delay_ms = rndf(0.f, 80.f), .diffusion = rndf(0.f, 1.f),
                                .density = 1.f, .transition_sec = rndf(0.f, 2.f) };
     return r;
@@ -137,8 +137,8 @@ static void test_rooms_decay_to_nothing(const char *pak)
     for (int k = 0; k < 60; k++) {
         OskAudioReverb r = any_room();
         if (k < 8) { /* the longest the runtime allows, at the ends of the damping */
-            r.wet = r.early_wet = 1.f, r.decay = .92f, r.damping = k & 1 ? 1.f : 0.f, r.diffusion = k & 2 ? 1.f : 0.01f;
-            r.delay_ms = k & 4 ? 78.f : 8.f;
+            r.wet = r.early_wet = 1.f, r.decay = OSK_REVERB_DECAY_MAX, r.damping = k & 1 ? 1.f : 0.f, r.diffusion = k & 2 ? 1.f : 0.01f;
+            r.delay_ms = k & 4 ? 140.f : 0.f;
         }
         osk_audio_set_reverb(&r);
         for (int i = 0; i < 12; i++) {
@@ -149,10 +149,9 @@ static void test_rooms_decay_to_nothing(const char *pak)
         }
         peak(60);
         stop_all();
-        peak(1200); /* 12.8 s */
+        peak(100 + (int)(r.decay * 260.f)); /* 2.8 times the decay: 166 dB */
         CHECK(peak(8) == 0);
-        for (u32 i = 0; i < OSK_AUDIO_REVERB_SAMPLES; i++)
-            CHECK(osk_audio_state->rev_buf[0][i] == 0 && osk_audio_state->rev_buf[1][i] == 0);
+        CHECK(!osk_audio_state->room.running);
     }
     CHECK(healed() == 0);
     osk_audio_shutdown();
@@ -185,7 +184,7 @@ static void test_hostile_input(const char *pak)
         case 5: osk_audio_set_pitch(v[k], MAYBE(1.2f)); break;
         case 6: { const f32 q[3] = { MAYBE(50.f), BAD, 0.f }; osk_audio_set_position(v[k], q); osk_audio_set_velocity(v[k], q); break; }
         case 7: {
-            const OskAudioReverb r = { .wet = MAYBE(.4f), .decay = MAYBE(.9f), .damping = MAYBE(.3f), .delay_ms = MAYBE(40.f), .early_wet = MAYBE(.3f),
+            const OskAudioReverb r = { .wet = MAYBE(.4f), .decay = MAYBE(.9f), .hf_ref_hz = MAYBE(5000.f), .hf_decay = MAYBE(.5f), .damping = MAYBE(.3f), .delay_ms = MAYBE(40.f), .early_wet = MAYBE(.3f),
                                        .early_delay_ms = MAYBE(20.f), .diffusion = MAYBE(1.f), .density = MAYBE(1.f), .transition_sec = MAYBE(.5f) };
             osk_audio_set_reverb(&r);
             break;
@@ -238,18 +237,18 @@ static void test_damage_heals(const char *pak)
         CHECK(before > 500 && before < 20000);
         OskMixVoice *m = &a->mix[v & 0xff];
         switch (k) {
-        case 0: a->rev_lpf[0] = 0x7fffffff; break;
-        case 1: a->rev_lpf[1] = (s32)0x80000000; break;
+        case 0: a->room.lp[0] = NAN; break;
+        case 1: for (u32 i = 0; i < OSK_ROOM_LINE; i++) a->room.line[1][i] = 1e30f; break;
         case 2: a->rev_wet_acc = 0x7fffff00; break;
         case 3: a->rev_early_acc = -5000000; break;
         case 4: a->reverb_mix.decay = NAN; break;
-        case 5: a->reverb_mix.decay = 4.f; break;
+        case 5: a->reverb_mix.decay = 40.f; break;
         case 6: a->reverb_mix.wet = INFINITY; break;
         case 7: a->reverb_mix.damping = -20.f; break;
-        case 8: a->rev_dec_q15 = 1 << 20; break;
-        case 9: a->rev_xfeed_q15 = -99999; break;
-        case 10: a->rev_late_d = 0; break;
-        case 11: a->rev_pos = 0x12345678; break;
+        case 8: a->room.pre[(a->room.w - 9u) & (OSK_ROOM_PRE - 1u)] = INFINITY; break;
+        case 9: a->reverb_mix.hf_ref_hz = -1.f; break;
+        case 10: a->reverb_mix.hf_decay = NAN; break;
+        case 11: a->room.g[2] = NAN; break;
         case 12: m->fade = NAN; break;
         case 13: m->fade_rate = NAN; m->fade_target = 0.f; break; /* being stopped: it must end */
         case 14: m->gl = 0x7fffffff; break;
@@ -267,6 +266,7 @@ static void test_damage_heals(const char *pak)
         while (osk_audio_pump_io()) {
         }
         osk_audio_render(g_out, GRAIN); /* (state not looked at in the buffer that mends it) */
+        for (int g = 0; g < 17 && (k == 1 || k == 8) && !healed(); g++) osk_audio_render(g_out, GRAIN); /* (in the room's lines: once it is due) */
         if (healed() < 1) fprintf(stderr, "damage %d went unnoticed\n", k);
         CHECK(healed() >= 1);
         peak(19); /* 0.2 s */
@@ -288,10 +288,12 @@ static void test_damage_heals(const char *pak)
     /* the whole ring on the rail (what issue #19 sounded like): not one impossible value, but no sound either */
     start(pak);
     OskAudio *a = osk_audio_state;
-    const OskAudioReverb room = { .wet = 1.f, .decay = .92f, .delay_ms = 60.f, .early_wet = 1.f, .early_delay_ms = 20.f, .diffusion = 1.f };
+    const OskAudioReverb room = { .wet = 1.f, .decay = 2.f, .delay_ms = 60.f, .early_wet = 1.f, .early_delay_ms = 20.f, .diffusion = 1.f };
     osk_audio_set_reverb(&room);
     peak(10);
-    for (u32 i = 0; i < OSK_AUDIO_REVERB_SAMPLES; i++) a->rev_buf[0][i] = a->rev_buf[1][i] = -32768;
+    a->room.running = 1;
+    for (u32 k = 0; k < OSK_ROOM_LINES; k++)
+        for (u32 i = 0; i < OSK_ROOM_LINE; i++) a->room.line[k][i] = -32768.f;
     peak(600);
     CHECK(peak(8) == 0);
     osk_audio_shutdown();

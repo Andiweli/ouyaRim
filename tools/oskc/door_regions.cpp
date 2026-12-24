@@ -202,6 +202,18 @@ void door_regions(const esm::LoadOrder &lo, const std::vector<TeleportDoor> &doo
             }
         return best;
     };
+    // A hatch in a ceiling with the floor below it as its triangle: one falls in by it and never gets up to it again (the
+    // drain under Riften's jail, 000A8D2C, 510 units up: the marker led to the prisoners through the lake).
+    const f32 OUT_OF_REACH = 190.f;
+    auto top_of = [&](u32 tri) -> f32 {
+        for (const Mesh &me : meshes) {
+            if (tri < me.base || tri >= me.base + me.m.tris.size()) continue;
+            f32 z = -1e30f;
+            for (int k = 0; k < 3; k++) z = std::max(z, me.m.verts[me.m.tris[tri - me.base].v[k] * 3 + 2]);
+            return z;
+        }
+        return 0.f;
+    };
     int floor_doors = 0;
     struct Side { u32 stand = NONE, arrive = NONE; bool walked_up_to = false; };
     std::vector<Side> sides(doors.size());
@@ -214,7 +226,7 @@ void door_regions(const esm::LoadOrder &lo, const std::vector<TeleportDoor> &doo
             floor_doors++;
             if (std::getenv("OSK_DBG_DOORS")) std::fprintf(stderr, "door %08X in %08X at (%.0f %.0f %.0f): floor near its foot, no XNDP\n", d.form, space_of(d), d.pos[0], d.pos[1], d.pos[2]);
         }
-        sides[i].walked_up_to = t != NONE;
+        sides[i].walked_up_to = t != NONE && (d.automatic || d.pos[2] + d.low - top_of(t) < OUT_OF_REACH);
         sides[i].stand = t != NONE ? sets.find(t) : nearest(space_of(d), d.pos);
         if (sides[i].stand != NONE) pieces[space_of(d)].insert(sides[i].stand);
         auto it = by_form.find(d.dest);

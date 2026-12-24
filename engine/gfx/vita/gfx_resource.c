@@ -110,6 +110,7 @@ typedef struct GfxMatAnimSlot {
      * the game thread while the render thread reads it (T-RT): one atomic word, read once per evaluation. */
     u32 clock_bits;
     u32 ub_bits;                  /* clock_bits `ub` was evaluated with */
+    f32 ub_alpha;                 /* EMIT.a of `ub` */
 } GfxMatAnimSlot;
 #define MATANIM_GLOBAL 0xFFFFFFFFu /* a NaN pattern: never the bits of a clock >= 0 */
 static GfxMatAnimSlot s_anim[GFX_MAX_MATANIM];
@@ -174,13 +175,21 @@ const void *gfx_matanim_ub(u16 id, const void *fallback) {
     if (cb != MATANIM_GLOBAL) memcpy(&clock, &cb, sizeof clock);
     f32 tmp[8][4]; /* built in cached memory, written to the uncached ring once */
     memcpy(tmp, a->base, sizeof tmp);
-    osk_matanim_eval(tmp, &a->rest, a->tracks, a->track_count, a->keys, clock);
+    osk_matanim_eval(tmp, &a->rest, a->tracks, a->track_count, a->keys, clock, cb != MATANIM_GLOBAL ? cb & 15u : 0u);
     memcpy(b, tmp, sizeof tmp);
     a->ub = b;
+    a->ub_alpha = tmp[OSK_M_EMIT][3];
     a->ub_bits = cb;
     a->frame = g_gfx.frame;
     g_gfx_extra_building.matanim_evals++;
     return b;
+}
+
+/* Nothing of the submesh shows this frame (blended by an alpha that is 0). */
+int gfx_sub_unseen(const GfxSubDraw *d) {
+    if (d->sheer != GFX_SHEER_ANIM) return d->sheer == GFX_SHEER_GONE;
+    if (s_anim_off || !gfx_matanim_ub(d->anim, NULL)) return 0;
+    return s_anim[d->anim - 1].ub_alpha <= 0.0f;
 }
 
 /* T-CHARS2 A/B (mesh.h [v1.8]): ux0:data/opensk/gfx_skinss_off draws skin with the T-CHARS programs (no soft light /
@@ -246,7 +255,7 @@ void gfx_matanim_selftime(void) {
         for (int i = 0; i < 2048; i++) {
             f32 tmp[8][4];
             memcpy(tmp, blk, sizeof tmp);
-            osk_matanim_eval(tmp, &m, tr, nt, keys, (f32)i * 0.0333f);
+            osk_matanim_eval(tmp, &m, tr, nt, keys, (f32)i * 0.0333f, 0);
             sum += tmp[OSK_M_UV][3] + tmp[OSK_M_EMIT][3];
         }
         us[v] = (double)(gfx_time_us() - t0) / 2048.0;
@@ -380,7 +389,7 @@ static int effect_fast(const OskMaterial *m, const OskEffPal **fit) {
         !(m->flags & OSK_MAT_ALPHA_BLEND) || (g_gfx.cfg.flags & OSK_GFX_F_BRINGUP_SHADERS))
         return 0;
     if (!(m->flags & OSK_MAT_PALETTE_COLOR)) return 1;
-    if (m->emissive[3] > 1.0f) return 0;
+    if (m->emissive[3] > 1.0f || (m->flags & OSK_MAT_SHADER_ANIM)) return 0; /* (an animated one: mesh_create has a look) */
     *fit = effpal_find(m->env_mask_key);
     return *fit != NULL;
 }
@@ -468,7 +477,9 @@ static void abi_pair(const OskMaterial *m, int layout, int blend, const char **v
         return;
     }
     switch (m->shader_class) {
-    case OSK_SHADER_FOLIAGE: *vs = "foliage_v"; *fs = at ? "lit_at_nosh_f" : "lit_nosh_f"; return;
+    case OSK_SHADER_FOLIAGE:
+        if (osk_material_shines(m)) { *vs = "lit_v"; *fs = at ? "lit_at_f" : "lit_f"; return; } /* two-sided metal, no plant: foliage_v fades close by */
+        *vs = "foliage_v"; *fs = at ? "lit_at_nosh_f" : "lit_nosh_f"; return;
     case OSK_SHADER_WATER: *vs = "water_v"; *fs = "water_f"; return;
     case OSK_SHADER_SKY: *vs = "sky_v"; *fs = "sky_f"; return;
     case OSK_SHADER_LOD:
@@ -551,6 +562,7 @@ static int material_program(const OskMaterial *m, int layout, u16 *state, s16 *p
     if (m->flags & OSK_MAT_TWO_SIDED) *state |= GFX_ST_TWO_SIDED;
     if ((m->flags & OSK_MAT_NO_ZWRITE) || blend != GFX_BLEND_NONE) *state |= GFX_ST_NO_ZWRITE;
     if (m->flags & OSK_MAT_DECAL) *state |= GFX_ST_DECAL;
+    if (m->flags & OSK_MAT_NO_ZTEST) *state |= GFX_ST_NO_ZTEST;
     if (m->shader_class == OSK_SHADER_SKY || (m->flags & OSK_MAT_SKY)) *state |= GFX_ST_NO_ZWRITE | GFX_ST_TWO_SIDED;
     int p = -1;
     if (synth == OSK_SYNTH_PARTICLE) { /* T-PARTICLES: particle_v + the effect fragment program; no fallback (never lit_v) */
@@ -612,6 +624,23 @@ static int material_program(const OskMaterial *m, int layout, u16 *state, s16 *p
     return p;
 }
 
+/* Armour, weapons and the like with an alpha test that does cut something: their normal map needs the two steps of
+ * GfxSubDraw.at_two (the per-pixel lit programs have no such test, and the vertex-lit ones with it no normal map). */
+static int at_two_step(const OskMaterial *m, int layout) {
+    return (m->flags & OSK_MAT_ALPHA_TEST) && !(m->flags & OSK_MAT_AT_SOLID) && (m->flags & OSK_MAT_NORMAL_MAP) && m->normal_key &&
+           !(m->flags & (OSK_MAT_ALPHA_BLEND | OSK_MAT_NO_ZWRITE | OSK_MAT_DECAL | OSK_MAT_EFFECT | OSK_MAT_MODEL_SPACE_NORMALS |
+                         OSK_MAT_TREE_ANIM | OSK_MAT_WATER)) &&
+           (layout == OSK_VF_STATIC_NM || layout == OSK_VF_SKINNED) &&
+           (m->shader_class == OSK_SHADER_LIT || m->shader_class == OSK_SHADER_LIT_NM || m->shader_class == OSK_SHADER_FOLIAGE);
+}
+
+/* Palettes whose red is nowhere less than their green and blue (looked through texel by texel): effect2_pal_warm_f. */
+static int warm_palette(u64 key) {
+    static u64 fire;
+    if (!fire) fire = osk_path_key("textures/effects/gradients/graddragonholesskinbits.dds"); /* burning dragons, flame atronachs */
+    return key == fire;
+}
+
 /* Greyscale-to-palette variant of an effect (OSK_MAT_PALETTE_COLOR and/or _ALPHA), -1 = none. Opaque ones too (hot coals:
  * grey without it); alpha-tested ones have no such program. Selected per draw
  * only while the palette texture is bound (gfx_sub_program); until then the base effect program draws the
@@ -640,9 +669,25 @@ static s16 palette_program(const OskMaterial *m, int layout, int base_program, u
         vs = synth == OSK_SYNTH_PARTICLE ? "particle2_pal_v" : "effect2_pal_v";
         fs = add ? (pa ? "effect2_pal_ca_add_f" : "effect2_pal_c_add_f")
                  : (pa ? "effect2_pal_ca_f" : "effect2_pal_c_f");
+        if (!add && pa && synth == OSK_SYNTH_PARTICLE && warm_palette(m->env_mask_key) && has_blob("effect2_pal_warm_f")) fs = "effect2_pal_warm_f";
     }
     if (!has_blob(vs) || !has_blob(fs)) return -1;
     return (s16)gfx_program_get(vs, fs, synth == OSK_SYNTH_PARTICLE ? GFX_VL_PARTICLE : layout, blend);
+}
+
+/* GfxSubDraw.program_sum: palette colours x a brightness of at most 1.3, whatever its animation does. */
+static s16 sum_program(const OskMaterial *m, int layout, const OskMatAnimTable *at, const OskMatAnimMaterial *ma, u32 synth) {
+    const int blend = (m->flags & OSK_MAT_ALPHA_BLEND) ? blend_from_ni(m->blend_src, m->blend_dst) : GFX_BLEND_NONE;
+    const OskEffPal *fit;
+    if (!g_gfx.effect_fast || !(m->flags & OSK_MAT_PALETTE_COLOR) || !((m->flags & OSK_MAT_EFFECT) || m->shader_class == OSK_SHADER_EFFECT) ||
+        blend != GFX_BLEND_ADD_ALPHA || m->emissive[3] > 1.3f || ((m->flags & OSK_MAT_EFFECT_LIT) && m->effect_lighting) || effect_fast(m, &fit) ||
+        (at && osk_matanim_peak(at, ma) > 1.3f))
+        return 0;
+    const char *fs = (m->flags & OSK_MAT_PALETTE_ALPHA) ? "effect2_pal_ca_sum_f" : "effect2_pal_c_sum_f";
+    const char *vs = synth == OSK_SYNTH_PARTICLE ? "particle2_pal_v" : "effect2_pal_v";
+    if (!has_blob(vs) || !has_blob(fs)) return 0;
+    const int p = gfx_program_get(vs, fs, synth == OSK_SYNTH_PARTICLE ? GFX_VL_PARTICLE : layout, GFX_BLEND_ADD);
+    return (s16)(p > 0 ? p : 0);
 }
 
 static void tex_sampling_palette(OskGpuTexture h);
@@ -685,6 +730,10 @@ static void extra_textures(GfxSubDraw *d, const OskMaterialTextures *textures) {
         d->layer[3] = t ? t->env : 0;   /* eye cube map (env_key) */
         break;
     default: d->layer[0] = palette_texture(d, textures); break;
+    }
+    if (d->shine) {
+        d->layer[2] = t ? t->extra : 0; /* its mask (env_mask_key) */
+        d->layer[3] = t ? t->env : 0;   /* the cube map (env_key) */
     }
 }
 
@@ -761,7 +810,9 @@ static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f
         else b->v[OSK_M_EMIT][i] = (m->flags & OSK_MAT_GLOW) ? m->emissive[i] * emult : 0.0f;
         b->v[OSK_M_SPEC][i] = (m->flags & (OSK_MAT_SPECULAR | OSK_MAT_LOD_SNOW)) ? m->specular[i] : 0.0f;
     }
-    b->v[OSK_M_EMIT][3] = m->alpha > 0.0f ? m->alpha : 1.0f;
+    /* 0 is meant: models rest that way (a standing stone's glow, a word wall's) until a clip fades them in, and some are
+     * never seen at all (fxemptyexplosionart, which stood as a white box where Storm Call struck) */
+    b->v[OSK_M_EMIT][3] = m->alpha > 0.0f ? m->alpha : 0.0f;
     b->v[OSK_M_SPEC][3] = m->specular[3] > 0.0f ? m->specular[3] : 1.0f;
     b->v[OSK_M_PARAMS][0] = (m->flags & OSK_MAT_ALPHA_TEST) ? m->alpha_ref / 255.0f : 0.0f;
     /* FOLIAGE is every alpha-tested two-sided shape: only Tree_Anim ones sway (vertex alpha = weight); in the others it
@@ -818,6 +869,7 @@ static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f
         b->v[OSK_M_EXTRA1][2] = height_u >= PLANT_LOW_U ? 0.0255f : 0.0085f;
     const OskNmTilt *nt = effect || synth ? NULL : nm_tilt_find(m);
     if (nt) { b->v[OSK_M_EXTRA1][0] = nt->x / 127.0f; b->v[OSK_M_EXTRA1][1] = nt->y / 127.0f; }
+    if (!synth && osk_material_shines(m)) b->v[OSK_M_EXTRA0][0] = m->env_scale; /* shine_*_v */
     if (!effect) osk_actorshade_block(b->v[OSK_M_EXTRA0], m); /* T-CHARS: HAIR tint / FACEGEN detail flag */
     if (s_mlp_on && !effect && !synth && (m->flags & OSK_MAT_LAYER_PARALLAX)) { /* C6: *_mlp_f (shader_abi.h) */
         osk_material_layer_parallax(m, b->v[OSK_M_EXTRA0]);
@@ -1155,7 +1207,7 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         }
     }
     m->mat_mem.node = GFX_NONE; /* material blocks come from the shared pool */
-    static const OskMaterial k_default_mat = {.shader_class = OSK_SHADER_LIT};
+    static const OskMaterial k_default_mat = {.shader_class = OSK_SHADER_LIT, .alpha = 1.0f};
     /* skinned meshes: per-submesh palette sizes (osk/skin.h) + optional cached MAIN bind-pose vertex copy (T-NEON).
      * Skip the uncached-CDRAM copy for FaceGen/Skin/Eye/MSN/Effect meshes that gfx_program_cpuskin never uses. */
     const OskSkinSubmesh *skin_sub = NULL;
@@ -1200,6 +1252,13 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
     for (u32 i = 0; i < h->submesh_count; i++) {
         GfxSubDraw *d = &subs[i];
         const OskMaterial *mt = h->material_count ? &mat[sm[i].material] : &k_default_mat;
+        OskMaterial dim;
+        const OskMatAnimMaterial *ma = at && (mt->flags & OSK_MAT_SHADER_ANIM) ? osk_matanim_find(at, sm[i].material) : NULL;
+        if (ma && ((mt->flags & OSK_MAT_EFFECT) || mt->shader_class == OSK_SHADER_EFFECT) && osk_matanim_dim(at, ma)) {
+            dim = *mt; /* never brighter than 1 (waterfalls, rapids, mist): the folded programs, as for one that stands still */
+            dim.flags &= ~(u32)OSK_MAT_SHADER_ANIM;
+            mt = &dim;
+        }
         d->vb = base + h->vertex_offset + (size_t)sm[i].vertex_first * h->vertex_stride;
         d->cpu_vb = m->cpu_skin_vb ? ((const u8 *)m->cpu_skin_vb + (size_t)sm[i].vertex_first * h->vertex_stride) : NULL;
         d->vertex_count = sm[i].vertex_count;
@@ -1255,12 +1314,27 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
             }
         }
         d->program_pal = h->material_count ? palette_program(mt, h->vertex_format, d->program, osk_synth_kind(h)) : -1;
+        if (d->program_pal >= 0) d->program_sum = sum_program(mt, h->vertex_format, ma ? at : NULL, ma, osk_synth_kind(h));
         if (h->material_count && d->program_pal < 0) d->program_pal = eye_program(mt, h->vertex_format, d->program);
-        if (material_skipped(mt)) { d->program = d->program_pl = d->program_pal = -1; g_gfx_skipped_submeshes++; }
+        if (material_skipped(mt)) { d->program = d->program_pl = d->program_pal = -1, d->program_sum = 0; g_gfx_skipped_submeshes++; }
         d->eff_lit = h->material_count && (mt->flags & OSK_MAT_EFFECT_LIT) && mt->effect_lighting &&
                      ((mt->flags & OSK_MAT_EFFECT) || mt->shader_class == OSK_SHADER_EFFECT || osk_synth_kind(h) == OSK_SYNTH_PARTICLE);
         d->program_solid = d->program_solid_pl = 0;
-        if (d->program >= 0 && d->program_pal < 0 && (mt->flags & OSK_MAT_AT_SOLID) && (mt->flags & OSK_MAT_ALPHA_TEST) &&
+        d->at_two = 0;
+        if (d->program >= 0 && d->program_pal < 0 && h->material_count && !osk_synth_kind(h) && at_two_step(mt, h->vertex_format)) {
+            OskMaterial m2 = *mt;
+            m2.flags &= ~(u32)(OSK_MAT_ALPHA_TEST | OSK_MAT_AT_SOLID);
+            m2.shader_class = OSK_SHADER_LIT_NM;
+            u16 st2;
+            s16 pl2;
+            const int p2 = material_program(&m2, h->vertex_format, &st2, &pl2, 0, mesh_h);
+            if (p2 >= 0 && st2 == d->state && gfx_program(p2)->abi && gfx_program(p2)->sampler_normal >= 0) {
+                d->program_solid = (s16)(p2 + 1);
+                d->program_solid_pl = (s16)(pl2 >= 0 ? pl2 + 1 : 0);
+                d->at_two = 1;
+            }
+        }
+        if (!d->at_two && d->program >= 0 && d->program_pal < 0 && (mt->flags & OSK_MAT_AT_SOLID) && (mt->flags & OSK_MAT_ALPHA_TEST) &&
             !osk_synth_kind(h)) { /* T-ALPHA: the same material without its (never failing) alpha test */
             OskMaterial m2 = *mt;
             m2.flags &= ~(u32)(OSK_MAT_ALPHA_TEST | OSK_MAT_AT_SOLID);
@@ -1287,6 +1361,10 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
                    (glow_mapped(mt, h->vertex_format) || layer_parallax(mt, h->vertex_format))) {
             d->xtex = GFX_XTEX_GLOW; /* C6: the multi-layer parallax inner layer binds as a glow map (unit 2) */
         } else if (is_water(mt)) d->xtex = GFX_XTEX_WATER;
+        d->shine = 0;
+        if (h->material_count && d->program >= 0 && d->program_pal < 0 && !osk_synth_kind(h) && osk_material_shines(mt) &&
+            (h->vertex_format == OSK_VF_STATIC_NM || h->vertex_format == OSK_VF_SKINNED))
+            d->shine = (u8)(GFX_SHINE | (mt->env_mask_key ? GFX_SHINE_MASK : 0) | (mt->flags & OSK_MAT_ALPHA_BLEND ? GFX_SHINE_CLEAR : 0));
         extra_textures(d, textures);
         OskShMaterial blk;
         build_material_block(&blk, mt, h->pos_scale, h->pos_bias, osk_synth_kind(h), h->bounds_max[2] - h->bounds_min[2]);
@@ -1297,6 +1375,10 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
             const OskMatAnimMaterial *am = osk_matanim_find(at, sm[i].material);
             if (am) d->anim = matanim_alloc(mt, &blk, anim_tracks + am->track_first, am->track_count, anim_keys);
         }
+        /* (a palette's alpha row 0 need not be clear) */
+        const int sheer = h->material_count && !osk_synth_kind(h) && (mt->flags & OSK_MAT_ALPHA_BLEND) && !(mt->flags & (OSK_MAT_PALETTE_ALPHA | OSK_MAT_WATER)) &&
+                          mt->blend_src == 6 && (mt->blend_dst == 7 || mt->blend_dst == 0);
+        d->sheer = (u8)(!sheer ? 0 : d->anim ? GFX_SHEER_ANIM : mt->alpha > 0.0f ? 0 : GFX_SHEER_GONE);
         if (!d->mat_ub) {
             subs_release_blocks(subs, i);
             if (m->cpu_skin_vb) {
@@ -1440,19 +1522,25 @@ GfxMeshObj *gfx_mesh_get(OskGpuMesh h) {
 
 /* issue #4: an effect model the game starts (dragon breath) runs its material animations (an AutoPlay sequence that fades
  * in, holds, fades out: clamp cycle) from its own start, not on the world clock that leaves it at its last key. */
-void osk_gfx_mesh_anim_time(OskGpuMesh mesh, f32 seconds) {
+static void mesh_clock(OskGpuMesh mesh, u32 cb) {
     GfxMeshObj *m = gfx_mesh_get(mesh);
     if (!m) return;
     for (u32 i = 0; i < m->sub_count; i++) {
         const u16 id = m->subs[i].anim;
         if (!id || id > GFX_MAX_MATANIM) continue;
         GfxMatAnimSlot *a = &s_anim[id - 1];
-        u32 cb = MATANIM_GLOBAL;
-        if (seconds >= 0.f) memcpy(&cb, &seconds, sizeof cb);
         /* the render thread may be evaluating it (T-RT): only this word changes; gfx_matanim_ub evaluates again
          * whenever it differs from the bits its block was built with */
         __atomic_store_n(&a->clock_bits, cb, __ATOMIC_RELAXED);
     }
+}
+void osk_gfx_mesh_anim_time(OskGpuMesh mesh, f32 seconds) {
+    u32 cb = MATANIM_GLOBAL;
+    if (seconds >= 0.f) memcpy(&cb, &seconds, sizeof cb);
+    mesh_clock(mesh, cb);
+}
+void osk_gfx_mesh_anim_state(OskGpuMesh mesh, u32 state, f32 seconds) {
+    mesh_clock(mesh, osk_matanim_state_bits(seconds > 0.f ? seconds : 0.f, state));
 }
 
 /* ---- textures -------------------------------------------------------------------------------- */

@@ -479,7 +479,7 @@ static int begin_scene(SceGxmContext *c, unsigned int flags, const SceGxmRenderT
     if (rt->frame != gxc_frame_epoch()) rt->frame = gxc_frame_epoch(), rt->used = 0;
     if (++rt->used == rt->scenes + 1u)
         GXC_FAULT(SURFACE, 31, "a render target of %ux%u is made for %u scenes a frame and used for more", rt->w, rt->h, rt->scenes);
-    c->colour_gpu = c->colour_bytes = c->depth_gpu = c->depth_bytes = 0;
+    c->colour_gpu = c->colour_bytes = c->depth_gpu = c->depth_bytes = c->depth_kept = 0;
     if (cs) {
         if (cs->pbeSidebandWord != 0x4F534Bu) {
             GXC_FAULT(SURFACE, 32, "sceGxmBeginScene with a colour surface that was never set up");
@@ -515,6 +515,7 @@ static int begin_scene(SceGxmContext *c, unsigned int flags, const SceGxmRenderT
         if (a) a->last_scene = s_now;
         c->depth_gpu = gxc_gpu_address(ds->depthData);
         c->depth_bytes = stride * rows * bpp;
+        c->depth_kept = (ds->backgroundControl & 0x300u) != 0; /* loaded or stored: without, only a partial render touches the memory */
         if (c->colour_bytes && c->depth_gpu < c->colour_gpu + c->colour_bytes && c->colour_gpu < c->depth_gpu + c->depth_bytes)
             GXC_FAULT(SURFACE, 35, "colour and depth surface overlap");
     }
@@ -604,6 +605,21 @@ int sceGxmTransferDownscale(SceGxmTransferFormat sf, const void *src, unsigned i
         return SCE_GXM_ERROR_INVALID_VALUE;
     }
     if (n && notification_ok(n, "sceGxmTransferDownscale")) *n->address = n->value;
+    return 0;
+}
+int sceGxmTransferCopy(uint32_t w, uint32_t h, uint32_t ckv, uint32_t ckm, SceGxmTransferColorKeyMode cm, SceGxmTransferFormat sf, SceGxmTransferType st, const void *src,
+                       uint32_t sx, uint32_t sy, int32_t ss, SceGxmTransferFormat df, SceGxmTransferType dt, void *dst, uint32_t dx, uint32_t dy, int32_t ds,
+                       SceGxmSyncObject *sync, uint32_t flags, const SceGxmNotification *n) {
+    (void)ckv, (void)ckm, (void)cm, (void)sf, (void)st, (void)sx, (void)df, (void)dt, (void)dx, (void)sync, (void)flags;
+    if (s_ctx.in_scene) GXC_FAULT(SCENE_ORDER, 12, "a transfer inside a scene");
+    u32 room;
+    if (!gxc_resolve(src, (u32)ss * (sy + h), "transfer source", &room) || !gxc_resolve(dst, (u32)ds * (dy + h), "transfer destination", &room))
+        return SCE_GXM_ERROR_INVALID_POINTER;
+    if (w > 1024u || h > 1024u) {
+        GXC_FAULT(BAD_VALUE, 45, "sceGxmTransferCopy: %ux%u", w, h);
+        return SCE_GXM_ERROR_INVALID_VALUE;
+    }
+    if (n && notification_ok(n, "sceGxmTransferCopy")) *n->address = n->value;
     return 0;
 }
 int sceGxmTransferFinish(void) { return 0; }

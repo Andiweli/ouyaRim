@@ -1,0 +1,18 @@
+# Every bow with a skeleton of its own (Bow_MidBone ...), skinned: bows.osk (osk-skin --key-xor, osk/skin.h OSK_BOW_SKIN_KEY)
+meshes/weapons/boundweapons/boundbow.nif
+meshes/weapons/daedric/daedricbowskinned.nif
+meshes/weapons/draugr/draugrbowskinned.nif
+meshes/weapons/draugr/draugrmagicbowskinned.nif
+meshes/weapons/dwarven/dwarvenbowskinned.nif
+meshes/weapons/ebony/ebonybowskinned.nif
+meshes/weapons/elven/elvenbowskinned.nif
+meshes/weapons/falmer/falmerbow.nif
+meshes/weapons/forsworn/forswornbow.nif
+meshes/weapons/glass/glassbowskinned.nif
+meshes/weapons/iron/1stpersonironbow.nif
+meshes/weapons/iron/ironbow.nif
+meshes/weapons/nightingale/nightingalebow.nif
+meshes/weapons/nordhero/nordherobow.nif
+meshes/weapons/orcish/orcishbow.nif
+meshes/weapons/steel/steelbow.nif
+meshes/weapons/wooden/woodenbow.nif

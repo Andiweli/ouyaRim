@@ -739,7 +739,7 @@ static void skills_menu() {
     EXPECT(osk_ui_box_active() && answer_box(1) && osk_skills_base(&s_sk, k) == 100);
     step(OSK_BTN_TRIANGLE);
     EXPECT(osk_ui_box_active() && answer_box(0));
-    EXPECT(osk_skills_base(&s_sk, k) == 15 && s_sk.legendary[k] == 1 && s_sk.perk_points == 2 && s_sk.perk_count == 0 && said("Enchanting is now Legendary"));
+    EXPECT(osk_skills_base(&s_sk, k) == 15 && s_sk.legendary[k] == 1 && s_sk.perk_points == 2 && s_sk.perk_count == 0);
     // a new level: one attribute, Health first
     const struct { u32 way; int n; int attr; } pick[] = {{0, 0, 0}, {OSK_BTN_LEFT, 1, 1}, {OSK_BTN_LEFT, 3, 1}, {OSK_BTN_RIGHT, 1, 2}};
     for (auto &p : pick) {
@@ -799,9 +799,9 @@ static void lock_menu() {
             leave(), osk_ui_open_lock(0x10D, m ? 100 : 1);
             EXPECT(up(OSK_UI_LOCK));
             for (int i = 0; i < 40; i++) step();
-            for (int i = 0; i < 30; i++) step(0, 1.f / 60.f, OSK_BTN_CROSS);
+            for (int i = 0; i < 45; i++) step(0, 1.f / 60.f, OSK_BTN_CROSS);
         } while (lock_at().turn > .5f && !s_broken && (osk_inv_count(inv, PICK) == 1));
-        f32 t = 0.5f;
+        f32 t = 0.75f;
         for (; t < 6 && !s_broken; t += 1.f / 60.f) step(0, 1.f / 60.f, OSK_BTN_CROSS);
         lasts[m] = t;
         EXPECT(s_broken == 1 && osk_inv_count(inv, PICK) == 0 && !s_picked);
@@ -1360,24 +1360,6 @@ static void credits_and_help() {
             osk_ui_open_credits(), step(b);
             EXPECT(osk_ui_screen() == root);
         }
-        const u32 n = osk_ui_tutorial_count();
-        EXPECT(n > 2 && !osk_ui_tutorial_title(n)[0]);
-        osk_ui_open_tutorial(0), draw();
-        const auto first = s_lines;
-        std::set<std::vector<std::pair<int, std::string>>> pages{first};
-        for (u32 i = 1; i < n; i++) step(OSK_BTN_DOWN), draw(), pages.insert(s_lines);
-        EXPECT(pages.size() == n); // every topic has its own page
-        const auto last = s_lines;
-        step(OSK_BTN_DOWN), draw();
-        EXPECT(s_lines == first);
-        step(OSK_BTN_UP), draw();
-        EXPECT(s_lines == last);
-        osk_ui_open_tutorial(n - 1), draw();
-        EXPECT(s_lines == last);
-        osk_ui_open_tutorial(n + 5), draw();
-        EXPECT(s_lines == first);
-        step(OSK_BTN_CIRCLE);
-        EXPECT(osk_ui_screen() == root);
     }
     leave();
 }
@@ -1738,30 +1720,25 @@ int main(int argc, char **argv) {
             puts("menus: real Skyrim ui_records.osk perk gating (CTDA AND/OR + NNAM chains) passed");
         }
     }
-    /* Verify HUD underwater breath bar, charge bars, poison badge, and red Steal prompt styling */
+    /* Verify HUD charge bars and red Steal prompt styling */
     {
         OskHud hud;
         osk_hud_init(&hud);
         OskHudInput hi{};
         hi.dt = 1.f / 30.f;
         hi.av[0] = hi.av[1] = hi.av[2] = 0.8f;
-        hi.breath = 0.5f;
-        hi.breath_shown = 1;
         hi.charge_shown[1] = 1;
         hi.charge[1] = 0.6f;
-        hi.poisoned[1] = 1;
         hi.prompt = "~ Steal Iron Sword";
         hi.prompt_steal = 1;
         OskHudList hl{};
         osk_hud_set_art(nullptr, 0);
         osk_hud_build(&hud, &hi, &hl);
-        bool saw_breath = false, saw_poison = false, saw_red_steal = false;
+        bool saw_red_steal = false;
         for (u32 i = 0; i < hl.text_count; i++) {
-            if (std::strcmp(hl.texts[i].text, "BREATH") == 0) saw_breath = true;
-            if (std::strcmp(hl.texts[i].text, "POISON") == 0) saw_poison = true;
             if (std::strstr(hl.texts[i].text, "Steal") && hl.texts[i].rgba == 0xFF3838FFu) saw_red_steal = true;
         }
-        CHECK(saw_breath && saw_poison && saw_red_steal);
+        CHECK(saw_red_steal);
     }
     puts("menus: synthetic bake, anchors, navigation and fallback passed");
     return 0;

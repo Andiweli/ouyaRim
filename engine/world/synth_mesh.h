@@ -20,6 +20,8 @@
  *                          pos_scale 1) + 6 indices, one submesh per emitter material (an EFFECT material). The renderer
  *                          draws it with particle_v (layout GFX_VL_PARTICLE) + the material's effect fragment program,
  *                          instanced over OskDrawItem.particles; an item without particles draws nothing.
+ *   OSK_SYNTH_RIBBON  (5)  engine/fx/particles.c: the trails of a strip emitter. An effect mesh as any other, but its vertices
+ *                          (OskSynthVert, pos_scale 1) and indices are the item's OskDrawItem.particles->verts / idx.
  *
  * Converted water meshes (.btr water shapes, OSK_MAT_WATER) also take their parameters from the OSKQ table (the
  * world's LOD water type).
@@ -31,7 +33,7 @@
 
 #include <osk/mesh.h>
 
-enum { OSK_SYNTH_NONE = 0, OSK_SYNTH_TREELOD = 1, OSK_SYNTH_WATER = 2, OSK_SYNTH_GRASS = 3, OSK_SYNTH_PARTICLE = 4 };
+enum { OSK_SYNTH_NONE = 0, OSK_SYNTH_TREELOD = 1, OSK_SYNTH_WATER = 2, OSK_SYNTH_GRASS = 3, OSK_SYNTH_PARTICLE = 4, OSK_SYNTH_RIBBON = 5 };
 
 typedef struct OskSynthVert { /* OSK_VF_STATIC, 20 B */
     s16 pos[4];
@@ -99,6 +101,7 @@ static inline u16 osk_f32_to_f16(f32 f) {
 
 static inline s16 osk_synth_q16(f32 v, f32 bias, f32 inv_scale) {
     f32 q = (v - bias) * inv_scale;
+    if (!(q == q)) q = 0.f; /* (a damaged mesh) */
     if (q > 32767.f) q = 32767.f;
     if (q < -32767.f) q = -32767.f;
     return (s16)(q < 0 ? q - 0.5f : q + 0.5f);

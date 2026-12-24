@@ -102,12 +102,73 @@ static void build_colors(int vertex_colors) {
 static void tilt_degenerate(void) {
     f32 m[12];
     const f32 down[3] = {0.f, 0.f, -1.f};
-    inst_matrix(m, 0.3f, 2.f, down, 1, 10.f, 20.f, 30.f);
+    inst_matrix(m, 0.3f, 1.f, 1, down, 1, 10.f, 20.f, 30.f);
     for (int k = 0; k < 12; k++) CHECK(isfinite(m[k]));
     CHECK(fabsf(m[10] - 2.f) < 1e-5f && m[3] == 10.f && m[7] == 20.f && m[11] == 30.f);
     const f32 slope[3] = {0.6f, 0.f, 0.8f};
-    inst_matrix(m, 0.f, 1.f, slope, 1, 0.f, 0.f, 0.f);
+    inst_matrix(m, 1.f, 0.f, 1, slope, 1, 0.f, 0.f, 0.f);
     CHECK(fabsf(m[2] - 0.6f) < 1e-5f && fabsf(m[10] - 0.8f) < 1e-5f); /* +Z goes to n */
+}
+
+/* Skyrim's planting rule on flat land: the counts per kind, the texture edge, three kinds a texture, sliced = whole. */
+static void planting(void) {
+    static struct { OskTerrainHeader h; u8 v[17 * 17 * 16], w[17 * 17 * 4]; } T;
+    static OskGrassType types[4];
+    static OskGrassSet sets[2];
+    static const u16 list[5] = {0, 1, 2, 3, 0};
+    static OskGrassHeader gh;
+    static Inst inst[8192], part[8192];
+    memset(&T, 0, sizeof T), memset(types, 0, sizeof types), memset(&G, 0, sizeof G), memset(&BS, 0, sizeof BS);
+    for (int q = 0; q < 4; q++) {
+        T.h.quad[q].vertex_offset = (u32)((u8 *)T.v - (u8 *)&T), T.h.quad[q].weight_offset = (u32)((u8 *)T.w - (u8 *)&T);
+        T.h.quad[q].layer_count = 2;
+    }
+    for (int i = 0; i < 17 * 17; i++) T.v[i * 16 + 10] = 127, memset(&T.v[i * 16 + 12], 128, 4);
+    const f32 range[4] = {30.f, 68.f, 10.f, 30.f}; /* 8, 3, 12 (the floor of 20 units) points a side; the 4th kind never */
+    for (int t = 0; t < 4; t++) {
+        types[t].density = 100, types[t].max_slope = 45, types[t].position_range = range[t];
+        types[t].color_range = 0.2f, types[t].flags = OSK_GRASSF_UNIFORM_SCALE;
+        G.gt[t].ok = 1;
+    }
+    sets[0].first = 0, sets[0].count = 4, sets[1].first = 4, sets[1].count = 1;
+    gh.set_count = 2, gh.list_count = 5;
+    G.h = &gh, G.types = types, G.sets = sets, G.list = list, G.ntypes = 4, G.k = 1.f, G.inst = inst;
+    G.cfg.far_density = 1.f;
+    OskGrassCell gc;
+    memset(&gc, 0xFF, sizeof gc);
+    gc.grid_x = gc.grid_y = 0, gc.seed = 5;
+    gc.set[0][0] = 0; /* the base: three kinds */
+    u32 row = 0, ni = 0, n[4] = {0, 0, 0, 0};
+    CHECK(expand(&gc, 0, &T.h, 8192, &row, &ni, 0, 0) == 1);
+    for (u32 i = 0; i < ni; i++) {
+        n[inst[i].type]++;
+        CHECK(inst[i].m[3] >= 0.f && inst[i].m[3] <= 1024.f && inst[i].m[7] >= 0.f && inst[i].m[7] <= 1024.f);
+        CHECK(inst[i].shade >= 95 && inst[i].shade <= 109); /* 128 x (0.8 +- 0.05) */
+    }
+    CHECK(n[0] == 16 * 64 && n[1] == 16 * 9 && n[2] == 16 * 144 && n[3] == 0);
+    /* cut into slices: the same plants */
+    G.inst = part;
+    u32 r2 = 0, n2 = 0;
+    while (!expand(&gc, 0, &T.h, 8192, &r2, &n2, 1, 1)) {} /* t0 long ago: one block a call */
+    CHECK(n2 == ni && !memcmp(part, inst, sizeof(Inst) * ni));
+    G.inst = inst;
+    /* a layer with a little weight at one vertex: full density there, none at the vertices round it; under a tenth: none */
+    gc.set[0][0] = OSK_GRASS_NONE, gc.set[0][1] = 1;
+    T.w[(1 * 17 + 1) * 4] = 26;
+    row = ni = 0;
+    CHECK(expand(&gc, 0, &T.h, 8192, &row, &ni, 0, 0) == 1 && ni > 8 && ni < 32); /* a tent over 256 x 256: a quarter of 64 */
+    T.w[(1 * 17 + 1) * 4] = 25;
+    row = ni = 0;
+    CHECK(expand(&gc, 0, &T.h, 8192, &row, &ni, 0, 0) == 1 && ni == 0);
+    /* density is a chance; steep land grows nothing */
+    T.w[(1 * 17 + 1) * 4] = 0;
+    gc.set[0][0] = 1, gc.set[0][1] = OSK_GRASS_NONE, types[0].density = 25;
+    row = ni = 0;
+    CHECK(expand(&gc, 0, &T.h, 8192, &row, &ni, 0, 0) == 1 && ni > 200 && ni < 312);
+    for (int i = 0; i < 17 * 17; i++) T.v[i * 16 + 8] = 110, T.v[i * 16 + 10] = 60;
+    row = ni = 0;
+    CHECK(expand(&gc, 0, &T.h, 8192, &row, &ni, 0, 0) == 1 && ni == 0);
+    memset(&G, 0, sizeof G);
 }
 
 static u32 s_destroyed, s_rebinds;
@@ -159,6 +220,7 @@ int main(void) {
     build_colors(1);
     build_colors(0);
     tilt_degenerate();
+    planting();
     deferred_destroy_and_rebind();
     printf("world_grass ok\n");
     return 0;

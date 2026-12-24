@@ -9,6 +9,8 @@ if(Python3_Interpreter_FOUND)
   set_tests_properties(check_gxp PROPERTIES LABELS "fast")
   add_test(NAME convert_language_test
     COMMAND ${Python3_EXECUTABLE} ${OSK_ROOT}/tests/convert_language_test.py)
+  add_test(NAME test_data_formats COMMAND ${Python3_EXECUTABLE} ${OSK_ROOT}/tests/data_formats_test.py)
+  set_tests_properties(test_data_formats PROPERTIES LABELS "fast")
   add_test(NAME installer_copy_test
     COMMAND ${Python3_EXECUTABLE} ${OSK_ROOT}/tests/installer_copy_test.py)
   set_tests_properties(installer_copy_test PROPERTIES TIMEOUT 300)

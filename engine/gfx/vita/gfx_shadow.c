@@ -125,6 +125,7 @@ enum { SH_IDLE = 0, SH_RAW, SH_LIT, SH_MOVERS, SH_READY }; /* stages of the next
 
 static struct {
     int ready;
+    u32 start_quality;     /* what it is with the shadows switched on */
     u32 quality;           /* 0 = off, 1 = low, 2 = med, 3 = high (movers as often as they can be) */
     u32 res, tile;         /* map and tile width in texels */
     f32 far;               /* where the shadows end now */
@@ -377,7 +378,8 @@ int gfx_shadow_init(void) {
     S.prog_skin = S.prog_blur = S.prog_copy = S.prog_land = -1;
     S.prog_skin_b1 = S.prog_skin_b4w2 = S.prog_skin_b4 = S.prog_skin_b24 = -1;
 
-    apply_quality_params(read_quality_toggle());
+    S.start_quality = read_quality_toggle();
+    apply_quality_params(S.start_quality);
 
     /* Small shared GPU block for clear triangle VB (60B), IB (6B), OskShMaterial (128B), EVSM & U8 fallbacks */
     if (gfx_mem_alloc(1024, 64, GFX_POOL_MAIN, &S.clear_mem) < 0) {
@@ -488,6 +490,8 @@ void osk_gfx_set_shadow_quality(u32 quality) {
     shadow_publish();
 }
 
+void osk_gfx_set_shadows(int on) { osk_gfx_set_shadow_quality(on ? S.start_quality : 0u); }
+
 void osk_gfx_set_sunmap(const u8 *pixels, u32 w, u32 h, f32 ox, f32 oy, f32 span, f32 strength, u32 gen) {
     if (!S.ready || !pixels || w != SH_SUNMAP_MAX || h != SH_SUNMAP_MAX || span < 1.0f) {
         S.sun_valid = 0;
@@ -510,6 +514,7 @@ void osk_gfx_set_sunmap(const u8 *pixels, u32 w, u32 h, f32 ox, f32 oy, f32 span
 void gfx_shadow_set_inputs(const OskFrameView *view, const OskDrawList *list) {
     S.in_view = view;
     S.in_list = list;
+    gfx_glow_set(view, list);
 }
 
 void osk_gfx_shadow_prepare(const OskFrameView *view, const OskDrawList *list) {

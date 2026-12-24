@@ -3,6 +3,7 @@
 #include "oskc_world_builders.h"
 
 #include "actor_records.h"
+#include "alt_textures.h"
 
 #include <osk/actors.h>
 #include <osk/hash.h>
@@ -19,8 +20,17 @@ using namespace osk;
 namespace esm = osk::esm;
 
 static Bytes bodt(u32 biped) { return cat({pod(biped), pod((u32)0), pod((u32)0)}); }
-static Bytes arma(u32 fid, u32 biped, u32 race, const char *male) {
-    return record("ARMA", 0, fid, cat({sub("BODT", bodt(biped)), sub("RNAM", pod(race)), sub("DNAM", Bytes(12, 0)), sub("MOD2", zs(male))}));
+static Bytes arma(u32 fid, u32 biped, u32 race, const char *male, const Bytes &textures = {}) {
+    Bytes b = cat({sub("BODT", bodt(biped)), sub("RNAM", pod(race)), sub("DNAM", Bytes(12, 0)), sub("MOD2", zs(male))});
+    return record("ARMA", 0, fid, textures.empty() ? b : cat({b, sub("MO2S", textures)}));
+}
+// "alternate textures": SHAPE of the model takes the textures of TXST
+static Bytes swap(const char *shape, u32 txst) {
+    Bytes b = pod((u32)1);
+    put(b, (u32)std::strlen(shape));
+    for (const char *c = shape; *c; c++) b.push_back((u8)*c);
+    put(b, txst), put(b, (u32)0);
+    return b;
 }
 static Bytes armo(u32 fid, u32 biped, std::initializer_list<u32> addons) {
     Bytes b = sub("BODT", bodt(biped));
@@ -59,7 +69,7 @@ static Bytes make_plugin() {
                              sub("NAM0", {}), sub("MNAM", {}), sub("HEAD", pod((u32)0xD02))}));
     Bytes armas = cat({arma(0xA10, 0x4, RACE, "Actors\\Character\\Character Assets\\MaleBody_1.nif"),
                        arma(0xA11, 0x8, RACE, "Actors\\Character\\Character Assets\\MaleHands_1.nif"),
-                       arma(0xA21, 0x4, RACE, "Clothes\\Shirt_0.nif"), arma(0xA31, 0x80, RACE, "Clothes\\Boots_1.nif"),
+                       arma(0xA21, 0x4, RACE, "Clothes\\Shirt_0.nif"), arma(0xA31, 0x80, RACE, "Clothes\\Boots_1.nif", swap("Boots", 0xF10)),
                        arma(0xA41, 0x4, RACE, "Armor\\Plate_1.nif"), arma(0xA51, 0x200, RACE, "Armor\\Shield.nif")});
     Bytes armos = cat({armo(SKIN, 0x4 | 0x8, {0xA10, 0xA11}), armo(0xA20, 0x4, {0xA21}), armo(0xA30, 0x80, {0xA31}), armo(0xA40, 0x4, {0xA41}), armo(0xA50, 0x200, {0xA51})});
     Bytes lvli = record("LVLI", 0, 0xB10,
@@ -103,6 +113,7 @@ static Bytes make_plugin() {
     Bytes ichildren = group(0x800, esm::GRP_CELL_CHILDREN, group(0x800, esm::GRP_CELL_TEMPORARY, cat({achr(0xE02, 0, 0xC00, {1, 2, 3, 0, 0, 0}), leveled(0xE04, 0xC00, {1, 2, 3, 0, 0, 0}, 3, 0xF50), achr(0xE05, 0, 0xC12, {1, 2, 3, 0, 0, 0})})));
     Bytes cells = group(label_tag("CELL"), 0, group(0, esm::GRP_INTERIOR_BLOCK, group(0, esm::GRP_INTERIOR_SUBBLOCK, cat({icell, ichildren}))));
     return cat({tes4(esm::REC_MASTER, {}), group(label_tag("ECZN"), 0, cat({zone(0xF50, 6, 1, 0), zone(0xF51, 12, 0, 24)})),
+                group(label_tag("TXST"), 0, record("TXST", 0, 0xF10, cat({sub("TX00", zs("Clothes\\Red.dds")), sub("TX01", zs("Clothes\\Red_n.dds"))}))),
                 group(label_tag("RACE"), 0, race), group(label_tag("ARMA"), 0, armas),
                 group(label_tag("ARMO"), 0, armos), group(label_tag("LVLI"), 0, lvli), group(label_tag("OTFT"), 0, otft),
                 group(label_tag("HDPT"), 0, hdpts),
@@ -265,7 +276,13 @@ int main() {
         if (L->meshes.count == 6) {
             CHECK(mesh_key(e + 0) == osk_path_key("meshes/actors/character/character assets/malehands_1.nif") && e[3] == 0xA11);
             CHECK(mesh_key(e + 4) == osk_path_key("meshes/clothes/shirt_1.nif"));  // weight 80 -> _1 variant
-            CHECK(mesh_key(e + 8) == osk_path_key("meshes/clothes/boots_1.nif") && e[10] == 0x80);
+            // boots in textures of their own: a mesh of their own, and one for thin people
+            const auto red = res.variants.size() == 2 ? res.variants.rbegin()->first : std::string();
+            CHECK(res.variants.size() == 2 && res.variants.begin()->first.find("_0.nif") != std::string::npos);
+            CHECK(red.rfind("meshes/clothes/boots@", 0) == 0 && oskv::model_of(red) == "meshes/clothes/boots_1.nif");
+            CHECK(res.variants[red] == "00000A31\t" + red + "\tmeshes/clothes/boots_1.nif\tBoots\t0\ttextures/clothes/red.dds|textures/clothes/red_n.dds||||||\n");
+            CHECK(mesh_key(e + 8) == osk_path_key(red.c_str()) && e[10] == 0x80);
+            CHECK(oskv::worn_variant("meshes/a.nif", {}).empty() && oskv::model_of("meshes/a@0123abcd.nif") == "meshes/a.nif" && oskv::model_of("meshes/a_1.nif") == "meshes/a_1.nif");
             CHECK(mesh_key(e + 12) == osk_path_key("meshes/actors/character/character assets/malehead.nif"));
             CHECK(mesh_key(e + 16) == osk_path_key("meshes/actors/character/hair/hair01.nif"));
             CHECK(mesh_key(e + 20) == osk_path_key("meshes/actors/character/character assets/eyes.nif"));

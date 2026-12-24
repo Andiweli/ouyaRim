@@ -9,7 +9,7 @@ from your own copy of the game.**
 ![Renderer](https://img.shields.io/badge/renderer-SceGxm-5fe3c0)
 ![Resolution](https://img.shields.io/badge/resolution-960%C3%97544-informational)
 ![Target](https://img.shields.io/badge/target-60%20fps-success)
-![Status](https://img.shields.io/badge/status-work%20in%20progress-orange)
+![Release](https://img.shields.io/badge/release-1.1-brightgreen)
 
 [Where it stands](#where-it-stands) · [What you need](#what-you-need) · [Build](#build) ·
 [Convert the game](#convert-the-game) · [Run](#run) · [Layout](#where-things-are) ·
@@ -31,17 +31,17 @@ from your own copy of the game.**
 
 ## Where it stands
 
-The main quest can be played from Helgen to its end. Much around it works too, but not every quest and rule of the
-original has been checked yet.
+Version 1.1 plays the main quest and the side quests to their ends.
 
 | Part | Progress | Notes |
 |---|---|---|
 | **World** | Done | All of Skyrim, the cities and the interiors are converted and load as you walk |
 | **Main quest** | Done | Our test player finishes it on a computer without help from the test, again and again |
-| **Other quests** | Partial | The first half of the Dark Brotherhood and some side quests have been played. Most of the Thieves Guild, the Civil War and the Daedric quests haven't been tested |
-| **Speed** | Partial | Goal: a steady 60 fps. Most test routes hold it on a real Vita; High Hrothgar, Solitude and a few dungeons still drop frames |
-| **Menus** | Done | Skyrim's own menu files, in English. Accents and other alphabets still come out wrong |
-| **Fighting** | Partial | Blades, bows, staffs, spells and shouts work with the original's numbers; brawls and some perks don't yet |
+| **Side quests** | Done | Our test player has finished all 360 on a computer ([list](docs/parity/SIDE_QUESTS.md)). They haven't all been played on a real Vita |
+| **Speed** | Partial | Goal: a steady 60 fps. The 10 test routes average 59.6 to 60 fps on a real Vita; very busy moments can still drop below that |
+| **Menus** | Done | Skyrim's own menu files, with accents and Cyrillic letters |
+| **Fighting** | Done | Blades, bows, staffs, spells, shouts and finishing moves work with the original's numbers |
+| **Picture** | Partial | Bloom, depth of field and motion blur are missing |
 
 Every speed measurement, with its raw data, is in [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md). Only results marked
 **HARDWARE** come from a real Vita.
@@ -117,7 +117,8 @@ both). To keep them somewhere else, put that path in `ux0:data/opensk/data_root.
 | TRIANGLE | Jump |
 | CIRCLE (hold) | Sprint |
 | L / R | Left hand or block / right hand |
-| D-pad up / down / left | Favorites / sneak / first or third person |
+| D-pad up / down / left / right | Favorites / sneak / first or third person / shout |
+| SELECT + D-pad left / right | Quick keys for two favorites |
 | D-pad left (hold) + right stick | Third-person zoom |
 | SELECT | Skills, magic, items and map; hold for the inventory |
 | SELECT + TRIANGLE | Wait |
@@ -150,3 +151,13 @@ OpenSK-Vita is free. If you'd like to help me spend more time on it, you can
 ## Third-party code
 
 [meshoptimizer](https://github.com/zeux/meshoptimizer) (MIT) is in `third_party/`.
+
+Two projects taught us a lot, though none of their code is used here: [vitaGL](https://github.com/Rinnegatamante/vitaGL)
+(how the Vita's graphics chip lays out textures) and
+[Community Shaders](https://github.com/doodlum/skyrim-community-shaders) (the formulas behind Skyrim's lighting). Thank you!
+
+## License
+
+OpenSK-Vita's own code is under the [MIT license](LICENSE). Code in `third_party/` keeps its own license. The license
+doesn't cover Skyrim: its files, and everything the converters make from them, belong to Bethesda. Use your own copy and
+please don't share converted files.

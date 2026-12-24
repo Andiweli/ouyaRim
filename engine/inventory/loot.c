@@ -382,6 +382,7 @@ int osk_loot_emptied(u32 ref) {
     const ContSlot *s = ref ? find(ref) : NULL;
     return s && !s->inv.n;
 }
+static u32 s_anew; /* a refill gives other things than the last time */
 static OskLootExtraFn s_extra;
 void osk_loot_set_extra(OskLootExtraFn fn) { s_extra = fn; }
 OskInventory *osk_loot_open_level(u32 ref, u32 base, u32 kind, u32 level) { return osk_loot_open_zone(ref, base, kind, level, 0); }
@@ -394,7 +395,7 @@ OskInventory *osk_loot_open_zone(u32 ref, u32 base, u32 kind, u32 level, u32 zon
         s->base = base;
         s->kind = (u8)kind;
         s->safe = safe_cont(base, kind);
-        u32 seed = inv_merchant_begin(ref, osk_loot_seed(ref));
+        u32 seed = inv_merchant_begin(ref, osk_loot_seed(ref) ^ s_anew);
         u32 lv = osk_zone_level_form(zone, level ? level : osk_loot_level());
         OskLootPerson who;
         memset(&who, 0, sizeof who);
@@ -429,11 +430,29 @@ int osk_loot_origin(u32 ref, u32 *level, u32 *zone) {
 void osk_loot_forget(u32 ref) {
     ContSlot *s = ref ? find(ref) : NULL;
     if (s) free_slot(s);
+    osk_witems_fallen_gone(ref);
+}
+
+int osk_loot_changed(u32 ref) {
+    const ContSlot *s = ref ? find(ref) : NULL;
+    return s && s->kind == OSK_CONT_KIND_CONTAINER && s->modified;
+}
+/* TESObjectREFR::ResetInventory: a container that fills up again is rolled anew, for the level the player has come with. */
+void osk_loot_refill(u32 ref) {
+    static u32 times;
+    ContSlot *s = ref ? find(ref) : NULL;
+    if (!s || s->kind != OSK_CONT_KIND_CONTAINER || s->safe) return;
+    const u32 base = s->base, zone = s->zone;
+    free_slot(s);
+    s_anew = ++times * 0x9E3779B1u ^ osk_loot_level() * 7919u;
+    osk_loot_open_zone(ref, base, OSK_CONT_KIND_CONTAINER, 0, zone);
+    s_anew = 0;
+    osk_loot_touch(ref);
 }
 
 void osk_loot_touch(u32 ref) {
     ContSlot *s = find(ref);
-    if (s) s->modified = 1;
+    if (s) s->modified = 1, inv_fallen_sync(ref, &s->inv);
 }
 
 u32 osk_loot_stored(void) {

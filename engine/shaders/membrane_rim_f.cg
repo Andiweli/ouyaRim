@@ -1,0 +1,11 @@
+/* membrane_rim_f.cg - inc_membrane_frag's added layer without a texture, a palette or anything cut: a soul's light on bones and
+ * hands. The same colours, with nothing worked out that is not needed (inc_membrane_rim_vert.cg). */
+#include "inc_common.cg"
+half4 main(half4 vRim : TEXCOORD0) : COLOR
+{
+    half rim = (half)pow(max(saturate((float)vRim.x), 1e-3), uMat[OSK_M_PARAMS].x);
+    half edge = rim * (half)uMat[OSK_M_SPEC].a;
+    half fill = (half)uMat[OSK_M_EMIT].a;
+    half3 c = (half3)uMat[OSK_M_EMIT].rgb * fill + (half3)uMat[OSK_M_SPEC].rgb * (edge * rim);
+    return osk_added(osk_grade(c) * vRim.y, saturate(fill + edge));
+}

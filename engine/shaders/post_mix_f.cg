@@ -1,0 +1,5 @@
+/* post_mix_f.cg - post_f's picture over the sharp one (how much of it: post_v.cg). */
+half4 main(float2 vUV : TEXCOORD0, float vMix : TEXCOORD1, uniform sampler2D uSrc : TEXUNIT0) : COLOR
+{
+    return half4(tex2D(uSrc, vUV).rgb, (half)vMix);
+}

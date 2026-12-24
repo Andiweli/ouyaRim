@@ -1,2 +1,25 @@
-/* precip_v.cg - rain streaks and falling snow, untextured (gfx_weather.c, inc_precip_vert.cg). Pair with precip_f. */
-#include "inc_precip_vert.cg"
+/* precip_v.cg - Skyrim's rain and snow (gfx_weather.c): its two particle shaders for the box around the camera
+ * (shaders001.fxp 0x77aa rain, 0x7426 snow) in one. Pair with precip_f.
+ * A layer is 1000 quads whose place in the box is fixed; the box wraps, and moves past the camera as the weather falls.
+ *   aPos    the place in the box, 0..32768 = one box
+ *   aNormal xy = the corner, in units of PARAMS.x; aColor xy = the swing round the place, 0..1 = -1..1 in units of PARAMS.y
+ *   EXTRA0  xyz = the field's shift (boxes, 0..1), w = the box
+ *   EXTRA1  xyz = the streak (velocity * 1/15 s; 0 for snow), POS_BIAS xyz = the box's centre, from the eye
+ *   PARAMS  z = the layer's opacity; UV x, y = cos, sin of the field's spin, z = the picture's width / height (snow; 1 for rain) */
+#include "inc_common.cg"
+
+void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
+          out float4 oPos : POSITION,
+          out float3 vUV : TEXCOORD0)
+{
+    float4 e0 = uMat[OSK_M_EXTRA0], pr = uMat[OSK_M_PARAMS], sp = uMat[OSK_M_UV];
+    float2 c = aNormal.xy * pr.x, o = ((float2)aColor.xy * 2.0 - 1.0) * pr.y;
+    float3 rel = (frac(aPos.xyz * (1.0 / 32768.0) + e0.xyz) - 0.5) * e0.w + uMat[OSK_M_POS_BIAS].xyz;
+    /* rain: the quad's lower end at the drop's place and on, the upper one behind it */
+    float4 p = osk_clip(rel - uMat[OSK_M_EXTRA1].xyz * (0.5 - 0.5 * c.y));
+    /* the size is one on the screen's own scale, whatever the field of view */
+    p.x += c.x * sp.x - c.y * sp.y + o.x * sp.x - o.y * sp.y;
+    p.y += (c.x * sp.y + c.y * sp.x) * sp.z + o.x * sp.y + o.y * sp.x;
+    oPos = p;
+    vUV = float3(aUV, pr.z);
+}

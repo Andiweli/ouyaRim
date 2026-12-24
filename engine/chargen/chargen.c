@@ -647,20 +647,12 @@ static int tint_preset(int t, u32 k, f32 rgb[3], f32 *val) {
 }
 
 /* The skin's colour T (c*c + 2*T*c*(1 - c), as FaceGen and the NPCs' QNAM have it): the tone's colour laid over grey by its
- * strength. Applies pale desaturated vampire tint when creature_form == OSK_CG_FORM_VAMPIRE. */
+ * strength. */
 static void skin_tone(const OskCgLook *l, const OskCgRaceSex *rs, f32 out[3]) {
     out[0] = out[1] = out[2] = 0.5f;
     f32 c[3], v;
     if (rs && tint_preset(tint_nth(rs, OSK_CG_TINT_SKIN_TONE, 0), (u32)l->v[OSK_CG_S_SKIN_TONE], c, &v)) {
         for (int k = 0; k < 3; k++) out[k] = 0.5f + (c[k] - 0.5f) * v;
-    }
-    if (G.creature_form == OSK_CG_FORM_VAMPIRE || G.creature_form == OSK_CG_FORM_VAMPIRE_LORD) {
-        const f32 luma = out[0] * 0.299f + out[1] * 0.587f + out[2] * 0.114f;
-        for (int k = 0; k < 3; k++) {
-            f32 pal = out[k] * 0.55f + luma * 0.45f + 0.08f;
-            if (pal > 1.0f) pal = 1.0f;
-            out[k] = pal;
-        }
     }
 }
 
@@ -697,61 +689,6 @@ u32 osk_cg_base_race_form(u32 race_form) {
     case 0x00088884u: return 0x00013749u;
     default: return race_form;
     }
-}
-
-int osk_cg_compose_tint_state(const OskCgLook *l, OskCgTintLayerState *out) {
-    if (!l || !out) return 0;
-    memset(out, 0, sizeof *out);
-    out->creature_form = (u8)G.creature_form;
-    const int is_vamp = (G.creature_form == OSK_CG_FORM_VAMPIRE || G.creature_form == OSK_CG_FORM_VAMPIRE_LORD);
-    out->vampire_eyes = (u8)is_vamp;
-    out->eye_tint_rgb[0] = is_vamp ? 0.95f : 1.0f;
-    out->eye_tint_rgb[1] = is_vamp ? 0.42f : 1.0f;
-    out->eye_tint_rgb[2] = is_vamp ? 0.08f : 1.0f;
-    const OskCgRaceSex *rs = G.ix ? rsex(l) : NULL;
-    skin_tone(l, rs, out->skin_rgb);
-
-    /* Record active warpaint, dirt, complexion, and makeup layers in FaceGen compositing order. */
-    static const struct { u32 slider; u32 color_slider; u8 tint_type; u8 is_multi; } k_order[] = {
-        {OSK_CG_S_COMPLEXION,       OSK_CG_S_COMPLEXION_COLOR, OSK_CG_TINT_NONE,        1},
-        {OSK_CG_S_DIRT,             OSK_CG_S_DIRT_COLOR,       OSK_CG_TINT_DIRT,        1},
-        {OSK_CG_S_WAR_PAINT,        OSK_CG_S_WAR_PAINT_COLOR,  OSK_CG_TINT_WAR_PAINT,   1},
-        {OSK_CG_S_FOREHEAD_COLOR,   OSK_CG_S_FOREHEAD_COLOR,   OSK_CG_TINT_FOREHEAD,    0},
-        {OSK_CG_S_NECK_COLOR,       OSK_CG_S_NECK_COLOR,       OSK_CG_TINT_NECK,        0},
-        {OSK_CG_S_NOSE_COLOR,       OSK_CG_S_NOSE_COLOR,       OSK_CG_TINT_NOSE,        0},
-        {OSK_CG_S_CHIN_COLOR,       OSK_CG_S_CHIN_COLOR,       OSK_CG_TINT_CHIN,        0},
-        {OSK_CG_S_CHEEK_COLOR,      OSK_CG_S_CHEEK_COLOR,      OSK_CG_TINT_CHEEK,       0},
-        {OSK_CG_S_CHEEK_COLOR_LOWER,OSK_CG_S_CHEEK_COLOR_LOWER,OSK_CG_TINT_CHEEK_LOWER, 0},
-        {OSK_CG_S_LAUGH_LINES,      OSK_CG_S_LAUGH_LINES,      OSK_CG_TINT_FROWN,       0},
-        {OSK_CG_S_EYELINER_COLOR,   OSK_CG_S_EYELINER_COLOR,   OSK_CG_TINT_EYELINER,    0},
-        {OSK_CG_S_EYE_SHADOW,       OSK_CG_S_EYE_SHADOW,       OSK_CG_TINT_EYE_UPPER,   0},
-        {OSK_CG_S_EYE_TINT,         OSK_CG_S_EYE_TINT,         OSK_CG_TINT_EYE_LOWER,   0},
-        {OSK_CG_S_LIP_COLOR,        OSK_CG_S_LIP_COLOR,        OSK_CG_TINT_LIP,         0},
-    };
-    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_order) && out->layer_count < OSK_CG_MAX_TINT_LAYERS; i++) {
-        const s16 sv = l->v[k_order[i].slider];
-        if (sv <= 0) continue;
-        OskCgTintLayer lay;
-        memset(&lay, 0, sizeof lay);
-        lay.type = k_order[i].tint_type;
-        lay.active = 1;
-        lay.preset = (u16)l->v[k_order[i].color_slider];
-        lay.rgb[0] = lay.rgb[1] = lay.rgb[2] = 0.5f;
-        lay.alpha = 0.65f;
-        if (rs) {
-            int t = k_order[i].is_multi ? tint_nth(rs, k_order[i].tint_type, (u32)(sv - 1))
-                                        : tint_nth(rs, k_order[i].tint_type, 0);
-            if (t >= 0) {
-                f32 c[3], a = 0.f;
-                if (tint_preset(t, (u32)lay.preset, c, &a)) {
-                    lay.rgb[0] = c[0]; lay.rgb[1] = c[1]; lay.rgb[2] = c[2];
-                    lay.alpha = a;
-                }
-            }
-        }
-        out->layers[out->layer_count++] = lay;
-    }
-    return 1;
 }
 
 int osk_cg_skin_color(const OskCgLook *l, u8 rgb[3]) {
@@ -1147,7 +1084,9 @@ void osk_cg_built_release(OskCgBuilt *b) {
 }
 
 /* The head parts of a look, in the order they are built. */
-static u32 look_parts(const OskCgLook *l, const OskCgRaceSex *rs, const OskCgPart **parts, u32 *part_biped) {
+static u32 look_parts(const OskCgLook *l, const OskCgRace *r, const OskCgPart **parts, u32 *part_biped) {
+    const OskCgRaceSex *rs = &r->sex[l->female];
+    const int vampire = G.creature_form == OSK_CG_FORM_VAMPIRE;
     u32 np = 0;
     add_part(l, osk_cg_part_find(rs->face_part), parts, part_biped, &np, 0, 0);
     /* race defaults whose type has no slider (mouth, misc), then the slider selections */
@@ -1158,7 +1097,12 @@ static u32 look_parts(const OskCgLook *l, const OskCgRaceSex *rs, const OskCgPar
     for (u32 s = 0; s < OSK_CG_S_COUNT; s++) {
         int none, pt = part_type_of(s, &none);
         if (pt < 0 || l->v[s] < none) continue;
-        add_part(l, part_nth(l, pt, (u32)(l->v[s] - none)), parts, part_biped, &np, 0, 0);
+        const OskCgPart *p = part_nth(l, pt, (u32)(l->v[s] - none));
+        if (pt == OSK_CG_HP_EYES && vampire && r->vampire_eyes) { /* (the eyes picked are none a vampire can have: those of the race) */
+            const OskCgPart *v = osk_cg_part_find(lst(r->vampire_eyes - 1u + (l->female != 0)));
+            if (v) p = v;
+        }
+        add_part(l, p, parts, part_biped, &np, 0, 0);
     }
     return np;
 }
@@ -1170,7 +1114,7 @@ int osk_cg_prefetch(const OskCgLook *l) {
     const OskCgRaceSex *rs = &r->sex[l->female];
     const OskCgPart *parts[OSK_CG_MAX_MESHES];
     u32 biped[OSK_CG_MAX_MESHES];
-    const u32 np = look_parts(l, rs, parts, biped);
+    const u32 np = look_parts(l, r, parts, biped);
     R.use++;
     int ready = ahead_want(osk_cg_tint_key(r->form, l->female));
     for (u32 i = 0; i < np; i++) {
@@ -1197,7 +1141,7 @@ u32 osk_cg_build(const OskCgLook *l, OskCgBuilt *out) {
     u64 t0 = osk_time_us();
     const OskCgPart *parts[OSK_CG_MAX_MESHES];
     u32 part_biped[OSK_CG_MAX_MESHES];
-    const u32 np = look_parts(l, rs, parts, part_biped);
+    const u32 np = look_parts(l, &G.races[ri], parts, part_biped);
     G.build_serial++;
     u32 morph_us = 0, up_us = 0;
     for (u32 i = 0; i < np && out->count < OSK_CG_MAX_MESHES; i++) {
@@ -1286,8 +1230,8 @@ static const RaceRow kRaces[] = {
      "One-Handed", {"Alteration", "Archery", "Block", "Destruction", "Smithing"}},
 };
 #define CG_BASE_VITAL 100.f    /* health / magicka / stamina at level 1 */
-#define CG_UNARMED_DAMAGE 4.f  /* [ASSUMED] hand-to-hand base damage */
-#define CG_UNARMED_REACH 96.f  /* [ASSUMED] RACE unarmed reach */
+#define CG_UNARMED_DAMAGE 4.f  /* RACE DATA of every playable race (the beasts' claws: 10) */
+#define CG_UNARMED_REACH 96.f  /* the same */
 
 static void race_defaults(OskCgRaceStats *o) {
     memset(o, 0, sizeof *o);

@@ -523,11 +523,11 @@ static s32 render_peak(int grains)
 static void test_interior_reverb_level(const char *pak)
 {
     static const OskAudioReverb rooms[] = {
-        /* the soundscape's room for interiors without an acoustic space */
-        { .wet = 0.28f, .decay = 0.45f, .damping = 0.35f, .delay_ms = 32.0f, .early_wet = 0.14f,
+        /* a wooden hall */
+        { .wet = 0.32f, .decay = 0.8f, .damping = 0.35f, .delay_ms = 4.0f, .early_wet = 0.56f,
           .early_delay_ms = 14.0f, .diffusion = 0.65f, .density = 0.75f },
         /* longest tail the runtime allows (Skyrim's large stone halls) */
-        { .wet = 0.374f, .decay = 0.92f, .damping = 0.30f, .delay_ms = 59.0f, .early_wet = 0.197f,
+        { .wet = 0.5f, .decay = 3.0f, .damping = 0.30f, .delay_ms = 59.0f, .early_wet = 0.197f,
           .early_delay_ms = 20.0f, .diffusion = 1.0f, .density = 1.0f },
     };
     for (u32 r = 0; r < sizeof rooms / sizeof rooms[0]; r++) {
@@ -546,7 +546,7 @@ static void test_interior_reverb_level(const char *pak)
 
         osk_audio_stop(v, 0.0f);
         CHECK(render_peak(1) > 50); /* rings on after the source */
-        render_peak(300);
+        render_peak(500);
         CHECK(render_peak(20) <= 16); /* and dies away */
 
         /* music skips the room and must still come through it */
@@ -558,7 +558,7 @@ static void test_interior_reverb_level(const char *pak)
 
     /* Full-scale input: may clip, must recover. */
     init_audio(pak, 1024);
-    const OskAudioReverb most = { .wet = 1.0f, .decay = 0.92f, .delay_ms = 20.0f, .early_wet = 1.0f,
+    const OskAudioReverb most = { .wet = 1.0f, .decay = 1.0f, .delay_ms = 20.0f, .early_wet = 1.0f,
                                   .early_delay_ms = 10.0f, .diffusion = 1.0f, .density = 1.0f };
     osk_audio_set_reverb(&most);
     for (int i = 0; i < 8; i++)
@@ -627,7 +627,7 @@ static void test_soundscape_landing_fades_and_ducking(const char *pak)
     in.landed = 0;
     in.land_vz = 0.0f;
 
-    /* 2. Interior ASPC reverb smooth ramp: 3.0s in / 8.0s out */
+    /* 2. An interior without an acoustic space is as dry as the outside (Skyrim's default room is) */
     in.world_form_id = 0;
     in.interior_cell = 0x5555;
     in.dt = 0.1f;
@@ -635,23 +635,9 @@ static void test_soundscape_landing_fades_and_ducking(const char *pak)
     osk_soundscape_get_stats(&st);
     OskAudioReverb rev = { 0 };
     osk_audio_get_reverb(&rev);
-    NEAR(st.reverb_fade, 0.5f, 0.05f);
-    NEAR(rev.wet, 0.14f, 0.02f);
-    for (int i = 0; i < 20; i++) { osk_soundscape_update(&in); step(); } /* 3.5s -> 1.0 */
-    osk_soundscape_get_stats(&st);
-    osk_audio_get_reverb(&rev);
-    NEAR(st.reverb_fade, 1.0f, 1e-4f);
-    NEAR(rev.wet, 0.28f, 1e-3f);
-    /* Exit to exterior: ramps out over 8.0s */
+    CHECK(st.reverb_fade == 0.0f && rev.wet == 0.0f && rev.early_wet == 0.0f);
     in.world_form_id = 0x3C;
-    for (int i = 0; i < 40; i++) { osk_soundscape_update(&in); step(); } /* 4.0s -> ~0.5 */
-    osk_soundscape_get_stats(&st);
-    NEAR(st.reverb_fade, 0.5f, 0.05f);
-    for (int i = 0; i < 45; i++) { osk_soundscape_update(&in); step(); } /* 8.5s -> 0.0 */
-    osk_soundscape_get_stats(&st);
-    osk_audio_get_reverb(&rev);
-    NEAR(st.reverb_fade, 0.0f, 1e-4f);
-    NEAR(rev.wet, 0.0f, 1e-4f);
+    osk_soundscape_update(&in);
 
     /* 3. Water fade (3.0s in / 5.0s out), menu fade (0.5s / 0.5s), dialogue ducking (1.0s in / 1.5s out) */
     in.underwater = 1;
@@ -890,7 +876,7 @@ static void test_reverb_room_changes(const char *pak)
 
     /* Both wet products at full scale: their sum used to overflow 32 bits and flip the sign. */
     init_audio(pak, 4096);
-    const OskAudioReverb most = { .wet = 1.0f, .decay = 0.92f, .delay_ms = 20.0f, .early_wet = 1.0f,
+    const OskAudioReverb most = { .wet = 1.0f, .decay = 1.0f, .delay_ms = 20.0f, .early_wet = 1.0f,
                                   .early_delay_ms = 10.0f, .diffusion = 1.0f, .density = 1.0f };
     osk_audio_set_reverb(&most);
     osk_audio_default_params(&p);

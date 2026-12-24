@@ -6,7 +6,10 @@
  *
  * Material time: an instance that lasts until stopped can hold its animation at `hold` seconds while it lives and play on
  * from `release` once stopped (the dragon breath cone: in over 1 s, held, faded out from 2 s); hold 0 plays the animation
- * on its age. A stopped instance's mesh stays `linger` seconds; its particles fly out on their own. */
+ * on its age. A stopped instance's mesh stays `linger` seconds; its particles fly out on their own.
+ *
+ * What a spell holds in the hand is a model with states (osk/castart.h, app/cast_art.h): idle, charging, ready, cast...
+ * osk_art_start_cast and, each frame, osk_art_cast. */
 #ifndef OSK_APP_FX_ART_H
 #define OSK_APP_FX_ART_H
 
@@ -30,6 +33,19 @@ int osk_art_has(u64 model);
 OskArtId osk_art_start(u64 model, const f32 world[12], f32 life, const OskArtTime *time);
 void osk_art_move(OskArtId id, const f32 world[12]);
 void osk_art_stop(OskArtId id);
+/* An explosion's model goes off, at c, with the force of its record: what is loose in it flies (Fire Storm's flames, clods).
+ * It lives 3 s or as long as it plays (TESV.exe 0x7910d0). */
+OskArtId osk_art_burst(u64 model, const f32 world[12], const f32 c[3], f32 force);
+/* The model is in that sequence of it (low word of osk_path_key) from its first second on; without it, on its own clock. */
+void osk_art_sequence(OskArtId id, u32 name);
+/* The casting art of a hand; copy: 0 the player's left hand, 1 the right one, 2 anybody else's (osk/castart.h). 0 when the
+ * model has no states (converted before effects v8): osk_art_start, then. */
+OskArtId osk_art_start_cast(u64 model, const f32 world[12], u32 copy);
+/* What its caster does with it this frame (OSK_CAST_DO_*, app/cast_art.h); fired: a charged spell has just left. */
+void osk_art_cast(OskArtId id, u32 what, int fired);
+/* Reads the table of those models from the mounted paks (none: all have osk_art_start's way). */
+void osk_art_cast_init(void);
+void osk_art_cast_shutdown(void);
 int osk_art_alive(OskArtId id); /* until it stopped (its particles and mesh may still show) */
 /* Once a frame (paused: not called) */
 void osk_art_frame(f32 dt);
@@ -38,6 +54,8 @@ void osk_art_set_flags(OskArtId id, u8 flags);
 void osk_art_scale(f32 m[12], f32 s); /* uniformly scales the 3x3 basis of m, keeping translation */
 /* The live meshes into the frame's draws (billboards turned to view when non-NULL) */
 void osk_art_draw(const OskFrameView *view, OskDrawList *out);
+/* After osk_art_draw, for a mesh of somebody else's (a placed thing's light): its material's clock in this frame. */
+void osk_art_clock(OskGpuMesh mesh, f32 seconds);
 /* A 3x4 frame at p whose local axis `col` (1 = Y, 2 = Z) is a (unit). */
 void osk_art_frame_at(f32 m[12], const f32 p[3], const f32 a[3], int col);
 

@@ -1,0 +1,11 @@
+/* post_v.cg - a grid over the screen for post_mix_f (gfx_post.c), and how much of the blurred picture there is at its points: as much
+ * as the plain blur says, all where the radial blur spans more than the copy's own softness. uModel: 0 = half the radial blur's
+ * strength, ramp up, start, ramp down; 1 = its middle (uv), start of the ramp down, how far apart two pictures stand (uv); 2 = the
+ * taps' spread (uv), how much of the sharp picture stays, half the copy's pixels across. */
+#include "inc_post.cg"
+void main(float2 aPos, uniform float4 uModel[3], out float4 vPosition : POSITION, out float2 vUV : TEXCOORD0, out float vMix : TEXCOORD1)
+{
+    vPosition = float4(aPos, 0.5, 1.0);
+    vUV = aPos * float2(0.5, -0.5) + 0.5;
+    vMix = 1.0 - uModel[2].z * (1.0 - saturate(post_radial(vUV, uModel[0], uModel[1]).z * uModel[2].w));
+}

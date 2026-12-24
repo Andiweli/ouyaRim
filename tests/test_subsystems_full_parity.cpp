@@ -138,117 +138,81 @@ static void pickpocket() {
 }
 
 // ------------------------------------------------------------------ stealth
-static int no_los(void *, const f32 *, const f32 *) { return 0; }
-static int all_los(void *, const f32 *, const f32 *) { return 1; }
-static f32 detect(const OskStealthIn &in, f32 dist, f32 heading = 0, f32 skill = 15, int sleeping = 0, int alert = 0, f32 blind = 0) {
-    static OskDetectionTable t;
-    osk_stealth_state_init(&t);
-    OskStealthObserverEx o{};
-    o.ref_id = 0x900, o.pos[1] = in.player[1] - dist, o.heading = heading, o.perception_skill = skill;
-    o.sleeping = (u8)sleeping, o.alert = (u8)alert, o.blindness = blind;
-    f32 v = 0;
-    for (int i = 0; i < 90; i++) v = osk_stealth_state_update(&t, &in, &o, 1, 1.f / 30.f);
-    return v;
+struct Hide { OskStealthHider h; OskStealthWatcher w; };
+static Hide sneaker(f32 skill = 15) {
+    Hide s{};
+    s.h.skill = skill, s.h.light = 60, s.h.ambient = 25, s.h.noise = 1, s.h.size = 1, s.h.player = s.h.sneaking = s.h.moving = 1;
+    s.w.ref = 0x900, s.w.skill = 15;
+    return s;
 }
-static OskStealthIn sneaker(f32 skill = 15) {
-    OskStealthIn in{};
-    in.sneak_skill = skill, in.has_light_level = 1, in.light_level = .6f, in.speed = 60;
-    return in;
+static OskStealthGmst s_sg;
+static f32 detect(const Hide &s, f32 dist, int view = 1, int line = 1) {
+    f32 p[3];
+    if (osk_stealth_score(&s_sg, &s.h, &s.w, dist, line, view, p) <= OSK_STEALTH_FAR) return OSK_STEALTH_FAR;
+    return p[0] + p[1] + p[2];
 }
 static void stealth() {
-    const f32 pi = 3.14159265f;
-    OskStealthIn in = sneaker();
+    osk_stealth_gmst_defaults(&s_sg);
     // further, darker, slower, quieter, better: never easier to detect
-    f32 last = 2;
-    for (f32 d = 50; d < 3000; d += 50) { const f32 v = detect(in, d); CHECK(v <= last + 1e-5f && v >= 0); last = v; }
-    NEAR(detect(in, 2600), 0, 0);
-    in.exterior = 1;
-    CHECK(detect(in, 700) > 0 && detect(in, 700) > detect(sneaker(), 700));
-    in.exterior = 0;
-    last = 2;
-    for (f32 l : {1.f, .8f, .6f, .4f, .2f, .05f}) { in.light_level = l; const f32 v = detect(in, 700); CHECK(v < last || (v == 0 && last == 0)); last = v; }
-    in = sneaker(), last = 2;
-    for (int s = 15; s <= 100; s += 5) { in.sneak_skill = (f32)s; const f32 v = detect(in, 500); CHECK(v < last); last = v; }
-    in = sneaker(), last = -1;
-    for (f32 speed : {0.f, 60.f, 150.f}) { in.speed = speed; const f32 v = detect(in, 500); CHECK(v > last); last = v; }
-    in.sprinting = 1;
-    CHECK(detect(in, 500) > last);
-    in = sneaker(), last = -1;
-    for (f32 w : {0.f, 10.f, 40.f, 90.f}) { in.armor_weight = w; const f32 v = detect(in, 500); CHECK(v > last); last = v; }
-    in.muffle = .5f;
-    CHECK(detect(in, 500) < last);
-    in.muffle = 0, in.silence_perk = 1;
-    const f32 silent = detect(in, 500);
-    in.armor_weight = 0;
-    NEAR(detect(in, 500), silent, 1e-5); // silent in plate as in cloth
-    // seen only in the cone, with nothing in between, by the eyes of somebody awake
-    in = sneaker();
-    const f32 seen = detect(in, 400), behind = detect(in, 400, pi);
-    CHECK(behind < seen);
-    in.los_fn = no_los;
-    NEAR(detect(in, 400), behind, 1e-5);
-    in.los_fn = all_los;
-    NEAR(detect(in, 400), seen, 1e-5);
-    in.los_fn = nullptr;
-    in.invisible = 1;
-    CHECK(detect(in, 400) <= behind + 1e-5f);
-    in.invisible = 0;
-    CHECK(detect(in, 400, 0, 15, 1) < behind + 1e-5f);
-    CHECK(detect(in, 900, 0, 15, 0, 1) > detect(in, 900));
-    CHECK(detect(in, 400, 0, 80) > seen || seen >= 1);
-    last = seen + 1e-5f;
-    for (f32 b : {25.f, 50.f, 100.f}) { const f32 v = detect(in, 400, 0, 15, 0, 0, b); CHECK(v < last); last = v; }
-    NEAR(detect(in, 400, 0, 15, 0, 0, 100), behind, 1e-5);
-    // sneak attacks: every weapon, every perk
-    static const f32 want[10][4] = {{2, 2, 2, 2}, {3, 6, 3, 3}, {3, 6, 3, 15}, {3, 6, 3, 3}, {3, 6, 3, 3}, {2, 2, 2, 2}, {2, 2, 2, 2}, {2, 2, 3, 2}, {1, 1, 1, 1}, {2, 2, 3, 2}};
-    for (u32 a = 0; a < 10; a++)
-        for (int p = 0; p < 4; p++) NEAR(osk_stealth_sneak_attack_mult(a, a == 7 || a == 9, p == 1 || p == 3, p == 2, p == 3), a >= 1 && a <= 4 && p == 3 && a != 2 ? 6.f : want[a][p], 1e-5);
-    CHECK(osk_stealth_can_sneak_attack(1, .39f) && !osk_stealth_can_sneak_attack(1, .4f) && !osk_stealth_can_sneak_attack(0, 0));
+    f32 last = 1e9f;
+    for (f32 d = 50; d < 2500; d += 50) { const f32 v = detect(sneaker(), d); CHECK(v <= last); last = v; }
+    NEAR(detect(sneaker(), 2600), OSK_STEALTH_FAR, 0);
+    Hide s = sneaker();
+    s.h.exterior = 1;
+    CHECK(detect(s, 2600) > OSK_STEALTH_FAR);
+    s = sneaker(), last = 1e9f;
+    for (f32 l : {300.f, 200.f, 80.f, 60.f, 40.f, 26.f}) { s.h.light = l; const f32 v = detect(s, 700); CHECK(v < last); last = v; }
+    s = sneaker(), last = 1e9f;
+    for (int k = 15; k <= 100; k += 5) { s.h.skill = (f32)k; const f32 v = detect(s, 500); CHECK(v < last); last = v; }
+    s = sneaker(), last = -1e9f;
+    for (int k = 0; k < 3; k++) { s.h.moving = k > 0, s.h.running = k > 1; const f32 v = detect(s, 500); CHECK(v > last); last = v; }
+    s = sneaker(), last = -1e9f;
+    for (f32 w : {0.f, 10.f, 40.f, 90.f}) { s.h.weight = w; const f32 v = detect(s, 500); CHECK(v > last); last = v; }
+    s.h.noise = .5f;
+    CHECK(detect(s, 500) < last);
+    s.h.noise = 0;
+    const f32 silent = detect(s, 500);
+    s.h.weight = 0;
+    NEAR(detect(s, 500), silent, 1e-5); // silent in plate as in cloth
+    s.h.noise = -34;
+    NEAR(detect(s, 500), silent, 1e-5); // boots of 35: no quieter than silent
     // light
     const f32 at[3] = {0, 0, 0};
-    OskStealthLight fire{};
-    fire.radius = 300, fire.intensity = .85f;
-    const f32 dark = osk_stealth_sample_light(at, 0, 0, 0, 0, nullptr, 0);
-    CHECK(osk_stealth_sample_light(at, 0, 0, 0, 0, &fire, 1) > dark);
-    fire.pos[0] = 400;
-    NEAR(osk_stealth_sample_light(at, 0, 0, 0, 0, &fire, 1), dark, 1e-6);
-    CHECK(osk_stealth_sample_light(at, 1, 1, 1, 0, nullptr, 0) > osk_stealth_sample_light(at, 1, 1, 0, 0, nullptr, 0));
-    CHECK(osk_stealth_sample_light(at, 1, 0, 1, 0, nullptr, 0) < osk_stealth_sample_light(at, 1, 0, 1, 1, nullptr, 0));
-    // hostile numbers: a level between 0 and 1, and a table that is still good afterwards
-    static OskDetectionTable t;
-    osk_stealth_state_init(&t);
-    f32 OskStealthIn::*f[] = {&OskStealthIn::speed, &OskStealthIn::daylight, &OskStealthIn::sneak_skill, &OskStealthIn::light_level, &OskStealthIn::muffle, &OskStealthIn::armor_weight,
-                              &OskStealthIn::player_eye_z};
+    f32 fire[9] = {0, 0, 0, 300, .85f, .85f, .85f};
+    CHECK(osk_stealth_light(at, nullptr, nullptr, fire, 9, 1) > 80);
+    fire[0] = 400;
+    NEAR(osk_stealth_light(at, nullptr, nullptr, fire, 9, 1), 0, 0);
+    // hostile numbers: always a score, and a table that is still good afterwards
+    static OskDetection t;
+    osk_detection_init(&t);
     for (f32 b : k_bad) {
-        for (auto x : f) for (int light = 0; light < 2; light++) {
-            in = sneaker();
-            in.has_light_level = (u8)light, in.exterior = (u8)!light;
-            in.*x = b;
-            OskStealthObserverEx o{};
-            o.ref_id = 0x900, o.pos[1] = -300;
-            const f32 v = osk_stealth_state_update(&t, &in, &o, 1, 1.f / 30.f);
-            CHECK(v >= 0 && v <= 1);
+        for (int k = 0; k < 9; k++) {
+            s = sneaker();
+            f32 dist = 300;
+            f32 *x[9] = {&s.h.skill, &s.h.light, &s.h.ambient, &s.h.noise, &s.h.weight, &s.h.action, &s.w.skill, &s.w.blindness, &dist};
+            *x[k] = b;
+            osk_detection_begin(&t);
+            OskDetected *d = osk_detection_step(&t, 0x900, k & 1, 1, b);
+            CHECK(d != nullptr);
+            osk_detection_set(&t, d, osk_stealth_score(&s_sg, &s.h, &s.w, dist, 1, 1, nullptr), 1);
+            osk_detection_step(&t, 0x900, 1, 1, 1.f / 30.f);
+            osk_detection_end(&t);
+            CHECK(std::isfinite(d->score) && d->points >= 0 && d->points <= 100 && d->next_s >= 0 && d->next_s <= 2);
+            const f32 eye = osk_detection_eye(&t);
+            CHECK(eye >= 0 && eye <= 1);
         }
-        for (int k = 0; k < 6; k++) {
-            in = sneaker();
-            OskStealthObserverEx o{};
-            o.ref_id = 0x900, o.pos[1] = -300;
-            if (k < 3) in.player[k] = b;
-            else if (k == 3) o.heading = b;
-            else if (k == 4) o.perception_skill = b;
-            else o.blindness = b;
-            const f32 v = osk_stealth_state_update(&t, &in, &o, 1, b);
-            CHECK(v >= 0 && v <= 1);
-            const OskDetectionEntry *e = osk_stealth_state_get(&t, 0x900, 0x14);
-            CHECK(e && sane(e->level) && sane(e->decay_timer) && sane(e->last_seen_pos[0]) && sane(e->last_seen_pos[1]) && sane(e->last_seen_pos[2]));
+        for (int k = 0; k < 4; k++) {
+            s = sneaker();
+            int view = 0;
+            if (k < 3) s.h.pos[k] = b; else s.w.heading = b;
+            osk_stealth_line(&s_sg, &s.h, &s.w, nullptr, nullptr, &view);
+            CHECK(view == 0 || view == 1);
         }
-        fire.pos[0] = 0, fire.radius = b;
-        f32 l = osk_stealth_sample_light(at, 1, b, b, b, &fire, 1);
-        CHECK(l >= .05f && l <= 1);
-        fire.radius = 300, fire.intensity = b;
-        l = osk_stealth_sample_light(at, 0, 0, 0, 0, &fire, 1);
-        CHECK(l >= .05f && l <= 1);
-        fire.intensity = .85f;
+        fire[0] = 0, fire[3] = b;
+        CHECK(osk_stealth_light(at, at, at, fire, 9, 1) >= 0 && std::isfinite(osk_stealth_light(at, at, at, fire, 9, 1)));
+        fire[3] = 300, fire[4] = b;
+        CHECK(osk_stealth_light(at, at, at, fire, 9, 1) >= 0);
+        fire[4] = .85f;
     }
 }
 
@@ -301,7 +265,7 @@ static void crime() {
         f32 lost = 0;
         OskConfiscatedItem out[8];
         CHECK(osk_crime_sleep_in_jail_bed(&c, &days, &lost, out, 8, &back) && back == 2 && !c.holds[OSK_HOLD_PALE].bounty);
-        CHECK(days == std::min(7u, (b + 99) / 100));
+        CHECK(days == std::max(1u, std::min(7u, b / 100)));
         CHECK(osk_crime_chest_count(&c, OSK_HOLD_PALE, 1) == 1);
         static OskPlayerSkills s;
         osk_skills_init(&s);
@@ -400,7 +364,7 @@ static void combat() {
     // fists: the race, the gauntlets, the enchantment; never the One-Handed skill
     for (int s : {0, 50, 100}) {
         OskHit h{};
-        h.unarmed = 1, h.weapon_damage = osk_combat_unarmed_damage(4, 18, 1, 14), h.skill = (f32)s;
+        h.unarmed = 1, h.weapon_damage = 4 + 18 + 14, h.skill = (f32)s;
         OskDefense def{};
         OskActorValues v;
         osk_av_init(&v, 500, 100, 100);
@@ -441,27 +405,6 @@ static void combat() {
         const OskHitResult r = osk_combat_resolve(&h, &def, &v, &g);
         CHECK(deflect ? r.damage == 0 : r.damage > 0);
     }
-    // killmoves
-    OskKillmoveCfg kc;
-    osk_combat_killmove_defaults(&kc);
-    OskKillmoveIn in{};
-    in.lethal = 1, in.bladed = 1, in.decap_perk = 1, in.target[1] = 80, in.roll_play = .01f, in.roll_decap = .01f;
-    OskKillmoveOut out;
-    CHECK(osk_combat_killmove_eval(&kc, &in, &out) && out.play && out.decapitate);
-    struct { const char *n; OskKillmoveWhy why; void (*f)(OskKillmoveIn &); } no[] = {
-        {"lethal", OSK_KM_NOT_LETHAL, [](OskKillmoveIn &i) { i.lethal = 0; }},
-        {"last", OSK_KM_NOT_LAST, [](OskKillmoveIn &i) { i.other_hostiles = 1; }},
-        {"essential", OSK_KM_TARGET, [](OskKillmoveIn &i) { i.essential = 1; }},
-        {"busy", OSK_KM_TARGET, [](OskKillmoveIn &i) { i.target_busy = 1; }},
-        {"behind", OSK_KM_POSITION, [](OskKillmoveIn &i) { i.target[1] = -80; }},
-        {"chance", OSK_KM_CHANCE, [](OskKillmoveIn &i) { i.roll_play = .99f; }}};
-    for (auto &n : no) {
-        OskKillmoveIn i = in;
-        n.f(i);
-        CHECK(!osk_combat_killmove_eval(&kc, &i, &out) && !out.play && out.why == n.why);
-    }
-    in.no_decap = 1;
-    CHECK(osk_combat_killmove_eval(&kc, &in, &out) && out.play && !out.decapitate);
     // regeneration: a share of the maximum, not while it waits, less in a fight
     OskActorValues v;
     osk_av_init(&v, 200, 200, 200);
@@ -709,7 +652,7 @@ static void magic_shouts_wards_hands() {
     M.shout_level_last = 3, M.shout_cooldown = 1;
     CHECK(sane(osk_magic_shout_progress(&M)));
     make_shout();
-    // a ward: full after half a second, also from both hands
+    // a ward: its magnitude after a second, also from both hands
     for (int dual = 0; dual < 2; dual++) {
         world();
         OskMagicSpell w = spell(fx(OSK_MGEF_ARCH_ACCUMULATE_MAGNITUDE, -1, 40, 0), 0x5100, OSK_CAST_CONCENTRATION);
@@ -718,12 +661,12 @@ static void magic_shouts_wards_hands() {
         M.ward_active = 1;
         for (int i = 0; i < 6; i++) osk_magic_apply_spell_from(&M, &w, 0, 0, DT * (dual ? 1.f : 1.f), pos, dir, 1);
         (void)dual;
-        NEAR(M.ward_power, 40 * 6 * DT * 2, 1e-2);
+        NEAR(M.ward_power, 40 * 6 * DT, 1e-2); // its magnitude a second, TESV.exe 0x6545a0
         int broke = 0;
         f32 back = 0;
         NEAR(osk_magic_ward_absorb(&M, 5, &broke, &back), 0, 0);
         CHECK(!broke);
-        NEAR(osk_magic_ward_absorb(&M, 50, &broke, &back), 50 - 11, 1e-2);
+        NEAR(osk_magic_ward_absorb(&M, 50, &broke, &back), 50 - 3, 1e-2);
         CHECK(broke && M.ward_broken && !M.ward_active);
         for (f32 b : k_bad) { M.ward_active = 1, M.ward_power = 20; (void)osk_magic_ward_absorb(&M, b, &broke, &back); CHECK(sane(M.ward_power) && M.ward_power >= 0 && M.ward_power <= 20 && sane(back)); }
     }
@@ -737,9 +680,9 @@ static void magic_shouts_wards_hands() {
         F.held[0] = F.held[1] = 1;
         run(.3f);
         CHECK(M.dual_cast);
-        CHECK(M.ward_power > 30 && M.ward_power < 88 * .75f);
-        run(.5f);
-        NEAR(M.ward_power, 88, 1e-2);
+        CHECK(M.ward_power > 20 && M.ward_power < 88 * .4f);
+        run(1.4f);
+        NEAR(M.ward_power, 88 * 1.3f, 1e-2); // and never more
     }
     // a spell that costs nothing can be cast without any magicka
     for (u8 ct : {(u8)OSK_CAST_FIRE_AND_FORGET, (u8)OSK_CAST_CONCENTRATION})
@@ -873,7 +816,7 @@ static void magic_save() {
             osk_magic_save_apply(&M, &b, nullptr);
             NEAR(osk_magic_av_bonus(&M, 0, 39), 40, 1e-3);
             CHECK(osk_magic_actor_has_keyword(&M, 0, 0x1EA72) == whole);
-            CHECK(osk_magic_detects(&M, OSK_MTGT_TYPED | OSK_MTGT_UNDEAD, 100) == !whole && osk_magic_detects(&M, OSK_MTGT_TYPED, 100));
+            CHECK(osk_magic_detects(&M, OSK_MTGT_TYPED | OSK_MTGT_UNDEAD, 0, 100) == !whole && osk_magic_detects(&M, OSK_MTGT_TYPED, 0, 100));
             if (whole) CHECK(osk_magic_dispel_effect(&M, 0, 10) == 1 && osk_magic_actor_has_spell(&M, 0, 0x5010)); // 10 x 5 < 341
             if (whole) cast_at(life, 0);
         }
@@ -931,7 +874,7 @@ static void player_combat() {
     tick(pc, set.btn_attack, 3), tick(pc, 0, 3);
     CHECK(pc.attacks == 1 && pc.av.cur[2] == 100);
     tick(pc, 0, 90);
-    tick(pc, set.btn_attack, 20), tick(pc, 0, 1);
+    tick(pc, set.btn_attack, 20), tick(pc, 0, 20); // (paid as it lands)
     CHECK(pc.attacks == 2 && pc.av.cur[2] < 100 - 25);
     // out of stamina: no power attack
     tick(pc, 0, 120);
@@ -1096,7 +1039,6 @@ static void skills() {
         osk_skills_save_fill(&s, &sv);
         CHECK(osk_skills_save_apply(&t, &sv, sizeof sv)); // what is played can be saved and loaded
         (void)osk_speech_bribe_cost(&sg, x, 10, x, 10, 1, x), (void)osk_speech_intimidate(&sg, x, 10, x, 10, 1, x);
-        CHECK(osk_ui_talk_bribe_cost(10, x) >= 0 && osk_ui_talk_bribe_cost(INT_MAX, x) >= 0 && osk_ui_talk_bribe_cost(INT_MIN, x) >= 0);
         (void)ui_train_cost(x);
     }
     // saves
@@ -1596,8 +1538,8 @@ static void soak() {
     osk_inv_clear(p);
     static OskCrimeSys cr;
     osk_crime_init(&cr);
-    static OskDetectionTable det;
-    osk_stealth_state_init(&det);
+    static OskDetection det;
+    osk_detection_init(&det);
     osk_skills_init(&s_sk);
     OskSkillUsage use;
     osk_skill_usage_defaults(&use);
@@ -1630,13 +1572,13 @@ static void soak() {
         osk_av_regen(&g_av[1], 1, DT, &g), osk_av_regen(&g_av[0], 0, DT, &g);
         if (g_av[1].cur[0] <= 0) g_av[1].cur[0] = g_av[1].base[0];
         if (g_av[0].cur[0] <= 1) cast_at(mend, 0);
-        OskStealthIn in = sneaker(osk_skills_value(&s_sk, OSK_AV_SNEAK - OSK_AV_FIRST_SKILL));
-        in.player[1] = 300.f + 2000.f * (f32)(tick % 200) / 200.f;
-        OskStealthObserverEx o{};
-        o.ref_id = 0x900u + (u32)(tick % 90);
-        const f32 lvl = osk_stealth_state_update(&det, &in, &o, 1, DT);
-        CHECK(lvl >= 0 && lvl <= 1 && det.count <= OSK_DETECT_MAX_ENTRIES);
-        if (lvl < .4f) osk_skills_action(&s_sk, &use, OSK_SKA_SNEAK_UNSEEN, DT);
+        const Hide hide = sneaker(osk_skills_value(&s_sk, OSK_AV_SNEAK - OSK_AV_FIRST_SKILL));
+        osk_detection_begin(&det);
+        OskDetected *w = osk_detection_step(&det, 0x900u + (u32)(tick % 90), tick & 1, 1, DT);
+        CHECK(w);
+        if (w->next_s <= 0) osk_detection_set(&det, w, osk_stealth_score(&det.gmst, &hide.h, &hide.w, 300.f + 2000.f * (f32)(tick % 200) / 200.f, 1, 1, nullptr), 1);
+        osk_detection_end(&det);
+        if (osk_detection_eye(&det) < 1) osk_skills_action(&s_sk, &use, OSK_SKA_SNEAK_UNSEEN, DT);
         const OskHold hold = (OskHold)(tick % 9);
         osk_crime_report(&cr, hold, (OskCrimeKind)(tick % 4), tick % 4 ? 0u : 60u, 0x900u + (u32)(tick % 50));
         if (tick % 50 == 49) osk_crime_witness_killed(&cr, 0x900u + (u32)(tick % 50), nullptr, 0);

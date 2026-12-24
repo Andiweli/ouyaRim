@@ -1,4 +1,6 @@
 // Magic records. See magic_records.h and shared/include/osk/records_magic.h. Owner: M1.
+#include "dialogue_records.h"
+#include "impact_mark.h"
 #include "magic_records.h"
 
 #include <osk/hash.h>
@@ -273,6 +275,31 @@ void convert_magic_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
         }
     });
 
+    // ---- EFCD: conditions of effects, by themselves and in what has them ----
+    TableB efcd(tag("EFCD"), sizeof(OskRecEfcd));
+    for (const char *t : {"MGEF", "SPEL", "ENCH", "SCRL", "ALCH", "INGR"}) {
+        const u32 want = tag(*(const char(*)[5])t);
+        RecordData d;
+        for (const Record &r : lo.records()) {
+            if (r.type != want || r.deleted() || lo.winner(r.form_id) != &r || !lo.read(r, d)) continue;
+            sink.set_cur(r.type, r.form_id);
+            std::vector<u32> flat;
+            u32 n = 0;
+            for (const auto &s : d.subs()) {
+                OskRecEffectCond c{};
+                if (s.type == tag("EFIT")) n++;
+                if (s.type != tag("CTDA") || (want != tag("MGEF") && !n) || !ctda_to_cond(lo, r, s, c.cond)) continue;
+                c.effect = n ? n - 1 : 0;
+                flat.resize(flat.size() + sizeof c / 4);
+                std::memcpy(&flat[flat.size() - sizeof c / 4], &c, sizeof c);
+            }
+            if (flat.empty()) continue;
+            OskRecEfcd e{};
+            e.conds = efcd.list(flat, sizeof(OskRecEffectCond) / 4);
+            efcd.add(r.form_id, e);
+        }
+    }
+
     // ---- ENCH ----
     TableB ench(tag("ENCH"), sizeof(OskRecEnch));
     each("ENCH", [&](const Record &r, const RecordData &d, const std::string &) {
@@ -343,6 +370,7 @@ void convert_magic_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
             p.sound = sink.ref(r, rd32(q + 40), "DATA.sound");
             p.fade_duration = rdf(q + 48);
             p.impact_force = rdf(q + 52);
+            p.proximity = rdf(q + 28);
             if (x->size >= 72) p.cone_spread = rdf(q + 68);
             if (x->size >= 76) p.collision_radius = rdf(q + 72);
             if (x->size >= 80) p.lifetime = rdf(q + 76);
@@ -406,8 +434,10 @@ void convert_magic_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
             e.damage = rdf(q + 28);
             e.radius = rdf(q + 32);
             e.is_radius = rdf(q + 36);
+            if (x->size >= 44) e.vertical = rdf(q + 40);
             if (x->size >= 48) e.flags = rd32(q + 44);
         }
+        e.imod = sref(r, d, "MNAM");
         expl.add(r.form_id, e);
         st.expl++;
     });
@@ -418,13 +448,17 @@ void convert_magic_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
         std::string m = d.zstring(tag("MODL"));
         if (!m.empty()) ipct_model[r.form_id] = esm::normalize_asset_path(m, "meshes/");
     });
+    const auto ipct_mark = impact_marks(lo);
     TableB ipds(tag("IPDS"), sizeof(OskRecIpds));
     each("IPDS", [&](const Record &r, const RecordData &d, const std::string &) {
         std::map<std::string, u32> n;
+        std::map<u32, u32> marks;
         for (const auto &x : d.subs())
             if (x.type == tag("PNAM") && x.size >= 8) {
-                auto it = ipct_model.find(sink.ref(r, rd32(x.data + 4), "PNAM.impact"));
+                const u32 impact = sink.ref(r, rd32(x.data + 4), "PNAM.impact");
+                auto it = ipct_model.find(impact);
                 if (it != ipct_model.end()) n[it->second]++;
+                marks[impact]++;
             }
         OskRecIpds e{};
         const std::string *best = nullptr;
@@ -433,6 +467,17 @@ void convert_magic_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
         if (best) {
             e.model_key = osk_path_key(best->c_str());
             e.model = sink.strp(*best);
+        }
+        u32 left = 0, most = 0;
+        for (const auto &kv : marks)
+            if (kv.second > most) left = kv.first, most = kv.second;
+        if (const auto it = ipct_mark.find(left); it != ipct_mark.end()) {
+            const ImpactMark &m = it->second;
+            e.mark_key = osk_path_key(m.tex.c_str());
+            e.mark = sink.strp(m.tex);
+            std::memcpy(e.mark_w, m.dodt, 8), std::memcpy(e.mark_h, m.dodt + 8, 8);
+            e.mark_flags = m.dodt[29];
+            std::memcpy(e.mark_color, m.dodt + 32, 3);
         }
         ipds.add(r.form_id, e);
         st.ipds++;
@@ -545,6 +590,16 @@ void convert_magic_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
             scalar(tag("RNAM"), OSK_IMAD_RADIAL);
             scalar(tag("WNAM"), OSK_IMAD_DOF);
             scalar(tag("NAM4"), OSK_IMAD_MOTION);
+            if (std::any_of(keys.begin(), keys.end(), [](const OskRecImadKey &k) { return k.track == OSK_IMAD_RADIAL; })) {
+                scalar(tag("SNAM"), OSK_IMAD_RADIAL_UP);
+                scalar(tag("UNAM"), OSK_IMAD_RADIAL_START);
+                scalar(tag("NAM1"), OSK_IMAD_RADIAL_DOWN);
+                scalar(tag("NAM2"), OSK_IMAD_RADIAL_DOWN_START);
+                const Subrecord *c = d.find(tag("DNAM"));
+                if (c && c->size >= 212 && rd32(c->data + 200)) x.flags |= OSK_IMAD_F_TARGET;
+                if (c && c->size >= 212 && !rd32(c->data + 200) && (rdf(c->data + 204) != 0.5f || rdf(c->data + 208) != 0.5f))
+                    keys.push_back({OSK_IMAD_RADIAL_CENTER, 0.f, {rdf(c->data + 204), rdf(c->data + 208), 0, 0}});
+            }
             // mult / add pairs: subrecord "<i>IAD" (mult) and "<i + 0x40>IAD" (add), i = HDR / cinematic index
             static const struct { u8 i; u32 track; } kPairs[] = {
                 {0, OSK_IMAD_EYE_ADAPT}, {1, OSK_IMAD_BLOOM_RADIUS}, {2, OSK_IMAD_BLOOM_THRESHOLD}, {3, OSK_IMAD_BLOOM_SCALE},
@@ -606,6 +661,7 @@ void convert_magic_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
     push(spel, "records:SPEL", st.spel);
     push(mgef, "records:MGEF", st.mgef);
     push(ench, "records:ENCH", st.ench);
+    push(efcd, "records:EFCD", (int)efcd.rows.size());
     push(shou, "records:SHOU", st.shou);
     push(woop, "records:WOOP", st.woop);
     push(proj, "records:PROJ", st.proj);

@@ -102,15 +102,23 @@ Fog distance, power and max only have day/night values: they ramp over the whole
 usual community description of the Bethesda behaviour; **Skyrim's exact key offsets are unverified**.
 
 ### Sun, night light, moons [M]
-The arc angle runs 0 → π from sunrise begin (east) to sunset end (west):
-`dir = normalize(cos θ · fSunDirXExtreme, -fSunYExtreme, sin θ · |fSunZExtreme|)`, peak elevation 75°
-at 13:00, leaning south. At night θ continues π → 2π: `sun_dir` goes below the horizon, while
-`light_dir` mirrors z so the (blue) night light travels west → east without a jump. The GMST names and
-values are from the data; **how the game combines them, and the north/south sign, are assumptions**.
+The sun's way is the original's (TESV.exe 5971ee) [D]: its day goes from the middle of the climate's sunrise window less half
+of `fSunAlphaTransTime` to the middle of the sunset window and half of it more (7:30 to 18:30). X goes straight from
+`fSunXExtreme` to minus that, `Z = fSunXExtreme - |X|`, `Y = fSunYExtreme`: the disc leans north. It fades in and out over
+`fSunAlphaTransTime` at the horizon. The light goes the same way, `(X fSunDirXExtreme / fSunXExtreme, 20, 150)`, and back over
+the night, so it never drops under 37 degrees: measured in the real game at 14 hours of the day.
+The disc and the glare are the climate's own two pictures (CLMT FNAM, GNAM), half sizes `fSunBaseSize` 425 and
+`fSunGlareSize` 600 at that distance.
 Moons: plain night arcs; phase = `(days / phase_days) % 8`, 0 = full. Drawn as additive quads (`stars.osk`,
 `stars_tex.osk`); their colour is the `moon glare` row: the real game's BlendColor at 21:00 in SkyrimClear is (1, .647,
 .490) = that row's 255, 165, 125 [D, X]. Size 12.8 / 5.7 degrees, the fade over the lowest 6 degrees and phase 0 = full are
 assumptions [M].
+
+### Under water
+While the eye is under a surface (`osk_env_set_water`) the water type's own fog and imagespace hold: WATR near, far and amount,
+power 1, the shallow colour times the weather's water multiplier. What is over the water shines through it half as bright and
+greenish (water_v.cg `up`, measured in the real game). The imagespace's sunlight scale (0.45) is not taken: the original does not
+dim the sun there [M]. Its depth of field (DNAM: from 500 units, radius 18) is missing.
 
 ### Stars
 `meshes/sky/stars.nif`, additive, colour = the `stars` row + sky scale. The dome's rotation at 21:00 is measured (45.85
@@ -226,12 +234,11 @@ Mapping to Agent E's `OskShFrame` (branch `t3/vita-skyrim-shaders`):
 | `AMBIENT` 3 rows | `ambient_matrix` |
 | `FOG_NEAR` / `FOG_FAR` / `FOG_PARAMS` | `fog_near_color` / `fog_far_color` / `fog_params` |
 | `SKY_COLOR` 3 rows | `colors[OSK_WC_SKY_UPPER]`, `[OSK_WC_HORIZON]`, `[OSK_WC_SKY_LOWER]` (which dome vertex colour channel takes which is E's open question) |
-| `SUN_DISC` | `colors[OSK_WC_SUN]` + `colors[OSK_WC_SUN_GLARE]`; note the disc uses `sun_dir`, not `light_dir` |
+| `SUN_DISC` | `colors[OSK_WC_SUN]`: the glints on water |
 | `CLOUD0/1`, `CLOUD_UV` | `clouds[0..1]` colour, alpha, scroll |
 | `GRADE` 3 rows | `grade` |
 
-`SUN_DIR` is shared by lighting and the sky's sun disc in E's `inc_sky_frag.cg`. At night that would
-draw the disc at the night light, so scale `sun_glow` and the disc colour by `sun_visibility`.
+The sun is a sky quad of its own (gfx_sky.c), at `sun_dir`; `SUN_DIR` is the light alone.
 
 ## 5. Interface change requests (lead)
 1. Move `env_format.h` to `shared/include/osk/env.h`; optionally add `OSK_ASSET_ENV` (now `OSK_ASSET_RAW`).

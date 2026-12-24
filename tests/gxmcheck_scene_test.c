@@ -276,13 +276,13 @@ static void clean_run(void) {
         s_list.items = s_items, s_list.capacity = 512;
         const int local = f >= 320u && f < 330u ? osk_gfx_local_map(&v, &s_list, fog) : 0;
         if (f == 330u) osk_gfx_local_map_close();
-        const int backdrop = f >= 340u && f < 345u && osk_gfx_backdrop_grab() == 0;
+        const int backdrop = f >= 340u && f < 345u && osk_gfx_backdrop_grab(10.f, 131072.f) == 0;
         if (f == 350u) osk_gfx_set_render_size(720, 408);
         if (f == 370u) osk_gfx_render_size_default();
         osk_gfx_set_debug(f >= 380u ? OSK_GFX_DBG_DRAW_SPLIT : 0u);
         osk_gfx_shadow_prepare(&v, &s_list);
         osk_gfx_begin_frame();
-        if (backdrop) osk_gfx_backdrop_draw(0xffffffffu);
+        if (backdrop) osk_gfx_backdrop_draw(1);
         else osk_gfx_submit(&v, &s_list);
         osk_gfx_fade(f % 50u < 5u ? 0.5f : 0.0f);
         osk_gfx_rect(10, 10, 100, 20, 0x80000000u);

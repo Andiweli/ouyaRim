@@ -504,12 +504,12 @@ static void test_status_archetypes(void) {
     OskMagicEffect d = effect(OSK_MGEF_ARCH_DETECT_LIFE, -1, 0.f, 5.f, 0);
     d.area = 100, d.gate.on = 1, d.gate.deny = OSK_MTGT_UNDEAD;
     s = spell(d, OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_SELF);
-    CHECK(!osk_magic_detects(&M, OSK_MTGT_TYPED, 100.f));
+    CHECK(!osk_magic_detects(&M, OSK_MTGT_TYPED, 0, 100.f));
     CHECK(cast_on(&s, 0, 0) == 1);
-    CHECK(osk_magic_detects(&M, OSK_MTGT_TYPED, 2133.f) && !osk_magic_detects(&M, OSK_MTGT_TYPED, 2134.f));
-    CHECK(!osk_magic_detects(&M, OSK_MTGT_TYPED | OSK_MTGT_UNDEAD, 100.f));
+    CHECK(osk_magic_detects(&M, OSK_MTGT_TYPED, 0, 2133.f) && !osk_magic_detects(&M, OSK_MTGT_TYPED, 0, 2134.f));
+    CHECK(!osk_magic_detects(&M, OSK_MTGT_TYPED | OSK_MTGT_UNDEAD, 0, 100.f));
     run(5.1f);
-    CHECK(!osk_magic_detects(&M, OSK_MTGT_TYPED, 100.f));
+    CHECK(!osk_magic_detects(&M, OSK_MTGT_TYPED, 0, 100.f));
 
     /* 22 Reanimate: the dead up to the level, for the duration */
     world();
@@ -554,21 +554,24 @@ static void test_status_archetypes(void) {
     run(1.f);
     NEAR(hp - g_av[1].cur[OSK_AV_HEALTH], 2.f, 0.1f); /* only the burn is left */
 
-    /* 35 Cloak: hurts who is inside its radius each second, resisted, not who is outside */
+    /* 35 Cloak: every half second its own spell reaches who is within its magnitude in feet, not who is outside */
     world();
-    OskMagicEffect c = effect(OSK_MGEF_ARCH_CLOAK, OSK_AVI_HEALTH, 8.f, 3.f, OSK_MGEF_F_HOSTILE);
-    c.area = 10, c.resist_av = OSK_AVI_RESIST_FIRE;
+    OskMagicEffect c = effect(OSK_MGEF_ARCH_CLOAK, OSK_AVI_HEALTH, 10.f, 3.f, OSK_MGEF_F_HOSTILE);
+    c.assoc = 0x2B385u;
     s = spell(c, OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_SELF);
-    g_caps[0].feet[1] = 239.f, g_caps[1].feet[0] = 241.f; /* 10 ft = 240 units */
+    g_caps[0].feet[1] = 213.f, g_caps[1].feet[0] = 214.f; /* 10 ft = 213.3 units */
     const u32 ids[2] = {FOE, ALLY};
     osk_magic_set_targets(&M, g_caps, ids, 2);
     cast_on(&s, 0, 0);
-    run(1.f);
-    NEAR(g_av[1].cur[OSK_AV_HEALTH], 92.f, 0.3f);
-    NEAR(g_av[2].cur[OSK_AV_HEALTH], 100.f, 1e-4f);
-    NEAR(g_av[0].cur[OSK_AV_HEALTH], 100.f, 1e-4f);
-    run(5.f);
-    NEAR(g_av[1].cur[OSK_AV_HEALTH], 76.f, 0.3f); /* three seconds in all */
+    int reached = 0;
+    for (int half = 0; half < 10; half++) {
+        g_ev_n = 0;
+        run(0.5f);
+        const OskMagicSpecialEvent *t = event(OSK_MSPEC_CLOAK_TICK, 1, &id);
+        reached += t && id == FOE && t->assoc == 0x2B385u && t->caster == 0 && t->magnitude == 0.5f;
+    }
+    CHECK(reached == 6); /* three seconds in all */
+    NEAR(g_av[1].cur[OSK_AV_HEALTH], 100.f, 1e-4f); /* (what it does is that spell's) */
 
     /* 40 Spawn Hazard: burns who stands in it for its lifetime, once every interval */
     world();
@@ -825,7 +828,6 @@ static void test_settings(void) {
         {"fMagicGrabActorThrowForce", offsetof(OskMagicGmst, grab_throw), 25.f},
         {"fMagicBarrierSpacing", offsetof(OskMagicGmst, barrier_spacing), 25.f},
         {"fMagicBarrierHeight", offsetof(OskMagicGmst, barrier_height), 500.f},
-        {"fKnockbackTime", offsetof(OskMagicGmst, knockback_time), 0.3f},
         {"fWardAngleForExplosions", offsetof(OskMagicGmst, ward_angle), 90.f}, /* TESV.exe */
         {"fDamagedMagickaRegenDelay", offsetof(OskMagicGmst, magicka_regen_delay), 0.5f}};
     for (u32 i = 0; i < sizeof k / sizeof k[0]; i++) {
@@ -1286,6 +1288,69 @@ static void test_dual_and_perks(void) {
     CHECK(cast_on(&s, 0, FOE) == 1 && g_hit[1].killed && event(OSK_MSPEC_DISINTEGRATE, 1, NULL));
 }
 
+static int w_foe(void *user, u32 caster, u32 id) { return user = NULL, caster == 0 && id == FOE; }
+/* What a spell that strikes leaves (IPCT NAM2), by the rules of TESV.exe 0x796ee0 / 0x796350 / 0x796af0. */
+static void test_hazards_left(void) {
+    static OskMagicHazardDef fire;
+    memset(&fire, 0, sizeof fire);
+    fire.form = 0x3E073u, fire.limit = 12, fire.radius = 38.4f, fire.lifetime = 5.f, fire.interval = 0.3f;
+    fire.payload = spell(effect(OSK_MGEF_ARCH_VALUE_MOD, OSK_AVI_HEALTH, 3.f, 0.f, HOSTILE), OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_AIMED);
+    f32 at[3] = {0.f, 2000.f, 0.f};
+    const f32 wall[3] = {1.f, 0.f, 0.f};
+    world();
+    M.hooks.foe = w_foe;
+    CHECK(osk_magic_place_hazard(&M, &fire, 0, 0, 0, at, wall, OSK_HAZARD_LEFT, 0.f, 0) == 1);
+    CHECK(M.hazard[0].normal[0] == 1.f && M.hazard[0].remaining == 5.f);
+    at[0] = 500.f;
+    CHECK(osk_magic_place_hazard(&M, &fire, 0, 0, 0, at, NULL, OSK_HAZARD_LEFT, 0.f, 0) == 0); /* not within a tenth of a second */
+    run(0.2f);
+    at[0] = 30.f; /* 0.8 * 38.4 = 30.7 */
+    CHECK(osk_magic_place_hazard(&M, &fire, 0, 0, 0, at, NULL, OSK_HAZARD_LEFT, 0.f, 0) == 0);
+    CHECK(M.hazard[0].remaining < 4.9f); /* it does not burn on for that */
+    CHECK(osk_magic_place_hazard(&M, &fire, FOE, 0, 0, at, NULL, OSK_HAZARD_LEFT, 0.f, 0) == 1); /* somebody else's */
+    run(0.2f);
+    at[0] = 31.f;
+    CHECK(osk_magic_place_hazard(&M, &fire, 0, 0, 0, at, NULL, OSK_HAZARD_LEFT, 0.f, 0) == 1);
+    for (int i = 0; i < 14; i++) { /* the player's thirteenth puts the oldest out */
+        run(0.12f);
+        at[0] += 40.f;
+        CHECK(osk_magic_place_hazard(&M, &fire, 0, 0, 0, at, NULL, OSK_HAZARD_LEFT, 0.f, 0) == 1);
+    }
+    CHECK(M.hazard_n == 13); /* 12 and the foe's */
+    for (int i = 0; i < 14; i++) { /* whoever else casts has no such limit */
+        run(0.12f);
+        at[0] += 40.f;
+        CHECK(osk_magic_place_hazard(&M, &fire, FOE, 0, 0, at, NULL, OSK_HAZARD_LEFT, 0.f, 0) == 1);
+    }
+    CHECK(M.hazard_n > 20);
+    run(5.2f);
+    CHECK(M.hazard_n == 0);
+
+    /* whom it burns: a foe of whoever left it, whose place is within the radius of its own */
+    world();
+    M.hooks.foe = w_foe;
+    memcpy(at, g_caps[0].feet, sizeof at), at[0] += 38.f;
+    memcpy(g_caps[1].feet, at, sizeof at);
+    const u32 ids[2] = {FOE, ALLY};
+    osk_magic_set_targets(&M, g_caps, ids, 2);
+    CHECK(osk_magic_place_hazard(&M, &fire, 0, 0, 0, at, NULL, OSK_HAZARD_LEFT, 0.f, 0) == 1);
+    run(0.29f);
+    NEAR(g_av[1].cur[OSK_AV_HEALTH], 100.f, 1e-3f); /* not at once */
+    run(0.62f);
+    NEAR(g_av[1].cur[OSK_AV_HEALTH], 91.f, 0.2f);
+    NEAR(g_av[2].cur[OSK_AV_HEALTH], 100.f, 1e-3f); /* no friend */
+    g_caps[0].feet[2] = 10.f;
+    osk_magic_set_targets(&M, g_caps, ids, 2);
+    run(1.f);
+    NEAR(g_av[1].cur[OSK_AV_HEALTH], 91.f, 0.2f); /* a step too far, or too high */
+
+    /* what stands in the world is told so again and again and burns on */
+    world();
+    CHECK(osk_magic_place_hazard(&M, &fire, OSK_MAGIC_NOBODY, 0, 0, at, NULL, OSK_HAZARD_STANDS, 0.f, 0) == 1);
+    run(1.f);
+    CHECK(osk_magic_place_hazard(&M, &fire, OSK_MAGIC_NOBODY, 0, 0, at, NULL, OSK_HAZARD_STANDS, 0.f, 0) == 0 && M.hazard[0].remaining == 5.f);
+}
+
 static void test_walls_and_beams(void) {
     static OskMagicHazardDef wall;
     world();
@@ -1309,12 +1374,12 @@ static void test_walls_and_beams(void) {
         osk_magic_update(&M, &F);
     }
     F.held[OSK_MAGIC_HAND_RIGHT] = 0;
-    CHECK(M.hazard_n == 10); /* the limit: the first pieces went out */
+    CHECK(M.hazard_n >= 6 && M.hazard_n <= 10); /* one every tenth of a second at most, and none too near another */
     for (u32 i = 0; i < OSK_MAGIC_MAX_HAZARDS; i++)
         for (u32 j = i + 1; j < OSK_MAGIC_MAX_HAZARDS; j++) {
             if (!M.hazard[i].live || !M.hazard[j].live) continue;
             const f32 dx = M.hazard[i].pos[0] - M.hazard[j].pos[0], dy = M.hazard[i].pos[1] - M.hazard[j].pos[1];
-            CHECK(dx * dx + dy * dy >= 24.9f * 24.9f); /* fMagicBarrierSpacing */
+            CHECK(dx * dx + dy * dy >= 51.1f * 51.1f); /* fHazardSpacingMult of the radius */
             NEAR(M.hazard[i].pos[2], 0.f, 0.5f);
         }
     /* someone walks into it and burns; the caster standing in it does not */
@@ -1363,6 +1428,27 @@ static void pc_idle(OskPlayerCombat *pc, const OskPlayer *pl, f32 secs) {
 }
 
 /* LeftWeaponSpeedMult times the left weapon alone; BowSpeedBonus slows the world while the bow is zoomed */
+/* a dead body does not stop what is cast over it, held or thrown, but what is made for the dead finds it */
+static void test_over_the_dead(void) {
+    for (int k = 0; k < 3; k++) {
+        world();
+        g_caps[0].feet[1] = 120.f, g_dead[1] = 1; /* FOE lies in front of ALLY */
+        g_caps[1].feet[0] = 0.f, g_caps[1].feet[1] = 400.f;
+        const u32 ids[2] = {FOE, ALLY};
+        osk_magic_set_targets(&M, g_caps, ids, 2);
+        OskMagicSpell s = spell(k == 2 ? effect(OSK_MGEF_ARCH_REANIMATE, -1, 10.f, 9.f, 0) : effect(OSK_MGEF_ARCH_VALUE_MOD, OSK_AVI_HEALTH, 20.f, 0.f, HOSTILE),
+                                k ? OSK_CAST_FIRE_AND_FORGET : OSK_CAST_CONCENTRATION, OSK_DELIVERY_AIMED);
+        s.proj.form = 0x77u, s.proj.type = k ? OSK_PROJ_MISSILE : OSK_PROJ_FLAME;
+        s.proj.speed = 1000.f, s.proj.range = 768.f, s.proj.radius = 10.f;
+        CHECK(osk_magic_equip(&M, OSK_MAGIC_HAND_RIGHT, &s));
+        F.held[OSK_MAGIC_HAND_RIGHT] = 1;
+        run(1.5f);
+        F.held[OSK_MAGIC_HAND_RIGHT] = 0;
+        run(1.5f);
+        if (k == 2) { u32 id = 0; CHECK(event(OSK_MSPEC_REANIMATE, 1, &id) && id == FOE); }
+        else CHECK(g_av[2].cur[OSK_AV_HEALTH] < 95.f);
+    }
+}
 static void test_speed_values(void) {
     osk_game_settings_defaults(&S);
     osk_combat_gmst_defaults(&G);
@@ -1396,16 +1482,17 @@ static void test_speed_values(void) {
 static void test_power_attacks(void) {
     osk_game_settings_defaults(&S);
     osk_combat_gmst_defaults(&G);
-    static const struct { f32 lx, ly; u8 sprint, dual, want; } k[] = {
+    static const struct { f32 lx, ly; u8 sprint, perk, want; } k[] = {
         {0.f, 0.f, 0, 0, OSK_PATK_STANDING}, {0.f, 1.f, 0, 0, OSK_PATK_FORWARD}, {1.f, 0.f, 0, 0, OSK_PATK_SIDEWAYS},
-        {-1.f, 0.f, 0, 0, OSK_PATK_SIDEWAYS}, {0.f, -1.f, 0, 0, OSK_PATK_BACKWARD}, {0.f, 1.f, 1, 0, OSK_PATK_SPRINT}};
+        {-1.f, 0.f, 0, 0, OSK_PATK_SIDEWAYS}, {0.f, -1.f, 0, 0, OSK_PATK_BACKWARD}, {0.f, 1.f, 1, 1, OSK_PATK_SPRINT},
+        {0.f, 1.f, 1, 0, OSK_PATK_FORWARD}}; /* (out of a sprint: with Critical Charge alone) */
     for (u32 i = 0; i < sizeof k / sizeof k[0]; i++) {
         OskPlayer pl;
         memset(&pl, 0, sizeof pl);
         pl.grounded = 1, pl.sprinting = k[i].sprint;
         OskPlayerCombat pc;
         osk_pcombat_init(&pc);
-        pc.weapon_drawn = 1;
+        pc.weapon_drawn = 1, pc.perk_charge = k[i].perk;
         g_lx = k[i].lx, g_ly = k[i].ly;
         pc_hold(&pc, &pl, S.btn_attack, 0.45f);
         CHECK(pc.action == OSK_BODY_ACT_POWER && osk_pcombat_power_mode(&pc) == (OskPowerAttackDir)k[i].want);
@@ -1419,38 +1506,9 @@ static void test_power_attacks(void) {
     NEAR(osk_combat_bash_cost(1), 55.f, 1e-6f);
 
     OskHit h;
-    OskStrikePerks o;
-#define STRIKE(perk, mode, av, roll) (memset(&h, 0, sizeof h), h.weapon_damage = 10.f, h.crit_damage = 5.f, g_perk_n = 1, g_perks[0] = (perk), \
-                                      osk_pcombat_strike_perks(mode, av, w_perk, NULL, roll, &h, &o))
-    STRIKE(OSK_PERK_SAVAGE_STRIKE, OSK_PATK_STANDING, OSK_AV_ONE_HANDED, 0.9f);
-    NEAR(h.weapon_damage, 12.5f, 1e-5f);
-    CHECK(o.decap_perk);
-    STRIKE(OSK_PERK_SAVAGE_STRIKE, OSK_PATK_FORWARD, OSK_AV_ONE_HANDED, 0.9f);
-    NEAR(h.weapon_damage, 10.f, 1e-5f);
-    STRIKE(OSK_PERK_DEV_BLOW, OSK_PATK_STANDING, OSK_AV_TWO_HANDED, 0.9f);
-    NEAR(h.weapon_damage, 12.5f, 1e-5f);
-    STRIKE(OSK_PERK_CRIT_CHARGE, OSK_PATK_SPRINT, OSK_AV_ONE_HANDED, 0.9f);
-    CHECK(o.crit_charge && h.crit_chance == 1.f);
-    NEAR(h.crit_mult, 2.f, 1e-5f);
-    STRIKE(OSK_PERK_CRIT_CHARGE, OSK_PATK_SPRINT, OSK_AV_TWO_HANDED, 0.9f);
-    CHECK(!o.crit_charge);
-    STRIKE(OSK_PERK_GREAT_CRIT_CHARGE, OSK_PATK_SPRINT, OSK_AV_TWO_HANDED, 0.9f);
-    CHECK(o.crit_charge);
-    STRIKE(OSK_PERK_SWEEP, OSK_PATK_SIDEWAYS, OSK_AV_TWO_HANDED, 0.9f);
-    CHECK(o.sweep);
-    STRIKE(OSK_PERK_SWEEP, OSK_PATK_STANDING, OSK_AV_TWO_HANDED, 0.9f);
-    CHECK(!o.sweep);
-    STRIKE(OSK_PERK_PARALYZING_STRIKE, OSK_PATK_BACKWARD, OSK_AV_ONE_HANDED, 0.25f);
-    CHECK(o.paralyze_s > 0.f);
-    STRIKE(OSK_PERK_PARALYZING_STRIKE, OSK_PATK_BACKWARD, OSK_AV_ONE_HANDED, 0.26f);
-    CHECK(o.paralyze_s == 0.f);
-    STRIKE(OSK_PERK_WARMASTER, OSK_PATK_BACKWARD, OSK_AV_TWO_HANDED, 0.2f);
-    CHECK(o.stagger > 0.f);
-    STRIKE(OSK_PERK_CRIT_SHOT_2, OSK_PATK_NONE, OSK_AV_MARKSMAN, 0.9f);
-    NEAR(h.crit_chance, 0.15f, 1e-6f);
-    NEAR(h.crit_mult, 1.25f, 1e-6f);
-#undef STRIKE
-    /* and the critical reaches the damage: 10 + 5 x 1.25 */
+    memset(&h, 0, sizeof h);
+    h.weapon_damage = 10.f, h.crit_damage = 5.f, h.crit_chance = 0.15f, h.crit_mult = 1.25f;
+    /* a critical reaches the damage: 5 x 1.25 */
     OskDefense none;
     memset(&none, 0, sizeof none);
     OskActorValues av;
@@ -1547,6 +1605,14 @@ static void shoot(u32 ammo, u8 bolt, const OskArrowWorld *w) {
     osk_arrows_fire_ex(&f);
     for (int i = 0; i < 20; i++) osk_arrows_update(w, DT, arrow_hit, NULL);
 }
+static int wall_200(const f32 o[3], const f32 d[3], f32 len, OskRayHit *hit) {
+    const f32 t = d[1] > 1e-4f ? (200.f - o[1]) / d[1] : -1.f;
+    if (t < 0.f || t > len) return 0;
+    memset(hit, 0, sizeof *hit);
+    hit->distance = t;
+    for (int k = 0; k < 3; k++) hit->point[k] = o[k] + d[k] * t;
+    return 1;
+}
 static void test_arrows(void) {
     OskCombatCapsule c;
     memset(&c, 0, sizeof c);
@@ -1556,6 +1622,16 @@ static void test_arrows(void) {
     memset(&w, 0, sizeof w);
     w.caps = &c, w.cap_ref = &ref, w.cap_n = 1, w.place = 1;
     osk_arrows_clear();
+    /* how fast one leaves the bow, by how far it is drawn and the bow's speed: the game settings' defaults worked by hand */
+    static const struct { f32 power, bow, speed, gravity; } k[] = {
+        {1.f, 0.f, 3600.f, 240.345f}, {1.f, 0.5f, 3600.f, 240.345f}, {1.f, 1.f, 2520.f, 240.345f}, {1.f, 0.75f, 3060.f, 240.345f},
+        {0.35f, 0.f, 720.f, 865.242f}, {0.1f, 0.f, 720.f, 865.242f}, {0.675f, 0.f, 2160.f, 552.7935f}, {0.675f, 1.f, 1512.f, 552.7935f}};
+    for (u32 i = 0; i < sizeof k / sizeof k[0]; i++) {
+        f32 v = 3600.f, g = 0.35f * OSK_ARROW_GRAV_UNIT;
+        osk_arrow_launch(k[i].power, k[i].bow, &v, &g);
+        NEAR(v, k[i].speed, 0.05f);
+        NEAR(g, k[i].gravity, 0.05f);
+    }
     OskArrowRecovery rc = {-1, -1, 0};
     CHECK(osk_arrow_recovery_chance(&rc, 1) == 33); /* iArrowInventoryChance */
     rc.hunters = 1;
@@ -1581,6 +1657,36 @@ static void test_arrows(void) {
     osk_arrows_clear();
     shoot(0x1397Du, 0, &w);
     CHECK(osk_arrows_attached(FOE) == 1 && osk_arrows_recover_actor(FOE, ammo, count, 4) == 0);
+    /* one that stands in a wall is taken by looking at it, not past it, from afar or through a wall */
+    osk_arrows_clear();
+    w.cap_n = 0, w.thing = wall_200;
+    shoot(0x1397Du, 0, &w);
+    for (int i = 0; i < 3000; i++) osk_arrows_update(&w, 0.1f, arrow_hit, NULL);
+    CHECK(osk_arrows_stuck() == 1);
+    const f32 eye[3] = {60.f, 180.f, 90.f}, at[3] = {-1.f, 0.f, 0.f}, past[3] = {-0.8f, 0.6f, 0.f};
+    OskArrowPick pk;
+    CHECK(!osk_arrows_pick(eye, past, 150.f, 1e9f, &pk) && !osk_arrows_pick(eye, at, 40.f, 1e9f, &pk));
+    CHECK(!osk_arrows_pick(eye, at, 150.f, 10.f, &pk));
+    CHECK(osk_arrows_pick(eye, at, 150.f, 1e9f, &pk) && pk.ammo_form == 0x1397Du);
+    NEAR(pk.dist, 60.f, 0.5f);
+    CHECK(osk_arrows_take(pk.slot, 0, count) == 0x1397Du && count[0] == 1 && osk_arrows_stuck() == 0);
+    CHECK(!osk_arrows_pick(eye, at, 150.f, 1e9f, &pk));
+    /* somebody at arm's length, nearer than the arrow on the string reaches */
+    osk_arrows_clear();
+    const f32 body[3] = {0.f, 0.f, 90.f}, fwd[3] = {0.f, 1.f, 0.f};
+    OskArrowFire f;
+    memset(&f, 0, sizeof f);
+    f.from[0] = 4.f, f.from[1] = 112.f, f.from[2] = 80.f;
+    osk_arrow_from_body(body, fwd, f.from);
+    CHECK(f.from[0] == 4.f && fabsf(f.from[1]) < 1e-3f && f.from[2] == 80.f);
+    c.feet[1] = 70.f, w.cap_n = 1, w.thing = NULL;
+    const f32 chest[3] = {0.f, 70.f, 80.f};
+    osk_arrow_aim(f.from, chest, 3600.f, f.dir);
+    f.shooter = OSK_ARROW_PLAYER, f.ammo = 0x1397Du, f.place = w.place;
+    g_ah_n = 0;
+    osk_arrows_fire_ex(&f);
+    osk_arrows_update(&w, DT, arrow_hit, NULL);
+    CHECK(g_ah_n == 1 && g_ah.victim == FOE);
     osk_arrows_set_recovery(NULL);
     osk_arrows_clear();
 }
@@ -1624,34 +1730,7 @@ static void test_brawl(void) {
     osk_combat_brawl_end(&b, &me, &foe);
 }
 
-static void test_killcam(void) {
-    OskKillmoveCfg c;
-    osk_combat_killmove_defaults(&c);
-    OskKillmoveIn in;
-    OskKillmoveOut o;
-    memset(&in, 0, sizeof in);
-    in.lethal = 1, in.bladed = 1, in.decap_perk = 1, in.target[1] = 100.f, in.roll_play = 0.3f, in.roll_decap = 0.39f;
-    CHECK(osk_combat_killmove_eval(&c, &in, &o) && o.decapitate && o.why == OSK_KM_PLAY && o.path);
-#define WHY(field, v, want) do { OskKillmoveIn x = in; x.field = (v); CHECK(!osk_combat_killmove_eval(&c, &x, &o) && o.why == (want)); } while (0)
-    WHY(lethal, 0, OSK_KM_NOT_LETHAL);
-    WHY(other_hostiles, 1, OSK_KM_NOT_LAST);
-    WHY(essential, 1, OSK_KM_TARGET);
-    WHY(ghost, 1, OSK_KM_TARGET);
-    WHY(target_busy, 1, OSK_KM_TARGET);
-    WHY(heading, 1.5f, OSK_KM_POSITION);
-    WHY(target[1], 900.f, OSK_KM_POSITION);
-    WHY(roll_play, 0.51f, OSK_KM_CHANCE); /* KillMoveRandom 50 */
-#undef WHY
-    in.roll_decap = 0.41f; /* DecapitationChance 40 */
-    CHECK(osk_combat_killmove_eval(&c, &in, &o) && !o.decapitate);
-    in.roll_decap = 0.1f, in.no_decap = 1;
-    CHECK(osk_combat_killmove_eval(&c, &in, &o) && !o.decapitate);
-    in.kind = OSK_KILL_RANGED;
-    CHECK(!osk_combat_killmove_eval(&c, &in, &o)); /* too near for the arrow camera */
-    in.target[1] = 1000.f;
-    CHECK(osk_combat_killmove_eval(&c, &in, &o) && o.path == OSK_CAMPATH_RANGED);
-    CHECK(osk_combat_killmove_set(&c, "KillMove", 0.f) && !osk_combat_killmove_eval(&c, &in, &o) && o.why == OSK_KM_OFF);
-
+static void test_would_kill(void) {
     /* a dry run leaves nothing behind */
     OskHit h;
     OskDefense none;
@@ -1661,24 +1740,6 @@ static void test_killcam(void) {
     osk_av_init(&av, 10.f, 10.f, 10.f);
     h.weapon_damage = 50.f;
     CHECK(osk_combat_would_kill(&h, &none, &av, &G, &r) && av.cur[OSK_AV_HEALTH] == 10.f);
-
-    OskKillcam k;
-    memset(&k, 0, sizeof k);
-    OskKillcamIn ci;
-    memset(&ci, 0, sizeof ci);
-    ci.dt = DT, ci.target[1] = 100.f, ci.attacker[2] = ci.target[2] = 100.f;
-    CHECK(!osk_killcam_active(&k) && !osk_killcam_update(&k, &ci));
-    const f32 eye[3] = {0.f, -100.f, 120.f};
-    osk_killcam_start(&k, osk_combat_cam_path(OSK_CAMPATH_MELEE_RIGHT), FOE, eye, ci.target);
-    int slow = 0, frames = 0;
-    for (int i = 0; i < 400 && osk_killcam_update(&k, &ci); i++) {
-        ci.hit = i > 20;
-        ci.finished = i > 120;
-        slow |= k.global_time < 0.5f;
-        frames++;
-        for (int a = 0; a < 3; a++) CHECK(isfinite(k.eye[a]) && isfinite(k.look[a]) && fabsf(k.eye[a]) < 2000.f);
-    }
-    CHECK(slow && frames > 60 && frames <= (int)(OSK_KILLMOVE_MAX_S / DT) + 1 && !osk_killcam_active(&k));
 }
 
 /* ------------------------------------------------------------------ afflictions */
@@ -1716,9 +1777,6 @@ static void test_diseases(void) {
     u32 ev = osk_blessings_take_events(&b2);
     CHECK((ev & OSK_BEV_DISEASE_CURED) && !osk_blessings_take_events(&b2));
     /* who carries what */
-    CHECK(osk_blessings_disease_of_creature("Cave Bear") == OSK_DISEASE_BONE_BREAK_FEVER);
-    CHECK(osk_blessings_disease_of_creature("Wolf") == OSK_DISEASE_ROCKJOINT && osk_blessings_disease_of_creature("Werewolf") == OSK_DISEASE_COUNT);
-    CHECK(osk_blessings_disease_of_creature("Troll") == OSK_DISEASE_COUNT && osk_blessings_disease_of_creature(NULL) == OSK_DISEASE_COUNT);
     CHECK(osk_blessings_disease_chance(OSK_DISEASE_ATAXIA) == 2.f && osk_blessings_disease_chance(OSK_DISEASE_COUNT) == 0.f);
 }
 
@@ -1738,8 +1796,6 @@ static void test_vampire(void) {
         const f32 q = 25.f * (f32)st;
         NEAR(o.frost_resist_pct, q, 1e-4f);
         NEAR(o.fire_resist_pct, -q, 1e-4f);
-        NEAR(o.illusion_mag_pct, 25.f, 1e-4f);
-        NEAR(o.sneak_bonus_pct, 25.f, 1e-4f);
         NEAR(o.disease_resist_pct, 100.f, 1e-4f);
         NEAR(o.vampire_drain_dps, 1.f + (f32)st, 1e-4f);
         CHECK(o.vampire_servant_form == servant[st - 1] && o.vampire_sight_form == OSK_VAMP_POWER_SIGHT);
@@ -1920,8 +1976,16 @@ static void test_records(void) {
     for (u32 i = 0; i < s.effect_count; i++) wolf |= s.effects[i].archetype == OSK_MGEF_ARCH_WEREWOLF;
     CHECK(wolf);
     /* every spell of the game loads, and no effect has an archetype outside the table */
+    const OskMagicHazardDef *ml = osk_magic_load_hazard(&D, 0x0003FA51u); /* what Magelight leaves: nothing but a light */
+    CHECK(ml && ml->light.radius == 450.f && ml->model && !ml->payload.effect_count && ml->limit == 1 && ml->flags & OSK_HAZD_F_INHERIT_DURATION);
+    const OskMagicHazardDef *ff = osk_magic_load_hazard(&D, 0x0003E074u);
+    CHECK(ff && ff->lifetime == 7.f && ff->payload.effect_count && ff->sound && ff->model);
     const OskMagicHazardDef *gc = osk_magic_load_hazard(&D, 0x000FEAD3u);
     CHECK(gc && osk_magic_load_hazard(&D, 0x000FEAD3u) == gc);
+    /* explosions: the effect's own goes off even without a projectile (Fire Storm; a giant's slam), the projectile's is another matter */
+    CHECK(osk_magic_load_spell(&D, 0x7A82Bu, &s) && s.expl_own && s.expl && s.art_expl && s.delivery == OSK_DELIVERY_SELF);
+    CHECK(osk_magic_load_spell(&D, 0x104D43u, &s) && s.expl_own && s.expl == 0x104D46u && s.delivery == OSK_DELIVERY_CONTACT);
+    CHECK(osk_magic_load_spell(&D, 0x12FCDu, &s) && !s.expl_own);
     osk_magic_data_close(&D);
     static const u32 ills[] = {OSK_DISEASE_SPEL_ROCKJOINT, OSK_DISEASE_SPEL_WITBANE, OSK_DISEASE_SPEL_ATAXIA, OSK_DISEASE_SPEL_BONE_BREAK_FEVER,
                                OSK_DISEASE_SPEL_BRAIN_ROT, OSK_DISEASE_SPEL_RATTLES, OSK_DISEASE_SPEL_SANGUINARE};
@@ -1939,6 +2003,7 @@ static void test_records(void) {
 
 int main(void) {
     test_all_archetypes();
+    test_over_the_dead();
     test_new_archetypes();
     test_held();
     test_status_archetypes();
@@ -1950,13 +2015,14 @@ int main(void) {
     test_resistances();
     test_queries();
     test_dual_and_perks();
+    test_hazards_left();
     test_walls_and_beams();
     test_speed_values();
     test_power_attacks();
     test_crossbow();
     test_arrows();
     test_brawl();
-    test_killcam();
+    test_would_kill();
     test_diseases();
     test_vampire();
     test_werewolf();

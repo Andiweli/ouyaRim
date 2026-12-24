@@ -1,0 +1,13 @@
+/* post_copy_v.cg - where post_f's five taps are, at the points of a grid over the screen (gfx_post.c; uModel as in post_v). */
+#include "inc_post.cg"
+void main(float2 aPos, uniform float4 uModel[3], out float4 vPosition : POSITION, out float2 vA : TEXCOORD0, out float2 vB : TEXCOORD1,
+          out float2 vC : TEXCOORD2, out float2 vD : TEXCOORD3, out float2 vE : TEXCOORD4)
+{
+    float2 uv = aPos * float2(0.5, -0.5) + 0.5, k = post_radial(uv, uModel[0], uModel[1]).xy, q = uModel[2].xy, two = float2(uModel[1].w, 0.0);
+    vPosition = float4(aPos, 0.5, 1.0);
+    vA = uv + two;
+    vB = uv - 2.0 * k + q * float2(0.9, 0.4) + two;
+    vC = uv - k + q * float2(-0.4, 0.9) - two;
+    vD = uv + k + q * float2(0.4, -0.9) - two;
+    vE = uv + 2.0 * k + q * float2(-0.9, -0.4) + two;
+}

@@ -131,12 +131,13 @@ float osk_snow_mean(float r)
 }
 #endif
 
-/* T-GLITCH3: foliage opacity near the camera (view depth w, units): 0 below 16, 1 beyond 64. Fed into the alpha test,
+/* T-GLITCH3: foliage opacity near the camera (view depth w, units): 0 below 16, 1 beyond 32 (beyond 64 a bush was gone
+ * before one stood in it). Fed into the alpha test,
  * a leaf card the free / third-person camera passes through dissolves instead of filling the screen with one
  * magnified, blurry card (HW shot 50326). Vertex-only; no fragment cost. */
 float osk_tree_near_fade(float w)
 {
-    return saturate(w * (1.0 / 48.0) - (16.0 / 48.0));
+    return saturate(w * (1.0 / 16.0) - 1.0);
 }
 
 /* Directional ambient (Skyrim DirectionalAmbient 3x4): amb = M * float4(n, 1). */
@@ -366,6 +367,25 @@ half3 osk_grade(half3 y)
     return y;
 #endif
 }
+
+/* A light added to the picture (source x its alpha). Where a channel is above 1, an 8-bit target cuts it before the alpha is
+ * applied: a strong blue came out grey. The same colour at 1, that much more opaque. (The few that blend ONE, ONE,
+ * without the alpha, keep their colour and are as bright as 1 lets them.) */
+half4 osk_added(half3 c, half a)
+{
+    half over = max((half)1.0, max(c.r, max(c.g, c.b)));
+    return half4(c * ((half)1.0 / over), a * over);
+}
+
+/* What an alpha-blended program writes. Skyrim blends on a float target and cuts at 1 at the very end; ours is 8 bits wide and
+ * would cut a colour above 1 before its alpha is applied: snow, frost, mist and embers that are only partly there came out
+ * too dark. The `<name>_over_f` twins (CMakeLists.txt) write the colour x alpha, for a blend of ONE, INV_SRC_ALPHA:
+ * gfx_program_get takes them for every GFX_BLEND_ALPHA. The grade is affine, so this is exact. */
+#ifdef OSK_OVER
+#define OSK_OUT(c, a) (half4(c, 1.0) * (half)(a)) /* (one instruction; written otherwise three or four) */
+#else
+#define OSK_OUT(c, a) half4(c, a)
+#endif
 
 /* The whole grade for a colour without fog (sky, additive effects). */
 half3 osk_grade_full(half3 c)

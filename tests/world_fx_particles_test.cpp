@@ -1,5 +1,5 @@
 // Particle runtime fixes reached from the world (engine/fx/particles.c):
-//  - a strip emitter whose ribbons fill the TRAIL_TILES slab must not write the instance past its end;
+//  - a strip emitter with more ribbons than their memory holds must not write past its end;
 //  - the menu's model takes its fade alpha every frame, not only when the model changes;
 // The frame allocator is replaced here (core/frame.c is then not linked from the archive): every frame allocation gets a
 // guard band, checked after each frame. (The menu init's world-cell replay is covered in world_stream_test.cpp.)
@@ -15,6 +15,7 @@ extern "C" {
 #include "core/frame.h"
 #include "fx/particles.h"
 #include "world/world.h"
+#include "world/synth_mesh.h"
 }
 #include "world_view_util.h"
 
@@ -112,10 +113,10 @@ static std::vector<u8> make_payload(u16 flags, f32 speed, f32 radius, f32 birth)
 
 static int always_enabled(u32, u32) { return 1; }
 
-// A fast, thin strip: each particle's ribbon is ~1000 tiles, so the slab fills on the first particles and every later
-// particle of the frame would have written its head instance at s->inst[TRAIL_TILES].
+// Many particles of a strip: their ribbons are more than one emitter's memory holds (2048 vertices, 6144 indices).
 static void ribbon_overflow() {
     std::vector<u8> pl = make_payload(OSK_PSYS_F_STRIP, 600.f, 0.5f, 30.f);
+    ((OskPsysEmitter *)(pl.data() + 112))->turbulence = 20000.f; // (what flies straight on needs few points)
     TCHECK(osk_particles_menu_init(pl.data(), (u32)pl.size()) == OSK_OK);
     const f32 w[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
     OskFrameView v = make_view(0, -3000, 100, 1.5707963f, 0);
@@ -127,16 +128,18 @@ static void ribbon_overflow() {
     for (int f = 0; f < 90; f++) {
         osk_frame_next();
         dl.count = 0;
-        osk_particles_menu_frame(kKey, w, 1.f, 1.f, 1.f / 30.f, &v, &dl);
+        osk_particles_menu_frame(kKey, w, 1.f, 1.f, 1.f / 60.f, &v, &dl);
         for (u32 i = 0; i < dl.count; i++)
             if (dl.items[i].particles) {
-                TCHECK(dl.items[i].particles->count <= 1024u);
-                if (dl.items[i].particles->count > drawn_max) drawn_max = dl.items[i].particles->count;
+                const OskParticleDraw *pd = dl.items[i].particles;
+                TCHECK(!pd->inst && pd->verts && pd->nverts <= 2048u && pd->nidx <= 6144u && pd->nidx % 3u == 0u);
+                for (u32 k = 0; k < pd->nidx; k++) TCHECK(pd->idx[k] < pd->nverts);
+                if (pd->nverts > drawn_max) drawn_max = pd->nverts;
             }
         osk_res_update();
     }
     osk_frame_next();
-    TCHECK(drawn_max == 1024u); // the slab did fill
+    TCHECK(drawn_max > 2000u); // it did fill
     TCHECK(!g_guard_hit);
     std::printf("ribbon: drawn max %u, guard %s\n", drawn_max, g_guard_hit ? "HIT" : "intact");
     osk_particles_menu_shutdown();
@@ -183,6 +186,67 @@ static void menu_alpha_follows() {
     osk_particles_menu_shutdown();
 }
 
+// An impact of 0.1 s: one slow frame may be longer than that, and it shows something all the same.
+static void short_life_slow_frame() {
+    std::vector<u8> pl = make_payload(0, 40.f, 8.f, 30.f);
+    OskParticlesConfig c;
+    osk_particles_default_config(&c);
+    TCHECK(osk_particles_init(&c, pl.data(), (u32)pl.size()) == OSK_OK);
+    const f32 w[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    OskFrameView v = make_view(0, -600, 100, 1.5707963f, 0);
+    OskDrawItem items[16];
+    OskDrawList dl{};
+    dl.items = items, dl.capacity = 16;
+    const OskFxId id = osk_particles_fx_start(kKey, w, 0.1f);
+    TCHECK(id);
+    u32 births = 0;
+    for (int f = 0; f < 4; f++) {
+        osk_frame_next();
+        dl.count = 0;
+        osk_particles_frame(0.4f, &v, &dl);
+        births += osk_particles_stats()->births;
+        osk_res_update();
+    }
+    TCHECK(births >= 1 && births <= 3); // 0.1 s of 30 a second at most
+    std::printf("short life: %u births\n", births);
+    osk_particles_shutdown();
+}
+
+// A ribbon whose particle hardly moves, pushed about at random: its bits must not lie all ways (a star).
+static void ribbon_turns_little() {
+    std::vector<u8> pl = make_payload(OSK_PSYS_F_STRIP, 0.f, 10.f, 5.f);
+    OskPsysEmitter *e = (OskPsysEmitter *)(pl.data() + 112);
+    e->speed_var = 0.f, e->turbulence = 900.f;
+    TCHECK(osk_particles_menu_init(pl.data(), (u32)pl.size()) == OSK_OK);
+    const f32 w[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    OskFrameView v = make_view(0, -600, 100, 1.5707963f, 0);
+    OskDrawItem items[16];
+    OskDrawList dl{};
+    dl.items = items, dl.capacity = 16;
+    u32 seen = 0, back = 0;
+    for (int f = 0; f < 60; f++) {
+        osk_frame_next();
+        dl.count = 0;
+        osk_particles_menu_frame(kKey, w, 1.f, 1.f, 1.f / 60.f, &v, &dl);
+        for (u32 i = 0; i < dl.count; i++) {
+            const OskParticleDraw *pd = dl.items[i].particles;
+            if (!pd || !pd->verts) continue;
+            const OskSynthVert *q = (const OskSynthVert *)pd->verts;
+            for (u32 t = 0; t + 5 < pd->nidx; t += 6) { // w w+1 v v w+1 v+1
+                const OskSynthVert *a = q + pd->idx[t], *b = q + pd->idx[t + 2];
+                f32 dot = 0.f;
+                for (int k = 0; k < 3; k++) dot += (f32)(a[0].pos[k] - a[1].pos[k]) * (f32)(b[0].pos[k] - b[1].pos[k]);
+                seen++, back += dot < 0.f;
+            }
+        }
+        osk_res_update();
+    }
+    TCHECK(seen > 1000u);
+    TCHECK(back == 0u);
+    std::printf("ribbon: %u bits, %u turned round\n", seen, back);
+    osk_particles_menu_shutdown();
+}
+
 int main() {
     osk_frame_init(nullptr, 0);
     MockGpu gpu;
@@ -193,7 +257,9 @@ int main() {
     TCHECK(osk_res_init(&rc) == OSK_OK);
     osk_particles_set_enable_query(always_enabled);
 
+    short_life_slow_frame();
     ribbon_overflow();
+    ribbon_turns_little();
     menu_alpha_follows();
 
     osk_res_update();

@@ -18,7 +18,9 @@
 #include "core/log.h"
 #include "core/mem.h"
 #include "core/profile.h"
+#include "game/rec_check.h"
 #include "game/rec_lookup.h"
+#include "script/script_check.h"
 
 #define MAX_HELD 64
 /* (Q2) held tables: records 16 + scripts 2 (+ T-QUEST quest_ai 8) */
@@ -55,7 +57,8 @@ static struct { const OskPakEntry *e; void *p; } g_keep[MAX_HELD];
 static u32 g_nkeep;
 static void *g_magic[3]; /* build_magic_index */
 
-static void *read_entry(OskPak *pak, u64 key, u32 *size) {
+/* `is_table`: a record table; NULL (as if the pak did not have it) when the file is damaged. Looked at once, when it is read. */
+static void *read_kept(OskPak *pak, u64 key, u32 *size, int is_table) {
     const OskPakEntry *e = pak ? osk_pak_find(pak, key) : NULL;
     if (!e) return NULL;
     for (u32 i = 0; i < g_nkeep; i++)
@@ -69,8 +72,14 @@ static void *read_entry(OskPak *pak, u64 key, u32 *size) {
         free(p);
         return NULL;
     }
-    osk_mem_track(OSK_MEM_SCRIPT, (ptrdiff_t)e->size);
-    G.held_bytes += e->size;
+    if (is_table && !osk_rec_table_check(p, e->size)) {
+        OSK_LOGE("quest: a table of %s is damaged (%08x, %u bytes)", osk_pak_path(pak), (unsigned)(e->size >= 12u ? ((const u32 *)p)[2] : 0u), (unsigned)e->size);
+        free(p);
+        p = NULL; /* kept as missing: not read again and again */
+    } else {
+        osk_mem_track(OSK_MEM_SCRIPT, (ptrdiff_t)e->size);
+        G.held_bytes += e->size;
+    }
     if (size) *size = e->size;
     if (g_nkeep < MAX_HELD) {
         g_keep[g_nkeep].e = e;
@@ -78,13 +87,12 @@ static void *read_entry(OskPak *pak, u64 key, u32 *size) {
     }
     return p;
 }
-
-static void *table(u32 fourcc) {
-    return read_entry(G.rec, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0), NULL);
-}
+static void *read_entry(OskPak *pak, u64 key, u32 *size) { return read_kept(pak, key, size, 0); }
+static void *read_table(OskPak *pak, u32 fourcc) { return read_kept(pak, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0), NULL, 1); }
+static void *table(u32 fourcc) { return read_table(G.rec, fourcc); }
 const void *osk_quest_app_table(u32 fourcc) { return G.rec ? table(fourcc) : NULL; }
 static void *ai_table(u32 fourcc) {
-    return read_entry(G.ai, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0), NULL);
+    return read_table(G.ai, fourcc);
 }
 
 /* T-QUEST6: magic data the quest system needs, without holding the MGEF / SPEL / SHOU tables (~1 MB):
@@ -102,7 +110,7 @@ static u8 *read_temp(u32 fourcc) {
     const OskPakEntry *e = G.rec ? osk_pak_find(G.rec, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, fourcc, 0)) : NULL;
     if (!e || e->size < sizeof(OskRecTableHeader)) return NULL;
     u8 *p = (u8 *)malloc(e->size);
-    if (p && osk_pak_read_sync(G.rec, e, 0, p, e->size) != (s64)e->size) { free(p); p = NULL; }
+    if (p && (osk_pak_read_sync(G.rec, e, 0, p, e->size) != (s64)e->size || !osk_rec_table_check(p, e->size))) { free(p); p = NULL; }
     return p;
 }
 static const void *trow(const u8 *t, u32 key) { return t ? osk_rec_find(t, key) : NULL; }
@@ -280,7 +288,7 @@ static void build_magic_index(void **kw_out, void **summ_out, void **sfx_out) {
 /* Two tables of records.osk of which the game needs a few rows all the time (the bounds of what can be used or broken,
  * the references only their activate parent may use) and the rest never: read once, kept as small tables of the same
  * layout. kept over a New Game, like the magic index. */
-static void *g_small[4]; /* OBND, RSUB (XAPD), FSUB (EAMT), FSUB (TWAT) */
+static void *g_small[7]; /* OBND, RSUB (XAPD), FSUB (EAMT), FSUB (TWAT), FSUB (NAM0 of locations), RSUB (XOWN), FSUB (KWDA) */
 static void *small_table(const u8 *t, const void *const *any, u32 nany, const void *bind, u32 tag) {
     if (!t) return NULL;
     const OskRecTableHeader *h = (const OskRecTableHeader *)t;
@@ -308,6 +316,7 @@ static void *small_table(const u8 *t, const void *const *any, u32 nany, const vo
             if (tag) { /* 'RSUB': the rows with that field set, and of them only it */
                 const u32 *v = osk_rec_fsub(t, keys[i], tag, OSK_FSUB_NO_SCOPE, 0);
                 if (!v || !(tag == OSK_FOURCC('X', 'A', 'P', 'D') ? *v & 1u : *v)) continue; /* (XAPD: its flag) */
+                if (nany && !(any[0] && osk_rec_find(any[0], keys[i]))) continue; /* (another record's field of that name) */
                 if (pass) {
                     const OskRecFsubEntry e = {tag, OSK_FSUB_NO_SCOPE, 0, *v};
                     const OskRecFsub f = {{n, 1}};
@@ -321,6 +330,45 @@ static void *small_table(const u8 *t, const void *const *any, u32 nany, const vo
                 if (pass) memcpy(out + o.rows_offset + (size_t)n * row, r, row);
             }
             if (pass) memcpy(out + o.keys_offset + n * 4u, &keys[i], 4u);
+            n++;
+        }
+    }
+    return out;
+}
+
+/* The keywords of furniture and activators ('FSUB' KWDA), as small_table keeps one field: all of theirs. */
+static void *keyword_table(const u8 *t) {
+    const OskRecTableHeader *h = (const OskRecTableHeader *)t;
+    const u32 *keys = (const u32 *)(t + h->keys_offset);
+    OskRecTableHeader o = *h;
+    u8 *out = NULL;
+    u32 n = 0, ne = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass) {
+            o.count = n;
+            o.keys_offset = (u32)sizeof o;
+            o.rows_offset = (o.keys_offset + n * 4u + 15u) & ~15u;
+            o.lists_offset = (o.rows_offset + n * (u32)sizeof(OskRecFsub) + 15u) & ~15u;
+            o.lists_count = ne * 3u;
+            const size_t bytes = o.lists_offset + (size_t)o.lists_count * 4u;
+            if (!n || !(out = (u8 *)calloc(1, bytes))) return NULL;
+            memcpy(out, &o, sizeof o);
+            osk_mem_track(OSK_MEM_SCRIPT, (ptrdiff_t)bytes);
+            G.held_bytes += bytes;
+            n = ne = 0;
+        }
+        for (u32 i = 0; i < h->count; i++) {
+            const OskRecFsub *r = (const OskRecFsub *)(t + h->rows_offset) + i;
+            const OskRecFsubEntry *e = (const OskRecFsubEntry *)osk_rec_list(t, r->entries, 3);
+            const u32 first = ne;
+            for (u32 k = 0; e && k < r->entries.count; k++) {
+                if (e[k].tag != OSK_FOURCC('K', 'W', 'D', 'A') || e[k].scope != OSK_FSUB_NO_SCOPE) continue;
+                if (pass) memcpy(out + o.lists_offset + (size_t)ne * sizeof *e, &e[k], sizeof *e);
+                ne++;
+            }
+            if (ne == first) continue;
+            const OskRecFsub f = {{first, ne - first}};
+            if (pass) memcpy(out + o.rows_offset + (size_t)n * sizeof f, &f, sizeof f), memcpy(out + o.keys_offset + n * 4u, &keys[i], 4u);
             n++;
         }
     }
@@ -552,6 +600,8 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     void *index = read_entry(G.scr, osk_scr_index_key(), &isz);
     void *bind = read_entry(G.scr, osk_scr_bindings_key(), &bsz);
     if (!index || !bind) { OSK_LOGW("quest: scripts.osk has no index/bindings"); return OSK_ERR_FORMAT; }
+    const char *bad = osk_scr_check_bindings(bind, bsz);
+    if (bad) { OSK_LOGE("quest: scripts.osk is damaged (bindings: %s), quests disabled", bad); return OSK_ERR_FORMAT; }
     OskQuestConfig qc;
     osk_quest_default_config(&qc);
     qc.tables.qust = table(OSK_FOURCC('Q', 'U', 'S', 'T'));
@@ -561,8 +611,10 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     qc.tables.fdir = table(OSK_FOURCC('F', 'D', 'I', 'R'));
     qc.tables.npc = table(OSK_FOURCC('N', 'P', 'C', '_'));
     qc.tables.lvln = table(OSK_FOURCC('L', 'V', 'L', 'N')); /* issue #22: 45 KB */
+    qc.tables.agro = table(OSK_FOURCC('A', 'G', 'R', 'O')); /* 2 KB */
     qc.tables.clas = table(OSK_FOURCC('C', 'L', 'A', 'S')); /* 6 KB */
     qc.tables.alvl = table(OSK_FOURCC('A', 'L', 'V', 'L')); /* 80 KB */
+    qc.tables.czon = table(OSK_FOURCC('C', 'Z', 'O', 'N')), qc.tables.eczn = table(OSK_FOURCC('E', 'C', 'Z', 'N'));
     qc.tables.fact = table(OSK_FOURCC('F', 'A', 'C', 'T'));
     qc.tables.strp = table(OSK_FOURCC('S', 'T', 'R', 'P'));
     /* Q2: conditions, dialogue, scenes, story manager (absent in older records.osk: features stay off) */
@@ -570,12 +622,14 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     qc.tables.qcnd = table(OSK_FOURCC('Q', 'C', 'N', 'D'));
     qc.tables.dial = table(OSK_FOURCC('D', 'I', 'A', 'L'));
     qc.tables.info = table(OSK_FOURCC('I', 'N', 'F', 'O'));
+    qc.tables.inso = table(OSK_FOURCC('I', 'N', 'S', 'O')); /* optional (records v13) */
     qc.tables.scen = table(OSK_FOURCC('S', 'C', 'E', 'N'));
     qc.tables.smnd = table(OSK_FOURCC('S', 'M', 'N', 'D'));
     qc.tables.vtyp = table(OSK_FOURCC('V', 'T', 'Y', 'P'));
     qc.tables.strd = table(OSK_FOURCC('S', 'T', 'R', 'D'));
     qc.tables.flst = table(OSK_FOURCC('F', 'L', 'S', 'T')); /* T-QUEST3 (newer records.osk) */
     qc.tables.xapr = table(OSK_FOURCC('X', 'A', 'P', 'R')); /* T-QUEST7 (newer records.osk; absent: levers move nothing) */
+    qc.tables.xlrt = table(OSK_FOURCC('X', 'L', 'R', 'T')); /* optional (records v14) */
     qc.tables.scax = table(OSK_FOURCC('S', 'C', 'A', 'X')); /* optional (records.osk from 2026-12-13) */
     qc.tables.race = table(OSK_FOURCC('R', 'A', 'C', 'E')); /* issue #4: the player's voice type (optional) */
     qc.tables.xloc = table(OSK_FOURCC('X', 'L', 'O', 'C')); /* T-QUEST7 (newer records.osk; absent: slice cells only) */
@@ -590,10 +644,14 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
         if (t && ((const OskRecTableHeader *)t)->row_size == sizeof(OskRecFsub)) {
             g_small[2] = small_table(t, NULL, 0, NULL, OSK_FOURCC('E', 'A', 'M', 'T'));
             g_small[3] = small_table(t, NULL, 0, NULL, OSK_FOURCC('T', 'W', 'A', 'T'));
+            g_small[4] = small_table(t, &qc.tables.lctn, 1, NULL, OSK_FOURCC('N', 'A', 'M', '0'));
+            g_small[6] = keyword_table(t);
         }
         free(t);
     }
     qc.tables.fsub = g_small[3];
+    qc.tables.horse_marker = g_small[4];
+    qc.tables.fkwd = g_small[6];
     if (!qc.tables.qust) { OSK_LOGW("quest: records.osk has no QUST table (re-run osk-records)"); return OSK_ERR_FORMAT; }
     /* T-QUEST: AI packages, triggers, doors (osk-questai). Absent: packages do not run (Q2 behaviour). */
     snprintf(path, sizeof path, "%squest_ai.osk", cfg->data_root);
@@ -603,6 +661,8 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
         qc.tables.aicn = ai_table(OSK_FOURCC('A', 'I', 'C', 'N'));
         qc.tables.furn = ai_table(OSK_FOURCC('F', 'U', 'R', 'N')); /* T-QUEST8: optional */
         qc.tables.actv = ai_table(OSK_FOURCC('A', 'C', 'T', 'V')); /* T-QUEST8: optional */
+        qc.tables.ncut = ai_table(OSK_FOURCC('N', 'C', 'U', 'T')); /* optional */
+        qc.tables.trkw = ai_table(OSK_FOURCC('T', 'R', 'K', 'W')); /* optional */
         qc.tables.dest = ai_table(OSK_FOURCC('D', 'E', 'S', 'T')); /* T-QUEST8: optional */
         qc.tables.smhr = ai_table(OSK_FOURCC('S', 'M', 'H', 'R')); /* T-QUEST8: optional */
         qc.tables.rakw = ai_table(OSK_FOURCC('R', 'A', 'K', 'W')); /* T-QUEST8: optional */
@@ -623,9 +683,9 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
         snprintf(path, sizeof path, "%sdoors.osk", cfg->data_root);
         OskPak *doors = osk_pak_mount(path); /* its meshes too */
         if (doors) {
-            qc.tables.dran = read_entry(doors, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, OSK_FOURCC('D', 'R', 'A', 'N'), 0), NULL);
-            qc.tables.drop = read_entry(doors, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, OSK_FOURCC('D', 'R', 'O', 'P'), 0), NULL);
-            qc.tables.dxap = read_entry(doors, osk_synth_key(OSK_ASSET_RECORDS, OSK_REC_KIND_TABLE, OSK_FOURCC('D', 'X', 'A', 'P'), 0), NULL);
+            qc.tables.dran = read_table(doors, OSK_FOURCC('D', 'R', 'A', 'N'));
+            qc.tables.drop = read_table(doors, OSK_FOURCC('D', 'R', 'O', 'P'));
+            qc.tables.dxap = read_table(doors, OSK_FOURCC('D', 'X', 'A', 'P'));
         }
         if (!g_small[0]) {
             const void *const used[2] = {qc.tables.actv, qc.tables.dest};
@@ -633,11 +693,15 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
             if (t && ((const OskRecTableHeader *)t)->row_size == sizeof(OskRecObnd)) g_small[0] = small_table(t, used, 2, bind, 0);
             free(t);
             t = read_temp(OSK_FOURCC('R', 'S', 'U', 'B'));
-            if (t && ((const OskRecTableHeader *)t)->row_size == sizeof(OskRecFsub)) g_small[1] = small_table(t, NULL, 0, NULL, OSK_FOURCC('X', 'A', 'P', 'D'));
+            if (t && ((const OskRecTableHeader *)t)->row_size == sizeof(OskRecFsub)) {
+                g_small[1] = small_table(t, NULL, 0, NULL, OSK_FOURCC('X', 'A', 'P', 'D'));
+                g_small[5] = small_table(t, NULL, 0, NULL, OSK_FOURCC('X', 'O', 'W', 'N'));
+            }
             free(t);
         }
         qc.tables.obnd = g_small[0];
         qc.tables.rsub = g_small[1];
+        qc.tables.actor_owner = g_small[5];
     } else OSK_LOGI("quest: no quest_ai.osk in the data root (AI packages, trigger volumes off)");
 
     G.vm_mem_size = (size_t)(cfg->vm_mem_kb ? cfg->vm_mem_kb : 4096) << 10;
@@ -736,6 +800,9 @@ void osk_quest_shutdown(void) {
     if (G.ok && G.updates) {
         OskQuestQ2Stats q2;
         osk_quest_q2_stats(G.qs, &q2);
+        OskScriptStats ss;
+        osk_script_stats(G.vm, &ss);
+        OSK_LOGI("script: %u threads at the end (%u waiting), %u at most", ss.stacks_live, ss.stacks_waiting, ss.stacks_peak);
         OSK_LOGI("quest: updates %llu avg %.1f us peak %u us, over 1 ms %u, over 2 ms %u | starts deferred %u (most updates %u, "
                  "longest fills %u us, longest slice %u us)", (unsigned long long)G.updates, (double)G.sum_us / (double)G.updates,
                  G.peak_us, G.over1ms, G.over2ms, q2.starts_deferred, q2.start_updates_max, q2.start_us_max, q2.start_run_us_max);
@@ -757,4 +824,31 @@ void osk_quest_shutdown(void) {
         }
     memset(&g_cst, 0, sizeof g_cst); /* the tables and classes stay (g_keep, g_cls) */
     memset(&G, 0, sizeof G);
+}
+
+/* The app is ending and unmounts the paks: what was kept of them goes too. g_keep knows a table by where its entry stood:
+ * started again in the same process (tests), another table's entry could stand there. */
+void osk_quest_app_forget(void) {
+    for (u32 i = 0; i < g_nkeep; i++) {
+        if (g_keep[i].p) osk_mem_track(OSK_MEM_SCRIPT, -(ptrdiff_t)g_keep[i].e->size);
+        free(g_keep[i].p);
+    }
+    memset(g_keep, 0, sizeof g_keep);
+    g_nkeep = 0;
+    for (u32 i = 0; g_cls && i < CLS_CAP; i++) {
+        if (g_cls[i].state == CE_PENDING) return; /* a read that never ended still writes there */
+    }
+    for (u32 i = 0; g_cls && i < CLS_CAP; i++) {
+        if (g_cls[i].node) osk_mem_track(OSK_MEM_SCRIPT, -(ptrdiff_t)g_cls[i].node->size);
+        free(g_cls[i].node);
+    }
+    if (g_cls) osk_mem_track(OSK_MEM_SCRIPT, -(ptrdiff_t)(CLS_CAP * sizeof(ClassEnt)));
+    free(g_cls);
+    g_cls = NULL;
+    while (g_classes) {
+        ClassNode *n = g_classes->next;
+        osk_mem_track(OSK_MEM_SCRIPT, -(ptrdiff_t)g_classes->size);
+        free(g_classes);
+        g_classes = n;
+    }
 }

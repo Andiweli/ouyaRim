@@ -1,7 +1,10 @@
 /* inc_effect2_pal_frag.cg - specialized branchless palette-colour effect fragment. Not a program.
  * Pairs with effect2_pal_v / particle2_pal_v (inc_effect2_pal_vert.cg).
  * Options: OSK_PAL_ALPHA  alpha also comes from uPalette (OSK_MAT_PALETTE_ALPHA).
- *          OSK_ADDITIVE   additive blending (no fog add, no >1 alpha-blend rescale). */
+ *          OSK_ADDITIVE   additive blending (no fog add).
+ *          OSK_SUM        the same where no colour gets far above 1 and the grade takes little (GfxSubDraw.program_sum): the light
+ *                         already times its opacity, for a blend of ONE, ONE. Half the instructions: a dragon's breath into
+ *                         one's face lies over the picture four to six times. */
 #include "inc_common.cg"
 
 half4 main(float2 vUV : TEXCOORD0, half4 vMul : TEXCOORD1, half4 vAdd : TEXCOORD2,
@@ -15,12 +18,22 @@ half4 main(float2 vUV : TEXCOORD0, half4 vMul : TEXCOORD1, half4 vAdd : TEXCOORD
 #else
     half a = b.a * vMul.a;
 #endif
-#ifdef OSK_ADDITIVE
-    return half4(osk_grade(p * vMul.rgb), a);
+#ifdef OSK_SUM
+    return half4(osk_grade(p * vMul.rgb * a), (half)0.0);
+#elif defined(OSK_ADDITIVE)
+    /* The game adds the light first and grades the sum. A strong contrast (a word wall's: 3) takes far more from the sum than a dark
+     * picture has, so it takes the rest from the light: only its strongest colour gets through. Several layers lie over each
+     * other there and each would pay for all: a fifth, by the original's pictures. Nothing in an ordinary place. */
+    half3 less = min(vAdd.rgb * (half)0.2 + (half)0.05, (half)0.0) / max(a, (half)0.05);
+    return osk_added(max(osk_grade(p * vMul.rgb + less), (half)0.0), a);
 #else
     half3 c = osk_grade(p * vMul.rgb + vAdd.rgb);
+#ifdef OSK_OVER
+    return OSK_OUT(c, a);
+#else
     half over = max((half)1.0, max(c.r, max(c.g, c.b)));
     half inv_over = (half)1.0 / over;
     return half4(c * inv_over, saturate(a * over));
+#endif
 #endif
 }

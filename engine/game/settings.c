@@ -11,6 +11,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "game/collision.h"
 #include "game/game_math.h"
 
 void osk_game_settings_defaults(OskGameSettings *s) {
@@ -19,8 +20,15 @@ void osk_game_settings_defaults(OskGameSettings *s) {
     s->move[OSK_MOVE_DEFAULT] = (OskMoveSpeeds){ 80.09f, 370, 79.75f, 370, 80.1f, 370, 71.93f, 205.25f };
     s->move[OSK_MOVE_SPRINT] = (OskMoveSpeeds){ 0, 0, 0, 0, 500, 500, 270.84f, 270.84f };
     s->move[OSK_MOVE_SNEAK] = (OskMoveSpeeds){ 41.44f, 200, 41.44f, 200, 47.2f, 222, 43.38f, 150 };
-    /* Swimming MOVT NPC_Swimming_MT: distinctly slower than land run speed */
-    s->move[OSK_MOVE_SWIM] = (OskMoveSpeeds){ 64.0f, 128.0f, 64.0f, 128.0f, 80.0f, 160.0f, 64.0f, 120.0f };
+    s->move[OSK_MOVE_SWIM] = s->move[OSK_MOVE_DEFAULT]; /* (the same numbers in NPC_Swimming_MT) */
+    s->move[OSK_MOVE_1H] = (OskMoveSpeeds){ 80.09f, 370, 79.75f, 370, 80.1f, 370, 45.45f, 205.25f };
+    s->move[OSK_MOVE_MAGIC] = (OskMoveSpeeds){ 80.09f, 370, 79.75f, 370, 80.1f, 370, 71.93f, 170.84f };
+    s->move[OSK_MOVE_ATTACK] = (OskMoveSpeeds){ 80.09f, 288, 79.75f, 288, 80.1f, 288, 71.93f, 205.25f };
+    s->move[OSK_MOVE_ATTACK_2H] = (OskMoveSpeeds){ 87.71f, 134.94f, 87.71f, 134.94f, 75.78f, 180.31f, 75.43f, 104.72f };
+    s->move[OSK_MOVE_BOW] = (OskMoveSpeeds){ 76.81f, 115, 74.89f, 115, 120, 135, 65.11f, 98 };
+    s->move[OSK_MOVE_BOW_RANGER] = (OskMoveSpeeds){ 76.81f, 370, 74.89f, 370, 120, 370, 65.11f, 205.25f };
+    s->move[OSK_MOVE_BLOCK] = (OskMoveSpeeds){ 81, 81, 81, 81, 81, 81, 71, 71 };
+    s->move[OSK_MOVE_BLOCK_RUNNER] = (OskMoveSpeeds){ 81, 370, 81, 370, 81, 370, 71, 205.25f };
     s->speed_mult = 1.0f;
     s->walk_tilt = 0.65f;        /* [ASSUMED] */
     s->stick_deadzone = 0.2f;    /* [ASSUMED] */
@@ -43,10 +51,11 @@ void osk_game_settings_defaults(OskGameSettings *s) {
     s->eye_height = 118.0f;      /* [ASSUMED] */
     s->sneak_eye_height = 80.0f; /* [ASSUMED] */
     s->step_height = 32.0f;      /* [ASSUMED] */
-    s->max_slope = GM_DEG(50.0f);/* [ASSUMED] */
+    s->max_slope = GM_DEG(47.0f);/* measured in the original: hillsides of 46.8 degrees are run up at full speed, one of 47.6 not at all (short
+                                  * steeper faces: bump_hit in player.c) */
     s->skin = 0.5f;
 
-    s->swim_depth = 96.0f;       /* [ASSUMED] */
+    s->swim_depth = OSK_SWIM_SHARE * 128.0f;
     s->swim_rise_speed = 80.0f;  /* [ASSUMED] */
     s->breath_max = 20.0f;       /* Skyrim LE underwater breath before drowning */
     s->swim_breath_base = 10.f, s->swim_breath_mult = 0.2f, s->swim_breath_damage = 0.08f;
@@ -129,6 +138,11 @@ const char *osk_game_settings_gmst_name(u32 i) {
 void osk_game_settings_set_movt(OskGameSettings *s, OskMoveType type, const f32 sped[8]) {
     if ((unsigned)type >= OSK_MOVE_TYPE_COUNT) return;
     memcpy(&s->move[type], sped, 8 * sizeof(f32));
+}
+u32 osk_game_settings_movt_form(OskMoveType type) {
+    static const u32 k[OSK_MOVE_TYPE_COUNT] = {0x03580Du, 0x034D9Cu, 0x03580Bu, 0x036D42u, 0x069CD8u, 0x069CDBu,
+                                               0x0A0BC2u, 0x0CEDFCu, 0x03580Cu, 0x0EF542u, 0x035B4Cu, 0x0EF541u};
+    return (unsigned)type < OSK_MOVE_TYPE_COUNT ? k[type] : 0;
 }
 
 /* ------------------------------------------------------------------ Runtime Skyrim.ini / SkyrimPrefs.ini parser */

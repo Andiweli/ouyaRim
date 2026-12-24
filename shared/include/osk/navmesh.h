@@ -128,7 +128,8 @@ enum { OSK_FURN_ENTRY_FRONT = 1, OSK_FURN_ENTRY_BEHIND = 2, OSK_FURN_ENTRY_RIGHT
 enum {
     OSK_FURNF_DISABLED = 1u << 0,   /* initially disabled ref */
     OSK_FURNF_OWNED = 1u << 1,      /* XOWN / cell owner set (beds: NPC sleep there by ownership in the game) */
-    OSK_FURNF_NIF_MARKERS = 1u << 2 /* markers read from the NIF (else synthesised from the ref position) */
+    OSK_FURNF_NIF_MARKERS = 1u << 2, /* markers read from the NIF (else synthesised from the ref position) */
+    OSK_FURNF_NO_SANDBOX = 1u << 3  /* FURN FNAM "ignored by sandbox", or the reference's XIS2: only who is sent there uses it */
 };
 
 typedef struct OskNavFurn {

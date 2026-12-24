@@ -17,7 +17,6 @@
 static OskActorValues g_av[3];
 static f32 g_res[3][OSK_MAGIC_RES_COUNT];
 static u32 g_hits[3], g_kills[3], g_first[3];
-static f32 g_push[3];
 static u32 g_sounds, g_loops, g_stops;
 static f32 g_wall = 1e9f; /* static raycast: wall distance along +Y */
 static u32 g_perks[16], g_perk_n, g_staggers[3];
@@ -33,6 +32,7 @@ static void give_perk(u32 perk) {
 }
 
 static int idx_of(u32 id) { return id == 0 ? 0 : id == 0x1000 ? 1 : id == 0x2000 ? 2 : -1; }
+static u8 g_essential[3];
 static int t_target(void *u, u32 id, OskMagicTargetInfo *o) {
     (void)u;
     int i = idx_of(id);
@@ -40,6 +40,7 @@ static int t_target(void *u, u32 id, OskMagicTargetInfo *o) {
     o->av = &g_av[i];
     memcpy(o->resist, g_res[i], sizeof o->resist);
     o->dead = g_av[i].cur[0] <= 0.f;
+    o->essential = g_essential[i];
     return 1;
 }
 static void t_hit(void *u, u32 id, const OskMagicHitEvent *e) {
@@ -51,7 +52,6 @@ static void t_hit(void *u, u32 id, const OskMagicHitEvent *e) {
     g_first[i] += e->first;
     if (e->archetype == OSK_MGEF_ARCH_STAGGER) {
         g_staggers[i]++;
-        g_push[i] = sqrtf(e->push[0] * e->push[0] + e->push[1] * e->push[1]);
     }
 }
 static int t_ray(void *u, const f32 o[3], const f32 d[3], f32 len, f32 *t) {
@@ -70,7 +70,6 @@ static void reset_world(void) {
     memset(g_hits, 0, sizeof g_hits);
     memset(g_kills, 0, sizeof g_kills);
     memset(g_first, 0, sizeof g_first);
-    memset(g_push, 0, sizeof g_push);
     memset(g_staggers, 0, sizeof g_staggers);
     g_perk_n = 0;
     g_sounds = g_loops = g_stops = 0;
@@ -452,7 +451,6 @@ static void test_shout(void) {
     run(0.5f); /* wave front reaches 300 u in 0.2 s; the side actor at 984 u is outside the 15 deg cone */
     CHECK(g_hits[1] == 1 && g_hits[2] == 0);
     NEAR(g_av[1].cur[0], 98.f, 1e-3f);
-    NEAR(g_push[1], 0.75f * 50.f * 8.f, 0.5f);
     g_in.shout_held = 1; /* on cooldown: fizzles */
     run(0.1f);
     g_in.shout_held = 0;
@@ -989,8 +987,14 @@ static void test_parity_archetypes_and_save(void) {
     ward.effects[0] = (OskMagicEffect){.mgef = 0x13017, .archetype = OSK_MGEF_ARCH_ACCUMULATE_MAGNITUDE, .magnitude = 40.f};
     osk_magic_equip(&g_m, OSK_MAGIC_HAND_LEFT, &ward);
     g_in.held[0] = 1;
-    run(0.6f);
-    CHECK(g_m.ward_active && g_m.ward_power >= 39.f);
+    run(0.5f); /* 40 a second, up to 1.3 times that (TESV.exe 0x6545a0, 0x59c000) */
+    CHECK(g_m.ward_active && g_m.ward_power > 19.f && g_m.ward_power < 21.5f);
+    run(1.f);
+    NEAR(g_m.ward_power, 52.f, 1e-2f);
+    osk_magic_ward_absorb(&g_m, 12.f, NULL, NULL);
+    run(0.4f);
+    NEAR(g_m.ward_power, 40.f, 1e-2f); /* struck: it waits half a second */
+    run(0.02f);
     int broke = 0;
     f32 mp_gain = 0.f;
     NEAR(osk_magic_ward_absorb(&g_m, 25.f, &broke, &mp_gain), 0.f, 1e-2f);
@@ -1077,6 +1081,166 @@ static void test_summon_lifecycle(void) {
     CHECK(g_summon_off == 1);
 }
 
+/* Fire Rune (0005DB90): it flies straight, lies where it meets something, leaves its mark there, waits for a foe, hurts all
+ * about it when one comes, and a second one takes the first one's place. */
+static int t_foe(void *u, u32 caster, u32 id) { (void)u; return !caster && id == 0x1000; }
+/* A spell on oneself whose effect has an explosion of its own (Fire Storm) goes off where the caster stands, once. */
+static u32 g_bursts;
+static f32 g_burst_at[3];
+static void t_burst(void *u, const OskMagicSpell *s, u32 caster, const f32 feet[3]) {
+    (void)u;
+    CHECK(s && caster == 0);
+    g_bursts++, memcpy(g_burst_at, feet, sizeof g_burst_at);
+}
+static void cast_right(void) {
+    g_in.held[1] = 1;
+    run(0.6f);
+    g_in.held[1] = 0;
+    run(OSK_MAGIC_SPELLFIRE_AIMED + 1.f);
+}
+static u32 runes_live(const OskMagicRune **r) {
+    u32 n = 0;
+    for (u32 i = 0; i < OSK_MAGIC_MAX_RUNES; i++) if (g_m.rune[i].live) n++, *r = &g_m.rune[i];
+    return n;
+}
+static void test_burst(void) {
+    for (int own = 0; own < 2; own++) {
+        OskMagicSpell s;
+        make_firebolt(&s);
+        s.delivery = OSK_DELIVERY_SELF, s.base_cost = 5.f, s.expl_own = (u8)own;
+        setup();
+        g_m.hooks.burst = t_burst, g_bursts = 0;
+        g_in.caster_pos[0] = 40.f;
+        osk_magic_equip(&g_m, OSK_MAGIC_HAND_RIGHT, &s);
+        cast_right();
+        CHECK(g_bursts == (u32)own);
+        if (own) NEAR(g_burst_at[0], 40.f, 0.5f);
+    }
+}
+/* Who is protected dies of the player's spells only, who is essential of nobody's (Vokun's fireballs killed Anska). */
+static void test_protected(void) {
+    for (int kind = 0; kind < 3; kind++)
+        for (u32 by = 0; by < 2; by++)
+            for (int lasting = 0; lasting < 2; lasting++) {
+                OskMagicSpell s;
+                make_firebolt(&s);
+                s.effect_count = 1, s.effects[0] = fx_value(0x13CA9, OSK_AVI_HEALTH, 300.f, lasting ? 5.f : 0.f, 1, 41);
+                setup();
+                g_essential[1] = (u8)kind;
+                osk_magic_apply_spell_from(&g_m, &s, by ? 0x2000u : 0u, 0x1000, 1.f, g_in.caster_pos, NULL, 1);
+                for (int i = 0; i < 90; i++) osk_magic_update(&g_m, &g_in);
+                const int dies = kind == 0 || (kind == 2 && !by);
+                CHECK((g_kills[1] > 0) == dies);
+                CHECK((g_av[1].cur[0] > 0.f) == !dies);
+            }
+    g_essential[1] = 0;
+}
+static void test_runes(void) {
+    OskMagicSpell s;
+    make_firebolt(&s);
+    s.form_id = 0x5DB90, s.base_cost = 5.f, s.proj.type = OSK_PROJ_LOBBER, s.proj.proximity = 150.f, s.proj.blast = 250.f;
+    setup();
+    g_m.hooks.foe = t_foe;
+    g_wall = 700.f;
+    OskCombatCapsule c[2] = {{{900.f, 700.f, 0.f}, 30.f, 120.f, 1}, {{200.f, 640.f, 0.f}, 30.f, 120.f, 2}}; /* the foe far off, a friend by it */
+    const u32 ids[2] = {0x1000, 0x2000};
+    osk_magic_set_targets(&g_m, c, ids, 2);
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_RIGHT, &s);
+    cast_right();
+    const OskMagicRune *r = NULL;
+    CHECK(runes_live(&r) == 1 && r->spell == &s && r->caster == 0);
+    if (r) NEAR(r->pos[1], 700.f, 20.f);
+    CHECK(g_hits[1] == 0 && g_hits[2] == 0);
+    const u32 first = r ? r->serial : 0;
+    cast_right(); /* iMaxPlayerRunes 1 */
+    CHECK(runes_live(&r) == 1 && r->serial != first);
+    run(3.f);
+    CHECK(runes_live(&r) == 1 && g_hits[2] == 0); /* a friend does not set it off */
+    c[0].feet[0] = 100.f;
+    osk_magic_set_targets(&g_m, c, ids, 2);
+    run(0.1f);
+    CHECK(runes_live(&r) == 0 && g_hits[1] >= 1 && g_hits[2] >= 1); /* but is hurt by it too */
+}
+
+/* What casting teaches (TESV.exe 0x4098a0, 0x656a30, 0x664740, 0x6ec6a0). */
+static f32 g_xp[5];
+static void t_skill(void *u, s16 av, f32 xp) { (void)u; CHECK(av >= 18 && av <= 22); g_xp[av - 18] += xp; }
+static f32 taught(int k) { const f32 x = g_xp[k]; g_xp[k] = 0.f; return x; }
+static void test_teaching(void) {
+    setup();
+    g_m.hooks.skill_use = t_skill;
+    OskMagicSpell s;
+    make_firebolt(&s);
+    s.effects[0].skill = 20, s.effects[0].xp = 41.4f;
+    const f32 at[3] = {0.f, 0.f, 0.f};
+    /* once for every one it hits, also when dual cast; a shout, a power or a staff teaches nothing */
+    CHECK(osk_magic_apply_spell(&g_m, &s, 0x1000, 1.f, at, NULL, 1));
+    NEAR(taught(2), 41.4f, 1e-3f);
+    osk_magic_apply_spell(&g_m, &s, 0x1000, 2.2f, at, NULL, 1);
+    NEAR(taught(2), 41.4f, 1e-3f);
+    s.type = OSK_SPEL_VOICE;
+    osk_magic_apply_spell(&g_m, &s, 0x2000, 1.f, at, NULL, 1);
+    s.type = OSK_SPEL_SPELL, s.staff = 1;
+    osk_magic_apply_spell(&g_m, &s, 0x2000, 1.f, at, NULL, 1);
+    NEAR(taught(2), 0.f, 1e-6f);
+    /* healing: the share that healed */
+    memset(&s, 0, sizeof s);
+    s.cast_type = OSK_CAST_FIRE_AND_FORGET, s.skill = 22, s.effect_count = 1;
+    s.effects[0] = fx_value(0x12FD2, 24, 50.f, 0.f, 0, -1);
+    s.effects[0].skill = 22, s.effects[0].xp = 73.9f;
+    osk_magic_apply_spell(&g_m, &s, 0, 1.f, at, NULL, 1);
+    NEAR(taught(4), 0.f, 1e-6f);
+    g_av[0].cur[0] = 90.f;
+    osk_magic_apply_spell(&g_m, &s, 0, 1.f, at, NULL, 1);
+    NEAR(taught(4), 73.9f * 0.2f, 1e-2f);
+    /* armour teaches when a fight starts while it lasts, once; muffling at once */
+    memset(&s, 0, sizeof s);
+    s.cast_type = OSK_CAST_FIRE_AND_FORGET, s.skill = 18, s.effect_count = 1;
+    s.effects[0] = fx_value(0x5AD5C, 39, 40.f, 60.f, 0, -1);
+    s.effects[0].archetype = OSK_MGEF_ARCH_PEAK_VALUE_MOD, s.effects[0].flags = OSK_MGEF_F_RECOVER;
+    s.effects[0].skill = 18, s.effects[0].xp = 103.8f;
+    osk_magic_apply_spell(&g_m, &s, 0, 1.f, at, NULL, 1);
+    run(1.f);
+    NEAR(taught(0), 0.f, 1e-6f);
+    g_in.in_combat = 1;
+    run(1.f);
+    NEAR(taught(0), 103.8f, 1e-2f);
+    g_in.in_combat = 0;
+    s.effects[0].av = 57; /* water breathing */
+    osk_magic_apply_spell(&g_m, &s, 0, 1.f, at, NULL, 1);
+    run(1.f);
+    NEAR(taught(0), 0.f, 1e-6f);
+    g_in.underwater = 1;
+    run(0.1f);
+    NEAR(taught(0), 103.8f, 1e-2f);
+    g_in.underwater = 0;
+    s.effects[0].av = 144, s.effects[0].skill = 21, s.effects[0].xp = 144.2f;
+    osk_magic_apply_spell(&g_m, &s, 0, 1.f, at, NULL, 1);
+    NEAR(taught(3), 144.2f, 1e-2f);
+    /* a summon that is gone before the fight taught nothing */
+    memset(&s, 0, sizeof s);
+    s.cast_type = OSK_CAST_FIRE_AND_FORGET, s.skill = 19, s.effect_count = 1;
+    s.effects[0] = (OskMagicEffect){.mgef = 0x640B4, .archetype = OSK_MGEF_ARCH_SUMMON, .assoc = 1, .duration = 2.f, .skill = 19, .xp = 37.7f};
+    osk_magic_apply_spell(&g_m, &s, 0, 1.f, at, NULL, 1);
+    run(2.5f);
+    g_in.in_combat = 1;
+    run(0.5f);
+    NEAR(taught(1), 0.f, 1e-6f);
+    osk_magic_apply_spell(&g_m, &s, 0, 1.f, at, NULL, 1);
+    run(0.1f);
+    NEAR(taught(1), 37.7f, 1e-2f);
+    /* a ward: 34.7 a second while it fills in a fight, nothing once it is full */
+    memset(&s, 0, sizeof s);
+    s.cast_type = OSK_CAST_CONCENTRATION, s.delivery = OSK_DELIVERY_SELF, s.is_ward = 1, s.skill = 22, s.effect_count = 1;
+    s.effects[0] = (OskMagicEffect){.mgef = 0x13017, .archetype = OSK_MGEF_ARCH_ACCUMULATE_MAGNITUDE, .av = 63, .magnitude = 40.f, .skill = 22, .xp = 34.7f};
+    osk_magic_equip(&g_m, OSK_MAGIC_HAND_LEFT, &s);
+    g_in.ready = 1, g_in.held[0] = 1;
+    run(3.f);
+    NEAR(taught(4), 34.7f * 1.3f, 0.7f);
+    g_in.held[0] = 0, g_in.in_combat = 0;
+    run(0.5f);
+}
+
 int main(void) {
     test_formulas();
     test_flames();
@@ -1091,7 +1255,11 @@ int main(void) {
     test_dual_cast_and_new_spells();
     test_parity_archetypes_and_save();
     test_summon_lifecycle();
+    test_protected();
+    test_runes();
+    test_burst();
     test_staff_and_npc_casts();
+    test_teaching();
     bench();
     printf("test_magic: OK\n");
     return 0;

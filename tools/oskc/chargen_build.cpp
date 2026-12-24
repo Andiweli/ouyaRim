@@ -261,21 +261,7 @@ struct Db {
             if (kv.second.rnam) kv.second.races = flst[kv.second.rnam];
         // UI words from the Interface translation file (UTF-16)
         std::vector<u8> tr;
-        if (read_file(o.data_dir + "/Interface/Translate_" + o.lang + ".txt", tr) ||
-            read_file(o.data_dir + "/Interface/translate_" + o.lang + ".txt", tr)) {
-            std::string line;
-            size_t i = (tr.size() >= 2 && tr[0] == 0xFF && tr[1] == 0xFE) ? 2 : 0;
-            for (; i + 1 < tr.size(); i += 2) {
-                u32 c = tr[i] | (tr[i + 1] << 8);
-                if (c == '\n') {
-                    size_t tab = line.find('\t');
-                    if (tab != std::string::npos) translate[line.substr(0, tab)] = line.substr(tab + 1);
-                    line.clear();
-                } else if (c != '\r') {
-                    line.push_back(c < 256 ? (char)c : '?');
-                }
-            }
-        }
+        if (oska::read_file_nocase(o.data_dir, "Interface/Translate_" + o.lang + ".txt", tr)) read_words(tr, translate);
         return true;
     }
 
@@ -614,6 +600,14 @@ bool chargen_build(const ChargenOptions &o, ChargenResult &out) {
                 for (u32 h : it->second.parts) add_part(h);
             }
         }
+    // a vampire of the race ("NordRaceVampire") keeps the head but for the eyes
+    std::map<u32, std::array<u32, 2>> vampire_eyes;
+    for (const RaceData *r : races)
+        for (auto &kv : db.races)
+            if (kv.second.edid == r->edid + "Vampire")
+                for (int s = 0; s < 2; s++)
+                    for (u32 h : kv.second.sex[s].head)
+                        if (db.parts.count(h) && db.parts[h].type == OSK_CG_HP_EYES) vampire_eyes[r->form][s] = h, add_part(h);
     // ---- models: unique meshes of the wanted parts + race skins ----
     std::map<std::string, ModelOut> models;
     for (u32 f : want_parts) {
@@ -885,6 +879,7 @@ bool chargen_build(const ChargenOptions &o, ChargenResult &out) {
         x.name = iw.str(r->name);
         x.desc = iw.str(r->desc);
         x.edid = iw.str(r->edid);
+        if (auto v = vampire_eyes.find(r->form); v != vampire_eyes.end()) x.vampire_eyes = iw.push({v->second[0], v->second[1]}) + 1;
         for (int s = 0; s < 2; s++) {
             const RaceSexData &rs = r->sex[s];
             OskCgRaceSex &xs = x.sex[s];

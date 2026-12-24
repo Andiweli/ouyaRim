@@ -80,7 +80,7 @@ done
 step "converters (universal: arm64 + x86_64, macOS 12+)"
 TOOLS="osk-records osk-script osk-questai osk-env osk-sky osk-tex osk-world osk-anim osk-ragdoll osk-skin osk-mesh
 osk-combatsnd osk-collision osk-physics osk-navmesh osk-navroute osk-chargen osk-audio osk-soundscape osk-doors osk-emittance osk-snow
-osk-effpal osk-particles osk-hud osk-oswz osk-skillsky osk-map osk-uirec osk-worldmap osk-lodsnow osk-occmesh osk-pvs
+osk-effpal osk-particles osk-castart osk-bodyfx osk-hud osk-oswz osk-skillsky osk-map osk-uirec osk-worldmap osk-lodsnow osk-occmesh osk-pvs
 osk-actorlod osk-textail osk-pakorder osk-bsa osk-nifdump"
 HB="$ROOT/build/release-host"
 cmake -S "$ROOT" -B "$HB" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
@@ -104,6 +104,7 @@ cp "$ROOT/scripts/convert_all.py" "$ROOT/scripts/convert_all.sh" "$ROOT/scripts/
 cp "$VPK" "$STAGE/OpenSKVita.vpk"
 cp "$ROOT/docs/INSTALL.md" "$STAGE/README.md"
 cp "$ROOT/CONTROLS.md" "$STAGE/CONTROLS.md"
+cp "$ROOT/LICENSE" "$STAGE/LICENSE"
 cp "$ROOT/third_party/meshoptimizer/LICENSE.md" "$STAGE/licenses/meshoptimizer.md"
 echo "$VERSION ($SHA)" > "$STAGE/VERSION"
 cat > "$STAGE/opensk-install" <<'SH'
@@ -180,6 +181,7 @@ if [ "$WINDOWS" = 1 ]; then
   cp "$VPK" "$WSTAGE/OpenSKVita.vpk"
   cp "$ROOT/docs/INSTALL.md" "$WSTAGE/README.md"
   cp "$ROOT/CONTROLS.md" "$WSTAGE/CONTROLS.md"
+  cp "$ROOT/LICENSE" "$WSTAGE/LICENSE"
   cp "$ROOT/third_party/meshoptimizer/LICENSE.md" "$WSTAGE/licenses/meshoptimizer.md"
   { echo "zlib $(sed -n 's/^#define ZLIB_VERSION "\(.*\)"/\1/p' "$WDEPS/include/zlib.h") (statically linked into the"
     echo "converters): Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler, zlib license, https://zlib.net/zlib_license.html"

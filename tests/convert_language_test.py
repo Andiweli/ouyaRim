@@ -34,7 +34,7 @@ done
 if [ -n "${out:-}" ]; then
   dir=$(dirname "$out")
   printf '%s' "$lang" > "$dir/records.osk"
-  for f in actor_records.osk actors_meshes_needed.txt actors_static_needed.txt; do echo x > "$dir/$f"; done
+  for f in actor_records.osk actors_meshes_needed.txt actors_static_needed.txt actors_variants.txt; do echo x > "$dir/$f"; done
 fi
 ''')
             stub.chmod(0o755)

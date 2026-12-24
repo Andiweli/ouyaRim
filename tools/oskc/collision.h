@@ -71,6 +71,7 @@ struct ColSoup {
         f32 inertia[3] = {0, 0, 0}; // diagonal of the havok inertia tensor, kg * unit^2 (body frame)
         f32 rot[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}; // body frame -> object space (rotation part)
         u32 material = 0;          // havok material CRC of its first triangle
+        f32 skin = 0;              // the largest convex radius of its box / convex shapes (units): all a flat one is thick
     };
     std::vector<Body> bodies;
     // phantoms (ColOptions::phantoms): bhkSimpleShapePhantom shapes / bhkAabbPhantom boxes, object space, not solid

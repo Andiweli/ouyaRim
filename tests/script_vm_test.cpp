@@ -1,8 +1,10 @@
 // Papyrus reader + compiler + VM tests on synthetic PEX bytes (owner S). No Bethesda data.
+#include "damage.h"
 #include "script_pex_builder.h"
 
 #include "oskc/pex.h"
 #include "oskc/script_compile.h"
+#include "script/script_check.h"
 #include "script/script_vm.h"
 
 #include <cmath>
@@ -619,6 +621,14 @@ static void test_vm(Env &e) {
     CHECK(var_i(e, in, "total") == 2);
     osk_script_run(e.vm, 0.2f, 0, 0);
     CHECK(var_i(e, in, "total") == 1002);
+    osk_script_run(e.vm, 1.0f, 0, 0);
+    CHECK(var_i(e, in, "total") == 1002);
+    // a quest that stops: its updates stop with it
+    osk_script_call(e.vm, in, nm(e, "StartTimer"), nullptr, 0);
+    osk_script_run(e.vm, 0, 0, 0);
+    CHECK(osk_script_has_timer(e.vm, 0x1000));
+    osk_script_drop_timers(e.vm, 0x1000);
+    CHECK(!osk_script_has_timer(e.vm, 0x1000));
     osk_script_run(e.vm, 1.0f, 0, 0);
     CHECK(var_i(e, in, "total") == 1002);
 
@@ -1253,6 +1263,49 @@ static void test_audit_fixes() {
         osk_script_vm_destroy(vm);
     }
 
+    // Threads that wait don't stop the others, however many there are (a long game: one for each townsperson who died)
+    for (int fixed = 0; fixed < 2; fixed++) {
+        std::vector<u8> mem(4u << 20), blob(1u << 20);
+        const auto create = [&](std::vector<u8> &m) {
+            OskScriptConfig cfg{};
+            cfg.mem = m.data(), cfg.mem_size = m.size();
+            cfg.max_instances = 64, cfg.max_strings = 256, cfg.max_arrays = 64, cfg.max_stacks = fixed ? 16 : 0;
+            cfg.load_class = [](void *u, u32 cid, u64, u32 *sz) -> const void * {
+                auto *k = (std::map<u32, std::vector<u8>> *)u;
+                auto it = k->find(cid);
+                return it == k->end() ? nullptr : (*sz = (u32)it->second.size(), it->second.data());
+            };
+            cfg.loader_user = &class_blobs;
+            return osk_script_vm_create(&cfg, index_bytes.data(), (u32)index_bytes.size());
+        };
+        OskScriptVM *vm = create(mem);
+        CHECK(vm != nullptr);
+        const OskScriptInst in = osk_script_instance_create(vm, 0x100, 0, osk_script_name(vm, "AuditScript"));
+        u32 n = 0;
+        for (u32 i = 0; i < 300; i++) n += osk_script_call(vm, in, osk_script_name(vm, "WaitOne"), nullptr, 0) != 0;
+        CHECK(n == (fixed ? 16u : 300u));
+        osk_script_run(vm, 0.f, 0, 0);
+        OskScriptStats st{};
+        osk_script_stats(vm, &st);
+        CHECK(st.stacks_waiting == n);
+        // a save holds them all
+        const u32 size = osk_script_save(vm, blob.data(), (u32)blob.size());
+        CHECK(size > 0);
+        std::vector<u8> mem2(4u << 20);
+        OskScriptVM *vm2 = create(mem2);
+        CHECK(osk_script_load(vm2, blob.data(), size) == OSK_OK);
+        osk_script_stats(vm2, &st);
+        CHECK(st.stacks_waiting == n && st.stacks_dropped_on_load == 0);
+        for (OskScriptVM *v : {vm, vm2}) {
+            for (u32 i = 0; i < 1300; i++) osk_script_run(v, 0.01f, 0, 0); // they end, and the memory of the further ones goes back
+            osk_script_stats(v, &st);
+            CHECK(st.stacks_live == 0);
+            const OskScriptInst k = osk_script_instance_find(v, 0x100, 0, osk_script_name(v, "AuditScript"));
+            CHECK(osk_script_call(v, k, osk_script_name(v, "WaitOne"), nullptr, 0) != 0);
+            osk_script_vm_destroy(v);
+        }
+    }
+
     // 2. Item 8: Array > 128 save/load round-trip (no stream corruption)
     {
         auto [vm, mem] = make_vm();
@@ -1441,6 +1494,8 @@ static void test_timers_and_clocks() {
              for (auto &f : fwd) add(f[0], {{"Float", "t"}}, {call(CALLMETHOD, {I(f[1]), I("self"), I("::n")}, {I("t")})});
              add("Stop", {}, {call(CALLMETHOD, {I("UnregisterForUpdate"), I("self"), I("::n")}, {})});
              add("StopGT", {}, {call(CALLMETHOD, {I("UnregisterForUpdateGameTime"), I("self"), I("::n")}, {})});
+             add("On", {{"Form", "who"}, {"Float", "t"}}, {call(CALLMETHOD, {I("RegisterForUpdate"), I("who"), I("::n")}, {I("t")})});
+             add("Off", {{"Form", "who"}}, {call(CALLMETHOD, {I("UnregisterForUpdate"), I("who"), I("::n")}, {})});
              add("Ask", {}, {call(CALLSTATIC, {I("Utility"), I("GetCurrentRealTime"), I("real")}, {}), call(CALLSTATIC, {I("Utility"), I("IsInMenuMode"), I("menu")}, {})});
              t.states.push_back(s);
              v.push_back(t);
@@ -1501,6 +1556,28 @@ static void test_timers_and_clocks() {
     for (int i = 0; i < 3; i++) clock(1.01);
     CHECK(hrs(a) == 5 && hrs(b) == 7);
     stop(b, "StopGT");
+
+    // Registered by one script on somebody else: that one hears it, not the caller. One without scripts of its own (a
+    // person in a brawl) is still told of, for the quest aliases it fills, also after a save, until it is unregistered.
+    const OskScriptInst c = osk_script_instance_create(e.vm, 0x502, 0, nm(e, "Clock"));
+    std::map<u32, int> told;
+    osk_script_set_update_relay(e.vm, [](void *u, u32 form, u32) { ++(*(std::map<u32, int> *)u)[form]; }, &told);
+    auto on = [&](u32 who, const char *fn) {
+        OskScriptValue v[2] = {osk_script_obj(who, 0), osk_script_float(0.5f)};
+        osk_script_call(e.vm, a, nm(e, fn), v, fn[1] == 'n' ? 2 : 1);
+        sec(0.f);
+    };
+    on(0x502, "On"), on(0x777, "On");
+    sec(0.51f), sec(0.f);
+    CHECK(ticks(a) == 0 && ticks(c) == 1 && told[0x777] == 1 && told[0x502] == 1 && !told[0x500]);
+    std::vector<u8> sv(64 * 1024);
+    const u32 sn = osk_script_save(e.vm, sv.data(), (u32)sv.size());
+    CHECK(sn > 0 && osk_script_load(e.vm, sv.data(), sn) == OSK_OK);
+    sec(0.51f), sec(0.f);
+    CHECK(ticks(a) == 0 && ticks(c) == 2 && told[0x777] == 2);
+    on(0x777, "Off"), on(0x502, "Off");
+    sec(2.f), sec(0.f);
+    CHECK(ticks(c) == 2 && told[0x777] == 2 && told[0x502] == 2);
 
     // UnregisterForUpdate: a pending single one, and a repeating one; the game-time one stays
     tell(a, "Once", 1.f), tell(b, "Once", 1.f);
@@ -1719,6 +1796,95 @@ static void test_start_order() {
     }
 }
 
+// A damaged scripts.osk: each payload the checks let through is run. No crash, no endless loop (host-asan sees the rest).
+struct DamagedClasses {
+    std::map<u32, std::vector<u8>> of;
+};
+static const void *damaged_loader(void *user, u32 name, u64, u32 *size) {
+    auto &m = ((DamagedClasses *)user)->of;
+    auto it = m.find(name);
+    if (it == m.end()) return nullptr;
+    *size = (u32)it->second.size();
+    return it->second.data();
+}
+static void test_damaged(const Env &e) {
+    std::vector<u8> mem(1 << 20);
+    u32 refused = 0, ran = 0;
+    const u32 rounds = fuzz_rounds(3000);
+    CHECK(!osk_scr_check_index(e.index.data(), (u32)e.index.size()));
+    for (auto &c : e.by_id) CHECK(!osk_scr_check_class(c.second->payload.data(), (u32)c.second->payload.size()));
+    for (u32 seed = 1; seed <= rounds; seed++) {
+        Damage d(seed);
+        DamagedClasses cls;
+        for (auto &c : e.by_id) cls.of[c.first] = c.second->payload;
+        std::vector<u8> index = e.index;
+        if (seed % 4 == 0) d.apply(index);
+        else {
+            auto it = cls.of.begin();
+            std::advance(it, d.below((u32)cls.of.size()));
+            d.apply(it->second);
+            refused += osk_scr_check_class(it->second.data(), (u32)it->second.size()) != nullptr;
+        }
+        OskScriptConfig cfg{};
+        cfg.mem = mem.data(), cfg.mem_size = mem.size();
+        cfg.max_instances = 64, cfg.max_stacks = 8, cfg.max_strings = 256, cfg.max_arrays = 16;
+        cfg.load_class = damaged_loader, cfg.loader_user = &cls;
+        std::vector<u8> tight(index.size()); // of its own: what is read past the end is seen
+        std::memcpy(tight.data(), index.data(), index.size());
+        OskScriptVM *vm = osk_script_vm_create(&cfg, tight.data(), (u32)tight.size());
+        if (!vm) { refused++; continue; }
+        for (const char *name : {"TestScript", "ChildScript", "NoneScript", "SubOverride"}) {
+            const OskScriptInst in = osk_script_instance_create(vm, 0x1000, 0, osk_script_name(vm, name));
+            if (!in) continue;
+            ran++;
+            const OskScriptValue a[3] = {osk_script_int(7), osk_script_int(5), osk_script_int(1)};
+            for (const char *fn : {"OnInit", "OnActivate", "OnUpdate", "SumTo", "Bump", "Add", "Defect", "CallLazy", "OnTrapHit", "Clear", "UseCast"})
+                osk_script_call(vm, in, osk_script_name(vm, fn), a, 3);
+            for (const char *p : {"Count", "Limit", "Slow"}) osk_script_instance_set_property(vm, in, osk_script_name(vm, p), a[0]);
+        }
+        for (int i = 0; i < 4; i++) osk_script_run(vm, 0.6f, 0, 20000);
+        osk_script_vm_destroy(vm);
+    }
+    // bindings: a form with a script, a text, an array and a fragment
+    struct {
+        OskScrBindHeader h;
+        OskScrBindForm f;
+        OskScrBindAttach a;
+        OskScrBindProp p[3];
+        OskScrBindArray arr;
+        OskScrValue v[2];
+        OskScrBindFrag g;
+        char text[8];
+    } b{};
+    const u32 cls = osk_script_name(e.vm, "TestScript");
+    b.h = {OSK_SCR_MAGIC_BIND, OSK_SCR_VERSION, sizeof b, 1, offsetof(decltype(b), f), 0, {0, 0}};
+    b.f = {0x9000, OSK_SCR_BK_QUST, 1, offsetof(decltype(b), a), 1, offsetof(decltype(b), g)};
+    b.a = {cls, 0, 3, offsetof(decltype(b), p)};
+    b.p[0].name = osk_script_name(e.vm, "Count"), b.p[0].value.type = OSK_SCR_T_INT, b.p[0].value.v.i = 5;
+    b.p[1].name = osk_script_name(e.vm, "Limit"), b.p[1].value.type = OSK_SCR_T_STRING, b.p[1].value.v.u = offsetof(decltype(b), text);
+    b.p[2].name = osk_script_name(e.vm, "Slow"), b.p[2].value.type = OSK_SCR_T_ARRAY, b.p[2].value.v.u = offsetof(decltype(b), arr);
+    b.arr = {2, OSK_SCR_T_INT};
+    b.v[0].type = b.v[1].type = OSK_SCR_T_INT;
+    b.g = {OSK_SCR_FK_STAGE, 10, 0, cls, osk_script_name(e.vm, "Bump")};
+    std::memcpy(b.text, "text", 5);
+    CHECK(!osk_scr_check_bindings(&b, sizeof b));
+    u32 bound = 0;
+    for (u32 seed = 1; seed <= rounds; seed++) {
+        Damage d(seed);
+        std::vector<u8> x((const u8 *)&b, (const u8 *)(&b + 1));
+        d.apply(x);
+        const std::vector<u8> t(x.begin(), x.end());
+        if (osk_scr_check_bindings(t.data(), (u32)t.size())) { refused++; continue; }
+        const u32 form = 0x9000 + seed;
+        bound++;
+        osk_script_attach_bound_as(e.vm, t.data(), 0x9000, form);
+        osk_script_run_fragment(e.vm, t.data(), 0x9000, OSK_SCR_FK_STAGE, 10);
+        osk_script_run(e.vm, 0.1f, 0, 20000);
+    }
+    std::printf("damaged scripts: %u refused, %u instances ran, %u bindings used\n", refused, ran, bound);
+    CHECK(refused > rounds / 4 && ran && bound);
+}
+
 int main() {
     test_reader();
     Env e;
@@ -1741,6 +1907,7 @@ int main() {
     test_audit_fixes();
     test_timers_and_clocks();
     bench(e);
+    test_damaged(e);
     if (g_fail) { std::printf("%d failures\n", g_fail); return 1; }
     std::printf("script tests OK\n");
     return 0;

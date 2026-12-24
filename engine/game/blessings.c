@@ -208,22 +208,6 @@ OskDisease osk_blessings_disease_from_form(u32 form) {
     return OSK_DISEASE_COUNT;
 }
 
-OskDisease osk_blessings_disease_of_creature(const char *name) {
-    static const struct { const char *part; u8 id; } k[] = { /* RACE ATKD attack spells; "werewolf" must not read as wolf */
-        {"werewolf", OSK_DISEASE_COUNT}, {"wolf", OSK_DISEASE_ROCKJOINT}, {"fox", OSK_DISEASE_ROCKJOINT}, {"skeever", OSK_DISEASE_ATAXIA},
-        {"bear", OSK_DISEASE_BONE_BREAK_FEVER}, {"sabre", OSK_DISEASE_WITBANE}, {"chaurus", OSK_DISEASE_RATTLES},
-        {"hagraven", OSK_DISEASE_BRAIN_ROT}, {"vampire", OSK_DISEASE_SANGUINARE_VAMPIRIS},
-    };
-    if (!name) return OSK_DISEASE_COUNT;
-    for (u32 i = 0; i < OSK_ARRAY_COUNT(k); i++)
-        for (const char *p = name; *p; p++) {
-            const char *a = p, *q = k[i].part;
-            while (*q && (*a == *q || (*a >= 'A' && *a <= 'Z' && *a + 32 == *q))) a++, q++;
-            if (!*q) return (OskDisease)k[i].id;
-        }
-    return OSK_DISEASE_COUNT;
-}
-
 f32 osk_blessings_disease_chance(OskDisease d) {
     switch (d) {
     case OSK_DISEASE_ATAXIA: case OSK_DISEASE_ROCKJOINT: return 2.f;
@@ -507,6 +491,25 @@ int osk_blessings_vampire_infect(OskBlessings *b, u32 stage) {
     if (!b || stage < 1u || stage > 4u || b->vampire_stage > 0) return 0;
     if (b->is_werewolf) osk_blessings_set_werewolf(b, 0);
     become_vampire(b, stage, (f32)(stage - 1u) * OSK_VAMP_STAGE_STEP_H);
+    return 1;
+}
+
+void osk_blessings_set_scripted(OskBlessings *b, int on) { if (b) b->scripted = (u8)(on != 0); }
+void osk_blessings_vampire_follow(OskBlessings *b, u32 stage) {
+    if (!b || stage > 4u || stage == b->vampire_stage) return;
+    if (!b->vampire_stage) { become_vampire(b, stage, 0.f); return; }
+    if (!stage) osk_blessings_lord_end(b);
+    b->vampire_stage = (u8)stage;
+    b->vampire_hours_unfed = 0.f;
+    b->events |= stage ? OSK_BEV_VAMPIRE_STAGE : OSK_BEV_VAMPIRE_CURED;
+    b->rev++;
+}
+int osk_blessings_lose_disease(OskBlessings *b, OskDisease disease) {
+    if (!osk_blessings_has_disease(b, disease)) return 0;
+    b->disease_mask &= ~(1u << (unsigned)disease);
+    if (disease == OSK_DISEASE_SANGUINARE_VAMPIRIS) b->sanguinare_hours = 0.f;
+    b->events |= OSK_BEV_DISEASE_CURED;
+    b->rev++;
     return 1;
 }
 
@@ -855,6 +858,7 @@ void osk_blessings_advance_game_hours(OskBlessings *b, f32 game_hours) {
         }
     }
 
+    if (b->scripted) return;
     /* Sanguinare Vampiris: 72 hours to Stage 1 (the original waits for the end of a fight, then plays the change) */
     if (b->vampire_stage == 0) {
         if (!osk_blessings_has_disease(b, OSK_DISEASE_SANGUINARE_VAMPIRIS)) return;
@@ -1002,8 +1006,7 @@ void osk_blessings_compute(const OskBlessings *b, int in_sunlight, OskBlessingBo
         out->poison_resist_pct += 100.f;
         out->frost_resist_pct += 25.f * stage;
         out->fire_resist_pct -= 25.f * stage;
-        out->illusion_mag_pct += 25.f;
-        out->sneak_bonus_pct += 25.f;
+        /* (stronger illusions and the sneaking: VampireSkillsPerk and -Perk02) */
         out->vampire_servant_form = kServant[b->vampire_stage - 1];
         out->vampire_sight_form = OSK_VAMP_POWER_SIGHT;
         out->vampire_drain_form = OSK_VAMP_DRAIN_1 + (b->vampire_stage - 1u);

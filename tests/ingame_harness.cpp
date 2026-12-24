@@ -86,8 +86,8 @@ static OskMenuInput s_menu_in;
 static std::vector<std::string> s_notices;
 static bool s_up;
 
+static void on_said(const char *t) { s_notices.push_back(t); }
 static void on_notice(const char *t) {
-    s_notices.push_back(t ? t : "");
     osk_app_message(t);
 }
 static void talk_choose(u32 i) { osk_dialogue_choose(i); }
@@ -157,7 +157,7 @@ static bool actor_menu(int menu, u32 ref, u32 npc, const char *name) {
 }
 static void open_rest(int sleep) {
     const char *no = osk_app_no_rest(sleep);
-    if (no) osk_app_message(no), s_notices.push_back(no);
+    if (no) osk_app_message(no);
     else osk_ui_open_wait(sleep), osk_app_pause(1);
 }
 static void use_furniture(u32 base) {
@@ -328,6 +328,7 @@ bool ig_boot(const std::string &data, u32 world, IgV3 at, f32 heading, f32 hour)
     static const OskUiSwfHost host = {ui_image, ui_image_free, ui_poly, nullptr, nullptr};
     osk_ui_init();
     osk_ui_set_notice(on_notice);
+    osk_hud_on_message(on_said);
     osk_ui_swf_init(root.c_str(), &host);
     osk_ui_map_load(root.c_str());
     static const OskUiItemListener il = {item_acquired, nullptr};
@@ -400,16 +401,23 @@ u32 ig_offered() {
 }
 std::string ig_prompt() { return osk_app_item_info()->prompt; }
 static f32 wrap(f32 a) { while (a > (f32)M_PI) a -= 2.f * (f32)M_PI; while (a < -(f32)M_PI) a += 2.f * (f32)M_PI; return a; }
+static bool aim_stick(IgV3 at, OskInput *in) { // 0: it looks there already
+    const f32 *v = F->view.view, *c = F->view.cam_pos;
+    const f32 dx = at.x - c[0], dy = at.y - c[1], dz = at.z - c[2];
+    const f32 ey = wrap(std::atan2(dx, dy) - std::atan2(-v[8], -v[9]));
+    const f32 ep = std::atan2(dz, std::sqrt(dx * dx + dy * dy)) - std::asin(std::fmax(-1.f, std::fmin(1.f, -v[10])));
+    in->rx = std::fmax(-1.f, std::fmin(1.f, ey * 6.f));
+    in->ry = std::fmax(-1.f, std::fmin(1.f, ep * 6.f));
+    return std::fabs(ey) >= 0.01f || std::fabs(ep) >= 0.01f;
+}
+const OskAppFrame *ig_step_at(IgV3 at, OskInput in) {
+    aim_stick(at, &in);
+    return ig_step(in);
+}
 u32 ig_aim(IgV3 at, int frames) {
     for (int i = 0; i < frames; i++) {
-        const f32 *v = F->view.view, *c = F->view.cam_pos;
-        const f32 dx = at.x - c[0], dy = at.y - c[1], dz = at.z - c[2];
-        const f32 ey = wrap(std::atan2(dx, dy) - std::atan2(-v[8], -v[9]));
-        const f32 ep = std::atan2(dz, std::sqrt(dx * dx + dy * dy)) - std::asin(std::fmax(-1.f, std::fmin(1.f, -v[10])));
-        if (std::fabs(ey) < 0.01f && std::fabs(ep) < 0.01f && i) break;
         OskInput in{};
-        in.rx = std::fmax(-1.f, std::fmin(1.f, ey * 6.f));
-        in.ry = std::fmax(-1.f, std::fmin(1.f, ep * 6.f));
+        if (!aim_stick(at, &in) && i) break;
         ig_step(in);
     }
     ig_idle(2);
@@ -449,9 +457,12 @@ bool ig_approach_actor(u32 ref) {
             // the app keeps who the crosshair is on to itself (the HUD's letters): the same question, asked again
             const IgV3 p = ig_player();
             const f32 eye[3] = {p.x, p.y, p.z + 110.f}, fwd[3] = {-F->view.view[8], -F->view.view[9], -F->view.view[10]};
+            const f32 *v = F->view.view;
+            const IgV3 cam = {-(v[0] * v[3] + v[4] * v[7] + v[8] * v[11]), -(v[1] * v[3] + v[5] * v[7] + v[9] * v[11]), -(v[2] * v[3] + v[6] * v[7] + v[10] * v[11])};
             OskActorPick pk;
             if (!F->door_target && ig_prompt().empty() && osk_actors_pick(eye, fwd, 200.f, OSK_ACTOR_PICK_CONE, &pk) == ref &&
-                ig_ray_clear({eye[0], eye[1], eye[2]}, {s.pos[0], s.pos[1], head}))
+                ig_ray_clear({eye[0], eye[1], eye[2]}, {s.pos[0], s.pos[1], head}) &&
+                ig_ray_clear(cam, {s.pos[0], s.pos[1], head})) // crouched he may be under the table she sits at
                 return true;
         }
     }
@@ -669,6 +680,7 @@ IgFight ig_fight(u32 ref, IgArm with, f32 dist, int blows, bool until_hit) {
     OskActorState s;
     for (int b = 0; b < blows; b++) {
         if (osk_actors_is_dead(ref) || !osk_actors_get_loaded(ref, &s)) break;
+        if (osk_dialogue_active()) ig_menus_close(); // (a guard with a word for the player)
         if (b % 3 == 0 && !s.dead) { // near it, where the eye has it in view
             const IgV3 foe = {s.pos[0], s.pos[1], s.pos[2] + 0.6f * (s.cap_height > 0.f ? s.cap_height : 100.f)};
             for (int k = 0; k < 8; k++) {

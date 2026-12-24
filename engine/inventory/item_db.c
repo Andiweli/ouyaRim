@@ -55,7 +55,7 @@ static struct {
     CacheEnt cache[CACHE_N];
     u32 hand;
     OskItemDbStats st;
-    struct { u32 npc; char name[64]; } npc_name[8]; /* the last asked for */
+    struct { u32 npc; char name[OSK_NAME_LEN]; } npc_name[8]; /* the last asked for */
     u32 npc_name_next;
     u32 item_bloom[ITEM_BLOOM_BITS / 32u];
     u32 cont_bloom[CONT_BLOOM_BITS / 32u];
@@ -283,9 +283,11 @@ static int load_info(u32 form, OskItemInfo *o) {
             return 1;
         }
     }
-    if (inv_tab_has(T_SCRL, form) && osk_rec_lookup_row(&D.t[T_SCRL], form, &u.m, sizeof u.m)) {
-        fill_common(o, &u.m);
+    OskRecScrl scrl;
+    if (inv_tab_has(T_SCRL, form) && osk_rec_lookup_row(&D.t[T_SCRL], form, &scrl, sizeof scrl)) {
+        fill_common(o, &scrl.item);
         o->fourcc = fcc("SCRL"), o->kind = OSK_ITEM_SCROLL;
+        o->anim_type = scrl.equip_type == OSK_EQUP_BOTH_HANDS;
         return 1;
     }
     D.st.row_reads--;

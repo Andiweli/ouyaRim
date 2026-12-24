@@ -53,6 +53,7 @@ OskCapsule osk_player_capsule(const OskPlayer *p) {
 
 f32 osk_player_eye_height(const OskPlayer *p) {
     const OskGameSettings *s = p->settings;
+    if (p->seat_eye[2] > 0.f) return p->seat_eye[2];
     return (p->sneaking ? s->sneak_eye_height : s->eye_height) * p->height_scale;
 }
 
@@ -86,6 +87,17 @@ static f32 directional_speed(const OskMoveSpeeds *m, f32 right, f32 fwd, int run
     return 1.0f / sqrtf(a * a + b * b);
 }
 
+/* Which movement type counts when several hold: the graphs' iState priorities (block 15, bow with Ranger 14, bow 13,
+ * sneaking 12, attack 8 and 9, what is held 2 to 5), but Ranger's while sneaking is sneaking (22). */
+OskMoveType osk_player_move_type(const OskPlayer *p) {
+    if (p->swimming) return OSK_MOVE_SWIM;
+    if (p->blocking) return p->perk_block_runner ? OSK_MOVE_BLOCK_RUNNER : OSK_MOVE_BLOCK;
+    if (p->bow_drawn) return !p->perk_ranger ? OSK_MOVE_BOW : p->sneaking ? OSK_MOVE_SNEAK : OSK_MOVE_BOW_RANGER;
+    if (p->sneaking) return OSK_MOVE_SNEAK;
+    if (p->attacking) return p->attacking == 2 ? OSK_MOVE_ATTACK_2H : OSK_MOVE_ATTACK;
+    return p->weapon_drawn && p->holds ? (OskMoveType)p->holds : OSK_MOVE_DEFAULT;
+}
+
 static void desired_velocity(OskPlayer *p, const OskInput *in, f32 out[2]) {
     const OskGameSettings *s = p->settings;
     out[0] = out[1] = 0;
@@ -94,26 +106,29 @@ static void desired_velocity(OskPlayer *p, const OskInput *in, f32 out[2]) {
      * so blocking facing checks, melee swings, and arrow spawns match where the player looks. */
     if (!p->lock_heading) p->heading = p->view_yaw;
     if (!in) return;
+    if (p->driven && !p->swimming) {
+        const f32 cy = cosf(p->view_yaw), sy = sinf(p->view_yaw);
+        out[0] = sy * p->drive[1] + cy * p->drive[0], out[1] = cy * p->drive[1] - sy * p->drive[0];
+        return;
+    }
     f32 right, fwd;
     f32 mag = move_stick(s, in, &right, &fwd);
     if (mag <= 0) return;
-    int walk = p->overencumbered || mag < s->walk_tilt || (in->buttons & s->btn_walk);
-    OskMoveType type = p->swimming ? OSK_MOVE_SWIM : p->sneaking ? OSK_MOVE_SNEAK : OSK_MOVE_DEFAULT;
+    int walk = p->overencumbered || p->dragging || mag < s->walk_tilt || (in->buttons & s->btn_walk);
+    OskMoveType type = osk_player_move_type(p);
     int can_sprint = !p->overencumbered && !walk && !p->attacking && !p->bow_drawn &&
                      (!p->blocking || p->perk_shield_charge);
-    if (type == OSK_MOVE_DEFAULT && can_sprint && (in->buttons & s->btn_sprint) && fwd > 0.7f) {
+    if (!p->swimming && !p->sneaking && can_sprint && (in->buttons & s->btn_sprint) && fwd > 0.7f) {
         type = OSK_MOVE_SPRINT;
         p->sprinting = 1;
     }
     f32 mult = s->speed_mult * (p->move_mult > 0.f ? p->move_mult : 1.0f);
-    if (p->blocking && !p->perk_block_runner && !p->sprinting) mult *= 0.55f;
-    if (p->attacking) mult *= 0.70f;
-    if (p->bow_drawn && !p->perk_ranger) mult *= 0.45f;
-    if (!p->perk_conditioning && p->armor_weight > 0.f) {
+    if (p->equip_weight > 0.f) { /* 0x59afb0 */
         const f32 lo = s->encum_weight_min, hi = s->encum_weight_max, e = p->weapon_drawn ? s->encum_effect : s->encum_effect_no_weapon;
-        if (hi > lo) mult *= gm_maxf(0.f, 1.0f - e * gm_clampf((p->armor_weight - lo) / (hi - lo), 0.f, 1.f));
+        if (hi > lo) mult *= gm_maxf(0.f, 1.0f - e * gm_clampf((p->equip_weight - lo) / (hi - lo), 0.f, 1.f));
     }
-    f32 speed = directional_speed(&s->move[type], right, fwd, !walk) * mult;
+    const OskMoveSpeeds *m = p->form && !p->swimming ? &p->form[p->sprinting] : &s->move[type];
+    f32 speed = directional_speed(m, right, fwd, !walk) * mult;
     f32 cy = cosf(p->view_yaw), sy = sinf(p->view_yaw);
     /* yaw 0 faces +Y, positive turns towards +X */
     out[0] = (sy * fwd + cy * right) * speed;
@@ -137,6 +152,46 @@ static int walkable_hit(const OskSweepHit *h, f32 walk_cos) {
     return h->normal[2] >= walk_cos || (h->face_normal[2] >= walk_cos && h->normal[2] > 0.01f);
 }
 
+/* A short face steeper than one can walk, in ground that is not. The original stops at a hillside of 47.6 degrees, but
+ * walks up the worn ramps of the Nordic ruins (Kilkreath's NorPitWallFrontStairs01: faces of up to 52 degrees, a hand's
+ * length each) and out of Hob's Fall Cave by a face of 55 degrees that is 48 units long, between 40 degrees below and 31
+ * above it; a rock in Blind Cliff Cave with 55 degrees over the same length, but 35 below and 42 above, stops it. What
+ * tells them apart is the ground over 96 units with the face in its middle: 46 degrees there, 50 here. So that has to be
+ * no steeper than can be walked (and a hair), and walkable where the face ends. */
+#define BUMP_REACH 48.f
+#define BUMP_STEP 12.f
+/* How far the face goes on from its point p along (ux, uy), and the height there; below 0 = further than BUMP_REACH, or it ends in a wall or a drop */
+static f32 bump_end(const OskCollisionWorld *w, const f32 p[3], f32 ux, f32 uy, f32 walk_cos, f32 *z) {
+    const f32 dn[3] = { 0, 0, -1.f }, slack = 2.f * BUMP_STEP;
+    *z = p[2];
+    for (f32 d = BUMP_STEP; d <= BUMP_REACH; d += BUMP_STEP) {
+        const f32 o[3] = { p[0] + ux * d, p[1] + uy * d, *z + slack };
+        OskRayHit h;
+        if (!osk_collision_raycast(w, o, dn, 2.f * slack, &h)) return -1.f;
+        *z = h.point[2];
+        if (h.normal[2] >= walk_cos) return d;
+        if (h.normal[2] < 0.5f) return -1.f;
+    }
+    return -1.f;
+}
+static int bump_hit(const OskCollisionWorld *w, const OskSweepHit *h, f32 walk_cos) {
+    const f32 fx = h->face_normal[0], fy = h->face_normal[1], l = sqrtf(fx * fx + fy * fy), dn[3] = { 0, 0, -1.f }, up[3] = { 0, 0, 1.f };
+    if (h->normal[2] <= 0.01f || h->face_normal[2] < 0.5f || l < 0.1f) return 0;
+    const f32 ux = -fx / l, uy = -fy / l, tan_walk = sqrtf(1.f - walk_cos * walk_cos) / walk_cos;
+    f32 za, zb;
+    const f32 a = bump_end(w, h->point, ux, uy, walk_cos, &za), b = a > 0.f ? bump_end(w, h->point, -ux, -uy, walk_cos, &zb) : -1.f;
+    if (b < 0.f) return 0;
+    const f32 mid = 0.5f * (a - b), oa[3] = { h->point[0] + ux * a, h->point[1] + uy * a, za + 2.f };
+    OskRayHit r;
+    if (osk_collision_raycast(w, oa, up, 64.f, &r)) return 0; /* (no room up there) */
+    /* the ground at both ends of the 96 units */
+    const f32 fa = mid + BUMP_REACH, fb = mid - BUMP_REACH;
+    const f32 ta[3] = { h->point[0] + ux * fa, h->point[1] + uy * fa, za + (fa - a) * tan_walk + 24.f }, tb[3] = { h->point[0] + ux * fb, h->point[1] + uy * fb, zb + 24.f };
+    if (osk_collision_raycast(w, ta, dn, 120.f, &r)) za = r.point[2]; /* (a hole, a drop: the end of the face stands for it) */
+    if (osk_collision_raycast(w, tb, dn, 120.f, &r)) zb = r.point[2];
+    return za - zb <= 2.f * BUMP_REACH * tan_walk * 1.025f;
+}
+
 /* A capsule coming down on the lip of a step touches the edge its tread and riser share, and the sweep names either face.
  * When it names the riser, look at what lies just past it: a tread is ground like any other (the spiral stairs of Helgen's
  * tower, whose risers lean, could not be climbed at all). */
@@ -144,6 +199,7 @@ static int ground_hit(const OskCollisionWorld *w, const OskSweepHit *h, f32 walk
     if (walkable_hit(h, walk_cos)) return 1;
     const f32 fx = h->face_normal[0], fy = h->face_normal[1], l = sqrtf(fx * fx + fy * fy);
     if (h->normal[2] <= 0.01f || l < 0.1f) return 0;
+    if (bump_hit(w, h, walk_cos)) return 1;
     const f32 o[3] = { h->point[0] - fx / l * 2.f, h->point[1] - fy / l * 2.f, h->point[2] + 4.f }, dn[3] = { 0, 0, -1.f };
     OskRayHit r;
     return osk_collision_raycast(w, o, dn, 8.f, &r) && r.normal[2] >= walk_cos;
@@ -308,11 +364,30 @@ int osk_player_caught(const OskPlayer *p, const OskCollisionWorld *w, f32 walk_c
     }
     return 1;
 }
+/* He is held: whichever way he runs, or leaps, he is back within a pace of here (between two urns and the wall behind Namira's
+ * table he only rocked up and down). away = the way tried first (radians): against a wall that one says no at once. */
+int osk_player_held(const OskPlayer *p, const OskCollisionWorld *w, f32 away) {
+    if (!w || p->swimming) return 0;
+    for (int jump = 0; jump < 2; jump++)
+        for (int k = 0; k < 8; k++) {
+            OskPlayer q = *p;
+            OskInput in = {0};
+            q.view_yaw = q.heading = away + 0.7853982f * (f32)k;
+            in.ly = 1.f;
+            q.vel[0] = q.vel[1] = 0.f;
+            for (int i = 0; i < 24; i++) {
+                in.pressed = in.buttons = jump ? p->settings->btn_jump : 0u;
+                osk_player_update(&q, &in, 1.f / 30.f, w);
+                if (horizontal_dist2(q.pos, p->pos) > 24.f * 24.f) return 0;
+            }
+        }
+    return 1;
+}
 /* Out of there: to the nearest spot he fits in, on a floor about as high, from which he can go on, and with nothing between.
  * toward = the way the stick points (radians), tried first at each distance. 1 = he stands there now. */
 int osk_player_free(OskPlayer *p, const OskCollisionWorld *w, f32 toward, f32 walk_cos) {
     const OskCapsule cap = osk_player_capsule(p);
-    for (int ring = 1; w && ring <= 12; ring++)
+    for (int ring = 1; w && ring <= 26; ring++)
         for (int k = 0; k < 16; k++) {
             const f32 a = toward + 0.3926991f * (f32)((k + 1) / 2) * (k & 1 ? 1.f : -1.f), r = 6.f * (f32)ring;
             f32 at[3] = {p->pos[0] + r * sinf(a), p->pos[1] + r * cosf(a), p->pos[2] + 10.f};
@@ -323,8 +398,8 @@ int osk_player_free(OskPlayer *p, const OskCollisionWorld *w, f32 toward, f32 wa
             gm_copy(at, fit);
             if (osk_collision_depenetrate(w, &cap, fit, 0.1f)) continue;
             OskSweepHit h;
-            if (!osk_collision_ground_probe(w, &cap, at, 50.f, 0.1f, &h) || h.normal[2] < walk_cos) continue;
-            at[2] -= 50.f * h.t;
+            if (!osk_collision_ground_probe(w, &cap, at, 80.f, 0.1f, &h) || h.normal[2] < walk_cos) continue;
+            at[2] -= 80.f * h.t;
             int seen = 0;
             for (int e = 0; e < 2; e++) {
                 const f32 up = cap.height * (e ? 0.85f : 0.5f), o[3] = {p->pos[0], p->pos[1], p->pos[2] + up};
@@ -338,7 +413,7 @@ int osk_player_free(OskPlayer *p, const OskCollisionWorld *w, f32 toward, f32 wa
             OskPlayer q = *p;
             gm_copy(q.pos, at);
             q.blk_valid = 0;
-            if (osk_player_caught(&q, w, walk_cos)) continue;
+            if (osk_player_caught(&q, w, walk_cos) || osk_player_held(&q, w, a)) continue;
             osk_player_place(p, at, p->heading);
             return 1;
         }
@@ -381,6 +456,14 @@ static void air_move(OskPlayer *p, const OskCollisionWorld *w, f32 dt, f32 walk_
         return;
     }
     if (dz < 0 && res.hit_wall) {
+        /* (come down on a short steep face: he stands there, as when he walks onto it) */
+        OskSweepHit h;
+        if (osk_collision_ground_probe(w, &cap, p->pos, 2.f, s->skin, &h) && h.face_normal[2] < walk_cos && bump_hit(w, &h, walk_cos)) {
+            p->pos[2] -= 2.f * h.t;
+            set_grounded(p);
+            p->ground_owner = h.owner;
+            return;
+        }
         /* sliding down a steep face keeps accelerating; the projection limits the motion.
          * wedged between steep faces: treat as standing so the player can jump out */
         if (fabsf(p->pos[2] - start_z) < 0.05f) {
@@ -499,7 +582,9 @@ static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w
 
     u32 pressed = p->pending_pressed;
     p->pending_pressed = 0;
-    if (pressed & s->btn_sneak) {
+    if (p->swimming) { /* (that button dives; nobody crouches in the water, who did under a low ceiling stops now) */
+        if (p->sneaking && has_headroom(p, w)) p->sneaking = 0;
+    } else if (pressed & s->btn_sneak) {
         if (!p->sneaking) p->sneaking = 1;
         else if (has_headroom(p, w)) p->sneaking = 0;
     }
@@ -509,7 +594,8 @@ static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w
     if (p->blocker_count) blockers_push(p, w, &cap, walk_cos);
 
     f32 water = 0.f, depth = -1e30f;
-    int has_water = osk_collision_water_height(w, p->pos[0], p->pos[1], &water);
+    const f32 under = p->swimming && p->water_depth > 0.f ? p->pos[2] + p->water_depth : -1e30f; /* the surface over him */
+    int has_water = osk_collision_water_height_in(w, p->pos, under, &water);
     if (has_water) depth = water - p->pos[2];
     p->water_depth = (has_water && depth > 0.f) ? depth : 0.f;
     p->submersion = cap.height > 0.f ? p->water_depth / cap.height : 0.f;
@@ -536,11 +622,11 @@ static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w
              : speed2 > p->vel[0] * p->vel[0] + p->vel[1] * p->vel[1] ? s->ground_accel : s->ground_decel;
     /* in the air with no input, momentum is kept */
     if (p->grounded || p->swimming || speed2 > 0) approach_velocity(p->vel, target, rate, dt);
-    if (p->dash_t > 0.f) { /* T-QUEST6: Whirlwind Sprint owns the horizontal velocity */
-        p->vel[0] = p->dash_v[0];
-        p->vel[1] = p->dash_v[1];
-        p->dash_t -= dt;
-        if (p->dash_t <= 0.f) p->vel[0] *= 0.25f, p->vel[1] *= 0.25f, p->dash_t = 0.f;
+    if (p->dash_t > 0.f) { /* T-QUEST6: Whirlwind Sprint owns the horizontal velocity: dash_v for its whole steps, then a stand */
+        const int on = p->dash_t > 0.5f * dt;
+        p->vel[0] = on ? p->dash_v[0] : 0.f;
+        p->vel[1] = on ? p->dash_v[1] : 0.f;
+        p->dash_t = on ? gm_maxf(p->dash_t - dt, 0.25f * dt) : 0.f;
     }
 
     if (p->swimming) {
@@ -598,7 +684,7 @@ static void substep(OskPlayer *p, const OskInput *in, const OskCollisionWorld *w
     }
 
     /* Update post-move water depth, underwater state, breath meter & drowning damage */
-    if (osk_collision_water_height(w, p->pos[0], p->pos[1], &water)) {
+    if (osk_collision_water_height_in(w, p->pos, p->swimming && has_water ? water : -1e30f, &water)) {
         f32 d2 = water - p->pos[2];
         p->water_depth = d2 > 0.f ? d2 : 0.f;
         p->submersion = cap.height > 0.f ? p->water_depth / cap.height : 0.f;

@@ -1,0 +1,6 @@
+/* lit_veil_f.cg - a see-through body (gfx_submit.c, OSK_FADE_VEIL): lit_dither_f with uFade as its opacity instead of
+ * the pattern of holes. Drawn blended at depth EQUAL, after veil_depth_f / at_depth_f wrote the depth of all its pieces. */
+#define OSK_DITHER 1
+#define OSK_VEIL 1
+#define OSK_NO_SHADOW 1
+#include "inc_lit_frag.cg"

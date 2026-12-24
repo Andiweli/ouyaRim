@@ -161,7 +161,7 @@ struct SceGxmContext {
     u32 flags;
     const SceGxmRenderTarget *target;
     SceGxmSyncObject *vsync, *fsync;
-    u32 colour_gpu, colour_bytes, colour_w, colour_h, depth_gpu, depth_bytes;
+    u32 colour_gpu, colour_bytes, colour_w, colour_h, depth_gpu, depth_bytes, depth_kept;
     int has_depth;
     /* bound */
     const SceGxmVertexProgram *vp;

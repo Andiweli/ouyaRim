@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "core/say.h"
 #include "game/rec_lookup.h"
 #include "hud/hud.h"
 #include "game/skills.h"
@@ -72,7 +73,7 @@ static void quests_data(SwfVal id, SwfVal list) {
     }
     SwfVal el = swf_get(W.p, list, "entryList");
     for (u32 i = 0; i < J_.n; i++) {
-        char title[96];
+        char title[OSK_NAME_LEN];
         quest_title(J_.form[i], title, sizeof title);
         SwfVal e = swf_object(W.p);
         swfm_sets(e, "text", title);
@@ -93,7 +94,7 @@ static void add_objectives(SwfVal list, u32 quest, int misc) {
     u32 n = osk_ui_journal_objectives(qs, quest, o, OSK_ARRAY_COUNT(o));
     for (u32 i = n; i-- > 0;) { /* the newest first */
         if (misc && (o[i].state & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED))) continue;
-        char text[256];
+        char text[512];
         osk_quest_objective_text(qs, quest, o[i].index, text, sizeof text);
         SwfVal e = swf_object(W.p);
         swfm_sets(e, "text", text);
@@ -118,14 +119,14 @@ static void objectives(void) {
     const u32 quest = (u32)swf_tonum(W.p, swf_get(W.p, e, "formID"));
     SwfVal list = swf_array(W.p);
     if (J_.ntarget > MAX_T - 16) J_.ntarget = 0;
-    char text[1600] = " ";
+    char text[3200] = " ";
     if (!quest) {
         for (u32 i = 0; i < J_.nmisc; i++) add_objectives(list, J_.misc[i], 1);
     } else {
         add_objectives(list, quest, 0);
         u32 off = osk_quest_journal_entry(qs, quest);
         OskRecLookup strl;
-        static char raw[1600];
+        static char raw[3200];
         if (off && osk_rec_lookup_open(&strl, OSK_FOURCC('S', 'T', 'R', 'L'))) {
             if (osk_rec_lookup_str(&strl, off, raw, sizeof raw)) osk_quest_fill_text(qs, quest, raw, text, sizeof text);
             osk_rec_lookup_close(&strl);
@@ -222,7 +223,7 @@ u32 ui_swf_save_list(SwfVal list, int *slots) {
     for (u32 i = 0; i < n; i++) {
         const OskSaveSlotInfo *si = osk_save_io_slot(slots[i]);
         SwfVal e = swf_object(W.p);
-        char place[48];
+        char place[96];
         if (slots[i] == OSK_SAVE_SLOT_QUICK) snprintf(place, sizeof place, "Quicksave");
         else if (osk_save_slot_is_auto(slots[i]))
             snprintf(place, sizeof place, "Autosave %d", slots[i] - OSK_SAVE_SLOT_AUTO_BASE + 1);
@@ -275,7 +276,8 @@ enum {
     OPT_VOLUME,
     OPT_HUD_SIZE = OPT_VOLUME + 4, OPT_SUB_SIZE,
     OPT_SAVE_REST, OPT_SAVE_WAIT, OPT_SAVE_TRAVEL, OPT_SAVE_CHAR,
-    OPT_FADE_ACTOR, OPT_FADE_ITEM, OPT_FADE_OBJECT, OPT_TALK_SIZE
+    OPT_FADE_ACTOR, OPT_FADE_ITEM, OPT_FADE_OBJECT, OPT_TALK_SIZE, OPT_FOV,
+    OPT_SHADOWS
 };
 /* issue #4: HUD and subtitle size sliders (0..1 on the slider = 1 .. the largest size) */
 static f32 clamp01(f32 v) { return v < 0.f ? 0.f : v > 1.f ? 1.f : v; }
@@ -312,6 +314,7 @@ static double opt_get(int id) {
     case OPT_HUD_SIZE: return size_to_slider(s->hud_scale, OSK_HUD_SCALE_MAX);
     case OPT_SUB_SIZE: return size_to_slider(s->subtitle_scale, OSK_HUD_SUBTITLE_SCALE_MAX);
     case OPT_TALK_SIZE: return (double)((osk_ui_dialogue_font_scale() - OSK_DIALOGUE_FONT_SCALE_MIN) / TALK_SIZE_RANGE);
+    case OPT_FOV: return s->fov > OSK_FOV_MIN ? (double)((s->fov - OSK_FOV_MIN) / (OSK_FOV_MAX - OSK_FOV_MIN)) : 0.0;
     case OPT_SAVE_REST: return s->autosave_rest != 0;
     case OPT_SAVE_WAIT: return s->autosave_wait != 0;
     case OPT_SAVE_TRAVEL: return s->autosave_travel != 0;
@@ -319,6 +322,7 @@ static double opt_get(int id) {
     case OPT_FADE_ACTOR: return (double)s->fade_actor;
     case OPT_FADE_ITEM: return (double)s->fade_item;
     case OPT_FADE_OBJECT: return (double)s->fade_object;
+    case OPT_SHADOWS: return !s->no_shadows;
     default: return 0;
     }
 }
@@ -341,6 +345,7 @@ static void opt_set(int id, double v) {
     case OPT_HUD_SIZE: s->hud_scale = slider_to_size(v, OSK_HUD_SCALE_MAX); break;
     case OPT_SUB_SIZE: s->subtitle_scale = slider_to_size(v, OSK_HUD_SUBTITLE_SCALE_MAX); break;
     case OPT_TALK_SIZE: osk_ui_set_dialogue_font_scale(OSK_DIALOGUE_FONT_SCALE_MIN + f * TALK_SIZE_RANGE); break;
+    case OPT_FOV: s->fov = f > 0.f ? OSK_FOV_MIN + f * (OSK_FOV_MAX - OSK_FOV_MIN) : 0.f; break;
     case OPT_SAVE_REST: s->autosave_rest = v != 0; break;
     case OPT_SAVE_WAIT: s->autosave_wait = v != 0; break;
     case OPT_SAVE_TRAVEL: s->autosave_travel = v != 0; break;
@@ -351,6 +356,7 @@ static void opt_set(int id, double v) {
     case OPT_FADE_ACTOR: s->fade_actor = f; break;
     case OPT_FADE_ITEM: s->fade_item = f; break;
     case OPT_FADE_OBJECT: s->fade_object = f; break;
+    case OPT_SHADOWS: s->no_shadows = v == 0; break;
     default: return;
     }
     if (W.out) W.out->ev.action = OSK_UI_ACT_OPTIONS_CHANGED;
@@ -418,6 +424,8 @@ static void display_options(SwfVal list) {
     ensure_opt(list, "$Actor Fade", 0, OPT_FADE_ACTOR, 1);
     ensure_opt(list, "$Item Fade", 0, OPT_FADE_ITEM, 1);
     ensure_opt(list, "$Object Fade", 0, OPT_FADE_OBJECT, 1);
+    ensure_opt(list, "Field of View", 0, OPT_FOV, 0);
+    ensure_opt(list, "Shadows", 2, OPT_SHADOWS, 1);
     ensure_opt(list, "HUD Size", 0, OPT_HUD_SIZE, 0);
     ensure_opt(list, "Subtitle Size", 0, OPT_SUB_SIZE, 0);
     ensure_opt(list, "Dialogue Text Size", 0, OPT_TALK_SIZE,
@@ -425,13 +433,13 @@ static void display_options(SwfVal list) {
 }
 static void mappings(SwfVal list) {
     const OskUiSettings *st = osk_ui_settings();
-    /* Analog sticks first (non-remappable movement/look), then all OSK_ACT_COUNT remappable Vita button bindings. */
-    SwfVal mv = swf_object(W.p);
-    swfm_sets(mv, "text", "Move"); swfm_sets(mv, "buttonName", "PS3_LS"); swfm_setn(mv, "sortIndex", 0);
-    swf_push(W.p, list, mv);
-    SwfVal lk = swf_object(W.p);
-    swfm_sets(lk, "text", "Look"); swfm_sets(lk, "buttonName", "PS3_RS"); swfm_setn(lk, "sortIndex", 1);
-    swf_push(W.p, list, lk);
+    /* the sticks first: they stay what they are. (The game has no words for them: only where it speaks English.) */
+    static const char *const stick[2][2] = {{"Move", "PS3_LS"}, {"Look", "PS3_RS"}};
+    for (int i = 0; i < 2 && !strcmp(osk_say("Create"), "Create"); i++) {
+        SwfVal e = swf_object(W.p);
+        swfm_sets(e, "text", stick[i][0]), swfm_sets(e, "buttonName", stick[i][1]), swfm_setn(e, "sortIndex", i);
+        swf_push(W.p, list, e);
+    }
     for (int i = 0; i < OSK_ACT_COUNT; i++) {
         SwfVal e = swf_object(W.p);
         swfm_sets(e, "text", osk_ui_controls_action_name(i));
@@ -564,21 +572,21 @@ static void journal_request(const char *n, SwfVal id, int argc, const SwfVal *ar
             mappings(a0);
         }
         swf_delegate(W.p, "SettingsSaved", 0, NULL);
-    } else if (!strcmp(n, "RequestHelpTopics")) {
-        if (a0.t == SWF_OBJ) {
-            const u32 nt = osk_ui_tutorial_count();
-            for (u32 i = 0; i < nt; i++) {
+    } else if (!strcmp(n, "PopulateHelpTopics")) {
+        char title[OSK_NAME_LEN];
+        for (u32 i = 0, k = osk_ui_help_count(); i < k; i++)
+            if (a0.t == SWF_OBJ && osk_ui_help_topic(i, title, sizeof title, NULL, 0)) {
                 SwfVal e = swf_object(W.p);
-                swfm_sets(e, "text", osk_ui_tutorial_title(i));
-                swfm_sets(e, "body", osk_ui_tutorial_body(i));
+                swfm_sets(e, "text", title);
                 swfm_setn(e, "index", i);
                 swf_push(W.p, a0, e);
             }
+    } else if (!strcmp(n, "RequestHelpText") && argc > 2) { /* a topic: its title's and its text's fields */
+        static char title[OSK_NAME_LEN], text[OSK_UI_HELP_TEXT];
+        if (osk_ui_help_topic((u32)swf_tonum(W.p, a0), title, sizeof title, text, sizeof text)) {
+            swf_set(W.p, argv[1], "text", swfm_str(title));
+            swf_set(W.p, argv[2], "text", swfm_str(text));
         }
-    } else if (!strcmp(n, "OpenHelpMenu") || !strcmp(n, "ShowTutorial")) {
-        u32 topic = argc > 0 ? (u32)swf_tonum(W.p, argv[0]) : 0u;
-        osk_ui_open_tutorial(topic);
-        swfm_go(OSK_UI_TUTORIAL);
     } else if (!strcmp(n, "CloseMenu")) {
         J_.remapping = 0;
         J_.tab = (int)swf_tonum(W.p, a0);

@@ -10,6 +10,7 @@
 #include "game/rec_lookup.h"
 #include "game/stats.h"
 #include "quest/quest.h"
+#include "core/say.h"
 
 #define PLAYER_REF 0x14u
 
@@ -18,12 +19,12 @@ static struct {
     OskPlayerSkills s;
     u32 default_race;
     AppSkillsNotifyFn notify;
-    char names[OSK_SKILL_COUNT][24];
+    char names[OSK_SKILL_COUNT][64];
     f32 sneak_rate;
     OskSkillUsage usage;     /* T-QUEST6: skill-use action GMSTs */
     OskSpeechGmst speech;
     OskRecLookup race;   /* RACE rows (resident; kept open so a race change never opens a table mid-game) */
-    char fmt_pre[24], fmt_mid[24], fmt_post[24]; /* sSkillIncreased split at %s / %i */
+    char fmt_pre[64], fmt_mid[64], fmt_post[64]; /* sSkillIncreased split at %s / %i */
 } SK;
 
 static void race_boosts(u32 race, u8 out[OSK_SKILL_COUNT]) {
@@ -39,7 +40,7 @@ static void split_fmt(const char *f) {
     const char *a = f ? strstr(f, "%s") : NULL, *b = a ? strstr(a + 2, "%i") : NULL;
     if (!b && a) b = strstr(a + 2, "%d");
     if (!a || !b || strchr(b + 2, '%') || memchr(f, '%', (size_t)(a - f)) || memchr(a + 2, '%', (size_t)(b - a - 2))) {
-        f = "%s Increased to %i";
+        f = osk_say("%s Increased to %i");
         a = f;
         b = strstr(f, "%i");
     }
@@ -50,7 +51,7 @@ static void split_fmt(const char *f) {
 
 static void on_event(void *user, const OskSkillEvent *e) {
     (void)user;
-    char text[96];
+    char text[192];
     snprintf(text, sizeof text, "%s%s%s%u%s", SK.fmt_pre, app_skills_name(e->skill), SK.fmt_mid, (unsigned)e->skill_level,
              SK.fmt_post);
     OSK_LOGI("skills: %s (level %u%s, meter %.2f -> %.2f)", text, (unsigned)(e->char_level + (e->leveled ? 1u : 0u)),
@@ -106,14 +107,16 @@ void app_skills_init(u32 default_race, AppSkillsNotifyFn notify) {
         }
         OskRecGmst g;
         { /* T-QUEST6: skill-use action base values */
-            static const char *const un[12] = {"fSkillUsageLockPickVeryEasy", "fSkillUsageLockPickEasy", "fSkillUsageLockPickAverage",
+            static const char *const un[16] = {"fSkillUsageLockPickVeryEasy", "fSkillUsageLockPickEasy", "fSkillUsageLockPickAverage",
                                                "fSkillUsageLockPickHard", "fSkillUsageLockPickVeryHard", "fSkillUsageLockPickBroken",
                                                "fSneakAttackSkillUsageMelee", "fSneakAttackSkillUsageRanged", "fSkillUsageSneakPerSecond",
-                                               "fTemperingSkillUseMult", "fDisenchantSkillUse", "fSkillUsageRechargeMult"};
-            f32 *ud[12] = {&SK.usage.lockpick[0], &SK.usage.lockpick[1], &SK.usage.lockpick[2], &SK.usage.lockpick[3],
+                                               "fTemperingSkillUseMult", "fDisenchantSkillUse", "fSkillUsageRechargeMult", "fSkillUsageSneakHidden",
+                                               "fShieldBashSkillUseBase", "fWeaponBashSkillUseBase", "fPickpocketSkillUsesCurve"};
+            f32 *ud[16] = {&SK.usage.lockpick[0], &SK.usage.lockpick[1], &SK.usage.lockpick[2], &SK.usage.lockpick[3],
                            &SK.usage.lockpick[4], &SK.usage.lockpick_broken, &SK.usage.sneak_attack, &SK.usage.sneak_attack_ranged,
-                           &SK.usage.sneak_per_second, &SK.usage.tempering_mult, &SK.usage.disenchant, &SK.usage.recharge_mult};
-            for (int i = 0; i < 12; i++)
+                           &SK.usage.sneak_per_second, &SK.usage.tempering_mult, &SK.usage.disenchant, &SK.usage.recharge_mult,
+                           &SK.usage.sneak_hidden, &SK.usage.bash_shield, &SK.usage.bash_weapon, &SK.usage.pickpocket_curve};
+            for (int i = 0; i < 16; i++)
                 if (osk_rec_lookup_row(&t, osk_rec_edid_hash(un[i]), &g, sizeof g) && g.type == 'f' && g.v.f > 0.f) {
                     *ud[i] = g.v.f;
                     gmsts++;
@@ -260,10 +263,21 @@ void app_skills_load(const OskSaveImage *img) {
 /* ---- quest hooks (OskQuestAvFns) */
 static AppLiveAvFns s_live;
 void app_skills_live_av(AppLiveAvFns f) { s_live = f; }
+void app_skills_souls(int set, f32 amount) {
+    if (!SK.ok) return;
+    const u32 was = SK.s.dragon_souls;
+    const f32 n = set ? amount : (f32)was + amount;
+    SK.s.dragon_souls = n > 0.f ? (u32)(n + 0.5f) : 0u;
+    if (SK.s.dragon_souls == was) return;
+    OSK_LOGI("skills: dragon souls %u -> %u", (unsigned)was, (unsigned)SK.s.dragon_souls);
+    if (SK.s.dragon_souls > was && s_live.soul) s_live.soul();
+}
 static int q_get(void *user, u32 actor, int av, int base, f32 *out) {
     (void)user;
     if (av >= OSK_AV_IDX_HEALTH && av <= OSK_AV_IDX_STAMINA) return s_live.get && s_live.get(actor, av, base, out);
-   if (actor != PLAYER_REF || !SK.ok || !osk_av_is_skill(av)) return 0;
+    if (actor != PLAYER_REF || !SK.ok) return 0;
+    if (av == OSK_AV_DRAGON_SOULS) { *out = (f32)SK.s.dragon_souls; return 1; }
+    if (!osk_av_is_skill(av)) return 0;
     int k = av - OSK_AV_FIRST_SKILL;
     *out = base ? osk_skills_base(&SK.s, k) : osk_skills_value(&SK.s, k);
     return 1;
@@ -271,7 +285,9 @@ static int q_get(void *user, u32 actor, int av, int base, f32 *out) {
 static int q_set(void *user, u32 actor, int av, int op, f32 amount) {
     (void)user;
     if (av >= OSK_AV_IDX_HEALTH && av <= OSK_AV_IDX_STAMINA) return s_live.set && s_live.set(actor, av, op, amount);
-   if (actor != PLAYER_REF || !SK.ok || !osk_av_is_skill(av)) return 0;
+    if (actor != PLAYER_REF || !SK.ok) return 0;
+    if (av == OSK_AV_DRAGON_SOULS) { app_skills_souls(op == OSK_QAV_SET, amount); return 1; }
+    if (!osk_av_is_skill(av)) return 0;
     int k = av - OSK_AV_FIRST_SKILL;
     if (op == OSK_QAV_SET) osk_skills_set_base(&SK.s, k, amount);
     else osk_skills_mod(&SK.s, k, amount);

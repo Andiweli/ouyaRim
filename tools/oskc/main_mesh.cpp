@@ -2,13 +2,14 @@
 // followed by conversion of the referenced texture closure into textures.osk.
 //   osk-mesh [--data DIR | --bsa a.bsa ...] [--list meshes_needed.txt]... [--prefix p]... [--all]
 //            [--out meshes.osk] [--report PREFIX] [--threads N] [--no-optimize]
-//            [--tangents auto|computed|source] [--skinned-node-pose] [--node-pose-list file] [--no-lod] [--lod-levels N] [--lod-blocks] [--no-lod-cell-ranges] [--no-weld] [--overdraw] [--no-matanim]
+//            [--tangents auto|computed|source] [--skinned-node-pose] [--node-pose-list file] [--no-lod] [--lod-levels N] [--lod-blocks] [--no-lod-cell-ranges] [--no-weld] [--overdraw] [--no-matanim] [--quivers]
 //            [--textures [--tex-out textures.osk] [--tex-list textures_needed.txt]... [--tex-bsa t.bsa]...]
 // Defaults: Skyrim LE Data dir, outputs in ~/OpenSK-Vita-data/.
 #include "bsa.h"
 #include "hkx.h"
 #include "hkx_bsa.h"
 #include "mesh.h"
+#include "prop_graph.h"
 #include "texture_driver.h"
 #include "util.h"
 
@@ -108,6 +109,8 @@ int main(int argc, char **argv) {
         else if (a == "--no-subsurface") opt.skin_subsurface = false;                    // T-CHARS2 [v1.8]
         else if (a == "--layer-parallax") opt.layer_parallax = true;                     // C6 [v1.11], opt-in
         else if (a == "--no-lod-cell-ranges") opt.lod_cell_ranges = false;
+        else if (a == "--quivers") opt.quivers = true, opt.lod_levels = 0; // quivers that lose arrows: under key ^ OSK_QUIVER_KEY
+        else if (a == "--balls") opt.balls = true;
         else if (a == "--sun-split") opt.sun_split = true; // an overlay: only the models it changes are written
         else if (a == "--lod-blocks") opt.lod_blocks = true;                             // T-D1: .btr/.bto LOD levels
         else if (a == "--lod-levels") opt.lod_levels = (u32)std::atoi(next().c_str());   // T-E6, 0..2
@@ -140,6 +143,9 @@ int main(int argc, char **argv) {
         for (auto &b : bsas)
             if (!set.add(b, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
     }
+
+    BsaSet graphs; // which clip a placed thing stands in
+    const bool graphed = bsas.empty() && graphs.open_data_dir(data, {"Animations"}, &err);
 
     if (!pose_anim.empty() && !load_pose(data + "/Skyrim - Animations.bsa", pose_skeleton, pose_anim, opt)) return 1;
 
@@ -222,6 +228,7 @@ int main(int argc, char **argv) {
             std::vector<u8> d;
             if (!set.extract(model, d, &it.err)) return;
             it.src = d.size();
+            if (graphed) iopt.clips = placed_clips(graphs, model, d);
             it.ok = convert_nif(d.data(), d.size(), model, iopt, it.res, it.err);
             if (it.ok) {
                 std::string v = validate_oskm(it.res.payload.data(), it.res.payload.size());
@@ -254,7 +261,7 @@ int main(int argc, char **argv) {
                 continue;
             }
             if (opt.sun_split && !s.sun_tris) continue;
-            pak.add(osk_path_key(it.path.c_str()), OSK_ASSET_MESH, it.res.payload.data(), it.res.payload.size(), it.path);
+            pak.add(osk_path_key(it.path.c_str()) ^ (opt.quivers ? OSK_QUIVER_KEY : 0), OSK_ASSET_MESH, it.res.payload.data(), it.res.payload.size(), it.path);
             ok++;
             cell_meshes += s.lod_cell_bytes != 0;
             cell_bytes += s.lod_cell_bytes;

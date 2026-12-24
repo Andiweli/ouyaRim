@@ -24,7 +24,7 @@
 using namespace osk;
 
 int main(int argc, char **argv) {
-    std::string data, out = "ui_records.osk", plugins = "Skyrim.esm,Update.esm", lang = "English", have, missing;
+    std::string data, out = "ui_records.osk", plugins = "Skyrim.esm,Update.esm", lang = "English", have, missing, models;
     for (int i = 1; i + 1 < argc; i += 2) {
         std::string a = argv[i];
         if (a == "--data") data = argv[i + 1];
@@ -33,6 +33,7 @@ int main(int argc, char **argv) {
         else if (a == "--lang") lang = argv[i + 1];
         else if (a == "--have") have = argv[i + 1];
         else if (a == "--missing") missing = argv[i + 1];
+        else if (a == "--models") models = argv[i + 1];
         else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
     }
     if (data.empty()) { std::fprintf(stderr, "usage: osk-uirec --data <Skyrim/Data> [--out ui_records.osk]\n"); return 2; }
@@ -64,6 +65,12 @@ int main(int argc, char **argv) {
     for (const std::string &m : ui.screens) std::printf("screen %s\n", m.c_str());  // posed art: osk-mesh --node-pose-list
     std::printf("%zu models (%u missing), %zu with the scabbard left out, %u loading screen cameras not read\n", ui.model_count,
                 (unsigned)ui.no_model, ui.scabbards, (unsigned)ui.bad_cameras);
+    if (!models.empty()) { /* what anybody can carry, for osk-physics: dropped, it falls */
+        FILE *f = std::fopen(models.c_str(), "w");
+        if (!f) { std::fprintf(stderr, "cannot write %s\n", models.c_str()); return 1; }
+        for (const std::string &m : ui.models) std::fprintf(f, "%s\n", m.c_str());
+        std::fclose(f);
+    }
     if (!missing.empty()) {
         std::vector<PakView> paks(1 + (size_t)std::count(have.begin(), have.end(), ','));
         for (size_t p = 0, k = 0; p < have.size(); k++) {

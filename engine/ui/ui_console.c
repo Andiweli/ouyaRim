@@ -34,7 +34,7 @@ typedef struct ConCmd {
     u8 need;              /* arguments it cannot do without */
 } ConCmd;
 
-static int c_prid(const ConArgs *a), c_flag(const ConArgs *a), c_coc(const ConArgs *a), c_item(const ConArgs *a);
+static int c_prid(const ConArgs *a), c_flag(const ConArgs *a), c_coc(const ConArgs *a), c_item(const ConArgs *a), c_remove_all(const ConArgs *a);
 static int c_spell(const ConArgs *a), c_perk(const ConArgs *a), c_level(const ConArgs *a), c_advskill(const ConArgs *a);
 static int c_av(const ConArgs *a), c_setstage(const ConArgs *a), c_getstage(const ConArgs *a), c_sqt(const ConArgs *a);
 static int c_complete(const ConArgs *a), c_race(const ConArgs *a), c_moveto(const ConArgs *a), c_kill(const ConArgs *a);
@@ -67,6 +67,7 @@ static const ConCmd k_cmds[] = {
     {"killall", {"KillAllActors"}, "- Kill the actors around", c_app, 0},
     {"resurrect", {"ResurrectActor"}, "- Bring the actor back to life", c_resurrect, 0},
     {"resetai", {"ResetAI"}, "- Restart the actor's AI", c_app_ref, 0},
+    {"setplayerteammate", {"SetPlayerTeammate"}, "<0|1> - Whether the actor goes with the player and does as told", c_app_ref, 1},
     {"lock", {"LockObject"}, "[level] - Lock the reference", c_lock, 0},
     {"unlock", {"UnlockObject"}, "- Unlock the reference", c_lock, 0},
     {"enable", {NULL}, "- Enable the reference", c_enable, 0},
@@ -77,7 +78,10 @@ static const ConCmd k_cmds[] = {
     /* the player and other actors */
     {"additem", {"AddItemToContainer"}, "<form> [count] - Add an item", c_item, 1},
     {"removeitem", {"RemoveItemFromContainer"}, "<form> [count] - Remove an item", c_item, 1},
+    {"removeallitems", {"RemoveAllItems"}, "- Take everything away", c_remove_all, 0},
     {"placeatme", {"PlaceAtMe"}, "<form> [count] - Make an actor in front of the reference", c_app_form, 1},
+    {"pms", {"PlayMagicShaderVisuals"}, "<effect shader> [seconds] - Put a magic effect's look on the reference", c_app_form, 1},
+    {"sms", {"StopMagicShaderVisuals"}, "<effect shader> - Take it off", c_app_form, 1},
     {"addspell", {"AddSpellToActor"}, "<form> - Teach a spell", c_spell, 1},
     {"removespell", {"RemoveSpellFromActor"}, "<form> - Take a spell away", c_app_form, 1},
     {"addshout", {"AddShoutToActor"}, "<form> - Teach a shout", c_app_form, 1},
@@ -108,6 +112,8 @@ static const ConCmd k_cmds[] = {
     {"coc", {"CenterOnCell"}, "<cell> - Go to a cell", c_coc, 1},
     {"coe", {"CenterOnExterior", "CenterOnWorld"}, "<x> <y> - Go to an exterior cell", c_app, 2},
     {"tmm", {"ToggleMapMarkers"}, "<0|1> [discovered] [fast travel] - Map markers", c_tmm, 1},
+    {"imod", {"ApplyImageSpaceModifier"}, "<form> - Put a screen effect on", c_app_form, 1},
+    {"rimod", {"RemoveImageSpaceModifier"}, "<form> - Take a screen effect off", c_app_form, 1},
     {"fw", {"ForceWeather"}, "<weather> - Change the weather at once", c_app_form, 1},
     {"sw", {"SetWeather"}, "<weather> - Change the weather slowly", c_app_form, 1},
     {"rw", {"ReleaseWeatherOverride"}, "- Let the weather go its way", c_app, 0},
@@ -326,6 +332,12 @@ static int c_coc(const ConArgs *a) {
     if (!C.cb.coc) return unavailable(a->cmd);
     const int ok = C.cb.coc(C.cb.user, a->tok[1]);
     osk_console_print(ok ? "Going to %s" : "Unknown cell: %s", a->tok[1]);
+    return ok;
+}
+static int c_remove_all(const ConArgs *a) {
+    if (!C.cb.add_item) return unavailable(a->cmd);
+    const int ok = C.cb.add_item(C.cb.user, actor_of(a), 0, 0); /* (no form: all of them) */
+    osk_console_print(ok ? "Took everything from %08X" : "%08X carries nothing here", (unsigned)actor_of(a));
     return ok;
 }
 static int c_item(const ConArgs *a) {

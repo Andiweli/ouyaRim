@@ -10,6 +10,7 @@
  *   'DIAL' topics keyed by DIAL: owning quest, branch, subtype, priority, prompt, INFO list (CK order)
  *   'INFO' topic infos keyed by INFO: conditions, responses (text in 'STRD'), voice file stem, choices (TCLT),
  *          flags, speaker, shared-info link
+ *   'INSO' how a line sounds, keyed by INFO: only the lines with an output model of their own (ONAM); optional
  *   'SCEN' scenes keyed by SCEN: owning quest, actors (alias ids), phases, actions
  *   'SMND' story manager nodes keyed by SMQN/SMBN/SMEN: type, parent, previous sibling, conditions, quests
  *   'VTYP' voice types keyed by VTYP: lowercase editor id (voice file directory)
@@ -195,6 +196,15 @@ typedef struct OskRecInfo {
     OskRecList choices;   /* 1 u32 TCLT DIAL form ids (topics offered after this line) */
 } OskRecInfo;           /* 52 B */
 
+/* ---------------- INSO (optional; records.osk v13) ---------------- */
+typedef struct OskRecInfoSound {
+    f32 min_distance, max_distance; /* SOPM ANAM */
+    u8 curve[5];        /* percent of the volume at five even steps from min to max */
+    u8 send;            /* NAM1 @3: percent of it that goes to the room's reverb */
+    u8 positional;      /* NAM1 @0 bit 0: 0 = as loud everywhere, in the middle */
+    u8 pad;
+} OskRecInfoSound;      /* 16 B */
+
 /* ---------------- SCEN ---------------- */
 enum { OSK_SCEN_ACT_DIALOGUE = 0, OSK_SCEN_ACT_PACKAGE = 1, OSK_SCEN_ACT_TIMER = 2 };
 typedef struct OskRecSceneAction {
@@ -215,11 +225,21 @@ typedef struct OskRecScenePhase {
     u32 pad;
 } OskRecScenePhase;     /* 6 u32 */
 
+/* a scene's actor: may be missing (LNAM); and what happens to the scene (DNAM) when they die, fight, are talked to, or watch a
+ * fight */
+#define OSK_SCEN_ACTOR_OPTIONAL 0x2u
+#define OSK_SCEN_ACTOR_DEATH_END 0x200u
+#define OSK_SCEN_ACTOR_COMBAT_PAUSE 0x400u
+#define OSK_SCEN_ACTOR_COMBAT_END 0x800u
+#define OSK_SCEN_ACTOR_DIALOGUE_PAUSE 0x1000u
+#define OSK_SCEN_ACTOR_DIALOGUE_END 0x2000u
+#define OSK_SCEN_ACTOR_WATCH_PAUSE 0x4000u
+#define OSK_SCEN_ACTOR_WATCH_END 0x8000u
 typedef struct OskRecScen {
     u32 quest;          /* PNAM */
     u32 flags;          /* FNAM: 0x1 begin on quest start, 0x2 stop the quest when the scene ends, 0x8 repeat while true, 0x10 interruptible */
     OskRecCondRef cond; /* scene conditions (repeat / start) */
-    OskRecList actors;  /* 2 u32: alias id, flags (ALID + LNAM) */
+    OskRecList actors;  /* 2 u32: alias id, OSK_SCEN_ACTOR_* (ALID, LNAM | DNAM << 8) */
     OskRecList phases;  /* OskRecScenePhase (6 u32), phase index = position */
     OskRecList actions; /* OskRecSceneAction (8 u32) */
 } OskRecScen;           /* 40 B */
@@ -269,6 +289,7 @@ static_assert(sizeof(OskRecQcnd) == 48, "OskRecQcnd");
 static_assert(sizeof(OskRecQuestAliasCond) == 32, "OskRecQuestAliasCond");
 static_assert(sizeof(OskRecDial) == 40, "OskRecDial");
 static_assert(sizeof(OskRecInfo) == 52, "OskRecInfo");
+static_assert(sizeof(OskRecInfoSound) == 16, "OskRecInfoSound");
 static_assert(sizeof(OskRecSceneAction) == 32, "OskRecSceneAction");
 static_assert(sizeof(OskRecScenePhase) == 24, "OskRecScenePhase");
 static_assert(sizeof(OskRecScen) == 40, "OskRecScen");
@@ -276,6 +297,7 @@ static_assert(sizeof(OskRecSmnd) == 40, "OskRecSmnd");
 #else
 OSK_STATIC_ASSERT(sizeof(OskRecCond) == 32, "OskRecCond");
 OSK_STATIC_ASSERT(sizeof(OskRecInfo) == 52, "OskRecInfo");
+OSK_STATIC_ASSERT(sizeof(OskRecInfoSound) == 16, "OskRecInfoSound");
 OSK_STATIC_ASSERT(sizeof(OskRecScen) == 40, "OskRecScen");
 OSK_STATIC_ASSERT(sizeof(OskRecSmnd) == 40, "OskRecSmnd");
 #endif

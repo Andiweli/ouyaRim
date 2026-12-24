@@ -1567,3 +1567,578 @@ If the session dies: each agent's worktree branch holds its commits (`git worktr
         - Dragons go through no door into an interior (`move_step`): Paarthurnax, about to greet the player (MQ301 10), followed them from the
           Throat of the World into High Hrothgar and flew about in its hall.
       - HARDWARE, 20ec3acf: picture tour, 17 speed routes (59.5 fps, 1.7% late), the start up to the race menu, a v0.6.0 save, the forge.
+
+## 1.1: loading and dying as in Skyrim (2026-12-23)
+Reported by the user: "progress stays but also doesn't" after dying. Loading in a running game was not the same as a clean load:
+- The HUD's waiting quest updates, messages, hints and markers of the lost life came after the load (`qg_presentation_reset`).
+- The scripts of the place the player is in (gates, levers, puzzles, map flags) got OnLoad / OnCellLoad / OnCellAttach only if
+  the last load was in another place: the autosave at a door is made before that pass is through, and dying in the same place
+  dropped the rest (`osk_q_ai_reset` clears `cl_cell`, and `g_fx.loaded` for the FX* scripts outdoors). In
+  Bleak Falls Barrow 44 of 648 scripted things stayed asleep in 1.0 (very likely issue #28); `g_carriage` had the same fault
+  for puzzles, barred doors and carts outdoors.
+- Health, magicka and stamina: the saved maximum has race, equipment, blessings and diseases in it, and they were added again at
+  every start (High Elf magicka 150, 200, 250) or left out when loading in a running game. The maximum is now 100 + 10 a level-up
+  + what applies now (`vitals_load`). CMBT version 3 saves it without that part, so a script's or the console's permanent change
+  stays; older saves are repaired on loading. `die.txt` (docs/VITA_AUTOMATION.md) dies and reloads on the Vita by itself.
+- Gone at a load now: arrows and spells in flight, timed effects counted twice, looks and spells of people made at run time (their
+  ids are given out again), who killed whom last, doors in mid-swing, a door a script held, an open loot request.
+- Issue #28 is this fault: entering the barrow, dying and loading, 1.0 leaves its pillars and lever dead (150 s, no part of the
+  puzzle answers); now they are solved by looking and CROSS, after a clean load and after dying (osk-sim script step `solve SECONDS`).
+- A door right beside the player is offered only when he faces it (45 degrees to either side): after coming in or loading at a
+  door the prompt "Open Skyrim" stood there wherever he looked, and CROSS took him out again (`osk_world_pick_door`).
+- Real Vita, build 518db56b: 5 deaths (Helgen Keep, the horn's barrow chapter), 5 loads of the last autosave; stage, markers and
+  all three bars right each time.
+- Saves are named after the place ("Helgen Keep"), "Skyrim" in the wilds; it was "INTERIOR 0005DE24".
+
+`scripts/check_reload.py SAVE...` plays each save, dies, loads it and compares with a clean load (journal, markers, values,
+things, quests, references); 1.0 fails it on every save tried. `scripts/load_leaks.py` names leftover variables after a load.
+With `--fast` osk-sim no longer counts loading time as script time (a minute of play was mostly a door's load).
+Test player: a foe he could not reach is fought again once he is near (MQ201 stage 222 stood still, 6 of 6 loads).
+
+## 1.1: blows, hands and bound weapons (2026-12-23)
+Reported: hammering R did damage whatever the animation did; two-handed sword and a spell in the other hand at once.
+- The next blow could start 0.12 s after the last one hit. It now starts when the clip's own attack window opens
+  (AttackWinStart*), as in Skyrim; pressed earlier it waits for it. One-handed: 15 to 17 blows in 10 s of hammering
+  (`tests/game_player_combat.c`).
+- The greatsword's and battleaxe's first blows hit at 0.2 s, not 0.533: the converter counted their events from a cropped start.
+  `osk_fix_swing_times` (engine/game/swing_times.h) puts them right in the loaded clip, so old data works too; people use their own values.
+- Elemental Fury's speed was multiplied onto itself every frame. A bash took no time and trained the weapon's skill: it is an
+  action now, hits at its own time and trains Block. Worn armour trains on the damage before armour, not after.
+- One thing a hand: a spell sends the weapon in its hand away, a weapon the spell, a two-handed weapon or bow both.
+- Bound Sword, Battleaxe and Bow did nothing but a message. The weapon is now in the hand that cast it (both hands: two swords),
+  the bow with 100 bound arrows; it goes after its time, when put away, or when something else is taken, and the last one cast
+  replaces the others (`items_bound_tick`). Saved and loaded with it in hand it is still there.
+- osk-sim script steps: `mash SECONDS [buttons]`, `keep SECONDS buttons`, `spell HAND SPEL`, `equip FORM [hand]`, `hands`.
+
+## 1.1: levers, chains, lids and drawers (2026-12-23)
+Reported: Helgen's bridge lever turned block and all; pulling a chain moved nothing. It was a class of bugs.
+- A Havok graph moved the whole placed model. `doors.osk` now has the moving pieces of those that keep a still part (levers, Dwemer
+  button, bow trap, catapult): table `PHVC`, the piece's real way from the .hkx clip, a mesh and a collision each (`tools/oskc/prop_parts.cpp`).
+  Times, sounds and events stay in `engine/world/world_prop_havok.h`; `osk_prop_havok_parts` joins the two.
+- Models whose own NIF clips move only some nodes (chest lids, drawers, cupboard doors, urn tops, Whiterun's drawbridge) lost that:
+  table `PNOD`. Containers now open when used and close when their screen does, with the game's sounds (`CSND`: CONT SNAM/QNAM).
+- Chains that are furniture (Helgen's keep) play "Pull" when the player uses them.
+- Not done: things that idle in a loop (banners, pistons), bellows, graphs without a row (oil lamp traps, dwarven sphere ports, spits), a
+  chain or lever used by somebody else than the player.
+- Scripted steps are the same on the simulator and the Vita now: `engine/app/app_script.h` (`script.txt` replaces `menu_script.txt`).
+- Old data goes on working as before; converters run the doors stage again (format 7).
+
+## 1.1: standing stones, word walls and what else a clip lights (2026-12-23)
+Reported: a standing stone's effect does not show. Its clip moves nothing, it drives shader values (glow, opacity, texture offset) and
+shows shapes; of a named clip only the nodes' movement was converted.
+- `PNOD` of `doors.osk` has parts for one clip each (`OskRecPropPart.clip`): the shapes that clip lights, shows or hides, with its shader
+  animation; what no clip touches is there once for all (`prop_glows`, tools/oskc/prop_parts.cpp). Their materials run on the clip's own clock
+  (`osk_art_clock`), not the world's; the look before stays until the next one is loaded.
+- Scripts do not name clips but events ("Dark1Wild", "PlayAnim01"), and the model's behaviour graph says which clip that is and what follows it.
+  New table `PGRF`: 54 graphs, 281 bases, each as flat states {clip, sound, start, event -> state} (`tools/oskc/prop_graph.cpp`,
+  `engine/app/prop_graph.h`). Sounds of a state are played (the stone's OBJGuardianStoneLPM). Back at its start a thing is as it was placed.
+- Placed models rest in the clip their graph starts with, and those running beside it (`placed_clips`): the converter had guessed by
+  name, so word walls stood in "Dark1" and stones in "AnimPlay". 76 models of 13120 changed (meshes stage, format 7).
+- Real Vita: the stone's beam and carvings for 14.8 s, then dark; the wall's word glows, the scene darkens on the way there, the word is learnt, the
+  glow fades over 19 s. Script step for tests: `go [in] WORLD-OR-CELL X Y Z H`.
+- Not done: the astrolabe hub (Tower of Mzark) has six beams as machines side by side that one event starts; only the first is shown.
+
+## 1.1: bows and staffs, carrying, field of view, dark places (2026-12-23)
+- Bows, staffs: docs/combat/README.md and docs/magic/README.md. Real Vita 26b68d2c: drawing, holding, loosing and letting down in both
+  views, staffs in either hand, bound bow, sword and battleaxe. Not looked at there yet: sneaking with a bow, the quiver emptying, Eagle Eye.
+- Carrying (`engine/app/app_grab.inc.h`, `engine/game/pull.h`, numbers from TESV.exe and Skyrim.esm): CROSS let go within 0.2 s takes or
+  searches; held, a loose thing comes up and follows the crosshair, a body is dragged by the limb he holds. More than 50 of weight: at a
+  walk. Telekinesis holds its thing the same way. The pull on a body counts its whole weight, not the limb's: with that alone the
+  ground's friction won. In-game scenario 14.
+- Settings, display: "Field of View" 65 to 100. Until it is moved, the console's `fov` and Skyrim.ini count.
+- Word walls went black: the brightness the contrast turns about is measured from the finished pictures, turned back through the grade
+  (`engine/gfx/gfx_luma.h`), and a point pushed to black counted as the brightest it could have been. At the wall's contrast of 3 that is above
+  the pivot itself, so the pivot rose until all was black. It counts as half now. Every place of high contrast was a little too dark for it.
+- God mode makes spells free. Script steps `hold`, `near @` (the nearest person, alive or dead).
+- Data for test runs: `scripts/ingame_parity_test.py --data ~/OpenSK-Vita-data-v16`; ~/OpenSK-Vita-data has no physics.osk (loose things stay put).
+
+**Particles by the program's own rules (effects v7, ui v4; `osk/particles.h`).** Gravity is 1.6 x the file's strength, turbulence
+500 x, drag works along its axis and only as far as its range, bombs push from a point, an axis or a plane with their own fall-off.
+A strip leaves a point every 1/60 s and lives on after its particle. What a model's clips do to an emitter (its light, how many
+are born) is in the file (`OskPsysClip`); the app says which clip a placed thing is in (`osk_particles_set_clip_query`). Models that
+only do something when an animation starts them (word walls, falling towers, traps) are now in the table with the emitters a clip
+starts, and are silent until then. Old files still work.
+**Light added to the picture** (blend SRC_ALPHA, ONE) above 1 keeps its colour (`osk_added`): each channel used to be cut before the
+alpha, so strong blue came out grey. At a word wall's contrast part of that contrast is taken from the light itself
+(`inc_effect2_pal_frag.cg`), as the original grades the sum.
+
+## 1.1: the player sits and works at stations; the menus' background (2026-12-23)
+- `engine/app/app_sit.inc.h`: benches, chairs, thrones, enchanter, alchemy table, forge, grindstone, tanning rack, armour workbench,
+  smelter, cooking pot, chopping block, mill lever, ore vein. The clips are the character graph's (enter, loops, exit) and move the player by their own root;
+  `player_body` plays them (`osk_body_clip*`) with what they hold (`anim_props`, now in engine/anim). Weapons go away first
+  (`osk_pcombat_put_away`). A seat keeps its place in a save. Bridge levers and pull chains have no hand clip in the original either.
+- A thing's scripts start when the crosshair names it (`osk_quest_aimed_at`), so BlockActivation of an OnLoad holds for the first press.
+- The armour workbench opened with the title "Staff Enchanter" (also in 1.0).
+- Behind a menu: the original's ISMTween (000434BB): depth of field 128 to 896 units, radial blur 0.1, ramp 0.2 from 0.2 of the screen on (by ISRadialBlur's formula), brightness -0.15.
+  The sharp copy lies in the depth buffer's memory: free while a menu is up, as nothing loads or stores depth then (only a partial
+  render would write there; a menu's scene is far too small for one). Copy 16 ms by the GPU, softening in 6 ms slices.
+  Pause, save, load, journal, settings, quit, tween, favorites and tutorial keep a sharp picture.
+- In the inn people walk up and start to talk: a scripted player needs `press circle` before he can walk on.
+- NPCs still use one set of clips for forge, workbench and smelter; the graph has three (hammer*, aohammer*, craftingsmelter*).
+
+## 1.1: old or incomplete game files are named at the start; textures of moving pieces (2026-12-23)
+- `engine/app/data_check.c` compares `opensk_manifest.txt` (now with a `format STAGE N` line per stage; the installer copies it last) with the
+  formats this build reads and with the files' sizes, and says so in a box on the title screen. A player had 1.0 with the beta's files: the
+  golden claw pillars took the press and never turned. Raise `STAGE_FORMAT` in convert_all.py and the table in data_check.c together (a test compares).
+- What only a door's, a lit thing's or a set piece's own meshes wear was in no texture file (Boethiah's shrine, Meridia's statue, a Markarth door).
+  `osk-doors --textures-needed` lists it and the stage now runs before `meshes`.
+- `python3 scripts/check_textures.py DATA` lists every texture a model names that no file has. Ten remain; Skyrim's archives lack them too.
+  Run it on a fresh conversion before a release. Current data set: ~/OpenSK-Vita-data-v18.
+
+## 1.1: people at work, everywhere (2026-12-23)
+
+- `kFurnBase[]` in actor.c says how each of Skyrim's furniture and idle markers is used (45 uses: forge, anvil, smelter,
+  ore, spit, stools and tables, counters, rails, ledges, praying, lying, shackles ...); each use has up to five loop clips
+  played as a round (`furn_loop_step`), an enter and an exit clip. The clips of a use are looked up when it is first needed.
+- The forge is a round: bellows, hammer, temper, hammer, discard. Standing uses are put on the ground.
+- navmesh.osk format 3: `OSK_FURNF_NO_SANDBOX` (FURN FNAM bit 1, REFR XIS2): idle people leave it alone.
+- Script step `work REF [ACTOR]`: the nearest person (or that one) takes the furniture and stays; the log says which use,
+  clip, position and pelvis height. All 24 kinds tried run on the Vita (`*_work_a`, `*_work_b`).
+
+## 1.1: the sound of rooms and of speech (2026-12-23, issue #112)
+
+- engine/audio/room.c: early reflections and an eight-line feedback delay network at 24 kHz, driven by the REVB record's own
+  numbers (decay time, levels in dB, delays, high-frequency cut, diffusion). `OskAudioReverb.decay` is seconds now. The old
+  single loop repeated itself every 45 ms: that was the tinny echo.
+- An interior without an acoustic space is dry: Skyrim's DefaultReverb has every level at -100 dB. The invented room is gone.
+- Speech: SOMDialogue3DDefault (70 to 3,000 units, 20 % of it into the room), not 150 to 4,096 with 100 %. 1,505 lines have an
+  output model of their own: records.osk format 13, table 'INSO'. Sounds without data send 30 %.
+- Mixer on the Vita, inn / Dragonsreach / barrow: 56 to 82 us for a buffer of 10.7 ms.
+
+## 1.1: noises, hits from hiding, the dragons' shouts (2026-12-23)
+
+- stealth.c: `osk_stealth_event_score` (an arrow that strikes, CreateDetectionEvent), `osk_detection_heard`, `osk_detection_struck`. An enemy
+  that hears something or half sees the player goes there for 30 s (`app_detect_wonders`, `wonders_until`) and says the original's
+  lines for it (NOTA, ALIL, ALTN, ALTC; LOTN, LOTC, LOIL while it has lost whom it fights).
+- Searching goes along the navmesh like a chase (`chase_walk`); it used to stop at the first step or wall.
+- A blow from hiding does not give the player away: the one struck looks where it came from.
+- Dragons choose among the shouts they know (`cb_dragon_picks`, app.c) as they draw breath. Their breath hurts everybody in it.
+  In a scene they only breathe, as staged. The choice is ours; everything else is by record.
+- The player is pushed by Unrelenting Force but does not fall down yet.
+- People notice each other by the same score (`app_notices`), at most 2,900 away: a fight is let go at 3,000.
+- Script step `watch 1`: the camera stays on the nearest dragon.
+
+## 1.1: water to swim in, the sun, the eye (2026-12-23)
+
+- cellwater.osk v2, a stage of its own ("waters"): besides each cell's level every placed level water (ACTI with WNAM). The
+  engine asks `osk_collision_water_height(world, pos, &z)`: the lowest surface above a point that no floor covers, else the highest below.
+- Player: player.c (state, depth, breath), player_body.c (`swim_*`: treading and the four strokes, their sounds at the behaviour
+  data's times). Actors: `kSwims` in actor.c, `ground_of` (deep water is where they float), `swim_step`, `fish_step`. The
+  animals' clips are in anims_turn.osk (anims format 6).
+- Script step `swim` logs the player's and everybody's depth and state; scenario 15 plays it all.
+- Under water: `eye_water` (app.c), `osk_env_set_water` (env.c). See docs/env/WEATHER_NOTES.md.
+- The sun goes its original way and is drawn from the climate's pictures. The eye's adaptation remembers light by direction
+  (gfx_luma.h); docs/env/LIGHTING.md.
+- Waterfalls and other palette animations are on the fast shader (gfx_matanim.h `osk_matanim_dim`): 18.95 instead of 22 ms there, same picture.
+- Not done: the horse with a rider in the water, people falling in with a splash.
+
+## 1.1: scrolls, spells for both hands (2026-12-23)
+
+- docs/magic/README.md. `app_magic_set_item(hand, item, ench)`: a staff (its ENCH) or a scroll (0) in a hand; `OskMagicSpell.staff` says who
+  pays (`OSK_MAGIC_BY_*`). Core: `start_both_hands`, `update_dual_hands` (`both_hands`). OskItemInfo.anim_type of a scroll: 1 = both hands.
+- player_moves.osk has the first-person `ritualspell_*` clips (player format 5, as the staffs' clips).
+- Scenario 13 plays all of it; seen on the real Vita (`*_scroll1`, `*_ritual1`).
+
+## 1.1: spells in the hand, as the game plays them (2026-12-23)
+
+- docs/magic/README.md, "Casting art". Data: meshes format 8, effects 8 (`convert_all.py` redoes both).
+- The squares in the healing spell were overlapping flat pieces of its ribbons and light cards tilted at the camera: both gone.
+- `OskDrawList.membranes` + shaders `membrane_*`: the layer an effect shader (EFSH) draws over a body, by the formula of the game's
+  own programs. engine/fx/body_fx.h is its timing (alpha, pulse, colours), engine/app/app_worn.inc.h who wears which: magic hits, scripts'
+  EffectShader.Play (actors only), abilities, and the enchantment of a weapon in the hand (player, people). Drawn 0.2 % nearer.
+- Not done: an effect shader's particles and holes (disintegrating bodies), shaders on objects, armour enchantments, see-through ghosts
+  (still dithered with the shader's colour). Compare: `~/.opensk/original/out/worn1`, `worn2`; Vita `*_worn1`, `*_worn2`.
+
+## 1.1: hands, blocking, torches, locks, marks and moods (2026-12-23)
+Every value and clip below comes from the game's own files or its program; the pictures were taken on the Vita beside the original at
+the same spot.
+- **Left hand** (`player_body.c`): shield, torch, second blade and spell each have their own clips for idle, block, bash and being hit
+  (`XC_*`, `BASH_*`; list in `tools/oskc/lists/player_moves_1st.txt`). A torch shows with nothing drawn.
+- **Flames that stand upright** (`particles.h` `OSK_PSYS_UPRIGHT`): an emitter under a billboard of mode 5 turns about its up axis only.
+  The converter writes the pivot and axes as a force that is not one; `particles.c stands()` uses it at spawn and on every move.
+- **Other people's torches** (`actor.c torch_step`, `app.c cb_actor_torch`, `torches_frame`): asked every 5 s. Out of doors the sum of the
+  weather's *ambient* colour (Sky + 0x80, colour 3, not the sun's) below 1.2 at night (after 20, before 6), 0.6 by day; indoors the light on
+  them below 40, and not in a cell with an owner. MEASURED in Riverwood at 22 h: SkyrimCloudyFF 1.11 lit, SkyrimClear 1.21 out,
+  SkyrimStormRain 0.10 lit. The torch is the one in their (seeded) things. Three nearest burn, light and crackle.
+- **Lockpicking** (`ui_swf_lock.c`, `lock_clips.h`, doors.osk 8): the clips of the lock, pick and lockpick files play as in the original's
+  menu class: pick 400 x^3 degrees/s, lock 80 forward and 160 back, squeaks at 30 and 60 degrees, the jitter, the break of 1.7 s.
+  `NifParseOptions.node_worlds` must be on, or a child node has no parent and the broken halves stay put.
+- **Marks** (`impact_mark.h`, `gfx_decal.c`): what a blow, arrow or spell leaves by weapon and by what it hits (IPDS/IPCT), with size, angle
+  and life; decals follow texture changes (`app_marks_textures`).
+- **See-through bodies** (`lit_veil_f.cg`, `veil_depth_f.cg`): invisibility and ghosts blend over the picture; the dot pattern is gone.
+- **Runes** lie on the floor or wall they were cast on; Calm, Fear, Frenzy show on people and end; messages the original never shows are gone.
+- Open: metals have no environment map (`OSK_MAT_ENV_MAP` is written, only eyes draw one); BSLagBone (a torch flame drags behind a fast hand);
+  first-time help boxes; `osk_actors_disarm` has no caller.
+
+## 1.1: metals mirror their surroundings; cut-out armour in full detail (2026-12-23)
+
+- **What mirrors:** `osk_material_shines` (mesh.h): environment map + normal map + a scale above 0. Skyrim's technique 1:
+  colour += cube(reflected eye, normal) x mask x scale x the diffuse light; the mask is the env mask's red, else the normal map's alpha.
+  About 130 Dwemer pieces, nearly all weapons, much armour, silver, soul gems, bottles.
+- **How:** `draw_shine` (gfx_submit.c) draws those pieces' triangles once more, added, after the solid passes; see-through ones each
+  right after itself. Distance limit is the original's (0.09 to 0.1 of 30000 units).
+- **Cost is vertices, not pixels** (4.4 of 4.9 ms in Avanchnzel). So: `shine_vert` takes the least program that lights the piece
+  (shadow / none, 0 / 2 / 4 lamps, beams or not), bodies the CPU has posed are not posed again, and pieces are cut at the view's edge.
+  Now 2.1 ms at the worst place found, 0 to 0.5 ms elsewhere. App script: `gpu` measures with / without / vertices only, `shine 0|1|2`.
+- **Two-sided metal with holes** (Elven weapons) used the foliage program, which fades things close to the camera: in first person they
+  were invisible. **Cut-out armour and weapons** (Elven, Daedric, dragonbone) had no normal map: they are now drawn in two steps
+  (`at_two`: depth with the holes, then colour at equal depth with the normal-mapped program).
+
+## 1.1: carriages, help, quick keys (2026-12-24)
+
+- **Every kind of action, tested on the Vita:** the list and its state are in docs/parity/ACTIONS.md.
+- **Carriages** (`ingame_carriage.cpp`, scenario 19): driver and horse are in their furniture (`s_seated`, app.c; who is met for the first time
+  within half a second of loading has sat there all along; who can get no nearer than 320 units climbs). An alias that is emptied does not
+  send OnUnload any more (it made the carriage forget where to go). `Game.FastTravel` arrives at a map marker's own arrival spot
+  (`marker_arrival`).
+- **First-time help boxes and the help manual** (`ui_help.c`): the game's MESG records, shown once each per save, off in scripts (`help 1`
+  turns them on). The journal's Help list was always empty before. ui.osk format 6 (tutorialmenu).
+- **Controls list** in the settings is applied for real (`osk_ui_controls_apply`), texts name the player's own buttons.
+- **Quick keys:** favorites menu D-pad left / right gives an item key 1 / 2, SELECT + D-pad left / right uses it; both are saved.
+- **Falling out of a level** puts the player back where he last stood (`player_fell_out`).
+- **Arrest:** guards stop fighting while they talk to you and after you pay.
+- **Follower orders** (`app_orders.inc.h`, `ingame_orders.cpp`, scenario 20): CROSS held on a follower, or "I need you to do something". Load
+  doors are walked to, not gone through. Script step `hire REF` makes somebody a follower.
+- **Recharging** (ui_swf_menus.c `gem_list`): Skyrim's own list on the item card, SELECT in the inventory; teaches Enchanting. The card's `charge`
+  is what the weapon has, `usedCharge` what the next hit leaves (0x86cfe0). `osk-sim --menus`: "open spend FORM TIMES" uses charge up.
+- **Playable werewolf** (`app_beast.inc.h`, docs/werewolf/README.md, scenario 21).
+- **Weapons that leave the hand** (scenario 22): `osk_actors_disarm` / `app_disarm`: the weapon lies on the ground, its owner fights with his
+  fists until he has fetched it; who dies with it in his hand drops it. They are `OskDroppedItem`s with `from` (WITM save v3), still among their
+  owner's things: taking one from either place takes it from both (`inv_fallen_sync`). People run from Fear and low confidence too, not only animals.
+- **Three clocks** (`clocks_frame`, app.c): real (view, fades, HUD), the player's (his body, casting, what works on him), the world's (all else).
+  Slow Time: world 0.3 / 0.2 / 0.1, reached by a tenth a frame, player 0.6. `OskMagicFrameIn.world` is the world's beside the player's.
+- App script: `aim UP` keeps the view on the nearest living one while a spell or shout charges.
+- **Paralysed** (`osk_actors_paralyze`): one falls as a ragdoll, lies until it is over and gets up with the game's own clips
+  (`kUpClips`, `kd_behave`), as after Unrelenting Force.
+- **Steps to every side** (scenario 23): the hero in third person (`kGait`, player_body.c; three sets kept, read when first needed, women
+  have their own) and everybody else (`actor_gait.inc.h`) step sideways and back with the game's clips, eyes on the foe. Fighters nearer
+  than 0.75 of their reach step back to it now and then (fCombatBackoff*, TESV.exe 0x7f83e0, 0x7f7380). Walking is no longer half
+  blended with standing below the clip's pace, the clip is slowed instead. **Needs the animations converted again** (`anims` 7).
+- **Poison** asks before it goes on the weapon. The HUD's own invented labels are gone.
+
+## 1.1: throwing, loose weapons, explosions, languages (2026-12-24)
+
+- **Thrown people** (`osk_actors_throw`, `cb_throw`, `cb_player_falls`): Unrelenting Force with three words throws (the ragdoll takes the speed), one word only
+  staggers; the player tumbles in third person, lies, gets up. Dead people take impulses, the living stand on their feet.
+- **Explosions** (`script_explode`): damage falls with 1-(d/r)^2; EXPL flags bits 2-3 say who is knocked down (1 all, 3 all but the player, 2 by the damage: more than
+  fKnockdownBaseHealthThreshold % of the health), and only above fExplosionForceKnockdownMinimum. `KnockAreaEffect` staggers, it never throws.
+- **Loose things**: every carried item has its rigid body (physics 6: convert_all passes osk-uirec's list of models to osk-physics); a loose or placed weapon has no
+  scabbard (0x4739e0, `osk_res_set_scabbards`).
+- **Shouts at a place** (Call of Valor, TARGET_LOCATION) go with a projectile; conjured people without a look of their own appear at once.
+- **Words**: whatever the engine says itself is the game's own text (GMST), in the data's language: `ui_say("English")`, table `engine/ui/ui_say.inc.h` (English -> GMST
+  name); below the ui `osk_say` (core/say.h). A text that is not in the table is shown as it is: add a row when a new one is written.
+- **Languages**: all texts are UTF-8 from the converter on (strings_table.cpp turns the 1250/1251/1252 tables into it), `osk/utf8.h` reads them and makes capitals;
+  osk-hud takes `--lang`: the menus' labels from Interface/Translate_LANG.txt, the glyphs the language needs. Data of another language made before 1.1 is
+  converted again as a whole ("German 2" in .stages/language). There is only English data here: tested with an invented German (umlauts in every word) through the menus
+  and all main quest chapters; Polish, Czech, Russian and Japanese are untested. No rule of the game may look at a name: the hold, what was killed, whose armour fits went
+  by English names before, now by locations and keywords.
+
+## 1.1: what magic effects ask, and what a creature's blow carries (lead/1.1-i, 2026-12-24)
+- **Conditions of magic effects come from the records** (table EFCD, records format 16: reconvert records). A hand-made table
+  decided before and left out every effect it did not know: Soul Trap never took, ~90 effects did nothing. The quest side's
+  evaluator answers now: the subject is who the effect reaches, "target" is who cast it.
+- Weapon enchantments and poisons go through the magic system (`app_magic_item_strike`, `app_magic_enchant_strike`): their
+  chances, soul traps, areas and durations count; the enchanted weapons of NPCs work too.
+- **SPIT flags were two bits off** (records_magic.h): line of sight of areas, resistances, absorption and dual casting went by the
+  wrong flags. Which spells carry which flag proves the new values.
+- **Attacks as in TESV.exe 0x815710** (`osk_combat_attack_pick`): drawn from the race's ATKD by chance, taken with that chance,
+  changed by the combat style against who staggers or blocks, with recovery times and stamina. So creatures make power attacks
+  (they never did). The blow that lands is that attack: its damage, stagger and **spell** (poison bites, an atronach's element, a
+  giant's stomp, diseases, which went by English creature names before).
+- Scenario 24 tests all this. An NPC's power attack can stagger the player: tests that aim switch the combat AI off (`tcai`).
+
+## 1.1: a clip for each attack (lead/1.1-j, 2026-12-24)
+- `shared/include/osk/anim_attacks.h`: which clip each attack event (ATKE) plays, by skeleton folder and by what the hand holds, read from the
+  behaviour graphs. The converter makes them (**anims 8: reconvert animations**; mirrored clips with the game's own pairs of bones), the
+  engine reads them when somebody first fights (`engine/actor/actor_attack.inc.h`).
+- Clips move the attacker by their root motion up to its target, strike at each HitFrame (combinations several times) and run at the weapon's speed.
+- An attack is begun from as far off as its clip carries it (reach + movement, moving ones x 0.9, overrun 128), within the strike angle x 0.67; a
+  blow lands only within the strike angle (`cb_npc_begins`, `cb_in_strike`; TESV.exe 0x815710, 0x8377b0).
+- Chases: who comes no nearer to a waypoint goes straight for the target for a while (2, 4, .. 8 s). `OSK_CHASE_TRACE=1` logs chases, attacks and clips.
+- Scenario 25: 15 kinds fight the player; each must show its clips and land blows.
+
+## 1.1: who warns before attacking (lead/1.1-s, 2026-12-25)
+- AIDT has three radii (@8 warn, @12 warn/attack, @16 attack; byte 6 bit 0 = they count): records format 21, table `AGRO`. TESV.exe
+  0x6aeaf0/0x700280 begin it, 0x715690 runs it (fWarningTimer 5 s), 0x709cf0 is the loud act. `osk_combat_threat`: from the largest ring on
+  whoever is noticed and no friend is threatened, at once and every 5 s while seen. In the middle ring the fourth time is an attack (15 s);
+  in the inner one at once, and at any noise the player makes (a swing, a spell) inside the middle or inner ring. Out of all rings it ends.
+  Until now everybody attacked at the middle ring: giants at 750, wolves at 2000.
+- A threat is ActionIdleWarn: a clip for bears, wolves, dogs, chaurus, Falmer, giants, horkers, mammoths, sabre cats, spriggans, trolls (anims
+  format 9, `kWarnClips`), and for people the weapon in the hand and a TRES line ("I'm warning you. Back off!"). Who hates the player on sight
+  does not warn. Actors among themselves still go by one ring, the inner one. Mudcrabs' and hags' rings are all the same: they never warn.
+- Scenario 31; seen on the Vita (th_v).
+
+## 1.1: when enemies strike and guard (lead/1.1-j, 2026-12-24)
+- `engine/actor/actor_fight.inc.h`: every 0.25 s somebody in reach decides to strike, bash or guard, with the original's chances from its combat style
+  (TESV.exe: strike 0x837630, bash 0x837ae0, guard 0x837900; trees 0x8144e0 and 0x7f4bf0). `cb_foe_seen` in app.c tells it each frame
+  what it sees of its foe (`OskActorFoe`: staggered, guarding, swinging, reach, others near).
+- Measured against the original, player standing still, hits a minute: wolf 32, bandit 34 (ours strike 45, 33). `IG_RATE=1` in scenario 25 prints ours.
+- Guarding shows the clips "blockstart" and "blockhit" for the weapon or shield; axes and hammers have their own stance ("stand", "walkarms", "runarms").
+- Not built: special attacks (dual power), no guard against who backs away faster than 128 u/s, power bashes, guards of creatures.
+- Scenario 26 tests guards. Tests that need peace from the wildlife use `tcai`.
+
+## 1.1: a dragon's flames at 60 fps (lead/1.1-k, 2026-12-24)
+- `shared/include/osk/efsh_bake.h`: particles of effect shaders with a palette are baked by the converter (`osk-particles --shader-bakes`, effects stage 11)
+  into one 1024x1024 picture per shader, 4 variants at 16 ages, plus a table of how much of each square shows. The engine draws them with the plain program.
+- `engine/fx/body_emit.c`: how much may be drawn follows how late the graphics chip is (`osk_body_emit_late`, 40 % to 100 % of `OSK_EMIT_FILL`). When there is
+  too much, flames get smaller (`osk_emit_smaller`, down to half) and those worth the least for each pixel are left out.
+- `engine/fx/particles.c`: the light streams' ribbons skip what their falloff hides and get narrower beyond `RIBBON_ROOM` pixels.
+- A dragon burning 850 units away: 60 fps, but 56 to 59 for about three seconds when flames and streams overlap. The original draws 10 to 30 times as many flame pixels.
+- Script steps: `cost SECONDS` (graphics time without each layer in turn), `leave MASK` (layers left out), `pace SECONDS 0` (no graphics timing, which itself costs time).
+
+## 1.1: abilities' scripts, vampirism, effects that end at death (lead/1.1-l, 2026-12-24)
+- **Scripts on the effects of abilities and diseases start for the player** (`osk_quest_ability_effect`; before, only cast spells' did). Every
+  ability the app gives or takes tells the quests (`app_on_ability_changed` -> `osk_quest_player_ability_changed`): a cure, the race, a perk,
+  the console. `Actor.HasSpell` also knows what tomes, perks and the race taught (hook `player_knows`). Only the player's abilities so far.
+- **Vampirism is the game's own**: Sanguinare Vampiris counts three days (VampireDiseaseEffectScript), PlayerVampireQuestScript changes the
+  race, gives powers and moves on a stage a day. `engine/app/app_vampire.inc.h` only does what follows from it: the race's abilities, the eyes,
+  the stage, what the sun does. A save with 1.0's own vampirism is moved over (VampireChange).
+- In the original only the eyes change (the race's vampire eyes): no paler skin, no gaunt face. **Character creation 2: reconvert `chargen`**
+  (`OskCgRace.vampire_eyes`). The default hero (no face made) keeps their eyes.
+- Magic effects end when their target dies, unless MGEF flag 0x10000000 says otherwise; Soul Trap fills the gem by its script then.
+- Effect models play their game sequence (mIdle, SpecialIdle_AreaEffect, SpecialIdle_HitEffect, AutoPlay) instead of the first one.
+- Additive palette effects use a lighter shader (effect2_pal_c_sum, _ca_sum): a dragon's breath in the face costs 15.7 to 21.4 ms instead of 19.2 to 25.3.
+- Messages with the game's wording: "<spell> added", "You have contracted <disease>."; the invented "All diseases cured" is gone.
+- Script step `face 1|0`: a camera before the player's face. Scenario 27 plays vampirism from catching it to Falion's cure.
+
+## 1.1: what the screen does (lead/1.1-m, 2026-12-24)
+
+- **The blurs of the screen effects (IMAD) are drawn** (`engine/gfx/vita/gfx_post.c`, `post_f.cg`, `inc_post.cg`): a half-size copy of the finished
+  picture (480x272), blurred, laid over it before the fades and the HUD; only while one plays, 60 fps with all of them on. Radial blur by
+  the original's ISRadialBlur: d = centre - uv, L = |d|, f = s*(1 - 1/(1 + up*max(L - start, 0))) - s*(1 - 1/(1 + down*max(L - down_start, 0))), five taps
+  along d*f/2. Blur: towards a Gaussian of 1.5 pixels by the record's amount. Double vision: two pictures side by side.
+  The taps are worked out at a grid of 25x15 points (`post_copy_v.cg`), not for each pixel.
+- Several at once as in 0xc9fc70: blur and double vision the strongest, the strongest radial blur with its own ramps and centre.
+- **The program plays some by itself** (`engine/app/app_flash.inc.h`, all rules read in TESV.exe): GetHit (00000162, strength fGetHitPainMult 1.5) at every
+  blow, about where the attacker is on the screen, and for a fall, drowning, a harmful effect at most every 1.5 s (fPainDelay); the costliest effect's
+  own (MGEF DATA @132) when the player casts; an explosion's (EXPL MNAM) within its is_radius by 1 - (d/r)^2; at 20% health and less
+  LowHealthImod every 2 s, 0.8 to 1.5 strong (at 10%), and the heartbeat sound (slow, from 10% fast).
+- `osk_imod_trigger` starts one beside those that play, `osk_imod_op` is what scripts do. Console: `imod FORM`, `rimod FORM`.
+- **Records format 17: reconvert `records`** (radial ramps and centre, EXPL imod).
+- Not drawn: depth of field (21 records), motion blur (6), bloom. HAZD MNAM (dragon fire, 2 records) is not played by the original either.
+
+## 1.1: weather, grass, lightning, scripts' spells, things from lists, places as new (lead/1.1-n, 2026-12-24)
+
+- **Weather** (`engine/env/env.c`): how one gives way to the next, when a region rolls again, SetActive / ForceActive / ReleaseOverride and fast changes as in
+  TESV.exe. Rain and snow (`gfx_weather.c`, `precip_v/f.cg`) are boxes of particles around the camera by the record's own numbers. **env format 3.**
+- **Grass** (`engine/grass/grass.c`): Skyrim's planting rule (ten times the plants of before) and its light (it was two to three times too bright).
+- **Blood on the screen** (`app_flash.inc.h`, `blood_*.cg`) and what is **seen through walls** (`gfx_glow_render`, `glow_*.cg`; Detect Life, Aura Whisper).
+- **Lightning** (`engine/magic/magic_bolt.c`): the arcs of beams, bolts, explosions and impacts by the original's subdivision.
+- **Spells scripts cast** (`Spell.Cast`, `RemoteCast`; `script_cast_from` in app.c): from a thing's ProjectileNode; traps, shrines, bosses.
+- **Things placed from levelled lists** (`engine/inventory/stand_in.c`, table XLIB, exe 0x4ec5e0): a REFR with XLIB is what its list gives when its cell
+  comes, for good. An empty roll is rolled again next time. GetBaseObject gives the thing. 2,702 of them; the traps' soul gems among them.
+- **Places are as new after a while** (`engine/inventory/cell_reset.c`, `engine/quest/quest_reset.c`, exe 0x4cd5e0): 240 hours after the cell (or its encounter
+  zone) was left, 720 when its location is cleared, never when the zone says so. Chests that fill up again, locks, plants, things that aren't
+  persistent; what a quest holds or has scripts of its own does not come back. Table CZON. Save chunk 'CRST'.
+- **The dead come back** by the same hours, counted from when they were last about, when their NPC_ has the flag "respawn" or a list made them
+  (0x6c5660). Before, nobody ever really did: the quest side's "dead" was never taken back.
+- **Cleared** (0x4b15b0): every Boss of a location dead. Tune, statistic, "Cleared" on the map (0x89eb30) and in the local map's title. Quests at one
+  spot share one marker there now.
+- **Records format 18, effects 12: reconvert `records`, `effects`, `env`.**
+- Speed: up to 2560 shader programs (2048 was full in Whiterun: every draw looked in vain), 12 bits of the sort key for them; the cut of what is outside the
+  view comes back by itself; `osk_fx_trim` (haze) only where it covers enough of the picture to be worth it, four corners at a time. Whiterun has no
+  hitch now (12 before).
+- Tests: scenario 1 `OSK_INGAME_ONLY=standins|anew|claw|karthspire`. Pictures on the Mac: "open cleared LOCATION".
+- Left: bodies that lie dead from the start get no new things; depth of field, bloom and motion blur are not drawn.
+
+## 1.1: scripts of single effects, layers meant to be unseen, runes, weapons changed in the hand (lead/1.1-o, 2026-12-24)
+
+- **Every application of a magic effect has its own script object** (`osk_q_fx_object`, quest_ai.c), as in the original: one spell on two people runs its
+  script twice. Storm Call now strikes everybody around, each on its own schedule. Bolts from things a script places come from the thing (`thing_matrix`).
+- **Alpha 0 in a material is meant** (gfx_resource.c; some 650 effect materials): white boxes at struck people, glow layers of resting standing stones and
+  word walls, flash layers of cloaks and bound weapons were drawn solid. `osk_matanim_eval` keeps what the nearest earlier state left when the present
+  state has no track for a value; `gfx_sub_unseen` skips what cannot be seen at all.
+- **Soft effects** (`OskResSubmeshInfo.soft`): soft billboards of effects are drawn a third of their radius nearer the eye and as much smaller, for the depth fade.
+- **Runes**: the projectile's own model lies on the ground and plays its states (the ring of fire), the mark is lit like any other and its top points away from
+  who cast it. No explosion when it lands.
+- **Another thing in a hand that is up is taken out** (`osk_pcombat_swap`, `osk_body_set_swap`; WeapEquip.hkx): right hand: the weapon's own draw (dagger, axe, mace,
+  greatsword have their own clips now, at the first draw too); left hand: Shd_Equip_1HMOut, WeapSoloEquip; spells: MRh_and_MLh_ForceEquip in that arm alone;
+  conjured weapons: 1HM_BoundSwordEquip, Bow_BoundBowEquip. **Player format 8: reconvert `player`** (without it the plain one-handed draw plays).
+- Tests: scenario 24 `OSK_INGAME_ONLY=storm`, scenario 13 "taken out".
+- **Explosions close by** (`fx_front`, particles.c): too many pixels for the budget (`OSK_FX_BUDGET`, moved by how late the graphics chip is) used to shrink
+  every sprite: a fireball was a few specks. Blended ones now keep their size and those the others hide the most are left out. A projectile that comes and
+  strikes within one frame has its explosion (`OskMagicProjectile.serial`), the player's own bolts too (`bolt_strikes`).
+- **Who gives way when effects fill too much** (`fx_shares`, particles.c): each batch's share goes by its opacity squared, so a frost breath's mist gives way before its ice
+  crystals (they flickered out and came back). Frames that are late with hardly an effect on the screen (loading) no longer lower the budget (`osk_particles_fx_px`); they used to
+  leave it at its least for over a minute after every load.
+- **Fire on somebody** (EFSH particles with INVDESTALPHA, 16 shaders): the original's picture has an alpha of 0, so they add light; they were dark squares.
+  The player's come off his limbs, through his own eyes from the bones of the arms (`osk_body_emit_point`), never with the hands down.
+- **What a spell does where it strikes** (`combatsnd.osk` v5: `osk_strike_spell_set`, `app_magic_impact`): model, sound and mark by the impact set of its effect and what
+  is hit (earth, stone, grass, snow, metal, flesh). A cone or wave looks at the ground 500 units below every 0.1 s on its way (Ice Storm, shouts). How long an
+  impact's model lives: `impact_life.h` (TESV.exe 0x5f00f0). Births of particles in slow frames are spread over the frame.
+- **Sprites are whole**: the fade towards a sprite's corners was invented and is gone; light ribbons take the frame of 0xab6f30 and the original's fall-off.
+- **Marks** (`gfx_decal.c`, TESV.exe 0x5f1fd0): drawn by the lit programs with relief, shine, glow, shadow and lamps of their texture set (`OskCsndLook`), 30 s and one
+  more to fade. A mark is square: one size from its *width* range, the height range is never read (0x7a0460). None is made where
+  distance^2 <= (size + size)^2 / placement radius from another (0x45d870). Pool of 100 (uMaxDecals). Programs with the per-draw matrix take the vertices'
+  scale from the mesh: `draw_decals` hands them one.
+- **Hazards that impacts leave** (IPCT NAM2, `OskCsndImpact.hazard`, combatsnd v6 → `app_magic_hazard_left` → `osk_magic_place_hazard(..., OSK_HAZARD_LEFT)`): the fire under a
+  Firebolt, the ice of frost spells, dragon fire, Magelight's light. TESV.exe 0x7a2560 places them, 0x796ee0 / 0x7969f0 / 0x796150 say when: one every
+  `fHazardMinimumSpawnInterval`, none within `fHazardSpacingMult` of the radius of another of its kind and caster (that one does not burn on for it), and the player has at most HAZD
+  limit of each (the oldest goes out; others have no limit). 0x796af0 / 0x796350: the first harm after one interval, only to foes of whoever left it whose place is within the radius.
+  HAZD is read from the records (no table in code any more); its light hangs 32 above the surface (LightSpellHazard's AttachLight). `python3 ~/.opensk/tools/csnd.py IPDS` lists a set's.
+- **Blending above 1** (`OSK_OUT`, inc_common.cg): Skyrim blends on a float target; an 8-bit one cut snow, frost, mist and fire that are only partly there before
+  their alpha was applied. Every GFX_BLEND_ALPHA program is built with its `<name>_over_f` twin (CMakeLists.txt makes them): colour x alpha, ONE, INV_SRC_ALPHA.
+- **Reconvert `player` (10) and `effects` (14).**
+- Console: `pms FORM [seconds]`, `sms FORM`. Script step `pace` names each slow frame and what it waited for.
+- Speed: a fireball at one's feet in the densest grass 45 to 55 fps for a second or two (the screen's blur and the flames), a dragon's breath into the face 42 to 60.
+
+## 1.1: explosions (lead/1.1-r, 2026-12-24)
+
+- **Whose explosion** (exe 0x660fd0, 0x661600): a spell that is not aimed and whose leading effect has an EXPL of its own sets it off where it is cast: on
+  oneself at the caster, EXPL "vertical offset" x his height up (`hooks.burst`; Fire Storm, Blizzard, the big illusion spells); on contact at who is struck
+  (`script_apply`; a giant's slam and stomp, the storm atronach). Projectiles have theirs.
+- **What it does** (0x78fc90, 0x792e30, 0x7910d0): both of its sounds at once; lasts as long as the model's sequence `SpecialIdle_AreaEffect`, at least 3 s; one mark
+  on the nearest surface that is no actor; damage behind walls only with flag 0x10. `app_on_explosion`, `explosion_strikes` in app.c.
+- **Loose things** (0x790770, 0x588260; `osk_phys_gameplay_impulse`): force x 150 x the layer's factor, less below 5 kg, never by distance, at most 8000. Shouts'
+  cones and projectiles by the same rule (0x78e9e0, 0x79d6d0).
+- **Parts of explosion models** (`fx_art.c` throw_balls, `OSK_PSYS_BALL`, `OSK_BILLBOARD_BALL`): rigid bodies inside the model carry flames, clods, rocks,
+  shards; they fly as bodies of the world do. Balls, boxes, layers 19/20 and in explosion models also 4.
+- **Emitters that turn and grow** (`OSK_PSYS_DRIVE_TURN`): 68 models. Sprites over the budget are fewer and brighter by the same factor (`fx_shares`, `fx_keep`; for
+  palette materials by `uModel[0].x`). Up to 8 emitters may have 256 particles (`swarm`).
+- **Records format 19, effects 15: reconvert `records` and `effects`** (convert_all.py and data_check.c hold the numbers).
+- Script step `explode EXPL AHEAD [UP]` sets any of them off. Tests: test_fx_particles ("explosion"), test_magic (`test_burst`), test_magic_combat_parity (records),
+  test_physics, test_cast_art.
+- Left: splashes and light of explosions under water; a gas trap at one's feet is a little thinner than the original's.
+
+## 1.1: side quests merged; sleepers, talks (lead/1.1-s, 2026-12-24)
+
+- **Side quests**: branch 1.1/side-quests merged (records 20, quest_ai 11, doors 12, waters 2; reconvert these). Its table: docs/parity/SIDE_QUESTS.md, its player:
+  scripts/side_quests.py.
+- **Sleeping and sitting last as long as the package** (`furn_update`; everybody rose after 20 to 60 s and said hello). A quest's sleep/sit/eat package that names
+  no furniture (`OskActorDirective.rests`) takes any free one, indoors in the whole place.
+- **Beds have owners** (`bed_allowed`, `osk_actors_set_member_fn`): nobody lies in a bed of somebody else's or of a faction he is not in.
+- **Beds: root on the floor.** The marker lies on the mattress (37 up in every bed model, 9 in bedrolls), the sleep clips hold the pelvis 53 (21) above the root.
+- **A talk ends when the other is no longer where the player is** (box or subtitle stayed for good after `go`, a load door, a scene that moves people).
+- Vampires: "Feed" on a sleeper is the perk VampireFeed's own choice (box "What would you like to do?"); Vita script t_bed shows it.
+- scripts/check_reload.py: roadside encounters begin by chance and are left out of the comparison (68 of 68 same).
+
+## 1.1: finishing moves (lead/1.1-finish, 2026-12-24)
+
+- `killmoves.osk` (stage `killmoves` of convert_all.py, format 4, 8 MB): the player's half of the paired animations as `meshes/actors/character/animations/killmoves/<name>.hkx`, the victim's
+  as `meshes/actors/<folder>/animations/killmoves/2_<name>.hkx`. The victim's clip has ONE root key: where it stands seen from the attacker (x right, y ahead, z, yaw). The cameras of the CAMS
+  records are in it under `anim/killcam.bin`. Without the file blows end as before.
+- engine/app/app_killmove.inc.h: `km_look` (every 0.1 s: the nearest one who would die of the next normal blow; the move is chosen by the IDLE records' conditions and both clips are read ahead; a stagger
+  keeps the choice), `km_begin` (when the right hand's normal blow starts: within reach, 35 units of height, a floor for him, sight, last enemy), `km_frame`, `km_kill` (the normal blow kills, so perks, skill,
+  quests and crime work as ever), `km_camera` (the CPTH tree PairedKillTest: which path by the free room; the shots' slow motion runs the whole game slower).
+- The player takes no damage meanwhile (`spared`), input does nothing, the HUD is hidden, the view goes back to first person at the end.
+- Test aids of app scripts: `finish NAME|- [CAMERA]` (the next move, the path 0..14), `strike` (goes up to the nearest living one until a move begins). A script's `shot` works in osk-sim with OSK_SHOT_DIR.
+- Checked: all 76 moves in the simulator, bandits, draugr, wolves, bear, giant, Falmer on the Vita (60 fps; 52 to 58 for about 2 s when bushes stand right before the lens). Scenario 30.
+- **Through his own eyes** (2026-12-25): CPTH 1stPRandom comes right after the dragons' cameras: a player in first person stays there for 35 % of the moves (and whenever no camera has room, 1stPFailsafeCam); no slow
+  motion (1stPCam). The clips are Skyrim's own (`_1stperson/animations/paired_*` and `sharedkillmoves/1stperson/*`), in the pak as `_1stperson/animations/killmoves/<name>.hkx`, asked for as `1st/killmoves/<name>`
+  (`OSK_BODY_CLIP_1ST`, `OskBodyFrame.clip1`); the arms' rig plays it and the camera bone moves the view. Never for dragons, nor when he is the one who dies (those clips have only third-person bones for him).
+  Script: `finish NAME 22`.
+- The other way round (`kf_*`, 2026-12-24): a PERSON whose next ordinary blow would kill the player begins the same moves (the game's conditions: the attack root is everybody's, only the player needs
+  the last enemy before him). `cb_npc_begins` asks `kf_wants` before an ordinary blow; the attacker plays the player's clips, the player the `2_` ones (he steps to his place within 0.2 s), the camera
+  stands by the attacker. At KillActor the blow lands as every other one, the body goes limp, and after the clip the death's camera follows. Whoever kills the attacker meanwhile frees the player.
+  (Fixed 2026-12-25: his place came from `osk_body_clip_root`, which is always nothing for a clip with one root key, so he stood inside the attacker: `osk_body_clip_place`.)
+  The player's head stays on (no Savage Strike / Devastating Blow for them). Never while immortal, blocking a power attack, riding, sitting, swimming, in a brawl or as a werewolf.
+- **Dragons** (kind KM_DRAGON, the race DragonRace only): five moves with one-handed blades, axes, greatswords and battle axes: up onto the head, or past it. The game's own choice (axe 50/50, blade half the short
+  stab), the path by the clip's length (over 15 s long, under 8 s short) and the free side; cameras dragonkillcam*. Only on a dragon that lies or stands on the ground (`osk_actors_can_pair`), within +-35 units of
+  height. `strike` for a dragon brings it down first. Scenario 30, and dv2 on the Vita.
+- **Beside a dead dragon** (it burns, its soul goes into the player: 27 s): 60 fps through the fire; 52 to 57 for the 8 s in which the soul streams over (it was 45 to 50, the flames cut to a quarter): the bones' glow is
+  13,000 triangles once more, the streams and the blur the rest. Blurs under 0.12 are not drawn (they cannot be seen and cost 5 ms); the ribbons keep how they lie, leave out points on a straight way and are made
+  on three cores; a layer that is only an edge has a program of its own (`membrane_rim*`).
+- No creature has a move on the player in the game's files. Not made: moves of others on each other, the 1st-person camera of 35% of them (these take another path), werewolf moves.
+- Found on the way: a talk now ends when the speaker dies or attacks the player (it stayed open and held the controls); a severed head keeps its eyes, brows and hairline (look_sub 3, not 2).
+- The player's own death (`dc_*` in the same file; 2026-12-24), measured in the original: the view leaves his eyes at once for one of the cameras playerdeathcam01..03 (15% the third; else more than
+  250 units free ahead: the first; behind: the second; else the third), placed where his chest was, turned by his heading, looking at his chest as it falls. The body is a ragdoll from the first moment
+  (`osk_body_limp`; actor/ragdoll.c moved to game/), with the killing blow's push. Half speed for 2.5 s, the save loads after 5 s of the slowed time (fPlayerDeathReloadTime): 6.25 s in all.
+  The CAMS records' times (shots, slow motion) are REAL seconds, for the finishing moves too (0x7a77e0)
+  Checked on the Vita beside the original's pictures (dv1), and in scenario 30. Not made: his weapon leaving his hand.
+- In first person the hands on a weapon held still are below the picture's edge, as in the original (compared 2026-12-24).
+- **The arrow that kills** (`ak_*` in the same file, 2026-12-25; TESV.exe 0x752960, 0x7a6ce0, CPTH RangedKills): the player looses an arrow or bolt (drawn to 0.8 at least) or a fire-and-forget missile that
+  will meet somebody (`osk_arrow_meets`) and kill it, and no more than one enemy fights: always from 2500 units on, for a target of a higher level, a large or extra large race, a location's boss, one whose blow
+  would kill the player, or below 5% health; else max(50, distance / 25) percent, less 20 for a shot out of hiding, less 10 for one that is no threat, less 10 below 0.3 of the player's level (fVATSRanged*).
+  The camera goes with the arrow at a third of the speed (10%: projectilecam01 / base, else bulletflybycam01 / baseleft), then 4 s round the dead one; a shot that misses after all ends it. Streams (Flames) have none
+  here. `base*.nif` move by a NiPathInterpolator, which osk-anim killcam now reads. Scripts: `finish - 0|1` forces it, with that camera. Scenario 32, ak2 on the Vita.
+- Arrows stand in the limb they went into and go with it (`osk_actors_limb_at`): they stood in the air beside the fallen, at the capsule's edge.
+
+## 1.1: dragons that fly home (#153)
+WEDragonsFlyHomeMarker lies in Skuldafn's worldspace, which has Tamriel's coordinates. A dragon in the air whose Orbit or Travel leads to
+another worldspace flies there in a straight line (`fly_away_step`, quest_ai.c); 14000 units from the player it is put at the marker and the
+package ends (its end fragment disables Alduin after Helgen). Meanwhile the directive names the world it still flies in (`fly_world`): the
+actors only follow orders for their own world.
+
+## 1.1: people in the ground, and other bodies (#153, #125)
+- `osk_actors_set_solid` got the player's place as soon as no known cell waited for collision, but a cell whose record was still being read
+  is not known: people were taken for standing on air and dropped onto the bare land under Whiterun (`solid_about`, app.c: all nine cells
+  have to be there). Who is under the floor all the same (an off-screen walk is a straight line through a hill) comes up (`dig_out`).
+- Actor.SetRace on somebody else gives him that body: `osk_actors_new_body` asks the person function again, which answers with EncWerewolf01's
+  look for WerewolfBeastRace (nothing else is given to people by the scripts). IdleWerewolfTransformation plays where he stands (poses
+  PO_WOLF…, "SetRace" after 5.0 s). ActorBase.GetRace of a unique person gives the new race: the scripts turn him back only then.
+  Test step: `casts REF SPEL` (Farkas 1a693, f8208).
+
+## 1.1: what the memory card did not give (#143, #140)
+
+The map without ground and clouds, and the lock picking without a lock, are what a `worldmap.osk` / `menu_lock.osk` looks
+like whose index is right and whose contents are not (tried on the Vita with such files). A read that fails, or brings
+something the converter did not write, is now tried again: `file_vita.c` opens the file anew up to 20 times over a second
+(3 times on the game thread; a full table of open files gives up the one read longest ago), `resource.c`
+`mark_failed_again` asks for the resource again later (30 frames, doubling; 12 times after a read error, 3 times after bad
+contents). A file that stays bad is named on the screen (`osk_res_damaged`), and the map shows the ordinary distant ground
+in place of its own. Why those players' files were bad is not known.
+
+## 1.1: script threads in long sessions (lead/1.1-s, 2026-12-25)
+
+An endurance run (six rounds of nine places, 44 minutes on the Vita) ended with "script: event queue full": all 64 script
+threads were waiting, so no script of the game ran any more. 1.0 has this too.
+
+- **References hear that they are gone.** `unload_step` (quest_ai.c) sends OnUnload and OnCellDetach to a reference's scripts when
+  the player leaves its cell (at once) or its surroundings (3 cells; `UNLOAD_ROWS` references an update). Before, only aliases
+  got them. The dust in caves, spears, spell traps, catapults and roadside fights loop until that event, so each visit left
+  their threads behind. `RS_LOADED` / `RS_UNLOADED` in the reference's state (saved) say what its scripts were told last;
+  things out of doors that no list brings back get their load events again from the same pass.
+- **After loading a save** the place's things get their load events as before, except scripts whose thread from the save is
+  still inside that very event (`osk_script_send_event_again`).
+- **More than 64 threads:** the VM starts with 64 and gets further ones as they are needed, up to 384 (`stack_more`,
+  `stacks_trim`); a fixed `max_stacks` in the config is still a limit. `WIDeadBodyCleanupScript` holds one for days for each
+  townsperson who died.
+- The log's last lines say how many threads there were ("script: N threads at the end, M at most"). Tests: scenario 1
+  (`OSK_INGAME_ONLY=visits`), script_vm_test.
+- The rest of that run was level: memory, and frame times in every place without new bodies in it.
+
+## 1.1: people's own scripts; packages that look for a seat (lead/1.1-s, 2026-12-25)
+
+- **Scripts on people begin when they appear.** `osk_quest_actor_here` (quest_ai.c, called by `looks_tick` once somebody is loaded)
+  attaches the scripts of the reference, its base and its template and sends OnLoad, OnCellLoad and OnCellAttach once until he is gone.
+  Before, they began when something first touched him: the ~80 ghosts of the game looked like ordinary people.
+- **An ability a script gives to somebody else takes effect** (`osk_q_actor_ability`; it was the player's only): its effect scripts run,
+  its shader is worn (`osk_quest_looks_changed` drains into `looks_forget`), its resistances count (`app_magic_npc_added`): ghosts
+  take no frost and no poison.
+- **`Find` fills a list that a later step sits, sleeps or eats at** (the Sit template: Simultaneous{Find, Sequence{Travel, Wander}}, then
+  Sit). The way there was taken for the end, so nobody with one of the 129 Sit packages ever sat down (#122: Hadvar stood in
+  Alvor's door for the whole talk). `find_used_by` goes from the Find to the step that reads its list, `found_by` gives that step the
+  Find's place and criteria, `find_thing` resolves "one of this kind" and "the furniture this is". A free seat is looked for near
+  the package's place first, then anywhere in the room (actor.c). `OSK_QUEST_TRACE=1` prints the step each package is at ("TRACE leaf").
+- The test player searches the dead by activating them, and `OSK_BOT_WITH=2bf9e` takes him in by Ralof's door: that way out of Helgen
+  plays to the end by itself as well.
+- **Nobody is taken out of a running scene for the next one** (TESV 558300, `scene_take_actors`): `Scene.Start` waits (a run at
+  phase -1, saved as such; `IsPlaying` says yes) until every actor of it is free, those marked optional aside; a scene marked
+  "Interruptible" ends for it; `Scene.ForceStart` (only MQ302 uses it) ends whatever its actors are in. A scene is over when its quest
+  stops (558550). The Cursed Tribe hung on this: a trigger in the longhouse starts the talk before the ritual again and again. Helgen
+  plays in order now as well: Alduin comes to the tower's stairs after he broke the wall, not during it. Waits over 60 s are logged
+  ("has waited"), so a scene that never ends shows.
+- **What a scene does when one of its actors dies, fights or is talked to** (SCEN `DNAM` per actor, records v22, `scene_upset`): ends or
+  holds still, as each says (TESV 5582c0). Vittoria's speech ended with her nowhere and kept the wedding's next scene waiting. Not
+  done: "observes combat" (`OSK_SCEN_ACTOR_WATCH_*`, 200 actors), as nobody here is told apart as watching a fight.
+- **"T02Ascend"** (Septimus in DA04, Fenrig and Ruki in T02): their scenes register for it when they begin; the 6 s fallback of
+  `anim_update` and any other PlayIdle no longer send it, only the ascend idles (`anim_rise`, 4.7 / 4.6 s: `mt_behavior.hkx`) and the
+  packages T02FenrigAscend / T02RukiAscend. Before, Septimus vanished while he mixed the blood; with the scene rule (a dead
+  actor ends his scene) the box then stayed shut and the Oghma Infinium out of reach.
+- **TranslateTo on people** (`OskActorRefState.glides`): position every frame, no ground under them, or they were put down again
+  once a second.
+- **OnUnload / OnCellDetach out of doors**: only things that were told they loaded hear it; scripts with nothing but these two
+  are in `kLoadAhead` now (Moss Mother Cavern, Valtheim Towers, White River Watch, Largashbur ...). After a load door or fast travel
+  they wait until the player's location is known (`osk_quest_player_place_known`, 3 s at most), as they ask for it.
+- `tests/win_crash.c` takes the linked base from the file: in memory Windows has written over it, and addr2line found nothing.
+- **Where somebody at a piece of furniture is** (`OskActorState.at_furniture`, `q3_ref_position`): the actor module took him there, so its
+  position counts, not the quest package's. Pelagius lay in his bed while markers, GetDistance and the test player had him where he had
+  stood (since people on quest packages sit and sleep, #122).
+- **A spell cast again begins again** (`osk_quest_magic_effect_anew`): within its duration (10 s for one without) a second bolt or staff
+  shot on the same person only prolonged the first, whose OnEffectStart never came again: The Mind of Madness hung at its fifth dream.
+  Channelled spells (`app_magic_channelled`) still go on; the same effect twice in one spell is one.
+- **A blow that lands just after the fight is still the fight's** (`OSK_FIGHT_OVER_S`, 3 s, `cb_forgives`): Mercer killed the last draugr a
+  frame before the player's swing arrived, took it as an attack and never came to his scene at the door (Speaking With Silence).
+- **`osk_quest_app_forget`**: the tables kept over a New Game (`g_keep`) are known by the address of their pak entry, so they must go
+  before the paks do. Started twice in one process, another table's entry could stand at the same address: test_app_interact's rare
+  crash on Windows ("scripts.osk is damaged (bindings: header)"). The game itself shuts down once, so players never met it.

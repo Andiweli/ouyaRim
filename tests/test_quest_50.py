@@ -75,12 +75,20 @@ def play(replay, data, chain):
         else:
             wrong.append(f'{q}: ' + ('not played' if q.upper() not in ended else f'completed {completed}, forced stages {forced}'))
     wrong += [m[0].strip() for m in re.finditer(r'replay: forcing .*', log)][:8]
-    errors = re.findall(r'W (script error.*)', log)
+    errors = [e for e in re.findall(r'W (script error.*)', log) if not any(k in e for k in ORIGINAL_TOO)]
     if errors:
         wrong += [f'{len(errors)} script errors'] + errors[:8]
     if not last:
         wrong.append(f'no result (exit {r.returncode}): ' + log[-400:])
     return done, wrong, time.time() - t0
+
+
+# None errors of the scripts themselves, which Skyrim logs as well: quests beside the one played, begun as he passes
+ORIGINAL_TOO = (
+    "'issamelocation' in mq106burialmoundscript.onupdate",          # asks where the player is: nowhere, in the wilds
+    "'setav' in qf_dunvaltheimkeepqst_000adfe7.fragment_",          # bandits who are optional and not there
+    "'addtofaction' in qf_dunfaldarstoothqst_0004e667.fragment_22", # he left at once: the quest is over, its people let go
+)
 
 
 def main():

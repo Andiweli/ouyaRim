@@ -1,6 +1,6 @@
 # Integration executables (owner: lead).
 #   Vita: app.c + vita/*.c -> eboot/VPK (needs osk_gfx).   Host: app.c + host/*.c -> osk-sim (mock GPU).
-set(app_common ${CMAKE_CURRENT_SOURCE_DIR}/app.c ${CMAKE_CURRENT_SOURCE_DIR}/app_saves.c ${CMAKE_CURRENT_SOURCE_DIR}/app_magic.c ${CMAKE_CURRENT_SOURCE_DIR}/app_physics.c ${CMAKE_CURRENT_SOURCE_DIR}/app_chargen.c ${CMAKE_CURRENT_SOURCE_DIR}/app_skills.c ${CMAKE_CURRENT_SOURCE_DIR}/mover_shadows.c ${CMAKE_CURRENT_SOURCE_DIR}/arrows.c ${CMAKE_CURRENT_SOURCE_DIR}/fx_art.c ${CMAKE_CURRENT_SOURCE_DIR}/strike_sounds.c ${OSK_ROOT}/third_party/shadowforge/sf_core.c ${CMAKE_CURRENT_SOURCE_DIR}/people.c ${CMAKE_CURRENT_SOURCE_DIR}/route.c ${CMAKE_CURRENT_SOURCE_DIR}/quality.c ${CMAKE_CURRENT_SOURCE_DIR}/imod.c)
+set(app_common ${CMAKE_CURRENT_SOURCE_DIR}/app.c ${CMAKE_CURRENT_SOURCE_DIR}/app_saves.c ${CMAKE_CURRENT_SOURCE_DIR}/app_magic.c ${CMAKE_CURRENT_SOURCE_DIR}/app_script.c ${CMAKE_CURRENT_SOURCE_DIR}/data_check.c ${CMAKE_CURRENT_SOURCE_DIR}/app_physics.c ${CMAKE_CURRENT_SOURCE_DIR}/app_chargen.c ${CMAKE_CURRENT_SOURCE_DIR}/app_skills.c ${CMAKE_CURRENT_SOURCE_DIR}/mover_shadows.c ${CMAKE_CURRENT_SOURCE_DIR}/arrows.c ${CMAKE_CURRENT_SOURCE_DIR}/fx_art.c ${CMAKE_CURRENT_SOURCE_DIR}/strike_sounds.c ${OSK_ROOT}/third_party/shadowforge/sf_core.c ${CMAKE_CURRENT_SOURCE_DIR}/people.c ${CMAKE_CURRENT_SOURCE_DIR}/route.c ${CMAKE_CURRENT_SOURCE_DIR}/quality.c ${CMAKE_CURRENT_SOURCE_DIR}/imod.c)
 if(VITA)
   file(GLOB app_vita CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/vita/*.c)
   if(app_vita AND EXISTS ${OSK_ROOT}/engine/gfx/gfx.h)
@@ -34,10 +34,11 @@ if(VITA)
 else()
   # T-E6: host/vcache_stats.cpp (OSK_VCACHE_STATS=out.json) simulates post-transform caches with meshoptimizer.
   file(GLOB app_meshopt CONFIGURE_DEPENDS ${OSK_ROOT}/third_party/meshoptimizer/src/*.cpp)
-  add_executable(osk-sim ${app_common} ${CMAKE_CURRENT_SOURCE_DIR}/host/main_host.c ${CMAKE_CURRENT_SOURCE_DIR}/host/soak.c ${CMAKE_CURRENT_SOURCE_DIR}/host/reach.c ${CMAKE_CURRENT_SOURCE_DIR}/host/pace.c ${CMAKE_CURRENT_SOURCE_DIR}/host/mock_submit.c
+  add_executable(osk-sim ${app_common} ${CMAKE_CURRENT_SOURCE_DIR}/host/main_host.c ${CMAKE_CURRENT_SOURCE_DIR}/host/soak.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/host/side_player.c ${CMAKE_CURRENT_SOURCE_DIR}/host/side_craft.c ${CMAKE_CURRENT_SOURCE_DIR}/host/side_puzzle.c ${CMAKE_CURRENT_SOURCE_DIR}/host/side_thief.c ${OSK_ROOT}/bench/script/setters.c ${OSK_ROOT}/bench/script/navpath.c ${CMAKE_CURRENT_SOURCE_DIR}/host/reach.c ${CMAKE_CURRENT_SOURCE_DIR}/host/pace.c ${CMAKE_CURRENT_SOURCE_DIR}/host/mock_submit.c
     ${CMAKE_CURRENT_SOURCE_DIR}/host/occ_oracle.c ${CMAKE_CURRENT_SOURCE_DIR}/host/gpu_pools.c ${OSK_ROOT}/engine/gfx/gfx_alloc.c
     ${OSK_ROOT}/engine/gfx/gfx_cpuskin.c ${CMAKE_CURRENT_SOURCE_DIR}/host/vcache_stats.cpp ${CMAKE_CURRENT_SOURCE_DIR}/host/offview_stats.c ${CMAKE_CURRENT_SOURCE_DIR}/host/ui_shots.cpp ${app_meshopt})
-  target_include_directories(osk-sim PRIVATE ${OSK_ROOT}/third_party/meshoptimizer/src ${OSK_ROOT}/tools ${OSK_ROOT}/tools/oskc)
+  target_include_directories(osk-sim PRIVATE ${OSK_ROOT}/bench/script ${OSK_ROOT}/engine/quest ${OSK_ROOT}/third_party/meshoptimizer/src ${OSK_ROOT}/tools ${OSK_ROOT}/tools/oskc)
   find_package(ZLIB REQUIRED)
   target_link_libraries(osk-sim PRIVATE ZLIB::ZLIB)
   add_dependencies(osk-sim osk_build_id)

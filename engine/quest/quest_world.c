@@ -101,6 +101,7 @@ s32 osk_q_item_count(OskQuestSys *qs, u32 container, u32 item) {
     u32 *k = osk_q_kv(qs, KV_ITEM, container, item, 0);
     return k && (s32)*k > 0 ? (s32)*k : 0;
 }
+s32 osk_quest_item_count(OskQuestSys *qs, u32 who, u32 item) { return qs && who && item ? osk_q_item_count(qs, who, item) : 0; }
 
 #define ROLL_MAX 32
 u32 osk_q_item_base(OskQuestSys *qs, u32 ref, s32 *count) {
@@ -162,6 +163,9 @@ u32 osk_quest_held_items(const OskQuestSys *qs, u32 ref, u32 *items, s32 *counts
     return n;
 }
 
+void osk_quest_item_owner(OskQuestSys *qs, u32 owner) {
+    if (qs) qs->item_owner = owner && osk_q_form_type(qs, owner) != OSK_FOURCC('A', 'C', 'H', 'R') ? osk_q_unique_ref(qs, owner) : owner;
+}
 u32 osk_quest_item_acquired(OskQuestSys *qs, u32 item, s32 count, u32 owner, u32 container, s32 acquire_type) {
     if (!qs) return 0;
     OskStoryEvent ev;
@@ -251,7 +255,7 @@ static void item_event(OskQuestSys *qs, u32 who, const char *event, u32 base, s3
     }
     for (u32 i = 0; qs->nfx_scripted && i < OSK_Q_FX_RECENT; i++) {
         if (!qs->fx_recent[i].scripted || qs->fx_recent[i].target != who) continue;
-        to = osk_script_obj(qs->fx_recent[i].mgef, 0);
+        to = osk_q_fx_object(qs, i);
         if (inv_filter_pass(qs, to, base)) osk_script_send_event(qs->vm, to, name, a, 4);
     }
 }
@@ -271,11 +275,11 @@ static void item_moved_events(OskQuestSys *qs, u32 ref, u32 base, s32 count, u32
 void osk_q_item_move(OskQuestSys *qs, u32 item, s32 count, u32 from, u32 to) {
     u32 ref = osk_q_is_objref(qs, item) ? item : 0;
     if (!ref && !from && to && item) { /* AddItem: a form list gives each of its items, a levelled list what it rolls */
-        u32 n = 0, form[ROLL_MAX];
+        u32 form[ROLL_MAX];
         s32 many[ROLL_MAX];
-        const u32 *e = osk_q_flst_entries(qs, item, &n);
-        for (u32 i = 0; e && i < n; i++) if (e[i] != item) osk_q_item_move(qs, e[i], count, 0, to);
-        if (e) return;
+        const int list = osk_q_is_flst(qs, item);
+        for (u32 i = 0, f; list && (f = osk_q_flst_at(qs, item, (s32)i)) != 0; i++) if (f != item) osk_q_item_move(qs, f, count, 0, to);
+        if (list) return;
         const int k = qs->itf.roll ? qs->itf.roll(qs->itf.user, item, count, form, many, ROLL_MAX) : -1;
         for (int i = 0; i < k; i++) osk_q_item_move(qs, form[i], many[i], 0, to);
         if (k >= 0) return;
@@ -302,6 +306,11 @@ void osk_quest_item_stored(OskQuestSys *qs, u32 base, s32 count, u32 container) 
     if (ref) osk_q_ref_set_container(qs, ref, container);
     item_moved_events(qs, ref, base, count, OSK_PLAYER_REF, container);
 }
+u32 osk_quest_item_dropped_ref(const OskQuestSys *qs, u32 base) {
+    for (u32 i = 0; qs && base && i < OSK_ARRAY_COUNT(qs->dropped_ref); i++)
+        if (qs->dropped_ref[i] && osk_q_ref_base(qs, qs->dropped_ref[i]) == base) return qs->dropped_ref[i];
+    return 0;
+}
 u32 osk_quest_item_taken(OskQuestSys *qs, u32 ref, u32 base, s32 count, u32 container, s32 acquire_type) {
     if (!qs || !base) return 0;
     if (!ref && !container) ref = dropped_ref(qs, base);
@@ -327,10 +336,16 @@ u32 osk_quest_item_taken(OskQuestSys *qs, u32 ref, u32 base, s32 count, u32 cont
         a[1] = osk_script_obj(container, 0);
         osk_q_ref_event(qs, ref, osk_script_name(vm, "oncontainerchanged"), a, 2);
     }
+    { /* what a script had put in there is out: it does not lie there again once the cell was reset */
+        u32 *k = container ? osk_q_kv(qs, KV_ITEM, container, base, 0) : NULL;
+        if (k && (s32)*k > 0) *k = (s32)*k > count ? *k - (u32)count : 0u;
+    }
     item_event(qs, container, "onitemremoved", base, count, ref, OSK_PLAYER_REF);
     item_event(qs, OSK_PLAYER_REF, "onitemadded", base, count, ref, container);
     qs->q3.items_taken++;
-    return osk_quest_item_acquired(qs, base, count, 0, container, acquire_type);
+    const u32 owner = qs->item_owner;
+    qs->item_owner = 0;
+    return osk_quest_item_acquired(qs, base, count, owner, container, acquire_type);
 }
 void osk_quest_item_left(OskQuestSys *qs, u32 base, s32 count, u32 container) {
     if (!qs || !base || count <= 0) return;
@@ -387,6 +402,7 @@ void osk_q_actor_died(OskQuestSys *qs, u32 victim, u32 killer) {
         if (k) (*k)++;
     }
     osk_q_combat_over(qs, victim);
+    osk_q_boss_state(qs, victim);
     if (qs->n_ondeath == OSK_SCR_NONE && qs->n_ondying == OSK_SCR_NONE) return;
     OskScriptValue who = osk_script_obj(killer, 0);
     osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, victim, 0);
@@ -413,6 +429,7 @@ void osk_q_actor_died(OskQuestSys *qs, u32 victim, u32 killer) {
 /* who killed whom, lately (the ragdoll takes the blow from the killer's side) */
 static struct { u32 victim, killer, source; } s_kills[16];
 static u32 s_kill_n;
+void osk_q_kills_forget(void) { memset(s_kills, 0, sizeof s_kills), s_kill_n = 0; } /* (a save is loaded: whoever died since lives) */
 u32 osk_quest_ref_killer(u32 victim) {
     for (u32 i = 0; i < OSK_ARRAY_COUNT(s_kills); i++)
         if (s_kills[i].victim == victim) return s_kills[i].killer;
@@ -675,6 +692,22 @@ u32 osk_quest_alias_targets(OskQuestSys *qs, u32 quest, int (*want)(void *user, 
     }
     osk_q_route_budget(~0u);
     return n;
+}
+
+u32 osk_quest_ref_container(OskQuestSys *qs, u32 ref) { return osk_q_ref_container(qs, ref); }
+int osk_quest_ref_target(OskQuestSys *qs, u32 ref, OskQuestTarget *t) {
+    memset(t, 0, sizeof *t);
+    t->alias_ref = ref;
+    if (!ref || ref == OSK_PLAYER_REF) return 0;
+    const u32 cont = osk_q_ref_container(qs, ref), at = cont ? cont : ref;
+    if (cont == OSK_PLAYER_REF) return 0;
+    t->container = cont;
+    const int live = qs->wf.ref_position && qs->wf.ref_position(qs->wf.user, at, t->pos, &t->world, &t->cell);
+    if (!live && !osk_q_ref_loc(qs, at, t->pos, NULL, &t->world, &t->cell)) return 0;
+    if (t->cell) t->world = 0;
+    osk_q_route(qs, 1, t);
+    t->in_player_space = (u8)in_player_space(qs, t->world, t->cell);
+    return 1;
 }
 
 u32 osk_quest_active_targets(OskQuestSys *qs, OskQuestTarget *out, u32 cap) {

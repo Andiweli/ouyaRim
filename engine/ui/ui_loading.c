@@ -23,7 +23,7 @@ static struct {
     int tried, state, over;
     OskRecLookup tab;
     OskRecLscr row;
-    char text[512];
+    char text[1024];
     f32 t, turn;
     u32 seed, next;
     OskUiScene scene;

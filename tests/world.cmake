@@ -45,3 +45,4 @@ endif()
 osk_add_test(test_world_pieces world_pieces_test.c LIBS osk_world)
 # Props: animation of placed references, their collision, TranslateTo, ray picking (world_prop.h) in a streamed cell
 osk_add_test(test_world_prop_anim test_world_prop_anim.cpp LIBS osk_game osk_world osk_asset)
+osk_add_test(test_idle_motion idle_motion_test.cpp LIBS osk_core)

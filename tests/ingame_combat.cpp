@@ -113,7 +113,7 @@ static void chases() {
                 IgV3 was{a[0], a[1], a[2] + 4.f};
                 int astray = 0, w0 = walls, o0 = off;
                 for (; f < 30 * 25 && !there; f++) {
-                    c->last_hit_t = 0.f; // (it knows where the player is)
+                    c->lost_t = c->far_t = 0.f; // (it knows where the player is)
                     ig_idle(1);
                     OskActorState s;
                     if (!osk_actors_get_loaded(h, &s)) continue;
@@ -136,7 +136,8 @@ static void chases() {
                     if (r < near) near = r, up = s.pos[2] - p.z;
                     there = r < 190.f && std::fabs(s.pos[2] - p.z) < 120.f;
                 }
-                if (ig_player().z < b[2] - 300.f) { ig_note("%s: no floor where the player was put (%.0f %.0f %.0f)", d.name, (double)b[0], (double)b[1], (double)b[2]); osk_actors_command(h, OSK_ACTOR_CMD_DIE), walls = w0, off = o0; continue; }
+                if (ig_player().z < b[2] - 300.f || ig_dist(ig_player(), {b[0], b[1], b[2]}) > 400.f) { // (fell, or was put back where he last stood)
+                    ig_note("%s: no floor where the player was put (%.0f %.0f %.0f)", d.name, (double)b[0], (double)b[1], (double)b[2]); osk_actors_command(h, OSK_ACTOR_CMD_DIE), walls = w0, off = o0; continue; }
                 if (!there) { // is there a way but through a door that is locked?
                     OskActorState at_door;
                     osk_actors_get_loaded(h, &at_door);
@@ -150,6 +151,7 @@ static void chases() {
                         continue;
                     }
                 }
+                if (there) off = o0; // (down the side of a stair, and on)
                 tried++, here++, got += there;
                 ig_note("chase %s: %4.0f away, %u corners, %.0f up: %s after %.1f s (nearest %.0f, %.0f up)", d.name, (double)dd, n, (double)(a[2] - b[2]),
                         there ? "there" : "NOT there", (double)f / 30., (double)near, (double)up);
@@ -189,7 +191,7 @@ static void beasts() {
         ig_console("player.restoreav health 9999");
         f32 gap = 1e9f, far = 0.f, half = 0.f, reach = 1e9f;
         for (int f = 0; f < 30 * 14; f++) {
-            c->last_hit_t = 0.f;
+            c->lost_t = c->far_t = 0.f;
             if (f % 30 == 0) alone_with(h);
             ig_idle(1);
             OskActorState s;
@@ -238,7 +240,7 @@ static void doors() {
             bool opened = false, in = false;
             const u32 taken = me()->hits_taken;
             for (int f = 0; f < 30 * 12; f++) {
-                c->last_hit_t = 0.f;
+                c->lost_t = c->far_t = 0.f;
                 if (f % 30 == 0) alone_with(h);
                 ig_idle(1);
                 opened |= osk_quest_door_open(ig_qs(), d.door) != 0;
@@ -338,6 +340,29 @@ void ig_combat(const std::string &data) {
                  (double)(blow[OSK_DIFF_ADEPT] * by_pc[t]));
     osk_combat_set_difficulty(OSK_DIFF_ADEPT, &g);
 
+    // 4a. a perk of whoever strikes and one of whoever is struck: PowerOrcBerserk deals x2 and takes x0.5
+    const f32 plain = blow[OSK_DIFF_ADEPT];
+    const auto best_blow = [&] {
+        f32 most = 0.f;
+        for (int k = 0; k < 4; k++) {
+            alone_with(b);
+            c->av.cur[0] = 5000.f;
+            const u32 hits = me()->npc_hits;
+            ig_fight(b, IG_SWORD, 90.f, 3, true);
+            if (me()->npc_hits > hits) most = std::fmax(most, me()->last_blow);
+        }
+        return most;
+    };
+    char line[64];
+    std::snprintf(line, sizeof line, "%08X.addperk 000E40C0", (unsigned)b);
+    ig_console(line);
+    const f32 taken = best_blow();
+    IG_CHECK(near_to(taken, plain * 0.5f, 0.03f), "the bandit's own perk halves the blow: %.2f of %.2f", (double)taken, (double)plain);
+    ig_console("player.addperk 000E40C0");
+    const f32 both = best_blow();
+    IG_CHECK(near_to(both, plain, 0.03f), "the player's doubles it: %.2f (%.2f)", (double)both, (double)plain);
+    ig_console("player.removeperk 000E40C0");
+
     IG_CHECK(ig_until(60, [&] { return bar_of(b); }), "its health bar is on the screen");
 
     // 4b. immortal (console: tim): a deadly blow leaves one point, and the player on its feet
@@ -402,7 +427,8 @@ void ig_combat(const std::string &data) {
         IG_CHECK(bar_of(d), "his bar");
         dc->av.cur[0] = 1.f;
         const IgFight f = ig_fight(d, IG_SWORD, 90.f, 8);
-        IG_CHECK(f.dead, "he dies of the next blow");
+        ig_until(600, [] { return !osk_app_finishing(); }); // (it may be a finishing move)
+        IG_CHECK(f.dead || ig_health(d) <= 0.f, "he dies of the next blow");
         ig_idle(2);
         IG_CHECK(!bar_of(d), "and his bar is gone at once");
     }

@@ -53,7 +53,7 @@ typedef struct OskScriptConfig {
     size_t mem_size;
     u32 max_classes;      /* loaded class slots (power of two recommended), default 1024 */
     u32 max_instances;    /* default 4096 */
-    u32 max_stacks;       /* concurrent script threads, default 64 */
+    u32 max_stacks;       /* concurrent script threads: no more than this; 0 = 64, and further ones (up to 384) as they are needed */
     u32 stack_values;     /* registers per stack, default 512 */
     u32 max_frames;       /* call depth per stack, default 48 */
     u32 max_events;       /* queued events, default 256 */
@@ -163,6 +163,11 @@ u32 osk_script_attach_bound(OskScriptVM *vm, const void *bindings, u32 form_id);
 u32 osk_script_attach_bound_as(OskScriptVM *vm, const void *bindings, u32 src_form, u32 form_id);
 /* Reference activation: base object's scripts + the reference's own VMAD (reference property values win). */
 u32 osk_script_attach_reference(OskScriptVM *vm, const void *bindings, u32 ref_form_id, u32 base_form_id);
+/* A new instance set of a form that has many at once (a magic effect on each of those it is on): its bound scripts on
+ * object (form, alias) as they begin, whatever ran there before. */
+void osk_script_attach_new(OskScriptVM *vm, const void *bindings, u32 form_id, u16 alias);
+/* Something of (form, alias) runs, waits or is queued (its timers do not count). */
+int osk_script_object_busy(const OskScriptVM *vm, u32 form_id, u16 alias);
 const OskScrBindForm *osk_script_bindings_find(const void *bindings, u32 form_id);
 /* Starts the fragment function bound to (form, kind, index) (quest stage, dialogue begin/end, ...).
  * Returns the stack id (>0) or 0 if no fragment / no instance; OSK_SCRIPT_STACK_DEFERRED when the call was queued
@@ -192,6 +197,8 @@ OskResult osk_script_send_event(OskScriptVM *vm, OskScriptValue target, u32 even
 int osk_script_handles(OskScriptVM *vm, OskScriptValue target, u32 event_name_id);
 /* T-QUEST8: the event to the scripts of `target` that handle it in their current state (the others never see it). */
 void osk_script_send_event_handled(OskScriptVM *vm, OskScriptValue target, u32 name, const OskScriptValue *args, u32 argc);
+/* ... to the scripts of the object that aren't in the middle of that very event already (load events after a saved game is read) */
+void osk_script_send_event_again(OskScriptVM *vm, OskScriptValue target, u32 name);
 OskResult osk_script_send_event_to(OskScriptVM *vm, OskScriptInst inst, u32 event_name_id, const OskScriptValue *args, u32 argc);
 /* Starts a call immediately on a new stack (runs at the next osk_script_run). Returns stack id or 0. */
 u32 osk_script_call(OskScriptVM *vm, OskScriptInst inst, u32 func_name_id, const OskScriptValue *args, u32 argc);
@@ -239,7 +246,10 @@ double osk_script_time(const OskScriptVM *vm);
  * next_game_timer: the earliest pending game-time timer (game hours), -1 = none (a player "waits" until then). */
 void osk_script_set_game_hours(OskScriptVM *vm, double hours);
 double osk_script_game_hours(const OskScriptVM *vm);
+void osk_script_object_unregister(OskScriptVM *vm, u32 form, u16 alias); /* no OnUpdate or OnUpdateGameTime comes any more: it is gone */
 double osk_script_next_game_timer(const OskScriptVM *vm, u32 form); /* form != 0: only that object's scripts (quest + its aliases) */
+int osk_script_has_timer(const OskScriptVM *vm, u32 form); /* that object's scripts wait for an update in real time (RegisterForUpdate) */
+void osk_script_drop_timers(OskScriptVM *vm, u32 form); /* a quest that stops: neither it nor its aliases are updated any more */
 
 /* ---- strings & arrays ---- */
 OskScriptValue osk_script_string(OskScriptVM *vm, const char *s); /* copies */
@@ -275,6 +285,8 @@ void osk_script_stats(const OskScriptVM *vm, OskScriptStats *out);
 /* Runtime error histogram by kind (static strings). Returns the number of kinds written. */
 u32 osk_script_error_kinds(const OskScriptVM *vm, const char **what, u32 *count, u32 cap);
 /* Per-call trace hook (host tools): called for every script function entered. */
+/* OnUpdate / OnUpdateGameTime of a form (`event`), for the quest aliases it fills: the VM knows only the form's own scripts. */
+void osk_script_set_update_relay(OskScriptVM *vm, void (*fn)(void *user, u32 form, u32 event), void *user);
 void osk_script_set_trace(OskScriptVM *vm, void (*fn)(void *user, u32 class_name, u32 func_name, u32 depth), void *user);
 
 #ifdef __cplusplus

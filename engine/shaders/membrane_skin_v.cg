@@ -1,0 +1,3 @@
+/* An effect shader over a skinned body: the whole palette. */
+#define OSK_SKIN 1
+#include "inc_membrane_vert.cg"

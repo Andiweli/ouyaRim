@@ -84,6 +84,13 @@ static void header_meta_tests() {
     CHECK(h.flags & OSK_SAVEF_PACKED_LABEL);
     CHECK_EQ(std::strlen(osk_save_name(&h)), 31u);
     CHECK(std::strlen(h.label) + 1 + 31 + 1 <= sizeof h.label);
+    // Cyrillic: the place is cut between letters, beside a short and a long name
+    h = meta_header("Храм Ветреного пика, святилище", "Лидия", 5);
+    CHECK(!std::strcmp(h.label, "Храм Ветреного п"));
+    CHECK(!std::strcmp(osk_save_name(&h), "Лидия"));
+    h = meta_header("Храм Ветреного пика, святилище", "Довакин с Севера", 5);
+    CHECK(!std::strcmp(h.label, "Храм Вет"));
+    CHECK(!std::strcmp(osk_save_name(&h), "Довакин с Севера"));
     // an older header: level in flags only, name at byte 32
     h = meta_header("Helgen", "Ralof", 7);
     h.reserved = 0;
@@ -578,11 +585,10 @@ static void state_tests() {
     CHECK(osk_crime_enter_jail(&a.crime, OSK_HOLD_RIFT, mine, 3, nullptr));
     CHECK(osk_crime_escape_jail(&a.crime, 1, 0));
     CHECK(osk_crime_enter_jail(&a.crime, OSK_HOLD_EASTMARCH, mine, 3, nullptr));
-    // riding somebody else's horse; their own waits elsewhere
+    // on horseback
     const f32 stable[3] = {10.f, 20.f, 30.f}, here[3] = {4000.f, -5000.f, 60.f}, saddle[3] = {4000.f, -5000.f, 92.f};
-    osk_mount_set_owned_horse(&a.mount, 0x68D73u, stable, 1.f);
     CHECK(osk_mount_enter(&a.mount, 0x55555u, here, 2.f));
-    a.mount.stamina = 33.f, a.mount.stamina_exhausted = 1;
+    a.mount.stamina = 33.f, a.mount.tired = 1;
     // skills
     u8 boost[OSK_SKILL_COUNT] = {10, 5};
     osk_skills_new_character(&a.skills, 0x13746u, boost);
@@ -621,12 +627,12 @@ static void state_tests() {
     u32 days = 0, back = 0;
     CHECK(osk_crime_sleep_in_jail_bed(&b.crime, &days, nullptr, got, 4, &back) && days > 0 && back == 2 && got[0].form_id == 0x12EB7u);
 
-    CHECK(!b.mount.active && osk_mount_pending(&b.mount) == 0x55555u && osk_mount_owned_horse(&b.mount) == 0x68D73u);
+    CHECK(!b.mount.active && osk_mount_pending(&b.mount) == 0x55555u);
     State c = b;
     CHECK(!osk_mount_resume(&c.mount, stable) && !osk_mount_pending(&c.mount) && !c.mount.active); // the player walked off
     CHECK(osk_mount_resume(&b.mount, saddle) && b.mount.active && b.mount.horse_ref == 0x55555u);
-    CHECK(b.mount.pos[0] == here[0] && b.mount.pos[1] == here[1] && b.mount.stamina == 33.f && b.mount.stamina_exhausted);
-    CHECK(b.mount.owned_horse_pos[0] == stable[0] && !osk_mount_pending(&b.mount));
+    CHECK(b.mount.pos[0] == here[0] && b.mount.pos[1] == here[1] && b.mount.stamina == 33.f && b.mount.tired);
+    CHECK(!osk_mount_pending(&b.mount));
 
     CHECK(b.skills.dragon_souls == 6 && b.skills.trained == 4 && b.skills.perk_count == OSK_SKILLS_MAX_PERKS && b.skills.legendary[17] == 2);
     CHECK(osk_skills_xp_mult(&b.skills, 4) == osk_skills_xp_mult(&a.skills, 4));
@@ -670,13 +676,12 @@ static void old_chunk_tests() {
     OskMountSave ms;
     const f32 at[3] = {1.f, 2.f, 3.f};
     osk_mount_init(&m);
-    osk_mount_set_owned_horse(&m, 5u, at, 0.5f);
     CHECK(osk_mount_enter(&m, 5u, at, 0.5f));
     osk_mount_save_fill(&m, &ms);
     CHECK_EQ(OSK_MOUNT_SAVE_V1, 24u);
     ms.version = 1;
     osk_mount_init(&m);
-    CHECK(osk_mount_save_apply(&m, &ms, OSK_MOUNT_SAVE_V1) && osk_mount_owned_horse(&m) == 5u && !osk_mount_pending(&m));
+    CHECK(osk_mount_save_apply(&m, &ms, OSK_MOUNT_SAVE_V1) && !osk_mount_pending(&m));
     ms.version = OSK_MOUNT_SAVE_VERSION;
     CHECK(!osk_mount_save_apply(&m, &ms, OSK_MOUNT_SAVE_V1));
     ms.stamina = ms.max_stamina + 1.f;
@@ -687,7 +692,7 @@ static void old_chunk_tests() {
     OskMountSave again;
     osk_mount_save_fill(&m, &again);
     CHECK(std::memcmp(&ms, &again, sizeof ms) == 0);
-    osk_mount_fast_travel_transfer(&m, at, 0.f);
+    osk_mount_carry(&m, at, 0.f);
     CHECK(!osk_mount_pending(&m));
 
     OskPlayerSkills s;

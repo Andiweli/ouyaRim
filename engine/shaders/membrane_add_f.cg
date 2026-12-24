@@ -1,0 +1,3 @@
+/* An effect shader over a body, added. */
+#define OSK_ADDITIVE 1
+#include "inc_membrane_frag.cg"

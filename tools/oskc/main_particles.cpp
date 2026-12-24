@@ -7,13 +7,15 @@
 // model NIF is parsed with particle systems (NifParseOptions::particles); BSValueNode add-on nodes pull in the ADDN
 // record whose DATA matches the node's Value. --only-meshes restricts the scan to a mesh list (e.g. meshes_needed.txt
 // of the converted region, so the texture list stays small); --mesh adds a mesh without a base (magic FX, tests).
-// Event FX (furniture in use, traps, collapses, animated doors, spells; kEventFx) are left out unless --keep-event-fx.
+// Of event FX (furniture in use, traps, collapses, animated doors, word walls, spells; kEventFx) only what the clips of the
+// model start is taken, unless --keep-event-fx.
 // Writes next to --out: particles_report.txt, particles_dump.txt, particles_textures_needed.txt (for osk-tex --list).
 #include "plugin_list.h"
 #include "bsa.h"
+#include "efsh_bake.h"
 #include "cell_build.h"
 #include "esm_reader.h"
-#include "nif.h"
+#include "nif_chain.h"
 #include "particles_build.h"
 #include "placed_models.h"
 #include "util.h"
@@ -52,6 +54,8 @@ struct SetOut {
     std::vector<PsysEmitterOut> emitters;
     std::vector<std::string> sources;  // per emitter: "<nif>:<system name>"
     bool addon = false;
+    bool event = false;                // an event model: at rest until a clip starts it
+    f32 lasts = 0.f;                   // its SpecialIdle_AreaEffect, seconds
 };
 
 const f32 kIdentity[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
@@ -63,6 +67,8 @@ int main(int argc, char **argv) {
     bool keep_event_fx = false;
     std::string menu_list; // only these models, for the menus (menu_particles.osk)
     std::vector<std::string> extra_meshes;
+    std::string shader_out; // --shader-textures LIST: the textures of every effect shader (EFSH), for osk-tex
+    std::string bakes_out; // --shader-bakes PAK: their particles, palettes looked up (osk/efsh_bake.h)
     std::string magic_out; // --magic-art LIST: every magic effect's art models (issue #4), written to LIST for osk-mesh
     std::string placed_out, placed_pak; // --placed LIST PAK: what scripts place: its models, and the table of them (placed_models.h)
     std::set<std::string> magic_art; // ... the ones that came from it (many are meshes only: no warning)
@@ -76,12 +82,14 @@ int main(int argc, char **argv) {
         else if (a == "--menu" && i + 1 < argc) menu_list = argv[++i];
         else if (a == "--keep-event-fx") keep_event_fx = true;
         else if (a == "--magic-art" && i + 1 < argc) magic_out = argv[++i];
+        else if (a == "--shader-textures" && i + 1 < argc) shader_out = argv[++i];
+        else if (a == "--shader-bakes" && i + 1 < argc) bakes_out = argv[++i];
         else if (a == "--placed" && i + 2 < argc) placed_out = argv[++i], placed_pak = argv[++i];
         else {
             std::fprintf(stderr,
                          "usage: osk-particles --data <Skyrim Data dir> [--out particles.osk] [--plugins a,b] [--mesh m.nif]...\n"
                          "                     [--only-meshes list.txt] [--keep-event-fx] [--menu list.txt]\n"
-                         "                     [--magic-art models_out.txt] [--placed models_out.txt table_out.osk]\n");
+                         "                     [--magic-art models_out.txt] [--shader-textures out.txt] [--shader-bakes out.osk] [--placed models_out.txt table_out.osk]\n");
             return a == "-h" || a == "--help" ? 0 : 2;
         }
     }
@@ -170,6 +178,7 @@ int main(int argc, char **argv) {
                          p.nif.value_nodes.size(), p.err.c_str());
             for (auto &kv : p.nif.stats.unhandled) std::fprintf(stderr, "[dbg]   unhandled %s %u\n", kv.first.c_str(), kv.second);
         }
+        if (p.ok) seq::psys_places(bytes, p.nif);
         if (p.ok) {  // only keep what we need
             p.nif.geoms.clear();
             p.nif.blocks = NifBlockTable();
@@ -184,20 +193,19 @@ int main(int argc, char **argv) {
     std::map<u32, u32> addon_uses, addon_missing;
     std::vector<std::string> notes;
     // Event FX: NIFs whose particles play on a gameplay / animation trigger (furniture in use, traps, collapses, doors,
-    // spells, dragon deaths). Looping them as ambient emitters would be wrong, and the runtime has no triggers yet, so
-    // they are left out (listed in the report). [INF] path list from the dump of the whole game; --keep-event-fx keeps
-    // them.
+    // spells, dragon deaths). They are at rest until a clip of the model starts them (OskPsysClip); what no clip starts is
+    // left out (listed in the report). [INF] path list from the dump of the whole game; --keep-event-fx keeps all.
     static const char *const kEventFx[] = {"/dragonfurniture/", "/animated/", "/traps/", "animating", "fxpoisongaswithonoff",
                                            "milllogpile", "meshes/magic/", "impact", "dragondeath", "fxalduinexplosion",
                                            "cwfxcatapult", "fxcobwebexplosion", "fxdragonscales", "greybeardwords/",
                                            "powerword"};
     std::map<std::string, u32> event_skips;
-    auto is_event_fx = [&](const std::string &path) -> bool {
-        if (keep_event_fx) return false;
+    auto event_fx = [&](const std::string &path) -> bool {
         for (const char *k : kEventFx)
             if (path.find(k) != std::string::npos) return true;
         return false;
     };
+    auto is_event_fx = [&](const std::string &path) { return !keep_event_fx && event_fx(path); };
     auto build_set = [&](const std::string &model) -> bool {
         auto it = mesh_has.find(model);
         if (it != mesh_has.end()) return it->second;
@@ -209,21 +217,42 @@ int main(int argc, char **argv) {
         }
         SetOut so;
         so.mesh = model;
-        auto add_systems = [&](const NifFile &nif, const std::string &src, const f32 place[12], bool addon) {
-            for (const NifParticleSystem &ps : nif.psys) {
+        auto add_systems = [&](const NifFile &nif, const std::string &src, const f32 place[12], const NifValueNode *addon) {
+            for (NifParticleSystem ps : nif.psys) {
+                if (addon) ps.ball = addon->ball;
+                if (addon) // the model's sequences carry it along and hide it (Fire Storm's flames run outwards)
+                    for (const NifParticleSystem::Clip &c : addon->clips) {
+                        auto own = std::find_if(ps.clips.begin(), ps.clips.end(), [&](const auto &x) { return !strcasecmp(x.name.c_str(), c.name.c_str()); });
+                        if (own == ps.clips.end()) own = ps.clips.insert(own, NifParticleSystem::Clip()), own->name = c.name;
+                        own->place = c.place, own->place_out = true;
+                        if (own->alpha.interp_type.empty() && own->rate.interp_type.empty()) own->seq_cycle = c.seq_cycle, own->seq_frequency = c.seq_frequency, own->seq_start = c.seq_start, own->seq_stop = c.seq_stop;
+                        if (!c.seen.empty()) own->seen = c.seen;
+                    }
                 PsysEmitterOut eo;
                 std::string why;
-                if (!psys_convert(ps, place, addon, eo, why, st)) {
+                if (!psys_convert(ps, place, addon != nullptr, eo, why, st)) {
                     notes.push_back(src + ":" + ps.name + ": skipped (" + why + ")");
+                    continue;
+                }
+                bool births = false; // some clip starts it, or lights what is dark at rest
+                for (const auto &c : eo.clips) births |= c.c.rate_count != 0;
+                const bool dark = !eo.clips.empty() && eo.clips[0].c.name == OSK_PSYS_CLIP_REST && eo.clips[0].c.alpha_count && eo.clips[0].keys[0][1] < 0.01f;
+                if (births && (event_fx(model) || eo.e.flags & OSK_PSYS_F_BURST)) { // nothing before that
+                    if (eo.clips.empty() || eo.clips[0].c.name != OSK_PSYS_CLIP_REST) eo.clips.insert(eo.clips.begin(), PsysEmitterOut::Clip());
+                    PsysEmitterOut::Clip &c = eo.clips[0];
+                    c.c.name = OSK_PSYS_CLIP_REST, c.c.frequency = 1.f, c.c.rate_count = 1;
+                    c.keys.resize(c.c.alpha_count), c.keys.push_back({0.f, 0.f});
+                } else if (is_event_fx(model) && !dark) {
+                    notes.push_back(src + ":" + ps.name + ": left out (no clip starts it)");
                     continue;
                 }
                 for (auto &n : eo.notes) notes.push_back(src + ":" + ps.name + ": " + n);
                 so.emitters.push_back(std::move(eo));
                 so.sources.push_back(src + ":" + ps.name);
-                so.addon |= addon;
+                so.addon |= addon != nullptr;
             }
         };
-        add_systems(p.nif, model, kIdentity, false);
+        add_systems(p.nif, model, kIdentity, nullptr);
         for (const NifValueNode &vn : p.nif.value_nodes) {
             auto am = addn_model.find(vn.value);
             if (am == addn_model.end()) {
@@ -240,13 +269,12 @@ int main(int argc, char **argv) {
                 event_skips[am->second]++;
                 continue;
             }
-            add_systems(ap.nif, am->second + "@" + vn.name, vn.world, true);
+            add_systems(ap.nif, am->second + "@" + vn.name, vn.world, &vn);
         }
         bool has = !so.emitters.empty();
-        if (has && is_event_fx(model)) {
-            event_skips[model]++;
-            has = false;
-        }
+        if (!has && !p.nif.psys.empty() && is_event_fx(model)) event_skips[model]++;
+        so.event = event_fx(model);
+        so.lasts = p.nif.area_effect_s;
         if (has) sets[model] = std::move(so);
         return mesh_has[model] = has;
     };
@@ -269,11 +297,14 @@ int main(int argc, char **argv) {
         }
     }
     if (!magic_out.empty()) { // the models the game shows for magic effects: MGEF casting / hit art (ARTO), projectile
-        // (PROJ), explosion (EXPL), and the impact set's (IPDS -> IPCT) model most materials get; the app draws them
+        // (PROJ), explosion (EXPL), and the impact set's (IPDS -> IPCT) models; the app draws them
         // where spells are cast, fly and land (engine/app/app_magic.c, app/fx_art.h)
         std::map<u32, std::string> model_of; // ARTO / PROJ / EXPL / IPCT -> model
+        std::map<u32, u32> bursts; // PROJ -> the explosion it ends in
         std::map<u32, std::vector<u32>> ipds; // IPDS -> IPCT per material
+        std::vector<const esm::Record *> blasts;
         for (const auto &r : lo.records()) {
+            if (r.type == tag("EXPL")) blasts.push_back(&r);
             const bool art = r.type == tag("ARTO") || r.type == tag("PROJ") || r.type == tag("EXPL") || r.type == tag("IPCT");
             if ((!art && r.type != tag("IPDS")) || lo.winner(r.form_id) != &r || r.deleted()) continue;
             esm::RecordData d;
@@ -281,6 +312,7 @@ int main(int argc, char **argv) {
             if (art) {
                 std::string m = d.zstring(tag("MODL"));
                 if (!m.empty()) model_of[r.form_id] = esm::normalize_asset_path(m, "meshes/");
+                if (const esm::Subrecord *x = d.find(tag("DATA")); r.type == tag("PROJ") && x && x->size >= 40) bursts[r.form_id] = lo.resolve(r.plugin, rd_u32(x->data + 36));
                 continue;
             }
             for (const auto &x : d.subs())
@@ -299,17 +331,40 @@ int main(int argc, char **argv) {
             if (!x || x->size < 120) continue;
             auto ref = [&](u32 off) { const u32 v = rd_u32(x->data + off); return v ? lo.resolve(r.plugin, v) : 0u; };
             add(ref(72)), add(ref(76)), add(ref(92)), add(ref(96)), add(ref(116)); // projectile, explosion, casting / hit / enchant art
+            if (const auto b = bursts.find(ref(72)); b != bursts.end()) add(b->second);
             auto ip = ipds.find(ref(100));
-            if (ip != ipds.end()) { // the model most materials get (osk-records OskRecIpds)
-                std::map<std::string, int> n;
-                for (u32 c : ip->second)
-                    if (model_of.count(c)) n[model_of[c]]++;
-                const std::string *best = nullptr;
-                int most = 0;
-                for (const auto &kv : n)
-                    if (kv.second > most) best = &kv.first, most = kv.second;
-                if (best) art.insert(*best);
-            }
+            if (ip != ipds.end()) for (u32 c : ip->second) add(c); // on every material (osk/combatsnd.h v4)
+        }
+        for (const esm::Record *r : blasts) { // what explosions do to what is about them
+            esm::RecordData d;
+            if (lo.winner(r->form_id) != r || r->deleted() || !lo.read(*r, d)) continue;
+            add(r->form_id); // (scripts, weapons and traps set them off as well)
+            const esm::Subrecord *x = d.find(tag("DATA"));
+            const auto ip = x && x->size >= 16 ? ipds.find(lo.resolve(r->plugin, rd_u32(x->data + 12))) : ipds.end();
+            if (ip != ipds.end()) for (u32 c : ip->second) add(c);
+        }
+        for (const auto &r : lo.records()) { // what weapons do to what they strike (osk/combatsnd.h impacts)
+            const bool race = r.type == tag("RACE");
+            if ((!race && r.type != tag("WEAP")) || lo.winner(r.form_id) != &r || r.deleted()) continue;
+            esm::RecordData d;
+            if (!lo.read(r, d)) continue;
+            const esm::Subrecord *x = d.find(race ? tag("NAM5") : tag("INAM"));
+            const auto ip = x && x->size >= 4 ? ipds.find(lo.resolve(r.plugin, rd_u32(x->data))) : ipds.end();
+            if (ip != ipds.end()) for (u32 c : ip->second) add(c);
+        }
+        for (const auto &r : lo.records()) { // hazards: what impacts, spells and explosions leave, and what stands in the world
+            if (r.type != tag("HAZD") || lo.winner(r.form_id) != &r || r.deleted()) continue;
+            esm::RecordData d;
+            if (!lo.read(r, d)) continue;
+            const std::string m = d.zstring(tag("MODL"));
+            if (!m.empty()) art.insert(esm::normalize_asset_path(m, "meshes/"));
+        }
+        for (const auto &r : lo.records()) { // what scripts hang on somebody (VisualEffect.Play)
+            if (r.type != tag("RFCT") || lo.winner(r.form_id) != &r || r.deleted()) continue;
+            esm::RecordData d;
+            if (!lo.read(r, d)) continue;
+            const esm::Subrecord *x = d.find(tag("DATA"));
+            if (x && x->size >= 12 && rd_u32(x->data) && !(rd_u32(x->data + 8) & 2u)) add(lo.resolve(r.plugin, rd_u32(x->data))); // (2: over the camera, app/lens_fx)
         }
         FILE *f = std::fopen(magic_out.c_str(), "wb");
         if (!f) { std::fprintf(stderr, "error: cannot write %s\n", magic_out.c_str()); return 1; }
@@ -320,6 +375,64 @@ int main(int argc, char **argv) {
         magic_art = art;
         std::fclose(f);
         std::printf("osk-particles: %zu magic effect models -> %s\n", art.size(), magic_out.c_str());
+    }
+    if (!shader_out.empty()) {
+        std::set<std::string> tex;
+        for (const auto &r : lo.records()) {
+            if (r.type != tag("EFSH") || lo.winner(r.form_id) != &r || r.deleted()) continue;
+            esm::RecordData d;
+            if (!lo.read(r, d)) continue;
+            for (const u32 sub : {tag("ICON"), tag("ICO2"), tag("NAM7"), tag("NAM8"), tag("NAM9")}) {
+                const std::string t = d.zstring(sub);
+                if (!t.empty()) tex.insert(esm::normalize_asset_path(t, "textures/"));
+            }
+        }
+        std::set<u32> marks; // ... and what impacts leave on what is hit (IPCT DNAM -> TXST)
+        for (const auto &r : lo.records()) {
+            esm::RecordData d;
+            if (r.type != tag("IPCT") || lo.winner(r.form_id) != &r || r.deleted() || !lo.read(r, d)) continue;
+            if (const esm::Subrecord *x = d.find(tag("DNAM")); x && x->size >= 4) marks.insert(lo.resolve(r.plugin, rd_u32(x->data)));
+        }
+        for (const auto &r : lo.records()) {
+            esm::RecordData d;
+            if (r.type != tag("TXST") || !marks.count(r.form_id) || lo.winner(r.form_id) != &r || r.deleted() || !lo.read(r, d)) continue;
+            for (const u32 sub : {tag("TX00"), tag("TX01"), tag("TX03")}) // the picture, its relief, its glow
+                if (const std::string t = d.zstring(sub); !t.empty()) tex.insert(esm::normalize_asset_path(t, "textures/"));
+        }
+        std::string list;
+        for (const std::string &t : tex) list += t + "\n";
+        write_text(shader_out, list);
+        std::printf("osk-particles: %zu textures of effect shaders -> %s\n", tex.size(), shader_out.c_str());
+    }
+    if (!bakes_out.empty()) {
+        BsaSet textures;
+        if (!textures.open_data_dir(data_dir, {"Textures"}, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
+        std::map<u64, EfshBake> bakes;
+        for (const auto &r : lo.records()) {
+            esm::RecordData d;
+            if (r.type != tag("EFSH") || lo.winner(r.form_id) != &r || r.deleted() || !lo.read(r, d)) continue;
+            const esm::Subrecord *x = d.find(tag("DATA"));
+            if (!x) continue;
+            OskRecEfsh e{};
+            std::memcpy(&e.d, x->data, std::min<size_t>(x->size, sizeof e.d));
+            const std::string tex = esm::normalize_asset_path(d.zstring(tag("ICO2")), "textures/"), pal = esm::normalize_asset_path(d.zstring(tag("NAM9")), "textures/");
+            if (d.zstring(tag("ICO2")).empty() || d.zstring(tag("NAM9")).empty()) continue;
+            e.texture_key[OSK_EFSH_TEX_PARTICLE] = osk_path_key(tex.c_str()), e.texture_key[OSK_EFSH_TEX_PARTICLE_PALETTE] = osk_path_key(pal.c_str());
+            const u64 key = osk_efsh_bake_key(&e);
+            if (!key || bakes.count(key)) continue;
+            EfshBake b;
+            std::string why;
+            if (bake_efsh(textures, e, tex, pal, b, why)) bakes[key] = std::move(b);
+            else std::printf("osk-particles: shader %08x not baked: %s\n", r.form_id, why.c_str());
+        }
+        PakWriter pw;
+        bool ok = pw.open(bakes_out);
+        for (const auto &[key, b] : bakes) ok = ok && pw.add(key, OSK_ASSET_TEXTURE, b.payload.data(), b.payload.size(), b.name);
+        std::vector<OskEfshSquares> table;
+        for (const auto &[key, b] : bakes) table.push_back(b.squares);
+        ok = ok && pw.add(osk_path_key(OSK_EFSH_BAKE_TABLE), OSK_ASSET_RAW, table.data(), table.size() * sizeof table[0], OSK_EFSH_BAKE_TABLE);
+        if (!ok || !pw.finish()) { std::fprintf(stderr, "error: cannot write %s\n", bakes_out.c_str()); return 1; }
+        std::printf("osk-particles: particles of %zu effect shaders baked -> %s\n", bakes.size(), bakes_out.c_str());
     }
     if (!placed_out.empty()) {
         const PlacedModels pm = placed_models(lo);
@@ -360,6 +473,10 @@ int main(int argc, char **argv) {
     std::vector<OskMaterial> mats;
     std::vector<f32> points;
     std::vector<std::array<u16, 4>> uvs;
+    std::vector<OskPsysForce> forces;
+    std::vector<OskPsysClip> clips;
+    std::vector<OskPsysDrive> drives;
+    std::vector<std::array<f32, 2>> clip_keys;
     std::set<std::string> textures;
     std::map<std::string, u32> set_index_of;
     std::string dump;
@@ -369,7 +486,7 @@ int main(int argc, char **argv) {
         s.mesh_key = o.first;
         s.emitter_first = (u32)out_em.size();
         s.emitter_count = (u16)std::min<size_t>(so.emitters.size(), 0xFFFF);
-        s.flags = so.addon ? 1 : 0;
+        s.flags = (u16)((so.addon ? 1 : 0) | (so.event ? OSK_PSYS_SETF_EVENT : 0) | (u32)std::lround(std::min(so.lasts, 100.f) * 10.f) << OSK_PSYS_SET_LASTS_SHIFT);
         f32 mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
         cell::appendf(dump, "set %zu %016llx %s (%u emitters)\n", out_sets.size(), (unsigned long long)o.first, so.mesh.c_str(),
                       (unsigned)s.emitter_count);
@@ -391,6 +508,31 @@ int main(int argc, char **argv) {
                 mx[k] = std::max(mx[k], e.sphere[k] + e.sphere[3]);
             }
             cell::appendf(dump, "  [%zu] %s mat %u\n      %s\n", i, so.sources[i].c_str(), mi, psys_describe(e, eo.mat).c_str());
+            for (OskPsysForce f : eo.forces) {
+                f.emitter = (u32)out_em.size();
+                forces.push_back(f);
+                cell::appendf(dump, "      force %u fade %u points %u at %.1f %.1f %.1f axis %.2f %.2f %.2f strength %.3f decay %.4g falloff %.4g\n", f.kind, f.fade, f.points,
+                              f.center[0], f.center[1], f.center[2], f.axis[0], f.axis[1], f.axis[2], f.strength, f.decay, f.falloff);
+            }
+            for (const auto &x : eo.clips) {
+                OskPsysClip c = x.c;
+                c.emitter = (u32)out_em.size();
+                c.key_first = (u32)clip_keys.size();
+                clip_keys.insert(clip_keys.end(), x.keys.begin(), x.keys.end());
+                clips.push_back(c);
+                for (const auto &v : x.drives) {
+                    OskPsysDrive w{};
+                    w.emitter = c.emitter, w.name = c.name, w.key_first = (u32)clip_keys.size(), w.key_count = (u8)v.keys.size(), w.what = v.what;
+                    clip_keys.insert(clip_keys.end(), v.keys.begin(), v.keys.end());
+                    drives.push_back(w);
+                    cell::appendf(dump, "      drives %u in %08x:", w.what, w.name);
+                    for (const auto &k : v.keys) cell::appendf(dump, " %.2f:%.3g", k[0], k[1]);
+                    dump += "\n";
+                }
+                cell::appendf(dump, "      clip %08x %.2f..%.2f cycle %u, alpha", c.name, c.start, c.stop, c.cycle);
+                for (size_t k = 0; k < x.keys.size(); k++) cell::appendf(dump, "%s %.2f:%.3g", k == c.alpha_count ? " rate" : "", x.keys[k][0], x.keys[k][1]);
+                dump += "\n";
+            }
             out_em.push_back(e);
         }
         for (int k = 0; k < 3; k++) s.sphere[k] = 0.5f * (mn[k] + mx[k]);
@@ -425,6 +567,17 @@ int main(int argc, char **argv) {
     put(points.data(), points.size() * sizeof(f32), h.point_offset);
     h.uv_count = (u32)uvs.size();
     put(uvs.data(), uvs.size() * 8, h.uv_offset);
+    OskPsysMore more{};
+    more.force_count = (u32)forces.size();
+    put(forces.data(), forces.size() * sizeof(OskPsysForce), more.force_offset);
+    more.clip_count = (u32)clips.size();
+    put(clips.data(), clips.size() * sizeof(OskPsysClip), more.clip_offset);
+    more.drive_count = (u32)drives.size();
+    put(drives.data(), drives.size() * sizeof(OskPsysDrive), more.drive_offset);
+    more.key_count = (u32)clip_keys.size();
+    put(clip_keys.data(), clip_keys.size() * 8, more.key_offset);
+    put(&more, sizeof more, h.more_offset);
+    h.flags = OSK_PSYS_HF_EXACT;
     align16(payload);
     std::memcpy(payload.data(), &h, sizeof h);
     std::string v = validate_osps(payload.data(), payload.size());

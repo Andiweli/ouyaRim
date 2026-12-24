@@ -23,3 +23,4 @@ if(TARGET osk-sim AND Python3_Interpreter_FOUND)
 endif()
 # T-M3 quality profiles: presets (m1 = engine defaults), key=value overrides, fallbacks.
 osk_add_test(test_app_quality app_quality_test.c ${OSK_ROOT}/engine/app/quality.c ${OSK_ROOT}/engine/app/imod.c LIBS osk_grass osk_world osk_asset osk_platform osk_core)
+osk_add_test(test_data_check data_check_test.c ${OSK_ROOT}/engine/app/data_check.c LIBS osk_core)

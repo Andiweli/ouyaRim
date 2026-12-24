@@ -44,7 +44,7 @@ static struct {
     /* container screen */
     u32 ref, base, kind;
     int owned;
-    char name[48], title[48];
+    char name[OSK_NAME_LEN], title[OSK_NAME_LEN];
     OskInventory *cont;
     List cl, pl;         /* container column, player column */
     int col;             /* 0 container, 1 player */
@@ -52,7 +52,7 @@ static struct {
     int auto_on;
     OskUiBarter barter;
     OskUiGift gift;
-    char gift_name[48];
+    char gift_name[OSK_NAME_LEN];
     /* QuantityMenu pending action context */
     struct {
         int kind; /* 1 drop, 2 take, 3 store, 4 gift */
@@ -244,6 +244,36 @@ void osk_ui_set_book_hook(int (*fn)(u32 form)) { g_book_hook = fn; }
 static void (*g_equip_hook)(u32 form);
 void osk_ui_set_equip_hook(void (*fn)(u32 form)) { g_equip_hook = fn; }
 
+/* Poison goes on the weapon of the right hand, once he has said so (TESV.exe 0x746230, 0x743d60). */
+static u32 poison_target(void) {
+    OskInvEquipStats es;
+    osk_inv_equip_stats(&es);
+    return es.weapon;
+}
+static void poison_answer(void *user, int button) {
+    const u32 w = poison_target();
+    if (button != 0 || !w || osk_inv_apply_poison(w, (u32)(uintptr_t)user) != OSK_OK) return;
+    ui_swf_sound("ITMPoisonUse");
+    osk_stat_add("Poisons Used", 1);
+}
+static void poison_ask(u32 poison) {
+    static const char *ok[1], *yes_no[2];
+    const u32 w = poison_target();
+    OskItemInfo it;
+    ok[0] = ui_text("sOk", "Ok"), yes_no[0] = ui_text("sYes", "Yes"), yes_no[1] = ui_text("sNo", "No");
+    if (w) osk_items_get(w, &it);
+    const char *no = !w ? ui_text("sPoisonNoWeaponMessage", "You must first equip a weapon to poison it.")
+                     : it.anim_type == 8 ? ui_text("sPoisonUnableToPoison", "Current weapon cannot be poisoned.")
+                     : osk_inv_weapon_poison_for(w, NULL, NULL, NULL, 0) ? ui_text("sPoisonAlreadyPoisonedMessage", "The current weapon is already poisoned.") : NULL;
+    if (no) {
+        osk_ui_box(no, ok, 1, NULL, NULL);
+        return;
+    }
+    char text[320];
+    snprintf(text, sizeof text, "%s%s?", ui_text("sPoisonConfirmMessage", "Do you want to poison the "), it.name);
+    osk_ui_box(text, yes_no, 2, poison_answer, (void *)(uintptr_t)poison);
+}
+
 static void inv_activate_hand(const OskInvStack *s, int hand) {
     OskItemInfo it;
     osk_items_get(s->form, &it);
@@ -275,17 +305,7 @@ static void inv_activate_hand(const OskInvStack *s, int hand) {
             osk_stat_add(it.kind == OSK_ITEM_POTION ? "Potions Used" : it.kind == OSK_ITEM_FOOD ? "Food Eaten" : "Ingredients Eaten", 1);
         }
         break;
-    case OSK_ITEM_POISON: {
-        OskResult r = osk_inv_use(s->form);
-        if (r == OSK_OK) {
-            ui_swf_sound("ITMPotionUse");
-            osk_stat_add("Poisons Used", 1);
-            msgf("Poison applied to weapon.");
-        } else {
-            msgf("You have no weapon equipped.");
-        }
-        break;
-    }
+    case OSK_ITEM_POISON: poison_ask(s->form); break;
     case OSK_ITEM_BOOK:
         if (!g_book_hook || g_book_hook(s->form)) osk_ui_open_book(s->form, 0, 0, 0);
         break;

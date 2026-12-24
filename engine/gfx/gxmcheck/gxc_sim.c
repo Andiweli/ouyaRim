@@ -236,7 +236,7 @@ void gxs_frame(const OskAppFrame *F, u32 frame) {
     int local = 0, backdrop = 0;
     if (s_every > 0 && F->transition == OSK_APP_TRANSITION_NONE) {
         if (turn >= (u32)s_every - 4u) local = osk_gfx_local_map(&F->view, (OskDrawList *)(uintptr_t)&F->draws, fog);
-        backdrop = turn == (u32)s_every / 2u && osk_gfx_backdrop_grab() == 0;
+        backdrop = turn == (u32)s_every / 2u && osk_gfx_backdrop_grab(10.f, 131072.f) == 0;
     }
     if (!local) osk_gfx_local_map_close();
     OskSunMapView sm;
@@ -253,24 +253,21 @@ void gxs_frame(const OskAppFrame *F, u32 frame) {
     osk_gfx_set_sky_night(&F->sky_night);
     osk_gfx_set_sky_statics(F->sky_statics, F->sky_static_count);
     osk_gfx_set_water_types(osk_world_water_table());
-    const OskGfxWeather gw = {{F->weather_wind_dir[0], F->weather_wind_dir[1]}, F->weather_wind_speed, F->weather_rain, F->weather_snow,
+    const OskGfxWeather gw = {{F->weather_wind_dir[0], F->weather_wind_dir[1]}, F->weather_wind_speed,
                               F->weather_cover, F->weather_precip, F->weather_spgd_type, F->weather_spgd[0], {F->weather_spgd[1], F->weather_spgd[2]},
                               F->weather_spgd[3], F->weather_spgd[4], F->weather_spgd_tex, {F->weather_spgd[5], F->weather_spgd[6]},
-                              {F->weather_spgd[7], F->weather_spgd[8]}};
+                              {F->weather_spgd[7], F->weather_spgd[8]}, F->weather_spgd[9]};
     osk_gfx_set_weather(&gw);
     if (F->decal_clear) osk_gfx_decal_clear();
-    for (u32 i = 0; i < F->decal_add_count; i++) {
-        const OskAppDecal *a = &F->decal_adds[i];
-        const OskGfxDecal d = {{a->pos[0], a->pos[1], a->pos[2]}, {a->normal[0], a->normal[1], a->normal[2]}, a->size, a->angle,
-                               {a->color[0], a->color[1], a->color[2], a->color[3]}, 0, a->life};
-        osk_gfx_decal_add(&d);
-    }
+    for (u32 i = 0; i < F->decal_add_count; i++) osk_gfx_decal_add(&F->decal_adds[i]);
     osk_gfx_set_first_person(&F->draws, F->fp_first, F->fp_count);
     osk_art_flush_anim_times();
-    if (backdrop) osk_gfx_backdrop_draw(0xffffffffu);
+    if (backdrop) osk_gfx_backdrop_draw(1);
     else if (!rt) osk_gfx_submit(&F->view, (OskDrawList *)(uintptr_t)&F->draws);
     osk_gfx_fade(F->fade);
     osk_gfx_overlay(F->overlay);
+    osk_gfx_post(&F->post);
+    osk_gfx_blood(&F->blood);
     if (local) osk_gfx_ui_quad(local, 100.f, 100.f, 640.f, 368.f, 0.f, 0.f, 1.f, 1.f, 0xffffffffu);
     hud_draw();
     if (rt) osk_gfx_rt_kick(&F->view, &F->draws);

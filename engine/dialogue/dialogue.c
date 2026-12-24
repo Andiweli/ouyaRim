@@ -49,13 +49,13 @@ static struct {
     f32 settle;
     u32 textless;                       /* T-QUEST8: build_choices: the first topic left out for having no player line */
     OskDialogueView view;
-    char name[64];
-    char choice_text[OSK_DIALOGUE_MAX_CHOICES][96];
+    char name[OSK_NAME_LEN];
+    char choice_text[OSK_DIALOGUE_MAX_CHOICES][256];
     u32 choice_info[OSK_DIALOGUE_MAX_CHOICES]; /* INFO picked when the choice was listed (fallback if re-pick fails) */
     char line_text[512];                /* the response with its text tags filled in (<Alias=...>, <Global=...>) */
     /* scene subtitle */
-    char sub_speaker[64];
-    char sub_text[256];
+    char sub_speaker[OSK_NAME_LEN];
+    char sub_text[512];
     f32 sub_left;
     struct { u32 speaker; f32 seconds; } said[8]; /* T-CHARS3: scene lines spoken since the last drain (head tracking) */
     u32 said_n;
@@ -79,10 +79,12 @@ static struct {
     /* issue #4: a shout's words (VoicePowers): the topics by OSK_SHOUT_* (DIAL rows, -1 none) and the shouts under way */
     s32 vp_row[4];
     struct { u32 speaker, shout; f32 left; u8 out; } shouting[4]; /* out: let out (kept for a moment: no second release) */
+    struct { OskVoice voice; u32 speaker; f32 up; } heard[16]; /* voices under way: each stays with its speaker */
     /* Q3: listener for scene lines */
     int have_listener;
     f32 listener[3];
     u32 listener_world, listener_cell;
+    u32 activated; /* who was activated just now, 'AFAV' and all: the conversation that follows does not send it again */
 } D;
 
 static const OskRecTableHeader *hdr(const void *t) { return (const OskRecTableHeader *)t; }
@@ -131,10 +133,11 @@ static int force_greet_hook(void *user, u32 actor, u32 topic);
 
 static int bark_topic(const OskRecDial *d) {
     /* and the miscellaneous reactions: goodbye, bumped into, trespass, stealing, assault, murder, observing a corpse,
-     * time to go */
+     * time to go; a follower given orders: what is it, yes, no, never, that was all */
     static const u32 kMisc[] = {OSK_FOURCC('G', 'B', 'Y', 'E'), OSK_FOURCC('B', 'U', 'M', 'P'), OSK_FOURCC('T', 'R', 'E', 'S'),
                                 OSK_FOURCC('S', 'T', 'O', 'L'), OSK_FOURCC('A', 'S', 'S', 'A'), OSK_FOURCC('M', 'U', 'R', 'D'),
-                                OSK_FOURCC('O', 'B', 'S', 'V'), OSK_FOURCC('T', 'I', 'M', 'E')};
+                                OSK_FOURCC('O', 'B', 'S', 'V'), OSK_FOURCC('T', 'I', 'M', 'E'), OSK_FOURCC('S', 'H', 'O', 'W'), OSK_FOURCC('A', 'G', 'R', 'E'),
+                                OSK_FOURCC('R', 'E', 'F', 'U'), OSK_FOURCC('M', 'R', 'E', 'F'), OSK_FOURCC('F', 'E', 'X', 'T')};
     for (u32 i = 0; i < OSK_ARRAY_COUNT(kMisc); i++) if (d->subtype == kMisc[i]) return 1;
     return d->category == OSK_DIAL_CAT_COMBAT || d->category == OSK_DIAL_CAT_DETECTION || d->subtype == OSK_FOURCC('H', 'E', 'L', 'O') ||
            d->subtype == OSK_FOURCC('I', 'D', 'L', 'E');
@@ -240,12 +243,6 @@ static int quest_ok(u32 quest, u32 speaker) {
 
 static int info_ok(u32 info_form, const OskRecInfo *in, u32 quest, u32 speaker) {
     if ((in->flags & OSK_INFO_F_SAY_ONCE) && osk_quest_info_said(D.qs, info_form)) return 0;
-    if (in->speaker && osk_quest_tables(D.qs)->npc) {
-        /* ANAM speaker: the line belongs to that NPC_ base only */
-        const OskRecRefLoc *l = D.t->refl ? (const OskRecRefLoc *)osk_rec_find(D.t->refl, speaker) : NULL;
-        /* T-QUEST8: for a talking activator it only names whose voice it is (the Augur of Dunlain) */
-        if (l && l->base != in->speaker && !osk_quest_is_talking_activator(D.qs, speaker)) return 0;
-    }
     OskCondCtx ctx = {quest, speaker, PLAYER_REF, NULL, speaker, 1, 0, NULL};
     return osk_quest_cond_eval(D.qs, in->cond, &ctx);
 }
@@ -387,7 +384,9 @@ u64 osk_dialogue_voice_key(u32 info, u32 response_number, u32 speaker, char *pat
     const OskRecInfo *in = info_of(info);
     if (in && !in->voice && in->shared) { info = in->shared; in = info_of(info); } /* shared info: its files */
     if (!in || !in->voice) return 0;
-    u32 vt = osk_dialogue_voice_type(speaker);
+    /* ANAM names whose voice it is, not who may say it: Boethiah out of the mouth of the one slain for her (DA02), the Augur */
+    const OskRecNpc *whose = in->speaker && D.t->npc ? (const OskRecNpc *)osk_rec_find(D.t->npc, in->speaker) : NULL;
+    u32 vt = whose && whose->voice ? whose->voice : osk_dialogue_voice_type(speaker);
     const OskRecVtyp *v = vt && D.t->vtyp ? (const OskRecVtyp *)osk_rec_find(D.t->vtyp, vt) : NULL;
     if (!v) return 0;
     const char *stem = osk_quest_strd(D.qs, in->voice);
@@ -405,6 +404,36 @@ static void speaker_pos(u32 ref, f32 pos[3]) {
     if (D.cfg.actor_position && D.cfg.actor_position(D.cfg.user, ref, pos)) return;
     u32 w, c;
     osk_quest_ref_position(D.qs, ref, pos, &w, &c);
+}
+
+static int actor_voice_pos(u32 ref, f32 up, f32 pos[3]) {
+    if (D.cfg.actor_head && D.cfg.actor_head(D.cfg.user, ref, pos)) return 1;
+    if (!D.cfg.actor_position || !D.cfg.actor_position(D.cfg.user, ref, pos)) return 0;
+    pos[2] += up;
+    return 1;
+}
+static void voice_pos(u32 ref, f32 up, f32 pos[3]) {
+    if (actor_voice_pos(ref, up, pos)) return;
+    speaker_pos(ref, pos);
+    pos[2] += up;
+}
+/* A voice is started where its speaker stands; from then on it has to go with them. Left behind, somebody who speaks while
+ * walking, or on a moving cart beside the player, was heard from where the line had begun. */
+static void voice_follow(OskVoice v, u32 speaker, f32 up) {
+    u32 at = 0;
+    if (!v || !speaker) return;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(D.heard); i++)
+        if (!D.heard[i].voice) { at = i; break; }
+    D.heard[at].voice = v, D.heard[at].speaker = speaker, D.heard[at].up = up;
+}
+static void voices_update(void) {
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(D.heard); i++) {
+        if (!D.heard[i].voice) continue;
+        const int vs = osk_audio_voice_state(D.heard[i].voice);
+        if (vs != OSK_VOICE_PENDING && vs != OSK_VOICE_PLAYING) { D.heard[i].voice = 0; continue; }
+        f32 pos[3]; /* (one that is unloaded in mid-line keeps its last place) */
+        if (actor_voice_pos(D.heard[i].speaker, D.heard[i].up, pos)) osk_audio_set_position(D.heard[i].voice, pos);
+    }
 }
 
 static f32 text_seconds(const char *t) {
@@ -430,13 +459,22 @@ static OskVoice play_sound(u32 sound, u32 speaker) {
     const OskSoundDesc *d = D.cfg.use_audio ? osk_audio_find_desc(sound) : NULL;
     if (!d) return 0;
     f32 pos[3] = {0, 0, 0};
-    speaker_pos(speaker, pos);
-    pos[2] += 60.f;
+    voice_pos(speaker, 60.f, pos);
     const OskVoice v = osk_audio_play_desc(d, pos, 1.f);
+    voice_follow(v, speaker, 60.f);
     if (v) D.st.voiced_lines++;
     return v;
 }
 /* `scene` = a scene line: start-game scenes run all over Skyrim, so their misses outside the slice are not logged */
+/* How a line sounds: its own output model, or the one of its kind of line (`p` holds that already). */
+static void own_model(u32 info, OskPlayParams *p) {
+    const OskRecInfoSound *s = D.t->inso ? (const OskRecInfoSound *)osk_rec_find(D.t->inso, info) : NULL;
+    if (!s) return;
+    p->positional = s->positional;
+    p->reverb_send_enc = (u8)(s->send + 1u);
+    p->atten.min_distance = s->min_distance, p->atten.max_distance = s->max_distance;
+    memcpy(p->atten.curve, s->curve, sizeof p->atten.curve);
+}
 static OskVoice play_voice(u32 info, u32 number, u32 speaker, u64 *key_out, int scene) {
     char path[256];
     u64 key = osk_dialogue_voice_key(info, number, speaker, path, sizeof path);
@@ -454,9 +492,15 @@ static OskVoice play_voice(u32 info, u32 number, u32 speaker, u64 *key_out, int 
     p.priority = 200;
     p.loop = 0;
     p.positional = 1;
-    speaker_pos(speaker, p.pos);
-    p.pos[2] += 110.f; /* head height */
+    /* SOMDialogue3DDefault (the default object DOP2) */
+    static const u8 kSpeech[5] = {100, 50, 20, 5, 0};
+    p.atten.min_distance = 70.f, p.atten.max_distance = 3000.f;
+    memcpy(p.atten.curve, kSpeech, sizeof kSpeech);
+    p.reverb_send_enc = 20 + 1;
+    own_model(info, &p);
+    voice_pos(speaker, 110.f, p.pos);
     OskVoice v = osk_audio_play(key, &p);
+    voice_follow(v, speaker, 110.f);
     if (v) D.st.voiced_lines++;
     else D.st.voice_missing++;
     f32 clip = osk_audio_clip_duration_cached(key);
@@ -510,9 +554,11 @@ static OskVoice shout_say(int k, u32 speaker, u32 shout) {
     p.atten.min_distance = 800.f, p.atten.max_distance = 9000.f;
     static const u8 kLinear[5] = {100, 75, 50, 25, 0};
     memcpy(p.atten.curve, kLinear, sizeof kLinear);
-    speaker_pos(speaker, p.pos);
-    p.pos[2] += 110.f;
+    p.reverb_send_enc = 0 + 1; /* (that model has no NAM1: nothing goes to the room) */
+    own_model(info, &p);
+    voice_pos(speaker, 110.f, p.pos);
     const OskVoice v = osk_audio_play(key, &p);
+    voice_follow(v, speaker, 110.f);
     if (v) D.st.voiced_lines++;
     else D.st.voice_missing++;
     static u64 missed[8]; /* a missing one once (a dragon shouts every few seconds: 87 lines a fight) */
@@ -736,7 +782,7 @@ static void subst(u32 info, u32 speaker, const char *text, char *out, u32 cap) {
     static const char tag[] = "<CrimeGold>";
     char *at = D.cfg.crime_gold && cap ? strstr(out, tag) : NULL;
     if (!at) return;
-    char rest[256], num[16];
+    char rest[512], num[16];
     snprintf(rest, sizeof rest, "%s", at + sizeof tag - 1u);
     snprintf(num, sizeof num, "%d", (int)D.cfg.crime_gold(D.cfg.user, speaker));
     snprintf(at, cap - (u32)(at - out), "%s%s", num, rest);
@@ -921,6 +967,7 @@ static int say(u32 topic, u32 info) {
     D.resp = 0;
     D.state = ST_SAYING;
     D.view.speaking = 1;
+    OSK_LOGI("dialogue: %s (%08x) to the player: %08x of %08x", D.name, (unsigned)D.speaker, (unsigned)info, (unsigned)topic);
     D.view.info = info;
     D.view.topic = topic;
     D.view.nchoices = 0;
@@ -995,10 +1042,12 @@ void osk_dialogue_leave(void) {
     if (who) osk_dialogue_bark(who, OSK_FOURCC('G', 'B', 'Y', 'E'), 1); /* "Farewell." as the player turns away */
 }
 
+void osk_dialogue_activated(u32 actor) { D.activated = actor; }
 int osk_dialogue_begin(u32 actor) {
     if (!D.ok || !actor) return 0;
     if (D.state != ST_IDLE) osk_dialogue_end();
-    if (!osk_quest_is_talking_activator(D.qs, actor)) osk_quest_story_activate_actor(D.qs, 0, actor); /* 'AFAV': the player came up to them */
+    if (D.activated != actor && !osk_quest_is_talking_activator(D.qs, actor)) osk_quest_story_activate_actor(D.qs, 0, actor); /* 'AFAV': the player came up to them */
+    D.activated = 0;
     memset(&D.view, 0, sizeof D.view);
     D.view.emotion = -1;
     D.speaker = actor;
@@ -1109,6 +1158,7 @@ void osk_dialogue_update(f32 dt, const OskDialogueInput *in) {
     }
     speech_update(dt);
     shouts_update(dt);
+    voices_update();
     bark_look();
     if (D.state == ST_SAYING) {
         int vs = D.voice ? osk_audio_voice_state(D.voice) : OSK_VOICE_NONE;

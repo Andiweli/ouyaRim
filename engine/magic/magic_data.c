@@ -5,7 +5,7 @@
 #include <string.h>
 
 /* issue #4: the models the game shows for an effect (records.osk ARTO / PROJ / IPDS / EXPL; tables that are missing
- * leave 0). The explosion's own impact set stands in when the effect has none. */
+ * leave 0). */
 static void art_of(OskMagicData *d, const OskRecMgef *m, OskMagicSpell *out) {
     OskRecArto a;
     if (m->casting_art && osk_rec_lookup_row(&d->arto, m->casting_art, &a, sizeof a)) out->art_hand = a.model_key;
@@ -14,13 +14,25 @@ static void art_of(OskMagicData *d, const OskRecMgef *m, OskMagicSpell *out) {
     OskRecProj p;
     if (m->projectile && osk_rec_lookup_row(&d->proj, m->projectile, &p, sizeof p)) out->art_proj = p.model_key;
     OskRecExpl e;
-    u32 ip = m->impact_data;
+    const u32 ip = m->impact_data;
     if (m->explosion && osk_rec_lookup_row(&d->expl, m->explosion, &e, sizeof e)) {
-        out->art_expl = e.model_key;
-        if (!ip) ip = e.impact_data;
+        out->art_expl = e.model_key, out->expl = m->explosion, out->expl_own = 1;
     }
     OskRecIpds i;
-    if (ip && osk_rec_lookup_row(&d->ipds, ip, &i, sizeof i)) out->art_impact = i.model_key;
+    out->impact_set = ip;
+    if (ip && osk_rec_lookup_row(&d->ipds, ip, &i, sizeof i)) {
+        out->art_impact = i.model_key;
+        out->mark.texture = i.mark_key, out->mark.flags = i.mark_flags;
+        memcpy(out->mark.w, i.mark_w, sizeof i.mark_w), memcpy(out->mark.color, i.mark_color, 3);
+    }
+    if (!out->expl && m->projectile && p.explosion) out->expl = p.explosion;
+    if (!out->art_expl && m->projectile && p.explosion && osk_rec_lookup_row(&d->expl, p.explosion, &e, sizeof e)) out->art_expl = e.model_key;
+    OskRecSpel ab; /* the ability that comes with it in the hand: a master spell's light about the caster */
+    OskRecMgef am;
+    u32 e0[4];
+    if (m->equip_ability && osk_rec_lookup_row(&d->spel, m->equip_ability, &ab, sizeof ab) && osk_rec_lookup_list(&d->spel, ab.effects, 4, e0, 1) &&
+        osk_rec_lookup_row(&d->mgef, e0[0], &am, sizeof am) && am.hit_art && osk_rec_lookup_row(&d->arto, am.hit_art, &a, sizeof a))
+        out->art_body = a.model_key;
 }
 
 int osk_magic_data_open(OskMagicData *d) {
@@ -36,6 +48,9 @@ int osk_magic_data_open(OskMagicData *d) {
     osk_rec_lookup_open(&d->expl, OSK_FOURCC('E', 'X', 'P', 'L'));
     osk_rec_lookup_open(&d->ipds, OSK_FOURCC('I', 'P', 'D', 'S'));
     osk_rec_lookup_open(&d->ench, OSK_FOURCC('E', 'N', 'C', 'H'));
+    osk_rec_lookup_open(&d->scrl, OSK_FOURCC('S', 'C', 'R', 'L'));
+    osk_rec_lookup_open(&d->efcd, OSK_FOURCC('E', 'F', 'C', 'D'));
+    osk_rec_lookup_open(&d->hazd, OSK_FOURCC('H', 'A', 'Z', 'D'));
     d->ok = d->spel.ok && d->mgef.ok;
     return d->ok;
 }
@@ -49,6 +64,9 @@ void osk_magic_data_close(OskMagicData *d) {
     osk_rec_lookup_close(&d->woop);
     osk_rec_lookup_close(&d->strp);
     osk_rec_lookup_close(&d->ench);
+    osk_rec_lookup_close(&d->scrl);
+    osk_rec_lookup_close(&d->efcd);
+    osk_rec_lookup_close(&d->hazd);
     osk_rec_lookup_close(&d->arto);
     osk_rec_lookup_close(&d->expl);
     osk_rec_lookup_close(&d->ipds);
@@ -68,7 +86,7 @@ int osk_magic_load_light(OskMagicData *d, u32 form, OskMagicLightDef *out) {
 
 /* Conditions (CTDA) of Skyrim.esm's magic effects, compiled from the plugin: what each needs of the caster's perks and of
  * the target. Read by form id (sorted). Not here = its conditions ask for quest or script state this engine does not
- * evaluate: the effect stays skipped. Left out on purpose because the perk code covers them: Impact (0x153D3), Respite's
+ * evaluate by themselves: hooks.holds does (with 'EFCD' in the records; else the effect stays skipped). Left out on purpose because the perk code covers them: Impact (0x153D3), Respite's
  * stamina and the three Mage Armor bonuses. Conditions on detection, combat state and "no detect / no reanimate" keywords
  * are the app's (aim_ref, osk_magic_detects). */
 enum { GP_NONE = 0, GP_MIND, GP_FLAMES, GP_FREEZE, GP_DISINT, GP_POTENCY, GP_MYSTIC, GP_SOULS };
@@ -98,7 +116,7 @@ static const GateRow kGate[] = {
     {0x1EA6Bu, GP_NONE, 0, 0, 0x00, 0x00, 0x00}, /* InvisibillityFFActor */
     {0x1EA6Eu, GP_NONE, 0, 0, 0x00, 0x20, 0x00}, /* ParalysisFFAimed */
     {0x1EA74u, GP_NONE, 0, 0, 0x00, 0x51, 0x84}, /* DetectLifeFriendInteriorConcSelf */
-    {0x1EA75u, GP_NONE, 0, 0, 0x01, 0x50, 0x84}, /* DetectUndeadEnemyInteriorConcSelf */
+    {0x1EA75u, GP_NONE, 0, 0, 0x01, 0x50, 0xC4}, /* DetectUndeadEnemyInteriorConcSelf */
     {0x1EA76u, GP_NONE, 0, 0, 0x00, 0x71, 0x00}, /* InfluenceConfUpFFAimedArea */
     {0x1EA77u, GP_NONE, 0, 0, 0x00, 0x71, 0x00}, /* InfluenceConfDownFFAimed */
     {0x1EA78u, GP_NONE, 0, 0, 0x00, 0x71, 0x00}, /* InfluenceAggUpFFAimedArea */
@@ -208,7 +226,7 @@ static const GateRow kGate[] = {
     {0xB62EDu, GP_NONE, 0, 0, 0x00, 0x51, 0x00}, /* RestoreHealthFFSelfArea */
     {0xB729Du, GP_NONE, 0, 0, 0x00, 0x00, 0x82}, /* FrostSlowConcAimed */
     {0xB79E7u, GP_NONE, 0, 0, 0x00, 0x51, 0x88}, /* DetectLifeFriendExteriorConcSelf */
-    {0xB79E8u, GP_NONE, 0, 0, 0x01, 0x50, 0x88}, /* DetectUndeadEnemyExteriorConcSelf */
+    {0xB79E8u, GP_NONE, 0, 0, 0x01, 0x50, 0xC8}, /* DetectUndeadEnemyExteriorConcSelf */
     {0xB8F30u, GP_NONE, 0, 0, 0x00, 0x00, 0x80}, /* PowerDarkElfFireCloakFFSelf */
     {0xC1E98u, GP_NONE, 0, 25, 0x00, 0x20, 0x00}, /* PerkGrandmaster1HParalysisFFSelf */
     {0xC1E9Au, GP_NONE, 0, 25, 0x00, 0x20, 0x00}, /* PerkGrandmaster2HParalysisFFSelf */
@@ -219,8 +237,8 @@ static const GateRow kGate[] = {
     {0xCD089u, GP_NONE, 0, 0, 0x00, 0x00, 0x00}, /* VoiceDisarmEffect03 */
     {0xCDECFu, GP_POTENCY, 0, 0, 0x00, 0x00, 0x00}, /* SummonFlameThrallPotent */
     {0xCDED0u, GP_POTENCY, 0, 0, 0x00, 0x00, 0x00}, /* SummonFrostThrallPotent */
-    {0xCEDFFu, GP_NONE, 0, 0, 0x00, 0x51, 0x88}, /* DetectLifeEnemyExteriorConcSelf */
-    {0xCEE00u, GP_NONE, 0, 0, 0x00, 0x51, 0x84}, /* DetectLifeEnemyInteriorConcSelf */
+    {0xCEDFFu, GP_NONE, 0, 0, 0x00, 0x51, 0xC8}, /* DetectLifeEnemyExteriorConcSelf */
+    {0xCEE00u, GP_NONE, 0, 0, 0x00, 0x51, 0xC4}, /* DetectLifeEnemyInteriorConcSelf */
     {0xCF789u, GP_NONE, 0, 0, 0x00, 0x51, 0x00}, /* HowlWerewolfDetectLifeEffect1 */
     {0xCF78Au, GP_NONE, 0, 0, 0x00, 0x51, 0x00}, /* HowlWerewolfDetectLifeEffect2 */
     {0xCF78Bu, GP_NONE, 0, 0, 0x00, 0x51, 0x00}, /* HowlWerewolfDetectLifeEffect3 */
@@ -261,6 +279,10 @@ static const GateRow kGate[] = {
     {0xFEE35u, GP_NONE, 0, 0, 0x01, 0x00, 0x00}, /* DA09EncDawnbreakerStaggerAttackAreaEffectUndead80 */
     {0xFEE37u, GP_NONE, 0, 0, 0x01, 0x10, 0x00}, /* DA09EncDawnbreakerTurnUndeadFFMassSelfArea */
     {0xFEE39u, GP_NONE, 0, 0, 0x01, 0x00, 0x00}, /* DA09EncDawnbreakerFireDamageFFSelfAreaUndead */
+    {0x1019D8u, GP_NONE, 0, 0, 0x00, 0x51, 0xC8}, /* DetectLifeEnemyExteriorSelfFF */
+    {0x1019D9u, GP_NONE, 0, 0, 0x00, 0x51, 0xC4}, /* DetectLifeEnemyInteriorSelfFF */
+    {0x1019DAu, GP_NONE, 0, 0, 0x00, 0x51, 0x88}, /* DetectLifeFriendExteriorSelfFF */
+    {0x1019DBu, GP_NONE, 0, 0, 0x00, 0x51, 0x84}, /* DetectLifeFriendInteriorSelfFF */
     {0x10319Eu, GP_NONE, 0, 0, 0x00, 0x00, 0x08}, /* VoiceAuraWhisperExterior */
     {0x105A01u, GP_NONE, 0, 60, 0x00, 0x00, 0x00}, /* dunKatariahScimitarEffect */
     {0x105F1Bu, GP_NONE, 0, 25, 0x00, 0x00, 0x00}, /* PerkTrickShotDisarm */
@@ -300,48 +322,45 @@ int osk_magic_gate_lookup(u32 mgef, OskMagicGate *out) {
     if (!r) return 0;
     out->perk = kGatePerk[r->perk];
     out->health_below = r->health, out->chance = r->chance, out->need = r->need, out->deny = r->deny;
-    out->flags = (u8)(r->flags & 0x3fu);
+    out->flags = (u8)(r->flags & 0x7fu);
     out->on = 1;
     return 1;
 }
 
-/* HAZD records (Skyrim.esm DATA; the converter has no HAZD table). Radius in feet. The walls reach theirs through the
- * impact data of their stream, so those are keyed by effect. */
-static const struct { u32 form; u8 limit, flags; f32 radius, life, interval; u32 spell; } kHazd[] = {
-    {0x0008F3EEu, 10, 0x04, 3.0f, 30.f, 0.3f, 0x0008F3F1u}, /* FireBarrierHazard */
-    {0x0008F3F4u, 10, 0x04, 3.5f, 30.f, 0.3f, 0x0008F3F5u}, /* FrostBarrierHazard01 */
-    {0x000591A5u, 10, 0x04, 3.0f, 30.f, 0.3f, 0x000591A4u}, /* ShockBarrierHazard */
-    {0x000B79F9u, 0, 0x02, 20.f, 40.f, 0.5f, 0x000B7A00u},  /* FrostBlizzardSpellHazard01..03 */
-    {0x000B7A03u, 0, 0x02, 30.f, 40.f, 0.5f, 0x000B7A01u},
-    {0x000B7A04u, 0, 0x0A, 40.f, 40.f, 0.5f, 0x000B7A02u},
-    {0x0004E80Cu, 0, 0x00, 12.f, 30.f, 0.2f, 0x0004E80Du},  /* CircleOfProtectionHazard */
-    {0x000FEAD3u, 1, 0x00, 12.f, 30.f, 1.0f, 0x000E0CD1u},  /* GuardianCircleTurnHazard: with GuardianCircleHazard's spell */
-    {0x000153BFu, 0, 0x00, 4.0f, 7.f, 0.3f, 0x000153BDu},   /* FireSpellHazard */
-};
+/* The walls reach their hazards through what their stream does to what it strikes; those are keyed by effect. */
 static const struct { u32 mgef, hazd; } kWall[] = {
     {0x0008F3EDu, 0x0008F3EEu}, {0x0008F3F7u, 0x0008F3F4u}, {0x000BB96Fu, 0x000591A5u}}; /* Barrier<Fire|Frost|Shock>ConcAimed */
 #define FEET 21.333f
-static OskMagicHazardDef s_hazd[OSK_ARRAY_COUNT(kHazd)]; /* loaded once each; spells keep pointers to them */
+#define GUARDIAN_LOOK 0x000FEAD3u /* GuardianCircleTurnHazard: the circle that is seen; */
+#define GUARDIAN_HEAL 0x000E0CD3u /* GuardianCircleHazard: the one that heals */
+static OskMagicHazardDef s_hazd[40]; /* loaded once each; spells keep pointers to them */
 
 const OskMagicHazardDef *osk_magic_load_hazard(OskMagicData *d, u32 form) {
     static int busy; /* a hazard's own spell leaves no hazard */
     if (!form || busy) return NULL;
-    for (u32 i = 0; i < OSK_ARRAY_COUNT(kHazd); i++) {
-        if (kHazd[i].form != form) continue;
-        OskMagicHazardDef *h = &s_hazd[i];
-        if (h->form == form) return h;
+    OskMagicHazardDef *h = NULL;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(s_hazd) && !h; i++) {
+        if (s_hazd[i].form == form) return &s_hazd[i];
+        if (!s_hazd[i].form) h = &s_hazd[i];
+    }
+    OskRecHazd r, heal;
+    if (!h || !osk_rec_lookup_row(&d->hazd, form, &r, sizeof r)) return NULL;
+    if (form == GUARDIAN_LOOK && osk_rec_lookup_row(&d->hazd, GUARDIAN_HEAL, &heal, sizeof heal)) r.spell = heal.spell, r.target_interval = heal.target_interval;
+    memset(h, 0, sizeof *h);
+    if (r.spell) { /* (some only light the place) */
         busy = 1;
-        const int ok = osk_magic_load_spell(d, kHazd[i].spell, &h->payload);
+        const int ok = osk_magic_load_spell(d, r.spell, &h->payload);
         busy = 0;
         if (!ok) return NULL;
-        h->form = form, h->flags = kHazd[i].flags, h->limit = kHazd[i].limit;
-        /* Guardian Circle: the healing effect's condition leaves out the player in the record, but it heals its caster */
-        for (u32 k = 0; form == 0x000FEAD3u && k < h->payload.effect_count; k++)
-            if (h->payload.effects[k].mgef == 0x000E0CD2u) h->payload.effects[k].gate.on = 0, h->payload.effects[k].skipped = 0;
-        h->radius = kHazd[i].radius * FEET, h->lifetime = kHazd[i].life, h->interval = kHazd[i].interval;
-        return h;
     }
-    return NULL;
+    h->form = form, h->flags = r.flags, h->limit = r.limit < 1000u ? r.limit : 0u; /* (two placed ones hold a float there) */
+    /* Guardian Circle: the healing effect's condition leaves out the player in the record, but it heals its caster */
+    for (u32 k = 0; form == GUARDIAN_LOOK && k < h->payload.effect_count; k++)
+        if (h->payload.effects[k].mgef == 0x000E0CD2u) h->payload.effects[k].gate.on = 0, h->payload.effects[k].skipped = 0;
+    h->radius = r.radius * FEET, h->lifetime = r.lifetime, h->interval = r.target_interval;
+    h->sound = r.sound, h->model = r.model_key;
+    osk_magic_load_light(d, r.light, &h->light);
+    return h;
 }
 
 /* DUAL (MGEF dual casting data; no converted table): what a dual cast fires instead. */
@@ -362,8 +381,12 @@ static int proj_def(OskMagicData *d, u32 form, OskMagicProjDef *out, u64 *model)
     out->radius = p.collision_radius;
     out->cone_spread = p.cone_spread;
     out->impact_force = p.impact_force;
+    out->fade = p.fade_duration;
     out->sound = p.sound;
     osk_magic_load_light(d, p.light, &out->light);
+    OskRecExpl e;
+    if ((p.flags & 4u) && (p.type & OSK_PROJ_LOBBER)) out->proximity = p.proximity > 0.f ? p.proximity : 150.f; /* (every rune's) */
+    if (p.explosion && osk_rec_lookup_row(&d->expl, p.explosion, &e, sizeof e)) out->blast = e.radius;
     if (model) *model = p.model_key;
     return 1;
 }
@@ -380,10 +403,10 @@ static void extras_of(OskMagicData *d, const OskMagicEffect *fx, const OskRecMge
 }
 
 /* Scripted effects whose script does what an archetype does. */
-static u8 archetype_of(u32 mgef, u32 arch) {
+u8 osk_magic_archetype(u32 mgef, u32 arch) {
     if (arch != OSK_MGEF_ARCH_SCRIPT) return (u8)arch;
     if (mgef == 0x0006B10Cu) return OSK_MGEF_ARCH_NIGHT_EYE;  /* NightEyeEffect: Khajiit Night Eye, Vampire's Sight */
-    if (mgef == 0x0004DBA3u) return OSK_MGEF_ARCH_SOUL_TRAP;  /* SoulTrapFFActor */
+    if (mgef == 0x0004DBA3u || mgef == 0x0005B452u) return OSK_MGEF_ARCH_SOUL_TRAP; /* SoulTrapFFActor, EnchSoulTrapFFContact */
     return (u8)arch;
 }
 
@@ -410,10 +433,40 @@ static u8 fx_family(const OskRecMgef *m) {
 typedef struct LoadHead { OskRecList effects; u32 cond_mask; u8 type, cast_type; } LoadHead;
 static f32 load_effects(OskMagicData *d, OskRecLookup *tbl, const LoadHead *h, OskMagicSpell *out);
 
+#define NO_COST 0x01000000u /* MGEF flag: left out of the spell's cost and casting time */
+static f32 effect_cost(const OskRecMgef *m, const OskMagicEffect *fx) { /* TESV.exe 0x4032f0 */
+    return osk_magic_effect_cost(m->base_cost, m->flags & OSK_MGEF_F_NO_MAGNITUDE ? 0.f : fx->magnitude,
+                                 m->flags & OSK_MGEF_F_NO_DURATION ? 0.f : fx->duration, m->cast_type == OSK_CAST_CONCENTRATION);
+}
+/* What each effect teaches (TESV.exe 0x4098a0): its cost, not above one set by hand, x the MGEF's skill usage multiplier. */
+static void teaching(OskMagicData *d, OskMagicSpell *out, int by_hand) {
+    for (u32 i = 0; i < out->effect_count; i++) {
+        OskRecMgef m;
+        if (!osk_rec_lookup_row(&d->mgef, out->effects[i].mgef, &m, sizeof m)) continue;
+        f32 c = effect_cost(&m, &out->effects[i]);
+        if (by_hand && c > out->base_cost) c = out->base_cost;
+        out->effects[i].xp = c * m.skill_usage_mult;
+    }
+}
+
+/* TESV.exe 0x406ef0, 0x409ab0: the stored cost and time count only when they are set by hand; else the effects' costs add up
+ * and the slowest effect gives the time (the stored ones are often old: Incinerate 171, really 298) */
+static void cost_and_time(OskMagicData *d, OskMagicSpell *out, int by_hand, f32 stored, f32 formula) {
+    out->base_cost = by_hand ? stored : formula;
+    if (by_hand) return;
+    out->charge_time = 0.f;
+    for (u32 i = 0; i < out->effect_count; i++) {
+        OskRecMgef m;
+        if (osk_rec_lookup_row(&d->mgef, out->effects[i].mgef, &m, sizeof m) && !(m.flags & NO_COST) && m.cast_time > out->charge_time)
+            out->charge_time = m.cast_time;
+    }
+}
+
 int osk_magic_load_spell(OskMagicData *d, u32 form, OskMagicSpell *out) {
     memset(out, 0, sizeof *out);
     OskRecSpel s;
-    if (!d->ok || !osk_rec_lookup_row(&d->spel, form, &s, sizeof s)) return 0;
+    if (!d->ok) return 0;
+    if (!osk_rec_lookup_row(&d->spel, form, &s, sizeof s)) return osk_magic_load_scroll(d, form, out); /* (its effects, by its form) */
     out->form_id = form;
     osk_rec_lookup_str(&d->strp, s.name, out->name, sizeof out->name);
     out->type = s.type;
@@ -424,7 +477,9 @@ int osk_magic_load_spell(OskMagicData *d, u32 form, OskMagicSpell *out) {
     out->charge_time = s.charge_time;
     const LoadHead h = {s.effects, s.cond_mask, s.type, s.cast_type};
     const f32 formula = load_effects(d, &d->spel, &h, out);
-    out->base_cost = s.base_cost > 0 ? (f32)s.base_cost : formula;
+    const int by_hand = (s.flags & OSK_SPEL_F_MANUAL_COST) != 0;
+    cost_and_time(d, out, by_hand, (f32)s.base_cost, formula);
+    teaching(d, out, by_hand);
     if (!out->name[0]) osk_rec_lookup_str(&d->strp, 0, out->name, sizeof out->name);
     return 1;
 }
@@ -441,11 +496,56 @@ int osk_magic_load_ench(OskMagicData *d, u32 form, OskMagicSpell *out) {
     out->delivery = r.delivery;
     out->equip = OSK_EQUP_EITHER_HAND;
     out->charge_time = r.charge_time;
-    out->staff = 1;
+    out->staff = OSK_MAGIC_BY_STAFF;
     const LoadHead h = {r.effects, r.cond_mask, OSK_SPEL_SPELL, r.cast_type};
     const f32 formula = load_effects(d, &d->ench, &h, out);
-    out->base_cost = r.cost > 0 ? (f32)r.cost : formula; /* charge per use (concentration: per second) */
+    out->base_cost = r.flags & OSK_SPEL_F_MANUAL_COST ? (f32)r.cost : formula; /* charge per use (concentration: per second) */
     return 1;
+}
+
+int osk_magic_load_scroll(OskMagicData *d, u32 form, OskMagicSpell *out) {
+    memset(out, 0, sizeof *out);
+    OskRecScrl r;
+    if (!d->ok || !d->scrl.ok || !osk_rec_lookup_row(&d->scrl, form, &r, sizeof r)) return 0;
+    out->form_id = form;
+    osk_rec_lookup_str(&d->strp, r.item.name, out->name, sizeof out->name);
+    out->type = OSK_SPEL_SCROLL;
+    out->cast_type = OSK_CAST_FIRE_AND_FORGET; /* (theirs is 3, "scroll") */
+    out->delivery = r.delivery;
+    out->equip = r.equip_type;
+    out->flags = r.flags;
+    out->charge_time = r.charge_time;
+    out->staff = OSK_MAGIC_BY_SCROLL;
+    const LoadHead h = {r.effects, r.cond_mask, OSK_SPEL_SPELL, out->cast_type};
+    const f32 formula = load_effects(d, &d->scrl, &h, out);
+    cost_and_time(d, out, (r.flags & OSK_SPEL_F_MANUAL_COST) != 0, (f32)r.base_cost, formula); /* (the cost: for Dispel) */
+    return 1;
+}
+
+u64 osk_magic_ench_art(OskMagicData *d, u32 form) {
+    OskRecEnch r;
+    u32 e[OSK_MAGIC_MAX_EFFECTS * 4];
+    if (!form || !d->ok || !d->ench.ok || !osk_rec_lookup_row(&d->ench, form, &r, sizeof r)) return 0;
+    const u32 n = osk_rec_lookup_list(&d->ench, r.effects, 4, e, OSK_MAGIC_MAX_EFFECTS);
+    for (u32 i = 0; i < n; i++) {
+        OskRecMgef m;
+        OskRecArto a;
+        if (osk_rec_lookup_row(&d->mgef, e[i * 4], &m, sizeof m) && m.enchant_art && osk_rec_lookup_row(&d->arto, m.enchant_art, &a, sizeof a))
+            return a.model_key;
+    }
+    return 0;
+}
+
+u32 osk_magic_ench_shader(OskMagicData *d, u32 form) {
+    OskRecEnch r;
+    u32 e[OSK_MAGIC_MAX_EFFECTS * 4];
+    if (!form || !d->ok || !d->ench.ok || !osk_rec_lookup_row(&d->ench, form, &r, sizeof r)) return 0;
+    const u32 n = osk_rec_lookup_list(&d->ench, r.effects, 4, e, OSK_MAGIC_MAX_EFFECTS);
+    for (u32 i = 0; i < n; i++) {
+        OskRecMgef m;
+        if (osk_rec_lookup_row(&d->mgef, e[i * 4], &m, sizeof m) && m.enchant_shader) return m.enchant_shader;
+    }
+    return 0;
 }
 
 static f32 load_effects(OskMagicData *d, OskRecLookup *tbl, const LoadHead *h, OskMagicSpell *out) {
@@ -466,7 +566,7 @@ static f32 load_effects(OskMagicData *d, OskRecLookup *tbl, const LoadHead *h, O
         fx->av = fx->second_av = fx->resist_av = fx->skill = -1;
         if (!osk_rec_lookup_row(&d->mgef, fx->mgef, &m, sizeof m)) { fx->skipped = 1; continue; }
         fx->flags = m.flags;
-        fx->archetype = archetype_of(fx->mgef, m.archetype);
+        fx->archetype = osk_magic_archetype(fx->mgef, m.archetype);
         fx->from_record = 1;
         fx->hit_shader = m.hit_shader;
         fx->enchant_shader = m.enchant_shader;
@@ -499,11 +599,15 @@ static f32 load_effects(OskMagicData *d, OskRecLookup *tbl, const LoadHead *h, O
             cond = dup;
         }
         if (!cond && gr) osk_magic_gate_lookup(fx->mgef, &fx->gate);
-        fx->skipped = (u8)cond;
-        formula += osk_magic_effect_cost(m.base_cost, fx->magnitude, fx->duration, s.cast_type == OSK_CAST_CONCENTRATION);
+        fx->item = out->form_id, fx->index = (u8)i;
+        if (d->efcd.ok) fx->asks = (u8)((own ? 1 : 0) | (by_spell ? 2 : 0)); /* asked when it is about to reach somebody */
+        const int unsure = cond && fx->asks;
+        fx->skipped = (u8)(cond && !unsure);
+        if (!(m.flags & NO_COST)) formula += effect_cost(&m, fx);
         if (fx->skipped) continue;
         if (m.archetype == OSK_MGEF_ARCH_ACCUMULATE_MAGNITUDE) out->is_ward = 1;
         if (!out->hazard) extras_of(d, fx, &m, out);
+        if (unsure) continue; /* what does not always work does not name the spell */
         if (fx->gate.on && fx->gate.perk) continue; /* a perk's extra never names the spell */
         if (first < 0) { /* skill, visuals, sounds, lights: first applied effect */
             first = (int)out->effect_count - 1;
@@ -564,6 +668,16 @@ int osk_magic_load_shout(OskMagicData *d, u32 form, OskMagicShout *out) {
     return out->word_count > 0;
 }
 
+u32 osk_magic_conditions(const OskMagicData *d, u32 form, u32 effect, OskRecCond *out, u32 cap) {
+    OskRecEfcd r;
+    OskRecEffectCond c[96];
+    u32 n = 0;
+    if (!d->efcd.ok || !osk_rec_lookup_row(&d->efcd, form, &r, sizeof r)) return 0;
+    const u32 k = osk_rec_lookup_list(&d->efcd, r.conds, sizeof c[0] / 4u, (u32 *)c, OSK_ARRAY_COUNT(c));
+    for (u32 i = 0; i < k && n < cap; i++) if (c[i].effect == effect) out[n++] = c[i].cond;
+    return n;
+}
+
 u32 osk_magic_resist_from_spells(OskMagicData *d, const u32 *spells, u32 n, f32 resist[OSK_MAGIC_RES_COUNT]) {
     u32 used = 0;
     for (u32 i = 0; i < n; i++) {
@@ -573,7 +687,7 @@ u32 osk_magic_resist_from_spells(OskMagicData *d, const u32 *spells, u32 n, f32 
         u32 k = osk_rec_lookup_list(&d->spel, s.effects, 4, e, 8);
         for (u32 j = 0; j < k; j++) {
             OskRecMgef m;
-            if (!osk_rec_lookup_row(&d->mgef, e[j * 4], &m, sizeof m) || m.conditions) continue;
+            if (!osk_rec_lookup_row(&d->mgef, e[j * 4], &m, sizeof m) || m.conditions || (s.cond_mask >> j & 1u)) continue;
             if (m.archetype != OSK_MGEF_ARCH_VALUE_MOD && m.archetype != OSK_MGEF_ARCH_PEAK_VALUE_MOD) continue;
             int r = osk_magic_resist_index(m.actor_value);
             if (r < 0 || (m.flags & OSK_MGEF_F_DETRIMENTAL)) continue;
@@ -592,5 +706,6 @@ void osk_magic_describe_active(OskMagicData *d, OskMagicActive *a) {
     if (!a || a->remaining <= 0.f || !osk_rec_lookup_row(&d->mgef, a->mgef, &m, sizeof m)) return;
     a->keyword_n = (u8)osk_rec_lookup_list(&d->mgef, m.keywords, 1, a->keywords, OSK_MAGIC_EFFECT_KW);
     a->shader = m.hit_shader;
-    if (a->archetype == OSK_MGEF_ARCH_DETECT_LIFE && osk_magic_gate_lookup(a->mgef, &g)) a->need = g.need, a->deny = g.deny;
+    a->outlives = (m.flags & OSK_MGEF_F_NO_DEATH_DISPEL) != 0;
+    if (a->archetype == OSK_MGEF_ARCH_DETECT_LIFE && osk_magic_gate_lookup(a->mgef, &g)) a->need = g.need, a->deny = g.deny, a->enemies = (g.flags & OSK_MGATE_ENEMY) != 0;
 }

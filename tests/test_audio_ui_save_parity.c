@@ -19,7 +19,9 @@
 #include <sys/stat.h>
 
 #include <osk/soundscape.h>
+#include <osk/utf8.h>
 #include "audio/audio.h"
+#include "audio/room.h"
 #include "audio/soundscape.h"
 #include "chargen/chargen.h"
 #include "core/profile.h"
@@ -106,11 +108,13 @@ static void test_reverb_i3dl2_and_bench(void) {
 
     OskAudioReverb r;
     osk_audio_reverb_from_ssc(&cave, &r);
-    CHECK(r.wet > 0.15f && r.wet <= 0.90f);
-    CHECK(r.decay >= 0.40f && r.decay <= 0.92f);
-    CHECK(r.early_wet > 0.05f && r.early_wet <= 0.85f);
+    CHECK_NEAR(r.wet, 0.6310f * osk_room_tail(3.2f), 0.005f); /* -6 + 2 dB */
+    CHECK_NEAR(r.decay, 3.2f, 0.001f);
+    CHECK_NEAR(r.damping, 1.0f - 0.2512f, 0.001f); /* -12 dB */
+    CHECK_NEAR(r.hf_decay, 0.55f, 0.001f);
+    CHECK_NEAR(r.early_wet, 0.1995f, 0.001f); /* -6 - 8 dB */
     CHECK_NEAR(r.early_delay_ms, 24.0f, 1.0f);
-    CHECK_NEAR(r.delay_ms, 18.0f + 42.0f * 0.65f, 1.0f);
+    CHECK_NEAR(r.delay_ms, 66.0f, 0.01f); /* the tail counts from the first reflection */
     CHECK_NEAR(r.diffusion, 0.90f, 0.01f);
     CHECK_NEAR(r.density, 0.85f, 0.01f);
 
@@ -407,7 +411,7 @@ static void test_soundscape_musc_aspc_water_and_snct(void) {
     OskAudioReverb cur_rev;
     osk_audio_get_reverb(&cur_rev);
     CHECK(cur_rev.wet > 0.10f);
-    CHECK_NEAR(cur_rev.delay_ms, 18.0f + 36.0f * 0.65f, 1.0f);
+    CHECK_NEAR(cur_rev.delay_ms, 54.0f, 0.01f);
 
     /* Combat variants via MUSC stack */
     in.in_combat = 1;
@@ -476,16 +480,15 @@ static void test_soundscape_musc_aspc_water_and_snct(void) {
     osk_soundscape_get_stats(&st);
     CHECK_NEAR(st.reverb_fade, 1.0f, 1e-4f);
     osk_audio_get_reverb(&cur_rev);
-    CHECK_NEAR(cur_rev.delay_ms, 18.0f + 36.0f * 0.65f, 1.0f);
+    CHECK_NEAR(cur_rev.delay_ms, 54.0f, 0.01f);
     in.interior_cell = 0x5001u; /* no acoustic space */
     osk_soundscape_update(&in);
     osk_audio_get_reverb(&cur_rev);
-    CHECK_NEAR(cur_rev.delay_ms, 32.0f, 0.01f);
-    CHECK_NEAR(cur_rev.wet, 0.28f, 0.001f);
+    CHECK(cur_rev.wet == 0.0f && cur_rev.early_wet == 0.0f); /* none, like Skyrim's default room */
     in.interior_cell = 0x5000u;
     osk_soundscape_update(&in);
     osk_audio_get_reverb(&cur_rev);
-    CHECK_NEAR(cur_rev.delay_ms, 18.0f + 36.0f * 0.65f, 1.0f);
+    CHECK_NEAR(cur_rev.delay_ms, 54.0f, 0.01f);
 
     osk_soundscape_shutdown();
     osk_audio_shutdown();
@@ -884,9 +887,6 @@ static void test_menus_controls_speech(void) {
     osk_ui_open_credits();
     CHECK(osk_ui_screen() == OSK_UI_CREDITS);
 
-    osk_ui_open_tutorial(0);
-    CHECK(osk_ui_screen() == OSK_UI_TUTORIAL);
-
     /* Controls Remapping + Conflict Swap + settings.oss roundtrip */
     osk_ui_controls_reset();
     OskUiSettings *s = osk_ui_settings();
@@ -896,6 +896,12 @@ static void test_menus_controls_speech(void) {
     CHECK(osk_ui_controls_remap(OSK_ACT_JUMP, def_act) == 1);
     CHECK(s->keybinds[OSK_ACT_JUMP] == def_act);
     CHECK(s->keybinds[OSK_ACT_ACTIVATE] == def_jmp); /* conflict swapped! */
+    OskInput pad = {def_act | OSK_BTN_L | OSK_BTN_UP, def_act | OSK_BTN_RIGHT, 0, 0, 0, 0}; /* what the game hears: the moved buttons */
+    osk_ui_controls_apply(&pad);
+    CHECK(pad.buttons == (def_jmp | OSK_BTN_L | OSK_BTN_UP) && pad.pressed == (def_jmp | OSK_BTN_EXT_R2));
+    char said[96];
+    osk_ui_control_names(said, sizeof said, "Press [Activate], [Jump] or [Nothing]; [Move]");
+    CHECK(!strcmp(said, "Press Triangle, X or Nothing; the left stick"));
 
     u8 img[4096];
     u32 n = osk_ui_settings_image(img, sizeof img);
@@ -924,9 +930,6 @@ static void test_menus_controls_speech(void) {
         CHECK(osk_ui_talk_speech_check(k_need[t] - 10.0f, t, 1) == 1);
         CHECK(osk_ui_talk_speech_check(k_need[t] - 11.0f, t, 1) == 0);
     }
-    s32 b_low = osk_ui_talk_bribe_cost(10, 15.0f);
-    s32 b_hi  = osk_ui_talk_bribe_cost(10, 80.0f);
-    CHECK(b_low > b_hi && b_hi > 0);
 }
 
 /* What the crafting, lockpicking and training menus reckon with, without records: the game's own defaults. */
@@ -980,26 +983,36 @@ static void test_menu_formulas(void) {
     CHECK(ui_enchant_strike_cost(0.f, 50.f) == 0.f);
 }
 
+/* Names in other alphabets: kept by the filter, never cut inside a letter. */
+static void test_other_alphabets(void) {
+    char s[32], cut[8];
+    osk_ui_sanitize(s, sizeof s, "Меч, щит\n");
+    CHECK(!strcmp(s, "Меч. щит "));
+    osk_ui_sanitize(cut, sizeof cut, "Железо"); /* 7 bytes of room: three letters and a half */
+    CHECK(!strcmp(cut, "Жел"));
+    snprintf(cut, sizeof cut, "%s", "ab\xE2\x80\x99"), cut[4] = 0;
+    osk_utf8_trim(cut);
+    CHECK(!strcmp(cut, "ab"));
+    snprintf(cut, sizeof cut, "%s", "Щит"), osk_utf8_trim(cut);
+    CHECK(!strcmp(cut, "Щит"));
+    cut[0] = 0, osk_utf8_trim(cut);
+    CHECK(!cut[0]);
+    OskMadeItem m;
+    OskItemInfo it;
+    memset(&m, 0, sizeof m);
+    m.base = 0x12EB7, m.quality = 6;
+    for (u32 i = 0; i + 2u < sizeof m.name; i += 2) memcpy(m.name + i, "Щ", 2);
+    osk_item_preview(&m, &it); /* longer than the saved name's 44 bytes, whole letters */
+    CHECK(strstr(it.name, "Щ (") != NULL && it.name[strlen(it.name) - 1] == ')');
+}
+
 static void test_racemenu_chargen_ime(void) {
-    /* Vampire / Werewolf facial state + tint compositing */
     CHECK(osk_cg_vampire_race_form(0x13746u) == 0x88794u); /* Nord <-> NordVampire */
     CHECK(osk_cg_base_race_form(0x88794u) == 0x13746u);
 
     OskCgLook look;
     memset(&look, 0, sizeof look);
     look.race = 0x13746u;
-
-    osk_cg_set_creature_form(OSK_CG_FORM_NORMAL);
-    OskCgTintLayerState ts_norm, ts_vamp;
-    CHECK(osk_cg_compose_tint_state(&look, &ts_norm) == 1);
-    CHECK(ts_norm.vampire_eyes == 0);
-
-    osk_cg_set_creature_form(OSK_CG_FORM_VAMPIRE);
-    CHECK(osk_cg_get_creature_form() == OSK_CG_FORM_VAMPIRE);
-    CHECK(osk_cg_compose_tint_state(&look, &ts_vamp) == 1);
-    CHECK(ts_vamp.vampire_eyes == 1);
-    CHECK(ts_vamp.eye_tint_rgb[0] > 0.7f);
-    osk_cg_set_creature_form(OSK_CG_FORM_NORMAL);
 
     /* RaceMenu Facial Hair category & RaceSexCamera orbit/zoom */
     OskRaceMenu *rm = osk_racemenu_create();
@@ -1439,6 +1452,7 @@ int main(void) {
     test_menu_formulas();
     test_status_line();
     test_over_world();
+    test_other_alphabets();
     printf("-> test_racemenu_chargen_ime\n");
     test_racemenu_chargen_ime();
     printf("-> test_swf_vector_and_morph\n");

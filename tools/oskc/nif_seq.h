@@ -66,6 +66,13 @@ struct Track {
     f32 pos[3], rot[4]; // the interpolator's own (w x y z); -FLT_MAX = the node's
     oska::NifShaderAnim move, euler[3];
     std::vector<std::array<f32, 5>> quat; // time, w x y z
+    f32 size = -3.4028235e38f;            // its scale: the interpolator's own, -FLT_MAX = the node's
+    oska::NifShaderAnim grow;
+    double scale_at(f32 t, double own) const {
+        f32 v[3] = {size, 0, 0};
+        if (grow.key_count) oska::nif_anim_value(grow, t, v);
+        return v[0] > -1e30f ? v[0] : own;
+    }
     void at(f32 t, M &m) const { // m holds the node's own place
         f32 v[3];
         if (move.key_count) {
@@ -150,6 +157,7 @@ struct File {
         const u8 *p = block(ip);
         for (int k = 0; k < 3; k++) t.pos[k] = rdf(p + k * 4);
         for (int k = 0; k < 4; k++) t.rot[k] = rdf(p + 12 + k * 4);
+        t.size = rdf(p + 28);
         const s32 dt = (s32)rd32(p + 32);
         if (!nif.blocks.valid(dt)) return true;
         if (nif.blocks.type(dt) != "NiTransformData") { why = nif.blocks.type(dt); return false; }
@@ -169,7 +177,7 @@ struct File {
                 for (u32 i = 0; i < n; i++, p += sz) t.quat.push_back({rdf(p), rdf(p + 4), rdf(p + 8), rdf(p + 12), rdf(p + 16)});
             }
         }
-        if (!keys(p, e, 3, t.move)) { why = "short"; return false; }
+        if (!keys(p, e, 3, t.move) || !keys(p, e, 1, t.grow)) { why = "short"; return false; }
         return true;
     }
     // A NiBoolInterpolator's keys (its value, when it has none: at 0).
@@ -223,6 +231,18 @@ struct File {
             return true;
         }
         return false;
+    }
+    // What is seen and what is not as these begin; the first that says so counts.
+    std::map<std::string, bool> shown_in(const std::vector<std::string> &clips) const {
+        std::map<std::string, bool> r;
+        for (const std::string &c : clips) {
+            Sequence q;
+            std::string why;
+            if (!sequence(c.c_str(), q, why)) continue;
+            const auto at = q.shown_at(q.start);
+            r.insert(at.begin(), at.end());
+        }
+        return r;
     }
 };
 

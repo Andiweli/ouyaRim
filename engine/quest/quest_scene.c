@@ -25,6 +25,7 @@ static const char *strd(const OskQuestSys *qs, u32 off) {
     return h && off < h->count ? (const char *)qs->t.strd + h->rows_offset + off : "";
 }
 
+#define SCENE_WAITS(r) ((r)->phase < 0) /* started, but its actors are still in another scene */
 static SceneRun *run_of(const OskQuestSys *qs, u32 scene) {
     for (u32 i = 0; i < OSK_Q_MAX_SCENES; i++) if (qs->scenes[i].scene == scene) return (SceneRun *)&qs->scenes[i];
     return NULL;
@@ -94,7 +95,7 @@ u32 osk_quest_scene_looks(const OskQuestSys *qs, OskSceneLook *out, u32 cap) {
     for (u32 k = 0; k < OSK_Q_MAX_SCENES && n < cap; k++) {
         const SceneRun *r = &qs->scenes[k];
         const OskRecScen *s = r->scene ? scen(qs, r->scene) : NULL;
-        if (!s || !osk_rec_find(qs->t.scax, r->scene)) continue;
+        if (!s || SCENE_WAITS(r) || !osk_rec_find(qs->t.scax, r->scene)) continue;
         const u32 *act = osk_rec_list(qs->t.scen, s->actors, 2);
         for (u32 i = 0; act && i < s->actors.count && n < cap; i++) {
             u32 ref = osk_quest_alias_ref(qs, s->quest, act[2 * i]), j = 0;
@@ -112,7 +113,7 @@ int osk_quest_actor_in_scene(const OskQuestSys *qs, u32 ref) {
     for (u32 k = 0; k < OSK_Q_MAX_SCENES; k++) {
         const SceneRun *r = &qs->scenes[k];
         const OskRecScen *s = r->scene ? scen(qs, r->scene) : NULL;
-        if (!s) continue;
+        if (!s || SCENE_WAITS(r)) continue;
         const u32 *act = osk_rec_list(qs->t.scen, s->actors, 2);
         for (u32 i = 0; i < s->actors.count; i++)
             if (osk_quest_alias_ref(qs, s->quest, act[2 * i]) == ref) return 1;
@@ -156,7 +157,7 @@ static u32 pick_info(OskQuestSys *qs, u32 quest, u32 topic, u32 speaker, u32 avo
 
 u32 osk_q_scene_of(const OskQuestSys *qs, u32 ref) {
     for (u32 k = 0; ref && k < OSK_Q_MAX_SCENES; k++) {
-        const OskRecScen *s = qs->scenes[k].scene ? scen(qs, qs->scenes[k].scene) : NULL;
+        const OskRecScen *s = qs->scenes[k].scene && !SCENE_WAITS(&qs->scenes[k]) ? scen(qs, qs->scenes[k].scene) : NULL;
         const u32 *act = s ? osk_rec_list(qs->t.scen, s->actors, 2) : NULL;
         for (u32 i = 0; act && i < s->actors.count; i++)
             if (osk_quest_alias_ref(qs, s->quest, act[2 * i]) == ref) return qs->scenes[k].scene;
@@ -374,32 +375,116 @@ static void scene_stop_step(OskQuestSys *qs, f32 dt) {
     }
 }
 
-int osk_quest_scene_start(OskQuestSys *qs, u32 scene) {
+/* The scene `ref` is in: the last one that took them. */
+static SceneRun *scene_holding(OskQuestSys *qs, u32 ref, const SceneRun *but) {
+    SceneRun *held = NULL;
+    for (u32 k = 0; k < OSK_Q_MAX_SCENES; k++) {
+        SceneRun *r = &qs->scenes[k];
+        if (!r->scene || r == but || SCENE_WAITS(r) || (held && held->order >= r->order)) continue;
+        const OskRecScen *s = scen(qs, r->scene);
+        const u32 *act = s ? osk_rec_list(qs->t.scen, s->actors, 2) : NULL;
+        for (u32 i = 0; act && i < s->actors.count; i++)
+            if (osk_quest_alias_ref(qs, s->quest, act[2 * i]) == ref) { held = r; break; }
+    }
+    return held;
+}
+/* TESV 558300: nobody is taken out of a running scene for the next one. Scene.Start waits until all its actors are free (the
+ * optional ones aside); an "Interruptible" scene ends for it. Scene.ForceStart (558100) ends whatever they are in. DA06: a
+ * trigger in the longhouse starts the talk before the ritual again and again; every time it had Atub and Yamarz back from
+ * their way to the shrine, for as long as the player stood there. Returns the scene to wait for (0 = none). */
+static u32 scene_take_actors(OskQuestSys *qs, const SceneRun *r, const OskRecScen *s, int force) {
+    const u32 *act = osk_rec_list(qs->t.scen, s->actors, 2);
+    for (u32 i = 0; act && i < s->actors.count; i++) {
+        const u32 ref = osk_quest_alias_ref(qs, s->quest, act[2 * i]);
+        SceneRun *in = ref ? scene_holding(qs, ref, r) : NULL;
+        if (!in) continue;
+        const OskRecScen *is = scen(qs, in->scene);
+        if (force || (is && (is->flags & SCEN_F_INTERRUPTIBLE))) finish_scene_ex(qs, in, 1);
+        else if (!(act[2 * i + 1] & OSK_SCEN_ACTOR_OPTIONAL)) return in->scene;
+    }
+    return 0;
+}
+static void scene_begin(OskQuestSys *qs, SceneRun *r, const OskRecScen *s) {
+    r->order = 0;
+    for (u32 i = 0; i < OSK_Q_MAX_SCENES; i++) /* (starts again at 1 whenever no scene runs: 16 bits last) */
+        if (qs->scenes[i].scene && &qs->scenes[i] != r && qs->scenes[i].order >= r->order)
+            r->order = (u16)(qs->scenes[i].order + (qs->scenes[i].order < 0xFFFFu));
+    if (!r->order) r->order = 1;
+    r->phase = 0;
+    r->phase_time = 0;
+    qs->scene_gen++;
+    qs->q2.scenes_started++;
+    OSK_LOGI("quest: scene %08X start (quest %s, %u phases, %u actions)", (unsigned)r->scene, osk_quest_edid(qs, s->quest),
+             (unsigned)s->phases.count, (unsigned)s->actions.count);
+    osk_trace("scene", "%08X start %s", (unsigned)r->scene, osk_quest_edid(qs, s->quest));
+    if (s->actions.count > OSK_Q_SCENE_ACTIONS)
+        OSK_LOGW("quest: scene %08X has %u actions, only the first %u run", (unsigned)r->scene, (unsigned)s->actions.count,
+                 (unsigned)OSK_Q_SCENE_ACTIONS);
+    if (qs->bind) osk_script_run_fragment(qs->vm, qs->bind, r->scene, OSK_SCR_FK_BEGIN, 0);
+}
+/* TESV 5582c0: every actor of a scene says what becomes of it when they die, get into a fight or are talked to: 1 = it holds
+ * still meanwhile, 2 = it is over. */
+static int scene_upset(OskQuestSys *qs, const OskRecScen *s) {
+    const u32 *act = osk_rec_list(qs->t.scen, s->actors, 2);
+    int what = 0;
+    for (u32 i = 0; act && i < s->actors.count; i++) {
+        const u32 f = act[2 * i + 1];
+        const u32 ref = f > 0xFFu ? osk_quest_alias_ref(qs, s->quest, act[2 * i]) : 0;
+        if (!ref) continue;
+        if (osk_q_ref_dead(qs, ref)) {
+            if (f & OSK_SCEN_ACTOR_DEATH_END) return 2;
+            continue;
+        }
+        if ((f & (OSK_SCEN_ACTOR_COMBAT_END | OSK_SCEN_ACTOR_COMBAT_PAUSE)) && osk_quest_combat_target(qs, ref)) {
+            if (f & OSK_SCEN_ACTOR_COMBAT_END) return 2;
+            what = 1;
+        }
+        if (qs->talking == ref) {
+            if (f & OSK_SCEN_ACTOR_DIALOGUE_END) return 2;
+            if (f & OSK_SCEN_ACTOR_DIALOGUE_PAUSE) what = 1;
+        }
+    }
+    return what;
+}
+/* it begins as soon as its actors are free */
+static void scene_wait_step(OskQuestSys *qs, SceneRun *r, const OskRecScen *s, f32 dt) {
+    if (scene_upset(qs, s) == 2) { finish_scene_ex(qs, r, 1); return; }
+    const u32 in = scene_take_actors(qs, r, s, 0);
+    if (!in) { scene_begin(qs, r, s); return; }
+    const f32 was = r->phase_time;
+    r->phase_time += dt;
+    if ((int)(was / 60.f) != (int)(r->phase_time / 60.f)) {
+        const SceneRun *o = run_of(qs, in);
+        OSK_LOGI("quest: scene %08X has waited %.0f s for its actors in scene %08X (phase %d, %.0f s in it)", (unsigned)r->scene,
+                 (double)r->phase_time, (unsigned)in, o ? (int)o->phase : -1, o ? (double)o->phase_time : 0.);
+    }
+}
+
+static int scene_start(OskQuestSys *qs, u32 scene, int force) {
     const OskRecScen *s = scen(qs, scene);
-    if (!s || run_of(qs, scene)) return s != NULL;
+    SceneRun *on = s ? run_of(qs, scene) : NULL;
+    if (!s || (on && !(force && SCENE_WAITS(on)))) return s != NULL;
     if (!osk_quest_is_running(qs, s->quest)) return 0; /* T-QUEST8: WIDragonKilled's end fragment starts its scene again, for ever */
     /* the scene's own conditions decide whether it may start */
     if (!scene_conditions(qs, s)) return 0;
-    SceneRun *r = NULL;
+    SceneRun *r = on;
     for (u32 i = 0; i < OSK_Q_MAX_SCENES && !r; i++) if (!qs->scenes[i].scene) r = &qs->scenes[i];
     if (!r) { OSK_LOGW("quest: no free scene slot for %08X", scene); return 0; }
     memset(r, 0, sizeof *r);
-    for (u32 i = 0; i < OSK_Q_MAX_SCENES; i++) /* (starts again at 1 whenever no scene runs: 16 bits last) */
-        if (qs->scenes[i].scene && qs->scenes[i].order >= r->order) r->order = (u16)(qs->scenes[i].order + (qs->scenes[i].order < 0xFFFFu));
-    if (!r->order) r->order = 1;
     r->scene = scene;
-    r->phase = 0;
-    qs->scene_gen++;
-    qs->q2.scenes_started++;
-    OSK_LOGI("quest: scene %08X start (quest %s, %u phases, %u actions)", (unsigned)scene, osk_quest_edid(qs, s->quest),
-             (unsigned)s->phases.count, (unsigned)s->actions.count);
-    osk_trace("scene", "%08X start %s", (unsigned)scene, osk_quest_edid(qs, s->quest));
-    if (s->actions.count > OSK_Q_SCENE_ACTIONS)
-        OSK_LOGW("quest: scene %08X has %u actions, only the first %u run", (unsigned)scene, (unsigned)s->actions.count,
-                 (unsigned)OSK_Q_SCENE_ACTIONS);
-    if (qs->bind) osk_script_run_fragment(qs->vm, qs->bind, scene, OSK_SCR_FK_BEGIN, 0);
+    r->phase = -1;
+    const u32 in = scene_take_actors(qs, r, s, force);
+    if (r->scene != scene) return 0; /* (ending one of theirs ended its quest) */
+    if (in) {
+        OSK_LOGI("quest: scene %08X waits for its actors, in scene %08X", (unsigned)scene, (unsigned)in);
+        osk_trace("scene", "%08X waits for %08X", (unsigned)scene, (unsigned)in);
+    } else {
+        scene_begin(qs, r, s);
+    }
     return 1;
 }
+int osk_quest_scene_start(OskQuestSys *qs, u32 scene) { return scene_start(qs, scene, 0); }
+int osk_quest_scene_force_start(OskQuestSys *qs, u32 scene) { return scene_start(qs, scene, 1); }
 
 void osk_quest_scene_stop(OskQuestSys *qs, u32 scene) {
     SceneRun *r = run_of(qs, scene);
@@ -518,6 +603,15 @@ static int phase_waits_on_player(const OskQuestSys *qs, const OskRecScen *s, con
 static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
     const OskRecScen *s = scen(qs, r->scene);
     if (!s) { memset(r, 0, sizeof *r); return; }
+    if (!osk_quest_is_running(qs, s->quest)) { finish_scene_ex(qs, r, 1); return; } /* TESV 558550: over with its quest */
+    if (SCENE_WAITS(r)) { scene_wait_step(qs, r, s, dt); return; }
+    const int upset = scene_upset(qs, s);
+    if (upset == 2) {
+        OSK_LOGI("quest: scene %08X ends in phase %d: one of its actors died, fights or is talked to", (unsigned)r->scene, (int)r->phase);
+        finish_scene_ex(qs, r, 1);
+        return;
+    }
+    if (upset) return;
     if (s->flags & SCEN_F_INTERRUPTIBLE) { /* paused by script / while the player talks to one of its actors */
         if (SR_PAUSED(r) == 2 && !scene_actor_talking(qs, s)) SR_PAUSED(r) = 0;
         else if (!SR_PAUSED(r) && scene_actor_talking(qs, s) && !scene_dialogue_any_speaking(r, s)) SR_PAUSED(r) = 2;

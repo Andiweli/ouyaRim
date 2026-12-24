@@ -43,9 +43,17 @@ typedef struct OskEnvImageParams {
     f32 white, sunlight_scale, sky_scale;
 } OskEnvImageParams;
 
+/* What the eye sees by under water: the WATR's underwater fog and imagespace (UnderwaterImageSpace for all of Skyrim's). */
+typedef struct OskEnvWater {
+    int active;
+    u32 imagespace;
+    f32 near, far, amount;
+    f32 color[3];            /* before the weather's water multiplier */
+} OskEnvWater;
+
 /* Imagespace modifiers in effect (IMAD, combined by the game): each imagespace value becomes value * mult + add before
- * the grade is built, then the tint and the fade colour go over the graded colour:
- *   c = lerp(c, luma(c) * tint.rgb, tint.a); c = lerp(c, fade.rgb, fade.a). Neutral = all mult 1, add 0, alphas 0. */
+ * the grade is built, the weather's tint (rgb and amount) goes to this one by tint.a, and the fade colour over the graded
+ * colour: c = lerp(c, fade.rgb, fade.a). Neutral = all mult 1, add 0, alphas 0. */
 enum { OSK_ENV_IM_SATURATION, OSK_ENV_IM_BRIGHTNESS, OSK_ENV_IM_CONTRAST, OSK_ENV_IM_SUNLIGHT, OSK_ENV_IM_SKY,
        OSK_ENV_IM_EYE_ADAPT, OSK_ENV_IM_BLOOM_SCALE, OSK_ENV_IM_COUNT };
 typedef struct OskEnvImod {
@@ -66,6 +74,7 @@ typedef struct OskEnvState {
     f32 light_dir[3];        /* directional light: sun by day, night light by night; z >= 0 outdoors */
     f32 sun_dir[3];          /* sun disc position; below the horizon at night */
     f32 sun_visibility;      /* sun disc fade 0..1 */
+    f32 sun_size, glare_size; /* tangents of half the angle their pictures cover */
     f32 masser_dir[3], secunda_dir[3];
     u32 moon_phase;          /* 0..7 (Masser) */
     u32 moons;               /* bit0 Masser, bit1 Secunda */
@@ -118,6 +127,7 @@ typedef struct OskEnvState {
 /* Current value of a GLOB (form id), for region weather entries conditioned on a global. */
 typedef f32 (*OskEnvGlobalFn)(void *user, u32 global_form_id);
 
+#define OSK_ENV_UNSET 0xFFFFFFFEu
 typedef struct OskEnv {
     const u8 *base;
     const OskEnvHeader *hdr;
@@ -136,11 +146,17 @@ typedef struct OskEnv {
     int interior_region;     /* the current interior shows the sky of its XCCM region (env->region) */
     /* weather */
     u64 seed;
-    f32 slot_hours;          /* a new roll every this many game hours (engine policy) */
-    s64 slot;                /* last rolled slot, -1 = roll now (instant) */
+    u64 rolls;               /* how often the weather was rolled: with `seed` the next one's number */
     u32 current, previous;   /* indices into weathers */
     f32 transition;
-    int forced;
+    u32 fallback;            /* weather of the climate (or from Weather.SetActive), kept while no region has a say; OSK_ENV_NONE */
+    u32 override_w;          /* from Weather.SetActive / ForceActive with abOverride; OSK_ENV_NONE */
+    u32 rolled;              /* the region the last roll was for (OSK_ENV_NONE = the climate), OSK_ENV_UNSET = not known */
+    double since;            /* game hours at which `current` came */
+    f32 fast_from;           /* Weather.SetActive's abAccelerate: how far the change was then */
+    u8 fast, fresh, arrive, again; /* fast: that; fresh: no weather yet; arrive: updates left in which a change is at once; again: roll anew */
+    int here[2];             /* Weather.SetActive without abOverride: no region has a say in this cell */
+    int forced;              /* 1 = kept whatever happens (osk_env_force_weather) */
     f32 cloud_speed_scale;
     f32 scroll[32][2];
     int legacy_lighting;     /* T-LIGHT A/B: 1 = pre-T-LIGHT model (sun without the HDR scale, old pivot) */
@@ -157,6 +173,7 @@ typedef struct OskEnv {
     f32 scene_luma;          /* the last measured scene luminance before the grade */
     u32 adapt_snap;          /* osk_env_adapt_reset: measurements still taken at once */
     OskEnvImod imod;         /* osk_env_set_imod */
+    OskEnvWater water;       /* osk_env_set_water */
     OskEnvGlobalFn get_global; /* osk_env_set_global_fn; NULL = GLOB-conditioned weather entries are never picked */
     void *global_user;
 } OskEnv;
@@ -176,7 +193,12 @@ int osk_env_init_rooms(OskEnv *env, const void *payload, u32 size);
 void osk_env_set_room(OskEnv *env, u32 room_ref);
 /* Camera/player position, selects the weather region. */
 void osk_env_set_position(OskEnv *env, f32 x, f32 y);
-/* Like Skyrim's fw (instant) / sw (transition). Selection stays off until released. */
+/* Weather.SetActive (instant 0) and ForceActive (1), by the original's own rules: an override lasts as long as any weather, a change
+ * that is running is finished first, `fast` hurries that one. */
+int osk_env_set_active(OskEnv *env, u32 weather_form_id, int instant, int override_w, int fast);
+/* Weather.FindWeather (TESV.exe 0x4efb30): of the place's weathers with this OSK_WEATHERF_* bit (0 pleasant .. 3 snow) the rarest; 0 = none. */
+u32 osk_env_weather_of(const OskEnv *env, u32 kind);
+/* For tests and pictures: this one, until released. */
 int osk_env_force_weather(OskEnv *env, u32 weather_form_id, int instant);
 void osk_env_release_weather(OskEnv *env);
 /* T-QUEST6 (Clear Skies): form id of the most likely pleasant (not cloudy / rainy / snowy) weather of the current region
@@ -204,6 +226,8 @@ void osk_env_evaluate(const OskEnv *env, OskEnvState *out);
 /* Writes sun_dir, sun_color, ambient_color, fog_color, fog_near/far, time_of_day, time_seconds. */
 /* The imagespace modifiers in effect from the next update on (NULL = none). */
 void osk_env_set_imod(OskEnv *env, const OskEnvImod *m);
+/* The eye is under water of this kind from the next update on (NULL = it is not). */
+void osk_env_set_water(OskEnv *env, const OskEnvWater *w);
 void osk_env_apply_frame_view(const OskEnvState *s, OskFrameView *v);
 
 /* ---- building blocks (exposed for tools and tests) ---- */

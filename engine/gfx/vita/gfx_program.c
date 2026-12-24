@@ -206,11 +206,11 @@ static u32 program_skip_bits(const GfxProgram *p) {
 }
 
 u32 g_gfx_programs_created, g_gfx_program_us;
-static int program_create(int free_slot, const char *vname, const char *fname, const char *fblob, int layout, int blend);
+static int program_create(int free_slot, const char *vname, const char *fname, const char *fblob, int layout, int blend, int over);
 
 /* (vname, fname, layout, blend) -> program: open addressing, 1 + index (0 = empty). Programs are only released by
  * gfx_programs_shutdown, which clears it. */
-#define GFX_PROG_HASH (GFX_MAX_PROGRAMS * 2)
+#define GFX_PROG_HASH 8192 /* a power of two, well over GFX_MAX_PROGRAMS */
 static s16 s_prog_hash[GFX_PROG_HASH];
 
 static u32 prog_hash(const char *vname, const char *fname, int layout, int blend) {
@@ -238,6 +238,15 @@ static const char *skin_frag_blob(const char *vname, const char *fname, char *bu
     return NULL;
 }
 
+/* An alpha-blended program is built with `<name>_over_f`, which writes the colour x its alpha (inc_common.cg OSK_OUT): the
+ * colours above 1 of Skyrim's float target survive the blend. It keeps its names and its GFX_BLEND_ALPHA. */
+static const char *over_frag_blob(const char *fname, char *buf, size_t cap) {
+    const size_t n = strlen(fname);
+    if (n < 3 || strcmp(fname + n - 2, "_f") || n + 6 > cap) return NULL;
+    snprintf(buf, cap, "%.*s_over_f", (int)(n - 2), fname);
+    return osk_shader_blob(buf, NULL) ? buf : NULL;
+}
+
 int gfx_program_get(const char *vname, const char *fname, int layout, int blend) {
     const u32 h = prog_hash(vname, fname, layout, blend);
     u32 slot = h & (GFX_PROG_HASH - 1u);
@@ -259,18 +268,33 @@ int gfx_program_get(const char *vname, const char *fname, int layout, int blend)
     u64 t0 = gfx_time_us();
     char nosh[sizeof s_prog[0].fname + 8];
     const char *fblob = skin_frag_blob(vname, fname, nosh, sizeof nosh);
-    int r = program_create(free_slot, vname, fname, fblob ? fblob : fname, layout, blend);
+    if (!fblob) fblob = fname;
+    char over[sizeof nosh + 8];
+    const char *oblob = blend == GFX_BLEND_ALPHA ? over_frag_blob(fblob, over, sizeof over) : NULL;
+    int r = program_create(free_slot, vname, fname, oblob ? oblob : fblob, layout, blend, oblob != NULL);
     g_gfx_program_us += (u32)(gfx_time_us() - t0);
     if (r >= 0) {
         g_gfx_programs_created++;
         /* names the table cannot hold (> 47 chars) would never match: leave them out of the hash too */
         if (strlen(vname) < sizeof s_prog[0].vname && strlen(fname) < sizeof s_prog[0].fname) {
             u32 at = h & (GFX_PROG_HASH - 1u);
-            while (s_prog_hash[at]) at = (at + 1u) & (GFX_PROG_HASH - 1u); /* never full: 2x the program table */
+            while (s_prog_hash[at]) at = (at + 1u) & (GFX_PROG_HASH - 1u); /* never full: larger than the program table */
             s_prog_hash[at] = (s16)(r + 1);
         }
     }
     return r;
+}
+
+/* gfx_program_get for names that are string constants: known by where they are, for look-ups made for every draw. */
+static struct { const char *v, *f; u32 at; s16 prog; } s_lit[128];
+int gfx_program_lit(const char *vname, const char *fname, int layout, int blend) {
+    const u32 at = (u32)layout << 16 | (u32)blend;
+    const u32 h = ((u32)(uintptr_t)vname * 0x9E3779B1u ^ (u32)(uintptr_t)fname * 0x85EBCA6Bu ^ at * 0xC2B2AE35u) >> 25;
+    if (s_lit[h].v != vname || s_lit[h].f != fname || s_lit[h].at != at) {
+        s_lit[h].v = vname, s_lit[h].f = fname, s_lit[h].at = at;
+        s_lit[h].prog = (s16)gfx_program_get(vname, fname, layout, blend);
+    }
+    return s_lit[h].prog;
 }
 
 static u16 program_ub_mask(const SceGxmProgram *gxp) {
@@ -285,11 +309,11 @@ static u16 program_ub_mask(const SceGxmProgram *gxp) {
     return mask;
 }
 
-static int program_create(int free_slot, const char *vname, const char *fname, const char *fblob, int layout, int blend) {
+static int program_create(int free_slot, const char *vname, const char *fname, const char *fblob, int layout, int blend, int over) {
     GfxProgram *p = &s_prog[free_slot];
     memset(p, 0, sizeof *p);
     if (register_blob(vname, &p->vgxp, &p->vid) < 0 || register_blob(fblob, &p->fgxp, &p->fid) < 0) return -1;
-    if (fblob != fname) GFX_LOGI("program %s + %s: fragment %s (no TEXCOORD9 shadow coordinate)", vname, fname, fblob);
+    if (fblob != fname && !over) GFX_LOGI("program %s + %s: fragment %s (no TEXCOORD9 shadow coordinate)", vname, fname, fblob);
 
     const VLayout *L = &k_layouts[layout];
     SceGxmVertexAttribute va[16];
@@ -341,7 +365,7 @@ static int program_create(int free_slot, const char *vname, const char *fname, c
     int err = sceGxmShaderPatcherCreateVertexProgram(g_gfx.patcher, p->vid, va, n, stream, streams, &p->vp);
     if (err < 0) { GFX_LOGE("vertex program %s (layout %d): 0x%08X", vname, layout, err); return -1; }
     SceGxmBlendInfo bi;
-    blend_info(blend, &bi);
+    blend_info(over ? GFX_BLEND_NI(0 /* ONE */, 7 /* INV_SRC_ALPHA */) : blend, &bi);
     const SceGxmOutputRegisterFormat out_fmt =
         (blend == GFX_BLEND_SHADOW_F16) ? SCE_GXM_OUTPUT_REGISTER_FORMAT_HALF2 : SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4;
     const SceGxmBlendInfo *bi_ptr = (blend && blend != GFX_BLEND_SHADOW_F16) ? &bi : NULL;
@@ -609,6 +633,7 @@ void osk_gfx_sunverts_prewarm(void) {
 /* T-CPU60: the twin when already resolved, -2 when it is not and `lazy` is 0 (callers on job workers must not create
  * programs: the shader patcher is game-thread only). */
 /* ---- T-ALPHA program twins (resolved once per program; 0 = not yet, -1 = none, else index + 1) ---- */
+static s16 s_at_own_depth[GFX_MAX_PROGRAMS]; /* gfx_program_at_depth */
 static s16 s_at_depth[GFX_MAX_PROGRAMS], s_at_colour[GFX_MAX_PROGRAMS];
 s16 g_gfx_twin_nm_far[GFX_MAX_PROGRAMS];
 s16 g_gfx_twin_cut[GFX_MAX_PROGRAMS]; /* T-LODHOLE, same convention */
@@ -828,6 +853,44 @@ int gfx_program_dither(int idx) {
     return s_dither[idx] > 0 ? s_dither[idx] - 1 : -1;
 }
 
+
+/* A see-through body's two programs, from the dither twin `idx` it would draw with: depth alone, then blended colour. */
+static s16 s_veil_depth[GFX_MAX_PROGRAMS], s_veil_colour[GFX_MAX_PROGRAMS];
+static int own_depth(int idx, s16 *known, const char *fs) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used) return -1;
+    if (!known[idx]) {
+        char vs[sizeof p->vname];
+        memcpy(vs, p->vname, sizeof vs);
+        const int layout = p->layout, bones = p->bones.param != NULL;
+        const int d = twin_get(vs, fs, layout, GFX_BLEND_DEPTH_ONLY);
+        known[idx] = (s16)(d >= 0 && (gfx_program(d)->bones.param != NULL) == bones ? d + 1 : -1);
+    }
+    return known[idx] > 0 ? known[idx] - 1 : -1;
+}
+int gfx_program_at_depth(int idx) { return own_depth(idx, s_at_own_depth, "at_depth_f"); }
+static s16 s_holes_depth[GFX_MAX_PROGRAMS];
+int gfx_program_holes(int idx) { return own_depth(idx, s_holes_depth, "holes_depth_f"); }
+
+int gfx_program_veil(int idx, int *depth, int *colour) {
+    GfxProgram *p = gfx_program(idx);
+    if (!p || !p->used || !p->fade.param) return 0;
+    if (!s_veil_depth[idx]) {
+        char vs[sizeof p->vname];
+        memcpy(vs, p->vname, sizeof vs);
+        vs[sizeof vs - 1] = 0;
+        const int layout = p->layout, bones = p->bones.param != NULL;
+        const char *df = !strncmp(p->fname, "lit_at_", 7) ? "at_depth_f" : "veil_depth_f";
+        int d = twin_get(vs, df, layout, GFX_BLEND_DEPTH_ONLY), c = d >= 0 ? twin_get(vs, "lit_veil_f", layout, GFX_BLEND_ALPHA) : -1;
+        if (c >= 0 && (!gfx_program(c)->fade.param || (gfx_program(c)->bones.param != NULL) != bones)) c = -1;
+        s_veil_depth[idx] = (s16)(c >= 0 ? d + 1 : -1);
+        s_veil_colour[idx] = (s16)(c >= 0 ? c + 1 : -1);
+    }
+    if (s_veil_depth[idx] <= 0) return 0;
+    *depth = s_veil_depth[idx] - 1;
+    *colour = s_veil_colour[idx] - 1;
+    return 1;
+}
 
 /* T-NEON: trimmed *_fast_f fragment twins (same vertex program, layout and blend; drops redundant normalize()). */
 int gfx_program_fast_frag(int idx) {
@@ -1374,7 +1437,14 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"effect2_pal_v", "effect2_pal_ca_add_f", 2, 3},
     {"effect2_pal_v", "effect2_pal_c_add_f", 1, 3},
     {"effect2_pal_v", "effect2_pal_c_add_f", 2, 3},
+    {"effect2_pal_v", "effect2_pal_c_sum_f", 1, 2}, /* GfxSubDraw.program_sum */
+    {"effect2_pal_v", "effect2_pal_c_sum_f", 2, 2},
+    {"effect2_pal_v", "effect2_pal_ca_sum_f", 1, 2},
+    {"effect2_pal_v", "effect2_pal_ca_sum_f", 2, 2},
+    {"particle2_pal_v", "effect2_pal_c_sum_f", 11, 2},
+    {"particle2_pal_v", "effect2_pal_ca_sum_f", 11, 2},
     {"particle2_pal_v", "effect2_pal_ca_f", 11, 1},
+    {"particle2_pal_v", "effect2_pal_warm_f", 11, 1},
     {"particle2_pal_v", "effect2_pal_c_f", 11, 1},
     {"particle2_pal_v", "effect2_pal_ca_add_f", 11, 3},
     {"particle2_pal_v", "effect2_pal_c_add_f", 11, 3},
@@ -1525,8 +1595,7 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"treelod_v", "lit_nosh_f", 1, 0},
     {"water_v", "water_f", 1, 1},
     {"water_v", "water_f", 2, 1},
-    {"decal_v", "decal_f", 1, 1},   /* gfx_decal.c (GFX_VL_STATIC, GFX_BLEND_ALPHA): not created on the first decal */
-    {"precip_v", "precip_f", 1, 1}, /* gfx_weather.c, same: not on the first rain */
+    {"precip_v", "precip_f", 1, 3}, /* gfx_weather.c, same: not on the first rain */
 };
 
 static u32 prewarm_dither_all(void) {
@@ -1598,6 +1667,7 @@ static void programs_prewarm(void) {
             if (fp >= 0 && gfx_program_inst(fp) >= 0) twins++;
             if (gfx_program_cut(pi) >= 0) cut++; /* T-LODHOLE */
             if (k_prewarm[i].blend == GFX_BLEND_NONE && gfx_program_dither(pi) >= 0) made++; /* Screen-door dither fade */
+            if (k_prewarm[i].blend == GFX_BLEND_NONE && k_prewarm[i].layout == GFX_VL_SKINNED && gfx_program_veil(gfx_program_dither(pi), &dp, &cp)) made += 2; /* see-through bodies */
             if (g_gfx.fast_frag) { /* T-NEON fast_frag prewarm (+ its instanced twin) */
                 int ff = gfx_program_fast_frag(pi);
                 if (ff >= 0) {
@@ -1700,6 +1770,7 @@ static void programs_prewarm(void) {
         if (lv && osk_shader_blob(lv, NULL) && gfx_program_get(lv, k_prewarm[i].fs, k_prewarm[i].layout, k_prewarm[i].blend) >= 0)
             made++;
     }
+    made += gfx_decal_prewarm();
     /* Prewarm fast_frag/nosh/skin_nosh twins of skinned programs before compact palette expansion so
      * zero lazy sceGxmShaderPatcher creations fire when NPCs enter/exit shadow boxes during gameplay! */
     for (int i = 0; i < GFX_MAX_PROGRAMS; i++) {
@@ -1810,8 +1881,12 @@ void gfx_programs_shutdown(void) {
     }
     for (u32 i = 0; i < s_reg_count; i++) sceGxmShaderPatcherUnregisterProgram(g_gfx.patcher, s_reg[i].id);
     s_reg_count = 0;
+    memset(s_lit, 0, sizeof s_lit);
     memset(s_at_depth, 0, sizeof s_at_depth);
     memset(s_at_colour, 0, sizeof s_at_colour);
+    memset(s_veil_depth, 0, sizeof s_veil_depth);
+    memset(s_at_own_depth, 0, sizeof s_at_own_depth);
+    memset(s_veil_colour, 0, sizeof s_veil_colour);
     memset(s_nm_far, 0, sizeof s_nm_far);
     memset(s_cut, 0, sizeof s_cut);
     memset(s_dither, 0, sizeof s_dither);

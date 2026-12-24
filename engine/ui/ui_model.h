@@ -29,9 +29,9 @@ void osk_ui_model_scene(const OskUiScene *s);
 int osk_ui_model_alone(void); /* 1 = it stands on black (the title, a loading screen), nothing else behind it */
 int osk_ui_model_draws(const OskFrameView **view, OskDrawList **list);
 
-/* The lock being picked (ui_swf_lock.c): the pick's angle in degrees; the rest 0..1: how far the lock is round, the pick going in,
- * falling out broken, about to break. */
-typedef struct OskUiLockPose { f32 pick, turn, intro, broken, strain; } OskUiLockPose;
+/* The lock being picked (ui_swf_lock.c): the pick's angle in degrees; the rest 0..1: how far the lock is round, how far it and the
+ * pick have come in, how worn the pick is, how far it has fallen out broken (0 = whole). skeleton: the Skeleton Key is used. */
+typedef struct OskUiLockPose { f32 pick, turn, lock_in, pick_in, worn, broken; int skeleton; } OskUiLockPose;
 void osk_ui_lock_pose(OskUiLockPose *p);
 
 /* The book being read (ui_swf_book.c); opened: seconds since. A place on its page (u, v 0..1 from the top left; right = the

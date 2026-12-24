@@ -44,8 +44,8 @@ EXE = ".exe" if WINDOWS else ""
 # pvs is optional and last: the game runs without its file (mounted when present), and it takes longer than all the
 # others together, so the data is complete and can be copied while it still runs. Every other stage makes files the
 # game needs as tested on HARDWARE.
-STAGES = ("records scripts questai env world anims tails actors player meshes world2 lodblk collision navmesh chargen audio "
-          "voices doors effects ui worldmap lodsnow occmesh actorlod textail relayout atsolid pvs physics").split()
+STAGES = ("records scripts questai env world anims horses werewolf killmoves tails actors player doors meshes world2 waters lodblk collision navmesh chargen audio "
+          "voices effects ui worldmap lodsnow occmesh actorlod textail relayout atsolid pvs physics").split()
 OPTIONAL_STAGES = ["pvs"]
 # The format of each stage's files. A stage's mark records the format it was made at; a stage made at an older format
 # runs again, so an install converted by an older release gets every file the engine now needs (and the stages that
@@ -77,6 +77,7 @@ OPTIONAL_STAGES = ["pvs"]
 #   questai v5: only owned "requires key" doors part them (v4's pickable dungeon gates cut MS04 off from Avanchnzel).
 #   world v3 / world2 v3 / meshes v4 / collision v4 (furniture drawn from a model named *marker.nif: the forges, the
 #   Skyforge, smelters, tanning racks, wall shackles; scripts/build_furniture_fix.sh patches a data folder without them).
+#   env v3: the rain's textures too.
 #   env v2 (skyfx.osk: the weathers' sky models, auroras and Sovngarde's sky, and the rain / snow textures).
 #   questai v6 (TRIG: volumes the crosshair goes through; MS13ArvelShout02Trigger was offered in Bleak Falls Barrow).
 #   collision v5 / doors v5 / physics v5 (convex shapes: a hull of n points has at most 2n - 4 triangles; an altar had 12,444).
@@ -88,10 +89,58 @@ OPTIONAL_STAGES = ["pvs"]
 #   questai v7 (DNAV: doors for minimal use; markers led to Ustengrav's hidden back door).
 #   doors v6 (up to 16 moving parts: Blackreach's entrances under Raldbthar and Mzinchaleft had 13 and never opened).
 #   tails: a new stage (tails.osk, 1.2 MB: the beast races' tail clips).
+#   horses: a new stage (horses.osk: the horse's gaits and jumps, the rider's clips, getting on and off, fighting from the
+#   saddle).  tails v2 (the riders' tails).
+#   player v5 (bows.osk: bows that bend; player_moves.osk: the first-person clips of staffs, of a bow while sneaking and of
+#   striking with it, and of a spell for both hands).
+#   records v11 / actors v8 (the staffs people hold, ATTA, and their models in actors_static.osk).
+#   anims v5 (anims_turn.osk: the dragon priests' casting clips).
+#   anims v6 (anims_turn.osk: the animals' swimming clips).
+#   anims v7 (anims_turn.osk: steps to every side and back, getting up from the ground).
+#   anims v8 (every attack's own clip, those made with the other side turned about: osk/anim_attacks.h).
 #   navmesh v2 (33 meshes with a corner no triangle uses were left out, the whole of Ustengrav's first level among them).
-STAGE_FORMAT = {"env": 2, "records": 10, "scripts": 3, "doors": 6, "questai": 7, "actors": 7, "player": 4, "meshes": 6, "world": 3,
-                "world2": 4, "lodblk": 2, "anims": 4, "collision": 5, "effects": 6, "ui": 3, "audio": 5, "voices": 4,
-                "occmesh": 3, "physics": 5, "navmesh": 2}
+#   navmesh v3 (furniture idle people leave alone, FNAM and XIS2).
+#   questai v8 (DNAV: hatches in a ceiling nobody gets up to; the marker into Riften's jail led through the lake).
+#   questai v9 (TRKW: the keyword a trigger volume asks for: the player's alone, a Companion's).
+#   questai v10 (ACTV without the editor's markers: the crosshair found an invisible "Trap Linker").
+#   questai v11 (NCUT: the boxes that cut people's ways, the rubble in Windhelm's streets under siege).
+#   doors v8 (PHVC: skins that a model's clips bend, with what one bumps into on its own way: the Eldergleam's roots never made way).
+#   doors v11 (what a clip moves that only stands in the way: Vaermina's statue faded and still shut the door behind it).
+#   meshes v7 (what a behaviour graph drives stands in the clip its graph starts with: word walls, standing stones).
+#   records v12 (WEAP: how loud a weapon is, VNAM: who sneaks and strikes with a loud one is heard).
+#   records v13 (INSO: how far a line carries and how much of it the room echoes, for the 1,500 lines with an output model
+#   of their own).
+#   records v14 / actors v9 (what is worn in textures of its own, ARMA MO2S and MO3S: horses' coats, the guards of each hold,
+#   mages' robes, clothes in other colours; actors_variants.txt lists them).
+#   effects v7, ui v4 (particles: the forces, trails and flipbooks as the game reckons them, and what a model's clips do to them).
+#   meshes v8 (billboards turn the way the game's do: the node's Z to the camera, not the side the shapes are thinnest on).
+#   effects v8 (magicfx.osk: what a spell holds in the hand, state by state; particles.osk: what else a clip drives).
+#   player v7 (first person with a shield or a torch in the left hand), doors v8 (LKCL: the lockpicking menu's own movements), ui v5
+#   (the Skeleton Key in the lock), ui v6 (tutorialmenu: the boxes that explain a thing the first time).
+#   effects v10 (magicfx.osk, particles.osk: the art of VisualEffects, Alduin's skeleton, what scripts make a body's model do).
+#   effects v11 (magicfx_tex.osk: the flames of effect shaders with their palettes looked up, osk/efsh_bake.h).
+#   werewolf: a new stage (werewolf.osk, 3 MB: the clips of the player as a werewolf, and of the change).
+#   killmoves: a new stage (killmoves.osk, 5 MB: the finishing moves, both fighters' clips and the cameras).
+#   killmoves v3 (the cameras that go with an arrow and circle whom it struck).
+#   killmoves v4 (the finishing moves as they are seen through his own eyes).
+#   physics v6 (everything somebody can carry has its rigid body, not only what the world places: dropped steel swords hung in
+#   the air).
+#   records v16 (EFCD: the conditions of every magic effect: Soul Trap, chances to paralyse, traps by the player's level).
+#   records v17 (IMAD: ramps and middle of the radial blur).
+#   records v18 (XLIB: placed things that stand in for one from a levelled list).
+#   records v19 (FSUB: the keywords of furniture; the smiths' lessons ask at which bench a thing was made. PRKE: a choice's fragment.
+#   XLRT: what kind of place a marker says it is itself; two of three roadside encounters found no centre and never began).
+#   player v8 (the first person takes out daggers, axes, maces, greatswords and conjured weapons each its way), v9 and effects v13 (combatsnd v4:
+#   what spells and explosions do to every material, seen and heard; those models).
+#   player v10 and effects v14 (combatsnd v5 and the textures of marks: relief, shine and glow of frost, burns, blood and runes).
+#   records v19 and effects v15 (the models of all explosions, with what they throw about, and how long they last).
+#   records v20 (both of the above in one).
+#   records v21 (AGRO: how near one may come to a creature or a guarded camp before it threatens, and before it attacks) and anims v9
+#   (anims_turn.osk: the clips they threaten with).
+#   records v22 (SCEN: what a scene does when one of its actors dies, fights or is talked to).
+STAGE_FORMAT = {"env": 3, "records": 22, "scripts": 3, "doors": 12, "questai": 11, "actors": 9, "player": 10, "chargen": 2, "meshes": 8, "world": 3,
+                "world2": 4, "lodblk": 2, "anims": 9, "collision": 5, "effects": 15, "ui": 6, "audio": 5, "voices": 4,
+                "occmesh": 3, "physics": 6, "navmesh": 3, "tails": 2, "waters": 2, "killmoves": 4}
 
 
 def merge_paks(out, paks):
@@ -159,11 +208,15 @@ STAGE_DESC = {
     "env": "Weather, sky, stars and room lighting",
     "world": "The world, every worldspace and interior (first pass)",
     "anims": "Animations, skeletons, ragdolls",
+    "horses": "Riding: horses and riders",
+    "werewolf": "The player as a werewolf",
+    "killmoves": "Finishing moves",
     "tails": "The tails of Khajiit and Argonians",
     "actors": "People, creatures and what they carry",
     "player": "The player: first person, arrows, combat sounds",
     "meshes": "Models and textures of the world (longest stage)",
     "world2": "The world again, with the real model bounds",
+    "waters": "Rivers, lakes and ponds to swim in",
     "lodblk": "Distant land and objects",
     "collision": "Collision",
     "physics": "Rigid bodies of the loose things (physics)",
@@ -185,11 +238,11 @@ STAGE_DESC = {
 }
 UI_MOVIES = ("bartermenu book bookmenu containermenu craftingmenu dialoguemenu favoritesmenu giftmenu hudmenu "
              "inventorymenu levelupmenu loadingmenu lockpickingmenu magicmenu map messagebox quest_journal "
-             "sleepwaitmenu startmenu statsmenu titles trainingmenu tweenmenu").split()
-WORLD_OUTS = "mesh_variants.txt world_tamriel.osk worlds.osk interiors.osk landhide.osk cellwater.osk lights.osk".split()
+             "sleepwaitmenu startmenu statsmenu titles trainingmenu tutorialmenu tweenmenu").split()
+WORLD_OUTS = "mesh_variants.txt world_tamriel.osk worlds.osk interiors.osk landhide.osk lights.osk".split()
 CONVERTERS = """osk-records osk-script osk-questai osk-env osk-sky osk-tex osk-world osk-anim osk-ragdoll osk-skin osk-mesh
 osk-combatsnd osk-collision osk-physics osk-navmesh osk-navroute osk-chargen osk-audio osk-soundscape osk-doors osk-emittance
-osk-snow osk-effpal osk-particles osk-hud osk-oswz osk-skillsky osk-map osk-uirec osk-worldmap osk-lodsnow osk-occmesh
+osk-snow osk-effpal osk-particles osk-castart osk-bodyfx osk-hud osk-oswz osk-skillsky osk-map osk-uirec osk-worldmap osk-lodsnow osk-occmesh
 osk-pvs osk-actorlod osk-textail osk-pakorder osk-bsa""".split()
 # The paks the game mounts after textures.osk that hold meshes or textures, in its mount order (engine/app/app.c, then
 # engine/actor/actor.c and the player's paks); the last one that has a key wins, so the game draws, say, the elven sword
@@ -213,22 +266,26 @@ def stage_outs(s, extra_voices=True):
             o += [m + ".oswf", m + ".oswz"]
         return o
     return {
-        "records": "records.osk actor_records.osk actors_meshes_needed.txt actors_static_needed.txt",
+        "records": "records.osk actor_records.osk actors_meshes_needed.txt actors_static_needed.txt actors_variants.txt",
         "scripts": "scripts.osk",
         "questai": "quest_ai.osk",
         "env": "env.osk roomenv.osk sky.osk stars.osk stars_tex.osk skyfx.osk env_textures_needed.txt",
         "anims": "anims.osk anims_turn.osk ragdoll.osk fpcam.osk",
+        "horses": "horses.osk",
+        "werewolf": "werewolf.osk",
+        "killmoves": "killmoves.osk",
         "tails": "tails.osk",
         "actors": "actors.osk actors_npc.osk actors_npc_tex.osk actors_static.osk actors_static_tex.osk",
-        "player": "player_anims.osk player_skin.osk player_moves.osk arrows.osk combatsnd.osk",
+        "player": "player_anims.osk player_skin.osk player_moves.osk arrows.osk bows.osk combatsnd.osk",
         "meshes": "meshes.osk textures.osk",
+        "waters": "cellwater.osk",
         "lodblk": "meshes_lodblk.osk",
         "collision": "collision.osk",
         "physics": "physics.osk",
         "navmesh": "navmesh.osk navroute.osk",
         "chargen": "chargen.osk chargen_tex.osk",
         "audio": "sounds.osk music.osk voices.osk soundscape.osk",
-        "doors": "doors.osk",
+        "doors": "doors.osk doors_textures_needed.txt",
         "effects": "emittance.osk snow.osk snow_tex.osk effpal.osk particles.osk particles_tex.osk magicfx.osk magicfx_tex.osk",
         "worldmap": "worldmap.osk",
         "lodsnow": "lodsnow.osk",
@@ -509,9 +566,6 @@ class Converter:
         self.publish("interiors.osk")
         self.run(W, "--lang", L, "--data", D, "--land-hide", self.o("landhide.osk.tmp"))
         self.publish("landhide.osk")
-        self.run(W, "--cell-water", self.o("cellwater.osk.tmp"), "--paks",
-                 self.o("worlds.osk") + "," + self.o("world_tamriel.osk"))
-        self.publish("cellwater.osk")
         self.run(W, "--lang", L, "--data", D, "--lights", self.o("lights.osk.tmp"))
         self.publish("lights.osk")
 
@@ -523,6 +577,12 @@ class Converter:
             self.echo("meshes.osk missing: run the meshes stage first")
             raise StageFail(1)
         self.world_passes()
+
+    def stage_waters(self): # (a stage of its own: an install from before the placed waters makes only this file)
+        self.run(self.t("osk-world"), "--cell-water", self.o("cellwater.osk.tmp"), "--paks",
+                 ",".join(self.o(p) for p in ("worlds.osk", "world_tamriel.osk", "interiors.osk")),
+                 "--variants", self.o("mesh_variants.txt"), "--mesh-pak", self.o("meshes.osk"))
+        self.publish("cellwater.osk")
 
     def stage_anims(self):
         A = self.data + "/Skyrim - Animations.bsa"
@@ -539,9 +599,45 @@ class Converter:
         self.run(self.t("osk-anim"), "fpcam", A, self.o("fpcam.osk.tmp"))
         self.publish("fpcam.osk")
 
+    def stage_horses(self): # (a stage of its own: an install that lacks only this file makes only this file)
+        A, S = self.data + "/Skyrim - Animations.bsa", self.scratch("horses")
+        self.run(self.t("osk-anim"), "convert", A, S + "/ride.osk", self.o("logs/horses_report.md"), self.lists + "/horses.txt")
+        self.run(self.t("osk-anim"), "convert", self.data + "/Update.bsa", S + "/fight.osk", self.o("logs/horses_fight_report.md"),
+                 self.lists + "/horses_fight.txt", "--base", A)
+        merge_paks(self.o("horses.osk.tmp"), [S + "/ride.osk", S + "/fight.osk"])
+        self.publish("horses.osk")
+        self.rmtree(S)
+
+    def stage_werewolf(self): # (a stage of its own: an install that lacks only this file makes only this file)
+        S = self.scratch("werewolf")
+        self.run(self.t("osk-anim"), "convert", self.data + "/Skyrim - Animations.bsa", S + "/clips.osk",
+                 self.o("logs/werewolf_report.md"), self.lists + "/werewolf.txt")
+        # the fur that comes through while he changes, with its material's animation
+        self.run(self.t("osk-skin"), "--outdir", S, "--data", self.data, "--anims", self.o("anims.osk"), "--matanim", "--out", S + "/fur.osk",
+                 "meshes/effects/fxwerewolftransitionskin.nif")
+        merge_paks(self.o("werewolf.osk.tmp"), [S + "/clips.osk", S + "/fur.osk"])
+        self.publish("werewolf.osk")
+        self.rmtree(S)
+
+    def stage_killmoves(self): # (a stage of its own: an install that lacks only this file makes only this file)
+        S = self.scratch("killmoves")
+        self.run(self.t("osk-anim"), "convert", self.data + "/Skyrim - Animations.bsa", S + "/clips.osk",
+                 self.o("logs/killmoves_report.md"), self.lists + "/killmoves.txt")
+        cams = [a + b for a in ("playeractioncam01", "playeractioncam02", "playerfacecam01") for b in "rl"]
+        cams += [s + c for s in "rl" for c in ("sidecam01", "sidecam02", "sidebackcam01", "sidebackcam02")]
+        cams += ["killcam_frontsidecloseup", "killcam_frontsidefara", "killcam_leftsidecloseupa", "killcam_leftsidefara",
+                 "killcam_rightsidefara", "killcam_1hmkillmoveshortb"]
+        cams += ["dragonkillcam" + a + "01" + b for a in "abcd" for b in "rl"] + ["killcam_dragonrodeostab"]
+        cams += ["playerdeathcam01", "playerdeathcam02", "playerdeathcam03"] # (the player's own death)
+        cams += ["projectilecam01", "bulletflybycam01", "base", "baseleft"] # (an arrow's flight, and whom it struck)
+        self.run(self.t("osk-anim"), "killcam", self.data + "/Skyrim - Meshes.bsa", S + "/cams.osk", *cams)
+        merge_paks(self.o("killmoves.osk.tmp"), [S + "/clips.osk", S + "/cams.osk"])
+        self.publish("killmoves.osk")
+        self.rmtree(S)
+
     def stage_tails(self): # (a stage of its own: an install that lacks only this file makes only this file)
         self.run(self.t("osk-anim"), "tails", self.data + "/Skyrim - Animations.bsa", self.o("tails.osk.tmp"), self.o("anims.osk"),
-                 self.o("anims_turn.osk"))
+                 self.o("anims_turn.osk"), self.o("horses.osk"))
         self.publish("tails.osk")
 
     def stage_actors(self):
@@ -557,6 +653,7 @@ class Converter:
         S = self.scratch("actors_npc")
         self.echo("+ osk-skin actors_meshes_needed.txt")
         rc = self.call([self.t("osk-skin"), "--outdir", S, "--data", D, "--list", self.o("actors_meshes_needed.txt"),
+                        "--variants", self.o("actors_variants.txt"),
                         "--anims", self.o("anims.osk"), "--out", self.o("actors_npc.osk.tmp"), "--report",
                         self.o("actors_npc_report"), "--lip"] + self.th)  # issue 4: FaceGen jaws for lip sync
         if rc != 0:
@@ -571,6 +668,7 @@ class Converter:
         # weapons and shields people carry
         S = self.scratch("actors_static")
         self.run(self.t("osk-mesh"), "--outdir", S, "--data", D, "--list", self.o("actors_static_needed.txt"),
+                 "--variants", self.o("actors_variants.txt"),
                  "--out", self.o("actors_static.osk.tmp"), "--textures", "--tex-out", self.o("actors_static_tex.osk.tmp"),
                  *self.th)
         self.publish("actors_static.osk")
@@ -589,7 +687,16 @@ class Converter:
                  self.o("player_skin.osk.tmp"), "--report", self.o("player_skin_report"))
         shutil.copyfile(S + "/actors_textures_referenced.txt", self.o("player_textures_referenced.txt"))
         self.run(self.t("osk-mesh"), "--outdir", S, "--data", D, "--list", self.lists + "/player_arrows.txt", "--out",
-                 self.o("arrows.osk.tmp"))
+                 S + "/arrows.osk")
+        # quivers whose arrows run out (the same models as in meshes.osk, their arrows apart)
+        self.run(self.t("osk-mesh"), "--outdir", S + "/quivers", "--data", D, "--list", self.lists + "/player_quivers.txt",
+                 "--quivers", "--out", S + "/quivers.osk")
+        merge_paks(self.o("arrows.osk.tmp"), [S + "/arrows.osk", S + "/quivers.osk"])
+        # bows that bend: their skeletons and clips, and the bows skinned (textures: those of the rigid ones)
+        self.run(self.t("osk-anim"), "convert", A, S + "/bow_anims.osk", S + "/bows_report.md", self.lists + "/player_bows_anims.txt")
+        self.run(self.t("osk-skin"), "--outdir", S + "/bows", "--data", D, "--list", self.lists + "/player_bows.txt", "--bows", "--out",
+                 S + "/bow_skins.osk")
+        merge_paks(self.o("bows.osk.tmp"), [S + "/bow_anims.osk", S + "/bow_skins.osk"])
         try:
             with open(S + "/textures_referenced.txt", "rb") as src, \
                     open(self.o("player_textures_referenced.txt"), "ab") as dst:
@@ -597,14 +704,15 @@ class Converter:
         except OSError:
             pass
         self.run(self.t("osk-combatsnd"), "--data", D, "--out", self.o("combatsnd.osk"))
-        for n in ("player_anims.osk", "player_moves.osk", "player_skin.osk", "arrows.osk"):
+        for n in ("player_anims.osk", "player_moves.osk", "player_skin.osk", "arrows.osk", "bows.osk"):
             self.publish(n)
         self.rmtree(S)
 
     def stage_meshes(self):
         T = []
         for name in ("textures_needed.txt", "worlds_textures_needed.txt", "interiors_textures_needed.txt",
-                     "env_textures_needed.txt", "actors_textures_referenced.txt", "player_textures_referenced.txt"):
+                     "env_textures_needed.txt", "actors_textures_referenced.txt", "player_textures_referenced.txt",
+                     "doors_textures_needed.txt"):
             if os.path.isfile(self.o(name)):
                 T += ["--tex-list", self.o(name)]
         self.run(self.t("osk-mesh"), "--outdir", self.out, "--data", self.data, "--variants",
@@ -633,7 +741,11 @@ class Converter:
         self.publish("collision.osk")
 
     def stage_physics(self):
-        self.run(self.t("osk-physics"), "--data", self.data, *self.mesh_lists(), "--out", self.o("physics.osk.tmp"), *self.th)
+        S = self.scratch("physics")
+        self.run(self.t("osk-uirec"), "--lang", self.lang, "--data", self.data, "--out", S + "/ui.osk", "--models", S + "/items.txt")
+        self.run(self.t("osk-physics"), "--data", self.data, *self.mesh_lists(), "--list", S + "/items.txt", "--out",
+                 self.o("physics.osk.tmp"), *self.th)
+        self.rmtree(S)
         self.publish("physics.osk")
 
     def stage_navmesh(self):
@@ -688,7 +800,7 @@ class Converter:
 
     def stage_doors(self):
         self.run(self.t("osk-doors"), "--data", self.data, "--variants", self.o("mesh_variants.txt"), "--out",
-                 self.o("doors.osk.tmp"))
+                 self.o("doors.osk.tmp"), "--textures-needed", self.o("doors_textures_needed.txt"))
         self.publish("doors.osk")
 
     def stage_effects(self):
@@ -697,7 +809,9 @@ class Converter:
         self.publish("emittance.osk")
         self.run(self.t("osk-snow"), "--data", D, "--out", self.o("snow.osk.tmp"))
         self.publish("snow.osk")
-        self.write_lines(S + "/snow_tex.txt", ["textures/effects/projectednoise.dds"])
+        # (and the blood on the screen: engine/app/app_flash.inc.h)
+        self.write_lines(S + "/snow_tex.txt", ["textures/effects/projectednoise.dds", "textures/blood/screenbloodalpha01opt.dds",
+                                               "textures/blood/screenbloodcolor01opt.dds"])
         self.run(self.t("osk-tex"), "--outdir", S, "--data", D, "--list", S + "/snow_tex.txt", "--out",
                  self.o("snow_tex.osk.tmp"))
         self.publish("snow_tex.osk")
@@ -710,7 +824,7 @@ class Converter:
               "effects/impacteffects/bloodsprayimpact01.nif", "effects/impacteffects/bloodsprayalduinimpact.nif",
               "effects/impacteffects/bloodspraylargeimpact01.nif", "effects/bloodspraydecap01.nif"]
         self.run(self.t("osk-particles"), "--data", D, "--out", self.o("particles.osk.tmp"), "--magic-art",
-                 S + "/magic_models.txt", "--placed", S + "/placed_models.txt", S + "/placed.osk", *[a for m in fx for a in ("--mesh", m)])
+                 S + "/magic_models.txt", "--shader-textures", S + "/shader_tex.txt", "--shader-bakes", S + "/shader_bakes.osk", "--placed", S + "/placed_models.txt", S + "/placed.osk", *[a for m in fx for a in ("--mesh", m)])
         self.publish("particles.osk")
         if not os.path.isfile(self.o("particles_textures_needed.txt")):
             self.echo("osk-particles wrote no texture list")
@@ -727,15 +841,29 @@ class Converter:
                      self.o("meshes.osk"), stdout=f)
         art = self.read_lines(S + "/magic_models.txt") + ["meshes/" + m for m in fx]
         self.write_lines(S + "/magicfx.txt", art + sorted(set(self.read_lines(M + "/placed_new.raw")) - set(art)))
-        self.run(self.t("osk-mesh"), "--outdir", M, "--data", D, "--list", S + "/magicfx.txt", "--out",
+        self.run(self.t("osk-mesh"), "--outdir", M, "--data", D, "--list", S + "/magicfx.txt", "--balls", "--out",
                  M + "/magicfx.osk", *self.th)
-        merge_paks(self.o("magicfx.osk.tmp"), [M + "/magicfx.osk", S + "/placed.osk"])
+        # what a spell holds in the hand, with all its states (osk/castart.h)
+        self.run(self.t("osk-castart"), "--data", D, "--list", S + "/magic_models.txt", "--out", M + "/castart.osk")
+        # what scripts make a body's own model do, and the bones their visual effects hang on (osk/bodyfx.h). Alduin's
+        # skeleton is on nobody's list of clothes: his death puts it on him
+        self.write_lines(M + "/worn.txt", ["meshes/actors/dragon/character assets/alduinunderskin.nif"])
+        W = self.scratch("effects_worn")
+        self.run(self.t("osk-skin"), "--outdir", W, "--data", D, "--list", M + "/worn.txt", "--anims", self.o("anims.osk"), "--out", M + "/worn.osk", *self.th)
+        self.write_lines(M + "/bodies.txt", self.read_lines(self.o("actors_meshes_needed.txt")) + self.read_lines(M + "/worn.txt"))
+        self.run(self.t("osk-bodyfx"), "--data", D, "--bodies", M + "/bodies.txt", "--variants", self.o("actors_variants.txt"),
+                 "--arts", S + "/magic_models.txt", "--out", M + "/bodyfx.osk")
+        merge_paks(self.o("magicfx.osk.tmp"), [M + "/magicfx.osk", S + "/placed.osk", M + "/castart.osk", M + "/worn.osk", M + "/bodyfx.osk"])
+        # ... and of what spells and enchantments lay over bodies and weapons (EFSH)
+        self.write_lines(M + "/tex_all.txt", sorted(set(self.read_lines(M + "/textures_referenced.txt")) | set(self.read_lines(S + "/shader_tex.txt")) | set(self.read_lines(W + "/actors_textures_referenced.txt"))))
+        self.rmtree(W)
         with open(M + "/tex_new.raw", "wb") as f:
-            self.run(sys.executable, "-I", "-X", "utf8", ROOT + "/scripts/pak_missing.py", M + "/textures_referenced.txt",
+            self.run(sys.executable, "-I", "-X", "utf8", ROOT + "/scripts/pak_missing.py", M + "/tex_all.txt",
                      self.o("textures.osk"), self.o("particles_tex.osk"), stdout=f)
         self.write_lines(M + "/tex_new.txt", self.read_lines(M + "/tex_new.raw"))  # LF ends (Windows prints CRLF)
         self.run(self.t("osk-tex"), "--outdir", M, "--data", D, "--list", M + "/tex_new.txt", "--out",
-                 self.o("magicfx_tex.osk.tmp"), *self.th)
+                 M + "/magicfx_tex.osk", *self.th)
+        merge_paks(self.o("magicfx_tex.osk.tmp"), [M + "/magicfx_tex.osk", S + "/shader_bakes.osk"])  # ... and their flames (osk/efsh_bake.h)
         self.publish("magicfx.osk")
         self.publish("magicfx_tex.osk")
         self.rmtree(S)
@@ -744,11 +872,11 @@ class Converter:
         S, D = self.scratch("ui"), self.data
         # the baked HUD, system menus and race menu, and the game's own menu movies (packed: the game reads NAME.oswz
         # first)
-        self.run(self.t("osk-hud"), "bake", D, self.o("hud.osk.tmp"))
+        self.run(self.t("osk-hud"), "bake", D, self.o("hud.osk.tmp"), "--lang", self.lang)
         self.publish("hud.osk")
-        self.run(self.t("osk-hud"), "bake-menus", D, self.o("menus.osk.tmp"))
+        self.run(self.t("osk-hud"), "bake-menus", D, self.o("menus.osk.tmp"), "--lang", self.lang)
         self.publish("menus.osk")
-        self.run(self.t("osk-hud"), "bake-racemenu", D, self.o("racemenu.osk.tmp"))
+        self.run(self.t("osk-hud"), "bake-racemenu", D, self.o("racemenu.osk.tmp"), "--lang", self.lang)
         self.publish("racemenu.osk")
         # the movies are interface/NAME.swf or interface/exported/NAME.gfx, in the archive or as loose files (those win)
         with open(S + "/bsa_interface.txt", "wb") as f:
@@ -773,7 +901,7 @@ class Converter:
             if m == "book":
                 fonts = ["$SkyrimBooks=18,34", "$HandwrittenFont=18,30", "$DaedricFont=18,34", "$DragonFont=18,34",
                          "$DwemerFont=18", "$FalmerFont=18", "$MageScriptFont=18", "$SkyrimBooks_UnreadableFont=18"]
-            self.run(self.t("osk-hud"), "swf", D, mv, S + "/" + m + ".oswf", *fonts)
+            self.run(self.t("osk-hud"), "swf", D, mv, S + "/" + m + ".oswf", *fonts, "--lang", self.lang)
         self.run(self.t("osk-oswz"), S, *sorted(glob.glob(glob.escape(S) + "/*.oswf")))
         for m in UI_MOVIES:
             for ext in (".oswf", ".oswz"):
@@ -800,7 +928,8 @@ class Converter:
                                               if line.startswith("screen ")])
         self.write_lines(S + "/lock.txt", ["meshes/interface/lockpicking/lockpick01.nif",
                                            "meshes/interface/lockpicking/lockpicklock01.nif",
-                                           "meshes/interface/lockpicking/lockpickshiv01.nif"])
+                                           "meshes/interface/lockpicking/lockpickshiv01.nif",
+                                           "meshes/interface/lockpicking/lockpickskeletonkey01.nif"])
         self.menu_pak("menu_meshes.osk", "menu_textures.osk", S + "/menu_missing.txt", "--node-pose-list",
                       S + "/screens.txt", only_new=True)
         self.menu_pak("menu_lock.osk", "menu_lock_tex.osk", S + "/lock.txt")
@@ -1091,8 +1220,10 @@ def main(argv):
             previous_lang = f.read().strip() or "English"
     except OSError:
         previous_lang = "English"
-    if previous_lang.lower() != lang.lower():
-        say(f"convert_all: language changed from {previous_lang} to {lang}; completed stages will be rebuilt")
+    # "German 2": since 1.1 every text is UTF-8 and the menus' own labels are in the language too; before, only English came out right
+    lang_mark = lang if lang.lower() == "english" else lang + " 2"
+    if previous_lang.lower() != lang_mark.lower():
+        say(f"convert_all: language changed from {previous_lang} to {lang_mark}; completed stages will be rebuilt")
         for s in STAGES:
             try:
                 os.remove(os.path.join(stages_dir, s + ".done"))
@@ -1103,7 +1234,7 @@ def main(argv):
         except OSError:
             pass
     with open(os.path.join(stages_dir, "language.tmp"), "w", newline="\n") as f:
-        f.write(lang + "\n")
+        f.write(lang_mark + "\n")
     replace(os.path.join(stages_dir, "language.tmp"), os.path.join(stages_dir, "language"))
     t0 = time.time()
 
@@ -1138,6 +1269,9 @@ def main(argv):
             m.write("converters " + converters_id + "\n")
             m.write(f"skyrim_esm_bytes {esm_bytes}\n")
             m.write("complete " + ("yes" if complete else "no") + "\n")
+            for s in STAGES:  # the game compares them with what it reads (engine/app/data_check.c)
+                if done(s) and s not in OPTIONAL_STAGES:
+                    m.write(f"format {s} {stage_format_done(os.path.join(stages_dir, s + '.done'))}\n")
             for f in sorted(files):
                 m.write(f"file {f} {files[f]}\n")
         replace(tmp, os.path.join(out, "opensk_manifest.txt"))
@@ -1154,11 +1288,16 @@ def main(argv):
         if s in ("lodsnow", "textail", "relayout") and ran & {"world", "world2", "meshes", "collision", "actors", "lodblk"}:
             if s != "lodsnow" or ("meshes" in ran or "lodblk" in ran):
                 redo.add(s)
+        # textures.osk holds what only a door's or a lit thing's own pieces wear
+        if s == "meshes" and "doors" in ran:
+            redo.add(s)
         # people's lower-detail levels are made from their meshes
         if s == "actorlod" and ran & {"actors", "player"}:
             redo.add(s)
         # the alpha table records where each mesh is in the paks the game reads it from
         if s == "atsolid" and ran & {"env", "actors", "player", "meshes", "lodblk", "effects", "ui", "relayout"}:
+            redo.add(s)
+        if s == "waters" and ran & {"world", "world2", "meshes"}:
             redo.add(s)
         i += 1
         say(f"@@ STAGE {i} {n} {s} {STAGE_DESC[s]}")

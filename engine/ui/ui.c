@@ -1,14 +1,17 @@
 /* Menus: state machine, navigation and text rendering. See ui.h. Owner: U1. */
 #include "ui/ui.h"
 
+#include <osk/utf8.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
+#include "core/say.h"
 #include "game/settings.h"
 #include "game/skills.h"
 #include "quest/quest.h"
+#include "ui/ui_data.h"
 #include "ui/ui_internal.h"
 #include "ui/ui_swf_int.h"
 #include "ui/menu_art.h"
@@ -80,10 +83,8 @@ static struct {
     f32 map_center[2];
     int map_follow, map_all;
     OskUiScreen inv_back; /* I1: where the inventory / container screens return to (NONE = game) */
-    /* Credits & Tutorial/Help screens */
+    /* Credits */
     f32 credits_y;
-    u32 tutorial_topic;
-    int tutorial_scroll;
     /* QuantityMenu popup */
     struct {
         int active;
@@ -119,20 +120,21 @@ const char *osk_ui_controls_action_name(int action) {
     return (action >= 0 && action < OSK_ACT_COUNT) ? k_action_names[action] : "";
 }
 
+/* Frames of the menu's button pictures. Its PlayStation 3 has L1 and L2 and no pictures of the direction pad: the
+ * keyboard's keys are what is written on the Vita. */
 const char *osk_ui_controls_button_name(u32 vita_btn) {
     switch (vita_btn) {
-    case OSK_BTN_CROSS:    return "PS3_A";
     case OSK_BTN_CIRCLE:   return "PS3_B";
     case OSK_BTN_SQUARE:   return "PS3_X";
     case OSK_BTN_TRIANGLE: return "PS3_Y";
-    case OSK_BTN_L:        return "PS3_LB";
-    case OSK_BTN_R:        return "PS3_RB";
+    case OSK_BTN_L:        return "L";
+    case OSK_BTN_R:        return "R";
     case OSK_BTN_START:    return "PS3_Start";
     case OSK_BTN_SELECT:   return "PS3_Back";
-    case OSK_BTN_UP:       return "PS3_UP";
-    case OSK_BTN_DOWN:     return "PS3_UD";
-    case OSK_BTN_LEFT:     return "PS3_LR";
-    case OSK_BTN_RIGHT:    return "PS3_RIGHT";
+    case OSK_BTN_UP:       return "Up";
+    case OSK_BTN_DOWN:     return "Down";
+    case OSK_BTN_LEFT:     return "Left";
+    case OSK_BTN_RIGHT:    return "Right";
     default:               return "PS3_A";
     }
 }
@@ -247,7 +249,7 @@ void ui_quantity_draw(const OskUiDraw *d) {
     d->text(d->user, x + 24, y0 + 6 * LH, C_DIM, "$; +-1   L/R JUMP   ~ OK   } CANCEL");
 }
 
-/* ---- CreditsMenu & TutorialMenu / Journal Help Topics ---- */
+/* ---- CreditsMenu ---- */
 static const char *const k_credits[] = {
     "O P E N S K   V I T A",
     "",
@@ -272,61 +274,9 @@ static const char *const k_credits[] = {
     "THANK YOU FOR PLAYING!",
 };
 
-typedef struct TutorialTopic {
-    const char *title;
-    const char *body;
-} TutorialTopic;
-
-static const TutorialTopic k_tutorials[] = {
-    {"CONTROLS",
-     "LEFT STICK: MOVE   RIGHT STICK: LOOK\n"
-     "CROSS: ACTIVATE   TRIANGLE: JUMP   CIRCLE: SPRINT\n"
-     "SQUARE: READY WEAPON   L/R: BLOCK & ATTACK\n"
-     "SELECT: TWEEN MENU   START: JOURNAL & SYSTEM\n"
-     "D-PAD DOWN: SNEAK   D-PAD LEFT: TOGGLE VIEW\n"
-     "REBIND ANY BUTTON IN SYSTEM > CONTROLS."},
-    {"COMBAT & STEALTH",
-     "HOLD R FOR POWER ATTACKS THAT STAGGER FOES.\n"
-     "TIME L BLOCKS TO BASH ENEMIES OFF BALANCE.\n"
-     "CROUCH WITH SNEAK FOR CRITICAL SNEAK ATTACKS.\n"
-     "NOISE DEPENDS ON ARMOR WEIGHT AND MOVEMENT SPEED."},
-    {"MAGIC & SHOUTS",
-     "EQUIP SPELLS TO LEFT OR RIGHT HAND IN MAGIC MENU.\n"
-     "DUAL-CASTING AMPLIFIES SPELL MAGNITUDE & DURATION.\n"
-     "UNLOCK DRAGON SHOUT WORDS USING DRAGON SOULS.\n"
-     "HOLD SHOUT LONGER TO UNLEASH ALL THREE WORDS."},
-    {"CRAFTING & ENCHANTING",
-     "FORGES CREATE GEAR; GRINDSTONES & WORKBENCHES TEMPER.\n"
-     "ALCHEMY LABS COMBINE 2-3 INGREDIENTS INTO POTIONS.\n"
-     "ARCANE ENCHANTERS DISENCHANT & ENCHANT WITH SOUL GEMS.\n"
-     "STAFF ENCHANTERS BIND SPELLS INTO UNENCHANTED STAFFS."},
-    {"LOCKPICKING & CRIME",
-     "ROTATE THE PICK WITH LEFT STICK TO FIND THE SWEET SPOT.\n"
-     "TURN THE LOCK WITH RIGHT STICK OR R. STOP IF IT SHAKES.\n"
-     "HOLD BOUNTIES CAN BE PAID OFF OR SERVED IN JAIL."},
-    {"BARTER, GIFTS & SPEECH",
-     "SPEECH SKILL AND PERKS IMPROVE BUY AND SELL PRICES.\n"
-     "PERSUADE, INTIMIDATE, OR BRIBE IN DIALOGUE CHECKS.\n"
-     "GIVE GIFTS TO FOLLOWERS, SPOUSES, AND CHILDREN."},
-    {"SAVING & AUTOSAVES",
-     "UP TO 64 MANUAL SAVES, 1 QUICKSAVE, AND 3 ROTATING AUTOSAVES.\n"
-     "CONFIGURE AUTOSAVE ON REST, WAIT, TRAVEL, AND MENU\n"
-     "IN SYSTEM > SETTINGS > GAMEPLAY."}
-};
-
-u32 osk_ui_tutorial_count(void) { return (u32)OSK_ARRAY_COUNT(k_tutorials); }
-const char *osk_ui_tutorial_title(u32 i) { return i < OSK_ARRAY_COUNT(k_tutorials) ? k_tutorials[i].title : ""; }
-const char *osk_ui_tutorial_body(u32 i) { return i < OSK_ARRAY_COUNT(k_tutorials) ? k_tutorials[i].body : ""; }
-
 void osk_ui_open_credits(void) {
     U.credits_y = 0.0f;
     osk_ui_open(OSK_UI_CREDITS);
-}
-
-void osk_ui_open_tutorial(u32 topic_index) {
-    U.tutorial_topic = topic_index < OSK_ARRAY_COUNT(k_tutorials) ? topic_index : 0;
-    U.tutorial_scroll = 0;
-    osk_ui_open(OSK_UI_TUTORIAL);
 }
 
 /* ------------------------------------------------------------------ helpers */
@@ -338,10 +288,11 @@ void osk_ui_sanitize(char *dst, u32 cap, const char *src) {
         if (c == ',') c = '.';
         else if (c == '\'') c = '`';
         else if (c == ';') c = ':';           /* ';' is the d-pad-right glyph */
-        else if ((unsigned char)c < 32 || (unsigned char)c > 126) c = ' ';
+        else if ((unsigned char)c < 32 || c == 127) c = ' '; /* (the letters beyond ASCII are UTF-8) */
         dst[n++] = c;
     }
     dst[n] = 0;
+    osk_utf8_trim(dst);
 }
 
 static void textf(const OskUiDraw *d, int x, int y, u32 rgba, const char *fmt, ...) __attribute__((format(printf, 5, 6)));
@@ -389,13 +340,14 @@ static void fmt_clock(char *out, size_t cap, f32 hour, u32 day) {
 void osk_ui_location_label(char *out, size_t cap, const OskUiContext *c) {
     f32 dist = 0;
     const OskUiMarker *m = c->interior_cell ? NULL : osk_ui_map_nearest(c->player_pos, c->world_form, 0, &dist);
-    if (c->interior_cell) snprintf(out, cap, "INTERIOR %08X", (unsigned)c->interior_cell);
+    if (c->place && c->place[0]) snprintf(out, cap, "%s", c->place);
     else if (m && dist < 12000.f) snprintf(out, cap, "%s", m->at.name);
-    else snprintf(out, cap, "CELL %d %d", (int)floorf(c->player_pos[0] / 4096.f), (int)floorf(c->player_pos[1] / 4096.f));
+    else snprintf(out, cap, "Skyrim"); /* the wilds, as the original names a save there */
 }
 
 /* ------------------------------------------------------------------ state */
 void osk_ui_init(void) {
+    osk_say = ui_say;
     memset(&U, 0, sizeof U);
     U.settings.timescale = 20.f;
     U.settings.hud = 0; /* T-HUD: the original has no debug overlay (Settings > DEBUG HUD turns it on) */
@@ -432,7 +384,7 @@ int osk_ui_over_world(void) {
     switch (U.screen) {
     case OSK_UI_NONE: case OSK_UI_TITLE: case OSK_UI_CREDITS: return 0;
     /* these open from the title screen too */
-    case OSK_UI_SAVE: case OSK_UI_LOAD: case OSK_UI_SETTINGS: case OSK_UI_CONFIRM_QUIT: case OSK_UI_TUTORIAL: return U.root != OSK_UI_TITLE;
+    case OSK_UI_SAVE: case OSK_UI_LOAD: case OSK_UI_SETTINGS: case OSK_UI_CONFIRM_QUIT: return U.root != OSK_UI_TITLE;
     /* only ever in a game. U.root says nothing here: it is the menu last gone through, which after New Game or Continue
      * is still the title (Favorites, waiting, books, locks ... open straight from the game) */
     default: return 1;
@@ -443,12 +395,13 @@ int osk_ui_active(void) { return U.screen != OSK_UI_NONE || osk_ui_box_active() 
 static void (*s_notice)(const char *);
 void osk_ui_set_notice(void (*fn)(const char *)) { s_notice = fn; }
 void osk_ui_notice(const char *text) {
+    text = ui_say(text);
     if (s_notice) s_notice(text);
     else osk_ui_message(text, 3.f);
 }
 
 void osk_ui_message(const char *msg, f32 seconds) {
-    osk_ui_sanitize(U.msg, sizeof U.msg, msg);
+    osk_ui_sanitize(U.msg, sizeof U.msg, ui_say(msg));
     U.msg_t = seconds;
 }
 
@@ -574,15 +527,6 @@ OskUiEvent osk_ui_update(const OskInput *in, const OskUiContext *c, f32 dt) {
         const f32 max_y = (f32)(OSK_ARRAY_COUNT(k_credits) * LH + 280);
         if (U.credits_y < 0.0f) U.credits_y = 0.0f;
         if (U.credits_y > max_y || (pressed & (OSK_BTN_CIRCLE | OSK_BTN_START | OSK_BTN_CROSS))) {
-            enter(U.root == OSK_UI_TITLE ? OSK_UI_TITLE : OSK_UI_PAUSE);
-        }
-        return ev;
-    }
-    if (U.screen == OSK_UI_TUTORIAL) {
-        const u32 nt = (u32)OSK_ARRAY_COUNT(k_tutorials);
-        if (pressed & OSK_BTN_UP) U.tutorial_topic = (U.tutorial_topic + nt - 1u) % nt;
-        if (pressed & OSK_BTN_DOWN) U.tutorial_topic = (U.tutorial_topic + 1u) % nt;
-        if (pressed & (OSK_BTN_CIRCLE | OSK_BTN_START)) {
             enter(U.root == OSK_UI_TITLE ? OSK_UI_TITLE : OSK_UI_PAUSE);
         }
         return ev;
@@ -1144,30 +1088,6 @@ void osk_ui_draw(const OskUiDraw *d, const OskUiContext *c) {
         d->text(d->user, 220, 504, C_DIM, "@& SPEED   ~ / } EXIT CREDITS");
         break;
     }
-    case OSK_UI_TUTORIAL: {
-        const int x = 60, y0 = 40, cols = 70, rows = 25;
-        panel(d, x, y0, cols, rows, 2);
-        textf(d, x + (cols * GW - 16 * GW) / 2, y0 + LH, C_TITLE, "HELP & TUTORIALS");
-        const u32 nt = (u32)OSK_ARRAY_COUNT(k_tutorials);
-        for (u32 i = 0; i < nt; i++) {
-            item(d, x + 20, y0 + (int)(3 + i) * LH, 22, i == U.tutorial_topic, 1, k_tutorials[i].title);
-        }
-        const TutorialTopic *tp = &k_tutorials[U.tutorial_topic < nt ? U.tutorial_topic : 0];
-        textf(d, x + 300, y0 + 3 * LH, C_GOLD, "%s", tp->title);
-        const char *p = tp->body;
-        int ly = y0 + 5 * LH;
-        while (*p && ly < y0 + (rows - 2) * LH) {
-            char line[64];
-            u32 ln = 0;
-            while (*p && *p != '\n' && ln + 1 < sizeof line) line[ln++] = *p++;
-            if (*p == '\n') p++;
-            line[ln] = '\0';
-            d->text(d->user, x + 300, ly, C_WHITE, line);
-            ly += LH + 4;
-        }
-        textf(d, x + 20, y0 + (rows - 1) * LH - 4, C_DIM, "@& TOPIC   } BACK");
-        break;
-    }
     case OSK_UI_CONFIRM_QUIT: {
         static const char *yn[2] = {"NO - KEEP PLAYING", "YES - QUIT TO TITLE"};
         draw_list_menu(d, "QUIT TO TITLE?", yn, 2, U.m[OSK_UI_CONFIRM_QUIT].sel, NULL, "UNSAVED PROGRESS WILL BE LOST");
@@ -1221,6 +1141,7 @@ int osk_ui_settings_from_image(const void *data, u32 size) {
     if (!(s.effects_volume >= 0.f && s.effects_volume <= 1.f)) s.effects_volume = 1.f;
     if (!(s.voice_volume >= 0.f && s.voice_volume <= 1.f)) s.voice_volume = 1.f;
     s.dialogue_font_scale = dialogue_scale(s.dialogue_font_scale);
+    if (!(s.fov >= OSK_FOV_MIN && s.fov <= OSK_FOV_MAX)) s.fov = 0.f;
     if (s.quantity_threshold < 2) s.quantity_threshold = 5;
     if (s.autosave_minutes < 1 || s.autosave_minutes > 1440) s.autosave_minutes = 15;
     {

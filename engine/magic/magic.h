@@ -12,7 +12,7 @@
  *  - Effects (MGEF archetypes): value modifiers on health/magicka/stamina (detrimental = damage, reduced by the
  *    target's resistance; restore otherwise), dual value modifiers (second AV * weight), taper (lingering damage =
  *    magnitude * taper weight over taper duration: Skyrim's "burn"), Light (point light on the caster for the
- *    duration), Stagger (hit event with magnitude + push for the app). All 47 archetypes of TESV.exe's table are handled;
+ *    duration), Stagger (hit event with magnitude: they stagger where they stand). All 47 archetypes of TESV.exe's table are handled;
  *    those that change the world (disarm, lock, summon, forms, ...) reach the app as an OskMagicSpecialEvent.
  *  - Conditions: the MGEF / SPEL conditions Skyrim.esm uses on spell effects are compiled into a gate per effect
  *    (magic_data.c: perk, health below, chance, creature type, player, interior); an effect whose conditions are not in
@@ -20,7 +20,7 @@
  *  - Dual casting (checked in TESV.exe): cost * fMagicDualCastingCostMult; fMagicDualCastingEffectivenessBase multiplies
  *    the magnitude of effects flagged "power affects magnitude" and the duration of those flagged "power affects
  *    duration"; fMagicDualCastingTimeMult scales the charge time.
- *  - Cost: SPIT base cost (CK-computed; the auto-calc formula osk_magic_effect_cost reproduces 216/300 stored costs) *
+ *  - Cost: sum of the effects' costs (osk_magic_effect_cost), SPIT's only when set by hand (TESV.exe 0x406ef0), *
  *    (1 - (skill * fMagicCasterPCSkillCostBase) ^ fMagicPCSkillCostScale), GMSTs 0.0025 / 0.65 from Skyrim.esm.
  *  - Resistance: damage * (1 - min(resist, max)/100) * (1 - min(magic resist, max)/100), max = fPlayerMaxResistance
  *    [ENGINE 85, not in Skyrim.esm].
@@ -30,7 +30,9 @@
 #define OSK_MAGIC_H
 
 #include "combat/combat.h"
+#include <osk/records_ext.h>
 #include <osk/records_magic.h>
+#include <osk/utf8.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -73,7 +75,6 @@ typedef struct OskMagicGmst {
     f32 skill_cost_base;     /* fMagicCasterPCSkillCostBase 0.0025 */
     f32 skill_cost_scale;    /* fMagicPCSkillCostScale 0.65 */
     f32 max_resist;          /* fPlayerMaxResistance [ENGINE 85] */
-    f32 knockback_time;      /* fKnockbackTime 0.3 */
     f32 light_forward, light_side, light_height; /* fMagicLightForwardOffset 13, SideOffset -28, HeightOffset -60 */
     f32 magicka_regen_delay; /* fDamagedMagickaRegenDelay 0.5 (regen pause while casting) */
     f32 dual_cost_mult;      /* fMagicDualCastingCostMult 2.8 */
@@ -94,6 +95,8 @@ typedef struct OskMagicGmst {
     f32 tk_dual_throw;       /* fMagicTelekinesisDualCastThrowMult 2 */
     f32 guide_spacing;       /* fMagicGuideSpacing 46 */
     f32 barrier_spacing;     /* fMagicBarrierSpacing 25 */
+    f32 hazard_spacing;      /* fHazardSpacingMult 0.8 */
+    f32 hazard_interval;     /* fHazardMinimumSpawnInterval 0.1 */
     f32 barrier_height;      /* fMagicBarrierHeight 500 */
     f32 grab_range;          /* fMagicGrabActorRange 750 */
     f32 grab_draw_speed;     /* fMagicGrabActorDrawSpeed 100 */
@@ -132,12 +135,27 @@ typedef struct OskMagicProjDef {
     f32 speed, range, gravity, radius, cone_spread, impact_force;
     u32 sound;               /* in-flight SNDR */
     OskMagicLightDef light;
+    /* appended: one that lies where it lands until something comes this near (a rune), and the explosion it ends in */
+    f32 proximity, blast;
+    u32 pad_blast;
+    f32 fade;                /* seconds what stays of it takes to go */
 } OskMagicProjDef;
+
+/* What an impact leaves on what is hit (IPDS -> IPCT -> TXST): a picture, its least and greatest width and height. */
+typedef struct OskMagicMark {
+    u64 texture;             /* osk_path_key, 0 none */
+    f32 w[2];                /* its size, both ways: least, greatest */
+    f32 apart;               /* not where another is this near (OskCsndImpact.mark_near); 0 anywhere */
+    f32 pad;
+    u8 color[3], flags;      /* flags: 8 the whole texture, else one of its four pictures */
+    u32 look;                /* OskCsndImpact.look, 0: goes by the texture */
+} OskMagicMark;
 
 /* Condition gate of an effect (compiled from its CTDAs). need / not: OSK_MTGT_* creature type bits of the target. */
 enum { OSK_MGATE_WITHOUT_PERK = 0x1, /* the perk must be absent (the plain variant of an upgraded effect) */
        OSK_MGATE_NOT_PLAYER = 0x2, OSK_MGATE_INTERIOR = 0x4, OSK_MGATE_EXTERIOR = 0x8, OSK_MGATE_PERSON = 0x10,
-       OSK_MGATE_NOT_PERSON = 0x20 };
+       OSK_MGATE_NOT_PERSON = 0x20,
+       OSK_MGATE_ENEMY = 0x40 }; /* Detect Life / Dead: the effect that shows enemies only */
 typedef struct OskMagicGate {
     u32 perk;                /* PERK of the caster, 0 none */
     u8 health_below;         /* percent of the target's health, 0 none */
@@ -163,19 +181,22 @@ typedef struct OskMagicEffect {
     u32 dual_cast;           /* DUAL */
     OskMagicGate gate;
     u8 keyword_n, from_record; /* from_record: the POWER_* flags are known, so a dual cast follows them exactly */
-    u8 pad_e[2];
+    u8 asks, index;          /* 1 its MGEF, 2 its place in the spell has conditions in 'EFCD': hooks.holds; its number there */
+    f32 xp;                  /* skill experience of one use (concentration: per second), TESV.exe 0x4098a0: the effect's own
+                              * cost (not above a cost set by hand) x MGEF skill usage multiplier */
+    u32 item;                /* the spell, enchantment, potion it is an effect of */
 } OskMagicEffect;
 
 struct OskMagicHazardDef;
 
 typedef struct OskMagicSpell {
     u32 form_id;
-    char name[32];
+    char name[OSK_NAME_LEN];
     u8 type, cast_type, delivery, fx;
     u32 equip;               /* ETYP form (OSK_EQUP_*) */
     u32 flags;
     f32 charge_time;
-    f32 base_cost;           /* SPIT cost (concentration: per second); formula when SPIT is 0 */
+    f32 base_cost;           /* cost (concentration: per second): the sum of the effects' costs, or SPIT's when it is set by hand */
     s16 skill;               /* governing skill actor value of the first applied effect (-1 none) */
     u16 effect_count;
     u32 min_skill;           /* MGEF minimum skill tier (0 Novice, 25 Apprentice, 50 Adept, 75 Expert, 100 Master) */
@@ -188,17 +209,23 @@ typedef struct OskMagicSpell {
      * hand, hit art (self/ward/aura), the projectile's model, the impact set's model, the explosion's model. `art` (set
      * by the app when it can draw them) turns magic_fx's stand-in glow off for this spell. */
     u64 art_hand, art_hit, art_proj, art_impact, art_expl;
+    u64 art_body;            /* hit art of the equip ability: about the caster while it is cast */
     f32 dual_scale;          /* MGEF dual_cast_scale (default 1.0) */
     u8 art;                  /* OSK_MAGIC_ART_* */
     u8 is_ward;              /* 1 = Accumulate Magnitude ward spell */
     /* appended */
     u8 has_dual;             /* proj_dual is valid (the MGEF's DUAL data replaces the projectile) */
-    u8 staff;                /* a staff's enchantment (osk_magic_load_ench): charge, not magicka, pays for it */
+    u8 staff;                /* OSK_MAGIC_BY_*: what the hand holds, not magicka, pays for it, and it teaches nothing */
     u8 pad_s[4];
     OskMagicProjDef proj_dual;
     u64 art_proj_dual;
-    const struct OskMagicHazardDef *hazard; /* ground hazard the spell leaves (walls, Blizzard, runes), NULL none */
+    const struct OskMagicHazardDef *hazard; /* ground hazard the spell leaves (walls, Blizzard), NULL none */
+    OskMagicMark mark;       /* appended */
+    u32 expl;                /* appended: the EXPL it ends in, 0 none */
+    u8 expl_own;             /* it is the effect's, not the projectile's: a spell on oneself ends in one too */
+    u32 impact_set;          /* appended: IPDS, what it does to what it strikes (osk/combatsnd.h), 0 none */
 } OskMagicSpell;
+enum { OSK_MAGIC_BY_STAFF = 1, OSK_MAGIC_BY_SCROLL = 2 }; /* a staff's enchantment (its charge), a scroll (used up) */
 enum { OSK_MAGIC_ART_ON = 0x1, OSK_MAGIC_ART_CHECKED = 0x80 };
 
 /* HAZD: a spell applied to whoever stands in the radius, every `interval` seconds. */
@@ -210,15 +237,19 @@ enum { OSK_HAZD_F_PLAYER_ONLY = 0x1, OSK_HAZD_F_INHERIT_DURATION = 0x2, OSK_HAZD
 #endif
 typedef struct OskMagicHazardDef {
     u32 form, flags;
-    u32 limit;               /* live at once per caster, 0 = the pool */
+    u32 limit;               /* how many of it the player may have at once, 0 any number */
     f32 radius;              /* units (HAZD feet * 21.333) */
     f32 lifetime, interval;  /* seconds; lifetime 0 = the effect's duration */
+    u32 sound;               /* SNDR while it lasts */
+    u64 model;               /* osk_path_key, 0 none */
+    OskMagicLightDef light;
     OskMagicSpell payload;
 } OskMagicHazardDef;
 
+#define OSK_MAGIC_FOOT 22.f /* fMagicUnitsPerFoot: an effect's area is in feet */
 typedef struct OskMagicShout {
     u32 form_id;
-    char name[32];
+    char name[OSK_NAME_LEN];
     char words[3][16];
     f32 recovery[3];
     OskMagicSpell spells[3];
@@ -251,7 +282,7 @@ enum {
 typedef struct OskMagicTargetInfo {
     OskActorValues *av;      /* live values (modified in place) */
     f32 resist[OSK_MAGIC_RES_COUNT]; /* percent */
-    u8 dead, essential, type_flags, pad_t;
+    u8 dead, essential /* 2: protected, dies by the player's hand only */, type_flags, pad_t;
     f32 absorb_chance;       /* Spell Absorption % (0..100; AV AbsorbChance) */
     f32 level;               /* actor level for Illusion/Turn Undead/Banish caps (0 = level 1) */
     /* appended: the target's own perk entries ("Mod Incoming Spell Magnitude" / "Duration"), NULL = none. The player's are the
@@ -266,7 +297,6 @@ typedef struct OskMagicHitEvent {
     f32 damage;              /* health removed this event (after resistance) */
     f32 restored;            /* health/magicka/stamina added (restore/absorb effects) */
     f32 magnitude;           /* stagger: MGEF magnitude */
-    f32 push[3];             /* stagger: knockback velocity (units/s, horizontal) for knockback_time */
     f32 pos[3];              /* impact point */
     u32 caster;              /* appended: 0 player */
     u32 hit_shader;          /* appended: EFSH the target shows (0 none) */
@@ -289,7 +319,7 @@ typedef enum OskMagicSpecialKind {
     OSK_MSPEC_DISPEL,
     OSK_MSPEC_CURE,          /* archetype = CURE_DISEASE / CURE_POISON / CURE_PARALYSIS */
     OSK_MSPEC_HAZARD,        /* TargetLocation / Rune / SpawnHazard */
-    OSK_MSPEC_CLOAK_TICK,
+    OSK_MSPEC_CLOAK_TICK,    /* a cloak reaches the event's actor: cast `assoc` on it from `caster`, `magnitude` seconds of it */
     OSK_MSPEC_SCRIPT,
     /* appended */
     OSK_MSPEC_DISARM,        /* the target drops its weapon (its level is within the magnitude) */
@@ -336,7 +366,7 @@ typedef struct OskMagicHooks {
     void *user;
     /* id 0 = the caster (player), else an actor ref. Returns 0 when the target is unknown. */
     int (*target)(void *user, u32 id, OskMagicTargetInfo *out);
-    /* after effects were applied to `id` (hostility, stagger, death, push, log are the app's job) */
+    /* after effects were applied to `id` (hostility, stagger, death, log are the app's job) */
     void (*hit)(void *user, u32 id, const OskMagicHitEvent *e);
     /* static world: 1 when the segment from + dir * [0, len] hits; *t = distance */
     int (*raycast)(void *user, const f32 from[3], const f32 dir[3], f32 len, f32 *t);
@@ -360,6 +390,14 @@ typedef struct OskMagicHooks {
     /* Optional, appended: Clairvoyance: the navmesh path from `from` to the tracked quest target (corner points, at most
      * cap). Returns the count, 0 = no target. Called at most twice a second while the spell is held. */
     u32 (*guide_path)(void *user, const f32 from[3], f32 (*out)[3], u32 cap);
+    /* Optional, appended: 1 when `id` is a foe of `caster` (0 = the player for both): whom its rune waits for. NULL: anybody */
+    int (*foe)(void *user, u32 caster, u32 id);
+    /* Optional, appended: do the conditions of an effect with `asks` hold, cast by `caster` on `id`? NULL: OskMagicGate stands in */
+    int (*holds)(void *user, const struct OskMagicEffect *e, u32 caster, u32 id);
+    /* Optional: an effect that lasted has left `id`, its time up or not; no other of the same kind is on them. */
+    void (*over)(void *user, u32 id, u32 mgef);
+    /* Optional: a spell on oneself with an explosion (expl_own) goes off, `feet` the caster's. */
+    void (*burst)(void *user, const struct OskMagicSpell *s, u32 caster, const f32 feet[3]);
 } OskMagicHooks;
 
 /* ---- runtime state ---- */
@@ -376,6 +414,7 @@ typedef struct OskMagicCaster {
     f32 stream_len;          /* stream/beam visible length this frame */
     f32 origin[3], dir[3];   /* this frame's cast origin / aim */
     f32 beam_flash_t;        /* FF beam (Lightning Bolt) post-release visual bolt timer */
+    f32 beam_flash_s;        /* and how long it had */
     f32 beam_flash_len;
     f32 beam_flash_origin[3], beam_flash_dir[3];
     u32 casts;
@@ -387,6 +426,9 @@ typedef struct OskMagicCaster {
     /* appended: a staff in this hand (spell->staff) is paid from its charge: what it has and what a cast (a second, held)
      * takes, both the app's to set; staff_spent adds up what casting took, for the app to take off the staff. */
     f32 staff_charge, staff_cost, staff_spent;
+    const struct OskMagicSpell *bolt; /* appended: a bolt let go since the app looked last (it takes it away): what it struck, 0 nothing, */
+    u8 bolt_struck, pad_b[3];         /* 1 somebody, 3 the world; beam_flash_*: where */
+    u32 bolt_who;                     /* 1: the capsule's id */
 } OskMagicCaster;
 
 enum {
@@ -402,7 +444,7 @@ typedef struct OskMagicActive {
     u32 target;              /* 0 = player */
     u32 spell, mgef, assoc;
     u8 kind, av, second_av, hostile; /* av: OSK_AV_* index (255 none) */
-    u8 archetype, peak, pad_a[2]; /* peak: only the strongest of its keyword and actor value counts; its delta is second_w */
+    u8 archetype, peak, enemies, outlives; /* outlives: goes on when its target has died; enemies: Detect Life / Dead shows only those (it has another for the rest); peak: only the strongest of its keyword and actor value counts; its delta is second_w */
     s16 skyrim_av, resist_av; /* full Skyrim AV index for RECOVER / CLOAK */
     f32 rate;                /* VALUE: per second (signed); TAPER: amount left; RECOVER: applied delta; STATUS: mag/range */
     f32 second_w;
@@ -420,7 +462,7 @@ typedef struct OskMagicActive {
 
 typedef struct OskMagicProjectile {
     const OskMagicSpell *spell;
-    u8 live, kind, fx, struck; /* kind: 0 missile, 1 cone wave; struck: ended on an actor or the world (pos = there) */
+    u8 live, kind, fx, struck; /* kind: 0 missile, 1 cone wave; struck: ended on an actor (1) or the world (2) (pos = there) */
     u8 dual, pad_p[3];       /* dual: fired from a synchronized dual cast (2.2x effect, scaled art) */
     f32 pos[3], vel[3], dir[3], origin[3];
     f32 travelled, range, age;
@@ -428,15 +470,40 @@ typedef struct OskMagicProjectile {
     u32 hit_n;
     const OskMagicProjDef *def; /* appended: spell->proj, or proj_dual for a dual cast */
     u32 caster;              /* appended: 0 the player, else the ref of the NPC that cast it (never hits its caster) */
+    u32 serial;              /* appended: another one in this slot (it can come and strike within one frame) */
+    u32 struck_who;          /* appended: struck 1: the capsule's id */
+    f32 below_t;             /* appended: a cone wave: seconds since it last looked for the ground below it */
 } OskMagicProjectile;
+
+/* What a cone wave does as it goes: it strikes somebody, or the ground below it. The app shows them and empties the list. */
+#define OSK_MAGIC_MAX_CONTACTS 16
+typedef struct OskMagicContact {
+    const OskMagicSpell *spell;
+    f32 at[3], dir[3];       /* dir: which way the wave goes */
+    u32 who;                 /* the capsule's id; world: nobody */
+    u32 caster;              /* whose wave it is */
+    u8 world, pad_c[3];
+} OskMagicContact;
 
 typedef struct OskMagicHazard {
     const OskMagicHazardDef *def;
     u32 caster, spell;       /* SPEL that left it */
-    f32 pos[3], radius;
+    f32 pos[3], normal[3], radius;
     f32 remaining, tick;
+    u32 voice;               /* its sound */
     u8 live, dual, fx, art;  /* art: the app draws the game's model (no stand-in particles) */
 } OskMagicHazard;
+
+/* A rune: a lobbed projectile that lies in wait where it landed and goes off when a foe of its caster comes near. */
+#define OSK_MAGIC_MAX_RUNES 8
+typedef struct OskMagicRune {
+    const OskMagicSpell *spell;
+    const OskMagicProjDef *def;
+    u32 caster, serial;      /* serial: another one (0: none was here yet) */
+    f32 pos[3], dir[3];      /* dir: which way it flew */
+    f32 age;
+    u8 live, blown, dual, pad;
+} OskMagicRune;
 
 typedef struct OskMagicShader { /* an EFSH playing on an actor */
     u32 target, efsh;
@@ -446,6 +513,7 @@ typedef struct OskMagicShader { /* an EFSH playing on an actor */
 typedef struct OskMagicBeam { /* a beam to draw this frame (osk_magic_beam) */
     f32 origin[3], dir[3], len;
     f32 fade;                /* 1 while held; a released bolt fades to 0 */
+    f32 age;                 /* seconds since it left (held: since the last frame it was not) */
     u64 art;                 /* model key of the beam projectile, 0 none */
     u8 fx, dual, held, pad;
 } OskMagicBeam;
@@ -460,7 +528,8 @@ typedef struct OskMagicStats {
 } OskMagicStats;
 
 typedef struct OskMagicFrameIn {
-    f32 dt;
+    f32 dt;                  /* the player's clock: his casting, his shouts and what works on him */
+    f32 world;               /* how fast the world runs beside it, in Slow Time (0 = 1): what flies, what works on the others */
     u8 held[OSK_MAGIC_HANDS]; /* cast buttons held */
     u8 shout_held;           /* shout input held (level grows with hold time) */
     u8 ready;                /* hands raised (weapon / magic drawn); casting while not ready only charges */
@@ -474,9 +543,11 @@ typedef struct OskMagicFrameIn {
     f32 shout_cooldown_mult; /* <= 0 counts as 1.0 (e.g. 0.80 with Blessing of Talos) */
     f32 restoration_mag_pct; /* additive % magnitude for Restoration (e.g. +10 Blessing of Mara) */
     f32 illusion_mag_pct;    /* additive % magnitude for Illusion (e.g. +25 Vampire Champion of the Night) */
-    u8 in_combat;            /* 1 = player is in combat (allows Alteration/Conjuration XP on self/summon casts) */
+    u8 in_combat;            /* 1 = player is in combat (armour spells, wards and summons teach only then) */
     u8 interior;             /* the player is in an interior cell (Detect Life ranges, storm shouts) */
-    u8 pad_in[2];
+    u8 free;                 /* spells cost nothing (console: tgm) */
+    u8 underwater;           /* Waterbreathing teaches only then */
+    u32 detected;            /* actors the player's Detect Life / Dead shows now: each teaches */
 } OskMagicFrameIn;
 
 /* When a released fire-and-forget spell leaves the hand: the release clip's SpellFire_Event (magicbehavior.hkx, 1st and 3rd
@@ -485,15 +556,19 @@ typedef struct OskMagicFrameIn {
 #define OSK_MAGIC_SPELLFIRE_AIMED 0.167f
 #define OSK_MAGIC_SPELLFIRE_SELF 0.367f
 #define OSK_MAGIC_SPELLFIRE_STAFF 0.341f
+#define OSK_MAGIC_SPELLFIRE_BOTH 0.567f /* RitualSpell_Release: a spell for both hands */
 f32 osk_magic_spellfire_delay(const OskMagicSpell *s);
 
 
 /* A spell an NPC is casting over time (osk_magic_npc_cast): a concentration stream, a ward, a held self spell. */
-#define OSK_MAGIC_MAX_NPC 8
+#define OSK_MAGIC_MAX_NPC 16 /* (a trapped hallway has eight flames of its own) */
+#define OSK_MAGIC_NPC_FLASH 6
+#define OSK_MAGIC_FLASH_S 0.5f /* a lightning bolt stays in sight this long and pales, where its projectile says nothing (PROJ fade duration) */
 typedef struct OskMagicNpcCast {
     const OskMagicSpell *spell;
     u32 caster;              /* its ref */
-    u8 live, ward, hand, pad; /* hand: OSK_MAGIC_HAND_* it comes from */
+    u8 live, ward, hand;     /* hand: OSK_MAGIC_HAND_* it comes from */
+    u8 thing;                /* cast by a thing (osk_magic_thing_cast): it has no magicka to run out of */
     f32 skill;               /* the caster's skill in the spell's school (cost) */
     f32 t, left;             /* seconds cast, seconds still to cast */
     f32 origin[3], dir[3];   /* this frame's hand and aim (osk_magic_npc_aim) */
@@ -510,13 +585,15 @@ typedef struct OskMagic {
     u32 words_known;         /* 0..3 (T-QUEST5: 0 = no word unlocked yet) */
     f32 shout_cooldown;      /* seconds left */
     f32 shout_hold;          /* seconds the shout input has been held */
-    u8 shout_level_last, ready, dual_cast, pad;
+    u8 shout_level_last, ready, dual_cast, both_hands; /* both_hands: that cast is of a spell for both hands (master spells) */
     f32 dual_origin[3], dual_dir[3]; /* converged palm midpoint & aim while dual_cast is active */
     f32 dual_sync_t;                 /* elapsed since one hand started casting same-spell (0.25 s sync window) */
     s8 dual_sync_hand;               /* -1 none, 0 left, 1 right */
     u32 shouts;
     OskMagicActive active[OSK_MAGIC_MAX_ACTIVE];
     OskMagicProjectile proj[OSK_MAGIC_MAX_PROJ];
+    OskMagicContact contact[OSK_MAGIC_MAX_CONTACTS];
+    u32 contact_n;
     /* targets for this frame (actor capsules) */
     OskCombatCapsule caps[OSK_MAGIC_MAX_TARGETS];
     u32 cap_ids[OSK_MAGIC_MAX_TARGETS], cap_n;
@@ -524,7 +601,10 @@ typedef struct OskMagic {
     /* Functional Ward state (Accumulate Magnitude) */
     f32 ward_power;          /* current accumulated ward pool (absorbs incoming spell dmg + grants ward armor) */
     f32 ward_max;            /* max pool of active ward */
-    u8 ward_active, ward_broken, in_combat, pad_w;
+    u8 ward_active, ward_broken, in_combat, underwater;
+    f32 ward_wait;           /* seconds a struck ward waits before it fills again */
+    u32 detected;
+    struct { u32 mgef; s16 skill; u8 need, pad; f32 xp, left; } xp_wait[8]; /* experience of a running effect that has not been earned yet */
     f32 caster_heading;      /* last frame's player heading (radians) for ward facing cone */
     f32 caster_pos[3];       /* last frame's player feet position */
     f32 school_cost_pct[5];  /* Fortify <School> enchantment cost reduction % (Alteration..Restoration) */
@@ -538,7 +618,10 @@ typedef struct OskMagic {
     u8 bucket[OSK_MAGIC_ACTIVE_BUCKETS]; /* live effects per actor hash; never less than the truth, exact after an update */
     u32 active_n;            /* upper bound of live effects: 0 skips every active-effect loop */
     OskMagicHazard hazard[OSK_MAGIC_MAX_HAZARDS];
+    OskMagicRune rune[OSK_MAGIC_MAX_RUNES];
+    u32 rune_serial;
     u32 hazard_n;
+    f32 hazard_wait;         /* seconds until one may be left again */
     OskMagicShader shader[OSK_MAGIC_MAX_SHADERS];
     u32 shader_n;
     u32 event_caster;        /* caster of the spell being applied */
@@ -550,6 +633,7 @@ typedef struct OskMagic {
     struct { f32 path[OSK_MAGIC_GUIDE_MAX][3]; u32 n, spell; f32 remaining, query_t; } guide;
     struct { f32 t, duration, magnitude; } concussion;
     const struct OskPerkOwner *perks; /* osk_magic_set_perks */
+    const struct OskPerkOwner *(*people_perks)(u32 ref); /* osk_magic_set_people_perks */
     u32 also_cast;           /* of the special event being sent */
     /* appended: NPC casters. Their spells reach the player through player_cap (id 0) and the other NPCs, never the caster. */
     OskMagicNpcCast npc[OSK_MAGIC_MAX_NPC];
@@ -557,7 +641,16 @@ typedef struct OskMagic {
     u8 player_cap_ok, pad_npc[3];
     u32 npc_casts;           /* fire-and-forget spells NPCs released */
     u32 npc_hits_player;     /* spells of others (NPCs, traps) that reached the player: first contact of each */
+    struct {
+        f32 t, s, len, origin[3], dir[3]; /* t of its s seconds left */
+        u64 art;                   /* its model */
+        const OskMagicSpell *spell; /* until the app has shown where it struck, then NULL */
+        u8 struck;                  /* 0 = nothing within its range, 1 = the player, 2 = somebody else, 3 = the world */
+        u32 who;                    /* 2: the capsule's id */
+    } npc_flash[OSK_MAGIC_NPC_FLASH]; /* bolts NPCs let go: t = seconds still seen */
 } OskMagic;
+/* The player's fire-and-forget spell landing on `id` now would take the last of its health (what burns on is not counted). */
+int osk_magic_would_kill(OskMagic *m, const OskMagicSpell *s, int dual, u32 id);
 #define OSK_MAGIC_NIGHT_EYE_FADE_S 0.5f
 
 void osk_magic_init(OskMagic *m, const OskMagicHooks *hooks, const OskMagicGmst *g);
@@ -565,6 +658,11 @@ void osk_magic_init(OskMagic *m, const OskMagicHooks *hooks, const OskMagicGmst 
 f32 osk_magic_spell_cost(const OskMagic *m, const OskMagicSpell *s, f32 skill);
 /* 1 when both hands hold the same dual-castable spell AND the caster owns that school's Dual Casting perk. */
 int osk_magic_can_dual_cast(const OskMagic *m);
+/* 1 when what the hands hold is one spell or scroll for both (ETYP BothHands). Either button alone charges it, letting go of
+ * all casts it once it is ready; it costs and does what the spell says, no dual casting. */
+int osk_magic_two_handed(const OskMagic *m);
+/* 1 while the hands cast out of one point between them: a dual cast, or a stream out of both (Lightning Storm). */
+int osk_magic_converged(const OskMagic *m);
 /* hand: OSK_MAGIC_HAND_*; spell NULL unequips. Returns 0 when the spell cannot go in that hand (ETYP). */
 int osk_magic_equip(OskMagic *m, int hand, const OskMagicSpell *spell);
 void osk_magic_set_shout(OskMagic *m, const OskMagicShout *shout, u32 words_known);
@@ -581,6 +679,9 @@ f32 osk_magic_npc_cost(const OskMagic *m, const OskMagicSpell *s, f32 skill);
  * (not enough magicka, no slot). */
 int osk_magic_npc_cast(OskMagic *m, const OskMagicSpell *s, u32 caster, int hand, f32 skill, const f32 origin[3],
                        const f32 dir[3], f32 hold);
+/* The same from a thing: a trap, or a point a script casts from (Spell.Cast, RemoteCast). It costs nothing; `caster` is who
+ * is held to have cast it (0 the player, who is then not struck), and whom osk_magic_npc_stop ends it for. */
+int osk_magic_thing_cast(OskMagic *m, const OskMagicSpell *s, u32 caster, const f32 origin[3], const f32 dir[3], f32 hold);
 /* Moves an NPC's held cast (hand < 0: all its hands) with its hand and aim; left >= 0: casts that much longer. */
 void osk_magic_npc_aim(OskMagic *m, u32 caster, int hand, const f32 origin[3], const f32 dir[3], f32 left);
 /* Ends the caster's held casts (all its hands: hand < 0; every NPC's: caster 0). */
@@ -612,6 +713,9 @@ void osk_magic_set_school_cost(OskMagic *m, const f32 pct[5]);
  * Armor, Regeneration, Necromage, Atromancy), which spells can be dual cast, what a ward gives back, the reach of runes and
  * summons, Telekinesis, how slow the player is in Slow Time, whether a beast can shout. `o` stays the caller's; osk_magic_init forgets it. */
 void osk_magic_set_perks(OskMagic *m, const struct OskPerkOwner *o);
+/* The perk entries of anybody else who casts (Augmented Flames, crDestruction...); a target brings its own (OskMagicTargetInfo).
+ * NULL, or NULL from it = none. */
+void osk_magic_set_people_perks(OskMagic *m, const struct OskPerkOwner *(*fn)(u32 ref));
 /* How loud a cast is to those who listen: `loudness` through "Mod Spell Casting Sound Event" (Quiet Casting: 0). */
 f32 osk_magic_cast_loudness(const OskMagic *m, const OskMagicSpell *s, f32 loudness);
 /* Applies a spell's effects with explicit caster_id (0 = player, non-zero = NPC/enemy so player perks do not leak). */
@@ -627,6 +731,8 @@ f32 osk_magic_time_scale(const OskMagic *m);
 void osk_magic_break_invisibility(OskMagic *m, u32 target);
 /* Dispels active magic effects on `target` (reversing RECOVER AV mods and emitting end events). Returns count dispelled. */
 u32 osk_magic_dispel(OskMagic *m, u32 target, f32 max_mag);
+/* `target` is dead: at the next update its effects end, but for those that outlast a death. */
+void osk_magic_died(OskMagic *m, u32 target);
 /* A Dispel effect of this magnitude: ends the spells and scrolls on `target` that cost at most magnitude x
  * fMagicDispelMagnitudeMult; powers, abilities, potions and diseases stay. */
 u32 osk_magic_dispel_effect(OskMagic *m, u32 target, f32 magnitude);
@@ -660,8 +766,8 @@ static inline f32 osk_magic_night_eye(const OskMagic *m) { return m ? m->night_e
 f32 osk_magic_light_mult(const OskMagic *m, u32 target);
 /* Elemental Fury: attack speed multiplier of the actor's weapon. Only melee weapons without an enchantment. */
 f32 osk_magic_weapon_speed_mult(const OskMagic *m, u32 target, int ranged, int enchanted);
-/* Detect Life / Dead / Aura Whisper: 1 when an active effect shows an actor of these type flags at `dist` units. */
-int osk_magic_detects(const OskMagic *m, u8 type_flags, f32 dist);
+/* Detect Life / Dead: the EFSH an active effect shows an actor of these type flags in at `dist` units (enemies in their own), 0 = none. */
+u32 osk_magic_detects(const OskMagic *m, u8 type_flags, int hostile, f32 dist);
 /* Disguise: 1 while the actor passes for a member of *faction. Broken by an attack or a seen crime. */
 int osk_magic_disguise(const OskMagic *m, u32 target, u32 *faction);
 void osk_magic_break_disguise(OskMagic *m, u32 target);
@@ -688,10 +794,16 @@ static inline u32 osk_magic_grip(const OskMagic *m, f32 pos[3]) {
 static inline void osk_magic_set_forms(OskMagic *m, int beast, int lord) { m->form_beast = beast != 0, m->form_lord = lord != 0; }
 /* Beam of a hand (a held concentration beam, or a released bolt while it fades). 1 = draw it. */
 int osk_magic_beam(const OskMagic *m, int hand, OskMagicBeam *out);
+static inline f32 osk_magic_flash_s(const OskMagicSpell *s) { return s->proj.fade > 0.05f ? s->proj.fade : OSK_MAGIC_FLASH_S; }
 /* Applies a spell to a door, container, loose item or corpse. Returns the number of effects applied. */
 u32 osk_magic_apply_to_ref(OskMagic *m, const OskMagicSpell *s, u32 caster_id, const OskMagicRefInfo *ri, int dual, const f32 dir[3]);
-/* Leaves a hazard. Returns 1 when placed (0: pool empty of room or too near the last one of a wall). */
-int osk_magic_place_hazard(OskMagic *m, const OskMagicHazardDef *def, u32 caster_id, u32 spell, u8 fx, const f32 pos[3],
+/* How a hazard comes to lie somewhere: a spell or a script puts it there, or what struck the world leaves it (only every
+ * fHazardMinimumSpawnInterval, and not within fHazardSpacingMult of the radius of another one of its kind and caster), or it
+ * stands in the world and is told so again and again. */
+enum { OSK_HAZARD_PUT = 0, OSK_HAZARD_LEFT, OSK_HAZARD_STANDS };
+#define OSK_MAGIC_NOBODY 1u /* the caster of what stands in the world */
+/* Leaves a hazard on a surface with that normal (NULL: the ground). Returns 1 when placed. */
+int osk_magic_place_hazard(OskMagic *m, const OskMagicHazardDef *def, u32 caster_id, u32 spell, u8 fx, const f32 pos[3], const f32 normal[3], int how,
                            f32 duration, int dual);
 /* 1 when an effect's gate lets it act on this target now (rolls its chance). Exposed for abilities and tests. */
 int osk_magic_gate_open(OskMagic *m, const OskMagicGate *g, u32 caster_id, u32 id, const OskMagicTargetInfo *ti);
