@@ -16012,6 +16012,10 @@ static void bot_shut(u32 ref, const f32 at[3], f32 size) {
     s_bot_shut[k].ref = ref, s_bot_shut[k].t = 90.f, s_bot_shut[k].space = DR.interior ? DR.interior_cell : DR.cur_world;
     BOT.n = 0, BOT.plan_t = 0.f;
     OSK_LOGI("bot: %08x stays shut: is there another way?", (unsigned)ref);
+    static u32 last; /* the second time: the door behind it is no way in (Mzinchaleft's lift, whose gate opens from inside) */
+    if (last == ref && side_on() && BOT.t.door && hypotf(BOT.t.pos[0] - at[0], BOT.t.pos[1] - at[1]) < 600.f && osk_side_brain->avoid(BOT.t.door))
+        OSK_LOGI("side: door %08x lies behind it: another one", (unsigned)BOT.t.door);
+    last = ref;
 }
 static int bot_door_between(const f32 to[3]) { /* a shut door on the straight line there */
     for (u32 i = 0; i < SW.n; i++) {

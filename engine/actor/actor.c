@@ -363,6 +363,7 @@ typedef struct Actor {
     f32 target[2], timer, walk_w, dist;
     f32 run_w, turn_w, turn_dir, phase, t_turn, speed;
     f32 home_radius, hidden_t, blocked_t, sched_t;
+    u8 perch;                      /* how long he has been on something no way leads down from (off_perch) */
     f32 fall_v;                    /* drops to the ground at this speed (settle), 0 = stands */
     f32 hover;                     /* T-CHARS4: height kept above the ground (OSK_ASET_FLOAT / SWIM sets), 0 = on it */
     f32 t_idle, t_walk;
@@ -2587,6 +2588,24 @@ static void out_of_wall(Actor *a, const OskCollisionWorld *col) {
     at[2] = ground_z(col, at[0], at[1], at[2], &ok);
     OSK_LOGI("actor: %08x stood beside the map at %.0f %.0f %.0f, goes on from %.0f %.0f %.0f", (unsigned)a->ref_id, (double)a->pos[0], (double)a->pos[1],
              (double)a->pos[2], (double)at[0], (double)at[1], (double)at[2]);
+    memcpy(a->pos, at, sizeof at);
+    a->on_terrain = 1;
+}
+/* Who fell off a bridge onto a beam above the floor gets down from it. The navmesh knows no way from there, and he stood out
+ * of everybody's reach for good (Kolskeggr Mine's Briarheart, 217 above the floor). Asked four times a second in a fight. */
+static void off_perch(Actor *a, const OskCollisionWorld *col) {
+    f32 at[3];
+    if (a->swimming || a->km_on || a->kb_t > 0.f || a->fall_v > 0.f || a->hover > 0.f || G.sets[a->set].set_flags & (OSK_ASET_FLOAT | OSK_ASET_SWIM | OSK_ASET_DRAGON) ||
+        osk_nav_over(a->pos, NULL) || !osk_nav_footing(a->pos, 320.f, bears, (void *)(uintptr_t)col, at) || at[2] > a->pos[2] - 130.f) {
+        a->perch = 0;
+        return;
+    }
+    if (++a->perch < 12u) return;
+    int ok = 0;
+    a->perch = 0;
+    at[2] = ground_z(col, at[0], at[1], at[2], &ok);
+    OSK_LOGI("actor: %08x gets down from %.0f %.0f %.0f to %.0f %.0f %.0f", (unsigned)a->ref_id, (double)a->pos[0], (double)a->pos[1], (double)a->pos[2],
+             (double)at[0], (double)at[1], (double)at[2]);
     memcpy(a->pos, at, sizeof at);
     a->on_terrain = 1;
 }
@@ -7357,7 +7376,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             }
             settle(a, col);
         }
-        if (col && a->combat && !a->combat_dead && !a->rag && !a->furn_state && a->q_dir < 2 && (G.frame + a->ref_id) % 15u == 0) out_of_wall(a, col), settle(a, col); /* (a fight took him over an edge) */
+        if (col && a->combat && !a->combat_dead && !a->rag && !a->furn_state && a->q_dir < 2 && (G.frame + a->ref_id) % 15u == 0) out_of_wall(a, col), settle(a, col), off_perch(a, col); /* (a fight took him over an edge) */
         if (col && a->fall_v > 0.f && !a->rag) fall_step(a, col, dt);
         killmove_step(a, dt);
         if (a->lip_t > 0.f) a->lip_t -= dt;

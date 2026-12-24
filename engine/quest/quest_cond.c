@@ -1768,7 +1768,7 @@ u32 osk_q2_fill_alias(OskQuestSys *qs, int qi, const OskRecQuestAlias *a) {
 
 int osk_q2_alias_free(OskQuestSys *qs, const OskRecQuestAlias *a, u32 form, int state) {
     if (state && !(a->flags & OSK_QALIAS_F_ALLOW_DEAD_RT) && ref_dead(qs, form)) return 0;
-    if (state && !(a->flags & OSK_QALIAS_F_ALLOW_DISABLED) && osk_quest_ref_disabled(qs, form)) return 0;
+    if (state && !(a->flags & OSK_QALIAS_F_ALLOW_DISABLED) && osk_quest_ref_disabled(qs, form) && !osk_q_ref_container(qs, form)) return 0; /* (the treasure hunter's prize lies in a chest) */
     return (a->flags & OSK_QALIAS_F_ALLOW_RESERVED_RT) || !osk_q_reserved(qs, form);
 }
 

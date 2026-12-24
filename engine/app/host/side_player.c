@@ -158,6 +158,7 @@ static u32 sp_quest(OskQuestSys *qs, const u32 *line, u32 n) {
     sp_watch(qs);
     u32 tq = 0;
     for (u32 i = 0; i < n && !tq; i++) if (n == 1 ? !sp_line_over(qs, line[i]) : !sp_left(line[i]) && !sp_over(qs, line[i])) tq = line[i];
+    if (tq == 0xD1444u && osk_quest_is_running(qs, 0x96E71u) && !sp_over(qs, 0x96E71u)) tq = 0x96E71u; /* (the siege's objectives are shown for the war's last battle, too: that is the one to fight) */
     memcpy(SP.line, line, (SP.nline = n < 32 ? n : 32) * 4);
     { /* its last words are heard out first (they give the reward and end it, CWMission03 51): no save is made in a talk either */
         static f32 since, talk;
