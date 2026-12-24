@@ -1,8 +1,13 @@
 /* Part of app.c: the test player's bow, for somebody he is after and cannot walk to (the archer on Fort Hraggstad's wall:
  * no navmesh leads up there, in Skyrim either; a player shoots him down). To a spot he sees him from, then arrow after
  * arrow. Only with a bow and arrows of his own; the sword is back in his hand when it is over (bot_frame arms him). */
+#ifndef __vita__
+static int feel_start(const f32 goal[3]); /* app_feel.inc.h */
+#else
+#define feel_start(goal) 0
+#endif
 #define BOT_BOW_FAR 1700.f /* cb_player_aim looks for a mark up to 1800 off */
-static struct { u32 ref, tried, aside; /* aside: not the one he is after, only one who stands out of his reach */ int spot_ok; f32 spot[3], draw, unseen_t, t, there_t; } s_bot_bow;
+static struct { u32 ref, tried, aside, vain; /* aside: not the one he is after, only one who stands out of his reach */ int spot_ok; f32 spot[3], draw, unseen_t, t, there_t; } s_bot_bow;
 static void bot_bow_stop(void) { memset(&s_bot_bow, 0, sizeof s_bot_bow); }
 static u32 s_bow_vain, s_bow_vain_new; /* his arrows did nothing to this one (Hevnoraak on his dais): to him on foot */
 static int bot_bow_start(u32 ref) {
@@ -50,6 +55,14 @@ static int bot_bow_spot(f32 out[3]) {
     if (s_bot_bow.spot_ok && s_bot_bow.there_t < 12.f && s_bot_bow.unseen_t < 60.f) {
         memcpy(out, s_bot_bow.spot, 12);
         return 1;
+    }
+    if (s_bot_bow.spot_ok && ++s_bot_bow.vain == 3u && !s_bot_bow.aside) { /* three spots and no arrow off: on foot then, over the rocks and up the wall */
+        const u32 ref = s_bot_bow.ref;
+        if (feel_start(as.pos)) {
+            OSK_LOGI("side: not seen from there: feels his way to %08x", (unsigned)ref);
+            bot_bow_stop();
+            return 0;
+        }
     }
     if (s_bot_bow.tried >= 16u * 6u * 4u) { /* looked all round: once more from where he is now */
         if (s_bot_bow.unseen_t < 8.f) return 0;

@@ -71,6 +71,7 @@ static const Step k_steps[] = {
     {"@15280", 0, 0, OSK_SIDE_USE, 0x10F60Eu, 0, 3}, {"@15280", 0, 0, OSK_SIDE_WAIT, 0xAB687u, 0, -3}, {"@15280", 0, 0, OSK_SIDE_USE, 0x10F60Eu, 0, 3}, {"@15280", 0, 0, OSK_SIDE_WAIT, 0xAB687u, 0, -3}, 
     {"@15280", 0, 0, OSK_SIDE_USE, 0x10F60Eu, 0, 3}, {"@15280", 0, 0, OSK_SIDE_WAIT, 0xAB687u, 0, -3}, {"@15280", 0, 0, OSK_SIDE_USE, 0x10F60Eu, 0, 3}, {"@15280", 0, 0, OSK_SIDE_WAIT, 0xAB687u, 0, -3}, /* (out of the flooded shaft: its trap door lifts him) */
     {"@15280", 0, 0, OSK_SIDE_USE, 0xE6CD3u, 0, 4}, {"@15280", 0, 0, OSK_SIDE_USE, 0x85657u, 0, 4}, {"@15280", 0, 0, OSK_SIDE_USE, 0x85659u, 0, 4},
+    {"dunYngolBarrowQST", 0, 0, OSK_SIDE_LEAVE, 0x15E1Du, 0, 0}, {"dunYngolBarrowQST", 0, 0, OSK_SIDE_TAKE, 0xB634Du, 0, 0}, /* in by the front: the other door is behind the gate that opens when the helmet is taken; and the claw of the next */
     {"@15280", 0, 0, OSK_SIDE_USE, 0x85658u, 0, -1}, {"@15280", 0, 0, OSK_SIDE_USE, 0xADBA3u, 0, -1},
     {"@15226", 0, 0, OSK_SIDE_TAKE, 0xED444u, 0, 0}, /* Reachwater Rock: the claw of its doors lies before the first */
     {"@AB531", 0, 0, OSK_SIDE_USE, 0xAB7BDu, 0, 4}, /* Folgunthur: the ivory claw lowers the spears before the stair */
