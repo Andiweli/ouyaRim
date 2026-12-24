@@ -778,6 +778,7 @@ static int a_set_race(OskScriptCall *c, void *u) { /* SetRace(race): None = back
         u32 *k = osk_q_kv(qs, KV_RACE, a, 0, 1);
         if (k) *k = race;
     } else osk_q_kv_remove(qs, KV_RACE, a, 0);
+    if (a != OSK_PLAYER_REF) { osk_q_pose_stop(qs, a); act(qs, OSK_QDO_SET_RACE, a, race, 0, NULL, 0, NULL); }
     const u32 name = osk_script_name(qs->vm, "onraceswitchcomplete");
     if (name != OSK_SCR_NONE) osk_q_ref_event(qs, a, name, NULL, 0);
     return done(c);

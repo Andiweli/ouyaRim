@@ -890,6 +890,9 @@ typedef struct OskActorBody {
 typedef void (*OskActorBodyFn)(void *user, u32 ref, u32 race, OskActorBody *out);
 void osk_actors_set_body_fn(OskActorBodyFn fn, void *user);
 void osk_actors_body_changed(u32 ref_id);
+/* A script gave him another race: he is asked about again (OskActorPersonFn) and stands there in that body as soon as its clips are
+ * read. 1 = he is loaded. */
+int osk_actors_new_body(u32 ref_id);
 /* The effect shaders somebody wears (common/draw.h OskMembrane): asked as he is drawn, for each kind of thing (OSK_LAYER_*).
  * feet, height: of the body. NULL = nobody wears any. */
 typedef u32 (*OskActorLayersFn)(u32 ref_id, int kind, f32 feet, f32 height, const OskMembrane **out, u32 cap);

@@ -1178,6 +1178,11 @@ static int ab_race(OskScriptCall *c, void *u) {
     if (sf == 7u && qs->cfg.player_race) return ret_o(c, qs->cfg.player_race);
     u32 b = osk_q_npc_part_form(qs, sf, OSK_TPL_TRAITS);
     const OskRecNpc *n = qs->t.npc && b ? (const OskRecNpc *)osk_rec_find(qs->t.npc, b) : NULL;
+    /* Actor.SetRace changes the race of the actor's own base (there is one of him only): Farkas turned back into a man after the
+     * ambush only when the script found the werewolf's race on it */
+    if (n && n->acbs_flags & 0x20u) /* unique */
+        for (u32 i = 0; i < qs->kv_cap; i++)
+            if (qs->kv[i].kind == KV_RACE && qs->kv[i].val && qs->kv[i].a != OSK_PLAYER_REF && osk_q_ref_base(qs, qs->kv[i].a) == sf) return ret_o(c, qs->kv[i].val);
     return ret_o(c, n ? n->race : 0);
 }
 void osk_quest_set_teammate(OskQuestSys *qs, u32 actor, int on, int favors) {

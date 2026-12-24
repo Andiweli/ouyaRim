@@ -1798,6 +1798,10 @@ int osk_quest_ward_up(const OskQuestSys *qs, u32 actor) {
     }
     return 0;
 }
+void osk_quest_magic_script_cast(OskQuestSys *qs, u32 ref, u32 spell) {
+    if (qs->cb.action) qs->cb.action(qs->cb.user, OSK_QDO_COMBAT_SPELL, ref, spell, ref, NULL, 0, NULL);
+    osk_q_spell_lands(qs, ref, spell, ref);
+}
 /* T-QUEST8: what the spell does at its target, for the scripts. */
 const OskQuestSpellRow *osk_q_spell_row(OskQuestSys *qs, u32 spell) { return spell_row(qs, spell); }
 void osk_q_spell_lands(OskQuestSys *qs, u32 caster, u32 spell, u32 target) {
@@ -4218,7 +4222,8 @@ u32 osk_quest_triggers_at(const OskQuestSys *qs, u32 ref, u32 *out, u32 cap) {
 #define POSE_AXE 11.839f /* Decapitate */
 enum {
     PO_NONE, PO_DIES, PO_EE_ENTER, PO_EE_IDLE, PO_EE_CHOP, PO_EE_PLAYER, PO_EE_BLOCK, PO_EE_THROWN, PO_ER_ENTER, PO_ER_IDLE, PO_ER_CHOP,
-    PO_ER_PLAYER, PO_ER_WAIT, PO_ER_RAISE, PO_ER_FALL, PO_GU_STAND, PO_GU_CHOP, PO_GU_PUSH
+    PO_ER_PLAYER, PO_ER_WAIT, PO_ER_RAISE, PO_ER_FALL, PO_GU_STAND, PO_GU_CHOP, PO_GU_PUSH,
+    PO_WOLF, PO_WOLF_END = PO_WOLF + 10 /* a man becomes a werewolf, where he stands */
 };
 #define POSE_CLIP(n) "meshes/actors/character/animations/aoexecution" n ".hkx"
 static const struct { const char *clip; f32 len; u8 next, loop; } kPose[] = { /* len 0: until something else */
@@ -4240,7 +4245,21 @@ static const struct { const char *clip; f32 len; u8 next, loop; } kPose[] = { /*
     [PO_GU_STAND] = {POSE_CLIP("guardenter"), 0.f, 0, 0},
     [PO_GU_PUSH] = {POSE_CLIP("guardchop"), 8.f, PO_GU_STAND, 0},
     [PO_GU_CHOP] = {POSE_CLIP("guardchop"), 19.5f, PO_GU_STAND, 0},
+#define WOLF_CLIP(n) "meshes/actors/character/animations/ww_stage" n ".hkx"
+    /* (app_beast.inc.h kChangeNext: the next one is laid over it after so long) */
+    [PO_WOLF] = {WOLF_CLIP("2"), 0.5f, PO_WOLF + 1, 0},
+    [PO_WOLF + 1] = {WOLF_CLIP("3"), 0.1f, PO_WOLF + 2, 0},
+    [PO_WOLF + 2] = {WOLF_CLIP("3b"), 0.104f, PO_WOLF + 3, 0},
+    [PO_WOLF + 3] = {WOLF_CLIP("4"), 0.4f, PO_WOLF + 4, 0},
+    [PO_WOLF + 4] = {WOLF_CLIP("4b"), 0.5f, PO_WOLF + 5, 0},
+    [PO_WOLF + 5] = {WOLF_CLIP("5"), 0.3f, PO_WOLF + 6, 0},
+    [PO_WOLF + 6] = {WOLF_CLIP("5b"), 0.4f, PO_WOLF + 7, 0},
+    [PO_WOLF + 7] = {WOLF_CLIP("6"), 0.2f, PO_WOLF + 8, 0},
+    [PO_WOLF + 8] = {WOLF_CLIP("7"), 0.5f, PO_WOLF + 9, 0},
+    [PO_WOLF + 9] = {WOLF_CLIP("8"), 1.002f, PO_WOLF_END, 0},
+    [PO_WOLF_END] = {WOLF_CLIP("9"), 3.f, PO_NONE, 0},
 };
+#define WOLF_RACE_S 5.002f /* "SetRace", 0.996 into the last one */
 static int pose_stands(u32 at) { return at == PO_EE_ENTER || at == PO_EE_IDLE || at == PO_ER_ENTER || at == PO_ER_IDLE || at == PO_GU_STAND; }
 static u32 pose_find(const OskQuestSys *qs, u32 ref) {
     u32 k = 0;
@@ -4266,9 +4285,9 @@ static int block_mark(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 *heading) 
     return k;
 }
 static void pose_start(OskQuestSys *qs, u32 ref, u32 at) {
-    f32 p[3], turn;
+    f32 p[3] = {0.f, 0.f, 0.f}, turn = 0.f;
     u32 k = pose_find(qs, ref);
-    if (!ref || block_mark(qs, ref, p, &turn) < 0) return;
+    if (!ref || (at < PO_WOLF && block_mark(qs, ref, p, &turn) < 0)) return;
     if (k == qs->npose) {
         if (k == OSK_ARRAY_COUNT(qs->pose)) return;
         qs->npose++;
@@ -4323,8 +4342,11 @@ static void pose_idle(OskQuestSys *qs, u32 self, u32 idle) {
         else if (at == PO_ER_RAISE) pose_start(qs, self, PO_ER_FALL);
     } else if ((idle == 0x00106AE7u || idle == 0x00100F21u) && self == OSK_PLAYER_REF) { /* thrown off it by the dragon's voice */
         pose_start(qs, self, PO_EE_THROWN);
+    } else if (idle == 0x0002A59Du && self != OSK_PLAYER_REF) { /* IdleWerewolfTransformation */
+        pose_start(qs, self, PO_WOLF);
     } else pose_stop(qs, self);
 }
+void osk_q_pose_stop(OskQuestSys *qs, u32 ref) { pose_stop(qs, ref); }
 int osk_quest_ref_pose(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], u64 *clip, f32 *t, int *loop) {
     const u32 k = pose_find(qs, ref);
     if (k == qs->npose) return 0;
@@ -4333,7 +4355,7 @@ int osk_quest_ref_pose(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], u
     *clip = osk_path_key(kPose[qs->pose[k].at].clip);
     if (t) *t = qs->pose[k].t;
     if (loop) *loop = kPose[qs->pose[k].at].loop;
-    return 1;
+    return qs->pose[k].at >= PO_WOLF ? 2 : 1;
 }
 u64 osk_quest_ref_pose_next(const OskQuestSys *qs, u32 ref) {
     const u32 k = pose_find(qs, ref), n = k < qs->npose ? kPose[qs->pose[k].at].next : 0;
@@ -7700,6 +7722,8 @@ static int n_play_idle(OskScriptCall *c, void *u) {
                 if (qs->anim[i].name && qs->anim[i].sender == self && qs->anim[i].left > 0.f) qs->anim[i].left = down[k].len;
         }
     }
+    for (u32 i = 0; i < OSK_Q_ANIM_REGS && idle == 0x0002A59Du && self != OSK_PLAYER_REF; i++)
+        if (qs->anim[i].name && qs->anim[i].sender == self && qs->anim[i].left > 0.f) qs->anim[i].left = WOLF_RACE_S;
     for (u32 i = 0; i < OSK_Q_ANIM_REGS && (idle == 0x000F95BEu || idle == 0x00106AE7u); i++) { /* the player at the block */
         if (!qs->anim[i].name || qs->anim[i].sender != self || qs->anim[i].left <= 0.f) continue;
         qs->anim[i].left = idle == 0x000F95BEu ? 9.f : !strcmp(qs->anim_names[i], "PlayImod") ? 1.589f : 10.667f;

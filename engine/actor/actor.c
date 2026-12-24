@@ -2646,6 +2646,28 @@ static void off_perch(Actor *a, const OskCollisionWorld *col) {
     memcpy(a->pos, at, sizeof at);
     a->on_terrain = 1;
 }
+/* Who was put on the bare land before the city built over it had streamed in stood in it, his head and shoulders over Whiterun's
+ * streets, for as long as the player was there (#153): the floor above is out of reach of a step's probe. He comes up to it when the
+ * navmesh runs there, none runs about him (who has stepped off it under a bridge is all right), and it is solid. */
+#define SUNK_FAR 280.f
+static int level_with(void *at, const f32 c[3]) { return fabsf(c[2] - ((const f32 *)at)[2]) < GROUND_STEP; }
+static void dig_out(Actor *a, const OskCollisionWorld *col) {
+    f32 z;
+    if (a->fall_v > 0.f || a->hover > 0.f || a->swimming || a->km_on || a->kb_t > 0.f || !G.nav_ok || !solid_here(a->pos[0], a->pos[1]) ||
+        G.sets[a->set].set_flags & (OSK_ASET_FLOAT | OSK_ASET_SWIM | OSK_ASET_DRAGON)) return;
+    if (osk_nav_over(a->pos, &z) && fabsf(z - a->pos[2]) < GROUND_STEP) return;
+    const f32 up[3] = {a->pos[0], a->pos[1], a->pos[2] + 0.5f * SUNK_FAR};
+    if (!osk_nav_over(up, &z) || z < a->pos[2] + GROUND_STEP || z > a->pos[2] + SUNK_FAR) return;
+    const f32 at[3] = {a->pos[0], a->pos[1], z};
+    f32 near[3];
+    if (!bears((void *)(uintptr_t)col, at) || osk_nav_footing(a->pos, 300.f, level_with, a->pos, near)) return;
+    int ok = 0;
+    z = ground_z(col, at[0], at[1], at[2], &ok);
+    OSK_LOGI("actor: %08x was sunk in the ground at %.0f %.0f %.0f, comes up %.0f", (unsigned)a->ref_id, (double)a->pos[0], (double)a->pos[1], (double)a->pos[2],
+             (double)(z - a->pos[2]));
+    a->pos[2] = z;
+    a->on_terrain = 1;
+}
 static void fall_step(Actor *a, const OskCollisionWorld *col, f32 dt) {
     OskRayHit hit;
     a->fall_v += 686.7f * dt; /* (gravity as the player's) */
@@ -3275,6 +3297,35 @@ static void cand_from_visitors(const f32 cam[3], f32 r2, Cand *cand, u32 *nc) {
 }
 
 static void cand_from_followers(const f32 cam[3], f32 r2, Cand *cand, u32 *nc);
+static u32 s_new_body[8]; /* osk_actors_new_body */
+int osk_actors_new_body(u32 ref_id) {
+    if (!G.ok || !is_spawned(ref_id)) return 0;
+    for (u32 k = 0; k < OSK_ARRAY_COUNT(s_new_body); k++) if (s_new_body[k] == ref_id) return 1;
+    for (u32 k = 0; k < OSK_ARRAY_COUNT(s_new_body); k++) if (!s_new_body[k]) { s_new_body[k] = ref_id; return 1; }
+    return 0;
+}
+static void new_body_update(const OskCollisionWorld *col) {
+    static OskActorPerson who; /* (big) */
+    for (u32 k = 0; k < OSK_ARRAY_COUNT(s_new_body); k++) {
+        const u32 ref = s_new_body[k];
+        Actor *a = NULL;
+        if (!ref) continue;
+        for (u32 i = 0; i < G.cfg.max_actors && !a; i++) if (G.actors[i].active && G.actors[i].ref_id == ref) a = &G.actors[i];
+        const OskRecActorRef *r = a ? achr_row(ref) : NULL;
+        if (!r || a->combat_dead) { s_new_body[k] = 0; continue; }
+        const int own = G.person_fn && G.persons && G.person_fn(G.person_user, ref, r->npc, &who);
+        const OskRecNpcLook *B = own ? osk_actors_body(who.traits) : NULL, *L = B ? B : look_row(r->npc);
+        const int set = L ? set_for(L->skeleton_hkx_key, B != NULL) : -1;
+        if (!L) { s_new_body[k] = 0; continue; }
+        if (set < 0 || !G.sets[set].ok) { set_want(L->skeleton_hkx_key); continue; }
+        const f32 at[3] = {a->pos[0], a->pos[1], a->pos[2]}, heading = a->heading;
+        s_new_body[k] = 0;
+        actor_release(a);
+        if (!actor_spawn(a, ref, r, L, B ? &who : NULL, set, col)) continue;
+        memcpy(a->pos, at, sizeof at), a->heading = heading;
+        OSK_LOGI("actor: %08x has another body now (race %08x)", (unsigned)ref, (unsigned)a->race);
+    }
+}
 static void spawn_update(const f32 cam[3], const OskCollisionWorld *col) {
     int interior = G.loc.cell != 0;
     f32 sr2 = interior ? 1e12f : G.cfg.spawn_radius * G.cfg.spawn_radius, dr2 = G.cfg.despawn_radius * G.cfg.despawn_radius;
@@ -3340,7 +3391,6 @@ static void spawn_update(const f32 cam[3], const OskCollisionWorld *col) {
         static OskActorPerson who; /* (big) */
         const int own = r && G.person_fn && G.persons && G.person_fn(G.person_user, cand[i].id, r->npc, &who);
         const OskRecNpcLook *B = own ? osk_actors_body(who.traits) : NULL, *L = B ? B : r ? look_row(r->npc) : NULL;
-        if (cand[i].id == 0xe8caeu) OSK_LOGI("ZZ npc %08x own %d B %d L %d nc %u i %u", r ? r->npc : 0, own, B != NULL, L != NULL, nc, i);
         if (!L) continue;
         int set = set_for(L->skeleton_hkx_key, B != NULL); /* (one the converter gave to nobody placed) */
         if (set >= 0 && !G.sets[set].ok) set = -1;
@@ -3359,7 +3409,7 @@ static void spawn_update(const f32 cam[3], const OskCollisionWorld *col) {
             if (!slot || sqrtf(worst) < sqrtf(cand[i].d2) + 512.f) break;
             actor_release(slot);
         }
-        { int zz = actor_spawn(slot, cand[i].id, r, L, B ? &who : NULL, set, col); if (cand[i].id == 0xe8caeu) OSK_LOGI("ZZ spawn %d set %d", zz, set); }
+        actor_spawn(slot, cand[i].id, r, L, B ? &who : NULL, set, col);
         spawned++;
     }
     if (spawned) s_next = 0;
@@ -7381,6 +7431,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             sm->travel_left = 0.f;
         }
     }
+    new_body_update(col);
     spawn_update(cam, col);
     followers_step(player);
     veils_step(dt);
@@ -7447,6 +7498,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             settle(a, col);
         }
         if (col && a->combat && !a->combat_dead && !a->rag && !a->furn_state && a->q_dir < 2 && (G.frame + a->ref_id) % 15u == 0) out_of_wall(a, col), settle(a, col), off_perch(a, col); /* (a fight took him over an edge) */
+        if (col && !a->combat_dead && !a->rag && !a->furn_state && a->q_dir < 2 && (G.frame + a->ref_id) % 45u == 0) dig_out(a, col);
         if (col && a->fall_v > 0.f && !a->rag) fall_step(a, col, dt);
         if (a->lip_t > 0.f) a->lip_t -= dt;
         if (a->emo_t > 0.f) {

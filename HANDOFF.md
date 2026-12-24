@@ -2059,6 +2059,15 @@ another worldspace flies there in a straight line (`fly_away_step`, quest_ai.c);
 package ends (its end fragment disables Alduin after Helgen). Meanwhile the directive names the world it still flies in (`fly_world`): the
 actors only follow orders for their own world.
 
+## 1.1: people in the ground, and other bodies (#153, #125)
+- `osk_actors_set_solid` got the player's place as soon as no known cell waited for collision, but a cell whose record was still being read
+  is not known: people were taken for standing on air and dropped onto the bare land under Whiterun (`solid_about`, app.c: all nine cells
+  have to be there). Who is under the floor all the same (an off-screen walk is a straight line through a hill) comes up (`dig_out`).
+- Actor.SetRace on somebody else gives him that body: `osk_actors_new_body` asks the person function again, which answers with EncWerewolf01's
+  look for WerewolfBeastRace (nothing else is given to people by the scripts). IdleWerewolfTransformation plays where he stands (poses
+  PO_WOLF…, "SetRace" after 5.0 s). ActorBase.GetRace of a unique person gives the new race: the scripts turn him back only then.
+  Test step: `casts REF SPEL` (Farkas 1a693, f8208).
+
 ## 1.1: what the memory card did not give (#143, #140)
 
 The map without ground and clouds, and the lock picking without a lock, are what a `worldmap.osk` / `menu_lock.osk` looks

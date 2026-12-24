@@ -301,6 +301,11 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             const f32 p[3] = {F->player_pos[0], F->player_pos[1] + 150.f, F->player_pos[2]};
             printf("script: cast %08x: %d effects\n", q, app_magic_cast_now(q, p));
         }
+        else if (!strcmp(cmd, "casts")) { /* REF SPEL */
+            u32 ref = 0;
+            sscanf(a, "%x %x", &ref, &q);
+            osk_app_test_cast(ref, q);
+        }
         else if (!strcmp(cmd, "explode")) { /* EXPL AHEAD [UP] */
             v[0] = 400.f;
             sscanf(a, "%x %f %f", &q, &v[0], &v[1]);

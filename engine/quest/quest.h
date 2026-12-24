@@ -1152,6 +1152,7 @@ void osk_quest_player_sits(OskQuestSys *qs, u32 ref);
 void osk_quest_player_plays(OskQuestSys *qs, int on);
 /* The werewolf (quest_beast.c). The player's race as Actor.SetRace left it: 000CDD84 while the player is one. */
 u32 osk_quest_player_race(OskQuestSys *qs);
+u32 osk_quest_ref_race_set(OskQuestSys *qs, u32 ref); /* the race a script gave `ref` (Actor.SetRace), 0: its own */
 int osk_quest_beast_form(const OskQuestSys *qs); /* Game.SetBeastForm: from the start of the change until it is all over */
 int osk_quest_werewolf_feeds(OskQuestSys *qs, u32 body);
 void osk_quest_hour_passes(OskQuestSys *qs); /* the player waits, sleeps or travels: people on their way arrive */
@@ -1281,7 +1282,8 @@ u32 osk_quest_actor_cast(OskQuestSys *qs, u32 caster, u32 form, u32 target);
 /* T-QUEST6: dynamic (PlaceAtMe / conjured) actors that are alive and enabled, in the given space within `range` of
  * pos (the app's shouts reach these quest-only actors, which have no actor-pool body). Returns the count written. */
 /* Where `ref` (the player too) plays a clip a script started on it (Helgen's execution): place, REFR rotation, the clip's
- * anims key, how far it is (t, may be NULL) and whether it goes round (loop, may be NULL). 0 = nothing. */
+ * anims key, how far it is (t, may be NULL) and whether it goes round (loop, may be NULL). 0 = nothing; 2 = it plays where he
+ * stands, pos and rot are not known. */
 int osk_quest_ref_pose(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], u64 *clip, f32 *t, int *loop);
 /* The axe has come down on this one. */
 u64 osk_quest_ref_pose_next(const OskQuestSys *qs, u32 ref); /* the clip that follows it, 0 none */
@@ -1305,6 +1307,7 @@ typedef struct OskQuestThing { u32 ref, base; f32 pos[3], rot[3], scale; } OskQu
 u32 osk_quest_dynamic_things(const OskQuestSys *qs, const f32 pos[3], u32 world, u32 cell, f32 range, u32 *at, OskQuestThing *out, u32 cap); /* at: a sixteenth of the table a call, from there on (NULL: all of it) */
 int osk_quest_dynamic_thing(const OskQuestSys *qs, u32 ref, u32 world, u32 cell, OskQuestThing *out); /* one of them now, 0 = no longer */
 void osk_quest_spell_cast(OskQuestSys *qs, u32 caster, u32 spell);
+void osk_quest_magic_script_cast(OskQuestSys *qs, u32 ref, u32 spell); /* tests: as Spell.Cast(ref) */
 void osk_quest_object_equipped(OskQuestSys *qs, u32 actor, u32 base, u32 ref, int is_shout);
 /* T-QUEST6: `actor` equips / reads an item it carries (a book from the inventory, the Elder Scroll at the Time-Wound):
  * OnObjectEquipped on the actor, OnEquipped(actor) + OnRead on the item's reference (found by base when ref = 0).

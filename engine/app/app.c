@@ -2958,6 +2958,17 @@ static void sun_probe_frame(const OskFrameView *v, f32 dt) {
     }
 }
 
+/* All that is solid within SCOL_RADIUS cells of `at` is there. A cell whose record was still being read counted as nothing to wait
+ * for: Whiterun's people were taken for standing in the air and dropped through its streets onto the bare land (#153). */
+static int solid_about(const f32 at[3]) {
+    if (scol_pending_cells() || SC.waiting || SC.inflight) return 0;
+    if (DR.interior) return osk_world_ready_at(at);
+    for (int k = 0; k < 9; k++) {
+        const f32 p[3] = {at[0] + (f32)(k % 3 - 1) * OSK_CELL_SIZE, at[1] + (f32)(k / 3 - 1) * OSK_CELL_SIZE, at[2]};
+        if (!osk_world_ready_at(p)) return 0;
+    }
+    return 1;
+}
 static f32 s_kill_at = 1e9f;
 static int prop_clip_now(u32 ref, u32 base, u32 *name, f32 *seconds);
 static void actors_frame(OskAppFrame *F, f32 dt) {
@@ -3006,7 +3017,8 @@ static void actors_frame(OskAppFrame *F, f32 dt) {
         osk_actors_set_game_hours((f32)A.env_state.day * 24.0f + A.env_state.hour); /* respawn timers (240h / 720h) */
     }
     if (app_skills()) osk_actors_set_player_level((u32)app_skills()->level);
-    osk_actors_set_solid(scol_pending_cells() || SC.waiting || SC.inflight ? NULL : A.camera.mode == OSK_CAMERA_FREE ? A.camera.pos : A.player.pos);
+    const f32 *about = A.camera.mode == OSK_CAMERA_FREE ? A.camera.pos : A.player.pos;
+    osk_actors_set_solid(solid_about(about) ? about : NULL);
     osk_actors_update(&F->view, A.camera.mode == OSK_CAMERA_FREE ? NULL : A.player.pos, A.col, dt);
     { /* capture aid: kill.txt / OSK_KILL = seconds into the game at which everyone about falls dead */
         static f32 t;
@@ -10416,7 +10428,10 @@ static void qg_directives(f32 dt) {
             f32 lp[3], lr[3];
             u32 lw = 0, lc = 0;
             int goes_round;
-            if (osk_quest_ref_pose(qs, d[i].ref, ad.anchor, ad.anchor_rot, &ad.idle_clip, &ad.t, &goes_round)) { /* at Helgen's block */
+            const int pose = osk_quest_ref_pose(qs, d[i].ref, ad.anchor, ad.anchor_rot, &ad.idle_clip, &ad.t, &goes_round);
+            if (pose) { /* at Helgen's block; 2: where he stands */
+                OskActorState at;
+                if (pose == 2 && osk_actors_get_loaded(d[i].ref, &at)) memcpy(ad.anchor, at.pos, sizeof ad.anchor), ad.anchor_rot[2] = at.heading;
                 ad.loop = (u8)goes_round;
                 ad.idle_next = osk_quest_ref_pose_next(qs, d[i].ref);
                 ad.beheaded = (u8)osk_quest_ref_beheaded(qs, d[i].ref);
@@ -11557,7 +11572,8 @@ static int script_do_actor(int what, u32 ref, u32 a, u32 b, const f32 *f, u32 nf
     case OSK_QDO_SET_RACE: {
         OskCgRaceStats rs;
         const OskCgLook *now = osk_app_player_look();
-        if (!pc || !now || !osk_chargen_race_stats(a, &rs)) return 0; /* (not a race a character can be: the beast forms have their own call) */
+        if (!pc) return osk_actors_new_body(ref);
+        if (!now || !osk_chargen_race_stats(a, &rs)) return 0; /* (not a race a character can be: the beast forms have their own call) */
         OskCgLook look = *now;
         look.race = a;
         osk_app_set_player_look(&look);
@@ -15017,6 +15033,7 @@ u32 osk_app_test_swim(f32 *depth) {
 }
 void osk_app_test_view(int person) { A.camera.mode = person == 1 ? OSK_CAMERA_FIRST : OSK_CAMERA_THIRD; }
 void osk_app_test_die(void) { osk_app_set_bot(0), s_immortal = 0, osk_pcombat_kill(&CB.pc); } /* the test player dies as a player does */
+void osk_app_test_cast(u32 ref, u32 spell) { if (osk_quest_app_sys()) osk_quest_magic_script_cast(osk_quest_app_sys(), ref, spell); }
 int osk_app_test_explode(u32 expl, f32 ahead, f32 up) {
     const f32 yaw = A.camera.yaw, at[3] = {A.player.pos[0] + sinf(yaw) * ahead, A.player.pos[1] + cosf(yaw) * ahead, A.player.pos[2] + up};
     return script_explode(expl, at, 0);

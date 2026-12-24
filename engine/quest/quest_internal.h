@@ -702,6 +702,7 @@ void osk_q_ability_start(OskQuestSys *qs, u32 actor, u32 mgef);              /* 
 int osk_q_same_side(OskQuestSys *qs, u32 a, u32 b);                        /* one fights for the other, or both for a third */
 int osk_q_hostile_to(OskQuestSys *qs, u32 a, u32 b);                        /* Actor.IsHostileToActor */
 int osk_q_effect_on(OskQuestSys *qs, u32 ref, u32 mgef, u32 keyword);       /* the game's active effects, else the module's log */
+void osk_q_pose_stop(OskQuestSys *qs, u32 ref);                             /* quest_ai.c: what PlayIdle has him do is over */
 f32 osk_q_heading(const OskQuestSys *qs, u32 a, u32 b);                     /* quest_cond.c: GetHeadingAngle, degrees */
 int osk_q_los(OskQuestSys *qs, u32 from, u32 to);                           /* quest_cond.c: GetLineOfSight, Actor.HasLOS */
 void osk_q_crime_note(OskQuestSys *qs, u32 faction, s32 gold, int violent, u32 what); /* infamy; what: OSK_QC_MURDER / ATTACK, 0 */
