@@ -1946,6 +1946,9 @@ the same spot.
 - **Explosions close by** (`fx_front`, particles.c): too many pixels for the budget (`OSK_FX_BUDGET`, moved by how late the graphics chip is) used to shrink
   every sprite: a fireball was a few specks. Blended ones now keep their size and those the others hide the most are left out. A projectile that comes and
   strikes within one frame has its explosion (`OskMagicProjectile.serial`), the player's own bolts too (`bolt_strikes`).
+- **Who gives way when effects fill too much** (`fx_shares`, particles.c): each batch's share goes by its opacity squared, so a frost breath's mist gives way before its ice
+  crystals (they flickered out and came back). Frames that are late with hardly an effect on the screen (loading) no longer lower the budget (`osk_particles_fx_px`); they used to
+  leave it at its least for over a minute after every load.
 - **Fire on somebody** (EFSH particles with INVDESTALPHA, 16 shaders): the original's picture has an alpha of 0, so they add light; they were dark squares.
   The player's come off his limbs, through his own eyes from the bones of the arms (`osk_body_emit_point`), never with the hands down.
 - **What a spell does where it strikes** (`combatsnd.osk` v5: `osk_strike_spell_set`, `app_magic_impact`): model, sound and mark by the impact set of its effect and what

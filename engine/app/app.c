@@ -16718,8 +16718,10 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     }
 #endif
 #ifdef __vita__
-    osk_particles_set_fx_budget(osk_ptc_budget_update(&s_fx_room, osk_gfx_extra_stats() ? osk_gfx_extra_stats()->flip_late_us : -1));
-    osk_body_emit_late(osk_gfx_extra_stats() ? osk_gfx_extra_stats()->flip_late_us : -1);
+    const s32 late = osk_gfx_extra_stats() ? osk_gfx_extra_stats()->flip_late_us : -1;
+    /* (frames that come late with hardly an effect on the screen, as while loading, say nothing about effects) */
+    osk_particles_set_fx_budget(osk_ptc_budget_update(&s_fx_room, late > OSK_PTC_LATE_US && osk_particles_fx_px() < 100000.f ? -1 : late));
+    osk_body_emit_late(late);
 #endif
     osk_particles_set_fx_share(osk_body_emit_room());
     if (!s_undrawn) {
