@@ -6212,7 +6212,7 @@ static void cb_npc_hit_player(void *user, u32 ref) {
         if (k >= 0 && w >= 0 && osk_actors_has_bow(ref)) cb_npc_looses(c, (u32)k, CB.caps[w].feet, CB.caps[w].height * 0.5f);
         return;
     }
-    if (CB.pc.dead) return;
+    if (CB.pc.dead || !c->target) return; /* (nobody's enemy any more: the blow begun before that does not land) */
     for (u32 i = 0; i < CB.cap_n; i++) {
         if (CB.cap_ref[i] != ref) continue;
         const f32 *p = CB.caps[i].feet;
@@ -7860,7 +7860,8 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
         }
         const u32 against = CB.cap_dragon[i] ? osk_quest_combat_target(osk_quest_app_sys(), c->ref_id) : 0; /* (Alduin, set on others) */
         const int ignore_cbt = osk_quest_combat_stopped(osk_quest_app_sys(), c->ref_id) || osk_quest_ignores_combat(osk_quest_app_sys(), c->ref_id) ||
-                               (against && against != 0x14u) || c->mood & OSK_MOOD_CALM;
+                               (against && against != 0x14u) || c->mood & OSK_MOOD_CALM ||
+                               (c->brawls && osk_dialogue_active() && osk_dialogue_view()->speaker == c->ref_id); /* a beaten brawler gives in: no blows while they talk */
         if (alive && (c->flags & OSK_CBT_F_HOSTILE) && ignore_cbt)
             c->flags &= ~(u32)(OSK_CBT_F_IN_COMBAT | OSK_CBT_F_HOSTILE); /* StopCombat, or something better to do: until it has a reason again */
         if (alive && (c->flags & OSK_CBT_F_HOSTILE) && osk_quest_app_sys() && osk_quest_commander(osk_quest_app_sys(), c->ref_id) == 0x14u)

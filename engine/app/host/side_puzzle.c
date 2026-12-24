@@ -155,6 +155,8 @@ static const Step k_steps[] = {
     {"JailQuest", 0, 0, OSK_SIDE_ARREST, 0x590E0u, 0, 0}, {"JailQuest", 0, 0, OSK_SIDE_LOOT, 0x267E8u, 0, 0},
     {"DialogueCidhnaMine", 0, 0, OSK_SIDE_ARREST, 0x4733Fu, 0, 0},
     {"TG00ArrestMonitor", 0, 0, OSK_SIDE_ARREST, 0x10DE21u, 0, 0},
+    /* Farkas' job is with a prisoner of Cidhna Mine, whom nobody reaches but as a prisoner himself (steps()) */
+    {"CR04", 10, 10, OSK_SIDE_ARREST, 0x4733Fu, 0, 0}, {"CR04", 10, 10, OSK_SIDE_TALK, AL(2), 0, 0},
     /* Arngeir hears the whisper of a Word */
     {"FreeformHighHrothgarA", 0, 0, OSK_SIDE_TALK, 0x886B3u, 0xE76D8u, 0}, {"FreeformHighHrothgarA", 0, 0, OSK_SIDE_TALK, 0x886B3u, 0xE76D7u, 0},
     /* the Blades: three recruits for Delphine, a dragon with Esbern, its scale and bone */
@@ -379,6 +381,11 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
     for (;; s++) if (step_for(qs, s, id, stage) && !k--) break;
     const u32 of = s->ref & 0xF0000000u, ref = of == 0xA0000000u ? alias_ref(qs, quest == 0x20556u ? 0x1F7A3u : quest, s->ref & 0xFFFFu) : of == 0xD0000000u ? (osk_quest_is_running(qs, 0x4BCF1u) ? alias_ref(qs, 0x4BCF1u, s->ref & 0xFFFFu) : 0) : of == 0xB0000000u ? (osk_quest_is_running(qs, WE100) ? alias_ref(qs, WE100, s->ref & 0xFFFFu) : 0) : of == 0xC0000000u ? (osk_quest_is_running(qs, WEJS14) ? alias_ref(qs, WEJS14, s->ref & 0xFFFFu) : 0) : s->ref;
     if (s->ref && !ref) return -1;
+    if (quest == 0x25231u) { /* (only if he is in the mine) */
+        f32 p[3];
+        u32 w = 0, c = 0;
+        if (!osk_quest_ref_position(qs, alias_ref(qs, quest, 2), p, &w, &c) || c != 0x16203u) return -1;
+    }
     if (s->how == OSK_SIDE_USE && side_puzzle_leave(qs->player_cell, ref)) return -1;
     if (s->how == OSK_SIDE_KILL && ref == LYDIA && quest == 0x4D8D6u) { /* (once the pillar holds her, not before) */
         OskScriptValue v = {0};

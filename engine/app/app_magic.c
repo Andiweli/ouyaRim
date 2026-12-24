@@ -2729,6 +2729,11 @@ f32 app_magic_npc_combat(u32 ref, u32 npc, const OskActorValues *av, f32 *near) 
         npc_resist_cache(ref, npc);
         npc_book_build(b, npc);
     }
+    const OskCombatant *who = osk_combatant_get(ref);
+    if (who && who->brawls) { /* fists only: the brawl's package has him fight as csUnarmedOnly, with nothing for magic (Odvan's flames made a real fight of Farkas' job, CR04) */
+        osk_actors_set_combat_spells(ref, b->sp, 0);
+        return 0.f;
+    }
     osk_actors_set_combat_spells(ref, b->sp, b->n);
     if (b->styled) osk_actors_set_combat_style(ref, &b->style);
     if (av) {
