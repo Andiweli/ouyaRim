@@ -132,6 +132,7 @@ CUT = {  # (what the game itself can tell, that nothing starts a quest, the test
     "CWResolution01": "its keyword is sent by CWCampaign alone, which nothing starts",
     "CWResolution02": "its keyword is sent by CWCampaign alone, which nothing starts",
     "CWFortSiegeCapital": "the battle for a small hold's capital: CWScript.CreateMissions sends its keyword only when a hold's own counter is at 99, and sets it to 0 itself for every hold but Solitude's and Windhelm's, whose capitals have the other siege (CWFinale only sets stages of it, for its soldiers)",
+    "MS13Intro": "Lucan and Camilla are kept by The Golden Claw, which runs from the start: the original does not start it either",
     "FreeformWinterholdA": "Birna's jar, which its last stage asks for, lies only in the developers' own container",
     "FreeformFalkreathQuest01": "the dialogue that starts it asks for IsInFriendStatewithPlayer >= 75, which never comes about",
 }

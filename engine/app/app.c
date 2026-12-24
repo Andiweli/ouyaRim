@@ -16876,6 +16876,11 @@ static void bot_frame(f32 dt) {
             else {
                 static f32 why_t;
                 s_bot_press = !osk_app_activate() && !activation_off();
+                static u32 keyed, keyed_n; /* (a gate whose key he lacks: its bars rattled eight times, not for 1200 s, Riften's south one) */
+                if (side_on() && BOT.t.door && s_bot_press && DR.target_ref == BOT.t.door && ref_lock(BOT.t.door) > 100) {
+                    if (keyed != BOT.t.door) keyed = BOT.t.door, keyed_n = 0;
+                    if (++keyed_n >= 8u) keyed_n = 0, side_barred(BOT.t.door);
+                }
                 if (MQ.on && DR.phase == OSK_APP_TRANSITION_NONE && s_mq_clock > why_t) { /* why a door was not gone through, a thing not used, a person not talked to */
                     OskRayHit h;
                     f32 to[3] = {dx, dy, az - A.player.pos[2] - osk_player_eye_height(&A.player)};
