@@ -465,8 +465,8 @@ static void layout_categories(OskRaceMenu *m, OskHudList *o) {
         if (a <= 0.01f) continue;
         /* In Skyrim's racesex_menu.gfx, each CenteredList entry contains equip/arrow icons hidden by ActionScript
          * on category and race text lists (rm_cat_bar + L1/R1 hints frame the active category). */
-        const char *raw_lbl = (c == (int)OSK_RM_CAT_FACIAL_HAIR) ? "Facial Hair" : osk_cg_label(OSK_CG_LABEL_CAT + (u32)c);
-        upper(label, sizeof label, raw_lbl);
+        const u32 id = c == (int)OSK_RM_CAT_FACIAL_HAIR ? OSK_CG_LABEL_SLIDER + OSK_CG_S_FACIAL_HAIR : OSK_CG_LABEL_CAT + (u32)c;
+        upper(label, sizeof label, osk_cg_label(id));
         osk_hud_view_anchor(&m->v, o, tn, 0, 1.f, 0, label);
     }
     icon_before(m, o, "btn_PS3_LB", "text_rm_hint_l");

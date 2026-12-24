@@ -245,15 +245,15 @@ static void card(void) {
         snprintf(skill, sizeof skill, "%s <font face='$EverywhereBoldFont' size='24' color='#FFFFFF'>%d</font>", sname, level);
         if (!maxed) {
             if (need > 0.f && base < need) {
-                snprintf(req, sizeof req, "Requires <font face='$EverywhereBoldFont' size='24' color='#FF4444'>%.0f</font>", (double)need);
+                snprintf(req, sizeof req, "%s <font face='$EverywhereBoldFont' size='24' color='#FF4444'>%.0f</font>", ui_say("Requires"), (double)need);
             } else if (need_perk) {
                 OskRecPerk pp;
                 char pn[96] = "";
                 if (ui_row("PERK", need_perk, &pp, sizeof pp)) ui_stru(pp.name, pn, sizeof pn);
-                if (pn[0]) snprintf(req, sizeof req, "Requires <font face='$EverywhereBoldFont' size='22' color='#FF4444'>%s</font>", pn);
-                else if (need > 0.f) snprintf(req, sizeof req, "Requires <font face='$EverywhereBoldFont' size='24' color='#FFFFFF'>%.0f</font>", (double)need);
+                if (pn[0]) snprintf(req, sizeof req, "%s <font face='$EverywhereBoldFont' size='22' color='#FF4444'>%s</font>", ui_say("Requires"), pn);
+                else if (need > 0.f) snprintf(req, sizeof req, "%s <font face='$EverywhereBoldFont' size='24' color='#FFFFFF'>%.0f</font>", ui_say("Requires"), (double)need);
             } else if (need > 0.f) {
-                snprintf(req, sizeof req, "Requires <font face='$EverywhereBoldFont' size='24' color='#FFFFFF'>%.0f</font>", (double)need);
+                snprintf(req, sizeof req, "%s <font face='$EverywhereBoldFont' size='24' color='#FFFFFF'>%.0f</font>", ui_say("Requires"), (double)need);
             }
         }
     } else {
