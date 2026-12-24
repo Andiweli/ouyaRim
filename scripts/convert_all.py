@@ -119,9 +119,11 @@ OPTIONAL_STAGES = ["pvs"]
 #   records v16 (EFCD: the conditions of every magic effect: Soul Trap, chances to paralyse, traps by the player's level).
 #   records v17 (IMAD: ramps and middle of the radial blur).
 #   records v18 (XLIB: placed things that stand in for one from a levelled list).
-#   player v8 (the first person takes out daggers, axes, maces, greatswords and conjured weapons each its way).
-STAGE_FORMAT = {"env": 3, "records": 18, "scripts": 3, "doors": 8, "questai": 7, "actors": 9, "player": 8, "chargen": 2, "meshes": 8, "world": 3,
-                "world2": 4, "lodblk": 2, "anims": 8, "collision": 5, "effects": 12, "ui": 6, "audio": 5, "voices": 4,
+#   player v8 (the first person takes out daggers, axes, maces, greatswords and conjured weapons each its way), v9 and effects v13 (combatsnd v4:
+#   what spells and explosions do to every material, seen and heard; those models).
+#   player v10 and effects v14 (combatsnd v5 and the textures of marks: relief, shine and glow of frost, burns, blood and runes).
+STAGE_FORMAT = {"env": 3, "records": 18, "scripts": 3, "doors": 8, "questai": 7, "actors": 9, "player": 10, "chargen": 2, "meshes": 8, "world": 3,
+                "world2": 4, "lodblk": 2, "anims": 8, "collision": 5, "effects": 14, "ui": 6, "audio": 5, "voices": 4,
                 "occmesh": 3, "physics": 6, "navmesh": 3, "tails": 2}
 
 

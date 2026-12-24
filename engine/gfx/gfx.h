@@ -248,9 +248,9 @@ void osk_gfx_set_weather(const OskGfxWeather *w);
 void osk_gfx_set_first_person(const OskDrawList *list, u32 first, u32 count);
 
 /* Dynamic decals (gfx_decal.c): a pool of up to OSK_GFX_MAX_DECALS small quads laid on surfaces (blood splatters,
- * scorch marks, frost patches), drawn in one or a few alpha-blended draws after the solid passes, lit by the frame's
- * ambient and sun, depth-biased onto the surface. The oldest decal is replaced when the pool is full. */
-#define OSK_GFX_MAX_DECALS 48
+ * scorch marks, frost patches), drawn in a few alpha-blended draws after the solid passes with the lit
+ * family's programs (sun with its shadows, ambient, the lamps near them), depth-biased onto the surface. The oldest decal is replaced when the pool is full. */
+#define OSK_GFX_MAX_DECALS 100 /* Skyrim's own number (uMaxDecals) */
 typedef struct OskGfxDecal {
     f32 pos[3];          /* world centre on the surface */
     f32 normal[3];       /* surface normal (unit) */
@@ -258,6 +258,8 @@ typedef struct OskGfxDecal {
     f32 angle;           /* rotation about the normal, radians */
     f32 color[4];        /* tint rgb, alpha */
     OskGpuTexture texture; /* 0 = a soft round splat (no texture) */
+    OskGpuTexture relief, glow; /* 0 none: its normal map, and what of it shines by itself */
+    f32 gloss;           /* the power of its specular light (the normal map's alpha says where), 0 none */
     OskGpuTexture was;   /* not 0: nothing new; those with this texture have `texture` from now on (it was read in full) */
     f32 life;            /* seconds until gone (fades out over the last quarter); <= 0 = until replaced */
     u32 id;              /* not 0: the only one of that id, and none of the others takes its place */

@@ -10,7 +10,8 @@
 
 namespace osk {
 struct ImpactMark {
-    std::string tex; // normalized path
+    std::string tex, normal, glow; // normalized paths; its relief and what of it shines (TX01, TX03), "" none
+    bool dull; // its texture set has no specular light (TXST DNAM 1)
     u8 dodt[36];     // min / max width, min / max height, depth, shininess, parallax scale, passes, flags, pad, colour
     bool sized;
 };
@@ -25,7 +26,9 @@ inline std::unordered_map<u32, ImpactMark> impact_marks(const esm::LoadOrder &lo
             ImpactMark m{};
             if (const esm::Subrecord *x = d.find(fcc("DODT")); x && x->size >= 36) std::memcpy(m.dodt, x->data, 36), m.sized = true;
             if (type == fcc("TXST")) {
-                m.tex = d.zstring(fcc("TX00"));
+                m.tex = d.zstring(fcc("TX00")), m.normal = d.zstring(fcc("TX01")), m.glow = d.zstring(fcc("TX03"));
+                const esm::Subrecord *f = d.find(fcc("DNAM"));
+                m.dull = f && f->size && (f->data[0] & 1);
                 if (!m.tex.empty()) sets[r.form_id] = m;
                 continue;
             }
@@ -33,7 +36,9 @@ inline std::unordered_map<u32, ImpactMark> impact_marks(const esm::LoadOrder &lo
             const auto t = x && x->size >= 4 ? sets.find(lo.resolve(r.plugin, rd(x->data))) : sets.end();
             if (t == sets.end()) continue;
             if (!m.sized || (data && data->size >= 21 && (data->data[20] & 1))) std::memcpy(m.dodt, t->second.dodt, 36), m.sized = t->second.sized;
-            m.tex = esm::normalize_asset_path(t->second.tex, "textures/");
+            m.tex = esm::normalize_asset_path(t->second.tex, "textures/"), m.dull = t->second.dull;
+            if (!t->second.normal.empty()) m.normal = esm::normalize_asset_path(t->second.normal, "textures/");
+            if (!t->second.glow.empty()) m.glow = esm::normalize_asset_path(t->second.glow, "textures/");
             if (m.sized) out[r.form_id] = m;
         }
     return out;

@@ -206,7 +206,7 @@ static u32 program_skip_bits(const GfxProgram *p) {
 }
 
 u32 g_gfx_programs_created, g_gfx_program_us;
-static int program_create(int free_slot, const char *vname, const char *fname, const char *fblob, int layout, int blend);
+static int program_create(int free_slot, const char *vname, const char *fname, const char *fblob, int layout, int blend, int over);
 
 /* (vname, fname, layout, blend) -> program: open addressing, 1 + index (0 = empty). Programs are only released by
  * gfx_programs_shutdown, which clears it. */
@@ -238,6 +238,15 @@ static const char *skin_frag_blob(const char *vname, const char *fname, char *bu
     return NULL;
 }
 
+/* An alpha-blended program is built with `<name>_over_f`, which writes the colour x its alpha (inc_common.cg OSK_OUT): the
+ * colours above 1 of Skyrim's float target survive the blend. It keeps its names and its GFX_BLEND_ALPHA. */
+static const char *over_frag_blob(const char *fname, char *buf, size_t cap) {
+    const size_t n = strlen(fname);
+    if (n < 3 || strcmp(fname + n - 2, "_f") || n + 6 > cap) return NULL;
+    snprintf(buf, cap, "%.*s_over_f", (int)(n - 2), fname);
+    return osk_shader_blob(buf, NULL) ? buf : NULL;
+}
+
 int gfx_program_get(const char *vname, const char *fname, int layout, int blend) {
     const u32 h = prog_hash(vname, fname, layout, blend);
     u32 slot = h & (GFX_PROG_HASH - 1u);
@@ -259,7 +268,10 @@ int gfx_program_get(const char *vname, const char *fname, int layout, int blend)
     u64 t0 = gfx_time_us();
     char nosh[sizeof s_prog[0].fname + 8];
     const char *fblob = skin_frag_blob(vname, fname, nosh, sizeof nosh);
-    int r = program_create(free_slot, vname, fname, fblob ? fblob : fname, layout, blend);
+    if (!fblob) fblob = fname;
+    char over[sizeof nosh + 8];
+    const char *oblob = blend == GFX_BLEND_ALPHA ? over_frag_blob(fblob, over, sizeof over) : NULL;
+    int r = program_create(free_slot, vname, fname, oblob ? oblob : fblob, layout, blend, oblob != NULL);
     g_gfx_program_us += (u32)(gfx_time_us() - t0);
     if (r >= 0) {
         g_gfx_programs_created++;
@@ -297,11 +309,11 @@ static u16 program_ub_mask(const SceGxmProgram *gxp) {
     return mask;
 }
 
-static int program_create(int free_slot, const char *vname, const char *fname, const char *fblob, int layout, int blend) {
+static int program_create(int free_slot, const char *vname, const char *fname, const char *fblob, int layout, int blend, int over) {
     GfxProgram *p = &s_prog[free_slot];
     memset(p, 0, sizeof *p);
     if (register_blob(vname, &p->vgxp, &p->vid) < 0 || register_blob(fblob, &p->fgxp, &p->fid) < 0) return -1;
-    if (fblob != fname) GFX_LOGI("program %s + %s: fragment %s (no TEXCOORD9 shadow coordinate)", vname, fname, fblob);
+    if (fblob != fname && !over) GFX_LOGI("program %s + %s: fragment %s (no TEXCOORD9 shadow coordinate)", vname, fname, fblob);
 
     const VLayout *L = &k_layouts[layout];
     SceGxmVertexAttribute va[16];
@@ -353,7 +365,7 @@ static int program_create(int free_slot, const char *vname, const char *fname, c
     int err = sceGxmShaderPatcherCreateVertexProgram(g_gfx.patcher, p->vid, va, n, stream, streams, &p->vp);
     if (err < 0) { GFX_LOGE("vertex program %s (layout %d): 0x%08X", vname, layout, err); return -1; }
     SceGxmBlendInfo bi;
-    blend_info(blend, &bi);
+    blend_info(over ? GFX_BLEND_NI(0 /* ONE */, 7 /* INV_SRC_ALPHA */) : blend, &bi);
     const SceGxmOutputRegisterFormat out_fmt =
         (blend == GFX_BLEND_SHADOW_F16) ? SCE_GXM_OUTPUT_REGISTER_FORMAT_HALF2 : SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4;
     const SceGxmBlendInfo *bi_ptr = (blend && blend != GFX_BLEND_SHADOW_F16) ? &bi : NULL;
@@ -1583,7 +1595,6 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"treelod_v", "lit_nosh_f", 1, 0},
     {"water_v", "water_f", 1, 1},
     {"water_v", "water_f", 2, 1},
-    {"decal_v", "decal_f", 1, 1},   /* gfx_decal.c (GFX_VL_STATIC, GFX_BLEND_ALPHA): not created on the first decal */
     {"precip_v", "precip_f", 1, 3}, /* gfx_weather.c, same: not on the first rain */
 };
 
@@ -1759,6 +1770,7 @@ static void programs_prewarm(void) {
         if (lv && osk_shader_blob(lv, NULL) && gfx_program_get(lv, k_prewarm[i].fs, k_prewarm[i].layout, k_prewarm[i].blend) >= 0)
             made++;
     }
+    made += gfx_decal_prewarm();
     /* Prewarm fast_frag/nosh/skin_nosh twins of skinned programs before compact palette expansion so
      * zero lazy sceGxmShaderPatcher creations fire when NPCs enter/exit shadow boxes during gameplay! */
     for (int i = 0; i < GFX_MAX_PROGRAMS; i++) {

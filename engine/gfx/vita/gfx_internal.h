@@ -584,8 +584,11 @@ u32 gfx_sky_night_draws(const OskFrameView *view, f32 grade_alpha, const GfxSubD
 /* gfx_weather.c: grass wind row (OSK_F_GRASS_WIND) of the frame block, and this frame's precipitation draws (their count). */
 void gfx_weather_grass_wind(f32 out[4], f32 time_seconds);
 u32 gfx_weather_precip_draw(const OskFrameView *view, const GfxSubDraw **out);
-/* gfx_decal.c: this frame's decal draws (camera-relative, no world matrix); count returned. */
-u32 gfx_decal_draws(const OskFrameView *view, const GfxSubDraw **out);
+/* gfx_decal.c: this frame's decal draws (camera-relative, no world matrix) and the light set of each; count returned. */
+#define GFX_DECAL_RANGE 4096.0f /* its vertices are s16 over +- this, from the camera */
+u32 gfx_decal_draws(const OskFrameView *view, const GfxSubDraw **out, const u8 **sets);
+u32 gfx_decal_lights(const f32 at[3], f32 r, u8 *set); /* gfx_submit.c: 1 = lamps reach it: their set (0 the frame's own) */
+u32 gfx_decal_prewarm(void); /* its programs, so that none is made at the first mark */
 void gfx_decal_init(void); /* osk_gfx_init: the decal quads' static index buffer in GPU memory */
 /* gfx_gxm.c: main-scene viewport with depth range [0, zscale] (1 = normal, 0.1 = 1st-person isolation). */
 void gfx_viewport_depth(f32 zscale);

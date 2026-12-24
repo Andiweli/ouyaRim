@@ -47,10 +47,28 @@ file(GLOB _deps CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*.h ${CMAKE_CURREN
 set(_gxp_dir ${CMAKE_CURRENT_BINARY_DIR}/gxp)
 file(MAKE_DIRECTORY ${_gxp_dir})
 
+# Fragment programs that are ever alpha blended get a twin <name>_over_f that writes the colour x alpha (inc_common.cg OSK_OUT).
+set(_over "")
+foreach(src ${_fs})
+  get_filename_component(name ${src} NAME_WE)
+  file(STRINGS ${src} _inc REGEX "inc_(lit|litnm|effect|effect2|effect2_pal|membrane)_frag[.]cg|OSK_OUT")
+  if(_inc AND NOT name MATCHES "_(add|sum|mlp)_")
+    string(REGEX REPLACE "_f$" "_over_f" name ${name})
+    list(APPEND _over "${name}=${src}")
+  endif()
+endforeach()
+
 set(_gxps "")
 set(_names "")
-foreach(src ${_vs} ${_fs})
-  get_filename_component(name ${src} NAME_WE)
+foreach(src ${_vs} ${_fs} ${_over})
+  set(_def "")
+  if(src MATCHES "^([a-z0-9_]+)=(.*)$")
+    set(name ${CMAKE_MATCH_1})
+    set(src ${CMAKE_MATCH_2})
+    set(_def -DOSK_OVER=1)
+  else()
+    get_filename_component(name ${src} NAME_WE)
+  endif()
   if(name MATCHES "_v$")
     set(profile sce_vp_psp2)
   else()
@@ -60,7 +78,7 @@ foreach(src ${_vs} ${_fs})
   add_custom_command(
     OUTPUT ${out}
     COMMAND ${CMAKE_COMMAND} -E remove -f ${out}
-    COMMAND sh ${OSK_PSP2CGC_SCRIPT} -profile ${profile} ${OSK_PSP2CGC_FLAGS}
+    COMMAND sh ${OSK_PSP2CGC_SCRIPT} -profile ${profile} ${OSK_PSP2CGC_FLAGS} ${_def}
             -I${CMAKE_CURRENT_SOURCE_DIR} ${src} -o ${out}
     # psp2cgc under Wine may return 0 on failure: require the output to exist.
     COMMAND ${CMAKE_COMMAND} -DFILE=${out} -P ${CMAKE_CURRENT_SOURCE_DIR}/embed_check.cmake

@@ -28,8 +28,12 @@ half4 main(float2 vUV : TEXCOORD0, half4 vMul : TEXCOORD1, half4 vAdd : TEXCOORD
     return osk_added(max(osk_grade(p * vMul.rgb + less), (half)0.0), a);
 #else
     half3 c = osk_grade(p * vMul.rgb + vAdd.rgb);
+#ifdef OSK_OVER
+    return OSK_OUT(c, a);
+#else
     half over = max((half)1.0, max(c.r, max(c.g, c.b)));
     half inv_over = (half)1.0 / over;
     return half4(c * inv_over, saturate(a * over));
+#endif
 #endif
 }

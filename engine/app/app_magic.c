@@ -144,6 +144,7 @@ static struct {
     void (*on_special)(u32 target_ref, const OskMagicSpecialEvent *e);
     int (*on_mark)(const OskMagicMark *mark, const f32 at[3], const f32 dir[3], u32 id, f32 lies[12]);
     void (*on_explosion)(u32 expl, const f32 pos[3]);
+    int (*on_impact)(u32 ipds, const f32 at[3], const f32 dir[3], u32 who, int below, int loud);
     int (*foe)(void *user, u32 caster, u32 ref);
     void (*on_ability_changed)(u32 spell, int added);
     void (*on_notice)(const char *msg);
@@ -1374,6 +1375,7 @@ void app_magic_init(const AppMagicInit *in) {
     M.on_special = in->on_special;
     M.on_mark = in->on_mark;
     M.on_explosion = in->on_explosion;
+    M.on_impact = in->on_impact;
     M.foe = in->foe;
     M.on_ability_changed = in->on_ability_changed;
     M.on_notice = in->on_notice;
@@ -2178,6 +2180,13 @@ static void art_burst(u64 model, const f32 pos[3], const f32 dir[3], f32 life, c
     osk_art_frame_at(m, pos, back, 2);
     osk_art_start(model, m, life, t);
 }
+/* What the spell does to what it strikes: who (a capsule's id, 0 the player), or the world. */
+#define WORLD 0xffffffffu
+static void spell_strikes(const OskMagicSpell *s, const f32 at[3], const f32 dir[3], u32 who, f32 life, int loud) {
+    if (M.on_impact && M.on_impact(s->impact_set, at, dir, who == WORLD ? 0u : who ? who : 0x14u, 0, loud)) return;
+    art_burst(s->art_impact, at, dir, life, &kArtImpact);
+    if (who == WORLD && M.on_mark) M.on_mark(&s->mark, at, dir, 0, NULL);
+}
 static void art_hold_ex(OskArtId *id, const OskMagicSpell **cur, const OskMagicSpell *s, u64 model, const f32 m[12],
                         const OskArtTime *t) {
     if (*id && (*cur != s || !osk_art_alive(*id))) osk_art_stop(*id), *id = 0;
@@ -2232,13 +2241,12 @@ static void art_hazards(OskMagic *m) {
     MA.hazard_any = any;
 }
 /* The end of an instantaneous bolt: its explosion with what that does to the screen, the sparks, the mark it leaves, loose things. */
-static void bolt_strikes(const OskMagicSpell *s, const f32 origin[3], const f32 dir[3], f32 len, u8 struck) {
+static void bolt_strikes(const OskMagicSpell *s, const f32 origin[3], const f32 dir[3], f32 len, u8 struck, u32 who) {
     f32 at[3];
     for (int j = 0; j < 3; j++) at[j] = origin[j] + dir[j] * len;
     if (M.on_explosion) M.on_explosion(s->expl, at);
     if (osk_art_has(s->art_expl)) art_burst(s->art_expl, at, dir, 0.6f, &kArtBurst);
-    art_burst(s->art_impact, at, dir, 0.4f, &kArtImpact);
-    if (struck == 3 && M.on_mark) M.on_mark(&s->mark, at, dir, 0, NULL);
+    spell_strikes(s, at, dir, struck == 3 ? WORLD : who, 0.4f, 1);
     app_phys_hit(at, (const f32[3]){dir[0] * 225.f, dir[1] * 225.f, dir[2] * 225.f}, 28.f);
 }
 static void art_frame(const OskMagic *m, int ready, const f32 feet[3], const f32 aim_dir[3], f32 dt) {
@@ -2379,11 +2387,10 @@ static void art_frame(const OskMagic *m, int ready, const f32 feet[3], const f32
             const f32 *sd = dual_conv ? m->dual_dir : c->dir;
             f32 p[3];
             for (int k = 0; k < 3; k++) p[k] = so[k] + sd[k] * c->stream_len;
-            art_burst(s->art_impact, p, sd, 0.3f, &kArtImpact);
-            if (!c->last_target && M.on_mark) M.on_mark(&s->mark, p, sd, 0, NULL);
+            spell_strikes(s, p, sd, c->last_target ? c->last_target : WORLD, 0.3f, 1);
         }
         if (c->bolt) { /* a bolt let go: where it struck */
-            if (c->bolt_struck && c->bolt->art & OSK_MAGIC_ART_ON) bolt_strikes(c->bolt, c->beam_flash_origin, c->beam_flash_dir, c->beam_flash_len, c->bolt_struck);
+            if (c->bolt_struck && c->bolt->art & OSK_MAGIC_ART_ON) bolt_strikes(c->bolt, c->beam_flash_origin, c->beam_flash_dir, c->beam_flash_len, c->bolt_struck, c->bolt_who);
             M.m.hand[h].bolt = NULL;
         }
         MA.prev_state[h] = c->state;
@@ -2410,6 +2417,11 @@ static void art_frame(const OskMagic *m, int ready, const f32 feet[3], const f32
         }
         was[i].serial = r->serial, was[i].live = r->live;
     }
+    for (u32 i = 0; i < m->contact_n; i++) { /* what the waves met */
+        const OskMagicContact *c = &m->contact[i];
+        if (M.on_impact) M.on_impact(c->spell->impact_set, c->at, c->dir, c->world ? 0u : c->who ? c->who : 0x14u, c->world, 1);
+    }
+    M.m.contact_n = 0;
     for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++) {
         const OskMagicProjectile *p = &m->proj[i];
         const int on = p->live && p->spell && (p->spell->art & OSK_MAGIC_ART_ON) && !((p->def ? p->def : &p->spell->proj)->proximity > 0.f); /* (a rune shows where it lands) */
@@ -2420,8 +2432,7 @@ static void art_frame(const OskMagic *m, int ready, const f32 feet[3], const f32
             if (p->struck && e && (e->art & OSK_MAGIC_ART_ON) && osk_art_has(e->art_proj) && !((p->def ? p->def : &e->proj)->proximity > 0.f)) {
                 if (M.on_explosion) M.on_explosion(e->expl, p->pos);
                 if (osk_art_has(e->art_expl)) art_burst(e->art_expl, p->pos, p->dir, 0.6f, &kArtBurst);
-                else art_burst(e->art_impact, p->pos, p->dir, 0.4f, &kArtImpact);
-                if (p->struck == 2 && M.on_mark) M.on_mark(&e->mark, p->pos, p->dir, 0, NULL);
+                spell_strikes(e, p->pos, p->dir, p->struck == 2 ? WORLD : p->struck_who, 0.4f, 1);
             }
         }
         if (on) {
@@ -2834,8 +2845,7 @@ static void npc_art_stream(u32 k, const OskMagicSpell *s, const OskMagicNpcCast 
     if (c->stream_len > 1.f && c->stream_len < range - 1.f && s_nart[k].hit_t <= 0.f) {
         for (int j = 0; j < 3; j++) at[j] = o[j] + d[j] * c->stream_len;
         s_nart[k].hit_t = 0.15f;
-        art_burst(s->art_impact, at, d, 0.3f, &kArtImpact);
-        if (!c->last_target && M.on_mark) M.on_mark(&s->mark, at, d, 0, NULL);
+        spell_strikes(s, at, d, c->last_target /* (none: all bits) */, 0.3f, 1);
     }
 }
 static u32 npc_art_slot(u32 ref) {
@@ -2897,7 +2907,7 @@ static void npc_art_frame(f32 dt) {
         if (!s) continue;
         M.m.npc_flash[i].spell = NULL;
         if (!M.m.npc_flash[i].struck) continue;
-        bolt_strikes(s, M.m.npc_flash[i].origin, M.m.npc_flash[i].dir, M.m.npc_flash[i].len, M.m.npc_flash[i].struck);
+        bolt_strikes(s, M.m.npc_flash[i].origin, M.m.npc_flash[i].dir, M.m.npc_flash[i].len, M.m.npc_flash[i].struck, M.m.npc_flash[i].who);
     }
     for (u32 k = 0; k < OSK_MAGIC_MAX_NPC; k++) {
         if (!s_nart[k].ref || s_nart[k].seen) continue;

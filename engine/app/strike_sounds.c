@@ -27,6 +27,8 @@ static struct {
     const u16 *havok; /* v2 */
     const u16 *seen;  /* v3 */
     const OskCsndImpact *impact;
+    const OskCsndSpell *spell; /* v4 */
+    const OskCsndLook *look;   /* v5 */
 } T;
 
 static u16 mat_of_crc(u32 crc);
@@ -67,6 +69,8 @@ void osk_strike_sounds_init(void) {
         T.seen = (const u16 *)(const void *)(b + h->impact_matrix_offset);
         T.impact = (const OskCsndImpact *)(const void *)(b + h->impact_offset);
     }
+    if (T.seen && h->version >= 4u && fits(h->spell_offset, h->spell_count, sizeof *T.spell, z)) T.spell = (const OskCsndSpell *)(const void *)(b + h->spell_offset);
+    if (T.seen && h->version >= 5u && fits(h->look_offset, h->look_count, sizeof *T.look, z)) T.look = (const OskCsndLook *)(const void *)(b + h->look_offset);
     OSK_LOGI("sounds: %u impact sets, %u weapons, %u steps", h->set_count, h->weapon_count, h->step_count);
 }
 
@@ -116,6 +120,16 @@ void osk_strike_hit(u16 set, u16 mat, const f32 *pos, f32 gain) {
     if (T.h && set < T.h->set_count && mat < T.h->mat_count) osk_strike_play(T.matrix[(size_t)set * T.h->mat_count + mat], pos, gain);
 }
 
+u16 osk_strike_spell_set(u32 ipds) {
+    const OskCsndSpell *s = T.spell && ipds ? (const OskCsndSpell *)row_of(T.spell, T.h->spell_count, sizeof *T.spell, ipds) : NULL;
+    return s ? s->set : (u16)OSK_CSND_NONE;
+}
+const OskCsndLook *osk_strike_look(u16 look, u64 texture) {
+    const u32 n = T.look ? T.h->look_count : 0;
+    if (look) return look <= n ? &T.look[look - 1u] : NULL;
+    for (u32 i = 0; i < n; i++) if (T.look[i].texture == texture) return &T.look[i];
+    return NULL;
+}
 u16 osk_strike_blood_set(void) { return T.seen ? T.h->blood_set : (u16)OSK_CSND_NONE; }
 int osk_strike_seen(void) { return T.seen != NULL; }
 const OskCsndImpact *osk_strike_impact(u16 set, u16 mat) {

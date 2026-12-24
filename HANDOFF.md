@@ -1948,5 +1948,16 @@ the same spot.
   strikes within one frame has its explosion (`OskMagicProjectile.serial`), the player's own bolts too (`bolt_strikes`).
 - **Fire on somebody** (EFSH particles with INVDESTALPHA, 16 shaders): the original's picture has an alpha of 0, so they add light; they were dark squares.
   The player's come off his limbs, through his own eyes from the bones of the arms (`osk_body_emit_point`), never with the hands down.
+- **What a spell does where it strikes** (`combatsnd.osk` v5: `osk_strike_spell_set`, `app_magic_impact`): model, sound and mark by the impact set of its effect and what
+  is hit (earth, stone, grass, snow, metal, flesh). A cone or wave looks at the ground 500 units below every 0.1 s on its way (Ice Storm, shouts). How long an
+  impact's model lives: `impact_life.h` (TESV.exe 0x5f00f0). Births of particles in slow frames are spread over the frame.
+- **Sprites are whole**: the fade towards a sprite's corners was invented and is gone; light ribbons take the frame of 0xab6f30 and the original's fall-off.
+- **Marks** (`gfx_decal.c`, TESV.exe 0x5f1fd0): drawn by the lit programs with relief, shine, glow, shadow and lamps of their texture set (`OskCsndLook`), 30 s and one
+  more to fade. A mark is square: one size from its *width* range, the height range is never read (0x7a0460). None is made where
+  distance^2 <= (size + size)^2 / placement radius from another (0x45d870). Pool of 100 (uMaxDecals). Programs with the per-draw matrix take the vertices'
+  scale from the mesh: `draw_decals` hands them one.
+- **Blending above 1** (`OSK_OUT`, inc_common.cg): Skyrim blends on a float target; an 8-bit one cut snow, frost, mist and fire that are only partly there before
+  their alpha was applied. Every GFX_BLEND_ALPHA program is built with its `<name>_over_f` twin (CMakeLists.txt makes them): colour x alpha, ONE, INV_SRC_ALPHA.
+- **Reconvert `player` (10) and `effects` (14).**
 - Console: `pms FORM [seconds]`, `sms FORM`. Script step `pace` names each slow frame and what it waited for.
 - Speed: a fireball at one's feet in the densest grass 45 to 55 fps for a second or two (the screen's blur and the flames), a dragon's breath into the face 42 to 60.

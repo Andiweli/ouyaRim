@@ -1926,9 +1926,22 @@ static void draw_sky_layers(OskDrawItem *it, const GfxMeshObj *m, const GfxSubDr
 }
 
 /* Dynamic decals (gfx_decal.c), after the solid passes (from draw_sky, at the start of the sky pass). */
+static const OskLightSets *s_decal_ls; /* this frame's lights by draw; NULL: the frame's own few */
+static u32 s_decal_npl;
+u32 gfx_decal_lights(const f32 at[3], f32 r, u8 *set) {
+    *set = 0;
+    if (!s_decal_ls) return s_decal_npl != 0;
+    const u32 had = s_lst.n;
+    const OskLsetKey key = s_decal_ls->n ? osk_lset_lights(osk_lset_pick(s_decal_ls, at, r, 0, NULL)) : 0;
+    if (!key) return 0;
+    *set = (u8)osk_lset_id(&s_lst, key);
+    if (s_lst.n != had) memset(s_lset_ub[s_lst.n], 0, sizeof s_lset_ub[0]); /* (the others were emptied before the draws) */
+    return *set != 0;
+}
 static void draw_decals(const OskFrameView *view, const OskShFrame *frame_ub) {
     const GfxSubDraw *d;
-    u32 n = gfx_decal_draws(view, &d);
+    const u8 *sets;
+    u32 n = gfx_decal_draws(view, &d, &sets);
     if (!n) return;
     fp_viewport_reset();
     static f32 w[12];
@@ -1938,15 +1951,19 @@ static void draw_decals(const OskFrameView *view, const OskShFrame *frame_ub) {
     OskDrawItem it = {0};
     it.pass = OSK_PASS_TRANSLUCENT;
     it.world = w;
+    static GfxMeshObj quads; /* the lit programs' per-draw matrix has the vertices' scale in it */
+    for (int a = 0; a < 3; a++) quads.pos_scale[a] = GFX_DECAL_RANGE / 32767.0f;
     for (u32 i = 0; i < n; i++) {
         int prog = d[i].program;
         if (g_gfx.dbg) {
             if (gfx_program(prog)->dbg_skip & g_gfx.dbg) { g_gfx_extra_building.dbg_skipped++; continue; }
             prog = gfx_dbg_program(prog);
         }
-        abi_draw(&it, NULL, &d[i], prog, view, frame_ub, NULL);
+        s_draw_lset = sets[i];
+        abi_draw(&it, &quads, &d[i], prog, view, frame_ub, NULL);
         g_gfx_extra_building.decal_draws++;
     }
+    s_draw_lset = 0;
 }
 
 /* Effect shaders over bodies (OskMembraneItem), after the solid passes: the body's own triangles with membrane*_v / _f. */
@@ -3764,6 +3781,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
         s_lbox_ok = osk_lbox_begin(&s_lbox, g_gfx.frame);
         pc.ls = &s_ls;
     }
+    s_decal_ls = pc.ls, s_decal_npl = npl;
     /* T-M2: needs the block cache and the state-sorted keys; not with the T-D1 per-draw cost variants */
     pc.inst_max = s_inst_on && pc.blk_cache && rekey && !legacy &&
                           !(pc.dbg_b & (OSK_GFX_DBG_DRAW_DUP | OSK_GFX_DBG_DRAW_SPLIT | OSK_GFX_DBG_DRAW_CPU_PAD))
