@@ -400,7 +400,11 @@ int side_puzzle_first(OskQuestSys *qs, u32 cell, OskSideGoal *g) {
     return 0;
 }
 static u32 s_was, s_at; /* the quest and stage it is at, how many of its steps he has had */
-void side_puzzle_used(u32 ref) { s_pulled[s_npulled++ % 32] = ref; }
+static u32 s_far; /* the lever whose turn it is, while he is not there yet: the marker takes him to it, and then it is pulled */
+void side_puzzle_used(u32 ref) {
+    s_pulled[s_npulled++ % 32] = ref;
+    if (ref && ref == s_far) s_at++, s_far = 0; /* (not once more: that shuts the way again, Mzinchaleft) */
+}
 static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, OskSideGoal *g) {
     u32 n = 0;
     for (u32 i = 0; i < OSK_ARRAY_COUNT(k_steps); i++) n += (u32)step_for(qs, &k_steps[i], id, stage);
@@ -465,7 +469,8 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
     if (ref && !put(qs, g, s->how, ref, s->item)) return -1;
     if (s->how == OSK_SIDE_CAST && ref && s->amount < 1000.f && osk_quest_door_open(qs, ref)) return -1;
     const int there = qs->player_cell == g->cell && (g->cell || qs->player_world == g->world);
-    if (!there && ((s->how == OSK_SIDE_USE && ((int)s->amount & 2)) || (s->how == OSK_SIDE_CAST && s->amount < 0.f))) return 0; /* (a lever of a puzzle he has left, or not come to) */
+    if (!there && ((s->how == OSK_SIDE_USE && ((int)s->amount & 2)) || (s->how == OSK_SIDE_CAST && s->amount < 0.f))) { s_far = s->how == OSK_SIDE_USE ? ref : 0; return 0; } /* (a lever of a puzzle he has left, or not come to) */
+    s_far = 0;
     g->how = s->how, g->ref = ref, g->item = s->item;
     g->pass = s->how >= OSK_SIDE_USE && s->how <= OSK_SIDE_LOOT && s->amount == 8.f;
     g->more = s->how == OSK_SIDE_CAST || (s->how == OSK_SIDE_USE && ((int)s->amount & 1)) || (s->how == OSK_SIDE_TALK && s->item == DO_THIS); /* (the next one while this one still counts) */

@@ -1198,6 +1198,7 @@ static int sp_choice(OskQuestSys *qs, u32 q, const OskDialogueView *v) {
     g_talk_actor = v->speaker;
     if (g_sp_goal && g_sp_goal->how == OSK_SIDE_TALK && g_sp_goal->ref == v->speaker && g_sp_goal->item >= 0x100u) /* (this very topic) */
         for (u32 i = 0; i < v->nchoices; i++) if (v->choice_topic[i] == g_sp_goal->item && g_sp_goal->hours <= 0.f) return g_sp_goal->hours = 1.f, (int)i; /* (once) */
+    for (u32 i = 0; g_sp_goal && (g_sp_goal->item == 0x4BB57u || g_sp_goal->item == 0x4BB56u) && i < v->nchoices; i++) if (v->choice_topic[i] == 0x4BC38u) return (int)i; /* a game? "Sure." */
     static u32 extra_n, extra;
     if (extra_n != g_small.n) extra_n = g_small.n, extra = 0;
     if (g_sp_goal && g_sp_goal->how == OSK_SIDE_TALK && g_small.job && g_small.job != q && g_sp_goal->hours <= 0.f && extra < 4u)
