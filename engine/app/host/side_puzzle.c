@@ -371,7 +371,7 @@ static u32 s_pulled[32], s_npulled;
 int side_puzzle_leave(u32 cell, u32 ref) {
     for (u32 i = 0; i < OSK_ARRAY_COUNT(k_steps); i++) {
         const Step *s = &k_steps[i];
-        if (s->ref != ref || s->how != OSK_SIDE_USE || s->quest[0] != '@' || (u32)strtoul(s->quest + 1, NULL, 16) != cell) continue;
+        if (s->ref != ref || !(s->how == OSK_SIDE_USE || (s->how == OSK_SIDE_TAKE && s->amount > 0.f)) || s->quest[0] != '@' || (u32)strtoul(s->quest + 1, NULL, 16) != cell) continue;
         if (s->amount < 0.f) return 1;
         for (u32 k = 0; ((int)s->amount & 4) && k < s_npulled && k < 32; k++) if (s_pulled[k] == ref) return 1;
     }
@@ -415,7 +415,7 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
         u32 w = 0, c = 0;
         if (!osk_quest_ref_position(qs, alias_ref(qs, quest, 2), p, &w, &c) || c != 0x16203u) return -1;
     }
-    if (s->how == OSK_SIDE_USE && side_puzzle_leave(qs->player_cell, ref)) return -1;
+    if ((s->how == OSK_SIDE_USE || s->how == OSK_SIDE_TAKE) && side_puzzle_leave(qs->player_cell, ref)) return -1;
     if (s->how == OSK_SIDE_TAKE && s->amount < 0.f) return -1;
     if (s->how == OSK_SIDE_KILL && ref == LYDIA && quest == 0x4D8D6u) { /* (once the pillar holds her, not before) */
         OskScriptValue v = {0};
