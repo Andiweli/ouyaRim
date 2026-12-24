@@ -15875,10 +15875,10 @@ static void mq_frame(f32 dt) {
             break;
         }
     }
+    if (door_failed && !routed && side_on() && ref_lock(go->door) > 100) { s_door_barred.n = 0; side_barred(go->door); return; } /* (its key, not another way up to it: he felt his way off the bridge before Riften) */
     if (side_on() && !far && d < 7000.f && (feel_start(p) || feel_start(p))) { MQ.best_t = 0.f, MQ.best = 1e30f, BOT.n = 0; return; }
     s_door_barred.n = 0;
     if (routed) tried_door = go->door, tried_sp = c ? c : w, tried_there = 0, memcpy(tried_at, at, 12);
-    else if (door_failed && side_on() && ref_lock(go->door) > 100) { side_barred(go->door); return; }
     else if (door_failed) OSK_LOGW("mq: DOOR %08x on the way to %s could not be used: to the target itself", (unsigned)go->door, osk_quest_edid(qs, go->quest)), tried_door = 0;
     MQ.travels++, MQ.travel_t = 20.f, MQ.best_t = 0.f, MQ.best = 1e30f, s_mq_nearer_t = 0.f, s_bot_len_ref = ~0u; /* (carried on: a fresh start, MQ205 80
                                                                                               * was called stuck at Alftand's door) */
