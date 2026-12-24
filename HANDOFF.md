@@ -2112,3 +2112,12 @@ threads were waiting, so no script of the game ran any more. 1.0 has this too.
   the package's place first, then anywhere in the room (actor.c). `OSK_QUEST_TRACE=1` prints the step each package is at ("TRACE leaf").
 - The test player searches the dead by activating them, and `OSK_BOT_WITH=2bf9e` takes him in by Ralof's door: that way out of Helgen
   plays to the end by itself as well.
+- **Nobody is taken out of a running scene for the next one** (TESV 558300, `scene_take_actors`): `Scene.Start` waits (a run at
+  phase -1, saved as such; `IsPlaying` says yes) until every actor of it is free, those marked optional aside; a scene marked
+  "Interruptible" ends for it; `Scene.ForceStart` (only MQ302 uses it) ends whatever its actors are in. A scene is over when its quest
+  stops (558550). The Cursed Tribe hung on this: a trigger in the longhouse starts the talk before the ritual again and again. Helgen
+  plays in order now as well: Alduin comes to the tower's stairs after he broke the wall, not during it. Waits over 60 s are logged
+  ("has waited"), so a scene that never ends shows.
+- **What a scene does when one of its actors dies, fights or is talked to** (SCEN `DNAM` per actor, records v22, `scene_upset`): ends or
+  holds still, as each says (TESV 5582c0). Vittoria's speech ended with her nowhere and kept the wedding's next scene waiting. Not
+  done: "observes combat" (`OSK_SCEN_ACTOR_WATCH_*`, 200 actors), as nobody here is told apart as watching a fight.

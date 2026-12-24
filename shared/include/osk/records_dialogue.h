@@ -225,11 +225,21 @@ typedef struct OskRecScenePhase {
     u32 pad;
 } OskRecScenePhase;     /* 6 u32 */
 
+/* a scene's actor: may be missing (LNAM); and what happens to the scene (DNAM) when they die, fight, are talked to, or watch a
+ * fight */
+#define OSK_SCEN_ACTOR_OPTIONAL 0x2u
+#define OSK_SCEN_ACTOR_DEATH_END 0x200u
+#define OSK_SCEN_ACTOR_COMBAT_PAUSE 0x400u
+#define OSK_SCEN_ACTOR_COMBAT_END 0x800u
+#define OSK_SCEN_ACTOR_DIALOGUE_PAUSE 0x1000u
+#define OSK_SCEN_ACTOR_DIALOGUE_END 0x2000u
+#define OSK_SCEN_ACTOR_WATCH_PAUSE 0x4000u
+#define OSK_SCEN_ACTOR_WATCH_END 0x8000u
 typedef struct OskRecScen {
     u32 quest;          /* PNAM */
     u32 flags;          /* FNAM: 0x1 begin on quest start, 0x2 stop the quest when the scene ends, 0x8 repeat while true, 0x10 interruptible */
     OskRecCondRef cond; /* scene conditions (repeat / start) */
-    OskRecList actors;  /* 2 u32: alias id, flags (ALID + LNAM) */
+    OskRecList actors;  /* 2 u32: alias id, OSK_SCEN_ACTOR_* (ALID, LNAM | DNAM << 8) */
     OskRecList phases;  /* OskRecScenePhase (6 u32), phase index = position */
     OskRecList actions; /* OskRecSceneAction (8 u32) */
 } OskRecScen;           /* 40 B */

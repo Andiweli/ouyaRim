@@ -137,7 +137,8 @@ OPTIONAL_STAGES = ["pvs"]
 #   records v20 (both of the above in one).
 #   records v21 (AGRO: how near one may come to a creature or a guarded camp before it threatens, and before it attacks) and anims v9
 #   (anims_turn.osk: the clips they threaten with).
-STAGE_FORMAT = {"env": 3, "records": 21, "scripts": 3, "doors": 12, "questai": 11, "actors": 9, "player": 10, "chargen": 2, "meshes": 8, "world": 3,
+#   records v22 (SCEN: what a scene does when one of its actors dies, fights or is talked to).
+STAGE_FORMAT = {"env": 3, "records": 22, "scripts": 3, "doors": 12, "questai": 11, "actors": 9, "player": 10, "chargen": 2, "meshes": 8, "world": 3,
                 "world2": 4, "lodblk": 2, "anims": 9, "collision": 5, "effects": 15, "ui": 6, "audio": 5, "voices": 4,
                 "occmesh": 3, "physics": 6, "navmesh": 3, "tails": 2, "waters": 2, "killmoves": 4}
 

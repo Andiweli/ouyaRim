@@ -2020,7 +2020,9 @@ static void test_mq101_triggers_and_scenes() {
         const u32 unk15 = qs->unknown_funcs[15], unk14 = qs->unknown_funcs[14];
         qs->unknown_funcs[15] = OSK_CF_GET_STAGE_DONE;
         qs->unknown_funcs[14] = OSK_CF_GET_DISTANCE;
-        CHECK(osk_quest_scene_start(qs, SC_AWAIT) == 1 && osk_quest_scene_start(qs, SC_EITHER) == 1);
+        CHECK(osk_quest_scene_start(qs, SC_EITHER) == 1); // (the same actors: one after the other)
+        step(60 * 90);
+        CHECK(osk_quest_scene_start(qs, SC_AWAIT) == 1);
         step(60 * 90);
         qs->unknown_funcs[15] = unk15;
         qs->unknown_funcs[14] = unk14;

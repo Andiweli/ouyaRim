@@ -693,7 +693,8 @@ void convert_dialogue_tables(const esm::LoadOrder &lo, QuestSink &sink, const Di
                 continue;
             }
             if (t == tag("ALID") && s.size >= 4) { actors.push_back(rd32(s.data)); actors.push_back(0); }
-            else if (t == tag("LNAM") && s.size >= 4 && !actors.empty()) actors.back() = rd32(s.data);
+            else if (t == tag("LNAM") && s.size >= 4 && !actors.empty()) actors.back() = (actors.back() & ~0xFFu) | (rd32(s.data) & 0xFFu);
+            else if (t == tag("DNAM") && s.size >= 4 && !actors.empty()) actors.back() = (actors.back() & 0xFFu) | rd32(s.data) << 8;
             else if (t == tag("FNAM") && s.size >= 4) x.flags = rd32(s.data);
             else if (t == T_CTDA) {
                 if (!scene_conds_open) { scene_first = (u32)cv.conds.size(); scene_conds_open = true; }

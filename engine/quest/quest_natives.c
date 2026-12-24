@@ -1535,10 +1535,9 @@ static int sc_stop(OskScriptCall *c, void *u) {
     osk_quest_scene_stop(QS(u), self_form(c));
     return done(c);
 }
-static int sc_start(OskScriptCall *c, void *u) {
-    OskQuestSys *qs = QS(u);
+static int sc_start_as(OskScriptCall *c, OskQuestSys *qs, int force) {
     u32 sc = self_form(c);
-    if (!qs->cfg.instant_scenes) { osk_quest_scene_start(qs, sc); return done(c); }
+    if (!qs->cfg.instant_scenes) { (force ? osk_quest_scene_force_start : osk_quest_scene_start)(qs, sc); return done(c); }
     if (!qs->bind) return done(c);
     qs->st.scenes_instant++;
     osk_script_run_fragment(qs->vm, qs->bind, sc, OSK_SCR_FK_BEGIN, 0);
@@ -1559,6 +1558,9 @@ static int sc_start(OskScriptCall *c, void *u) {
     osk_script_run_fragment(qs->vm, qs->bind, sc, OSK_SCR_FK_END, 0);
     return done(c);
 }
+
+static int sc_start(OskScriptCall *c, void *u) { return sc_start_as(c, QS(u), 0); }
+static int sc_force_start(OskScriptCall *c, void *u) { return sc_start_as(c, QS(u), 1); }
 
 /* ---------------------------------------------------------------- story manager (Q2) */
 /* Keyword.SendStoryEvent(Location akLoc = None, ObjectReference akRef1 = None, ObjectReference akRef2 = None,
@@ -2076,7 +2078,7 @@ static const NativeDef kNatives[] = {
     {"Location", "IsLoaded", loc_is_loaded}, {"Location", "IsChild", loc_is_child},
     {"Location", "GetRefTypeAliveCount", loc_alive_count}, {"Location", "GetRefTypeDeadCount", loc_dead_count},
     {"Location", "IsCleared", loc_is_cleared}, {"Location", "SetCleared", loc_set_cleared},
-    {"Scene", "Start", sc_start}, {"Scene", "ForceStart", sc_start}, {"Scene", "IsPlaying", sc_is_playing}, {"Scene", "Stop", sc_stop},
+    {"Scene", "Start", sc_start}, {"Scene", "ForceStart", sc_force_start}, {"Scene", "IsPlaying", sc_is_playing}, {"Scene", "Stop", sc_stop},
     {"Keyword", "SendStoryEvent", kw_send_story_event}, {"Keyword", "SendStoryEventAndWait", kw_send_story_event_wait},
     {"Debug", "Notification", p_notification}, {"Debug", "MessageBox", p_messagebox},
     {"Message", "Show", p_message_show}, {"Message", "ShowAsHelpMessage", p_message_help},

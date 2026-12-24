@@ -370,7 +370,8 @@ void osk_quest_sleep_event(OskQuestSys *qs, int start, f32 a0, f32 a1);
 f32 osk_quest_next_game_timer_hours(const OskQuestSys *qs, u32 form);
 
 /* Scenes (when instant_scenes == 0): sequential phases, dialogue/timer/package actions, phase and action fragments. */
-int osk_quest_scene_start(OskQuestSys *qs, u32 scene);
+int osk_quest_scene_start(OskQuestSys *qs, u32 scene);       /* waits for actors who are in another scene */
+int osk_quest_scene_force_start(OskQuestSys *qs, u32 scene); /* ends the scenes its actors are in */
 void osk_quest_scene_stop(OskQuestSys *qs, u32 scene);
 int osk_quest_scene_playing(const OskQuestSys *qs, u32 scene);
 /* "Interruptible" scenes (FNAM 0x10) pause (1) / go on (0); they also pause by themselves while the player talks to one
