@@ -1883,28 +1883,32 @@ static int bow_act(u32 a) { return a >= OSK_BODY_ACT_BOW_DRAW && a <= OSK_BODY_A
 
 /* ---- clips of the whole body played by name (osk_body_clip) ---- */
 static BClip *clip_at(int h) { return h > 0 && h <= OSK_BODY_CLIPS && B.clips[h - 1].mem ? &B.clips[h - 1] : NULL; }
-int osk_body_clip(const char *name) {
-    if (!B.r3.ok || !name || !name[0] || strlen(name) >= sizeof B.clips[0].name) return 0;
+static int clip_have(const char *name) {
+    for (u32 i = 0; i < OSK_BODY_CLIPS; i++)
+        if (B.clips[i].mem && !strcmp(B.clips[i].name, name)) { B.clips[i].used = ++B.clip_clock; return (int)i + 1; }
+    return 0;
+}
+static u64 clip_key(const char *name) {
+    char path[160];
+    snprintf(path, sizeof path, "%s%s.hkx", kDir3, name);
+    return osk_path_key(path);
+}
+/* What was read (malloc'd, taken over) in the place of the one asked for longest ago. */
+static int clip_keep(const char *name, void *p, u32 size) {
     BClip *at = NULL;
     for (u32 i = 0; i < OSK_BODY_CLIPS; i++) {
         BClip *c = &B.clips[i];
-        if (c->mem && !strcmp(c->name, name)) { c->used = ++B.clip_clock; return (int)i + 1; }
         const int h = (int)i + 1;
         int mixed = 0;
         for (u32 k = 0; k < B.mix.n; k++) mixed |= h == B.mix.l[k].clip;
         if (mixed || h == B.clip || h == B.clip_from) continue;
         if (!at || (at->mem && (!c->mem || c->used < at->used))) at = c;
     }
-    char path[160];
-    snprintf(path, sizeof path, "%s%s.hkx", kDir3, name);
-    u32 size = 0;
-    void *p = load_payload(osk_path_key(path), &size);
-    if (!p || !at) { free(p); return 0; }
     OskAnimClip clip;
-    if (osk_anim_clip_bind(&clip, p, size) != OSK_OK || !osk_anim_clip_matches(&clip, &B.r3.base, &B.r3.base)) {
+    if (!at || osk_anim_clip_bind(&clip, p, size) != OSK_OK || !osk_anim_clip_matches(&clip, &B.r3.base, &B.r3.base)) {
         B.tracked -= size;
         free(p);
-        OSK_LOGW("body: clip %s does not fit", name);
+        if (at) OSK_LOGW("body: clip %s does not fit", name);
         return 0;
     }
     if (at->mem) {
@@ -1914,10 +1918,42 @@ int osk_body_clip(const char *name) {
     }
     memset(at, 0, sizeof *at);
     osk_mem_track(OSK_MEM_ACTORS, (ptrdiff_t)size);
-    clip.key = osk_path_key(path);
+    clip.key = clip_key(name);
     at->clip = clip, at->mem = p, at->size = size, at->used = ++B.clip_clock;
     snprintf(at->name, sizeof at->name, "%s", name);
     return (int)(at - B.clips) + 1;
+}
+int osk_body_clip(const char *name) {
+    if (!B.r3.ok || !name || !name[0] || strlen(name) >= sizeof B.clips[0].name) return 0;
+    const int h = clip_have(name);
+    u32 size = 0;
+    void *p = h ? NULL : load_payload(clip_key(name), &size);
+    return h ? h : p ? clip_keep(name, p, size) : 0;
+}
+static struct { char name[sizeof B.clips[0].name]; u32 gen; u8 busy, none; } s_clip_ask;
+static void clip_read(void *user, OskStreamId id, OskResult res, void *dst, u32 size) {
+    (void)user, (void)id;
+    s_clip_ask.busy = 0;
+    if (s_clip_ask.gen != s_gait_gen || res != OSK_OK) { free(dst); s_clip_ask.none = res != OSK_OK; return; }
+    B.tracked += size;
+    s_clip_ask.none = !clip_keep(s_clip_ask.name, dst, size);
+}
+int osk_body_clip_ask(const char *name) {
+    if (!B.r3.ok || !name || !name[0] || strlen(name) >= sizeof s_clip_ask.name) return -1;
+    const int h = clip_have(name);
+    if (h) return h;
+    if (s_clip_ask.busy) return 0;
+    if (!strcmp(s_clip_ask.name, name) && s_clip_ask.none) return -1;
+    OskPak *pak = NULL;
+    const OskPakEntry *e = osk_assets_find(clip_key(name), &pak);
+    if (!e) return -1;
+    if (!osk_stream_initialized()) return osk_body_clip(name) ? osk_body_clip(name) : -1;
+    void *p = malloc(e->size + 16);
+    if (!p) return -1;
+    snprintf(s_clip_ask.name, sizeof s_clip_ask.name, "%s", name);
+    s_clip_ask.gen = s_gait_gen, s_clip_ask.none = 0, s_clip_ask.busy = 1;
+    if (!osk_stream_request_entry(pak, e, 0, p, e->size, 0x7ffffd00u, clip_read, NULL)) free(p), s_clip_ask.busy = 0;
+    return 0;
 }
 f32 osk_body_clip_duration(int h) { const BClip *c = clip_at(h); return c ? c->clip.duration : 0.f; }
 void osk_body_clip_root(int h, f32 t, f32 dpos[3], f32 *yaw) {

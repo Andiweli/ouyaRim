@@ -214,6 +214,7 @@ static void sit_place(const f32 p[3], f32 h) { /* there, on his feet (a placed p
     A.player.grounded = 1;
 }
 static void sit_forget(void) { /* taken elsewhere, a load */
+    km_forget();
     if (!SU.state) return;
     osk_actors_furn_take(0, 0);
     if (osk_quest_app_sys()) osk_quest_player_plays(osk_quest_app_sys(), 0), osk_quest_player_sits(osk_quest_app_sys(), 0);

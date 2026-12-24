@@ -133,6 +133,7 @@ enum { SW_IDLE = 0, SW_FORWARD, SW_COUNT };
 enum { MC_PRE = 0, MC_REL, MC_SELF_PRE, MC_SELF_REL, MC_CON_PRE, MC_CON_LOOP, MC_SELFCON_PRE, MC_SELFCON_LOOP, MC_WARD_PRE,
        MC_WARD_LOOP, MC_STF_PRE, MC_STF_REL, MC_STFCON_PRE, MC_STFCON_LOOP, MC_STF_IDLE, MC_HAND, MC_COUNT = 2 * MC_HAND };
 enum { MF_HUMAN = 0, MF_DRAUGR, MF_PRIEST, MF_COUNT }; /* whose casting clips (kMagFam) */
+#define CLIP_FORGET 4 /* osk_actors_clip_forget: at once */
 #define QIDLE_MAX 48 /* T-INTROVIS: distinct quest idle clips per set (MQ101 carts: 4 prisoners + driver, idle/sway/exit) */
 static const char *const kFurnClips[FU_COUNT][FC_COUNT] = {
     {"chair_frontentervar1", "chair_idlebasevar2", "chair_frontexit"},
@@ -474,7 +475,7 @@ typedef struct Actor {
     f32 turn_v;            /* how fast he is turning (rad/s, + = to his right) */
     u8 q_once, q_loop, q_afoot; /* directive idle clip: one time; goes round; on his feet, not in a vehicle */
     f32 q_t;                  /* ... how far it is */
-    f32 q_ease[4], q_ease_t;  /* stepping into its place: what is left of the way there (x y z, heading) */
+    f32 q_ease[4], q_ease_t, q_ease_s;  /* stepping into its place: what is left of the way there (x y z, heading), of so many seconds */
     u64 q_idle;               /* T-INTROVIS: directive idle clip key */
     u64 q_idle_next;          /* the one after it (loaded ahead) */
     /* issue #4: bleedout (osk_actors_set_bleedout): down on a knee until it ends, then up again */
@@ -569,10 +570,7 @@ typedef struct Actor {
     f32 back_dir;               /* the heading it walks away along (kept while it can), 0 none yet */
     f32 restrict_t[OSK_ASPELL_KINDS];
     u32 mc_frame;                  /* G.frame cs_tactics last ran the cast: a cast it no longer runs ends */
-    /* killmove (osk_actors_trigger_killmove): on the attacker */
-    u32 km_victim;
-    f32 km_t, km_dur;
-    u8 km_on, km_hit, km_role, swimming; /* km_role: 1 attacker, 2 victim */
+    u8 km_on, swimming; /* km_on: half of a finishing move (OskActorDirective.pair) */
     /* dragon additions: crash landing once, perch in use */
     u8 d_crashed, d_perch, d_wing_n, pad_dr;
     f32 d_skid_t;
@@ -707,6 +705,7 @@ static struct {
     JobBatch batches[MAX_JOBS];
     u16 *anim_list;          /* T-CPU60: this frame's slots with work, split evenly over the batches */
     u32 frame;
+    u64 forget[CLIP_FORGET];
     OskActorStats stats;
     size_t tracked;
     int nav_ok;                    /* F5: osk_nav initialised */
@@ -1055,7 +1054,9 @@ static int furn_use_ready(AnimSet *S, int use) {
 static int qidle_get(AnimSet *S, u64 key) {
     if (!key) return -1; /* (whoever asks names a clip of this skeleton) */
     int k = 0;
-    while (k < QIDLE_MAX && S->qidle[k].key && S->qidle[k].key != key) k++;
+    while (k < QIDLE_MAX && S->qidle[k].key != key) k++;
+    for (int i = 0; k == QIDLE_MAX && i < QIDLE_MAX; i++)
+        if (!S->qidle[i].key) k = i;
     if (k == QIDLE_MAX) return -1;
     FurnClip *fc = &S->qidle[k];
     if (!fc->key) {
@@ -2627,7 +2628,6 @@ static void fol_ref_state(u32 ref, OskActorRefState *st);
 static int fol_follows(u32 ref);
 static void followers_step(const f32 player[3]);
 static void veils_step(f32 dt);
-static void killmove_step(Actor *a, f32 dt);
 static const OskRagdollDef *rag_def_of(const AnimSet *S);
 static f32 clampf(f32 v, f32 lo, f32 hi);
 
@@ -5231,6 +5231,7 @@ static int kd_behave(Actor *a, const OskCollisionWorld *col, f32 dt) {
 }
 
 static Actor *find_actor(u32 ref);
+static void clip_forget_step(void);
 #include "actor/actor_beast.inc.h"
 #include "actor/actor_ride.inc.h"
 static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, f32 dt) {
@@ -5341,11 +5342,11 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
                     const f32 dx = was[0] - a->q_anchor[0], dy = was[1] - a->q_anchor[1], dz = was[2] - a->q_anchor[2];
                     const int near = dx * dx + dy * dy < 160.f * 160.f && fabsf(dz) < 64.f;
                     a->q_ease[0] = dx, a->q_ease[1] = dy, a->q_ease[2] = dz, a->q_ease[3] = wrap_pi(was[3] - a->q_anchor_rot[2]);
-                    a->q_ease_t = near ? 0.6f : 0.f;
+                    a->q_ease_t = near ? a->q_ease_s : 0.f;
                 }
                 if (a->q_ease_t > 0.f) {
                     a->q_ease_t -= dt;
-                    f32 w = a->q_ease_t > 0.f ? a->q_ease_t / 0.6f : 0.f;
+                    f32 w = a->q_ease_t > 0.f ? a->q_ease_t / a->q_ease_s : 0.f;
                     w = w * w * (3.f - 2.f * w);
                     for (int k = 0; k < 3; k++) a->pos[k] += a->q_ease[k] * w;
                     a->heading = wrap_pi(a->q_anchor_rot[2] + a->q_ease[3] * w);
@@ -6041,7 +6042,7 @@ static void anim_job(void *arg) {
                     osk_anim_pose_bind(&S->skel, to);
                     pose_sample(a, S, &S->qidle[a->qi_slot].clip, a->qi_t, to);
                     if (cart_exit(S->qidle[a->qi_slot].key)) clip_moves(&S->qidle[a->qi_slot].clip, &S->skel, a->qi_t, to);
-                    if (to != b->pa) osk_anim_blend(b->pa, b->pa, to, 1.f - a->q_ease_t / 0.6f, S->skel.bone_count);
+                    if (to != b->pa) osk_anim_blend(b->pa, b->pa, to, 1.f - a->q_ease_t / a->q_ease_s, S->skel.bone_count);
                 }
             } else {
                 const int armed = a->arm_kind && a->arm_w > 0.f;
@@ -6123,7 +6124,7 @@ static void anim_job(void *arg) {
                     osk_anim_pose_bind(&S->skel, to);
                     pose_sample(a, S, &S->qidle[a->qi_slot].clip, a->qi_t, to);
                     if (cart_exit(S->qidle[a->qi_slot].key)) clip_moves(&S->qidle[a->qi_slot].clip, &S->skel, a->qi_t, to);
-                    if (to != b->pa) osk_anim_blend(b->pa, b->pa, to, 1.f - a->q_ease_t / 0.6f, S->skel.bone_count);
+                    if (to != b->pa) osk_anim_blend(b->pa, b->pa, to, 1.f - a->q_ease_t / a->q_ease_s, S->skel.bone_count);
                 }
             }
             if (a->arm_st & 1 && S->have[ARM_CLIP(a->arm_kind, AC_EQUIP)]) { /* drawing or putting away the weapon: the arms */
@@ -6430,6 +6431,7 @@ OskResult osk_actors_init(const OskActorConfig *cfg) {
         mount_opt("anims_turn.osk");
         mount_opt("horses.osk"); /* riding: the horse's clips and the rider's (game/ride.h) */
         mount_opt("werewolf.osk"); /* the player as a werewolf (game/beast.h) */
+        mount_opt("killmoves.osk"); /* finishing moves (app_killmove.inc.h) */
         mount_opt("ragdoll.osk");
         mount_opt("tails.osk"); /* the beast races' (game/tails.h) */
         mount_opt("anims_chars4.osk"); /* T-CHARS4: creature / beast-race skeletons + clips (osk-anim builtin-list sets) */
@@ -7226,6 +7228,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
     st->events = 0;
     G.furn_loads = 0;
     set_pump(dt); /* T-CHARS4: bind / drop on-demand animation sets */
+    clip_forget_step();
     skin_pump();
     sim_update();
     if (G.ref_fn && (G.frame % 15u) == 0) { /* Q3: quest Disable / MoveTo on loaded actors */
@@ -7378,7 +7381,6 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         }
         if (col && a->combat && !a->combat_dead && !a->rag && !a->furn_state && a->q_dir < 2 && (G.frame + a->ref_id) % 15u == 0) out_of_wall(a, col), settle(a, col); /* (a fight took him over an edge) */
         if (col && a->fall_v > 0.f && !a->rag) fall_step(a, col, dt);
-        killmove_step(a, dt);
         if (a->lip_t > 0.f) a->lip_t -= dt;
         if (a->emo_t > 0.f) {
             a->emo_t -= dt;
@@ -7477,7 +7479,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             /* Seated vehicle/cart clip still loading: do not draw standing upright hovering over the cart bench. */
             const AnimSet *S_q = &G.sets[a->set];
             int loading = 0;
-            for (u32 qk = 0; qk < QIDLE_MAX && S_q->qidle[qk].key; qk++)
+            for (u32 qk = 0; qk < QIDLE_MAX; qk++)
                 if (S_q->qidle[qk].key == a->q_idle && (S_q->qidle[qk].pend_state == FP_FLIGHT || S_q->qidle[qk].pend_state == FP_READY)) {
                     loading = 1;
                     break;
@@ -9884,60 +9886,74 @@ void osk_actors_set_search(u32 ref, const f32 last_seen[3], f32 seconds) {
     if (a->furn_state) furn_cancel(a);
 }
 
-/* ---- killmoves (paired clips through the directive idle path: kind 2, played once, last pose kept) */
-int osk_actors_trigger_killmove(u32 attacker, u32 victim, u64 aclip, u64 vclip) {
-    Actor *a = find_actor(attacker), *v = find_actor(victim);
-    if (!a || !v || a == v || a->combat_dead || v->combat_dead || a->km_on || v->km_on) return 0;
-    const f32 dx = v->pos[0] - a->pos[0], dy = v->pos[1] - a->pos[1];
-    const f32 h = dx * dx + dy * dy > 1.f ? atan2f(dx, dy) : a->heading;
-    if (a->blocking) block_end(a);
-    if (v->blocking) block_end(v);
-    a->km_on = 1, a->km_role = 1, a->km_victim = victim, a->km_t = 0.f, a->km_hit = 0;
-    v->km_on = 1, v->km_role = 2;
-    a->km_dur = 3.5f;
-    OskActorDirective d;
-    memset(&d, 0, sizeof d);
-    if (aclip && vclip) { /* both at the attacker's place, facing the victim: the paired clips share that origin */
-        d.kind = 2, d.once = 1, d.heading = h;
-        memcpy(d.goal, a->pos, sizeof d.goal);
-        d.idle_clip = aclip;
-        osk_actors_set_directive(attacker, &d);
-        d.idle_clip = vclip;
-        osk_actors_set_directive(victim, &d);
-        a->fol_owned = v->fol_owned = 0;
-    } else { /* no paired clips: a plain finishing blow */
-        a->heading = h;
-        a->km_dur = 1.2f;
-        osk_actors_command(attacker, OSK_ACTOR_CMD_ATTACK);
-        v->combat_reach = 0.f;
-    }
-    G.stats.killmoves++;
-    cev(a, OSK_ACTOR_CEV_KILLMOVE, victim, NULL);
-    return 1;
-}
+/* ---- finishing moves: his half of a clip for two (directive kind 2 with `pair`), told by the app what moment it is */
 int osk_actors_in_killmove(u32 ref) {
     const Actor *a = find_actor(ref);
     return a && a->km_on;
 }
-static void killmove_step(Actor *a, f32 dt) {
-    if (!a->km_on || a->km_role != 1) return;
-    Actor *v = find_actor(a->km_victim);
-    const AnimSet *S = &G.sets[a->set];
-    if (a->qi_slot >= 0 && a->q_dir == 2 && S->qidle[a->qi_slot].ok && S->qidle[a->qi_slot].clip.duration > 0.f)
-        a->km_dur = S->qidle[a->qi_slot].clip.duration;
-    a->km_t += dt;
-    if (!a->km_hit && a->km_t >= a->km_dur * 0.6f) { a->km_hit = 1; cev(a, OSK_ACTOR_CEV_KILLMOVE_HIT, a->km_victim, NULL); }
-    if (a->km_t < a->km_dur && !a->combat_dead) return;
-    const u32 victim = a->km_victim;
-    a->km_on = 0, a->km_role = 0, a->km_victim = 0;
-    if (a->q_dir == 2 && !a->combat_dead) osk_actors_set_directive(a->ref_id, NULL);
-    if (v) {
-        v->km_on = 0, v->km_role = 0;
-        osk_actors_command(victim, OSK_ACTOR_CMD_DIE); /* lies in its last pose (a once clip's pose stays) */
-    } else {
-        dead_add(victim);
+int osk_actors_can_pair(u32 ref) {
+    const Actor *a = find_actor(ref);
+    if (!a || a->combat_dead || a->km_on || a->rag || a->knocked_down || a->up_clip || a->swimming || a->hover > 0.f || a->furn_state || a->q_dir >= 2 || !a->model_valid) return 0;
+    return a->bl_on || a->bl_st ? 2 : 1;
+}
+static const FurnClip *pair_clip(u32 ref, u64 key, int *state) {
+    const Actor *a = find_actor(ref);
+    *state = -1;
+    if (!a || !key || !osk_assets_find(key, NULL)) return NULL;
+    AnimSet *S = &G.sets[a->set];
+    const int k = qidle_get(S, key);
+    if (k >= 0) { *state = 1; return &S->qidle[k]; }
+    for (int i = 0; i < QIDLE_MAX; i++)
+        if (S->qidle[i].key == key && S->qidle[i].pend_state != FP_FAILED) *state = 0;
+    return NULL;
+}
+int osk_actors_clip_ready(u32 ref, u64 key, f32 place[4]) {
+    int st;
+    const FurnClip *c = pair_clip(ref, key, &st);
+    if (c && place) {
+        const OskAnimRootKey *r = c->clip.hdr->root_key_count ? (const OskAnimRootKey *)(const void *)(c->clip.base + c->clip.hdr->root_key_offset) : NULL;
+        for (int i = 0; i < 3; i++) place[i] = r ? r->pos[i] : 0.f;
+        place[3] = r ? r->yaw : 0.f;
     }
-    cev(a, OSK_ACTOR_CEV_KILLMOVE_END, victim, NULL);
+    return st;
+}
+f32 osk_actors_clip_events(u32 ref, u64 key, f32 t0, f32 t1, OskAnimEventFn fn, void *user) {
+    int st;
+    const FurnClip *c = pair_clip(ref, key, &st);
+    if (!c) return 0.f;
+    if (t1 > t0) osk_anim_events(&c->clip, t0, t1 >= c->clip.duration ? c->clip.duration - t0 + 1e-3f : t1 - t0, 0, fn, user);
+    return c->clip.duration;
+}
+void osk_actors_clip_forget(u64 key) {
+    for (int i = 0; key && i < CLIP_FORGET; i++)
+        if (!G.forget[i] || G.forget[i] == key) { G.forget[i] = key; return; }
+}
+static void clip_forget_step(void) { /* the animation jobs are not running */
+    for (int f = 0; f < CLIP_FORGET; f++) {
+        for (u32 si = 0; G.forget[f] && si < G.set_count; si++) {
+            AnimSet *S = &G.sets[si];
+            for (int k = 0; k < QIDLE_MAX; k++) {
+                FurnClip *fc = &S->qidle[k];
+                if (fc->key != G.forget[f]) continue;
+                int used = fc->pend_state == FP_FLIGHT;
+                for (u32 i = 0; i < G.cfg.max_actors && !used; i++) {
+                    Actor *a = &G.actors[i];
+                    if (!a->active || a->set != si) continue;
+                    if (a->qi_slot == k && a->combat_dead && a->rag) a->qi_slot = -1; /* he lies as he fell */
+                    used = a->qi_slot == k || a->tied_slot == k;
+                }
+                if (used) { if (fc->pend_state == FP_FLIGHT) fc->pend_drop = 1; continue; }
+                free(fc->pend);
+                if (fc->ok) {
+                    if (!fc->shared) free(fc->mem);
+                    free(fc->clip.remap);
+                    track(-(ptrdiff_t)fc->bytes);
+                }
+                memset(fc, 0, sizeof *fc);
+            }
+        }
+        G.forget[f] = 0;
+    }
 }
 
 /* ---- followers */
@@ -10950,6 +10966,12 @@ u32 osk_actors_weapon_blood_near(const f32 pos[3], f32 radius, u32 except) {
 void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
     Actor *a = find_actor(ref);
     if (s_ride.ref == ref && (!d || d->kind != 4)) s_ride.ref = 0;
+    if (a && a->km_on && !(d && d->pair)) return; /* somebody has him by the throat: his package waits */
+    if (a && d && d->pair) {
+        a->km_on = d->kind != 0;
+        if (a->km_on && a->blocking) block_end(a);
+        if (a->km_on) a->combat = 0, a->combat_t = 0.f, a->kb_t = 0.f;
+    }
     if (!a || a->combat_dead || ref_dead(ref)) return;
     if (!d || !d->kind) {
         if (!a->q_dir) return;
@@ -11001,6 +11023,7 @@ void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
     a->beheaded |= d->beheaded;
     a->q_once = a->q_idle && d->once;
     a->q_afoot = a->q_idle && d->afoot;
+    a->q_ease_s = d->ease > 0.f ? d->ease : 0.6f;
     a->q_loop = d->loop;
     a->q_t = d->t;
     if (!a->q_idle) a->qi_slot = -1;

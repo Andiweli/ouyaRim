@@ -1171,6 +1171,12 @@ int main(int argc, char **argv) {
                 while (*p == ' ' || *p == ',') p++;
             }
         }
+        if (getenv("OSK_SIM_SCRIPT") && getenv("OSK_SHOT_DIR")) { /* a script's `shot` */
+            const u32 n = app_script_shot();
+            char png[512];
+            snprintf(png, sizeof png, "%s/shot_%04u.png", getenv("OSK_SHOT_DIR"), (unsigned)n);
+            if (n && ui_shots_world(&F->view, &F->draws, png)) printf("shot: %s FAILED\n", png);
+        }
         if (menus && (f > 900 || (f > 150 && F->fade <= 0.f))) { /* the game has settled */
             OskUiContext c;
             memset(&c, 0, sizeof c);

@@ -3232,14 +3232,21 @@ static void orders_forget(void); /* app_orders.inc.h */
 static void orders_service(u32 ref, int on);
 static u32 orders_directive(OskActorDirective *d);
 static int sit_use(u32 ref, u32 base); /* app_sit.inc.h */
+/* app_killmove.inc.h */
+static int km_active(void);
+static int km_has(u32 ref);
+static f32 km_time(void);
+static void km_look(f32 dt);
+static int km_begin(void);
+static void km_body(OskBodyFrame *bf);
+static void km_forget(void);
+static int s_km_strikes;
 static void sit_forget(void);
 static int sit_busy(void);
 static void sit_body(OskBodyFrame *bf);
 static void qcb_player_idle(void *user, u32 idle);
 static void grab_telekinesis(u32 ref, int on, f32 dist, const f32 dir[3], f32 speed);
 static OskBrawl s_brawl;
-static OskKillmoveCfg s_km_cfg;
-static OskKillcam s_killcam;
 static OskPerkOwner s_player_perks;
 static OskPerkActive s_player_perk_act[450];
 static u32 s_player_perk_ids[375];
@@ -3338,8 +3345,6 @@ static void world_sys_ensure(void) {
     grab_forget(), orders_forget();
     app_detect_restart();
     memset(&s_brawl, 0, sizeof s_brawl);
-    memset(&s_killcam, 0, sizeof s_killcam);
-    osk_combat_killmove_defaults(&s_km_cfg);
     osk_avpool_init(&s_av_pool, s_av_nodes, OSK_ARRAY_COUNT(s_av_nodes));
     osk_avs_init(&s_player_av_stack, 0x14u);
     s_world_sys_inited = 1;
@@ -3386,7 +3391,6 @@ static void combat_init(void) {
     for (int k = 0; k < 7; k++) CB.con_regen_base[k] = -1e9f;
     CB.con_shout_rec = CB.shout_rec = 1.f;
     osk_combat_gmst_defaults(&CB.gmst);
-    osk_combat_killmove_defaults(&s_km_cfg);
     osk_combatants_reset();
     osk_pcombat_init(&CB.pc);
     {
@@ -6543,29 +6547,6 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     s_blow_kind = !power || CB.by_arrow ? 0u : s_beast_blow ? s_beast_blow->type : h.kind == OSK_HIT_BASH ? KW_BASH_POWER : app_attack_kind(osk_pcombat_power_mode(&CB.pc));
     osk_cperk_prepare_hit(&blow, &h, &d, &CB.gmst);
     d.armor_rating = osk_cperk_armor_rating(blow.target, 0, d.armor_rating); /* (Custom Fit: nobody says which piece) */
-    if (!osk_combat_brawl_with(&s_brawl, c->ref_id) && !osk_killcam_active(&s_killcam) &&
-        osk_combat_would_kill(&h, &d, &c->av, &CB.gmst, NULL)) {
-        OskKillmoveIn kmi;
-        OskKillmoveOut kmo;
-        memset(&kmi, 0, sizeof kmi);
-        kmi.kind = CB.by_arrow ? OSK_KILL_RANGED
-                 : CB.pc.dual_wield ? OSK_KILL_MELEE_DUAL
-                 : h.unarmed ? OSK_KILL_UNARMED
-                 : (CB.weapon_anim == 5 || CB.weapon_anim == 6) ? OSK_KILL_MELEE_2H
-                 : OSK_KILL_MELEE_1H;
-        kmi.lethal = 1;
-        kmi.other_hostiles = (u8)(CB.pc.hostiles_engaged > 1 ? CB.pc.hostiles_engaged - 1 : 0);
-        kmi.essential = (u8)((c->flags & OSK_CBT_F_ESSENTIAL) != 0);
-        kmi.decap_perk = (u8)(wav == OSK_AV_ONE_HANDED ? osk_app_has_perk(OSK_PERK_SAVAGE_STRIKE) : wav == OSK_AV_TWO_HANDED && osk_app_has_perk(OSK_PERK_DEV_BLOW));
-        kmi.bladed = (u8)(CB.weapon_anim >= 1 && CB.weapon_anim <= 6);
-        memcpy(kmi.attacker, A.player.pos, 12);
-        kmi.heading = A.player.heading;
-        memcpy(kmi.target, CB.caps[i].feet, 12);
-        if (osk_combat_killmove_eval(&s_km_cfg, &kmi, &kmo)) {
-            const OskCamPath *cp = osk_combat_cam_path((OskCamPathId)kmo.path);
-            if (cp) osk_killcam_start(&s_killcam, cp, c->ref_id, A.camera.pos, CB.caps[i].feet);
-        }
-    }
     OskHitResult r = osk_combat_resolve(&h, &d, &c->av, &CB.gmst);
     if (osk_combat_brawl_with(&s_brawl, c->ref_id)) {
         const int how = CB.by_arrow ? OSK_BRAWL_HIT_PROJECTILE : (h.unarmed ? OSK_BRAWL_HIT_FISTS : OSK_BRAWL_HIT_WEAPON);
@@ -6615,11 +6596,11 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     if ((c->flags & OSK_CBT_F_ESSENTIAL) && c->av.cur[0] <= 0.f) c->av.cur[0] = 1.f, r.killed = 0; /* essential: no death */
     osk_combatant_apply_hit_stagger(c, &r);
     osk_stat_record_hit(r.critical, sneak_attack, sneak_attack && !CB.by_arrow, r.disarmed);
-    cb_blow_sound(0x14u, c->ref_id, 0, CB.caps[i].feet, CB.caps[i].height);
-    if (r.damage > 0.f) {
+    if (!s_km_strikes) cb_blow_sound(0x14u, c->ref_id, 0, CB.caps[i].feet, CB.caps[i].height);
+    if (r.damage > 0.f && !s_km_strikes) {
         fxe_blow(CB.caps[i].feet, CB.caps[i].height, CB.caps[i].radius, A.player.pos, c->ref_id, 0x14u);
     }
-    if (r.damage > 0.f) cb_blow(c->ref_id, CB.caps[i].feet, CB.caps[i].height, A.player.pos, power, r.damage);
+    if (r.damage > 0.f && !s_km_strikes) cb_blow(c->ref_id, CB.caps[i].feet, CB.caps[i].height, A.player.pos, power, r.damage);
     /* issue #4: a melee weapon (WEAP animation types 1-6) that cut flesh comes away bloody */
     if (r.damage > 0.f && !CB.by_arrow && CB.weapon_anim >= 1 && CB.weapon_anim <= 6 && fxe_bleeds(c->ref_id)) osk_body_weapon_blood();
     c->hits_taken++;
@@ -6657,7 +6638,7 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     CB.npc_hits++;
     if (r.killed) {
         c->flags |= OSK_CBT_F_DEAD;
-        osk_dialogue_bark(c->ref_id, OSK_FOURCC('D', 'E', 'T', 'H'), 1);
+        if (s_km_strikes != 2) osk_dialogue_bark(c->ref_id, OSK_FOURCC('D', 'E', 'T', 'H'), 1);
         osk_actors_command(c->ref_id, OSK_ACTOR_CMD_DIE);
         CB.kills++;
         osk_stat_record_kill(app_classify_kill(CB.cap_ref[i], CB.caps[i].id, CB.cap_dragon[i]));
@@ -7638,7 +7619,10 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
     mount_fight();
     /* (the player's last landing and breath are not taken again while the player does not move) */
     CB.pc.first_person = A.camera.mode == OSK_CAMERA_FIRST;
-    osk_pcombat_update(&CB.pc, frozen || free_cam ? NULL : in, &A.settings, frozen || free_cam ? NULL : &A.player, frozen ? 0.f : pdt, &CB.gmst);
+    const u32 struck = CB.pc.attacks;
+    osk_pcombat_update(&CB.pc, frozen || free_cam || km_active() ? NULL : in, &A.settings, frozen || free_cam ? NULL : &A.player, frozen ? 0.f : pdt, &CB.gmst);
+    if (struck != CB.pc.attacks && !CB.pc.offhand_swing && (CB.pc.action == OSK_BODY_ACT_ATTACK_R || CB.pc.action == OSK_BODY_ACT_ATTACK_L)) km_begin();
+    else if (!frozen && !free_cam) km_look(pdt);
     if (!frozen) flash_frame(dt);
     osk_pcombat_sync_player(&CB.pc, &A.player);
     A.player.holds = CB.weapon_anim >= 1 && CB.weapon_anim <= 4 ? OSK_MOVE_1H : CB.weapon_anim == 8 || app_magic_held(1) ? OSK_MOVE_MAGIC : 0;
@@ -7709,7 +7693,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
         memset(&mf, 0, sizeof mf);
         mf.dt = frozen ? 0.f : pdt;
         mf.world = pdt > 0.f ? dt / pdt : 1.f;
-        mf.controllable = !frozen && !free_cam && !osk_dialogue_active() && osk_mount_can_cast_magic(&s_mount);
+        mf.controllable = !frozen && !free_cam && !km_active() && !osk_dialogue_active() && osk_mount_can_cast_magic(&s_mount);
         mf.ready = CB.pc.weapon_drawn;
         mf.dead = CB.pc.dead;
         mf.swimming = A.player.swimming;
@@ -7749,6 +7733,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
     bf.action_t = CB.pc.action_t * (CB.pc.rate > 0.f ? CB.pc.rate : 1.f);
     bf.actor_fade_out = 1.0f - A.camera.actor_fade;
     sit_body(&bf);
+    km_body(&bf);
     mount_body(&bf);
     beast_combat(F, frozen ? 0.f : pdt);
     beast_body(&bf);
@@ -7794,7 +7779,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
     /* M1 magic post-body pass: anchor FX, streams, beams & lights to the fresh frame-0 hand bone positions */
     app_magic_post_body(&mf, &F->view, &F->draws);
     app_shout_tick(mf.dt); /* T-QUEST6: Clear Skies duration */
-    /* Elemental Fury (from the next swing on); active Brawl / Killcam updates (zero cost when inactive). */
+    /* Elemental Fury (from the next swing on); a brawl under way. */
     CB.pc.speed_mult = app_magic_weapon_speed_mult(0, CB.pc.ranged, CB.weapon_ench != 0);
     if (osk_combat_brawl_active(&s_brawl) && !frozen) {
         const int bcap = cb_cap(s_brawl.opponent);
@@ -7807,22 +7792,6 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
             OskCombatant *bc = osk_combatant_get(s_brawl.opponent);
             osk_combat_brawl_end(&s_brawl, &CB.pc.av, bc ? &bc->av : NULL);
         }
-    }
-    if (osk_killcam_active(&s_killcam)) {
-        OskKillcamIn kci;
-        memset(&kci, 0, sizeof kci);
-        kci.dt = dt;
-        memcpy(kci.attacker, A.player.pos, 12);
-        kci.attacker[2] += 90.f;
-        const int kcap = cb_cap(s_killcam.target_ref);
-        if (kcap >= 0) {
-            memcpy(kci.target, CB.caps[kcap].feet, 12);
-            kci.target[2] += CB.caps[kcap].height * 0.6f;
-        } else {
-            memcpy(kci.target, s_killcam.look, 12);
-        }
-        kci.hit = 1;
-        osk_killcam_update(&s_killcam, &kci);
     }
     /* swing: blade sweep while the window is open, swing-arc test when it closes without a blade hit */
     int power = 0, open = osk_pcombat_swing_window(&CB.pc, &power);
@@ -9662,30 +9631,31 @@ static void ride_leave(void) {
     OSK_LOGI("quest: the player is let go at (%.0f %.0f %.0f)", (double)p[0], (double)p[1], (double)p[2]);
 }
 /* What the player sees in an animation of his own (fpcam.osk): eye p and its right, ahead and up, in the clip's place. */
-static struct { const OskFpcamHeader *h; int tried; } FP;
-static void fpcam_load(void) {
+typedef struct CamTracks { const OskFpcamHeader *h; int tried; } CamTracks;
+static CamTracks FP;
+static void cam_tracks_load(CamTracks *c, const char *path) {
     OskPak *pak;
-    const OskPakEntry *e = FP.tried ? NULL : osk_assets_find(osk_path_key(OSK_FPCAM_KEY_PATH), &pak);
-    FP.tried = 1;
+    const OskPakEntry *e = c->tried ? NULL : osk_assets_find(osk_path_key(path), &pak);
+    c->tried = 1;
     void *b = e && e->size >= sizeof(OskFpcamHeader) ? malloc(e->size) : NULL;
     if (!b) return;
     const OskFpcamHeader *h = (const OskFpcamHeader *)b;
     if (osk_pak_read_sync(pak, e, 0, b, e->size) == (s64)e->size && h->magic == OSK_FPCAM_MAGIC && h->version == OSK_FPCAM_VERSION &&
         sizeof *h + (u64)h->track_count * sizeof(OskFpcamTrack) + (u64)h->key_count * 28u <= e->size) {
-        FP.h = h;
+        c->h = h;
         osk_mem_track(OSK_MEM_WORLD, (ptrdiff_t)e->size);
     } else {
-        OSK_LOGW("app: first-person camera tracks invalid");
+        OSK_LOGW("app: camera tracks %s invalid", path);
         free(b);
     }
 }
-static int fpcam_at(u64 clip, f32 t, f32 p[3], f32 m[9]) {
-    fpcam_load();
-    if (!FP.h) return 0;
-    const OskFpcamTrack *tr = (const OskFpcamTrack *)(FP.h + 1), *end = tr + FP.h->track_count;
+static int cam_tracks_at(CamTracks *c, const char *path, u64 clip, f32 t, f32 p[3], f32 m[9]) {
+    cam_tracks_load(c, path);
+    if (!c->h) return 0;
+    const OskFpcamTrack *tr = (const OskFpcamTrack *)(c->h + 1), *end = tr + c->h->track_count;
     const f32 *key = (const f32 *)(const void *)end;
     while (tr < end && tr->clip != clip) tr++;
-    if (tr == end || !tr->key_count || tr->key_first + tr->key_count > FP.h->key_count) return 0;
+    if (tr == end || !tr->key_count || tr->key_first + tr->key_count > c->h->key_count) return 0;
     f32 x = t * tr->hz, last = (f32)(tr->key_count - 1);
     x = x < 0.f ? 0.f : x > last ? last : x;
     const u32 i = (u32)x, j = i + 1 < tr->key_count ? i + 1 : i;
@@ -9701,6 +9671,8 @@ static int fpcam_at(u64 clip, f32 t, f32 p[3], f32 m[9]) {
     m[6] = 2.f * (qx * qz - qy * qw), m[7] = 2.f * (qy * qz + qx * qw), m[8] = 1.f - 2.f * (qx * qx + qy * qy);
     return 1;
 }
+static void fpcam_load(void) { cam_tracks_load(&FP, OSK_FPCAM_KEY_PATH); }
+static int fpcam_at(u64 clip, f32 t, f32 p[3], f32 m[9]) { return cam_tracks_at(&FP, OSK_FPCAM_KEY_PATH, clip, t, p, m); }
 static f32 fpcam_length(u64 clip) {
     fpcam_load();
     if (!FP.h) return 0.f;
@@ -11981,7 +11953,7 @@ static int qcb_query(void *user, int what, u32 ref, u32 a, u32 b, const char *s,
         memcpy(v, &sh, sizeof sh);
         return 1;
     }
-    case OSK_QASK_IN_KILL_MOVE: *v = (f32)(osk_killcam_active(&s_killcam) != 0); return 1;
+    case OSK_QASK_IN_KILL_MOVE: *v = (f32)(ref == 0x14u ? km_active() : km_has(ref)); return 1;
     case OSK_QASK_WEATHER: {
         const u32 wf = A.env_ok ? A.env_state.weather_form_id : 0u;
         memcpy(v, &wf, sizeof wf);
@@ -13707,6 +13679,7 @@ static void use_frame(const OskFrameView *v) {
 
 #include "app/app_grab.inc.h"
 #include "app/app_sit.inc.h"
+#include "app/app_killmove.inc.h"
 #include "app/app_mount.inc.h"
 #include "app/app_orders.inc.h"
 #include "app/app_beast.inc.h"
@@ -17380,8 +17353,11 @@ static f32 clocks_frame(f32 real) {
     s_clock.real = s_clock.player = real;
     if (real <= 0.f || !CB.ok) return real; /* (paused) */
     const f32 slow = app_magic_time_scale(), to = slow < 1.f ? fmaxf(slow, 0.05f) : osk_f32_in(CB.pc.time_scale > 0.f ? CB.pc.time_scale : 1.f, 0.05f, 1.f); /* (the bow's zoom adds nothing to Slow Time: 0x782b30) */
-    const f32 k = powf(0.9f, real * 60.f);
-    s_clock.world = s_clock.world > to ? fmaxf(to, s_clock.world * k) : fminf(to, s_clock.world / k);
+    static u8 shot; /* a finishing move's camera slows everything at once */
+    const f32 k = powf(0.9f, real * 60.f), cam = km_time();
+    if (km_active() || shot) s_clock.world = fminf(to, cam);
+    else s_clock.world = s_clock.world > to ? fmaxf(to, s_clock.world * k) : fminf(to, s_clock.world / k);
+    shot = (u8)km_active();
     CB.pc.world_time = slow < 1.f ? app_magic_player_time_scale() : s_clock.world;
     s_clock.player = real * CB.pc.world_time;
     return real * s_clock.world;
@@ -17412,6 +17388,11 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     }
     OskInput qin;
     in = quest_filter_input(in, &qin, &dt); /* T-QUEST: controls disabled by scripts, race menu */
+    if (km_active()) { /* a finishing move: nothing is asked of him until it is over */
+        memset(&qin, 0, sizeof qin);
+        in = &qin;
+        osk_camera_view_cancel(&A.camera);
+    }
     if (dt > 0.f && CB.ok) {
         world_sys_ensure();
         const OskPlayerSkills *bsk = app_skills();
@@ -17474,13 +17455,13 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     OSK_ZONE_BEGIN("game");
     int frozen = door_update(in, rdt);
     qg_fade_tick(rdt);
-    CB.no_hud = QG.cart_hud || s_menus_hidden;
+    CB.no_hud = QG.cart_hud || s_menus_hidden || km_active();
     {
         f32 sway[3]; /* concussion */
         app_magic_camera_shake(sway);
         osk_camera_shake_update(&A.camera, pdt, sway);
     }
-    sit_camera_back();
+    sit_camera_back(), km_camera_back();
     osk_camera_look(&A.camera, frozen ? NULL : in, rdt);
     bot_frame(pdt);
     if (A.camera.mode != OSK_CAMERA_FREE) {
@@ -17504,7 +17485,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         OskInput pin;
         if (!frozen && !ride_player(dt)) { /* T-INTROVIS: seated in a quest vehicle: placed, no physics */
             f32 seat[3];
-            if (sit_frame(in, pdt)) {
+            if (km_frame(pdt) || sit_frame(in, pdt)) {
             } else if (s_sit.active) { /* in a chair whose cell is not there yet: there, until he moves or gets up */
                 const int up = in && (in->pressed & (OSK_BTN_CROSS | OSK_BTN_TRIANGLE)) != 0;
                 osk_sit_update(&s_sit, 0.f, 0.f, in ? sqrtf(in->lx * in->lx + in->ly * in->ly) : 0.f, up, pdt, seat);
@@ -17544,6 +17525,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         if (s_mount.active && A.camera.mode == OSK_CAMERA_THIRD) mount_camera(dt);
         else osk_camera_update(&A.camera, &A.player, A.col, pdt);
         sit_camera(pdt);
+        km_camera(dt);
     } else if (s_rm_cam) {
         /* T-CHARGEN: no input reaches the player, but it keeps falling to the ground and idling (a never-grounded
          * player poses in the fall clip, arms out); the race menu sets the camera itself */

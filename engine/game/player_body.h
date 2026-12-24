@@ -111,6 +111,7 @@ void osk_body_update(const OskBodyFrame *f, f32 dt);
 #define OSK_BODY_MIX 12
 typedef struct OskBodyMix { u32 n; struct { int clip; f32 t, w; } l[OSK_BODY_MIX]; } OskBodyMix; /* w: its share over all before it */
 int osk_body_clip(const char *name);
+int osk_body_clip_ask(const char *name); /* the same without waiting: 0 while it is being read (one at a time), -1 there is none */
 f32 osk_body_clip_duration(int clip);
 /* How far the clip has carried the body `t` seconds in, from where it began (x right, y forward, z up; yaw about +Z). */
 void osk_body_clip_root(int clip, f32 t, f32 dpos[3], f32 *yaw);

@@ -30,6 +30,7 @@
 
 #include <osk/actors.h>
 
+#include "anim/anim.h"
 #include "anim/shadow_rig.h"
 #include "common/draw.h"
 
@@ -551,14 +552,13 @@ int osk_actors_is_blocking(u32 ref_id);
 void osk_actors_set_search(u32 ref_id, const f32 last_seen[3], f32 seconds);
 enum {
     OSK_ACTOR_CEV_BLOCK = 1, OSK_ACTOR_CEV_BLOCK_END, OSK_ACTOR_CEV_CAST, OSK_ACTOR_CEV_HEAL, OSK_ACTOR_CEV_RETREAT,
-    OSK_ACTOR_CEV_SEARCH, OSK_ACTOR_CEV_SEARCH_END, OSK_ACTOR_CEV_KILLMOVE, OSK_ACTOR_CEV_KILLMOVE_HIT,
-    OSK_ACTOR_CEV_KILLMOVE_END, OSK_ACTOR_CEV_WING, OSK_ACTOR_CEV_TAIL,
+    OSK_ACTOR_CEV_SEARCH, OSK_ACTOR_CEV_SEARCH_END, OSK_ACTOR_CEV_WING, OSK_ACTOR_CEV_TAIL,
     OSK_ACTOR_CEV_BASH, OSK_ACTOR_CEV_POWER_ATTACK, OSK_ACTOR_CEV_PICKUP_WEAPON, OSK_ACTOR_CEV_SWITCH_WEAPON,
     OSK_ACTOR_CEV_YIELD,
     OSK_ACTOR_CEV_SCROLL, OSK_ACTOR_CEV_STAFF,
     OSK_ACTOR_CEV_WEAPON_FALLS /* it dies with the weapon in its hand */
 };
-/* form: CAST / HEAL / SCROLL / STAFF the form; POWER_ATTACK: 0 standing / 1 forward; KILLMOVE*: the victim. */
+/* form: CAST / HEAL / SCROLL / STAFF the form; POWER_ATTACK: 0 standing / 1 forward. */
 typedef void (*OskActorCombatEvFn)(void *user, u32 ref_id, u32 ev, u32 form, const f32 pos[3]);
 void osk_actors_set_combat_event_callback(OskActorCombatEvFn fn, void *user);
 
@@ -599,11 +599,17 @@ typedef struct OskCombatEvalOut {
 } OskCombatEvalOut;
 void osk_actors_eval_combat_decision(const OskCombatEvalIn *in, OskCombatEvalOut *out);
 
-/* ---- Killmoves: `attacker` finishes `victim` with a paired animation: both stand at the attacker's place facing the
- * way it faces and play their clips (anims pak keys; 0 = the attacker's normal attack, the victim's death) once; at
- * 60% KILLMOVE_HIT fires, at the end the victim dies (osk_actors_command DIE) and KILLMOVE_END fires. Returns 0 when
- * either is not loaded and alive. */
-int osk_actors_trigger_killmove(u32 attacker, u32 victim, u64 attacker_clip, u64 victim_clip);
+/* ---- Finishing moves: two play one clip together. The app runs it: it asks for the clip, has the one who dies play his half
+ * (OskActorDirective.pair: nothing else moves him, no package and no fight, until a directive with `pair` and kind 0) and kills
+ * him at its moment. */
+/* Could he be in one now: 0 no (dead, thrown down, swimming, seated, riding, in one), 1 yes, 2 he is down, bleeding out. */
+int osk_actors_can_pair(u32 ref_id);
+/* A clip of his own skeleton, by its pak key: 1 it is there, 0 it is being read, -1 there is none for him. place (may be NULL):
+ * where a clip for two has him, seen by the one who strikes: x right, y ahead, z up, yaw about +Z. */
+int osk_actors_clip_ready(u32 ref_id, u64 key, f32 place[4]);
+/* What happens in it from t0 to t1. Returns its length, 0 while it is not there. */
+f32 osk_actors_clip_events(u32 ref_id, u64 key, f32 t0, f32 t1, OskAnimEventFn fn, void *user);
+void osk_actors_clip_forget(u64 key); /* not wanted any more: its memory is given back once nobody plays it */
 int osk_actors_in_killmove(u32 ref_id);
 
 /* ---- Companions / followers (CurrentFollowerFaction, teammate). FOLLOW: keeps near the player (walks / runs to catch
@@ -913,6 +919,8 @@ typedef struct OskActorDirective {
     u8 drawn; /* weapon in hand */
     u8 unarmed; /* no weapon or shield shown */
     u8 sneaks;  /* kind 1: goes crouched, at the sneak clips' pace, while nothing makes him fight */
+    u8 pair;                /* a finishing move has him (osk_actors_can_pair) */
+    f32 ease;               /* kind 2: so many seconds to step into the clip's place, 0 = 0.6 */
     u8 loop;                /* kind 2 with `once`: the clip goes round all the same */
     u8 afoot;               /* kind 2 with a clip, no vehicle: he steps into its place (Helgen's wounded, Hadvar's list) and throws a shadow */
     f32 t;                  /* kind 2 with `once`: how far the clip is */

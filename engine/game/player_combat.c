@@ -681,7 +681,7 @@ OskHitResult osk_pcombat_take_blow(OskPlayerCombat *pc, const OskHit *hit, const
     OskHit h;
     d.blocking = (u8)(pc->def.blocking && pl && osk_combat_facing(pl->pos, pl->heading, from, 1.05f));
     OskHitResult r;
-    if (pc->dead) { memset(&r, 0, sizeof r); return r; }
+    if (pc->dead || pc->spared) { memset(&r, 0, sizeof r); return r; }
     d.health_mult = osk_difficulty_taken; /* of what comes through: blocking costs no more stamina on Legendary */
     if (blow) h = *hit, osk_cperk_prepare_hit(blow, &h, &d, g), hit = &h;
     r = osk_combat_resolve(hit, &d, &pc->av, g);
