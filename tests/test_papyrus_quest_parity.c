@@ -4036,6 +4036,16 @@ static void town_cells(void) {
     EXPECT(is(521 /* IsWin32 */, 0, 0, PLAYER, 1.f) && is(309 /* IsXBox */, 0, 0, PLAYER, 0.f) && is(520 /* IsPS3 */, 0, 0, PLAYER, 0.f));
     world_close(&W);
     s_t.trig = s_t.xapr = NULL;
+    /* a box that cuts people's ways, for as long as it is enabled */
+    s_t.ncut = table("NCUT", sizeof box, 1, tk, &box, NULL, 0);
+    town_open();
+    OskQuestNavCut cut[2];
+    EXPECT(osk_quest_nav_cuts(W.qs, 0, CELL, p, 100.f, cut, 2) == 1 && cut[0].ref == CHAIR && cut[0].pos[0] == 1000.f && cut[0].half[1] == 50.f && cut[0].axis[0] == 1.f);
+    EXPECT(!osk_quest_nav_cuts(W.qs, 0, CELL + 1u, p, 100.f, cut, 2));
+    CALL("objectreference", "disable", CHAIR, B(0)), tick(0.1f);
+    EXPECT(!osk_quest_nav_cuts(W.qs, 0, CELL, p, 100.f, cut, 2));
+    world_close(&W);
+    s_t.ncut = NULL;
 }
 
 /* Issue #33 regression test: while an NPC is actively talking to the player (osk_quest_set_talking),

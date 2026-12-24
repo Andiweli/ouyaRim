@@ -713,6 +713,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     };
 
     TableBuilder trig(OSK_FOURCC('T', 'R', 'I', 'G'), sizeof(OskRecTrig));
+    TableBuilder ncut(OSK_FOURCC('N', 'C', 'U', 'T'), sizeof(OskRecTrig)); /* (same row) */
     TableBuilder door(OSK_FOURCC('D', 'O', 'O', 'R'), sizeof(OskRecDoor));
     int trig_alias = 0, trig_plain = 0;
     int trig_scripts_ref = 0, trig_scripts_base = 0, trig_shapes[5] = {};
@@ -782,9 +783,11 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
             /* every volume of an activator, scripted or not (flags without OSK_TRIG_F_*_SCRIPT): a plugin's or a quest's
              * script may look at it without the volume carrying one itself */
             const bool plain = !rs && !bs && !as;
-            if (plain && !acti_forms.count(base)) continue;
+            const Subrecord *layer = d.find(tag("XTRI"));
+            const bool cuts = plain && base == 0x21u && layer && layer->size >= 4 && rd32(layer->data) == 49u; /* a CollisionMarker on L_NAVCUT */
+            if (plain && !cuts && !acti_forms.count(base)) continue;
             trig_alias += as;
-            trig_plain += plain;
+            trig_plain += plain && !cuts;
             OskRecTrig t{};
             t.base = base;
             t.world = world;
@@ -806,6 +809,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
                 t.enable_parent = ref(r, rd32(s->data));
                 t.enable_flags = s->data[4];
             }
+            if (cuts) { ncut.add(r.form_id, t); continue; }
             trig.add(r.form_id, t);
             trig_scripts_ref += rs;
             trig_scripts_base += bs;
@@ -931,6 +935,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     R.payloads.push_back(furn.payload("quest_ai:FURN"));
     R.payloads.push_back(actv.payload("quest_ai:ACTV"));
     R.payloads.push_back(trkw.payload("quest_ai:TRKW"));
+    R.payloads.push_back(ncut.payload("quest_ai:NCUT"));
     R.payloads.push_back(dest.payload("quest_ai:DEST"));
     R.payloads.push_back(qafc.payload("quest_ai:QAFC"));
     for (const auto &sh : sm_hours) if (sh.second > 0.f) smhr.add(sh.first, sh.second);
@@ -946,6 +951,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     R.counts["SCAP"] = (int)scap.rows.size();
     R.counts["NPKG"] = (int)npkg.rows.size();
     R.counts["TRIG"] = (int)trig.rows.size();
+    R.counts["NCUT"] = (int)ncut.rows.size();
     R.counts["DOOR"] = (int)door.rows.size();
     R.counts["AREF"] = (int)aref.rows.size();
     R.counts["HRSE"] = (int)hrse.rows.size();

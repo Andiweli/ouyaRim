@@ -86,6 +86,14 @@ typedef struct OskNavGate { f32 a[2], b[2], z; } OskNavGate;
 void osk_nav_set_gates(const OskNavGate *g, u32 n);
 int osk_nav_gated(void);
 
+/* Upright boxes no way leads through (the original's CollisionMarkers on L_NAVCUT: rubble that lies in a street once a
+ * script has put it there). What of an edge lies beside a box stays open. When there is no way but through them, the way
+ * is the one it would be without: better to walk up to the rubble than to stand still. */
+#define OSK_NAV_MAX_CUTS 32
+typedef struct OskNavCut { f32 c[3], half[3], axis[2]; } OskNavCut;
+void osk_nav_set_cuts(const OskNavCut *cuts, u32 n);
+u32 osk_nav_cut_count(void);
+
 /* The way to somewhere far off in the current exterior world, over its whole navmesh (navroute.osk): up to `max` places
  * to walk to one after another, the last of them `to` when all fit. 0 = none known. */
 u32 osk_nav_route(const f32 from[3], const f32 to[3], f32 pts[][3], u32 max);

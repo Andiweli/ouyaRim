@@ -2687,15 +2687,18 @@ static void evaluate_now(OskQuestSys *qs, AiActor *a) {
         if (pkg && a->done && a->src == AI_SRC_SCENE && casts_of(qs, a) > 1u) a->done = a->used = 0, a->t = 0.f;
         /* TreeConditionalItem / Stacked branch dynamic re-evaluation: if a higher-priority conditional sibling
          * became runnable (or the active leaf's condition turned false), switch branches cleanly! */
-        if (pkg && !a->done) {
+        if (pkg && (!a->done || a->src != AI_SRC_SCENE)) {
             const OskRecPkai *p = pkai_of(qs, pkg);
             if (p && p->leaves.count > 1u && a->leaf < p->leaves.count) {
                 const OskRecPkaiLeaf *l = leaves_of(qs, p);
                 const OskRecPkaiLeaf *cur = &l[a->leaf];
+                /* done: it begins again from the top, and another branch may be the one by now (Tullius waited at the first of
+                 * his five places while the battle went on through Windhelm) */
+                if (a->done && cur->branch != OSK_AIBR_STACKED) return;
                 if (cur->branch == OSK_AIBR_STACKED || !leaf_runnable(qs, a, cur)) {
                     u32 best_l = select_runnable_leaf(qs, a, p, 0u);
                     if (best_l < p->leaves.count && best_l != a->leaf) {
-                        a->leaf = (u8)best_l;
+                        a->leaf = (u8)best_l, a->done = 0;
                         leaf_begin(qs, a);
                     }
                 }
@@ -3523,6 +3526,24 @@ static int trig_disabled(OskQuestSys *qs, u32 form, const OskRecTrig *t) {
     if (!t->enable_parent) return (t->flags & OSK_TRIG_F_INITIALLY_DISABLED) != 0;
     int parent = osk_quest_ref_disabled(qs, t->enable_parent);
     return (t->enable_flags & 1) ? !parent : parent;
+}
+u32 osk_quest_nav_cuts(OskQuestSys *qs, u32 world, u32 cell, const f32 at[3], f32 reach, OskQuestNavCut *out, u32 max) {
+    if (!qs || !qs->t.ncut) return 0;
+    const OskRecTableHeader *h = th(qs->t.ncut);
+    const u32 *keys = (const u32 *)((const u8 *)qs->t.ncut + h->keys_offset);
+    const OskRecTrig *rows = (const OskRecTrig *)((const u8 *)qs->t.ncut + h->rows_offset);
+    u32 n = 0;
+    for (u32 i = 0; i < h->count && n < max; i++) {
+        const OskRecTrig *t = &rows[i];
+        if (cell ? t->cell != cell : t->cell || t->world != world) continue;
+        if (!cell && (fabsf(t->pos[0] - at[0]) > reach || fabsf(t->pos[1] - at[1]) > reach)) continue;
+        if (trig_disabled(qs, keys[i], t)) continue;
+        out[n].ref = keys[i];
+        memcpy(out[n].pos, t->pos, 12), memcpy(out[n].half, t->half, 12);
+        out[n].axis[0] = t->rot[0], out[n].axis[1] = t->rot[3]; /* (they stand upright, or nearly) */
+        n++;
+    }
+    return n;
 }
 static int trig_inside(const OskRecTrig *t, const f32 p[3]) {
     f32 d[3] = {p[0] - t->pos[0], p[1] - t->pos[1], p[2] - t->pos[2]};
@@ -7206,6 +7227,8 @@ int osk_quest_actors_hostile(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b
     const u32 sa = side_of(qs, a), sb = side_of(qs, b);
     if (sa == sb) return ct && *ct == b && !osk_quest_commander(qs, a) && !osk_quest_commander(qs, b); /* (a script's brawl) */
     if ((ct && *ct == b) || also_fights(qs, a, b)) return 1;
+    ct = osk_q_kv(qs, KV_COMBAT, b, 0, 0); /* ... and whoever a script set on it (Galmar on Tullius, who left the throne room when Ulfric was down) */
+    if ((ct && *ct == a) || also_fights(qs, b, a)) return 1;
     if ((sa != a || sb != b) && !osk_quest_brawls(qs, a) && !osk_quest_brawls(qs, b)) { /* somebody's own: the quarrels of the one it fights for, whoever began them */
         if (sa == OSK_PLAYER_REF) { if (osk_quest_actor_hostile_as(qs, sb, sb == b ? npc_b : 0)) return 1; }
         else if (sb == OSK_PLAYER_REF) { if (osk_quest_actor_hostile_as(qs, sa, sa == a ? npc_a : 0)) return 1; }
@@ -7644,6 +7667,7 @@ void osk_q_ai_init(OskQuestSys *qs) {
     if (t->smhr && !tab_ok(t->smhr, OSK_FOURCC('S', 'M', 'H', 'R'), sizeof(f32))) t->smhr = NULL;
     if (t->rakw && !tab_ok(t->rakw, OSK_FOURCC('R', 'A', 'K', 'W'), sizeof(OskRecList))) t->rakw = NULL;
     if (t->qafi && !tab_ok(t->qafi, OSK_FOURCC('Q', 'A', 'F', 'I'), sizeof(OskRecList))) t->qafi = NULL;
+    if (t->ncut && !tab_ok(t->ncut, OSK_FOURCC('N', 'C', 'U', 'T'), sizeof(OskRecTrig))) t->ncut = NULL;
     if (t->trkw && !tab_ok(t->trkw, OSK_FOURCC('T', 'R', 'K', 'W'), 4)) t->trkw = NULL;
     if (t->dest && !tab_ok(t->dest, OSK_FOURCC('D', 'E', 'S', 'T'), sizeof(OskRecDest))) t->dest = NULL;
     if (t->qapk && !tab_ok(t->qapk, OSK_FOURCC('Q', 'A', 'P', 'K'), sizeof(OskRecList))) t->qapk = NULL;

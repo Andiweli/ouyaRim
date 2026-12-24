@@ -514,6 +514,11 @@ static void test_quest_ai_procedures(void) {
     CHECK(osk_quest_ai_directive(qs, 0xA008u, &d) == 1);
     CHECK(d.proc == OSK_AIPROC_OTHER);
     CHECK(d.done == 1);
+    /* ... done, and then the first one's time comes (the general goes on to the next of his places as the battle moves) */
+    osk_quest_set_global(qs, 0x999u, 1.f);
+    for (int s = 0; s < 12; s++) osk_quest_ai_update(qs, 0.25f);
+    CHECK(osk_quest_ai_directive(qs, 0xA008u, &d) == 1);
+    CHECK(d.proc == OSK_AIPROC_WANDER && !d.done);
 
     osk_quest_sys_destroy(qs);
     osk_script_vm_destroy(vm);

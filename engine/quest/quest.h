@@ -41,6 +41,7 @@ typedef struct OskQuestTables {
     const void *dnav, *rgnr, *rgnp; /* issue #21: regions round the teleport doors, for marker routes (optional) */
     const void *furn; /* T-QUEST8: furniture base forms (optional) */
     const void *actv; /* T-QUEST8: activatable base forms (OskRecActv; optional) */
+    const void *ncut; /* boxes that cut people's ways while enabled, OskRecTrig (optional) */
     const void *trkw; /* activator base -> u32 keyword (ACTI KNAM): only who has it sets the volume off (optional) */
     const void *dest; /* T-QUEST8: base forms that break (OskRecDest; optional) */
     const void *smhr; /* T-QUEST8: QUST -> f32 hours until the story manager may start it again (optional) */
@@ -419,6 +420,9 @@ void osk_quest_update_parts(const OskQuestSys *qs, u32 out[4]);
 
 /* Reference state (shared with the world/game layer later). */
 int osk_quest_ref_disabled(const OskQuestSys *qs, u32 ref);
+/* The boxes within `reach` of `at` (indoors: all of the cell) that cut people's ways now: osk_nav_set_cuts. */
+typedef struct OskQuestNavCut { u32 ref; f32 pos[3], half[3], axis[2]; } OskQuestNavCut; /* axis: where its own x points */
+u32 osk_quest_nav_cuts(OskQuestSys *qs, u32 world, u32 cell, const f32 at[3], f32 reach, OskQuestNavCut *out, u32 max);
 u32 osk_quest_ref_home_cell(OskQuestSys *qs, u32 ref); /* the CELL it was placed in (exteriors: with a world), 0 = not known */
 /* T-QUEST6: lock state scripts gave a ref (ObjectReference.Lock / SetLockLevel): 1 locked, 0 unlocked, -1 never set
  * (the record's XLOC applies). level = GetLockLevel (0 when no script set one). */

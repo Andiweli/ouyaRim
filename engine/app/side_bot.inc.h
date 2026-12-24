@@ -137,6 +137,7 @@ static int side_friend(u32 ref) {
     OskRecNpc n;
     if (!side_on() || !SIDE.quest || !ref || ref == s_side_kill || osk_combat_brawl_with(&s_brawl, ref)) return 0;
     char say[128] = "";
+    if (SIDE.quest == 0xD1444u && osk_quest_get_stage(qs, SIDE.quest) >= 100) return 0; /* (the war's last fight: who is left standing beside the general on his knees fights on) */
     if (BOT.t.alias_ref == ref && BOT.t.quest == SIDE.quest && osk_quest_objective_text(qs, SIDE.quest, BOT.t.objective, say, sizeof say) && !strncmp(say, "Kill", 4)) return 0; /* (Alain Dufont, spoken to in the thick of it: DB03 20) */
     for (u32 i = 0; i < 8; i++) spoke |= s_side_spoke[i] == ref;
     if (was != ref || quest != SIDE.quest) {

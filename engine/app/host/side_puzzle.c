@@ -80,6 +80,7 @@ static const Step k_steps[] = {
     {"MGRitual01", 10, 10, OSK_SIDE_USE, AL(11), 0, 0}, {"MGRitual01", 10, 10, OSK_SIDE_CAST, AL(11), SPARKS, 0}, {"MGRitual01", 10, 10, OSK_SIDE_USE, AL(11), 0, 0},
     {"MGRitual01", 10, 10, OSK_SIDE_WEAR, 0, 0xF37D0u, 0},
     /* the Master Illusion texts are there to be seen under the Vision of the Tenth Eye only */
+    {"CWFinale", 10, 10, OSK_SIDE_BREAK, 0xC52D5u, 0, 0}, {"CWFinale", 10, 10, OSK_SIDE_BREAK, 0xC2B83u, 0, 0}, {"CWFinale", 10, 10, OSK_SIDE_BREAK, 0xC2B7Cu, 0, 0}, /* (Windhelm: the arch before the palace is full of rubble; the barricades of the way round, in the west) */
     {"CWSiegeObj", 1, 1, OSK_SIDE_TALK, 0x1B133u, 0x28E70u, 0}, {"CWSiegeObj", 1, 1, OSK_SIDE_TALK, 0x198BBu, 0x28E70u, 0}, /* (the last city: the general at the camp has the order, and nothing in the journal says so) */
     {"CWFortSiegeFort", 0, 0, OSK_SIDE_TALK, AL(184), 0, 0}, /* (he goes to the fort with an order, or nobody fights there) */
     {"MGRitual02", 10, 10, OSK_SIDE_VISIT, AL(1), 260, 0}, {"MGRitual02", 10, 10, OSK_SIDE_CAST, 0, 0xB323Eu, 0}, {"MGRitual02", 10, 10, OSK_SIDE_TAKE, AL(1), 0, 0},

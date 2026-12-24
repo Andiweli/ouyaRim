@@ -216,6 +216,43 @@ static void synthetic() {
         osk_nav_clear_obstacles();
         CHECK(osk_nav_obstacle_count() == 0);
     }
+    {   // rubble in the street (a box that cuts the mesh, turned by 30 degrees): the way goes round it, close by, and is the old one when it is gone
+        std::vector<u8> pl = build_grid(10, 10, no_wall);
+        CHECK(osk_nav_load_memory(pl.data(), (u32)pl.size()) == OSK_OK);
+        const f32 a[3] = {50, 450, 0}, b[3] = {950, 450, 0}, mid[3] = {500, 450, 0};
+        f32 pts[OSK_NAV_MAX_PATH][3];
+        OskNavCut c = {{500, 450, 0}, {230, 70, 100}, {0.866f, 0.5f}};
+        const auto clear = [&](const f32 from[3], u32 n) {
+            f32 p[3] = {from[0], from[1], from[2]};
+            for (u32 i = 0; i < n; i++) {
+                for (int k = 0; k <= 50; k++) {
+                    const f32 x = p[0] + (pts[i][0] - p[0]) * (f32)k / 50.f - c.c[0], y = p[1] + (pts[i][1] - p[1]) * (f32)k / 50.f - c.c[1];
+                    if (std::fabs(x * c.axis[0] + y * c.axis[1]) < c.half[0] && std::fabs(y * c.axis[0] - x * c.axis[1]) < c.half[1]) return false;
+                }
+                std::memcpy(p, pts[i], 12);
+            }
+            return n > 0;
+        };
+        const auto way = [&](u32 tk, u32 *n) {
+            int r = 0;
+            for (int f = 0; f < 1000 && (r = osk_nav_poll(tk, pts, OSK_NAV_MAX_PATH, n)) == 0; f++) osk_nav_update(nullptr);
+            return r;
+        };
+        osk_nav_set_cuts(&c, 1);
+        u32 n = osk_nav_find_path(a, b, pts, OSK_NAV_MAX_PATH);
+        CHECK(n >= 2 && clear(a, n) && path_len(a, pts, n) < 1100.f);
+        CHECK(way(osk_nav_request(a, b), &n) == 1 && n >= 2 && clear(a, n));
+        CHECK(osk_nav_find_path(a, mid, pts, OSK_NAV_MAX_PATH) == 1); /* to somebody who stands in it */
+        c.c[2] = 400.f; /* on the floor above */
+        osk_nav_set_cuts(&c, 1);
+        CHECK(osk_nav_find_path(a, b, pts, OSK_NAV_MAX_PATH) == 1);
+        c.c[2] = 0.f, c.half[0] = 2000.f; /* from wall to wall: as if it were not there */
+        osk_nav_set_cuts(&c, 1);
+        CHECK(osk_nav_find_path(a, b, pts, OSK_NAV_MAX_PATH) == 1);
+        CHECK(way(osk_nav_request(a, b), &n) == 1 && n == 1);
+        osk_nav_set_cuts(nullptr, 0);
+        CHECK(osk_nav_find_path(a, b, pts, OSK_NAV_MAX_PATH) == 1);
+    }
     {   // a door a hunt found shut: hunts go round it (it counts 200 to each side), everybody else through; after a while it is tried again
         std::vector<u8> pl = build_grid(10, 10, no_wall);
         CHECK(osk_nav_load_memory(pl.data(), (u32)pl.size()) == OSK_OK);

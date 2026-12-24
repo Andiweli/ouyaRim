@@ -13,6 +13,8 @@
  *   'SCAP' key SCEN   list of 2 u32 {action index (INAM), PACK}: package actions' package lists (PNAM)
  *   'NPKG' key NPC_   list of 1 u32 PACK: the NPC's own packages (PKID after the TPLT "use AI packages" chain, then
  *                     the DPLT default package list), priority order
+ *   'NCUT' key REFR   OskRecTrig: a box nobody's way leads through while it is enabled (a CollisionMarker on the layer
+ *                     L_NAVCUT, 49: the rubble in a street under siege)
  *   'TRIG' key REFR   OskRecTrig: trigger volume (XPRM primitive) of a reference whose base or reference has scripts
  *   'DOOR' key REFR   OskRecDoor: every XTEL door teleport (both sides are rows)
  *   'DNAV' key REFR   OskRecDoorNav: which walkable region is on either side of a teleport door [optional]

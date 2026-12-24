@@ -109,7 +109,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TG08B | yes | 200 |  |
 | TG09 | yes | 200 |  |
 | TGBan | yes | 200 |  |
-| TGCrown | no | 10 | the run's time was up at stage 10 |
+| TGCrown | no | 20 | stage 20, running: 2400 s without a new stage, at (-2281 2046 -831) cell 000275d8 world 0000003c; open objective: 20 "Recover the Stones of Barenziah  (23/24)" |
 | TGLeadership | yes | 200 |  |
 | TGRBE | yes | 200 |  |
 | TGRDU | yes | 200 |  |

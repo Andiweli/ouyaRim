@@ -7279,8 +7279,10 @@ static u32 s_side_kill; /* the one a side quest wants dead (side_bot.inc.h) */
 static int bot_enemy(const OskCombatant *c, u32 ref) { return ((c->flags & OSK_CBT_F_HOSTILE) && !side_friend(ref)) || (ref && ref == s_side_kill) || (ref == 0x00039655u && bot_wants_claw()); }
 /* The test player has someone to fight. */
 static int s_mq_line;
+static int s_bot_press; /* he runs on through a fight that has no end */
 static u32 bot_foe(void) { /* the first hostile one near him, 0 if none */
     u32 down = 0;
+    if (s_bot_press) return 0;
     if (s_mq_line && A.player.swimming) return 0; /* (no blow from the water: out of it first, Broken Oar's pier) */
     for (u32 i = 0; i < CB.cap_n; i++) {
         const OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
@@ -8471,6 +8473,7 @@ static u32 q3_path(void *user, u32 ref, const f32 from[3], const f32 to[3], u32 
     const f32 dx = to[0] - from[0], dy = to[1] - from[1];
     if (!world || dx * dx + dy * dy < 5000.f * 5000.f) return 0;
     if (DR.interior || world != DR.cur_world || DR.phase != OSK_APP_TRANSITION_NONE) return OSK_QUEST_PATH_LATER;
+    if (osk_nav_cut_count() && osk_nav_locate(from, NULL) && osk_nav_locate(to, NULL)) return 0; /* (that one knows nothing of rubble in the street) */
     return osk_nav_route(from, to, pts, max);
 }
 /* Quest actors the actor module walks itself: loaded, on their feet, here. */
@@ -8835,12 +8838,24 @@ static u32 quest_floats(const OskFrameView *v, OskHudFloat *out, u32 cap) {
     }
     return n;
 }
-static void quest_world_frame(void) {
+static void quest_world_frame(f32 dt) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (!qs) return;
     u32 world = DR.interior ? 0 : DR.cur_world, cell = DR.interior ? DR.interior_cell : 0;
     osk_quest_set_player_space(world, cell);
     osk_dialogue_set_listener(A.player.pos, world, cell);
+    { /* where people's ways are cut now (rubble a script put in the street), about twice a second */
+        static f32 since;
+        static u32 at;
+        if ((since += dt) > 0.5f || at != (world ? world : cell)) {
+            OskQuestNavCut c[OSK_NAV_MAX_CUTS];
+            OskNavCut g[OSK_NAV_MAX_CUTS];
+            const u32 n = osk_quest_nav_cuts(qs, world, cell, A.player.pos, 8192.f, c, OSK_NAV_MAX_CUTS);
+            for (u32 i = 0; i < n; i++) memcpy(g[i].c, c[i].pos, 12), memcpy(g[i].half, c[i].half, 12), memcpy(g[i].axis, c[i].axis, 8);
+            osk_nav_set_cuts(g, n);
+            since = 0.f, at = world ? world : cell;
+        }
+    }
     if (A.env_ok) { /* GameHour/GameDay/GameDaysPassed follow the env clock; scripts setting them move the clock */
         double d = (double)A.env.day + A.env.hour / 24.0;
         if (osk_quest_sys_sync_clock(qs, &d)) {
@@ -12010,7 +12025,7 @@ static void quest_step(f32 dt, const OskInput *in) {
     }
     if (dt > 0.f) s_quest_pristine = 0;
     OSK_ZONE_BEGIN("quest");
-    quest_world_frame(); /* Q3 */
+    quest_world_frame(dt); /* Q3 */
     /* starting quests of their own (a new place: dozens of searches through the whole game's references) is let have a
      * good part of a loading screen's frames and little of the game's */
     if (s_save_hurry && (!osk_quest_app_sys() || !osk_quest_starts_pending(osk_quest_app_sys()))) s_save_hurry = 0;
@@ -15855,6 +15870,13 @@ static void bot_gates(void) {
         for (u32 k = 0; k < n; k++) if (gate_ref[k] == i + 1u) { gate_ref[k] = gate_ref[--n], g[k] = g[n]; break; }
         if (n < 64u && hypotf(o[0] - A.player.pos[0], o[1] - A.player.pos[1]) < 3000.f && !osk_collision_raycast(A.col, o, down, 160.f, &h)) gate_ref[n] = i + 1u, g[n++] = k_hole[i];
     }
+    static const OskNavGate k_siege[] = { /* Windhelm under siege: rubble with an invisible wall that cuts nobody's way in the original either */
+        {{136394.f, 35759.f}, {136262.f, 35165.f}, -12180.f}, {{136122.f, 39669.f}, {136296.f, 38892.f}, -12330.f}, {{133719.f, 38627.f}, {133696.f, 37831.f}, -12230.f},
+        {{135921.f, 40478.f}, {135915.f, 40158.f}, -11880.f}, {{135718.f, 41512.f}, {135712.f, 41192.f}, -11880.f}};
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_siege); i++) {
+        for (u32 k = 0; k < n; k++) if (gate_ref[k] == 0x100u + i) { gate_ref[k] = gate_ref[--n], g[k] = g[n]; break; }
+        if (n < 64u && side_on() && !cell && DR.cur_world == 0x1691Du && !osk_quest_ref_disabled(osk_quest_app_sys(), 0xC5158u)) gate_ref[n] = 0x100u + i, g[n++] = k_siege[i];
+    }
     static u32 was;
     u32 sum = n;
     for (u32 i = 0; i < n; i++) sum += gate_ref[i] * 2654435761u;
@@ -15866,6 +15888,12 @@ static void bot_gates(void) {
 static void bot_frame(f32 dt) {
     static f32 gates_t;
     if ((gates_t -= dt) <= 0.f) gates_t = 0.5f, bot_gates();
+    { /* Windhelm's streets, the war's last battle: soldiers come for as long as one stays. A while of fighting, a while of running */
+        static f32 battle_t;
+        const int on = side_on() && osk_quest_app_sys() && osk_quest_is_running(osk_quest_app_sys(), 0xD1444u) && osk_quest_get_stage(osk_quest_app_sys(), 0xD1444u) == 10;
+        battle_t = on ? battle_t + dt : 0.f;
+        s_bot_press = on && fmodf(battle_t, 40.f) > 20.f;
+    }
     static int init;
     if (!init) {
         const char *b = getenv("OSK_BOT");

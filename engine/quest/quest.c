@@ -1752,7 +1752,9 @@ void osk_quest_set_global(OskQuestSys *qs, u32 glob, f32 v) {
         if (row) {
             if (row->flags & OSK_GLOB_F_CONSTANT) return;
             if (row->type == 's' || row->type == 'l') v = (f32)(s32)v;
-            qs->glob_val[row - (const OskRecGlob *)((const u8 *)qs->t.glob + h->rows_offset)] = v;
+            f32 *at = &qs->glob_val[row - (const OskRecGlob *)((const u8 *)qs->t.glob + h->rows_offset)];
+            if (*at != v && getenv("OSK_GLOBAL_TRACE")) OSK_LOGI("TRACE global %08X %.1f -> %.1f", glob, (double)*at, (double)v);
+            *at = v;
             return;
         }
     }

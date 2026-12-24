@@ -1036,6 +1036,8 @@ static void test_levelled_hostility(Env &e) {
     osk_quest_start_combat(e.qs, ref, 0xF00078);
     CHECK(osk_quest_combat_target(e.qs, ref) == 0xF00078);
     CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5111) == 1);
+    CHECK(osk_quest_actors_hostile(e.qs, 0xF00077, 0, ref, 0x5111) == 1); // ... and those it is set on turn on it, by themselves too
+    CHECK(osk_quest_actors_hostile(e.qs, 0xF00079, 0, ref, 0x5111) == 0);
     osk_quest_actor_combat_state(e.qs, ref, 0, 0); // the one it fights is down: the others are still its enemies
     CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5111) == 1);
     osk_quest_actor_combat_state(e.qs, ref, OSK_PLAYER_REF, 1);
