@@ -8,6 +8,7 @@
 #include "core/log.h"
 #include "fx/particles.h"
 #include "gfx/gfx.h"
+#include "magic/magic_bolt.h"
 #include "world/billboard.h"
 
 #include <osk/hash.h>
@@ -279,6 +280,7 @@ void osk_art_draw(const OskFrameView *view, OskDrawList *out) {
     for (u32 k = 0; k < ART_MAX; k++) {
         Art *a = &S.a[k];
         if (a->id && a->cast) cast_draw(a, &S.cast[a->cast - 1], view, out);
+        if (a->id && a->stopped < 0.f) osk_bolt_draw(a->model, a->m, 0.f, a->age, 1.f, a->id, view, out); /* the arcs of a shock explosion, impact, rune, wall */
         if (!a->id || !a->mesh) continue;
         osk_res_touch(a->mesh, 1e5f);
         const OskResSubmeshInfo *subs = NULL;

@@ -21,7 +21,10 @@
 #include "world/world.h" /* osk_world_ready_cells: the water height of the cell a chunk is built in */
 
 #define G_MAX_TYPES 64
-#define G_MAX_CHUNKS 32
+#define G_MAX_CHUNKS 48
+#define G_CHUNK_U 1024.f           /* a chunk: a sixteenth of a cell (q: x in the low 2 bits, y above) */
+#define G_BLOCK_U 256.f            /* Skyrim's planting block: two terrain squares a side */
+#define G_BLOCKS 4u                /* blocks a side of a chunk */
 #define G_MAX_SUBS 32     /* chunk submeshes: (type, source submesh) groups */
 #define G_MAX_MATS 4      /* source materials per grass mesh */
 #define G_TCACHE 4        /* cached terrain payloads (cells) */
@@ -137,11 +140,11 @@ void osk_grass_default_config(OskGrassConfig *c) {
     c->far_density = 0.35f;
     c->density_lod_distance = 384.f;
     c->density_scale = 1.f;
-    c->max_chunks = 16;
+    c->max_chunks = 48;
     c->max_instances_per_chunk = 768;
-    c->max_verts_per_chunk = 16384;
+    c->max_verts_per_chunk = 32768;
     c->max_builds_per_frame = 1;
-    c->max_tris_drawn = 12000;
+    c->max_tris_drawn = 60000;
     c->staging_bytes = 256u << 10;
     c->build_slice_us = 1500;
 }
@@ -276,8 +279,8 @@ static void open_finish(void) {
     G.st.cells = h->cell_count;
     G.need_water = 0;
     for (u32 i = 0; i < G.ntypes; i++) G.need_water |= G.types[i].units_from_water != 0;
-    OSK_LOGI("grass: world %08x: %u types (%u meshes ok), %u cells, spacing %.0f radius %.0f k %.2f", (unsigned)G.world,
-             G.ntypes, ok, h->cell_count, (double)G.S, (double)G.R, (double)G.k);
+    OSK_LOGI("grass: world %08x: %u types (%u meshes ok), %u cells, radius %.0f k %.2f", (unsigned)G.world,
+             G.ntypes, ok, h->cell_count, (double)G.R, (double)G.k);
 }
 
 static void on_mesh(void *user, OskStreamId id, OskResult r, void *dst, u32 size) {
@@ -321,7 +324,6 @@ static void on_table(void *user, OskStreamId id, OskResult r, void *dst, u32 siz
     G.sets = (const OskGrassSet *)(mem + h->set_offset);
     G.list = (const u16 *)(mem + h->list_offset);
     G.cells = (const OskGrassCell *)(mem + h->cell_offset);
-    G.S = G.cfg.spacing > 0 ? G.cfg.spacing : (h->recommended_spacing > 8.f ? h->recommended_spacing : 64.f);
     G.R = G.cfg.radius > 0 ? G.cfg.radius : (h->recommended_radius > 0.f ? h->recommended_radius : 2048.f);
     G.k = G.cfg.density_scale > 0 ? G.cfg.density_scale : 1.f;
     G.ntypes = h->type_count < G_MAX_TYPES ? h->type_count : G_MAX_TYPES;
@@ -426,13 +428,6 @@ static f32 bil(const TerrSample *s, f32 a, f32 b, f32 c, f32 d) {
     return (a * (1 - s->fx) + b * s->fx) * (1 - s->fy) + (c * (1 - s->fx) + d * s->fx) * s->fy;
 }
 #define TV(s, x, y) ((s)->vb + (((y) * 17 + (x)) * 16))
-static f32 terr_weight(const TerrSample *s, int k) {
-    const u8 *w = s->wb;
-    int x = s->ix, y = s->iy;
-#define W(xx, yy) ((f32)w[((yy) * 17 + (xx)) * 4 + k] / 255.f)
-    return bil(s, W(x, y), W(x + 1, y), W(x, y + 1), W(x + 1, y + 1));
-#undef W
-}
 static void terr_normal(const TerrSample *s, f32 n[3]) {
     int x = s->ix, y = s->iy;
     for (int a = 0; a < 3; a++) {
@@ -468,9 +463,11 @@ static f32 terr_height(const TerrSample *s) {
     return sw + (ne - nw) * fx + (nw - sw) * fy;
 }
 
-/* Rotation taking +Z to n (Rodrigues), times rz (z rotation) and uniform scale: m = Tilt * Rz * s. */
-static void inst_matrix(f32 m[12], f32 rot, f32 sc, const f32 n[3], int tilt, f32 px, f32 py, f32 pz) {
-    f32 c = cosf(rot), s = sinf(rot);
+/* Rotation taking +Z to n (Rodrigues), times the turn about z (its cosine c rolled evenly in -1..1, the sine positive: as
+ * Skyrim, 0x46256e), times the scale 1 + grow (all axes, or the height alone): m = Tilt * Rz * S. */
+static void inst_matrix(f32 m[12], f32 c, f32 grow, int uniform, const f32 n[3], int tilt, f32 px, f32 py, f32 pz) {
+    const f32 s = sqrtf(1.f - c * c);
+    const f32 sz = 1.f + grow, sx = uniform ? sz : 1.f;
     f32 rz[9] = {c, -s, 0, s, c, 0, 0, 0, 1};
     f32 t[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     if (tilt && n[2] < 0.9999f) {
@@ -485,7 +482,7 @@ static void inst_matrix(f32 m[12], f32 rot, f32 sc, const f32 n[3], int tilt, f3
         }
     }
     for (int r = 0; r < 3; r++) {
-        for (int k = 0; k < 3; k++) m[r * 4 + k] = (t[r * 3 + 0] * rz[0 + k] + t[r * 3 + 1] * rz[3 + k] + t[r * 3 + 2] * rz[6 + k]) * sc;
+        for (int k = 0; k < 3; k++) m[r * 4 + k] = (t[r * 3 + 0] * rz[0 + k] + t[r * 3 + 1] * rz[3 + k] + t[r * 3 + 2] * rz[6 + k]) * (k < 2 ? sx : sz);
     }
     m[3] = px;
     m[7] = py;
@@ -527,96 +524,115 @@ static int cell_water(s32 gx, s32 gy, f32 *z) {
     return -1;
 }
 
-/* Expands one cell quadrant into G.inst, rows *row.. of the placement grid, appending at *ni. T-SPIKE: stops after a
- * row once budget_us (0 = no limit) has passed since t0 and returns 0; 1 = quadrant done. Same instances in the same
- * order however it is sliced. */
-static int expand(const OskGrassCell *gc, u32 q, const OskTerrainHeader *th, u32 max_inst, u32 *row, u32 *ni_io,
+/* The land's own colour as grey (Skyrim's weights, TESV.exe 0x462466) at the terrain vertex nearest to the sample. */
+static f32 terr_grey(const TerrSample *s) {
+    const u8 *c = TV(s, s->ix + (s->fx >= 0.5f), s->iy + (s->fy >= 0.5f)) + 12;
+    return ((f32)c[0] * 0.31f + (f32)c[1] * 0.37f + (f32)c[2] * 0.32f) / 255.f;
+}
+
+/* One texture slot's presence at the 9 terrain vertices of a block (its centre vertex cx, cy of quadrant q): Skyrim plants a
+ * texture's grass at full density where the texture has any weight at all and lets it run out towards the vertices without
+ * it (0x4ba010); a layer (not the base) counts when one of the nine has more than a tenth of it. Returns 0 = none. */
+static int slot_presence(const OskTerrainHeader *th, u32 q, u32 slot, int cx, int cy, u8 at[9]) {
+    const u8 *wb = (const u8 *)th + th->quad[q].weight_offset;
+    const u32 layers = th->quad[q].layer_count;
+    int any = 0, strong = slot == 0;
+    for (int k = 0; k < 9; k++) {
+        const u8 *w = wb + ((cy - 1 + k / 3) * 17 + (cx - 1 + k % 3)) * 4;
+        if (slot) {
+            at[k] = w[slot - 1] > 0;
+            strong |= w[slot - 1] > 25;
+        } else { /* the base: what the layers leave (stored in 255ths: up to 2 of rounding is nothing) */
+            int rest = 255;
+            for (u32 l = 0; l + 1 < layers && l < 4; l++) rest -= w[l];
+            at[k] = rest > 2;
+        }
+        any |= at[k];
+    }
+    return any && strong;
+}
+
+/* Expands chunk qi of a cell into G.inst, blocks *row.. of its 16, appending at *ni. T-SPIKE: stops after a block once
+ * budget_us (0 = no limit) has passed since t0 and returns 0; 1 = done. Same plants in the same order however it is sliced.
+ *
+ * Skyrim's rule (TESV.exe 0x464d40, 0x4ba010, 0x461de0): the land is planted in blocks of 256 units round every second
+ * terrain vertex. Each texture of the block sows its first 3 kinds, each kind by itself on its own grid: as many points a
+ * side as its position range goes into 256, at most 256 / iMinGrassSize (20) = 12. A point grows a plant with the kind's
+ * density as its chance, times the texture's presence there, somewhere within its grid square. */
+static int expand(const OskGrassCell *gc, u32 qi, const OskTerrainHeader *th, u32 max_inst, u32 *row, u32 *ni_io,
                   u64 t0, u32 budget_us) {
-    const f32 S = G.S, x0 = (f32)gc->grid_x * OSK_CELL_SIZE, y0 = (f32)gc->grid_y * OSK_CELL_SIZE;
-    const int n = (int)(OSK_CELL_SIZE / S);
+    const f32 x0 = (f32)gc->grid_x * OSK_CELL_SIZE, y0 = (f32)gc->grid_y * OSK_CELL_SIZE;
     const u8 checker = (u8)terr_checker(th); /* once per cell, not per blade */
+    const u32 q = ((qi & 3u) >> 1) | ((qi >> 3) << 1);
+    const u32 first = *row;
     u32 ni = *ni_io;
-    /* Only quadrant q's rows and columns: the first index whose sample centre is at or past the half (2048 u), exactly the
-     * test below, splits each axis (the old loops walked the whole cell and skipped 3 samples in 4). */
-    int half = 0;
-    while (half < n && ((f32)half + 0.5f) * S < 2048.f) half++;
-    const int i0 = (q & 1u) ? half : 0, i1 = (q & 1u) ? n : half;
-    const int j0 = (q & 2u) ? half : 0, j1 = (q & 2u) ? n : half;
-    const int jstart = (int)*row > j0 ? (int)*row : j0;
-    for (int j = jstart; j < j1; j++) {
-        if (budget_us && j > jstart && (u32)(oskshim_time_us() - t0) >= budget_us) {
-            *row = (u32)j;
+    for (u32 b = first; b < G_BLOCKS * G_BLOCKS; b++) {
+        if (budget_us && b > first && (u32)(oskshim_time_us() - t0) >= budget_us) {
+            *row = b;
             *ni_io = ni;
             return 0;
         }
-        for (int i = i0; i < i1; i++) {
-            f32 lx = ((f32)i + 0.5f) * S, ly = ((f32)j + 0.5f) * S;
-            int qq = (lx >= 2048.f ? 1 : 0) + (ly >= 2048.f ? 2 : 0);
-            if ((u32)qq != q) continue;
-            TerrSample ts;
-            terr_at(&ts, th, lx, ly, NULL);
-            f32 w[5], rest = 1.f;
-            for (int k = 0; k < 4; k++) {
-                w[k + 1] = (k + 1 < ts.layers) ? terr_weight(&ts, k) : 0.f;
-                rest -= w[k + 1];
-            }
-            w[0] = rest > 0 ? rest : 0;
-            f32 nrm[3];
-            terr_normal(&ts, nrm);
-            f32 nz = nrm[2] > 1.f ? 1.f : nrm[2] < -1.f ? -1.f : nrm[2];
-            f32 slope_deg = acosf(nz) * 180.f / G_PI;
-            u32 hp = ghash(gc->seed, (u32)i, (u32)j);
-            f32 u = gfrac(hp), acc = 0.f;
-            int pick = -1;
-            for (int k = 0; k < 5 && pick < 0; k++) {
-                u16 si = gc->set[q][k];
-                if (si == OSK_GRASS_NONE || si >= G.h->set_count || w[k] <= 0.f) continue;
-                const OskGrassSet *set = &G.sets[si];
-                for (u16 t = 0; t < set->count; t++) {
-                    if ((u32)set->first + t >= G.h->list_count) break;
-                    u16 ti = G.list[set->first + t];
-                    if (ti >= G.ntypes) continue;
-                    acc += w[k] * (f32)G.types[ti].density / 100.f * G.k;
-                    if (u < acc) {
-                        pick = ti;
-                        break;
+        const u32 bx = (qi & 3u) * G_BLOCKS + b % G_BLOCKS, by = (qi >> 2) * G_BLOCKS + b / G_BLOCKS; /* in the cell */
+        const int cx = (int)(bx & 7u) * 2 + 1, cy = (int)(by & 7u) * 2 + 1;
+        const f32 ox = (f32)bx * G_BLOCK_U, oy = (f32)by * G_BLOCK_U;
+        for (u32 slot = 0; slot < 5; slot++) {
+            const u16 si = gc->set[q][slot];
+            u8 at[9];
+            if (si == OSK_GRASS_NONE || si >= G.h->set_count || slot >= th->quad[q].layer_count) continue;
+            if (!slot_presence(th, q, slot, cx, cy, at)) continue;
+            const OskGrassSet *set = &G.sets[si];
+            for (u32 t = 0; t < set->count && t < 3 && (u32)set->first + t < G.h->list_count; t++) {
+                const u16 ti = G.list[set->first + t];
+                if (ti >= G.ntypes || !G.gt[ti].ok) continue;
+                const OskGrassType *gt = &G.types[ti];
+                u32 n = G_BLOCK_U / OSK_GRASS_SKYRIM_SPACING;
+                if (gt->position_range * (f32)n > G_BLOCK_U) n = (u32)(G_BLOCK_U / gt->position_range);
+                if (!n) continue;
+                const f32 step = G_BLOCK_U / (f32)n, dens = (f32)gt->density / 100.f * G.k;
+                const f32 nz_lo = cosf((f32)gt->max_slope * G_PI / 180.f), nz_hi = cosf((f32)gt->min_slope * G_PI / 180.f);
+                const u32 hb = ghash(gc->seed, by * 16u + bx, slot * 4u + t);
+                for (u32 j = 0; j < n; j++) for (u32 i = 0; i < n; i++) {
+                    const u32 hp = ghash(hb, i, j);
+                    const f32 roll = gfrac(hp);
+                    if (roll >= dens) continue;
+                    f32 u = ((f32)i + 0.5f) * 2.f / (f32)n, v = ((f32)j + 0.5f) * 2.f / (f32)n;
+                    const u32 iu = u >= 1.f, iv = v >= 1.f, k = iv * 3 + iu;
+                    u -= (f32)iu, v -= (f32)iv;
+                    const f32 here = ((f32)at[k] * (1 - u) + (f32)at[k + 1] * u) * (1 - v) + ((f32)at[k + 3] * (1 - u) + (f32)at[k + 4] * u) * v;
+                    if (roll >= dens * here) continue;
+                    const f32 lx = ox + ((f32)i + gfrac(ghash(hp, 1, 2))) * step, ly = oy + ((f32)j + gfrac(ghash(hp, 3, 4))) * step;
+                    TerrSample ts;
+                    terr_at(&ts, th, lx, ly, NULL);
+                    ts.checker = checker;
+                    f32 nrm[3];
+                    terr_normal(&ts, nrm);
+                    if (nrm[2] < nz_lo || nrm[2] > nz_hi + 1e-5f) continue;
+                    const f32 z = terr_height(&ts);
+                    if (gt->units_from_water && !water_ok(gt->water_mode, (f32)gt->units_from_water, BS.has_water, BS.water_z, z)) {
+                        G.st.skipped_water++;
+                        continue;
                     }
+                    if (ni >= max_inst) {
+                        G.st.skipped_budget++;
+                        continue;
+                    }
+                    Inst *in = &G.inst[ni++];
+                    in->type = ti;
+                    in->tier = gfrac(ghash(hp, 9, 10)) < G.cfg.far_density ? 0 : 1;
+                    { /* brightness (0x46245f): the land's grey times 1 - colour range, give or take a quarter of the range */
+                        const f32 cr = gt->color_range > 0.f ? (gt->color_range < 1.f ? gt->color_range : 1.f) : 0.f;
+                        f32 br = terr_grey(&ts) * (1.f - cr + cr * 0.25f * (gfrac(ghash(hp, 11, 12)) * 2.f - 1.f));
+                        br = br < 0.f ? 0.f : br > 0.99f ? 0.99f : br;
+                        in->shade = (u8)(br * 255.f + 0.5f);
+                    }
+                    const f32 grow = gt->height_range * (gfrac(ghash(hp, 5, 6)) * 2.f - 1.f);
+                    inst_matrix(in->m, gfrac(ghash(hp, 7, 8)) * 2.f - 1.f, grow, (gt->flags & OSK_GRASSF_UNIFORM_SCALE) != 0, nrm,
+                                (gt->flags & OSK_GRASSF_FIT_TO_SLOPE) != 0, x0 + lx, y0 + ly, z);
                 }
             }
-            if (pick < 0) continue;
-            const OskGrassType *gt = &G.types[pick];
-            if (slope_deg < gt->min_slope || slope_deg > gt->max_slope) continue;
-            if (!G.gt[pick].ok) continue;
-            if (ni >= max_inst) {
-                G.st.skipped_budget++;
-                continue;
-            }
-            u32 h2 = ghash(hp, 1, 2), h3 = ghash(hp, 3, 4), h4 = ghash(hp, 5, 6);
-            f32 px = x0 + lx + (gfrac(h2) * 2 - 1) * gt->position_range;
-            f32 py = y0 + ly + (gfrac(h3) * 2 - 1) * gt->position_range;
-            TerrSample t2;
-            terr_at(&t2, th, px - x0, py - y0, NULL);
-            t2.checker = checker;
-            f32 z = terr_height(&t2);
-            if (gt->units_from_water && !water_ok(gt->water_mode, (f32)gt->units_from_water, BS.has_water, BS.water_z, z)) {
-                G.st.skipped_water++;
-                continue;
-            }
-            f32 sc = 1.f + (gfrac(h4) * 2 - 1) * gt->height_range;
-            f32 rot = gfrac(ghash(hp, 7, 8)) * 2.f * G_PI;
-            f32 n2[3];
-            terr_normal(&t2, n2);
-            Inst *in = &G.inst[ni++];
-            in->type = (u16)pick;
-            in->tier = gfrac(ghash(hp, 9, 10)) < G.cfg.far_density ? 0 : 1;
-            { /* GRAS colour range: a per-blade darkening by up to color_range, baked into the vertex colours */
-                const f32 cr = gt->color_range > 0.f ? (gt->color_range < 1.f ? gt->color_range : 1.f) : 0.f;
-                in->shade = (u8)((1.f - cr * gfrac(ghash(hp, 11, 12))) * 255.f + 0.5f);
-            }
-            inst_matrix(in->m, rot, sc, n2, (gt->flags & OSK_GRASSF_FIT_TO_SLOPE) != 0, px, py, z);
         }
     }
-    *row = (u32)n;
+    *row = G_BLOCKS * G_BLOCKS;
     *ni_io = ni;
     return 1;
 }
@@ -856,7 +872,7 @@ static void chunk_build_instance(u32 gi, u32 ii) {
     f32 ps[3] = {mh->pos_scale[0], mh->pos_scale[1], mh->pos_scale[2]};
     f32 pb[3] = {mh->pos_bias[0], mh->pos_bias[1], mh->pos_bias[2]};
     const f32 *m = BS.dst[g->inst_first + ii].m;
-    f32 isc = 1.f / sqrtf(m[0] * m[0] + m[4] * m[4] + m[8] * m[8]);
+    f32 isc = 1.f / sqrtf(m[2] * m[2] + m[6] * m[6] + m[10] * m[10]);
     u32 vo = BS.vo, io = BS.io;
     u32 local = (vo - g->vfirst);
     /* Skyrim lights grass with the instance's up axis, not the bent blade normals (smooth meadow shading): every
@@ -1009,6 +1025,10 @@ static f32 rect_dist(f32 x0, f32 y0, f32 size, const f32 cam[3]) {
     f32 dy = cam[1] < y0 ? y0 - cam[1] : cam[1] > y0 + size ? cam[1] - y0 - size : 0;
     return sqrtf(dx * dx + dy * dy);
 }
+static f32 chunk_dist(const Chunk *c, const f32 cam[3]) {
+    return rect_dist((f32)c->gx * OSK_CELL_SIZE + (f32)(c->q & 3) * G_CHUNK_U, (f32)c->gy * OSK_CELL_SIZE + (f32)(c->q >> 2) * G_CHUNK_U,
+                     G_CHUNK_U, cam);
+}
 
 static int find_cell(s32 gx, s32 gy) {
     u32 lo = 0, hi = G.h->cell_count;
@@ -1022,16 +1042,16 @@ static int find_cell(s32 gx, s32 gy) {
 }
 
 static void select_chunks(const f32 cam[3]) {
-    const f32 R = G.R, keep = G.R + 512.f;
+    const f32 R = G.R, keep = G.R + 256.f;
     s32 cx0 = (s32)floorf((cam[0] - R) / OSK_CELL_SIZE), cx1 = (s32)floorf((cam[0] + R) / OSK_CELL_SIZE);
     s32 cy0 = (s32)floorf((cam[1] - R) / OSK_CELL_SIZE), cy1 = (s32)floorf((cam[1] + R) / OSK_CELL_SIZE);
     for (s32 gy = cy0; gy <= cy1; gy++)
         for (s32 gx = cx0; gx <= cx1; gx++) {
             int ci = find_cell(gx, gy);
             if (ci < 0) continue;
-            for (u32 q = 0; q < 4; q++) {
-                f32 x0 = (f32)gx * OSK_CELL_SIZE + (f32)(q & 1) * 2048.f, y0 = (f32)gy * OSK_CELL_SIZE + (f32)(q >> 1) * 2048.f;
-                f32 d = rect_dist(x0, y0, 2048.f, cam);
+            for (u32 q = 0; q < 16; q++) {
+                f32 x0 = (f32)gx * OSK_CELL_SIZE + (f32)(q & 3) * G_CHUNK_U, y0 = (f32)gy * OSK_CELL_SIZE + (f32)(q >> 2) * G_CHUNK_U;
+                f32 d = rect_dist(x0, y0, G_CHUNK_U, cam);
                 if (d > R) continue;
                 Chunk *hit = NULL, *free_c = NULL, *far_c = NULL;
                 f32 far_d = 0;
@@ -1039,8 +1059,7 @@ static void select_chunks(const f32 cam[3]) {
                     Chunk *c = &G.ch[i];
                     if (c->used && c->gx == gx && c->gy == gy && c->q == q) { hit = c; break; }
                     if (!c->used) { if (!free_c) free_c = c; continue; }
-                    f32 cd = rect_dist((f32)c->gx * OSK_CELL_SIZE + (f32)(c->q & 1) * 2048.f,
-                                       (f32)c->gy * OSK_CELL_SIZE + (f32)(c->q >> 1) * 2048.f, 2048.f, cam);
+                    f32 cd = chunk_dist(c, cam);
                     if (cd > far_d) { far_d = cd; far_c = c; }
                 }
                 if (hit) { hit->last_frame = G.frame; continue; }
@@ -1059,8 +1078,7 @@ static void select_chunks(const f32 cam[3]) {
     for (u32 i = 0; i < G_MAX_CHUNKS; i++) {
         Chunk *c = &G.ch[i];
         if (!c->used || c->last_frame == G.frame) continue;
-        f32 cd = rect_dist((f32)c->gx * OSK_CELL_SIZE + (f32)(c->q & 1) * 2048.f,
-                           (f32)c->gy * OSK_CELL_SIZE + (f32)(c->q >> 1) * 2048.f, 2048.f, cam);
+        f32 cd = chunk_dist(c, cam);
         if (cd > keep) chunk_free(c);
     }
 }
@@ -1192,8 +1210,7 @@ void osk_grass_frame(const OskFrameView *v, OskDrawList *out, u32 world_form) {
         f32 dx = (c->bmin[0] + c->bmax[0]) * 0.5f - v->cam_pos[0], dy = (c->bmin[1] + c->bmax[1]) * 0.5f - v->cam_pos[1];
         f32 dz = (c->bmin[2] + c->bmax[2]) * 0.5f - v->cam_pos[2];
         f32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
-        f32 rd = rect_dist((f32)c->gx * OSK_CELL_SIZE + (f32)(c->q & 1) * 2048.f,
-                           (f32)c->gy * OSK_CELL_SIZE + (f32)(c->q >> 1) * 2048.f, 2048.f, v->cam_pos);
+        f32 rd = chunk_dist(c, v->cam_pos);
         if (rd > G.R) continue;
         /* frustum: sphere around the chunk AABB against the clip planes of view_proj */
         f32 cxy[3] = {(c->bmin[0] + c->bmax[0]) * 0.5f, (c->bmin[1] + c->bmax[1]) * 0.5f, (c->bmin[2] + c->bmax[2]) * 0.5f};
@@ -1207,8 +1224,7 @@ void osk_grass_frame(const OskFrameView *v, OskDrawList *out, u32 world_form) {
         f32 t = (dist - v->z_near) / range;
         t = t < 0 ? 0 : t > 1 ? 1 : t;
         /* insertion by priority distance: the tri budget favours chunks near / in front of the camera */
-        f32 pd = rect_dist((f32)c->gx * OSK_CELL_SIZE + (f32)(c->q & 1) * 2048.f,
-                           (f32)c->gy * OSK_CELL_SIZE + (f32)(c->q >> 1) * 2048.f, 2048.f, ahead);
+        f32 pd = chunk_dist(c, ahead);
         u32 k = nvis++;
         while (k > 0 && vis[k - 1].pd > pd) { vis[k] = vis[k - 1]; k--; }
         vis[k].c = c;
@@ -1267,7 +1283,7 @@ OskResult osk_grass_init(const OskGrassConfig *cfg) {
     else osk_grass_default_config(&G.cfg);
     if (G.cfg.max_chunks > G_MAX_CHUNKS) G.cfg.max_chunks = G_MAX_CHUNKS;
     if (!G.cfg.max_instances_per_chunk) G.cfg.max_instances_per_chunk = 768;
-    if (!G.cfg.max_verts_per_chunk || G.cfg.max_verts_per_chunk > 65535u * G_MAX_SUBS) G.cfg.max_verts_per_chunk = 16384;
+    if (!G.cfg.max_verts_per_chunk || G.cfg.max_verts_per_chunk > 65535u * G_MAX_SUBS) G.cfg.max_verts_per_chunk = 32768;
     if (!G.cfg.max_builds_per_frame) G.cfg.max_builds_per_frame = 1;
     if (!G.cfg.staging_bytes) G.cfg.staging_bytes = 256u << 10;
     { /* T-SPIKE A/B: grass build time slice (us; 0 = whole chunk per frame) */

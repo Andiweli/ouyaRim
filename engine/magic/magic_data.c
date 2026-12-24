@@ -382,6 +382,7 @@ static int proj_def(OskMagicData *d, u32 form, OskMagicProjDef *out, u64 *model)
     out->radius = p.collision_radius;
     out->cone_spread = p.cone_spread;
     out->impact_force = p.impact_force;
+    out->fade = p.fade_duration;
     out->sound = p.sound;
     osk_magic_load_light(d, p.light, &out->light);
     OskRecExpl e;

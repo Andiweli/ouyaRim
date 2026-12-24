@@ -154,6 +154,7 @@ typedef struct OskDrawList {
     u32 count;
     u32 capacity;
     const OskShadowDraw *shadow; /* NULL = none */
+    u32 through_first, through_count; /* items[through_first..]: particles that only add light and are seen through everything */
     OskMembraneItem *membranes;  /* NULL = none (frame memory) */
     u32 membrane_count, membrane_capacity;
     OskBodyLook *looks;          /* [OSK_LOOKS_MAX], frame memory; NULL = no body has one */
@@ -277,6 +278,7 @@ typedef struct OskFrameView {
     u32 light_set_shadow;
     u32 local_map;            /* 1 = the local map: straight down on the loaded cells, nothing hidden, no distant land */
     u32 world_map;            /* 1 = the map screen's picture (world_map.c), 2 = with its own land textures */
+    f32 grass_light[2][3];    /* the weather's own two colours (NAM0 ambient, sunlight), which are all grass gets (env_valid) */
     f32 tree_lod_light[3];    /* T-LODLIGHT: light of the tree LOD billboards (env_valid; weather NAM0 ambient + sunlight) */
     /* The sun's shadow map for this view: the middle and half extent it should have, and where the shadows end. Radius 0 =
      * not set: OSK_SHADOW_RADIUS, a fifth of it ahead of the camera (osk_shadow_center). */
@@ -298,6 +300,15 @@ typedef struct OskPostFx {
     f32 strength, up, start, down, down_start, center[2];
     f32 blur, twice;
 } OskPostFx;
+
+/* Blood on the screen (osk_gfx_blood): drops that darken what is behind them, over the world and under the fades and the HUD. */
+#define OSK_SCREEN_DROPS 25u            /* iBloodSplatterMaxCount */
+typedef struct OskScreenBlood {
+    u32 n;
+    OskGpuTexture thick, glow;          /* four drops each, two by two */
+    f32 light[2];                       /* where the light is, -1..1 of the screen; 0 0: behind or none */
+    struct { f32 x, y, half, u, v, a; } d[OSK_SCREEN_DROPS]; /* middle -1..1; half size in screen heights; quarter of the pictures; 0..1 */
+} OskScreenBlood;
 
 /* T-SKY: one Skyrim cloud layer to draw this frame (osk/sky.h). Producer: app (engine/env cloud state, textures
  * resolved by the asset layer), consumer: gfx sky pass (osk_gfx_set_sky_clouds). Listed in draw order. */

@@ -1,0 +1,2 @@
+/* glow_f.cg - the light of what is seen through everything (gfx_post.c gfx_glow_render), drawn at a quarter of the size, over the picture. */
+half4 main(float2 vUV : TEXCOORD0, uniform sampler2D uSrc : TEXUNIT0) : COLOR { return half4((half3)tex2D(uSrc, vUV).rgb, 0.0); }

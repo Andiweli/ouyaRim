@@ -510,6 +510,7 @@ void osk_gfx_set_sunmap(const u8 *pixels, u32 w, u32 h, f32 ox, f32 oy, f32 span
 void gfx_shadow_set_inputs(const OskFrameView *view, const OskDrawList *list) {
     S.in_view = view;
     S.in_list = list;
+    gfx_glow_set(view, list);
 }
 
 void osk_gfx_shadow_prepare(const OskFrameView *view, const OskDrawList *list) {

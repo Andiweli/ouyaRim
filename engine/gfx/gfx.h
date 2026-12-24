@@ -220,29 +220,24 @@ void osk_gfx_set_sky_night(const OskSkyNightDraw *night);
 void osk_gfx_set_sky_statics(const OskSkyStaticDraw *draws, u32 count);
 
 /* Weather the renderer animates by itself (gfx_weather.c): the wind sways the grass (Skyrim's grass wind, frame row
- * OSK_F_GRASS_WIND) and rain / snow fall around the camera as one batched draw of camera-local streaks or flakes
- * (<= 480 quads, drawn after the translucent pass, scaled down with the intensity; nothing indoors, on the maps or
- * under cover). Copied; call once per frame (from engine/env OskEnvState: wind_dir, wind_speed, rain, snow).
+ * OSK_F_GRASS_WIND) and the weather's particles (its SPGD record) fall around the camera as in Skyrim, drawn after the
+ * translucent pass; nothing indoors, on the maps or under cover. Copied; call once per frame (from engine/env OskEnvState: wind_dir, wind_speed, precip).
  * Never called: a light breeze, no precipitation. */
 typedef struct OskGfxWeather {
     f32 wind_dir[2];   /* unit xy the wind blows towards */
     f32 wind_speed;    /* 0..1 */
-    f32 rain, snow;    /* precipitation intensity 0..1 */
     f32 cover;         /* 0 open sky .. 1 under a roof / overhang (the producer's upward ray, eased) */
-    /* The weather's SPGD (records:SPGD), Skyrim's own particle settings. spgd_type < 0 (or a zero-filled struct
-     * with precip 0): none known, rain / snow alone pick the look. Otherwise precip is the amount and the values
-     * scale the rain / snow look relative to the shipped overcast records (RainParticles, SnowParticlesMed). */
-    f32 precip;        /* 0..1 */
+    /* The weather's SPGD (records:SPGD). spgd_type < 0 (or a zero-filled struct with precip 0): nothing falls. */
+    f32 precip;        /* 0..1: how much of it falls (a weather coming or going) */
     s32 spgd_type;     /* OSK_SPGD_RAIN 0 / OSK_SPGD_SNOW 1, -1 none */
     f32 spgd_gravity;  /* fall speed, units / s (negative rises) */
     f32 spgd_size[2];  /* particle size x (width), y (streak length) */
     f32 spgd_box;      /* box around the camera */
-    f32 spgd_density;  /* particles per box */
-    /* C6: the SPGD's texture (ICON, in skyfx.osk), resident; 0 = the untextured streaks and dots. Each particle shows one
-     * cell of its subtex grid; snow flakes turn at the rotation velocity from a random angle in the initial range. */
-    OskGpuTexture spgd_texture;
-    f32 spgd_subtex[2];   /* columns, rows (SPGD DATA @28, @32; 0 = 1) */
+    f32 spgd_density;  /* layers of 1000 particles in the box */
+    OskGpuTexture spgd_texture; /* the record's picture (ICON, in skyfx.osk), resident; 0 = not yet: nothing is drawn */
+    f32 spgd_subtex[2];   /* columns, rows of it (SPGD DATA @28, @32; 0 = 1); each particle shows one cell */
     f32 spgd_rotation[2]; /* rotation velocity (degrees / s), initial rotation range (degrees) */
+    f32 spgd_swing;       /* how far a flake swings round its place (centre offset max - min, units) */
 } OskGfxWeather;
 void osk_gfx_set_weather(const OskGfxWeather *w);
 
@@ -308,6 +303,7 @@ void osk_gfx_black(void); /* now, over what was drawn so far; later draws go on 
 void osk_gfx_overlay(const f32 rgba[4]);
 /* Radial blur, blur and double vision over the world, under the fades and the HUD. Persistent until changed; NULL = none. */
 void osk_gfx_post(const OskPostFx *fx);
+void osk_gfx_blood(const OskScreenBlood *b); /* copied; persistent until changed; NULL or n 0 = none */
 
 /* Sampled GPU frame timing for benchmark routes on hardware (E4): every `period` frames (0 = off) the renderer
  * drains the previous frame before building the sample frame and waits for that frame after its scene ends, so

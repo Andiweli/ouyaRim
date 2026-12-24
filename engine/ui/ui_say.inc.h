@@ -80,6 +80,7 @@ static const struct { const char *en, *gmst; } k_say[] = {
     {"You cannot favorite that item.", "sCantHotkeyItem"},
     {"You've been caught pickpocketing.", "sPickpocketFail"},
     {"Transaction value: %d gold.\nVendor only has %d gold.", "sNotEnoughVendorGold"},
+    {"Cleared", "sCleared"},
     {"Custom Destination", "sPlayerSetMarkerName"},
     {"Current Location", "sCurrentLocation"},
     {"Move It", "sMoveMarker"},

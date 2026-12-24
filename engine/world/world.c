@@ -102,6 +102,7 @@ typedef struct CellSlot {
     u16 *ref_emit;         /* n4 entries (inside soa): pre-resolved emittance curve index (0xFFFF = none); NULL = no unbatched emit */
     u32 pvs_gen, pvs_bit;  /* T-PVS: first bit of this cell's refs, valid while pvs_gen == PV.gen (bit NONE = no data) */
     u8 has_emit;           /* some unbatched ref is in the external-emittance table (world_emit.c) */
+    u16 nstand, *stand;    /* stand-ins whose sphere is a guess (stand_ins) */
     u8 halo_done;          /* 1 = preload_halo found all large meshes & batches GPU-resident; re-verified periodically */
     /* T-W3: last build_draws that drew this cell's refs (0 = never); a cell drawn again after a gap scales in */
     u32 drawn_frame;
@@ -562,6 +563,74 @@ static void batch_select(CellSlot *s, u32 b, f32 dist) {
     }
 }
 
+/* Stand-ins (world.h): the cell's tables get what they are. A model each has a place of its own in a longer copy of the
+ * mesh table behind the payload, and behind that the references whose sphere is still a guess. */
+static struct { OskWorldCellComesFn comes; OskWorldStandInFn what; OskWorldStandInBoundsFn bounds; void *user; } s_stand;
+void osk_world_set_stand_in_fns(OskWorldCellComesFn comes, OskWorldStandInFn what, OskWorldStandInBoundsFn bounds, void *user) {
+    s_stand.comes = comes, s_stand.what = what, s_stand.bounds = bounds, s_stand.user = user;
+}
+static void stand_ins(CellSlot *s) {
+    s->nstand = 0;
+    if (!s_stand.what) return;
+    OskCellHeader *h = (OskCellHeader *)(void *)s->payload;
+    OskCellRef *refs = (OskCellRef *)(void *)(s->payload + h->ref_offset);
+    OskWorldStandIn si;
+    u32 n = 0;
+    if (h->ref_count > W.cfg.max_refs_per_cell) return;
+    memset(W.scratch, 0, h->ref_count * sizeof *W.scratch);
+    for (u32 i = 0; i < h->ref_count; i++) {
+        if (!s_stand.what(s_stand.user, refs[i].form_id, &si)) continue;
+        if (si.base && si.mesh) { W.scratch[i] = 1, n++; continue; }
+        refs[i].mesh_index = 0xFFFFu, refs[i].sphere[3] = 0.f;
+        refs[i].flags |= OSK_REFF_MARKER;
+    }
+    if (!n || h->mesh_count + n >= 0xFFFFu) return;
+    const u32 keys = OSK_ALIGN_UP(s->payload_size, 16u), idx = keys + (h->mesh_count + n) * 8u, size = OSK_ALIGN_UP(idx + n * 2u, 16u);
+    u8 *p = (u8 *)oskshim_heap_alloc(W.cell_heap, size);
+    if (!p) return; /* no room: they are left out this time */
+    memcpy(p, s->payload, s->payload_size);
+    memcpy(p + keys, s->payload + h->mesh_offset, h->mesh_count * 8u);
+    oskshim_heap_free(W.cell_heap, s->payload);
+    s->payload = p, s->payload_size = size;
+    h = (OskCellHeader *)(void *)p, refs = (OskCellRef *)(void *)(p + h->ref_offset);
+    h->mesh_offset = keys;
+    u64 *key = (u64 *)(void *)(p + keys);
+    s->stand = (u16 *)(void *)(p + idx);
+    for (u32 i = 0; i < h->ref_count && s->nstand < n; i++) {
+        if (!W.scratch[i] || !s_stand.what(s_stand.user, refs[i].form_id, &si) || !si.base || !si.mesh) continue;
+        const f32 k = refs[i].scale > 0.f ? refs[i].scale : 1.f;
+        key[h->mesh_count] = si.mesh;
+        refs[i].base_form_id = si.base;
+        refs[i].mesh_index = (u16)h->mesh_count++;
+        refs[i].flags = (u16)((refs[i].flags & ~(u32)OSK_REFF_MARKER) | OSK_REFF_SPHERE_ESTIMATED);
+        memcpy(refs[i].sphere, refs[i].pos, 12);
+        refs[i].sphere[3] = si.radius * k;
+        s->stand[s->nstand++] = (u16)i;
+    }
+}
+/* Their models have come in: how big they are, and where their middle is. */
+static void stand_in_bounds(u32 idx) {
+    CellSlot *s = &W.cells[idx];
+    OskCellRef *refs = (OskCellRef *)(void *)(s->payload + ((const OskCellHeader *)s->payload)->ref_offset);
+    for (u32 j = 0; j < s->nstand;) {
+        const u16 i = s->stand[j];
+        OskCellRef *r = &refs[i];
+        f32 mn[3], mx[3], c[3], q = 0.f;
+        if (r->mesh_index >= s->mesh_count || !s->mesh_res[r->mesh_index] || !osk_res_mesh_bounds(s->mesh_res[r->mesh_index], mn, mx)) { j++; continue; }
+        for (int a = 0; a < 3; a++) c[a] = 0.5f * (mn[a] + mx[a]), q += (mx[a] - mn[a]) * (mx[a] - mn[a]) * 0.25f;
+        for (int a = 0; a < 3; a++) r->sphere[a] = r->world[a * 4] * c[0] + r->world[a * 4 + 1] * c[1] + r->world[a * 4 + 2] * c[2] + r->world[a * 4 + 3];
+        r->sphere[3] = sqrtf(q) * (r->scale > 0.f ? r->scale : 1.f);
+        r->flags &= (u16)~OSK_REFF_SPHERE_ESTIMATED;
+        for (u32 k = 0; k < s->nunb; k++)
+            if (s->ref_src[k] == i) {
+                s->sx[k] = r->sphere[0], s->sy[k] = r->sphere[1], s->sz[k] = r->sphere[2], s->sr[k] = r->sphere[3];
+                break;
+            }
+        if (s_stand.bounds) s_stand.bounds(s_stand.user, idx + 1, i, r->sphere);
+        s->stand[j] = s->stand[--s->nstand];
+    }
+}
+
 static int parse_cell(u32 idx) {
     CellSlot *s = &W.cells[idx];
     const OskCellHeader *h = (const OskCellHeader *)s->payload;
@@ -572,6 +641,9 @@ static int parse_cell(u32 idx) {
         OSK_LOGE("world: bad cell payload (%d,%d)", s->gx, s->gy);
         return 0;
     }
+    if (s_stand.comes) s_stand.comes(s_stand.user, h, (const OskCellRef *)(s->payload + h->ref_offset));
+    stand_ins(s);
+    h = (const OskCellHeader *)s->payload, size = s->payload_size;
     const OskCellRef *refs = (const OskCellRef *)(s->payload + h->ref_offset);
     const u64 *mesh_keys = (const u64 *)(s->payload + h->mesh_offset);
     /* O1 static batches (osk/world.h v1.4): validated table, else the cell is drawn ref by ref */
@@ -1945,6 +2017,7 @@ void osk_world_update(const f32 cam_pos[3], const f32 cam_vel[3]) {
         u64 now = 0;
         for (u32 i = 0; i < W.max_cells; i++) {
             CellSlot *s = &W.cells[i];
+            if (s->used && s->cstate == C_READY && s->nstand && !((W.frame + i) & 3u)) stand_in_bounds(i);
             if (!s->used || s->cstate != C_READY || s->settled) continue;
             u32 m = 0;
             for (; m < s->mesh_count; m++) {

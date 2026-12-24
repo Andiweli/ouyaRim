@@ -32,8 +32,10 @@ The scripts and pictures stay on the development machine (the pictures show Skyr
 | Invisibility, Muffle | Seen | a_magic, a_magic2 | |
 | Calm, Fear, Frenzy, Rally | Seen | c_mind | |
 | Soul Trap | Seen | h_soul, i_soul | |
+| Lightning: Sparks, bolts, shock explosions | Seen | s_bolt | its arcs by the original's rule |
+| Detect Life, Aura Whisper: people seen through walls | Seen | aura | |
 | Scrolls | Seen | 1.1 scrolls | |
-| Shouts | Seen | b_shout to e_shout | twelve of them; Storm Call's strikes and Aura Whisper's glow still to compare |
+| Shouts | Seen | b_shout to e_shout, s_storm4 | twelve of them; Storm Call's flash, sparks and rain |
 | Powers, Beast Form | Seen | ww1-ww4 | |
 | **Things and places** | | | |
 | Containers, bodies: take and put | Seen | a_town, a_fight | |
@@ -43,7 +45,11 @@ The scripts and pictures stay on the development machine (the pictures show Skyr
 | Locks | Seen | m_lock | |
 | Levers, chains, pillars, claw doors | Seen | 1.1 levers, solve | |
 | Standing stones | Seen | a_world | |
-| Shrines | Seen | b_work | |
+| Shrines | Seen | b_work | the blessing since the scripts' spells work: Mac |
+| Magic traps, taking their soul gem | Seen | s_stand | |
+| Finding things on shelves and tables | Seen | s_stand | what the levelled lists give |
+| Coming back to a place after ten days (thirty when cleared) | Seen | s_anew | enemies, chests, things |
+| Clearing a dungeon | Seen | s_anew2 | the map says so |
 | Chairs, beds, waiting | Seen | a_work, b_trade | |
 | Sleeping | Seen | b_sleep2 | |
 | Chopping wood | Seen | a_chop | |
@@ -62,7 +68,7 @@ The scripts and pictures stay on the development machine (the pictures show Skyr
 | Items, magic, skills, map, journal, system | Seen | a_town2 | |
 | Favourites | Seen | e_menu, f_menu | |
 | Potions, food, poison | Seen | j_poison | |
-| Settings, controls, help, quitting | Seen | j_set | the settings' own pages still to photograph |
+| Settings, controls, help, quitting | Seen | j_set, p_set | |
 | Quick save, quick load | Seen | b_sleep2 | |
 | Help boxes, the manual | Seen | b_help | |
 | Recharging a weapon from soul gems | Seen | c_menus | |
@@ -70,5 +76,8 @@ The scripts and pictures stay on the development machine (the pictures show Skyr
 | **Beasts** | | | |
 | Dragon fight, its soul | Seen | g_drag | |
 | Enemies' fights and guards | Seen | f_fight | |
-| The screen when hit, near an explosion, with little health | Seen | n_flash, n_low, l_blur | |
+| The screen when hit, near an explosion, with little health | Seen | n_flash, n_low, l_blur, blood | |
 | Vampirism: caught, turned, in the sun | Seen | j_vamp, k_vamp | |
+| **The land** | | | |
+| Rain, snow, storms, how they come and go | Seen | s_rain | |
+| Grass and undergrowth | Seen | s_g0 | about 50 to 57 fps in the Rift's aspen forest |

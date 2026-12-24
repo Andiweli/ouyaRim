@@ -9,9 +9,11 @@
 
 #include "common/draw.h"
 
-#define OSK_EMIT_MAX 12u        /* shaders with particles at once */
-#define OSK_EMIT_PARTICLES 512u /* of all of them together */
+#define OSK_EMIT_MAX 24u        /* shaders with particles at once */
+#define OSK_EMIT_PARTICLES 1536u /* of all of them together */
 #define OSK_EMIT_FILL 600000.f  /* estimated pixels a frame; over it the biggest leave out what others hide (or some at random, when they only add light) */
+#define OSK_EMIT_SMALL 16.f      /* those that only add light and are seen through everything are drawn at a quarter of the size (gfx_glow_render) */
+#define OSK_EMIT_FEW_FROM 600.f  /* ... and from here on fewer and bigger, as bright together */
 #define OSK_EMIT_LAYERS 2.5f    /* opaque ones that hide what is behind them */
 #define OSK_EMIT_FILL_LEAST 0.4f /* ... and so much of that is left when the frames come late */
 

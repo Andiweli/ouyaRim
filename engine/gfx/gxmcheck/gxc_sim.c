@@ -253,10 +253,10 @@ void gxs_frame(const OskAppFrame *F, u32 frame) {
     osk_gfx_set_sky_night(&F->sky_night);
     osk_gfx_set_sky_statics(F->sky_statics, F->sky_static_count);
     osk_gfx_set_water_types(osk_world_water_table());
-    const OskGfxWeather gw = {{F->weather_wind_dir[0], F->weather_wind_dir[1]}, F->weather_wind_speed, F->weather_rain, F->weather_snow,
+    const OskGfxWeather gw = {{F->weather_wind_dir[0], F->weather_wind_dir[1]}, F->weather_wind_speed,
                               F->weather_cover, F->weather_precip, F->weather_spgd_type, F->weather_spgd[0], {F->weather_spgd[1], F->weather_spgd[2]},
                               F->weather_spgd[3], F->weather_spgd[4], F->weather_spgd_tex, {F->weather_spgd[5], F->weather_spgd[6]},
-                              {F->weather_spgd[7], F->weather_spgd[8]}};
+                              {F->weather_spgd[7], F->weather_spgd[8]}, F->weather_spgd[9]};
     osk_gfx_set_weather(&gw);
     if (F->decal_clear) osk_gfx_decal_clear();
     for (u32 i = 0; i < F->decal_add_count; i++) osk_gfx_decal_add(&F->decal_adds[i]);
@@ -267,6 +267,7 @@ void gxs_frame(const OskAppFrame *F, u32 frame) {
     osk_gfx_fade(F->fade);
     osk_gfx_overlay(F->overlay);
     osk_gfx_post(&F->post);
+    osk_gfx_blood(&F->blood);
     if (local) osk_gfx_ui_quad(local, 100.f, 100.f, 640.f, 368.f, 0.f, 0.f, 1.f, 1.f, 0xffffffffu);
     hud_draw();
     if (rt) osk_gfx_rt_kick(&F->view, &F->draws);

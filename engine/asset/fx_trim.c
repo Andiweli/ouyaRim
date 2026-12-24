@@ -3,6 +3,9 @@
 
 #include <stdlib.h>
 #include <string.h>
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 #include "gfx/gfx_matanim.h"
 
@@ -131,17 +134,36 @@ OskFxTrim *osk_fx_trim_build(const void *payload, u32 size) {
 u32 osk_fx_trim(const OskFxTrim *t, const OskFxTrimList *l, const f32 eye[3], u16 *out) {
     const Vert *all = verts_of(t), *v = all + l->vertex_first;
     const u16 *ix = (const u16 *)(all + t->vertices) + l->index_first;
-    u8 none[MAX_VERTS];
+    _Alignas(8) u8 none[MAX_VERTS];
     const f32 e2 = l->edge > 0.f ? l->edge * l->edge : 0.f;
-    for (u32 i = 0; i < l->vertices; i++) {
+    u32 i = 0;
+#if defined(__ARM_NEON)
+    const float32x4_t vx = vdupq_n_f32(eye[0]), vy = vdupq_n_f32(eye[1]), vz = vdupq_n_f32(eye[2]);
+    const uint32x4_t inner = vdupq_n_u32(l->beyond || !(l->edge > 0.f) ? 0u : ~0u), outer = vdupq_n_u32(l->beyond ? ~0u : 0u);
+    for (; i + 4u <= l->vertices; i += 4u) {
+        const float32x4x4_t f = vld4q_f32(v[i].p); /* x, y, z, the normal and the opacity in a word */
+        const int32x4_t w = vreinterpretq_s32_f32(f.val[3]);
+        const float32x4_t x = vsubq_f32(f.val[0], vx), y = vsubq_f32(f.val[1], vy), z = vsubq_f32(f.val[2], vz);
+        const float32x4_t nx = vcvtq_f32_s32(vshrq_n_s32(vshlq_n_s32(w, 24), 24)), ny = vcvtq_f32_s32(vshrq_n_s32(vshlq_n_s32(w, 16), 24)),
+                          nz = vcvtq_f32_s32(vshrq_n_s32(vshlq_n_s32(w, 8), 24));
+        const float32x4_t dn = vmlaq_f32(vmlaq_f32(vmulq_f32(x, nx), y, ny), z, nz);
+        const float32x4_t dd = vmlaq_f32(vmlaq_f32(vmulq_f32(x, x), y, y), z, z), nn = vmlaq_f32(vmlaq_f32(vmulq_f32(nx, nx), ny, ny), nz, nz);
+        const float32x4_t lim = vmulq_n_f32(vmulq_f32(dd, nn), e2), d2 = vmulq_f32(dn, dn);
+        const uint32x4_t clear = vceqq_u32(vshrq_n_u32(vreinterpretq_u32_s32(w), 24), vdupq_n_u32(0));
+        const uint32x4_t r = vorrq_u32(clear, vorrq_u32(vandq_u32(vcgtq_f32(d2, lim), outer), vandq_u32(vcltq_f32(d2, lim), inner)));
+        const uint8x8_t b = vmovn_u16(vcombine_u16(vmovn_u32(r), vmovn_u32(r)));
+        vst1_lane_u32((uint32_t *)(void *)(none + i), vreinterpret_u32_u8(b), 0);
+    }
+#endif
+    for (; i < l->vertices; i++) {
         const f32 d[3] = {v[i].p[0] - eye[0], v[i].p[1] - eye[1], v[i].p[2] - eye[2]};
         const f32 n[3] = {(f32)v[i].n[0], (f32)v[i].n[1], (f32)v[i].n[2]};
         const f32 dn = d[0] * n[0] + d[1] * n[1] + d[2] * n[2];
         const f32 lim = e2 * (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) * (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-        none[i] = !v[i].a || (l->beyond ? dn * dn > lim : l->edge > 0.f && dn * dn < lim);
+        none[i] = (!v[i].a || (l->beyond ? dn * dn > lim : l->edge > 0.f && dn * dn < lim)) ? 0xFFu : 0u;
     }
     u32 k = 0;
-    for (u32 i = 0; i < l->indices; i += 3u) {
+    for (i = 0; i < l->indices; i += 3u) {
         if (none[ix[i]] & none[ix[i + 1u]] & none[ix[i + 2u]]) continue;
         out[k] = ix[i], out[k + 1u] = ix[i + 1u], out[k + 2u] = ix[i + 2u];
         k += 3u;

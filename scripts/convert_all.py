@@ -77,6 +77,7 @@ OPTIONAL_STAGES = ["pvs"]
 #   questai v5: only owned "requires key" doors part them (v4's pickable dungeon gates cut MS04 off from Avanchnzel).
 #   world v3 / world2 v3 / meshes v4 / collision v4 (furniture drawn from a model named *marker.nif: the forges, the
 #   Skyforge, smelters, tanning racks, wall shackles; scripts/build_furniture_fix.sh patches a data folder without them).
+#   env v3: the rain's textures too.
 #   env v2 (skyfx.osk: the weathers' sky models, auroras and Sovngarde's sky, and the rain / snow textures).
 #   questai v6 (TRIG: volumes the crosshair goes through; MS13ArvelShout02Trigger was offered in Bleak Falls Barrow).
 #   collision v5 / doors v5 / physics v5 (convex shapes: a hull of n points has at most 2n - 4 triangles; an altar had 12,444).
@@ -117,8 +118,9 @@ OPTIONAL_STAGES = ["pvs"]
 #   the air).
 #   records v16 (EFCD: the conditions of every magic effect: Soul Trap, chances to paralyse, traps by the player's level).
 #   records v17 (IMAD: ramps and middle of the radial blur).
-STAGE_FORMAT = {"env": 2, "records": 17, "scripts": 3, "doors": 8, "questai": 7, "actors": 9, "player": 7, "chargen": 2, "meshes": 8, "world": 3,
-                "world2": 4, "lodblk": 2, "anims": 8, "collision": 5, "effects": 11, "ui": 6, "audio": 5, "voices": 4,
+#   records v18 (XLIB: placed things that stand in for one from a levelled list).
+STAGE_FORMAT = {"env": 3, "records": 18, "scripts": 3, "doors": 8, "questai": 7, "actors": 9, "player": 7, "chargen": 2, "meshes": 8, "world": 3,
+                "world2": 4, "lodblk": 2, "anims": 8, "collision": 5, "effects": 12, "ui": 6, "audio": 5, "voices": 4,
                 "occmesh": 3, "physics": 6, "navmesh": 3, "tails": 2}
 
 
@@ -770,7 +772,9 @@ class Converter:
         self.publish("emittance.osk")
         self.run(self.t("osk-snow"), "--data", D, "--out", self.o("snow.osk.tmp"))
         self.publish("snow.osk")
-        self.write_lines(S + "/snow_tex.txt", ["textures/effects/projectednoise.dds"])
+        # (and the blood on the screen: engine/app/app_flash.inc.h)
+        self.write_lines(S + "/snow_tex.txt", ["textures/effects/projectednoise.dds", "textures/blood/screenbloodalpha01opt.dds",
+                                               "textures/blood/screenbloodcolor01opt.dds"])
         self.run(self.t("osk-tex"), "--outdir", S, "--data", D, "--list", S + "/snow_tex.txt", "--out",
                  self.o("snow_tex.osk.tmp"))
         self.publish("snow_tex.osk")

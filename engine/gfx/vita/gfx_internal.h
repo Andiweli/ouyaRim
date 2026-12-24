@@ -30,7 +30,8 @@
 #define GFX_MAX_TEXTURES 8192
 #define GFX_MAX_PENDING 256
 #define GFX_FRAME_TEXUNIT_FIRST 6u /* fragment units >= this are frame-bound (TEXUNIT6 uShadowMap), not material samplers */
-#define GFX_MAX_PROGRAMS 2048  /* E5 debug variants, T-ALPHA/T-NEON/T-NEON2/nosh/inst/skin twins (11-bit sort_prog = 0..2047) */
+#define GFX_MAX_PROGRAMS 2560  /* ~2050 are made at the start (twins and debug variants included), the rest as they are
+                                * first drawn. The sort key holds 11 bits: programs 2048 apart only share a bucket */
 #define GFX_POOL_NODES 16384
 #define GFX_DEFER_CAP 8192
 #define GFX_CPU_ARENA_BYTES (4u << 20) /* cached CPU memory for per-submesh draw records */
@@ -331,6 +332,7 @@ void gfx_dbg_begin_frame(void);
 
 /* Returns program index or -1. Shaders are looked up by blob name ("<vname>" / "<fname>"). */
 int gfx_program_get(const char *vname, const char *fname, int layout, int blend);
+int gfx_program_lit(const char *vname, const char *fname, int layout, int blend);
 /* Program/texture/draw counters that OskRenderStats has no field for (logged + HUD). */
 typedef struct GfxExtraStats {
     u32 skipped_fx;          /* submeshes never drawn: refraction-only / emitter / editor shapes (heuristic) */
@@ -576,7 +578,7 @@ u32 gfx_sky_cloud_draws(const OskFrameView *view, const GfxSubDraw **out);
 u32 gfx_sky_static_draws(const OskSkyStaticDraw **out);
 u32 gfx_sky_night_draws(const OskFrameView *view, f32 grade_alpha, const GfxSubDraw **out, const f32 **worlds);
 
-/* gfx_weather.c: grass wind row (OSK_F_GRASS_WIND) of the frame block, and this frame's precipitation draw (0 = none). */
+/* gfx_weather.c: grass wind row (OSK_F_GRASS_WIND) of the frame block, and this frame's precipitation draws (their count). */
 void gfx_weather_grass_wind(f32 out[4], f32 time_seconds);
 u32 gfx_weather_precip_draw(const OskFrameView *view, const GfxSubDraw **out);
 /* gfx_decal.c: this frame's decal draws (camera-relative, no world matrix); count returned. */
@@ -648,6 +650,7 @@ typedef struct GfxState {
     u32 split_unique_verts, split_extra_verts; /* T-D1: result of that frame (persistent) */
     f32 fade;            /* osk_gfx_fade: black overlay alpha, 0 = off */
     OskPostFx post;      /* osk_gfx_post */
+    OskScreenBlood blood; /* osk_gfx_blood */
     f32 overlay[4];      /* osk_gfx_overlay: colour overlay (rgba) under the black one, 0 alpha = off */
 
     /* diagnostics (E4) */
@@ -762,6 +765,11 @@ void gfx_post_shutdown(void);
 int gfx_post_wanted(void);
 void gfx_post_copy(void);
 void gfx_post_mix(void);
+void gfx_blood_draw(void);
+void gfx_glow_set(const OskFrameView *view, const OskDrawList *list); /* with gfx_shadow_set_inputs, for this frame */
+void gfx_glow_render(void);      /* before the main scene */
+void gfx_glow_mix(void);         /* at its end */
+void gfx_through_items(const OskFrameView *view, const OskDrawList *list); /* gfx_submit.c: draws only those */
 void gfx_localmap_shutdown(void); /* local / world map pictures + render target */
 int gfx_rt_render_side(void);    /* gfx_rt.c: caller owns the open scene (render thread, or no T-RT) */
 void gfx_shadow_set_inputs(const OskFrameView *view, const OskDrawList *list);

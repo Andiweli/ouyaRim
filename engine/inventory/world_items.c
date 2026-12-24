@@ -78,6 +78,7 @@ void osk_witems_reset(void) {
     memcpy(W.player_pos, pp, sizeof pp), W.player_heading = ph;
     W.revision = rev + 1;
     inv_loot_reset();
+    osk_stand_in_reset();
     inv_merchant_reset();
 }
 
@@ -205,6 +206,15 @@ void osk_witems_cell_event(int ready, const OskWorldCell *c) {
     W.st.last_index_us = (u32)(osk_time_us() - t0);
 }
 
+/* A stand-in's model is in: the sphere it really has. */
+void osk_witems_ref_sphere(u32 cell_id, u32 ref_index, const f32 sphere[4]) {
+    for (u32 i = 0; i < W.nidx; i++)
+        if (W.idx[i].cell_id == cell_id && W.idx[i].ref_index == ref_index) {
+            memcpy(W.idx[i].sphere, sphere, 16);
+            return;
+        }
+}
+
 /* The physics moved a ref: its pick sphere goes along (until the cell is indexed again). */
 void osk_witems_move_ref(u32 cell_id, u32 ref_index, const f32 c[3]) {
     for (u32 i = 0; i < W.nidx; i++)
@@ -276,7 +286,7 @@ int osk_witems_pick(const f32 eye[3], const f32 dir[3], f32 reach, f32 occluder,
         c.ref = e->ref;
         c.base = e->base;
         c.kind = e->kind;
-        c.count = 1;
+        c.count = osk_placed_count(e->ref);
         c.dist = t;
         c.cell = osk_world_cell(e->cell_id) ? osk_world_cell(e->cell_id)->form_id : 0;
         memcpy(c.pos, e->sphere, sizeof c.pos);

@@ -162,6 +162,7 @@ int osk_ui_talk_speech_check(f32 speech_skill, int difficulty_tier, int has_amul
 typedef struct OskUiLocalMap {
     f32 area[4]; /* x0 y0 x1 y1: what is loaded */
     char name[64];
+    u32 cleared; /* the dungeon it is was cleared once */
     u32 door_count;
     struct {
         f32 pos[3];

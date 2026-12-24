@@ -553,6 +553,7 @@ static int material_program(const OskMaterial *m, int layout, u16 *state, s16 *p
     if (m->flags & OSK_MAT_TWO_SIDED) *state |= GFX_ST_TWO_SIDED;
     if ((m->flags & OSK_MAT_NO_ZWRITE) || blend != GFX_BLEND_NONE) *state |= GFX_ST_NO_ZWRITE;
     if (m->flags & OSK_MAT_DECAL) *state |= GFX_ST_DECAL;
+    if (m->flags & OSK_MAT_NO_ZTEST) *state |= GFX_ST_NO_ZTEST;
     if (m->shader_class == OSK_SHADER_SKY || (m->flags & OSK_MAT_SKY)) *state |= GFX_ST_NO_ZWRITE | GFX_ST_TWO_SIDED;
     int p = -1;
     if (synth == OSK_SYNTH_PARTICLE) { /* T-PARTICLES: particle_v + the effect fragment program; no fallback (never lit_v) */

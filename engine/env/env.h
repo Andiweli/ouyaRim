@@ -127,6 +127,7 @@ typedef struct OskEnvState {
 /* Current value of a GLOB (form id), for region weather entries conditioned on a global. */
 typedef f32 (*OskEnvGlobalFn)(void *user, u32 global_form_id);
 
+#define OSK_ENV_UNSET 0xFFFFFFFEu
 typedef struct OskEnv {
     const u8 *base;
     const OskEnvHeader *hdr;
@@ -145,11 +146,17 @@ typedef struct OskEnv {
     int interior_region;     /* the current interior shows the sky of its XCCM region (env->region) */
     /* weather */
     u64 seed;
-    f32 slot_hours;          /* a new roll every this many game hours (engine policy) */
-    s64 slot;                /* last rolled slot, -1 = roll now (instant) */
+    u64 rolls;               /* how often the weather was rolled: with `seed` the next one's number */
     u32 current, previous;   /* indices into weathers */
     f32 transition;
-    int forced;
+    u32 fallback;            /* weather of the climate (or from Weather.SetActive), kept while no region has a say; OSK_ENV_NONE */
+    u32 override_w;          /* from Weather.SetActive / ForceActive with abOverride; OSK_ENV_NONE */
+    u32 rolled;              /* the region the last roll was for (OSK_ENV_NONE = the climate), OSK_ENV_UNSET = not known */
+    double since;            /* game hours at which `current` came */
+    f32 fast_from;           /* Weather.SetActive's abAccelerate: how far the change was then */
+    u8 fast, fresh, arrive, again; /* fast: that; fresh: no weather yet; arrive: updates left in which a change is at once; again: roll anew */
+    int here[2];             /* Weather.SetActive without abOverride: no region has a say in this cell */
+    int forced;              /* 1 = kept whatever happens (osk_env_force_weather) */
     f32 cloud_speed_scale;
     f32 scroll[32][2];
     int legacy_lighting;     /* T-LIGHT A/B: 1 = pre-T-LIGHT model (sun without the HDR scale, old pivot) */
@@ -186,7 +193,12 @@ int osk_env_init_rooms(OskEnv *env, const void *payload, u32 size);
 void osk_env_set_room(OskEnv *env, u32 room_ref);
 /* Camera/player position, selects the weather region. */
 void osk_env_set_position(OskEnv *env, f32 x, f32 y);
-/* Like Skyrim's fw (instant) / sw (transition). Selection stays off until released. */
+/* Weather.SetActive (instant 0) and ForceActive (1), by the original's own rules: an override lasts as long as any weather, a change
+ * that is running is finished first, `fast` hurries that one. */
+int osk_env_set_active(OskEnv *env, u32 weather_form_id, int instant, int override_w, int fast);
+/* Weather.FindWeather (TESV.exe 0x4efb30): of the place's weathers with this OSK_WEATHERF_* bit (0 pleasant .. 3 snow) the rarest; 0 = none. */
+u32 osk_env_weather_of(const OskEnv *env, u32 kind);
+/* For tests and pictures: this one, until released. */
 int osk_env_force_weather(OskEnv *env, u32 weather_form_id, int instant);
 void osk_env_release_weather(OskEnv *env);
 /* T-QUEST6 (Clear Skies): form id of the most likely pleasant (not cloudy / rainy / snowy) weather of the current region

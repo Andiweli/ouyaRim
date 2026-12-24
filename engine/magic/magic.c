@@ -1685,7 +1685,8 @@ int osk_magic_beam(const OskMagic *m, int hand, OskMagicBeam *out) {
     memcpy(out->origin, held ? (c->dual ? m->dual_origin : c->origin) : c->beam_flash_origin, sizeof out->origin);
     memcpy(out->dir, held ? (c->dual ? m->dual_dir : c->dir) : c->beam_flash_dir, sizeof out->dir);
     out->len = held ? c->stream_len : c->beam_flash_len;
-    out->fade = held ? 1.f : c->beam_flash_t / 0.22f;
+    out->fade = held ? 1.f : c->beam_flash_t / c->beam_flash_s;
+    out->age = held ? c->t : c->beam_flash_s - c->beam_flash_t;
     return 1;
 }
 
@@ -1757,7 +1758,7 @@ static f32 skill_of(const OskMagicSpell *s, const OskMagicFrameIn *in) {
 /* A spell cast on oneself: effects with an area reach the others in it (Fire Storm, Harmony, Grand Healing), the rest the
  * caster. Returns bit 0 = the caster was affected, bit 1 = somebody else was. */
 static u32 apply_self(OskMagic *m, const OskMagicSpell *s, u32 caster, f32 base, int dual, const f32 at[3], int first) {
-    u32 around = 0, both = 0;
+    u32 around = 0; /* never the caster himself (seen in the original: Aura Whisper; Grand Healing has a second effect for him) */
     f32 reach = 0.f;
     for (u32 k = 0; k < s->effect_count; k++) {
         const OskMagicEffect *e = &s->effects[k];
@@ -1766,13 +1767,12 @@ static u32 apply_self(OskMagic *m, const OskMagicSpell *s, u32 caster, f32 base,
         case OSK_MGEF_ARCH_DETECT_LIFE: case OSK_MGEF_ARCH_SPAWN_HAZARD: case OSK_MGEF_ARCH_CLOAK: case OSK_MGEF_ARCH_SLOW_TIME:
         case OSK_MGEF_ARCH_GUIDE: case OSK_MGEF_ARCH_SUMMON: case OSK_MGEF_ARCH_DARKNESS: case OSK_MGEF_ARCH_TELEKINESIS:
         case OSK_MGEF_ARCH_LIGHT: continue;
-        case OSK_MGEF_ARCH_SCRIPT: both |= 1u << k; break; /* Aura Whisper: they glow, its script colours his own view */
         default: break;
         }
         around |= 1u << k;
         if ((f32)e->area * OSK_MAGIC_FOOT > reach) reach = (f32)e->area * OSK_MAGIC_FOOT;
     }
-    u32 hit = apply_ex(m, s, caster, caster, base, dual, ~around | both, at, NULL, first) ? 1u : 0u;
+    u32 hit = apply_ex(m, s, caster, caster, base, dual, ~around, at, NULL, first) ? 1u : 0u;
     if (!around) return hit;
     for (u32 ci = 0, n = tgt_n(m); ci < n; ci++) {
         u32 cid;
@@ -1890,8 +1890,8 @@ static void cast_release_ex(OskMagic *m, OskMagicCaster *c, const OskMagicFrameI
             flash(m, s, hp);
         }
         c->stream_len = d;
-        if (t & OSK_PROJ_BEAM) { /* Lightning Bolt / Chain Lightning: keep visible crackling bolt for 0.22 s */
-            c->beam_flash_t = 0.22f;
+        if (t & OSK_PROJ_BEAM) { /* Lightning Bolt / Chain Lightning: the bolt stays in sight and pales */
+            c->beam_flash_t = c->beam_flash_s = osk_magic_flash_s(s);
             c->beam_flash_len = d > 1.f ? d : range;
             c->beam_flash_dual = (u8)(dual != 0);
             memcpy(c->beam_flash_origin, origin, sizeof c->beam_flash_origin);
@@ -2325,7 +2325,8 @@ static void npc_release(OskMagic *m, const OskMagicSpell *s, u32 caster, const f
             u32 k = 0;
             for (u32 i = 1; i < OSK_MAGIC_NPC_FLASH; i++)
                 if (m->npc_flash[i].t < m->npc_flash[k].t) k = i;
-            m->npc_flash[k].t = OSK_MAGIC_FLASH_S, m->npc_flash[k].len = d > 1.f ? d : range;
+            m->npc_flash[k].t = m->npc_flash[k].s = osk_magic_flash_s(s), m->npc_flash[k].art = s->art_proj, m->npc_flash[k].len = d > 1.f ? d : range;
+            m->npc_flash[k].spell = s, m->npc_flash[k].struck = hit >= 0 ? (tid ? 2 : 1) : hit == -2 ? 3 : 0;
             memcpy(m->npc_flash[k].origin, origin, 12), memcpy(m->npc_flash[k].dir, dir, 12);
         }
         if (hit >= 0) {
@@ -2335,6 +2336,35 @@ static void npc_release(OskMagic *m, const OskMagicSpell *s, u32 caster, const f
             flash(m, s, hp);
         }
     }
+}
+
+static OskMagicNpcCast *npc_hold(OskMagic *m, const OskMagicSpell *s, u32 caster, int hand, f32 skill, const f32 origin[3],
+                                 const f32 dir[3], f32 hold) {
+    /* concentration: a slot of its own per caster and hand; a second cast of the same hand takes it over */
+    OskMagicNpcCast *c = NULL, *free_slot = NULL;
+    for (u32 i = 0; i < OSK_MAGIC_MAX_NPC; i++) {
+        OskMagicNpcCast *q = &m->npc[i];
+        if (q->live && q->caster == caster && q->hand == (u8)hand) c = q;
+        else if (!q->live && !free_slot) free_slot = q;
+    }
+    if (c && c->spell != s) npc_slot_end(m, c);
+    if (!c || !c->live) c = c ? c : free_slot;
+    if (!c) { m->st.fizzles++; return NULL; }
+    if (!c->live) {
+        memset(c, 0, sizeof *c);
+        c->live = 1;
+        c->spell = s;
+        c->caster = caster;
+        c->hand = (u8)hand;
+        c->last_target = (u32)-1; /* 0 is the player */
+        c->loop_voice = play(m, s->sounds[OSK_MGEF_SND_CAST_LOOP], origin, 1);
+        m->st.casts++;
+    }
+    c->skill = skill;
+    c->left = hold > 0.f ? hold : 0.f;
+    memcpy(c->origin, origin, sizeof c->origin);
+    memcpy(c->dir, dir, sizeof c->dir);
+    return c;
 }
 
 int osk_magic_npc_cast(OskMagic *m, const OskMagicSpell *s, u32 caster, int hand, f32 skill, const f32 origin[3],
@@ -2353,32 +2383,19 @@ int osk_magic_npc_cast(OskMagic *m, const OskMagicSpell *s, u32 caster, int hand
         npc_release(m, s, caster, origin, dir, feet);
         return 1;
     }
-    /* concentration: a slot of its own per caster and hand; a second cast of the same hand takes it over */
     if (cost > 0.f && !(mp > 0.f)) { m->st.fizzles++; return 0; }
-    OskMagicNpcCast *c = NULL, *free_slot = NULL;
-    for (u32 i = 0; i < OSK_MAGIC_MAX_NPC; i++) {
-        OskMagicNpcCast *q = &m->npc[i];
-        if (q->live && q->caster == caster && q->hand == (u8)hand) c = q;
-        else if (!q->live && !free_slot) free_slot = q;
+    return npc_hold(m, s, caster, hand, skill, origin, dir, hold) != NULL;
+}
+
+int osk_magic_thing_cast(OskMagic *m, const OskMagicSpell *s, u32 caster, const f32 origin[3], const f32 dir[3], f32 hold) {
+    if (!m || !s || !origin || !dir) return 0;
+    if (s->cast_type != OSK_CAST_CONCENTRATION) {
+        npc_release(m, s, caster, origin, dir, origin);
+        return 1;
     }
-    if (c && c->spell != s) npc_slot_end(m, c);
-    if (!c || !c->live) c = c ? c : free_slot;
-    if (!c) { m->st.fizzles++; return 0; }
-    if (!c->live) {
-        memset(c, 0, sizeof *c);
-        c->live = 1;
-        c->spell = s;
-        c->caster = caster;
-        c->hand = (u8)hand;
-        c->last_target = (u32)-1; /* 0 is the player */
-        c->loop_voice = play(m, s->sounds[OSK_MGEF_SND_CAST_LOOP], origin, 1);
-        m->st.casts++;
-    }
-    c->skill = skill;
-    c->left = hold > 0.f ? hold : 0.f;
-    memcpy(c->origin, origin, sizeof c->origin);
-    memcpy(c->dir, dir, sizeof c->dir);
-    return 1;
+    OskMagicNpcCast *c = caster ? npc_hold(m, s, caster, OSK_MAGIC_HAND_RIGHT, 0.f, origin, dir, hold) : NULL;
+    if (c) c->thing = 1;
+    return c != NULL;
 }
 
 void osk_magic_npc_aim(OskMagic *m, u32 caster, int hand, const f32 origin[3], const f32 dir[3], f32 left) {
@@ -2414,10 +2431,10 @@ static void update_npc_casts(OskMagic *m, f32 dt) {
         OskMagicNpcCast *c = &m->npc[i];
         if (!c->live) continue;
         const OskMagicSpell *s = c->spell;
-        OskActorValues *av = npc_av(m, c->caster);
-        const f32 cost = osk_magic_npc_cost(m, s, c->skill) * dt;
-        if (!av || c->left <= 0.f || (cost > 0.f && av->cur[OSK_AV_MAGICKA] < cost)) { npc_slot_end(m, c); continue; }
-        drain(av, cost, &m->gmst);
+        OskActorValues *av = c->thing ? NULL : npc_av(m, c->caster);
+        const f32 cost = c->thing ? 0.f : osk_magic_npc_cost(m, s, c->skill) * dt;
+        if ((!av && !c->thing) || c->left <= 0.f || (cost > 0.f && av->cur[OSK_AV_MAGICKA] < cost)) { npc_slot_end(m, c); continue; }
+        if (av) drain(av, cost, &m->gmst);
         const int first = c->t <= 0.f;
         c->t += dt;
         c->left -= dt;

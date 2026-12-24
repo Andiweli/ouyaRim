@@ -15,7 +15,67 @@ static struct {
     f32 heart_t;    /* until the next pulse */
     int low, beat;  /* beat: which sound goes, 0 none, 1 slow, 2 fast */
     OskVoice heart;
+    OskResTexture tex[2];
+    struct { f32 x, y, half, u, v, a, t; } drop[OSK_SCREEN_DROPS]; /* blood on the screen; t: seconds it has been there */
+    u32 drops;
 } FL;
+
+static u32 flash_next(void) { /* (its own: where the drops fall changes no fight) */
+    static u32 x = 0x2545F491u;
+    x ^= x << 13, x ^= x >> 17, x ^= x << 5;
+    return x;
+}
+static f32 flash_rnd(void) { return (f32)(flash_next() & 0xFFFFu) * (1.f / 65535.f); }
+/* Drops of blood on the screen (ScreenSplatter, 0x48a850, 0x4899d0): anywhere, no more than there is room for. */
+static void flash_blood(s32 n) {
+    static OskRecGmstCache c[7];
+    const f32 lo = osk_rec_gmst_f32_cached(&c[0], "fBloodSplatterMinSize", 0.12f), hi = osk_rec_gmst_f32_cached(&c[1], "fBloodSplatterMaxSize", 0.18f);
+    const f32 a0 = osk_rec_gmst_f32_cached(&c[2], "fBloodSplatterMinOpacity", 0.5f), a1 = osk_rec_gmst_f32_cached(&c[3], "fBloodSplatterMaxOpacity", 1.f);
+    const f32 b0 = osk_rec_gmst_f32_cached(&c[4], "fBloodSplatterMinOpacity2", 0.3f), b1 = osk_rec_gmst_f32_cached(&c[5], "fBloodSplatterMaxOpacity2", 0.6f);
+    const f32 thin = osk_rec_gmst_f32_cached(&c[6], "fBloodSplatterOpacityChance", 0.3f);
+    for (; n > 0 && FL.drops < OSK_SCREEN_DROPS; n--) {
+        const u32 i = FL.drops++;
+        FL.drop[i].x = flash_rnd() * 2.f - 1.f, FL.drop[i].y = flash_rnd() * 2.f - 1.f, FL.drop[i].half = lo + (hi - lo) * flash_rnd();
+        FL.drop[i].a = flash_rnd() < thin ? b0 + (b1 - b0) * flash_rnd() : a0 + (a1 - a0) * flash_rnd();
+        FL.drop[i].u = flash_next() & 0x100u ? 0.5f : 0.f, FL.drop[i].v = flash_next() & 0x100u ? 0.5f : 0.f, FL.drop[i].t = 0.f;
+    }
+}
+/* ... from a blow that took so much health (0x59a650; 0x6e51c5: a bash draws none). */
+static void flash_bleeds(f32 damage) {
+    static OskRecGmstCache c[4];
+    const f32 margin = osk_rec_gmst_f32_cached(&c[0], "fBloodSplatterCountRandomMargin", 1.f);
+    flash_blood((s32)(osk_rec_gmst_f32_cached(&c[1], "fBloodSplatterCountBase", 2.f) + osk_rec_gmst_f32_cached(&c[2], "fBloodSplatterCountDamageBase", 0.f) +
+                      osk_rec_gmst_f32_cached(&c[3], "fBloodSplatterCountDamageMult", 0.1f) * damage + margin * (flash_rnd() * 2.f - 1.f)));
+}
+static void flash_blood_frame(f32 dt, const OskFrameView *v, OskScreenBlood *out) { /* 0x48aa50 */
+    static OskRecGmstCache c[2];
+    out->n = 0;
+    for (int k = 0; k < 2; k++) { /* always at hand: a blow does not wait for a file */
+        static const char *const name[2] = {"textures/blood/screenbloodalpha01opt.dds", "textures/blood/screenbloodcolor01opt.dds"};
+        if (!FL.tex[k]) FL.tex[k] = osk_res_texture_acquire(osk_path_key(name[k]), 1e4f);
+        else osk_res_touch(FL.tex[k], 1e4f);
+    }
+    if (!FL.drops) return;
+    const f32 life = osk_rec_gmst_f32_cached(&c[0], "fBloodSplatterDuration", 20.f), fade = life * osk_rec_gmst_f32_cached(&c[1], "fBloodSplatterFadeStart", 0.4f);
+    out->thick = osk_res_texture_gpu(FL.tex[0]), out->glow = osk_res_texture_gpu(FL.tex[1]);
+    out->light[0] = out->light[1] = 0.f;
+    const f32 *m = v->view_proj, *s = v->sun_dir, w = m[12] * s[0] + m[13] * s[1] + m[14] * s[2];
+    if (!v->interior && w > 1e-3f)
+        for (int k = 0; k < 2; k++) {
+            const f32 at = (m[k * 4] * s[0] + m[k * 4 + 1] * s[1] + m[k * 4 + 2] * s[2]) / w;
+            out->light[k] = at < -1.f ? -1.f : at > 1.f ? 1.f : at;
+        }
+    u32 n = 0;
+    for (u32 i = 0; i < FL.drops; i++) {
+        if ((FL.drop[i].t += dt) >= life) continue;
+        FL.drop[n] = FL.drop[i];
+        const f32 t = FL.drop[n].t;
+        out->d[n].x = FL.drop[n].x, out->d[n].y = FL.drop[n].y, out->d[n].half = FL.drop[n].half, out->d[n].u = FL.drop[n].u, out->d[n].v = FL.drop[n].v;
+        out->d[n].a = FL.drop[n].a * (t > fade ? (life - t) / (life - fade) : 1.f);
+        n++;
+    }
+    out->n = FL.drops = n;
+}
 
 /* A blow lands on the player, from `from` (0x6e4770: whoever strikes himself sees nothing). */
 static void flash_blow(const f32 from[3]) {
@@ -42,7 +102,9 @@ static void flash_explosion(u32 imad, f32 radius, const f32 pos[3]) {
 }
 static void flash_reset(void) {
     if (FL.heart) osk_audio_stop(FL.heart, 0.f);
+    const OskResTexture tex[2] = {FL.tex[0], FL.tex[1]};
     memset(&FL, 0, sizeof FL);
+    memcpy(FL.tex, tex, sizeof tex);
 }
 static void flash_frame(f32 dt) {
     if (FL.pain_t > 0.f) FL.pain_t -= dt;

@@ -1669,7 +1669,7 @@ alpha, so strong blue came out grey. At a word wall's contrast part of that cont
   (`osk_pcombat_put_away`). A seat keeps its place in a save. Bridge levers and pull chains have no hand clip in the original either.
 - A thing's scripts start when the crosshair names it (`osk_quest_aimed_at`), so BlockActivation of an OnLoad holds for the first press.
 - The armour workbench opened with the title "Staff Enchanter" (also in 1.0).
-- Behind a menu: the original's ISMTween (000434BB): depth of field 128 to 896 units, radial blur 0.05 from 0.1 of the screen on, brightness -0.15.
+- Behind a menu: the original's ISMTween (000434BB): depth of field 128 to 896 units, radial blur 0.1, ramp 0.2 from 0.2 of the screen on (by ISRadialBlur's formula), brightness -0.15.
   The sharp copy lies in the depth buffer's memory: free while a menu is up, as nothing loads or stores depth then (only a partial
   render would write there; a menu's scene is far too small for one). Copy 16 ms by the GPU, softening in 6 ms slices.
   Pause, save, load, journal, settings, quit, tween, favorites and tutorial keep a sharp picture.
@@ -1904,3 +1904,27 @@ the same spot.
 - `osk_imod_trigger` starts one beside those that play, `osk_imod_op` is what scripts do. Console: `imod FORM`, `rimod FORM`.
 - **Records format 17: reconvert `records`** (radial ramps and centre, EXPL imod).
 - Not drawn: depth of field (21 records), motion blur (6), bloom. HAZD MNAM (dragon fire, 2 records) is not played by the original either.
+
+## 1.1: weather, grass, lightning, scripts' spells, things from lists, places as new (lead/1.1-n, 2026-12-24)
+
+- **Weather** (`engine/env/env.c`): how one gives way to the next, when a region rolls again, SetActive / ForceActive / ReleaseOverride and fast changes as in
+  TESV.exe. Rain and snow (`gfx_weather.c`, `precip_v/f.cg`) are boxes of particles around the camera by the record's own numbers. **env format 3.**
+- **Grass** (`engine/grass/grass.c`): Skyrim's planting rule (ten times the plants of before) and its light (it was two to three times too bright).
+- **Blood on the screen** (`app_flash.inc.h`, `blood_*.cg`) and what is **seen through walls** (`gfx_glow_render`, `glow_*.cg`; Detect Life, Aura Whisper).
+- **Lightning** (`engine/magic/magic_bolt.c`): the arcs of beams, bolts, explosions and impacts by the original's subdivision.
+- **Spells scripts cast** (`Spell.Cast`, `RemoteCast`; `script_cast_from` in app.c): from a thing's ProjectileNode; traps, shrines, bosses.
+- **Things placed from levelled lists** (`engine/inventory/stand_in.c`, table XLIB, exe 0x4ec5e0): a REFR with XLIB is what its list gives when its cell
+  comes, for good. An empty roll is rolled again next time. GetBaseObject gives the thing. 2,702 of them; the traps' soul gems among them.
+- **Places are as new after a while** (`engine/inventory/cell_reset.c`, `engine/quest/quest_reset.c`, exe 0x4cd5e0): 240 hours after the cell (or its encounter
+  zone) was left, 720 when its location is cleared, never when the zone says so. Chests that fill up again, locks, plants, things that aren't
+  persistent; what a quest holds or has scripts of its own does not come back. Table CZON. Save chunk 'CRST'.
+- **The dead come back** by the same hours, counted from when they were last about, when their NPC_ has the flag "respawn" or a list made them
+  (0x6c5660). Before, nobody ever really did: the quest side's "dead" was never taken back.
+- **Cleared** (0x4b15b0): every Boss of a location dead. Tune, statistic, "Cleared" on the map (0x89eb30) and in the local map's title. Quests at one
+  spot share one marker there now.
+- **Records format 18, effects 12: reconvert `records`, `effects`, `env`.**
+- Speed: up to 2560 shader programs (2048 was full in Whiterun: every draw looked in vain), 12 bits of the sort key for them; the cut of what is outside the
+  view comes back by itself; `osk_fx_trim` (haze) only where it covers enough of the picture to be worth it, four corners at a time. Whiterun has no
+  hitch now (12 before).
+- Tests: scenario 1 `OSK_INGAME_ONLY=standins|anew|claw|karthspire`. Pictures on the Mac: "open cleared LOCATION".
+- Left: bodies that lie dead from the start get no new things; depth of field, bloom and motion blur are not drawn.

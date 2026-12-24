@@ -137,6 +137,8 @@ OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg) {
     if (qs->t.lvln && !table_ok(qs->t.lvln, OSK_FOURCC('L', 'V', 'L', 'N'), sizeof(OskRecLvl))) qs->t.lvln = NULL;
     if (qs->t.clas && !table_ok(qs->t.clas, OSK_FOURCC('C', 'L', 'A', 'S'), sizeof(OskRecClas))) qs->t.clas = NULL;
     if (qs->t.alvl && !table_ok(qs->t.alvl, OSK_FOURCC('A', 'L', 'V', 'L'), sizeof(OskRecActorLevel))) qs->t.alvl = NULL;
+    if (qs->t.czon && !table_ok(qs->t.czon, OSK_FOURCC('C', 'Z', 'O', 'N'), 4)) qs->t.czon = NULL;
+    if (qs->t.eczn && !table_ok(qs->t.eczn, OSK_FOURCC('E', 'C', 'Z', 'N'), sizeof(OskRecEczn))) qs->t.eczn = NULL;
     if (qs->t.fact && !table_ok(qs->t.fact, OSK_FOURCC('F', 'A', 'C', 'T'), sizeof(OskRecFact))) qs->t.fact = NULL;
     if (qs->t.strp && !table_ok(qs->t.strp, OSK_FOURCC('S', 'T', 'R', 'P'), 1)) qs->t.strp = NULL;
     osk_q2_init(qs);
@@ -490,6 +492,8 @@ u32 osk_q_ref_base(const OskQuestSys *qs, u32 form) {
     if (form == OSK_PLAYER_REF) return 0x7; /* Player NPC_ */
     const RefState *r = osk_q_ref((OskQuestSys *)qs, form, 0);
     if (r && r->base) return r->base;
+    const u32 rolled = qs->itf.stands_for ? qs->itf.stands_for(qs->itf.user, form) : 0;
+    if (rolled) return rolled;
     const OskRecRefLoc *l = osk_q_refl(qs, form);
     if (l) return l->base;
     /* T-QUEST: package / trigger refs that are not script-relevant (quest_ai.osk 'AREF' / 'TRIG') */

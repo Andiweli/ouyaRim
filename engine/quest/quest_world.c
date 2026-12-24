@@ -387,6 +387,7 @@ void osk_q_actor_died(OskQuestSys *qs, u32 victim, u32 killer) {
         if (k) (*k)++;
     }
     osk_q_combat_over(qs, victim);
+    osk_q_boss_state(qs, victim);
     if (qs->n_ondeath == OSK_SCR_NONE && qs->n_ondying == OSK_SCR_NONE) return;
     OskScriptValue who = osk_script_obj(killer, 0);
     osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, victim, 0);

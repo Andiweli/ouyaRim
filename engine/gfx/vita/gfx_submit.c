@@ -1592,6 +1592,9 @@ static const u16 *fx_seen(const OskDrawItem *it, const GfxMeshObj *m, const OskF
         const f32 d[3] = {eye[0] - w[3], eye[1] - w[7], eye[2] - w[11]};
         for (int a = 0; a < 3; a++) eye[a] = (w[a] * d[0] + w[4 + a] * d[1] + w[8 + a] * d[2]) / s2;
     }
+    const f32 *b = m->subs[it->submesh].sphere; /* only where it covers so much that the GPU saves more than this costs */
+    const f32 c[3] = {b[0] - eye[0], b[1] - eye[1], b[2] - eye[2]};
+    if (b[3] >= 0.0f && 7000.0f * b[3] * b[3] < (f32)l->vertices * (c[0] * c[0] + c[1] * c[1] + c[2] * c[2])) return NULL;
     const u32 bytes = l->indices * (u32)sizeof(u16);
     if (OSK_ALIGN_UP(g_gfx.ring_used, 16u) + bytes + GFX_INST_RING_RESERVE > g_gfx.ring_seg_size) return NULL;
     u16 *out = (u16 *)gfx_frame_alloc(bytes, 16);
@@ -1742,6 +1745,7 @@ static void write_pl_obj(f32 *out, u32 npl, const GfxProgram *p, const OskDrawIt
  * program: the block and the program say everything it holds (world, mesh, scale, snow; the camera is the frame's). */
 static void write_vertex_default(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, const GfxProgram *p,
                                  const OskFrameView *view, const f32 *blk) {
+    if (!p->has_vdefault) return; /* rain and snow: everything is in their uniform blocks */
     void *vb = NULL;
     const int whole = blk && p->draw.param && !p->cut.param && !p->model.param;
     const int has_pl = p->pl_u.param != NULL;
@@ -1817,7 +1821,13 @@ static void write_vertex_default(const OskDrawItem *it, const GfxMeshObj *m, con
                     write_model_rows(M, it, m, view);
                     mul34_palette((float *)vb + p->model.offset, M, it->bones, 1u);
                 } else {
-                    write_model_rows((float *)vb + p->model.offset, it, m, view);
+                    float *rows = (float *)vb + p->model.offset;
+                    write_model_rows(rows, it, m, view);
+                    if (m && m->synth == OSK_SYNTH_GRASS) /* it does not turn: its light goes there (inc_grass_vert.cg) */
+                        for (int c = 0; c < 3; c++) {
+                            rows[c] = view->env_valid ? view->grass_light[0][c] : view->ambient_color[c];
+                            rows[4 + c] = view->env_valid ? view->grass_light[1][c] : view->sun_color[c];
+                        }
                 }
             }
             if (p->bones.param) {
@@ -1966,7 +1976,7 @@ static void draw_membranes(const OskDrawList *list, const OskFrameView *view, co
         const int cut = !holes && !(k->flags & 0x100u) && strstr(bp->fname, "_at_") != NULL && b->alpha_ref > 0.0f && ref > 0.0f;
         const int fire = pal && !add && (k->flags & 6u) == 6u && k->texture && k->edge[3] <= 0.002f && !cut && !holes; /* no edge, nothing cut */
         const char *fs = fire ? "membrane_fire_f" : pal ? (add ? "membrane_pal_add_f" : "membrane_pal_f") : (add ? "membrane_add_f" : "membrane_f");
-        int prog = gfx_program_get(m->layout == GFX_VL_SKINNED ? "membrane_skin_v" : "membrane_v", fs, m->layout, blend);
+        int prog = gfx_program_lit(m->layout == GFX_VL_SKINNED ? "membrane_skin_v" : "membrane_v", fs, m->layout, blend);
         if (prog >= 0 && m->layout == GFX_VL_SKINNED) {
             const int small = gfx_program_skin_compact(prog, b->bone_count ? b->bone_count : 1u, 4u);
             if (small >= 0) prog = small;
@@ -2060,7 +2070,7 @@ static void shine_draw(const OskDrawList *list, u32 i, const OskFrameView *view,
     const int skinned = m->layout == GFX_VL_SKINNED && !posed;
     const int cut = b->alpha_ref > 0.0f && (b->at_two || !at_solid_on(i, b));
     static const char *const k_fs[2][3] = {{"shine_f", "shine_cut_f", "shine_clear_f"}, {"shine_mask_f", "shine_mask_cut_f", "shine_mask_clear_f"}};
-    int prog = gfx_program_get(shine_vert(src, i, skinned),
+    int prog = gfx_program_lit(shine_vert(src, i, skinned),
                                k_fs[(b->shine & GFX_SHINE_MASK) != 0][(b->shine & GFX_SHINE_CLEAR) ? 2 : cut ? 1 : 0], posed ? GFX_VL_STATIC_NM : m->layout, GFX_BLEND_ADD);
     if (prog >= 0 && skinned) {
         const int small = gfx_program_skin_compact(prog, b->bone_count ? b->bone_count : 1u, 4u);
@@ -2110,17 +2120,20 @@ static void draw_shine(const OskDrawList *list, const u16 *order, u32 n, const O
 /* Rain / snow (gfx_weather.c), after everything else of the scene. */
 static void draw_weather(const OskFrameView *view, const OskShFrame *frame_ub) {
     const GfxSubDraw *d;
-    if (!gfx_weather_precip_draw(view, &d)) return;
+    const u32 n = gfx_weather_precip_draw(view, &d);
+    if (!n) return;
     fp_viewport_reset();
-    int prog = d->program;
-    if (g_gfx.dbg) {
-        if (gfx_program(prog)->dbg_skip & g_gfx.dbg) { g_gfx_extra_building.dbg_skipped++; return; }
-        prog = gfx_dbg_program(prog);
-    }
     OskDrawItem it = {0};
     it.pass = OSK_PASS_TRANSLUCENT;
-    abi_draw(&it, NULL, d, prog, view, frame_ub, NULL); /* no world: uModel's translation is -camera */
-    g_gfx_extra_building.precip_draws++;
+    for (u32 i = 0; i < n; i++) {
+        int prog = d[i].program;
+        if (g_gfx.dbg) {
+            if (gfx_program(prog)->dbg_skip & g_gfx.dbg) { g_gfx_extra_building.dbg_skipped++; continue; }
+            prog = gfx_dbg_program(prog);
+        }
+        abi_draw(&it, NULL, &d[i], prog, view, frame_ub, NULL); /* no world: uModel's translation is -camera */
+        g_gfx_extra_building.precip_draws++;
+    }
 }
 
 /* C6: the weathers' sky models (osk_gfx_set_sky_statics): every submesh with its own effect program, material
@@ -2319,7 +2332,7 @@ static void inst_group_runs(const OskDrawList *list, u64 *keys, u16 *order, u64 
             while (a < n && (u32)(keys[a] >> OSK_SORT_PASS_SHIFT) == pass) a++;
             continue;
         }
-        const u64 mask = (at_bands && pass == OSK_PASS_ALPHA_TEST) ? ~(((u64)1 << 46) - 1u) : ~(((u64)1 << 49) - 1u);
+        const u64 mask = (at_bands && pass == OSK_PASS_ALPHA_TEST) ? ~(((u64)1 << 45) - 1u) : ~(((u64)1 << 48) - 1u);
         const u64 tag = keys[a] & mask;
         u32 b = a + 1;
         while (b < n && (keys[b] & mask) == tag) b++;
@@ -2701,7 +2714,7 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess, PrepWorldCa
     s_pi[i].mesh_of = m;
     s_pi[i].sub_of = d;
     prep_wc_bind(wc, it);
-    if (item_outside(c, i, wc)) {
+    if (item_outside(c, i, wc) || (i - list->through_first < list->through_count && !g_gfx.in_localmap)) { /* (those: gfx_glow_render) */
         prep_a_outside(c, i, pass, wc);
         return 1;
     }
@@ -3167,8 +3180,9 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
             if (sp == -2) goto defer;
             if (sp >= 0) sort_prog = sp;
         }
-        /* pass(4) | program(11) | diffuse(13) | group(12) | producer depth(24): 11 program bits (0..2047) */
-        u64 hi = ((u64)pass << 60) | ((u64)((u32)sort_prog & 0x7FFu) << 49) | ((u64)(d->diffuse & 0x1FFFu) << 36);
+        /* pass(4) | program(12) | diffuse(12) | group(12) | producer depth(24) */
+        _Static_assert(GFX_MAX_PROGRAMS <= 4096, "12 bits of the sort key");
+        u64 hi = ((u64)pass << 60) | ((u64)((u32)sort_prog & 0xFFFu) << 48) | ((u64)(d->diffuse & 0xFFFu) << 36);
         if (c->legacy) {
             key = hi | ((u64)(it->mesh & 0xFFFu) << 24) | (key & 0xFFFFFFu);
         } else if (d->vb2) {
@@ -3176,14 +3190,14 @@ static int prep_b_item(const PrepCtx *c, u32 i, int lazy) {
             key = hi | ((u64)(d->layer[0] & 0xFFFu) << 24) | ((u64)(d->layer[1] & 0xFFFu) << 12) |
                   (u64)((l34 ^ (l34 >> 14)) & 0xFFFu);
         } else if (c->at_bands && pass == OSK_PASS_ALPHA_TEST) {
-            /* T-ALPHA: pass(4) | band(3) | program(11) | diffuse(13) | material group(9) | producer depth(24).
+            /* T-ALPHA: pass(4) | band(3) | program(12) | diffuse(12) | material group(9) | producer depth(24).
              * NO_ZWRITE step-alpha decals (impdirt01, impwall02) never write depth and never discard: place them in
              * band 7 (after all z-writing punch-through draws) so SGX543 avoids ISP pass ping-pong & instances merge! */
             u32 grp = d->mat_slot != GFX_MAT_SLOT_NONE ? d->mat_slot : (0x100u | (it->mesh & 0xFFu));
             u32 band = (d->state & GFX_ST_NO_ZWRITE) ? 7u : at_band((u32)(key & 0xFFFFFFu), c->view->z_near, c->z_range);
             if (!(d->state & GFX_ST_NO_ZWRITE) && band > 6u) band = 6u;
-            key = ((u64)pass << 60) | ((u64)(band & 7u) << 57) | ((u64)((u32)sort_prog & 0x7FFu) << 46) |
-                  ((u64)(d->diffuse & 0x1FFFu) << 33) | ((u64)(grp & 0x1FFu) << 24) | (key & 0xFFFFFFu);
+            key = ((u64)pass << 60) | ((u64)(band & 7u) << 57) | ((u64)((u32)sort_prog & 0xFFFu) << 45) |
+                  ((u64)(d->diffuse & 0xFFFu) << 33) | ((u64)(grp & 0x1FFu) << 24) | (key & 0xFFFFFFu);
         } else {
             u32 grp = d->mat_slot != GFX_MAT_SLOT_NONE ? d->mat_slot : (0x800u | (it->mesh & 0x7FFu));
             key = hi | ((u64)(grp & 0xFFFu) << 24) | (key & 0xFFFFFFu);
@@ -4478,6 +4492,33 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     st->visible_objects += n_all;
     const u32 took = (u32)(gfx_time_us() - t0);
     st->cpu_submit_ms += (float)took / 1000.0f;
-    if (!localmap) s_cut_off = took > (s_cut_off ? 10500u : 12500u); /* of the 16.7 ms a frame has */
+    if (!localmap) { /* of the 16.7 ms a frame has: off after three such frames running, and tried again every two seconds
+                      * (a place that always takes 11 ms would never get its cutting back, and the GPU draw all of it) */
+        static u8 slow, off;
+        slow = took > 12500u ? (u8)(slow < 3u ? slow + 1u : 3u) : 0u;
+        if (!s_cut_off) s_cut_off = slow == 3u, off = 0;
+        else if (took < 10500u || ++off >= 120u) s_cut_off = slow = 0;
+    }
     if (lbox_pending) osk_jobs_par_end_r(1);
+}
+
+/* The particles that are seen through everything, into the scene that is open (gfx_post.c gfx_glow_render). */
+void gfx_through_items(const OskFrameView *view, const OskDrawList *list) {
+    static OskShFrame cpu;
+    OskShFrame *ub = (OskShFrame *)gfx_frame_alloc(sizeof(OskShFrame), 16);
+    if (!ub) return;
+    build_frame_block(&cpu, view);
+    memcpy(ub, &cpu, sizeof cpu);
+    s_frame_bound = 0;
+    s_bound_vframe = s_bound_fframe = NULL;
+    s_draw_pl_mask = 0, s_draw_lset = 0, s_draw_look = NULL;
+    s_fp_lo = s_fp_hi = NULL;
+    defaults_forget();
+    memset(s_tint_ub, 0, sizeof s_tint_ub);
+    for (u32 i = list->through_first; i < list->through_first + list->through_count && i < list->count; i++) {
+        const OskDrawItem *it = &list->items[i];
+        const GfxMeshObj *m = gfx_mesh_fast(it->mesh);
+        if (!m || it->submesh >= m->sub_count || m->subs[it->submesh].program < 0) continue;
+        abi_draw(it, m, &m->subs[it->submesh], gfx_sub_program(&m->subs[it->submesh], 0), view, ub, NULL);
+    }
 }

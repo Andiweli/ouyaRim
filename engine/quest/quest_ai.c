@@ -1670,6 +1670,7 @@ int osk_quest_ward_up(const OskQuestSys *qs, u32 actor) {
     return 0;
 }
 /* T-QUEST8: what the spell does at its target, for the scripts. */
+const OskQuestSpellRow *osk_q_spell_row(OskQuestSys *qs, u32 spell) { return spell_row(qs, spell); }
 void osk_q_spell_lands(OskQuestSys *qs, u32 caster, u32 spell, u32 target) {
     const OskQuestSpellRow *r = spell_row(qs, spell);
     if (!r) return;

@@ -758,6 +758,12 @@ int osk_world_ref_matrix(u32 ref_id, f32 out[12]) {
     else memcpy(out, r->world, sizeof r->world);
     return 1;
 }
+u64 osk_world_ref_model(u32 ref_id) {
+    u32 cell, ref;
+    if (!ref_id || !w_ref_find(ref_id, &cell, &ref)) return 0;
+    const OskWorldCell *c = osk_world_cell(cell);
+    return c->refs[ref].mesh_index < c->mesh_count ? c->mesh_keys[c->refs[ref].mesh_index] : 0;
+}
 static const Prop *prop_at(u32 cell, u32 ref) {
     for (u32 i = 0; i < P.n; i++)
         if (P.e[i].form && P.e[i].cell == cell && P.e[i].ref == ref) return &P.e[i];

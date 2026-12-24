@@ -410,18 +410,28 @@ static struct {
     f32 in;               /* how far the soft image is faded in */
 } BD;
 
-/* one row of a [1 4 6 4 1]/16 pass, taps two pixels apart */
+/* one row of a pass over eleven pixels: [1 4 6 4 1] two apart, and [1 2 1] so that nothing as fine as a pixel comes through (it left combs) */
 static void bd_blur_row(u32 *dst, const u32 *src, int y, int horizontal) {
-    const int st = horizontal ? 2 : 2 * BD_W, n = horizontal ? BD_W : BD_H;
-    for (int x = 0; x < BD_W; x++) {
-        const u32 *c = src + y * BD_W + x;
-        const int at = horizontal ? x : y;
-        const u32 b = at >= 2 ? c[-st] : *c, a = at >= 4 ? c[-2 * st] : b;
-        const u32 d = at + 2 < n ? c[st] : *c, e = at + 4 < n ? c[2 * st] : d;
-        const u32 rb = (a & 0xFF00FFu) + (e & 0xFF00FFu) + 4u * ((b & 0xFF00FFu) + (d & 0xFF00FFu)) + 6u * (*c & 0xFF00FFu);
-        const u32 g = ((a >> 8) & 0xFFu) + ((e >> 8) & 0xFFu) + 4u * (((b >> 8) & 0xFFu) + ((d >> 8) & 0xFFu)) + 6u * ((*c >> 8) & 0xFFu);
-        dst[y * BD_W + x] = ((rb >> 4) & 0xFF00FFu) | (((g >> 4) & 0xFFu) << 8);
-    }
+    u32 line[BD_W + 10];
+    const u32 *p[11];
+    if (horizontal) {
+        const u32 *row = src + y * BD_W;
+        for (int i = 0; i < 5; i++) line[i] = row[0], line[BD_W + 5 + i] = row[BD_W - 1];
+        memcpy(line + 5, row, BD_W * sizeof *line);
+        for (int i = 0; i < 11; i++) p[i] = line + i;
+    } else
+        for (int i = 0; i < 11; i++) {
+            const int r = y + i - 5;
+            p[i] = src + (r < 0 ? 0 : r < BD_H ? r : BD_H - 1) * BD_W;
+        }
+    dst += y * BD_W;
+#define BD_SUM(op) ((op(0) + op(10)) + 2u * (op(1) + op(9)) + 5u * (op(2) + op(8)) + 8u * (op(3) + op(7)) + 10u * (op(4) + op(6)) + 12u * op(5))
+#define BD_RB(i) (p[i][x] & 0xFF00FFu)
+#define BD_G(i) ((p[i][x] >> 8) & 0xFFu)
+    for (int x = 0; x < BD_W; x++) dst[x] = ((BD_SUM(BD_RB) >> 6) & 0xFF00FFu) | ((BD_SUM(BD_G) >> 6) << 8);
+#undef BD_SUM
+#undef BD_RB
+#undef BD_G
 }
 static u32 bd_dof(int x, int y) { /* between the grid's points */
     const int gx = x / BD_DIV, gy = y / BD_DIV, gx1 = gx + 1 < BD_DW ? gx + 1 : gx, gy1 = gy + 1 < BD_DH ? gy + 1 : gy;
@@ -443,9 +453,9 @@ static void bd_radial_row(u32 *out, const u32 *t, int y) { /* smeared towards th
     for (int x = 0; x < BD_W; x++) {
         const f32 u = ((f32)x + 0.5f) / BD_W - 0.5f, r2 = u * u + v * v;
         u32 c = t[y * BD_W + x], a = c >> 24;
-        if (r2 > 0.01f) { /* half of it to either side; the numbers fit the original's pictures (three menus, before and after) */
-            const f32 r = sqrtf(r2), k = (r - 0.1f) * 1.25f;
-            const int sx = (int)(-u * BD_W * 0.05f * k * 65536.f / 7.f), sy = (int)(-v * BD_H * 0.05f * k * 65536.f / 7.f);
+        if (r2 > 0.04f) { /* ISRadialBlur (inc_post.cg) with the record's strength 0.1, ramp 0.2 and start 0.2 */
+            const f32 f = 0.1f * (1.f - 1.f / (1.f + 0.2f * (sqrtf(r2) - 0.2f))), k = 2.f * f; /* from one end to the other */
+            const int sx = (int)(-u * BD_W * k * 65536.f / 7.f), sy = (int)(-v * BD_H * k * 65536.f / 7.f);
             int px = x * 65536 + 32768 - sx * 7 / 2, py = y * 65536 + 32768 - sy * 7 / 2;
             u32 rb = 0, g = 0;
             for (int i = 0; i < 8; i++, px += sx, py += sy) {
@@ -454,7 +464,8 @@ static void bd_radial_row(u32 *out, const u32 *t, int y) { /* smeared towards th
                 rb += q & 0xFF00FFu, g += (q >> 8) & 0xFFu;
             }
             c = ((rb >> 3) & 0xFF00FFu) | ((g >> 3) << 8);
-            const u32 ra = k > 0.2f ? 255u : (u32)(k * 1275.f); /* all of it where it is a pixel or more */
+            const f32 px1 = k * BD_W * sqrtf(r2); /* all of it where it is a pixel or more */
+            const u32 ra = px1 > 1.f ? 255u : (u32)(px1 * 255.f);
             if (ra > a) a = ra;
         }
         line[x] = (c & 0xFFFFFFu) | (a << 24);
