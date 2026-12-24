@@ -104,6 +104,7 @@ cp "$ROOT/scripts/convert_all.py" "$ROOT/scripts/convert_all.sh" "$ROOT/scripts/
 cp "$VPK" "$STAGE/OpenSKVita.vpk"
 cp "$ROOT/docs/INSTALL.md" "$STAGE/README.md"
 cp "$ROOT/CONTROLS.md" "$STAGE/CONTROLS.md"
+cp "$ROOT/LICENSE" "$STAGE/LICENSE"
 cp "$ROOT/third_party/meshoptimizer/LICENSE.md" "$STAGE/licenses/meshoptimizer.md"
 echo "$VERSION ($SHA)" > "$STAGE/VERSION"
 cat > "$STAGE/opensk-install" <<'SH'
@@ -180,6 +181,7 @@ if [ "$WINDOWS" = 1 ]; then
   cp "$VPK" "$WSTAGE/OpenSKVita.vpk"
   cp "$ROOT/docs/INSTALL.md" "$WSTAGE/README.md"
   cp "$ROOT/CONTROLS.md" "$WSTAGE/CONTROLS.md"
+  cp "$ROOT/LICENSE" "$WSTAGE/LICENSE"
   cp "$ROOT/third_party/meshoptimizer/LICENSE.md" "$WSTAGE/licenses/meshoptimizer.md"
   { echo "zlib $(sed -n 's/^#define ZLIB_VERSION "\(.*\)"/\1/p' "$WDEPS/include/zlib.h") (statically linked into the"
     echo "converters): Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler, zlib license, https://zlib.net/zlib_license.html"

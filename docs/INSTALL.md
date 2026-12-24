@@ -150,6 +150,11 @@ Never attach converted game files (`.osk`, `.oswf`, `.oswz`): they are made from
 
 The full list is in `CONTROLS.md`.
 
+## License
+
+OpenSK-Vita's own code is under the MIT license (`LICENSE`). It doesn't cover Skyrim: its files, and everything the
+converters make from them, belong to Bethesda. Please never share converted files.
+
 ## Third-party code
 
 [meshoptimizer](https://github.com/zeux/meshoptimizer) (MIT, `licenses/meshoptimizer.md`) is built into the converters.
