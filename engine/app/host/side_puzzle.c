@@ -405,12 +405,23 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
     u32 n = 0;
     for (u32 i = 0; i < OSK_ARRAY_COUNT(k_steps); i++) n += (u32)step_for(qs, &k_steps[i], id, stage);
     static u32 was_n;
-    if (n != was_n && at) { was_n = n, s_at = 0; return -2; } /* (a cell with steps of its own, or out of it: counted anew) */
+    static const Step *last; /* the one he has just had */
+    if (n != was_n && at) { /* (a cell with steps of its own: counted anew; out of one: on from where he was, the lever by the door is not pulled back) */
+        u32 to = 0, own = 0;
+        for (u32 i = 0, k = 0; i < OSK_ARRAY_COUNT(k_steps); i++) {
+            if (!step_for(qs, &k_steps[i], id, stage)) continue;
+            own += k_steps[i].quest[0] == '@', k++;
+            if (&k_steps[i] == last && last->quest[0] != '@') to = k;
+        }
+        was_n = n, s_at = own ? 0 : to;
+        return -2;
+    }
     was_n = n;
     if (!n || at >= n * 3u) return 0;
     u32 k = at % n;
     const Step *s = k_steps;
     for (;; s++) if (step_for(qs, s, id, stage) && !k--) break;
+    last = s;
     const u32 of = s->ref & 0xF0000000u, ref = of == 0xA0000000u ? alias_ref(qs, quest == 0x20556u ? 0x1F7A3u : quest, s->ref & 0xFFFFu) : of == 0xD0000000u ? (osk_quest_is_running(qs, 0x4BCF1u) ? alias_ref(qs, 0x4BCF1u, s->ref & 0xFFFFu) : 0) : of == 0xB0000000u ? (osk_quest_is_running(qs, WE100) ? alias_ref(qs, WE100, s->ref & 0xFFFFu) : 0) : of == 0xC0000000u ? (osk_quest_is_running(qs, WEJS14) ? alias_ref(qs, WEJS14, s->ref & 0xFFFFu) : 0) : s->ref;
     if (s->ref && !ref) return -1;
     if (quest == 0x25231u) { /* (only if he is in the mine) */

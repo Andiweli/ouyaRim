@@ -1231,7 +1231,7 @@ static int sp_choice(OskQuestSys *qs, u32 q, const OskDialogueView *v) {
                 c = (int)i;
                 OSK_LOGI("side: asks %08x about everything: \"%s\"", (unsigned)v->speaker, v->choices[i]);
             }
-    return c;
+    return c >= 0 && v->choice_topic[c] == 0xB0EE6u ? -1 : c; /* ("Follow me. I need your help." only where a step says so: a companion on his heels has no job for him) */
 }
 static void sp_said(OskQuestSys *qs, const OskDialogueView *v, u32 pick) {
     (void)qs;

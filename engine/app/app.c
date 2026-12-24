@@ -15131,6 +15131,7 @@ static void feel_end(void);
 static void feel_straight(const f32 to[3]);
 #else
 #define feel_on() 0
+#define feel_end() ((void)0)
 #define feel_start(goal) 0
 #define feel_straight(to) (void)(to)
 #endif
