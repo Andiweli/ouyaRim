@@ -80,13 +80,14 @@ struct Builder {
         if (std::vector<u8> nif; o.model && meshes && *meshes && (*meshes)(m, nif)) o.duration = impact_life(nif, o.duration);
         if (const auto k = marks.find(r.form_id); k != marks.end()) {
             o.mark = osk_path_key(k->second.tex.c_str());
-            std::memcpy(o.mark_w, k->second.dodt, 8), std::memcpy(o.mark_h, k->second.dodt + 8, 8);
+            std::memcpy(o.mark_w, k->second.dodt, 8);
             if (const Subrecord *x = d.find(fcc("DATA")); x && x->size >= 16) std::memcpy(&o.mark_near, x->data + 12, 4);
             o.mark_flags = k->second.dodt[29];
             std::memcpy(o.mark_color, k->second.dodt + 32, 3);
             o.look = look(k->second);
         }
-        if (!o.model && !o.mark) return impact_of[r.form_id] = 0;
+        o.hazard = ref(r, d, "NAM2");
+        if (!o.model && !o.mark && !o.hazard) return impact_of[r.form_id] = 0;
         impacts.push_back(o);
         return impact_of[r.form_id] = (u16)(impacts.size() - 1);
     }

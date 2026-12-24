@@ -144,7 +144,7 @@ static struct {
     void (*on_special)(u32 target_ref, const OskMagicSpecialEvent *e);
     int (*on_mark)(const OskMagicMark *mark, const f32 at[3], const f32 dir[3], u32 id, f32 lies[12]);
     void (*on_explosion)(u32 expl, const f32 pos[3]);
-    int (*on_impact)(u32 ipds, const f32 at[3], const f32 dir[3], u32 who, int below, int loud);
+    int (*on_impact)(u32 ipds, const f32 at[3], const f32 dir[3], u32 who, int below, int loud, u32 by, f32 lasts);
     int (*foe)(void *user, u32 caster, u32 ref);
     void (*on_ability_changed)(u32 spell, int added);
     void (*on_notice)(const char *msg);
@@ -1847,7 +1847,7 @@ int app_magic_casting(void) {
     return n > 1 && M.m.hand[0].spell == M.m.hand[1].spell ? 2 : n != 0;
 }
 #define HAZARD_STAYS 1.5f
-static struct { OskMagicHazardDef def; u64 model; } s_stands[32]; /* Skyrim.esm places 8 kinds, its scripts and explosions some more */
+static struct { OskMagicHazardDef def; } s_stands[32]; /* Skyrim.esm places 8 kinds, its scripts and explosions some more */
 static f32 s_stands_life[OSK_ARRAY_COUNT(s_stands)];
 static u32 s_stands_n;
 static u32 stands_find(u32 hazd) {
@@ -1869,7 +1869,8 @@ int app_magic_hazard_known(u32 hazd) {
     h->form = hazd, h->flags = r.flags & ~(u32)(OSK_HAZD_F_INHERIT_DURATION | OSK_HAZD_F_INHERIT_RADIUS);
     h->limit = 0; /* (the limit is for what one caster leaves) */
     h->radius = r.radius * 21.333f, h->lifetime = HAZARD_STAYS, h->interval = r.target_interval;
-    s_stands[i].model = r.model_key, s_stands_life[i] = r.lifetime;
+    h->sound = r.sound, h->model = r.model_key, s_stands_life[i] = r.lifetime;
+    osk_magic_load_light(&M.data, r.light, &h->light);
     s_stands_n++;
     return 1;
 }
@@ -1882,9 +1883,25 @@ void app_magic_hazard_stands(u32 hazd, const f32 pos[3]) {
     const u32 i = stands_find(hazd);
     if (!M.ok || i == s_stands_n) return;
     const OskMagicHazardDef *h = &s_stands[i].def;
-    if (!osk_magic_place_hazard(&M.m, h, 1u, h->payload.form_id, h->payload.fx, pos, 0.f, 0) || s_stands[i].model) return;
-    for (u32 k = 0; k < OSK_MAGIC_MAX_HAZARDS; k++) /* one without a model is not to be seen at all */
-        if (M.m.hazard[k].live && M.m.hazard[k].def == h) M.m.hazard[k].art = 1;
+    osk_magic_place_hazard(&M.m, h, OSK_MAGIC_NOBODY, h->payload.form_id, h->payload.fx, pos, NULL, OSK_HAZARD_STANDS, 0.f, 0);
+}
+#define HAZARD_DROP 500.f /* [ASSUMED] as a wall's (fMagicBarrierHeight) */
+void app_magic_hazard_left(u32 hazd, u32 by, const f32 pos[3], const f32 normal[3], f32 lasts) {
+    const OskMagicHazardDef *h = M.ok ? osk_magic_load_hazard(&M.data, hazd) : NULL;
+    if (!h) return;
+    if (by && !osk_combatant_get(by)) by = OSK_MAGIC_NOBODY; /* a trap's burns anybody */
+    f32 at[3] = {pos[0], pos[1], pos[2]}, n[3] = {0.f, 0.f, 1.f};
+    if (h->flags & OSK_HAZD_F_ALIGN_TO_NORMAL) memcpy(n, normal, sizeof n);
+    if (h->flags & OSK_HAZD_F_DROP_TO_GROUND) {
+        OskRayHit g;
+        const f32 down[3] = {0.f, 0.f, -1.f};
+        if (!M.col || !osk_collision_raycast(M.col, pos, down, HAZARD_DROP, &g)) return;
+        memcpy(at, g.point, sizeof at), memcpy(n, g.normal, sizeof n);
+    }
+    static u32 told;
+    if (osk_magic_place_hazard(&M.m, h, by, h->payload.form_id, h->payload.fx, at, n, OSK_HAZARD_LEFT, lasts, 0) && told++ < 40)
+        OSK_LOGI("magic: hazard %08x left by %08x at %.0f %.0f %.0f (%u lie about%s)", (unsigned)hazd, (unsigned)by, (double)at[0], (double)at[1], (double)at[2],
+                 (unsigned)M.m.hazard_n, !h->model || osk_art_has(h->model) ? "" : "; its model is not converted");
 }
 void app_magic_interrupt(void) {
     if (M.ok) osk_magic_cancel(&M.m);
@@ -2182,8 +2199,15 @@ static void art_burst(u64 model, const f32 pos[3], const f32 dir[3], f32 life, c
 }
 /* What the spell does to what it strikes: who (a capsule's id, 0 the player), or the world. */
 #define WORLD 0xffffffffu
-static void spell_strikes(const OskMagicSpell *s, const f32 at[3], const f32 dir[3], u32 who, f32 life, int loud) {
-    if (M.on_impact && M.on_impact(s->impact_set, at, dir, who == WORLD ? 0u : who ? who : 0x14u, 0, loud)) return;
+static f32 spell_lasts(const OskMagicSpell *s, int dual) { /* its longest effect: what it leaves may last as long */
+    f32 t = 0.f;
+    for (u32 i = 0; i < s->effect_count; i++) t = fmaxf(t, s->effects[i].duration * (dual && s->effects[i].flags & OSK_MGEF_F_POWER_DURATION ? M.m.gmst.dual_effect_mult : 1.f));
+    return t;
+}
+static void spell_strikes(const OskMagicSpell *s, const f32 at[3], const f32 dir[3], u32 who, f32 life, u32 by, int dual) {
+    /* (a wall's stream lays its fire along the world by itself: osk_magic_place_hazard) */
+    const f32 lasts = s->hazard && who == WORLD ? -1.f : spell_lasts(s, dual);
+    if (M.on_impact && M.on_impact(s->impact_set, at, dir, who == WORLD ? 0u : who ? who : 0x14u, 0, 1, by, lasts)) return;
     art_burst(s->art_impact, at, dir, life, &kArtImpact);
     if (who == WORLD && M.on_mark) M.on_mark(&s->mark, at, dir, 0, NULL);
 }
@@ -2208,20 +2232,6 @@ static int art_cast(OskArtId *id, const OskMagicSpell **cur, const OskMagicSpell
 static void art_release(OskArtId *id) {
     if (*id) osk_art_stop(*id), *id = 0;
 }
-/* HAZD models (Skyrim.esm MODL); the ones without a model show nothing but their effect */
-static u64 hazard_model(const OskMagicHazardDef *d) {
-    const u32 form = d->form;
-    for (u32 i = 0; i < s_stands_n; i++) if (&s_stands[i].def == d) return s_stands[i].model;
-    static const struct { u32 form; const char *path; } k[] = {
-        {0x0008F3EEu, "meshes/magic/firewallfx01.nif"},  {0x0008F3F4u, "meshes/magic/frostbarrier01.nif"},
-        {0x000591A5u, "meshes/magic/shockwallfx01.nif"}, {0x000B79F9u, "meshes/magic/blizzardhazard.nif"},
-        {0x000B7A04u, "meshes/magic/blizzardhazard.nif"}, {0x0004E80Cu, "meshes/magic/turnundeadhazard.nif"},
-        {0x000FEAD3u, "meshes/magic/healinghazard.nif"}, {0x000153BFu, "meshes/effects/fxfire01new.nif"},
-    };
-    for (u32 i = 0; i < OSK_ARRAY_COUNT(k); i++)
-        if (k[i].form == form) return osk_path_key(k[i].path);
-    return 0;
-}
 static void art_hazards(OskMagic *m) {
     u8 any = 0;
     for (u32 i = 0; i < OSK_MAGIC_MAX_HAZARDS; i++) {
@@ -2230,23 +2240,23 @@ static void art_hazards(OskMagic *m) {
         if (!h->live) continue;
         any = 1;
         if (MA.hazard[i] || h->art) continue;
-        const u64 model = hazard_model(h->def);
+        const u64 model = h->def->model;
+        if (!model) h->art = 1; /* one without a model is not to be seen at all */
         if (!model || !osk_art_has(model)) continue;
         f32 w[12];
-        const f32 up[3] = {0.f, 0.f, 1.f};
-        osk_art_frame_at(w, h->pos, up, 2);
+        osk_art_frame_at(w, h->pos, h->normal, 2);
         MA.hazard[i] = osk_art_start(model, w, h->def->lifetime == HAZARD_STAYS ? 0.f : h->remaining, NULL); /* a standing one: till it is gone */
         h->art = MA.hazard[i] != 0;
     }
     MA.hazard_any = any;
 }
 /* The end of an instantaneous bolt: its explosion with what that does to the screen, the sparks, the mark it leaves, loose things. */
-static void bolt_strikes(const OskMagicSpell *s, const f32 origin[3], const f32 dir[3], f32 len, u8 struck, u32 who) {
+static void bolt_strikes(const OskMagicSpell *s, const f32 origin[3], const f32 dir[3], f32 len, u8 struck, u32 who, u32 by, int dual) {
     f32 at[3];
     for (int j = 0; j < 3; j++) at[j] = origin[j] + dir[j] * len;
     if (M.on_explosion) M.on_explosion(s->expl, at);
     if (osk_art_has(s->art_expl)) art_burst(s->art_expl, at, dir, 0.6f, &kArtBurst);
-    spell_strikes(s, at, dir, struck == 3 ? WORLD : who, 0.4f, 1);
+    spell_strikes(s, at, dir, struck == 3 ? WORLD : who, 0.4f, by, dual);
     app_phys_hit(at, (const f32[3]){dir[0] * 225.f, dir[1] * 225.f, dir[2] * 225.f}, 28.f);
 }
 static void art_frame(const OskMagic *m, int ready, const f32 feet[3], const f32 aim_dir[3], f32 dt) {
@@ -2387,10 +2397,10 @@ static void art_frame(const OskMagic *m, int ready, const f32 feet[3], const f32
             const f32 *sd = dual_conv ? m->dual_dir : c->dir;
             f32 p[3];
             for (int k = 0; k < 3; k++) p[k] = so[k] + sd[k] * c->stream_len;
-            spell_strikes(s, p, sd, c->last_target ? c->last_target : WORLD, 0.3f, 1);
+            spell_strikes(s, p, sd, c->last_target ? c->last_target : WORLD, 0.3f, 0u, dual_conv);
         }
         if (c->bolt) { /* a bolt let go: where it struck */
-            if (c->bolt_struck && c->bolt->art & OSK_MAGIC_ART_ON) bolt_strikes(c->bolt, c->beam_flash_origin, c->beam_flash_dir, c->beam_flash_len, c->bolt_struck, c->bolt_who);
+            if (c->bolt_struck && c->bolt->art & OSK_MAGIC_ART_ON) bolt_strikes(c->bolt, c->beam_flash_origin, c->beam_flash_dir, c->beam_flash_len, c->bolt_struck, c->bolt_who, 0u, c->beam_flash_dual);
             M.m.hand[h].bolt = NULL;
         }
         MA.prev_state[h] = c->state;
@@ -2419,7 +2429,7 @@ static void art_frame(const OskMagic *m, int ready, const f32 feet[3], const f32
     }
     for (u32 i = 0; i < m->contact_n; i++) { /* what the waves met */
         const OskMagicContact *c = &m->contact[i];
-        if (M.on_impact) M.on_impact(c->spell->impact_set, c->at, c->dir, c->world ? 0u : c->who ? c->who : 0x14u, c->world, 1);
+        if (M.on_impact) M.on_impact(c->spell->impact_set, c->at, c->dir, c->world ? 0u : c->who ? c->who : 0x14u, c->world, 1, c->caster, spell_lasts(c->spell, 0));
     }
     M.m.contact_n = 0;
     for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++) {
@@ -2432,7 +2442,7 @@ static void art_frame(const OskMagic *m, int ready, const f32 feet[3], const f32
             if (p->struck && e && (e->art & OSK_MAGIC_ART_ON) && osk_art_has(e->art_proj) && !((p->def ? p->def : &e->proj)->proximity > 0.f)) {
                 if (M.on_explosion) M.on_explosion(e->expl, p->pos);
                 if (osk_art_has(e->art_expl)) art_burst(e->art_expl, p->pos, p->dir, 0.6f, &kArtBurst);
-                spell_strikes(e, p->pos, p->dir, p->struck == 2 ? WORLD : p->struck_who, 0.4f, 1);
+                spell_strikes(e, p->pos, p->dir, p->struck == 2 ? WORLD : p->struck_who, 0.4f, p->caster, p->dual);
             }
         }
         if (on) {
@@ -2845,7 +2855,7 @@ static void npc_art_stream(u32 k, const OskMagicSpell *s, const OskMagicNpcCast 
     if (c->stream_len > 1.f && c->stream_len < range - 1.f && s_nart[k].hit_t <= 0.f) {
         for (int j = 0; j < 3; j++) at[j] = o[j] + d[j] * c->stream_len;
         s_nart[k].hit_t = 0.15f;
-        spell_strikes(s, at, d, c->last_target /* (none: all bits) */, 0.3f, 1);
+        spell_strikes(s, at, d, c->last_target /* (none: all bits) */, 0.3f, c->caster, 0);
     }
 }
 static u32 npc_art_slot(u32 ref) {
@@ -2907,7 +2917,7 @@ static void npc_art_frame(f32 dt) {
         if (!s) continue;
         M.m.npc_flash[i].spell = NULL;
         if (!M.m.npc_flash[i].struck) continue;
-        bolt_strikes(s, M.m.npc_flash[i].origin, M.m.npc_flash[i].dir, M.m.npc_flash[i].len, M.m.npc_flash[i].struck, M.m.npc_flash[i].who);
+        bolt_strikes(s, M.m.npc_flash[i].origin, M.m.npc_flash[i].dir, M.m.npc_flash[i].len, M.m.npc_flash[i].struck, M.m.npc_flash[i].who, OSK_MAGIC_NOBODY, 0);
     }
     for (u32 k = 0; k < OSK_MAGIC_MAX_NPC; k++) {
         if (!s_nart[k].ref || s_nart[k].seen) continue;

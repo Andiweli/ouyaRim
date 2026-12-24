@@ -340,6 +340,13 @@ int main(int argc, char **argv) {
             const auto ip = x && x->size >= 4 ? ipds.find(lo.resolve(r.plugin, rd_u32(x->data))) : ipds.end();
             if (ip != ipds.end()) for (u32 c : ip->second) add(c);
         }
+        for (const auto &r : lo.records()) { // hazards: what impacts, spells and explosions leave, and what stands in the world
+            if (r.type != tag("HAZD") || lo.winner(r.form_id) != &r || r.deleted()) continue;
+            esm::RecordData d;
+            if (!lo.read(r, d)) continue;
+            const std::string m = d.zstring(tag("MODL"));
+            if (!m.empty()) art.insert(esm::normalize_asset_path(m, "meshes/"));
+        }
         for (const auto &r : lo.records()) { // what scripts hang on somebody (VisualEffect.Play)
             if (r.type != tag("RFCT") || lo.winner(r.form_id) != &r || r.deleted()) continue;
             esm::RecordData d;

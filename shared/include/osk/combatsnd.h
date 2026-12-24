@@ -15,7 +15,7 @@
 
 #define OSK_CSND_KEY_PATH "combat/sounds.bin"
 #define OSK_CSND_MAGIC OSK_FOURCC('O', 'C', 'S', 'N')
-#define OSK_CSND_VERSION 5u /* v2: havok_offset; v3: impacts; v4: spells' sets; v5: looks of marks (older paks still read, without them) */
+#define OSK_CSND_VERSION 6u /* v2: havok_offset; v3: impacts; v4: spells' sets; v5: looks of marks; v6: hazards (older paks still read, without them) */
 #define OSK_CSND_NONE 0xffffu
 
 typedef struct OskCsndHeader {
@@ -57,7 +57,8 @@ OSK_STATIC_ASSERT(sizeof(OskCsndLook) == 32, "OskCsndLook size");
 enum { OSK_CSND_IMPACT_BLOOD = 1 }; /* flesh: it bleeds, and what cut it is bloody */
 typedef struct OskCsndImpact {
     u64 model, mark;                  /* osk_path_key, 0 none */
-    f32 mark_w[2], mark_h[2];         /* least, greatest; the game never reads the heights: a mark is as high as it is wide */
+    f32 mark_w[2];                    /* least, greatest; the game never reads the heights: a mark is as high as it is wide */
+    u32 hazard, pad;                  /* v6: HAZD it leaves there, 0 none (before, the heights) */
     u8 mark_color[3], mark_flags;     /* as OskRecIpds */
     u8 flags, orient;                 /* orient: 0 along the surface's normal, 1 the blow's way (a spell's: back where it came from), 2 its reflection */
     u16 look;                         /* v5: 1 + its mark's OskCsndLook, 0 none */

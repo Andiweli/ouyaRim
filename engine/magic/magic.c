@@ -40,6 +40,8 @@ void osk_magic_gmst_defaults(OskMagicGmst *g) {
     g->tk_dual_throw = 2.f;
     g->guide_spacing = 46.f;
     g->barrier_spacing = 25.f;
+    g->hazard_spacing = 0.8f;
+    g->hazard_interval = 0.1f;
     g->barrier_height = 500.f;
     g->grab_range = 750.f;
     g->grab_draw_speed = 100.f;
@@ -82,6 +84,8 @@ static const MGmstField kFields[] = {
     {"fMagicGuideSpacing", offsetof(OskMagicGmst, guide_spacing)},
     {"fMagicBarrierSpacing", offsetof(OskMagicGmst, barrier_spacing)},
     {"fMagicBarrierHeight", offsetof(OskMagicGmst, barrier_height)},
+    {"fHazardSpacingMult", offsetof(OskMagicGmst, hazard_spacing)},
+    {"fHazardMinimumSpawnInterval", offsetof(OskMagicGmst, hazard_interval)},
     {"fMagicGrabActorRange", offsetof(OskMagicGmst, grab_range)},
     {"fMagicGrabActorDrawSpeed", offsetof(OskMagicGmst, grab_draw_speed)},
     {"fMagicGrabActorMinDistance", offsetof(OskMagicGmst, grab_min_distance)},
@@ -796,12 +800,20 @@ static void put_shader(OskMagic *m, u32 target, u32 efsh, f32 dur) {
     slot->target = target, slot->efsh = efsh, slot->remaining = dur, slot->age = 0.f;
 }
 
-int osk_magic_place_hazard(OskMagic *m, const OskMagicHazardDef *def, u32 caster_id, u32 spell, u8 fx, const f32 pos[3],
+static void hazard_over(OskMagic *m, OskMagicHazard *h) {
+    h->live = 0;
+    if (h->voice && m->hooks.sound_stop) m->hooks.sound_stop(m->hooks.user, h->voice);
+    h->voice = 0;
+}
+/* TESV.exe 0x796ee0 */
+int osk_magic_place_hazard(OskMagic *m, const OskMagicHazardDef *def, u32 caster_id, u32 spell, u8 fx, const f32 pos[3], const f32 normal[3], int how,
                            f32 duration, int dual) {
     if (!m || !def) return 0;
+    if (how == OSK_HAZARD_LEFT && m->hazard_wait > 0.f) return 0;
     OskMagicHazard *slot = NULL, *oldest = NULL, *oldest_same = NULL;
     u32 same = 0;
     const f32 life = (def->flags & OSK_HAZD_F_INHERIT_DURATION) && duration > 0.f ? duration : def->lifetime > 0.f ? def->lifetime : duration > 0.f ? duration : 10.f;
+    const f32 radius = def->radius > 0.f ? def->radius : 64.f, sp = how == OSK_HAZARD_STANDS ? m->gmst.barrier_spacing : m->gmst.hazard_spacing * radius;
     for (u32 i = 0; i < OSK_MAGIC_MAX_HAZARDS; i++) {
         OskMagicHazard *h = &m->hazard[i];
         if (!h->live) { if (!slot) slot = h; continue; }
@@ -809,17 +821,25 @@ int osk_magic_place_hazard(OskMagic *m, const OskMagicHazardDef *def, u32 caster
         if (h->def != def || h->caster != caster_id) continue;
         same++;
         if (!oldest_same || h->remaining < oldest_same->remaining) oldest_same = h;
-        const f32 dx = h->pos[0] - pos[0], dy = h->pos[1] - pos[1], dz = h->pos[2] - pos[2], sp = m->gmst.barrier_spacing;
-        if (dx * dx + dy * dy + dz * dz < sp * sp) { h->remaining = life; return 0; } /* a wall burns on here */
+        const f32 dx = h->pos[0] - pos[0], dy = h->pos[1] - pos[1], dz = h->pos[2] - pos[2];
+        if (how == OSK_HAZARD_PUT || dx * dx + dy * dy + dz * dz >= sp * sp) continue;
+        if (how == OSK_HAZARD_STANDS) h->remaining = life;
+        return 0;
     }
-    if (def->limit && same >= def->limit) slot = oldest_same;
+    if (def->limit && !caster_id && same >= def->limit) slot = oldest_same; /* (whoever else casts may have any number) */
     else if (!slot) slot = oldest;
     if (!slot->live) m->hazard_n++;
+    else hazard_over(m, slot);
     memset(slot, 0, sizeof *slot);
     slot->def = def, slot->caster = caster_id, slot->spell = spell, slot->fx = fx, slot->live = 1, slot->dual = (u8)(dual != 0);
     memcpy(slot->pos, pos, sizeof slot->pos);
-    slot->radius = def->radius > 0.f ? def->radius : 64.f;
+    if (normal) memcpy(slot->normal, normal, sizeof slot->normal);
+    else slot->normal[2] = 1.f;
+    slot->radius = radius;
     slot->remaining = life;
+    slot->tick = def->interval;
+    slot->voice = play(m, def->sound, pos, 1);
+    if (how != OSK_HAZARD_STANDS) m->hazard_wait = m->gmst.hazard_interval;
     return 1;
 }
 
@@ -1428,7 +1448,7 @@ static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, 
             break;
         }
         case OSK_MGEF_ARCH_SPAWN_HAZARD: {
-            if (s->hazard && pos) osk_magic_place_hazard(m, s->hazard, caster_id, s->form_id, s->fx, pos, e->duration * durk, is_dual);
+            if (s->hazard && pos) osk_magic_place_hazard(m, s->hazard, caster_id, s->form_id, s->fx, pos, NULL, OSK_HAZARD_PUT, e->duration * durk, is_dual);
             emit_special(m, id, OSK_MSPEC_HAZARD, s->form_id, e->mgef, e->assoc, e->archetype, 1, is_dual,
                          amount, e->duration * kdur, (f32)e->area, pos);
             applied++;
@@ -1943,7 +1963,7 @@ static void cast_concentrate_ex(OskMagic *m, OskMagicCaster *c, const OskMagicFr
                 ok = m->hooks.raycast(m->hooks.user, at, down, m->gmst.barrier_height, &gt);
                 if (ok) at[2] -= gt;
             }
-            if (ok) osk_magic_place_hazard(m, s->hazard, 0, s->form_id, s->fx, at, 0.f, dual);
+            if (ok) osk_magic_place_hazard(m, s->hazard, 0, s->form_id, s->fx, at, NULL, OSK_HAZARD_LEFT, 0.f, dual);
         }
     }
 }
@@ -2465,7 +2485,7 @@ static void update_npc_casts(OskMagic *m, f32 dt) {
             if (s->hazard && hit == -2) {
                 f32 at[3];
                 madd(at, c->origin, c->dir, d);
-                osk_magic_place_hazard(m, s->hazard, c->caster, s->form_id, s->fx, at, 0.f, 0);
+                osk_magic_place_hazard(m, s->hazard, c->caster, s->form_id, s->fx, at, NULL, OSK_HAZARD_LEFT, 0.f, 0);
             }
         }
     }
@@ -2534,7 +2554,7 @@ static void update_runes(OskMagic *m, f32 dt) {
 static void contact(OskMagic *m, const OskMagicProjectile *p, const f32 at[3], const f32 dir[3], u32 who, int world) {
     if (m->contact_n >= OSK_MAGIC_MAX_CONTACTS) return;
     OskMagicContact *c = &m->contact[m->contact_n++];
-    c->spell = p->spell, c->who = who, c->world = (u8)world;
+    c->spell = p->spell, c->who = who, c->caster = p->caster, c->world = (u8)world;
     memcpy(c->at, at, sizeof c->at), memcpy(c->dir, dir, sizeof c->dir);
 }
 static void update_projectiles(OskMagic *m, f32 dt) {
@@ -2637,7 +2657,7 @@ static void update_projectiles(OskMagic *m, f32 dt) {
                                      p->dual, mag, dur, (f32)e->area, hp);
                     } else {
                         if (s->hazard && !placed)
-                            placed = osk_magic_place_hazard(m, s->hazard, pc, s->form_id, s->fx, hp, e->duration * kd, p->dual);
+                            placed = osk_magic_place_hazard(m, s->hazard, pc, s->form_id, s->fx, hp, NULL, OSK_HAZARD_PUT, e->duration * kd, p->dual);
                         emit_special(m, 0, OSK_MSPEC_HAZARD, s->form_id, e->mgef, e->assoc, e->archetype, 1, p->dual,
                                      mag, e->duration * kd, (f32)e->area, hp);
                     }
@@ -2847,7 +2867,7 @@ static void update_hazards(OskMagic *m, f32 dt) {
         OskMagicHazard *h = &m->hazard[i];
         if (!h->live) continue;
         h->remaining -= dt;
-        if (h->remaining <= 0.f) { h->live = 0; continue; }
+        if (h->remaining <= 0.f) { hazard_over(m, h); continue; }
         live++;
         h->tick -= dt;
         if (h->tick > 0.f) continue;
@@ -2862,12 +2882,12 @@ static void update_hazards(OskMagic *m, f32 dt) {
             const int player = ci == m->cap_n; /* never burnt by one's own wall, but healed in one's own circle */
             if (player ? (hostile && h->caster == 0) : (h->def->flags & OSK_HAZD_F_PLAYER_ONLY) != 0) continue;
             const f32 *ft = player ? cp : m->caps[ci].feet;
-            const f32 r = h->radius + (player ? 22.f : m->caps[ci].radius);
             const f32 dx = ft[0] - h->pos[0], dy = ft[1] - h->pos[1], dz = ft[2] - h->pos[2];
-            if (dx * dx + dy * dy > r * r || dz > 96.f || dz < -128.f) continue;
+            if (dx * dx + dy * dy + dz * dz > h->radius * h->radius) continue; /* TESV.exe 0x796350: from place to place */
             const f32 at[3] = {ft[0], ft[1], ft[2] + 32.f}, up[3] = {0.f, 0.f, 1.f};
             const u32 id = player ? 0u : m->cap_ids[ci];
             if (id && id == h->caster) continue;
+            if (hostile && h->caster != OSK_MAGIC_NOBODY && m->hooks.foe && !m->hooks.foe(m->hooks.user, h->caster, id)) continue; /* no friend's */
             apply_ex(m, s, h->caster, id, 1.f, 0, ALL_EFFECTS, at, up, 0);
         }
     }
@@ -2981,6 +3001,7 @@ void osk_magic_update(OskMagic *m, const OskMagicFrameIn *in) {
         update_projectiles(m, wdt);
         update_active(m, in, wdt);
         update_runes(m, wdt);
+        if (m->hazard_wait > 0.f) m->hazard_wait -= wdt;
         if (m->hazard_n) update_hazards(m, wdt);
         if (m->shader_n) update_shaders(m, wdt);
     }
@@ -3007,6 +3028,13 @@ u32 osk_magic_lights(const OskMagic *m, f32 (*out)[8], u32 cap) {
         }
     for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++)
         if (m->proj[i].live && m->proj[i].kind == 0) n = push_light(out, n, cap, m->proj[i].pos, m->proj[i].def ? &m->proj[i].def->light : &m->proj[i].spell->proj.light, 1.f);
+    for (u32 i = 0; m->hazard_n && i < OSK_MAGIC_MAX_HAZARDS; i++) { /* LightSpellHazard.nif: AttachLight floats 32 above what it lies on */
+        const OskMagicHazard *h = &m->hazard[i];
+        if (!h->live || h->def->light.radius <= 0.f) continue;
+        f32 at[3];
+        madd(at, h->pos, h->normal, 32.f);
+        n = push_light(out, n, cap, at, &h->def->light, 1.f);
+    }
     if (osk_magic_converged(m) && m->hand[0].state != OSK_MAGIC_ST_IDLE) {
         const OskMagicCaster *c = &m->hand[0];
         if (c->state == OSK_MAGIC_ST_CASTING && c->stream_len > 0.f && c->spell->proj.light.radius > 0.f) {
@@ -3172,6 +3200,7 @@ void osk_magic_save_apply(OskMagic *m, const OskMagicSave *s, const OskMagicSpel
         memset(&m->active[i], 0, sizeof m->active[i]);
     }
     recount_active(m);
+    for (u32 i = 0; i < OSK_MAGIC_MAX_HAZARDS; i++) if (m->hazard[i].live) hazard_over(m, &m->hazard[i]);
     memset(m->hazard, 0, sizeof m->hazard);
     memset(m->shader, 0, sizeof m->shader);
     memset(&m->tk, 0, sizeof m->tk);

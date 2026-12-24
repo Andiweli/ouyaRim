@@ -94,6 +94,8 @@ typedef struct OskMagicGmst {
     f32 tk_dual_throw;       /* fMagicTelekinesisDualCastThrowMult 2 */
     f32 guide_spacing;       /* fMagicGuideSpacing 46 */
     f32 barrier_spacing;     /* fMagicBarrierSpacing 25 */
+    f32 hazard_spacing;      /* fHazardSpacingMult 0.8 */
+    f32 hazard_interval;     /* fHazardMinimumSpawnInterval 0.1 */
     f32 barrier_height;      /* fMagicBarrierHeight 500 */
     f32 grab_range;          /* fMagicGrabActorRange 750 */
     f32 grab_draw_speed;     /* fMagicGrabActorDrawSpeed 100 */
@@ -233,9 +235,12 @@ enum { OSK_HAZD_F_PLAYER_ONLY = 0x1, OSK_HAZD_F_INHERIT_DURATION = 0x2, OSK_HAZD
 #endif
 typedef struct OskMagicHazardDef {
     u32 form, flags;
-    u32 limit;               /* live at once per caster, 0 = the pool */
+    u32 limit;               /* how many of it the player may have at once, 0 any number */
     f32 radius;              /* units (HAZD feet * 21.333) */
     f32 lifetime, interval;  /* seconds; lifetime 0 = the effect's duration */
+    u32 sound;               /* SNDR while it lasts */
+    u64 model;               /* osk_path_key, 0 none */
+    OskMagicLightDef light;
     OskMagicSpell payload;
 } OskMagicHazardDef;
 
@@ -472,14 +477,16 @@ typedef struct OskMagicContact {
     const OskMagicSpell *spell;
     f32 at[3], dir[3];       /* dir: which way the wave goes */
     u32 who;                 /* the capsule's id; world: nobody */
+    u32 caster;              /* whose wave it is */
     u8 world, pad_c[3];
 } OskMagicContact;
 
 typedef struct OskMagicHazard {
     const OskMagicHazardDef *def;
     u32 caster, spell;       /* SPEL that left it */
-    f32 pos[3], radius;
+    f32 pos[3], normal[3], radius;
     f32 remaining, tick;
+    u32 voice;               /* its sound */
     u8 live, dual, fx, art;  /* art: the app draws the game's model (no stand-in particles) */
 } OskMagicHazard;
 
@@ -610,6 +617,7 @@ typedef struct OskMagic {
     OskMagicRune rune[OSK_MAGIC_MAX_RUNES];
     u32 rune_serial;
     u32 hazard_n;
+    f32 hazard_wait;         /* seconds until one may be left again */
     OskMagicShader shader[OSK_MAGIC_MAX_SHADERS];
     u32 shader_n;
     u32 event_caster;        /* caster of the spell being applied */
@@ -783,8 +791,13 @@ int osk_magic_beam(const OskMagic *m, int hand, OskMagicBeam *out);
 static inline f32 osk_magic_flash_s(const OskMagicSpell *s) { return s->proj.fade > 0.05f ? s->proj.fade : OSK_MAGIC_FLASH_S; }
 /* Applies a spell to a door, container, loose item or corpse. Returns the number of effects applied. */
 u32 osk_magic_apply_to_ref(OskMagic *m, const OskMagicSpell *s, u32 caster_id, const OskMagicRefInfo *ri, int dual, const f32 dir[3]);
-/* Leaves a hazard. Returns 1 when placed (0: pool empty of room or too near the last one of a wall). */
-int osk_magic_place_hazard(OskMagic *m, const OskMagicHazardDef *def, u32 caster_id, u32 spell, u8 fx, const f32 pos[3],
+/* How a hazard comes to lie somewhere: a spell or a script puts it there, or what struck the world leaves it (only every
+ * fHazardMinimumSpawnInterval, and not within fHazardSpacingMult of the radius of another one of its kind and caster), or it
+ * stands in the world and is told so again and again. */
+enum { OSK_HAZARD_PUT = 0, OSK_HAZARD_LEFT, OSK_HAZARD_STANDS };
+#define OSK_MAGIC_NOBODY 1u /* the caster of what stands in the world */
+/* Leaves a hazard on a surface with that normal (NULL: the ground). Returns 1 when placed. */
+int osk_magic_place_hazard(OskMagic *m, const OskMagicHazardDef *def, u32 caster_id, u32 spell, u8 fx, const f32 pos[3], const f32 normal[3], int how,
                            f32 duration, int dual);
 /* 1 when an effect's gate lets it act on this target now (rolls its chance). Exposed for abilities and tests. */
 int osk_magic_gate_open(OskMagic *m, const OskMagicGate *g, u32 caster_id, u32 id, const OskMagicTargetInfo *ti);

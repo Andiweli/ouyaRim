@@ -91,8 +91,9 @@ typedef struct AppMagicInit {
     /* Optional (appended): a bolt or a rune ends in this EXPL. */
     void (*on_explosion)(u32 expl, const f32 pos[3]);
     /* Optional (appended): a spell strikes somebody (who: 0x14 the player), or the world (0), flying along dir: what that does
-     * to what is struck there, seen and (loud) heard. below: it is the ground under a wave. 0: not known (an older conversion). */
-    int (*on_impact)(u32 ipds, const f32 at[3], const f32 dir[3], u32 who, int below, int loud);
+     * to what is struck there, seen and (loud) heard. below: it is the ground under a wave. by: whose spell (0 the player) that
+     * lasts so many seconds, for the fire or ice it leaves there; < 0: none. 0: not known (an older conversion). */
+    int (*on_impact)(u32 ipds, const f32 at[3], const f32 dir[3], u32 who, int below, int loud, u32 by, f32 lasts);
 } AppMagicInit;
 
 typedef struct AppMagicFrame {
@@ -264,6 +265,7 @@ int app_magic_casting(void); /* the player: 0 not, 1 casts, 2 the same spell wit
  * stands: it burns on for a moment at pos, nobody's in particular; call it again at least every second. */
 int app_magic_hazard_known(u32 hazd);
 void app_magic_hazard_stands(u32 hazd, const f32 pos[3]);
+void app_magic_hazard_left(u32 hazd, u32 by, const f32 pos[3], const f32 normal[3], f32 lasts); /* by what struck a surface with that normal there */
 f32 app_magic_hazard_life(u32 hazd); /* seconds one lasts, 0 = till it is taken away (after app_magic_hazard_known) */
 int app_magic_hurts(u32 spell, u32 mgef); /* this effect of it is felt as pain */
 u32 app_magic_cast_imod(u32 spell); /* the IMAD of its costliest effect, 0 none */

@@ -12,6 +12,7 @@ typedef struct OskMagicData {
     int ok;                  /* SPEL + MGEF tables found */
     OskRecLookup ench, scrl; /* appended: staff enchantments, scrolls (optional) */
     OskRecLookup efcd;       /* conditions of effects (optional: records of 1.1) */
+    OskRecLookup hazd;       /* hazards (optional) */
 } OskMagicData;
 
 int osk_magic_data_open(OskMagicData *d);   /* 1 when the magic tables are mounted (records.osk v1.5) */

@@ -1956,6 +1956,11 @@ the same spot.
   more to fade. A mark is square: one size from its *width* range, the height range is never read (0x7a0460). None is made where
   distance^2 <= (size + size)^2 / placement radius from another (0x45d870). Pool of 100 (uMaxDecals). Programs with the per-draw matrix take the vertices'
   scale from the mesh: `draw_decals` hands them one.
+- **Hazards that impacts leave** (IPCT NAM2, `OskCsndImpact.hazard`, combatsnd v6 → `app_magic_hazard_left` → `osk_magic_place_hazard(..., OSK_HAZARD_LEFT)`): the fire under a
+  Firebolt, the ice of frost spells, dragon fire, Magelight's light. TESV.exe 0x7a2560 places them, 0x796ee0 / 0x7969f0 / 0x796150 say when: one every
+  `fHazardMinimumSpawnInterval`, none within `fHazardSpacingMult` of the radius of another of its kind and caster (that one does not burn on for it), and the player has at most HAZD
+  limit of each (the oldest goes out; others have no limit). 0x796af0 / 0x796350: the first harm after one interval, only to foes of whoever left it whose place is within the radius.
+  HAZD is read from the records (no table in code any more); its light hangs 32 above the surface (LightSpellHazard's AttachLight). `python3 ~/.opensk/tools/csnd.py IPDS` lists a set's.
 - **Blending above 1** (`OSK_OUT`, inc_common.cg): Skyrim blends on a float target; an 8-bit one cut snow, frost, mist and fire that are only partly there before
   their alpha was applied. Every GFX_BLEND_ALPHA program is built with its `<name>_over_f` twin (CMakeLists.txt makes them): colour x alpha, ONE, INV_SRC_ALPHA.
 - **Reconvert `player` (10) and `effects` (14).**
