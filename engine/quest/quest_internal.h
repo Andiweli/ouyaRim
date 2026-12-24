@@ -217,6 +217,7 @@ typedef struct AiActor {
     /* a dragon's flight: OSK_QAI_FLY_*, how long, from where, how fast; the perch it comes down on, sits on or leaves */
     f32 fly_t, fly_from[3], fly_v[3];
     u32 fly_perch;
+    u32 fly_world;             /* on its way to another worldspace (fly_away_step): the one it still flies in; 0 none */
     f32 fly_to[3];             /* where it comes down on the ground (Actor.SetAllowFlying(false)) */
     u8 fly, fly_stepped;       /* fly_stepped: fly_step moved it this update */
     u8 with;                   /* a Shout leaf + 1 it does while it flies the current one (Simultaneous); 0 none, or done */

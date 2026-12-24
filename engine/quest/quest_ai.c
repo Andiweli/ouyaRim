@@ -1338,6 +1338,19 @@ static int fly_ground_step(OskQuestSys *qs, AiActor *a, f32 dt) {
     return 1;
 }
 
+/* A dragon sent to a place in another worldspace (WEDragonsFlyHomeMarker, in Skuldafn's) flies off towards it: such a world has the
+ * coordinates of the one it lies in. Out of the player's sight it is there. (Alduin, sent home after Helgen, went round and round
+ * over Honningbrew Meadery for the rest of the game: #153.) */
+#define FLY_AWAY_SEEN 14000.f /* beyond the loaded cells */
+static int fly_away_step(OskQuestSys *qs, AiActor *a, Spot *cur, f32 radius, f32 dt) {
+    Spot pl;
+    const int seen = ref_spot(qs, OSK_PLAYER_REF, &pl) && same_space(cur->world, cur->cell, pl.world, pl.cell) && dist2d(cur->pos, pl.pos) < FLY_AWAY_SEEN;
+    if (seen && !fly_step(qs, a, cur, radius, dt)) { a->fly_world = cur->world; return 0; }
+    a->moving = 0;
+    set_logical(qs, a->ref, a->goal, a->goal_world, 0);
+    return 1;
+}
+
 /* Moves `a` towards its goal (logically, unless the game reports it live). Returns 1 when within radius. */
 static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
     Spot cur;
@@ -1367,6 +1380,7 @@ static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
     /* a dragon goes through no door: Paarthurnax, about to greet the player, came after him into High Hrothgar and hung in its hall
      * (MQ301 10). He waits where he is until the player is back */
     if (!here && a->goal_cell && ai_flies(qs, a)) { a->moving = 0; return 0; }
+    if (!here && !cur.cell && !a->live && ai_airborne(qs, a)) return fly_away_step(qs, a, &cur, walk_r, dt);
     if (a->live && here) { qs->ai_st.moves_live++; return 0; } /* the game walks it (directive) */
     if (air) return fly_step(qs, a, &cur, walk_r, dt);
     /* logical movement: straight line (or navmesh waypoints, T-QUEST2) at package speed, doors between spaces */
@@ -2077,6 +2091,7 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
     a->walking = 0;
     if (a->fly || a->flies == 2) fly_trace(qs, a, dt);
     a->fly_stepped = 0;
+    a->fly_world = 0;
     if (!a->pkg || a->done) { if (a->pkg) fly_on(qs, a, dt); return; }
     /* Issue #33: pause AI package movement while the player is actively talking to this actor
      * so they never walk away or transition through a load door mid-conversation. */
@@ -2255,8 +2270,9 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
     case OSK_AIPROC_ORBIT: case OSK_AIPROC_HOVER:
         if (ai_airborne(qs, a)) {
             Spot cur;
-            if (osk_q_ref_loc(qs, a->ref, cur.pos, NULL, &cur.world, &cur.cell) &&
-                same_space(cur.world, cur.cell, a->goal_world, a->goal_cell)) {
+            if (!osk_q_ref_loc(qs, a->ref, cur.pos, NULL, &cur.world, &cur.cell)) break;
+            if (!cur.cell && !a->goal_cell && cur.world != a->goal_world) fin = fly_away_step(qs, a, &cur, a->radius, dt);
+            else if (same_space(cur.world, cur.cell, a->goal_world, a->goal_cell)) {
                 if (a->fly != OSK_QAI_FLY_FREE) { fly_step(qs, a, &cur, 320.f, dt); break; } /* off its perch first */
                 a->fly_t += dt;
                 if (a->proc == OSK_AIPROC_ORBIT) {
@@ -5939,7 +5955,7 @@ static void fill_dir(const OskQuestSys *qs, const AiActor *a, OskQuestAiDirectiv
     if (a->perch && perch_spot(qs, a->perch, d->perch_pos, &d->heading)) d->perch = fly_perch_kind(qs, a->perch);
     d->fly = a->fly;
     d->fly_t = a->fly_t;
-    d->world = a->goal_world;
+    d->world = a->fly_world ? a->fly_world : a->goal_world;
     d->cell = a->goal_cell;
     d->radius = a->radius;
     if (d->kind == OSK_QAI_DIR_FOLLOW && a->target) {
@@ -5996,7 +6012,7 @@ u32 osk_quest_ai_directives_space(const OskQuestSys *qs, u32 world, u32 cell, Os
         const AiActor *a = &qs->ai[i];
         if (!a->pkg) continue;
         if (filter && ref != OSK_PLAYER_REF && !qs->nrestrained && a->kind != OSK_QAI_DIR_FOLLOW) {
-            const u32 dw = a->walking ? (a->walk_cell ? 0u : a->walk_world) : a->goal_world;
+            const u32 dw = a->walking ? (a->walk_cell ? 0u : a->walk_world) : a->fly_world ? a->fly_world : a->goal_world;
             const u32 dc = a->walking ? a->walk_cell : a->goal_cell;
             if (!same_space(dw, dc, world, cell)) continue;
         }

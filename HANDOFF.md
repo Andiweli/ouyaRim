@@ -2053,6 +2053,12 @@ the same spot.
   here. `base*.nif` move by a NiPathInterpolator, which osk-anim killcam now reads. Scripts: `finish - 0|1` forces it, with that camera. Scenario 32, ak2 on the Vita.
 - Arrows stand in the limb they went into and go with it (`osk_actors_limb_at`): they stood in the air beside the fallen, at the capsule's edge.
 
+## 1.1: dragons that fly home (#153)
+WEDragonsFlyHomeMarker lies in Skuldafn's worldspace, which has Tamriel's coordinates. A dragon in the air whose Orbit or Travel leads to
+another worldspace flies there in a straight line (`fly_away_step`, quest_ai.c); 14000 units from the player it is put at the marker and the
+package ends (its end fragment disables Alduin after Helgen). Meanwhile the directive names the world it still flies in (`fly_world`): the
+actors only follow orders for their own world.
+
 ## 1.1: what the memory card did not give (#143, #140)
 
 The map without ground and clouds, and the lock picking without a lock, are what a `worldmap.osk` / `menu_lock.osk` looks
