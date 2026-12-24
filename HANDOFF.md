@@ -2131,3 +2131,9 @@ threads were waiting, so no script of the game ran any more. 1.0 has this too.
   are in `kLoadAhead` now (Moss Mother Cavern, Valtheim Towers, White River Watch, Largashbur ...). After a load door or fast travel
   they wait until the player's location is known (`osk_quest_player_place_known`, 3 s at most), as they ask for it.
 - `tests/win_crash.c` takes the linked base from the file: in memory Windows has written over it, and addr2line found nothing.
+- **Where somebody at a piece of furniture is** (`OskActorState.at_furniture`, `q3_ref_position`): the actor module took him there, so its
+  position counts, not the quest package's. Pelagius lay in his bed while markers, GetDistance and the test player had him where he had
+  stood (since people on quest packages sit and sleep, #122).
+- **A spell cast again begins again** (`osk_quest_magic_effect_anew`): within its duration (10 s for one without) a second bolt or staff
+  shot on the same person only prolonged the first, whose OnEffectStart never came again: The Mind of Madness hung at its fifth dream.
+  Channelled spells (`app_magic_channelled`) still go on; the same effect twice in one spell is one.

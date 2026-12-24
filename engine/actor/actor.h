@@ -847,6 +847,7 @@ typedef struct OskActorState {
     u8 dragon;               /* T-CHARS4: 0 not a dragon, else its fight state (OskActorInfo.dragon_state; 255 = none yet) */
     u8 visible;              /* drawn last frame */
     u8 rests;                /* 1 in a seat, 2 in a bed (3, 4: on the way out of it) */
+    u8 at_furniture;         /* on its way to a piece of furniture, or using it */
     u8 moving;
     u8 sneaking;             /* goes crouched (OskActorDirective.sneaks, or its schedule package's) */
     u8 swimming;

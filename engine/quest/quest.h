@@ -1256,6 +1256,7 @@ int osk_quest_actor_friend(OskQuestSys *qs, u32 actor);
 void osk_quest_magic_effect_applied(OskQuestSys *qs, u32 target, u32 caster, u32 mgef);
 /* With the effect's real duration (seconds, 0 = OSK_Q_FX_SECONDS) and magnitude: HasMagicEffect lasts as long as the
  * effect, ActiveMagicEffect.GetDuration / GetTimeElapsed / GetMagnitude answer from them. */
+void osk_quest_magic_effect_anew(OskQuestSys *qs, u32 target, u32 mgef); /* before that, unless the spell is held: it begins again */
 void osk_quest_magic_effect_applied_ex(OskQuestSys *qs, u32 target, u32 caster, u32 mgef, f32 duration, f32 magnitude);
 /* More object events from the game (each to the ref's scripts and its alias scripts): an item taken off (OnObjectUnequipped
  * on the actor, OnUnequipped on the item ref), a container / door closed (OnClose), a lock changed (OnLockStateChanged),

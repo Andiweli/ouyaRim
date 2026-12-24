@@ -7391,6 +7391,7 @@ static int mq_lure_odahviing(f32 at[3]) {
 }
 /* Foes the test player leaves alone: Alduin at Helgen, Odahviing while he is lured into the trap. */
 static int bot_spares(u32 ref) {
+    if (DR.cur_world == 0x34240u && !DR.interior) return 1; /* (Pelagius's dreams, DA15: the Wabbajack is for them, dead they never end) */
     const OskQuestSys *qs = osk_quest_app_sys();
     const OskCombatant *who = osk_combatant_get(ref);
     if (osk_side_brain && who && (who->flags & OSK_CBT_F_UNHURT)) return 1; /* (no blow does anything to him, DB10 20) */
@@ -8589,7 +8590,9 @@ static int q3_ref_position(void *user, u32 ref, f32 pos[3], u32 *world, u32 *cel
         const int loaded = osk_actors_get_loaded(ref, &ds);
         const int away = loaded && home && !osk_quest_ref_moved(qs, ref, NULL, NULL, NULL, NULL) &&
                          (DR.interior ? home->cell != DR.interior_cell : home->cell || home->world != DR.cur_world);
-        if (qs && !away && osk_quest_ai_current_package(qs, ref) && !(loaded && ds.dragon && ds.dragon != 255)) return 0;
+        /* (nor one at a seat, a bed or his work: the actor module took him there. Pelagius lay in his bed, and the quest had him
+         * where he had stood before) */
+        if (qs && !away && !(loaded && ds.at_furniture) && osk_quest_ai_current_package(qs, ref) && !(loaded && ds.dragon && ds.dragon != 255)) return 0;
     }
     OskActorState as;
     (void)user;
@@ -8801,6 +8804,7 @@ static void quest_on_effect(u32 ref, u32 spell, u32 mgef) {
 static void quest_on_effect_ex(u32 ref, u32 spell, u32 mgef, u32 caster, f32 duration, f32 magnitude) {
     if (ref == 0x14u && app_magic_hurts(spell, mgef)) flash_pain();
     OskQuestSys *qs = osk_quest_app_sys();
+    if (qs && !app_magic_channelled(spell)) osk_quest_magic_effect_anew(qs, ref, mgef);
     if (qs) osk_quest_magic_effect_applied_ex(qs, ref, caster, mgef, duration, magnitude);
 }
 /* Eaten or drunk: equipped, as Skyrim has it, and its effects begin with their scripts (Vaermina's Torpor sends him into the dream,

@@ -10940,6 +10940,7 @@ static void fill_loaded_actor_state(const Actor *a, u32 ref, OskActorState *o) {
         o->rests = (u8)((bed >> a->furn_kind & 1) ? 2 : (seat >> a->furn_kind & 1) ? 1 : 0);
         if (o->rests && a->furn_state == FS_EXIT) o->rests = (u8)(o->rests + 2);
     }
+    o->at_furniture = a->furn_state != FS_NONE;
     o->moving = a->walk_w > 0.3f;
     o->sneaking = a->sneak_w > 0.5f, o->swimming = a->swimming;
     o->dragon = (G.sets[a->set].set_flags & OSK_ASET_DRAGON) ? (u8)(a->dstate ? a->dstate : 255) : 0;

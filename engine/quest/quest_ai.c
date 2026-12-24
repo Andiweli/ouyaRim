@@ -6758,6 +6758,16 @@ static void fx_scripts_step(OskQuestSys *qs) {
 void osk_quest_magic_effect_applied(OskQuestSys *qs, u32 target, u32 caster, u32 mgef) {
     osk_quest_magic_effect_applied_ex(qs, target, caster, mgef, 0.f, 0.f);
 }
+/* A bolt, a staff's shot, a blow: cast again it takes the place of the one before, whose scripts hear the end of it and the new
+ * one's begin. (Pelagius, struck a second time within 10 s, never dreamt the next dream, DA15 100.) What came in this very
+ * moment stays: a spell may have the effect twice. */
+void osk_quest_magic_effect_anew(OskQuestSys *qs, u32 target, u32 mgef) {
+    for (u32 i = 0; qs && target && mgef && i < OSK_Q_FX_RECENT; i++) {
+        if (qs->fx_recent[i].target != target || qs->fx_recent[i].mgef != mgef || qs->fx_recent[i].until < qs->fx_clock) continue;
+        const f32 lasts = qs->fx_recent[i].duration > 0.f ? qs->fx_recent[i].duration : OSK_Q_FX_SECONDS;
+        if (qs->fx_recent[i].until - lasts < qs->fx_clock - 0.01f) qs->fx_recent[i].until = qs->fx_clock - 1.f;
+    }
+}
 void osk_quest_magic_effect_applied_ex(OskQuestSys *qs, u32 target, u32 caster, u32 mgef, f32 duration, f32 magnitude) {
     if (!qs || !target || !mgef) return;
     OskScriptValue a[2] = {osk_script_obj(caster, 0), osk_script_obj(mgef, 0)};

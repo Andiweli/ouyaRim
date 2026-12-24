@@ -1311,11 +1311,12 @@ static void test_q6(Env &e) {
 }
 
 // ---------------------------------------------------------------- T-QUEST7
-static int t7(Env &e, u32 form, const char *var) {
+static int t7n(Env &e, u32 form, u16 n, const char *var) {
     OskScriptValue v{};
     u32 id = osk_script_name(e.vm, var);
-    return osk_script_form_get_var(e.vm, form, 0, id, &v) == OSK_OK && v.v.i != 0;
+    return osk_script_form_get_var(e.vm, form, n, id, &v) == OSK_OK && v.v.i != 0;
 }
+static int t7(Env &e, u32 form, const char *var) { return t7n(e, form, 0, var); }
 static void test_q7(Env &e) {
     OskQuestSys *qs = e.qs;
     // exterior locations: the cell's own, else the world's
@@ -1361,9 +1362,19 @@ static void test_q7(Env &e) {
     // magic effect scripts: OnEffectStart on the target, OnEffectFinish when it runs out
     osk_quest_magic_effect_applied(qs, ACHR_BOSS, OSK_PLAYER_REF, T7MGEF);
     run(e, 2);
-    CHECK(t7(e, T7MGEF, "t7fx") && !t7(e, T7MGEF, "t7end"));
+    // held it goes on; cast again, the one before ends and another begins, but not for what came in the same moment
+    osk_quest_magic_effect_applied(qs, ACHR_BOSS, OSK_PLAYER_REF, T7MGEF);
+    run(e, 2);
+    CHECK(!t7(e, T7MGEF, "t7end"));
+    osk_quest_magic_effect_anew(qs, ACHR_BOSS, T7MGEF);
+    osk_quest_magic_effect_applied(qs, ACHR_BOSS, OSK_PLAYER_REF, T7MGEF);
+    osk_quest_magic_effect_anew(qs, ACHR_BOSS, T7MGEF);
+    osk_quest_magic_effect_applied(qs, ACHR_BOSS, OSK_PLAYER_REF, T7MGEF);
+    run(e, 2);
+    CHECK(t7n(e, T7MGEF, 0, "t7end") && t7n(e, T7MGEF, 1, "t7fx") && !t7n(e, T7MGEF, 1, "t7end"));
+    CHECK(!t7n(e, T7MGEF, 2, "t7fx"));
     run(e, 60 * 11);
-    CHECK(t7(e, T7MGEF, "t7end"));
+    CHECK(t7n(e, T7MGEF, 1, "t7end"));
     // essential by script (ActorBase.SetEssential): goes down, gets up again
     CHECK(!(osk_quest_actor_protection(qs, ACHR_BOSS) & OSK_QACT_ESSENTIAL));
     u32 *k = osk_q_kv(qs, KV_BASEFLAG, NPC, 0, 1);
