@@ -176,3 +176,15 @@ paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/shar
 paired 2_|meshes/actors/canine/character assets wolf/skeleton.hkx|meshes/actors/sharedkillmoves/human&wolf/paired_2hmkillmovewolfb.hkx|meshes/actors/canine/animations/killmoves/2_2hmkillmovewolfb.hkx
 paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&wolf/paired_2hwkillmovewolfa.hkx|meshes/actors/character/animations/killmoves/2hwkillmovewolfa.hkx
 paired 2_|meshes/actors/canine/character assets wolf/skeleton.hkx|meshes/actors/sharedkillmoves/human&wolf/paired_2hwkillmovewolfa.hkx|meshes/actors/canine/animations/killmoves/2_2hwkillmovewolfa.hkx
+skeleton meshes/actors/dragon/character assets/skeleton.hkx
+project meshes/actors/dragon/character assets/skeleton.hkx DragonProject.txt meshes/actors/dragon
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&dragon/paired_1hmkillmovedragonrodeoslash.hkx|meshes/actors/character/animations/killmoves/1hmkillmovedragonrodeoslash.hkx
+paired 2_|meshes/actors/dragon/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&dragon/paired_1hmkillmovedragonrodeoslash.hkx|meshes/actors/dragon/animations/killmoves/2_1hmkillmovedragonrodeoslash.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&dragon/paired_1hmkillmovedragonrodeostabshort.hkx|meshes/actors/character/animations/killmoves/1hmkillmovedragonrodeostabshort.hkx
+paired 2_|meshes/actors/dragon/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&dragon/paired_1hmkillmovedragonrodeostabshort.hkx|meshes/actors/dragon/animations/killmoves/2_1hmkillmovedragonrodeostabshort.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&dragon/paired_2hmkillmovedragonslash.hkx|meshes/actors/character/animations/killmoves/2hmkillmovedragonslash.hkx
+paired 2_|meshes/actors/dragon/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&dragon/paired_2hmkillmovedragonslash.hkx|meshes/actors/dragon/animations/killmoves/2_2hmkillmovedragonslash.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&dragon/paired_2hwkillmovedragonrodeoslash.hkx|meshes/actors/character/animations/killmoves/2hwkillmovedragonrodeoslash.hkx
+paired 2_|meshes/actors/dragon/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&dragon/paired_2hwkillmovedragonrodeoslash.hkx|meshes/actors/dragon/animations/killmoves/2_2hwkillmovedragonrodeoslash.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&dragon/paired_2hwkillmovedragonslash.hkx|meshes/actors/character/animations/killmoves/2hwkillmovedragonslash.hkx
+paired 2_|meshes/actors/dragon/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&dragon/paired_2hwkillmovedragonslash.hkx|meshes/actors/dragon/animations/killmoves/2_2hwkillmovedragonslash.hkx

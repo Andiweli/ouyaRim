@@ -4894,7 +4894,7 @@ static int rag_begin_ex(Actor *a, int lay) { /* lay: it lay still (its pose is w
     if (!G.rag_data || !a->model_valid) return 0;
     if (S->set_flags & OSK_ASET_DRAGON) {
         /* a dragon goes limp only once it lies on the ground with its death played out */
-        if (a->dstate != DS_DEAD || a->combat_t < 3.f || !S->rag_n ||
+        if (a->dstate != DS_DEAD || (a->combat_t < 3.f && !(a->q_once && a->qi_slot >= 0)) || !S->rag_n || /* (or at the end of a finishing move) */
             S->skel.bone_count > OSK_RAGDOLL_BONES)
             return 0;
     }
@@ -5312,7 +5312,12 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
     }
     const AnimSet *S = &G.sets[a->set];
     OskSimActor *sm = sim_of(a);
-    if (S->set_flags & OSK_ASET_DRAGON) { /* T-CHARS4 */
+    if (S->set_flags & OSK_ASET_DRAGON && a->km_on && a->q_dir == 2 && !a->combat_dead) { /* its half of a finishing move */
+        d_stop(a);
+        a->d_clip_t += dt, a->d_clip_w = approach(a->d_clip_w, 0.f, dt * 4.f);
+        d_state(a, DS_GROUND);
+        for (int k = 0; k < 2; k++) a->lean[k] = approach(a->lean[k], 0.f, dt * 3.f);
+    } else if (S->set_flags & OSK_ASET_DRAGON) { /* T-CHARS4 */
         /* issue #18: a dragon its package flies does that and nothing else, unless the package lets it fight and there is
          * someone to fight. One told to fight on (Alduin over Helgen, once he had noticed the player) got neither: not the
          * dragon's fight, and not its flight either but the one on foot further down, which left it hanging in the air in
@@ -9920,6 +9925,8 @@ int osk_actors_in_killmove(u32 ref) {
 int osk_actors_can_pair(u32 ref) {
     const Actor *a = find_actor(ref);
     if (!a || a->combat_dead || a->km_on || a->rag || a->knocked_down || a->up_clip || a->swimming || a->hover > 0.f || a->furn_state || a->q_dir >= 2 || !a->model_valid) return 0;
+    if (G.sets[a->set].set_flags & OSK_ASET_DRAGON) /* down on its feet, and free to be taken */
+        return a->dstate == DS_GROUND || a->dstate == DS_GROUND_BREATH || a->dstate == DS_BITE || a->dstate == DS_WING || a->dstate == DS_TAIL;
     return a->bl_on || a->bl_st ? 2 : 1;
 }
 static const FurnClip *pair_clip(u32 ref, u64 key, int *state) {

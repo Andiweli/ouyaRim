@@ -3,16 +3,16 @@
  * The two stand as the clip has them, from the player's place; the one who dies is told what to play (OskActorDirective.pair) and
  * dies of an ordinary blow at the clip's KillActor. */
 
-enum { KM_PERSON = 0, KM_DRAUGR, KM_FALMER, KM_BEAR, KM_CENTURION, KM_HAGRAVEN, KM_SPRIGGAN, KM_SPIDER, KM_WOLF, KM_GIANT, KM_TROLL, KM_SABRECAT, KM_KINDS };
+enum { KM_PERSON = 0, KM_DRAUGR, KM_FALMER, KM_BEAR, KM_CENTURION, KM_HAGRAVEN, KM_SPRIGGAN, KM_SPIDER, KM_WOLF, KM_GIANT, KM_TROLL, KM_SABRECAT, KM_DRAGON, KM_KINDS };
 /* folder: whose skeleton; torso: the bone the cameras look at (its body part data) */
 static const struct { const char *folder, *torso; } kKmKind[KM_KINDS] = {
     {"character", "NPC Spine1 [Spn1]"}, {"draugr", "NPC Head [Head]"}, {"falmer", "NPC COM [COM ]"}, {"bear", "NPC Spine4"},
     {"dwarvensteamcenturion", "NPC Spine2 [Spn2]"}, {"hagraven", "NPC COM [COM ]"}, {"spriggan", "NPC Head [Head]"}, {"frostbitespider", "NPC Head [Head]"},
-    {"canine", "Canine_Head"}, {"giant", "NPC Spine1 [Spn1]"}, {"troll", "NPC Head [Head]"}, {"sabrecat", "Sabrecat_[pelv]"}};
+    {"canine", "Canine_Head"}, {"giant", "NPC Spine1 [Spn1]"}, {"troll", "NPC Head [Head]"}, {"sabrecat", "Sabrecat_[pelv]"}, {"dragon", "NPC Hub01"}};
 static const struct { u32 race; u8 kind; } kKmRace[] = {
     {0x00000D53u, KM_DRAUGR}, {0x000131F4u, KM_FALMER}, {0x000131E9u, KM_BEAR}, {0x000131E8u, KM_BEAR}, {0x000131E7u, KM_BEAR}, {0x000131F1u, KM_CENTURION},
     {0x000131FBu, KM_HAGRAVEN}, {0x00013204u, KM_SPRIGGAN}, {0x00053477u, KM_SPIDER}, {0x000131F8u, KM_SPIDER}, {0x0001320Au, KM_WOLF}, {0x000131F9u, KM_GIANT},
-    {0x00013205u, KM_TROLL}, {0x00013206u, KM_TROLL}, {0x00013200u, KM_SABRECAT}, {0x00013202u, KM_SABRECAT}};
+    {0x00013205u, KM_TROLL}, {0x00013206u, KM_TROLL}, {0x00013200u, KM_SABRECAT}, {0x00013202u, KM_SABRECAT}, {0x00012E82u, KM_DRAGON}};
 #define KYWD_NPC 0x00013794u
 #define KYWD_NO_DECAPITATE 0x00017420u
 #define KYWD_GHOST 0x000D205Eu
@@ -85,21 +85,28 @@ static const char *km_pick(const KmCase *k) {
         if (r == 6) return "2hwkillmove_sabrecata";
         if (r == 5) return km_chance(50.f) ? "2hmkillmove_sabrecata" : "2hmkillmove_sabrecatb";
         return blade ? km_chance(50.f) ? "1hmkillmovesabrecat" : "1hmkillmove_sabrecatshorta" : "1hmkillmove_sabrecatshortb";
+    case KM_DRAGON: /* up onto its head, but for the plain slashes */
+        if (r == 6) return km_chance(50.f) ? "2hwkillmovedragonrodeoslash" : "2hwkillmovedragonslash";
+        if (r == 5) return "2hmkillmovedragonslash";
+        return blade && km_chance(50.f) ? "1hmkillmovedragonrodeostabshort" : "1hmkillmovedragonrodeoslash";
     default: return NULL;
     }
 }
 
 /* ---- the cameras: CAMS and the CPTH tree PairedKillTest */
 enum { KC_ACT1R = 0, KC_ACT1L, KC_ACT2R, KC_ACT2L, KC_FACE_R, KC_FACE_L, KC_SIDE1R, KC_SIDE1L, KC_SIDE2R, KC_SIDE2L, KC_BACK1R, KC_BACK1L, KC_BACK2R, KC_BACK2L,
-       KC_NEAR_R, KC_NEAR_L, KC_NEAR_F, KC_FAR_R, KC_FAR_L, KC_FAR_F, KC_COUNT };
+       KC_NEAR_R, KC_NEAR_L, KC_NEAR_F, KC_FAR_R, KC_FAR_L, KC_FAR_F, KC_DR_AR, KC_DR_BR, KC_DR_CR, KC_DR_DR, KC_DR_AL, KC_DR_BL,
+       KC_DR_CL, KC_DR_DL, KC_DR_STAB, KC_COUNT };
 static const char *const kKmCam[KC_COUNT] = {
     "playeractioncam01r", "playeractioncam01l", "playeractioncam02r", "playeractioncam02l", "playerfacecam01r", "playerfacecam01l", "rsidecam01", "lsidecam01",
     "rsidecam02", "lsidecam02", "rsidebackcam01", "lsidebackcam01", "rsidebackcam02", "lsidebackcam02", "killcam_1hmkillmoveshortb", "killcam_leftsidecloseupa",
-    "killcam_frontsidecloseup", "killcam_rightsidefara", "killcam_leftsidefara", "killcam_frontsidefara"};
+    "killcam_frontsidecloseup", "killcam_rightsidefara", "killcam_leftsidefara", "killcam_frontsidefara",
+    "dragonkillcama01r", "dragonkillcamb01r", "dragonkillcamc01r", "dragonkillcamd01r", "dragonkillcama01l", "dragonkillcamb01l", "dragonkillcamc01l", "dragonkillcamd01l",
+    "killcam_dragonrodeostab"};
 /* It stands beside the player's torso and looks at his (own) or at the other's. The second and third begin when the blow has
- * landed. restarts: its own movement begins anew, else it goes on from the first shot's beginning. */
+ * landed. own 2: it stands by the other one's feet instead, turned as he is, and looks at the player. restarts: its own movement begins anew, else it goes on from the first shot's beginning. */
 typedef struct KmShot { u8 cam, own, restarts; f32 slow, max, min; } KmShot;
-typedef struct KmPath { KmShot s[3]; u8 n; } KmPath;
+typedef struct KmPath { KmShot s[4]; u8 n; } KmPath;
 #define KM_SLOW3(c, own1, re1, min1, slow, len, c3, re3, max3, min3) {{{c, own1, re1, 1.f, 6.f, min1}, {c, own1, 0, slow, len, len}, {c3, 0, re3, 1.f, max3, min3}}, 3}
 static const KmPath kKmPath[] = {
     KM_SLOW3(KC_ACT1R, 1, 1, .25f, .33f, 1.f, KC_SIDE1R, 0, 5.f, 1.25f),    /* PlayerActionShot01R */
@@ -117,10 +124,24 @@ static const KmPath kKmPath[] = {
     KM_SLOW3(KC_FAR_L, 0, 1, .1f, .4f, 1.5f, KC_FAR_L, 0, 6.f, 1.f),
     KM_SLOW3(KC_FAR_F, 0, 1, .1f, .4f, 1.5f, KC_FAR_F, 0, 6.f, 1.f),
     {{{KC_NEAR_F, 0, 1, 1.f, 6.f, .1f}}, 1},                                /* FailSafeCamera */
+    /* DragonCams (nothing is slowed): the short moves, those between, the long one; from the right and from the left */
+    {{{KC_DR_AR, 1, 1, 1.f, 10.f, 4.f}}, 1},
+    {{{KC_DR_AL, 1, 1, 1.f, 10.f, 4.f}}, 1},
+    {{{KC_DR_AR, 1, 1, 1.f, 4.f, 4.f}, {KC_DR_BR, 1, 1, 1.f, 3.75f, 3.75f}, {KC_DR_DR, 0, 1, 1.f, 10.f, 1.5f}}, 3},
+    {{{KC_DR_AL, 1, 1, 1.f, 4.f, 4.f}, {KC_DR_BL, 1, 1, 1.f, 3.75f, 3.75f}, {KC_DR_DL, 0, 1, 1.f, 10.f, 1.5f}}, 3},
+    {{{KC_DR_AR, 1, 1, 1.f, 4.f, 4.f}, {KC_DR_BR, 1, 1, 1.f, 3.75f, 3.75f}, {KC_DR_CR, 1, 1, 1.f, 3.75f, 3.75f}, {KC_DR_DR, 0, 1, 1.f, 10.f, 1.5f}}, 4},
+    {{{KC_DR_AL, 1, 1, 1.f, 4.f, 4.f}, {KC_DR_BL, 1, 1, 1.f, 3.75f, 3.75f}, {KC_DR_CL, 1, 1, 1.f, 3.75f, 3.75f}, {KC_DR_DL, 0, 1, 1.f, 10.f, 1.5f}}, 4},
+    {{{KC_DR_STAB, 2, 1, 1.f, 17.f, .1f}}, 1},                              /* KillCamDragon_RodeoStab */
 };
-enum { KP_ACT1R = 0, KP_ACT1L, KP_ACT2R, KP_ACT2L, KP_FACE_R, KP_FACE_L, KP_BACK_R, KP_BACK_L, KP_NEAR_R, KP_NEAR_L, KP_NEAR_F, KP_FAR_R, KP_FAR_L, KP_FAR_F, KP_SAFE };
-static u32 km_path(int kind, f32 right, f32 left, f32 front, f32 back) { /* how much room there is */
+enum { KP_ACT1R = 0, KP_ACT1L, KP_ACT2R, KP_ACT2L, KP_FACE_R, KP_FACE_L, KP_BACK_R, KP_BACK_L, KP_NEAR_R, KP_NEAR_L, KP_NEAR_F, KP_FAR_R, KP_FAR_L, KP_FAR_F, KP_SAFE, KP_DR_SHORT, KP_DR_MID = KP_DR_SHORT + 2,
+       KP_DR_LONG = KP_DR_MID + 2, KP_DR_SAFE = KP_DR_LONG + 2 };
+static u32 km_path(int kind, f32 len, f32 right, f32 left, f32 front, f32 back) { /* how much room there is */
     const int troll = kind == KM_TROLL;
+    if (kind == KM_DRAGON) { /* (bLongKillMove, bShortKillMove: which clip it is) */
+        const u32 path = len > 15.f ? KP_DR_LONG : len < 8.f ? KP_DR_SHORT : KP_DR_MID;
+        if (km_chance(70.f) && right > 300.f && left > 200.f && back > 120.f) return path;
+        return right > 200.f && left > 300.f && back > 120.f ? path + 1u : KP_DR_SAFE;
+    }
     if (!troll && km_chance(16.f) && back >= 250.f) {
         if (left >= 150.f) return KP_BACK_L;
         if (right >= 150.f) return KP_BACK_R;
@@ -215,7 +236,7 @@ static int km_case(u32 i, KmCase *k) {
     const OskCombatant *c = osk_combatant_get(ref);
     OskActorHeard o;
     memset(k, 0, sizeof *k);
-    if (!qs || !c || (c->flags & (OSK_CBT_F_DEAD | OSK_CBT_F_ESSENTIAL)) || CB.cap_dragon[i] || cb_rides(ref) || osk_combat_brawl_with(&s_brawl, ref) || !osk_actors_heard(ref, &o)) return 0;
+    if (!qs || !c || (c->flags & (OSK_CBT_F_DEAD | OSK_CBT_F_ESSENTIAL)) || cb_rides(ref) || osk_combat_brawl_with(&s_brawl, ref) || !osk_actors_heard(ref, &o)) return 0;
     const int can = osk_actors_can_pair(ref);
     const int right = CB.weapon_anim;
     if (!can || right < 0 || right > 6 || (!right && !CB.pc.fists)) return 0;
@@ -299,7 +320,7 @@ static void km_tell(int release) { /* what the other one does now */
     } else if (!release) {
         f32 x, y;
         km_turn(KM.h, KM.place[0], KM.place[1], &x, &y);
-        d.kind = 2, d.once = 1, d.afoot = 1, d.ease = 0.25f, d.idle_clip = KM.clip_v, d.t = KM.t, d.beheaded = KM.head_off;
+        d.kind = 2, d.once = 1, d.afoot = 1, d.ease = KM.kind == KM_DRAGON ? 0.5f : 0.25f, d.idle_clip = KM.clip_v, d.t = KM.t, d.beheaded = KM.head_off;
         d.anchor[0] = KM.at[0] + x, d.anchor[1] = KM.at[1] + y, d.anchor[2] = KM.at[2] + KM.place[2];
         d.anchor_rot[2] = d.heading = KM.h - KM.place[3];
         memcpy(d.goal, d.anchor, sizeof d.goal);
@@ -320,7 +341,8 @@ static int km_begin(void) {
     const f32 *p = A.player.pos, *q = CB.caps[i].feet;
     const f32 dx = q[0] - p[0], dy = q[1] - p[1], dist = sqrtf(dx * dx + dy * dy);
     if (fabsf(q[2] - p[2]) > KM_HEIGHT) return km_not(3);
-    if (dist > osk_pcombat_reach(&CB.pc, &CB.gmst) + CB.caps[i].radius) return km_not(5);
+    /* (a dragon is met at its head, as far from its middle as the clip has the two) */
+    if (dist > osk_pcombat_reach(&CB.pc, &CB.gmst) + (k.kind == KM_DRAGON ? hypotf(KM.place[0], KM.place[1]) : CB.caps[i].radius)) return km_not(5);
     if (!cb_in_strike_angle((u32)i, 0)) return km_not(6);
     if (!km_would_kill((u32)i, c)) return km_not(7);
     const f32 h = atan2f(dx, dy) - atan2f(KM.place[0], KM.place[1]);
@@ -335,7 +357,7 @@ static int km_begin(void) {
     f32 room[4]; /* right, left, ahead, behind */
     static const f32 way[4] = {1.5707963f, -1.5707963f, 0.f, 3.1415927f};
     for (int n = 0; n < 4; n++) room[n] = km_room(p, h + way[n]);
-    KM.path = (u8)(s_km_test.path >= 0 ? s_km_test.path : (int)km_path(k.kind, room[0], room[1], room[2], room[3]));
+    KM.path = (u8)(s_km_test.path >= 0 ? s_km_test.path : (int)km_path(k.kind, KM.len, room[0], room[1], room[2], room[3]));
     KM.own_eyes = A.camera.mode == OSK_CAMERA_FIRST;
     if (KM.own_eyes) A.camera.mode = OSK_CAMERA_THIRD, A.camera.distance = 20.f;
     CB.pc.action = OSK_BODY_ACT_NONE, CB.pc.action_t = 0.f, CB.pc.driven = 0;
@@ -533,7 +555,7 @@ static int kf_begin(void) {
     f32 room[4];
     static const f32 way[4] = {1.5707963f, -1.5707963f, 0.f, 3.1415927f};
     for (int n = 0; n < 4; n++) room[n] = km_room(q, h + way[n]);
-    KM.path = (u8)(s_km_test.path >= 0 ? s_km_test.path : (int)km_path(KM_PERSON, room[0], room[1], room[2], room[3]));
+    KM.path = (u8)(s_km_test.path >= 0 ? s_km_test.path : (int)km_path(KM_PERSON, KM.len, room[0], room[1], room[2], room[3]));
     KM.own_eyes = A.camera.mode == OSK_CAMERA_FIRST;
     if (KM.own_eyes) A.camera.mode = OSK_CAMERA_THIRD, A.camera.distance = 20.f;
     CB.pc.action = OSK_BODY_ACT_NONE, CB.pc.action_t = 0.f, CB.pc.driven = 0;
@@ -652,7 +674,12 @@ static void km_camera(f32 dt) {
     me[0] = A.player.pos[0] + x, me[1] = A.player.pos[1] + y, me[2] = A.player.pos[2] + b[11] * k;
     memcpy(to, me, sizeof to);
     if (!s->own && osk_actors_node_xform(KM.ref, osk_anim_name_hash(kKmKind[KM.kind].torso), b)) to[0] = b[3], to[1] = b[7], to[2] = b[11];
-    shot_aim(kKmCam[s->cam], s->restarts ? KM.shot_t : KM.path_t, me, to, h);
+    f32 turn = h;
+    if (s->own == 2) {
+        km_turn(KM.h, KM.place[0], KM.place[1], &x, &y);
+        me[0] = KM.at[0] + x, me[1] = KM.at[1] + y, me[2] = KM.at[2] + KM.place[2], turn = KM.h - KM.place[3];
+    }
+    shot_aim(kKmCam[s->cam], s->restarts ? KM.shot_t : KM.path_t, me, to, turn);
 }
 
 /* ---- the player's death, as the game shows it (camera paths under PlayerDeath: cameras/playerdeathcam01 .. 03): the view leaves

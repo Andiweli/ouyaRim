@@ -86,6 +86,41 @@ void ig_finish(const std::string &data) { // 30
         ig_console("killall"), ig_idle(60);
     }
     osk_app_finish_with("-", -1);
+    { // a dragon, down on its feet: up onto its head, and its soul is his as ever
+        ig_stand(kAt, 0.f), ig_idle(5);
+        const f32 p[3] = {kAt.x, kAt.y + 900.f, kAt.z + 40.f};
+        const s32 souls = (s32)osk_app_dragon_souls();
+        ig_console("player.restoreav health 10000"), ig_console("tgm");
+        r = osk_quest_spawn(ig_qs(), 0x0001CA03u, p, 3.14159f, 0);
+        ig_until(300, [&] { OskActorState s; return osk_combatant_get(r) && osk_actors_get_loaded(r, &s); });
+        for (int n = 0; n < 40 && !osk_app_finishing(); n++) {
+            OskActorState s;
+            osk_actors_dragon_rend(r, 60.f);
+            if (!ig_until(600, [&] { return osk_actors_can_pair(r) == 1; }) || !osk_actors_get_loaded(r, &s) || s.dead) continue;
+            const f32 side = s.heading + (f32)(n % 5 - 2) * 0.4f; // (on a level with it: the move is for no more than 35 up or down)
+            ig_stand(IgV3{s.pos[0] + std::sin(side) * 420.f, s.pos[1] + std::cos(side) * 420.f, s.pos[2] + 10.f}, side + 3.14159265f);
+            ig_idle(20);
+            if (std::fabs(ig_player().z - s.pos[2]) < 34.f && osk_actors_can_pair(r)) ig_hold(OSK_BTN_R, 1), ig_idle(8);
+        }
+        const bool on = osk_app_finishing() != 0;
+        IG_CHECK(on, "a dragon: a finishing move begins");
+        int frames = 0;
+        OskActorState s{};
+        f32 most = 0.f, high = 0.f, at[3];
+        while (osk_app_finishing() && frames++ < 1500) {
+            ig_idle(1);
+            if (osk_actors_get_loaded(r, &s) && frames > 30 && !s.dead) most = std::fmax(most, std::fabs(std::hypot(s.pos[0] - ig_player().x, s.pos[1] - ig_player().y) - 394.f));
+            if (osk_body_bone_pos("NPC Spine1 [Spn1]", at)) high = std::fmax(high, at[2] - ig_player().z);
+        }
+        IG_CHECK(on && !osk_app_finishing() && most < 12.f, "it is over after %.1f s, and it kept still (%.0f)", (double)((f32)frames * IG_DT), (double)most);
+        IG_CHECK(ig_health(r) <= 0.f && osk_actors_get_loaded(r, &s) && s.dead, "it is dead of it (he was %.0f high)", (double)high);
+        const bool soul = ig_until(1800, [&] { return (s32)osk_app_dragon_souls() > souls; }) != 0;
+        IG_CHECK(soul, "its soul is his (%d, %d before)", (int)osk_app_dragon_souls(), (int)souls);
+        const IgV3 from = ig_player();
+        ig_hold(0, 30, 0.f, -1.f);
+        IG_CHECK(ig_dist(from, ig_player()) > 30.f, "he walks again");
+        ig_console("tgm"), ig_console("killall"), ig_idle(60);
+    }
     { // whoever dies while speaking to the player speaks no more, and the player is free
         ig_lower(), ig_idle(30);
         const u32 trader = 0x0001A672u; // Belethor

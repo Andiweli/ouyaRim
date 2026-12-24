@@ -353,12 +353,20 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             sscanf(a, "%47s %d", move, &cam);
             osk_app_finish_with(move, cam);
         } else if (!strcmp(cmd, "strike")) { /* goes up to the nearest living one and strikes, until a finishing move begins */
-            if (osk_app_finishing() || SC.waited > 12.f) printf("script: %s\n", osk_app_finishing() ? "struck" : "NO finishing move");
+            if (osk_app_finishing() || (SC.waited > (living_body(F->player_pos).dragon ? 60.f : 12.f))) printf("script: %s\n", osk_app_finishing() ? "struck" : "NO finishing move");
             else {
                 const f32 t = fmodf(SC.waited, 1.f);
                 const OskActorState him = living_body(F->player_pos);
                 const f32 far = him.ref_id ? hypotf(F->player_pos[0] - him.pos[0], F->player_pos[1] - him.pos[1]) : 0.f;
-                if (him.ref_id && t < dt && far > 125.f) {
+                if (him.ref_id && him.dragon) { /* down with it, and to its head */
+                    osk_actors_dragon_rend(him.ref_id, 60.f);
+                    const int down = osk_actors_can_pair(him.ref_id);
+                    if (t < dt && down) {
+                        const f32 at[3] = {him.pos[0] + sinf(him.heading) * 420.f, him.pos[1] + cosf(him.heading) * 420.f, him.pos[2] + 10.f};
+                        osk_app_teleport(at, him.heading + 3.14159265f);
+                    }
+                    if (down && far < 500.f && t >= 0.8f && t < 0.8f + dt) SC.press = OSK_BTN_R;
+                } else if (him.ref_id && t < dt && far > 125.f) {
                     const f32 w = atan2f(F->player_pos[0] - him.pos[0], F->player_pos[1] - him.pos[1]);
                     osk_app_teleport((f32[3]){him.pos[0] + sinf(w) * 95.f, him.pos[1] + cosf(w) * 95.f, him.pos[2] + 10.f}, w + 3.14159265f);
                 } else if (him.ref_id && t < 0.4f) osk_app_test_aim((f32[3]){him.pos[0], him.pos[1], him.pos[2] + 60.f});

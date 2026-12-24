@@ -622,6 +622,7 @@ class Converter:
         cams += [s + c for s in "rl" for c in ("sidecam01", "sidecam02", "sidebackcam01", "sidebackcam02")]
         cams += ["killcam_frontsidecloseup", "killcam_frontsidefara", "killcam_leftsidecloseupa", "killcam_leftsidefara",
                  "killcam_rightsidefara", "killcam_1hmkillmoveshortb"]
+        cams += ["dragonkillcam" + a + "01" + b for a in "abcd" for b in "rl"] + ["killcam_dragonrodeostab"]
         cams += ["playerdeathcam01", "playerdeathcam02", "playerdeathcam03"] # (the player's own death)
         self.run(self.t("osk-anim"), "killcam", self.data + "/Skyrim - Meshes.bsa", S + "/cams.osk", *cams)
         merge_paks(self.o("killmoves.osk.tmp"), [S + "/clips.osk", S + "/cams.osk"])
