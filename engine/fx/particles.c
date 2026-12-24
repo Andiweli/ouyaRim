@@ -489,13 +489,19 @@ static void stands(u32 emitter, int carried, const f32 world[12], f32 out[12]) {
     }
 }
 
+/* What a clip does to the emitter's place (OSK_PSYS_DRIVE_X.., _TURN), then where its model stands. */
+static void clip_place(const Slot *s, f32 out[12]) {
+    const f32 *t = &s->own[OSK_PSYS_DRIVE_TURN], *x = &s->own[OSK_PSYS_DRIVE_X];
+    const f32 by[12] = {t[0], t[1], t[2], x[0], t[3], t[4], t[5], x[1], t[6], t[7], t[8], x[2]};
+    m34_mul(out, s->W, by);
+}
 /* The emitter and its forces where its model stands now (s->W). */
 static void emitter_place(Slot *s) {
     const OskPsysEmitter *e = &P.em[s->emitter];
-    f32 off[3];
-    m34_dir(s->W, &s->own[OSK_PSYS_DRIVE_X], off);
-    m34_mul(s->E, s->W, e->xform);
-    for (int k = 0; k < 3; k++) s->E[k * 4 + 3] += off[k] + s->ride[k];
+    f32 at[12];
+    if (s->ndrive) clip_place(s, at);
+    m34_mul(s->E, s->ndrive ? at : s->W, e->xform);
+    for (int k = 0; k < 3; k++) s->E[k * 4 + 3] += s->ride[k];
     const int world = (e->flags & OSK_PSYS_F_GRAVITY_WORLD) != 0;
     if (world) memcpy(s->grav, e->gravity, sizeof s->grav);
     else m34_dir(s->W, e->gravity, s->grav);
@@ -645,6 +651,7 @@ static f32 swarm(const Slot *s, const OskPsysEmitter *e) {
 static void own_reset(Slot *s) {
     const OskPsysEmitter *e = &P.em[s->emitter];
     memset(s->own, 0, sizeof s->own);
+    s->own[OSK_PSYS_DRIVE_TURN] = s->own[OSK_PSYS_DRIVE_TURN + 4] = s->own[OSK_PSYS_DRIVE_TURN + 8] = 1.f;
     s->own[OSK_PSYS_DRIVE_SPEED] = e->speed, s->own[OSK_PSYS_DRIVE_RADIUS] = e->radius, s->own[OSK_PSYS_DRIVE_LIFE] = e->life;
     if (!P.more) return;
     for (u32 i = more_first(P.force, P.more->force_count, sizeof *P.force, s->emitter), n = 0; n < FORCES && i < P.more->force_count && P.force[i].emitter == s->emitter; i++, n++)
@@ -864,12 +871,9 @@ static void spawn(Slot *s, const OskPsysEmitter *e, Particle *q) {
     }
     if (e->shape == OSK_PSYS_SHAPE_MESH && e->point_count) {
         const f32 *pt = P.points + 4u * (e->point_first + rng_u32(r) % e->point_count);
-        m34_point(s->W, pt, q->p);
-        if (s->ndrive) {
-            f32 off[3];
-            m34_dir(s->W, &s->own[OSK_PSYS_DRIVE_X], off);
-            for (int k = 0; k < 3; k++) q->p[k] += off[k];
-        }
+        f32 at[12];
+        if (s->ndrive) clip_place(s, at);
+        m34_point(s->ndrive ? at : s->W, pt, q->p);
         for (int k = 0; k < 3; k++) q->p[k] += s->ride[k];
         if (e->flags & OSK_PSYS_F_NORMALS) memcpy(normal, &pt[3], sizeof normal);
     } else {
@@ -1242,6 +1246,7 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
     u32 ni = 0, seen = 0;
     /* fill budget (the last frame's decision): only `keep` of a blended material's particles is drawn, each one denser */
     const MatMesh *mm = &P.mm[e->material];
+    const int by_palette = (P.mats[e->material].flags & OSK_MAT_PALETTE_COLOR) != 0;
     const f32 fewer = s->fx && s->additive && !s->trail && mm->fx_frame && mm->fx_frame + 1 == P.frame ? mm->fx_keep : 1.f;
     const f32 keep = fewer < 1.f ? fewer : s->additive || s->fx || P.cfg.fill_budget_px <= 0.f ? 1.f : (mm->budget_frame + 1 == P.frame ? mm->scale : 0.f);
     int step = 0;
@@ -1321,8 +1326,8 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
             if (keep < 1.f) {
                 const f32 u = (f32)q->id * (1.f / 65536.f);
                 show = u < keep ? clampf((keep - u) / (0.2f * keep), 0.f, 1.f) : 0.f;
-                if (show > 0.f && s->additive) { /* the light of those left out, as far as a colour goes */
-                    const f32 most = fmaxf(c[0], fmaxf(c[1], c[2])), g = fminf(1.f / keep, 1.f / fmaxf(most, 1.f / 255.f));
+                if (show > 0.f && s->additive) { /* the light of those left out, as far as a colour goes (a palette's row is none) */
+                    const f32 most = fmaxf(c[0], fmaxf(c[1], c[2])), g = by_palette ? 1.f : fminf(1.f / keep, 1.f / fmaxf(most, 1.f / 255.f));
                     if (g > 1.f) c[0] *= g, c[1] *= g, c[2] *= g;
                     c[3] *= show;
                 } else if (show > 0.f) {
@@ -2153,6 +2158,10 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
         it->submesh = 0;
         it->pass = OSK_PASS_TRANSLUCENT;
         it->world = NULL;
+        if (b->additive && b->fx && fx_fit && b->share < 0.95f && (P.mats[b->material].flags & OSK_MAT_PALETTE_COLOR)) { /* the light of those left out */
+            f32 *w = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
+            if (w) memset(w, 0, 12 * sizeof(f32)), w[0] = fminf(1.f / b->share, 4.f), w[5] = w[10] = 1.f, it->world = w;
+        }
         it->particles = pd;
         added++;
         px += b->est_px;

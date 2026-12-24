@@ -231,8 +231,9 @@ OSK_STATIC_ASSERT(sizeof(OskPsysClip) == 32, "OskPsysClip size");
 
 enum { /* OskPsysDrive.what */
     OSK_PSYS_DRIVE_SPEED = 0, OSK_PSYS_DRIVE_RADIUS, OSK_PSYS_DRIVE_LIFE, /* as OskPsysEmitter's */
-    OSK_PSYS_DRIVE_X, OSK_PSYS_DRIVE_Y, OSK_PSYS_DRIVE_Z,                  /* how far it is from its place (mesh space) */
-    OSK_PSYS_DRIVE_FORCE                                                   /* strength of its force number what - this */
+    OSK_PSYS_DRIVE_X, OSK_PSYS_DRIVE_Y, OSK_PSYS_DRIVE_Z,                  /* how its place moves (mesh space): p' = TURN p + XYZ, */
+    OSK_PSYS_DRIVE_TURN,                                                   /* nine, by row: turned and grown; not driven: not at all */
+    OSK_PSYS_DRIVE_FORCE = OSK_PSYS_DRIVE_TURN + 9                                                   /* strength of its force number what - this */
 };
 typedef struct OskPsysDrive { /* ascending emitter; every (emitter, name) has a clip, whose time it is on */
     u32 emitter, name;

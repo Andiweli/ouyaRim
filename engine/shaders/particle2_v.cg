@@ -31,5 +31,8 @@ void main(float3 aPos, float4 iPos, half4 iColor, float2 iRot, float4 iUV,
     osk_effect2_add(pcol, lit, cpos, vMul);
 #else
     osk_effect2(pcol, lit, cpos, vMul, vAdd);
+#ifdef OSK_FIT
+    vMul.rgb *= (half)uModel[0].x, vAdd *= (half)uModel[0].x; /* how much brighter this draw is (draw.h OskParticleDraw) */
+#endif
 #endif
 }

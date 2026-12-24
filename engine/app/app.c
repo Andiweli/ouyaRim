@@ -14484,6 +14484,10 @@ u32 osk_app_test_swim(f32 *depth) {
 }
 void osk_app_test_view(int person) { A.camera.mode = person == 1 ? OSK_CAMERA_FIRST : OSK_CAMERA_THIRD; }
 void osk_app_test_die(void) { osk_app_set_bot(0), s_immortal = 0, osk_pcombat_kill(&CB.pc); } /* the test player dies as a player does */
+int osk_app_test_explode(u32 expl, f32 ahead, f32 up) {
+    const f32 yaw = A.camera.yaw, at[3] = {A.player.pos[0] + sinf(yaw) * ahead, A.player.pos[1] + cosf(yaw) * ahead, A.player.pos[2] + up};
+    return script_explode(expl, at, 0);
+}
 #define WATCH_FRAMES 45u
 void osk_app_watch(u32 ref, f32 every) { memset(&WATCH, 0, sizeof WATCH), WATCH.ref = ref, WATCH.every = every; }
 static int mq_shot_due(void);

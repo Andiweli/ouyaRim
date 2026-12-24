@@ -227,7 +227,7 @@ struct NifParticleSystem {
         NifShaderAnim speed, radius, life;         // of the emitter
         std::map<std::string, NifShaderAnim> pull; // by gravity modifier: its strength
         std::map<std::string, std::vector<std::pair<f32, u8>>> works; // by modifier: from when on it works (1) or not
-        std::vector<std::array<f32, 4>> place;     // time and how far the emitter's node is from where it rests (psys_places)
+        std::vector<std::array<f32, 13>> place;    // time and what takes the emitter's node from where it rests to where it is (psys_places)
         bool place_out = false;                    // `place` is in the space of the model it is an add-on of
         std::vector<std::pair<f32, u8>> seen;      // the system itself shown (1) or not
         u32 seq_cycle = 2;                         // the sequence's own timing (psys_places): for place and seen

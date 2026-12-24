@@ -117,37 +117,64 @@ static void psys_clips(const NifParticleSystem &ps, f32 rate, f32 sys_scale, con
             }
             if (!k.empty()) r.push_back({what, k});
         }
-        static const f32 kThere[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
-        const f32 *to = c.place_out ? kThere : place;
-        for (int k = 0; !c.place.empty() && k < 3; k++) {
-            std::vector<std::array<f32, 2>> v; // straight lines through what is there, 0.05 off at most
+        // where the emitter goes, in the space of the mesh: place x (what moves it in the model) x place's inverse
+        const size_t np = c.place.size();
+        std::vector<std::array<f32, 12>> by(np);
+        f32 far = std::fabs(out.e.xform[3]) + std::fabs(out.e.xform[7]) + std::fabs(out.e.xform[11]) + out.e.dims[0] + out.e.dims[1] + out.e.dims[2];
+        for (size_t i = 0; i + 3 < out.points.size(); i += 4) far = std::max(far, len3(&out.points[i]));
+        for (size_t i = 0; i < np; i++) {
+            for (int k = 0; k < 12; k++) by[i][(size_t)k] = c.place[i][(size_t)k + 1];
+            if (c.place_out) continue;
+            const f32 *m = by[i].data();
+            const f32 s2 = place[0] * place[0] + place[4] * place[4] + place[8] * place[8];
+            f32 t[12];
+            for (int r2 = 0; r2 < 3; r2++) { // (place turns and has one scale)
+                for (int k = 0; k < 4; k++) t[r2 * 4 + k] = place[r2 * 4] * m[k] + place[r2 * 4 + 1] * m[4 + k] + place[r2 * 4 + 2] * m[8 + k];
+                t[r2 * 4 + 3] += place[r2 * 4 + 3];
+            }
+            for (int r2 = 0; r2 < 3; r2++) {
+                for (int k = 0; k < 3; k++)
+                    by[i][(size_t)(r2 * 4 + k)] = (t[r2 * 4] * place[k * 4] + t[r2 * 4 + 1] * place[k * 4 + 1] + t[r2 * 4 + 2] * place[k * 4 + 2]) / std::max(s2, 1e-9f);
+                f32 o = t[r2 * 4 + 3];
+                for (int k = 0; k < 3; k++) o -= by[i][(size_t)(r2 * 4 + k)] * place[k * 4 + 3];
+                by[i][(size_t)(r2 * 4 + 3)] = o;
+            }
+        }
+        for (int k = 0; np && k < 12; k++) {
+            const bool turn = k % 4 != 3;
+            const f32 rest = turn && k % 5 == 0 ? 1.f : 0.f;
+            const f32 fine = turn ? 0.25f / std::min(std::max(far, 5.f), 500.f) : 0.1f;
+            std::vector<std::array<f32, 2>> v; // straight lines through what is there, so much off at most
             size_t from = 0;
-            auto at = [&](size_t i) { const f32 *p = &c.place[i][1]; return to[k * 4] * p[0] + to[k * 4 + 1] * p[1] + to[k * 4 + 2] * p[2]; };
+            auto at = [&](size_t i) { return by[i][(size_t)k]; };
             v.push_back({c.place[0][0], at(0)});
-            for (size_t i = 2; i < c.place.size(); i++) {
+            for (size_t i = 2; i < np; i++) {
                 bool fits = true;
                 for (size_t j = from + 1; j < i && fits; j++) {
                     const f32 u = (f32)(j - from) / (f32)(i - from);
-                    fits = std::fabs(at(from) + (at(i) - at(from)) * u - at(j)) < 0.05f;
+                    fits = std::fabs(at(from) + (at(i) - at(from)) * u - at(j)) < fine;
                 }
                 if (!fits) from = i - 1, v.push_back({c.place[from][0], at(from)});
             }
-            v.push_back({c.place.back()[0], at(c.place.size() - 1)});
-            bool zero = true;
-            for (const auto &x : v) zero &= std::fabs(x[1]) < 0.05f;
-            if (!zero && v.size() < 200) r.push_back({(u8)(OSK_PSYS_DRIVE_X + k), v});
+            v.push_back({c.place.back()[0], at(np - 1)});
+            bool still = true;
+            for (const auto &x : v) still &= std::fabs(x[1] - rest) < fine;
+            const u32 what = turn ? OSK_PSYS_DRIVE_TURN + (u32)(k / 4 * 3 + k % 4) : OSK_PSYS_DRIVE_X + (u32)(k / 4);
+            if (!still && v.size() < 200) r.push_back({(u8)what, v});
+            else if (!still) printf("particles: %s: its emitter's way takes %zu keys: left where it rests\n", ps.name.c_str(), v.size());
         }
         return r;
     };
     auto own_of = [&](u32 what) {
         return what == OSK_PSYS_DRIVE_SPEED ? out.e.speed : what == OSK_PSYS_DRIVE_RADIUS ? out.e.radius : what == OSK_PSYS_DRIVE_LIFE ? out.e.life
-             : what >= OSK_PSYS_DRIVE_FORCE ? out.forces[what - OSK_PSYS_DRIVE_FORCE].strength : 0.f;
+             : what >= OSK_PSYS_DRIVE_FORCE ? out.forces[what - OSK_PSYS_DRIVE_FORCE].strength
+             : what >= OSK_PSYS_DRIVE_TURN && !((what - OSK_PSYS_DRIVE_TURN) % 4u) ? 1.f : 0.f;
     };
     std::set<u32> driven;
     for (const auto &c : ps.clips)
         for (const auto &d : drives_of(c))
             for (const auto &k : d.keys)
-                if (std::fabs(k[1] - own_of(d.what)) > 0.005f + 0.01f * std::fabs(own_of(d.what))) driven.insert(d.what);
+                if (std::fabs(k[1] - own_of(d.what)) > (d.what >= OSK_PSYS_DRIVE_TURN && d.what < OSK_PSYS_DRIVE_FORCE ? 0.f : 0.005f + 0.01f * std::fabs(own_of(d.what)))) driven.insert(d.what);
     bool light = false, births = false;
     const f32 rest = ps.mat.effect_emissive[3];
     for (const auto &c : ps.clips) {

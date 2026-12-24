@@ -1767,6 +1767,7 @@ u32 app_magic_dispel(u32 ref, u32 spell) {
     }
     return n;
 }
+static void explodes(const OskMagicSpell *s, const f32 at[3], const f32 dir[3], u32 caster);
 static u32 script_apply(u32 caster, const OskMagicSpell *s, u32 target, AppMagicHitFn hit, int silent) {
     const AppMagicHitFn on_hit = M.on_hit;
     f32 pos[3] = {0.f, 0.f, 0.f};
@@ -1779,7 +1780,10 @@ static u32 script_apply(u32 caster, const OskMagicSpell *s, u32 target, AppMagic
     u32 n;
     if (s->delivery == OSK_DELIVERY_SELF && s->cast_type != OSK_CAST_CONCENTRATION && by == actor_id(target)) /* (with those round him it reaches) */
         n = (u32)osk_magic_thing_cast(&M.m, s, by, pos, dir, 0.f);
-    else n = osk_magic_apply_spell_from(&M.m, s, by, actor_id(target), 1.f, pos, dir, 1);
+    else {
+        n = osk_magic_apply_spell_from(&M.m, s, by, actor_id(target), 1.f, pos, dir, 1);
+        if (s->expl_own && s->delivery == OSK_DELIVERY_CONTACT && !silent) explodes(s, pos, (const f32[3]){0.f, 0.f, -1.f}, by); /* a giant's stomp: at whom it strikes (0x661600) */
+    }
     M.silent = 0;
     M.on_hit = on_hit;
     return n;

@@ -301,6 +301,11 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             const f32 p[3] = {F->player_pos[0], F->player_pos[1] + 150.f, F->player_pos[2]};
             printf("script: cast %08x: %d effects\n", q, app_magic_cast_now(q, p));
         }
+        else if (!strcmp(cmd, "explode")) { /* EXPL AHEAD [UP] */
+            v[0] = 400.f;
+            sscanf(a, "%x %f %f", &q, &v[0], &v[1]);
+            printf("script: explosion %08x: %s\n", q, osk_app_test_explode(q, v[0], v[1]) ? "goes off" : "no such record");
+        }
         else if (!strcmp(cmd, "hurt")) { char t[64]; snprintf(t, sizeof t, "player.modav health -%s", a); osk_console_exec(t); }
         else if (!strcmp(cmd, "console")) osk_console_exec(a);
         else if (!strcmp(cmd, "bot")) osk_app_set_bot(atoi(a));

@@ -46,14 +46,16 @@ struct Chain {
         };
         walk(0, "", true);
     }
-    // The rigid body of a collision object when it is debris that goes where it is thrown (layers 19, 20), else -1.
+    // The rigid body of a collision object when it is debris that goes where it is thrown (layers 19, 20; an explosion's also 4), else -1.
     static s32 loose(const File &f, s32 collision) {
         const NifBlockTable &t = f.nif.blocks;
         if (!t.valid(collision) || t.type(collision) != "bhkCollisionObject" || t.sizes[(size_t)collision] < 10) return -1;
         const s32 b = (s32)rd32(f.block(collision) + 6);
         if (!t.valid(b) || t.type(b).compare(0, 12, "bhkRigidBody") || t.sizes[(size_t)b] < 212) return -1;
         const u8 layer = f.block(b)[4];
-        return (layer == 19 || layer == 20) && rdf(f.block(b) + 45 * 4) > 0.f ? b : -1;
+        Sequence area;
+        std::string no;
+        return (layer == 19 || layer == 20 || (layer == 4 && f.sequence("SpecialIdle_AreaEffect", area, no))) && rdf(f.block(b) + 45 * 4) > 0.f ? b : -1;
     }
     // The ball `name` rides on, numbered by `known` (their blocks).
     NifBall ball(const File &f, const std::string &name, std::vector<s32> &known) const {
@@ -76,6 +78,10 @@ struct Chain {
                     far2 = std::max(far2, x * x + y * y + z * z);
                 }
                 r.radius += std::sqrt(far2) * kUnits;
+            } else if (f.nif.blocks.type(sh) == "bhkBoxShape" && e - q >= 28) { // (shards: its middle side, or they would hover)
+                f32 half[3] = {rdf(q + 16), rdf(q + 20), rdf(q + 24)};
+                std::sort(half, half + 3);
+                r.radius += half[1] * kUnits;
             } else if (f.nif.blocks.type(sh) != "bhkSphereShape") return r;
             size_t k = 0;
             while (k < known.size() && known[k] != b) k++;
@@ -163,13 +169,20 @@ inline void psys_places(const std::vector<u8> &d, NifFile &nif) {
         const int n = std::min(600, (int)std::ceil((q.stop - q.start) * 30.f) + 1);
         const M rest = c.world(node, nullptr, 0);
         bool moves = false, hides = false;
-        std::vector<std::array<f32, 4>> place;
+        std::vector<std::array<f32, 13>> place;
+        const double grown = rest[0] * rest[0] + rest[4] * rest[4] + rest[8] * rest[8];
+        const M back = grown > 1e-9 ? inverse(rest) : M{1, 0, 0, -rest[3], 0, 1, 0, -rest[7], 0, 0, 1, -rest[11]};
         std::vector<std::pair<f32, u8>> seen;
         for (int i = 0; i < n; i++) {
             const f32 t = n > 1 ? q.start + (q.stop - q.start) * (f32)i / (f32)(n - 1) : q.start;
             const M w = c.world(node, &q, t);
-            place.push_back({t, (f32)(w[3] - rest[3]), (f32)(w[7] - rest[7]), (f32)(w[11] - rest[11])});
-            for (int k = 1; k < 4; k++) moves |= std::fabs(place.back()[(size_t)k]) > 0.05f;
+            const M by = grown > 1e-9 ? mul(w, back) : M{1, 0, 0, w[3] - rest[3], 0, 1, 0, w[7] - rest[7], 0, 0, 1, w[11] - rest[11]};
+            std::array<f32, 13> at{t};
+            for (int k = 0; k < 12; k++) {
+                at[(size_t)k + 1] = (f32)by[(size_t)k];
+                moves |= k % 4 == 3 ? std::fabs(w[(size_t)k] - rest[(size_t)k]) > 0.05 : std::fabs(by[(size_t)k] - (k % 5 ? 0. : 1.)) > 0.01;
+            }
+            place.push_back(at);
             const u8 on = c.shown(drawn, q, t);
             hides |= !on;
             if (seen.empty() || seen.back().second != on) seen.emplace_back(t, on);
