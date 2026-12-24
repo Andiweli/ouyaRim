@@ -71,6 +71,7 @@ static const Step k_steps[] = {
     {"@15280", 0, 0, OSK_SIDE_USE, 0x10F60Eu, 0, 3}, {"@15280", 0, 0, OSK_SIDE_WAIT, 0xAB687u, 0, -3}, {"@15280", 0, 0, OSK_SIDE_USE, 0x10F60Eu, 0, 3}, {"@15280", 0, 0, OSK_SIDE_WAIT, 0xAB687u, 0, -3}, 
     {"@15280", 0, 0, OSK_SIDE_USE, 0x10F60Eu, 0, 3}, {"@15280", 0, 0, OSK_SIDE_WAIT, 0xAB687u, 0, -3}, {"@15280", 0, 0, OSK_SIDE_USE, 0x10F60Eu, 0, 3}, {"@15280", 0, 0, OSK_SIDE_WAIT, 0xAB687u, 0, -3}, /* (out of the flooded shaft: its trap door lifts him) */
     {"@15280", 0, 0, OSK_SIDE_USE, 0xE6CD3u, 0, 4}, {"@15280", 0, 0, OSK_SIDE_USE, 0x85657u, 0, 4}, {"@15280", 0, 0, OSK_SIDE_USE, 0x85659u, 0, 4},
+    {"dunYngolBarrowQST", 0, 0, OSK_SIDE_LEAVE, 0x15E1Du, 0, 0}, {"dunYngolBarrowQST", 0, 0, OSK_SIDE_TAKE, 0xB634Du, 0, 0}, {"dunYngolBarrowQST", 50, 50, OSK_SIDE_TRIGGER, 0x43510u, 0, 0}, /* in by the front: the other door is behind the gate that opens when the helmet is taken; and the claw of the next */
     {"@15280", 0, 0, OSK_SIDE_USE, 0x85658u, 0, -1}, {"@15280", 0, 0, OSK_SIDE_USE, 0xADBA3u, 0, -1},
     {"@15226", 0, 0, OSK_SIDE_TAKE, 0xED444u, 0, 0}, /* Reachwater Rock: the claw of its doors lies before the first */
     {"@AB531", 0, 0, OSK_SIDE_USE, 0xAB7BDu, 0, 4}, /* Folgunthur: the ivory claw lowers the spears before the stair */
@@ -108,6 +109,8 @@ static const Step k_steps[] = {
     {"dunAngarvundeQST", 40, 49, OSK_SIDE_TALK, 0x3B5B8u, 1, 0}, /* (Medresi has the key to the doors) */
     {"dunAngarvundeQST", 50, 50, OSK_SIDE_USE, 0x2D631u, 0, 2}, {"dunAngarvundeQST", 50, 50, OSK_SIDE_USE, 0x2D52Au, 0, 2},
     {"dunAngarvundeQST", 65, 65, OSK_SIDE_USE, 0x2CC27u, 0, 2}, {"dunAngarvundeQST", 65, 65, OSK_SIDE_USE, 0x2D52Du, 0, 2}, /* (the other wing: in by its door, out above by the second lever) */
+    {"CR13", 0, 1, OSK_SIDE_TALK, 0x1A693u, 1, 0}, {"CR13", 0, 1, OSK_SIDE_TALK, 0x1A695u, 1, 0}, /* (a word with the twins first, then to the flame: it is offered anew each time he comes to Whiterun) */
+    {"dunAnsilvundQST", 95, 95, OSK_SIDE_LOOT, 0x2335Au, 0x3E4F2u, 0}, /* (her key, before he goes up again) */
     {"CR11", 0, 1, OSK_SIDE_TALK, 0x1A697u, 1, 0}, {"CR11", 0, 1, OSK_SIDE_WAIT, 0, 0, 12}, /* (Aela, once she has done mourning) */
     {"C04", 10, 19, OSK_SIDE_USE, 0xAA033u, 0, 0}, {"C04", 10, 19, OSK_SIDE_TALK, 0x1A68Fu, 0, 0}, /* ("have a seat") */
     {"C04", 20, 29, OSK_SIDE_KILL, 0x40470u, 0, 0}, {"C04", 20, 29, OSK_SIDE_LOOT, 0x40470u, 0x2996Fu, 0}, /* (her head comes into her pocket as she dies) */
@@ -402,12 +405,23 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
     u32 n = 0;
     for (u32 i = 0; i < OSK_ARRAY_COUNT(k_steps); i++) n += (u32)step_for(qs, &k_steps[i], id, stage);
     static u32 was_n;
-    if (n != was_n && at) { was_n = n, s_at = 0; return -2; } /* (a cell with steps of its own, or out of it: counted anew) */
+    static const Step *last; /* the one he has just had */
+    if (n != was_n && at) { /* (a cell with steps of its own: counted anew; out of one: on from where he was, the lever by the door is not pulled back) */
+        u32 to = 0, own = 0;
+        for (u32 i = 0, k = 0; i < OSK_ARRAY_COUNT(k_steps); i++) {
+            if (!step_for(qs, &k_steps[i], id, stage)) continue;
+            own += k_steps[i].quest[0] == '@', k++;
+            if (&k_steps[i] == last && last->quest[0] != '@') to = k;
+        }
+        was_n = n, s_at = own ? 0 : to;
+        return -2;
+    }
     was_n = n;
     if (!n || at >= n * 3u) return 0;
     u32 k = at % n;
     const Step *s = k_steps;
     for (;; s++) if (step_for(qs, s, id, stage) && !k--) break;
+    last = s;
     const u32 of = s->ref & 0xF0000000u, ref = of == 0xA0000000u ? alias_ref(qs, quest == 0x20556u ? 0x1F7A3u : quest, s->ref & 0xFFFFu) : of == 0xD0000000u ? (osk_quest_is_running(qs, 0x4BCF1u) ? alias_ref(qs, 0x4BCF1u, s->ref & 0xFFFFu) : 0) : of == 0xB0000000u ? (osk_quest_is_running(qs, WE100) ? alias_ref(qs, WE100, s->ref & 0xFFFFu) : 0) : of == 0xC0000000u ? (osk_quest_is_running(qs, WEJS14) ? alias_ref(qs, WEJS14, s->ref & 0xFFFFu) : 0) : s->ref;
     if (s->ref && !ref) return -1;
     if (quest == 0x25231u) { /* (only if he is in the mine) */

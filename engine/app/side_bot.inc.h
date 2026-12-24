@@ -382,6 +382,11 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     }
     if (g->how == OSK_SIDE_WAIT) {
         if (bot_foe() && !g->more) { SIDE.wait_t = 1.f; if (SIDE.t > 120.f) side_done("a fight"); return; }
+        if (g->secs > 0.f && g->ref && A.player.swimming) { /* (over the trap door that is to lift him: Folgunthur's shaft) */
+            const f32 x = g->pos[0] - A.player.pos[0], y = g->pos[1] - A.player.pos[1];
+            const f32 l = hypotf(x, y), up = g->pos[2] - 60.f - A.player.pos[2];
+            if (l > 20.f || up > 20.f) QG.walk = 2, QG.walk_yaw = A.camera.yaw = atan2f(x, y), A.camera.pitch = fminf(atan2f(up, l), 1.4f);
+        }
         if (g->secs > 0.f) { if (SIDE.t > g->secs) side_done("stood about"); return; }
         const u32 n = (u32)ceilf(g->hours);
         if ((SIDE.wait_t -= dt) > 0.f) return;
@@ -517,6 +522,10 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         room_t = was_space == space && SIDE.t > dt ? room_t + dt : 0.f, was_space = space;
         const int walks = BOT.n && s_bot_walk_t < 20.f; /* (on his way, wherever it leads: round three rooms to a pedestal over his head, DA09) */
         const f32 stuck = t.door && d < 300.f ? 60.f : 45.f; /* (from 20 on he looks for a puzzle in the way: Ansilvund) */
+        static f32 solves_t, solved_t; /* (at the room's levers and pillars, and a minute after: five minutes at most, Ansilvund) */
+        if (SIDE.t <= dt) solves_t = solved_t = 0.f;
+        solved_t = s_mq_puzzling ? 60.f : solved_t - dt;
+        if (solved_t > 0.f && (solves_t += dt) < 300.f) return;
         if (SIDE.t > 3000.f || room_t > 1200.f || (SIDE.t > (walks ? 900.f : 420.f) && room_t > 60.f && s_mq_nearer_t > stuck) || (SIDE.t > 180.f && room_t > 60.f && s_mq_nearer_t > 60.f && !walks)) {
             OSK_LOGW("side: NOTE: did not get to %08x, %.0f away, %.0f up, here %d", (unsigned)g->ref, (double)d, (double)dz, here);
             side_done("not reached");

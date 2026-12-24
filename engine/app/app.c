@@ -7258,6 +7258,12 @@ static void cb_autoplay(OskInput *in, f32 dt) {
         in->pressed = CB.auto_atk_t <= dt * 1.5f ? A.settings.btn_attack : 0;
         return;
     }
+    static f32 told_t, long_t; /* (a fight that goes on and on: what holds him) */
+    static u32 long_for;
+    const u32 on = best >= 0 ? CB.cap_ref[best] : 0;
+    long_t = on == long_for ? long_t + dt : 0.f, long_for = on;
+    const int told = s_bot && on && long_t > 40.f && (told_t -= dt) <= 0.f;
+    if (told) told_t = 15.f;
     if (best < 0) return;
     f32 dx = CB.caps[best].feet[0] - A.player.pos[0], dy = CB.caps[best].feet[1] - A.player.pos[1];
     static f32 round[3], round_t; /* (a wall between them: the test player goes round it, by the way he would walk) */
@@ -7274,6 +7280,9 @@ static void cb_autoplay(OskInput *in, f32 dt) {
     round_for = !rounds ? fmaxf(0.f, round_for - dt) : round_for + dt;
     if (round_for > 12.f) round_t = 10.f, round_for = 0.f, rounds = 0;
     if (rounds) dx = round[0] - A.player.pos[0], dy = round[1] - A.player.pos[1];
+    if (told) OSK_LOGI("combat: autoplay: %08x at (%.0f %.0f %.0f), he at (%.0f %.0f %.0f), round %d (%.0f %.0f), brink %.1f, action %d", (unsigned)CB.cap_ref[best], (double)CB.caps[best].feet[0],
+                       (double)CB.caps[best].feet[1], (double)CB.caps[best].feet[2], (double)A.player.pos[0], (double)A.player.pos[1], (double)A.player.pos[2], rounds, (double)round[0],
+                       (double)round[1], (double)brink_t, (int)CB.pc.action);
     f32 want = atan2f(dx, dy), dh = want - A.camera.yaw;
     while (dh > 3.14159265f) dh -= 6.28318531f;
     while (dh < -3.14159265f) dh += 6.28318531f;
@@ -15674,7 +15683,7 @@ static void mq_frame(f32 dt) {
     {
         const u32 foe = bot_foe();
         const OskCombatant *fc = foe ? osk_combatant_get(foe) : NULL;
-        if (fc && qs && foe != BOT.t.alias_ref && foe != 0x00045921u && (osk_quest_actor_protection(qs, foe) & OSK_QACT_ESSENTIAL)) {
+        if (fc && qs && (foe != BOT.t.alias_ref || (side_on() && !BOT.have)) && foe != 0x00045921u && (osk_quest_actor_protection(qs, foe) & OSK_QACT_ESSENTIAL)) {
             int down = 0, dragon = 0;
             for (u32 k = 0; k < CB.cap_n; k++) dragon |= CB.cap_ref[k] == foe && CB.cap_dragon[k];
             for (u32 k = 0; k < OSK_ARRAY_COUNT(s_mq_beaten.ref); k++) down |= s_mq_beaten.ref[k] == foe;
@@ -15841,7 +15850,7 @@ static void mq_frame(f32 dt) {
         } else if ((who = mq_scene_player_goal(qs, &within)) != 0) {
             f32 ap[3];
             u32 aw = 0, ac = 0;
-            if (script_ref_place(who, ap, &aw, &ac) && hypotf(ap[0] - A.player.pos[0], ap[1] - A.player.pos[1]) > within * 0.8f && !(side_on() && feel_start(ap)) && !(side_on() && side_meet(who, within, ap, aw, ac))) {
+            if (script_ref_place(who, ap, &aw, &ac) && hypotf(ap[0] - A.player.pos[0], ap[1] - A.player.pos[1]) > within * 0.8f && !(side_on() && aw == w && ac == c && feel_start(ap)) && !(side_on() && side_meet(who, within, ap, aw, ac))) {
                 MQ.travels++;
                 if (side_on()) OSK_LOGW("side: BY HAND: carried to %08x, where a scene waits for him", (unsigned)who);
                 OSK_LOGW("mq: SCENE waits for him near %08x (within %.0f): carried there (travels %u)", (unsigned)who, (double)within, (unsigned)MQ.travels);
@@ -16648,7 +16657,7 @@ static void bot_frame(f32 dt) {
             f32 pp[3];
             static u32 pulled; /* its lever: once, and on (a second pull shut the gate of Bleak Falls Barrow again) */
             static f32 pulled_at;
-            u32 next = MQ.on && BOT.have && DR.interior && (puz || s_mq_nearer_t > 20.f) ? osk_quest_puzzle_next(qs, A.player.pos, side_on() && !puz ? 1100.f : 3000.f, pp) : 0; /* (Halldir's Cairn: half the cave and a portcullis lay between) */
+            u32 next = MQ.on && BOT.have && DR.interior && (puz || s_mq_nearer_t > 20.f) ? osk_quest_puzzle_next(qs, A.player.pos, side_on() && !puz && s_mq_nearer_t < 32.f ? 1100.f : 3000.f, pp) : 0; /* (Halldir's Cairn: half the cave and a portcullis lay between) */
             if (next && next == pulled && s_mq_clock - pulled_at < 90.f && s_mq_clock >= pulled_at) next = 0;
             /* Folgunthur's pillars stand behind a wall that a lever before it turns: that one first, and once */
             static f32 turned_at = -1e9f;
@@ -16818,8 +16827,10 @@ static void bot_frame(f32 dt) {
         /* he stands beside the mesh (stepped aside for a shot, went for one who lay there): back onto it where he left it, not
          * straight on over the brink (Mzinchaleft's walks) */
         f32 here_z;
+        u32 mp;
         if (side_on() && BOT.have && again && !climbs && DR.interior && mesh_cell == DR.interior_cell && A.player.grounded && away > 400.f && !osk_nav_locate(A.player.pos, &here_z) &&
-            fabsf(mesh_at[2] - A.player.pos[2]) < 120.f && hypotf(mesh_at[0] - A.player.pos[0], mesh_at[1] - A.player.pos[1]) < 700.f)
+            fabsf(mesh_at[2] - A.player.pos[2]) < 120.f && hypotf(mesh_at[0] - A.player.pos[0], mesh_at[1] - A.player.pos[1]) < 700.f &&
+            (mp = osk_nav_find_path(mesh_at, BOT.t.pos, pts, OSK_NAV_MAX_PATH)) != 0 && fabsf(pts[mp - 1][2] - BOT.t.pos[2]) < 250.f) /* (if it leads there: not down Hob's Fall Cave's shaft) */
             memcpy(foot, mesh_at, 12), foot_t = 6.f, climbs = 1, memcpy(BOT.pts[0], foot, 12), BOT.n = 1, s_bot_lost = 0;
         u32 np = BOT.have && again && !climbs ? osk_nav_find_path(A.player.pos, BOT.t.pos, pts, OSK_NAV_MAX_PATH) : 0;
         if (np && bot_turns_back(pts[np - 1], away)) np = 0;
@@ -16890,6 +16901,20 @@ static void bot_frame(f32 dt) {
             foot_t = 6.f, climbs = 1, memcpy(BOT.pts[0], foot, 12), BOT.n = 1, s_bot_lost = 0;
         if (climbs) np = 0;
         if (np) memcpy(BOT.pts, pts, np * sizeof pts[0]), BOT.n = np; /* off the mesh: what was left of the last one */
+        /* a corner of the way lies on the very rim of the mesh: a step further in, or he slips off a scaffold's edge again and again (Ansilvund) */
+        for (u32 i = 0; np && side_on() && DR.interior && i + 1 < BOT.n && i < 24; i++) {
+            f32 *const p = BOT.pts[i], in[2] = {0.f, 0.f}, z;
+            int off = 0;
+            for (int k = 0; k < 8; k++) {
+                const f32 w = 0.7853982f * (f32)k, q[3] = {p[0] + 30.f * sinf(w), p[1] + 30.f * cosf(w), p[2]};
+                if (osk_nav_over(q, &z) && fabsf(z - p[2]) < 60.f) in[0] += sinf(w), in[1] += cosf(w);
+                else off++;
+            }
+            const f32 l = hypotf(in[0], in[1]);
+            if (!off || l < 0.5f) continue; /* (well inside, or as much on either side: a doorway) */
+            const f32 q[3] = {p[0] + 30.f * in[0] / l, p[1] + 30.f * in[1] / l, p[2]};
+            if (osk_nav_over(q, &z) && fabsf(z - p[2]) < 60.f) p[0] = q[0], p[1] = q[1], p[2] = z;
+        }
         if (np && MQ.on) { /* the way over the mesh grew shorter: on the way, though not nearer as the crow flies (Alftand's
                             * halls wind away from the Elder Scroll and back; the stall timer called it stuck, MQ205 80) */
             static u32 len_cell;
@@ -17193,6 +17218,16 @@ static void bot_frame(f32 dt) {
             f32 op[3];
             const u32 gate = k && k < 6 && hit.distance < 90.f ? hit_ref(&hit, &hb) : 0;
             u32 by = gate ? osk_quest_opener_of(qs, gate, 0, A.player.pos, 450.f, op) : 0;
+            static u32 lid; /* what stands in his way and is itself for the hand: the lid over Folgunthur's stairs (no pillar of a puzzle) */
+            OskQuestUseRay ur = {{o[0], o[1], o[2]}, {d[0], d[1], d[2]}, 170.f, gate, fmaxf(hit.distance, 0.01f)};
+            OskQuestUse uu;
+            if (side_on() && gate && !by && k > 1 && gate != lid && osk_quest_ref_kind(qs, gate) != OSK_FOURCC('D', 'O', 'O', 'R') && osk_quest_use_pick(qs, &ur, &uu) && uu.ref == gate &&
+                !strstr(uu.prompt, "Pillar") && !strstr(uu.prompt, " Ring") && !osk_side_brain->known(qs, side_quest(), gate)) {
+                lid = gate;
+                OSK_LOGI("bot: %08x is in his way: uses it (%s)", (unsigned)gate, uu.prompt);
+                osk_quest_activate(qs, gate, 0x14u);
+                break;
+            }
             if (side_on() && gate && !by && k == 3 && hit.distance < 60.f && osk_quest_ref_kind(qs, gate) == OSK_FOURCC('A', 'C', 'T', 'I')) bot_shut(gate, hit.point, 60.f);
             static u32 last_gate;
             static f32 gate_t;
@@ -17273,12 +17308,12 @@ static void bot_frame(f32 dt) {
             }
     }
     if (side_on() && !bot_foe()) { /* a plate he knows of, on a bridge from which its spiked wall sweeps him (Ansilvund; the original's does): over it */
-        static const struct { u32 cell; f32 at[3]; } kPlate[] = {{0x1F358u, {1172.f, 5730.f, 7899.f}}};
+        static const struct { u32 cell; f32 at[3]; } kPlate[] = {{0x1F358u, {1172.f, 5730.f, 7899.f}}, {0x1F358u, {2171.f, 5727.f, 7916.f}}};
         for (u32 k = 0; k < OSK_ARRAY_COUNT(kPlate); k++) {
             if (!DR.interior || DR.interior_cell != kPlate[k].cell || fabsf(kPlate[k].at[2] - A.player.pos[2]) > 60.f) continue;
             const f32 x = kPlate[k].at[0] - A.player.pos[0], y = kPlate[k].at[1] - A.player.pos[1], l = fmaxf(hypotf(dx, dy), 1.f), on = (x * dx + y * dy) / l;
             if (on < 0.f || on > 220.f || fabsf(x * dy - y * dx) / l > 90.f) continue;
-            QG.walk = 2;
+            QG.walk = 2, QG.walk_yaw = atan2f(dx, dy); /* (straight on, not aside: he flew off the bridge) */
             if (on < 95.f && A.player.grounded && leapt < 0.f) s_bot_jump = 1, leapt = 1.5f;
         }
     }
@@ -17308,6 +17343,7 @@ static void bot_frame(f32 dt) {
         if (wx * wx + wy * wy < 350.f * 350.f && gx * gx + gy * gy > 600.f * 600.f && have_way && ux * ux + uy * uy < 3000.f * 3000.f && !(side_on() && (bot_door_between(way) || SIDE.have ? bot_shut_any(sp_now) || bot_door_between(way) : bot_shut_asks(sp_now, 0)))) { /* (not through a shut door) */
             const f32 *to = way;
             f32 at[3] = {to[0], to[1], to[2] + 20.f};
+            if (side_on() && BOT.n <= 1 && !BOT.t.door && DR.interior && gx * gx + gy * gy < 2500.f * 2500.f && feel_start(BOT.t.pos)) { was_t = 0.f; return; } /* (the mesh ends here: down to the thing itself, Hob's Fall Cave) */
             if (side_on() && feel_start(way)) { was_t = 0.f; return; }
             if (side_on() && (osk_nav_gated() || ux * ux + uy * uy > 150.f * 150.f || fabsf(way[2] - A.player.pos[2]) > 150.f)) { was_t = 0.f; return; } /* (something is shut: what opens it?) */
             f32 front[3]; /* (into the door itself: nothing to aim at from there, MQ203 10) */
