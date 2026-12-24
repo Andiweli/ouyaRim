@@ -2121,3 +2121,13 @@ threads were waiting, so no script of the game ran any more. 1.0 has this too.
 - **What a scene does when one of its actors dies, fights or is talked to** (SCEN `DNAM` per actor, records v22, `scene_upset`): ends or
   holds still, as each says (TESV 5582c0). Vittoria's speech ended with her nowhere and kept the wedding's next scene waiting. Not
   done: "observes combat" (`OSK_SCEN_ACTOR_WATCH_*`, 200 actors), as nobody here is told apart as watching a fight.
+- **"T02Ascend"** (Septimus in DA04, Fenrig and Ruki in T02): their scenes register for it when they begin; the 6 s fallback of
+  `anim_update` and any other PlayIdle no longer send it, only the ascend idles (`anim_rise`, 4.7 / 4.6 s: `mt_behavior.hkx`) and the
+  packages T02FenrigAscend / T02RukiAscend. Before, Septimus vanished while he mixed the blood; with the scene rule (a dead
+  actor ends his scene) the box then stayed shut and the Oghma Infinium out of reach.
+- **TranslateTo on people** (`OskActorRefState.glides`): position every frame, no ground under them, or they were put down again
+  once a second.
+- **OnUnload / OnCellDetach out of doors**: only things that were told they loaded hear it; scripts with nothing but these two
+  are in `kLoadAhead` now (Moss Mother Cavern, Valtheim Towers, White River Watch, Largashbur ...). After a load door or fast travel
+  they wait until the player's location is known (`osk_quest_player_place_known`, 3 s at most), as they ask for it.
+- `tests/win_crash.c` takes the linked base from the file: in memory Windows has written over it, and addr2line found nothing.

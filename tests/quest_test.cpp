@@ -95,7 +95,7 @@ static std::vector<Obj> make_scripts() {
                       native_fn("Is3DLoaded", "Bool", {})}));
     v.push_back(base("Actor", "ObjectReference",
                      {native_fn("SetFactionRank", "None", {{"Faction", "akFaction"}, {"Int", "aiRank"}}),
-                      native_fn("AddPerk", "None", {{"Perk", "akPerk"}}),
+                      native_fn("AddPerk", "None", {{"Perk", "akPerk"}}), native_fn("PlayIdle", "Bool", {{"Form", "akIdle"}}),
                       native_fn("IsInFaction", "Bool", {{"Faction", "akFaction"}}),
                       native_fn("SetActorValue", "None", {{"String", "asValueName"}, {"Float", "afValue"}}),
                       native_fn("GetActorValue", "Float", {{"String", "asValueName"}})}));
@@ -252,6 +252,18 @@ static std::vector<Obj> make_scripts() {
         l.locals = {{"Bool", "::b"}};
         l.code = {call(CALLMETHOD, {I("RegisterForAnimationEvent"), I("self"), I("::b")}, {I("self"), I("n")})};
         ts.fns.push_back(l);
+        Fn lt;
+        lt.name = "ListenTo";
+        lt.params = {{"Actor", "a"}, {"String", "n"}};
+        lt.locals = {{"Bool", "::b"}};
+        lt.code = {call(CALLMETHOD, {I("RegisterForAnimationEvent"), I("self"), I("::b")}, {I("a"), I("n")})};
+        ts.fns.push_back(lt);
+        Fn id;
+        id.name = "Idle";
+        id.params = {{"Actor", "a"}, {"Form", "i"}};
+        id.locals = {{"Bool", "::b"}};
+        id.code = {call(CALLMETHOD, {I("PlayIdle"), I("a"), I("::b")}, {I("i")})};
+        ts.fns.push_back(id);
         Fn pl;
         pl.name = "Plays";
         pl.params = {{"String", "n"}};
@@ -1449,6 +1461,22 @@ static void test_q8(Env &e) {
         CHECK(t8(e, T8FN, 0, "heard") == 2);
         run(e, 60 * 2);
         CHECK(t8(e, T8FN, 0, "heard") == 3);
+        // who is taken up to the sky (Septimus Signus): only the idle that does it says so, near its end, however long the scene
+        // has run and whatever else he plays before
+        OskScriptValue two[2] = {osk_script_obj(ACHR_BOSS, 0), osk_script_string(e.vm, "T02Ascend")};
+        osk_script_call(e.vm, fn, osk_script_name(e.vm, "ListenTo"), two, 2);
+        run(e, 60 * 9);
+        CHECK(t8(e, T8FN, 0, "heard") == 3);
+        two[1] = osk_script_obj(0xF3A95, 0); // (he draws the blood)
+        osk_script_call(e.vm, fn, osk_script_name(e.vm, "Idle"), two, 2);
+        run(e, 60 * 9);
+        CHECK(t8(e, T8FN, 0, "heard") == 3);
+        two[1] = osk_script_obj(0xF3A9A, 0);
+        osk_script_call(e.vm, fn, osk_script_name(e.vm, "Idle"), two, 2);
+        run(e, 60 * 4);
+        CHECK(t8(e, T8FN, 0, "heard") == 3);
+        run(e, 60);
+        CHECK(t8(e, T8FN, 0, "heard") == 4);
     }
     // a race's keywords (RAKW: one race, one keyword)
     OskRecList one{0, 1};

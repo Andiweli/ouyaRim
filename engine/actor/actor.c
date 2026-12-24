@@ -467,6 +467,7 @@ typedef struct Actor {
     u8 furn_clip;                  /* FC_* playing */
     u8 q_place;                    /* OskActorRefState.place applied */
     u8 q_moved;                    /* Q3: quest MoveTo position applied (q_pos) */
+    u8 q_glides;                   /* OskActorRefState.glides */
     f32 q_pos[3];
     /* T-QUEST: quest AI package directive (osk_actors_set_directive): overrides the schedule while set */
     u8 q_dir, q_speed, q_furn, pad_q;
@@ -7350,6 +7351,16 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
     clip_forget_step();
     skin_pump();
     sim_update();
+    for (u32 i = 0; G.ref_fn && i < G.cfg.max_actors; i++) { /* who rises into the air does it smoothly (Fenrig and Ruki) */
+        Actor *a = &G.actors[i];
+        if (!G.actor_refs[i] || !a->q_glides) continue;
+        OskActorRefState qst;
+        ref_state(a->ref_id, &qst);
+        if (!qst.glides || !ref_state_here(&qst)) continue;
+        memcpy(a->pos, qst.pos, sizeof a->pos), memcpy(a->q_pos, qst.pos, sizeof a->q_pos);
+        a->heading = qst.heading;
+        a->q_place = qst.place;
+    }
     if (G.ref_fn && (G.frame % 15u) == 0) { /* Q3: quest Disable / MoveTo on loaded actors */
         for (u32 i = 0; i < G.cfg.max_actors; i++) {
             if (!G.actor_refs[i]) continue;
@@ -7359,6 +7370,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             const OskRecActorRef *ar = achr_row(a->ref_id);
             const int placed = qst.place != a->q_place;
             const int disabled = ar ? !actor_enabled(ar, &qst) : qst.enable == 1;
+            a->q_glides = qst.glides;
             if (disabled || (qst.moved && !ref_state_here(&qst) && (!a->talking || placed))) {
                 const int away = qst.moved && !ref_state_here(&qst);
                 if (away) memcpy(a->pos, qst.pos, sizeof a->pos), memcpy(a->furn_from, qst.pos, sizeof a->furn_from), a->heading = a->furn_from_h = qst.heading;
@@ -7471,7 +7483,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
         a->dist = sqrtf(dx * dx + dy * dy + dz * dz);
         if (col && (((a->mode == MODE_IDLE || a->mode == MODE_FACE || a->mode == MODE_TURN) && !a->path_n) ||
                     (a->mode == MODE_TRAVEL && a->blocked_t > 0.25f)) &&
-            !a->furn_state && !a->combat && !a->combat_dead && !a->rag && a->q_dir != 2 && !(a->q_dir == 1 && G.sets[a->set].flying) &&
+            !a->furn_state && !a->combat && !a->combat_dead && !a->rag && !a->q_glides && a->q_dir != 2 && !(a->q_dir == 1 && G.sets[a->set].flying) &&
             (a->ground_t -= dt) <= 0.f) {
             /* A1 + ground fix: standing (or blocked) actors re-probe once a second (staggered), because the statics
              * they stand on (planks, docks, interior floors) can stream in after they were placed on the bare terrain,

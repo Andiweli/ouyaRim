@@ -8683,6 +8683,7 @@ static void q3_actor_ref_state(void *user, u32 ref, OskActorRefState *out) {
     if (osk_quest_ref_moved(qs, ref, out->pos, rot, &out->world, &out->cell)) {
         out->moved = 1;
         out->place = (u8)osk_quest_ref_place_count(qs, ref);
+        out->glides = (u8)osk_quest_ref_glides(qs, ref);
         out->heading = rot[2];
     }
 }
@@ -9021,7 +9022,11 @@ static void quest_world_frame(f32 dt) {
         osk_sched_set_date((int)osk_quest_global(qs, 0x00000036u), (int)osk_quest_global(qs, 0x00000037u));
     }
     u32 loc = 0;
-    if (DR.phase == OSK_APP_TRANSITION_NONE && ((A.frame_index % 10u) == 0 || Q3.location_loaded) && q3_player_location(&loc) &&
+    static u32 loc_at[2]; /* in another place: what he left asks where he is as it hears that he has gone (Moss Mother Cavern's quest) */
+    const int elsewhere = loc_at[0] != world || loc_at[1] != cell;
+    osk_quest_player_place_known(qs, !elsewhere);
+    if (DR.phase == OSK_APP_TRANSITION_NONE && ((A.frame_index % 10u) == 0 || Q3.location_loaded || elsewhere) && q3_player_location(&loc) &&
+        ((loc_at[0] = world, loc_at[1] = cell, osk_quest_player_place_known(qs, 1)), 1) &&
         (!Q3.location_set || loc != Q3.location)) {
         u32 old = Q3.location_set ? Q3.location : 0;
         Q3.location = loc;
