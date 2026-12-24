@@ -126,9 +126,10 @@ static int feel_walks(const f32 from[3], f32 pts[][3], u32 n) {
     }
     return 1;
 }
+static int s_feel_all; /* every step of it is felt, whatever the map says */
 /* A way from here to `goal`: 1 = he has one and goes it (feel_step). */
 static int feel_start(const f32 goal[3]) {
-    double most = FEEL_SECONDS;
+    double most = s_feel_all ? 1.5 : FEEL_SECONDS;
     if (feel_dist(FEEL.goal, goal) > 100.f) FEEL.nbar = FEEL.nrest = 0;
     for (u32 i = 0; i < FEEL.nno && i < OSK_ARRAY_COUNT(FEEL.no); i++)
         if (feel_dist(FEEL.no[i].from, A.player.pos) < 250.f && feel_dist(FEEL.no[i].goal, goal) < 100.f) {
@@ -140,7 +141,7 @@ static int feel_start(const f32 goal[3]) {
     static u32 same;
     same = feel_dist(last_from, A.player.pos) < 400.f && feel_dist(last_goal, goal) < 600.f ? same + 1u : 0;
     memcpy(last_from, A.player.pos, 12), memcpy(last_goal, goal, 12);
-    const int strict = same >= 2u;
+    const int strict = same >= 2u || s_feel_all;
     if (!A.col) return 0;
     FEEL.n = (FeelNode *)calloc(FEEL_NODES, sizeof *FEEL.n), FEEL.hash = (s32 *)calloc(FEEL_HASH, sizeof(s32)), FEEL.open = (s32 *)calloc(2u * FEEL_NODES, sizeof(s32));
     FEEL.nn = FEEL.nopen = FEEL.len = FEEL.at = 0;
@@ -206,6 +207,21 @@ static int feel_start(const f32 goal[3]) {
     }
     free(FEEL.n), free(FEEL.hash), free(FEEL.open);
     FEEL.n = NULL, FEEL.hash = FEEL.open = NULL;
+    return ok;
+}
+/* Wedged on a leg of the map's way, and one step aside does not free him (Bloodlet Throne's cave: a gap narrower than he is beside
+ * the wide one): out of there and round to a spot further along the leg. */
+static int feel_round(const f32 to[3]) {
+    static f32 next;
+    const f32 *p = A.player.pos, l = hypotf(to[0] - p[0], to[1] - p[1]), k = l > 350.f ? 350.f / l : 1.f;
+    f32 at[3], z;
+    if (s_mq_clock < next || l < 60.f) return 0;
+    next = s_mq_clock + 8.f;
+    for (int i = 0; i < 3; i++) at[i] = p[i] + (to[i] - p[i]) * k;
+    if (osk_nav_locate(at, &z) && fabsf(z - at[2]) < 150.f) at[2] = z;
+    s_feel_all = 1;
+    const int ok = feel_start(at);
+    s_feel_all = 0;
     return ok;
 }
 static void feel_straight(const f32 to[3]) { /* the last steps onto a spot that must be stood on */
