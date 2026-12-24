@@ -3255,6 +3255,9 @@ static int km_active(void);
 static int km_has(u32 ref);
 static f32 shot_time(void);
 static int shot_active(void);
+static int shot_holds(void);
+static void ak_loosed(const OskArrowWorld *w, u32 number, const f32 from[3], const f32 vel[3], f32 gravity, f32 damage, int bolt);
+static void ak_frame(const OskArrowWorld *w);
 static void dc_struck(const f32 from[3], f32 damage, int ranged, int power);
 static void dc_watch(void);
 static void kf_look(f32 dt);
@@ -7018,6 +7021,9 @@ static void cb_arrow_through(const f32 from[3], const f32 to[3], const f32 vel[3
 static void cb_arrows_frame(OskAppFrame *F, f32 dt) {
     OskPlayerCombat *pc = &CB.pc;
     OskInventory *inv = osk_inv_player();
+    const OskCombatCapsule me = {{A.player.pos[0], A.player.pos[1], A.player.pos[2]}, 22.f, 128.f * (A.player.height_scale > 0.f ? A.player.height_scale : 1.f), 0x14u};
+    const OskArrowWorld w = {A.col, CB.caps, CB.cap_ref, CB.cap_n, A.camera.mode == OSK_CAMERA_FREE ? NULL : &me, s_mount.active ? s_mount.horse_ref : 0u, cb_place(),
+                             cb_arrow_through, cb_arrow_thing, osk_actors_limb_at, osk_actors_node_xform};
     pc->has_ammo = CB.ammo_form && osk_inv_count(inv, CB.ammo_form) > 0;
     if (pc->no_ammo) {
         pc->no_ammo = 0;
@@ -7055,7 +7061,8 @@ static void cb_arrows_frame(OskAppFrame *F, f32 dt) {
         af.shooter_skill = app_skill_value(OSK_AV_MARKSMAN);
         af.place = cb_place();
         af.bolt = pc->shot_bolt;
-        osk_arrows_fire_ex(&af);
+        const u32 number = osk_arrows_fire_ex(&af);
+        if (pc->shot_power >= 0.8f) ak_loosed(&w, number, from, (f32[3]){d[0] * speed, d[1] * speed, d[2] * speed}, proj_grav, af.damage, af.bolt);
         if (osk_quest_app_sys())
             osk_quest_player_bow_shot(osk_quest_app_sys(), osk_item_base(CB.weapon_form), osk_item_base(CB.ammo_form), pc->shot_power, sun_gazing());
         OSK_LOGI("combat: the player looses an arrow (%.2f drawn) from %.0f %.0f %.0f along %.2f %.2f %.2f", (double)pc->shot_power,
@@ -7063,10 +7070,8 @@ static void cb_arrows_frame(OskAppFrame *F, f32 dt) {
         osk_inv_remove(inv, CB.ammo_form, 1);
         if (osk_inv_count(inv, CB.ammo_form) <= 0) items_next_ammo();
     }
-    const OskCombatCapsule me = {{A.player.pos[0], A.player.pos[1], A.player.pos[2]}, 22.f, 128.f * (A.player.height_scale > 0.f ? A.player.height_scale : 1.f), 0x14u};
-    const OskArrowWorld w = {A.col, CB.caps, CB.cap_ref, CB.cap_n, A.camera.mode == OSK_CAMERA_FREE ? NULL : &me, s_mount.active ? s_mount.horse_ref : 0u, cb_place(),
-                             cb_arrow_through, cb_arrow_thing};
     osk_arrows_update(&w, dt, cb_arrow_hit, NULL);
+    ak_frame(&w);
     osk_arrows_draw(&F->view, &F->draws);
 }
 
@@ -7647,7 +7652,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
     /* (the player's last landing and breath are not taken again while the player does not move) */
     CB.pc.first_person = A.camera.mode == OSK_CAMERA_FIRST;
     const u32 struck = CB.pc.attacks;
-    osk_pcombat_update(&CB.pc, frozen || free_cam || km_active() ? NULL : in, &A.settings, frozen || free_cam ? NULL : &A.player, frozen ? 0.f : pdt, &CB.gmst);
+    osk_pcombat_update(&CB.pc, frozen || free_cam || shot_holds() ? NULL : in, &A.settings, frozen || free_cam ? NULL : &A.player, frozen ? 0.f : pdt, &CB.gmst);
     dc_watch();
     if (!frozen && !free_cam) kf_look(dt);
     if (struck != CB.pc.attacks && !CB.pc.offhand_swing && (CB.pc.action == OSK_BODY_ACT_ATTACK_R || CB.pc.action == OSK_BODY_ACT_ATTACK_L)) km_begin();
@@ -7722,7 +7727,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
         memset(&mf, 0, sizeof mf);
         mf.dt = frozen ? 0.f : pdt;
         mf.world = pdt > 0.f ? dt / pdt : 1.f;
-        mf.controllable = !frozen && !free_cam && !km_active() && !osk_dialogue_active() && osk_mount_can_cast_magic(&s_mount);
+        mf.controllable = !frozen && !free_cam && !shot_holds() && !osk_dialogue_active() && osk_mount_can_cast_magic(&s_mount);
         mf.ready = CB.pc.weapon_drawn;
         mf.dead = CB.pc.dead;
         mf.swimming = A.player.swimming;
@@ -17503,7 +17508,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     }
     OskInput qin;
     in = quest_filter_input(in, &qin, &dt); /* T-QUEST: controls disabled by scripts, race menu */
-    if (km_active()) { /* a finishing move: nothing is asked of him until it is over */
+    if (shot_holds()) { /* a finishing move, or an arrow's flight is shown: nothing is asked of him until it is over */
         memset(&qin, 0, sizeof qin);
         in = &qin;
         osk_camera_view_cancel(&A.camera);
@@ -17640,7 +17645,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         if (s_mount.active && A.camera.mode == OSK_CAMERA_THIRD) mount_camera(dt);
         else osk_camera_update(&A.camera, &A.player, A.col, pdt);
         sit_camera(pdt);
-        km_camera(s_clock.real), dc_camera(s_clock.real);
+        km_camera(s_clock.real), ak_camera(s_clock.real), dc_camera(s_clock.real);
     } else if (s_rm_cam) {
         /* T-CHARGEN: no input reaches the player, but it keeps falling to the ground and idling (a never-grounded
          * player poses in the fall clip, arms out); the race menu sets the camera itself */

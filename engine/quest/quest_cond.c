@@ -10,10 +10,12 @@
 
 #include "core/log.h"
 #include "core/profile.h"
+#include "game/rec_lookup.h"
 #include "game/stats.h"
 
 #include <osk/actor_values.h>
 #include <osk/packages.h>
+#include <osk/records_dobj.h>
 #include <osk/records_magic.h>
 
 #include <math.h>
@@ -61,6 +63,13 @@ static u32 lcrt_lower(const OskQuestSys *qs, u32 type, u32 ref) {
         if (m[0] < type || (m[0] == type && m[1] < ref)) lo = mid + 1; else hi = mid;
     }
     return lo;
+}
+int osk_quest_ref_is_boss(OskQuestSys *qs, u32 ref) {
+    const u32 boss = osk_rec_dobj(OSK_DOBJ_LOCREFTYPE_BOSS);
+    if (!qs || !qs->nlcrt || !boss) return 0;
+    osk_q2_lcrt_build(qs);
+    const u32 k = lcrt_lower(qs, boss, ref);
+    return k < qs->nlcrt && qs->lcrt[2 * k] == boss && qs->lcrt[2 * k + 1] == ref;
 }
 static const OskRecTableHeader *hdr(const void *t) { return (const OskRecTableHeader *)t; }
 static int tab_ok(const void *t, u32 fourcc, u32 row) {

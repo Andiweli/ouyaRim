@@ -192,3 +192,72 @@ void ig_finish(const std::string &data) { // 30
         IG_CHECK(std::fabs((f32)n * IG_DT - 6.25f) < 0.2f, "after %.1f s the last save is loaded", (double)((f32)n * IG_DT));
     }
 }
+
+// 32: the arrow (or the spell) that is about to kill the last one of a fight is shown: the camera flies with it, then stays with whom it
+// struck, the world slowed meanwhile; and only then.
+static int shoot(u32 r, bool spell) { // 0: the camera did not go along
+    OskActorState s;
+    if (!osk_actors_get_loaded(r, &s)) return 0;
+    const auto chest = [&] { osk_actors_get_loaded(r, &s); return IgV3{s.pos[0], s.pos[1], s.pos[2] + 70.f}; };
+    ig_aim(chest(), 40);
+    OskInput in{};
+    in.buttons = in.pressed = OSK_BTN_R;
+    for (int f = 0; f < 70; f++) ig_step_at(chest(), in), in.pressed = 0;
+    ig_step(OskInput{});
+    for (int f = 0; f < (spell ? 60 : 12); f++) {
+        if (osk_app_shot_shown()) return 1;
+        ig_step(OskInput{});
+    }
+    return 0;
+}
+void ig_shot_shown(const std::string &data) {
+    if (!ig_boot(data, IG_TAMRIEL, kAt, 0.f, 13.f)) { IG_CHECK(false, "the game starts in the hills"); return; }
+    ig_until(900, ig_arrived), ig_idle(60);
+    ig_console("killall"), ig_read_boxes(true), ig_console("tcai");
+    ig_console("player.additem 13985 1"), ig_console("player.additem 1397D 50"), ig_console("player.setav marksman 100000");
+    static const struct { const char *what; f32 dist; int spell, camera, foes, health; bool shown; } kCase[] = {
+        {"an arrow", 700.f, 0, 0, 1, 50, true},           {"an arrow, the other camera", 700.f, 0, 1, 1, 50, true}, {"a Firebolt", 600.f, 1, 1, 1, 5, true},
+        {"an arrow that does not kill", 700.f, 0, 1, 1, 100000000, false}, {"a Firebolt that does not kill", 600.f, 1, 1, 1, 5000, false},
+    };
+    bool spell = false;
+    ig_arm(IG_BOW);
+    for (const auto &k : kCase) {
+        if (k.spell != (int)spell) { spell = k.spell != 0; ig_lower(), ig_idle(30), ig_arm(spell ? IG_SPELL : IG_BOW, spell ? 0x00012FD0u : 0u); }
+        ig_stand(kAt, 0.f), ig_idle(30);
+        ig_console("player.restoreav health 10000"), ig_console("player.restoreav magicka 10000");
+        const f32 p[3] = {kAt.x, kAt.y + k.dist, kAt.z + 60.f};
+        const u32 r = osk_quest_spawn(ig_qs(), 0x0001BCD8u, p, 0.f, 0);
+        ig_until(600, [&] { OskActorState s; return osk_combatant_get(r) && osk_actors_get_loaded(r, &s); });
+        ig_idle(30);
+        if (OskCombatant *c = osk_combatant_get(r)) c->av.cur[0] = c->av.base[0] = (f32)k.health;
+        osk_app_finish_with("-", k.camera);
+        const bool own = ig_frame()->fp_count > 0;
+        int on = 0;
+        for (int n = 0; n < 3 && !on && ig_health(r) > 0.f; n++) on = shoot(r, spell); // (the first may come before the bow is up)
+        IG_CHECK((on != 0) == k.shown, "%s: the camera %s", k.what, on ? "goes along" : "stays");
+        if (!on) { ig_idle(60), ig_console("killall"), ig_idle(60); continue; }
+        int flies = 0, after = 0;
+        f32 off = 0.f, near = 1e9f, at[3];
+        for (; osk_app_shot_shown() == 1 && flies < 400; flies++) ig_idle(1);
+        const bool dead = ig_health(r) <= 0.f;
+        for (; osk_app_shot_shown() == 2 && after < 400; after++) {
+            ig_idle(1);
+            OskActorState s;
+            if (after < 5 || !osk_app_shot_shown() || !osk_actors_get_loaded(r, &s)) continue;
+            for (int i = 0; i < 3; i++) at[i] = ig_frame()->view.cam_pos[i] - s.pos[i];
+            const f32 d = std::sqrt(at[0] * at[0] + at[1] * at[1] + at[2] * at[2]);
+            off = std::fmax(off, d), near = std::fmin(near, d);
+        }
+        IG_CHECK(dead && flies > 3, "%s: it flies %.2f s and kills", k.what, (double)((f32)flies * IG_DT));
+        IG_CHECK(std::fabs((f32)after * IG_DT - 4.f) < 0.15f, "%s: the view stays there for %.1f s", k.what, (double)((f32)after * IG_DT));
+        IG_CHECK(near > 60.f && off < 420.f, "%s: beside the dead one (%.0f to %.0f away)", k.what, (double)near, (double)off);
+        ig_idle(5);
+        const f32 *c = ig_frame()->view.cam_pos;
+        IG_CHECK((ig_frame()->fp_count > 0) == own && ig_dist(IgV3{c[0], c[1], c[2]}, ig_player()) < 400.f, "%s: then the view is his own again", k.what);
+        const IgV3 from = ig_player();
+        ig_hold(0, 30, 0.f, 1.f);
+        IG_CHECK(ig_dist(from, ig_player()) > 30.f, "%s: he walks again", k.what);
+        ig_console("killall"), ig_idle(60);
+    }
+    osk_app_finish_with("-", -1);
+}

@@ -648,6 +648,8 @@ typedef struct OskMagic {
         u32 who;                    /* 2: the capsule's id */
     } npc_flash[OSK_MAGIC_NPC_FLASH]; /* bolts NPCs let go: t = seconds still seen */
 } OskMagic;
+/* The player's fire-and-forget spell landing on `id` now would take the last of its health (what burns on is not counted). */
+int osk_magic_would_kill(OskMagic *m, const OskMagicSpell *s, int dual, u32 id);
 #define OSK_MAGIC_NIGHT_EYE_FADE_S 0.5f
 
 void osk_magic_init(OskMagic *m, const OskMagicHooks *hooks, const OskMagicGmst *g);

@@ -1073,6 +1073,28 @@ static int costliest(const OskMagicSpell *s, const OskMagicEffect *e) {
     return 1;
 }
 
+int osk_magic_would_kill(OskMagic *m, const OskMagicSpell *s, int dual, u32 id) {
+    OskMagicTargetInfo ti;
+    memset(&ti, 0, sizeof ti);
+    if (!s || !id || s->cast_type == OSK_CAST_CONCENTRATION || !m->hooks.target || !m->hooks.target(m->hooks.user, id, &ti) || !ti.av || ti.dead || ti.essential || ti.av->essential) return 0;
+    if (!(s->flags & OSK_SPEL_F_NO_ABSORB) && ti.absorb_chance > 0.f) return 0;
+    const OskPerkOwner *po = m->perks;
+    f32 sum = 0.f;
+    for (u32 k = 0; k < s->effect_count; k++) {
+        const OskMagicEffect *e = &s->effects[k];
+        const int hurts = e->archetype == OSK_MGEF_ARCH_VALUE_MOD || e->archetype == OSK_MGEF_ARCH_DUAL_VALUE_MOD || e->archetype == OSK_MGEF_ARCH_VALUE_AND_PARTS || e->archetype == OSK_MGEF_ARCH_ABSORB;
+        if (e->skipped || !hurts || !(e->flags & OSK_MGEF_F_DETRIMENTAL) || e->flags & OSK_MGEF_F_RECOVER || e->av < 0 || av_index(e->av) != OSK_AV_HEALTH) continue;
+        if ((e->duration > 0.f && e->archetype != OSK_MGEF_ARCH_ABSORB) || !effect_holds(m, e, 0, id, &ti)) continue;
+        f32 kmag, kdur;
+        dual_factors(m, s, e, dual, &kmag, &kdur);
+        f32 mag = e->magnitude * kmag;
+        entry_factors(po, ti.perks, s, e, id, &mag, &kdur);
+        if (!po) mag *= osk_perk_element_mult(m->hooks.has_perk, m->hooks.user, e->resist_av) * ((ti.type_flags & OSK_MTGT_UNDEAD) && has_perk(m, OSK_PERK_NECROMAGE) ? 1.25f : 1.f);
+        sum += mag * (s->flags & OSK_SPEL_F_IGNORE_RESIST ? 1.f : osk_magic_resist_mult(ti.resist, e->resist_av, &m->gmst));
+    }
+    return sum * osk_difficulty_dealt >= ti.av->cur[OSK_AV_HEALTH] && sum > 0.f;
+}
+
 static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, f32 base, int dual, u32 only,
                     const f32 pos[3], const f32 dir[3], int first) {
     if (!s || !m->hooks.target) return 0;

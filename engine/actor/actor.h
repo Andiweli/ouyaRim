@@ -898,6 +898,9 @@ void osk_actors_set_layers(OskActorLayersFn fn);
 int osk_actors_emit_point(u32 ref_id, u32 *rng, f32 pos[3], f32 out[3]);
 /* Where a bone (osk_anim_name_hash; 0 the whole body) of somebody who is here is and how it is turned (3x4). 0 = not here, or it has none. */
 int osk_actors_node_xform(u32 ref_id, u32 node, f32 out[12]);
+/* What flies through `at` along dir (unit length) goes into its body: `at` becomes the place on its skin; returns the limb's bone (its name's
+ * hash), 0 = nothing is known of its limbs. */
+u32 osk_actors_limb_at(u32 ref_id, f32 at[3], const f32 dir[3]);
 /* Convenience: feet position (+ heading, may be NULL) of a loaded or scheduled actor. Returns 0 if unknown. */
 int osk_actors_position(u32 ref_id, f32 pos[3], f32 *heading);
 /* 1 when the ref was killed (osk_actors_command DIE), loaded or not. */

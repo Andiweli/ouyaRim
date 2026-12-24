@@ -277,4 +277,8 @@ int app_magic_explosion(u32 expl, OskRecExpl *out); /* the EXPL record, 0 = it i
 void app_magic_interrupt(void);               /* the player's cast breaks off */
 void app_magic_set_voice_recovery(f32 seconds); /* until the next shout */
 
+/* The player's missiles in flight (not cones, not runes): number 0 asks for the newest, else for that one. Returns its number, 0 = gone. */
+u32 app_magic_missile(u32 number, f32 pos[3], f32 vel[3]);
+int app_magic_missile_kills(u32 number, u32 ref); /* it will kill whom it strikes, if that is ref */
+f32 app_magic_level_of(u32 ref);
 #endif

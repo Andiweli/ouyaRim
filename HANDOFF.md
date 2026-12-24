@@ -2014,7 +2014,7 @@ the same spot.
 
 ## 1.1: finishing moves (lead/1.1-finish, 2026-12-24)
 
-- `killmoves.osk` (stage `killmoves` of convert_all.py, format 2, 5.4 MB): the player's half of the paired animations as `meshes/actors/character/animations/killmoves/<name>.hkx`, the victim's
+- `killmoves.osk` (stage `killmoves` of convert_all.py, format 3, 7 MB): the player's half of the paired animations as `meshes/actors/character/animations/killmoves/<name>.hkx`, the victim's
   as `meshes/actors/<folder>/animations/killmoves/2_<name>.hkx`. The victim's clip has ONE root key: where it stands seen from the attacker (x right, y ahead, z, yaw). The cameras of the CAMS
   records are in it under `anim/killcam.bin`. Without the file blows end as before.
 - engine/app/app_killmove.inc.h: `km_look` (every 0.1 s: the nearest one who would die of the next normal blow; the move is chosen by the IDLE records' conditions and both clips are read ahead; a stagger
@@ -2033,7 +2033,7 @@ the same spot.
 - **Beside a dead dragon** (it burns, its soul goes into the player: 27 s): 60 fps through the fire; 52 to 57 for the 8 s in which the soul streams over (it was 45 to 50, the flames cut to a quarter): the bones' glow is
   13,000 triangles once more, the streams and the blur the rest. Blurs under 0.12 are not drawn (they cannot be seen and cost 5 ms); the ribbons keep how they lie, leave out points on a straight way and are made
   on three cores; a layer that is only an edge has a program of its own (`membrane_rim*`).
-- No creature has a move on the player in the game's files. Not made: moves of others on each other, the 1st-person camera of 35% of them (these take another path), werewolf moves, the arrow camera.
+- No creature has a move on the player in the game's files. Not made: moves of others on each other, the 1st-person camera of 35% of them (these take another path), werewolf moves.
 - Found on the way: a talk now ends when the speaker dies or attacks the player (it stayed open and held the controls); a severed head keeps its eyes, brows and hairline (look_sub 3, not 2).
 - The player's own death (`dc_*` in the same file; 2026-12-24), measured in the original: the view leaves his eyes at once for one of the cameras playerdeathcam01..03 (15% the third; else more than
   250 units free ahead: the first; behind: the second; else the third), placed where his chest was, turned by his heading, looking at his chest as it falls. The body is a ragdoll from the first moment
@@ -2041,3 +2041,9 @@ the same spot.
   The CAMS records' times (shots, slow motion) are REAL seconds, for the finishing moves too (0x7a77e0)
   Checked on the Vita beside the original's pictures (dv1), and in scenario 30. Not made: his weapon leaving his hand.
 - In first person the hands on a weapon held still are below the picture's edge, as in the original (compared 2026-12-24).
+- **The arrow that kills** (`ak_*` in the same file, 2026-12-25; TESV.exe 0x752960, 0x7a6ce0, CPTH RangedKills): the player looses an arrow or bolt (drawn to 0.8 at least) or a fire-and-forget missile that
+  will meet somebody (`osk_arrow_meets`) and kill it, and no more than one enemy fights: always from 2500 units on, for a target of a higher level, a large or extra large race, a location's boss, one whose blow
+  would kill the player, or below 5% health; else max(50, distance / 25) percent, less 20 for a shot out of hiding, less 10 for one that is no threat, less 10 below 0.3 of the player's level (fVATSRanged*).
+  The camera goes with the arrow at a third of the speed (10%: projectilecam01 / base, else bulletflybycam01 / baseleft), then 4 s round the dead one; a shot that misses after all ends it. Streams (Flames) have none
+  here. `base*.nif` move by a NiPathInterpolator, which osk-anim killcam now reads. Scripts: `finish - 0|1` forces it, with that camera. Scenario 32, ak2 on the Vita.
+- Arrows stand in the limb they went into and go with it (`osk_actors_limb_at`): they stood in the air beside the fallen, at the capsule's edge.

@@ -3579,3 +3579,29 @@ void app_magic_load(const OskSaveImage *img) {
     OSK_LOGI("magic: loaded MAGC (L %08x R %08x, shout %08x cd %.1f, light %.0f s, %u known)", (unsigned)s.equipped[0],
              (unsigned)s.equipped[1], (unsigned)s.shout, (double)s.shout_cooldown, (double)s.light_remaining, s.known_count);
 }
+
+static const OskMagicProjectile *missile_of(u32 number) {
+    const OskMagicProjectile *best = NULL;
+    for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++) {
+        const OskMagicProjectile *p = &M.m.proj[i];
+        if (!p->live || p->kind || p->caster || !p->spell || p->spell->cast_type == OSK_CAST_CONCENTRATION || p->spell->delivery != OSK_DELIVERY_AIMED ||
+            (p->def && p->def->type & OSK_PROJ_LOBBER) || (number ? p->serial != number : best && best->serial > p->serial)) continue;
+        best = p;
+    }
+    return best;
+}
+u32 app_magic_missile(u32 number, f32 pos[3], f32 vel[3]) {
+    const OskMagicProjectile *p = M.ok ? missile_of(number) : NULL;
+    if (!p) return 0;
+    memcpy(pos, p->pos, sizeof p->pos), memcpy(vel, p->vel, sizeof p->vel);
+    return p->serial;
+}
+int app_magic_missile_kills(u32 number, u32 ref) {
+    const OskMagicProjectile *p = M.ok ? missile_of(number) : NULL;
+    return p && osk_magic_would_kill(&M.m, p->spell, p->dual, ref);
+}
+f32 app_magic_level_of(u32 ref) {
+    OskMagicTargetInfo ti;
+    memset(&ti, 0, sizeof ti);
+    return M.ok && h_target(NULL, ref, &ti) ? ti.level : 1.f;
+}

@@ -26,17 +26,21 @@ typedef struct OskArrow {
     u8 bolt;
     u8 pad;
     u32 shooter;
+    u32 number;
     u32 ammo_form;
     u32 stuck_actor_ref; /* 0 = wall/world, else victim actor ref */
     u64 place;
     OskResMesh res;
     f32 pos[3], vel[3], dir[3];
-    f32 stuck_offset[3]; /* offset from stuck actor capsule feet */
+    f32 stuck_offset[3]; /* offset from stuck actor capsule feet, or with `limb` the place and the way within that bone */
+    f32 stuck_dir[3];
+    u32 limb;
     f32 speed, gravity;  /* per-arrow PROJ speed (units/s) & gravity (units/s2) */
     f32 t, damage, shooter_skill;
 } OskArrow;
 
 static OskArrow s_a[OSK_ARROWS_MAX];
+static u32 s_number;
 
 /* attached: the slots of s_a that stand in actors, oldest at `head` (a ring); kept: what their loot will hold */
 static struct { u8 slot[OSK_MAX_ATTACHED_ARROWS]; u8 head, n; } s_att;
@@ -223,15 +227,15 @@ void osk_arrow_aim(const f32 from[3], const f32 at[3], f32 speed, f32 out[3]) {
     osk_arrow_aim_ex(from, at, speed, OSK_ARROW_FALL, out);
 }
 
-void osk_arrows_fire_ex(const OskArrowFire *p) {
-    if (!p) return;
+u32 osk_arrows_fire_ex(const OskArrowFire *p) {
+    if (!p) return 0;
     OskArrow *a = NULL;
     for (u32 i = 0; i < OSK_ARROWS_MAX && !a; i++)
         if (!s_a[i].st) a = &s_a[i];
     if (!a) { /* recycle the one that has been stuck longest */
         for (u32 i = 0; i < OSK_ARROWS_MAX; i++)
             if (s_a[i].st >= 2 && (!a || s_a[i].t > a->t)) a = &s_a[i];
-        if (!a) return;
+        if (!a) return 0;
         drop(a);
     }
     f32 proj_speed = OSK_ARROW_SPEED, proj_grav = OSK_ARROW_FALL;
@@ -245,7 +249,7 @@ void osk_arrows_fire_ex(const OskArrowFire *p) {
     a->bolt = p->bolt;
     a->shooter = p->shooter;
     a->ammo_form = p->ammo;
-    a->stuck_actor_ref = 0;
+    a->stuck_actor_ref = 0, a->limb = 0;
     a->place = p->place;
     a->speed = speed;
     a->gravity = grav;
@@ -254,6 +258,16 @@ void osk_arrows_fire_ex(const OskArrowFire *p) {
     memcpy(a->pos, p->from, sizeof a->pos);
     for (int i = 0; i < 3; i++) a->dir[i] = p->dir[i], a->vel[i] = p->dir[i] * speed;
     a->res = p->mesh ? osk_res_mesh_acquire(p->mesh, 1e5f) : 0;
+    if (!++s_number) s_number = 1;
+    return a->number = s_number;
+}
+int osk_arrow_flight(u32 number, f32 pos[3], f32 vel[3]) {
+    for (u32 i = 0; i < OSK_ARROWS_MAX; i++)
+        if (s_a[i].st == 1 && s_a[i].number == number) {
+            memcpy(pos, s_a[i].pos, sizeof s_a[i].pos), memcpy(vel, s_a[i].vel, sizeof s_a[i].vel);
+            return 1;
+        }
+    return 0;
 }
 
 void osk_arrows_fire(u32 shooter, u32 ammo, u64 mesh, const f32 from[3], const f32 dir[3], f32 speed, f32 damage, u64 place) {
@@ -285,6 +299,31 @@ static f32 strikes(const f32 p[3], const f32 q[3], const OskCombatCapsule *c) {
     return d2 <= c->radius * c->radius ? s : -1.f;
 }
 
+u32 osk_arrow_meets(const OskArrowWorld *w, u32 shooter, const f32 from[3], const f32 vel[3], f32 gravity, f32 *out) {
+    const f32 dt = 1.f / 30.f;
+    f32 p[3] = {from[0], from[1], from[2]}, v[3] = {vel[0], vel[1], vel[2]}, way = 0.f;
+    for (f32 t = 0.f; t < FLY_S; t += dt) {
+        v[2] -= gravity * dt;
+        const f32 l = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) * dt;
+        if (l < 1e-3f) break;
+        const f32 q[3] = {p[0] + v[0] * dt, p[1] + v[1] * dt, p[2] + v[2] * dt}, d[3] = {v[0] * dt / l, v[1] * dt / l, v[2] * dt / l};
+        OskRayHit rh;
+        const int wall = w->col && osk_collision_raycast(w->col, p, d, l, &rh);
+        f32 best = wall ? rh.distance / l : 1.f;
+        u32 who = ~0u;
+        for (u32 k = 0; k < w->cap_n; k++) {
+            if (w->cap_ref[k] == shooter || (w->player_rides && w->cap_ref[k] == w->player_rides)) continue;
+            const f32 s = strikes(p, q, &w->caps[k]);
+            if (s >= 0.f && s < best) best = s, who = k;
+        }
+        way += l * best;
+        if (who != ~0u) { if (out) *out = way; return who; }
+        if (wall) break;
+        memcpy(p, q, sizeof p);
+    }
+    return ~0u;
+}
+
 void osk_arrows_update(const OskArrowWorld *w, f32 dt, OskArrowHitFn fn, void *user) {
     for (u32 i = 0; i < OSK_ARROWS_MAX; i++) {
         OskArrow *a = &s_a[i];
@@ -295,7 +334,16 @@ void osk_arrows_update(const OskArrowWorld *w, f32 dt, OskArrowHitFn fn, void *u
         if (a->st == 3) {
             if (a->t > STUCK_S) { drop(a); continue; }
             /* Follow the struck actor/corpse capsule while it remains present. */
-            if (a->stuck_actor_ref) {
+            f32 m[12];
+            if (a->limb && w->limb_now && w->limb_now(a->stuck_actor_ref, a->limb, m)) {
+                const f32 *o = a->stuck_offset, *d = a->stuck_dir;
+                for (int c = 0; c < 3; c++) {
+                    a->pos[c] = m[c * 4] * o[0] + m[c * 4 + 1] * o[1] + m[c * 4 + 2] * o[2] + m[c * 4 + 3];
+                    a->dir[c] = m[c * 4] * d[0] + m[c * 4 + 1] * d[1] + m[c * 4 + 2] * d[2];
+                }
+                const f32 l = sqrtf(a->dir[0] * a->dir[0] + a->dir[1] * a->dir[1] + a->dir[2] * a->dir[2]);
+                for (int c = 0; c < 3 && l > 1e-4f; c++) a->dir[c] /= l;
+            } else if (a->stuck_actor_ref && !a->limb) {
                 for (u32 k = 0; k < w->cap_n; k++) {
                     if (w->cap_ref[k] == a->stuck_actor_ref) {
                         for (int c = 0; c < 3; c++) a->pos[c] = w->caps[k].feet[c] + a->stuck_offset[c];
@@ -360,9 +408,15 @@ void osk_arrows_update(const OskArrowWorld *w, f32 dt, OskArrowHitFn fn, void *u
                     a->st = 3;
                     a->t = 0.f;
                     a->stuck_actor_ref = h.victim;
+                    f32 m[12], in[3] = {h.pos[0], h.pos[1], h.pos[2]};
+                    a->limb = w->limb && w->limb_now ? w->limb(h.victim, in, a->dir) : 0u;
+                    if (a->limb && !w->limb_now(h.victim, a->limb, m)) a->limb = 0;
+                    for (int k = 0; k < 3; k++) a->pos[k] = in[k] + a->dir[k] * (a->limb ? 9.f : 4.f);
                     for (int k = 0; k < 3; k++) {
-                        a->pos[k] = h.pos[k] + a->dir[k] * 4.f;
-                        a->stuck_offset[k] = a->pos[k] - w->caps[who].feet[k];
+                        if (!a->limb) { a->stuck_offset[k] = a->pos[k] - w->caps[who].feet[k]; continue; }
+                        const f32 s2 = m[k] * m[k] + m[k + 4] * m[k + 4] + m[k + 8] * m[k + 8]; /* (a bone's axes are at right angles, all as long) */
+                        a->stuck_offset[k] = (m[k] * (a->pos[0] - m[3]) + m[k + 4] * (a->pos[1] - m[7]) + m[k + 8] * (a->pos[2] - m[11])) / s2;
+                        a->stuck_dir[k] = (m[k] * a->dir[0] + m[k + 4] * a->dir[1] + m[k + 8] * a->dir[2]) / s2;
                     }
                 }
                 break;

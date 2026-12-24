@@ -206,6 +206,9 @@ void osk_app_finish_with(const char *name, int camera) {
 }
 static struct { f32 yaw, pitch; u8 on; } s_shot_look; /* the player's own angles, under a shot */
 static void dc_end(void);
+static void ak_end(void);
+static void km_camera_back(void);
+static int shot_active(void);
 static int km_active(void) { return KM.plays; }
 int osk_app_finishing(void) { return KM.plays; }
 static int km_has(u32 ref) { return KM.plays && KM.ref == ref; }
@@ -381,6 +384,7 @@ static void km_end(void) {
 static void km_forget(void) { /* taken elsewhere, a load */
     memset(&KF, 0, sizeof KF);
     dc_end();
+    ak_end();
     if (KM.plays) km_end();
     else if (KM.ref) km_drop();
 }
@@ -749,8 +753,125 @@ static void dc_camera(f32 dt) {
     else if (DC.seen) osk_body_bone_pos(kKmKind[KM_PERSON].torso, to);
     shot_aim(cam[DC.cam - 1u], DC.t, DC.at, to, DC.h);
 }
-static int shot_active(void) { return KM.plays || DC.on; }
-static f32 shot_time(void) { return DC.on && !KM.plays ? DC.t < DC_SLOW_S ? 0.5f : 1.f : km_time(); }
+/* ---- an arrow's (or a bolt's, or a spell's missile's) flight, when it is about to kill the last one of a fight: the camera goes with
+ * it, then circles whom it struck. TESV.exe 0x752960 (whether there may be one), 0x7a6ce0 (the chance), CPTH RangedKills. */
+#define AK_SLOW 0.33f
+#define AK_FLIES_S 5.f
+#define AK_AFTER_S 4.f
+static const char *const kAkCam[2][2] = {{"projectilecam01", "base"}, {"bulletflybycam01", "baseleft"}};
+static struct {
+    u8 on, spell, path, hit, own_eyes;
+    u32 ref, number;
+    f32 t, pos[3], vel[3], at[3], turn;
+} AK;
+static u32 s_ak_seen; /* the last missile that was looked at */
+static void ak_end(void) {
+    if (!AK.on) return;
+    if (!CB.pc.dead) {
+        if (AK.own_eyes && A.camera.mode == OSK_CAMERA_THIRD) A.camera.mode = OSK_CAMERA_FIRST;
+        km_camera_back(), A.camera.has_smooth = 0;
+    }
+    memset(&AK, 0, sizeof AK);
+}
+/* It will die of it; is that shown? d: how far off it is. */
+static int ak_shown(const OskCombatant *c, f32 d, int shot) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    const OskPlayerSkills *sk = app_skills();
+    const f32 mine = sk ? (f32)sk->level : 1.f, his = app_magic_level_of(c->ref_id);
+    OskActorHeard o;
+    OskRecRace race;
+    if (s_km_test.path >= 0) return 1;
+    if (d >= 2500.f || his > mine || CB.pc.av.cur[OSK_AV_HEALTH] < 0.05f * CB.pc.av.base[OSK_AV_HEALTH] || kf_would_kill(c)) return 1; /* fVATSRangedLongDistance, fVATSRangedLowHealthPercent */
+    if (osk_actors_heard(c->ref_id, &o) && osk_rec_lookup_row(&CB.race, o.race, &race, sizeof race) && race.size >= 2u) return 1;
+    if (qs && osk_quest_ref_is_boss(qs, c->ref_id)) return 1;
+    f32 less = shot && A.player.sneaking && !app_detects_player(c->ref_id) ? 20.f : c->flags & OSK_CBT_F_IN_COMBAT && c->target == 1 ? 0.f : 10.f; /* fVATSRangedPercentSneakKill, ..TargetNoThreat */
+    if (his < 0.3f * mine) less += 10.f; /* fVATSRangedTargetLowLevelMult */
+    return fmaxf(50.f, d / 25.f) - less >= (f32)(app_prng_next() % 1000u) * 0.1f; /* fVATSRangedPercentMin */
+}
+static const OskCombatant *ak_may(u32 i) {
+    const OskCombatant *c = i < CB.cap_n ? osk_combatant_get(CB.cap_ref[i]) : NULL;
+    if (AK.on || shot_active() || !c || c->flags & (OSK_CBT_F_DEAD | OSK_CBT_F_ESSENTIAL) || c->av.essential || CB.pc.hostiles_engaged > 1u || osk_combat_brawl_with(&s_brawl, c->ref_id)) return NULL;
+    if (!CB.ok || CB.pc.dead || A.player.swimming || s_mount.active || sit_busy() || s_sit.active || beast_on() || QG.riding || QG.on_block || QG.ai_driven || QG.controls ||
+        osk_dialogue_active() || A.camera.mode == OSK_CAMERA_FREE || DR.phase != OSK_APP_TRANSITION_NONE) return NULL;
+    return c;
+}
+static void ak_begin(const OskCombatant *c, u32 number, int spell, const f32 pos[3], const f32 vel[3], f32 d) {
+    memset(&AK, 0, sizeof AK);
+    AK.on = 1, AK.ref = c->ref_id, AK.number = number, AK.spell = (u8)spell;
+    AK.path = s_km_test.path >= 0 ? (u8)(s_km_test.path & 1) : !km_chance(10.f);
+    memcpy(AK.pos, pos, sizeof AK.pos), memcpy(AK.vel, vel, sizeof AK.vel);
+    AK.own_eyes = A.camera.mode == OSK_CAMERA_FIRST;
+    if (AK.own_eyes) A.camera.mode = OSK_CAMERA_THIRD, A.camera.distance = 20.f;
+    OSK_LOGI("combat: the %s that kills %08x is shown, from %.0f, camera %u", spell ? "spell" : "arrow", (unsigned)AK.ref, (double)d, AK.path);
+}
+static void ak_loosed(const OskArrowWorld *w, u32 number, const f32 from[3], const f32 vel[3], f32 gravity, f32 damage, int bolt) {
+    f32 d = 0.f;
+    const OskCombatant *c = number ? ak_may(osk_arrow_meets(w, OSK_ARROW_PLAYER, from, vel, gravity, &d)) : NULL;
+    if (!c) return;
+    OskHit h;
+    memset(&h, 0, sizeof h);
+    h.kind = OSK_HIT_ARROW, h.weapon_damage = damage, h.crit_damage = CB.pc.weapon.crit_damage, h.skill = app_skill_value(OSK_AV_MARKSMAN);
+    (void)bolt;
+    const u8 was = CB.by_arrow;
+    CB.by_arrow = 1, s_blow_kind = 0;
+    OskBlow blow = app_blow(0x14u, c->ref_id, osk_item_base(CB.weapon_form));
+    blow.sneak_attack = (u8)(A.player.sneaking && !app_detects_player(c->ref_id));
+    OskDefense def = c->def;
+    def.blocking = (u8)osk_actors_is_blocking(c->ref_id), def.health_mult = osk_difficulty_dealt;
+    osk_cperk_prepare_hit(&blow, &h, &def, &CB.gmst);
+    CB.by_arrow = was;
+    def.armor_rating = osk_cperk_armor_rating(blow.target, 0, def.armor_rating);
+    if (osk_combat_would_kill(&h, &def, &c->av, &CB.gmst, NULL) && ak_shown(c, d, 1)) ak_begin(c, number, 0, from, vel, d);
+}
+/* Once a frame, after what flies has flown. */
+static void ak_frame(const OskArrowWorld *w) {
+    f32 p[3], v[3], d = 0.f;
+    if (!AK.on) {
+        const u32 n = app_magic_missile(0, p, v);
+        if (!n || n == s_ak_seen) return;
+        s_ak_seen = n;
+        const OskCombatant *c = ak_may(osk_arrow_meets(w, OSK_ARROW_PLAYER, p, v, 0.f, &d));
+        if (c && app_magic_missile_kills(n, c->ref_id) && ak_shown(c, d, 0)) ak_begin(c, n, 1, p, v, d);
+        return;
+    }
+    if (CB.pc.dead) { ak_end(); return; }
+    if (AK.hit) return;
+    if (AK.spell ? app_magic_missile(AK.number, AK.pos, AK.vel) != 0 : osk_arrow_flight(AK.number, AK.pos, AK.vel)) {
+        osk_actors_position(AK.ref, AK.at, &AK.turn);
+        return;
+    }
+    const OskCombatant *c = osk_combatant_get(AK.ref);
+    if (c && !(c->flags & OSK_CBT_F_DEAD) && c->av.cur[OSK_AV_HEALTH] > 0.f) { /* (it lives: it stepped aside) */
+        ak_end();
+        return;
+    }
+    AK.hit = 1;
+}
+static void ak_camera(f32 dt) {
+    if (!AK.on) return;
+    f32 b[12], to[3];
+    AK.t += dt;
+    if (AK.hit == 1 && AK.t >= 0.05f) AK.hit = 2, AK.t = 0.f;
+    if (AK.hit < 2) {
+        if (AK.t > AK_FLIES_S) { ak_end(); return; }
+        for (int i = 0; i < 3; i++) to[i] = AK.pos[i] + (AK.hit ? 0.f : AK.vel[i] * dt * AK_SLOW); /* (where it will be drawn) */
+        shot_aim(kAkCam[AK.path][0], AK.t, to, to, atan2f(AK.vel[0], AK.vel[1]));
+        return;
+    }
+    if (AK.t >= AK_AFTER_S) { ak_end(); return; }
+    OskActorHeard o;
+    int kind = KM_PERSON;
+    memcpy(to, AK.at, sizeof to), to[2] += 60.f;
+    if (osk_actors_heard(AK.ref, &o))
+        for (u32 r = 0; r < OSK_ARRAY_COUNT(kKmRace); r++)
+            if (kKmRace[r].race == o.race) kind = kKmRace[r].kind;
+    if (osk_actors_node_xform(AK.ref, osk_anim_name_hash(kKmKind[kind].torso), b)) to[0] = b[3], to[1] = b[7], to[2] = b[11];
+    shot_aim(kAkCam[AK.path][1], AK.t, to, to, AK.turn);
+}
+int osk_app_shot_shown(void) { return !AK.on ? 0 : AK.hit ? 2 : 1; }
+static int shot_active(void) { return KM.plays || DC.on || AK.on; }
+static int shot_holds(void) { return KM.plays || AK.on; }
+static f32 shot_time(void) { return KM.plays ? km_time() : AK.on ? AK.hit < 2 ? AK_SLOW : 1.f : DC.on && DC.t < DC_SLOW_S ? 0.5f : 1.f; }
 static void km_camera_back(void) { /* before the next frame's look: the player's own angles again */
     if (s_shot_look.on) A.camera.yaw = s_shot_look.yaw, A.camera.pitch = s_shot_look.pitch, A.camera.roll = 0.f, s_shot_look.on = 0;
 }

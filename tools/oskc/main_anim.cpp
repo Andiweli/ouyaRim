@@ -163,10 +163,21 @@ static int cmd_killcam(const char *meshes_bsa, const char *out, const std::vecto
         oska::seq::Track move;
         oska::NifShaderAnim fov;
         f32 half = 0.386f, len = 0.f;
-        s32 node = -1;
+        s32 node = -1, along_at = -1;
+        oska::NifShaderAnim line, along; // NiPathInterpolator: a curve, and how far along it the camera is
+        for (size_t b = 0; b < nif.blocks.type_of.size(); b++)
+            if (nif.blocks.type((s32)b) == "NiPathInterpolator") {
+                const u8 *p = file.block((s32)b) + 2 + 12 + 2;
+                const s32 at = (s32)oska::seq::rd32(p);
+                along_at = (s32)oska::seq::rd32(p + 4);
+                if (!nif.blocks.valid(at) || !nif.blocks.valid(along_at)) return 1;
+                const u8 *q = file.block(at), *r = file.block(along_at);
+                if (!oska::seq::File::keys(q, file.end(at), 3, line) || !oska::seq::File::keys(r, file.end(along_at), 1, along)) return 1;
+            }
         for (size_t b = 0; b < nif.blocks.type_of.size(); b++) {
             const std::string t = nif.blocks.type((s32)b);
             const u8 *p = file.block((s32)b);
+            if ((s32)b == along_at) continue;
             if (t == "NiCamera") half = oska::seq::rdf(p + 16 + 4 * oska::seq::rd32(p + 4) + 52 + 4 + 2 + 8); // (after the node's own part: its frustum left right top)
             else if (t == "NiTransformInterpolator") { std::string why; if (!file.track((s32)b, move, why)) { std::fprintf(stderr, "%s: %s\n", path.c_str(), why.c_str()); return 1; } }
             else if ((t == "BSFadeNode" || t == "NiNode") && node < 0) node = (s32)b;
@@ -182,10 +193,27 @@ static int cmd_killcam(const char *meshes_bsa, const char *out, const std::vecto
         }
         const bool turns = !move.quat.empty() || move.euler[0].key_count || move.euler[1].key_count || move.euler[2].key_count;
         std::vector<f32> keys, zoom;
-        const int n = move.move.key_count || turns ? (int)(std::min(len, 11.f) * hz + 0.5f) + 1 : 1;
+        const int n = move.move.key_count || turns || line.key_count ? (int)(std::min(len, 11.f) * hz + 0.5f) + 1 : 1;
+        std::vector<std::array<f32, 4>> way; // the curve in small steps: where, and how long it is up to there
+        for (int i = 0; line.key_count && i <= 1024; i++) {
+            const f32 *k0 = line.keys.data(), *k1 = k0 + (size_t)(line.key_count - 1) * line.key_floats();
+            f32 v[3];
+            oska::nif_anim_value(line, k0[0] + (k1[0] - k0[0]) * (f32)i / 1024.f, v);
+            const f32 d = way.empty() ? 0.f : std::sqrt((v[0] - way.back()[0]) * (v[0] - way.back()[0]) + (v[1] - way.back()[1]) * (v[1] - way.back()[1]) + (v[2] - way.back()[2]) * (v[2] - way.back()[2]));
+            way.push_back({v[0], v[1], v[2], way.empty() ? 0.f : way.back()[3] + d});
+        }
         for (int i = 0; i < n; i++) {
             oska::seq::M m = own;
             move.at((f32)i / hz, m);
+            if (!way.empty()) {
+                f32 v[3];
+                oska::nif_anim_value(along, (f32)i / hz, v);
+                const f32 l = std::min(1.f, std::max(0.f, v[0])) * way.back()[3];
+                size_t j = 0;
+                while (j + 2 < way.size() && way[j + 1][3] < l) j++;
+                const f32 w = way[j + 1][3] > way[j][3] ? (l - way[j][3]) / (way[j + 1][3] - way[j][3]) : 0.f;
+                for (size_t c = 0; c < 3; c++) m[c * 4 + 3] = way[j][c] + (way[j + 1][c] - way[j][c]) * w;
+            }
             if (!turns) m[0] = m[5] = m[10] = 1, m[1] = m[2] = m[4] = m[6] = m[8] = m[9] = 0; // (only the keys turn it off its aim)
             double q[4];
             oska::seq::get_quat(m, q);

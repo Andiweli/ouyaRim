@@ -830,7 +830,7 @@ static void closest_on_tri(f32 out[3], const f32 p[3], const f32 a[3], const f32
 }
 
 /* Ericson 5.1.9, segments p1q1 and p2q2. Returns squared distance. */
-static f32 closest_seg_seg(const f32 p1[3], const f32 q1[3], const f32 p2[3], const f32 q2[3], f32 c1[3], f32 c2[3]) {
+f32 osk_closest_seg_seg(const f32 p1[3], const f32 q1[3], const f32 p2[3], const f32 q2[3], f32 c1[3], f32 c2[3]) {
     f32 d1[3], d2[3], r[3];
     gm_sub(d1, q1, p1);
     gm_sub(d2, q2, p2);
@@ -907,7 +907,7 @@ static f32 closest_seg_tri(const f32 p[3], const f32 q[3], const f32 a[3], const
     }
     const f32 *edge[3][2] = { { a, b }, { b, c }, { c, a } };
     for (int i = 0; i < 3; i++) {
-        f32 d2 = closest_seg_seg(p, q, edge[i][0], edge[i][1], c1, c2);
+        f32 d2 = osk_closest_seg_seg(p, q, edge[i][0], edge[i][1], c1, c2);
         if (d2 < best) {
             best = d2;
             gm_copy(on_seg, c1);

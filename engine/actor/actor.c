@@ -7904,6 +7904,36 @@ int osk_actors_node_xform(u32 ref_id, u32 node, f32 out[12]) {
     else mat34_mul(a->model_w, a->model[b], out);
     return 1;
 }
+u32 osk_actors_limb_at(u32 ref_id, f32 at[3], const f32 dir[3]) {
+    const Actor *a = find_actor(ref_id);
+    const AnimSet *S = a ? &G.sets[a->set] : NULL;
+    const OskRagdollDef *df = a && a->model_valid && G.rag_data ? rag_def_of(S) : NULL;
+    if (!df) return 0;
+    const OskRagdollBody *b = rag_bodies(df);
+    const f32 k = sqrtf(a->model_w[0] * a->model_w[0] + a->model_w[4] * a->model_w[4] + a->model_w[8] * a->model_w[8]);
+    const f32 p[3] = {at[0] - dir[0] * 20.f, at[1] - dir[1] * 20.f, at[2] - dir[2] * 20.f}, q[3] = {at[0] + dir[0] * 100.f, at[1] + dir[1] * 100.f, at[2] + dir[2] * 100.f};
+    f32 best = 1e9f, to[3] = {0.f, 0.f, 0.f};
+    u32 bone = 0;
+    for (u32 i = 0; i < df->body_count; i++) {
+        const int n = i < S->rag_n ? S->rag_bone[i] : osk_anim_skeleton_find(&S->skel, b[i].bone);
+        if (n < 0) continue;
+        f32 m[12], e[2][3], on[3], ax[3];
+        mat34_mul(a->model_w, a->model[n], m);
+        for (int c = 0; c < 3; c++) {
+            e[0][c] = m[c * 4] * b[i].a[0] + m[c * 4 + 1] * b[i].a[1] + m[c * 4 + 2] * b[i].a[2] + m[c * 4 + 3];
+            e[1][c] = m[c * 4] * b[i].b[0] + m[c * 4 + 1] * b[i].b[1] + m[c * 4 + 2] * b[i].b[2] + m[c * 4 + 3];
+        }
+        const f32 d = sqrtf(osk_closest_seg_seg(p, q, e[0], e[1], on, ax)), r = b[i].radius * k;
+        const f32 s = (on[0] - p[0]) * dir[0] + (on[1] - p[1]) * dir[1] + (on[2] - p[2]) * dir[2];
+        /* the first one it goes into; else the one it passes nearest */
+        const f32 in = d < r ? s - sqrtf(r * r - d * d) : 1000.f + d - r;
+        if (in >= best) continue;
+        best = in, bone = b[i].bone;
+        for (int c = 0; c < 3; c++) to[c] = d < r ? p[c] + dir[c] * in : on[c] + (ax[c] - on[c]) * (d - r) / d;
+    }
+    if (bone) memcpy(at, to, sizeof to);
+    return bone;
+}
 static const OskMembrane *s_emit_layer[OSK_LAYER_KINDS][4]; /* of the actor being drawn */
 static u32 s_emit_layers[OSK_LAYER_KINDS], s_emit_kind;
 static const OskBodyClip *s_emit_clip; /* what the mesh being drawn does (NULL nothing) */

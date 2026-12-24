@@ -228,4 +228,7 @@ f32 osk_bodies_overlap(const OskBody *a, const OskBody *b, f32 n[2]);
  * when neither end has room. Returns 1 when it moved. */
 int osk_body_fit_walls(const OskCollisionWorld *w, f32 pos[3], f32 heading, f32 reach, f32 probe_height);
 
+/* The nearest places c1 of p1..q1 and c2 of p2..q2 to each other; returns how far apart, squared. */
+f32 osk_closest_seg_seg(const f32 p1[3], const f32 q1[3], const f32 p2[3], const f32 q2[3], f32 c1[3], f32 c2[3]);
+
 #endif

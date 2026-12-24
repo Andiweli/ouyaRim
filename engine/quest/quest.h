@@ -434,6 +434,7 @@ u32 osk_quest_ref_home_cell(OskQuestSys *qs, u32 ref); /* the CELL it was placed
  * (the record's XLOC applies). level = GetLockLevel (0 when no script set one). */
 int osk_quest_in_faction(OskQuestSys *qs, u32 actor, u32 faction);
 int osk_quest_ref_has_keyword(OskQuestSys *qs, u32 ref, u32 keyword); /* its own, its race's or its base's */
+int osk_quest_ref_is_boss(OskQuestSys *qs, u32 ref); /* its location calls it the boss */
 int osk_quest_is_person(OskQuestSys *qs, u32 actor); /* keyword ActorTypeNPC: no animal, no monster */
 int osk_quest_ref_lock(const OskQuestSys *qs, u32 ref, s32 *level);
 /* T-QUEST6: the player picked / unlocked the ref (IsLocked then reports it open). */
