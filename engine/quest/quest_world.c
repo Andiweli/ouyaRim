@@ -255,7 +255,7 @@ static void item_event(OskQuestSys *qs, u32 who, const char *event, u32 base, s3
     }
     for (u32 i = 0; qs->nfx_scripted && i < OSK_Q_FX_RECENT; i++) {
         if (!qs->fx_recent[i].scripted || qs->fx_recent[i].target != who) continue;
-        to = osk_script_obj(qs->fx_recent[i].mgef, 0);
+        to = osk_q_fx_object(qs, i);
         if (inv_filter_pass(qs, to, base)) osk_script_send_event(qs->vm, to, name, a, 4);
     }
 }
@@ -401,8 +401,8 @@ void osk_q_actor_died(OskQuestSys *qs, u32 victim, u32 killer) {
         u32 *k = osk_q_kv(qs, KV_ITEM, 0xDEADu, base, 1); /* GetDeadCount (ActorBase) */
         if (k) (*k)++;
     }
-    osk_q_boss_died(qs, victim);
     osk_q_combat_over(qs, victim);
+    osk_q_boss_state(qs, victim);
     if (qs->n_ondeath == OSK_SCR_NONE && qs->n_ondying == OSK_SCR_NONE) return;
     OskScriptValue who = osk_script_obj(killer, 0);
     osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, victim, 0);

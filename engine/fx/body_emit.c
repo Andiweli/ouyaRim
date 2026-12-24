@@ -29,6 +29,7 @@ typedef struct Emitter {
     f32 px, keep, size; /* what all of it would cover; how many of it are drawn, how big */
     f32 share, drawn;     /* what it may cover, what it does */
     u32 shown;            /* how many are drawn */
+    f32 part;             /* of its number, by how far away it is (OSK_EMIT_FEW_FROM) */
     u8 ending;
 } Emitter;
 typedef struct Quad { const OskRecEfsh *e; OskResMesh res; u32 used, want; const OskEfshSquares *baked; } Quad; /* baked: osk/efsh_bake.h */
@@ -150,11 +151,13 @@ static Emitter *find(u32 id) {
     for (u32 i = 0; id && i < OSK_EMIT_MAX; i++) if (S.em[i].id == id) return &S.em[i];
     return NULL;
 }
+static int adds_light(const OskRecEfshData *d) { return d->particle_dst_blend == 2u || d->particle_dst_blend == 8u; } /* ONE, INVDESTALPHA */
+static int through(const OskRecEfshData *d) { return d->particle_z_func == 8u && adds_light(d); } /* D3DCMP_ALWAYS, and it only adds light */
 static void run(Emitter *m, f32 dt) { /* what is born and what dies in one step */
     const OskRecEfshData *d = &m->e->d;
     m->t += dt;
     m->n = osk_body_fx_alpha(m->n, dt, m->t, m->ending, d->birth_ramp_up, d->birth_full, d->birth_ramp_down, d->birth_full_count, d->birth_persistent_count);
-    u32 b = osk_emit_births(d, m->n, dt, &m->rest);
+    u32 b = osk_emit_births(d, m->n * m->part, dt, &m->rest);
     for (u32 i = 0; b && i < OSK_EMIT_PARTICLES; i++) {
         OskEmitPart *p = &S.p[i];
         if (p->owner) continue;
@@ -186,7 +189,7 @@ u32 osk_body_emit_start(u32 ref, u32 on, const OskRecEfsh *e, f32 ago) {
     for (u32 i = 0; i < OSK_EMIT_MAX && !m; i++) if (!S.em[i].id) m = &S.em[i];
     if (!m) return 0;
     memset(m, 0, sizeof *m);
-    m->id = ++S.serial ? S.serial : ++S.serial, m->ref = ref, m->on = on, m->e = e, m->size = m->keep = 1.f;
+    m->id = ++S.serial ? S.serial : ++S.serial, m->ref = ref, m->on = on, m->e = e, m->size = m->keep = m->part = 1.f;
     if (e->d.birth_ramp_up <= 0.f) m->n = e->d.birth_full_count;
     if (!S.running++) S.rng ^= ref * 2654435761u;
     if (ago > 0.f) { /* in the middle of it: those born in the last lifetime are in the air */
@@ -234,8 +237,8 @@ void osk_body_emit_shutdown(void) {
 }
 
 /* ---- drawing ---- */
-static u8 ni_blend(u32 b) { /* D3DBLEND -> NiAlphaProperty */
-    static const u8 k[11] = {0, 1, 0, 2, 3, 6, 7, 0, 1, 4, 5};
+static u8 ni_blend(u32 b) { /* D3DBLEND -> NiAlphaProperty; the game's picture has an alpha of 0: what goes by it (fire on somebody) adds up */
+    static const u8 k[11] = {0, 1, 0, 2, 3, 6, 7, 1, 0, 4, 5};
     return b < 11u ? k[b] : 6u;
 }
 static void material(const OskRecEfsh *e, u64 baked, OskMaterial *m) {
@@ -243,6 +246,7 @@ static void material(const OskRecEfsh *e, u64 baked, OskMaterial *m) {
     memset(m, 0, sizeof *m);
     m->diffuse_key = e->texture_key[OSK_EFSH_TEX_PARTICLE];
     m->flags = OSK_MAT_EFFECT | OSK_MAT_ALPHA_BLEND | OSK_MAT_VERTEX_ALPHA | OSK_MAT_VERTEX_COLOR | OSK_MAT_SOFT_EFFECT;
+    if (d->particle_z_func == 8u) m->flags |= OSK_MAT_NO_ZTEST; /* D3DCMP_ALWAYS: seen through everything */
     if (baked) m->diffuse_key = baked;
     else if (e->texture_key[OSK_EFSH_TEX_PARTICLE_PALETTE] && d->flags & (OSK_EFSH_F_PARTICLE_GRAY_COLOR | OSK_EFSH_F_PARTICLE_GRAY_ALPHA)) {
         m->env_mask_key = e->texture_key[OSK_EFSH_TEX_PARTICLE_PALETTE];
@@ -259,6 +263,7 @@ static void material(const OskRecEfsh *e, u64 baked, OskMaterial *m) {
     m->alpha = 1.f;
 }
 static const OskEfshSquares *baked(const OskRecEfsh *e) {
+    if (adds_light(&e->d)) return NULL; /* (drawn fewer and denser, as osk_efsh_bake_key has it) */
     if (!S.looked) {
         S.looked = 1;
         OskPak *pak = NULL;
@@ -336,7 +341,8 @@ static int draw(Emitter *m, f32 dt, const OskFrameView *v, OskDrawList *out) {
     const f32 scale = v->proj[5] * 272.f;
     f32 lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f}, big = 0.f;
     const f32 keep = m->keep > 0.02f ? m->keep : 0.02f, dense = keep < 1.f ? (keep > 0.25f ? 1.f / keep : 4.f) : 1.f;
-    const int adds = d->particle_dst_blend == 2u;
+    const int adds = adds_light(d);
+    const f32 grow = m->part < 1.f ? 1.f / sqrtf(m->part) : 1.f;
     f32 px = 0.f;
     u32 n = 0;
     for (u32 i = 0; i < S.top && n < m->live; i++) {
@@ -359,7 +365,7 @@ static int draw(Emitter *m, f32 dt, const OskFrameView *v, OskDrawList *out) {
         const f32 sx = 480.f + k * (v->view[0] * x + v->view[1] * y + v->view[2] * z), sy = 272.f - k * (v->view[4] * x + v->view[5] * y + v->view[6] * z);
         px += pixels(sx, sy, r);
         if (clear < 1.f) l.rgba[3] *= clear;
-        l.half *= m->size;
+        l.half *= m->size * grow;
         if (adds && keep < 1.f) { /* only some of them, denser */
             const f32 rank = (f32)((i * 2654435761u) >> 16) * (1.f / 65536.f), w = (keep - rank) / (0.2f * keep);
             if (w <= 0.f) continue;
@@ -379,7 +385,7 @@ static int draw(Emitter *m, f32 dt, const OskFrameView *v, OskDrawList *out) {
         at[n].d = x * x + y * y + z * z, at[n].i = n;
         n++;
     }
-    m->px = px;
+    m->px = through(d) ? px / OSK_EMIT_SMALL : px;
     if (!n) return 0;
     if (adds) for (u32 i = 0; i < n; i++) in[i] = raw[i]; /* (what only adds needs no order) */
     else {
@@ -419,6 +425,10 @@ static int draw(Emitter *m, f32 dt, const OskFrameView *v, OskDrawList *out) {
         c2 += (pd->sphere[c] - v->cam_pos[c]) * (pd->sphere[c] - v->cam_pos[c]);
     }
     pd->sphere[3] = sqrtf(r2) + 1.4143f * big;
+    if (through(d)) {
+        const f32 far = sqrtf(c2);
+        m->part = far > OSK_EMIT_FEW_FROM ? fmaxf(OSK_EMIT_FEW_FROM / far, 0.1f) : 1.f;
+    }
     OskDrawItem *it = &out->items[out->count++];
     memset(it, 0, sizeof *it);
     const f32 range = v->z_far > v->z_near ? v->z_far - v->z_near : 1.f;
@@ -430,19 +440,22 @@ static int draw(Emitter *m, f32 dt, const OskFrameView *v, OskDrawList *out) {
 }
 u32 osk_body_emit_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
     S.frame++;
+    out->through_first = out->count, out->through_count = 0;
     if (!S.running || S.room.cap <= 0.f) osk_ptc_budget_init(&S.room, OSK_EMIT_FILL_LEAST, 1.f), S.room.px = 1.f;
     if (!S.running) return 0;
     u32 draws = 0;
     { /* a share of the fill for each, by what it would have covered in the last frame: the small ones have all they want */
-        f32 want[OSK_EMIT_MAX];
-        for (u32 i = 0; i < OSK_EMIT_MAX; i++) want[i] = S.em[i].id ? S.em[i].px : 0.f;
-        const f32 share = osk_emit_share(want, OSK_EMIT_MAX, OSK_EMIT_FILL * S.room.px);
-        for (u32 i = 0; i < OSK_EMIT_MAX; i++) {
-            Emitter *m = &S.em[i];
-            m->share = share;
-            if (!m->id) continue;
-            if (m->e->d.particle_dst_blend == 2u) osk_emit_fit(want[i] > share ? share / want[i] : 1.f, &m->keep, &m->size);
-            else m->size = osk_emit_smaller(want[i], share);
+        for (int small = 0; small < 2; small++) { /* those of the small picture among themselves, whatever else there is to draw */
+            f32 want[OSK_EMIT_MAX];
+            for (u32 i = 0; i < OSK_EMIT_MAX; i++) want[i] = S.em[i].id && through(&S.em[i].e->d) == small ? S.em[i].px : 0.f;
+            const f32 share = osk_emit_share(want, OSK_EMIT_MAX, OSK_EMIT_FILL * (small ? 1.f : S.room.px));
+            for (u32 i = 0; i < OSK_EMIT_MAX; i++) {
+                Emitter *m = &S.em[i];
+                if (!m->id || through(&m->e->d) != small) continue;
+                m->share = share;
+                if (adds_light(&m->e->d)) osk_emit_fit(want[i] > share ? share / want[i] : 1.f, &m->keep, &m->size);
+                else m->size = osk_emit_smaller(want[i], share);
+            }
         }
     }
     ages(dt);
@@ -450,8 +463,13 @@ u32 osk_body_emit_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
         Emitter *m = &S.em[i];
         if (!m->id) continue;
         if (dt > 0.f) run(m, dt);
-        if (m->ending && !m->live && m->n <= 0.f) { m->id = 0, S.running--; continue; }
-        draws += (u32)draw(m, dt, v, out);
+        if (m->ending && !m->live && m->n <= 0.f) m->id = 0, S.running--;
     }
+    for (int pass = 0; pass < 2; pass++) { /* those seen through everything last, together */
+        if (pass) out->through_first = out->count;
+        for (u32 i = 0; i < OSK_EMIT_MAX; i++)
+            if (S.em[i].id && through(&S.em[i].e->d) == pass) draws += (u32)draw(&S.em[i], dt, v, out);
+    }
+    out->through_count = out->count - out->through_first;
     return draws;
 }

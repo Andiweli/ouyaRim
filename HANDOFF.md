@@ -1669,7 +1669,7 @@ alpha, so strong blue came out grey. At a word wall's contrast part of that cont
   (`osk_pcombat_put_away`). A seat keeps its place in a save. Bridge levers and pull chains have no hand clip in the original either.
 - A thing's scripts start when the crosshair names it (`osk_quest_aimed_at`), so BlockActivation of an OnLoad holds for the first press.
 - The armour workbench opened with the title "Staff Enchanter" (also in 1.0).
-- Behind a menu: the original's ISMTween (000434BB): depth of field 128 to 896 units, radial blur 0.05 from 0.1 of the screen on, brightness -0.15.
+- Behind a menu: the original's ISMTween (000434BB): depth of field 128 to 896 units, radial blur 0.1, ramp 0.2 from 0.2 of the screen on (by ISRadialBlur's formula), brightness -0.15.
   The sharp copy lies in the depth buffer's memory: free while a menu is up, as nothing loads or stores depth then (only a partial
   render would write there; a menu's scene is far too small for one). Copy 16 ms by the GPU, softening in 6 ms slices.
   Pause, save, load, journal, settings, quit, tween, favorites and tutorial keep a sharp picture.
@@ -1874,3 +1874,79 @@ the same spot.
 - `engine/fx/particles.c`: the light streams' ribbons skip what their falloff hides and get narrower beyond `RIBBON_ROOM` pixels.
 - A dragon burning 850 units away: 60 fps, but 56 to 59 for about three seconds when flames and streams overlap. The original draws 10 to 30 times as many flame pixels.
 - Script steps: `cost SECONDS` (graphics time without each layer in turn), `leave MASK` (layers left out), `pace SECONDS 0` (no graphics timing, which itself costs time).
+
+## 1.1: abilities' scripts, vampirism, effects that end at death (lead/1.1-l, 2026-12-24)
+- **Scripts on the effects of abilities and diseases start for the player** (`osk_quest_ability_effect`; before, only cast spells' did). Every
+  ability the app gives or takes tells the quests (`app_on_ability_changed` -> `osk_quest_player_ability_changed`): a cure, the race, a perk,
+  the console. `Actor.HasSpell` also knows what tomes, perks and the race taught (hook `player_knows`). Only the player's abilities so far.
+- **Vampirism is the game's own**: Sanguinare Vampiris counts three days (VampireDiseaseEffectScript), PlayerVampireQuestScript changes the
+  race, gives powers and moves on a stage a day. `engine/app/app_vampire.inc.h` only does what follows from it: the race's abilities, the eyes,
+  the stage, what the sun does. A save with 1.0's own vampirism is moved over (VampireChange).
+- In the original only the eyes change (the race's vampire eyes): no paler skin, no gaunt face. **Character creation 2: reconvert `chargen`**
+  (`OskCgRace.vampire_eyes`). The default hero (no face made) keeps their eyes.
+- Magic effects end when their target dies, unless MGEF flag 0x10000000 says otherwise; Soul Trap fills the gem by its script then.
+- Effect models play their game sequence (mIdle, SpecialIdle_AreaEffect, SpecialIdle_HitEffect, AutoPlay) instead of the first one.
+- Additive palette effects use a lighter shader (effect2_pal_c_sum, _ca_sum): a dragon's breath in the face costs 15.7 to 21.4 ms instead of 19.2 to 25.3.
+- Messages with the game's wording: "<spell> added", "You have contracted <disease>."; the invented "All diseases cured" is gone.
+- Script step `face 1|0`: a camera before the player's face. Scenario 27 plays vampirism from catching it to Falion's cure.
+
+## 1.1: what the screen does (lead/1.1-m, 2026-12-24)
+
+- **The blurs of the screen effects (IMAD) are drawn** (`engine/gfx/vita/gfx_post.c`, `post_f.cg`, `inc_post.cg`): a half-size copy of the finished
+  picture (480x272), blurred, laid over it before the fades and the HUD; only while one plays, 60 fps with all of them on. Radial blur by
+  the original's ISRadialBlur: d = centre - uv, L = |d|, f = s*(1 - 1/(1 + up*max(L - start, 0))) - s*(1 - 1/(1 + down*max(L - down_start, 0))), five taps
+  along d*f/2. Blur: towards a Gaussian of 1.5 pixels by the record's amount. Double vision: two pictures side by side.
+- Several at once as in 0xc9fc70: blur and double vision the strongest, the strongest radial blur with its own ramps and centre.
+- **The program plays some by itself** (`engine/app/app_flash.inc.h`, all rules read in TESV.exe): GetHit (00000162, strength fGetHitPainMult 1.5) at every
+  blow, about where the attacker is on the screen, and for a fall, drowning, a harmful effect at most every 1.5 s (fPainDelay); the costliest effect's
+  own (MGEF DATA @132) when the player casts; an explosion's (EXPL MNAM) within its is_radius by 1 - (d/r)^2; at 20% health and less
+  LowHealthImod every 2 s, 0.8 to 1.5 strong (at 10%), and the heartbeat sound (slow, from 10% fast).
+- `osk_imod_trigger` starts one beside those that play, `osk_imod_op` is what scripts do. Console: `imod FORM`, `rimod FORM`.
+- **Records format 17: reconvert `records`** (radial ramps and centre, EXPL imod).
+- Not drawn: depth of field (21 records), motion blur (6), bloom. HAZD MNAM (dragon fire, 2 records) is not played by the original either.
+
+## 1.1: weather, grass, lightning, scripts' spells, things from lists, places as new (lead/1.1-n, 2026-12-24)
+
+- **Weather** (`engine/env/env.c`): how one gives way to the next, when a region rolls again, SetActive / ForceActive / ReleaseOverride and fast changes as in
+  TESV.exe. Rain and snow (`gfx_weather.c`, `precip_v/f.cg`) are boxes of particles around the camera by the record's own numbers. **env format 3.**
+- **Grass** (`engine/grass/grass.c`): Skyrim's planting rule (ten times the plants of before) and its light (it was two to three times too bright).
+- **Blood on the screen** (`app_flash.inc.h`, `blood_*.cg`) and what is **seen through walls** (`gfx_glow_render`, `glow_*.cg`; Detect Life, Aura Whisper).
+- **Lightning** (`engine/magic/magic_bolt.c`): the arcs of beams, bolts, explosions and impacts by the original's subdivision.
+- **Spells scripts cast** (`Spell.Cast`, `RemoteCast`; `script_cast_from` in app.c): from a thing's ProjectileNode; traps, shrines, bosses.
+- **Things placed from levelled lists** (`engine/inventory/stand_in.c`, table XLIB, exe 0x4ec5e0): a REFR with XLIB is what its list gives when its cell
+  comes, for good. An empty roll is rolled again next time. GetBaseObject gives the thing. 2,702 of them; the traps' soul gems among them.
+- **Places are as new after a while** (`engine/inventory/cell_reset.c`, `engine/quest/quest_reset.c`, exe 0x4cd5e0): 240 hours after the cell (or its encounter
+  zone) was left, 720 when its location is cleared, never when the zone says so. Chests that fill up again, locks, plants, things that aren't
+  persistent; what a quest holds or has scripts of its own does not come back. Table CZON. Save chunk 'CRST'.
+- **The dead come back** by the same hours, counted from when they were last about, when their NPC_ has the flag "respawn" or a list made them
+  (0x6c5660). Before, nobody ever really did: the quest side's "dead" was never taken back.
+- **Cleared** (0x4b15b0): every Boss of a location dead. Tune, statistic, "Cleared" on the map (0x89eb30) and in the local map's title. Quests at one
+  spot share one marker there now.
+- **Records format 18, effects 12: reconvert `records`, `effects`, `env`.**
+- Speed: up to 2560 shader programs (2048 was full in Whiterun: every draw looked in vain), 12 bits of the sort key for them; the cut of what is outside the
+  view comes back by itself; `osk_fx_trim` (haze) only where it covers enough of the picture to be worth it, four corners at a time. Whiterun has no
+  hitch now (12 before).
+- Tests: scenario 1 `OSK_INGAME_ONLY=standins|anew|claw|karthspire`. Pictures on the Mac: "open cleared LOCATION".
+- Left: bodies that lie dead from the start get no new things; depth of field, bloom and motion blur are not drawn.
+
+## 1.1: scripts of single effects, layers meant to be unseen, runes, weapons changed in the hand (lead/1.1-o, 2026-12-24)
+
+- **Every application of a magic effect has its own script object** (`osk_q_fx_object`, quest_ai.c), as in the original: one spell on two people runs its
+  script twice. Storm Call now strikes everybody around, each on its own schedule. Bolts from things a script places come from the thing (`thing_matrix`).
+- **Alpha 0 in a material is meant** (gfx_resource.c; some 650 effect materials): white boxes at struck people, glow layers of resting standing stones and
+  word walls, flash layers of cloaks and bound weapons were drawn solid. `osk_matanim_eval` keeps what the nearest earlier state left when the present
+  state has no track for a value; `gfx_sub_unseen` skips what cannot be seen at all.
+- **Soft effects** (`OskResSubmeshInfo.soft`): soft billboards of effects are drawn a third of their radius nearer the eye and as much smaller, for the depth fade.
+- **Runes**: the projectile's own model lies on the ground and plays its states (the ring of fire), the mark is lit like any other and its top points away from
+  who cast it. No explosion when it lands.
+- **Another thing in a hand that is up is taken out** (`osk_pcombat_swap`, `osk_body_set_swap`; WeapEquip.hkx): right hand: the weapon's own draw (dagger, axe, mace,
+  greatsword have their own clips now, at the first draw too); left hand: Shd_Equip_1HMOut, WeapSoloEquip; spells: MRh_and_MLh_ForceEquip in that arm alone;
+  conjured weapons: 1HM_BoundSwordEquip, Bow_BoundBowEquip. **Player format 8: reconvert `player`** (without it the plain one-handed draw plays).
+- Tests: scenario 24 `OSK_INGAME_ONLY=storm`, scenario 13 "taken out".
+- **Explosions close by** (`fx_front`, particles.c): too many pixels for the budget (`OSK_FX_BUDGET`, moved by how late the graphics chip is) used to shrink
+  every sprite: a fireball was a few specks. Blended ones now keep their size and those the others hide the most are left out. A projectile that comes and
+  strikes within one frame has its explosion (`OskMagicProjectile.serial`), the player's own bolts too (`bolt_strikes`).
+- **Fire on somebody** (EFSH particles with INVDESTALPHA, 16 shaders): the original's picture has an alpha of 0, so they add light; they were dark squares.
+  The player's come off his limbs, through his own eyes from the bones of the arms (`osk_body_emit_point`), never with the hands down.
+- Console: `pms FORM [seconds]`, `sms FORM`. Script step `pace` names each slow frame and what it waited for.
+- Speed: a fireball at one's feet in the densest grass 45 to 55 fps for a second or two (the screen's blur and the flames), a dragon's breath into the face 42 to 60.

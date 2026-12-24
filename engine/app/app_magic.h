@@ -81,11 +81,15 @@ typedef struct AppMagicInit {
      * and its magnitude; takes on_effect's place. An effect of archetype Script comes once each time it takes hold of
      * somebody, so that its ActiveMagicEffect script starts, and finishes when the duration is over. */
     void (*on_effect_ex)(u32 ref, u32 spell, u32 mgef, u32 caster, f32 duration, f32 magnitude);
+    void (*on_effect_over)(u32 ref, u32 mgef); /* it has left them, its time up or not */
     /* Optional (appended): a spell leaves its mark where it lands at `at`, flying along dir. id: not 0 = one that stays (a rune)
-     * until it is called with the same id and no mark. */
-    void (*on_mark)(const OskMagicMark *mark, const f32 at[3], const f32 dir[3], u32 id);
+     * until it is called with the same id and no mark. 1 = there is something it lies on: `lies` (NULL: not asked for) is how,
+     * Z off the surface, Y the way it flew. */
+    int (*on_mark)(const OskMagicMark *mark, const f32 at[3], const f32 dir[3], u32 id, f32 lies[12]);
     /* Optional (appended): OskMagicHooks.foe */
     int (*foe)(void *user, u32 caster, u32 ref);
+    /* Optional (appended): a bolt or a rune ends in this EXPL. */
+    void (*on_explosion)(u32 expl, const f32 pos[3]);
 } AppMagicInit;
 
 typedef struct AppMagicFrame {
@@ -130,7 +134,6 @@ void app_magic_shutdown(void);
 int app_magic_cast_now(u32 spell, const f32 pos[3]); /* the player's spell takes effect at pos (tests, console): effects applied */
 int app_magic_learn(u32 spell);   /* T-QUEST8: a script taught the player a spell: it joins the magic menu */
 int app_magic_unlearn(u32 spell); /* Actor.RemoveSpell / chargen race change: removes a known spell */
-int app_magic_knows(u32 form);    /* a spell, power or ability of the player's */
 int app_magic_equip_spell(int hand, u32 spell); /* a spell he knows into a hand (0 left, 1 right); 0: the weapon again (tests: the side-quest run) */
 int app_magic_equip_shout(u32 shout); /* into the voice slot when the player can shout it (tests: the main-quest run); 1 = it is there */
 void app_magic_set_race(u32 race); /* updates racial resistances, powers, abilities, and racial starting spell */
@@ -212,13 +215,15 @@ struct OskBlessings;
 void app_magic_sync_afflictions(const struct OskBlessings *b);
 /* Dynamic ability / power queries (Standing Stones, Shrines, Quest powers, Diseases). */
 int app_magic_has_ability(u32 form);
+int app_magic_knows(u32 spell); /* a spell, power, ability or disease the player has */
+u32 app_magic_race(void); /* whose abilities the player has (app_magic_set_race) */
 u32 app_magic_abilities(u32 *out, u32 cap);
 int app_magic_has_power(u32 form);
 u32 app_magic_powers(u32 *out, u32 cap);
 const f32 *app_magic_player_resist(void); /* OSK_MAGIC_RES_COUNT floats: Fire, Shock, Frost, Magic (%) */
-/* Soul Trap target tracking (app_magic_consume_soul_trap returns 1 and clears ref when a soul-trapped actor dies). */
-int app_magic_is_soul_trapped(u32 ref);
-int app_magic_consume_soul_trap(u32 ref);
+int app_magic_is_soul_trapped(u32 ref); /* a Soul Trap is on them now */
+int app_magic_outlasts_death(u32 mgef);
+void app_magic_died(u32 ref); /* what magic was on them ends, but for the effects that outlast a death (OSK_MGEF_F_NO_DEATH_DISPEL) */
 /* issue #4: SHOU `form` breathes fire (a spell of it does fire damage). 1 when it cannot be told, so no breath is lost. */
 int app_magic_shout_is_fire(u32 form);
 
@@ -238,6 +243,12 @@ u32 app_magic_dispel(u32 ref, u32 spell);
  * the caller does. hit: what the app makes of it, in place of AppMagicInit.on_hit. Conjurations are left out (the quest
  * system makes those). Returns the number of effects applied. */
 u32 app_magic_script_cast(u32 caster, u32 spell, u32 target, AppMagicHitFn hit);
+/* The same as it really goes: `spell` leaves `from` (a trap, a marker, a person) at o along dir and strikes what is in its way,
+ * and what it does is told as any cast is. aims: 1 = it is one that flies. A stream lasts until app_magic_thing_stop. */
+int app_magic_cast_aims(u32 spell);
+int app_magic_thing_cast(u32 from, u32 caster, u32 spell, const f32 o[3], const f32 dir[3], int person);
+void app_magic_thing_stop(u32 ref);
+void app_magic_ref_hand(u32 ref, f32 out[3]); /* where a person's spell leaves */
 /* The same for a spell that comes of a blow or a perk: nobody else tells the quests, so its effects' scripts start here. */
 u32 app_magic_spell_reaches(u32 caster, u32 spell, u32 target, AppMagicHitFn hit);
 /* What an enchanted weapon (ENCH) does to whom it strikes, on top of the blow; caster and hit as above. */
@@ -255,6 +266,8 @@ int app_magic_casting(void); /* the player: 0 not, 1 casts, 2 the same spell wit
 int app_magic_hazard_known(u32 hazd);
 void app_magic_hazard_stands(u32 hazd, const f32 pos[3]);
 f32 app_magic_hazard_life(u32 hazd); /* seconds one lasts, 0 = till it is taken away (after app_magic_hazard_known) */
+int app_magic_hurts(u32 spell, u32 mgef); /* this effect of it is felt as pain */
+u32 app_magic_cast_imod(u32 spell); /* the IMAD of its costliest effect, 0 none */
 int app_magic_explosion(u32 expl, OskRecExpl *out); /* the EXPL record, 0 = it is none */
 void app_magic_interrupt(void);               /* the player's cast breaks off */
 void app_magic_set_voice_recovery(f32 seconds); /* until the next shout */

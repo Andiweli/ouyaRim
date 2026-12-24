@@ -505,10 +505,10 @@ enum { OSK_LVL_EASY = 0, OSK_LVL_MEDIUM = 1, OSK_LVL_HARD = 2, OSK_LVL_VERY_HARD
 u32 osk_leveled_actor_level(u32 level, int difficulty);
 /* The level and zone the contents of an opened container were rolled for. Returns 1 when it is in the store. */
 int osk_loot_origin(u32 ref, u32 *level, u32 *zone);
+int osk_loot_changed(u32 ref);  /* a container whose contents are not as they were rolled */
+void osk_loot_refill(u32 ref);  /* a container that fills up again does */
 /* Forgets the contents: the next opening rolls them anew. */
 void osk_loot_forget(u32 ref);
-/* A cell was reset: its containers that fill up again (CONT "Respawns") are as they were. in_it: whether a ref is of it. */
-void osk_loot_refill(int (*in_it)(void *user, u32 ref), void *user);
 /* Marks the container as changed by the player (kept + saved). */
 void osk_loot_touch(u32 ref);
 u32 osk_loot_stored(void);   /* modified containers in the store */
@@ -597,6 +597,34 @@ typedef struct OskWorldItemTarget {
     u32 owner;           /* the NPC_ / FACT it belongs to when known (the app): kept as extra data of what is stolen */
 } OskWorldItemTarget;
 
+/* Placed things that stand in for one from a levelled list (stand_in.c, osk/actors.h 'XLIB'). table: records.osk's (copied;
+ * NULL = older data), level: what a reference's list is rolled for. osk_stand_in: 0 = it is none; else *item is what it is,
+ * rolled the first time and remembered (saved), 0 = nothing came of it. osk_placed_count: how many a placed thing is. */
+#define OSK_STAND_IN_MAX 3072
+void osk_stand_in_init(const void *table, u32 (*level)(u32 ref));
+int osk_stand_in(u32 ref, u32 *item);
+u32 osk_stand_in_known(u32 ref); /* what it turned out to be, 0 = not rolled, or none */
+s32 osk_placed_count(u32 ref);
+void osk_stand_in_reset(void);
+void osk_stand_in_forget(u32 ref);  /* it is rolled again when its cell loads the next time */
+int osk_placed_stays(u32 ref);       /* taken, it never comes back (REFR flag 0x40000000) */
+u32 osk_stand_in_save(void *dst, u32 cap);
+OskResult osk_stand_in_load(const void *src, u32 size);
+
+/* Places that are as new again (cell_reset.c). osk_cell_comes: a cell is attached, before anything of it is made; hours: how
+ * long it takes there (osk_quest_cell_reset_hours), 0 = never. 1 = it is as new: osk_ref_as_new for each of its references.
+ * osk_cell_goes: it is detached (changed: osk_ref_changed, or anything else of a reference there); osk_cell_stays: a game is
+ * saved with it attached. now: hours of the game's calendar. */
+int osk_cell_comes(u32 cell, u32 zone, f32 hours, f32 now_hours);
+void osk_cell_goes(u32 cell, u32 zone, int changed, f32 now_hours);
+void osk_cell_stays(u32 cell, u32 zone, int changed, f32 now_hours);
+int osk_ref_changed(u32 ref);
+void osk_ref_as_new(u32 ref, int persistent, int plant);
+void osk_cell_reset_due(u32 cell); /* Cell.Reset: as new the next time it is attached, however soon that is */
+void osk_cell_reset_forget(void);
+u32 osk_cell_reset_save(void *dst, u32 cap);
+OskResult osk_cell_reset_load(const void *src, u32 size); /* src NULL: a save without it */
+
 void osk_witems_reset(void);              /* clears the taken set, dropped items and the container store */
 /* Cell listener hook (app forwards engine/world READY/UNLOADING events): indexes pickable refs. */
 void osk_witems_cell_event(int ready, const struct OskWorldCell *cell);
@@ -604,6 +632,7 @@ void osk_witems_cell_event(int ready, const struct OskWorldCell *cell);
  * OSK_WORLD_CAND_REF for a harvestable that is gone once taken, else 0. */
 int osk_witems_ref_candidate(const struct OskCellRef *r);
 /* The physics moved ref `ref_index` of ready cell `cell_id`: its pick sphere centre is now `c`. */
+void osk_witems_ref_sphere(u32 cell_id, u32 ref_index, const f32 sphere[4]);
 void osk_witems_move_ref(u32 cell_id, u32 ref_index, const f32 c[3]);
 /* Kind (OSK_WUSE_*) of a base form the player can use, 0 = not such a thing. Set before cells load. */
 void osk_witems_set_use_fn(u8 (*fn)(u32 base));

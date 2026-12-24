@@ -192,9 +192,9 @@
 #define OSK_PROGRAM_LIST(X)                                                                          \
     X(lit_v) X(lit_pl4_v) X(foliage_v) X(foliage_pl4_v) X(lod_v) X(lit_f) X(lit_at_f)                \
     X(litnm_v) X(litnm_spec_v) X(litnm_pl2_v) X(litnm_f) X(litnm_spec_f) X(litnm_pl2_f)              \
-    X(terrain_v) X(terrain_f) X(lodmsn_v) X(lodmsn_f) X(mapcloud_v) X(mapcloud_f) X(localmap_f)                                          \
+    X(terrain_v) X(terrain_f) X(lodmsn_v) X(lodmsn_f) X(mapcloud_v) X(mapcloud_f) X(localmap_f) X(post_v) X(post_f) X(post_mix_f) X(blood_v) X(blood_f) X(glow_v) X(glow_f)                                          \
     X(sky_v) X(sky_f) X(skycloud_v) X(skycloud_f) X(skylayer_v) X(skylayer_f) X(water_v) X(water_f)    \
-    X(effect_v) X(effect_f) X(effect_add_f) X(effect_at_f) X(effect_pal_f) X(effect_pal_add_f) X(effect2_v) X(effect2_fit_v) X(effect2_f) X(effect2_pa_f) X(effect2_fit_f) X(effect2_fit_pa_f) X(effect2_pal_v) X(particle2_pal_v) X(effect2_pal_ca_f) X(effect2_pal_c_f) X(effect2_pal_ca_add_f) X(effect2_pal_c_add_f) X(blob_f) X(ui_v) X(ui_f)                 \
+    X(effect_v) X(effect_f) X(effect_add_f) X(effect_at_f) X(effect_pal_f) X(effect_pal_add_f) X(effect2_v) X(effect2_fit_v) X(effect2_f) X(effect2_pa_f) X(effect2_fit_f) X(effect2_fit_pa_f) X(effect2_pal_v) X(particle2_pal_v) X(effect2_pal_ca_f) X(effect2_pal_c_f) X(effect2_pal_ca_add_f) X(effect2_pal_c_add_f) X(effect2_pal_c_sum_f) X(effect2_pal_ca_sum_f) X(blob_f) X(ui_v) X(ui_f)                 \
     X(lit_skin_v) X(lit_skin_pl4_v) X(litnm_skin_v) X(litnm_skin_pl2_v) X(treelod_v) X(grass_v)            \
     X(lit_legacy_v) X(lod_legacy_v) X(foliage_legacy_v) X(litnm_legacy_v) X(litnm_spec_legacy_v)             \
     X(terrain_legacy_v) X(lodmsn_legacy_v)                                                          \

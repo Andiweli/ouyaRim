@@ -113,9 +113,6 @@ static void visual_step(f32 dt) {
         f32 m[12];
         if (!v->model || !visual_place(v, m)) continue;
         if (v->art) { osk_art_move(v->art, m); continue; }
-        static const char *const seq[] = {"SpecialIdle_HitEffect", "PlayAnim", "AutoPlay"}; /* what the game starts such a model with */
         v->art = osk_art_start(v->model, m, 0.f, NULL);
-        for (u32 k = 0; v->art && k < OSK_ARRAY_COUNT(seq); k++)
-            if (osk_particles_fx_has_clip(v->model, (u32)osk_path_key(seq[k]))) { osk_art_sequence(v->art, (u32)osk_path_key(seq[k])); break; }
     }
 }

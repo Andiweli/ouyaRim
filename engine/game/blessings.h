@@ -368,7 +368,8 @@ typedef struct OskBlessings {
     u8 is_vampire_lord;           /* Harkon's gift: may take the form */
     u8 lord_active, lord_stance;  /* OskLordStance */
     u8 lord_blood, lord_night;    /* OskLordPower in the left hand / on the shout button */
-    u8 pad1[2];
+    u8 scripted;                  /* the game's scripts run vampirism: incubation, stages, powers (osk_blessings_vampire_follow) */
+    u8 pad1;
     u16 wolf_perks, lord_perks;   /* owned, bit = OskWolfPerk / OskLordPerk */
     u16 wolf_points, lord_points; /* perk points not spent */
     u16 wolf_earned, lord_earned; /* points earned so far: the next one costs 5 + 2 each */
@@ -439,6 +440,11 @@ void osk_blessings_set_player(OskBlessings *b, u32 level, int in_combat, int hol
 void osk_blessings_set_dawnguard(OskBlessings *b, int on);
 
 /* Vampirism. Who can be fed on: people (ActorTypeNPC, no undead) asleep, or seduced and unaware. */
+/* With the scripts loaded the player's vampirism is theirs (VampireDiseaseEffectScript, PlayerVampireQuestScript); here only what
+ * stage they have it at is kept: 0 a mortal, 1..4. */
+void osk_blessings_vampire_follow(OskBlessings *b, u32 stage);
+void osk_blessings_set_scripted(OskBlessings *b, int on);
+int osk_blessings_lose_disease(OskBlessings *b, OskDisease disease); /* one of them, cured by itself; 1 = he had it */
 int osk_blessings_vampire_can_feed(const OskBlessings *b, int is_person, int sleeping, int seduced, int in_combat);
 int osk_blessings_vampire_infect(OskBlessings *b, u32 stage); /* straight into a stage (scripts, Harkon) */
 int osk_blessings_vampire_feed(OskBlessings *b);   /* resets Stage 2..4 back to Stage 1; returns 1 if vampire */

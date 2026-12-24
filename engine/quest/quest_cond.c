@@ -1251,7 +1251,7 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         return 1;
     }
     case OSK_CF_GET_PC_IS_SEX: *v = (f32)(qs->cfg.player_female == (int)p1); return 1;
-    case OSK_CF_GET_PC_IS_RACE: *v = (f32)(qs->cfg.player_race == p1); return 1;
+    case OSK_CF_GET_PC_IS_RACE: *v = (f32)(osk_quest_player_race(qs) == p1); return 1;
     case OSK_CF_GET_PC_IS_CLASS: *v = (f32)(p1 && class_of(qs, OSK_PLAYER_REF) == p1); return 1;
     case OSK_CF_IS_ESSENTIAL: {
         const OskRecNpc *n = npc_of(qs, subj);
@@ -1298,8 +1298,8 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         *v = (f32)(up && (loc != subj || up == loc));
         return 1;
     }
-    case OSK_CF_GET_LOCATION_CLEARED: *v = (f32)(osk_q_kv(qs, KV_CLEARED, p1, 0, 0) != NULL); return 1;
-    case OSK_CF_GET_LOCATION_ALIAS_CLEARED: { u32 l = alias_of(qs, quest, p1); *v = (f32)(l && osk_q_kv(qs, KV_CLEARED, l, 0, 0)); return 1; }
+    case OSK_CF_GET_LOCATION_CLEARED: *v = (f32)osk_quest_location_cleared(qs, p1, 0); return 1;
+    case OSK_CF_GET_LOCATION_ALIAS_CLEARED: { u32 l = alias_of(qs, quest, p1); *v = (f32)osk_quest_location_cleared(qs, l, 0); return 1; }
     case OSK_CF_GET_KEYWORD_DATA_FOR_LOCATION: { u32 *k = osk_q_kv(qs, KV_LOCKW, p1, p2, 0); *v = k ? *(f32 *)k : 0.f; return 1; }
     case OSK_CF_HAS_MAGIC_EFFECT: *v = (f32)(subj && osk_q_effect_on(qs, subj, p1, 0)); return 1; /* T-QUEST6 */
     case OSK_CF_HAS_MAGIC_EFFECT_KEYWORD: *v = (f32)(subj && osk_q_effect_on(qs, subj, 0, p1)); return 1;
@@ -1861,7 +1861,7 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
             }
             /* one another alias of the quest holds is taken (CR07: the place the fugitive runs to is not the one left) */
             if (!(a->flags & OSK_QALIAS_F_ALLOW_REUSE) && alias_already_used(qs, qi, lkeys[sc->cursor])) continue;
-            const int cleared = osk_q_kv(qs, KV_CLEARED, lkeys[sc->cursor], 0, 0) != NULL;
+            const int cleared = osk_quest_location_cleared(qs, lkeys[sc->cursor], 0);
             if (cleared && !(a->flags & OSK_QALIAS_F_ALLOW_CLEARED)) continue;
             ctx.subject = lkeys[sc->cursor];
             if (osk_quest_cond_eval(qs, mine->cond, &ctx)) { /* one of all that fit, by chance; a cleared one only when there is no other */

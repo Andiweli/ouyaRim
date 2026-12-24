@@ -3405,15 +3405,11 @@ static void test_ghidra_audit_quest_fixes() {
 
     // Item 7a2: a spell the player has from a tome or a race is one that HasSpell knows, for the player alone
     {
-        const OskQuestCallbacks old = qs->cb;
-        qs->cb.query = [](void *, int what, u32 a, u32 b, u32, const char *, f32 *v) -> int {
-            if (what != OSK_QASK_KNOWS_SPELL) return 0;
-            *v = a == OSK_PLAYER_REF && b == 0x00090011u ? 1.f : 0.f;
-            return 1;
-        };
+        const auto old = qs->cfg.hooks.player_knows;
+        qs->cfg.hooks.player_knows = [](void *, u32 spell) -> int { return spell == 0x00090011u; };
         CHECK(osk_quest_has_spell(qs, OSK_PLAYER_REF, 0x00090011u) && !osk_quest_has_spell(qs, OSK_PLAYER_REF, 0x00090012u));
         CHECK(!osk_quest_has_spell(qs, REF_NPC1, 0x00090011u));
-        qs->cb = old;
+        qs->cfg.hooks.player_knows = old;
     }
 
     // Item 7a4: who goes with the player is through the door in the same moment, and nobody who does not go with them

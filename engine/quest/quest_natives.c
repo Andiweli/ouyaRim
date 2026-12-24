@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "core/say.h"
 
 #include <osk/actor_values.h>
 #include <osk/records_magic.h>
@@ -1140,6 +1141,7 @@ int osk_quest_ref_resurrect(OskQuestSys *qs, u32 f) {
         osk_q_combat_over(qs, f);
         osk_quest_ai_evaluate(qs, f);
         osk_q_bump_enable_gen(qs);
+        osk_q_boss_state(qs, f);
     }
     return r != NULL;
 }
@@ -1511,16 +1513,9 @@ static int loc_is_child(OskScriptCall *c, void *u) {
     u32 self = self_form(c), other = aform(c, 0);
     return ret_b(c, self && other && other != self && osk_q_loc_within(QS(u), other, self));
 }
-static int loc_is_cleared(OskScriptCall *c, void *u) { return ret_b(c, osk_q_kv(QS(u), KV_CLEARED, self_form(c), 0, 0) != NULL); }
+static int loc_is_cleared(OskScriptCall *c, void *u) { return ret_b(c, osk_quest_location_cleared(QS(u), self_form(c), 0)); }
 static int loc_set_cleared(OskScriptCall *c, void *u) {
-    u32 loc = self_form(c);
-    if (!loc) return done(c);
-    if (ab(c, 0, 1)) {
-        u32 *k = osk_q_kv(QS(u), KV_CLEARED, loc, 0, 1);
-        if (k) *k = 1u;
-    } else {
-        osk_q_kv_remove(QS(u), KV_CLEARED, loc, 0);
-    }
+    if (self_form(c)) osk_q_location_set_cleared(QS(u), self_form(c), ab(c, 0, 1));
     return done(c);
 }
 
@@ -1750,7 +1745,7 @@ static int p_imod_xfade_remove(OskScriptCall *c, void *u) { return p_imod(c, u, 
 static int p_weather(OskScriptCall *c, void *u, int mode) {
     OskQuestSys *qs = QS(u);
     present_log(qs, PK_WEATHER, c);
-    if (HOOK(qs, weather)) HOOK(qs, weather)(qs->cfg.hooks.user, self_form(c), mode);
+    if (HOOK(qs, weather)) HOOK(qs, weather)(qs->cfg.hooks.user, self_form(c), !mode ? 0 : mode | (ab(c, 0, 0) ? OSK_QWEATHER_OVERRIDE : 0) | (mode == 2 && ab(c, 1, 0) ? OSK_QWEATHER_FAST : 0));
     osk_q_weather_note(qs, c, mode);
     return done(c);
 }
@@ -1824,8 +1819,7 @@ static int g_is_word_unlocked(OskScriptCall *c, void *u) {
 }
 int osk_quest_has_spell(OskQuestSys *qs, u32 actor, u32 spell) {
     if (!qs || !actor || !spell) return 0;
-    f32 has = 0.f;
-    if (actor == OSK_PLAYER_REF && qs->cb.query && qs->cb.query(qs->cb.user, OSK_QASK_KNOWS_SPELL, actor, spell, 0, NULL, &has) && has > 0.f) return 1;
+    if (actor == OSK_PLAYER_REF && qs->cfg.hooks.player_knows && qs->cfg.hooks.player_knows(qs->cfg.hooks.user, spell)) return 1;
     const u32 *v = osk_q_kv(qs, KV_SPELL, actor, spell, 0);
     if (v) return *v != 0;
     if (qs->t.npc) { /* T-QUEST8: starting / base spells (player's NPC_ record or actor's NPC_ spell list) */
@@ -1839,10 +1833,16 @@ int osk_quest_has_spell(OskQuestSys *qs, u32 actor, u32 spell) {
 }
 void osk_quest_add_spell(OskQuestSys *qs, u32 actor, u32 spell, int add) {
     if (!qs || !actor || !spell) return;
-    int create = add != 0 || osk_quest_has_spell(qs, actor, spell);
+    const int had = osk_quest_has_spell(qs, actor, spell), create = add != 0 || had;
     u32 *v = osk_q_kv(qs, KV_SPELL, actor, spell, create);
     if (v) *v = add ? 1u : 0u;
+    if (v && actor == OSK_PLAYER_REF && had != (add != 0)) osk_q_player_ability(qs, spell, add);
     if (v && actor == OSK_PLAYER_REF && qs->cfg.hooks.player_spell) qs->cfg.hooks.player_spell(qs->cfg.hooks.user, spell, add);
+}
+void osk_quest_player_ability_changed(OskQuestSys *qs, u32 spell, int added) {
+    u32 *v = qs && spell ? osk_q_kv(qs, KV_SPELL, OSK_PLAYER_REF, spell, 0) : NULL;
+    if (v) *v = added != 0;
+    if (qs && spell) osk_q_player_ability(qs, spell, added);
 }
 u32 osk_quest_equipped_shout(OskQuestSys *qs, u32 actor) {
     const u32 *v = qs && actor ? osk_q_kv(qs, KV_EQUIP, actor, 0, 0) : NULL;
@@ -1853,6 +1853,12 @@ static int a_add_spell(OskScriptCall *c, void *u) {
     u32 a = sref(qs, c), sp = aform(c, 0);
     int had = osk_quest_has_spell(qs, a, sp);
     osk_quest_add_spell(qs, a, sp, 1);
+    if (a == OSK_PLAYER_REF && sp && !had && ab(c, 1, 1)) { /* abVerbose, 0x8db300 */
+        const char *name = qs->wf.form_name ? qs->wf.form_name(qs->wf.user, sp) : NULL;
+        char text[160];
+        snprintf(text, sizeof text, "%s %s", name ? name : "", osk_say("added"));
+        if (name && *name && HOOK(qs, message)) HOOK(qs, message)(qs->cfg.hooks.user, 0, text, 0);
+    }
     return ret_b(c, sp && !had);
 }
 static int a_remove_spell(OskScriptCall *c, void *u) {
@@ -1875,13 +1881,11 @@ static int a_is_equipped(OskScriptCall *c, void *u) {
     u32 f = aform(c, 0);
     return ret_b(c, osk_q_is_equipped(QS(u), sref(QS(u), c), f));
 }
-/* Spell.Cast(akSource, akTarget): OnSpellCast on the source. Effects on the target need the spell's records (the
- * game applies them through osk_quest_magic_effect_applied). */
+/* Spell.Cast(akSource, akTarget) */
 static int sp_cast(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
     present_log(qs, PK_FX, c);
-    u32 src = aref(qs, c, 0);
-    if (src) osk_quest_spell_cast(qs, src, self_form(c)), osk_q_spell_lands(qs, src, self_form(c), aref(qs, c, 1));
+    osk_q_script_cast(qs, aref(qs, c, 0), self_form(c), aref(qs, c, 1), 0);
     return done(c);
 }
 static int a_av_percentage(OskScriptCall *c, void *u) {

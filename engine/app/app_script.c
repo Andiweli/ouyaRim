@@ -219,6 +219,12 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
                 last = now, dsum += (double)ms, dmax = ms > dmax ? ms : dmax, slow += ms > 18.f, frames++;
                 if (g > 0.f) gsum += (double)g, gmax = g > gmax ? g : gmax, samples++;
                 if (osk_gfx_stats()->draw_calls > draws) draws = osk_gfx_stats()->draw_calls;
+                if (ms > 18.f && osk_gfx_extra_stats()) { /* what the frame waited for */
+                    const OskGfxExtraStats *x = osk_gfx_extra_stats();
+                    printf("script: SLOW %.2f s: %.1f ms, own work %.1f, waits %u + %u us, draws %u (%u with lamps, %u lamps), stalls %u us, late %d us, programs %u\n", (double)SC.waited, (double)ms,
+                           (double)osk_prof_last_cpu_ms(), (unsigned)x->wait_begin_us, (unsigned)x->wait_end_us, (unsigned)osk_gfx_stats()->draw_calls, (unsigned)x->pl_draws, (unsigned)x->point_lights,
+                           (unsigned)x->stall_us, (int)x->flip_late_us, (unsigned)x->programs_created);
+                }
                 if (SC.waited - from >= 1.f) {
                     printf("script: PACE %4.1f s: %u frames, %.2f ms, worst %.1f, %u over 18; gpu %.2f, worst %.2f (%u); %u draws; %u shader particles, room %.2f\n", (double)SC.waited, (unsigned)frames, dsum / frames, (double)dmax, (unsigned)slow,
                            gsum / (samples ? samples : 1u), (double)gmax, (unsigned)samples, (unsigned)draws,
@@ -228,6 +234,19 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             }
             if (SC.waited < pace_t) return 0;
             osk_gfx_set_gpu_timing(0);
+        } else if (!strcmp(cmd, "cpu")) { /* for T seconds: what each kind of effect takes of the processor's time, by turns of 20 frames */
+            static const u32 leave[7] = {0, 0, OSK_LEAVE_EMIT, OSK_LEAVE_MEMBRANES, OSK_LEAVE_PARTICLES, OSK_LEAVE_ART, OSK_LEAVE_IMOD};
+            static double submit[7], total[7];
+            static u32 cnt[7], turn, on, shines;
+            if (SC.waited <= 0.f) memset(submit, 0, sizeof submit), memset(total, 0, sizeof total), memset(cnt, 0, sizeof cnt), turn = on = shines = 0;
+            if (turn % 20u >= 4u) submit[on] += (double)osk_gfx_stats()->cpu_submit_ms, total[on] += (double)osk_prof_last_cpu_ms(), cnt[on]++;
+            if (osk_gfx_extra_stats()->shine_draws > shines) shines = osk_gfx_extra_stats()->shine_draws;
+            if (++turn % 20u == 0u) on = (on + 1u) % 7u, g_osk_app_leave_out = leave[on], osk_gfx_set_shine(on != 1u);
+            if (SC.waited < (f32)atof(a)) return 0;
+            static const char *const what[7] = {"all", "no mirrors", "no given-off", "no body layers", "no particles", "no effect models", "no screen effects"};
+            for (u32 i = 0; i < 7u; i++) printf("script: CPU %-18s submit %.2f ms, whole %.2f ms (%u)\n", what[i], submit[i] / (cnt[i] ? cnt[i] : 1u), total[i] / (cnt[i] ? cnt[i] : 1u), (unsigned)cnt[i]);
+            printf("script: CPU %u mirror draws\n", (unsigned)shines);
+            g_osk_app_leave_out = 0, osk_gfx_set_shine(1);
         } else if (!strcmp(cmd, "leave")) { /* OSK_LEAVE_* bits: what is not drawn from now on (0 = nothing) */
             g_osk_app_leave_out = (u32)strtoul(a, NULL, 0);
         } else if (!strcmp(cmd, "cost")) { /* for T seconds, a line a second: what each kind of effect takes of the graphics chip's time */
@@ -425,6 +444,7 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
         else if (!strcmp(cmd, "watch")) SC.watch = atoi(a);
         else if (!strcmp(cmd, "aim")) SC.aims = (f32)atof(a); /* UP: the camera stays on the nearest living one, so high above its feet; 0: no more */
         else if (!strcmp(cmd, "view")) osk_app_test_view(atoi(a));
+        else if (!strcmp(cmd, "face")) osk_app_race_menu_camera(atoi(a)); /* 0, 1: before the player's face */
         else if (!strcmp(cmd, "near")) {
             f32 m[12];
             v[0] = 150.f, v[2] = 40.f;

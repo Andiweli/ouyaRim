@@ -210,7 +210,7 @@ static int program_create(int free_slot, const char *vname, const char *fname, c
 
 /* (vname, fname, layout, blend) -> program: open addressing, 1 + index (0 = empty). Programs are only released by
  * gfx_programs_shutdown, which clears it. */
-#define GFX_PROG_HASH (GFX_MAX_PROGRAMS * 2)
+#define GFX_PROG_HASH 8192 /* a power of two, well over GFX_MAX_PROGRAMS */
 static s16 s_prog_hash[GFX_PROG_HASH];
 
 static u32 prog_hash(const char *vname, const char *fname, int layout, int blend) {
@@ -266,11 +266,23 @@ int gfx_program_get(const char *vname, const char *fname, int layout, int blend)
         /* names the table cannot hold (> 47 chars) would never match: leave them out of the hash too */
         if (strlen(vname) < sizeof s_prog[0].vname && strlen(fname) < sizeof s_prog[0].fname) {
             u32 at = h & (GFX_PROG_HASH - 1u);
-            while (s_prog_hash[at]) at = (at + 1u) & (GFX_PROG_HASH - 1u); /* never full: 2x the program table */
+            while (s_prog_hash[at]) at = (at + 1u) & (GFX_PROG_HASH - 1u); /* never full: larger than the program table */
             s_prog_hash[at] = (s16)(r + 1);
         }
     }
     return r;
+}
+
+/* gfx_program_get for names that are string constants: known by where they are, for look-ups made for every draw. */
+static struct { const char *v, *f; u32 at; s16 prog; } s_lit[128];
+int gfx_program_lit(const char *vname, const char *fname, int layout, int blend) {
+    const u32 at = (u32)layout << 16 | (u32)blend;
+    const u32 h = ((u32)(uintptr_t)vname * 0x9E3779B1u ^ (u32)(uintptr_t)fname * 0x85EBCA6Bu ^ at * 0xC2B2AE35u) >> 25;
+    if (s_lit[h].v != vname || s_lit[h].f != fname || s_lit[h].at != at) {
+        s_lit[h].v = vname, s_lit[h].f = fname, s_lit[h].at = at;
+        s_lit[h].prog = (s16)gfx_program_get(vname, fname, layout, blend);
+    }
+    return s_lit[h].prog;
 }
 
 static u16 program_ub_mask(const SceGxmProgram *gxp) {
@@ -1413,6 +1425,12 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"effect2_pal_v", "effect2_pal_ca_add_f", 2, 3},
     {"effect2_pal_v", "effect2_pal_c_add_f", 1, 3},
     {"effect2_pal_v", "effect2_pal_c_add_f", 2, 3},
+    {"effect2_pal_v", "effect2_pal_c_sum_f", 1, 2}, /* GfxSubDraw.program_sum */
+    {"effect2_pal_v", "effect2_pal_c_sum_f", 2, 2},
+    {"effect2_pal_v", "effect2_pal_ca_sum_f", 1, 2},
+    {"effect2_pal_v", "effect2_pal_ca_sum_f", 2, 2},
+    {"particle2_pal_v", "effect2_pal_c_sum_f", 11, 2},
+    {"particle2_pal_v", "effect2_pal_ca_sum_f", 11, 2},
     {"particle2_pal_v", "effect2_pal_ca_f", 11, 1},
     {"particle2_pal_v", "effect2_pal_warm_f", 11, 1},
     {"particle2_pal_v", "effect2_pal_c_f", 11, 1},
@@ -1566,7 +1584,7 @@ static const struct { const char *vs, *fs; u8 layout; u16 blend; } k_prewarm[] =
     {"water_v", "water_f", 1, 1},
     {"water_v", "water_f", 2, 1},
     {"decal_v", "decal_f", 1, 1},   /* gfx_decal.c (GFX_VL_STATIC, GFX_BLEND_ALPHA): not created on the first decal */
-    {"precip_v", "precip_f", 1, 1}, /* gfx_weather.c, same: not on the first rain */
+    {"precip_v", "precip_f", 1, 3}, /* gfx_weather.c, same: not on the first rain */
 };
 
 static u32 prewarm_dither_all(void) {
@@ -1851,6 +1869,7 @@ void gfx_programs_shutdown(void) {
     }
     for (u32 i = 0; i < s_reg_count; i++) sceGxmShaderPatcherUnregisterProgram(g_gfx.patcher, s_reg[i].id);
     s_reg_count = 0;
+    memset(s_lit, 0, sizeof s_lit);
     memset(s_at_depth, 0, sizeof s_at_depth);
     memset(s_at_colour, 0, sizeof s_at_colour);
     memset(s_veil_depth, 0, sizeof s_veil_depth);

@@ -1,0 +1,13 @@
+/* post_f.cg - screen effects (IMAD): the finished picture at half its size, five taps along the radial blur, spread out for the
+ * plain blur, every other one beside it for double vision. */
+#include "inc_post.cg"
+half4 main(float2 vUV : TEXCOORD0, float4 vP0 : TEXCOORD1, float4 vP1 : TEXCOORD2, float4 vP2 : TEXCOORD3, uniform sampler2D uSrc : TEXUNIT0) : COLOR
+{
+    float2 k = post_radial(vUV, vP0, vP1).xy, q = vP2.xy, two = float2(vP1.w, 0.0);
+    half3 c = tex2D(uSrc, vUV + two).rgb;
+    c += tex2D(uSrc, vUV - 2.0 * k + q * float2(0.9, 0.4) + two).rgb;
+    c += tex2D(uSrc, vUV - k + q * float2(-0.4, 0.9) - two).rgb;
+    c += tex2D(uSrc, vUV + k + q * float2(0.4, -0.9) - two).rgb;
+    c += tex2D(uSrc, vUV + 2.0 * k + q * float2(-0.9, -0.4) + two).rgb;
+    return half4(c * (half)0.2, (half)1.0);
+}

@@ -5,6 +5,7 @@
 #include "quest/quest.h"
 
 #include <osk/records.h>
+#include <osk/records_ext.h>
 #include <osk/records_quest.h>
 #include <osk/records_ai.h>
 
@@ -103,7 +104,8 @@ enum { KV_AV = 1, KV_FACTION, KV_REL, KV_REACTION, KV_LOCKW, KV_ITEM, KV_GLOBAL_
        KV_BODYANIM /* (actor, osk_bodyfx_name) = f32 fx_clock second a script last sent its model this event (PlaySubGraphAnimation) */,
        KV_SHADERAT /* (ref, EFSH) = f32 fx_clock second it began: a loaded one goes on where it was */,
        KV_VISUAL /* (ref, RFCT) = f32 fx_clock second it ends, < 0 until stopped (VisualEffect.Play) */,
-       KV_VISUALTO /* (ref, RFCT) = whom it is turned to */ };
+       KV_VISUALTO /* (ref, RFCT) = whom it is turned to */,
+       KV_ABILITY /* (MGEF, n) = the actor an ability or disease keeps the effect's scripts n running on (osk_q_fx_object) */ };
 enum { OSK_QX_FLAGS = 0 /* OSK_QAS_* */, OSK_QX_SCALE, OSK_QX_LANDING, OSK_QX_EXPR /* 1 + mood | strength << 8 */, OSK_QX_EYES,
        OSK_QX_VOICE_RECOVERY /* f32 fx_clock second */, OSK_QX_DEATH_MINUTE /* game minute + 1 */, OSK_QX_FAVOR_POINTS,
        OSK_QX_CAUSE /* SetActorCause */, OSK_QX_SPEECH_DAY /* game day + 1 the bribe / threat was given */,
@@ -161,6 +163,8 @@ typedef struct SceneRun {
 #define OSK_Q_SUMMONS 8 /* T-QUEST6: living conjured actors (one per caster) */
 #define OSK_Q_BREAK 24 /* T-QUEST8: damaged objects remembered (the oldest one is forgotten) */
 #define OSK_Q_XACT 256 /* T-QUEST7: pending activate-parent activations */
+#define OSK_Q_FX_OVER 16
+typedef struct OskQFxOver { OskScriptValue obj; u32 target, caster; } OskQFxOver;
 #define OSK_Q_FX_RECENT 32 /* T-QUEST6: recently applied magic effects (HasMagicEffect*) */
 #define OSK_Q_FX_SECONDS 10.f /* [ASSUMED] how long an applied effect counts as active (durations are not tracked) */
 #define OSK_Q_RIDERS 24        /* Actor.SetVehicle riders (MQ101: 10 in two carts) */
@@ -467,6 +471,8 @@ struct OskQuestSys {
     /* T-QUEST6: effects applied in the last OSK_Q_FX_SECONDS (Actor.HasMagicEffect / HasMagicEffectWithKeyword) */
     struct { u32 target, mgef, caster; f32 until; u8 scripted; f32 duration, magnitude; } fx_recent[OSK_Q_FX_RECENT]; /* T-QUEST7: caster, scripted */
     u32 nfx_scripted;        /* T-QUEST7: fx_recent slots whose effect's ActiveMagicEffect scripts started */
+    OskQFxOver fx_over[OSK_Q_FX_OVER]; /* the last that ended (their OnEffectFinish may still ask whom they were on) */
+    u32 nfx_over;
     struct { u32 ref, base, parent; f32 left; } xact[OSK_Q_XACT]; /* T-QUEST7: activations on their way to children */
     u32 nxact;
     struct { u32 caster, ref; } summons[OSK_Q_SUMMONS]; /* T-QUEST6: conjured actors (osk_quest_actor_cast) */
@@ -562,7 +568,6 @@ struct OskQuestSys {
     u32 trig_rr;            /* next trigger slot: 0 = player, 1 + i = ai[i] */
     u32 n_onload, n_onlocchange, n_oncellload, n_oncellattach, n_onunload, n_oncelldetach, n_onopen;
     u32 n_onsit, n_ongetup; /* T-QUEST8 */
-    u32 reset_hour; /* the game hour osk_q_reset_step last looked in */
     u8 sleep_stop; /* updates until OnSleepStop is sent (osk_quest_sleep) */
     u8 player_plays; /* osk_quest_player_plays */
     u32 player_seat; f32 player_seat_pos[3]; /* furniture the player uses, where they were then (T-QUEST8) */
@@ -619,6 +624,8 @@ int osk_q_ref_gone(const OskQuestSys *qs, u32 form);
 u32 osk_q_refs_reclaim(OskQuestSys *qs); /* frees rows that say nothing; returns how many */
 /* T-QUEST4: dead = killed / Kill() (RS_DEAD), or a placed body (ACHR "Starts Dead") not resurrected */
 int osk_q_ref_dead(OskQuestSys *qs, u32 form);
+void osk_q_boss_state(OskQuestSys *qs, u32 ref); /* quest_reset.c: it died or got up: is its location cleared? */
+void osk_q_location_set_cleared(OskQuestSys *qs, u32 loc, int on);
 void osk_q_cell_crossed(OskQuestSys *qs, u32 ref, int was_loaded); /* quest_more.c: a script moved it; it may have left, or come into, the loaded cells */
 const OskRecRefLoc *osk_q_refl(const OskQuestSys *qs, u32 form);
 extern int g_osk_q_refl_cache_opt; /* T-NEON2: 0 = 8-entry memo (default), 1 = 256-entry direct-mapped cache */
@@ -682,6 +689,7 @@ s32 osk_q_faction_stat(const OskQuestSys *qs, u32 faction, u32 what); /* KV_CRIM
 int osk_q_item_row(const OskQuestSys *qs, u32 form, OskRecItem *out, u32 *fourcc); /* value, weight, keywords of any item */
 int osk_q_speech_state(const OskQuestSys *qs, u32 actor, u32 bit); /* 1 bribed, 2 intimidated: for one day */
 f32 osk_q_graph_variable(OskQuestSys *qs, u32 ref, const char *name, int kind); /* behaviour graph variable: 0 float, 1 int, 2 bool */
+void osk_q_player_ability(OskQuestSys *qs, u32 spell, int on);             /* AddSpell / RemoveSpell of an ability or disease: its effects' scripts */
 void osk_q_ability_start(OskQuestSys *qs, u32 actor, u32 mgef);              /* OnEffectStart of an effect it always has */
 int osk_q_same_side(OskQuestSys *qs, u32 a, u32 b);                        /* one fights for the other, or both for a third */
 int osk_q_hostile_to(OskQuestSys *qs, u32 a, u32 b);                        /* Actor.IsHostileToActor */
@@ -706,9 +714,7 @@ u32 osk_q_ai_pkg_quest(const OskQuestSys *qs, u32 pkg);
 u32 osk_q_place(OskQuestSys *qs, u32 base, u32 at_ref);
 int osk_q_alias_filled_index(const OskQuestSys *qs, u32 quest, u32 alias_id, u32 *abs_index);
 /* Q3 */
-void osk_q_boss_died(OskQuestSys *qs, u32 victim);   /* quest_reset.c: its location may be cleared now */
 u32 osk_q_cell_reset(OskQuestSys *qs, u32 cell);     /* Cell.Reset: the dead of it that come back; how many */
-void osk_q_reset_step(OskQuestSys *qs);              /* the cells' own reset, once in a game hour */
 void osk_q_actor_died(OskQuestSys *qs, u32 victim, u32 killer); /* dead flag, dead count, OnDeath to ref + aliases */
 void osk_q_subst_aliases(const OskQuestSys *qs, u32 quest, const char *in, char *out, u32 cap);
 void osk_q_open_objectives(OskQuestSys *qs);
@@ -735,6 +741,8 @@ u32 osk_q_magic_form_type(const OskQuestSys *qs, u32 form); /* SPEL / SHOU / MGE
 int osk_q_stopping(const OskQuestSys *qs, int qi); /* it stopped and its shut down stage's script still runs: it cannot start yet */
 u32 osk_q_form_type(const OskQuestSys *qs, u32 form); /* record type of any form (REFR / ACHR for references), 0 unknown */
 u32 osk_q_spell_flags(const OskQuestSys *qs, u32 spell); /* OSK_QSPELL_* (0: not in the spell index) */
+void osk_q_script_cast(OskQuestSys *qs, u32 src, u32 spell, u32 target, u32 who); /* Spell.Cast, RemoteCast: who = to blame, 0 the source */
+const OskQuestSpellRow *osk_q_spell_row(OskQuestSys *qs, u32 spell);
 void osk_q_spell_lands(OskQuestSys *qs, u32 caster, u32 spell, u32 target); /* T-QUEST8: its effects and hit, for scripts */
 f32 osk_q_av_get(OskQuestSys *qs, u32 actor, int av); /* actor value (game hook, script override, record default) */
 const struct OskRecNpc *osk_q_npc_part(const OskQuestSys *qs, u32 base, u32 tpl_flag);
@@ -809,6 +817,7 @@ int osk_quest_cond_eval_list(OskQuestSys *qs, const OskRecCond *c, u32 n, const 
 void osk_q_ai_bind_natives(OskQuestSys *qs);
 /* An event to `ref`'s own scripts and to the alias scripts of every running quest holding it (quest_ai.c). */
 void osk_q_ref_event(OskQuestSys *qs, u32 ref, u32 name, const OskScriptValue *args, u32 argc);
+OskScriptValue osk_q_fx_object(const OskQuestSys *qs, u32 slot);            /* the script object of the effect in fx_recent[slot] */
 void osk_q_effect_event(OskQuestSys *qs, u32 ref, u32 name, const OskScriptValue *args, u32 argc); /* the scripts of the effects on `ref` */
 static inline u32 osk_q_invfilt_key(u32 alias, u32 filter) { return filter ^ alias * 0x9E3779B1u; }
 void osk_q_alias_event(OskQuestSys *qs, u32 ref, u32 name, const OskScriptValue *args, u32 argc); /* alias scripts only */

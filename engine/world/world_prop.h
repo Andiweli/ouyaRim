@@ -69,6 +69,7 @@ typedef struct OskWorldPropState {
 int osk_world_prop_state(u32 ref_id, OskWorldPropState *out); /* 0 = never moved */
 /* Object -> world of a loaded reference as it is now (of the whole mesh: a sequence of several parts moves them on top). */
 int osk_world_ref_matrix(u32 ref_id, f32 out[12]);
+u64 osk_world_ref_model(u32 ref_id); /* the model a loaded reference was placed with, 0 = none, or not loaded */
 /* Back to its placement / all of them (a new game, a save that loads). No events. State outlives its cell otherwise:
  * a gate left open is open when one comes back. */
 void osk_world_prop_clear(u32 ref_id);

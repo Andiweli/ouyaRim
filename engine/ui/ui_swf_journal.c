@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "core/say.h"
 #include "game/rec_lookup.h"
 #include "hud/hud.h"
 #include "game/skills.h"
@@ -428,13 +429,13 @@ static void display_options(SwfVal list) {
 }
 static void mappings(SwfVal list) {
     const OskUiSettings *st = osk_ui_settings();
-    /* Analog sticks first (non-remappable movement/look), then all OSK_ACT_COUNT remappable Vita button bindings. */
-    SwfVal mv = swf_object(W.p);
-    swfm_sets(mv, "text", "Move"); swfm_sets(mv, "buttonName", "PS3_LS"); swfm_setn(mv, "sortIndex", 0);
-    swf_push(W.p, list, mv);
-    SwfVal lk = swf_object(W.p);
-    swfm_sets(lk, "text", "Look"); swfm_sets(lk, "buttonName", "PS3_RS"); swfm_setn(lk, "sortIndex", 1);
-    swf_push(W.p, list, lk);
+    /* the sticks first: they stay what they are. (The game has no words for them: only where it speaks English.) */
+    static const char *const stick[2][2] = {{"Move", "PS3_LS"}, {"Look", "PS3_RS"}};
+    for (int i = 0; i < 2 && !strcmp(osk_say("Create"), "Create"); i++) {
+        SwfVal e = swf_object(W.p);
+        swfm_sets(e, "text", stick[i][0]), swfm_sets(e, "buttonName", stick[i][1]), swfm_setn(e, "sortIndex", i);
+        swf_push(W.p, list, e);
+    }
     for (int i = 0; i < OSK_ACT_COUNT; i++) {
         SwfVal e = swf_object(W.p);
         swfm_sets(e, "text", osk_ui_controls_action_name(i));

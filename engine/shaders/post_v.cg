@@ -1,0 +1,12 @@
+/* post_v.cg - the whole screen for post_f and post_mix_f (gfx_post.c). uModel: 0 = half the radial blur's strength, ramp up, start,
+ * ramp down; 1 = its middle (uv), start of the ramp down, how far apart two pictures stand (uv); 2 = the taps' spread (uv), how much
+ * of the sharp picture stays, half the copy's pixels across. */
+void main(float2 aPos, uniform float4 uModel[3], out float4 vPosition : POSITION, out float2 vUV : TEXCOORD0,
+          out float4 vP0 : TEXCOORD1, out float4 vP1 : TEXCOORD2, out float4 vP2 : TEXCOORD3)
+{
+    vPosition = float4(aPos, 0.5, 1.0);
+    vUV = aPos * float2(0.5, -0.5) + 0.5;
+    vP0 = uModel[0];
+    vP1 = uModel[1];
+    vP2 = uModel[2];
+}

@@ -613,6 +613,7 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     qc.tables.lvln = table(OSK_FOURCC('L', 'V', 'L', 'N')); /* issue #22: 45 KB */
     qc.tables.clas = table(OSK_FOURCC('C', 'L', 'A', 'S')); /* 6 KB */
     qc.tables.alvl = table(OSK_FOURCC('A', 'L', 'V', 'L')); /* 80 KB */
+    qc.tables.czon = table(OSK_FOURCC('C', 'Z', 'O', 'N')), qc.tables.eczn = table(OSK_FOURCC('E', 'C', 'Z', 'N'));
     qc.tables.fact = table(OSK_FOURCC('F', 'A', 'C', 'T'));
     qc.tables.strp = table(OSK_FOURCC('S', 'T', 'R', 'P'));
     /* Q2: conditions, dialogue, scenes, story manager (absent in older records.osk: features stay off) */

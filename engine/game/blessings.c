@@ -494,6 +494,25 @@ int osk_blessings_vampire_infect(OskBlessings *b, u32 stage) {
     return 1;
 }
 
+void osk_blessings_set_scripted(OskBlessings *b, int on) { if (b) b->scripted = (u8)(on != 0); }
+void osk_blessings_vampire_follow(OskBlessings *b, u32 stage) {
+    if (!b || stage > 4u || stage == b->vampire_stage) return;
+    if (!b->vampire_stage) { become_vampire(b, stage, 0.f); return; }
+    if (!stage) osk_blessings_lord_end(b);
+    b->vampire_stage = (u8)stage;
+    b->vampire_hours_unfed = 0.f;
+    b->events |= stage ? OSK_BEV_VAMPIRE_STAGE : OSK_BEV_VAMPIRE_CURED;
+    b->rev++;
+}
+int osk_blessings_lose_disease(OskBlessings *b, OskDisease disease) {
+    if (!osk_blessings_has_disease(b, disease)) return 0;
+    b->disease_mask &= ~(1u << (unsigned)disease);
+    if (disease == OSK_DISEASE_SANGUINARE_VAMPIRIS) b->sanguinare_hours = 0.f;
+    b->events |= OSK_BEV_DISEASE_CURED;
+    b->rev++;
+    return 1;
+}
+
 int osk_blessings_vampire_can_feed(const OskBlessings *b, int is_person, int sleeping, int seduced, int in_combat) {
     return b && b->vampire_stage > 0 && !b->lord_active && is_person && !in_combat && (sleeping || seduced);
 }
@@ -839,6 +858,7 @@ void osk_blessings_advance_game_hours(OskBlessings *b, f32 game_hours) {
         }
     }
 
+    if (b->scripted) return;
     /* Sanguinare Vampiris: 72 hours to Stage 1 (the original waits for the end of a fight, then plays the change) */
     if (b->vampire_stage == 0) {
         if (!osk_blessings_has_disease(b, OSK_DISEASE_SANGUINARE_VAMPIRIS)) return;

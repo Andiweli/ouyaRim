@@ -16,7 +16,7 @@ static void art_of(OskMagicData *d, const OskRecMgef *m, OskMagicSpell *out) {
     OskRecExpl e;
     u32 ip = m->impact_data;
     if (m->explosion && osk_rec_lookup_row(&d->expl, m->explosion, &e, sizeof e)) {
-        out->art_expl = e.model_key;
+        out->art_expl = e.model_key, out->expl = m->explosion;
         if (!ip) ip = e.impact_data;
     }
     OskRecIpds i;
@@ -25,6 +25,7 @@ static void art_of(OskMagicData *d, const OskRecMgef *m, OskMagicSpell *out) {
         out->mark.texture = i.mark_key, out->mark.flags = i.mark_flags;
         memcpy(out->mark.w, i.mark_w, sizeof i.mark_w), memcpy(out->mark.h, i.mark_h, sizeof i.mark_h), memcpy(out->mark.color, i.mark_color, 3);
     }
+    if (!out->expl && m->projectile && p.explosion) out->expl = p.explosion;
     if (!out->art_expl && m->projectile && p.explosion && osk_rec_lookup_row(&d->expl, p.explosion, &e, sizeof e)) out->art_expl = e.model_key;
     OskRecSpel ab; /* the ability that comes with it in the hand: a master spell's light about the caster */
     OskRecMgef am;
@@ -381,6 +382,7 @@ static int proj_def(OskMagicData *d, u32 form, OskMagicProjDef *out, u64 *model)
     out->radius = p.collision_radius;
     out->cone_spread = p.cone_spread;
     out->impact_force = p.impact_force;
+    out->fade = p.fade_duration;
     out->sound = p.sound;
     osk_magic_load_light(d, p.light, &out->light);
     OskRecExpl e;
@@ -705,5 +707,6 @@ void osk_magic_describe_active(OskMagicData *d, OskMagicActive *a) {
     if (!a || a->remaining <= 0.f || !osk_rec_lookup_row(&d->mgef, a->mgef, &m, sizeof m)) return;
     a->keyword_n = (u8)osk_rec_lookup_list(&d->mgef, m.keywords, 1, a->keywords, OSK_MAGIC_EFFECT_KW);
     a->shader = m.hit_shader;
+    a->outlives = (m.flags & OSK_MGEF_F_NO_DEATH_DISPEL) != 0;
     if (a->archetype == OSK_MGEF_ARCH_DETECT_LIFE && osk_magic_gate_lookup(a->mgef, &g)) a->need = g.need, a->deny = g.deny, a->enemies = (g.flags & OSK_MGATE_ENEMY) != 0;
 }

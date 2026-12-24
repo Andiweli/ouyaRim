@@ -1,6 +1,6 @@
 // osk-sim --menus SCRIPT: plays Skyrim's own menus (engine/ui, engine/swf) over the simulated game and saves pictures.
 // Script lines as in the Vita's menu_script.txt: "<seconds> <buttons joined by +, or -> [picture.png]"; "open <screen>";
-// "give FORM [count]" puts an item in the player's pockets, or teaches a spell; "open help N" shows a first-time box; "open spend FORM TIMES" (hex) uses up an enchanted weapon's charge.
+// "give FORM [count]" puts an item in the player's pockets, or teaches a spell; "open help N" shows a first-time box; "open spend FORM TIMES" (hex) uses up an enchanted weapon's charge; "open cleared LOCATION" clears a dungeon.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -104,6 +104,7 @@ extern "C" int ui_shots_init(const char *script, const char *root) {
     return 0;
 }
 
+extern "C" void osk_q_location_set_cleared(OskQuestSys *qs, u32 loc, int on);
 extern "C" int ui_shots_frame(const OskUiContext *ctx, const OskFrameView *view, f32 dt) {
     if (g_at >= g_step.size()) return 0;
     OskSaveIoResult r;
@@ -135,6 +136,8 @@ extern "C" int ui_shots_frame(const OskUiContext *ctx, const OskFrameView *view,
             OskWeaponStrikeResult r;
             osk_inv_equip_hand(st.ref, 0, 1);
             for (u32 i = 0; i < st.base; i++) osk_inv_weapon_strike(st.ref, &r);
+        } else if (st.open == "cleared") { // LOCATION: its bosses are dead
+            if (ctx->quests) osk_q_location_set_cleared((OskQuestSys *)ctx->quests, st.ref, 1);
         } else if (st.open == "help") osk_ui_help_enable(1), osk_ui_help_first((OskUiHelp)st.ref); // the first-time boxes from here on
         else if (st.open == "wait") osk_ui_open_wait(0);
         else if (st.open == "loading") osk_ui_loading_next(st.ref), g_loading = !g_loading;

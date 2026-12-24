@@ -135,6 +135,7 @@ typedef struct OskMagicProjDef {
     /* appended: one that lies where it lands until something comes this near (a rune), and the explosion it ends in */
     f32 proximity, blast;
     u32 blast_sound;
+    f32 fade;                /* seconds what stays of it takes to go */
 } OskMagicProjDef;
 
 /* What an impact leaves on what is hit (IPDS -> IPCT -> TXST): a picture, its least and greatest width and height. */
@@ -214,6 +215,7 @@ typedef struct OskMagicSpell {
     u64 art_proj_dual;
     const struct OskMagicHazardDef *hazard; /* ground hazard the spell leaves (walls, Blizzard), NULL none */
     OskMagicMark mark;       /* appended */
+    u32 expl;                /* appended: the EXPL it ends in, 0 none */
 } OskMagicSpell;
 enum { OSK_MAGIC_BY_STAFF = 1, OSK_MAGIC_BY_SCROLL = 2 }; /* a staff's enchantment (its charge), a scroll (used up) */
 enum { OSK_MAGIC_ART_ON = 0x1, OSK_MAGIC_ART_CHECKED = 0x80 };
@@ -381,6 +383,8 @@ typedef struct OskMagicHooks {
     int (*foe)(void *user, u32 caster, u32 id);
     /* Optional, appended: do the conditions of an effect with `asks` hold, cast by `caster` on `id`? NULL: OskMagicGate stands in */
     int (*holds)(void *user, const struct OskMagicEffect *e, u32 caster, u32 id);
+    /* Optional: an effect that lasted has left `id`, its time up or not; no other of the same kind is on them. */
+    void (*over)(void *user, u32 id, u32 mgef);
 } OskMagicHooks;
 
 /* ---- runtime state ---- */
@@ -397,6 +401,7 @@ typedef struct OskMagicCaster {
     f32 stream_len;          /* stream/beam visible length this frame */
     f32 origin[3], dir[3];   /* this frame's cast origin / aim */
     f32 beam_flash_t;        /* FF beam (Lightning Bolt) post-release visual bolt timer */
+    f32 beam_flash_s;        /* and how long it had */
     f32 beam_flash_len;
     f32 beam_flash_origin[3], beam_flash_dir[3];
     u32 casts;
@@ -408,6 +413,8 @@ typedef struct OskMagicCaster {
     /* appended: a staff in this hand (spell->staff) is paid from its charge: what it has and what a cast (a second, held)
      * takes, both the app's to set; staff_spent adds up what casting took, for the app to take off the staff. */
     f32 staff_charge, staff_cost, staff_spent;
+    const struct OskMagicSpell *bolt; /* appended: a bolt let go since the app looked last (it takes it away): what it struck, 0 nothing, */
+    u8 bolt_struck, pad_b[3];         /* 1 somebody, 3 the world; beam_flash_*: where */
 } OskMagicCaster;
 
 enum {
@@ -423,7 +430,7 @@ typedef struct OskMagicActive {
     u32 target;              /* 0 = player */
     u32 spell, mgef, assoc;
     u8 kind, av, second_av, hostile; /* av: OSK_AV_* index (255 none) */
-    u8 archetype, peak, enemies, pad_a; /* enemies: Detect Life / Dead shows only those (it has another for the rest); peak: only the strongest of its keyword and actor value counts; its delta is second_w */
+    u8 archetype, peak, enemies, outlives; /* outlives: goes on when its target has died; enemies: Detect Life / Dead shows only those (it has another for the rest); peak: only the strongest of its keyword and actor value counts; its delta is second_w */
     s16 skyrim_av, resist_av; /* full Skyrim AV index for RECOVER / CLOAK */
     f32 rate;                /* VALUE: per second (signed); TAPER: amount left; RECOVER: applied delta; STATUS: mag/range */
     f32 second_w;
@@ -449,6 +456,7 @@ typedef struct OskMagicProjectile {
     u32 hit_n;
     const OskMagicProjDef *def; /* appended: spell->proj, or proj_dual for a dual cast */
     u32 caster;              /* appended: 0 the player, else the ref of the NPC that cast it (never hits its caster) */
+    u32 serial;              /* appended: another one in this slot (it can come and strike within one frame) */
 } OskMagicProjectile;
 
 typedef struct OskMagicHazard {
@@ -478,6 +486,7 @@ typedef struct OskMagicShader { /* an EFSH playing on an actor */
 typedef struct OskMagicBeam { /* a beam to draw this frame (osk_magic_beam) */
     f32 origin[3], dir[3], len;
     f32 fade;                /* 1 while held; a released bolt fades to 0 */
+    f32 age;                 /* seconds since it left (held: since the last frame it was not) */
     u64 art;                 /* model key of the beam projectile, 0 none */
     u8 fx, dual, held, pad;
 } OskMagicBeam;
@@ -525,13 +534,14 @@ f32 osk_magic_spellfire_delay(const OskMagicSpell *s);
 
 
 /* A spell an NPC is casting over time (osk_magic_npc_cast): a concentration stream, a ward, a held self spell. */
-#define OSK_MAGIC_MAX_NPC 8
-#define OSK_MAGIC_NPC_FLASH 4
-#define OSK_MAGIC_FLASH_S 0.22f /* a lightning bolt stays in sight */
+#define OSK_MAGIC_MAX_NPC 16 /* (a trapped hallway has eight flames of its own) */
+#define OSK_MAGIC_NPC_FLASH 6
+#define OSK_MAGIC_FLASH_S 0.5f /* a lightning bolt stays in sight this long and pales, where its projectile says nothing (PROJ fade duration) */
 typedef struct OskMagicNpcCast {
     const OskMagicSpell *spell;
     u32 caster;              /* its ref */
-    u8 live, ward, hand, pad; /* hand: OSK_MAGIC_HAND_* it comes from */
+    u8 live, ward, hand;     /* hand: OSK_MAGIC_HAND_* it comes from */
+    u8 thing;                /* cast by a thing (osk_magic_thing_cast): it has no magicka to run out of */
     f32 skill;               /* the caster's skill in the spell's school (cost) */
     f32 t, left;             /* seconds cast, seconds still to cast */
     f32 origin[3], dir[3];   /* this frame's hand and aim (osk_magic_npc_aim) */
@@ -601,7 +611,12 @@ typedef struct OskMagic {
     u8 player_cap_ok, pad_npc[3];
     u32 npc_casts;           /* fire-and-forget spells NPCs released */
     u32 npc_hits_player;     /* spells of others (NPCs, traps) that reached the player: first contact of each */
-    struct { f32 t, len, origin[3], dir[3]; } npc_flash[OSK_MAGIC_NPC_FLASH]; /* bolts NPCs let go: t = seconds still seen */
+    struct {
+        f32 t, s, len, origin[3], dir[3]; /* t of its s seconds left */
+        u64 art;                   /* its model */
+        const OskMagicSpell *spell; /* until the app has shown where it struck, then NULL */
+        u8 struck;                  /* 0 = nothing within its range, 1 = the player, 2 = somebody else, 3 = the world */
+    } npc_flash[OSK_MAGIC_NPC_FLASH]; /* bolts NPCs let go: t = seconds still seen */
 } OskMagic;
 #define OSK_MAGIC_NIGHT_EYE_FADE_S 0.5f
 
@@ -631,6 +646,9 @@ f32 osk_magic_npc_cost(const OskMagic *m, const OskMagicSpell *s, f32 skill);
  * (not enough magicka, no slot). */
 int osk_magic_npc_cast(OskMagic *m, const OskMagicSpell *s, u32 caster, int hand, f32 skill, const f32 origin[3],
                        const f32 dir[3], f32 hold);
+/* The same from a thing: a trap, or a point a script casts from (Spell.Cast, RemoteCast). It costs nothing; `caster` is who
+ * is held to have cast it (0 the player, who is then not struck), and whom osk_magic_npc_stop ends it for. */
+int osk_magic_thing_cast(OskMagic *m, const OskMagicSpell *s, u32 caster, const f32 origin[3], const f32 dir[3], f32 hold);
 /* Moves an NPC's held cast (hand < 0: all its hands) with its hand and aim; left >= 0: casts that much longer. */
 void osk_magic_npc_aim(OskMagic *m, u32 caster, int hand, const f32 origin[3], const f32 dir[3], f32 left);
 /* Ends the caster's held casts (all its hands: hand < 0; every NPC's: caster 0). */
@@ -680,6 +698,8 @@ f32 osk_magic_time_scale(const OskMagic *m);
 void osk_magic_break_invisibility(OskMagic *m, u32 target);
 /* Dispels active magic effects on `target` (reversing RECOVER AV mods and emitting end events). Returns count dispelled. */
 u32 osk_magic_dispel(OskMagic *m, u32 target, f32 max_mag);
+/* `target` is dead: at the next update its effects end, but for those that outlast a death. */
+void osk_magic_died(OskMagic *m, u32 target);
 /* A Dispel effect of this magnitude: ends the spells and scrolls on `target` that cost at most magnitude x
  * fMagicDispelMagnitudeMult; powers, abilities, potions and diseases stay. */
 u32 osk_magic_dispel_effect(OskMagic *m, u32 target, f32 magnitude);
@@ -741,6 +761,7 @@ static inline u32 osk_magic_grip(const OskMagic *m, f32 pos[3]) {
 static inline void osk_magic_set_forms(OskMagic *m, int beast, int lord) { m->form_beast = beast != 0, m->form_lord = lord != 0; }
 /* Beam of a hand (a held concentration beam, or a released bolt while it fades). 1 = draw it. */
 int osk_magic_beam(const OskMagic *m, int hand, OskMagicBeam *out);
+static inline f32 osk_magic_flash_s(const OskMagicSpell *s) { return s->proj.fade > 0.05f ? s->proj.fade : OSK_MAGIC_FLASH_S; }
 /* Applies a spell to a door, container, loose item or corpse. Returns the number of effects applied. */
 u32 osk_magic_apply_to_ref(OskMagic *m, const OskMagicSpell *s, u32 caster_id, const OskMagicRefInfo *ri, int dual, const f32 dir[3]);
 /* Leaves a hazard. Returns 1 when placed (0: pool empty of room or too near the last one of a wall). */

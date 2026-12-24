@@ -8,6 +8,8 @@
 #include <random>
 #include <vector>
 
+#include <osk/hash.h>
+
 extern "C" {
 #include "asset/fx_trim.h"
 }
@@ -113,7 +115,12 @@ int main() {
                                      make_mesh(fx, .9f, .2f, 0.f, 0, 0), make_mesh(fx, .9f, .2f, 0.f, 6, 1),
                                      make_mesh(fx & ~OSK_MAT_EFFECT_FALLOFF, .9f, .2f, 0.f, 6, 7)})
         CHECK(!osk_fx_trim_build(m.data(), (u32)m.size()));
-    const std::vector<u8> m = make_mesh(fx, .9f, .2f, 0.f, 6, 7);
+    std::vector<u8> m = make_mesh(fx | OSK_MAT_PALETTE_ALPHA, .9f, .2f, 0.f, 6, 7); // with a palette that is clear where the opacity is 0
+    ((OskMaterial *)(m.data() + ((const OskMeshHeader *)m.data())->material_offset))->env_mask_key = osk_path_key("textures/effects/gradients/gradfirestream02.dds");
+    OskFxTrim *clear = osk_fx_trim_build(m.data(), (u32)m.size());
+    CHECK(clear && osk_fx_trim_list(clear, 0));
+    std::free(clear);
+    m = make_mesh(fx, .9f, .2f, 0.f, 6, 7);
     CHECK(!osk_fx_trim_build(m.data(), 100));
     std::printf("fx_trim_test: %u triangles left out of %u without opacity, %d failures\n", left_out, could, g_failures);
     return g_failures != 0;

@@ -58,6 +58,7 @@ s32 osk_q_encounter_level(OskQuestSys *qs, u32 actor, int met) {
     if (mod && mod <= 4) l = (s32)((f32)l * osk_quest_game_setting_f(qs, gm[mod - 1], def[mod - 1]) + 1e-3f);
     return l < 1 ? 1 : l;
 }
+u32 osk_quest_encounter_level(OskQuestSys *qs, u32 ref) { return qs ? (u32)osk_q_encounter_level(qs, ref, 1) : 1u; }
 
 /* ---- who it is ---- */
 /* The level somebody was met at is kept for it (KV_XSTATE, OSK_QX_MET: level | hour it was last met << 8) as a zone's is

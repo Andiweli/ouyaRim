@@ -81,6 +81,8 @@ typedef struct OskQuestTables {
     const void *actor_owner;  /* 'RSUB' of ACHR: XOWN, whose animal it is (optional) */
     const void *horse_marker; /* 'FSUB' of LCTN: NAM0, where the player's horse waits there (optional) */
     const void *clas; /* classes (records.osk 'CLAS', optional): stats by level, quest_level.c */
+    const void *czon; /* cells' and worlds' encounter zones (records.osk 'CZON', format 18, optional) */
+    const void *eczn; /* encounter zones ('ECZN', optional) */
     const void *alvl; /* encounter zones and level modifiers of placed actors (records.osk 'ALVL', format 9, optional) */
 } OskQuestTables;
 
@@ -111,7 +113,9 @@ typedef struct OskQuestHooks {
     /* ImageSpaceModifier natives: op 1 Apply (value = strength), 2 Remove, 3 PopTo (form -> other at strength value),
      * 4 ApplyCrossFade, 5 RemoveCrossFade (value = seconds; RemoveCrossFade is global: form 0) */
     void (*imagespace)(void *user, int op, u32 imod_form, u32 other, f32 value);
-    void (*weather)(void *user, u32 weather_form, int mode);     /* 1 force active, 2 set active, 0 release */
+#define OSK_QWEATHER_OVERRIDE 4 /* abOverride */
+#define OSK_QWEATHER_FAST 8     /* abAccelerate */
+    void (*weather)(void *user, u32 weather_form, int mode);     /* 1 force active, 2 set active (| OSK_QWEATHER_*), 0 release */
     void (*camera_shake)(void *user, f32 strength, f32 seconds);
     void (*visual)(void *user, u32 effect, u32 ref, f32 seconds); /* VisualEffect.Play on ref; seconds < 0 until stopped, 0 Stop */
     void (*player_moved)(void *user, const f32 pos[3], f32 rot_z, u32 world, u32 cell); /* MoveTo on the player */
@@ -136,6 +140,7 @@ typedef struct OskQuestHooks {
     int (*force_greet)(void *user, u32 actor, u32 topic);
     /* T-QUEST8: a script taught the player a spell (Actor.AddSpell) or took it away: the game's spell list */
     void (*player_spell)(void *user, u32 spell, int add);
+    int (*player_knows)(void *user, u32 spell); /* ... which also has what books, perks and the race taught */
     /* Message.Show: the game puts the message on screen; 1 = the player has to press a button, and the script waits for
      * osk_quest_message_done(stack, button). Without the hook the first button counts as pressed. */
     int (*message_show)(void *user, u32 form, const f32 *args, u32 nargs, u32 stack);
@@ -446,6 +451,17 @@ void osk_quest_ref_set_disabled(OskQuestSys *qs, u32 ref, int disabled);
 void osk_quest_ref_set_lock_level(OskQuestSys *qs, u32 ref, s32 level);
 void osk_quest_ref_set_scale(OskQuestSys *qs, u32 ref, f32 scale);
 int osk_quest_ref_resurrect(OskQuestSys *qs, u32 ref);
+/* Places that are as new again, cleared dungeons (quest_reset.c). Hours after which the things of a cell come back (world 0
+ * = an interior), and somebody who died; 0 = never. *zone: the cell's encounter zone. */
+f32 osk_quest_cell_reset_hours(const OskQuestSys *qs, u32 cell, u32 world, s32 gx, s32 gy, u32 *zone);
+f32 osk_quest_actor_respawn_hours(const OskQuestSys *qs, u32 ref);
+void osk_quest_actor_respawned(OskQuestSys *qs, u32 ref); /* another one stands there */
+void osk_quest_ref_relock(OskQuestSys *qs, u32 ref);
+int osk_quest_ref_placed_again(OskQuestSys *qs, u32 ref); /* a thing that was taken; 0 = that one does not come back */
+int osk_quest_ref_lock_moved(const OskQuestSys *qs, u32 ref); /* unlocked, locked or broken since it was placed */
+int osk_quest_location_cleared(const OskQuestSys *qs, u32 location, int ever); /* ever: it was once */
+int osk_quest_location_clearable(const OskQuestSys *qs, u32 location);         /* the map says so when it is */
+int osk_quest_location_shows_cleared(const OskQuestSys *qs, u32 loc); /* on the map: it can be, and was once */
 /* A door that swings: 1 it stands open, 0 shut. The generation changes when a script or somebody moves one. */
 int osk_quest_door_open(const OskQuestSys *qs, u32 ref);
 void osk_quest_door_set_open(OskQuestSys *qs, u32 ref, int open);
@@ -570,6 +586,8 @@ typedef struct OskQuestItemFns {
     /* issue #29 (appended, optional): what the levelled list gives `count` times at the player's level, in form[] / n[].
      * Returns how many (0: nothing this time), -1 = not a levelled list */
     int (*roll)(void *user, u32 list, s32 count, u32 *form, s32 *n, u32 cap);
+    /* (appended, optional) what a placed stand-in for a thing from a levelled list turned out to be, 0 = none, or not yet */
+    u32 (*stands_for)(void *user, u32 ref);
 } OskQuestItemFns;
 void osk_quest_sys_set_item_fns(OskQuestSys *qs, const OskQuestItemFns *fns);
 /* T-SKILLS: actor values the game owns (the player's skills and character level, engine/game/skills.h via the app).
@@ -693,8 +711,7 @@ enum {
     OSK_QASK_GRAPH_VARIABLE /* s, a = 0 float, 1 int, 2 bool: one the scripts did not set */,
     OSK_QASK_GIFT_FILTER /* ref = NPC_: form bits of its FLST (GNAM) */, OSK_QASK_CRIME_GROUP /* ref = FACT, a = FACT in its crime group */,
     OSK_QASK_KNOCK_STATE /* OSK_QKNOCK_* of an actor */,
-    OSK_QASK_FIRST_PERSON /* 1 = the camera is the player's eyes */,
-    OSK_QASK_KNOWS_SPELL /* a = a spell, power or ability: the player has it, from a tome or a race too */
+    OSK_QASK_FIRST_PERSON /* 1 = the camera is the player's eyes */
 };
 /* RELA record between two actor bases. rank: -4 archnemesis .. 4 lover. assoc: ASTP form; parent: `a` is the association's
  * parent side (ASTP "parent" title); family: ASTP "family association" flag. */
@@ -768,6 +785,8 @@ u32 osk_quest_script_worn(const OskQuestSys *qs, u32 ref, u32 *item, u32 cap);
 u32 osk_quest_dependent_refs(const OskQuestSys *qs, u32 ref, u32 *out, u32 cap); /* AddDependentAnimatedObjectReference */
 /* Pending Game.RequestSave (1) / RequestAutoSave (2): returned once, 0 none. */
 int osk_quest_take_save_request(OskQuestSys *qs);
+/* The level a placement's levelled list is rolled for: its zone's (kept until it resets), else the player's, by its modifier. */
+u32 osk_quest_encounter_level(OskQuestSys *qs, u32 ref);
 /* Leveled*.AddForm: the i-th entry scripts added to a levelled list; returns how many there are. */
 u32 osk_quest_leveled_added(const OskQuestSys *qs, u32 list, u32 i, u32 *form, s32 *level, s32 *count);
 u32 osk_quest_ingredient_known(const OskQuestSys *qs, u32 ingr); /* Ingredient.Learn*: bit i = effect i */
@@ -1133,9 +1152,6 @@ u32 osk_quest_player_race(OskQuestSys *qs);
 int osk_quest_beast_form(const OskQuestSys *qs); /* Game.SetBeastForm: from the start of the change until it is all over */
 int osk_quest_werewolf_feeds(OskQuestSys *qs, u32 body);
 void osk_quest_hour_passes(OskQuestSys *qs); /* the player waits, sleeps or travels: people on their way arrive */
-/* The player's vampirism (quest_vampire.c), `stage` 0..4 as the engine has it; to be called again and again. 1: the quests'
- * VampireCure has run, the engine ends it. */
-int osk_quest_player_vampire(OskQuestSys *qs, u32 stage);
 u32 osk_quest_player_seat(const OskQuestSys *qs);            /* the furniture the player uses now (0 none) */
 /* Teleport door route (quest_ai.osk 'DOOR'): a door in space (world, cell) nearest to pos that leads to
  * (to_world, to_cell), or, from an interior, to any exterior. Returns the door ref (0 = none), where to stand to use it
@@ -1249,6 +1265,9 @@ void osk_quest_tracked_stat(OskQuestSys *qs, const char *stat, s32 value);
 /* T-QUEST6: `target` had `mgef` (or, mgef 0, an effect with `keyword`) applied in the last 10 s (durations are not
  * tracked). Backs Actor.HasMagicEffect / HasMagicEffectWithKeyword and the matching condition functions. */
 int osk_quest_has_magic_effect(const OskQuestSys *qs, u32 target, u32 mgef, u32 keyword);
+void osk_quest_magic_effect_over(OskQuestSys *qs, u32 target, u32 mgef);  /* this one has left them */
+void osk_quest_magic_effects_died(OskQuestSys *qs, u32 target, int (*outlasts)(u32 mgef)); /* they are dead: all but those that outlast a death have */
+int osk_quest_ability_effect(OskQuestSys *qs, u32 mgef, int on); /* an effect with conditions of an ability the player has: they hold, or no longer */
 int osk_quest_magic_effects_over(OskQuestSys *qs, u32 target, u32 spell); /* the app ended them before their time (0: every spell's): OnEffectFinish */
 /* T-QUEST6: `caster` uses spell / shout `form` at `target` (0 = itself): a Summon Creature effect conjures its NPC_ as
  * a dynamic actor at the target (one living summon per caster). Returns the new actor, 0 when nothing was conjured.
@@ -1306,6 +1325,8 @@ u32 osk_quest_perk_revision(void);
 void osk_quest_player_perk_gone(OskQuestSys *qs, u32 perk);
 int osk_quest_set_perk(OskQuestSys *qs, u32 actor, u32 perk, int on);
 void osk_quest_add_spell(OskQuestSys *qs, u32 actor, u32 spell_or_shout, int add);
+/* ... the app gave the player an ability or took it (a cure, the race, a perk): the scripts of its effects start or end. */
+void osk_quest_player_ability_changed(OskQuestSys *qs, u32 spell, int added);
 u32 osk_quest_equipped_shout(OskQuestSys *qs, u32 actor);
 /* T-CHARS4: same with the NPC_ the actor actually is (a levelled creature's pick; 0 = the ref's base). */
 int osk_quest_actor_hostile_as(OskQuestSys *qs, u32 actor, u32 npc);

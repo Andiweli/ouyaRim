@@ -165,6 +165,12 @@ static void moved_drop(u32 i) {
     }
 }
 
+int app_phys_was_moved(u32 ref) { return moved_find(ref) >= 0; }
+void app_phys_put_back(u32 ref) {
+    const s32 i = moved_find(ref);
+    if (i >= 0) moved_drop((u32)i);
+}
+
 static f32 lies_at(const Cand *k, f32 c[3]);
 /* A moved thing whose cell has come in (again): it is picked up where it lies, not where it was placed. */
 static void pick_where_it_lies(const Cand *k) {

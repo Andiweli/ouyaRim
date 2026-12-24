@@ -3,7 +3,8 @@
  * Skyrim's effect surfaces fade with the angle they are seen at (OSK_MAT_EFFECT_FALLOFF). In High Hrothgar the mist covers
  * the picture twelve times over, and a fifth of that has no opacity at all: every one of those pixels is shaded and leaves
  * nothing behind. osk_fx_trim leaves out the triangles whose three corners have an opacity of exactly 0; the order of the
- * others stays. Only for materials whose opacity is texture x vertex value: with a palette opacity 0 may still be seen. */
+ * others stays. Only for materials whose opacity is texture x vertex value, or comes from a palette known to be clear there:
+ * with others opacity 0 may still be seen. A dragon's breath into one's face: 11 ms of nothing. */
 #ifndef OSK_ASSET_FX_TRIM_H
 #define OSK_ASSET_FX_TRIM_H
 

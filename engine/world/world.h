@@ -458,6 +458,16 @@ void osk_world_set_ref_parent_fn(OskWorldRefStateFn fn, void *user);
 /* The resolved state of any ref by form id (loaded or not): the script state, else its initial state from the parent
  * source; 1 = disabled, 0 = enabled, -1 = unknown. Signature of an OskWorldRefStateFn / OskNavRefStateFn (user unused). */
 int osk_world_ref_form_state(void *user, u32 form_id);
+/* Placed things that stand in for one from a levelled list (osk/actors.h 'XLIB'): asked for every reference of a cell as
+ * it loads. what: 0 = it is what it is; else `base` (0 = nothing came of it: it is not there), its model and a guess at its
+ * radius, and the cell's table has that from then on (OskCellRef, mesh_keys). Once the model is in, `bounds` hears the
+ * sphere it really has. */
+typedef struct OskWorldStandIn { u32 base; f32 radius; u64 mesh; } OskWorldStandIn;
+typedef int (*OskWorldStandInFn)(void *user, u32 ref, OskWorldStandIn *out);
+typedef void (*OskWorldStandInBoundsFn)(void *user, u32 cell_id, u32 ref_index, const f32 sphere[4]);
+/* A cell's payload is in, nothing of it is made yet: whoever keeps things about its references may put them right first. */
+typedef void (*OskWorldCellComesFn)(void *user, const OskCellHeader *cell, const OskCellRef *refs);
+void osk_world_set_stand_in_fns(OskWorldCellComesFn comes, OskWorldStandInFn what, OskWorldStandInBoundsFn bounds, void *user);
 /* I1: extra refs for which the state callback is consulted besides persistent / enable-parent refs (pickable
  * items: taken refs report disabled). Evaluated once per ref when its cell becomes ready (and for loaded cells when
  * either callback is installed). Returns 0 or OSK_WORLD_CAND_*. */

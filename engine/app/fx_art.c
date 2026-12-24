@@ -8,6 +8,7 @@
 #include "core/log.h"
 #include "fx/particles.h"
 #include "gfx/gfx.h"
+#include "magic/magic_bolt.h"
 #include "world/billboard.h"
 
 #include <osk/hash.h>
@@ -105,6 +106,17 @@ void osk_art_cast(OskArtId id, u32 what, int fired) {
     c->what = (u8)what, c->fired |= (u8)(fired != 0);
 }
 
+/* What the graphs of Skyrim's effect models without states start them with (IdleOnLoad, Autoplay, the explosions' ...): the
+ * particles keep to its times. 0 = none of them. */
+static u32 plays(u64 model) {
+    static const char *const name[] = {"SpecialIdle_AreaEffect", "SpecialIdle_HitEffect", "PlayAnim", "AutoPlay", "mIdle"};
+    for (u32 k = 0; k < sizeof name / sizeof *name; k++) {
+        const u32 clip = (u32)osk_path_key(name[k]);
+        if (osk_particles_fx_has_clip(model, clip)) return clip;
+    }
+    return 0;
+}
+
 static OskArtId start(u64 model, const f32 world[12], f32 life, const OskArtTime *time, const OskCastModel *states, u32 copy) {
     if (!model) return 0;
     const int ptc = osk_particles_fx_has(model), mesh = !states && has_mesh(model);
@@ -143,6 +155,7 @@ static OskArtId start(u64 model, const f32 world[12], f32 life, const OskArtTime
         memset(a, 0, sizeof *a);
         return 0;
     }
+    if (a->fx && !states) osk_art_sequence(id, plays(model));
     return id;
 }
 
@@ -234,6 +247,19 @@ static OskDrawItem *item(OskDrawList *out, const OskResSubmeshInfo *sub, OskGpuM
     it->world = world;
     return it;
 }
+/* A glow that turns to the camera and stands in the ground or a wall would end there in a straight line: the game fades it out
+ * against the depth of the scene, which is not to be had here. Like the particles (particle_v.cg) it is drawn a third of its
+ * size nearer the eye and as much smaller: the same picture, tested against what is there a little further on. */
+static void nearer(f32 w[12], f32 radius, const f32 cam[3]) {
+    const f32 s = sqrtf(w[0] * w[0] + w[4] * w[4] + w[8] * w[8]), d[3] = {w[3] - cam[0], w[7] - cam[1], w[11] - cam[2]};
+    const f32 l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (!(l > 1.f)) return;
+    const f32 p = 0.35f * radius * s / l, k = 1.f - (p < 0.5f ? p : 0.5f);
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 3; c++) w[r * 4 + c] *= k;
+        w[r * 4 + 3] = cam[r] + d[r] * k;
+    }
+}
 static void cast_draw(const Art *a, const Cast *c, const OskFrameView *view, OskDrawList *out) {
     for (u32 i = 0; i < c->play.m->parts; i++) {
         if (!c->part[i]) continue;
@@ -257,6 +283,7 @@ static void cast_draw(const Art *a, const Cast *c, const OskFrameView *view, Osk
             }
             for (int r = 0; r < 3; r++)
                 for (int q = 0; q < 4; q++) w[r * 4 + q] = in[r * 4] * over[q] + in[r * 4 + 1] * over[4 + q] + in[r * 4 + 2] * over[8 + q] + (q == 3 ? in[r * 4 + 3] : 0.f);
+            if (subs[k].billboard && subs[k].soft > 0.f && view) nearer(w, subs[k].soft, view->cam_pos);
             item(out, &subs[k], g, w);
         }
     }
@@ -267,6 +294,7 @@ void osk_art_draw(const OskFrameView *view, OskDrawList *out) {
     for (u32 k = 0; k < ART_MAX; k++) {
         Art *a = &S.a[k];
         if (a->id && a->cast) cast_draw(a, &S.cast[a->cast - 1], view, out);
+        if (a->id && a->stopped < 0.f) osk_bolt_draw(a->model, a->m, 0.f, a->age, 1.f, a->id, view, out); /* the arcs of a shock explosion, impact, rune, wall */
         if (!a->id || !a->mesh) continue;
         osk_res_touch(a->mesh, 1e5f);
         const OskResSubmeshInfo *subs = NULL;
@@ -289,6 +317,7 @@ void osk_art_draw(const OskFrameView *view, OskDrawList *out) {
                     f32 *bw = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
                     if (bw) {
                         osk_billboard_world(bw, a->m, &bb[subs[i].billboard - 1], view->cam_pos, view->view);
+                        if (subs[i].soft > 0.f) nearer(bw, subs[i].soft, view->cam_pos);
                         mw = bw;
                     }
                 }

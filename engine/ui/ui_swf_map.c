@@ -194,7 +194,40 @@ static const char *pin_name(const Pin *p) {
     const OskUiMarker *m;
     osk_ui_map_markers(&m);
     return p->place >= 0 ? m[p->place].at.name : p->quest >= 0 ? C.quest_text[p->quest]
-           : p->door >= 0 && W.ctx->local ? W.ctx->local->doors[p->door].name : p->mark ? "Custom Destination" : "Current Location";
+           : p->door >= 0 && W.ctx->local ? W.ctx->local->doors[p->door].name : ui_say(p->mark ? "Custom Destination" : "Current Location");
+}
+
+static int same_spot(const Pin *a, const Pin *b) { return fabsf(a->pos[0] - b->pos[0]) + fabsf(a->pos[1] - b->pos[1]) < 2.f; }
+static void add_line(SwfVal lines, const char *text) { /* (0x89e400: a line is a label, which the map never gives, and a value) */
+    SwfVal e = swf_object(W.p);
+    swf_set(W.p, e, "Item", swfm_str(""));
+    swf_set(W.p, e, "Value", swfm_str(text));
+    swf_push(W.p, lines, e);
+}
+/* The name and the lines below it, as MapMenu has them (0x89eb30): a place that is cleared says so; quests at one spot are one
+ * marker, under the place's name when it has one. */
+static void describe(const Pin *p) {
+    const OskUiMarker *m;
+    const char *title = pin_name(p);
+    SwfVal lines = swf_array(W.p);
+    osk_ui_map_markers(&m);
+    if (p->place >= 0 && W.ctx->quests && osk_quest_location_shows_cleared(W.ctx->quests, m[p->place].at.location)) add_line(lines, ui_say("Cleared"));
+    if (p->quest >= 0) {
+        const Pin *at = NULL;
+        u32 n = 0;
+        for (u32 i = 0; i < C.n; i++) {
+            if (!same_spot(&C.pin[i], p)) continue;
+            if (C.pin[i].place >= 0) at = &C.pin[i];
+            n += C.pin[i].quest >= 0;
+        }
+        if (at || n > 1) {
+            title = at ? pin_name(at) : "";
+            for (u32 i = 0; i < C.n; i++)
+                if (C.pin[i].quest >= 0 && same_spot(&C.pin[i], p)) add_line(lines, pin_name(&C.pin[i]));
+        }
+    }
+    SwfVal a[2] = {swfm_str(title), lines};
+    swfm_call(of_map("MarkerDescriptionObj.SetDescription"), 2, a);
 }
 
 static void select_pin(int i) {
@@ -207,8 +240,7 @@ static void select_pin(int i) {
         C.selected = -1;
         return;
     }
-    SwfVal a[2] = {swfm_str(pin_name(&C.pin[i])), swf_array(W.p)};
-    swfm_call(of_map("MarkerDescriptionObj.SetDescription"), 2, a);
+    describe(&C.pin[i]);
 }
 
 static void show_map(int local) {
@@ -217,11 +249,11 @@ static void show_map(int local) {
     C.local = local;
     C.map = local ? "WorldMap.LocalMapMenu.IconDisplay" : "WorldMap";
     if (local) {
-        SwfVal name = swfm_str(W.ctx->local->name);
+        SwfVal name[2] = {swfm_str(W.ctx->local->name), swfm_str(ui_say("Cleared"))};
         memcpy(C.centre, W.ctx->player_pos, sizeof C.centre);
         C.zoom = 0;
         swfm_call("WorldMap.LocalMapMenu.InitMap", 0, NULL);
-        swfm_call("WorldMap.LocalMapMenu.SetTitle", 1, &name);
+        swfm_call("WorldMap.LocalMapMenu.SetTitle", W.ctx->local->cleared ? 2 : 1, name);
     }
     swfm_call("WorldMap.LocalMapMenu.Show", 1, &on);
     pins();

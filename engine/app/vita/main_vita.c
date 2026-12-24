@@ -2316,11 +2316,11 @@ int main(void) {
         osk_gfx_set_water_types(osk_world_water_table());       /* W2: OSKQ water types for water materials */
         {
             const OskGfxWeather gw = {{seen->weather_wind_dir[0], seen->weather_wind_dir[1]}, seen->weather_wind_speed,
-                                      map ? 0.f : seen->weather_rain, map ? 0.f : seen->weather_snow, seen->weather_cover,
+                                      seen->weather_cover,
                                       map ? 0.f : seen->weather_precip, seen->weather_spgd_type,
                                       seen->weather_spgd[0], {seen->weather_spgd[1], seen->weather_spgd[2]},
                                       seen->weather_spgd[3], seen->weather_spgd[4], seen->weather_spgd_tex,
-                                      {seen->weather_spgd[5], seen->weather_spgd[6]}, {seen->weather_spgd[7], seen->weather_spgd[8]}};
+                                      {seen->weather_spgd[5], seen->weather_spgd[6]}, {seen->weather_spgd[7], seen->weather_spgd[8]}, seen->weather_spgd[9]};
             osk_gfx_set_weather(&gw);
         }
         if (F->decal_clear) osk_gfx_decal_clear();
@@ -2351,7 +2351,10 @@ int main(void) {
         if (osk_ui_screen() == OSK_UI_TITLE) fade = 1.f; /* the title stands on black */
         if (osk_ui_model_alone()) fade = 0.f;
         osk_gfx_fade(fade);
-        osk_gfx_overlay(osk_ui_screen() == OSK_UI_NONE && !osk_ui_model_alone() ? F->overlay : NULL);
+        const int world_only = osk_ui_screen() == OSK_UI_NONE && !osk_ui_model_alone();
+        osk_gfx_overlay(world_only ? F->overlay : NULL);
+        osk_gfx_post(world_only ? &F->post : NULL);
+        osk_gfx_blood(world_only ? &F->blood : NULL);
         OskUiDraw ud = {draw_ui_text, NULL};
         if (osk_console_is_open()) {
             osk_console_draw(&ud);

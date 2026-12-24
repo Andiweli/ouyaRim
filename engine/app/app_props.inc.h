@@ -1215,6 +1215,7 @@ static void wsta_load(const OskSaveImage *img) {
         }
     }
 }
+static void wprops_rings_down(void);
 /* What a save says of the things in the cells that have come in since. */
 static void wprops_restore(void) {
     if (!s_wp.pending || !s_scol_came) return;
@@ -1257,6 +1258,33 @@ static void wprops_restore(void) {
             const int loops = q && q->flags & OSK_PROP_SEQ_LOOP; /* a fan turns on: it has no end to be at */
             if (!loops) p->flags |= WPROP_QUIET;
             if (!osk_world_prop_play(p->ref, anim, NULL, 1.f, loops ? 0u : (u32)OSK_PROP_PLAYF_INSTANT)) p->flags &= ~(u32)(WPROP_QUIET | WPROP_ANIM);
+        }
+    }
+    wprops_rings_down();
+}
+/* 1.0 let a ring of a puzzle door turn while the door went down: it came back up and stood in the way for good. In such a
+ * save the keyhole (or the base) is down and the ring about it is not: it goes where they are. */
+static void wprops_rings_down(void) {
+    for (u32 i = 0; i < s_wp.n; i++) {
+        WProp *p = &s_wp.e[i];
+        f32 m[12], n[12];
+        u32 k = 0, size;
+        if (!(p->flags & WPROP_ANIM) || p->flags & WPROP_PENDING || strncasecmp(p->anim, "Trigger0", 8) || !osk_world_ref_matrix(p->ref, m)) continue;
+        for (u32 j = 0; j < s_wp.n; j++) {
+            if (strcasecmp(s_wp.e[j].anim, "Open") || s_wp.e[j].flags & WPROP_PENDING || !osk_world_ref_matrix(s_wp.e[j].ref, n) ||
+                fabsf(m[3] - n[3]) + fabsf(m[7] - n[7]) > 8.f || fabsf(m[11] - n[11]) > 400.f) continue;
+            const OskWorldCell *c = prop_cell(p->ref, &k);
+            const void *mem = c ? app_prop_clip(NULL, 0, c->refs[k].base_form_id, &size) : NULL;
+            const OskPropAnimHeader *h = mem ? osk_prop_anim_bind(mem, size) : NULL;
+            const OskPropSeq *q = h ? osk_prop_anim_find(h, "Open") : NULL;
+            if (!q || !(q->flags & OSK_PROP_SEQ_LAST)) break;
+            char down[OSK_PROP_NAME];
+            snprintf(down, sizeof down, "Open@%.40s", p->anim);
+            q = osk_prop_anim_find(h, down);
+            if (!q || strcasecmp(osk_prop_anim_name(h, q->name), down)) snprintf(down, sizeof down, "Open");
+            if (osk_world_prop_play(p->ref, down, NULL, 1.f, OSK_PROP_PLAYF_INSTANT)) snprintf(p->anim, sizeof p->anim, "%s", down), p->flags |= WPROP_QUIET;
+            OSK_LOGI("props: ring %08X of an open puzzle door goes down with it", p->ref);
+            break;
         }
     }
 }

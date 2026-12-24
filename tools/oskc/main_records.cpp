@@ -201,7 +201,7 @@ static const std::map<u32, std::vector<Field>> &fields() {
                              FA(OskRecIpds, mark_color, 'B', 3), FB(OskRecIpds, mark_flags)}},
         {fourcc_of("EXPL"), {FS(OskRecExpl, name), FS(OskRecExpl, model), FX(OskRecExpl, enchantment), FX(OskRecExpl, light),
                              FX(OskRecExpl, sound1), FX(OskRecExpl, sound2), FX(OskRecExpl, spawn_projectile), FF(OskRecExpl, force),
-                             FF(OskRecExpl, damage), FF(OskRecExpl, radius), FX(OskRecExpl, flags)}},
+                             FF(OskRecExpl, damage), FF(OskRecExpl, radius), FF(OskRecExpl, is_radius), FX(OskRecExpl, flags), FX(OskRecExpl, imod)}},
         // Q1 quest tables (osk/records_quest.h)
         {fourcc_of("QUST"), {FS(OskRecQust, name), FS(OskRecQust, edid), FH(OskRecQust, flags), FB(OskRecQust, priority), FB(OskRecQust, type),
                              FX(OskRecQust, event), FE(OskRecQust, stages, 4), FE(OskRecQust, logs, 4), FE(OskRecQust, objectives, 8),

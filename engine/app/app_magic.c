@@ -16,6 +16,7 @@
 #include "asset/stream.h"
 #include "core/profile.h"
 #include "game/collision.h"
+#include "world/world_prop.h"
 #include "game/player_body.h"
 #include "game/perks.h"
 #include "game/rec_lookup.h"
@@ -74,7 +75,6 @@ static const u32 kPlayerFallback[] = {SPL_FLAMES, SPL_HEALING};
 #define MAX_SPELLS 128
 #define MAX_POWERS 16
 #define MAX_ABILITIES 32
-#define MAX_SOUL_TRAPPED 16
 #define ABILITY_AV_MAX OSK_AV_NAMED_COUNT
 #define APP_MAGIC_CHUNK_ABLP OSK_FOURCC('A', 'B', 'L', 'P')
 #define APP_MAGIC_ABLP_VER 1u
@@ -130,6 +130,7 @@ static struct {
     void (*on_cast)(u32 spell);
     void (*on_effect)(u32 ref, u32 spell, u32 mgef);
     void (*on_effect_ex)(u32 ref, u32 spell, u32 mgef, u32 caster, f32 duration, f32 magnitude);
+    void (*on_effect_over)(u32 ref, u32 mgef);
     void (*on_word_unlocked)(u32 shout);
     int silent;              /* a script's cast: it tells the quests itself */
     OskMagicSpell fx_spell;  /* the last one effect_report looked up */
@@ -141,13 +142,14 @@ static struct {
     int (*has_perk)(u32 perk);
     int (*unlock_shout)(u32 shout_form, const u32 words[3]);
     void (*on_special)(u32 target_ref, const OskMagicSpecialEvent *e);
-    void (*on_mark)(const OskMagicMark *mark, const f32 at[3], const f32 dir[3], u32 id);
+    int (*on_mark)(const OskMagicMark *mark, const f32 at[3], const f32 dir[3], u32 id, f32 lies[12]);
+    void (*on_explosion)(u32 expl, const f32 pos[3]);
     int (*foe)(void *user, u32 caster, u32 ref);
     void (*on_ability_changed)(u32 spell, int added);
     void (*on_notice)(const char *msg);
     char last_notice[96];
     f32 notice_t;
-    struct { u32 ref; f32 remaining; } soul_trapped[MAX_SOUL_TRAPPED];
+    u32 soul_gone[16], soul_gone_n; /* whose souls were caught last */
     u32 bound_weapon, bound_hands;
     int loading;               /* a save puts the spells in the hands: the weapons stay as saved */
     f32 bound_remaining;
@@ -435,7 +437,8 @@ void app_magic_set_soul_capture_fn(int (*fn)(u32 soul_level, int is_black, u32 *
 }
 
 int app_magic_try_capture_soul(u32 ref, u32 npc_id) {
-    if (!app_magic_consume_soul_trap(ref)) return 0;
+    if (!M.ok || !ref) return 0;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(M.soul_gone); i++) if (M.soul_gone[i] == ref) return 0; /* it has none any more */
     u32 soul_lv = 1u, spells;
     s32 level = 0;
     int is_black = 0;
@@ -453,6 +456,7 @@ int app_magic_try_capture_soul(u32 ref, u32 npc_id) {
     if (s_soul_capture_fn && s_soul_capture_fn(soul_lv, is_black, NULL)) {
         osk_stat_add("Souls Trapped", 1);
         OSK_LOGI("magic: Soul captured from %08x (lv %u%s)!", (unsigned)ref, (unsigned)soul_lv, is_black ? " black" : "");
+        M.soul_gone[M.soul_gone_n++ % OSK_ARRAY_COUNT(M.soul_gone)] = ref;
         magic_notice("Soul captured!");
         return 1;
     }
@@ -460,47 +464,11 @@ int app_magic_try_capture_soul(u32 ref, u32 npc_id) {
     return 0;
 }
 
-static void soul_trap_set(u32 ref, f32 dur) {
-    if (!ref) return;
-    f32 d = dur > 0.f ? dur : 60.f;
-    int free_i = -1, min_i = 0;
-    for (u32 i = 0; i < MAX_SOUL_TRAPPED; i++) {
-        if (M.soul_trapped[i].ref == ref && M.soul_trapped[i].remaining > 0.f) {
-            M.soul_trapped[i].remaining = d;
-            return;
-        }
-        if (free_i < 0 && M.soul_trapped[i].remaining <= 0.f) free_i = (int)i;
-        if (M.soul_trapped[i].remaining < M.soul_trapped[min_i].remaining) min_i = (int)i;
-    }
-    int slot = free_i >= 0 ? free_i : min_i;
-    M.soul_trapped[slot].ref = ref;
-    M.soul_trapped[slot].remaining = d;
-}
-
-void app_magic_mark_soul_trap(u32 ref, f32 dur) {
-    if (M.ok && ref) soul_trap_set(ref, dur);
-}
-
-static void soul_trap_clear(u32 ref) {
-    for (u32 i = 0; i < MAX_SOUL_TRAPPED; i++)
-        if (M.soul_trapped[i].ref == ref) M.soul_trapped[i].ref = 0, M.soul_trapped[i].remaining = 0.f;
-}
-
+/* Whether a Soul Trap is on them now. */
 int app_magic_is_soul_trapped(u32 ref) {
-    if (!M.ok || !ref) return 0;
-    for (u32 i = 0; i < MAX_SOUL_TRAPPED; i++)
-        if (M.soul_trapped[i].ref == ref && M.soul_trapped[i].remaining > 0.f) return 1;
-    return 0;
-}
-
-int app_magic_consume_soul_trap(u32 ref) {
-    if (!M.ok || !ref) return 0;
-    for (u32 i = 0; i < MAX_SOUL_TRAPPED; i++) {
-        if (M.soul_trapped[i].ref == ref && M.soul_trapped[i].remaining > 0.f) {
-            M.soul_trapped[i].ref = 0;
-            M.soul_trapped[i].remaining = 0.f;
-            return 1;
-        }
+    for (u32 i = 0; M.ok && ref && i < OSK_MAGIC_MAX_ACTIVE; i++) {
+        const OskMagicActive *a = &M.m.active[i];
+        if (a->remaining > 0.f && a->target == ref && a->archetype == OSK_MGEF_ARCH_SOUL_TRAP) return 1;
     }
     return 0;
 }
@@ -536,6 +504,27 @@ int app_magic_cast_sound(u32 spell) { /* the costliest effect's MGEF sound level
         if (cost > most) most = cost, level = (int)m.sound_level;
     }
     return level;
+}
+u32 app_magic_cast_imod(u32 spell) { /* TESV.exe 0x406c70 */
+    u32 imod = 0;
+    f32 most = -1.f;
+    if (!M.ok) return 0;
+    effect_of(spell, 0);
+    const OskMagicSpell *s = &M.fx_spell;
+    for (u32 i = 0; s->form_id == spell && i < s->effect_count; i++) {
+        OskRecMgef m;
+        if (!osk_rec_lookup_row(&M.data.mgef, s->effects[i].mgef, &m, sizeof m)) continue;
+        const f32 cost = osk_magic_effect_cost(m.base_cost, s->effects[i].magnitude, s->effects[i].duration, m.cast_type == OSK_CAST_CONCENTRATION);
+        if (cost > most) most = cost, imod = m.image_space;
+    }
+    return imod;
+}
+int app_magic_hurts(u32 spell, u32 mgef) { /* TESV.exe 0x6e9300 */
+    OskRecMgef m;
+    OskRecSpel s;
+    if (!M.ok || !osk_rec_lookup_row(&M.data.mgef, mgef, &m, sizeof m)) return 0;
+    if (!(m.flags & OSK_MGEF_F_HOSTILE) || (m.flags & OSK_MGEF_F_PAINLESS)) return 0;
+    return !(osk_rec_lookup_row(&M.data.spel, spell, &s, sizeof s) && s.type == OSK_SPEL_ABILITY);
 }
 static void effect_report(u32 ref, u32 spell, u32 mgef) { /* as the spell's record has it */
     const OskMagicEffect *e = effect_of(spell, mgef);
@@ -618,10 +607,8 @@ static void h_special(void *user, u32 id, const OskMagicSpecialEvent *e) {
         break;
     case OSK_MSPEC_SOUL_TRAP:
         if (e->active) {
-            soul_trap_set(id, e->duration);
             OSK_LOGI("magic: Soul Trap active on %08x (%.0f s)", (unsigned)id, (double)(e->duration > 0.f ? e->duration : 60.f));
         } else {
-            soul_trap_clear(id);
             OSK_LOGI("magic: Soul Trap expired on %08x", (unsigned)id);
         }
         break;
@@ -705,6 +692,10 @@ static void h_special(void *user, u32 id, const OskMagicSpecialEvent *e) {
     if (M.on_special) M.on_special(id, e);
 }
 
+static void h_over(void *user, u32 id, u32 mgef) {
+    (void)user;
+    if (M.on_effect_over) M.on_effect_over(id ? id : 0x14u, mgef);
+}
 static void h_hit(void *user, u32 id, const OskMagicHitEvent *e) {
     (void)user;
     if (id == 0) { /* the player: an NPC's spell is the app's to feel (OnHit, the camera); their own healing is not */
@@ -714,7 +705,6 @@ static void h_hit(void *user, u32 id, const OskMagicHitEvent *e) {
     u32 npc = 0;
     for (u32 i = 0; i < M.cap_n; i++)
         if (M.cap_ref[i] == id) npc = M.cap_npc[i];
-    if (e->killed) app_magic_try_capture_soul(id, npc);
     if (M.on_hit) M.on_hit(id, npc, e);
     if (M.autoplay && e->first && !M.freeze_pending) { /* first contact of a stream / bolt / wave: capture freeze */
         M.freeze_pending = 1;
@@ -1133,10 +1123,6 @@ u32 app_magic_abilities(u32 *out, u32 cap) {
     return n;
 }
 
-int app_magic_knows(u32 form) { /* however he came by it: a race's own, a tome, a script */
-    for (u32 i = 0; M.ok && form && i < M.spell_n; i++) if (M.spells[i].form_id == form) return 1;
-    return app_magic_has_ability(form) || app_magic_has_power(form);
-}
 int app_magic_has_power(u32 form) {
     if ((!M.ok && !M.data.ok) || !form) return 0;
     for (u32 i = 0; i < M.power_n; i++)
@@ -1186,11 +1172,20 @@ static void load_player_base_spells(void) {
     }
 }
 
+int app_magic_knows(u32 spell) {
+    if (!spell) return 0;
+    for (u32 i = 0; i < M.spell_n; i++) if (M.spells[i].form_id == spell) return 1;
+    for (u32 i = 0; i < M.power_n; i++) if (M.powers[i] == spell) return 1;
+    return app_magic_has_ability(spell);
+}
+u32 app_magic_race(void) { return M.player_race; }
 void app_magic_set_race(u32 race) {
     if (!M.ok && !M.data.ok) return;
     if (!race) race = RACE_NORD;
     const u32 old_bonus = M.race_spell;
-    const u32 new_bonus = race_bonus_spell(race);
+    static const u32 living[] = {0x13740u, 0x13741u, 0x13742u, 0x13743u, 0x13744u, 0x13745u, 0x13746u, 0x13747u, 0x13748u, 0x13749u};
+    u32 new_bonus = old_bonus; /* (a race's vampires keep the spell they began with) */
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(living); i++) if (race == living[i]) new_bonus = race_bonus_spell(race);
     M.player_race = race;
     /* Remove previous racial abilities/powers while preserving dynamically learned ones (Standing Stones, Shrines, quests). */
     for (u32 i = 0; i < M.race_ability_n; i++) u32_remove(M.abilities, &M.ability_n, M.race_abilities[i]);
@@ -1204,11 +1199,11 @@ void app_magic_set_race(u32 race) {
             OskRecSpel sp;
             if (!osk_rec_lookup_row(&M.data.spel, forms[i], &sp, sizeof sp)) continue;
             if (sp.type == OSK_SPEL_POWER || sp.type == OSK_SPEL_LESSER_POWER) {
-                if (power_add_raw(forms[i]) && M.race_power_n < OSK_ARRAY_COUNT(M.race_powers))
-                    M.race_powers[M.race_power_n++] = forms[i];
+                power_add_raw(forms[i]);
+                if (M.race_power_n < OSK_ARRAY_COUNT(M.race_powers)) M.race_powers[M.race_power_n++] = forms[i];
             } else if (sp.type == OSK_SPEL_ABILITY) {
-                if (ability_add_raw(forms[i]) && M.race_ability_n < OSK_ARRAY_COUNT(M.race_abilities))
-                    M.race_abilities[M.race_ability_n++] = forms[i];
+                ability_add_raw(forms[i]); /* (a save has them already) */
+                if (M.race_ability_n < OSK_ARRAY_COUNT(M.race_abilities)) M.race_abilities[M.race_ability_n++] = forms[i];
             } else if (sp.type == OSK_SPEL_SPELL) {
                 spell_index(forms[i]);
             }
@@ -1271,7 +1266,7 @@ void app_magic_new_game(u32 race) {
     memset(M.affliction, 0, sizeof M.affliction); /* the next app_magic_sync_afflictions grants them again */
     M.race_ability_n = M.race_power_n = 0;
     M.race_spell = 0;
-    memset(M.soul_trapped, 0, sizeof M.soul_trapped);
+    memset(M.soul_gone, 0, sizeof M.soul_gone);
     M.bound_weapon = M.bound_hands = 0;
     M.bound_remaining = M.detect_life_remaining = 0.f;
     load_player_base_spells();
@@ -1412,6 +1407,7 @@ void app_magic_init(const AppMagicInit *in) {
     M.on_cast = in->on_cast;
     M.on_effect = in->on_effect;
     M.on_effect_ex = in->on_effect_ex;
+    M.on_effect_over = in->on_effect_over;
     M.on_word_unlocked = in->on_word_unlocked;
     M.on_equip_shout = in->on_equip_shout;
     M.shout_words = in->shout_words;
@@ -1421,6 +1417,7 @@ void app_magic_init(const AppMagicInit *in) {
     M.unlock_shout = in->unlock_shout;
     M.on_special = in->on_special;
     M.on_mark = in->on_mark;
+    M.on_explosion = in->on_explosion;
     M.foe = in->foe;
     M.on_ability_changed = in->on_ability_changed;
     M.on_notice = in->on_notice;
@@ -1441,7 +1438,7 @@ void app_magic_init(const AppMagicInit *in) {
         }
         osk_rec_lookup_close(&gt);
     }
-    OskMagicHooks h = {NULL, h_target, h_hit, h_raycast, h_sound, h_sound_stop, h_skill, h_cast, h_effect, h_has_perk, h_av_mod, h_special, h_aim_ref, h_guide_path, M.foe, h_holds};
+    OskMagicHooks h = {NULL, h_target, h_hit, h_raycast, h_sound, h_sound_stop, h_skill, h_cast, h_effect, h_has_perk, h_av_mod, h_special, h_aim_ref, h_guide_path, M.foe, h_holds, h_over};
     osk_magic_init(&M.m, &h, &g);
     if (!osk_magic_data_open(&M.data)) {
         OSK_LOGW("magic: records.osk has no magic tables (records v1.5 needed): magic off");
@@ -1653,7 +1650,7 @@ void app_magic_sync_afflictions(const OskBlessings *b) {
     M.bless_res[OSK_MAGIC_RES_FIRE] = bo.fire_resist_pct, M.bless_res[OSK_MAGIC_RES_SHOCK] = bo.shock_resist_pct;
     M.bless_res[OSK_MAGIC_RES_FROST] = bo.frost_resist_pct, M.bless_res[OSK_MAGIC_RES_MAGIC] = bo.magic_resist_pct;
     M.bless_known = 1;
-    if (b->vampire_stage || b->lord_active) {
+    if ((b->vampire_stage && !b->scripted) || b->lord_active) { /* (else the scripts give and take the powers) */
         want[0] = bo.vampire_sight_form, want[1] = bo.vampire_servant_form, want[2] = bo.vampire_seduction_form;
         want[3] = bo.vampire_embrace_form, want[4] = bo.vampire_drain_form;
     }
@@ -1791,6 +1788,13 @@ int app_magic_hold(u32 form, int slot, int on) {
     if (M.equipped[slot] != i) equip(slot, i);
     return M.equipped[slot] == i;
 }
+int app_magic_outlasts_death(u32 mgef) {
+    OskRecMgef m;
+    return osk_rec_lookup_row(&M.data.mgef, mgef, &m, sizeof m) && m.flags & OSK_MGEF_F_NO_DEATH_DISPEL;
+}
+void app_magic_died(u32 ref) {
+    if (M.ok && ref && ref != 0x14u) osk_magic_died(&M.m, ref);
+}
 u32 app_magic_dispel(u32 ref, u32 spell) {
     if (!M.ok) return 0;
     const u32 id = actor_id(ref);
@@ -1806,10 +1810,15 @@ static u32 script_apply(u32 caster, const OskMagicSpell *s, u32 target, AppMagic
     const AppMagicHitFn on_hit = M.on_hit;
     f32 pos[3] = {0.f, 0.f, 0.f};
     const f32 dir[3] = {0.f, 1.f, 0.f};
-    if (target != 0x14u) osk_actors_position(target, pos, NULL);
+    if (target == 0x14u) memcpy(pos, M.pfeet, 12);
+    else osk_actors_position(target, pos, NULL);
     M.on_hit = hit;
     M.silent = silent;
-    const u32 n = osk_magic_apply_spell_from(&M.m, s, caster == 0x14u ? 0u : caster ? caster : 1u, actor_id(target), 1.f, pos, dir, 1);
+    const u32 by = caster == 0x14u ? 0u : caster ? caster : 1u;
+    u32 n;
+    if (s->delivery == OSK_DELIVERY_SELF && s->cast_type != OSK_CAST_CONCENTRATION && by == actor_id(target)) /* (with those round him it reaches) */
+        n = (u32)osk_magic_thing_cast(&M.m, s, by, pos, dir, 0.f);
+    else n = osk_magic_apply_spell_from(&M.m, s, by, actor_id(target), 1.f, pos, dir, 1);
     M.silent = 0;
     M.on_hit = on_hit;
     return n;
@@ -2195,9 +2204,11 @@ static struct {
     f32 hit_t[OSK_MAGIC_HANDS], hand_scale[OSK_MAGIC_HANDS];
     OskArtId proj[OSK_MAGIC_MAX_PROJ];
     const OskMagicSpell *proj_spell[OSK_MAGIC_MAX_PROJ];
-    f32 proj_age[OSK_MAGIC_MAX_PROJ];
+    u32 proj_serial[OSK_MAGIC_MAX_PROJ];
+    u8 proj_live[OSK_MAGIC_MAX_PROJ];
     OskArtId hazard[OSK_MAGIC_MAX_HAZARDS];
     u8 hazard_any;
+    OskArtId rune[OSK_MAGIC_MAX_RUNES];
 } MA;
 static const OskArtTime kArtImpact = {0.f, 0.f, 0.5f, 0.f}, kArtBurst = {0.f, 0.f, 1.0f, 0.f},
                         kArtConcLinger = {0.f, 0.f, 0.14f, 0.f};
@@ -2270,6 +2281,16 @@ static void art_hazards(OskMagic *m) {
         h->art = MA.hazard[i] != 0;
     }
     MA.hazard_any = any;
+}
+/* The end of an instantaneous bolt: its explosion with what that does to the screen, the sparks, the mark it leaves, loose things. */
+static void bolt_strikes(const OskMagicSpell *s, const f32 origin[3], const f32 dir[3], f32 len, u8 struck) {
+    f32 at[3];
+    for (int j = 0; j < 3; j++) at[j] = origin[j] + dir[j] * len;
+    if (M.on_explosion) M.on_explosion(s->expl, at);
+    if (osk_art_has(s->art_expl)) art_burst(s->art_expl, at, dir, 0.6f, &kArtBurst);
+    art_burst(s->art_impact, at, dir, 0.4f, &kArtImpact);
+    if (struck == 3 && M.on_mark) M.on_mark(&s->mark, at, dir, 0, NULL);
+    app_phys_hit(at, (const f32[3]){dir[0] * 225.f, dir[1] * 225.f, dir[2] * 225.f}, 28.f);
 }
 static void art_frame(const OskMagic *m, int ready, const f32 feet[3], const f32 aim_dir[3], f32 dt) {
     /* Converged dual cast (Aimed Conc, Aimed FF, Self FF): both hands merge into one supercharged focal point.
@@ -2410,7 +2431,11 @@ static void art_frame(const OskMagic *m, int ready, const f32 feet[3], const f32
             f32 p[3];
             for (int k = 0; k < 3; k++) p[k] = so[k] + sd[k] * c->stream_len;
             art_burst(s->art_impact, p, sd, 0.3f, &kArtImpact);
-            if (!c->last_target && M.on_mark) M.on_mark(&s->mark, p, sd, 0);
+            if (!c->last_target && M.on_mark) M.on_mark(&s->mark, p, sd, 0, NULL);
+        }
+        if (c->bolt) { /* a bolt let go: where it struck */
+            if (c->bolt_struck && c->bolt->art & OSK_MAGIC_ART_ON) bolt_strikes(c->bolt, c->beam_flash_origin, c->beam_flash_dir, c->beam_flash_len, c->bolt_struck);
+            M.m.hand[h].bolt = NULL;
         }
         MA.prev_state[h] = c->state;
         MA.prev_fired[h] = m->hand[c->dual ? 0 : h].fired;
@@ -2421,24 +2446,33 @@ static void art_frame(const OskMagic *m, int ready, const f32 feet[3], const f32
         const u32 id = 0x52000000u + i;
         if (r->serial == was[i].serial && r->live == was[i].live) continue;
         if (r->live && r->serial != was[i].serial) {
-            art_burst(r->spell->art_impact, r->pos, r->dir, 0.6f, &kArtImpact);
-            if (M.on_mark) M.on_mark(&r->spell->mark, r->pos, r->dir, id);
+            /* its projectile stays, flat on what it met: a ring of fire that dies down, then a glow. No impact effect comes (seen
+             * in the original) */
+            f32 w[12];
+            const f32 up[3] = {0.f, 0.f, 1.f};
+            art_release(&MA.rune[i]);
+            if (!M.on_mark || !M.on_mark(&r->spell->mark, r->pos, r->dir, id, w)) osk_art_frame_at(w, r->pos, up, 2);
+            MA.rune[i] = osk_art_start(r->spell->art_proj, w, 0.f, NULL);
         } else if (!r->live) {
+            art_release(&MA.rune[i]);
+            if (r->blown && r->spell && M.on_explosion) M.on_explosion(r->spell->expl, r->pos);
             if (r->blown && r->spell) art_burst(osk_art_has(r->spell->art_expl) ? r->spell->art_expl : r->spell->art_impact, r->pos, r->dir, 0.6f, &kArtBurst);
-            if (M.on_mark) M.on_mark(NULL, r->pos, r->dir, id);
+            if (M.on_mark) M.on_mark(NULL, r->pos, r->dir, id, NULL);
         }
         was[i].serial = r->serial, was[i].live = r->live;
     }
     for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++) {
         const OskMagicProjectile *p = &m->proj[i];
-        const int on = p->live && p->spell && (p->spell->art & OSK_MAGIC_ART_ON);
-        if (MA.proj[i] && (!p->live || p->spell != MA.proj_spell[i] || p->age < MA.proj_age[i])) { /* it ended */
-            art_release(&MA.proj[i]);
-            const OskMagicSpell *e = MA.proj_spell[i];
-            if (!p->live && p->struck && e) {
+        const int on = p->live && p->spell && (p->spell->art & OSK_MAGIC_ART_ON) && !((p->def ? p->def : &p->spell->proj)->proximity > 0.f); /* (a rune shows where it lands) */
+        const int another = p->serial != MA.proj_serial[i];
+        if (MA.proj[i] && (!p->live || another)) art_release(&MA.proj[i]);
+        if (!p->live && (another || MA.proj_live[i])) { /* it ended, or came and ended since the last frame (point-blank) */
+            const OskMagicSpell *e = p->spell;
+            if (p->struck && e && (e->art & OSK_MAGIC_ART_ON) && osk_art_has(e->art_proj) && !((p->def ? p->def : &e->proj)->proximity > 0.f)) {
+                if (M.on_explosion) M.on_explosion(e->expl, p->pos);
                 if (osk_art_has(e->art_expl)) art_burst(e->art_expl, p->pos, p->dir, 0.6f, &kArtBurst);
                 else art_burst(e->art_impact, p->pos, p->dir, 0.4f, &kArtImpact);
-                if (p->struck == 2 && M.on_mark) M.on_mark(&e->mark, p->pos, p->dir, 0);
+                if (p->struck == 2 && M.on_mark) M.on_mark(&e->mark, p->pos, p->dir, 0, NULL);
             }
         }
         if (on) {
@@ -2448,7 +2482,7 @@ static void art_frame(const OskMagic *m, int ready, const f32 feet[3], const f32
             art_hold(&MA.proj[i], &MA.proj_spell[i], p->spell,
                      p->dual && p->spell->art_proj_dual ? p->spell->art_proj_dual : p->spell->art_proj, w);
         }
-        MA.proj_age[i] = p->live ? p->age : 0.f;
+        MA.proj_serial[i] = p->serial, MA.proj_live[i] = p->live;
     }
 }
 
@@ -2787,6 +2821,23 @@ int app_magic_npc_cast(u32 ref, u32 ev, u32 form, const f32 at[3]) {
     }
     return 1;
 }
+/* A script's spell from a thing or a person (Spell.Cast, RemoteCast). */
+#define SCRIPT_HOLD_S 1.f /* how long a person holds a stream that a script has them cast */
+int app_magic_cast_aims(u32 spell) {
+    const OskMagicSpell *s = M.ok && spell ? npc_spell(spell, 0) : NULL;
+    return s && (s->delivery == OSK_DELIVERY_AIMED || s->delivery == OSK_DELIVERY_TARGET_LOCATION) && s->proj.form;
+}
+int app_magic_thing_cast(u32 from, u32 caster, u32 spell, const f32 o[3], const f32 dir[3], int person) {
+    const OskMagicSpell *s = M.ok && spell ? npc_spell(spell, 0) : NULL;
+    if (!s) return 0;
+    if (cast_trace())
+        OSK_LOGI("magic: thing %08x casts %08x \"%s\" from %.0f %.0f %.0f along %.2f %.2f %.2f", (unsigned)from, (unsigned)spell, s->name, (double)o[0],
+                 (double)o[1], (double)o[2], (double)dir[0], (double)dir[1], (double)dir[2]);
+    const int conc = s->cast_type == OSK_CAST_CONCENTRATION;
+    return osk_magic_thing_cast(&M.m, s, conc ? from : caster == 0x14u ? 0u : caster ? caster : from, o, dir, person ? SCRIPT_HOLD_S : 1e9f);
+}
+void app_magic_ref_hand(u32 ref, f32 out[3]) { npc_hand(ref, OSK_MAGIC_HAND_RIGHT, out); }
+void app_magic_thing_stop(u32 ref) { if (M.ok) osk_magic_npc_stop(&M.m, ref, -1); }
 /* A dragon's shout: a few KiB, read once per kind. Its three words are the same spell. */
 static const OskMagicShout *npc_shout(u32 form) {
     static OskMagicShout sh;
@@ -2823,6 +2874,28 @@ static struct {
     const OskMagicSpell *s_hand, *s_stream, *s_body;
     f32 hit_t;
 } s_nart[OSK_MAGIC_MAX_NPC];
+static void npc_art_stream(u32 k, const OskMagicSpell *s, const OskMagicNpcCast *c, const f32 o[3], const f32 d[3], f32 dt) {
+    f32 w[12], at[3];
+    if (!(s->proj.type & OSK_PROJ_BEAM)) {
+        osk_art_frame_at(w, o, d, 1);
+        art_hold_ex(&s_nart[k].stream, &s_nart[k].s_stream, s, s->art_proj, w, &kArtConcLinger);
+    }
+    const f32 range = s->delivery == OSK_DELIVERY_CONTACT ? 192.f : s->proj.range > 0.f ? s->proj.range : 1024.f;
+    if (dt > 0.f) s_nart[k].hit_t -= dt;
+    if (c->stream_len > 1.f && c->stream_len < range - 1.f && s_nart[k].hit_t <= 0.f) {
+        for (int j = 0; j < 3; j++) at[j] = o[j] + d[j] * c->stream_len;
+        s_nart[k].hit_t = 0.15f;
+        art_burst(s->art_impact, at, d, 0.3f, &kArtImpact);
+        if (!c->last_target && M.on_mark) M.on_mark(&s->mark, at, d, 0, NULL);
+    }
+}
+static u32 npc_art_slot(u32 ref) {
+    u32 k = 0;
+    while (k < OSK_MAGIC_MAX_NPC && s_nart[k].ref != ref) k++;
+    for (u32 j = 0; k == OSK_MAGIC_MAX_NPC && j < OSK_MAGIC_MAX_NPC; j++) if (!s_nart[j].ref) k = j;
+    if (k < OSK_MAGIC_MAX_NPC) s_nart[k].ref = ref, s_nart[k].seen = 1;
+    return k;
+}
 static void npc_art_frame(f32 dt) {
     for (u32 k = 0; k < OSK_MAGIC_MAX_NPC; k++) s_nart[k].seen = 0;
     for (u32 i = 0; i < NPC_BOOKS; i++) {
@@ -2836,11 +2909,8 @@ static void npc_art_frame(f32 dt) {
         if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > NPC_ART_DIST * NPC_ART_DIST) continue;
         const OskMagicSpell *s = npc_spell(ac.form, (ac.flags & OSK_ASPELL_F_STAFF) != 0);
         if (!s || !(s->art & OSK_MAGIC_ART_ON)) continue;
-        u32 k = 0;
-        while (k < OSK_MAGIC_MAX_NPC && s_nart[k].ref != ref) k++;
-        for (u32 j = 0; k == OSK_MAGIC_MAX_NPC && j < OSK_MAGIC_MAX_NPC; j++) if (!s_nart[j].ref) k = j;
+        const u32 k = npc_art_slot(ref);
         if (k == OSK_MAGIC_MAX_NPC) continue;
-        s_nart[k].ref = ref, s_nart[k].seen = 1;
         f32 w[12];
         npc_aim_dir(ref, o, NULL, d);
         const OskMagicNpcCast *c = ac.phase == OSK_ACAST_HOLD ? osk_magic_npc_get(&M.m, ref, hand) : NULL;
@@ -2855,26 +2925,30 @@ static void npc_art_frame(f32 dt) {
         } else osk_art_frame_at(w, o, d, 1);
         art_hold(&s_nart[k].in_hand, &s_nart[k].s_hand, s, s->art_hand, w);
         }
-        if (c && s->delivery != OSK_DELIVERY_SELF) {
-            if (!(s->proj.type & OSK_PROJ_BEAM)) {
-                osk_art_frame_at(w, o, d, 1);
-                art_hold_ex(&s_nart[k].stream, &s_nart[k].s_stream, s, s->art_proj, w, &kArtConcLinger);
-            }
-            const f32 range = s->delivery == OSK_DELIVERY_CONTACT ? 192.f : s->proj.range > 0.f ? s->proj.range : 1024.f;
-            if (dt > 0.f) s_nart[k].hit_t -= dt;
-            if (c->stream_len > 1.f && c->stream_len < range - 1.f && s_nart[k].hit_t <= 0.f) {
-                for (int j = 0; j < 3; j++) at[j] = o[j] + d[j] * c->stream_len;
-                s_nart[k].hit_t = 0.15f;
-                art_burst(s->art_impact, at, d, 0.3f, &kArtImpact);
-                if (!c->last_target && M.on_mark) M.on_mark(&s->mark, at, d, 0);
-            }
-        } else art_release(&s_nart[k].stream);
+        if (c && s->delivery != OSK_DELIVERY_SELF) npc_art_stream(k, s, c, o, d, dt);
+        else art_release(&s_nart[k].stream);
         if (c && s->delivery == OSK_DELIVERY_SELF && s->art_hit && osk_actors_position(ref, at, &h)) {
             const f32 fwd[3] = {sinf(h), cosf(h), 0.f};
             at[2] += 72.f;
             osk_art_frame_at(w, at, fwd, 1);
             art_hold_ex(&s_nart[k].body, &s_nart[k].s_body, s, s->art_hit, w, &kArtConcLinger);
         } else art_release(&s_nart[k].body);
+    }
+    for (u32 i = 0; i < OSK_MAGIC_MAX_NPC; i++) { /* a trap's flames */
+        const OskMagicNpcCast *c = &M.m.npc[i];
+        const OskMagicSpell *s = c->spell;
+        if (!c->live || !c->thing || !s || !(s->art & OSK_MAGIC_ART_ON) || s->delivery == OSK_DELIVERY_SELF) continue;
+        const f32 v[3] = {c->origin[0] - M.pfeet[0], c->origin[1] - M.pfeet[1], c->origin[2] - M.pfeet[2]};
+        if (v[0] * v[0] + v[1] * v[1] + v[2] * v[2] > NPC_ART_DIST * NPC_ART_DIST) continue;
+        const u32 k = npc_art_slot(c->caster);
+        if (k < OSK_MAGIC_MAX_NPC) npc_art_stream(k, s, c, c->origin, c->dir, dt);
+    }
+    for (u32 i = 0; i < OSK_MAGIC_NPC_FLASH; i++) { /* a bolt let go since the last frame: where it struck */
+        const OskMagicSpell *s = M.m.npc_flash[i].spell;
+        if (!s) continue;
+        M.m.npc_flash[i].spell = NULL;
+        if (!M.m.npc_flash[i].struck) continue;
+        bolt_strikes(s, M.m.npc_flash[i].origin, M.m.npc_flash[i].dir, M.m.npc_flash[i].len, M.m.npc_flash[i].struck);
     }
     for (u32 k = 0; k < OSK_MAGIC_MAX_NPC; k++) {
         if (!s_nart[k].ref || s_nart[k].seen) continue;
@@ -2887,6 +2961,14 @@ static void npc_art_frame(f32 dt) {
 static void npc_magic_frame(f32 dt) {
     for (int i = 0; i < NPC_SPELL_CACHE; i++)
         if (s_nsp[i].form) s_nsp[i].idle += dt;
+    for (u32 k = 0; k < OSK_MAGIC_MAX_NPC; k++) { /* a trap's flames burn on while its place is loaded */
+        const OskMagicNpcCast *c = &M.m.npc[k];
+        if (!c->live || !c->thing) continue;
+        f32 m[12];
+        if (!osk_world_ref_matrix(c->caster, m) && !osk_actors_position(c->caster, m, NULL)) { osk_magic_npc_stop(&M.m, c->caster, c->hand); continue; }
+        for (int i = 0; i < NPC_SPELL_CACHE; i++)
+            if (&s_nsp[i].s == c->spell) s_nsp[i].idle = 0.f;
+    }
     for (u32 k = 0; k < OSK_MAGIC_MAX_NPC; k++) {
         if (!s_held[k].ref) continue;
         const u32 ref = s_held[k].ref;
@@ -3102,12 +3184,6 @@ void app_magic_pre_body(const AppMagicFrame *f) {
         if (M.notice_t > 0.f) M.notice_t = fmaxf(0.f, M.notice_t - in.dt);
         if (M.bound_remaining > 0.f) M.bound_remaining = fmaxf(0.f, M.bound_remaining - in.dt);
         if (M.detect_life_remaining > 0.f) M.detect_life_remaining = fmaxf(0.f, M.detect_life_remaining - in.dt);
-        for (u32 i = 0; i < MAX_SOUL_TRAPPED; i++) {
-            if (M.soul_trapped[i].remaining > 0.f) {
-                M.soul_trapped[i].remaining -= M.last_wdt;
-                if (M.soul_trapped[i].remaining <= 0.f) M.soul_trapped[i].ref = 0, M.soul_trapped[i].remaining = 0.f;
-            }
-        }
     }
     /* Apply Fortify <School> enchantment cost reduction via osk_magic_set_school_cost (keep s->base_cost pure!). */
     osk_magic_set_school_cost(&M.m, M.m.perks ? NULL : M.school_cost_pct); /* (PerkSkillBoosts has it) */
@@ -3155,10 +3231,12 @@ void app_magic_post_body(const AppMagicFrame *f, OskFrameView *view, OskDrawList
     { /* loose things: a shout's wave throws what its front passes, a bolt knocks what it strikes, a blast scatters */
         static f32 travel[OSK_MAGIC_MAX_PROJ];
         static u8 live[OSK_MAGIC_MAX_PROJ];
+        static u32 seen[OSK_MAGIC_MAX_PROJ];
         for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++) {
             const OskMagicProjectile *p = &M.m.proj[i];
-            if (p->live && !live[i]) travel[i] = 0.f;
-            if ((p->live || live[i]) && p->spell) {
+            const int here = live[i] || p->serial != seen[i]; /* (also one that came and struck since the last frame) */
+            if (p->serial != seen[i]) travel[i] = 0.f, seen[i] = p->serial;
+            if ((p->live || here) && p->spell) {
                 const OskMagicSpell *s = p->spell;
                 f32 push = 0.f; /* loose things: the stagger's magnitude * the projectile's force * 8 [ASSUMED] */
                 for (u32 e = 0; e < s->effect_count; e++)
@@ -3167,7 +3245,7 @@ void app_magic_post_body(const AppMagicFrame *f, OskFrameView *view, OskDrawList
                 if (p->kind == 1 && push > 0.f) {
                     const f32 half = (s->proj.cone_spread > 0.f ? s->proj.cone_spread : 15.f) * 0.0174533f;
                     app_phys_wave(p->origin, p->dir, travel[i], p->travelled, half, push * 2.5f, push * 0.6f);
-                } else if (p->kind == 0 && !p->live && live[i] && p->struck) {
+                } else if (p->kind == 0 && !p->live && p->struck) {
                     const f32 sp = s->proj.speed > 0.f ? s->proj.speed : 1500.f;
                     int area = 0;
                     for (u32 e = 0; e < s->effect_count; e++) area |= s->effects[e].area > 0u;
@@ -3386,7 +3464,7 @@ void app_magic_load(const OskSaveImage *img) {
     memset(M.affliction, 0, sizeof M.affliction); /* the next app_magic_sync_afflictions grants them again */
     M.race_ability_n = M.race_power_n = 0;
     M.race_spell = 0;
-    memset(M.soul_trapped, 0, sizeof M.soul_trapped);
+    memset(M.soul_gone, 0, sizeof M.soul_gone);
     M.bound_weapon = M.bound_hands = 0;
     M.bound_remaining = M.detect_life_remaining = 0.f;
     load_player_base_spells();

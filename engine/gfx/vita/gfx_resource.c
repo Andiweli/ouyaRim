@@ -110,6 +110,7 @@ typedef struct GfxMatAnimSlot {
      * the game thread while the render thread reads it (T-RT): one atomic word, read once per evaluation. */
     u32 clock_bits;
     u32 ub_bits;                  /* clock_bits `ub` was evaluated with */
+    f32 ub_alpha;                 /* EMIT.a of `ub` */
 } GfxMatAnimSlot;
 #define MATANIM_GLOBAL 0xFFFFFFFFu /* a NaN pattern: never the bits of a clock >= 0 */
 static GfxMatAnimSlot s_anim[GFX_MAX_MATANIM];
@@ -177,10 +178,18 @@ const void *gfx_matanim_ub(u16 id, const void *fallback) {
     osk_matanim_eval(tmp, &a->rest, a->tracks, a->track_count, a->keys, clock, cb != MATANIM_GLOBAL ? cb & 15u : 0u);
     memcpy(b, tmp, sizeof tmp);
     a->ub = b;
+    a->ub_alpha = tmp[OSK_M_EMIT][3];
     a->ub_bits = cb;
     a->frame = g_gfx.frame;
     g_gfx_extra_building.matanim_evals++;
     return b;
+}
+
+/* Nothing of the submesh shows this frame (blended by an alpha that is 0). */
+int gfx_sub_unseen(const GfxSubDraw *d) {
+    if (d->sheer != GFX_SHEER_ANIM) return d->sheer == GFX_SHEER_GONE;
+    if (s_anim_off || !gfx_matanim_ub(d->anim, NULL)) return 0;
+    return s_anim[d->anim - 1].ub_alpha <= 0.0f;
 }
 
 /* T-CHARS2 A/B (mesh.h [v1.8]): ux0:data/opensk/gfx_skinss_off draws skin with the T-CHARS programs (no soft light /
@@ -553,6 +562,7 @@ static int material_program(const OskMaterial *m, int layout, u16 *state, s16 *p
     if (m->flags & OSK_MAT_TWO_SIDED) *state |= GFX_ST_TWO_SIDED;
     if ((m->flags & OSK_MAT_NO_ZWRITE) || blend != GFX_BLEND_NONE) *state |= GFX_ST_NO_ZWRITE;
     if (m->flags & OSK_MAT_DECAL) *state |= GFX_ST_DECAL;
+    if (m->flags & OSK_MAT_NO_ZTEST) *state |= GFX_ST_NO_ZTEST;
     if (m->shader_class == OSK_SHADER_SKY || (m->flags & OSK_MAT_SKY)) *state |= GFX_ST_NO_ZWRITE | GFX_ST_TWO_SIDED;
     int p = -1;
     if (synth == OSK_SYNTH_PARTICLE) { /* T-PARTICLES: particle_v + the effect fragment program; no fallback (never lit_v) */
@@ -663,6 +673,21 @@ static s16 palette_program(const OskMaterial *m, int layout, int base_program, u
     }
     if (!has_blob(vs) || !has_blob(fs)) return -1;
     return (s16)gfx_program_get(vs, fs, synth == OSK_SYNTH_PARTICLE ? GFX_VL_PARTICLE : layout, blend);
+}
+
+/* GfxSubDraw.program_sum: palette colours x a brightness of at most 1.3, whatever its animation does. */
+static s16 sum_program(const OskMaterial *m, int layout, const OskMatAnimTable *at, const OskMatAnimMaterial *ma, u32 synth) {
+    const int blend = (m->flags & OSK_MAT_ALPHA_BLEND) ? blend_from_ni(m->blend_src, m->blend_dst) : GFX_BLEND_NONE;
+    const OskEffPal *fit;
+    if (!g_gfx.effect_fast || !(m->flags & OSK_MAT_PALETTE_COLOR) || !((m->flags & OSK_MAT_EFFECT) || m->shader_class == OSK_SHADER_EFFECT) ||
+        blend != GFX_BLEND_ADD_ALPHA || m->emissive[3] > 1.3f || ((m->flags & OSK_MAT_EFFECT_LIT) && m->effect_lighting) || effect_fast(m, &fit) ||
+        (at && osk_matanim_peak(at, ma) > 1.3f))
+        return 0;
+    const char *fs = (m->flags & OSK_MAT_PALETTE_ALPHA) ? "effect2_pal_ca_sum_f" : "effect2_pal_c_sum_f";
+    const char *vs = synth == OSK_SYNTH_PARTICLE ? "particle2_pal_v" : "effect2_pal_v";
+    if (!has_blob(vs) || !has_blob(fs)) return 0;
+    const int p = gfx_program_get(vs, fs, synth == OSK_SYNTH_PARTICLE ? GFX_VL_PARTICLE : layout, GFX_BLEND_ADD);
+    return (s16)(p > 0 ? p : 0);
 }
 
 static void tex_sampling_palette(OskGpuTexture h);
@@ -785,7 +810,9 @@ static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f
         else b->v[OSK_M_EMIT][i] = (m->flags & OSK_MAT_GLOW) ? m->emissive[i] * emult : 0.0f;
         b->v[OSK_M_SPEC][i] = (m->flags & (OSK_MAT_SPECULAR | OSK_MAT_LOD_SNOW)) ? m->specular[i] : 0.0f;
     }
-    b->v[OSK_M_EMIT][3] = m->alpha > 0.0f ? m->alpha : 1.0f;
+    /* 0 is meant: models rest that way (a standing stone's glow, a word wall's) until a clip fades them in, and some are
+     * never seen at all (fxemptyexplosionart, which stood as a white box where Storm Call struck) */
+    b->v[OSK_M_EMIT][3] = m->alpha > 0.0f ? m->alpha : 0.0f;
     b->v[OSK_M_SPEC][3] = m->specular[3] > 0.0f ? m->specular[3] : 1.0f;
     b->v[OSK_M_PARAMS][0] = (m->flags & OSK_MAT_ALPHA_TEST) ? m->alpha_ref / 255.0f : 0.0f;
     /* FOLIAGE is every alpha-tested two-sided shape: only Tree_Anim ones sway (vertex alpha = weight); in the others it
@@ -1180,7 +1207,7 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         }
     }
     m->mat_mem.node = GFX_NONE; /* material blocks come from the shared pool */
-    static const OskMaterial k_default_mat = {.shader_class = OSK_SHADER_LIT};
+    static const OskMaterial k_default_mat = {.shader_class = OSK_SHADER_LIT, .alpha = 1.0f};
     /* skinned meshes: per-submesh palette sizes (osk/skin.h) + optional cached MAIN bind-pose vertex copy (T-NEON).
      * Skip the uncached-CDRAM copy for FaceGen/Skin/Eye/MSN/Effect meshes that gfx_program_cpuskin never uses. */
     const OskSkinSubmesh *skin_sub = NULL;
@@ -1287,8 +1314,9 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
             }
         }
         d->program_pal = h->material_count ? palette_program(mt, h->vertex_format, d->program, osk_synth_kind(h)) : -1;
+        if (d->program_pal >= 0) d->program_sum = sum_program(mt, h->vertex_format, ma ? at : NULL, ma, osk_synth_kind(h));
         if (h->material_count && d->program_pal < 0) d->program_pal = eye_program(mt, h->vertex_format, d->program);
-        if (material_skipped(mt)) { d->program = d->program_pl = d->program_pal = -1; g_gfx_skipped_submeshes++; }
+        if (material_skipped(mt)) { d->program = d->program_pl = d->program_pal = -1, d->program_sum = 0; g_gfx_skipped_submeshes++; }
         d->eff_lit = h->material_count && (mt->flags & OSK_MAT_EFFECT_LIT) && mt->effect_lighting &&
                      ((mt->flags & OSK_MAT_EFFECT) || mt->shader_class == OSK_SHADER_EFFECT || osk_synth_kind(h) == OSK_SYNTH_PARTICLE);
         d->program_solid = d->program_solid_pl = 0;
@@ -1347,6 +1375,10 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
             const OskMatAnimMaterial *am = osk_matanim_find(at, sm[i].material);
             if (am) d->anim = matanim_alloc(mt, &blk, anim_tracks + am->track_first, am->track_count, anim_keys);
         }
+        /* (a palette's alpha row 0 need not be clear) */
+        const int sheer = h->material_count && !osk_synth_kind(h) && (mt->flags & OSK_MAT_ALPHA_BLEND) && !(mt->flags & (OSK_MAT_PALETTE_ALPHA | OSK_MAT_WATER)) &&
+                          mt->blend_src == 6 && (mt->blend_dst == 7 || mt->blend_dst == 0);
+        d->sheer = (u8)(!sheer ? 0 : d->anim ? GFX_SHEER_ANIM : mt->alpha > 0.0f ? 0 : GFX_SHEER_GONE);
         if (!d->mat_ub) {
             subs_release_blocks(subs, i);
             if (m->cpu_skin_vb) {

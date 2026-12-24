@@ -139,12 +139,9 @@ static int build_statics(const std::string &data, const std::string &outdir, std
             if (e.compare(0, 7, "fAurora") == 0 && d.get(tag("DATA"), v)) gmsts += e + " " + std::to_string(v) + "\n";
             continue;
         }
-        if (sp) { /* the flakes' textures only: rain keeps the engine's plain streak (gfx_weather.c) */
+        if (sp) { /* the drops' and flakes' textures (gfx_weather.c) */
             const std::string t = d.zstring(tag("ICON"));
-            const esm::Subrecord *sd = d.find(tag("DATA"));
-            u32 type = 0;
-            if (sd && sd->size >= 40) std::memcpy(&type, sd->data + 36, 4);
-            if (!t.empty() && type != 0) spgd_tex[r.form_id] = esm::normalize_asset_path(t, "textures/");
+            if (!t.empty()) spgd_tex[r.form_id] = esm::normalize_asset_path(t, "textures/");
             continue;
         }
         u32 mnam = 0;

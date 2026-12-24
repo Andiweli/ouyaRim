@@ -628,6 +628,9 @@ static struct {
     OskActorPersonFn person_fn;
     void *person_user;
     OskActorBodyFn body_fn;
+    OskActorRespawnFn respawn_fn;
+    OskActorAliveFn alive_fn;
+    void *respawn_user;
     void *body_user;
     OskActorPerson *persons;       /* [max_actors] who the ones with `dressed` are */
     void *achr, *npca, *actc, *actc_int, *pack, *asch, *ador, *atta, *aobj;
@@ -773,6 +776,7 @@ const OskRecNpcLook *osk_actors_npc_look(u32 npc) { return look_row(npc); }
 const OskRecNpcLook *osk_actors_body(u32 npc) { return G.body ? (const OskRecNpcLook *)osk_rec_find(G.body, npc) : NULL; }
 int osk_actors_have_bodies(void) { return G.body && G.persons; }
 void osk_actors_set_body_fn(OskActorBodyFn fn, void *user) { G.body_fn = fn, G.body_user = user; }
+void osk_actors_set_respawn_fn(OskActorRespawnFn hours, OskActorAliveFn alive, void *user) { G.respawn_fn = hours, G.alive_fn = alive, G.respawn_user = user; }
 void osk_actors_set_person_fn(OskActorPersonFn fn, void *user) { G.person_fn = fn, G.person_user = user; }
 void osk_actors_npc_carries(u32 npc, u32 *inventory, u32 *weapon, u32 *shield) {
     const OskRecNpcLook *L = look_row(npc);
@@ -9468,7 +9472,8 @@ static void dead_add(u32 ref) {
     G.dead_hours[k] = G.game_hours;
     const OskRecActorRef *r = achr_row(ref);
     u8 fl = 0u;
-    if (r && ((r->flags & OSK_ACTOR_F_STARTS_DEAD) ||
+    if (G.respawn_fn) fl = G.respawn_fn(G.respawn_user, ref) > 0.f ? 0u : DEAD_F_UNIQUE;
+    else if (r && ((r->flags & OSK_ACTOR_F_STARTS_DEAD) ||
               ((r->flags & OSK_ACTOR_F_PERSISTENT) && !(r->flags & OSK_ACTOR_F_LEVELLED))))
         fl |= DEAD_F_UNIQUE;
     G.dead_flags[k] = fl;
@@ -9508,28 +9513,38 @@ void osk_actors_forget_dead(u32 ref) {
 
 void osk_actors_set_game_hours(f32 hours) {
     if (!isfinite(hours) || hours < 0.f) return;
+    const f32 was = G.game_hours;
     G.game_hours = hours;
+    if (G.has_game_hours && fabsf(hours - was) < 0.05f) { G.game_hours = was; return; } /* every three minutes will do */
     G.has_game_hours = 1;
-    int changed = 0;
-    for (u32 k = 0; k < DEAD_MAX; k++) {
+    u32 back[32], n = 0;
+    for (u32 k = 0; k < DEAD_MAX && n < OSK_ARRAY_COUNT(back); k++) {
         const u32 ref = G.dead_refs[k];
-        if (!ref) continue;
-        if (G.dead_flags[k] & DEAD_F_UNIQUE) continue;
-        const f32 limit = (G.dead_flags[k] & DEAD_F_CLEARED) ? ACTOR_RESPAWN_CLEARED_HOURS : ACTOR_RESPAWN_HOURS;
-        if (hours - G.dead_hours[k] > limit) { /* 0x4c2850 */
-            G.dead_refs[k] = 0;
-            G.dead_hours[k] = 0.f;
-            G.dead_flags[k] = 0;
-            changed = 1;
-            if (G.body_fn) G.body_fn(G.body_user, ref, 0, NULL); /* whole again */
-            /* If currently loaded as an unseen corpse, release so it respawns alive on next spawn pass */
-            if (G.ok) {
-                Actor *a = find_actor(ref);
-                if (a && a->combat_dead && !a->visible) actor_release(a);
-            }
-        }
+        if (!ref || G.dead_flags[k] & DEAD_F_UNIQUE) continue;
+        const f32 gone = hours - G.dead_hours[k]; /* 0x4c2850 */
+        if (gone < 24.f) continue;
+        const f32 limit = G.respawn_fn ? G.respawn_fn(G.respawn_user, ref) : G.dead_flags[k] & DEAD_F_CLEARED ? ACTOR_RESPAWN_CLEARED_HOURS : ACTOR_RESPAWN_HOURS;
+        if (limit <= 0.f || gone <= limit) continue;
+        G.dead_refs[k] = 0;
+        G.dead_hours[k] = 0.f;
+        G.dead_flags[k] = 0;
+        back[n++] = ref;
     }
-    if (changed) dead_reindex();
+    for (u32 i = 0; G.ok && i < G.cfg.max_actors; i++) { /* who lies here in sight counts from when he is left */
+        const Actor *a = &G.actors[i];
+        const int k = a->active && a->combat_dead ? dead_index(a->ref_id) : -1;
+        if (k >= 0) G.dead_hours[k] = hours;
+    }
+    if (!n) return;
+    dead_reindex();
+    for (u32 i = 0; i < n; i++) {
+        for (u32 k = 0; k < REMEMBER; k++) /* where he was placed, not where he fell */
+            if (G.remember[k].ref == back[i]) G.remember[k].ref = 0;
+        Actor *a = G.ok ? find_actor(back[i]) : NULL;
+        if (a) actor_release(a); /* he had just come in */
+        if (G.body_fn) G.body_fn(G.body_user, back[i], 0, NULL); /* whole again */
+        if (G.alive_fn) G.alive_fn(G.respawn_user, back[i]);
+    }
 }
 
 int osk_actors_command(u32 ref, u32 cmd) {
@@ -11578,7 +11593,7 @@ OskResult osk_actors_load(const void *data, u32 size) {
                     const int idx = dead_index(ref);
                     if (idx < 0) continue;
                     if (isfinite(hr)) G.dead_hours[idx] = hr;
-                    G.dead_flags[idx] |= q[t.count * 4u + k] & (DEAD_F_UNIQUE | DEAD_F_CLEARED);
+                    if (!G.respawn_fn) G.dead_flags[idx] |= q[t.count * 4u + k] & (DEAD_F_UNIQUE | DEAD_F_CLEARED);
                 }
                 at += tn;
             }

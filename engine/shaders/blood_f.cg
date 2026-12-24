@@ -1,0 +1,10 @@
+/* blood_f.cg - what a drop of blood lets through of the picture behind it (blended by multiplying): dark where it is thick, red about
+ * its middle. The original's own sum. */
+half4 main(float2 vUV : TEXCOORD0, float2 vGlow : TEXCOORD1, half4 vColor : TEXCOORD2, uniform sampler2D uAlpha : TEXUNIT0,
+           uniform sampler2D uGlow : TEXUNIT1) : COLOR
+{
+    half4 thick = (half4)tex2D(uAlpha, vUV);
+    half a = vColor.a * thick.a;
+    half3 dark = a * (thick.rgb - 1.0) + 1.0;
+    return half4(lerp(dark, (half3)tex2D(uGlow, vGlow).rgb, a), 1.0);
+}

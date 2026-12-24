@@ -58,6 +58,8 @@ typedef struct OskAppFrame {
     u32 door_dest_cell;        /* its destination CELL form id */
     u32 transition;            /* OSK_APP_TRANSITION_* */
     f32 fade;                  /* 0 clear .. 1 black: drawn as a screen overlay (Vita); applied to the view's colours elsewhere */
+    OskPostFx post;            /* blurs of the imagespace modifiers in effect (osk_gfx_post) */
+    OskScreenBlood blood;      /* on the screen (osk_gfx_blood) */
     f32 overlay[4];            /* imagespace fade colour (rgba, IMAD): screen overlay under the black fade (Vita) */
     u32 transitions_done;      /* completed location changes */
     u32 last_load_ms;          /* wall time of the last loading phase (platform clock) */
@@ -72,13 +74,13 @@ typedef struct OskAppFrame {
     u32 sky_static_count;      /* C6: the weathers' sky models (osk_gfx_set_sky_statics); 0 without skyfx.osk or by day */
     OskSkyStaticDraw sky_statics[OSK_SKY_STATIC_DRAWS];
     /* Weather / precipitation / grass wind forwarded to osk_gfx_set_weather */
-    f32 weather_wind_dir[2], weather_wind_speed, weather_rain, weather_snow, weather_cover;
-    /* the weather's SPGD particles: amount 0..1, type OSK_SPGD_* (-1 = no record: rain / snow pick), and its gravity,
+    f32 weather_wind_dir[2], weather_wind_speed, weather_cover;
+    /* the weather's SPGD particles: amount 0..1, type OSK_SPGD_* (-1 = no record), and its gravity,
      * size x, size y, box, density (records:SPGD) */
     f32 weather_precip;
     s32 weather_spgd_type;
-    f32 weather_spgd[9];          /* ... and (C6) subtex x, y, rotation velocity, initial rotation */
-    OskGpuTexture weather_spgd_tex; /* C6: its texture when resident (skyfx.osk), 0 = the plain shapes */
+    f32 weather_spgd[10];         /* ... and subtex x, y, rotation velocity, initial rotation, swing (centre offset max - min) */
+    OskGpuTexture weather_spgd_tex; /* its texture when resident (skyfx.osk), 0 = nothing falls yet */
     /* 1st-person depth-isolated draw range inside draws (osk_gfx_set_first_person) */
     u32 fp_first, fp_count;
     /* Per-frame dynamic decal commands forwarded to osk_gfx_decal_* */

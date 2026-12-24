@@ -98,6 +98,10 @@ int osk_particles_enabled(void);
 void osk_particles_set_config(const OskParticlesConfig *cfg);
 /* The fill budget alone (fx/ptc_budget.h, once a frame before osk_particles_frame); 0 = no cap. */
 void osk_particles_set_fill_budget(f32 px);
+/* What gameplay effects may fill (estimated pixels), between the two bounds; the app moves it with the GPU's headroom. */
+#define OSK_FX_BUDGET 1200000.f
+#define OSK_FX_BUDGET_LEAST 450000.f
+void osk_particles_set_fx_budget(f32 px);
 void osk_particles_set_fx_share(f32 k); /* 0..1 of what gameplay effects may fill (osk_body_emit_room) */
 /* Forward of the world cell listener (OSK_WORLD_CELL_READY / OSK_WORLD_CELL_UNLOADING). */
 void osk_particles_cell_event(int event, const OskWorldCell *cell);

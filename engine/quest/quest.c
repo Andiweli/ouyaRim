@@ -140,6 +140,8 @@ OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg) {
     if (qs->t.lvln && !table_ok(qs->t.lvln, OSK_FOURCC('L', 'V', 'L', 'N'), sizeof(OskRecLvl))) qs->t.lvln = NULL;
     if (qs->t.clas && !table_ok(qs->t.clas, OSK_FOURCC('C', 'L', 'A', 'S'), sizeof(OskRecClas))) qs->t.clas = NULL;
     if (qs->t.alvl && !table_ok(qs->t.alvl, OSK_FOURCC('A', 'L', 'V', 'L'), sizeof(OskRecActorLevel))) qs->t.alvl = NULL;
+    if (qs->t.czon && !table_ok(qs->t.czon, OSK_FOURCC('C', 'Z', 'O', 'N'), 4)) qs->t.czon = NULL;
+    if (qs->t.eczn && !table_ok(qs->t.eczn, OSK_FOURCC('E', 'C', 'Z', 'N'), sizeof(OskRecEczn))) qs->t.eczn = NULL;
     if (qs->t.fact && !table_ok(qs->t.fact, OSK_FOURCC('F', 'A', 'C', 'T'), sizeof(OskRecFact))) qs->t.fact = NULL;
     if (qs->t.strp && !table_ok(qs->t.strp, OSK_FOURCC('S', 'T', 'R', 'P'), 1)) qs->t.strp = NULL;
     osk_q2_init(qs);
@@ -495,6 +497,8 @@ u32 osk_q_ref_base(const OskQuestSys *qs, u32 form) {
     if (form == OSK_PLAYER_REF) return 0x7; /* Player NPC_ */
     const RefState *r = osk_q_ref((OskQuestSys *)qs, form, 0);
     if (r && r->base) return r->base;
+    const u32 rolled = qs->itf.stands_for ? qs->itf.stands_for(qs->itf.user, form) : 0;
+    if (rolled) return rolled;
     const OskRecRefLoc *l = osk_q_refl(qs, form);
     if (l) return l->base;
     for (u32 i = 0; i < OSK_Q_SUMMONS && form; i++) if (qs->conjured[i].ref == form) return qs->conjured[i].base;
@@ -910,7 +914,6 @@ u64 osk_quest_sys_update(OskQuestSys *qs, f32 dt, u32 budget_us) {
     osk_q_more_step(qs, dt);
     osk_q_los_step(qs, dt);
     osk_q_stats_step(qs);
-    osk_q_reset_step(qs);
     osk_quest_ai_update(qs, dt); /* T-QUEST: packages, trigger volumes, emulated animation events */
     u64 t3 = osk_time_us();
     osk_script_set_game_hours(qs->vm, qs->game_days * 24.0); /* T-QUEST2: game-time timers */
@@ -2095,7 +2098,7 @@ int osk_quest_vm_form_is_a(void *user, u32 form, u16 alias, u32 cls) {
     if (!form) return 0;
     const char *cn = osk_script_name_str(qs->vm, cls);
     if (!cn) cn = "";
-    if (alias) { /* (quest, alias id + 1): ReferenceAlias / LocationAlias / Alias, never a form class */
+    if (alias && osk_q_index(qs, form) >= 0) { /* (quest, alias id + 1): ReferenceAlias / LocationAlias / Alias, never a form class */
         if (cls == qs->cls_alias) return 1;
         int k = alias_kind_of(qs, form, alias);
         if (cls == qs->cls_referencealias) return k < 0 || k == OSK_QALIAS_REF;

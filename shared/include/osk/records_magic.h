@@ -196,7 +196,7 @@ typedef struct OskRecProj {
     f32 proximity;         /* DATA @28 (records format 15; the row of an older file is shorter): how near something must come to
                             * one that lies in wait (flags 0x4: a rune) */
     u32 pad0;
-} OskRecProj;              /* 80 B */
+} OskRecProj;              /* 72 B */
 
 typedef struct OskRecLigh {
     u64 model_key;
@@ -237,7 +237,9 @@ typedef struct OskRecExpl {
     f32 radius;            /* DATA @32 */
     f32 is_radius;         /* DATA @36 */
     u32 flags;             /* DATA @44 (when present) */
-} OskRecExpl;              /* 64 B */
+    u32 imod;              /* from records format 17: MNAM IMAD, seen within is_radius */
+    u32 pad;
+} OskRecExpl;              /* 80 B */
 
 /* IPDS (optional table, records.osk from 2026-12-17, issue #4): the impact (IPCT) model a set leaves on most materials
  * (its PNAM pairs material -> IPCT; for magic sets they are nearly all one model). Drawn by the app where a spell lands. */
@@ -269,6 +271,12 @@ enum {
     /* HDR / cinematic multiply (v0) and add (v1) pairs: the imagespace value becomes value * mult + add */
     OSK_IMAD_EYE_ADAPT, OSK_IMAD_BLOOM_RADIUS, OSK_IMAD_BLOOM_THRESHOLD, OSK_IMAD_BLOOM_SCALE, OSK_IMAD_LUM_MIN,
     OSK_IMAD_LUM_MAX, OSK_IMAD_SUNLIGHT, OSK_IMAD_SKY, OSK_IMAD_SATURATION, OSK_IMAD_BRIGHTNESS, OSK_IMAD_CONTRAST,
+    /* from records format 17, only beside OSK_IMAD_RADIAL */
+    OSK_IMAD_RADIAL_UP,       /* SNAM ramp up */
+    OSK_IMAD_RADIAL_START,    /* UNAM: from how far off the centre (v0) */
+    OSK_IMAD_RADIAL_DOWN,     /* NAM1 ramp down */
+    OSK_IMAD_RADIAL_DOWN_START, /* NAM2 */
+    OSK_IMAD_RADIAL_CENTER,   /* DNAM @204 (v0, v1), where it is not the middle of the screen */
     OSK_IMAD_TRACKS
 };
 typedef struct OskRecImadKey {
@@ -276,9 +284,10 @@ typedef struct OskRecImadKey {
     f32 time;              /* 0..1 of the duration */
     f32 v[4];              /* rgba, or v0 = value; mult/add tracks: v0 = mult, v1 = add (both keyed at this time) */
 } OskRecImadKey;           /* 6 u32 */
+#define OSK_IMAD_F_TARGET 0x80000000u /* DNAM @200: the radial blur is about what caused it, not about a fixed point */
 typedef struct OskRecImad {
     f32 duration;          /* DNAM @4 seconds */
-    u32 flags;             /* DNAM @0 bit 0 animatable */
+    u32 flags;             /* DNAM @0 bit 0 animatable; OSK_IMAD_F_TARGET */
     OskRecList keys;       /* OskRecImadKey (6 u32), sorted by track then time */
 } OskRecImad;              /* 16 B */
 
@@ -293,7 +302,7 @@ static_assert(sizeof(OskRecWoop) == 8, "OskRecWoop");
 static_assert(sizeof(OskRecProj) == 80, "OskRecProj");
 static_assert(sizeof(OskRecLigh) == 64, "OskRecLigh");
 static_assert(sizeof(OskRecArto) == 16, "OskRecArto");
-static_assert(sizeof(OskRecExpl) == 64, "OskRecExpl");
+static_assert(sizeof(OskRecExpl) == 72, "OskRecExpl");
 static_assert(sizeof(OskRecIpds) == 48, "OskRecIpds");
 #endif
 
