@@ -15862,7 +15862,7 @@ static void mq_frame(f32 dt) {
     /* a load door: where people come out of it. 150 units on his side of it was inside the mound over Ustengrav's sunken
      * door: he stood in the rock, was carried on "to the target itself", and the whole barrow was skipped */
     f32 front[3];
-    const int at_front = routed && osk_quest_door_front(qs, go->door ? go->door : go->alias_ref, front) && /* (or it is the door he is sent to: the sanctuary's) */ hypotf(front[0] - p[0], front[1] - p[1]) < 600.f;
+    const int at_front = routed && osk_quest_door_front(qs, go->door ? go->door : go->alias_ref, front) && /* (or it is the door he is sent to: the sanctuary's) */ hypotf(front[0] - p[0], front[1] - p[1]) < 1500.f; /* (Forsaken Cave: 750) */
     if (at_front) at[0] = front[0], at[1] = front[1], at[2] = front[2] + 10.f;
     else if (routed && A.col && d < 2000.f) { /* on a floor at its height: his side of the lever by the Tower of Mzark is the lift's
                                                * shaft, 200 units deep, and he stood in it for good (MQ205 80) */
