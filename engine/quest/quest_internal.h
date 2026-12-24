@@ -5,6 +5,7 @@
 #include "quest/quest.h"
 
 #include <osk/records.h>
+#include <osk/records_ext.h>
 #include <osk/records_quest.h>
 #include <osk/records_ai.h>
 
@@ -605,6 +606,8 @@ int osk_q_ref_gone(const OskQuestSys *qs, u32 form);
 u32 osk_q_refs_reclaim(OskQuestSys *qs); /* frees rows that say nothing; returns how many */
 /* T-QUEST4: dead = killed / Kill() (RS_DEAD), or a placed body (ACHR "Starts Dead") not resurrected */
 int osk_q_ref_dead(OskQuestSys *qs, u32 form);
+void osk_q_boss_state(OskQuestSys *qs, u32 ref); /* quest_reset.c: it died or got up: is its location cleared? */
+void osk_q_location_set_cleared(OskQuestSys *qs, u32 loc, int on);
 void osk_q_cell_crossed(OskQuestSys *qs, u32 ref, int was_loaded); /* quest_more.c: a script moved it; it may have left, or come into, the loaded cells */
 const OskRecRefLoc *osk_q_refl(const OskQuestSys *qs, u32 form);
 extern int g_osk_q_refl_cache_opt; /* T-NEON2: 0 = 8-entry memo (default), 1 = 256-entry direct-mapped cache */
@@ -710,6 +713,8 @@ int osk_q_is_equipped(OskQuestSys *qs, u32 actor, u32 item); /* T-QUEST8: worn i
 u32 osk_q_magic_form_type(const OskQuestSys *qs, u32 form); /* SPEL / SHOU / MGEF from the spell index, 0 unknown */
 u32 osk_q_form_type(const OskQuestSys *qs, u32 form); /* record type of any form (REFR / ACHR for references), 0 unknown */
 u32 osk_q_spell_flags(const OskQuestSys *qs, u32 spell); /* OSK_QSPELL_* (0: not in the spell index) */
+void osk_q_script_cast(OskQuestSys *qs, u32 src, u32 spell, u32 target, u32 who); /* Spell.Cast, RemoteCast: who = to blame, 0 the source */
+const OskQuestSpellRow *osk_q_spell_row(OskQuestSys *qs, u32 spell);
 void osk_q_spell_lands(OskQuestSys *qs, u32 caster, u32 spell, u32 target); /* T-QUEST8: its effects and hit, for scripts */
 f32 osk_q_av_get(OskQuestSys *qs, u32 actor, int av); /* actor value (game hook, script override, record default) */
 const struct OskRecNpc *osk_q_npc_part(const OskQuestSys *qs, u32 base, u32 tpl_flag);

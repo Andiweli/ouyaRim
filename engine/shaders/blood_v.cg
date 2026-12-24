@@ -1,0 +1,11 @@
+/* blood_v.cg - a drop of blood on the screen (gfx_post.c gfx_blood; BSBloodSplatterShader, the program's lighting shader 001). aPos: the
+ * screen, -1..1; aColor.a: how much of it is there; uModel[0].xy: where on the screen the light is. The red inside a drop stands a
+ * tenth of the way towards it. */
+void main(float2 aPos, float2 aUV, half4 aColor, uniform float4 uModel[3], out float4 vPosition : POSITION, out float2 vUV : TEXCOORD0,
+          out float2 vGlow : TEXCOORD1, out half4 vColor : TEXCOORD2)
+{
+    vPosition = float4(aPos, 0.5, 1.0);
+    vUV = aUV;
+    vGlow = aUV + (aPos - uModel[0].xy) * float2(0.05, -0.05);
+    vColor = aColor;
+}

@@ -135,6 +135,7 @@ typedef struct OskMagicProjDef {
     /* appended: one that lies where it lands until something comes this near (a rune), and the explosion it ends in */
     f32 proximity, blast;
     u32 blast_sound;
+    f32 fade;                /* seconds what stays of it takes to go */
 } OskMagicProjDef;
 
 /* What an impact leaves on what is hit (IPDS -> IPCT -> TXST): a picture, its least and greatest width and height. */
@@ -400,6 +401,7 @@ typedef struct OskMagicCaster {
     f32 stream_len;          /* stream/beam visible length this frame */
     f32 origin[3], dir[3];   /* this frame's cast origin / aim */
     f32 beam_flash_t;        /* FF beam (Lightning Bolt) post-release visual bolt timer */
+    f32 beam_flash_s;        /* and how long it had */
     f32 beam_flash_len;
     f32 beam_flash_origin[3], beam_flash_dir[3];
     u32 casts;
@@ -481,6 +483,7 @@ typedef struct OskMagicShader { /* an EFSH playing on an actor */
 typedef struct OskMagicBeam { /* a beam to draw this frame (osk_magic_beam) */
     f32 origin[3], dir[3], len;
     f32 fade;                /* 1 while held; a released bolt fades to 0 */
+    f32 age;                 /* seconds since it left (held: since the last frame it was not) */
     u64 art;                 /* model key of the beam projectile, 0 none */
     u8 fx, dual, held, pad;
 } OskMagicBeam;
@@ -528,13 +531,14 @@ f32 osk_magic_spellfire_delay(const OskMagicSpell *s);
 
 
 /* A spell an NPC is casting over time (osk_magic_npc_cast): a concentration stream, a ward, a held self spell. */
-#define OSK_MAGIC_MAX_NPC 8
-#define OSK_MAGIC_NPC_FLASH 4
-#define OSK_MAGIC_FLASH_S 0.22f /* a lightning bolt stays in sight */
+#define OSK_MAGIC_MAX_NPC 16 /* (a trapped hallway has eight flames of its own) */
+#define OSK_MAGIC_NPC_FLASH 6
+#define OSK_MAGIC_FLASH_S 0.5f /* a lightning bolt stays in sight this long and pales, where its projectile says nothing (PROJ fade duration) */
 typedef struct OskMagicNpcCast {
     const OskMagicSpell *spell;
     u32 caster;              /* its ref */
-    u8 live, ward, hand, pad; /* hand: OSK_MAGIC_HAND_* it comes from */
+    u8 live, ward, hand;     /* hand: OSK_MAGIC_HAND_* it comes from */
+    u8 thing;                /* cast by a thing (osk_magic_thing_cast): it has no magicka to run out of */
     f32 skill;               /* the caster's skill in the spell's school (cost) */
     f32 t, left;             /* seconds cast, seconds still to cast */
     f32 origin[3], dir[3];   /* this frame's hand and aim (osk_magic_npc_aim) */
@@ -604,7 +608,12 @@ typedef struct OskMagic {
     u8 player_cap_ok, pad_npc[3];
     u32 npc_casts;           /* fire-and-forget spells NPCs released */
     u32 npc_hits_player;     /* spells of others (NPCs, traps) that reached the player: first contact of each */
-    struct { f32 t, len, origin[3], dir[3]; } npc_flash[OSK_MAGIC_NPC_FLASH]; /* bolts NPCs let go: t = seconds still seen */
+    struct {
+        f32 t, s, len, origin[3], dir[3]; /* t of its s seconds left */
+        u64 art;                   /* its model */
+        const OskMagicSpell *spell; /* until the app has shown where it struck, then NULL */
+        u8 struck;                  /* 0 = nothing within its range, 1 = the player, 2 = somebody else, 3 = the world */
+    } npc_flash[OSK_MAGIC_NPC_FLASH]; /* bolts NPCs let go: t = seconds still seen */
 } OskMagic;
 #define OSK_MAGIC_NIGHT_EYE_FADE_S 0.5f
 
@@ -634,6 +643,9 @@ f32 osk_magic_npc_cost(const OskMagic *m, const OskMagicSpell *s, f32 skill);
  * (not enough magicka, no slot). */
 int osk_magic_npc_cast(OskMagic *m, const OskMagicSpell *s, u32 caster, int hand, f32 skill, const f32 origin[3],
                        const f32 dir[3], f32 hold);
+/* The same from a thing: a trap, or a point a script casts from (Spell.Cast, RemoteCast). It costs nothing; `caster` is who
+ * is held to have cast it (0 the player, who is then not struck), and whom osk_magic_npc_stop ends it for. */
+int osk_magic_thing_cast(OskMagic *m, const OskMagicSpell *s, u32 caster, const f32 origin[3], const f32 dir[3], f32 hold);
 /* Moves an NPC's held cast (hand < 0: all its hands) with its hand and aim; left >= 0: casts that much longer. */
 void osk_magic_npc_aim(OskMagic *m, u32 caster, int hand, const f32 origin[3], const f32 dir[3], f32 left);
 /* Ends the caster's held casts (all its hands: hand < 0; every NPC's: caster 0). */
@@ -746,6 +758,7 @@ static inline u32 osk_magic_grip(const OskMagic *m, f32 pos[3]) {
 static inline void osk_magic_set_forms(OskMagic *m, int beast, int lord) { m->form_beast = beast != 0, m->form_lord = lord != 0; }
 /* Beam of a hand (a held concentration beam, or a released bolt while it fades). 1 = draw it. */
 int osk_magic_beam(const OskMagic *m, int hand, OskMagicBeam *out);
+static inline f32 osk_magic_flash_s(const OskMagicSpell *s) { return s->proj.fade > 0.05f ? s->proj.fade : OSK_MAGIC_FLASH_S; }
 /* Applies a spell to a door, container, loose item or corpse. Returns the number of effects applied. */
 u32 osk_magic_apply_to_ref(OskMagic *m, const OskMagicSpell *s, u32 caster_id, const OskMagicRefInfo *ri, int dual, const f32 dir[3]);
 /* Leaves a hazard. Returns 1 when placed (0: pool empty of room or too near the last one of a wall). */

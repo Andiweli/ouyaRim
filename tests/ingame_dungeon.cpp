@@ -434,12 +434,258 @@ static void karthspire() {
     ig_until(300, [&] { return !osk_quest_door_open(ig_qs(), NEXT[0]) && !osk_quest_door_open(ig_qs(), NEXT[1]); });
     IG_CHECK(!osk_quest_door_open(ig_qs(), NEXT[0]) && !osk_quest_door_open(ig_qs(), NEXT[1]), "it lets the next two bridges down");
 }
+// The Golden Claw's door by itself: what a player may do around it as it sinks (18 s), and a save made at any time.
+static void claw_door() {
+    static const u32 RING[3] = {0x4E2BA, 0x4E2BB, 0x4E2BC}, HOLE = 0x4E2B9, DOOR = 0x4E2B8, CLAW = 0x39647;
+    static const IgV3 door = {128.f, -320.f, -256.f};
+    static const f32 side = -(f32)M_PI / 2.f;
+    const auto down = [&](const char *when) { // every part of it as far down as the base, and the way free
+        f32 m[12] = {0}, least = 1e9f;
+        for (u32 r : {DOOR, HOLE, RING[0], RING[1], RING[2]}) {
+            OskWorldPropState st{};
+            const f32 z = osk_world_ref_matrix(r, m) ? m[11] : 1e9f;
+            const bool open = osk_world_prop_state(r, &st) && st.anim && !strncasecmp(st.anim, "Open", 4) && st.time >= st.duration;
+            if (!open) ig_note("%08X stands at z %.0f in \"%s\"", r, (double)z, st.anim ? st.anim : "");
+            least = std::min(least, open ? 1.f : 0.f);
+        }
+        ig_stand({278.f, -320.f, -248.f}, side);
+        ig_walk_to({-100.f, -320.f, -256.f}, 50.f, 160);
+        IG_CHECK(least > 0.f && ig_player().x < 60.f, "%s: the whole door is down, and one walks through (to x %.0f)", when, (double)ig_player().x);
+    };
+    const auto enter = [&] { return ig_travel(0, SANCTUM, {278.f, -320.f, -240.f}, side); };
+    IG_CHECK(enter(), "the sanctum loads with its door shut");
+    ig_idle(120);
+    osk_inv_add(osk_inv_player(), CLAW, 1, 0);
+    const auto load = [&](const std::vector<u8> &img) {
+        const u32 done = ig_frame()->transitions_done;
+        IG_CHECK(osk_app_load_state(img.data(), (u32)img.size()) == OSK_OK && ig_settle(done), "the save loads");
+        ig_idle(120);
+    };
+    const auto press = [&](u32 r) {
+        const bool on = look_over(r, door, 150.f, side) == r;
+        if (on) ig_press(OSK_BTN_CROSS, 3);
+        return on;
+    };
+    const auto open = [&] {
+        IG_CHECK(press(HOLE), "the keyhole is offered");
+        IG_CHECK(ig_until(900, [] { return ig_var(0x4E2B9, "puzzleSolved") == 1; }), "the claw turns");
+    };
+    OskAppPropAnim pa{};
+    for (u32 r : RING)
+        for (int t = (ig_var(r, "solveState") - ig_var(r, "initialState") + 3) % 3; t > 0; t--) {
+            IG_CHECK(press(r), "ring %08X is offered", r);
+            ig_until(300, [&] { return !osk_app_prop_anim(r, &pa); });
+            ig_idle(30);
+        }
+    const std::vector<u8> solved = ig_save();
+    open(), ig_idle(60);
+    const std::vector<u8> sinking = ig_save();
+    for (u32 r : RING) press(r); // its graph hears nothing after "Open"
+    ig_idle(1000), down("rings pressed while it sank");
+    const std::vector<u8> opened = ig_save();
+    load(sinking), down("saved while it sank");
+    load(opened), down("saved once open");
+    load(solved);
+    open(), ig_idle(1000), down("saved with the rings right");
+    for (u32 r : RING) { // 1.0 let them turn: they came back up for good
+        osk_world_prop_clear(r);
+        ig_idle(30);
+        IG_CHECK(press(r), "ring %08X stands in the way", r);
+        ig_idle(160);
+    }
+    const std::vector<u8> stuck = ig_save();
+    ig_walk_to({-100.f, -320.f, -256.f}, 50.f, 160);
+    IG_CHECK(ig_player().x > 128.f, "as a 1.0 save may have it, the rings hold the player");
+    load(stuck), down("a save of 1.0 whose rings came back up");
+}
+// Placed things that stand in for one from a levelled list: they are something, look like it and stay it; the soul gem of a
+// magic trap is one of them, and without it the trap does nothing.
+static void stand_ins() {
+    static const u32 TRAPS = 0x243DF, TRAP = 0x7E552, GEM = 0xE606E, POTIONS = 0x27D1C;
+    IG_CHECK(ig_travel(0, TRAPS, {7712.f, -900.f, -120.f}, 0.f), "the cell of magic traps loads");
+    ig_idle(120);
+    IgV3 at{};
+    const OskWorldCell *c = nullptr;
+    u32 i = 0;
+    const u32 gem = osk_stand_in_known(GEM);
+    OskItemInfo it{};
+    IG_CHECK(gem && osk_items_get(gem, &it), "the gem of the trap is one of its list (%08X %s)", gem, it.name ? it.name : "");
+    IG_CHECK(ig_ref(GEM, &at, &c, &i) && c->refs[i].mesh_index != 0xFFFFu && !(c->refs[i].flags & OSK_REFF_SPHERE_ESTIMATED), "it is there with a model (sphere %.1f)", c ? (double)c->refs[i].sphere[3] : -1.);
+    IG_CHECK(ig_var(TRAP, "gemTested_var") == 1 || ig_var(TRAP, "::gemTested_var") == 1, "the trap has looked at its gem");
+    const f32 hp = osk_app_combat_info()->av[0];
+    f32 low = hp;
+    osk_quest_activate(ig_qs(), TRAP, OSK_FORM_PLAYER);
+    for (int k = 0; k < 300; k++) ig_idle(1), low = std::min(low, osk_app_combat_info()->av[0]);
+    IG_CHECK(low < hp - 1.f, "the trap casts at who stands before it (health %.0f -> %.0f)", (double)hp, (double)low);
+
+    ig_console("player.resethealth");
+    IG_CHECK(ig_approach(GEM), "the gem over the trap is offered (\"%s\")", ig_prompt().c_str());
+    ig_press(OSK_BTN_CROSS, 60);
+    IG_CHECK(osk_inv_count(osk_inv_player(), gem) == 1 && ig_var(TRAP, "::trapDisarmed_var") == 1, "taking it disarms the trap (%d carried, disarmed %d)", osk_inv_count(osk_inv_player(), gem), ig_var(TRAP, "::trapDisarmed_var"));
+    // whatever any of them can turn out to be has a model in the data
+    u32 lists = 0, things = 0, bare = 0;
+    const OskRecTableHeader *h = (const OskRecTableHeader *)osk_quest_app_table(OSK_FOURCC('X', 'L', 'I', 'B'));
+    for (u32 k = 0; h && k < h->count; k++) {
+        const OskRecStandIn *row = (const OskRecStandIn *)((const u8 *)h + h->rows_offset) + k;
+        if (!row->list) continue;
+        lists++;
+        for (u32 level : {1u, 8u, 20u, 50u})
+            for (u32 t = 0; t < 12; t++) {
+                OskInvStack st[16];
+                OskInventory got;
+                u32 seed = k * 7919u + t * 104729u + level;
+                osk_inv_init(&got, st, 16);
+                osk_loot_resolve_lvli(row->list, 1, &seed, level, &got);
+                if (!got.n) continue;
+                things++;
+                if (osk_items_get(st[0].form, &it) && it.model_key && osk_assets_find(it.model_key, nullptr)) continue;
+                if (bare++ < 8) ig_note("list %08X can give %08X %s, which has no model", row->list, st[0].form, it.name ? it.name : "?");
+            }
+    }
+    IG_CHECK(lists > 2000 && !bare, "%u lists, %u rolls: %u without a model", lists, things, bare);
+
+    IG_CHECK(ig_travel(0, POTIONS, {8560.f, 2300.f, 1360.f}, 0.f), "a cell with placed potions loads");
+    ig_idle(120);
+    u32 n = 0, seen = 0, empty = 0, ref = 0, form = 0;
+    IgV3 there{};
+    c = nullptr;
+    if (ig_ref(0xF8B47, &there, &c, &i))
+        for (u32 k = 0; k < c->ref_count; k++) {
+            u32 item = 0;
+            if (!osk_stand_in(c->refs[k].form_id, &item)) continue;
+            n++;
+            if (!item) { empty++; continue; }
+            const bool ok = c->refs[k].mesh_index != 0xFFFFu && c->refs[k].base_form_id == item;
+            seen += ok;
+            ig_note("%08X is %08X %s, mesh %u", c->refs[k].form_id, item, osk_items_get(item, &it) && it.name ? it.name : "?", c->refs[k].mesh_index);
+        }
+    IG_CHECK(n && seen + empty == n, "%u stand-ins: %u are things with a model, %u gave nothing", n, seen, empty);
+    for (u32 r : {0xF8B47u, 0xF8B45u})
+        if (!ref && osk_stand_in_known(r)) ref = r, form = osk_stand_in_known(r);
+    if (!ref) return;
+    const std::vector<u8> img = ig_save();
+    const s32 had = osk_inv_count(osk_inv_player(), form);
+    IG_CHECK(ig_approach(ref), "%08X is offered (\"%s\")", ref, ig_prompt().c_str());
+    ig_press(OSK_BTN_CROSS, 30);
+    IG_CHECK(osk_inv_count(osk_inv_player(), form) == had + 1, "and taken (%d -> %d)", had, osk_inv_count(osk_inv_player(), form));
+    const u32 done = ig_frame()->transitions_done;
+    IG_CHECK(ig_travel(0, TRAPS, {7712.f, -900.f, -120.f}, 0.f), "away");
+    IG_CHECK(osk_app_load_state(img.data(), (u32)img.size()) == OSK_OK && ig_settle(done + 1), "the save from before loads");
+    ig_idle(60);
+    IG_CHECK(osk_stand_in_known(ref) == form && ig_ref(ref, &there), "it is there again, and the same (%08X)", osk_stand_in_known(ref));
+}
+// A place that was cleared out: as it was left for ten days (thirty once its bosses are dead), then as new (quest_reset.c)
+static void pass_days(int days) {
+    for (int i = 0; i < days * 24; i++) {
+        osk_app_hour_passes(0, i == 0, i == days * 24 - 1);
+        ig_idle(2);
+    }
+}
+static u32 full_of(u32 ref, u32 base) {
+    const OskInventory *inv = osk_loot_open(ref, base, OSK_CONT_KIND_CONTAINER);
+    u32 n = 0;
+    for (u32 i = 0; inv && i < inv->n; i++) n += (u32)inv->s[i].count;
+    return n;
+}
+static void as_new() {
+    static const u32 BARROW = 0x371DE, POTION = 0x4FCE2, SKEEVERS[] = {0x3B9F7, 0x3B9F8, 0x3B9F9}, LOCATION = 0x18EE9, SANCTUM = 0x371DD, BOSS = 0x9BCD6;
+    const IgV3 in{5549.f, -1409.f, -320.f}, out{23260.f, -44476.f, -8.f};
+    ig_console("tgm");
+    ig_read_boxes(true);
+    IG_CHECK(ig_travel(0, BARROW, in, 0.f), "Bleak Falls Barrow loads");
+    ig_idle(90);
+    IgV3 at{};
+    const OskWorldCell *c = nullptr;
+    u32 k = 0;
+    IG_CHECK(ig_ref(POTION, &at, &c, &k) && ig_approach(POTION), "a potion is there (\"%s\")", ig_prompt().c_str());
+    ig_press(OSK_BTN_CROSS, 30);
+    IG_CHECK(osk_witems_is_taken(POTION), "it is taken");
+    u32 plain = 0; // and something that is no roll of a list
+    for (u32 i = 0; c && i < c->ref_count && !plain; i++) {
+        OskItemInfo it;
+        const OskCellRef &r = c->refs[i];
+        if (!osk_items_get(r.base_form_id, &it) || osk_stand_in_known(r.form_id) || osk_placed_stays(r.form_id) || r.flags & OSK_REFF_PERSISTENT || !ig_approach(r.form_id)) continue;
+        ig_press(OSK_BTN_CROSS, 30);
+        if (osk_witems_is_taken(r.form_id)) plain = r.form_id, ig_note("%08X %s is taken too", plain, it.name);
+    }
+    IG_CHECK(ig_travel(0, BARROW, in, 0.f) && ig_ref(POTION, &at, &c, &k), "back at the potion");
+    struct Box { u32 ref, base, had; };
+    std::vector<Box> boxes;
+    for (u32 i = 0; c && i < c->ref_count; i++)
+        if (c->refs[i].flags & OSK_REFF_CONTAINER && full_of(c->refs[i].form_id, c->refs[i].base_form_id)) {
+            const Box b{c->refs[i].form_id, c->refs[i].base_form_id, full_of(c->refs[i].form_id, c->refs[i].base_form_id)};
+            OskInventory *inv = osk_loot_open(b.ref, b.base, OSK_CONT_KIND_CONTAINER);
+            inv->n = 0;
+            osk_loot_touch(b.ref);
+            boxes.push_back(b);
+        }
+    IG_CHECK(!boxes.empty(), "%zu chests and urns are emptied", boxes.size());
+    for (u32 s : SKEEVERS) { char t[32]; std::snprintf(t, sizeof t, "%X.kill", s); ig_console(t); }
+    ig_idle(90);
+    auto dead = [&] { int n = 0; for (u32 s : SKEEVERS) n += osk_actors_is_dead(s) && osk_quest_ref_dead(ig_qs(), s); return n; };
+    auto filled = [&] { u32 n = 0; for (const Box &b : boxes) n += full_of(b.ref, b.base) != 0; return n; };
+    IG_CHECK(dead() == 3, "three skeevers are dead (%d)", dead());
+    IG_CHECK(!osk_quest_location_cleared(ig_qs(), LOCATION, 0), "that does not clear the barrow");
+
+    auto away_for = [&](int days) {
+        IG_CHECK(ig_travel(IG_TAMRIEL, 0, out, 0.f), "out");
+        pass_days(days);
+        IG_CHECK(ig_travel(0, BARROW, in, 0.f), "back after %d days", days);
+        ig_idle(90);
+    };
+    away_for(9);
+    IG_CHECK(osk_witems_is_taken(POTION) && dead() == 3 && filled() == 0, "all is as it was left (potion %d, %d dead, %u full)", !osk_witems_is_taken(POTION), dead(), filled());
+    const std::vector<u8> img = ig_save();
+    IG_CHECK(ig_travel(IG_TAMRIEL, 0, out, 0.f), "out"); // loaded again, away for eleven days
+    const u32 done = ig_frame()->transitions_done;
+    IG_CHECK(osk_app_load_state(img.data(), (u32)img.size()) == OSK_OK && ig_settle(done), "saved and loaded there");
+    ig_idle(60);
+    IG_CHECK(osk_witems_is_taken(POTION) && dead() == 3 && filled() == 0, "the same after loading (%d dead, %u full)", dead(), filled());
+    away_for(11);
+    IG_CHECK(!osk_witems_is_taken(POTION), "the potion is not taken any more");
+    IG_CHECK(filled() > 0, "%u of %zu chests and urns have something again", filled(), boxes.size());
+    IG_CHECK(dead() == 0, "the skeevers live (%d dead)", dead());
+    for (u32 s : SKEEVERS) {
+        OskActorState a{};
+        IG_CHECK(osk_actors_get_loaded(s, &a) && !a.dead && ig_health(s) != 0.f, "%08X stands there (health %.0f)", s, (double)ig_health(s));
+    }
+    // they can die again, and be robbed again
+    ig_console("3B9F7.kill");
+    ig_idle(60);
+    IG_CHECK(dead() == 1, "one dies again");
+    ig_console("3B9F8.kill"), ig_console("3B9F9.kill"); // (out of the way)
+    ig_idle(90);
+    if (osk_stand_in_known(POTION)) IG_CHECK(ig_ref(POTION, &at) && ig_approach(POTION), "a potion is there again (\"%s\")", ig_prompt().c_str());
+    else ig_note("its list gave none this time");
+    IG_CHECK(plain && !osk_witems_is_taken(plain) && ig_ref(plain, &at) && ig_approach(plain), "%08X too (\"%s\")", plain, ig_prompt().c_str());
+    // its boss dead: cleared, and thirty days until it is as new
+    IG_CHECK(ig_travel(0, SANCTUM, {128.f, -320.f, -250.f}, 0.f), "the sanctum loads");
+    ig_idle(60);
+    ig_console("9BCD6.kill");
+    ig_idle(60);
+    IG_CHECK(osk_quest_ref_dead(ig_qs(), BOSS) && osk_quest_location_cleared(ig_qs(), LOCATION, 0) && osk_quest_location_clearable(ig_qs(), LOCATION), "its boss is dead: Bleak Falls Barrow is cleared");
+    away_for(11);
+    IG_CHECK(dead() == 3, "after eleven days a cleared place is as it was (%d dead)", dead());
+    away_for(31);
+    IG_CHECK(dead() == 0, "after thirty-one it is not (%d dead)", dead());
+    IG_CHECK(osk_quest_location_shows_cleared(ig_qs(), LOCATION), "it was cleared once, and the map says so for good");
+}
+
 void ig_dungeon(const std::string &data) {
     if (!ig_boot(data, IG_TAMRIEL, {23260.f, -44476.f, -8.f}, 2.3f, 12.f)) { IG_CHECK(false, "the engine starts"); return; }
     if (const char *only = std::getenv("OSK_INGAME_ONLY")) // one part by itself, while working on it
-        if (!std::strcmp(only, "karthspire")) { karthspire(); ig_shutdown(); return; }
+        if (!std::strcmp(only, "claw")) { claw_door(); ig_shutdown(); return; }
+        else if (!std::strcmp(only, "standins")) { stand_ins(); ig_shutdown(); return; }
+        else if (!std::strcmp(only, "anew")) { as_new(); ig_shutdown(); return; }
+        else if (!std::strcmp(only, "karthspire")) { karthspire(); ig_shutdown(); return; }
     ig_read_boxes(true);
     ig_idle(60);
+    const std::vector<u8> fresh = ig_save();
+    const auto anew = [&] { // what the parts before did is not done
+        const u32 done = ig_frame()->transitions_done;
+        IG_CHECK(osk_app_load_state(fresh.data(), (u32)fresh.size()) == OSK_OK && ig_settle(done), "the first save loads");
+        ig_idle(60);
+    };
     puzzle();
     ig_budget("puzzle");
     fights();
@@ -447,5 +693,8 @@ void ig_dungeon(const std::string &data) {
     plate_and_chains();
     sanctum();
     ig_budget("temple");
+    anew(), claw_door();
     karthspire();
+    anew(), stand_ins();
+    anew(), as_new();
 }

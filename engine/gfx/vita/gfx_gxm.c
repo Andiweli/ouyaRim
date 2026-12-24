@@ -966,6 +966,7 @@ void osk_gfx_begin_frame(void) {
     memset(&g_gfx_extra_building, 0, sizeof g_gfx_extra_building);
     res_apply(g_gfx.res_next); /* T-M3 render size (no-op unless it or the back buffer's surface changes) */
     gfx_localmap_render();
+    gfx_glow_render();
     g_gfx.begin_scene_us = gfx_time_us();
     g_gfx.shadow_wait = 0;
     gfx_shadow_render();
@@ -1002,6 +1003,7 @@ static OskLumaMeter s_luma; /* noted by the thread that draws, read by the game 
 void osk_gfx_end_frame(void) {
     if (!g_gfx.in_scene) return;
     osk_luma_cover(&s_luma, g_gfx.frame, g_gfx.overlay, g_gfx.fade);
+    gfx_glow_mix();
     if (gfx_post_wanted()) {
         sceGxmEndScene(g_gfx.ctx, NULL, NULL);
         gfx_post_copy();
@@ -1010,6 +1012,7 @@ void osk_gfx_end_frame(void) {
         gfx_state_reset();
         gfx_post_mix();
     }
+    gfx_blood_draw();
     gfx_fade_screen();
     gfx_text_flush();
 

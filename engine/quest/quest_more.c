@@ -1776,20 +1776,21 @@ static int l_revert(OskScriptCall *c, void *u) {
     for (u32 i = 0; i < 3 * n + 1 && n; i++) osk_q_kv_remove(qs, KV_LVLADD, l, i);
     return done(c);
 }
-static int sp_remote(OskScriptCall *c, void *u) { /* RemoteCast(source, blame, target) */
-    OskQuestSys *qs = QS(u);
-    const u32 sp = self_of(qs, c), src = arg_of(qs, c, 0), who = arg_of(qs, c, 1), t = arg_of(qs, c, 2);
+/* A script casts: the game does what the spell does to bodies, and says whether it will tell the scripts of its hits. */
+void osk_q_script_cast(OskQuestSys *qs, u32 src, u32 sp, u32 t, u32 who) {
+    if (!src || !sp) return;
+    if (!who) who = src;
+    const OskQuestSpellRow *r = osk_q_spell_row(qs, sp);
     const f32 b = bits_f(who);
-    if (src && !act(qs, OSK_QDO_REMOTE_CAST, src, sp, t, &b, 1, NULL)) osk_quest_spell_cast(qs, src, sp);
-    if (src) osk_q_spell_lands(qs, who ? who : src, sp, t);
+    osk_quest_spell_cast(qs, src, sp);
+    if (!act(qs, OSK_QDO_REMOTE_CAST, src, sp, r && r->delivery == OSK_DELIVERY_SELF ? who : t, &b, 1, NULL)) osk_q_spell_lands(qs, who, sp, t);
+}
+static int sp_remote(OskScriptCall *c, void *u) { /* RemoteCast(source, blame, target) */
+    osk_q_script_cast(QS(u), arg_of(QS(u), c, 0), self_of(QS(u), c), arg_of(QS(u), c, 2), arg_of(QS(u), c, 1));
     return done(c);
 }
 static int sc_cast(OskScriptCall *c, void *u) {
-    OskQuestSys *qs = QS(u);
-    const u32 sc = self_of(qs, c), src = arg_of(qs, c, 0), t = arg_of(qs, c, 1);
-    const f32 b = bits_f(src);
-    if (src && !act(qs, OSK_QDO_REMOTE_CAST, src, sc, t, &b, 1, NULL)) osk_quest_spell_cast(qs, src, sc);
-    if (src) osk_q_spell_lands(qs, src, sc, t);
+    osk_q_script_cast(QS(u), arg_of(QS(u), c, 0), self_of(QS(u), c), arg_of(QS(u), c, 1), 0);
     return done(c);
 }
 static int sp_load(OskScriptCall *c, void *u) { act(QS(u), OSK_QDO_PRELOAD_SPELL, 0, self_of(QS(u), c), 1, NULL, 0, NULL); return done(c); }

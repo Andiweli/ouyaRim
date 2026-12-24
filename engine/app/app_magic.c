@@ -16,6 +16,7 @@
 #include "asset/stream.h"
 #include "core/profile.h"
 #include "game/collision.h"
+#include "world/world_prop.h"
 #include "game/player_body.h"
 #include "game/perks.h"
 #include "game/rec_lookup.h"
@@ -1765,10 +1766,15 @@ static u32 script_apply(u32 caster, const OskMagicSpell *s, u32 target, AppMagic
     const AppMagicHitFn on_hit = M.on_hit;
     f32 pos[3] = {0.f, 0.f, 0.f};
     const f32 dir[3] = {0.f, 1.f, 0.f};
-    if (target != 0x14u) osk_actors_position(target, pos, NULL);
+    if (target == 0x14u) memcpy(pos, M.pfeet, 12);
+    else osk_actors_position(target, pos, NULL);
     M.on_hit = hit;
     M.silent = silent;
-    const u32 n = osk_magic_apply_spell_from(&M.m, s, caster == 0x14u ? 0u : caster ? caster : 1u, actor_id(target), 1.f, pos, dir, 1);
+    const u32 by = caster == 0x14u ? 0u : caster ? caster : 1u;
+    u32 n;
+    if (s->delivery == OSK_DELIVERY_SELF && s->cast_type != OSK_CAST_CONCENTRATION && by == actor_id(target)) /* (with those round him it reaches) */
+        n = (u32)osk_magic_thing_cast(&M.m, s, by, pos, dir, 0.f);
+    else n = osk_magic_apply_spell_from(&M.m, s, by, actor_id(target), 1.f, pos, dir, 1);
     M.silent = 0;
     M.on_hit = on_hit;
     return n;
@@ -2741,6 +2747,23 @@ int app_magic_npc_cast(u32 ref, u32 ev, u32 form, const f32 at[3]) {
     }
     return 1;
 }
+/* A script's spell from a thing or a person (Spell.Cast, RemoteCast). */
+#define SCRIPT_HOLD_S 1.f /* how long a person holds a stream that a script has them cast */
+int app_magic_cast_aims(u32 spell) {
+    const OskMagicSpell *s = M.ok && spell ? npc_spell(spell, 0) : NULL;
+    return s && (s->delivery == OSK_DELIVERY_AIMED || s->delivery == OSK_DELIVERY_TARGET_LOCATION) && s->proj.form;
+}
+int app_magic_thing_cast(u32 from, u32 caster, u32 spell, const f32 o[3], const f32 dir[3], int person) {
+    const OskMagicSpell *s = M.ok && spell ? npc_spell(spell, 0) : NULL;
+    if (!s) return 0;
+    if (cast_trace())
+        OSK_LOGI("magic: thing %08x casts %08x \"%s\" from %.0f %.0f %.0f along %.2f %.2f %.2f", (unsigned)from, (unsigned)spell, s->name, (double)o[0],
+                 (double)o[1], (double)o[2], (double)dir[0], (double)dir[1], (double)dir[2]);
+    const int conc = s->cast_type == OSK_CAST_CONCENTRATION;
+    return osk_magic_thing_cast(&M.m, s, conc ? from : caster == 0x14u ? 0u : caster ? caster : from, o, dir, person ? SCRIPT_HOLD_S : 1e9f);
+}
+void app_magic_ref_hand(u32 ref, f32 out[3]) { npc_hand(ref, OSK_MAGIC_HAND_RIGHT, out); }
+void app_magic_thing_stop(u32 ref) { if (M.ok) osk_magic_npc_stop(&M.m, ref, -1); }
 /* A dragon's shout: a few KiB, read once per kind. Its three words are the same spell. */
 static const OskMagicShout *npc_shout(u32 form) {
     static OskMagicShout sh;
@@ -2777,6 +2800,28 @@ static struct {
     const OskMagicSpell *s_hand, *s_stream, *s_body;
     f32 hit_t;
 } s_nart[OSK_MAGIC_MAX_NPC];
+static void npc_art_stream(u32 k, const OskMagicSpell *s, const OskMagicNpcCast *c, const f32 o[3], const f32 d[3], f32 dt) {
+    f32 w[12], at[3];
+    if (!(s->proj.type & OSK_PROJ_BEAM)) {
+        osk_art_frame_at(w, o, d, 1);
+        art_hold_ex(&s_nart[k].stream, &s_nart[k].s_stream, s, s->art_proj, w, &kArtConcLinger);
+    }
+    const f32 range = s->delivery == OSK_DELIVERY_CONTACT ? 192.f : s->proj.range > 0.f ? s->proj.range : 1024.f;
+    if (dt > 0.f) s_nart[k].hit_t -= dt;
+    if (c->stream_len > 1.f && c->stream_len < range - 1.f && s_nart[k].hit_t <= 0.f) {
+        for (int j = 0; j < 3; j++) at[j] = o[j] + d[j] * c->stream_len;
+        s_nart[k].hit_t = 0.15f;
+        art_burst(s->art_impact, at, d, 0.3f, &kArtImpact);
+        if (!c->last_target && M.on_mark) M.on_mark(&s->mark, at, d, 0);
+    }
+}
+static u32 npc_art_slot(u32 ref) {
+    u32 k = 0;
+    while (k < OSK_MAGIC_MAX_NPC && s_nart[k].ref != ref) k++;
+    for (u32 j = 0; k == OSK_MAGIC_MAX_NPC && j < OSK_MAGIC_MAX_NPC; j++) if (!s_nart[j].ref) k = j;
+    if (k < OSK_MAGIC_MAX_NPC) s_nart[k].ref = ref, s_nart[k].seen = 1;
+    return k;
+}
 static void npc_art_frame(f32 dt) {
     for (u32 k = 0; k < OSK_MAGIC_MAX_NPC; k++) s_nart[k].seen = 0;
     for (u32 i = 0; i < NPC_BOOKS; i++) {
@@ -2790,11 +2835,8 @@ static void npc_art_frame(f32 dt) {
         if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > NPC_ART_DIST * NPC_ART_DIST) continue;
         const OskMagicSpell *s = npc_spell(ac.form, (ac.flags & OSK_ASPELL_F_STAFF) != 0);
         if (!s || !(s->art & OSK_MAGIC_ART_ON)) continue;
-        u32 k = 0;
-        while (k < OSK_MAGIC_MAX_NPC && s_nart[k].ref != ref) k++;
-        for (u32 j = 0; k == OSK_MAGIC_MAX_NPC && j < OSK_MAGIC_MAX_NPC; j++) if (!s_nart[j].ref) k = j;
+        const u32 k = npc_art_slot(ref);
         if (k == OSK_MAGIC_MAX_NPC) continue;
-        s_nart[k].ref = ref, s_nart[k].seen = 1;
         f32 w[12];
         npc_aim_dir(ref, o, NULL, d);
         const OskMagicNpcCast *c = ac.phase == OSK_ACAST_HOLD ? osk_magic_npc_get(&M.m, ref, hand) : NULL;
@@ -2809,26 +2851,36 @@ static void npc_art_frame(f32 dt) {
         } else osk_art_frame_at(w, o, d, 1);
         art_hold(&s_nart[k].in_hand, &s_nart[k].s_hand, s, s->art_hand, w);
         }
-        if (c && s->delivery != OSK_DELIVERY_SELF) {
-            if (!(s->proj.type & OSK_PROJ_BEAM)) {
-                osk_art_frame_at(w, o, d, 1);
-                art_hold_ex(&s_nart[k].stream, &s_nart[k].s_stream, s, s->art_proj, w, &kArtConcLinger);
-            }
-            const f32 range = s->delivery == OSK_DELIVERY_CONTACT ? 192.f : s->proj.range > 0.f ? s->proj.range : 1024.f;
-            if (dt > 0.f) s_nart[k].hit_t -= dt;
-            if (c->stream_len > 1.f && c->stream_len < range - 1.f && s_nart[k].hit_t <= 0.f) {
-                for (int j = 0; j < 3; j++) at[j] = o[j] + d[j] * c->stream_len;
-                s_nart[k].hit_t = 0.15f;
-                art_burst(s->art_impact, at, d, 0.3f, &kArtImpact);
-                if (!c->last_target && M.on_mark) M.on_mark(&s->mark, at, d, 0);
-            }
-        } else art_release(&s_nart[k].stream);
+        if (c && s->delivery != OSK_DELIVERY_SELF) npc_art_stream(k, s, c, o, d, dt);
+        else art_release(&s_nart[k].stream);
         if (c && s->delivery == OSK_DELIVERY_SELF && s->art_hit && osk_actors_position(ref, at, &h)) {
             const f32 fwd[3] = {sinf(h), cosf(h), 0.f};
             at[2] += 72.f;
             osk_art_frame_at(w, at, fwd, 1);
             art_hold_ex(&s_nart[k].body, &s_nart[k].s_body, s, s->art_hit, w, &kArtConcLinger);
         } else art_release(&s_nart[k].body);
+    }
+    for (u32 i = 0; i < OSK_MAGIC_MAX_NPC; i++) { /* a trap's flames */
+        const OskMagicNpcCast *c = &M.m.npc[i];
+        const OskMagicSpell *s = c->spell;
+        if (!c->live || !c->thing || !s || !(s->art & OSK_MAGIC_ART_ON) || s->delivery == OSK_DELIVERY_SELF) continue;
+        const f32 v[3] = {c->origin[0] - M.pfeet[0], c->origin[1] - M.pfeet[1], c->origin[2] - M.pfeet[2]};
+        if (v[0] * v[0] + v[1] * v[1] + v[2] * v[2] > NPC_ART_DIST * NPC_ART_DIST) continue;
+        const u32 k = npc_art_slot(c->caster);
+        if (k < OSK_MAGIC_MAX_NPC) npc_art_stream(k, s, c, c->origin, c->dir, dt);
+    }
+    for (u32 i = 0; i < OSK_MAGIC_NPC_FLASH; i++) { /* a bolt let go since the last frame: where it struck */
+        const OskMagicSpell *s = M.m.npc_flash[i].spell;
+        if (!s) continue;
+        M.m.npc_flash[i].spell = NULL;
+        if (!M.m.npc_flash[i].struck) continue;
+        f32 at[3];
+        const f32 *d = M.m.npc_flash[i].dir;
+        for (int j = 0; j < 3; j++) at[j] = M.m.npc_flash[i].origin[j] + d[j] * M.m.npc_flash[i].len;
+        if (M.on_explosion) M.on_explosion(s->expl, at);
+        if (osk_art_has(s->art_expl)) art_burst(s->art_expl, at, d, 0.6f, &kArtBurst);
+        art_burst(s->art_impact, at, d, 0.4f, &kArtImpact);
+        if (M.m.npc_flash[i].struck == 3 && M.on_mark) M.on_mark(&s->mark, at, d, 0);
     }
     for (u32 k = 0; k < OSK_MAGIC_MAX_NPC; k++) {
         if (!s_nart[k].ref || s_nart[k].seen) continue;
@@ -2841,6 +2893,14 @@ static void npc_art_frame(f32 dt) {
 static void npc_magic_frame(f32 dt) {
     for (int i = 0; i < NPC_SPELL_CACHE; i++)
         if (s_nsp[i].form) s_nsp[i].idle += dt;
+    for (u32 k = 0; k < OSK_MAGIC_MAX_NPC; k++) { /* a trap's flames burn on while its place is loaded */
+        const OskMagicNpcCast *c = &M.m.npc[k];
+        if (!c->live || !c->thing) continue;
+        f32 m[12];
+        if (!osk_world_ref_matrix(c->caster, m) && !osk_actors_position(c->caster, m, NULL)) { osk_magic_npc_stop(&M.m, c->caster, c->hand); continue; }
+        for (int i = 0; i < NPC_SPELL_CACHE; i++)
+            if (&s_nsp[i].s == c->spell) s_nsp[i].idle = 0.f;
+    }
     for (u32 k = 0; k < OSK_MAGIC_MAX_NPC; k++) {
         if (!s_held[k].ref) continue;
         const u32 ref = s_held[k].ref;

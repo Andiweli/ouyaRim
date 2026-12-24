@@ -239,6 +239,12 @@ u32 app_magic_dispel(u32 ref, u32 spell);
  * the caller does. hit: what the app makes of it, in place of AppMagicInit.on_hit. Conjurations are left out (the quest
  * system makes those). Returns the number of effects applied. */
 u32 app_magic_script_cast(u32 caster, u32 spell, u32 target, AppMagicHitFn hit);
+/* The same as it really goes: `spell` leaves `from` (a trap, a marker, a person) at o along dir and strikes what is in its way,
+ * and what it does is told as any cast is. aims: 1 = it is one that flies. A stream lasts until app_magic_thing_stop. */
+int app_magic_cast_aims(u32 spell);
+int app_magic_thing_cast(u32 from, u32 caster, u32 spell, const f32 o[3], const f32 dir[3], int person);
+void app_magic_thing_stop(u32 ref);
+void app_magic_ref_hand(u32 ref, f32 out[3]); /* where a person's spell leaves */
 /* The same for a spell that comes of a blow or a perk: nobody else tells the quests, so its effects' scripts start here. */
 u32 app_magic_spell_reaches(u32 caster, u32 spell, u32 target, AppMagicHitFn hit);
 /* What an enchanted weapon (ENCH) does to whom it strikes, on top of the blow; caster and hit as above. */

@@ -43,7 +43,7 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
     q->grass_radius = 1280.f;
     q->grass_density = 1.f;
     q->grass_far_density = 0.35f;
-    q->grass_max_tris = 12000;
+    q->grass_max_tris = 60000;
     q->actor_far_cull_px = 25.f;
     q->actor_spawn_radius = 6000.f;
     q->drawdist_mult = 1.f;
@@ -78,7 +78,7 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
         q->lod_switch_cells[2] = 32.f;
         q->mesh_lod_px = 3.0f;
         q->nm_lod_px = 32.f;    /* HARDWARE matrix 5d2bc9a nm_lod_32: -0.16...-0.45 ms */
-        q->grass_max_tris = 9000;
+        q->grass_max_tris = 60000;
         q->gov_budget_ms = 25.f;
         q->gov_base_ms = 7.2f;  /* native resolution: same base as m1 */
         q->ptc_max = 1536;      /* T-PARTICLES: ~0.5-1.0 ms PREDICTED */
@@ -114,7 +114,7 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
         q->min_screen_px = 1.9f;        /* 1.26x smaller/farther objects drawn (down from 2.4 px) */
         q->z_far = 262144.f;            /* 2.0x far clip plane so distant mountain peaks never clip */
         q->grass_radius = 864.f;        /* +12.5% farther grass reach (up from 768 u) */
-        q->grass_max_tris = 3300;       /* +10% grass density cap (up from 3000) */
+        q->grass_max_tris = 60000;      /* Skyrim's own plants: never thinned to a number */
         q->actor_far_cull_px = 18.f;    /* 1.39x farther visible NPCs/creatures (down from 25 px) */
         q->actor_spawn_radius = 7500.f; /* +25% farther NPC/wildlife spawn radius (up from 6000 u) */
         q->point_lights_max = 2;        /* framewide cap; per-draw light_sets give up to 4 lights indoors */
@@ -166,6 +166,7 @@ static int apply_kv(OskQuality *q, const char *k, const char *v) {
     if (!strcmp(k, "fade_items")) { q->fade_items_rel = f; return 1; }
     if (!strcmp(k, "grass")) { q->grass_radius = f; return 1; }
     if (!strcmp(k, "grass_density")) { q->grass_density = f; return 1; }
+    if (!strcmp(k, "grass_far")) { q->grass_far_density = f; return 1; }
     if (!strcmp(k, "grass_tris")) { q->grass_max_tris = u; return 1; }
     if (!strcmp(k, "pl")) { q->point_lights_max = u > 4 ? 4 : u; return 1; }
     if (!strcmp(k, "meshlod")) { q->mesh_lod_px = f; return 1; }

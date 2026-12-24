@@ -1,0 +1,6 @@
+/* glow_v.cg - the part of the screen glow_f fills. */
+void main(float2 aPos, float2 aUV, out float4 vPosition : POSITION, out float2 vUV : TEXCOORD0)
+{
+    vPosition = float4(aPos, 0.5, 1.0);
+    vUV = aUV;
+}

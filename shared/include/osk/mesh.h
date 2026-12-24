@@ -114,6 +114,8 @@ enum {
     OSK_MAT_AT_SOLID = 1u << 27,        /* RUNTIME HINT, never stored by the converter: set by the residency layer on an
                                            OSK_MAT_ALPHA_TEST material listed in atsolid.osk (osk/atsolid.h, T-ALPHA):
                                            its alpha test never discards, so the renderer may draw it opaque */
+    OSK_MAT_NO_ZTEST = 1u << 30,        /* RUNTIME HINT, never stored by the converter: drawn through everything (an EFSH whose
+                                           particles ask for the depth function "always": whom Detect Life shows) */
     OSK_MAT_LAYER_PARALLAX = 1u << 29   /* [v1.11] LIT_NM, Skyrim's multi-layer parallax (shader type 11: ice cave walls,
                                            glaciers, frozen ground, Windhelm / Riften windows). glow_key = the inner
                                            layer texture (slot 6), env_scale = inner thickness, sky_object = refraction

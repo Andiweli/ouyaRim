@@ -160,18 +160,12 @@ OSK_STATIC_ASSERT(sizeof(OskWaterHeader) == 64, "OskWaterHeader size");
  *   - OskGrassCell.set[q][slot]: for terrain quadrant q (OskTerrainHeader quad order) and layer slot (0 = base
  *     texture, 1..4 = layer_keys[1..4] = the terrain weight channels of that quadrant), the OskGrassSet (LTEX grass
  *     list) of the LTEX painted in that slot, 0xFFFF = none;
- *   - per point of a grid around the camera (spacing S, radius R): layer weights w (terrain weights; base = 1 - sum);
- *     ONE uniform roll u per point walks the candidates (slots in order, the set's types in order) accumulating
- *     p = w * t.density / 100 * k and picks the first type with u < sum, so at most one instance per point;
- *     k = 1 keeps Skyrim's per-point probability (sparser than Skyrim when S > 20: budget mode), k =
- *     (S / OSK_GRASS_SKYRIM_SPACING)^2 approximates Skyrim's instance count (density-matched mode). Reject by slope
- *     (min/max_slope vs. the terrain normal's angle from vertical, degrees)
- *     and by water (units_from_water / water_mode vs. the cell water height), jitter by position_range, random
- *     scale 1 +- height_range (uniform when flag UNIFORM_SCALE), random z rotation, tint by color_range, tilt to the
- *     terrain normal when FIT_TO_SLOPE; random numbers from OskGrassCell.seed (osk_fnv1a64 of {world, gx, gy}) and the
- *     point's integer coordinates within the cell, so grass is stable while the camera moves. The reference
- *     implementation is tools/oskview (draw_grass). Density semantics (percent per 20-unit candidate point) are an
- *     assumption, not verified against the game.
+ *   - Skyrim's planting rule (read from TESV.exe, written out at expand() in engine/grass/grass.c): blocks of 256 units,
+ *     each texture present in a block sows its first three types, each type on its own grid (as many points a side as
+ *     position_range goes into 256, at most 12) with density percent as the chance; slope and water limits, height_range,
+ *     color_range times the land's own colour, tilt to the terrain normal when FIT_TO_SLOPE; random numbers from
+ *     OskGrassCell.seed and the point, so grass is stable while the camera moves. tools/oskview (draw_grass) still draws the
+ *     old approximation: one roll per 64-unit point.
  * Budget guidance for Vita and the measured density statistics: tools/oskc/B6_FORMAT_NOTES.md (recommended_* below).
  * Layers the terrain converter dropped (more than 4 per quadrant) lose their grass; a quadrant whose dropped layer
  * carried grass is counted in the converter report.

@@ -75,6 +75,8 @@ typedef struct OskQuestTables {
     const void *actor_owner;  /* 'RSUB' of ACHR: XOWN, whose animal it is (optional) */
     const void *horse_marker; /* 'FSUB' of LCTN: NAM0, where the player's horse waits there (optional) */
     const void *clas; /* classes (records.osk 'CLAS', optional): stats by level, quest_level.c */
+    const void *czon; /* cells' and worlds' encounter zones (records.osk 'CZON', format 18, optional) */
+    const void *eczn; /* encounter zones ('ECZN', optional) */
     const void *alvl; /* encounter zones and level modifiers of placed actors (records.osk 'ALVL', format 9, optional) */
 } OskQuestTables;
 
@@ -105,7 +107,9 @@ typedef struct OskQuestHooks {
     /* ImageSpaceModifier natives: op 1 Apply (value = strength), 2 Remove, 3 PopTo (form -> other at strength value),
      * 4 ApplyCrossFade, 5 RemoveCrossFade (value = seconds; RemoveCrossFade is global: form 0) */
     void (*imagespace)(void *user, int op, u32 imod_form, u32 other, f32 value);
-    void (*weather)(void *user, u32 weather_form, int mode);     /* 1 force active, 2 set active, 0 release */
+#define OSK_QWEATHER_OVERRIDE 4 /* abOverride */
+#define OSK_QWEATHER_FAST 8     /* abAccelerate */
+    void (*weather)(void *user, u32 weather_form, int mode);     /* 1 force active, 2 set active (| OSK_QWEATHER_*), 0 release */
     void (*camera_shake)(void *user, f32 strength, f32 seconds);
     void (*visual)(void *user, u32 effect, u32 ref, f32 seconds); /* VisualEffect.Play on ref; seconds < 0 until stopped, 0 Stop */
     void (*player_moved)(void *user, const f32 pos[3], f32 rot_z, u32 world, u32 cell); /* MoveTo on the player */
@@ -433,6 +437,17 @@ void osk_quest_ref_set_disabled(OskQuestSys *qs, u32 ref, int disabled);
 void osk_quest_ref_set_lock_level(OskQuestSys *qs, u32 ref, s32 level);
 void osk_quest_ref_set_scale(OskQuestSys *qs, u32 ref, f32 scale);
 int osk_quest_ref_resurrect(OskQuestSys *qs, u32 ref);
+/* Places that are as new again, cleared dungeons (quest_reset.c). Hours after which the things of a cell come back (world 0
+ * = an interior), and somebody who died; 0 = never. *zone: the cell's encounter zone. */
+f32 osk_quest_cell_reset_hours(const OskQuestSys *qs, u32 cell, u32 world, s32 gx, s32 gy, u32 *zone);
+f32 osk_quest_actor_respawn_hours(const OskQuestSys *qs, u32 ref);
+void osk_quest_actor_respawned(OskQuestSys *qs, u32 ref); /* another one stands there */
+void osk_quest_ref_relock(OskQuestSys *qs, u32 ref);
+int osk_quest_ref_placed_again(OskQuestSys *qs, u32 ref); /* a thing that was taken; 0 = that one does not come back */
+int osk_quest_ref_lock_moved(const OskQuestSys *qs, u32 ref); /* unlocked, locked or broken since it was placed */
+int osk_quest_location_cleared(const OskQuestSys *qs, u32 location, int ever); /* ever: it was once */
+int osk_quest_location_clearable(const OskQuestSys *qs, u32 location);         /* the map says so when it is */
+int osk_quest_location_shows_cleared(const OskQuestSys *qs, u32 loc); /* on the map: it can be, and was once */
 /* A door that swings: 1 it stands open, 0 shut. The generation changes when a script or somebody moves one. */
 int osk_quest_door_open(const OskQuestSys *qs, u32 ref);
 void osk_quest_door_set_open(OskQuestSys *qs, u32 ref, int open);
@@ -549,6 +564,8 @@ typedef struct OskQuestItemFns {
     /* issue #29 (appended, optional): what the levelled list gives `count` times at the player's level, in form[] / n[].
      * Returns how many (0: nothing this time), -1 = not a levelled list */
     int (*roll)(void *user, u32 list, s32 count, u32 *form, s32 *n, u32 cap);
+    /* (appended, optional) what a placed stand-in for a thing from a levelled list turned out to be, 0 = none, or not yet */
+    u32 (*stands_for)(void *user, u32 ref);
 } OskQuestItemFns;
 void osk_quest_sys_set_item_fns(OskQuestSys *qs, const OskQuestItemFns *fns);
 /* T-SKILLS: actor values the game owns (the player's skills and character level, engine/game/skills.h via the app).
@@ -745,6 +762,8 @@ u32 osk_quest_script_worn(const OskQuestSys *qs, u32 ref, u32 *item, u32 cap);
 u32 osk_quest_dependent_refs(const OskQuestSys *qs, u32 ref, u32 *out, u32 cap); /* AddDependentAnimatedObjectReference */
 /* Pending Game.RequestSave (1) / RequestAutoSave (2): returned once, 0 none. */
 int osk_quest_take_save_request(OskQuestSys *qs);
+/* The level a placement's levelled list is rolled for: its zone's (kept until it resets), else the player's, by its modifier. */
+u32 osk_quest_encounter_level(OskQuestSys *qs, u32 ref);
 /* Leveled*.AddForm: the i-th entry scripts added to a levelled list; returns how many there are. */
 u32 osk_quest_leveled_added(const OskQuestSys *qs, u32 list, u32 i, u32 *form, s32 *level, s32 *count);
 u32 osk_quest_ingredient_known(const OskQuestSys *qs, u32 ingr); /* Ingredient.Learn*: bit i = effect i */

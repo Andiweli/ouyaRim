@@ -410,11 +410,12 @@ static void test_transition(OskEnv &e) {
     CHECK(s.transition == 0.0f && s.rain == 0.0f);
     CHECK(s.weather_form_id == ID_RAIN && s.previous_weather_form_id == ID_CLEAR);
     CHECK_NEAR(s.colors[OSK_WC_SKY_UPPER][0], a.colors[OSK_WC_SKY_UPPER][0], 1e-5);
-    // trans_delta 255 -> 12 per game hour
-    osk_env_update(&e, 0.25f / 6.f, &s);
+    // trans_delta 255 -> a quarter of a game hour
+    osk_env_update(&e, 0.125f, &s);
     CHECK_NEAR(s.transition, 0.5, 1e-5);
     osk_env_set_time(&e, 12.0f, 1);
     osk_env_evaluate(&e, &s);
+    e.since = 36.0 - 0.125;
     CHECK_NEAR(s.colors[OSK_WC_SKY_UPPER][0], 0.5 * (a.colors[OSK_WC_SKY_UPPER][0] + b.colors[OSK_WC_SKY_UPPER][0]), 1e-5);
     CHECK_NEAR(s.fog_far, 7000, 0.1);
     CHECK_NEAR(s.rain, 0.0, 0.01); // incoming precipitation starts at 128/255
@@ -440,7 +441,7 @@ static void test_transition(OskEnv &e) {
         }
         CHECK(seen == (n >= 32 ? 0xFFFFFFFFu : (1u << n) - 1u) && in > 0 && out > 0);
     }
-    osk_env_update(&e, 0.125f / 6.f, &s);
+    osk_env_update(&e, 0.0625f, &s);
     CHECK(s.rain > 0.3f && s.rain < 0.7f);
     osk_env_update(&e, 1.0f, &s);
     CHECK(s.transition == 1.0f && s.rain == 1.0f && s.snow == 0.0f);
@@ -463,6 +464,43 @@ static void test_transition(OskEnv &e) {
     // cloud scroll advanced along x only, wrapped
     for (u32 i = 0; i < s.cloud_count; i++)
         if (s.clouds[i].layer == 0) CHECK(s.clouds[i].scroll[0] > 0 && s.clouds[i].scroll[0] < 1 && s.clouds[i].scroll[1] == 0);
+    osk_env_release_weather(&e);
+    osk_env_set_timescale(&e, 30.0f);
+}
+
+// Weather.SetActive / ForceActive / ReleaseOverride (TESV.exe 0x5923b0, 0x591a80, 0x918080)
+static void test_scripts(OskEnv &e) {
+    osk_env_set_timescale(&e, 3600.0f);
+    osk_env_set_position(&e, 500, 500);
+    osk_env_set_time(&e, 0, 0);
+    CHECK(osk_env_set_exterior(&e, ID_WORLD) == OSK_OK);
+    OskEnvState s;
+    for (int i = 0; i < 4; i++) osk_env_update(&e, 0.3f, &s);
+    const u32 was = s.weather_form_id; // rain or snow
+    CHECK(was == ID_RAIN || was == ID_SNOW);
+    // the magic storm: two in one frame, the override wins, the other is never seen
+    CHECK(osk_env_set_active(&e, was == ID_RAIN ? ID_SNOW : ID_RAIN, 0, 0, 1) == OSK_OK);
+    CHECK(osk_env_set_active(&e, ID_CLEAR, 0, 1, 1) == OSK_OK);
+    osk_env_update(&e, 0.0f, &s);
+    CHECK(s.weather_form_id == ID_CLEAR && s.previous_weather_form_id == was && s.transition == 0.0f);
+    osk_env_update(&e, 0.001f, &s);
+    const f32 slow = s.transition;
+    CHECK(slow > 0.0f && slow < 1.0f);
+    // asked again while it runs: 17 times as fast from there
+    CHECK(osk_env_set_active(&e, ID_CLEAR, 0, 1, 1) == OSK_OK);
+    osk_env_update(&e, 0.001f, &s);
+    CHECK_NEAR(s.transition, slow + 17.0 * slow, 1e-3);
+    for (int i = 0; i < 10; i++) osk_env_update(&e, 0.5f, &s);
+    CHECK(s.weather_form_id == ID_CLEAR && s.transition == 1.0f);
+    osk_env_release_weather(&e);
+    osk_env_update(&e, 0.0f, &s);
+    CHECK(e.override_w == OSK_ENV_NONE && e.region == OSK_ENV_NONE); // the weather of the place has no say until the player goes on
+    // an override lasts no longer than any weather
+    CHECK(osk_env_set_active(&e, ID_CLEAR, 1, 1, 0) == OSK_OK);
+    osk_env_update(&e, 1.0f, &s);
+    CHECK(s.weather_form_id == ID_CLEAR && s.transition == 1.0f);
+    for (int i = 0; i < 25; i++) osk_env_update(&e, 1.0f, &s);
+    CHECK(e.override_w == OSK_ENV_NONE);
     osk_env_release_weather(&e);
     osk_env_set_timescale(&e, 30.0f);
 }
@@ -516,7 +554,7 @@ static void test_selection(const Payload &p) {
     }
     CHECK(same_ab && diff_ac);
     CHECK(rain + snow == 4000);
-    CHECK(rain > 800 && rain < 1200);
+    CHECK(rain > 1200 && rain < 2000); // (25 of 100, but a roll goes on until it is another one)
 
     // leaving the region falls back to the climate list, with a transition
     OskEnvState s;
@@ -525,6 +563,8 @@ static void test_selection(const Payload &p) {
     for (int i = 0; i < 4; i++) osk_env_update(&a, 6.0f, &s);
     CHECK(s.weather_form_id == ID_CLEAR);
     // a child worldspace uses the parent's regions
+    osk_env_update(&b, 0.3f, &s);
+    osk_env_update(&b, 0.3f, &s);
     osk_env_set_position(&b, 500, 500);
     CHECK(osk_env_set_exterior(&b, ID_CITY) == OSK_OK);
     osk_env_evaluate(&b, &s);
@@ -647,6 +687,7 @@ int main() {
     test_ambient_and_grade(e);
     test_hdr_light(e);
     test_transition(e);
+    test_scripts(e);
     test_selection(p);
     test_moons(e);
     test_interior(e);

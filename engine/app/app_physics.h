@@ -29,6 +29,8 @@ void app_phys_reset(void);  /* new game / load: every moved ref back to its plac
  * Load after app_phys_reset; what was falling when the save was made falls on once the player is near it. */
 void app_phys_save(struct OskSaveWriter *w);
 void app_phys_load(const struct OskSaveImage *img);
+int app_phys_was_moved(u32 ref);
+void app_phys_put_back(u32 ref); /* its cell is not attached: where it was placed */
 void app_phys_cell_event(int event, const struct OskWorldCell *c);
 
 /* A character for this frame: feet, capsule, velocity (units/s). Up to 16; cleared by app_phys_frame. */

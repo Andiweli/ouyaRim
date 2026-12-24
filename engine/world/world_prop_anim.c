@@ -308,6 +308,7 @@ int osk_world_prop_play(u32 ref_id, const char *anim, const char *wait_event, f3
     Prop *p = prop_get(ref_id);
     const OskCellRef *r = p ? prop_ref(p) : NULL;
     if (!r) return OSK_PROP_PLAY_NONE;
+    if (p->seq && p->seq->flags & OSK_PROP_SEQ_LAST) return OSK_PROP_PLAY_NONE;
     if (p->playing && p->looping && name_same(anim, "stop") && !osk_prop_anim_find(p->clip, anim)) { /* what turns on stands where it has got to */
         p->playing = p->looping = 0;
         p->dur = p->t > 1e-3f ? p->t : 1e-3f;
@@ -756,6 +757,12 @@ int osk_world_ref_matrix(u32 ref_id, f32 out[12]) {
     if (w_script_moved(ref_id, pos, rot)) w_euler_matrix(pos, rot, r->scale > 0.f ? r->scale : 1.f, out);
     else memcpy(out, r->world, sizeof r->world);
     return 1;
+}
+u64 osk_world_ref_model(u32 ref_id) {
+    u32 cell, ref;
+    if (!ref_id || !w_ref_find(ref_id, &cell, &ref)) return 0;
+    const OskWorldCell *c = osk_world_cell(cell);
+    return c->refs[ref].mesh_index < c->mesh_count ? c->mesh_keys[c->refs[ref].mesh_index] : 0;
 }
 static const Prop *prop_at(u32 cell, u32 ref) {
     for (u32 i = 0; i < P.n; i++)
