@@ -357,7 +357,8 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             else {
                 const f32 t = fmodf(SC.waited, 1.f);
                 const OskActorState him = living_body(F->player_pos);
-                if (him.ref_id && t < dt) {
+                const f32 far = him.ref_id ? hypotf(F->player_pos[0] - him.pos[0], F->player_pos[1] - him.pos[1]) : 0.f;
+                if (him.ref_id && t < dt && far > 125.f) {
                     const f32 w = atan2f(F->player_pos[0] - him.pos[0], F->player_pos[1] - him.pos[1]);
                     osk_app_teleport((f32[3]){him.pos[0] + sinf(w) * 95.f, him.pos[1] + cosf(w) * 95.f, him.pos[2] + 10.f}, w + 3.14159265f);
                 } else if (him.ref_id && t < 0.4f) osk_app_test_aim((f32[3]){him.pos[0], him.pos[1], him.pos[2] + 60.f});

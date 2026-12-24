@@ -222,11 +222,11 @@ static int km_case(u32 i, KmCase *k) {
 static int km_free(void) { /* the player could be in one */
     return CB.ok && CB.pc.weapon_drawn && !CB.pc.dead && !CB.pc.ranged && !CB.pc.def.blocking && !A.player.swimming && !s_mount.active && !sit_busy() && !s_sit.active && !beast_on() &&
            !QG.riding && !QG.on_block && !QG.ai_driven && !QG.controls && !osk_dialogue_active() && A.camera.mode != OSK_CAMERA_FREE && DR.phase == OSK_APP_TRANSITION_NONE &&
-           CB.pc.action != OSK_BODY_ACT_STAGGER && !osk_body_act_down(CB.pc.action);
+           !osk_body_act_down(CB.pc.action);
 }
 /* A few times a second: is there somebody who will die of the next blow, and by which move? Its clips are read ahead. */
 static void km_look(f32 dt) {
-    if (KM.plays || (KM.wait -= dt) > 0.f) return;
+    if (KM.plays || (KM.wait -= dt) > 0.f || CB.pc.action == OSK_BODY_ACT_STAGGER) return; /* (staggered: what was chosen stays so) */
     KM.wait = 0.1f;
     int best = -1;
     f32 bd = 1e9f;

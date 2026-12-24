@@ -1999,3 +1999,18 @@ the same spot.
 - **A talk ends when the other is no longer where the player is** (box or subtitle stayed for good after `go`, a load door, a scene that moves people).
 - Vampires: "Feed" on a sleeper is the perk VampireFeed's own choice (box "What would you like to do?"); Vita script t_bed shows it.
 - scripts/check_reload.py: roadside encounters begin by chance and are left out of the comparison (68 of 68 same).
+
+## 1.1: finishing moves (lead/1.1-finish, 2026-12-24)
+
+- `killmoves.osk` (stage `killmoves` of convert_all.py, format 1, 5.4 MB): the player's half of the paired animations as `meshes/actors/character/animations/killmoves/<name>.hkx`, the victim's
+  as `meshes/actors/<folder>/animations/killmoves/2_<name>.hkx`. The victim's clip has ONE root key: where it stands seen from the attacker (x right, y ahead, z, yaw). The cameras of the CAMS
+  records are in it under `anim/killcam.bin`. Without the file blows end as before.
+- engine/app/app_killmove.inc.h: `km_look` (every 0.1 s: the nearest one who would die of the next normal blow; the move is chosen by the IDLE records' conditions and both clips are read ahead; a stagger
+  keeps the choice), `km_begin` (when the right hand's normal blow starts: within reach, 35 units of height, a floor for him, sight, last enemy), `km_frame`, `km_kill` (the normal blow kills, so perks, skill,
+  quests and crime work as ever), `km_camera` (the CPTH tree PairedKillTest: which path by the free room; the shots' slow motion runs the whole game slower).
+- The player takes no damage meanwhile (`spared`), input does nothing, the HUD is hidden, the view goes back to first person at the end.
+- Test aids of app scripts: `finish NAME|- [CAMERA]` (the next move, the path 0..14), `strike` (goes up to the nearest living one until a move begins). A script's `shot` works in osk-sim with OSK_SHOT_DIR.
+- Checked: all 76 moves in the simulator, bandits, draugr, wolves, bear, giant, Falmer on the Vita (60 fps; 52 to 58 for about 2 s when bushes stand right before the lens). Scenario 30.
+- Not made: enemies' moves on the player and on each other, the 1st-person camera of 35% of them (these take another path), werewolf and dragon moves, the arrow camera.
+- Found on the way: a talk now ends when the speaker dies or attacks the player (it stayed open and held the controls); a severed head keeps its eyes, brows and hairline (look_sub 3, not 2).
+- In first person the hands on a weapon held still are below the picture's edge, as in the original (compared 2026-12-24).
