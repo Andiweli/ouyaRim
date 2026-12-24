@@ -787,7 +787,7 @@ static int sp_small(OskQuestSys *qs, u32 q, OskSideGoal *g) {
         kAsk[] = {0x2C05Eu, 0x61822u, 0x61374u, 0x2D894u, 0x60965u, 0x1CCFEu, 0x618C9u}; /* "Do you have any bedlam jobs?" ... */
     int great = 0;
     for (u32 i = 0; i < OSK_ARRAY_COUNT(kGreat); i++) great |= q == kGreat[i];
-    if (!great || SP.wq != SP.tq || osk_quest_is_running(qs, q) || osk_q_quest_ran(qs, q) || g_small.n >= 120u) return 0;
+    if (!great || SP.wq != SP.tq || osk_quest_is_running(qs, q) || osk_q_quest_ran(qs, q) || g_small.n >= 240u) return 0;
     for (u32 i = 0; i < OSK_ARRAY_COUNT(kGreat); i++) /* (another town's came first) */
         if (kGreat[i] != q && osk_quest_is_running(qs, kGreat[i]) && sp_shown(qs, kGreat[i]) && !sp_over(qs, kGreat[i])) {
             OSK_LOGI("side: %s: first %s", osk_quest_edid(qs, q), osk_quest_edid(qs, kGreat[i]));
