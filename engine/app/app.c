@@ -5246,7 +5246,7 @@ static void cb_out_of_health(OskCombatant *c) { /* not by a blow: a script, a tr
     if (c->av.cur[0] > 0.f || (c->flags & OSK_CBT_F_DEAD) || osk_actors_is_dead(c->ref_id)) return;
     OskQuestSys *qs = osk_quest_app_sys();
     cb_essential(c);
-    if (qs && (c->flags & OSK_CBT_F_ESSENTIAL)) {
+    if (qs && (c->flags & (OSK_CBT_F_ESSENTIAL | OSK_CBT_F_PROTECTED))) { /* (protected: not by the player's hand) */
         c->av.cur[0] = c->av.base[0] * 0.35f;
         app_bleedout(qs, c->ref_id);
         return;
@@ -6040,9 +6040,9 @@ static OskHit cb_npc_blow(const OskCombatant *c, f32 mass, int at_player) {
     h.power = kind == OSK_ATTACK_POWER, h.power_mult = 1.f;
     return h;
 }
-static void cb_dies_of_reflection(OskCombatant *c) { /* actor value ReflectDamage, Reflect Blows */
+static void cb_dies_of_reflection(OskCombatant *c, int players) { /* actor value ReflectDamage, Reflect Blows */
     if (c->av.cur[0] > 0.f || c->flags & OSK_CBT_F_DEAD) return;
-    if (c->flags & OSK_CBT_F_ESSENTIAL) { c->av.cur[0] = 1.f; return; }
+    if (c->flags & OSK_CBT_F_ESSENTIAL || (c->flags & OSK_CBT_F_PROTECTED && !players)) { c->av.cur[0] = 1.f; return; }
     c->flags |= OSK_CBT_F_DEAD;
     osk_actors_command(c->ref_id, OSK_ACTOR_CMD_DIE);
 }
@@ -6128,7 +6128,7 @@ static void cb_npc_strikes(OskCombatant *c, OskCombatant *t) {
     if (!r.killed && cb_npc_edge(c, t->ref_id, &r)) r.killed = 1;
     if (r.reflected && r.reflect_damage > 0.f) {
         c->av.cur[0] = fmaxf(0.f, c->av.cur[0] - r.reflect_damage);
-        cb_dies_of_reflection(c);
+        cb_dies_of_reflection(c, 0);
         if (c->flags & OSK_CBT_F_DEAD) quest_on_kill(c->ref_id, t->ref_id);
     }
     int killed = r.killed;
@@ -6309,7 +6309,7 @@ static void cb_npc_strikes_player(OskCombatant *c, const f32 p[3]) {
     if (!r.killed) (void)cb_npc_edge(c, 0x14u, &r); /* (his death: osk_pcombat_step sees it) */
     if (r.reflected && r.reflect_damage > 0.f && !(c->flags & OSK_CBT_F_DEAD)) {
         c->av.cur[0] = fmaxf(0.f, c->av.cur[0] - r.reflect_damage);
-        cb_dies_of_reflection(c);
+        cb_dies_of_reflection(c, 1);
         if (c->flags & OSK_CBT_F_DEAD) quest_on_kill(c->ref_id, 0x14u);
     }
     { /* OnHit on the player and what quests hold them as */

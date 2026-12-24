@@ -225,7 +225,7 @@ static int sp_does(u32 how, u32 ref, u32 item) { /* what the replay's player wou
 }
 static void sp_result(OskQuestSys *qs, const OskSideGoal *g, int ok) {
     if (g->how == OSK_SIDE_TALK && !ok) sp_talked_out(g->ref);
-    if (g->how == OSK_SIDE_USE && ok) side_puzzle_used(g->ref);
+    if ((g->how == OSK_SIDE_USE && ok) || g->how == OSK_SIDE_TAKE) side_puzzle_used(g->ref);
     /* used, and it wants something he has not got (Calcelmo's stone: paper and charcoal, TG06 40): he gets it and comes back */
     if (g->how == OSK_SIDE_USE && ok && bot_cast_ok(0xAC0000u ^ g->ref, 1) && bot_shop(qs, g->ref))
         for (u32 t = 0; t < g_bot.ntried; t++) if (g_bot.tried[t] == g->ref) g_bot.tried[t] = 0;
@@ -746,6 +746,7 @@ static int sp_job_draw(OskQuestSys *qs, u32 q, OskSideGoal *g) {
     OskScriptValue v = {0};
     if (!sp_companions_job(qs, q)) return 0;
     /* Aela's against the Silver Hand: the one she has now, then the next */
+    if (q == 0x25252u && !sp_shown(qs, q) && osk_quest_get_stage(qs, 0x1CEF5u) > 0) return 0; /* (two others were hers to give, and the story goes on: another game) */
     if (SP.wq == SP.tq && !sp_shown(qs, q) && (q == 0x25252u || q == 0x9D6FCu || q == 0x9D700u) && osk_script_form_get_var(qs->vm, 0x4B2D9u, 0, osk_script_name(qs->vm, "::AelaCurrentQuest_var"), &v) == OSK_OK) {
         const u32 o = v.type == OSK_SCR_T_OBJECT ? v.v.u : 0;
         if (o == q || o == 0x25252u || o == 0x9D6FCu || o == 0x9D700u) {

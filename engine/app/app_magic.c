@@ -385,7 +385,7 @@ static int h_target(void *user, u32 id, OskMagicTargetInfo *out) {
     const f32 *r = npc_resist(id);
     if (r) memcpy(out->resist, r, sizeof out->resist);
     out->dead = (c->flags & OSK_CBT_F_DEAD) != 0;
-    out->essential = (c->flags & OSK_CBT_F_ESSENTIAL) != 0;
+    out->essential = c->flags & OSK_CBT_F_ESSENTIAL ? 1 : c->flags & OSK_CBT_F_PROTECTED ? 2 : 0;
     const int ri = rc_find(id);
     if (ri >= 0) out->type_flags = M.rc[ri].type;
     if (M.actor_flags) out->type_flags |= (u8)M.actor_flags(id);
