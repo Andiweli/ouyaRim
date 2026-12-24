@@ -910,6 +910,7 @@ u64 osk_quest_sys_update(OskQuestSys *qs, f32 dt, u32 budget_us) {
     if (qs->sleep_stop && !--qs->sleep_stop) osk_quest_sleep_event(qs, 0, 0.f, 0.f);
     osk_quest_scenes_update(qs, dt);
     u64 t1 = osk_time_us();
+    qs->reserves = 1;
     qs->start_left_us = (s32)qs->cfg.start_slice_us; /* T-QSPIKE: start work allowed in this update period */
     osk_q_start_jobs_run(qs);
     u64 t2 = osk_time_us();
@@ -1003,7 +1004,7 @@ static u32 lctn_ref_of_type(OskQuestSys *qs, u32 loc, const OskRecQust *q, const
         int used = 0;
         for (u32 k = 0; !used && k < q->aliases.count && !(al->flags & OSK_QALIAS_F_ALLOW_REUSE); k++)
             used = qs->alias_fill[q->aliases.first + k] == f;
-        if (used) continue;
+        if (used || !osk_q2_alias_free(qs, al, f, 1)) continue;
         if (osk_q_ref_dead(qs, f) || osk_quest_ref_disabled(qs, f)) {
             if (!gone) gone = f;
             continue;
@@ -1035,7 +1036,7 @@ static int undo_get(const u8 *bits, u32 i) { return i < OSK_Q_UNDO_BITS && (bits
 /* Fills the quest's aliases in order (pass 0: everything but created refs, pass 1: created refs), resuming at
  * j->pass / j->alias. Returns 1 when done, 0 when the deadline (0 = none) passed. qs->cur_event / fill_gen are the
  * caller's (the job's). */
-static int fill_aliases_run(OskQuestSys *qs, QStartJob *j, u64 deadline) {
+static int fill_aliases(OskQuestSys *qs, QStartJob *j, u64 deadline) {
     const int qi = j->qi;
     const OskRecQust *q = &qs->qrows[qi];
     u32 quest = qs->qkeys[qi];
@@ -1090,7 +1091,7 @@ static int fill_aliases_run(OskQuestSys *qs, QStartJob *j, u64 deadline) {
                 }
             }
             if (f && (a[i].fill == OSK_QFILL_FORCED_REF || a[i].fill == OSK_QFILL_SPECIFIC_LOC || a[i].fill == OSK_QFILL_UNIQUE_ACTOR) &&
-                !osk_q2_alias_fits(qs, qi, &a[i], f)) f = 0;
+                (!osk_q2_alias_free(qs, &a[i], f, a[i].fill == OSK_QFILL_UNIQUE_ACTOR) || !osk_q2_alias_fits(qs, qi, &a[i], f))) f = 0;
             if (f) {
                 *fill = f;
                 qs->alias_gen++;
@@ -1110,6 +1111,14 @@ static int fill_aliases_run(OskQuestSys *qs, QStartJob *j, u64 deadline) {
         }
     }
     return 1;
+}
+
+static int fill_aliases_run(OskQuestSys *qs, QStartJob *j, u64 deadline) {
+    const int was = qs->filling;
+    qs->filling = j->qi + 1;
+    const int done = fill_aliases(qs, j, deadline);
+    qs->filling = was;
+    return done;
 }
 
 static void send_oninit(OskQuestSys *qs, int qi) {
@@ -2002,6 +2011,7 @@ u32 osk_quest_list_touched(const OskQuestSys *qs, u32 *forms, u32 cap) {
 u32 osk_quest_sys_start_game(OskQuestSys *qs, u32 new_game_quest) {
     u32 n = 0;
     osk_quest_people_seed(qs);
+    qs->reserves = 0;
     for (u32 i = 0; i < qs->nquest; i++) {
         const OskRecQust *q = &qs->qrows[i];
         if ((q->flags & OSK_QUST_F_START_GAME_ENABLED) && !q->event) {

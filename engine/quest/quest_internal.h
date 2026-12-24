@@ -381,6 +381,9 @@ struct OskQuestSys {
     /* condition alias fill: candidates shared by the aliases of one quest start with identical conditions
      * (WIKill05: 20 aliases, one ref scan); valid while fill_gen is unchanged (quest_cond.c) */
     u32 fill_gen;
+    int filling;            /* 1 + the quest whose aliases are being filled: what it reserves counts once it has started */
+    int reserves;           /* what quests reserve is kept from others: from the first update on (as in the game, where the
+                             * quests a new game begins with take what they name) */
     u32 fill_gen_next;      /* allocator for fill_gen values (a deferred start keeps its own across frames) */
     struct { u32 gen, key, n, full; u32 cand[32]; } fill_cache[4];
     u32 fill_cache_next;
@@ -766,6 +769,10 @@ static inline f32 osk_q_rand01(OskQuestSys *qs) {
     return (f32)(qs->rng >> 8) / 16777216.f;
 }
 int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, QFillScan *sc, u64 deadline, u32 *out);
+/* An alias of a running quest that reserves its form holds it (never so for the player): others look elsewhere. */
+int osk_q_reserved(const OskQuestSys *qs, u32 form);
+/* May `form` fill the alias: reserved, dead or disabled ones only where the alias allows them */
+int osk_q2_alias_free(OskQuestSys *qs, const OskRecQuestAlias *a, u32 form, int state);
 int osk_q2_alias_fits(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, u32 form);
 /* T-QSPIKE quest start jobs (quest.c) */
 int osk_q_start_deferred(OskQuestSys *qs, u32 quest, const OskStoryEvent *ev); /* 0 no, 1 runs, 2 its aliases are still being filled */

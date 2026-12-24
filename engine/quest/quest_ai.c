@@ -6855,6 +6855,36 @@ static int ref_in_running_alias(const OskQuestSys *qs, u32 ref) {
     }
     return 0;
 }
+/* The forms running quests reserve: the same table of its own */
+static struct {
+    const OskQuestSys *qs;
+    u32 gen, rgen;
+    int filling;
+    u32 tab[RUN_ALIAS_HASH];
+} s_reserved;
+int osk_q_reserved(const OskQuestSys *qs, u32 form) {
+    if (!qs->reserves || !form || form == OSK_PLAYER_REF) return 0;
+    if (s_reserved.qs != qs || s_reserved.gen != qs->alias_gen + 1u || s_reserved.rgen != qs->run_gen + 1u || s_reserved.filling != qs->filling) {
+        s_reserved.qs = qs, s_reserved.gen = qs->alias_gen + 1u, s_reserved.rgen = qs->run_gen + 1u, s_reserved.filling = qs->filling;
+        memset(s_reserved.tab, 0, sizeof s_reserved.tab);
+        u32 count = 0;
+        for (u32 qi = 0; qi < qs->nquest; qi++) {
+            if ((qs->qstate[qi].flags & (QS_RUNNING | QS_STARTING)) != QS_RUNNING || (int)qi + 1 == qs->filling) continue;
+            const OskRecList al = qs->qrows[qi].aliases;
+            const OskRecQuestAlias *a = (const OskRecQuestAlias *)osk_q_list(qs->t.qust, al, 16);
+            for (u32 i = 0; i < al.count; i++) {
+                const u32 f = qs->alias_fill[al.first + i];
+                if (!f || !(a[i].flags & OSK_QALIAS_F_RESERVES_RT) || count >= RUN_ALIAS_HASH * 3u / 4u) continue;
+                u32 slot = (f * 2654435761u) & (RUN_ALIAS_HASH - 1u);
+                while (s_reserved.tab[slot] && s_reserved.tab[slot] != f) slot = (slot + 1u) & (RUN_ALIAS_HASH - 1u);
+                if (!s_reserved.tab[slot]) s_reserved.tab[slot] = f, count++;
+            }
+        }
+    }
+    for (u32 slot = (form * 2654435761u) & (RUN_ALIAS_HASH - 1u); s_reserved.tab[slot]; slot = (slot + 1u) & (RUN_ALIAS_HASH - 1u))
+        if (s_reserved.tab[slot] == form) return 1;
+    return 0;
+}
 /* T-QUEST8: does using the ref do something: scripts on it, on its base, in an alias, or children it activates */
 int osk_q_in_running_alias(const OskQuestSys *qs, u32 ref) { return ref_in_running_alias(qs, ref); }
 int osk_quest_in_running_alias(const OskQuestSys *qs, u32 ref) { return qs && ref_in_running_alias(qs, ref); }

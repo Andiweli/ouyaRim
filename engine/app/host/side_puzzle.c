@@ -220,6 +220,11 @@ static const Step k_steps[] = {
     {"T01", 0, 0, OSK_SIDE_TALK, 0x1E766u, 0, 0}, /* (into the inner sanctum, to Hamal) */
     /* Arniel's soul gem: into a convector, heated with his own spell, out again as the next; three convectors */
     {"MG08", 10, 19, OSK_SIDE_CAST, 0x37A7Du, 0x35369u, 2600}, /* (the barrier before the bridge, on the way to the gate) */
+    /* the staff shuts the Eye, and until it opens again Ancano can be hurt: at him at once */
+    {"MG08", 30, 39, OSK_SIDE_CAST, 0x25224u, 0x35369u, 0}, {"MG08", 30, 39, OSK_SIDE_KILL, 0x1E7D8u, 0, 0},
+    {"MG08", 30, 39, OSK_SIDE_CAST, 0x25224u, 0x35369u, 0}, {"MG08", 30, 39, OSK_SIDE_KILL, 0x1E7D8u, 0, 0},
+    {"MG08", 30, 39, OSK_SIDE_CAST, 0x25224u, 0x35369u, 0}, {"MG08", 30, 39, OSK_SIDE_KILL, 0x1E7D8u, 0, 0},
+    {"MG08", 30, 39, OSK_SIDE_CAST, 0x25224u, 0x35369u, 0}, {"MG08", 30, 39, OSK_SIDE_KILL, 0x1E7D8u, 0, 0},
     {"MGRArniel04", 0, 9, OSK_SIDE_TALK, AL(0), 0, 0}, {"MGRArniel04", 40, 199, OSK_SIDE_TALK, AL(0), 0, 0}, {"MGRArniel04", 40, 199, OSK_SIDE_WAIT, 0, 0, -120},
     {"MGRArniel03", 10, 39, OSK_SIDE_GIVE, 0x646BCu, 0x6A107u, 0}, {"MGRArniel03", 10, 39, OSK_SIDE_CAST, 0x646BCu, 0x6A104u, 25}, {"MGRArniel03", 10, 39, OSK_SIDE_LOOT, 0x646BCu, 0x6A109u, 0},
     {"MGRArniel03", 10, 39, OSK_SIDE_GIVE, 0xFB80Au, 0x6A109u, 0}, {"MGRArniel03", 10, 39, OSK_SIDE_CAST, 0xFB80Au, 0x6A104u, 25}, {"MGRArniel03", 10, 39, OSK_SIDE_LOOT, 0xFB80Au, 0x6A108u, 0},
@@ -346,6 +351,7 @@ static u32 alias_ref(OskQuestSys *qs, u32 quest, u32 id) {
     return 0;
 }
 static int step_for(const OskQuestSys *qs, const Step *s, const char *id, s32 stage) { /* "@CELL": whatever quest takes him into that cell */
+    if (s->amount < 0.f && (s->how == OSK_SIDE_USE || s->how == OSK_SIDE_TAKE)) return 0; /* (what he leaves alone is no step) */
     if (s->quest[0] == '@') return (u32)strtoul(s->quest + 1, NULL, 16) == qs->player_cell;
     return !strcmp(s->quest, id) && stage >= s->from && stage <= s->to;
 }

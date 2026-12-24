@@ -404,6 +404,11 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     if (SIDE.t <= dt) s_pc.did = 0;
     if (choice) SIDE.kill = osk_quest_ref_dead(qs, g->ref) ? 0 : g->ref;
     if (g->how == OSK_SIDE_KILL) SIDE.kill = g->ref;
+    if (g->how == OSK_SIDE_KILL) { /* (a ghost again, Ancano once the Eye is open: what comes next in the list first) */
+        static f32 ghost_t;
+        ghost_t = SIDE.t > dt && (osk_quest_actor_protection(qs, g->ref) & OSK_QACT_GHOST) ? ghost_t + dt : 0.f;
+        if (ghost_t > 6.f && g->ref == 0x1E7D8u) { side_done("a ghost now"); return; }
+    }
     if (g->how == OSK_SIDE_TAKE && osk_quest_ref_container(qs, g->ref) == 0x14u) { side_done("has it"); return; }
     if (SIDE.talked) { side_done("talked"); return; }
     if (g->how == OSK_SIDE_TALK) { /* a word in passing and nothing to choose (Tullius over his map, a hundred times): that is all he has to say */
@@ -808,11 +813,14 @@ static void side_frame(OskQuestSys *qs, f32 dt) {
     const u32 cell = DR.interior ? DR.interior_cell : 0;
     if (cell != round_c || (u32)SIDE.sig != round_q || !cell) round_c = cell, round_q = (u32)SIDE.sig, round_t = solve_t = 0.f;
     if (s_mq_puzzling && BOT.have && !SIDE.barred && (solve_t += dt) < 300.f) { round_t = SIDE.idle_t = 0.f; return; } /* first the room's puzzle (MG02 60: he left it to chat) */
-    if (BOT.have && !at && s_mq_nearer_t < 60.f && SIDE.hold_t < 45.f && !SIDE.barred && (round_t += dt) < 200.f) { SIDE.idle_t = 0.f; return; } /* on the way */
+    static f32 spot[2], spot_t; /* (two minutes about one spot are no way on, whatever he felt out there: under Mercer's ramp, TG07 42) */
+    if (hypotf(spot[0] - A.player.pos[0], spot[1] - A.player.pos[1]) > 800.f) spot[0] = A.player.pos[0], spot[1] = A.player.pos[1], spot_t = 0.f;
+    spot_t += dt;
+    if (BOT.have && !at && s_mq_nearer_t < 60.f && SIDE.hold_t < 45.f && spot_t < 120.f && !SIDE.barred && (round_t += dt) < 200.f) { SIDE.idle_t = 0.f; return; } /* on the way */
     if (!none && !BOT.have && MQ.since < 40.f && !SIDE.barred) return;                          /* elsewhere: mq_frame takes him there */
     if ((SIDE.idle_t += dt) < (at ? 9.f : 5.f)) return;
 next:
-    round_t = 0.f;
+    round_t = spot_t = 0.f;
     SIDE.idle_t = SIDE.hold_t = 0.f, SIDE.more = SIDE.turns = 0;
     osk_side_brain->next(qs, q, A.player.pos, DR.interior ? 0 : DR.cur_world, DR.interior ? DR.interior_cell : 0, &SIDE.g);
     if (SIDE.g.how == OSK_SIDE_DID) return;

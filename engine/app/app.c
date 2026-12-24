@@ -15511,7 +15511,17 @@ static void mq_frame(f32 dt) {
                 static u32 left[32], nleft; /* (left behind twice already and it holds him still: the help below) */
                 u32 times = 0;
                 for (u32 k = 0; k < OSK_ARRAY_COUNT(left); k++) times += left[k] == holds;
-                if (times < 2) {
+                OskActorState ws;
+                int walled = 0; /* (behind the turning wall of a puzzle he has not solved: no foe yet) */
+                if (osk_actors_get_loaded(holds, &ws)) {
+                    const f32 e[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + osk_player_eye_height(&A.player)};
+                    f32 to[3] = {ws.pos[0] - e[0], ws.pos[1] - e[1], ws.pos[2] + 64.f - e[2]};
+                    const f32 len = fmaxf(sqrtf(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]), 1.f);
+                    for (int k = 0; k < 3; k++) to[k] /= len;
+                    OskRayHit wh;
+                    walled = osk_collision_raycast(A.col, e, to, len, &wh);
+                }
+                if (times < (walled ? 8u : 2u)) {
                     left[nleft++ % OSK_ARRAY_COUNT(left)] = holds, h_t = 0.f;
                     s_auto_far |= 1u << (CB.auto_skip_n % 8);
                     CB.auto_skip[CB.auto_skip_n++ % 8] = holds;
@@ -15987,6 +15997,10 @@ static void bot_shut(u32 ref, const f32 at[3], f32 size) {
     s_bot_shut[k].ref = ref, s_bot_shut[k].t = 90.f, s_bot_shut[k].space = DR.interior ? DR.interior_cell : DR.cur_world;
     BOT.n = 0, BOT.plan_t = 0.f;
     OSK_LOGI("bot: %08x stays shut: is there another way?", (unsigned)ref);
+    static u32 last; /* the second time: the door behind it is no way in (Mzinchaleft's lift, whose gate opens from inside) */
+    if (last == ref && side_on() && BOT.t.door && hypotf(BOT.t.pos[0] - at[0], BOT.t.pos[1] - at[1]) < 600.f && osk_side_brain->avoid(BOT.t.door))
+        OSK_LOGI("side: door %08x lies behind it: another one", (unsigned)BOT.t.door);
+    last = ref;
 }
 static int bot_door_between(const f32 to[3]) { /* a shut door on the straight line there */
     for (u32 i = 0; i < SW.n; i++) {
@@ -16500,7 +16514,7 @@ static void bot_frame(f32 dt) {
             f32 pp[3];
             static u32 pulled; /* its lever: once, and on (a second pull shut the gate of Bleak Falls Barrow again) */
             static f32 pulled_at;
-            u32 next = MQ.on && BOT.have && DR.interior && (puz || s_mq_nearer_t > 20.f) ? osk_quest_puzzle_next(qs, A.player.pos, 3000.f, pp) : 0;
+            u32 next = MQ.on && BOT.have && DR.interior && (puz || s_mq_nearer_t > 20.f) ? osk_quest_puzzle_next(qs, A.player.pos, side_on() && !puz ? 1100.f : 3000.f, pp) : 0; /* (Halldir's Cairn: half the cave and a portcullis lay between) */
             if (next && next == pulled && s_mq_clock - pulled_at < 90.f && s_mq_clock >= pulled_at) next = 0;
             /* Folgunthur's pillars stand behind a wall that a lever before it turns: that one first, and once */
             static f32 turned_at = -1e9f;
@@ -16554,9 +16568,14 @@ static void bot_frame(f32 dt) {
                     nopath_t = !BOT.n ? nopath_t + 1.f : 0.f;
                     /* or a way that does not bring him nearer (round the Tower's balcony to the Elder Scroll, 900 units
                      * off: 150 s and the stage was called stuck) */
-                    if (pl < best_pl - 40.f) best_pl = pl, stall_t = 0.f;
+                    f32 way = pl; /* (the way round a corner is nearer too) */
+                    for (u32 i = 0; side_on() && i < BOT.n; i++) {
+                        const f32 *from = i ? BOT.pts[i - 1] : A.player.pos;
+                        way = (i ? way : 0.f) + hypotf(BOT.pts[i][0] - from[0], BOT.pts[i][1] - from[1]);
+                    }
+                    if (way < best_pl - 40.f) best_pl = way, stall_t = 0.f;
                     else stall_t += 1.f;
-                    if (nopath_t > 8.f || stall_t > 15.f) {
+                    if (nopath_t > 8.f || stall_t > (side_on() ? 30.f : 15.f)) {
                         nopath_t = 0.f, stall_t = 0.f, best_pl = 1e30f, MQ.travels++;
                         /* a floor at its height round it: his side first, then the others (the Tower of Mzark's buttons face
                          * away from the ledge, their far side the armillary's pit, 350 units down) */
@@ -16885,6 +16904,11 @@ static void bot_frame(f32 dt) {
             else {
                 static f32 why_t;
                 s_bot_press = !osk_app_activate() && !activation_off();
+                static u32 keyed, keyed_n; /* (a gate whose key he lacks: its bars rattled eight times, not for 1200 s, Riften's south one) */
+                if (side_on() && BOT.t.door && s_bot_press && DR.target_ref == BOT.t.door && ref_lock(BOT.t.door) > 100) {
+                    if (keyed != BOT.t.door) keyed = BOT.t.door, keyed_n = 0;
+                    if (++keyed_n >= 8u) keyed_n = 0, side_barred(BOT.t.door);
+                }
                 if (MQ.on && DR.phase == OSK_APP_TRANSITION_NONE && s_mq_clock > why_t) { /* why a door was not gone through, a thing not used, a person not talked to */
                     OskRayHit h;
                     f32 to[3] = {dx, dy, az - A.player.pos[2] - osk_player_eye_height(&A.player)};
