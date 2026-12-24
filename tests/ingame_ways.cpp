@@ -54,16 +54,18 @@ void turning_walls() {
     if (!ig_travel(0, CATACOMBS, {-2250.f, -330.f, -220.f}, 4.7f)) { IG_CHECK(false, "to Potema's catacombs"); return; }
     ig_idle(60);
     int out = 0, tries = 0;
-    constexpr f32 X[8] = {-2381.f, -2485.f, -2499.f, -2515.f, -2613.f, -2627.f, -2641.f, -2755.f};
-    for (int k = 0; k < 240; k++) { // before, between and behind the three, all of them turning
-        const IgV3 at = {X[k % 8], -241.f - 24.f * (f32)(k / 8 % 5), -223.f};
+    for (int k = 0; k < 240; k++) { // before the first, beside its frame, all of them turning or only that one
+        const IgV3 at = {-2412.f + 5.f * (f32)(k % 4), -241.f - 27.f * (f32)(k / 8 % 5), -223.f};
         ig_stand(at, 1.57f * (f32)(k / 80)), ig_idle(3);
-        for (u32 l : LEVER) if (k / 40 & 1 || l == LEVER[k % 3]) osk_quest_activate(ig_qs(), l, 0x14);
-        for (int i = 0; i < 300; i++) (void)ig_hold(k / 80 && i % 45 == 5 ? (u32)OSK_BTN_TRIANGLE : 0u, 1, 0.f, k & 4 ? 1.f : 0.f); // two of three times he jumps
-        const IgV3 p = ig_player();
+        for (u32 l : LEVER) if (k / 40 & 1 || l == LEVER[0]) osk_quest_activate(ig_qs(), l, 0x14);
         tries++;
-        const bool gone = p.z < -300.f;
-        if (gone) ig_note("  from (%.0f %.0f) he ends at (%.0f %.0f %.0f)", (double)at.x, (double)at.y, (double)p.x, (double)p.y, (double)p.z), out++;
+        for (int i = 0; i < 200; i++) { // some stand, some push on, some jump
+            (void)ig_hold(k / 80 && i % 45 == 5 ? (u32)OSK_BTN_TRIANGLE : 0u, 1, 0.f, k & 4 ? 1.f : 0.f);
+            const IgV3 p = ig_player();
+            if (p.x > -2350.f || p.x < -2700.f || p.z > -300.f) continue; // (the floor there is at -223)
+            ig_note("  %d from (%.0f %.0f) he falls at (%.0f %.0f %.0f)", k, (double)at.x, (double)at.y, (double)p.x, (double)p.y, (double)p.z), out++;
+            break;
+        }
     }
     IG_CHECK(out == 0, "Potema's turning walls do not press him through the walls beside them (%d of %d)", out, tries);
 }

@@ -697,19 +697,24 @@ static void prop_shoves(const PropSolid *s, f32 radius, f32 height) {
                 d[0] = n[0] / nl, d[1] = n[1] / nl;
             }
             f32 way = 0.f;
-            for (; way < go + 2.f * radius; way += 2.f) {
+            const f32 most = go + 2.f * radius;
+            for (; way < most; way += 2.f) {
                 const f32 q[3] = {p[0] + d[0] * way, p[1] + d[1] * way, p[2]};
                 const f32 near = prop_part_near(s->mesh[i], s->now[i], q, l);
                 osk_m34_point(s->now[i], l, to);
                 if (near >= radius && (q[0] - to[0]) * d[0] + (q[1] - to[1]) * d[1] >= 0.f) break;
             }
+            /* never clear of it that way (between a leaf's end and the wall it turns against): along with it, no further. And
+             * he gets out of it bit by bit, not a man's width in one frame: that threw him through the wall beside
+             * Potema's turning doors, out of the world */
+            way = way >= most ? go : fminf(way, go + 6.f);
             /* the room there is, past the thing itself */
             f32 o[3] = {p[0], p[1], p[2]}, room = way + radius, gone = 0.f;
             OskRayHit h;
             for (u32 guard = 0; guard < 16 && gone < room && osk_collision_raycast(A.col, o, d, room - gone, &h); guard++) {
                 gone += h.distance;
                 if (h.terrain || h.owner != owner) { room = gone; break; }
-                gone += 1.f;
+                gone += 0.05f; /* (the wall may stand right against its face) */
                 for (int a = 0; a < 2; a++) o[a] = p[a] + d[a] * gone;
             }
             if (way > room - radius) way = room - radius;
