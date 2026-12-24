@@ -1,0 +1,100 @@
+// tests/ingame_finish.cpp: the player's last blow plays the animation for two (app_killmove.inc.h): it begins only where the blow would
+// kill, both take part, the enemy dies of it, nothing strikes the player meanwhile, and afterwards everything is as before.
+#include "ingame_harness.h"
+#include <cmath>
+#include <cstring>
+#include <string>
+extern "C" {
+#include "actor/actor.h"
+#include "combat/combat.h"
+#include "dialogue/dialogue.h"
+}
+
+static const IgV3 kAt = {4000.f, -20900.f, -5256.f};
+
+static bool strike(u32 r, IgArm with) { // from the front, and once more while it does not begin
+    for (int n = 0; n < 12 && !osk_app_finishing(); n++) {
+        OskActorState s;
+        if (!osk_actors_get_loaded(r, &s) || s.dead) return false;
+        const f32 dx = ig_player().x - s.pos[0], dy = ig_player().y - s.pos[1], w = std::atan2(dx, dy);
+        ig_stand(IgV3{s.pos[0] + std::sin(w) * 95.f, s.pos[1] + std::cos(w) * 95.f, s.pos[2] + 10.f}, w + 3.14159265f);
+        for (int i = 0; i < 12; i++) {
+            if (!osk_actors_get_loaded(r, &s)) return false;
+            OskInput in{};
+            if (i > 8) in.buttons = OSK_BTN_R, in.pressed = i == 9 ? (u32)OSK_BTN_R : 0u;
+            ig_step_at(IgV3{s.pos[0], s.pos[1], s.pos[2] + 60.f}, in);
+            if (osk_app_finishing()) return true;
+        }
+        ig_idle(with == IG_SWORD ? 12 : 20);
+    }
+    return osk_app_finishing() != 0;
+}
+
+void ig_finish(const std::string &data) { // 30
+    if (!ig_boot(data, IG_TAMRIEL, kAt, 0.f, 13.f)) { IG_CHECK(false, "the game starts in the hills"); return; }
+    ig_until(900, ig_arrived), ig_idle(60);
+    ig_console("killall"), ig_read_boxes(true);
+    ig_arm(IG_SWORD);
+    static const struct { u32 base; const char *what, *move; } kFoes[] = {
+        {0x0001BCD8u, "bandit", "1hmkillmoveshortb"}, {0x00055944u, "draugr", "1hmkillmovedraugrb"}, {0x00023ABEu, "wolf", "1hmkillmovewolfa"},
+        {0x00023A8Au, "bear", "1hmkillmovebeara"},    {0x00023AAEu, "giant", "1hmkillmovegiantb"},   {0x0001BCD8u, "bandit", "1hmkillmovedecapslash"},
+        {0x0001BCD8u, "bandit", nullptr},
+    };
+    u32 r = 0;
+    { // nobody whom the blow leaves alive
+        ig_stand(kAt, 0.f), ig_console("tgm");
+        const f32 p[3] = {kAt.x, kAt.y + 250.f, kAt.z + 40.f};
+        osk_app_finish_with(kFoes[0].move, -1);
+        r = osk_quest_spawn(ig_qs(), 0x0001BCD8u, p, 3.14159f, 0);
+        ig_until(300, [&] { return osk_combatant_get(r) != nullptr; });
+        if (OskCombatant *c = osk_combatant_get(r)) c->av.cur[0] = c->av.base[0] = 5000.f;
+        IG_CHECK(!strike(r, IG_SWORD) && ig_health(r) > 0.f, "a bandit whom the blow does not kill is struck as ever (%.0f left)", (double)ig_health(r));
+        ig_console("killall"), ig_idle(60), ig_console("tgm");
+    }
+    ig_console("player.setav onehanded 100000");
+    for (const auto &f : kFoes) {
+        ig_stand(kAt, 0.f), ig_idle(5);
+        const f32 p[3] = {kAt.x, kAt.y + 250.f, kAt.z + 40.f};
+        const bool view = ig_frame()->fp_count > 0;
+        osk_app_finish_with(f.move ? f.move : "-", -1);
+        r = osk_quest_spawn(ig_qs(), f.base, p, 3.14159f, 0);
+        ig_until(300, [&] { OskActorState s; return osk_combatant_get(r) && osk_actors_get_loaded(r, &s); });
+        ig_console("player.restoreav health 10000");
+        const bool on = strike(r, IG_SWORD);
+        const u32 hits = osk_app_combat_info()->hits_taken;
+        IG_CHECK(on, "%s: %s begins", f.what, f.move ? f.move : "a finishing move");
+        if (!on) { ig_console("killall"), ig_idle(60); continue; }
+        int frames = 0;
+        f32 most = 0.f;
+        const IgV3 from = ig_player();
+        while (osk_app_finishing() && frames++ < 900) {
+            OskInput in{}; // (he may press what he likes)
+            in.ly = 1.f, in.buttons = in.pressed = frames % 40 == 0 ? (u32)OSK_BTN_R : 0u;
+            ig_step(in);
+            OskActorState s;
+            if (osk_actors_get_loaded(r, &s) && !s.dead) most = std::fmax(most, std::hypot(s.pos[0] - ig_player().x, s.pos[1] - ig_player().y));
+        }
+        IG_CHECK(!osk_app_finishing() && frames > 20, "%s: it is over after %.1f s", f.what, (double)((f32)frames * IG_DT));
+        IG_CHECK(ig_health(r) <= 0.f, "%s: dead of it", f.what);
+        IG_CHECK(osk_app_combat_info()->hits_taken == hits, "%s: nothing strikes the player meanwhile", f.what);
+        IG_CHECK(most < 260.f, "%s: the two stay together (%.0f apart at most)", f.what, (double)most);
+        ig_idle(10);
+        IG_CHECK((ig_frame()->fp_count > 0) == view, "%s: the view is his own again", f.what);
+        ig_hold(0, 30, 0.f, 1.f);
+        IG_CHECK(ig_dist(from, ig_player()) > 30.f, "%s: he walks again", f.what);
+        ig_console("killall"), ig_idle(60);
+    }
+    osk_app_finish_with("-", -1);
+    { // whoever dies while speaking to the player speaks no more, and the player is free
+        ig_lower(), ig_idle(30);
+        const u32 trader = 0x0001A672u; // Belethor
+        if (ig_travel(0, 0x000165B3u, IgV3{120.f, -140.f, 74.f}, 0.f)) {
+            ig_idle(60);
+            const bool talks = ig_talk_to(trader);
+            IG_CHECK(talks && osk_dialogue_active(), "Belethor talks");
+            ig_console("killall"), ig_idle(20);
+            OskActorState s;
+            IG_CHECK(!osk_dialogue_active(), "he dies: the talk is over (dead %d)", osk_actors_get(trader, &s) ? s.dead : -1);
+        }
+    }
+}

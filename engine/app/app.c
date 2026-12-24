@@ -12296,12 +12296,19 @@ static void quest_step(f32 dt, const OskInput *in) {
     }
     osk_dialogue_update(dt, &di);
     { /* A1: the speaker stops its package and faces the player (head + body) until the conversation ends */
-        static u32 s_talk_seen;
+        static u32 s_talk_seen, s_talk_fight;
         const OskDialogueView *dv = osk_dialogue_active() ? osk_dialogue_view() : NULL;
         OskActorState as;
         if (dv && dv->speaker) {
             if (osk_actors_get(dv->speaker, &as) && as.loaded) {
-                s_talk_seen = dv->speaker;
+                const OskCombatant *c = osk_combatant_get(dv->speaker);
+                const u32 fight = as.dead ? 2u : c && c->flags & OSK_CBT_F_IN_COMBAT ? 1u : 0u;
+                if (s_talk_seen != dv->speaker) s_talk_seen = dv->speaker, s_talk_fight = fight;
+                else if (fight > s_talk_fight) { /* it died, or turned on the player, in the middle of it */
+                    osk_dialogue_end();
+                    dv = NULL;
+                    s_talk_seen = 0;
+                }
             } else if (s_talk_seen == dv->speaker) {
                 /* Issue #33: the speaker was disabled, or one of the two was moved elsewhere by a script */
                 osk_dialogue_end();

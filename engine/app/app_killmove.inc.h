@@ -161,7 +161,13 @@ static struct {
     f32 path_t, shot_t; /* game seconds */
     f32 look_yaw, look_pitch;
 } KM;
+static struct { char name[48]; int path; } s_km_test = {"", -1}; /* a test asks for this one */
+void osk_app_finish_with(const char *name, int camera) {
+    snprintf(s_km_test.name, sizeof s_km_test.name, "%s", name && strcmp(name, "-") ? name : "");
+    s_km_test.path = camera < (int)OSK_ARRAY_COUNT(kKmPath) ? camera : -1;
+}
 static int km_active(void) { return KM.plays; }
+int osk_app_finishing(void) { return KM.plays; }
 static int km_has(u32 ref) { return KM.plays && KM.ref == ref; }
 static f32 km_time(void) { return KM.plays && KM.shot < kKmPath[KM.path].n ? kKmPath[KM.path].s[KM.shot].slow : 1.f; }
 
@@ -238,7 +244,7 @@ static void km_look(f32 dt) {
     }
     if (KM.ref != c->ref_id || memcmp(&k, &KM.as, sizeof k)) {
         km_drop();
-        KM.ref = c->ref_id, KM.as = k, KM.name = km_pick(&k);
+        KM.ref = c->ref_id, KM.as = k, KM.name = s_km_test.name[0] ? s_km_test.name : km_pick(&k);
         if (KM.name) {
             char p[160];
             snprintf(p, sizeof p, "meshes/actors/%s/animations/killmoves/2_%s.hkx", kKmKind[k.kind].folder, KM.name);
@@ -275,28 +281,35 @@ static void km_tell(int release) { /* what the other one does now */
     osk_actors_set_directive(KM.ref, &d);
 }
 /* The player strikes: 1 = it is a finishing move instead. */
+static int km_not(int why) { /* (a test wants to know) */
+    if (s_km_test.name[0]) OSK_LOGI("combat: no finishing move %s: %d (%s, %08x, clip %d, plays %d)", s_km_test.name, why, KM.name ? KM.name : "-", (unsigned)KM.ref, KM.clip, KM.plays);
+    return 0;
+}
 static int km_begin(void) {
     KmCase k;
     const int i = cb_cap(KM.ref);
     const OskCombatant *c = KM.ref ? osk_combatant_get(KM.ref) : NULL;
-    if (KM.plays || !KM.name || !KM.clip || i < 0 || !c || !km_free() || !km_case((u32)i, &k) || memcmp(&k, &KM.as, sizeof k)) return 0;
-    if (osk_body_clip_duration(KM.clip) <= 0.f || osk_actors_clip_ready(KM.ref, KM.clip_v, KM.place) <= 0) { KM.clip = 0; return 0; }
+    if (KM.plays || !KM.name || !KM.clip || i < 0 || !c || !km_free() || !km_case((u32)i, &k) || memcmp(&k, &KM.as, sizeof k)) return km_not(1);
+    if (osk_body_clip_duration(KM.clip) <= 0.f || osk_actors_clip_ready(KM.ref, KM.clip_v, KM.place) <= 0) { KM.clip = 0; return km_not(2); }
     const f32 *p = A.player.pos, *q = CB.caps[i].feet;
     const f32 dx = q[0] - p[0], dy = q[1] - p[1], dist = sqrtf(dx * dx + dy * dy);
-    if (fabsf(q[2] - p[2]) > KM_HEIGHT || dist > osk_pcombat_reach(&CB.pc, &CB.gmst) + CB.caps[i].radius || !cb_in_strike_angle((u32)i, 0) || !km_would_kill((u32)i, c)) return 0;
+    if (fabsf(q[2] - p[2]) > KM_HEIGHT) return km_not(3);
+    if (dist > osk_pcombat_reach(&CB.pc, &CB.gmst) + CB.caps[i].radius) return km_not(5);
+    if (!cb_in_strike_angle((u32)i, 0)) return km_not(6);
+    if (!km_would_kill((u32)i, c)) return km_not(7);
     const f32 h = atan2f(dx, dy) - atan2f(KM.place[0], KM.place[1]);
     f32 x, y;
     km_turn(h, KM.place[0], KM.place[1], &x, &y);
     { /* there is a floor for him there, and nothing between */
         const f32 to[3] = {p[0] + x, p[1] + y, p[2]};
-        if (!cb_sees(p, to) || !cb_sees(q, to) || fabsf(sit_floor(to, 60.f, p[2] - 1000.f) - p[2]) > KM_HEIGHT) return 0;
+        if (!cb_sees(p, to) || !cb_sees(q, to) || fabsf(sit_floor(to, 60.f, p[2] - 1000.f) - p[2]) > KM_HEIGHT) return km_not(4);
     }
     KM.plays = 1, KM.t = 0.f, KM.h = h, KM.len = osk_body_clip_duration(KM.clip), KM.kind = k.kind;
     memcpy(KM.at, p, sizeof KM.at);
     f32 room[4]; /* right, left, ahead, behind */
     static const f32 way[4] = {1.5707963f, -1.5707963f, 0.f, 3.1415927f};
     for (int n = 0; n < 4; n++) room[n] = km_room(p, h + way[n]);
-    KM.path = (u8)km_path(k.kind, room[0], room[1], room[2], room[3]);
+    KM.path = (u8)(s_km_test.path >= 0 ? s_km_test.path : (int)km_path(k.kind, room[0], room[1], room[2], room[3]));
     KM.own_eyes = A.camera.mode == OSK_CAMERA_FIRST;
     if (KM.own_eyes) A.camera.mode = OSK_CAMERA_THIRD, A.camera.distance = 20.f;
     CB.pc.action = OSK_BODY_ACT_NONE, CB.pc.action_t = 0.f, CB.pc.driven = 0;

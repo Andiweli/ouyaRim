@@ -347,6 +347,23 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             int hand = 0;
             sscanf(a, "%x %d", &q, &hand);
             printf("script: equip %08x into hand %d: %d\n", q, hand, osk_inv_equip_hand(q, hand, 1));
+        } else if (!strcmp(cmd, "finish")) { /* NAME|- [CAMERA] */
+            char move[48] = "-";
+            int cam = -1;
+            sscanf(a, "%47s %d", move, &cam);
+            osk_app_finish_with(move, cam);
+        } else if (!strcmp(cmd, "strike")) { /* goes up to the nearest living one and strikes, until a finishing move begins */
+            if (osk_app_finishing() || SC.waited > 12.f) printf("script: %s\n", osk_app_finishing() ? "struck" : "NO finishing move");
+            else {
+                const f32 t = fmodf(SC.waited, 1.f);
+                const OskActorState him = living_body(F->player_pos);
+                if (him.ref_id && t < dt) {
+                    const f32 w = atan2f(F->player_pos[0] - him.pos[0], F->player_pos[1] - him.pos[1]);
+                    osk_app_teleport((f32[3]){him.pos[0] + sinf(w) * 95.f, him.pos[1] + cosf(w) * 95.f, him.pos[2] + 10.f}, w + 3.14159265f);
+                } else if (him.ref_id && t < 0.4f) osk_app_test_aim((f32[3]){him.pos[0], him.pos[1], him.pos[2] + 60.f});
+                else if (t < 0.4f + dt) SC.press = OSK_BTN_R;
+                return 0;
+            }
         } else if (!strcmp(cmd, "spell")) { /* HAND (0 left, 1 right) SPEL, 0: none */
             int hand = 1;
             sscanf(a, "%d %x", &hand, &q);

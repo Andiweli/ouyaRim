@@ -128,6 +128,8 @@ int osk_app_mq_stage_of(const char *edid, u32 n); /* a main quest's stage by its
  * long enough to take a picture: from a place in the open near it, or every other time with the player's own eyes if he can
  * see it. osk_app_watch_due is 1 in the one frame to take it. The player himself does not turn. ref 0: off. */
 void osk_app_watch(u32 ref, f32 every);
+void osk_app_finish_with(const char *move, int camera); /* test aid: finishing moves are this one ("-": as they come), by that camera path (-1: any) */
+int osk_app_finishing(void);  /* one plays */
 int osk_app_watch_due(void);
 const OskAppFrame *osk_app_frame(const OskInput *input, f32 dt);
 void osk_app_undrawn(int on); /* the next frames are not drawn: the lists of what to draw stay empty (a test run in fast forward) */

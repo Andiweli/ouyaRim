@@ -4983,10 +4983,10 @@ static u64 skin_head_mask(SkinSlot *s) {
             for (u32 e = 0; head && e < sub->palette_count; e++) {
                 const u32 at = sub->palette_first + e;
                 const u16 sb = at < s->entries ? s->entry_skel[at] : (u16)0xFFFFu;
-                head = sb < MAX_BONES && S->look_sub[sb] == 2;
+                head = sb < MAX_BONES && S->look_sub[sb] == 3;
             }
         } else {
-            head = bp == 30 || bp == 31 || (bp >= 41 && bp <= 43) || bp == 130 || bp == 131 || (bp >= 141 && bp <= 143) || bp == 150;
+            head = bp == 30 || bp == 31 || (bp >= 41 && bp <= 43) || (bp >= 130 && bp <= 132) || (bp >= 141 && bp <= 143) || bp == 150;
         }
         if (head) s->head_mask |= 1ull << k;
     }
