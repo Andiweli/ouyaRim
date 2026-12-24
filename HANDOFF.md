@@ -2053,6 +2053,16 @@ the same spot.
   here. `base*.nif` move by a NiPathInterpolator, which osk-anim killcam now reads. Scripts: `finish - 0|1` forces it, with that camera. Scenario 32, ak2 on the Vita.
 - Arrows stand in the limb they went into and go with it (`osk_actors_limb_at`): they stood in the air beside the fallen, at the capsule's edge.
 
+## 1.1: what the memory card did not give (#143, #140)
+
+The map without ground and clouds, and the lock picking without a lock, are what a `worldmap.osk` / `menu_lock.osk` looks
+like whose index is right and whose contents are not (tried on the Vita with such files). A read that fails, or brings
+something the converter did not write, is now tried again: `file_vita.c` opens the file anew up to 20 times over a second
+(3 times on the game thread; a full table of open files gives up the one read longest ago), `resource.c`
+`mark_failed_again` asks for the resource again later (30 frames, doubling; 12 times after a read error, 3 times after bad
+contents). A file that stays bad is named on the screen (`osk_res_damaged`), and the map shows the ordinary distant ground
+in place of its own. Why those players' files were bad is not known.
+
 ## 1.1: script threads in long sessions (lead/1.1-s, 2026-12-25)
 
 An endurance run (six rounds of nine places, 44 minutes on the Vita) ended with "script: event queue full": all 64 script

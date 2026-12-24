@@ -105,6 +105,16 @@ static SceUID slot_open(Slot *s)
             slot_shut(old);
     }
     SceUID fd = sceIoOpen(s->path, SCE_O_RDONLY, 0);
+    if (fd < 0 && fd != SCE_ERRNO_ENOENT_CODE) { /* no room for one more, perhaps: the one read longest ago gives its up */
+        Slot *old = NULL;
+        for (u32 i = 0; i < MAX_FILES; i++)
+            if (s_slot[i].path && s_slot[i].fd >= 0 && !s_slot[i].users && (!old || s_slot[i].last < old->last))
+                old = &s_slot[i];
+        if (old) {
+            slot_shut(old);
+            fd = sceIoOpen(s->path, SCE_O_RDONLY, 0);
+        }
+    }
     if (fd >= 0) {
         s->fd = fd;
         s_open_count++;
@@ -180,18 +190,20 @@ static s64 read_at(OskFile *f, u64 offset, void *dst, size_t size)
     Slot *s = &s_slot[f->fd];
     u8 *p = dst;
     size_t done = 0;
-    int again = 1;
+    /* a file that went stale (the Vita slept) is opened anew; the card itself may take a moment to come back */
+    int again = s_game_thread >= 0 && sceKernelGetThreadId() == s_game_thread ? 3 : 20;
+    const int most = again;
     lock();
     s->users++;
     SceUID fd = slot_open(s);
     unlock();
     s64 result = OSK_ERR_IO;
-    while (fd >= 0) {
+    for (;;) {
         if (done == size) {
             result = (s64)done;
             break;
         }
-        int r = sceIoPread(fd, p + done, size - done, (SceOff)(offset + done));
+        int r = fd < 0 ? (int)fd : sceIoPread(fd, p + done, size - done, (SceOff)(offset + done));
         if (r == 0) {
             result = (s64)done;
             break;
@@ -200,15 +212,16 @@ static s64 read_at(OskFile *f, u64 offset, void *dst, size_t size)
             done += (size_t)r;
             continue;
         }
-        if (again) { /* a file that went stale (the Vita slept): opened anew, once, even with multiple readers */
-            again = 0;
-            lock();
-            slot_retire_stale(s, fd);
-            fd = slot_open(s);
-            unlock();
-            continue;
+        if (!again) {
+            fd = r;
+            break;
         }
-        fd = r;
+        if (again-- != most) /* (the first time at once) */
+            sceKernelDelayThread(50 * 1000);
+        lock();
+        slot_retire_stale(s, fd);
+        fd = slot_open(s);
+        unlock();
     }
     if (result < 0 && atomic_fetch_add_explicit(&s_read_errors, 1, memory_order_relaxed) < 8)
         OSK_LOGE("file: storage read error 0x%08X, %u of %u bytes at offset %llu, %s", (unsigned)fd, (unsigned)(size - done),

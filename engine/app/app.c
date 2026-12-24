@@ -3694,6 +3694,16 @@ static int mark_look(const OskMagicMark *k, OskAppDecal *d, u64 keys[3]) {
     d->gloss = l ? l->gloss : 0.f;
     return d->texture && !d->relief == !keys[1] && !d->glow == !keys[2];
 }
+/* A file whose contents stay unusable is named once: what is missing from the picture has a reason the player can mend. */
+static void damaged_tell(void) {
+    static int told;
+    if (told || !osk_res_damaged() || osk_ui_screen() != OSK_UI_NONE) return;
+    char text[160];
+    told = 1;
+    snprintf(text, sizeof text, "%s on the memory card is damaged: copy the game files again", osk_res_damaged());
+    osk_ui_message(text, 15.f);
+}
+
 /* After osk_res_update: a texture that was read in full has another handle than its small levels had. */
 static void app_marks_textures(void) {
     for (u32 i = 0; i < OSK_ARRAY_COUNT(s_mark_tex); i++) {
@@ -17822,6 +17832,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         sky_textures_frame(F);
         osk_res_update();
         app_marks_textures();
+        damaged_tell();
         OSK_ZONE_END();
     }
 
@@ -17945,6 +17956,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         sky_textures_frame(F);
         osk_res_update();
         app_marks_textures();
+        damaged_tell();
         OSK_ZONE_END();
     }
 

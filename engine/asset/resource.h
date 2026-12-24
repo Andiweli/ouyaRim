@@ -271,6 +271,8 @@ void osk_res_set_defer_gpu(int on);
  * allocations at WindhelmWorld after three Tamriel teleports). GPU memory is freed after the frame fence as usual. */
 u32 osk_res_drop_cached(void);
 const OskResStats *osk_res_stats(void);
+/* The name of the first file whose contents could not be used after several tries, NULL = none: it has to be copied again. */
+const char *osk_res_damaged(void);
 
 /* Optional IO-thread precomputed mesh create hints (valid only during R.gpu->mesh_create on the main thread). */
 typedef struct OskResMeshIoHint {
