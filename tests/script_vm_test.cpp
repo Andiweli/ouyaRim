@@ -1263,6 +1263,49 @@ static void test_audit_fixes() {
         osk_script_vm_destroy(vm);
     }
 
+    // Threads that wait don't stop the others, however many there are (a long game: one for each townsperson who died)
+    for (int fixed = 0; fixed < 2; fixed++) {
+        std::vector<u8> mem(4u << 20), blob(1u << 20);
+        const auto create = [&](std::vector<u8> &m) {
+            OskScriptConfig cfg{};
+            cfg.mem = m.data(), cfg.mem_size = m.size();
+            cfg.max_instances = 64, cfg.max_strings = 256, cfg.max_arrays = 64, cfg.max_stacks = fixed ? 16 : 0;
+            cfg.load_class = [](void *u, u32 cid, u64, u32 *sz) -> const void * {
+                auto *k = (std::map<u32, std::vector<u8>> *)u;
+                auto it = k->find(cid);
+                return it == k->end() ? nullptr : (*sz = (u32)it->second.size(), it->second.data());
+            };
+            cfg.loader_user = &class_blobs;
+            return osk_script_vm_create(&cfg, index_bytes.data(), (u32)index_bytes.size());
+        };
+        OskScriptVM *vm = create(mem);
+        CHECK(vm != nullptr);
+        const OskScriptInst in = osk_script_instance_create(vm, 0x100, 0, osk_script_name(vm, "AuditScript"));
+        u32 n = 0;
+        for (u32 i = 0; i < 300; i++) n += osk_script_call(vm, in, osk_script_name(vm, "WaitOne"), nullptr, 0) != 0;
+        CHECK(n == (fixed ? 16u : 300u));
+        osk_script_run(vm, 0.f, 0, 0);
+        OskScriptStats st{};
+        osk_script_stats(vm, &st);
+        CHECK(st.stacks_waiting == n);
+        // a save holds them all
+        const u32 size = osk_script_save(vm, blob.data(), (u32)blob.size());
+        CHECK(size > 0);
+        std::vector<u8> mem2(4u << 20);
+        OskScriptVM *vm2 = create(mem2);
+        CHECK(osk_script_load(vm2, blob.data(), size) == OSK_OK);
+        osk_script_stats(vm2, &st);
+        CHECK(st.stacks_waiting == n && st.stacks_dropped_on_load == 0);
+        for (OskScriptVM *v : {vm, vm2}) {
+            for (u32 i = 0; i < 1300; i++) osk_script_run(v, 0.01f, 0, 0); // they end, and the memory of the further ones goes back
+            osk_script_stats(v, &st);
+            CHECK(st.stacks_live == 0);
+            const OskScriptInst k = osk_script_instance_find(v, 0x100, 0, osk_script_name(v, "AuditScript"));
+            CHECK(osk_script_call(v, k, osk_script_name(v, "WaitOne"), nullptr, 0) != 0);
+            osk_script_vm_destroy(v);
+        }
+    }
+
     // 2. Item 8: Array > 128 save/load round-trip (no stream corruption)
     {
         auto [vm, mem] = make_vm();

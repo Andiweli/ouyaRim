@@ -53,7 +53,7 @@ typedef struct OskScriptConfig {
     size_t mem_size;
     u32 max_classes;      /* loaded class slots (power of two recommended), default 1024 */
     u32 max_instances;    /* default 4096 */
-    u32 max_stacks;       /* concurrent script threads, default 64 */
+    u32 max_stacks;       /* concurrent script threads: no more than this; 0 = 64, and further ones (up to 384) as they are needed */
     u32 stack_values;     /* registers per stack, default 512 */
     u32 max_frames;       /* call depth per stack, default 48 */
     u32 max_events;       /* queued events, default 256 */
@@ -197,6 +197,8 @@ OskResult osk_script_send_event(OskScriptVM *vm, OskScriptValue target, u32 even
 int osk_script_handles(OskScriptVM *vm, OskScriptValue target, u32 event_name_id);
 /* T-QUEST8: the event to the scripts of `target` that handle it in their current state (the others never see it). */
 void osk_script_send_event_handled(OskScriptVM *vm, OskScriptValue target, u32 name, const OskScriptValue *args, u32 argc);
+/* ... to the scripts of the object that aren't in the middle of that very event already (load events after a saved game is read) */
+void osk_script_send_event_again(OskScriptVM *vm, OskScriptValue target, u32 name);
 OskResult osk_script_send_event_to(OskScriptVM *vm, OskScriptInst inst, u32 event_name_id, const OskScriptValue *args, u32 argc);
 /* Starts a call immediately on a new stack (runs at the next osk_script_run). Returns stack id or 0. */
 u32 osk_script_call(OskScriptVM *vm, OskScriptInst inst, u32 func_name_id, const OskScriptValue *args, u32 argc);

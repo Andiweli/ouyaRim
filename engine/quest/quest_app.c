@@ -800,6 +800,9 @@ void osk_quest_shutdown(void) {
     if (G.ok && G.updates) {
         OskQuestQ2Stats q2;
         osk_quest_q2_stats(G.qs, &q2);
+        OskScriptStats ss;
+        osk_script_stats(G.vm, &ss);
+        OSK_LOGI("script: %u threads at the end (%u waiting), %u at most", ss.stacks_live, ss.stacks_waiting, ss.stacks_peak);
         OSK_LOGI("quest: updates %llu avg %.1f us peak %u us, over 1 ms %u, over 2 ms %u | starts deferred %u (most updates %u, "
                  "longest fills %u us, longest slice %u us)", (unsigned long long)G.updates, (double)G.sum_us / (double)G.updates,
                  G.peak_us, G.over1ms, G.over2ms, q2.starts_deferred, q2.start_updates_max, q2.start_us_max, q2.start_run_us_max);

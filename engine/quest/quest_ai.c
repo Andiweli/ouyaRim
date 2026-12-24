@@ -5205,12 +5205,32 @@ static int cell_pass_send(OskQuestSys *qs, u32 ref) {
     const RefState *r = osk_q_ref(qs, ref, 0);
     /* a fresh attach already queues OnLoad + OnCellLoad + OnCellAttach (osk_quest_vm_attach_on_demand) */
     if (!r || !(r->flags & (1u << 31))) return osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, ref, 0);
-    const OskScriptValue self = osk_script_obj(ref, 0);
-    if (qs->n_oncellload != OSK_SCR_NONE) osk_script_send_event(qs->vm, self, qs->n_oncellload, NULL, 0);
-    if (qs->n_onload != OSK_SCR_NONE && !osk_quest_ref_disabled(qs, ref)) osk_script_send_event(qs->vm, self, qs->n_onload, NULL, 0);
-    if (qs->n_oncellattach != OSK_SCR_NONE) osk_script_send_event(qs->vm, self, qs->n_oncellattach, NULL, 0);
+    const u32 ev[3] = {qs->n_oncellload, osk_quest_ref_disabled(qs, ref) ? OSK_SCR_NONE : qs->n_onload, qs->n_oncellattach};
+    for (u32 k = 0; k < 3; k++) {
+        if (ev[k] == OSK_SCR_NONE) continue;
+        if (r->flags & RS_LOADED) osk_script_send_event_again(qs->vm, osk_script_obj(ref, 0), ev[k]); /* a saved game made here */
+        else osk_script_send_event(qs->vm, osk_script_obj(ref, 0), ev[k], NULL, 0);
+    }
+    osk_q_ref_told(qs, ref, 1);
     return 1;
 }
+/* What a script did when its thing loaded it undoes when the player is gone from there: OnUnload, OnCellDetach. The dust in
+ * the caves, spears, spell traps and catapults loop until then, and every visit left one more thread of each behind until
+ * none was free; some quests go on only once their place is out of sight (Valtheim Towers). Things in the cell the player
+ * leaves hear it at once, all others as this comes round the references, UNLOAD_ROWS an update; those out of doors that no
+ * list brings back (carriage_onload_step, fx_onload_step) hear here too that they load again. */
+#define UNLOAD_ROWS 256
+#define UNLOAD_SENDS 6
+static int ref_near(const OskQuestSys *qs, u32 ref, s32 cells) {
+    f32 p[3];
+    u32 w = 0, c = 0;
+    if (qs->cfg.assume_loaded || !osk_q_ref_loc(qs, ref, p, NULL, &w, &c)) return 1;
+    if (c || qs->player_cell) return c == qs->player_cell;
+    if (w != qs->player_world) return 0;
+    const s32 dx = (s32)floorf(p[0] / 4096.f) - (s32)floorf(qs->player_pos[0] / 4096.f), dy = (s32)floorf(p[1] / 4096.f) - (s32)floorf(qs->player_pos[1] / 4096.f);
+    return dx >= -cells && dx <= cells && dy >= -cells && dy <= cells;
+}
+static void unload_step(OskQuestSys *qs, int all);
 /* scripts of its own, or of the thing it is made from (most gates: default2StateActivator is on the ACTI only, and closes
  * them on OnLoad; without the pass that came with the lever's OnActivate and raced with its "open") */
 static int cell_pass_scripted(const OskQuestSys *qs, u32 ref, const OskRecRefLoc *l) {
@@ -5221,6 +5241,7 @@ static int cell_pass_scripted(const OskQuestSys *qs, u32 ref, const OskRecRefLoc
 }
 static void cell_pass_step(OskQuestSys *qs) {
     if (qs->player_cell != qs->cl_cell) {
+        unload_step(qs, 1);
         qs->cl_cell = qs->player_cell;
         qs->cl_next = qs->cl_mnext = 0;
         qs->cl_active = qs->player_cell && qs->bind && qs->t.refl;
@@ -5292,9 +5313,13 @@ static void fx_onload_step(OskQuestSys *qs) {
         const RefState *r = osk_q_ref(qs, g_fx.ref[i], 0);
         const int fresh = !r || !(r->flags & (1u << 31));
         const int n = fresh ? osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, g_fx.ref[i], 0) : 1;
+        const int had = r && r->flags & RS_LOADED; /* a saved game made here */
         osk_trace("fx", "onload %08X%s%s", (unsigned)g_fx.ref[i], fresh ? " attach" : "", n ? "" : " (no scripts)");
-        if (n && (!fresh || !osk_q_ref_loaded(qs, g_fx.ref[i])) && qs->n_onload != OSK_SCR_NONE)
-            osk_script_send_event(qs->vm, osk_script_obj(g_fx.ref[i], 0), qs->n_onload, NULL, 0);
+        if (n && (!fresh || !osk_q_ref_loaded(qs, g_fx.ref[i])) && qs->n_onload != OSK_SCR_NONE) {
+            if (had && !fresh) osk_script_send_event_again(qs->vm, osk_script_obj(g_fx.ref[i], 0), qs->n_onload);
+            else osk_script_send_event(qs->vm, osk_script_obj(g_fx.ref[i], 0), qs->n_onload, NULL, 0);
+        }
+        if (n) osk_q_ref_told(qs, g_fx.ref[i], 1);
     }
 }
 
@@ -5412,6 +5437,33 @@ static void carriage_onload_step(OskQuestSys *qs) {
         g_carriage.last_gx = gx;
         g_carriage.last_gy = gy;
         g_carriage.last_egen = qs->enable_gen;
+    }
+}
+
+static void unload_step(OskQuestSys *qs, int all) {
+    if (!qs->bind || (!qs->player_cell && !qs->player_world) || qs->player_move_pending) return;
+    if (qs->un_next >= qs->ref_cap || all) qs->un_next = 0;
+    const u32 end = !all && qs->un_next + UNLOAD_ROWS < qs->ref_cap ? qs->un_next + UNLOAD_ROWS : qs->ref_cap;
+    /* (the lists first: they tell those in them, and only once) */
+    const int back = !all && !qs->cl_active && (qs->player_cell || !g_carriage.n || g_carriage.valid_cell);
+    u32 sent = 0;
+    for (; qs->un_next < end && (all || sent < UNLOAD_SENDS); qs->un_next++) {
+        const RefState *r = &qs->refs[qs->un_next];
+        const u32 ref = r->form;
+        if (!ref || !(r->flags & (RS_LOADED | RS_UNLOADED)) || ref == OSK_PLAYER_REF || (r->flags & RS_DELETED)) continue;
+        if (r->flags & RS_LOADED) {
+            if (ref_near(qs, ref, 3)) continue;
+            const OskScriptValue self = osk_script_obj(ref, 0);
+            if (!osk_quest_ref_disabled(qs, ref)) osk_script_send_event_handled(qs->vm, self, qs->n_onunload, NULL, 0);
+            osk_script_send_event_handled(qs->vm, self, qs->n_oncelldetach, NULL, 0);
+            osk_q_ref_told(qs, ref, 0);
+            qs->ai_st.unload_events++;
+            if (quest_trace_on()) OSK_LOGI("TRACE unload %08X", ref);
+        } else {
+            const OskRecRefLoc *l = back ? osk_q_refl(qs, ref) : NULL;
+            if (!back || (l && l->flags & OSK_REFL_FX_ONLOAD) || !ref_near(qs, ref, 2) || !cell_pass_send(qs, ref)) continue;
+        }
+        sent++;
     }
 }
 
@@ -5597,6 +5649,7 @@ void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
     u64 t0 = osk_time_us();
     cell_pass_step(qs);
     fx_onload_step(qs);
+    unload_step(qs, 0);
     ext_cell_pass_step(qs);
     near_step(qs);
     wacti_step(qs);

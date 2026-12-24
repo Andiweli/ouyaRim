@@ -2224,8 +2224,13 @@ int osk_quest_vm_attach_on_demand(void *user, OskScriptVM *vm, u32 form, u16 ali
         if (qs->n_oncellload != OSK_SCR_NONE) osk_script_send_event(vm, osk_script_obj(form, 0), qs->n_oncellload, NULL, 0);
         /* T-QUEST8: + OnCellAttach (MG02's Jyrik starts his update loop there) */
         if (qs->n_oncellattach != OSK_SCR_NONE) osk_script_send_event(vm, osk_script_obj(form, 0), qs->n_oncellattach, NULL, 0);
+        osk_q_ref_told(qs, form, 1);
     }
     return n > 0;
+}
+void osk_q_ref_told(OskQuestSys *qs, u32 ref, int loaded) {
+    RefState *r = osk_q_ref(qs, ref, 0);
+    if (r) r->flags = (r->flags & ~(u32)(RS_LOADED | RS_UNLOADED)) | (loaded ? RS_LOADED : RS_UNLOADED);
 }
 /* The player's crosshair is on it: outdoors a thing's scripts start when it is first touched, and what they do as it loads
  * (BlockActivation on the chopping blocks: no wood without an axe) came too late for that first use. */

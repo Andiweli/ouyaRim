@@ -199,6 +199,7 @@ struct OskScriptVM {
     double trim_at;     /* real time of the next look */
     Defer *defer;       /* FIFO, linear */
     u32 defer_count;
+    u32 nstacks, stacks_cap; /* threads there is memory for now / at most (the spare one comes after) */
     u64 run_deadline;   /* non-zero while osk_script_run() has a us budget; checked after native calls */
 };
 
@@ -287,7 +288,8 @@ const char *osk_script_native_label(const OskScriptVM *vm, u32 id, char *buf, u3
  * whole game many times that. So nothing here has a size a long game outgrows: the heap gets further blocks, the table of
  * instances doubles (instances_make_room). */
 #define MORE_HEAP (1u << 20)
-enum { FULL_HEAP = 1, FULL_INST = 2, FULL_TIMERS = 4, FULL_EVENTS = 8 };
+#define STACKS_MOST 384u
+enum { FULL_HEAP = 1, FULL_INST = 2, FULL_TIMERS = 4, FULL_EVENTS = 8, FULL_STACKS = 16 };
 static void *vm_alloc(OskScriptVM *vm, size_t size) {
     void *p = osk_heap_alloc(vm->heap, size, 0);
     for (u32 i = 0; !p && i < OSK_ARRAY_COUNT(vm->more); i++) {
@@ -469,6 +471,16 @@ static void mark_value(OskScriptVM *vm, const OskScriptValue *v) {
     }
 }
 
+/* the threads beyond the first ones, once the last of them are done (their generation stays: an old id finds nothing) */
+static void stacks_trim(OskScriptVM *vm) {
+    while (vm->nstacks > vm->cfg.max_stacks && vm->stacks[vm->nstacks - 1].state == ST_FREE) {
+        Stack *st = &vm->stacks[--vm->nstacks];
+        vm_free(vm, st->frames), vm_free(vm, st->regs);
+        st->frames = NULL, st->regs = NULL;
+    }
+    if (vm->nstacks < vm->stacks_cap) vm->full_logged &= (u8)~FULL_STACKS;
+}
+
 static void gc(OskScriptVM *vm) {
     if (vm->no_gc) return;
     vm->st.gc_runs++;
@@ -479,8 +491,8 @@ static void gc(OskScriptVM *vm) {
         if (!in->cls) continue;
         for (u32 k = 0; k < in->cls->total_vars; k++) mark_value(vm, &in->vars[k]);
     }
-    for (u32 s = 0; s <= vm->cfg.max_stacks; s++) {
-        Stack *st = &vm->stacks[s];
+    for (u32 s = 0; s <= vm->nstacks; s++) {
+        Stack *st = &vm->stacks[s < vm->nstacks ? s : vm->stacks_cap]; /* the spare one too */
         if (st->state == ST_FREE || !st->nframes) continue;
         Frame *top = &st->frames[st->nframes - 1];
         u32 n = top->base + top->fn->reg_count;
@@ -662,8 +674,8 @@ static size_t classes_trim(OskScriptVM *vm, size_t target, u32 max, u32 age) {
     for (u32 i = 0; i < vm->class_cap; i++) vm->classes[i].keep = 0;
     for (u32 i = 0; i < vm->inst_cap; i++)
         for (ClassRT *c = vm->inst[i].cls; c && !(c->keep & 1); c = c->parent) c->keep |= 1, c->used = vm->runs;
-    for (u32 i = 0; i <= vm->cfg.max_stacks; i++) {
-        const Stack *st = &vm->stacks[i];
+    for (u32 i = 0; i <= vm->nstacks; i++) {
+        const Stack *st = &vm->stacks[i < vm->nstacks ? i : vm->stacks_cap];
         for (u32 f = 0; st->state != ST_FREE && f < st->nframes; f++)
             for (ClassRT *c = st->frames[f].cls; c && !(c->keep & 1); c = c->parent) c->keep |= 1, c->used = vm->runs;
     }
@@ -1320,12 +1332,34 @@ static int push_frame(OskScriptVM *vm, Stack *st, ClassRT *c, const OskScrFunc *
     return 0;
 }
 
-static int stack_free_any(const OskScriptVM *vm) {
-    for (u32 i = 0; i < vm->cfg.max_stacks; i++) if (vm->stacks[i].state == ST_FREE) return 1;
-    return 0;
+/* A thread can wait for days (WIDeadBodyCleanupScript: every townsperson who died), so a long game has more of them than any
+ * table made for the usual handful: it gets further ones, one at a time (the memory goes back in stacks_trim). 64 waiting
+ * ones used to be the end of every script in the game. */
+static int stack_more(OskScriptVM *vm) {
+    if (vm->nstacks >= vm->stacks_cap) {
+        if (!(vm->full_logged & FULL_STACKS)) OSK_LOGW("script: all %u threads are busy", (unsigned)vm->nstacks);
+        vm->full_logged |= FULL_STACKS;
+        return 0;
+    }
+    Stack *st = &vm->stacks[vm->nstacks];
+    if (!st->frames) {
+        Frame *f = (Frame *)vm_alloc(vm, sizeof(Frame) * vm->cfg.max_frames);
+        OskScriptValue *r = f ? (OskScriptValue *)vm_alloc(vm, sizeof(OskScriptValue) * vm->cfg.stack_values) : NULL;
+        if (!r) { if (f) vm_free(vm, f); return 0; }
+        memset(f, 0, sizeof(Frame) * vm->cfg.max_frames);
+        memset(r, 0, sizeof(OskScriptValue) * vm->cfg.stack_values);
+        st->frames = f, st->regs = r;
+    }
+    vm->nstacks++;
+    return 1;
+}
+static int stack_free_any(OskScriptVM *vm) {
+    for (u32 i = 0; i < vm->nstacks; i++) if (vm->stacks[i].state == ST_FREE) return 1;
+    return stack_more(vm);
 }
 static Stack *stack_alloc(OskScriptVM *vm, u32 *id) {
-    for (u32 i = 0; i < vm->cfg.max_stacks; i++) {
+    if (!stack_free_any(vm)) return NULL;
+    for (u32 i = 0; i < vm->nstacks; i++) {
         Stack *st = &vm->stacks[i];
         if (st->state == ST_FREE) {
             st->state = ST_READY;
@@ -1339,7 +1373,7 @@ static Stack *stack_alloc(OskScriptVM *vm, u32 *id) {
             if (!st->gen) st->gen = 1;
             *id = ((u32)st->gen << 16) | (i + 1);
             u32 live = 0;
-            for (u32 k = 0; k < vm->cfg.max_stacks; k++) live += vm->stacks[k].state != ST_FREE;
+            for (u32 k = 0; k < vm->nstacks; k++) live += vm->stacks[k].state != ST_FREE;
             if (live > vm->st.stacks_peak) vm->st.stacks_peak = live;
             return st;
         }
@@ -1349,7 +1383,7 @@ static Stack *stack_alloc(OskScriptVM *vm, u32 *id) {
 
 static Stack *stack_get(const OskScriptVM *vm, u32 id) {
     u32 i = (id & 0xFFFF);
-    if (!i || i > vm->cfg.max_stacks) return NULL;
+    if (!i || i > vm->nstacks) return NULL;
     Stack *st = &vm->stacks[i - 1];
     return (st->state != ST_FREE && st->gen == (id >> 16)) ? st : NULL;
 }
@@ -1749,7 +1783,7 @@ static int run_setter(OskScriptVM *vm, ClassRT *owner, const OskScrProp *p, OskS
     Stack *st = stack_alloc(vm, &id);
     const int spare = !st;
     if (spare) {
-        st = &vm->stacks[vm->cfg.max_stacks]; /* no id: a native that would wait is told its thread is gone */
+        st = &vm->stacks[vm->stacks_cap]; /* no id: a native that would wait is told its thread is gone */
         if (st->state != ST_FREE) return 0;
         st->state = ST_READY;
         st->nframes = st->loops = 0;
@@ -1836,6 +1870,22 @@ void osk_script_send_event_handled(OskScriptVM *vm, OskScriptValue target, u32 n
     }
 }
 
+/* An event for things that load again as a saved game is read: a script whose thread from the save is still in that very
+ * event (a dust emitter's OnLoad is a loop until it unloads) goes on with it and gets no second one. */
+void osk_script_send_event_again(OskScriptVM *vm, OskScriptValue target, u32 name) {
+    if (target.type != OSK_SCR_T_OBJECT || !target.v.u || name == OSK_SCR_NONE) return;
+    u32 *head = objmap_slot(vm, target.v.u, target.aux, 0);
+    if (!head) { osk_script_send_event(vm, target, name, NULL, 0); return; }
+    for (u32 h = *head; h; h = vm->inst[h - 1].next) {
+        u32 busy = 0;
+        for (u32 i = 0; i < vm->nstacks && !busy; i++) {
+            const Stack *st = &vm->stacks[i];
+            busy = st->state != ST_FREE && st->nframes && st->frames[0].inst == h && st->frames[0].fn->name == name;
+        }
+        if (!busy) osk_script_send_event_to(vm, h, name, NULL, 0);
+    }
+}
+
 int osk_script_handles(OskScriptVM *vm, OskScriptValue target, u32 name) {
     if (target.type != OSK_SCR_T_OBJECT || !target.v.u || name == OSK_SCR_NONE) return 0;
     u32 *head = objmap_slot(vm, target.v.u, target.aux, 0);
@@ -1894,7 +1944,7 @@ static int events_first(OskScriptVM *vm, u32 form) {
 static int event_held(const OskScriptVM *vm, u32 n) {
     const Event *e = &vm->events[(vm->ev_head + n) % vm->cfg.max_events];
     if (e->name == OSK_SCR_NONE || (e->name != vm->ev_use[0] && e->name != vm->ev_use[1] && e->name != vm->ev_use[2])) return 0;
-    for (u32 i = 0; i < vm->cfg.max_stacks; i++)
+    for (u32 i = 0; i < vm->nstacks; i++)
         if (vm->stacks[i].state != ST_FREE && vm->stacks[i].loads == e->inst && vm->time - vm->stacks[i].loads_t < LOAD_HOLD_S) return 1;
     return 0;
 }
@@ -1904,11 +1954,11 @@ static int stack_blocked(const OskScriptVM *vm, const Stack *st);
  * somebody holds lets those of other forms go first. NULL = none can now. */
 static Stack *first_fresh(OskScriptVM *vm) {
     Stack *best = NULL;
-    for (u32 i = 0; i < vm->cfg.max_stacks; i++) {
+    for (u32 i = 0; i < vm->nstacks; i++) {
         Stack *o = &vm->stacks[i];
         if (o->fresh && o->state == ST_READY && !o->yielded && (!best || (s32)(o->seq - best->seq) < 0) && !stack_blocked(vm, o)) best = o;
     }
-    for (u32 i = 0; best && vm->nlocked && i < vm->cfg.max_stacks; i++) {
+    for (u32 i = 0; best && vm->nlocked && i < vm->nstacks; i++) {
         const Stack *o = &vm->stacks[i];
         if (o != best && o->fresh && o->state == ST_READY && !o->yielded && o->nframes && (s32)(o->seq - best->seq) < 0 &&
             o->frames[0].self.v.u == best->frames[0].self.v.u)
@@ -1960,7 +2010,7 @@ int osk_script_call_latent(OskScriptCall *call, u32 kind, u32 a, u32 b, f32 seco
 }
 u32 osk_script_latent_resume(OskScriptVM *vm, u32 kind, u32 a, u32 b, OskScriptValue ret) {
     u32 n = 0;
-    for (u32 i = 0; vm->ntagged && kind && i < vm->cfg.max_stacks; i++) {
+    for (u32 i = 0; vm->ntagged && kind && i < vm->nstacks; i++) {
         Stack *st = &vm->stacks[i];
         if (st->state != ST_WAIT_LATENT || st->lt_kind != kind || st->lt_a != a || st->lt_b != b) continue;
         latent_done(vm, st, ret);
@@ -1971,7 +2021,7 @@ u32 osk_script_latent_resume(OskScriptVM *vm, u32 kind, u32 a, u32 b, OskScriptV
 u32 osk_script_latent_count(const OskScriptVM *vm, u32 kind) {
     if (!kind || !vm->ntagged) return vm->ntagged;
     u32 n = 0;
-    for (u32 i = 0; i < vm->cfg.max_stacks; i++) n += vm->stacks[i].state == ST_WAIT_LATENT && vm->stacks[i].lt_kind == kind;
+    for (u32 i = 0; i < vm->nstacks; i++) n += vm->stacks[i].state == ST_WAIT_LATENT && vm->stacks[i].lt_kind == kind;
     return n;
 }
 
@@ -2229,14 +2279,14 @@ u32 osk_script_flush_deferred(OskScriptVM *vm) {
     int a = vm->async;
     vm->async = 0;
     u32 n = process_deferred(vm, 0, 0);
-    for (u32 i = 0; i < vm->cfg.max_stacks; i++)
+    for (u32 i = 0; i < vm->nstacks; i++)
         if (vm->stacks[i].state == ST_WAIT_CLASS) vm->stacks[i].state = ST_READY;
     vm->async = a;
     return n;
 }
 
 static void wake_real(OskScriptVM *vm) {
-    for (u32 i = 0; i < vm->cfg.max_stacks; i++) {
+    for (u32 i = 0; i < vm->nstacks; i++) {
         Stack *st = &vm->stacks[i];
         if (st->state == ST_WAIT_REAL && st->wake <= vm->real_time) {
             st->state = ST_READY;
@@ -2266,7 +2316,7 @@ static int stack_blocked(const OskScriptVM *vm, const Stack *st) {
     u32 f;
     u16 al;
     if (!vm->nlocked || st->locked || !stack_object(st, &f, &al)) return 0;
-    for (u32 i = 0; i < vm->cfg.max_stacks; i++) {
+    for (u32 i = 0; i < vm->nstacks; i++) {
         const Stack *o = &vm->stacks[i];
         if (o != st && o->locked && o->lock_form == f && o->lock_alias == al) return 1;
     }
@@ -2310,14 +2360,15 @@ u64 osk_script_run(OskScriptVM *vm, f32 dt, u32 budget_us, u64 max_instructions)
         vm->class_over = vm->st.class_bytes > vm->cfg.class_budget;
     }
     instances_make_room(vm, vm->inst_used);
+    if (vm->runs % 600 == 0) stacks_trim(vm);
     wake_real(vm);
     u64 t0 = budget_us ? osk_time_us() : 0;
     vm->run_deadline = budget_us ? t0 + budget_us : 0;
     if (vm->defer_count) process_deferred(vm, t0, budget_us);
-    for (u32 i = 0; i < vm->cfg.max_stacks; i++) /* T-P4: retry the instruction (re-suspends while still loading) */
+    for (u32 i = 0; i < vm->nstacks; i++) /* T-P4: retry the instruction (re-suspends while still loading) */
         if (vm->stacks[i].state == ST_WAIT_CLASS) vm->stacks[i].state = ST_READY;
     vm->loop_cap = budget_us ? LOOP_CAP : 0; /* without a frame budget (tests, loading): to the end */
-    for (u32 i = 0; i < vm->cfg.max_stacks; i++) vm->stacks[i].yielded = 0, vm->stacks[i].loops = 0;
+    for (u32 i = 0; i < vm->nstacks; i++) vm->stacks[i].yielded = 0, vm->stacks[i].loops = 0;
     u64 start_instr = vm->st.instructions;
     /* timers -> OnUpdate */
     for (u32 i = 0; i < vm->cfg.max_timers; i++) {
@@ -2340,7 +2391,7 @@ u64 osk_script_run(OskScriptVM *vm, f32 dt, u32 budget_us, u64 max_instructions)
         if (of && vm->update_relay) vm->update_relay(vm->update_relay_user, of, ev);
     }
     /* waits */
-    for (u32 i = 0; i < vm->cfg.max_stacks; i++) {
+    for (u32 i = 0; i < vm->nstacks; i++) {
         Stack *st = &vm->stacks[i];
         if ((st->state == ST_WAIT_TIME && st->wake <= vm->time) ||
             (st->state == ST_WAIT_GAME && st->wake <= vm->game_hours)) {
@@ -2361,8 +2412,8 @@ u64 osk_script_run(OskScriptVM *vm, f32 dt, u32 budget_us, u64 max_instructions)
         }
         while (vm->ev_count && !vm->events[vm->ev_head].inst) vm->ev_head = (vm->ev_head + 1) % vm->cfg.max_events, vm->ev_count--;
         int ran = 0;
-        for (u32 n = 0; n < vm->cfg.max_stacks && budget; n++) {
-            u32 i = (vm->rr + n) % vm->cfg.max_stacks;
+        for (u32 n = 0; n < vm->nstacks && budget; n++) {
+            u32 i = (vm->rr + n) % vm->nstacks;
             Stack *st = &vm->stacks[i];
             if (st->state != ST_READY || st->yielded) continue;
             if (st->fresh) { /* this turn goes to the one that is next to begin */
@@ -2551,7 +2602,7 @@ int osk_script_object_busy(const OskScriptVM *vm, u32 form_id, u16 alias) {
         const Instance *in = inst_get(vm, vm->events[(vm->ev_head + i) % vm->cfg.max_events].inst);
         if (in && in->form == form_id && in->alias == alias) return 1;
     }
-    for (u32 i = 0; i < vm->cfg.max_stacks; i++) {
+    for (u32 i = 0; i < vm->nstacks; i++) {
         const Stack *st = &vm->stacks[i];
         for (u32 k = 0; st->state && k < st->nframes; k++)
             if (st->frames[k].self.type == OSK_SCR_T_OBJECT && st->frames[k].self.v.u == form_id && st->frames[k].self.aux == alias) return 1;
@@ -2709,7 +2760,7 @@ u32 osk_script_save(OskScriptVM *vm, void *out, u32 cap) {
     u32 nev = 0; /* queued events (dispatched after the load) */
     for (u32 i = 0; i < vm->ev_count; i++) nev += inst_get(vm, vm->events[(vm->ev_head + i) % vm->cfg.max_events].inst) != NULL;
     u32 nsx = 0; /* threads 'STK2' does not say enough about */
-    for (u32 i = 0; i < vm->cfg.max_stacks; i++) nsx += stack_extra(&vm->stacks[i]);
+    for (u32 i = 0; i < vm->nstacks; i++) nsx += stack_extra(&vm->stacks[i]);
     OskScrSaveHeader h = {OSK_SCR_MAGIC_SAVE, SAVE_VERSION, 0, (ngt ? 4u : 3u) + 1u + (nev ? 1u : 0u) + (nsx ? 1u : 0u)};
     w_bytes(&w, &h, sizeof h);
     /* VMST (first: the timers and waits below are relative to its clock): VM clock, real clock, random state */
@@ -2775,10 +2826,10 @@ u32 osk_script_save(OskScriptVM *vm, void *out, u32 cap) {
      * name, pc, register base, instance (form, alias, class), self) and the registers in use. Replaces 'STAK' (v1
      * call chains only; still read and skipped). */
     u32 ns = 0;
-    for (u32 i = 0; i < vm->cfg.max_stacks; i++) ns += vm->stacks[i].state != ST_FREE && vm->stacks[i].nframes;
+    for (u32 i = 0; i < vm->nstacks; i++) ns += vm->stacks[i].state != ST_FREE && vm->stacks[i].nframes;
     w_u32(&w, OSK_FOURCC('S', 'T', 'K', '2'));
     w_u32(&w, ns);
-    for (u32 i = 0; i < vm->cfg.max_stacks; i++) {
+    for (u32 i = 0; i < vm->nstacks; i++) {
         Stack *st = &vm->stacks[i];
         if (st->state == ST_FREE || !st->nframes) continue;
         /* a WaitMenuMode wait comes back as an ordinary wait of what was left */
@@ -2811,7 +2862,7 @@ u32 osk_script_save(OskScriptVM *vm, void *out, u32 cap) {
         w_u32(&w, OSK_FOURCC('S', 'T', 'K', 'X'));
         w_u32(&w, nsx);
         u32 ord = 0;
-        for (u32 i = 0; i < vm->cfg.max_stacks; i++) {
+        for (u32 i = 0; i < vm->nstacks; i++) {
             const Stack *st = &vm->stacks[i];
             if (st->state == ST_FREE || !st->nframes) continue;
             ord++;
@@ -3032,7 +3083,7 @@ static void load_stack_extra(OskScriptVM *vm, R *r) {
     if (r->bad || end < r->pos || end > r->n) { r->bad = 1; return; }
     r->pos = end; /* newer builds may say more */
     Stack *st = NULL;
-    for (u32 i = 0; i < vm->cfg.max_stacks && !st; i++)
+    for (u32 i = 0; i < vm->nstacks && !st; i++)
         if (vm->stacks[i].state != ST_FREE && vm->stacks[i].ord == ord) st = &vm->stacks[i];
     if (!st) return; /* dropped: a script changed */
     if (state == ST_WAIT_REAL && st->state == ST_WAIT_TIME) {
@@ -3207,7 +3258,7 @@ OskResult osk_script_load(OskScriptVM *vm, const void *data, u32 size) {
                 if (inst && ev != OSK_SCR_NONE && !r.bad)
                     osk_script_send_event_to(vm, inst, ev, args, argc < OSK_SCRIPT_MAX_EVENT_ARGS ? argc : OSK_SCRIPT_MAX_EVENT_ARGS);
             } else if (tag == OSK_FOURCC('S', 'T', 'K', '2')) {
-                if (!i) for (u32 k = 0; k < vm->cfg.max_stacks; k++) vm->stacks[k].ord = 0;
+                if (!i) for (u32 k = 0; k < vm->nstacks; k++) vm->stacks[k].ord = 0;
                 if (!load_stack(vm, &r, i + 1)) vm->st.stacks_dropped_on_load++;
             } else if (tag == OSK_FOURCC('S', 'T', 'K', 'X')) {
                 load_stack_extra(vm, &r);
@@ -3246,7 +3297,7 @@ void osk_script_reset(OskScriptVM *vm) {
     vm->inst_free_scan = 0;
     memset(vm->objmap_key, 0, sizeof(u64) * vm->objmap_cap);
     memset(vm->objmap_val, 0, sizeof(u32) * vm->objmap_cap);
-    for (u32 s = 0; s < vm->cfg.max_stacks; s++) {
+    for (u32 s = 0; s < vm->nstacks; s++) {
         Stack *st = &vm->stacks[s];
         st->state = ST_FREE;
         st->nframes = 0;
@@ -3292,6 +3343,7 @@ OskScriptVM *osk_script_vm_create(const OskScriptConfig *in_cfg, const void *ind
     if (!c.max_classes) c.max_classes = 1024;
     c.max_classes = pow2(c.max_classes);
     if (!c.max_instances) c.max_instances = 4096;
+    const u32 stacks_cap = c.max_stacks ? c.max_stacks : STACKS_MOST;
     if (!c.max_stacks) c.max_stacks = 64;
     if (!c.stack_values) c.stack_values = 512;
     if (!c.max_frames) c.max_frames = 48;
@@ -3315,10 +3367,13 @@ OskScriptVM *osk_script_vm_create(const OskScriptConfig *in_cfg, const void *ind
     vm->objmap_cap = pow2(c.max_instances * 2);
     CARVE(vm->objmap_key, u64, vm->objmap_cap);
     CARVE(vm->objmap_val, u32, vm->objmap_cap);
-    CARVE(vm->stacks, Stack, c.max_stacks + 1); /* the last one: run_setter's spare */
+    CARVE(vm->stacks, Stack, stacks_cap + 1); /* the last one: run_setter's spare; those between: stack_more */
+    vm->stacks_cap = stacks_cap;
+    vm->nstacks = c.max_stacks;
     for (u32 i = 0; i <= c.max_stacks; i++) {
-        CARVE(vm->stacks[i].frames, Frame, c.max_frames);
-        CARVE(vm->stacks[i].regs, OskScriptValue, c.stack_values);
+        Stack *st = &vm->stacks[i < c.max_stacks ? i : stacks_cap];
+        CARVE(st->frames, Frame, c.max_frames);
+        CARVE(st->regs, OskScriptValue, c.stack_values);
     }
     CARVE(vm->events, Event, c.max_events);
     CARVE(vm->timers, Timer, c.max_timers);
@@ -3378,7 +3433,7 @@ void osk_script_stats(const OskScriptVM *vm, OskScriptStats *out) {
     out->strings_live = vm->strs_live;
     out->arrays_live = vm->arrs_live;
     u32 live = 0, waiting = 0;
-    for (u32 i = 0; i < vm->cfg.max_stacks; i++) {
+    for (u32 i = 0; i < vm->nstacks; i++) {
         live += vm->stacks[i].state != ST_FREE;
         waiting += vm->stacks[i].state == ST_WAIT_TIME || vm->stacks[i].state == ST_WAIT_LATENT ||
                    vm->stacks[i].state == ST_WAIT_CLASS || vm->stacks[i].state == ST_WAIT_REAL ||

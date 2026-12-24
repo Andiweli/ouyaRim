@@ -2052,3 +2052,22 @@ the same spot.
   The camera goes with the arrow at a third of the speed (10%: projectilecam01 / base, else bulletflybycam01 / baseleft), then 4 s round the dead one; a shot that misses after all ends it. Streams (Flames) have none
   here. `base*.nif` move by a NiPathInterpolator, which osk-anim killcam now reads. Scripts: `finish - 0|1` forces it, with that camera. Scenario 32, ak2 on the Vita.
 - Arrows stand in the limb they went into and go with it (`osk_actors_limb_at`): they stood in the air beside the fallen, at the capsule's edge.
+
+## 1.1: script threads in long sessions (lead/1.1-s, 2026-12-25)
+
+An endurance run (six rounds of nine places, 44 minutes on the Vita) ended with "script: event queue full": all 64 script
+threads were waiting, so no script of the game ran any more. 1.0 has this too.
+
+- **References hear that they are gone.** `unload_step` (quest_ai.c) sends OnUnload and OnCellDetach to a reference's scripts when
+  the player leaves its cell (at once) or its surroundings (3 cells; `UNLOAD_ROWS` references an update). Before, only aliases
+  got them. The dust in caves, spears, spell traps, catapults and roadside fights loop until that event, so each visit left
+  their threads behind. `RS_LOADED` / `RS_UNLOADED` in the reference's state (saved) say what its scripts were told last;
+  things out of doors that no list brings back get their load events again from the same pass.
+- **After loading a save** the place's things get their load events as before, except scripts whose thread from the save is
+  still inside that very event (`osk_script_send_event_again`).
+- **More than 64 threads:** the VM starts with 64 and gets further ones as they are needed, up to 384 (`stack_more`,
+  `stacks_trim`); a fixed `max_stacks` in the config is still a limit. `WIDeadBodyCleanupScript` holds one for days for each
+  townsperson who died.
+- The log's last lines say how many threads there were ("script: N threads at the end, M at most"). Tests: scenario 1
+  (`OSK_INGAME_ONLY=visits`), script_vm_test.
+- The rest of that run was level: memory, and frame times in every place without new bodies in it.

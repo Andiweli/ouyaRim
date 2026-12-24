@@ -40,7 +40,9 @@ enum { /* RefState.flags */
     RS_OPEN_SET = 1u << 14 /* RS_OPEN says whether the door stands open (else as it was placed) */,
     RS_IGNORE_FRIEND = 1u << 15 /* Actor.IgnoreFriendlyHits */,
     RS_GHOST_SET = 1u << 13 /* T-QUEST8: a script decided RS_GHOST (overrides the base's "Is Ghost" flag) */,
-    RS_LOCK_BROKEN = 1u << 16 /* its lock was forced (IsLockBroken) */
+    RS_LOCK_BROKEN = 1u << 16 /* its lock was forced (IsLockBroken) */,
+    RS_LOADED = 1u << 17 /* its scripts were told that it loaded, and not yet that it is gone (unload_step) */,
+    RS_UNLOADED = 1u << 18 /* they were told that it is gone: they hear it when it loads again */
 };
 
 #define OSK_Q_NEAR_USE 384
@@ -543,6 +545,7 @@ struct OskQuestSys {
     u8 load_active;         /* T-QSPIKE: a load pass is walking the quests (LOAD_PASS_FRAMES updates) */
     u32 load_qi, load_cur;  /* next quest row of the pass; next AiLoad entry (walk-order hint) */
     u32 cl_cell, cl_next;   /* T-QUEST2: cell-load pass: interior the player entered, next bindings form to look at */
+    u32 un_next;            /* next ref state unload_step looks at */
     u32 cl_mnext;           /* T-QUEST8: ... then the next ref state (refs that were moved into the cell) */
     u8 cl_active, cx_active, cx_on, pad_cl[1];
     /* T-QUEST8: what the player can use around them (levers, altars, scripted furniture, talking activators): a list
@@ -652,6 +655,7 @@ u32 osk_q_ref_base(const OskQuestSys *qs, u32 form);
 u32 osk_q_unique_ref(const OskQuestSys *qs, u32 npc); /* placed reference of a unique actor base (LCTN LCUN/ACUN), 0 none */
 int osk_q_ref_loc(const OskQuestSys *qs, u32 form, f32 pos[3], f32 rot[3], u32 *world, u32 *cell);
 int osk_q_ref_loaded(const OskQuestSys *qs, u32 form);
+void osk_q_ref_told(OskQuestSys *qs, u32 ref, int loaded); /* its scripts have the load events (1) or those of its going (0) */
 int osk_q_ref_has_3d(const OskQuestSys *qs, u32 form);
 u32 *osk_q_kv(OskQuestSys *qs, u32 kind, u32 a, u32 b, int create);
 void osk_q_scripts_anew(OskQuestSys *qs, u32 ref);
