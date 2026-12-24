@@ -1331,10 +1331,11 @@ static int sp_wayside(OskQuestSys *qs, u32 cell, OskSideGoal *g) {
     const OskWorldCell *cells[64];
     const u32 nc = osk_world_ready_cells(cells, 64);
     for (u32 c = 0; c < nc; c++)
-        for (u32 i = 0; i < cells[c]->ref_count; i++) {
-            const u32 ref = cells[c]->refs[i].form_id;
+        for (u32 i = 0; i <= cells[c]->ref_count; i++) {
+            const int moved = i == cells[c]->ref_count; /* (the Embassy's was moved there by a script: in no cell's list) */
+            const u32 ref = moved ? 0x7FB54u : cells[c]->refs[i].form_id;
             u32 w = 0, at = 0, k = 0;
-            if (cells[c]->refs[i].base_form_id != 0x7F8E1u || osk_quest_ref_disabled(qs, ref)) continue;
+            if ((!moved && cells[c]->refs[i].base_form_id != 0x7F8E1u) || osk_quest_ref_disabled(qs, ref)) continue;
             while (k < nbeen && been[k] != ref) k++;
             if (k < nbeen || nbeen == 24 || !osk_quest_ref_position(qs, ref, g->pos, &w, &at) || at != cell) continue;
             const f32 to[3] = {g->pos[0], g->pos[1], g->pos[2]};

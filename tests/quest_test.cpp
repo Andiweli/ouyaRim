@@ -2002,7 +2002,14 @@ int fg_hook(void *user, u32 actor, u32 topic) {
     ((FgLog *)user)->greets.push_back({actor, topic});
     return 1;
 }
-constexpr u32 FG_STONE_REF = 0xFF000801u, FG_STONE_BASE = 0x2160;
+constexpr u32 FG_STONE_REF = 0xFF000801u, FG_STONE_BASE = 0x2160, FG_MOVED_REF = 0x2170;
+u32 fg_moved_acti(void *, u32, u32 cell, const f32[3], f32, OskQuestWorldActi *out, u32) {
+    if (cell != 0x5555u) return 0;
+    out[0].ref = FG_MOVED_REF;  // drawn where a script put it
+    out[0].base = FG_STONE_BASE;
+    out[0].pos[0] = 100.f, out[0].pos[1] = 0.f, out[0].pos[2] = 0.f;
+    return 1;
+}
 u32 fg_world_acti(void *, u32 world, u32 cell, const f32 pos[3], f32 radius, OskQuestWorldActi *out, u32 cap) {
     if (world != 0x3C || cell || cap < 1) return 0;
     out[0].ref = FG_STONE_REF;  // a non-persistent standing stone: not in 'REFL'
@@ -2076,7 +2083,9 @@ static void test_issue10_greeters_and_world_acti() {
     Bytes pcell = record("CELL", esm::REC_PERSISTENT, WCELL_G, cat({sub("DATA", pod((u16)0))}));
     Bytes r_guard = record("ACHR", esm::REC_PERSISTENT, REF_GUARD,
                            cat({sub("NAME", pod((u32)NPC_GUARD)), sub("DATA", floats({1000.f, 0.f, 0.f, 0, 0, 0}))}));
-    Bytes pchildren = group(WCELL_G, esm::GRP_CELL_CHILDREN, group(WCELL_G, esm::GRP_CELL_PERSISTENT, r_guard));
+    Bytes r_moved = record("REFR", esm::REC_PERSISTENT, FG_MOVED_REF,
+                           cat({sub("NAME", pod((u32)ACTI_STONE)), sub("DATA", floats({3000.f, 900.f, 0.f, 0, 0, 0}))}));
+    Bytes pchildren = group(WCELL_G, esm::GRP_CELL_CHILDREN, group(WCELL_G, esm::GRP_CELL_PERSISTENT, cat({r_guard, r_moved})));
     Bytes wgroup = group(label_tag("WRLD"), 0, cat({wrld, group(0x3C, esm::GRP_WORLD_CHILDREN, cat({pcell, pchildren}))}));
     Bytes plugin = cat({tes4(esm::REC_MASTER, {}), acti, npcs, qust, packs, wgroup});
 
@@ -2203,6 +2212,24 @@ static void test_issue10_greeters_and_world_acti() {
     CHECK(osk_script_form_get_var(vm, FG_STONE_REF, 0, osk_script_name(vm, "used"), &v) == OSK_OK && v.v.i == 1);
     const f32 away[3] = {0.f, 1.f, 0.f};
     CHECK(osk_quest_use_target(qs, eye, away, 200.f, nullptr, 0) == 0);  // looking elsewhere
+    // One the tables do hold, taken by a script into another cell (a stone of Barenziah, into the Thalmor Embassy): to be
+    // used there, and no longer where it was.
+    const f32 eye1[3] = {2900.f, 900.f, 100.f};
+    osk_quest_set_world_acti_fn(qs, nullptr, nullptr);
+    osk_quest_sys_set_player(qs, (const f32[3]){0.f, 0.f, 0.f}, 0, 0x5555u);
+    step(40);
+    osk_quest_sys_set_player(qs, (const f32[3]){2900.f, 900.f, 0.f}, 0x3C, 0);
+    step(40);
+    CHECK(osk_quest_use_target(qs, eye1, fwd, 200.f, nullptr, 0) == FG_MOVED_REF);
+    osk_quest_set_world_acti_fn(qs, fg_moved_acti, nullptr);
+    osk_quest_put_ref(qs, FG_MOVED_REF, (const f32[3]){100.f, 0.f, 0.f}, 0.f, 0, 0x5555u);
+    osk_quest_sys_set_player(qs, (const f32[3]){0.f, 0.f, 0.f}, 0, 0x5555u);
+    step(40);
+    const f32 eye2[3] = {0.f, 0.f, 100.f};
+    CHECK(osk_quest_use_target(qs, eye2, fwd, 200.f, prompt, sizeof prompt) == FG_MOVED_REF);
+    osk_quest_sys_set_player(qs, (const f32[3]){2900.f, 900.f, 0.f}, 0x3C, 0);
+    step(40);
+    CHECK(osk_quest_use_target(qs, eye1, fwd, 200.f, nullptr, 0) == 0);
     osk_quest_set_world_acti_fn(qs, nullptr, nullptr);
 
     OskScriptStats vst;

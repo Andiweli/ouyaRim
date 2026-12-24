@@ -128,6 +128,7 @@ static const Step k_steps[] = {
     {"VC01", 0, 0, OSK_SIDE_WAIT, 0, 0, 24}, {"VC01", 0, 0, OSK_SIDE_WAIT, 0, 0, 24}, {"VC01", 0, 0, OSK_SIDE_WAIT, 0, 0, 24}, {"VC01", 0, 0, OSK_SIDE_WAIT, 0, 0, 10},
     {"VC01", 0, 0, OSK_SIDE_TALK, 0x1AA62, 0x5C9FA} /* the innkeeper of Morthal has heard of Falion */, /* (the illness takes three days) */
     {"MG01", 0, 9, OSK_SIDE_TALK, 0x1C1A5u, 0, 0}, /* Faralda at the bridge: the others stand behind the gate she opens */
+    {"MQ201", 110, 110, OSK_SIDE_TALK, 0x33F46u, 0x39CEAu, 0}, {"MQ201", 110, 110, OSK_SIDE_TALK, AL(111), 0x368D4u, 0}, {"MQ201", 110, 110, OSK_SIDE_TALK, AL(111), 1, 0}, {"MQ201", 111, 149, OSK_SIDE_TALK, 0x33F46u, 1, 0}, /* the Embassy's party: a drink from Malborn for the guest who will make a scene */
     {"TGCrown", 20, 20, OSK_SIDE_TALK, 0x198C2u, 0xA8519u, 0}, {"TGCrown", 20, 20, OSK_SIDE_TALK, 0x198C2u, 0xA8518u, 0}, /* Proudspire Manor, with a stone in its bedroom */
     /* what Delvin likes to have, seven places of the Guild's jobs: he takes them all, then to him */
     {"TGLarceny", 0, 199, OSK_SIDE_TAKE, 0x1995Au, 0, 0}, {"TGLarceny", 0, 199, OSK_SIDE_TAKE, 0x5CBE4u, 0, 0}, {"TGLarceny", 0, 199, OSK_SIDE_TAKE, 0x233E5u, 0, 0},

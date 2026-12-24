@@ -6806,7 +6806,7 @@ static void near_step(OskQuestSys *qs) {
         f32 p[3], rot[3];
         u32 w = 0, c = 0;
         if (good && !osk_q_ref_loc(qs, keys[i], p, rot, &w, &c)) continue;
-        if (!good) {
+        if (!good || c != qs->near_cell || (!c && w != world)) { /* (or a script took it elsewhere) */
             for (u32 k = 0; k < qs->nnear; k++) if (qs->near_use[k].ref == keys[i]) { qs->near_use[k] = qs->near_use[--qs->nnear]; break; }
             continue;
         }
@@ -6847,11 +6847,12 @@ static void wacti_step(OskQuestSys *qs) {
     for (u32 i = 0; i < n; i++) {
         const u32 ref = wa[i].ref;
         if (!ref || !wa[i].base) continue;
-        if (osk_q_refl(qs, ref)) { /* the 'REFL' ones are near_step's */
-            for (u32 k = 0; k < qs->nnear; k++)
+        const OskRecRefLoc *l = osk_q_refl(qs, ref);
+        if (l && l->cell == qs->near_cell && (l->cell || (l->world == world && fabsf(l->pos[0] - qs->near_at[0]) <= NEAR_REACH && fabsf(l->pos[1] - qs->near_at[1]) <= NEAR_REACH))) {
+            for (u32 k = 0; k < qs->nnear; k++) /* the 'REFL' ones are near_step's */
                 if (qs->near_use[k].ref == ref && qs->near_use[k].sphere[3] <= 0.f) memcpy(qs->near_use[k].sphere, wa[i].sphere, 16);
             continue;
-        }
+        } /* (not those a script brought here from another place: the stone of Barenziah in the Thalmor Embassy) */
         QNearUse is;
         if (!osk_q_near_judge(qs, ref, wa[i].base, &is)) continue;
         RefState *r = osk_q_ref(qs, ref, 1); /* its base, for the scripts (bindings by base), the name and the verb */
