@@ -28,6 +28,7 @@ static struct {
 } FEEL;
 
 static int feel_on(void) { return FEEL.len != 0; }
+static void feel_end(void) { FEEL.len = 0, BOT.n = 0, BOT.plan_t = 0.f; }
 static f32 feel_dist(const f32 a[3], const f32 b[3]) { return sqrtf((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2])); }
 /* What is open: 2 * a place, + 1 for the leaps from it, which come later (he does not always land where the search did) */
 static f32 feel_key(s32 e) { return FEEL.n[e >> 1].g + (e & 1 ? 600.f : 0.f); }

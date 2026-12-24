@@ -15118,6 +15118,7 @@ static int bot_shut_asks(u32 space, u32 toward);
 #ifndef __vita__
 static int feel_start(const f32 goal[3]); /* app_feel.inc.h */
 static int feel_on(void);
+static void feel_end(void);
 static void feel_straight(const f32 to[3]);
 #else
 #define feel_on() 0
@@ -15896,11 +15897,6 @@ static void mq_frame(f32 dt) {
          * Thalmor dossier in Elenwen's solar: the run stood in the embassy courtyard for nine stages) */
         MQ_HOLD(!side_on() && go->alias_ref && !past && osk_quest_ref_is_actor(qs, go->alias_ref) && osk_quest_ref_disabled(qs, go->alias_ref) > 0, "the target is disabled");
     }
-    static f32 on_way[3]; /* where he last stood on the mesh with a way before him: chasing a foe he fell off it (Mzinchaleft's walks) */
-    static u32 on_way_sp;
-    f32 mesh_z;
-    if (side_on() && BOT.n > 1 && A.player.grounded && osk_nav_locate(A.player.pos, &mesh_z) && fabsf(mesh_z - A.player.pos[2]) < 60.f)
-        memcpy(on_way, A.player.pos, 12), on_way_sp = DR.interior ? DR.interior_cell : DR.cur_world;
     f32 p[3];
     u32 w = 0, c = 0;
     /* on the way (a door in this space): to that; no way at all: to the target itself */
@@ -15947,11 +15943,6 @@ static void mq_frame(f32 dt) {
     if (side_on() && !far && bot_shut_asks(DR.interior ? DR.interior_cell : DR.cur_world, DR.interior && !SIDE.have ? go->door ? go->door : go->alias_ref : 0)) return; /* (a door that stayed shut: what opens it?) */
     if (side_on() && !far && !go->door && SIDE.have && SIDE.at_t > 0.f && !SIDE.kill && SIDE.g.how != OSK_SIDE_LEAVE) return; /* (he is there, and walks round it) */
     s_bot_lost_t = 0.f;
-    if (side_on() && !far && DR.interior && on_way_sp == DR.interior_cell && fabsf(on_way[2] - A.player.pos[2]) > 150.f && hypotf(on_way[0] - A.player.pos[0], on_way[1] - A.player.pos[1]) < 2500.f && feel_start(on_way)) {
-        OSK_LOGI("side: fell off his way: back up to it, %.0f over him", (double)(on_way[2] - A.player.pos[2]));
-        MQ.best_t = 0.f, MQ.best = 1e30f, BOT.n = 0;
-        return;
-    }
     if (side_on() && !far && go->door && osk_side_brain->avoid(go->door)) { /* first by another way, if there is one */
         OSK_LOGI("side: door %08x: no getting to it (%.0f away, %.0f up): another way?", (unsigned)go->door, (double)d, (double)dz);
         MQ.best_t = 0.f, MQ.best = 1e30f, BOT.n = 0, BOT.plan_t = 0.f;
@@ -16124,9 +16115,10 @@ static const OskCellRef *bot_drawn_ref(u32 form) {
     return NULL;
 }
 /* The mesh stops short of the door he goes to, and the way over it ends no nearer than he is: he goes straight on. (Bleak
- * Falls Barrow's way out has its last triangle 330 units from the door: each second he turned back to it, MQ103 180.) */
+ * Falls Barrow's way out has its last triangle 330 units from the door: each second he turned back to it, MQ103 180. Not
+ * from afar: a long way round leads off first, and straight on he walked off Mzinchaleft's gallery.) */
 static int bot_turns_back(const f32 end[3], f32 away) {
-    if ((!BOT.t.door && !(side_on() && away < 600.f)) || fabsf(BOT.t.pos[2] - A.player.pos[2]) >= 150.f || hypotf(end[0] - BOT.t.pos[0], end[1] - BOT.t.pos[1]) + 30.f <= away) return 0;
+    if (away > 1500.f || (!BOT.t.door && !(side_on() && away < 600.f)) || fabsf(BOT.t.pos[2] - A.player.pos[2]) >= 150.f || hypotf(end[0] - BOT.t.pos[0], end[1] - BOT.t.pos[1]) + 30.f <= away) return 0;
     BOT.n = 0;
     return 1;
 }
@@ -16283,6 +16275,20 @@ static void bot_frame(f32 dt) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (!BOT.on || !qs || QG.ai_driven || (QG.controls & OSK_QCTL_MOVEMENT) || QG.riding || QG.on_block || DR.phase != OSK_APP_TRANSITION_NONE) return;
     BOT.plan_t -= dt, BOT.act_t -= dt, BOT.log_t -= dt;
+    static f32 mesh_at[3], off_t; /* where he last stood on the mesh */
+    static u32 mesh_cell;
+    f32 below;
+    if (side_on() && DR.interior && A.player.grounded && osk_nav_locate(A.player.pos, &below) && fabsf(below - A.player.pos[2]) < 60.f) {
+        memcpy(mesh_at, A.player.pos, 12), mesh_cell = DR.interior_cell;
+        if (off_t < 0.f && BOT.n > 1 && feel_on()) feel_end(); /* (back on it: from here he knows the way) */
+        off_t = 0.f;
+    } else if (side_on() && DR.interior && mesh_cell == DR.interior_cell && A.player.grounded && !feel_on() && mesh_at[2] - A.player.pos[2] > 150.f && (off_t += dt) > 4.f) {
+        off_t = -20.f; /* (chasing a foe he fell off it: Mzinchaleft's walks) */
+        if (hypotf(mesh_at[0] - A.player.pos[0], mesh_at[1] - A.player.pos[1]) < 2500.f && feel_start(mesh_at)) {
+            OSK_LOGI("side: fell off his way: back up to it, %.0f over him", (double)(mesh_at[2] - A.player.pos[2]));
+            MQ.best_t = 0.f, MQ.best = 1e30f, BOT.n = 0;
+        }
+    }
     { /* OSK_BOT_HOLD="x y range [seconds]": he stops there, that long or for good */
         static f32 h[4] = {-1.f};
         const char *e = h[0] == -1.f ? getenv("OSK_BOT_HOLD") : NULL;
@@ -16746,6 +16752,12 @@ static void bot_frame(f32 dt) {
             osk_nav_footing(A.player.pos, 500.f, bot_same_floor, NULL, foot)) foot_t = 6.f;
         if (foot_t > 0.f) { memcpy(BOT.pts[0], foot, 12), BOT.n = 1, s_bot_lost = 0; }
         int climbs = foot_t > 0.f;
+        /* he stands beside the mesh (stepped aside for a shot, went for one who lay there): back onto it where he left it, not
+         * straight on over the brink (Mzinchaleft's walks) */
+        f32 here_z;
+        if (side_on() && BOT.have && again && !climbs && DR.interior && mesh_cell == DR.interior_cell && A.player.grounded && away > 400.f && !osk_nav_locate(A.player.pos, &here_z) &&
+            fabsf(mesh_at[2] - A.player.pos[2]) < 120.f && hypotf(mesh_at[0] - A.player.pos[0], mesh_at[1] - A.player.pos[1]) < 700.f)
+            memcpy(foot, mesh_at, 12), foot_t = 6.f, climbs = 1, memcpy(BOT.pts[0], foot, 12), BOT.n = 1, s_bot_lost = 0;
         u32 np = BOT.have && again && !climbs ? osk_nav_find_path(A.player.pos, BOT.t.pos, pts, OSK_NAV_MAX_PATH) : 0;
         if (np && bot_turns_back(pts[np - 1], away)) np = 0;
         /* a door off the mesh: where its other side's travellers come out, on the floor before it (the porthole over the
