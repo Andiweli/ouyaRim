@@ -79,7 +79,7 @@ static const u32 kPlayerFallback[] = {SPL_FLAMES, SPL_HEALING};
 #define APP_MAGIC_CHUNK_ABLP OSK_FOURCC('A', 'B', 'L', 'P')
 #define APP_MAGIC_ABLP_VER 1u
 #define SHOUT_TAP_S 0.25f   /* SQUARE shorter than this = draw / sheathe */
-#define RES_CACHE 48
+#define RES_CACHE 96 /* more than OSK_MAGIC_MAX_TARGETS: nobody in sight loses his place to another in sight */
 
 typedef struct AppMagicAblpSave {
     u32 version;
@@ -178,7 +178,7 @@ static struct {
     int menu, menu_sel;
     /* NPC resistances (race + NPC ability spells), by actor ref */
     /* T-P4: NPC_ spell lists are outside the resident NPC_ rows: streamed on first sight (was 1 sync read) */
-    struct { u32 ref; f32 res[OSK_MAGIC_RES_COUNT]; OskStreamId sid; u32 forms[24]; u32 race_k; u8 pending, type, forms_n, pad_rc; f32 level;
+    struct { u32 ref; f32 res[OSK_MAGIC_RES_COUNT]; OskStreamId sid; u32 forms[24]; u32 race_k; u8 pending, type, forms_n, pad_rc; f32 level; u32 seen;
              f32 regen[APP_MAGIC_REGEN_AVS]; /* what its race and own abilities do to the regen AVs (app_magic_npc_regen) */ } rc[RES_CACHE];
     u32 rc_n;
     u32 cap_npc[OSK_MAGIC_MAX_TARGETS], cap_ref[OSK_MAGIC_MAX_TARGETS], cap_n;
@@ -320,10 +320,17 @@ static u32 type_of_keywords(const u32 *kw, u32 n) {
 }
 
 static void npc_resist_cache(u32 ref, u32 npc_id) { /* first sight, at most once per ref */
-    if (rc_find(ref) >= 0 || !M.data.ok) return;
-    u32 slot = M.rc_n < RES_CACHE ? M.rc_n++ : (ref % RES_CACHE);
+    const int known = rc_find(ref);
+    if (known >= 0) M.rc[known].seen = M.frame;
+    if (known >= 0 || !M.data.ok) return;
+    u32 slot = 0;
+    if (M.rc_n < RES_CACHE) slot = M.rc_n++;
+    else
+        for (u32 i = 1; i < RES_CACHE && M.rc[slot].ref; i++) /* a free one, or whoever was out of sight the longest */
+            if (!M.rc[i].ref || (s32)(M.rc[i].seen - M.rc[slot].seen) < 0) slot = i;
     if (M.rc[slot].pending && M.rc[slot].sid && osk_stream_cancel(M.rc[slot].sid) == 0) return; /* read running into it */
     M.rc[slot].ref = ref;
+    M.rc[slot].seen = M.frame;
     M.rc[slot].pending = 0;
     M.rc[slot].sid = 0;
     memset(M.rc[slot].res, 0, sizeof M.rc[slot].res);
