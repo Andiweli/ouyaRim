@@ -787,6 +787,17 @@ static void cbt_hash_rebuild(void) {
     }
 }
 
+int osk_combat_threat(OskCombatant *c, f32 dist, int notices, int loud, int (*sees)(void *user), void *user, f32 dt) {
+    const f32 warn = (f32)c->ring[0], mid = (f32)c->ring[1], near = (f32)c->ring[2], strikes = mid > near ? mid : near;
+    if (dist > (warn > strikes ? warn : strikes) || (!c->threatens && !notices)) return c->threatens = c->threats = 0, OSK_THREAT_NONE;
+    if (!c->threatens) c->threatens = 1, c->threats = 0, c->threat_t = OSK_THREAT_S; /* (the first comes at once) */
+    c->threat_t += dt;
+    if (dist < near || (loud && dist < strikes) || (c->threat_t > OSK_THREAT_S && c->threats > 2)) return c->threatens = c->threats = 0, OSK_THREAT_ATTACKS;
+    if (c->threat_t <= OSK_THREAT_S || !notices || (sees && !sees(user))) return OSK_THREAT_WAITS;
+    c->threat_t = 0.f;
+    if (dist < mid) c->threats++;
+    return OSK_THREAT_NOW;
+}
 void osk_combatants_reset(void) {
     memset(s_cbt, 0, sizeof s_cbt);
     memset(s_cbt_hash, 0, sizeof s_cbt_hash);

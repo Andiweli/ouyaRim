@@ -93,11 +93,12 @@ int osk_actors_attack_clip(u32 ref, u32 event, int held, f32 *advance) {
     return 1;
 }
 static const OskAnimClip *atk_clip_of(const Actor *a, const AnimSet *S) { /* NULL: the set's plain one */
+    if (a->warn_clip) return S->warn[a->warn_clip - 1].ok ? &S->warn[a->warn_clip - 1].clip : NULL;
     return a->atk_row && S->atk && a->atk_row <= S->atk->n && S->atk->c[S->atk->r[a->atk_row - 1].clip].ok ? &S->atk->c[S->atk->r[a->atk_row - 1].clip].clip : NULL;
 }
 /* It strikes: `event` 0 is any attack its kind has. */
 static void atk_begin(Actor *a, AnimSet *S, u32 event, int held, f32 pace, f32 side) {
-    a->atk_clip = 0, a->atk_row = 0, a->atk_pace = 1.f, a->atk_side = side;
+    a->atk_clip = 0, a->atk_row = 0, a->warn_clip = 0, a->atk_pace = 1.f, a->atk_side = side;
     if (a->arm_kind && a->arm_out && !a->by_hand) {
         int k = ARM_CLIP(a->arm_kind, AC_ATK1);
         if (a->arm_kind != AK_BOW && a->atk_n & 1u && S->have[k + 1]) k++;
@@ -128,7 +129,7 @@ static void atk_moves(Actor *a, const AnimSet *S, const OskCollisionWorld *col, 
     if (v > 1.f) {
         const f32 s = sinf(a->heading), k = cosf(a->heading), l = a->scale / (v * dt);
         ux = (k * m[0] + s * m[1]) * l, uy = (k * m[1] - s * m[0]) * l;
-    } else if (kOskAttackClips[S->atk->r[a->atk_row - 1].table].flags & OSK_ATKC_RUNNING && d > 1.f && near > 0.f) {
+    } else if (a->atk_row && kOskAttackClips[S->atk->r[a->atk_row - 1].table].flags & OSK_ATKC_RUNNING && d > 1.f && near > 0.f) {
         const f32 left = 1.f - a->combat_t / fmaxf(c->duration, 0.1f);
         ux = dx / d, uy = dy / d, v = S->run_speed * a->scale * (a->combat_hit_fired ? fmaxf(left, 0.f) : 1.f);
     } else return;
@@ -138,7 +139,7 @@ static void atk_moves(Actor *a, const AnimSet *S, const OskCollisionWorld *col, 
 int osk_actors_attack_now(u32 ref, const char **clip, f32 *t) {
     const Actor *a = find_actor(ref);
     if (clip) *clip = NULL;
-    if (!a || a->combat != 3 || a->combat_dead) return 0;
+    if (!a || a->combat != 3 || a->combat_dead || a->warn_clip) return 0;
     const AnimSet *S = &G.sets[a->set];
     if (clip && atk_clip_of(a, S)) *clip = kOskAttackClips[S->atk->r[a->atk_row - 1].table].clip;
     if (t) *t = a->combat_t;

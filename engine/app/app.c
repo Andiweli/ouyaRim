@@ -5319,6 +5319,8 @@ static int cb_sees(const f32 a[3], const f32 b[3]) {
     d[0] /= l, d[1] /= l, d[2] /= l;
     return !osk_collision_raycast(A.col, o, d, l, &hit);
 }
+typedef struct CbSees { const f32 *a, *b; } CbSees;
+static int cb_sees_fn(void *user) { const CbSees *s = (const CbSees *)user; return cb_sees(s->a, s->b); }
 /* A wall between two bodies: neither from middle to middle nor from head to head does one get to the other. */
 static int cb_walled(const f32 a[3], f32 ah, const f32 b[3], f32 bh) {
     if (!A.col) return 0;
@@ -6288,7 +6290,7 @@ static void cb_npc_hit_player(void *user, u32 ref) {
         if (k >= 0 && w >= 0 && osk_actors_has_bow(ref)) cb_npc_looses(c, (u32)k, CB.caps[w].feet, CB.caps[w].height * 0.5f);
         return;
     }
-    if (CB.pc.dead || !c->target) return; /* (nobody's enemy any more: the blow begun before that does not land) */
+    if (CB.pc.dead || !c->target || c->target == 4) return; /* (nobody's enemy any more: the blow begun before that does not land) */
     for (u32 i = 0; i < CB.cap_n; i++) {
         if (CB.cap_ref[i] != ref) continue;
         const f32 *p = CB.caps[i].feet;
@@ -7924,6 +7926,9 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
             const f32 range = c->mood & OSK_MOOD_FRENZY ? sight : qs ? osk_quest_actor_aggro_range(qs, c->ref_id, CB.caps[i].id, sight) : 0.f;
             if (range > 0.f) c->flags |= OSK_CBT_F_HOSTILE;
             c->aggro = (u16)range;
+            OskRecAggro ring = {0};
+            if (range <= 0.f || c->mood & OSK_MOOD_FRENZY || !osk_quest_actor_rings(qs, c->ref_id, CB.caps[i].id, &ring)) ring.warn = ring.warn_attack = ring.attack = 0;
+            c->ring[0] = ring.warn, c->ring[1] = ring.warn_attack, c->ring[2] = ring.attack;
         }
         /* one only the player's blows made hostile (no faction or script of its own says so) lets it go: when the player
          * yields (the weapon put away, no blow for 10 s) or the fight broke off (out of reach, no blow for a minute).
@@ -7952,8 +7957,19 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
         const int fights = (c->flags & OSK_CBT_F_IN_COMBAT) != 0, dragon = CB.cap_dragon[i];
         const int notices = !s_undetected && app_detects_player(c->ref_id);
         const int able = alive && (c->flags & OSK_CBT_F_HOSTILE) && !CB.pc.dead && !free_cam && !s_combat_ai_disabled;
-        int engage = able && !fights && !s_undetected && d < eng &&
-                     (notices || (c->aggro && osk_quest_combat_target(osk_quest_app_sys(), c->ref_id) == 0x14u)); /* (a script sent it) */
+        const int sent = osk_quest_combat_target(osk_quest_app_sys(), c->ref_id) == 0x14u; /* (a script sent it) */
+        int threat = OSK_THREAT_NONE;
+        if ((c->ring[0] | c->ring[1] | c->ring[2]) && able && !fights && !sent && !c->foe) { /* it only minds who comes near: first it warns */
+            const f32 dz = CB.caps[i].feet[2] - A.player.pos[2];
+            CbSees see = {CB.caps[i].feet, A.player.pos};
+            threat = osk_combat_threat(c, sqrtf(d * d + dz * dz), notices, DT.action > 0.f && DT.action_s > 0.f, cb_sees_fn, &see, frozen ? 0.f : dt);
+            if (threat == OSK_THREAT_NOW) {
+                OSK_LOGI("combat: %08x threatens the player (%u, %.0f away; rings %u %u %u)", (unsigned)c->ref_id, c->threats, (double)d, c->ring[0], c->ring[1], c->ring[2]);
+                osk_dialogue_bark(c->ref_id, OSK_FOURCC('T', 'R', 'E', 'S'), 1);
+            }
+        } else c->threatens = c->threats = 0;
+        int engage = able && !fights && !s_undetected && d < eng && (sent || !(c->ring[0] | c->ring[1] | c->ring[2]) || threat == OSK_THREAT_ATTACKS) &&
+                     (notices || threat == OSK_THREAT_ATTACKS || (c->aggro && sent));
         if (engage) c->lost_t = c->far_t = 0.f, memcpy(c->last_seen, A.player.pos, sizeof c->last_seen);
         if (able && fights) { /* it fights on while it knows where the player is; then it searches, and at last lets it be */
             const int now = dragon ? (d < keep ? OSK_LOST_FIGHTS : OSK_LOST_SEARCHES) : osk_combat_lost(c, notices, d, A.player.pos, frozen ? 0.f : dt);
@@ -7997,11 +8013,12 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
             if (!engage || CB.cap_dragon[i] || sqrtf(fx * fx + fy * fy) < d * 1.2f) to = CB.caps[fk].feet, tg = 2;
         }
         if (!tg && alive && c->mood & OSK_MOOD_FEAR && d < 3000.f) to = A.player.pos, tg = 1; /* (nobody fights it: from the player) */
+        if (!tg && (threat == OSK_THREAT_WAITS || threat == OSK_THREAT_NOW)) to = A.player.pos, tg = 4;
         if (!tg && wk >= 0) to = CB.caps[wk].feet, tg = 3;
         if (tg) {
             f32 reach = c->reach * 0.8f + CB.caps[i].radius;
             if (c->ranged) cb_near(c, to, CB.caps[i].feet, CB.caps[i].radius);
-            if (tg == 3) reach = 1e5f;
+            if (tg >= 3) reach = 1e5f;
             else if (c->ranged && osk_actors_has_bow(c->ref_id)) {
                 if (((CB.frame + i) % 20u) == 0) c->sees = (u8)cb_sees(CB.caps[i].feet, to);
                 if (c->sees) reach = CB_BOW_RANGE;
@@ -8014,7 +8031,8 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
             if (tg < 3) cb_foe_seen(c, i, tg == 2 ? fk : -1);
             if (((CB.frame + i) % 30u) == 0) c->flees = (u8)cb_flees(c, i);
             osk_actors_set_combat_flee(c->ref_id, c->flees);
-            if (tg == 3) osk_actors_combat_soft(c->ref_id);
+            if (tg == 4) osk_actors_threatens(c->ref_id, threat == OSK_THREAT_NOW);
+            else if (tg == 3) osk_actors_combat_soft(c->ref_id);
             else if (!CB.cap_dragon[i]) { /* its spells, style, vitals; a caster stands off where it sees the target */
                 f32 near = 0.f;
                 const f32 keep = app_magic_npc_combat(c->ref_id, CB.caps[i].id, &c->av, &near);

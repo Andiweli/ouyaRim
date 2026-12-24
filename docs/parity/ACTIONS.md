@@ -78,6 +78,7 @@ The scripts and pictures stay on the development machine (the pictures show Skyr
 | Dragon fight, its soul | Seen | g_drag | |
 | Enemies' fights and guards | Seen | f_fight | |
 | The screen when hit, near an explosion, with little health | Seen | n_flash, n_low, l_blur, blood | |
+| Coming too near giants, wolves, horkers, a bandit camp: they threaten first, then attack | Seen | th_v | three rings, 15 s in the middle one |
 | Finishing moves: persons, draugr, Falmer, beasts, giants, dragons, beheading | Seen | s_km1, s_km2, s_km4, dv2 | people use them on the player too (kf2); creatures do not, as in the game |
 | Vampirism: caught, turned, in the sun | Seen | j_vamp, k_vamp | |
 | **The land** | | | |

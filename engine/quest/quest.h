@@ -31,6 +31,7 @@ typedef struct OskQuestSys OskQuestSys;
 typedef struct OskQuestTables {
     const void *qust, *glob, *refl, *lctn, *fdir, *npc, *fact, *strp;
     const void *lvln; /* issue #22: levelled actor lists (records.osk 'LVLN', optional), see osk_q_actor_npc_part_as */
+    const void *agro; /* how near one may come to whom (OskRecAggro, optional) */
     /* Q2 (osk/records_dialogue.h): conditions, quest condition blocks, dialogue, scenes, story manager */
     const void *cndp, *qcnd, *dial, *info, *scen, *smnd, *vtyp, *strd;
     const void *inso; /* how a line sounds, where it has an output model of its own (OskRecInfoSound; optional) */
@@ -1333,6 +1334,10 @@ int osk_quest_actor_hostile_as(OskQuestSys *qs, u32 actor, u32 npc);
 /* From how far off it attacks the player: `sight` where it attacks whom it sees, less for one that only minds who comes
  * near (its aggro radius; `sight` too with a records.osk older than format 7), 0 = it does not. */
 f32 osk_quest_actor_aggro_range(OskQuestSys *qs, u32 actor, u32 npc, f32 sight);
+/* 1: it only minds who comes near, and `rings` is how near (osk/records.h OskRecAggro; the last two its one radius with older
+ * records); 0: it attacks on sight, or not at all. */
+struct OskRecAggro;
+int osk_quest_actor_rings(OskQuestSys *qs, u32 actor, u32 npc, struct OskRecAggro *rings);
 int osk_quest_ref_is_actor(const OskQuestSys *qs, u32 ref); /* an NPC (placed or made at run time), or the player */
 int osk_quest_actor_hostile_by_nature(OskQuestSys *qs, u32 actor, u32 npc); /* factions, aggression: not the fight it is in */
 /* `a` attacks `b` on sight: a script's StartCombat, or the aggression rule on the factions of the two (npc_a: as above). */

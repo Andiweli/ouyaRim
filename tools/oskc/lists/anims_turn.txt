@@ -327,3 +327,18 @@ anim meshes/actors/werewolfbeast/character assets/skeleton.hkx meshes/actors/wer
 anim meshes/actors/werewolfbeast/character assets/skeleton.hkx meshes/actors/werewolfbeast/animations/ww_getupfromfront.hkx
 anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/getupl.hkx
 anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/getupr.hkx
+anim meshes/actors/bear/character assets/skeleton.hkx meshes/actors/bear/animations/aggrowarning1.hkx
+anim meshes/actors/bear/character assets/skeleton.hkx meshes/actors/bear/animations/aggrowarning2.hkx
+anim meshes/actors/canine/character assets wolf/skeleton.hkx meshes/actors/canine/animations/aggrowarning1.hkx
+anim meshes/actors/canine/character assets wolf/skeleton.hkx meshes/actors/canine/animations/aggrowarning2.hkx
+anim meshes/actors/chaurus/character assets/skeleton.hkx meshes/actors/chaurus/animations/aggrowarning1.hkx
+anim meshes/actors/falmer/character assets/skeleton.hkx meshes/actors/falmer/animations/1hm_aggrowarning1.hkx
+anim meshes/actors/giant/character assets/skeleton.hkx meshes/actors/giant/animations/aggrowarning1.hkx
+anim meshes/actors/horker/character assets/skeleton.hkx meshes/actors/horker/animations/aggrowarning1.hkx
+anim meshes/actors/mammoth/character assets/skeleton.hkx meshes/actors/mammoth/animations/aggrowarning1.hkx
+anim meshes/actors/mammoth/character assets/skeleton.hkx meshes/actors/mammoth/animations/aggrowarning2.hkx
+anim meshes/actors/sabrecat/character assets/skeleton.hkx meshes/actors/sabrecat/animations/aggrowarning1.hkx
+anim meshes/actors/spriggan/character assets/skeleton.hkx meshes/actors/spriggan/animations/aggrowarning.hkx
+anim meshes/actors/troll/character assets/skeleton.hkx meshes/actors/troll/animations/specialidle_h2h_flail.hkx
+anim meshes/actors/troll/character assets/skeleton.hkx meshes/actors/troll/animations/specialidle_h2h_intimidate.hkx
+anim meshes/actors/troll/character assets/skeleton.hkx meshes/actors/troll/animations/specialidle_h2h_roar.hkx

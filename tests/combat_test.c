@@ -768,7 +768,36 @@ static void test_friend_slips(void) {
     CHECK(!osk_combat_slip(&c, 3, 0, 403.f));
 }
 
+static int sees_yes(void *u) { ++*(int *)u; return 1; }
+static int sees_no(void *u) { (void)u; return 0; }
+static void test_threat(void) { /* a giant: 1024, 750, 375 */
+    OskCombatant c;
+    int looks = 0;
+    memset(&c, 0, sizeof c);
+    c.ring[0] = 1024, c.ring[1] = 750, c.ring[2] = 375;
+    CHECK(osk_combat_threat(&c, 1100.f, 1, 0, sees_yes, &looks, 0.1f) == OSK_THREAT_NONE);
+    CHECK(osk_combat_threat(&c, 900.f, 0, 0, sees_yes, &looks, 0.1f) == OSK_THREAT_NONE); /* not noticed */
+    int said = 0;
+    for (int i = 0; i < 1200; i++) { /* two minutes in the outer ring */
+        const int r = osk_combat_threat(&c, 900.f, 1, 1, sees_yes, &looks, 0.1f); /* (loud, but out there) */
+        CHECK(r == OSK_THREAT_WAITS || r == OSK_THREAT_NOW);
+        said += r == OSK_THREAT_NOW;
+    }
+    CHECK(said >= 23 && said <= 25 && looks == said && c.threats == 0);
+    CHECK(osk_combat_threat(&c, 1030.f, 1, 0, sees_yes, &looks, 0.1f) == OSK_THREAT_NONE && !c.threatens);
+    f32 t = 0.f; /* in the middle one: at 0, 5 and 10 s, and at 15 it comes */
+    said = 0;
+    for (int r = 0; r != OSK_THREAT_ATTACKS && t < 60.f; t += 0.05f) r = osk_combat_threat(&c, 600.f, 1, 0, NULL, NULL, 0.05f), said += r == OSK_THREAT_NOW;
+    CHECK(said == 3 && t > 14.8f && t < 15.6f && !c.threatens);
+    CHECK(osk_combat_threat(&c, 600.f, 1, 0, sees_no, NULL, 0.1f) == OSK_THREAT_WAITS && c.threatens); /* only to whom it sees */
+    CHECK(osk_combat_threat(&c, 600.f, 1, 1, sees_no, NULL, 0.1f) == OSK_THREAT_ATTACKS); /* a blow struck there */
+    CHECK(osk_combat_threat(&c, 300.f, 1, 0, sees_yes, &looks, 0.1f) == OSK_THREAT_ATTACKS); /* too near */
+    c.ring[0] = 0, c.ring[1] = c.ring[2] = 600; /* older records: one ring */
+    CHECK(osk_combat_threat(&c, 601.f, 1, 0, sees_yes, &looks, 0.1f) == OSK_THREAT_NONE && osk_combat_threat(&c, 599.f, 1, 0, sees_yes, &looks, 0.1f) == OSK_THREAT_ATTACKS);
+}
+
 int main(void) {
+    test_threat();
     test_friend_slips();
     test_ghost_unhurt();
     test_gmst();

@@ -315,6 +315,9 @@ int osk_actors_command(u32 ref_id, u32 cmd);
 void osk_actors_set_combat_target(u32 ref_id, const f32 target[3], f32 reach);
 /* After the above: the weapon is out and the target is faced (arrows are shot at it), but walking somewhere comes first. */
 void osk_actors_combat_soft(u32 ref_id);
+/* After the above, for one that warns the target off instead of attacking: it stops, faces it with its weapon out and does nothing
+ * more; now: it threatens this moment, with its kind's animation if there is one. */
+void osk_actors_threatens(u32 ref_id, int now);
 int osk_actors_has_bow(u32 ref_id);
 /* Its target is near (on) or not any more: who has the thing it shoots with built in (a dwarven sphere) strikes instead, and
  * has no bow for osk_actors_has_bow meanwhile. Returns whether it strikes: never for someone with a bow in hand. */

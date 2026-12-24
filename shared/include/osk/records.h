@@ -339,6 +339,11 @@ typedef struct OskRecNpc {
     OskRecList perks;     /* entry = 2 u32: perk, rank (PRKR) */
 } OskRecNpc;              /* 232 B */
 
+/* 'AGRO' (optional, records format 21), key = NPC_ form: the three rings round one with ai[6] bit 0, units (AIDT @8, @12, @16;
+ * 0 = none). In the first it threatens for as long as somebody stays, in the second it attacks after a while, in the third at
+ * once. */
+typedef struct OskRecAggro { u16 warn, warn_attack, attack, pad; } OskRecAggro;
+
 /* ---------------- actor value info (T-SKILLS) ----------------
  * 'AVIF' key_kind = OSK_REC_KEY_AV_INDEX: key = actor value index (osk/actor_values.h; the converter maps the AVIF
  * editor id "AV<Name>" to the index, AVMysticism = Illusion), not a form id. Only AVIF records with an AVSK subrecord
@@ -370,6 +375,7 @@ static_assert(sizeof(OskRecClas) == 36, "OskRecClas");
 static_assert(sizeof(OskRecMovt) == 60, "OskRecMovt");
 static_assert(sizeof(OskRecGmst) == 16, "OskRecGmst");
 static_assert(sizeof(OskRecAvif) == 28, "OskRecAvif");
+static_assert(sizeof(OskRecAggro) == 8, "OskRecAggro");
 #endif
 
 #endif

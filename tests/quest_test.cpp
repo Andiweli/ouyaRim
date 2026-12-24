@@ -1028,6 +1028,16 @@ static void test_levelled_hostility(Env &e) {
     CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5101) == 1);
     CHECK(osk_quest_actor_aggro_range(e.qs, ref, 0x5101, 1024.f) == 600.f);
     CHECK(osk_quest_actor_aggro_range(e.qs, ref, 0x5101, 300.f) == 300.f);
+    { // the three rings, by the record the AI data comes from; without the table the one radius
+        OskRecAggro r{};
+        CHECK(osk_quest_actor_rings(e.qs, ref, 0x5101, &r) && r.warn == 0 && r.warn_attack == 600 && r.attack == 600);
+        std::vector<u8> ag = oskr_table<OskRecAggro>(OSK_FOURCC('A', 'G', 'R', 'O'), {{0x5101, OskRecAggro{2048, 600, 300, 0}}});
+        e.qs->t.agro = ag.data();
+        CHECK(osk_quest_actor_rings(e.qs, ref, 0x5101, &r) && r.warn == 2048 && r.warn_attack == 600 && r.attack == 300);
+        CHECK(osk_quest_actor_aggro_range(e.qs, ref, 0x5101, 9000.f) == 2048.f);
+        CHECK(!osk_quest_actor_rings(e.qs, placed, 0x5100, &r)); // on sight
+        e.qs->t.agro = nullptr;
+    }
     as(0x5103);
     CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5103) == 1);
     as(0x5112);

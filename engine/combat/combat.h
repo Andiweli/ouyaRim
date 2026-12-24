@@ -433,7 +433,7 @@ typedef struct OskCombatant {
     f32 last_hit_t;          /* seconds since last hit taken (combat timeout) */
     u32 hits_taken;
     u32 foe, watch;          /* someone else this one fights; a dragon overhead it has its weapon out for (refs, 0 none) */
-    u8 ranged, sees, target, close; /* a bow; what it shoots at is in view; whom it goes for now: 0 nobody 1 the player 2 foe 3 watch;
+    u8 ranged, sees, target, close; /* a bow; what it shoots at is in view; whom it goes for now: 0 nobody 1 the player 2 foe 3 watch 4 the player, whom it warns off;
                                 * strikes instead of shooting (cb_near) */
     f32 hello_at, chat_at, shout_at; /* when it may next greet, chat or taunt, shout (the app's clock) */
     f32 fight_at;            /* when it last fought */
@@ -460,7 +460,15 @@ typedef struct OskCombatant {
     f32 mood_t;              /* seconds of an enchantment's fear left (a spell's ends with its effect) */
     f32 slips[OSK_SLIPS_MAX]; /* when the player struck it by mistake lately (osk_combat_slip) */
     u8 slip_n;
+    u8 threatens, threats;   /* it warns the player off (osk_combat_threat); how often it did with the player in the middle ring */
+    u16 ring[3];             /* how near the player may come: it threatens, attacks after a while, attacks at once (0 0 0: it does not ask) */
+    f32 threat_t;            /* since it last threatened */
 } OskCombatant;
+/* One that only minds who comes near (OskRecAggro), not in a fight, with the player `dist` away: every OSK_THREAT_S it threatens;
+ * inside the middle ring the fourth time is an attack, as is anything loud the player does there. */
+enum { OSK_THREAT_NONE = 0, OSK_THREAT_WAITS, OSK_THREAT_NOW, OSK_THREAT_ATTACKS };
+#define OSK_THREAT_S 5.f /* fWarningTimer */
+int osk_combat_threat(OskCombatant *c, f32 dist, int notices, int loud, int (*sees)(void *user), void *user, f32 dt);
 /* A blow of the player's on a friend (kind 1) or an ally (3) at `now`, seconds: 1 it lets it go, 0 it was one too many. */
 int osk_combat_slip(OskCombatant *c, int kind, int fighting, f32 now);
 

@@ -273,6 +273,8 @@ typedef struct AnimSet {
     FurnClip tor_idle;          /* the left arm with a torch */
     FurnClip up[2];             /* getting up from the ground (kUpClips), read when someone falls */
     struct UpPose { f32 up[3], at[2], head; u8 ok; } up_pose[2]; /* their first frame, lying: the pelvis' own upward, where it is, which way the head is */
+    FurnClip warn[3];           /* threatening somebody who comes too near (kWarnClips) */
+    u8 warn_keys, warn_pct[3];
     FurnClip mcast[MC_COUNT];   /* casting a spell: the hands' magicbehavior clips (MC_*), read on first use */
     s16 mag_bone[2];            /* NPC L / R MagicNode (else the hand): where a spell leaves */
     u8 mcast_keys;              /* 1 = mcast[].key resolved */
@@ -391,6 +393,7 @@ typedef struct Actor {
     const OskAnimClip *ev_clip;    /* the clip whose events were last given out, and up to where */
     f32 ev_t, hit_at;              /* ... the moment in the attack at which it lands (the next of its blows) */
     f32 atk_pace, atk_side;        /* how fast the attack runs; degrees off its front it is aimed at */
+    u8 warn_want, warn_clip;      /* a clip to threaten with (index into S->warn + 1): wanted, playing (as an attack that strikes nobody) */
     u8 atk_row, atk_n;             /* the attack it makes (row of S->atk + 1, 0 the plain one); how many it has made */
     f32 fight_think, atk_since;    /* seconds until it thinks again of striking, guarding, bashing; since its last blow */
     f32 guard_w, guard_hit;        /* its guard's pose; seconds since a blow landed on it, 0 none */
@@ -1084,6 +1087,7 @@ struct AtkSet;
 static void atk_drop(AnimSet *S);
 static int atk_busy(const AnimSet *S);
 static const OskAnimClip *atk_clip_of(const Actor *a, const AnimSet *S);
+enum { SOFT_WATCH = 1, SOFT_THREAT }; /* Actor.combat_soft: faces its target with its weapon out, and does nothing to it */
 static const OskAnimClip *gait_clip(const Actor *a, const AnimSet *S);
 /* ---- issue #4: bleedout ----
  * The clips Skyrim's behaviour graphs play for an actor in bleedout, by skeleton folder: going down, the loop on one
@@ -1181,6 +1185,36 @@ static FurnClip *up_get(AnimSet *S, int k) {
     }
     return lazy_clip(S, &S->up[k]);
 }
+/* Threatening (the IDLEs under ActionIdleWarn, with their chances). People only draw and say something; crabs, hags and
+ * deer have clips and never come to use them. */
+static const struct { const char *dir, *clip[3]; u8 pct[3]; } kWarnClips[] = {
+    {"bear", {"aggrowarning1", "aggrowarning2"}, {50, 100}},
+    {"canine", {"aggrowarning1", "aggrowarning2"}, {100}}, /* (a wolf's, a dog's) */
+    {"chaurus", {"aggrowarning1"}, {100}},
+    {"falmer", {"1hm_aggrowarning1"}, {100}},
+    {"giant", {"aggrowarning1"}, {100}},
+    {"horker", {"aggrowarning1"}, {100}},
+    {"mammoth", {"aggrowarning1", "aggrowarning2"}, {50, 100}},
+    {"sabrecat", {"aggrowarning1"}, {100}},
+    {"spriggan", {"aggrowarning"}, {100}},
+    {"troll", {"specialidle_h2h_flail", "specialidle_h2h_intimidate", "specialidle_h2h_roar"}, {20, 52, 100}},
+};
+static void warn_keys(AnimSet *S) {
+    if (S->warn_keys) return;
+    S->warn_keys = 1;
+    const char *sk = S->desc ? S->desc->skeleton : NULL, *d = sk ? strstr(sk, "actors/") : NULL, *e = d ? strchr(d + 7, '/') : NULL;
+    for (u32 i = 0; e && i < OSK_ARRAY_COUNT(kWarnClips); i++) {
+        if (strlen(kWarnClips[i].dir) != (size_t)(e - d - 7) || strncmp(d + 7, kWarnClips[i].dir, (size_t)(e - d - 7))) continue;
+        const int dog = strstr(sk, "assets dog") != NULL;
+        for (int c = 0; c < 3 && kWarnClips[i].clip[c]; c++) {
+            char path[128];
+            snprintf(path, sizeof path, "meshes/actors/%s/animations/%s.hkx", kWarnClips[i].dir, kWarnClips[i].clip[c]);
+            const u64 key = osk_path_key(path);
+            if (osk_assets_find(key, NULL)) S->warn[c].key = key;
+            S->warn_pct[c] = dog ? (c == 1 ? 100 : 0) : kWarnClips[i].pct[c];
+        }
+    }
+}
 static int up_far_bone(const AnimSet *S) { return S->head_bone >= 0 ? S->head_bone : S->chest_bone; }
 /* How it lies at the start of the clip. */
 static const struct UpPose *up_pose(AnimSet *S, int k) {
@@ -1221,6 +1255,7 @@ static void bleed_drop(AnimSet *S) {
     for (int c = 0; c < 2; c++) lazy_drop(&S->up[c]);
     for (int c = 0; c < SN_COUNT; c++) lazy_drop(&S->sneak[c]);
     for (int c = 0; c < SW_COUNT; c++) lazy_drop(&S->swim[c]);
+    for (int c = 0; c < 3; c++) lazy_drop(&S->warn[c]);
     for (int c = 0; c < MC_COUNT; c++) lazy_drop(&S->mcast[c]);
     lazy_drop(&S->tor_idle);
     gait_drop(S);
@@ -1637,7 +1672,8 @@ static void furn_cancel_pending(int wait) {
                                                       : &G.sets[i].mcast[k - 3 - SN_COUNT - SW_COUNT])->pend_state == FP_FLIGHT;
         for (u32 i = 0; i < G.set_count && !busy; i++) busy = gait_busy(&G.sets[i]) || atk_busy(&G.sets[i]);
         for (u32 i = 0; i < G.set_count && !busy; i++)
-            busy = G.sets[i].tor_idle.pend_state == FP_FLIGHT || G.sets[i].up[0].pend_state == FP_FLIGHT || G.sets[i].up[1].pend_state == FP_FLIGHT;
+            busy = G.sets[i].warn[0].pend_state == FP_FLIGHT || G.sets[i].warn[1].pend_state == FP_FLIGHT || G.sets[i].warn[2].pend_state == FP_FLIGHT ||
+                   G.sets[i].tor_idle.pend_state == FP_FLIGHT || G.sets[i].up[0].pend_state == FP_FLIGHT || G.sets[i].up[1].pend_state == FP_FLIGHT;
         for (u32 i = 0; i < G.set_count && !busy; i++)
             for (int k = 0; k < OSK_RIDE_CLIPS && G.sets[i].ride && !busy; k++) busy = G.sets[i].ride[k].pend_state == FP_FLIGHT;
         for (u32 i = 0; i < G.set_count && !busy; i++)
@@ -9363,6 +9399,7 @@ static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt) {
         a->speed = 0.f;
         return 1;
     }
+    if (a->combat == 3 && a->warn_clip && a->combat_reach > 0.f && a->combat_soft != SOFT_THREAT) a->combat = 4, a->combat_t = 0.f; /* enough of that */
     if (a->combat == 1 || a->combat == 3) {
         f32 at = 0.f, dur = 0.6f;
         const int draws = a->combat == 3 && a->atk_clip == ARM_CLIP(AK_BOW, AC_ATK1) && !a->atk_row && S->have[a->atk_clip];
@@ -9393,11 +9430,18 @@ static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt) {
         return search_behave(a, S, col, dt);
     }
     /* watching a dragon go over does not stop who has somewhere to be */
-    if (a->combat_soft && (a->talking || a->q_still || (a->mode == MODE_TRAVEL && a->blocked_t < 2.f) || a->mode == MODE_WALK || a->furn_state)) {
+    if (a->combat_soft == SOFT_THREAT ? a->talking || a->q_still : a->combat_soft && (a->talking || a->q_still || (a->mode == MODE_TRAVEL && a->blocked_t < 2.f) || a->mode == MODE_WALK || a->furn_state)) {
         if (a->combat == 4) a->combat = 0;
         return 0;
     }
     const int ready = !a->arm_kind || a->by_hand || a->arm_st == 2 || bare(a);
+    if (a->combat_soft == SOFT_THREAT && a->warn_want && fabsf(wrap_pi(atan2f(a->combat_target[0] - a->pos[0], a->combat_target[1] - a->pos[1]) - a->heading)) < 0.5f &&
+        lazy_clip((AnimSet *)S, &((AnimSet *)S)->warn[a->warn_want - 1])) { /* (facing him) */
+        a->atk_clip = 0, a->atk_row = 0, a->atk_pace = 1.f, a->atk_side = 0.f;
+        a->warn_clip = a->warn_want, a->warn_want = 0;
+        a->combat = 3, a->combat_t = 0.f, a->combat_hit_fired = 1;
+        return 1;
+    }
     /* chase: turn + run towards the target, attack within reach */
     a->combat = 4;
     if (a->combat_cool > 0.f) a->combat_cool -= dt;
@@ -9478,7 +9522,7 @@ static int combat_behave(Actor *a, const OskCollisionWorld *col, f32 dt) {
         a->walk_w = approach(a->walk_w, 0.f, dt * 6.f);
         a->run_w = approach(a->run_w, 0.f, dt * 4.f);
         a->speed = 0.f;
-        if (!strikes && a->combat_cool <= 0.f && ready && S->have[CLIP_ATTACK] && (!a->combat_soft || a->arm_kind == AK_BOW)) {
+        if (!strikes && a->combat_cool <= 0.f && ready && S->have[CLIP_ATTACK] && (!a->combat_soft || (a->arm_kind == AK_BOW && a->combat_soft != SOFT_THREAT))) {
             const int what = combat_strikes(a, (AnimSet *)S, d, dx, dy);
             if (what > 0) return 1;
             a->combat_cool = what < 0 ? 0.f : 0.25f;
@@ -9720,6 +9764,17 @@ void osk_actors_combat_soft(u32 ref) {
     Actor *a = find_actor(ref);
     if (a) a->combat_soft = 1;
 }
+void osk_actors_threatens(u32 ref, int now) {
+    Actor *a = find_actor(ref);
+    if (!a || a->combat_dead) return;
+    a->combat_soft = SOFT_THREAT;
+    if (!now) return;
+    AnimSet *S = &G.sets[a->set];
+    warn_keys(S);
+    a->warn_want = 0;
+    for (int c = 0, r = (int)(rng_f(&a->rng) * 100.f); c < 3 && !a->warn_want; c++)
+        if (S->warn[c].key && r < S->warn_pct[c]) a->warn_want = (u8)(c + 1), (void)lazy_clip(S, &S->warn[c]);
+}
 int osk_actors_heard(u32 ref, OskActorHeard *o) {
     const Actor *a = find_actor(ref);
     if (!a) return 0;
@@ -9849,7 +9904,7 @@ int osk_actors_combat_info(u32 ref, OskActorCombatInfo *o) {
     const Actor *a = find_actor(ref);
     if (!a || !o) return 0;
     memset(o, 0, sizeof *o);
-    o->combat_state = a->combat_dead ? 0 : a->combat_reach > 0.f || a->combat == 3 || a->km_on ? 1 : a->searching ? 2 : 0;
+    o->combat_state = a->combat_dead || a->combat_soft == SOFT_THREAT ? 0 : a->combat_reach > 0.f || a->combat == 3 || a->km_on ? 1 : a->searching ? 2 : 0;
     o->tactic = a->km_on ? OSK_TACTIC_KILLMOVE : a->tactic;
     o->blocking = (u8)guard_up(a), o->guard_hit = a->guard_hit > 0.f;
     o->potions = a->potions;
@@ -10421,7 +10476,7 @@ int osk_actors_get_anim_var_bool(u32 ref, const char *name) {
     const Actor *a = find_actor(ref);
     if (!a) return 0;
     if (nh == hkb_hash("bIsBlocking")) return a->blocking ? 1 : 0;
-    if (nh == hkb_hash("IsAttacking")) return a->combat == 3 ? 1 : 0;
+    if (nh == hkb_hash("IsAttacking")) return a->combat == 3 && !a->warn_clip ? 1 : 0;
     if (nh == hkb_hash("IsStaggering")) return a->combat == 1 ? 1 : 0;
     if (nh == hkb_hash("bAllowRotation")) return (!a->km_on && !a->combat_dead && !a->bl_on) ? 1 : 0;
     if (nh == hkb_hash("bIsSynced")) return a->km_on ? 1 : 0;

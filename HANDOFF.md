@@ -1857,6 +1857,17 @@ the same spot.
 - Chases: who comes no nearer to a waypoint goes straight for the target for a while (2, 4, .. 8 s). `OSK_CHASE_TRACE=1` logs chases, attacks and clips.
 - Scenario 25: 15 kinds fight the player; each must show its clips and land blows.
 
+## 1.1: who warns before attacking (lead/1.1-s, 2026-12-25)
+- AIDT has three radii (@8 warn, @12 warn/attack, @16 attack; byte 6 bit 0 = they count): records format 21, table `AGRO`. TESV.exe
+  0x6aeaf0/0x700280 begin it, 0x715690 runs it (fWarningTimer 5 s), 0x709cf0 is the loud act. `osk_combat_threat`: from the largest ring on
+  whoever is noticed and no friend is threatened, at once and every 5 s while seen. In the middle ring the fourth time is an attack (15 s);
+  in the inner one at once, and at any noise the player makes (a swing, a spell) inside the middle or inner ring. Out of all rings it ends.
+  Until now everybody attacked at the middle ring: giants at 750, wolves at 2000.
+- A threat is ActionIdleWarn: a clip for bears, wolves, dogs, chaurus, Falmer, giants, horkers, mammoths, sabre cats, spriggans, trolls (anims
+  format 9, `kWarnClips`), and for people the weapon in the hand and a TRES line ("I'm warning you. Back off!"). Who hates the player on sight
+  does not warn. Actors among themselves still go by one ring, the inner one. Mudcrabs' and hags' rings are all the same: they never warn.
+- Scenario 31; seen on the Vita (th_v).
+
 ## 1.1: when enemies strike and guard (lead/1.1-j, 2026-12-24)
 - `engine/actor/actor_fight.inc.h`: every 0.25 s somebody in reach decides to strike, bash or guard, with the original's chances from its combat style
   (TESV.exe: strike 0x837630, bash 0x837ae0, guard 0x837900; trees 0x8144e0 and 0x7f4bf0). `cb_foe_seen` in app.c tells it each frame

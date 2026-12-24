@@ -394,6 +394,7 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
 
     // ---- NPC_ ----
     Table<OskRecNpc> npc(fourcc("NPC_"));
+    Table<OskRecAggro> agro(fourcc("AGRO"));
     int npc_face_checked = 0, npc_face_found = 0;
     each("NPC_", [&](const Record &r, const RecordData &d, const std::string &edid) {
         OskRecNpc n{};
@@ -440,6 +441,10 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
             if (s->size >= 20) { // aggro radii: warn @8, warn/attack @12, attack @16
                 const u32 aggro = rd32(s->data + 12) ? rd32(s->data + 12) : rd32(s->data + 16) ? rd32(s->data + 16) : rd32(s->data + 8);
                 n.aggro_radius = (u16)std::min<u32>(aggro, 0xFFFFu);
+                if (n.ai[6] & 1) {
+                    auto ring = [&](u32 at) { return (u16)std::min<u32>(rd32(s->data + at), 0xFFFFu); };
+                    agro.add(r.form_id, OskRecAggro{ring(8), ring(12), ring(16), 0});
+                }
             }
         }
         std::vector<u32> fac, pk, inv, sp, hp, perks;
@@ -1480,6 +1485,7 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
     push(movt.payload("records:MOVT"), "MOVT", movt.rows.size());
     push(race.payload("records:RACE"), "RACE", race.rows.size());
     push(npc.payload("records:NPC_"), "NPC_", npc.rows.size());
+    push(agro.payload("records:AGRO"), "AGRO", agro.rows.size());
     push(weap.payload("records:WEAP"), "WEAP", weap.rows.size());
     push(armo.payload("records:ARMO"), "ARMO", armo.rows.size());
     push(ammo.payload("records:AMMO"), "AMMO", ammo.rows.size());
