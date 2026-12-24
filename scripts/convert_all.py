@@ -127,8 +127,11 @@ OPTIONAL_STAGES = ["pvs"]
 #   player v8 (the first person takes out daggers, axes, maces, greatswords and conjured weapons each its way).
 #   records v19 (FSUB: the keywords of furniture; the smiths' lessons ask at which bench a thing was made. PRKE: a choice's fragment.
 #   XLRT: what kind of place a marker says it is itself; two of three roadside encounters found no centre and never began).
-STAGE_FORMAT = {"env": 3, "records": 19, "scripts": 3, "doors": 12, "questai": 11, "actors": 9, "player": 8, "chargen": 2, "meshes": 8, "world": 3,
-                "world2": 4, "lodblk": 2, "anims": 8, "collision": 5, "effects": 12, "ui": 6, "audio": 5, "voices": 4,
+#   player v8 (the first person takes out daggers, axes, maces, greatswords and conjured weapons each its way), v9 and effects v13 (combatsnd v4:
+#   what spells and explosions do to every material, seen and heard; those models).
+#   player v10 and effects v14 (combatsnd v5 and the textures of marks: relief, shine and glow of frost, burns, blood and runes).
+STAGE_FORMAT = {"env": 3, "records": 19, "scripts": 3, "doors": 12, "questai": 11, "actors": 9, "player": 10, "chargen": 2, "meshes": 8, "world": 3,
+                "world2": 4, "lodblk": 2, "anims": 8, "collision": 5, "effects": 14, "ui": 6, "audio": 5, "voices": 4,
                 "occmesh": 3, "physics": 6, "navmesh": 3, "tails": 2, "waters": 2}
 
 

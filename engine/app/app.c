@@ -3187,6 +3187,7 @@ static void app_disarm_player(void);
 static f32 s_fall_m[OSK_WITEMS_DROPPED_MAX][12]; /* a weapon that fell: as it was in the hand */
 static u8 s_fall_new[OSK_WITEMS_DROPPED_MAX];
 static int app_mark(const OskMagicMark *k, const f32 at[3], const f32 dir[3], u32 id, f32 lies[12]);
+static int app_magic_impact(u32 ipds, const f32 at[3], const f32 dir[3], u32 who, int below, int loud);
 static int app_magic_foe(void *user, u32 caster, u32 id);
 static void app_on_ability_changed(u32 spell, int added);
 static OskBlessings s_bless;
@@ -3547,7 +3548,7 @@ static void combat_init(void) {
                            A.audio_ok, cb_magic_hit, quest_on_cast, quest_on_effect, quest_on_equip_shout,
                            quest_shout_words, app_on_shout, osk_app_has_perk, app_unlock_shout, app_magic_special,
                            app_on_ability_changed, osk_ui_notice, app_magic_aim_ref, app_magic_guide_path, app_magic_actor_flags, app_on_blast, quest_shout_learned,
-                           quest_on_word_unlocked, quest_on_effect_ex, quest_on_effect_over, app_mark, app_magic_foe, app_on_explosion};
+                           quest_on_word_unlocked, quest_on_effect_ex, quest_on_effect_over, app_mark, app_magic_foe, app_on_explosion, app_magic_impact};
         app_magic_init(&mi);
         osk_ui_set_book_hook(read_book);
         osk_ui_set_equip_hook(quest_on_equip_item); /* T-QUEST8 */
@@ -3609,7 +3610,7 @@ static int app_unlock_shout(u32 shout_form, const u32 words[3]) {
 }
 
 /* ---- marks on the ground, walls and things: blood, burns, frost, runes (records.osk IPDS) */
-#define MARK_LIFE_S 30.f /* TESV.exe fDecalLifetime:Display */
+#define MARK_LIFE_S 31.f /* TESV.exe fDecalLifetime:Display 30, then a second to fade (0x5f1e60) */
 static f32 mark_rand(f32 lo, f32 hi) {
     static u32 s = 0x1234567u;
     s = s * 1664525u + 1013904223u;
@@ -3632,8 +3633,9 @@ static void app_decal_push(const f32 pos[3], const f32 normal[3], f32 size, cons
     d->life = life;
 }
 /* Their pictures, held while they can still be on the ground, and the marks whose picture is still being read. */
-static struct { u64 key; OskResTexture res; OskGpuTexture gpu; f32 t; u8 rune; } s_mark_tex[16];
-static struct { u64 texture; OskAppDecal d; f32 t; } s_marks[8];
+static struct { u64 key; OskResTexture res; OskGpuTexture gpu; f32 t; u8 rune; } s_mark_tex[24];
+static struct { OskMagicMark k; OskAppDecal d; f32 t; } s_marks[8];
+static struct { f32 at[3], size, t; u32 id; } s_marks_at[OSK_GFX_MAX_DECALS]; /* where they are (mark_room) */
 static OskGpuTexture mark_texture(u64 key) {
     u32 at = 0;
     for (u32 i = 0; i < OSK_ARRAY_COUNT(s_mark_tex); i++) {
@@ -3652,6 +3654,15 @@ static OskGpuTexture mark_texture(u64 key) {
     if (!s_mark_tex[at].gpu) s_mark_tex[at].gpu = t;
     return s_mark_tex[at].gpu;
 }
+/* Its pictures (TXST), with what they are called in the paks at keys[3]; 1 = all of them are there. */
+static int mark_look(const OskMagicMark *k, OskAppDecal *d, u64 keys[3]) {
+    const OskCsndLook *l = osk_strike_look((u16)k->look, k->texture);
+    keys[0] = k->texture, keys[1] = l ? l->normal : 0, keys[2] = l ? l->glow : 0;
+    d->texture = mark_texture(keys[0]);
+    d->relief = keys[1] ? mark_texture(keys[1]) : 0, d->glow = keys[2] ? mark_texture(keys[2]) : 0;
+    d->gloss = l ? l->gloss : 0.f;
+    return d->texture && !d->relief == !keys[1] && !d->glow == !keys[2];
+}
 /* After osk_res_update: a texture that was read in full has another handle than its small levels had. */
 static void app_marks_textures(void) {
     for (u32 i = 0; i < OSK_ARRAY_COUNT(s_mark_tex); i++) {
@@ -3668,15 +3679,31 @@ static void app_marks_frame(f32 dt) {
         osk_res_touch(s_mark_tex[i].res, 1e6f);
         if (s_mark_tex[i].t > 0.f && !s_mark_tex[i].rune) s_mark_tex[i].t -= dt;
     }
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(s_marks_at); i++) if (s_marks_at[i].t > 0.f && !s_marks_at[i].id) s_marks_at[i].t -= dt;
     for (u32 i = 0; i < OSK_ARRAY_COUNT(s_marks); i++) {
-        if (!s_marks[i].texture) continue;
-        const OskGpuTexture t = mark_texture(s_marks[i].texture);
-        if (t) {
-            OskAppDecal *d = app_decal_new();
-            if (!d) return;
-            *d = s_marks[i].d, d->texture = t, s_marks[i].texture = 0;
-        } else if ((s_marks[i].t -= dt) <= 0.f) s_marks[i].texture = 0;
+        if (!s_marks[i].k.texture) continue;
+        u64 keys[3];
+        const int all = mark_look(&s_marks[i].k, &s_marks[i].d, keys), late = (s_marks[i].t -= dt) <= 0.f;
+        if (!all && !late) continue;
+        OskAppDecal *d = s_marks[i].d.texture ? app_decal_new() : NULL;
+        if (d) *d = s_marks[i].d;
+        if (d || late) s_marks[i].k.texture = 0;
     }
+}
+/* Where the marks are (TESV.exe 0x45d870): one too near another is not made, so blow after blow does not pile up. */
+static int mark_room(const f32 at[3], f32 size, f32 apart) {
+    for (u32 i = 0; apart > 0.f && i < OSK_ARRAY_COUNT(s_marks_at); i++) {
+        if (!(s_marks_at[i].t > 0.f)) continue;
+        const f32 *o = s_marks_at[i].at, d[3] = {at[0] - o[0], at[1] - o[1], at[2] - o[2]}, s = size + s_marks_at[i].size;
+        if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= s * s / apart) return 0;
+    }
+    return 1;
+}
+static void mark_lies(const f32 at[3], f32 size, u32 id) {
+    u32 best = 0;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(s_marks_at); i++) if (s_marks_at[i].t < s_marks_at[best].t) best = i;
+    memcpy(s_marks_at[best].at, at, 12), s_marks_at[best].size = size, s_marks_at[best].id = id;
+    s_marks_at[best].t = id ? 1e6f : MARK_LIFE_S;
 }
 /* A picture on the surface at `at` that faces n: its size and turn by chance, as the original's. A rune's top points `away`
  * from who cast it. */
@@ -3686,7 +3713,10 @@ static void app_mark_on(const OskMagicMark *k, const f32 at[3], const f32 n[3], 
     memset(&d, 0, sizeof d);
     d.id = id;
     memcpy(d.pos, at, 12), memcpy(d.normal, n, 12);
-    d.size[0] = 0.5f * mark_rand(k->w[0], k->w[1]), d.size[1] = 0.5f * mark_rand(k->h[0], k->h[1]);
+    const f32 size = mark_rand(k->w[0], k->w[1]); /* (0x7a0460: the width's range for both sides, the height's is never read) */
+    d.size[0] = d.size[1] = 0.5f * size;
+    if (!id && !mark_room(at, size, k->apart)) return;
+    mark_lies(at, size, id);
     d.quarter = k->flags & 8u ? 0u : (u8)(1u + ((u32)mark_rand(0.f, 4.f) & 3u));
     for (int a = 0; a < 3; a++) d.color[a] = (f32)k->color[a] / 255.f;
     d.color[3] = 1.f, d.life = id ? 0.f : MARK_LIFE_S;
@@ -3701,12 +3731,12 @@ static void app_mark_on(const OskMagicMark *k, const f32 at[3], const f32 n[3], 
         for (int a = 0; a < 3; a++) o[a] = at[a] + u[a] * d.size[0] * (f32)(c % 3 - 1) + v[a] * d.size[1] * (f32)(c / 3 - 1) + n[a] * 24.f;
         if (c != 4 && osk_collision_raycast(A.col, o, back, 48.f, &h)) d.lift[c] = 24.f - h.distance;
     }
-    const OskGpuTexture t = mark_texture(k->texture);
-    OskAppDecal *now = t ? app_decal_new() : NULL;
-    if (id) for (u32 i = 0; i < OSK_ARRAY_COUNT(s_mark_tex); i++) if (s_mark_tex[i].key == k->texture) s_mark_tex[i].rune = 1; /* (it stays) */
-    if (now) { *now = d, now->texture = t; return; }
+    u64 keys[3];
+    OskAppDecal *now = mark_look(k, &d, keys) ? app_decal_new() : NULL;
+    if (id) for (u32 i = 0; i < 3u * OSK_ARRAY_COUNT(s_mark_tex); i++) if (keys[i % 3u] && s_mark_tex[i / 3u].key == keys[i % 3u]) s_mark_tex[i / 3u].rune = 1; /* (it stays) */
+    if (now) { *now = d; return; }
     for (u32 i = 0; i < OSK_ARRAY_COUNT(s_marks); i++)
-        if (!s_marks[i].texture) { s_marks[i].texture = k->texture, s_marks[i].d = d, s_marks[i].t = 3.f; return; }
+        if (!s_marks[i].k.texture) { s_marks[i].k = *k, s_marks[i].d = d, s_marks[i].t = 3.f; return; }
 }
 static int app_mark_ray(const OskMagicMark *k, const f32 from[3], const f32 dir[3], f32 len, u32 id, f32 lies[12]) {
     const f32 l = sqrtf(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
@@ -3730,7 +3760,8 @@ static int app_mark_ray(const OskMagicMark *k, const f32 from[3], const f32 dir[
 }
 static int app_mark(const OskMagicMark *k, const f32 at[3], const f32 dir[3], u32 id, f32 lies[12]) {
     if (!k || !k->texture) { /* a rune that is gone */
-        for (u32 i = 0; id && i < OSK_ARRAY_COUNT(s_marks); i++) if (s_marks[i].d.id == id) s_marks[i].texture = 0;
+        for (u32 i = 0; id && i < OSK_ARRAY_COUNT(s_marks); i++) if (s_marks[i].d.id == id) s_marks[i].k.texture = 0;
+        for (u32 i = 0; id && i < OSK_ARRAY_COUNT(s_marks_at); i++) if (s_marks_at[i].id == id) s_marks_at[i].t = 0.f, s_marks_at[i].id = 0;
         OskAppDecal *o = id ? app_decal_new() : NULL;
         if (o) o->id = id;
         return 0;
@@ -5608,8 +5639,8 @@ static OskArtId fxe_once(const char *model, const f32 p[3], const f32 axis[3], i
  * leaves on what is no actor. */
 static void cb_mark_of(const OskCsndImpact *k, OskMagicMark *m) {
     memset(m, 0, sizeof *m);
-    m->texture = k->mark, m->flags = k->mark_flags;
-    memcpy(m->w, k->mark_w, sizeof m->w), memcpy(m->h, k->mark_h, sizeof m->h), memcpy(m->color, k->mark_color, 3);
+    m->texture = k->mark, m->flags = k->mark_flags, m->look = k->look;
+    memcpy(m->w, k->mark_w, sizeof m->w), memcpy(m->color, k->mark_color, 3), m->apart = k->mark_near;
 }
 static void fxe_impact(const OskCsndImpact *k, const f32 at[3], const f32 n[3], const f32 dir[3], int mark) {
     if (k->model) {
@@ -5630,6 +5661,38 @@ static void fxe_world_hit(u16 set, const OskRayHit *h, const f32 dir[3]) {
     osk_strike_hit(set, m, h->point, 1.f);
     const OskCsndImpact *k = osk_strike_impact(set, m);
     if (k) fxe_impact(k, h->point, h->normal, dir, 1);
+}
+/* A spell strikes somebody or the world, going along dir (AppMagicInit.on_impact). */
+static u16 cb_hide_of(u32 ref) { /* what somebody is made of */
+    OskActorHeard o;
+    const u32 me = beast_on() ? 0x000CDD84u : osk_app_player_look() && osk_app_player_look()->race ? osk_app_player_look()->race : CB_FORM_NORD_RACE;
+    const OskCsndRace *r = ref == 0x14u ? osk_strike_race(me) : osk_actors_heard(ref, &o) ? osk_strike_race(o.race) : NULL;
+    return r ? r->mat : (u16)OSK_CSND_NONE;
+}
+static int app_magic_impact(u32 ipds, const f32 at[3], const f32 dir[3], u32 who, int below, int loud) {
+    const u16 set = osk_strike_spell_set(ipds);
+    if (set == OSK_CSND_NONE) return 0;
+    const f32 l = sqrtf(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+    if (l < 1e-3f) return 1;
+    const f32 f[3] = {dir[0] / l, dir[1] / l, dir[2] / l}, back[3] = {-f[0], -f[1], -f[2]};
+    OskRayHit h;
+    memset(&h, 0, sizeof h);
+    memcpy(h.point, at, 12), memcpy(h.normal, back, 12);
+    u16 m = OSK_CSND_NONE;
+    int lies = 0;
+    if (who) m = cb_hide_of(who);
+    else {
+        static const f32 down[3] = {0.f, 0.f, -1.f};
+        const f32 *way = below ? down : f;
+        const f32 from[3] = {at[0] - way[0] * 32.f, at[1] - way[1] * 32.f, at[2] - way[2] * 32.f};
+        OskRayHit g;
+        if (A.col && osk_collision_raycast(A.col, from, way, 96.f, &g)) h = g, lies = 1, m = osk_strike_mat_of(A.col, &h);
+        if (m == OSK_CSND_NONE) m = osk_strike_plain(h.terrain);
+    }
+    if (loud) osk_strike_hit(set, m, who == 0x14u ? NULL : h.point, 1.f);
+    const OskCsndImpact *k = osk_strike_impact(set, m);
+    if (k) fxe_impact(k, h.point, h.normal, k->orient == 1u ? back : f, lies);
+    return 1;
 }
 /* Blood on what is behind who was cut, or on the ground there (TESV.exe fSprayDecalsDistance 64, fSprayDecalsGravity 128). */
 static void fxe_blood_spray(const f32 at[3], const f32 dir[3]) {
@@ -17301,6 +17364,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     looks_tick();
     OskAppFrame *F = &A.frame;
     F->dt = dt;
+    if (F->decal_clear) memset(s_marks_at, 0, sizeof s_marks_at);
     F->decal_clear = 0;
     F->decal_add_count = 0;
     app_marks_frame(dt);

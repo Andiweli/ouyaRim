@@ -1895,7 +1895,7 @@ static void cast_release_ex(OskMagic *m, OskMagicCaster *c, const OskMagicFrameI
         if (t & OSK_PROJ_BEAM) { /* Lightning Bolt / Chain Lightning: the bolt stays in sight and pales */
             c->beam_flash_t = c->beam_flash_s = osk_magic_flash_s(s);
             c->beam_flash_len = d > 1.f ? d : range;
-            c->bolt = s, c->bolt_struck = i >= 0 ? 1 : i == -2 ? 3 : 0;
+            c->bolt = s, c->bolt_struck = i >= 0 ? 1 : i == -2 ? 3 : 0, c->bolt_who = i >= 0 ? tid : 0u;
             c->beam_flash_dual = (u8)(dual != 0);
             memcpy(c->beam_flash_origin, origin, sizeof c->beam_flash_origin);
             memcpy(c->beam_flash_dir, dir, sizeof c->beam_flash_dir);
@@ -2329,7 +2329,7 @@ static void npc_release(OskMagic *m, const OskMagicSpell *s, u32 caster, const f
             for (u32 i = 1; i < OSK_MAGIC_NPC_FLASH; i++)
                 if (m->npc_flash[i].t < m->npc_flash[k].t) k = i;
             m->npc_flash[k].t = m->npc_flash[k].s = osk_magic_flash_s(s), m->npc_flash[k].art = s->art_proj, m->npc_flash[k].len = d > 1.f ? d : range;
-            m->npc_flash[k].spell = s, m->npc_flash[k].struck = hit >= 0 ? (tid ? 2 : 1) : hit == -2 ? 3 : 0;
+            m->npc_flash[k].spell = s, m->npc_flash[k].struck = hit >= 0 ? (tid ? 2 : 1) : hit == -2 ? 3 : 0, m->npc_flash[k].who = hit >= 0 ? tid : 0u;
             memcpy(m->npc_flash[k].origin, origin, 12), memcpy(m->npc_flash[k].dir, dir, 12);
         }
         if (hit >= 0) {
@@ -2531,6 +2531,14 @@ static void update_runes(OskMagic *m, f32 dt) {
 }
 
 /* ------------------------------------------------------------------ projectiles */
+#define CONE_GROUND_S 0.1f   /* TESV.exe fConeProjectileEnvironmentTimer, ... */
+#define CONE_GROUND_U 500.f  /* ... fConeProjectileEnvironmentDistance (0x78f040) */
+static void contact(OskMagic *m, const OskMagicProjectile *p, const f32 at[3], const f32 dir[3], u32 who, int world) {
+    if (m->contact_n >= OSK_MAGIC_MAX_CONTACTS) return;
+    OskMagicContact *c = &m->contact[m->contact_n++];
+    c->spell = p->spell, c->who = who, c->world = (u8)world;
+    memcpy(c->at, at, sizeof c->at), memcpy(c->dir, dir, sizeof c->dir);
+}
 static void update_projectiles(OskMagic *m, f32 dt) {
     for (u32 pi = 0; pi < OSK_MAGIC_MAX_PROJ; pi++) {
         OskMagicProjectile *p = &m->proj[pi];
@@ -2561,10 +2569,20 @@ static void update_projectiles(OskMagic *m, f32 dt) {
                 f32 hp[3] = {c->feet[0], c->feet[1], c->feet[2] + c->height * 0.5f};
                 apply_ex(m, s, p->caster, cid, 1.f, p->dual, ALL_EFFECTS, hp, n, 1);
                 m->st.wave_hits++;
+                contact(m, p, hp, n, cid, 0);
                 play(m, s->sounds[OSK_MGEF_SND_HIT], hp, 0);
             }
             p->travelled = front;
             madd(p->pos, p->origin, p->dir, front);
+            if ((p->below_t += dt) >= CONE_GROUND_S) { /* the ground below it */
+                static const f32 down[3] = {0.f, 0.f, -1.f};
+                f32 t;
+                p->below_t = 0.f;
+                if (m->hooks.raycast && m->hooks.raycast(m->hooks.user, p->pos, down, CONE_GROUND_U, &t)) {
+                    const f32 g[3] = {p->pos[0], p->pos[1], p->pos[2] - t};
+                    contact(m, p, g, p->dir, 0u, 1);
+                }
+            }
             if (front >= p->range) p->live = 0;
             continue;
         }
@@ -2664,7 +2682,7 @@ static void update_projectiles(OskMagic *m, f32 dt) {
             flash(m, s, hp);
             memcpy(p->pos, hp, sizeof p->pos);
             p->live = 0;
-            p->struck = i == -2 ? 2 : 1;
+            p->struck = i == -2 ? 2 : 1, p->struck_who = i >= 0 ? tid : 0u;
             continue;
         }
         madd(p->pos, p->pos, step_dir, step);

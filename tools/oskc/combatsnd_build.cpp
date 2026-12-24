@@ -1,5 +1,6 @@
 // Sounds of blows, weapons and footsteps (osk/combatsnd.h). See combatsnd_build.h.
 #include "combatsnd_build.h"
+#include "impact_life.h"
 #include "impact_mark.h"
 
 #include "soundscape_convert.h"
@@ -40,6 +41,8 @@ struct Builder {
     std::unordered_map<u32, u16> impact_of;
     std::vector<std::vector<u16>> seen;       // [set][mat]
     std::unordered_map<u32, ImpactMark> marks;
+    std::vector<OskCsndLook> looks;
+    const std::function<bool(const std::string &, std::vector<u8> &)> *meshes = nullptr;
 
     // A form id subrecord, resolved (0 = none).
     u32 ref(const Record &r, const RecordData &d, const char *sub) {
@@ -53,6 +56,16 @@ struct Builder {
         sounds.push_back(form);
         return sound_of[form] = (u16)(sounds.size() - 1);
     }
+    u16 look(const ImpactMark &m) {
+        const auto key = [](const std::string &p) { return p.empty() ? 0 : osk_path_key(p.c_str()); };
+        OskCsndLook l{key(m.tex), key(m.normal), key(m.glow), 0.f, 0};
+        std::memcpy(&l.gloss, m.dodt + 20, 4);
+        if (m.dull || !(l.gloss > 1.f)) l.gloss = 0.f;
+        size_t i = 0;
+        while (i < looks.size() && std::memcmp(&looks[i], &l, sizeof l)) i++;
+        if (i == looks.size()) looks.push_back(l);
+        return (u16)(i + 1);
+    }
     u16 impact(const Record &r, const RecordData &d) {
         auto it = impact_of.find(r.form_id);
         if (it != impact_of.end()) return it->second;
@@ -64,11 +77,14 @@ struct Builder {
             if (m.find("bloodspray") != std::string::npos && m.find("dusty") == std::string::npos) o.flags |= OSK_CSND_IMPACT_BLOOD;
         }
         if (const Subrecord *x = d.find(fcc("DATA")); x && x->size >= 8) std::memcpy(&o.duration, x->data, 4), o.orient = (u8)rd32(x->data + 4);
+        if (std::vector<u8> nif; o.model && meshes && *meshes && (*meshes)(m, nif)) o.duration = impact_life(nif, o.duration);
         if (const auto k = marks.find(r.form_id); k != marks.end()) {
             o.mark = osk_path_key(k->second.tex.c_str());
             std::memcpy(o.mark_w, k->second.dodt, 8), std::memcpy(o.mark_h, k->second.dodt + 8, 8);
+            if (const Subrecord *x = d.find(fcc("DATA")); x && x->size >= 16) std::memcpy(&o.mark_near, x->data + 12, 4);
             o.mark_flags = k->second.dodt[29];
             std::memcpy(o.mark_color, k->second.dodt + 32, 3);
+            o.look = look(k->second);
         }
         if (!o.model && !o.mark) return impact_of[r.form_id] = 0;
         impacts.push_back(o);
@@ -121,8 +137,9 @@ struct Builder {
 
 }  // namespace
 
-std::vector<u8> build(const LoadOrder &lo, std::string *report) {
+std::vector<u8> build(const LoadOrder &lo, std::string *report, const std::function<bool(const std::string &, std::vector<u8> &)> &meshes) {
     Builder b(lo);
+    b.meshes = &meshes;
     b.marks = impact_marks(lo);
     auto log = [&](const char *fmt, auto... a) {
         char line[256];
@@ -258,6 +275,17 @@ std::vector<u8> build(const LoadOrder &lo, std::string *report) {
     std::vector<OskCsndLand> land;
     for (auto &[k, m] : land_mat) land.push_back({k, m, 0});
 
+    std::map<u32, u16> spell_sets; // what magic effects (MGEF DATA @100) and explosions (EXPL DATA @12) do to what they strike
+    auto spell_set = [&](const Record &r, const RecordData &d, u32 at) {
+        const Subrecord *x = d.find(fcc("DATA"));
+        const u32 f = x && x->size >= at + 4 && rd32(x->data + at) ? b.lo.resolve(r.plugin, rd32(x->data + at)) : 0;
+        if (f && !spell_sets.count(f)) if (const u16 s = b.set(f); s != OSK_CSND_NONE) spell_sets[f] = s;
+    };
+    b.each("MGEF", [&](const Record &r, const RecordData &d) { spell_set(r, d, 100); });
+    b.each("EXPL", [&](const Record &r, const RecordData &d) { spell_set(r, d, 12); });
+    std::vector<OskCsndSpell> spells;
+    for (const auto &[f, s] : spell_sets) spells.push_back({f, s, 0});
+
     OskCsndHeader h{};
     h.magic = OSK_CSND_MAGIC;
     h.version = OSK_CSND_VERSION;
@@ -294,6 +322,10 @@ std::vector<u8> build(const LoadOrder &lo, std::string *report) {
     for (auto &r : b.seen) matrix.insert(matrix.end(), r.begin(), r.end());
     put(h.impact_matrix_offset, nullptr, matrix.data(), 2, matrix.size());
     put(h.impact_offset, &h.impact_count, b.impacts.data(), sizeof b.impacts[0], b.impacts.size());
+    put(h.spell_offset, &h.spell_count, spells.data(), sizeof(OskCsndSpell), spells.size());
+    put(h.look_offset, &h.look_count, b.looks.data(), sizeof(OskCsndLook), b.looks.size());
+    log("impacts: %zu looks of marks\n", b.looks.size());
+    log("impacts: %zu sets of spells and explosions\n", spells.size());
     log("impacts: %zu things to see\n", b.impacts.size() - 1);
     log("loose things: %u of %zu materials have a Havok impact set\n", havok_n, b.mats.size());
     std::memcpy(blob.data(), &h, sizeof h);

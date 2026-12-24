@@ -90,6 +90,9 @@ typedef struct AppMagicInit {
     int (*foe)(void *user, u32 caster, u32 ref);
     /* Optional (appended): a bolt or a rune ends in this EXPL. */
     void (*on_explosion)(u32 expl, const f32 pos[3]);
+    /* Optional (appended): a spell strikes somebody (who: 0x14 the player), or the world (0), flying along dir: what that does
+     * to what is struck there, seen and (loud) heard. below: it is the ground under a wave. 0: not known (an older conversion). */
+    int (*on_impact)(u32 ipds, const f32 at[3], const f32 dir[3], u32 who, int below, int loud);
 } AppMagicInit;
 
 typedef struct AppMagicFrame {

@@ -211,8 +211,11 @@ bool psys_convert(const NifParticleSystem &ps, const f32 place[12], bool addon, 
         std::vector<std::string> tex;
         out.mat = build_material(ps.mat, true, false, mo, tex, ms);
         out.mat.flags |= OSK_MAT_VERTEX_COLOR | OSK_MAT_VERTEX_ALPHA | OSK_MAT_TWO_SIDED | OSK_MAT_NO_ZWRITE;
-        out.mat.flags &= ~(u32)(OSK_MAT_EFFECT_FALLOFF | OSK_MAT_DECAL); /* billboards face the camera: no view falloff */
-        std::memset(out.mat.specular, 0, sizeof out.mat.specular);
+        out.mat.flags &= ~(u32)OSK_MAT_DECAL;
+        if (ps.block_type != "BSStripParticleSystem") { /* billboards face the camera: no view falloff. A ribbon is seen only where it does */
+            out.mat.flags &= ~(u32)OSK_MAT_EFFECT_FALLOFF;
+            std::memset(out.mat.specular, 0, sizeof out.mat.specular);
+        }
         if (!(out.mat.flags & (OSK_MAT_ALPHA_BLEND | OSK_MAT_ALPHA_TEST))) {
             out.mat.flags |= OSK_MAT_ALPHA_BLEND;  // no NiAlphaProperty: Skyrim still blends particles [INF]
             out.mat.blend_src = 6;

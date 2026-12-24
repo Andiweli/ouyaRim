@@ -16,5 +16,5 @@ half4 main(float2 vUV0 : TEXCOORD0, float2 vUV1 : TEXCOORD1, float3 vEye : TEXCO
     half a = vWater.a + k - vWater.a * k;
     half diff = (half)0.75 + (half)0.35 * saturate(dot(n, (half3)uFrame[OSK_F_SUN_DIR].xyz));
     half3 c = (vWater.rgb * (diff * ((half)1.0 - k)) + vSky * k) / a;
-    return half4(osk_grade(osk_apply_fog(c, vFog)), a);
+    return OSK_OUT(osk_grade(osk_apply_fog(c, vFog)), a);
 }

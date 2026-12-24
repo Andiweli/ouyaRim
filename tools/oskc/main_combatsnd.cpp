@@ -3,6 +3,7 @@
 // Opens the install READ-ONLY.
 #include "plugin_list.h"
 #include "esm_reader.h"
+#include "bsa.h"
 #include "combatsnd_build.h"
 
 #include "common/pak_writer.h"
@@ -33,7 +34,9 @@ int main(int argc, char **argv) {
     if (!lo.build(&err)) { std::fprintf(stderr, "load order: %s\n", err.c_str()); return 1; }
 
     std::string report;
-    const std::vector<u8> blob = osk::combatsnd::build(lo, &report);
+    oska::BsaSet bsa;
+    if (!bsa.open_data_dir(data, {"Meshes"}, &err)) { std::fprintf(stderr, "Meshes archives: %s\n", err.c_str()); return 1; }
+    const std::vector<u8> blob = osk::combatsnd::build(lo, &report, [&](const std::string &m, std::vector<u8> &nif) { return bsa.extract(m, nif); });
     std::fputs(report.c_str(), stdout);
     OskCsndHeader h;
     std::memcpy(&h, blob.data(), sizeof h);
