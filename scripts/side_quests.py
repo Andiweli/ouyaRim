@@ -52,18 +52,19 @@ LINES = {  # quests that follow each other (the rest are played one by one)
     "embassy": ("", "MQ201 MQ201RecoverGearMISC"), "epilogue": ("", "MQ305 MQ306"), "blades": ("", "MQPaarthurnax FreeformSkyhavenTempleA FreeformSkyHavenTempleB FreeformSkyHavenTempleD"),
     "olava": ("", "DB06 DBOlavaReadingMiscObjective DBOlavaReadingTreasureObjective"),
     "torture": ("", "DarkBrotherhoodSanctuaryRepair DBTortureTreasureMiscObjective1 DBTortureTreasureMiscObjective2 DBTortureTreasureMiscObjective3 DBTortureTreasureMiscObjective4"),
+    "silver": ("Companions", "C03 CR09"),  # (Aela's job is drawn when C03 ends, this one or CR11; after two of them the story goes on and there are no more)
     "stormcloak": ("Civil War", "CW00B CW01B CW02B CW03 CWSiegeObj CWMission04 CWFortSiegeFort CWMission07 CWMission03 CWFinale CWObj"),
 }
 
 # lines that do not begin at the general save
-STARTS = {"hold_winterhold": "college/MG04",  # (most of the people there he can help study at the College; from the Eye's burst on they say one thing only)
+STARTS = {"silver": "companions/C03", "hold_winterhold": "college/MG04",  # (most of the people there he can help study at the College; from the Eye's burst on they say one thing only)
           "arson": "thieves/TG02", "guild": "thieves/end", "gulum": "thieves/TG03", "fellglow": "college/MG03", "arniel": "college/end", "urag": "college/end", "sergius": "college/end", "olava": "brotherhood/DB06", "torture": "brotherhood/end",
           "embassy": "mq/1/MQ201", "crown": "mq/1/MQ201", "phial": "mq/1/MQ205", "epilogue": "mq/1/MQ305", "blades": "mq/1/MQ301"}
 
 # What only a member can do starts from the save of his line: (its save, the quests' beginnings). First match wins.
 AFTER = [
     ("stormcloak/end", "Favor253 Favor254"),  # (Whiterun's Jarl offers it only when it is Vignar; Ulfric only to one who won holds for him)
-    ("companions/C04", "CR09 CR10 CR11"),
+    ("companions/C04", "CR10 CR11"),
     ("CR13/end", "CR05 CR08 CR14"),  # (both twins cured: until then they ask for nothing but that)
     ("companions/C03", "CR02 CR04 CR06 CR08 CompanionsRadiantMiscObjective"),  # (no jobs while a quest of the story runs)
     ("companions/end", "CR CompanionsMisc"),

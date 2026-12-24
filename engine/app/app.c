@@ -17109,7 +17109,7 @@ static void bot_frame(f32 dt) {
             if (side_on() && gate && !by && k == 3 && hit.distance < 60.f && osk_quest_ref_kind(qs, gate) == OSK_FOURCC('A', 'C', 'T', 'I')) bot_shut(gate, hit.point, 60.f);
             static u32 last_gate;
             static f32 gate_t;
-            if (by && (gate != last_gate || s_mq_clock > gate_t)) { /* a gate, and what opens it hangs beside it in sight */
+            if (by && (gate != last_gate || s_mq_clock > gate_t) && !(side_on() && osk_side_brain->known(qs, side_quest(), by))) { /* a gate, and what opens it hangs beside it in sight (not a part of a puzzle he works at in its order: Mzinchaleft's levers) */
                 const f32 eye[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + osk_player_eye_height(&A.player)};
                 f32 e[3] = {op[0] - eye[0], op[1] - eye[1], op[2] - eye[2]};
                 const f32 el = sqrtf(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
