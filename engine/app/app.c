@@ -5855,7 +5855,7 @@ static void cb_npc_hit_npc(OskCombatant *c, u32 i) {
 /* issue #4: actors the quest has in bleedout go down (osk_actors_set_bleedout) and get up when it ends. Work only while
  * someone is down: a check every 15 frames over at most BLEED_MAX refs. */
 #define BLEED_MAX 16
-static struct { u32 ref[BLEED_MAX]; u32 n; } BL;
+static struct { u32 ref[BLEED_MAX]; u32 n; u8 look; /* a game was loaded: ask the quests who is down */ } BL;
 static void app_bleedout(OskQuestSys *qs, u32 ref) {
     osk_quest_actor_bleedout(qs, ref);
     if (!osk_quest_actor_bleeding(qs, ref)) return;
@@ -5866,6 +5866,7 @@ static void app_bleedout(OskQuestSys *qs, u32 ref) {
     if (BL.n < BLEED_MAX) BL.ref[BL.n++] = ref;
 }
 static void bleed_tick(OskQuestSys *qs) {
+    if (BL.look && qs) BL.look = 0, BL.n = osk_quest_bleeding_list(qs, BL.ref, BLEED_MAX);
     for (u32 i = 0; i < BL.n;) {
         const int down = qs && osk_quest_actor_bleeding(qs, BL.ref[i]);
         osk_actors_set_bleedout(BL.ref[i], down); /* again after a respawn */
@@ -7531,7 +7532,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
     OSK_ZONE_BEGIN("combat");
     CB.frame++;
     cb_console_modes();
-    if (BL.n && (CB.frame % 15u) == 0) bleed_tick(osk_quest_app_sys()); /* issue #4 */
+    if ((BL.n || BL.look) && (CB.frame % 15u) == 0) bleed_tick(osk_quest_app_sys()); /* issue #4 */
     if (CB.have_in) in = &CB.in; /* filtered this frame by combat_filter_input */
     CB.have_in = 0;
     int free_cam = A.camera.mode == OSK_CAMERA_FREE, frozen = DR.phase != OSK_APP_TRANSITION_NONE;
@@ -16168,6 +16169,9 @@ static void bot_frame(f32 dt) {
             static f32 pulled_at;
             u32 next = MQ.on && BOT.have && DR.interior && (puz || s_mq_nearer_t > 20.f) ? osk_quest_puzzle_next(qs, A.player.pos, 3000.f, pp) : 0;
             if (next && next == pulled && s_mq_clock - pulled_at < 90.f && s_mq_clock >= pulled_at) next = 0;
+            /* Folgunthur's pillars stand behind a wall that a lever before it turns: that one first, and once */
+            static f32 turned_at = -1e9f;
+            if (next >= 0x85DD7u && next <= 0x85DD9u && side_on() && (s_mq_clock < turned_at || s_mq_clock - turned_at > 900.f)) next = 0x85D9Fu, osk_quest_ref_position(qs, next, pp, NULL, NULL);
             static f32 nopath_t, stall_t, best_pl;
             if (!next || next != puz) puz_t = 0.f, nopath_t = 0.f, stall_t = 0.f, best_pl = 1e30f;
             if (!next) puz = 0;
@@ -16201,6 +16205,7 @@ static void bot_frame(f32 dt) {
                         osk_quest_puzzle_why(qs, why, sizeof why);
                         OSK_LOGI("mq: puzzle: uses %08x%s%s%s", (unsigned)next, why[0] ? " (" : "", why, why[0] ? ")" : "");
                         osk_quest_activate(qs, next, 0x14u);
+                        if (next == 0x85D9Fu) turned_at = s_mq_clock;
                         if (osk_quest_puzzle_control(qs, next)) pulled = next, pulled_at = s_mq_clock;
                         s_mq_nearer_t = 0.f; /* a puzzle worked at is the way on (the claw door at the end of the barrow, MQ103 100) */
                     }
@@ -17736,7 +17741,8 @@ static void combat_load(const OskSaveImage *img) {
     memset(CB.applied_vital_bonus, 0, sizeof CB.applied_vital_bonus);
     osk_pcombat_revive(&CB.pc); /* whatever the save has of the player, it is alive */
     CB.pc.attacks = 0, CB.pc.hold_t = 0.f;
-    BL.n = 0, memset(s_trap_arms, 0, sizeof s_trap_arms), s_trap_arms_n = 0;
+    memset(s_trap_arms, 0, sizeof s_trap_arms), s_trap_arms_n = 0;
+    BL.n = 0, BL.look = 1;
     if (!cp || sz < sizeof(SaveCombat)) return;
     SaveCombat c;
     memcpy(&c, cp, sizeof c);
@@ -18336,7 +18342,7 @@ static int con_actor_value(void *u, u32 ref, int op, const char *name, f32 val, 
         if (strcasecmp(name, attr[i])) continue;
         if (op == 1 || op == 3) av->base[i] = av->cur[i] = fmaxf(1.f, val);
         else if (op == 2) av->base[i] = fmaxf(1.f, av->base[i] + val), av->cur[i] = fmaxf(0.f, av->cur[i] + val);
-        else if (op == 4) osk_av_damage(av, i, val, &CB.gmst); /* DamageActorValue: the maximum stays, regen waits as for a blow */
+        else if (op == 4) osk_av_damage_script(av, i, val, &CB.gmst); /* DamageActorValue: the maximum stays, regen waits as for a blow */
         else if (op == 5) av->cur[i] = fminf(av->base[i], av->cur[i] + fmaxf(0.f, val));
         if (op == 4 && i == 0 && av->cur[0] <= 0.f) {
             if (pc) osk_pcombat_kill(&CB.pc);

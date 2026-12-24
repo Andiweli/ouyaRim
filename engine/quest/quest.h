@@ -1207,7 +1207,8 @@ void osk_quest_actor_bleedout(OskQuestSys *qs, u32 actor);
 /* A fighting dragon landed (grounded 1) or took off (0): its combat flight is the actor module's, and Actor.GetFlyingState
  * must say 0 while it is down (MQ301Script.OnUpdate waits for Odahviing on the ground before it sets DragonAttackStage 4). */
 void osk_quest_dragon_grounded(OskQuestSys *qs, u32 actor, int grounded);
-int osk_quest_actor_bleeding(const OskQuestSys *qs, u32 actor);
+int osk_quest_actor_bleeding(const OskQuestSys *qs, u32 actor); /* (without end while SetNoBleedoutRecovery is on) */
+u32 osk_quest_bleeding_list(const OskQuestSys *qs, u32 *out, u32 cap); /* who is down, for a game just loaded; returns how many */
 /* An actor hostile to the player: StartCombat(player), or aggression (AI data template) >= 1 with an enemy faction
  * reaction (own / template / alias factions, script SetEnemy) or >= 2 when not friendly (T-QUEST5). */
 int osk_quest_actor_hostile(OskQuestSys *qs, u32 actor);

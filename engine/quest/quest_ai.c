@@ -6376,7 +6376,13 @@ u32 osk_quest_actor_protection(const OskQuestSys *cqs, u32 actor) {
 }
 int osk_quest_actor_bleeding(const OskQuestSys *qs, u32 actor) {
     const u32 *k = osk_q_kv((OskQuestSys *)qs, KV_BLEED, actor, 0, 0);
-    return k && (f32)*k > qs->fx_clock;
+    return k && ((f32)*k > qs->fx_clock || (osk_quest_actor_state(qs, actor) & OSK_QAS_NO_BLEEDOUT_RECOVERY));
+}
+u32 osk_quest_bleeding_list(const OskQuestSys *qs, u32 *out, u32 cap) {
+    u32 n = 0;
+    for (u32 i = 0; qs && i < qs->kv_cap && n < cap; i++)
+        if (qs->kv[i].kind == KV_BLEED && osk_quest_actor_bleeding(qs, qs->kv[i].a) && !osk_q_ref_dead(qs, qs->kv[i].a)) out[n++] = qs->kv[i].a;
+    return n;
 }
 void osk_quest_dragon_grounded(OskQuestSys *qs, u32 actor, int grounded) {
     if (!qs || !actor) return;

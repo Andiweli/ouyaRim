@@ -14,7 +14,7 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. From one place to another he goes as by fast travel, whether he has been there or not. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**350 of 361 are played to the end**, 10 more with a hand, 1 are not; 24 are cut.
+**354 of 361 are played to the end**, 5 more with a hand, 2 are not; 24 are cut.
 
 ## Companions: 21 of 22
 
@@ -46,7 +46,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | CompanionsRadiantMiscObjective | cut |  | nothing in the game's data sets another stage of it |
 | C00VilkasTrainingQuest | yes | 200 |  |
 
-## College of Winterhold: 29 of 31
+## College of Winterhold: 30 of 31
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -67,7 +67,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MGRArniel04 | yes | 200 |  |
 | MGRRogue | cut |  | nothing in the game's data starts it |
 | MGRejoinQuest | yes | 200 |  |
-| MGRitual01 | helped | 200 | 0009c8bc (base 0009c8c4, 175 away, -15 up) never under the crosshair |
+| MGRitual01 | yes | 200 |  |
 | MGRitual02 | yes | 200 |  |
 | MGRitual03 | yes | 200 |  |
 | MGRitual04 | yes | 200 |  |
@@ -84,7 +84,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MG03_dunFellglowKeepQST | yes | 255 |  |
 | MGRitual05 | yes | 200 |  |
 
-## Thieves Guild: 32 of 34
+## Thieves Guild: 33 of 34
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -102,7 +102,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TG02 | yes | 200 |  |
 | TG03 | yes | 200 |  |
 | TG04 | yes | 200 |  |
-| TG05 | helped | 200 | helped in a fight: 00020a54 out of his reach 25 s, killed |
+| TG05 | yes | 200 |  |
 | TG06 | yes | 200 |  |
 | TG07 | yes | 200 |  |
 | TG08A | yes | 200 |  |
@@ -139,7 +139,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DB07 | yes | 255 |  |
 | DB08 | yes | 255 |  |
 | DB09 | yes | 255 |  |
-| DB10 | helped | 255 | helped in a fight: fight with 0004d6cf over 300 s, beaten down to 10% health |
+| DB10 | helped | 255 | set down behind the door 1404 units on: no way there on foot |
 | DB11 | yes | 200 |  |
 | DBDestroy | yes | 200 |  |
 | DBEviction | yes | 200 |  |
@@ -168,7 +168,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DBTortureTreasureMiscObjective3 | yes | 255 |  |
 | DBTortureTreasureMiscObjective4 | yes | 200 |  |
 
-## Daedric: 23 of 24
+## Daedric: 24 of 24
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -186,7 +186,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DA13 | yes | 100 |  |
 | DA14 | yes | 200 |  |
 | DA15 | yes | 200 |  |
-| DA16 | helped | 200 | set down behind the door 11763 units on: no way there on foot |
+| DA16 | yes | 200 |  |
 | DA01Intro | yes | 100 |  |
 | DA03Start | yes | 200 |  |
 | DA07intro | yes |  |  |
@@ -197,7 +197,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DA15Rumor | yes | 20 |  |
 | Da13Intro | yes | 100 |  |
 
-## Holds and towns: 36 of 38
+## Holds and towns: 38 of 38
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -224,7 +224,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | BardsCollegePoeticEdda | cut |  | nothing in the game's data starts it |
 | MS01 | yes |  |  |
 | MS02 | yes | 250 |  |
-| MS03 | helped | 275 | 00097e1f (base 00097e1e, 0 away, -32 up) never under the crosshair |
+| MS03 | yes | 275 |  |
 | MS04 | yes | 1000 |  |
 | MS05 | yes | 300 |  |
 | MS06 | yes | 250 |  |
@@ -234,21 +234,21 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MS10 | yes | 100 |  |
 | MS11 | yes | 250 |  |
 | MS11b | yes | 20 |  |
-| MS12 | helped | 100 | set down behind the door 1303 units on: no way there on foot |
+| MS12 | yes | 100 |  |
 | MS12b | yes | 100 |  |
 | MS13 | yes | 100 |  |
 | MS14 | yes | 200 |  |
 | NN01 | yes | 200 |  |
 | VC01 | yes | 200 |  |
 
-## Dungeons: 23 of 25
+## Dungeons: 24 of 25
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
 | dunAngarvundeQST | yes | 255 |  |
 | dunAnsilvundQST | yes | 100 |  |
 | dunBlindCliffQST | yes | 100 |  |
-| dunFrostflowAbyssQST | helped | 100 | set down behind the door 2840 units on: no way there on foot |
+| dunFrostflowAbyssQST | yes | 100 |  |
 | dunFrostmereToggleQST | yes | 20 |  |
 | dunMistwatchQST | yes | 100 |  |
 | dunMossMotherQST | yes | 60 |  |
@@ -260,7 +260,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | dunSouthfringeQST | yes | 100 |  |
 | dunBleakFallsBarrowQST | yes | 92 |  |
 | dunForelhostQST | yes | 200 |  |
-| dunGauldursonQST | helped | 255 | carried to the puzzle's 00085dd9 |
+| dunGauldursonQST | no | 131 | the run's time was up at stage 131 |
 | dunHighGateRuinsQST | yes | 100 |  |
 | dunHillgrundsTombQST | yes | 200 |  |
 | dunNchuandZelQst | yes | 110 |  |
@@ -300,7 +300,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | CWMiscObj | cut |  | nothing in the game's data starts it |
 | CWPostWhiterunObj | yes | 100 |  |
 
-## Freeform and favors: 107 of 107
+## Freeform and favors: 105 of 107
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -320,7 +320,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | Favor157 | yes | 15 |  |
 | Favor158 | yes | 15 |  |
 | Favor204 | yes | 15 |  |
-| Favor205 | yes | 200 |  |
+| Favor205 | helped | 200 | set down 104008 units on: no way there on foot |
 | Favor250 | yes | 20 |  |
 | Favor252 | yes | 20 |  |
 | Favor253 | yes | 20 |  |
@@ -383,7 +383,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | FreeformRiverwood01 | yes | 320 |  |
 | FreeformSalviusFarmA | yes | 20 |  |
 | FreeformSarethiFarm | yes | 200 |  |
-| FreeformShipsDawnstar | yes | 200 |  |
+| FreeformShipsDawnstar | helped | 200 | set down 104008 units on: no way there on foot |
 | FreeformShipsWindhelm | yes | 200 |  |
 | FreeformShorsStone01 | yes | 200 |  |
 | FreeformShorsStone02 | yes | 200 |  |

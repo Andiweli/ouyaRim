@@ -2189,6 +2189,17 @@ static void town_people(void) {
     EXPECT(N0b("actor", "isinkillmove", WOLF) && !N0b("actor", "isinkillmove", ANNA) && !N0b("actor", "iscommandedactor", ANNA) && !N0b("actor", "isarrested", ANNA) && !N0b("actor", "isbleedingout", ANNA));
     osk_quest_actor_bleedout(W.qs, GUARD);
     EXPECT(N0b("actor", "isbleedingout", GUARD) && is(580, 0, 0, GUARD, 1.f));
+    { /* SetNoBleedoutRecovery: down until the script lets him up (Reachwater Rock's brothers, the last of the civil war) */
+        u32 who[4];
+        N("actor", "setnobleedoutrecovery", GUARD, B(1));
+        for (int i = 0; i < 8; i++) tick(4.f);
+        EXPECT(N0b("actor", "isbleedingout", GUARD) && osk_quest_bleeding_list(W.qs, who, 4) == 1 && who[0] == GUARD);
+        N("actor", "setnobleedoutrecovery", GUARD, B(0));
+        EXPECT(!N0b("actor", "isbleedingout", GUARD) && !osk_quest_bleeding_list(W.qs, who, 4));
+        N("actor", "setnobleedoutrecovery", GUARD, B(1));
+        EXPECT(!N0b("actor", "isbleedingout", GUARD)); /* an old bleedout does not come back */
+        N("actor", "setnobleedoutrecovery", GUARD, B(0));
+    }
     N("actor", "setvoicerecoverytime", PLAYER, F(10.f));
     tick(4.f);
     EXPECT(fabsf(N0f("actor", "getvoicerecoverytime", PLAYER) - 6.f) < 0.2f && N0f("actor", "getvoicerecoverytime", ANNA) == 0.f);

@@ -64,6 +64,8 @@ static const Step k_steps[] = {
     {"@15280", 0, 0, OSK_SIDE_USE, 0x10F60Eu, 0, 3}, {"@15280", 0, 0, OSK_SIDE_WAIT, 0xAB687u, 0, -3}, {"@15280", 0, 0, OSK_SIDE_USE, 0x10F60Eu, 0, 3}, {"@15280", 0, 0, OSK_SIDE_WAIT, 0xAB687u, 0, -3}, /* (out of the flooded shaft: its trap door lifts him) */
     {"@15280", 0, 0, OSK_SIDE_USE, 0xE6CD3u, 0, 4}, {"@15280", 0, 0, OSK_SIDE_USE, 0x85657u, 0, 4}, {"@15280", 0, 0, OSK_SIDE_USE, 0x85659u, 0, 4},
     {"@15280", 0, 0, OSK_SIDE_USE, 0x85658u, 0, -1}, {"@15280", 0, 0, OSK_SIDE_USE, 0xADBA3u, 0, -1},
+    /* Geirmund's Hall: a lever for either bridge, and between them one that sends the spears */
+    {"@A5A71", 0, 0, OSK_SIDE_USE, 0xA5DD9u, 0, 4}, {"@A5A71", 0, 0, OSK_SIDE_USE, 0xE7387u, 0, 4}, {"@A5A71", 0, 0, OSK_SIDE_USE, 0xA5DD8u, 0, -1},
     {"@152C1", 0, 0, OSK_SIDE_USE, 0x18025u, 0, -1}, {"@152C1", 0, 0, OSK_SIDE_USE, 0x18026u, 0, -1}, /* Angarvunde: a second pull lets the gate down again (the one before the gate pulls them) */
     {"@336FB", 0, 0, OSK_SIDE_TAKE, 0xE390Au, 0, 0}, {"@336FB", 0, 0, OSK_SIDE_USE, 0x8CDF7u, 0, 0}, /* Valthume: the claw lies before its door */
     {"@22F52", 0, 0, OSK_SIDE_TAKE, 0x7C25Fu, 0, 0}, /* Forelhost: the gate opens when the claw is taken off its pedestal */
@@ -106,6 +108,7 @@ static const Step k_steps[] = {
     {"DA16", 90, 90, OSK_SIDE_KILL, 0x9E141u, 0, 0},
     {"DA16", 90, 90, OSK_SIDE_KILL, 0x9E143u, 0, 0},
     {"MS12", 10, 10, OSK_SIDE_USE, 0xC4F2Du, 0, 4}, {"MS12", 10, 10, OSK_SIDE_TAKE, 0x2C25Bu, 0, 0}, /* (Nurelion's mixture into the basin: the wall opens) */
+    {"dunGauldursonQST", 33, 33, OSK_SIDE_KILL, 0xA5E68u, 0, 0}, {"dunGauldursonQST", 33, 33, OSK_SIDE_LOOT, 0xA5E68u, 0x2D753u, 0}, /* (with Saarthal's piece first, the last step on is Reachwater's door already) */
     {"DA16", 140, 140, OSK_SIDE_WEAR, 0, 0x5F6DFu, 0}, /* (he drinks it, and dreams) */
     {"DA16", 148, 149, OSK_SIDE_TAKE, 0xC4DAEu, 0, 0}, /* (the barrier's gem, up on the gallery he stands on) */
     {"DB05", 10, 10, OSK_SIDE_KILL, 0x198B6u, 0, 0}, /* (she speaks from the balcony) */
@@ -340,10 +343,14 @@ int side_puzzle_leave(u32 cell, u32 ref) {
     }
     return 0;
 }
+static u32 s_was, s_at; /* the quest and stage it is at, how many of its steps he has had */
 void side_puzzle_used(u32 ref) { s_pulled[s_npulled++ % 32] = ref; }
 static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, OskSideGoal *g) {
     u32 n = 0;
     for (u32 i = 0; i < OSK_ARRAY_COUNT(k_steps); i++) n += (u32)step_for(qs, &k_steps[i], id, stage);
+    static u32 was_n;
+    if (n != was_n && at) { was_n = n, s_at = 0; return -2; } /* (a cell with steps of its own, or out of it: counted anew) */
+    was_n = n;
     if (!n || at >= n * 3u) return 0;
     u32 k = at % n;
     const Step *s = k_steps;
@@ -398,7 +405,6 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
     } else if (s->how == OSK_SIDE_WAIT) { g->sleeping = quest == 0x934FBu; if (s->amount < 0.f) g->secs = -s->amount; else g->hours = s->amount; }
     return 1;
 }
-static u32 s_was, s_at; /* the quest and stage it is at, how many of its steps he has had */
 int side_puzzle_step(OskQuestSys *qs, u32 quest, u32 ref) {
     const char *id = osk_q_index(qs, quest) < 0 ? "" : osk_quest_edid(qs, quest);
     const s32 st = osk_quest_get_stage(qs, quest);
@@ -436,7 +442,7 @@ int side_puzzle(OskQuestSys *qs, u32 quest, s32 stage, OskSideGoal *g) {
     if (!strcmp(id, "DA15") && stage == 100) return pelagius(qs, g);
     for (u32 i = 0; i < 40; i++) {
         const int r = steps(qs, quest, id, stage, s_at, g);
-        if (r) s_at++;
+        if (r && r != -2) s_at++;
         if (r > 0 && hunt) g->more = 1; /* (the open one's own marker can wait) */
         if (r >= 0) return r;
     }

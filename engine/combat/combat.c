@@ -232,7 +232,12 @@ f32 osk_av_damaged_delay(const OskActorValues *v, int av, const OskCombatGmst *g
 }
 
 int osk_av_damage(OskActorValues *v, int av, f32 amount, const OskCombatGmst *g) {
-    if (!(amount > 0.f) || (av == OSK_AV_HEALTH && (v->essential & 2u))) return v->cur[av] <= 0.f;
+    if (av == OSK_AV_HEALTH && (v->essential & 2u)) return v->cur[av] <= 0.f;
+    return osk_av_damage_script(v, av, amount, g);
+}
+
+int osk_av_damage_script(OskActorValues *v, int av, f32 amount, const OskCombatGmst *g) {
+    if (!(amount > 0.f)) return v->cur[av] <= 0.f;
     v->cur[av] -= amount;
     int empty = !(v->cur[av] > 0.f);
     if (empty) v->cur[av] = 0.f;

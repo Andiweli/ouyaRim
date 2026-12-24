@@ -747,6 +747,9 @@ static void test_ghost_unhurt(void) {
     CHECK(!osk_av_damage(&v, OSK_AV_HEALTH, 500.f, &g) && v.cur[OSK_AV_HEALTH] == 100.f);
     osk_av_damage(&v, OSK_AV_MAGICKA, 30.f, &g);
     CHECK(v.cur[OSK_AV_MAGICKA] == 70.f);
+    CHECK(!osk_av_damage_script(&v, OSK_AV_HEALTH, 50.f, &g) && v.cur[OSK_AV_HEALTH] == 50.f); /* a script's does count */
+    CHECK(osk_av_damage_script(&v, OSK_AV_HEALTH, 10000.f, &g) && v.cur[OSK_AV_HEALTH] == 0.f);
+    v.cur[OSK_AV_HEALTH] = 100.f;
     v.essential = 1;
     osk_av_damage(&v, OSK_AV_HEALTH, 40.f, &g);
     CHECK(v.cur[OSK_AV_HEALTH] == 60.f);

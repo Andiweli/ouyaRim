@@ -67,6 +67,7 @@ AFTER = [
     ("CR13/end", "CR05 CR08 CR14"),  # (both twins cured: until then they ask for nothing but that)
     ("companions/C03", "CR02 CR04 CR06 CR08 CompanionsRadiantMiscObjective"),  # (no jobs while a quest of the story runs)
     ("companions/end", "CR CompanionsMisc"),
+    ("college/MG03", "dunGauldursonQST"),  # (the third part of the amulet lies in Saarthal, shut until the College digs there)
     ("college/MG05", "MGR20 MGR01 MGR02 MGR1"),
     ("college/end", "MGR"),
     ("thieves/TG00_10", "TG00ArrestMonitor"),

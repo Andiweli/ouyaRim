@@ -1350,7 +1350,12 @@ static int a_doing_favor(OskScriptCall *c, void *u) {
     return flag_native(c, u, OSK_QAS_DOING_FAVOR, ab(c, 0, 1), 0);
 }
 static int r_no_favor(OskScriptCall *c, void *u) { return flag_native(c, u, OSK_QAS_NO_FAVOR, ab(c, 0, 1), 0); }
-static int a_no_bleed_recovery(OskScriptCall *c, void *u) { return flag_native(c, u, OSK_QAS_NO_BLEEDOUT_RECOVERY, ab(c, 0, 1), 0); }
+static int a_no_bleed_recovery(OskScriptCall *c, void *u) { /* who is down stays down; who stands is not sent down by an old bleedout */
+    OskQuestSys *qs = QS(u);
+    const u32 a = self_of(qs, c);
+    if (a && !osk_quest_actor_bleeding(qs, a)) osk_q_kv_remove(qs, KV_BLEED, a, 0);
+    return flag_native(c, u, OSK_QAS_NO_BLEEDOUT_RECOVERY, ab(c, 0, 1), 0);
+}
 static int a_attack_on_sight(OskScriptCall *c, void *u) { return flag_native(c, u, OSK_QAS_ATTACK_ON_SIGHT, ab(c, 0, 1), 0); }
 static int a_not_on_meter(OskScriptCall *c, void *u) { return flag_native(c, u, OSK_QAS_NOT_ON_STEALTH_METER, ab(c, 0, 1), 0); }
 static int a_bleed_dialogue(OskScriptCall *c, void *u) { return flag_native(c, u, OSK_QAS_BLEEDOUT_DIALOGUE, ab(c, 0, 1), 0); }

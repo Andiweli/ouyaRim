@@ -129,6 +129,9 @@ f32 osk_av_regen_per_sec(const OskActorValues *v, int av, int in_combat, const O
 void osk_av_regen(OskActorValues *v, int in_combat, f32 dt, const OskCombatGmst *g);
 /* Subtracts `amount` (clamped at 0) and starts the regen delay. Returns 1 when the value reached 0. */
 int osk_av_damage(OskActorValues *v, int av, f32 amount, const OskCombatGmst *g);
+/* What a script's DamageActorValue takes: also from a ghost, whom no blow hurts (Reachwater Rock's brothers are made
+ * ghosts and sent to their knees by it). */
+int osk_av_damage_script(OskActorValues *v, int av, f32 amount, const OskCombatGmst *g);
 /* An action's cost (attack, power attack, bash): as osk_av_damage, and when it empties the bar regen waits for the
  * overdraft to be paid back (overdraft / regen per second, at most f<AV>RegenDelayMax). */
 int osk_av_spend(OskActorValues *v, int av, f32 amount, const OskCombatGmst *g);
