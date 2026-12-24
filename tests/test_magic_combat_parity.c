@@ -2024,6 +2024,10 @@ static void test_records(void) {
     CHECK(ff && ff->lifetime == 7.f && ff->payload.effect_count && ff->sound && ff->model);
     const OskMagicHazardDef *gc = osk_magic_load_hazard(&D, 0x000FEAD3u);
     CHECK(gc && osk_magic_load_hazard(&D, 0x000FEAD3u) == gc);
+    /* explosions: the effect's own goes off even without a projectile (Fire Storm; a giant's slam), the projectile's is another matter */
+    CHECK(osk_magic_load_spell(&D, 0x7A82Bu, &s) && s.expl_own && s.expl && s.art_expl && s.delivery == OSK_DELIVERY_SELF);
+    CHECK(osk_magic_load_spell(&D, 0x104D43u, &s) && s.expl_own && s.expl == 0x104D46u && s.delivery == OSK_DELIVERY_CONTACT);
+    CHECK(osk_magic_load_spell(&D, 0x12FCDu, &s) && !s.expl_own);
     osk_magic_data_close(&D);
     static const u32 ills[] = {OSK_DISEASE_SPEL_ROCKJOINT, OSK_DISEASE_SPEL_WITBANE, OSK_DISEASE_SPEL_ATAXIA, OSK_DISEASE_SPEL_BONE_BREAK_FEVER,
                                OSK_DISEASE_SPEL_BRAIN_ROT, OSK_DISEASE_SPEL_RATTLES, OSK_DISEASE_SPEL_SANGUINARE};

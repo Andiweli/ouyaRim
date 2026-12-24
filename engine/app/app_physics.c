@@ -595,16 +595,7 @@ static f32 lies_at(const Cand *k, f32 c[3]) {
     return k->r;
 }
 
-/* What a force of the game's records (an explosion's, a projectile's) gives a body, in kg x units/s (TESV.exe 0x588260):
- * fGameplayImpulseScale x the factor of its layer; `whole` 0: less of it to what is lighter than fGameplayImpulseMinMass. */
-static f32 gameplay_impulse(f32 force, const OskPhysBody *def, int whole) {
-    static const struct { u8 layer; f32 k; } kLayer[] = {{8u, 0.04f}, {32u, 0.04f}, {33u, 0.04f}, {OSK_PHYS_LAYER_PROPS, 0.1f}, {OSK_PHYS_LAYER_TRAP, 0.15f}};
-    f32 k = 1.f;
-    for (u32 i = 0; i < OSK_ARRAY_COUNT(kLayer); i++)
-        if (def->layer == kLayer[i].layer) k = kLayer[i].k;
-    if (!whole && def->mass < 5.f) k *= def->mass / 5.f;
-    return 150.f * k * force;
-}
+static f32 gameplay_impulse(f32 force, const OskPhysBody *def, int whole) { return osk_phys_gameplay_impulse(force, def->layer, def->mass, whole); }
 /* -1 .. 1, for the turn a blast gives (any three numbers will do) */
 static f32 turn_rnd(void) {
     static u32 s = 0x2545F491u;

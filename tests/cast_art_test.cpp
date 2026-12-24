@@ -109,6 +109,13 @@ static void cast_begin_loop_end() {
     CHECK_EQ(a.go(OSK_CAST_DO_END, 1.f), (u32)OSK_CAST_END);
     CHECK(osk_cast_ended(&a.p));
 }
+static void explosion_plays_once() {
+    Model a(OSK_CAST_GRAPH_ONCE, {OSK_CAST_BEGIN});
+    CHECK_EQ(a.go(OSK_CAST_DO_HOLD, 0.25f), (u32)OSK_CAST_BEGIN);
+    CHECK_NEAR(a.p.t, 0.3f, 0.11f);
+    CHECK_EQ(a.go(OSK_CAST_DO_HOLD, 3.f), (u32)OSK_CAST_BEGIN); // stays at its end
+    CHECK(osk_cast_ended(&a.p));
+}
 static void cast_parts_move() {
     Model a(OSK_CAST_GRAPH_INTRO, kAll);
     f32 m[12], at[3];
@@ -162,7 +169,7 @@ static void cards_face_the_camera() {
 }
 
 int main() {
-    cast_with_intro(), cast_basic(), cast_for_both_hands(), cast_ward(), cast_begin_loop_end(), cast_parts_move(), cards_face_the_camera();
+    cast_with_intro(), cast_basic(), cast_for_both_hands(), cast_ward(), cast_begin_loop_end(), explosion_plays_once(), cast_parts_move(), cards_face_the_camera();
     std::printf(g_fail ? "test_cast_art: FAILED\n" : "test_cast_art: ok\n");
     return g_fail;
 }

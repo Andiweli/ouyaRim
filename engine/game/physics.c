@@ -560,6 +560,14 @@ void osk_phys_spin(u32 h, const f32 w[3]) {
     for (int k = 0; k < 3; k++) b->w[k] += w[k];
 }
 
+f32 osk_phys_gameplay_impulse(f32 force, u8 layer, f32 mass, int whole) {
+    static const struct { u8 layer; f32 k; } kLayer[] = {{8u, 0.04f}, {32u, 0.04f}, {33u, 0.04f}, {OSK_PHYS_LAYER_PROPS, 0.1f}, {OSK_PHYS_LAYER_TRAP, 0.15f}};
+    f32 k = 1.f;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(kLayer); i++)
+        if (layer == kLayer[i].layer) k = kLayer[i].k;
+    if (!whole && mass < 5.f) k *= mass / 5.f;
+    return 150.f * k * force;
+}
 void osk_phys_impulse(u32 h, const f32 at[3], const f32 J[3], const f32 T[3]) {
     Body *b = body_of(h);
     if (!b || b->keyframed) return;
