@@ -139,7 +139,7 @@ typedef struct State {
     f32 (*trail)[TRAIL][3];
     f32 (*trail_end)[6];
     u32 trail_used; /* bitmask of allocated trail slots (recycled in free_slot) */
-    f32 menu_alpha;
+    f32 menu_alpha; f32 fx_px; /* what gameplay effects want to fill, falling slowly */
     f32 right[3], up[3], ahead[3], eye[3], scale; /* the camera's; scale: pixels a unit takes at the distance 1 */
     f32 rib_less; /* how much narrower than theirs the strips' ribbons are (RIBBON_ROOM) */
 } State;
@@ -1407,6 +1407,7 @@ typedef struct Batch {
     u32 first, count; /* into the slot list sorted by (material, band) */
     u32 ninst;
     f32 dist_min, dist_sum, est_px;
+    f32 share; /* fx, when they fill too much: how much of est_px it may (fx_shares) */
     u8 additive, fx;
     u8 whole; /* ribbons: pieces that join, so never made smaller */
 } Batch;
@@ -1417,6 +1418,7 @@ static f32 s_fx_budget = OSK_FX_BUDGET;
 void osk_particles_set_fx_budget(f32 px) { s_fx_budget = px; }
 static f32 s_fx_share = 1.f;
 void osk_particles_set_fx_share(f32 k) { s_fx_share = k; }
+f32 osk_particles_fx_px(void) { return P.fx_px; }
 
 static int slot_key_cmp(const void *a, const void *b) {
     const Slot *x = &P.slot[*(const u32 *)a], *y = &P.slot[*(const u32 *)b];
@@ -1506,6 +1508,39 @@ static u32 fx_front(Inst *inst, u32 n, f32 room) {
         m++;
     }
     return m;
+}
+
+/* Shares `room` pixels out among the effects' batches, which want more: by how solid they are (the opacity squared), so that a
+ * frost breath's faint mist gives way before its ice crystals do. */
+static int fx_shares(Batch *b, u32 n, const u32 *list, f32 room) {
+    f32 *w = (f32 *)osk_frame_alloc((n ? n : 1) * sizeof(f32), 4), *px = (f32 *)osk_frame_alloc((n ? n : 1) * sizeof(f32), 4);
+    if (!w || !px) return 0;
+    for (u32 i = 0; i < n; i++) {
+        f32 a = 0.f, area = 1e-6f;
+        for (u32 k = b[i].first; k < b[i].first + b[i].count; k++) {
+            const Slot *s = &P.slot[list[k]];
+            for (u32 q = 0; q < s->ninst && s->inst; q++) {
+                const f32 h = s->inst[q].half * s->inst[q].half;
+                a += h * (f32)s->inst[q].col[3], area += h;
+            }
+        }
+        a = clampf(a / (area * 255.f), 0.15f, 1.f);
+        w[i] = b[i].whole ? 1e6f : a * a, px[i] = b[i].est_px;
+    }
+    f32 k = 0.f;
+    for (u32 step = 0; step < 6u; step++) { /* the ones that have all they want leave the rest to the others */
+        f32 left = room, want = 0.f;
+        for (u32 i = 0; i < n; i++) {
+            if (k * w[i] >= 1.f) left -= px[i];
+            else want += px[i] * w[i];
+        }
+        if (want <= 0.f) break;
+        const f32 next = left > 0.f ? left / want : 0.f;
+        if (next <= k * 1.001f) break;
+        k = next;
+    }
+    for (u32 i = 0; i < n; i++) b[i].share = clampf(k * w[i], 0.02f, 1.f);
+    return 1;
 }
 
 static u64 sort_key(f32 dist, const OskFrameView *v) {
@@ -1871,9 +1906,11 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
     const f32 budget = P.cfg.fill_budget_px;
     f32 fit[2] = {1.f, 1.f}; /* blended, additive */
     u32 nb0 = nb; /* the ambient batches; gameplay effects' after them (slot_key_cmp) */
-    f32 fx_px = 0.f, fx_fit = 1.f;
+    f32 fx_px = 0.f;
+    int fx_fit = 0; /* too much: each batch has its share */
     while (nb0 && bt[nb0 - 1].fx) fx_px += bt[--nb0].est_px;
-    if (fx_px > s_fx_budget * s_fx_share) fx_fit = sqrtf(s_fx_budget * s_fx_share / fx_px);
+    P.fx_px = fx_px > P.fx_px * 0.75f ? fx_px : P.fx_px * 0.75f;
+    if (fx_px > s_fx_budget * s_fx_share) fx_fit = fx_shares(bt + nb0, nb - nb0, list, s_fx_budget * s_fx_share);
     if (budget > 0.f && nb0) {
         MatCost *mc = (MatCost *)osk_frame_alloc(nb * sizeof(MatCost), 8);
         if (!mc) return 0;
@@ -1919,8 +1956,10 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
         f32 shrink = 1.f;
         if (b->whole) shrink = 1.f;
         else if (b->fx) {
-            shrink = b->additive ? fx_fit : 1.f; /* (blended: fx_front) */
-            b->est_px *= fx_fit * fx_fit;
+            if (fx_fit) {
+                shrink = b->additive ? sqrtf(b->share) : 1.f; /* (blended: fx_front) */
+                b->est_px *= b->share;
+            }
         }
         else if (budget > 0.f) {
             const f32 scale = P.mm[b->material].scale;
@@ -1980,7 +2019,7 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
             }
             if (m > 1u) qsort(dk, m, sizeof *dk, depth_cmp);
             for (u32 q = 0; q < m; q++) inst[q] = *src[dk[q].i];
-            if (b->fx && fx_fit < 1.f) m = fx_front(inst, m, b->est_px);
+            if (b->fx && fx_fit && b->share < 1.f) m = fx_front(inst, m, b->est_px);
         }
         if (shrink < 1.f)
             for (u32 q = 0; q < m; q++) inst[q].half *= shrink;

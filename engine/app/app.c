@@ -3109,7 +3109,7 @@ static void app_disarm_player(void);
 static f32 s_fall_m[OSK_WITEMS_DROPPED_MAX][12]; /* a weapon that fell: as it was in the hand */
 static u8 s_fall_new[OSK_WITEMS_DROPPED_MAX];
 static int app_mark(const OskMagicMark *k, const f32 at[3], const f32 dir[3], u32 id, f32 lies[12]);
-static int app_magic_impact(u32 ipds, const f32 at[3], const f32 dir[3], u32 who, int below, int loud);
+static int app_magic_impact(u32 ipds, const f32 at[3], const f32 dir[3], u32 who, int below, int loud, u32 by, f32 lasts);
 static int app_magic_foe(void *user, u32 caster, u32 id);
 static void app_on_ability_changed(u32 spell, int added);
 static OskBlessings s_bless;
@@ -5256,11 +5256,9 @@ static void cb_dragon_bite(u32 ref, const f32 pos[3]) {
 #define FXM_BREATH "meshes/magic/magdragonfire01.nif"
 #define FXM_BREATH_FROST "meshes/magic/magdragonfrost01.nif" /* frost dragons (AbDragonFrost): DragonFrostBreath PROJ model */
 #define FXM_BREATH_HIT "meshes/effects/impacteffects/fxdragonfireimpact.nif"
-#define FXM_BREATH_HAZARD "meshes/effects/fxfire01new.nif"
+#define IPDS_DRAGON_FIRE 0x00020DE1u /* MAGDragonFireImpactSet */
 #define FXM_BLOOD "meshes/effects/impacteffects/bloodsprayimpact01.nif"
 #define FXM_BLOOD_DECAP "meshes/effects/bloodspraydecap01.nif"
-#define FX_HAZARD_LIFE 7.f  /* FireDragonHazard DATA lifetime */
-#define FX_HAZARD_MAX 6
 static OskArtId fxe_once(const char *model, const f32 p[3], const f32 axis[3], int col, f32 dur);
 static u32 cb_dragon_picks(u32 ref, int scripted);
 /* Something in the clip an actor plays makes a sound (or an effect). */
@@ -5476,7 +5474,7 @@ typedef struct FxBreath {
     u32 ref;
     u8 frost;
     OskArtId fx; /* the stream: its particles and its glow cone (MAGdragonFireGlowLong), app/fx_art.h */
-    f32 last, hit_t, haz_t;
+    f32 last, hit_t;
 } FxBreath;
 /* Dragon breath cone material animation (AutoPlay 2.333s, clamp):
  * Fire (magdragonfire01.nif): Color/Alpha ramp [0, 0.067], hold 1.0 in [0.067, 2.0], fade [2.0, 2.333]; VOff scrolls
@@ -5488,9 +5486,6 @@ static const OskArtTime kFxeBreathFrostTime = {1.9818148f, 2.0f, 0.333f, 0.167f}
 static struct {
     f32 clock;
     FxBreath breath[4];
-    OskArtId hazard[FX_HAZARD_MAX];
-    f32 hazard_pos[FX_HAZARD_MAX][3];
-    u32 hazard_next;
 } FXE;
 
 #define fxe_frame osk_art_frame_at
@@ -5533,7 +5528,7 @@ static u16 cb_hide_of(u32 ref) { /* what somebody is made of */
     const OskCsndRace *r = ref == 0x14u ? osk_strike_race(me) : osk_actors_heard(ref, &o) ? osk_strike_race(o.race) : NULL;
     return r ? r->mat : (u16)OSK_CSND_NONE;
 }
-static int app_magic_impact(u32 ipds, const f32 at[3], const f32 dir[3], u32 who, int below, int loud) {
+static int app_magic_impact(u32 ipds, const f32 at[3], const f32 dir[3], u32 who, int below, int loud, u32 by, f32 lasts) {
     const u16 set = osk_strike_spell_set(ipds);
     if (set == OSK_CSND_NONE) return 0;
     const f32 l = sqrtf(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
@@ -5556,6 +5551,8 @@ static int app_magic_impact(u32 ipds, const f32 at[3], const f32 dir[3], u32 who
     if (loud) osk_strike_hit(set, m, who == 0x14u ? NULL : h.point, 1.f);
     const OskCsndImpact *k = osk_strike_impact(set, m);
     if (k) fxe_impact(k, h.point, h.normal, k->orient == 1u ? back : f, lies);
+    const u32 hazd = lasts < 0.f ? 0u : osk_strike_hazard(k);
+    if (hazd) app_magic_hazard_left(hazd, by, h.point, h.normal, lasts);
     return 1;
 }
 /* Blood on what is behind who was cut, or on the ground there (TESV.exe fSprayDecalsDistance 64, fSprayDecalsGravity 128). */
@@ -5600,8 +5597,8 @@ static void fxe_blow(const f32 feet[3], f32 height, f32 radius, const f32 from[3
     fxe_impact(k, p, n, dir, 0);
     if (k->flags & OSK_CSND_IMPACT_BLOOD) fxe_blood_spray(p, dir);
 }
-/* One fire-breath tick of a dragon: the flame stream follows the mouth; where it meets the ground, impact flames and,
- * every so often, a burning patch that lasts the hazard's lifetime. */
+/* One fire-breath tick of a dragon: the flame stream follows the mouth; where it meets the ground, what its impact set says
+ * (flames, a burn, FireDragonHazard). */
 static void fxe_breath_tick(u32 ref, const f32 o[3], const f32 dir[3]) {
     FxBreath *b = NULL, *free_b = NULL;
     for (int i = 0; i < 4; i++) {
@@ -5631,19 +5628,7 @@ static void fxe_breath_tick(u32 ref, const f32 o[3], const f32 dir[3]) {
     OskRayHit h;
     if (!A.col || !osk_collision_raycast(A.col, o, dir, 2600.f, &h)) return;
     if (b->frost) return; /* frost: no fire on the ground */
-    fxe_once(FXM_BREATH_HIT, h.point, h.normal, 2, 0.667f);
-    if (h.normal[2] < 0.6f || FXE.clock - b->haz_t < 0.6f) return;
-    for (u32 i = 0; i < FX_HAZARD_MAX; i++) { /* one patch per spot */
-        const f32 *q = FXE.hazard_pos[i];
-        if (FXE.hazard[i] && osk_art_alive(FXE.hazard[i]) &&
-            (q[0] - h.point[0]) * (q[0] - h.point[0]) + (q[1] - h.point[1]) * (q[1] - h.point[1]) < 150.f * 150.f)
-            return;
-    }
-    b->haz_t = FXE.clock;
-    const u32 k = FXE.hazard_next++ % FX_HAZARD_MAX;
-    if (FXE.hazard[k]) osk_art_stop(FXE.hazard[k]);
-    FXE.hazard[k] = fxe_once(FXM_BREATH_HAZARD, h.point, h.normal, 2, FX_HAZARD_LIFE);
-    memcpy(FXE.hazard_pos[k], h.point, sizeof h.point);
+    if (!app_magic_impact(IPDS_DRAGON_FIRE, h.point, dir, 0u, 0, 1, ref, 0.f)) fxe_once(FXM_BREATH_HIT, h.point, h.normal, 2, 0.667f);
 }
 static int fxe_breath_ready(void) { return osk_art_has(osk_path_key(FXM_BREATH)); }
 /* Dev check (issue #4): ux0:data/opensk/fxtest.txt "MODEL DIST PERIOD DURATION MODE" plays an effect model before the
@@ -16733,8 +16718,10 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     }
 #endif
 #ifdef __vita__
-    osk_particles_set_fx_budget(osk_ptc_budget_update(&s_fx_room, osk_gfx_extra_stats() ? osk_gfx_extra_stats()->flip_late_us : -1));
-    osk_body_emit_late(osk_gfx_extra_stats() ? osk_gfx_extra_stats()->flip_late_us : -1);
+    const s32 late = osk_gfx_extra_stats() ? osk_gfx_extra_stats()->flip_late_us : -1;
+    /* (frames that come late with hardly an effect on the screen, as while loading, say nothing about effects) */
+    osk_particles_set_fx_budget(osk_ptc_budget_update(&s_fx_room, late > OSK_PTC_LATE_US && osk_particles_fx_px() < 100000.f ? -1 : late));
+    osk_body_emit_late(late);
 #endif
     osk_particles_set_fx_share(osk_body_emit_room());
     if (!s_undrawn) {

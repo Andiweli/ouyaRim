@@ -132,6 +132,7 @@ const OskCsndLook *osk_strike_look(u16 look, u64 texture) {
 }
 u16 osk_strike_blood_set(void) { return T.seen ? T.h->blood_set : (u16)OSK_CSND_NONE; }
 int osk_strike_seen(void) { return T.seen != NULL; }
+u32 osk_strike_hazard(const OskCsndImpact *k) { return k && T.h && T.h->version >= 6u ? k->hazard : 0u; }
 const OskCsndImpact *osk_strike_impact(u16 set, u16 mat) {
     if (!T.seen || set >= T.h->set_count || mat >= T.h->mat_count) return NULL;
     const u16 i = T.seen[(size_t)set * T.h->mat_count + mat];

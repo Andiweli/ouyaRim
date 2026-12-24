@@ -102,6 +102,7 @@ void osk_particles_set_fill_budget(f32 px);
 #define OSK_FX_BUDGET 1200000.f
 #define OSK_FX_BUDGET_LEAST 450000.f
 void osk_particles_set_fx_budget(f32 px);
+f32 osk_particles_fx_px(void); /* what they wanted to fill these last few frames */
 void osk_particles_set_fx_share(f32 k); /* 0..1 of what gameplay effects may fill (osk_body_emit_room) */
 /* Forward of the world cell listener (OSK_WORLD_CELL_READY / OSK_WORLD_CELL_UNLOADING). */
 void osk_particles_cell_event(int event, const OskWorldCell *cell);
