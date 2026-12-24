@@ -346,6 +346,7 @@ static u32 alias_ref(OskQuestSys *qs, u32 quest, u32 id) {
     return 0;
 }
 static int step_for(const OskQuestSys *qs, const Step *s, const char *id, s32 stage) { /* "@CELL": whatever quest takes him into that cell */
+    if (s->amount < 0.f && (s->how == OSK_SIDE_USE || s->how == OSK_SIDE_TAKE)) return 0; /* (what he leaves alone is no step) */
     if (s->quest[0] == '@') return (u32)strtoul(s->quest + 1, NULL, 16) == qs->player_cell;
     return !strcmp(s->quest, id) && stage >= s->from && stage <= s->to;
 }

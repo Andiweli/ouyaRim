@@ -243,6 +243,7 @@ def main():
     a.add_argument("--nudged", action="store_true", help="again those where he was set on along his way")
     a.add_argument("--single", action="store_true", help="none of the lines")
     a.add_argument("--table", action="store_true")
+    a.add_argument("--reread", action="store_true", help="plays nothing: what the logs of the last runs say was finished on the way")
     a.add_argument("--all", action="store_true", help="everything again from the beginning")
     a.add_argument("--fresh", action="store_true", help="a line from its beginning, not from the save of the quest it stopped in")
     a.add_argument("--from", dest="start", default="", help="a line on from this quest (its save), whatever the results say")
@@ -265,7 +266,14 @@ def main():
         o.fresh, o.tries = True, max(o.tries, 2)
     res = json.load(open(rf)) if os.path.exists(rf) else {}
     allq = quests()
-    if not o.table:
+    if o.reread:
+        for log in sorted(os.listdir(f"{SIDE}/logs")):
+            for q, r in parse(f"{SIDE}/logs/{log}", [log[:-4]])[0].items():
+                if r["state"] == "finished" and rank(r) > rank(res.get(q)):
+                    print(q, "finished in", log)
+                    res[q] = dict(r, log=log, errors={}, unbound=[])
+        json.dump(res, open(rf, "w"), indent=1)
+    elif not o.table:
         want = [w for w in o.only.split(",") if w]
         todo = []
         again = lambda q: q not in res or o.stuck and res[q]["state"] != "finished" and q not in CUT or o.helped and good(res[q]) == 2 or o.nudged and res[q].get("nudged", 0) > 0
@@ -365,6 +373,9 @@ def run_all(o, todo, res, rf):
                 if q not in line and r["state"] == "finished" and res.get(q, {}).get("state") != "finished":
                     r.update(rev=rev, log=os.path.basename(log), errors={}, unbound=[])
                     res[q] = r
+                    mine.add(q)
+            if not o.only:
+                todo[:] = [x for x in todo if len(x[1]) > 1 or x[0] not in mine or good(res.get(x[0])) < 3]
             tried[n] += 1
             lost = any((res.get(q) or {}).get("state") == "ended" for q in line)  # (failed as it can fail a player, whose ward was slain: he loads again)
             if tried[n] < (max(o.tries, 5) if lost and o.tries > 1 else o.tries) and any(good(res.get(q)) < 3 and (res.get(q) or {}).get("state") != "cut" for q in line):
