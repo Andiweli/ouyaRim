@@ -15438,7 +15438,7 @@ static void mq_frame(f32 dt) {
         }
         air_t = air ? air_t + dt : 0.f;
         if (s_mq_line && air_t > 5.f && !s_bot_bow.ref && !bot_bow_near() && bot_bow_start(air)) s_bot_bow.aside = 2; /* (its wings carry it round him: arrows) */
-        if (air_t > (s_mq_line ? 420.f : 180.f)) {
+        if (air_t > (side_on() ? 900.f : s_mq_line ? 420.f : 180.f)) {
             MQ.assists++;
             OSK_LOGW("mq: ASSIST: dragon %08x fought for %.0f s, killed (assists %u)", (unsigned)air, (double)air_t, (unsigned)MQ.assists);
             con_kill(&A, air);

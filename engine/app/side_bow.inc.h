@@ -98,6 +98,18 @@ static int bot_bow(OskInput *in, f32 dt) {
     A.camera.mode = OSK_CAMERA_FIRST;
     A.camera.yaw = atan2f(dx, dy), A.camera.pitch = atan2f(as.pos[2] + (sees == 1 ? 80.f : 116.f) - A.player.pos[2] - osk_player_eye_height(&A.player), l);
     if (sees == 2) A.camera.pitch += 0.5f * OSK_ARROW_FALL * l / (OSK_ARROW_SPEED * OSK_ARROW_SPEED) - 0.0349f; /* (cb_player_aim finds only whom it sees whole: its own tilt and the arrow's fall) */
+    { /* one in flight is where it will be when the arrow comes (he aimed at where a dragon was: 9 of 58 hit) */
+        static f32 was[3], v[3];
+        static u32 of;
+        for (int k = 0; k < 3; k++) v[k] = of == s_bot_bow.ref && dt > 0.f ? v[k] + ((as.pos[k] - was[k]) / dt - v[k]) * fminf(dt * 6.f, 1.f) : 0.f;
+        of = s_bot_bow.ref, memcpy(was, as.pos, 12);
+        const f32 t = l / OSK_ARROW_SPEED;
+        if (as.dragon && v[0] * v[0] + v[1] * v[1] + v[2] * v[2] > 250.f * 250.f) {
+            const f32 ex = dx + v[0] * t, ey = dy + v[1] * t, el = hypotf(ex, ey) + 1.f;
+            A.camera.yaw = atan2f(ex, ey);
+            A.camera.pitch = atan2f(as.pos[2] + v[2] * t + 80.f - A.player.pos[2] - osk_player_eye_height(&A.player), el) + 0.5f * OSK_ARROW_FALL * el / (OSK_ARROW_SPEED * OSK_ARROW_SPEED) - 0.0349f;
+        }
+    }
     if (!CB.pc.weapon_drawn) { if (CB.pc.action == OSK_BODY_ACT_NONE) in->buttons = in->pressed = A.settings.btn_ready; return 1; }
     s_bot_bow.draw += dt;
     if (s_bot_bow.draw > 3.6f) s_bot_bow.draw = 0.f;
