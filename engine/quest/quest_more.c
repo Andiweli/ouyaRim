@@ -402,6 +402,10 @@ static int r_slide_stop(OskScriptCall *c, void *u) {
         }
     return done(c);
 }
+int osk_quest_ref_glides(const OskQuestSys *qs, u32 ref) {
+    for (u32 i = 0; qs && ref && i < OSK_Q_SLIDES; i++) if (qs->slides[i].ref == ref) return 1;
+    return 0;
+}
 void osk_q_slides_step(OskQuestSys *qs, f32 dt) {
     for (u32 i = 0; i < OSK_Q_SLIDES; i++) {
         const u32 ref = qs->slides[i].ref;

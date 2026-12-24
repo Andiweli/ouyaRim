@@ -272,6 +272,7 @@ int app_magic_hazard_known(u32 hazd);
 void app_magic_hazard_stands(u32 hazd, const f32 pos[3]);
 void app_magic_hazard_left(u32 hazd, u32 by, const f32 pos[3], const f32 normal[3], f32 lasts); /* by what struck a surface with that normal there */
 f32 app_magic_hazard_life(u32 hazd); /* seconds one lasts, 0 = till it is taken away (after app_magic_hazard_known) */
+int app_magic_channelled(u32 spell);
 int app_magic_hurts(u32 spell, u32 mgef); /* this effect of it is felt as pain */
 u32 app_magic_cast_imod(u32 spell); /* the IMAD of its costliest effect, 0 none */
 int app_magic_explosion(u32 expl, OskRecExpl *out); /* the EXPL record, 0 = it is none */

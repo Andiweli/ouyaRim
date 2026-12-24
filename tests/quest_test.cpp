@@ -95,7 +95,7 @@ static std::vector<Obj> make_scripts() {
                       native_fn("Is3DLoaded", "Bool", {})}));
     v.push_back(base("Actor", "ObjectReference",
                      {native_fn("SetFactionRank", "None", {{"Faction", "akFaction"}, {"Int", "aiRank"}}),
-                      native_fn("AddPerk", "None", {{"Perk", "akPerk"}}),
+                      native_fn("AddPerk", "None", {{"Perk", "akPerk"}}), native_fn("PlayIdle", "Bool", {{"Form", "akIdle"}}),
                       native_fn("IsInFaction", "Bool", {{"Faction", "akFaction"}}),
                       native_fn("SetActorValue", "None", {{"String", "asValueName"}, {"Float", "afValue"}}),
                       native_fn("GetActorValue", "Float", {{"String", "asValueName"}})}));
@@ -252,6 +252,18 @@ static std::vector<Obj> make_scripts() {
         l.locals = {{"Bool", "::b"}};
         l.code = {call(CALLMETHOD, {I("RegisterForAnimationEvent"), I("self"), I("::b")}, {I("self"), I("n")})};
         ts.fns.push_back(l);
+        Fn lt;
+        lt.name = "ListenTo";
+        lt.params = {{"Actor", "a"}, {"String", "n"}};
+        lt.locals = {{"Bool", "::b"}};
+        lt.code = {call(CALLMETHOD, {I("RegisterForAnimationEvent"), I("self"), I("::b")}, {I("a"), I("n")})};
+        ts.fns.push_back(lt);
+        Fn id;
+        id.name = "Idle";
+        id.params = {{"Actor", "a"}, {"Form", "i"}};
+        id.locals = {{"Bool", "::b"}};
+        id.code = {call(CALLMETHOD, {I("PlayIdle"), I("a"), I("::b")}, {I("i")})};
+        ts.fns.push_back(id);
         Fn pl;
         pl.name = "Plays";
         pl.params = {{"String", "n"}};
@@ -1299,11 +1311,12 @@ static void test_q6(Env &e) {
 }
 
 // ---------------------------------------------------------------- T-QUEST7
-static int t7(Env &e, u32 form, const char *var) {
+static int t7n(Env &e, u32 form, u16 n, const char *var) {
     OskScriptValue v{};
     u32 id = osk_script_name(e.vm, var);
-    return osk_script_form_get_var(e.vm, form, 0, id, &v) == OSK_OK && v.v.i != 0;
+    return osk_script_form_get_var(e.vm, form, n, id, &v) == OSK_OK && v.v.i != 0;
 }
+static int t7(Env &e, u32 form, const char *var) { return t7n(e, form, 0, var); }
 static void test_q7(Env &e) {
     OskQuestSys *qs = e.qs;
     // exterior locations: the cell's own, else the world's
@@ -1349,9 +1362,19 @@ static void test_q7(Env &e) {
     // magic effect scripts: OnEffectStart on the target, OnEffectFinish when it runs out
     osk_quest_magic_effect_applied(qs, ACHR_BOSS, OSK_PLAYER_REF, T7MGEF);
     run(e, 2);
-    CHECK(t7(e, T7MGEF, "t7fx") && !t7(e, T7MGEF, "t7end"));
+    // held it goes on; cast again, the one before ends and another begins, but not for what came in the same moment
+    osk_quest_magic_effect_applied(qs, ACHR_BOSS, OSK_PLAYER_REF, T7MGEF);
+    run(e, 2);
+    CHECK(!t7(e, T7MGEF, "t7end"));
+    osk_quest_magic_effect_anew(qs, ACHR_BOSS, T7MGEF);
+    osk_quest_magic_effect_applied(qs, ACHR_BOSS, OSK_PLAYER_REF, T7MGEF);
+    osk_quest_magic_effect_anew(qs, ACHR_BOSS, T7MGEF);
+    osk_quest_magic_effect_applied(qs, ACHR_BOSS, OSK_PLAYER_REF, T7MGEF);
+    run(e, 2);
+    CHECK(t7n(e, T7MGEF, 0, "t7end") && t7n(e, T7MGEF, 1, "t7fx") && !t7n(e, T7MGEF, 1, "t7end"));
+    CHECK(!t7n(e, T7MGEF, 2, "t7fx"));
     run(e, 60 * 11);
-    CHECK(t7(e, T7MGEF, "t7end"));
+    CHECK(t7n(e, T7MGEF, 1, "t7end"));
     // essential by script (ActorBase.SetEssential): goes down, gets up again
     CHECK(!(osk_quest_actor_protection(qs, ACHR_BOSS) & OSK_QACT_ESSENTIAL));
     u32 *k = osk_q_kv(qs, KV_BASEFLAG, NPC, 0, 1);
@@ -1449,6 +1472,22 @@ static void test_q8(Env &e) {
         CHECK(t8(e, T8FN, 0, "heard") == 2);
         run(e, 60 * 2);
         CHECK(t8(e, T8FN, 0, "heard") == 3);
+        // who is taken up to the sky (Septimus Signus): only the idle that does it says so, near its end, however long the scene
+        // has run and whatever else he plays before
+        OskScriptValue two[2] = {osk_script_obj(ACHR_BOSS, 0), osk_script_string(e.vm, "T02Ascend")};
+        osk_script_call(e.vm, fn, osk_script_name(e.vm, "ListenTo"), two, 2);
+        run(e, 60 * 9);
+        CHECK(t8(e, T8FN, 0, "heard") == 3);
+        two[1] = osk_script_obj(0xF3A95, 0); // (he draws the blood)
+        osk_script_call(e.vm, fn, osk_script_name(e.vm, "Idle"), two, 2);
+        run(e, 60 * 9);
+        CHECK(t8(e, T8FN, 0, "heard") == 3);
+        two[1] = osk_script_obj(0xF3A9A, 0);
+        osk_script_call(e.vm, fn, osk_script_name(e.vm, "Idle"), two, 2);
+        run(e, 60 * 4);
+        CHECK(t8(e, T8FN, 0, "heard") == 3);
+        run(e, 60);
+        CHECK(t8(e, T8FN, 0, "heard") == 4);
     }
     // a race's keywords (RAKW: one race, one keyword)
     OskRecList one{0, 1};

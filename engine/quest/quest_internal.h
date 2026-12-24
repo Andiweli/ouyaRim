@@ -547,6 +547,8 @@ struct OskQuestSys {
     u8 load_backlog;        /* load transitions left over in this pass (rate limit): another pass follows */
     u8 load_active;         /* T-QSPIKE: a load pass is walking the quests (LOAD_PASS_FRAMES updates) */
     u32 load_qi, load_cur;  /* next quest row of the pass; next AiLoad entry (walk-order hint) */
+    u8 place_unknown, unload_due; /* the player is in another place and the game cannot say yet which location it is: things that hear he has gone wait */
+    f32 unknown_t;
     u32 cl_cell, cl_next;   /* T-QUEST2: cell-load pass: interior the player entered, next bindings form to look at */
     u32 un_next;            /* next ref state unload_step looks at */
     u32 cl_mnext;           /* T-QUEST8: ... then the next ref state (refs that were moved into the cell) */

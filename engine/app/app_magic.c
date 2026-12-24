@@ -501,6 +501,14 @@ int app_magic_is_soul_trapped(u32 ref) {
     return 0;
 }
 
+/* Held as long as the button is (Flames): it goes on, where a bolt begins anew. */
+int app_magic_channelled(u32 spell) {
+    if (M.fx_spell.form_id != spell && !osk_magic_load_spell(&M.data, spell, &M.fx_spell)) {
+        memset(&M.fx_spell, 0, sizeof M.fx_spell);
+        return 0;
+    }
+    return M.fx_spell.cast_type == OSK_CAST_CONCENTRATION;
+}
 /* An effect takes hold of `ref` (0 = the player): the quests' scripts hear of it, and with on_effect_ex for how long. */
 static void effect_tell(u32 ref, u32 spell, u32 mgef, f32 duration, f32 magnitude) {
     if (M.silent) return;

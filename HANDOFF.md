@@ -2121,3 +2121,24 @@ threads were waiting, so no script of the game ran any more. 1.0 has this too.
 - **What a scene does when one of its actors dies, fights or is talked to** (SCEN `DNAM` per actor, records v22, `scene_upset`): ends or
   holds still, as each says (TESV 5582c0). Vittoria's speech ended with her nowhere and kept the wedding's next scene waiting. Not
   done: "observes combat" (`OSK_SCEN_ACTOR_WATCH_*`, 200 actors), as nobody here is told apart as watching a fight.
+- **"T02Ascend"** (Septimus in DA04, Fenrig and Ruki in T02): their scenes register for it when they begin; the 6 s fallback of
+  `anim_update` and any other PlayIdle no longer send it, only the ascend idles (`anim_rise`, 4.7 / 4.6 s: `mt_behavior.hkx`) and the
+  packages T02FenrigAscend / T02RukiAscend. Before, Septimus vanished while he mixed the blood; with the scene rule (a dead
+  actor ends his scene) the box then stayed shut and the Oghma Infinium out of reach.
+- **TranslateTo on people** (`OskActorRefState.glides`): position every frame, no ground under them, or they were put down again
+  once a second.
+- **OnUnload / OnCellDetach out of doors**: only things that were told they loaded hear it; scripts with nothing but these two
+  are in `kLoadAhead` now (Moss Mother Cavern, Valtheim Towers, White River Watch, Largashbur ...). After a load door or fast travel
+  they wait until the player's location is known (`osk_quest_player_place_known`, 3 s at most), as they ask for it.
+- `tests/win_crash.c` takes the linked base from the file: in memory Windows has written over it, and addr2line found nothing.
+- **Where somebody at a piece of furniture is** (`OskActorState.at_furniture`, `q3_ref_position`): the actor module took him there, so its
+  position counts, not the quest package's. Pelagius lay in his bed while markers, GetDistance and the test player had him where he had
+  stood (since people on quest packages sit and sleep, #122).
+- **A spell cast again begins again** (`osk_quest_magic_effect_anew`): within its duration (10 s for one without) a second bolt or staff
+  shot on the same person only prolonged the first, whose OnEffectStart never came again: The Mind of Madness hung at its fifth dream.
+  Channelled spells (`app_magic_channelled`) still go on; the same effect twice in one spell is one.
+- **A blow that lands just after the fight is still the fight's** (`OSK_FIGHT_OVER_S`, 3 s, `cb_forgives`): Mercer killed the last draugr a
+  frame before the player's swing arrived, took it as an attack and never came to his scene at the door (Speaking With Silence).
+- **`osk_quest_app_forget`**: the tables kept over a New Game (`g_keep`) are known by the address of their pak entry, so they must go
+  before the paks do. Started twice in one process, another table's entry could stand at the same address: test_app_interact's rare
+  crash on Windows ("scripts.osk is damaged (bindings: header)"). The game itself shuts down once, so players never met it.

@@ -810,7 +810,7 @@ static void start(const std::string &dir, OskGpuApi *api) {
     CHECK_EQ(osk_app_init(&cfg), OSK_OK);
     settle(0);
     CHECK(osk_quest_app_sys() != nullptr);
-    idle(10);
+    if (osk_quest_app_sys()) idle(10);
 }
 
 int main() {

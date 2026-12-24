@@ -305,6 +305,9 @@ typedef struct OskStoryEvent {
  * too). Scripts that touch a starting quest (SetStage, Start, Stop, GetAlias) finish its start first. */
 u32 osk_quest_story_event(OskQuestSys *qs, const OskStoryEvent *ev);
 /* Convenience: the player entered `new_loc`: OnLocationChange on the player's (alias) scripts (T-QUEST2), then CLOC. */
+/* The game cannot say yet at which location the player is (a cell that loads): OnUnload and OnCellDetach of what he left wait for it,
+ * three seconds at most. Their scripts ask where he is. */
+void osk_quest_player_place_known(OskQuestSys *qs, int known);
 u32 osk_quest_player_changed_location(OskQuestSys *qs, u32 old_loc, u32 new_loc);
 /* Further story manager events (SMEN types; the started quest also gets the matching OnStory* event after OnInit).
  * osk_quest_story_send: any type with its data (form = K1 / item / spell; loc1 0 = the player's location for events
@@ -502,6 +505,7 @@ int osk_quest_ref_moved(const OskQuestSys *qs, u32 ref, f32 pos[3], f32 rot[3], 
 void osk_quest_put_ref(OskQuestSys *qs, u32 ref, const f32 pos[3], f32 heading, u32 world, u32 cell);
 /* Counts (mod 256) the times a script put the ref somewhere (MoveTo / SetPosition): another number = put it there now. */
 u32 osk_quest_ref_place_count(const OskQuestSys *qs, u32 ref);
+int osk_quest_ref_glides(const OskQuestSys *qs, u32 ref); /* a script has it on its way (TranslateTo) */
 
 /* Live world state the quest system asks the game for (all optional; set after create, kept across hook changes). */
 typedef struct OskQuestWorldFns {
@@ -1252,6 +1256,7 @@ int osk_quest_actor_friend(OskQuestSys *qs, u32 actor);
 void osk_quest_magic_effect_applied(OskQuestSys *qs, u32 target, u32 caster, u32 mgef);
 /* With the effect's real duration (seconds, 0 = OSK_Q_FX_SECONDS) and magnitude: HasMagicEffect lasts as long as the
  * effect, ActiveMagicEffect.GetDuration / GetTimeElapsed / GetMagnitude answer from them. */
+void osk_quest_magic_effect_anew(OskQuestSys *qs, u32 target, u32 mgef); /* before that, unless the spell is held: it begins again */
 void osk_quest_magic_effect_applied_ex(OskQuestSys *qs, u32 target, u32 caster, u32 mgef, f32 duration, f32 magnitude);
 /* More object events from the game (each to the ref's scripts and its alias scripts): an item taken off (OnObjectUnequipped
  * on the actor, OnUnequipped on the item ref), a container / door closed (OnClose), a lock changed (OnLockStateChanged),
@@ -1481,6 +1486,7 @@ OskScriptVM *osk_quest_app_vm(void);
  * init (0 in play: route + host test counter). */
 void osk_quest_class_load_stats(u32 *requests, u32 *sync_loads, u32 *sync_after_init);
 void osk_quest_shutdown(void);
+void osk_quest_app_forget(void); /* after it, before the paks are unmounted: frees the tables and classes kept over a New Game */
 
 #ifdef __cplusplus
 }

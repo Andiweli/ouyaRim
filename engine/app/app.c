@@ -6530,13 +6530,15 @@ static void cb_gather(void) { /* A1: capsules come from engine/actor (osk_actors
 
 /* A friend the player struck by mistake lets it go: a few times within a while (osk_combat_slip), or always when its
  * scripts say so. */
+#define OSK_FIGHT_OVER_S 3.f /* [ASSUMED] so long is it still a fight: the blow for the foe a friend has just felled lands on him */
+static f32 s_fought_at = -1e9f; /* CB.clock when the player last was in a fight */
 static int cb_forgives(OskCombatant *c) {
     OskQuestSys *qs = osk_quest_app_sys();
     if (c->flags & OSK_CBT_F_HOSTILE || !qs) return 0;
     const int f = osk_quest_actor_friend(qs, c->ref_id);
     if (f == 2) return 1;
     if (!f) return 0;
-    int fight = c->foe != 0;
+    int fight = c->foe != 0 || (CB.clock >= s_fought_at && CB.clock - s_fought_at < OSK_FIGHT_OVER_S);
     for (u32 i = 0; i < CB.cap_n && !fight; i++) {
         const OskCombatant *o = osk_combatant_get(CB.cap_ref[i]);
         fight = o && o != c && (o->flags & OSK_CBT_F_HOSTILE) && !(o->flags & OSK_CBT_F_DEAD);
@@ -7391,6 +7393,7 @@ static int mq_lure_odahviing(f32 at[3]) {
 }
 /* Foes the test player leaves alone: Alduin at Helgen, Odahviing while he is lured into the trap. */
 static int bot_spares(u32 ref) {
+    if (DR.cur_world == 0x34240u && !DR.interior) return 1; /* (Pelagius's dreams, DA15: the Wabbajack is for them, dead they never end) */
     const OskQuestSys *qs = osk_quest_app_sys();
     const OskCombatant *who = osk_combatant_get(ref);
     if (osk_side_brain && who && (who->flags & OSK_CBT_F_UNHURT)) return 1; /* (no blow does anything to him, DB10 20) */
@@ -7756,6 +7759,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
             const f32 all = CB.con_shout_rec + (frame_bbon.shout_cooldown_mult - 1.f) - (86 < OSK_AV_NAMED_COUNT ? eb.av_mod[86] : 0.f) - app_magic_av_bonus_own(86);
             CB.shout_rec = fmaxf(all, 1e-4f);
         }
+        if (CB.pc.in_combat) s_fought_at = CB.clock;
         app_magic_set_frame_mods(CB.pc.in_combat, CB.shout_rec, 0.f, 0.f); /* (the shrines' and the vampires' share: perks) */
         if (!app_paused()) items_hands_swap(); /* (before the body moves: no frame shows the new thing already up) */
         memset(&mf, 0, sizeof mf);
@@ -8589,7 +8593,9 @@ static int q3_ref_position(void *user, u32 ref, f32 pos[3], u32 *world, u32 *cel
         const int loaded = osk_actors_get_loaded(ref, &ds);
         const int away = loaded && home && !osk_quest_ref_moved(qs, ref, NULL, NULL, NULL, NULL) &&
                          (DR.interior ? home->cell != DR.interior_cell : home->cell || home->world != DR.cur_world);
-        if (qs && !away && osk_quest_ai_current_package(qs, ref) && !(loaded && ds.dragon && ds.dragon != 255)) return 0;
+        /* (nor one at a seat, a bed or his work: the actor module took him there. Pelagius lay in his bed, and the quest had him
+         * where he had stood before) */
+        if (qs && !away && !(loaded && ds.at_furniture) && osk_quest_ai_current_package(qs, ref) && !(loaded && ds.dragon && ds.dragon != 255)) return 0;
     }
     OskActorState as;
     (void)user;
@@ -8683,6 +8689,7 @@ static void q3_actor_ref_state(void *user, u32 ref, OskActorRefState *out) {
     if (osk_quest_ref_moved(qs, ref, out->pos, rot, &out->world, &out->cell)) {
         out->moved = 1;
         out->place = (u8)osk_quest_ref_place_count(qs, ref);
+        out->glides = (u8)osk_quest_ref_glides(qs, ref);
         out->heading = rot[2];
     }
 }
@@ -8800,6 +8807,7 @@ static void quest_on_effect(u32 ref, u32 spell, u32 mgef) {
 static void quest_on_effect_ex(u32 ref, u32 spell, u32 mgef, u32 caster, f32 duration, f32 magnitude) {
     if (ref == 0x14u && app_magic_hurts(spell, mgef)) flash_pain();
     OskQuestSys *qs = osk_quest_app_sys();
+    if (qs && !app_magic_channelled(spell)) osk_quest_magic_effect_anew(qs, ref, mgef);
     if (qs) osk_quest_magic_effect_applied_ex(qs, ref, caster, mgef, duration, magnitude);
 }
 /* Eaten or drunk: equipped, as Skyrim has it, and its effects begin with their scripts (Vaermina's Torpor sends him into the dream,
@@ -9021,7 +9029,11 @@ static void quest_world_frame(f32 dt) {
         osk_sched_set_date((int)osk_quest_global(qs, 0x00000036u), (int)osk_quest_global(qs, 0x00000037u));
     }
     u32 loc = 0;
-    if (DR.phase == OSK_APP_TRANSITION_NONE && ((A.frame_index % 10u) == 0 || Q3.location_loaded) && q3_player_location(&loc) &&
+    static u32 loc_at[2]; /* in another place: what he left asks where he is as it hears that he has gone (Moss Mother Cavern's quest) */
+    const int elsewhere = loc_at[0] != world || loc_at[1] != cell;
+    osk_quest_player_place_known(qs, !elsewhere);
+    if (DR.phase == OSK_APP_TRANSITION_NONE && ((A.frame_index % 10u) == 0 || Q3.location_loaded || elsewhere) && q3_player_location(&loc) &&
+        ((loc_at[0] = world, loc_at[1] = cell, osk_quest_player_place_known(qs, 1)), 1) &&
         (!Q3.location_set || loc != Q3.location)) {
         u32 old = Q3.location_set ? Q3.location : 0;
         Q3.location = loc;
@@ -18132,6 +18144,7 @@ void osk_app_shutdown(void) {
     osk_ui_model_shutdown();
     osk_res_shutdown();
     osk_stream_shutdown();
+    osk_quest_app_forget();
     osk_pak_unmount_all();
     for (u32 i = 0; i < COL_IO_BUFS; i++) { free(A.col_io_bufs[i]); A.col_io_bufs[i] = NULL; A.col_io_used[i] = 0; }
     free(A.col_mem);

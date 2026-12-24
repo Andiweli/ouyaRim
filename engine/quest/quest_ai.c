@@ -4457,7 +4457,20 @@ static int anim_lands(OskQuestSys *qs, u32 sender, const char *name) {
 static int anim_of_fight(const char *name) {
     const size_t n = strlen(name);
     return (!strncmp(name, "Dragon", 6) && n > 12 && !strcmp(name + n - 6, "Effect")) || !strcmp(name, "DragonKnockbackEvent") ||
-           !strcmp(name, "flightCrashLandStart");
+           !strcmp(name, "flightCrashLandStart") || !strcmp(name, "giantStompEffect");
+}
+/* Taken up to the sky (Septimus Signus, the two ghosts of the Book of Love): their scenes ask to hear of it when they begin, and
+ * it comes at their end: of the idle that has them rise (anim_rise), or where the package that does is reached. Nothing else
+ * they play sends it (he draws the blood in the middle of his). */
+static int anim_rises(const char *name) { return !strcmp(name, "T02Ascend"); }
+#define IDLE_RISE_M 0x000F3A9Au /* IdleT02AscendMale, -Female: mt_behavior.hkx has the event 0.3 s and 0.4 s before the end of five */
+#define IDLE_RISE_F 0x000F3A99u
+#define RISE_M_S 4.7f
+#define RISE_F_S 4.6f
+static f32 anim_rises_here(OskQuestSys *qs, u32 sender) {
+    const AiActor *a = ai_find(qs, sender);
+    if (!a || !a->done) return 0.f;
+    return a->pkg == 0x0010DDCAu ? RISE_M_S : a->pkg == 0x0010DDCBu ? RISE_F_S : 0.f; /* T02FenrigAscend, T02RukiAscend */
 }
 static void anim_update(OskQuestSys *qs, f32 dt) {
     for (u32 i = 0; i < OSK_Q_ANIM_REGS; i++) {
@@ -4489,6 +4502,10 @@ static void anim_update(OskQuestSys *qs, f32 dt) {
         g->age += dt;
         if (anim_of_fight(qs->anim_names[i])) { if (g->left > 0.f && (g->left -= dt) <= 0.f) g->left = 0.f; continue; } /* no one plays it */
         if (g->sender == OSK_PLAYER_REF && qs->player_plays) continue; /* he plays the clip: its events come */
+        if (anim_rises(qs->anim_names[i]) && g->left <= 0.f && g->age < ANIM_FALLBACK) {
+            g->age = 0.f; /* not before he does, however long that takes */
+            if ((g->left = anim_rises_here(qs, g->sender)) <= 0.f) continue;
+        }
         /* (a thing's only when it was told to play, or a mill is sabotaged six seconds after it loads) */
         if (g->left <= 0.f && g->age >= ANIM_FALLBACK && g->age - dt < ANIM_FALLBACK && (is_actor(qs, g->sender) || g->plays)) g->left = 0.01f;
         if (g->left <= 0.f) continue;
@@ -4525,7 +4542,12 @@ u32 osk_quest_anim_event(OskQuestSys *qs, u32 sender, const char *name) {
 }
 void osk_q_ai_anim_sent(OskQuestSys *qs, u32 sender) {
     for (u32 i = 0; i < OSK_Q_ANIM_REGS; i++)
-        if (qs->anim[i].name && qs->anim[i].sender == sender && qs->anim[i].left <= 0.f) qs->anim[i].left = ANIM_DELAY;
+        if (qs->anim[i].name && qs->anim[i].sender == sender && qs->anim[i].left <= 0.f && !anim_rises(qs->anim_names[i]))
+            qs->anim[i].left = ANIM_DELAY;
+}
+static void anim_rise(OskQuestSys *qs, u32 sender, f32 in) {
+    for (u32 i = 0; i < OSK_Q_ANIM_REGS; i++)
+        if (qs->anim[i].name && qs->anim[i].sender == sender && qs->anim[i].left <= 0.f && anim_rises(qs->anim_names[i])) qs->anim[i].left = in;
 }
 /* A thing is told to play: only what the script names comes of it, or the one thing that is listened for. (All four of a
  * sawmill's came of its saw starting, the one that it is broken among them.) Whoever asks to hear of it just after is served too
@@ -5345,7 +5367,8 @@ static int cell_pass_scripted(const OskQuestSys *qs, u32 ref, const OskRecRefLoc
 }
 static void cell_pass_step(OskQuestSys *qs) {
     if (qs->player_cell != qs->cl_cell) {
-        unload_step(qs, 1);
+        if (qs->place_unknown) qs->unload_due = 1;
+        else unload_step(qs, 1);
         qs->cl_cell = qs->player_cell;
         qs->cl_next = qs->cl_mnext = 0;
         qs->cl_active = qs->player_cell && qs->bind && qs->t.refl;
@@ -5456,7 +5479,12 @@ static const char *const kLoadAhead[] = {
     "dunbloatedmansetstageonload", "tg00strongboxscript", "dunmarkarthwizardforcereferences",
     "dunposthelgenenablescript", "dunlabyrinthianelementaldoor", "dunbloatedmantogglebloodmoon",
     "dunkarthspireplatepuzzleleverscript", "festivalendscript", "skyhavensconcescript",
-    "dunlabyrinthianmazestaffaltarscript"};
+    "dunlabyrinthianmazestaffaltarscript",
+    /* what waits for the player to leave (OnUnload, OnCellDetach only): the quest of Moss Mother Cavern is over then, Valtheim
+     * Towers' too; all that is placed out of doors with such a script (they were never told they had loaded, so nor that they
+     * were gone) */
+    "dunmossmotherquestmanager", "dunvaltheimsetstageonunload", "dunwhiteriverwatchsetstageonunload", "dunrobbersgorgereset",
+    "da06largashburhostileresetscript", "defaultdisableonresetiflocwascleared", "dunposthelgenfxdisablescript", "dunpoitundramarshdogscript"};
 #define CARRIAGE_ONLOAD_MAX 768u
 #define CARRIAGE_ONLOAD_BUDGET 2u
 static struct {
@@ -5544,7 +5572,14 @@ static void carriage_onload_step(OskQuestSys *qs) {
     }
 }
 
+void osk_quest_player_place_known(OskQuestSys *qs, int known) {
+    if (!qs) return;
+    if (known || !qs->place_unknown) qs->unknown_t = 0.f;
+    qs->place_unknown = known ? 0 : 1;
+}
 static void unload_step(OskQuestSys *qs, int all) {
+    if (qs->place_unknown && qs->unknown_t < 3.f) return;
+    if (qs->unload_due) all = 1, qs->unload_due = 0;
     if (!qs->bind || (!qs->player_cell && !qs->player_world) || qs->player_move_pending) return;
     if (qs->un_next >= qs->ref_cap || all) qs->un_next = 0;
     const u32 end = !all && qs->un_next + UNLOAD_ROWS < qs->ref_cap ? qs->un_next + UNLOAD_ROWS : qs->ref_cap;
@@ -5753,6 +5788,7 @@ void osk_quest_ai_update(OskQuestSys *qs, f32 dt) {
     u64 t0 = osk_time_us();
     cell_pass_step(qs);
     fx_onload_step(qs);
+    if (qs->place_unknown) qs->unknown_t += dt;
     unload_step(qs, 0);
     ext_cell_pass_step(qs);
     near_step(qs);
@@ -6721,6 +6757,16 @@ static void fx_scripts_step(OskQuestSys *qs) {
 }
 void osk_quest_magic_effect_applied(OskQuestSys *qs, u32 target, u32 caster, u32 mgef) {
     osk_quest_magic_effect_applied_ex(qs, target, caster, mgef, 0.f, 0.f);
+}
+/* A bolt, a staff's shot, a blow: cast again it takes the place of the one before, whose scripts hear the end of it and the new
+ * one's begin. (Pelagius, struck a second time within 10 s, never dreamt the next dream, DA15 100.) What came in this very
+ * moment stays: a spell may have the effect twice. */
+void osk_quest_magic_effect_anew(OskQuestSys *qs, u32 target, u32 mgef) {
+    for (u32 i = 0; qs && target && mgef && i < OSK_Q_FX_RECENT; i++) {
+        if (qs->fx_recent[i].target != target || qs->fx_recent[i].mgef != mgef || qs->fx_recent[i].until < qs->fx_clock) continue;
+        const f32 lasts = qs->fx_recent[i].duration > 0.f ? qs->fx_recent[i].duration : OSK_Q_FX_SECONDS;
+        if (qs->fx_recent[i].until - lasts < qs->fx_clock - 0.01f) qs->fx_recent[i].until = qs->fx_clock - 1.f;
+    }
 }
 void osk_quest_magic_effect_applied_ex(OskQuestSys *qs, u32 target, u32 caster, u32 mgef, f32 duration, f32 magnitude) {
     if (!qs || !target || !mgef) return;
@@ -7807,6 +7853,7 @@ static int n_play_idle(OskScriptCall *c, void *u) {
     }
     pose_idle(qs, self, idle);
     osk_q_ai_anim_sent(qs, self);
+    if (idle == IDLE_RISE_M || idle == IDLE_RISE_F) anim_rise(qs, self, idle == IDLE_RISE_M ? RISE_M_S : RISE_F_S);
     const u64 off_clip = is_rider(qs, self) ? osk_quest_actor_idle_clip(qs, self) : 0;
     { /* off a cart: each has his own way down, the event comes at the exact end of its .hkx clip */
         static const struct { const char *clip; f32 len; } down[] = {

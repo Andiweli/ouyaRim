@@ -825,3 +825,30 @@ void osk_quest_shutdown(void) {
     memset(&g_cst, 0, sizeof g_cst); /* the tables and classes stay (g_keep, g_cls) */
     memset(&G, 0, sizeof G);
 }
+
+/* The app is ending and unmounts the paks: what was kept of them goes too. g_keep knows a table by where its entry stood:
+ * started again in the same process (tests), another table's entry could stand there. */
+void osk_quest_app_forget(void) {
+    for (u32 i = 0; i < g_nkeep; i++) {
+        if (g_keep[i].p) osk_mem_track(OSK_MEM_SCRIPT, -(ptrdiff_t)g_keep[i].e->size);
+        free(g_keep[i].p);
+    }
+    memset(g_keep, 0, sizeof g_keep);
+    g_nkeep = 0;
+    for (u32 i = 0; g_cls && i < CLS_CAP; i++) {
+        if (g_cls[i].state == CE_PENDING) return; /* a read that never ended still writes there */
+    }
+    for (u32 i = 0; g_cls && i < CLS_CAP; i++) {
+        if (g_cls[i].node) osk_mem_track(OSK_MEM_SCRIPT, -(ptrdiff_t)g_cls[i].node->size);
+        free(g_cls[i].node);
+    }
+    if (g_cls) osk_mem_track(OSK_MEM_SCRIPT, -(ptrdiff_t)(CLS_CAP * sizeof(ClassEnt)));
+    free(g_cls);
+    g_cls = NULL;
+    while (g_classes) {
+        ClassNode *n = g_classes->next;
+        osk_mem_track(OSK_MEM_SCRIPT, -(ptrdiff_t)g_classes->size);
+        free(g_classes);
+        g_classes = n;
+    }
+}
