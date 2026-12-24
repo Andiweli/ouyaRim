@@ -1301,7 +1301,8 @@ u32 osk_nav_find_path(const f32 from[3], const f32 to[3], f32 pts[][3], u32 max)
         memcpy(b, snap, 12);
         has_g = 1;
     }
-    if (!has_g) { /* a pull chain hangs higher: from the floor under it (Nightcaller Temple's 0009ef2e, 280 up) */
+    if (!has_g && !N.world) { /* a pull chain hangs higher: from the floor under it (Nightcaller Temple's 0009ef2e, 280 up). Outdoors that
+                               * is a storey without a map: Helgen's inn, into which he leaps from the tower, and not the street below */
         const f32 low[3] = {to[0], to[1], to[2] - 320.f};
         if (locate_within(low, 64.f, 160.f, &g, &b[2], snap)) memcpy(b, snap, 12), has_g = 1;
     }

@@ -169,6 +169,15 @@ static void synthetic() {
         const f32 chain[3] = {950, 850, 280}, cloud[3] = {950, 850, 900};  // a pull chain hangs that high: from the floor under it
         CHECK(osk_nav_find_path(a, chain, pts, OSK_NAV_MAX_PATH) == 1 && std::fabs(pts[0][2]) < 1.f);
         CHECK(osk_nav_find_path(a, cloud, pts, OSK_NAV_MAX_PATH) == 0);
+        {   // outdoors that is a storey the map does not have (Helgen's inn): no way there by the street below it
+            std::vector<u8> out = pl;
+            ((OskNavHeader *)out.data())->world = 0x3C, ((OskNavHeader *)out.data())->cell = 0;
+            osk_nav_shutdown(), osk_nav_init(nullptr);
+            CHECK(osk_nav_load_memory(out.data(), (u32)out.size()) == OSK_OK);
+            CHECK(osk_nav_find_path(a, chain, pts, OSK_NAV_MAX_PATH) == 0);
+            osk_nav_shutdown(), osk_nav_init(nullptr);
+            CHECK(osk_nav_load_memory(pl.data(), (u32)pl.size()) == OSK_OK);
+        }
         u32 n = osk_nav_find_path(a, b, pts, OSK_NAV_MAX_PATH);
         for (u32 i = 0; i < n; i++) std::printf("  open pt %u: %.1f %.1f\n", i, (double)pts[i][0], (double)pts[i][1]);
         CHECK(n == 1);
