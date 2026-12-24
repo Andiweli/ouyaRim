@@ -8,34 +8,41 @@
 #define FEEL_DIRS 16
 #define FEEL_FALL 750.f  /* deeper falls hurt badly: not that way (750: 143 points by fJumpFallHeight*) */
 #define FEEL_SECONDS 8.0   /* .. of searching at most */
-typedef struct FeelNode { f32 p[3], g; s32 from; u8 jump; } FeelNode;
+typedef struct FeelNode { f32 p[3], g; s32 from; u8 jump; u16 walks; /* the directions he can as well walk in */ } FeelNode;
 static struct {
     FeelNode *n;
     s32 *hash, *open;
     u32 nn, nopen;
-    f32 way[512][3];
-    u8 jump[512];
+    f32 way[1024][3];
+    u8 jump[1024];
     u32 len, at;
     f32 t, goal[3];
     u32 again;
     struct { f32 from[3], goal[3]; int late; } no[16]; /* there is none (late: the search ran out of time: once more, longer) */
     u32 nno;
+    struct { f32 from[3], to[3]; } bar[16]; /* steps of a way he felt that he did not manage: not those again */
+    u32 nbar;
+    f32 rest[1024][3];                       /* what was left of that way behind such a step: to get back on it is enough */
+    u8 rest_jump[1024];
+    u32 nrest;
 } FEEL;
 
 static int feel_on(void) { return FEEL.len != 0; }
 static f32 feel_dist(const f32 a[3], const f32 b[3]) { return sqrtf((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2])); }
-static void feel_push(s32 i) {
+/* What is open: 2 * a place, + 1 for the leaps from it, which come later (he does not always land where the search did) */
+static f32 feel_key(s32 e) { return FEEL.n[e >> 1].g + (e & 1 ? 600.f : 0.f); }
+static void feel_push(s32 e) {
     u32 k = FEEL.nopen++;
-    for (; k && FEEL.n[FEEL.open[(k - 1u) / 2u]].g > FEEL.n[i].g; k = (k - 1u) / 2u) FEEL.open[k] = FEEL.open[(k - 1u) / 2u];
-    FEEL.open[k] = i;
+    for (; k && feel_key(FEEL.open[(k - 1u) / 2u]) > feel_key(e); k = (k - 1u) / 2u) FEEL.open[k] = FEEL.open[(k - 1u) / 2u];
+    FEEL.open[k] = e;
 }
 static s32 feel_pop(void) {
     if (!FEEL.nopen) return -1;
     const s32 top = FEEL.open[0], last = FEEL.open[--FEEL.nopen];
     u32 k = 0;
     for (u32 c; (c = 2u * k + 1u) < FEEL.nopen; k = c) {
-        if (c + 1u < FEEL.nopen && FEEL.n[FEEL.open[c + 1u]].g < FEEL.n[FEEL.open[c]].g) c++;
-        if (FEEL.n[FEEL.open[c]].g >= FEEL.n[last].g) break;
+        if (c + 1u < FEEL.nopen && feel_key(FEEL.open[c + 1u]) < feel_key(FEEL.open[c])) c++;
+        if (feel_key(FEEL.open[c]) >= feel_key(last)) break;
         FEEL.open[k] = FEEL.open[c];
     }
     FEEL.open[k] = last;
@@ -51,9 +58,9 @@ static s32 feel_add(const f32 p[3], const f32 goal[3], s32 from, u8 jump) {
     if (FEEL.nn >= FEEL_NODES) return -1;
     FeelNode *n = &FEEL.n[FEEL.nn];
     memcpy(n->p, p, 12);
-    n->g = feel_dist(p, goal), n->from = from, n->jump = jump;
+    n->g = feel_dist(p, goal), n->from = from, n->jump = jump, n->walks = 0;
     FEEL.hash[h] = (s32)++FEEL.nn;
-    feel_push((s32)FEEL.nn - 1);
+    feel_push(2 * ((s32)FEEL.nn - 1));
     return (s32)FEEL.nn - 1;
 }
 /* On from `p` along `yaw`: 1 = he stands somewhere afterwards (out). */
@@ -63,7 +70,7 @@ static int feel_go(const OskGameSettings *gs, const f32 p[3], f32 yaw, int jump,
     pl.health_max = 100.f, pl.view_yaw = yaw;
     OskInput none = {0}, in = {0};
     for (int i = 0; i < settle; i++) osk_player_update(&pl, &none, 1.f / 30.f, A.col);
-    if (!pl.grounded && !pl.swimming) return 0;
+    if (!pl.grounded && !pl.swimming && settle < 45) return 0; /* (where he himself is, wedged between two rocks: out of there all the same) */
     in.ly = 1.f;
     f32 top = pl.pos[2];
     if (jump) in.buttons = in.pressed = gs->btn_jump;
@@ -122,6 +129,7 @@ static int feel_walks(const f32 from[3], f32 pts[][3], u32 n) {
 /* A way from here to `goal`: 1 = he has one and goes it (feel_step). */
 static int feel_start(const f32 goal[3]) {
     double most = FEEL_SECONDS;
+    if (feel_dist(FEEL.goal, goal) > 100.f) FEEL.nbar = FEEL.nrest = 0;
     for (u32 i = 0; i < FEEL.nno && i < OSK_ARRAY_COUNT(FEEL.no); i++)
         if (feel_dist(FEEL.no[i].from, A.player.pos) < 250.f && feel_dist(FEEL.no[i].goal, goal) < 100.f) {
             if (!FEEL.no[i].late) return 0;
@@ -134,36 +142,58 @@ static int feel_start(const f32 goal[3]) {
     memcpy(last_from, A.player.pos, 12), memcpy(last_goal, goal, 12);
     const int strict = same >= 2u;
     if (!A.col) return 0;
-    FEEL.n = (FeelNode *)calloc(FEEL_NODES, sizeof *FEEL.n), FEEL.hash = (s32 *)calloc(FEEL_HASH, sizeof(s32)), FEEL.open = (s32 *)calloc(FEEL_NODES, sizeof(s32));
+    FEEL.n = (FeelNode *)calloc(FEEL_NODES, sizeof *FEEL.n), FEEL.hash = (s32 *)calloc(FEEL_HASH, sizeof(s32)), FEEL.open = (s32 *)calloc(2u * FEEL_NODES, sizeof(s32));
     FEEL.nn = FEEL.nopen = FEEL.len = FEEL.at = 0;
     static OskGameSettings gs;
     osk_game_settings_defaults(&gs);
     static f32 pts[OSK_NAV_MAX_PATH][3];
     s32 found = -1;
-    u32 best = 0, asked = 0;
+    u32 best = 0, asked = 0, back_on = 0;
     const u64 t0 = osk_time_us();
     if (FEEL.n && FEEL.hash && FEEL.open) {
-        feel_add(A.player.pos, goal, -1, 0);
-        for (s32 i; found < 0 && (i = feel_pop()) >= 0 && (double)(osk_time_us() - t0) < most * 1e6;)
-            for (int jump = 0; jump < 2 && found < 0; jump++)
+        /* first without the leaps over floor he can as well walk on (they cost most of the time), then with all of them */
+        for (int all = 0; all < 2 && found < 0 && (double)(osk_time_us() - t0) < most * 1e6; all++) {
+          memset(FEEL.hash, 0, FEEL_HASH * sizeof(s32)), FEEL.nn = FEEL.nopen = 0, best = 0;
+          feel_add(A.player.pos, goal, -1, 0);
+          for (s32 e; found < 0 && (e = feel_pop()) >= 0 && (double)(osk_time_us() - t0) < most * 1e6;) {
+            const s32 i = e >> 1;
+            const int jump = e & 1;
                 for (int d = 0; d < FEEL_DIRS && found < 0; d++) {
                     f32 q[3];
-                    if (!feel_go(&gs, FEEL.n[i].p, (f32)d * (6.2831853f / FEEL_DIRS), jump, i ? 4 : 45, q)) continue;
+                    const f32 *o = FEEL.n[i].p;
+                    if (jump && !all && FEEL.n[i].walks >> d & 1u) continue;
+                    if (!feel_go(&gs, o, (f32)d * (6.2831853f / FEEL_DIRS), jump, i ? 4 : 45, q)) continue;
+                    if (!jump && hypotf(q[0] - o[0], q[1] - o[1]) > 50.f && fabsf(q[2] - o[2]) < 40.f) FEEL.n[i].walks |= (u16)(1u << d);
+                    int barred = 0;
+                    for (u32 b = 0; b < FEEL.nbar && b < OSK_ARRAY_COUNT(FEEL.bar); b++) barred |= feel_dist(FEEL.bar[b].from, o) < 40.f && feel_dist(FEEL.bar[b].to, q) < 50.f;
+                    if (barred) continue;
                     const s32 k = feel_add(q, goal, i, (u8)jump);
                     if (k < 0) continue;
                     if (FEEL.n[k].g < FEEL.n[best].g) best = (u32)k;
+                    for (u32 b = FEEL.nrest; b-- > 0 && found < 0;)
+                        if (hypotf(q[0] - FEEL.rest[b][0], q[1] - FEEL.rest[b][1]) < 25.f && fabsf(q[2] - FEEL.rest[b][2]) < 20.f) found = k, back_on = b + 1u;
+                    if (found >= 0) break;
                     if (hypotf(q[0] - goal[0], q[1] - goal[1]) < 125.f && fabsf(q[2] - goal[2]) < (goal[2] > q[2] ? 170.f : 110.f)) found = k;
                     else if (!strict && !(++asked & 7u)) { /* (where the map leads on from) */
                         const u32 np = osk_nav_find_path(q, goal, pts, OSK_NAV_MAX_PATH);
                         if (np && !osk_nav_gated() && feel_dist(pts[np - 1], goal) < 150.f && feel_walks(q, pts, np)) found = k;
                     }
                 }
+            if (!jump) feel_push(e + 1);
+          }
+        }
     }
     static s32 back[4096];
     u32 n = 0;
     for (s32 i = found; i >= 0 && n < OSK_ARRAY_COUNT(back); i = FEEL.n[i].from) back[n++] = i;
-    const int ok = n > 1 && n <= OSK_ARRAY_COUNT(FEEL.way);
+    const u32 more = back_on ? FEEL.nrest - back_on : 0;
+    const int ok = n > 1 && n + more <= OSK_ARRAY_COUNT(FEEL.way);
     for (u32 k = 0; ok && k < n; k++) memcpy(FEEL.way[k], FEEL.n[back[n - 1 - k]].p, 12), FEEL.jump[k] = FEEL.n[back[n - 1 - k]].jump;
+    for (u32 k = 0; ok && k < more; k++) memcpy(FEEL.way[n + k], FEEL.rest[back_on + k], 12), FEEL.jump[n + k] = FEEL.rest_jump[back_on + k];
+    n += ok ? more : 0u;
+    for (u32 i = 0; ok && i < FEEL.nno && i < OSK_ARRAY_COUNT(FEEL.no); i++) /* (said before that there is none: there is) */
+        if (feel_dist(FEEL.no[i].goal, goal) < 100.f) memset(&FEEL.no[i], 0, sizeof FEEL.no[i]);
+    FEEL.nrest = 0;
     if (ok) FEEL.len = n, FEEL.at = 1, FEEL.t = 0.f, memcpy(FEEL.goal, goal, 12);
     const f32 *e = FEEL.nn ? FEEL.n[ok ? (u32)found : best].p : goal;
     OSK_LOGI("bot: feels his way from (%.0f %.0f %.0f) to (%.0f %.0f %.0f): %s, %u steps, %u places, %.1f s; as far as (%.0f %.0f %.0f)", (double)A.player.pos[0], (double)A.player.pos[1],
@@ -191,8 +221,11 @@ static int feel_step(f32 dt) {
     const f32 *to = FEEL.way[FEEL.at];
     if ((FEEL.t += dt) > 4.f || (A.player.grounded && to[2] - p[2] > 300.f)) { /* it went otherwise: again from here */
         OSK_LOGI("bot: at %.0f %.0f %.0f, not at step %u (%.0f %.0f %.0f) of the way he felt", (double)p[0], (double)p[1], (double)p[2], (unsigned)FEEL.at, (double)to[0], (double)to[1], (double)to[2]);
+        if (FEEL.at) memcpy(FEEL.bar[FEEL.nbar % OSK_ARRAY_COUNT(FEEL.bar)].from, FEEL.way[FEEL.at - 1u], 12), memcpy(FEEL.bar[FEEL.nbar % OSK_ARRAY_COUNT(FEEL.bar)].to, to, 12), FEEL.nbar++;
+        FEEL.nrest = FEEL.len - FEEL.at - 1u;
+        memcpy(FEEL.rest, FEEL.way + FEEL.at + 1u, FEEL.nrest * sizeof FEEL.rest[0]), memcpy(FEEL.rest_jump, FEEL.jump + FEEL.at + 1u, FEEL.nrest);
         FEEL.len = 0;
-        if (++FEEL.again < 5u) return feel_start(FEEL.goal);
+        if (++FEEL.again < 12u) return feel_start(FEEL.goal);
         FEEL.again = 0;
         return 0;
     }

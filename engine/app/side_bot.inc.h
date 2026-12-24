@@ -503,7 +503,7 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         if (doors > 40) { doors = 0, side_done("in and out of a door: not reached"); return; }
         room_t = was_space == space && SIDE.t > dt ? room_t + dt : 0.f, was_space = space;
         const int walks = BOT.n && s_bot_walk_t < 20.f; /* (on his way, wherever it leads: round three rooms to a pedestal over his head, DA09) */
-        const f32 stuck = t.door && d < 300.f ? 60.f : 20.f;
+        const f32 stuck = t.door && d < 300.f ? 60.f : 45.f; /* (from 20 on he looks for a puzzle in the way: Ansilvund) */
         if (SIDE.t > 3000.f || room_t > 1200.f || (SIDE.t > (walks ? 900.f : 420.f) && room_t > 60.f && s_mq_nearer_t > stuck) || (SIDE.t > 180.f && room_t > 60.f && s_mq_nearer_t > 60.f && !walks)) {
             OSK_LOGW("side: NOTE: did not get to %08x, %.0f away, %.0f up, here %d", (unsigned)g->ref, (double)d, (double)dz, here);
             side_done("not reached");
@@ -776,6 +776,14 @@ static void side_frame(OskQuestSys *qs, f32 dt) {
         SIDE.look_t = 0.5f;
     }
     SIDE.busy_t += dt;
+    static u32 in_cell;
+    static OskSideGoal first;
+    const u32 now_in = DR.interior ? DR.interior_cell : 0;
+    if (now_in != in_cell && (in_cell = now_in) && osk_side_brain->first(qs, now_in, &first)) {
+        SIDE.g = first;
+        OSK_LOGI("side: first the lever %08x here", (unsigned)SIDE.g.ref);
+        side_begin();
+    }
     if (SIDE.have) { side_act(qs, dt); return; }
     s_pc.wanted = 0;
     static f32 way_t; /* (in a fight as well: from the Embassy he flees, and does not come back) */

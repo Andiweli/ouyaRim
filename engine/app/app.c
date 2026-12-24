@@ -16995,6 +16995,16 @@ static void bot_frame(f32 dt) {
                 if (!bot_edge(y) && !prop_trap_ahead(A.player.pos, y, 120.f)) { QG.walk_yaw = y; break; }
             }
     }
+    if (side_on() && !bot_foe()) { /* a plate he knows of, on a bridge from which its spiked wall sweeps him (Ansilvund; the original's does): over it */
+        static const struct { u32 cell; f32 at[3]; } kPlate[] = {{0x1F358u, {1172.f, 5730.f, 7899.f}}};
+        for (u32 k = 0; k < OSK_ARRAY_COUNT(kPlate); k++) {
+            if (!DR.interior || DR.interior_cell != kPlate[k].cell || fabsf(kPlate[k].at[2] - A.player.pos[2]) > 60.f) continue;
+            const f32 x = kPlate[k].at[0] - A.player.pos[0], y = kPlate[k].at[1] - A.player.pos[1], l = fmaxf(hypotf(dx, dy), 1.f), on = (x * dx + y * dy) / l;
+            if (on < 0.f || on > 220.f || fabsf(x * dy - y * dx) / l > 90.f) continue;
+            QG.walk = 2;
+            if (on < 95.f && A.player.grounded && leapt < 0.f) s_bot_jump = 1, leapt = 1.5f;
+        }
+    }
     static f32 wedge[2], longer;
     if (BOT.stuck_t > 6.f) {
         const f32 wx = wedge[0] - A.player.pos[0], wy = wedge[1] - A.player.pos[1];
