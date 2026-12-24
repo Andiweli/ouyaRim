@@ -19,6 +19,7 @@
 
 #include <osk/collision.h>
 #include <osk/fpcam.h>
+#include <osk/utf8.h>
 #include <osk/hash.h>
 #include <osk/records_subrec.h>
 #include <osk/records.h>
@@ -12052,10 +12053,11 @@ static void items_request_pickpocket(u32 ref, u32 npc_id, const char *name) {
 }
 
 static void items_sanitize(char *s) { /* debug font: no ',' / '\'' glyphs (as engine/ui) */
+    osk_utf8_trim(s);
     for (; *s; s++) {
         if (*s == ',') *s = '.';
         else if (*s == '\'') *s = '`';
-        else if ((unsigned char)*s < 32 || (unsigned char)*s > 126) *s = ' ';
+        else if ((unsigned char)*s < 32 || *s == 127) *s = ' ';
     }
 }
 

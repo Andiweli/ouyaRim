@@ -1,6 +1,7 @@
 /* Menus: state machine, navigation and text rendering. See ui.h. Owner: U1. */
 #include "ui/ui.h"
 
+#include <osk/utf8.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -287,10 +288,11 @@ void osk_ui_sanitize(char *dst, u32 cap, const char *src) {
         if (c == ',') c = '.';
         else if (c == '\'') c = '`';
         else if (c == ';') c = ':';           /* ';' is the d-pad-right glyph */
-        else if ((unsigned char)c < 32 || (unsigned char)c > 126) c = ' ';
+        else if ((unsigned char)c < 32 || c == 127) c = ' '; /* (the letters beyond ASCII are UTF-8) */
         dst[n++] = c;
     }
     dst[n] = 0;
+    osk_utf8_trim(dst);
 }
 
 static void textf(const OskUiDraw *d, int x, int y, u32 rgba, const char *fmt, ...) __attribute__((format(printf, 5, 6)));

@@ -26,6 +26,13 @@ static inline u32 osk_utf8_put(char *d, u32 c) {
     if (c < 0x10000u) return d[0] = (char)(0xE0u | c >> 12), d[1] = (char)(0x80u | (c >> 6 & 63u)), d[2] = (char)(0x80u | (c & 63u)), 3u;
     return d[0] = (char)(0xF0u | c >> 18), d[1] = (char)(0x80u | (c >> 12 & 63u)), d[2] = (char)(0x80u | (c >> 6 & 63u)), d[3] = (char)(0x80u | (c & 63u)), 4u;
 }
+/* Takes off a letter cut in the middle at the end of `s`, as snprintf leaves it when the buffer is too small. */
+static inline void osk_utf8_trim(char *s) {
+    for (const char *p = s; *p;) {
+        char *at = s + (p - s);
+        if (osk_utf8_next(&p) == 0xFFFDu && !*p) *at = 0;
+    }
+}
 /* The capital of a letter of the languages Skyrim came in. */
 static inline u32 osk_letter_upper(u32 c) {
     if (c < 0x80u) return c >= 'a' && c <= 'z' ? c - 32u : c;
