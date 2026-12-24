@@ -682,12 +682,20 @@ static void prop_shoves(const PropSolid *s, f32 radius, f32 height) {
             /* touched on its way through the frame? then to where its face has gone, and off it */
             const u32 steps = go > 6.f * radius ? 12u : 1u + (u32)(go / (0.5f * radius));
             int met = 0;
+            f32 n[2] = {0.f, 0.f};
             for (u32 k = 1; k <= steps && !met; k++) {
                 f32 m[12];
                 for (int a = 0; a < 12; a++) m[a] = s->was[i][a] + (s->now[i][a] - s->was[i][a]) * (f32)k / (f32)steps;
                 met = prop_part_near(s->mesh[i], m, p, l) < radius;
+                osk_m34_point(m, l, to);
+                n[0] = p[0] - to[0], n[1] = p[1] - to[1];
             }
+            const f32 nl = hypotf(n[0], n[1]);
             if (!met) continue;
+            if (nl > 1.f) { /* off its face (a pillar's corner that turns past him does not take him round with it) */
+                if (n[0] * d[0] + n[1] * d[1] < 0.3f * nl) continue;
+                d[0] = n[0] / nl, d[1] = n[1] / nl;
+            }
             f32 way = 0.f;
             for (; way < go + 2.f * radius; way += 2.f) {
                 const f32 q[3] = {p[0] + d[0] * way, p[1] + d[1] * way, p[2]};

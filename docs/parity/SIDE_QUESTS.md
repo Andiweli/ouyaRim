@@ -14,7 +14,7 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. From one place to another he goes as by fast travel, whether he has been there or not. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**359 of 361 are played to the end**, 1 more with a hand, 1 are not; 24 are cut.
+**360 of 361 are played to the end**, 1 more with a hand, 0 are not; 24 are cut.
 
 ## Companions: 21 of 22
 
@@ -84,7 +84,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MG03_dunFellglowKeepQST | yes | 255 |  |
 | MGRitual05 | yes | 200 |  |
 
-## Thieves Guild: 33 of 34
+## Thieves Guild: 34 of 34
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -109,7 +109,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TG08B | yes | 200 |  |
 | TG09 | yes | 200 |  |
 | TGBan | yes | 200 |  |
-| TGCrown | no | 20 | stage 20, running: 2400 s without a new stage, at (2899 -1190 744) cell 000275d8 world 0000003c; open objective: 20 "Recover the Stones of Barenziah  (20/24)" |
+| TGCrown | yes | 200 |  |
 | TGLeadership | yes | 200 |  |
 | TGRBE | yes | 200 |  |
 | TGRDU | yes | 200 |  |

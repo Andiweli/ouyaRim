@@ -75,7 +75,7 @@ static void look_along(f32 yaw) {
     ig_aim({M().pos[0] + 2000.f * std::sin(yaw), M().pos[1] + 2000.f * std::cos(yaw), M().pos[2] + 145.f}, 25);
 }
 static void gaits(u32 horse) {
-    const f32 h = M().heading;
+    const f32 h = M().heading, home[2] = {M().pos[0], M().pos[1]};
     for (int k = 0; k < 8; k++) { // (a way with nothing in it: beside a stall or a rock it runs against that)
         look_along(h + (f32)k * 0.785f);
         if (pace(stick(1.f), 45, 75) < 420.f) continue;
@@ -109,6 +109,7 @@ static void gaits(u32 horse) {
     ig_press(OSK_BTN_TRIANGLE, 2);
     IG_CHECK(M().rearing, "standing, it rears");
     ig_until(150, [] { return !M().rearing; });
+    look_along(std::atan2(home[0] - M().pos[0], home[1] - M().pos[1])); // back to the level ground he started from: the rest is played there
     for (int i = 0; i < 40; i++) ig_step(stick(1.f));
     f32 top = -1e9f, low = 0.f;
     OskInput up = stick(1.f, OSK_BTN_TRIANGLE);
@@ -119,6 +120,11 @@ static void gaits(u32 horse) {
         else top = std::fmax(top, M().pos[2] - low);
         return false;
     }, stick(1.f));
+    ig_until(60, [] { return M().grounded != 0; }, stick(1.f)); // (down a hillside it flies further)
+    for (int i = 0; i < 300 && std::hypot(home[0] - M().pos[0], home[1] - M().pos[1]) > 300.f; i++) {
+        if (i % 30 == 0) look_along(std::atan2(home[0] - M().pos[0], home[1] - M().pos[1]));
+        ig_step(stick(1.f));
+    }
     IG_CHECK(top > 25.f && M().grounded, "on the run it jumps, %.0f high, and lands", (double)top);
     ig_idle(60);
 }
