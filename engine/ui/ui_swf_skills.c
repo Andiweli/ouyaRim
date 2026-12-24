@@ -224,7 +224,7 @@ static void card(void) {
     const OskPlayerSkills *s = W.ctx->skills;
     const f32 base = s ? osk_skills_base(s, k) : 15.f;
     const int level = (int)floorf(s ? osk_skills_value(s, k) : 15.f);
-    char desc[600] = "", name[128] = "", req[200] = "", skill[200], sname[64];
+    char desc[1200] = "", name[OSK_NAME_LEN] = "", req[200] = "", skill[200], sname[64];
     swfm_skill_name(k, sname, sizeof sname);
     const Node *n = selected();
     snprintf(skill, sizeof skill, "%s", sname);

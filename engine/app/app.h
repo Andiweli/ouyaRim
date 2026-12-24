@@ -8,6 +8,7 @@
 #include "common/draw.h"
 #include "platform/input.h"
 #include "save/save.h"
+#include <osk/utf8.h>
 
 typedef struct OskAppConfig {
     const OskGpuApi *gpu;      /* gfx (Vita) or mock (host) */
@@ -327,12 +328,12 @@ const struct OskUiMagic *osk_app_ui_magic(void); /* ui.h: what the player can ca
 typedef struct OskAppLootRequest {
     u32 ref, base, kind;
     u32 owned;                 /* owned by someone else: taking = stealing (marker only) */
-    char name[48];
+    char name[OSK_NAME_LEN];
     f32 auto_close_s;          /* > 0: autoloot capture script (take all + close after that many seconds) */
 } OskAppLootRequest;
 int osk_app_take_loot_request(OskAppLootRequest *out);
 /* A script opened a menu with somebody: OSK_QMENU_* (quest.h) and who, once. */
-int osk_app_take_actor_menu(u32 *ref, u32 *npc, char name[48]);
+int osk_app_take_actor_menu(u32 *ref, u32 *npc, char name[OSK_NAME_LEN]);
 /* A bed or a workbench used: 1 once, with its furniture form (records 'UFRN'). */
 int osk_app_take_use_request(u32 *base);
 /* An hour goes by at once (the sleep / wait menu): the clock, the player's bars, effects. first / last: of the stay. */
@@ -346,7 +347,7 @@ void osk_app_item_stored(u32 form, s32 count, u32 container_ref);
 void osk_app_items_autoloot(int on);
 typedef struct OskAppItemInfo {
     u32 target_type, target_ref, target_base; /* OSK_WTARGET_* under the crosshair */
-    char prompt[96];
+    char prompt[OSK_PROMPT_LEN];
     u32 frame_us, max_frame_us; /* items_frame cost (platform clock) */
     u32 pick_us, last_activate_us;
     u32 activations;

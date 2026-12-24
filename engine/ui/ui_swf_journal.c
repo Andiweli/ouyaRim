@@ -73,7 +73,7 @@ static void quests_data(SwfVal id, SwfVal list) {
     }
     SwfVal el = swf_get(W.p, list, "entryList");
     for (u32 i = 0; i < J_.n; i++) {
-        char title[96];
+        char title[OSK_NAME_LEN];
         quest_title(J_.form[i], title, sizeof title);
         SwfVal e = swf_object(W.p);
         swfm_sets(e, "text", title);
@@ -94,7 +94,7 @@ static void add_objectives(SwfVal list, u32 quest, int misc) {
     u32 n = osk_ui_journal_objectives(qs, quest, o, OSK_ARRAY_COUNT(o));
     for (u32 i = n; i-- > 0;) { /* the newest first */
         if (misc && (o[i].state & (OSK_QOBJ_COMPLETED | OSK_QOBJ_FAILED))) continue;
-        char text[256];
+        char text[512];
         osk_quest_objective_text(qs, quest, o[i].index, text, sizeof text);
         SwfVal e = swf_object(W.p);
         swfm_sets(e, "text", text);
@@ -119,14 +119,14 @@ static void objectives(void) {
     const u32 quest = (u32)swf_tonum(W.p, swf_get(W.p, e, "formID"));
     SwfVal list = swf_array(W.p);
     if (J_.ntarget > MAX_T - 16) J_.ntarget = 0;
-    char text[1600] = " ";
+    char text[3200] = " ";
     if (!quest) {
         for (u32 i = 0; i < J_.nmisc; i++) add_objectives(list, J_.misc[i], 1);
     } else {
         add_objectives(list, quest, 0);
         u32 off = osk_quest_journal_entry(qs, quest);
         OskRecLookup strl;
-        static char raw[1600];
+        static char raw[3200];
         if (off && osk_rec_lookup_open(&strl, OSK_FOURCC('S', 'T', 'R', 'L'))) {
             if (osk_rec_lookup_str(&strl, off, raw, sizeof raw)) osk_quest_fill_text(qs, quest, raw, text, sizeof text);
             osk_rec_lookup_close(&strl);
@@ -223,7 +223,7 @@ u32 ui_swf_save_list(SwfVal list, int *slots) {
     for (u32 i = 0; i < n; i++) {
         const OskSaveSlotInfo *si = osk_save_io_slot(slots[i]);
         SwfVal e = swf_object(W.p);
-        char place[48];
+        char place[96];
         if (slots[i] == OSK_SAVE_SLOT_QUICK) snprintf(place, sizeof place, "Quicksave");
         else if (osk_save_slot_is_auto(slots[i]))
             snprintf(place, sizeof place, "Autosave %d", slots[i] - OSK_SAVE_SLOT_AUTO_BASE + 1);
@@ -569,7 +569,7 @@ static void journal_request(const char *n, SwfVal id, int argc, const SwfVal *ar
         }
         swf_delegate(W.p, "SettingsSaved", 0, NULL);
     } else if (!strcmp(n, "PopulateHelpTopics")) {
-        char title[96];
+        char title[OSK_NAME_LEN];
         for (u32 i = 0, k = osk_ui_help_count(); i < k; i++)
             if (a0.t == SWF_OBJ && osk_ui_help_topic(i, title, sizeof title, NULL, 0)) {
                 SwfVal e = swf_object(W.p);
@@ -578,7 +578,7 @@ static void journal_request(const char *n, SwfVal id, int argc, const SwfVal *ar
                 swf_push(W.p, a0, e);
             }
     } else if (!strcmp(n, "RequestHelpText") && argc > 2) { /* a topic: its title's and its text's fields */
-        static char title[96], text[OSK_UI_HELP_TEXT];
+        static char title[OSK_NAME_LEN], text[OSK_UI_HELP_TEXT];
         if (osk_ui_help_topic((u32)swf_tonum(W.p, a0), title, sizeof title, text, sizeof text)) {
             swf_set(W.p, argv[1], "text", swfm_str(title));
             swf_set(W.p, argv[2], "text", swfm_str(text));

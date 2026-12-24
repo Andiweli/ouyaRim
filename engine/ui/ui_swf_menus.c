@@ -147,7 +147,7 @@ SwfVal ui_swf_item_card(const OskItemInfo *info, s32 count, u16 flags) {
         const u32 known = osk_ingr_known(it.form);
         swfm_setn(o, "numItemEffects", it.effect_count);
         for (u32 i = 0; i < 4; i++) {
-            char name[64] = "";
+            char name[OSK_NAME_LEN] = "";
             if (known >> i & 1 && i < it.effect_count) ui_mgef_name(it.effects[i].mgef, name, sizeof name);
             swfm_sets(o, k[i], name);
         }

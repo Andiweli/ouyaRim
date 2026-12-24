@@ -997,6 +997,13 @@ static void test_other_alphabets(void) {
     CHECK(!strcmp(cut, "Щит"));
     cut[0] = 0, osk_utf8_trim(cut);
     CHECK(!cut[0]);
+    OskMadeItem m;
+    OskItemInfo it;
+    memset(&m, 0, sizeof m);
+    m.base = 0x12EB7, m.quality = 6;
+    for (u32 i = 0; i + 2u < sizeof m.name; i += 2) memcpy(m.name + i, "Щ", 2);
+    osk_item_preview(&m, &it); /* longer than the saved name's 44 bytes, whole letters */
+    CHECK(strstr(it.name, "Щ (") != NULL && it.name[strlen(it.name) - 1] == ')');
 }
 
 static void test_racemenu_chargen_ime(void) {

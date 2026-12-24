@@ -436,7 +436,7 @@ static void sit_camera_back(void) { /* before the next frame's look: the player'
 }
 
 /* The seat the crosshair is on. */
-static struct { u32 ref, base; char prompt[64]; } s_seat;
+static struct { u32 ref, base; char prompt[OSK_PROMPT_LEN]; } s_seat;
 static void sit_aim(const OskFrameView *v) {
     memset(&s_seat, 0, sizeof s_seat);
     if (SU.state || s_sit.active || s_use.ref || IT.target.type != OSK_WTARGET_NONE || DR.target || DR.phase != OSK_APP_TRANSITION_NONE || A.camera.mode == OSK_CAMERA_FREE ||
@@ -461,10 +461,10 @@ static void sit_aim(const OskFrameView *v) {
     if (!f) return;
     OskActorPick pk;
     if (osk_actors_pick(eye, fwd, 200.f, OSK_ACTOR_PICK_CONE, &pk) && pk.dist < hit.distance + 16.f) return;
-    char name[48] = "";
+    char name[OSK_NAME_LEN] = "";
     form_name(f->base, name, sizeof name);
     s_seat.ref = f->ref, s_seat.base = f->base;
-    snprintf(s_seat.prompt, sizeof s_seat.prompt, "%s\n%.40s", ui_text("sSit", "Sit"), name);
+    snprintf(s_seat.prompt, sizeof s_seat.prompt, "%s\n%s", ui_text("sSit", "Sit"), name);
 }
 static void sit_press(void) {
     if (!s_seat.ref || !(IT.in.pressed & OSK_BTN_CROSS)) return;

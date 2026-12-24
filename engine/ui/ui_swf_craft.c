@@ -42,7 +42,7 @@ static void name_of(const CraftRow *r, char *out, u32 cap) {
     snprintf(out, cap, "%s", it.name);
 }
 static int by_name(const void *a, const void *b) {
-    char p[64], q[64];
+    char p[OSK_NAME_LEN], q[OSK_NAME_LEN];
     name_of(a, p, sizeof p);
     name_of(b, q, sizeof q);
     return strcasecmp(p, q);
@@ -58,7 +58,7 @@ static void fill(int again) {
     SwfVal a = swf_array(W.p);
     for (u32 i = 0; i < craft.n; i++) {
         const CraftRow *r = &craft.row[i];
-        char name[64];
+        char name[OSK_NAME_LEN];
         name_of(r, name, sizeof name);
         SwfVal e = swf_object(W.p);
         swfm_sets(e, "text", name);
@@ -135,7 +135,7 @@ static void skill_bar(void) {
     const int k = craft.f.skill - OSK_AV_FIRST_SKILL;
     const OskPlayerSkills *s = W.ctx->skills;
     if (!s || !osk_av_is_skill(craft.f.skill)) return;
-    char name[64];
+    char name[OSK_NAME_LEN];
     swfm_skill_name(k, name, sizeof name);
     SwfVal a[3] = {swfm_str(name), swf_num(osk_skills_base(s, k)), swf_num(100.0 * (double)osk_skills_progress(s, k))};
     swfm_call("Menu.BottomBarInfo.UpdateCraftingInfo", 3, a);

@@ -18,6 +18,7 @@
 #include <osk/records_dialogue.h>
 #include <osk/records_quest.h>
 #include <osk/types.h>
+#include <osk/utf8.h>
 
 #include "script/script_vm.h"
 
@@ -1044,7 +1045,7 @@ u32 osk_quest_use_target(OskQuestSys *qs, const f32 eye[3], const f32 fwd[3], f3
  * at its place, turn and scale; a primitive by its box), a little round them, else by the sphere of its mesh. References
  * that are "Parent Activate Only" (XAPD) are never offered. Returns out->ref, 0 = nothing. */
 typedef struct OskQuestUseRay { f32 eye[3], fwd[3], reach; u32 hit_ref; f32 hit_dist; } OskQuestUseRay;
-typedef struct OskQuestUse { u32 ref, base; f32 dist; char prompt[64]; } OskQuestUse;
+typedef struct OskQuestUse { u32 ref, base; f32 dist; char prompt[OSK_PROMPT_LEN]; } OskQuestUse;
 u32 osk_quest_use_pick(OskQuestSys *qs, const OskQuestUseRay *ray, OskQuestUse *out);
 /* 0: from one place of a space to the other nobody can walk, only round by doors (the regions of 'RGNP' / 'RGNR'). */
 int osk_quest_walk_leads(const OskQuestSys *qs, u32 world, u32 cell, const f32 from[3], const f32 to[3]);

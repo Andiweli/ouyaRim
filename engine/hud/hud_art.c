@@ -848,7 +848,7 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
             while (*p == ' ') p++;
             u32 verb_col = in->prompt_steal ? 0xFF3838FFu : 0xFFFFFFFFu;
             if (*p == '!') verb_col = 0xFF3838FFu, p++; /* a crime */
-            char verb[32];
+            char verb[64];
             int n = 0;
             const char end = strchr(p, '\n') ? '\n' : ' ';
             while (*p && *p != end && n < (int)sizeof verb - 1) verb[n++] = *p++;

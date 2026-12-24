@@ -3,6 +3,10 @@
 #include <osk/types.h>
 #include <stddef.h>
 
+/* Room in bytes (a Cyrillic letter takes two). */
+#define OSK_NAME_LEN 128   /* a name of the game: Russian ones take up to 112 */
+#define OSK_PROMPT_LEN 192 /* a verb, a name and a state */
+
 /* The next letter of `*s` (not at its end) and one step on. A byte that is no UTF-8 stands for itself (Latin-1, as data from before 1.1 had);
  * a letter cut off at the end of a buffer is U+FFFD, which no font has. */
 static inline u32 osk_utf8_next(const char **s) {

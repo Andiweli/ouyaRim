@@ -1680,7 +1680,7 @@ static void form_name(u32 form, char *out, u32 cap) {
     if (ui_row("UNAM", form, &u, sizeof u)) ui_stru(u.name, out, cap);
 }
 static void door_prompt(char *out, u32 cap) {
-    char name[48], lock[24] = "";
+    char name[OSK_NAME_LEN], lock[48] = "";
     const Swing *s = DR.swing ? &SW.d[DR.swing - 1] : NULL;
     const u32 lv = !s ? door_lock(DR.target) : s->open ? 0 : ref_lock(DR.target_ref);
     snprintf(name, sizeof name, "%s", osk_quest_display_name(osk_quest_app_sys(), DR.target_ref)); /* (Mercer's strange door) */
@@ -2950,12 +2950,12 @@ static struct {
     u32 ammo_form;       /* the arrows that go with it (0 none) */
     f32 ammo_damage;
     u64 arrow_mesh;      /* ... in flight */
-    char ammo_name[44];
+    char ammo_name[OSK_NAME_LEN];
     u32 arrow_seed;
     OskHud hud;
     OskHudList list;
     OskHudMarker markers[OSK_HUD_MAX_MARKERS];
-    char prompt[96], objective[96], enemy[48];
+    char prompt[OSK_PROMPT_LEN], objective[256], enemy[OSK_NAME_LEN];
     u32 enemy_ref;
     f32 enemy_t, enemy_hp; /* seconds since the bar's target last lost health; its health then */
     f32 speed_mod;           /* SpeedMult by what he drank or ate */
@@ -2997,7 +2997,7 @@ static struct {
     u32 frame;
     f32 detection, eye;  /* sneak eye level: as shown, and as it is (app_detect.inc.h) */
     const char *eye_says;
-    char location[48];   /* HUD: name of the player's current LCTN (top-right banner on change, as SetLocationName) */
+    char location[OSK_NAME_LEN];   /* HUD: name of the player's current LCTN (top-right banner on change, as SetLocationName) */
     /* T-HUD2 providers */
     u8 weapon_ench;      /* equipped weapon has an EITM enchantment: right-hand charge meter (no charge model: full) */
     u8 stamina_flash;    /* sprint pressed with no stamina this frame (HUDMenu StartStaminaBlinking) */
@@ -9172,7 +9172,7 @@ static void qg_actor_menu(void *user, int menu, u32 actor) {
     s_actor_menu.menu = menu;
     s_actor_menu.ref = actor;
 }
-int osk_app_take_actor_menu(u32 *ref, u32 *npc, char name[48]) {
+int osk_app_take_actor_menu(u32 *ref, u32 *npc, char name[OSK_NAME_LEN]) {
     const int m = s_actor_menu.menu;
     OskActorState as;
     s_actor_menu.menu = 0;
@@ -9180,7 +9180,7 @@ int osk_app_take_actor_menu(u32 *ref, u32 *npc, char name[48]) {
     *ref = s_actor_menu.ref;
     *npc = osk_actors_get(*ref, &as) ? as.npc_id : 0;
     OskQuestSys *qs = osk_quest_app_sys();
-    snprintf(name, 48, "%s", qs ? osk_quest_ref_name(qs, *ref) : "");
+    snprintf(name, OSK_NAME_LEN, "%s", qs ? osk_quest_ref_name(qs, *ref) : "");
     return m;
 }
 static void qg_imagespace(void *user, int op, u32 form, u32 other, f32 value) {
@@ -11722,21 +11722,21 @@ static void qcb_service(void *user, int service, u32 actor, s32 amount) {
 static void items_request_pickpocket(u32 ref, u32 npc_id, const char *name);
 static const char *q3_form_name(void *user, u32 form) {
     (void)user;
-    static char ring[4][64];
+    static char ring[4][OSK_NAME_LEN];
     static u32 slot;
     if (!form) return NULL;
     char *buf = ring[slot++ & 3u];
     if (form == 0x14u) { /* what the race menu was told */
         const OskCgLook *look = osk_app_player_look();
-        snprintf(buf, 64, "%s", look && look->name[0] ? look->name : "Prisoner");
+        snprintf(buf, OSK_NAME_LEN, "%s", look && look->name[0] ? look->name : "Prisoner");
         return buf;
     }
-    form_name(form, buf, 64);
+    form_name(form, buf, OSK_NAME_LEN);
     OskRecMesg m;
-    if (!buf[0] && ui_row("MESG", form, &m, sizeof m)) ui_stru(m.title, buf, 64); /* (an alias's display name, ALDN) */
+    if (!buf[0] && ui_row("MESG", form, &m, sizeof m)) ui_stru(m.title, buf, OSK_NAME_LEN); /* (an alias's display name, ALDN) */
     if (!buf[0]) {
         OskItemInfo it;
-        if (osk_items_get(form, &it) && it.name[0]) snprintf(buf, 64, "%s", it.name);
+        if (osk_items_get(form, &it) && it.name[0]) snprintf(buf, OSK_NAME_LEN, "%s", it.name);
     }
     return buf[0] ? buf : NULL;
 }
@@ -12017,7 +12017,7 @@ static struct {
     int ok;
     OskWorldItemTarget target;
     u32 corpse_ref, corpse_npc;
-    char prompt[96], notice[64];
+    char prompt[OSK_PROMPT_LEN], notice[OSK_PROMPT_LEN];
     u32 use_req;
     u8 last_bed_owned, unlist;
     f32 notice_t;
@@ -12066,7 +12066,7 @@ static void items_notice(const char *what, s32 n, const char *verb) {
     if (!strcmp(verb, "Added") && osk_items_get(OSK_FORM_GOLD, &gold) && !strcmp(what, gold.name)) osk_stat_add("Gold Found", n > 0 ? n : 1);
     verb = ui_say(verb);
     if (osk_hud_art() && CB.ok) { /* T-HUD2: the original shows "<item> added" in the top-left message list */
-        char m[96];
+        char m[OSK_PROMPT_LEN];
         if (n > 1) snprintf(m, sizeof m, "%s (%d) %s", what, (int)n, verb);
         else snprintf(m, sizeof m, "%s %s", what, verb);
         osk_hud_message(&CB.hud, m);
@@ -12869,7 +12869,7 @@ int osk_app_take_book_request(u32 *form, u32 *ref, int *take, int *steal) {
     return 1;
 }
 void osk_app_take_book(u32 ref) {
-    char name[48];
+    char name[OSK_NAME_LEN];
     if (s_book.ref != ref || !ref) return;
     items_target_name(&s_book, name, sizeof name);
     take_item(&s_book, name);
@@ -12880,7 +12880,7 @@ static void items_activate(void) {
     const OskWorldItemTarget *t = &IT.target;
     if (IT.lid_t > 0.f) return; /* (a lid is on its way up) */
     if (t->type == OSK_WTARGET_CORPSE && beast_feed(t->ref)) return;
-    char name[48];
+    char name[OSK_NAME_LEN];
     items_target_name(t, name, sizeof name);
     IT.activations++;
     if (t->type == OSK_WTARGET_ARROW) {
@@ -13295,14 +13295,14 @@ static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
     if (!orders && !orders_press(&F->view, &IT.in, dt)) grab_frame(&F->view, &IT.in, dt);
     if (orders) {} /* (its prompt is there) */
     else if (t->type != OSK_WTARGET_NONE) {
-        char name[48];
+        char name[OSK_NAME_LEN];
         items_target_name(t, name, sizeof name);
-        char lock[24] = "";
+        char lock[48] = "";
         const u32 lv = t->type == OSK_WTARGET_CONTAINER ? ref_lock(t->ref) : 0;
         const char *verb = ui_say(lv ? "Unlock" : t->type == OSK_WTARGET_CONTAINER ? (t->owned ? "Steal from" : "Search") : t->type == OSK_WTARGET_CORPSE ? "Search"
                            : t->type == OSK_WTARGET_USE ? (t->kind == OSK_WUSE_BED ? "Sleep" : "Use") : readable(t) ? "Read" : t->owned ? "Steal" : "Take");
         OskRecHarvest h;
-        char pick[24];
+        char pick[48];
         snprintf(pick, sizeof pick, "%s", ui_say("Harvest"));
         const int plant = use_harvest(t);
         if (plant) {
@@ -13314,22 +13314,22 @@ static const OskInput *items_frame(OskAppFrame *F, const OskInput *in, f32 dt) {
         if (lv) lock_line(lv, lock, sizeof lock);
         else if (t->type == OSK_WTARGET_USE && !plant) snprintf(lock, sizeof lock, t->owned ? " (%s)" : "", ui_say("Owned"));
         else if (osk_loot_emptied(t->ref)) snprintf(lock, sizeof lock, " (%s)", ui_say("Empty"));
-        if (t->count > 1) snprintf(IT.prompt, sizeof IT.prompt, "~%s %s\n%.40s (%d)", crime, verb, name, (int)t->count);
-        else snprintf(IT.prompt, sizeof IT.prompt, "~%s %s\n%.47s%s", crime, verb, name, lock);
+        if (t->count > 1) snprintf(IT.prompt, sizeof IT.prompt, "~%s %s\n%s (%d)", crime, verb, name, (int)t->count);
+        else snprintf(IT.prompt, sizeof IT.prompt, "~%s %s\n%s%s", crime, verb, name, lock);
     } else if (IT.notice_t > 0.f) {
         snprintf(IT.prompt, sizeof IT.prompt, "%s", IT.notice);
     } else if (s_use.ref) {
-        snprintf(IT.prompt, sizeof IT.prompt, "~ %.60s", s_use.prompt);
+        snprintf(IT.prompt, sizeof IT.prompt, "~ %s", s_use.prompt);
     } else if (s_seat.ref) {
-        snprintf(IT.prompt, sizeof IT.prompt, "~ %.60s", s_seat.prompt);
+        snprintf(IT.prompt, sizeof IT.prompt, "~ %s", s_seat.prompt);
         if (!app_paused()) sit_press();
     } else {
         IT.prompt[0] = 0;
     }
     if (t->type == OSK_WTARGET_CORPSE && beast_on()) {
-        char name[48];
+        char name[OSK_NAME_LEN];
         items_target_name(t, name, sizeof name);
-        snprintf(IT.prompt, sizeof IT.prompt, "~ Feed\n%.47s", name);
+        snprintf(IT.prompt, sizeof IT.prompt, "~ Feed\n%s", name);
     }
     u64 ta = osk_time_us();
     u32 act_us = 0;
