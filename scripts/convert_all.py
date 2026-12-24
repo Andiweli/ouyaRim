@@ -122,6 +122,7 @@ OPTIONAL_STAGES = ["pvs"]
 #   werewolf: a new stage (werewolf.osk, 3 MB: the clips of the player as a werewolf, and of the change).
 #   killmoves: a new stage (killmoves.osk, 5 MB: the finishing moves, both fighters' clips and the cameras).
 #   killmoves v3 (the cameras that go with an arrow and circle whom it struck).
+#   killmoves v4 (the finishing moves as they are seen through his own eyes).
 #   physics v6 (everything somebody can carry has its rigid body, not only what the world places: dropped steel swords hung in
 #   the air).
 #   records v16 (EFCD: the conditions of every magic effect: Soul Trap, chances to paralyse, traps by the player's level).
@@ -138,7 +139,7 @@ OPTIONAL_STAGES = ["pvs"]
 #   (anims_turn.osk: the clips they threaten with).
 STAGE_FORMAT = {"env": 3, "records": 21, "scripts": 3, "doors": 12, "questai": 11, "actors": 9, "player": 10, "chargen": 2, "meshes": 8, "world": 3,
                 "world2": 4, "lodblk": 2, "anims": 9, "collision": 5, "effects": 15, "ui": 6, "audio": 5, "voices": 4,
-                "occmesh": 3, "physics": 6, "navmesh": 3, "tails": 2, "waters": 2, "killmoves": 3}
+                "occmesh": 3, "physics": 6, "navmesh": 3, "tails": 2, "waters": 2, "killmoves": 4}
 
 
 def merge_paks(out, paks):

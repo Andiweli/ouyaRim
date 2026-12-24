@@ -135,6 +135,7 @@ static const KmPath kKmPath[] = {
 };
 enum { KP_ACT1R = 0, KP_ACT1L, KP_ACT2R, KP_ACT2L, KP_FACE_R, KP_FACE_L, KP_BACK_R, KP_BACK_L, KP_NEAR_R, KP_NEAR_L, KP_NEAR_F, KP_FAR_R, KP_FAR_L, KP_FAR_F, KP_SAFE, KP_DR_SHORT, KP_DR_MID = KP_DR_SHORT + 2,
        KP_DR_LONG = KP_DR_MID + 2, KP_DR_SAFE = KP_DR_LONG + 2 };
+#define KM_TEST_EYES (KP_DR_SAFE + 1) /* a test asks for his own eyes */
 static u32 km_path(int kind, f32 len, f32 right, f32 left, f32 front, f32 back) { /* how much room there is */
     const int troll = kind == KM_TROLL;
     if (kind == KM_DRAGON) { /* (bLongKillMove, bShortKillMove: which clip it is) */
@@ -172,11 +173,12 @@ static u32 km_path(int kind, f32 len, f32 right, f32 left, f32 front, f32 back) 
 /* ---- */
 static struct {
     u32 ref;            /* who is to die of the next blow, or is dying; 0 none */
-    u8 plays, hit, dead, cried, head_off, own_eyes, kind, path, shot;
+    u8 plays, hit, dead, cried, head_off, own_eyes, eyes, kind, path, shot; /* own_eyes: he looked through them; eyes: and does all along */
     KmCase as;          /* what the move was chosen for */
     const char *name;   /* NULL: none fits */
     u64 clip_v;         /* the pak key of the other's clip */
     int clip;           /* the player's */
+    int clip1;          /* the same through his own eyes; 0: there is none, or it is not here yet */
     u8 by;              /* the other one strikes, and the player is to die of it (kf_*) */
     int strikes;        /* then: the other one's clip once more, for its way (osk_body_clip) */
     f32 from[3], turned; /* ... and where the player was */
@@ -192,7 +194,6 @@ static struct {
     u64 clip_v;
     int clip, strikes;
     f32 wait, asked;    /* asked: it wants to strike now (so long ago) */
-    f32 place[4];
 } KF;
 static struct { /* his death (dc_*) */
     u8 on, own_eyes, limp, cam, seen;
@@ -202,7 +203,7 @@ static struct { /* his death (dc_*) */
 static struct { char name[48]; int path; } s_km_test = {"", -1}; /* a test asks for this one */
 void osk_app_finish_with(const char *name, int camera) {
     snprintf(s_km_test.name, sizeof s_km_test.name, "%s", name && strcmp(name, "-") ? name : "");
-    s_km_test.path = camera < (int)OSK_ARRAY_COUNT(kKmPath) ? camera : -1;
+    s_km_test.path = camera <= KM_TEST_EYES ? camera : -1;
 }
 static struct { f32 yaw, pitch; u8 on; } s_shot_look; /* the player's own angles, under a shot */
 static void dc_end(void);
@@ -212,8 +213,15 @@ static int shot_active(void);
 static int km_active(void) { return KM.plays; }
 int osk_app_finishing(void) { return KM.plays; }
 static int km_has(u32 ref) { return KM.plays && KM.ref == ref; }
-static f32 km_time(void) { return KM.plays && KM.shot < kKmPath[KM.path].n ? kKmPath[KM.path].s[KM.shot].slow : 1.f; }
+static f32 km_time(void) { return KM.plays && !KM.eyes && KM.shot < kKmPath[KM.path].n ? kKmPath[KM.path].s[KM.shot].slow : 1.f; }
 
+static int km_first(const char *name) { /* the first person's clip of it, once it has been read */
+    char p[80];
+    if (A.camera.mode != OSK_CAMERA_FIRST) return 0;
+    snprintf(p, sizeof p, OSK_BODY_CLIP_1ST "killmoves/%s", name);
+    const int h = osk_body_clip_ask(p);
+    return h > 0 ? h : 0;
+}
 static void km_drop(void) { /* the one chosen is not wanted any more */
     if (KM.clip_v) osk_actors_clip_forget(KM.clip_v);
     s_shot_look.on = 0;
@@ -300,8 +308,14 @@ static void km_look(f32 dt) {
         snprintf(p, sizeof p, "killmoves/%s", KM.name);
         const int mine = osk_body_clip_ask(p), his = osk_actors_clip_ready(KM.ref, KM.clip_v, KM.place);
         KM.clip = mine > 0 && his > 0 ? mine : 0;
+        if (mine > 0) KM.clip1 = km_first(KM.name);
         if (mine < 0 || his < 0) KM.name = NULL; /* (data converted before, or a skeleton of another kind) */
     }
+}
+/* 1stPRandom, the first of the paths after the dragons', and 1stPFailsafeCam: through his own eyes a third of them stay there. */
+static int km_eyes(int path, int clip1) {
+    if (A.camera.mode != OSK_CAMERA_FIRST || !clip1 || osk_body_clip_duration(clip1) <= 0.f) return 0;
+    return s_km_test.path >= 0 ? s_km_test.path == KM_TEST_EYES : path == KP_SAFE || km_chance(35.f);
 }
 /* The clip's own space, turned by h. */
 static void km_turn(f32 h, f32 x, f32 y, f32 *ox, f32 *oy) { *ox = x * cosf(h) + y * sinf(h), *oy = y * cosf(h) - x * sinf(h); }
@@ -360,9 +374,9 @@ static int km_begin(void) {
     f32 room[4]; /* right, left, ahead, behind */
     static const f32 way[4] = {1.5707963f, -1.5707963f, 0.f, 3.1415927f};
     for (int n = 0; n < 4; n++) room[n] = km_room(p, h + way[n]);
-    KM.path = (u8)(s_km_test.path >= 0 ? s_km_test.path : (int)km_path(k.kind, KM.len, room[0], room[1], room[2], room[3]));
-    KM.own_eyes = A.camera.mode == OSK_CAMERA_FIRST;
-    if (KM.own_eyes) A.camera.mode = OSK_CAMERA_THIRD, A.camera.distance = 20.f;
+    KM.path = (u8)(s_km_test.path >= 0 && s_km_test.path < KM_TEST_EYES ? s_km_test.path : (int)km_path(k.kind, KM.len, room[0], room[1], room[2], room[3]));
+    KM.own_eyes = A.camera.mode == OSK_CAMERA_FIRST, KM.eyes = (u8)km_eyes(KM.path, KM.clip1);
+    if (KM.own_eyes && !KM.eyes) A.camera.mode = OSK_CAMERA_THIRD, A.camera.distance = 20.f;
     CB.pc.action = OSK_BODY_ACT_NONE, CB.pc.action_t = 0.f, CB.pc.driven = 0;
     CB.pc.attack_held = CB.pc.offhand_held = CB.pc.attack_queued = 0;
     CB.pc.spared = 1;
@@ -540,12 +554,12 @@ static int kf_begin(void) {
     KmCase k;
     const int i = cb_cap(KF.ref);
     const OskCombatant *c = KF.ref ? osk_combatant_get(KF.ref) : NULL;
-    f32 q[3], turn, place[3], yaw;
+    f32 q[3], turn, place[4];
     if (!KF.name || !KF.clip || i < 0 || !c || !kf_free() || !kf_case((u32)i, &k) || memcmp(&k, &KF.as, sizeof k) || !osk_actors_position(KF.ref, q, &turn)) return 0;
     if (osk_body_clip_duration(KF.clip) <= 0.f || osk_body_clip_duration(KF.strikes) <= 0.f || osk_actors_clip_ready(KF.ref, KF.clip_v, NULL) <= 0) { KF.clip = 0; return 0; }
     const f32 *p = A.player.pos, dx = p[0] - q[0], dy = p[1] - q[1], dist = sqrtf(dx * dx + dy * dy);
     if (fabsf(q[2] - p[2]) > KM_HEIGHT || dist > c->reach + CB.caps[i].radius + 60.f || !kf_would_kill(c)) return 0;
-    osk_body_clip_root(KF.clip, 0.f, place, &yaw);
+    osk_body_clip_place(KF.clip, place);
     const f32 h = atan2f(dx, dy) - atan2f(place[0], place[1]);
     f32 x, y;
     km_turn(h, place[0], place[1], &x, &y);
@@ -553,14 +567,15 @@ static int kf_begin(void) {
     if (!cb_sees(q, to) || !cb_sees(p, to) || fabsf(sit_floor(to, 60.f, q[2] - 1000.f) - q[2]) > KM_HEIGHT) return 0;
     km_drop();
     KM.by = 1, KM.ref = KF.ref, KM.as = KF.as, KM.name = KF.name, KM.clip_v = KF.clip_v, KM.clip = KF.clip, KM.strikes = KF.strikes;
+    memcpy(KM.place, place, sizeof KM.place);
     memset(&KF, 0, sizeof KF);
     KM.plays = 1, KM.t = 0.f, KM.h = h, KM.len = osk_body_clip_duration(KM.strikes), KM.kind = KM_PERSON;
     memcpy(KM.at, q, sizeof KM.at), memcpy(KM.from, p, sizeof KM.from), KM.turned = A.player.heading;
     f32 room[4];
     static const f32 way[4] = {1.5707963f, -1.5707963f, 0.f, 3.1415927f};
     for (int n = 0; n < 4; n++) room[n] = km_room(q, h + way[n]);
-    KM.path = (u8)(s_km_test.path >= 0 ? s_km_test.path : (int)km_path(KM_PERSON, KM.len, room[0], room[1], room[2], room[3]));
-    KM.own_eyes = A.camera.mode == OSK_CAMERA_FIRST;
+    KM.path = (u8)(s_km_test.path >= 0 && s_km_test.path < KM_TEST_EYES ? s_km_test.path : (int)km_path(KM_PERSON, KM.len, room[0], room[1], room[2], room[3]));
+    KM.own_eyes = A.camera.mode == OSK_CAMERA_FIRST; /* (the first person's clips have only the other one's third-person bones) */
     if (KM.own_eyes) A.camera.mode = OSK_CAMERA_THIRD, A.camera.distance = 20.f;
     CB.pc.action = OSK_BODY_ACT_NONE, CB.pc.action_t = 0.f, CB.pc.driven = 0;
     CB.pc.attack_held = CB.pc.offhand_held = CB.pc.attack_queued = 0, CB.pc.def.blocking = 0;
@@ -608,7 +623,8 @@ static void kf_frame(f32 dt) {
     if (KM.t >= KM.len && !KM.dead) kf_kill();
     if (!KM.dead) {
         const f32 u = fminf(1.f, KM.t * 5.f), s = u * u * (3.f - 2.f * u);
-        sit_at(KM.clip, KM.t, KM.at, KM.h, p, &h);
+        km_turn(KM.h, KM.place[0], KM.place[1], &p[0], &p[1]);
+        p[0] += KM.at[0], p[1] += KM.at[1], p[2] = KM.at[2] + KM.place[2], h = KM.h - KM.place[3];
         p[2] = sit_floor(p, 60.f, KM.at[2]);
         for (int i = 0; i < 3; i++) p[i] = KM.from[i] + (p[i] - KM.from[i]) * s;
         sit_place(p, KM.turned + remainderf(h - KM.turned, 6.2831853f) * s);
@@ -617,7 +633,7 @@ static void kf_frame(f32 dt) {
 }
 static void km_body(OskBodyFrame *bf) {
     if (!KM.plays || (KM.by && KM.dead)) return; /* (limp) */
-    bf->clip = KM.clip, bf->clip_t = KM.t;
+    bf->clip = KM.clip, bf->clip_t = KM.t, bf->clip1 = KM.eyes ? KM.clip1 : 0;
     bf->clip_w = fmaxf(0.f, fminf(1.f, fminf(KM.t * 8.f + 0.1f, (KM.len - KM.t) * 5.f)));
 }
 static CamTracks s_km_cams;
@@ -653,6 +669,10 @@ static int shot_aim(const char *cam, f32 t, const f32 me[3], const f32 to[3], f3
  * the frame's time by the time multiplier 0x12c2410). */
 static void km_camera(f32 dt) {
     if (!KM.plays) return;
+    if (KM.eyes) { /* his head moves as the clip has it, from straight ahead */
+        A.camera.yaw = A.player.heading, A.camera.pitch *= expf(-12.f * dt);
+        return;
+    }
     const KmPath *path = &kKmPath[KM.path];
     KM.path_t += dt, KM.shot_t += dt;
     while (KM.shot + 1 < path->n) { /* on to the next, once the blow has landed and this one has had its time */

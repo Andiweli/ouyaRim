@@ -50,6 +50,7 @@
 #include "core/jobs.h"
 #include "core/log.h"
 #include "core/mem.h"
+#include <malloc.h>
 #include "core/profile.h"
 #include "dialogue/dialogue.h"
 #include "chargen/chargen.h"
@@ -978,6 +979,15 @@ static int load_test_save(const char *name) {
 static int script_other(const char *cmd, const char *arg, const OskAppFrame *F, f32 waited, f32 limit) {
     (void)F;
     if (!strcmp(cmd, "load")) return load_test_save(arg), 1;
+    if (!strcmp(cmd, "mem")) { /* what is held now, for long runs: engine memory, the C heap, the GPU pools */
+        OskGfxAudit ga;
+        osk_gfx_audit(&ga, 0);
+        const size_t heap = mallinfo().uordblks;
+        OSK_LOGI("script: MEM engine %u KB, heap %u KB, cdram %u of %u KB (largest gap %u), main %u of %u KB (gap %u), %u textures %u meshes %u terrains, ui %u KB, ring peak %u failed %u",
+               (unsigned)(osk_mem_total_used() >> 10), (unsigned)(heap >> 10), ga.pool_used_kb[0], ga.pool_kb[0], ga.pool_largest_free_kb[0], ga.pool_used_kb[1], ga.pool_kb[1],
+               ga.pool_largest_free_kb[1], ga.textures, ga.meshes, ga.terrains, ga.ui_kb, ga.frame_ring_peak_kb, ga.frame_ring_fail);
+        return 1;
+    }
     if (strcmp(cmd, "reload")) return -1;
     if (!osk_app_death_over() && waited < limit) return 0;
     load_test_save(arg);

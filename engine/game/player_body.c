@@ -424,6 +424,7 @@ static struct {
     u8 riding, ride_left, ride_in;
     u32 clip_clock;
     int clip, clip_from;      /* playing, and the one it is blended from */
+    int clip1; /* ... and what the first person's rig plays */
     f32 clip_t, clip_from_t, clip_w, clip_x; /* clip_x: how far that blend is */
     OskBodyMix mix;
     const void *aobj;
@@ -1890,7 +1891,8 @@ static int clip_have(const char *name) {
 }
 static u64 clip_key(const char *name) {
     char path[160];
-    snprintf(path, sizeof path, "%s%s.hkx", kDir3, name);
+    const int first = !strncmp(name, OSK_BODY_CLIP_1ST, sizeof OSK_BODY_CLIP_1ST - 1u);
+    snprintf(path, sizeof path, "%s%s.hkx", first ? kDir1 : kDir3, first ? name + sizeof OSK_BODY_CLIP_1ST - 1u : name);
     return osk_path_key(path);
 }
 /* What was read (malloc'd, taken over) in the place of the one asked for longest ago. */
@@ -1901,11 +1903,12 @@ static int clip_keep(const char *name, void *p, u32 size) {
         const int h = (int)i + 1;
         int mixed = 0;
         for (u32 k = 0; k < B.mix.n; k++) mixed |= h == B.mix.l[k].clip;
-        if (mixed || h == B.clip || h == B.clip_from) continue;
+        if (mixed || h == B.clip || h == B.clip_from || h == B.clip1) continue;
         if (!at || (at->mem && (!c->mem || c->used < at->used))) at = c;
     }
     OskAnimClip clip;
-    if (!at || osk_anim_clip_bind(&clip, p, size) != OSK_OK || !osk_anim_clip_matches(&clip, &B.r3.base, &B.r3.base)) {
+    const OskAnimSkeleton *of = strncmp(name, OSK_BODY_CLIP_1ST, sizeof OSK_BODY_CLIP_1ST - 1u) ? &B.r3.base : &B.r1.base;
+    if (!at || (of == &B.r1.base && !B.r1.ok) || osk_anim_clip_bind(&clip, p, size) != OSK_OK || !osk_anim_clip_matches(&clip, of, of)) {
         B.tracked -= size;
         free(p);
         if (at) OSK_LOGW("body: clip %s does not fit", name);
@@ -1962,6 +1965,12 @@ void osk_body_clip_root(int h, f32 t, f32 dpos[3], f32 *yaw) {
     if (!c || t <= 0.f) return;
     const f32 end = c->clip.duration * 0.999f;
     osk_anim_root_motion(&c->clip, &B.r3.base, 0.f, t < end ? t : end, 0, dpos, yaw);
+}
+void osk_body_clip_place(int h, f32 place[4]) {
+    const BClip *c = clip_at(h);
+    const OskAnimRootKey *r = c && c->clip.hdr->root_key_count ? (const OskAnimRootKey *)(const void *)(c->clip.base + c->clip.hdr->root_key_offset) : NULL;
+    for (int i = 0; i < 3; i++) place[i] = r ? r->pos[i] : 0.f;
+    place[3] = r ? r->yaw : 0.f;
 }
 int osk_body_clip_bone(int h, const char *bone, f32 t, f32 out[12]) {
     static OskAnimMat34 m[BMAX_BONES];
@@ -2020,6 +2029,7 @@ static void clip_step(const OskBodyFrame *f, f32 dt) {
     if (B.clip_x < 1.f && (B.clip_x += dt * 5.f) >= 1.f) B.clip_x = 1.f, B.clip_from = 0;
     B.clip_t = h ? f->clip_t : 0.f;
     B.clip_w = h ? f->clip_w < 1.f ? f->clip_w : 1.f : 0.f;
+    B.clip1 = f->clip1 && f->clip_w > 0.f && clip_at(f->clip1) ? f->clip1 : 0;
     B.mix.n = 0;
     for (u32 i = 0; f->mix && i < f->mix->n; i++) { /* (what is wholly under another is not played) */
         if (!clip_at(f->mix->l[i].clip) || f->mix->l[i].w <= 0.f) continue;
@@ -2320,6 +2330,10 @@ static void rig_pose(BRig *r, const OskBodyFrame *f, int armed, f32 dt) {
         B.mag_was_dmag = 0;
         B.mag_node[0] = B.mag_node[1] = -1;
         B.mag_xfade[0] = B.mag_xfade[1] = B.mag_spine_xfade = 1.f;
+    }
+    if (r == &B.r1 && B.clip1) { /* the same as his own eyes see it */
+        clip_pose(r, B.clip1, f->clip_t, B.pb);
+        osk_anim_blend(B.pa, B.pa, B.pb, f->clip_w < 1.f ? f->clip_w : 1.f, n);
     }
     if (r == &B.r3 && B.clip && B.clip_w > 0.f) { /* the whole body at a chair, a workbench ... */
         clip_pose(r, B.clip, B.clip_t, B.pb);
@@ -2682,7 +2696,7 @@ void osk_body_update(const OskBodyFrame *f, f32 dt) {
     }
     const int fp_armed = f->weapon_drawn || f->action == OSK_BODY_ACT_EQUIP || f->action == OSK_BODY_ACT_UNEQUIP ||
                          BH.magic[0] || BH.magic[1] || B.mp[0] != MP_IDLE || B.mp[1] != MP_IDLE ||
-                         f->action != OSK_BODY_ACT_NONE;
+                         f->action != OSK_BODY_ACT_NONE || B.clip1;
     const int fp_drawn = fp_armed || B.torch.ok; /* a torch is held up whatever the other hand does */
     const int r1_drawn = f->first_person && !f->hidden && fp_drawn;
     if (B.r1.ok && f->first_person && !f->hidden && (fp_drawn || !B.r1.model_valid)) {
@@ -2699,7 +2713,7 @@ void osk_body_update(const OskBodyFrame *f, f32 dt) {
             memcpy(now, B.r1.model[B.r1.cam_bone], sizeof now);
             for (int k = 0; k < 3; k++) { /* (from its 120.5 standing; crouched its height is the camera's own business) */
                 const f32 d = f->sneaking || B.sneak_w > 0.f ? 0.f : cam[k] - (k == 2 ? 120.5f : 0.f);
-                now[k * 4 + 3] = d < -12.f ? -12.f : d > 12.f ? 12.f : d;
+                now[k * 4 + 3] = B.clip1 ? cam[k] - (k == 2 ? 120.5f : 0.f) : d < -12.f ? -12.f : d > 12.f ? 12.f : d;
             }
         }
         if (B.head_used) {

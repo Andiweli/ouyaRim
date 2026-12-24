@@ -36,10 +36,10 @@ void ig_finish(const std::string &data) { // 30
     ig_until(900, ig_arrived), ig_idle(60);
     ig_console("killall"), ig_read_boxes(true);
     ig_arm(IG_SWORD);
-    static const struct { u32 base; const char *what, *move; } kFoes[] = {
+    static const struct { u32 base; const char *what, *move; int camera = -1; } kFoes[] = { // 22: through his own eyes
         {0x0001BCD8u, "bandit", "1hmkillmoveshortb"}, {0x00055944u, "draugr", "1hmkillmovedraugrb"}, {0x00023ABEu, "wolf", "1hmkillmovewolfa"},
         {0x00023A8Au, "bear", "1hmkillmovebeara"},    {0x00023AAEu, "giant", "1hmkillmovegiantb"},   {0x0001BCD8u, "bandit", "1hmkillmovedecapslash"},
-        {0x0001BCD8u, "bandit", nullptr},
+        {0x0001BCD8u, "bandit", nullptr},            {0x0001BCD8u, "bandit", "1hmkillmoveshortb", 22}, {0x00023ABEu, "wolf", "1hmkillmovewolfa", 22},
     };
     u32 r = 0;
     { // nobody whom the blow leaves alive
@@ -57,7 +57,7 @@ void ig_finish(const std::string &data) { // 30
         ig_stand(kAt, 0.f), ig_idle(5);
         const f32 p[3] = {kAt.x, kAt.y + 250.f, kAt.z + 40.f};
         const bool view = ig_frame()->fp_count > 0;
-        osk_app_finish_with(f.move ? f.move : "-", -1);
+        osk_app_finish_with(f.move ? f.move : "-", f.camera);
         r = osk_quest_spawn(ig_qs(), f.base, p, 3.14159f, 0);
         ig_until(300, [&] { OskActorState s; return osk_combatant_get(r) && osk_actors_get_loaded(r, &s); });
         ig_console("player.restoreav health 10000");
@@ -66,17 +66,22 @@ void ig_finish(const std::string &data) { // 30
         IG_CHECK(on, "%s: %s begins", f.what, f.move ? f.move : "a finishing move");
         if (!on) { ig_console("killall"), ig_idle(60); continue; }
         int frames = 0;
-        f32 most = 0.f;
+        f32 most = 0.f, head = 0.f;
+        int own = 0;
         const IgV3 from = ig_player();
         while (osk_app_finishing() && frames++ < 900) {
             OskInput in{}; // (he may press what he likes)
             in.ly = 1.f, in.buttons = in.pressed = frames % 40 == 0 ? (u32)OSK_BTN_R : 0u;
             ig_step(in);
             OskActorState s;
+            own += ig_frame()->fp_count > 0;
+            const f32 *e = ig_frame()->view.cam_pos;
+            head = std::fmax(head, ig_dist(IgV3{e[0], e[1], e[2]}, IgV3{ig_player().x, ig_player().y, ig_player().z + 120.f}));
             if (osk_actors_get_loaded(r, &s) && !s.dead) most = std::fmax(most, std::hypot(s.pos[0] - ig_player().x, s.pos[1] - ig_player().y));
         }
         IG_CHECK(!osk_app_finishing() && frames > 20, "%s: it is over after %.1f s", f.what, (double)((f32)frames * IG_DT));
         IG_CHECK(ig_health(r) <= 0.f, "%s: dead of it", f.what);
+        if (f.camera == 22) IG_CHECK(view && own + 2 >= frames && head > 5.f && head < 110.f, "%s: seen through his own eyes (%d of %d frames), his head goes with it (%.0f)", f.what, own, frames, (double)head);
         IG_CHECK(osk_app_combat_info()->hits_taken == hits, "%s: nothing strikes the player meanwhile", f.what);
         IG_CHECK(most < 260.f, "%s: the two stay together (%.0f apart at most)", f.what, (double)most);
         ig_idle(10);
@@ -139,6 +144,7 @@ void ig_finish(const std::string &data) { // 30
         const std::vector<u8> before = ig_save();
         const bool own = ig_frame()->fp_count > 0;
         auto loads = [&] { const int ok = osk_app_load_state(before.data(), (u32)before.size()) == OSK_OK; ig_until(900, ig_arrived), ig_idle(60); return ok; };
+        osk_app_finish_with("1hmkillmoved", -1);
         for (int again = 0, tries = 0; again < 2; again++) { // the first one is killed half way through
             const char *what = again ? "a bandit finishes him" : "a bandit who dies of something else half way";
             ig_stand(kAt, 0.f), ig_idle(5);
@@ -146,15 +152,17 @@ void ig_finish(const std::string &data) { // 30
             r = osk_quest_spawn(ig_qs(), 0x0001BCD8u, p, 3.14159f, 0);
             bool on = false;
             for (int n = 0; n < 1800 && !on && !osk_app_player_dead(); n++) {
-                if (n % 30 == 0) ig_console("player.restoreav health 10000"), ig_console("player.damageav health 99");
+                if (n % 30 == 0) ig_console("player.restoreav health 10000"), ig_console(n < tries * 40 ? "player.damageav health 1" : "player.damageav health 99"); // (another of its blows each time: it fights the same after a load)
                 ig_idle(1), on = osk_app_finishing() != 0;
             }
-            if (!on && tries++ < 6) { (void)loads(), ig_console("killall"), ig_idle(60), again--; continue; } // (a power attack is none of these, and kills him as well)
+            if (!on && tries++ < 25) { (void)loads(), ig_console("killall"), ig_idle(60), again--; continue; } // (a power attack is none of these, and kills him as well)
             IG_CHECK(on && !osk_app_player_dead(), "%s: the move begins", what);
             if (!on) break;
             ig_idle(10);
             OskActorState s;
             IG_CHECK(ig_frame()->fp_count == 0 && osk_actors_get_loaded(r, &s) && std::hypot(s.pos[0] - ig_player().x, s.pos[1] - ig_player().y) < 160.f, "%s: seen from outside, the two together", what);
+            const f32 apart = std::hypot(s.pos[0] - ig_player().x, s.pos[1] - ig_player().y);
+            IG_CHECK(apart > 25.f, "%s: one before the other (%.0f apart)", what, (double)apart);
             if (!again) {
                 ig_console("killall"), ig_idle(20);
                 IG_CHECK(!osk_app_finishing() && !osk_app_player_dead() && (ig_frame()->fp_count > 0) == own, "%s: he is let go", what);

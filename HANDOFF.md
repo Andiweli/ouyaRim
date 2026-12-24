@@ -2014,7 +2014,7 @@ the same spot.
 
 ## 1.1: finishing moves (lead/1.1-finish, 2026-12-24)
 
-- `killmoves.osk` (stage `killmoves` of convert_all.py, format 3, 7 MB): the player's half of the paired animations as `meshes/actors/character/animations/killmoves/<name>.hkx`, the victim's
+- `killmoves.osk` (stage `killmoves` of convert_all.py, format 4, 8 MB): the player's half of the paired animations as `meshes/actors/character/animations/killmoves/<name>.hkx`, the victim's
   as `meshes/actors/<folder>/animations/killmoves/2_<name>.hkx`. The victim's clip has ONE root key: where it stands seen from the attacker (x right, y ahead, z, yaw). The cameras of the CAMS
   records are in it under `anim/killcam.bin`. Without the file blows end as before.
 - engine/app/app_killmove.inc.h: `km_look` (every 0.1 s: the nearest one who would die of the next normal blow; the move is chosen by the IDLE records' conditions and both clips are read ahead; a stagger
@@ -2023,9 +2023,14 @@ the same spot.
 - The player takes no damage meanwhile (`spared`), input does nothing, the HUD is hidden, the view goes back to first person at the end.
 - Test aids of app scripts: `finish NAME|- [CAMERA]` (the next move, the path 0..14), `strike` (goes up to the nearest living one until a move begins). A script's `shot` works in osk-sim with OSK_SHOT_DIR.
 - Checked: all 76 moves in the simulator, bandits, draugr, wolves, bear, giant, Falmer on the Vita (60 fps; 52 to 58 for about 2 s when bushes stand right before the lens). Scenario 30.
+- **Through his own eyes** (2026-12-25): CPTH 1stPRandom comes right after the dragons' cameras: a player in first person stays there for 35 % of the moves (and whenever no camera has room, 1stPFailsafeCam); no slow
+  motion (1stPCam). The clips are Skyrim's own (`_1stperson/animations/paired_*` and `sharedkillmoves/1stperson/*`), in the pak as `_1stperson/animations/killmoves/<name>.hkx`, asked for as `1st/killmoves/<name>`
+  (`OSK_BODY_CLIP_1ST`, `OskBodyFrame.clip1`); the arms' rig plays it and the camera bone moves the view. Never for dragons, nor when he is the one who dies (those clips have only third-person bones for him).
+  Script: `finish NAME 22`.
 - The other way round (`kf_*`, 2026-12-24): a PERSON whose next ordinary blow would kill the player begins the same moves (the game's conditions: the attack root is everybody's, only the player needs
   the last enemy before him). `cb_npc_begins` asks `kf_wants` before an ordinary blow; the attacker plays the player's clips, the player the `2_` ones (he steps to his place within 0.2 s), the camera
   stands by the attacker. At KillActor the blow lands as every other one, the body goes limp, and after the clip the death's camera follows. Whoever kills the attacker meanwhile frees the player.
+  (Fixed 2026-12-25: his place came from `osk_body_clip_root`, which is always nothing for a clip with one root key, so he stood inside the attacker: `osk_body_clip_place`.)
   The player's head stays on (no Savage Strike / Devastating Blow for them). Never while immortal, blocking a power attack, riding, sitting, swimming, in a brawl or as a werewolf.
 - **Dragons** (kind KM_DRAGON, the race DragonRace only): five moves with one-handed blades, axes, greatswords and battle axes: up onto the head, or past it. The game's own choice (axe 50/50, blade half the short
   stab), the path by the clip's length (over 15 s long, under 8 s short) and the free side; cameras dragonkillcam*. Only on a dragon that lies or stands on the ground (`osk_actors_can_pair`), within +-35 units of
