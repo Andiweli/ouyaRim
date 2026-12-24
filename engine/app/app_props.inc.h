@@ -678,6 +678,9 @@ static void prop_shoves(const PropSolid *s, f32 radius, f32 height) {
             f32 d[3] = {to[0] - from[0], to[1] - from[1], 0.f};
             const f32 go = sqrtf(d[0] * d[0] + d[1] * d[1]);
             if (go < 0.05f || go < 0.5f * fabsf(to[2] - from[2]) || (p[0] - from[0]) * d[0] + (p[1] - from[1]) * d[1] < 0.f) continue;
+            /* no swing: another animation began with it somewhere else (a lever pulled again while Potema's doors turn). That
+             * threw him 170 units, past the wall beside it */
+            if (go > 4.f * radius) continue;
             d[0] /= go, d[1] /= go;
             /* touched on its way through the frame? then to where its face has gone, and off it */
             const u32 steps = go > 6.f * radius ? 12u : 1u + (u32)(go / (0.5f * radius));
