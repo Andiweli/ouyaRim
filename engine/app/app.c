@@ -3875,7 +3875,7 @@ static f32 qcb_perk_entry(void *user, u32 actor, int entry, u32 target, f32 valu
 #include "app/app_visual.inc.h"
 /* How actors look by what they are: a ghost's or a conjured creature's abilities make it see-through and put a film of light
  * over it. Looked up once per actor, when it is first there; what scripts do to it later comes with OSK_QDO_ALPHA. */
-static struct { u32 ref[128], shader[128], weapon[128]; u32 n, at; f32 player; } s_looks = {.player = 1.f};
+static struct { u32 ref[128], shader[128], weapon[128]; u8 here[128]; u32 n, at; f32 player; } s_looks = {.player = 1.f};
 static void looks_forget(u32 ref) {
     for (u32 i = 0; i < s_looks.n; i++) if (s_looks.ref[i] == ref) s_looks.ref[i] = 0;
 }
@@ -3903,6 +3903,7 @@ static void looks_tick(void) {
     if (!qs || (A.frame_index % 5u) != 0) return;
     OskActorState as[64];
     const u32 n = osk_actors_list(as, 64);
+    for (u32 who = 0; (who = osk_quest_looks_changed(qs)) != 0;) looks_forget(who), app_magic_npc_added(who);
     for (u32 i = 0; i < n; i++) { /* whom Detect Life / Dead shows */
         const f32 dx = as[i].pos[0] - A.player.pos[0], dy = as[i].pos[1] - A.player.pos[1], dz = as[i].pos[2] - A.player.pos[2];
         const u32 sh = as[i].loaded && !as[i].dead ? app_magic_detects(as[i].ref_id, sqrtf(dx * dx + dy * dy + dz * dz)) : 0;
@@ -3912,13 +3913,14 @@ static void looks_tick(void) {
         u32 k = 0;
         while (k < s_looks.n && s_looks.ref[k] != as[i].ref_id) k++;
         if (k < s_looks.n) {
+            if (!s_looks.here[k] && as[i].loaded) s_looks.here[k] = 1, osk_quest_actor_here(qs, as[i].ref_id);
             if (s_looks.shader[k]) looks_wear(qs, as[i].ref_id, s_looks.shader[k]);
             if (s_looks.weapon[k]) worn_want(as[i].ref_id, s_looks.weapon[k], OSK_LAYER_WEAPON, 0.5f, 0.f);
             continue;
         }
         done++;
         k = s_looks.n < OSK_ARRAY_COUNT(s_looks.ref) ? s_looks.n++ : s_looks.at++ % OSK_ARRAY_COUNT(s_looks.ref);
-        s_looks.ref[k] = as[i].ref_id, s_looks.shader[k] = 0, s_looks.weapon[k] = 0;
+        s_looks.ref[k] = as[i].ref_id, s_looks.shader[k] = 0, s_looks.weapon[k] = 0, s_looks.here[k] = 0;
         u32 held = 0;
         const u32 *hf = osk_actors_held(as[i].ref_id, as[i].npc_id, &held);
         for (u32 h = 0; hf && h < held && !s_looks.weapon[k]; h++) { /* an enchanted weapon shines */
@@ -16468,6 +16470,7 @@ static void bot_frame(f32 dt) {
             osk_quest_objective_text(qs, t[i].quest, t[i].objective, say, sizeof say);
             if (strstr(say, "(Optional)")) continue;
             BOT.t = t[i], BOT.have = 1;
+            if (getenv("OSK_BOT_WITH") && t[i].alias_ref == (u32)strtoul(getenv("OSK_BOT_WITH"), NULL, 16)) break;
         }
         /* the main quest shows nothing but optional ones: they are the way on (MQ205: Esbern or Arngeir tell where the
          * Elder Scroll is; the run stood on the summit for good) */
@@ -16784,9 +16787,11 @@ static void bot_frame(f32 dt) {
         if ((mq >= 900 && !DR.interior && away > 6000.f) || (mq >= 250 && mq < 255 && DR.interior) || (!BOT.have && mq >= 75 && mq < 250)) { /* he wants to cut the binds (250..255); no marker: after him */
             const u32 who[2] = {0x0002bfa2u, 0x0002bf9eu};
             f32 near = 1e9f;
+            static u32 with = 1; /* OSK_BOT_WITH=2bf9e: out of Helgen with him, not with whoever is nearer */
+            if (with == 1) with = getenv("OSK_BOT_WITH") ? (u32)strtoul(getenv("OSK_BOT_WITH"), NULL, 16) : 0;
             for (u32 i = 0; i < 2; i++) {
                 f32 ap[3] = {0};
-                if (!osk_actors_position(who[i], ap, NULL)) continue;
+                if ((with && who[i] != with) || !osk_actors_position(who[i], ap, NULL)) continue;
                 const f32 ex = ap[0] - A.player.pos[0], ey = ap[1] - A.player.pos[1], e2 = ex * ex + ey * ey;
                 OskActorState as;
                 if (e2 < near && osk_actors_get(who[i], &as) && as.loaded) near = e2, BOT.have = 1, BOT.t.alias_ref = who[i], BOT.t.door = 0, memcpy(BOT.t.pos, ap, 12);

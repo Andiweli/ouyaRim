@@ -2167,7 +2167,7 @@ static u32 vm_object_for_class(void *user, u32 form, u32 cls) {
 
 /* T-QUEST5: an actor base with the "use script" template flag runs its template's scripts (Mirmulnir -> DragonActorScript on the
  * dragon template); T-QUEST8: unless it has scripts of its own (Malkoran, whose shade rises from its OnDying, DA09) */
-static u32 scripts_base(const OskQuestSys *qs, u32 ref) {
+u32 osk_q_scripts_base(const OskQuestSys *qs, u32 ref) {
     const u32 base = osk_q_ref_base(qs, ref);
     return base && osk_script_bindings_find(qs->bind, base) ? base : osk_q_npc_part_form(qs, base, OSK_TPL_SCRIPT);
 }
@@ -2176,7 +2176,7 @@ void osk_q_scripts_anew(OskQuestSys *qs, u32 ref) {
     const RefState *r = osk_q_ref(qs, ref, 0);
     if (!qs->bind || !qs->vm || !r || !(r->flags & (1u << 31))) return; /* (they never ran) */
     osk_script_reinit_object(qs->vm, ref, 0);
-    osk_script_attach_reference(qs->vm, qs->bind, ref, scripts_base(qs, ref));
+    osk_script_attach_reference(qs->vm, qs->bind, ref, osk_q_scripts_base(qs, ref));
     if (qs->n_oninit != OSK_SCR_NONE) osk_script_send_event(qs->vm, osk_script_obj(ref, 0), qs->n_oninit, NULL, 0);
 }
 
@@ -2205,7 +2205,7 @@ int osk_quest_vm_attach_on_demand(void *user, OskScriptVM *vm, u32 form, u16 ali
     if (!r) r = osk_q_ref(qs, form, 1);
     if (!r || (r->flags & (1u << 31))) return 0; /* tried before */
     r->flags |= 1u << 31;
-    const u32 base = scripts_base(qs, form);
+    const u32 base = osk_q_scripts_base(qs, form);
     u32 n = base ? osk_script_attach_reference(vm, qs->bind, form, base) : osk_script_attach_bound(vm, qs->bind, form);
     /* an attach waiting on async class loads makes nothing yet (0) but is queued; events sent to it now queue behind
      * it, so it still gets its OnInit / OnLoad (FXChargenFXScript's OnLoad was lost that way) */

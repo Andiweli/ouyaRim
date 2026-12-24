@@ -263,6 +263,24 @@ int app_magic_npc_regen(u32 ref, f32 out[APP_MAGIC_REGEN_AVS]) {
     return 1;
 }
 
+/* The abilities scripts gave somebody (AddSpell: a ghost's resistances) count beside those he was made with. */
+void app_magic_npc_added(u32 ref) {
+    const int i = rc_find(ref);
+    OskQuestSys *qs = osk_quest_app_sys();
+    if (i < 0 || M.rc[i].pending || !qs) return; /* (when his own are known) */
+    u32 sp[8];
+    const u32 n = osk_quest_added_spells(qs, ref, sp, 8);
+    for (u32 k = 0; k < n; k++) {
+        u32 f = 0;
+        while (f < M.rc[i].forms_n && M.rc[i].forms[f] != sp[k]) f++;
+        if (f < M.rc[i].forms_n || f >= OSK_ARRAY_COUNT(M.rc[i].forms)) continue;
+        M.rc[i].forms[M.rc[i].forms_n++] = sp[k];
+        f32 g[APP_MAGIC_REGEN_AVS];
+        osk_magic_resist_from_spells(&M.data, &sp[k], 1, M.rc[i].res);
+        regen_from_spells(&sp[k], 1, g);
+        for (u32 a = 0; a < APP_MAGIC_REGEN_AVS; a++) M.rc[i].regen[a] += g[a];
+    }
+}
 f32 app_magic_player_regen_av(s32 skyrim_av) { return app_magic_av_bonus_own(skyrim_av); }
 
 static const f32 *npc_resist(u32 ref) {
@@ -277,12 +295,13 @@ static void npc_list_done(void *user, OskStreamId id, OskResult r, void *dst, u3
     if (slot >= RES_CACHE || M.rc[slot].sid != id || !M.rc[slot].pending) return; /* slot reused: buffer is in M */
     M.rc[slot].sid = 0;
     M.rc[slot].pending = 0;
-    if (r != OSK_OK) return;
+    if (r != OSK_OK) { app_magic_npc_added(M.rc[slot].ref); return; }
     u32 kn = size / 4u, k = M.rc[slot].race_k;
     memmove(M.rc[slot].forms + kn, M.rc[slot].forms + 12, k * 4u); /* [npc list | race list] */
     M.rc[slot].forms_n = (u8)(kn + k);
     if (kn + k) osk_magic_resist_from_spells(&M.data, M.rc[slot].forms, kn + k, M.rc[slot].res);
     regen_from_spells(M.rc[slot].forms, kn + k, M.rc[slot].regen);
+    app_magic_npc_added(M.rc[slot].ref);
 }
 
 /* ActorType* keywords (Skyrim.esm KYWD) -> the creature bits spell conditions ask for */
@@ -358,6 +377,7 @@ static void npc_resist_cache(u32 ref, u32 npc_id) { /* first sight, at most once
     M.rc[slot].forms_n = (u8)k;
     if (k) osk_magic_resist_from_spells(&M.data, forms, k, M.rc[slot].res);
     regen_from_spells(forms, k, M.rc[slot].regen);
+    app_magic_npc_added(ref);
 }
 
 static int h_has_perk(void *user, u32 perk) {

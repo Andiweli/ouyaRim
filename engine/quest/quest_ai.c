@@ -6565,6 +6565,21 @@ static void fx_object_over(OskQuestSys *qs, OskScriptValue obj) {
     for (u32 i = 0; i < OSK_Q_ANIM_REGS; i++)
         if (qs->anim[i].name && qs->anim[i].recv.v.u == obj.v.u && qs->anim[i].recv.aux == obj.aux) memset(&qs->anim[i], 0, sizeof qs->anim[i]);
 }
+/* Somebody is there to be seen: the scripts of his own and of what he is made from begin (most ghosts are made see-through by
+ * defaultGhostScript's OnLoad), and hear that he loaded; again when he was gone meanwhile. */
+void osk_quest_actor_here(OskQuestSys *qs, u32 ref) {
+    if (!qs || !qs->bind || !qs->vm || !ref || ref == OSK_PLAYER_REF || osk_quest_ref_disabled(qs, ref)) return;
+    const RefState *r = osk_q_ref(qs, ref, 0);
+    if (r && r->flags & (RS_LOADED | RS_DELETED)) return;
+    if (!r || !(r->flags & (1u << 31))) {
+        const u32 base = osk_q_scripts_base(qs, ref);
+        if (!osk_script_bindings_find(qs->bind, ref) && !(base && osk_script_bindings_find(qs->bind, base))) return;
+        if (!osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, ref, 0)) return;
+        r = osk_q_ref(qs, ref, 0);
+        if (!r || r->flags & RS_LOADED) return; /* (told as they began) */
+    }
+    cell_pass_send(qs, ref);
+}
 /* The number of the scripts an ability's effect runs on this actor; -1: none do. */
 static s32 ability_object(const OskQuestSys *qs, u32 mgef, u32 actor) {
     for (u32 i = 0; i < qs->kv_cap; i++)
@@ -6584,20 +6599,22 @@ void osk_q_ability_start(OskQuestSys *qs, u32 actor, u32 mgef) { /* (no slot: it
 }
 /* An ability or a disease the player has from now on, or no longer: the scripts of an effect of it start anew, or end. One with
  * conditions comes and goes with them (the app says so). */
-int osk_quest_ability_effect(OskQuestSys *qs, u32 mgef, int on) {
+static int ability_effect(OskQuestSys *qs, u32 who, u32 mgef, int on) {
     if (!qs || !qs->bind || !mgef || !osk_script_bindings_find(qs->bind, mgef)) return 0;
-    const s32 had = ability_object(qs, mgef, OSK_PLAYER_REF);
+    const s32 had = ability_object(qs, mgef, who);
     if ((had >= 0) == (on != 0)) return 0;
-    const OskScriptValue obj = on ? ability_object_new(qs, mgef, OSK_PLAYER_REF) : osk_script_obj(mgef, (u16)had);
-    fx_script_event(qs, obj, on ? "oneffectstart" : "oneffectfinish", OSK_PLAYER_REF, OSK_PLAYER_REF);
+    const OskScriptValue obj = on ? ability_object_new(qs, mgef, who) : osk_script_obj(mgef, (u16)had);
+    fx_script_event(qs, obj, on ? "oneffectstart" : "oneffectfinish", who, who);
     if (!on) {
         fx_object_over(qs, obj);
         osk_q_kv_remove(qs, KV_ABILITY, mgef, (u32)had);
     }
-    OSK_LOGI("quest: effect %08x of an ability %s", (unsigned)mgef, on ? "starts" : "ends");
+    if (who == OSK_PLAYER_REF) OSK_LOGI("quest: effect %08x of an ability %s", (unsigned)mgef, on ? "starts" : "ends");
+    else OSK_LOGI("quest: effect %08x of an ability of %08x %s", (unsigned)mgef, (unsigned)who, on ? "starts" : "ends");
     return 1;
 }
-void osk_q_player_ability(OskQuestSys *qs, u32 spell, int on) {
+int osk_quest_ability_effect(OskQuestSys *qs, u32 mgef, int on) { return ability_effect(qs, OSK_PLAYER_REF, mgef, on); }
+void osk_q_actor_ability(OskQuestSys *qs, u32 actor, u32 spell, int on) {
     OskRecSpel s;
     u32 e[4 * 8];
     if (!qs->cb.form_row || !qs->cb.form_list || !qs->cb.form_row(qs->cb.user, OSK_FOURCC('S', 'P', 'E', 'L'), spell, &s, sizeof s) ||
@@ -6605,7 +6622,23 @@ void osk_q_player_ability(OskQuestSys *qs, u32 spell, int on) {
         return;
     const u32 n = qs->cb.form_list(qs->cb.user, OSK_FOURCC('S', 'P', 'E', 'L'), s.effects, 4, e, 8);
     for (u32 i = 0; i < n; i++)
-        if (!on || !(s.cond_mask >> i & 1u)) osk_quest_ability_effect(qs, e[4 * i], on);
+        if (!on || !(s.cond_mask >> i & 1u)) ability_effect(qs, actor, e[4 * i], on);
+    if (actor != OSK_PLAYER_REF) qs->looks[qs->nlooks++ % OSK_Q_LOOKS] = actor; /* (the game sees to his look and resistances) */
+}
+u32 osk_quest_looks_changed(OskQuestSys *qs) {
+    for (u32 i = 0; qs && qs->nlooks && i < OSK_Q_LOOKS; i++) {
+        const u32 ref = qs->looks[i];
+        qs->looks[i] = 0;
+        if (ref) return ref;
+    }
+    if (qs) qs->nlooks = 0;
+    return 0;
+}
+u32 osk_quest_added_spells(const OskQuestSys *qs, u32 ref, u32 *out, u32 cap) {
+    u32 n = 0, sp = 0;
+    for (u32 i = 0; qs && ref && i < qs->kv_cap && n < cap; i++)
+        if (qs->kv[i].kind && qs->kv[i].val && osk_q_kv_slot_ab(&qs->kv[i], KV_SPELL, ref, &sp)) out[n++] = sp;
+    return n;
 }
 static void fx_script_finish(OskQuestSys *qs, u32 slot) {
     if (!qs->fx_recent[slot].scripted) return;

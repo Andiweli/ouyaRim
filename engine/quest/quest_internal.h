@@ -482,6 +482,8 @@ struct OskQuestSys {
     struct { u32 ref, base, parent; f32 left; } xact[OSK_Q_XACT]; /* T-QUEST7: activations on their way to children */
     u32 nxact;
     struct { u32 caster, ref; } summons[OSK_Q_SUMMONS]; /* T-QUEST6: conjured actors (osk_quest_actor_cast) */
+#define OSK_Q_LOOKS 16u
+    u32 looks[OSK_Q_LOOKS], nlooks; /* who got or lost an ability by a script (osk_quest_looks_changed) */
     struct { u32 ref, base; } conjured[OSK_Q_SUMMONS]; /* those the game itself conjured, while they are there (osk_quest_conjured) */
     u32 summon_rr;
     struct { u32 ref; f32 hp; u8 stage, self; } breaks[OSK_Q_BREAK]; /* T-QUEST8: objects that break (DEST): row in the stage list */
@@ -697,7 +699,8 @@ s32 osk_q_faction_stat(const OskQuestSys *qs, u32 faction, u32 what); /* KV_CRIM
 int osk_q_item_row(const OskQuestSys *qs, u32 form, OskRecItem *out, u32 *fourcc); /* value, weight, keywords of any item */
 int osk_q_speech_state(const OskQuestSys *qs, u32 actor, u32 bit); /* 1 bribed, 2 intimidated: for one day */
 f32 osk_q_graph_variable(OskQuestSys *qs, u32 ref, const char *name, int kind); /* behaviour graph variable: 0 float, 1 int, 2 bool */
-void osk_q_player_ability(OskQuestSys *qs, u32 spell, int on);             /* AddSpell / RemoveSpell of an ability or disease: its effects' scripts */
+u32 osk_q_scripts_base(const OskQuestSys *qs, u32 ref);                    /* whose scripts run on it: its base's, or the template's */
+void osk_q_actor_ability(OskQuestSys *qs, u32 actor, u32 spell, int on);   /* AddSpell / RemoveSpell of an ability or disease: its effects' scripts */
 void osk_q_ability_start(OskQuestSys *qs, u32 actor, u32 mgef);              /* OnEffectStart of an effect it always has */
 int osk_q_same_side(OskQuestSys *qs, u32 a, u32 b);                        /* one fights for the other, or both for a third */
 int osk_q_hostile_to(OskQuestSys *qs, u32 a, u32 b);                        /* Actor.IsHostileToActor */

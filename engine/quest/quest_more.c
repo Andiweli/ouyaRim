@@ -871,11 +871,13 @@ u32 osk_quest_actor_visual_abilities(OskQuestSys *qs, u32 ref, u32 npc) {
     const OskRecNpc *n = npc ? osk_q_npc_part(qs, npc, OSK_TPL_SPELL_LIST) : NULL;
     if (!n && own) n = osk_q_npc_part(qs, own, OSK_TPL_SPELL_LIST);
     const u32 *sp = n ? osk_q_list(qs->t.npc, n->spells, 1) : NULL;
-    u32 shader = 0;
-    for (u32 i = 0; sp && i < n->spells.count; i++) {
+    const u32 nown = sp ? n->spells.count : 0;
+    u32 shader = 0, added[8];
+    const u32 nadd = osk_quest_added_spells(qs, ref, added, 8);
+    for (u32 i = 0; i < nown + nadd; i++) {
         OskRecSpel s;
         u32 e[4 * 8];
-        if (!qs->cb.form_row(qs->cb.user, OSK_FOURCC('S', 'P', 'E', 'L'), sp[i], &s, sizeof s) || s.type != OSK_SPEL_ABILITY) continue;
+        if (!qs->cb.form_row(qs->cb.user, OSK_FOURCC('S', 'P', 'E', 'L'), i < nown ? sp[i] : added[i - nown], &s, sizeof s) || s.type != OSK_SPEL_ABILITY) continue;
         const u32 ne = qs->cb.form_list(qs->cb.user, OSK_FOURCC('S', 'P', 'E', 'L'), s.effects, 4, e, 8);
         for (u32 k = 0; k < ne; k++) {
             OskRecMgef m;
@@ -883,7 +885,7 @@ u32 osk_quest_actor_visual_abilities(OskQuestSys *qs, u32 ref, u32 npc) {
                 m.conditions || !m.hit_shader)
                 continue;
             if (!shader) shader = m.hit_shader;
-            osk_q_ability_start(qs, ref, e[4 * k]);
+            if (i < nown) osk_q_ability_start(qs, ref, e[4 * k]); /* (AddSpell started the others') */
         }
     }
     return shader;
