@@ -1100,6 +1100,18 @@ static inline int sphere_in_frustum(const f32 (*frust)[4], int nplanes, const f3
 }
 
 /* One emitter step: births (up to s->allow), forces, deaths; with build: draw instances + bounds + fill estimate. */
+#define GRAND_HALF 48.f /* units: from this half size on a blended effect's sprites may grow past the usual cap */
+/* The pixels of a large sprite that lie on the screen (upright; its middle stands for its depth). */
+static f32 on_screen(const f32 p[3], f32 half, f32 proj_scale) {
+    const f32 d[3] = {p[0] - P.eye[0], p[1] - P.eye[1], p[2] - P.eye[2]};
+    f32 z = d[0] * P.ahead[0] + d[1] * P.ahead[1] + d[2] * P.ahead[2];
+    if (z < 0.f) z = -z; /* (which way the axis points does not matter: the caller culls) */
+    if (z < 8.f) z = 8.f;
+    const f32 k = proj_scale / z, x = (d[0] * P.right[0] + d[1] * P.right[1] + d[2] * P.right[2]) * k,
+              y = (d[0] * P.up[0] + d[1] * P.up[1] + d[2] * P.up[2]) * k, h = half * k, hh = 0.5f * P.cfg.viewport_h, hw = hh * (960.f / 544.f);
+    const f32 w = fminf(x + h, hw) - fmaxf(x - h, -hw), v = fminf(y + h, hh) - fmaxf(y - h, -hh);
+    return w > 0.f && v > 0.f ? w * v : 0.f;
+}
 static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scale, const f32 (*frust)[4], int nplanes) {
     const OskPsysEmitter *e = &P.em[s->emitter];
     s->births = s->deaths = 0;
@@ -1139,6 +1151,7 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
     /* a fire the player stands at is not cut down; a gameplay effect in the first-person hand (40 units from the eye) gets
      * a generous cap so billowing spell streams (Flames, Frostbite) stay rich without filling the whole screen */
     const f32 cap_px = s->additive && !s->fx ? 2.f * P.cfg.max_px : (s->fx ? 2.5f * P.cfg.max_px : P.cfg.max_px);
+    const int grand = s->fx && !s->additive; /* a fireball's flames, 150 units across, may fill the screen */
     f32 mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f}, maxh = 0.f, px = 0.f;
     const f32 screen = P.cfg.viewport_h * P.cfg.viewport_h * (960.f / 544.f);
     u32 ni = 0, seen = 0;
@@ -1207,9 +1220,11 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
             Inst *o = &s->inst[ni];
             f32 d[3] = {q->p[0] - cam[0], q->p[1] - cam[1], q->p[2] - cam[2]};
             f32 dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-            f32 hp = dist > 1.f ? half * proj_scale / dist : cap_px;
-            if (hp > cap_px) { half *= cap_px / hp; hp = cap_px; }
+            const f32 cap = grand && half > GRAND_HALF ? cap_px * fminf(half / GRAND_HALF, 3.f) : cap_px;
+            f32 hp = dist > 1.f ? half * proj_scale / dist : cap;
+            if (hp > cap) { half *= cap / hp; hp = cap; }
             f32 area = 4.f * hp * hp;
+            if (s->fx && hp > P.cfg.max_px) area = on_screen(q->p, half, proj_scale);
             px += area < screen ? area : screen;
             f32 c[4];
             color_at(e, t, c);
@@ -1368,11 +1383,11 @@ typedef struct Batch {
     u8 additive, fx;
     u8 whole; /* ribbons: pieces that join, so never made smaller */
 } Batch;
-/* issue #4: what gameplay effects (dragon breath, impacts, blood) may fill, past the ambient budget: they last seconds, the
- * game draws them whole, and a breath sprite near the camera alone is ~35k px (m3's ambient budget is 11.5k). ~120k px is
- * m1.s whole budget (~0.7-1.6 ms PREDICTED, BENCHMARK_RESULTS T-PARTICLES); 200k lets a spell in the hand and a breath show
- * together (their sprites keep the plain 96 px cap); beyond it they shrink, never thin out. */
-#define FX_BUDGET 350000.f
+/* issue #4: what gameplay effects (dragon breath, impacts, blood) may fill, past the ambient budget: they last seconds and the
+ * game draws them whole. Beyond it additive sprites get smaller; of blended ones (a fireball's flames) those the
+ * others hide the most are left out (fx_front). The app moves the budget with the GPU's headroom. */
+static f32 s_fx_budget = OSK_FX_BUDGET;
+void osk_particles_set_fx_budget(f32 px) { s_fx_budget = px; }
 static f32 s_fx_share = 1.f;
 void osk_particles_set_fx_share(f32 k) { s_fx_share = k; }
 
@@ -1406,6 +1421,64 @@ typedef struct DepthKey {
 static int depth_cmp(const void *a, const void *b) {
     f32 x = ((const DepthKey *)a)->d, y = ((const DepthKey *)b)->d;
     return x > y ? -1 : (x < y ? 1 : 0); /* far first */
+}
+
+/* Of a blended effect's sprites, back to front in `inst`, keeps those of which the most is to be seen, up to `room` pixels:
+ * the nearest few hide the rest of a fireball's 72 flames, which would each fill the screen. A coarse picture of what still
+ * shows through is filled from the front; a sprite is taken for a disc of half its opacity. Returns how many are left. */
+#define FRONT_W 20
+#define FRONT_H 12
+#define FRONT_MAX 512u
+static u32 fx_front(Inst *inst, u32 n, f32 room) {
+    f32 thru[FRONT_H][FRONT_W], seen[FRONT_MAX], area[FRONT_MAX];
+    if (n > FRONT_MAX) memmove(inst, inst + (n - FRONT_MAX), FRONT_MAX * sizeof *inst), n = FRONT_MAX;
+    for (u32 y = 0; y < FRONT_H; y++)
+        for (u32 x = 0; x < FRONT_W; x++) thru[y][x] = 1.f;
+    const f32 cell = P.cfg.viewport_h / (f32)FRONT_H, px = cell * P.cfg.viewport_h * (960.f / 544.f) / (f32)FRONT_W, inv = 1.f / cell;
+    f32 best = 0.f, all = 0.f;
+    for (u32 i = n; i-- > 0;) {
+        const Inst *o = &inst[i];
+        const f32 d[3] = {o->pos[0] - P.eye[0], o->pos[1] - P.eye[1], o->pos[2] - P.eye[2]};
+        const f32 dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]), k = P.scale / (dist > 8.f ? dist : 8.f) * inv;
+        const f32 x = 0.5f * FRONT_W + (d[0] * P.right[0] + d[1] * P.right[1] + d[2] * P.right[2]) * k,
+                  y = 0.5f * FRONT_H + (d[0] * P.up[0] + d[1] * P.up[1] + d[2] * P.up[2]) * k, h = o->half * k > 0.5f ? o->half * k : 0.5f;
+        const f32 a = 0.5f * (f32)o->col[3] * (1.f / 255.f);
+        int x0 = (int)(x - h), x1 = (int)(x + h) + 1, y0 = (int)(y - h), y1 = (int)(y + h) + 1;
+        x0 = x0 < 0 ? 0 : x0, y0 = y0 < 0 ? 0 : y0, x1 = x1 > FRONT_W ? FRONT_W : x1, y1 = y1 > FRONT_H ? FRONT_H : y1;
+        f32 sum = 0.f;
+        u32 cells = 0;
+        for (int cy = y0; cy < y1; cy++)
+            for (int cx = x0; cx < x1; cx++) {
+                const f32 dx = (f32)cx + 0.5f - x, dy = (f32)cy + 0.5f - y;
+                cells++;
+                if (dx * dx + dy * dy > h * h) continue;
+                sum += thru[cy][cx] * a;
+                thru[cy][cx] *= 1.f - a;
+            }
+        area[i] = (f32)cells * px;
+        if (4.f * o->half * o->half * k * k * cell * cell < area[i]) area[i] = 4.f * o->half * o->half * k * k * cell * cell;
+        seen[i] = cells ? sum / sqrtf((f32)cells) : 0.f; /* between what it shows and that for each pixel: a few large ones before many small ones */
+        all += area[i];
+        if (seen[i] > best) best = seen[i];
+    }
+    if (all <= room) return n;
+    f32 lo = 0.f, hi = best; /* the least worth that still fits */
+    for (int step = 0; step < 10; step++) {
+        const f32 mid = 0.5f * (lo + hi);
+        f32 sum = 0.f;
+        for (u32 i = 0; i < n; i++) if (seen[i] >= mid) sum += area[i];
+        if (sum > room) lo = mid;
+        else hi = mid;
+    }
+    u32 m = 0;
+    for (u32 i = 0; i < n; i++) {
+        if (seen[i] < hi) continue;
+        inst[m] = inst[i];
+        const f32 k = hi > 0.f ? (seen[i] / hi - 1.f) * 4.f : 1.f; /* those about to go fade */
+        if (k < 1.f) inst[m].col[3] = (u8)((f32)inst[m].col[3] * (0.3f + 0.7f * k));
+        m++;
+    }
+    return m;
 }
 
 static u64 sort_key(f32 dist, const OskFrameView *v) {
@@ -1766,7 +1839,7 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
     u32 nb0 = nb; /* the ambient batches; gameplay effects' after them (slot_key_cmp) */
     f32 fx_px = 0.f, fx_fit = 1.f;
     while (nb0 && bt[nb0 - 1].fx) fx_px += bt[--nb0].est_px;
-    if (fx_px > FX_BUDGET * s_fx_share) fx_fit = sqrtf(FX_BUDGET * s_fx_share / fx_px);
+    if (fx_px > s_fx_budget * s_fx_share) fx_fit = sqrtf(s_fx_budget * s_fx_share / fx_px);
     if (budget > 0.f && nb0) {
         MatCost *mc = (MatCost *)osk_frame_alloc(nb * sizeof(MatCost), 8);
         if (!mc) return 0;
@@ -1811,7 +1884,10 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
         Batch *b = &bt[bi];
         f32 shrink = 1.f;
         if (b->whole) shrink = 1.f;
-        else if (b->fx) shrink = fx_fit;
+        else if (b->fx) {
+            shrink = b->additive ? fx_fit : 1.f; /* (blended: fx_front) */
+            b->est_px *= fx_fit * fx_fit;
+        }
         else if (budget > 0.f) {
             const f32 scale = P.mm[b->material].scale;
             shrink = fit[b->additive != 0] * (b->additive ? scale : 1.f);
@@ -1870,6 +1946,7 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
             }
             if (m > 1u) qsort(dk, m, sizeof *dk, depth_cmp);
             for (u32 q = 0; q < m; q++) inst[q] = *src[dk[q].i];
+            if (b->fx && fx_fit < 1.f) m = fx_front(inst, m, b->est_px);
         }
         if (shrink < 1.f)
             for (u32 q = 0; q < m; q++) inst[q].half *= shrink;

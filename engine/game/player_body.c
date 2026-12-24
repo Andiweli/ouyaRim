@@ -2380,6 +2380,42 @@ int osk_body_node_xform(u32 node, f32 out[12]) {
     return b >= 0;
 }
 
+/* A point on the body that was drawn last, straight out of a limb, each limb as often as it is long; through his own eyes, whose
+ * body has no ragdoll, somewhere between any bone and its parent (a third of the bones are the fingers'). */
+int osk_body_emit_point(u32 *rng, f32 pos[3], f32 out[3]) {
+    BRig *r = (BRig *)BH.rig;
+    if (!r || !r->ok || !r->model_valid) return 0;
+    f32 u[5], x[3], k[3], l = 0.f, dot = 0.f;
+    for (int i = 0; i < 5; i++) *rng = *rng * 1664525u + 1013904223u, u[i] = (f32)(*rng >> 8) * (1.f / 16777216.f);
+    OskShadowCap at = {{0.f, 0.f, 0.f}, {0.f, 0.f, 0.f}, 0.f};
+    if (r == &B.r1) {
+        const u32 b = (u32)(u[0] * (f32)r->skel.bone_count) % r->skel.bone_count;
+        const s32 up = r->skel.parent[b];
+        const f32 *m = r->model[b], *q = up >= 0 ? r->model[up] : m, a[3] = {m[3], m[7], m[11]}, e[3] = {q[3], q[7], q[11]};
+        mat34_point(r->world, a, at.a), mat34_point(r->world, e, at.b);
+    } else {
+        OskShadowCap c[OSK_SHADOW_RIG_MAX];
+        const u32 n = osk_shadow_rig_caps(&r->shadow, &r->skel, (const f32(*)[12])r->model, r->world, 0, c, OSK_SHADOW_RIG_MAX);
+        f32 much[OSK_SHADOW_RIG_MAX], all = 0.f;
+        for (u32 i = 0; i < n; i++) {
+            const f32 d[3] = {c[i].b[0] - c[i].a[0], c[i].b[1] - c[i].a[1], c[i].b[2] - c[i].a[2]};
+            all += much[i] = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) + c[i].r;
+        }
+        u32 w = 0;
+        for (f32 t = all * u[0]; w + 1u < n && t >= much[w]; w++) t -= much[w];
+        if (w >= n) return 0;
+        at = c[w];
+    }
+    for (int i = 0; i < 3; i++) x[i] = at.b[i] - at.a[i], l += x[i] * x[i];
+    if (l < 1e-4f) x[0] = x[1] = 0.f, x[2] = l = 1.f;
+    for (int i = 0; i < 3; i++) k[i] = u[2 + i] * 2.f - 1.f, dot += k[i] * x[i];
+    f32 e = 0.f;
+    for (int i = 0; i < 3; i++) out[i] = k[i] - x[i] * dot / l, e += out[i] * out[i];
+    e = e > 1e-6f ? 1.f / sqrtf(e) : 0.f;
+    for (int i = 0; i < 3; i++) out[i] *= e, pos[i] = at.a[i] + (at.b[i] - at.a[i]) * u[1] + out[i] * at.r;
+    return 1;
+}
+
 static void body_hands_update(const BRig *r) {
     BH.rig = r;
     BH.ok[0] = BH.ok[1] = BH.arrow_ok = BH.fx_ok = 0;

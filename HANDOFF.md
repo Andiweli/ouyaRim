@@ -1943,3 +1943,10 @@ the same spot.
   greatsword have their own clips now, at the first draw too); left hand: Shd_Equip_1HMOut, WeapSoloEquip; spells: MRh_and_MLh_ForceEquip in that arm alone;
   conjured weapons: 1HM_BoundSwordEquip, Bow_BoundBowEquip. **Player format 8: reconvert `player`** (without it the plain one-handed draw plays).
 - Tests: scenario 24 `OSK_INGAME_ONLY=storm`, scenario 13 "taken out".
+- **Explosions close by** (`fx_front`, particles.c): too many pixels for the budget (`OSK_FX_BUDGET`, moved by how late the graphics chip is) used to shrink
+  every sprite: a fireball was a few specks. Blended ones now keep their size and those the others hide the most are left out. A projectile that comes and
+  strikes within one frame has its explosion (`OskMagicProjectile.serial`), the player's own bolts too (`bolt_strikes`).
+- **Fire on somebody** (EFSH particles with INVDESTALPHA, 16 shaders): the original's picture has an alpha of 0, so they add light; they were dark squares.
+  The player's come off his limbs, through his own eyes from the bones of the arms (`osk_body_emit_point`), never with the hands down.
+- Console: `pms FORM [seconds]`, `sms FORM`. Script step `pace` names each slow frame and what it waited for.
+- Speed: a fireball at one's feet in the densest grass 45 to 55 fps for a second or two (the screen's blur and the flames), a dragon's breath into the face 42 to 60.

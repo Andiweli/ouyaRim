@@ -219,6 +219,12 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
                 last = now, dsum += (double)ms, dmax = ms > dmax ? ms : dmax, slow += ms > 18.f, frames++;
                 if (g > 0.f) gsum += (double)g, gmax = g > gmax ? g : gmax, samples++;
                 if (osk_gfx_stats()->draw_calls > draws) draws = osk_gfx_stats()->draw_calls;
+                if (ms > 18.f && osk_gfx_extra_stats()) { /* what the frame waited for */
+                    const OskGfxExtraStats *x = osk_gfx_extra_stats();
+                    printf("script: SLOW %.2f s: %.1f ms, own work %.1f, waits %u + %u us, draws %u (%u with lamps, %u lamps), stalls %u us, late %d us, programs %u\n", (double)SC.waited, (double)ms,
+                           (double)osk_prof_last_cpu_ms(), (unsigned)x->wait_begin_us, (unsigned)x->wait_end_us, (unsigned)osk_gfx_stats()->draw_calls, (unsigned)x->pl_draws, (unsigned)x->point_lights,
+                           (unsigned)x->stall_us, (int)x->flip_late_us, (unsigned)x->programs_created);
+                }
                 if (SC.waited - from >= 1.f) {
                     printf("script: PACE %4.1f s: %u frames, %.2f ms, worst %.1f, %u over 18; gpu %.2f, worst %.2f (%u); %u draws; %u shader particles, room %.2f\n", (double)SC.waited, (unsigned)frames, dsum / frames, (double)dmax, (unsigned)slow,
                            gsum / (samples ? samples : 1u), (double)gmax, (unsigned)samples, (unsigned)draws,

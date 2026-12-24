@@ -2153,7 +2153,8 @@ static struct {
     f32 hit_t[OSK_MAGIC_HANDS], hand_scale[OSK_MAGIC_HANDS];
     OskArtId proj[OSK_MAGIC_MAX_PROJ];
     const OskMagicSpell *proj_spell[OSK_MAGIC_MAX_PROJ];
-    f32 proj_age[OSK_MAGIC_MAX_PROJ];
+    u32 proj_serial[OSK_MAGIC_MAX_PROJ];
+    u8 proj_live[OSK_MAGIC_MAX_PROJ];
     OskArtId hazard[OSK_MAGIC_MAX_HAZARDS];
     u8 hazard_any;
     OskArtId rune[OSK_MAGIC_MAX_RUNES];
@@ -2229,6 +2230,16 @@ static void art_hazards(OskMagic *m) {
         h->art = MA.hazard[i] != 0;
     }
     MA.hazard_any = any;
+}
+/* The end of an instantaneous bolt: its explosion with what that does to the screen, the sparks, the mark it leaves, loose things. */
+static void bolt_strikes(const OskMagicSpell *s, const f32 origin[3], const f32 dir[3], f32 len, u8 struck) {
+    f32 at[3];
+    for (int j = 0; j < 3; j++) at[j] = origin[j] + dir[j] * len;
+    if (M.on_explosion) M.on_explosion(s->expl, at);
+    if (osk_art_has(s->art_expl)) art_burst(s->art_expl, at, dir, 0.6f, &kArtBurst);
+    art_burst(s->art_impact, at, dir, 0.4f, &kArtImpact);
+    if (struck == 3 && M.on_mark) M.on_mark(&s->mark, at, dir, 0, NULL);
+    app_phys_hit(at, (const f32[3]){dir[0] * 225.f, dir[1] * 225.f, dir[2] * 225.f}, 28.f);
 }
 static void art_frame(const OskMagic *m, int ready, const f32 feet[3], const f32 aim_dir[3], f32 dt) {
     /* Converged dual cast (Aimed Conc, Aimed FF, Self FF): both hands merge into one supercharged focal point.
@@ -2371,6 +2382,10 @@ static void art_frame(const OskMagic *m, int ready, const f32 feet[3], const f32
             art_burst(s->art_impact, p, sd, 0.3f, &kArtImpact);
             if (!c->last_target && M.on_mark) M.on_mark(&s->mark, p, sd, 0, NULL);
         }
+        if (c->bolt) { /* a bolt let go: where it struck */
+            if (c->bolt_struck && c->bolt->art & OSK_MAGIC_ART_ON) bolt_strikes(c->bolt, c->beam_flash_origin, c->beam_flash_dir, c->beam_flash_len, c->bolt_struck);
+            M.m.hand[h].bolt = NULL;
+        }
         MA.prev_state[h] = c->state;
         MA.prev_fired[h] = m->hand[c->dual ? 0 : h].fired;
     }
@@ -2398,10 +2413,11 @@ static void art_frame(const OskMagic *m, int ready, const f32 feet[3], const f32
     for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++) {
         const OskMagicProjectile *p = &m->proj[i];
         const int on = p->live && p->spell && (p->spell->art & OSK_MAGIC_ART_ON) && !((p->def ? p->def : &p->spell->proj)->proximity > 0.f); /* (a rune shows where it lands) */
-        if (MA.proj[i] && (!p->live || p->spell != MA.proj_spell[i] || p->age < MA.proj_age[i])) { /* it ended */
-            art_release(&MA.proj[i]);
-            const OskMagicSpell *e = MA.proj_spell[i];
-            if (!p->live && p->struck && e) {
+        const int another = p->serial != MA.proj_serial[i];
+        if (MA.proj[i] && (!p->live || another)) art_release(&MA.proj[i]);
+        if (!p->live && (another || MA.proj_live[i])) { /* it ended, or came and ended since the last frame (point-blank) */
+            const OskMagicSpell *e = p->spell;
+            if (p->struck && e && (e->art & OSK_MAGIC_ART_ON) && osk_art_has(e->art_proj) && !((p->def ? p->def : &e->proj)->proximity > 0.f)) {
                 if (M.on_explosion) M.on_explosion(e->expl, p->pos);
                 if (osk_art_has(e->art_expl)) art_burst(e->art_expl, p->pos, p->dir, 0.6f, &kArtBurst);
                 else art_burst(e->art_impact, p->pos, p->dir, 0.4f, &kArtImpact);
@@ -2415,7 +2431,7 @@ static void art_frame(const OskMagic *m, int ready, const f32 feet[3], const f32
             art_hold(&MA.proj[i], &MA.proj_spell[i], p->spell,
                      p->dual && p->spell->art_proj_dual ? p->spell->art_proj_dual : p->spell->art_proj, w);
         }
-        MA.proj_age[i] = p->live ? p->age : 0.f;
+        MA.proj_serial[i] = p->serial, MA.proj_live[i] = p->live;
     }
 }
 
@@ -2881,13 +2897,7 @@ static void npc_art_frame(f32 dt) {
         if (!s) continue;
         M.m.npc_flash[i].spell = NULL;
         if (!M.m.npc_flash[i].struck) continue;
-        f32 at[3];
-        const f32 *d = M.m.npc_flash[i].dir;
-        for (int j = 0; j < 3; j++) at[j] = M.m.npc_flash[i].origin[j] + d[j] * M.m.npc_flash[i].len;
-        if (M.on_explosion) M.on_explosion(s->expl, at);
-        if (osk_art_has(s->art_expl)) art_burst(s->art_expl, at, d, 0.6f, &kArtBurst);
-        art_burst(s->art_impact, at, d, 0.4f, &kArtImpact);
-        if (M.m.npc_flash[i].struck == 3 && M.on_mark) M.on_mark(&s->mark, at, d, 0, NULL);
+        bolt_strikes(s, M.m.npc_flash[i].origin, M.m.npc_flash[i].dir, M.m.npc_flash[i].len, M.m.npc_flash[i].struck);
     }
     for (u32 k = 0; k < OSK_MAGIC_MAX_NPC; k++) {
         if (!s_nart[k].ref || s_nart[k].seen) continue;
@@ -3160,10 +3170,12 @@ void app_magic_post_body(const AppMagicFrame *f, OskFrameView *view, OskDrawList
     { /* loose things: a shout's wave throws what its front passes, a bolt knocks what it strikes, a blast scatters */
         static f32 travel[OSK_MAGIC_MAX_PROJ];
         static u8 live[OSK_MAGIC_MAX_PROJ];
+        static u32 seen[OSK_MAGIC_MAX_PROJ];
         for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++) {
             const OskMagicProjectile *p = &M.m.proj[i];
-            if (p->live && !live[i]) travel[i] = 0.f;
-            if ((p->live || live[i]) && p->spell) {
+            const int here = live[i] || p->serial != seen[i]; /* (also one that came and struck since the last frame) */
+            if (p->serial != seen[i]) travel[i] = 0.f, seen[i] = p->serial;
+            if ((p->live || here) && p->spell) {
                 const OskMagicSpell *s = p->spell;
                 f32 push = 0.f; /* loose things: the stagger's magnitude * the projectile's force * 8 [ASSUMED] */
                 for (u32 e = 0; e < s->effect_count; e++)
@@ -3172,7 +3184,7 @@ void app_magic_post_body(const AppMagicFrame *f, OskFrameView *view, OskDrawList
                 if (p->kind == 1 && push > 0.f) {
                     const f32 half = (s->proj.cone_spread > 0.f ? s->proj.cone_spread : 15.f) * 0.0174533f;
                     app_phys_wave(p->origin, p->dir, travel[i], p->travelled, half, push * 2.5f, push * 0.6f);
-                } else if (p->kind == 0 && !p->live && live[i] && p->struck) {
+                } else if (p->kind == 0 && !p->live && p->struck) {
                     const f32 sp = s->proj.speed > 0.f ? s->proj.speed : 1500.f;
                     int area = 0;
                     for (u32 e = 0; e < s->effect_count; e++) area |= s->effects[e].area > 0u;

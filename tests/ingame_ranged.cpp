@@ -454,6 +454,7 @@ void ig_ranged(const std::string &data) {
         const u32 b = target(hd, 350.f, 500.f);
         IG_CHECK(b != 0, "a bandit for the scroll in the %s hand", hand);
         if (!b) continue;
+        ig_console("tai"); // (he runs off to fight somebody else)
         ready(true);
         aim_at(b, 30);
         for (int k = 1; k >= 0; k--) {
@@ -468,6 +469,7 @@ void ig_ranged(const std::string &data) {
             IG_CHECK(held() == (k ? BOLT : 0u), "the %s hand holds %s", hand, k ? "the next one" : "none");
             IG_CHECK(app_magic_held(left ? 0 : 1) == (k ? 0u : FLAMES), "%s", k ? "not yet its spell from before" : "but its spell from before again");
         }
+        ig_console("tai");
         const f32 h1 = ig_health(b);
         ig_idle(30);
         IG_CHECK(ig_health(b) >= h1 - 1.f, "after the last one nothing is cast");

@@ -2340,6 +2340,7 @@ const OskEffPal *osk_app_effect_palettes(u32 *count) {
  * ux0:data/opensk/particles.txt; host env OSK_PARTICLES wins): 0 = off, 1 = on (profile budget), N > 1 = on with a fill
  * budget of N estimated pixels per frame. No file = on when particles.osk is mounted. */
 static void *s_ptc_payload;
+static OskPtcBudget s_fx_room; /* the same for the effects of spells, breaths and explosions */
 static OskPtcBudget s_ptc_budget; /* the fill budget follows the GPU's headroom (fx/ptc_budget.h; off unless ptc_px_max) */
 
 static s32 particles_switch(void) {
@@ -2396,6 +2397,8 @@ static void particles_init_from_pak(void) {
     pc.fill_budget_px = A.quality.ptc_px;
     pc.birth_scale = A.quality.ptc_birth;
     if (sw > 1) pc.fill_budget_px = (f32)sw;
+    osk_ptc_budget_init(&s_fx_room, OSK_FX_BUDGET_LEAST, OSK_FX_BUDGET);
+    s_fx_room.px = OSK_FX_BUDGET;
     osk_ptc_budget_init(&s_ptc_budget, pc.fill_budget_px, sw > 1 || pc.fill_budget_px <= 0.f ? 0.f : A.quality.ptc_px_max);
     if (osk_particles_init(&pc, s_ptc_payload, e->size) != OSK_OK) {
         OSK_LOGW("app: particles disabled (invalid payload or no memory)");
@@ -16666,6 +16669,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     }
 #endif
 #ifdef __vita__
+    osk_particles_set_fx_budget(osk_ptc_budget_update(&s_fx_room, osk_gfx_extra_stats() ? osk_gfx_extra_stats()->flip_late_us : -1));
     osk_body_emit_late(osk_gfx_extra_stats() ? osk_gfx_extra_stats()->flip_late_us : -1);
 #endif
     osk_particles_set_fx_share(osk_body_emit_room());
@@ -18000,6 +18004,15 @@ static int con_command(void *u, const char *cmd, u32 ref, int argc, const char *
         return 1;
     }
     if (!strcmp(cmd, "removespell")) return con_spell(ref, form, 0);
+    if (!strcmp(cmd, "pms")) {
+        if (!osk_rec_efsh(form)) return 0;
+        worn_want(con_is_player(ref) ? 0x14u : ref, form, OSK_LAYER_BODY, argc > 1 ? (f32)atof(argv[1]) : 1e9f, 0.f);
+        return 1;
+    }
+    if (!strcmp(cmd, "sms")) {
+        worn_stop(con_is_player(ref) ? 0x14u : ref, form);
+        return 1;
+    }
     if (!strcmp(cmd, "imod") || !strcmp(cmd, "rimod")) {
         osk_imod_op(*cmd == 'r' ? OSK_IMOD_REMOVE : OSK_IMOD_APPLY, form, 0, 1.f);
         return 1;

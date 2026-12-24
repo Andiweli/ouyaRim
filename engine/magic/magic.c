@@ -1827,7 +1827,7 @@ static OskMagicProjectile *spawn_projectile_ex(OskMagic *m, const OskMagicSpell 
     p->range = pd->range > 0.f ? pd->range : 4096.f;
     if (s->delivery == OSK_DELIVERY_TARGET_LOCATION) p->range = location_range(m, s, p->range);
     if (!wave && p->range > 6000.f && s->delivery != OSK_DELIVERY_TARGET_LOCATION) p->range = 6000.f; /* slice budget: missiles live <= 6000 units */
-    m->st.projectiles_fired++;
+    p->serial = ++m->st.projectiles_fired;
     play(m, pd->sound, o, 0);
     return p;
 }
@@ -1893,6 +1893,7 @@ static void cast_release_ex(OskMagic *m, OskMagicCaster *c, const OskMagicFrameI
         if (t & OSK_PROJ_BEAM) { /* Lightning Bolt / Chain Lightning: the bolt stays in sight and pales */
             c->beam_flash_t = c->beam_flash_s = osk_magic_flash_s(s);
             c->beam_flash_len = d > 1.f ? d : range;
+            c->bolt = s, c->bolt_struck = i >= 0 ? 1 : i == -2 ? 3 : 0;
             c->beam_flash_dual = (u8)(dual != 0);
             memcpy(c->beam_flash_origin, origin, sizeof c->beam_flash_origin);
             memcpy(c->beam_flash_dir, dir, sizeof c->beam_flash_dir);

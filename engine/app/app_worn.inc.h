@@ -14,8 +14,7 @@ typedef struct Worn {
 static struct { Worn e[WORN_MAX]; u32 live; f32 look_in; u32 drawn; } s_worn;
 
 #define WORN_VEILED OSK_LAYER_KINDS /* a see-through body: its colour is in it already (osk_actors_set_glow), here only the particles */
-/* Where a particle of somebody's shader comes from: a weapon's along its blade, a body's from the hide. The player's body: seen
- * through his eyes from the hands, else all of him. */
+/* Where a particle of somebody's shader comes from: a weapon's along its blade, a body's from the hide. */
 static int worn_point(u32 ref, u32 on, u32 *rng, f32 pos[3], f32 out[3]) {
     if (on == OSK_LAYER_WEAPON || on == OSK_LAYER_OFFHAND) {
         static u32 node[2];
@@ -29,17 +28,9 @@ static int worn_point(u32 ref, u32 on, u32 *rng, f32 pos[3], f32 out[3]) {
         return 1;
     }
     if (ref != 0x14u) return osk_actors_emit_point(ref, rng, pos, out);
-    f32 r[4];
-    for (int i = 0; i < 4; i++) *rng = *rng * 1664525u + 1013904223u, r[i] = (f32)(*rng >> 8) / 16777216.f;
-    const f32 a = r[0] * 6.2831853f;
-    out[0] = cosf(a), out[1] = sinf(a), out[2] = 0.f;
-    if (A.camera.mode == OSK_CAMERA_FIRST && osk_body_hand_pos(r[1] < 0.5f, pos)) {
-        for (int k = 0; k < 3; k++) pos[k] += (r[2] * 2.f - 1.f) * 8.f * (k == 2 ? 1.f : out[k]);
-        return 1;
-    }
-    memcpy(pos, A.player.pos, 12);
-    pos[2] += 10.f + 110.f * r[1];
-    return 1;
+    f32 hand[3];
+    if (A.camera.mode == OSK_CAMERA_FIRST && !osk_body_hand_pos(0, hand) && !osk_body_hand_pos(1, hand)) return 0; /* hands down: there is no body to see */
+    return osk_body_emit_point(rng, pos, out);
 }
 static void worn_free(Worn *w) {
     if (w->emit) osk_body_emit_stop(w->emit);
@@ -78,6 +69,9 @@ static void worn_want(u32 ref, u32 efsh, u32 on, f32 hold, f32 ago) { /* ago: ho
     if (gives) osk_body_emit_set_point_fn(worn_point), slot->emit = osk_body_emit_start(ref, on, r, ago > 0.6f ? ago : 0.f);
     s_worn.live++;
     OSK_LOGI("app: %08x wears shader %08x (%s)", (unsigned)ref, (unsigned)efsh, on == OSK_LAYER_BODY ? "body" : on == WORN_VEILED ? "see-through" : "weapon");
+}
+static void worn_stop(u32 ref, u32 efsh) { /* (console: sms) */
+    for (u32 i = 0; i < WORN_MAX; i++) if (s_worn.e[i].efsh == efsh && s_worn.e[i].ref == ref) s_worn.e[i].hold = 0.f;
 }
 /* The layers over somebody (`kind` of him) this frame: in frame memory, the renderer reads them later. */
 static u32 worn_looks(u32 ref, int kind, f32 feet, f32 height, const OskMembrane **out, u32 cap) {
