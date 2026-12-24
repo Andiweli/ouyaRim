@@ -1896,6 +1896,7 @@ the same spot.
   picture (480x272), blurred, laid over it before the fades and the HUD; only while one plays, 60 fps with all of them on. Radial blur by
   the original's ISRadialBlur: d = centre - uv, L = |d|, f = s*(1 - 1/(1 + up*max(L - start, 0))) - s*(1 - 1/(1 + down*max(L - down_start, 0))), five taps
   along d*f/2. Blur: towards a Gaussian of 1.5 pixels by the record's amount. Double vision: two pictures side by side.
+  The taps are worked out at a grid of 25x15 points (`post_copy_v.cg`), not for each pixel.
 - Several at once as in 0xc9fc70: blur and double vision the strongest, the strongest radial blur with its own ramps and centre.
 - **The program plays some by itself** (`engine/app/app_flash.inc.h`, all rules read in TESV.exe): GetHit (00000162, strength fGetHitPainMult 1.5) at every
   blow, about where the attacker is on the screen, and for a fall, drowning, a harmful effect at most every 1.5 s (fPainDelay); the costliest effect's
@@ -2015,7 +2016,13 @@ the same spot.
   the last enemy before him). `cb_npc_begins` asks `kf_wants` before an ordinary blow; the attacker plays the player's clips, the player the `2_` ones (he steps to his place within 0.2 s), the camera
   stands by the attacker. At KillActor the blow lands as every other one, the body goes limp, and after the clip the death's camera follows. Whoever kills the attacker meanwhile frees the player.
   The player's head stays on (no Savage Strike / Devastating Blow for them). Never while immortal, blocking a power attack, riding, sitting, swimming, in a brawl or as a werewolf.
-- Not made: creatures' moves on the player, moves of others on each other, the 1st-person camera of 35% of them (these take another path), werewolf and dragon moves, the arrow camera.
+- **Dragons** (kind KM_DRAGON, the race DragonRace only): five moves with one-handed blades, axes, greatswords and battle axes: up onto the head, or past it. The game's own choice (axe 50/50, blade half the short
+  stab), the path by the clip's length (over 15 s long, under 8 s short) and the free side; cameras dragonkillcam*. Only on a dragon that lies or stands on the ground (`osk_actors_can_pair`), within +-35 units of
+  height. `strike` for a dragon brings it down first. Scenario 30, and dv2 on the Vita.
+- **Beside a dead dragon** (it burns, its soul goes into the player: 27 s): 60 fps through the fire; 52 to 57 for the 8 s in which the soul streams over (it was 45 to 50, the flames cut to a quarter): the bones' glow is
+  13,000 triangles once more, the streams and the blur the rest. Blurs under 0.12 are not drawn (they cannot be seen and cost 5 ms); the ribbons keep how they lie, leave out points on a straight way and are made
+  on three cores; a layer that is only an edge has a program of its own (`membrane_rim*`).
+- No creature has a move on the player in the game's files. Not made: moves of others on each other, the 1st-person camera of 35% of them (these take another path), werewolf moves, the arrow camera.
 - Found on the way: a talk now ends when the speaker dies or attacks the player (it stayed open and held the controls); a severed head keeps its eyes, brows and hairline (look_sub 3, not 2).
 - The player's own death (`dc_*` in the same file; 2026-12-24), measured in the original: the view leaves his eyes at once for one of the cameras playerdeathcam01..03 (15% the third; else more than
   250 units free ahead: the first; behind: the second; else the third), placed where his chest was, turned by his heading, looking at his chest as it falls. The body is a ragdoll from the first moment

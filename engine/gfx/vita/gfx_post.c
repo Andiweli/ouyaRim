@@ -14,7 +14,16 @@ static struct {
     SceGxmColorSurface surf;
     SceGxmTexture tex;
     int prog, mix, failed, blood;
+    GfxMem grid;                     /* points over the screen, then their triangles */
 } P;
+/* The taps and how much of the copy is seen are worked out at these points, not for each pixel: the blurs change smoothly. */
+#define GRID_X 24
+#define GRID_Y 14
+#define GRID_POINTS ((GRID_X + 1) * (GRID_Y + 1))
+#define GRID_IDX (GRID_X * GRID_Y * 6)
+/* What is less than this cannot be seen, and even then all of it costs 5 ms: a dragon's soul on its way asks for a blur of 0.01 to 0.1 for 13 seconds. */
+#define POST_BLUR_MIN 0.12f
+#define POST_RADIAL_MIN 0.5f /* pixels from one tap to the next in the corner farthest from its middle */
 static struct {
     SceGxmRenderTarget *rt;
     GfxMem mem;
@@ -33,7 +42,9 @@ void osk_gfx_post(const OskPostFx *fx) {
 
 int gfx_post_wanted(void) {
     const OskPostFx *f = &g_gfx.post;
-    return !P.failed && g_gfx.fade < 1.0f && ((f->strength > 1e-3f && f->up > 1e-3f) || f->blur > 0.01f || f->twice > 1e-4f);
+    const f32 x = 0.5f + fabsf(f->center[0] - 0.5f), y = 0.5f + fabsf(f->center[1] - 0.5f), far = sqrtf(x * x + y * y) - f->start;
+    const f32 ramp = far > 0.0f ? f->up * far : 0.0f, px = 0.5f * f->strength * ramp / (1.0f + ramp) * (f32)GFX_W;
+    return !P.failed && g_gfx.fade < 1.0f && (px >= POST_RADIAL_MIN || f->blur >= POST_BLUR_MIN || f->twice > 1e-4f);
 }
 
 /* A picture of its own to draw into and then read. */
@@ -63,17 +74,29 @@ static int target(SceGxmRenderTarget **rt, GfxMem *mem, SceGxmColorSurface *surf
 void gfx_post_init(void) {
     P.failed = 1;
     P.blood = gfx_program_get("blood_v", "blood_f", GFX_VL_TEXT, GFX_BLEND_MUL);
-    P.prog = gfx_program_get("post_v", "post_f", GFX_VL_CLEAR, GFX_BLEND_NONE);
+    P.prog = gfx_program_get("post_copy_v", "post_f", GFX_VL_CLEAR, GFX_BLEND_NONE);
     P.mix = gfx_program_get("post_v", "post_mix_f", GFX_VL_CLEAR, GFX_BLEND_ALPHA);
     G.prog = gfx_program_get("glow_v", "glow_f", GFX_VL_TEXT, GFX_BLEND_ADD);
     if (G.prog >= 0 && !target(&G.rt, &G.mem, &G.surf, &G.tex, GLOW_W, GLOW_H)) G.prog = -1;
     if (P.prog < 0 || P.mix < 0 || !target(&P.rt, &P.mem, &P.surf, &P.tex, POST_W, POST_H)) return;
+    if (gfx_mem_alloc(GRID_POINTS * 8u + GRID_IDX * 2u, 16, GFX_POOL_MAIN, &P.grid) < 0) return;
+    f32 *v = (f32 *)P.grid.ptr;
+    u16 *idx = (u16 *)(v + GRID_POINTS * 2);
+    for (u32 y = 0; y <= GRID_Y; y++)
+        for (u32 x = 0; x <= GRID_X; x++) *v++ = 2.0f * (f32)x / GRID_X - 1.0f, *v++ = 2.0f * (f32)y / GRID_Y - 1.0f;
+    for (u32 y = 0; y < GRID_Y; y++)
+        for (u32 x = 0; x < GRID_X; x++) {
+            const u32 a = y * (GRID_X + 1) + x, b = a + GRID_X + 1;
+            const u32 q[6] = {a, a + 1, b, b, a + 1, b + 1};
+            for (int i = 0; i < 6; i++) *idx++ = (u16)q[i];
+        }
     P.failed = 0;
 }
 
 void gfx_post_shutdown(void) {
     if (P.rt) sceGxmDestroyRenderTarget(P.rt);
     if (P.mem.ptr) gfx_mem_free_now(&P.mem);
+    if (P.grid.ptr) gfx_mem_free_now(&P.grid);
     memset(&P, 0, sizeof P);
     if (G.rt) sceGxmDestroyRenderTarget(G.rt);
     if (G.mem.ptr) gfx_mem_free_now(&G.mem);
@@ -161,8 +184,8 @@ static void screen(int prog, const SceGxmTexture *src) {
                        spread / GFX_W, spread / GFX_H, 1.0f - blur, 2.0f * GFX_W / 2.5f};
     memcpy((f32 *)vb + p->model.offset, m, sizeof m);
     sceGxmSetFragmentTexture(ctx, 0, src);
-    sceGxmSetVertexStream(ctx, 0, g_gfx.clear_tri);
-    sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, (const u16 *)g_gfx.clear_tri + 12, 3);
+    sceGxmSetVertexStream(ctx, 0, P.grid.ptr);
+    sceGxmDraw(ctx, GFX_TRIS, SCE_GXM_INDEX_FORMAT_U16, (const u8 *)P.grid.ptr + GRID_POINTS * 8u, GRID_IDX);
 }
 
 /* Between the world's scene and the HUD's (osk_gfx_end_frame): no scene is open. */

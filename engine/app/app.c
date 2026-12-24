@@ -17656,7 +17656,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
                          (double)A.env_state.grade_avg_luma);
         }
         if (DR.interior) osk_env_set_room(&A.env, osk_world_room_at(F->view.cam_pos));
-        if (g_osk_app_leave_out & OSK_LEAVE_IMOD) memset(&s_imod, 0, sizeof s_imod);
+        if (g_osk_app_leave_out & OSK_LEAVE_IMOD) memset(&s_imod, 0, sizeof s_imod), memset(&F->post, 0, sizeof F->post);
         osk_env_set_imod(&A.env, &s_imod);
         F->view.under_water = eye_water(F->view.cam_pos);
         osk_env_update(&A.env, dt, &A.env_state);

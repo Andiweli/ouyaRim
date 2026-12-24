@@ -94,7 +94,8 @@ typedef struct Slot {
     Particle *pt;
     Inst *inst;
     f32 (*trail)[TRAIL][3]; /* strips (gameplay & menu): each particle's way, newest first */
-    f32 (*trail_end)[6]; /* how the ribbon lies at each one's oldest point: its way there, across it (strip_turn) */
+    f32 (*trail_lie)[TRAIL][6]; /* how the ribbon lies at each of those points but the newest: its way there, across it (strip_turn) */
+    u32 trail_n; /* how many points it needs */
     f32 trail_t, trail_step, trail_life; /* seconds towards the next point; between two; that one stays */
     f32 trail_ago[TRAIL]; /* how long ago each was */
     struct Ribbons *rib; /* what of them is drawn this frame (frame memory) */
@@ -146,7 +147,7 @@ typedef struct State {
     OskParticlesStats st;
     u64 menu_key; /* the menu's: the model shown */
     f32 (*trail)[TRAIL][3];
-    f32 (*trail_end)[6];
+    f32 (*trail_lie)[TRAIL][6];
     u32 trail_used; /* bitmask of allocated trail slots (recycled in free_slot) */
     f32 menu_alpha; f32 fx_px; /* what gameplay effects want to fill, falling slowly */
     f32 right[3], up[3], ahead[3], eye[3], scale; /* the camera's; scale: pixels a unit takes at the distance 1 */
@@ -315,8 +316,8 @@ OskResult osk_particles_init(const OskParticlesConfig *cfg, const void *payload,
     P.ibig = P.big ? (Inst *)malloc(BIGS * BIG * sizeof(Inst)) : NULL;
     P.mm = (MatMesh *)calloc(2u * P.h->material_count + 1u, sizeof(MatMesh)); /* the quads', then the ribbons' */
     P.trail = malloc(TRAIL_SLOTS * TRAIL_PARTS * sizeof *P.trail);
-    P.trail_end = malloc(TRAIL_SLOTS * TRAIL_PARTS * sizeof *P.trail_end);
-    if (!P.cand || !P.slot || !P.pool || !P.ipool || !P.mm || !P.trail || !P.trail_end) {
+    P.trail_lie = malloc(TRAIL_SLOTS * TRAIL_PARTS * sizeof *P.trail_lie);
+    if (!P.cand || !P.slot || !P.pool || !P.ipool || !P.mm || !P.trail || !P.trail_lie) {
         osk_particles_shutdown();
         return OSK_ERR_NOMEM;
     }
@@ -355,7 +356,7 @@ void osk_particles_shutdown(void) {
     free(P.ibig);
     free(P.mm);
     free(P.trail);
-    free(P.trail_end);
+    free(P.trail_lie);
     u32 gen = P.gen;
     memset(&P, 0, sizeof P);
     P.gen = gen;
@@ -714,7 +715,7 @@ static void activate(u32 ci, u32 rng_seed) {
                     P.trail_used |= (1u << ts);
                     s->trail_idx = (s8)ts;
                     s->trail = P.trail + TRAIL_PARTS * (u32)ts;
-                    s->trail_end = P.trail_end + TRAIL_PARTS * (u32)ts;
+                    s->trail_lie = P.trail_lie + TRAIL_PARTS * (u32)ts;
                     if (cap > TRAIL_PARTS) cap = TRAIL_PARTS;
                     s->trail_life = 17.f / 60.f; /* (most of them; files of 1.0 don't say) */
                     if (P.more)
@@ -722,6 +723,8 @@ static void activate(u32 ci, u32 rng_seed) {
                             if (P.force[i].kind == OSK_PSYS_TRAIL && P.force[i].points > 1) s->trail_life = (f32)P.force[i].points / 60.f;
                     s->trail_step = s->trail_life / (f32)(TRAIL - 1);
                     if (s->trail_step < 1.f / 60.f) s->trail_step = 1.f / 60.f;
+                    s->trail_n = (u32)(s->trail_life / s->trail_step) + 3u;
+                    if (s->trail_n > TRAIL) s->trail_n = TRAIL;
                     break;
                 }
             }
@@ -969,6 +972,7 @@ struct Ribbons {
  * it every ribbon gets narrower, down to a part of its width. */
 #define RIBBON_ROOM 800000.f
 #define RIBBON_NARROWEST 0.35f
+static f32 s_fx_share = 1.f; /* 0.25 .. 1: less where frames come late (osk_particles_set_fx_share) */
 static f32 cross_unit(const f32 a[3], const f32 b[3], f32 o[3]) {
     for (int c = 0; c < 3; c++) o[c] = a[(c + 1) % 3] * b[(c + 2) % 3] - a[(c + 2) % 3] * b[(c + 1) % 3];
     const f32 l = sqrtf(o[0] * o[0] + o[1] * o[1] + o[2] * o[2]);
@@ -1009,26 +1013,38 @@ static f32 in_picture(const f32 a[2], const f32 b[2]) {
     }
     return t1 > t0 ? (t1 - t0) * sqrtf(d[0] * d[0] + d[1] * d[1]) : 0.f;
 }
+static inline int sphere_in_frustum(const f32 (*frust)[4], int nplanes, const f32 c[3], f32 r);
 static void ribbon(Slot *s, const OskPsysEmitter *e, u32 i) {
     struct Ribbons *r = s->rib;
     const Particle *q = &s->pt[i];
     const int over = q->age >= q->life;
+    const u32 kept = s->trail_n;
     const f32 now = over ? q->life : q->age, oldest = q->age - s->trail_life;
     const f32 tail = oldest > 0.f ? oldest : 0.f, most = now < s->trail_life ? now : s->trail_life;
     if (now <= tail || most < 1e-3f) return;
     f32 pt[TRAIL + 1][3], at[TRAIL + 1]; /* the points, newest first, and how old it was there */
-    f32 lie[TRAIL][6], fr[TRAIL + 1][6]; /* how it lies at all points kept; at these */
-    memcpy(lie[TRAIL - 1], s->trail_end[i], sizeof lie[0]);
-    for (u32 t = TRAIL - 1; t-- > 0;) memcpy(lie[t], lie[t + 1], sizeof lie[0]), strip_turn(lie[t], t ? s->trail[i][t - 1] : q->p, s->trail[i][t]);
-    u32 n = 1;
+    f32 fr[TRAIL + 1][6]; /* how it lies at these */
+    f32 (*lie)[6] = s->trail_lie[i];
+    memcpy(lie[0], lie[1], sizeof lie[0]), strip_turn(lie[0], q->p, s->trail[i][0]);
+    u32 n = 1, joined = 0;
     memcpy(pt[0], q->p, sizeof pt[0]), at[0] = now, memcpy(fr[0], lie[0], sizeof fr[0]);
-    for (u32 t = 0; t < TRAIL && at[n - 1] > tail + 1e-4f; t++) {
+    for (u32 t = 0; t < kept && at[n - 1] > tail + 1e-4f; t++) {
         const f32 tb = q->age - s->trail_ago[t], *b = s->trail[i][t], *a = pt[n - 1];
         if (tb > now) continue; /* it was over by then, and stood still */
         if (fabsf(b[0] - a[0]) + fabsf(b[1] - a[1]) + fabsf(b[2] - a[2]) < 1e-3f) {
             if (n > 1 && tb <= 0.f) break; /* before it was born */
             continue;
         }
+        if (n > 1 && joined < 3u) { /* nearly straight on (4 degrees): the curve finds its way without the point between */
+            const f32 *o = pt[n - 2];
+            f32 on = 0.f, l0 = 0.f, l1 = 0.f;
+            for (int c = 0; c < 3; c++) {
+                const f32 u = a[c] - o[c], v = b[c] - a[c];
+                on += u * v, l0 += u * u, l1 += v * v;
+            }
+            if (on > 0.f && on * on > 0.9952f * l0 * l1) n--, joined++;
+            else joined = 0;
+        } else joined = 0;
         memcpy(pt[n], b, sizeof pt[0]), memcpy(fr[n], lie[t], sizeof fr[0]);
         if (at[n - 1] - tb < 1e-3f) { memcpy(pt[n - 1], pt[n], sizeof pt[0]), memcpy(fr[n - 1], fr[n], sizeof fr[0]); continue; }
         at[n] = tb;
@@ -1091,6 +1107,7 @@ static void ribbon(Slot *s, const OskPsysEmitter *e, u32 i) {
         const f32 zz = z > nearest ? z : nearest, at2[2] = {P.scale * (e0[0] * P.right[0] + e0[1] * P.right[1] + e0[2] * P.right[2]) / zz, P.scale * (e0[0] * P.up[0] + e0[1] * P.up[1] + e0[2] * P.up[2]) / zz};
         const f32 wide = 2.f * P.scale * half / zz;
         const u16 u = osk_f32_to_f16(((f32)rect[0] + (f32)(rect[2] - rect[0]) * clampf((M[3] - tail) / most, 0.f, 1.f)) / 65535.f);
+        const u8 rgba[4] = {to_u8(c[0]), to_u8(c[1]), to_u8(c[2]), to_u8(c[3])};
         for (int band = 0; band < 2; band++) {
             const u32 at0 = r->nv + 2u * (u32)band;
             f32 a = c[3];
@@ -1099,16 +1116,15 @@ static void ribbon(Slot *s, const OskPsysEmitter *e, u32 i) {
                 a *= mt->specular[3] + (mt->specular[2] - mt->specular[3]) * fs * fs * (3.f - 2.f * fs);
             }
             const int seen = a > 0.006f && half > 0.f; /* (a band that shows nothing would cost as much as any) */
-            for (int k = 0; k < 2; k++) {
-                OskSynthVert *o = &r->v[at0 + (u32)k];
-                for (int m = 0; m < 3; m++) {
-                    o->pos[m] = osk_synth_q16(M[m] + (k ? -half : half) * side[band][m], org[m], inv);
-                    o->nrm[m] = (s8)(side[!band][m] * 127.f);
-                    o->col[m] = to_u8(c[m]);
-                }
-                o->pos[3] = 0, o->nrm[3] = 0, o->col[3] = to_u8(c[3]);
-                o->uv[0] = u, o->uv[1] = k ? bottom : top;
+            OskSynthVert *o = &r->v[at0];
+            for (int m = 0; m < 3; m++) {
+                const f32 off = half * side[band][m];
+                o[0].pos[m] = osk_synth_q16(M[m] + off, org[m], inv), o[1].pos[m] = osk_synth_q16(M[m] - off, org[m], inv);
+                o[0].nrm[m] = o[1].nrm[m] = (s8)(side[!band][m] * 127.f);
             }
+            memcpy(o[0].col, rgba, sizeof rgba), memcpy(o[1].col, rgba, sizeof rgba);
+            o[0].pos[3] = o[1].pos[3] = 0, o[0].nrm[3] = o[1].nrm[3] = 0;
+            o[0].uv[0] = o[1].uv[0] = u, o[0].uv[1] = top, o[1].uv[1] = bottom;
             if (j && (seen || shown[band]) && r->ni + 6u <= RIBBON_IDX) {
                 if (z > nearest && last_z > nearest) r->px += in_picture(last_at, at2) * 0.5f * (wide + last_wide);
                 const u16 v = (u16)at0, w = (u16)(v - 4u), six[6] = {w, (u16)(w + 1), v, v, (u16)(w + 1), (u16)(v + 1)};
@@ -1122,29 +1138,40 @@ static void ribbon(Slot *s, const OskPsysEmitter *e, u32 i) {
     }
 }
 static void trail_push(Slot *s, u32 i) {
-    strip_turn(s->trail_end[i], s->trail[i][TRAIL - 3], s->trail[i][TRAIL - 2]); /* (the oldest from now on) */
-    memmove(s->trail[i][1], s->trail[i][0], sizeof s->trail[i] - sizeof s->trail[i][0]);
-    memcpy(s->trail[i][0], s->pt[i].p, sizeof s->pt[i].p);
+    f32 (*way)[3] = s->trail[i], (*lie)[6] = s->trail_lie[i];
+    memmove(way[1], way[0], (s->trail_n - 1u) * sizeof way[0]);
+    memmove(lie[2], lie[1], (s->trail_n - 2u) * sizeof lie[0]); /* (what is behind does not turn any more) */
+    memcpy(way[0], s->pt[i].p, sizeof way[0]);
+    strip_turn(lie[1], way[0], way[1]);
 }
 /* All of a slot's, once its particles have moved. Its bounds come with them. */
-static void ribbons(Slot *s, const OskPsysEmitter *e) {
+static void ribbons(Slot *s, const OskPsysEmitter *e, const f32 (*frust)[4], int nplanes) {
     struct Ribbons *r = s->rib;
     f32 mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f}, wide = 0.f, reach = 1.f;
     r->nv = r->ni = 0, r->px = 0.f;
+    if (!s->n) return;
+    f32 widest = 0.f;
+    u8 there[TRAIL_PARTS]; /* somewhere in the picture */
+    for (int k = 0; k <= 8; k++) widest = fmaxf(widest, 0.5f * scale_at(e, (f32)k * 0.125f) * s->lod_size);
     for (u32 i = 0; i < s->n; i++) {
         const Particle *q = &s->pt[i];
-        for (u32 t = 0; t <= TRAIL; t++)
+        f32 lo[3], hi[3], mid[3], r2 = 0.f;
+        memcpy(lo, q->p, sizeof lo), memcpy(hi, q->p, sizeof hi);
+        for (u32 t = 0; t < s->trail_n; t++)
             for (int c = 0; c < 3; c++) {
-                const f32 p = t ? s->trail[i][t - 1][c] : q->p[c];
-                if (p < mn[c]) mn[c] = p;
-                if (p > mx[c]) mx[c] = p;
+                const f32 p = s->trail[i][t][c];
+                if (p < lo[c]) lo[c] = p;
+                else if (p > hi[c]) hi[c] = p;
             }
-        for (int k = 0; k <= 8; k++) {
-            const f32 h = 0.5f * q->size * scale_at(e, (f32)k * 0.125f) * s->lod_size;
-            if (h > wide) wide = h;
+        const f32 h = q->size * widest;
+        if (h > wide) wide = h;
+        for (int c = 0; c < 3; c++) {
+            mid[c] = 0.5f * (lo[c] + hi[c]), r2 += (hi[c] - lo[c]) * (hi[c] - lo[c]);
+            if (lo[c] < mn[c]) mn[c] = lo[c];
+            if (hi[c] > mx[c]) mx[c] = hi[c];
         }
+        there[i] = (u8)sphere_in_frustum(frust, nplanes, mid, 0.6f * sqrtf(r2) + 1.42f * h);
     }
-    if (!s->n) return;
     memset(r->world, 0, sizeof r->world);
     f32 d2 = 0.f;
     for (int c = 0; c < 3; c++) {
@@ -1155,7 +1182,7 @@ static void ribbons(Slot *s, const OskPsysEmitter *e) {
     }
     s->bound = 1.1f * sqrtf(d2) + 1.42f * wide;
     r->world[0] = r->world[5] = r->world[10] = (1.2f * reach + 1.42f * wide) / 32767.f; /* (the curve goes a little past its points) */
-    for (u32 i = 0; i < s->n && s->light > 0.004f; i++) ribbon(s, e, i);
+    for (u32 i = 0; i < s->n && s->light > 0.004f; i++) if (there[i]) ribbon(s, e, i);
 }
 
 /* Frustum plane extraction (once per frame) and sphere test against clip planes of view_proj. */
@@ -1229,7 +1256,7 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
             q->age = back;
             for (int k = 0; k < 3; k++) q->p[k] += q->v[k] * back;
             for (u32 t = 0; s->trail && t < TRAIL; t++) memcpy(s->trail[s->n - 1][t], q->p, sizeof q->p);
-            if (s->trail) memset(s->trail_end[s->n - 1], 0, sizeof s->trail_end[0]);
+            if (s->trail) memset(s->trail_lie[s->n - 1], 0, sizeof s->trail_lie[0]);
         }
         s->births = nb;
     }
@@ -1281,7 +1308,7 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
         }
         if (q->age >= q->life) {
             *q = s->pt[--s->n];
-            if (s->trail && i != s->n) memcpy(s->trail[i], s->trail[s->n], sizeof s->trail[i]), memcpy(s->trail_end[i], s->trail_end[s->n], sizeof s->trail_end[i]);
+            if (s->trail && i != s->n) memcpy(s->trail[i], s->trail[s->n], sizeof s->trail[i]), memcpy(s->trail_lie[i], s->trail_lie[s->n], sizeof s->trail_lie[i]);
             s->deaths++;
             continue;
         }
@@ -1373,7 +1400,7 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
         i++;
     }
     if (build && s->trail) {
-        ribbons(s, e);
+        ribbons(s, e, frust, nplanes);
         s->ninst = s->nseen = s->rib->ni / 6u, s->est_px = 0.f, s->band_px = s->rib->px;
     } else if (build) {
         s->ninst = ni;
@@ -1475,7 +1502,6 @@ typedef struct Batch {
  * others hide the most are left out (fx_front). The app moves the budget with the GPU's headroom. */
 static f32 s_fx_budget = OSK_FX_BUDGET;
 void osk_particles_set_fx_budget(f32 px) { s_fx_budget = px; }
-static f32 s_fx_share = 1.f;
 void osk_particles_set_fx_share(f32 k) { s_fx_share = k; }
 f32 osk_particles_fx_px(void) { return P.fx_px; }
 
@@ -1939,9 +1965,10 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
     memcpy(P.eye, v->cam_pos, sizeof P.eye);
     for (int k = 0; k < 3; k++) P.ahead[k] = P.up[(k + 1) % 3] * P.right[(k + 2) % 3] - P.up[(k + 2) % 3] * P.right[(k + 1) % 3];
     /* The ribbons' memory, on the main thread before the parallel simulation. */
+    u32 strips = 0;
     for (u32 i = 0; i < n; i++) {
         Slot *s = &P.slot[list[i]];
-        if (s->trail) s->rib = (struct Ribbons *)osk_frame_alloc(sizeof(struct Ribbons), 16);
+        if (s->trail) strips++, s->rib = (struct Ribbons *)osk_frame_alloc(sizeof(struct Ribbons), 16);
     }
     SimCtx ctx;
     ctx.list = list;
@@ -1949,8 +1976,8 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
     memcpy(ctx.cam, v->cam_pos, sizeof ctx.cam);
     P.scale = ctx.proj_scale = 0.5f * P.cfg.viewport_h / tanf((v->fov_y > 0.1f ? v->fov_y : 1.13f) * 0.5f);
     ctx.nplanes = extract_frustum(v->view_proj, ctx.frust);
-    if (P.cfg.par_min && n >= P.cfg.par_min && osk_jobs_worker_count()) {
-        osk_jobs_par_for(sim_range, &ctx, n, 4, osk_jobs_worker_count());
+    if (P.cfg.par_min && (n >= P.cfg.par_min || strips > 1) && osk_jobs_worker_count()) {
+        osk_jobs_par_for(sim_range, &ctx, n, strips > 1 ? 1 : 4, /* (one with strips is as much as all others) */ osk_jobs_worker_count());
         P.st.par = 1;
     } else {
         sim_range(&ctx, 0, n);
@@ -1959,8 +1986,9 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
         f32 px = 0.f;
         for (u32 i = 0; i < n; i++) if (P.slot[list[i]].trail && P.slot[list[i]].visible) px += P.slot[list[i]].band_px;
         px /= 1.f - P.rib_less;
-        const f32 fit = px > RIBBON_ROOM ? fmaxf(RIBBON_ROOM / px, RIBBON_NARROWEST) : 1.f, k = dt < 0.25f ? dt * 4.f : 1.f;
-        P.rib_less += (1.f - fit - P.rib_less) * k;
+        const f32 rib_room = RIBBON_ROOM * (0.4f + 0.6f * s_fx_share);
+        const f32 fit = px > rib_room ? fmaxf(rib_room / px, RIBBON_NARROWEST) : 1.f, want = 1.f - fit, k = want > P.rib_less ? 10.f : 4.f;
+        P.rib_less += (want - P.rib_less) * fminf(dt * k, 1.f);
     }
     u32 nvis = 0;
     live = 0;
