@@ -107,6 +107,7 @@ SETUP.update({"WICastMagic02": ";player.setav Magicka 600", "WIChangeLocation03"
 
 
 FRAMES = {"TGBan": 24, "TGLarceny": 2, "DA04": 2, "DA15": 2, "MGRitual01": 2, "CR11": 2}  # a long way (the Guild's small jobs, over and over): that many times --frames
+REDRAW = {"silver"}  # (from its start each time: what comes last is drawn on the way)
 ROUNDS = {"CR13": 2}  # played more than once, and its last save kept for others
 
 
@@ -319,7 +320,7 @@ def run_all(o, todo, res, rf):
             if not os.path.exists(sv):
                 print(f"{n}: no {sv} yet (its line has not come that far), from the general save", flush=True)
                 sv = START
-            if len(line) > 1 and not o.fresh:  # (on from the last quest of the line that has a save and is not finished)
+            if len(line) > 1 and not o.fresh and n not in REDRAW:  # (on from the last quest of the line that has a save and is not finished)
                 while o.start in line and first < line.index(o.start) and os.path.exists(f"{SIDE}/saves/{n}/{o.start}.sav"):
                     first = line.index(o.start)
                 while o.start not in line and first < len(line) - 1 and (good(res.get(line[first])) == 3 if tried[n] or o.helped else res.get(line[first], {}).get("state") == "finished") and os.path.exists(f"{SIDE}/saves/{n}/{line[first + 1]}.sav"):
