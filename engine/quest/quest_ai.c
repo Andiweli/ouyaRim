@@ -4427,6 +4427,9 @@ void osk_q_ai_anim_sent(OskQuestSys *qs, u32 sender) {
  * sawmill's came of its saw starting, the one that it is broken among them.) Whoever asks to hear of it just after is served too
  * (the words the Greybeards leave on the floor begin to play, then ask for their end). */
 #define ANIM_PLAYS_S 30.f
+/* The stand of a lexicon goes round and round while it is open, and says so at the end of each round (its Behavior00.hkx: state
+ * "Loop", Loop.hkx, 3.83 s), however long ago it was opened: the armillary of the Tower of Mzark taken off its place and back. */
+#define ANIM_ROUND_S 3.8333f
 static int thing_plays(const OskQuestSys *qs, u32 ref) {
     for (u32 i = 0; i < 16; i++)
         if (qs->played[i].ref == ref && qs->fx_clock - qs->played[i].at < ANIM_PLAYS_S) return 1;
@@ -7488,6 +7491,7 @@ static int n_register_anim(OskScriptCall *c, void *u) {
     g->left = 0.f;
     g->age = 0.f;
     g->plays = !is_actor(qs, sender) && thing_plays(qs, sender);
+    if (!strcmp(name, "LoopDone")) g->left = ANIM_ROUND_S;
     strncpy(qs->anim_names[slot], name, sizeof qs->anim_names[slot] - 1);
     qs->anim_names[slot][sizeof qs->anim_names[slot] - 1] = 0;
     qs->ai_st.anim_regs++;
@@ -7595,6 +7599,7 @@ static void anim_swing(OskQuestSys *qs, u32 ref, const char *name) {
     u32 k = 0;
     for (; name[k] && k < sizeof n - 1; k++) n[k] = name[k] >= 'A' && name[k] <= 'Z' ? (char)(name[k] + 32) : name[k];
     n[k] = 0;
+    if (!strcmp(n, "setdown") || !strcmp(n, "startdown")) return; /* (the lexicon is set down in its stand, which opens later) */
     int to = a->flags & OSK_DOORF_PIECES ? (strstr(n, "anim02") ? 1 : strstr(n, "anim01") ? 0 : -1) : -1; /* a set piece: PlayAnim02, there; 01, back */
     for (u32 i = 0; i < OSK_ARRAY_COUNT(there); i++) if (strstr(n, there[i])) to = 1;
     for (u32 i = 0; i < OSK_ARRAY_COUNT(back); i++) if (strstr(n, back[i])) to = 0;

@@ -1417,6 +1417,12 @@ static void test_q8(Env &e) {
         say("Plays", "Saws");
         run(e, 60 * 8);
         CHECK(t8(e, T8FN, 0, "heard") == 2);
+        run(e, 60 * 40);
+        say("Listen", "LoopDone"); // a stand that goes round and round: at the end of each round, however long ago it was set going
+        run(e, 60 * 3);
+        CHECK(t8(e, T8FN, 0, "heard") == 2);
+        run(e, 60 * 2);
+        CHECK(t8(e, T8FN, 0, "heard") == 3);
     }
     // a race's keywords (RAKW: one race, one keyword)
     OskRecList one{0, 1};
