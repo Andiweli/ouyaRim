@@ -16066,6 +16066,17 @@ static int bot_edge(f32 yaw) { /* it goes down more than a step a pace that way 
     OskRayHit fh;
     return !osk_collision_raycast(A.col, o, down, 200.f, &fh);
 }
+static int bot_floor_to(const f32 to[3]) { /* floor all the way there, straight on (he went for a dead one over the pit in Nchuand-Zel, again and again) */
+    const f32 *p = A.player.pos, dx = to[0] - p[0], dy = to[1] - p[1], l = hypotf(dx, dy), down[3] = {0.f, 0.f, -1.f};
+    f32 z = p[2];
+    for (f32 r = 40.f; A.col && r < l; r += 40.f) {
+        const f32 o[3] = {p[0] + dx / l * r, p[1] + dy / l * r, z + 90.f};
+        OskRayHit fh;
+        if (!osk_collision_raycast(A.col, o, down, 160.f, &fh)) return 0;
+        z = fh.point[2];
+    }
+    return 1;
+}
 /* What only a lever moves, and is shut now, is a wall to the way he plans (Dead Men's Respite: his map led through the secret
  * door beside the entrance, and he ran against it for good). One he has left behind stays shut in his mind: both ways to the
  * burial chamber of Ysgramor's Tomb are barred, and he turned round each time the other was out of sight. */
@@ -16958,6 +16969,7 @@ static void bot_frame(f32 dt) {
         u32 k = 0;
         while (k < 32 && searched[k] != CB.cap_ref[i]) k++;
         if (!c || !(c->flags & OSK_CBT_F_DEAD) || k < 32 || r2 > 500.f * 500.f || fabsf(CB.caps[i].feet[2] - A.player.pos[2]) > 100.f) continue;
+        if (r2 > 130.f * 130.f && BOT.stuck_t < 3.f && side_on() && !bot_floor_to(CB.caps[i].feet)) continue;
         if (r2 > 130.f * 130.f && BOT.stuck_t < 3.f) { dx = rx, dy = ry; break; }
         searched[nsearched++ % 32] = CB.cap_ref[i];
         OskInventory *c_inv = osk_loot_open(CB.cap_ref[i], CB.caps[i].id, OSK_CONT_KIND_CORPSE);
@@ -17057,7 +17069,7 @@ static void bot_frame(f32 dt) {
         if (BOT.stuck_t < 3.f && prop_trap_ahead(A.player.pos, QG.walk_yaw, 120.f)) /* round a trap's plates (Mzulft's pistons threw him off the walk each time, mg06 30) */
             for (int k = 2; k < 14; k++) {
                 const f32 y = QG.walk_yaw + (k & 1 ? -0.2f : 0.2f) * (f32)(k / 2);
-                if (!bot_edge(y) && !prop_trap_ahead(A.player.pos, y, 120.f)) { QG.walk_yaw = y; break; }
+                if (!bot_edge(y) && !bot_edge(y + (k & 1 ? -0.9f : 0.9f)) && !prop_trap_ahead(A.player.pos, y, 120.f)) { QG.walk_yaw = y; break; } /* (nor along a brink: Nchuand-Zel's ramp) */
             }
     }
     if (side_on() && !bot_foe()) { /* a plate he knows of, on a bridge from which its spiked wall sweeps him (Ansilvund; the original's does): over it */
