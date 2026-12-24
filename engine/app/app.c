@@ -15627,7 +15627,7 @@ static void mq_frame(f32 dt) {
     {
         const u32 foe = bot_foe();
         const OskCombatant *fc = foe ? osk_combatant_get(foe) : NULL;
-        if (fc && qs && foe != BOT.t.alias_ref && foe != 0x00045921u && (osk_quest_actor_protection(qs, foe) & OSK_QACT_ESSENTIAL)) {
+        if (fc && qs && (foe != BOT.t.alias_ref || (side_on() && !BOT.have)) && foe != 0x00045921u && (osk_quest_actor_protection(qs, foe) & OSK_QACT_ESSENTIAL)) {
             int down = 0, dragon = 0;
             for (u32 k = 0; k < CB.cap_n; k++) dragon |= CB.cap_ref[k] == foe && CB.cap_dragon[k];
             for (u32 k = 0; k < OSK_ARRAY_COUNT(s_mq_beaten.ref); k++) down |= s_mq_beaten.ref[k] == foe;
@@ -15794,7 +15794,7 @@ static void mq_frame(f32 dt) {
         } else if ((who = mq_scene_player_goal(qs, &within)) != 0) {
             f32 ap[3];
             u32 aw = 0, ac = 0;
-            if (script_ref_place(who, ap, &aw, &ac) && hypotf(ap[0] - A.player.pos[0], ap[1] - A.player.pos[1]) > within * 0.8f && !(side_on() && feel_start(ap)) && !(side_on() && side_meet(who, within, ap, aw, ac))) {
+            if (script_ref_place(who, ap, &aw, &ac) && hypotf(ap[0] - A.player.pos[0], ap[1] - A.player.pos[1]) > within * 0.8f && !(side_on() && aw == w && ac == c && feel_start(ap)) && !(side_on() && side_meet(who, within, ap, aw, ac))) {
                 MQ.travels++;
                 if (side_on()) OSK_LOGW("side: BY HAND: carried to %08x, where a scene waits for him", (unsigned)who);
                 OSK_LOGW("mq: SCENE waits for him near %08x (within %.0f): carried there (travels %u)", (unsigned)who, (double)within, (unsigned)MQ.travels);
@@ -17244,7 +17244,7 @@ static void bot_frame(f32 dt) {
             }
     }
     if (side_on() && !bot_foe()) { /* a plate he knows of, on a bridge from which its spiked wall sweeps him (Ansilvund; the original's does): over it */
-        static const struct { u32 cell; f32 at[3]; } kPlate[] = {{0x1F358u, {1172.f, 5730.f, 7899.f}}};
+        static const struct { u32 cell; f32 at[3]; } kPlate[] = {{0x1F358u, {1172.f, 5730.f, 7899.f}}, {0x1F358u, {2171.f, 5727.f, 7916.f}}};
         for (u32 k = 0; k < OSK_ARRAY_COUNT(kPlate); k++) {
             if (!DR.interior || DR.interior_cell != kPlate[k].cell || fabsf(kPlate[k].at[2] - A.player.pos[2]) > 60.f) continue;
             const f32 x = kPlate[k].at[0] - A.player.pos[0], y = kPlate[k].at[1] - A.player.pos[1], l = fmaxf(hypotf(dx, dy), 1.f), on = (x * dx + y * dy) / l;
