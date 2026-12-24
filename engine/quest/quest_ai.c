@@ -6063,42 +6063,65 @@ int osk_quest_has_magic_effect(const OskQuestSys *qs, u32 target, u32 mgef, u32 
 void osk_q_effect_event(OskQuestSys *qs, u32 ref, u32 name, const OskScriptValue *args, u32 argc) {
     if (!ref || name == OSK_SCR_NONE) return;
     for (u32 i = 0; qs->nfx_scripted && i < OSK_Q_FX_RECENT; i++)
-        if (qs->fx_recent[i].scripted && qs->fx_recent[i].target == ref) osk_script_send_event(qs->vm, osk_script_obj(qs->fx_recent[i].mgef, 0), name, args, argc);
+        if (qs->fx_recent[i].scripted && qs->fx_recent[i].target == ref) osk_script_send_event(qs->vm, osk_q_fx_object(qs, i), name, args, argc);
 }
 /* T-QUEST7: ActiveMagicEffect scripts (MGEF VMAD: Call Dragon's sends the story event that brings Odahviing, MQ301).
- * One instance per magic effect record, on its form id [simplification: not one per application]; OnEffectStart when a
- * target gets the effect, OnEffectFinish when its fx_recent slot runs out or is reused. */
-static void fx_script_event(OskQuestSys *qs, u32 slot, const char *ev) {
-    u32 mgef = qs->fx_recent[slot].mgef;
-    osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, mgef, 0);
-    OskScriptValue a[2] = {osk_script_obj(qs->fx_recent[slot].target, 0), osk_script_obj(qs->fx_recent[slot].caster, 0)};
-    osk_script_send_event(qs->vm, osk_script_obj(mgef, 0), osk_script_name(qs->vm, ev), a, 2);
+ * Each one it is on has scripts of its own, with their own variables and timers: object (effect, n), n counted from 0 among
+ * those that run at once. (There was one for all: a storm called at two bandits struck the second only.) OnEffectStart when a
+ * target gets the effect, OnEffectFinish when its fx_recent slot runs out or is reused. `scripted` is n + 1. */
+OskScriptValue osk_q_fx_object(const OskQuestSys *qs, u32 slot) {
+    return osk_script_obj(qs->fx_recent[slot].mgef, qs->fx_recent[slot].scripted ? (u16)(qs->fx_recent[slot].scripted - 1u) : 0);
+}
+static void fx_script_event(OskQuestSys *qs, OskScriptValue obj, const char *ev, u32 target, u32 caster) {
+    const OskScriptValue a[2] = {osk_script_obj(target, 0), osk_script_obj(caster, 0)};
+    osk_script_send_event(qs->vm, obj, osk_script_name(qs->vm, ev), a, 2);
+}
+/* The first n nobody has and nothing of an effect before it runs on, its scripts as they begin. */
+static u16 fx_object_new(OskQuestSys *qs, u32 mgef) {
+    u16 n = 0;
+    for (int taken = 1; taken && n < 254u; n += (u16)taken) {
+        taken = osk_q_kv(qs, KV_ABILITY, mgef, n, 0) != NULL || osk_script_object_busy(qs->vm, mgef, n);
+        for (u32 i = 0; !taken && i < OSK_Q_FX_RECENT; i++) taken = qs->fx_recent[i].mgef == mgef && qs->fx_recent[i].scripted == n + 1u;
+    }
+    osk_script_attach_new(qs->vm, qs->bind, mgef, n);
+    if (qs->n_oninit != OSK_SCR_NONE) osk_script_send_event(qs->vm, osk_script_obj(mgef, n), qs->n_oninit, NULL, 0);
+    return n;
+}
+/* It is off them: nothing comes to its scripts any more but the end just told them. */
+static void fx_object_over(OskQuestSys *qs, OskScriptValue obj) {
+    osk_script_object_unregister(qs->vm, obj.v.u, obj.aux);
+    for (u32 i = 0; i < OSK_Q_ANIM_REGS; i++)
+        if (qs->anim[i].name && qs->anim[i].recv.v.u == obj.v.u && qs->anim[i].recv.aux == obj.aux) memset(&qs->anim[i], 0, sizeof qs->anim[i]);
+}
+/* The number of the scripts an ability's effect runs on this actor; -1: none do. */
+static s32 ability_object(const OskQuestSys *qs, u32 mgef, u32 actor) {
+    for (u32 i = 0; i < qs->kv_cap; i++)
+        if (qs->kv[i].kind == KV_ABILITY && qs->kv[i].a == mgef && qs->kv[i].val == actor) return (s32)qs->kv[i].b;
+    return -1;
+}
+static OskScriptValue ability_object_new(OskQuestSys *qs, u32 mgef, u32 actor) {
+    const u16 n = fx_object_new(qs, mgef);
+    u32 *k = osk_q_kv(qs, KV_ABILITY, mgef, n, 1);
+    if (k) *k = actor;
+    return osk_script_obj(mgef, n);
 }
 void osk_q_ability_start(OskQuestSys *qs, u32 actor, u32 mgef) { /* (no slot: it never runs out) */
     if (!qs->bind || !osk_script_bindings_find(qs->bind, mgef)) return;
-    osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, mgef, 0);
-    OskScriptValue a[2] = {osk_script_obj(actor, 0), osk_script_obj(actor, 0)};
-    osk_script_send_event(qs->vm, osk_script_obj(mgef, 0), osk_script_name(qs->vm, "oneffectstart"), a, 2);
+    const s32 n = ability_object(qs, mgef, actor);
+    fx_script_event(qs, n < 0 ? ability_object_new(qs, mgef, actor) : osk_script_obj(mgef, (u16)n), "oneffectstart", actor, actor);
 }
 /* An ability or a disease the player has from now on, or no longer: the scripts of an effect of it start anew, or end. One with
  * conditions comes and goes with them (the app says so). */
 int osk_quest_ability_effect(OskQuestSys *qs, u32 mgef, int on) {
     if (!qs || !qs->bind || !mgef || !osk_script_bindings_find(qs->bind, mgef)) return 0;
-    const u32 *had = osk_q_kv(qs, KV_ABILITY, mgef, 0, 0);
-    if ((had && *had) == (on != 0)) return 0;
-    const OskScriptValue a[2] = {osk_script_obj(OSK_PLAYER_REF, 0), osk_script_obj(OSK_PLAYER_REF, 0)};
-    if (on) {
-        if (!osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, qs->vm, mgef, 0)) { /* (they ran before: nothing of that is left) */
-            osk_script_reinit_object(qs->vm, mgef, 0);
-            osk_script_attach_bound(qs->vm, qs->bind, mgef);
-        }
-        u32 *k = osk_q_kv(qs, KV_ABILITY, mgef, 0, 1);
-        if (k) *k = OSK_PLAYER_REF;
-    } else {
-        osk_script_object_unregister(qs->vm, mgef, 0);
-        osk_q_kv_remove(qs, KV_ABILITY, mgef, 0);
+    const s32 had = ability_object(qs, mgef, OSK_PLAYER_REF);
+    if ((had >= 0) == (on != 0)) return 0;
+    const OskScriptValue obj = on ? ability_object_new(qs, mgef, OSK_PLAYER_REF) : osk_script_obj(mgef, (u16)had);
+    fx_script_event(qs, obj, on ? "oneffectstart" : "oneffectfinish", OSK_PLAYER_REF, OSK_PLAYER_REF);
+    if (!on) {
+        fx_object_over(qs, obj);
+        osk_q_kv_remove(qs, KV_ABILITY, mgef, (u32)had);
     }
-    osk_script_send_event(qs->vm, osk_script_obj(mgef, 0), osk_script_name(qs->vm, on ? "oneffectstart" : "oneffectfinish"), a, 2);
     OSK_LOGI("quest: effect %08x of an ability %s", (unsigned)mgef, on ? "starts" : "ends");
     return 1;
 }
@@ -6114,9 +6137,12 @@ void osk_q_player_ability(OskQuestSys *qs, u32 spell, int on) {
 }
 static void fx_script_finish(OskQuestSys *qs, u32 slot) {
     if (!qs->fx_recent[slot].scripted) return;
-    qs->fx_recent[slot].scripted = 0;
+    const OskScriptValue obj = osk_q_fx_object(qs, slot);
     qs->nfx_scripted--;
-    fx_script_event(qs, slot, "oneffectfinish");
+    fx_script_event(qs, obj, "oneffectfinish", qs->fx_recent[slot].target, qs->fx_recent[slot].caster);
+    fx_object_over(qs, obj);
+    qs->fx_over[qs->nfx_over++ % OSK_Q_FX_OVER] = (OskQFxOver){obj, qs->fx_recent[slot].target, qs->fx_recent[slot].caster};
+    qs->fx_recent[slot].scripted = 0;
 }
 static void fx_scripts_step(OskQuestSys *qs) {
     for (u32 i = 0; qs->nfx_scripted && i < OSK_Q_FX_RECENT; i++)
@@ -6130,9 +6156,15 @@ void osk_quest_magic_effect_applied_ex(OskQuestSys *qs, u32 target, u32 caster, 
     OskScriptValue a[2] = {osk_script_obj(caster, 0), osk_script_obj(mgef, 0)};
     qs->ai_st.magic_events++;
     /* T-QUEST6: remembered for HasMagicEffect / HasMagicEffectWithKeyword (one slot per target + effect) */
-    u32 slot = qs->fx_next;
+    u32 slot = OSK_Q_FX_RECENT;
     for (u32 i = 0; i < OSK_Q_FX_RECENT; i++)
         if (qs->fx_recent[i].target == target && qs->fx_recent[i].mgef == mgef) { slot = i; break; }
+    for (u32 pass = 0; pass < 2 && slot == OSK_Q_FX_RECENT; pass++) /* the next that is over; else one without scripts */
+        for (u32 n = 0; n < OSK_Q_FX_RECENT && slot == OSK_Q_FX_RECENT; n++) {
+            const u32 i = (qs->fx_next + n) % OSK_Q_FX_RECENT;
+            if (!qs->fx_recent[i].mgef || qs->fx_recent[i].until < qs->fx_clock || (pass && !qs->fx_recent[i].scripted)) slot = i;
+        }
+    if (slot == OSK_Q_FX_RECENT) slot = qs->fx_next;
     if (slot == qs->fx_next) qs->fx_next = (qs->fx_next + 1) % OSK_Q_FX_RECENT;
     if (qs->fx_recent[slot].target != target || qs->fx_recent[slot].mgef != mgef || qs->fx_recent[slot].until < qs->fx_clock)
         fx_script_finish(qs, slot);
@@ -6144,19 +6176,29 @@ void osk_quest_magic_effect_applied_ex(OskQuestSys *qs, u32 target, u32 caster, 
     qs->fx_recent[slot].magnitude = magnitude;
     qs->fx_recent[slot].until = qs->fx_clock + (duration > 0.f ? duration : OSK_Q_FX_SECONDS);
     if (!qs->fx_recent[slot].scripted && qs->bind && osk_script_bindings_find(qs->bind, mgef)) {
-        qs->fx_recent[slot].scripted = 1; /* a concentration spell's next ticks only refresh it */
+        qs->fx_recent[slot].scripted = (u8)(fx_object_new(qs, mgef) + 1u); /* a concentration spell's next ticks only refresh it */
         qs->nfx_scripted++;
-        fx_script_event(qs, slot, "oneffectstart");
+        fx_script_event(qs, osk_q_fx_object(qs, slot), "oneffectstart", target, caster);
     }
     osk_q_ref_event(qs, target, osk_script_name(qs->vm, "onmagiceffectapply"), a, 2);
 }
-/* ActiveMagicEffect.GetTargetActor / GetCasterActor: of the latest application of the script's effect */
+/* Where the effect of the script that asks is in fx_recent; -1: an ability's, or over. */
+static s32 fx_of(const OskQuestSys *qs, const OskScriptCall *c) {
+    for (u32 i = 0; c->self.type == OSK_SCR_T_OBJECT && c->self.v.u && i < OSK_Q_FX_RECENT; i++)
+        if (qs->fx_recent[i].mgef == c->self.v.u && qs->fx_recent[i].scripted == c->self.aux + 1u) return (s32)i;
+    return -1;
+}
+/* ActiveMagicEffect.GetTargetActor / GetCasterActor (its end may still ask) */
 static int fx_actor(OskQuestSys *qs, OskScriptCall *c, int caster) {
-    u32 mgef = c->self.type == OSK_SCR_T_OBJECT ? c->self.v.u : 0, best = ~0u;
-    for (u32 i = 0; i < OSK_Q_FX_RECENT; i++)
-        if (qs->fx_recent[i].mgef == mgef && mgef && (best == ~0u || qs->fx_recent[i].until > qs->fx_recent[best].until)) best = i;
-    if (best == ~0u && mgef && osk_q_kv(qs, KV_ABILITY, mgef, 0, 0)) { c->ret = osk_script_obj(OSK_PLAYER_REF, 0); return OSK_SCRIPT_DONE; }
-    c->ret = osk_script_obj(best == ~0u ? 0 : caster ? qs->fx_recent[best].caster : qs->fx_recent[best].target, 0);
+    const s32 i = fx_of(qs, c);
+    u32 who = i < 0 ? 0 : caster ? qs->fx_recent[i].caster : qs->fx_recent[i].target;
+    const u32 *k = i < 0 && c->self.type == OSK_SCR_T_OBJECT ? osk_q_kv(qs, KV_ABILITY, c->self.v.u, c->self.aux, 0) : NULL;
+    if (k) who = *k;
+    for (u32 n = 0; i < 0 && !k && !who && n < OSK_Q_FX_OVER && n < qs->nfx_over; n++) {
+        const OskQFxOver *o = &qs->fx_over[(qs->nfx_over - 1u - n) % OSK_Q_FX_OVER];
+        if (c->self.type == OSK_SCR_T_OBJECT && o->obj.v.u == c->self.v.u && o->obj.aux == c->self.aux) who = caster ? o->caster : o->target;
+    }
+    c->ret = osk_script_obj(who, 0);
     return OSK_SCRIPT_DONE;
 }
 void osk_quest_spell_cast(OskQuestSys *qs, u32 caster, u32 spell) {
@@ -7173,18 +7215,10 @@ static int n_ref_length(OskScriptCall *c, void *u) { return n_ref_dim(c, u, 1); 
 static int n_ref_height(OskScriptCall *c, void *u) { return n_ref_dim(c, u, 2); }
 
 static int n_fx_target(OskScriptCall *c, void *u) { return fx_actor(QS(u), c, 0); }
-/* ActiveMagicEffect.Dispel / GetDuration / GetTimeElapsed / GetMagnitude: of the latest application of the effect */
-static s32 fx_latest(const OskQuestSys *qs, const OskScriptCall *c) {
-    const u32 mgef = c->self.type == OSK_SCR_T_OBJECT ? c->self.v.u : 0;
-    s32 best = -1;
-    for (u32 i = 0; mgef && i < OSK_Q_FX_RECENT; i++)
-        if (qs->fx_recent[i].mgef == mgef && qs->fx_recent[i].until >= qs->fx_clock && (best < 0 || qs->fx_recent[i].until > qs->fx_recent[best].until))
-            best = (s32)i;
-    return best;
-}
+/* ActiveMagicEffect.Dispel / GetDuration / GetTimeElapsed / GetMagnitude */
 static int n_fx_dispel(OskScriptCall *c, void *u) {
     OskQuestSys *qs = QS(u);
-    const s32 i = fx_latest(qs, c);
+    const s32 i = fx_of(qs, c);
     if (i >= 0) {
         qs->fx_recent[i].until = qs->fx_clock - 1.f;
         fx_script_finish(qs, (u32)i);
@@ -7192,13 +7226,13 @@ static int n_fx_dispel(OskScriptCall *c, void *u) {
     return OSK_SCRIPT_DONE;
 }
 static int n_fx_duration(OskScriptCall *c, void *u) {
-    const s32 i = fx_latest(QS(u), c);
+    const s32 i = fx_of(QS(u), c);
     c->ret = osk_script_float(i >= 0 ? QS(u)->fx_recent[i].duration : 0.f);
     return OSK_SCRIPT_DONE;
 }
 static int n_fx_elapsed(OskScriptCall *c, void *u) {
     const OskQuestSys *qs = QS(u);
-    const s32 i = fx_latest(qs, c);
+    const s32 i = fx_of(qs, c);
     f32 t = 0.f;
     if (i >= 0) {
         const f32 len = qs->fx_recent[i].duration > 0.f ? qs->fx_recent[i].duration : OSK_Q_FX_SECONDS;
@@ -7208,7 +7242,7 @@ static int n_fx_elapsed(OskScriptCall *c, void *u) {
     return OSK_SCRIPT_DONE;
 }
 static int n_fx_magnitude(OskScriptCall *c, void *u) {
-    const s32 i = fx_latest(QS(u), c);
+    const s32 i = fx_of(QS(u), c);
     c->ret = osk_script_float(i >= 0 ? QS(u)->fx_recent[i].magnitude : 0.f);
     return OSK_SCRIPT_DONE;
 }
@@ -7327,6 +7361,7 @@ void osk_q_ai_reset(OskQuestSys *qs) {
     memset(qs->pose, 0, sizeof qs->pose);
     memset(qs->tied, 0, sizeof qs->tied);
     memset(qs->fx_recent, 0, sizeof qs->fx_recent);
+    qs->nfx_over = 0;
     memset(qs->summons, 0, sizeof qs->summons);
     memset(qs->breaks, 0, sizeof qs->breaks);
     memset(qs->xact, 0, sizeof qs->xact);

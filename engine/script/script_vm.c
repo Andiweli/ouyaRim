@@ -105,10 +105,10 @@ typedef struct Event {
 } Event;
 
 /* T-P4: engine call queued until its classes are resident (per-object FIFO) */
-enum { DF_ATTACH = 1, DF_EVENT, DF_EVENT_TO, DF_FRAGMENT };
+enum { DF_ATTACH = 1, DF_EVENT, DF_EVENT_TO, DF_FRAGMENT, DF_ATTACH_NEW };
 typedef struct Defer {
     u8 kind, argc;
-    u16 alias;   /* DF_EVENT: target alias; DF_FRAGMENT: fragment kind */
+    u16 alias;   /* DF_EVENT, DF_ATTACH_NEW: target alias; DF_FRAGMENT: fragment kind */
     u16 index;   /* DF_FRAGMENT: fragment index */
     s16 log;     /* DF_FRAGMENT: quest stage log entry (-1 = any) */
     u32 form;    /* object form id: the ordering key */
@@ -2139,7 +2139,7 @@ static u32 process_deferred(OskScriptVM *vm, u64 t0, u32 budget_us) {
         if (!blk) {
             if (d->kind == DF_FRAGMENT && !stack_free_any(vm)) ready = 0; /* every thread busy: keep it queued */
             else if (!vm->async) ready = 1;
-            else if (d->kind == DF_ATTACH) ready = bound_ready(vm, d->bindings, d->src);
+            else if (d->kind == DF_ATTACH || d->kind == DF_ATTACH_NEW) ready = bound_ready(vm, d->bindings, d->src);
             else if (d->kind == DF_FRAGMENT) {
                 const OskScrBindFrag *fg = frag_find(d->bindings, d->form, d->alias, d->index, d->log);
                 ready = (!fg || class_ready(vm, fg->class_name)) && bound_ready(vm, d->bindings, d->form);
@@ -2160,6 +2160,7 @@ static u32 process_deferred(OskScriptVM *vm, u64 t0, u32 budget_us) {
         vm->defer_bypass = 1;
         switch (op.kind) {
         case DF_ATTACH: osk_script_attach_bound_as(vm, op.bindings, op.src, op.form); break;
+        case DF_ATTACH_NEW: osk_script_attach_new(vm, op.bindings, op.form, op.alias); break;
         case DF_EVENT: osk_script_send_event(vm, osk_script_obj(op.form, op.alias), op.name, op.args, op.argc); break;
         case DF_EVENT_TO: osk_script_send_event_to(vm, op.src, op.name, op.args, op.argc); break;
         case DF_FRAGMENT: run_fragment(vm, op.bindings, op.form, op.alias, op.index, op.log, op.args, op.argc); break;
@@ -2466,6 +2467,50 @@ void osk_script_reinit_object(OskScriptVM *vm, u32 form_id, u16 alias) {
         }
         if (in->vars) mark_unbound(vm, in->cls, in->vars);
     }
+}
+
+void osk_script_attach_new(OskScriptVM *vm, const void *bindings, u32 form_id, u16 alias) {
+    const OskScrBindForm *f = osk_script_bindings_find(bindings, form_id);
+    if (!f) return;
+    if (vm->async && !vm->defer_bypass && (obj_deferred(vm, form_id) || !bound_ready(vm, bindings, form_id))) {
+        Defer *d = defer_push(vm, DF_ATTACH_NEW, form_id, NULL, 0);
+        if (d) {
+            d->src = form_id;
+            d->alias = alias;
+            d->bindings = bindings;
+            return;
+        }
+        WITH_SYNC_CLASSES(osk_script_attach_new(vm, bindings, form_id, alias));
+        return;
+    }
+    osk_script_object_unregister(vm, form_id, alias);
+    osk_script_reinit_object(vm, form_id, alias);
+    const u8 *b = (const u8 *)bindings;
+    const OskScrBindAttach *at = (const OskScrBindAttach *)(b + f->attach_off);
+    for (u32 i = 0; i < f->attach_count; i++) {
+        if (at[i].alias) continue;
+        const OskScriptInst inst = osk_script_instance_create(vm, form_id, alias, at[i].class_name);
+        const OskScrBindProp *p = (const OskScrBindProp *)(b + at[i].prop_off);
+        for (u32 k = 0; inst && k < at[i].prop_count; k++) osk_script_instance_set_property(vm, inst, p[k].name, bind_value(vm, b, p[k].value));
+    }
+}
+int osk_script_object_busy(const OskScriptVM *vm, u32 form_id, u16 alias) {
+    if (!vm) return 0;
+    for (u32 i = 0; i < vm->defer_count; i++) {
+        const Defer *d = &vm->defer[i];
+        const Instance *in = d->kind == DF_EVENT_TO ? inst_get(vm, d->src) : NULL;
+        if (d->form == form_id && (in ? in->alias == alias : d->alias == alias)) return 1;
+    }
+    for (u32 i = 0; i < vm->ev_count; i++) {
+        const Instance *in = inst_get(vm, vm->events[(vm->ev_head + i) % vm->cfg.max_events].inst);
+        if (in && in->form == form_id && in->alias == alias) return 1;
+    }
+    for (u32 i = 0; i < vm->cfg.max_stacks; i++) {
+        const Stack *st = &vm->stacks[i];
+        for (u32 k = 0; st->state && k < st->nframes; k++)
+            if (st->frames[k].self.type == OSK_SCR_T_OBJECT && st->frames[k].self.v.u == form_id && st->frames[k].self.aux == alias) return 1;
+    }
+    return 0;
 }
 
 void osk_script_reapply_bound(OskScriptVM *vm, const void *bindings, u32 form_id) {

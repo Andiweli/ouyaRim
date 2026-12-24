@@ -27,10 +27,35 @@ bool on_player(u32 spell) {
 }
 }
 
+// Storm Call: everybody hostile near the player is struck again and again (magicProjectileStormScript)
+static void storm() {
+    constexpr u32 STORM = 0x7097Du;
+    ig_stand(AT, 0.f);
+    const u32 foe[2] = {spawn(BANDIT, 500.f), spawn(BANDIT, 900.f)};
+    for (u32 f : foe) { char t[48]; snprintf(t, sizeof t, "%08x.setav health 4000", f), ig_console(t); }
+    for (u32 w : {0x6029Au, 0x6029Bu, 0x6029Cu}) osk_quest_set_word_state(ig_qs(), w, 3);
+    osk_quest_add_spell(ig_qs(), IG_PLAYER, STORM, 1), ig_idle(40), app_magic_set_voice_recovery(0.f);
+    ig_arm(IG_SHOUT, STORM), ig_hold(OSK_BTN_SQUARE, 50);
+    int struck[2] = {0, 0};
+    f32 hp[2] = {ig_health(foe[0]), ig_health(foe[1])};
+    ig_until(1800, [&] {
+        for (int i = 0; i < 2; i++) {
+            const f32 h = ig_health(foe[i]);
+            if (h < hp[i] - 20.f) struck[i]++;
+            hp[i] = h;
+        }
+        return false;
+    });
+    IG_CHECK(struck[0] >= 4 && struck[1] >= 4, "a storm of a minute strikes both bandits again and again (%d and %d times)", struck[0], struck[1]);
+    ig_console("killall"), app_magic_dispel(IG_PLAYER, 0), ig_idle(60);
+}
+
 void ig_effects(const std::string &data) { // 24
     if (!ig_boot(data, IG_TAMRIEL, AT, 0.f, 13.f)) { IG_CHECK(false, "the game starts in the hills"); return; }
     ig_until(900, ig_arrived), ig_idle(60);
     ig_console("tgm"), ig_console("killall"), ig_read_boxes(true);
+    const char *only = std::getenv("OSK_INGAME_ONLY");
+    if (only && !strcmp(only, "storm")) { storm(); return; }
     OskInventory *inv = osk_inv_player();
 
     // ---- a soul
@@ -100,4 +125,5 @@ void ig_effects(const std::string &data) { // 24
     IG_CHECK(ig_until(65, [] { return osk_imod_live(LOW_HEALTH) == 1; }), "every two");
     ig_console("player.restoreav health 1000"), ig_idle(75);
     IG_CHECK(!ig_until(150, [] { return osk_imod_live(LOW_HEALTH) > 0; }), "healed: no more");
+    storm();
 }

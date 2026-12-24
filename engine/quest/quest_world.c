@@ -251,7 +251,7 @@ static void item_event(OskQuestSys *qs, u32 who, const char *event, u32 base, s3
     }
     for (u32 i = 0; qs->nfx_scripted && i < OSK_Q_FX_RECENT; i++) {
         if (!qs->fx_recent[i].scripted || qs->fx_recent[i].target != who) continue;
-        to = osk_script_obj(qs->fx_recent[i].mgef, 0);
+        to = osk_q_fx_object(qs, i);
         if (inv_filter_pass(qs, to, base)) osk_script_send_event(qs->vm, to, name, a, 4);
     }
 }
