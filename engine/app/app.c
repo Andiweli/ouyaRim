@@ -15732,10 +15732,15 @@ static int bot_step_free(void *user, const f32 a[3], const f32 b[3]) {
     (void)user;
     const f32 o[3] = {a[0], a[1], a[2] + 60.f}, to[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
     const f32 l = sqrtf(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
-    if (l < 1.f) return 1;
-    const f32 d[3] = {to[0] / l, to[1] / l, to[2] / l};
     OskRayHit hit;
-    return !A.col || !osk_collision_raycast(A.col, o, d, l, &hit);
+    if (l < 1.f || !A.col) return 1;
+    if (to[2] < -70.f) { /* off a brink: out over it, and down */
+        const f32 r = hypotf(to[0], to[1]), out[3] = {r > 1.f ? to[0] / r : 0.f, r > 1.f ? to[1] / r : 0.f, 0.f}, down[3] = {0.f, 0.f, -1.f};
+        const f32 over[3] = {b[0], b[1], o[2]};
+        return (r < 1.f || !osk_collision_raycast(A.col, o, out, r, &hit)) && !osk_collision_raycast(A.col, over, down, 30.f - to[2], &hit);
+    }
+    const f32 d[3] = {to[0] / l, to[1] / l, to[2] / l};
+    return !osk_collision_raycast(A.col, o, d, l, &hit);
 }
 #endif
 #ifndef __vita__
@@ -16341,9 +16346,14 @@ static void bot_frame(f32 dt) {
 #ifndef __vita__
         /* two pieces of the mesh, a step apart: over it (Kilkreath's upper gallery) */
         f32 rim[3], over[3];
-        if (side_on() && BOT.have && again && !np && DR.interior && osk_nav_gap(A.player.pos, BOT.t.pos, bot_step_free, NULL, rim, over)) {
+        if (side_on() && BOT.have && again && !np && DR.interior && osk_nav_gap(A.player.pos, BOT.t.pos, 0.f, bot_step_free, NULL, rim, over)) {
             np = hypotf(rim[0] - A.player.pos[0], rim[1] - A.player.pos[1]) < 60.f ? 0 : osk_nav_find_path(A.player.pos, rim, pts, OSK_NAV_MAX_PATH - 1);
             memcpy(pts[np++], over, 12);
+        }
+        /* or a leap off the brink of it (the only way to Frostflow's last hall): to the brink, and there he looks for the way down */
+        else if (side_on() && BOT.have && again && !np && DR.interior && osk_nav_gap(A.player.pos, BOT.t.pos, FEEL_FALL, bot_step_free, NULL, rim, over)) {
+            if (hypotf(rim[0] - A.player.pos[0], rim[1] - A.player.pos[1]) > 90.f) np = osk_nav_find_path(A.player.pos, rim, pts, OSK_NAV_MAX_PATH);
+            else if (feel_start(over)) return;
         }
 #endif
         if (side_on() && np && !climbs && DR.interior && A.player.grounded && pts[0][2] - A.player.pos[2] > fmaxf(90.f, 1.2f * hypotf(pts[0][0] - A.player.pos[0], pts[0][1] - A.player.pos[1])) &&

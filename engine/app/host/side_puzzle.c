@@ -353,6 +353,13 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
         if (!osk_quest_ref_position(qs, OSK_PLAYER_REF, p, &w, &c) || p[2] > 410.f || hypotf(p[0] - 6008.f, p[1] - 11040.f) > 260.f) return -1;
     }
     if (s->how == OSK_SIDE_TAKE && osk_quest_ref_container(qs, ref) == OSK_PLAYER_REF) return -1; /* (has it) */
+    if (s->how == OSK_SIDE_LEAVE) { /* (he stands where it leads: been through) */
+        const u32 other = osk_quest_door_partner(qs, ref);
+        f32 p[3], q[3];
+        u32 w = 0, c = 0, w2 = 0, c2 = 0;
+        if (other && osk_quest_ref_position(qs, other, p, &w, &c) && osk_quest_ref_position(qs, OSK_PLAYER_REF, q, &w2, &c2) &&
+            c == qs->player_cell && (c || w == qs->player_world) && hypotf(p[0] - q[0], p[1] - q[1]) < 1500.f && fabsf(p[2] - q[2]) < 300.f) return -1;
+    }
     if (ref && !(s->how == OSK_SIDE_CAST && s->amount > 0.f) && (s->how == OSK_SIDE_CAST || s->how == OSK_SIDE_KILL || s->how == OSK_SIDE_TALK) && (osk_quest_ref_disabled(qs, ref) || osk_quest_ref_dead(qs, ref))) return -1; /* (not there) */
     if (s->how == OSK_SIDE_USE && ref == 0x10C5F0u && osk_quest_ref_disabled(qs, ref)) return -1; /* (the portal out of the Sepulcher, before it opens) */
     const int thing = osk_items_kind(s->item) != OSK_ITEM_NONE; /* a scroll, a staff */

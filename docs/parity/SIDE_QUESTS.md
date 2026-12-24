@@ -14,7 +14,7 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. From one place to another he goes as by fast travel, whether he has been there or not. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**349 of 361 are played to the end**, 11 more with a hand, 1 are not; 24 are cut.
+**350 of 361 are played to the end**, 10 more with a hand, 1 are not; 24 are cut.
 
 ## Companions: 21 of 22
 
@@ -67,7 +67,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MGRArniel04 | yes | 200 |  |
 | MGRRogue | cut |  | nothing in the game's data starts it |
 | MGRejoinQuest | yes | 200 |  |
-| MGRitual01 | helped | 200 | 0009c8bc (base 0009c8c4, 175 away, -18 up) never under the crosshair |
+| MGRitual01 | helped | 200 | 0009c8bc (base 0009c8c4, 175 away, -15 up) never under the crosshair |
 | MGRitual02 | yes | 200 |  |
 | MGRitual03 | yes | 200 |  |
 | MGRitual04 | yes | 200 |  |
@@ -79,12 +79,12 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MGR11 | yes | 255 |  |
 | MGR12 | cut |  | nothing in the game's data starts it |
 | MGR20 | yes | 200 |  |
-| MGR20B | helped | 200 | helped in a fight: fight with 00064444 over 150 s, beaten down to 10% health |
+| MGR20B | helped | 200 | set down behind the door 2201 units on: no way there on foot |
 | MGRAppBrelyna01 | yes | 200 |  |
 | MG03_dunFellglowKeepQST | yes | 255 |  |
 | MGRitual05 | yes | 200 |  |
 
-## Thieves Guild: 31 of 34
+## Thieves Guild: 32 of 34
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -107,7 +107,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TG07 | yes | 200 |  |
 | TG08A | yes | 200 |  |
 | TG08B | yes | 200 |  |
-| TG09 | helped | 200 | set down behind the door 427 units on: no way there on foot |
+| TG09 | yes | 200 |  |
 | TGBan | yes | 200 |  |
 | TGCrown | no | 5 | the run's time was up at stage 5 |
 | TGLeadership | yes | 200 |  |
@@ -234,7 +234,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MS10 | yes | 100 |  |
 | MS11 | yes | 250 |  |
 | MS11b | yes | 20 |  |
-| MS12 | helped | 100 | set down behind the door 1375 units on: no way there on foot |
+| MS12 | helped | 100 | set down behind the door 1303 units on: no way there on foot |
 | MS12b | yes | 100 |  |
 | MS13 | yes | 100 |  |
 | MS14 | yes | 200 |  |

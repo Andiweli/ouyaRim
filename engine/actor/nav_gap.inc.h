@@ -2,7 +2,7 @@
  * game's data (Kilkreath's upper gallery, 50 units off the stair to it). People do not go there; a player walks over it, and so
  * must the test player. Computer build only; textually included by nav.c. */
 #ifndef OSK_VITA
-int osk_nav_gap(const f32 from[3], const f32 to[3], int (*clear)(void *user, const f32 a[3], const f32 b[3]), void *user,
+int osk_nav_gap(const f32 from[3], const f32 to[3], f32 drop, int (*clear)(void *user, const f32 a[3], const f32 b[3]), void *user,
                 f32 a[3], f32 b[3]) {
     u32 s, g;
     f32 z, snap[3];
@@ -52,7 +52,9 @@ int osk_nav_gap(const f32 from[3], const f32 to[3], int (*clear)(void *user, con
                 for (u32 j = 0; j < rims; j++) {
                     const u8 w = in[rim[j].tri];
                     const f32 dx = rim[i].m[0] - rim[j].m[0], dy = rim[i].m[1] - rim[j].m[1], d2 = dx * dx + dy * dy;
-                    if (w == 2 || d2 > 150.f * 150.f || (w && d2 >= best) || fabsf(rim[i].m[2] - rim[j].m[2]) > 70.f ||
+                    const f32 fall = rim[j].m[2] - rim[i].m[2];
+                    if (w == 2 || (w && d2 >= best) ||
+                        !(fabsf(fall) <= 70.f ? d2 <= 150.f * 150.f : fall > 0.f && fall <= drop && d2 <= 420.f * 420.f) ||
                         !clear(user, rim[j].m, rim[i].m)) continue;
                     if (w) best = d2, found = 1, memcpy(a, rim[j].m, 12), memcpy(b, rim[i].m, 12);
                     else in[rim[j].tri] = 2, open[seeds++] = rim[j].tri;

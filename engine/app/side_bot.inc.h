@@ -110,6 +110,8 @@ static u32 side_targets(OskQuestSys *qs, OskQuestTarget *t, u32 cap) {
         t->alias_ref = SIDE.g.ref, memcpy(t->pos, SIDE.g.pos, 12), t->world = SIDE.g.world, t->cell = SIDE.g.cell;
         t->in_player_space = space_is_here(t->world, t->cell);
     } else osk_side_brain->around(qs, t);
+    if (t->door && t->door != SIDE.g.ref && !SIDE.g.cell && !DR.interior && SIDE.g.world == DR.cur_world && hypotf(SIDE.g.pos[0] - A.player.pos[0], SIDE.g.pos[1] - A.player.pos[1]) < 200.f &&
+        fabsf(SIDE.g.pos[2] - A.player.pos[2]) < 250.f) t->door = 0, t->in_player_space = 1, memcpy(t->pos, SIDE.g.pos, 12); /* (he is up there with it, whatever door the way there has) */
     if (SIDE.g.how == OSK_SIDE_TRIGGER && !SIDE.place && t->in_player_space && !t->door && !BOT.n && SIDE.t > 5.f) { /* no way to its middle (one high as a tower, over the Misty Grove): to a spot in it where he can stand */
         static u32 of;
         static f32 again;
@@ -373,7 +375,10 @@ static void side_act(OskQuestSys *qs, f32 dt) {
         return;
     }
     const u32 space = DR.interior ? DR.interior_cell : DR.cur_world;
-    if (g->how == OSK_SIDE_LEAVE && SIDE.space != space) { side_done("through"); return; }
+    if (g->how == OSK_SIDE_LEAVE && SIDE.space != space) {
+        if (space != (g->cell ? g->cell : g->world)) { side_done("through"); return; }
+        SIDE.space = space; /* (come to where the door is) */
+    }
     if (g->ref && osk_quest_ref_is_actor(qs, g->ref)) {
         if (g->how == OSK_SIDE_KILL && osk_quest_ref_dead(qs, g->ref)) { side_done("dead"); return; }
         if (SIDE.t <= dt) s_bot_struck = 0;
@@ -414,6 +419,13 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     if (!side_targets(qs, &t, 1)) return;
     const f32 dx = t.pos[0] - A.player.pos[0], dy = t.pos[1] - A.player.pos[1], dz = t.pos[2] - A.player.pos[2], d = hypotf(dx, dy);
     const int here = t.in_player_space && !(t.door && (g->how != OSK_SIDE_LEAVE || t.door != g->ref)), at = here && d < (g->how != OSK_SIDE_CAST ? 200.f : osk_quest_ref_is_actor(qs, g->ref) ? 800.f / (f32)(1 + SIDE.casts) : g->from > 0.f ? g->from : SIDE.casts ? 170.f : 450.f) && fabsf(dz) < (g->how == OSK_SIDE_CAST && !osk_quest_ref_is_actor(qs, g->ref) ? 700.f : 220.f);
+    static u32 felt; /* outside, close by, and yet the way leads back in by a door: first up there with his own feet (the brazier over the lighthouse's hatch) */
+    if (SIDE.t <= dt) felt = 0;
+    if (g->ref && g->how != OSK_SIDE_LEAVE && felt != g->ref && !g->cell && !DR.interior && g->world == DR.cur_world && t.door && t.door != g->ref && A.player.grounded &&
+        hypotf(g->pos[0] - A.player.pos[0], g->pos[1] - A.player.pos[1]) < 600.f && fabsf(g->pos[2] - A.player.pos[2]) < 900.f) {
+        felt = g->ref;
+        if (feel_start(g->pos)) return;
+    }
     if (g->how == OSK_SIDE_VISIT && here && (SIDE.t > 3.f || t.alias_ref == g->ref) && d < (g->item ? (f32)g->item : 1200.f) && !(SIDE.place && fabsf(dz) > 150.f)) { /* (item: how near) */ side_done("there"); return; }
     if (choice) SIDE.hit = SIDE.used = s_pc.did == g->ref;
     else if (g->how != OSK_SIDE_CAST && (IT.target.ref == g->ref || DR.target_ref == g->ref || s_use.ref == g->ref) && at) SIDE.hit = 1;

@@ -6,7 +6,7 @@
 #define FEEL_NODES 24000u
 #define FEEL_HASH 65536u
 #define FEEL_DIRS 16
-#define FEEL_FALL 600.f  /* deeper falls hurt badly: not that way */
+#define FEEL_FALL 750.f  /* deeper falls hurt badly: not that way (750: 143 points by fJumpFallHeight*) */
 #define FEEL_SECONDS 8.0   /* .. of searching at most */
 typedef struct FeelNode { f32 p[3], g; s32 from; u8 jump; } FeelNode;
 static struct {
@@ -132,7 +132,7 @@ static int feel_start(const f32 goal[3]) {
                     const s32 k = feel_add(q, goal, i, (u8)jump);
                     if (k < 0) continue;
                     if (FEEL.n[k].g < FEEL.n[best].g) best = (u32)k;
-                    if (hypotf(q[0] - goal[0], q[1] - goal[1]) < 120.f && fabsf(q[2] - goal[2]) < (goal[2] > q[2] ? 170.f : 110.f)) found = k;
+                    if (hypotf(q[0] - goal[0], q[1] - goal[1]) < 125.f && fabsf(q[2] - goal[2]) < (goal[2] > q[2] ? 170.f : 110.f)) found = k;
                     else if (!strict && !(++asked & 7u)) { /* (where the map leads on from) */
                         const u32 np = osk_nav_find_path(q, goal, pts, OSK_NAV_MAX_PATH);
                         if (np && !osk_nav_gated() && feel_dist(pts[np - 1], goal) < 150.f && feel_walks(q, pts, np)) found = k;
@@ -167,9 +167,10 @@ static int feel_step(f32 dt) {
     if (!FEEL.len) return 0;
     f32 *p = A.player.pos;
     while (FEEL.at < FEEL.len && hypotf(FEEL.way[FEEL.at][0] - p[0], FEEL.way[FEEL.at][1] - p[1]) < 22.f && fabsf(FEEL.way[FEEL.at][2] - p[2]) < 60.f) FEEL.at++, FEEL.t = 0.f;
-    if (FEEL.at >= FEEL.len) { FEEL.len = 0, FEEL.again = 0, BOT.n = 0, BOT.plan_t = 0.f; return 0; }
+    if (FEEL.at >= FEEL.len) { OSK_LOGI("bot: at %.0f %.0f %.0f, the end of the way he felt", (double)p[0], (double)p[1], (double)p[2]); FEEL.len = 0, FEEL.again = 0, BOT.n = 0, BOT.plan_t = 0.f; return 0; }
     const f32 *to = FEEL.way[FEEL.at];
     if ((FEEL.t += dt) > 4.f || (A.player.grounded && to[2] - p[2] > 300.f)) { /* it went otherwise: again from here */
+        OSK_LOGI("bot: at %.0f %.0f %.0f, not at step %u (%.0f %.0f %.0f) of the way he felt", (double)p[0], (double)p[1], (double)p[2], (unsigned)FEEL.at, (double)to[0], (double)to[1], (double)to[2]);
         FEEL.len = 0;
         if (++FEEL.again < 5u) return feel_start(FEEL.goal);
         FEEL.again = 0;

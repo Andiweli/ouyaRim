@@ -152,8 +152,9 @@ int osk_nav_find_cover(const f32 actor_pos[3], const f32 threat_pos[3], f32 sear
 
 #ifndef OSK_VITA
 /* The test player's: no way from `from` to `to`, but the mesh he is on ends a step (a -> b) from one that leads there.
- * clear(user, a, b): nothing stands between the two. */
-int osk_nav_gap(const f32 from[3], const f32 to[3], int (*clear)(void *user, const f32 a[3], const f32 b[3]), void *user,
+ * Over a brink too when `drop` > 0, down by that much at most (Frostflow's Falmer hall). clear(user, a, b): nothing stands
+ * between the two. */
+int osk_nav_gap(const f32 from[3], const f32 to[3], f32 drop, int (*clear)(void *user, const f32 a[3], const f32 b[3]), void *user,
                 f32 a[3], f32 b[3]);
 #endif
 

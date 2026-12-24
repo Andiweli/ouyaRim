@@ -148,10 +148,10 @@ static void gap() { /* two pieces of a mesh, one cell of 100 units between them:
     const f32 a[3] = {150, 450, 0}, b[3] = {850, 450, 0}, c[3] = {350, 850, 0};
     f32 rim[3], over[3];
     CHECK(osk_nav_find_path(a, b, pts, OSK_NAV_MAX_PATH) == 0);
-    CHECK(osk_nav_gap(a, b, all_clear, nullptr, rim, over) == 1);
+    CHECK(osk_nav_gap(a, b, 0.f, all_clear, nullptr, rim, over) == 1);
     CHECK(rim[0] == 500.f && over[0] == 600.f && rim[1] == over[1]);
-    CHECK(osk_nav_gap(a, b, nothing_clear, nullptr, rim, over) == 0);
-    CHECK(osk_nav_gap(a, c, all_clear, nullptr, rim, over) == 0); /* there is a way */
+    CHECK(osk_nav_gap(a, b, 0.f, nothing_clear, nullptr, rim, over) == 0);
+    CHECK(osk_nav_gap(a, c, 0.f, all_clear, nullptr, rim, over) == 0); /* there is a way */
     osk_nav_shutdown();
 }
 
