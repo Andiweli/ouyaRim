@@ -198,6 +198,7 @@ void osk_actors_set_player_level(u32 level);
 /* Cumulative in-game hours elapsed (GameDaysPassed * 24 + GameHour) for cell/actor respawn timers.
  * Non-unique dead actors respawn after 240.0 game hours (iHoursToRespawnCell), or 720.0 hours for cleared cells. */
 void osk_actors_set_game_hours(f32 hours);
+void osk_actors_forget_dead(u32 ref); /* alive again (its cell was reset); an unseen body goes, it spawns anew */
 /* Mark a dead ref as unique (never respawns) and/or belonging to a cleared cell (720 h respawn instead of 240 h). */
 /* Who has that rule: hours after which somebody dead comes back, counted from when he was last about, 0 = never; `alive`
  * hears of it when he does. (Without it: everybody but the persistent, after 240 hours.) */
@@ -314,6 +315,7 @@ int osk_actors_has_bow(u32 ref_id);
 /* Its target is near (on) or not any more: who has the thing it shoots with built in (a dwarven sphere) strikes instead, and
  * has no bow for osk_actors_has_bow meanwhile. Returns whether it strikes: never for someone with a bow in hand. */
 int osk_actors_by_hand(u32 ref_id, int on);
+void osk_actors_fists(u32 ref_id, int on); /* a brawl: it leaves its weapon alone and strikes with its fists */
 /* What there is to hear of an actor: RACE, the WEAP it carries and whether that is in hand, shoes, how far off. */
 typedef struct OskActorHeard {
     u32 race, weapon;
@@ -839,6 +841,8 @@ typedef struct OskActorState {
     f32 body_radius, body_half_len, body_height;
 } OskActorState;
 int osk_actors_get(u32 ref_id, OskActorState *out);
+/* A quest has let go of it at that place: 1 = its schedule has something for it to do and takes it from there. */
+int osk_actors_let_go(u32 ref_id, const f32 pos[3], u32 world, u32 cell);
 /* Fast path for callers that only care about currently loaded (spawned) actors: skips scheduled/sim/dead lookups when not loaded. */
 int osk_actors_get_loaded(u32 ref_id, OskActorState *out);
 /* Every loaded actor (pool order), up to cap. Returns the count. Capsules as in osk_actors_pick (0 before the first

@@ -151,6 +151,7 @@ static void chases() {
                         continue;
                     }
                 }
+                if (there) off = o0; // (down the side of a stair, and on)
                 tried++, here++, got += there;
                 ig_note("chase %s: %4.0f away, %u corners, %.0f up: %s after %.1f s (nearest %.0f, %.0f up)", d.name, (double)dd, n, (double)(a[2] - b[2]),
                         there ? "there" : "NOT there", (double)f / 30., (double)near, (double)up);

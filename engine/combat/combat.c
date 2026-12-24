@@ -192,7 +192,7 @@ f32 osk_av_regen_per_sec(const OskActorValues *v, int i, int in_combat, const Os
         } else {
             r *= g->combat_regen_mult[i];
         }
-    } else if (i == OSK_AV_HEALTH && v->essential) {
+    } else if (i == OSK_AV_HEALTH && (v->essential & 1u)) {
         r += g->essential_noncombat_heal;
     }
     return isfinite(r) && r > 0.f ? r : 0.f;
@@ -232,6 +232,11 @@ f32 osk_av_damaged_delay(const OskActorValues *v, int av, const OskCombatGmst *g
 }
 
 int osk_av_damage(OskActorValues *v, int av, f32 amount, const OskCombatGmst *g) {
+    if (av == OSK_AV_HEALTH && (v->essential & 2u)) return v->cur[av] <= 0.f;
+    return osk_av_damage_script(v, av, amount, g);
+}
+
+int osk_av_damage_script(OskActorValues *v, int av, f32 amount, const OskCombatGmst *g) {
     if (!(amount > 0.f)) return v->cur[av] <= 0.f;
     v->cur[av] -= amount;
     int empty = !(v->cur[av] > 0.f);
@@ -799,6 +804,23 @@ OskCombatant *osk_combatant_get(u32 ref) {
     return NULL;
 }
 
+/* TESV.exe 0x6e2740: a blow is remembered for fFriendHitTimer (10 s), those within fFriendMinimumLastHitTime (0.5 s) of the
+ * last are one with it; allowed are iFriendHitCombatAllowed (Skyrim.esm: 4), iFriendHitNonCombatAllowed (0),
+ * iAllyHitCombatAllowed (1000 and more: any number), iAllyHitNonCombatAllowed (3). */
+int osk_combat_slip(OskCombatant *c, int kind, int fighting, f32 now) {
+    const int allowed = kind == 3 ? (fighting ? 1000 : 3) : (fighting ? 4 : 0);
+    if (allowed >= 1000) return 1;
+    if (allowed < 1) return 0;
+    u32 n = 0;
+    for (u32 i = 0; i < c->slip_n; i++)
+        if (now - c->slips[i] <= 10.f && c->slips[i] <= now) c->slips[n++] = c->slips[i];
+    if (!n || now - c->slips[n - 1] >= 0.5f) {
+        if (n == OSK_SLIPS_MAX) memmove(c->slips, c->slips + 1, --n * sizeof c->slips[0]);
+        c->slips[n++] = now;
+    }
+    c->slip_n = (u8)n;
+    return (int)n <= allowed;
+}
 OskCombatant *osk_combatant_add(u32 ref) {
     OskCombatant *c = osk_combatant_get(ref);
     if (!ref) return NULL;
@@ -974,7 +996,7 @@ void osk_combatants_update(f32 dt, const OskCombatGmst *g) {
         if ((c->flags & OSK_CBT_F_IN_COMBAT) && c->last_hit_t > 20.f && !(c->flags & OSK_CBT_F_HOSTILE))
             c->flags &= ~OSK_CBT_F_IN_COMBAT;
         /* TESV.exe: the combat rates while the actor IS in combat (not for a while after a blow) */
-        c->av.essential = (u8)((c->flags & (OSK_CBT_F_ESSENTIAL | OSK_CBT_F_PROTECTED)) != 0);
+        c->av.essential = (u8)(((c->flags & (OSK_CBT_F_ESSENTIAL | OSK_CBT_F_PROTECTED)) != 0) | ((c->flags & OSK_CBT_F_UNHURT) ? 2 : 0));
         osk_av_regen(&c->av, (c->flags & OSK_CBT_F_IN_COMBAT) || c->foe, dt, g);
     }
 }

@@ -470,5 +470,7 @@ const u8 *we_cand(u32 id) {
 int osk_world_ref_enabled(u32 cell_id, u32 ref_index) {
     const OskWorldCell *c = osk_world_cell(cell_id);
     if (!c || ref_index >= c->ref_count) return 0;
+    if (E.init && c->refs[ref_index].flags & OSK_REFF_MARKER && (!E.cells[cell_id - 1].cand || !E.cells[cell_id - 1].cand[ref_index]))
+        return !ref_hidden(cell_id - 1, ref_index, 0); /* never drawn, so not in the mask: an automatic door a quest has yet to open (TG09) */
     return !we_ref_off(cell_id, ref_index);
 }

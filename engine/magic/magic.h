@@ -318,7 +318,7 @@ typedef enum OskMagicSpecialKind {
     OSK_MSPEC_DISPEL,
     OSK_MSPEC_CURE,          /* archetype = CURE_DISEASE / CURE_POISON / CURE_PARALYSIS */
     OSK_MSPEC_HAZARD,        /* TargetLocation / Rune / SpawnHazard */
-    OSK_MSPEC_CLOAK_TICK,
+    OSK_MSPEC_CLOAK_TICK,    /* a cloak reaches the event's actor: cast `assoc` on it from `caster`, `magnitude` seconds of it */
     OSK_MSPEC_SCRIPT,
     /* appended */
     OSK_MSPEC_DISARM,        /* the target drops its weapon (its level is within the magnitude) */

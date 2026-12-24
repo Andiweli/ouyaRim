@@ -100,6 +100,12 @@ OPTIONAL_STAGES = ["pvs"]
 #   anims v8 (every attack's own clip, those made with the other side turned about: osk/anim_attacks.h).
 #   navmesh v2 (33 meshes with a corner no triangle uses were left out, the whole of Ustengrav's first level among them).
 #   navmesh v3 (furniture idle people leave alone, FNAM and XIS2).
+#   questai v8 (DNAV: hatches in a ceiling nobody gets up to; the marker into Riften's jail led through the lake).
+#   questai v9 (TRKW: the keyword a trigger volume asks for: the player's alone, a Companion's).
+#   questai v10 (ACTV without the editor's markers: the crosshair found an invisible "Trap Linker").
+#   questai v11 (NCUT: the boxes that cut people's ways, the rubble in Windhelm's streets under siege).
+#   doors v8 (PHVC: skins that a model's clips bend, with what one bumps into on its own way: the Eldergleam's roots never made way).
+#   doors v11 (what a clip moves that only stands in the way: Vaermina's statue faded and still shut the door behind it).
 #   meshes v7 (what a behaviour graph drives stands in the clip its graph starts with: word walls, standing stones).
 #   records v12 (WEAP: how loud a weapon is, VNAM: who sneaks and strikes with a loud one is heard).
 #   records v13 (INSO: how far a line carries and how much of it the room echoes, for the 1,500 lines with an output model
@@ -119,13 +125,15 @@ OPTIONAL_STAGES = ["pvs"]
 #   records v16 (EFCD: the conditions of every magic effect: Soul Trap, chances to paralyse, traps by the player's level).
 #   records v17 (IMAD: ramps and middle of the radial blur).
 #   records v18 (XLIB: placed things that stand in for one from a levelled list).
+#   records v19 (FSUB: the keywords of furniture; the smiths' lessons ask at which bench a thing was made. PRKE: a choice's fragment.
+#   XLRT: what kind of place a marker says it is itself; two of three roadside encounters found no centre and never began).
 #   player v8 (the first person takes out daggers, axes, maces, greatswords and conjured weapons each its way), v9 and effects v13 (combatsnd v4:
 #   what spells and explosions do to every material, seen and heard; those models).
 #   player v10 and effects v14 (combatsnd v5 and the textures of marks: relief, shine and glow of frost, burns, blood and runes).
-#   records v19 and effects v15 (the models of all explosions, with what they throw about, and how long they last).
-STAGE_FORMAT = {"env": 3, "records": 19, "scripts": 3, "doors": 8, "questai": 7, "actors": 9, "player": 10, "chargen": 2, "meshes": 8, "world": 3,
+#   records v20 and effects v15 (the models of all explosions, with what they throw about, and how long they last).
+STAGE_FORMAT = {"env": 3, "records": 20, "scripts": 3, "doors": 12, "questai": 11, "actors": 9, "player": 10, "chargen": 2, "meshes": 8, "world": 3,
                 "world2": 4, "lodblk": 2, "anims": 8, "collision": 5, "effects": 15, "ui": 6, "audio": 5, "voices": 4,
-                "occmesh": 3, "physics": 6, "navmesh": 3, "tails": 2}
+                "occmesh": 3, "physics": 6, "navmesh": 3, "tails": 2, "waters": 2}
 
 
 def merge_paks(out, paks):

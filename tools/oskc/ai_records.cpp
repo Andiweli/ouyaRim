@@ -41,6 +41,14 @@ using esm::Subrecord;
 using esm::tag;
 
 namespace {
+/* a model that only the editor draws: "Markers\\Marker_LinkMarker.nif", "MarkerX.nif" (not Markers\\Misc\\InvisibleCollision01,
+ * which is there to be touched) */
+bool editor_marker(std::string model) {
+    for (char &c : model) c = (char)tolower((unsigned char)c);
+    const size_t at = model.find_last_of("\\/");
+    if (at != std::string::npos) model.erase(0, at + 1);
+    return model.rfind("marker", 0) == 0 || model == "commenttrigger.nif";
+}
 
 void appendf(std::string &s, const char *fmt, ...) {
     char buf[1024];
@@ -236,8 +244,10 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     std::unordered_map<u32, Npc> npcs;
     std::unordered_map<u32, std::vector<u32>> flst;
     std::unordered_set<u32> vmad_forms, furn_forms, door_bases, auto_doors, minimal_doors, acti_forms;
+    std::unordered_map<u32, f32> door_low; /* DOOR -> its lower end above its origin */
     std::unordered_map<u32, f32> idlm_time;
     TableBuilder actv(OSK_FOURCC('A', 'C', 'T', 'V'), sizeof(OskRecActv));  // T-QUEST8
+    TableBuilder trkw(OSK_FOURCC('T', 'R', 'K', 'W'), 4);
     TableBuilder dest(OSK_FOURCC('D', 'E', 'S', 'T'), sizeof(OskRecDest));  // T-QUEST8
     auto pool_str = [&](const std::string &t) -> u32 {
         if (t.empty()) return 0;
@@ -286,6 +296,10 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
         if (d.find(tag("VMAD"))) vmad_forms.insert(r.form_id);
         if (t == tag("FURN")) furn_forms.insert(r.form_id);
         if (t == tag("ACTI")) acti_forms.insert(r.form_id);
+        if (const Subrecord *s = t == tag("ACTI") ? d.find(tag("KNAM")) : nullptr; s && s->size >= 4) {
+            const u32 kw = ref(r, rd32(s->data));
+            if (kw) trkw.add(r.form_id, kw);
+        }
         if (t == tag("FURN") || t == tag("ACTI") || t == tag("TACT")) {
             OskRecActv a{};
             a.kind = t;
@@ -293,8 +307,9 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
             if (t == tag("ACTI")) a.verb = pool_str(lo.lstring(r, d, tag("RNAM")));
             if (t == tag("TACT"))
                 if (const Subrecord *s = d.find(tag("VNAM")); s && s->size >= 4) a.voice = ref(r, rd32(s->data));
-            /* an activator without a name shows no prompt in the game: only scripts and levers' parents use it */
-            if (a.name || t == tag("TACT")) actv.add(r.form_id, a);
+            /* an activator without a name shows no prompt in the game: only scripts and levers' parents use it. Nor does one whose
+             * model is only drawn in the editor ("Trap Linker", what ties a plate to its trap): there is nothing to look at */
+            if ((a.name && !(t == tag("ACTI") && editor_marker(d.zstring(tag("MODL"))))) || t == tag("TACT")) actv.add(r.form_id, a);
         }
         if (const Subrecord *s = t != tag("NPC_") ? d.find(tag("DEST")) : nullptr; s && s->size >= 8) {
             OskRecDest ds{};
@@ -314,6 +329,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
                 if (s->data[0] & 0x02) auto_doors.insert(r.form_id);
                 if (s->data[0] & 0x08) minimal_doors.insert(r.form_id);
             }
+            if (const Subrecord *s = d.find(tag("OBND")); s && s->size >= 12) door_low[r.form_id] = (f32)(s16)(s->data[4] | s->data[5] << 8);
         }
         if (t == tag("IDLM")) {
             f32 tm = 0;
@@ -697,10 +713,11 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     };
 
     TableBuilder trig(OSK_FOURCC('T', 'R', 'I', 'G'), sizeof(OskRecTrig));
+    TableBuilder ncut(OSK_FOURCC('N', 'C', 'U', 'T'), sizeof(OskRecTrig)); /* (same row) */
     TableBuilder door(OSK_FOURCC('D', 'O', 'O', 'R'), sizeof(OskRecDoor));
     int trig_alias = 0, trig_plain = 0;
     int trig_scripts_ref = 0, trig_scripts_base = 0, trig_shapes[5] = {};
-    struct DoorRaw { u32 dest; f32 dpos[3], drot[3]; u32 xflags; bool locked, automatic, minimal; u32 world, cell; f32 pos[3]; u32 navm, tri; };
+    struct DoorRaw { u32 dest; f32 low, dpos[3], drot[3]; u32 xflags; bool locked, automatic, minimal; u32 world, cell; f32 pos[3]; u32 navm, tri; };
     std::unordered_map<u32, DoorRaw> doors;
     std::vector<nav::InnerDoor> inner_locked;
     std::vector<u32> actor_refs;
@@ -749,6 +766,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
             dr.locked = d.find(tag("XLOC")) != nullptr;
             dr.automatic = auto_doors.count(base) != 0;
             dr.minimal = minimal_doors.count(base) != 0;
+            if (auto it = door_low.find(base); it != door_low.end()) dr.low = it->second * scale;
             if (const Subrecord *s = d.find(tag("XNDP")); s && s->size >= 6) {  // the navmesh triangle in front of it
                 dr.navm = ref(r, rd32(s->data));
                 dr.tri = (u32)(s->data[4] | s->data[5] << 8);
@@ -765,9 +783,11 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
             /* every volume of an activator, scripted or not (flags without OSK_TRIG_F_*_SCRIPT): a plugin's or a quest's
              * script may look at it without the volume carrying one itself */
             const bool plain = !rs && !bs && !as;
-            if (plain && !acti_forms.count(base)) continue;
+            const Subrecord *layer = d.find(tag("XTRI"));
+            const bool cuts = plain && base == 0x21u && layer && layer->size >= 4 && rd32(layer->data) == 49u; /* a CollisionMarker on L_NAVCUT */
+            if (plain && !cuts && !acti_forms.count(base)) continue;
             trig_alias += as;
-            trig_plain += plain;
+            trig_plain += plain && !cuts;
             OskRecTrig t{};
             t.base = base;
             t.world = world;
@@ -789,6 +809,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
                 t.enable_parent = ref(r, rd32(s->data));
                 t.enable_flags = s->data[4];
             }
+            if (cuts) { ncut.add(r.form_id, t); continue; }
             trig.add(r.form_id, t);
             trig_scripts_ref += rs;
             trig_scripts_base += bs;
@@ -823,6 +844,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
         t.tri = kv.second.tri;
         t.automatic = kv.second.automatic;
         t.minimal = kv.second.minimal;
+        t.low = kv.second.low;
         tdoors.push_back(t);
     }
     std::sort(tdoors.begin(), tdoors.end(), [](const auto &a, const auto &b) { return a.form < b.form; });
@@ -912,6 +934,8 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     R.payloads.push_back(hrse.payload("quest_ai:HRSE"));
     R.payloads.push_back(furn.payload("quest_ai:FURN"));
     R.payloads.push_back(actv.payload("quest_ai:ACTV"));
+    R.payloads.push_back(trkw.payload("quest_ai:TRKW"));
+    R.payloads.push_back(ncut.payload("quest_ai:NCUT"));
     R.payloads.push_back(dest.payload("quest_ai:DEST"));
     R.payloads.push_back(qafc.payload("quest_ai:QAFC"));
     for (const auto &sh : sm_hours) if (sh.second > 0.f) smhr.add(sh.first, sh.second);
@@ -927,6 +951,7 @@ bool convert_ai(const esm::LoadOrder &lo, Result &R, std::string *err) {
     R.counts["SCAP"] = (int)scap.rows.size();
     R.counts["NPKG"] = (int)npkg.rows.size();
     R.counts["TRIG"] = (int)trig.rows.size();
+    R.counts["NCUT"] = (int)ncut.rows.size();
     R.counts["DOOR"] = (int)door.rows.size();
     R.counts["AREF"] = (int)aref.rows.size();
     R.counts["HRSE"] = (int)hrse.rows.size();

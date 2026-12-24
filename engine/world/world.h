@@ -489,8 +489,8 @@ u32 osk_world_enable_eval_count(void);
 int osk_world_ref_enabled(u32 cell_id, u32 ref_index);
 void osk_world_late_trace_dump(void); /* OSK_LATE_TRACE (world.c): writes what it has and starts anew */
 /* T-INTROVIS: refs a script moved (quest tethered carts, MoveTo props) are drawn at the given transform instead of their
- * placement (rot = REFR Euler radians, the placement's scale is kept). Replaces the list (max 16); call every frame
- * while it is not empty, with count 0 to clear. Only persistent refs of the open worldspace are found. */
+ * placement (rot = REFR Euler radians, the placement's scale is kept). Replaces the list (max 32); call every frame
+ * while it is not empty, with count 0 to clear. Only persistent refs of loaded cells are found. */
 typedef struct OskWorldMovedRef { u32 form_id; f32 pos[3], rot[3]; } OskWorldMovedRef;
 void osk_world_set_moved_refs(const OskWorldMovedRef *refs, u32 count);
 /* Refs the physics moved (engine/app/app_physics.c): drawn at `world` (object -> world, the placement's scale included)

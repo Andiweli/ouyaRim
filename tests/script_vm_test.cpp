@@ -623,6 +623,14 @@ static void test_vm(Env &e) {
     CHECK(var_i(e, in, "total") == 1002);
     osk_script_run(e.vm, 1.0f, 0, 0);
     CHECK(var_i(e, in, "total") == 1002);
+    // a quest that stops: its updates stop with it
+    osk_script_call(e.vm, in, nm(e, "StartTimer"), nullptr, 0);
+    osk_script_run(e.vm, 0, 0, 0);
+    CHECK(osk_script_has_timer(e.vm, 0x1000));
+    osk_script_drop_timers(e.vm, 0x1000);
+    CHECK(!osk_script_has_timer(e.vm, 0x1000));
+    osk_script_run(e.vm, 1.0f, 0, 0);
+    CHECK(var_i(e, in, "total") == 1002);
 
     // inheritance: callparent + parent var write
     OskScriptInst ch = osk_script_instance_create(e.vm, 0x2000, 0, nm(e, "ChildScript"));
@@ -1443,6 +1451,8 @@ static void test_timers_and_clocks() {
              for (auto &f : fwd) add(f[0], {{"Float", "t"}}, {call(CALLMETHOD, {I(f[1]), I("self"), I("::n")}, {I("t")})});
              add("Stop", {}, {call(CALLMETHOD, {I("UnregisterForUpdate"), I("self"), I("::n")}, {})});
              add("StopGT", {}, {call(CALLMETHOD, {I("UnregisterForUpdateGameTime"), I("self"), I("::n")}, {})});
+             add("On", {{"Form", "who"}, {"Float", "t"}}, {call(CALLMETHOD, {I("RegisterForUpdate"), I("who"), I("::n")}, {I("t")})});
+             add("Off", {{"Form", "who"}}, {call(CALLMETHOD, {I("UnregisterForUpdate"), I("who"), I("::n")}, {})});
              add("Ask", {}, {call(CALLSTATIC, {I("Utility"), I("GetCurrentRealTime"), I("real")}, {}), call(CALLSTATIC, {I("Utility"), I("IsInMenuMode"), I("menu")}, {})});
              t.states.push_back(s);
              v.push_back(t);
@@ -1503,6 +1513,28 @@ static void test_timers_and_clocks() {
     for (int i = 0; i < 3; i++) clock(1.01);
     CHECK(hrs(a) == 5 && hrs(b) == 7);
     stop(b, "StopGT");
+
+    // Registered by one script on somebody else: that one hears it, not the caller. One without scripts of its own (a
+    // person in a brawl) is still told of, for the quest aliases it fills, also after a save, until it is unregistered.
+    const OskScriptInst c = osk_script_instance_create(e.vm, 0x502, 0, nm(e, "Clock"));
+    std::map<u32, int> told;
+    osk_script_set_update_relay(e.vm, [](void *u, u32 form, u32) { ++(*(std::map<u32, int> *)u)[form]; }, &told);
+    auto on = [&](u32 who, const char *fn) {
+        OskScriptValue v[2] = {osk_script_obj(who, 0), osk_script_float(0.5f)};
+        osk_script_call(e.vm, a, nm(e, fn), v, fn[1] == 'n' ? 2 : 1);
+        sec(0.f);
+    };
+    on(0x502, "On"), on(0x777, "On");
+    sec(0.51f), sec(0.f);
+    CHECK(ticks(a) == 0 && ticks(c) == 1 && told[0x777] == 1 && told[0x502] == 1 && !told[0x500]);
+    std::vector<u8> sv(64 * 1024);
+    const u32 sn = osk_script_save(e.vm, sv.data(), (u32)sv.size());
+    CHECK(sn > 0 && osk_script_load(e.vm, sv.data(), sn) == OSK_OK);
+    sec(0.51f), sec(0.f);
+    CHECK(ticks(a) == 0 && ticks(c) == 2 && told[0x777] == 2);
+    on(0x777, "Off"), on(0x502, "Off");
+    sec(2.f), sec(0.f);
+    CHECK(ticks(c) == 2 && told[0x777] == 2 && told[0x502] == 2);
 
     // UnregisterForUpdate: a pending single one, and a repeating one; the game-time one stays
     tell(a, "Once", 1.f), tell(b, "Once", 1.f);

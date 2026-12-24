@@ -179,13 +179,14 @@ static void breath(IgV3 at, f32 hd) {
     IG_CHECK(ig_until(900, [&] { OskActorState s; return osk_actors_get_loaded(d, &s) && osk_combatant_get(d); }), "a dragon comes");
     f32 lost[2] = {0.f, 0.f}, secs = 0.f, was[2] = {0.f, 0.f};
     f32 slow = 0.f;
-    // (its breath is one of its ways: what the player loses together with stamina, and no bite's jump of 200 and more, nor a wolf's)
+    // (its breath is one of its ways: what the player loses together with stamina, and no bite's jump of 200 and more, nor a wolf's, nor its
+    // storm of ice, which takes a little every frame)
     for (int i = 0; i < 30 * 180 && secs < 1.f; i++) {
         for (int k = 0; k < 2; k++) was[k] = osk_app_combat_info()->av[k * 2];
         ig_step(OskInput{});
         const f32 dh = was[0] - osk_app_combat_info()->av[0], ds = was[1] - osk_app_combat_info()->av[2];
         slow = std::fmin(slow, app_magic_av_bonus(0, 30));
-        if (dh > 5.f && dh < 60.f && ds > 1.f) lost[0] += dh, lost[1] += ds, secs += 0.25f;
+        if (dh > 5.f && dh < 60.f && ds > 10.f) lost[0] += dh, lost[1] += ds, secs += 0.25f;
         if (i % 60 == 0) heal();
     }
     const f32 want = 100.f * (1.f - app_magic_player_resist()[OSK_MAGIC_RES_FROST] * 0.01f); // VoiceDragonFrost05
@@ -196,7 +197,7 @@ static void breath(IgV3 at, f32 hd) {
     const u32 casts = app_magic_state()->npc_casts;
     u32 b = osk_quest_spawn(ig_qs(), BANDIT, p, hd, 0);
     f32 cold = 0.f, thrown = 0.f, other = 1e9f;
-    for (int i = 0; i < 30 * 200 && (cold < 60.f || thrown < 400.f || other > 1990.f); i++) {
+    for (int i = 0; i < 30 * 500 && (cold < 60.f || thrown < 400.f || other > 1990.f); i++) {
         const f32 h0 = osk_app_combat_info()->av[0];
         const IgV3 w0 = ig_player();
         if (i % 1200 == 1199 && other > 1990.f) { // (that one has gone after a wolf)

@@ -992,6 +992,7 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
                 e->label = c.strp.add(lstr_at(r, s));
             } else if (t == tag("EPF3") && s.size >= 2) {
                 e->stage_or_flags = rd16(s.data);
+                if (s.size >= 4) e->value[1] = (f32)rd16(s.data + 2); /* an activate choice's script fragment */
             } else if (t == tag("EPFD")) {
                 switch (e->param_type) {
                 case OSK_PERK_PARAM_FLOAT: if (s.size >= 4) e->value[0] = rdf(s.data); break;

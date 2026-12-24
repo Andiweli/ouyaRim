@@ -2296,6 +2296,9 @@ static void test_staffs(void) {
     osk_made_reset();
 }
 
+static u32 s_used_form, s_used_n;
+static void note_used(u32 form, const OskItemEffect *fx, u32 n) { (void)fx, s_used_form = form, s_used_n = n; }
+
 /* The perk entries the inventory asks: worn armour's weight, ingredients, poison doses, soul gems, Soul Siphon. */
 static void test_inventory_perks(void) {
     static PerkWorld w;
@@ -2330,7 +2333,10 @@ static void test_inventory_perks(void) {
     /* 72 */
     CHECK_EQ(osk_ingr_known(HERB), 0);
     osk_inv_add(inv, HERB, 3, 0);
+    osk_inv_set_used_fn(note_used); /* (the scripts of its effects start from this) */
     CHECK_EQ(osk_inv_use(HERB), OSK_OK);
+    osk_inv_set_used_fn(NULL);
+    CHECK(s_used_form == HERB && s_used_n == 1);
     CHECK_EQ(osk_ingr_known(HERB), 1);
     CHECK(osk_perks_add(&o, 0x4000 + OSK_EP_MODIFY_INITIAL_INGREDIENT_EFFECTS_LEARNED, 0));
     CHECK_EQ(osk_inv_use(HERB), OSK_OK);

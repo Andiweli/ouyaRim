@@ -100,7 +100,7 @@ int main(int argc, char **argv) {
                         for (size_t v = 0; v + 2 < soup.verts.size(); v += 3)
                             std::fprintf(f, "v %g %g %g\n", soup.verts[v], soup.verts[v + 1], soup.verts[v + 2]);
                         for (size_t t = 0; t < soup.material.size(); t++)
-                            std::fprintf(f, "f %zu %zu %zu # layer %u\n", 3 * t + 1, 3 * t + 2, 3 * t + 3, (unsigned)soup.layer[t]);
+                            std::fprintf(f, "f %zu %zu %zu # layer %u material %u\n", 3 * t + 1, 3 * t + 2, 3 * t + 3, (unsigned)soup.layer[t], soup.material[t]);
                         std::fclose(f);
                     }
             }

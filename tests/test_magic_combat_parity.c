@@ -554,21 +554,24 @@ static void test_status_archetypes(void) {
     run(1.f);
     NEAR(hp - g_av[1].cur[OSK_AV_HEALTH], 2.f, 0.1f); /* only the burn is left */
 
-    /* 35 Cloak: hurts who is inside its radius each second, resisted, not who is outside */
+    /* 35 Cloak: every half second its own spell reaches who is within its magnitude in feet, not who is outside */
     world();
-    OskMagicEffect c = effect(OSK_MGEF_ARCH_CLOAK, OSK_AVI_HEALTH, 8.f, 3.f, OSK_MGEF_F_HOSTILE);
-    c.area = 10, c.resist_av = OSK_AVI_RESIST_FIRE;
+    OskMagicEffect c = effect(OSK_MGEF_ARCH_CLOAK, OSK_AVI_HEALTH, 10.f, 3.f, OSK_MGEF_F_HOSTILE);
+    c.assoc = 0x2B385u;
     s = spell(c, OSK_CAST_FIRE_AND_FORGET, OSK_DELIVERY_SELF);
-    g_caps[0].feet[1] = 219.f, g_caps[1].feet[0] = 221.f; /* 10 ft = 220 units (fMagicUnitsPerFoot) */
+    g_caps[0].feet[1] = 213.f, g_caps[1].feet[0] = 214.f; /* 10 ft = 213.3 units */
     const u32 ids[2] = {FOE, ALLY};
     osk_magic_set_targets(&M, g_caps, ids, 2);
     cast_on(&s, 0, 0);
-    run(1.f);
-    NEAR(g_av[1].cur[OSK_AV_HEALTH], 92.f, 0.3f);
-    NEAR(g_av[2].cur[OSK_AV_HEALTH], 100.f, 1e-4f);
-    NEAR(g_av[0].cur[OSK_AV_HEALTH], 100.f, 1e-4f);
-    run(5.f);
-    NEAR(g_av[1].cur[OSK_AV_HEALTH], 76.f, 0.3f); /* three seconds in all */
+    int reached = 0;
+    for (int half = 0; half < 10; half++) {
+        g_ev_n = 0;
+        run(0.5f);
+        const OskMagicSpecialEvent *t = event(OSK_MSPEC_CLOAK_TICK, 1, &id);
+        reached += t && id == FOE && t->assoc == 0x2B385u && t->caster == 0 && t->magnitude == 0.5f;
+    }
+    CHECK(reached == 6); /* three seconds in all */
+    NEAR(g_av[1].cur[OSK_AV_HEALTH], 100.f, 1e-4f); /* (what it does is that spell's) */
 
     /* 40 Spawn Hazard: burns who stands in it for its lifetime, once every interval */
     world();

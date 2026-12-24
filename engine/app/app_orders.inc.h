@@ -22,6 +22,8 @@ static struct {
     u8 doing, box;    /* on the way to `o`; the help box about this is up: 1 to come, 2 seen */
     f32 tap_t, left, slow_t, at[3]; /* at: where they were when they last got on */
     OrderAim o;       /* the last order: they stay by it */
+    OrderAim now;     /* what a press would tell them this frame */
+    u32 given;        /* how many they have taken */
 } ORD;
 
 static int orders_on(void) { return ORD.ref != 0; }
@@ -183,6 +185,7 @@ static void orders_give(const OrderAim *a) {
     OSK_LOGI("orders: %08x %s %d %08x at %.0f %.0f %.0f", (unsigned)ORD.ref, no ? "refuses" : "goes for", a->kind, (unsigned)a->ref, (double)a->pos[0], (double)a->pos[1], (double)a->pos[2]);
     orders_say(no ? no : OSK_FOURCC('A', 'G', 'R', 'E'));
     if (no) return;
+    ORD.given++;
     ORD.o = *a, ORD.doing = 1, ORD.slow_t = 0.f, ORD.left = ORDERS_WAIT;
     ORD.o.radius = a->kind == ORDER_STAND ? 25.f : a->kind == ORDER_ATTACK ? 300.f : 90.f;
     if (osk_actors_get_loaded(ORD.ref, &as)) memcpy(ORD.at, as.pos, sizeof ORD.at);
@@ -233,8 +236,9 @@ static void orders_do(void) {
         prop_used(o->ref);
         osk_quest_activate(qs, o->ref, ORD.ref);
         break;
+    case ORDER_SIT: osk_quest_activate(qs, o->ref, ORD.ref); break; /* (the walk there ends in it; its scripts know who sits: Boethiah's pillar) */
     case ORDER_ATTACK: osk_quest_actor_combat_state(qs, ORD.ref, o->ref, 1); break;
-    default: break; /* (a seat: the walk there ends in it) */
+    default: break;
     }
 }
 static void orders_walk(f32 dt) {
@@ -300,6 +304,7 @@ static int orders_frame(const OskFrameView *v, OskInput *in, f32 dt) {
     in->pressed &= ~(u32)OSK_BTN_CROSS;
     OrderAim a;
     orders_aim(v, &a);
+    ORD.now = a;
     snprintf(IT.prompt, sizeof IT.prompt, "%s", a.prompt);
     if (press && a.kind == ORDER_TALK) {
         orders_end(0);

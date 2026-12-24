@@ -288,7 +288,7 @@ static void build_magic_index(void **kw_out, void **summ_out, void **sfx_out) {
 /* Two tables of records.osk of which the game needs a few rows all the time (the bounds of what can be used or broken,
  * the references only their activate parent may use) and the rest never: read once, kept as small tables of the same
  * layout. kept over a New Game, like the magic index. */
-static void *g_small[6]; /* OBND, RSUB (XAPD), FSUB (EAMT), FSUB (TWAT), FSUB (NAM0 of locations), RSUB (XOWN) */
+static void *g_small[7]; /* OBND, RSUB (XAPD), FSUB (EAMT), FSUB (TWAT), FSUB (NAM0 of locations), RSUB (XOWN), FSUB (KWDA) */
 static void *small_table(const u8 *t, const void *const *any, u32 nany, const void *bind, u32 tag) {
     if (!t) return NULL;
     const OskRecTableHeader *h = (const OskRecTableHeader *)t;
@@ -330,6 +330,45 @@ static void *small_table(const u8 *t, const void *const *any, u32 nany, const vo
                 if (pass) memcpy(out + o.rows_offset + (size_t)n * row, r, row);
             }
             if (pass) memcpy(out + o.keys_offset + n * 4u, &keys[i], 4u);
+            n++;
+        }
+    }
+    return out;
+}
+
+/* The keywords of furniture and activators ('FSUB' KWDA), as small_table keeps one field: all of theirs. */
+static void *keyword_table(const u8 *t) {
+    const OskRecTableHeader *h = (const OskRecTableHeader *)t;
+    const u32 *keys = (const u32 *)(t + h->keys_offset);
+    OskRecTableHeader o = *h;
+    u8 *out = NULL;
+    u32 n = 0, ne = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass) {
+            o.count = n;
+            o.keys_offset = (u32)sizeof o;
+            o.rows_offset = (o.keys_offset + n * 4u + 15u) & ~15u;
+            o.lists_offset = (o.rows_offset + n * (u32)sizeof(OskRecFsub) + 15u) & ~15u;
+            o.lists_count = ne * 3u;
+            const size_t bytes = o.lists_offset + (size_t)o.lists_count * 4u;
+            if (!n || !(out = (u8 *)calloc(1, bytes))) return NULL;
+            memcpy(out, &o, sizeof o);
+            osk_mem_track(OSK_MEM_SCRIPT, (ptrdiff_t)bytes);
+            G.held_bytes += bytes;
+            n = ne = 0;
+        }
+        for (u32 i = 0; i < h->count; i++) {
+            const OskRecFsub *r = (const OskRecFsub *)(t + h->rows_offset) + i;
+            const OskRecFsubEntry *e = (const OskRecFsubEntry *)osk_rec_list(t, r->entries, 3);
+            const u32 first = ne;
+            for (u32 k = 0; e && k < r->entries.count; k++) {
+                if (e[k].tag != OSK_FOURCC('K', 'W', 'D', 'A') || e[k].scope != OSK_FSUB_NO_SCOPE) continue;
+                if (pass) memcpy(out + o.lists_offset + (size_t)ne * sizeof *e, &e[k], sizeof *e);
+                ne++;
+            }
+            if (ne == first) continue;
+            const OskRecFsub f = {{first, ne - first}};
+            if (pass) memcpy(out + o.rows_offset + (size_t)n * sizeof f, &f, sizeof f), memcpy(out + o.keys_offset + n * 4u, &keys[i], 4u);
             n++;
         }
     }
@@ -589,6 +628,7 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
     qc.tables.strd = table(OSK_FOURCC('S', 'T', 'R', 'D'));
     qc.tables.flst = table(OSK_FOURCC('F', 'L', 'S', 'T')); /* T-QUEST3 (newer records.osk) */
     qc.tables.xapr = table(OSK_FOURCC('X', 'A', 'P', 'R')); /* T-QUEST7 (newer records.osk; absent: levers move nothing) */
+    qc.tables.xlrt = table(OSK_FOURCC('X', 'L', 'R', 'T')); /* optional (records v14) */
     qc.tables.scax = table(OSK_FOURCC('S', 'C', 'A', 'X')); /* optional (records.osk from 2026-12-13) */
     qc.tables.race = table(OSK_FOURCC('R', 'A', 'C', 'E')); /* issue #4: the player's voice type (optional) */
     qc.tables.xloc = table(OSK_FOURCC('X', 'L', 'O', 'C')); /* T-QUEST7 (newer records.osk; absent: slice cells only) */
@@ -604,11 +644,13 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
             g_small[2] = small_table(t, NULL, 0, NULL, OSK_FOURCC('E', 'A', 'M', 'T'));
             g_small[3] = small_table(t, NULL, 0, NULL, OSK_FOURCC('T', 'W', 'A', 'T'));
             g_small[4] = small_table(t, &qc.tables.lctn, 1, NULL, OSK_FOURCC('N', 'A', 'M', '0'));
+            g_small[6] = keyword_table(t);
         }
         free(t);
     }
     qc.tables.fsub = g_small[3];
     qc.tables.horse_marker = g_small[4];
+    qc.tables.fkwd = g_small[6];
     if (!qc.tables.qust) { OSK_LOGW("quest: records.osk has no QUST table (re-run osk-records)"); return OSK_ERR_FORMAT; }
     /* T-QUEST: AI packages, triggers, doors (osk-questai). Absent: packages do not run (Q2 behaviour). */
     snprintf(path, sizeof path, "%squest_ai.osk", cfg->data_root);
@@ -618,6 +660,8 @@ OskResult osk_quest_init(const OskQuestAppConfig *cfg) {
         qc.tables.aicn = ai_table(OSK_FOURCC('A', 'I', 'C', 'N'));
         qc.tables.furn = ai_table(OSK_FOURCC('F', 'U', 'R', 'N')); /* T-QUEST8: optional */
         qc.tables.actv = ai_table(OSK_FOURCC('A', 'C', 'T', 'V')); /* T-QUEST8: optional */
+        qc.tables.ncut = ai_table(OSK_FOURCC('N', 'C', 'U', 'T')); /* optional */
+        qc.tables.trkw = ai_table(OSK_FOURCC('T', 'R', 'K', 'W')); /* optional */
         qc.tables.dest = ai_table(OSK_FOURCC('D', 'E', 'S', 'T')); /* T-QUEST8: optional */
         qc.tables.smhr = ai_table(OSK_FOURCC('S', 'M', 'H', 'R')); /* T-QUEST8: optional */
         qc.tables.rakw = ai_table(OSK_FOURCC('R', 'A', 'K', 'W')); /* T-QUEST8: optional */

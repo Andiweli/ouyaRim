@@ -153,6 +153,7 @@ static Bytes plugin() {
                        acti(B_DIAL, "TstDialBase", "TstDial", nullptr, obnd(-30, -30, 0, 30, 30, 160)),
                        acti(B_TARGET, "TstTargetBase", "TstTarget", nullptr, obnd(-14, -10, -24, 14, 10, 24),
                             cat({sub("DEST", cat({pod((s32)1), pod((u8)1), pod((u8)0), pod((u16)0)})), dstd(50, 0, 0)})),
+                       acti(B_LINK, "TstLinkBase", "TstLever", "Trap Linker", obnd(-12, -30, 0, 33, 43, 13), sub("MODL", zs("Markers\\Marker_LinkMarker.nif"))),
                        acti(B_PLATE, "TstPlateBase", "TstPlate", nullptr, {})});
     Bytes rock = record("MSTT", 0, B_ROCK, cat({sub("EDID", zs("TstRock")), obnd(-30, -30, 0, 30, 30, 160), sub("DATA", pod((u8)0))}));
     Bytes door = record("DOOR", 0, B_DOOR, cat({sub("EDID", zs("TstDoor")), sub("FULL", zs("Door")), obnd(-60, -8, -100, 60, 8, 100)}));
@@ -166,7 +167,7 @@ static Bytes plugin() {
     Bytes room = cell(DUNGEON, "TstDungeon", {},
                       cat({placed(R_PILLAR, B_PILLAR, PILLAR_POS), placed(R_LEVER, B_LEVER, LEVER_POS),
                            placed(R_GATE, B_GATE, GATE_POS, cat({by_parent, child_of(R_LEVER, GATE_DELAY)})),
-                           placed(R_GRILLE, B_GATE, GRILLE_POS, cat({by_parent, child_of(R_PILLAR, 0.f)})), placed(R_URN, B_URN, URN_POS),
+                           placed(R_GRILLE, B_GATE, GRILLE_POS, cat({by_parent, child_of(R_PILLAR, 0.f)})), placed(R_URN, B_URN, URN_POS), placed(R_LINK, B_LINK, LINK_POS),
                            placed(R_SWITCH_BLADE, B_LEVER, SWITCH_BLADE_POS), placed(R_SWITCH_LIFT, B_LEVER, SWITCH_LIFT_POS),
                            placed(R_SWITCH_DIAL, B_LEVER, SWITCH_DIAL_POS), placed(R_BLADE, B_BLADE, BLADE_POS, cat({by_parent, child_of(R_SWITCH_BLADE, 0.f)})),
                            placed(R_LIFT, B_LIFT, LIFT_POS, cat({by_parent, child_of(R_SWITCH_LIFT, 0.f)})),

@@ -628,8 +628,8 @@ static void make_tables(void) {
     s_t.qust = table("QUST", sizeof q[0], NQ, qk, q, ql, 80);
     s_t.qcnd = table("QCND", sizeof qc[0], NQ, qk, qc, NULL, 0);
     /* story tree: event -> quest; the script event's: node(Q_FAIL), branch(node(Q_FAIL2, the event's quest)) */
-    OskRecSmnd sm[2 * NEV + 2];
-    u32 sk[2 * NEV + 2], sl[NEV + 2], ns = 0;
+    OskRecSmnd sm[2 * NEV + 3];
+    u32 sk[2 * NEV + 3], sl[NEV + 2], ns = 0;
     memset(sm, 0, sizeof sm);
     u32 scpt = 0;
     for (u32 i = 0; i < NEV; i++) { sk[ns] = SM_EVENT + i, sm[ns].type = OSK_SM_EVENT, sm[ns++].event = FCC(kEvents[i].type); if (!strcmp(kEvents[i].type, "SCPT")) scpt = i; }
@@ -641,6 +641,12 @@ static void make_tables(void) {
     sk[ns] = SM_EXTRA, sm[ns].type = OSK_SM_BRANCH, sm[ns].parent = SM_EVENT + scpt, sm[ns++].prev = SM_NODE + scpt;
     sk[ns] = SM_EXTRA + 1, sm[ns].type = OSK_SM_QUEST, sm[ns].parent = SM_EXTRA, sm[ns].quests.first = NEV, sm[ns++].quests.count = 2;
     CHECK(node->quests.first == scpt);
+    /* the game's own faults in the tree, on two events that must still start their quests: an empty node that names the
+     * same place as the first event's (and comes first), and a "previous sibling" that is under another event */
+    const u32 e1 = scpt ? 0 : 1, e2 = scpt == e1 + 1 ? e1 + 2 : e1 + 1;
+    sk[ns] = SM_EXTRA + 2, sm[ns].type = OSK_SM_QUEST, sm[ns].parent = SM_EVENT + e1, sm[ns++].quests = sm[NEV + e1].quests;
+    sm[NEV + e1].quests.count = 0;
+    sm[NEV + e2].prev = SM_NODE + scpt;
     s_t.smnd = table("SMND", sizeof sm[0], ns, sk, sm, sl, NEV + 2);
     /* topics */
     OskRecCond c[16];
@@ -1921,6 +1927,17 @@ static void town_things(void) {
     EXPECT(N0f("objectreference", "getpositionx", CRATE) == 300.f);
     N("objectreference", "moveto", CRATE, O(CHAIR), F(1), F(2), F(3), B(1));
     EXPECT(N0f("objectreference", "getpositionx", CRATE) == 1.f && N0f("objectreference", "getpositiony", CRATE) == 202.f && N0f("objectreference", "getpositionz", CRATE) == 53.f);
+    { /* while he is still being taken to a place, nothing stands there yet (Azura's last scene) */
+        const f32 back[3] = {0, 0, 0};
+        f32 at[3];
+        u32 w = 0, c = 0;
+        EXPECT(is(555 /* HasLoaded3D */, 0, 0, CRATE, 1.f));
+        N("objectreference", "moveto", PLAYER, O(CRATE), F(40), F(0), F(0), B(1));
+        EXPECT(is(555, 0, 0, CRATE, 0.f) && osk_quest_ref_position(W.qs, CRATE, at, &w, &c));
+        osk_quest_sys_set_player(W.qs, at, w, c);
+        EXPECT(is(555, 0, 0, CRATE, 1.f));
+        osk_quest_sys_set_player(W.qs, back, 0, CELL);
+    }
     N("objectreference", "moveto", CRATE, O(CHILD), F(0), F(0), F(0), B(1));
     EXPECT(N0u("objectreference", "getparentcell", CRATE) == CELL2 && is(32 /* GetInSameCell */, CHILD, 0, CRATE, 1.f) && is(32, ANNA, 0, CRATE, 0.f));
     N("objectreference", "reset", CRATE, O(0));
@@ -2172,6 +2189,17 @@ static void town_people(void) {
     EXPECT(N0b("actor", "isinkillmove", WOLF) && !N0b("actor", "isinkillmove", ANNA) && !N0b("actor", "iscommandedactor", ANNA) && !N0b("actor", "isarrested", ANNA) && !N0b("actor", "isbleedingout", ANNA));
     osk_quest_actor_bleedout(W.qs, GUARD);
     EXPECT(N0b("actor", "isbleedingout", GUARD) && is(580, 0, 0, GUARD, 1.f));
+    { /* SetNoBleedoutRecovery: down until the script lets him up (Reachwater Rock's brothers, the last of the civil war) */
+        u32 who[4];
+        N("actor", "setnobleedoutrecovery", GUARD, B(1));
+        for (int i = 0; i < 8; i++) tick(4.f);
+        EXPECT(N0b("actor", "isbleedingout", GUARD) && osk_quest_bleeding_list(W.qs, who, 4) == 1 && who[0] == GUARD);
+        N("actor", "setnobleedoutrecovery", GUARD, B(0));
+        EXPECT(!N0b("actor", "isbleedingout", GUARD) && !osk_quest_bleeding_list(W.qs, who, 4));
+        N("actor", "setnobleedoutrecovery", GUARD, B(1));
+        EXPECT(!N0b("actor", "isbleedingout", GUARD)); /* an old bleedout does not come back */
+        N("actor", "setnobleedoutrecovery", GUARD, B(0));
+    }
     N("actor", "setvoicerecoverytime", PLAYER, F(10.f));
     tick(4.f);
     EXPECT(fabsf(N0f("actor", "getvoicerecoverytime", PLAYER) - 6.f) < 0.2f && N0f("actor", "getvoicerecoverytime", ANNA) == 0.f);
@@ -2534,7 +2562,7 @@ static void town_conditions(void) {
 
 /* ---------------------------------------------------------------- 7: packages
  * One package with the steps a test wants, on one alias of a running quest. */
-typedef struct Step { u8 proc, kind, sub; u32 a; s32 b; f32 secs; u32 topic; u8 no; f32 third; /* the third number, after 0 */ u32 form; /* an object id */ } Step;
+typedef struct Step { u8 proc, kind, sub; u32 a; s32 b; f32 secs; u32 topic; u8 no; f32 third; /* the third number, after 0 */ u32 form; /* an object id */ u8 yes; /* so many yeses */ } Step;
 static void set_work(u32 quest, u32 alias, const Step *s, u32 n, u32 flags, u32 pkdt, int in_scene) {
     Lists l;
     memset(&l, 0, sizeof l);
@@ -2551,6 +2579,7 @@ static void set_work(u32 quest, u32 alias, const Step *s, u32 n, u32 flags, u32 
         if (s[i].form) in[ni].kind = OSK_AIIN_SINGLE_REF, in[ni].sub = OSK_AITGT_OBJECT_ID, in[ni++].a = s[i].form;
         if (s[i].topic) in[ni].kind = OSK_AIIN_TOPIC, in[ni++].a = s[i].topic;
         if (s[i].no) in[ni].kind = OSK_AIIN_BOOL, in[ni++].a = 0;
+        for (u8 k = 0; k < s[i].yes; k++) in[ni].kind = OSK_AIIN_BOOL, in[ni++].a = 1;
         lf[i].input_count = ni - lf[i].input_first;
     }
     for (u32 i = 0; i < ni; i++) in[i].index = (u8)i;
@@ -3232,6 +3261,25 @@ static void town_work2(void) {
     EXPECT(far_from(BORIS, CRATE) <= 80.f && !dir(BORIS).done);
     WAIT_FOR(dir(BORIS).done, 20.f);
     EXPECT(far_from(BORIS, CHAIR) <= 60.f);
+    world_close(&W);
+    /* "Repeatable?": from its end to the start again, and never done (Vald, who guards Mercer's yard) */
+    s[0].yes = 1;
+    at_work(4, s, 1, 0, 0);
+    for (int k = 0; k < 2; k++) {
+        WAIT_FOR(dir(BORIS).goal[1] == 200.f, 20.f);
+        EXPECT(far_from(BORIS, CRATE) <= 80.f);
+        WAIT_FOR(dir(BORIS).goal[0] == 300.f, 20.f);
+        EXPECT(far_from(BORIS, CHAIR) <= 60.f && !dir(BORIS).done);
+    }
+    world_close(&W);
+    /* "Start At Nearest?": it begins with the marker he is closest to */
+    s[0].yes = 2;
+    at_work(4, s, 1, 0, 0);
+    tick(0.1f);
+    EXPECT(far_from(BORIS, CRATE) < far_from(BORIS, CHAIR) && dir(BORIS).goal[0] == 300.f);
+    CALL0("quest", "stop", Q_LIFE), tick(1.f);
+    put(BORIS, 0.f, 260.f, 0.f), CALL0("quest", "start", Q_LIFE), tick(1.f);
+    EXPECT(dir(BORIS).goal[1] == 200.f);
     world_close(&W);
     /* Guard, Hold Position: there, and stays; back when somebody moves him away */
     static const u8 stands[] = {OSK_AIPROC_GUARD, OSK_AIPROC_HOLD_POSITION};
@@ -3988,6 +4036,16 @@ static void town_cells(void) {
     EXPECT(is(521 /* IsWin32 */, 0, 0, PLAYER, 1.f) && is(309 /* IsXBox */, 0, 0, PLAYER, 0.f) && is(520 /* IsPS3 */, 0, 0, PLAYER, 0.f));
     world_close(&W);
     s_t.trig = s_t.xapr = NULL;
+    /* a box that cuts people's ways, for as long as it is enabled */
+    s_t.ncut = table("NCUT", sizeof box, 1, tk, &box, NULL, 0);
+    town_open();
+    OskQuestNavCut cut[2];
+    EXPECT(osk_quest_nav_cuts(W.qs, 0, CELL, p, 100.f, cut, 2) == 1 && cut[0].ref == CHAIR && cut[0].pos[0] == 1000.f && cut[0].half[1] == 50.f && cut[0].axis[0] == 1.f);
+    EXPECT(!osk_quest_nav_cuts(W.qs, 0, CELL + 1u, p, 100.f, cut, 2));
+    CALL("objectreference", "disable", CHAIR, B(0)), tick(0.1f);
+    EXPECT(!osk_quest_nav_cuts(W.qs, 0, CELL, p, 100.f, cut, 2));
+    world_close(&W);
+    s_t.ncut = NULL;
 }
 
 /* Issue #33 regression test: while an NPC is actively talking to the player (osk_quest_set_talking),

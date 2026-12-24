@@ -250,7 +250,7 @@ static void cell_water_patches(const std::vector<u8> &b, const OskCellHeader &h,
     for (u32 i = 0; i < h.ref_count; i++) {
         OskCellRef r;
         std::memcpy(&r, b.data() + h.ref_offset + i * sizeof r, sizeof r);
-        if (r.mesh_index >= h.mesh_count || (r.flags & OSK_REFF_DISABLED)) continue;
+        if (r.mesh_index >= h.mesh_count) continue;
         const auto o = vs.by_base.find(r.base_form_id);
         if (o == vs.by_base.end()) continue;
         const auto va = vs.by_path.find(o->second);
@@ -271,7 +271,7 @@ static void cell_water_patches(const std::vector<u8> &b, const OskCellHeader &h,
         for (int k = 0; k < 3; k++) p.pos[k] = w[4 * k] * c[0] + w[4 * k + 1] * c[1] + w[4 * k + 2] * c[2] + w[4 * k + 3];
         p.axis[0] = w[0] / sx, p.axis[1] = w[4] / sx;
         p.half[0] = 0.5f * sx * (mh.bounds_max[0] - mh.bounds_min[0]), p.half[1] = 0.5f * sx * (mh.bounds_max[1] - mh.bounds_min[1]);
-        p.world_form_id = h.world_form_id, p.water_form_id = va->second.water;
+        p.world_form_id = h.world_form_id, p.water_form_id = va->second.water, p.ref = r.form_id, p.rise = p.pos[2] - w[11];
         if (h.flags & OSK_CELLF_INTERIOR) {
             p.world_form_id = 0, p.cell = h.form_id;
             out.push_back(p);
@@ -317,7 +317,7 @@ static int write_cell_water(const std::vector<std::string> &paks, const std::str
                 return a.world_form_id == b.world_form_id && a.grid_x == b.grid_x && a.grid_y == b.grid_y;
             }), v.end());
     const auto less = [](const OskWaterPatch &a, const OskWaterPatch &b) {
-        return std::tie(a.world_form_id, a.cell, a.pos[0], a.pos[1], a.pos[2]) < std::tie(b.world_form_id, b.cell, b.pos[0], b.pos[1], b.pos[2]);
+        return std::tie(a.world_form_id, a.cell, a.ref) < std::tie(b.world_form_id, b.cell, b.ref);
     };
     std::sort(patches.begin(), patches.end(), less);
     patches.erase(std::unique(patches.begin(), patches.end(), [&](const OskWaterPatch &a, const OskWaterPatch &b) { return !less(a, b) && !less(b, a); }),

@@ -114,7 +114,8 @@ typedef struct OskActorValues {
     u8 combat_health_regen_set;   /* 1 when explicitly initialized (else the player's 0.7) */
     u8 essential_down;            /* in bleedout: mends in combat even when CombatHealthRegenMult is 0 */
     u8 in_combat;                 /* as of the last osk_av_regen (the stamina overdraft delay divides by the combat rate) */
-    u8 essential;                 /* essential / protected NPC: fEssentialNonCombatHealRateBonus out of combat */
+    u8 essential;                 /* 1: essential / protected NPC: fEssentialNonCombatHealRateBonus out of combat; 2: a ghost or
+                                     invulnerable: nothing takes health from it */
     f32 rate_mult_add[OSK_AV_COUNT]; /* HealRateMult / MagickaRateMult / StaminaRateMult above their 100 %: enchantments,
                                         potions, perks (0 = 100 %; -100 = no regen) */
 } OskActorValues;
@@ -128,6 +129,9 @@ f32 osk_av_regen_per_sec(const OskActorValues *v, int av, int in_combat, const O
 void osk_av_regen(OskActorValues *v, int in_combat, f32 dt, const OskCombatGmst *g);
 /* Subtracts `amount` (clamped at 0) and starts the regen delay. Returns 1 when the value reached 0. */
 int osk_av_damage(OskActorValues *v, int av, f32 amount, const OskCombatGmst *g);
+/* What a script's DamageActorValue takes: also from a ghost, whom no blow hurts (Reachwater Rock's brothers are made
+ * ghosts and sent to their knees by it). */
+int osk_av_damage_script(OskActorValues *v, int av, f32 amount, const OskCombatGmst *g);
 /* An action's cost (attack, power attack, bash): as osk_av_damage, and when it empties the bar regen waits for the
  * overdraft to be paid back (overdraft / regen per second, at most f<AV>RegenDelayMax). */
 int osk_av_spend(OskActorValues *v, int av, f32 amount, const OskCombatGmst *g);
@@ -381,7 +385,8 @@ int osk_combat_facing(const f32 from[3], f32 heading, const f32 target[3], f32 h
 #define OSK_COMBATANTS_MAX 64
 
 enum { OSK_CBT_F_HOSTILE = 1u << 0, OSK_CBT_F_DEAD = 1u << 1, OSK_CBT_F_IN_COMBAT = 1u << 2, OSK_CBT_F_ESSENTIAL = 1u << 3,
-       OSK_CBT_F_PROTECTED = 1u << 4 /* protected (not essential): mends faster out of combat */ };
+       OSK_CBT_F_PROTECTED = 1u << 4 /* protected (not essential): mends faster out of combat */,
+       OSK_CBT_F_UNHURT = 1u << 5 /* a ghost (Actor.SetGhost) or invulnerable: blows and spells take nothing */ };
 
 enum { OSK_MOOD_FEAR = 1, OSK_MOOD_FRENZY = 2, OSK_MOOD_CALM = 4, OSK_MOOD_RALLY = 8 };
 
@@ -416,6 +421,7 @@ f32 osk_combat_attack_off(const OskAttack *a, f32 angle);
 int osk_combat_attack_pick(OskAttackList *l, const OskAttackMood *m, f32 now, u32 *rng);
 /* What the blow that lands is made of: the one it is making, or one of that kind. */
 const OskAttack *osk_combat_attack_of(const OskAttackList *l, int kind, u32 *rng);
+#define OSK_SLIPS_MAX 5
 typedef struct OskCombatant {
     u32 ref_id;              /* 0 = free slot */
     u32 flags;               /* OSK_CBT_F_* */
@@ -432,6 +438,7 @@ typedef struct OskCombatant {
     f32 hello_at, chat_at, shout_at; /* when it may next greet, chat or taunt, shout (the app's clock) */
     f32 fight_at;            /* when it last fought */
     f32 wonders_until;       /* it heard or half saw something and looks about until then (the app's clock) */
+    u8 walled;               /* within a blade's reach of whom it goes for, but on the other side of a wall */
     u8 fought /* what it was about when it last spoke (cb_voices) */, regen_done;   /* regen_done: its abilities' regen AVs are in av (app) */
     u16 aggro;               /* how near the player may come before it attacks, units (0 = as far as it sees); saved as it is */
     u32 seen;                /* osk_combatants_update tick of the last osk_combatant_add / _touch (eviction order) */
@@ -447,10 +454,15 @@ typedef struct OskCombatant {
     f32 last_seen[3];        /* where the player was when it last did */
     u8 searches;             /* it is searching */
     u8 flees;                /* runs from whom it is in a fight with */
-    u8 mood, pad_l;          /* OSK_MOOD_*: what an illusion spell has it do */
+    u8 mood;                 /* OSK_MOOD_*: what an illusion spell has it do */
+    u8 brawls;               /* a fist fight */
     OskAttackList atk;       /* its race's attacks (n 0 = not looked up) */
     f32 mood_t;              /* seconds of an enchantment's fear left (a spell's ends with its effect) */
+    f32 slips[OSK_SLIPS_MAX]; /* when the player struck it by mistake lately (osk_combat_slip) */
+    u8 slip_n;
 } OskCombatant;
+/* A blow of the player's on a friend (kind 1) or an ally (3) at `now`, seconds: 1 it lets it go, 0 it was one too many. */
+int osk_combat_slip(OskCombatant *c, int kind, int fighting, f32 now);
 
 static inline int osk_combatant_staggered(const OskCombatant *c) { return c && (c->stagger_t > 0.f || c->paralyze_t > 0.f); }
 static inline int osk_combatant_paralyzed(const OskCombatant *c) { return c && c->paralyze_t > 0.f; }

@@ -135,3 +135,33 @@ void osk_quest_ref_relock(OskQuestSys *qs, u32 ref) {
     if (!osk_q_ref_is_locked(qs, ref)) r->flags = was; /* it had none */
     else osk_quest_ref_lock_changed(qs, ref);
 }
+
+/* ---- Cell.Reset: a script wants the place as new (the Companions' CR05: its leader lives again). Who died there is back at
+ * once; the things in it are when somebody comes in the next time (OSK_QDO_CELL_RESET). */
+u32 osk_quest_ref_home_cell(OskQuestSys *qs, u32 ref) {
+    const OskRecRefLoc *l = qs && ref ? osk_q_refl(qs, ref) : NULL;
+    return !l ? 0 : l->cell || !l->world ? l->cell : qs->wf.exterior_cell ? qs->wf.exterior_cell(qs->wf.user, l->world, l->pos) : 0;
+}
+static u32 player_cell(OskQuestSys *qs) {
+    f32 p[3];
+    u32 w = 0, c = 0;
+    if (!osk_q_ref_loc(qs, OSK_PLAYER_REF, p, NULL, &w, &c)) return 0;
+    return c || !w ? c : qs->wf.exterior_cell ? qs->wf.exterior_cell(qs->wf.user, w, p) : 0;
+}
+u32 osk_q_cell_reset(OskQuestSys *qs, u32 cell) {
+    if (!cell || cell == player_cell(qs)) return 0; /* (not around the player: the game waits until he is gone) */
+    u32 n = 0;
+    for (u32 i = 0; i < qs->ref_cap; i++) {
+        const RefState r = qs->refs[i];
+        const OskRecRefLoc *l = r.form && r.flags & RS_DEAD && !(r.flags & (RS_DYNAMIC | RS_DELETED)) ? osk_q_refl(qs, r.form) : NULL;
+        if (!l || !(l->flags & OSK_REFL_ACTOR) || l->flags & OSK_REFL_STARTS_DEAD || !comes_back(qs, osk_q_ref_base(qs, r.form)) || osk_quest_ref_home_cell(qs, r.form) != cell) continue;
+        osk_quest_actor_respawned(qs, r.form);
+        RefState *w = osk_q_ref(qs, r.form, 0);
+        if (w) w->flags = RS_PLACE_NEXT(w->flags & ~(u32)(RS_MOVED | RS_ALIVE_SET)); /* where and as it was placed */
+        osk_q_x_set(qs, r.form, OSK_QX_DEATH_MINUTE, 0);
+        if (qs->cb.action) qs->cb.action(qs->cb.user, OSK_QDO_RESPAWN, r.form, 0, 0, NULL, 0, NULL);
+        n++;
+    }
+    OSK_LOGI("quest: cell %08x reset, %u of the dead are back", (unsigned)cell, (unsigned)n);
+    return n;
+}

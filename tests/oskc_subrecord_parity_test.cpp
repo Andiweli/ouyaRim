@@ -1509,6 +1509,7 @@ static Bytes ai_plugin() {
             raw("REFR", 0x307, {S("NAME", pack(0x120u)), S("DATA", at)}),
             raw("REFR", 0x309, {S("NAME", pack(0x116u)), S("XPRM", pack(5.f, 5.f, 5.f, 0.f, 0.f, 0.f, 0.f, 1u)), S("XTRI", pack(15u)), S("DATA", at)}),
             raw("REFR", 0x30A, {S("NAME", pack(0x11Bu)), S("XPRM", pack(6.f, 7.f, 8.f, 0.f, 0.f, 0.f, 0.f, 1u)), S("DATA", at)}),
+            raw("REFR", 0x30B, {S("NAME", pack(0x21u)), S("XPRM", pack(9.f, 7.f, 8.f, 0.f, 0.f, 0.f, 0.f, 1u)), S("XTRI", pack(49u)), S("DATA", at)}),
             raw("ACHR", 0x308, {S("NAME", pack(0x11Au)), S("XLKR", pack(0x307u)), S("DATA", at2)}),
         })),
     });
@@ -1577,7 +1578,8 @@ static const std::vector<Case> kAi = {
     T("FLST", "LNAM", form("NPKG", row<OskRecList>("NPKG", 0x11A), 1) == 0x101),
     T("REFR", "VMAD", TRIG_.flags == (OSK_TRIG_F_REF_SCRIPT | OSK_TRIG_F_WALKED_INTO | (u32)OSK_TRIG_BOX << 16)),
     // layer 15 is a thing to use (0x309 above has no WALKED_INTO), any other or none a volume one walks into
-    T("REFR", "XTRI", !(row<OskRecTrig>("TRIG", 0x309).flags & OSK_TRIG_F_WALKED_INTO) && row<OskRecTrig>("TRIG", 0x30A).flags & OSK_TRIG_F_WALKED_INTO),
+    T("REFR", "XTRI", !(row<OskRecTrig>("TRIG", 0x309).flags & OSK_TRIG_F_WALKED_INTO) && row<OskRecTrig>("TRIG", 0x30A).flags & OSK_TRIG_F_WALKED_INTO &&
+                      row<OskRecTrig>("NCUT", 0x30B).half[0] == 9.f && !row<OskRecTrig>("TRIG", 0x30B).base), // layer 49 cuts people's ways
     // a volume of an activator without any script is there too, and says so
     T("REFR", "XPRM", TRIG_.half[2] == 12.f && row<OskRecTrig>("TRIG", 0x30A).half[1] == 7.f &&
                       row<OskRecTrig>("TRIG", 0x30A).flags == (OSK_TRIG_F_WALKED_INTO | (u32)OSK_TRIG_BOX << 16)),

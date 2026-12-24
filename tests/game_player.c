@@ -139,8 +139,8 @@ static void test_steps(void) {
 }
 
 static void test_slopes(void) {
-    const f32 deg[4] = { 20, 45, 60, 75 };
-    for (int i = 0; i < 4; i++) {
+    const f32 deg[6] = { 20, 45, 46.7f, 47.6f, 60, 75 }; /* (the original: 46.8 up at full speed, 47.6 not at all) */
+    for (int i = 0; i < 6; i++) {
         OskCollisionWorld *w = flat();
         f32 t = tanf(deg[i] * 3.14159265f / 180.0f);
         f32 a[3] = { -500, 200, 0 }, b[3] = { 500, 200, 0 }, c[3] = { 500, 700, 500 * t }, d[3] = { -500, 700, 500 * t };
@@ -148,7 +148,7 @@ static void test_slopes(void) {
         OskPlayer p = spawn(origin, w);
         OskInput in = test_forward(1);
         test_run(&p, &in, 90, 1.0f / 60, w); /* 1.5 s */
-        if (deg[i] < 50) {
+        if (deg[i] < 47) {
             CHECK(p.pos[1] > 420);
             CHECK(p.pos[2] > (p.pos[1] - 200) * t - 1);
             CHECK(p.grounded);
@@ -156,6 +156,47 @@ static void test_slopes(void) {
             CHECK(p.pos[2] < 30);
             CHECK(p.pos[1] < 240);
         }
+    }
+    { /* a worn ramp (Kilkreath, NorPitWallFrontStairs01): 42 degrees with short faces of 52 in it is walked up and down */
+        OskCollisionWorld *w = flat();
+        f32 y = 200, z = 0;
+        for (int i = 0; i < 16; i++) {
+            const f32 dy = i & 1 ? 18.f : 46.f, dz = dy * tanf((i & 1 ? 52.f : 42.f) * 3.14159265f / 180.f);
+            f32 a[3] = { -500, y, z }, b[3] = { 500, y, z }, c[3] = { 500, y + dy, z + dz }, d[3] = { -500, y + dy, z + dz };
+            test_quad(w, a, b, c, d, 1);
+            y += dy, z += dz;
+        }
+        OskPlayer p = spawn(origin, w);
+        OskInput in = test_forward(1);
+        int airborne = 0;
+        for (int i = 0; i < 90; i++) osk_player_update(&p, &in, 1.0f / 60, w), airborne += !p.grounded;
+        CHECK(p.pos[1] > 420 && p.pos[2] > 180);
+        CHECK(airborne == 0);
+    }
+    /* a face of 55 degrees 48 units long, as measured in the original: between 40 and 31 degrees it is walked up (Hob's
+     * Fall Cave, the only way out), between 35 and 42 it stops him (Blind Cliff Cave) */
+    for (int k = 0; k < 2; k++) {
+        const f32 deg3[3] = { k ? 35.f : 40.f, 55.f, k ? 42.f : 31.f }, len[3] = { 60.f, 48.f, 160.f };
+        OskCollisionWorld *w = flat();
+        f32 y = 200, z = 0;
+        for (int i = 0; i < 3; i++) {
+            const f32 dz = len[i] * tanf(deg3[i] * 3.14159265f / 180.f);
+            f32 a[3] = { -500, y, z }, b[3] = { 500, y, z }, c[3] = { 500, y + len[i], z + dz }, d[3] = { -500, y + len[i], z + dz };
+            test_quad(w, a, b, c, d, 1);
+            y += len[i], z += dz;
+        }
+        OskPlayer p = spawn(origin, w);
+        OskInput in = test_forward(1);
+        test_run(&p, &in, 80, 1.0f / 60, w);
+        if (k) CHECK(p.pos[1] < 280);
+        else CHECK(p.pos[1] > 330);
+        /* set down in the middle of it he stays there, or slides off the other */
+        const f32 mid[3] = { 0, 284, 60.f * tanf(deg3[0] * 3.14159265f / 180.f) + 60.f };
+        p = spawn(mid, w);
+        test_run(&p, NULL, 60, 1.0f / 60, w);
+        CHECK(p.grounded);
+        if (k) CHECK(p.pos[1] < 262);
+        else CHECK(fabsf(p.pos[1] - 284) < 6);
     }
     /* walking down a 45 degree ramp stays glued to it (no hopping) */
     OskCollisionWorld *w = test_world();
@@ -233,6 +274,12 @@ static void test_walls_and_tunnelling(void) {
     CHECK_NEAR(wp.pos[2], 0.5, 1);
 }
 
+static u32 s_pool_open;
+static u32 test_pool(void *user, f32 x, f32 y, f32 z[OSK_COL_WATER_MAX], u32 *open) {
+    (void)user, (void)x, (void)y;
+    *open = s_pool_open, z[0] = 0.f;
+    return 1;
+}
 static void test_terrain_walk_and_water(void) {
     static f32 h[33 * 33];
     for (int j = 0; j < 33; j++)
@@ -286,6 +333,18 @@ static void test_terrain_walk_and_water(void) {
     test_run(&q, NULL, 600, 1.0f / 60, sea);
     CHECK(q.swimming);
     CHECK_NEAR(q.pos[2], -s.swim_depth, 1);
+
+    /* a placed water is no deeper than the first solid thing under it: dry below a ledge, but not for who swims there */
+    OskCollisionWorld *pool = test_world();
+    osk_collision_add_terrain_heights(pool, 0, 0, bed, NULL);
+    osk_collision_set_water_fn(pool, test_pool, NULL);
+    f32 u0[3] = {1100, 0, -200}, u1[3] = {3000, 0, -200}, u2[3] = {3000, 3000, -200}, u3[3] = {1100, 3000, -200}, z;
+    test_quad(pool, u0, u1, u2, u3, 1);
+    const f32 dry[3] = {2000, 1000, -500}, wet[3] = {500, 1000, -500};
+    CHECK(!osk_collision_water_height(pool, dry, &z) && osk_collision_water_height(pool, wet, &z) && z == 0.f);
+    CHECK(osk_collision_water_height_in(pool, dry, 5.f, &z) && z == 0.f && !osk_collision_water_height_in(pool, dry, 400.f, &z));
+    s_pool_open = 1; /* a flood is under the ledge as well */
+    CHECK(osk_collision_water_height(pool, dry, &z) && z == 0.f);
 }
 
 static void test_wedge(void) {
@@ -309,6 +368,29 @@ static void test_wedge(void) {
     in.pressed = 0x1000;
     osk_player_update(&p, &in, 1.0f / 60, w);
     CHECK(p.jumped);
+}
+
+/* Shut in between four things too high to leap over: the game sees it and sets him down beside them; with one side open, or
+ * against a mere wall, it leaves him alone. */
+static void test_held(void) {
+    for (int sides = 1; sides <= 4; sides++) {
+        OskCollisionWorld *w = flat();
+        const f32 r = 32.f, z = 105.f, c[4][2] = {{-r, -r}, {r, -r}, {r, r}, {-r, r}};
+        for (int k = 0; k < sides; k++) {
+            const f32 *a = c[k], *b = c[(k + 1) & 3];
+            const f32 p0[3] = {a[0], a[1], 0}, p1[3] = {b[0], b[1], 0}, p2[3] = {b[0], b[1], z}, p3[3] = {a[0], a[1], z};
+            test_quad(w, p0, p1, p2, p3, 1);
+            test_quad(w, p1, p0, p3, p2, 1);
+        }
+        OskPlayer p = spawn(origin, w);
+        const int held = osk_player_held(&p, w, 0.f);
+        CHECK(held == (sides == 4));
+        if (!held) continue;
+        CHECK(osk_player_free(&p, w, 0.f, cosf(s.max_slope)));
+        CHECK(fabsf(p.pos[0]) > r || fabsf(p.pos[1]) > r);
+        CHECK(fabsf(p.pos[0]) < 160.f && fabsf(p.pos[1]) < 160.f && fabsf(p.pos[2]) < 2.f);
+        CHECK(!osk_player_held(&p, w, 0.f));
+    }
 }
 
 static void test_blocked_cache(void) {
@@ -731,6 +813,7 @@ int main(void) {
     test_walls_and_tunnelling();
     test_terrain_walk_and_water();
     test_wedge();
+    test_held();
     test_blocked_cache();
     test_sneak();
     test_determinism();

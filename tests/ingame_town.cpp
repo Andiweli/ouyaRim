@@ -646,7 +646,7 @@ static void law() {
     ig_idle(30);
     IG_CHECK(f.hit && bounty() >= 40, "a blow at %s %08X: assault, bounty %u (violent %u)", osk_quest_ref_name(ig_qs(), victim), victim, (unsigned)bounty(),
              (unsigned)ig_crime().holds[OSK_HOLD_WHITERUN].violent_bounty);
-    IG_CHECK(osk_app_combat_info()->in_combat, "it comes to a fight");
+    IG_CHECK(osk_app_combat_info()->in_combat || arrest_talk(), "it comes to a fight, or a guard who was struck arrests him");
     if (osk_ui_box_active()) ig_box_answer(2);
     else if (osk_dialogue_active() && osk_dialogue_view()->speaker == g) answer(g, RESIST);
     const auto stopped = [] { return osk_ui_box_active() || osk_dialogue_active(); };

@@ -322,6 +322,7 @@ typedef struct OskInvEquipStats {
 OskResult osk_inv_equip(u32 form, int on);
 /* Hand-targeted equip: hand 0 = right (default), hand 1 = left (dual-wield 1H weapons, shields, torches, scrolls). */
 OskResult osk_inv_equip_hand(u32 form, int hand, int on);
+void osk_inv_empty_hands(void); /* weapon, shield, torch: bare fists */
 /* A spell comes into a hand (0 right, 1 left): what it held goes, a two-handed weapon from either. 1 = something went. */
 int osk_inv_free_hand(int hand);
 int osk_inv_two_handed(u32 form); /* 1: a weapon that takes both hands (greatsword, axe and hammer, bow, crossbow) */
@@ -334,6 +335,7 @@ u32 osk_inv_equip_revision(void); /* changes whenever the equipped set changes *
 /* Consumables: drinks/eats one (potion, food, ingredient) or applies a poison to the equipped weapon.
  * Returns OSK_OK, OSK_ERR_NOT_FOUND, or OSK_ERR_UNSUPPORTED (not consumable / no weapon equipped for poison). */
 OskResult osk_inv_use(u32 form);
+void osk_inv_set_used_fn(void (*fn)(u32 form, const OskItemEffect *fx, u32 n)); /* eaten or drunk: the effects that began */
 /* Advances active restore/damage/buff effects; adds this frame's health/magicka/stamina delta to delta[3]. Instant
  * effects are returned on the first tick (dt may be 0, e.g. while the menu is open). Returns the active count. */
 u32 osk_inv_effects_tick(f32 dt, f32 delta[3]);
@@ -503,9 +505,9 @@ enum { OSK_LVL_EASY = 0, OSK_LVL_MEDIUM = 1, OSK_LVL_HARD = 2, OSK_LVL_VERY_HARD
 u32 osk_leveled_actor_level(u32 level, int difficulty);
 /* The level and zone the contents of an opened container were rolled for. Returns 1 when it is in the store. */
 int osk_loot_origin(u32 ref, u32 *level, u32 *zone);
-/* Forgets the contents: the next opening rolls them anew. */
 int osk_loot_changed(u32 ref);  /* a container whose contents are not as they were rolled */
 void osk_loot_refill(u32 ref);  /* a container that fills up again does */
+/* Forgets the contents: the next opening rolls them anew. */
 void osk_loot_forget(u32 ref);
 /* Marks the container as changed by the player (kept + saved). */
 void osk_loot_touch(u32 ref);
@@ -618,6 +620,7 @@ void osk_cell_goes(u32 cell, u32 zone, int changed, f32 now_hours);
 void osk_cell_stays(u32 cell, u32 zone, int changed, f32 now_hours);
 int osk_ref_changed(u32 ref);
 void osk_ref_as_new(u32 ref, int persistent, int plant);
+void osk_cell_reset_due(u32 cell); /* Cell.Reset: as new the next time it is attached, however soon that is */
 void osk_cell_reset_forget(void);
 u32 osk_cell_reset_save(void *dst, u32 cap);
 OskResult osk_cell_reset_load(const void *src, u32 size); /* src NULL: a save without it */

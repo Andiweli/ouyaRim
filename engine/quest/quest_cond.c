@@ -39,6 +39,15 @@ void osk_q2_lcrt_build(OskQuestSys *qs) {
             qs->lcrt[2 * n + 1] = e[2 * k + 1];
         }
     }
+    const OskRecTableHeader *oh = (const OskRecTableHeader *)qs->t.xlrt; /* what only the reference itself says */
+    const OskRecRefType *own = oh ? (const OskRecRefType *)((const u8 *)oh + oh->rows_offset) : NULL;
+    for (u32 i = 0; own && i < oh->count; i++) {
+        const u32 *e = osk_rec_list(oh, own[i].refs, 1);
+        for (u32 k = 0; k < own[i].refs.count && n < qs->nlcrt; k++, n++) {
+            qs->lcrt[2 * n] = ((const u32 *)((const u8 *)oh + oh->keys_offset))[i];
+            qs->lcrt[2 * n + 1] = e[k];
+        }
+    }
     qsort(qs->lcrt, n, 8, cmp_pair);
     qs->nlcrt = n;
     qs->lcrt_built = 1;
@@ -74,6 +83,9 @@ void osk_q2_init(OskQuestSys *qs) {
         qs->conds = (const OskRecCond *)((const u8 *)t->cndp + hdr(t->cndp)->rows_offset);
     }
     qs->rng = 0x2545F491u;
+#ifdef __vita__
+    qs->rng ^= (u32)osk_time_us() * 2654435761u; /* another draw of random places each session; the computer's runs repeat */
+#endif
     if (!qs->cfg.player_race) qs->cfg.player_race = 0x00013746u; /* NordRace */
 }
 
@@ -176,6 +188,28 @@ const u32 *osk_q_flst_entries(const OskQuestSys *qs, u32 list, u32 *count) {
     *count = fl ? fl->forms.count : 0;
     return fl ? (const u32 *)osk_rec_list(qs->t.flst, fl->forms, 1) : NULL;
 }
+int osk_q_is_flst(const OskQuestSys *qs, u32 form) { return qs->t.flst && form && osk_rec_find(qs->t.flst, form) != NULL; }
+/* idx-th form of the list, those a script added (AddForm) after its own; 0 past the end */
+u32 osk_q_flst_at(OskQuestSys *qs, u32 list, s32 idx) {
+    u32 n = 0;
+    const u32 *e = osk_q_flst_entries(qs, list, &n), *cnt;
+    if (idx < 0) return 0;
+    if (e && (u32)idx < n) return e[idx];
+    idx -= (s32)n;
+    cnt = osk_q_kv(qs, KV_FLSTIDX, list, 0, 0);
+    for (u32 i = 0, added = cnt ? *cnt : 0; i < added; i++) {
+        const u32 *f = osk_q_kv(qs, KV_FLSTIDX, list, i + 1, 0);
+        if (f && *f && idx-- == 0) return *f;
+    }
+    return 0;
+}
+/* how many of `item` `who` has; of a form list, all its items (Rare Gifts puts what is wanted into an empty one, Favor110) */
+s32 osk_q_list_count(OskQuestSys *qs, u32 who, u32 item) {
+    if (!osk_q_is_flst(qs, item)) return osk_q_item_count(qs, who, item);
+    s32 sum = 0;
+    for (u32 i = 0, f; (f = osk_q_flst_at(qs, item, (s32)i)) != 0; i++) sum += osk_q_item_count(qs, who, f);
+    return sum;
+}
 static int in_list_d(OskQuestSys *qs, u32 list, u32 form, u32 base, int depth) {
     u32 n = 0;
     const u32 *e = osk_q_flst_entries(qs, list, &n);
@@ -196,7 +230,7 @@ int osk_q_form_in_list(OskQuestSys *qs, u32 list, u32 form) {
     u32 base = osk_q_ref_base(qs, form);
     return in_list_d(qs, list, form, base != form ? base : 0, 0);
 }
-static int is_flst(const OskQuestSys *qs, u32 form) { return qs->t.flst && form && osk_rec_find(qs->t.flst, form) != NULL; }
+#define is_flst osk_q_is_flst
 
 int osk_q_race_has_keyword(const OskQuestSys *qs, u32 race, u32 kw) {
     const OskRecList *l = qs->t.rakw && race ? (const OskRecList *)osk_rec_find(qs->t.rakw, race) : NULL;
@@ -561,7 +595,7 @@ static int parity_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const Os
 #define RET(x) do { *v = (f32)(x); return 1; } while (0)
     switch (func) {
     /* what OskQuestWorldFns.condition did not know (things, people elsewhere, no world at all) */
-    case OSK_CF_HAS_LOADED_3D: RET(subj && !osk_quest_ref_disabled(qs, subj) && osk_q_ref_loaded(qs, subj));
+    case OSK_CF_HAS_LOADED_3D: RET(subj && osk_q_ref_has_3d(qs, subj));
     case OSK_CF_GET_ACTOR_VALUE_PERCENT: case OSK_CF_GET_HEALTH_PERCENTAGE: {
         f32 cur = 0.f, base = 0.f;
         const int av = func == OSK_CF_GET_HEALTH_PERCENTAGE ? OSK_AV_IDX_HEALTH : (int)p1;
@@ -1045,10 +1079,9 @@ static int more_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     }
     case OSK_CF_LOC_ALIAS_HAS_KEYWORD: *v = (f32)location_has_keyword(qs, alias_of(qs, quest, p1), p2); return 1;
     case OSK_CF_GET_IN_CURRENT_LOC_FORM_LIST: {
-        u32 n = 0;
-        const u32 *e = osk_q_flst_entries(qs, p1, &n), loc = ref_location(qs, subj);
+        const u32 loc = ref_location(qs, subj);
         *v = 0.f;
-        for (u32 i = 0; e && i < n; i++) if (loc_is_or_child(qs, loc, e[i])) *v = 1.f;
+        for (u32 i = 0, f; (f = osk_q_flst_at(qs, p1, (s32)i)) != 0; i++) if (loc_is_or_child(qs, loc, f)) *v = 1.f;
         return 1;
     }
     case OSK_CF_IS_GUARD: *v = (f32)osk_quest_is_guard(qs, subj); return 1;
@@ -1351,15 +1384,7 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
         return 1;
     }
     case OSK_CF_GET_DAY_OF_WEEK: *v = (f32)(((u32)qs->game_days + 1u) % 7u); return 1; /* new game: Morndas, 17 Last Seed */
-    case OSK_CF_GET_ITEM_COUNT: { /* I1: real inventory for the player; T-QUEST3: a FLST counts all its items */
-        u32 n = 0;
-        const u32 *e = osk_q_flst_entries(qs, p1, &n);
-        if (!e) { *v = (f32)osk_q_item_count(qs, subj, p1); return 1; }
-        s32 sum = 0;
-        for (u32 i = 0; i < n; i++) sum += osk_q_item_count(qs, subj, e[i]);
-        *v = (f32)sum;
-        return 1;
-    }
+    case OSK_CF_GET_ITEM_COUNT: *v = (f32)osk_q_list_count(qs, subj, p1); return 1; /* I1: real inventory for the player */
     case OSK_CF_IS_IN_LIST: /* T-QUEST3: the subject (or its base) is in the FLST */
         if (!qs->t.flst) return 0;
         *v = (f32)(subj && osk_q_form_in_list(qs, p1, subj));
@@ -1475,10 +1500,9 @@ static int func_value(OskQuestSys *qs, const OskRecCond *c, u32 subj, const OskC
     case OSK_CF_GET_IS_CURRENT_PACKAGE: *v = (f32)(subj && p1 && osk_quest_ai_current_package(qs, subj) == p1); return 1;
     case OSK_CF_GET_PLAYER_TEAMMATE: { const u32 *k = osk_q_kv(qs, KV_TEAMMATE, subj, 0, 0); *v = (f32)(k && *k); return 1; }
     case OSK_CF_GET_EQUIPPED: { /* T-QUEST8: an item, or any of a form list */
-        u32 n = 0;
-        const u32 *e = subj ? osk_q_flst_entries(qs, p1, &n) : NULL;
-        *v = subj && !e ? (f32)osk_q_is_equipped(qs, subj, p1) : 0.f;
-        for (u32 i = 0; e && i < n; i++) if (osk_q_is_equipped(qs, subj, e[i])) *v = 1.f;
+        const int list = osk_q_is_flst(qs, p1);
+        *v = subj && !list ? (f32)osk_q_is_equipped(qs, subj, p1) : 0.f;
+        for (u32 i = 0, f; subj && list && (f = osk_q_flst_at(qs, p1, (s32)i)) != 0; i++) if (osk_q_is_equipped(qs, subj, f)) *v = 1.f;
         return 1;
     }
     case OSK_CF_IS_IN_COMBAT: { /* T-QUEST8 */
@@ -1741,6 +1765,28 @@ u32 osk_q2_fill_alias(OskQuestSys *qs, int qi, const OskRecQuestAlias *a) {
     return f;
 }
 
+/* The conditions of an alias that is given its form (a named reference, a unique actor, the event's) hold for that form
+ * too, or the alias stays empty: "the steward" of Compelling Tribute is the Rift's for an Imperial and the Reach's for a
+ * Stormcloak, each a named reference forced into one alias if the player is on that side; the evidence chest of the jail
+ * is that of the hold. */
+int osk_q2_alias_fits(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, u32 form) {
+    const u32 quest = qs->qkeys[qi];
+    const OskRecQcnd *qc = osk_q2_qcnd(qs, quest);
+    const OskRecQuestAliasCond *ac = qc ? (const OskRecQuestAliasCond *)osk_rec_list(qs->t.qcnd, qc->aliases, 8) : NULL;
+    for (u32 i = 0; ac && i < qc->aliases.count; i++) {
+        if (ac[i].alias_id != a->id || ac[i].kind != a->kind) continue;
+        if (!ac[i].cond.count) return 1;
+        const OskCondCtx ctx = {quest, form, OSK_PLAYER_REF, qs->cur_event, 0, 0, 0, NULL};
+        const int ok = osk_quest_cond_eval(qs, ac[i].cond, &ctx);
+        static s8 trace = -1;
+        if (trace < 0) trace = getenv("OSK_STORY_TRACE") != NULL;
+        if (!ok && trace) OSK_LOGI("story: %s alias %u: not %08x, its conditions fail%s", osk_quest_edid(qs, quest), a->id, form,
+                                   a->flags & OSK_QALIAS_F_OPTIONAL ? "" : " (required)");
+        return ok;
+    }
+    return 1;
+}
+
 int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, QFillScan *sc, u64 deadline, u32 *out) {
     u32 quest = qs->qkeys[qi];
     *out = 0;
@@ -1759,7 +1805,10 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
         /* fill from the story event that started the quest */
         if (mine->event_data && qs->cur_event) {
             u32 f = event_member(qs->cur_event, mine->event_data & 0xFFFF);
-            if (f) { qs->q2.alias_event_filled++; *out = f; return 1; }
+            if (f) {
+                if (osk_q2_alias_fits(qs, qi, a, f)) qs->q2.alias_event_filled++, *out = f;
+                return 1;
+            }
         }
         if (!mine->cond.count) return 1;
         if (mine->cond.first + mine->cond.count <= qs->ncond) { /* an AND-level condition that ignores the subject and
@@ -1778,13 +1827,14 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
         }
         if (a->kind == OSK_QALIAS_LOC) { /* ~640 locations: resumable when deadline is set */
             if (!qs->t.lctn) return fill_end(qs, quest, a, sc, t0, 0, out);
+            sc->best = 1e30f;
             sc->active = 2;
         }
         if (sc->active != 2) {
             if (!qs->t.refl) return fill_end(qs, quest, a, sc, t0, 0, out);
             sc->closest = (mine->flags & 0x2000) != 0;
             sc->actors_only = mine->hint == OSK_QAHINT_ACTOR || mine->hint == OSK_QAHINT_KEYWORD || conds_need_actor(qs, mine->cond);
-            sc->key = sc->closest ? fill_key(qs, quest, mine) : 0; /* first-match searches stop early: no cache */
+            sc->key = fill_key(qs, quest, mine);
             __typeof__(&qs->fill_cache[0]) fc = NULL;
             for (u32 k = 0; sc->key && k < 4; k++)
                 if (qs->fill_cache[k].gen == qs->fill_gen && qs->fill_cache[k].key == sc->key) fc = &qs->fill_cache[k];
@@ -1804,15 +1854,20 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
         const OskRecTableHeader *lh = hdr(qs->t.lctn);
         const u32 *lkeys = (const u32 *)((const u8 *)qs->t.lctn + lh->keys_offset);
         const u32 lstart = sc->cursor;
-        for (; sc->cursor < lh->count && !sc->found; sc->cursor++) {
+        for (; sc->cursor < lh->count; sc->cursor++) {
             if (deadline && sc->cursor != lstart && !(sc->cursor & 3) && osk_time_us() >= deadline) {
                 sc->us += (u32)(osk_time_us() - t0);
                 return 0;
             }
             /* one another alias of the quest holds is taken (CR07: the place the fugitive runs to is not the one left) */
             if (!(a->flags & OSK_QALIAS_F_ALLOW_REUSE) && alias_already_used(qs, qi, lkeys[sc->cursor])) continue;
+            const int cleared = osk_quest_location_cleared(qs, lkeys[sc->cursor], 0);
+            if (cleared && !(a->flags & OSK_QALIAS_F_ALLOW_CLEARED)) continue;
             ctx.subject = lkeys[sc->cursor];
-            if (osk_quest_cond_eval(qs, mine->cond, &ctx)) { sc->found = lkeys[sc->cursor]; break; }
+            if (osk_quest_cond_eval(qs, mine->cond, &ctx)) { /* one of all that fit, by chance; a cleared one only when there is no other */
+                const f32 d = osk_q_rand01(qs) + (cleared ? 2.f : 0.f);
+                if (d < sc->best) { sc->best = d; sc->found = lkeys[sc->cursor]; }
+            }
             if (deadline && osk_time_us() >= deadline) {
                 sc->cursor++;
                 sc->us += (u32)(osk_time_us() - t0);
@@ -1826,6 +1881,7 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
     const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
     const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
     const int allow_dead = (mine->flags & 0x10) != 0, allow_disabled = (mine->flags & OSK_QALIAS_F_ALLOW_DISABLED) != 0;
+    const int in_loaded = (mine->flags & 0x20u) != 0; /* "In Loaded Area" */
     u32 rt_first = 0, rt_n = 0; /* reftype: index range of the type (static data: a suspended scan keeps only cursor) */
     if (sc->reftype) {
         osk_q2_lcrt_build(qs);
@@ -1864,6 +1920,7 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
         osk_q_refl_prime(qs, f, r); /* the checks below look the subject up by form: no binary search */
         if (!allow_disabled && osk_quest_ref_disabled(qs, f)) continue;
         if (!allow_dead && (r->flags & OSK_REFL_ACTOR) && ref_dead(qs, f)) continue;
+        if (in_loaded && !osk_q_ref_loaded(qs, f)) continue; /* (people about him, not a child of another town) */
         if (used_all) {
             u32 k = 0;
             while (k < nused && used[k] != f) k++;
@@ -1878,9 +1935,15 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
             }
             continue;
         }
-        if (!sc->closest) { sc->found = f; break; }
-        f32 d = dist3(r->pos, qs->player_pos);
-        if (sc->write_cache) { /* keep the 32 nearest matches for the next identical alias of this start */
+        /* the nearest, or one of all that fit by chance: a random "distance" (the list kept is then a random sample, too) */
+        f32 d = osk_q_rand01(qs);
+        if (sc->closest) { /* (where they are now, not where they were placed) */
+            f32 p[3];
+            u32 w = 0, c = 0;
+            if (!osk_q_ref_loc(qs, f, p, NULL, &w, &c)) memcpy(p, r->pos, 12), w = r->world, c = r->cell;
+            d = dist3(p, qs->player_pos) + (c != qs->player_cell || (!c && w != qs->player_world) ? 1e9f : 0.f);
+        }
+        if (sc->write_cache) { /* keep the 32 first matches for the next identical alias of this start */
             u32 at = sc->cn < 32 ? sc->cn++ : 32;
             if (at == 32) { if (d >= sc->cd[31]) goto pick; at = 31; }
             while (at > 0 && sc->cd[at - 1] > d) { sc->cd[at] = sc->cd[at - 1]; sc->cand[at] = sc->cand[at - 1]; at--; }

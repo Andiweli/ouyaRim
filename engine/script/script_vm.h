@@ -246,6 +246,8 @@ void osk_script_set_game_hours(OskScriptVM *vm, double hours);
 double osk_script_game_hours(const OskScriptVM *vm);
 void osk_script_object_unregister(OskScriptVM *vm, u32 form, u16 alias); /* no OnUpdate or OnUpdateGameTime comes any more: it is gone */
 double osk_script_next_game_timer(const OskScriptVM *vm, u32 form); /* form != 0: only that object's scripts (quest + its aliases) */
+int osk_script_has_timer(const OskScriptVM *vm, u32 form); /* that object's scripts wait for an update in real time (RegisterForUpdate) */
+void osk_script_drop_timers(OskScriptVM *vm, u32 form); /* a quest that stops: neither it nor its aliases are updated any more */
 
 /* ---- strings & arrays ---- */
 OskScriptValue osk_script_string(OskScriptVM *vm, const char *s); /* copies */
@@ -281,6 +283,8 @@ void osk_script_stats(const OskScriptVM *vm, OskScriptStats *out);
 /* Runtime error histogram by kind (static strings). Returns the number of kinds written. */
 u32 osk_script_error_kinds(const OskScriptVM *vm, const char **what, u32 *count, u32 cap);
 /* Per-call trace hook (host tools): called for every script function entered. */
+/* OnUpdate / OnUpdateGameTime of a form (`event`), for the quest aliases it fills: the VM knows only the form's own scripts. */
+void osk_script_set_update_relay(OskScriptVM *vm, void (*fn)(void *user, u32 form, u32 event), void *user);
 void osk_script_set_trace(OskScriptVM *vm, void (*fn)(void *user, u32 class_name, u32 func_name, u32 depth), void *user);
 
 #ifdef __cplusplus

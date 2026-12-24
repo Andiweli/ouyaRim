@@ -43,6 +43,9 @@ static Zone *zone_of(u32 zone, int make) {
 /* 0x4c2850 */
 static int over(u32 now, u32 since, f32 hours) { return !since || (now > since && (f32)(now - since) > hours); }
 
+#define DUE 0xFFFFFFFFu /* Cell.hour: a script reset it (Cell.Reset) */
+static void note(u32 cell, u32 hour, int changed);
+void osk_cell_reset_due(u32 cell) { if (cell) note(cell, DUE, 1); }
 void osk_cell_reset_forget(void) { memset(&S, 0, sizeof S); }
 
 int osk_cell_comes(u32 cell, u32 zone, f32 hours, f32 now_hours) {
@@ -58,12 +61,14 @@ int osk_cell_comes(u32 cell, u32 zone, f32 hours, f32 now_hours) {
         if (!S.in[z - S.z] && out) z->reset = now;
         S.in[z - S.z]++;
         as_new = c && out && z->reset && c->hour < z->reset;
-    } else as_new = c && hours > 0.f && over(now, c->hour, hours);
+    } else as_new = c && hours > 0.f && over(now, c->hour, hours); /* (DUE: below) */
+    if (c && c->hour == DUE) as_new = 1;
     if (as_new) *c = S.c[--S.nc];
     return as_new;
 }
 static void note(u32 cell, u32 hour, int changed) {
     Cell *c = cell_of(cell);
+    if (c && c->hour == DUE) return; /* (reset while somebody was in it: when he comes back) */
     if (!changed) {
         if (c) *c = S.c[--S.nc];
         return;
@@ -72,7 +77,7 @@ static void note(u32 cell, u32 hour, int changed) {
         if (S.nc < CELLS) c = &S.c[S.nc++];
         else /* the one not seen for longest: its things stay as they are */
             for (u32 i = 0; i < S.nc; i++)
-                if (!c || S.c[i].hour < c->hour) c = &S.c[i];
+                if (!c || S.c[i].hour < c->hour) c = &S.c[i]; /* (DUE counts as the newest) */
     }
     *c = (Cell){cell, hour};
 }

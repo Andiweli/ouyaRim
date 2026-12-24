@@ -26,6 +26,10 @@
 #define COST_NO_WAY 1.6e7f
 #define COST_DISABLED 6.4e7f
 #define COST_DOOR 5.0e5f    /* a door more, when there is no way on foot anyway: then distances mean little */
+#define COST_LOAD 8.0e3f    /* a door, else: of two ways about as long, the one with fewer (from Raldbthar to Markarth by its front door, not
+                             * down through Blackreach and out at its far end) */
+#define KEEP_DOOR 2.0e3f    /* what another door of the same room must be better by, once he is on his way to one: distances are straight lines,
+                             * and in Black-Briar Lodge the stairs to either exit lead towards the other */
 #define NO_DOOR 0xFFFFu
 
 enum { N_SEEN = 1, N_DONE = 2, N_CHECKED = 4 /* locks and the like are in the cost */ };
@@ -48,6 +52,8 @@ static struct {
     u8 *marker;          /* a PrisonMarker (DOOR 00000004): the jail's way out of the cell, nobody walks through it */
     u8 *leads;                 /* 'RGNR' as bits [regions * regions] */
     u32 regions;
+    struct Gate { u32 ref; u16 a, b; u8 open; } gate[32]; /* locked doors inside a cell that part two of its regions */
+    u32 ngate, gate_gen;
     Node *node;
     u16 *heap;
     u32 nheap;
@@ -74,15 +80,100 @@ static u32 first_into(u32 space) {
     return lo;
 }
 
+static int region_leads(u32 from, u32 to) {
+    if (!from || !to || from == to) return 1;
+    const u32 bit = from * R.regions + to;
+    return R.leads && from < R.regions && to < R.regions && (R.leads[bit >> 3] >> (bit & 7u) & 1u);
+}
+static void lead_set(u32 from, u32 to) {
+    const u32 bit = from * R.regions + to;
+    R.leads[bit >> 3] |= (u8)(1u << (bit & 7u));
+}
+/* 'RGNR' as bits: what the navmesh alone joins */
+static void leads_fill(const OskQuestSys *qs) {
+    const OskRecTableHeader *rh = (const OskRecTableHeader *)qs->t.rgnr;
+    if (!R.leads) return;
+    memset(R.leads, 0, (R.regions * R.regions + 7u) / 8u);
+    for (u32 i = 0; i < rh->count; i++) {
+        const u32 from = ((const u32 *)((const u8 *)rh + rh->keys_offset))[i];
+        const OskRecList l = ((const OskRecList *)((const u8 *)rh + rh->rows_offset))[i];
+        const u32 *to = (const u32 *)osk_rec_list(rh, l, 1);
+        for (u32 k = 0; osk_rec_list_sound(rh, l, 1) && k < l.count && from < R.regions; k++)
+            if (to[k] < R.regions) lead_set(from, to[k]);
+    }
+}
+
+/* The converter parts the floor at a locked inner door that nobody picks (a jail's gate, the Ragged Flagon's hidden door).
+ * Once that door is unlocked, open or gone, its two sides are one place: found here by the region points round it. */
+#define GATE_NEAR 256.f /* the converter's doors have both sides within 184; the next room's lock is farther (319) */
+static void gates_find(const OskQuestSys *qs) {
+    const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.refl;
+    if (!h || !qs->t.rgnp || !R.leads) return;
+    const u32 *keys = (const u32 *)((const u8 *)h + h->keys_offset);
+    const OskRecRefLoc *row = (const OskRecRefLoc *)((const u8 *)h + h->rows_offset);
+    for (u32 i = 0; i < h->count && R.ngate < sizeof R.gate / sizeof R.gate[0]; i++) {
+        const OskRecRefLoc *l = &row[i];
+        if (!(l->flags & OSK_REFL_LOCKED_BIT) || !l->cell || osk_q_fdir(qs, l->base) == 0x544E4F43u /* CONT: a chest (no table has the DOORs) */) continue;
+        const OskRecRegionMap *m = (const OskRecRegionMap *)osk_rec_find(qs->t.rgnp, l->cell);
+        if (!m || !osk_rec_list_sound(qs->t.rgnp, m->points, 2) || osk_rec_find(qs->t.door, keys[i])) continue;
+        const OskRecRegionPoint *p = (const OskRecRegionPoint *)osk_rec_list(qs->t.rgnp, m->points, 2);
+        f32 da = GATE_NEAR * GATE_NEAR, db = da;
+        u32 a = 0, b = 0; /* the nearest two regions */
+        for (u32 k = 0; k < m->points.count; k++) {
+            const f32 dx = (f32)p[k].pos[0] * OSK_REGION_UNIT - l->pos[0], dy = (f32)p[k].pos[1] * OSK_REGION_UNIT - l->pos[1],
+                      dz = 2.f * ((f32)p[k].pos[2] * OSK_REGION_UNIT - l->pos[2]), dd = dx * dx + dy * dy + dz * dz;
+            if (p[k].region == a) { if (dd < da) da = dd; }
+            else if (dd < da) { b = a; db = da; a = p[k].region; da = dd; }
+            else if (dd < db) { b = p[k].region; db = dd; }
+        }
+        if (a && b && a < R.regions && b < R.regions) R.gate[R.ngate++] = (struct Gate){keys[i], (u16)a, (u16)b, 0};
+    }
+    R.gate_gen = ~0u;
+    OSK_LOGI("quest: %u locked doors part the regions of their cell", (unsigned)R.ngate);
+}
+static void gates_update(const OskQuestSys *qs) {
+    const u32 gen = qs->enable_gen + qs->lock_gen + qs->door_gen;
+    if (!R.ngate || R.gate_gen == gen) return;
+    R.gate_gen = gen;
+    int changed = 0;
+    for (u32 i = 0; i < R.ngate; i++) {
+        struct Gate *g = &R.gate[i];
+        const u8 open = !osk_q_ref_is_locked(qs, g->ref) || osk_quest_door_open(qs, g->ref) || osk_quest_ref_disabled(qs, g->ref);
+        changed |= open != g->open;
+        g->open = open;
+    }
+    if (!changed) return;
+    leads_fill(qs);
+    for (u32 again = 1; again;) {
+        again = 0;
+        for (u32 i = 0; i < R.ngate; i++)
+            for (u32 side = 0; R.gate[i].open && side < 2; side++) {
+                const u32 a = side ? R.gate[i].b : R.gate[i].a, b = side ? R.gate[i].a : R.gate[i].b;
+                for (u32 x = 1; x < R.regions; x++) {
+                    if (!region_leads(x, a)) continue;
+                    for (u32 y = 1; y < R.regions; y++)
+                        if (!region_leads(x, y) && region_leads(b, y)) { lead_set(x, y); again = 1; }
+                }
+            }
+    }
+    osk_q_route_reset();
+}
+
+/* The door the marker showed last from one space to another, for each target. It outlives the ways themselves: those are looked for anew whenever a script enables or unlocks anything. */
+static struct { u32 ref, tspace, pspace, door; } g_shown[8];
 static int route_open(const OskQuestSys *qs) {
     if (!qs->t.door) return 0;
-    if (R.tab == qs->t.door && R.tab_nav == qs->t.dnav) return R.n != 0;
+    if (R.tab == qs->t.door && R.tab_nav == qs->t.dnav) {
+        gates_update(qs);
+        return R.n != 0;
+    }
     const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.door;
     free(R.nav), free(R.by_dest), free(R.node), free(R.heap), free(R.blind), free(R.leads), free(R.marker);
     memset(&R, 0, sizeof R);
     R.tab = qs->t.door;
     R.tab_nav = qs->t.dnav;
     osk_q_route_reset();
+    memset(g_shown, 0, sizeof g_shown);
     const u32 n = h->count < NO_DOOR ? h->count : NO_DOOR - 1u;
     R.keys = (const u32 *)((const u8 *)R.tab + h->keys_offset);
     R.row = (const OskRecDoor *)((const u8 *)R.tab + h->rows_offset);
@@ -103,7 +194,8 @@ static int route_open(const OskQuestSys *qs) {
         R.nav[i] = qs->t.dnav ? (const OskRecDoorNav *)osk_rec_find(qs->t.dnav, R.keys[i]) : NULL;
         if (!R.nav[i]) R.nav[i] = &none;
         const OskRecRefLoc *l = qs->t.refl ? (const OskRecRefLoc *)osk_rec_find(qs->t.refl, R.keys[i]) : NULL;
-        R.marker[i] = l && l->base == 0x00000004u;
+        /* nothing to open: the door marker, and the one door of the game without a model (the way back from Nocturnal) */
+        R.marker[i] = l && (l->base == 0x00000004u || l->base == 0x0010FCD9u);
         if (R.nav[i]->stand >= R.regions) R.regions = R.nav[i]->stand + 1u;
         if (R.nav[i]->arrive >= R.regions) R.regions = R.nav[i]->arrive + 1u;
     }
@@ -117,15 +209,10 @@ static int route_open(const OskQuestSys *qs) {
             R.blind[i] = door_space(&R.row[e]) == dest_space(&R.row[i]) && R.nav[e]->stand == R.nav[i]->arrive;
         }
     }
-    const OskRecTableHeader *rh = (const OskRecTableHeader *)qs->t.rgnr;
-    R.leads = rh && R.regions ? (u8 *)calloc((R.regions * R.regions + 7u) / 8u, 1) : NULL;
-    for (u32 i = 0; R.leads && i < rh->count; i++) {
-        const u32 from = ((const u32 *)((const u8 *)rh + rh->keys_offset))[i];
-        const OskRecList l = ((const OskRecList *)((const u8 *)rh + rh->rows_offset))[i];
-        const u32 *to = (const u32 *)osk_rec_list(rh, l, 1);
-        for (u32 k = 0; osk_rec_list_sound(rh, l, 1) && k < l.count && from < R.regions; k++)
-            if (to[k] < R.regions) R.leads[(from * R.regions + to[k]) >> 3] |= (u8)(1u << ((from * R.regions + to[k]) & 7u));
-    }
+    R.leads = qs->t.rgnr && R.regions ? (u8 *)malloc((R.regions * R.regions + 7u) / 8u) : NULL;
+    leads_fill(qs);
+    gates_find(qs);
+    gates_update(qs);
     return n != 0;
 }
 
@@ -147,17 +234,13 @@ static u32 region_at(const OskQuestSys *qs, u32 space, const f32 pos[3]) {
         if (m->main && (f32)p[i].pos[0] * OSK_REGION_UNIT > pos[0] + OSK_REGION_NEAR) break;
         const f32 dx = (f32)p[i].pos[0] * OSK_REGION_UNIT - pos[0], dy = (f32)p[i].pos[1] * OSK_REGION_UNIT - pos[1];
         f32 dz = (f32)p[i].pos[2] * OSK_REGION_UNIT - pos[2];
-        if (dz > 0.f) dz *= 2.f; /* the floor above is farther than the next room; the one below is that of a marker that hangs over it
-                                  * (Skuldafn's portal, 280 up: it counted as down in the valley, and nothing led into the temple) */
+        if (dz > 0.f || !m->main) dz *= 2.f; /* the floor above is farther than the next room; out of doors the one below is that of a marker
+                                  * that hangs over it (Skuldafn's portal, 280 up: it counted as down in the valley, and nothing led into the
+                                  * temple), indoors it is the cellar (the Alik'r in Dragonsreach's jail counted as down in the sewer) */
         const f32 d = dx * dx + dy * dy + dz * dz;
         if (d < bd) { bd = d; best = p[i].region; }
     }
     return best;
-}
-static int region_leads(u32 from, u32 to) {
-    if (!from || !to || from == to) return 1;
-    const u32 bit = from * R.regions + to;
-    return R.leads && from < R.regions && to < R.regions && (R.leads[bit >> 3] >> (bit & 7u) & 1u);
 }
 int osk_quest_walk_leads(const OskQuestSys *qs, u32 world, u32 cell, const f32 from[3], const f32 to[3]) {
     const u32 space = cell ? cell : world;
@@ -240,6 +323,25 @@ static int near_to(const f32 a[3], const f32 b[3]) {
     return d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < MOVED_ON * MOVED_ON;
 }
 
+/* A door whoever walks the way could not get through (the test player before the one buried under the floor of the Twilight
+ * Sepulcher, TG09 30): only when there is no other. 0: said before. */
+static u32 g_avoid[16], g_navoid;
+int osk_q_route_avoid(u32 door) {
+    for (u32 i = 0; i < sizeof g_avoid / sizeof g_avoid[0]; i++) if (g_avoid[i] == door) return 0;
+    g_avoid[g_navoid++ % (sizeof g_avoid / sizeof g_avoid[0])] = door;
+    osk_q_route_reset();
+    return 1;
+}
+
+static u32 g_on_way; /* the door the marker showed last, from this space to that one */
+static u32 *shown_door(u32 ref, u32 tspace, u32 pspace) {
+    static u32 next;
+    const u32 n = sizeof g_shown / sizeof g_shown[0];
+    for (u32 i = 0; i < n; i++) if (g_shown[i].ref == ref && g_shown[i].tspace == tspace && g_shown[i].pspace == pspace) return &g_shown[i].door;
+    const u32 i = next++ % n;
+    g_shown[i].ref = ref, g_shown[i].tspace = tspace, g_shown[i].pspace = pspace, g_shown[i].door = 0;
+    return &g_shown[i].door;
+}
 static int search(const OskQuestSys *qs, int ignore_locks, u32 tspace, u32 treg, u32 pspace, u32 preg, OskQuestTarget *t);
 
 int osk_q_route(const OskQuestSys *qs, int ignore_locks, OskQuestTarget *t) {
@@ -276,11 +378,14 @@ int osk_q_route(const OskQuestSys *qs, int ignore_locks, OskQuestTarget *t) {
             return w->found;
         }
     }
+    u32 *shown = shown_door(t->alias_ref, tspace, pspace);
+    g_on_way = *shown;
     if (!w) w = &g_way[g_next++ % (sizeof g_way / sizeof g_way[0])];
     *w = (struct Way){t->alias_ref, tspace, pspace, treg, preg, gen, {t->pos[0], t->pos[1], t->pos[2]},
                       {qs->player_pos[0], qs->player_pos[1], qs->player_pos[2]}, 1, ignore_locks != 0, 0, {0}};
     w->found = (u8)search(qs, ignore_locks, tspace, treg, pspace, preg, t);
     w->t = *t;
+    if (t->door) *shown = t->door;
     return w->found;
 }
 
@@ -289,7 +394,7 @@ static int search(const OskQuestSys *qs, int ignore_locks, u32 tspace, u32 treg,
     const f32 to[3] = {t->pos[0], t->pos[1], t->pos[2]};
     const int here = tspace == pspace;
     const f32 direct = here ? walk(qs->player_pos, preg, to, treg) : 1e30f;
-    f32 best = direct, per_door = 0.f;
+    f32 best = direct, per_door = COST_LOAD;
     u16 first = NO_DOOR;
 again:
     for (u32 i = 0; i < R.n; i++) R.node[i].state = 0;
@@ -306,6 +411,7 @@ again:
             if (!ignore_locks && osk_q_ref_is_locked(qs, R.keys[d])) more += COST_LOCKED;
             if ((R.nav[d]->flags & OSK_DNAV_F_NO_NAVMESH) != 0) more += COST_NO_NAVMESH;
             if ((R.nav[d]->flags & OSK_DNAV_F_MINIMAL) != 0) more += COST_MINIMAL;
+            for (u32 i = 0; g_navoid && i < sizeof g_avoid / sizeof g_avoid[0]; i++) if (g_avoid[i] == R.keys[d]) more += COST_DISABLED;
             n->state |= N_CHECKED;
             if (more > 0.f) { /* back in line behind the open ones */
                 n->cost += more;
@@ -318,12 +424,12 @@ again:
         const u32 space = door_space(r), reg = R.nav[d]->stand;
         if (loops(space, reg, n->next, tspace, treg)) continue;
         if (space == pspace) {
-            const f32 c = n->cost + walk(qs->player_pos, preg, r->pos, reg);
+            const f32 c = n->cost + walk(qs->player_pos, preg, r->pos, reg) - (g_on_way == R.keys[d] ? KEEP_DOOR : 0.f);
             if (c < best) { best = c; first = d; }
         }
         doors_into(space, r->pos, reg, n->cost, d, pspace, per_door, best);
     }
-    if (best >= COST_NO_WAY && first != NO_DOOR && per_door == 0.f) {
+    if (best >= COST_NO_WAY && first != NO_DOOR && per_door == COST_LOAD) {
         per_door = COST_DOOR;
         best = direct;
         first = NO_DOOR;
@@ -342,4 +448,15 @@ again:
     t->door = R.keys[first];
     t->approx = 1;
     return 1;
+}
+/* The doors of the way that ignores locks to `to`, in order (the test player: is one of them shut to him?). */
+u32 osk_q_route_doors(const OskQuestSys *qs, const OskQuestTarget *to, u32 *door, u32 cap) {
+    OskQuestTarget t = *to;
+    u32 n = 0;
+    osk_q_route_reset();
+    if (!osk_q_route(qs, 1, &t) || !t.door) return 0;
+    u16 d = 0;
+    while (d < R.n && R.keys[d] != t.door) d++;
+    for (; d < R.n && d != NO_DOOR && n < cap; d = R.node[d].next) door[n++] = R.keys[d];
+    return n;
 }

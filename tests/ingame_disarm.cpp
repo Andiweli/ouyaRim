@@ -49,7 +49,7 @@ bool fights() { return in_hand() && osk_combatant_get(g_foe)->flags & OSK_CBT_F_
 
 void ig_disarm(const std::string &data) { // 22
     if (!ig_boot(data, IG_TAMRIEL, AT, 0.f, 13.f)) { IG_CHECK(false, "the game starts in the hills"); return; }
-    ig_until(900, ig_arrived), ig_idle(60);
+    ig_until(9000, ig_arrived), ig_idle(60); // (1.2 s of real time for sharp textures)
     ig_console("tgm"), ig_console("killall"), ig_read_boxes(true);
 
     // ---- disarmed: he goes and gets it
@@ -204,7 +204,7 @@ void ig_disarm(const std::string &data) { // 22
     IG_CHECK(osk_actors_is_dead(g_foe) && arm2 && lies() && lies()->form == arm2 && his(arm2) > 0, "dead, %08x lies beside him and is his", arm2);
     const std::vector<u8> save = ig_save();
     IG_CHECK(osk_app_load_state(save.data(), (u32)save.size()) == OSK_OK, "a save with it");
-    ig_until(900, ig_arrived), ig_idle(60);
+    ig_idle(1), ig_until(9000, ig_arrived), ig_idle(60);
     IG_CHECK(lies() && lies()->form == arm2, "it lies there after loading");
     if (OskInventory *bag = osk_loot_open(g_foe, BANDIT, OSK_CONT_KIND_CORPSE)) {
         osk_inv_transfer(bag, (u32)osk_inv_find(bag, arm2), 1, osk_inv_player(), 0);

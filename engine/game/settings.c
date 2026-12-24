@@ -51,7 +51,8 @@ void osk_game_settings_defaults(OskGameSettings *s) {
     s->eye_height = 118.0f;      /* [ASSUMED] */
     s->sneak_eye_height = 80.0f; /* [ASSUMED] */
     s->step_height = 32.0f;      /* [ASSUMED] */
-    s->max_slope = GM_DEG(50.0f);/* [ASSUMED] */
+    s->max_slope = GM_DEG(47.0f);/* measured in the original: hillsides of 46.8 degrees are run up at full speed, one of 47.6 not at all (short
+                                  * steeper faces: bump_hit in player.c) */
     s->skin = 0.5f;
 
     s->swim_depth = OSK_SWIM_SHARE * 128.0f;

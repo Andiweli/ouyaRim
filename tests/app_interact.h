@@ -9,8 +9,8 @@ enum : u32 {
     TAMRIEL_CELL = 0xD74, DUNGEON = 0x6000, SHOP = 0x5000,
     B_PILLAR = 0x9001, B_LEVER, B_GATE, B_URN, B_PLATE, B_DOOR, B_ROCK, B_KEEPER, B_FIRE,
     R_PILLAR = 0x9101, R_LEVER, R_GATE, R_GRILLE, R_URN, R_PLATE, R_ROCK, R_DOOR_OUT, R_DOOR_IN, R_FIRE, R_FIRE_OFF,
-    B_BLADE = 0x9011, B_LIFT, B_DIAL, B_TARGET,
-    R_BLADE = 0x9111, R_LIFT, R_DIAL, R_TARGET, R_SWITCH_BLADE, R_SWITCH_LIFT, R_SWITCH_DIAL,
+    B_BLADE = 0x9011, B_LIFT, B_DIAL, B_TARGET, B_LINK,
+    R_BLADE = 0x9111, R_LIFT, R_DIAL, R_TARGET, R_SWITCH_BLADE, R_SWITCH_LIFT, R_SWITCH_DIAL, R_LINK,
     F_WHITERUN = 0x267EA, /* its crime faction: the jail marker is R_ROCK */
     Q_ANY = 0x9201, M_BURN = 0x9202, S_BURN = 0x9203
 };
@@ -23,7 +23,7 @@ static const f32 GATE_DELAY = 0.5f;
 // Machines: a switch each. The blade crosses the place in front of its switch, the lift goes 200 units north and turns.
 static const f32 SWITCH_BLADE_POS[3] = {-1200.f, 800.f, 100.f}, BLADE_POS[3] = {-1500.f, 690.f, 0.f}, SWITCH_LIFT_POS[3] = {-1200.f, 1400.f, 100.f},
                  LIFT_POS[3] = {-1700.f, 1300.f, 0.f}, SWITCH_DIAL_POS[3] = {1200.f, 1400.f, 100.f}, DIAL_POS[3] = {1700.f, 1300.f, 0.f},
-                 TARGET_POS[3] = {900.f, 900.f, 100.f};
+                 TARGET_POS[3] = {900.f, 900.f, 100.f}, LINK_POS[3] = {-400.f, 80.f, 100.f};
 static const f32 BLADE_WAY = 600.f, LIFT_WAY = 200.f, LIFT_SPEED = 200.f;
 
 // records.osk, quest_ai.osk, ui_records.osk and scripts.osk in `dir`, by the converters from a plugin made here.

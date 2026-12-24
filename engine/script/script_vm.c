@@ -122,6 +122,7 @@ typedef struct Timer {
     OskScriptInst inst;
     double when;        /* VM seconds, or game hours for game-time timers */
     f32 interval;
+    u32 form;           /* with inst 0: registered on a form without scripts of its own (what listens is a quest alias it fills) */
     u8 used;
     u8 game;            /* T-QUEST2: RegisterFor(Single)UpdateGameTime (OnUpdateGameTime, game hours) */
 } Timer;
@@ -183,6 +184,8 @@ struct OskScriptVM {
     const char *err_kind[16];
     u32 err_kind_n[16];
     void (*trace)(void *, u32, u32, u32);
+    void (*update_relay)(void *, u32, u32); /* osk_script_set_update_relay */
+    void *update_relay_user;
     void *trace_user;
     u32 bn[OSK_SCR_BN_COUNT];
     u32 ev_load[3], ev_use[3];   /* names: OnLoad .., OnActivate .. (event_held) */
@@ -1998,11 +2001,15 @@ static int timer_same_obj(OskScriptVM *vm, OskScriptInst a, OskScriptInst b) {
     const Instance *x = inst_get(vm, a), *y = inst_get(vm, b);
     return x && y && x->form == y->form && x->alias == y->alias;
 }
-static int timer_set(OskScriptVM *vm, OskScriptInst inst, f32 delay, f32 interval, u8 game) {
+static int timer_is(OskScriptVM *vm, const Timer *t, OskScriptInst inst, u32 form) {
+    return inst ? timer_same_obj(vm, t->inst, inst) : !t->inst && t->form == form;
+}
+/* `inst` 0: on the form itself */
+static int timer_set(OskScriptVM *vm, OskScriptInst inst, u32 form, f32 delay, f32 interval, u8 game) {
     Timer *free_t = NULL;
     for (u32 i = 0; i < vm->cfg.max_timers; i++) {
         Timer *t = &vm->timers[i];
-        if (t->used && t->game == game && timer_same_obj(vm, t->inst, inst)) { free_t = t; break; }
+        if (t->used && t->game == game && timer_is(vm, t, inst, form)) { free_t = t; break; }
         if (!t->used && !free_t) free_t = t;
     }
     if (!free_t) {
@@ -2015,15 +2022,16 @@ static int timer_set(OskScriptVM *vm, OskScriptInst inst, f32 delay, f32 interva
     }
     free_t->used = 1;
     free_t->inst = inst;
+    free_t->form = inst ? 0 : form;
     free_t->game = game;
     free_t->when = (game ? vm->game_hours : vm->time) + delay;
     free_t->interval = interval;
     return 0;
 }
 
-static void timer_clear(OskScriptVM *vm, OskScriptInst inst, u8 game) {
+static void timer_clear(OskScriptVM *vm, OskScriptInst inst, u32 form, u8 game) {
     for (u32 i = 0; i < vm->cfg.max_timers; i++)
-        if (vm->timers[i].used && vm->timers[i].game == game && timer_same_obj(vm, vm->timers[i].inst, inst)) vm->timers[i].used = 0;
+        if (vm->timers[i].used && vm->timers[i].game == game && timer_is(vm, &vm->timers[i], inst, form)) vm->timers[i].used = 0;
 }
 
 void osk_script_object_unregister(OskScriptVM *vm, u32 form, u16 alias) {
@@ -2045,24 +2053,58 @@ double osk_script_next_game_timer(const OskScriptVM *vm, u32 form) {
     }
     return best;
 }
+int osk_script_has_timer(const OskScriptVM *vm, u32 form) {
+    for (u32 i = 0; vm && i < vm->cfg.max_timers; i++) {
+        const Instance *in = vm->timers[i].used && !vm->timers[i].game ? inst_get(vm, vm->timers[i].inst) : NULL;
+        if (in && in->form == form) return 1;
+    }
+    return 0;
+}
+void osk_script_drop_timers(OskScriptVM *vm, u32 form) {
+    for (u32 i = 0; vm && i < vm->cfg.max_timers; i++) {
+        const Instance *in = vm->timers[i].used ? inst_get(vm, vm->timers[i].inst) : NULL;
+        if (in ? in->form == form : vm->timers[i].used && !vm->timers[i].inst && vm->timers[i].form == form) vm->timers[i].used = 0;
+    }
+}
 
 /* VM-implemented natives */
 static int n_wait(OskScriptCall *c, void *u) { return osk_script_call_wait(c, c->argc ? as_f(c->args[0]) : 0); }
-static int n_reg_single(OskScriptCall *c, void *u) { if (c->caller) timer_set(c->vm, c->caller, c->argc ? as_f(c->args[0]) : 0, 0, 0); return OSK_SCRIPT_DONE; }
+/* An update is registered on the object the call is made on, whoever makes it: that object's scripts hear it, and those of the
+ * quest aliases it fills (osk_script_set_update_relay). DGIntimidateQuest, T03 and MS14 register a person, and only the
+ * person's alias has the OnUpdate; a person has no scripts of its own then. */
+static void reg_update(OskScriptCall *c, f32 delay, f32 interval, u8 game) {
+    OskScriptInst inst = c->caller;
+    u32 form = 0;
+    if (c->self.type == OSK_SCR_T_OBJECT && c->self.v.u) {
+        const Instance *in = inst_get(c->vm, inst);
+        if (!in || in->form != c->self.v.u || in->alias != c->self.aux) {
+            inst = find_instance(c->vm, c->self.v.u, c->self.aux, 0);
+            if (!c->self.aux) form = c->self.v.u;
+        }
+    }
+    if (!inst && !form) return;
+    if (delay < 0) timer_clear(c->vm, inst, form, game);
+    else timer_set(c->vm, inst, form, delay, interval, game);
+}
+static f32 reg_delay(const OskScriptCall *c) {
+    const f32 t = c->argc ? as_f(c->args[0]) : 0;
+    return t > 0 ? t : 0;
+}
+static int n_reg_single(OskScriptCall *c, void *u) { reg_update(c, reg_delay(c), 0, 0); return OSK_SCRIPT_DONE; }
 static int n_reg_update(OskScriptCall *c, void *u) {
-    f32 i = c->argc ? as_f(c->args[0]) : 0;
-    if (c->caller) timer_set(c->vm, c->caller, i, i > 0 ? i : 0.001f, 0);
+    const f32 i = reg_delay(c);
+    reg_update(c, i, i > 0 ? i : 0.001f, 0);
     return OSK_SCRIPT_DONE;
 }
-static int n_unreg_update(OskScriptCall *c, void *u) { if (c->caller) timer_clear(c->vm, c->caller, 0); return OSK_SCRIPT_DONE; }
+static int n_unreg_update(OskScriptCall *c, void *u) { reg_update(c, -1, 0, 0); return OSK_SCRIPT_DONE; }
 /* T-QUEST2: game-time timers (hours of game time; OnUpdateGameTime) */
-static int n_reg_single_gt(OskScriptCall *c, void *u) { if (c->caller) timer_set(c->vm, c->caller, c->argc ? as_f(c->args[0]) : 0, 0, 1); return OSK_SCRIPT_DONE; }
+static int n_reg_single_gt(OskScriptCall *c, void *u) { reg_update(c, reg_delay(c), 0, 1); return OSK_SCRIPT_DONE; }
 static int n_reg_update_gt(OskScriptCall *c, void *u) {
-    f32 i = c->argc ? as_f(c->args[0]) : 0;
-    if (c->caller) timer_set(c->vm, c->caller, i, i > 0 ? i : 0.01f, 1);
+    const f32 i = reg_delay(c);
+    reg_update(c, i, i > 0 ? i : 0.01f, 1);
     return OSK_SCRIPT_DONE;
 }
-static int n_unreg_update_gt(OskScriptCall *c, void *u) { if (c->caller) timer_clear(c->vm, c->caller, 1); return OSK_SCRIPT_DONE; }
+static int n_unreg_update_gt(OskScriptCall *c, void *u) { reg_update(c, -1, 0, 1); return OSK_SCRIPT_DONE; }
 static int n_trace(OskScriptCall *c, void *u) {
     OSK_LOGI("[papyrus] %s", c->argc ? str_of(c->vm, c->args[0]) : "");
     c->ret = osk_script_bool(1);
@@ -2282,6 +2324,7 @@ u64 osk_script_run(OskScriptVM *vm, f32 dt, u32 budget_us, u64 max_instructions)
         Timer *t = &vm->timers[i];
         if (!t->used || t->when > (t->game ? vm->game_hours : vm->time)) continue;
         OskScriptInst inst = t->inst;
+        const u32 form = t->form;
         u8 game = t->game;
         if (t->interval > 0) {
             double now = game ? vm->game_hours : vm->time;
@@ -2290,8 +2333,11 @@ u64 osk_script_run(OskScriptVM *vm, f32 dt, u32 budget_us, u64 max_instructions)
         } else t->used = 0;
         const Instance *tin = inst_get(vm, inst); /* T-QUEST7: every script on the registered object */
         u32 ev = vm->bn[game ? OSK_SCR_BN_ONUPDATEGAMETIME : OSK_SCR_BN_ONUPDATE];
-        if (!tin || osk_script_send_event(vm, osk_script_obj(tin->form, tin->alias), ev, NULL, 0) == OSK_ERR_NOT_FOUND)
+        const u32 of = tin ? (tin->alias ? 0 : tin->form) : inst ? 0 : form; /* (an alias's own registration is its own) */
+        if (!inst) osk_script_send_event(vm, osk_script_obj(form, 0), ev, NULL, 0);
+        else if (!tin || osk_script_send_event(vm, osk_script_obj(tin->form, tin->alias), ev, NULL, 0) == OSK_ERR_NOT_FOUND)
             osk_script_send_event_to(vm, inst, ev, NULL, 0);
+        if (of && vm->update_relay) vm->update_relay(vm->update_relay_user, of, ev);
     }
     /* waits */
     for (u32 i = 0; i < vm->cfg.max_stacks; i++) {
@@ -2703,7 +2749,7 @@ u32 osk_script_save(OskScriptVM *vm, void *out, u32 cap) {
         Timer *t = &vm->timers[i];
         if (!t->used || t->game) continue;
         Instance *in = inst_get(vm, t->inst);
-        w_u32(&w, in ? in->form : 0);
+        w_u32(&w, in ? in->form : t->inst ? 0 : t->form);
         w_u16(&w, in ? in->alias : 0);
         w_str(&w, in ? osk_script_name_str(vm, in->cls->name) : "");
         f32 rem = (f32)(t->when - vm->time), iv = t->interval;
@@ -2717,7 +2763,7 @@ u32 osk_script_save(OskScriptVM *vm, void *out, u32 cap) {
             Timer *t = &vm->timers[i];
             if (!t->used || !t->game) continue;
             Instance *in = inst_get(vm, t->inst);
-            w_u32(&w, in ? in->form : 0);
+            w_u32(&w, in ? in->form : t->inst ? 0 : t->form);
             w_u16(&w, in ? in->alias : 0);
             w_str(&w, in ? osk_script_name_str(vm, in->cls->name) : "");
             f32 rem = (f32)(t->when - vm->game_hours), iv = t->interval;
@@ -3133,7 +3179,7 @@ OskResult osk_script_load(OskScriptVM *vm, const void *data, u32 size) {
                 r_bytes(&r, &iv, 4);
                 u32 cls = name_lookup(vm, cn, l);
                 OskScriptInst inst = cls != OSK_SCR_NONE ? find_instance(vm, form, alias, cls) : 0;
-                if (inst) timer_set(vm, inst, rem, iv, tag == OSK_FOURCC('T', 'I', 'M', 'G'));
+                if (inst || (!l && !alias && form)) timer_set(vm, inst, form, rem, iv, tag == OSK_FOURCC('T', 'I', 'M', 'G'));
             } else if (tag == OSK_FOURCC('V', 'M', 'S', 'T')) {
                 double t, rt;
                 r_bytes(&r, &t, 8);
@@ -3316,6 +3362,10 @@ u32 osk_script_error_kinds(const OskScriptVM *vm, const char **what, u32 *count,
     return n;
 }
 
+void osk_script_set_update_relay(OskScriptVM *vm, void (*fn)(void *, u32, u32), void *user) {
+    vm->update_relay = fn;
+    vm->update_relay_user = user;
+}
 void osk_script_set_trace(OskScriptVM *vm, void (*fn)(void *, u32, u32, u32), void *user) {
     vm->trace = fn;
     vm->trace_user = user;

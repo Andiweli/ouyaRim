@@ -51,7 +51,7 @@ const Field kFields[] = {
     {"DLBR", "EDID", "z"}, {"DLBR", "QNAM", "r"}, {"DLBR", "TNAM", "i"},
     {"EXPL", "MNAM", "r"},
     {"FLOR", "FNAM", "H"}, {"FLOR", "PFPC", "bbbb"}, {"FLOR", "PNAM", "i"}, {"FLOR", "SNAM", "r"},
-    {"FURN", "ENAM", "i"}, {"FURN", "FNAM", "H"}, {"FURN", "FNMK", "r"}, {"FURN", "KNAM", "r"}, {"FURN", "MNAM", "i"},
+    {"FURN", "ENAM", "i"}, {"FURN", "FNAM", "H"}, {"FURN", "FNMK", "r"}, {"FURN", "KNAM", "r"}, {"FURN", "KWDA", "r"}, {"FURN", "MNAM", "i"},
     {"FURN", "NAM0", "HH"}, {"FURN", "PNAM", "i"}, {"FURN", "XMRK", "m"},
     {"IDLE", "ANAM", "rr"}, {"IDLE", "DATA", "bbbbH"}, {"IDLE", "DNAM", "z"}, {"IDLE", "EDID", "z"}, {"IDLE", "ENAM", "z"},
     {"IDLM", "IDLA", "r"}, {"IDLM", "IDLC", "b"}, {"IDLM", "IDLF", "b"}, {"IDLM", "IDLT", "f"},

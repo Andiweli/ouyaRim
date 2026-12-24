@@ -791,6 +791,8 @@ static int people_census(const char *levels, const char *file) {
     return 0;
 }
 
+#include "app/side_brain.h"
+void side_player_init(const char *data); /* host/side_player.c */
 int main(int argc, char **argv) {
     const char *data = "/Users/jwalr/OpenSK-Vita-data/", *csv = NULL, *json = NULL;
     int frames = 1800, free_cam = 0, fly = 0, realtime = 1;
@@ -933,6 +935,7 @@ int main(int argc, char **argv) {
     if (gxs_init(&cfg, &q)) return 1; /* osk-sim-gxm: the real renderer, checked (engine/gfx/gxmcheck) */
     if (osk_app_init(&cfg) != OSK_OK) { fprintf(stderr, "init failed\n"); return save_test_dir ? 77 : 1; } /* 77 = ctest skip */
     osk_ui_map_load(data);
+    side_player_init(data);
     if (people_levels) return people_census(people_levels, people_file);
     mock_submit_set_actor_lod(osk_app_actor_lod_px());
     gxs_start(data);
@@ -1002,16 +1005,28 @@ int main(int argc, char **argv) {
                 char path[512];
                 snprintf(mq_was, sizeof mq_was, "%s", osk_app_mq_quest());
                 snprintf(path, sizeof path, "%s/%s.sav", dir, mq_was);
+                FILE *had = osk_side_brain ? fopen(path, "rb") : NULL; /* (a side quest he comes back to: its beginning stays) */
+                if (had) fclose(had);
+                const u32 n = had ? 0 : save_now();
+                if (!had) printf("HOST: mq save %s: %s\n", path, n && osk_save_write_file(path, g_save_buf, n) == OSK_OK ? "ok" : "FAILED");
+            }
+            static int ended; /* (and one at the end of a line of side quests: what is open to its members starts from there) */
+            const char *end = osk_side_brain && !ended && osk_app_mq_state() == 2 ? getenv("OSK_MQ_SAVES") : NULL;
+            if (end) {
+                char path[512];
+                ended = 1;
+                snprintf(path, sizeof path, "%s/end.sav", end);
                 const u32 n = save_now();
                 printf("HOST: mq save %s: %s\n", path, n && osk_save_write_file(path, g_save_buf, n) == OSK_OK ? "ok" : "FAILED");
             }
             static int at_done; /* OSK_MQ_SAVE_AT=MQ206:10: one more save once that stage is reached (DIR/MQ206_10.sav) */
-            const char *at = dir && !at_done ? getenv("OSK_MQ_SAVE_AT") : NULL;
+            const char *at = dir ? getenv("OSK_MQ_SAVE_AT") : NULL;
+            for (int k = 0; at && k < at_done; k++) at = strchr(at, ',') ? strchr(at, ',') + 1 : NULL; /* (several, in the order they come) */
             const char *colon = at ? strchr(at, ':') : NULL;
             if (colon && osk_app_mq_stage_of(at, (u32)(colon - at)) >= atoi(colon + 1)) {
                 char path[512];
-                at_done = 1;
-                snprintf(path, sizeof path, "%s/%.*s_%s.sav", dir, (int)(colon - at), at, colon + 1);
+                at_done++;
+                snprintf(path, sizeof path, "%s/%.*s_%d.sav", dir, (int)(colon - at), at, atoi(colon + 1));
                 const u32 n = save_now();
                 printf("HOST: mq save %s: %s\n", path, n && osk_save_write_file(path, g_save_buf, n) == OSK_OK ? "ok" : "FAILED");
             }
@@ -1033,6 +1048,7 @@ int main(int argc, char **argv) {
                 printf("HOST: mq save %s: %s\n", path, n && osk_save_write_file(path, g_save_buf, n) == OSK_OK ? "ok" : "FAILED");
             }
         }
+        if (osk_side_brain && osk_app_mq_state() == 2) break; /* a side quest's run is over */
         OskInput in = {0};
         in.ly = still ? 0.f : 1.0f;         /* push forward */
         for (int k = 0; k < nact; k++)
