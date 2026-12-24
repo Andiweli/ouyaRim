@@ -15091,7 +15091,7 @@ static void mq_frame(f32 dt) {
         const int off = !(osk_nav_locate(A.player.pos, &z) && fabsf(z - A.player.pos[2]) < 64.f), closed = !off && mq_free(A.player.pos, atan2f(s_mq_far[0] - A.player.pos[0], s_mq_far[1] - A.player.pos[1]), 60.f) < 60.f;
         int shut_in = !off && !osk_nav_find_path(A.player.pos, s_mq_far, way, OSK_NAV_MAX_PATH), sides = 0;
         for (int k = 0; closed && k < 8; k++) sides += mq_free(A.player.pos, (f32)k * 0.785398f, 60.f) < 60.f;
-        shut_in |= sides >= 5;
+        shut_in |= sides >= 5 || s_mq_far[2] - A.player.pos[2] > 400.f; /* (or down the outside of the tower it lies on: Valtheim) */
         if (off || shut_in)
             for (int r = 1; r <= 8; r++) for (int k = 0; k < 12; k++) {
                 f32 q[3] = {s_mq_far[0] + 80.f * (f32)r * sinf((f32)k * 0.5236f), s_mq_far[1] + 80.f * (f32)r * cosf((f32)k * 0.5236f), s_mq_far[2]};

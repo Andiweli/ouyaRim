@@ -14,7 +14,7 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. From one place to another he goes as by fast travel, whether he has been there or not. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**355 of 361 are played to the end**, 2 more with a hand, 4 are not; 24 are cut.
+**358 of 361 are played to the end**, 2 more with a hand, 1 are not; 24 are cut.
 
 ## Companions: 20 of 22
 
@@ -46,7 +46,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | CompanionsRadiantMiscObjective | cut |  | nothing in the game's data sets another stage of it |
 | C00VilkasTrainingQuest | yes | 200 |  |
 
-## College of Winterhold: 29 of 31
+## College of Winterhold: 31 of 31
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -78,13 +78,13 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MGR10 | yes | 300 |  |
 | MGR11 | yes | 255 |  |
 | MGR12 | cut |  | nothing in the game's data starts it |
-| MGR20 | no | 10 | stage 10, running: 2400 s without a new stage, at (2657 1448 477) cell 00016ea1 world 0000003c; open objective: 10 "Find the copy of Cleansing of the Fane" |
-| MGR20B | no |  | did not begin |
+| MGR20 | yes | 200 |  |
+| MGR20B | yes | 200 |  |
 | MGRAppBrelyna01 | yes | 200 |  |
 | MG03_dunFellglowKeepQST | yes | 255 |  |
 | MGRitual05 | yes | 200 |  |
 
-## Thieves Guild: 32 of 34
+## Thieves Guild: 33 of 34
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -93,7 +93,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TG02B | yes | 200 |  |
 | TG04EECHandler | yes |  |  |
 | TG04Post | yes | 200 |  |
-| TGCrownMisc | no |  | did not begin |
+| TGCrownMisc | yes | 200 |  |
 | TGFenceCaravan | yes | 200 |  |
 | TGLarceny | yes | 200 |  |
 | TG03SP | yes | 200 |  |
@@ -109,7 +109,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TG08B | yes | 200 |  |
 | TG09 | yes | 200 |  |
 | TGBan | yes | 200 |  |
-| TGCrown | no |  | did not begin |
+| TGCrown | no | 20 | stage 20, running: 2400 s without a new stage, at (-2297 2039 -841) cell 000275d8 world 0000003c; open objective: 20 "Recover the Stones of Barenziah  (22/24)" |
 | TGLeadership | yes | 200 |  |
 | TGRBE | yes | 200 |  |
 | TGRDU | yes | 200 |  |

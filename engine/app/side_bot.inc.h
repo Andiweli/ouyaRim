@@ -777,6 +777,12 @@ static void side_frame(OskQuestSys *qs, f32 dt) {
     SIDE.busy_t += dt;
     if (SIDE.have) { side_act(qs, dt); return; }
     s_pc.wanted = 0;
+    static f32 way_t; /* (in a fight as well: from the Embassy he flees, and does not come back) */
+    if ((way_t += dt) > 1.f && (way_t = 0.f, osk_side_brain->wayside(qs, DR.interior ? DR.interior_cell : 0, &SIDE.g))) {
+        OSK_LOGI("side: %08x is close by: he takes it along", (unsigned)SIDE.g.ref);
+        side_begin();
+        return;
+    }
     if (!SIDE.more && (bot_foe() || (SIDE.busy && SIDE.busy_t < 75.f))) { SIDE.idle_t = 0.f; return; }
     if (SIDE.more) goto next;
     if (SIDE.barred) BOT.have = 0, SIDE.idle_t += 3.f; /* (its marker lies behind a door he cannot open) */
@@ -791,12 +797,6 @@ static void side_frame(OskQuestSys *qs, f32 dt) {
     const u32 cell = DR.interior ? DR.interior_cell : 0;
     if (cell != round_c || (u32)SIDE.sig != round_q || !cell) round_c = cell, round_q = (u32)SIDE.sig, round_t = solve_t = 0.f;
     if (s_mq_puzzling && BOT.have && !SIDE.barred && (solve_t += dt) < 300.f) { round_t = SIDE.idle_t = 0.f; return; } /* first the room's puzzle (MG02 60: he left it to chat) */
-    static f32 way_t;
-    if ((way_t += dt) > 1.f && (way_t = 0.f, osk_side_brain->wayside(qs, cell, &SIDE.g))) {
-        OSK_LOGI("side: %08x is close by: he takes it along", (unsigned)SIDE.g.ref);
-        side_begin();
-        return;
-    }
     if (BOT.have && !at && s_mq_nearer_t < 60.f && SIDE.hold_t < 45.f && !SIDE.barred && (round_t += dt) < 200.f) { SIDE.idle_t = 0.f; return; } /* on the way */
     if (!none && !BOT.have && MQ.since < 40.f && !SIDE.barred) return;                          /* elsewhere: mq_frame takes him there */
     if ((SIDE.idle_t += dt) < (at ? 9.f : 5.f)) return;
