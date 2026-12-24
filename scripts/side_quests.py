@@ -45,7 +45,7 @@ LINES = {  # quests that follow each other (the rest are played one by one)
     # (small jobs until each of the four towns has its great one, and the ceremony after them)
     "guild": ("", "TGBan TGTQ01 TGTQ02 TGTQ03 TGTQ04 TGLeadership TGFenceCaravan"),
     # (of the 24 stones two lie in the Brotherhood's sanctuary and in the Embassy, two where only the College lets him: who takes the first there is of them, goes to the party, and buys a house of the Jarl's)
-    "crown": ("", "MG01 MG02 MG03 DB01 DB02 TG00 TG01 TG02 TG03 TG04 MQ201 MS06Start MS06 SolitudeFreeform07 TGCrownMisc TGCrown"),
+    "crown": ("", "MG01 MG02 MG03 DB01 DB02 TG00 TG01 TG02 TG02B TG03 TG04 MQ201 MS06Start MS06 SolitudeFreeform07 TGCrownMisc TGCrown"),
     "marriage": ("", "FreeformIvarstead03 RelationshipMarriage RelationshipMarriageFIN"),
     "butcher": ("", "MS11 MS11b"), "phial": ("", "MS12 MS12b"), "frostmere": ("", "dunFrostmereCryptQST dunFrostmereToggleQST"),
     # beside the main quest, from the saves scripts/mq_chapters.py keeps

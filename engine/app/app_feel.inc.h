@@ -77,6 +77,26 @@ static int feel_go(const OskGameSettings *gs, const f32 p[3], f32 yaw, int jump,
     memcpy(out, pl.pos, 12);
     return 1;
 }
+/* Held on his way to `to`: the heading for a step from which he gets on best (nought when straight on does as well, or none does). */
+static int feel_aside(const f32 p[3], const f32 to[3], f32 *yaw) {
+    const OskGameSettings *gs = A.player.settings;
+    const f32 on = atan2f(to[0] - p[0], to[1] - p[1]);
+    f32 best = 60.f, straight = 0.f;
+    int got = 0;
+    for (int k = 0; k < 15; k++) {
+        const f32 y = on + 0.2f * (f32)((k + 1) / 2) * (k & 1 ? 1.f : -1.f);
+        f32 a[3], b[3];
+        if (!feel_go(gs, p, y, 0, 2, a)) continue;
+        for (int i = 0; i < 2; i++) {
+            if (!feel_go(gs, a, atan2f(to[0] - a[0], to[1] - a[1]), 0, 0, b)) break;
+            memcpy(a, b, 12);
+        }
+        const f32 won = hypotf(to[0] - p[0], to[1] - p[1]) - hypotf(to[0] - a[0], to[1] - a[1]);
+        if (!k) straight = won;
+        if (won > best) best = won, *yaw = y, got = k != 0;
+    }
+    return got && best > straight + 30.f;
+}
 /* The map's way is one to walk: no leg of it goes down a shaft (it links the rim with the water below, and he would run about
  * on the rim). */
 static int feel_walks(const f32 from[3], f32 pts[][3], u32 n) {

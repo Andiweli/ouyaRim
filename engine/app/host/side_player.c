@@ -732,13 +732,17 @@ static int sp_reachable(OskQuestSys *qs, u32 q) {
     }
     return 0;
 }
+static int sp_companions_job(OskQuestSys *qs, u32 q) {
+    OskScriptValue v = {0};
+    return osk_script_form_get_var(qs->vm, q, 0, osk_script_name(qs->vm, "::IsRegistered_var"), &v) == OSK_OK;
+}
 /* The Companions have two jobs each at a time, the one they offer and the one after that; each time the player comes to Whiterun
  * (after their third quest: to any place) the first goes and the next is drawn. He goes to Dawnstar and back, or in at Jorrvaskr's
  * door and out again, until somebody there has the one he wants. */
 static int sp_job_draw(OskQuestSys *qs, u32 q, OskSideGoal *g) {
     static u32 n;
     OskScriptValue v = {0};
-    if (osk_script_form_get_var(qs->vm, q, 0, osk_script_name(qs->vm, "::IsRegistered_var"), &v) != OSK_OK) return 0;
+    if (!sp_companions_job(qs, q)) return 0;
     /* Aela's against the Silver Hand: the one she has now, then the next */
     if (SP.wq == SP.tq && !sp_shown(qs, q) && (q == 0x25252u || q == 0x9D6FCu || q == 0x9D700u) && osk_script_form_get_var(qs->vm, 0x4B2D9u, 0, osk_script_name(qs->vm, "::AelaCurrentQuest_var"), &v) == OSK_OK) {
         const u32 o = v.type == OSK_SCR_T_OBJECT ? v.v.u : 0;
@@ -1072,6 +1076,9 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
     }
     if (dep == SP_HELP_QUEST && getenv("OSK_SIDE_DEBUG")) OSK_LOGI("side: %s: nobody of the hold to help", osk_quest_edid(qs, q));
     if (dep == SP_HELP_QUEST) dep = 0; /* (nothing in it to be done by itself) */
+    if (dep && !sp_shown(qs, dep) && sp_companions_job(qs, dep)) /* one of the Companions' small jobs is wanted, any: the one he has been given already */
+        for (u32 i = 0; i < qs->nquest; i++)
+            if (osk_quest_is_running(qs, qs->qkeys[i]) && sp_companions_job(qs, qs->qkeys[i]) && sp_shown(qs, qs->qkeys[i]) && !dep_skipped(qs->qkeys[i])) { dep = qs->qkeys[i]; break; }
     if (dep && dep != q && !dep_skipped(dep)) {
         OSK_LOGI("side: %s stage %u waits on %s stage %u: that first", osk_quest_edid(qs, q), (unsigned)fs, osk_quest_edid(qs, dep), (unsigned)ds);
         SP.wq = dep, SP.wst = osk_quest_get_stage(qs, dep), SP.want = (s32)ds;

@@ -159,6 +159,8 @@ static void gates_update(const OskQuestSys *qs) {
     osk_q_route_reset();
 }
 
+/* The door the marker showed last from one space to another, for each target. It outlives the ways themselves: those are looked for anew whenever a script enables or unlocks anything. */
+static struct { u32 ref, tspace, pspace, door; } g_shown[8];
 static int route_open(const OskQuestSys *qs) {
     if (!qs->t.door) return 0;
     if (R.tab == qs->t.door && R.tab_nav == qs->t.dnav) {
@@ -171,6 +173,7 @@ static int route_open(const OskQuestSys *qs) {
     R.tab = qs->t.door;
     R.tab_nav = qs->t.dnav;
     osk_q_route_reset();
+    memset(g_shown, 0, sizeof g_shown);
     const u32 n = h->count < NO_DOOR ? h->count : NO_DOOR - 1u;
     R.keys = (const u32 *)((const u8 *)R.tab + h->keys_offset);
     R.row = (const OskRecDoor *)((const u8 *)R.tab + h->rows_offset);
@@ -331,6 +334,14 @@ int osk_q_route_avoid(u32 door) {
 }
 
 static u32 g_on_way; /* the door the marker showed last, from this space to that one */
+static u32 *shown_door(u32 ref, u32 tspace, u32 pspace) {
+    static u32 next;
+    const u32 n = sizeof g_shown / sizeof g_shown[0];
+    for (u32 i = 0; i < n; i++) if (g_shown[i].ref == ref && g_shown[i].tspace == tspace && g_shown[i].pspace == pspace) return &g_shown[i].door;
+    const u32 i = next++ % n;
+    g_shown[i].ref = ref, g_shown[i].tspace = tspace, g_shown[i].pspace = pspace, g_shown[i].door = 0;
+    return &g_shown[i].door;
+}
 static int search(const OskQuestSys *qs, int ignore_locks, u32 tspace, u32 treg, u32 pspace, u32 preg, OskQuestTarget *t);
 
 int osk_q_route(const OskQuestSys *qs, int ignore_locks, OskQuestTarget *t) {
@@ -367,12 +378,14 @@ int osk_q_route(const OskQuestSys *qs, int ignore_locks, OskQuestTarget *t) {
             return w->found;
         }
     }
-    g_on_way = w && w->gen == gen && w->tspace == tspace && w->pspace == pspace && w->preg == preg ? w->t.door : 0;
+    u32 *shown = shown_door(t->alias_ref, tspace, pspace);
+    g_on_way = *shown;
     if (!w) w = &g_way[g_next++ % (sizeof g_way / sizeof g_way[0])];
     *w = (struct Way){t->alias_ref, tspace, pspace, treg, preg, gen, {t->pos[0], t->pos[1], t->pos[2]},
                       {qs->player_pos[0], qs->player_pos[1], qs->player_pos[2]}, 1, ignore_locks != 0, 0, {0}};
     w->found = (u8)search(qs, ignore_locks, tspace, treg, pspace, preg, t);
     w->t = *t;
+    if (t->door) *shown = t->door;
     return w->found;
 }
 

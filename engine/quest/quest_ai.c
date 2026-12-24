@@ -3632,6 +3632,7 @@ static int trig_in_find(const OskQuestSys *qs, u32 trig, u32 ref) {
 static void trig_event(OskQuestSys *qs, u32 trig, u32 who, u32 name) {
     if (name == OSK_SCR_NONE) return;
     OskScriptValue arg = osk_script_obj(who, 0);
+    if (who != OSK_PLAYER_REF && quest_trace_on()) OSK_LOGI("TRACE trigger %08X %s %08X", trig, name == qs->n_ontriggerleave ? "left by" : "entered by", who);
     /* T-QUEST8: the scripts on quest aliases the volume fills as well (DA02's shrine, DA09's statue, DA11's shrine room) */
     osk_q_ref_event(qs, trig, name, &arg, 1);
 }

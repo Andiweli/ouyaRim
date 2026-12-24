@@ -65,6 +65,7 @@ static const Step k_steps[] = {
     {"@15280", 0, 0, OSK_SIDE_USE, 0xE6CD3u, 0, 4}, {"@15280", 0, 0, OSK_SIDE_USE, 0x85657u, 0, 4}, {"@15280", 0, 0, OSK_SIDE_USE, 0x85659u, 0, 4},
     {"@15280", 0, 0, OSK_SIDE_USE, 0x85658u, 0, -1}, {"@15280", 0, 0, OSK_SIDE_USE, 0xADBA3u, 0, -1},
     {"@15226", 0, 0, OSK_SIDE_TAKE, 0xED444u, 0, 0}, /* Reachwater Rock: the claw of its doors lies before the first */
+    {"@AB531", 0, 0, OSK_SIDE_USE, 0xAB7BDu, 0, 4}, /* Folgunthur: the ivory claw lowers the spears before the stair */
     /* Geirmund's Hall: a lever for either bridge, and between them one that sends the spears */
     {"@A5A71", 0, 0, OSK_SIDE_USE, 0xA5DD9u, 0, 4}, {"@A5A71", 0, 0, OSK_SIDE_USE, 0xE7387u, 0, 4}, {"@A5A71", 0, 0, OSK_SIDE_USE, 0xA5DD8u, 0, -1},
     {"@152C1", 0, 0, OSK_SIDE_USE, 0x18025u, 0, -1}, {"@152C1", 0, 0, OSK_SIDE_USE, 0x18026u, 0, -1}, /* Angarvunde: a second pull lets the gate down again (the one before the gate pulls them) */
@@ -123,6 +124,7 @@ static const Step k_steps[] = {
     /* Mercer's back door: a shot at what holds the ramp up, and up the ramp */
     {"TG08B", 30, 33, OSK_SIDE_USE, 0xFDCD7u, 0, 3}, {"TG08B", 30, 33, OSK_SIDE_USE, 0xFDCDAu, 0, 2}, /* (one and the other within half a minute) */
     {"TG09", 30, 39, OSK_SIDE_VISIT, 0x3B978u, 100, 0}, /* the end of the Pilgrim's Path: straight on, down into the pool */
+    {"DB02", 0, 0, OSK_SIDE_WAIT, 0, 0, 8}, {"DB02", 0, 0, OSK_SIDE_WAIT, 0, 0, 24}, /* (Astrid fetches him out of his bed) */
     {"VC01", 0, 0, OSK_SIDE_WAIT, 0, 0, 24}, {"VC01", 0, 0, OSK_SIDE_WAIT, 0, 0, 24}, {"VC01", 0, 0, OSK_SIDE_WAIT, 0, 0, 24}, {"VC01", 0, 0, OSK_SIDE_WAIT, 0, 0, 10},
     {"VC01", 0, 0, OSK_SIDE_TALK, 0x1AA62, 0x5C9FA} /* the innkeeper of Morthal has heard of Falion */, /* (the illness takes three days) */
     {"MG01", 0, 9, OSK_SIDE_TALK, 0x1C1A5u, 0, 0}, /* Faralda at the bridge: the others stand behind the gate she opens */
@@ -198,7 +200,7 @@ static const Step k_steps[] = {
     {"MGRAppJzargo01", 20, 20, OSK_SIDE_CAST, 0, 0x967E3u, 0}, {"MGRAppJzargo01", 20, 20, OSK_SIDE_VISIT, 0xC270Du, 90, 0},
     {"MGRAppJzargo01", 20, 20, OSK_SIDE_CAST, 0, 0x967E3u, 0}, {"MGRAppJzargo01", 20, 20, OSK_SIDE_VISIT, 0xC2705u, 90, 0},
     /* the blood of five elven peoples: a Falmer of Shimmermist Cave, and bodies that lie about (High Elf, Orc, Wood Elf, Dark Elf) */
-    {"FreeformIvarstead01", 20, 20, OSK_SIDE_USE, 0x6F596u, 0, 0}, {"FreeformIvarstead01", 20, 20, OSK_SIDE_USE, 0x6F597u, 0, 0}, /* (Shroud Hearth's three gates: the second lever and the third) */
+    {"@6CCBB", 0, 0, OSK_SIDE_USE, 0x6F596u, 0, 4}, {"@6CCBB", 0, 0, OSK_SIDE_USE, 0x6F597u, 0, 4}, /* (Shroud Hearth's three gates: the second lever and the third) */
     {"RelationshipMarriage", 15, 15, OSK_SIDE_WEAR, 0, 0xC891Bu, 0}, {"RelationshipMarriage", 15, 15, OSK_SIDE_TALK, 0x65AB3u, 0x74DDBu, 0}, {"RelationshipMarriage", 15, 15, OSK_SIDE_TALK, 0x65AB3u, 0x74DDAu, 0}, /* (he asks Temba, whose bear pelts he brought: she must be a friend) */
     {"RelationshipMarriage", 20, 20, OSK_SIDE_TALK, 0x19DD5u, 0x26AE7u, 0}, {"RelationshipMarriage", 30, 30, OSK_SIDE_WAIT, 0, 8, 1},
     {"DA04", 40, 40, OSK_SIDE_TALK, 0x3278Eu, 0, 0}, /* (the eye in the way out lets nobody by who has not heard him) */
@@ -410,7 +412,7 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
         const double day = osk_quest_game_days(qs), h = (day - floor(day)) * 24.;
         g->hours = (f32)fmod((double)s->item - h + 24., 24.), g->item = 0;
         if (g->hours > 23.f - 0.4f) g->hours = 0.f, g->secs = 1.f; /* (it is that hour) */
-    } else if (s->how == OSK_SIDE_WAIT) { g->sleeping = quest == 0x934FBu; if (s->amount < 0.f) g->secs = -s->amount; else g->hours = s->amount; }
+    } else if (s->how == OSK_SIDE_WAIT) { g->sleeping = quest == 0x934FBu || quest == 0x1EA51u; if (s->amount < 0.f) g->secs = -s->amount; else g->hours = s->amount; }
     return 1;
 }
 int side_puzzle_step(OskQuestSys *qs, u32 quest, u32 ref) {

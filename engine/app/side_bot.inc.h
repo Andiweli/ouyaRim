@@ -216,6 +216,12 @@ static void side_done(const char *how) {
     static const char *const k[] = {"nothing", "walk into", "use", "take", "visit", "kill", "loot", "give to", "break", "leave by", "talk to", "wait", "did", "cast at", "put on", "craft at", "rob", "order", "arrested by", "shout", "buy from"};
     if (SIDE.have) OSK_LOGI("side: %s %08x: %s (%.0f s)", k[SIDE.g.how % OSK_ARRAY_COUNT(k)], (unsigned)SIDE.g.ref, how, (double)SIDE.t);
     if (SIDE.have && side_thief(&SIDE.g) && !SIDE.g.more) A.player.sneaking = 0;
+    if (SIDE.have && (SIDE.g.how == OSK_SIDE_USE || SIDE.g.how == OSK_SIDE_TAKE) && !strcmp(how, "used") && osk_quest_ref_disabled(osk_quest_app_sys(), SIDE.g.ref)) {
+        static u32 got[64], ngot; /* a stone of Barenziah picked up is a step forward, though no stage and no text says so */
+        u32 i = 0;
+        while (i < OSK_ARRAY_COUNT(got) && got[i] != SIDE.g.ref) i++;
+        if (i == OSK_ARRAY_COUNT(got)) got[ngot++ % OSK_ARRAY_COUNT(got)] = SIDE.g.ref, MQ.since = 0.f;
+    }
     if (SIDE.have) osk_side_brain->result(osk_quest_app_sys(), &SIDE.g, SIDE.g.how == OSK_SIDE_TALK ? SIDE.said : SIDE.ok);
     SIDE.have = SIDE.hit = SIDE.talked = SIDE.said = SIDE.used = SIDE.barred = 0, SIDE.ok = 1, SIDE.kill = s_side_kill = 0;
     SIDE.more = SIDE.g.more, SIDE.hurry = SIDE.g.more && SIDE.g.how == OSK_SIDE_USE;
@@ -781,9 +787,10 @@ static void side_frame(OskQuestSys *qs, f32 dt) {
     OskQuestTarget any[2];
     const int none = !osk_side_brain->targets(qs, q, any, 2);
     static u32 round_c, round_q; /* round and round in one cell (Folgunthur: over the gap, down, and up again): something wants doing there */
-    static f32 round_t;
+    static f32 round_t, solve_t; /* (solve_t: at pillars and levers in this cell, five minutes at most) */
     const u32 cell = DR.interior ? DR.interior_cell : 0;
-    if (cell != round_c || (u32)SIDE.sig != round_q || !cell) round_c = cell, round_q = (u32)SIDE.sig, round_t = 0.f;
+    if (cell != round_c || (u32)SIDE.sig != round_q || !cell) round_c = cell, round_q = (u32)SIDE.sig, round_t = solve_t = 0.f;
+    if (s_mq_puzzling && BOT.have && !SIDE.barred && (solve_t += dt) < 300.f) { round_t = SIDE.idle_t = 0.f; return; } /* first the room's puzzle (MG02 60: he left it to chat) */
     static f32 way_t;
     if ((way_t += dt) > 1.f && (way_t = 0.f, osk_side_brain->wayside(qs, cell, &SIDE.g))) {
         OSK_LOGI("side: %08x is close by: he takes it along", (unsigned)SIDE.g.ref);

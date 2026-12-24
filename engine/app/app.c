@@ -7192,8 +7192,10 @@ static void cb_autoplay(OskInput *in, f32 dt) {
                   * and a skeever, took the blows, and fought him for 150 s): a step aside first */
         const f32 reach = osk_pcombat_reach(&CB.pc, &CB.gmst) + 40.f;
         static f32 aside; /* (they stand all round, Boethiah's worshippers at the pillar: between them, then) */
+        static int narrow; /* (for a while then, not for one frame: Drifa beside Bersi behind their counter, TG01) */
         aside = fmaxf(0.f, aside - dt * 0.5f);
-        const f32 arc = aside > 6.f ? 0.45f : 1.5f, behind = aside > 6.f ? 0.f : 110.f;
+        narrow = aside > 6.f || (narrow && aside > 1.f);
+        const f32 arc = narrow ? 0.45f : 1.5f, behind = narrow ? 0.f : 110.f;
         for (u32 j = 0; j < CB.cap_n; j++) {
             const OskCombatant *o = osk_combatant_get(CB.cap_ref[j]);
             if ((int)j == best || !o || (o->flags & OSK_CBT_F_DEAD) || ((o->flags & OSK_CBT_F_HOSTILE) && !side_friend(CB.cap_ref[j]))) continue;
@@ -15165,7 +15167,7 @@ static void mq_frame(f32 dt) {
         if (air_t > (s_mq_line ? 420.f : 180.f)) {
             MQ.assists++;
             OSK_LOGW("mq: ASSIST: dragon %08x fought for %.0f s, killed (assists %u)", (unsigned)air, (double)air_t, (unsigned)MQ.assists);
-            if (con_kill(NULL, air)) quest_on_kill(air, 0x14u);
+            con_kill(&A, air);
             air_t = 0.f;
         }
     }
@@ -15238,7 +15240,7 @@ static void mq_frame(f32 dt) {
                 u32 hb = 0;
                 OSK_LOGW("mq: ASSIST: %08x out of his reach 25 s, killed (assists %u): %.0f away, %.0f up, combat %d, aims %d, behind %08x", (unsigned)holds, (unsigned)MQ.assists,
                          (double)hr, hl ? (double)(hs.pos[2] - A.player.pos[2]) : 0., hl ? hs.combat : -1, (int)hc->target, wall ? (unsigned)hit_ref(&hh, &hb) : 0u);
-                if (con_kill(NULL, holds)) quest_on_kill(holds, 0x14u);
+                con_kill(&A, holds);
             }
         }
     left_behind:;
@@ -15293,7 +15295,7 @@ static void mq_frame(f32 dt) {
                 OSK_LOGW("mq: ASSIST: fight with essential %08x over %.0f s again, left alone (assists %u)", (unsigned)CB.cap_ref[i], (double)fight_max, (unsigned)MQ.assists);
             } else {
                 OSK_LOGW("mq: ASSIST: fight with %08x over %.0f s, killed (assists %u)", (unsigned)CB.cap_ref[i], (double)fight_max, (unsigned)MQ.assists);
-                if (con_kill(NULL, CB.cap_ref[i])) quest_on_kill(CB.cap_ref[i], 0x14u);
+                con_kill(&A, CB.cap_ref[i]);
             }
         }
         MQ.fight_t = 0.f;
@@ -16740,6 +16742,11 @@ static void bot_frame(f32 dt) {
     }
     QG.walk = 2;
     QG.walk_yaw = atan2f(dx, dy) + (BOT.stuck_t > 3.f ? sinf(BOT.stuck_t * 2.f) : 0.f);
+#ifndef __vita__
+    static f32 aside_t, aside_yaw; /* the way brushes something its map does not know (the lamp in a gap of Bloodlet Throne): a step aside, then on */
+    if (aside_t > 0.f) aside_t -= dt, QG.walk_yaw = aside_yaw;
+    else if (side_on() && BOT.n && BOT.stuck_t >= 1.f && feel_aside(A.player.pos, BOT.pts[0], &aside_yaw)) aside_t = 0.25f, QG.walk_yaw = aside_yaw;
+#endif
     if (side_on() && !s_bot_jump && leapt < 0.f && A.player.grounded && A.col) { /* he runs; at a brink and before a sharp turn he walks */
         const f32 l = fmaxf(hypotf(dx, dy), 1.f);
         if (bot_brink(atan2f(dx, dy))) QG.walk = 1;
@@ -18496,15 +18503,14 @@ static int app_cell_travel(const char *name) {
     return best && con_go(best->dest_pos, best->dest_rot_z, 0, best->dest_cell);
 }
 static int con_coc(void *u, const char *cell) { (void)u; return app_cell_travel(cell); }
-static int con_kill(void *u, u32 ref) {
-    (void)u;
+static int con_kill(void *u, u32 ref) { /* u: by the player's hand */
     if (con_is_player(ref)) { osk_pcombat_kill(&CB.pc); return 1; }
     OskCombatant *c = osk_combatant_get(ref);
     if (!c) return 0;
     c->av.cur[0] = 0.f;
     c->flags |= OSK_CBT_F_DEAD;
     osk_actors_command(ref, OSK_ACTOR_CMD_DIE);
-    quest_on_kill(ref, 0); /* (OnDeath, as in the game) */
+    quest_on_kill(ref, u ? 0x14u : 0u); /* (OnDeath, as in the game) */
     return 1;
 }
 /* A dead actor gets up, whole (the quest system has it alive again). 0 = it was not lying here. */
