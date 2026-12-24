@@ -10473,7 +10473,7 @@ static void qg_directives(f32 dt) {
                 ad.exact = 1;
                 ad.faces = d[i].faces != 0;
                 ad.heading = d[i].heading;
-            } else if (!d[i].walking && osk_quest_ref_moved(qs, d[i].ref, lp, lr, &lw, &lc) && (lc ? lc == here_cell : (!here_cell && lw == here_world))) {
+            } else if (!d[i].walking && !ad.rests && osk_quest_ref_moved(qs, d[i].ref, lp, lr, &lw, &lc) && (lc ? lc == here_cell : (!here_cell && lw == here_world))) {
                 memcpy(ad.goal, lp, sizeof ad.goal);
                 ad.radius = 48.f;
             } else {
@@ -16472,6 +16472,10 @@ static void bot_frame(f32 dt) {
             BOT.t = t[i], BOT.have = 1;
             if (getenv("OSK_BOT_WITH") && t[i].alias_ref == (u32)strtoul(getenv("OSK_BOT_WITH"), NULL, 16)) break;
         }
+        for (u32 i = 0; getenv("OSK_BOT_WITH") && i < n; i++) { /* and in by his door of the keep */
+            const u32 with = (u32)strtoul(getenv("OSK_BOT_WITH"), NULL, 16);
+            if (t[i].in_player_space && t[i].alias_ref == (with == 0x0002bf9eu ? 0x000e24c7u : 0x000e24c8u)) BOT.t = t[i], BOT.have = 1;
+        }
         /* the main quest shows nothing but optional ones: they are the way on (MQ205: Esbern or Arngeir tell where the
          * Elder Scroll is; the run stood on the summit for good) */
         for (u32 i = 0; only_mq && !BOT.have && i < n; i++)
@@ -17164,6 +17168,7 @@ static void bot_frame(f32 dt) {
         if (r2 > 130.f * 130.f && BOT.stuck_t < 3.f && side_on() && !bot_floor_to(CB.caps[i].feet)) continue;
         if (r2 > 130.f * 130.f && BOT.stuck_t < 3.f) { dx = rx, dy = ry; break; }
         searched[nsearched++ % 32] = CB.cap_ref[i];
+        if (!osk_quest_activate(qs, CB.cap_ref[i], 0x14u)) continue; /* (Gunjar's scripts hear of it: MQ101 257) */
         OskInventory *c_inv = osk_loot_open(CB.cap_ref[i], CB.caps[i].id, OSK_CONT_KIND_CORPSE);
         u32 got = 0;
         while (c_inv && c_inv->n) {

@@ -5611,10 +5611,12 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
             a->q_seat_t = 1.5f;
             if (furn_pick(a, a->q_goal, 96.f, ~0u, a->q_seat, col)) far = 0;
         } else if (a->q_rests && !far && level && a->furn_state == FS_NONE && a->q_seat_t <= 0.f && !a->combat && a->bl_w <= 0.f && !a->talking) {
-            /* none named: any that is free, indoors in the whole place, as the schedule's own packages do */
+            /* none named: any that is free, near the place his package says, else indoors in the whole place, as the schedule's
+             * own packages do */
             const u8 proc = a->q_rests == OSK_ACTOR_REST_SLEEP ? OSK_PROC_SLEEP : a->q_rests == OSK_ACTOR_REST_SIT ? OSK_PROC_SIT : OSK_PROC_EAT;
             a->q_seat_t = 3.f;
-            if (furn_pick(a, G.loc.cell ? a->pos : a->q_goal, G.loc.cell ? 1e5f : a->q_radius + 128.f, furn_kinds_for(proc), 0, col)) far = 0;
+            if (furn_pick(a, a->q_goal, a->q_radius + 128.f, furn_kinds_for(proc), 0, col) ||
+                (G.loc.cell && furn_pick(a, a->pos, 1e5f, furn_kinds_for(proc), 0, col))) far = 0;
         } else if (!a->q_seat && !a->q_rests && a->q_sat && a->furn_state >= FS_ENTER && a->furn_state < FS_EXIT) furn_start_exit(a), a->q_sat = 0;
         if (in_seat && a->furn_state >= FS_ENTER) a->q_sat = 1;
         if (!far) a->q_tries = 0;

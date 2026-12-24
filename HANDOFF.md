@@ -2096,3 +2096,19 @@ threads were waiting, so no script of the game ran any more. 1.0 has this too.
 - The log's last lines say how many threads there were ("script: N threads at the end, M at most"). Tests: scenario 1
   (`OSK_INGAME_ONLY=visits`), script_vm_test.
 - The rest of that run was level: memory, and frame times in every place without new bodies in it.
+
+## 1.1: people's own scripts; packages that look for a seat (lead/1.1-s, 2026-12-25)
+
+- **Scripts on people begin when they appear.** `osk_quest_actor_here` (quest_ai.c, called by `looks_tick` once somebody is loaded)
+  attaches the scripts of the reference, its base and its template and sends OnLoad, OnCellLoad and OnCellAttach once until he is gone.
+  Before, they began when something first touched him: the ~80 ghosts of the game looked like ordinary people.
+- **An ability a script gives to somebody else takes effect** (`osk_q_actor_ability`; it was the player's only): its effect scripts run,
+  its shader is worn (`osk_quest_looks_changed` drains into `looks_forget`), its resistances count (`app_magic_npc_added`): ghosts
+  take no frost and no poison.
+- **`Find` fills a list that a later step sits, sleeps or eats at** (the Sit template: Simultaneous{Find, Sequence{Travel, Wander}}, then
+  Sit). The way there was taken for the end, so nobody with one of the 129 Sit packages ever sat down (#122: Hadvar stood in
+  Alvor's door for the whole talk). `find_used_by` goes from the Find to the step that reads its list, `found_by` gives that step the
+  Find's place and criteria, `find_thing` resolves "one of this kind" and "the furniture this is". A free seat is looked for near
+  the package's place first, then anywhere in the room (actor.c). `OSK_QUEST_TRACE=1` prints the step each package is at ("TRACE leaf").
+- The test player searches the dead by activating them, and `OSK_BOT_WITH=2bf9e` takes him in by Ralof's door: that way out of Helgen
+  plays to the end by itself as well.

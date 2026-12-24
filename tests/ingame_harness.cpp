@@ -457,9 +457,12 @@ bool ig_approach_actor(u32 ref) {
             // the app keeps who the crosshair is on to itself (the HUD's letters): the same question, asked again
             const IgV3 p = ig_player();
             const f32 eye[3] = {p.x, p.y, p.z + 110.f}, fwd[3] = {-F->view.view[8], -F->view.view[9], -F->view.view[10]};
+            const f32 *v = F->view.view;
+            const IgV3 cam = {-(v[0] * v[3] + v[4] * v[7] + v[8] * v[11]), -(v[1] * v[3] + v[5] * v[7] + v[9] * v[11]), -(v[2] * v[3] + v[6] * v[7] + v[10] * v[11])};
             OskActorPick pk;
             if (!F->door_target && ig_prompt().empty() && osk_actors_pick(eye, fwd, 200.f, OSK_ACTOR_PICK_CONE, &pk) == ref &&
-                ig_ray_clear({eye[0], eye[1], eye[2]}, {s.pos[0], s.pos[1], head}))
+                ig_ray_clear({eye[0], eye[1], eye[2]}, {s.pos[0], s.pos[1], head}) &&
+                ig_ray_clear(cam, {s.pos[0], s.pos[1], head})) // crouched he may be under the table she sits at
                 return true;
         }
     }

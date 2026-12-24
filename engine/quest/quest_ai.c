@@ -681,6 +681,57 @@ static u32 patrol_nearest(OskQuestSys *qs, const AiActor *a, u32 start, Spot *at
     }
     return best;
 }
+/* Find puts what it found on a list (one of the package's inputs), and a later step sits, sleeps or eats there: Sit is
+ * Simultaneous{Find, Sequence{Travel, Wander}}, then Sit. The list a step reads or fills, -1 for none. */
+static int leaf_list(const OskQuestSys *qs, const OskRecPkai *p, u32 leaf) {
+    const OskRecPkaiLeaf *lf = &leaves_of(qs, p)[leaf];
+    const OskRecPkaiInput *in = inputs_of(qs, p) + lf->input_first;
+    for (u32 i = 0; i < lf->input_count; i++) if (in[i].kind == OSK_AIIN_OBJECT_LIST) return in[i].index;
+    return -1;
+}
+static int leaf_rests(const OskRecPkaiLeaf *lf) {
+    return lf->proc == OSK_AIPROC_SIT || lf->proc == OSK_AIPROC_SLEEP || lf->proc == OSK_AIPROC_EAT;
+}
+/* The step that uses what the Find `at` found, or p->leaves.count. The way there was taken for the end of the package:
+ * Hadvar stood inside Alvor's door for the whole talk (issue #122), nobody with one of the 129 Sit packages ever sat down. */
+static u32 find_used_by(OskQuestSys *qs, AiActor *a, const OskRecPkai *p, u32 at) {
+    const OskRecPkaiLeaf *l = leaves_of(qs, p);
+    const int list = l[at].proc == OSK_AIPROC_FIND ? leaf_list(qs, p, at) : -1;
+    for (u32 i = at + 1u; list >= 0 && i < p->leaves.count; i++)
+        if (leaf_rests(&l[i]) && leaf_list(qs, p, i) == list && leaf_runnable(qs, a, &l[i])) return i;
+    return p->leaves.count;
+}
+static const OskRecPkaiLeaf *found_by(const OskQuestSys *qs, const OskRecPkai *p, u32 at) {
+    const OskRecPkaiLeaf *l = leaves_of(qs, p);
+    const int list = leaf_rests(&l[at]) ? leaf_list(qs, p, at) : -1;
+    for (u32 i = at; list >= 0 && i-- > 0;) if (l[i].proc == OSK_AIPROC_FIND && leaf_list(qs, p, i) == list) return &l[i];
+    return NULL;
+}
+/* What a Find that names no reference is after, 0 for "any seat near there": the nearest one of a kind (Alvor's grindstone,
+ * the wounded's place in Winterhold), or with "any furniture" the piece the place itself is (Ralof's lean, a chopping block). */
+#define PTDA_FURNITURE 10u
+static u32 find_thing(const OskQuestSys *qs, const OskRecPkaiInput *in, u32 n, const Spot *loc, u32 loc_ref, f32 rad) {
+    for (u32 i = 0; i < n; i++) {
+        if (in[i].kind != OSK_AIIN_TARGET_SELECTOR) continue;
+        const OskRecRefLoc *l = loc_ref && loc_ref != OSK_PLAYER_REF ? osk_q_refl(qs, loc_ref) : NULL;
+        if (l && l->flags & OSK_REFL_ACTOR) l = NULL;
+        if (in[i].sub == OSK_AITGT_OBJECT_TYPE) return in[i].a == PTDA_FURNITURE && l && l->base != 0x34u && l->base != 0x3Bu ? loc_ref : 0;
+        if (in[i].sub != OSK_AITGT_OBJECT_ID || !qs->t.refl) return 0;
+        if (l && l->base == in[i].a) return loc_ref;
+        const OskRecTableHeader *h = th(qs->t.refl);
+        const u32 *keys = (const u32 *)((const u8 *)qs->t.refl + h->keys_offset);
+        const OskRecRefLoc *rows = (const OskRecRefLoc *)((const u8 *)qs->t.refl + h->rows_offset);
+        u32 best = 0;
+        f32 bd = rad > 128.f ? rad : 128.f;
+        for (u32 k = 0; k < h->count; k++) {
+            if (rows[k].base != in[i].a || !same_space(rows[k].world, rows[k].cell, loc->world, loc->cell)) continue;
+            const f32 d = dist2d(rows[k].pos, loc->pos);
+            if (d < bd) bd = d, best = keys[k];
+        }
+        return best;
+    }
+    return 0;
+}
 static void leaf_begin(OskQuestSys *qs, AiActor *a) {
     const OskRecPkai *p = pkai_of(qs, a->pkg);
     a->with = 0;
@@ -702,6 +753,12 @@ static void leaf_begin(OskQuestSys *qs, AiActor *a) {
     const OskRecPkaiLeaf *lf = &leaves_of(qs, p)[a->leaf];
     const OskRecPkaiInput *in = inputs_of(qs, p) + lf->input_first;
     a->proc = lf->proc;
+    if (quest_trace_on()) {
+        char s[200];
+        int n = 0;
+        for (u32 i = 0; i < p->leaves.count && n < (int)sizeof s - 16; i++) n += snprintf(s + n, sizeof s - (size_t)n, " %s%u:%u/%u%s", i == a->leaf ? ">" : "", leaves_of(qs, p)[i].proc, leaves_of(qs, p)[i].branch, leaves_of(qs, p)[i].depth, leaf_runnable(qs, a, &leaves_of(qs, p)[i]) ? "" : "-");
+        OSK_LOGI("TRACE leaf %08X package %08X%s", (unsigned)a->ref, (unsigned)a->pkg, s);
+    }
     /* Keep Alduin/dragon seated on his current perch when a perched shout/magic/hold leaf has no explicit perch input. */
     if (!a->perch && prev_perch &&
         (a->proc == OSK_AIPROC_SHOUT || a->proc == OSK_AIPROC_USE_MAGIC || a->proc == OSK_AIPROC_HOLD_POSITION ||
@@ -718,7 +775,10 @@ static void leaf_begin(OskQuestSys *qs, AiActor *a) {
     u32 loc_ref = 0, tgt_ref = 0;
     int have_loc = 0, have_tgt = 0;
     f32 rad = 0;
-    for (u32 i = 0; i < lf->input_count; i++) {
+    const OskRecPkaiLeaf *finds = found_by(qs, p, a->leaf); /* where, and what */
+    const u32 nin = finds ? finds->input_count : lf->input_count;
+    if (finds) in = inputs_of(qs, p) + finds->input_first;
+    for (u32 i = 0; i < nin; i++) {
         u32 r;
         f32 rr;
         Spot s;
@@ -729,6 +789,10 @@ static void leaf_begin(OskQuestSys *qs, AiActor *a) {
             if (input_spot(qs, a, &in[i], &s, &r, &rr)) { tgt = s; tgt_ref = r; have_tgt = 1; }
             else if (r) tgt_ref = r;
         }
+    }
+    if (finds && have_loc && !tgt_ref) {
+        const u32 it = find_thing(qs, in, nin, &loc, loc_ref, rad);
+        if (it && ref_spot(qs, it, &tgt)) tgt_ref = it, have_tgt = 1;
     }
     /* a package aimed at the player (travel near / force greet / follow the player) only drives actors around the
      * player: Skyrim runs packages of loaded actors only, so Eorlund in Jorrvaskr does not cross Skyrim to greet a
@@ -766,7 +830,7 @@ static void leaf_begin(OskQuestSys *qs, AiActor *a) {
         if (s) { memcpy(a->goal, s->pos, 12); a->goal_world = s->world; a->goal_cell = s->cell; }
         a->target = tgt_ref;
         a->kind = s ? OSK_QAI_DIR_USE : OSK_QAI_DIR_HOLD;
-        a->radius = 64.f;
+        a->radius = finds && !have_tgt ? arrive : 64.f;
         if (tgt_ref == POSE_BLOCK) { /* each to his own side of it */
             f32 turn;
             block_mark(qs, a->ref, a->goal, &turn);
@@ -1730,6 +1794,8 @@ static int next_leaf(OskQuestSys *qs, AiActor *a) {
     const OskRecPkaiLeaf *l = leaves_of(qs, p);
     const OskRecPkaiLeaf *cur = &l[a->leaf];
     if (cur->flags & OSK_AILEAF_F_SUCCESS_COMPLETES) return 0;
+    const u32 use = find_used_by(qs, a, p, a->leaf);
+    if (use < p->leaves.count) { a->leaf = (u8)use; leaf_begin(qs, a); return 1; }
     for (u32 i = a->leaf + 1u; i < p->leaves.count; i++) {
         /* a sequence also goes on into a branch of its own (Alduin: flies there, and then [fights, and waits]): the part of
          * the branch that fights. The others of such branches have no end of their own: the package ends before them. */
