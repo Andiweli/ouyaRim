@@ -115,6 +115,7 @@ typedef struct OskPlayerCombat {
     u8 blow_n, blow_i, blow_paid; /* how many times it lands (a flurry: 3), which one is next, how many have cost their stamina */
     f32 blow_t[4];           /* when, seconds of the action */
     f32 blow_cost;           /* stamina of each */
+    u8 swap;                 /* the hands (bit 0 left, 1 right) OSK_BODY_ACT_EQUIP fills anew while they are up, 0: it takes everything out */
     u8 driven;               /* the clip carries him ... */
     f32 drive[2];            /* ... to the right and forward, units a second */
     /* Crossbow (ranged + crossbow = 1). shot / shot_power / no_ammo are the same events as a bow's. */
@@ -156,9 +157,13 @@ void osk_pcombat_filter_input(const OskPlayerCombat *pc, const OskGameSettings *
 /* After osk_player_update: actions, stamina, regen, fall damage. */
 void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSettings *s, const OskPlayer *player, f32 dt,
                         const OskCombatGmst *g);
+/* Something else has come into his hands (bit 0 left, 1 right) while they are up: he takes it out as he would from his belt,
+ * the other hand as it was. bound: conjured into it. 0: he cannot now, it is simply there. */
+int osk_pcombat_swap(OskPlayerCombat *pc, u32 hands, int bound);
+int osk_pcombat_in_hand(const OskPlayerCombat *pc); /* the right hand has what it holds (weaponDraw to weaponSheathe) */
+int osk_pcombat_put_away(OskPlayerCombat *pc); /* called each frame: 1 = his hands are empty, 0 = he is still at it */
 /* The player dies: health 0, the death camera starts; reload_requested follows after death_cam_s. The one way in:
  * osk_pcombat_update calls it as soon as health is gone, whatever took it. */
-int osk_pcombat_put_away(OskPlayerCombat *pc); /* called each frame: 1 = his hands are empty, 0 = he is still at it */
 void osk_pcombat_kill(OskPlayerCombat *pc);
 /* Alive again and at rest (a loaded save, a new game): nothing of the last fight or death is left. Health 0 -> full. */
 void osk_pcombat_revive(OskPlayerCombat *pc);

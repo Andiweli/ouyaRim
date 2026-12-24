@@ -80,6 +80,8 @@ static const ConCmd k_cmds[] = {
     {"removeitem", {"RemoveItemFromContainer"}, "<form> [count] - Remove an item", c_item, 1},
     {"removeallitems", {"RemoveAllItems"}, "- Take everything away", c_remove_all, 0},
     {"placeatme", {"PlaceAtMe"}, "<form> [count] - Make an actor in front of the reference", c_app_form, 1},
+    {"pms", {"PlayMagicShaderVisuals"}, "<effect shader> [seconds] - Put a magic effect's look on the reference", c_app_form, 1},
+    {"sms", {"StopMagicShaderVisuals"}, "<effect shader> - Take it off", c_app_form, 1},
     {"addspell", {"AddSpellToActor"}, "<form> - Teach a spell", c_spell, 1},
     {"removespell", {"RemoveSpellFromActor"}, "<form> - Take a spell away", c_app_form, 1},
     {"addshout", {"AddShoutToActor"}, "<form> - Teach a shout", c_app_form, 1},

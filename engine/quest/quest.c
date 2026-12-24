@@ -2051,7 +2051,7 @@ int osk_quest_vm_form_is_a(void *user, u32 form, u16 alias, u32 cls) {
     if (!form) return 0;
     const char *cn = osk_script_name_str(qs->vm, cls);
     if (!cn) cn = "";
-    if (alias) { /* (quest, alias id + 1): ReferenceAlias / LocationAlias / Alias, never a form class */
+    if (alias && osk_q_index(qs, form) >= 0) { /* (quest, alias id + 1): ReferenceAlias / LocationAlias / Alias, never a form class */
         if (cls == qs->cls_alias) return 1;
         int k = alias_kind_of(qs, form, alias);
         if (cls == qs->cls_referencealias) return k < 0 || k == OSK_QALIAS_REF;

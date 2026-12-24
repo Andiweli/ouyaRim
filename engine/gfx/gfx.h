@@ -262,7 +262,6 @@ typedef struct OskGfxDecal {
     f32 life;            /* seconds until gone (fades out over the last quarter); <= 0 = until replaced */
     u32 id;              /* not 0: the only one of that id, and none of the others takes its place */
     u8 quarter;          /* 0 the whole texture, 1..4 one of its four pictures */
-    u8 glow;             /* shines by itself */
     f32 lift[9];         /* how far the surface lies above the plane at 3 x 3 points: v = -1, 0, 1, in each u = -1, 0, 1 */
 } OskGfxDecal;
 static inline void osk_gfx_decal_frame(const f32 n[3], f32 angle, f32 u[3], f32 v[3]) { /* its axes on the surface (n: unit) */

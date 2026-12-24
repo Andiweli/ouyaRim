@@ -234,3 +234,17 @@ anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes
 anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hm_blockhitb.hkx
 anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hw_blockhita.hkx
 anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hw_blockhitb.hkx
+# Taking out and putting away what has a clip of its own, and changing what a hand holds while it is up
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/dag_equip.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/axe_equip.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/mac_equip.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hc_equip.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/dag_unequip.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/axe_unequip.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/mac_unequip.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/2hc_unequip.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/1hm_boundswordequip.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/bow_boundbowequip.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/shd_equip_1hmout.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/weapsoloequip.hkx
+anim meshes/actors/character/_1stperson/characterassets/skeletonfirst.hkx meshes/actors/character/_1stperson/animations/mrh_and_mlh_forceequip.hkx

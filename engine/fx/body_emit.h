@@ -15,7 +15,7 @@
 #define OSK_EMIT_SMALL 16.f      /* those that only add light and are seen through everything are drawn at a quarter of the size (gfx_glow_render) */
 #define OSK_EMIT_FEW_FROM 600.f  /* ... and from here on fewer and bigger, as bright together */
 #define OSK_EMIT_LAYERS 2.5f    /* opaque ones that hide what is behind them */
-#define OSK_EMIT_FILL_LEAST 0.4f /* ... and so much of that is left when the frames come late */
+#define OSK_EMIT_FILL_LEAST 0.25f /* ... and so much of that is left when the frames come late */
 
 /* A point on the body and which way is out of it (unit length), at random. 0 = it is not there: nothing is born. */
 typedef int (*OskEmitPointFn)(u32 ref, u32 on, u32 *rng, f32 pos[3], f32 out[3]);

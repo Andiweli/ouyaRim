@@ -129,16 +129,15 @@ u32 gfx_decal_draws(const OskFrameView *v, const GfxSubDraw **out) {
      * GPU may not read */
     u16 *ib = s_ib_mem.ptr ? (u16 *)s_ib_mem.ptr : (u16 *)gfx_frame_alloc(sizeof s_quad_ib, 16);
     DecalVert *vb = (DecalVert *)gfx_frame_alloc(live * 9u * (u32)sizeof(DecalVert), 16);
-    OskShMaterial *mb = (OskShMaterial *)gfx_frame_alloc(3u * sizeof(OskShMaterial), 16);
+    OskShMaterial *mb = (OskShMaterial *)gfx_frame_alloc(2u * sizeof(OskShMaterial), 16);
     if (!ib || !vb || !mb) return 0;
     if (ib != s_ib_mem.ptr) memcpy(ib, s_quad_ib, sizeof s_quad_ib);
-    memset(mb, 0, 3u * sizeof *mb);
-    for (int k = 0; k < 3; k++) { /* [0] textured, [1] soft round (no texture), [2] textured, shines */
+    memset(mb, 0, 2u * sizeof *mb);
+    for (int k = 0; k < 2; k++) { /* [0] textured, [1] soft round (no texture) */
         for (int a = 0; a < 3; a++) mb[k].v[OSK_M_POS_SCALE][a] = DECAL_RANGE / 32767.0f;
         mb[k].v[OSK_M_POS_BIAS][3] = 1.0f;
         mb[k].v[OSK_M_EMIT][3] = 1.0f;
         mb[k].v[OSK_M_PARAMS][0] = k == 1 ? 1.0f : 0.0f;
-        mb[k].v[OSK_M_PARAMS][1] = k == 2 ? 1.0f : 0.0f;
     }
     /* group by texture: up to DECAL_DRAWS different textures, the rest skipped this frame */
     OskGpuTexture tex[DECAL_DRAWS];
@@ -156,10 +155,9 @@ u32 gfx_decal_draws(const OskFrameView *v, const GfxSubDraw **out) {
     for (u32 pass = 0; pass < nord && ndraw < DECAL_DRAWS; pass++) {
         /* next texture not yet emitted */
         OskGpuTexture t = 0;
-        int found = 0, glow = 0;
+        int found = 0;
         for (u32 k = 0; k < nord && !found; k++) {
             const OskGpuTexture tk = s_pool[order[k]].d.texture;
-            glow = s_pool[order[k]].d.glow; /* (a texture shines or not) */
             int seen = 0;
             for (u32 j = 0; j < ntex; j++) seen |= tex[j] == tk;
             if (!seen) t = tk, found = 1;
@@ -203,7 +201,7 @@ u32 gfx_decal_draws(const OskFrameView *v, const GfxSubDraw **out) {
         d->program_pl = d->program_pal = -1;
         d->state = GFX_ST_NO_ZWRITE | GFX_ST_DECAL | GFX_ST_TWO_SIDED;
         d->diffuse = t;
-        d->mat_ub = t ? &mb[glow ? 2 : 0] : &mb[1];
+        d->mat_ub = t ? &mb[0] : &mb[1];
         d->mat_slot = GFX_MAT_SLOT_NONE;
         d->sphere[3] = -1.0f;
     }

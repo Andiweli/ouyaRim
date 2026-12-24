@@ -1928,3 +1928,25 @@ the same spot.
   hitch now (12 before).
 - Tests: scenario 1 `OSK_INGAME_ONLY=standins|anew|claw|karthspire`. Pictures on the Mac: "open cleared LOCATION".
 - Left: bodies that lie dead from the start get no new things; depth of field, bloom and motion blur are not drawn.
+
+## 1.1: scripts of single effects, layers meant to be unseen, runes, weapons changed in the hand (lead/1.1-o, 2026-12-24)
+
+- **Every application of a magic effect has its own script object** (`osk_q_fx_object`, quest_ai.c), as in the original: one spell on two people runs its
+  script twice. Storm Call now strikes everybody around, each on its own schedule. Bolts from things a script places come from the thing (`thing_matrix`).
+- **Alpha 0 in a material is meant** (gfx_resource.c; some 650 effect materials): white boxes at struck people, glow layers of resting standing stones and
+  word walls, flash layers of cloaks and bound weapons were drawn solid. `osk_matanim_eval` keeps what the nearest earlier state left when the present
+  state has no track for a value; `gfx_sub_unseen` skips what cannot be seen at all.
+- **Soft effects** (`OskResSubmeshInfo.soft`): soft billboards of effects are drawn a third of their radius nearer the eye and as much smaller, for the depth fade.
+- **Runes**: the projectile's own model lies on the ground and plays its states (the ring of fire), the mark is lit like any other and its top points away from
+  who cast it. No explosion when it lands.
+- **Another thing in a hand that is up is taken out** (`osk_pcombat_swap`, `osk_body_set_swap`; WeapEquip.hkx): right hand: the weapon's own draw (dagger, axe, mace,
+  greatsword have their own clips now, at the first draw too); left hand: Shd_Equip_1HMOut, WeapSoloEquip; spells: MRh_and_MLh_ForceEquip in that arm alone;
+  conjured weapons: 1HM_BoundSwordEquip, Bow_BoundBowEquip. **Player format 8: reconvert `player`** (without it the plain one-handed draw plays).
+- Tests: scenario 24 `OSK_INGAME_ONLY=storm`, scenario 13 "taken out".
+- **Explosions close by** (`fx_front`, particles.c): too many pixels for the budget (`OSK_FX_BUDGET`, moved by how late the graphics chip is) used to shrink
+  every sprite: a fireball was a few specks. Blended ones now keep their size and those the others hide the most are left out. A projectile that comes and
+  strikes within one frame has its explosion (`OskMagicProjectile.serial`), the player's own bolts too (`bolt_strikes`).
+- **Fire on somebody** (EFSH particles with INVDESTALPHA, 16 shaders): the original's picture has an alpha of 0, so they add light; they were dark squares.
+  The player's come off his limbs, through his own eyes from the bones of the arms (`osk_body_emit_point`), never with the hands down.
+- Console: `pms FORM [seconds]`, `sms FORM`. Script step `pace` names each slow frame and what it waited for.
+- Speed: a fireball at one's feet in the densest grass 45 to 55 fps for a second or two (the screen's blur and the flames), a dragon's breath into the face 42 to 60.

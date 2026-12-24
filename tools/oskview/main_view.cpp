@@ -841,7 +841,7 @@ struct Viewer {
         V3 emit = v3(0, 0, 0);
         if ((mat.flags & OSK_MAT_EFFECT) || (mat.flags & OSK_MAT_GLOW))
             emit = v3(mat.emissive[0], mat.emissive[1], mat.emissive[2]) * mat.emissive[3];
-        float mat_alpha = mat.alpha > 0 ? mat.alpha : 1.f;
+        float mat_alpha = mat.alpha > 0 ? mat.alpha : 0.f;
         // T-INTROVIS glow-mapped statics (gfx_resource.c glow_mapped)
         if (opt.glowmap && !lod_mesh && (prog == P_LIT || prog == P_LITNM) && (mat.flags & OSK_MAT_GLOW) && mat.glow_key &&
             !(mat.flags & (OSK_MAT_ALPHA_TEST | OSK_MAT_ALPHA_BLEND | OSK_MAT_EFFECT | OSK_MAT_WATER | OSK_MAT_SKY |

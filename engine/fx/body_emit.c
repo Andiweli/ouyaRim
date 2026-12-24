@@ -151,7 +151,8 @@ static Emitter *find(u32 id) {
     for (u32 i = 0; id && i < OSK_EMIT_MAX; i++) if (S.em[i].id == id) return &S.em[i];
     return NULL;
 }
-static int through(const OskRecEfshData *d) { return d->particle_z_func == 8u && d->particle_dst_blend == 2u; } /* D3DCMP_ALWAYS, and it only adds light */
+static int adds_light(const OskRecEfshData *d) { return d->particle_dst_blend == 2u || d->particle_dst_blend == 8u; } /* ONE, INVDESTALPHA */
+static int through(const OskRecEfshData *d) { return d->particle_z_func == 8u && adds_light(d); } /* D3DCMP_ALWAYS, and it only adds light */
 static void run(Emitter *m, f32 dt) { /* what is born and what dies in one step */
     const OskRecEfshData *d = &m->e->d;
     m->t += dt;
@@ -236,8 +237,8 @@ void osk_body_emit_shutdown(void) {
 }
 
 /* ---- drawing ---- */
-static u8 ni_blend(u32 b) { /* D3DBLEND -> NiAlphaProperty */
-    static const u8 k[11] = {0, 1, 0, 2, 3, 6, 7, 0, 1, 4, 5};
+static u8 ni_blend(u32 b) { /* D3DBLEND -> NiAlphaProperty; the game's picture has an alpha of 0: what goes by it (fire on somebody) adds up */
+    static const u8 k[11] = {0, 1, 0, 2, 3, 6, 7, 1, 0, 4, 5};
     return b < 11u ? k[b] : 6u;
 }
 static void material(const OskRecEfsh *e, u64 baked, OskMaterial *m) {
@@ -262,6 +263,7 @@ static void material(const OskRecEfsh *e, u64 baked, OskMaterial *m) {
     m->alpha = 1.f;
 }
 static const OskEfshSquares *baked(const OskRecEfsh *e) {
+    if (adds_light(&e->d)) return NULL; /* (drawn fewer and denser, as osk_efsh_bake_key has it) */
     if (!S.looked) {
         S.looked = 1;
         OskPak *pak = NULL;
@@ -339,7 +341,7 @@ static int draw(Emitter *m, f32 dt, const OskFrameView *v, OskDrawList *out) {
     const f32 scale = v->proj[5] * 272.f;
     f32 lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f}, big = 0.f;
     const f32 keep = m->keep > 0.02f ? m->keep : 0.02f, dense = keep < 1.f ? (keep > 0.25f ? 1.f / keep : 4.f) : 1.f;
-    const int adds = d->particle_dst_blend == 2u;
+    const int adds = adds_light(d);
     const f32 grow = m->part < 1.f ? 1.f / sqrtf(m->part) : 1.f;
     f32 px = 0.f;
     u32 n = 0;
@@ -451,7 +453,7 @@ u32 osk_body_emit_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
                 Emitter *m = &S.em[i];
                 if (!m->id || through(&m->e->d) != small) continue;
                 m->share = share;
-                if (m->e->d.particle_dst_blend == 2u) osk_emit_fit(want[i] > share ? share / want[i] : 1.f, &m->keep, &m->size);
+                if (adds_light(&m->e->d)) osk_emit_fit(want[i] > share ? share / want[i] : 1.f, &m->keep, &m->size);
                 else m->size = osk_emit_smaller(want[i], share);
             }
         }

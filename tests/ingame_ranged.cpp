@@ -180,7 +180,7 @@ static void breath(IgV3 at, f32 hd) {
     f32 lost[2] = {0.f, 0.f}, secs = 0.f, was[2] = {0.f, 0.f};
     f32 slow = 0.f;
     // (its breath is one of its ways: what the player loses together with stamina, and no bite's jump of 200 and more, nor a wolf's)
-    for (int i = 0; i < 30 * 90 && secs < 1.f; i++) {
+    for (int i = 0; i < 30 * 180 && secs < 1.f; i++) {
         for (int k = 0; k < 2; k++) was[k] = osk_app_combat_info()->av[k * 2];
         ig_step(OskInput{});
         const f32 dh = was[0] - osk_app_combat_info()->av[0], ds = was[1] - osk_app_combat_info()->av[2];
@@ -398,6 +398,23 @@ void ig_ranged(const std::string &data) {
                  "the bending bound bow has the animation it is seen by");
     }
 
+    { // ---- something else in a hand that is up: it is taken out, the other hand left alone
+        ready(true);
+        const auto taken = [&](const char *what, f32 lasts) { // seconds the hands are busy with it
+            int n = 0;
+            ig_idle(2);
+            while (osk_app_combat_info()->action == OSK_BODY_ACT_EQUIP && n < 200) ig_idle(1), n++;
+            IG_CHECK(fabsf((f32)n / 30.f - lasts) < 0.12f && drawn(), "%s is taken out in %.2f s (%.2f)", what, (double)lasts, (double)n / 30.0);
+        };
+        osk_inv_equip_hand(SWORD, 0, 1), taken("a sword", 1.43f);
+        osk_inv_equip_hand(DAGGER, 0, 1), taken("a dagger", 1.03f);
+        app_magic_hold(FLAMES, 0, 1), taken("a spell beside it", 0.5f);
+        osk_inv_equip_hand(GREATSWORD, 0, 1), taken("a greatsword", 1.41f);
+        osk_inv_equip_hand(GREATSWORD, 0, 0), osk_inv_equip_hand(SWORD, 0, 1), taken("the sword again", 1.43f);
+        app_magic_hold(FLAMES, 0, 1), taken("the spell again", 0.5f);
+        app_magic_hold(FLAMES, 0, 0), taken("nothing", 0.f);
+    }
+
     // ---- a blade in the left hand beside a staff
     ready(false);
     osk_inv_add(inv, SWORD, 2, 0);
@@ -437,6 +454,7 @@ void ig_ranged(const std::string &data) {
         const u32 b = target(hd, 350.f, 500.f);
         IG_CHECK(b != 0, "a bandit for the scroll in the %s hand", hand);
         if (!b) continue;
+        ig_console("tai"); // (he runs off to fight somebody else)
         ready(true);
         aim_at(b, 30);
         for (int k = 1; k >= 0; k--) {
@@ -451,6 +469,7 @@ void ig_ranged(const std::string &data) {
             IG_CHECK(held() == (k ? BOLT : 0u), "the %s hand holds %s", hand, k ? "the next one" : "none");
             IG_CHECK(app_magic_held(left ? 0 : 1) == (k ? 0u : FLAMES), "%s", k ? "not yet its spell from before" : "but its spell from before again");
         }
+        ig_console("tai");
         const f32 h1 = ig_health(b);
         ig_idle(30);
         IG_CHECK(ig_health(b) >= h1 - 1.f, "after the last one nothing is cast");

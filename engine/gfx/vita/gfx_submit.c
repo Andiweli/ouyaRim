@@ -1455,6 +1455,7 @@ static void frag_default(int prog, u32 off, const f32 *v, u32 n) {
 static void abi_draw(const OskDrawItem *it, const GfxMeshObj *m, const GfxSubDraw *d, int prog, const OskFrameView *view,
                      const OskShFrame *frame_ub, const f32 *blk) {
     SceGxmContext *ctx = g_gfx.ctx;
+    if (d->sheer && !s_draw_look && gfx_sub_unseen(d)) return;
     if (s_fp_lo || s_fp_copy >= 0) fp_viewport(it);
     OskRenderStats *st = &g_gfx.stats_building;
     u8 shade = it->sun_shade;

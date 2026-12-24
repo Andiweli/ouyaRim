@@ -163,6 +163,11 @@ u32 osk_script_attach_bound(OskScriptVM *vm, const void *bindings, u32 form_id);
 u32 osk_script_attach_bound_as(OskScriptVM *vm, const void *bindings, u32 src_form, u32 form_id);
 /* Reference activation: base object's scripts + the reference's own VMAD (reference property values win). */
 u32 osk_script_attach_reference(OskScriptVM *vm, const void *bindings, u32 ref_form_id, u32 base_form_id);
+/* A new instance set of a form that has many at once (a magic effect on each of those it is on): its bound scripts on
+ * object (form, alias) as they begin, whatever ran there before. */
+void osk_script_attach_new(OskScriptVM *vm, const void *bindings, u32 form_id, u16 alias);
+/* Something of (form, alias) runs, waits or is queued (its timers do not count). */
+int osk_script_object_busy(const OskScriptVM *vm, u32 form_id, u16 alias);
 const OskScrBindForm *osk_script_bindings_find(const void *bindings, u32 form_id);
 /* Starts the fragment function bound to (form, kind, index) (quest stage, dialogue begin/end, ...).
  * Returns the stack id (>0) or 0 if no fragment / no instance; OSK_SCRIPT_STACK_DEFERRED when the call was queued

@@ -413,6 +413,8 @@ typedef struct OskMagicCaster {
     /* appended: a staff in this hand (spell->staff) is paid from its charge: what it has and what a cast (a second, held)
      * takes, both the app's to set; staff_spent adds up what casting took, for the app to take off the staff. */
     f32 staff_charge, staff_cost, staff_spent;
+    const struct OskMagicSpell *bolt; /* appended: a bolt let go since the app looked last (it takes it away): what it struck, 0 nothing, */
+    u8 bolt_struck, pad_b[3];         /* 1 somebody, 3 the world; beam_flash_*: where */
 } OskMagicCaster;
 
 enum {
@@ -454,6 +456,7 @@ typedef struct OskMagicProjectile {
     u32 hit_n;
     const OskMagicProjDef *def; /* appended: spell->proj, or proj_dual for a dual cast */
     u32 caster;              /* appended: 0 the player, else the ref of the NPC that cast it (never hits its caster) */
+    u32 serial;              /* appended: another one in this slot (it can come and strike within one frame) */
 } OskMagicProjectile;
 
 typedef struct OskMagicHazard {

@@ -451,6 +451,28 @@ static void test_mesh_and_eval() {
     old.reserved[1] = 0;
     CHECK(osk_matanim_table(&old, (u32)mr.payload.size()) == nullptr);
 
+    { // a spell's states: what a clip leaves in the material stays until another one drives it
+        OskMatAnimTrack st[3] = {};
+        const OskMatAnimKey sk[6] = {{0, {0, 0, 0}}, {1, {0.39f, 0, 0}}, {0, {0.5f, 0, 0}}, {1, {0, 0, 0}}, {0, {0, 0, 0}}, {1, {1, 0, 0}}};
+        const u32 states[3] = {11, 13, 12};
+        for (u32 i = 0; i < 3; i++) {
+            st[i].target = (u8)(i == 2 ? OSK_MATANIM_UV_OFFSET_V : OSK_MATANIM_ALPHA);
+            st[i].cycle = OSK_MATANIM_CLAMP, st[i].components = 1, st[i].frequency = 1, st[i].stop = 1;
+            st[i].key_first = (u16)(2 * i), st[i].key_count = 2, st[i].state = states[i];
+        }
+        OskMaterial rest = m;
+        rest.alpha = 0;
+        auto alpha = [&](u32 n, f32 clock, u32 state) {
+            b[OSK_M_EMIT][3] = 0; // the rest block's
+            osk_matanim_eval(b, &rest, st, n, sk, clock, state);
+            return b[OSK_M_EMIT][3];
+        };
+        NEAR(alpha(3, 0.5f, 11), 0.195f, 1e-5);
+        NEAR(alpha(3, 0.5f, 12), 0.39f, 1e-6); // formed: the loop does not drive it
+        NEAR(alpha(3, 0.5f, 13), 0.25f, 1e-6); // the end does
+        NEAR(alpha(1, 0.5f, 13), 0.39f, 1e-6);
+        NEAR(alpha(3, 0.5f, 2), 0.f, 0);       // nothing came before the idle one
+    }
     // HOST timing: one material per frame (4 tracks) and a worst case (8 tracks x 32 keys)
     const int N = 200000;
     f32 sink = 0;

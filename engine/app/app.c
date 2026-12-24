@@ -2340,6 +2340,7 @@ const OskEffPal *osk_app_effect_palettes(u32 *count) {
  * ux0:data/opensk/particles.txt; host env OSK_PARTICLES wins): 0 = off, 1 = on (profile budget), N > 1 = on with a fill
  * budget of N estimated pixels per frame. No file = on when particles.osk is mounted. */
 static void *s_ptc_payload;
+static OskPtcBudget s_fx_room; /* the same for the effects of spells, breaths and explosions */
 static OskPtcBudget s_ptc_budget; /* the fill budget follows the GPU's headroom (fx/ptc_budget.h; off unless ptc_px_max) */
 
 static s32 particles_switch(void) {
@@ -2396,6 +2397,8 @@ static void particles_init_from_pak(void) {
     pc.fill_budget_px = A.quality.ptc_px;
     pc.birth_scale = A.quality.ptc_birth;
     if (sw > 1) pc.fill_budget_px = (f32)sw;
+    osk_ptc_budget_init(&s_fx_room, OSK_FX_BUDGET_LEAST, OSK_FX_BUDGET);
+    s_fx_room.px = OSK_FX_BUDGET;
     osk_ptc_budget_init(&s_ptc_budget, pc.fill_budget_px, sw > 1 || pc.fill_budget_px <= 0.f ? 0.f : A.quality.ptc_px_max);
     if (osk_particles_init(&pc, s_ptc_payload, e->size) != OSK_OK) {
         OSK_LOGW("app: particles disabled (invalid payload or no memory)");
@@ -3105,7 +3108,7 @@ static int cb_npc_begins(void *user, u32 ref, OskActorSwing *s);
 static void app_disarm_player(void);
 static f32 s_fall_m[OSK_WITEMS_DROPPED_MAX][12]; /* a weapon that fell: as it was in the hand */
 static u8 s_fall_new[OSK_WITEMS_DROPPED_MAX];
-static void app_mark(const OskMagicMark *k, const f32 at[3], const f32 dir[3], u32 id);
+static int app_mark(const OskMagicMark *k, const f32 at[3], const f32 dir[3], u32 id, f32 lies[12]);
 static int app_magic_foe(void *user, u32 caster, u32 id);
 static void app_on_ability_changed(u32 spell, int added);
 static OskBlessings s_bless;
@@ -3136,6 +3139,7 @@ static void beast_body(OskBodyFrame *bf);
 static void beast_forget(void);
 static int beast_on(void);
 static int beast_shown(void);
+static void items_hands_swap(void);
 static int beast_ref_state(u32 ref, OskActorRefState *out);
 static u32 beast_directive(OskActorDirective *ad);
 static int beast_barred(u32 ref);
@@ -3597,19 +3601,21 @@ static void app_marks_frame(f32 dt) {
         } else if ((s_marks[i].t -= dt) <= 0.f) s_marks[i].texture = 0;
     }
 }
-/* A picture on the surface at `at` that faces n: its size and turn by chance, as the original's. */
-static void app_mark_on(const OskMagicMark *k, const f32 at[3], const f32 n[3], u32 id) {
+/* A picture on the surface at `at` that faces n: its size and turn by chance, as the original's. A rune's top points `away`
+ * from who cast it. */
+static void app_mark_on(const OskMagicMark *k, const f32 at[3], const f32 n[3], u32 id, const f32 *away) {
     if (!k->texture || !(k->w[1] > 0.f)) return;
     OskAppDecal d;
     memset(&d, 0, sizeof d);
     d.id = id;
     memcpy(d.pos, at, 12), memcpy(d.normal, n, 12);
     d.size[0] = 0.5f * mark_rand(k->w[0], k->w[1]), d.size[1] = 0.5f * mark_rand(k->h[0], k->h[1]);
-    d.angle = id ? 0.f : mark_rand(0.f, 6.2832f);
     d.quarter = k->flags & 8u ? 0u : (u8)(1u + ((u32)mark_rand(0.f, 4.f) & 3u));
     for (int a = 0; a < 3; a++) d.color[a] = (f32)k->color[a] / 255.f;
-    d.color[3] = 1.f, d.life = id ? 0.f : MARK_LIFE_S, d.glow = id != 0;
+    d.color[3] = 1.f, d.life = id ? 0.f : MARK_LIFE_S;
     f32 u[3], v[3];
+    osk_gfx_decal_frame(d.normal, 0.f, u, v);
+    d.angle = away ? atan2f(-(away[0] * u[0] + away[1] * u[1] + away[2] * u[2]), away[0] * v[0] + away[1] * v[1] + away[2] * v[2]) : mark_rand(0.f, 6.2832f);
     osk_gfx_decal_frame(d.normal, d.angle, u, v);
     const f32 back[3] = {-n[0], -n[1], -n[2]};
     for (int c = 0; c < 9; c++) { /* it lies on what is there */
@@ -3625,24 +3631,35 @@ static void app_mark_on(const OskMagicMark *k, const f32 at[3], const f32 n[3], 
     for (u32 i = 0; i < OSK_ARRAY_COUNT(s_marks); i++)
         if (!s_marks[i].texture) { s_marks[i].texture = k->texture, s_marks[i].d = d, s_marks[i].t = 3.f; return; }
 }
-static int app_mark_ray(const OskMagicMark *k, const f32 from[3], const f32 dir[3], f32 len, u32 id) {
+static int app_mark_ray(const OskMagicMark *k, const f32 from[3], const f32 dir[3], f32 len, u32 id, f32 lies[12]) {
     const f32 l = sqrtf(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
     OskRayHit h;
+    f32 u[3];
     if (!A.col || l < 1e-3f) return 0;
     const f32 f[3] = {dir[0] / l, dir[1] / l, dir[2] / l};
     if (!osk_collision_raycast(A.col, from, f, len, &h)) return 0;
-    app_mark_on(k, h.point, h.normal, id);
+    f32 away[3], *n = h.normal; /* the way it flew, along the surface */
+    const f32 into = f[0] * n[0] + f[1] * n[1] + f[2] * n[2];
+    for (int a = 0; a < 3; a++) away[a] = f[a] - n[a] * into;
+    const f32 al = sqrtf(away[0] * away[0] + away[1] * away[1] + away[2] * away[2]);
+    if (al < 0.02f) osk_gfx_decal_frame(n, 0.f, u, away); /* straight at it */
+    else for (int a = 0; a < 3; a++) away[a] /= al;
+    app_mark_on(k, h.point, n, id, id ? away : NULL);
+    for (int a = 0; lies && a < 3; a++) {
+        const int b = (a + 1) % 3, c = (a + 2) % 3;
+        lies[a * 4] = away[b] * n[c] - away[c] * n[b], lies[a * 4 + 1] = away[a], lies[a * 4 + 2] = n[a], lies[a * 4 + 3] = h.point[a];
+    }
     return 1;
 }
-static void app_mark(const OskMagicMark *k, const f32 at[3], const f32 dir[3], u32 id) {
+static int app_mark(const OskMagicMark *k, const f32 at[3], const f32 dir[3], u32 id, f32 lies[12]) {
     if (!k || !k->texture) { /* a rune that is gone */
         for (u32 i = 0; id && i < OSK_ARRAY_COUNT(s_marks); i++) if (s_marks[i].d.id == id) s_marks[i].texture = 0;
         OskAppDecal *o = id ? app_decal_new() : NULL;
         if (o) o->id = id;
-        return;
+        return 0;
     }
     const f32 from[3] = {at[0] - dir[0] * 32.f, at[1] - dir[1] * 32.f, at[2] - dir[2] * 32.f};
-    app_mark_ray(k, from, dir, 96.f, id);
+    return app_mark_ray(k, from, dir, 96.f, id, lies);
 }
 /* A rune's foes: the player's, those hostile to the player; another's, whom it fights. */
 static int app_magic_foe(void *user, u32 caster, u32 id) {
@@ -5303,8 +5320,8 @@ static void cb_player_sounds(void) {
     const f32 t = CB.pc.action_t * (CB.pc.rate > 0.f ? CB.pc.rate : 1.f);
     const int begun = a != CB.snd_action || t < CB.snd_t;
     const OskCsndWeapon *w = osk_strike_weapon(osk_item_base(CB.weapon_form));
-    const u8 out = CB.pc.weapon_drawn; /* (weaponDraw, weaponSheathe) */
-    if (w && out != CB.snd_out && (a == OSK_BODY_ACT_EQUIP || a == OSK_BODY_ACT_UNEQUIP)) osk_strike_play(out ? w->draw : w->sheathe, NULL, 1.f);
+    const u8 out = (u8)osk_pcombat_in_hand(&CB.pc); /* (weaponDraw, weaponSheathe) */
+    if (w && out != CB.snd_out && a == (out ? OSK_BODY_ACT_EQUIP : OSK_BODY_ACT_UNEQUIP)) osk_strike_play(out ? w->draw : w->sheathe, NULL, 1.f);
     CB.snd_out = out;
     osk_body_action_events(a, begun ? 0.f : CB.snd_t, t, cb_player_event, NULL);
     CB.snd_action = a, CB.snd_t = t;
@@ -5468,7 +5485,7 @@ static void fxe_impact(const OskCsndImpact *k, const f32 at[3], const f32 n[3], 
     }
     OskMagicMark w;
     cb_mark_of(k, &w);
-    if (mark) app_mark_on(&w, at, n, 0);
+    if (mark) app_mark_on(&w, at, n, 0, NULL);
 }
 /* The world is struck: the sound, the sparks or dust, the scratch. */
 static void fxe_world_hit(u16 set, const OskRayHit *h, const f32 dir[3]) {
@@ -5486,7 +5503,7 @@ static void fxe_blood_spray(const f32 at[3], const f32 dir[3]) {
     u16 m = osk_strike_mat_of(A.col, &h);
     const OskCsndImpact *k = osk_strike_impact(osk_strike_blood_set(), m != OSK_CSND_NONE ? m : osk_strike_plain(h.terrain));
     OskMagicMark w;
-    if (k) cb_mark_of(k, &w), app_mark_on(&w, h.point, h.normal, 0);
+    if (k) cb_mark_of(k, &w), app_mark_on(&w, h.point, h.normal, 0, NULL);
 }
 /* Does that race bleed when it is cut (what cut it is bloody then)? */
 static int fxe_bleeds(u32 ref) {
@@ -7339,6 +7356,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
             CB.shout_rec = fmaxf(all, 1e-4f);
         }
         app_magic_set_frame_mods(CB.pc.in_combat, CB.shout_rec, 0.f, 0.f); /* (the shrines' and the vampires' share: perks) */
+        if (!app_paused()) items_hands_swap(); /* (before the body moves: no frame shows the new thing already up) */
         memset(&mf, 0, sizeof mf);
         mf.dt = frozen ? 0.f : pdt;
         mf.world = pdt > 0.f ? dt / pdt : 1.f;
@@ -10979,6 +10997,16 @@ static const struct { const char *model; f32 at[3], y[3]; } k_proj_node[] = {
     {"meshes/clutter/dawnbreakerpedestal/crystalpedestal.nif", {0.f, 0.f, 74.1f}, {0.f, 1.f, 0.f}},
     {"meshes/clutter/dawnbreakerpedestal/crystalholder.nif", {0.f, 0.f, 77.3f}, {0.f, 1.f, 0.f}},
 };
+/* Where a thing stands. One a script placed (what a storm's bolts come from, high above whom they strike) is known to the
+ * quest system only: upright, as placed. */
+static int thing_matrix(u32 ref, f32 m[12]) {
+    if (osk_world_ref_matrix(ref, m)) return 1;
+    f32 p[3];
+    if (!osk_quest_app_sys() || !osk_quest_ref_position(osk_quest_app_sys(), ref, p, NULL, NULL)) return 0;
+    for (int k = 0; k < 12; k++) m[k] = k % 5 == 0 ? 1.f : 0.f;
+    for (int k = 0; k < 3; k++) m[k * 4 + 3] = p[k];
+    return 1;
+}
 /* A script's aimed spell on its way from `from` at `target` (0: straight ahead). Returns 0 when the source is not here, 1 when
  * it was cast at a thing, 2 when it was cast at a person or at nobody. */
 static int script_cast_from(u32 from, u32 caster, u32 spell, u32 target) {
@@ -10989,7 +11017,7 @@ static int script_cast_from(u32 from, u32 caster, u32 spell, u32 target) {
         else app_magic_ref_hand(from, o);
         d[0] = sinf(h), d[1] = cosf(h), d[2] = 0.f;
     } else {
-        if (!osk_world_ref_matrix(from, m)) return 0;
+        if (!thing_matrix(from, m)) return 0;
         static const f32 none[3] = {0.f, 0.f, 0.f}, ahead[3] = {0.f, 1.f, 0.f};
         const f32 *at = none, *y = ahead;
         const u64 model = osk_world_ref_model(from);
@@ -11008,7 +11036,7 @@ static int script_cast_from(u32 from, u32 caster, u32 spell, u32 target) {
         if (target == 0x14u) memcpy(to, A.player.pos, 12), to[2] += 72.f, at_person = 1;
         else if (cap >= 0) memcpy(to, CB.caps[cap].feet, 12), to[2] += CB.caps[cap].height * 0.6f, at_person = 1;
         else if (osk_actors_position(target, to, NULL)) to[2] += 60.f, at_person = 1;
-        else if (osk_world_ref_matrix(target, m)) to[0] = m[3], to[1] = m[7], to[2] = m[11];
+        else if (thing_matrix(target, m)) to[0] = m[3], to[1] = m[7], to[2] = m[11];
         else return 0;
         for (int k = 0; k < 3; k++) to[k] -= o[k];
         const f32 l = sqrtf(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
@@ -12280,8 +12308,9 @@ static void items_taken_off(const OskInvEquipStats *es, int quiet) {
 /* One thing a hand: what came into it since the last look sends the spell there away, a two-handed weapon both (as one had,
  * a greatsword and Sparks at once, or a dagger and a spell in one hand from 1.0's saves). A spell put into a hand has emptied
  * it, so with both there the weapon came last: the same one again too, swapped inside the menus. */
+static struct { u32 item[2], seen[2]; int known; } s_hands; /* (left, right) */
 static void items_hands_taken(const OskInvEquipStats *es, int quiet) {
-    static u32 was[2];
+    u32 *was = s_hands.item;
     const u32 now[2] = {es->offhand_weapon ? es->offhand_weapon : es->shield ? es->shield : es->torch ? es->torch : es->offhand_scroll,
                         es->weapon ? es->weapon : es->scroll};
     const int both = osk_inv_two_handed(es->weapon);
@@ -12289,7 +12318,8 @@ static void items_hands_taken(const OskInvEquipStats *es, int quiet) {
         const int k = both ? 1 : h;
         if (now[k] && (app_magic_held(h) || (!quiet && now[k] != was[k]))) app_magic_hand_taken(h);
     }
-    was[0] = now[0], was[1] = now[1];
+    was[0] = both ? 0 : now[0], was[1] = now[1];
+    if (quiet) s_hands.known = 0;
 }
 /* Bound Sword, Battleaxe, Bow: the weapon is in the hand that cast it while the spell lasts; put away or changed for something
  * else it is gone, and the spell with it. Then the spell is back in that hand. */
@@ -12327,6 +12357,20 @@ static void items_bound_tick(void) {
     if (hands & 2u || two) osk_inv_equip_hand(form, 0, 1);
     if (hands & 1u && !two) osk_inv_equip_hand(form, 1, 1);
     s_bound.hands = hands;
+}
+/* Another weapon, shield or spell in a hand that is up: he takes it out (WeapOutRightReplaceForceEquip and its like). A left
+ * hand that is only emptied does nothing. */
+static void items_hands_swap(void) {
+    u32 has[2], hands = 0;
+    for (int h = 0; h < 2; h++) {
+        has[h] = s_hands.item[h] ? s_hands.item[h] : app_magic_held(h);
+        if (has[h] != s_hands.seen[h] && (h || has[h])) hands |= 1u << h;
+        s_hands.seen[h] = has[h];
+    }
+    const int known = s_hands.known;
+    s_hands.known = 1;
+    if (hands && known && CB.ok && !beast_shown())
+        osk_pcombat_swap(&CB.pc, hands, s_bound.form && ((hands & 1u && has[0] == s_bound.form) || (hands & 2u && has[1] == s_bound.form)));
 }
 static f32 items_unarmed_damage(void) { return IT.unarmed_damage; } /* RACE DATA */
 static void items_apply_equipment(void) {
@@ -16625,6 +16669,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     }
 #endif
 #ifdef __vita__
+    osk_particles_set_fx_budget(osk_ptc_budget_update(&s_fx_room, osk_gfx_extra_stats() ? osk_gfx_extra_stats()->flip_late_us : -1));
     osk_body_emit_late(osk_gfx_extra_stats() ? osk_gfx_extra_stats()->flip_late_us : -1);
 #endif
     osk_particles_set_fx_share(osk_body_emit_room());
@@ -17959,6 +18004,15 @@ static int con_command(void *u, const char *cmd, u32 ref, int argc, const char *
         return 1;
     }
     if (!strcmp(cmd, "removespell")) return con_spell(ref, form, 0);
+    if (!strcmp(cmd, "pms")) {
+        if (!osk_rec_efsh(form)) return 0;
+        worn_want(con_is_player(ref) ? 0x14u : ref, form, OSK_LAYER_BODY, argc > 1 ? (f32)atof(argv[1]) : 1e9f, 0.f);
+        return 1;
+    }
+    if (!strcmp(cmd, "sms")) {
+        worn_stop(con_is_player(ref) ? 0x14u : ref, form);
+        return 1;
+    }
     if (!strcmp(cmd, "imod") || !strcmp(cmd, "rimod")) {
         osk_imod_op(*cmd == 'r' ? OSK_IMOD_REMOVE : OSK_IMOD_APPLY, form, 0, 1.f);
         return 1;
