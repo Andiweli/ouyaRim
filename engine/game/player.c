@@ -364,11 +364,30 @@ int osk_player_caught(const OskPlayer *p, const OskCollisionWorld *w, f32 walk_c
     }
     return 1;
 }
+/* He is held: whichever way he runs, or leaps, he is back within a pace of here (between two urns and the wall behind Namira's
+ * table he only rocked up and down). away = the way tried first (radians): against a wall that one says no at once. */
+int osk_player_held(const OskPlayer *p, const OskCollisionWorld *w, f32 away) {
+    if (!w || p->swimming) return 0;
+    for (int jump = 0; jump < 2; jump++)
+        for (int k = 0; k < 8; k++) {
+            OskPlayer q = *p;
+            OskInput in = {0};
+            q.view_yaw = q.heading = away + 0.7853982f * (f32)k;
+            in.ly = 1.f;
+            q.vel[0] = q.vel[1] = 0.f;
+            for (int i = 0; i < 24; i++) {
+                in.pressed = in.buttons = jump ? p->settings->btn_jump : 0u;
+                osk_player_update(&q, &in, 1.f / 30.f, w);
+                if (horizontal_dist2(q.pos, p->pos) > 24.f * 24.f) return 0;
+            }
+        }
+    return 1;
+}
 /* Out of there: to the nearest spot he fits in, on a floor about as high, from which he can go on, and with nothing between.
  * toward = the way the stick points (radians), tried first at each distance. 1 = he stands there now. */
 int osk_player_free(OskPlayer *p, const OskCollisionWorld *w, f32 toward, f32 walk_cos) {
     const OskCapsule cap = osk_player_capsule(p);
-    for (int ring = 1; w && ring <= 12; ring++)
+    for (int ring = 1; w && ring <= 26; ring++)
         for (int k = 0; k < 16; k++) {
             const f32 a = toward + 0.3926991f * (f32)((k + 1) / 2) * (k & 1 ? 1.f : -1.f), r = 6.f * (f32)ring;
             f32 at[3] = {p->pos[0] + r * sinf(a), p->pos[1] + r * cosf(a), p->pos[2] + 10.f};
@@ -379,8 +398,8 @@ int osk_player_free(OskPlayer *p, const OskCollisionWorld *w, f32 toward, f32 wa
             gm_copy(at, fit);
             if (osk_collision_depenetrate(w, &cap, fit, 0.1f)) continue;
             OskSweepHit h;
-            if (!osk_collision_ground_probe(w, &cap, at, 50.f, 0.1f, &h) || h.normal[2] < walk_cos) continue;
-            at[2] -= 50.f * h.t;
+            if (!osk_collision_ground_probe(w, &cap, at, 80.f, 0.1f, &h) || h.normal[2] < walk_cos) continue;
+            at[2] -= 80.f * h.t;
             int seen = 0;
             for (int e = 0; e < 2; e++) {
                 const f32 up = cap.height * (e ? 0.85f : 0.5f), o[3] = {p->pos[0], p->pos[1], p->pos[2] + up};
@@ -394,7 +413,7 @@ int osk_player_free(OskPlayer *p, const OskCollisionWorld *w, f32 toward, f32 wa
             OskPlayer q = *p;
             gm_copy(q.pos, at);
             q.blk_valid = 0;
-            if (osk_player_caught(&q, w, walk_cos)) continue;
+            if (osk_player_caught(&q, w, walk_cos) || osk_player_held(&q, w, a)) continue;
             osk_player_place(p, at, p->heading);
             return 1;
         }

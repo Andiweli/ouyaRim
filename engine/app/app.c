@@ -17284,6 +17284,16 @@ static void player_held_log(const OskInput *in, int frozen, f32 dt) {
     static int told;
     const f32 d = fabsf(A.player.pos[0] - at[0]) + fabsf(A.player.pos[1] - at[1]) + fabsf(A.player.pos[2] - at[2]);
     memcpy(at, A.player.pos, 12);
+    static f32 near[2], near_t; /* (pushed about for two seconds, and still on the same spot: held, or against a wall) */
+    if (!in || in->lx * in->lx + in->ly * in->ly < 0.36f || hypotf(at[0] - near[0], at[1] - near[1]) > 20.f || dt <= 0.f) near[0] = at[0], near[1] = at[1], near_t = 0.f;
+    else if ((near_t += dt) > 2.f && d > 0.05f && dt > 0.f) {
+        near_t = -2.f;
+        const f32 stick = A.camera.yaw + atan2f(in->lx, in->ly), was[3] = {at[0], at[1], at[2]};
+        if (!frozen && !QG.riding && !s_mount.active && !s_sit.active && !(QG.controls & OSK_QCTL_MOVEMENT) && !QG.ai_driven && !QG.on_block && !osk_dialogue_active() && !CB.pc.dead &&
+            !A.snap_pending && osk_player_held(&A.player, A.col, stick + 3.1415927f) && osk_player_free(&A.player, A.col, stick, cosf(A.settings.max_slope)))
+            OSK_LOGW("player: held at (%.0f %.0f %.0f), freed to (%.0f %.0f %.0f)", (double)was[0], (double)was[1], (double)was[2], (double)A.player.pos[0],
+                     (double)A.player.pos[1], (double)A.player.pos[2]);
+    }
     if (!in || in->lx * in->lx + in->ly * in->ly < 0.36f || d > 0.05f || dt <= 0.f) { t = 0.f, told = 0; return; }
     if ((t += dt) < 0.8f || told) return;
     told = 1;
@@ -17424,6 +17434,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     osk_camera_look(&A.camera, frozen ? NULL : in, rdt);
     bot_frame(pdt);
     if (A.camera.mode != OSK_CAMERA_FREE) {
+        OskInput held_in = {0};
         if (!DR.interior) col_update(A.player.pos, 0);
         scol_update(A.player.pos);
         col_landless();
@@ -17462,6 +17473,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
                     A.player.view_yaw = QG.walk_yaw;
                     mv = &auto_in;
                 }
+                if (mv && side_on()) held_in = *mv; /* (the test player's stick) */
                 static OskBlocker blk[32]; /* issue #4 */
                 osk_player_set_blockers(&A.player, blk, QG.walk ? 0u : player_blockers(blk, 32));
                 A.player.health_max = CB.pc.av.base[0];
@@ -17478,7 +17490,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
             f32 vs[3];
             A.camera.sitting = (u8)(s_mount.active || s_sit.active || (osk_quest_app_sys() && osk_quest_player_vehicle(osk_quest_app_sys(), vs)));
         }
-        player_held_log(in, frozen, pdt);
+        player_held_log(side_on() ? &held_in : in, frozen, pdt);
         if (s_mount.active && A.camera.mode == OSK_CAMERA_THIRD) mount_camera(dt);
         else osk_camera_update(&A.camera, &A.player, A.col, pdt);
         sit_camera(pdt);

@@ -229,6 +229,17 @@ int reach_run(const char *spec, const OskAppFrame *(*step)(void)) {
         for (u32 k = 1; k < s_nn; k++) if ((j & 1 ? s_n[k].p[j >> 1] - s_n[far_k].p[j >> 1] : s_n[far_k].p[j >> 1] - s_n[k].p[j >> 1]) > 0.f) far_k = k;
         printf("reach: farthest %s: (%.0f %.0f %.0f)\n", j == 0 ? "west" : j == 1 ? "east" : j == 2 ? "south" : "north", (double)s_n[far_k].p[0], (double)s_n[far_k].p[1], (double)s_n[far_k].p[2]);
     }
+    if (s_nn < 20) { /* shut in: does the game itself see that, and get him out (player_held_log)? */
+        static OskGameSettings hs;
+        osk_game_settings_defaults(&hs);
+        OskPlayer pl;
+        const OskInput none = {0};
+        osk_player_init(&pl, &hs, at, 0.f), pl.health_max = 100.f;
+        for (int i = 0; i < 60; i++) osk_player_update(&pl, &none, 1.f / 30.f, w);
+        printf("reach: he rests at (%.1f %.1f %.1f), ground %d wedged %d", (double)pl.pos[0], (double)pl.pos[1], (double)pl.pos[2], pl.grounded, pl.wedged);
+        const int held = osk_player_held(&pl, w, 0.f), freed = osk_player_free(&pl, w, 0.f, cosf(hs.max_slope));
+        printf(": held %d, freed %d to (%.0f %.0f %.0f)\n", held, freed, (double)pl.pos[0], (double)pl.pos[1], (double)pl.pos[2]);
+    }
     if (getenv("OSK_REACH_GROUND")) { /* the ground from the start towards the goal, every 8 units */
         const f32 dx = goal[0] - at[0], dy = goal[1] - at[1], l = sqrtf(dx * dx + dy * dy), dn[3] = {0, 0, -1.f};
         f32 z = at[2];

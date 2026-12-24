@@ -370,6 +370,29 @@ static void test_wedge(void) {
     CHECK(p.jumped);
 }
 
+/* Shut in between four things too high to leap over: the game sees it and sets him down beside them; with one side open, or
+ * against a mere wall, it leaves him alone. */
+static void test_held(void) {
+    for (int sides = 1; sides <= 4; sides++) {
+        OskCollisionWorld *w = flat();
+        const f32 r = 32.f, z = 105.f, c[4][2] = {{-r, -r}, {r, -r}, {r, r}, {-r, r}};
+        for (int k = 0; k < sides; k++) {
+            const f32 *a = c[k], *b = c[(k + 1) & 3];
+            const f32 p0[3] = {a[0], a[1], 0}, p1[3] = {b[0], b[1], 0}, p2[3] = {b[0], b[1], z}, p3[3] = {a[0], a[1], z};
+            test_quad(w, p0, p1, p2, p3, 1);
+            test_quad(w, p1, p0, p3, p2, 1);
+        }
+        OskPlayer p = spawn(origin, w);
+        const int held = osk_player_held(&p, w, 0.f);
+        CHECK(held == (sides == 4));
+        if (!held) continue;
+        CHECK(osk_player_free(&p, w, 0.f, cosf(s.max_slope)));
+        CHECK(fabsf(p.pos[0]) > r || fabsf(p.pos[1]) > r);
+        CHECK(fabsf(p.pos[0]) < 160.f && fabsf(p.pos[1]) < 160.f && fabsf(p.pos[2]) < 2.f);
+        CHECK(!osk_player_held(&p, w, 0.f));
+    }
+}
+
 static void test_blocked_cache(void) {
     /* pushing into a V corner: the blocked-move cache gives bit-identical results to recomputing */
     OskCollisionWorld *w = flat();
@@ -790,6 +813,7 @@ int main(void) {
     test_walls_and_tunnelling();
     test_terrain_walk_and_water();
     test_wedge();
+    test_held();
     test_blocked_cache();
     test_sneak();
     test_determinism();
