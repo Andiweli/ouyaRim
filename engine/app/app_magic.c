@@ -142,7 +142,7 @@ static struct {
     int (*has_perk)(u32 perk);
     int (*unlock_shout)(u32 shout_form, const u32 words[3]);
     void (*on_special)(u32 target_ref, const OskMagicSpecialEvent *e);
-    void (*on_mark)(const OskMagicMark *mark, const f32 at[3], const f32 dir[3], u32 id);
+    int (*on_mark)(const OskMagicMark *mark, const f32 at[3], const f32 dir[3], u32 id, f32 lies[12]);
     void (*on_explosion)(u32 expl, const f32 pos[3]);
     int (*foe)(void *user, u32 caster, u32 ref);
     void (*on_ability_changed)(u32 spell, int added);
@@ -2156,6 +2156,7 @@ static struct {
     f32 proj_age[OSK_MAGIC_MAX_PROJ];
     OskArtId hazard[OSK_MAGIC_MAX_HAZARDS];
     u8 hazard_any;
+    OskArtId rune[OSK_MAGIC_MAX_RUNES];
 } MA;
 static const OskArtTime kArtImpact = {0.f, 0.f, 0.5f, 0.f}, kArtBurst = {0.f, 0.f, 1.0f, 0.f},
                         kArtConcLinger = {0.f, 0.f, 0.14f, 0.f};
@@ -2368,7 +2369,7 @@ static void art_frame(const OskMagic *m, int ready, const f32 feet[3], const f32
             f32 p[3];
             for (int k = 0; k < 3; k++) p[k] = so[k] + sd[k] * c->stream_len;
             art_burst(s->art_impact, p, sd, 0.3f, &kArtImpact);
-            if (!c->last_target && M.on_mark) M.on_mark(&s->mark, p, sd, 0);
+            if (!c->last_target && M.on_mark) M.on_mark(&s->mark, p, sd, 0, NULL);
         }
         MA.prev_state[h] = c->state;
         MA.prev_fired[h] = m->hand[c->dual ? 0 : h].fired;
@@ -2379,18 +2380,24 @@ static void art_frame(const OskMagic *m, int ready, const f32 feet[3], const f32
         const u32 id = 0x52000000u + i;
         if (r->serial == was[i].serial && r->live == was[i].live) continue;
         if (r->live && r->serial != was[i].serial) {
-            art_burst(r->spell->art_impact, r->pos, r->dir, 0.6f, &kArtImpact);
-            if (M.on_mark) M.on_mark(&r->spell->mark, r->pos, r->dir, id);
+            /* its projectile stays, flat on what it met: a ring of fire that dies down, then a glow. No impact effect comes (seen
+             * in the original) */
+            f32 w[12];
+            const f32 up[3] = {0.f, 0.f, 1.f};
+            art_release(&MA.rune[i]);
+            if (!M.on_mark || !M.on_mark(&r->spell->mark, r->pos, r->dir, id, w)) osk_art_frame_at(w, r->pos, up, 2);
+            MA.rune[i] = osk_art_start(r->spell->art_proj, w, 0.f, NULL);
         } else if (!r->live) {
+            art_release(&MA.rune[i]);
             if (r->blown && r->spell && M.on_explosion) M.on_explosion(r->spell->expl, r->pos);
             if (r->blown && r->spell) art_burst(osk_art_has(r->spell->art_expl) ? r->spell->art_expl : r->spell->art_impact, r->pos, r->dir, 0.6f, &kArtBurst);
-            if (M.on_mark) M.on_mark(NULL, r->pos, r->dir, id);
+            if (M.on_mark) M.on_mark(NULL, r->pos, r->dir, id, NULL);
         }
         was[i].serial = r->serial, was[i].live = r->live;
     }
     for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++) {
         const OskMagicProjectile *p = &m->proj[i];
-        const int on = p->live && p->spell && (p->spell->art & OSK_MAGIC_ART_ON);
+        const int on = p->live && p->spell && (p->spell->art & OSK_MAGIC_ART_ON) && !((p->def ? p->def : &p->spell->proj)->proximity > 0.f); /* (a rune shows where it lands) */
         if (MA.proj[i] && (!p->live || p->spell != MA.proj_spell[i] || p->age < MA.proj_age[i])) { /* it ended */
             art_release(&MA.proj[i]);
             const OskMagicSpell *e = MA.proj_spell[i];
@@ -2398,7 +2405,7 @@ static void art_frame(const OskMagic *m, int ready, const f32 feet[3], const f32
                 if (M.on_explosion) M.on_explosion(e->expl, p->pos);
                 if (osk_art_has(e->art_expl)) art_burst(e->art_expl, p->pos, p->dir, 0.6f, &kArtBurst);
                 else art_burst(e->art_impact, p->pos, p->dir, 0.4f, &kArtImpact);
-                if (p->struck == 2 && M.on_mark) M.on_mark(&e->mark, p->pos, p->dir, 0);
+                if (p->struck == 2 && M.on_mark) M.on_mark(&e->mark, p->pos, p->dir, 0, NULL);
             }
         }
         if (on) {
@@ -2812,7 +2819,7 @@ static void npc_art_stream(u32 k, const OskMagicSpell *s, const OskMagicNpcCast 
         for (int j = 0; j < 3; j++) at[j] = o[j] + d[j] * c->stream_len;
         s_nart[k].hit_t = 0.15f;
         art_burst(s->art_impact, at, d, 0.3f, &kArtImpact);
-        if (!c->last_target && M.on_mark) M.on_mark(&s->mark, at, d, 0);
+        if (!c->last_target && M.on_mark) M.on_mark(&s->mark, at, d, 0, NULL);
     }
 }
 static u32 npc_art_slot(u32 ref) {
@@ -2880,7 +2887,7 @@ static void npc_art_frame(f32 dt) {
         if (M.on_explosion) M.on_explosion(s->expl, at);
         if (osk_art_has(s->art_expl)) art_burst(s->art_expl, at, d, 0.6f, &kArtBurst);
         art_burst(s->art_impact, at, d, 0.4f, &kArtImpact);
-        if (M.m.npc_flash[i].struck == 3 && M.on_mark) M.on_mark(&s->mark, at, d, 0);
+        if (M.m.npc_flash[i].struck == 3 && M.on_mark) M.on_mark(&s->mark, at, d, 0, NULL);
     }
     for (u32 k = 0; k < OSK_MAGIC_MAX_NPC; k++) {
         if (!s_nart[k].ref || s_nart[k].seen) continue;

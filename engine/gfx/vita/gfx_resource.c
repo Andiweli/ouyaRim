@@ -110,6 +110,7 @@ typedef struct GfxMatAnimSlot {
      * the game thread while the render thread reads it (T-RT): one atomic word, read once per evaluation. */
     u32 clock_bits;
     u32 ub_bits;                  /* clock_bits `ub` was evaluated with */
+    f32 ub_alpha;                 /* EMIT.a of `ub` */
 } GfxMatAnimSlot;
 #define MATANIM_GLOBAL 0xFFFFFFFFu /* a NaN pattern: never the bits of a clock >= 0 */
 static GfxMatAnimSlot s_anim[GFX_MAX_MATANIM];
@@ -177,10 +178,18 @@ const void *gfx_matanim_ub(u16 id, const void *fallback) {
     osk_matanim_eval(tmp, &a->rest, a->tracks, a->track_count, a->keys, clock, cb != MATANIM_GLOBAL ? cb & 15u : 0u);
     memcpy(b, tmp, sizeof tmp);
     a->ub = b;
+    a->ub_alpha = tmp[OSK_M_EMIT][3];
     a->ub_bits = cb;
     a->frame = g_gfx.frame;
     g_gfx_extra_building.matanim_evals++;
     return b;
+}
+
+/* Nothing of the submesh shows this frame (blended by an alpha that is 0). */
+int gfx_sub_unseen(const GfxSubDraw *d) {
+    if (d->sheer != GFX_SHEER_ANIM) return d->sheer == GFX_SHEER_GONE;
+    if (s_anim_off || !gfx_matanim_ub(d->anim, NULL)) return 0;
+    return s_anim[d->anim - 1].ub_alpha <= 0.0f;
 }
 
 /* T-CHARS2 A/B (mesh.h [v1.8]): ux0:data/opensk/gfx_skinss_off draws skin with the T-CHARS programs (no soft light /
@@ -801,7 +810,9 @@ static void build_material_block(OskShMaterial *b, const OskMaterial *m, const f
         else b->v[OSK_M_EMIT][i] = (m->flags & OSK_MAT_GLOW) ? m->emissive[i] * emult : 0.0f;
         b->v[OSK_M_SPEC][i] = (m->flags & (OSK_MAT_SPECULAR | OSK_MAT_LOD_SNOW)) ? m->specular[i] : 0.0f;
     }
-    b->v[OSK_M_EMIT][3] = m->alpha > 0.0f ? m->alpha : 1.0f;
+    /* 0 is meant: models rest that way (a standing stone's glow, a word wall's) until a clip fades them in, and some are
+     * never seen at all (fxemptyexplosionart, which stood as a white box where Storm Call struck) */
+    b->v[OSK_M_EMIT][3] = m->alpha > 0.0f ? m->alpha : 0.0f;
     b->v[OSK_M_SPEC][3] = m->specular[3] > 0.0f ? m->specular[3] : 1.0f;
     b->v[OSK_M_PARAMS][0] = (m->flags & OSK_MAT_ALPHA_TEST) ? m->alpha_ref / 255.0f : 0.0f;
     /* FOLIAGE is every alpha-tested two-sided shape: only Tree_Anim ones sway (vertex alpha = weight); in the others it
@@ -1196,7 +1207,7 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
         }
     }
     m->mat_mem.node = GFX_NONE; /* material blocks come from the shared pool */
-    static const OskMaterial k_default_mat = {.shader_class = OSK_SHADER_LIT};
+    static const OskMaterial k_default_mat = {.shader_class = OSK_SHADER_LIT, .alpha = 1.0f};
     /* skinned meshes: per-submesh palette sizes (osk/skin.h) + optional cached MAIN bind-pose vertex copy (T-NEON).
      * Skip the uncached-CDRAM copy for FaceGen/Skin/Eye/MSN/Effect meshes that gfx_program_cpuskin never uses. */
     const OskSkinSubmesh *skin_sub = NULL;
@@ -1364,6 +1375,10 @@ static OskGpuMesh api_mesh_create(void *user, void *cookie, const OskMaterialTex
             const OskMatAnimMaterial *am = osk_matanim_find(at, sm[i].material);
             if (am) d->anim = matanim_alloc(mt, &blk, anim_tracks + am->track_first, am->track_count, anim_keys);
         }
+        /* (a palette's alpha row 0 need not be clear) */
+        const int sheer = h->material_count && !osk_synth_kind(h) && (mt->flags & OSK_MAT_ALPHA_BLEND) && !(mt->flags & (OSK_MAT_PALETTE_ALPHA | OSK_MAT_WATER)) &&
+                          mt->blend_src == 6 && (mt->blend_dst == 7 || mt->blend_dst == 0);
+        d->sheer = (u8)(!sheer ? 0 : d->anim ? GFX_SHEER_ANIM : mt->alpha > 0.0f ? 0 : GFX_SHEER_GONE);
         if (!d->mat_ub) {
             subs_release_blocks(subs, i);
             if (m->cpu_skin_vb) {

@@ -453,7 +453,10 @@ typedef struct GfxSubDraw {
     u8 at_two;               /* armour and weapons with holes: program_solid is their normal-mapped program; on a body they draw in two
                                 steps, the holes first (gfx_program_at_depth), then that at the depth left */
     u8 shine;                /* GFX_SHINE_*: mirrors its surroundings (osk_material_shines): layer[2] = its mask, layer[3] = the cube */
+    u8 sheer;                /* GFX_SHEER_*: blended by its material's alpha, which can be 0: nothing to draw then (gfx_sub_unseen) */
 } GfxSubDraw;
+enum { GFX_SHEER_GONE = 1 /* always 0 */, GFX_SHEER_ANIM = 2 /* as its tracks say */ };
+int gfx_sub_unseen(const GfxSubDraw *d);
 enum { GFX_SHINE = 1, GFX_SHINE_MASK = 2, GFX_SHINE_CLEAR = 4 };
 
 #define GFX_MAT_SLOT_NONE 0xFFFFu

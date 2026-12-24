@@ -18,7 +18,6 @@ void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor,
     vUV = aUV;
     float3 n = normalize(aNormal);
     float3 light = osk_ambient(n) + uFrame[OSK_F_SUN_COLOR].rgb * saturate(dot(n, uFrame[OSK_F_SUN_DIR].xyz));
-    light = lerp(light, float3(1.0, 1.0, 1.0), uMat[OSK_M_PARAMS].y); /* a rune */
     vFog = osk_fog(cpos);
     vColor = half4((half3)light * aColor.rgb * vFog.a, aColor.a);
 }

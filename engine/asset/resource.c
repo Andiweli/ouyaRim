@@ -1641,6 +1641,7 @@ static int on_mesh_payload(u32 idx) {
         o->submesh = (u16)i;
         o->pass = mt ? pass_for(mt->flags) : OSK_PASS_OPAQUE;
         o->shader = mt ? mt->shader_class : OSK_SHADER_LIT;
+        o->soft = mt && (mt->flags & OSK_MAT_SOFT_EFFECT) && (mt->flags & OSK_MAT_EFFECT) ? subs[i].sphere[3] : 0.f;
         o->no_sun = (subs[i].flags & OSK_SUBMESH_NO_SUN) != 0;
         o->arrow = (u8)OSK_SUBMESH_ARROW(subs[i].flags);
         o->scabbard = i < 32u && (scb >> i & 1u);

@@ -142,6 +142,9 @@ typedef struct OskBodyEquip {
                                 wins (beast races: the tail bones); none / 0 = the clips' own human skeleton */
 } OskBodyEquip;
 void osk_body_set_equipment(const OskBodyEquip *e);
+/* What the next OSK_BODY_ACT_EQUIP takes out: hands (bit 0 left, 1 right) = only what has changed in them, the hands being up
+ * already; 0 = everything. bound: a spell conjures the weapon into the hand. Its times and clips go by that. */
+void osk_body_set_swap(u32 hands, int bound);
 /* How many arrows are left, the one on the string included: the quiver shows no more than that. */
 void osk_body_set_arrows(u32 n);
 /* The effect shaders the player wears this frame (common/draw.h OskMembrane): `kind` = OSK_LAYER_*. */

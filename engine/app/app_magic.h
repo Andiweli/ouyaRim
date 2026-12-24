@@ -83,8 +83,9 @@ typedef struct AppMagicInit {
     void (*on_effect_ex)(u32 ref, u32 spell, u32 mgef, u32 caster, f32 duration, f32 magnitude);
     void (*on_effect_over)(u32 ref, u32 mgef); /* it has left them, its time up or not */
     /* Optional (appended): a spell leaves its mark where it lands at `at`, flying along dir. id: not 0 = one that stays (a rune)
-     * until it is called with the same id and no mark. */
-    void (*on_mark)(const OskMagicMark *mark, const f32 at[3], const f32 dir[3], u32 id);
+     * until it is called with the same id and no mark. 1 = there is something it lies on: `lies` (NULL: not asked for) is how,
+     * Z off the surface, Y the way it flew. */
+    int (*on_mark)(const OskMagicMark *mark, const f32 at[3], const f32 dir[3], u32 id, f32 lies[12]);
     /* Optional (appended): OskMagicHooks.foe */
     int (*foe)(void *user, u32 caster, u32 ref);
     /* Optional (appended): a bolt or a rune ends in this EXPL. */

@@ -189,6 +189,12 @@ static void start(OskPlayerCombat *pc, u32 action) {
         pc->hit_t = pc->blow_t[0];
     }
 }
+/* The weapon comes out; hands: only what is new in them, while they are up. */
+static void take_out(OskPlayerCombat *pc, u32 hands, int bound) {
+    pc->swap = (u8)hands;
+    osk_body_set_swap(hands, bound);
+    start(pc, OSK_BODY_ACT_EQUIP);
+}
 /* Begins a blow: which hand's, a power attack of which kind (OSK_PATK_NONE: a light one). */
 static void start_blow(OskPlayerCombat *pc, u32 action, int left, int both, const OskPlayer *pl) {
     const int power = action == OSK_BODY_ACT_POWER, dash = pl && pl->sprinting && (left ? pc->perk_charge_left : pc->perk_charge);
@@ -222,6 +228,16 @@ static void start_bash(OskPlayerCombat *pc, int power, const OskCombatGmst *g) {
     pc->bash_pending = (u8)(power ? 2 : 1);
     pc->attacks++;
     pc->combat_t = 0.f;
+}
+int osk_pcombat_swap(OskPlayerCombat *pc, u32 hands, int bound) {
+    if (!pc->weapon_drawn || !hands || pc->dead || pc->action == OSK_BODY_ACT_UNEQUIP || pc->action == OSK_BODY_ACT_STAGGER || osk_body_act_down(pc->action)) return 0;
+    pc->attack_held = pc->offhand_held = 0;
+    pc->attack_queued = pc->shot_pending = pc->bash_pending = 0;
+    take_out(pc, hands, bound);
+    return 1;
+}
+int osk_pcombat_in_hand(const OskPlayerCombat *pc) {
+    return pc->weapon_drawn && !(pc->action == OSK_BODY_ACT_EQUIP && pc->swap & 2u && pc->action_t < pc->hit_t);
 }
 int osk_pcombat_put_away(OskPlayerCombat *pc) {
     if (!pc->weapon_drawn) return 1;
@@ -424,7 +440,7 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
         held &= ~(s->btn_attack | s->btn_block);
         pressed &= ~(s->btn_attack | s->btn_block);
     }
-    if ((pressed & s->btn_ready) && !busy(pc) && pc->xbow_state != OSK_XBOW_AIMING) start(pc, pc->weapon_drawn ? OSK_BODY_ACT_UNEQUIP : OSK_BODY_ACT_EQUIP);
+    if ((pressed & s->btn_ready) && !busy(pc) && pc->xbow_state != OSK_XBOW_AIMING) pc->weapon_drawn ? start(pc, OSK_BODY_ACT_UNEQUIP) : take_out(pc, 0, 0);
     if (!pc->crossbow) pc->xbow_state = OSK_XBOW_NONE;
     if (pc->ranged && pc->crossbow) {
         if (pc->weapon_drawn && !swimming) update_crossbow(pc, held, &pressed, s, dt, g);
@@ -491,7 +507,7 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
         if (pressed & s->btn_block) {
             pc->offhand_held = 1;
             pc->offhand_hold_t = 0.f;
-            if (!pc->weapon_drawn && !busy(pc)) { start(pc, OSK_BODY_ACT_EQUIP); pc->offhand_held = 0; }
+            if (!pc->weapon_drawn && !busy(pc)) { take_out(pc, 0, 0); pc->offhand_held = 0; }
         }
         if (pc->offhand_held) {
             pc->offhand_hold_t += dt;
@@ -532,7 +548,7 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
     if (pressed & s->btn_attack) {
         pc->attack_held = 1;
         pc->hold_t = 0.f;
-        if (!pc->weapon_drawn && !busy(pc)) { start(pc, OSK_BODY_ACT_EQUIP); pc->attack_held = 0; }
+        if (!pc->weapon_drawn && !busy(pc)) { take_out(pc, 0, 0); pc->attack_held = 0; }
     }
     if (pc->attack_held) {
         pc->hold_t += dt;
