@@ -115,13 +115,16 @@ def check(a, save, i, keep):
                   if not near(c[0]["MAGC"], c[1].get("MAGC", b""), i)) for k in (0, 1)]
     if m[0] or m[1]:
         bad.append("MAGC differs")
-    (q0, r0), (q1, r1) = quests(c[0]["QUST"]), quests(c[1]["QUST"])
+    (q0, r0), (q1, r1), (began, _) = quests(c[0]["QUST"]), quests(c[1]["QUST"]), quests(chunks(save)["QUST"])
+    made = struct.unpack_from("<I", chunks(save)["QUST"], 20)[0]  # the next reference a script makes
     for f in sorted(set(q0) | set(q1)):
         x, y = q0.get(f), q1.get(f)
         if x != y:
             what = [k for k in x if x[k] != y[k]] if x and y else ["there or not"]
+            if what == ["aliases"] and not (f in began and began[f]["flags"] & 1):
+                continue  # an encounter by the road that began after loading: whom one meets is by chance, each time
             bad.append(f"quest {f:08x}: " + ", ".join(f"{k} {x[k]} | {y[k]}"[:160] if x and y else k for k in what))
-    odd = [f"{f:08x}" for f in sorted(set(r0) | set(r1)) if r0.get(f) != r1.get(f)]
+    odd = [f"{f:08x}" for f in sorted(set(r0) | set(r1)) if r0.get(f) != r1.get(f) and f < made]
     if odd:
         bad.append(f"{len(odd)} references disabled or deleted in one only: " + " ".join(odd[:8]))
     return bad
@@ -130,7 +133,7 @@ def check(a, save, i, keep):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("saves", nargs="+")
-    p.add_argument("--data", default=os.path.expanduser("~/OpenSK-Vita-data-v15/"))
+    p.add_argument("--data", default=os.environ.get("OSK_DATA", os.path.expanduser("~/OpenSK-Vita-data/")))
     p.add_argument("--sim", default="build/host/engine/app/osk-sim")
     p.add_argument("--jobs", type=int, default=4, help="saves at the same time (two osk-sim each)")
     p.add_argument("--play", type=int, default=25, help="seconds played before dying")

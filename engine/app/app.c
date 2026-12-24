@@ -4398,7 +4398,7 @@ static int app_jail_bed(u32 base) { /* a prisoner's bed is used: does he serve t
     OskRecFurn fu;
     if (!app_in_jail() || s_jail.escaping || !ui_row("UFRN", base, &fu, sizeof fu) || !fu.sleep) return 0;
     if (s_bot) { app_jail_serve(); return 1; }
-    osk_ui_box("Sleep in this bed and serve your sentence?", btns, 2, app_jail_bed_choice, NULL);
+    osk_ui_box("Do you want to serve your time in jail?", btns, 2, app_jail_bed_choice, NULL);
     osk_app_pause(1);
     return 1;
 }
@@ -10351,7 +10351,10 @@ static void qg_directives(f32 dt) {
         ad.drawn = d[i].drawn && !ad.unarmed;
         ad.sneaks = d[i].sneaks != 0;
         ad.tied = d[i].tied != 0;
-        if (d[i].proc >= 8 && d[i].proc <= 10 && !ad.tied) ad.seat = d[i].target; /* sit, sleep, eat: there */
+        if (d[i].proc >= 8 && d[i].proc <= 10 && !ad.tied) { /* sit, sleep, eat: there, or where there is room */
+            ad.seat = d[i].target;
+            if (!ad.seat) ad.rests = d[i].proc == 9 ? OSK_ACTOR_REST_SLEEP : d[i].proc == 8 ? OSK_ACTOR_REST_SIT : OSK_ACTOR_REST_EAT;
+        }
         { /* walk to where the quest has it (its logical position follows the package), else the package goal */
             f32 lp[3], lr[3];
             u32 lw = 0, lc = 0;
@@ -12148,6 +12151,7 @@ static u32 q3_edid_form(void *user, const char *edid) {
     u32 f = 0;
     return (edid && edid[0] && ui_row("EDHX", osk_rec_edid_hash(edid), &f, sizeof f)) ? f : 0u;
 }
+static int q3_member(void *qs, u32 actor, u32 faction) { return osk_quest_in_faction((OskQuestSys *)qs, actor, faction); }
 static f32 q3_respawn_hours(void *user, u32 ref) { return (void)user, osk_quest_actor_respawn_hours(osk_quest_app_sys(), ref); }
 static void q3_alive_again(void *user, u32 ref) {
     (void)user;
@@ -12230,6 +12234,7 @@ static void quest_step(f32 dt, const OskInput *in) {
         osk_actors_set_ref_state_fn(q3_actor_ref_state, NULL);
         osk_actors_set_held_fn(q3_actor_held, NULL);
         osk_actors_set_dead_fn(q3_actor_dead);
+        osk_actors_set_member_fn(q3_member, qs);
         osk_actors_set_respawn_fn(q3_respawn_hours, q3_alive_again, NULL);
         osk_actors_set_killer_fn(osk_quest_ref_killer);
         memset(&Q3, 0, sizeof Q3);
@@ -12323,10 +12328,10 @@ static void quest_step(f32 dt, const OskInput *in) {
         const OskDialogueView *dv = osk_dialogue_active() ? osk_dialogue_view() : NULL;
         OskActorState as;
         if (dv && dv->speaker) {
-            if (osk_actors_get(dv->speaker, &as)) {
+            if (osk_actors_get(dv->speaker, &as) && as.loaded) {
                 s_talk_seen = dv->speaker;
             } else if (s_talk_seen == dv->speaker) {
-                /* Issue #33: speaker was explicitly disabled or script-moved out of cell -> end dialogue cleanly */
+                /* Issue #33: the speaker was disabled, or one of the two was moved elsewhere by a script */
                 osk_dialogue_end();
                 dv = NULL;
                 s_talk_seen = 0;

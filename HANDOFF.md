@@ -1987,3 +1987,15 @@ the same spot.
 - Script step `explode EXPL AHEAD [UP]` sets any of them off. Tests: test_fx_particles ("explosion"), test_magic (`test_burst`), test_magic_combat_parity (records),
   test_physics, test_cast_art.
 - Left: splashes and light of explosions under water; a gas trap at one's feet is a little thinner than the original's.
+
+## 1.1: side quests merged; sleepers, talks (lead/1.1-s, 2026-12-24)
+
+- **Side quests**: branch 1.1/side-quests merged (records 20, quest_ai 11, doors 12, waters 2; reconvert these). Its table: docs/parity/SIDE_QUESTS.md, its player:
+  scripts/side_quests.py.
+- **Sleeping and sitting last as long as the package** (`furn_update`; everybody rose after 20 to 60 s and said hello). A quest's sleep/sit/eat package that names
+  no furniture (`OskActorDirective.rests`) takes any free one, indoors in the whole place.
+- **Beds have owners** (`bed_allowed`, `osk_actors_set_member_fn`): nobody lies in a bed of somebody else's or of a faction he is not in.
+- **Beds: root on the floor.** The marker lies on the mattress (37 up in every bed model, 9 in bedrolls), the sleep clips hold the pelvis 53 (21) above the root.
+- **A talk ends when the other is no longer where the player is** (box or subtitle stayed for good after `go`, a load door, a scene that moves people).
+- Vampires: "Feed" on a sleeper is the perk VampireFeed's own choice (box "What would you like to do?"); Vita script t_bed shows it.
+- scripts/check_reload.py: roadside encounters begin by chance and are left out of the comparison (68 of 68 same).

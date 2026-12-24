@@ -200,6 +200,9 @@ void osk_actors_set_player_level(u32 level);
 void osk_actors_set_game_hours(f32 hours);
 void osk_actors_forget_dead(u32 ref); /* alive again (its cell was reset); an unseen body goes, it spawns anew */
 /* Mark a dead ref as unique (never respawns) and/or belonging to a cleared cell (720 h respawn instead of 240 h). */
+/* Whether `actor` is in `faction`: nobody lies down in a bed that is somebody else's. NULL: any bed will do. */
+typedef int (*OskActorMemberFn)(void *user, u32 actor, u32 faction);
+void osk_actors_set_member_fn(OskActorMemberFn fn, void *user);
 /* Who has that rule: hours after which somebody dead comes back, counted from when he was last about, 0 = never; `alive`
  * hears of it when he does. (Without it: everybody but the persistent, after 240 hours.) */
 typedef f32 (*OskActorRespawnFn)(void *user, u32 ref);
@@ -904,6 +907,7 @@ u32 osk_actors_talking(void); /* ref currently talking, 0 none */
  * set the actor's own schedule is suspended: it walks to `goal` (navmesh path, package speed 0 walk 1 jog 2 run 3 fast
  * walk) and stays within `radius`; a moving goal (follow / escort the player) is re-planned every 128 units. kind 0 or
  * d == NULL clears it (the schedule is re-picked at once). Unknown / unloaded refs are ignored. */
+enum { OSK_ACTOR_REST_SLEEP = 1, OSK_ACTOR_REST_SIT, OSK_ACTOR_REST_EAT };
 typedef struct OskActorDirective {
     u8 tied;    /* hands bound */
     u8 drawn; /* weapon in hand */
@@ -924,6 +928,7 @@ typedef struct OskActorDirective {
     f32 heading;            /* kind 2; kind 1 with `faces`: which way he turns once there */
     u8 faces, exact;        /* exact: all the way to the goal, not somewhere round it */
     u32 seat;               /* kind 1: the chair or bed the package names; once there he uses that one (0: none of his own) */
+    u8 rests;               /* kind 1, no `seat`: the package has him sleep, sit or eat (OSK_ACTOR_REST_*) in whatever bed or seat is free */
     /* T-INTROVIS, kind 2: an idle clip authored relative to the vehicle (cart idles: the root is the cart's origin, the
      * clip puts the body on its bench). While the clip is loaded the actor stands at `anchor` turned by `anchor_rot`
      * (the vehicle's REFR rotation, osk_refr_rot3: heading rot[2], plus the cart's pitch / roll, which the whole body

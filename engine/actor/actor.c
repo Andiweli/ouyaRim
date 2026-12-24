@@ -469,7 +469,7 @@ typedef struct Actor {
     u8 q_tries; /* T-QUEST2: walks started towards the same goal without getting there */
     s8 qi_slot;               /* T-INTROVIS: S->qidle index playing (riding a cart), -1 none */
     u32 q_seat; f32 q_seat_t; /* the furniture his package names, and until he tries it again */
-    u8 q_still, q_unarmed, q_faces, q_exact, q_tied, q_halt, q_sat; /* q_halt: told to stop on the way: where he came to a stand will do */
+    u8 q_still, q_unarmed, q_faces, q_exact, q_tied, q_halt, q_sat, q_rests; /* q_halt: told to stop on the way: where he came to a stand will do */
     s8 tied_slot;          /* the bound hands' clip, -1 */
     f32 turn_v;            /* how fast he is turning (rad/s, + = to his right) */
     u8 q_once, q_loop, q_afoot; /* directive idle clip: one time; goes round; on his feet, not in a vehicle */
@@ -3520,6 +3520,13 @@ static void local_to_world(f32 h, f32 dx, f32 dy, f32 out[2]) {
     out[1] = -dx * sinf(h) + dy * cosf(h);
 }
 
+static OskActorMemberFn s_member;
+static void *s_member_user;
+void osk_actors_set_member_fn(OskActorMemberFn fn, void *user) { s_member = fn, s_member_user = user; }
+static int bed_allowed(const Actor *a, const OskNavFurn *f) {
+    return (f->kind != OSK_FURN_BED && f->kind != OSK_FURN_BEDROLL) || !f->owner || f->owner == a->npc_id || !s_member || s_member(s_member_user, a->ref_id, f->owner);
+}
+
 /* Picks a free furniture marker near `around` for the kinds in mask, reserves it and starts walking there.
  * Owned furniture: prefers the actor's own (XOWN = its NPC). only: this reference and no other (0 = any). Returns 1 when a
  * marker was taken. */
@@ -3529,7 +3536,8 @@ static int furn_pick(Actor *a, const f32 around[3], f32 radius, u32 mask, u32 on
     u32 n = osk_nav_furniture(around, radius, mask, fv, 64);
     int best_i = -1, best_m = 0;
     f32 best = 1e30f;
-    for (u32 i = 0; i < n; i++)
+    for (u32 i = 0; i < n; i++) {
+        if (!only && !bed_allowed(a, fv[i].furn)) continue;
         for (u32 m = 0; m < fv[i].furn->marker_count && (!only || fv[i].furn->ref == only); m++) {
             const OskNavMarker *mk = &fv[i].markers[m];
             const int own = furn_own_use(fv[i].furn->base);
@@ -3545,6 +3553,7 @@ static int furn_pick(Actor *a, const f32 around[3], f32 radius, u32 mask, u32 on
             score *= 0.5f + rng_f(&a->rng);                                            /* spread actors over spots */
             if (score < best) { best = score; best_i = (int)i; best_m = (int)m; }
         }
+    }
     if (best_i < 0) return 0;
     const OskNavFurn *f = fv[best_i].furn;
     const OskNavMarker *mk = &fv[best_i].markers[best_m];
@@ -3562,7 +3571,10 @@ static int furn_pick(Actor *a, const f32 around[3], f32 radius, u32 mask, u32 on
     /* the enter pose: undo the enter clip's root motion from the marker; clips without root motion start one step
      * away on the entry side, facing the marker heading */
     const FurnClip *ec = furn_clip(a, FC_ENTER), *lc = furn_clip(a, FC_LOOP);
-    if (furn_sits(a->furn_use) ? (f->flags & OSK_FURNF_NIF_MARKERS) != 0 : lc && lc->pelvis_z > (a->furn_use < FU_TABLE ? 25.f : 45.f) && a->furn_use != FU_LEDGE && a->furn_kind != OSK_FURN_BED && a->furn_kind != OSK_FURN_BEDROLL) {
+    /* Beds: the marker lies on the mattress (37 up; bedrolls 9), the sleeper's root on the floor (pelvis 53 and 21 above it), or
+     * he floats that much over the bed */
+    if ((f->kind == OSK_FURN_BED || f->kind == OSK_FURN_BEDROLL) && f->flags & OSK_FURNF_NIF_MARKERS) a->furn_pos[2] = f->pos[2];
+    else if (furn_sits(a->furn_use) ? (f->flags & OSK_FURNF_NIF_MARKERS) != 0 : lc && lc->pelvis_z > (a->furn_use < FU_TABLE ? 25.f : 45.f) && a->furn_use != FU_LEDGE) {
         /* the loop clip sits above its root: the root stays on the floor under the marker. Not looked for under a seat: the seat
          * itself is solid, and everybody sat 30 units above his chair (HARDWARE, High Hrothgar's council) */
         int ok = 0;
@@ -3718,6 +3730,8 @@ static int furn_update(Actor *a, f32 dt) {
         a->heading = a->furn_heading;
         const int first = furn_loop_step(a, dt);
         if (a->q_dir == 1 && a->q_seat && a->q_seat == a->furn_ref) return 1; /* his package's own seat: until it has him elsewhere */
+        /* asleep, or told to sit: as long as the package runs (everybody rose after 20 to 60 s, and said hello) */
+        if (a->q_dir ? a->q_dir == 1 && (a->q_rests == OSK_ACTOR_REST_SLEEP || a->q_rests == OSK_ACTOR_REST_SIT) : a->proc == OSK_PROC_SLEEP || a->proc == OSK_PROC_SIT) return 1;
         if (a->furn_timer > 0.f && (a->furn_timer -= dt) <= 0.f) {
             if (first) furn_start_exit(a);
             else a->furn_timer = 1e-3f; /* at the end of the round */
@@ -5473,12 +5487,17 @@ static void behave(Actor *a, const f32 player[3], const OskCollisionWorld *col, 
         /* The chair his package names (High Hrothgar's council, MQ302: all of them stood beside theirs). From where he can be
          * expected to step into it, and he keeps it until the package has him elsewhere. */
         a->q_seat_t -= dt;
-        const int in_seat = a->q_seat && a->furn_state != FS_NONE && a->furn_ref == a->q_seat;
+        const int in_seat = a->furn_state != FS_NONE && (a->q_seat ? a->furn_ref == a->q_seat : a->q_rests != 0);
         if (in_seat) far = 0;
         else if (a->q_seat && level && a->furn_state == FS_NONE && a->q_seat_t <= 0.f && gx * gx + gy * gy < 160.f * 160.f && !a->combat && a->bl_w <= 0.f) {
             a->q_seat_t = 1.5f;
             if (furn_pick(a, a->q_goal, 96.f, ~0u, a->q_seat, col)) far = 0;
-        } else if (!a->q_seat && a->q_sat && a->furn_state >= FS_ENTER && a->furn_state < FS_EXIT) furn_start_exit(a), a->q_sat = 0;
+        } else if (a->q_rests && !far && level && a->furn_state == FS_NONE && a->q_seat_t <= 0.f && !a->combat && a->bl_w <= 0.f && !a->talking) {
+            /* none named: any that is free, indoors in the whole place, as the schedule's own packages do */
+            const u8 proc = a->q_rests == OSK_ACTOR_REST_SLEEP ? OSK_PROC_SLEEP : a->q_rests == OSK_ACTOR_REST_SIT ? OSK_PROC_SIT : OSK_PROC_EAT;
+            a->q_seat_t = 3.f;
+            if (furn_pick(a, G.loc.cell ? a->pos : a->q_goal, G.loc.cell ? 1e5f : a->q_radius + 128.f, furn_kinds_for(proc), 0, col)) far = 0;
+        } else if (!a->q_seat && !a->q_rests && a->q_sat && a->furn_state >= FS_ENTER && a->furn_state < FS_EXIT) furn_start_exit(a), a->q_sat = 0;
         if (in_seat && a->furn_state >= FS_ENTER) a->q_sat = 1;
         if (!far) a->q_tries = 0;
         if (far && moved) a->q_tries = 0;
@@ -10955,6 +10974,7 @@ void osk_actors_set_directive(u32 ref, const OskActorDirective *d) {
     if (d->kind == 4 && d->ride) s_ride.ref = ref, s_ride.pose = *d->ride;
     if (d->kind == 5 && d->beast && s_beast.ref == ref) s_beast.pose = *d->beast;
     a->q_seat = d->kind == 1 ? d->seat : 0;
+    a->q_rests = d->kind == 1 && !d->seat ? d->rests : 0;
     a->q_unarmed = d->unarmed;
     a->q_drawn = d->drawn;
     a->q_sneak = d->sneaks;
