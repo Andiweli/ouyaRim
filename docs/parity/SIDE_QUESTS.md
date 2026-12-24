@@ -14,7 +14,7 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. From one place to another he goes as by fast travel, whether he has been there or not. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**361 of 361 are played to the end**, 0 more with a hand, 0 are not; 24 are cut.
+**360 of 360 are played to the end**, 0 more with a hand, 0 are not; 25 are cut.
 
 ## Companions: 22 of 22
 
@@ -27,19 +27,19 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | C04 | yes | 200 |  |
 | C05 | yes | 200 |  |
 | C06 | yes | 200 |  |
-| CR01 | yes |  |  |
-| CR02 | yes | 20 |  |
+| CR01 | yes | 20 |  |
+| CR02 | yes |  |  |
 | CR03 | cut |  | nothing starts it: no node of the story manager, no script, no dialogue |
 | CR04 | yes |  |  |
-| CR05 | yes | 20 |  |
+| CR05 | yes |  |  |
 | CR06 | yes | 20 |  |
 | CR07 | yes | 20 |  |
 | CR08 | yes | 25 |  |
-| CR09 | yes |  |  |
-| CR10 | yes | 20 |  |
-| CR11 | yes | 20 |  |
+| CR09 | yes | 20 |  |
+| CR10 | yes |  |  |
+| CR11 | yes |  |  |
 | CR12 | yes | 200 |  |
-| CR13 | yes | 100 |  |
+| CR13 | yes | 200 |  |
 | CR14 | yes | 200 |  |
 | DA02KillObj | cut |  | "Boethiah's Bidding": only a property of DA02's script names it, and no line of that script uses it |
 | CompanionsMiscObjective | yes |  |  |
@@ -76,7 +76,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MGR01 | yes | 200 |  |
 | MGR02 | yes | 200 |  |
 | MGR10 | yes | 300 |  |
-| MGR11 | yes | 255 |  |
+| MGR11 | yes | 200 |  |
 | MGR12 | cut |  | nothing in the game's data starts it |
 | MGR20 | yes | 200 |  |
 | MGR20B | yes | 200 |  |
@@ -92,7 +92,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TG00MiscHandler | yes |  |  |
 | TG02B | yes | 200 |  |
 | TG04EECHandler | yes |  |  |
-| TG04Post | yes | 200 |  |
+| TG04Post | yes |  |  |
 | TGCrownMisc | yes | 200 |  |
 | TGFenceCaravan | yes | 200 |  |
 | TGLarceny | yes | 200 |  |
@@ -112,12 +112,12 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | TGCrown | yes | 200 |  |
 | TGLeadership | yes | 200 |  |
 | TGRBE | yes | 200 |  |
-| TGRDU | yes | 200 |  |
-| TGRFO | yes | 200 |  |
+| TGRDU | yes |  |  |
+| TGRFO | yes |  |  |
 | TGRGF | yes | 200 |  |
 | TGRHC | yes | 200 |  |
-| TGRNT | yes | 200 |  |
-| TGRSL | yes | 200 |  |
+| TGRNT | yes |  |  |
+| TGRSL | yes |  |  |
 | TGTQ01 | yes | 200 |  |
 | TGTQ02 | yes | 200 |  |
 | TGTQ03 | yes | 200 |  |
@@ -141,8 +141,8 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DB09 | yes | 255 |  |
 | DB10 | yes | 255 |  |
 | DB11 | yes | 200 |  |
-| DBDestroy | yes | 200 |  |
-| DBEviction | yes | 200 |  |
+| DBDestroy | yes | 255 |  |
+| DBEviction | yes | 255 |  |
 | DBRecurringControlQuest | cut | 10 | nothing in the game's data sets another stage of it |
 | DBSideContract01 | yes | 255 |  |
 | DBSideContract02 | yes | 255 |  |
@@ -156,7 +156,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DBSideContract10 | yes | 255 |  |
 | DBSideContract11 | yes | 255 |  |
 | DBSideContract12 | yes | 255 |  |
-| DBrecurring | yes | 200 |  |
+| DBrecurring | yes |  |  |
 | DarkBrotherhoodSanctuaryRepair | yes | 200 |  |
 | DB01MiscObjective | cut |  | the talk about the jester at Whiterun's stables that shows it is begun by a trigger the game places nowhere (what Cicero himself wants is DB01Misc, a quest without a journal entry) |
 | DB01Objective | yes |  |  |
@@ -180,24 +180,24 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | DA06 | yes | 200 |  |
 | DA07 | yes | 100 |  |
 | DA08 | yes | 60 |  |
-| DA09 | yes |  |  |
-| DA10 | yes |  |  |
+| DA09 | yes | 500 |  |
+| DA10 | yes | 200 |  |
 | DA11 | yes | 100 |  |
 | DA13 | yes | 100 |  |
 | DA14 | yes | 200 |  |
 | DA15 | yes | 200 |  |
 | DA16 | yes | 200 |  |
-| DA01Intro | yes | 100 |  |
+| DA01Intro | yes |  |  |
 | DA03Start | yes | 200 |  |
 | DA07intro | yes |  |  |
-| DA08RumorPointer | yes | 20 |  |
+| DA08RumorPointer | yes |  |  |
 | DA10MiscObjective | yes |  |  |
 | DA11Intro | yes | 200 |  |
-| DA14Start | yes | 70 |  |
-| DA15Rumor | yes | 20 |  |
+| DA14Start | yes |  |  |
+| DA15Rumor | yes |  |  |
 | Da13Intro | yes | 100 |  |
 
-## Holds and towns: 38 of 38
+## Holds and towns: 37 of 37
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -212,8 +212,8 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | MS05Start | yes | 10 |  |
 | MS06Rumor | yes |  |  |
 | MS07Rumor | yes | 20 |  |
-| MS10MiscObjPointer | yes | 20 |  |
-| MS13Intro | yes | 10 |  |
+| MS10MiscObjPointer | yes |  |  |
+| MS13Intro | cut |  | Lucan and Camilla are kept by The Golden Claw, which runs from the start: the original does not start it either |
 | T01DegaineFavor | yes | 200 |  |
 | T01Intro | yes | 20 |  |
 | T03Intro | yes |  |  |
@@ -222,7 +222,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | T03 | yes | 200 |  |
 | t02 | yes | 200 |  |
 | BardsCollegePoeticEdda | cut |  | nothing in the game's data starts it |
-| MS01 | yes |  |  |
+| MS01 | yes | 95 |  |
 | MS02 | yes | 250 |  |
 | MS03 | yes | 275 |  |
 | MS04 | yes | 1000 |  |
@@ -265,7 +265,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | dunHillgrundsTombQST | yes | 200 |  |
 | dunNchuandZelQst | yes | 110 |  |
 | dunShipwreck04QST | cut |  | nothing in the game's data sets another stage of it |
-| dunYngolBarrowQST | yes |  |  |
+| dunYngolBarrowQST | yes | 100 |  |
 | dunDarklightQST | yes | 40 |  |
 | dunFrostmereCryptQST | yes | 100 |  |
 | dunHunterQST | yes | 100 |  |
@@ -283,7 +283,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | CW02B | yes | 200 |  |
 | CW03 | yes | 255 |  |
 | CWCampaignObj | cut |  | belongs to CWCampaign, which only CWScript.StartNewCampaign starts, and nothing calls that (the war's old campaigns) |
-| CWFortSiegeCapital | cut | 9999 | the battle for a small hold's capital: CWScript.CreateMissions sends its keyword only when a hold's own counter is at 99, and sets it to 0 itself for every hold but Solitude's and Windhelm's, whose capitals have the other siege (CWFinale only sets stages of it, for its soldiers) |
+| CWFortSiegeCapital | cut |  | the battle for a small hold's capital: CWScript.CreateMissions sends its keyword only when a hold's own counter is at 99, and sets it to 0 itself for every hold but Solitude's and Windhelm's, whose capitals have the other siege (CWFinale only sets stages of it, for its soldiers) |
 | CWFortSiegeFort | yes | 300 |  |
 | CWMission03 | yes | 255 |  |
 | CWMission04 | yes | 255 |  |
@@ -324,7 +324,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | Favor250 | yes | 20 |  |
 | Favor252 | yes | 20 |  |
 | Favor253 | yes | 20 |  |
-| Favor254 | yes | 200 |  |
+| Favor254 | yes | 20 |  |
 | Favor255 | yes | 20 |  |
 | Favor256 | yes | 20 |  |
 | Favor257 | yes | 20 |  |
@@ -401,7 +401,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | FreeformWindhelmA | yes | 200 |  |
 | FreeformWinterholdA | cut | 20 | Birna's jar, which its last stage asks for, lies only in the developers' own container |
 | HousePurchase | yes |  |  |
-| JailQuest | yes |  |  |
+| JailQuest | yes | 100 |  |
 | RelationshipMarriage | yes | 250 |  |
 | RelationshipMarriageFIN | yes | 25 |  |
 | RoriksteadFreeform | yes | 30 |  |
@@ -412,7 +412,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | SolitudeFreeform06 | yes | 200 |  |
 | SolitudeFreeform07 | yes | 200 |  |
 | TutorialAlchemy | yes | 20 |  |
-| TutorialBlacksmithing | yes |  |  |
+| TutorialBlacksmithing | yes | 110 |  |
 | TutorialEnchanting | cut | 100 | nothing in the game's data starts it |
 
 ## Radiant and world events: 25 of 25
@@ -421,7 +421,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 |---|---|---|---|
 | BQ01 | yes | 200 |  |
 | BQ02 | yes | 200 |  |
-| BQ03 | yes | 200 |  |
+| BQ03 | yes |  |  |
 | BQ04 | yes | 200 |  |
 | WE100ObjA | yes | 255 |  |
 | WE100ObjB | yes | 255 |  |
@@ -436,7 +436,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | WEDA02 | yes |  |  |
 | WIAddItem07 | yes | 100 |  |
 | WIAssault02 | yes | 100 |  |
-| WICastMagic02 | yes | 255 |  |
+| WICastMagic02 | yes |  |  |
 | WICastMagic03 | yes | 255 |  |
 | WICastMagic04 | yes |  |  |
 | WIChangeLocation03 | yes | 255 |  |
