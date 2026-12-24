@@ -15197,9 +15197,9 @@ static void mq_frame(f32 dt) {
             h_hits = hc ? hc->hits_taken : 0u, h_t = 0.f;
         else if (hc->hits_taken != h_hits) h_hits = hc->hits_taken, h_t = 0.f;
         else if (s_bow_vain == holds && s_bow_vain_new) h_t = 0.f, s_bow_vain_new = 0; /* (the time with the bow does not count) */
-        else if ((h_t += dt) > 7.f && ((s_bow_even = h_t > 16.f ? holds : 0u), h_t - dt <= 7.f || (h_t > 16.f && h_t - dt <= 16.f)) && s_mq_line && !s_bot_bow.ref && !s_side_kill && !osk_quest_brawls(qs, 0x14u) &&
+        else if ((h_t += dt) > 7.f && ((s_bow_even = h_t > 16.f ? holds : 0u), h_t - dt <= 7.f || (h_t > 16.f && h_t - dt <= 16.f)) && s_mq_line && !s_bot_bow.ref && (!s_side_kill || (h_t > 16.f && holds == s_side_kill)) && !osk_quest_brawls(qs, 0x14u) &&
                  !(osk_quest_actor_protection(qs, holds) & (OSK_QACT_ESSENTIAL | OSK_QACT_PROTECTED)) && !bot_bow_near() && bot_bow_start(holds)) s_bot_bow.aside = 1; /* as a player would */
-        else if (h_t > (s_bot_bow.aside ? 45.f : 25.f)) { /* (40 s: Alftand's two halls held 13 such, 900 s of the stage's 2400) */
+        else if (h_t > (holds == s_side_kill ? 90.f : s_bot_bow.aside ? 45.f : 25.f)) { /* (40 s: Alftand's two halls held 13 such, 900 s of the stage's 2400) */
             const u32 prot = qs ? osk_quest_actor_protection(qs, holds) : 0;
             if (side_on() && holds != s_side_kill && holds != BOT.t.alias_ref && !osk_quest_brawls(qs, 0x14u)) { /* on he goes, until that one comes to him */
                 static u32 left[32], nleft; /* (left behind twice already and it holds him still: the help below) */
@@ -15246,7 +15246,7 @@ static void mq_frame(f32 dt) {
     /* a bystander who cannot die and has been down once (Tonilia and Vex in the Ragged Flagon, caught by a blow meant for
      * a Thalmor soldier, MQ203 10: they got up again and again for 600 s and the run stood there): left alone soon. Not
      * the one the quest is about (Tsun, Alduin). */
-    f32 fight_max = s_mq_line ? 300.f : 150.f;
+    f32 fight_max = !s_mq_line ? 150.f : side_on() && s_bot_struck_t < 45.f ? 900.f : 300.f; /* (a boss he keeps striking: let him) */
     {
         const u32 foe = bot_foe();
         const OskCombatant *fc = foe ? osk_combatant_get(foe) : NULL;

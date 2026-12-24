@@ -64,6 +64,7 @@ static const Step k_steps[] = {
     {"@15280", 0, 0, OSK_SIDE_USE, 0x10F60Eu, 0, 3}, {"@15280", 0, 0, OSK_SIDE_WAIT, 0xAB687u, 0, -3}, {"@15280", 0, 0, OSK_SIDE_USE, 0x10F60Eu, 0, 3}, {"@15280", 0, 0, OSK_SIDE_WAIT, 0xAB687u, 0, -3}, /* (out of the flooded shaft: its trap door lifts him) */
     {"@15280", 0, 0, OSK_SIDE_USE, 0xE6CD3u, 0, 4}, {"@15280", 0, 0, OSK_SIDE_USE, 0x85657u, 0, 4}, {"@15280", 0, 0, OSK_SIDE_USE, 0x85659u, 0, 4},
     {"@15280", 0, 0, OSK_SIDE_USE, 0x85658u, 0, -1}, {"@15280", 0, 0, OSK_SIDE_USE, 0xADBA3u, 0, -1},
+    {"@15226", 0, 0, OSK_SIDE_TAKE, 0xED444u, 0, 0}, /* Reachwater Rock: the claw of its doors lies before the first */
     /* Geirmund's Hall: a lever for either bridge, and between them one that sends the spears */
     {"@A5A71", 0, 0, OSK_SIDE_USE, 0xA5DD9u, 0, 4}, {"@A5A71", 0, 0, OSK_SIDE_USE, 0xE7387u, 0, 4}, {"@A5A71", 0, 0, OSK_SIDE_USE, 0xA5DD8u, 0, -1},
     {"@152C1", 0, 0, OSK_SIDE_USE, 0x18025u, 0, -1}, {"@152C1", 0, 0, OSK_SIDE_USE, 0x18026u, 0, -1}, /* Angarvunde: a second pull lets the gate down again (the one before the gate pulls them) */
@@ -108,7 +109,14 @@ static const Step k_steps[] = {
     {"DA16", 90, 90, OSK_SIDE_KILL, 0x9E141u, 0, 0},
     {"DA16", 90, 90, OSK_SIDE_KILL, 0x9E143u, 0, 0},
     {"MS12", 10, 10, OSK_SIDE_USE, 0xC4F2Du, 0, 4}, {"MS12", 10, 10, OSK_SIDE_TAKE, 0x2C25Bu, 0, 0}, /* (Nurelion's mixture into the basin: the wall opens) */
+    {"dunGauldursonQST", 33, 33, OSK_SIDE_KILL, 0xAB700u, 0, 0}, {"dunGauldursonQST", 33, 33, OSK_SIDE_LOOT, 0xAB700u, 0x2D74Fu, 0}, /* Mikrul */
     {"dunGauldursonQST", 33, 33, OSK_SIDE_KILL, 0xA5E68u, 0, 0}, {"dunGauldursonQST", 33, 33, OSK_SIDE_LOOT, 0xA5E68u, 0x2D753u, 0}, /* (with Saarthal's piece first, the last step on is Reachwater's door already) */
+    /* (a fragment laid on its pedestal can be taken off again; the brothers fight one after the other) */
+    {"dunGauldursonQST", 100, 104, OSK_SIDE_USE, 0xECEC0u, 0, -1}, {"dunGauldursonQST", 100, 104, OSK_SIDE_USE, 0xECEC1u, 0, -1},
+    {"dunGauldursonQST", 100, 104, OSK_SIDE_USE, 0xECEBFu, 0, -1}, {"dunGauldursonQST", 100, 104, OSK_SIDE_USE, 0xECEC3u, 0, 4},
+    {"dunGauldursonQST", 100, 104, OSK_SIDE_USE, 0xECEC4u, 0, 4}, {"dunGauldursonQST", 100, 104, OSK_SIDE_USE, 0xECEC5u, 0, 4},
+    {"dunGauldursonQST", 111, 118, OSK_SIDE_KILL, 0xECECCu, 0, 0}, {"dunGauldursonQST", 121, 128, OSK_SIDE_KILL, 0xECECDu, 0, 0},
+    {"dunGauldursonQST", 131, 138, OSK_SIDE_KILL, 0xECECEu, 0, 0},
     {"DA16", 140, 140, OSK_SIDE_WEAR, 0, 0x5F6DFu, 0}, /* (he drinks it, and dreams) */
     {"DA16", 148, 149, OSK_SIDE_TAKE, 0xC4DAEu, 0, 0}, /* (the barrier's gem, up on the gallery he stands on) */
     {"DB05", 10, 10, OSK_SIDE_KILL, 0x198B6u, 0, 0}, /* (she speaks from the balcony) */

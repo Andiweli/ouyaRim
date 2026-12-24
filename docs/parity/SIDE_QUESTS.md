@@ -14,7 +14,7 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. From one place to another he goes as by fast travel, whether he has been there or not. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**354 of 361 are played to the end**, 5 more with a hand, 2 are not; 24 are cut.
+**357 of 361 are played to the end**, 3 more with a hand, 1 are not; 24 are cut.
 
 ## Companions: 21 of 22
 
@@ -241,7 +241,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | NN01 | yes | 200 |  |
 | VC01 | yes | 200 |  |
 
-## Dungeons: 24 of 25
+## Dungeons: 25 of 25
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -260,7 +260,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | dunSouthfringeQST | yes | 100 |  |
 | dunBleakFallsBarrowQST | yes | 92 |  |
 | dunForelhostQST | yes | 200 |  |
-| dunGauldursonQST | no | 131 | the run's time was up at stage 131 |
+| dunGauldursonQST | yes | 255 |  |
 | dunHighGateRuinsQST | yes | 100 |  |
 | dunHillgrundsTombQST | yes | 200 |  |
 | dunNchuandZelQst | yes | 110 |  |
@@ -300,7 +300,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | CWMiscObj | cut |  | nothing in the game's data starts it |
 | CWPostWhiterunObj | yes | 100 |  |
 
-## Freeform and favors: 105 of 107
+## Freeform and favors: 107 of 107
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -320,7 +320,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | Favor157 | yes | 15 |  |
 | Favor158 | yes | 15 |  |
 | Favor204 | yes | 15 |  |
-| Favor205 | helped | 200 | set down 104008 units on: no way there on foot |
+| Favor205 | yes | 200 |  |
 | Favor250 | yes | 20 |  |
 | Favor252 | yes | 20 |  |
 | Favor253 | yes | 20 |  |
@@ -383,7 +383,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | FreeformRiverwood01 | yes | 320 |  |
 | FreeformSalviusFarmA | yes | 20 |  |
 | FreeformSarethiFarm | yes | 200 |  |
-| FreeformShipsDawnstar | helped | 200 | set down 104008 units on: no way there on foot |
+| FreeformShipsDawnstar | yes | 200 |  |
 | FreeformShipsWindhelm | yes | 200 |  |
 | FreeformShorsStone01 | yes | 200 |  |
 | FreeformShorsStone02 | yes | 200 |  |
