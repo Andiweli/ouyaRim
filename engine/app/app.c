@@ -14830,6 +14830,15 @@ static int mq_stands(void *user, f32 p[3]) {
     p[2] = f[2];
     return 1;
 }
+static f32 mq_free(const f32 p[3], f32 yaw, f32 len) { /* how far nothing stands in the way, at hip and breast height */
+    f32 d = len;
+    for (int i = 0; i < 2; i++) {
+        const f32 o[3] = {p[0], p[1], p[2] + (i ? 100.f : 60.f)}, dir[3] = {sinf(yaw), cosf(yaw), 0.f};
+        OskRayHit hit;
+        if (osk_collision_raycast(A.col, o, dir, len, &hit)) d = fminf(d, hit.distance);
+    }
+    return d;
+}
 static int mq_go(const f32 pos[3], f32 heading, u32 world, u32 cell) {
     f32 p[3] = {pos[0], pos[1], pos[2]};
     const f32 dx = pos[0] - A.player.pos[0], dy = pos[1] - A.player.pos[1];
@@ -14846,10 +14855,8 @@ static int mq_go(const f32 pos[3], f32 heading, u32 world, u32 cell) {
         }
         memcpy(s_mq_entry, p, 12), s_mq_entry_w = world, s_mq_entry_c = cell, s_mq_entry_ok = 1;
     }
-    const u32 horse = !cell && s_mount.active ? s_mount.horse_ref : 0; /* it comes along, as on a fast travel */
+    if (!cell && s_mount.active) mount_travels(world, cell, p, heading); /* the horse comes along, as on a fast travel */
     const int ok = con_go(p, heading, world, cell);
-    if (horse && ok && DR.phase != OSK_APP_TRANSITION_NONE) DR.horses = 1;
-    else if (horse && ok) osk_quest_ref_place(osk_quest_app_sys(), horse, (const f32[3]){p[0] + 128.f * cosf(heading), p[1] - 128.f * sinf(heading), p[2]}, heading, world, 0);
     return ok;
 }
 static void mq_force(OskQuestSys *qs, u32 q) {
@@ -15076,10 +15083,18 @@ static void mq_frame(f32 dt) {
         /* carried across the land onto a rock he cannot get off (the ledge over the Dark Brotherhood's door): beside it,
          * where people walk */
         f32 z, best[3], bd = 1e30f;
-        if (!(osk_nav_locate(A.player.pos, &z) && fabsf(z - A.player.pos[2]) < 64.f))
+        static f32 way[OSK_NAV_MAX_PATH][3];
+        /* (or shut in between stones, where no way leads on: the pedestal in Windward Ruins) */
+        const int off = !(osk_nav_locate(A.player.pos, &z) && fabsf(z - A.player.pos[2]) < 64.f), closed = !off && mq_free(A.player.pos, atan2f(s_mq_far[0] - A.player.pos[0], s_mq_far[1] - A.player.pos[1]), 60.f) < 60.f;
+        int shut_in = !off && !osk_nav_find_path(A.player.pos, s_mq_far, way, OSK_NAV_MAX_PATH), sides = 0;
+        for (int k = 0; closed && k < 8; k++) sides += mq_free(A.player.pos, (f32)k * 0.785398f, 60.f) < 60.f;
+        shut_in |= sides >= 5;
+        if (off || shut_in)
             for (int r = 1; r <= 8; r++) for (int k = 0; k < 12; k++) {
                 f32 q[3] = {s_mq_far[0] + 80.f * (f32)r * sinf((f32)k * 0.5236f), s_mq_far[1] + 80.f * (f32)r * cosf((f32)k * 0.5236f), s_mq_far[2]};
                 if (!mq_stands(NULL, q) || fabsf(q[2] - s_mq_far[2]) > 250.f) continue;
+                const f32 to = hypotf(q[0] - s_mq_far[0], q[1] - s_mq_far[1]);
+                if (shut_in && mq_free(q, atan2f(s_mq_far[0] - q[0], s_mq_far[1] - q[1]), to) < to - 70.f) continue;
                 const f32 d = hypotf(q[0] - s_mq_far[0], q[1] - s_mq_far[1]) + 2.f * fabsf(q[2] - s_mq_far[2]);
                 if (d < bd) bd = d, memcpy(best, q, 12);
             }
@@ -15867,7 +15882,10 @@ static void bot_frame(f32 dt) {
     }
     static f32 rides_t; /* (a horse he got on by a press meant for another: he cannot steer it, off again) */
     rides_t = side_on() && s_mount.active && s_mount.phase == OSK_MOUNT_RIDES ? rides_t + dt : 0.f;
-    if (rides_t > 8.f && osk_mount_alight(&s_mount)) rides_t = 0.f, OSK_LOGI("bot: off the horse again");
+    /* (but Frost he brings to Louis, who pays when the horse is there too: MS03 50) */
+    if (rides_t > 8.f && s_mount.horse_ref == 0x97E1Fu && osk_quest_get_stage(qs, 0x1DA3Cu) == 50 && (!BOT.have || !BOT.t.in_player_space || hypotf(BOT.t.pos[0] - A.player.pos[0], BOT.t.pos[1] - A.player.pos[1]) > 900.f)) {
+        if (rides_t > 20.f) MQ.best_t = 1e9f; /* (fast travel takes the horse along) */
+    } else if (rides_t > 8.f && osk_mount_alight(&s_mount)) rides_t = 0.f, OSK_LOGI("bot: off the horse again");
     if (side_waits_dragon()) return;
     const OskInventory *inv = osk_inv_player();
     static u32 wore;

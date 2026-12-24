@@ -105,6 +105,7 @@ static const Step k_steps[] = {
     {"DA16", 90, 90, OSK_SIDE_KILL, 0x9E145u, 0, 0},
     {"DA16", 90, 90, OSK_SIDE_KILL, 0x9E141u, 0, 0},
     {"DA16", 90, 90, OSK_SIDE_KILL, 0x9E143u, 0, 0},
+    {"MS12", 10, 10, OSK_SIDE_USE, 0xC4F2Du, 0, 4}, {"MS12", 10, 10, OSK_SIDE_TAKE, 0x2C25Bu, 0, 0}, /* (Nurelion's mixture into the basin: the wall opens) */
     {"DA16", 140, 140, OSK_SIDE_WEAR, 0, 0x5F6DFu, 0}, /* (he drinks it, and dreams) */
     {"DA16", 148, 149, OSK_SIDE_TAKE, 0xC4DAEu, 0, 0}, /* (the barrier's gem, up on the gallery he stands on) */
     {"DB05", 10, 10, OSK_SIDE_KILL, 0x198B6u, 0, 0}, /* (she speaks from the balcony) */
