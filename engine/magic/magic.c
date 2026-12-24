@@ -683,7 +683,7 @@ static OskMagicActive *start_active(OskMagic *m, const OskMagicSpell *s, const O
 /* id: who loses it, 0 the player. TESV.exe FUN_006704b0 -> FUN_006aaeb0: health lost to a spell counts by the difficulty as
  * health lost to a blow does; magicka and stamina do not. */
 static f32 hurt(OskMagicTargetInfo *ti, u32 id, int avi, f32 amount, u8 *killed) {
-    if (!(amount > 0.f) || avi < 0) return 0.f;
+    if (!(amount > 0.f) || avi < 0 || (avi == OSK_AV_HEALTH && (ti->av->essential & 2u))) return 0.f;
     if (avi == OSK_AV_HEALTH) amount *= id == 0 ? osk_difficulty_taken : osk_difficulty_dealt;
     f32 before = ti->av->cur[avi];
     f32 after = before - amount;

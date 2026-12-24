@@ -192,7 +192,7 @@ f32 osk_av_regen_per_sec(const OskActorValues *v, int i, int in_combat, const Os
         } else {
             r *= g->combat_regen_mult[i];
         }
-    } else if (i == OSK_AV_HEALTH && v->essential) {
+    } else if (i == OSK_AV_HEALTH && (v->essential & 1u)) {
         r += g->essential_noncombat_heal;
     }
     return isfinite(r) && r > 0.f ? r : 0.f;
@@ -232,7 +232,7 @@ f32 osk_av_damaged_delay(const OskActorValues *v, int av, const OskCombatGmst *g
 }
 
 int osk_av_damage(OskActorValues *v, int av, f32 amount, const OskCombatGmst *g) {
-    if (!(amount > 0.f)) return v->cur[av] <= 0.f;
+    if (!(amount > 0.f) || (av == OSK_AV_HEALTH && (v->essential & 2u))) return v->cur[av] <= 0.f;
     v->cur[av] -= amount;
     int empty = !(v->cur[av] > 0.f);
     if (empty) v->cur[av] = 0.f;
@@ -991,7 +991,7 @@ void osk_combatants_update(f32 dt, const OskCombatGmst *g) {
         if ((c->flags & OSK_CBT_F_IN_COMBAT) && c->last_hit_t > 20.f && !(c->flags & OSK_CBT_F_HOSTILE))
             c->flags &= ~OSK_CBT_F_IN_COMBAT;
         /* TESV.exe: the combat rates while the actor IS in combat (not for a while after a blow) */
-        c->av.essential = (u8)((c->flags & (OSK_CBT_F_ESSENTIAL | OSK_CBT_F_PROTECTED)) != 0);
+        c->av.essential = (u8)(((c->flags & (OSK_CBT_F_ESSENTIAL | OSK_CBT_F_PROTECTED)) != 0) | ((c->flags & OSK_CBT_F_UNHURT) ? 2 : 0));
         osk_av_regen(&c->av, (c->flags & OSK_CBT_F_IN_COMBAT) || c->foe, dt, g);
     }
 }

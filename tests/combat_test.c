@@ -736,6 +736,21 @@ static void bench(void) {
 }
 
 /* how many blows a friend takes for a slip, and that he forgets them (TG08B: Brynjolf, struck six times in ten minutes) */
+/* A ghost (Actor.SetGhost: Nazir and his attacker until the player is there, DB10) loses no health to anything, but magicka. */
+static void test_ghost_unhurt(void) {
+    OskCombatGmst g;
+    OskActorValues v;
+    osk_combat_gmst_defaults(&g);
+    memset(&v, 0, sizeof v);
+    for (int i = 0; i < OSK_AV_COUNT; i++) v.cur[i] = v.base[i] = 100.f;
+    v.essential = 2;
+    CHECK(!osk_av_damage(&v, OSK_AV_HEALTH, 500.f, &g) && v.cur[OSK_AV_HEALTH] == 100.f);
+    osk_av_damage(&v, OSK_AV_MAGICKA, 30.f, &g);
+    CHECK(v.cur[OSK_AV_MAGICKA] == 70.f);
+    v.essential = 1;
+    osk_av_damage(&v, OSK_AV_HEALTH, 40.f, &g);
+    CHECK(v.cur[OSK_AV_HEALTH] == 60.f);
+}
 static void test_friend_slips(void) {
     OskCombatant c;
     memset(&c, 0, sizeof c);
@@ -752,6 +767,7 @@ static void test_friend_slips(void) {
 
 int main(void) {
     test_friend_slips();
+    test_ghost_unhurt();
     test_gmst();
     test_formulas();
     test_skill_factors();

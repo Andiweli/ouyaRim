@@ -114,7 +114,8 @@ typedef struct OskActorValues {
     u8 combat_health_regen_set;   /* 1 when explicitly initialized (else the player's 0.7) */
     u8 essential_down;            /* in bleedout: mends in combat even when CombatHealthRegenMult is 0 */
     u8 in_combat;                 /* as of the last osk_av_regen (the stamina overdraft delay divides by the combat rate) */
-    u8 essential;                 /* essential / protected NPC: fEssentialNonCombatHealRateBonus out of combat */
+    u8 essential;                 /* 1: essential / protected NPC: fEssentialNonCombatHealRateBonus out of combat; 2: a ghost or
+                                     invulnerable: nothing takes health from it */
     f32 rate_mult_add[OSK_AV_COUNT]; /* HealRateMult / MagickaRateMult / StaminaRateMult above their 100 %: enchantments,
                                         potions, perks (0 = 100 %; -100 = no regen) */
 } OskActorValues;
@@ -381,7 +382,8 @@ int osk_combat_facing(const f32 from[3], f32 heading, const f32 target[3], f32 h
 #define OSK_COMBATANTS_MAX 64
 
 enum { OSK_CBT_F_HOSTILE = 1u << 0, OSK_CBT_F_DEAD = 1u << 1, OSK_CBT_F_IN_COMBAT = 1u << 2, OSK_CBT_F_ESSENTIAL = 1u << 3,
-       OSK_CBT_F_PROTECTED = 1u << 4 /* protected (not essential): mends faster out of combat */ };
+       OSK_CBT_F_PROTECTED = 1u << 4 /* protected (not essential): mends faster out of combat */,
+       OSK_CBT_F_UNHURT = 1u << 5 /* a ghost (Actor.SetGhost) or invulnerable: blows and spells take nothing */ };
 
 enum { OSK_MOOD_FEAR = 1, OSK_MOOD_FRENZY = 2, OSK_MOOD_CALM = 4, OSK_MOOD_RALLY = 8 };
 

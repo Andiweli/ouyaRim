@@ -3759,7 +3759,7 @@ static void trig_visit(OskQuestSys *qs, u32 ref, const Spot *s, const f32 *prev_
             const OskScrBindProp *ps = bind_prop(qs, form, s_tnames.stage);
             const OskScrBindProp *pp = bind_prop(qs, form, s_tnames.prereq);
             if (pq && ps && pp && pq->value.type == OSK_SCR_T_OBJECT && ps->value.type == OSK_SCR_T_INT &&
-                pp->value.type == OSK_SCR_T_INT && pp->value.v.i > 0 &&
+                pp->value.type == OSK_SCR_T_INT && pp->value.v.i > 0 && osk_quest_is_running(qs, pq->value.v.u) &&
                 !osk_quest_stage_done(qs, pq->value.v.u, (u32)ps->value.v.i) &&
                 !osk_quest_stage_done(qs, pq->value.v.u, (u32)pp->value.v.i)) {
                 pending_trig_record(qs, form, pq->value.v.u, ref, ps->value.v.i, pp->value.v.i, 0);
@@ -4133,7 +4133,9 @@ static void triggers_update(OskQuestSys *qs, f32 dt) {
     /* Age out recently-crossed disabled stage triggers after 6 seconds so stale entries never misfire later. */
     for (u32 i = 0; i < qs->npending_trigs;) {
         qs->pending_trigs[i].age += dt;
-        if (qs->pending_trigs[i].was_disabled && qs->pending_trigs[i].age > 6.f) {
+        /* (Skyrim knows no such thing: it only makes up for a scene of ours a few seconds late. Kept for good, a walk through the
+         * Brotherhood's dining room walled its stairs up a quest before the fire, DB10 stage 7) */
+        if (qs->pending_trigs[i].age > (qs->pending_trigs[i].was_disabled ? 6.f : 20.f)) {
             qs->pending_trigs[i] = qs->pending_trigs[--qs->npending_trigs];
         } else i++;
     }
