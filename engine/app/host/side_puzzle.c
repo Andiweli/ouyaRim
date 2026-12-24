@@ -79,6 +79,7 @@ static const Step k_steps[] = {
     {"MGRitual01", 10, 10, OSK_SIDE_USE, AL(1), 0, 0}, {"MGRitual01", 10, 10, OSK_SIDE_CAST, AL(1), FLAMES, 0}, {"MGRitual01", 10, 10, OSK_SIDE_USE, AL(1), 0, 0},
     {"MGRitual01", 10, 10, OSK_SIDE_USE, AL(6), 0, 0}, {"MGRitual01", 10, 10, OSK_SIDE_CAST, AL(6), FROSTBITE, 0}, {"MGRitual01", 10, 10, OSK_SIDE_USE, AL(6), 0, 0},
     {"MGRitual01", 10, 10, OSK_SIDE_USE, AL(11), 0, 0}, {"MGRitual01", 10, 10, OSK_SIDE_CAST, AL(11), SPARKS, 0}, {"MGRitual01", 10, 10, OSK_SIDE_USE, AL(11), 0, 0},
+    {"SolitudeFreeform02", 10, 10, OSK_SIDE_WEAR, 0, 0xE9EB5u, 0}, {"SolitudeFreeform02", 10, 10, OSK_SIDE_TALK, 0x198C1u, 0, 0}, /* (Taarie's dress before the Jarl) */
     {"MGRitual01", 10, 10, OSK_SIDE_WEAR, 0, 0xF37D0u, 0},
     /* the Master Illusion texts are there to be seen under the Vision of the Tenth Eye only */
     {"CWFinale", 10, 10, OSK_SIDE_BREAK, 0xC52D5u, 0, 0}, {"CWFinale", 10, 10, OSK_SIDE_BREAK, 0xC2B83u, 0, 0}, {"CWFinale", 10, 10, OSK_SIDE_BREAK, 0xC2B7Cu, 0, 0}, /* (Windhelm: the arch before the palace is full of rubble; the barricades of the way round, in the west) */
