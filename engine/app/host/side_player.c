@@ -1151,6 +1151,10 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
     return;
 act: {
     if (g->how) return; /* (a thing to put on) */
+    if ((g_bot.act_how == OSK_SIDE_TAKE && side_puzzle_shut_away(qs, g_bot.act_ref)) || (g_bot.act_how == OSK_SIDE_USE && side_puzzle_leave(g_bot.cell, g_bot.act_ref))) {
+        g->how = OSK_SIDE_WAIT, g->secs = 1.f; /* (that is not for him: something else next) */
+        return;
+    }
     f32 p[3];
     u32 w = 0, c = 0;
     g->how = g_bot.act_how, g->ref = g_bot.act_ref, g->item = g_bot.act_item;

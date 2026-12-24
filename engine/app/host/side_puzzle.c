@@ -209,6 +209,7 @@ static const Step k_steps[] = {
     {"@6CCBB", 0, 0, OSK_SIDE_USE, 0x6F596u, 0, 4}, {"@6CCBB", 0, 0, OSK_SIDE_USE, 0x6F597u, 0, 4}, /* (Shroud Hearth's three gates: the second lever and the third) */
     {"RelationshipMarriage", 15, 15, OSK_SIDE_WEAR, 0, 0xC891Bu, 0}, {"RelationshipMarriage", 15, 15, OSK_SIDE_TALK, 0x65AB3u, 0x74DDBu, 0}, {"RelationshipMarriage", 15, 15, OSK_SIDE_TALK, 0x65AB3u, 0x74DDAu, 0}, /* (he asks Temba, whose bear pelts he brought: she must be a friend) */
     {"RelationshipMarriage", 20, 20, OSK_SIDE_TALK, 0x19DD5u, 0x26AE7u, 0}, {"RelationshipMarriage", 30, 30, OSK_SIDE_WAIT, 0, 8, 1},
+    {"DA04", 0, 40, OSK_SIDE_TAKE, 0x32795u, 0x2D512u, -1}, {"@56C1B", 0, 0, OSK_SIDE_USE, 0xAA001u, 0, -1}, /* (the book is still in its cube; a trap's plate) */
     {"DA04", 40, 40, OSK_SIDE_TALK, 0x3278Eu, 0, 0}, /* (the eye in the way out lets nobody by who has not heard him) */
     {"DA04", 40, 40, OSK_SIDE_KILL, 0x530C4u, 0, 0}, {"DA04", 40, 40, OSK_SIDE_USE, 0x530C4u, 1, 0},
     {"DA04", 40, 40, OSK_SIDE_USE, 0x5569Fu, 1, 0}, {"DA04", 40, 40, OSK_SIDE_USE, 0x16A19u, 1, 0},
@@ -359,6 +360,16 @@ int side_puzzle_leave(u32 cell, u32 ref) {
     }
     return 0;
 }
+/* A thing he sees, but that is still shut away: TAKE with amount -1, for those stages of the quest named as its item (the Oghma Infinium in its cube). */
+int side_puzzle_shut_away(OskQuestSys *qs, u32 ref) {
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_steps); i++) {
+        const Step *s = &k_steps[i];
+        if (s->how != OSK_SIDE_TAKE || s->ref != ref || !(s->amount < 0.f)) continue;
+        const s32 at = osk_quest_get_stage(qs, s->item);
+        if (at >= s->from && at <= s->to) return 1;
+    }
+    return 0;
+}
 /* The lever of this cell that he pulls on coming in, whatever he came for (amount bit 32): behind a one-way drop it is out of his reach. */
 int side_puzzle_first(OskQuestSys *qs, u32 cell, OskSideGoal *g) {
     for (u32 i = 0; cell && i < OSK_ARRAY_COUNT(k_steps); i++) {
@@ -388,6 +399,7 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
         if (!osk_quest_ref_position(qs, alias_ref(qs, quest, 2), p, &w, &c) || c != 0x16203u) return -1;
     }
     if (s->how == OSK_SIDE_USE && side_puzzle_leave(qs->player_cell, ref)) return -1;
+    if (s->how == OSK_SIDE_TAKE && s->amount < 0.f) return -1;
     if (s->how == OSK_SIDE_KILL && ref == LYDIA && quest == 0x4D8D6u) { /* (once the pillar holds her, not before) */
         OskScriptValue v = {0};
         if (osk_script_form_get_var(qs->vm, quest, 0, osk_script_name(qs->vm, "::PillarTrappedVictim_var"), &v) == OSK_OK && !v.v.i) return -1;
