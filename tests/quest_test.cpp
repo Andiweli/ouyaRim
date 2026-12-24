@@ -785,6 +785,20 @@ static void test_hostility(Env &e) {
         osk_quest_actor_combat_state(qs, foe, 0, 0);
         qs->alias_fill[slot] = was, qs->qstate[qi].flags = was_f, qs->alias_gen++;
     }
+    { // StartCombat on one after the other: it is all of theirs (Rikke, set on the player, Ulfric and Galmar), until StopCombat
+        OskQuestSys *qs = e.qs;
+        const u32 general = 0x00FACE11, galmar = 0x00FACE12;
+        osk_quest_start_combat(qs, general, OSK_PLAYER_REF);
+        osk_quest_start_combat(qs, general, galmar);
+        CHECK(osk_quest_combat_target(qs, general) == galmar);
+        CHECK(osk_quest_actors_hostile(qs, general, NPC_DEER, galmar, NPC_DEER) == 1 && osk_quest_actors_hostile(qs, galmar, NPC_DEER, general, NPC_DEER) == 1);
+        CHECK(osk_quest_actor_hostile_as(qs, general, NPC_DEER) != 0);  // (the one before is not let off)
+        osk_quest_start_combat(qs, general, OSK_PLAYER_REF);
+        CHECK(osk_quest_combat_target(qs, general) == OSK_PLAYER_REF && osk_quest_actors_hostile(qs, general, NPC_DEER, galmar, NPC_DEER) == 1);
+        osk_quest_stop_combat(qs, general);
+        CHECK(!osk_quest_combat_target(qs, general) && osk_quest_actor_hostile_as(qs, general, NPC_DEER) == 0);
+        CHECK(osk_quest_actors_hostile(qs, general, NPC_DEER, galmar, NPC_DEER) == 0);
+    }
     { // both armies of a siege are given a faction that is the player's enemy: his own side, his ally, leaves him in peace all the same
         OskQuestSys *qs = e.qs;
         const int qi = osk_q_index(qs, QUEST);
