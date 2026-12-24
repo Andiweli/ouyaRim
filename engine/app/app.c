@@ -1618,6 +1618,14 @@ static int swing_for_hand(const Swing *s) {
     form_name(s->base, name, sizeof name);
     return name[0] != 0;
 }
+/* What the ray met is another shut door, or something of a script's: the door `door` lies behind it. */
+static int door_behind(const OskRayHit *h, u32 door) {
+    OskRecDoorAnim leaf;
+    if (h->terrain || h->owner == OSK_COL_OWNER_NONE) return 0;
+    const OskWorldCell *c = osk_world_cell(h->owner >> 16);
+    const OskCellRef *r = c && (h->owner & 0xFFFFu) < c->ref_count ? &c->refs[h->owner & 0xFFFFu] : NULL;
+    return r && r->form_id != door && ((r->flags & OSK_REFF_ACTIVATOR) || ui_row("DRAN", r->base_form_id, &leaf, sizeof leaf));
+}
 static void door_find_target(const OskFrameView *v) {
     DR.target = NULL;
     DR.target_ref = DR.target_dest = DR.swing = 0;
@@ -1656,6 +1664,15 @@ static void door_find_target(const OskFrameView *v) {
     if (!l || !osk_world_ref_enabled(cell, l->ref_index) || parent_only(l->ref_form_id)) return;
     f32 rad = ref->sphere[3] < 192.f ? ref->sphere[3] : 192.f;
     if (got && hit.distance < t - rad) return;
+    /* nor is a door reached through what is shut before it, another door or a script's (Volunruud's sword and axe doors, 50
+     * units before the way in): not where he looks, and not on the straight line to its middle (from beside them he looks at the frame) */
+    if (got && hit.distance < t && door_behind(&hit, l->ref_form_id)) return;
+    f32 mid[3] = {ref->sphere[0] - eye[0], ref->sphere[1] - eye[1], ref->sphere[2] - eye[2]};
+    const f32 far_off = sqrtf(mid[0] * mid[0] + mid[1] * mid[1] + mid[2] * mid[2]);
+    if (far_off > 1.f) {
+        for (int i = 0; i < 3; i++) mid[i] /= far_off;
+        if (osk_collision_raycast(A.col, eye, mid, far_off, &hit) && door_behind(&hit, l->ref_form_id)) return;
+    }
     DR.target = l;
     DR.target_ref = l->ref_form_id;
     DR.target_dest = l->dest_cell_form_id;
@@ -9129,6 +9146,8 @@ static struct {
     f32 leave_at[3];
     int walk;              /* the game walks him: this way */
     f32 walk_yaw, walk_stuck, walk_from[2], look_t;
+    f32 way[32][3], way_to[3], way_t; /* a scene's walk of the player's: his way over the navmesh */
+    u32 way_n, way_i;
     f32 veil[2], veil_full[2], veil_left[2]; /* mist hung before the camera by scripts: how thick, at its most, for how long (< 0 until stopped) */
     f32 sit_turn;          /* Game.SetSittingRotation: looks this much to the side of it */
     u32 props[32], nprops; /* quest-moved props (tethered carts, MoveTo'd refs) drawn by the world module */
@@ -10234,6 +10253,21 @@ static void seated_frame(OskQuestSys *qs, f32 dt, u32 *now, u32 *nnow) {
     for (u32 i = 0; i < 4u; i++) seated_look(qs, now, *nnow);
 }
 
+/* The walk a scene has the player do goes over the navmesh like anybody's: the next point on it, NULL = straight there (near
+ * it on the same floor, or no way is known). Straight on only, he who was called up to the altar from the halls below Mara's
+ * temple ran at the wall under it until the wedding was off. */
+static const f32 *player_way(const f32 goal[3], f32 dist, f32 dt) {
+    const f32 *p = A.player.pos;
+    if (dist < 200.f && fabsf(goal[2] - p[2]) < 90.f) return QG.way_n = 0, QG.way_t = 0.f, NULL;
+    const f32 gx = goal[0] - QG.way_to[0], gy = goal[1] - QG.way_to[1], gz = goal[2] - QG.way_to[2];
+    QG.way_t -= dt;
+    if (QG.way_t <= 0.f || gx * gx + gy * gy + gz * gz > 100.f * 100.f) {
+        QG.way_t = 2.f, QG.way_i = 0, memcpy(QG.way_to, goal, 12);
+        QG.way_n = osk_nav_find_path(p, goal, QG.way, 32u);
+    }
+    while (QG.way_i < QG.way_n && hypotf(QG.way[QG.way_i][0] - p[0], QG.way[QG.way_i][1] - p[1]) < 40.f) QG.way_i++;
+    return QG.way_i < QG.way_n ? QG.way[QG.way_i] : NULL;
+}
 /* Quest packages of loaded actors -> engine/actor directives (walk there on the navmesh, stay); the AI-driven player
  * (MQ101 cart ride, "follow me" walks) is moved along its package at package speed. */
 static void qg_directives(f32 dt) {
@@ -10305,7 +10339,9 @@ static void qg_directives(f32 dt) {
             if (!QG.ai_driven || !here || DR.phase != OSK_APP_TRANSITION_NONE) continue;
             f32 dx = d[i].goal[0] - A.player.pos[0], dy = d[i].goal[1] - A.player.pos[1], dist = sqrtf(dx * dx + dy * dy);
             f32 r = d[i].exact ? 20.f : d[i].radius > 32.f ? d[i].radius : 32.f;
-            const int there = dist <= r;
+            const f32 *via = QG.riding || QG.on_block ? NULL : player_way(d[i].goal, dist, dt);
+            const int there = dist <= r && !via;
+            if (via) dx = via[0] - A.player.pos[0], dy = via[1] - A.player.pos[1], dist = fmaxf(sqrtf(dx * dx + dy * dy), 1.f);
             f32 want = there ? d[i].heading : atan2f(dx, dy);
             if (!there && !QG.riding && !QG.on_block) {
                 f32 mx = A.player.pos[0] - QG.walk_from[0], my = A.player.pos[1] - QG.walk_from[1];
