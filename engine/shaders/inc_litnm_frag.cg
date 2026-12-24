@@ -277,12 +277,12 @@ half4 main(float2 vUV : TEXCOORD0, half4 vAmb : TEXCOORD1, OSK_VC vVC : TEXCOORD
 #endif
 #ifdef OSK_PL2_PACKFOG
     c = osk_grade(c + half3(vAmb.w, vVC.w, vL0.w));
-    return half4(c, d.a);
+    return OSK_OUT(c, d.a);
 #elif defined(OSK_LITNM_PREFOG)
     c = osk_grade(osk_add_fog(c, vFog));
-    return half4(c, d.a * vAmb.a);
+    return OSK_OUT(c, d.a * vAmb.a);
 #else
     c = osk_grade(osk_apply_fog(c, vFog));
-    return half4(c, d.a * vAmb.a);
+    return OSK_OUT(c, d.a * vAmb.a);
 #endif
 }

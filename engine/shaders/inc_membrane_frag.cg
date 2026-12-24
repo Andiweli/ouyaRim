@@ -47,6 +47,6 @@ half4 main(float4 vUV : TEXCOORD0, half3 vNormal : TEXCOORD1, half4 vFog : TEXCO
 #ifdef OSK_ADDITIVE
     return osk_added(osk_grade(c) * vFog.a, a);
 #else
-    return half4(osk_grade(osk_apply_fog(c, vFog)), a);
+    return OSK_OUT(osk_grade(osk_apply_fog(c, vFog)), a);
 #endif
 }

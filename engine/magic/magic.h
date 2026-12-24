@@ -141,8 +141,11 @@ typedef struct OskMagicProjDef {
 /* What an impact leaves on what is hit (IPDS -> IPCT -> TXST): a picture, its least and greatest width and height. */
 typedef struct OskMagicMark {
     u64 texture;             /* osk_path_key, 0 none */
-    f32 w[2], h[2];
+    f32 w[2];                /* its size, both ways: least, greatest */
+    f32 apart;               /* not where another is this near (OskCsndImpact.mark_near); 0 anywhere */
+    f32 pad;
     u8 color[3], flags;      /* flags: 8 the whole texture, else one of its four pictures */
+    u32 look;                /* OskCsndImpact.look, 0: goes by the texture */
 } OskMagicMark;
 
 /* Condition gate of an effect (compiled from its CTDAs). need / not: OSK_MTGT_* creature type bits of the target. */
@@ -216,6 +219,7 @@ typedef struct OskMagicSpell {
     const struct OskMagicHazardDef *hazard; /* ground hazard the spell leaves (walls, Blizzard), NULL none */
     OskMagicMark mark;       /* appended */
     u32 expl;                /* appended: the EXPL it ends in, 0 none */
+    u32 impact_set;          /* appended: IPDS, what it does to what it strikes (osk/combatsnd.h), 0 none */
 } OskMagicSpell;
 enum { OSK_MAGIC_BY_STAFF = 1, OSK_MAGIC_BY_SCROLL = 2 }; /* a staff's enchantment (its charge), a scroll (used up) */
 enum { OSK_MAGIC_ART_ON = 0x1, OSK_MAGIC_ART_CHECKED = 0x80 };
@@ -415,6 +419,7 @@ typedef struct OskMagicCaster {
     f32 staff_charge, staff_cost, staff_spent;
     const struct OskMagicSpell *bolt; /* appended: a bolt let go since the app looked last (it takes it away): what it struck, 0 nothing, */
     u8 bolt_struck, pad_b[3];         /* 1 somebody, 3 the world; beam_flash_*: where */
+    u32 bolt_who;                     /* 1: the capsule's id */
 } OskMagicCaster;
 
 enum {
@@ -457,7 +462,18 @@ typedef struct OskMagicProjectile {
     const OskMagicProjDef *def; /* appended: spell->proj, or proj_dual for a dual cast */
     u32 caster;              /* appended: 0 the player, else the ref of the NPC that cast it (never hits its caster) */
     u32 serial;              /* appended: another one in this slot (it can come and strike within one frame) */
+    u32 struck_who;          /* appended: struck 1: the capsule's id */
+    f32 below_t;             /* appended: a cone wave: seconds since it last looked for the ground below it */
 } OskMagicProjectile;
+
+/* What a cone wave does as it goes: it strikes somebody, or the ground below it. The app shows them and empties the list. */
+#define OSK_MAGIC_MAX_CONTACTS 16
+typedef struct OskMagicContact {
+    const OskMagicSpell *spell;
+    f32 at[3], dir[3];       /* dir: which way the wave goes */
+    u32 who;                 /* the capsule's id; world: nobody */
+    u8 world, pad_c[3];
+} OskMagicContact;
 
 typedef struct OskMagicHazard {
     const OskMagicHazardDef *def;
@@ -565,6 +581,8 @@ typedef struct OskMagic {
     u32 shouts;
     OskMagicActive active[OSK_MAGIC_MAX_ACTIVE];
     OskMagicProjectile proj[OSK_MAGIC_MAX_PROJ];
+    OskMagicContact contact[OSK_MAGIC_MAX_CONTACTS];
+    u32 contact_n;
     /* targets for this frame (actor capsules) */
     OskCombatCapsule caps[OSK_MAGIC_MAX_TARGETS];
     u32 cap_ids[OSK_MAGIC_MAX_TARGETS], cap_n;
@@ -616,6 +634,7 @@ typedef struct OskMagic {
         u64 art;                   /* its model */
         const OskMagicSpell *spell; /* until the app has shown where it struck, then NULL */
         u8 struck;                  /* 0 = nothing within its range, 1 = the player, 2 = somebody else, 3 = the world */
+        u32 who;                    /* 2: the capsule's id */
     } npc_flash[OSK_MAGIC_NPC_FLASH]; /* bolts NPCs let go: t = seconds still seen */
 } OskMagic;
 #define OSK_MAGIC_NIGHT_EYE_FADE_S 0.5f

@@ -177,12 +177,14 @@ void osk_art_sequence(OskArtId id, u32 name) {
     osk_particles_fx_clip(a->fx, name, a->age);
 }
 
-void osk_art_stop(OskArtId id) {
-    Art *a = find(id);
-    if (!a || a->stopped >= 0.f) return;
+static void stop(Art *a, int over) { /* over: its time is; its particles know that by themselves (osk_particles_fx_start) */
     a->stopped = 0.f;
     if (ending(a)) S.cast[a->cast - 1].what = OSK_CAST_DO_END; /* its last sequence first */
-    else if (a->fx) osk_particles_fx_stop(a->fx);
+    else if (a->fx && !over) osk_particles_fx_stop(a->fx);
+}
+void osk_art_stop(OskArtId id) {
+    Art *a = find(id);
+    if (a && a->stopped < 0.f) stop(a, 0);
 }
 
 int osk_art_alive(OskArtId id) {
@@ -195,7 +197,7 @@ void osk_art_frame(f32 dt) {
         Art *a = &S.a[k];
         if (!a->id) continue;
         a->age += dt;
-        if (a->stopped < 0.f && a->life > 0.f && a->age >= a->life) osk_art_stop(a->id);
+        if (a->stopped < 0.f && a->life > 0.f && a->age >= a->life) stop(a, 1);
         if (a->cast && (a->stopped < 0.f || ending(a))) {
             Cast *c = &S.cast[a->cast - 1];
             osk_cast_step(&S.table, &c->play, c->what, c->fired, dt);

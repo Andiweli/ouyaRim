@@ -23,6 +23,5 @@ void main(float3 aPos, float4 iPos, half4 iColor, float2 iRot, float4 iUV,
     vUV = t * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
     float3 el = osk_effect_light(wp); /* Skyrim DLightColor (+ the point lights in the _pl_v twins) */
     half4 pcol = iColor * (half4)uMat[OSK_M_EMIT];
-    pcol.a *= (half)osk_billboard_fade(k);
     osk_effect2_pal(pcol, el, cpos, vMul, vAdd);
 }
