@@ -968,25 +968,25 @@ static void phys_frame(f32 dt) {
             app_phys_char(feet, rb[i].r * 0.6f, rb[i].r * 2.f, rb[i].v);
         }
     }
-    { /* physblast.txt "PERIOD [RADIUS [SPEED]]" (captures, stress): every PERIOD s everything loose about the player is
+    { /* physblast.txt "PERIOD [RADIUS [FORCE]]" (captures, stress): every PERIOD s everything loose about the player is
        * thrown, as by a blast at his feet */
         static int read;
-        static f32 period, radius = 900.f, speed = 600.f, t;
+        static f32 period, radius = 900.f, force = 20.f, t;
         if (!read) {
             read = 1;
             char path[512];
             snprintf(path, sizeof path, "%sphysblast.txt", A.cfg.data_root);
             FILE *f = fopen(path, "rb");
             if (f) {
-                float a = 0, b = 900, c = 600;
-                if (fscanf(f, "%f %f %f", &a, &b, &c) >= 1) period = a, radius = b, speed = c;
+                float a = 0, b = 900, c = 20;
+                if (fscanf(f, "%f %f %f", &a, &b, &c) >= 1) period = a, radius = b, force = c;
                 fclose(f);
-                OSK_LOGI("physics: physblast every %.1f s, radius %.0f, %.0f units/s", (double)period, (double)radius, (double)speed);
+                OSK_LOGI("physics: physblast every %.1f s, radius %.0f, force %.0f", (double)period, (double)radius, (double)force);
             }
         }
         if (period > 0.f && !paused && (t += dt) >= period) {
             t = 0.f;
-            const u32 n = app_phys_blast(A.player.pos, radius, NULL, speed, speed * 0.5f);
+            const u32 n = app_phys_blast(A.player.pos, radius, force);
             OSK_LOGI("physics: physblast threw %u things", (unsigned)n);
         }
     }
@@ -3099,7 +3099,7 @@ static int quest_shout_words(const u32 words[3]);                    /* T-QUEST5
 static int quest_shout_learned(const u32 words[3]);                  /* a word of it was taught, unlocked or not */
 static u32 app_on_shout(u32 shout, u32 level, u32 spell, const f32 dir[3], u32 *reached, u32 cap); /* T-QUEST6 */
 static void app_on_blast(const f32 pos[3], int area);
-static void app_on_explosion(u32 expl, const f32 pos[3]);
+static void app_on_explosion(u32 expl, const f32 pos[3], u32 by);
 static int app_unlock_shout(u32 shout_form, const u32 words[3]);
 static void app_magic_special(u32 target_ref, const OskMagicSpecialEvent *e);
 static void app_disarm(u32 ref);
@@ -6765,8 +6765,7 @@ static int cb_arrow_strikes(const OskArrowHit *h) {
     if (h->wall) {
         if (h->shooter == OSK_ARROW_PLAYER) app_detect_event(h->pos, s_detect.gmst.sound_level[1]); /* (IPCT WPNArrowVs*: all normal) */
         fxe_world_hit(osk_strike_arrow_set(), h->wall, h->dir);
-        const f32 v[3] = {h->dir[0] * OSK_ARROW_SPEED, h->dir[1] * OSK_ARROW_SPEED, h->dir[2] * OSK_ARROW_SPEED};
-        app_phys_hit(h->pos, v, 20.f); /* the cup on the table it struck beside */
+        app_phys_struck(h->pos, h->dir, 1.f, 20.f, 0); /* the cup on the table it struck beside (every arrow's force: 1) */
         OskActorHeard o;
         const int pc = h->shooter == OSK_ARROW_PLAYER;
         const u32 bow = pc ? osk_item_base(CB.weapon_form) : osk_actors_heard(h->shooter, &o) ? o.weapon : 0;
@@ -8496,10 +8495,6 @@ static int quest_shout_learned(const u32 words[3]) {
 static struct { f32 sky_t; u32 sky_weather; } SH;
 static void app_on_blast(const f32 pos[3], int area) { /* a spell goes off */
     osk_camera_shake_at(&A.camera, pos, area ? 1600.f : 700.f, area ? 0.5f : 0.25f, area ? 0.45f : 0.25f);
-}
-static void app_on_explosion(u32 expl, const f32 pos[3]) {
-    OskRecExpl e;
-    if (app_magic_explosion(expl, &e)) flash_explosion(e.imod, e.is_radius, pos);
 }
 static u32 app_on_shout(u32 shout, u32 level, u32 spell, const f32 dir[3], u32 *reached, u32 cap) {
     static const f32 sprint_to[3] = {1000.f, 1500.f, 2000.f}; /* the root motion of WhirlwindSprint_Medium, _Long and _Longest (VoiceWhirlwindSprint*, IDLE) */
@@ -11247,8 +11242,6 @@ static int script_knock_area(const f32 c[3], f32 magnitude, f32 radius, u32 exce
         if (who != 0x14u) osk_actors_command(who, OSK_ACTOR_CMD_STAGGER);
         else if (!CB.pc.dead && !s_mount.active && !osk_body_act_down(CB.pc.action)) osk_pcombat_stagger(&CB.pc);
     }
-    const f32 v = fminf(1200.f, magnitude * 40.f);
-    app_phys_blast(c, radius, NULL, v, v * 0.25f);
     return 1;
 }
 /* Weapon.Fire(source, ammo): what a dart port or a ballista shoots goes where its front (+Y) points, from outside of itself. */
@@ -11282,20 +11275,69 @@ static int script_fire_weapon(u32 ref, u32 weap, u32 ammo) {
     osk_arrows_fire_ex(&f);
     return 1;
 }
-/* An explosion that a script places or a trap's bolt ends in: what is seen and heard of it, whom it reaches (by's own body
+/* What an explosion does to the ground or wall nearest to it, by its own impact set (TESV.exe 0x792e30: once, no patch is left). */
+static f32 tri_near(const f32 v[3][3], const f32 p[3], f32 out[3]) { /* the distance, squared */
+    f32 a[3], b[3], q[3], n[3];
+    for (int i = 0; i < 3; i++) a[i] = v[1][i] - v[0][i], b[i] = v[2][i] - v[0][i], q[i] = p[i] - v[0][i];
+    n[0] = a[1] * b[2] - a[2] * b[1], n[1] = a[2] * b[0] - a[0] * b[2], n[2] = a[0] * b[1] - a[1] * b[0];
+    const f32 aa = a[0] * a[0] + a[1] * a[1] + a[2] * a[2], ab = a[0] * b[0] + a[1] * b[1] + a[2] * b[2], bb = b[0] * b[0] + b[1] * b[1] + b[2] * b[2];
+    const f32 qa = q[0] * a[0] + q[1] * a[1] + q[2] * a[2], qb = q[0] * b[0] + q[1] * b[1] + q[2] * b[2], det = aa * bb - ab * ab;
+    f32 best = 1e30f;
+    if (det > 1e-6f) {
+        const f32 s = (bb * qa - ab * qb) / det, t = (aa * qb - ab * qa) / det;
+        if (s >= 0.f && t >= 0.f && s + t <= 1.f) {
+            const f32 d = q[0] * n[0] + q[1] * n[1] + q[2] * n[2];
+            for (int i = 0; i < 3; i++) out[i] = v[0][i] + a[i] * s + b[i] * t;
+            return d * d / (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        }
+    }
+    for (int e = 0; e < 3; e++) {
+        const f32 *o = v[e], *w = v[(e + 1) % 3];
+        f32 l = 0.f, k = 0.f, d = 0.f, c[3];
+        for (int i = 0; i < 3; i++) l += (w[i] - o[i]) * (w[i] - o[i]), k += (p[i] - o[i]) * (w[i] - o[i]);
+        k = l > 1e-9f ? fmaxf(0.f, fminf(1.f, k / l)) : 0.f;
+        for (int i = 0; i < 3; i++) c[i] = o[i] + (w[i] - o[i]) * k, d += (p[i] - c[i]) * (p[i] - c[i]);
+        if (d < best) best = d, memcpy(out, c, 12);
+    }
+    return best;
+}
+#define EXPLODE_TRIS 512u
+static void explosion_strikes(const OskRecExpl *e, const f32 pos[3]) {
+    if (!A.col || e->radius <= 0.f || osk_strike_spell_set(e->impact_data) == OSK_CSND_NONE) return;
+    OskColTri *t = (OskColTri *)osk_frame_alloc(EXPLODE_TRIS * sizeof *t, 8);
+    f32 best = 1e30f, at[3] = {0.f, 0.f, 0.f}, dir[3] = {0.f, 0.f, -1.f}, c[3];
+    for (f32 r = fminf(24.f, e->radius); t && best > r * r; r = fminf(r * 4.f, e->radius)) { /* most go off on something */
+        const f32 lo[3] = {pos[0] - r, pos[1] - r, pos[2] - r}, hi[3] = {pos[0] + r, pos[1] + r, pos[2] + r};
+        const u32 n = osk_collision_gather(A.col, lo, hi, t, EXPLODE_TRIS);
+        for (u32 i = 0; i < n; i++) {
+            const f32 d = tri_near((const f32(*)[3])t[i].v, pos, c);
+            if (d < best) { /* where, and its face */
+                best = d, memcpy(at, c, 12);
+                const f32(*v)[3] = (const f32(*)[3])t[i].v;
+                const f32 a[3] = {v[1][0] - v[0][0], v[1][1] - v[0][1], v[1][2] - v[0][2]}, b[3] = {v[2][0] - v[0][0], v[2][1] - v[0][1], v[2][2] - v[0][2]};
+                dir[0] = a[1] * b[2] - a[2] * b[1], dir[1] = a[2] * b[0] - a[0] * b[2], dir[2] = a[0] * b[1] - a[1] * b[0];
+            }
+        }
+        if (r >= e->radius) break;
+    }
+    if (best > e->radius * e->radius) return;
+    if (best > 1.f) for (int i = 0; i < 3; i++) dir[i] = at[i] - pos[i];
+    else if (dir[0] * (A.player.pos[0] - at[0]) + dir[1] * (A.player.pos[1] - at[1]) + dir[2] * (A.player.pos[2] + 100.f - at[2]) > 0.f)
+        for (int i = 0; i < 3; i++) dir[i] = -dir[i]; /* (lying on it: the side the player sees) */
+    app_magic_impact(e->impact_data, at, dir, 0u, 0, 1, 0u, -1.f);
+}
+/* An explosion that a script places, a spell or a trap's bolt ends in: what is seen and heard of it, whom it reaches (by's own body
  * aside: a wall between shields), what its enchantment does to them, and what it leaves (the oil burns on). */
-static int script_explode(u32 expl, const f32 pos[3], u32 by) {
+static void app_on_explosion(u32 expl, const f32 pos[3], u32 by) { /* a spell's: its model is there already */
     OskRecExpl e;
-    if (!CB.ok || !app_magic_explosion(expl, &e)) return 0;
-    f32 m[12];
-    osk_art_frame_at(m, pos, (const f32[3]){0.f, 0.f, 1.f}, 2);
-    if (e.model_key && osk_assets_find(e.model_key, NULL)) osk_art_start(e.model_key, m, 4.f, NULL);
+    if (!CB.ok || !app_magic_explosion(expl, &e)) return;
     for (u32 i = 0; i < 2; i++) {
         const u32 snd = i ? e.sound2 : e.sound1;
         const OskSoundDesc *d = snd ? osk_audio_find_desc(snd) : NULL;
         if (d) osk_audio_play_desc(d, pos, 1.f);
     }
     flash_explosion(e.imod, e.is_radius, pos);
+    explosion_strikes(&e, pos);
     const f32 from[3] = {pos[0], pos[1], pos[2] + 16.f};
     u32 hit[32], n = 0;
     f32 share[32]; /* of it: 1 in the middle, none at the edge (TESV.exe 0x599760) */
@@ -11311,7 +11353,7 @@ static int script_explode(u32 expl, const f32 pos[3], u32 by) {
         if (l > e.radius + (me ? 22.f : CB.caps[i].radius)) continue;
         OskRayHit h;
         const f32 way = l - 30.f, dir[3] = {d[0] / fmaxf(l, 1.f), d[1] / fmaxf(l, 1.f), d[2] / fmaxf(l, 1.f)};
-        if (way > 1.f && A.col && osk_collision_raycast(A.col, from, dir, way, &h) && hit_ref(&h, NULL) != by) continue;
+        if (!(e.flags & OSK_EXPL_NO_LOS) && way > 1.f && A.col && osk_collision_raycast(A.col, from, dir, way, &h) && hit_ref(&h, NULL) != by) continue;
         const f32 at_feet[3] = {feet[0] - pos[0], feet[1] - pos[1], feet[2] - pos[2]};
         const f32 far2 = fminf(l * l, at_feet[0] * at_feet[0] + at_feet[1] * at_feet[1] + at_feet[2] * at_feet[2]);
         share[n] = fmaxf(0.f, 1.f - far2 / fmaxf(e.radius * e.radius, 1.f));
@@ -11338,8 +11380,16 @@ static int script_explode(u32 expl, const f32 pos[3], u32 by) {
         }
         if (falls && share[i] > 0.15f) cb_throw(hit[i], pos, fminf(1200.f, e.force * 20.f) * share[i] / 69.99125f); /* (fExplosionForceKnockdownMinimum) */
     }
-    if (e.force > 0.f) app_phys_blast(pos, e.radius, NULL, fminf(1200.f, e.force * 20.f), fminf(300.f, e.force * 5.f));
+    app_phys_blast(pos, e.radius, e.force);
     if (e.placed_object) hazard_made(0, e.placed_object, pos);
+}
+static int script_explode(u32 expl, const f32 pos[3], u32 by) {
+    OskRecExpl e;
+    if (!CB.ok || !app_magic_explosion(expl, &e)) return 0;
+    f32 m[12];
+    osk_art_frame_at(m, pos, (const f32[3]){0.f, 0.f, 1.f}, 2);
+    if (osk_art_has(e.model_key)) osk_art_burst(e.model_key, m, pos, e.force);
+    app_on_explosion(expl, pos, by);
     return 1;
 }
 static int app_cell_travel(const char *name);
@@ -11350,10 +11400,10 @@ static int script_do_world(int what, u32 ref, u32 a, u32 b, const f32 *f, u32 nf
     case OSK_QDO_HAVOK_IMPULSE: {
         if (nf < 4 || !script_ref_place(ref, at, &world, &cell) || !space_is_here(world, cell)) return 0;
         if (app_prop_fall(ref)) return 1;
-        const f32 l = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]), k = l > 1e-4f ? fminf(1500.f, fabsf(f[3]) * 8.f) / l : 0.f;
+        const f32 l = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]), k = l > 1e-4f ? fminf(1500.f, fabsf(f[3]) * 8.f) / l : 0.f, il = l > 1e-4f ? 1.f / l : 0.f;
         const f32 v[3] = {f[0] * k, f[1] * k, f[2] * k};
         if (osk_actors_position(ref, at, NULL)) return osk_actors_is_dead(ref) && osk_actors_knockback(ref, v, 0.5f); /* (the living stand on their feet) */
-        return app_phys_hit(at, v, 64.f);
+        return app_phys_struck(at, (const f32[3]){f[0] * il, f[1] * il, f[2] * il}, fabsf(f[3]), 64.f, 1);
     }
     case OSK_QDO_DETECTION: /* ObjectReference.CreateDetectionEvent(whose, how loud): the player's only, as nobody hides from anybody else */
         if (a != 0x14u || !script_ref_place(ref, at, &world, &cell) || !space_is_here(world, cell)) return 0;
@@ -14434,6 +14484,10 @@ u32 osk_app_test_swim(f32 *depth) {
 }
 void osk_app_test_view(int person) { A.camera.mode = person == 1 ? OSK_CAMERA_FIRST : OSK_CAMERA_THIRD; }
 void osk_app_test_die(void) { osk_app_set_bot(0), s_immortal = 0, osk_pcombat_kill(&CB.pc); } /* the test player dies as a player does */
+int osk_app_test_explode(u32 expl, f32 ahead, f32 up) {
+    const f32 yaw = A.camera.yaw, at[3] = {A.player.pos[0] + sinf(yaw) * ahead, A.player.pos[1] + cosf(yaw) * ahead, A.player.pos[2] + up};
+    return script_explode(expl, at, 0);
+}
 #define WATCH_FRAMES 45u
 void osk_app_watch(u32 ref, f32 every) { memset(&WATCH, 0, sizeof WATCH), WATCH.ref = ref, WATCH.every = every; }
 static int mq_shot_due(void);

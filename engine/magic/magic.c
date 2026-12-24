@@ -1778,6 +1778,7 @@ static f32 skill_of(const OskMagicSpell *s, const OskMagicFrameIn *in) {
 /* A spell cast on oneself: effects with an area reach the others in it (Fire Storm, Harmony, Grand Healing), the rest the
  * caster. Returns bit 0 = the caster was affected, bit 1 = somebody else was. */
 static u32 apply_self(OskMagic *m, const OskMagicSpell *s, u32 caster, f32 base, int dual, const f32 at[3], int first) {
+    if (first && s->expl_own && m->hooks.burst) m->hooks.burst(m->hooks.user, s, caster, at); /* (0x660fd0) */
     u32 around = 0; /* never the caster himself (seen in the original: Aura Whisper; Grand Healing has a second effect for him) */
     f32 reach = 0.f;
     for (u32 k = 0; k < s->effect_count; k++) {
@@ -2512,7 +2513,7 @@ static void rune_blow(OskMagic *m, OskMagicRune *r) {
         apply_ex(m, r->spell, r->caster, id, 1.f, r->dual, ALL_EFFECTS, at, to, 1);
         m->st.projectile_hits++;
     }
-    play(m, r->def->blast_sound ? r->def->blast_sound : r->spell->sounds[OSK_MGEF_SND_HIT], r->pos, 0);
+    if (!r->spell->expl) play(m, r->spell->sounds[OSK_MGEF_SND_HIT], r->pos, 0); /* (else the explosion's: the app) */
     flash(m, r->spell, r->pos);
 }
 static void rune_place(OskMagic *m, const OskMagicProjectile *p, const OskMagicProjDef *def, const f32 at[3]) {

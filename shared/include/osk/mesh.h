@@ -399,10 +399,13 @@ OSK_STATIC_ASSERT(sizeof(OskMeshCellRange) == 68, "OskMeshCellRange size");
  * (signed like the shapes' mean normal); `up` the node's Y, or Z. (Before effects v8 / meshes v8: the axis along which the
  * shapes are thinnest.)
  *   OSK_BILLBOARD_FACE      the modes 0, 2, 3, 4
- *   OSK_BILLBOARD_UP        the modes 1, 5, 9: `up` stays exactly where it belongs. */
+ *   OSK_BILLBOARD_UP        the modes 1, 5, 9: `up` stays exactly where it belongs.
+ *   OSK_BILLBOARD_BALL      (effects v15) no billboard: the shapes on one of the loose balls that an explosion throws out of its
+ *                           model (osk/particles.h OSK_PSYS_BALL). pivot = the ball's middle, facing = its radius, mass, friction,
+ *                           up = its restitution, linear and angular damping. */
 #define OSK_MESH_F_BILLBOARDS 0x0010u
 #define OSK_MESH_BILLBOARD_MAGIC OSK_FOURCC('O', 'S', 'K', 'N')
-enum { OSK_BILLBOARD_FACE = 0, OSK_BILLBOARD_UP = 1 };
+enum { OSK_BILLBOARD_FACE = 0, OSK_BILLBOARD_UP = 1, OSK_BILLBOARD_BALL = 2 };
 
 typedef struct OskMeshBillboard {
     u16 submesh;        /* index into OskSubmesh[] (OSK_SUBMESH_BILLBOARD set) */

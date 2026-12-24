@@ -89,7 +89,7 @@ typedef struct AppMagicInit {
     /* Optional (appended): OskMagicHooks.foe */
     int (*foe)(void *user, u32 caster, u32 ref);
     /* Optional (appended): a bolt or a rune ends in this EXPL. */
-    void (*on_explosion)(u32 expl, const f32 pos[3]);
+    void (*on_explosion)(u32 expl, const f32 pos[3], u32 by); /* by: a ref, 0 = nobody's */
     /* Optional (appended): a spell strikes somebody (who: 0x14 the player), or the world (0), flying along dir: what that does
      * to what is struck there, seen and (loud) heard. below: it is the ground under a wave. by: whose spell (0 the player) that
      * lasts so many seconds, for the fire or ice it leaves there; < 0: none. 0: not known (an older conversion). */

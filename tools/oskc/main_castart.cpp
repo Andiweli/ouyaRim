@@ -72,6 +72,8 @@ seq::M spread(const seq::M &from, const seq::M &to) { // `from` as large as `to`
     return r;
 }
 
+bool g_once; // the last model has but one sequence: what cannot be done to it is no fault
+
 bool model(const std::string &path, const std::vector<u8> &d, Out &o, osk::PakWriter &pak, std::string &err) {
     NifFile nif;
     if (!nif_parse(d.data(), d.size(), nif, err)) return false;
@@ -82,14 +84,22 @@ bool model(const std::string &path, const std::vector<u8> &d, Out &o, osk::PakWr
             if (f.is_sequence(b) && f.sequence_name(b) == s.name) { have.emplace_back(s.state, s.name); break; }
     auto has = [&](u32 st) { return std::any_of(have.begin(), have.end(), [&](const auto &h) { return h.first == st; }); };
     const bool loop = has(OSK_CAST_BEGIN) && has(OSK_CAST_LOOP);
-    if (!loop && (!has(OSK_CAST_IDLE) || !(has(OSK_CAST_CHARGE) || has(OSK_CAST_CAST)))) { err.clear(); return false; }
+    const bool once = !loop && (!has(OSK_CAST_IDLE) || !(has(OSK_CAST_CHARGE) || has(OSK_CAST_CAST)));
+    g_once = once;
+    if (once) {
+        have.clear();
+        for (const char *name : OSK_CAST_ONCE_NAMES)
+            for (size_t b = 0; b < nif.blocks.type_of.size() && have.empty(); b++)
+                if (f.is_sequence(b) && f.sequence_name(b) == name) have.emplace_back(OSK_CAST_BEGIN, name);
+        if (have.empty()) { err.clear(); return false; }
+    }
     OskCastModel m{};
     m.key = osk_path_key(path.c_str());
-    m.graph = loop ? OSK_CAST_GRAPH_LOOP : has(OSK_CAST_WARD_START) ? OSK_CAST_GRAPH_WARD : has(OSK_CAST_READY_TRANS) ? OSK_CAST_GRAPH_RITUAL : OSK_CAST_GRAPH_INTRO;
+    m.graph = once ? OSK_CAST_GRAPH_ONCE : loop ? OSK_CAST_GRAPH_LOOP : has(OSK_CAST_WARD_START) ? OSK_CAST_GRAPH_WARD : has(OSK_CAST_READY_TRANS) ? OSK_CAST_GRAPH_RITUAL : OSK_CAST_GRAPH_INTRO;
     for (const std::string &s : nif.blocks.strings) {
         std::string l = s;
         for (char &c : l) c = (char)std::tolower((unsigned char)c);
-        if (l.find("castingbasic.hkx") != std::string::npos) m.graph = OSK_CAST_GRAPH_BASIC;
+        if (!once && l.find("castingbasic.hkx") != std::string::npos) m.graph = OSK_CAST_GRAPH_BASIC;
     }
     m.clip_first = (u32)o.clips.size(), m.part_first = (u32)o.parts.size();
     std::vector<std::vector<NifShaderAnim>> anims(nif.geoms.size()); // of every state
@@ -107,10 +117,13 @@ bool model(const std::string &path, const std::vector<u8> &d, Out &o, osk::PakWr
                 anims[g].push_back(std::move(a));
             }
     }
+    seq::geom_balls(d, nif);
     const seq::Chain chain(d, nif);
     std::vector<size_t> drawn;
+    std::vector<std::pair<std::string, MeshResult>> meshes;
     for (size_t g = 0; g < nif.geoms.size(); g++) {
         if (classify_shape(nif.geoms[g]) != ShapeClass::Render) continue;
+        if (once && !std::isfinite(chain.world(nif.geoms[g].name, nullptr, 0)[0])) continue; // (some rays of light have no number for a turn: nobody sees them)
         NifFile part = nif;
         part.geoms.assign(1, nif.geoms[g]);
         part.geoms[0].mat.anims = anims[g];
@@ -119,12 +132,13 @@ bool model(const std::string &path, const std::vector<u8> &d, Out &o, osk::PakWr
         MeshResult res;
         if (!build_mesh(part, path, mo, res, err)) return false;
         if (const std::string e = validate_oskm(res.payload.data(), res.payload.size()); !e.empty()) { err = nif.geoms[g].name + ": " + e; return false; }
+        if (drawn.size() == OSK_CAST_PARTS && once) { std::printf("%s: too many parts to move\n", path.c_str()), err.clear(); return false; }
         if (drawn.size() == OSK_CAST_PARTS) { err = "more parts than the game takes"; return false; }
         const std::string name = path + "#" + std::to_string(g);
         OskCastPart p{};
         p.mesh = osk_path_key(name.c_str()) & ~3ull;
         std::memcpy(p.sphere, ((const OskMeshHeader *)(const void *)res.payload.data())->sphere, sizeof p.sphere);
-        for (u32 c = 0; c < OSK_CAST_COPIES; c++) pak.add(p.mesh ^ c, OSK_ASSET_MESH, res.payload.data(), res.payload.size(), name + "." + std::to_string(c));
+        meshes.emplace_back(name, std::move(res));
         o.parts.push_back(p);
         drawn.push_back(g);
     }
@@ -176,6 +190,13 @@ bool model(const std::string &path, const std::vector<u8> &d, Out &o, osk::PakWr
             o.curves.push_back(v);
         }
     }
+    bool any = false;
+    for (u32 c = m.clip_first; c < o.clips.size(); c++)
+        for (u32 i = 0; i < m.parts; i++) any |= o.curves[o.clips[c].curve_first + i].key_count > 0;
+    if (once && !any) { err.clear(); return false; } // nothing in it moves: its mesh as it is
+    for (size_t i = 0; i < meshes.size(); i++)
+        for (u32 c = 0; c < OSK_CAST_COPIES; c++)
+            pak.add(o.parts[m.part_first + i].mesh ^ c, OSK_ASSET_MESH, meshes[i].second.payload.data(), meshes[i].second.payload.size(), meshes[i].first + "." + std::to_string(c));
     o.models.push_back(m);
     return true;
 }
@@ -210,7 +231,7 @@ int main(int argc, char **argv) {
             std::printf("%s: graph %u, %u states, %u parts\n", p.c_str(), m.graph, m.clips, m.parts);
         } else {
             o = before;
-            if (!err.empty()) std::printf("%s: FAILED %s\n", p.c_str(), err.c_str()), failed++;
+            if (!err.empty()) std::printf("%s: %s %s\n", p.c_str(), g_once ? "as it is:" : "FAILED", err.c_str()), failed += !g_once;
         }
     }
     std::sort(o.models.begin(), o.models.end(), [](const OskCastModel &a, const OskCastModel &b) { return a.key < b.key; });

@@ -44,7 +44,8 @@ typedef struct OskLodCut {
 /* T-PARTICLES: the particles of one emitter draw (engine/fx/particles.h). `inst` = count instances of 32 B (world centre
  * f32x3 + half size f32, colour u8x4, rotation cos/sin s16n x2, sub-texture rect u16n x4) in CPU frame memory; the renderer
  * copies them into its frame ring and draws the item's OSK_SYNTH_PARTICLE quad submesh instanced (particle_v). */
-typedef struct OskParticleDraw {
+typedef struct OskParticleDraw { /* sprites: of the item's world matrix only the place counts, and [0]: how much brighter those
+                                   * with palette colours are than their own (1: not) */
     const void *inst;
     u32 count;
     f32 sphere[4];        /* absolute world centre + radius around all of them (the light set of an Effect_Lighting batch) */

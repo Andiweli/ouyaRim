@@ -1,5 +1,5 @@
 #include "mesh.h"
-#include "nif_seq.h"
+#include "nif_chain.h"
 #include "subspec.h"
 #include "sun_bake.h"
 
@@ -550,6 +550,7 @@ bool convert_nif(const u8 *data, size_t size, const std::string &path, const Mes
             out.stats.skinned_pose_max_offset = std::max(out.stats.skinned_pose_max_offset, d);
         }
     }
+    if (opt.balls) seq::geom_balls(std::vector<u8>(data, data + size), nif);
     if (opt.variant) apply_variant(nif, *opt.variant);
     MeshStats pre = out.stats;
     if (!build_mesh(nif, path, opt, out, err)) return false;
@@ -766,7 +767,7 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
             if (sc == ShapeClass::SkipNoShader) { st.skipped_no_shader++; continue; }
         }
         u16 subflags = 0;
-        if (g.billboard) { subflags |= OSK_SUBMESH_BILLBOARD; st.billboard_shapes++; }
+        if (g.billboard || g.ball.number >= 0) { subflags |= OSK_SUBMESH_BILLBOARD; st.billboard_shapes += g.billboard; }
         if (g.has_controller || g.parent_animated) { subflags |= OSK_SUBMESH_ANIMATED; st.animated_shapes++; }
         if (g.skinned) subflags |= OSK_SUBMESH_SKIN_BAKED;
         if (g.mat.kind == NifMaterial::EFFECT && (g.mat.flags2 & SLSF2_WEAPON_BLOOD)) {
@@ -824,10 +825,10 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
             }
             uv_shift_ok.push_back(ok);
         }
-        s32 bb = -1;  // [v1.10] each billboard node turns on its own: its shapes get submeshes of their own
-        if (g.billboard && !lod) {
+        s32 bb = -1;  // [v1.10] each billboard node (or ball) turns on its own: its shapes get submeshes of their own
+        if ((g.billboard || g.ball.number >= 0) && !lod) {
             for (size_t k = 0; k < bb_nodes.size(); k++)
-                if (bb_nodes[k]->billboard_node == g.billboard_node) bb = (s32)k;
+                if (bb_nodes[k]->billboard_node == g.billboard_node && bb_nodes[k]->ball.number == g.ball.number) bb = (s32)k;
             if (bb < 0 && bb_nodes.size() < 0x7FFF) bb = (s32)bb_nodes.size(), bb_nodes.push_back(&g);
         }
         // a weapon's scabbard shares the blade's material: its own batch, so a drawn blade can leave it on the sheath
@@ -1351,6 +1352,16 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
         const f32 *m = g.billboard_xf;
         OskMeshBillboard r{};
         r.submesh = (u16)si;
+        if (!g.billboard) {
+            const NifBall &b = g.ball;
+            r.mode = OSK_BILLBOARD_BALL;
+            std::memcpy(r.pivot, b.at, sizeof b.at);
+            r.facing[0] = b.radius, r.facing[1] = b.mass, r.facing[2] = b.friction;
+            r.up[0] = b.restitution, r.up[1] = b.lin_damp, r.up[2] = b.ang_damp;
+            bbs.push_back(r);
+            st.billboard_submeshes++;
+            continue;
+        }
         r.nif_mode = (u8)std::min<u16>(g.billboard_mode, 255);
         r.mode = (g.billboard_mode == 1 || g.billboard_mode == 5 || g.billboard_mode == 9) ? OSK_BILLBOARD_UP : OSK_BILLBOARD_FACE;
         r.pivot[0] = m[3], r.pivot[1] = m[7], r.pivot[2] = m[11];

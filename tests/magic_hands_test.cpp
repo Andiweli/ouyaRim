@@ -48,11 +48,9 @@ extern "C" {
 void app_person_records(u32, u32, u32 *, u32 *, s32 *) {} /* everybody is their own record */
 int app_person_combat_style(u32, u32, struct OskCombatStyle *) { return 0; } /* no combat styles: the defaults */
 void osk_app_message(const char *) {}
-void app_phys_hit(const f32 p[3], const f32 v[3], f32 r) { (void)p; (void)v; (void)r; }
-void app_phys_blast(const f32 p[3], f32 r, const f32 d[3], f32 sp, f32 up) { (void)p; (void)r; (void)d; (void)sp; (void)up; }
-void app_phys_wave(const f32 o[3], const f32 d[3], f32 a, f32 b, f32 h, f32 sp, f32 up) {
-    (void)o; (void)d; (void)a; (void)b; (void)h; (void)sp; (void)up;
-}
+u32 app_phys_wave(const f32 *, const f32 *, f32, f32, f32, f32) { return 0; }
+int app_phys_struck(const f32 *, const f32 *, f32, f32, int) { return 0; }
+void app_phys_explode_body(u32, const f32 *, f32, f32) {}
 }
 
 // ---------------- Part 1: Synthetic ESM -> records.osk -> app_magic starting spells & race swap ----------------

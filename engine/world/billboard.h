@@ -34,6 +34,7 @@ static inline int osk_billboard_frame(f32 v[3][3], int keep) {
 static inline void osk_billboard_world(f32 out[12], const f32 *world, const OskMeshBillboard *b, const f32 cam[3], const f32 view[16]) {
     static const f32 I[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
     const f32 *W = world ? world : I;
+    if (b->mode == OSK_BILLBOARD_BALL) { memcpy(out, W, 12 * sizeof(f32)); return; }
     f32 P[3], s[3][3], t[3][3], R[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}; /* s, t: facing, up, side at rest and turned */
     for (int r = 0; r < 3; r++) {
         P[r] = W[r * 4] * b->pivot[0] + W[r * 4 + 1] * b->pivot[1] + W[r * 4 + 2] * b->pivot[2] + W[r * 4 + 3];

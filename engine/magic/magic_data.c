@@ -5,7 +5,7 @@
 #include <string.h>
 
 /* issue #4: the models the game shows for an effect (records.osk ARTO / PROJ / IPDS / EXPL; tables that are missing
- * leave 0). The explosion's own impact set stands in when the effect has none. */
+ * leave 0). */
 static void art_of(OskMagicData *d, const OskRecMgef *m, OskMagicSpell *out) {
     OskRecArto a;
     if (m->casting_art && osk_rec_lookup_row(&d->arto, m->casting_art, &a, sizeof a)) out->art_hand = a.model_key;
@@ -14,10 +14,9 @@ static void art_of(OskMagicData *d, const OskRecMgef *m, OskMagicSpell *out) {
     OskRecProj p;
     if (m->projectile && osk_rec_lookup_row(&d->proj, m->projectile, &p, sizeof p)) out->art_proj = p.model_key;
     OskRecExpl e;
-    u32 ip = m->impact_data;
+    const u32 ip = m->impact_data;
     if (m->explosion && osk_rec_lookup_row(&d->expl, m->explosion, &e, sizeof e)) {
-        out->art_expl = e.model_key, out->expl = m->explosion;
-        if (!ip) ip = e.impact_data;
+        out->art_expl = e.model_key, out->expl = m->explosion, out->expl_own = 1;
     }
     OskRecIpds i;
     out->impact_set = ip;
@@ -387,7 +386,7 @@ static int proj_def(OskMagicData *d, u32 form, OskMagicProjDef *out, u64 *model)
     osk_magic_load_light(d, p.light, &out->light);
     OskRecExpl e;
     if ((p.flags & 4u) && (p.type & OSK_PROJ_LOBBER)) out->proximity = p.proximity > 0.f ? p.proximity : 150.f; /* (every rune's) */
-    if (p.explosion && osk_rec_lookup_row(&d->expl, p.explosion, &e, sizeof e)) out->blast = e.radius, out->blast_sound = e.sound1;
+    if (p.explosion && osk_rec_lookup_row(&d->expl, p.explosion, &e, sizeof e)) out->blast = e.radius;
     if (model) *model = p.model_key;
     return 1;
 }
