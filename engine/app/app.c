@@ -16810,6 +16810,15 @@ static void bot_frame(f32 dt) {
                 if (e2 < near && osk_actors_get(who[i], &as) && as.loaded) near = e2, BOT.have = 1, BOT.t.alias_ref = who[i], BOT.t.door = 0, memcpy(BOT.t.pos, ap, 12);
             }
         }
+        /* a dragon over his head: he waits for it out here, not in at the door he came by and out again (Northwind Summit) */
+        static f32 out_since;
+        static int was_in;
+        OskActorState wing;
+        if (DR.interior || was_in) out_since = s_mq_clock;
+        was_in = DR.interior;
+        if (side_on() && !DR.interior && BOT.have && BOT.t.door && s_mq_clock - out_since < 240.f && osk_actors_get_loaded(BOT.t.alias_ref, &wing) && wing.dragon && !wing.dead &&
+            hypotf(wing.pos[0] - A.player.pos[0], wing.pos[1] - A.player.pos[1]) < 9000.f)
+            BOT.t.door = 0, memcpy(BOT.t.pos, A.player.pos, 12);
         static f32 pts[OSK_NAV_MAX_PATH][3];
         const f32 gx = BOT.t.pos[0] - BOT.goal[0], gy = BOT.t.pos[1] - BOT.goal[1];
         static u32 nth;
