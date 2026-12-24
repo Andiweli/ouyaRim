@@ -78,7 +78,7 @@ The scripts and pictures stay on the development machine (the pictures show Skyr
 | Dragon fight, its soul | Seen | g_drag | |
 | Enemies' fights and guards | Seen | f_fight | |
 | The screen when hit, near an explosion, with little health | Seen | n_flash, n_low, l_blur, blood | |
-| Finishing moves: persons, draugr, Falmer, beasts, giants, beheading | Seen | s_km1, s_km2, s_km4 | enemies do not use them on the player |
+| Finishing moves: persons, draugr, Falmer, beasts, giants, beheading | Seen | s_km1, s_km2, s_km4 | people use them on the player too (kf2); creatures do not |
 | Vampirism: caught, turned, in the sun | Seen | j_vamp, k_vamp | |
 | **The land** | | | |
 | Rain, snow, storms, how they come and go | Seen | s_rain | |

@@ -98,6 +98,46 @@ void ig_finish(const std::string &data) { // 30
             IG_CHECK(!osk_dialogue_active(), "he dies: the talk is over (dead %d)", osk_actors_get(trader, &s) ? s.dead : -1);
         }
     }
+    { // and the others do the same to him: a bandit whose next ordinary blow would be his death
+        IG_CHECK(ig_travel(IG_TAMRIEL, 0, kAt, 0.f), "the hills again"), ig_idle(60);
+        ig_console("killall"), ig_arm(IG_SWORD), ig_idle(60);
+        const std::vector<u8> before = ig_save();
+        const bool own = ig_frame()->fp_count > 0;
+        auto loads = [&] { const int ok = osk_app_load_state(before.data(), (u32)before.size()) == OSK_OK; ig_until(900, ig_arrived), ig_idle(60); return ok; };
+        for (int again = 0, tries = 0; again < 2; again++) { // the first one is killed half way through
+            const char *what = again ? "a bandit finishes him" : "a bandit who dies of something else half way";
+            ig_stand(kAt, 0.f), ig_idle(5);
+            const f32 p[3] = {kAt.x, kAt.y + 250.f, kAt.z + 40.f};
+            r = osk_quest_spawn(ig_qs(), 0x0001BCD8u, p, 3.14159f, 0);
+            bool on = false;
+            for (int n = 0; n < 1800 && !on && !osk_app_player_dead(); n++) {
+                if (n % 30 == 0) ig_console("player.restoreav health 10000"), ig_console("player.damageav health 99");
+                ig_idle(1), on = osk_app_finishing() != 0;
+            }
+            if (!on && tries++ < 6) { (void)loads(), ig_console("killall"), ig_idle(60), again--; continue; } // (a power attack is none of these, and kills him as well)
+            IG_CHECK(on && !osk_app_player_dead(), "%s: the move begins", what);
+            if (!on) break;
+            ig_idle(10);
+            OskActorState s;
+            IG_CHECK(ig_frame()->fp_count == 0 && osk_actors_get_loaded(r, &s) && std::hypot(s.pos[0] - ig_player().x, s.pos[1] - ig_player().y) < 160.f, "%s: seen from outside, the two together", what);
+            if (!again) {
+                ig_console("killall"), ig_idle(20);
+                IG_CHECK(!osk_app_finishing() && !osk_app_player_dead() && (ig_frame()->fp_count > 0) == own, "%s: he is let go", what);
+                const IgV3 at = ig_player();
+                ig_hold(0, 30, 0.f, 1.f);
+                IG_CHECK(ig_dist(at, ig_player()) > 30.f, "%s: he walks again", what);
+                continue;
+            }
+            int n = 0;
+            for (; n < 1500 && !osk_app_death_over(); n++) ig_idle(1);
+            f32 lies[3];
+            IG_CHECK(osk_app_player_dead() && osk_app_death_over(), "%s: he is dead of it, and it is over after %.1f s", what, (double)((f32)n * IG_DT));
+            IG_CHECK(osk_body_bone_pos("NPC Spine1 [Spn1]", lies) && lies[2] - ig_player().z < 45.f, "%s: he lies there", what);
+            IG_CHECK(loads(), "the save loads");
+            IG_CHECK(!osk_app_player_dead() && (ig_frame()->fp_count > 0) == own, "he lives, and sees with his own eyes");
+        }
+        ig_console("killall"), ig_idle(60);
+    }
     { // his own death: the view leaves his eyes at once, stays by him (the camera has a way of its own) and looks at him, limp, going down; at half speed at first
         IG_CHECK(ig_travel(IG_TAMRIEL, 0, kAt, 0.f), "back in the hills"), ig_idle(60);
         ig_arm(IG_SWORD), ig_idle(30);
@@ -114,6 +154,6 @@ void ig_finish(const std::string &data) { // 30
         for (IgV3 was = at; n < 1200 && !osk_app_death_over(); n++) ig_idle(1), jump = std::fmax(jump, ig_dist(was, eye())), was = eye();
         IG_CHECK(osk_body_bone_pos("NPC Spine1 [Spn1]", lies) && lies[2] - me.z < 45.f, "he lies on the ground (%.0f high)", (double)(lies[2] - me.z));
         IG_CHECK(jump < 3.f && ig_dist(eye(), me) < 420.f, "the view glides (%.1f in a frame at most, %.0f in all)", (double)jump, (double)ig_dist(at, eye()));
-        IG_CHECK(std::fabs((f32)n * IG_DT - 7.5f) < 0.2f, "after %.1f s the last save is loaded", (double)((f32)n * IG_DT));
+        IG_CHECK(std::fabs((f32)n * IG_DT - 6.25f) < 0.2f, "after %.1f s the last save is loaded", (double)((f32)n * IG_DT));
     }
 }

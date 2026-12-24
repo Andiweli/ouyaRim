@@ -2011,10 +2011,15 @@ the same spot.
 - The player takes no damage meanwhile (`spared`), input does nothing, the HUD is hidden, the view goes back to first person at the end.
 - Test aids of app scripts: `finish NAME|- [CAMERA]` (the next move, the path 0..14), `strike` (goes up to the nearest living one until a move begins). A script's `shot` works in osk-sim with OSK_SHOT_DIR.
 - Checked: all 76 moves in the simulator, bandits, draugr, wolves, bear, giant, Falmer on the Vita (60 fps; 52 to 58 for about 2 s when bushes stand right before the lens). Scenario 30.
-- Not made: enemies' moves on the player and on each other, the 1st-person camera of 35% of them (these take another path), werewolf and dragon moves, the arrow camera.
+- The other way round (`kf_*`, 2026-12-24): a PERSON whose next ordinary blow would kill the player begins the same moves (the game's conditions: the attack root is everybody's, only the player needs
+  the last enemy before him). `cb_npc_begins` asks `kf_wants` before an ordinary blow; the attacker plays the player's clips, the player the `2_` ones (he steps to his place within 0.2 s), the camera
+  stands by the attacker. At KillActor the blow lands as every other one, the body goes limp, and after the clip the death's camera follows. Whoever kills the attacker meanwhile frees the player.
+  The player's head stays on (no Savage Strike / Devastating Blow for them). Never while immortal, blocking a power attack, riding, sitting, swimming, in a brawl or as a werewolf.
+- Not made: creatures' moves on the player, moves of others on each other, the 1st-person camera of 35% of them (these take another path), werewolf and dragon moves, the arrow camera.
 - Found on the way: a talk now ends when the speaker dies or attacks the player (it stayed open and held the controls); a severed head keeps its eyes, brows and hairline (look_sub 3, not 2).
 - The player's own death (`dc_*` in the same file; 2026-12-24), measured in the original: the view leaves his eyes at once for one of the cameras playerdeathcam01..03 (15% the third; else more than
   250 units free ahead: the first; behind: the second; else the third), placed where his chest was, turned by his heading, looking at his chest as it falls. The body is a ragdoll from the first moment
-  (`osk_body_limp`; actor/ragdoll.c moved to game/), with the killing blow's push. Half speed for 2.5 game seconds, the save loads after 5 game seconds (fPlayerDeathReloadTime): 7.5 s in all.
+  (`osk_body_limp`; actor/ragdoll.c moved to game/), with the killing blow's push. Half speed for 2.5 s, the save loads after 5 s of the slowed time (fPlayerDeathReloadTime): 6.25 s in all.
+  The CAMS records' times (shots, slow motion) are REAL seconds, for the finishing moves too (0x7a77e0)
   Checked on the Vita beside the original's pictures (dv1), and in scenario 30. Not made: his weapon leaving his hand.
 - In first person the hands on a weapon held still are below the picture's edge, as in the original (compared 2026-12-24).

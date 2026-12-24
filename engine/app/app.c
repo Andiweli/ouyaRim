@@ -3240,6 +3240,8 @@ static f32 shot_time(void);
 static int shot_active(void);
 static void dc_struck(const f32 from[3], f32 damage, int ranged, int power);
 static void dc_watch(void);
+static void kf_look(f32 dt);
+static int kf_wants(u32 ref);
 static void dc_body(OskBodyFrame *bf, f32 dt);
 static void km_look(f32 dt);
 static int km_begin(void);
@@ -5099,7 +5101,7 @@ static int cb_npc_begins(void *user, u32 ref, OskActorSwing *s) {
     if (k < 0) return 0;
     const OskAttack *a = &c->atk.a[k];
     s->event = a->event, s->held = c->held, s->pace = c->atk_pace, s->side = a->angle;
-    if (a->kind != OSK_ATTACK_POWER) return 1;
+    if (a->kind != OSK_ATTACK_POWER) return !kf_wants(ref);
     OskItemInfo w;
     const u32 form = cb_weapon_of(ref);
     const f32 weight = form && osk_items_get(form, &w) ? w.weight : 1.f; /* (TESV.exe 0x59a540: 1 without one) */
@@ -7628,6 +7630,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
     const u32 struck = CB.pc.attacks;
     osk_pcombat_update(&CB.pc, frozen || free_cam || km_active() ? NULL : in, &A.settings, frozen || free_cam ? NULL : &A.player, frozen ? 0.f : pdt, &CB.gmst);
     dc_watch();
+    if (!frozen && !free_cam) kf_look(dt);
     if (struck != CB.pc.attacks && !CB.pc.offhand_swing && (CB.pc.action == OSK_BODY_ACT_ATTACK_R || CB.pc.action == OSK_BODY_ACT_ATTACK_L)) km_begin();
     else if (!frozen && !free_cam) km_look(pdt);
     if (!frozen) flash_frame(dt);
@@ -17564,7 +17567,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         if (s_mount.active && A.camera.mode == OSK_CAMERA_THIRD) mount_camera(dt);
         else osk_camera_update(&A.camera, &A.player, A.col, pdt);
         sit_camera(pdt);
-        km_camera(dt), dc_camera(dt);
+        km_camera(s_clock.real), dc_camera(s_clock.real);
     } else if (s_rm_cam) {
         /* T-CHARGEN: no input reaches the player, but it keeps falling to the ground and idling (a never-grounded
          * player poses in the fall clip, arms out); the race menu sets the camera itself */

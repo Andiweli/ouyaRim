@@ -156,10 +156,28 @@ static struct {
     const char *name;   /* NULL: none fits */
     u64 clip_v;         /* the pak key of the other's clip */
     int clip;           /* the player's */
+    u8 by;              /* the other one strikes, and the player is to die of it (kf_*) */
+    int strikes;        /* then: the other one's clip once more, for its way (osk_body_clip) */
+    f32 from[3], turned; /* ... and where the player was */
     f32 wait;           /* until it is looked at again */
     f32 t, len, at[3], h, place[4]; /* the clip's own place, and the other's in it */
-    f32 path_t, shot_t; /* game seconds */
+    f32 path_t, shot_t; /* real seconds */
 } KM;
+/* Whose next ordinary blow would be the player's death: what it is then. */
+static struct {
+    u32 ref;
+    KmCase as;
+    const char *name;
+    u64 clip_v;
+    int clip, strikes;
+    f32 wait, asked;    /* asked: it wants to strike now (so long ago) */
+    f32 place[4];
+} KF;
+static struct { /* his death (dc_*) */
+    u8 on, own_eyes, limp, cam, seen;
+    f32 t, at[3], h;       /* real seconds; where his chest was, and which way he looked */
+    f32 blow_at[3], blow[3], vel[3]; /* the blow that did it */
+} DC;
 static struct { char name[48]; int path; } s_km_test = {"", -1}; /* a test asks for this one */
 void osk_app_finish_with(const char *name, int camera) {
     snprintf(s_km_test.name, sizeof s_km_test.name, "%s", name && strcmp(name, "-") ? name : "");
@@ -272,7 +290,13 @@ static void km_tell(int release) { /* what the other one does now */
     OskActorDirective d;
     memset(&d, 0, sizeof d);
     d.pair = 1;
-    if (!release) {
+    if (!release && KM.by) {
+        d.kind = 2, d.once = 1, d.afoot = 1, d.ease = 0.15f, d.drawn = 1, d.idle_clip = KM.clip_v, d.t = KM.t;
+        sit_at(KM.strikes, KM.t, KM.at, KM.h, d.anchor, &d.heading);
+        d.anchor[2] = sit_floor(d.anchor, 60.f, KM.at[2]);
+        d.anchor_rot[2] = d.heading;
+        memcpy(d.goal, d.anchor, sizeof d.goal);
+    } else if (!release) {
         f32 x, y;
         km_turn(KM.h, KM.place[0], KM.place[1], &x, &y);
         d.kind = 2, d.once = 1, d.afoot = 1, d.ease = 0.25f, d.idle_clip = KM.clip_v, d.t = KM.t, d.beheaded = KM.head_off;
@@ -326,11 +350,14 @@ static void km_end(void) {
     if (!KM.plays) return;
     km_tell(1);
     CB.pc.spared = 0;
-    if (KM.own_eyes && A.camera.mode == OSK_CAMERA_THIRD) A.camera.mode = OSK_CAMERA_FIRST;
-    A.camera.yaw = A.player.heading, A.camera.pitch = A.camera.roll = 0.f, A.camera.has_smooth = 0;
+    if (!CB.pc.dead) { /* (else the death's camera goes on from here) */
+        if (KM.own_eyes && A.camera.mode == OSK_CAMERA_THIRD) A.camera.mode = OSK_CAMERA_FIRST;
+        A.camera.yaw = A.player.heading, A.camera.pitch = A.camera.roll = 0.f, A.camera.has_smooth = 0;
+    }
     km_drop();
 }
 static void km_forget(void) { /* taken elsewhere, a load */
+    memset(&KF, 0, sizeof KF);
     dc_end();
     if (KM.plays) km_end();
     else if (KM.ref) km_drop();
@@ -371,10 +398,12 @@ static void km_my_event(void *user, const OskAnimEvent *ev, const char *e) {
         if (CB.weapon_anim >= 1 && fxe_bleeds(KM.ref)) osk_body_weapon_blood();
     } else cb_player_event(NULL, ev, e);
 }
+static void kf_frame(f32 dt);
 /* One frame of it; 1 = the player is in one, and stands where it has him. */
 static int km_frame(f32 dt) {
     if (!KM.plays) return 0;
     if (dt <= 0.f) return 1;
+    if (KM.by) { kf_frame(dt); return KM.plays && !KM.dead; }
     const f32 t0 = KM.t;
     f32 p[3], h;
     KM.t += dt;
@@ -389,8 +418,179 @@ static int km_frame(f32 dt) {
     if (KM.t >= KM.len) km_end();
     return 1;
 }
+/* ---- the other way round: a person's blow that would kill the player is a finishing move too, as in the game (AttackRightRoot is
+ * everybody's; only the player has to have the last enemy before him for it). No head comes off him: he has none to lose. */
+static int kf_free(void) { /* the player could be in one */
+    return CB.ok && !CB.pc.dead && !CB.pc.spared && !CB.pc.immortal && !s_immortal && !s_god_mode && A.player.grounded && !A.player.swimming && !s_mount.active && !sit_busy() &&
+           !s_sit.active && !beast_on() && !QG.riding && !QG.on_block && !QG.ai_driven && !QG.controls && !osk_dialogue_active() && A.camera.mode != OSK_CAMERA_FREE &&
+           DR.phase == OSK_APP_TRANSITION_NONE && !osk_body_act_down(CB.pc.action) && !(osk_quest_app_sys() && osk_quest_brawls(osk_quest_app_sys(), 0x14u));
+}
+static int kf_case(u32 i, KmCase *k) {
+    OskQuestSys *qs = osk_quest_app_sys();
+    const u32 ref = CB.cap_ref[i];
+    const OskCombatant *c = osk_combatant_get(ref);
+    OskRecWeap w;
+    f32 turn = 0.f, at[3];
+    memset(k, 0, sizeof *k);
+    if (!qs || !c || c->flags & OSK_CBT_F_DEAD || c->target != 1 || c->ranged || c->brawls || CB.cap_dragon[i] || cb_rides(ref) || osk_actors_can_pair(ref) != 1 ||
+        !osk_quest_ref_has_keyword(qs, ref, KYWD_NPC) || osk_combatant_staggered(c) || !osk_actors_position(ref, at, &turn)) return 0;
+    const u32 form = cb_weapon_of(ref);
+    k->right = form && osk_rec_lookup_row(&CB.weap, osk_item_base(form), &w, sizeof w) && !c->attack.unarmed ? w.anim_type : 0u;
+    if (k->right > 6u) return 0;
+    k->fists = !k->right, k->shield = c->def.shield;
+    turn = A.player.heading - turn;
+    turn -= 6.2831853f * floorf(turn / 6.2831853f);
+    k->behind = (u8)(turn < 1.5707963f || turn > 4.712389f);
+    k->kind = KM_PERSON;
+    return 1;
+}
+static int kf_would_kill(const OskCombatant *c) {
+    const OskAttack *was = s_blow;
+    const u8 arrow = CB.by_arrow;
+    CB.by_arrow = 0;
+    OskHit h = cb_npc_blow(c, 1.f, 1);
+    CB.by_arrow = arrow, s_blow = was;
+    if (h.kind == OSK_HIT_BASH || h.power) return 0;
+    const OskBlow blow = cb_npc_perks(c, 0x14u, &h);
+    OskDefense d = CB.pc.def;
+    f32 at[3];
+    d.blocking = (u8)(d.blocking && osk_actors_position(c->ref_id, at, NULL) && osk_combat_facing(A.player.pos, A.player.heading, at, 1.05f));
+    d.health_mult = osk_difficulty_taken;
+    osk_cperk_prepare_hit(&blow, &h, &d, &CB.gmst);
+    s_blow_kind = 0;
+    return !CB.pc.perk_avoid_death && osk_combat_would_kill(&h, &d, &CB.pc.av, &CB.gmst, NULL);
+}
+static void kf_drop(void) {
+    if (KF.clip_v) osk_actors_clip_forget(KF.clip_v);
+    memset(&KF, 0, sizeof KF);
+}
+static int kf_begin(void);
+static void kf_look(f32 dt) { /* as km_look */
+    if (KM.plays) return;
+    if (KF.asked > 0.f && (kf_begin() || (KF.asked -= dt) <= 0.f)) KF.asked = 0.f;
+    if (KM.plays || (KF.wait -= dt) > 0.f) return;
+    KF.wait = 0.1f;
+    int best = -1;
+    f32 bd = 1e9f;
+    if (kf_free())
+        for (u32 i = 0; i < CB.cap_n; i++) {
+            const f32 dx = CB.caps[i].feet[0] - A.player.pos[0], dy = CB.caps[i].feet[1] - A.player.pos[1], d = sqrtf(dx * dx + dy * dy);
+            const OskCombatant *c = osk_combatant_get(CB.cap_ref[i]);
+            if (!c || (c->flags & OSK_CBT_F_DEAD) || c->target != 1 || d > KM_LOOK_AHEAD || d >= bd) continue;
+            bd = d, best = (int)i;
+        }
+    const OskCombatant *c = best >= 0 ? osk_combatant_get(CB.cap_ref[best]) : NULL;
+    KmCase k;
+    if (!c || !kf_case((u32)best, &k) || !kf_would_kill(c)) {
+        if (KF.ref) kf_drop();
+        return;
+    }
+    if (KF.ref != c->ref_id || memcmp(&k, &KF.as, sizeof k)) {
+        kf_drop();
+        KF.ref = c->ref_id, KF.as = k, KF.name = s_km_test.name[0] ? s_km_test.name : km_pick(&k);
+        if (KF.name) {
+            char p[160];
+            snprintf(p, sizeof p, "meshes/actors/character/animations/killmoves/%s.hkx", KF.name);
+            KF.clip_v = osk_path_key(p);
+        }
+    }
+    if (KF.name) {
+        char p[80];
+        snprintf(p, sizeof p, "killmoves/2_%s", KF.name);
+        const int mine = osk_body_clip_ask(p);
+        snprintf(p, sizeof p, "killmoves/%s", KF.name);
+        const int way = mine ? osk_body_clip_ask(p) : 0, his = osk_actors_clip_ready(KF.ref, KF.clip_v, NULL);
+        KF.clip = mine > 0 && way > 0 && his > 0 ? mine : 0, KF.strikes = way;
+        if (mine < 0 || way < 0 || his < 0) KF.name = NULL;
+    }
+}
+/* It is about to strike an ordinary blow: 1 = not that one, something else follows (kf_begin). */
+static int kf_wants(u32 ref) {
+    if (KM.plays || KF.ref != ref || !KF.name || !KF.clip) return 0;
+    if (KF.asked <= 0.f) KF.asked = 0.1f;
+    return 1;
+}
+static int kf_begin(void) {
+    KmCase k;
+    const int i = cb_cap(KF.ref);
+    const OskCombatant *c = KF.ref ? osk_combatant_get(KF.ref) : NULL;
+    f32 q[3], turn, place[3], yaw;
+    if (!KF.name || !KF.clip || i < 0 || !c || !kf_free() || !kf_case((u32)i, &k) || memcmp(&k, &KF.as, sizeof k) || !osk_actors_position(KF.ref, q, &turn)) return 0;
+    if (osk_body_clip_duration(KF.clip) <= 0.f || osk_body_clip_duration(KF.strikes) <= 0.f || osk_actors_clip_ready(KF.ref, KF.clip_v, NULL) <= 0) { KF.clip = 0; return 0; }
+    const f32 *p = A.player.pos, dx = p[0] - q[0], dy = p[1] - q[1], dist = sqrtf(dx * dx + dy * dy);
+    if (fabsf(q[2] - p[2]) > KM_HEIGHT || dist > c->reach + CB.caps[i].radius + 60.f || !kf_would_kill(c)) return 0;
+    osk_body_clip_root(KF.clip, 0.f, place, &yaw);
+    const f32 h = atan2f(dx, dy) - atan2f(place[0], place[1]);
+    f32 x, y;
+    km_turn(h, place[0], place[1], &x, &y);
+    const f32 to[3] = {q[0] + x, q[1] + y, q[2]};
+    if (!cb_sees(q, to) || !cb_sees(p, to) || fabsf(sit_floor(to, 60.f, q[2] - 1000.f) - q[2]) > KM_HEIGHT) return 0;
+    km_drop();
+    KM.by = 1, KM.ref = KF.ref, KM.as = KF.as, KM.name = KF.name, KM.clip_v = KF.clip_v, KM.clip = KF.clip, KM.strikes = KF.strikes;
+    memset(&KF, 0, sizeof KF);
+    KM.plays = 1, KM.t = 0.f, KM.h = h, KM.len = osk_body_clip_duration(KM.strikes), KM.kind = KM_PERSON;
+    memcpy(KM.at, q, sizeof KM.at), memcpy(KM.from, p, sizeof KM.from), KM.turned = A.player.heading;
+    f32 room[4];
+    static const f32 way[4] = {1.5707963f, -1.5707963f, 0.f, 3.1415927f};
+    for (int n = 0; n < 4; n++) room[n] = km_room(q, h + way[n]);
+    KM.path = (u8)(s_km_test.path >= 0 ? s_km_test.path : (int)km_path(KM_PERSON, room[0], room[1], room[2], room[3]));
+    KM.own_eyes = A.camera.mode == OSK_CAMERA_FIRST;
+    if (KM.own_eyes) A.camera.mode = OSK_CAMERA_THIRD, A.camera.distance = 20.f;
+    CB.pc.action = OSK_BODY_ACT_NONE, CB.pc.action_t = 0.f, CB.pc.driven = 0;
+    CB.pc.attack_held = CB.pc.offhand_held = CB.pc.attack_queued = 0, CB.pc.def.blocking = 0;
+    CB.pc.spared = 1;
+    km_tell(0);
+    OSK_LOGI("combat: %08x finishes the player: %s, camera %u", (unsigned)KM.ref, KM.name, KM.path);
+    return 1;
+}
+static void kf_kill(void) { /* its blow lands, by the same way as every other */
+    OskCombatant *c = osk_combatant_get(KM.ref);
+    KM.dead = 1;
+    CB.pc.spared = 0;
+    CB.pc.av.cur[OSK_AV_HEALTH] = fminf(CB.pc.av.cur[OSK_AV_HEALTH], 0.1f);
+    CB.by_arrow = 0;
+    if (c) cb_npc_strikes_player(c, KM.at);
+    if (!CB.pc.dead) osk_pcombat_kill(&CB.pc);
+    memset(DC.blow, 0, sizeof DC.blow), memset(DC.vel, 0, sizeof DC.vel); /* (he sinks down where he is) */
+}
+static void kf_my_event(void *user, const OskAnimEvent *ev, const char *e) {
+    if (!e) return;
+    e += !strncmp(e, "2_", 2) ? 2 : !strncmp(e, "NPC", 3) ? 3 : 0;
+    if (!strcmp(e, "KillActor")) { if (!KM.dead) kf_kill(); }
+    else if (strcmp(e, "DeathEmote") && strcmp(e, "Decapitate")) cb_player_event(user, ev, e);
+}
+static void kf_his_event(void *user, const OskAnimEvent *ev, const char *e) {
+    (void)user, (void)ev;
+    f32 p[3];
+    if (!e || !osk_actors_position(KM.ref, p, NULL)) return;
+    e += !strncmp(e, "NPC", 3) ? 3 : !strncmp(e, "2_", 2) ? 2 : 0;
+    if (!strcmp(e, "HitFrame")) {
+        KM.hit = 1;
+        fxe_blow(A.player.pos, 128.f, 24.f, p, 0x14u, KM.ref);
+        osk_actors_weapon_blood(KM.ref);
+    } else cb_actor_event(NULL, KM.ref, e, p);
+}
+static void kf_frame(f32 dt) {
+    const OskCombatant *c = osk_combatant_get(KM.ref);
+    const f32 t0 = KM.t;
+    f32 p[3], h;
+    if (!osk_actors_in_killmove(KM.ref) || !c || c->flags & OSK_CBT_F_DEAD) { km_end(); return; } /* (somebody else got it first) */
+    KM.t += dt;
+    km_tell(0);
+    osk_body_clip_events(KM.clip, t0, fminf(KM.t, KM.len), kf_my_event, NULL);
+    osk_actors_clip_events(KM.ref, KM.clip_v, t0, KM.t, kf_his_event, NULL);
+    if (KM.t >= KM.len && !KM.dead) kf_kill();
+    if (!KM.dead) {
+        const f32 u = fminf(1.f, KM.t * 5.f), s = u * u * (3.f - 2.f * u);
+        sit_at(KM.clip, KM.t, KM.at, KM.h, p, &h);
+        p[2] = sit_floor(p, 60.f, KM.at[2]);
+        for (int i = 0; i < 3; i++) p[i] = KM.from[i] + (p[i] - KM.from[i]) * s;
+        sit_place(p, KM.turned + remainderf(h - KM.turned, 6.2831853f) * s);
+    }
+    if (KM.t >= KM.len) km_end();
+}
 static void km_body(OskBodyFrame *bf) {
-    if (!KM.plays) return;
+    if (!KM.plays || (KM.by && KM.dead)) return; /* (limp) */
     bf->clip = KM.clip, bf->clip_t = KM.t;
     bf->clip_w = fmaxf(0.f, fminf(1.f, fminf(KM.t * 8.f + 0.1f, (KM.len - KM.t) * 5.f)));
 }
@@ -423,7 +623,8 @@ static int shot_aim(const char *cam, f32 t, const f32 me[3], const f32 to[3], f3
     if (fov[0] > 0.05f) A.camera.fov_mult = 2.f * atanf(fov[0] / 0.75f) / A.settings.fov_4_3;
     return 1;
 }
-/* After the camera's own update: the shot. dt: the world's. */
+/* After the camera's own update: the shot. dt: real seconds: the shots' times and the cameras' own movement are not slowed (TESV.exe 0x7a77e0 divides
+ * the frame's time by the time multiplier 0x12c2410). */
 static void km_camera(f32 dt) {
     if (!KM.plays) return;
     const KmPath *path = &kKmPath[KM.path];
@@ -435,6 +636,17 @@ static void km_camera(f32 dt) {
     const KmShot *s = &path->s[KM.shot];
     f32 b[12], me[3], to[3], x, y;
     const f32 k = A.player.height_scale > 0.f ? A.player.height_scale : 1.f, h = A.player.heading;
+    if (KM.by) { /* it stands by the one who strikes, whoever that is */
+        f32 at[3], turn;
+        if (!osk_body_clip_bone(KM.strikes, kKmKind[KM_PERSON].torso, KM.t, b)) return;
+        sit_at(KM.strikes, KM.t, KM.at, KM.h, at, &turn);
+        km_turn(turn, b[3], b[7], &x, &y);
+        me[0] = at[0] + x, me[1] = at[1] + y, me[2] = at[2] + b[11];
+        memcpy(to, me, sizeof to);
+        if (!s->own) osk_body_bone_pos(kKmKind[KM_PERSON].torso, to);
+        shot_aim(kKmCam[s->cam], s->restarts ? KM.shot_t : KM.path_t, me, to, turn);
+        return;
+    }
     if (!osk_body_clip_bone(KM.clip, kKmKind[KM_PERSON].torso, KM.t, b)) return;
     km_turn(h, b[3] * k, b[7] * k, &x, &y);
     me[0] = A.player.pos[0] + x, me[1] = A.player.pos[1] + y, me[2] = A.player.pos[2] + b[11] * k;
@@ -445,13 +657,8 @@ static void km_camera(f32 dt) {
 
 /* ---- the player's death, as the game shows it (camera paths under PlayerDeath: cameras/playerdeathcam01 .. 03): the view leaves
  * his eyes at once for a place by him (which has a slow way of its own and does not go with him) and looks at the body going down, limp from the first moment; the
- * first 2.5 seconds at half speed. It lasts until the last save is loaded. */
+ * first 2.5 seconds at half speed. It lasts until the last save is loaded: 5 seconds of the slowed time, 6.25 in all. */
 #define DC_SLOW_S 2.5f
-static struct {
-    u8 on, own_eyes, limp, cam, seen;
-    f32 t, at[3], h;       /* game seconds; where his chest was, and which way he looked */
-    f32 blow_at[3], blow[3], vel[3]; /* the blow that did it */
-} DC;
 static int dc_active(void) { return DC.on; }
 static void dc_struck(const f32 from[3], f32 damage, int ranged, int power) { /* the push of what has just killed him */
     f32 d[3] = {A.player.pos[0] - from[0], A.player.pos[1] - from[1], 0.f};
@@ -484,7 +691,7 @@ static void dc_watch(void) { /* once his health is known */
     DC.h = A.player.heading;
     room[0] = km_room(A.player.pos, DC.h), room[1] = km_room(A.player.pos, DC.h + 3.1415927f);
     DC.cam = app_prng_next() % 100u <= 15u ? 3u : room[0] > 250.f ? 1u : room[1] > 250.f ? 2u : 3u;
-    DC.on = 1, DC.t = 0.f, DC.own_eyes = A.camera.mode == OSK_CAMERA_FIRST;
+    DC.on = 1, DC.t = 0.f, DC.own_eyes = KM.plays ? KM.own_eyes : A.camera.mode == OSK_CAMERA_FIRST;
     OSK_LOGI("combat: the player dies: camera %u, room %.0f %.0f", DC.cam, (double)room[0], (double)room[1]);
 }
 /* Before the body is posed: it stands as it stood for one frame more, and falls from there. dt: the world's. */
@@ -508,6 +715,7 @@ static void dc_camera(f32 dt) {
     static const char *const cam[3] = {"playerdeathcam01", "playerdeathcam02", "playerdeathcam03"};
     f32 to[3], b[12];
     A.camera.mode = OSK_CAMERA_THIRD;
+    if (KM.plays) return; /* (the finishing move's first) */
     DC.t += dt;
     memcpy(to, DC.at, sizeof to);
     if (beast_shown() ? osk_actors_node_xform(beast_ref(), osk_anim_name_hash(kKmKind[KM_PERSON].torso), b) : 0) to[0] = b[3], to[1] = b[7], to[2] = b[11];
@@ -515,7 +723,7 @@ static void dc_camera(f32 dt) {
     shot_aim(cam[DC.cam - 1u], DC.t, DC.at, to, DC.h);
 }
 static int shot_active(void) { return KM.plays || DC.on; }
-static f32 shot_time(void) { return DC.on ? DC.t < DC_SLOW_S ? 0.5f : 1.f : km_time(); }
+static f32 shot_time(void) { return DC.on && !KM.plays ? DC.t < DC_SLOW_S ? 0.5f : 1.f : km_time(); }
 static void km_camera_back(void) { /* before the next frame's look: the player's own angles again */
     if (s_shot_look.on) A.camera.yaw = s_shot_look.yaw, A.camera.pitch = s_shot_look.pitch, A.camera.roll = 0.f, s_shot_look.on = 0;
 }
