@@ -17,7 +17,7 @@ extern "C" {
 #define OSK_HUD_MAX_RECTS 96
 #define OSK_HUD_MAX_TEXTS 24
 #define OSK_HUD_MAX_MARKERS 16
-#define OSK_HUD_TEXT_LEN 64
+#define OSK_HUD_TEXT_LEN 128 /* bytes: a Cyrillic letter takes two */
 #define OSK_HUD_GLYPH_W 12  /* osk_gfx_debug_text: 6x8 cells at 2x */
 #define OSK_HUD_GLYPH_H 16
 #define OSK_HUD_MAX_QUADS 1024 /* T-HUD baked art: sprites + Skyrim-font glyphs (+ 2 shadow copies of subtitle glyphs) */

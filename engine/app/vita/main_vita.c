@@ -2278,7 +2278,7 @@ int main(void) {
             osk_ui_open_container(loot.ref, loot.base, loot.kind, (int)loot.owned, loot.name, loot.auto_close_s))
             osk_app_pause(1);
         u32 furn, who, npc;
-        char name[48];
+        char name[OSK_NAME_LEN];
         const int am = osk_ui_active() ? 0 : osk_app_take_actor_menu(&who, &npc, name); /* a script's: after the box that is up */
         if (am && osk_app_mq_state() == 1) OSK_LOGI("mq: no menu %d with %08x", am, (unsigned)who); /* the run neither buys nor trains */
         else if (am && actor_menu(am, who, npc, name)) osk_app_pause(1);

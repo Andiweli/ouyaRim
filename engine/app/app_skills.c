@@ -19,12 +19,12 @@ static struct {
     OskPlayerSkills s;
     u32 default_race;
     AppSkillsNotifyFn notify;
-    char names[OSK_SKILL_COUNT][24];
+    char names[OSK_SKILL_COUNT][64];
     f32 sneak_rate;
     OskSkillUsage usage;     /* T-QUEST6: skill-use action GMSTs */
     OskSpeechGmst speech;
     OskRecLookup race;   /* RACE rows (resident; kept open so a race change never opens a table mid-game) */
-    char fmt_pre[24], fmt_mid[24], fmt_post[24]; /* sSkillIncreased split at %s / %i */
+    char fmt_pre[64], fmt_mid[64], fmt_post[64]; /* sSkillIncreased split at %s / %i */
 } SK;
 
 static void race_boosts(u32 race, u8 out[OSK_SKILL_COUNT]) {
@@ -51,7 +51,7 @@ static void split_fmt(const char *f) {
 
 static void on_event(void *user, const OskSkillEvent *e) {
     (void)user;
-    char text[96];
+    char text[192];
     snprintf(text, sizeof text, "%s%s%s%u%s", SK.fmt_pre, app_skills_name(e->skill), SK.fmt_mid, (unsigned)e->skill_level,
              SK.fmt_post);
     OSK_LOGI("skills: %s (level %u%s, meter %.2f -> %.2f)", text, (unsigned)(e->char_level + (e->leveled ? 1u : 0u)),

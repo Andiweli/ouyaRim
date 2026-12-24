@@ -19,6 +19,7 @@
 #include <sys/stat.h>
 
 #include <osk/soundscape.h>
+#include <osk/utf8.h>
 #include "audio/audio.h"
 #include "audio/room.h"
 #include "audio/soundscape.h"
@@ -982,6 +983,29 @@ static void test_menu_formulas(void) {
     CHECK(ui_enchant_strike_cost(0.f, 50.f) == 0.f);
 }
 
+/* Names in other alphabets: kept by the filter, never cut inside a letter. */
+static void test_other_alphabets(void) {
+    char s[32], cut[8];
+    osk_ui_sanitize(s, sizeof s, "Меч, щит\n");
+    CHECK(!strcmp(s, "Меч. щит "));
+    osk_ui_sanitize(cut, sizeof cut, "Железо"); /* 7 bytes of room: three letters and a half */
+    CHECK(!strcmp(cut, "Жел"));
+    snprintf(cut, sizeof cut, "%s", "ab\xE2\x80\x99"), cut[4] = 0;
+    osk_utf8_trim(cut);
+    CHECK(!strcmp(cut, "ab"));
+    snprintf(cut, sizeof cut, "%s", "Щит"), osk_utf8_trim(cut);
+    CHECK(!strcmp(cut, "Щит"));
+    cut[0] = 0, osk_utf8_trim(cut);
+    CHECK(!cut[0]);
+    OskMadeItem m;
+    OskItemInfo it;
+    memset(&m, 0, sizeof m);
+    m.base = 0x12EB7, m.quality = 6;
+    for (u32 i = 0; i + 2u < sizeof m.name; i += 2) memcpy(m.name + i, "Щ", 2);
+    osk_item_preview(&m, &it); /* longer than the saved name's 44 bytes, whole letters */
+    CHECK(strstr(it.name, "Щ (") != NULL && it.name[strlen(it.name) - 1] == ')');
+}
+
 static void test_racemenu_chargen_ime(void) {
     CHECK(osk_cg_vampire_race_form(0x13746u) == 0x88794u); /* Nord <-> NordVampire */
     CHECK(osk_cg_base_race_form(0x88794u) == 0x13746u);
@@ -1428,6 +1452,7 @@ int main(void) {
     test_menu_formulas();
     test_status_line();
     test_over_world();
+    test_other_alphabets();
     printf("-> test_racemenu_chargen_ime\n");
     test_racemenu_chargen_ime();
     printf("-> test_swf_vector_and_morph\n");

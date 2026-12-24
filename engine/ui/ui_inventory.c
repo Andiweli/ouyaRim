@@ -44,7 +44,7 @@ static struct {
     /* container screen */
     u32 ref, base, kind;
     int owned;
-    char name[48], title[48];
+    char name[OSK_NAME_LEN], title[OSK_NAME_LEN];
     OskInventory *cont;
     List cl, pl;         /* container column, player column */
     int col;             /* 0 container, 1 player */
@@ -52,7 +52,7 @@ static struct {
     int auto_on;
     OskUiBarter barter;
     OskUiGift gift;
-    char gift_name[48];
+    char gift_name[OSK_NAME_LEN];
     /* QuantityMenu pending action context */
     struct {
         int kind; /* 1 drop, 2 take, 3 store, 4 gift */
@@ -269,7 +269,7 @@ static void poison_ask(u32 poison) {
         osk_ui_box(no, ok, 1, NULL, NULL);
         return;
     }
-    char text[160];
+    char text[320];
     snprintf(text, sizeof text, "%s%s?", ui_text("sPoisonConfirmMessage", "Do you want to poison the "), it.name);
     osk_ui_box(text, yes_no, 2, poison_answer, (void *)(uintptr_t)poison);
 }

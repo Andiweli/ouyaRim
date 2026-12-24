@@ -16,6 +16,7 @@
 
 #include <osk/map.h>
 #include <osk/types.h>
+#include <osk/utf8.h>
 
 #include "platform/input.h"
 #include "save/save.h"
@@ -162,12 +163,12 @@ int osk_ui_talk_speech_check(f32 speech_skill, int difficulty_tier, int has_amul
 /* What the local map can show. */
 typedef struct OskUiLocalMap {
     f32 area[4]; /* x0 y0 x1 y1: what is loaded */
-    char name[64];
+    char name[OSK_NAME_LEN];
     u32 cleared; /* the dungeon it is was cleared once */
     u32 door_count;
     struct {
         f32 pos[3];
-        char name[48];
+        char name[OSK_NAME_LEN];
     } doors[32];
 } OskUiLocalMap;
 
@@ -347,12 +348,12 @@ typedef struct OskUiJournalQuest {
     u32 form;
     u8 completed;
     u8 objective_count;
-    char name[48];
+    char name[OSK_NAME_LEN];
 } OskUiJournalQuest;
 typedef struct OskUiJournalObjective {
     u32 index;
     u8 state;          /* OSK_QOBJ_* bits */
-    char text[96];
+    char text[256];
 } OskUiJournalObjective;
 u32 osk_ui_journal_build(struct OskQuestSys *qs, OskUiJournalQuest *out, u32 cap);
 u32 osk_ui_journal_objectives(struct OskQuestSys *qs, u32 quest, OskUiJournalObjective *out, u32 cap);

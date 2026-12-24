@@ -32,6 +32,7 @@
 #include "combat/combat.h"
 #include <osk/records_ext.h>
 #include <osk/records_magic.h>
+#include <osk/utf8.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -190,7 +191,7 @@ struct OskMagicHazardDef;
 
 typedef struct OskMagicSpell {
     u32 form_id;
-    char name[32];
+    char name[OSK_NAME_LEN];
     u8 type, cast_type, delivery, fx;
     u32 equip;               /* ETYP form (OSK_EQUP_*) */
     u32 flags;
@@ -248,7 +249,7 @@ typedef struct OskMagicHazardDef {
 #define OSK_MAGIC_FOOT 22.f /* fMagicUnitsPerFoot: an effect's area is in feet */
 typedef struct OskMagicShout {
     u32 form_id;
-    char name[32];
+    char name[OSK_NAME_LEN];
     char words[3][16];
     f32 recovery[3];
     OskMagicSpell spells[3];

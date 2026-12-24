@@ -26,6 +26,7 @@
 #include <osk/actor_values.h>
 #include <osk/actors.h>
 #include <osk/types.h>
+#include <osk/utf8.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -87,7 +88,7 @@ typedef struct OskItemInfo {
     u8 effect_count;
     u8 playable;         /* 0 for non-playable armour addons / skins (never shown) */
     u32 flags;           /* ALCH ENIT flags, BOOK DATA flags, AMMO flags */
-    char name[44];
+    char name[OSK_NAME_LEN];
     f32 weight;
     s32 value;
     f32 damage;          /* WEAP DATA damage, AMMO damage */

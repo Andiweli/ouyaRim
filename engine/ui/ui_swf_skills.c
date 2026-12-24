@@ -224,7 +224,7 @@ static void card(void) {
     const OskPlayerSkills *s = W.ctx->skills;
     const f32 base = s ? osk_skills_base(s, k) : 15.f;
     const int level = (int)floorf(s ? osk_skills_value(s, k) : 15.f);
-    char desc[600] = "", name[128] = "", req[200] = "", skill[200], sname[64];
+    char desc[1200] = "", name[OSK_NAME_LEN] = "", req[200] = "", skill[200], sname[64];
     swfm_skill_name(k, sname, sizeof sname);
     const Node *n = selected();
     snprintf(skill, sizeof skill, "%s", sname);
@@ -245,15 +245,15 @@ static void card(void) {
         snprintf(skill, sizeof skill, "%s <font face='$EverywhereBoldFont' size='24' color='#FFFFFF'>%d</font>", sname, level);
         if (!maxed) {
             if (need > 0.f && base < need) {
-                snprintf(req, sizeof req, "Requires <font face='$EverywhereBoldFont' size='24' color='#FF4444'>%.0f</font>", (double)need);
+                snprintf(req, sizeof req, "%s <font face='$EverywhereBoldFont' size='24' color='#FF4444'>%.0f</font>", ui_say("Requires"), (double)need);
             } else if (need_perk) {
                 OskRecPerk pp;
                 char pn[96] = "";
                 if (ui_row("PERK", need_perk, &pp, sizeof pp)) ui_stru(pp.name, pn, sizeof pn);
-                if (pn[0]) snprintf(req, sizeof req, "Requires <font face='$EverywhereBoldFont' size='22' color='#FF4444'>%s</font>", pn);
-                else if (need > 0.f) snprintf(req, sizeof req, "Requires <font face='$EverywhereBoldFont' size='24' color='#FFFFFF'>%.0f</font>", (double)need);
+                if (pn[0]) snprintf(req, sizeof req, "%s <font face='$EverywhereBoldFont' size='22' color='#FF4444'>%s</font>", ui_say("Requires"), pn);
+                else if (need > 0.f) snprintf(req, sizeof req, "%s <font face='$EverywhereBoldFont' size='24' color='#FFFFFF'>%.0f</font>", ui_say("Requires"), (double)need);
             } else if (need > 0.f) {
-                snprintf(req, sizeof req, "Requires <font face='$EverywhereBoldFont' size='24' color='#FFFFFF'>%.0f</font>", (double)need);
+                snprintf(req, sizeof req, "%s <font face='$EverywhereBoldFont' size='24' color='#FFFFFF'>%.0f</font>", ui_say("Requires"), (double)need);
             }
         }
     } else {

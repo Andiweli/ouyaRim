@@ -3,6 +3,10 @@
 #include <osk/types.h>
 #include <stddef.h>
 
+/* Room in bytes (a Cyrillic letter takes two). */
+#define OSK_NAME_LEN 128   /* a name of the game: Russian ones take up to 112 */
+#define OSK_PROMPT_LEN 192 /* a verb, a name and a state */
+
 /* The next letter of `*s` (not at its end) and one step on. A byte that is no UTF-8 stands for itself (Latin-1, as data from before 1.1 had);
  * a letter cut off at the end of a buffer is U+FFFD, which no font has. */
 static inline u32 osk_utf8_next(const char **s) {
@@ -25,6 +29,13 @@ static inline u32 osk_utf8_put(char *d, u32 c) {
     if (c < 0x800u) return d[0] = (char)(0xC0u | c >> 6), d[1] = (char)(0x80u | (c & 63u)), 2u;
     if (c < 0x10000u) return d[0] = (char)(0xE0u | c >> 12), d[1] = (char)(0x80u | (c >> 6 & 63u)), d[2] = (char)(0x80u | (c & 63u)), 3u;
     return d[0] = (char)(0xF0u | c >> 18), d[1] = (char)(0x80u | (c >> 12 & 63u)), d[2] = (char)(0x80u | (c >> 6 & 63u)), d[3] = (char)(0x80u | (c & 63u)), 4u;
+}
+/* Takes off a letter cut in the middle at the end of `s`, as snprintf leaves it when the buffer is too small. */
+static inline void osk_utf8_trim(char *s) {
+    for (const char *p = s; *p;) {
+        char *at = s + (p - s);
+        if (osk_utf8_next(&p) == 0xFFFDu && !*p) *at = 0;
+    }
 }
 /* The capital of a letter of the languages Skyrim came in. */
 static inline u32 osk_letter_upper(u32 c) {

@@ -49,13 +49,13 @@ static struct {
     f32 settle;
     u32 textless;                       /* T-QUEST8: build_choices: the first topic left out for having no player line */
     OskDialogueView view;
-    char name[64];
-    char choice_text[OSK_DIALOGUE_MAX_CHOICES][96];
+    char name[OSK_NAME_LEN];
+    char choice_text[OSK_DIALOGUE_MAX_CHOICES][256];
     u32 choice_info[OSK_DIALOGUE_MAX_CHOICES]; /* INFO picked when the choice was listed (fallback if re-pick fails) */
     char line_text[512];                /* the response with its text tags filled in (<Alias=...>, <Global=...>) */
     /* scene subtitle */
-    char sub_speaker[64];
-    char sub_text[256];
+    char sub_speaker[OSK_NAME_LEN];
+    char sub_text[512];
     f32 sub_left;
     struct { u32 speaker; f32 seconds; } said[8]; /* T-CHARS3: scene lines spoken since the last drain (head tracking) */
     u32 said_n;
@@ -782,7 +782,7 @@ static void subst(u32 info, u32 speaker, const char *text, char *out, u32 cap) {
     static const char tag[] = "<CrimeGold>";
     char *at = D.cfg.crime_gold && cap ? strstr(out, tag) : NULL;
     if (!at) return;
-    char rest[256], num[16];
+    char rest[512], num[16];
     snprintf(rest, sizeof rest, "%s", at + sizeof tag - 1u);
     snprintf(num, sizeof num, "%d", (int)D.cfg.crime_gold(D.cfg.user, speaker));
     snprintf(at, cap - (u32)(at - out), "%s%s", num, rest);

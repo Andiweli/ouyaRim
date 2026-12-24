@@ -31,11 +31,11 @@ static f32 ranks(const u32 *perk, u32 n, f32 each) { /* each of them adds this m
 static struct {
     u32 pick[PICKS], n;      /* ingredients in the pot */
     u32 fx[MAX_FX], nfx;     /* the effects with a category: number i + 1 */
-    char name[MAX_FX][40];
+    char name[MAX_FX][OSK_NAME_LEN];
 } A;
 
 static u32 fx_number(u32 mgef) {
-    char name[40];
+    char name[OSK_NAME_LEN];
     names_of(mgef, name, sizeof name);
     for (u32 i = 0; i < A.nfx; i++)
         if (!strcmp(A.name[i], name)) return i + 1;
@@ -67,7 +67,7 @@ static void alchemy_categories(void) {
     SwfVal a[3 * (MAX_FX + 1)];
     int n = 0;
     for (u32 i = 0; i <= A.nfx; i++) {
-        char up[64];
+        char up[OSK_NAME_LEN];
         osk_utf8_upper(up, sizeof up, i ? A.name[i - 1] : ui_say("INGREDIENTS"));
         a[n++] = swfm_str(up);
         a[n++] = swf_num(i ? i : ALL_INGREDIENTS);
@@ -169,7 +169,7 @@ static int brew(OskMadeItem *m, int *known) {
         n = kept;
         if (!n) return 0;
     }
-    char name[40];
+    char name[OSK_NAME_LEN];
     names_of(out[0].mgef, name, sizeof name);
     memset(m, 0, sizeof *m);
     m->kind = bad ? OSK_ITEM_POISON : OSK_ITEM_POTION;
@@ -180,7 +180,8 @@ static int brew(OskMadeItem *m, int *known) {
         m->fx[i].duration = out[i].dur;
     }
     m->value = value > 1.f ? osk_s32_of(value) : 1;
-    snprintf(m->name, sizeof m->name, "%s%.30s", ui_say(bad ? "Poison of " : "Potion of "), name);
+    snprintf(m->name, sizeof m->name, "%s%s", ui_say(bad ? "Poison of " : "Potion of "), name);
+    osk_utf8_trim(m->name);
     return 1;
 }
 static u32 bottle(const OskMadeItem *m) { /* the game's own potion with that effect, for its looks */
@@ -255,7 +256,7 @@ static void alchemy_craft(void) {
     if (A.n < 2) return;
     const int makes = brew(&m, &known);
     u32 form = 0;
-    char found[900], fx[40];
+    char found[900], fx[OSK_NAME_LEN];
     u32 f = (u32)snprintf(found, sizeof found, "<font color='#999999'>Created %s\n\nDiscovered effects:", makes ? m.name : "");
     const u32 none = f;
     if (makes) {
@@ -376,7 +377,7 @@ static void enchant_rows(void) {
             const u8 slv = osk_inv_soulgem_soul_level(s->form);
             OskItemInfo it;
             osk_items_get(s->form, &it);
-            snprintf(r->name, sizeof r->name, "%.40s (%s)", it.name, ui_say(k_soul[slv < 6 ? slv : 5]));
+            snprintf(r->name, sizeof r->name, "%s (%s)", it.name, ui_say(k_soul[slv < 6 ? slv : 5]));
         }
         state(r);
     }
@@ -544,7 +545,7 @@ static void enchant_show(const CraftRow *r) {
     OskItemInfo it;
     static const CraftRow none = {.what = ENCH};
     static const char *const part[] = {"Item", "Enchantment", "Soul Gem"};
-    char names[3][64];
+    char names[3][OSK_NAME_LEN];
     CraftPart p[3];
     craft_can(all);
     for (u32 i = 0; i < 3; i++) {
@@ -575,7 +576,7 @@ static void enchant_show(const CraftRow *r) {
         return;
     }
     SwfVal o = swf_object(W.p);
-    char fx[400] = "", name[64] = "";
+    char fx[400] = "", name[OSK_NAME_LEN] = "";
     UiEffect e[OSK_ITEM_EFFECTS];
     OskItemEffect f[OSK_ITEM_EFFECTS];
     u32 n = 0;
@@ -621,7 +622,7 @@ static void enchant_show(const CraftRow *r) {
 static u32 s_take;
 static void take(void *user, int button) {
     (void)user, (void)button;
-    char t[128], name[64];
+    char t[128], name[OSK_NAME_LEN];
     const u32 ench = ui_item_ench(s_take), base = base_of(ench);
     OskRecEnch e;
     if (!base || osk_inv_count(osk_inv_player(), s_take) < 1 || !ui_row("ENCH", base, &e, sizeof e)) return;
@@ -735,7 +736,7 @@ static void staff_show(const CraftRow *r) {
     const int all = ST.pick[STAFF_ITEM] && ST.pick[STAFF_SPELL] && ST.pick[STAFF_GEM];
     craft_can(all);
     static const char *const labels[3] = {"Unenchanted Staff", "Spell", "Soul Gem / Heart Stone"};
-    char names[3][64];
+    char names[3][OSK_NAME_LEN];
     CraftPart p[3];
     for (int i = 0; i < 3; i++) {
         snprintf(names[i], sizeof names[i], "%s", labels[i]);
@@ -779,9 +780,10 @@ static void staff_do_craft(void *user, int button) {
     m.charge_cost = 40.0f;
     m.value = it.value + (s32)(charge * 0.25f);
     OskRecUnam sn;
-    char spname[40] = "Magic";
+    char spname[OSK_NAME_LEN] = "Magic";
     if (ui_row("UNAM", ST.pick[STAFF_SPELL], &sn, sizeof sn)) ui_stru(sn.name, spname, sizeof spname);
-    snprintf(m.name, sizeof m.name, "Staff of %.32s", spname);
+    snprintf(m.name, sizeof m.name, "Staff of %s", spname);
+    osk_utf8_trim(m.name);
     const u32 form = osk_items_make(&m);
     if (!form) return;
     OskInventory *inv = osk_inv_player();

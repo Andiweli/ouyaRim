@@ -4,6 +4,7 @@
 #include "inventory/inv_internal.h"
 #include "core/say.h"
 
+#include <osk/utf8.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -309,7 +310,7 @@ int osk_inv_remake(OskInventory *inv, u32 idx, u32 form, u32 drop) {
 static void apply_extra(const OskInvStack *s, OskItemInfo *it) {
     OskItemExtra x;
     const u32 has = osk_inv_stack_extra(s, &x);
-    if (has & OSK_XD_NAME) memcpy(it->name, x.name, sizeof it->name);
+    if (has & OSK_XD_NAME) snprintf(it->name, sizeof it->name, "%s", x.name), osk_utf8_trim(it->name);
     if (has & OSK_XD_HEALTH) {
         OskMadeItem m;
         memset(&m, 0, sizeof m);
@@ -1444,7 +1445,9 @@ int osk_inv_soul_trap_capture(u32 soul_level, int is_black, u32 *out_gem_form) {
         m.kind = OSK_ITEM_SOULGEM;
         m.quality = (u8)soul_level;
         m.value = it.value + (s32)(soul_level * 25u);
-        snprintf(m.name, sizeof m.name, "%.28s (%s)", it.name, osk_say(kSName[soul_level]));
+        it.name[28] = 0, osk_utf8_trim(it.name);
+        snprintf(m.name, sizeof m.name, "%s (%s)", it.name, osk_say(kSName[soul_level]));
+        osk_utf8_trim(m.name);
         filled = osk_items_make(&m);
         if (!filled) return 0;
     }
