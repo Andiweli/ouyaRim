@@ -71,7 +71,18 @@ static f32 pace(OskInput in, int first, int frames) {
     return way / ((f32)frames * IG_DT);
 }
 
+static void look_along(f32 yaw) {
+    ig_aim({M().pos[0] + 2000.f * std::sin(yaw), M().pos[1] + 2000.f * std::cos(yaw), M().pos[2] + 145.f}, 25);
+}
 static void gaits(u32 horse) {
+    const f32 h = M().heading;
+    for (int k = 0; k < 8; k++) { // (a way with nothing in it: beside a stall or a rock it runs against that)
+        look_along(h + (f32)k * 0.785f);
+        if (pace(stick(1.f), 45, 75) < 420.f) continue;
+        look_along(h + (f32)k * 0.785f + (f32)M_PI); // back the way it came
+        break;
+    }
+    ig_idle(60);
     const f32 hp = osk_app_combat_info()->av[OSK_AV_STAMINA], st = M().stamina;
     const f32 walk = pace(stick(0.45f), 45, 30);
     ig_idle(45);
@@ -182,6 +193,7 @@ static void water() {
     ig_idle(60);
     const u32 horse = put(0x00068D03u, 260.f, 0.f, 0.f);
     IG_CHECK(get_on(horse), "on a horse at the lake");
+    look_along(3.49f); // (into it, from whatever side he got up)
     const bool swims = ig_until(30 * 12, [] { return M().swimming != 0; }, stick(1.f));
     IG_CHECK(swims, "it swims");
     const f32 v = pace(stick(1.f), 45, 30);
