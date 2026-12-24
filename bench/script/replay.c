@@ -2444,6 +2444,8 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
             const char *cause = osk_setter_cause(set[j]);
             u32 how = !strcmp(cause, "trigger") ? 1 : !strcmp(cause, "activate") || !strcmp(cause, "script function") ? 2 :
                       !strcmp(cause, "item") ? 3 : !strcmp(cause, "location") ? 4 : !strcmp(cause, "death") ? 5 : 0;
+            if (!how && ahead <= 1 && !strcmp(osk_setters_name(set[j]->func), "onhit") && set[j]->form_kind == OSK_SCR_BK_QUST && set[j]->alias)
+                how = 8; /* the first blow sets it (the Ritual Master, MS06Start 85) */
             if (how == 2 && !strcmp(osk_setters_name(set[j]->func), "testfortrigger")) how = 0; /* (the events that call it are listed beside it) */
             if (!how && !strcmp(cause, "animation") && set[j]->form_kind == OSK_SCR_BK_REFR) how = 2; /* T-QUEST8: used, it waits for its animation (DA07) */
             if (!how && !strcmp(osk_setters_name(set[j]->func), "ondestructionstagechanged") && set[j]->form_kind != OSK_SCR_BK_OTHER)
@@ -2485,6 +2487,7 @@ static u32 replay_interact_pick(OskQuestSys *qs, u32 q, s32 st) {
             else if ((set[j]->form_kind == OSK_SCR_BK_OTHER || set[j]->form_kind == OSK_SCR_BK_ACTI) && how <= 2) ref = bot_nearest_of(qs, set[j]->form); /* T-QUEST8: the script is on the base form (TG04's way out of the warehouse) */
             else if (set[j]->form_kind == OSK_SCR_BK_NPC_ && how == 5) ref = bot_nearest_of(qs, set[j]->form); /* OnDeath on the base (Grelod, DB01) */
             /* one of his own whose death the quest merely counts as well (the prisoners he is to free, CWMission04) is no way on */
+            if (how == 8 && ref && set[j]->alias && (!bot_is_actor(qs, ref) || osk_q_ref_dead(qs, ref) || osk_quest_actor_friend(qs, ref))) continue;
             if (how == 5 && ref && osk_quest_actor_friend(qs, ref) && !osk_quest_actor_hostile(qs, ref) && !bot_is_target(qs, q, ref)) continue;
             if (getenv("OSK_STALL_DEBUG"))
                 OSK_LOGI("STALL pick %s %d: %s ref %08x disabled %d act_ref %08x", osk_quest_edid(qs, q), (int)stage, cause, (unsigned)ref,
