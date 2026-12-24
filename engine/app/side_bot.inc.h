@@ -710,7 +710,8 @@ static int side_serves(OskQuestSys *qs, f32 dt) {
     static f32 t;
     if (!app_in_jail() || !s_jail.there || s_jail.escaping || DR.phase != OSK_APP_TRANSITION_NONE || osk_dialogue_active()) return t = 0.f, 0;
     const char *e = osk_quest_edid(qs, side_quest());
-    for (u32 i = 0; e && i < OSK_ARRAY_COUNT(out); i++) if (!strcmp(e, out[i])) return 0;
+    if (side_quest() != 0x18B4Bu || osk_quest_stage_done(qs, 0x210CDu, 10)) /* (MS01 ends in jail, by the guards' trap; before that he is there by the way) */
+        for (u32 i = 0; e && i < OSK_ARRAY_COUNT(out); i++) if (!strcmp(e, out[i])) return 0;
     if (SIDE.have && SIDE.g.how == OSK_SIDE_ARREST) return 0;
     if (side_quest() == 0x25231u && osk_quest_get_stage(qs, 0x25231u) < 20) return 0; /* (he came for a prisoner: Farkas' job in Cidhna Mine) */
     if ((t += dt) < 2.f) return 1;

@@ -283,6 +283,8 @@ void osk_script_stats(const OskScriptVM *vm, OskScriptStats *out);
 /* Runtime error histogram by kind (static strings). Returns the number of kinds written. */
 u32 osk_script_error_kinds(const OskScriptVM *vm, const char **what, u32 *count, u32 cap);
 /* Per-call trace hook (host tools): called for every script function entered. */
+/* OnUpdate / OnUpdateGameTime of a form (`event`), for the quest aliases it fills: the VM knows only the form's own scripts. */
+void osk_script_set_update_relay(OskScriptVM *vm, void (*fn)(void *user, u32 form, u32 event), void *user);
 void osk_script_set_trace(OskScriptVM *vm, void (*fn)(void *user, u32 class_name, u32 func_name, u32 depth), void *user);
 
 #ifdef __cplusplus

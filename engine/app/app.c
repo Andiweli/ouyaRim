@@ -6641,7 +6641,7 @@ static int cb_player_strikes(u32 i, OskHit h, int power) {
     const int forgives = cb_forgives(c);
     if (!forgives) cb_angers(c); /* attacked: fights back */
     /* Crime reporting: assaulting or murdering a non-hostile person in view of witnesses (skip during brawls). */
-    if (!was_hostile && !forgives && !osk_combat_brawl_with(&s_brawl, c->ref_id) &&
+    if (!was_hostile && !forgives && !c->brawls && !osk_combat_brawl_with(&s_brawl, c->ref_id) &&
         app_classify_kill(CB.cap_ref[i], CB.caps[i].id, CB.cap_dragon[i]) == OSK_STAT_KILL_PERSON) {
         const OskHold hold = app_current_hold();
         const OskCrimeKind ct = r.killed ? OSK_CRIME_MURDER : OSK_CRIME_ASSAULT;
@@ -7375,7 +7375,13 @@ static int bot_wants_claw(void) {
            osk_quest_get_stage(qs, 0x00039645u) < 40 && osk_inv_count(osk_inv_player(), 0x00039647u) == 0;
 }
 static u32 s_side_kill; /* the one a side quest wants dead (side_bot.inc.h) */
-static int bot_enemy(const OskCombatant *c, u32 ref) { return ((c->flags & OSK_CBT_F_HOSTILE) && !side_friend(ref)) || (ref && ref == s_side_kill) || (ref == 0x00039655u && bot_wants_claw()); }
+/* A brawl broken off (a guard's arrest) and not won yet: whom he fought stands there, and the quest goes on only when one of
+ * the two is down (or they are in different places). He strikes again, as a player does. */
+static int bot_brawl_on(const OskCombatant *c) {
+    const OskQuestSys *qs = osk_quest_app_sys();
+    return s_bot && c->brawls && qs && osk_quest_get_stage(qs, 0x47AE6u) == 10 && !osk_dialogue_active();
+}
+static int bot_enemy(const OskCombatant *c, u32 ref) { return bot_brawl_on(c) || ((c->flags & OSK_CBT_F_HOSTILE) && !side_friend(ref)) || (ref && ref == s_side_kill) || (ref == 0x00039655u && bot_wants_claw()); }
 /* The test player has someone to fight. */
 static int s_mq_line;
 static int s_bot_press; /* he runs on through a fight that has no end */

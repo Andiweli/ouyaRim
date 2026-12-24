@@ -1,7 +1,10 @@
 // Scenario 29: a fist fight with one who knows spells (Odvan in Cidhna Mine: Flames, Sparks, Oakflesh).
+//   - broken off half way, a blow takes it up again, and that is no crime
 //   - while it is a brawl he uses his fists, no spell
 //   - beaten he goes down, gets up and speaks to the player by himself, and lands no blow while they talk
 #include "ingame_harness.h"
+
+#include <cstring>
 
 namespace {
 constexpr u32 CIDHNA_MINE = 0x16203, ODVAN = 0x19913, BRAWL_EVENT = 0x47AE2, BRAWL = 0x47AE6;
@@ -21,6 +24,24 @@ void ig_brawl(const std::string &data) { // 29
     OskCombatant *c = nullptr;
     IG_CHECK(ig_until(900, [&] { c = osk_combatant_get(ODVAN); return stage() == 10 && c && c->brawls && c->flags & OSK_CBT_F_IN_COMBAT; }), "he comes at the player with his fists");
     if (!c) return;
+    /* broken off (a guard's arrest): the quest waits. Struck again he fights on, with his fists, and that is no crime. */
+    osk_quest_stop_combat(ig_qs(), ODVAN);
+    ig_idle(60);
+    IG_CHECK(!(osk_combatant_get(ODVAN)->flags & OSK_CBT_F_IN_COMBAT) && stage() == 10, "StopCombat breaks it off");
+    const OskCrimeSave law = ig_crime();
+    IG_CHECK(ig_until(900, [] {
+        OskActorState as;
+        if (!osk_actors_get_loaded(ODVAN, &as)) return false;
+        IgV3 at{as.pos[0], as.pos[1], as.pos[2]};
+        ig_walk_to(at, 70.f, 60);
+        at.z += 90.f;
+        for (int i = 0; i < 20; i++) { OskInput in{}; if (i % 10 < 3) in.buttons = OSK_BTN_R, in.pressed = i % 10 ? 0u : (u32)OSK_BTN_R; ig_step_at(at, in); }
+        return (osk_combatant_get(ODVAN)->flags & OSK_CBT_F_IN_COMBAT) != 0;
+    }), "a blow, and he fights on");
+    IG_CHECK((c = osk_combatant_get(ODVAN)) && c->brawls && stage() == 10, "still a brawl");
+    if (!c) return;
+    const OskCrimeSave law1 = ig_crime();
+    IG_CHECK(!std::memcmp(&law, &law1, sizeof law), "and no crime");
     const u32 c0 = casts();
     const f32 hp0 = player_hp();
     f32 least = hp0;

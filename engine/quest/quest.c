@@ -115,6 +115,8 @@ size_t osk_quest_sys_mem_size(const OskQuestConfig *cfg) {
     return s;
 }
 
+static void update_to_aliases(void *qs, u32 form, u32 event) { osk_q_alias_event(qs, form, event, NULL, 0); }
+
 static u32 vm_object_for_class(void *user, u32 form, u32 cls);
 OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg) {
     if (!cfg->vm || !cfg->mem) return NULL;
@@ -228,6 +230,7 @@ OskQuestSys *osk_quest_sys_create(const OskQuestConfig *cfg) {
     qs->cls_locationalias = osk_script_name(qs->vm, "locationalias");
     qs->cls_alias = osk_script_name(qs->vm, "alias");
     osk_script_set_object_resolver(qs->vm, vm_object_for_class, qs);
+    osk_script_set_update_relay(qs->vm, update_to_aliases, qs);
     osk_mem_track(OSK_MEM_SCRIPT, 0); /* the block is tracked by its owner */
     osk_q_bind_natives(qs);
     osk_q2_lcrt_build(qs);
