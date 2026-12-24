@@ -17249,7 +17249,7 @@ static void bot_frame(f32 dt) {
             if (!DR.interior || DR.interior_cell != kPlate[k].cell || fabsf(kPlate[k].at[2] - A.player.pos[2]) > 60.f) continue;
             const f32 x = kPlate[k].at[0] - A.player.pos[0], y = kPlate[k].at[1] - A.player.pos[1], l = fmaxf(hypotf(dx, dy), 1.f), on = (x * dx + y * dy) / l;
             if (on < 0.f || on > 220.f || fabsf(x * dy - y * dx) / l > 90.f) continue;
-            QG.walk = 2;
+            QG.walk = 2, QG.walk_yaw = atan2f(dx, dy); /* (straight on, not aside: he flew off the bridge) */
             if (on < 95.f && A.player.grounded && leapt < 0.f) s_bot_jump = 1, leapt = 1.5f;
         }
     }
