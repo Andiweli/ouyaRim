@@ -281,7 +281,7 @@ enum {
 typedef struct OskMagicTargetInfo {
     OskActorValues *av;      /* live values (modified in place) */
     f32 resist[OSK_MAGIC_RES_COUNT]; /* percent */
-    u8 dead, essential, type_flags, pad_t;
+    u8 dead, essential /* 2: protected, dies by the player's hand only */, type_flags, pad_t;
     f32 absorb_chance;       /* Spell Absorption % (0..100; AV AbsorbChance) */
     f32 level;               /* actor level for Illusion/Turn Undead/Banish caps (0 = level 1) */
     /* appended: the target's own perk entries ("Mod Incoming Spell Magnitude" / "Duration"), NULL = none. The player's are the

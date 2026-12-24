@@ -7,6 +7,7 @@
 
 #include "core/log.h"
 #include "inventory/inventory.h"
+#include "world/world.h"
 
 #define FROSTBITE 0x2B96Bu
 #define FLAMES 0x12FCDu
@@ -17,7 +18,14 @@ static s32 var_of(OskQuestSys *qs, u32 ref, const char *name) {
 }
 static int put(OskQuestSys *qs, OskSideGoal *g, u32 how, u32 ref, u32 item) {
     u32 w = 0, c = 0;
-    if (!osk_quest_ref_position(qs, ref, g->pos, &w, &c)) return 0;
+    if (!osk_quest_ref_position(qs, ref, g->pos, &w, &c)) { /* (a plant, a thing no table knows: where it stands here) */
+        const OskWorldCell *cells[64];
+        const u32 n = osk_world_ready_cells(cells, 64);
+        const OskCellRef *r = NULL;
+        for (u32 i = 0; i < n && !r; i++) for (u32 k = 0; k < cells[i]->ref_count && !r; k++) if (cells[i]->refs[k].form_id == ref) r = &cells[i]->refs[k];
+        if (!r) return 0;
+        memcpy(g->pos, r->pos, 12), w = qs->player_world, c = qs->player_cell;
+    }
     g->how = how, g->ref = ref, g->item = item, g->world = c ? 0 : w, g->cell = c;
     return 1;
 }
@@ -68,6 +76,12 @@ static const Step k_steps[] = {
     {"@AB531", 0, 0, OSK_SIDE_USE, 0xAB7BDu, 0, 4}, /* Folgunthur: the ivory claw lowers the spears before the stair */
     /* Geirmund's Hall: a lever for either bridge, and between them one that sends the spears */
     {"@A5A71", 0, 0, OSK_SIDE_USE, 0xA5DD9u, 0, 4}, {"@A5A71", 0, 0, OSK_SIDE_USE, 0xE7387u, 0, 4}, {"@A5A71", 0, 0, OSK_SIDE_USE, 0xA5DD8u, 0, -1},
+    /* Lost Echo Cave: a glowing mushroom (they grow by the entrance) burnt in the urn opens the wall */
+    {"@15253", 0, 0, OSK_SIDE_TAKE, 0x8F748u, 0, 4 | 32}, {"@15253", 0, 0, OSK_SIDE_USE, 0x8F722u, 0, 4 | 32},
+    /* High Gate Ruins: eagle, whale, fox, snake, and the shaft down opens */
+    {"@15262", 0, 0, OSK_SIDE_USE, 0x50F7Bu, 0, 4 | 32}, {"@15262", 0, 0, OSK_SIDE_USE, 0x41C97u, 0, 4 | 32}, {"@15262", 0, 0, OSK_SIDE_USE, 0x50F72u, 0, 4 | 32}, {"@15262", 0, 0, OSK_SIDE_USE, 0x41C95u, 0, 4 | 32},
+    /* and below: each lever turns the wall before the next one, the last raises the gate */
+    {"@2F83E", 0, 0, OSK_SIDE_USE, 0x72DB3u, 0, 4 | 32}, {"@2F83E", 0, 0, OSK_SIDE_USE, 0x72DB9u, 0, 4 | 32}, {"@2F83E", 0, 0, OSK_SIDE_USE, 0x72DBEu, 0, 4 | 32},
     {"@152C1", 0, 0, OSK_SIDE_USE, 0x18025u, 0, -1}, {"@152C1", 0, 0, OSK_SIDE_USE, 0x18026u, 0, -1}, /* Angarvunde: a second pull lets the gate down again (the one before the gate pulls them) */
     {"@336FB", 0, 0, OSK_SIDE_TAKE, 0xE390Au, 0, 0}, {"@336FB", 0, 0, OSK_SIDE_USE, 0x8CDF7u, 0, 0}, /* Valthume: the claw lies before its door */
     {"@22F52", 0, 0, OSK_SIDE_TAKE, 0x7C25Fu, 0, 0}, /* Forelhost: the gate opens when the claw is taken off its pedestal */
@@ -179,7 +193,7 @@ static const Step k_steps[] = {
         {q, 0, 0, OSK_SIDE_VISIT, 0x198C0u, 900, 0}, {q, 0, 0, OSK_SIDE_WAIT, 0, 0, 24}
     TOWNS("WIChangeLocation03"), {"WIChangeLocation03", 100, 199, OSK_SIDE_KILL, AL(4), 0, 0},
     TOWNS("WIChangeLocation04"), {"WIChangeLocation04", 100, 199, OSK_SIDE_CAST, 0, 0x211F0u, 0}, {"WIChangeLocation04", 100, 199, OSK_SIDE_CAST, 0, 0x211F0u, 0}, {"WIChangeLocation04", 100, 199, OSK_SIDE_CAST, 0, 0x211F0u, 0}, {"WIChangeLocation04", 100, 199, OSK_SIDE_CAST, 0, 0x211F0u, 0},
-    {"WIAssault02", 0, 0, OSK_SIDE_VISIT, 0x19A1Eu, 700, 0}, {"WIAssault02", 0, 0, OSK_SIDE_KILL, 0x19A1Eu, 1, 0}, {"WIAssault02", 0, 0, OSK_SIDE_WAIT, 0, 0, 24},
+    {"WIAssault02", 0, 0, OSK_SIDE_VISIT, 0x19A2Fu, 700, 0}, {"WIAssault02", 0, 0, OSK_SIDE_KILL, 0x19A2Fu, 1, 0}, {"WIAssault02", 0, 0, OSK_SIDE_WAIT, 0, 0, 24},
     {"WIAssault02", 0, 0, OSK_SIDE_VISIT, 0x1A67Cu, 900, 0}, {"WIAssault02", 0, 0, OSK_SIDE_WAIT, 0, 0, 24}, {"WIAssault02", 0, 0, OSK_SIDE_VISIT, 0x1B38Du, 1500, 0},
     {"WIAssault02", 0, 0, OSK_SIDE_DROP, 0, 0x39FC3u, 0}, /* (the letter is heeded when it is picked up, not when it is read) */
     {"WIAssault02", 10, 10, OSK_SIDE_TALK, AL(4), 0, 0}, {"WIAssault02", 20, 25, OSK_SIDE_KILL, AL(5), 1, 0}, {"WIAssault02", 30, 30, OSK_SIDE_TALK, AL(4), 0, 0},
@@ -298,10 +312,6 @@ static const Step k_steps[] = {
     {"Da13Intro", 0, 0, OSK_SIDE_VISIT, 0x99C93u, 700, 0}, {"Da13Intro", 0, 0, OSK_SIDE_TALK, REFUGEE(39), 1, 0}, {"Da13Intro", 0, 0, OSK_SIDE_VISIT, 0xE66F9u, 500, 0}, {"Da13Intro", 0, 0, OSK_SIDE_WAIT, 0, 0, 30},
     {"MGR11", 10, 10, OSK_SIDE_TALK, 0x1C23Fu, 0, 0},
     {"dunYngolBarrowQST", 0, 0, OSK_SIDE_TRIGGER, 0x434B7u, 0, 0},
-    /* High Gate Ruins: each lever turns the wall before the next one, the last raises the gate */
-    {"dunHighGateRuinsQST", 20, 20, OSK_SIDE_USE, 0x72DB3},
-    {"dunHighGateRuinsQST", 20, 20, OSK_SIDE_USE, 0x72DB9},
-    {"dunHighGateRuinsQST", 20, 20, OSK_SIDE_USE, 0x72DBE},
     /* Nazir hears of no contract while Astrid has one for him ("Come see me afterward", DB03 before 10) */
 #define NAZIR(q) {q, 20, 20, OSK_SIDE_TALK, 0x1BDE8u, 0, 0}, {q, 20, 20, OSK_SIDE_TALK, 0x1C3ADu, 0, 0}
     NAZIR("DBSideContract01"), NAZIR("DBSideContract02"), NAZIR("DBSideContract03"),
@@ -361,7 +371,7 @@ static u32 s_pulled[32], s_npulled;
 int side_puzzle_leave(u32 cell, u32 ref) {
     for (u32 i = 0; i < OSK_ARRAY_COUNT(k_steps); i++) {
         const Step *s = &k_steps[i];
-        if (s->ref != ref || s->how != OSK_SIDE_USE || s->quest[0] != '@' || (u32)strtoul(s->quest + 1, NULL, 16) != cell) continue;
+        if (s->ref != ref || !(s->how == OSK_SIDE_USE || (s->how == OSK_SIDE_TAKE && s->amount > 0.f)) || s->quest[0] != '@' || (u32)strtoul(s->quest + 1, NULL, 16) != cell) continue;
         if (s->amount < 0.f) return 1;
         for (u32 k = 0; ((int)s->amount & 4) && k < s_npulled && k < 32; k++) if (s_pulled[k] == ref) return 1;
     }
@@ -405,7 +415,7 @@ static int steps(OskQuestSys *qs, u32 quest, const char *id, s32 stage, u32 at, 
         u32 w = 0, c = 0;
         if (!osk_quest_ref_position(qs, alias_ref(qs, quest, 2), p, &w, &c) || c != 0x16203u) return -1;
     }
-    if (s->how == OSK_SIDE_USE && side_puzzle_leave(qs->player_cell, ref)) return -1;
+    if ((s->how == OSK_SIDE_USE || s->how == OSK_SIDE_TAKE) && side_puzzle_leave(qs->player_cell, ref)) return -1;
     if (s->how == OSK_SIDE_TAKE && s->amount < 0.f) return -1;
     if (s->how == OSK_SIDE_KILL && ref == LYDIA && quest == 0x4D8D6u) { /* (once the pillar holds her, not before) */
         OskScriptValue v = {0};

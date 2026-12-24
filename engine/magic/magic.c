@@ -701,15 +701,15 @@ static OskMagicActive *start_active(OskMagic *m, const OskMagicSpell *s, const O
 }
 
 /* Damage `amount` of AV index `avi` on a target; returns health removed (0 for other AVs) and sets *killed. */
-/* id: who loses it, 0 the player. TESV.exe FUN_006704b0 -> FUN_006aaeb0: health lost to a spell counts by the difficulty as
+/* id: who loses it, 0 the player; by: whose spell it is (who is protected dies of the player's only). TESV.exe FUN_006704b0 -> FUN_006aaeb0: health lost to a spell counts by the difficulty as
  * health lost to a blow does; magicka and stamina do not. */
-static f32 hurt(OskMagicTargetInfo *ti, u32 id, int avi, f32 amount, u8 *killed) {
+static f32 hurt(OskMagicTargetInfo *ti, u32 id, u32 by, int avi, f32 amount, u8 *killed) {
     if (!(amount > 0.f) || avi < 0 || (avi == OSK_AV_HEALTH && (ti->av->essential & 2u))) return 0.f;
     if (avi == OSK_AV_HEALTH) amount *= id == 0 ? osk_difficulty_taken : osk_difficulty_dealt;
     f32 before = ti->av->cur[avi];
     f32 after = before - amount;
     if (after < 0.f) after = 0.f;
-    if (avi == OSK_AV_HEALTH && ti->essential && after < 1.f) after = before < 1.f ? before : 1.f;
+    if (avi == OSK_AV_HEALTH && (ti->essential == 1 || (ti->essential && by)) && after < 1.f) after = before < 1.f ? before : 1.f;
     ti->av->cur[avi] = after;
     if (avi < 3) { /* TESV.exe: fDamaged<AV>RegenDelay; Health only for who does not mend in combat (NPCs, not the player) */
         f32 d = avi == OSK_AV_HEALTH && ti->av->combat_health_regen_set && ti->av->combat_health_regen_mult != 0.f ? 0.f : s_dmg_delay[avi];
@@ -1251,9 +1251,9 @@ static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, 
                             if (ev.magnitude < 1.2f) ev.magnitude = 1.2f;
                         }
                     }
-                    f32 dealt_hp = hurt(&ti, id, avi, amt, &ev.killed);
+                    f32 dealt_hp = hurt(&ti, id, caster_id, avi, amt, &ev.killed);
                     ev.damage += dealt_hp;
-                    if (avi2 >= 0) hurt(&ti, id, avi2, amt * weight2, NULL);
+                    if (avi2 >= 0) hurt(&ti, id, caster_id, avi2, amt * weight2, NULL);
                     if (ev.killed && e->gate.perk == OSK_PERK_DISINTEGRATE)
                         emit_special(m, id, OSK_MSPEC_DISINTEGRATE, s->form_id, e->mgef, 0, e->archetype, 1, is_dual, amt, 0.f, 0.f, pos);
                     /* Absorb archetype: restore caster's matching AV (Health/Magicka/Stamina) by absorbed amount. */
@@ -1503,7 +1503,7 @@ static u32 apply_ex(OskMagic *m, const OskMagicSpell *s, u32 caster_id, u32 id, 
         case OSK_MGEF_ARCH_GRAB_ACTOR:
             if (!caster_is_player || id == 0) break;
             grip_hold(m, s, e, id, mag, pos);
-            ev.damage += hurt(&ti, id, OSK_AV_HEALTH, mag * base, &ev.killed); /* choking */
+            ev.damage += hurt(&ti, id, caster_id, OSK_AV_HEALTH, mag * base, &ev.killed); /* choking */
             applied++;
             break;
         case OSK_MGEF_ARCH_GUIDE:
@@ -2822,12 +2822,12 @@ static void update_active(OskMagic *m, const OskMagicFrameIn *in, f32 wdt) {
         if (a->kind == OSK_MAGIC_ACT_TAPER) {
             f32 amt = a->rate * (dt / a->remaining);
             a->rate -= amt;
-            ev.damage = hurt(&ti, a->target, a->av, amt, &ev.killed);
+            ev.damage = hurt(&ti, a->target, a->caster, a->av, amt, &ev.killed);
             m->st.damage_dealt += amt;
         } else if (a->rate < 0.f) {
             f32 amt = -a->rate * dt;
-            ev.damage = hurt(&ti, a->target, a->av, amt, &ev.killed);
-            if (a->second_av != 255) hurt(&ti, a->target, a->second_av, amt * a->second_w, NULL);
+            ev.damage = hurt(&ti, a->target, a->caster, a->av, amt, &ev.killed);
+            if (a->second_av != 255) hurt(&ti, a->target, a->caster, a->second_av, amt * a->second_w, NULL);
             m->st.damage_dealt += amt;
         } else {
             ev.restored = heal(&ti, a->av, a->rate * dt);

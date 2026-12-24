@@ -285,6 +285,10 @@ def main():
         for q, g in allq:
             if q in want or not want and q not in HOME and again(q):
                 todo.append((q, [q]))
+        for n, l in todo[:]:  # (what the others start from is played too when its save is missing, finished on the way of another or not)
+            src = (STARTS.get(n, "/") if len(l) > 1 else start_of(n)[:-4]).split("/")[-2]
+            if src in ROUNDS and not os.path.exists(f"{SIDE}/saves/{src}/end.sav") and src not in [x[0] for x in todo]:
+                todo.insert(0, (src, [src]))
         run_all(o, todo, res, rf)
     table(res, allq)
 
@@ -343,7 +347,7 @@ def run_all(o, todo, res, rf):
         for x in live[:]:
             n, line, first, d, log, p, t = x
             if p.poll() is None:
-                if time.time() - t < 300 * (8 if len(line) > 1 else 1):
+                if time.time() - t < 300 * (8 if len(line) > 1 else 2):
                     continue
                 p.terminate(), p.wait()
             live.remove(x)

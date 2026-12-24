@@ -100,6 +100,7 @@ static int side_end(OskQuestSys *qs, int over) {
 /* Some are to be spoken to from where they let one stand: Vald comes past the gate of the yard he guards, and attacks who
  * walks through it. */
 static const struct { u32 who, world; f32 at[3]; } k_talk_from[] = {{0x72B09u, 0x16BB4u, {177222.f, -96142.f, 11145.f}}};
+static const OskCellRef *bot_drawn_ref(u32 form);
 static u32 side_targets(OskQuestSys *qs, OskQuestTarget *t, u32 cap) {
     if (!cap) return 0;
     if (!SIDE.have && SIDE.more) return 0; /* (the next step comes at once) */
@@ -122,6 +123,11 @@ static u32 side_targets(OskQuestSys *qs, OskQuestTarget *t, u32 cap) {
             if (osk_quest_trigger_spot(qs, SIDE.g.ref, A.player.pos, mq_stands, NULL, sp))
                 SIDE.place = 1, memcpy(SIDE.g.pos, sp, 12), memcpy(t->pos, sp, 12), SIDE.g.world = DR.interior ? 0 : DR.cur_world, SIDE.g.cell = DR.interior ? DR.interior_cell : 0;
         }
+    }
+    if (SIDE.g.how == OSK_SIDE_USE && !SIDE.place && t->in_player_space && !t->door) { /* drawn far from where it is placed (the lid of the meadery's vat, 312 above the vat's foot): there */
+        const OskCellRef *drawn = bot_drawn_ref(SIDE.g.ref);
+        if (drawn && drawn->sphere[3] > 0.f && drawn->sphere[3] < 150.f && fabsf(drawn->sphere[2] - t->pos[2]) > 150.f)
+            SIDE.place = 1, memcpy(SIDE.g.pos, drawn->sphere, 12), memcpy(t->pos, drawn->sphere, 12), SIDE.g.world = DR.interior ? 0 : DR.cur_world, SIDE.g.cell = DR.interior ? DR.interior_cell : 0;
     }
     if (SIDE.g.how == OSK_SIDE_LEAVE && t->in_player_space && !t->door) t->door = SIDE.g.ref;
     if (s_bot_bow.ref && SIDE.kill && bot_bow_spot(t->pos)) t->door = 0;
@@ -148,7 +154,6 @@ static int side_friend(u32 ref) {
     }
     return is;
 }
-static const OskCellRef *bot_drawn_ref(u32 form);
 static int side_thief(const OskSideGoal *g) { return g->how == OSK_SIDE_ROB || (g->how == OSK_SIDE_TAKE && g->item); }
 /* The way ended beside a thing and it is not to be seen from there (a pedestal behind a rock): he walks round it. The k-th
  * nearest place about it with a floor, room to stand and a clear look at it. */
