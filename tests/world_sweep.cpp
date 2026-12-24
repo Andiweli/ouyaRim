@@ -669,7 +669,7 @@ static bool open_way(IgV3 to) { // what stands before him: a door is opened, a g
         if (!ig_ref(ref, &at, &cell, &i)) return false;
         const OskCellRef &r = cell->refs[i];
         f32 op[3];
-        const u32 by = osk_quest_opener_of(ig_qs(), ref, r.pos, 20000.f, op);
+        const u32 by = osk_quest_opener_of(ig_qs(), ref, 0, r.pos, 20000.f, op);
         if (by && s_tried.insert(by).second) {
             const IgV3 was = p;
             if (approach(by)) ig_press(OSK_BTN_CROSS, 0);

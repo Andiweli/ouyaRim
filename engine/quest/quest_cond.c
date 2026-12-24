@@ -1768,7 +1768,7 @@ u32 osk_q2_fill_alias(OskQuestSys *qs, int qi, const OskRecQuestAlias *a) {
 
 int osk_q2_alias_free(OskQuestSys *qs, const OskRecQuestAlias *a, u32 form, int state) {
     if (state && !(a->flags & OSK_QALIAS_F_ALLOW_DEAD_RT) && ref_dead(qs, form)) return 0;
-    if (state && !(a->flags & OSK_QALIAS_F_ALLOW_DISABLED) && osk_quest_ref_disabled(qs, form) && !osk_q_ref_container(qs, form)) return 0; /* (the treasure hunter's prize lies in a chest) */
+    if (state && !(a->flags & OSK_QALIAS_F_ALLOW_DISABLED) && osk_quest_ref_disabled(qs, form) && !osk_q_ref_container(qs, form)) return 0;
     return (a->flags & OSK_QALIAS_F_ALLOW_RESERVED_RT) || !osk_q_reserved(qs, form);
 }
 
@@ -1813,7 +1813,7 @@ int osk_q2_fill_alias_step(OskQuestSys *qs, int qi, const OskRecQuestAlias *a, Q
         if (mine->event_data && qs->cur_event) {
             u32 f = event_member(qs->cur_event, mine->event_data & 0xFFFF);
             if (f) {
-                if (osk_q2_alias_free(qs, a, f, a->kind == OSK_QALIAS_REF) && osk_q2_alias_fits(qs, qi, a, f)) qs->q2.alias_event_filled++, *out = f;
+                if (osk_q2_alias_free(qs, a, f, 0) && osk_q2_alias_fits(qs, qi, a, f)) qs->q2.alias_event_filled++, *out = f;
                 return 1;
             }
         }

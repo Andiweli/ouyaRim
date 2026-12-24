@@ -467,7 +467,10 @@ static void side_act(OskQuestSys *qs, f32 dt) {
     if (g->how == OSK_SIDE_USE && about_t > 240.f && !SIDE.hit && !SIDE.used) { side_done("not for his hand"); return; }
     if (side_thief(g) && here && d < 1500.f && !A.player.sneaking) A.player.sneaking = 1;
     if (SIDE.kill) {
-        s_side_kill = here && d < (s_side_kill ? 600.f : 280.f) && fabsf(dz) < 150.f ? SIDE.kill : 0; /* (his blows: bot_foe has them as a foe) */
+        OskActorState mark; /* (with the bow out the way leads to a spot he sees him from: near that spot is not near him, Fort Hraggstad's last bandit) */
+        const int bowed = s_bot_bow.ref && osk_actors_get_loaded(SIDE.kill, &mark);
+        const f32 kd = bowed ? hypotf(mark.pos[0] - A.player.pos[0], mark.pos[1] - A.player.pos[1]) : d, kz = bowed ? mark.pos[2] - A.player.pos[2] : dz;
+        s_side_kill = here && kd < (s_side_kill ? 600.f : 280.f) && fabsf(kz) < 150.f ? SIDE.kill : 0; /* (his blows: bot_foe has them as a foe) */
         for (u32 k = 0; k < 8 && s_side_kill; k++) if (CB.auto_skip[k] == s_side_kill) CB.auto_skip[k] = 0;
         if (s_side_kill) { if (s_bot_bow.ref) bot_bow_stop(); }
         else if (!s_bot_bow.ref && here && d < 4000.f && !bot_foe() && (s_bot_lost || s_mq_nearer_t > 12.f) && fabsf(dz) > 100.f) bot_bow_start(SIDE.kill);

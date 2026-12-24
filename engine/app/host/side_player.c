@@ -653,12 +653,13 @@ static int sp_gate(OskQuestSys *qs, OskSideGoal *g) {
 static u32 sp_targets(OskQuestSys *qs, u32 q, OskQuestTarget *t, u32 cap);
 /* The Greybeards send him to a word in any of the old places, each with a story of its own that opens the way to it: that first */
 static int sp_tale(OskQuestSys *qs, u32 q, OskSideGoal *g) {
-    if (q != 0xE76DEu || !g_bot.cell || SP.wq != SP.tq) return 0;
+    const int hunt = g_bot.cell == 0xA9194u && !strncmp(osk_quest_edid(qs, q), "WE100Obj", 8); /* (the treasure of Rebel's Cairn lies in Red Eagle's tomb, which his sword opens) */
+    if ((q != 0xE76DEu && !hunt) || !g_bot.cell || SP.wq != SP.tq) return 0;
     for (u32 i = 0; i < qs->nquest; i++) {
         const u32 o = qs->qkeys[i];
-        if (o == q || strncmp(osk_quest_edid(qs, o), "dun", 3) || !osk_quest_is_running(qs, o) || dep_skipped(o)) continue;
+        if (hunt ? o != 0xC1ACCu || sp_over(qs, o) || dep_skipped(o) : o == q || strncmp(osk_quest_edid(qs, o), "dun", 3) || !osk_quest_is_running(qs, o) || dep_skipped(o)) continue;
         OskQuestTarget t[8];
-        u32 n = sp_targets(qs, o, t, 8), here = 0;
+        u32 n = hunt ? 0 : sp_targets(qs, o, t, 8), here = (u32)hunt;
         for (u32 k = 0; k < n; k++) here |= t[k].cell == g_bot.cell;
         if (!here) continue;
         OSK_LOGI("side: this place has a story of its own, %s: that first", osk_quest_edid(qs, o));

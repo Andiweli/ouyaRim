@@ -1,6 +1,7 @@
 // Scenario 28: places the player has to get out of again.
 //   - Sunderstone Gorge: the spiked wall that swings out of its niche takes him along, and does not pass through him and shut
 //     him in behind it when it goes back
+//   - Volunruud: the Elder's Cairn behind its two shut leaves is out of the hand's reach, from in front and from beside them
 //   - Hob's Fall Cave: the ramps up from the shaft's floor, steeper for a few steps than he can climb a hill
 #include "ingame_harness.h"
 
@@ -33,6 +34,41 @@ void swinging_wall() {
     IG_CHECK(struck > 0, "the wall swings out and pushes him (%d of 5)", struck);
     IG_CHECK(shut_in == 0, "and never leaves him in the niche behind it (%d of 5)", shut_in);
 }
+void shut_leaves() {
+    constexpr u32 VOLUNRUUD = 0x151FB, CAIRN = 0x20320;
+    if (!ig_travel(0, VOLUNRUUD, {366.f, -760.f, 139.f}, 0.f)) { IG_CHECK(false, "to Volunruud"); return; }
+    ig_idle(60);
+    const IgV3 kFrom[5] = {{233.f, -560.f, 128.f}, {130.f, -540.f, 128.f}, {60.f, -513.f, 160.f}, {330.f, -580.f, 128.f}, {233.f, -482.f, 128.f}};
+    int through = 0;
+    for (const IgV3 &at : kFrom)
+        for (int k = 0; k < 9; k++) { // over the leaves and the frames beside them
+            ig_stand(at, 0.f), ig_idle(2);
+            const f32 to[3] = {233.f + 50.f * (f32)(k % 3 - 1), -364.f, 190.f + 50.f * (f32)(k / 3)};
+            osk_app_test_aim(to), ig_idle(2);
+            through += osk_app_test_aim(nullptr) == CAIRN;
+        }
+    IG_CHECK(through == 0, "the door behind Volunruud's shut leaves is not to be had (%d of 45)", through);
+}
+void turning_walls() {
+    constexpr u32 CATACOMBS = 0x261C6, LEVER[3] = {0x1F13B, 0x1F13C, 0x1F13E};
+    if (!ig_travel(0, CATACOMBS, {-2250.f, -330.f, -220.f}, 4.7f)) { IG_CHECK(false, "to Potema's catacombs"); return; }
+    ig_idle(60);
+    int out = 0, tries = 0;
+    for (int k = 0; k < 240; k++) { // before the first, beside its frame, all of them turning or only that one
+        const IgV3 at = {-2412.f + 5.f * (f32)(k % 4), -241.f - 27.f * (f32)(k / 8 % 5), -223.f};
+        ig_stand(at, 1.57f * (f32)(k / 80)), ig_idle(3);
+        for (u32 l : LEVER) if (k / 40 & 1 || l == LEVER[0]) osk_quest_activate(ig_qs(), l, 0x14);
+        tries++;
+        for (int i = 0; i < 200; i++) { // some stand, some push on, some jump
+            (void)ig_hold(k / 80 && i % 45 == 5 ? (u32)OSK_BTN_TRIANGLE : 0u, 1, 0.f, k & 4 ? 1.f : 0.f);
+            const IgV3 p = ig_player();
+            if (p.x > -2350.f || p.x < -2700.f || p.z > -300.f) continue; // (the floor there is at -223)
+            ig_note("  %d from (%.0f %.0f) he falls at (%.0f %.0f %.0f)", k, (double)at.x, (double)at.y, (double)p.x, (double)p.y, (double)p.z), out++;
+            break;
+        }
+    }
+    IG_CHECK(out == 0, "Potema's turning walls do not press him through the walls beside them (%d of %d)", out, tries);
+}
 void steep_ramps() {
     if (!ig_travel(0, HOBS_FALL, {1880.f, 8086.f, 6830.f}, 1.571f)) { IG_CHECK(false, "to Hob's Fall Cave"); return; }
     ig_idle(60);
@@ -49,5 +85,7 @@ void ig_ways(const std::string &data) { // 28
     ig_console("player.forceav stamina 5000"), ig_read_boxes(true);
     ig_console("tgm"), ig_console("tcai"); // who lives there is not the question
     swinging_wall();
+    shut_leaves();
+    turning_walls();
     steep_ramps();
 }
