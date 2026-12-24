@@ -15896,6 +15896,11 @@ static void mq_frame(f32 dt) {
          * Thalmor dossier in Elenwen's solar: the run stood in the embassy courtyard for nine stages) */
         MQ_HOLD(!side_on() && go->alias_ref && !past && osk_quest_ref_is_actor(qs, go->alias_ref) && osk_quest_ref_disabled(qs, go->alias_ref) > 0, "the target is disabled");
     }
+    static f32 on_way[3]; /* where he last stood on the mesh with a way before him: chasing a foe he fell off it (Mzinchaleft's walks) */
+    static u32 on_way_sp;
+    f32 mesh_z;
+    if (side_on() && BOT.n > 1 && A.player.grounded && osk_nav_locate(A.player.pos, &mesh_z) && fabsf(mesh_z - A.player.pos[2]) < 60.f)
+        memcpy(on_way, A.player.pos, 12), on_way_sp = DR.interior ? DR.interior_cell : DR.cur_world;
     f32 p[3];
     u32 w = 0, c = 0;
     /* on the way (a door in this space): to that; no way at all: to the target itself */
@@ -15942,6 +15947,11 @@ static void mq_frame(f32 dt) {
     if (side_on() && !far && bot_shut_asks(DR.interior ? DR.interior_cell : DR.cur_world, DR.interior && !SIDE.have ? go->door ? go->door : go->alias_ref : 0)) return; /* (a door that stayed shut: what opens it?) */
     if (side_on() && !far && !go->door && SIDE.have && SIDE.at_t > 0.f && !SIDE.kill && SIDE.g.how != OSK_SIDE_LEAVE) return; /* (he is there, and walks round it) */
     s_bot_lost_t = 0.f;
+    if (side_on() && !far && DR.interior && on_way_sp == DR.interior_cell && fabsf(on_way[2] - A.player.pos[2]) > 150.f && hypotf(on_way[0] - A.player.pos[0], on_way[1] - A.player.pos[1]) < 2500.f && feel_start(on_way)) {
+        OSK_LOGI("side: fell off his way: back up to it, %.0f over him", (double)(on_way[2] - A.player.pos[2]));
+        MQ.best_t = 0.f, MQ.best = 1e30f, BOT.n = 0;
+        return;
+    }
     if (side_on() && !far && go->door && osk_side_brain->avoid(go->door)) { /* first by another way, if there is one */
         OSK_LOGI("side: door %08x: no getting to it (%.0f away, %.0f up): another way?", (unsigned)go->door, (double)d, (double)dz);
         MQ.best_t = 0.f, MQ.best = 1e30f, BOT.n = 0, BOT.plan_t = 0.f;
@@ -17105,11 +17115,12 @@ static void bot_frame(f32 dt) {
             const OskWorldCell *c = osk_world_cell(hit.owner >> 16);
             u32 hb = 0;
             f32 op[3];
-            const u32 gate = k && k < 6 && hit.distance < 90.f ? hit_ref(&hit, &hb) : 0, by = gate ? osk_quest_opener_of(qs, gate, 0, A.player.pos, 450.f, op) : 0;
+            const u32 gate = k && k < 6 && hit.distance < 90.f ? hit_ref(&hit, &hb) : 0;
+            u32 by = gate ? osk_quest_opener_of(qs, gate, 0, A.player.pos, 450.f, op) : 0;
             if (side_on() && gate && !by && k == 3 && hit.distance < 60.f && osk_quest_ref_kind(qs, gate) == OSK_FOURCC('A', 'C', 'T', 'I')) bot_shut(gate, hit.point, 60.f);
             static u32 last_gate;
             static f32 gate_t;
-            if (by && (gate != last_gate || s_mq_clock > gate_t) && !(side_on() && osk_side_brain->known(qs, side_quest(), by))) { /* a gate, and what opens it hangs beside it in sight (not a part of a puzzle he works at in its order: Mzinchaleft's levers) */
+            for (int other = 0; other < 2 && by && (gate != last_gate || s_mq_clock > gate_t) && !(side_on() && osk_side_brain->known(qs, side_quest(), by)); other++) { /* a gate, and what opens it hangs beside it in sight (not a part of a puzzle he works at in its order: Mzinchaleft's levers) */
                 const f32 eye[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + osk_player_eye_height(&A.player)};
                 f32 e[3] = {op[0] - eye[0], op[1] - eye[1], op[2] - eye[2]};
                 const f32 el = sqrtf(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
@@ -17122,7 +17133,9 @@ static void bot_frame(f32 dt) {
                     last_gate = gate, gate_t = s_mq_clock + 30.f;
                     OSK_LOGI("mq: gate %08x: uses %08x (%.0f away)", (unsigned)gate, (unsigned)by, (double)el);
                     osk_quest_activate(qs, by, 0x14u);
+                    break;
                 }
+                by = osk_quest_opener_of(qs, gate, by, A.player.pos, 450.f, op); /* (that one hangs on the other side: this side's, Lost Prospect Mine) */
             }
             u32 root = 0;
             if (side_on() && hit.distance < 90.f && s_bot_break.t <= 0.f && hit_ref(&hit, &root) && root == 0x41510u && osk_inv_count(osk_inv_player(), 0x1C492u) > 0) { /* the Eldergleam's roots give way to Nettlebane */

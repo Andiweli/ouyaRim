@@ -49,6 +49,24 @@ void shut_leaves() {
         }
     IG_CHECK(through == 0, "the door behind Volunruud's shut leaves is not to be had (%d of 45)", through);
 }
+void turning_walls() {
+    constexpr u32 CATACOMBS = 0x261C6, LEVER[3] = {0x1F13B, 0x1F13C, 0x1F13E};
+    if (!ig_travel(0, CATACOMBS, {-2250.f, -330.f, -220.f}, 4.7f)) { IG_CHECK(false, "to Potema's catacombs"); return; }
+    ig_idle(60);
+    int out = 0, tries = 0;
+    constexpr f32 X[8] = {-2381.f, -2485.f, -2499.f, -2515.f, -2613.f, -2627.f, -2641.f, -2755.f};
+    for (int k = 0; k < 240; k++) { // before, between and behind the three, all of them turning
+        const IgV3 at = {X[k % 8], -241.f - 24.f * (f32)(k / 8 % 5), -223.f};
+        ig_stand(at, 1.57f * (f32)(k / 80)), ig_idle(3);
+        for (u32 l : LEVER) if (k / 40 & 1 || l == LEVER[k % 3]) osk_quest_activate(ig_qs(), l, 0x14);
+        for (int i = 0; i < 300; i++) (void)ig_hold(k / 80 && i % 45 == 5 ? (u32)OSK_BTN_TRIANGLE : 0u, 1, 0.f, k & 4 ? 1.f : 0.f); // two of three times he jumps
+        const IgV3 p = ig_player();
+        tries++;
+        const bool gone = p.z < -300.f;
+        if (gone) ig_note("  from (%.0f %.0f) he ends at (%.0f %.0f %.0f)", (double)at.x, (double)at.y, (double)p.x, (double)p.y, (double)p.z), out++;
+    }
+    IG_CHECK(out == 0, "Potema's turning walls do not press him through the walls beside them (%d of %d)", out, tries);
+}
 void steep_ramps() {
     if (!ig_travel(0, HOBS_FALL, {1880.f, 8086.f, 6830.f}, 1.571f)) { IG_CHECK(false, "to Hob's Fall Cave"); return; }
     ig_idle(60);
@@ -66,5 +84,6 @@ void ig_ways(const std::string &data) { // 28
     ig_console("tgm"), ig_console("tcai"); // who lives there is not the question
     swinging_wall();
     shut_leaves();
+    turning_walls();
     steep_ramps();
 }
