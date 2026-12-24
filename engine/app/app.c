@@ -16532,7 +16532,13 @@ static void bot_frame(f32 dt) {
                             if (turns_n++ < 60) continue;
                             turns_n = 0;
                         }
-                        u32 o = osk_quest_opener_of(qs, r->form_id, A.player.pos, 4000.f, lp);
+                        u32 o = osk_quest_opener_of(qs, r->form_id, 0, A.player.pos, 4000.f, lp);
+                        if (o && side_on() && (!osk_nav_find_path(A.player.pos, lp, lpts, OSK_NAV_MAX_PATH) || osk_nav_gated() ||
+                                                 (hypotf(lp[0] - A.player.pos[0], lp[1] - A.player.pos[1]) < 300.f && cb_walled(A.player.pos, 128.f, lp, 40.f)))) { /* (behind the gate itself: the other one, Mzinchaleft's button over the machines) */
+                            f32 lp2[3];
+                            const u32 o2 = osk_quest_opener_of(qs, r->form_id, o, A.player.pos, 4000.f, lp2);
+                            if (o2) o = o2, memcpy(lp, lp2, 12);
+                        }
                         if (!o && side_on()) o = osk_quest_opener_by_script(qs, r->form_id, again_t > 0.f ? last : 0, A.player.pos, 2000.f, lp);
                         if (o && side_on() && (!osk_quest_ref_name(qs, o)[0] || side_unseen(o))) continue; /* (what links the levers: nothing for his hand) */
                         if (!o || (o == last && again_t > 0.f) || (o == s_side_used && s_side_used_t < 20.f) || (side_on() && osk_side_brain->known(qs, side_quest(), o)) || !osk_nav_find_path(A.player.pos, lp, lpts, OSK_NAV_MAX_PATH) ||
@@ -17099,7 +17105,7 @@ static void bot_frame(f32 dt) {
             const OskWorldCell *c = osk_world_cell(hit.owner >> 16);
             u32 hb = 0;
             f32 op[3];
-            const u32 gate = k && k < 6 && hit.distance < 90.f ? hit_ref(&hit, &hb) : 0, by = gate ? osk_quest_opener_of(qs, gate, A.player.pos, 450.f, op) : 0;
+            const u32 gate = k && k < 6 && hit.distance < 90.f ? hit_ref(&hit, &hb) : 0, by = gate ? osk_quest_opener_of(qs, gate, 0, A.player.pos, 450.f, op) : 0;
             if (side_on() && gate && !by && k == 3 && hit.distance < 60.f && osk_quest_ref_kind(qs, gate) == OSK_FOURCC('A', 'C', 'T', 'I')) bot_shut(gate, hit.point, 60.f);
             static u32 last_gate;
             static f32 gate_t;

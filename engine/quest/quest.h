@@ -1091,8 +1091,8 @@ int osk_quest_puzzle_control(const OskQuestSys *qs, u32 ref); /* the lever of a 
 /* the Tower of Mzark's astrolabe parts' states, for a log line (empty when it is not loaded) */
 void osk_quest_puzzle_why(OskQuestSys *qs, char *buf, u32 n);
 /* The nearest usable thing within `range` of `pos` that works REF as its activate parent (the pull chain of a portcullis);
- * out_pos: where it is. 0 = none. */
-u32 osk_quest_opener_of(OskQuestSys *qs, u32 ref, const f32 pos[3], f32 range, f32 out_pos[3]);
+ * out_pos: where it is. 0 = none. Not `skip`. */
+u32 osk_quest_opener_of(OskQuestSys *qs, u32 ref, u32 skip, const f32 pos[3], f32 range, f32 out_pos[3]);
 u32 osk_quest_opener_by_script(OskQuestSys *qs, u32 ref, u32 skip, const f32 pos[3], f32 range, f32 out_pos[3]); /* (its script names it) */
 /* 1 = REF is among the things in reach of the player's use now (osk_quest_use_pick could offer it). */
 int osk_quest_usable(const OskQuestSys *qs, u32 ref);

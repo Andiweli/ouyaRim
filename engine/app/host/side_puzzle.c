@@ -90,6 +90,7 @@ static const Step k_steps[] = {
     {"MGRitual02", 10, 10, OSK_SIDE_VISIT, AL(3), 260, 0}, {"MGRitual02", 10, 10, OSK_SIDE_CAST, 0, 0xB323Eu, 0}, {"MGRitual02", 10, 10, OSK_SIDE_TAKE, AL(3), 0, 0},
     {"MGRitual02", 10, 10, OSK_SIDE_VISIT, AL(4), 260, 0}, {"MGRitual02", 10, 10, OSK_SIDE_CAST, 0, 0xB323Eu, 0}, {"MGRitual02", 10, 10, OSK_SIDE_TAKE, AL(4), 0, 0},
     /* Faralda's test: the spell she names, before the gate's stone or at her; an atronach is called up there */
+    {"Favor254", 10, 14, OSK_SIDE_TALK, 0x1B134u, 0xA7B12u, 0}, /* (Hjerim, from Jorleif) */
     {"dunAngarvundeQST", 40, 49, OSK_SIDE_TALK, 0x3B5B8u, 1, 0}, /* (Medresi has the key to the doors) */
     {"dunAngarvundeQST", 50, 50, OSK_SIDE_USE, 0x2D631u, 0, 2}, {"dunAngarvundeQST", 50, 50, OSK_SIDE_USE, 0x2D52Au, 0, 2},
     {"dunAngarvundeQST", 65, 65, OSK_SIDE_USE, 0x2CC27u, 0, 2}, {"dunAngarvundeQST", 65, 65, OSK_SIDE_USE, 0x2D52Du, 0, 2}, /* (the other wing: in by its door, out above by the second lever) */
