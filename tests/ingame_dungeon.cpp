@@ -231,8 +231,9 @@ static void fights() {
         bool on = false;
         for (int k = 0; k < 8 && !on; k++) {
             const f32 h = (f32)k * (f32)M_PI / 4.f;
+            osk_actors_get(s_killed, &d); // (it is still falling)
             ig_stand({d.pos[0] - std::sin(h) * 90.f, d.pos[1] - std::cos(h) * 90.f, d.pos[2] + 10.f}, h);
-            on = ig_aim({d.pos[0], d.pos[1], d.pos[2] + 10.f}, 30) == s_killed;
+            for (int up = 10; up <= 40 && !on; up += 15) on = ig_aim({d.pos[0], d.pos[1], d.pos[2] + (f32)up}, 30) == s_killed; // (its middle may lie a little under the floor)
         }
         IG_CHECK(on && osk_app_item_info()->target_type == OSK_WTARGET_CORPSE, "the dead draugr can be searched (\"%s\")", ig_prompt().c_str());
         if (on) {
