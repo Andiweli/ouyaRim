@@ -8,12 +8,15 @@
 //        --skip-pak: entries the base pak already holds are not written (overlay paks, T-CHARS4).
 //   osk-anim fpcam   <Animations.bsa> <out.osk> [first-person anim...]   the first-person camera's way through them
 //        (osk/fpcam.h; default: the ones at Helgen's chopping block)
+//   osk-anim killcam <Meshes.bsa> <out.osk> <camera...>       the cameras of the finishing moves (meshes/cameras/<camera>.nif)
 //   osk-anim tails   <Animations.bsa> <out.osk> <pak>...   the beast races' tails (osk/tails.h) for the body clips of those paks
 //   osk-anim builtin-list [all|sets]   prints the built-in line list (sets = osk/anim_sets.h only)
 #include "anim_build.h"
 #include "anim_motion.h"
 #include "hkx.h"
 #include "hkx_bsa.h"
+#include "bsa.h"
+#include "nif_seq.h"
 #include "tails_build.h"
 
 #include "common/pak_writer.h"
@@ -30,6 +33,26 @@
 #include <string>
 
 using namespace oskanim;
+
+static int write_cam_tracks(const std::map<u64, std::vector<f32>> &tracks, f32 hz, const char *out, const char *key_path) {
+    OskFpcamHeader h = {OSK_FPCAM_MAGIC, OSK_FPCAM_VERSION, (u32)tracks.size(), 0};
+    std::vector<OskFpcamTrack> rows;
+    std::vector<f32> all;
+    for (auto &kv : tracks) {
+        rows.push_back({kv.first, (u32)(all.size() / 7), (u32)(kv.second.size() / 7), hz, 0});
+        all.insert(all.end(), kv.second.begin(), kv.second.end());
+    }
+    h.key_count = (u32)(all.size() / 7);
+    std::vector<u8> b((const u8 *)&h, (const u8 *)(&h + 1));
+    b.insert(b.end(), (const u8 *)rows.data(), (const u8 *)(rows.data() + rows.size()));
+    b.insert(b.end(), (const u8 *)all.data(), (const u8 *)(all.data() + all.size()));
+    osk::PakWriter pw;
+    if (!pw.open(out) || !pw.add(osk_path_key(key_path), OSK_ASSET_RAW, b.data(), b.size(), key_path) || !pw.finish()) {
+        std::fprintf(stderr, "error: cannot write %s\n", out);
+        return 1;
+    }
+    return 0;
+}
 
 // The first-person skeleton's camera bone through each clip, the clip's own motion added.
 static int cmd_fpcam(const HkxBsa &bsa, const char *out, std::vector<std::string> list) {
@@ -118,23 +141,69 @@ static int cmd_fpcam(const HkxBsa &bsa, const char *out, std::vector<std::string
         std::printf("%s: %d keys%s\n", third.c_str(), n, mo ? ", moves" : "");
         tracks[osk_path_key(third.c_str())] = std::move(keys);
     }
-    OskFpcamHeader h = {OSK_FPCAM_MAGIC, OSK_FPCAM_VERSION, (u32)tracks.size(), 0};
-    std::vector<OskFpcamTrack> rows;
-    std::vector<f32> all;
-    for (auto &kv : tracks) {
-        rows.push_back({kv.first, (u32)(all.size() / 7), (u32)(kv.second.size() / 7), hz, 0});
-        all.insert(all.end(), kv.second.begin(), kv.second.end());
+    return write_cam_tracks(tracks, hz, out, OSK_FPCAM_KEY_PATH);
+}
+
+// The ways the cameras go that show a finishing move (a NIF each, Camera Shot records): the same payload as fpcam, where the camera
+// is and how it is turned; "<path>#fov": x is half the picture's height one unit ahead.
+static int cmd_killcam(const char *meshes_bsa, const char *out, const std::vector<std::string> &list) {
+    oska::BsaArchive ar;
+    if (!ar.open(meshes_bsa)) { std::fprintf(stderr, "cannot read %s\n", meshes_bsa); return 1; }
+    const f32 hz = 30.f;
+    std::map<u64, std::vector<f32>> tracks;
+    for (const std::string &name : list) {
+        const std::string path = "meshes/cameras/" + name + ".nif";
+        const oska::BsaFile *f = ar.find(path);
+        std::vector<u8> d;
+        std::string err;
+        oska::NifFile nif;
+        oska::NifParseOptions po;
+        if (!f || !ar.extract(*f, d, &err) || !oska::nif_parse(d.data(), d.size(), po, nif, err)) { std::fprintf(stderr, "%s: %s\n", path.c_str(), err.c_str()); return 1; }
+        const oska::seq::File file{d, nif};
+        oska::seq::Track move;
+        oska::NifShaderAnim fov;
+        f32 half = 0.386f, len = 0.f;
+        s32 node = -1;
+        for (size_t b = 0; b < nif.blocks.type_of.size(); b++) {
+            const std::string t = nif.blocks.type((s32)b);
+            const u8 *p = file.block((s32)b);
+            if (t == "NiCamera") half = oska::seq::rdf(p + 16 + 4 * oska::seq::rd32(p + 4) + 52 + 4 + 2 + 8); // (after the node's own part: its frustum left right top)
+            else if (t == "NiTransformInterpolator") { std::string why; if (!file.track((s32)b, move, why)) { std::fprintf(stderr, "%s: %s\n", path.c_str(), why.c_str()); return 1; } }
+            else if ((t == "BSFadeNode" || t == "NiNode") && node < 0) node = (s32)b;
+            else if (t == "NiFloatData") { const u8 *q = p; if (!oska::seq::File::keys(q, file.end((s32)b), 1, fov)) return 1; }
+            else if (t == "NiTransformController") len = oska::seq::rdf(p + 4 + 2 + 12);
+        }
+        if (node < 0) { std::fprintf(stderr, "%s: no node\n", path.c_str()); return 1; }
+        const u8 *p = file.block(node) + 8 + 4 * oska::seq::rd32(file.block(node) + 4) + 4 + 4;
+        oska::seq::M own;
+        for (int i = 0; i < 3; i++) {
+            own[(size_t)i * 4 + 3] = oska::seq::rdf(p + i * 4);
+            for (int j = 0; j < 3; j++) own[(size_t)(i * 4 + j)] = oska::seq::rdf(p + 12 + (i * 3 + j) * 4);
+        }
+        const bool turns = !move.quat.empty() || move.euler[0].key_count || move.euler[1].key_count || move.euler[2].key_count;
+        std::vector<f32> keys, zoom;
+        const int n = move.move.key_count || turns ? (int)(std::min(len, 11.f) * hz + 0.5f) + 1 : 1;
+        for (int i = 0; i < n; i++) {
+            oska::seq::M m = own;
+            move.at((f32)i / hz, m);
+            if (!turns) m[0] = m[5] = m[10] = 1, m[1] = m[2] = m[4] = m[6] = m[8] = m[9] = 0; // (only the keys turn it off its aim)
+            double q[4];
+            oska::seq::get_quat(m, q);
+            for (size_t k : {3, 7, 11}) keys.push_back((f32)m[k]);
+            for (double v : q) keys.push_back((f32)v);
+        }
+        const f32 zl = fov.key_count ? fov.keys[(size_t)(fov.key_count - 1) * fov.key_floats()] : 0.f;
+        for (int i = 0; i <= (int)(zl * hz + 0.5f); i++) {
+            f32 v[3] = {half, 0, 0};
+            if (fov.key_count) oska::nif_anim_value(fov, (f32)i / hz, v), v[0] *= 0.75f;
+            const f32 k[7] = {v[0], 0, 0, 0, 0, 0, 1};
+            zoom.insert(zoom.end(), k, k + 7);
+        }
+        std::printf("%s: %zu keys, at (%.1f %.1f %.1f), half height %.3f\n", path.c_str(), keys.size() / 7, keys[0], keys[1], keys[2], zoom[0]);
+        tracks[osk_path_key(path.c_str())] = std::move(keys);
+        tracks[osk_path_key((path + "#fov").c_str())] = std::move(zoom);
     }
-    h.key_count = (u32)(all.size() / 7);
-    std::vector<u8> b((const u8 *)&h, (const u8 *)(&h + 1));
-    b.insert(b.end(), (const u8 *)rows.data(), (const u8 *)(rows.data() + rows.size()));
-    b.insert(b.end(), (const u8 *)all.data(), (const u8 *)(all.data() + all.size()));
-    osk::PakWriter pw;
-    if (!pw.open(out) || !pw.add(osk_path_key(OSK_FPCAM_KEY_PATH), OSK_ASSET_RAW, b.data(), b.size(), OSK_FPCAM_KEY_PATH) || !pw.finish()) {
-        std::fprintf(stderr, "error: cannot write %s\n", out);
-        return 1;
-    }
-    return 0;
+    return write_cam_tracks(tracks, hz, out, OSK_KILLCAM_KEY_PATH);
 }
 
 static int usage() {
@@ -198,6 +267,7 @@ static int cmd_dump(const HkxBsa &bsa, const std::string &path) {
             for (double x = 0.0; x <= (double)a.duration + 1e-6; x += step) times.push_back(x);
         else times = {0.0, (double)a.duration * 0.5, (double)a.duration};
         for (u32 t = 0; t < a.num_tracks && (step > 0.0 || t < 4); t++) {
+            if (t < a.annotation_track_names.size()) std::printf("    track %u '%s'\n", t, a.annotation_track_names[t].c_str());
             double tt[3], q[4], s[3];
             for (double time : times) {
                 a.eval(t, time, tt, q, s);
@@ -217,6 +287,7 @@ int main(int argc, char **argv) {
     }
     if (argc < 3) return usage();
     std::string cmd = argv[1];
+    if (!std::strcmp(argv[1], "killcam") && argc >= 5) return cmd_killcam(argv[2], argv[3], std::vector<std::string>(argv + 4, argv + argc));
     HkxBsa bsa;
     std::string err;
     if (!bsa.open(argv[2], &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }

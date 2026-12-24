@@ -44,7 +44,7 @@ EXE = ".exe" if WINDOWS else ""
 # pvs is optional and last: the game runs without its file (mounted when present), and it takes longer than all the
 # others together, so the data is complete and can be copied while it still runs. Every other stage makes files the
 # game needs as tested on HARDWARE.
-STAGES = ("records scripts questai env world anims horses werewolf tails actors player doors meshes world2 waters lodblk collision navmesh chargen audio "
+STAGES = ("records scripts questai env world anims horses werewolf killmoves tails actors player doors meshes world2 waters lodblk collision navmesh chargen audio "
           "voices effects ui worldmap lodsnow occmesh actorlod textail relayout atsolid pvs physics").split()
 OPTIONAL_STAGES = ["pvs"]
 # The format of each stage's files. A stage's mark records the format it was made at; a stage made at an older format
@@ -120,6 +120,7 @@ OPTIONAL_STAGES = ["pvs"]
 #   effects v10 (magicfx.osk, particles.osk: the art of VisualEffects, Alduin's skeleton, what scripts make a body's model do).
 #   effects v11 (magicfx_tex.osk: the flames of effect shaders with their palettes looked up, osk/efsh_bake.h).
 #   werewolf: a new stage (werewolf.osk, 3 MB: the clips of the player as a werewolf, and of the change).
+#   killmoves: a new stage (killmoves.osk, 5 MB: the finishing moves, both fighters' clips and the cameras).
 #   physics v6 (everything somebody can carry has its rigid body, not only what the world places: dropped steel swords hung in
 #   the air).
 #   records v16 (EFCD: the conditions of every magic effect: Soul Trap, chances to paralyse, traps by the player's level).
@@ -203,6 +204,7 @@ STAGE_DESC = {
     "anims": "Animations, skeletons, ragdolls",
     "horses": "Riding: horses and riders",
     "werewolf": "The player as a werewolf",
+    "killmoves": "Finishing moves",
     "tails": "The tails of Khajiit and Argonians",
     "actors": "People, creatures and what they carry",
     "player": "The player: first person, arrows, combat sounds",
@@ -265,6 +267,7 @@ def stage_outs(s, extra_voices=True):
         "anims": "anims.osk anims_turn.osk ragdoll.osk fpcam.osk",
         "horses": "horses.osk",
         "werewolf": "werewolf.osk",
+        "killmoves": "killmoves.osk",
         "tails": "tails.osk",
         "actors": "actors.osk actors_npc.osk actors_npc_tex.osk actors_static.osk actors_static_tex.osk",
         "player": "player_anims.osk player_skin.osk player_moves.osk arrows.osk bows.osk combatsnd.osk",
@@ -608,6 +611,19 @@ class Converter:
                  "meshes/effects/fxwerewolftransitionskin.nif")
         merge_paks(self.o("werewolf.osk.tmp"), [S + "/clips.osk", S + "/fur.osk"])
         self.publish("werewolf.osk")
+        self.rmtree(S)
+
+    def stage_killmoves(self): # (a stage of its own: an install that lacks only this file makes only this file)
+        S = self.scratch("killmoves")
+        self.run(self.t("osk-anim"), "convert", self.data + "/Skyrim - Animations.bsa", S + "/clips.osk",
+                 self.o("logs/killmoves_report.md"), self.lists + "/killmoves.txt")
+        cams = [a + b for a in ("playeractioncam01", "playeractioncam02", "playerfacecam01") for b in "rl"]
+        cams += [s + c for s in "rl" for c in ("sidecam01", "sidecam02", "sidebackcam01", "sidebackcam02")]
+        cams += ["killcam_frontsidecloseup", "killcam_frontsidefara", "killcam_leftsidecloseupa", "killcam_leftsidefara",
+                 "killcam_rightsidefara", "killcam_1hmkillmoveshortb"]
+        self.run(self.t("osk-anim"), "killcam", self.data + "/Skyrim - Meshes.bsa", S + "/cams.osk", *cams)
+        merge_paks(self.o("killmoves.osk.tmp"), [S + "/clips.osk", S + "/cams.osk"])
+        self.publish("killmoves.osk")
         self.rmtree(S)
 
     def stage_tails(self): # (a stage of its own: an install that lacks only this file makes only this file)

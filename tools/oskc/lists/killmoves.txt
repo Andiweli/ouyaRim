@@ -1,0 +1,178 @@
+# Finishing moves (killmoves.osk; osk-anim convert): a clip has both the one who strikes and the one who dies; each gets a clip
+# of his own (the creature's bones begin with "2_"). Then the camera moves that show them.
+skeleton meshes/actors/character/character assets/skeleton.hkx
+project meshes/actors/character/character assets/skeleton.hkx DefaultMale.txt meshes/actors/character
+skeleton meshes/actors/bear/character assets/skeleton.hkx
+project meshes/actors/bear/character assets/skeleton.hkx BearProject.txt meshes/actors/bear
+skeleton meshes/actors/draugr/character assets/skeleton.hkx
+project meshes/actors/draugr/character assets/skeleton.hkx DraugrProject.txt meshes/actors/draugr
+skeleton meshes/actors/falmer/character assets/skeleton.hkx
+project meshes/actors/falmer/character assets/skeleton.hkx FalmerProject.txt meshes/actors/falmer
+skeleton meshes/actors/dwarvensteamcenturion/character assets/skeleton.hkx
+project meshes/actors/dwarvensteamcenturion/character assets/skeleton.hkx SteamProject.txt meshes/actors/dwarvensteamcenturion
+skeleton meshes/actors/hagraven/character assets/skeleton.hkx
+project meshes/actors/hagraven/character assets/skeleton.hkx HagravenProject.txt meshes/actors/hagraven
+skeleton meshes/actors/spriggan/character assets/skeleton.hkx
+project meshes/actors/spriggan/character assets/skeleton.hkx Spriggan.txt meshes/actors/spriggan
+skeleton meshes/actors/frostbitespider/character assets/skeleton.hkx
+project meshes/actors/frostbitespider/character assets/skeleton.hkx FrostbiteSpiderProject.txt meshes/actors/frostbitespider
+skeleton meshes/actors/canine/character assets wolf/skeleton.hkx
+project meshes/actors/canine/character assets wolf/skeleton.hkx WolfProject.txt meshes/actors/canine
+skeleton meshes/actors/giant/character assets/skeleton.hkx
+project meshes/actors/giant/character assets/skeleton.hkx GiantProject.txt meshes/actors/giant
+skeleton meshes/actors/troll/character assets/skeleton.hkx
+project meshes/actors/troll/character assets/skeleton.hkx TrollProject.txt meshes/actors/troll
+skeleton meshes/actors/sabrecat/character assets/skeleton.hkx
+project meshes/actors/sabrecat/character assets/skeleton.hkx SabreCatProject.txt meshes/actors/sabrecat
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_1hmbleedoutkill.hkx|meshes/actors/character/animations/killmoves/1hmbleedoutkill.hkx
+paired 2_|meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_1hmbleedoutkill.hkx|meshes/actors/character/animations/killmoves/2_1hmbleedoutkill.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_1hmkillmove_short_a.hkx|meshes/actors/character/animations/killmoves/1hmkillmove_short_a.hkx
+paired 2_|meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_1hmkillmove_short_a.hkx|meshes/actors/character/animations/killmoves/2_1hmkillmove_short_a.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_1hmkillmovebackstab.hkx|meshes/actors/character/animations/killmoves/1hmkillmovebackstab.hkx
+paired 2_|meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_1hmkillmovebackstab.hkx|meshes/actors/character/animations/killmoves/2_1hmkillmovebackstab.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_1hmkillmoved.hkx|meshes/actors/character/animations/killmoves/1hmkillmoved.hkx
+paired 2_|meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_1hmkillmoved.hkx|meshes/actors/character/animations/killmoves/2_1hmkillmoved.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_1hmkillmovedecapbleedout.hkx|meshes/actors/character/animations/killmoves/1hmkillmovedecapbleedout.hkx
+paired 2_|meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_1hmkillmovedecapbleedout.hkx|meshes/actors/character/animations/killmoves/2_1hmkillmovedecapbleedout.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_1hmkillmovedecapslash.hkx|meshes/actors/character/animations/killmoves/1hmkillmovedecapslash.hkx
+paired 2_|meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_1hmkillmovedecapslash.hkx|meshes/actors/character/animations/killmoves/2_1hmkillmovedecapslash.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_1hmkillmovedualwielda.hkx|meshes/actors/character/animations/killmoves/1hmkillmovedualwielda.hkx
+paired 2_|meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_1hmkillmovedualwielda.hkx|meshes/actors/character/animations/killmoves/2_1hmkillmovedualwielda.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_1hmkillmovedualwielddecap.hkx|meshes/actors/character/animations/killmoves/1hmkillmovedualwielddecap.hkx
+paired 2_|meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_1hmkillmovedualwielddecap.hkx|meshes/actors/character/animations/killmoves/2_1hmkillmovedualwielddecap.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_1hmkillmovee.hkx|meshes/actors/character/animations/killmoves/1hmkillmovee.hkx
+paired 2_|meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_1hmkillmovee.hkx|meshes/actors/character/animations/killmoves/2_1hmkillmovee.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_1hmkillmovei.hkx|meshes/actors/character/animations/killmoves/1hmkillmovei.hkx
+paired 2_|meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_1hmkillmovei.hkx|meshes/actors/character/animations/killmoves/2_1hmkillmovei.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_1hmkillmoveshortb.hkx|meshes/actors/character/animations/killmoves/1hmkillmoveshortb.hkx
+paired 2_|meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_1hmkillmoveshortb.hkx|meshes/actors/character/animations/killmoves/2_1hmkillmoveshortb.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_1hmkillmoveshortc.hkx|meshes/actors/character/animations/killmoves/1hmkillmoveshortc.hkx
+paired 2_|meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_1hmkillmoveshortc.hkx|meshes/actors/character/animations/killmoves/2_1hmkillmoveshortc.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_1hmkillmoveshortd.hkx|meshes/actors/character/animations/killmoves/1hmkillmoveshortd.hkx
+paired 2_|meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_1hmkillmoveshortd.hkx|meshes/actors/character/animations/killmoves/2_1hmkillmoveshortd.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_1hmsneakkillbacka.hkx|meshes/actors/character/animations/killmoves/1hmsneakkillbacka.hkx
+paired 2_|meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_1hmsneakkillbacka.hkx|meshes/actors/character/animations/killmoves/2_1hmsneakkillbacka.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_2hmkillmovedecapbleedout.hkx|meshes/actors/character/animations/killmoves/2hmkillmovedecapbleedout.hkx
+paired 2_|meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_2hmkillmovedecapbleedout.hkx|meshes/actors/character/animations/killmoves/2_2hmkillmovedecapbleedout.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_2hmkillmovedecapslash.hkx|meshes/actors/character/animations/killmoves/2hmkillmovedecapslash.hkx
+paired 2_|meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_2hmkillmovedecapslash.hkx|meshes/actors/character/animations/killmoves/2_2hmkillmovedecapslash.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_2hmkillmovestaba.hkx|meshes/actors/character/animations/killmoves/2hmkillmovestaba.hkx
+paired 2_|meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_2hmkillmovestaba.hkx|meshes/actors/character/animations/killmoves/2_2hmkillmovestaba.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_2hwkillmovea.hkx|meshes/actors/character/animations/killmoves/2hwkillmovea.hkx
+paired 2_|meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_2hwkillmovea.hkx|meshes/actors/character/animations/killmoves/2_2hwkillmovea.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_2hwkillmoveb.hkx|meshes/actors/character/animations/killmoves/2hwkillmoveb.hkx
+paired 2_|meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_2hwkillmoveb.hkx|meshes/actors/character/animations/killmoves/2_2hwkillmoveb.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_2hwkillmovedecapbleedout.hkx|meshes/actors/character/animations/killmoves/2hwkillmovedecapbleedout.hkx
+paired 2_|meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_2hwkillmovedecapbleedout.hkx|meshes/actors/character/animations/killmoves/2_2hwkillmovedecapbleedout.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_h2hkillmovecomboa.hkx|meshes/actors/character/animations/killmoves/h2hkillmovecomboa.hkx
+paired 2_|meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_h2hkillmovecomboa.hkx|meshes/actors/character/animations/killmoves/2_h2hkillmovecomboa.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_h2hkillmoveslama.hkx|meshes/actors/character/animations/killmoves/h2hkillmoveslama.hkx
+paired 2_|meshes/actors/character/character assets/skeleton.hkx|meshes/actors/character/animations/paired_h2hkillmoveslama.hkx|meshes/actors/character/animations/killmoves/2_h2hkillmoveslama.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&bear/paired_1hmkillmovebeara.hkx|meshes/actors/character/animations/killmoves/1hmkillmovebeara.hkx
+paired 2_|meshes/actors/bear/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&bear/paired_1hmkillmovebeara.hkx|meshes/actors/bear/animations/killmoves/2_1hmkillmovebeara.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&bear/paired_1hmkillmovebearb.hkx|meshes/actors/character/animations/killmoves/1hmkillmovebearb.hkx
+paired 2_|meshes/actors/bear/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&bear/paired_1hmkillmovebearb.hkx|meshes/actors/bear/animations/killmoves/2_1hmkillmovebearb.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&bear/paired_2hmkillmovebeara.hkx|meshes/actors/character/animations/killmoves/2hmkillmovebeara.hkx
+paired 2_|meshes/actors/bear/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&bear/paired_2hmkillmovebeara.hkx|meshes/actors/bear/animations/killmoves/2_2hmkillmovebeara.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&bear/paired_2hmkillmovebearb.hkx|meshes/actors/character/animations/killmoves/2hmkillmovebearb.hkx
+paired 2_|meshes/actors/bear/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&bear/paired_2hmkillmovebearb.hkx|meshes/actors/bear/animations/killmoves/2_2hmkillmovebearb.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&bear/paired_2hwkillmovebeara.hkx|meshes/actors/character/animations/killmoves/2hwkillmovebeara.hkx
+paired 2_|meshes/actors/bear/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&bear/paired_2hwkillmovebeara.hkx|meshes/actors/bear/animations/killmoves/2_2hwkillmovebeara.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&draugr/paired_1hmkillmovedraugra.hkx|meshes/actors/character/animations/killmoves/1hmkillmovedraugra.hkx
+paired 2_|meshes/actors/draugr/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&draugr/paired_1hmkillmovedraugra.hkx|meshes/actors/draugr/animations/killmoves/2_1hmkillmovedraugra.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&draugr/paired_1hmkillmovedraugrb.hkx|meshes/actors/character/animations/killmoves/1hmkillmovedraugrb.hkx
+paired 2_|meshes/actors/draugr/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&draugr/paired_1hmkillmovedraugrb.hkx|meshes/actors/draugr/animations/killmoves/2_1hmkillmovedraugrb.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&draugr/paired_1hmkillmovedraugrshorta.hkx|meshes/actors/character/animations/killmoves/1hmkillmovedraugrshorta.hkx
+paired 2_|meshes/actors/draugr/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&draugr/paired_1hmkillmovedraugrshorta.hkx|meshes/actors/draugr/animations/killmoves/2_1hmkillmovedraugrshorta.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&draugr/paired_1hmkillmovedraugrshortb.hkx|meshes/actors/character/animations/killmoves/1hmkillmovedraugrshortb.hkx
+paired 2_|meshes/actors/draugr/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&draugr/paired_1hmkillmovedraugrshortb.hkx|meshes/actors/draugr/animations/killmoves/2_1hmkillmovedraugrshortb.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&draugr/paired_2hmkillmovedraugra.hkx|meshes/actors/character/animations/killmoves/2hmkillmovedraugra.hkx
+paired 2_|meshes/actors/draugr/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&draugr/paired_2hmkillmovedraugra.hkx|meshes/actors/draugr/animations/killmoves/2_2hmkillmovedraugra.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&draugr/paired_2hwkillmovedraugra.hkx|meshes/actors/character/animations/killmoves/2hwkillmovedraugra.hkx
+paired 2_|meshes/actors/draugr/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&draugr/paired_2hwkillmovedraugra.hkx|meshes/actors/draugr/animations/killmoves/2_2hwkillmovedraugra.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&falmer/paired_1hmkillmovefalmera.hkx|meshes/actors/character/animations/killmoves/1hmkillmovefalmera.hkx
+paired 2_|meshes/actors/falmer/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&falmer/paired_1hmkillmovefalmera.hkx|meshes/actors/falmer/animations/killmoves/2_1hmkillmovefalmera.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&falmer/paired_1hmkillmovefalmerb.hkx|meshes/actors/character/animations/killmoves/1hmkillmovefalmerb.hkx
+paired 2_|meshes/actors/falmer/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&falmer/paired_1hmkillmovefalmerb.hkx|meshes/actors/falmer/animations/killmoves/2_1hmkillmovefalmerb.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&falmer/paired_1hmkillmovefalmerc.hkx|meshes/actors/character/animations/killmoves/1hmkillmovefalmerc.hkx
+paired 2_|meshes/actors/falmer/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&falmer/paired_1hmkillmovefalmerc.hkx|meshes/actors/falmer/animations/killmoves/2_1hmkillmovefalmerc.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&falmer/paired_2hmkillmovefalmera.hkx|meshes/actors/character/animations/killmoves/2hmkillmovefalmera.hkx
+paired 2_|meshes/actors/falmer/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&falmer/paired_2hmkillmovefalmera.hkx|meshes/actors/falmer/animations/killmoves/2_2hmkillmovefalmera.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&falmer/paired_2hmkillmovefalmerb.hkx|meshes/actors/character/animations/killmoves/2hmkillmovefalmerb.hkx
+paired 2_|meshes/actors/falmer/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&falmer/paired_2hmkillmovefalmerb.hkx|meshes/actors/falmer/animations/killmoves/2_2hmkillmovefalmerb.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&falmer/paired_2hwkillmovefalmera.hkx|meshes/actors/character/animations/killmoves/2hwkillmovefalmera.hkx
+paired 2_|meshes/actors/falmer/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&falmer/paired_2hwkillmovefalmera.hkx|meshes/actors/falmer/animations/killmoves/2_2hwkillmovefalmera.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&giant/paired_1hmkillmovegianta.hkx|meshes/actors/character/animations/killmoves/1hmkillmovegianta.hkx
+paired 2_|meshes/actors/giant/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&giant/paired_1hmkillmovegianta.hkx|meshes/actors/giant/animations/killmoves/2_1hmkillmovegianta.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&giant/paired_1hmkillmovegiantb.hkx|meshes/actors/character/animations/killmoves/1hmkillmovegiantb.hkx
+paired 2_|meshes/actors/giant/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&giant/paired_1hmkillmovegiantb.hkx|meshes/actors/giant/animations/killmoves/2_1hmkillmovegiantb.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&giant/paired_1hmkillmovegiantbleedouta.hkx|meshes/actors/character/animations/killmoves/1hmkillmovegiantbleedouta.hkx
+paired 2_|meshes/actors/giant/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&giant/paired_1hmkillmovegiantbleedouta.hkx|meshes/actors/giant/animations/killmoves/2_1hmkillmovegiantbleedouta.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&giant/paired_2hmkillmovegianta.hkx|meshes/actors/character/animations/killmoves/2hmkillmovegianta.hkx
+paired 2_|meshes/actors/giant/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&giant/paired_2hmkillmovegianta.hkx|meshes/actors/giant/animations/killmoves/2_2hmkillmovegianta.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&giant/paired_2hwkillmovegianta.hkx|meshes/actors/character/animations/killmoves/2hwkillmovegianta.hkx
+paired 2_|meshes/actors/giant/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&giant/paired_2hwkillmovegianta.hkx|meshes/actors/giant/animations/killmoves/2_2hwkillmovegianta.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&hagraven/paired_1hmkillmovehagravena.hkx|meshes/actors/character/animations/killmoves/1hmkillmovehagravena.hkx
+paired 2_|meshes/actors/hagraven/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&hagraven/paired_1hmkillmovehagravena.hkx|meshes/actors/hagraven/animations/killmoves/2_1hmkillmovehagravena.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&hagraven/paired_1hmkillmovehagravenb.hkx|meshes/actors/character/animations/killmoves/1hmkillmovehagravenb.hkx
+paired 2_|meshes/actors/hagraven/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&hagraven/paired_1hmkillmovehagravenb.hkx|meshes/actors/hagraven/animations/killmoves/2_1hmkillmovehagravenb.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&hagraven/paired_2hmkillmovehagravena.hkx|meshes/actors/character/animations/killmoves/2hmkillmovehagravena.hkx
+paired 2_|meshes/actors/hagraven/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&hagraven/paired_2hmkillmovehagravena.hkx|meshes/actors/hagraven/animations/killmoves/2_2hmkillmovehagravena.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&hagraven/paired_2hwkillmovehagravena.hkx|meshes/actors/character/animations/killmoves/2hwkillmovehagravena.hkx
+paired 2_|meshes/actors/hagraven/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&hagraven/paired_2hwkillmovehagravena.hkx|meshes/actors/hagraven/animations/killmoves/2_2hwkillmovehagravena.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&sabrecat/paired_1hmkillmove_sabrecatshorta.hkx|meshes/actors/character/animations/killmoves/1hmkillmove_sabrecatshorta.hkx
+paired 2_|meshes/actors/sabrecat/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&sabrecat/paired_1hmkillmove_sabrecatshorta.hkx|meshes/actors/sabrecat/animations/killmoves/2_1hmkillmove_sabrecatshorta.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&sabrecat/paired_1hmkillmove_sabrecatshortb.hkx|meshes/actors/character/animations/killmoves/1hmkillmove_sabrecatshortb.hkx
+paired 2_|meshes/actors/sabrecat/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&sabrecat/paired_1hmkillmove_sabrecatshortb.hkx|meshes/actors/sabrecat/animations/killmoves/2_1hmkillmove_sabrecatshortb.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&sabrecat/paired_1hmkillmovesabrecat.hkx|meshes/actors/character/animations/killmoves/1hmkillmovesabrecat.hkx
+paired 2_|meshes/actors/sabrecat/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&sabrecat/paired_1hmkillmovesabrecat.hkx|meshes/actors/sabrecat/animations/killmoves/2_1hmkillmovesabrecat.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&sabrecat/paired_2hmkillmove_sabrecata.hkx|meshes/actors/character/animations/killmoves/2hmkillmove_sabrecata.hkx
+paired 2_|meshes/actors/sabrecat/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&sabrecat/paired_2hmkillmove_sabrecata.hkx|meshes/actors/sabrecat/animations/killmoves/2_2hmkillmove_sabrecata.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&sabrecat/paired_2hmkillmove_sabrecatb.hkx|meshes/actors/character/animations/killmoves/2hmkillmove_sabrecatb.hkx
+paired 2_|meshes/actors/sabrecat/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&sabrecat/paired_2hmkillmove_sabrecatb.hkx|meshes/actors/sabrecat/animations/killmoves/2_2hmkillmove_sabrecatb.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&sabrecat/paired_2hwkillmove_sabrecata.hkx|meshes/actors/character/animations/killmoves/2hwkillmove_sabrecata.hkx
+paired 2_|meshes/actors/sabrecat/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&sabrecat/paired_2hwkillmove_sabrecata.hkx|meshes/actors/sabrecat/animations/killmoves/2_2hwkillmove_sabrecata.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&spider/paired_1hmkillmovespidersmasha.hkx|meshes/actors/character/animations/killmoves/1hmkillmovespidersmasha.hkx
+paired 2_|meshes/actors/frostbitespider/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&spider/paired_1hmkillmovespidersmasha.hkx|meshes/actors/frostbitespider/animations/killmoves/2_1hmkillmovespidersmasha.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&spider/paired_1hmkillmovespiderstaba.hkx|meshes/actors/character/animations/killmoves/1hmkillmovespiderstaba.hkx
+paired 2_|meshes/actors/frostbitespider/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&spider/paired_1hmkillmovespiderstaba.hkx|meshes/actors/frostbitespider/animations/killmoves/2_1hmkillmovespiderstaba.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&spider/paired_2hmkillmovespiderslama.hkx|meshes/actors/character/animations/killmoves/2hmkillmovespiderslama.hkx
+paired 2_|meshes/actors/frostbitespider/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&spider/paired_2hmkillmovespiderslama.hkx|meshes/actors/frostbitespider/animations/killmoves/2_2hmkillmovespiderslama.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&spider/paired_2hwkillmovespiderslama.hkx|meshes/actors/character/animations/killmoves/2hwkillmovespiderslama.hkx
+paired 2_|meshes/actors/frostbitespider/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&spider/paired_2hwkillmovespiderslama.hkx|meshes/actors/frostbitespider/animations/killmoves/2_2hwkillmovespiderslama.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&spriggan/paired_1hmkillmovespriggana.hkx|meshes/actors/character/animations/killmoves/1hmkillmovespriggana.hkx
+paired 2_|meshes/actors/spriggan/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&spriggan/paired_1hmkillmovespriggana.hkx|meshes/actors/spriggan/animations/killmoves/2_1hmkillmovespriggana.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&spriggan/paired_1hmkillmovesprigganb.hkx|meshes/actors/character/animations/killmoves/1hmkillmovesprigganb.hkx
+paired 2_|meshes/actors/spriggan/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&spriggan/paired_1hmkillmovesprigganb.hkx|meshes/actors/spriggan/animations/killmoves/2_1hmkillmovesprigganb.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&spriggan/paired_2hmkillmovespriggana.hkx|meshes/actors/character/animations/killmoves/2hmkillmovespriggana.hkx
+paired 2_|meshes/actors/spriggan/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&spriggan/paired_2hmkillmovespriggana.hkx|meshes/actors/spriggan/animations/killmoves/2_2hmkillmovespriggana.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&spriggan/paired_2hwkillmovespriggana.hkx|meshes/actors/character/animations/killmoves/2hwkillmovespriggana.hkx
+paired 2_|meshes/actors/spriggan/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&spriggan/paired_2hwkillmovespriggana.hkx|meshes/actors/spriggan/animations/killmoves/2_2hwkillmovespriggana.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&steamcenturion/paired_1hmkillmovesteamcenturiona.hkx|meshes/actors/character/animations/killmoves/1hmkillmovesteamcenturiona.hkx
+paired 2_|meshes/actors/dwarvensteamcenturion/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&steamcenturion/paired_1hmkillmovesteamcenturiona.hkx|meshes/actors/dwarvensteamcenturion/animations/killmoves/2_1hmkillmovesteamcenturiona.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&steamcenturion/paired_1hmkillmovesteamcenturionb.hkx|meshes/actors/character/animations/killmoves/1hmkillmovesteamcenturionb.hkx
+paired 2_|meshes/actors/dwarvensteamcenturion/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&steamcenturion/paired_1hmkillmovesteamcenturionb.hkx|meshes/actors/dwarvensteamcenturion/animations/killmoves/2_1hmkillmovesteamcenturionb.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&steamcenturion/paired_2hmkillmovesteamcenturiona.hkx|meshes/actors/character/animations/killmoves/2hmkillmovesteamcenturiona.hkx
+paired 2_|meshes/actors/dwarvensteamcenturion/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&steamcenturion/paired_2hmkillmovesteamcenturiona.hkx|meshes/actors/dwarvensteamcenturion/animations/killmoves/2_2hmkillmovesteamcenturiona.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&steamcenturion/paired_2hwkillmovesteamcenturiona.hkx|meshes/actors/character/animations/killmoves/2hwkillmovesteamcenturiona.hkx
+paired 2_|meshes/actors/dwarvensteamcenturion/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&steamcenturion/paired_2hwkillmovesteamcenturiona.hkx|meshes/actors/dwarvensteamcenturion/animations/killmoves/2_2hwkillmovesteamcenturiona.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&troll/paired_1hmkillmovetrolla.hkx|meshes/actors/character/animations/killmoves/1hmkillmovetrolla.hkx
+paired 2_|meshes/actors/troll/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&troll/paired_1hmkillmovetrolla.hkx|meshes/actors/troll/animations/killmoves/2_1hmkillmovetrolla.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&troll/paired_1hmkillmovetrollb.hkx|meshes/actors/character/animations/killmoves/1hmkillmovetrollb.hkx
+paired 2_|meshes/actors/troll/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&troll/paired_1hmkillmovetrollb.hkx|meshes/actors/troll/animations/killmoves/2_1hmkillmovetrollb.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&troll/paired_2hmkillmovetrolla.hkx|meshes/actors/character/animations/killmoves/2hmkillmovetrolla.hkx
+paired 2_|meshes/actors/troll/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&troll/paired_2hmkillmovetrolla.hkx|meshes/actors/troll/animations/killmoves/2_2hmkillmovetrolla.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&troll/paired_2hmkillmovetrollb.hkx|meshes/actors/character/animations/killmoves/2hmkillmovetrollb.hkx
+paired 2_|meshes/actors/troll/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&troll/paired_2hmkillmovetrollb.hkx|meshes/actors/troll/animations/killmoves/2_2hmkillmovetrollb.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&troll/paired_2hwkillmovetrolla.hkx|meshes/actors/character/animations/killmoves/2hwkillmovetrolla.hkx
+paired 2_|meshes/actors/troll/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&troll/paired_2hwkillmovetrolla.hkx|meshes/actors/troll/animations/killmoves/2_2hwkillmovetrolla.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&wolf/paired_1hmkillmovewolfa.hkx|meshes/actors/character/animations/killmoves/1hmkillmovewolfa.hkx
+paired 2_|meshes/actors/canine/character assets wolf/skeleton.hkx|meshes/actors/sharedkillmoves/human&wolf/paired_1hmkillmovewolfa.hkx|meshes/actors/canine/animations/killmoves/2_1hmkillmovewolfa.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&wolf/paired_1hmkillmovewolfb.hkx|meshes/actors/character/animations/killmoves/1hmkillmovewolfb.hkx
+paired 2_|meshes/actors/canine/character assets wolf/skeleton.hkx|meshes/actors/sharedkillmoves/human&wolf/paired_1hmkillmovewolfb.hkx|meshes/actors/canine/animations/killmoves/2_1hmkillmovewolfb.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&wolf/paired_2hmkillmovewolfa.hkx|meshes/actors/character/animations/killmoves/2hmkillmovewolfa.hkx
+paired 2_|meshes/actors/canine/character assets wolf/skeleton.hkx|meshes/actors/sharedkillmoves/human&wolf/paired_2hmkillmovewolfa.hkx|meshes/actors/canine/animations/killmoves/2_2hmkillmovewolfa.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&wolf/paired_2hmkillmovewolfb.hkx|meshes/actors/character/animations/killmoves/2hmkillmovewolfb.hkx
+paired 2_|meshes/actors/canine/character assets wolf/skeleton.hkx|meshes/actors/sharedkillmoves/human&wolf/paired_2hmkillmovewolfb.hkx|meshes/actors/canine/animations/killmoves/2_2hmkillmovewolfb.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&wolf/paired_2hwkillmovewolfa.hkx|meshes/actors/character/animations/killmoves/2hwkillmovewolfa.hkx
+paired 2_|meshes/actors/canine/character assets wolf/skeleton.hkx|meshes/actors/sharedkillmoves/human&wolf/paired_2hwkillmovewolfa.hkx|meshes/actors/canine/animations/killmoves/2_2hwkillmovewolfa.hkx
