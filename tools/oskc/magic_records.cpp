@@ -434,6 +434,7 @@ void convert_magic_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
             e.damage = rdf(q + 28);
             e.radius = rdf(q + 32);
             e.is_radius = rdf(q + 36);
+            if (x->size >= 44) e.vertical = rdf(q + 40);
             if (x->size >= 48) e.flags = rd32(q + 44);
         }
         e.imod = sref(r, d, "MNAM");

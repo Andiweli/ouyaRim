@@ -4,6 +4,8 @@
  *
  * The same for models that begin, go on and end (BeginLoopEnd): cloaks, wards, projectiles, hazards, hits.
  *
+ * And for those whose one sequence moves their shapes about (SpecialIdle_AreaEffect: explosions; OSK_CAST_ONCE_NAMES).
+ *
  * A model is its parts: one mesh a shape, each with its place over time in every state (OskCastCurve: what is laid over the
  * vertices, which are stored as the file has the model at rest) and material tracks of every state (OskMatAnimTrack.state).
  * What its particle systems do in a state is in particles.osk (OskPsysClip, OskPsysDrive), by the sequence's name.
@@ -18,6 +20,8 @@
 #define OSK_CASTART_KEY_PATH "fx/castart.bin"
 #define OSK_CASTART_MAGIC OSK_FOURCC('O', 'S', 'C', 'A')
 #define OSK_CASTART_VERSION 1u
+/* What the graphs of effect models without states start them with, the first there is */
+#define OSK_CAST_ONCE_NAMES {"SpecialIdle_AreaEffect", "SpecialIdle_HitEffect", "PlayAnim", "AutoPlay", "mIdle"}
 #define OSK_CAST_COPIES 3u /* the player's left hand, the right one, everybody else */
 #define OSK_CAST_PARTS 16u /* parts a model has at most */
 
@@ -45,7 +49,8 @@ enum {
     OSK_CAST_GRAPH_BASIC = 1, /* CastingBasic */
     OSK_CAST_GRAPH_RITUAL = 2,/* CastingRitualBody */
     OSK_CAST_GRAPH_WARD = 3,  /* WardInHandFX */
-    OSK_CAST_GRAPH_LOOP = 4   /* BeginLoopEnd */
+    OSK_CAST_GRAPH_LOOP = 4,  /* BeginLoopEnd */
+    OSK_CAST_GRAPH_ONCE = 5   /* one sequence (OSK_CAST_BEGIN), played as it says: explosions, strikes */
 };
 
 typedef struct OskCastHeader {

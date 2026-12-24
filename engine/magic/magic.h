@@ -136,7 +136,7 @@ typedef struct OskMagicProjDef {
     OskMagicLightDef light;
     /* appended: one that lies where it lands until something comes this near (a rune), and the explosion it ends in */
     f32 proximity, blast;
-    u32 blast_sound;
+    u32 pad_blast;
     f32 fade;                /* seconds what stays of it takes to go */
 } OskMagicProjDef;
 
@@ -221,6 +221,7 @@ typedef struct OskMagicSpell {
     const struct OskMagicHazardDef *hazard; /* ground hazard the spell leaves (walls, Blizzard), NULL none */
     OskMagicMark mark;       /* appended */
     u32 expl;                /* appended: the EXPL it ends in, 0 none */
+    u8 expl_own;             /* it is the effect's, not the projectile's: a spell on oneself ends in one too */
     u32 impact_set;          /* appended: IPDS, what it does to what it strikes (osk/combatsnd.h), 0 none */
 } OskMagicSpell;
 enum { OSK_MAGIC_BY_STAFF = 1, OSK_MAGIC_BY_SCROLL = 2 }; /* a staff's enchantment (its charge), a scroll (used up) */
@@ -394,6 +395,8 @@ typedef struct OskMagicHooks {
     int (*holds)(void *user, const struct OskMagicEffect *e, u32 caster, u32 id);
     /* Optional: an effect that lasted has left `id`, its time up or not; no other of the same kind is on them. */
     void (*over)(void *user, u32 id, u32 mgef);
+    /* Optional: a spell on oneself with an explosion (expl_own) goes off, `feet` the caster's. */
+    void (*burst)(void *user, const struct OskMagicSpell *s, u32 caster, const f32 feet[3]);
 } OskMagicHooks;
 
 /* ---- runtime state ---- */

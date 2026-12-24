@@ -59,7 +59,8 @@ void PsysBuildStats::add(const PsysBuildStats &o) {
 }
 
 // What the model's clips do to the emitter (OskPsysClip). `rate`: its birth rate as converted.
-static void psys_clips(const NifParticleSystem &ps, f32 rate, f32 sys_scale, const std::map<std::string, u32> &force_of, const f32 place[12], PsysEmitterOut &out) {
+struct Led { u32 force; f32 strength; }; // a modifier that clips drive: its force and what that does while it works
+static void psys_clips(const NifParticleSystem &ps, f32 rate, f32 sys_scale, const std::map<std::string, Led> &force_of, const f32 place[12], PsysEmitterOut &out) {
     auto keys = [](const NifShaderAnim &a, u32 max, std::vector<std::array<f32, 2>> &to) {
         std::vector<OskMatAnimKey> k;
         if (a.interp_type.empty() || !sample_shader_anim(a, false, 0.02f, max, k, nullptr, nullptr)) return;
@@ -87,12 +88,41 @@ static void psys_clips(const NifParticleSystem &ps, f32 rate, f32 sys_scale, con
             if (!k.empty()) r.push_back({(u8)what, k});
         };
         one(OSK_PSYS_DRIVE_SPEED, c.speed, sys_scale), one(OSK_PSYS_DRIVE_RADIUS, c.radius, sys_scale), one(OSK_PSYS_DRIVE_LIFE, c.life, 1.f);
-        for (const auto &g : c.pull)
-            if (const auto f = force_of.find(g.first); f != force_of.end()) one(OSK_PSYS_DRIVE_FORCE + f->second, g.second, sys_scale * 1.6f);
+        for (const auto &f : force_of) {
+            const u8 what = (u8)(OSK_PSYS_DRIVE_FORCE + f.second.force);
+            const auto g = c.pull.find(f.first);
+            const auto on = c.works.find(f.first);
+            std::vector<std::array<f32, 2>> k;
+            if (g != c.pull.end()) keys(g->second, 16, k);
+            for (auto &x : k) x[1] *= sys_scale * 1.6f;
+            if (on != c.works.end()) {
+                if (k.empty()) k.push_back({on->second[0].first, f.second.strength});
+                const std::vector<std::array<f32, 2>> full = k;
+                auto at = [&](f32 t) {
+                    size_t i = 1;
+                    while (i < full.size() && full[i][0] < t) i++;
+                    if (t <= full[0][0] || i == full.size()) return t <= full[0][0] ? full[0][1] : full.back()[1];
+                    const f32 d = full[i][0] - full[i - 1][0];
+                    return full[i - 1][1] + (full[i][1] - full[i - 1][1]) * (d > 0.f ? (t - full[i - 1][0]) / d : 1.f);
+                };
+                k.clear();
+                for (size_t i = 0; i < on->second.size(); i++) { // between two switches: as strong as ever, or nothing
+                    const f32 from = on->second[i].first, to = i + 1 < on->second.size() ? on->second[i + 1].first : 1e9f;
+                    const f32 by = on->second[i].second ? 1.f : 0.f;
+                    k.push_back({from, at(from) * by});
+                    for (const auto &x : full) if (x[0] > from && x[0] < to) k.push_back({x[0], x[1] * by});
+                    if (to < 1e9f) k.push_back({to, at(to) * by});
+                }
+                k.erase(std::unique(k.begin(), k.end()), k.end());
+            }
+            if (!k.empty()) r.push_back({what, k});
+        }
+        static const f32 kThere[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+        const f32 *to = c.place_out ? kThere : place;
         for (int k = 0; !c.place.empty() && k < 3; k++) {
             std::vector<std::array<f32, 2>> v; // straight lines through what is there, 0.05 off at most
             size_t from = 0;
-            auto at = [&](size_t i) { const f32 *p = &c.place[i][1]; return place[k * 4] * p[0] + place[k * 4 + 1] * p[1] + place[k * 4 + 2] * p[2]; };
+            auto at = [&](size_t i) { const f32 *p = &c.place[i][1]; return to[k * 4] * p[0] + to[k * 4 + 1] * p[1] + to[k * 4 + 2] * p[2]; };
             v.push_back({c.place[0][0], at(0)});
             for (size_t i = 2; i < c.place.size(); i++) {
                 bool fits = true;
@@ -150,8 +180,10 @@ static void psys_clips(const NifParticleSystem &ps, f32 rate, f32 sys_scale, con
         dr.erase(std::remove_if(dr.begin(), dr.end(), [&](const auto &x) { return !driven.count(x.what); }), dr.end());
         for (const auto &k : al) light |= std::fabs(k[1] - rest) > 0.01f;
         for (const auto &k : ra) births |= std::fabs(k[1] - rate) > 0.01f;
+        NifShaderAnim whole; // (nothing of the emitter's own in it: the sequence's)
+        whole.flags = (u16)(c.seq_cycle << 1), whole.frequency = c.seq_frequency, whole.start = c.seq_start, whole.stop = c.seq_stop;
         const NifShaderAnim &time = !c.alpha.interp_type.empty() ? c.alpha : !c.rate.interp_type.empty() ? c.rate : !c.speed.interp_type.empty() ? c.speed
-                                  : !c.radius.interp_type.empty() ? c.radius : !c.life.interp_type.empty() ? c.life : !c.pull.empty() ? c.pull.begin()->second : c.rate;
+                                  : !c.radius.interp_type.empty() ? c.radius : !c.life.interp_type.empty() ? c.life : !c.pull.empty() ? c.pull.begin()->second : whole;
         if (!al.empty() || !ra.empty() || !dr.empty()) put((u32)osk_path_key(c.name.c_str()), time, al, ra, dr);
     }
     std::vector<std::array<f32, 2>> own;
@@ -371,7 +403,15 @@ bool psys_convert(const NifParticleSystem &ps, const f32 place[12], bool addon, 
         e.rot_speed_var = ps.rot_speed_var;
     }
     // ---- forces ----
-    std::map<std::string, u32> force_of; // gravity modifier -> its force
+    std::map<std::string, Led> force_of; // by modifier
+    // whether some clip has it work otherwise than it does at rest (the last moments of one don't count: nothing is left)
+    auto switched = [&](const std::string &name, bool rest) {
+        for (const auto &c : ps.clips)
+            if (const auto w = c.works.find(name); w != c.works.end())
+                for (const auto &x : w->second)
+                    if ((x.second != 0) != rest && x.first <= c.seq_start + 0.8f * (c.seq_stop - c.seq_start)) return true;
+        return false;
+    };
     auto varies = [&](const std::string &name) {
         for (const auto &c : ps.clips) {
             const auto g = c.pull.find(name);
@@ -395,7 +435,8 @@ bool psys_convert(const NifParticleSystem &ps, const f32 place[12], bool addon, 
                                 "," + std::to_string(g.axis[2]) + " world " + std::to_string(g.world_aligned) + " turb " +
                                 std::to_string(g.turbulence) + " x" + std::to_string(g.turbulence_scale) + " active " +
                                 std::to_string(g.active));
-        if (!g.active) continue;
+        const bool turns = switched(g.name, g.active);
+        if (!g.active && !turns) continue;
         OskPsysForce f{};
         m34_point(place, g.pos, f.center);
         if (g.world_aligned) std::memcpy(f.axis, g.axis, sizeof f.axis);
@@ -413,8 +454,9 @@ bool psys_convert(const NifParticleSystem &ps, const f32 place[12], bool addon, 
             f.kind = g.force == 1 ? OSK_PSYS_GRAVITY_POINT : OSK_PSYS_GRAVITY;
             e.turbulence += 500.f * g.turbulence * g.turbulence_scale * sys_scale;
         }
-        const bool led = !g.bomb && !g.world_aligned && varies(g.name);
-        if (led) force_of[g.name] = (u32)out.forces.size();
+        const bool led = !g.world_aligned && (turns || (!g.bomb && varies(g.name)));
+        if (led) force_of[g.name] = {(u32)out.forces.size(), f.strength};
+        if (!g.active) f.strength = 0.f;
         if (!led && !g.bomb && g.force != 1 && !(g.decay != 0.f)) {
             for (int k = 0; k < 3; k++) e.gravity[k] += f.axis[k] * f.strength;
             (g.world_aligned ? any_world : any_local) = true;
@@ -429,6 +471,8 @@ bool psys_convert(const NifParticleSystem &ps, const f32 place[12], bool addon, 
     bool everywhere = true;
     const size_t drag_first = out.forces.size();
     for (const auto &g : ps.drags) {
+        const bool turns = switched(g.name, g.active);
+        if (!g.active && !turns) continue;
         OskPsysForce f{};
         f.kind = OSK_PSYS_DRAG;
         m34_point(place, g.pos, f.center);
@@ -437,10 +481,12 @@ bool psys_convert(const NifParticleSystem &ps, const f32 place[12], bool addon, 
         if (!(l > 1e-6f) || !(g.pct > 0.f)) continue;
         for (f32 &v : f.axis) v /= l;
         f.strength = std::min(g.pct, 1.f), f.decay = g.range, f.falloff = g.falloff;
-        everywhere &= g.range > 1e5f;
+        everywhere &= g.range > 1e5f && !turns;
+        if (turns) force_of[g.name] = {(u32)out.forces.size(), f.strength};
         for (int k = 0; k < 3; k++) slow[k] += f.strength * f.axis[k] * f.axis[k];
         slow[3] += f.strength * f.axis[0] * f.axis[1], slow[4] += f.strength * f.axis[0] * f.axis[2], slow[5] += f.strength * f.axis[1] * f.axis[2];
         out.forces.push_back(f);
+        if (!g.active) out.forces.back().strength = 0.f;
     }
     least = std::min(slow[0], std::min(slow[1], slow[2]));
     if (everywhere && std::max(slow[0], std::max(slow[1], slow[2])) - least < 0.01f * least && std::fabs(slow[3]) + std::fabs(slow[4]) + std::fabs(slow[5]) < 0.01f * least) {
@@ -479,6 +525,15 @@ bool psys_convert(const NifParticleSystem &ps, const f32 place[12], bool addon, 
         f.kind = OSK_PSYS_UPRIGHT;
         for (int k = 0; k < 3; k++) f.center[k] = ps.up_at[k], f.axis[k] = ps.up_axis[k];
         f.strength = ps.up_front[0], f.decay = ps.up_front[1], f.falloff = ps.up_front[2];
+        out.forces.push_back(f);
+    }
+    if (ps.ball.number >= 0) {
+        const auto &b = ps.ball;
+        OskPsysForce f{};
+        f.kind = OSK_PSYS_BALL, f.fade = (u8)std::min(b.number, 255);
+        for (int k = 0; k < 3; k++) f.center[k] = b.at[k];
+        f.axis[0] = b.friction, f.axis[1] = b.lin_damp, f.axis[2] = b.ang_damp;
+        f.strength = b.radius, f.decay = b.mass, f.falloff = b.restitution;
         out.forces.push_back(f);
     }
     psys_clips(ps, rate, sys_scale, force_of, place, out);
@@ -606,7 +661,7 @@ std::string validate_osps(const u8 *p, size_t n) {
             return "more: section out of range / misaligned";
         const OskPsysForce *f = (const OskPsysForce *)(p + m.force_offset);
         for (u32 i = 0; i < m.force_count; i++)
-            if (f[i].emitter >= h.emitter_count || (i && f[i].emitter < f[i - 1].emitter) || !f[i].kind || f[i].kind > OSK_PSYS_UPRIGHT) return "force";
+            if (f[i].emitter >= h.emitter_count || (i && f[i].emitter < f[i - 1].emitter) || !f[i].kind || f[i].kind > OSK_PSYS_BALL) return "force";
         const OskPsysClip *c = (const OskPsysClip *)(p + m.clip_offset);
         for (u32 i = 0; i < m.clip_count; i++)
             if (c[i].emitter >= h.emitter_count || (i && c[i].emitter < c[i - 1].emitter) || (u64)c[i].key_first + c[i].alpha_count + c[i].rate_count > m.key_count) return "clip";

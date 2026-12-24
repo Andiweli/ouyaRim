@@ -55,6 +55,7 @@ struct SetOut {
     std::vector<std::string> sources;  // per emitter: "<nif>:<system name>"
     bool addon = false;
     bool event = false;                // an event model: at rest until a clip starts it
+    f32 lasts = 0.f;                   // its SpecialIdle_AreaEffect, seconds
 };
 
 const f32 kIdentity[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
@@ -216,11 +217,20 @@ int main(int argc, char **argv) {
         }
         SetOut so;
         so.mesh = model;
-        auto add_systems = [&](const NifFile &nif, const std::string &src, const f32 place[12], bool addon) {
-            for (const NifParticleSystem &ps : nif.psys) {
+        auto add_systems = [&](const NifFile &nif, const std::string &src, const f32 place[12], const NifValueNode *addon) {
+            for (NifParticleSystem ps : nif.psys) {
+                if (addon) ps.ball = addon->ball;
+                if (addon) // the model's sequences carry it along and hide it (Fire Storm's flames run outwards)
+                    for (const NifParticleSystem::Clip &c : addon->clips) {
+                        auto own = std::find_if(ps.clips.begin(), ps.clips.end(), [&](const auto &x) { return !strcasecmp(x.name.c_str(), c.name.c_str()); });
+                        if (own == ps.clips.end()) own = ps.clips.insert(own, NifParticleSystem::Clip()), own->name = c.name;
+                        own->place = c.place, own->place_out = true;
+                        if (own->alpha.interp_type.empty() && own->rate.interp_type.empty()) own->seq_cycle = c.seq_cycle, own->seq_frequency = c.seq_frequency, own->seq_start = c.seq_start, own->seq_stop = c.seq_stop;
+                        if (!c.seen.empty()) own->seen = c.seen;
+                    }
                 PsysEmitterOut eo;
                 std::string why;
-                if (!psys_convert(ps, place, addon, eo, why, st)) {
+                if (!psys_convert(ps, place, addon != nullptr, eo, why, st)) {
                     notes.push_back(src + ":" + ps.name + ": skipped (" + why + ")");
                     continue;
                 }
@@ -239,10 +249,10 @@ int main(int argc, char **argv) {
                 for (auto &n : eo.notes) notes.push_back(src + ":" + ps.name + ": " + n);
                 so.emitters.push_back(std::move(eo));
                 so.sources.push_back(src + ":" + ps.name);
-                so.addon |= addon;
+                so.addon |= addon != nullptr;
             }
         };
-        add_systems(p.nif, model, kIdentity, false);
+        add_systems(p.nif, model, kIdentity, nullptr);
         for (const NifValueNode &vn : p.nif.value_nodes) {
             auto am = addn_model.find(vn.value);
             if (am == addn_model.end()) {
@@ -259,11 +269,12 @@ int main(int argc, char **argv) {
                 event_skips[am->second]++;
                 continue;
             }
-            add_systems(ap.nif, am->second + "@" + vn.name, vn.world, true);
+            add_systems(ap.nif, am->second + "@" + vn.name, vn.world, &vn);
         }
         bool has = !so.emitters.empty();
         if (!has && !p.nif.psys.empty() && is_event_fx(model)) event_skips[model]++;
         so.event = event_fx(model);
+        so.lasts = p.nif.area_effect_s;
         if (has) sets[model] = std::move(so);
         return mesh_has[model] = has;
     };
@@ -327,6 +338,7 @@ int main(int argc, char **argv) {
         for (const esm::Record *r : blasts) { // what explosions do to what is about them
             esm::RecordData d;
             if (lo.winner(r->form_id) != r || r->deleted() || !lo.read(*r, d)) continue;
+            add(r->form_id); // (scripts, weapons and traps set them off as well)
             const esm::Subrecord *x = d.find(tag("DATA"));
             const auto ip = x && x->size >= 16 ? ipds.find(lo.resolve(r->plugin, rd_u32(x->data + 12))) : ipds.end();
             if (ip != ipds.end()) for (u32 c : ip->second) add(c);
@@ -474,7 +486,7 @@ int main(int argc, char **argv) {
         s.mesh_key = o.first;
         s.emitter_first = (u32)out_em.size();
         s.emitter_count = (u16)std::min<size_t>(so.emitters.size(), 0xFFFF);
-        s.flags = (u16)((so.addon ? 1 : 0) | (so.event ? OSK_PSYS_SETF_EVENT : 0));
+        s.flags = (u16)((so.addon ? 1 : 0) | (so.event ? OSK_PSYS_SETF_EVENT : 0) | (u32)std::lround(std::min(so.lasts, 100.f) * 10.f) << OSK_PSYS_SET_LASTS_SHIFT);
         f32 mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
         cell::appendf(dump, "set %zu %016llx %s (%u emitters)\n", out_sets.size(), (unsigned long long)o.first, so.mesh.c_str(),
                       (unsigned)s.emitter_count);

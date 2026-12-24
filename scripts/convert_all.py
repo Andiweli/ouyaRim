@@ -122,8 +122,9 @@ OPTIONAL_STAGES = ["pvs"]
 #   player v8 (the first person takes out daggers, axes, maces, greatswords and conjured weapons each its way), v9 and effects v13 (combatsnd v4:
 #   what spells and explosions do to every material, seen and heard; those models).
 #   player v10 and effects v14 (combatsnd v5 and the textures of marks: relief, shine and glow of frost, burns, blood and runes).
-STAGE_FORMAT = {"env": 3, "records": 18, "scripts": 3, "doors": 8, "questai": 7, "actors": 9, "player": 10, "chargen": 2, "meshes": 8, "world": 3,
-                "world2": 4, "lodblk": 2, "anims": 8, "collision": 5, "effects": 14, "ui": 6, "audio": 5, "voices": 4,
+#   records v19 and effects v15 (the models of all explosions, with what they throw about, and how long they last).
+STAGE_FORMAT = {"env": 3, "records": 19, "scripts": 3, "doors": 8, "questai": 7, "actors": 9, "player": 10, "chargen": 2, "meshes": 8, "world": 3,
+                "world2": 4, "lodblk": 2, "anims": 8, "collision": 5, "effects": 15, "ui": 6, "audio": 5, "voices": 4,
                 "occmesh": 3, "physics": 6, "navmesh": 3, "tails": 2}
 
 
@@ -807,7 +808,7 @@ class Converter:
                      self.o("meshes.osk"), stdout=f)
         art = self.read_lines(S + "/magic_models.txt") + ["meshes/" + m for m in fx]
         self.write_lines(S + "/magicfx.txt", art + sorted(set(self.read_lines(M + "/placed_new.raw")) - set(art)))
-        self.run(self.t("osk-mesh"), "--outdir", M, "--data", D, "--list", S + "/magicfx.txt", "--out",
+        self.run(self.t("osk-mesh"), "--outdir", M, "--data", D, "--list", S + "/magicfx.txt", "--balls", "--out",
                  M + "/magicfx.osk", *self.th)
         # what a spell holds in the hand, with all its states (osk/castart.h)
         self.run(self.t("osk-castart"), "--data", D, "--list", S + "/magic_models.txt", "--out", M + "/castart.osk")

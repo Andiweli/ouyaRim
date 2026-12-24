@@ -1032,6 +1032,28 @@ private:
                         (drives == 1 ? cl.speed : drives == 2 ? cl.radius : drives == 3 ? cl.life : cl.pull[whose]) = a;
                     }
                 }
+                if (!light && t == "NiPSysModifierActiveCtlr" && it != seq_binds_.end()) {
+                    r.skip(2 + 4 * 4 + 4 + 4);
+                    const std::string whose = str(r);
+                    for (const SeqBind &sb : it->second) {
+                        if (!valid(sb.vis_interp)) continue;
+                        Reader v = block(sb.vis_interp);
+                        NifParticleSystem::Clip &cl = clips[sb.name];
+                        auto &k = cl.works[whose];
+                        k.assign(1, {sb.start, v.u8_()});
+                        cl.seq_cycle = sb.cycle & 3u, cl.seq_frequency = sb.frequency, cl.seq_start = sb.start, cl.seq_stop = sb.stop;
+                        const s32 vd = v.s32_();
+                        if (!valid(vd) || type(vd) != "NiBoolData") continue;
+                        Reader dr = block(vd);
+                        const u32 n = dr.u32_(), kt = n ? dr.u32_() : 1;
+                        if (n && n <= 4096) k.clear();
+                        for (u32 i = 0; i < n && n <= 4096; i++) {
+                            const f32 at = dr.f32_();
+                            k.push_back({at, dr.u8_()});
+                            dr.skip(kt == 2 ? 2 : kt == 3 ? 12 : 0);
+                        }
+                    }
+                }
                 if (want && it != seq_binds_.end())
                     for (const SeqBind &sb : it->second) {
                         NifParticleSystem::Clip &cl = clips[sb.name];
@@ -1199,6 +1221,7 @@ private:
             g.force = 1;
             g.bomb = true;
             g.active = active;
+            g.name = mod_name;
             ps.gravity.push_back(g);
         } else if (t == "NiPSysDragModifier") {
             NifParticleSystem::Drag g;
@@ -1207,7 +1230,9 @@ private:
             g.pct = r.f32_();
             g.range = r.f32_();
             g.falloff = r.f32_();
-            if (active) ps.drags.push_back(g), pend.drag_obj.push_back(obj);
+            g.active = active;
+            g.name = mod_name;
+            ps.drags.push_back(g), pend.drag_obj.push_back(obj);
         } else if (t == "BSPSysSubTexModifier") {
             for (f32 &v : ps.subtex_params) v = r.f32_();
             ps.subtex_mod = active;

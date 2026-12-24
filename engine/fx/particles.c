@@ -55,6 +55,7 @@ typedef struct Cand {
 #define FX_CELL 0xFFFFFFFEu /* Cand.cell_id of gameplay effects */
 
 enum { TRAIL = 32, TRAIL_PARTS = 64, TRAIL_SLOTS = 4, FORCES = 6 };
+enum { BIGS = 8, BIG = 256 }; /* gameplay effects' swarms (a master spell's 300 sparks): that many emitters may have that many particles */
 
 typedef struct Force { /* an OskPsysForce in the world */
     f32 c[3], a[3];
@@ -73,6 +74,8 @@ typedef struct Slot {
     u32 clip, nclip;   /* OskPsysClip: the emitter's */
     u32 drive, ndrive; /* OskPsysDrive: likewise */
     f32 own[OSK_PSYS_DRIVE_FORCE + FORCES]; /* by OSK_PSYS_DRIVE_*: the record's, or what a clip has put there */
+    s16 ball;          /* OSK_PSYS_BALL: the number of the ball it rides on, -1: none */
+    f32 ride[3];       /* how far that is from where the model has it (world) */
     f32 light;         /* strength of its material */
     f32 rate;          /* particles / s by a clip, < 0 = its own */
     f32 scale;         /* ref uniform scale */
@@ -96,6 +99,7 @@ typedef struct Slot {
     f32 trail_ago[TRAIL]; /* how long ago each was */
     struct Ribbons *rib; /* what of them is drawn this frame (frame memory) */
     s8 trail_idx; /* 0..TRAIL_SLOTS-1 when owning a trail slot, -1 none */
+    u8 big;       /* 1 + the BIGS place its particles are in, 0 = its own */
 } Slot;
 
 typedef struct MatMesh {
@@ -105,6 +109,8 @@ typedef struct MatMesh {
     f32 cost, scale;  /* fill budget: smoothed estimated pixels; current quad scale (additive) or drawn share of the
                        * particles (blended); 0 = left out */
     u32 budget_frame; /* P.frame of both; not last frame = start over */
+    f32 fx_keep;      /* gameplay effects' additive sprites that fill too much: this part of them, brighter ... */
+    u32 fx_frame;     /* ... decided in this frame, for the next */
 } MatMesh;
 
 typedef struct State {
@@ -131,6 +137,9 @@ typedef struct State {
     Slot *slot;
     Particle *pool;
     Inst *ipool;
+    Particle *big;           /* BIGS x BIG, NULL: none (menus) */
+    Inst *ibig;
+    u32 big_used;            /* bits */
     MatMesh *mm;
     u32 frame, gen, live;
     int rescan;
@@ -302,6 +311,8 @@ OskResult osk_particles_init(const OskParticlesConfig *cfg, const void *payload,
     P.slot = (Slot *)calloc(ne, sizeof(Slot));
     P.pool = (Particle *)malloc((size_t)np * sizeof(Particle));
     P.ipool = (Inst *)malloc((size_t)np * sizeof(Inst));
+    P.big = MENU ? NULL : (Particle *)malloc(BIGS * BIG * sizeof(Particle));
+    P.ibig = P.big ? (Inst *)malloc(BIGS * BIG * sizeof(Inst)) : NULL;
     P.mm = (MatMesh *)calloc(2u * P.h->material_count + 1u, sizeof(MatMesh)); /* the quads', then the ribbons' */
     P.trail = malloc(TRAIL_SLOTS * TRAIL_PARTS * sizeof *P.trail);
     P.trail_end = malloc(TRAIL_SLOTS * TRAIL_PARTS * sizeof *P.trail_end);
@@ -340,6 +351,8 @@ void osk_particles_shutdown(void) {
     free(P.slot);
     free(P.pool);
     free(P.ipool);
+    free(P.big);
+    free(P.ibig);
     free(P.mm);
     free(P.trail);
     free(P.trail_end);
@@ -380,6 +393,8 @@ static void free_slot(Slot *s) {
     if (s->trail_idx >= 0 && s->trail_idx < TRAIL_SLOTS) P.trail_used &= ~(1u << s->trail_idx);
     s->trail = NULL;
     s->trail_idx = -1;
+    if (s->big) P.big_used &= ~(1u << (s->big - 1u));
+    s->big = 0;
     s->inst = P.ipool + (size_t)(s - P.slot) * P.cfg.max_per_emitter;
     P.live -= s->n;
     s->cand = -1;
@@ -480,7 +495,7 @@ static void emitter_place(Slot *s) {
     f32 off[3];
     m34_dir(s->W, &s->own[OSK_PSYS_DRIVE_X], off);
     m34_mul(s->E, s->W, e->xform);
-    for (int k = 0; k < 3; k++) s->E[k * 4 + 3] += off[k];
+    for (int k = 0; k < 3; k++) s->E[k * 4 + 3] += off[k] + s->ride[k];
     const int world = (e->flags & OSK_PSYS_F_GRAVITY_WORLD) != 0;
     if (world) memcpy(s->grav, e->gravity, sizeof s->grav);
     else m34_dir(s->W, e->gravity, s->grav);
@@ -496,9 +511,10 @@ static void emitter_place(Slot *s) {
     const u32 first = more_first(P.force, P.more->force_count, sizeof *P.force, s->emitter);
     for (u32 i = first; i < P.more->force_count && P.force[i].emitter == s->emitter; i++) {
         const OskPsysForce *g = &P.force[i];
-        if (g->kind == OSK_PSYS_TRAIL || g->kind == OSK_PSYS_UPRIGHT || s->nf == FORCES) continue;
+        if (g->kind == OSK_PSYS_TRAIL || g->kind == OSK_PSYS_UPRIGHT || g->kind == OSK_PSYS_BALL || s->nf == FORCES) continue;
         Force *f = &s->f[s->nf++];
         m34_point(s->W, g->center, f->c);
+        for (int k = 0; k < 3; k++) f->c[k] += s->ride[k];
         m34_dir(s->W, g->axis, f->a);
         const f32 l = sqrtf(f->a[0] * f->a[0] + f->a[1] * f->a[1] + f->a[2] * f->a[2]);
         for (int k = 0; k < 3; k++) f->a[k] = l > 1e-6f ? f->a[k] / l : 0.f;
@@ -602,6 +618,29 @@ static int clip_follow(Slot *s, int first) {
         }
     return moved;
 }
+/* The most particles a gameplay effect's emitter has at once, as in the game: by the busiest of its clips. */
+static f32 swarm(const Slot *s, const OskPsysEmitter *e) {
+    const f32 life = lifetime_mean(e);
+    f32 most = 0.f;
+    int keyed = 0;
+    for (u32 i = 0; i < s->nclip; i++) {
+        const OskPsysClip *c = &P.clips[s->clip + i];
+        if (!c->rate_count) continue;
+        keyed = 1;
+        enum { N = 48 };
+        const f32(*key)[2] = (const f32(*)[2])(const void *)(P.keys + 2u * (c->key_first + c->alpha_count));
+        const f32 step = (c->stop - c->start) / (f32)N;
+        if (step < 1e-4f) { most = fmaxf(most, key[c->rate_count - 1u][1] * life); continue; }
+        f32 born[N + 1], sum = 0.f;
+        born[0] = 0.f;
+        for (u32 q = 0; q < N; q++) born[q + 1] = (sum += key_at(key, c->rate_count, c->start + ((f32)q + 0.5f) * step) * step / c->frequency);
+        const u32 back = (u32)fminf(life * c->frequency / step, (f32)N);
+        for (u32 q = 1; q <= N; q++) most = fmaxf(most, born[q] - born[q > back ? q - back : 0u]);
+        if (c->cycle != 2 && back >= N) most = fmaxf(most, sum / ((c->stop - c->start) / c->frequency) * life);
+    }
+    if (!keyed) most = e->birth_rate * life;
+    return e->max_particles && most > (f32)e->max_particles ? (f32)e->max_particles : most;
+}
 /* The record's own of what a clip can drive. */
 static void own_reset(Slot *s) {
     const OskPsysEmitter *e = &P.em[s->emitter];
@@ -631,7 +670,7 @@ static void activate(u32 ci, u32 rng_seed) {
         }
         if (!s) break;
         memset(s, 0, sizeof *s);
-        s->trail_idx = -1;
+        s->trail_idx = -1, s->ball = -1;
         s->pt = P.pool + (size_t)(s - P.slot) * P.cfg.max_per_emitter;
         s->inst = P.ipool + (size_t)(s - P.slot) * P.cfg.max_per_emitter;
         s->cand = (s32)ci;
@@ -646,11 +685,21 @@ static void activate(u32 ci, u32 rng_seed) {
             s->drive = P.more->drive_count ? more_first(P.drives, P.more->drive_count, sizeof *P.drives, s->emitter) : 0u;
             while (s->drive + s->ndrive < P.more->drive_count && P.drives[s->drive + s->ndrive].emitter == s->emitter) s->ndrive++;
         }
+        for (u32 i = P.more && k->fx ? more_first(P.force, P.more->force_count, sizeof *P.force, s->emitter) : 0xffffffffu; P.more && i < P.more->force_count && P.force[i].emitter == s->emitter; i++)
+            if (P.force[i].kind == OSK_PSYS_BALL) s->ball = P.force[i].fade;
         clip_follow(s, 1);
         emitter_place(s);
         s->rng = (rng_seed ^ (k->form_id * 0x9E3779B1u) ^ (j * 0x85EBCA6Bu)) | 1u;
+        /* density cap: steady state rate x life <= 90 % of the slab (fewer, not missing, particles) */
+        f32 need = k->fx ? swarm(s, e) : e->birth_rate * lifetime_mean(e);
         u32 cap = e->max_particles ? e->max_particles : P.cfg.max_per_emitter;
-        if (cap > P.cfg.max_per_emitter) cap = P.cfg.max_per_emitter;
+        for (u32 i = 0; k->fx && P.ibig && !s->big && need > 0.9f * (f32)P.cfg.max_per_emitter && !(e->flags & OSK_PSYS_F_STRIP) && i < BIGS; i++) {
+            if (P.big_used & (1u << i)) continue;
+            P.big_used |= 1u << i, s->big = (u8)(i + 1u);
+            s->pt = P.big + BIG * i, s->inst = P.ibig + BIG * i;
+        }
+        if (s->big) cap = cap < BIG ? cap : BIG;
+        else if (cap > P.cfg.max_per_emitter) cap = P.cfg.max_per_emitter;
         if (cap < 4) cap = 4;
         if ((e->flags & OSK_PSYS_F_STRIP) && P.trail) {
             for (int ts = 0; ts < TRAIL_SLOTS; ts++) {
@@ -671,8 +720,7 @@ static void activate(u32 ci, u32 rng_seed) {
             }
         }
         s->cap = cap;
-        /* density cap: steady state rate x life <= 90 % of the slab (fewer, not missing, particles) */
-        f32 need = s->trail ? 0.f : e->birth_rate * lifetime_mean(e); /* (a strip has as many as in the game) */
+        if (s->trail) need = 0.f; /* (a strip has as many as in the game) */
         s->rate_scale = need > 0.9f * (f32)cap ? 0.9f * (f32)cap / need : 1.f;
         s->lod_emit = s->lod_size = 1.f;
         s->dist = k->dist_c;
@@ -822,6 +870,7 @@ static void spawn(Slot *s, const OskPsysEmitter *e, Particle *q) {
             m34_dir(s->W, &s->own[OSK_PSYS_DRIVE_X], off);
             for (int k = 0; k < 3; k++) q->p[k] += off[k];
         }
+        for (int k = 0; k < 3; k++) q->p[k] += s->ride[k];
         if (e->flags & OSK_PSYS_F_NORMALS) memcpy(normal, &pt[3], sizeof normal);
     } else {
         m34_point(s->E, lp, q->p);
@@ -1193,7 +1242,8 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
     u32 ni = 0, seen = 0;
     /* fill budget (the last frame's decision): only `keep` of a blended material's particles is drawn, each one denser */
     const MatMesh *mm = &P.mm[e->material];
-    const f32 keep = s->additive || s->fx || P.cfg.fill_budget_px <= 0.f ? 1.f : (mm->budget_frame + 1 == P.frame ? mm->scale : 0.f);
+    const f32 fewer = s->fx && s->additive && !s->trail && mm->fx_frame && mm->fx_frame + 1 == P.frame ? mm->fx_keep : 1.f;
+    const f32 keep = fewer < 1.f ? fewer : s->additive || s->fx || P.cfg.fill_budget_px <= 0.f ? 1.f : (mm->budget_frame + 1 == P.frame ? mm->scale : 0.f);
     int step = 0;
     if (s->trail) {
         s->trail_t += dt;
@@ -1271,7 +1321,11 @@ static void sim_slot(Slot *s, f32 dt, int build, const f32 cam[3], f32 proj_scal
             if (keep < 1.f) {
                 const f32 u = (f32)q->id * (1.f / 65536.f);
                 show = u < keep ? clampf((keep - u) / (0.2f * keep), 0.f, 1.f) : 0.f;
-                if (show > 0.f) {
+                if (show > 0.f && s->additive) { /* the light of those left out, as far as a colour goes */
+                    const f32 most = fmaxf(c[0], fmaxf(c[1], c[2])), g = fminf(1.f / keep, 1.f / fmaxf(most, 1.f / 255.f));
+                    if (g > 1.f) c[0] *= g, c[1] *= g, c[2] *= g;
+                    c[3] *= show;
+                } else if (show > 0.f) {
                     f32 exp_k = keep > 0.74f ? 1.f / keep : 1.35f; /* never boost mist/smoke alpha >1.35x (prevents opaque grey quads!) */
                     c[3] = show * (1.f - powf(1.f - clampf(c[3], 0.f, 1.f), exp_k));
                 }
@@ -1510,8 +1564,9 @@ static u32 fx_front(Inst *inst, u32 n, f32 room) {
     return m;
 }
 
-/* Shares `room` pixels out among the effects' batches, which want more: by how solid they are (the opacity squared), so that a
- * frost breath's faint mist gives way before its ice crystals do. */
+/* Shares `room` pixels out among the effects' batches, which want more: so many to each, by how solid they are (the opacity
+ * squared), and what one does not need goes to the others. A swarm of sparks, which is next to nothing, is whole beside the mist
+ * it flies through, and a frost breath's faint mist gives way before its ice crystals do. */
 static int fx_shares(Batch *b, u32 n, const u32 *list, f32 room) {
     f32 *w = (f32 *)osk_frame_alloc((n ? n : 1) * sizeof(f32), 4), *px = (f32 *)osk_frame_alloc((n ? n : 1) * sizeof(f32), 4);
     if (!w || !px) return 0;
@@ -1527,19 +1582,19 @@ static int fx_shares(Batch *b, u32 n, const u32 *list, f32 room) {
         a = clampf(a / (area * 255.f), 0.15f, 1.f);
         w[i] = b[i].whole ? 1e6f : a * a, px[i] = b[i].est_px;
     }
-    f32 k = 0.f;
-    for (u32 step = 0; step < 6u; step++) { /* the ones that have all they want leave the rest to the others */
+    f32 k = 0.f; /* pixels to one that is all solid */
+    for (u32 step = 0; step < 8u; step++) { /* the ones that have all they want leave the rest to the others */
         f32 left = room, want = 0.f;
         for (u32 i = 0; i < n; i++) {
-            if (k * w[i] >= 1.f) left -= px[i];
-            else want += px[i] * w[i];
+            if (k * w[i] >= px[i]) left -= px[i];
+            else want += w[i];
         }
         if (want <= 0.f) break;
         const f32 next = left > 0.f ? left / want : 0.f;
         if (next <= k * 1.001f) break;
         k = next;
     }
-    for (u32 i = 0; i < n; i++) b[i].share = clampf(k * w[i], 0.02f, 1.f);
+    for (u32 i = 0; i < n; i++) b[i].share = clampf(k * w[i] / (px[i] + 1.f), 0.02f, 1.f);
     return 1;
 }
 
@@ -1648,6 +1703,10 @@ int osk_particles_fx_has_clip(u64 mesh_key, u32 clip) {
     }
     return 0;
 }
+f32 osk_particles_fx_lasts(u64 mesh_key) {
+    const int si = P.ok && s_p == s_state ? set_find(mesh_key) : -1;
+    return si < 0 ? 0.f : (f32)(P.sets[si].flags >> OSK_PSYS_SET_LASTS_SHIFT) * 0.1f;
+}
 int osk_particles_fx_has(u64 mesh_key) { return P.ok && s_p == s_state && set_find(mesh_key) >= 0; }
 
 OskFxId osk_particles_fx_start(u64 mesh_key, const f32 world[12], f32 duration) {
@@ -1744,6 +1803,44 @@ void osk_particles_fx_clip(OskFxId id, u32 clip, f32 seconds) {
     s_p = s_state;
     const s32 ci = fx_find(id);
     if (ci >= 0) P.cand[ci].clip = clip, P.cand[ci].clip_t = seconds;
+    s_p = saved;
+}
+
+u32 osk_particles_fx_balls(u64 mesh_key, OskFxBall *out, u32 max) {
+    State *saved = s_p;
+    s_p = s_state;
+    u32 n = 0;
+    const int si = P.ok && P.enabled && P.more ? set_find(mesh_key) : -1;
+    if (si >= 0) {
+        const OskPsysSet *set = &P.sets[si];
+        const u32 end = set->emitter_first + set->emitter_count;
+        for (u32 i = more_first(P.force, P.more->force_count, sizeof *P.force, set->emitter_first); i < P.more->force_count && P.force[i].emitter < end && n < max; i++) {
+            const OskPsysForce *g = &P.force[i];
+            u32 k = 0;
+            while (k < n && out[k].number != g->fade) k++;
+            if (g->kind != OSK_PSYS_BALL || k < n) continue;
+            OskFxBall *b = &out[n++];
+            b->number = g->fade, b->radius = g->strength, b->mass = g->decay, b->restitution = g->falloff;
+            b->friction = g->axis[0], b->lin_damp = g->axis[1], b->ang_damp = g->axis[2];
+            memcpy(b->at, g->center, sizeof b->at);
+        }
+    }
+    s_p = saved;
+    return n;
+}
+void osk_particles_fx_ball(OskFxId id, u32 number, const f32 off[3]) {
+    State *saved = s_p;
+    s_p = s_state;
+    const s32 ci = fx_find(id);
+    for (u32 i = 0; ci >= 0 && i < P.cfg.max_emitters; i++) {
+        Slot *s = &P.slot[i];
+        if (s->cand != ci || s->ball != (s16)number) continue;
+        if (!(P.em[s->emitter].flags & (OSK_PSYS_F_WORLD_SPACE | OSK_PSYS_F_ADDON))) /* (those of an add-on stay where they came out) */
+            for (u32 j = 0; j < s->n; j++)
+                for (int k = 0; k < 3; k++) s->pt[j].p[k] += off[k] - s->ride[k];
+        memcpy(s->ride, off, sizeof s->ride);
+        emitter_place(s);
+    }
     s_p = saved;
 }
 
@@ -1949,15 +2046,23 @@ u32 osk_particles_frame(f32 dt, const OskFrameView *v, OskDrawList *out) {
         }
         if (drawn[0] > budget) fit[0] = sqrtf(budget / drawn[0]);
     }
-    u32 added = 0;
-    f32 px = 0.f;
+    u32 added = 0, fewer_of = 0;
+    f32 px = 0.f, fewer_now = 1.f, fewer_next = 1.f;
     for (u32 bi = 0; bi < nb; bi++) {
         Batch *b = &bt[bi];
         f32 shrink = 1.f;
         if (b->whole) shrink = 1.f;
         else if (b->fx) {
             if (fx_fit) {
-                shrink = b->additive ? sqrtf(b->share) : 1.f; /* (blended: fx_front) */
+                shrink = 1.f; /* (blended: fx_front) */
+                if (b->additive) { /* half of it by smaller ones, half by fewer (sim_slot, from the next frame on) */
+                    MatMesh *m = &P.mm[b->material];
+                    const f32 now = m->fx_frame && m->fx_frame + 1 == P.frame ? m->fx_keep : fewer_of == b->material + 1u ? fewer_now : 1.f;
+                    if (fewer_of != b->material + 1u) fewer_of = b->material + 1u, fewer_now = now, fewer_next = 1.f;
+                    shrink = sqrtf(fminf(1.f, b->share / fewer_now));
+                    fewer_next = fminf(fewer_next, sqrtf(b->share));
+                    m->fx_keep = fewer_now + (fewer_next - fewer_now) * 0.2f, m->fx_frame = P.frame;
+                }
                 b->est_px *= b->share;
             }
         }

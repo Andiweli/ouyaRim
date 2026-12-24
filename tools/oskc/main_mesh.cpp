@@ -110,6 +110,7 @@ int main(int argc, char **argv) {
         else if (a == "--layer-parallax") opt.layer_parallax = true;                     // C6 [v1.11], opt-in
         else if (a == "--no-lod-cell-ranges") opt.lod_cell_ranges = false;
         else if (a == "--quivers") opt.quivers = true, opt.lod_levels = 0; // quivers that lose arrows: under key ^ OSK_QUIVER_KEY
+        else if (a == "--balls") opt.balls = true;
         else if (a == "--sun-split") opt.sun_split = true; // an overlay: only the models it changes are written
         else if (a == "--lod-blocks") opt.lod_blocks = true;                             // T-D1: .btr/.bto LOD levels
         else if (a == "--lod-levels") opt.lod_levels = (u32)std::atoi(next().c_str());   // T-E6, 0..2
