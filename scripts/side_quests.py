@@ -63,7 +63,7 @@ STARTS = {"hold_winterhold": "college/MG04",  # (most of the people there he can
 # What only a member can do starts from the save of his line: (its save, the quests' beginnings). First match wins.
 AFTER = [
     ("stormcloak/end", "Favor253 Favor254"),  # (Whiterun's Jarl offers it only when it is Vignar; Ulfric only to one who won holds for him)
-    ("companions/C04", "CR09 CR11"),
+    ("companions/C04", "CR09 CR10 CR11"),
     ("CR13/end", "CR05 CR08 CR14"),  # (both twins cured: until then they ask for nothing but that)
     ("companions/C03", "CR02 CR04 CR06 CR08 CompanionsRadiantMiscObjective"),  # (no jobs while a quest of the story runs)
     ("companions/end", "CR CompanionsMisc"),

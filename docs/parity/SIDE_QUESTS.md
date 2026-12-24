@@ -14,9 +14,9 @@ Every quest with a journal entry outside the main quest has its row. No stage is
 What a quest wants him to fetch and the shops sell or the fields grow ("bring me 10 fire salts") is put into his pack when he is asked for
 it, for he does not trade. From one place to another he goes as by fast travel, whether he has been there or not. What is to be made is really made at the forge, the workbench, the tanning rack or the table.
 
-**360 of 361 are played to the end**, 0 more with a hand, 1 are not; 24 are cut.
+**361 of 361 are played to the end**, 0 more with a hand, 0 are not; 24 are cut.
 
-## Companions: 21 of 22
+## Companions: 22 of 22
 
 | quest | played to the end | stage | reason |
 |---|---|---|---|
@@ -36,7 +36,7 @@ it, for he does not trade. From one place to another he goes as by fast travel, 
 | CR07 | yes | 20 |  |
 | CR08 | yes | 25 |  |
 | CR09 | yes |  |  |
-| CR10 | no | 1 | the run's time was up at stage 1 |
+| CR10 | yes | 20 |  |
 | CR11 | yes | 20 |  |
 | CR12 | yes | 200 |  |
 | CR13 | yes | 100 |  |
