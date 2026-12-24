@@ -178,11 +178,11 @@ static const Step k_steps[] = {
         {q, 0, 0, OSK_SIDE_VISIT, 0x198C0u, 900, 0}, {q, 0, 0, OSK_SIDE_WAIT, 0, 0, 24}
     TOWNS("WIChangeLocation03"), {"WIChangeLocation03", 100, 199, OSK_SIDE_KILL, AL(4), 0, 0},
     TOWNS("WIChangeLocation04"), {"WIChangeLocation04", 100, 199, OSK_SIDE_CAST, 0, 0x211F0u, 0}, {"WIChangeLocation04", 100, 199, OSK_SIDE_CAST, 0, 0x211F0u, 0}, {"WIChangeLocation04", 100, 199, OSK_SIDE_CAST, 0, 0x211F0u, 0}, {"WIChangeLocation04", 100, 199, OSK_SIDE_CAST, 0, 0x211F0u, 0},
-    {"WIAssault02", 0, 0, OSK_SIDE_VISIT, 0x13486u, 700, 0}, {"WIAssault02", 0, 0, OSK_SIDE_KILL, 0x13486u, 1, 0}, {"WIAssault02", 0, 0, OSK_SIDE_WAIT, 0, 0, 24},
+    {"WIAssault02", 0, 0, OSK_SIDE_VISIT, 0x19A1Eu, 700, 0}, {"WIAssault02", 0, 0, OSK_SIDE_KILL, 0x19A1Eu, 1, 0}, {"WIAssault02", 0, 0, OSK_SIDE_WAIT, 0, 0, 24},
     {"WIAssault02", 0, 0, OSK_SIDE_VISIT, 0x1A67Cu, 900, 0}, {"WIAssault02", 0, 0, OSK_SIDE_WAIT, 0, 0, 24}, {"WIAssault02", 0, 0, OSK_SIDE_VISIT, 0x1B38Du, 1500, 0},
     {"WIAssault02", 0, 0, OSK_SIDE_DROP, 0, 0x39FC3u, 0}, /* (the letter is heeded when it is picked up, not when it is read) */
     {"WIAssault02", 10, 10, OSK_SIDE_TALK, AL(4), 0, 0}, {"WIAssault02", 20, 25, OSK_SIDE_KILL, AL(5), 1, 0}, {"WIAssault02", 30, 30, OSK_SIDE_TALK, AL(4), 0, 0},
-    {"WIKill04", 0, 0, OSK_SIDE_KILL, 0x13491u, 0, 0}, {"WIKill04", 0, 0, OSK_SIDE_WAIT, 0, 0, 24}, {"WIKill04", 0, 0, OSK_SIDE_VISIT, 0x1A67Cu, 900, 0},
+    {"WIKill04", 0, 0, OSK_SIDE_KILL, 0x19A1Eu, 0, 0}, {"WIKill04", 0, 0, OSK_SIDE_WAIT, 0, 0, 24}, {"WIKill04", 0, 0, OSK_SIDE_VISIT, 0x1A67Cu, 900, 0},
     {"WIKill04", 0, 0, OSK_SIDE_WAIT, 0, 0, 24}, {"WIKill04", 0, 0, OSK_SIDE_VISIT, 0x1B38Du, 1500, 0},
 #define PLAY(q, topic) {q, 0, 0, OSK_SIDE_WAIT, 0, 9, 0}, {q, 0, 0, OSK_SIDE_VISIT, 0x13482u, 900, 0}, {q, 0, 0, OSK_SIDE_TALK, KID(0), topic, 0}, \
         {q, 0, 0, OSK_SIDE_VISIT, 0x1A67Cu, 900, 0}, {q, 0, 0, OSK_SIDE_TALK, KID(0), topic, 0}
