@@ -342,6 +342,9 @@ void osk_actors_blow_kills(u32 ref_id, const f32 dir[3], f32 damage, int ranged,
  * 4..12 over a damage of 1..40, a missile's fDeathForceRanged... 10..30 over 1..50, over fDeathForceMassBase 3 +
  * fDeathForceMassMult 0.15 * the actor value Mass; Havok's metres. */
 f32 osk_death_speed(f32 damage, int ranged, f32 mass);
+/* The ragdoll of a skeleton (its pak key); NULL: none. */
+struct OskRagdollBody;
+const struct OskRagdollBody *osk_actors_ragdoll_bodies(u64 skel_key, u32 *count);
 /* Who killed a ref (quest kills that no blow came with: the blow comes from the killer's side). NULL: none. */
 void osk_actors_set_killer_fn(u32 (*fn)(u32 victim));
 /* T-QUEST6: Dragonrend hit a dragon: an airborne one lands where it is, and it stays on the ground for `seconds`

@@ -8,6 +8,7 @@ extern "C" {
 #include "actor/actor.h"
 #include "combat/combat.h"
 #include "dialogue/dialogue.h"
+#include "game/player_body.h"
 }
 
 static const IgV3 kAt = {4000.f, -20900.f, -5256.f};
@@ -96,5 +97,23 @@ void ig_finish(const std::string &data) { // 30
             OskActorState s;
             IG_CHECK(!osk_dialogue_active(), "he dies: the talk is over (dead %d)", osk_actors_get(trader, &s) ? s.dead : -1);
         }
+    }
+    { // his own death: the view leaves his eyes at once, stays by him (the camera has a way of its own) and looks at him, limp, going down; at half speed at first
+        IG_CHECK(ig_travel(IG_TAMRIEL, 0, kAt, 0.f), "back in the hills"), ig_idle(60);
+        ig_arm(IG_SWORD), ig_idle(30);
+        const bool own = ig_frame()->fp_count > 0;
+        osk_app_test_die();
+        ig_idle(3);
+        auto eye = [] { const f32 *p = ig_frame()->view.cam_pos; return IgV3{p[0], p[1], p[2]}; };
+        const IgV3 at = eye(), me = ig_player();
+        IG_CHECK(own && ig_frame()->fp_count == 0 && ig_dist(at, me) > 90.f && ig_dist(at, me) < 420.f, "dead, he is seen from beside him (%.0f away; through his eyes before: %d)", (double)ig_dist(at, me), own);
+        f32 up[3], lies[3];
+        IG_CHECK(osk_body_bone_pos("NPC Spine1 [Spn1]", up) && up[2] - me.z > 60.f, "he still stands (%.0f high)", (double)(up[2] - me.z));
+        int n = 3;
+        f32 jump = 0.f;
+        for (IgV3 was = at; n < 1200 && !osk_app_death_over(); n++) ig_idle(1), jump = std::fmax(jump, ig_dist(was, eye())), was = eye();
+        IG_CHECK(osk_body_bone_pos("NPC Spine1 [Spn1]", lies) && lies[2] - me.z < 45.f, "he lies on the ground (%.0f high)", (double)(lies[2] - me.z));
+        IG_CHECK(jump < 3.f && ig_dist(eye(), me) < 420.f, "the view glides (%.1f in a frame at most, %.0f in all)", (double)jump, (double)ig_dist(at, eye()));
+        IG_CHECK(std::fabs((f32)n * IG_DT - 7.5f) < 0.2f, "after %.1f s the last save is loaded", (double)((f32)n * IG_DT));
     }
 }

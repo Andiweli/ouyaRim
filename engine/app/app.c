@@ -3218,6 +3218,7 @@ static void beast_body(OskBodyFrame *bf);
 static void beast_forget(void);
 static int beast_on(void);
 static int beast_shown(void);
+static u32 beast_ref(void);
 static void items_hands_swap(void);
 static int beast_ref_state(u32 ref, OskActorRefState *out);
 static u32 beast_directive(OskActorDirective *ad);
@@ -3235,7 +3236,11 @@ static int sit_use(u32 ref, u32 base); /* app_sit.inc.h */
 /* app_killmove.inc.h */
 static int km_active(void);
 static int km_has(u32 ref);
-static f32 km_time(void);
+static f32 shot_time(void);
+static int shot_active(void);
+static void dc_struck(const f32 from[3], f32 damage, int ranged, int power);
+static void dc_watch(void);
+static void dc_body(OskBodyFrame *bf, f32 dt);
 static void km_look(f32 dt);
 static int km_begin(void);
 static void km_body(OskBodyFrame *bf);
@@ -6293,7 +6298,8 @@ static void cb_npc_strikes_player(OskCombatant *c, const f32 p[3]) {
         OSK_LOGI("combat: the player loses the brawl with %08x", (unsigned)c->ref_id);
     }
     cb_npc_perk_spell(&blow, &h, &r);
-    if (!r.killed) (void)cb_npc_edge(c, 0x14u, &r); /* (his death: osk_pcombat_step sees it) */
+    if (r.killed) dc_struck(p, r.damage, CB.by_arrow, h.power);
+    else (void)cb_npc_edge(c, 0x14u, &r); /* (his death: osk_pcombat_step sees it) */
     if (r.reflected && r.reflect_damage > 0.f && !(c->flags & OSK_CBT_F_DEAD)) {
         c->av.cur[0] = fmaxf(0.f, c->av.cur[0] - r.reflect_damage);
         cb_dies_of_reflection(c);
@@ -7621,6 +7627,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
     CB.pc.first_person = A.camera.mode == OSK_CAMERA_FIRST;
     const u32 struck = CB.pc.attacks;
     osk_pcombat_update(&CB.pc, frozen || free_cam || km_active() ? NULL : in, &A.settings, frozen || free_cam ? NULL : &A.player, frozen ? 0.f : pdt, &CB.gmst);
+    dc_watch();
     if (struck != CB.pc.attacks && !CB.pc.offhand_swing && (CB.pc.action == OSK_BODY_ACT_ATTACK_R || CB.pc.action == OSK_BODY_ACT_ATTACK_L)) km_begin();
     else if (!frozen && !free_cam) km_look(pdt);
     if (!frozen) flash_frame(dt);
@@ -7734,6 +7741,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
     bf.actor_fade_out = 1.0f - A.camera.actor_fade;
     sit_body(&bf);
     km_body(&bf);
+    dc_body(&bf, frozen ? 0.f : dt);
     mount_body(&bf);
     beast_combat(F, frozen ? 0.f : pdt);
     beast_body(&bf);
@@ -17385,10 +17393,10 @@ static f32 clocks_frame(f32 real) {
     if (real <= 0.f || !CB.ok) return real; /* (paused) */
     const f32 slow = app_magic_time_scale(), to = slow < 1.f ? fmaxf(slow, 0.05f) : osk_f32_in(CB.pc.time_scale > 0.f ? CB.pc.time_scale : 1.f, 0.05f, 1.f); /* (the bow's zoom adds nothing to Slow Time: 0x782b30) */
     static u8 shot; /* a finishing move's camera slows everything at once */
-    const f32 k = powf(0.9f, real * 60.f), cam = km_time();
-    if (km_active() || shot) s_clock.world = fminf(to, cam);
+    const f32 k = powf(0.9f, real * 60.f), cam = shot_time();
+    if (shot_active() || shot) s_clock.world = fminf(to, cam);
     else s_clock.world = s_clock.world > to ? fmaxf(to, s_clock.world * k) : fminf(to, s_clock.world / k);
-    shot = (u8)km_active();
+    shot = (u8)shot_active();
     CB.pc.world_time = slow < 1.f ? app_magic_player_time_scale() : s_clock.world;
     s_clock.player = real * CB.pc.world_time;
     return real * s_clock.world;
@@ -17486,7 +17494,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     OSK_ZONE_BEGIN("game");
     int frozen = door_update(in, rdt);
     qg_fade_tick(rdt);
-    CB.no_hud = QG.cart_hud || s_menus_hidden || km_active();
+    CB.no_hud = QG.cart_hud || s_menus_hidden || shot_active();
     {
         f32 sway[3]; /* concussion */
         app_magic_camera_shake(sway);
@@ -17556,7 +17564,7 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
         if (s_mount.active && A.camera.mode == OSK_CAMERA_THIRD) mount_camera(dt);
         else osk_camera_update(&A.camera, &A.player, A.col, pdt);
         sit_camera(pdt);
-        km_camera(dt);
+        km_camera(dt), dc_camera(dt);
     } else if (s_rm_cam) {
         /* T-CHARGEN: no input reaches the player, but it keeps falling to the ground and idling (a never-grounded
          * player poses in the fall clip, arms out); the race menu sets the camera itself */

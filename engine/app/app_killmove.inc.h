@@ -151,7 +151,7 @@ static u32 km_path(int kind, f32 right, f32 left, f32 front, f32 back) { /* how 
 /* ---- */
 static struct {
     u32 ref;            /* who is to die of the next blow, or is dying; 0 none */
-    u8 plays, hit, dead, cried, head_off, own_eyes, kind, path, shot, looks;
+    u8 plays, hit, dead, cried, head_off, own_eyes, kind, path, shot;
     KmCase as;          /* what the move was chosen for */
     const char *name;   /* NULL: none fits */
     u64 clip_v;         /* the pak key of the other's clip */
@@ -159,13 +159,14 @@ static struct {
     f32 wait;           /* until it is looked at again */
     f32 t, len, at[3], h, place[4]; /* the clip's own place, and the other's in it */
     f32 path_t, shot_t; /* game seconds */
-    f32 look_yaw, look_pitch;
 } KM;
 static struct { char name[48]; int path; } s_km_test = {"", -1}; /* a test asks for this one */
 void osk_app_finish_with(const char *name, int camera) {
     snprintf(s_km_test.name, sizeof s_km_test.name, "%s", name && strcmp(name, "-") ? name : "");
     s_km_test.path = camera < (int)OSK_ARRAY_COUNT(kKmPath) ? camera : -1;
 }
+static struct { f32 yaw, pitch; u8 on; } s_shot_look; /* the player's own angles, under a shot */
+static void dc_end(void);
 static int km_active(void) { return KM.plays; }
 int osk_app_finishing(void) { return KM.plays; }
 static int km_has(u32 ref) { return KM.plays && KM.ref == ref; }
@@ -173,6 +174,7 @@ static f32 km_time(void) { return KM.plays && KM.shot < kKmPath[KM.path].n ? kKm
 
 static void km_drop(void) { /* the one chosen is not wanted any more */
     if (KM.clip_v) osk_actors_clip_forget(KM.clip_v);
+    s_shot_look.on = 0;
     memset(&KM, 0, sizeof KM);
 }
 static int km_would_kill(u32 i, const OskCombatant *c) {
@@ -329,6 +331,7 @@ static void km_end(void) {
     km_drop();
 }
 static void km_forget(void) { /* taken elsewhere, a load */
+    dc_end();
     if (KM.plays) km_end();
     else if (KM.ref) km_drop();
 }
@@ -392,6 +395,34 @@ static void km_body(OskBodyFrame *bf) {
     bf->clip_w = fmaxf(0.f, fminf(1.f, fminf(KM.t * 8.f + 0.1f, (KM.len - KM.t) * 5.f)));
 }
 static CamTracks s_km_cams;
+/* A camera animation played at `me` and turned by h, looking at `to`. 0: not there. */
+static int shot_aim(const char *cam, f32 t, const f32 me[3], const f32 to[3], f32 h) {
+    char nif[96];
+    f32 off[3], m[9], fov[3] = {0.f, 0.f, 0.f}, q[9], x, y;
+    snprintf(nif, sizeof nif, "meshes/cameras/%s.nif", cam);
+    if (!cam_tracks_at(&s_km_cams, OSK_KILLCAM_KEY_PATH, osk_path_key(nif), t, off, m)) return 0;
+    snprintf(nif, sizeof nif, "meshes/cameras/%s.nif#fov", cam);
+    cam_tracks_at(&s_km_cams, OSK_KILLCAM_KEY_PATH, osk_path_key(nif), t, fov, q);
+    f32 f[3], r[3], u[3], right[3], ahead[3], eye[3];
+    km_turn(h, off[0], off[1], &x, &y);
+    eye[0] = me[0] + x, eye[1] = me[1] + y, eye[2] = me[2] + off[2];
+    for (int i = 0; i < 3; i++) f[i] = to[i] - eye[i];
+    const f32 l = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]), g = sqrtf(f[0] * f[0] + f[1] * f[1]);
+    if (l < 1.f || g < 1e-3f) return 0;
+    for (int i = 0; i < 3; i++) f[i] /= l;
+    r[0] = f[1] * l / g, r[1] = -f[0] * l / g, r[2] = 0.f;
+    u[0] = r[1] * f[2] - r[2] * f[1], u[1] = r[2] * f[0] - r[0] * f[2], u[2] = r[0] * f[1] - r[1] * f[0];
+    for (int i = 0; i < 3; i++) {
+        right[i] = r[i] * m[0] + f[i] * m[3] + u[i] * m[6];
+        ahead[i] = r[i] * m[1] + f[i] * m[4] + u[i] * m[7];
+    }
+    s_shot_look.yaw = A.camera.yaw, s_shot_look.pitch = A.camera.pitch, s_shot_look.on = 1;
+    memcpy(A.camera.pos, eye, sizeof eye);
+    camera_face(right, ahead);
+    A.camera.actor_fade = 1.f;
+    if (fov[0] > 0.05f) A.camera.fov_mult = 2.f * atanf(fov[0] / 0.75f) / A.settings.fov_4_3;
+    return 1;
+}
 /* After the camera's own update: the shot. dt: the world's. */
 static void km_camera(f32 dt) {
     if (!KM.plays) return;
@@ -402,38 +433,89 @@ static void km_camera(f32 dt) {
         KM.shot++, KM.shot_t = 0.f;
     }
     const KmShot *s = &path->s[KM.shot];
-    char nif[96];
-    f32 off[3], m[9], fov[3] = {0.f, 0.f, 0.f}, q[9], b[12], me[3], to[3], x, y;
-    snprintf(nif, sizeof nif, "meshes/cameras/%s.nif", kKmCam[s->cam]);
-    const f32 t = s->restarts ? KM.shot_t : KM.path_t;
-    if (!cam_tracks_at(&s_km_cams, OSK_KILLCAM_KEY_PATH, osk_path_key(nif), t, off, m)) return;
-    snprintf(nif, sizeof nif, "meshes/cameras/%s.nif#fov", kKmCam[s->cam]);
-    cam_tracks_at(&s_km_cams, OSK_KILLCAM_KEY_PATH, osk_path_key(nif), t, fov, q);
+    f32 b[12], me[3], to[3], x, y;
     const f32 k = A.player.height_scale > 0.f ? A.player.height_scale : 1.f, h = A.player.heading;
     if (!osk_body_clip_bone(KM.clip, kKmKind[KM_PERSON].torso, KM.t, b)) return;
     km_turn(h, b[3] * k, b[7] * k, &x, &y);
     me[0] = A.player.pos[0] + x, me[1] = A.player.pos[1] + y, me[2] = A.player.pos[2] + b[11] * k;
     memcpy(to, me, sizeof to);
     if (!s->own && osk_actors_node_xform(KM.ref, osk_anim_name_hash(kKmKind[KM.kind].torso), b)) to[0] = b[3], to[1] = b[7], to[2] = b[11];
-    f32 f[3], r[3], u[3], right[3], ahead[3], eye[3];
-    km_turn(h, off[0], off[1], &x, &y);
-    eye[0] = me[0] + x, eye[1] = me[1] + y, eye[2] = me[2] + off[2];
-    for (int i = 0; i < 3; i++) f[i] = to[i] - eye[i];
-    const f32 l = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]), g = sqrtf(f[0] * f[0] + f[1] * f[1]);
-    if (l < 1.f || g < 1e-3f) return;
-    for (int i = 0; i < 3; i++) f[i] /= l;
-    r[0] = f[1] * l / g, r[1] = -f[0] * l / g, r[2] = 0.f;
-    u[0] = r[1] * f[2] - r[2] * f[1], u[1] = r[2] * f[0] - r[0] * f[2], u[2] = r[0] * f[1] - r[1] * f[0];
-    for (int i = 0; i < 3; i++) {
-        right[i] = r[i] * m[0] + f[i] * m[3] + u[i] * m[6];
-        ahead[i] = r[i] * m[1] + f[i] * m[4] + u[i] * m[7];
-    }
-    KM.look_yaw = A.camera.yaw, KM.look_pitch = A.camera.pitch, KM.looks = 1;
-    memcpy(A.camera.pos, eye, sizeof eye);
-    camera_face(right, ahead);
-    A.camera.actor_fade = 1.f;
-    if (fov[0] > 0.05f) A.camera.fov_mult = 2.f * atanf(fov[0] / 0.75f) / A.settings.fov_4_3;
+    shot_aim(kKmCam[s->cam], s->restarts ? KM.shot_t : KM.path_t, me, to, h);
 }
+
+/* ---- the player's death, as the game shows it (camera paths under PlayerDeath: cameras/playerdeathcam01 .. 03): the view leaves
+ * his eyes at once for a place by him (which has a slow way of its own and does not go with him) and looks at the body going down, limp from the first moment; the
+ * first 2.5 seconds at half speed. It lasts until the last save is loaded. */
+#define DC_SLOW_S 2.5f
+static struct {
+    u8 on, own_eyes, limp, cam, seen;
+    f32 t, at[3], h;       /* game seconds; where his chest was, and which way he looked */
+    f32 blow_at[3], blow[3], vel[3]; /* the blow that did it */
+} DC;
+static int dc_active(void) { return DC.on; }
+static void dc_struck(const f32 from[3], f32 damage, int ranged, int power) { /* the push of what has just killed him */
+    f32 d[3] = {A.player.pos[0] - from[0], A.player.pos[1] - from[1], 0.f};
+    const f32 l = sqrtf(d[0] * d[0] + d[1] * d[1]);
+    if (l < 1.f) return;
+    const f32 j = ranged ? 450.f : power ? 1200.f : 600.f, v = osk_death_speed(damage, ranged, 1.f);
+    for (int i = 0; i < 3; i++) DC.blow[i] = d[i] / l * j, DC.vel[i] = d[i] / l * v, DC.blow_at[i] = A.player.pos[i];
+    DC.blow_at[2] += 128.f * 0.65f;
+}
+static void dc_end(void) {
+    if (DC.on) {
+        osk_body_limp(NULL, 0, NULL);
+        if (DC.own_eyes && A.camera.mode == OSK_CAMERA_THIRD) A.camera.mode = OSK_CAMERA_FIRST;
+        A.camera.yaw = A.player.heading, A.camera.pitch = A.camera.roll = 0.f, A.camera.has_smooth = 0;
+        s_shot_look.on = 0;
+    }
+    memset(&DC, 0, sizeof DC);
+}
+static void dc_watch(void) { /* once his health is known */
+    if (!CB.pc.dead) {
+        if (DC.on) dc_end();
+        memset(DC.blow, 0, sizeof DC.blow), memset(DC.vel, 0, sizeof DC.vel);
+        return;
+    }
+    if (DC.on || A.camera.mode == OSK_CAMERA_FREE) return;
+    f32 room[2];
+    const f32 k = A.player.height_scale > 0.f ? A.player.height_scale : 1.f;
+    memcpy(DC.at, A.player.pos, sizeof DC.at);
+    DC.at[2] += (A.player.sneaking ? 60.f : 84.f) * k;
+    DC.h = A.player.heading;
+    room[0] = km_room(A.player.pos, DC.h), room[1] = km_room(A.player.pos, DC.h + 3.1415927f);
+    DC.cam = app_prng_next() % 100u <= 15u ? 3u : room[0] > 250.f ? 1u : room[1] > 250.f ? 2u : 3u;
+    DC.on = 1, DC.t = 0.f, DC.own_eyes = A.camera.mode == OSK_CAMERA_FIRST;
+    OSK_LOGI("combat: the player dies: camera %u, room %.0f %.0f", DC.cam, (double)room[0], (double)room[1]);
+}
+/* Before the body is posed: it stands as it stood for one frame more, and falls from there. dt: the world's. */
+static void dc_body(OskBodyFrame *bf, f32 dt) {
+    if (!DC.on || A.camera.mode != OSK_CAMERA_THIRD) return;
+    if (!DC.limp) {
+        u32 n = 0;
+        const OskRagdollBody *def = osk_actors_ragdoll_bodies(osk_body_skeleton(), &n);
+        OskRagdollMotion mo;
+        memset(&mo, 0, sizeof mo);
+        for (int i = 0; i < 3; i++) mo.vel[i] = A.player.vel[i] + DC.vel[i];
+        memcpy(mo.blow_at, DC.blow_at, sizeof mo.blow_at), memcpy(mo.blow, DC.blow, sizeof mo.blow);
+        DC.limp = def && !beast_shown() && osk_body_limp(def, n, &mo) ? 1 : 2;
+        if (DC.limp == 1) bf->action = OSK_BODY_ACT_NONE, bf->action_t = 0.f;
+        return;
+    }
+    if (DC.limp == 1) bf->action = OSK_BODY_ACT_NONE, bf->action_t = 0.f, osk_body_limp_step(A.col, dt), DC.seen = 1;
+}
+static void dc_camera(f32 dt) {
+    if (!DC.on) return;
+    static const char *const cam[3] = {"playerdeathcam01", "playerdeathcam02", "playerdeathcam03"};
+    f32 to[3], b[12];
+    A.camera.mode = OSK_CAMERA_THIRD;
+    DC.t += dt;
+    memcpy(to, DC.at, sizeof to);
+    if (beast_shown() ? osk_actors_node_xform(beast_ref(), osk_anim_name_hash(kKmKind[KM_PERSON].torso), b) : 0) to[0] = b[3], to[1] = b[7], to[2] = b[11];
+    else if (DC.seen) osk_body_bone_pos(kKmKind[KM_PERSON].torso, to);
+    shot_aim(cam[DC.cam - 1u], DC.t, DC.at, to, DC.h);
+}
+static int shot_active(void) { return KM.plays || DC.on; }
+static f32 shot_time(void) { return DC.on ? DC.t < DC_SLOW_S ? 0.5f : 1.f : km_time(); }
 static void km_camera_back(void) { /* before the next frame's look: the player's own angles again */
-    if (KM.looks) A.camera.yaw = KM.look_yaw, A.camera.pitch = KM.look_pitch, A.camera.roll = 0.f, KM.looks = 0;
+    if (s_shot_look.on) A.camera.yaw = s_shot_look.yaw, A.camera.pitch = s_shot_look.pitch, A.camera.roll = 0.f, s_shot_look.on = 0;
 }

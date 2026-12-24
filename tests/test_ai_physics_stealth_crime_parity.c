@@ -28,7 +28,7 @@
 
 #include "actor/actor.h"
 #include "actor/nav.h"
-#include "actor/ragdoll.h"
+#include "game/ragdoll.h"
 #include "actor/schedule.h"
 #include "anim/anim.h"
 #include "game/collision.h"

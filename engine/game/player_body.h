@@ -19,6 +19,7 @@
 
 #include "anim/shadow_rig.h"
 #include "common/draw.h"
+#include "game/ragdoll.h"
 #include "game/ride.h"
 
 #ifdef __cplusplus
@@ -237,6 +238,10 @@ int osk_body_emit_point(u32 *rng, f32 pos[3], f32 out[3]); /* somewhere on it, a
 int osk_body_node_xform(u32 node, f32 out[12]); /* any bone (osk_anim_name_hash) of the body that was drawn last; 0 = none, or not there */
 /* Where a bone of the third-person body is in the world (tests). 0 when it is not drawn. */
 int osk_body_bone_pos(const char *bone, f32 out[3]);
+/* The dead player's body goes limp (game/ragdoll.h) from the pose it is drawn in next; def NULL: it is moved by its clips again. */
+u64 osk_body_skeleton(void); /* its pak key, 0: no body */
+int osk_body_limp(const OskRagdollBody *def, u32 count, const OskRagdollMotion *mo);
+void osk_body_limp_step(const OskCollisionWorld *col, f32 dt);
 /* osk-sim OSK_BODY_TRACE: a "bodytrace" log line a frame (magic clip, time, blend and magic nodes of each hand). */
 void osk_body_trace(int on);
 

@@ -16,8 +16,8 @@ if(TARGET osk_actor)
   osk_add_test(test_actor_nav ${CMAKE_CURRENT_SOURCE_DIR}/actor_nav_test.cpp LIBS osk_actor osk_asset osk_platform osk_core)
   target_compile_options(test_actor_nav PRIVATE -O2)
 endif()
-# Ragdolls (engine/actor/ragdoll.c) on a synthetic body: ground contact, momentum, blows, friction, walls, cost.
-osk_add_test(test_actor_ragdoll ${CMAKE_CURRENT_SOURCE_DIR}/actor_ragdoll_test.c ${OSK_ROOT}/engine/actor/ragdoll.c LIBS osk_game osk_anim osk_platform osk_core)
+# Ragdolls (engine/game/ragdoll.c) on a synthetic body: ground contact, momentum, blows, friction, walls, cost.
+osk_add_test(test_actor_ragdoll ${CMAKE_CURRENT_SOURCE_DIR}/actor_ragdoll_test.c ${OSK_ROOT}/engine/game/ragdoll.c LIBS osk_game osk_anim osk_platform osk_core)
 if(UNIX AND NOT APPLE)
   target_link_libraries(test_actor_ragdoll PRIVATE m)
 endif()

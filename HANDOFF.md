@@ -2002,7 +2002,7 @@ the same spot.
 
 ## 1.1: finishing moves (lead/1.1-finish, 2026-12-24)
 
-- `killmoves.osk` (stage `killmoves` of convert_all.py, format 1, 5.4 MB): the player's half of the paired animations as `meshes/actors/character/animations/killmoves/<name>.hkx`, the victim's
+- `killmoves.osk` (stage `killmoves` of convert_all.py, format 2, 5.4 MB): the player's half of the paired animations as `meshes/actors/character/animations/killmoves/<name>.hkx`, the victim's
   as `meshes/actors/<folder>/animations/killmoves/2_<name>.hkx`. The victim's clip has ONE root key: where it stands seen from the attacker (x right, y ahead, z, yaw). The cameras of the CAMS
   records are in it under `anim/killcam.bin`. Without the file blows end as before.
 - engine/app/app_killmove.inc.h: `km_look` (every 0.1 s: the nearest one who would die of the next normal blow; the move is chosen by the IDLE records' conditions and both clips are read ahead; a stagger
@@ -2013,4 +2013,8 @@ the same spot.
 - Checked: all 76 moves in the simulator, bandits, draugr, wolves, bear, giant, Falmer on the Vita (60 fps; 52 to 58 for about 2 s when bushes stand right before the lens). Scenario 30.
 - Not made: enemies' moves on the player and on each other, the 1st-person camera of 35% of them (these take another path), werewolf and dragon moves, the arrow camera.
 - Found on the way: a talk now ends when the speaker dies or attacks the player (it stayed open and held the controls); a severed head keeps its eyes, brows and hairline (look_sub 3, not 2).
+- The player's own death (`dc_*` in the same file; 2026-12-24), measured in the original: the view leaves his eyes at once for one of the cameras playerdeathcam01..03 (15% the third; else more than
+  250 units free ahead: the first; behind: the second; else the third), placed where his chest was, turned by his heading, looking at his chest as it falls. The body is a ragdoll from the first moment
+  (`osk_body_limp`; actor/ragdoll.c moved to game/), with the killing blow's push. Half speed for 2.5 game seconds, the save loads after 5 game seconds (fPlayerDeathReloadTime): 7.5 s in all.
+  Checked on the Vita beside the original's pictures (dv1), and in scenario 30. Not made: his weapon leaving his hand.
 - In first person the hands on a weapon held still are below the picture's edge, as in the original (compared 2026-12-24).

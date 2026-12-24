@@ -6,7 +6,7 @@
 #include "actor/body_clips.h"
 #include "actor/schedule.h"
 #include "actor/nav.h"
-#include "actor/ragdoll.h"
+#include "game/ragdoll.h"
 #include "anim/anim_props.h"
 
 #include <osk/actors.h>
@@ -4868,6 +4868,13 @@ static const OskRagdollDef *rag_def_of(const AnimSet *S) {
 static const OskRagdollBody *rag_bodies(const OskRagdollDef *df) {
     const OskRagdollHeader *h = (const OskRagdollHeader *)G.rag_data;
     return (const OskRagdollBody *)((const OskRagdollDef *)(h + 1) + h->def_count) + df->body_first;
+}
+const OskRagdollBody *osk_actors_ragdoll_bodies(u64 skel_key, u32 *count) {
+    const OskRagdollHeader *h = (const OskRagdollHeader *)G.rag_data;
+    const OskRagdollDef *d = h ? (const OskRagdollDef *)(h + 1) : NULL;
+    for (u32 i = 0; h && i < h->def_count; i++)
+        if (d[i].skel_key == skel_key && d[i].body_count <= OSK_RAGDOLL_MAX_BODIES) return *count = d[i].body_count, rag_bodies(&d[i]);
+    return NULL;
 }
 static void rag_set(AnimSet *S) {
     S->rag_res = 1, S->rag_n = 0;

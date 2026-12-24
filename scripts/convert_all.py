@@ -135,7 +135,7 @@ OPTIONAL_STAGES = ["pvs"]
 #   records v20 (both of the above in one).
 STAGE_FORMAT = {"env": 3, "records": 20, "scripts": 3, "doors": 12, "questai": 11, "actors": 9, "player": 10, "chargen": 2, "meshes": 8, "world": 3,
                 "world2": 4, "lodblk": 2, "anims": 8, "collision": 5, "effects": 15, "ui": 6, "audio": 5, "voices": 4,
-                "occmesh": 3, "physics": 6, "navmesh": 3, "tails": 2, "waters": 2}
+                "occmesh": 3, "physics": 6, "navmesh": 3, "tails": 2, "waters": 2, "killmoves": 2}
 
 
 def merge_paks(out, paks):
@@ -622,6 +622,7 @@ class Converter:
         cams += [s + c for s in "rl" for c in ("sidecam01", "sidecam02", "sidebackcam01", "sidebackcam02")]
         cams += ["killcam_frontsidecloseup", "killcam_frontsidefara", "killcam_leftsidecloseupa", "killcam_leftsidefara",
                  "killcam_rightsidefara", "killcam_1hmkillmoveshortb"]
+        cams += ["playerdeathcam01", "playerdeathcam02", "playerdeathcam03"] # (the player's own death)
         self.run(self.t("osk-anim"), "killcam", self.data + "/Skyrim - Meshes.bsa", S + "/cams.osk", *cams)
         merge_paks(self.o("killmoves.osk.tmp"), [S + "/clips.osk", S + "/cams.osk"])
         self.publish("killmoves.osk")

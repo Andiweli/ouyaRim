@@ -279,7 +279,7 @@ int main(void) {
     CHECK(in.buttons == 0 && in.lx == 0.f);
     r = osk_pcombat_take_hit(&pc, &wolf, front, &pl, &G);
     CHECK(r.damage == 0.f); /* no hits on the dead */
-    idle(&pc, &pl, 4.0f);
+    idle(&pc, &pl, 5.2f);
     CHECK(pc.dead && pc.reload_requested); /* stays dead and requests save reload */
     /* optional debug auto-revive override */
     pc.debug_auto_revive = 1;
@@ -305,7 +305,7 @@ int main(void) {
     osk_pcombat_kill(&pc); /* dies once: the death camera does not begin again */
     idle(&pc, NULL, 2.f);
     osk_pcombat_kill(&pc);
-    idle(&pc, NULL, 2.f);
+    idle(&pc, NULL, 3.2f);
     CHECK(pc.dead && pc.reload_requested);
     osk_pcombat_revive(&pc);
     CHECK(!pc.dead && !pc.reload_requested && pc.av.cur[OSK_AV_HEALTH] == pc.av.base[OSK_AV_HEALTH]);

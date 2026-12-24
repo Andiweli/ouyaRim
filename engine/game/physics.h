@@ -1,5 +1,5 @@
 /* Rigid bodies of movable objects (osk/physics.h: clutter, props, weapons, debris) and loose rigid things (a severed
- * head). Position based, small substeps (like actor/ragdoll.c): contacts are found once a frame against the static
+ * head). Position based, small substeps (like game/ragdoll.c): contacts are found once a frame against the static
  * collision world (terrain + fixed shapes) as one plane per hull corner, other bodies and character capsules push.
  *
  * Cost: nothing for a body that sleeps; a body sleeps once it has lain still for SLEEP_S, and never more than

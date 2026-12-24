@@ -2084,6 +2084,14 @@ static void left_arm(BRig *r, int armed) {
 }
 
 /* Pose of one rig into r->model. scale_t: 1st-person action clips are played over the 3rd-person clip's duration. */
+/* he is dead, and limp: 1 from the pose he is in when it is next drawn, 2 falling or lying */
+static struct {
+    u8 on, still;
+    u32 n;
+    const OskRagdollBody *def;
+    OskRagdollMotion mo;
+    OskRagdoll r;
+} s_limp;
 static void rig_pose(BRig *r, const OskBodyFrame *f, int armed, f32 dt) {
     u32 n = r->skel.bone_count;
     int idle = armed && r->have[CL_IDLE_ARMED] ? CL_IDLE_ARMED : CL_IDLE;
@@ -2328,6 +2336,8 @@ static void rig_pose(BRig *r, const OskBodyFrame *f, int armed, f32 dt) {
     tail_pose(r, B.pa);
     if (r == &B.r3) ride_pose(r, f, dt);
     osk_anim_model_matrices(&r->skel, B.pa, r->model);
+    if (r == &B.r3 && s_limp.on == 1) s_limp.on = osk_ragdoll_start(&s_limp.r, s_limp.def, s_limp.n, &r->skel, (const OskAnimMat34 *)r->model, r->world, &s_limp.mo) ? 2 : 0;
+    if (r == &B.r3 && s_limp.on == 2) osk_ragdoll_pose(&s_limp.r, &r->skel, r->world, r->model);
     r->model_valid = 1;
     if (active_rig) body_trace_line(r, f, trace_clip, trace_t, B.mag_xfade);
 }
@@ -2393,6 +2403,23 @@ int osk_body_hand_xform(int hand, f32 out[12]) {
     if (hand < 0 || hand > 1 || !BH.ok[hand]) return 0;
     memcpy(out, BH.xform[hand], sizeof BH.xform[hand]);
     return 1;
+}
+
+u64 osk_body_skeleton(void) { return B.r3.ok ? osk_path_key("meshes/actors/character/character assets/skeleton.hkx") : 0; }
+int osk_body_limp(const OskRagdollBody *def, u32 count, const OskRagdollMotion *mo) {
+    s_limp.on = 0;
+    if (!def || !B.r3.ok || B.r3.skel.bone_count > OSK_RAGDOLL_BONES) return 0;
+    s_limp.def = def, s_limp.n = count, s_limp.on = 1;
+    if (mo) s_limp.mo = *mo;
+    else memset(&s_limp.mo, 0, sizeof s_limp.mo);
+    s_limp.still = 0;
+    return 1;
+}
+void osk_body_limp_step(const OskCollisionWorld *col, f32 dt) {
+    if (s_limp.on == 2 && col && dt > 0.f && !s_limp.still) s_limp.still = (u8)osk_ragdoll_step(&s_limp.r, col, dt);
+    static int trace = -1;
+    if (trace < 0) trace = getenv("OSK_RAG_TRACE") != NULL;
+    if (trace && s_limp.on == 2 && (s_limp.still || (int)(s_limp.r.t * 4.f) != (int)((s_limp.r.t - dt) * 4.f))) OSK_LOGI("body: limp %.2f s: pelvis at %.0f %.0f %.0f, %u contacts%s", (double)s_limp.r.t, (double)s_limp.r.b[0].x[0], (double)s_limp.r.b[0].x[1], (double)s_limp.r.b[0].x[2], s_limp.r.st.contacts, s_limp.still ? ", still" : "");
 }
 
 int osk_body_bone_pos(const char *bone, f32 out[3]) {

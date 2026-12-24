@@ -26,7 +26,7 @@ void osk_pcombat_init(OskPlayerCombat *pc) {
     pc->def.weapon_base_dmg = 7.f;
     pc->power_hold_s = 0.35f;
     pc->combat_t = 1e9f;
-    pc->death_cam_s = 3.5f;
+    pc->death_cam_s = 5.f; /* fPlayerDeathReloadTime */
     pc->time_scale = 1.0f;
     pc->eagle_stamina_dps = 10.0f;
 }
@@ -409,7 +409,7 @@ void osk_pcombat_update(OskPlayerCombat *pc, const OskInput *in, const OskGameSe
         pc->time_scale = 1.0f;
         pc->shield_charging = 0;
         pc->zoom_amt = 0.f;
-        f32 cam_s = pc->death_cam_s > 0.f ? pc->death_cam_s : 3.5f;
+        f32 cam_s = pc->death_cam_s > 0.f ? pc->death_cam_s : 5.f;
         if (pc->dead_t >= cam_s) {
             if (pc->debug_auto_revive) {
                 if (pc->dead_t > REVIVE_S) {

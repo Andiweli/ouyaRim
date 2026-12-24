@@ -23,7 +23,7 @@ The scripts and pictures stay on the development machine (the pictures show Skyr
 | Staffs | Seen | a_fight | |
 | Weapon + spell, spell + spell | Seen | bl_equip | |
 | Torch in hand | Seen | m_torch | |
-| Being hurt, dying, coming back | Seen | a_fight | |
+| Being hurt, dying (its camera, limp body, slow motion), coming back | Seen | a_fight, dv1 | |
 | **Magic** | | | |
 | Flames, Sparks, Frostbite, bolts, Ice Storm, walls, runes, cloaks | Seen | a_magic, a_magic2, t_rune | runes and cloaks compared with the original side by side |
 | Healing, wards | Seen | heal, a_magic | |
