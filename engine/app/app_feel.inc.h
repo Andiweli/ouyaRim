@@ -218,6 +218,7 @@ static int feel_round(const f32 to[3]) {
     f32 at[3], z;
     if (s_mq_clock < next || l < 60.f) return 0;
     next = s_mq_clock + 8.f;
+    if (BOT.n <= 1 && BOT.have && !BOT.t.door && BOT.t.in_player_space && DR.interior && feel_dist(BOT.t.pos, to) > 300.f && feel_dist(BOT.t.pos, p) < 2500.f && feel_start(BOT.t.pos)) return 1; /* (the map ends here: down to the thing itself, Hob's Fall Cave) */
     for (int i = 0; i < 3; i++) at[i] = p[i] + (to[i] - p[i]) * k;
     if (osk_nav_locate(at, &z) && fabsf(z - at[2]) < 150.f) at[2] = z;
     s_feel_all = 1;
@@ -250,6 +251,7 @@ static int feel_step(f32 dt) {
     if (FEEL.jump[FEEL.at] && A.player.grounded && fmodf(FEEL.t, 1.5f) <= dt) s_bot_jump = 1;
     QG.walk = !FEEL.jump[FEEL.at] && A.player.grounded && hypotf(dx, dy) < 60.f ? 1 : 2, QG.walk_yaw = yaw;
     A.camera.yaw += wrapf_pi(yaw - A.camera.yaw) * fminf(dt * 8.f, 1.f), A.camera.pitch = 0.f;
-    BOT.stuck_t = 0.f, MQ.best_t = 0.f, s_bot_lost_t = s_mq_nearer_t = 0.f, s_bot_walk_t = 0.f;
+    BOT.stuck_t = 0.f;
+    if (FEEL.len > 3u) MQ.best_t = 0.f, s_bot_lost_t = s_mq_nearer_t = 0.f, s_bot_walk_t = 0.f; /* (a step aside is no way on) */
     return 1;
 }

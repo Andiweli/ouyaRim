@@ -16596,7 +16596,7 @@ static void bot_frame(f32 dt) {
             f32 pp[3];
             static u32 pulled; /* its lever: once, and on (a second pull shut the gate of Bleak Falls Barrow again) */
             static f32 pulled_at;
-            u32 next = MQ.on && BOT.have && DR.interior && (puz || s_mq_nearer_t > 20.f) ? osk_quest_puzzle_next(qs, A.player.pos, side_on() && !puz ? 1100.f : 3000.f, pp) : 0; /* (Halldir's Cairn: half the cave and a portcullis lay between) */
+            u32 next = MQ.on && BOT.have && DR.interior && (puz || s_mq_nearer_t > 20.f) ? osk_quest_puzzle_next(qs, A.player.pos, side_on() && !puz && s_mq_nearer_t < 32.f ? 1100.f : 3000.f, pp) : 0; /* (Halldir's Cairn: half the cave and a portcullis lay between) */
             if (next && next == pulled && s_mq_clock - pulled_at < 90.f && s_mq_clock >= pulled_at) next = 0;
             /* Folgunthur's pillars stand behind a wall that a lever before it turns: that one first, and once */
             static f32 turned_at = -1e9f;
