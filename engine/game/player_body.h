@@ -179,6 +179,7 @@ typedef struct OskBodyBlow {
     u8 daggers;  /* a dagger in each */
     u8 thrust;   /* the left hand has a sword or a dagger: on the spot it stabs */
     u8 sneaking, sprint;
+    u8 casting;               /* the left hand is casting as it begins (osk_body_set_blow fills it in) */
 } OskBodyBlow;
 void osk_body_set_blow(const OskBodyBlow *b);
 /* When the blows of the action land (HitFrame), up to `max` of them; how far its clip carries the body from t0 to t1 (right, forward). */

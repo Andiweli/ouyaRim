@@ -1158,6 +1158,8 @@ void osk_quest_player_sits(OskQuestSys *qs, u32 ref);
 /* He is on his way to furniture, in it, or getting up: what scripts registered for on him comes from the clips
  * (osk_quest_anim_event), nothing is made up. */
 void osk_quest_player_plays(OskQuestSys *qs, int on);
+/* The app decides who fights the player: by who sees or hears them. Without it (tests, the replay) whoever is hostile and near does. */
+void osk_quest_game_fights(OskQuestSys *qs, int on);
 /* The werewolf (quest_beast.c). The player's race as Actor.SetRace left it: 000CDD84 while the player is one. */
 u32 osk_quest_player_race(OskQuestSys *qs);
 u32 osk_quest_ref_race_set(OskQuestSys *qs, u32 ref); /* the race a script gave `ref` (Actor.SetRace), 0: its own */

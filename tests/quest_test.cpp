@@ -22,6 +22,7 @@ extern "C" {
 }
 
 #include <cmath>
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <strings.h>
@@ -743,6 +744,34 @@ static void test_runtime(Env &e) {
         for (int i = 0; i < 120; i++) osk_quest_sys_update(qs, 0.05f, 0);
         osk_quest_ai_stats(qs, &a1);
         CHECK(a1.load_events == a0.load_events + 1);
+        { // who fights the player: without a game whoever is hostile and near; in one that is for the app, by who notices him
+          // (Helgen's soldiers came for him from two rooms away the moment they were switched on, 1.1)
+            const u32 wolf = osk_quest_spawn(qs, NPC_WOLF, (const f32[3]){19800.f, 0, 0}, 0, 0);
+            CHECK(wolf != 0);
+            auto near_it = [&](int on) {
+                osk_quest_game_fights(qs, on);
+                for (int i = 0; i < 40; i++) qs->ai_ref[0] = qs->ai[0].ref = wolf, qs->ai[0].eval_t = 0.f, osk_quest_sys_update(qs, 0.05f, 0);
+                qs->ai_ref[0] = qs->ai[0].ref = 0;
+            };
+            near_it(1);
+            CHECK(!osk_quest_combat_target(qs, wolf));
+            near_it(0);
+            CHECK(osk_quest_combat_target(qs, wolf) == OSK_PLAYER_REF);
+            osk_quest_game_fights(qs, 1); // a save keeps a fight; one of 1.1, which does not say how it began, does not
+            const u32 by_script = 0x00FACE21; // (nobody's enemy but for the script that set it on him)
+            osk_quest_start_combat(qs, by_script, OSK_PLAYER_REF);
+            const u32 wn = osk_quest_save(qs, buf.data(), (u32)buf.size());
+            CHECK(wn && osk_quest_load(qs, buf.data(), wn) == OSK_OK && osk_quest_combat_target(qs, wolf) == OSK_PLAYER_REF);
+            const auto tag = std::search(buf.begin(), buf.begin() + wn, "FGTS", "FGTS" + 4);
+            CHECK(tag != buf.begin() + wn);
+            if (tag != buf.begin() + wn) *tag = 'f';
+            CHECK(osk_quest_load(qs, buf.data(), wn) == OSK_OK && !osk_quest_combat_target(qs, wolf));
+            CHECK(osk_quest_combat_target(qs, by_script) == OSK_PLAYER_REF);
+            osk_quest_stop_combat(qs, by_script);
+            osk_quest_game_fights(qs, 0);
+            for (int i = 0; i < 120; i++) osk_quest_sys_update(qs, 0.05f, 0);
+            osk_quest_ai_stats(qs, &a1);
+        }
         osk_quest_sys_set_player(qs, (const f32[3]){0, 0, 0}, 0x3C, 0);
         for (int i = 0; i < 120; i++) osk_quest_sys_update(qs, 0.05f, 0);
         osk_quest_ai_stats(qs, &a0);

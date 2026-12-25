@@ -2278,7 +2278,7 @@ static void qw32(QW *w, u32 v) { qw(w, &v, 4); }
     X(OSK_FOURCC('S', 'U', 'M', 'N'), qs->summons) X(OSK_FOURCC('B', 'R', 'K', 'S'), qs->breaks)                       \
     X(OSK_FOURCC('X', 'A', 'C', 'T'), qs->xact) X(OSK_FOURCC('P', 'T', 'R', 'G'), qs->pending_trigs)                   \
     X(OSK_FOURCC('S', 'C', 'S', 'T'), qs->scene_stop) X(OSK_FOURCC('S', 'L', 'D', '2'), qs->slide_way)                   \
-    X(OSK_FOURCC('S', 'A', 'Y', 'S'), qs->says)
+    X(OSK_FOURCC('S', 'A', 'Y', 'S'), qs->says) X(OSK_FOURCC('F', 'G', 'T', 'S'), qs->fights_real)
 
 static void qw_chunk(QW *w, u32 tag, const void *d, u32 k) {
     qw32(w, tag);
@@ -2287,6 +2287,7 @@ static void qw_chunk(QW *w, u32 tag, const void *d, u32 k) {
 }
 
 static void save_ext(OskQuestSys *qs, QW *w) {
+    qs->fights_real = 1;
     /* running scenes (phase, action states, timers): a save in the middle of a scene goes on from there */
     u32 nsc = 0;
     for (u32 i = 0; i < OSK_Q_MAX_SCENES; i++) nsc += qs->scenes[i].scene != 0;
@@ -2628,6 +2629,7 @@ OskResult osk_quest_load(OskQuestSys *qs, const void *data, u32 size) {
     u32 vm_bytes = qr32(&r);
     if (r.bad || r.pos > size || r.pos > total || vm_bytes > size - r.pos || vm_bytes > total - r.pos) return OSK_ERR_FORMAT;
     if (version >= 2) {
+        qs->fights_real = 0; /* (a save of 1.1 or before does not say) */
         load_ext(qs, r.p + r.pos + vm_bytes, total - (r.pos + vm_bytes));
         osk_q_ai_after_load(qs);
     }

@@ -5658,11 +5658,14 @@ static void ext_cell_pass_step(OskQuestSys *qs) {
 /* T-QUEST5: a tracked actor the game does not simulate (no live position: a quest-logical NPC, a dragon the app
  * cannot spawn) that is hostile to the player (osk_quest_actor_hostile) notices the player within AI_ENGAGE_RANGE in
  * the same space and enters combat with them: KV_COMBAT + OnCombatStateChanged(player, 1), once (MQ104 stage 65 waits
- * on Mirmulnir's OnCombatStateChanged). Loaded actors are left to the game's own combat. Checked with the package
+ * on Mirmulnir's OnCombatStateChanged). Only without a game around it (osk_quest_game_fights). Checked with the package
  * evaluation (every 0.5 s per actor). */
 #define AI_ENGAGE_RANGE 6144.f
+void osk_quest_game_fights(OskQuestSys *qs, int on) { if (qs) qs->game_fights = on != 0; }
 static void engage_check(OskQuestSys *qs, AiActor *a) {
-    if (a->live || a->ref == OSK_PLAYER_REF || ref_dead(qs, a->ref) || osk_quest_ref_disabled(qs, a->ref) ||
+    /* In the game everybody is only for a moment without a body, while they load: Helgen's soldiers, just switched on, were
+     * after the player from two rooms away. */
+    if (qs->game_fights || a->live || a->ref == OSK_PLAYER_REF || ref_dead(qs, a->ref) || osk_quest_ref_disabled(qs, a->ref) ||
         (qs->nrestrained && osk_quest_actor_restrained(qs, a->ref)))
         return;
     const u32 *ct = osk_q_kv(qs, KV_COMBAT, a->ref, 0, 0);
@@ -8168,6 +8171,13 @@ void osk_q_ai_after_load(OskQuestSys *qs) {
     qs->nrestrained = 0;
     for (u32 i = 0; i < qs->ref_cap && qs->nrestrained < OSK_ARRAY_COUNT(qs->restrained); i++)
         if (qs->refs[i].form && (qs->refs[i].flags & RS_RESTRAINED)) qs->restrained[qs->nrestrained++] = qs->refs[i].form;
+    /* Up to 1.1 whoever was hostile and near counted as fighting the player before having a body, and a save kept that: they
+     * came for him from rooms away. They are to notice him themselves; whom only a script made his enemy stays that. */
+    if (qs->game_fights && !qs->fights_real)
+        for (u32 i = 0; i < qs->kv_cap; i++) {
+            KvSlot *k = &qs->kv[i];
+            if (k->kind == KV_COMBAT && !k->b && k->val == OSK_PLAYER_REF && osk_quest_actor_hostile_by_nature(qs, k->a, 0)) k->val = 0;
+        }
     player_ai_track(qs);
     if (qs->cfg.hooks.player_controls) /* what the loaded game locks, not what the one before it did; the camera stays */
         qs->cfg.hooks.player_controls(qs->cfg.hooks.user, qs->player_controls, qs->player_ai_driven, 0);

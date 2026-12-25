@@ -584,7 +584,8 @@ struct OskQuestSys {
     u32 player_seat; f32 player_seat_pos[3]; /* furniture the player uses, where they were then (T-QUEST8) */
     char anim_names[OSK_Q_ANIM_REGS][32];
     u32 player_controls;
-    u8 player_ai_driven, race_menu_open, camera, pad_ai;
+    u8 player_ai_driven, race_menu_open, camera, game_fights; /* (osk_quest_game_fights) */
+    u32 fights_real;         /* saved: who has KV_COMBAT = the player noticed him or was sent by a script (osk_q_ai_after_load) */
     u32 n_onpackagestart, n_onpackageend, n_onpackagechange, n_ontriggerenter, n_ontriggerleave, n_ontrigger, n_onanimationevent;
     u32 n_oncombatstatechanged, n_onhit, n_ontraphit, n_ontraphitstart, n_ontraphitstop;
     OskQuestAiStats ai_st;

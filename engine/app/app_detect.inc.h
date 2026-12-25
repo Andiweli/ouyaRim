@@ -120,7 +120,7 @@ static void app_watcher(OskStealthWatcher *w, const OskActorState *s, OskQuestSy
     memcpy(w->pos, s->pos, sizeof w->pos);
     w->skill = qs && osk_quest_actor_stats(qs, s->ref_id, s->npc_id, &st) ? (f32)st.skill[OSK_AV_SNEAK - OSK_AV_FIRST_SKILL] : 15.f;
     w->sleeping = s->rests == 2 || s->rests == 4;
-    w->flying = s->dragon >= 1 && s->dragon <= 6;
+    w->flying = s->flies;
     w->blindness = app_magic_av_bonus(s->ref_id, 84);
     w->night_eye = qs && osk_quest_actor_value(qs, s->ref_id, 55, 0, &v) && v > 0.f;
     w->other_fight = c && c->foe;
@@ -154,6 +154,11 @@ static void app_detect_frame(const OskFrameView *v, f32 dt, int free_cam) {
                 }
             }
             osk_detection_set(&s_detect, d, score, h.sneaking);
+            static int trace = -1;
+            if (trace < 0) trace = getenv("OSK_DETECT_TRACE") != NULL;
+            if (trace && (d->foe || as[i].dragon))
+                OSK_LOGI("detect: %08x score %.0f line %d points %.0f flags %x light %.0f run %d (%.0f %.0f %.0f), the player %.0f %.0f %.0f", (unsigned)as[i].ref_id, (double)score, d->line, (double)d->points,
+                         c ? (unsigned)c->flags : 0u, (double)h.light, h.running, (double)as[i].pos[0], (double)as[i].pos[1], (double)as[i].pos[2], (double)h.pos[0], (double)h.pos[1], (double)h.pos[2]);
             if (!s_undetected && !osk_detected_knows(d)) app_detect_wonders(d, &as[i], c, &h, &w, score);
         }
         line |= d->line, range |= d->score > OSK_STEALTH_FAR;
@@ -182,7 +187,7 @@ static int app_notices(const OskCombatant *c, u32 who) {
     memcpy(h.pos, b.pos, sizeof h.pos);
     h.eye_z = 0.9f * b.cap_height;
     h.noise = 1.f, h.size = 1, h.exterior = !DR.interior, h.moving = b.moving;
-    h.flying = b.dragon >= 1 && b.dragon <= 6;
+    h.flying = b.flies;
     h.invisible = (u8)app_magic_has_status(who, OSK_MGEF_ARCH_INVISIBILITY);
     const f32 dx = a.pos[0] - b.pos[0], dy = a.pos[1] - b.pos[1], dz = a.pos[2] - b.pos[2], dist = sqrtf(dx * dx + dy * dy + dz * dz);
     if (dist >= osk_stealth_range(&s_detect.gmst, &h, &w)) return 0;
@@ -191,9 +196,11 @@ static int app_notices(const OskCombatant *c, u32 who) {
     const int line = osk_stealth_line(&s_detect.gmst, &h, &w, app_stealth_los, NULL, &view);
     return osk_stealth_score(&s_detect.gmst, &h, &w, dist, line, view, NULL) > 0.f;
 }
-/* 1 = this one knows where the player is. One not about (or not reckoned yet) goes by whether the player hides at all. */
+/* 1 = this one knows where the player is. One not about does not (it did, unless he hid: nobody is after him before looking). */
 static int app_detects_player(u32 ref) {
     const OskDetected *d = osk_detection_of(&s_detect, ref);
     if (s_undetected) return 0;
-    return d ? osk_detected_knows(d) : !A.player.sneaking;
+    return osk_detected_knows(d); /* (no entry: not loaded, or a horse) */
 }
+/* Enough to go for him. */
+static int app_foe_detects_player(u32 ref) { return !s_undetected && osk_detected_foe_knows(osk_detection_of(&s_detect, ref)); }

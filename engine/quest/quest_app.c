@@ -434,6 +434,7 @@ static void install_row_callbacks(OskQuestSys *qs) {
     cb.form_list = app_form_list;
     cb.game_setting = app_game_setting;
     osk_quest_sys_set_callbacks(qs, &cb);
+    osk_quest_game_fights(qs, 1);
 }
 
 /* Class payloads: loaded on demand, given back to the heap when the VM releases a class nobody uses (release_class;

@@ -118,7 +118,7 @@ static const char *const kStance1[OSK_STANCE_COUNT + 1][SC_COUNT] = {
 };
 /* More clips, in no slot of a stance: drawing a bow crouched and walking about with it drawn, and bashing (the arm back, the
  * blow, the power blow) with each kind of thing; the swing of a blade in the left hand (DW_AttackRight, for all its name:
- * LeftHandAttack_State), and the right hand's with a spell or staff in the left (MLh_1HM_AttackRight). */
+ * LeftHandAttack_State), and the right hand's while the left one casts (MLh_1HM_AttackRight). */
 enum { BASH_1H = 0, BASH_2HM, BASH_2HW, BASH_BOW, BASH_SHIELD, BASH_STAFF, BASH_TORCH, BASH_BLADES, BASH_SETS };
 enum { XC_SNEAK_DRAW = 0, XC_SNEAK_HOLD, XC_SNEAK_LOOSE, XC_SNEAK_WALK, XC_SNEAK_RUN, XC_OFFHAND, XC_BESIDE_MAGIC,
        XC_DRAWN_WALK, /* 8: forward, then clockwise */
@@ -1293,6 +1293,9 @@ static int blow_clip(u32 a, const OskBodyBlow *b) {
     const int dir = b->power == 2 ? 0 : b->power == 4 ? 1 : b->power == 3 ? (b->side < 0 ? 2 : 3) : b->power == 5 ? 4 : -1;
     if ((!power && a != OSK_BODY_ACT_ATTACK_R && a != OSK_BODY_ACT_ATTACK_L) || B.stance == OSK_STANCE_BOW) return -1;
     if (b->both) return fists ? (power ? XC_FIST_BOTH : -1) : !power ? XC_BOTH : b->daggers ? XC_FLURRY_DAGGERS : XC_FLURRY;
+    /* attackStart with bWantCastLeft: the arm alone, straight down, while the left hand is casting. A spell only held there
+     * changes nothing: left and right in turn, as ever (seen in the original too). */
+    if (!power && b->casting && !b->left && !b->sprint && !b->sneaking && (fists || B.stance == OSK_STANCE_1H)) return XC_BESIDE_MAGIC;
     if (fists) return power ? (b->left ? XC_FIST_L : -1) : !b->sneaking ? -1 : b->left ? XC_SNEAK_L_FIST : XC_SNEAK_R_FIST;
     if (b->left && BH.blade_l) {
         if (power) return dir >= 0 ? XC_LEFT + dir : b->sneaking ? XC_SNEAK_L_POWER : b->thrust ? XC_LEFT_STAB : XC_LEFT_CHOP;
@@ -1301,9 +1304,14 @@ static int blow_clip(u32 a, const OskBodyBlow *b) {
     if (power) return b->sneaking && !set && dir != 4 ? (dir < 0 ? XC_SNEAK_STAND : XC_SNEAK_POWER + dir) : dir < 0 ? -1 : XC_POWER + set * 5 + dir;
     if (b->sprint) return XC_SPRINT + set;
     if (b->sneaking) return XC_SNEAK_R + set;
-    return BH.magic[0] && B.stance == OSK_STANCE_1H ? XC_BESIDE_MAGIC : -1;
+    return -1;
 }
-void osk_body_set_blow(const OskBodyBlow *b) { B.blow_was = B.blow, B.blow = *b; }
+static int s_blow_told; /* (osk_body_trace) */
+void osk_body_set_blow(const OskBodyBlow *b) {
+    B.blow_was = B.blow, B.blow = *b;
+    B.blow.casting = BH.magic[0] && BH.hand[0].state >= OSK_BODY_MAG_CHARGING && BH.hand[0].state <= OSK_BODY_MAG_CASTING;
+    s_blow_told = 0;
+}
 
 /* The clip of an action on a rig; `crouched`: its sneaking variant, where it has one. NULL = none. */
 static const OskAnimClip *act_clip(const BRig *r, u32 a, int crouched, const f32 **hit, const f32 **end) {
@@ -1819,15 +1827,21 @@ static void body_trace_line(const BRig *r, const OskBodyFrame *f, const int clip
     static u32 frame;
     frame++;
     if (!s_body_trace) return;
+    const int blows = f->action == OSK_BODY_ACT_ATTACK_R || f->action == OSK_BODY_ACT_ATTACK_L || f->action == OSK_BODY_ACT_POWER;
+    if (blows && !s_blow_told) {
+        const int x = blow_clip(f->action, &B.blow);
+        OSK_LOGI("bodytrace blow: %s", x >= 0 ? kExtra[f->first_person != 0][x] : f->action == OSK_BODY_ACT_ATTACK_R ? "the stance's right" : f->action == OSK_BODY_ACT_ATTACK_L ? "the stance's left" : "the stance's power");
+    }
+    s_blow_told = blows;
     f32 p[2][3] = {{0}};
     for (int h = 0; h < 2; h++) {
         const int b = h ? r->rmag_bone : r->lmag_bone;
         if (b >= 0) p[h][0] = r->model[b][3], p[h][1] = r->model[b][7], p[h][2] = r->model[b][11];
     }
-    OSK_LOGI("bodytrace %u %s L %d/%d %s %.3f %.2f | R %d/%d %s %.3f %.2f | lmag %.2f %.2f %.2f rmag %.2f %.2f %.2f", frame,
+    OSK_LOGI("bodytrace %u %s L %d/%d %s %.3f %.2f | R %d/%d %s %.3f %.2f | lmag %.2f %.2f %.2f rmag %.2f %.2f %.2f | act %u %.2f", frame,
              f->first_person ? "1P" : "3P", BH.hand[0].state, BH.hand[0].kind, mag_slot_name(clip[0]), (double)t[0], (double)blend[0],
              BH.hand[1].state, BH.hand[1].kind, mag_slot_name(clip[1]), (double)t[1], (double)blend[1], (double)p[0][0], (double)p[0][1],
-             (double)p[0][2], (double)p[1][0], (double)p[1][1], (double)p[1][2]);
+             (double)p[0][2], (double)p[1][0], (double)p[1][1], (double)p[1][2], (unsigned)f->action, (double)f->action_t);
 }
 
 /* The pose of an action's clip, standing and crouched mixed as the body is. 0 = the rig has no clip for it. */

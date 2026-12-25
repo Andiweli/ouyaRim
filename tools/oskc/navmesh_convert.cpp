@@ -195,8 +195,8 @@ void nif_markers(const oska::BsaSet *bsa, const std::string &model, FurnBase &fb
 
 u8 classify(const std::string &text, const std::vector<FurnMarkerSrc> &marks) {
     auto has = [&](const char *s) { return text.find(s) != std::string::npos; };
-    if (has("forge") && !has("workbench")) return OSK_FURN_FORGE;
-    if (has("anvil")) return OSK_FURN_ANVIL;
+    if (has("anvil")) return OSK_FURN_ANVIL;  // before the forge: its keyword CraftingSmithingForge names the recipes
+    if (has("forge") && !has("workbench") && !has("fountain")) return OSK_FURN_FORGE;
     if (has("sharpening") || has("grindstone") || has("grindingwheel")) return OSK_FURN_GRINDSTONE;
     if (has("woodchop") || has("chopping") || has("choppingblock")) return OSK_FURN_CHOP;
     if (has("tanning")) return OSK_FURN_TANNING;

@@ -105,6 +105,8 @@ void osk_detection_struck(OskDetection *t, u32 ref);
 void osk_detection_heard(OskDetection *t, OskDetected *d);
 const OskDetected *osk_detection_of(const OskDetection *t, u32 ref);
 int osk_detected_knows(const OskDetected *d);      /* it knows where the hider is (an enemy: the points are gone too) */
+/* The same of one who is an enemy: one who becomes it (just loaded, switched on, angry) has yet to make him out. */
+int osk_detected_foe_knows(const OskDetected *d);
 f32 osk_detection_eye(const OskDetection *t);      /* 0 hidden .. 1 found, as the HUD's eye opens */
 
 /* Skyrim LE sneak attack multiplier (fCombatSneak<weapon>Mult) by WEAP animation type. */
