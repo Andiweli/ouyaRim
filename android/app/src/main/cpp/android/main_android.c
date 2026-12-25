@@ -2127,6 +2127,14 @@ int osk_android_main(void) {
             !osk_ui_active() && !osk_app_magic_menu_open() && !osk_app_race_menu_open() && !osk_dialogue_active() && /* (Skyrim's
              * "Menu Mode" controls know neither the character menu nor the journal: a conversation is left with CIRCLE) */
             F && F->transition == OSK_APP_TRANSITION_NONE && !route_owns_input);
+        /* D-pad right waits (nothing else uses it in play); SELECT + TRIANGLE does too, but L3 + Y is hard to find and press. */
+        if (shortcut == OSK_MENU_SHORTCUT_NONE && (in.pressed & OSK_BTN_RIGHT) && !(in.buttons & OSK_BTN_SELECT) && !osk_ui_active() &&
+            !osk_app_magic_menu_open() && !osk_app_race_menu_open() && !osk_dialogue_active() && F && F->transition == OSK_APP_TRANSITION_NONE &&
+            !route_owns_input && !free_cam) {
+            shortcut = OSK_MENU_SHORTCUT_WAIT;
+            in.pressed &= ~(u32)OSK_BTN_RIGHT;
+            in.buttons &= ~(u32)OSK_BTN_RIGHT;
+        }
         if (osk_app_player_dead()) { /* the dead open nothing but the system menu */
             shortcut = OSK_MENU_SHORTCUT_NONE;
             if (!osk_ui_active()) in.pressed &= ~(u32)OSK_BTN_UP;

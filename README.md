@@ -88,8 +88,7 @@ steps for the Vita don't apply here.
 
 ## Installing the game
 
-1. When there is a release, download the `ouyaRim` APK from [Releases](https://github.com/Andiweli/ouyaRim/releases). Until then
-   it can be [built](#building).
+1. Download the `ouyaRim` APK from the [latest release](https://github.com/Andiweli/ouyaRim/releases/latest).
 2. Install it on the OUYA: open it there in a file manager, or run `adb install` from a computer.
 3. Plug in the USB drive with the game data and start the game. The first start can take a while.
 
@@ -110,7 +109,7 @@ steps for the Vita don't apply here.
 | D-pad up, down | Favorites, sneak |
 | D-pad left | First or third person. Hold, with the right stick: camera nearer or farther |
 | L3 | Skills, magic, items and map. Hold: inventory |
-| L3 + Y | Wait |
+| D-pad right, or L3 + Y | Wait. To sleep, press O on a bed that belongs to nobody else |
 | R3 or OUYA button | Journal: quests, save, load, settings |
 | L2 + R3, R2 + R3 | Quick save, quick load |
 

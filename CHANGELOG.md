@@ -1,5 +1,9 @@
 # ouyaRim changelog
 
+## 1.0.1
+
+- Waiting has its own button: D-pad right (L3 + Y still works). Sleeping is as before: O on a bed that belongs to nobody else.
+
 ## 1.0
 
 - First version of OpenSK-Vita running natively on the OUYA (Android 4.1, Tegra 3) with a new OpenGL ES 2.0 renderer.
