@@ -6,7 +6,7 @@
 
 enum { SU_NONE = 0, SU_TO, SU_ENTER, SU_LOOP, SU_EXIT };
 enum { SK_FRONT = 0, SK_LEFT, SK_RIGHT, SK_TABLE, SK_STOOL, SK_JARL, SK_CART, SK_FORGE, SK_ANVIL, SK_BENCH, SK_WHEEL, SK_TAN, SK_ALCHEMY, SK_ENCHANT, SK_COOK,
-       SK_SMELT, SK_CHOP, SK_ORE_WALL, SK_ORE_TABLE, SK_ORE_FLOOR, SK_LEVER, SK_MILL, SK_COUNT };
+       SK_SMELT, SK_CHOP, SK_ORE_WALL, SK_ORE_TABLE, SK_ORE_FLOOR, SK_LEVER, SK_FOUNTAIN, SK_MILL, SK_COUNT };
 #define SU_LOOPS 3
 /* "?" stands for the sex's folder. No enter clip: he is at it at once; no loop: it is over with the first one (a lever). */
 static const struct SitKind { const char *enter, *loop[SU_LOOPS], *exit; u8 cam; } kSit[SK_COUNT] = {
@@ -31,6 +31,7 @@ static const struct SitKind { const char *enter, *loop[SU_LOOPS], *exit; u8 cam;
     [SK_ORE_TABLE] = {"idlepickaxe_wallenter", {"idlepickaxe_table"}, "idlepickaxe_wallexit", 0},
     [SK_ORE_FLOOR] = {"idlepickaxe_floorenter", {"idlepickaxe_floor"}, "idlepickaxe_floorexit", 0},
     [SK_LEVER] = {"mt_leverfloorpull", {NULL}, NULL, 0},
+    [SK_FOUNTAIN] = {"idledrinkfromfountain", {NULL}, NULL, 0}, /* WerewolfCeremony */
     [SK_MILL] = {NULL, {"craftingmillpush"}, NULL, 1},
 };
 /* Furniture whose keyword picks another graph state than its kind does (isJarlChair, isPickaxe*, ActivatorLever, isGrainMill). The
@@ -39,6 +40,7 @@ static const struct { u32 base; u8 kind; } kSitBase[] = {
     {0x0010F636u, SK_JARL}, {0x001075FEu, SK_JARL}, {0x00107355u, SK_JARL}, {0x00107354u, SK_JARL}, {0x00107353u, SK_JARL}, {0x00107352u, SK_JARL},
     {0x00107351u, SK_JARL}, {0x000B244Bu, SK_JARL}, {0x000985C2u, SK_JARL}, {0x00103445u, SK_CART}, {0x0005E511u, SK_JARL}, {0x000613A6u, SK_ORE_FLOOR},
     {0x000613A7u, SK_ORE_TABLE}, {0x000E2BC7u, SK_ORE_WALL}, {0x00074A4Eu, SK_LEVER}, {0x00073128u, SK_LEVER}, {0x0009C6DFu, SK_MILL},
+    {0x00102010u, SK_FOUNTAIN}, {0x0001A2ADu, SK_ANVIL}, /* the converter takes both for a forge, by their names */
 };
 static const f32 kSeatUp = 34.f; /* a seat's marker lies this high above the floor he stands on (engine/actor SEAT_UP) */
 
@@ -70,6 +72,7 @@ static int sit_clip(const char *name) {
 }
 static int sit_busy(void) { return SU.state != 0; }
 static int sit_seat_kind(int k) { return k <= SK_CART; }
+static int sit_once(int k) { return k == SK_LEVER || k == SK_FOUNTAIN; } /* one move, and it is over */
 static void sit_body(OskBodyFrame *bf) { /* what the body plays this frame */
     bf->clip = SU.state >= SU_ENTER ? SU.clip : 0;
     bf->clip_t = SU.t, bf->clip_w = SU.w;
@@ -106,8 +109,12 @@ static int sit_kind(const OskNavFurn *f, u32 entry) {
     OskRecFurn fu;
     const int craft = ui_row("UFRN", f->base, &fu, sizeof fu);
     if (craft && fu.sleep) return -1;
+    if (f->base == 0x0002E8EBu) return -1; /* the headsman's block is none for wood */
     switch (f->kind) {
     case OSK_FURN_CHAIR: case OSK_FURN_BENCH:
+        /* What says FurnitureSpecial has a graph state of its own and is no chair, whatever its marker looks like: the chains and
+         * levers of a "FurntiureNoPlayerAnim" (1.1 walked him up to Helgen's chain and looked on from behind) */
+        if (osk_quest_app_sys() && osk_quest_ref_has_keyword(osk_quest_app_sys(), f->ref, 0x0006E9C7u)) return -1;
         return entry & OSK_FURN_ENTRY_FRONT ? SK_FRONT : entry & OSK_FURN_ENTRY_LEFT ? SK_LEFT : entry & OSK_FURN_ENTRY_RIGHT ? SK_RIGHT
                : f->kind == OSK_FURN_BENCH ? SK_TABLE : SK_STOOL;
     case OSK_FURN_FORGE: return SK_FORGE;
@@ -144,7 +151,7 @@ static void sit_places(const OskNavFurn *f, const OskNavMarker *mk, int kind, f3
     const int c = sit_clip(kSit[kind].enter);
     memcpy(from, seat, 12);
     *from_h = *seat_h;
-    if (!c || kind == SK_LEVER) return;
+    if (!c || sit_once(kind)) return;
     f32 d[3], yaw, at[3], h;
     osk_body_clip_root(c, 1e9f, d, &yaw);
     *from_h = *seat_h + yaw;
@@ -193,7 +200,7 @@ static int sit_use(u32 ref, u32 base) {
         if (taken) osk_app_message(ui_text("sObjectInUse", "Someone else is using this."));
         return taken;
     }
-    if (!sit_seat_kind(SU.kind) && SU.kind != SK_LEVER && CB.pc.in_combat) {
+    if (!sit_seat_kind(SU.kind) && !sit_once(SU.kind) && CB.pc.in_combat) {
         osk_app_message("You cannot use this while in combat.");
         return 1;
     }
@@ -352,7 +359,7 @@ static int sit_frame(const OskInput *in, f32 dt) {
         osk_body_clip_events(SU.clip, t0, fminf(SU.t, len), sit_event, NULL);
         sit_at(SU.clip, SU.t < len ? SU.t : 1e9f, SU.from, SU.from_h, p, &h);
         p[2] = SU.from[2] + (SU.seat[2] - SU.from[2]) * fminf(1.f, SU.t / len);
-        if (SU.kind == SK_LEVER) { /* the pull is all there is */
+        if (sit_once(SU.kind)) { /* the pull is all there is */
             memcpy(p, SU.seat, 12), h = SU.seat_h;
             if (SU.t > len - 0.25f) SU.w = fmaxf(0.f, (len - SU.t) * 4.f);
             if (SU.t >= len) { sit_place(p, h); sit_done(); return 1; }

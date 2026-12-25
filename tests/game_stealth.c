@@ -132,6 +132,7 @@ static void knowing(void) {
     osk_detection_set(&t, a, 10.f, 1), osk_detection_set(&t, b, 10.f, 1);
     CHECK(a->next_s >= 1.f && a->next_s <= 2.f);
     CHECK(osk_detected_knows(a) && !osk_detected_knows(b));
+    CHECK(!osk_detected_foe_knows(a)); /* no enemy (yet): that is not enough to attack him */
     CHECK_NEAR(osk_detection_eye(&t), 1.f, 0);
     osk_detection_set(&t, a, -5.f, 1);
     f32 s = 0.f, last = 0.f;
@@ -152,7 +153,7 @@ static void knowing(void) {
     CHECK_NEAR(b->points, 50.f, 1.f);
     /* at once past 70 crouched, past 25 upright */
     osk_detection_set(&t, b, 70.f, 1); CHECK(!osk_detected_knows(b));
-    osk_detection_set(&t, b, 26.f, 0); CHECK(osk_detected_knows(b));
+    osk_detection_set(&t, b, 26.f, 0); CHECK(osk_detected_knows(b) && osk_detected_foe_knows(b));
     b->points = 50.f, osk_detection_set(&t, b, 71.f, 1); CHECK(osk_detected_knows(b));
     /* full: no entry, nothing breaks */
     osk_detection_init(&t), osk_detection_begin(&t);

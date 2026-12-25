@@ -2142,3 +2142,19 @@ threads were waiting, so no script of the game ran any more. 1.0 has this too.
 - **`osk_quest_app_forget`**: the tables kept over a New Game (`g_keep`) are known by the address of their pak entry, so they must go
   before the paks do. Started twice in one process, another table's entry could stand at the same address: test_app_interact's rare
   crash on Windows ("scripts.osk is damaged (bindings: header)"). The game itself shuts down once, so players never met it.
+
+## 1.1.1 (hotfix)
+- **Who starts a fight** (`osk_quest_game_fights`, `quest_ai.c` `engage_check`): the quest module's own rule for the headless tests
+  ("hostile and near: fights") also ran in the game, beside the stealth rules, so whole camps ran at the player through walls. In the game
+  only app.c starts fights now: noticed (`app_foe_detects_player`), too near, hit, or sent by a script. Saves of 1.1 and before carry such
+  fights; `osk_q_ai_after_load` drops them once (ext chunk `FGTS` marks saves written since).
+- **Somebody who has just become an enemy** has to notice the player first (`osk_detected_foe_knows`); without an entry in the detection
+  table he has not noticed him.
+- **Traces**: the fight line in the log ends with its reason; `OSK_DETECT_TRACE=1` prints the meters, `OSK_BODY_TRACE=1` the player's blows.
+- **The sword beside a spell** (`OskBodyBlow.casting`): the overhead chop (`mlh_1hm_attackforward`) belongs to a blow begun while the
+  left hand casts, not to one with a spell in hand.
+- **Furniture that is none** (`sit_kind`): what has the keyword FurnitureSpecial is no chair, whatever its marker looks like: chains and
+  levers with "FurntiureNoPlayerAnim" are worked in first person. The converter guesses kinds by name (`classify`), and took the anvil and the
+  Underforge's fountain for forges; the game puts both right by itself (`kSitBase`, `kFurnBase`), so nobody has to convert again. Nobody idles at
+  chains, webs, altars and the headsman's block (`kFurnNotIdle`).
+- Not in: 431 first-person clips and 817 of creatures that Skyrim has and the converter leaves out (turning and moving above all).

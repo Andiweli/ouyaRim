@@ -191,6 +191,7 @@ void osk_detection_heard(OskDetection *t, OskDetected *d) {
     if (d && d->foe) d->points = fminf(d->points, t->gmst.event_points), d->wait_s = t->gmst.event_wait;
 }
 int osk_detected_knows(const OskDetected *d) { return d && d->score > 0.f && (!d->foe || d->points <= 0.f); }
+int osk_detected_foe_knows(const OskDetected *d) { return d && d->foe && osk_detected_knows(d); }
 f32 osk_detection_eye(const OskDetection *t) { /* 0x739db0 */
     f32 eye = 0.f;
     for (u32 i = 0; i < OSK_DETECT_MAX; i++) {

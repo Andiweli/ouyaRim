@@ -207,7 +207,16 @@ static const struct { u32 base; u8 use; } kFurnBase[] = {
     {0x00108D3Cu, FU_CROSS}, {0x000C4827u, FU_LEDGE}, {0x000BFB04u, FU_SOLDIER}, {0x000F9AFFu, FU_SOLDIER}, {0x00105291u, FU_PEEK},
     {0x00105299u, FU_PEEK}, {0x00074EC6u, FU_STOOL}, {0x000D8738u, FU_WOUND1}, {0x000D873Du, FU_WOUND2}, {0x00107EFAu, FU_WOUND2},
     {0x000D873Eu, FU_WOUND3}, {0x000EA33Bu, FU_WRITE},
+    {0x0001A2ADu, FU_ANVIL}, /* the converter takes the anvil for a forge: its keywords name the forge's recipes */
 };
+/* Marked high up like a seat, or named like a workbench, and neither: pull chains, webs, the altar of Molag Bal, Boethiah's
+ * pillar, Dragonsreach's trap, a bare shelf, the Underforge's fountain, the headsman's block. Nobody idles there by himself. */
+static const u32 kFurnNotIdle[] = {0x00109A7Du, 0x00045D99u, 0x000EC970u, 0x00083040u, 0x0001A315u, 0x000D7AFAu, 0x00102010u, 0x0002E8EBu};
+static int furn_not_idle(u32 base) {
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(kFurnNotIdle); i++)
+        if (kFurnNotIdle[i] == base) return 1;
+    return 0;
+}
 static int furn_own_use(u32 base) {
     for (u32 i = 0; i < OSK_ARRAY_COUNT(kFurnBase); i++)
         if (kFurnBase[i].base == base) return kFurnBase[i].use;
@@ -3649,7 +3658,7 @@ static int furn_pick(Actor *a, const f32 around[3], f32 radius, u32 mask, u32 on
             const int own = furn_own_use(fv[i].furn->base);
             if (reserve_find(fv[i].furn->ref, (u8)m) >= 0 || (own < 0 && !furn_seat(fv[i].furn, mk))) continue;
             /* not by himself: what the game keeps from idle people; to sit or eat only a seat */
-            if (!only && (fv[i].furn->flags & OSK_FURNF_NO_SANDBOX || (own >= 0 && !furn_sits(own) && !(mask & 1u << OSK_FURN_OTHER)))) continue;
+            if (!only && (fv[i].furn->flags & OSK_FURNF_NO_SANDBOX || furn_not_idle(fv[i].furn->base) || (own >= 0 && !furn_sits(own) && !(mask & 1u << OSK_FURN_OTHER)))) continue;
             int side;
             int use = furn_use_for(fv[i].furn, mk, &side);
             if (use < 0 || !furn_use_ready(&G.sets[a->set], use)) continue; /* A1: loads the use's clips on first use */
@@ -10944,6 +10953,7 @@ static void fill_loaded_actor_state(const Actor *a, u32 ref, OskActorState *o) {
     o->moving = a->walk_w > 0.3f;
     o->sneaking = a->sneak_w > 0.5f, o->swimming = a->swimming;
     o->dragon = (G.sets[a->set].set_flags & OSK_ASET_DRAGON) ? (u8)(a->dstate ? a->dstate : 255) : 0;
+    o->flies = o->dragon && ((a->q_dir == 1 && a->q_fly && !a->perched) || (a->dstate >= DS_PATROL && a->dstate < DS_GROUND) || a->dstate == DS_PERCH_FLY);
 }
 
 int osk_actors_get_loaded(u32 ref, OskActorState *o) {
@@ -11015,28 +11025,8 @@ u32 osk_actors_ragdoll_balls(OskActorRagBall *out, u32 cap) {
 u32 osk_actors_list(OskActorState *out, u32 cap) {
     u32 n = 0;
     if (!G.ok) return 0;
-    for (u32 i = 0; i < G.cfg.max_actors && n < cap; i++) {
-        if (!G.actor_refs[i] || is_beast(&G.actors[i])) continue;
-        const Actor *a = &G.actors[i];
-        OskActorState *o = &out[n++];
-        memset(o, 0, sizeof *o);
-        o->ref_id = a->ref_id;
-        o->npc_id = a->npc_id;
-        memcpy(o->pos, a->pos, sizeof o->pos);
-        o->heading = a->heading;
-        o->scale = a->scale;
-        if (a->model_valid) actor_capsule(a, &o->cap_radius, &o->cap_height);
-        actor_body(a, o);
-        o->world = G.loc.world;
-        o->cell = G.loc.cell;
-        o->loaded = 1;
-        o->dead = a->combat_dead || ref_dead(a->ref_id);
-        o->combat = a->combat;
-        o->talking = a->talking;
-        o->moving = a->walk_w > 0.3f;
-        o->sneaking = a->sneak_w > 0.5f, o->swimming = a->swimming;
-        o->dragon = (G.sets[a->set].set_flags & OSK_ASET_DRAGON) ? (u8)(a->dstate ? a->dstate : 255) : 0;
-    }
+    for (u32 i = 0; i < G.cfg.max_actors && n < cap; i++)
+        if (G.actor_refs[i] && !is_beast(&G.actors[i])) fill_loaded_actor_state(&G.actors[i], G.actors[i].ref_id, &out[n++]);
     return n;
 }
 

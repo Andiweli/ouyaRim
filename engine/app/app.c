@@ -3321,6 +3321,7 @@ static void app_detect_restart(void) {
     memset(&DT, 0, sizeof DT);
 }
 static int app_detects_player(u32 ref);
+static int app_foe_detects_player(u32 ref);
 static int app_notices(const OskCombatant *c, u32 who);
 static void app_detect_event(const f32 pos[3], f32 level);
 static void app_detect_spell(u32 spell);
@@ -7998,7 +7999,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
         }
         const f32 eng = c->aggro ? (f32)c->aggro : sight;
         const int fights = (c->flags & OSK_CBT_F_IN_COMBAT) != 0, dragon = CB.cap_dragon[i];
-        const int notices = !s_undetected && app_detects_player(c->ref_id);
+        const int notices = app_foe_detects_player(c->ref_id);
         const int able = alive && (c->flags & OSK_CBT_F_HOSTILE) && !CB.pc.dead && !free_cam && !s_combat_ai_disabled;
         const int sent = osk_quest_combat_target(osk_quest_app_sys(), c->ref_id) == 0x14u; /* (a script sent it) */
         int threat = OSK_THREAT_NONE;
@@ -8033,8 +8034,9 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
             engaged_count++;
             if (!(c->flags & OSK_CBT_F_IN_COMBAT)) {
                 quest_on_combat(c->ref_id, 1); /* OnCombatStateChanged(player, 1) */
-                OSK_LOGI("combat: %08x reach %.0f radius %.0f dist %.0f dmg %.1f hp %.0f", (unsigned)c->ref_id, (double)c->reach,
-                         (double)CB.caps[i].radius, (double)d, (double)c->attack.weapon_damage, (double)c->av.cur[0]);
+                OSK_LOGI("combat: %08x reach %.0f radius %.0f dist %.0f dmg %.1f hp %.0f: %s", (unsigned)c->ref_id, (double)c->reach,
+                         (double)CB.caps[i].radius, (double)d, (double)c->attack.weapon_damage, (double)c->av.cur[0],
+                         notices ? "it has noticed him" : threat == OSK_THREAT_ATTACKS ? "he came too near" : "it was sent");
             }
             c->flags |= OSK_CBT_F_IN_COMBAT;
             CB.pc.combat_t = 0.f;

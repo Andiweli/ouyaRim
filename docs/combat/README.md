@@ -228,7 +228,9 @@ archers' arrows are real too: up to 4 degrees off (fBowNPCSpreadAngle), and hurt
 Test aid: `autocombat.txt` = `X Y heading view weapon`; view 2 stands and strikes (or shoots), weapon is a WEAP form.
 
 **The other hand**: with a staff, spell or nothing in the right hand, a blade in the left one strikes with the left arm
-(DW1HM1HM_AttackRight, the left hand's swing); a blade in the right hand beside a spell or staff has MLh_1HM's swing.
+(DW1HM1HM_AttackRight, the left hand's swing). A blade (or fist) in the right hand swings left and right in turn whatever
+the left one holds: a spell, a staff, a shield, a torch. Only when the blow begins while the left hand is casting
+(`bWantCastLeft` in 1hm_behavior) is it MLh_1HM_AttackForward, straight down.
 
 ## Sounds of fights and feet
 
