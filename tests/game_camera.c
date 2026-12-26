@@ -175,8 +175,44 @@ static void test_shake(void) {
     CHECK(view_turn(&v, &still) == 0);
 }
 
+/* The first-person clips' head: the view turns with it, the aim does not; third person knows nothing of it. */
+static void test_head(void) {
+    OskGameSettings s;
+    osk_game_settings_defaults(&s);
+    for (int i = 0; i < 3; i++) {
+        OskCamera c;
+        osk_camera_init(&c, &s, 0.7f);
+        c.mode = OSK_CAMERA_FIRST, c.pitch = i == 1 ? 0.6f : i == 2 ? -0.9f : 0.f;
+        c.pos[0] = 10.f, c.pos[1] = 20.f, c.pos[2] = 130.f;
+        f32 f[3], r[3], u[3], aim[3];
+        osk_camera_basis(&c, f, r, u);
+        /* 0.3 to the left, then 0.2 on its side, as a two-handed blow has it */
+        const f32 a = 0.3f, b = 0.2f, ca = cosf(a), sa = sinf(a), cb = cosf(b), sb = sinf(b);
+        const f32 rot[9] = {ca * cb, -sa, ca * sb, sa * cb, ca, sa * sb, -sb, 0.f, cb}, off[3] = {1.f, 5.f, -2.f};
+        osk_camera_set_head(&c, rot, off);
+        OskFrameView v;
+        memset(&v, 0, sizeof v);
+        osk_camera_frame_view(&c, &v);
+        for (int k = 0; k < 3; k++) {
+            CHECK_NEAR(v.view[k], r[k] * rot[0] + f[k] * rot[3] + u[k] * rot[6], 1e-4);
+            CHECK_NEAR(v.view[4 + k], r[k] * rot[2] + f[k] * rot[5] + u[k] * rot[8], 1e-4);
+            CHECK_NEAR(-v.view[8 + k], r[k] * rot[1] + f[k] * rot[4] + u[k] * rot[7], 1e-4);
+            CHECK_NEAR(v.cam_pos[k], c.pos[k] + r[k] * off[0] + f[k] * off[1] + u[k] * off[2], 1e-3);
+        }
+        osk_camera_basis(&c, aim, NULL, NULL);
+        for (int k = 0; k < 3; k++) CHECK(aim[k] == f[k]);
+        osk_camera_set_head(&c, NULL, NULL);
+        osk_camera_frame_view(&c, &v);
+        for (int k = 0; k < 3; k++) CHECK_NEAR(-v.view[8 + k], f[k], 1e-6);
+        c.mode = OSK_CAMERA_THIRD;
+        osk_camera_set_head(&c, rot, off);
+        CHECK(c.head_look[1] == 0.f && c.head_pos[1] == 0.f);
+    }
+}
+
 int main(void) {
     test_view_button();
+    test_head();
     test_shake();
     OskGameSettings s;
     osk_game_settings_defaults(&s);

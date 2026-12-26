@@ -38,7 +38,7 @@ namespace {
 
 enum : u32 {
     QUEST = 0x1100, HADVAR = 0x1110, RALOF, REF_HADVAR = 0x1120, REF_RALOF, STAT_M = 0x1130, MARK_OLD, MARK_LEAD, MARK_BEAR,
-    PK_OLD = 0x1140, PK_LEAD, PK_SNEAK, PK_UP, SC_OLD = 0x1150, SC_BEAR, D_BEAR = 0x1160, I_BEAR,
+    PK_OLD = 0x1140, PK_LEAD, PK_SNEAK, PK_UP, SC_OLD = 0x1150, SC_BEAR, SC_NEXT, SC_IDLE, D_BEAR = 0x1160, I_BEAR,
     LEVER = 0x1170, BRIDGE, HALL, REF_LEVER = 0x1180, REF_BRIDGE, REF_OTHER_BRIDGE, REF_HALL, KEEP = 0x800
 };
 
@@ -120,14 +120,23 @@ Bytes plugin() {
     auto both = [](u32 idx, u32 from, u32 to, u32 pkg) {
         return cat({act(OSK_SCEN_ACT_PACKAGE, 0, idx, from, to, sub("PNAM", pod(pkg))), act(OSK_SCEN_ACT_PACKAGE, 1, idx + 1, from, to, sub("PNAM", pod(pkg)))});
     };
-    const Bytes cast = cat({sub("ALID", pod((u32)0)), sub("LNAM", pod((u32)0)), sub("ALID", pod((u32)1)), sub("LNAM", pod((u32)0))});
+    auto cast_as = [](u32 flags, u32 upset = 0) {
+        return cat({sub("ALID", pod((u32)0)), sub("LNAM", pod(flags)), sub("DNAM", pod(upset)), sub("ALID", pod((u32)1)), sub("LNAM", pod(flags)), sub("DNAM", pod(upset))});
+    };
+    const Bytes cast = cast_as(0), either = cast_as(2); // 2: it can do without them
     // waits for a stage that was passed by
     const Bytes old = record("SCEN", 0, SC_OLD, cat({sub("EDID", zs("OldScene")), sub("FNAM", pod((u32)0)), phase("P0", {}, ctda(OSK_COND_EQ, 900)), cast,
                                                      both(1, 0, 0, PK_OLD), sub("PNAM", pod((u32)QUEST))}));
+    // the same two: a scene that wants them, and one that lets them go
+    const Bytes next = record("SCEN", 0, SC_NEXT, cat({sub("EDID", zs("NextScene")), sub("FNAM", pod((u32)0)), phase("P0", {}, ctda(OSK_COND_EQ, 900)), cast,
+                                                       both(1, 0, 0, PK_LEAD), sub("PNAM", pod((u32)QUEST))}));
+    const Bytes idle = record("SCEN", 0, SC_IDLE, cat({sub("EDID", zs("IdleScene")), sub("FNAM", pod((u32)0x10)), phase("P0", {}, ctda(OSK_COND_EQ, 900)), cast_as(0, 26), // ends with a death or a fight, waits for a talk
+                                                       
+                                                       both(1, 0, 0, PK_UP), sub("PNAM", pod((u32)QUEST))}));
     // phase 1 is skipped once the player went ahead (stage 30); the walk of 0..1 is over then
     const Bytes bear = record("SCEN", 0, SC_BEAR, cat({sub("EDID", zs("BearScene")), sub("FNAM", pod((u32)0)), phase("P0", {}, ctda(OSK_COND_EQ, 20)),
                                                        phase("P1", ctda(OSK_COND_NE, 30), ctda(OSK_COND_EQ, 30)), phase("P2", {}, ctda(OSK_COND_EQ, 40)),
-                                                       phase("P3", {}, ctda(OSK_COND_EQ, 50)), cast, both(1, 0, 1, PK_LEAD), both(3, 2, 2, PK_SNEAK), both(5, 3, 3, PK_UP),
+                                                       phase("P3", {}, ctda(OSK_COND_EQ, 50)), either, both(1, 0, 1, PK_LEAD), both(3, 2, 2, PK_SNEAK), both(5, 3, 3, PK_UP),
                                                        act(OSK_SCEN_ACT_DIALOGUE, 0, 7, 2, 2, cat({sub("DATA", pod((u32)D_BEAR)), sub("DMIN", pod(1.f)), sub("DMAX", pod(2.f))})),
                                                        act(OSK_SCEN_ACT_DIALOGUE, 1, 8, 2, 2, cat({sub("DATA", pod((u32)D_BEAR)), sub("DMIN", pod(1.f)), sub("DMAX", pod(2.f))})),
                                                        sub("PNAM", pod((u32)QUEST))}));
@@ -154,7 +163,7 @@ Bytes plugin() {
                 group(label_tag("NPC_"), 0, cat({npc(HADVAR, "Hadvar"), npc(RALOF, "Ralof")})), group(label_tag("QUST"), 0, quest),
                 group(label_tag("PACK"), 0, cat({travel(PK_OLD, "Old", 0, MARK_OLD), travel(PK_LEAD, "Lead", 0, MARK_LEAD), travel(PK_SNEAK, "Sneak", 0x20000u, MARK_BEAR),
                                                  travel(PK_UP, "Up", 0, MARK_LEAD)})),
-                group(label_tag("DIAL"), 0, dial), group(label_tag("SCEN"), 0, cat({old, bear})),
+                group(label_tag("DIAL"), 0, dial), group(label_tag("SCEN"), 0, cat({old, bear, next, idle})),
                 group(label_tag("CELL"), 0, group(0, esm::GRP_INTERIOR_BLOCK, group(0, esm::GRP_INTERIOR_SUBBLOCK, keep)))});
 }
 
@@ -255,7 +264,7 @@ void test_bear(Game &g) {
     CHECK(osk_quest_scene_start(g.qs, SC_OLD) == 1);
     g.run(30);
     CHECK(all(PK_OLD));
-    // the old scene waits for ever; the new one has them all the same
+    // the old scene waits for ever; the new one (it could do without them) has them all the same
     CHECK(osk_quest_scene_start(g.qs, SC_BEAR) == 1);
     g.run(30);
     CHECK(osk_quest_scene_playing(g.qs, SC_OLD) && all(PK_LEAD));
@@ -277,6 +286,66 @@ void test_bear(Game &g) {
     g.run(30);
     CHECK(!osk_quest_scene_playing(g.qs, SC_BEAR) && all(PK_OLD));
     osk_quest_scene_stop(g.qs, SC_OLD);
+}
+
+// nobody is taken out of a running scene by another one's Start
+void test_taken(Game &g) {
+    const u32 who = REF_HADVAR;
+    auto pkg = [&] { return osk_quest_ai_current_package(g.qs, who); };
+    CHECK(osk_quest_scene_start(g.qs, SC_OLD) == 1);
+    g.run(30);
+    for (int i = 0; i < 3; i++) { // (a trigger's script that starts it again and again)
+        CHECK(osk_quest_scene_start(g.qs, SC_NEXT) == 1);
+        g.run(30);
+        CHECK(osk_quest_scene_playing(g.qs, SC_NEXT) && osk_quest_scene_playing(g.qs, SC_OLD) && pkg() == PK_OLD);
+    }
+    osk_quest_scene_stop(g.qs, SC_OLD); // they are free: it begins by itself
+    g.run(30);
+    CHECK(!osk_quest_scene_playing(g.qs, SC_OLD) && osk_quest_scene_playing(g.qs, SC_NEXT) && pkg() == PK_LEAD);
+    // started and stopped again before its turn
+    CHECK(osk_quest_scene_start(g.qs, SC_OLD) == 1);
+    osk_quest_scene_stop(g.qs, SC_OLD);
+    CHECK(!osk_quest_scene_playing(g.qs, SC_OLD) && osk_quest_scene_playing(g.qs, SC_NEXT));
+    // Scene.ForceStart ends what they are in, also for one that waited already
+    CHECK(osk_quest_scene_start(g.qs, SC_OLD) == 1 && osk_quest_scene_force_start(g.qs, SC_OLD) == 1);
+    g.run(30);
+    CHECK(!osk_quest_scene_playing(g.qs, SC_NEXT) && osk_quest_scene_playing(g.qs, SC_OLD) && pkg() == PK_OLD);
+    osk_quest_scene_stop(g.qs, SC_OLD);
+    // an "Interruptible" one ends for the next
+    CHECK(osk_quest_scene_start(g.qs, SC_IDLE) == 1);
+    g.run(30);
+    CHECK(pkg() == PK_UP && osk_quest_scene_start(g.qs, SC_NEXT) == 1);
+    g.run(30);
+    CHECK(!osk_quest_scene_playing(g.qs, SC_IDLE) && pkg() == PK_LEAD);
+    osk_quest_scene_stop(g.qs, SC_NEXT);
+    // what its actors are up to: a fight ends this one, a talk with the player holds it, a death ends it
+    CHECK(osk_quest_scene_start(g.qs, SC_IDLE) == 1);
+    osk_quest_actor_combat_state(g.qs, who, REF_RALOF, 1);
+    g.run(2);
+    CHECK(!osk_quest_scene_playing(g.qs, SC_IDLE));
+    osk_quest_actor_combat_state(g.qs, who, 0, 0);
+    CHECK(osk_quest_scene_start(g.qs, SC_NEXT) == 1); // (this one does not mind)
+    osk_quest_actor_combat_state(g.qs, who, REF_RALOF, 1);
+    g.run(2);
+    CHECK(osk_quest_scene_playing(g.qs, SC_NEXT));
+    osk_quest_actor_combat_state(g.qs, who, 0, 0);
+    osk_quest_scene_stop(g.qs, SC_NEXT);
+    // a scene is over with its quest, the waiting one too
+    CHECK(osk_quest_scene_start(g.qs, SC_NEXT) == 1);
+    CHECK(osk_quest_scene_start(g.qs, SC_OLD) == 1);
+    osk_quest_stop(g.qs, QUEST);
+    g.run(2);
+    CHECK(!osk_quest_scene_playing(g.qs, SC_OLD) && !osk_quest_scene_playing(g.qs, SC_NEXT));
+    CHECK(osk_quest_start(g.qs, QUEST));
+    g.run(2);
+    CHECK(osk_quest_scene_start(g.qs, SC_IDLE) == 1);
+    osk_quest_set_talking(g.qs, who);
+    osk_quest_set_stage(g.qs, QUEST, 900);
+    g.run(30);
+    CHECK(osk_quest_scene_playing(g.qs, SC_IDLE));
+    osk_quest_set_talking(g.qs, 0);
+    g.run(2);
+    CHECK(!osk_quest_scene_playing(g.qs, SC_IDLE));
 }
 
 void test_lever(Game &g) {
@@ -322,6 +391,7 @@ int main() {
     test_bear(*g);
     test_lever(*g);
     test_hallway(*g);
+    test_taken(*g);
     OskScriptStats st;
     osk_script_stats(g->vm, &st);
     CHECK(st.errors == 0);

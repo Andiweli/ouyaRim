@@ -1,0 +1,3 @@
+/* What a metal mirrors, a piece that stands still: no shadow of the sun. */
+#define OSK_NO_SHADOW 1
+#include "inc_shine_vert.cg"

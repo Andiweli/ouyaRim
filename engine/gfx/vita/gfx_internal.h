@@ -30,7 +30,8 @@
 #define GFX_MAX_TEXTURES 8192
 #define GFX_MAX_PENDING 256
 #define GFX_FRAME_TEXUNIT_FIRST 6u /* fragment units >= this are frame-bound (TEXUNIT6 uShadowMap), not material samplers */
-#define GFX_MAX_PROGRAMS 2048  /* E5 debug variants, T-ALPHA/T-NEON/T-NEON2/nosh/inst/skin twins (11-bit sort_prog = 0..2047) */
+#define GFX_MAX_PROGRAMS 2560  /* ~2050 are made at the start (twins and debug variants included), the rest as they are
+                                * first drawn. The sort key holds 11 bits: programs 2048 apart only share a bucket */
 #define GFX_POOL_NODES 16384
 #define GFX_DEFER_CAP 8192
 #define GFX_CPU_ARENA_BYTES (4u << 20) /* cached CPU memory for per-submesh draw records */
@@ -228,6 +229,9 @@ static inline int gfx_program_cut_q(int idx, int lazy) {
     return gfx_twin_lookup_q(g_gfx_twin_cut, idx, lazy, gfx_program_cut);
 }
 int gfx_program_dither(int idx);
+int gfx_program_at_depth(int idx); /* the depth of a program's own triangles where its alpha test lets them be, -1 = none */
+int gfx_program_holes(int idx);    /* the same where an effect shader's holes let them be (holes_depth_f) */
+int gfx_program_veil(int idx, int *depth, int *colour);
 static inline int gfx_program_dither_q(int idx, int lazy) {
     return gfx_twin_lookup_q(g_gfx_twin_dither, idx, lazy, gfx_program_dither);
 }
@@ -328,6 +332,7 @@ void gfx_dbg_begin_frame(void);
 
 /* Returns program index or -1. Shaders are looked up by blob name ("<vname>" / "<fname>"). */
 int gfx_program_get(const char *vname, const char *fname, int layout, int blend);
+int gfx_program_lit(const char *vname, const char *fname, int layout, int blend);
 /* Program/texture/draw counters that OskRenderStats has no field for (logged + HUD). */
 typedef struct GfxExtraStats {
     u32 skipped_fx;          /* submeshes never drawn: refraction-only / emitter / editor shapes (heuristic) */
@@ -372,12 +377,14 @@ typedef struct GfxExtraStats {
     f32 gov_budget_ms;
     u32 shadow_draws, shadow_tris, shadow_us;
     u32 fp_draws, decal_draws, precip_draws; /* 1st-person isolation switches, dynamic decal draws, rain/snow draws */
+    u32 membrane_draws;
+    u32 shine_draws;
 } GfxExtraStats;
 extern GfxExtraStats g_gfx_extra, g_gfx_extra_building, g_gfx_extra_pub;
 /* T-RT: copies the finished frame's stats and front buffer for game-thread readers (osk_gfx_stats, osk_gfx_extra_stats,
  * osk_gfx_scene_luma). end_frame publishes at once off the render thread; on it, the next osk_gfx_rt_sync does. */
 void gfx_publish_frame(void);
-void gfx_luma_note(const f32 grade[3][4]); /* the grade of the world view this frame draws (osk_gfx_scene_luma) */
+void gfx_luma_note(const OskFrameView *view); /* the world view this frame draws (osk_gfx_scene_luma) */
 /* gfx_rt.c: end_frame's publish request (on the render thread: deferred to the game thread's osk_gfx_rt_sync) */
 void gfx_rt_frame_done(void);
 int gfx_flip_late_take(void);
@@ -419,6 +426,8 @@ typedef struct GfxSubDraw {
     s16 program_pal;         /* T-CHARS2: or the eye env-map variant (xtex EYE), used while layer[3] holds the cube;
                                 greyscale-to-palette effect variant (OSK_MAT_PALETTE_COLOR), used while layer[0]
                                 holds the palette texture (OskMaterialTextures.env); -1 = none */
+    s16 program_sum;         /* the same, lighter, for an additive one that never gets far above 1, while the grade allows
+                                it (GfxState.sum_ok); 0 = none */
     u16 mat_slot;            /* shared material block id (gfx_matblock_*), GFX_MAT_SLOT_NONE = private block */
     u8 xtex;                 /* GFX_XTEX_*: extra texture layers of actor materials (fills padding, size unchanged):
                                 FACEGEN (T-CHARS): layer[0] = facetint (OskMaterialTextures.glow), layer[1] = detail map
@@ -441,19 +450,18 @@ typedef struct GfxSubDraw {
     u8 nm_tilt;              /* 1 = the normal map leans on average (mat_ub EXTRA1.xy): the far twin keeps that lean */
     u8 eff_lit;              /* effect (or particle) with SLSF2 Effect_Lighting and a lighting influence: lit by its light set
                                 through the _pl_v twin of its program (gfx_program_plv, osk_effect_light) */
+    u8 at_two;               /* armour and weapons with holes: program_solid is their normal-mapped program; on a body they draw in two
+                                steps, the holes first (gfx_program_at_depth), then that at the depth left */
+    u8 shine;                /* GFX_SHINE_*: mirrors its surroundings (osk_material_shines): layer[2] = its mask, layer[3] = the cube */
+    u8 sheer;                /* GFX_SHEER_*: blended by its material's alpha, which can be 0: nothing to draw then (gfx_sub_unseen) */
 } GfxSubDraw;
+enum { GFX_SHEER_GONE = 1 /* always 0 */, GFX_SHEER_ANIM = 2 /* as its tracks say */ };
+int gfx_sub_unseen(const GfxSubDraw *d);
+enum { GFX_SHINE = 1, GFX_SHINE_MASK = 2, GFX_SHINE_CLEAR = 4 };
 
 #define GFX_MAT_SLOT_NONE 0xFFFFu
 enum { GFX_XTEX_NONE = 0, GFX_XTEX_FACEGEN = 1, GFX_XTEX_SKIN = 2, GFX_XTEX_EYE = 3, GFX_XTEX_GLOW = 4 /* T-INTROVIS: layer[0] = glow map */,
        GFX_XTEX_WATER = 5 /* diffuse = normal map */ };
-
-/* Program for a submesh this frame: palette variant once its palette texture is bound, else the point-light
- * variant when a frame point light reaches the draw (gfx_submit.c draw_point_lit, T-E6), else the base program. */
-static inline int gfx_sub_program(const GfxSubDraw *d, int pl_active) {
-    /* texture-gated variant: palette effect (layer[0] = palette) or T-CHARS2 eye (layer[3] = eye cube map) */
-    if (d->program_pal >= 0 && d->layer[d->xtex == GFX_XTEX_EYE ? 3 : 0]) return d->program_pal;
-    return (pl_active && d->program_pl >= 0) ? d->program_pl : d->program;
-}
 
 typedef struct GfxMeshObj {
     GfxMem mem;              /* payload (header + tables + vertices + indices) */
@@ -565,7 +573,7 @@ int gfx_sky_init(void);
 /* Returns the dome mesh and the program to draw it with this frame (cloud variant when textures are set). */
 OskGpuMesh gfx_sky_mesh(int *program);
 /* Localized additive sun disc + glow quad (after the plain sky dome, before stars/clouds). */
-u32 gfx_sky_sun_draw(const OskFrameView *view, const GfxSubDraw **out, const f32 **world);
+u32 gfx_sky_glare_draw(const OskFrameView *view, f32 grade_alpha, const GfxSubDraw **out, const f32 **world);
 /* T-SKY: this frame's cloud-layer draws (after the dome, in order); 0 without the OSKY payload. */
 u32 gfx_sky_cloud_draws(const OskFrameView *view, const GfxSubDraw **out);
 /* This frame's stars and moons (after the dome, before the clouds): 3x4 world i * 12 goes with draw i. */
@@ -573,11 +581,14 @@ u32 gfx_sky_cloud_draws(const OskFrameView *view, const GfxSubDraw **out);
 u32 gfx_sky_static_draws(const OskSkyStaticDraw **out);
 u32 gfx_sky_night_draws(const OskFrameView *view, f32 grade_alpha, const GfxSubDraw **out, const f32 **worlds);
 
-/* gfx_weather.c: grass wind row (OSK_F_GRASS_WIND) of the frame block, and this frame's precipitation draw (0 = none). */
+/* gfx_weather.c: grass wind row (OSK_F_GRASS_WIND) of the frame block, and this frame's precipitation draws (their count). */
 void gfx_weather_grass_wind(f32 out[4], f32 time_seconds);
 u32 gfx_weather_precip_draw(const OskFrameView *view, const GfxSubDraw **out);
-/* gfx_decal.c: this frame's decal draws (camera-relative, no world matrix); count returned. */
-u32 gfx_decal_draws(const OskFrameView *view, const GfxSubDraw **out);
+/* gfx_decal.c: this frame's decal draws (camera-relative, no world matrix) and the light set of each; count returned. */
+#define GFX_DECAL_RANGE 4096.0f /* its vertices are s16 over +- this, from the camera */
+u32 gfx_decal_draws(const OskFrameView *view, const GfxSubDraw **out, const u8 **sets);
+u32 gfx_decal_lights(const f32 at[3], f32 r, u8 *set); /* gfx_submit.c: 1 = lamps reach it: their set (0 the frame's own) */
+u32 gfx_decal_prewarm(void); /* its programs, so that none is made at the first mark */
 void gfx_decal_init(void); /* osk_gfx_init: the decal quads' static index buffer in GPU memory */
 /* gfx_gxm.c: main-scene viewport with depth range [0, zscale] (1 = normal, 0.1 = 1st-person isolation). */
 void gfx_viewport_depth(f32 zscale);
@@ -616,12 +627,6 @@ typedef struct GfxState {
     int frame_open;      /* osk_gfx_begin_frame .. osk_gfx_end_frame of g_gfx.frame (its pre-scenes included) */
     int in_localmap;     /* gfx_localmap_render's osk_gfx_submit calls: no main-scene governor / decal / flip state */
     int shadow_wait;     /* this frame's shadow blur set a fragment dependency: the main scene's vertex work waits on it */
-    /* published at the T-RT sync point (gfx_publish_frame): what the game thread reads while the next frame renders */
-    u32 pub_front, pub_w, pub_h, pub_stride;
-    u32 pub_frame;       /* frame whose picture is in pub_front (its GPU fence: notify[pub_frame % GFX_NOTIFY_SLOTS]) */
-    /* the picture published before it (finished by now, as a rule): its buffer is not drawn into again for two frames */
-    u32 pub_prev_front, pub_prev_w, pub_prev_h, pub_prev_stride, pub_prev_frame;
-
     /* frame ring */
     GfxMem ring_mem;
     u32 ring_seg_size, ring_used;
@@ -650,6 +655,8 @@ typedef struct GfxState {
     u32 split_measure_frame;            /* T-D1: frame whose DRAW_SPLIT draws count shared vertices (0 = none) */
     u32 split_unique_verts, split_extra_verts; /* T-D1: result of that frame (persistent) */
     f32 fade;            /* osk_gfx_fade: black overlay alpha, 0 = off */
+    OskPostFx post;      /* osk_gfx_post */
+    OskScreenBlood blood; /* osk_gfx_blood */
     f32 overlay[4];      /* osk_gfx_overlay: colour overlay (rgba) under the black one, 0 alpha = off */
 
     /* diagnostics (E4) */
@@ -660,6 +667,7 @@ typedef struct GfxState {
     int gpu_timing_clean;     /* sample frames also drain the display queue first */
     u64 begin_scene_us;       /* sceGxmBeginScene time of the frame being built */
     u32 dbg, dbg_next;        /* OSK_GFX_DBG_* active this frame / requested */
+    u32 bd_store;             /* osk_gfx_backdrop_arm */
     u32 dbg_sticky;           /* OSK_GFX_DBG_* ORed into every frame (T-V3: gfx_vs_legacy file) */
     u32 param_buffer_bytes;
     u32 fixed_kb[GFX_POOL_COUNT]; /* pool bytes held by gfx itself right after init (display, rings, depth, ...) */
@@ -691,6 +699,7 @@ typedef struct GfxState {
     u8 tree_shade;            /* tree_shade.txt / OSK_TREE_SHADE */
     u8 foliage_nosoft;        /* foliage_nosoft.txt / OSK_FOLIAGE_NOSOFT */
     u8 effect_fast;           /* T-EFFECT2: effect_fast.txt / OSK_EFFECT_FAST */
+    u8 sum_ok;                /* this frame's grade takes so little that GfxSubDraw.program_sum is right */
     u8 mesh_runs;             /* mesh_runs.txt / OSK_MESH_RUNS: leave out the parts of large meshes outside the view */
     u8 inst_merge;            /* inst_merge.txt / OSK_INST_MERGE (cap 256->1024 + same-ref submesh merge) */
     f32 spec_dist, spec_dist_def; /* spec_dist.txt / OSK_SPEC_DIST (distance specular drop, 0 = off) */
@@ -731,6 +740,14 @@ enum {
 #define GFX_INST_RUN_MAX 64u
 
 extern GfxState g_gfx;
+
+/* Program for a submesh this frame: palette variant once its palette texture is bound, else the point-light
+ * variant when a frame point light reaches the draw (gfx_submit.c draw_point_lit, T-E6), else the base program. */
+static inline int gfx_sub_program(const GfxSubDraw *d, int pl_active) {
+    /* texture-gated variant: palette effect (layer[0] = palette) or T-CHARS2 eye (layer[3] = eye cube map) */
+    if (d->program_pal >= 0 && d->layer[d->xtex == GFX_XTEX_EYE ? 3 : 0]) return d->program_sum > 0 && g_gfx.sum_ok ? d->program_sum : d->program_pal;
+    return (pl_active && d->program_pl >= 0) ? d->program_pl : d->program;
+}
 static inline int gfx_sort_legacy(void) { return g_gfx.sort_legacy; }
 
 /* submit/text internals */
@@ -749,6 +766,16 @@ void gfx_shadow_shutdown(void);
 void gfx_submit_shutdown(void);
 u32 gfx_release_frame(void);     /* gfx_gxm.c: fence stamp for memory released now (deferred frees, material blocks) */  /* light-box cache + scratch */
 void gfx_text_shutdown(void);    /* T-RT UI recording buffer */
+void gfx_post_init(void); /* gfx_post.c: radial blur, blur */
+void gfx_post_shutdown(void);
+int gfx_post_wanted(void);
+void gfx_post_copy(void);
+void gfx_post_mix(void);
+void gfx_blood_draw(void);
+void gfx_glow_set(const OskFrameView *view, const OskDrawList *list); /* with gfx_shadow_set_inputs, for this frame */
+void gfx_glow_render(void);      /* before the main scene */
+void gfx_glow_mix(void);         /* at its end */
+void gfx_through_items(const OskFrameView *view, const OskDrawList *list); /* gfx_submit.c: draws only those */
 void gfx_localmap_shutdown(void); /* local / world map pictures + render target */
 int gfx_rt_render_side(void);    /* gfx_rt.c: caller owns the open scene (render thread, or no T-RT) */
 void gfx_shadow_set_inputs(const OskFrameView *view, const OskDrawList *list);

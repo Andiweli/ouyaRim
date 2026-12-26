@@ -2,7 +2,9 @@
 #include "game/play_perks.h"
 #include "inventory/inventory.h"
 #include "inventory/inv_internal.h"
+#include "core/say.h"
 
+#include <osk/utf8.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -87,6 +89,10 @@ static void drop_stack(OskInventory *inv, u32 i) {
 /* The thing itself or what the player made of it. */
 static int is(const OskInvStack *s, u32 form) { return s->form == form || osk_item_base(s->form) == form; }
 
+static int scroll_for_both(u32 form) { /* one of it fills both hands */
+    OskItemInfo it;
+    return osk_items_kind(form) == OSK_ITEM_SCROLL && osk_items_get(form, &it) && it.anim_type;
+}
 s32 osk_inv_remove_at(OskInventory *inv, u32 idx, s32 count) {
     if (!inv || idx >= inv->n || count <= 0) return 0;
     OskInvStack *s = &inv->s[idx];
@@ -94,7 +100,7 @@ s32 osk_inv_remove_at(OskInventory *inv, u32 idx, s32 count) {
     s->count -= take;
     if (s->count <= 0) {
         drop_stack(inv, idx);
-    } else if (s->count == 1 && (s->flags & OSK_INVF_EQUIP_R) && (s->flags & OSK_INVF_EQUIP_L)) {
+    } else if (s->count == 1 && (s->flags & OSK_INVF_EQUIP_R) && (s->flags & OSK_INVF_EQUIP_L) && !scroll_for_both(s->form)) {
         /* Can no longer dual-wield two copies from a single-item stack. */
         s->flags &= (u16)~OSK_INVF_EQUIP_L;
         inv_player_mark_dirty();
@@ -117,7 +123,7 @@ s32 osk_inv_remove(OskInventory *inv, u32 form, s32 count) {
             s->count -= take;
             left -= take;
             if (s->count <= 0) drop_stack(inv, i);
-            else if (s->count == 1 && (s->flags & OSK_INVF_EQUIP_R) && (s->flags & OSK_INVF_EQUIP_L)) {
+            else if (s->count == 1 && (s->flags & OSK_INVF_EQUIP_R) && (s->flags & OSK_INVF_EQUIP_L) && !scroll_for_both(s->form)) {
                 s->flags &= (u16)~OSK_INVF_EQUIP_L;
                 inv_player_mark_dirty();
             }
@@ -304,7 +310,7 @@ int osk_inv_remake(OskInventory *inv, u32 idx, u32 form, u32 drop) {
 static void apply_extra(const OskInvStack *s, OskItemInfo *it) {
     OskItemExtra x;
     const u32 has = osk_inv_stack_extra(s, &x);
-    if (has & OSK_XD_NAME) memcpy(it->name, x.name, sizeof it->name);
+    if (has & OSK_XD_NAME) snprintf(it->name, sizeof it->name, "%s", x.name), osk_utf8_trim(it->name);
     if (has & OSK_XD_HEALTH) {
         OskMadeItem m;
         memset(&m, 0, sizeof m);
@@ -507,6 +513,7 @@ static void unequip_left_hand_items(int skip_idx) {
         } else if (o->kind == OSK_ITEM_LIGHT) {
             o->flags &= (u16)~(OSK_INVF_EQUIPPED | OSK_INVF_EQUIP_L);
         } else if (o->kind == OSK_ITEM_SCROLL && (o->flags & OSK_INVF_EQUIP_L)) {
+            if (oi.anim_type) clear_hand_flag(o, OSK_INVF_EQUIP_R);
             clear_hand_flag(o, OSK_INVF_EQUIP_L);
         }
     }
@@ -522,9 +529,37 @@ static void unequip_right_hand_items(int skip_idx) {
             if (is_two_handed(oi.anim_type)) o->flags &= (u16)~(OSK_INVF_EQUIPPED | OSK_INVF_EQUIP_R | OSK_INVF_EQUIP_L);
             else if ((o->flags & OSK_INVF_EQUIP_R) || !(o->flags & OSK_INVF_EQUIP_L)) clear_hand_flag(o, OSK_INVF_EQUIP_R);
         } else if (o->kind == OSK_ITEM_SCROLL && ((o->flags & OSK_INVF_EQUIP_R) || !(o->flags & OSK_INVF_EQUIP_L))) {
+            if (oi.anim_type) clear_hand_flag(o, OSK_INVF_EQUIP_L);
             clear_hand_flag(o, OSK_INVF_EQUIP_R);
         }
     }
+}
+
+void osk_inv_empty_hands(void) {
+    player_init_once();
+    unequip_right_hand_items(-1);
+    unequip_left_hand_items(-1);
+    P.equip_rev++;
+    P.inv.revision++;
+}
+int osk_inv_free_hand(int hand) {
+    player_init_once();
+    u32 was = 0, now = 0;
+    for (u32 i = 0; i < P.inv.n; i++) was += (u32)P.inv.s[i].flags * (i + 1u);
+    if (hand) unequip_left_hand_items(-1);
+    else unequip_right_hand_items(-1);
+    for (u32 i = 0; i < P.inv.n; i++) now += (u32)P.inv.s[i].flags * (i + 1u);
+    if (was == now) return 0;
+    P.equip_rev++;
+    P.inv.revision++;
+    return 1;
+}
+
+int osk_inv_two_handed(u32 form) {
+    OskItemInfo it;
+    if (!form) return 0;
+    info_of(form, &it);
+    return it.kind == OSK_ITEM_WEAPON && is_two_handed(it.anim_type);
 }
 
 OskResult osk_inv_equip_hand(u32 form, int hand, int on) {
@@ -555,7 +590,7 @@ OskResult osk_inv_equip_stack(u32 at, int hand, int on) {
         if (s->flags & OSK_INVF_EQUIPPED) {
             if (s->kind == OSK_ITEM_WEAPON || s->kind == OSK_ITEM_SCROLL) {
                 const u16 bit = left ? OSK_INVF_EQUIP_L : OSK_INVF_EQUIP_R;
-                if (s->flags & bit) clear_hand_flag(s, bit);
+                if ((s->flags & bit) && !scroll_for_both(form)) clear_hand_flag(s, bit);
                 else s->flags &= (u16)~(OSK_INVF_EQUIPPED | OSK_INVF_EQUIP_R | OSK_INVF_EQUIP_L);
             } else {
                 s->flags &= (u16)~(OSK_INVF_EQUIPPED | OSK_INVF_EQUIP_R | OSK_INVF_EQUIP_L);
@@ -605,7 +640,11 @@ OskResult osk_inv_equip_stack(u32 at, int hand, int on) {
         unequip_left_hand_items(idx);
         s->flags |= (u16)(OSK_INVF_EQUIPPED | OSK_INVF_EQUIP_L);
     } else if (it.kind == OSK_ITEM_SCROLL) {
-        if (left) {
+        if (it.anim_type) {
+            unequip_right_hand_items(idx);
+            unequip_left_hand_items(idx);
+            s->flags |= (u16)(OSK_INVF_EQUIPPED | OSK_INVF_EQUIP_R | OSK_INVF_EQUIP_L);
+        } else if (left) {
             unequip_left_hand_items(idx);
             if ((s->flags & OSK_INVF_EQUIP_R) && s->count < 2) s->flags &= (u16)~OSK_INVF_EQUIP_R;
             s->flags |= (u16)(OSK_INVF_EQUIPPED | OSK_INVF_EQUIP_L);
@@ -684,7 +723,8 @@ void osk_inv_equip_stats(OskInvEquipStats *o) {
             o->torch = s->form;
             o->equip_weight += it.weight;
         } else if (it.kind == OSK_ITEM_SCROLL) {
-            o->scroll = s->form;
+            if (s->flags & OSK_INVF_EQUIP_L) o->offhand_scroll = s->form;
+            if ((s->flags & OSK_INVF_EQUIP_R) || !(s->flags & OSK_INVF_EQUIP_L)) o->scroll = s->form;
         }
     }
     o->dual_wield = (u8)(o->weapon != 0 && o->offhand_weapon != 0);
@@ -702,17 +742,13 @@ static void add_av_bonus(OskInvEnchBonuses *b, s32 av, f32 s) {
         return;
     }
     const int mod = osk_av_mod_skill(av), power = osk_av_power_mod_skill(av);
-    const int skill = mod >= 0 ? mod : power >= 0 ? power : av;
+    const int skill = mod >= 0 ? mod : power;
+    /* (a skill itself, as Fortify Enchanting raises it, is av_mod alone: osk_skills_set_item_mod) */
     switch (skill) {
-    case OSK_AV_ONE_HANDED: case OSK_AV_TWO_HANDED: case OSK_AV_MARKSMAN:
-        if (skill != av) b->weapon_dmg_pct[skill - OSK_AV_ONE_HANDED] += s;
-        break;
+    case OSK_AV_ONE_HANDED: case OSK_AV_TWO_HANDED: case OSK_AV_MARKSMAN: b->weapon_dmg_pct[skill - OSK_AV_ONE_HANDED] += s; break;
     case OSK_AV_BLOCK: b->fortify_block += s; break;
     case OSK_AV_SMITHING: b->fortify_smithing += s; break;
-    case OSK_AV_HEAVY_ARMOR: case OSK_AV_LIGHT_ARMOR:
-        if (mod >= 0) b->av_mod[skill] += s;
-        else if (power >= 0) b->armor_taken_pct[skill - OSK_AV_HEAVY_ARMOR] += s;
-        break;
+    case OSK_AV_HEAVY_ARMOR: case OSK_AV_LIGHT_ARMOR: b->armor_taken_pct[skill - OSK_AV_HEAVY_ARMOR] += s; break;
     case OSK_AV_PICKPOCKET: b->fortify_pickpocket += s; break;
     case OSK_AV_LOCKPICKING: b->fortify_lockpicking += s; break;
     case OSK_AV_SNEAK: b->fortify_sneak += s; break;
@@ -720,9 +756,8 @@ static void add_av_bonus(OskInvEnchBonuses *b, s32 av, f32 s) {
     case OSK_AV_SPEECHCRAFT: b->fortify_barter += s; break;
     case OSK_AV_ALTERATION: case OSK_AV_CONJURATION: case OSK_AV_DESTRUCTION: case OSK_AV_ILLUSION: case OSK_AV_RESTORATION:
         if (mod >= 0) b->school_cost_pct[skill - OSK_AV_ALTERATION] += s;
-        else if (power >= 0) b->school_power_pct[skill - OSK_AV_ALTERATION] += s;
+        else b->school_power_pct[skill - OSK_AV_ALTERATION] += s;
         break;
-    case OSK_AV_ENCHANTING: b->fortify_enchanting += s; break;
     default: break;
     }
 }
@@ -740,9 +775,9 @@ static void accumulate_effect_bonus(OskInvEnchBonuses *b, u32 mgef, f32 mag, int
         return;
     }
     if (gm.actor_value == 92) { /* MovementNoiseMult (Muffle) */
-        f32 m = (gm.flags & OSK_MGEF_F_NO_MAGNITUDE) ? 1.f : (mag > 1.f ? mag * 0.01f : mag);
-        if (m <= 0.f) m = 0.5f;
-        b->muffle += m;
+        /* starts at 1 and what fortifies it takes away (TESV.exe 0x5ae14a, flags 0x10200); 1 or more is silent, as the
+         * Nightingale boots' 35 and the Guild boots' 20 */
+        b->muffle += det ? -mag : mag;
         if (b->muffle > 1.f) b->muffle = 1.f;
         return;
     }
@@ -806,7 +841,6 @@ void osk_inv_total_bonuses(OskInvEnchBonuses *out) {
     for (int i = 0; i < 3; i++) out->regen_mult_pct[i] += c.regen_mult_pct[i];
     out->fortify_smithing += c.fortify_smithing;
     out->fortify_alchemy += c.fortify_alchemy;
-    out->fortify_enchanting += c.fortify_enchanting;
     out->fortify_barter += c.fortify_barter;
     out->fortify_block += c.fortify_block;
     out->fortify_sneak += c.fortify_sneak;
@@ -950,6 +984,12 @@ OskResult osk_inv_apply_poison(u32 weapon_form, u32 poison_form) {
     return OSK_OK;
 }
 
+static void (*s_learnt_fn)(int av, f32 xp);
+void osk_inv_set_learnt_fn(void (*fn)(int av, f32 xp)) { s_learnt_fn = fn; }
+
+static void (*s_used_fn)(u32 form, const OskItemEffect *fx, u32 n);
+void osk_inv_set_used_fn(void (*fn)(u32 form, const OskItemEffect *fx, u32 n)) { s_used_fn = fn; }
+
 OskResult osk_inv_use(u32 form) {
     player_init_once();
     if (osk_inv_find(&P.inv, form) < 0) return OSK_ERR_NOT_FOUND;
@@ -972,7 +1012,15 @@ OskResult osk_inv_use(u32 form) {
     }
     for (u32 i = 0; i < n; i++) apply_consumable_effect(&it.effects[i]);
     if (it.kind == OSK_ITEM_INGREDIENT && n > 0) osk_ingr_learn(form, (1u << n) - 1u);
+    if (it.kind == OSK_ITEM_INGREDIENT && s_learnt_fn) { /* TESV.exe 0x406070: a twentieth of what all its effects cost */
+        static OskRecGmstCache c;
+        f32 cost = 0.f;
+        for (u32 i = 0; i < it.effect_count && i < OSK_ITEM_EFFECTS; i++)
+            cost += osk_item_effect_cost(it.effects[i].mgef, it.effects[i].magnitude, it.effects[i].duration);
+        s_learnt_fn(OSK_AV_ALCHEMY, cost * osk_rec_gmst_f32_cached(&c, "fDefaultIngredientSkillUseModifier", 0.05f));
+    }
     osk_inv_remove(&P.inv, form, 1);
+    if (s_used_fn) s_used_fn(form, it.effects, n < OSK_ITEM_EFFECTS ? n : OSK_ITEM_EFFECTS);
     OSK_LOGI("items: used %s (%08x), %u effects active", it.name, (unsigned)form, (unsigned)P.nfx);
     return OSK_OK;
 }
@@ -1030,11 +1078,12 @@ u32 osk_inv_weapon_poison(u32 *poison_form, u32 *charges_left, OskItemEffect *ou
     return osk_inv_weapon_poison_for(active_poison_weapon(), poison_form, charges_left, out_fx, max_fx);
 }
 
-static u32 consume_poison_for(u32 weapon_form, int hand, OskItemEffect *out_fx, u32 max_fx) {
+static u32 consume_poison_for(u32 weapon_form, int hand, OskItemEffect *out_fx, u32 max_fx, u32 *poison) {
     const int at = osk_inv_extra_used() ? weapon_stack(weapon_form, hand) : -1;
     OskItemExtra x;
     if (at < 0 || !(osk_inv_stack_extra(&P.inv.s[at], &x) & OSK_XD_POISON)) return 0;
     const u32 n = poison_effects(x.poison, out_fx, max_fx);
+    if (poison) *poison = x.poison;
     if (--x.poison_doses == 0) x.has &= ~(u32)OSK_XD_POISON;
     set_extra(&P.inv, at, hand, &x);
     return n;
@@ -1042,7 +1091,7 @@ static u32 consume_poison_for(u32 weapon_form, int hand, OskItemEffect *out_fx, 
 
 u32 osk_inv_weapon_consume_poison(OskItemEffect *out_fx, u32 max_fx) {
     player_init_once();
-    return consume_poison_for(active_poison_weapon(), -1, out_fx, max_fx);
+    return consume_poison_for(active_poison_weapon(), -1, out_fx, max_fx, NULL);
 }
 
 /* ------------------------------------------------------------------ weapon enchantment charge & strike */
@@ -1218,7 +1267,12 @@ int osk_inv_weapon_strike_hand(u32 weapon_form, int hand, OskWeaponStrikeResult 
                 if (cur <= 0.f) { cur = 0.f; out->depleted = 1; }
                 set_charge(weapon_form, at, hand, cur, mx);
                 out->triggered_ench = 1;
+                const OskMadeItem *made = osk_item_made(weapon_form);
+                OskItemInfo it;
+                info_of(weapon_form, &it);
+                out->ench = made && made->n > 0 && made->ench ? made->ench : it.enchantment;
                 for (u32 i = 0; i < nfx; i++) classify_strike_effect(out, &fx[i]);
+                out->ench_effects = out->effect_count;
             } else {
                 out->depleted = 1;
             }
@@ -1226,7 +1280,7 @@ int osk_inv_weapon_strike_hand(u32 weapon_form, int hand, OskWeaponStrikeResult 
     }
     if (weapon_form) {
         OskItemEffect pfx[OSK_ITEM_EFFECTS];
-        u32 np = consume_poison_for(weapon_form, hand, pfx, OSK_ITEM_EFFECTS);
+        u32 np = consume_poison_for(weapon_form, hand, pfx, OSK_ITEM_EFFECTS, &out->poison);
         if (np > 0) {
             out->triggered_poison = 1;
             for (u32 i = 0; i < np; i++) classify_strike_effect(out, &pfx[i]);
@@ -1391,7 +1445,9 @@ int osk_inv_soul_trap_capture(u32 soul_level, int is_black, u32 *out_gem_form) {
         m.kind = OSK_ITEM_SOULGEM;
         m.quality = (u8)soul_level;
         m.value = it.value + (s32)(soul_level * 25u);
-        snprintf(m.name, sizeof m.name, "%.28s (%s)", it.name, kSName[soul_level]);
+        it.name[28] = 0, osk_utf8_trim(it.name);
+        snprintf(m.name, sizeof m.name, "%s (%s)", it.name, osk_say(kSName[soul_level]));
+        osk_utf8_trim(m.name);
         filled = osk_items_make(&m);
         if (!filled) return 0;
     }
@@ -1402,6 +1458,7 @@ int osk_inv_soul_trap_capture(u32 soul_level, int is_black, u32 *out_gem_form) {
     return 1;
 }
 
+f32 osk_inv_recharge_amount(u32 weapon_form, u32 soul) { return osk_pperk_recharge(s_perks, osk_item_base(weapon_form), soul); }
 OskResult osk_inv_weapon_recharge(u32 weapon_form, u32 soulgem_form) {
     player_init_once();
     if (!weapon_form || !soulgem_form) return OSK_ERR_NOT_FOUND;
@@ -1415,8 +1472,13 @@ OskResult osk_inv_weapon_recharge(u32 weapon_form, u32 soulgem_form) {
     if (cur >= mx - 0.01f) return OSK_ERR_UNSUPPORTED;
     const u8 soul_lv = osk_inv_soulgem_soul_level(soulgem_form);
     if (soul_lv == 0) return OSK_ERR_UNSUPPORTED;
-    cur += osk_pperk_recharge(s_perks, osk_item_base(weapon_form), soul_lv);
+    const f32 got = osk_inv_recharge_amount(weapon_form, soul_lv);
+    cur += got;
     set_charge(weapon_form, at, -1, cur > mx ? mx : cur, mx);
+    if (s_learnt_fn && got > 0.f) { /* TESV.exe 0x86ab00: of all that was in the gem */
+        static OskRecGmstCache c;
+        s_learnt_fn(OSK_AV_ENCHANTING, got * osk_rec_gmst_f32_cached(&c, "fSkillUsageRechargeMult", 0.0002f));
+    }
     osk_inv_soulgem_consume(soulgem_form);
     P.inv.revision++;
     return OSK_OK;

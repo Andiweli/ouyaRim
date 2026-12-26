@@ -2,13 +2,18 @@
 #include "env/env.h"
 
 #include <math.h>
+#include <limits.h>
 #include <string.h>
 
 #define PI_F 3.14159265358979323846f
 #define TREE_LOD_SUN 0.85f /* T-LODLIGHT, osk_env_apply_frame_view */
-/* Blend fraction per game hour = trans_delta / 255 * this. MEASURED in the real game: 30 s (timescale 20) for a
- * trans_delta of 125 (SkyrimFog to SkyrimCloudy on the ride to Helgen). */
-#define TRANS_RATE_PER_HOUR 12.0f
+/* How weathers follow each other (TESV.exe 0x593470, 0x591a80, 0x5923b0): one stays for (255 - the climate's volatility) * 22 / 255 + 1
+ * game hours, then another of the region's (else the climate's) is rolled; entering another region the old one may stay, the likelier the
+ * younger it is. The change takes fWeatherTransMin + trans_delta / 255 * (fWeatherTransMax - fWeatherTransMin) game hours. */
+#define TRANS_MIN_HOURS 0.01f
+#define TRANS_MAX_HOURS 0.25f
+#define TRANS_FAST 16.0f /* fWeatherTransAccel, Skyrim.esm */
+#define ARRIVE_UPDATES 3u /* the player's place is known a frame or two after the worldspace */
 #define REGION_RECHECK_UNITS 256.0f
 
 #define TABLE(env, type, name) ((const type *)(const void *)((env)->base + (env)->hdr->name.offset))
@@ -79,8 +84,9 @@ int osk_env_init(OskEnv *env, const void *payload, u32 size)
     env->day = h->start_days_passed > 0 ? (u32)h->start_days_passed : 0;
     env->timescale = h->timescale;
     env->climate = env->region = env->interior = OSK_ENV_NONE;
-    env->slot_hours = 6.0f;
-    env->slot = -1;
+    env->fallback = env->override_w = OSK_ENV_NONE;
+    env->rolled = OSK_ENV_UNSET;
+    env->fresh = 1;
     env->transition = 1.0f;
     env->cloud_speed_scale = 1.0f;
     env->region_dirty = 1;
@@ -170,33 +176,32 @@ void osk_env_star_rotation(f32 hour, f32 out[9])
     out[6] -= k[1] * s; out[7] += k[0] * s;
 }
 
-/* Sun and moon arcs. The visible window is sunrise begin .. sunset end. */
+/* The sun and the moons. The sun's way is the original's (TESV.exe 5971ee): its day goes from the middle of the climate's
+ * sunrise window less half of fSunAlphaTransTime to the middle of the sunset window and half of it more (7:30 to 18:30), X
+ * goes straight from fSunXExtreme to minus that, Z = fSunXExtreme - |X| and Y = fSunYExtreme: the disc leans north, and it
+ * stands on the horizon when it comes (over fSunAlphaTransTime, as it goes). */
+#define SUN_ALPHA_TRANS 0.5f /* GMST fSunAlphaTransTime, hours */
 static void eval_bodies(const OskEnv *env, const OskEnvClimate *c, OskEnvState *s)
 {
     const OskEnvHeader *h = env->hdr;
-    const f32 rise = c->sunrise_begin, set = c->sunset_end;
-    const f32 day_len = set - rise > 1.0f ? set - rise : 12.0f;
-    const f32 night_len = 24.0f - day_len;
-    const f32 hour = s->hour;
+    const f32 hour = s->hour, x = h->sun_dir_x_extreme, y = h->sun_y_extreme, z = fabsf(h->sun_z_extreme);
+    const f32 rise = 0.5f * (c->sunrise_begin + c->sunrise_end - SUN_ALPHA_TRANS), set = 0.5f * (c->sunset_begin + c->sunset_end + SUN_ALPHA_TRANS);
+    const f32 day_len = set - rise > 1.0f ? set - rise : 1.0f;
     const int is_day = hour >= rise && hour < set;
-    f32 theta; /* 0 = east horizon, pi = west horizon */
-    if (is_day) theta = PI_F * (hour - rise) / day_len;
-    else theta = PI_F + PI_F * (hour >= set ? hour - set : hour + 24.0f - set) / night_len;
-
-    const f32 x = h->sun_dir_x_extreme, y = h->sun_y_extreme, z = fabsf(h->sun_z_extreme);
-    const f32 ct = cosf(theta), st = sinf(theta);
-    s->sun_dir[0] = ct * x; s->sun_dir[1] = -y; s->sun_dir[2] = st * z;
-    /* The directional light, MEASURED in the real game (its shader constants at 14 hours of the day, SkyrimClimate
-     * 5.5-10 / 16-20.5): (X, 20, 150) normalised, X straight from +200 at 7:30 to -200 at 18:30 and back over the night.
-     * So it leans north (+Y), not south, and never drops under 37 degrees. 7:30 / 18:30 read as window begin + 2 h / end - 2 h
-     * (INFERRED: one climate measured). */
-    const f32 lr = rise + 2.0f, ls = set - 2.0f, ld = ls > lr ? ls - lr : 1.0f;
-    const f32 lt = hour >= lr && hour < ls ? (hour - lr) / ld : 1.0f - (hour >= ls ? hour - ls : hour + 24.0f - ls) / (24.0f - ld);
-    s->light_dir[0] = x * (1.0f - 2.0f * lt); s->light_dir[1] = 0.5f * y; s->light_dir[2] = z;
+    const f32 way = is_day ? 1.0f - 2.0f * (hour - rise) / day_len
+                           : 2.0f * (hour >= set ? hour - set : hour + 24.0f - set) / (24.0f - day_len) - 1.0f; /* back over the night */
+    s->sun_dir[0] = way * h->sun_x_extreme; s->sun_dir[1] = y;
+    s->sun_dir[2] = (1.0f - fabsf(way)) * h->sun_x_extreme * (is_day ? 1.0f : -1.0f); /* (at night it is not drawn: under the ground) */
+    /* The directional light goes the same way: (X fSunDirXExtreme / fSunXExtreme, 20, 150), so it never drops under 37 degrees.
+     * MEASURED in the real game too (its shader constants at 14 hours of the day). */
+    s->light_dir[0] = x * way; s->light_dir[1] = 0.5f * y; s->light_dir[2] = z;
+    /* The pictures' half sizes (fSunBaseSize 425, fSunGlareSize 600). The original's sky at noon is met by 1.2 and 1.7. */
+    const f32 far = sqrtf(s->sun_dir[0] * s->sun_dir[0] + s->sun_dir[1] * s->sun_dir[1] + s->sun_dir[2] * s->sun_dir[2]);
+    s->sun_size = far > 1.0f ? 425.0f / far : 0.0f;
+    s->glare_size = far > 1.0f ? 600.0f / far : 0.0f;
     normalize3(s->sun_dir);
     normalize3(s->light_dir);
-    /* the disc fades over half an hour at each end of the window */
-    s->sun_visibility = ramp(hour, rise, rise + 0.5f) * (1.0f - ramp(hour, set - 0.5f, set));
+    s->sun_visibility = ramp(hour, rise, rise + SUN_ALPHA_TRANS) * (1.0f - ramp(hour, set - SUN_ALPHA_TRANS, set));
 
     /* moons: west-moving arcs, Secunda trailing Masser. Each moon has its own orbit: it rises later every day (a lunar
      * day longer than the solar one), so over the phase cycle it is up by day as well as by night and is drawn
@@ -735,22 +740,19 @@ void osk_env_evaluate(const OskEnv *env, OskEnvState *s)
             *v[i] = *v[i] * im->mult[i] + im->add[i];
             if (*v[i] < 0.0f) *v[i] = 0.0f;
         }
+        /* the modifier's tint over the weather's: all four values by its amount (so alone it shows with the square of it) */
+        const f32 ta = im->tint[3] > 1.0f ? 1.0f : im->tint[3];
+        if (ta > 0.0f) {
+            for (int i = 0; i < 3; i++) p->tint[i] += (im->tint[i] - p->tint[i]) * ta;
+            p->tint_amount += (ta - p->tint_amount) * ta;
+        }
     }
     finish_light(s, env->legacy_lighting);
     finish_grade(s, env->legacy_lighting, env->adapt_luma, env->exposure_scale);
-    if (im && (im->tint[3] > 0.0f || im->fade[3] > 0.0f)) {
-        /* after the cinematic pass, in its affine form: tint T = (1 - a) I + a tint (x) w, then the fade colour */
-        static const f32 w[3] = { 0.2125f, 0.7154f, 0.0721f };
-        const f32 ta = im->tint[3] > 1.0f ? 1.0f : im->tint[3], fa = im->fade[3] > 1.0f ? 1.0f : im->fade[3];
-        f32 g[3][4];
+    if (im && im->fade[3] > 0.0f) { /* the fade colour goes over the graded one */
+        const f32 fa = im->fade[3] > 1.0f ? 1.0f : im->fade[3];
         for (int r = 0; r < 3; r++)
-            for (int c = 0; c < 4; c++) {
-                f32 lum = 0.0f;
-                for (int k = 0; k < 3; k++) lum += w[k] * s->grade[k][c];
-                g[r][c] = (1.0f - ta) * s->grade[r][c] + ta * im->tint[r] * lum;
-            }
-        for (int r = 0; r < 3; r++)
-            for (int c = 0; c < 4; c++) s->grade[r][c] = (1.0f - fa) * g[r][c] + (c == 3 ? fa * im->fade[r] : 0.0f);
+            for (int c = 0; c < 4; c++) s->grade[r][c] = (1.0f - fa) * s->grade[r][c] + (c == 3 ? fa * im->fade[r] : 0.0f);
     }
 }
 
@@ -793,6 +795,8 @@ void osk_env_apply_frame_view(const OskEnvState *s, OskFrameView *v)
         /* T-LODLIGHT: Skyrim lights the tree LOD by the weather's own two colours (NAM0 Ambient, Sunlight): no directional
          * ambient and no HDR sunlight scale: Ambient + k * Sunlight * sun height. MEASURED in the real game
          * (docs/visual/SKYRIM_RENDERING.md): k = 0.81, 0.86, 1.05 at 12, 9 and 17 h. */
+        v->grass_light[0][i] = s->colors[OSK_WC_AMBIENT][i];
+        v->grass_light[1][i] = s->sunlight[i];
         v->tree_lod_light[i] = s->colors[OSK_WC_AMBIENT][i] + s->sunlight[i] * (TREE_LOD_SUN * (s->light_dir[2] > 0.0f ? s->light_dir[2] : 0.0f));
         v->sun_disc[i] = s->colors[OSK_WC_SUN][i] * s->sun_visibility;
         for (int j = 0; j < 4; j++) {
@@ -913,50 +917,82 @@ static void current_list(const OskEnv *env, const OskEnvChance **list, u32 *coun
     }
 }
 
+static double total_hours(const OskEnv *env) { return (double)env->day * 24.0 + env->hour; }
+
 static void start_weather(OskEnv *env, u32 next, int instant)
 {
     if (next == OSK_ENV_NONE) return;
-    if (instant) {
-        env->current = env->previous = next;
-        env->transition = 1.0f;
-    } else if (next != env->current) {
-        env->previous = env->current;
-        env->current = next;
-        env->transition = 0.0f;
-    }
+    if (!instant && next == env->current) return;
+    env->previous = instant ? next : env->current;
+    env->current = next;
+    env->transition = instant ? 1.0f : 0.0f;
+    env->since = total_hours(env);
+    env->fast = 0;
+    env->fast_from = 0.0f;
+}
+
+static u64 roll_number(OskEnv *env) { return splitmix64(env->seed ^ splitmix64(++env->rolls)); }
+static u32 roll_weather(OskEnv *env)
+{
+    const OskEnvChance *list;
+    u32 count, id;
+    current_list(env, &list, &count, &id);
+    return osk_env_pick_ex(list, count, roll_number(env), env->get_global, env->global_user);
+}
+/* The one there is may stay: the new place knows it too, and it is young enough. */
+static int may_stay(OskEnv *env, f32 age)
+{
+    const OskEnvChance *list;
+    u32 count, id;
+    current_list(env, &list, &count, &id);
+    for (u32 i = 0; i < count; i++)
+        if (list[i].weather == env->current && entry_chance(&list[i], env->get_global, env->global_user))
+            return age < (f32)(roll_number(env) >> 40) * (1.0f / 16777216.0f);
+    return 0;
 }
 
 static void select_weather(OskEnv *env)
 {
-    if (env->region_dirty) {
-        const u32 r = find_region(env, env->pos[0], env->pos[1]);
+    const int cell[2] = {(int)floorf(env->pos[0] / 4096.0f), (int)floorf(env->pos[1] / 4096.0f)};
+    const int instant = env->arrive > 0 || env->fresh;
+    if (env->region_dirty && (instant || env->rolled == OSK_ENV_UNSET || cell[0] != env->here[0] || cell[1] != env->here[1])) {
         env->region_dirty = 0;
         env->region_pos[0] = env->pos[0];
         env->region_pos[1] = env->pos[1];
-        if (r != env->region) {
-            env->region = r;
-            if (env->slot >= 0) {
-                /* keep the sky if the new area also allows it, otherwise re-roll */
-                const OskEnvChance *list;
-                u32 count, id, found = 0;
-                current_list(env, &list, &count, &id);
-                for (u32 i = 0; i < count; i++) found |= list[i].weather == env->current;
-                if (!found) env->slot = -2;
-            }
-        }
+        env->region = find_region(env, env->pos[0], env->pos[1]);
+        env->here[0] = env->here[1] = INT_MIN;
     }
     if (env->forced) return;
-    const double total = (double)env->day * 24.0 + env->hour;
-    const s64 slot = (s64)floor(total / (double)env->slot_hours);
-    if (slot == env->slot) return;
-    if (env->slot != -1 && env->transition < 1.0f) return; /* finish the running transition first */
-    const OskEnvChance *list;
-    u32 count, id;
-    current_list(env, &list, &count, &id);
-    const u32 next = osk_env_pick_ex(list, count, splitmix64(env->seed ^ splitmix64((u64)slot ^ ((u64)id << 32))),
-                                     env->get_global, env->global_user);
-    start_weather(env, next, env->slot == -1);
-    env->slot = slot;
+    const OskEnvClimate *cm = osk_env_current_climate(env);
+    const f32 stays = (f32)((255 - (cm ? cm->volatility : 0)) * 22) / 255.0f + 1.0f;
+    f32 age = (f32)(total_hours(env) - env->since);
+    if (age < 0.0f) age = 0.0f, env->since = total_hours(env);
+    if (env->rolled == OSK_ENV_UNSET && !env->fresh) env->rolled = env->region, env->fallback = env->region == OSK_ENV_NONE ? env->current : OSK_ENV_NONE;
+    if (env->override_w != OSK_ENV_NONE && age > stays) env->override_w = OSK_ENV_NONE, env->again = 1;
+    u32 next = env->override_w;
+    if (next == OSK_ENV_NONE) {
+        if (env->rolled == env->region && !env->again && !env->fresh) {
+            if (env->region == OSK_ENV_NONE) {
+                if (age > stays || env->fallback == OSK_ENV_NONE) env->fallback = roll_weather(env);
+                next = env->fallback;
+            } else if (age > stays) next = roll_weather(env);
+        } else {
+            env->rolled = env->region;
+            if (env->region == OSK_ENV_NONE) {
+                if (!env->fresh && env->current != env->fallback && may_stay(env, age / stays)) env->fallback = env->current;
+                if (env->fallback == OSK_ENV_NONE) env->fallback = roll_weather(env);
+                next = env->fallback;
+            } else {
+                next = roll_weather(env);
+                if (!env->fresh && env->current != next && may_stay(env, age / stays)) next = env->current;
+            }
+        }
+        env->again = 0;
+    }
+    if (next == OSK_ENV_NONE || (next == env->current && !env->fresh)) return;
+    if (env->previous != env->current && env->transition < 1.0f && !instant) return; /* the running change first */
+    start_weather(env, next, instant);
+    env->fresh = 0;
 }
 
 /* ---------------------------------------------------------------- control */
@@ -1056,7 +1092,8 @@ void osk_env_set_timescale(OskEnv *env, f32 timescale) { env->timescale = timesc
 void osk_env_set_seed(OskEnv *env, u64 seed)
 {
     env->seed = seed;
-    env->slot = -1;
+    env->rolls = 0;
+    env->fresh = 1;
 }
 
 int osk_env_set_exterior(OskEnv *env, u32 world_form_id)
@@ -1066,12 +1103,17 @@ int osk_env_set_exterior(OskEnv *env, u32 world_form_id)
     const OskEnvWorld *w = TABLE(env, OskEnvWorld, worlds) + i;
     env->world = w->form_id;
     env->parent_world = w->parent;
-    env->climate = w->climate ? find_id(env, env->hdr->climates, sizeof(OskEnvClimate), w->climate) : OSK_ENV_NONE;
+    const u32 climate = w->climate ? find_id(env, env->hdr->climates, sizeof(OskEnvClimate), w->climate) : OSK_ENV_NONE;
+    if (climate != env->climate) { /* another sky altogether */
+        env->climate = climate;
+        env->fallback = env->override_w = OSK_ENV_NONE;
+        env->fresh = 1;
+    }
     env->interior = OSK_ENV_NONE;
     env->interior_region = 0;
     env->region = OSK_ENV_NONE;
     env->region_dirty = 1;
-    env->slot = -1;
+    env->arrive = ARRIVE_UPDATES;
     select_weather(env);
     return OSK_OK;
 }
@@ -1094,11 +1136,9 @@ int osk_env_set_interior(OskEnv *env, u32 cell_form_id)
             if (rg[k].form_id != in->sky_region || !rg[k].chance_count) continue;
             env->interior_region = 1;
             env->region_dirty = 0;
-            if (env->region != k) {
-                env->region = k;
-                env->slot = -1; /* roll now, instantly: the door's load hides it */
-            }
-            if (!env->forced) select_weather(env);
+            env->region = k;
+            env->arrive = ARRIVE_UPDATES; /* a change is at once: the door's load hides it */
+            select_weather(env);
             break;
         }
     }
@@ -1142,6 +1182,31 @@ int osk_env_force_weather(OskEnv *env, u32 weather_form_id, int instant)
     if (i == OSK_ENV_NONE) return OSK_ERR_NOT_FOUND;
     start_weather(env, i, instant);
     env->forced = 1;
+    env->fresh = 0;
+    return OSK_OK;
+}
+
+int osk_env_set_active(OskEnv *env, u32 weather_form_id, int instant, int override_w, int fast)
+{
+    const u32 i = find_id(env, env->hdr->weathers, sizeof(OskEnvWeather), weather_form_id);
+    if (i == OSK_ENV_NONE) return OSK_ERR_NOT_FOUND;
+    if (override_w) {
+        env->override_w = i;
+        if (instant) env->fallback = OSK_ENV_NONE;
+    } else {
+        env->fallback = i;
+        if (instant) env->override_w = OSK_ENV_NONE;
+    }
+    if (instant || !override_w) { /* no region has a say until the player goes on */
+        env->region = env->rolled = OSK_ENV_NONE;
+        env->here[0] = (int)floorf(env->pos[0] / 4096.0f), env->here[1] = (int)floorf(env->pos[1] / 4096.0f);
+    }
+    if (instant) start_weather(env, i, 1), env->fresh = 0;
+    else if (fast) {
+        const int runs = env->previous != env->current && env->transition < 1.0f;
+        if (!runs) env->fast = 0, env->fast_from = 0.0f;
+        else if (!env->fast) env->fast = 1, env->fast_from = env->transition;
+    }
     return OSK_OK;
 }
 
@@ -1165,10 +1230,27 @@ u32 osk_env_clear_weather(const OskEnv *env)
     return best == OSK_ENV_NONE ? 0u : all[best].form_id;
 }
 
+u32 osk_env_weather_of(const OskEnv *env, u32 kind)
+{
+    const OskEnvChance *list;
+    u32 count, id, best = 0, least = 0xFFFFFFFFu;
+    if (kind > 3u) return 0;
+    if (env->region == OSK_ENV_NONE && !osk_env_current_climate(env)) return 0;
+    current_list(env, &list, &count, &id);
+    for (u32 i = 0; i < count; i++) {
+        const OskEnvWeather *w = TABLE(env, OskEnvWeather, weathers) + list[i].weather;
+        const u32 c = entry_chance(&list[i], env->get_global, env->global_user);
+        if ((w->flags >> kind & 1u) && c < least) best = w->form_id, least = c;
+    }
+    return best;
+}
+
 void osk_env_release_weather(OskEnv *env)
 {
+    if (!env->forced && env->override_w == OSK_ENV_NONE) return;
     env->forced = 0;
-    env->slot = -2; /* re-roll with a transition */
+    env->override_w = OSK_ENV_NONE;
+    env->again = 1;
 }
 
 void osk_env_update(OskEnv *env, f32 dt_seconds, OskEnvState *out)
@@ -1182,15 +1264,19 @@ void osk_env_update(OskEnv *env, f32 dt_seconds, OskEnvState *out)
         env->day++;
     }
 
+    if (env->interior == OSK_ENV_NONE || env->interior_region) select_weather(env);
+    if (env->arrive) env->arrive--;
     if (env->transition < 1.0f) {
         const OskEnvWeather *cur = TABLE(env, OskEnvWeather, weathers) + env->current;
-        const f32 rate = cur->trans_delta ? (f32)cur->trans_delta / 255.0f * TRANS_RATE_PER_HOUR : 1.0f;
-        env->transition = clamp01(env->transition + rate * (f32)game_hours);
+        const f32 takes = TRANS_MIN_HOURS + (f32)cur->trans_delta / 255.0f * (TRANS_MAX_HOURS - TRANS_MIN_HOURS);
+        f32 t = (f32)(total_hours(env) - env->since) / takes;
+        if (env->fast) t = (TRANS_FAST + 1.0f) * (t - env->fast_from) + env->fast_from;
+        env->transition = clamp01(t);
+        if (env->transition >= 1.0f) env->fast = 0, env->fast_from = 0.0f;
     }
-    if (env->interior == OSK_ENV_NONE) select_weather(env);
 
     /* Cloud scroll: a layer moves 0.1 * fWeatherCloudSpeedMax (0.1) * (byte / 127 - 1) uv a second, so (byte - 127) / 12700.
-     * The / 1270 that editors show is ten times the game's speed: the sky went round in three and a half minutes. */
+     * The / 1270 that editors show is ten times the game's speed. */
     if (dt_seconds > 0.0f) {
         const OskEnvWeather *all = TABLE(env, OskEnvWeather, weathers);
         const OskEnvWeather *cur = all + env->current, *prev = all + env->previous;

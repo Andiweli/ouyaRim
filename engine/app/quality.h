@@ -85,7 +85,7 @@ typedef struct OskQuality {
 void osk_quality_preset(OskQuality *q, OskQualityId id);
 /* Parses "<profile> [key=value ...]" into q (starts from the named preset; NULL / empty = m1). Returns 1 when the text
  * named a known profile, 0 when it fell back to m1. Keys: res=WxH vblank=N pacing=40|vblank budget=MS dt=S detail=N
- * terrain=N lod=A,B,C[,R] treelod=CELLS minpx=PX grass=RADIUS grass_density=K grass_tris=N pl=N meshlod=PX nmlod=PX
+ * terrain=N lod=A,B,C[,R] treelod=CELLS minpx=PX grass=RADIUS grass_density=K grass_far=K grass_tris=N pl=N meshlod=PX nmlod=PX
  * atsolid=N atorder=N gov=BUDGET gov_base=MS gov_px=PX gov_lod=X ptc_max=N ptc_emitters=N ptc_radius=UNITS ptc_px=PX
  * ptc_px_max=PX ptc_birth=K. */
 int osk_quality_parse(OskQuality *q, const char *text);

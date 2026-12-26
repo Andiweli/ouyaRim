@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "game/play_perks.h"
 #include "game/skills.h"
 #include "inventory/inventory.h"
 #include "ui/ui_data.h"
@@ -20,11 +21,17 @@
 #define PERK_LOCKSMITH 0x00058208u
 #define PERK_UNBREAKABLE 0x00058209u
 #define PICK_RANGE 90.f    /* degrees to each side */
-#define PICK_SPEED 90.f    /* degrees a second, the stick all the way */
-#define LOCK_TURN 0.6f     /* seconds to turn it open */
-#define INTRO 1.f          /* a new pick goes in */
-#define BREAKS 1.f         /* a broken one falls out */
-#define OPEN_WAIT 0.4f
+#define PICK_SPEED 400.f   /* degrees a second, times the stick's cube */
+#define LOCK_ANGLE 90.f    /* that far round it is open */
+#define LOCK_TURN 80.f     /* degrees a second, the stick all the way */
+#define LOCK_BACK 160.f    /* let go */
+#define LOCK_INTRO (4.f / 3.f) /* the clips of the models (LKCL): the lock and the shiv come in */
+#define PICK_INTRO 1.f     /* a new pick goes in */
+#define PICK_BREAKS 1.7f   /* a broken one falls out */
+#define OPEN_WAIT 1.5f
+#define SQUEAK_A 30.f
+#define SQUEAK_B 60.f
+#define PICK_CLICKS 18.f   /* moving past each of these the pick may be heard */
 
 /* By difficulty: Skyrim's own settings (fSweetSpot*, fPartialPick*, degrees; fLockpickBreak*, seconds). */
 static const struct { const char *name, *set; f32 sweet, partial, breaks; } k_level[5] = {
@@ -62,11 +69,16 @@ static struct {
     u32 ref, level, key;
     int diff;
     f32 skill, easier;
+    f32 arc; /* degrees to each side of the spot a new pick may start in, 0 = straight up (Locksmith) */
     u32 broken_picks;
     f32 angle, spot, sweet, partial, breaks; /* the pick; where it opens, how wide, how wide around that; seconds it lasts */
-    f32 turn, health, t, broken;             /* 0..1 of the way round; 1 = new; since it was put in; since it broke (0 = whole) */
-    f32 open;                                /* since it opened */
-    int held, warned;
+    f32 lock, max;          /* degrees it is round; how far it goes with the pick where it is */
+    f32 health, worn;       /* 1 = new; as the pick was last seen to be */
+    f32 shake_pick, shake_lock; /* at its limit both tremble */
+    f32 lock_in, pick_in, broken; /* seconds into these clips; broken: 0 = whole */
+    f32 open;               /* since it opened */
+    f32 moved;              /* how the pick moved last frame */
+    int turning, straining, skeleton;
 } V;
 
 static void tune(void) {
@@ -89,22 +101,26 @@ static void info(void) {
                    swf_num(lives())};
     swfm_call("LockpickingMenu_mc.SetLockInfo", 5, a);
 }
+static f32 chance(void) { return (f32)rand() / (f32)RAND_MAX; }
+static void strain(int on) {
+    if (V.straining != on) ui_swf_sound_loop("UILockpickingPickTensionLPM", on);
+    V.straining = on;
+    if (!on) V.shake_pick = V.shake_lock = 0;
+}
 static void new_pick(void) {
-    V.health = 1;
-    V.t = V.turn = V.broken = 0;
-    if (has_perk(PERK_LOCKSMITH)) {
-        /* Locksmith: pick starts close to the opening sweet spot */
-        const f32 jitter = V.sweet * 0.5f + V.partial * 0.2f;
-        const f32 off = ((f32)rand() / (f32)RAND_MAX * 2.f - 1.f) * jitter;
-        V.angle = V.spot + off;
-        if (V.angle < -PICK_RANGE) V.angle = -PICK_RANGE;
-        if (V.angle > PICK_RANGE) V.angle = PICK_RANGE;
+    V.health = 1, V.worn = 0;
+    V.pick_in = V.broken = 0;
+    V.turning = 0;
+    V.skeleton = osk_inv_count(osk_inv_player(), SKELETON_KEY) > 0;
+    if (V.arc > 0.f) { /* 0x870560: anywhere that near, as far as the spot itself may be */
+        const f32 end = PICK_RANGE - V.sweet * 0.5f, lo = fmaxf(V.spot - V.arc, -end), hi = fminf(V.spot + V.arc, end);
+        V.angle = lo + chance() * (hi - lo);
     } else {
         V.angle = 0;
     }
+    ui_swf_sound("UILockpickingEnter");
 }
 static void lock_open(void) {
-    ui_swf_sound("UILockpickingEnter");
     const int k = OSK_AV_LOCKPICKING - OSK_AV_FIRST_SKILL;
     OskInvEnchBonuses eb;
     osk_inv_total_bonuses(&eb);
@@ -118,6 +134,12 @@ static void lock_open(void) {
     V.diff = ui_lock_tier(V.level);
     V.skill = skill;
     V.easier = has_perk(k_perk[V.diff]) ? 2.f : 1.f;
+    V.arc = has_perk(PERK_LOCKSMITH) ? 45.f : 0.f;
+    if (W.ctx->perks) { /* the perks, what is worn and drunk, a disease: "Modify Lockpick Sweet Spot"; the skill stays what it is */
+        OskLockPerks p;
+        osk_pperk_lock(W.ctx->perks, V.ref, &p);
+        V.skill = base_skill, V.easier = p.sweet_spot_mult, V.arc = p.start_arc_deg;
+    }
     V.broken_picks = 0;
     tune();
     V.spot = ((f32)rand() / (f32)RAND_MAX * 2.f - 1.f) * (PICK_RANGE - V.sweet * 0.5f);
@@ -129,101 +151,125 @@ static void lock_open(void) {
         }
     }
     if (W.ctx && W.ctx->lock_quick_hands) W.ctx->lock_quick_hands(V.ref, has_perk(PERK_QUICK_HANDS));
-    V.open = 0;
-    V.held = 0;
+    V.open = V.lock = V.lock_in = 0;
     new_pick();
     info();
 }
 
-/* how far round it goes with the pick where it is */
+/* how far round it goes with the pick where it is (0x86fd30) */
 static f32 limit(void) {
     const f32 off = fabsf(V.angle - V.spot) - V.sweet * 0.5f;
-    if (off <= 0) return 1;
-    return off < V.partial ? 0.08f + 0.85f * (1 - off / V.partial) : 0.08f;
+    return off <= 0 ? LOCK_ANGLE : off <= V.partial ? LOCK_ANGLE * (1 - off / V.partial) : 0;
+}
+static void opened(void) {
+    if (V.key && has_perk(PERK_WAX_KEY) && osk_inv_count(osk_inv_player(), V.key) <= 0) {
+        OskItemInfo kit;
+        osk_inv_add(osk_inv_player(), V.key, 1, 0);
+        if (osk_items_get(V.key, &kit)) {
+            char msg[96];
+            snprintf(msg, sizeof msg, "%s Added", kit.name);
+            osk_ui_notice(msg);
+        }
+    }
+    if (W.ctx->picked) W.ctx->picked(V.ref);
+    swfm_go(OSK_UI_NONE);
+}
+/* 0x871330, 0x870c20 */
+static void turn_lock(f32 by, f32 dt) {
+    const f32 was = V.lock;
+    V.lock = fminf(fmaxf(was + by, 0), V.max);
+    if (V.lock >= LOCK_ANGLE) {
+        strain(0);
+        V.open = 0.001f;
+        ui_swf_sound("UILockpickingUnlock");
+        return;
+    }
+    if ((was < SQUEAK_A) != (V.lock < SQUEAK_A)) ui_swf_sound("UILockpickingCylinderSqueakA");
+    if ((was < SQUEAK_B) != (V.lock < SQUEAK_B)) ui_swf_sound("UILockpickingCylinderSqueakB");
+    if (by < 0 || V.lock < V.max) {
+        strain(0);
+        return;
+    }
+    if (V.lock != was) ui_swf_sound("UILockpickingCylinderStop");
+    strain(1);
+    if (!unbreakable() && (V.health -= dt / V.breaks) <= 0) {
+        strain(0);
+        V.health = 0;
+        V.broken = 0.001f;
+        V.broken_picks++;
+        ui_swf_sound("UILockpickingPickBreak");
+        osk_inv_remove(osk_inv_player(), LOCKPICK, 1);
+        if (W.ctx->pick_broke) W.ctx->pick_broke();
+        info();
+        return;
+    }
+    V.shake_pick = chance() * 4 - 2;
+    V.shake_lock = V.lock > 0 ? chance() - 0.5f : chance() * 0.5f;
+}
+/* 0x86ff10 */
+static void move_pick(f32 by) {
+    const f32 was = V.angle, from = fmodf(was + PICK_RANGE, PICK_CLICKS);
+    V.angle = fminf(fmaxf(was + by, -PICK_RANGE), PICK_RANGE);
+    V.worn = 1 - V.health;
+    const f32 to = fmodf(V.angle + PICK_RANGE, PICK_CLICKS), moved = V.angle - was;
+    if ((moved != 0 && V.moved == 0) || (((moved > 0 && to < from) || (moved < 0 && to > from)) && rand() % 2 == 0)) ui_swf_sound("UILockpickingPickMovement");
+    V.moved = moved;
 }
 static void lock_tick(f32 dt) {
     if (dt > 0.1f) dt = 0.1f;
     if (V.open > 0) {
-        if ((V.open += dt) < OPEN_WAIT) return;
-        if (V.key && has_perk(PERK_WAX_KEY) && osk_inv_count(osk_inv_player(), V.key) <= 0) {
-            OskItemInfo kit;
-            osk_inv_add(osk_inv_player(), V.key, 1, 0);
-            if (osk_items_get(V.key, &kit)) {
-                char msg[96];
-                snprintf(msg, sizeof msg, "%s added (Wax Key)", kit.name);
-                osk_ui_notice(msg);
-            }
-        }
-        if (W.ctx->picked) W.ctx->picked(V.ref);
-        swfm_go(OSK_UI_NONE);
+        if ((V.open += dt) >= OPEN_WAIT) opened();
         return;
     }
     if (V.broken > 0) {
-        if ((V.broken += dt) < BREAKS) return;
-        if (lives() <= 0) {
+        if ((V.broken += dt) < PICK_BREAKS) return;
+        if (lives() <= 0 && osk_inv_count(osk_inv_player(), SKELETON_KEY) <= 0) {
             osk_ui_notice("You are out of lockpicks.");
             swfm_go(OSK_UI_NONE);
             return;
         }
+        tune();
         new_pick();
     }
-    V.t += dt;
-    if (V.t < INTRO * 0.8f) return;
+    V.lock_in += dt, V.pick_in += dt;
     const OskInput *in = W.in;
-    const f32 rx = in->rx, ry = in->ry;
-    const int turning = rx * rx + ry * ry > 0.16f || in->buttons & (OSK_BTN_R | OSK_BTN_CROSS);
-    if (turning) {
-        const f32 max = limit();
-        if (!V.held) ui_swf_sound("UILockpickingCylinderTurn");
-        V.held = 1;
-        V.turn += dt / LOCK_TURN;
-        if (V.turn >= 1 && max >= 1) {
-            V.turn = 1;
-            V.open = 0.001f;
-            ui_swf_sound("UILockpickingUnlock");
-            return;
+    const int busy = V.lock_in < LOCK_INTRO || V.pick_in < PICK_INTRO; /* nothing listens while they come in */
+    f32 push = sqrtf(in->rx * in->rx + in->ry * in->ry);
+    push = in->buttons & (OSK_BTN_R | OSK_BTN_CROSS) ? 1 : push > 0.25f ? fminf(push, 1) : 0;
+    if (push > 0 && !busy) {
+        if (!V.turning) {
+            V.max = limit();
+            ui_swf_sound("UILockpickingCylinderTurn");
         }
-        if (V.turn >= max) {
-            V.turn = max;
-            if (!unbreakable()) V.health -= dt / V.breaks;
-            if (V.held == 1) ui_swf_sound("UILockpickingCylinderStop"), V.held = 2;
-        }
-        if (V.health <= 0 && !unbreakable()) {
-            V.broken = 0.001f;
-            V.broken_picks++;
-            tune();
-            V.turn = 0;
-            V.held = 0;
-            ui_swf_sound("UILockpickingPickBreak");
-            osk_inv_remove(osk_inv_player(), LOCKPICK, 1);
-            if (W.ctx->pick_broke) W.ctx->pick_broke();
-            info();
-        }
+        V.turning = 1;
+        turn_lock(LOCK_TURN * push * dt, dt);
         return;
     }
-    V.held = 0;
-    if ((V.turn -= dt * 2.5f / LOCK_TURN) > 0) return;
-    V.turn = 0;
+    V.turning = 0;
+    strain(0);
+    if (V.lock > 0) turn_lock(-LOCK_BACK * dt, dt);
+    if (busy) return;
     f32 x = fabsf(in->lx) > 0.12f ? in->lx : 0;
-    if (in->buttons & OSK_BTN_LEFT) x = -0.4f;
-    if (in->buttons & OSK_BTN_RIGHT) x = 0.4f;
-    V.angle += x * fabsf(x) * PICK_SPEED * dt;
-    if (V.angle < -PICK_RANGE) V.angle = -PICK_RANGE;
-    if (V.angle > PICK_RANGE) V.angle = PICK_RANGE;
+    if (in->buttons & OSK_BTN_LEFT) x = -0.5f;
+    if (in->buttons & OSK_BTN_RIGHT) x = 0.5f;
+    move_pick(PICK_SPEED * x * x * x * dt);
 }
+static void lock_close(void) { strain(0); }
 static void lock_request(const char *n, SwfVal id, int argc, const SwfVal *argv) { (void)n, (void)id, (void)argc, (void)argv; }
 static int lock_buttons(u32 pressed) {
     if (pressed & (OSK_BTN_CIRCLE | OSK_BTN_START) && V.open <= 0) swfm_go(OSK_UI_NONE);
     return 1;
 }
-const SwfMenu swf_menu_lock = {lock_open, lock_request, lock_buttons, lock_tick, NULL, NULL};
+const SwfMenu swf_menu_lock = {lock_open, lock_request, lock_buttons, lock_tick, lock_close, NULL};
 
 void osk_ui_lock_pose(OskUiLockPose *p) {
-    p->pick = V.angle;
-    p->turn = V.turn;
-    p->intro = V.t / INTRO;
-    p->broken = V.broken / BREAKS;
-    p->strain = V.held == 2 ? 1.f - V.health : 0;
+    p->pick = V.angle + V.shake_pick;
+    p->turn = fminf(fmaxf((V.lock + V.shake_lock) / LOCK_ANGLE, 0), 1);
+    p->lock_in = fminf(V.lock_in / LOCK_INTRO, 1);
+    p->pick_in = fminf(V.pick_in / PICK_INTRO, 1);
+    p->worn = V.worn;
+    p->broken = fminf(V.broken / PICK_BREAKS, 1);
+    p->skeleton = V.skeleton;
 }
 void osk_ui_open_lock_ex(u32 ref, u32 level, u32 key_form) {
     memset(&V, 0, sizeof V);

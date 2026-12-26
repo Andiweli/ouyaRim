@@ -3,6 +3,7 @@
  * in the way, TranslateTo glides them, and a save remembers where all of it stood. */
 
 #include "app/prop_clips.h"
+#include "app/prop_graph.h"
 #include "world/world_prop_havok.h"
 #include "world/world_prop_break.h"
 #include "world/world_prop_pad.h"
@@ -10,7 +11,7 @@
 
 /* ---- where a model's animation comes from */
 #define PROP_CLIP_SLOTS 2048u /* bases with an answer (about 1300 have clips); a power of two */
-static struct { struct { u32 base, size; void *mem; } e[PROP_CLIP_SLOTS]; u32 n; u8 *rows, *pool, *dmdl; ptrdiff_t tracked; } s_clips;
+static struct { struct { u32 base, size; void *mem; } e[PROP_CLIP_SLOTS]; u32 n; u8 *rows, *pool, *dmdl, *parts, *nodes, *graphs; ptrdiff_t tracked; } s_clips;
 static u32 prop_base_type(u32 base) { /* record type of a base, 0 = not known */
     const OskQuestSys *qs = osk_quest_app_sys();
     const void *t = qs && base ? osk_quest_tables(qs)->fdir : NULL;
@@ -37,6 +38,9 @@ static u8 *prop_table(u32 type, u32 row_size) {
 }
 static void prop_clips_open(void) { /* doors.osk is mounted */
     if (!s_clips.dmdl) s_clips.dmdl = prop_table(OSK_FOURCC('D', 'M', 'D', 'L'), sizeof(OskRecList));
+    if (!s_clips.nodes) s_clips.nodes = prop_table(OSK_FOURCC('P', 'N', 'O', 'D'), sizeof(OskRecList));
+    if (!s_clips.graphs) s_clips.graphs = prop_table(OSK_FOURCC('P', 'G', 'R', 'F'), sizeof(OskRecList));
+    if (!s_clips.parts) s_clips.parts = prop_table(OSK_FOURCC('P', 'H', 'V', 'C'), sizeof(OskRecList));
     if (s_clips.rows) return;
     s_clips.rows = prop_table(OSK_FOURCC('P', 'C', 'L', 'P'), sizeof(OskRecPropModel));
     s_clips.pool = s_clips.rows ? prop_table(OSK_FOURCC('P', 'C', 'L', 'S'), 1u) : NULL;
@@ -88,6 +92,40 @@ static void *prop_break_clips(void *own, u32 *n, u32 base) { /* its own sequence
     *n = size;
     return mem;
 }
+/* The list of a base in one of the tables kept whole, `unit` u32 an entry. NULL = it has none. */
+static const u32 *prop_list(const u8 *table, u32 base, u32 unit, u32 *count) {
+    if (!table) return NULL;
+    const OskRecTableHeader *h = (const OskRecTableHeader *)(const void *)table;
+    const u32 *key = (const u32 *)(const void *)(table + h->keys_offset);
+    u32 lo = 0, hi = h->count;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2u;
+        if (key[mid] < base) lo = mid + 1u;
+        else hi = mid;
+    }
+    if (lo == h->count || key[lo] != base) return NULL;
+    const OskRecList l = ((const OskRecList *)(const void *)(table + h->rows_offset))[lo];
+    if (!l.count || ((u64)l.first + l.count) * unit > h->lists_count) return NULL;
+    *count = l.count;
+    return (const u32 *)(const void *)(table + h->lists_offset) + (size_t)l.first * unit;
+}
+static int prop_graph_src(u32 base, PropGraph *g) {
+    const OskRecTableHeader *ph = (const OskRecTableHeader *)(const void *)s_clips.pool;
+    u32 n = 0;
+    const u32 *l = ph ? prop_list(s_clips.graphs, base, 1u, &n) : NULL;
+    return prop_graph_bind(g, l, n, ph ? (const char *)s_clips.pool + ph->rows_offset : NULL, ph ? ph->count : 0);
+}
+/* What a graph moves only a piece of, or a clip bends: 'PHVC' has each part's way. */
+static void *prop_havok_split(void *own, u32 *n, u32 base) {
+    u32 count = 0;
+    const u32 *way = own ? prop_list(s_clips.parts, base, 1u, &count) : NULL, size = way ? osk_prop_havok_parts(own, way, count * 4u, NULL, 0) : 0;
+    void *mem = size ? malloc(size) : NULL;
+    if (!mem) return own;
+    osk_prop_havok_parts(own, way, count * 4u, mem, size);
+    free(own);
+    *n = size;
+    return mem;
+}
 static const void *app_prop_clip(void *user, u64 mesh, u32 base, u32 *size) {
     (void)user;
     *size = 0;
@@ -104,6 +142,7 @@ static const void *app_prop_clip(void *user, u64 mesh, u32 base, u32 *size) {
             has_door = osk_rec_lookup_list(ui_tab("DRAN"), (OskRecList){door.part[p].keys, OSK_DOOR_KEYS * 7}, 1, (u32 *)key[p], OSK_DOOR_KEYS * 7) == OSK_DOOR_KEYS * 7;
         const int row = prop_clip_src(base, &s);
         s.door = has_door ? &door : NULL, s.door_key = (const f32(*)[OSK_DOOR_KEYS][7])key;
+        s.part = has_door || !row ? NULL : (const OskRecPropPart *)(const void *)prop_list(s_clips.nodes, base, OSK_PROP_PART_U32S, &s.parts);
         s.passable = has_door ? !(door.flags & OSK_DOORF_SCRIPTED) : prop_base_type(base) == OSK_FOURCC('D', 'O', 'O', 'R');
         s.cls = row ? prop_clip_class(&s) : OSK_PROP_AUTO;
         /* what only a Havok graph moves: its own motion (the NIF of one of them has clips too, of the dust it raises) */
@@ -117,6 +156,7 @@ static const void *app_prop_clip(void *user, u64 mesh, u32 base, u32 *size) {
         void *mem = n ? malloc(n) : NULL;
         if (n && !mem) return NULL; /* (asked again) */
         if (mem && (havok ? osk_prop_havok_build(project, s.passable, mem, n) : own ? prop_clip_build(&s, mem, n) : osk_prop_anim_from_door(mem, n, &door, s.door_key)) != n) free(mem), mem = NULL, n = 0;
+        if (havok || (own && row)) mem = prop_havok_split(mem, &n, base); /* (own: a skin its clips bend) */
         const u32 nw = !havok && mem ? osk_prop_words_build(mem, project, NULL, 0) : 0;
         void *words = nw ? malloc(nw) : NULL;
         if (words && osk_prop_words_build(mem, project, words, nw) == nw) free(mem), mem = words, n = nw;
@@ -130,7 +170,7 @@ static const void *app_prop_clip(void *user, u64 mesh, u32 base, u32 *size) {
 }
 static void prop_clips_free(void) { /* after the world: what moves in a cell points into them */
     for (u32 i = 0; i < PROP_CLIP_SLOTS; i++) free(s_clips.e[i].mem);
-    free(s_clips.rows), free(s_clips.pool), free(s_clips.dmdl);
+    free(s_clips.rows), free(s_clips.pool), free(s_clips.dmdl), free(s_clips.parts), free(s_clips.nodes), free(s_clips.graphs);
     osk_mem_track(OSK_MEM_WORLD, -s_clips.tracked);
     memset(&s_clips, 0, sizeof s_clips);
 }
@@ -330,19 +370,30 @@ static void prop_pads_evict(u32 cell) {
     for (u32 i = s_pads.n; i-- > 0;)
         if (s_pads.e[i].cell == cell) s_pads.e[i] = s_pads.e[--s_pads.n];
 }
+static const PropPad *prop_pad_add(u32 ref, u32 base, u32 cell, const OskPropPad *pad, const f32 m[12]) {
+    PropPad *p = &s_pads.e[s_pads.n++];
+    p->ref = ref, p->base = base, p->cell = cell, p->pad = pad;
+    memcpy(p->m, m, sizeof p->m);
+    f32 half = 0.f;
+    const f32 mid[3] = {0.5f * (pad->min[0] + pad->max[0]), 0.5f * (pad->min[1] + pad->max[1]), 0.5f * (pad->min[2] + pad->max[2])};
+    for (int a = 0; a < 3; a++) half += (pad->max[a] - mid[a]) * (pad->max[a] - mid[a]);
+    osk_m34_point(p->m, mid, p->at);
+    p->reach = sqrtf(half * (p->m[0] * p->m[0] + p->m[4] * p->m[4] + p->m[8] * p->m[8]));
+    return p;
+}
+/* What a script put there (app_script_placed.inc.h): its own reference stands for its cell. */
+static void prop_pad_placed(u32 ref, u32 base, u64 model, const f32 m[12], int here) {
+    const OskPropPad *pad = osk_prop_pad_find(model);
+    if (!pad) return;
+    prop_pads_evict(ref);
+    if (here && s_pads.n < OSK_ARRAY_COUNT(s_pads.e)) prop_pad_add(ref, base, ref, pad, m);
+}
 static void prop_pads_scan_cell(u32 cell, const OskWorldCell *c) {
     for (u32 i = 0; c && i < c->ref_count && s_pads.n < OSK_ARRAY_COUNT(s_pads.e); i++) {
         const OskCellRef *r = &c->refs[i];
         const OskPropPad *pad = r->base_form_id && r->form_id && r->mesh_index < c->mesh_count ? osk_prop_pad_find(c->mesh_keys[r->mesh_index]) : NULL;
         if (!pad) continue;
-        PropPad *p = &s_pads.e[s_pads.n++];
-        p->ref = r->form_id, p->base = r->base_form_id, p->cell = cell, p->pad = pad;
-        memcpy(p->m, r->world, sizeof p->m);
-        f32 half = 0.f;
-        const f32 mid[3] = {0.5f * (pad->min[0] + pad->max[0]), 0.5f * (pad->min[1] + pad->max[1]), 0.5f * (pad->min[2] + pad->max[2])};
-        for (int a = 0; a < 3; a++) half += (pad->max[a] - mid[a]) * (pad->max[a] - mid[a]);
-        osk_m34_point(p->m, mid, p->at);
-        p->reach = sqrtf(half * (p->m[0] * p->m[0] + p->m[4] * p->m[4] + p->m[8] * p->m[8]));
+        const PropPad *p = prop_pad_add(r->form_id, r->base_form_id, cell, pad, r->world);
         for (u32 j = 0; pad->kind == OSK_PROP_PAD_THINGS && j < c->ref_count; j++) {
             const OskCellRef *t = &c->refs[j];
             if (!t->base_form_id || app_pick_kind(NULL, t->base_form_id) != OSK_PICK_ITEM) continue;
@@ -350,6 +401,19 @@ static void prop_pads_scan_cell(u32 cell, const OskWorldCell *c) {
             if (osk_prop_pad_holds(pad, p->m, o, 8.f, 16.f) && prop_pad_in(p->ref, t->form_id) < 0 && !app_thing_gone(t->form_id)) prop_pad_enter(p->ref, t->form_id, 1);
         }
     }
+}
+/* A trap's plate or wire on the next `far` units that way (the test player walks round it, as anybody does who has seen one). */
+static int prop_trap_ahead(const f32 at[3], f32 yaw, f32 far) {
+    for (u32 i = 0; i < s_pads.n; i++) {
+        const PropPad *p = &s_pads.e[i];
+        const f32 dx = p->at[0] - at[0], dy = p->at[1] - at[1], r = p->reach + far + 30.f;
+        if (strncmp(p->pad->model, "traps/", 6) || p->pad->kind == OSK_PROP_PAD_THINGS || dx * dx + dy * dy > r * r || app_thing_gone(p->ref)) continue;
+        for (f32 d = 16.f; d <= far; d += 16.f) {
+            const f32 feet[3] = {at[0] + sinf(yaw) * d, at[1] + cosf(yaw) * d, at[2] - 24.f};
+            if (osk_prop_pad_holds(p->pad, p->m, feet, 26.f, 48.f)) return 1;
+        }
+    }
+    return 0;
 }
 static void prop_pads_body(u32 who, const f32 feet[3], f32 radius, f32 height) {
     for (u32 i = 0; i < s_pads.n; i++) {
@@ -431,7 +495,16 @@ static void prop_wake_frame(void) {
         made += osk_quest_vm_attach_on_demand(&(OskQuestVmUser){qs}, osk_quest_vm(qs), r->form_id, 0) != 0;
     }
 }
-/* A lever one leans on (furniture) goes over as it is used; the graph of whoever uses it would say so. */
+/* The lid of a chest, the drawer of a dresser: "Open" as one searches it, "Close" when its screen is gone, each with its sound.
+ * 1 = it moves. */
+static int prop_lid(u32 ref, u32 base, int open) {
+    u32 snd[2] = {0, 0};
+    f32 m[12];
+    const OskSoundDesc *sd = ui_row("CSND", base, snd, sizeof snd) && snd[!open] ? osk_audio_find_desc(snd[!open]) : NULL;
+    if (sd && osk_world_ref_matrix(ref, m)) osk_audio_play_desc(sd, (f32[3]){m[3], m[7], m[11]}, 1.f);
+    return osk_world_prop_play(ref, open ? "Open" : "Close", NULL, 1.f, 0) == OSK_PROP_PLAY_TRACK;
+}
+/* A lever one leans on or a chain one pulls (furniture) goes as it is used; the graph of whoever uses it would say so. */
 static void prop_used(u32 ref) {
     static const char *const push = "LeverPushStart";
     OskWorldPropState st;
@@ -442,8 +515,10 @@ static void prop_used(u32 ref) {
         for (u32 k = 0; k < cells[c]->ref_count; k++) {
             if (cells[c]->refs[k].form_id != ref) continue;
             PropClipSrc s;
-            if (prop_clip_src(cells[c]->refs[k].base_form_id, &s) && osk_prop_havok_seq(osk_prop_havok_find(prop_clip_str(&s, s.model->behavior)), push))
-                osk_world_prop_play(ref, push, NULL, 1.f, 0);
+            if (!prop_clip_src(cells[c]->refs[k].base_form_id, &s)) return;
+            const char *project = prop_clip_str(&s, s.model->behavior);
+            if (osk_prop_havok_seq(osk_prop_havok_find(project), push)) osk_world_prop_play(ref, push, NULL, 1.f, 0);
+            else if (osk_prop_word(project, "PlayerPull")) osk_world_prop_play(ref, "Pull", NULL, 1.f, 0); /* the chain of a furniture */
             return;
         }
 }
@@ -577,6 +652,79 @@ static int prop_solid_hits(const PropSolid *s, const f32 feet[3], f32 radius, f3
     }
     return 0;
 }
+/* A trap door that shuts under a swimmer takes him up out of the water with it (doors do the same: swing_scoops). How high its top is within him now, 0 = it is not under him or does not rise. */
+static f32 prop_scoops(const PropSolid *s, const f32 feet[3], f32 height) {
+    const f32 o[3] = {feet[0], feet[1], feet[2] + 0.9f * height}, down[3] = {0.f, 0.f, -1.f};
+    OskRayHit h;
+    if (!osk_collision_raycast(A.col, o, down, 0.9f * height, &h) || h.terrain || h.owner != ((s->cell << 16) | s->idx) || h.normal[2] < 0.5f) return 0.f;
+    f32 best = 16.f, l[3], from[3], to[3], rise = 0.f;
+    for (u32 i = 0; i < s->n; i++) {
+        const f32 d = prop_part_near(s->mesh[i], s->now[i], h.point, l);
+        if (d < best) best = d, osk_m34_point(s->was[i], l, from), osk_m34_point(s->now[i], l, to), rise = to[2] - from[2];
+    }
+    return rise > 1e-3f ? h.point[2] - feet[2] : 0.f;
+}
+/* Something that swings against the player takes him along ahead of it, as Havok does: were he only moved out of it afterwards, the shortest way out can be the far side,
+ * and a spiked wall shuts him in its niche (Sunderstone Gorge). No further than the room there is; what comes from behind him only is not in his way. */
+static void prop_shoves(const PropSolid *s, f32 radius, f32 height) {
+    const u32 owner = (s->cell << 16) | s->idx;
+    f32 *pos = A.player.pos, l[3], from[3], to[3];
+    for (u32 i = 0; i < s->n; i++) {
+        for (f32 z = radius < 0.5f * height ? radius : 0.5f * height; z < height; z += radius * 1.5f) {
+            const f32 p[3] = {pos[0], pos[1], pos[2] + z};
+            if (prop_part_near(s->mesh[i], s->was[i], p, l) > 200.f) break;
+            osk_m34_point(s->was[i], l, from);
+            osk_m34_point(s->now[i], l, to);
+            f32 d[3] = {to[0] - from[0], to[1] - from[1], 0.f};
+            const f32 go = sqrtf(d[0] * d[0] + d[1] * d[1]);
+            if (go < 0.05f || go < 0.5f * fabsf(to[2] - from[2]) || (p[0] - from[0]) * d[0] + (p[1] - from[1]) * d[1] < 0.f) continue;
+            /* no swing: another animation began with it somewhere else (a lever pulled again while Potema's doors turn). That
+             * threw him 170 units, past the wall beside it */
+            if (go > 4.f * radius) continue;
+            d[0] /= go, d[1] /= go;
+            /* touched on its way through the frame? then to where its face has gone, and off it */
+            const u32 steps = go > 6.f * radius ? 12u : 1u + (u32)(go / (0.5f * radius));
+            int met = 0;
+            f32 n[2] = {0.f, 0.f};
+            for (u32 k = 1; k <= steps && !met; k++) {
+                f32 m[12];
+                for (int a = 0; a < 12; a++) m[a] = s->was[i][a] + (s->now[i][a] - s->was[i][a]) * (f32)k / (f32)steps;
+                met = prop_part_near(s->mesh[i], m, p, l) < radius;
+                osk_m34_point(m, l, to);
+                n[0] = p[0] - to[0], n[1] = p[1] - to[1];
+            }
+            const f32 nl = hypotf(n[0], n[1]);
+            if (!met) continue;
+            if (nl > 1.f) { /* off its face (a pillar's corner that turns past him does not take him round with it) */
+                if (n[0] * d[0] + n[1] * d[1] < 0.3f * nl) continue;
+                d[0] = n[0] / nl, d[1] = n[1] / nl;
+            }
+            f32 way = 0.f;
+            const f32 most = go + 2.f * radius;
+            for (; way < most; way += 2.f) {
+                const f32 q[3] = {p[0] + d[0] * way, p[1] + d[1] * way, p[2]};
+                const f32 near = prop_part_near(s->mesh[i], s->now[i], q, l);
+                osk_m34_point(s->now[i], l, to);
+                if (near >= radius && (q[0] - to[0]) * d[0] + (q[1] - to[1]) * d[1] >= 0.f) break;
+            }
+            /* never clear of it that way (between a leaf's end and the wall it turns against): along with it, no further. And
+             * he gets out of it bit by bit, not a man's width in one frame: that threw him through the wall beside
+             * Potema's turning doors, out of the world */
+            way = way >= most ? go : fminf(way, go + 6.f);
+            /* the room there is, past the thing itself */
+            f32 o[3] = {p[0], p[1], p[2]}, room = way + radius, gone = 0.f;
+            OskRayHit h;
+            for (u32 guard = 0; guard < 16 && gone < room && osk_collision_raycast(A.col, o, d, room - gone, &h); guard++) {
+                gone += h.distance;
+                if (h.terrain || h.owner != owner) { room = gone; break; }
+                gone += 0.05f; /* (the wall may stand right against its face) */
+                for (int a = 0; a < 2; a++) o[a] = p[a] + d[a] * gone;
+            }
+            if (way > room - radius) way = room - radius;
+            if (way > 0.f) pos[0] += d[0] * way, pos[1] += d[1] * way;
+        }
+    }
+}
 /* Once a frame, after the world moved its props: whom they strike (traps: the scripts decide what it does), and the player
  * who stands on one goes where it goes. Nothing moves in most frames. */
 static void prop_solids_frame(f32 dt) {
@@ -611,7 +759,18 @@ static void prop_solids_frame(f32 dt) {
             if (best < 64.f && d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 64.f * 64.f)
                 osk_player_apply_platform_delta(&A.player, d);
         }
-        if (here && !(CB.ok && CB.pc.dead) && !carries && prop_solid_hits(s, A.player.pos, pr, ph, dt, vel, pos)) osk_app_prop_touches(ref, base, 0x14u, vel, pos);
+        if (here && A.player.swimming && !carries) {
+            const f32 up = prop_scoops(s, A.player.pos, ph), head[3] = {A.player.pos[0], A.player.pos[1], A.player.pos[2] + ph - 10.f}, above[3] = {0.f, 0.f, 1.f};
+            OskRayHit roof;
+            if (up > 0.f && !osk_collision_raycast(A.col, head, above, up + 12.f, &roof)) {
+                A.player.pos[2] += up + 1.f;
+                if (A.player.vel[2] < 0.f) A.player.vel[2] = 0.f;
+            }
+        }
+        if (here && !(CB.ok && CB.pc.dead) && !carries && prop_solid_hits(s, A.player.pos, pr, ph, dt, vel, pos)) {
+            osk_app_prop_touches(ref, base, 0x14u, vel, pos);
+            if (!s_mount.active && !s_no_clip) prop_shoves(s, pr, ph);
+        }
         for (u32 i = 0; i < CB.cap_n; i++) {
             const OskCombatant *cb = osk_combatant_get(CB.cap_ref[i]);
             if (cb && cb->flags & OSK_CBT_F_DEAD) continue;
@@ -674,6 +833,44 @@ static void prop_sound(u32 ref, const char *name) {
     if (DR.phase == OSK_APP_TRANSITION_NONE && osk_world_ref_matrix(ref, m)) cb_named_sound(name, (const f32[3]){m[3], m[7], m[11]});
 }
 static void glide_arrived(u32 ref);
+static const OskWorldCell *prop_cell(u32 ref, u32 *idx) {
+    const OskWorldCell *cells[64];
+    const u32 nc = osk_world_ready_cells(cells, 64);
+    for (u32 c = 0; c < nc; c++)
+        for (u32 i = 0; i < cells[c]->ref_count; i++)
+            if (cells[c]->refs[i].form_id == ref) return *idx = i, cells[c];
+    return NULL;
+}
+/* Its graph comes to state s: the clip and the sound of it; one the model has no such clip for is over at once. Back at the
+ * start it is as it was placed. 0 = nothing plays. */
+static int prop_graph_enter(u32 ref, const PropGraph *g, int s, int now) {
+    WProp *p = wprop_get(ref, 1);
+    for (u32 k = 0; s >= 0 && k < 8u; k++, s = prop_graph_ended(g, s)) {
+        const char *clip = g->pool + g->state[s].clip, *snd = event_sound(g->pool + g->state[s].sound);
+        if (g->state[s].flags & OSK_PROPS_START && !(p && p->flags & WPROP_HELD)) {
+            osk_world_prop_clear(ref);
+            if (p) p->flags &= ~(u32)(WPROP_ANIM | WPROP_QUIET | WPROP_PENDING), p->anim[0] = 0;
+            return 0;
+        }
+        if (snd && !now) prop_sound(ref, snd);
+        if (!osk_world_prop_play(ref, clip, NULL, 1.f, now ? OSK_PROP_PLAYF_INSTANT : 0)) continue;
+        if (p) p->flags = (p->flags & ~(u32)(WPROP_QUIET | WPROP_PENDING | WPROP_HUSH)) | WPROP_ANIM | (now ? WPROP_HUSH : 0u), snprintf(p->anim, sizeof p->anim, "%s", clip);
+        return 1;
+    }
+    return 0;
+}
+/* What a clip says on its way, and that it is over, lead its graph on. */
+static void prop_graph_follow(u32 ref, const char *clip, const char *event) {
+    OskWorldPropState st;
+    PropGraph g;
+    u32 i = 0;
+    const OskWorldCell *c = osk_world_prop_state(ref, &st) && !strcasecmp(st.anim, clip) ? prop_cell(ref, &i) : NULL; /* (a script may have started another) */
+    if (!c || !prop_graph_src(c->refs[i].base_form_id, &g)) return;
+    const int over = !strcmp(event, OSK_PROP_EV_END), at = prop_graph_at(&g, clip, over ? "end" : event);
+    if (at < 0 || strcasecmp(g.pool + g.state[at].clip, clip)) return;
+    const int to = over ? prop_graph_ended(&g, at) : prop_graph_next(&g, at, event);
+    if (to >= 0) prop_graph_enter(ref, &g, to, 0);
+}
 static void app_prop_world_event(u32 ref, const char *anim, const char *event, void *user) {
     (void)user;
     if (!strcmp(anim, OSK_PROP_TRANSLATE)) { /* (stopped: whoever stopped it has said so) */
@@ -690,6 +887,7 @@ static void app_prop_world_event(u32 ref, const char *anim, const char *event, v
     const char *snd = event_sound(event);
     if (snd && !(p && p->flags & WPROP_HUSH)) prop_sound(ref, snd);
     osk_app_prop_anim_event(ref, event);
+    prop_graph_follow(ref, anim, event);
 }
 static int prop_cell_fresh(u32 cell) { /* what a script's OnLoad sets is there at once */
     for (u32 k = 0; k < SCOL_CELLS; k++) if (SC.cell[k].id == cell) return s_play_t - SC.cell[k].born < 1.f;
@@ -737,6 +935,12 @@ static f32 app_prop_world_play(void *user, u32 ref, u32 base, u32 cell_id, u32 r
     OskWorldPropState st;
     const int stood = osk_world_prop_state(ref, &st);
     const f32 was = stood ? st.value : 0.f;
+    PropGraph g;
+    if (!swung && prop_graph_src(base, &g) && prop_graph_knows(&g, anim)) {
+        const int to = prop_graph_next(&g, prop_graph_at(&g, stood && st.anim[0] ? st.anim : NULL, anim), anim);
+        if (to < 0 || !prop_graph_enter(ref, &g, to, now)) return 0.f; /* not heard, or nothing to be seen of it */
+        return !now && osk_world_prop_state(ref, &st) && st.duration > 0.f ? st.duration : 0.001f;
+    }
     char from[OSK_PROP_NAME];
     if (stood && st.anim[0]) { /* "Open" of a ring that was turned: "Open@Trigger02" */
         u32 size;
@@ -851,6 +1055,7 @@ static int glide_native(OskScriptCall *c, void *user) {
     }
     speed = script_f(c, speed_arg, 100.f);
     turns = script_f(c, speed_arg + 1u, 0.f) / 57.2957795f;
+    if (getenv("OSK_GLIDE_TRACE")) OSK_LOGI("glide: %08x from (%.0f %.0f %.0f) to (%.0f %.0f %.0f) speed %.1f", (unsigned)ref, m[3], m[7], m[11], to[0], to[1], to[2], speed);
     if (!osk_world_ref_translate_to(ref, to, turn, speed, turns)) return s_glide[what].fn(c, s_glide[what].user);
     const f32 d[3] = {to[0] - m[3], to[1] - m[7], to[2] - m[11]}, way = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
     const f32 scale = sqrtf(m[0] * m[0] + m[4] * m[4] + m[8] * m[8]);
@@ -926,7 +1131,7 @@ static void prop_scripts_bind(OskQuestSys *qs) { /* on a new quest system: what 
 
 /* ---- in a save ('WSTA'): little-endian, every entry as long as its header says, so that later ones may add to it */
 #define WSTA_VERSION 1u
-typedef struct SaveWsta { u32 version, prop_count, prop_size, summon_size, sit_size, pad[3]; } SaveWsta; /* 32 B, then the entries, the summon, the seat */
+typedef struct SaveWsta { u32 version, prop_count, prop_size, summon_size, sit_size, help, key[2]; } SaveWsta; /* 32 B (help: the first-time boxes seen; key: the quick keys' forms), then the entries, the summon, the seat */
 typedef struct SaveWProp {
     u32 ref, flags;
     char anim[48];
@@ -975,6 +1180,7 @@ static void wsta_save(OskSaveWriter *w) {
     SaveWsta h;
     memset(&h, 0, sizeof h);
     h.version = WSTA_VERSION, h.prop_size = sizeof(SaveWProp);
+    h.help = osk_ui_help_seen(), h.key[0] = osk_favorite_key(0), h.key[1] = osk_favorite_key(1);
     for (u32 i = 0; i < s_wp.n; i++) {
         SaveWProp o;
         if (!wprop_fill(&o, &s_wp.e[i])) continue;
@@ -1021,8 +1227,12 @@ static void wsta_load(const OskSaveImage *img) {
     const u8 *p = (const u8 *)osk_save_find(img, OSK_SAVE_CHUNK_WSTA, &sz, &ver);
     SaveWsta h;
     wprops_reset();
+    osk_ui_help_set_seen(0);
     if (!p || ver != WSTA_VERSION + 1u || sz < sizeof h) return;
     memcpy(&h, p, sizeof h);
+    osk_ui_help_set_seen(h.help);
+    for (int k = 0; k < 2; k++)
+        if (h.key[k] && osk_favorite_key(k) != h.key[k]) osk_favorite_key_set(k, h.key[k]);
     if ((u64)sizeof h + (u64)h.prop_count * h.prop_size + h.summon_size + h.sit_size > sz) return;
     p += sizeof h;
     for (u32 i = 0; i < h.prop_count; i++, p += h.prop_size) {
@@ -1069,6 +1279,7 @@ static void wsta_load(const OskSaveImage *img) {
         }
     }
 }
+static void wprops_rings_down(void);
 /* What a save says of the things in the cells that have come in since. */
 static void wprops_restore(void) {
     if (!s_wp.pending || !s_scol_came) return;
@@ -1095,23 +1306,61 @@ static void wprops_restore(void) {
             char step[24];
             const char *anim = p->anim;
             if (p->flags & WPROP_STEPPED) snprintf(step, sizeof step, "stage%d", (int)(p->value + 0.5f)), anim = step;
-            const OskWorldCell *cells[64];
             const OskPropSeq *q = NULL;
-            const u32 nc = osk_world_ready_cells(cells, 64);
-            for (u32 c = 0; c < nc; c++)
-                for (u32 k = 0; k < cells[c]->ref_count; k++)
-                    if (cells[c]->refs[k].form_id == p->ref) {
-                        u32 size;
-                        const u32 mi = cells[c]->refs[k].mesh_index;
-                        const void *mem = app_prop_clip(NULL, mi < cells[c]->mesh_count ? cells[c]->mesh_keys[mi] : 0, cells[c]->refs[k].base_form_id, &size);
-                        const OskPropAnimHeader *h = mem ? osk_prop_anim_bind(mem, size) : NULL;
-                        q = h ? osk_prop_anim_find(h, anim) : NULL;
-                    }
+            u32 k = 0, size;
+            const OskWorldCell *c = prop_cell(p->ref, &k);
+            if (c) {
+                const u32 mi = c->refs[k].mesh_index, base = c->refs[k].base_form_id;
+                PropGraph g;
+                const int rest = prop_graph_src(base, &g) ? prop_graph_rest(&g, anim) : -1;
+                if (rest >= 0) anim = g.pool + g.state[rest].clip, snprintf(p->anim, sizeof p->anim, "%s", anim);
+                if (rest >= 0 && g.state[rest].flags & OSK_PROPS_START && !(p->flags & WPROP_HELD)) { p->flags &= ~(u32)WPROP_ANIM; continue; }
+                const void *mem = app_prop_clip(NULL, mi < c->mesh_count ? c->mesh_keys[mi] : 0, base, &size);
+                const OskPropAnimHeader *h = mem ? osk_prop_anim_bind(mem, size) : NULL;
+                q = h ? osk_prop_anim_find(h, anim) : NULL;
+            }
             const int loops = q && q->flags & OSK_PROP_SEQ_LOOP; /* a fan turns on: it has no end to be at */
             if (!loops) p->flags |= WPROP_QUIET;
             if (!osk_world_prop_play(p->ref, anim, NULL, 1.f, loops ? 0u : (u32)OSK_PROP_PLAYF_INSTANT)) p->flags &= ~(u32)(WPROP_QUIET | WPROP_ANIM);
         }
     }
+    wprops_rings_down();
+}
+/* 1.0 let a ring of a puzzle door turn while the door went down: it came back up and stood in the way for good. In such a
+ * save the keyhole (or the base) is down and the ring about it is not: it goes where they are. */
+static void wprops_rings_down(void) {
+    for (u32 i = 0; i < s_wp.n; i++) {
+        WProp *p = &s_wp.e[i];
+        f32 m[12], n[12];
+        u32 k = 0, size;
+        if (!(p->flags & WPROP_ANIM) || p->flags & WPROP_PENDING || strncasecmp(p->anim, "Trigger0", 8) || !osk_world_ref_matrix(p->ref, m)) continue;
+        for (u32 j = 0; j < s_wp.n; j++) {
+            if (strcasecmp(s_wp.e[j].anim, "Open") || s_wp.e[j].flags & WPROP_PENDING || !osk_world_ref_matrix(s_wp.e[j].ref, n) ||
+                fabsf(m[3] - n[3]) + fabsf(m[7] - n[7]) > 8.f || fabsf(m[11] - n[11]) > 400.f) continue;
+            const OskWorldCell *c = prop_cell(p->ref, &k);
+            const void *mem = c ? app_prop_clip(NULL, 0, c->refs[k].base_form_id, &size) : NULL;
+            const OskPropAnimHeader *h = mem ? osk_prop_anim_bind(mem, size) : NULL;
+            const OskPropSeq *q = h ? osk_prop_anim_find(h, "Open") : NULL;
+            if (!q || !(q->flags & OSK_PROP_SEQ_LAST)) break;
+            char down[OSK_PROP_NAME];
+            snprintf(down, sizeof down, "Open@%.40s", p->anim);
+            q = osk_prop_anim_find(h, down);
+            if (!q || strcasecmp(osk_prop_anim_name(h, q->name), down)) snprintf(down, sizeof down, "Open");
+            if (osk_world_prop_play(p->ref, down, NULL, 1.f, OSK_PROP_PLAYF_INSTANT)) snprintf(p->anim, sizeof p->anim, "%s", down), p->flags |= WPROP_QUIET;
+            OSK_LOGI("props: ring %08X of an open puzzle door goes down with it", p->ref);
+            break;
+        }
+    }
+}
+/* The clip a placed thing is in, for the particles that hang on it (fx/particles.h). */
+static int prop_clip_now(u32 ref, u32 base, u32 *name, f32 *seconds) {
+    OskWorldPropState st;
+    PropGraph g;
+    PropClipSrc src;
+    *name = OSK_PSYS_CLIP_REST, *seconds = 0.f;
+    if (osk_world_prop_state(ref, &st) && st.anim && st.anim[0]) return *name = (u32)osk_path_key(st.anim), *seconds = st.time, 1;
+    if (prop_graph_src(base, &g)) return *name = (u32)osk_path_key(g.pool + g.state[prop_graph_at(&g, NULL, NULL)].clip), 1;
+    return prop_clip_src(base, &src);
 }
 /* A room's things that a script put elsewhere (MoveTo): outside moved_props_frame has them drawn, inside they stand here. */
 static void wprops_follow(void) {

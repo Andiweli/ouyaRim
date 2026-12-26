@@ -124,7 +124,7 @@ fi
 if [ "${OSK_SKIP_ACTORS:-0}" != 1 ] && [ -f "$OUT/actors_static_needed.txt" ]; then
   stage "7/7 actor static attachments (weapons / shields, F4)"
   SCRATCH="$OUT/.actors_static.scratch"; mkdir -p "$SCRATCH"   # osk-mesh writes textures_referenced.txt to --outdir
-  "$B/osk-mesh" --outdir "$SCRATCH" --data "$DATA" --list "$OUT/actors_static_needed.txt" \
+  "$B/osk-mesh" --outdir "$SCRATCH" --data "$DATA" --list "$OUT/actors_static_needed.txt" --variants "$OUT/actors_variants.txt" \
     --out "$OUT/actors_static.osk.tmp" --textures --tex-out "$OUT/actors_static_tex.osk.tmp" >/dev/null
   publish actors_static.osk
   publish actors_static_tex.osk

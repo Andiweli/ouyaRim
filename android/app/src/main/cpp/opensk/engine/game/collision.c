@@ -165,6 +165,20 @@ const OskColShape *osk_colshape_build(void *mem, size_t mem_size, const f32 *ver
     return s;
 }
 
+int osk_colshape_ok(const OskColShape *s, u32 size) {
+    if (size < sizeof *s || s->magic != OSK_COLSHAPE_MAGIC || !s->tri_count || !s->node_count || (s->node_offset & 3u) ||
+        (s->vert_offset & 3u) || (s->index_offset & 1u) || (u64)s->node_offset + (u64)s->node_count * sizeof(OskColNode) > size ||
+        (u64)s->vert_offset + (u64)s->vert_count * 12u > size || (u64)s->index_offset + (u64)s->tri_count * 6u > size)
+        return 0;
+    const OskColNode *n = (const OskColNode *)((const u8 *)s + s->node_offset);
+    for (u32 i = 0; i < s->node_count; i++) /* children come after their box: a walk down ends */
+        if (n[i].count ? n[i].first > s->tri_count || n[i].count > s->tri_count - n[i].first : n[i].first <= i + 1u || n[i].first >= s->node_count) return 0;
+    const u16 *ix = (const u16 *)((const u8 *)s + s->index_offset);
+    for (u32 i = 0; i < s->tri_count * 3u; i++)
+        if (ix[i] >= s->vert_count) return 0;
+    return 1;
+}
+
 /* ======================== world ======================== */
 
 static size_t world_layout(const OskCollisionConfig *c, size_t *cells, size_t *inst, size_t *nodes) {
@@ -373,7 +387,11 @@ void osk_collision_remove_cell(OskCollisionWorld *w, s32 gx, s32 gy) {
     }
 }
 
-static s32 floor_div(f32 v, f32 size) { return (s32)floorf(v / size); }
+/* (Bounded: a damaged file can give somebody a place out of all range, or none. The loops over cells would not end.) */
+static s32 floor_div(f32 v, f32 size) {
+    const f32 q = floorf(v / size);
+    return !(q > -8e6f) ? -8000000 : q < 8e6f ? (s32)q : 8000000;
+}
 
 typedef struct Quad {
     f32 x0, y0;
@@ -483,7 +501,9 @@ void osk_collision_set_water_fn(OskCollisionWorld *w, OskCollisionWaterFn fn, vo
     w->water_user = user;
 }
 
-int osk_collision_water_height(const OskCollisionWorld *w, const f32 pos[3], f32 *z) {
+int osk_collision_water_height(const OskCollisionWorld *w, const f32 pos[3], f32 *z) { return osk_collision_water_height_in(w, pos, -1e30f, z); }
+
+int osk_collision_water_height_in(const OskCollisionWorld *w, const f32 pos[3], f32 was, f32 *z) {
     const Cell *c = find_cell(w, floor_div(pos[0], OSK_CELL_SIZE), floor_div(pos[1], OSK_CELL_SIZE));
     f32 s[OSK_COL_WATER_MAX + 1];
     u32 n = 0, open = 0;
@@ -497,7 +517,7 @@ int osk_collision_water_height(const OskCollisionWorld *w, const f32 pos[3], f32
             continue;
         }
         if (over && s[i] >= above) continue;
-        if (!((open >> i) & 1u) && s[i] - pos[2] > 40.f) { /* (from above the step one stands on) */
+        if (!((open >> i) & 1u) && s[i] - pos[2] > 40.f && fabsf(s[i] - was) > 32.f) { /* (from above the step one stands on) */
             const f32 o[3] = {pos[0], pos[1], pos[2] + 32.f}, up[3] = {0.f, 0.f, 1.f};
             OskRayHit h;
             if (osk_collision_raycast(w, o, up, s[i] - o[2] - 4.f, &h)) continue;
@@ -810,7 +830,7 @@ static void closest_on_tri(f32 out[3], const f32 p[3], const f32 a[3], const f32
 }
 
 /* Ericson 5.1.9, segments p1q1 and p2q2. Returns squared distance. */
-static f32 closest_seg_seg(const f32 p1[3], const f32 q1[3], const f32 p2[3], const f32 q2[3], f32 c1[3], f32 c2[3]) {
+f32 osk_closest_seg_seg(const f32 p1[3], const f32 q1[3], const f32 p2[3], const f32 q2[3], f32 c1[3], f32 c2[3]) {
     f32 d1[3], d2[3], r[3];
     gm_sub(d1, q1, p1);
     gm_sub(d2, q2, p2);
@@ -887,7 +907,7 @@ static f32 closest_seg_tri(const f32 p[3], const f32 q[3], const f32 a[3], const
     }
     const f32 *edge[3][2] = { { a, b }, { b, c }, { c, a } };
     for (int i = 0; i < 3; i++) {
-        f32 d2 = closest_seg_seg(p, q, edge[i][0], edge[i][1], c1, c2);
+        f32 d2 = osk_closest_seg_seg(p, q, edge[i][0], edge[i][1], c1, c2);
         if (d2 < best) {
             best = d2;
             gm_copy(on_seg, c1);

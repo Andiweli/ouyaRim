@@ -1,0 +1,5 @@
+/* What a metal mirrors, a piece that stands still: no shadow of the sun, one or two lamps, no beams. */
+#define OSK_NO_SHADOW 1
+#define OSK_SHINE_LAMPS 2
+#define OSK_PL_OMNI 1
+#include "inc_shine_vert.cg"

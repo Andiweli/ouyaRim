@@ -36,7 +36,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         File write = new File(Environment.getExternalStorageDirectory(), "ouyaRim");
         write.mkdirs();
         File pak = new File("/mnt/usbdrive/ouyaRim");
-        if (!pak.isDirectory()) pak = new File("/mnt/usbdrive/ouyaSky"); // its name before the port was renamed
         if (!pak.isDirectory()) pak = write;
         nativeStart(write.getPath(), pak.getPath());
     }

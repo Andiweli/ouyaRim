@@ -49,13 +49,13 @@ static struct {
     f32 settle;
     u32 textless;                       /* T-QUEST8: build_choices: the first topic left out for having no player line */
     OskDialogueView view;
-    char name[64];
-    char choice_text[OSK_DIALOGUE_MAX_CHOICES][96];
+    char name[OSK_NAME_LEN];
+    char choice_text[OSK_DIALOGUE_MAX_CHOICES][256];
     u32 choice_info[OSK_DIALOGUE_MAX_CHOICES]; /* INFO picked when the choice was listed (fallback if re-pick fails) */
     char line_text[512];                /* the response with its text tags filled in (<Alias=...>, <Global=...>) */
     /* scene subtitle */
-    char sub_speaker[64];
-    char sub_text[256];
+    char sub_speaker[OSK_NAME_LEN];
+    char sub_text[512];
     f32 sub_left;
     struct { u32 speaker; f32 seconds; } said[8]; /* T-CHARS3: scene lines spoken since the last drain (head tracking) */
     u32 said_n;
@@ -84,6 +84,7 @@ static struct {
     int have_listener;
     f32 listener[3];
     u32 listener_world, listener_cell;
+    u32 activated; /* who was activated just now, 'AFAV' and all: the conversation that follows does not send it again */
 } D;
 
 static const OskRecTableHeader *hdr(const void *t) { return (const OskRecTableHeader *)t; }
@@ -132,10 +133,11 @@ static int force_greet_hook(void *user, u32 actor, u32 topic);
 
 static int bark_topic(const OskRecDial *d) {
     /* and the miscellaneous reactions: goodbye, bumped into, trespass, stealing, assault, murder, observing a corpse,
-     * time to go */
+     * time to go; a follower given orders: what is it, yes, no, never, that was all */
     static const u32 kMisc[] = {OSK_FOURCC('G', 'B', 'Y', 'E'), OSK_FOURCC('B', 'U', 'M', 'P'), OSK_FOURCC('T', 'R', 'E', 'S'),
                                 OSK_FOURCC('S', 'T', 'O', 'L'), OSK_FOURCC('A', 'S', 'S', 'A'), OSK_FOURCC('M', 'U', 'R', 'D'),
-                                OSK_FOURCC('O', 'B', 'S', 'V'), OSK_FOURCC('T', 'I', 'M', 'E')};
+                                OSK_FOURCC('O', 'B', 'S', 'V'), OSK_FOURCC('T', 'I', 'M', 'E'), OSK_FOURCC('S', 'H', 'O', 'W'), OSK_FOURCC('A', 'G', 'R', 'E'),
+                                OSK_FOURCC('R', 'E', 'F', 'U'), OSK_FOURCC('M', 'R', 'E', 'F'), OSK_FOURCC('F', 'E', 'X', 'T')};
     for (u32 i = 0; i < OSK_ARRAY_COUNT(kMisc); i++) if (d->subtype == kMisc[i]) return 1;
     return d->category == OSK_DIAL_CAT_COMBAT || d->category == OSK_DIAL_CAT_DETECTION || d->subtype == OSK_FOURCC('H', 'E', 'L', 'O') ||
            d->subtype == OSK_FOURCC('I', 'D', 'L', 'E');
@@ -241,12 +243,6 @@ static int quest_ok(u32 quest, u32 speaker) {
 
 static int info_ok(u32 info_form, const OskRecInfo *in, u32 quest, u32 speaker) {
     if ((in->flags & OSK_INFO_F_SAY_ONCE) && osk_quest_info_said(D.qs, info_form)) return 0;
-    if (in->speaker && osk_quest_tables(D.qs)->npc) {
-        /* ANAM speaker: the line belongs to that NPC_ base only */
-        const OskRecRefLoc *l = D.t->refl ? (const OskRecRefLoc *)osk_rec_find(D.t->refl, speaker) : NULL;
-        /* T-QUEST8: for a talking activator it only names whose voice it is (the Augur of Dunlain) */
-        if (l && l->base != in->speaker && !osk_quest_is_talking_activator(D.qs, speaker)) return 0;
-    }
     OskCondCtx ctx = {quest, speaker, PLAYER_REF, NULL, speaker, 1, 0, NULL};
     return osk_quest_cond_eval(D.qs, in->cond, &ctx);
 }
@@ -388,7 +384,9 @@ u64 osk_dialogue_voice_key(u32 info, u32 response_number, u32 speaker, char *pat
     const OskRecInfo *in = info_of(info);
     if (in && !in->voice && in->shared) { info = in->shared; in = info_of(info); } /* shared info: its files */
     if (!in || !in->voice) return 0;
-    u32 vt = osk_dialogue_voice_type(speaker);
+    /* ANAM names whose voice it is, not who may say it: Boethiah out of the mouth of the one slain for her (DA02), the Augur */
+    const OskRecNpc *whose = in->speaker && D.t->npc ? (const OskRecNpc *)osk_rec_find(D.t->npc, in->speaker) : NULL;
+    u32 vt = whose && whose->voice ? whose->voice : osk_dialogue_voice_type(speaker);
     const OskRecVtyp *v = vt && D.t->vtyp ? (const OskRecVtyp *)osk_rec_find(D.t->vtyp, vt) : NULL;
     if (!v) return 0;
     const char *stem = osk_quest_strd(D.qs, in->voice);
@@ -784,7 +782,7 @@ static void subst(u32 info, u32 speaker, const char *text, char *out, u32 cap) {
     static const char tag[] = "<CrimeGold>";
     char *at = D.cfg.crime_gold && cap ? strstr(out, tag) : NULL;
     if (!at) return;
-    char rest[256], num[16];
+    char rest[512], num[16];
     snprintf(rest, sizeof rest, "%s", at + sizeof tag - 1u);
     snprintf(num, sizeof num, "%d", (int)D.cfg.crime_gold(D.cfg.user, speaker));
     snprintf(at, cap - (u32)(at - out), "%s%s", num, rest);
@@ -969,6 +967,7 @@ static int say(u32 topic, u32 info) {
     D.resp = 0;
     D.state = ST_SAYING;
     D.view.speaking = 1;
+    OSK_LOGI("dialogue: %s (%08x) to the player: %08x of %08x", D.name, (unsigned)D.speaker, (unsigned)info, (unsigned)topic);
     D.view.info = info;
     D.view.topic = topic;
     D.view.nchoices = 0;
@@ -1043,10 +1042,12 @@ void osk_dialogue_leave(void) {
     if (who) osk_dialogue_bark(who, OSK_FOURCC('G', 'B', 'Y', 'E'), 1); /* "Farewell." as the player turns away */
 }
 
+void osk_dialogue_activated(u32 actor) { D.activated = actor; }
 int osk_dialogue_begin(u32 actor) {
     if (!D.ok || !actor) return 0;
     if (D.state != ST_IDLE) osk_dialogue_end();
-    if (!osk_quest_is_talking_activator(D.qs, actor)) osk_quest_story_activate_actor(D.qs, 0, actor); /* 'AFAV': the player came up to them */
+    if (D.activated != actor && !osk_quest_is_talking_activator(D.qs, actor)) osk_quest_story_activate_actor(D.qs, 0, actor); /* 'AFAV': the player came up to them */
+    D.activated = 0;
     memset(&D.view, 0, sizeof D.view);
     D.view.emotion = -1;
     D.speaker = actor;

@@ -1,5 +1,16 @@
 # ouyaRim changelog
 
+## 1.1
+
+- Engine updated to OpenSK-Vita 1.1.1: horses, bow aiming, killmoves, werewolf form, tutorial messages and many quest and combat fixes. Needs game data converted with converter 1.1 in the folder `ouyaRim`; data of 1.0.x does not work with it (saves do: folder `saves` inside).
+- Rain and snow follow the weather records of the game (particle size, wind, density).
+- Blood, scorch and frost marks lie on uneven ground, fade out, and use the original pictures; blood drops on the screen.
+- Spell effects over bodies (frost, fire, wards, ghosts), bodies that fade in and out, weapon trails.
+- Sun and sun glare use the original pictures.
+- Distant mountains and the world map: rocks have their snow and structure again, and cliffs no longer go missing (only with newly converted meshes_lodblk.osk, lodsnow.osk and worldmap.osk; the change to the converter is not published yet).
+- Smoother: the snow and shapes of distant mountains cost far less, drawing programs are built at the start (about 2 seconds longer) instead of stopping the game when something new comes into view, and no more automatic screenshots during play.
+- Left out on the OUYA: metal reflections, radial blur and double vision.
+
 ## 1.0.1
 
 - Waiting has its own button: D-pad right (L3 + Y still works). Sleeping is as before: O on a bed that belongs to nobody else.

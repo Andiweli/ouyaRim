@@ -61,7 +61,7 @@ static u32 look_hash(const GlSub *d, u32 key) {
     return mix(mix(2166136261u, v, 4), d->mat[OSK_M_EMIT], (OSK_M_COUNT - OSK_M_EMIT) * 4);
 }
 static int same_look(const Batch *b, const GlSub *d, u32 key) {
-    return b->key == key && b->d.tex == d->tex && b->d.glow == d->glow && b->d.clamp == d->clamp && b->d.two_sided == d->two_sided &&
+    return b->key == key && b->d.tex == d->tex && b->d.glow == d->glow && (!(key & PF_SNOWPX) || b->d.normal == d->normal) && b->d.clamp == d->clamp && b->d.two_sided == d->two_sided &&
            !memcmp(b->d.mat[OSK_M_EMIT], d->mat[OSK_M_EMIT], (OSK_M_COUNT - OSK_M_EMIT) * 16);
 }
 

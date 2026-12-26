@@ -38,8 +38,11 @@ bool parse_xwm(const u8 *data, size_t size, XwmInfo &out, std::string *err);
 // frames decode with the right number and fail ("next_block_len_bits 6 out of range") with any other. Returns the other
 // rates worth trying, likeliest (measured from the dpds table) first, never the header's own.
 std::vector<u32> xwm_repair_rates(const XwmInfo &info);  // bits per second
-// The same audio under a clean header (only fmt, without extradata, and data chunks) with the given bit rate.
-std::vector<u8> xwm_with_rate(const XwmInfo &info, u32 bits_per_second);
+// WMAv2 flags (extradata "flags2") for streams that differ from what ffmpeg assumes for xWMA, else 0. xWMA files store
+// no extradata; ffmpeg makes up 0x1f, four block sizes. 32000 Hz mono (the German and Spanish voices) has three: 0x17.
+u16 xwm_flags2(const XwmInfo &info);
+// The same audio under a clean header (only fmt and data chunks) with the given bit rate; with extradata if flags2 != 0.
+std::vector<u8> xwm_with_rate(const XwmInfo &info, u32 bits_per_second, u16 flags2 = 0);
 
 // FUZ = "FUZE", u32 version, u32 lip_size, lip bytes, xWMA file. Also takes what voice mods and repacked archives hold
 // under the .fuz name: a bare RIFF file (no lip data), and a lip_size that does not lead to the RIFF file (padding).

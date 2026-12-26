@@ -26,6 +26,7 @@
 #include <osk/actor_values.h>
 #include <osk/actors.h>
 #include <osk/types.h>
+#include <osk/utf8.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -82,11 +83,12 @@ typedef struct OskItemInfo {
     u32 form;
     u32 fourcc;          /* record type ('WEAP', ...), 0 unknown */
     u8 kind;             /* OskItemKind */
-    u8 anim_type;        /* WEAP DNAM animation type (0 h2h, 1 sword, 2 dagger, 3 axe, 4 mace, 5 2h sword, 6 2h axe, 7 bow, 8 staff, 9 crossbow) */
+    u8 anim_type;        /* WEAP DNAM animation type (0 h2h, 1 sword, 2 dagger, 3 axe, 4 mace, 5 2h sword, 6 2h axe, 7 bow, 8 staff, 9 crossbow);
+                          * SCRL: 1 = for both hands (ETYP) */
     u8 effect_count;
     u8 playable;         /* 0 for non-playable armour addons / skins (never shown) */
     u32 flags;           /* ALCH ENIT flags, BOOK DATA flags, AMMO flags */
-    char name[44];
+    char name[OSK_NAME_LEN];
     f32 weight;
     s32 value;
     f32 damage;          /* WEAP DATA damage, AMMO damage */
@@ -289,6 +291,8 @@ void osk_inv_set_perks(const struct OskPerkOwner *o);
 void osk_inv_set_charge_fn(u32 (*fn)(u32 weapon_base));
 /* Optional skill value callback (Skyrim AV index -> effective skill) for weapon enchantment charge drain scaling. */
 void osk_inv_set_skill_fn(f32 (*fn)(int av));
+/* Told what eating a raw ingredient teaches (Alchemy, base skill use). */
+void osk_inv_set_learnt_fn(void (*fn)(int av, f32 xp));
 
 typedef struct OskInvEquipStats {
     u32 weapon;          /* right-hand WEAP form (0 = unarmed) */
@@ -308,7 +312,7 @@ typedef struct OskInvEquipStats {
     f32 offhand_damage, offhand_weight, offhand_reach, offhand_speed;
     u32 offhand_anim;
     u32 torch;           /* equipped carryable LIGH form in left hand (0 none) */
-    u32 scroll;          /* equipped SCRL form (0 none) */
+    u32 scroll, offhand_scroll; /* SCRL in the right and the left hand (0 none) */
     u8 dual_wield;       /* 1 = both weapon and offhand_weapon equipped */
     u8 pad_e[3];
 } OskInvEquipStats;
@@ -319,6 +323,10 @@ typedef struct OskInvEquipStats {
 OskResult osk_inv_equip(u32 form, int on);
 /* Hand-targeted equip: hand 0 = right (default), hand 1 = left (dual-wield 1H weapons, shields, torches, scrolls). */
 OskResult osk_inv_equip_hand(u32 form, int hand, int on);
+void osk_inv_empty_hands(void); /* weapon, shield, torch: bare fists */
+/* A spell comes into a hand (0 right, 1 left): what it held goes, a two-handed weapon from either. 1 = something went. */
+int osk_inv_free_hand(int hand);
+int osk_inv_two_handed(u32 form); /* 1: a weapon that takes both hands (greatsword, axe and hammer, bow, crossbow) */
 /* The same for the item of one stack of the player's (two swords of one form can differ in charge, poison, name). */
 OskResult osk_inv_equip_stack(u32 idx, int hand, int on);
 int osk_inv_is_equipped(u32 form);
@@ -328,6 +336,7 @@ u32 osk_inv_equip_revision(void); /* changes whenever the equipped set changes *
 /* Consumables: drinks/eats one (potion, food, ingredient) or applies a poison to the equipped weapon.
  * Returns OSK_OK, OSK_ERR_NOT_FOUND, or OSK_ERR_UNSUPPORTED (not consumable / no weapon equipped for poison). */
 OskResult osk_inv_use(u32 form);
+void osk_inv_set_used_fn(void (*fn)(u32 form, const OskItemEffect *fx, u32 n)); /* eaten or drunk: the effects that began */
 /* Advances active restore/damage/buff effects; adds this frame's health/magicka/stamina delta to delta[3]. Instant
  * effects are returned on the first tick (dt may be 0, e.g. while the menu is open). Returns the active count. */
 u32 osk_inv_effects_tick(f32 dt, f32 delta[3]);
@@ -343,7 +352,6 @@ typedef struct OskInvEnchBonuses {
     f32 armor_taken_pct[2];         /* Heavy, Light Armor potions: -% damage taken in that armor */
     f32 fortify_smithing;           /* +% Smithing improvement */
     f32 fortify_alchemy;            /* +% Alchemy potion strength */
-    f32 fortify_enchanting;         /* +% Enchanting strength */
     f32 fortify_barter;             /* +% Barter better prices */
     f32 fortify_block;              /* +% Block */
     f32 fortify_sneak;              /* +% Sneak */
@@ -387,7 +395,8 @@ typedef struct OskWeaponStrikeResult {
     f32 soul_trap_s, paralyze_s, fear_level, turn_undead_level;
     u8 triggered_ench, triggered_poison, depleted, pad;
     u32 effect_count;
-    OskItemEffect effects[OSK_ITEM_EFFECTS * 2];
+    OskItemEffect effects[OSK_ITEM_EFFECTS * 2]; /* the enchantment's, then the poison's */
+    u32 ench, poison, ench_effects; /* the ENCH, the ALCH; how many of `effects` are the enchantment's */
 } OskWeaponStrikeResult;
 
 /* Returns 1 when `weapon_form` has an enchantment with charge tracking. */
@@ -417,6 +426,7 @@ s32 osk_ench_value_added(int worn, f32 max_charge, f32 ench_cost);
 f32 osk_item_health_value(f32 value, f32 health);
 /* Recharges `weapon_form` using a filled soul gem `soulgem_form` from player inventory. */
 OskResult osk_inv_weapon_recharge(u32 weapon_form, u32 soulgem_form);
+f32 osk_inv_recharge_amount(u32 weapon_form, u32 soul); /* what a gem with this soul (1..5) gives back to it */
 /* The player killed `target_ref` (of this level) with this enchanted weapon: Soul Siphon recharges it with a share of the
  * soul. hand as in osk_inv_weapon_strike_hand. Returns the charge it got. */
 f32 osk_inv_weapon_soul_siphon(u32 weapon_form, int hand, u32 target_ref, u32 target_level);
@@ -452,11 +462,13 @@ typedef struct OskDress {
     u32 worn[OSK_DRESS_WORN][4]; /* as the mesh entries of 'NPCA': key lo, key hi, biped slots, ARMA */
     u32 held[OSK_DRESS_HELD][4]; /* as 'ATTA': key lo, key hi, bone, WEAP / ARMO / AMMO */
     u32 worn_n, held_n, covered;
-    u32 weapon, shield, ammo;
+    u32 weapon, shield, ammo, staff;
 } OskDress;
 /* Is there a weapon or something to wear among its levelled items? */
 int osk_items_levelled_gear(u32 npc);
 int osk_loot_dress(const OskDressWho *who, OskDress *out);
+/* What a creature of that race looks like with one piece on: rows as OskDress.worn; the slots it takes in *covered. */
+u32 osk_items_worn_by(u32 armo, u32 race, u32 (*out)[4], u32 cap, u32 *covered);
 /* Who the body is: inventory = whose things are on it (0: as osk_loot_resolve_npc has it, at `level`), base and entry where
  * its death item is looked for, and the weapon and shield it was seen with. Returns 0 when not known. */
 typedef struct OskLootPerson { u32 base, entry, inventory, level, weapon, shield; } OskLootPerson;
@@ -494,6 +506,8 @@ enum { OSK_LVL_EASY = 0, OSK_LVL_MEDIUM = 1, OSK_LVL_HARD = 2, OSK_LVL_VERY_HARD
 u32 osk_leveled_actor_level(u32 level, int difficulty);
 /* The level and zone the contents of an opened container were rolled for. Returns 1 when it is in the store. */
 int osk_loot_origin(u32 ref, u32 *level, u32 *zone);
+int osk_loot_changed(u32 ref);  /* a container whose contents are not as they were rolled */
+void osk_loot_refill(u32 ref);  /* a container that fills up again does */
 /* Forgets the contents: the next opening rolls them anew. */
 void osk_loot_forget(u32 ref);
 /* Marks the container as changed by the player (kept + saved). */
@@ -563,7 +577,8 @@ u32 osk_staff_enchant(u32 blank, u32 ench, u32 stone, s32 stones);
 #define OSK_WITEMS_DROPPED_MAX 256
 
 enum { OSK_WTARGET_NONE = 0, OSK_WTARGET_ITEM = 1, OSK_WTARGET_CONTAINER = 2, OSK_WTARGET_CORPSE = 3, OSK_WTARGET_DROPPED = 4,
-       OSK_WTARGET_USE = 5 /* a bed, a workbench or something to harvest (osk_witems_set_use_fn) */ };
+       OSK_WTARGET_USE = 5, /* a bed, a workbench or something to harvest (osk_witems_set_use_fn) */
+       OSK_WTARGET_ARROW = 6 /* an arrow standing in the world: ref 0, kind its slot (osk_arrows_pick) */ };
 /* OskWorldItemTarget.kind of an OSK_WTARGET_USE */
 enum { OSK_WUSE_BED = 1, OSK_WUSE_BENCH,
        OSK_WUSE_PLANT,  /* harvested once, the plant stays */
@@ -583,6 +598,34 @@ typedef struct OskWorldItemTarget {
     u32 owner;           /* the NPC_ / FACT it belongs to when known (the app): kept as extra data of what is stolen */
 } OskWorldItemTarget;
 
+/* Placed things that stand in for one from a levelled list (stand_in.c, osk/actors.h 'XLIB'). table: records.osk's (copied;
+ * NULL = older data), level: what a reference's list is rolled for. osk_stand_in: 0 = it is none; else *item is what it is,
+ * rolled the first time and remembered (saved), 0 = nothing came of it. osk_placed_count: how many a placed thing is. */
+#define OSK_STAND_IN_MAX 3072
+void osk_stand_in_init(const void *table, u32 (*level)(u32 ref));
+int osk_stand_in(u32 ref, u32 *item);
+u32 osk_stand_in_known(u32 ref); /* what it turned out to be, 0 = not rolled, or none */
+s32 osk_placed_count(u32 ref);
+void osk_stand_in_reset(void);
+void osk_stand_in_forget(u32 ref);  /* it is rolled again when its cell loads the next time */
+int osk_placed_stays(u32 ref);       /* taken, it never comes back (REFR flag 0x40000000) */
+u32 osk_stand_in_save(void *dst, u32 cap);
+OskResult osk_stand_in_load(const void *src, u32 size);
+
+/* Places that are as new again (cell_reset.c). osk_cell_comes: a cell is attached, before anything of it is made; hours: how
+ * long it takes there (osk_quest_cell_reset_hours), 0 = never. 1 = it is as new: osk_ref_as_new for each of its references.
+ * osk_cell_goes: it is detached (changed: osk_ref_changed, or anything else of a reference there); osk_cell_stays: a game is
+ * saved with it attached. now: hours of the game's calendar. */
+int osk_cell_comes(u32 cell, u32 zone, f32 hours, f32 now_hours);
+void osk_cell_goes(u32 cell, u32 zone, int changed, f32 now_hours);
+void osk_cell_stays(u32 cell, u32 zone, int changed, f32 now_hours);
+int osk_ref_changed(u32 ref);
+void osk_ref_as_new(u32 ref, int persistent, int plant);
+void osk_cell_reset_due(u32 cell); /* Cell.Reset: as new the next time it is attached, however soon that is */
+void osk_cell_reset_forget(void);
+u32 osk_cell_reset_save(void *dst, u32 cap);
+OskResult osk_cell_reset_load(const void *src, u32 size); /* src NULL: a save without it */
+
 void osk_witems_reset(void);              /* clears the taken set, dropped items and the container store */
 /* Cell listener hook (app forwards engine/world READY/UNLOADING events): indexes pickable refs. */
 void osk_witems_cell_event(int ready, const struct OskWorldCell *cell);
@@ -590,6 +633,7 @@ void osk_witems_cell_event(int ready, const struct OskWorldCell *cell);
  * OSK_WORLD_CAND_REF for a harvestable that is gone once taken, else 0. */
 int osk_witems_ref_candidate(const struct OskCellRef *r);
 /* The physics moved ref `ref_index` of ready cell `cell_id`: its pick sphere centre is now `c`. */
+void osk_witems_ref_sphere(u32 cell_id, u32 ref_index, const f32 sphere[4]);
 void osk_witems_move_ref(u32 cell_id, u32 ref_index, const f32 c[3]);
 /* Kind (OSK_WUSE_*) of a base form the player can use, 0 = not such a thing. Set before cells load. */
 void osk_witems_set_use_fn(u8 (*fn)(u32 base));
@@ -604,6 +648,7 @@ int osk_witems_is_gone(u32 ref);
 int osk_witems_pick(const f32 eye[3], const f32 dir[3], f32 reach, f32 occluder, OskWorldItemTarget *out);
 /* Picks up an ITEM / DROPPED target into the player inventory and marks the ref taken. Returns the count taken. */
 s32 osk_witems_take(const OskWorldItemTarget *t);
+s32 osk_witems_take_to(const OskWorldItemTarget *t, OskInventory *inv); /* somebody else takes it */
 /* Marks a ref taken / not taken (scripts, tests). */
 void osk_witems_set_taken(u32 ref, int taken);
 u32 osk_witems_taken_count(void);
@@ -618,7 +663,13 @@ typedef struct OskDroppedItem {
     u32 world, cell;
     u16 flags;           /* OSK_INVF_STOLEN kept */
     u16 used;
+    u32 from, from_base; /* the weapon that fell out of this one's hand (0: dropped by the player) */
 } OskDroppedItem;
+/* The weapon `form` falls from the hand of `from` (NPC_ from_base), dead or disarmed. It stays one of their things: who takes it here takes
+ * it from them, and it is gone from here once they have it no more. Returns its pile + 1, 0 = no room. */
+u32 osk_witems_fallen(u32 from, u32 from_base, u32 form, const f32 pos[3]);
+u32 osk_witems_fallen_of(u32 from);       /* its pile + 1, 0 = none */
+void osk_witems_fallen_gone(u32 from);    /* it is picked up again */
 const OskDroppedItem *osk_witems_dropped(u32 i); /* i < OSK_WITEMS_DROPPED_MAX, NULL if free */
 u32 osk_witems_dropped_extra(u32 i, OskItemExtra *out); /* as osk_inv_stack_extra; the dropper is the player */
 /* Changes each time something is dropped into pile i this session (the app lets it fall); 0 for loaded piles. */

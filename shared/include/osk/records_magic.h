@@ -106,10 +106,11 @@ typedef struct OskRecMgef {
 
 /* SPIT types */
 enum { OSK_SPEL_SPELL = 0, OSK_SPEL_DISEASE = 1, OSK_SPEL_POWER = 2, OSK_SPEL_LESSER_POWER = 3, OSK_SPEL_ABILITY = 4,
-       OSK_SPEL_POISON = 5, OSK_SPEL_ADDICTION = 10, OSK_SPEL_VOICE = 11 };
-/* SPIT flags */
-enum { OSK_SPEL_F_MANUAL_COST = 0x1, OSK_SPEL_F_PC_START = 0x80000, OSK_SPEL_F_AREA_IGNORES_LOS = 0x200000,
-       OSK_SPEL_F_IGNORE_RESIST = 0x400000, OSK_SPEL_F_NO_ABSORB = 0x800000, OSK_SPEL_F_NO_DUAL_MOD = 0x2000000 };
+       OSK_SPEL_POISON = 5, OSK_SPEL_ADDICTION = 10, OSK_SPEL_VOICE = 11, OSK_SPEL_SCROLL = 13 };
+/* SPIT flags (which spells have them tells: 0x80000 the storms and the howl that calls the wild, 0x100000 bleeding and the
+ * scripted paralyses, 0x200000 perks' spells, 0x800000 the ritual spells and Transmute) */
+enum { OSK_SPEL_F_MANUAL_COST = 0x1, OSK_SPEL_F_PC_START = 0x20000, OSK_SPEL_F_AREA_IGNORES_LOS = 0x80000,
+       OSK_SPEL_F_IGNORE_RESIST = 0x100000, OSK_SPEL_F_NO_ABSORB = 0x200000, OSK_SPEL_F_NO_DUAL_MOD = 0x800000 };
 /* ETYP equip slots (EQUP form ids in Skyrim.esm) */
 #define OSK_EQUP_RIGHT_HAND 0x00013F42u
 #define OSK_EQUP_LEFT_HAND 0x00013F43u
@@ -192,6 +193,9 @@ typedef struct OskRecProj {
     f32 collision_radius;  /* DATA @72 (when present) */
     f32 lifetime;          /* DATA @76 (when present) */
     f32 relaunch_interval; /* DATA @80 (when present) */
+    f32 proximity;         /* DATA @28 (records format 15; the row of an older file is shorter): how near something must come to
+                            * one that lies in wait (flags 0x4: a rune) */
+    u32 pad0;
 } OskRecProj;              /* 72 B */
 
 typedef struct OskRecLigh {
@@ -218,6 +222,7 @@ typedef struct OskRecArto {
     u32 art_type;          /* DNAM: 0 magic casting, 1 magic hit effect, 2 enchantment effect */
 } OskRecArto;              /* 16 B */
 
+#define OSK_EXPL_NO_LOS 0x10u /* walls do not shelter from it */
 typedef struct OskRecExpl {
     u64 model_key;
     OskRecStr model;       /* MODL */
@@ -232,8 +237,10 @@ typedef struct OskRecExpl {
     f32 damage;            /* DATA @28 */
     f32 radius;            /* DATA @32 */
     f32 is_radius;         /* DATA @36 */
-    u32 flags;             /* DATA @44 (when present) */
-} OskRecExpl;              /* 64 B */
+    u32 flags;             /* DATA @44 (when present): OSK_EXPL_*, @2..3 whom it knocks down */
+    u32 imod;              /* from records format 17: MNAM IMAD, seen within is_radius */
+    f32 vertical;          /* from records format 19: DATA @40, how far up the caster it goes off (of his height) */
+} OskRecExpl;              /* 80 B */
 
 /* IPDS (optional table, records.osk from 2026-12-17, issue #4): the impact (IPCT) model a set leaves on most materials
  * (its PNAM pairs material -> IPCT; for magic sets they are nearly all one model). Drawn by the app where a spell lands. */
@@ -241,7 +248,14 @@ typedef struct OskRecIpds {
     u64 model_key;         /* osk_path_key(model), 0 none */
     OskRecStr model;       /* the IPCT's MODL */
     u32 materials;         /* PNAM pairs whose IPCT has this model */
-} OskRecIpds;              /* 16 B */
+    /* from records format 15: the mark most of its impacts leave on what is hit (IPCT DNAM: a TXST; its size the IPCT's
+     * own DODT, or the TXST's where the IPCT says it has none). A row of an older file is shorter: zeros. */
+    u64 mark_key;          /* osk_path_key(TXST TX00), 0 none */
+    OskRecStr mark;
+    f32 mark_w[2], mark_h[2]; /* least and greatest width and height */
+    u8 mark_color[3];
+    u8 mark_flags;         /* DODT flags: 2 alpha blended, 8 one picture (else one of the texture's four) */
+} OskRecIpds;              /* 48 B */
 
 /* ---------------- IMAD: imagespace modifiers (optional table, records.osk from 2026-12-13) ----------------
  * Key frames at normalized time 0..1 of `duration`. Only the tracks that change something are kept (a multiplier that
@@ -258,6 +272,12 @@ enum {
     /* HDR / cinematic multiply (v0) and add (v1) pairs: the imagespace value becomes value * mult + add */
     OSK_IMAD_EYE_ADAPT, OSK_IMAD_BLOOM_RADIUS, OSK_IMAD_BLOOM_THRESHOLD, OSK_IMAD_BLOOM_SCALE, OSK_IMAD_LUM_MIN,
     OSK_IMAD_LUM_MAX, OSK_IMAD_SUNLIGHT, OSK_IMAD_SKY, OSK_IMAD_SATURATION, OSK_IMAD_BRIGHTNESS, OSK_IMAD_CONTRAST,
+    /* from records format 17, only beside OSK_IMAD_RADIAL */
+    OSK_IMAD_RADIAL_UP,       /* SNAM ramp up */
+    OSK_IMAD_RADIAL_START,    /* UNAM: from how far off the centre (v0) */
+    OSK_IMAD_RADIAL_DOWN,     /* NAM1 ramp down */
+    OSK_IMAD_RADIAL_DOWN_START, /* NAM2 */
+    OSK_IMAD_RADIAL_CENTER,   /* DNAM @204 (v0, v1), where it is not the middle of the screen */
     OSK_IMAD_TRACKS
 };
 typedef struct OskRecImadKey {
@@ -265,9 +285,10 @@ typedef struct OskRecImadKey {
     f32 time;              /* 0..1 of the duration */
     f32 v[4];              /* rgba, or v0 = value; mult/add tracks: v0 = mult, v1 = add (both keyed at this time) */
 } OskRecImadKey;           /* 6 u32 */
+#define OSK_IMAD_F_TARGET 0x80000000u /* DNAM @200: the radial blur is about what caused it, not about a fixed point */
 typedef struct OskRecImad {
     f32 duration;          /* DNAM @4 seconds */
-    u32 flags;             /* DNAM @0 bit 0 animatable */
+    u32 flags;             /* DNAM @0 bit 0 animatable; OSK_IMAD_F_TARGET */
     OskRecList keys;       /* OskRecImadKey (6 u32), sorted by track then time */
 } OskRecImad;              /* 16 B */
 
@@ -279,11 +300,11 @@ static_assert(sizeof(OskRecSpel) == 64, "OskRecSpel");
 static_assert(sizeof(OskRecEnch) == 44, "OskRecEnch");
 static_assert(sizeof(OskRecShou) == 52, "OskRecShou");
 static_assert(sizeof(OskRecWoop) == 8, "OskRecWoop");
-static_assert(sizeof(OskRecProj) == 72, "OskRecProj");
+static_assert(sizeof(OskRecProj) == 80, "OskRecProj");
 static_assert(sizeof(OskRecLigh) == 64, "OskRecLigh");
 static_assert(sizeof(OskRecArto) == 16, "OskRecArto");
-static_assert(sizeof(OskRecExpl) == 64, "OskRecExpl");
-static_assert(sizeof(OskRecIpds) == 16, "OskRecIpds");
+static_assert(sizeof(OskRecExpl) == 72, "OskRecExpl");
+static_assert(sizeof(OskRecIpds) == 48, "OskRecIpds");
 #endif
 
 #endif

@@ -16,8 +16,7 @@ struct OskSaveImage;
 
 void app_phys_init(void);   /* after the paks are mounted: loads physics.osk (absent: everything stays put) */
 /* 1 when there are loose things about the player (else the characters need not be fed to it) */
-/* A shot's flight this frame (an arrow): the first loose thing it goes through is knocked along it (havok: the arrow's
- * momentum, about 0.1 kg at its speed, into the thing's mass). */
+/* A shot's flight this frame (an arrow): the first loose thing it goes through is knocked along it. */
 void app_phys_through(const f32 from[3], const f32 to[3], const f32 vel[3]);
 /* Refs a script moves this frame (MoveTo, the intro's cart props): they follow the script, not physics (their bodies go,
  * and none is made while they are listed). Replaces the list (max 16); call every frame. */
@@ -29,27 +28,37 @@ void app_phys_reset(void);  /* new game / load: every moved ref back to its plac
  * Load after app_phys_reset; what was falling when the save was made falls on once the player is near it. */
 void app_phys_save(struct OskSaveWriter *w);
 void app_phys_load(const struct OskSaveImage *img);
+int app_phys_was_moved(u32 ref);
+void app_phys_put_back(u32 ref); /* its cell is not attached: where it was placed */
 void app_phys_cell_event(int event, const struct OskWorldCell *c);
 
 /* A character for this frame: feet, capsule, velocity (units/s). Up to 16; cleared by app_phys_frame. */
 void app_phys_char(const f32 feet[3], f32 radius, f32 height, const f32 vel[3]);
 void app_phys_frame(const OskCollisionWorld *col, f32 dt, const f32 player_pos[3]);
 
-/* Everything loose within `radius` of `c` is thrown: along `dir` (unit; NULL = away from c) at up to `speed` units/s,
- * falling off to half at the edge, plus `lift` upwards. Returns how many things moved. */
-u32 app_phys_blast(const f32 c[3], f32 radius, const f32 dir[3], f32 speed, f32 lift);
+/* An explosion of that force (its record's) throws everything loose within `radius` of `c`. Returns how many things moved. */
+u32 app_phys_blast(const f32 c[3], f32 radius, f32 force);
+#define APP_PHYS_BALL (1ull << 63) /* in a body's user: an effect's ball (app/fx_art.c), neither seen nor heard, which moves nothing */
+/* The same for a body of its own (h of game/physics.h; what flies out of the explosion's model). */
+void app_phys_explode_body(u32 h, const f32 c[3], f32 force, f32 mass);
 /* A cone wave (Unrelenting Force) whose front went from `from_d` to `to_d` along unit `dir` from `origin` this frame:
- * whatever it passed inside the half angle `half` (radians) is thrown along it at `speed`, plus `lift`. */
-u32 app_phys_wave(const f32 origin[3], const f32 dir[3], f32 from_d, f32 to_d, f32 half, f32 speed, f32 lift);
-/* A blow (arrow, weapon, spell bolt) at `at` with velocity `vel` (the striking thing's): the nearest loose thing within
+ * whatever it passed inside the half angle `half` (radians) is thrown by the projectile's force (its record's). */
+u32 app_phys_wave(const f32 origin[3], const f32 dir[3], f32 from_d, f32 to_d, f32 half, f32 force);
+/* A projectile of that force (its record's) flying along unit `dir` strikes the nearest loose thing within `reach` of `at`.
+ * whole: a script pushes it (ApplyHavokImpulse), through its middle, a light thing as hard. 1 when something was struck. */
+int app_phys_struck(const f32 at[3], const f32 dir[3], f32 force, f32 reach, int whole);
+/* A weapon's blow at `at` with velocity `vel` (the striking thing's): the nearest loose thing within
  * `reach` of it takes it, off-centre. Returns 1 when something was struck. */
 int app_phys_hit(const f32 at[3], const f32 vel[3], f32 reach);
 
 /* Sets river/water current velocity (units/s) for submerged clutter bodies (0 cost when dry). */
 void app_phys_set_water_flow(const f32 flow_vel[3]);
-/* Drives a grabbed world object ref with desired linear velocity and off-center angular torque (from osk_grab_update_ex).
- * Returns 1 if the clutter ref has/created an active rigid body. */
-int app_phys_grab_apply(u32 ref_form, const f32 vel[3], const f32 ang_vel[3]);
+/* 1: it no longer lies where it was placed, but there. */
+int app_phys_lies(u32 ref_form, f32 pos[3]);
+/* The body of a loose placed thing, awake (osk_phys_hold takes it), 0: it is not loose or nothing is free for it. */
+u32 app_phys_body(u32 ref_form);
+/* The nearest loose placed thing the ray goes through within reach; *dist along the ray. 0: none. */
+u32 app_phys_pick(const f32 eye[3], const f32 dir[3], f32 reach, f32 *dist);
 
 typedef struct AppPhysStats {
     u32 candidates, near, moved, bodies, awake;

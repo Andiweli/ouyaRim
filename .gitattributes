@@ -1,0 +1,3 @@
+# read by the converters and by sh as they are: a CR would become part of the last word on the line
+tools/oskc/lists/*.txt text eol=lf
+*.sh text eol=lf

@@ -1,6 +1,7 @@
 /* The crafting stations: Skyrim's craftingmenu movie and what all of them share (ui_swf_craft.h). What each does:
  * ui_craft_smith.c (forge, smelter, tanning rack, cooking pot, grindstone, workbench), ui_craft_magic.c (alchemy lab,
  * enchanter). */
+#include "ui/ui_help.h"
 #include "ui/ui_swf_craft.h"
 
 #include <stdio.h>
@@ -41,7 +42,7 @@ static void name_of(const CraftRow *r, char *out, u32 cap) {
     snprintf(out, cap, "%s", it.name);
 }
 static int by_name(const void *a, const void *b) {
-    char p[64], q[64];
+    char p[OSK_NAME_LEN], q[OSK_NAME_LEN];
     name_of(a, p, sizeof p);
     name_of(b, q, sizeof q);
     return strcasecmp(p, q);
@@ -57,7 +58,7 @@ static void fill(int again) {
     SwfVal a = swf_array(W.p);
     for (u32 i = 0; i < craft.n; i++) {
         const CraftRow *r = &craft.row[i];
-        char name[64];
+        char name[OSK_NAME_LEN];
         name_of(r, name, sizeof name);
         SwfVal e = swf_object(W.p);
         swfm_sets(e, "text", name);
@@ -134,7 +135,7 @@ static void skill_bar(void) {
     const int k = craft.f.skill - OSK_AV_FIRST_SKILL;
     const OskPlayerSkills *s = W.ctx->skills;
     if (!s || !osk_av_is_skill(craft.f.skill)) return;
-    char name[64];
+    char name[OSK_NAME_LEN];
     swfm_skill_name(k, name, sizeof name);
     SwfVal a[3] = {swfm_str(name), swf_num(osk_skills_base(s, k)), swf_num(100.0 * (double)osk_skills_progress(s, k))};
     swfm_call("Menu.BottomBarInfo.UpdateCraftingInfo", 3, a);
@@ -155,6 +156,9 @@ static void craft_open(void) {
     s_ready = s_clear = 0;
     s_select = NULL;
     craft.item = 0;
+    if (craft.f.bench == 3 || craft.f.bench == 4) osk_ui_help_first(OSK_HELP_ENCHANTING);
+    else if (craft.f.bench == 5 || craft.f.bench == 6) osk_ui_help_first(OSK_HELP_ALCHEMY);
+    else ui_help_bench(craft.f.keyword);
     swfm_call("Menu.gotoAndStop", 1, &frame);
     swfm_call("SetPlatform", 2, plat);
     swfm_call("Menu.Initialize", 0, NULL);
@@ -235,15 +239,14 @@ int osk_ui_open_craft(u32 furniture) {
         craft.mode = craft.f.keyword == STAFF_ENCHANTER_KW ? &craft_mode_staff : &craft_mode_enchant;
         break;
     case 5: case 6: craft.mode = &craft_mode_alchemy; break;
-    case 7: craft.mode = &craft_mode_staff; break;
-    default:
+    default: /* (7 is the armour workbench; the staff enchanter has its keyword) */
         if (!craft.f.keyword) return 0;
         craft.mode = craft.f.keyword == STAFF_ENCHANTER_KW ? &craft_mode_staff
                    : (craft.f.keyword == GRINDSTONE || craft.f.keyword == ARMOR_BENCH) ? &craft_mode_improve : &craft_mode_make;
     }
     if (ui_row("UNAM", furniture, &name, sizeof name)) ui_stru(name.name, craft.name, sizeof craft.name);
     if (craft.mode == &craft_mode_improve) snprintf(craft.name, sizeof craft.name, "%s", ui_say(craft.f.keyword == GRINDSTONE ? "Weapon Smithing" : "Armor Smithing"));
-    if (craft.mode == &craft_mode_staff) snprintf(craft.name, sizeof craft.name, "%s", ui_say("Staff Enchanter"));
+    if (craft.mode == &craft_mode_staff) snprintf(craft.name, sizeof craft.name, "Staff Enchanter");
     if (craft.mode->clear || craft.mode == &craft_mode_enchant) swfm_skill_name(craft.f.skill - OSK_AV_FIRST_SKILL, craft.name, sizeof craft.name);
     osk_ui_open(OSK_UI_CRAFT);
     return 1;

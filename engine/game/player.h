@@ -19,6 +19,7 @@ typedef struct OskPlayer {
     f32 view_yaw;     /* heading that stick movement is relative to (set from the camera) */
     f32 heading;      /* body facing: radians, 0 = +Y, clockwise (Skyrim rz) */
     f32 height_scale; /* RACE height */
+    f32 seat_eye[3];  /* the eyes from the feet (x right, y forward) while he sits; z 0: as he stands */
     f32 accumulator;
     f32 fall_peak_z;
     f32 last_fall_height; /* set on landing; fall damage input */
@@ -44,17 +45,21 @@ typedef struct OskPlayer {
     f32 submersion;       /* water_depth / capsule height (0..1+; >= 0.7 negates fall damage) */
     f32 breath;           /* underwater breath remaining in seconds */
     f32 drown_damage;     /* drowning HP damage accumulated during the last osk_player_update */
-    f32 move_mult;        /* extra movement speed multiplier (0 => 1.0) */
-    f32 armor_weight;     /* worn armor weight for movement slowdown (0 when Conditioning/Unhindered) */
+    f32 move_mult;        /* actor value SpeedMult / 100 (0 => 1.0) */
+    f32 equip_weight;     /* of all he wears and holds (0x476160), for movement slowdown: Conditioning and Unhindered take their armour off it */
     u8 overencumbered;    /* 1 = forced walk, no sprint, no fast travel */
+    u8 dragging;          /* 1 = holds something heavy (a body): forced walk */
     u8 underwater;        /* 1 = eyes below water surface */
     u8 waterbreathing;    /* 1 = Argonian / Waterbreathing effect: no breath loss or drowning */
-    u8 blocking;          /* 1 = currently blocking (slows move unless perk_block_runner) */
-    u8 attacking;         /* 1 = mid melee swing (slows move) */
-    u8 bow_drawn;         /* 1 = drawing/holding bow (slows move unless perk_ranger) */
-    u8 perk_block_runner; /* Block Runner: full movement speed while blocking */
-    u8 perk_ranger;       /* Ranger: full movement speed while drawing a bow */
-    u8 perk_conditioning; /* Conditioning / Unhindered: armor causes no movement penalty */
+    u8 blocking;          /* 1 = currently blocking */
+    u8 attacking;         /* 1 = mid melee swing, 2 = a two-handed weapon's plain one */
+    u8 driven;            /* the clip of a power attack carries him, not the stick ... */
+    f32 drive[2];         /* ... to the right and forward, units a second */
+    const OskMoveSpeeds *form; /* another body's speeds on land: [0] its own, [1] sprinting; NULL: his */
+    u8 bow_drawn;         /* 1 = drawing/holding/loosing a bow */
+    u8 perk_block_runner; /* Block Runner: OSK_MOVE_BLOCK_RUNNER */
+    u8 perk_ranger;       /* Ranger: OSK_MOVE_BOW_RANGER */
+    u8 holds;             /* OskMoveType of what is held ready: OSK_MOVE_1H, OSK_MOVE_MAGIC, else 0 */
     u8 perk_shield_charge;/* Shield Charge: allows sprinting while blocking with a shield */
     u8 lock_heading;      /* 1 = do not sync heading = view_yaw (e.g. vanity camera orbit) */
     u8 in_jump;           /* 1 while airborne from an explicit jump (not stepping off a ledge/steep slope) */
@@ -69,8 +74,9 @@ typedef struct OskPlayer {
      * the air) and how far it moved since the last substep */
     u32 ground_owner;
     f32 platform_delta[3];
-    u8 weapon_drawn;      /* worn armour slows him more with a weapon in hand (osk_pcombat_sync_player) */
+    u8 weapon_drawn;      /* what he wears slows him more with a weapon in hand (osk_pcombat_sync_player) */
 } OskPlayer;
+OskMoveType osk_player_move_type(const OskPlayer *p); /* whose speeds he goes by now, the sprint aside */
 
 #define OSK_SWIM_BREATH_BASE 20.0f  /* seconds of breath when the settings have none */
 
@@ -90,6 +96,7 @@ void osk_player_place(OskPlayer *p, const f32 pos[3], f32 heading);
 /* Caught between things: no step in any direction gets him anywhere (walk_cos = cosine of the steepest walkable slope). And out of
  * there: to the nearest spot he fits in, up to 72 units off, `toward` first (radians). 1 = he stands there. */
 int osk_player_caught(const OskPlayer *p, const OskCollisionWorld *w, f32 walk_cos);
+int osk_player_held(const OskPlayer *p, const OskCollisionWorld *w, f32 away);
 int osk_player_free(OskPlayer *p, const OskCollisionWorld *w, f32 toward, f32 walk_cos);
 /* Advance by frame time dt. input may be NULL (no input). */
 void osk_player_update(OskPlayer *p, const OskInput *input, f32 dt, const OskCollisionWorld *w);

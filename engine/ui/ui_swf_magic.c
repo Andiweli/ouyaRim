@@ -17,7 +17,7 @@ enum { F_FAV = 1, F_SCHOOL = 2, F_SHOUT = 64, F_POWER = 128, F_ACTIVE = 256 }; /
 static const struct { int av; const char *name; } k_school[] = {
     {18, "Alteration"}, {21, "Illusion"}, {20, "Destruction"}, {19, "Conjuration"}, {22, "Restoration"}};
 
-typedef struct Row { OskUiSpell s; char name[48]; int av; u32 min_skill; u8 concentration, spel_type; } Row;
+typedef struct Row { OskUiSpell s; char name[OSK_NAME_LEN]; int av; u32 min_skill; u8 concentration, spel_type; } Row;
 static struct {
     Row row[192];
     u32 n;
@@ -56,7 +56,7 @@ static void fill(void) {
             UiEffect e[8];
             const u32 ne = ui_spell_effects(s[i].form, e, 8);
             f32 top = -1;
-            char fx[256], desc[256];
+            char fx[512], desc[512];
             int any_visible = 0;
             for (u32 k = 0; k < ne; k++) { /* the costliest effect is the spell's school */
                 OskRecMgef m;
@@ -220,7 +220,6 @@ static u32 sign_of(const Row *r) {
 static void unlock_selected_shout(const Row *r) {
     if (!r || r->s.kind != OSK_UI_SHOUT) return;
     if (r->s.words >= 3) {
-        osk_ui_notice("All words of this shout are already unlocked.");
         return;
     }
     if (!W.ctx || W.ctx->dragon_souls == 0) {
@@ -231,7 +230,7 @@ static void unlock_selected_shout(const Row *r) {
         ui_swf_sound("UIShoutUnlock");
         fill();
     } else {
-        osk_ui_notice("No learned words available to unlock.");
+        ui_swf_sound("UIActivateFail");
     }
 }
 
@@ -272,6 +271,7 @@ static int magic_buttons(u32 pressed) {
     }
     if (pressed & OSK_BTN_TRIANGLE && r && r->s.kind != OSK_UI_ACTIVE) {
         osk_favorite_toggle(r->s.form);
+        osk_ui_help_first(OSK_HELP_FAVORITES);
         fill();
     }
     return 0;

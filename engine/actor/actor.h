@@ -30,6 +30,7 @@
 
 #include <osk/actors.h>
 
+#include "anim/anim.h"
 #include "anim/shadow_rig.h"
 #include "common/draw.h"
 
@@ -143,12 +144,12 @@ typedef struct OskActorStats {
     u32 sets_on_demand;      /* on-demand sets resident now */
     u32 sets_on_demand_kb;   /* their skeleton + clip memory */
     u32 set_loads, set_unloads; /* on-demand loads started / sets dropped since init */
-    u32 dragon_breaths, dragon_landings, dragon_souls; /* T-CHARS4 dragon fight events since init */
+    u32 dragon_breaths, dragon_landings; /* T-CHARS4 dragon fight events since init */
     u32 dragon_rends;        /* T-QUEST6: airborne dragons forced down by Dragonrend */
     u32 foot_ik;             /* FootIK: actors whose feet were planted this update (<= 6) */
     u32 blocks, casts, heals, retreats, killmoves; /* NPC combat AI decisions since init */
     u32 dragon_crashes, dragon_perches, dragon_wings, dragon_tails;
-    u32 swimming;            /* humanoids held at swimming depth this update */
+    u32 swimming;            /* actors that swim this update */
     u32 separated;           /* pairs of actors found in each other's space (and pushed apart) this update */
 } OskActorStats;
 
@@ -198,7 +199,16 @@ void osk_actors_set_player_level(u32 level);
 /* Cumulative in-game hours elapsed (GameDaysPassed * 24 + GameHour) for cell/actor respawn timers.
  * Non-unique dead actors respawn after 240.0 game hours (iHoursToRespawnCell), or 720.0 hours for cleared cells. */
 void osk_actors_set_game_hours(f32 hours);
+void osk_actors_forget_dead(u32 ref); /* alive again (its cell was reset); an unseen body goes, it spawns anew */
 /* Mark a dead ref as unique (never respawns) and/or belonging to a cleared cell (720 h respawn instead of 240 h). */
+/* Whether `actor` is in `faction`: nobody lies down in a bed that is somebody else's. NULL: any bed will do. */
+typedef int (*OskActorMemberFn)(void *user, u32 actor, u32 faction);
+void osk_actors_set_member_fn(OskActorMemberFn fn, void *user);
+/* Who has that rule: hours after which somebody dead comes back, counted from when he was last about, 0 = never; `alive`
+ * hears of it when he does. (Without it: everybody but the persistent, after 240 hours.) */
+typedef f32 (*OskActorRespawnFn)(void *user, u32 ref);
+typedef void (*OskActorAliveFn)(void *user, u32 ref);
+void osk_actors_set_respawn_fn(OskActorRespawnFn hours, OskActorAliveFn alive, void *user);
 void osk_actors_set_dead_respawn_flags(u32 ref_id, int is_unique, int is_cleared);
 /* Forces the current location (world != 0: exterior worldspace; else interior cell). Once called, engine/world is
  * no longer polled. Changing location despawns every loaded actor (their schedule state is kept). */
@@ -221,7 +231,7 @@ typedef struct OskActorInfo {
     f32 speed;               /* current ground speed, units/s */
     f32 walk_w, run_w, turn_w;
     u32 attach_count;
-    u32 props;             /* AnimObjects in hand now (actor/anim_props.h), loaded */
+    u32 props;             /* AnimObjects in hand now (anim/anim_props.h), loaded */
     u32 furn_state;          /* F5: 0 none, 1 walking to, 2 aligning, 3 entering, 4 using, 5 leaving */
     u32 furn_kind;           /* OSK_FURN_* of the reserved furniture */
     u32 furn_ref;            /* its REFR form id */
@@ -305,10 +315,14 @@ int osk_actors_command(u32 ref_id, u32 cmd);
 void osk_actors_set_combat_target(u32 ref_id, const f32 target[3], f32 reach);
 /* After the above: the weapon is out and the target is faced (arrows are shot at it), but walking somewhere comes first. */
 void osk_actors_combat_soft(u32 ref_id);
+/* After the above, for one that warns the target off instead of attacking: it stops, faces it with its weapon out and does nothing
+ * more; now: it threatens this moment, with its kind's animation if there is one. */
+void osk_actors_threatens(u32 ref_id, int now);
 int osk_actors_has_bow(u32 ref_id);
 /* Its target is near (on) or not any more: who has the thing it shoots with built in (a dwarven sphere) strikes instead, and
  * has no bow for osk_actors_has_bow meanwhile. Returns whether it strikes: never for someone with a bow in hand. */
 int osk_actors_by_hand(u32 ref_id, int on);
+void osk_actors_fists(u32 ref_id, int on); /* a brawl: it leaves its weapon alone and strikes with its fists */
 /* What there is to hear of an actor: RACE, the WEAP it carries and whether that is in hand, shoes, how far off. */
 typedef struct OskActorHeard {
     u32 race, weapon;
@@ -322,12 +336,18 @@ int osk_actors_knockback(u32 ref_id, const f32 vel[2], f32 time);
 /* A blow (an arrow, a blade): impulse J (kg * units/s) at the world point `at` (NULL: the chest). A ragdoll takes it at
  * once; a living actor keeps it a moment, for the ragdoll should the blow kill it. */
 void osk_actors_blow(u32 ref_id, const f32 at[3], const f32 J[3]);
+/* The player holds a dead body where `at` is and wants that point at `to` (game/pull.h); once a frame, `at` NULL after the first. It
+ * goes limp again for it. to NULL: lets go. now (may be NULL): where the held point is. Returns the body's weight (kg), 0: cannot be held. */
+f32 osk_actors_hold(u32 ref_id, const f32 at[3], const f32 to[3], f32 now[3]);
 /* The push should that blow be its death: `dir` (unit) and the damage it did, by a missile or a blade (osk_death_speed). */
 void osk_actors_blow_kills(u32 ref_id, const f32 dir[3], f32 damage, int ranged, f32 mass);
 /* How fast a killing blow sends the whole body off (units/s), TESV.exe 0x0059A320 and 0x006E0E90: fDeathForceForceMin..Max
  * 4..12 over a damage of 1..40, a missile's fDeathForceRanged... 10..30 over 1..50, over fDeathForceMassBase 3 +
  * fDeathForceMassMult 0.15 * the actor value Mass; Havok's metres. */
 f32 osk_death_speed(f32 damage, int ranged, f32 mass);
+/* The ragdoll of a skeleton (its pak key); NULL: none. */
+struct OskRagdollBody;
+const struct OskRagdollBody *osk_actors_ragdoll_bodies(u64 skel_key, u32 *count);
 /* Who killed a ref (quest kills that no blow came with: the blow comes from the killer's side). NULL: none. */
 void osk_actors_set_killer_fn(u32 (*fn)(u32 victim));
 /* T-QUEST6: Dragonrend hit a dragon: an airborne one lands where it is, and it stays on the ground for `seconds`
@@ -339,15 +359,31 @@ int osk_actors_dragon_allow_flying(u32 ref_id, int allow);
 /* Fired at an attack clip's hit time (45% of the clip), main thread, during osk_actors_update. */
 typedef void (*OskActorAttackFn)(void *user, u32 ref_id);
 void osk_actors_set_attack_callback(OskActorAttackFn fn, void *user);
+/* Asked when somebody would strike: 1 a blow, 2 a power attack, 0 not now, -1 not from the way it faces (it turns). */
+typedef struct OskCombatStyle OskCombatStyle;
+typedef struct OskActorSwing {
+    const OskCombatStyle *style;
+    int staggered, blocking;    /* its target */
+    f32 dist, reach, angle;     /* how far off that is, how far it strikes standing, degrees from its front (right is +) */
+    u32 event;                  /* the answer: osk_attack_event_id of the attack, with what in hand (OSK_ATKH_*) */
+    int held;
+    f32 pace, side;             /* how fast (the weapon's speed); degrees off its front the attack is aimed at */
+} OskActorSwing;
+typedef int (*OskActorPickFn)(void *user, u32 ref_id, OskActorSwing *s);
+void osk_actors_set_attack_pick(OskActorPickFn fn, void *user);
+/* Whether its kind makes the attack `event`, and how far that carries it until the blow lands (0 while its clip is being read). */
+int osk_actors_attack_clip(u32 ref_id, u32 event, int held, f32 *advance);
+/* 1 while it strikes: the clip of its attack (NULL its set's plain one) and how far in. */
+int osk_actors_attack_now(u32 ref_id, const char **clip, f32 *t);
 /* Who hunts somebody has run up against the collision `owner`: 0 no door, 1 a door and it opens to them, 2 one shut to
  * everybody, 3 only to them (an animal). */
 typedef int (*OskActorDoorFn)(void *user, u32 ref_id, u32 owner);
 void osk_actors_set_door_callback(OskActorDoorFn fn, void *user);
 /* T-CHARS4 dragon fight events (OSK_ASET_DRAGON sets; see dragon_behave in actor.c). pos: BREATH_TICK = mouth (breath
- * origin), else the dragon's root; dir: BREATH / BREATH_TICK = flame direction (unit), SOUL = towards the player. Bites
+ * origin), else the dragon's root; dir: BREATH / BREATH_TICK = flame direction (unit). Bites
  * use the attack callback. Main thread, during osk_actors_update. */
 enum { OSK_DRAGON_EV_TAKEOFF = 1, OSK_DRAGON_EV_LAND = 2, OSK_DRAGON_EV_BREATH = 3, OSK_DRAGON_EV_BREATH_TICK = 4,
-       OSK_DRAGON_EV_CRASH = 5, OSK_DRAGON_EV_SOUL = 6,
+       OSK_DRAGON_EV_CRASH = 5,
        /* wing buffet (pos = the wing's sweep centre, dir = push direction), tail slap (pos = the tail, dir = push),
         * crash landing at ~45% health (CRASH_SKID every 0.1 s of the skid: pos = the furrow point, dir = travel);
         * PERCH: touches down on a rooftop / tower / word wall, in a fight or flown there by a quest */
@@ -364,7 +400,7 @@ void osk_actors_revive_all(void);
 /* ---- NPC combat AI: combat styles (CSTY), blocking, strafing / flanking, retreat, healing, spellcasting, searching.
  * Loaded actors only (call again after an actor spawns); combat maths stays in engine/combat: the actor decides and
  * reports what it does through the combat event callback, the app applies damage / healing / spell effects. */
-typedef struct OskCombatStyle {
+struct OskCombatStyle {
     /* Existing core fields (keep first for binary/source compatibility): */
     f32 offensive, defensive; /* 0..1 (CSGD general offensive / defensive multipliers, normalised) */
     f32 block;               /* 0..1 chance to raise the guard against a blow it sees coming */
@@ -400,7 +436,7 @@ typedef struct OskCombatStyle {
     f32 flight_ground_attack_chance; /* CSFL ground attack chance */
     f32 flight_perch_attack_chance;  /* CSFL perch attack chance */
     f32 flight_flying_attack_chance; /* CSFL flying attack chance */
-} OskCombatStyle;
+};
 void osk_actors_default_combat_style(OskCombatStyle *cs);
 void osk_actors_set_combat_style(u32 ref_id, const OskCombatStyle *cs); /* NULL = default */
 enum {
@@ -424,7 +460,8 @@ enum {
 enum { OSK_ASPELL_F_CONC = 1,   /* concentration: held (Flames, Sparks, Healing, wards) */
        OSK_ASPELL_F_SELF = 2,   /* delivered on the caster (MRh_Self* clips) */
        OSK_ASPELL_F_LEFT = 4,   /* goes in the left hand (ETYP LeftHand, or the right one is busy) */
-       OSK_ASPELL_F_WARD = 8 }; /* a ward (MRh_WardCharge clips) */
+       OSK_ASPELL_F_WARD = 8,   /* a ward (MRh_WardCharge clips) */
+       OSK_ASPELL_F_STAFF = 16 }; /* out of the staff in its hand (Stf* clips); OSK_ASPELL_STAFF is one that attacks */
 typedef struct OskActorSpell {
     u32 form;                /* SPEL / SCRL / WEAP (staff) */
     f32 base_cost;           /* SPIT cost (magicka; 0 for scrolls/staves) */
@@ -462,17 +499,44 @@ void osk_actors_set_magic_active(u32 ref_id, u32 kinds);
 /* World position of an actor's magic node (hand: 0 left, 1 right; "NPC L/R MagicNode", else the hand), from its last
  * pose. Returns 0 when it is not loaded or has no pose yet. */
 int osk_actors_hand_pos(u32 ref_id, int hand, f32 out[3]);
+int osk_actors_hand_xform(u32 ref_id, int hand, f32 out[12]); /* the node itself (3x4, row-major) */
 /* A spellcaster's stand-off: within `far` of its target (the far edge of its spell's optimal range) it stops closing in
  * and casts from there; nearer than `near` (the near edge) it walks away again until it is out there or cannot go on,
  * and fights from where it is then. 0: none (it closes to its reach). */
 void osk_actors_set_combat_keep(u32 ref_id, f32 near, f32 far);
-/* Feeds target combat cues so NPC AI can exploit stagger, bash blockers, and path out of water. */
-void osk_actors_set_target_state(u32 ref_id, int target_staggered, int target_blocking, int target_in_water);
+/* Somebody in a fight runs from its target instead of going for it (as long as this is set); cornered, it fights. */
+void osk_actors_set_combat_flee(u32 ref_id, int on);
+/* How fast it goes against its own usual (actor value SpeedMult / 100: 0.5 while frost slows it); 0 = 1. */
+void osk_actors_set_speed_mult(u32 ref_id, f32 k);
+/* What somebody in a fight sees of whom it fights (its attacks, guard and bashes go by it), set while the fight lasts. */
+typedef struct OskActorFoe {
+    u8 staggered, blocking;  /* it staggers; its guard is up */
+    u8 swings;               /* 1 a blow is on its way, 2 a power attack */
+    u8 melee;                /* it strikes, with something in its hand or without (no bow, staff or spell) */
+    u8 faces;                /* it is turned to who fights it */
+    u8 in_water;
+    u8 others;               /* the player: how many fight him */
+    u8 held;                 /* what who fights it has in hand himself (OSK_ATKH_*) */
+    f32 reach, radius;       /* of its blows, of its body */
+} OskActorFoe;
+void osk_actors_set_foe(u32 ref_id, const OskActorFoe *f);
+void osk_actors_as_foe(u32 ref_id, OskActorFoe *out); /* fills in what shows of `ref_id` itself */
+void osk_actors_guard_hit(u32 ref_id); /* a blow has landed on its guard */
 /* Disarms an NPC: drops weapon at `dropped_pos` (within 2048 u NPC tries to pick it up; else switches to `backup_weapon` or fists). */
 void osk_actors_disarm(u32 ref_id, const f32 dropped_pos[3], u32 dropped_weapon, u32 backup_weapon);
-/* Configures NPC torch/backup equipment AI and interior darkness hint (equips torch at night or in dark interiors). */
-void osk_actors_set_equipment_ai(u32 ref_id, int has_torch, u32 backup_weapon, int is_dark_area);
-int osk_actors_has_torch_lit(u32 ref_id);
+/* The weapon it holds, and where its mesh is (3x4 world); 0 = none, or none that can fall (a part of its body). */
+u32 osk_actors_weapon_in_hand(u32 ref_id, f32 m[12]);
+/* Every frame its weapon lies on the ground: it is not drawn on its body; alive, it goes for it. Returns 1 when that disarms it now (it was
+ * read again meanwhile). */
+int osk_actors_weapon_lies(u32 ref_id, const f32 pos[3]);
+/* A torch in the left hand of people where it is dark. Asked every OSK_TORCH_EVERY seconds (fTorchEvaluationTimer) for those
+ * with that hand free: returns the LIGH it lights now, 0 = none, and its mesh. */
+#define OSK_TORCH_EVERY 5.f
+typedef u32 (*OskActorTorchFn)(u32 ref_id, u32 base, const f32 pos[3], u64 *mesh);
+void osk_actors_set_torch_fn(OskActorTorchFn fn);
+/* The burning ones, up to cap: whose, which LIGH, and the torch mesh's placement (3x4). */
+typedef struct OskActorTorch { u32 ref_id, form; f32 m[12]; } OskActorTorch;
+u32 osk_actors_torches(OskActorTorch *out, u32 cap);
 enum {
     OSK_TACTIC_NONE = 0, OSK_TACTIC_CLOSE, OSK_TACTIC_STRAFE, OSK_TACTIC_FLANK, OSK_TACTIC_RETREAT, OSK_TACTIC_CAST,
     OSK_TACTIC_BLOCK, OSK_TACTIC_SEARCH, OSK_TACTIC_HEAL, OSK_TACTIC_KILLMOVE,
@@ -484,25 +548,23 @@ typedef struct OskActorCombatInfo {
     u8 tactic;               /* OSK_TACTIC_* */
     u8 blocking, potions;
     f32 health, magicka, magicka_max;
-    u8 disarmed, torch_lit, yielding, power_attack_kind; /* power_attack_kind: 0 standing, 1 forward */
+    u8 disarmed, torch, yielding;
+    u8 guard_hit;            /* a blow has just landed on its guard */
 } OskActorCombatInfo;
 int osk_actors_combat_info(u32 ref_id, OskActorCombatInfo *out);
 int osk_actors_is_blocking(u32 ref_id);
-/* `attacker` (feet at attacker_pos) swings at actor `ref_id`: it may raise its guard (its style's block chance, facing
- * the blow, a weapon in hand). Returns 1 when it blocks. */
-int osk_actors_incoming_attack(u32 ref_id, u32 attacker, const f32 attacker_pos[3]);
 /* Search / alert (combat state 2): lost the target, goes to where it was last seen and looks around for `seconds`.
  * last_seen NULL or seconds <= 0 ends it. */
 void osk_actors_set_search(u32 ref_id, const f32 last_seen[3], f32 seconds);
 enum {
     OSK_ACTOR_CEV_BLOCK = 1, OSK_ACTOR_CEV_BLOCK_END, OSK_ACTOR_CEV_CAST, OSK_ACTOR_CEV_HEAL, OSK_ACTOR_CEV_RETREAT,
-    OSK_ACTOR_CEV_SEARCH, OSK_ACTOR_CEV_SEARCH_END, OSK_ACTOR_CEV_KILLMOVE, OSK_ACTOR_CEV_KILLMOVE_HIT,
-    OSK_ACTOR_CEV_KILLMOVE_END, OSK_ACTOR_CEV_WING, OSK_ACTOR_CEV_TAIL,
+    OSK_ACTOR_CEV_SEARCH, OSK_ACTOR_CEV_SEARCH_END, OSK_ACTOR_CEV_WING, OSK_ACTOR_CEV_TAIL,
     OSK_ACTOR_CEV_BASH, OSK_ACTOR_CEV_POWER_ATTACK, OSK_ACTOR_CEV_PICKUP_WEAPON, OSK_ACTOR_CEV_SWITCH_WEAPON,
-    OSK_ACTOR_CEV_YIELD, OSK_ACTOR_CEV_TORCH_EQUIP, OSK_ACTOR_CEV_TORCH_UNEQUIP,
-    OSK_ACTOR_CEV_SCROLL, OSK_ACTOR_CEV_STAFF
+    OSK_ACTOR_CEV_YIELD,
+    OSK_ACTOR_CEV_SCROLL, OSK_ACTOR_CEV_STAFF,
+    OSK_ACTOR_CEV_WEAPON_FALLS /* it dies with the weapon in its hand */
 };
-/* form: CAST / HEAL / SCROLL / STAFF the form; POWER_ATTACK: 0 standing / 1 forward; KILLMOVE*: the victim. */
+/* form: CAST / HEAL / SCROLL / STAFF the form; POWER_ATTACK: 0 standing / 1 forward. */
 typedef void (*OskActorCombatEvFn)(void *user, u32 ref_id, u32 ev, u32 form, const f32 pos[3]);
 void osk_actors_set_combat_event_callback(OskActorCombatEvFn fn, void *user);
 
@@ -536,7 +598,6 @@ typedef struct OskCombatEvalIn {
 } OskCombatEvalIn;
 typedef struct OskCombatEvalOut {
     u8 tactic;          /* OSK_TACTIC_* */
-    u8 power_forward;   /* 1 = forward power attack, 0 = standing */
     u8 equip_torch;     /* 1 = should equip torch */
     u8 use_fists;       /* 1 = disarmed fallback to fists */
     u32 selected_form;  /* chosen spell / scroll / staff / backup weapon FormID */
@@ -544,11 +605,17 @@ typedef struct OskCombatEvalOut {
 } OskCombatEvalOut;
 void osk_actors_eval_combat_decision(const OskCombatEvalIn *in, OskCombatEvalOut *out);
 
-/* ---- Killmoves: `attacker` finishes `victim` with a paired animation: both stand at the attacker's place facing the
- * way it faces and play their clips (anims pak keys; 0 = the attacker's normal attack, the victim's death) once; at
- * 60% KILLMOVE_HIT fires, at the end the victim dies (osk_actors_command DIE) and KILLMOVE_END fires. Returns 0 when
- * either is not loaded and alive. */
-int osk_actors_trigger_killmove(u32 attacker, u32 victim, u64 attacker_clip, u64 victim_clip);
+/* ---- Finishing moves: two play one clip together. The app runs it: it asks for the clip, has the one who dies play his half
+ * (OskActorDirective.pair: nothing else moves him, no package and no fight, until a directive with `pair` and kind 0) and kills
+ * him at its moment. */
+/* Could he be in one now: 0 no (dead, thrown down, swimming, seated, riding, in one), 1 yes, 2 he is down, bleeding out. */
+int osk_actors_can_pair(u32 ref_id);
+/* A clip of his own skeleton, by its pak key: 1 it is there, 0 it is being read, -1 there is none for him. place (may be NULL):
+ * where a clip for two has him, seen by the one who strikes: x right, y ahead, z up, yaw about +Z. */
+int osk_actors_clip_ready(u32 ref_id, u64 key, f32 place[4]);
+/* What happens in it from t0 to t1. Returns its length, 0 while it is not there. */
+f32 osk_actors_clip_events(u32 ref_id, u64 key, f32 t0, f32 t1, OskAnimEventFn fn, void *user);
+void osk_actors_clip_forget(u64 key); /* not wanted any more: its memory is given back once nobody plays it */
 int osk_actors_in_killmove(u32 ref_id);
 
 /* ---- Companions / followers (CurrentFollowerFaction, teammate). FOLLOW: keeps near the player (walks / runs to catch
@@ -701,6 +768,12 @@ int osk_actors_get_look_ik(u32 ref_id, OskLookIkPose *out);
 /* ---- Powered Ragdoll Hooks (bEnableHavokHit flinch + living knockdown & hkbGetUpModifier recovery) ---- */
 int osk_actors_hit_flinch(u32 ref_id, const f32 impulse[3], f32 duration);
 int osk_actors_knockdown(u32 ref_id, const f32 impulse[3], f32 getup_delay);
+/* Thrown off its feet, away from a point (TESV.exe 0x723fe0, 0x5887d0: PushActorAway, explosions): each part of the body flies straight
+ * away from it at `force` Havok metres a second more. 0: it cannot fall. */
+int osk_actors_throw(u32 ref_id, const f32 from[3], f32 force);
+/* Limp on the ground for this long from now (again while it lies: until then), then up as after a knockdown. seconds 0: over. 0: it
+ * cannot fall (dragons, riders, no ragdoll). */
+int osk_actors_paralyze(u32 ref_id, f32 seconds);
 int osk_actors_is_getting_up(u32 ref_id);
 
 /* ---- Dragon perches: rooftops and word walls a fighting dragon may land on (registered by the app from the loaded
@@ -725,7 +798,7 @@ typedef struct OskActorRefState {
     s8 enable;
     u8 moved;
     u8 place;   /* counts the script placements (MoveTo): another number = put it at pos now */
-    u8 pad;
+    u8 glides;  /* a script has it on its way through the air (TranslateTo): pos every frame, and no ground under it */
     f32 pos[3], heading;
     u32 world, cell;
 } OskActorRefState;
@@ -733,12 +806,21 @@ typedef void (*OskActorRefStateFn)(void *user, u32 ref_id, OskActorRefState *out
 void osk_actors_set_ref_state_fn(OskActorRefStateFn fn, void *user);
 /* 1 = a quest has something for this one to do here: his daily schedule does not take him elsewhere meanwhile. Asked only as
  * he would leave. */
+/* What an AMMO looks like on an archer's back and on the string (mesh keys, 0 none). Set before the first actor is there. */
+typedef void (*OskActorArrowsFn)(u32 ammo, u64 *quiver, u64 *arrow);
+void osk_actors_set_arrows_fn(OskActorArrowsFn fn);
 void osk_actors_set_held_fn(int (*fn)(void *user, u32 ref), void *user);
 /* Who the game already counts among the dead (placed bodies, killed long ago): they lie where they are. */
 void osk_actors_set_dead_fn(int (*fn)(u32 ref_id));
 
 /* ---- A1 (T-A1 actors): queries, dialogue presence, persistence, armour. All main thread. ---- */
 
+/* Furniture places (a chair's, a bench's three): nobody uses it or walks to it; the player takes one (ref 0: gives it up). */
+int osk_actors_furn_free(u32 ref, u32 marker);
+/* Tests: the person takes this piece of furniture (0 = the nearest person to it who has none). 2 = has it, 1 = on the way, 0 = cannot. */
+int osk_actors_test_furniture(u32 actor, u32 ref, const struct OskCollisionWorld *col, char *what, u32 cap);
+int osk_actors_furn_take(u32 ref, u32 marker);
+const void *osk_actors_anim_props(void); /* the 'AOBJ' table (anim/anim_props.h), NULL: none */
 /* Picking: the nearest loaded actor whose body capsule (from its animated bones; feet .. top, radius from the widest
  * bone, refreshed when the pose is evaluated) the ray origin + t*dir (dir need not be normalised) hits for
  * 0 < t <= range. OSK_ACTOR_PICK_CONE also accepts actors within +-25 degrees (horizontal) of dir, ranked by distance
@@ -763,16 +845,21 @@ typedef struct OskActorState {
     u32 world, cell;         /* location (world != 0: exterior) */
     u8 loaded, dead, combat, talking; /* combat: see OskActorInfo.combat */
     u8 dragon;               /* T-CHARS4: 0 not a dragon, else its fight state (OskActorInfo.dragon_state; 255 = none yet) */
+    u8 flies;                /* a dragon in the air, in a fight or on its rounds */
     u8 visible;              /* drawn last frame */
     u8 rests;                /* 1 in a seat, 2 in a bed (3, 4: on the way out of it) */
+    u8 at_furniture;         /* on its way to a piece of furniture, or using it */
     u8 moving;
     u8 sneaking;             /* goes crouched (OskActorDirective.sneaks, or its schedule package's) */
+    u8 swimming;
     u8 body_class;           /* OskBodyClass (game/collision.h) */
     /* the room its body takes, scaled (game/collision.h OskBody): half-width, half the length of its back along the
      * heading (0: people), height. cap_radius of a creature is the round average of these. Loaded actors only. */
     f32 body_radius, body_half_len, body_height;
 } OskActorState;
 int osk_actors_get(u32 ref_id, OskActorState *out);
+/* A quest has let go of it at that place: 1 = its schedule has something for it to do and takes it from there. */
+int osk_actors_let_go(u32 ref_id, const f32 pos[3], u32 world, u32 cell);
 /* Fast path for callers that only care about currently loaded (spawned) actors: skips scheduled/sim/dead lookups when not loaded. */
 int osk_actors_get_loaded(u32 ref_id, OskActorState *out);
 /* Every loaded actor (pool order), up to cap. Returns the count. Capsules as in osk_actors_pick (0 before the first
@@ -791,10 +878,42 @@ void osk_actors_set_glow(u32 ref_id, const u8 rgb[3]);
 void osk_actors_set_presence(u32 ref_id, f32 to, f32 fade_s);
 f32 osk_actors_opacity(u32 ref_id, u8 glow[3]);
 void osk_actors_clear_looks(void);
+/* What scripts have put on a creature and made its model do (a dead dragon's skeleton under the skin, the skin that goes): asked
+ * for as it comes into sight and after osk_actors_body_changed. People are not asked about. */
+#define OSK_ACTOR_PIECES 4
+#define OSK_ACTOR_EVENTS 24
+typedef struct OskActorBody {
+    u32 piece[OSK_ACTOR_PIECES][4], pieces; /* as OskActorPerson.worn */
+    u32 covered;                            /* the slots they take: what the creature itself has there is not drawn */
+    u32 events;                             /* oldest first */
+    struct { u32 name; f32 age; } event[OSK_ACTOR_EVENTS]; /* osk_bodyfx_name, seconds ago */
+} OskActorBody;
+/* out == NULL: the dead body is gone and another takes its place, whole. */
+typedef void (*OskActorBodyFn)(void *user, u32 ref, u32 race, OskActorBody *out);
+void osk_actors_set_body_fn(OskActorBodyFn fn, void *user);
+void osk_actors_body_changed(u32 ref_id);
+/* A script gave him another race: he is asked about again (OskActorPersonFn) and stands there in that body as soon as its clips are
+ * read. 1 = he is loaded. */
+int osk_actors_new_body(u32 ref_id);
+/* The effect shaders somebody wears (common/draw.h OskMembrane): asked as he is drawn, for each kind of thing (OSK_LAYER_*).
+ * feet, height: of the body. NULL = nobody wears any. */
+typedef u32 (*OskActorLayersFn)(u32 ref_id, int kind, f32 feet, f32 height, const OskMembrane **out, u32 cap);
+void osk_actors_set_layers(OskActorLayersFn fn);
+/* Where a particle of its effect shader is born, and which way it leaves (fx/body_emit.h). 0 = it is not here. */
+int osk_actors_emit_point(u32 ref_id, u32 *rng, f32 pos[3], f32 out[3]);
+/* Where a bone (osk_anim_name_hash; 0 the whole body) of somebody who is here is and how it is turned (3x4). 0 = not here, or it has none. */
+int osk_actors_node_xform(u32 ref_id, u32 node, f32 out[12]);
+/* What flies through `at` along dir (unit length) goes into its body: `at` becomes the place on its skin; returns the limb's bone (its name's
+ * hash), 0 = nothing is known of its limbs. */
+u32 osk_actors_limb_at(u32 ref_id, f32 at[3], const f32 dir[3]);
 /* Convenience: feet position (+ heading, may be NULL) of a loaded or scheduled actor. Returns 0 if unknown. */
 int osk_actors_position(u32 ref_id, f32 pos[3], f32 *heading);
+/* Where a loaded actor's head is (its mouth, for a voice): on a cart that is its seat, not the cart's origin. */
+int osk_actors_head(u32 ref_id, f32 pos[3]);
 /* 1 when the ref was killed (osk_actors_command DIE), loaded or not. */
 int osk_actors_is_dead(u32 ref_id);
+/* The dead that scripts had made (ids FFxxxxxx) and that lie within range of pos, as far as it is remembered who is dead and where. */
+u32 osk_actors_dead_made(const f32 pos[3], f32 range, u32 *out, u32 cap);
 
 /* Dialogue presence: actor `ref_id` stops its package (walk, wander, schedule re-picks) and turns its body (standing)
  * and head (always; seated actors only turn the head) towards `listener` (feet position, refreshed by the caller every
@@ -810,11 +929,14 @@ u32 osk_actors_talking(void); /* ref currently talking, 0 none */
  * set the actor's own schedule is suspended: it walks to `goal` (navmesh path, package speed 0 walk 1 jog 2 run 3 fast
  * walk) and stays within `radius`; a moving goal (follow / escort the player) is re-planned every 128 units. kind 0 or
  * d == NULL clears it (the schedule is re-picked at once). Unknown / unloaded refs are ignored. */
+enum { OSK_ACTOR_REST_SLEEP = 1, OSK_ACTOR_REST_SIT, OSK_ACTOR_REST_EAT };
 typedef struct OskActorDirective {
     u8 tied;    /* hands bound */
     u8 drawn; /* weapon in hand */
     u8 unarmed; /* no weapon or shield shown */
     u8 sneaks;  /* kind 1: goes crouched, at the sneak clips' pace, while nothing makes him fight */
+    u8 pair;                /* a finishing move has him (osk_actors_can_pair) */
+    f32 ease;               /* kind 2: so many seconds to step into the clip's place, 0 = 0.6 */
     u8 loop;                /* kind 2 with `once`: the clip goes round all the same */
     u8 afoot;               /* kind 2 with a clip, no vehicle: he steps into its place (Helgen's wounded, Hadvar's list) and throws a shadow */
     f32 t;                  /* kind 2 with `once`: how far the clip is */
@@ -822,12 +944,15 @@ typedef struct OskActorDirective {
                              * kind: 0 none, 1 go to / stay at goal, 2 ride (T-QUEST2): placed at goal facing
                              * `heading` every frame, idle pose, no walking / ground snap (vehicle seat),
                              * 3 tethered cart horse: pinned to exact logical XY + heading with ground-snapped Z,
-                             * walk/trot blended from displacement, anchor/anchor_rot = cart world transform for harness */
+                             * walk/trot blended from displacement, anchor/anchor_rot = cart world transform for harness,
+                             * 4 the horse under the player: at goal / heading as they are, playing `ride`; still: off the ground, or swimming,
+                             * 5 the werewolf the player is: the same, playing `beast` */
     f32 goal[3];            /* current location (exterior world or interior cell the actors run in) */
     f32 radius;
     f32 heading;            /* kind 2; kind 1 with `faces`: which way he turns once there */
     u8 faces, exact;        /* exact: all the way to the goal, not somewhere round it */
     u32 seat;               /* kind 1: the chair or bed the package names; once there he uses that one (0: none of his own) */
+    u8 rests;               /* kind 1, no `seat`: the package has him sleep, sit or eat (OSK_ACTOR_REST_*) in whatever bed or seat is free */
     /* T-INTROVIS, kind 2: an idle clip authored relative to the vehicle (cart idles: the root is the cart's origin, the
      * clip puts the body on its bench). While the clip is loaded the actor stands at `anchor` turned by `anchor_rot`
      * (the vehicle's REFR rotation, osk_refr_rot3: heading rot[2], plus the cart's pitch / roll, which the whole body
@@ -845,7 +970,19 @@ typedef struct OskActorDirective {
     u8 fights; /* issue #18: with someone to fight it leaves this flight and fights; 0: it flies on as it is told */
     u8 act_aim; /* issue #4: the shout is aimed at `act_at` (its package's ShoutTarget); 0 = straight ahead */
     f32 act_at[3];
+    const struct OskRidePose *ride; /* kind 4 (game/ride.h); copied */
+    const struct OskBeastPose *beast; /* kind 5 (game/beast.h); copied */
 } OskActorDirective;
+/* Actor `ref` is the player's own body as a werewolf (0: nobody is any more, its clips go): posed by directive kind 5, and not
+ * among those osk_actors_list and osk_actors_pick find. */
+void osk_actors_beast(u32 ref);
+/* Reads its skeleton and clips; call it until it returns 1: every clip there is is there. */
+int osk_actors_beast_load(void);
+/* Somebody is about to get on horse `ref`: reads the clips it needs, 1 once they are there. */
+int osk_actors_ride_load(u32 ref);
+/* Its saddle as drawn this frame: a 3x4 matrix in the horse's own space (x right, y ahead, z up, from where it stands and the way
+ * it faces). 0: it has no pose, or no saddle. */
+int osk_actors_saddle(u32 ref, f32 out[12]);
 /* T-INTROVIS: model-space position (x right, y forward, z up; unscaled) of `bone` ("NPC Head [Head]") at t = 0 of an
  * idle clip on the human (male) skeleton, for placing the first-person camera of the player riding the cart. Loads the
  * clip on first use: returns 0 until it is available. */
@@ -872,6 +1009,9 @@ u32 osk_actors_weapon_blood_near(const f32 pos[3], f32 radius, u32 except);
  * spawn candidates like the location's own placements. The list is copied (max 64); replace it whenever it changes. */
 /* An actor a script made (PlaceActorAtMe; form ids FFxxxxxx) of this NPC_: it can be a visitor now. */
 void osk_actors_add_dynamic(u32 ref, u32 base);
+void osk_actors_dynamic_own(u32 ref, u32 npc); /* the NPC_ it is, when `base` only lent it the look */
+/* None is known any more (a game is loaded or begun: the same ids go to other people). */
+void osk_actors_forget_dynamic(void);
 void osk_actors_set_visitors(const u32 *refs, u32 n);
 
 /* Worn armour of an NPC from its resolved outfit (NPCA mesh list ARMA -> ARMO through the ARMO table's addon lists,

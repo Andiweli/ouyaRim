@@ -525,7 +525,10 @@ int osk_hud_skill_update(OskHud *h, const char *title, u32 level, f32 start, f32
 
 /* ---- top-left messages (Messages.as, MAX_SHOWN 4, Y_SPACING 15 frames x 2 stage px, END_ANIM_FRAME 80; MessageText
  * clip: 0..13 fade in then stop, FadeOut 14..79: hold to 72, fade over 73..79) */
+static void (*s_said)(const char *);
+void osk_hud_on_message(void (*said)(const char *)) { s_said = said; }
 int osk_hud_message(OskHud *h, const char *text) {
+    if (s_said && text && *text) s_said(text);
     if (!text || !*text || h->msg_qn >= OSK_HUD_MSG_QUEUE) return -1;
     OskHudMsg *m = &h->msg_q[h->msg_qn++];
     memset(m, 0, sizeof *m);
@@ -832,7 +835,7 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
     }
     g0 = o->quad_count;
     /* ---- crosshair */
-    if (in->crosshair && !in->dead) spr_full(o, sprite(in->prompt && in->prompt[0] == '~' ? "crosshair_target" : "crosshair"), 1.f);
+    if (in->crosshair && !in->dead) spr_full(o, sprite(in->back || (in->prompt && in->prompt[0] == '~') ? "crosshair_target" : "crosshair"), 1.f);
     grow(o, g0, mid_x, mid_y, hs);
     g0 = o->quad_count; /* the prompt grows down from its top, clear of the subtitles below for as long as it can */
     /* ---- activation prompt "~ Verb Name" or "~ Verb\nName\nmore" (HUDMenu.SetCrosshairTarget): RolloverText holds two centred lines, the
@@ -846,7 +849,7 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
             while (*p == ' ') p++;
             u32 verb_col = in->prompt_steal ? 0xFF3838FFu : 0xFFFFFFFFu;
             if (*p == '!') verb_col = 0xFF3838FFu, p++; /* a crime */
-            char verb[32];
+            char verb[64];
             int n = 0;
             const char end = strchr(p, '\n') ? '\n' : ' ';
             while (*p && *p != end && n < (int)sizeof verb - 1) verb[n++] = *p++;
@@ -877,6 +880,16 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
     {
         const OskHudSprite *ra = sprite("text_rollover");
         grow(o, g0, mid_x, ra ? ra->y : mid_y, hs);
+    }
+    if (in->back && !in->dead) {
+        const OskHudSprite *ra = sprite("text_rollover"), *b = sprite("btn_PS3_B");
+        TextStyle ts = {0};
+        if (ra) ts = anchor_style(ra, MEDIUM, 0.f), ts.shadow = 1;
+        if (ts.f) {
+            const f32 right = OSK_HUD_W * 0.979f, y = OSK_HUD_H * 0.941f - ts.f->line_height * 0.5f, w = run_width(&ts, in->back, (u32)strlen(in->back));
+            line_box(o, &ts, right - w - 3.f, y, w + 3.f, 0, 0xFFFFFFFFu, in->back, (u32)strlen(in->back));
+            if (b) quad(o, b->image, floorf(right - w - b->w - 6.f), floorf(OSK_HUD_H * 0.941f - b->h * 0.5f), b->w, b->h, b->u, b->v, b->w, b->h, 0xFFFFFFFFu);
+        }
     }
     /* ---- meters: health / magicka / stamina / charge (clip fade timeline + Meter.Update easing) */
     {
@@ -921,25 +934,6 @@ void hud_art_build(OskHud *h, const OskHudInput *in, OskHudList *o, const f32 ba
         meter(o, "charge_r", h->pct[4] / 100.f, al[4]);
         spr_full(o, sprite("flash_stamina"), flash_alpha(&h->flash_f[1], kFlashStamina, 30, fr));
         if (se) grow(o, g0, se->x + se->w, se->y + se->h, ms);
-    }
-    /* ---- underwater breath bar & poison badge overlays (drawn as rects/texts after art quads) */
-    if (!in->dead && in->breath_shown && o->rect_count + 3 <= OSK_HUD_MAX_RECTS) {
-        const int bw = 200, bh = 8, bx = (OSK_HUD_W - bw) / 2, by = 486;
-        f32 bf = clamp01(in->breath);
-        int fw = (int)(bf * (f32)bw + 0.5f);
-        o->rects[o->rect_count++] = (OskHudRect){(s16)(bx - 2), (s16)(by - 2), (s16)(bw + 4), (s16)(bh + 4), 0xC0303030u};
-        o->rects[o->rect_count++] = (OskHudRect){(s16)bx, (s16)by, (s16)bw, (s16)bh, 0xA0000000u};
-        if (fw > 0)
-            o->rects[o->rect_count++] = (OskHudRect){(s16)(bx + (bw - fw) / 2), (s16)by, (s16)fw, (s16)bh,
-                                                     bf < 0.25f ? 0xFF3040F0u : 0xFFE8C840u};
-    }
-    if (!in->dead && (in->poisoned[0] || in->poisoned[1]) && o->rect_count + 1 <= OSK_HUD_MAX_RECTS &&
-        o->text_count + 1 <= OSK_HUD_MAX_TEXTS) {
-        const int px = in->poisoned[1] ? (OSK_HUD_W - 110) : 40, py = 468;
-        o->rects[o->rect_count++] = (OskHudRect){(s16)(px - 4), (s16)(py - 2), 80, 18, 0xB0103810u};
-        OskHudText *pt = &o->texts[o->text_count++];
-        pt->x = (s16)px, pt->y = (s16)py, pt->rgba = 0xFF40E848u;
-        snprintf(pt->text, sizeof pt->text, "%s", osk_say("POISON"));
     }
     /* ---- arrow count (ShowArrowCount; ArrowInfoInstance: 0..14 fade in, PlayReverse at 299; hide = reverse from 15) */
     g0 = o->quad_count;

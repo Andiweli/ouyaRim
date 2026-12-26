@@ -15,7 +15,7 @@ typedef struct CraftRow {
     u8 ok;         /* can be used: drawn bright */
     u8 on;         /* picked */
     u8 what;       /* the mode's own */
-    char name[56]; /* "" = the item's */
+    char name[OSK_NAME_LEN]; /* "" = the item's */
 } CraftRow;
 
 typedef struct CraftMode {
@@ -35,7 +35,7 @@ extern const CraftMode craft_mode_make, craft_mode_improve, craft_mode_alchemy, 
 typedef struct Craft {
     u32 base;
     OskRecFurn f;
-    char name[48];
+    char name[OSK_NAME_LEN];
     const CraftMode *mode;
     CraftRow *row;
     u32 n, rev;

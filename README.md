@@ -33,32 +33,38 @@ The engine runs natively on the OUYA, with a new OpenGL ES 2.0 renderer in place
 | German game data | Works, with its umlauts |
 | The OUYA's O, U, Y and A in the menus | Works |
 | Rain, snow, blood | Built in, little tested |
+| Horses, finishing moves, werewolves, effects of spells on bodies (new in 1.1) | Built in, little tested |
 | Shadows of people and animals | Works, off by default: Settings > Display. About 4 frames a second slower in Riverwood |
 | Shadows of buildings and trees, shiny surfaces, the picture of the local map | Missing |
 | Fighting, quests, playing for hours | Little tested on the OUYA |
 
 ## Speed
 
-Measured on the OUYA with a test version, with shadows off.
+Measured on the OUYA with shadows off: Riverwood and the Whiterun stables with 1.1, the others with a test version of 1.0.
 
 | Place | Frames a second |
 |---|---|
 | Windmill near Solitude | 56 to 60 |
 | Houses and inns | 30 to 55 |
 | Windmill near Whiterun | about 41 |
-| Riverwood | 22 to 38, depending on the view |
+| Riverwood | about 31 |
+| Whiterun stables | about 34 |
 | Helgen, the crowd at the execution | about 20 |
 
 ## Preparing the game data
 
-The OUYA can't read Skyrim as it is installed: a computer converts it once. The **converter of OpenSK-Vita 1.0.0** is used,
-and the English data it makes works on the OUYA as it is. Data of later converters has not been tried.
+The OUYA can't read Skyrim as it is installed: a computer converts it once. ouyaRim 1.1 needs the
+**converter of OpenSK-Vita 1.1.1**; data made with 1.1.0 works too. Later converters have not been tried.
+
+> [!IMPORTANT]
+> **Coming from ouyaRim 1.0.x?** Its game data does not work with 1.1: convert again. Your saves do. They are in the folder
+> `saves` inside `ouyaRim` on the USB drive: copy it to a safe place first, then put it into the new `ouyaRim` folder.
 
 You need a Windows PC or a Mac, the **2011** Skyrim installed with Steam (the Special Edition does not work), about 17 GB of
 free space while it works, and a USB drive with 7 GB free.
 
-1. **Download the converter:** `OpenSK-Vita-1.0.0-windows.zip` or `OpenSK-Vita-1.0.0-macos.zip` from
-   [OpenSK-Vita 1.0.0](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.0.0). The `.vpk` there is for the Vita: you
+1. **Download the converter:** `OpenSK-Vita-1.1.1-windows.zip` or `OpenSK-Vita-1.1.1-macos.zip` from
+   [OpenSK-Vita 1.1.1](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.1.1). The `.vpk` there is for the Vita: you
    don't need it.
 2. **Unzip it completely** and start `Install OpenSK-Vita.bat` (Mac: `Install OpenSK-Vita.command`).
 3. **Choose Convert.** It finds Skyrim in Steam's folders, and only reads it. The last stage, the visibility of the walled
@@ -77,11 +83,7 @@ free space while it works, and a USB drive with 7 GB free.
 
 6. **Plug the drive into the OUYA** and leave it there: the game reads from it all the time. Saves are kept on it too.
 
-**Swimming** needs a newer `cellwater.osk` than the converter of 1.0.0 makes. Without it you walk on the bottom of lakes and
-rivers.
-
-**German Skyrim:** the converter of 1.0.0 stops at the German voices. A fix is offered to OpenSK-Vita, see
-[below](#fixes-for-opensk-vita).
+**German Skyrim** can be converted too, since OpenSK-Vita 1.1.
 
 [docs/INSTALL.md](docs/INSTALL.md) is OpenSK-Vita's own guide for the converter, with help for when something goes wrong. Its
 steps for the Vita don't apply here.
@@ -137,15 +139,14 @@ This is a fork of OpenSK-Vita.
 - **`android`** is the whole OUYA port. Its own part (the OpenGL ES 2.0 renderer, sound, controller) is in
   `android/app/src/main/cpp/android`; `android/app/src/main/cpp/opensk` is a changed copy of OpenSK-Vita's engine, without what
   only the Vita needs.
-- **Everything else** is OpenSK-Vita 1.0.0 as it was, with the converter. Its own
-  [README](https://github.com/j-w-i/OpenSK-Vita/blob/v1.0.0/README.md) tells how it works and how to build it for the Vita.
+- **Everything else** is OpenSK-Vita 1.1.1 as it was, with the converter. Its own
+  [README](https://github.com/j-w-i/OpenSK-Vita/blob/v1.1.1/README.md) tells how it works and how to build it for the Vita.
 
 What changed: [CHANGELOG.md](CHANGELOG.md).
 
 ## Fixes for OpenSK-Vita
 
-Some faults found while making the port are the Vita's as well. Their fixes are offered to OpenSK-Vita, each from a branch
-here:
+Some faults found while making the port were the Vita's as well. These fixes are part of OpenSK-Vita since 1.1:
 
 | Fix | Pull request |
 |---|---|

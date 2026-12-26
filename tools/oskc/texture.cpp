@@ -1,6 +1,6 @@
 /* DDS -> OSKT.
  *
- * GXM layout implemented (derived from vitaGL, ~/OpenSK-Vita-refs/vitaGL/source):
+ * GXM layout implemented (found by reading vitaGL, ~/OpenSK-Vita-refs/vitaGL/source; the code here is our own):
  *  - utils/gpu_utils.c gpu_alloc_compressed_texture(): POT UBC uploads are a plain
  *    sceGxmTransferCopy(w/4, h/4, RAW64 (UBC1/UBC4) or RAW128 (UBC2/3/5), LINEAR -> SWIZZLED), i.e. a
  *    UBC level is swizzled EXACTLY like an uncompressed (w/4) x (h/4) texture whose texel is one

@@ -145,7 +145,7 @@ typedef struct OskCgRace {
     u32 name;         /* FULL */
     u32 desc;         /* DESC */
     u32 edid;         /* EDID = the race morph name in <part>races.tri ("NordRace") */
-    u32 pad;
+    u32 vampire_eyes; /* list + 1: HDPT of the eyes its vampires have, male and female (0 = none) */
     OskCgRaceSex sex[2]; /* 0 male, 1 female */
 } OskCgRace;          /* 152 B */
 

@@ -16,6 +16,7 @@
 
 #include <osk/map.h>
 #include <osk/types.h>
+#include <osk/utf8.h>
 
 #include "platform/input.h"
 #include "save/save.h"
@@ -54,7 +55,7 @@ typedef enum OskUiScreen {
     OSK_UI_BOOK,       /* osk_ui_open_book */
     OSK_UI_GIFT,       /* osk_ui_open_gift: GiftMenu for followers/spouses/children */
     OSK_UI_CREDITS,    /* osk_ui_open_credits: scrollable CreditsMenu */
-    OSK_UI_TUTORIAL,   /* osk_ui_open_tutorial: TutorialMenu / Journal Help viewer */
+    OSK_UI_TUTORIAL,   /* a help box (ui_help.c), in the message boxes' queue; never osk_ui_screen() */
     OSK_UI_SCREEN_COUNT
 } OskUiScreen;
 
@@ -96,6 +97,8 @@ typedef enum OskControlAction {
     OSK_ACT_COUNT
 } OskControlAction;
 
+#define OSK_FOV_MIN 65.f /* Skyrim's */
+#define OSK_FOV_MAX 100.f
 typedef struct OskUiSettings {
     f32 timescale;     /* game seconds per real second */
     int hud;           /* debug HUD visible */
@@ -115,6 +118,8 @@ typedef struct OskUiSettings {
     s32 quantity_threshold;      /* Skyrim.esm iInventoryAskQuantityAt (default 5) */
     f32 dialogue_font_scale;     /* osk_ui_set_dialogue_font_scale */
     s32 autosave_minutes;        /* "Save on Pause": minutes since the last save (default 15); off = autosave_character 0 */
+    f32 fov;                     /* degrees at 4:3, OSK_FOV_MIN..MAX; 0 = the game's own (fDefaultWorldFOV) */
+    s32 no_shadows;              /* the sun's shadows switched off (0 = on, as before the setting) */
 } OskUiSettings;
 
 enum { OSK_UI_SPELL = 0, OSK_UI_POWER, OSK_UI_SHOUT, OSK_UI_ACTIVE };
@@ -154,17 +159,16 @@ typedef struct OskUiTalk { /* a conversation (engine/dialogue) */
 void osk_ui_talk_format_choice(const char *text, u8 tag, s32 bribe_cost, char *out, u32 cap);
 /* Skyrim.esm GLOB speech check (tier: 0 VeryEasy=10, 1 Easy=25, 2 Average=50, 3 Hard=75, 4 VeryHard=100). */
 int osk_ui_talk_speech_check(f32 speech_skill, int difficulty_tier, int has_amulet_bonus);
-/* Skyrim.esm GMST bribe cost (fBribeCostCurve=1.4, fBribeScale=0.5, fBribeSpeechcraftMult=0.1). */
-s32 osk_ui_talk_bribe_cost(s32 player_level, f32 speech_skill);
 
 /* What the local map can show. */
 typedef struct OskUiLocalMap {
     f32 area[4]; /* x0 y0 x1 y1: what is loaded */
-    char name[64];
+    char name[OSK_NAME_LEN];
+    u32 cleared; /* the dungeon it is was cleared once */
     u32 door_count;
     struct {
         f32 pos[3];
-        char name[48];
+        char name[OSK_NAME_LEN];
     } doors[32];
 } OskUiLocalMap;
 
@@ -177,6 +181,7 @@ typedef struct OskUiContext {
     u32 map_world;
     int map_shown;             /* the 3D map (osk_ui_map_view) is on screen */
     const OskUiLocalMap *local; /* NULL = no local map now */
+    const char *place;         /* the location the player is in ("Helgen Keep"), NULL or "" = none */
     const char *no_travel;     /* why the player cannot fast travel now, NULL = they can */
     f32 hour;
     u32 day;
@@ -193,7 +198,7 @@ typedef struct OskUiContext {
     int (*take_perk)(u32 perk);       /* for one of the player's points */
     int (*has_perk)(u32 perk);
     int (*train)(int skill);          /* one paid lesson */
-    void (*crafted)(int skill, f32 xp, u32 form, s32 count); /* a thing made at a workbench */
+    void (*crafted)(int skill, f32 xp, u32 form, s32 count); /* a thing made at a workbench; count 0: improved there */
     void (*picked)(u32 ref);          /* its lock is open */
     void (*pick_broke)(void);
     void (*take_book)(u32 ref);       /* the one being read */
@@ -282,12 +287,30 @@ typedef struct OskUiGift {
 } OskUiGift;
 int osk_ui_open_gift(const OskUiGift *g);
 
-/* CreditsMenu and TutorialMenu / Journal Help viewer. */
+/* CreditsMenu. */
 void osk_ui_open_credits(void);
-void osk_ui_open_tutorial(u32 topic_index);
-u32 osk_ui_tutorial_count(void);
-const char *osk_ui_tutorial_title(u32 index);
-const char *osk_ui_tutorial_body(u32 index);
+
+void osk_ui_quick_key(const OskUiContext *c, int which); /* the favorite on quick key 0 or 1 (favorites.h): equipped, used */
+
+/* ---- the game's own help (ui_help.c) ---- */
+/* What is explained in a box the first time it is met. A bit of the save each: add new ones at the end only. */
+typedef enum OskUiHelp {
+    OSK_HELP_LOCKPICKING, OSK_HELP_FORGE, OSK_HELP_COOKING, OSK_HELP_SMELTER, OSK_HELP_TANNING, OSK_HELP_ENCHANTING, OSK_HELP_GRINDSTONE,
+    OSK_HELP_WORKBENCH, OSK_HELP_ALCHEMY, OSK_HELP_BARTER, OSK_HELP_LEVEL_UP, OSK_HELP_WORLD_MAP, OSK_HELP_JOURNAL, OSK_HELP_LOW_HEALTH,
+    OSK_HELP_LOW_MAGICKA, OSK_HELP_LOW_STAMINA, OSK_HELP_JAIL, OSK_HELP_FOLLOWER, OSK_HELP_RECHARGE, OSK_HELP_FAVORITES,
+    OSK_HELP_COUNT
+} OskUiHelp;
+void osk_ui_help_first(OskUiHelp what); /* nothing when it was seen, or while help is off */
+void osk_ui_help_enable(int on);        /* off at the start: scripted and unattended runs have nobody to read it */
+u32 osk_ui_help_seen(void);
+void osk_ui_help_set_seen(u32 bits);
+#define OSK_UI_HELP_TEXT 3072
+u32 osk_ui_help_count(void);            /* the manual's topics */
+int osk_ui_help_topic(u32 i, char *title, u32 title_cap, char *text, u32 cap); /* 0 = not in the player's data */
+/* "Press [Activate] to ...": with the player's own buttons */
+void osk_ui_control_names(char *out, u32 cap, const char *text);
+/* The settings' control list on the pad's state, before the game sees it (not in menus: their keys stay). */
+void osk_ui_controls_apply(OskInput *in);
 
 /* Staff Enchanter workbench mode (Dragonborn / Skyrim parity). */
 int osk_ui_open_staff_enchanter(u32 furniture);
@@ -325,12 +348,12 @@ typedef struct OskUiJournalQuest {
     u32 form;
     u8 completed;
     u8 objective_count;
-    char name[48];
+    char name[OSK_NAME_LEN];
 } OskUiJournalQuest;
 typedef struct OskUiJournalObjective {
     u32 index;
     u8 state;          /* OSK_QOBJ_* bits */
-    char text[96];
+    char text[256];
 } OskUiJournalObjective;
 u32 osk_ui_journal_build(struct OskQuestSys *qs, OskUiJournalQuest *out, u32 cap);
 u32 osk_ui_journal_objectives(struct OskQuestSys *qs, u32 quest, OskUiJournalObjective *out, u32 cap);
@@ -356,8 +379,6 @@ void osk_ui_open_lock_ex(u32 ref, u32 level, u32 key_form); /* with optional key
 void osk_ui_open_train(int skill, int max, const char *name); /* a trainer teaches the skill up to level max */
 void osk_ui_open_train_npc(int skill, int max, const char *name, u32 trainer_ref, u32 trainer_base);
 int osk_ui_open_craft(u32 furniture); /* a workbench; 0 = it is none */
-/* Recharges `weapon_form` using the smallest available filled soul gem in player inventory. Returns 1 on success. */
-int osk_ui_recharge_weapon(u32 weapon_form);
 void osk_ui_open_inventory(void); /* from the game (CIRCLE returns to the game) */
 /* T-QUEST6: reading a book from the inventory (the app passes it to the quest scripts: OnRead / OnEquipped -- MQ206's
  * Elder Scroll at the Time-Wound). 0 = there is nothing to read (a spell tome is used up). NULL = no hook. */

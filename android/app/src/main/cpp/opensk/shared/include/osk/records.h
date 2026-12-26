@@ -73,6 +73,19 @@ static inline u32 osk_rec_edid_hash(const char *s) {
     return h;
 }
 
+static inline int osk_rec_is_pool(const OskRecTableHeader *h) { return h->row_size == 1u && !h->keys_offset; }
+/* Do the columns the header names lie inside a payload of `size` bytes, one after the other (a damaged file)? Says nothing
+ * about what is in the rows. Every table the converter writes passes. */
+static inline int osk_rec_table_sound(const OskRecTableHeader *h, u32 size) {
+    if (size < sizeof *h || h->magic != OSK_RECORDS_MAGIC || ((h->rows_offset | h->keys_offset | h->lists_offset) & 3u) ||
+        (h->row_size != 1u && (h->row_size & 3u)))
+        return 0;
+    const u64 keys_end = osk_rec_is_pool(h) ? 0u : (u64)h->keys_offset + (u64)h->count * 4u;
+    const u64 rows_end = (u64)h->rows_offset + (u64)h->count * h->row_size, lists_end = (u64)h->lists_offset + (u64)h->lists_count * 4u;
+    return h->rows_offset >= sizeof *h && keys_end <= size && rows_end <= size && lists_end <= size &&
+           (!h->keys_offset || (h->keys_offset >= sizeof *h && keys_end <= h->rows_offset)) && (!h->lists_count || rows_end <= h->lists_offset);
+}
+
 /* Binary search: returns the row pointer or NULL. `payload` = start of the table payload. */
 static inline const void *osk_rec_find(const void *payload, u32 key) {
     const OskRecTableHeader *h = (const OskRecTableHeader *)payload;
@@ -89,6 +102,11 @@ static inline const void *osk_rec_find(const void *payload, u32 key) {
 static inline const u32 *osk_rec_list(const void *payload, OskRecList l, u32 entry_u32s) {
     const OskRecTableHeader *h = (const OskRecTableHeader *)payload;
     return (const u32 *)((const u8 *)payload + h->lists_offset) + (size_t)l.first * entry_u32s;
+}
+
+/* Does the list lie inside the table's lists (a damaged row)? */
+static inline int osk_rec_list_sound(const void *payload, OskRecList l, u32 entry_u32s) {
+    return ((u64)l.first + l.count) * entry_u32s <= ((const OskRecTableHeader *)payload)->lists_count;
 }
 
 /* ---------------- GMST (key = osk_rec_edid_hash(name)) ---------------- */
@@ -114,7 +132,7 @@ typedef struct OskRecWeap {
     OskRecItem item;
     u16 damage;         /* DATA @8 */
     u8 anim_type;       /* DNAM @0: 0 hand-to-hand, 1 1h sword, 2 1h dagger, 3 1h axe, 4 1h mace, 5 2h sword, 6 2h axe, 7 bow, 8 staff, 9 crossbow */
-    u8 pad0;
+    u8 sound_level;     /* VNAM + 1: 1 loud, 2 normal, 3 silent, 4 very loud; 0 = made before records format 12 */
     u16 flags;          /* DNAM @12 (offset not verified against a known flagged weapon; 0x91 appears at @14 on IronSword) */
     u16 crit_damage;    /* CRDT @0 */
     f32 speed;          /* DNAM @4 */
@@ -321,6 +339,11 @@ typedef struct OskRecNpc {
     OskRecList perks;     /* entry = 2 u32: perk, rank (PRKR) */
 } OskRecNpc;              /* 232 B */
 
+/* 'AGRO' (optional, records format 21), key = NPC_ form: the three rings round one with ai[6] bit 0, units (AIDT @8, @12, @16;
+ * 0 = none). In the first it threatens for as long as somebody stays, in the second it attacks after a while, in the third at
+ * once. */
+typedef struct OskRecAggro { u16 warn, warn_attack, attack, pad; } OskRecAggro;
+
 /* ---------------- actor value info (T-SKILLS) ----------------
  * 'AVIF' key_kind = OSK_REC_KEY_AV_INDEX: key = actor value index (osk/actor_values.h; the converter maps the AVIF
  * editor id "AV<Name>" to the index, AVMysticism = Illusion), not a form id. Only AVIF records with an AVSK subrecord
@@ -352,6 +375,7 @@ static_assert(sizeof(OskRecClas) == 36, "OskRecClas");
 static_assert(sizeof(OskRecMovt) == 60, "OskRecMovt");
 static_assert(sizeof(OskRecGmst) == 16, "OskRecGmst");
 static_assert(sizeof(OskRecAvif) == 28, "OskRecAvif");
+static_assert(sizeof(OskRecAggro) == 8, "OskRecAggro");
 #endif
 
 #endif

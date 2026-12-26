@@ -37,6 +37,8 @@
  * matrix poses do; "settled" then also waits for the arrival. */
 #include "osk_android.h"
 #include "app/app.h"
+#include "app/app_script.h"
+#include "app/data_check.h"
 #include "app/app_saves.h"
 #include "app/mover_shadows.h"
 #include "app/route.h"
@@ -46,6 +48,7 @@
 #include "core/jobs.h"
 #include "core/log.h"
 #include "core/mem.h"
+#include <malloc.h>
 #include "core/profile.h"
 #include "dialogue/dialogue.h"
 #include "chargen/chargen.h"
@@ -659,6 +662,7 @@ static void ui_context(OskUiContext *c, const OskAppFrame *F) {
     c->map_heading = F->map_heading;
     c->map_world = F->map_world;
     c->no_travel = osk_app_no_travel();
+    c->place = osk_app_place();
     c->hour = F->hour;
     c->day = F->day;
     c->race_name = race_name;
@@ -697,9 +701,9 @@ static void apply_settings(void) {
                        .autosave_rest = st->autosave_rest, .autosave_wait = st->autosave_wait,
                        .autosave_travel = st->autosave_travel, .autosave_character = st->autosave_character,
                        .autosave_minutes = st->autosave_minutes,
-                       .fade_actor = st->fade_actor, .fade_item = st->fade_item, .fade_object = st->fade_object};
+                       .fade_actor = st->fade_actor, .fade_item = st->fade_item, .fade_object = st->fade_object, .fov = st->fov};
     osk_app_apply_options(&o);
-    osk_mover_shadows_set(st->shadows != 0 || file_present("ux0:data/opensk/body_shadows.txt"));
+    osk_mover_shadows_set(!st->no_shadows || file_present("ux0:data/opensk/body_shadows.txt")); /* (no shadow map here: bodies alone) */
 }
 
 static int save_now(int reason) { return osk_app_saves_now((OskAutosaveReason)reason); }
@@ -719,6 +723,7 @@ static void load_failed(OskResult r) {
                                         : ui_text("sSaveGameDeviceError", "The save/load operation failed."), ok, 1, NULL, NULL);
 }
 
+static struct { f32 every, t, back; u32 left, n, shot; int asked, dead, loaded; } DIE;
 static int apply_image(const void *data, u32 size, const char *what) {
     OskResult r = osk_app_load_state(data, size);
     if (r != OSK_OK) {
@@ -731,9 +736,54 @@ static int apply_image(const void *data, u32 size, const char *what) {
     osk_ui_open(OSK_UI_NONE);
     osk_app_pause(0);
     S.played = 1;
+    DIE.loaded = 1;
     OSK_LOGI("save: loaded %s", what);
     osk_save_autosave_drop();
     return 1;
+}
+
+/* die.txt "N K", with intro.txt and bot.txt: the test player plays N seconds from a save, dies, the last save loads by itself as for
+ * a player, a picture 4 s after the arrival, and he plays on; K times. */
+static void die_init(void) {
+    FILE *f = fopen("ux0:data/opensk/die.txt", "r");
+    if (!f) return;
+    float n = 0.f;
+    unsigned k = 1;
+    if (fscanf(f, "%f %u", &n, &k) >= 1 && n > 0.f) DIE.every = n, DIE.left = k ? k : 1u;
+    fclose(f);
+    OSK_LOGI("die.txt: %u times, each after %.0f s", (unsigned)DIE.left, (double)DIE.every);
+}
+static void die_say(const char *what, const OskAppFrame *F) {
+    const OskAppCombatInfo *ci = osk_app_combat_info();
+    OskQuestTarget qt[16];
+    const u32 nt = osk_quest_app_sys() ? osk_quest_active_targets(osk_quest_app_sys(), qt, 16) : 0;
+    OSK_LOGI("die: %s %u: %s %08x at %.0f %.0f %.0f, health %.0f/%.0f magicka %.0f/%.0f stamina %.0f/%.0f, %u markers", what, (unsigned)DIE.n, osk_app_place(),
+             F ? (unsigned)F->location_form : 0u, F ? (double)F->player_pos[0] : 0.0, F ? (double)F->player_pos[1] : 0.0, F ? (double)F->player_pos[2] : 0.0,
+             (double)ci->av[0], (double)ci->av_max[0], (double)ci->av[1], (double)ci->av_max[1], (double)ci->av[2], (double)ci->av_max[2], (unsigned)nt);
+    for (u32 i = 0; i < nt; i++)
+        OSK_LOGI("die:   marker %08x objective %u stage %d ref %08x", (unsigned)qt[i].quest, (unsigned)qt[i].objective, osk_quest_get_stage(osk_quest_app_sys(), qt[i].quest), (unsigned)qt[i].alias_ref);
+}
+static void die_frame(const OskAppFrame *F, f32 dt) {
+    if (!DIE.left || !F || F->transition != OSK_APP_TRANSITION_NONE || S.pending_slot >= 0) return;
+    if (DIE.dead) {
+        if (osk_app_player_dead()) return;
+        if ((DIE.back += dt) < 4.f) return;
+        die_say(DIE.loaded ? "loaded after death" : "FAULT: up again WITHOUT a load, death", F);
+        DIE.loaded = 0;
+        DIE.shot = DIE.n, DIE.dead = 0, DIE.t = DIE.back = 0.f, DIE.left--;
+        osk_app_set_bot(1);
+        return;
+    }
+    if (!DIE.asked) { /* the first save of the run: as after a night's rest */
+        osk_save_request_autosave(OSK_AUTOSAVE_REST);
+        DIE.asked = 1;
+        die_say("start", F);
+    }
+    if ((DIE.t += dt) < DIE.every || osk_dialogue_active()) return;
+    DIE.n++, DIE.dead = 1;
+    die_say("dies", F);
+    DIE.loaded = 0;
+    osk_app_test_die();
 }
 
 /* The player died: after the death camera the last save loads by itself, an older one if that fails, and without any the
@@ -932,52 +982,38 @@ static const AutoStep k_tour[] = {
 static struct { int on; f32 hold, t, next; u32 step; f32 ly; } AT;
 static struct { int on, done; } MD; /* isolated menu capture; 32 s (one four-screen tour) */
 
-/* ------------------------------------------------------------------ menu script (opt-in, unattended menu pictures)
- * ux0:data/opensk/menu_script.txt: one step per line, "<seconds to wait> <buttons joined with + or -> [shot]": presses the
- * buttons for one frame; with "shot" the screen is saved as shot_90<step>.bmp just before them. The run ends after it.
- * "<seconds to wait> console <command>": a command of the console, e.g. "setstage 4E50D 160". */
-static struct { int on, done; u32 n, at, shot; f32 t; struct { f32 wait; u32 press; u8 shot; char cmd[48]; } s[96]; } MS;
-static void menu_script_load(void) {
-    FILE *f = fopen("ux0:data/opensk/menu_script.txt", "r");
-    if (!f) return;
-    static const char *const nm[] = {"up", "down", "left", "right", "cross", "circle", "square", "triangle", "start", "select", "l", "r"};
-    static const u32 bit[] = {OSK_BTN_UP, OSK_BTN_DOWN, OSK_BTN_LEFT, OSK_BTN_RIGHT, OSK_BTN_CROSS, OSK_BTN_CIRCLE, OSK_BTN_SQUARE,
-                              OSK_BTN_TRIANGLE, OSK_BTN_START, OSK_BTN_SELECT, OSK_BTN_L, OSK_BTN_R};
-    char line[128];
-    while (MS.n < OSK_ARRAY_COUNT(MS.s) && fgets(line, sizeof line, f)) {
-        float w = 0;
-        char b[64] = {0}, sh[16] = {0};
-        if (sscanf(line, "%f %63s %15s", &w, b, sh) < 2) continue;
-        MS.s[MS.n].wait = w;
-        MS.s[MS.n].shot = !strcmp(sh, "shot");
-        if (!strcmp(b, "console")) sscanf(line, "%*f %*s %47[^\r\n]", MS.s[MS.n].cmd);
-        for (char *q = strtok(b, "+"); q; q = strtok(NULL, "+"))
-            for (u32 i = 0; i < OSK_ARRAY_COUNT(nm); i++)
-                if (!strcmp(q, nm[i])) MS.s[MS.n].press |= bit[i];
-        MS.n++;
-    }
-    fclose(f);
-    MS.on = MS.n > 0;
-    OSK_LOGI("menu_script.txt: %u steps", (unsigned)MS.n);
+/* An osk-sim save on the card (vita_usb.py --upload FILE:NAME). 1 = loaded */
+static int load_test_save(const char *name) {
+    char path[160];
+    snprintf(path, sizeof path, "ux0:data/opensk/%s", name);
+    FILE *f = fopen(path, "rb");
+    long n = 0;
+    void *buf = NULL;
+    int ok = 0;
+    if (f && fseek(f, 0, SEEK_END) == 0 && (n = ftell(f)) > 0 && fseek(f, 0, SEEK_SET) == 0 && (buf = malloc((size_t)n)) && fread(buf, 1, (size_t)n, f) == (size_t)n)
+        OSK_LOGI("loadsave: %s (%ld bytes): %s", path, n, (ok = apply_image(buf, (u32)n, "TEST SAVE")) ? "loaded" : "FAILED");
+    else OSK_LOGW("loadsave: %s could not be read", path);
+    if (f) fclose(f);
+    free(buf);
+    return ok;
 }
-static void menu_script_frame(OskInput *in, f32 dt) {
-    if (!MS.on || MS.done) return;
-    if (MS.at >= MS.n) {
-        MS.done = 1;
-        return;
+/* the steps of script.txt (app/app_script.h) that are the Vita's own */
+static int script_other(const char *cmd, const char *arg, const OskAppFrame *F, f32 waited, f32 limit) {
+    (void)F;
+    if (!strcmp(cmd, "load")) return load_test_save(arg), 1;
+    if (!strcmp(cmd, "mem")) { /* what is held now, for long runs: engine memory, the C heap, the GPU pools */
+        OskGfxAudit ga;
+        osk_gfx_audit(&ga, 0);
+        const size_t heap = mallinfo().uordblks;
+        OSK_LOGI("script: MEM engine %u KB, heap %u KB, cdram %u of %u KB (largest gap %u), main %u of %u KB (gap %u), %u textures %u meshes %u terrains, ui %u KB, ring peak %u failed %u",
+               (unsigned)(osk_mem_total_used() >> 10), (unsigned)(heap >> 10), ga.pool_used_kb[0], ga.pool_kb[0], ga.pool_largest_free_kb[0], ga.pool_used_kb[1], ga.pool_kb[1],
+               ga.pool_largest_free_kb[1], ga.textures, ga.meshes, ga.terrains, ga.ui_kb, ga.frame_ring_peak_kb, ga.frame_ring_fail);
+        return 1;
     }
-    MS.t += dt;
-    if (MS.t < MS.s[MS.at].wait) return;
-    if (MS.s[MS.at].shot == 1) {
-        MS.shot = MS.at + 1; /* taken at the end of this frame */
-        MS.s[MS.at].shot = 2;
-        return;
-    }
-    if (MS.s[MS.at].cmd[0]) osk_console_exec(MS.s[MS.at].cmd);
-    in->pressed |= MS.s[MS.at].press;
-    in->buttons |= MS.s[MS.at].press;
-    MS.t = 0;
-    MS.at++;
+    if (strcmp(cmd, "reload")) return -1;
+    if (!osk_app_death_over() && waited < limit) return 0;
+    load_test_save(arg);
+    return 1;
 }
 
 /* ------------------------------------------------------------------ capture mode (W2) */
@@ -1293,8 +1329,8 @@ static int heartbeat_fn(void *arg) {
 /* Verification screenshots (front buffer, shot_NNNN.bmp) outside routes and the GPU matrix: frames 150 / 900 / 1800 by
  * default; ux0:data/opensk/shots.txt = up to 32 frame numbers replaces them (e.g. HUD checks with hud_demo.txt +
  * intro.txt). scripts/vita_auto.sh downloads the images to a folder outside the repository. */
-static u32 s_shot_frames[32] = {150, 900, 1800};
-static u32 s_shot_count = 3;
+static u32 s_shot_frames[32]; /* none by default on Android: each one stops the game for 0.2 s */
+static u32 s_shot_count;
 static void shots_load(void) {
     FILE *f = fopen("ux0:data/opensk/shots.txt", "r");
     if (!f) return;
@@ -1376,10 +1412,10 @@ static void auto_storage_check(void) {
 static void auto_run_check(OskRouteState route, int gm) {
     auto_storage_check();
     const int tour = RM.tour || RM.tour_done; /* T-CHARGEN autoracemenu.txt */
-    if (AUTO.done || !(AUTO.had_route || gm || tour || AUTO.intro || CAP.on || MD.on || MS.on || LS.on)) return;
+    if (AUTO.done || !(AUTO.had_route || gm || tour || AUTO.intro || CAP.on || MD.on || app_script_state() || LS.on)) return;
     if (LS.on && !LS.done) return;
     if (MD.on && !MD.done) return;
-    if (MS.on && !MS.done) return;
+    if (app_script_state() == 1) return;
     if (AUTO.intro && !AUTO.intro_done) return;
     /* capture mode is finished once streaming settled and the last screenshot frame has passed */
     if (CAP.on && (CAPT.n ? !CAPT.done : !(CAP.settled && g_wd_frame > s_shot_frames[s_shot_count ? s_shot_count - 1 : 0]))) return;
@@ -1481,13 +1517,22 @@ static void menu_art_load(const char *root) {
     OSK_LOGI("menus: %s %u bytes, %u sprites, %u fonts, images uploaded once", path, n,
              view.hdr->sprite_count, view.hdr->font_count);
 }
-/* The original stops the world behind its menus and blurs it: the first menu frame shows the world without any HUD, the
- * next one takes a blurred copy of it and every later one draws only that copy (no world: the menu runs at 60 fps). */
+/* The original stops the world behind its menus: the first menu frame shows the world without any HUD, the next one takes a
+ * copy of it and every later one draws only that copy (no world: the menu runs at 60 fps). */
 static int s_backdrop; /* 0 no menu, 1 bare world frame drawn, 2 the copy is up, -1 no copy possible */
-static void backdrop_tick(int menu) {
-    if (!menu) s_backdrop = 0;
-    else if (s_backdrop == 0) s_backdrop = 1;
-    else if (s_backdrop == 1) s_backdrop = osk_gfx_backdrop_grab() == 0 ? 2 : -1;
+static void backdrop_tick(int menu, const OskFrameView *v) {
+    if (!menu) s_backdrop = 0, osk_gfx_backdrop_arm(0);
+    else if (s_backdrop == 0) s_backdrop = 1, osk_gfx_backdrop_arm(1); /* (grab ends that, once the frame is drawn) */
+    else if (s_backdrop == 1) s_backdrop = osk_gfx_backdrop_grab(v->z_near, v->z_far) == 0 ? 2 : -1;
+}
+/* The quick menu, the journal with its system pages, Favorites and message boxes leave the world as it is; the others have it
+ * softened and darker ('ISMTween', the game's default for menus). */
+static int backdrop_soft(void) {
+    switch (osk_ui_screen()) {
+    case OSK_UI_NONE: case OSK_UI_PAUSE: case OSK_UI_SAVE: case OSK_UI_LOAD: case OSK_UI_JOURNAL: case OSK_UI_SETTINGS: case OSK_UI_CONFIRM_QUIT:
+    case OSK_UI_TWEEN: case OSK_UI_FAVORITES: case OSK_UI_TUTORIAL: return 0;
+    default: return 1;
+    }
 }
 /* Skyrim's own interface movies (engine/ui/ui_swf.h) */
 static int swf_image_up(const SwfImage *im) {
@@ -1701,6 +1746,7 @@ int osk_android_main(void) {
         const f32 (*ramps)[2] = osk_world_snow_ramps(&nr);
         osk_gfx_set_snow(ramps, nr);
     }
+    osk_gfx_sunverts_prewarm(); /* the drawing programs */
     FILE *svf = fopen("ux0:data/opensk/sunverts.txt", "r"); /* legacy opt-in: 1 = on (default OFF) */
     const int sv_on = svf && fgetc(svf) == '1';
     if (svf) fclose(svf);
@@ -1732,7 +1778,7 @@ int osk_android_main(void) {
     osk_ui_settings_from_ini(osk_settings_ini());
     osk_ui_set_notice(osk_app_message);
     menu_art_load(ac.data_root);
-    static const OskUiSwfHost swf_host = {swf_image_up, osk_gfx_ui_image_free, swf_quad, osk_app_ui_sound, osk_app_item_sound};
+    static const OskUiSwfHost swf_host = {swf_image_up, osk_gfx_ui_image_free, swf_quad, osk_app_ui_sound, osk_app_item_sound, osk_app_ui_sound_loop};
     osk_ui_swf_init(ac.data_root, &swf_host);
     osk_ui_map_load(ac.data_root);
     {
@@ -1768,8 +1814,17 @@ int osk_android_main(void) {
     const int menus_demo = file_present("ux0:data/opensk/menus_demo.txt");
     MD.on = menus_demo;
     if (!menus_demo) autoui_load();
-    menu_script_load();
+    if (app_script_open("ux0:data/opensk/script.txt", script_other)) OSK_LOGI("script.txt: a scripted player");
+    else osk_ui_help_enable(1);
     if (!menus_demo) capture_load();
+    {
+        char old[320];
+        static const char *const ok[] = {"Ok"};
+        if (!osk_data_check(osk_data_root(), old, sizeof old) && osk_ui_screen() == OSK_UI_TITLE) {
+            osk_ui_box_enable(1); /* the frame loop allows boxes from its first frame on */
+            osk_ui_box(old, ok, 1, NULL, NULL);
+        }
+    }
     if (!menus_demo && file_present("ux0:data/opensk/autoracemenu.txt")) { /* T-CHARGEN tour (emulator / hardware captures) */
         RM.tour = 1;
         FILE *tf = fopen("ux0:data/opensk/autoracemenu.txt", "r");
@@ -1831,6 +1886,7 @@ int osk_android_main(void) {
             }
             fclose(t);
             osk_app_set_bot(1); /* the test player follows the quest */
+            die_init();
             if ((t = fopen("ux0:data/opensk/ffwd.txt", "r"))) {
                 unsigned n = 0;
                 if (fscanf(t, "%u", &n) == 1 && n > 1u) s_ffwd = n < 32u ? n : 32u;
@@ -1847,19 +1903,8 @@ int osk_android_main(void) {
         }
         S.played = 1;
         if ((t = fopen("ux0:data/opensk/loadsave.txt", "r"))) { /* "MQ105.sav": that osk-sim save (vita_usb --upload) instead */
-            char name[96] = "", path[160];
-            if (fscanf(t, "%95s", name) == 1) {
-                snprintf(path, sizeof path, "ux0:data/opensk/%s", name);
-                FILE *sf = fopen(path, "rb");
-                long n = 0;
-                void *buf = NULL;
-                if (sf && fseek(sf, 0, SEEK_END) == 0 && (n = ftell(sf)) > 0 && fseek(sf, 0, SEEK_SET) == 0 && (buf = malloc((size_t)n)) &&
-                    fread(buf, 1, (size_t)n, sf) == (size_t)n)
-                    OSK_LOGI("intro: loadsave %s (%ld bytes): %s", path, n, apply_image(buf, (u32)n, "TEST SAVE") ? "loaded" : "FAILED");
-                else OSK_LOGW("intro: loadsave %s could not be read", path);
-                if (sf) fclose(sf);
-                free(buf);
-            }
+            char name[96] = "";
+            if (fscanf(t, "%95s", name) == 1) load_test_save(name);
             fclose(t);
         }
     }
@@ -2073,13 +2118,12 @@ int osk_android_main(void) {
         /* opt-in demos (autoui.txt / dialogue_demo.txt) never inject input into a benchmark route (T-P2) */
         int route_owns_input = route == OSK_ROUTE_RUNNING;
         if (!route_owns_input && !osk_app_combat_info()->autoplay) autoui_frame(&in, dt > 0.1f ? 0.1f : dt); /* M1: not in combat/magic captures */
-        if (!route_owns_input) menu_script_frame(&in, dt > 0.1f ? 0.1f : dt);
+        if (!route_owns_input) app_script_frame(F, dt > 0.1f ? 0.1f : dt), app_script_input(&in);
         if (osk_ui_active() || osk_app_magic_menu_open() || osk_app_race_menu_open() || RM.open) { /* L1 / R1 sprint and shout: in menus they are L / R */
             const u32 ext = OSK_BTN_EXT_L2 | OSK_BTN_EXT_R2;
             in.buttons = (in.buttons & ~ext) | (in.buttons & OSK_BTN_EXT_L2 ? OSK_BTN_L : 0u) | (in.buttons & OSK_BTN_EXT_R2 ? OSK_BTN_R : 0u);
             in.pressed = (in.pressed & ~ext) | (in.pressed & OSK_BTN_EXT_L2 ? OSK_BTN_L : 0u) | (in.pressed & OSK_BTN_EXT_R2 ? OSK_BTN_R : 0u);
         }
-        if (0) (void)0; /* E5: pose, frozen dt, no input */
         const int quiet = (CAP.on && !CAP.play) || osk_gpu_matrix_running();                  /* no HUD / prompts / subtitles */
         if (CAP.on) { /* pinned camera, no input, held time of day */
             capture_travel(F);
@@ -2111,6 +2155,7 @@ int osk_android_main(void) {
             }
         }
         death_frame(route_owns_input || CAP.on || osk_app_combat_info()->autoplay);
+        die_frame(F, dt > 0.1f ? 0.1f : dt);
         if (S.settings_dirty && !osk_save_io_busy()) {
             u32 cap;
             u8 *img = osk_app_saves_image(&cap);
@@ -2123,21 +2168,29 @@ int osk_android_main(void) {
             in.buttons &= ~RM.drain_buttons;
             in.pressed &= ~RM.drain_buttons;
         }
+        /* D-pad right waits (R1 shouts, unless the player put something else on D-pad right); L3 + Y is hard to find and press. */
+        const int wait_btn = osk_ui_settings()->keybinds[OSK_ACT_SHOUT] == OSK_BTN_RIGHT && !(in.buttons & OSK_BTN_SELECT) && !osk_ui_active() &&
+            !osk_app_magic_menu_open() && !osk_app_race_menu_open() && !osk_dialogue_active() && F && F->transition == OSK_APP_TRANSITION_NONE &&
+            !route_owns_input && !free_cam;
+        const int waits = wait_btn && (in.pressed & OSK_BTN_RIGHT);
+        if (wait_btn) in.pressed &= ~(u32)OSK_BTN_RIGHT, in.buttons &= ~(u32)OSK_BTN_RIGHT;
+        /* the player's own buttons (settings, Controls), where the game listens and not a menu */
+        if (!route_owns_input && !osk_ui_active() && !osk_app_magic_menu_open() && !osk_app_race_menu_open() && !osk_dialogue_active()) osk_ui_controls_apply(&in);
         OskMenuShortcut shortcut = osk_menu_input(&S.menu_input, &in, dt > .1f ? .1f : dt,
             !osk_ui_active() && !osk_app_magic_menu_open() && !osk_app_race_menu_open() && !osk_dialogue_active() && /* (Skyrim's
              * "Menu Mode" controls know neither the character menu nor the journal: a conversation is left with CIRCLE) */
             F && F->transition == OSK_APP_TRANSITION_NONE && !route_owns_input);
-        /* D-pad right waits (nothing else uses it in play); SELECT + TRIANGLE does too, but L3 + Y is hard to find and press. */
-        if (shortcut == OSK_MENU_SHORTCUT_NONE && (in.pressed & OSK_BTN_RIGHT) && !(in.buttons & OSK_BTN_SELECT) && !osk_ui_active() &&
-            !osk_app_magic_menu_open() && !osk_app_race_menu_open() && !osk_dialogue_active() && F && F->transition == OSK_APP_TRANSITION_NONE &&
-            !route_owns_input && !free_cam) {
-            shortcut = OSK_MENU_SHORTCUT_WAIT;
-            in.pressed &= ~(u32)OSK_BTN_RIGHT;
-            in.buttons &= ~(u32)OSK_BTN_RIGHT;
-        }
+        if (waits && shortcut == OSK_MENU_SHORTCUT_NONE) shortcut = OSK_MENU_SHORTCUT_WAIT;
         if (osk_app_player_dead()) { /* the dead open nothing but the system menu */
             shortcut = OSK_MENU_SHORTCUT_NONE;
             if (!osk_ui_active()) in.pressed &= ~(u32)OSK_BTN_UP;
+        }
+        if (osk_app_beast_form() && !osk_ui_active()) { /* a werewolf has no bag, spells or favorites: it waits, looks and pauses */
+            const int menu = shortcut == OSK_MENU_SHORTCUT_MAGIC || shortcut == OSK_MENU_SHORTCUT_INVENTORY ||
+                             shortcut == OSK_MENU_SHORTCUT_TWEEN || shortcut == OSK_MENU_SHORTCUT_KEY1 || shortcut == OSK_MENU_SHORTCUT_KEY2;
+            if (menu || (in.pressed & OSK_BTN_UP)) osk_app_beast_refuses();
+            if (menu) shortcut = OSK_MENU_SHORTCUT_NONE;
+            in.pressed &= ~(u32)OSK_BTN_UP;
         }
         if (rm_frame(&in, dt)) {
             memset(&in, 0, sizeof in); /* T-CHARGEN: the race menu owns the pad; the world keeps running */
@@ -2162,6 +2215,9 @@ int osk_android_main(void) {
                 osk_app_set_free_camera(free_cam);
                 in.pressed &= ~(u32)OSK_BTN_L;
                 in.buttons &= ~(u32)OSK_BTN_L;
+            } else if (shortcut == OSK_MENU_SHORTCUT_KEY1 || shortcut == OSK_MENU_SHORTCUT_KEY2) {
+                osk_ui_quick_key(&ctx, shortcut == OSK_MENU_SHORTCUT_KEY2);
+                in.pressed &= ~(u32)(OSK_BTN_LEFT | OSK_BTN_RIGHT | OSK_BTN_EXT_R2);
             } else if (shortcut == OSK_MENU_SHORTCUT_INVENTORY) {
                 osk_ui_open_inventory(); osk_app_pause(1);
             } else if (shortcut == OSK_MENU_SHORTCUT_TWEEN) {
@@ -2203,8 +2259,8 @@ int osk_android_main(void) {
         if (!osk_ui_active() && osk_app_is_paused() && S.pending_slot < 0) osk_app_pause(0);
         if (F && !osk_ui_loading_tick(gm || CAP.on || route_owns_input ? OSK_UI_LOAD_NONE : (int)F->transition, &in, &ctx, dt > 0.1f ? 0.1f : dt)) osk_ui_swf_overlay(OSK_UI_TALK, osk_dialogue_active(), &in, &ctx, dt > 0.1f ? 0.1f : dt);
         if (in.buttons & OSK_BTN_SELECT) { /* a held shortcut cannot also block/descend or start a shout */
-            in.buttons &= ~(u32)(OSK_BTN_L | OSK_BTN_SQUARE);
-            in.pressed &= ~(u32)(OSK_BTN_L | OSK_BTN_SQUARE);
+            in.buttons &= ~(u32)(OSK_BTN_L | OSK_BTN_SQUARE | OSK_BTN_LEFT | OSK_BTN_EXT_R2);
+            in.pressed &= ~(u32)(OSK_BTN_L | OSK_BTN_SQUARE | OSK_BTN_LEFT | OSK_BTN_EXT_R2);
         }
 
         osk_prof_frame_begin();
@@ -2258,7 +2314,7 @@ int osk_android_main(void) {
             osk_ui_open_container(loot.ref, loot.base, loot.kind, (int)loot.owned, loot.name, loot.auto_close_s))
             osk_app_pause(1);
         u32 furn, who, npc;
-        char name[48];
+        char name[OSK_NAME_LEN];
         const int am = osk_ui_active() ? 0 : osk_app_take_actor_menu(&who, &npc, name); /* a script's: after the box that is up */
         if (am && osk_app_mq_state() == 1) OSK_LOGI("mq: no menu %d with %08x", am, (unsigned)who); /* the run neither buys nor trains */
         else if (am && actor_menu(am, who, npc, name)) osk_app_pause(1);
@@ -2286,7 +2342,7 @@ int osk_android_main(void) {
         OSK_ZONE_BEGIN("gfx");
         osk_ui_swf_tick();
         osk_ui_model_tick(&in, &F->view, dt);
-        backdrop_tick(osk_ui_over_world() && !gm && !CAP.on);
+        backdrop_tick(osk_ui_over_world() && !gm && !CAP.on, &F->view);
         const int rt_frame = osk_gfx_rt_on() && !gm && !CAP.on && s_backdrop != 2 && !osk_ui_model_alone() && !map && osk_gfx_rt_record(); /* T-RT */
         OskSunMapView smv;
         osk_sunmap_get_view(&smv);
@@ -2307,20 +2363,15 @@ int osk_android_main(void) {
         osk_gfx_set_water_types(osk_world_water_table());       /* W2: OSKQ water types for water materials */
         {
             const OskGfxWeather gw = {{seen->weather_wind_dir[0], seen->weather_wind_dir[1]}, seen->weather_wind_speed,
-                                      map ? 0.f : seen->weather_rain, map ? 0.f : seen->weather_snow, seen->weather_cover,
+                                      seen->weather_cover,
                                       map ? 0.f : seen->weather_precip, seen->weather_spgd_type,
                                       seen->weather_spgd[0], {seen->weather_spgd[1], seen->weather_spgd[2]},
                                       seen->weather_spgd[3], seen->weather_spgd[4], seen->weather_spgd_tex,
-                                      {seen->weather_spgd[5], seen->weather_spgd[6]}, {seen->weather_spgd[7], seen->weather_spgd[8]}};
+                                      {seen->weather_spgd[5], seen->weather_spgd[6]}, {seen->weather_spgd[7], seen->weather_spgd[8]}, seen->weather_spgd[9]};
             osk_gfx_set_weather(&gw);
         }
         if (F->decal_clear) osk_gfx_decal_clear();
-        for (u32 di = 0; di < F->decal_add_count; di++) {
-            const OskAppDecal *ad = &F->decal_adds[di];
-            const OskGfxDecal gd = {{ad->pos[0], ad->pos[1], ad->pos[2]}, {ad->normal[0], ad->normal[1], ad->normal[2]},
-                                    ad->size, ad->angle, {ad->color[0], ad->color[1], ad->color[2], ad->color[3]}, 0, ad->life};
-            osk_gfx_decal_add(&gd);
-        }
+        for (u32 di = 0; di < F->decal_add_count; di++) osk_gfx_decal_add(&F->decal_adds[di]);
         osk_gfx_set_first_person(&F->draws, F->fp_first, F->fp_count);
         osk_art_flush_anim_times(); /* RT-safe: flush deferred fx_art mesh anim times after osk_gfx_rt_record/sync */
         const OskFrameView *mvw;
@@ -2328,7 +2379,7 @@ int osk_android_main(void) {
         if (s_under_local) osk_gfx_ui_quad(s_under_local, 0.f, 0.f, 960.f, 544.f, 0.f, 0.f, 1.f, 1.f, 0xffffffffu);
         else if (map) osk_gfx_submit(&map->view, (OskDrawList *)&map->draws);
         else if (s_backdrop == 2) {
-            osk_gfx_backdrop_draw(0xffffffffu);
+            osk_gfx_backdrop_draw(backdrop_soft());
             if (osk_ui_model_draws(&mvw, &ml)) osk_gfx_submit(mvw, ml); /* the item, under the movie */
         } else if (osk_ui_model_alone() && osk_ui_model_draws(&mvw, &ml)) {
             osk_gfx_black();
@@ -2347,7 +2398,10 @@ int osk_android_main(void) {
         if (osk_ui_screen() == OSK_UI_TITLE) fade = 1.f; /* the title stands on black */
         if (osk_ui_model_alone()) fade = 0.f;
         osk_gfx_fade(fade);
-        osk_gfx_overlay(osk_ui_screen() == OSK_UI_NONE && !osk_ui_model_alone() ? F->overlay : NULL);
+        const int world_only = osk_ui_screen() == OSK_UI_NONE && !osk_ui_model_alone();
+        osk_gfx_overlay(world_only ? F->overlay : NULL);
+        osk_gfx_post(world_only ? &F->post : NULL);
+        osk_gfx_blood(world_only ? &F->blood : NULL);
         OskUiDraw ud = {draw_ui_text, NULL};
         if (osk_console_is_open()) {
             osk_console_draw(&ud);
@@ -2455,12 +2509,19 @@ int osk_android_main(void) {
             RM.shots = 0;
         }
 
-        if (MS.shot) {
+        if (DIE.shot) {
             char shot[96];
-            snprintf(shot, sizeof shot, "ux0:data/opensk/shot_90%02u.bmp", (unsigned)MS.shot - 1);
+            snprintf(shot, sizeof shot, "ux0:data/opensk/shot_80%02u.bmp", (unsigned)DIE.shot);
             osk_gfx_rt_sync();
-            OSK_LOGI("menu_script: screenshot %s: %s", shot, gfx_bench_screenshot(shot) == 0 ? "ok" : "failed");
-            MS.shot = 0;
+            OSK_LOGI("die: screenshot %s: %s", shot, gfx_bench_screenshot(shot) == 0 ? "ok" : "failed");
+            DIE.shot = 0;
+        }
+        const u32 script_shot = app_script_shot();
+        if (script_shot) {
+            char shot[96];
+            snprintf(shot, sizeof shot, "ux0:data/opensk/shot_%04u.bmp", (unsigned)script_shot);
+            osk_gfx_rt_sync();
+            OSK_LOGI("script: %s: %s", shot, gfx_bench_screenshot(shot) == 0 ? "ok" : "failed");
         }
 
         if (CAP.on && !CAP.settled) {

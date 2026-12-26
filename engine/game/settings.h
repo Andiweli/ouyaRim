@@ -19,8 +19,18 @@ typedef enum OskMoveType {
     OSK_MOVE_SPRINT,      /* MOVT NPC_Sprinting_MT */
     OSK_MOVE_SNEAK,       /* MOVT NPC_Sneaking_MT */
     OSK_MOVE_SWIM,        /* MOVT NPC_Swimming_MT */
+    /* what the hands do: the behaviour graphs of a character set these states (BSiStateTaggingGenerator) */
+    OSK_MOVE_1H,          /* MOVT NPC_1HM_MT: a one-handed weapon, or fists, held ready */
+    OSK_MOVE_MAGIC,       /* MOVT NPC_Magic_MT: a spell or staff held ready, or cast */
+    OSK_MOVE_ATTACK,      /* MOVT NPC_Attacking_MT: one-handed blows, and every power attack of the player's */
+    OSK_MOVE_ATTACK_2H,   /* MOVT NPC_Attacking2H_MT: a two-handed weapon's plain blows */
+    OSK_MOVE_BOW,         /* MOVT NPC_BowDrawn_MT: from the draw until the arrow is gone */
+    OSK_MOVE_BOW_RANGER,  /* MOVT NPC_BowDrawn_QuickShot_MT: the same with the perk Ranger */
+    OSK_MOVE_BLOCK,       /* MOVT NPC_Blocking_MT */
+    OSK_MOVE_BLOCK_RUNNER,/* MOVT NPC_Blocking_ShieldCharge_MT: the same with the perk Block Runner */
     OSK_MOVE_TYPE_COUNT
 } OskMoveType;
+u32 osk_game_settings_movt_form(OskMoveType type); /* its MOVT record */
 
 #define OSK_SWIM_BREATH_POINTS 50.f /* TESV.exe 0x6c7bde: everybody has 50 points of breath, whatever his skill or health */
 

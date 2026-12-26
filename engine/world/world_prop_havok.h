@@ -29,7 +29,7 @@ typedef struct OskPropHavokSeq {
     f32 deg0, deg;                             /* turned by deg0 + deg * turn(t); without a curve by deg0 */
     const OskPropHavokCurve *turn, *y, *z;     /* y, z: units along these axes of the model, on top */
     OskPropHavokEvent ev[4];
-    u8 loop;
+    u8 loop;                                   /* 1 = over and over; 2 = the last: the graph has no way on from it */
 } OskPropHavokSeq;
 typedef struct OskPropHavok {
     const char *word;                          /* in the path of the project, which is below a folder of that name */
@@ -72,13 +72,14 @@ static const OskPropHavokCurve kPhPush = {17, 0, {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 
     {"Trigger03", s, 240.f, 120.f, curve, NULL, NULL, {{sa, snd}, {at, "Turned03"}}, 0}, {"StartState01", 0.f, 0.f, 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0}, \
     {"StartState02", 0.f, 120.f, 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0}, {"StartState03", 0.f, 240.f, 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0}
 static const OskPropHavokSeq kPhPillarSeq[] = {PH_STEPS(1.f, &kPhEase, PH_S("OBJNordicPuzzlePillar"), -0.f, 0.f)};
-#define PH_DOWN(last, deg0) {"Open" last, 17.933f, deg0, 0.f, NULL, NULL, &kPhSink, {{0.f, NULL}}, 0}
+/* (a ring pressed while the door goes down has no way out of "Open": it would come back up and stand in the way) */
+#define PH_DOWN(last, deg0) {"Open" last, 17.933f, deg0, 0.f, NULL, NULL, &kPhSink, {{0.f, NULL}}, 2}
 static const OskPropHavokSeq kPhRingSeq[] = {PH_STEPS(4.f, &kPhRing, PH_S("DRSRuinsPuzzleRingTurn"), 3.f, .333f), PH_DOWN("", 0.f),
     PH_DOWN("@Trigger01", 120.f), PH_DOWN("@StartState02", 120.f), PH_DOWN("@Trigger02", 240.f), PH_DOWN("@StartState03", 240.f)};
 static const OskPropHavokSeq kPhKeySeq[] = {
     {"Trigger01", 4.5f, 0.f, 1.f, &kPhKey, NULL, NULL, {{.867f, PH_S("DRSRuinsPuzzleKeyTurn")}, {-0.f, "Return"}}, 0},
-    {"Open", 17.933f, 0.f, 0.f, NULL, NULL, &kPhSink, {{0.f, PH_S("DRSRuinsPuzzleOpenLPM")}, {12.f, "SoundStop.DRSRuinsPuzzleOpenLPM"}}, 0}};
-static const OskPropHavokSeq kPhBaseSeq[] = {{"Open", 17.933f, 0.f, 0.f, NULL, NULL, &kPhSink, {{16.933f, PH_S("OBJNordicPuzzlePillar")}}, 0}};
+    {"Open", 17.933f, 0.f, 0.f, NULL, NULL, &kPhSink, {{0.f, PH_S("DRSRuinsPuzzleOpenLPM")}, {12.f, "SoundStop.DRSRuinsPuzzleOpenLPM"}}, 2}};
+static const OskPropHavokSeq kPhBaseSeq[] = {{"Open", 17.933f, 0.f, 0.f, NULL, NULL, &kPhSink, {{16.933f, PH_S("OBJNordicPuzzlePillar")}}, 2}};
 static const OskPropHavokSeq kPhTurnDoorSeq[] = {
     {"RotateOpen", 2.f, 0.f, 180.f, &kPhLine, NULL, NULL, {{0.f, PH_S("DRSStoneRotatingDiscClose")}, {1.676f, PH_S("DRSStoneRotatingDiscOpen")}, {-0.f, "Done"}}, 0},
     {"RotateClosed", 2.f, 180.f, 180.f, &kPhLine, NULL, NULL, {{0.f, PH_S("DRSStoneRotatingDiscOpen")}, {1.678f, PH_S("DRSStoneRotatingDiscClose")}, {-0.f, "Done"}}, 0},
@@ -127,7 +128,7 @@ static const OskPropHavokSeq kPhPushSeq[] = {
     {"StartRotate02", 0.f, -90.f, 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0}, {"StartRotate03", 0.f, -180.f, 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0}, {"StartRotate04", 0.f, -270.f, 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0}}
 static const OskPropHavokSeq kPhBlood1[] = PH_BLOOD(PH_S("QSTSkyhavenBloodSeal04")), kPhBlood2[] = PH_BLOOD(PH_S("QSTSkyhavenBloodSeal03")),
                              kPhBlood3[] = PH_BLOOD(PH_S("QSTSkyhavenBloodSeal02")), kPhBlood4[] = PH_BLOOD(PH_S("QSTSkyhavenBloodSeal01"));
-/* Single parts of these move and have no mesh of their own in the paks: their time and their events are the game's. */
+/* Single parts of these move: their time and events are here, their ways in 'PHVC' (osk_prop_havok_parts). */
 static const OskPropHavokSeq kPhButtonSeq[] = {
     {"Open", .3333f, 0.f, 0.f, NULL, NULL, NULL, {{0.f, PH_S("QSTAstrolabeButtonOpen")}, {-0.f, "Trans01"}, {-0.f, "Done"}}, 0},
     {"Close", .3333f, 0.f, 0.f, NULL, NULL, NULL, {{0.f, PH_S("QSTAstrolabeButtonOpen")}, {-0.f, "Trans02"}, {-0.f, "Done"}}, 0},
@@ -156,6 +157,35 @@ static const OskPropHavokSeq kPhCatapultSeq[] = {
 static const OskPropHavokCurve kPhFall = {17, 0, {0.f, 100.f, 185.f, 100.f, 30.f, 100.f, 158.f, 100.f, 55.f, 100.f, 136.f, 100.f, 75.f, 100.f, 117.f, 100.f, 100.f}};
 static const OskPropHavokSeq kPhMaceSeq[] = {{"Fall", 13.6f, 0.f, -1.f, &kPhFall, NULL, NULL, {{0.f, NULL}}, 0}};
 static const OskPropHavokSeq kPhSkullSeq[] = {{"Fall", 16.f, 0.f, .9f, &kPhFall, NULL, NULL, {{0.f, NULL}}, 0}};
+/* The floor of the well at the end of the Pilgrim's Path (TG09): it fades (its NIF's clips), and what one stands on sinks. */
+static const OskPropHavokCurve kPhMelt = {9, 0, {0.f, -.1f, -1.9f, -11.9f, -44.f, -121.3f, -277.f, -558.f, -1024.f}}, kPhMelted = {2, 1, {-1024.f, -1024.f}};
+static const OskPropHavokSeq kPhMeltSeq[] = {
+    {"Open", 3.f, 0.f, 0.f, NULL, NULL, &kPhMelt, {{0.f, PH_S("QSTTG09NocturnalFloorDissipate")}, {-0.f, "Trans01"}, {-0.f, "Done"}}, 0},
+    {"StartOpen", 0.f, 0.f, 0.f, NULL, NULL, &kPhMelted, {{0.f, NULL}}, 0}, {"Reset", 0.f, 0.f, 0.f, NULL, NULL, NULL, {{0.f, NULL}}, 0}};
+/* Parts of these move and their models are in the paks in one piece: they stand, and take as long as it lasts. (By their
+ * "Open" alone they went up whole, as a gate does: Nocturnal's pool carried who stood on it into the shaft.) */
+#define PH_STILL(n, s, snd) {n, s, 0.f, 0.f, NULL, NULL, NULL, {{0.f, snd}, {-0.f, "Done"}}, 0}
+#define PH_QUIET(n, s) {n, s, 0.f, 0.f, NULL, NULL, NULL, {{-0.f, "Done"}}, 0}
+static const OskPropHavokSeq kPhPoolSeq[] = {PH_STILL("Open", 7.3333f, PH_S("QSTTG09BirdPooOpenStereo")), PH_QUIET("Reset", 0.f)};
+static const OskPropHavokSeq kPhRampSeq[] = {PH_STILL("Trigger01", 1.3333f, PH_S("QSTMercerRampFall")), PH_QUIET("Reset01", 0.f)};
+static const OskPropHavokSeq kPhReliquarySeq[] = {PH_QUIET("Open", 4.f), PH_QUIET("Close", 4.f)};
+static const OskPropHavokSeq kPhMaskAltarSeq[] = {PH_QUIET("Open", 1.f), PH_QUIET("Close", 1.f)}, kPhMaskBustSeq[] = {PH_QUIET("On", .1667f), PH_QUIET("Off", .1667f)};
+static const OskPropHavokSeq kPhPortSeq[] = {PH_QUIET("Open", 1.5f), PH_QUIET("Close", 1.5f)};
+static const OskPropHavokSeq kPhShaftSeq[] = {PH_STILL("Trigger01", .5f, PH_S("TRPDwemerShaftCageUp")), PH_STILL("Trigger02", 3.f, PH_S("TRPDwemerShaftRotate")), PH_QUIET("Reset", 0.f)};
+static const OskPropHavokSeq kPhSkullLockSeq[] = {PH_STILL("Insert", 1.3333f, PH_S("OBJSarcophagusSkullInsert")), PH_STILL("Unlock", .3333f, PH_S("OBJSarcophagusSkullUnlockA")),
+    PH_STILL("Release", 1.f, PH_S("OBJSarcophagusSkullRelease")), PH_QUIET("Remove", .6667f)};
+static const OskPropHavokSeq kPhDeadBoltSeq[] = {PH_STILL("Unlock01", .5f, PH_S("OBJSarcophagusUnlockA")), PH_STILL("Unlock02", .5f, PH_S("OBJSarcophagusUnlockB")), PH_QUIET("Reset", 0.f)};
+static const OskPropHavokSeq kPhRepositorySeq[] = {{"Trigger01", 9.6667f, 0.f, 0.f, NULL, NULL, NULL,
+    {{0.f, PH_S("OBJDwemerRepositoryRotate")}, {3.2f, PH_S("OBJDwemerRepositorySlide")}, {6.4f, PH_S("OBJDwemerRepositoryDoor")}, {-0.f, "Done"}}, 0}, PH_QUIET("Reset01", 0.f)};
+/* A Nordic floor (or a ceiling with spikes) that rises or falls by steps of 128 and goes back to the middle: the script's
+ * FireSpeed (1) and ReturnSpeed (5) seconds. Its ways are in 'PHVC': the skirt round it stays. */
+#define PH_FLOOR(n) \
+    {n, 1.f, 0.f, 0.f, NULL, NULL, NULL, {{0.f, PH_S("TRPPlatformSpikesDownSD")}, {-0.f, "SoundStop.TRPPlatformSpikesDownSD"}, {-0.f, "Done"}}, 0}, \
+    {"Mid@" n, 5.f, 0.f, 0.f, NULL, NULL, NULL, {{0.f, PH_S("TRPPlatformSpikesDownSD")}, {-0.f, "SoundStop.TRPPlatformSpikesDownSD"}, {-0.f, "Done"}}, 0}
+static const OskPropHavokSeq kPhFloorSeq[] = {
+    PH_FLOOR("128Up"), PH_FLOOR("256Up"), PH_FLOOR("384Up"), PH_FLOOR("512Up"), PH_FLOOR("640Up"), PH_FLOOR("768Up"),
+    PH_FLOOR("128Dn"), PH_FLOOR("256Dn"), PH_FLOOR("384Dn"), PH_FLOOR("512Dn"), PH_FLOOR("640Dn"), PH_FLOOR("768Dn"),
+    PH_QUIET("Mid", 0.f)};
 
 #define PH_ROW(word, axis, x, y, z, seq) {word, axis, {x, y, z}, seq, (u32)(sizeof(seq) / sizeof *(seq))}
 static const OskPropHavok kPropHavok[] = { /* the first whose word is in the path */
@@ -168,6 +198,12 @@ static const OskPropHavok kPropHavok[] = { /* the first whose word is in the pat
     PH_ROW("skyhaventemple/rings02/", 2, 0.f, 0.f, 0.f, kPhBlood2), PH_ROW("skyhaventemple/rings03/", 2, 0.f, 0.f, 0.f, kPhBlood3),
     PH_ROW("skyhaventemple/rings04/", 2, 0.f, 0.f, 0.f, kPhBlood4), PH_ROW("dwebutton/", 2, 0.f, 0.f, 0.f, kPhButtonSeq), PH_ROW("bowtrap/", 2, 0.f, 0.f, 0.f, kPhBowSeq),
     PH_ROW("civilwar/catapult/", 2, 0.f, 0.f, 0.f, kPhCatapultSeq), PH_ROW("spinningrailblade/", 2, 0.f, 0.f, 0.f, kPhThresherSeq),
+    PH_ROW("blackpoolsecretdoor/", 2, 0.f, 0.f, 0.f, kPhMeltSeq), PH_ROW("blackpoolchamber/", 2, 0.f, 0.f, 0.f, kPhPoolSeq),
+    PH_ROW("animated/mercerramp/", 2, 0.f, 0.f, 0.f, kPhRampSeq), PH_ROW("daedric/daedricreliquary/", 2, 0.f, 0.f, 0.f, kPhReliquarySeq),
+    PH_ROW("dragonpriestmaskaltar/altar/", 2, 0.f, 0.f, 0.f, kPhMaskAltarSeq), PH_ROW("dragonpriestmaskaltar/bust/", 2, 0.f, 0.f, 0.f, kPhMaskBustSeq),
+    PH_ROW("animated/dwespherecenturionport01/", 2, 0.f, 0.f, 0.f, kPhPortSeq), PH_ROW("norplatformtrap/", 2, 0.f, 0.f, 0.f, kPhFloorSeq), PH_ROW("animated/shafttrap/", 2, 0.f, 0.f, 0.f, kPhShaftSeq),
+    PH_ROW("sarcophagusskulllock/", 2, 0.f, 0.f, 0.f, kPhSkullLockSeq), PH_ROW("sarcophagusdeadbolt/", 2, 0.f, 0.f, 0.f, kPhDeadBoltSeq),
+    PH_ROW("animated/dwerepository/", 2, 0.f, 0.f, 0.f, kPhRepositorySeq),
     PH_ROW("@hang/mace", 1, 0.f, 0.f, 0.f, kPhMaceSeq), PH_ROW("@hang/skull", 0, 0.f, 218.f, 335.f, kPhSkullSeq)};
 
 static inline const char *osk_prop_hang_project(u64 mesh) {
@@ -176,8 +212,8 @@ static inline const char *osk_prop_hang_project(u64 mesh) {
     return !mesh ? NULL : mesh == key[0] ? "@hang/mace" : mesh == key[1] ? "@hang/skull" : NULL;
 }
 
-/* One of these that has a 'DRAN' row too, which knows only its way up. */
-static inline int osk_prop_havok_over(const char *project) { return project && strstr(project, "spinningrailblade/") != NULL; }
+/* These have a 'DRAN' row too (their NIF has an old curve in it), which knows only one way. */
+static inline int osk_prop_havok_over(const char *project) { return project && (strstr(project, "spinningrailblade/") || strstr(project, "norplatformtrap/")); }
 
 static inline const OskPropHavok *osk_prop_havok_find(const char *project) {
     for (u32 i = 0; project && project[0] && i < sizeof kPropHavok / sizeof *kPropHavok; i++)
@@ -191,7 +227,7 @@ static inline const OskPropHavokSeq *osk_prop_havok_seq(const OskPropHavok *h, c
 }
 static inline int osk_prop_havok_loops(const OskPropHavok *h) { /* some of it goes on by itself */
     for (u32 i = 0; h && i < h->count; i++)
-        if (h->seq[i].loop) return 1;
+        if (h->seq[i].loop == 1) return 1;
     return 0;
 }
 /* Through the points with no swing past one that is an end (monotone cubic). */
@@ -254,7 +290,7 @@ static inline u32 osk_prop_havok_build(const char *project, int passable, void *
     for (u32 i = 0; i < h->count; i++) {
         const OskPropHavokSeq *s = &h->seq[i];
         const u32 nk = osk_prop_havok_keys(s), nl = (u32)strlen(s->name) + 1u;
-        sq[i].name = names, sq[i].duration = s->seconds, sq[i].flags = s->loop ? OSK_PROP_SEQ_LOOP : 0;
+        sq[i].name = names, sq[i].duration = s->seconds, sq[i].flags = s->loop == 1 ? OSK_PROP_SEQ_LOOP : s->loop ? OSK_PROP_SEQ_LAST : 0;
         sq[i].track_count = 1, sq[i].track_first = i, sq[i].text_first = texts;
         memcpy(nm + names, s->name, nl), names += nl;
         tr[i].key_first = keys, tr[i].key_count = nk, tr[i].flags = passable ? OSK_PROP_TRACK_PASSABLE : 0;
@@ -274,6 +310,66 @@ static inline u32 osk_prop_havok_build(const char *project, int passable, void *
             tk[texts].name = names, sq[i].text_count++;
             memcpy(nm + names, s->ev[k].name, el), names += el;
         }
+    }
+    return o.total_size;
+}
+/* The payload `graph` (osk_prop_havok_build) of a model whose parts move each their own way: the tracks of `parts` ('PHVC' of
+ * doors.osk: sequences of the same names) instead of the whole model's turn; names, times and events stay. A sequence `parts` does
+ * not have stands as the model lies. Returns the size, 0 = `parts` is not sound. mem NULL: only the size. */
+static inline u32 osk_prop_havok_parts(const void *graph, const void *parts, u32 size, void *mem, u32 cap) {
+    const OskPropAnimHeader *g = (const OskPropAnimHeader *)graph, *p = (const OskPropAnimHeader *)parts;
+    if (!g || !p || size < sizeof *p || p->magic != OSK_PROP_ANIM_MAGIC || p->version != OSK_PROP_ANIM_VERSION || p->total_size != size || !p->seq_count ||
+        (u64)p->seq_offset + (u64)p->seq_count * sizeof(OskPropSeq) > size || (u64)p->track_offset + (u64)p->track_count * sizeof(OskPropTrack) > size ||
+        (u64)p->key_offset + (u64)p->key_count * sizeof(OskPropKey) > size || !p->names_size || (u64)p->names_offset + p->names_size > size ||
+        ((const char *)parts)[p->names_offset + p->names_size - 1u])
+        return 0;
+    const u8 *a = (const u8 *)graph, *b = (const u8 *)parts;
+    const OskPropSeq *gs = (const OskPropSeq *)(const void *)(a + g->seq_offset), *ps = (const OskPropSeq *)(const void *)(b + p->seq_offset);
+    const OskPropTrack *pt = (const OskPropTrack *)(const void *)(b + p->track_offset);
+    const OskPropKey *pk = (const OskPropKey *)(const void *)(b + p->key_offset);
+    const u32 n = ps[0].track_count;
+    u32 keys = 0;
+    if (!n || n > OSK_PROP_TRACKS) return 0;
+    for (u32 i = 0; i < p->seq_count; i++)
+        if (ps[i].track_count != n || (u64)ps[i].track_first + n > p->track_count || ps[i].name >= p->names_size) return 0;
+    for (u32 i = 0; i < p->track_count; i++)
+        if ((u64)pt[i].key_first + pt[i].key_count > p->key_count) return 0;
+    OskPropAnimHeader o = *g;
+    u8 *m = (u8 *)mem;
+    for (int pass = 0; pass < 2; pass++) { /* how much it is, then what it is */
+        keys = 0;
+        for (u32 i = 0; i < g->seq_count; i++) {
+            const OskPropSeq *q = NULL;
+            for (u32 k = 0; k < p->seq_count && !q; k++)
+                if (!strcasecmp((const char *)a + g->names_offset + gs[i].name, (const char *)b + p->names_offset + ps[k].name)) q = &ps[k];
+            const f32 stretch = q && q->duration > 0.f ? gs[i].duration / q->duration : 1.f;
+            for (u32 t = 0; t < n; t++) {
+                const OskPropTrack *from = &pt[(q ? q : ps)->track_first + t];
+                const u32 nk = q ? from->key_count : 0;
+                if (pass) {
+                    OskPropTrack *to = (OskPropTrack *)(void *)(m + o.track_offset) + i * n + t;
+                    OskPropKey *kk = (OskPropKey *)(void *)(m + o.key_offset) + keys;
+                    *to = *from, to->key_first = keys, to->key_count = nk;
+                    for (u32 k = 0; k < nk; k++) kk[k] = pk[from->key_first + k], kk[k].t *= stretch;
+                }
+                keys += nk;
+            }
+            if (pass) {
+                OskPropSeq *to = (OskPropSeq *)(void *)(m + o.seq_offset) + i;
+                *to = gs[i], to->track_first = i * n, to->track_count = (u16)n;
+            }
+        }
+        if (pass) break;
+        o.track_count = g->seq_count * n, o.key_count = keys;
+        o.key_offset = o.track_offset + o.track_count * (u32)sizeof(OskPropTrack);
+        o.text_offset = o.key_offset + o.key_count * (u32)sizeof(OskPropKey);
+        o.names_offset = o.text_offset + o.text_count * (u32)sizeof(OskPropTextKey);
+        o.total_size = o.names_offset + o.names_size;
+        if (!mem) return o.total_size;
+        if (cap < o.total_size) return 0;
+        memcpy(m, &o, sizeof o);
+        memcpy(m + o.text_offset, a + g->text_offset, g->text_count * sizeof(OskPropTextKey));
+        memcpy(m + o.names_offset, a + g->names_offset, g->names_size);
     }
     return o.total_size;
 }

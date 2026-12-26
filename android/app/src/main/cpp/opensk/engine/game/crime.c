@@ -432,9 +432,9 @@ int osk_crime_go_to_jail(OskCrimeSys *c, OskHold hold, u32 *out_days_served, f32
     OskHoldCrime *h = &c->holds[hold];
     if (h->bounty == 0u) return 0;
 
-    /* Skyrim LE: 1 day per 100 gold, clamped to [1, 7] days. */
-    u32 days = h->bounty / 100u + (h->bounty % 100u != 0u);
-    if (days > 7u) days = 7u;
+    /* TESV.exe 0x735bb0: a day for each whole iCrimeDaysInPrisonMod (100) gold, 1 to iCrimeMaxNumberofDaysinJail (7) */
+    u32 days = h->bounty / 100u;
+    days = days < 1u ? 1u : days > 7u ? 7u : days;
     const f32 xp_lost_frac = (f32)days / 7.0f;
     s_sentence_gold = h->bounty;
 

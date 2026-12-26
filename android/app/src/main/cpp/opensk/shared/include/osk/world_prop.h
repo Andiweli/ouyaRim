@@ -53,7 +53,7 @@ typedef struct OskPropAnimHeader {
     u32 names_size, names_offset;
 } OskPropAnimHeader; /* 52 B */
 
-enum { OSK_PROP_SEQ_LOOP = 1u << 0 };
+enum { OSK_PROP_SEQ_LOOP = 1u << 0, OSK_PROP_SEQ_LAST = 1u << 1 /* its graph hears nothing more after this one */ };
 typedef struct OskPropSeq {
     u32 name;       /* offset in names[] */
     f32 duration;   /* seconds */
@@ -64,7 +64,8 @@ typedef struct OskPropSeq {
 } OskPropSeq; /* 24 B */
 
 enum {
-    OSK_PROP_TRACK_PASSABLE = 1u << 0 /* never in the way while the prop is away from its rest pose (a door leaf) */
+    OSK_PROP_TRACK_PASSABLE = 1u << 0, /* never in the way while the prop is away from its rest pose (a door leaf) */
+    OSK_PROP_TRACK_LIT = 1u << 1 /* its material changes with the sequence, on the sequence's clock: drawn so even where nothing moves */
 };
 typedef struct OskPropTrack {
     u32 mesh[2];    /* mesh key, low word first; {0, 0} = the placed mesh itself */

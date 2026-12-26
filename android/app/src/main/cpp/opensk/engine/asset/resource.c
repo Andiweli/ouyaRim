@@ -33,6 +33,7 @@
 #define MESH_MAX_MATERIALS 256u
 #define TERRAIN_DEPS 20u
 #define RES_DEFER_GPU_MAX 256u
+#define RES_AGAIN_MAX 256u
 
 typedef struct ResDeferGpu {
     u8 kind; /* 0 = destroy, 1 = alloc_cancel */
@@ -175,6 +176,9 @@ typedef struct ResState {
     u32 defer_tail_count;
     ResDeferGpu defer_gpu[RES_DEFER_GPU_MAX]; /* GPU destroys/cancels deferred while RT busy or explicitly deferred */
     u32 defer_gpu_count;
+    struct { OskResHandle h; u32 at, tries; } again[RES_AGAIN_MAX]; /* what the card did not give: asked for again */
+    u32 again_count;
+    char damaged[64];
     int defer_gpu_explicit;
     u32 *dirty_bits; /* 1-bit-per-slot dirty bitmap (L1-resident fast filter for rebind_dirty) */
     u32 *dep_head; /* per-texture-slot head of ResDepEdge list (exact O(affected) rebind_dirty) */
@@ -523,6 +527,8 @@ static int needs_upgrade(const ResSlot *s, f32 p) {
     return w < s->first_mip; /* smooth 1-mip progressive upgrades instead of jarring 4x jumps */
 }
 
+static u32 (*s_scabbards)(u64 mesh_key);
+void osk_res_set_scabbards(u32 (*mask)(u64 mesh_key)) { s_scabbards = mask; }
 static OskResHandle acquire(u64 key, OskResType type, f32 priority) {
     if (!R.initialized || !key) return 0;
     u32 idx = hash_find(key);
@@ -907,6 +913,7 @@ static u64 res_material_extra_key(const OskMaterial *m) {
     if ((m->flags & OSK_MAT_SUBSURFACE) && (m->shader_class == OSK_SHADER_SKIN || m->shader_class == OSK_SHADER_FACEGEN))
         return m->env_mask_key;
     if (m->shader_class == OSK_SHADER_EYE) return m->env_mask_key;
+    if (osk_material_shines(m)) return m->env_mask_key;
     return 0;
 }
 
@@ -924,6 +931,16 @@ static void build_mesh_textures(const ResMeta *m) {
         t->env = osk_res_texture_gpu(m->deps[i * RES_MAT_DEPS + 3]);
         t->extra = osk_res_texture_gpu(m->deps[i * RES_MAT_DEPS + 4]);
     }
+}
+
+const char *osk_res_mesh_texture_note(OskResMesh h, u32 material, u32 slot, char *buf, u32 cap) {
+    static const char *const kState[] = {"waiting", "queued", "loading", "there", "leaving", "failed"};
+    const ResSlot *s = slot_of(h, NULL), *t;
+    if (!s || s->type != OSK_RES_MESH || !s->meta || material >= s->meta->material_count || slot >= RES_MAT_DEPS) return NULL;
+    if (!(t = slot_of(s->meta->deps[material * RES_MAT_DEPS + slot], NULL))) return NULL;
+    snprintf(buf, cap, "%016llx %s%s gpu %x", (unsigned long long)t->key, (u32)t->state < OSK_ARRAY_COUNT(kState) ? kState[t->state] : "?",
+             (t->flags & F_TAIL) ? " (tail)" : "", (unsigned)t->gpu);
+    return buf;
 }
 
 static void build_terrain_textures(const ResMeta *m, OskGpuTexture out[4][5]) {
@@ -947,6 +964,45 @@ static void mark_failed(u32 idx, const char *why) {
     R.stats.failures++;
     if (s->refcount == 0) slot_free(idx);
 }
+
+/* A read that failed (the card is away for a moment: the Vita slept, an adapter hiccups) or brought something else than what
+ * the converter wrote is not the last word: the resource is asked for again, later each time. */
+static void mark_failed_again(u32 idx, const char *why, u32 most) {
+    ResSlot *s = &R.slots[idx];
+    const OskResHandle h = make_handle(idx);
+    const int wanted = s->refcount != 0;
+    u32 i = 0;
+    OskPak *pak = NULL;
+    const char *file = osk_assets_find(s->key, &pak) ? osk_pak_path(pak) : "";
+    while (i < R.again_count && R.again[i].h != h) i++;
+    if (i < R.again_count || (wanted && R.again_count < RES_AGAIN_MAX)) {
+        if (i == R.again_count) R.again[R.again_count++].h = h, R.again[i].tries = 0;
+        const u32 n = R.again[i].tries++;
+        R.again[i].at = n < most ? R.frame + (30u << (n < 6u ? n : 6u)) : 0;
+        if (n == 0 || n == most) OSK_LOGW("res: %s of %s: %s", why, file, n ? "given up" : "tried again");
+        if (n >= most) {
+            const char *name = strrchr(file, '/');
+            if (!R.damaged[0]) snprintf(R.damaged, sizeof R.damaged, "%s", name ? name + 1 : file);
+        }
+    }
+    mark_failed(idx, why);
+}
+static void again_step(void) {
+    for (u32 i = 0; i < R.again_count;) {
+        u32 idx;
+        ResSlot *s = slot_of(R.again[i].h, &idx);
+        if (!s || s->state == OSK_RES_RESIDENT) { /* let go, or it came */
+            R.again[i] = R.again[--R.again_count];
+            continue;
+        }
+        if (R.again[i].at && s->state == OSK_RES_FAILED && s->refcount && (s32)(R.frame - R.again[i].at) >= 0) {
+            s->state = OSK_RES_UNLOADED;
+            pending_add(idx);
+        }
+        i++;
+    }
+}
+const char *osk_res_damaged(void) { return R.damaged[0] ? R.damaged : NULL; }
 
 static void finish_resident(u32 idx, u32 gpu) {
     ResSlot *s = &R.slots[idx];
@@ -1214,12 +1270,17 @@ static ResMeshOcc *mesh_occ_build(const u8 *pl, u32 sz) {
     f32 max_ext = ex > ey ? ex : ey;
     if (ez > max_ext) max_ext = ez;
     if (max_ext < 200.0f) return NULL;
+    for (u32 i = 0; i < 3u; i++) /* (a damaged header: its positions would not fit the grid below) */
+        if (!(fabsf(hdr.pos_bias[i]) + 32768.0f * fabsf(hdr.pos_scale[i]) < 1e8f)) return NULL;
     if ((u64)hdr.vertex_offset + (u64)hdr.vertex_count * hdr.vertex_stride > sz ||
         (u64)hdr.index_offset + (u64)hdr.index_count * 2u > sz)
         return NULL;
 
     if (!R.mocc_scratch) return NULL;
     ResMeshOccScratch *sc = R.mocc_scratch;
+    if ((u64)hdr.submesh_offset + (u64)hdr.submesh_count * sizeof(OskSubmesh) > sz ||
+        (u64)hdr.material_offset + (u64)hdr.material_count * sizeof(OskMaterial) > sz)
+        return NULL;
     memcpy(sc->subs, pl + hdr.submesh_offset, (size_t)hdr.submesh_count * sizeof(OskSubmesh));
     memcpy(sc->mats, pl + hdr.material_offset, (size_t)hdr.material_count * sizeof(OskMaterial));
 
@@ -1282,8 +1343,8 @@ static ResMeshOcc *mesh_occ_build(const u8 *pl, u32 sz) {
         if (!sm->vertex_count || sm->vertex_count > RES_MOCC_MAX_VERTS) continue;
         const u32 ifirst = use_lod ? lod_ranges[s].index_first : sm->index_first;
         const u32 icount = use_lod ? lod_ranges[s].index_count : sm->index_count;
-        if (icount < 3u || (u64)hdr.index_offset + (u64)(ifirst + icount) * 2u > sz) continue;
-        if ((u64)hdr.vertex_offset + (u64)(sm->vertex_first + sm->vertex_count) * stride > sz) continue;
+        if (icount < 3u || (u64)hdr.index_offset + ((u64)ifirst + icount) * 2u > sz) continue;
+        if ((u64)hdr.vertex_offset + ((u64)sm->vertex_first + sm->vertex_count) * stride > sz) continue;
         /* Burst-copy submesh vertices from CDRAM once and dequantize positions. */
         for (u32 v0 = 0; v0 < sm->vertex_count; v0 += per) {
             const u32 cnt = sm->vertex_count - v0 < per ? sm->vertex_count - v0 : per;
@@ -1517,7 +1578,9 @@ static int on_mesh_payload(u32 idx) {
     if (h->magic != OSK_MESH_MAGIC || h->version != OSK_MESH_VERSION || !h->submesh_count ||
         h->material_count > MESH_MAX_MATERIALS ||
         (u64)h->submesh_offset + (u64)h->submesh_count * sizeof(OskSubmesh) > size ||
-        (u64)h->material_offset + (u64)h->material_count * sizeof(OskMaterial) > size)
+        (u64)h->material_offset + (u64)h->material_count * sizeof(OskMaterial) > size ||
+        (u64)h->vertex_offset + (u64)h->vertex_count * h->vertex_stride > size ||
+        (u64)h->index_offset + (u64)h->index_count * 2u > size || ((h->vertex_offset | h->index_offset) & 3u))
         return 0;
     u32 nsub = h->submesh_count, nmat = h->material_count, nbb = 0;
     const OskMeshBillboard *bb = osk_mesh_billboards((const OskMeshHeader *)p, size, &nbb);
@@ -1563,6 +1626,12 @@ static int on_mesh_payload(u32 idx) {
             subs = (const OskSubmesh *)(p + h->submesh_offset);
         }
     }
+    for (u32 i = 0; i < nsub; i++) /* a damaged one would have the GPU read past the buffers */
+        if ((u64)subs[i].vertex_first + subs[i].vertex_count > h->vertex_count || (u64)subs[i].index_first + subs[i].index_count > h->index_count) {
+            free(mats_heap), free(subs_heap);
+            oskshim_heap_free(R.meta_heap, m);
+            return 0;
+        }
     int btr_l4 = 0;
 #ifdef OSK_DEVICE
     if (h->vertex_format == OSK_VF_STATIC && nmat > 0 && nsub > 0 &&
@@ -1604,6 +1673,7 @@ static int on_mesh_payload(u32 idx) {
             dg_remove(pi);
         }
     }
+    const u32 scb = s_scabbards ? s_scabbards(s->key) : 0;
     u32 nblood = 0;
     for (u32 i = 0; i < nsub; i++) nblood += (subs[i].flags & OSK_SUBMESH_WEAPON_BLOOD) != 0;
     for (u32 i = 0, at = 0, bt = nsub - nblood; i < nsub; i++) {
@@ -1615,7 +1685,10 @@ static int on_mesh_payload(u32 idx) {
         o->submesh = (u16)i;
         o->pass = mt ? pass_for(mt->flags) : OSK_PASS_OPAQUE;
         o->shader = mt ? mt->shader_class : OSK_SHADER_LIT;
+        o->soft = mt && (mt->flags & OSK_MAT_SOFT_EFFECT) && (mt->flags & OSK_MAT_EFFECT) ? subs[i].sphere[3] : 0.f;
         o->no_sun = (subs[i].flags & OSK_SUBMESH_NO_SUN) != 0;
+        o->arrow = (u8)OSK_SUBMESH_ARROW(subs[i].flags);
+        o->scabbard = i < 32u && (scb >> i & 1u);
         o->billboard = 0;
         o->idle = osk_idle_class(s->key, &subs[i]);
         for (u32 b = 0; b < nbb; b++)
@@ -1722,7 +1795,7 @@ static int on_terrain_payload(u32 idx) {
     OskTerrainHeader hdr;
     memcpy(&hdr, s->dst, sizeof hdr);
     const OskTerrainHeader *h = &hdr;
-    if (h->magic != OSK_TERRAIN_MAGIC || h->version != OSK_WORLD_VERSION) return 0;
+    if (h->magic != OSK_TERRAIN_MAGIC || h->version != OSK_WORLD_VERSION || !osk_terrain_sound(h, s->pend_bytes)) return 0;
     int can_occ = (h->vertex_format == OSK_VF_TERRAIN);
     for (u32 q = 0; can_occ && q < 4u; q++)
         if ((u64)h->quad[q].vertex_offset + 17u * 17u * 16u > s->pend_bytes) can_occ = 0;
@@ -2127,7 +2200,7 @@ static void on_read_done(void *user, OskStreamId id, OskResult result, void *dst
         s->cookie = s->dst = NULL;
         s->pend_bytes = 0;
         if (upgrade) return; /* keep the tail */
-        mark_failed(idx, "read error");
+        mark_failed_again(idx, "read error", 12);
         return;
     }
     if (R.tl && !upgrade) {
@@ -2140,8 +2213,8 @@ static void on_read_done(void *user, OskStreamId id, OskResult result, void *dst
     if (hdr) {
         const OskTextureHeader *th = &R.tex_headers[s->tex_hdr - 1];
         if (th->magic != OSK_TEXTURE_MAGIC || th->version != OSK_TEXTURE_VERSION || th->mip_count == 0 ||
-            th->mip_count > OSK_TEXTURE_MAX_MIPS) {
-            mark_failed(idx, "bad texture header");
+            th->mip_count > OSK_TEXTURE_MAX_MIPS || th->data_offset < sizeof *th) { /* (the tail's buffer begins with the header) */
+            mark_failed_again(idx, "bad texture header", 3);
             return;
         }
         s->flags |= F_HDR_KNOWN;
@@ -2152,12 +2225,12 @@ static void on_read_done(void *user, OskStreamId id, OskResult result, void *dst
     switch (s->type) {
     case OSK_RES_TEXTURE: {
         const OskTextureHeader *th = (const OskTextureHeader *)s->dst;
-        if (th->magic != OSK_TEXTURE_MAGIC) {
+        if (s->pend_bytes < sizeof *th || th->magic != OSK_TEXTURE_MAGIC || th->data_offset < sizeof *th || th->data_offset >= s->pend_bytes) {
             gpu_alloc_cancel(s->type, s->cookie);
             R.stats.type[s->type].in_flight_bytes -= s->pend_bytes;
             s->cookie = s->dst = NULL;
             s->pend_bytes = 0;
-            if (!upgrade) mark_failed(idx, "bad texture payload");
+            if (!upgrade) mark_failed_again(idx, "bad texture payload", 3);
             return;
         }
         u32 gpu = R.gpu->texture_create(R.gpu->user, s->cookie, s->pend_first_mip);
@@ -2209,7 +2282,7 @@ static void on_read_done(void *user, OskStreamId id, OskResult result, void *dst
             s->cookie = s->dst = NULL;
             s->pend_bytes = 0;
             meta_free(s);
-            mark_failed(idx, "bad payload");
+            mark_failed_again(idx, "bad payload", 3);
             return;
         }
         if (late_binding(s->type) || deps_all_ready(s->meta)) {
@@ -2933,6 +3006,8 @@ void osk_res_update(void) {
         }
         R.defer_tail_count = 0;
     }
+
+    if (R.again_count) again_step();
 
     /* 1. meshes/terrain waiting for textures (v1 binding) */
     for (u32 i = 0; i < R.waiting_count;) {

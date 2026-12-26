@@ -18,6 +18,8 @@ struct AnimBuildOptions {
     double scale_static = 1e-4;
     bool keep_names = true;
     int error_subsamples = 4;        // error evaluation points per frame interval
+    bool mirrored = false;           // turned about left and right (hkbClipGenerator's mirror flag)
+    std::vector<int> mirror_pairs;   // which bone is across from each (empty: by name)
     bool adaptive_rate = true;       // try 10/15/20 Hz keys and keep the lowest rate within tolerance
     double rate_rot_tol_deg = 0.5;   // body-bone local rotation tolerance for a reduced key rate
     double rate_model_tol = 0.25;    // body-bone model-space position tolerance (units, 1 unit ~ 1.4 cm)
@@ -56,6 +58,9 @@ struct AnimExtras {
 // switches), so their sub-frame error is reported separately from the body.
 bool anim_is_aux_bone(const std::string &name);
 
+// The bone across the middle of each, itself in the middle.
+std::vector<int> anim_mirror_bones(const HkxSkeleton &sk);
+
 // Picks the main skeleton of a skeleton.hkx (largest bone count, ragdoll skeletons skipped).
 const HkxSkeleton *anim_pick_skeleton(const std::vector<HkxSkeleton> &sks);
 
@@ -91,6 +96,7 @@ std::vector<std::string> anim_builtin_lines(const std::string &which);
 struct AnimConvertExtra {
     std::string meshes_bsa;  // "extend" lines read NIF skeletons from here (Skyrim - Meshes.bsa)
     std::string skip_pak;    // entries whose key this pak already holds are not written (overlay paks)
+    std::string base_bsa;    // skeletons that are not in the archive are read from this one (Update.bsa has clips only)
 };
 int anim_convert(const HkxBsa &bsa, const char *out_pak, const char *report, const char *list,
                  const AnimConvertExtra *extra = nullptr);

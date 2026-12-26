@@ -65,6 +65,7 @@ static void on_floors(const char *where, f32 round) {
     IG_CHECK(people && !up, "%s: %d people, %d in the air (%08X %s)", where, people, up, who, osk_quest_ref_name(ig_qs(), who));
 }
 static bool through(u32 door, const char *name) { // the crosshair on it, CROSS, the loading state
+    if (osk_dialogue_active()) osk_dialogue_end(), ig_idle(60); // the inn's server comes to a player who sits or works there (WITavernServerGreetPlayer)
     const bool on = ig_approach(door);
     IG_CHECK(on, "the crosshair offers %s %08X (\"%s\")", name, door, ig_prompt().c_str());
     const u32 done = ig_frame()->transitions_done;
@@ -249,7 +250,7 @@ static bool bench(u32 ref, u32 base, const char *name, bool owned = false) {
     IG_CHECK(on, "the crosshair offers the %s %08X (\"%s\")", name, ref, ig_prompt().c_str());
     if (!on) return false;
     ig_press(OSK_BTN_CROSS, 2);
-    bool up = ig_until(60, [] { return osk_ui_screen() == OSK_UI_CRAFT; });
+    bool up = ig_until(900, [] { return osk_ui_screen() == OSK_UI_CRAFT; }); // he puts his weapon away, goes there and sets to work first
     if (owned) {
         IG_GAP("owned-workbench", up, "the %s %08X, which belongs to somebody, can be used all the same. Seen: CROSS does nothing but say \"You cannot sleep in an owned bed.\": app.c items_activate asks t->owned of every OSK_WTARGET_USE, not of beds alone: Alvor's forge, Farengar's enchanting table, every bench in a house that is owned", name, ref);
         if (!up) osk_ui_open_craft(base), osk_app_pause(1); // go on with what the menu does
@@ -448,13 +449,30 @@ static void sneak_and_steal() {
     const bool clear = ig_ray_clear({c.pos[0], c.pos[1], c.pos[2] + 110.f}, {me.x, me.y, me.z + 80.f});
     const f32 off = std::atan2(me.x - c.pos[0], me.y - c.pos[1]) - c.heading;
     if (clear && std::cos(off) > 0.5f)
-        IG_GAP("sneak-in-plain-sight", detected(CAMILLA), "crouching %.0f units before somebody's eyes indoors, with Sneak 15, one is seen at once. Seen: never, however long one sits there: stealth.c score_observer_gmst multiplies by the light (0.15 in a room without one of the 4 nearest lights) and by the stillness; the score stays under the 50 that count as detected, so crouching still makes thefts and sneak attacks free", (double)ig_dist(me, {c.pos[0], c.pos[1], c.pos[2]}));
+        IG_CHECK(detected(CAMILLA), "crouching %.0f units before her eyes, with Sneak %.0f, one is still seen", (double)ig_dist(me, {c.pos[0], c.pos[1], c.pos[2]}), (double)skill(OSK_AV_SNEAK));
     else ig_note("(something is between, or she looks away: %d %.2f)", clear, (double)std::cos(off));
     ig_stand({80.f, -200.f, 248.f}, 0.f); // upstairs
-    const f32 sk = skill(OSK_AV_SNEAK);
+    f32 sk = skill(OSK_AV_SNEAK);
     ig_idle(240);
     IG_CHECK(!detected(LUCAN), "upstairs, crouched, Lucan does not");
-    IG_CHECK(skill(OSK_AV_SNEAK) > sk, "Sneak grows unseen (%.3f -> %.3f)", (double)sk, (double)skill(OSK_AV_SNEAK));
+    IG_CHECK(skill(OSK_AV_SNEAK) == sk, "and sitting there teaches nothing (%.3f -> %.3f)", (double)sk, (double)skill(OSK_AV_SNEAK));
+    bool crept = false; // behind somebody's back, on the move
+    for (int k = 0; k < 24 && !crept; k++) {
+        const u32 who = k & 1 ? LUCAN : CAMILLA;
+        OskActorState s{};
+        osk_actors_get_loaded(who, &s);
+        const f32 h = s.heading + (f32)(k / 2 % 3 - 1) * 0.5f, d = 320.f - 60.f * (f32)(k / 6);
+        const IgV3 at{s.pos[0] - std::sin(h) * d, s.pos[1] - std::cos(h) * d, s.pos[2] + 8.f};
+        if (!ig_ray_clear({s.pos[0], s.pos[1], s.pos[2] + 110.f}, {at.x, at.y, at.z + 70.f})) continue;
+        ig_stand(at, h);
+        ig_idle(130);
+        if (detected(LUCAN) || detected(CAMILLA) || ig_dist(ig_player(), {s.pos[0], s.pos[1], s.pos[2]}) > d + 60.f) continue;
+        sk = skill(OSK_AV_SNEAK);
+        for (int i = 0; i < 6; i++) ig_hold(0, 15, i & 1 ? -0.5f : 0.5f, 0.f);
+        crept = skill(OSK_AV_SNEAK) > sk;
+        ig_note("%.0f units behind %s: Sneak %.3f -> %.3f", (double)d, who == LUCAN ? "Lucan" : "Camilla", (double)sk, (double)skill(OSK_AV_SNEAK));
+    }
+    IG_CHECK(crept, "creeping about behind their backs, unnoticed, teaches Sneak");
     ig_press(OSK_BTN_DOWN, 20); // up again
     IG_CHECK(bounty() == 0, "no bounty so far (%u)", (unsigned)bounty());
     u32 form = 0;
@@ -628,7 +646,7 @@ static void law() {
     ig_idle(30);
     IG_CHECK(f.hit && bounty() >= 40, "a blow at %s %08X: assault, bounty %u (violent %u)", osk_quest_ref_name(ig_qs(), victim), victim, (unsigned)bounty(),
              (unsigned)ig_crime().holds[OSK_HOLD_WHITERUN].violent_bounty);
-    IG_CHECK(osk_app_combat_info()->in_combat, "it comes to a fight");
+    IG_CHECK(osk_app_combat_info()->in_combat || arrest_talk(), "it comes to a fight, or a guard who was struck arrests him");
     if (osk_ui_box_active()) ig_box_answer(2);
     else if (osk_dialogue_active() && osk_dialogue_view()->speaker == g) answer(g, RESIST);
     const auto stopped = [] { return osk_ui_box_active() || osk_dialogue_active(); };
@@ -746,8 +764,10 @@ static void elsewhere() { // whose law is it? A tavern in Riften is the Rift's
     ig_note("in %08X, \"%s\"", (unsigned)ig_frame()->location_form, osk_app_hud_text());
     u32 rift = 0, wr = 0;
     const std::vector<OskActorState> guests = ig_actors();
-    for (size_t k = 0; k < guests.size() && !rift && !wr; k++) { // under one guest's eyes after the other's
-        ig_approach_actor(guests[k].ref_id);
+    for (size_t k = 0; k < 2 * guests.size() && !rift && !wr; k++) { // under one guest's eyes after the other's
+        const u32 who = guests[k % guests.size()].ref_id;
+        ig_approach_actor(who);
+        if (!ig_until(200, [&] { return detected(who); })) continue; // (they look about every one to two seconds)
         osk_app_item_acquired(0x64B33, 1, 0, 1); // (a theft from a container, as the container menu reports it)
         ig_idle(10);
         const OskCrimeSave now = ig_crime();

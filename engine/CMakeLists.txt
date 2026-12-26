@@ -14,6 +14,7 @@ osk_add_module(game     DEPS osk_core osk_world osk_anim osk_combat)
 # The rigid-body solver is the hot float loop of physics frames: -O3 and fast math (no NaN/inf
 # reliance; fminf/fmaxf/sqrtf inline to VFP/NEON). Host builds use the same flags so tests see it.
 set_source_files_properties(game/physics.c PROPERTIES COMPILE_OPTIONS "-O3;-ffast-math")
+set_source_files_properties(game/ragdoll.c PROPERTIES COMPILE_OPTIONS "-O3")
 osk_add_module(inventory DEPS osk_core osk_asset osk_world osk_game) # I1: items, inventories, loot, world pickups
 osk_add_module(fx       DEPS osk_core osk_asset osk_world HOST_LIBS m VITA_LIBS m) # T-PARTICLES
 osk_add_module(magic    DEPS osk_core osk_combat osk_game osk_asset HOST_LIBS m VITA_LIBS m)

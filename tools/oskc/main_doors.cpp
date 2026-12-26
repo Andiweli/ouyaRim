@@ -1,15 +1,18 @@
 // osk-doors: the doors that swing -> doors.osk (osk/records_door.h): tables, a mesh for each moving part and for the
 // frame, and the frame's collision. Owner: lead.
 //
-//   osk-doors --out doors.osk [--data <Skyrim/Data>] [--plugins Skyrim.esm,Update.esm] [--variants mesh_variants.txt] [-v]
+//   osk-doors --out doors.osk [--data <Skyrim/Data>] [--plugins Skyrim.esm,Update.esm] [--variants mesh_variants.txt] [--textures-needed list.txt] [-v]
 //
 // Opens the install READ-ONLY.
 #include "plugin_list.h"
 #include "prop_clips.h"
+#include "prop_graph.h"
+#include "prop_parts.h"
 #include "bsa.h"
 #include "collision.h"
 #include "esm_reader.h"
 #include "hkx.h"
+#include "lock_clips.h"
 #include "matanim.h"
 #include "mesh.h"
 #include "mesh_variants.h"
@@ -301,7 +304,9 @@ bool set_piece(const std::vector<u8> &nd, const oska::NifFile &nif, SetPiece &sp
 } // namespace
 
 int main(int argc, char **argv) {
-    std::string data = oska::default_skyrim_data_dir(), out, plugins = "Skyrim.esm,Update.esm", variants_file;
+    std::string data = oska::default_skyrim_data_dir(), out, plugins = "Skyrim.esm,Update.esm", variants_file, textures_file;
+    std::set<std::string> textures;
+    oska::g_mesh_textures = &textures;
     bool verbose = false;
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
@@ -310,7 +315,8 @@ int main(int argc, char **argv) {
         else if (a == "--data" && i + 1 < argc) data = argv[++i];
         else if (a == "--plugins" && i + 1 < argc) plugins = argv[++i];
         else if (a == "--variants" && i + 1 < argc) variants_file = argv[++i];
-        else { std::fprintf(stderr, "usage: osk-doors --out doors.osk [--data DIR] [--plugins a,b] [--variants mesh_variants.txt] [-v]\n"); return 2; }
+        else if (a == "--textures-needed" && i + 1 < argc) textures_file = argv[++i];
+        else { std::fprintf(stderr, "usage: osk-doors --out doors.osk [--data DIR] [--plugins a,b] [--variants mesh_variants.txt] [--textures-needed list.txt] [-v]\n"); return 2; }
     }
     if (out.empty()) { std::fprintf(stderr, "--out?\n"); return 2; }
     std::string err;
@@ -613,7 +619,7 @@ int main(int argc, char **argv) {
         OskRecDoorAnim x = it->second.second;
         const u32 own = x.flags; // the model's: REVERSED, PIECES
         if (own & OSK_DOORF_PIECES) piece.rows[r.form_id].assign((const u8 *)&set_pieces[path], (const u8 *)&set_pieces[path] + sizeof(OskRecPieces));
-        if (const Subrecord *s = d.find(tag("FNAM")); s && s->size) x.flags = s->data[0];
+        if (const Subrecord *s = d.find(tag("FNAM")); s && s->size) x.flags = s->data[0] & 31; // (32, "not opened by who searches", is a wall of ours: 23 prison cells stayed shut)
         if (act) x.flags = OSK_DOORF_HIDDEN | (wall ? OSK_DOORF_WALL : OSK_DOORF_SCRIPTED) | own; // nobody's to open
         if (!act) x.open_sound = form_of(r, "SNAM"), x.close_sound = form_of(r, "ANAM");
         anim.rows[r.form_id].assign((const u8 *)&x, (const u8 *)&x + sizeof x);
@@ -710,8 +716,26 @@ int main(int argc, char **argv) {
         w.add(rec::table_key(t->type), OSK_ASSET_RECORDS, b.data(), b.size(), "doors:" + esm::tag_str(t->type));
         std::printf("%s %zu rows %zu bytes\n", esm::tag_str(t->type).c_str(), t->rows.size(), b.size());
     }
+    {
+        Table lock{tag("LKCL"), sizeof(OskRecList), {}, {}};
+        std::map<u32, OskRecList> rows;
+        std::string why;
+        if (!oska::lock_clips(bsa, rows, lock.lists, why)) std::printf("lock clips: %s\n", why.c_str());
+        for (const auto &r : rows) lock.rows[r.first].assign((const u8 *)&r.second, (const u8 *)&r.second + sizeof r.second);
+        const std::vector<u8> b = lock.bytes();
+        w.add(rec::table_key(lock.type), OSK_ASSET_RECORDS, b.data(), b.size(), "doors:LKCL");
+        std::printf("LKCL %zu rows %zu bytes\n", lock.rows.size(), b.size());
+    }
     // every named sequence of every placed model (prop_clip_format.h)
     oska::PropClipTables props;
+    Table noise{tag("CSND"), 8, {}, {}}; // CONT: its opening and closing sound (SNDR)
+    Table pieces{tag("PNOD"), sizeof(OskRecList), {}, {}};
+    std::map<std::string, OskRecList> nodes;
+    Table havok{tag("PHVC"), sizeof(OskRecList), {}, {}};
+    std::map<std::string, std::pair<OskRecList, int>> parts;
+    Table graphs{tag("PGRF"), sizeof(OskRecList), {}, {}};
+    std::map<std::string, OskRecList> graph;
+    std::map<std::string, std::map<std::string, std::vector<std::string>>> beside; // project -> clip -> what its graph runs along with it
     {
         std::map<std::string, oska::PropModel> read;
         std::map<std::string, u32> unread, clip_names;
@@ -721,6 +745,8 @@ int main(int argc, char **argv) {
                 r.type != tag("FURN") && r.type != tag("CONT") && r.type != tag("FLOR") && r.type != tag("LIGH") && r.type != tag("STAT"))
                 continue;
             if (lo.winner(r.form_id) != &r || r.deleted() || !lo.read(r, d)) continue;
+            if (r.type == tag("CONT"))
+                if (const u32 snd[2] = {form_of(r, "SNAM"), form_of(r, "QNAM")}; snd[0] | snd[1]) noise.rows[r.form_id].assign((const u8 *)snd, (const u8 *)snd + 8);
             const std::string model = esm::normalize_asset_path(std::string(d.zstring(tag("MODL"))), "meshes/");
             if (model.empty()) continue;
             auto it = read.find(model);
@@ -738,15 +764,108 @@ int main(int argc, char **argv) {
                 }
             }
             props.add(r.form_id, model, it->second);
+            if (!it->second.behavior.empty() && !it->second.clips.empty() && !anim.rows.count(r.form_id)) { // which event of the graph plays which clip
+                const std::string &project = it->second.behavior;
+                auto g = graph.find(project);
+                if (g == graph.end()) {
+                    g = graph.emplace(project, OskRecList{0, 0}).first;
+                    std::vector<oska::PropGraphState> st;
+                    std::string why;
+                    if (oska::prop_graph(bsa, project, st, why)) {
+                        std::vector<u32> head, tail;
+                        for (const oska::PropGraphState &q : st) {
+                            std::string low = q.clip;
+                            for (char &c : low) c = (char)std::tolower((unsigned char)c);
+                            beside[project].emplace(low, q.beside);
+                            OskRecPropState e{props.str(q.clip), q.sound.empty() ? 0 : props.str(q.sound), q.start ? (u32)OSK_PROPS_START : 0u,
+                                              (u32)(st.size() * sizeof(OskRecPropState) / 4 + tail.size()), (u32)q.to.size()};
+                            for (u32 i = 0; i < sizeof e / 4; i++) head.push_back(rd32((const u8 *)&e + i * 4));
+                            for (const auto &t : q.to) tail.push_back(props.str(t.first)), tail.push_back(t.second);
+                            if (verbose) {
+                                std::printf("graph %s \"%s\"%s %s", project.c_str(), q.clip.c_str(), q.start ? " (start)" : "", q.sound.c_str());
+                                for (const auto &t : q.to) std::printf("  %s -> %s", t.first.c_str(), st[t.second].clip.c_str());
+                                std::printf("\n");
+                            }
+                        }
+                        head.insert(head.end(), tail.begin(), tail.end());
+                        g->second = OskRecList{(u32)graphs.lists.size(), (u32)head.size()};
+                        graphs.lists.insert(graphs.lists.end(), head.begin(), head.end());
+                    }
+                    if (!why.empty()) std::printf("graph: %s: %s\n", project.c_str(), why.c_str());
+                }
+                if (g->second.count) graphs.rows[r.form_id].assign((const u8 *)&g->second, (const u8 *)&g->second + sizeof(OskRecList));
+            }
+            if (!anim.rows.count(r.form_id) && (r.type == tag("CONT") || r.type == tag("ACTI") || r.type == tag("TACT") || r.type == tag("FURN") || r.type == tag("MSTT") || r.type == tag("STAT") || r.type == tag("FLOR"))) {
+                const auto v = variants.by_base.find(r.form_id); // of what a clip moves only a piece
+                const std::string path = v != variants.by_base.end() ? v->second : model;
+                auto np = nodes.find(path);
+                if (np == nodes.end()) {
+                    np = nodes.emplace(path, OskRecList{0, 0}).first;
+                    std::vector<u8> nd;
+                    std::vector<oska::PropNodePart> ps, lit;
+                    std::string why, glow;
+                    const oskv::Variant *const swaps = v != variants.by_base.end() ? &variants.by_path[path] : nullptr;
+                    if (!it->second.clips.empty() && bsa.extract(model, nd, &err)) {
+                        if (r.type == tag("MSTT") || r.type == tag("STAT") || r.type == tag("FLOR") || !oska::prop_nodes(path, model, nd, it->second, r.type == tag("CONT"), !it->second.behavior.empty(), swaps, w, ps, why)) ps.clear();
+                        if (oska::prop_glows(path, model, nd, it->second, ps, beside[it->second.behavior], oska::placed_clips(bsa, model, nd), swaps, w, lit, glow)) ps.insert(ps.begin(), lit.begin(), lit.end());
+                        if (!glow.empty()) std::printf("glows: %s: %s\n", path.c_str(), glow.c_str());
+                    }
+                    if (!ps.empty()) {
+                        np->second = OskRecList{(u32)pieces.lists.size() / OSK_PROP_PART_U32S, (u32)ps.size()};
+                        for (const oska::PropNodePart &q : ps) {
+                            OskRecPropPart e{};
+                            std::memcpy(e.mesh, q.mesh, sizeof e.mesh), std::memcpy(e.sphere, q.sphere, sizeof e.sphere);
+                            e.name = q.node.empty() ? 0 : props.str(q.node);
+                            e.clip = q.clip.empty() ? 0 : props.str(q.clip);
+                            for (u32 i = 0; i < OSK_PROP_PART_U32S; i++) pieces.lists.push_back(rd32((const u8 *)&e + i * 4));
+                        }
+                    }
+                    if (!why.empty()) std::printf("nodes: %s: %s\n", path.c_str(), why.c_str());
+                }
+                if (np->second.count) pieces.rows[r.form_id].assign((const u8 *)&np->second, (const u8 *)&np->second + sizeof(OskRecList));
+            }
+            if (it->second.behavior.empty()) continue;
+            auto pp = parts.find(model); // what a Havok graph moves only a piece of
+            if (pp == parts.end()) {
+                pp = parts.emplace(model, std::make_pair(OskRecList{0, 0}, 0)).first;
+                oska::PropParts o;
+                std::vector<u8> nd;
+                if (oska::prop_parts(bsa, model, it->second.behavior, w, o) ||
+                    (o.report.empty() && r.type == tag("ACTI") && !it->second.clips.empty() && bsa.extract(model, nd, &err) && oska::prop_bends(model, model, nd, w, o))) {
+                    pp->second.first = OskRecList{(u32)havok.lists.size(), (u32)(o.ospa.size() / 4)};
+                    for (size_t i = 0; i < o.ospa.size(); i += 4) havok.lists.push_back(rd32(&o.ospa[i]));
+                }
+                if (!o.report.empty()) std::printf("parts: %s: %s\n", model.c_str(), o.report.c_str());
+            }
+            if (pp->second.first.count) havok.rows[r.form_id].assign((const u8 *)&pp->second.first, (const u8 *)&pp->second.first + sizeof(OskRecList));
         }
         std::printf("clips: %u in %u models\n", nclips, nmodels);
         for (const auto &u : unread) std::printf("clips: %u with a node moved by a %s (left out)\n", u.second, u.first.c_str());
         const std::vector<u8> cb = props.clips(), sb = props.strings();
+        const std::vector<u8> cs = noise.bytes();
+        w.add(rec::table_key(tag("CSND")), OSK_ASSET_RECORDS, cs.data(), cs.size(), "doors:CSND");
+        std::printf("CSND %zu rows %zu bytes\n", noise.rows.size(), cs.size());
+        const std::vector<u8> nb = pieces.bytes();
+        w.add(rec::table_key(tag("PNOD")), OSK_ASSET_RECORDS, nb.data(), nb.size(), "doors:PNOD");
+        std::printf("PNOD %zu rows %zu bytes\n", pieces.rows.size(), nb.size());
+        const std::vector<u8> gb = graphs.bytes();
+        w.add(rec::table_key(tag("PGRF")), OSK_ASSET_RECORDS, gb.data(), gb.size(), "doors:PGRF");
+        std::printf("PGRF %zu rows of %zu graphs %zu bytes\n", graphs.rows.size(), graph.size(), gb.size());
+        const std::vector<u8> hb = havok.bytes();
+        w.add(rec::table_key(tag("PHVC")), OSK_ASSET_RECORDS, hb.data(), hb.size(), "doors:PHVC");
+        std::printf("PHVC %zu rows %zu bytes\n", havok.rows.size(), hb.size());
         w.add(rec::table_key(tag("PCLP")), OSK_ASSET_RECORDS, cb.data(), cb.size(), "doors:PCLP");
         w.add(rec::table_key(tag("PCLS")), OSK_ASSET_RECORDS, sb.data(), sb.size(), "doors:PCLS");
         std::printf("PCLP %zu rows %zu bytes\nPCLS %zu bytes\n", props.models(), cb.size(), sb.size());
     }
     std::printf("%zu models, %u without an Open sequence, %u not read\n", models.size(), still, bad);
     if (!w.finish()) { std::fprintf(stderr, "pak write failed\n"); return 1; }
+    if (!textures_file.empty()) { /* what only a moving or glowing piece wears: for the texture converter */
+        FILE *f = std::fopen(textures_file.c_str(), "wb");
+        if (!f) { std::fprintf(stderr, "cannot write %s\n", textures_file.c_str()); return 1; }
+        for (const std::string &t : textures) std::fprintf(f, "%s\n", t.c_str());
+        std::fclose(f);
+        std::printf("%zu textures\n", textures.size());
+    }
     return 0;
 }

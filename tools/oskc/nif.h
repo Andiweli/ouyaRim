@@ -37,6 +37,7 @@ struct NifShaderAnim {
     std::string interp_type;  // interpolator block type ("" = none)
     std::string sequence;     // manager-controlled (NiBlend*Interpolator): the NiControllerSequence that supplied the
                               // interpolator and the timing (cycle / frequency / start / stop); "" = own interpolator
+    u32 state = 0;            // OskMatAnimTrack.state
     u32 cycle() const { return (flags >> 1) & 3u; }  // 0 loop, 1 reverse (ping-pong), 2 clamp
     bool active() const { return (flags & 8u) != 0; }
     u32 key_floats() const { return 1 + ncomp * (key_type == 2 ? 3 : 1) + (key_type == 3 ? 3 : 0); }
@@ -117,6 +118,11 @@ struct NifSkin {
     std::vector<NifSkinPartition> parts;
 };
 
+struct NifBall {              // a loose ball of the model that carries something (OSK_PSYS_BALL, OSK_BILLBOARD_BALL)
+    int number = -1;          // -1: none
+    f32 at[3] = {0, 0, 0}, radius = 0, mass = 0, friction = 0, restitution = 0, lin_damp = 0, ang_damp = 0;
+};
+
 struct NifGeom {
     std::string name;
     std::string block_type;      // NiTriShape / NiTriStrips / BSLODTriShape ...
@@ -143,6 +149,7 @@ struct NifGeom {
     f32 billboard_xf[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};  // that node -> object space
     u16 billboard_mode = 0;          // its nif.xml BillboardMode (0 always face camera, 1 rotate about up, ...)
     s32 billboard_node = -1;         // its block index
+    NifBall ball;                    // (seq::geom_balls)
     std::string parent_name;         // direct parent node name
     std::string moving;              // the topmost (moving_nearest: nearest) of NifParseOptions::moving it hangs on, or is ("" = none)
     NifMaterial mat;
@@ -165,6 +172,7 @@ struct NifParticleSystem {
     std::vector<std::array<f32, 4>> subtex;  // NiPSysData sub-texture offsets (u0 v0 u1 v1)
     // emitter (the first NiPSys*Emitter modifier)
     std::string emitter_type;     // "" = none
+    std::string emitter_node;     // the node it emits from
     f32 speed = 0, speed_var = 0, decl = 0, decl_var = 0, planar = 0, planar_var = 0;
     f32 init_color[4] = {1, 1, 1, 1};
     f32 radius = 1, radius_var = 0, life = 1, life_var = 0;
@@ -193,10 +201,41 @@ struct NifParticleSystem {
         f32 decay = 0, strength = 0, turbulence = 0, turbulence_scale = 1;
         u32 force = 0;            // 0 planar, 1 spherical
         bool world_aligned = false, active = true;
+        std::string name;         // the modifier's
+        bool bomb = false;        // NiPSysBombModifier: strength = delta V away from pos, decay = its range
+        u32 decay_type = 0;       // of a bomb: 0 none, 1 linear, 2 exponential
+        u32 symmetry = 0;         // of a bomb: 0 spherical, 1 cylindrical (away from the axis), 2 planar (from the plane)
     };
     std::vector<Gravity> gravity;
-    bool drag = false;
-    f32 drag_pct = 0, drag_range = 0, drag_falloff = 0;
+    struct Drag {                 // NiPSysDragModifier: slows what goes along its axis
+        f32 axis[3] = {1, 0, 0}, pos[3] = {0, 0, 0}; // root space
+        f32 pct = 0, range = 0, falloff = 0;
+        bool active = true;
+        std::string name;         // the modifier's
+    };
+    std::vector<Drag> drags;
+    bool upright = false;         // under a billboard that turns about the world's up (BSROTATE_ABOUT_UP): however the model is
+    f32 up_at[3] = {0, 0, 0}, up_axis[3] = {0, 0, 1}, up_front[3] = {0, 1, 0}; // held, up_axis (root space) stays up and
+                                  // up_front looks at the camera, about the billboard at up_at
+    u16 strip_points = 0;         // BSStripPSysData: the most points of a trail, one each 1/60 s
+    struct Clip {                 // what a NiControllerSequence does to the system
+        std::string name;
+        NifShaderAnim alpha, rate; // of the effect shader (variable 5) and the emitter; interp_type "" = not in the clip
+        bool has_on = false;
+        u8 on = 1;
+        std::vector<std::pair<f32, u8>> on_keys;
+        NifShaderAnim speed, radius, life;         // of the emitter
+        std::map<std::string, NifShaderAnim> pull; // by gravity modifier: its strength
+        std::map<std::string, std::vector<std::pair<f32, u8>>> works; // by modifier: from when on it works (1) or not
+        std::vector<std::array<f32, 13>> place;    // time and what takes the emitter's node from where it rests to where it is (psys_places)
+        bool place_out = false;                    // `place` is in the space of the model it is an add-on of
+        std::vector<std::pair<f32, u8>> seen;      // the system itself shown (1) or not
+        u32 seq_cycle = 2;                         // the sequence's own timing (psys_places): for place and seen
+        f32 seq_frequency = 1, seq_start = 0, seq_stop = 0;
+    };
+    NifBall ball;
+    std::vector<Clip> clips;
+    NifShaderAnim own_alpha;      // the shader's alpha as the material's picked animation has it; interp_type "" = none
     bool subtex_mod = false;
     f32 subtex_params[7] = {0, 0, 0, 0, 0, 0, 0};  // start, start fudge, end, loop start, loop fudge, count, count fudge
     bool lod = false;
@@ -212,6 +251,8 @@ struct NifValueNode {
     u32 value = 0;
     u8 flags = 0;
     f32 world[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    std::vector<NifParticleSystem::Clip> clips; // what the model's sequences do to it: name, place, seen (psys_places)
+    NifBall ball;                               // (psys_places)
 };
 
 struct NifStats {
@@ -263,6 +304,8 @@ struct NifParseOptions {
     const std::set<std::string> *moving = nullptr; // nodes a sequence moves: NifGeom::moving, NifFile::moving
     bool moving_nearest = false; // NifGeom::moving / NifFile::moving: the nearest of `moving` above, not the topmost (parts
                                  // that move on parts that move: a bear trap's hinges on its jaws)
+    const std::vector<std::string> *sequences = nullptr; // shader controllers as these sequences drive them (the first that does), on
+                                                         // their own clock (0 = their beginning); those they leave alone rest
     bool particles = false;   // T-PARTICLES: fill NifFile::psys / value_nodes (also keeps emitter-mesh shapes)
 };
 
@@ -278,6 +321,7 @@ struct NifFile {
     std::map<std::string, Moving> moving;    // opt.moving: the topmost ones (opt.moving_nearest: every one met)
     std::map<std::string, std::array<f32, 12>> node_local; // where each node stands in its parent
     std::vector<NifParticleSystem> psys;     // T-PARTICLES (opt.particles)
+    f32 area_effect_s = 0;                   // how long its sequence SpecialIdle_AreaEffect lasts, 0 = none (psys_places)
     std::vector<NifValueNode> value_nodes;   // T-PARTICLES (opt.particles): BSValueNode add-on points
 };
 

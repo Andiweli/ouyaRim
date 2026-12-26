@@ -1,4 +1,4 @@
-/* engine/actor/ragdoll: a synthetic 11-body human falls on a floor (a static shape and terrain) without sinking and
+/* engine/game/ragdoll: a synthetic 11-body human falls on a floor (a static shape and terrain) without sinking and
  * comes to rest by itself; a runner's momentum carries it forward onto its face; a blow in the back throws it forward;
  * friction holds it on a slope; a wall stops it; limbs do not pass through each other; and the cost of a fall. */
 #include "game_test.h"
@@ -7,7 +7,7 @@
 
 #include <osk/anim.h>
 
-#include "actor/ragdoll.h"
+#include "game/ragdoll.h"
 #include "core/profile.h"
 
 enum { B_ROOT, B_PELVIS, B_SPINE, B_CHEST, B_HEAD, B_LTHIGH, B_LCALF, B_RTHIGH, B_RCALF, B_LUARM, B_LFARM, B_RUARM, B_RFARM, NB };

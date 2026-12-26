@@ -34,7 +34,7 @@ OskPak *osk_pak_mount(const char *path) {
     s64 fsize = oskshim_file_size(&f);
     if (oskshim_file_read_at(&f, &h, sizeof h, 0) != (s64)sizeof h || h.magic != OSK_PAK_MAGIC ||
         h.version != OSK_PAK_VERSION || h.header_size != sizeof(OskPakHeader) ||
-        h.toc_offset + (u64)h.entry_count * sizeof(OskPakEntry) > (u64)fsize) {
+        fsize < 0 || h.toc_offset > (u64)fsize || (u64)h.entry_count * sizeof(OskPakEntry) > (u64)fsize - h.toc_offset) {
         OSK_LOGE("pak: bad header in %s", path);
         oskshim_file_close(&f);
         return NULL;
@@ -64,7 +64,7 @@ OskPak *osk_pak_mount(const char *path) {
     }
     for (u32 i = 0; i < h.entry_count; i++) {
         const OskPakEntry *e = &p->entries[i];
-        if ((i && e->key <= p->entries[i - 1].key) || e->offset + e->size > (u64)fsize) {
+        if ((i && e->key <= p->entries[i - 1].key) || e->offset > (u64)fsize || e->size > (u64)fsize - e->offset) {
             OSK_LOGE("pak: TOC entry %u unsorted/out of range in %s", i, path);
             oskshim_file_close(&f);
             oskshim_free(p);

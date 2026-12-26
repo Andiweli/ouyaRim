@@ -307,17 +307,14 @@ NATIVE(s_lastindexof) {
     return V_num(-1);
 }
 static Val map_case(P *p, Str *s, int up) {
-    char *b = malloc(s->len + 1);
+    char *b = malloc(s->len * 2u + 4u);
+    u32 n = 0;
     if (!b) return V_str(s);
-    for (u32 i = 0; i < s->len; i++) {
-        u8 c = (u8)s->c[i];
-        if (up && c >= 'a' && c <= 'z') c = (u8)(c - 32);
-        else if (!up && c >= 'A' && c <= 'Z') c = (u8)(c + 32);
-        else if (i && (u8)s->c[i - 1] == 0xC3 && up && c >= 0xA0 && c != 0xB7 && c != 0xBF) c = (u8)(c - 0x20);
-        else if (i && (u8)s->c[i - 1] == 0xC3 && !up && c >= 0x80 && c < 0xA0 && c != 0x97 && c != 0x9F) c = (u8)(c + 0x20);
-        b[i] = (char)c;
+    for (const char *c = s->c, *end = c + s->len; c < end;) {
+        const u32 l = osk_utf8_next(&c);
+        n += osk_utf8_put(b + n, up ? osk_letter_upper(l) : osk_letter_lower(l));
     }
-    Str *r = swfi_str(p, b, s->len);
+    Str *r = swfi_str(p, b, n);
     free(b);
     return V_str(r);
 }

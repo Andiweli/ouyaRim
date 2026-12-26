@@ -109,14 +109,14 @@ static const f32 k_id[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
 static f32 s_D[8][4];
 
 /* One layer: colour = tex * mul.rgb + add, alpha = tex * mul.a * vertex alpha */
-static void layer(const Layer *l, const Geo *g, OskGpuTexture t, const f32 *W, const f32 mul[4], const f32 add[3], const f32 *scroll, int blend, u8 clamp) {
+static void layer(const Layer *l, const Geo *g, OskGpuTexture t, const f32 *W, const f32 mul[4], const f32 add[3], const f32 *scroll, int blend, u8 clamp, f32 keep) {
     GlProg *p = gl_prog(K_SKYLAYER);
     gl_use(p);
     glUniform4fv(p->uD, 8, s_D[0]);
     glUniform4fv(p->uW, 3, W);
     f32 mt[8][4];
     memset(mt, 0, sizeof mt);
-    for (int i = 0; i < 2; i++) mt[5][i] = l ? l->us[i] : 1.f, mt[5][2 + i] = (l ? l->uo[i] : 0.f) + (scroll ? scroll[i] : 0.f);
+    for (int i = 0; i < 2; i++) mt[5][i] = l ? l->us[i] : keep, mt[5][2 + i] = (l ? l->uo[i] : .5f - .5f * keep) + (scroll ? scroll[i] : 0.f);
     glUniform4fv(p->uMt, 8, mt[0]);
     glUniform4fv(p->uX, 1, mul);
     glUniform4f(p->uRef, add[0], add[1], add[2], 0.f);
@@ -150,8 +150,20 @@ static void facing(f32 W[12], const f32 d[3], f32 half) {
 }
 static int seen(const f32 *c) { return c[0] > .03f || c[1] > .03f || c[2] > .03f; }
 
+/* A moon, the sun or its glare; `keep`: how much of its half size is drawn (vita/gfx_sky.c quad_draw) */
+static void disc(const OskSkyMoonDraw *o, f32 keep, const OskFrameView *v, const f32 (*G)[4]) {
+    static const f32 zero[3];
+    const f32 size = o->half_size * keep;
+    if (!o->texture || !gl_tex_get(o->texture) || !seen(o->color) || o->dir[0] * o->dir[0] + o->dir[1] * o->dir[1] < 1e-6f) return;
+    if (-(o->dir[0] * v->view[8] + o->dir[1] * v->view[9] + o->dir[2] * v->view[10]) < -1.42f * size / sqrtf(1.f + 2.f * size * size)) return;
+    f32 W[12], m[4] = {0, 0, 0, 1.f};
+    for (int r = 0; r < 3; r++) m[r] = G[r][0] * o->color[0] + G[r][1] * o->color[1] + G[r][2] * o->color[2];
+    facing(W, o->dir, size);
+    layer(NULL, NULL, o->texture, W, m, zero, NULL, BL_ADD_A, 3, keep);
+}
+
 void gl_draw_sky(const OskFrameView *v) {
-    static const f32 id[3][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}, zero[3];
+    static const f32 id[3][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}};
     const f32(*G)[4] = v->env_valid ? (const f32(*)[4])v->grade : id;
     const f32 ss = v->env_valid ? v->sky_color[0][3] : 0.f;
     memset(s_D, 0, sizeof s_D);
@@ -183,40 +195,16 @@ void gl_draw_sky(const OskFrameView *v) {
             }
             m[3] = 1.f;
             for (u32 i = 0; i < s_st.n && i < s_night.star_layers; i++)
-                if (s_night.stars_tex[i] && s_st.l[i].icount) layer(&s_st.l[i], &s_st, s_night.stars_tex[i], W, m, a, NULL, BL_ADD_A, 0);
+                if (s_night.stars_tex[i] && s_st.l[i].icount) layer(&s_st.l[i], &s_st, s_night.stars_tex[i], W, m, a, NULL, BL_ADD_A, 0, 1.f);
         }
-        for (u32 i = 0; i < s_night.moon_count && i < 2; i++) {
-            const OskSkyMoonDraw *o = &s_night.moons[i];
-            if (!o->texture || !seen(o->color) || o->dir[0] * o->dir[0] + o->dir[1] * o->dir[1] < 1e-6f) continue;
-            f32 W[12], m[4] = {0, 0, 0, 1.f};
-            for (int r = 0; r < 3; r++) m[r] = G[r][0] * o->color[0] + G[r][1] * o->color[1] + G[r][2] * o->color[2];
-            facing(W, o->dir, o->half_size);
-            layer(NULL, NULL, o->texture, W, m, zero, NULL, BL_ADD_A, 3);
-        }
+        for (u32 i = 0; i < s_night.moon_count && i < 2; i++) disc(&s_night.moons[i], 1.f, v, G);
+        disc(&s_night.sun, .84f, v, G); /* before the clouds, which cover it */
     }
     if (s_nsd) { /* models that far away: without the translation too */
         f32 t[4];
         for (int r = 0; r < 4; r++) t[r] = g_gl.vp[r][3], g_gl.vp[r][3] = 0.f;
         for (u32 i = 0; i < s_nsd; i++) gl_draw_far(&s_sd[i]);
         for (int r = 0; r < 4; r++) g_gl.vp[r][3] = t[r];
-    }
-    { /* sun: before the clouds, which cover it */
-        const f32 *d = v->env_valid ? v->sun_disc_dir : v->sun_dir;
-        const f32 *c = g_gl.fb.v[F_DISC], fd = -(d[0] * v->view[8] + d[1] * v->view[9] + d[2] * v->view[10]);
-        if ((c[0] > .004f || c[1] > .004f || c[2] > .004f) && d[2] > -.25f && fd > -.1f) {
-            f32 W[12];
-            facing(W, d, .55f);
-            p = gl_prog(K_SUN);
-            gl_use(p);
-            glUniform4fv(p->uD, 8, s_D[0]);
-            glUniform4fv(p->uW, 3, W);
-            const f32 k = g_gl.fb.v[F_GRADE1][3];
-            glUniform4f(p->uX, c[0] * k, c[1] * k, c[2] * k, v->env_valid ? v->sun_disc[3] : .25f);
-            sky_state(BL_ADD_A);
-            own_pointers(s_qvb);
-            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-            gl_count_draw(2);
-        }
     }
     for (u32 i = 0; i < s_ncd; i++) {
         const OskSkyCloudDraw *c = &s_cd[i];
@@ -230,6 +218,7 @@ void gl_draw_sky(const OskFrameView *v) {
         { static u32 q; if (!i) q++; if (q % 300 < 14) OSK_LOGI("cloud f%u i%u/%u layer %u tex %u a %.4f col %.3f %.3f %.3f add %.3f %.3f %.3f scroll %.5f %.5f uvs %.2f %.2f uo %.2f %.2f", q, i, s_ncd, c->layer, (unsigned)c->texture, c->alpha, c->color[0], c->color[1], c->color[2], a[0], a[1], a[2], c->scroll[0], c->scroll[1], s_cl.l[c->layer].us[0], s_cl.l[c->layer].us[1], s_cl.l[c->layer].uo[0], s_cl.l[c->layer].uo[1]); }
 #endif
         m[3] = c->alpha > 1.f ? 1.f : c->alpha;
-        layer(&s_cl.l[c->layer], &s_cl, c->texture, k_id, m, a, c->scroll, BL_ALPHA, 0);
+        layer(&s_cl.l[c->layer], &s_cl, c->texture, k_id, m, a, c->scroll, BL_ALPHA, 0, 1.f);
     }
+    if (s_st.n) disc(&s_night.glare, .68f, v, G);
 }

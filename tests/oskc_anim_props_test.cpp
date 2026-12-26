@@ -1,11 +1,11 @@
 // Issue #16, AnimObjects: osk-records reads out of a behaviour graph which clip shows which prop in which hand ('AOBJ',
-// tools/oskc/anim_props.cpp), and the runtime finds them again (engine/actor/anim_props.c). Synthetic graph and NIFs.
+// tools/oskc/anim_props.cpp), and the runtime finds them again (engine/anim/anim_props.c). Synthetic graph and NIFs.
 #include "anim_props.h"
 #include "hkx_pack_builder.h"
 #include "nif_builder.h"
 
 extern "C" {
-#include "actor/anim_props.h"
+#include "anim/anim_props.h"
 }
 #include <osk/anim.h>
 #include <osk/hash.h>

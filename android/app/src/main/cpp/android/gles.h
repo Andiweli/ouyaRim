@@ -25,7 +25,7 @@
 #define MAX_MESH 8192u
 
 /* ---- programs: kind | flags, compiled on first use ---- */
-enum { K_LIT, K_TERRAIN, K_LODLAND, K_TREELOD, K_GRASS, K_WATER, K_EFFECT, K_PARTICLE, K_SKY, K_SUN, K_SKYLAYER, K_UI, K_MAPCLOUD, K_SHADOW,
+enum { K_LIT, K_TERRAIN, K_LODLAND, K_TREELOD, K_GRASS, K_WATER, K_EFFECT, K_PARTICLE, K_SKY, K_PRECIP, K_SKYLAYER, K_UI, K_MAPCLOUD, K_SHADOW, K_MEMBRANE, K_BLOOD,
        K_COUNT };
 #define PF_AT (1u << 4)
 #define PF_SKIN (1u << 5)
@@ -46,11 +46,13 @@ enum { K_LIT, K_TERRAIN, K_LODLAND, K_TREELOD, K_GRASS, K_WATER, K_EFFECT, K_PAR
 #define PF_ADD (1u << 20)
 #define PF_FAR (1u << 21)   /* weather sky model: on the far plane, no fog */
 #define PF_FALLOFF (1u << 22)
+#define PF_SNOWPX PF_FALLOFF /* K_LIT, with PF_LODSNOW: the normal map says where the snow lies (lodsnowpx_f.cg) */
 #define PF_FOLD (1u << 26)   /* fog is one value for the whole draw and already in the light constants; clip rows take aPos directly */
 #define PF_LINFOG (1u << 27) /* with PF_FOLD: fog linear in the distance over the draw instead of flat */
 #define PF_BONE8 (1u << 28)  /* with PF_SKIN: room for 8 / 24 bones instead of 64 */
 #define PF_BONE24 (1u << 29)
 #define PF_BATCH (1u << 30)  /* gles_batch.c: vertices in the world, share of the sun in aNrm.w */
+#define PF_HOLES (1u << 31)  /* a second texture eats holes into it (OskBodyLook.holes) */
 #define PF_LAYERS(n) ((u32)(n) << 23) /* terrain, 1..5 */
 
 typedef struct GlProg {
@@ -85,7 +87,7 @@ typedef struct GlSub {
     u16 material, palette, smflags;
     u8 kind, cls, layers;
     u8 blend, bsrc, bdst;         /* blend: 0 opaque */
-    u8 two_sided, no_z, decal, clamp, at, solid, soft;
+    u8 two_sided, no_z, decal, clamp, at, solid, soft, no_test, sheer; /* sheer: an alpha of 0 leaves nothing of it */
     u32 pflags;                   /* PF_* known from the material */
     const OskMatAnimTrack *tracks;
     u16 track_count;
@@ -104,6 +106,7 @@ typedef struct GlMesh {
     void *anim;                   /* tracks + keys */
     const OskMatAnimKey *keys;
     f32 anim_time;
+    u32 anim_state;               /* osk/castart.h, 0 = nobody said */
     u32 bytes;
     u8 *cpu;                      /* vertices and (at cpu_ib) indices of what can go into a batch */
     u32 cpu_ib;
@@ -113,7 +116,7 @@ typedef struct GlFrame { /* the "uF" block, one vec4 per row */
     f32 v[18][4];
 } GlFrame;
 enum { F_SUN, F_FOGN, F_FOGF, F_FOGP, F_GRADE1, F_WIND, F_GWIND, F_EFF, F_LOD, F_CAM, F_SKY0, F_SKY1, F_SKY2, F_WATER, F_SUNDIR, F_DISC,
-       F_LAND, F_SPARE, F_ROWS };
+       F_LAND, F_GRASS, F_ROWS };
 
 typedef struct GlState {
     int ready, in_frame;
@@ -137,6 +140,7 @@ typedef struct GlState {
     u32 attribs;
     u32 tex_bytes, mesh_bytes;
     GLuint white, flat;
+    OskGpuTexture black_h; /* 0 0 0 1 */
     OskGpuTexture white_h, flat_h;
     int has_s3tc, has_hf;
 } GlState;
@@ -170,6 +174,7 @@ void gl_batch_info(u32 *batches, u32 *parts, u32 *kb);
 void gl_fx_weather(const OskGfxWeather *w); /* gles_fx.c */
 void gl_fx_precip(const OskFrameView *v);
 void gl_fx_decals(const OskFrameView *v);
+void gl_fx_blood(void);
 void gl_frame_block(const OskFrameView *v);
 void gl_draw_sky(const OskFrameView *v);
 void gl_draw_sky_clouds(const OskFrameView *v);
@@ -192,4 +197,6 @@ void gl_submit_time(u32 us);
 #define BL(s, d) ((s) << 4 | (d))
 #define BL_ALPHA BL(6, 7)
 #define BL_ADD_A BL(6, 0)
+#define BL_CONST BL(11, 12) /* by glBlendColor's alpha */
+#define BL_MUL BL(4, 1)
 #endif

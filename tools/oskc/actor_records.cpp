@@ -1,5 +1,6 @@
 // Actor placements + resolved NPC appearance. See actor_records.h and shared/include/osk/actors.h.
 #include "actor_records.h"
+#include "alt_textures.h"
 
 #include <osk/hash.h>
 #include <osk/pak.h>
@@ -158,7 +159,7 @@ struct Db {
     }
 
     u32 ref(const Record &r, u32 local) const { return local ? lo.resolve(r.plugin, local) : 0; }
-    bool has(const std::string &p) const { return archive.empty() || archive.count(p) != 0; }
+    bool has(const std::string &p) const { return archive.empty() || archive.count(p) != 0 || archive.count(oskv::model_of(p)) != 0; }
 
     // Levelled pick: flatten nested lists, choose by seed.
     u32 pick(const std::unordered_map<u32, Lvl> &m, u32 form, u32 seed, int depth = 0) const {
@@ -232,6 +233,7 @@ struct Db {
     }
 };
 
+std::string id8(u32 form) { char b[12]; std::snprintf(b, sizeof b, "%08X", form); return b; }
 std::string norm_model(const std::string &raw) { return raw.empty() ? raw : esm::normalize_asset_path(raw, "meshes/"); }
 
 }  // namespace
@@ -357,8 +359,21 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
                 a.slider[0] = s->data[2];
                 a.slider[1] = s->data[3];
             }
-            a.model[0] = norm_model(d.zstring(tag("MOD2")));
-            a.model[1] = norm_model(d.zstring(tag("MOD3")));
+            for (int sx = 0; sx < 2; sx++) { // (its textures: horses' coats, the holds' Stormcloaks, clothes in other colours)
+                a.model[sx] = norm_model(d.zstring(sx ? tag("MOD3") : tag("MOD2")));
+                const auto alts = oskv::alt_textures(lo, r, d.find(sx ? tag("MO3S") : tag("MO2S")));
+                const std::string v = oskv::worn_variant(a.model[sx], alts);
+                if (v.empty()) continue;
+                for (const char *w : {"_0.nif", "_1.nif"}) { // both weights
+                    std::string vp = v;
+                    const bool pair = vp.size() > 6 && vp[vp.size() - 6] == '_';
+                    if (pair) vp.replace(vp.size() - 6, 6, w);
+                    std::string &rows = out.variants[vp];
+                    if (rows.empty()) for (const auto &x : alts) rows += id8(r.form_id) + "\t" + vp + "\t" + oskv::model_of(vp) + "\t" + x.row() + "\n";
+                    if (!pair) break;
+                }
+                a.model[sx] = v;
+            }
             for (const auto &s : d.subs())
                 if (s.type == tag("MODL") && s.size >= 4) a.races.push_back(db.ref(r, rd32(s.data)));
             db.arma[r.form_id] = std::move(a);
@@ -609,6 +624,48 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         if (r.type == tag("CELL") && g && g->size >= 8 && r.parent_world)
             zone_at[{r.parent_world, osk_rec_grid_key((s32)rd32(g->data), (s32)rd32(g->data + 4))}] = f;
     }
+    // what decides the level of a placement: its zone (its own, else its cell's, else its world's) and its modifier
+    auto level_of = [&](const Record &r, RecordData &rd, s16 gx, s16 gy) {
+        OskRecActorLevel v{};
+        if (const Subrecord *s = rd.find(tag("XLCM")); s && s->size >= 4 && rd32(s->data) < 4) v.mod = (u8)(rd32(s->data) + 1);
+        if (const Subrecord *s = rd.find(tag("XEZN")); s && s->size >= 4) v.zone = db.ref(r, rd32(s->data));
+        auto in = [&](u32 f) { auto it = zone_of.find(f); return it == zone_of.end() ? 0u : it->second; };
+        if (!v.zone && r.parent_world)
+            if (auto it = zone_at.find({r.parent_world, osk_rec_grid_key(gx, gy)}); it != zone_at.end()) v.zone = it->second;
+        if (!v.zone) v.zone = in(r.parent_cell);
+        if (!v.zone) v.zone = in(r.parent_world);
+        RecordData zd;
+        if (const Record *z = v.zone ? lo.winner(v.zone) : nullptr; z && z->type == tag("ECZN") && lo.read(*z, zd)) {
+            if (const Subrecord *s = zd.find(tag("DATA")); s && s->size >= 12)
+                v.min_level = s->data[9], v.zone_flags = s->data[10], v.max_level = s->data[11];
+        } else v.zone = 0;
+        return v;
+    };
+    // ---- XLIB: things in the place of one from a levelled list ----
+    TableBuilder standin_t(OSK_FOURCC('X', 'L', 'I', 'B'), sizeof(OskRecStandIn));
+    u32 standins = 0, staying = 0;
+    std::set<u32> kept; // what can be taken, opened or picked: only for these does it matter that they never come back
+    for (const Record &r : lo.records())
+        for (const char *t : {"WEAP", "ARMO", "AMMO", "ALCH", "BOOK", "MISC", "INGR", "SLGM", "KEYM", "SCRL", "DOOR", "CONT", "FLOR", "TREE"})
+            if (!std::memcmp(&r.type, t, 4)) kept.insert(r.form_id);
+    for (const Record &r : lo.records()) {
+        if (r.type != tag("REFR") || (r.flags & esm::REC_DELETED) || lo.winner(r.form_id) != &r || !lo.read(r, d)) continue;
+        const Subrecord *s = d.find(tag("XLIB")), *at = d.find(tag("DATA")), *n = d.find(tag("XCNT"));
+        if (!at || at->size < 24) continue;
+        OskRecStandIn row{};
+        if (s && s->size >= 4) row.list = db.ref(r, rd32(s->data));
+        if (n && n->size >= 4) row.count = (u16)std::clamp((s32)rd32(n->data), 0, 0xFFFF);
+        row.flags = (u16)((r.flags >> 29) & 3u);
+        const Subrecord *b = d.find(tag("NAME"));
+        const bool stays = row.flags & OSK_STANDIN_F_NO_RESPAWN && b && b->size >= 4 && kept.count(db.ref(r, rd32(b->data)));
+        if (!row.list && row.count < 2 && !stays) continue;
+        staying += stays;
+        standin_t.add(r.form_id, row);
+        if (!row.list) continue;
+        standins++;
+        const OskRecActorLevel v = level_of(r, d, (s16)std::floor(rdf(at->data) / OSK_CELL_SIZE), (s16)std::floor(rdf(at->data + 4) / OSK_CELL_SIZE));
+        if (v.zone || v.mod) alvl_t.add(r.form_id, v);
+    }
     std::set<u32> placed_bases;
     std::map<u32, std::map<u32, std::vector<u32>>> cells;  // world -> (grid key | cell id) -> refs
     out.placements_csv = "ref,base,npc,world,cell,gx,gy,x,y,z,flags,edid,race,meshes\n";
@@ -661,19 +718,7 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         a.grid_y = (s16)std::floor(a.pos[1] / OSK_CELL_SIZE);
         if (db.lvln.count(a.base)) { a.flags |= OSK_ACTOR_F_LEVELLED; S.achr_levelled++; }
         {
-            OskRecActorLevel v{};
-            if (const Subrecord *s = d.find(tag("XLCM")); s && s->size >= 4 && rd32(s->data) < 4) v.mod = (u8)(rd32(s->data) + 1);
-            if (const Subrecord *s = d.find(tag("XEZN")); s && s->size >= 4) v.zone = db.ref(*r, rd32(s->data));
-            auto in = [&](u32 f) { auto it = zone_of.find(f); return it == zone_of.end() ? 0u : it->second; };
-            if (!v.zone && a.world)
-                if (auto it = zone_at.find({a.world, osk_rec_grid_key(a.grid_x, a.grid_y)}); it != zone_at.end()) v.zone = it->second;
-            if (!v.zone) v.zone = in(a.cell);
-            if (!v.zone) v.zone = in(a.world);
-            RecordData zd;
-            if (const Record *z = v.zone ? lo.winner(v.zone) : nullptr; z && z->type == tag("ECZN") && lo.read(*z, zd)) {
-                if (const Subrecord *s = zd.find(tag("DATA")); s && s->size >= 12)
-                    v.min_level = s->data[9], v.zone_flags = s->data[10], v.max_level = s->data[11];
-            } else v.zone = 0;
+            const OskRecActorLevel v = level_of(*r, d, a.grid_x, a.grid_y);
             if (v.zone || v.mod) { alvl_t.add(r->form_id, v); S.achr_level++; S.achr_zone += v.zone != 0; }
             s32 lv = (s32)(pc_level ? pc_level : 1u);
             if (v.zone) {
@@ -865,6 +910,10 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
     }
     out.payloads.push_back(achr_t.payload(rtab_key(OSK_FOURCC('A', 'C', 'H', 'R')), "records:ACHR"));
     out.payloads.push_back(alvl_t.payload(rtab_key(OSK_FOURCC('A', 'L', 'V', 'L')), "records:ALVL"));
+    TableBuilder czon_t(OSK_FOURCC('C', 'Z', 'O', 'N'), 4);
+    for (const auto &[cell, zone] : zone_of) czon_t.add(cell, zone);
+    out.payloads.push_back(czon_t.payload(rtab_key(OSK_FOURCC('C', 'Z', 'O', 'N')), "records:CZON"));
+    out.payloads.push_back(standin_t.payload(rtab_key(OSK_FOURCC('X', 'L', 'I', 'B')), "records:XLIB"));
     out.payloads.push_back(look_t.payload(rtab_key(OSK_FOURCC('N', 'P', 'C', 'A')), "records:NPCA"));
     out.payloads.push_back(body_t.payload(rtab_key(OSK_FOURCC('B', 'O', 'D', 'Y')), "records:BODY"));
     out.payloads.push_back(arma_t.payload(rtab_key(OSK_FOURCC('A', 'R', 'M', 'A')), "records:ARMA"));
@@ -916,6 +965,7 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
     appendf(rep, "\n== actors (F3) ==\n");
     appendf(rep, "ACHR: %d placed (%d deleted skipped), %d levelled bases, %d initially disabled, %d enabled by default (XESP chain), "
             "%d unresolved bases\n", S.achr, S.achr_deleted, S.achr_levelled, S.achr_disabled, S.achr_enabled, S.achr_unresolved);
+    appendf(rep, "XLIB: %u things in the place of one from a levelled list, %u that never come back\n", standins, staying);
     appendf(rep, "ALVL: %d placed with a level modifier or an encounter zone (%d with a zone)\n", S.achr_level, S.achr_zone);
     appendf(rep, "NPCA: %d looks (%d FaceGen heads, %d head-part heads, %d without skeleton, %d without meshes)\n", S.looks,
             S.looks_facegen, S.looks_head_parts, S.looks_no_skeleton, S.looks_no_meshes);

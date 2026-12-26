@@ -66,7 +66,7 @@ static const struct { const char *en, *gmst; } k_say[] = {
     {"Spell", "sMagicTypeSpell"},
     {"Prisoner", "sPrisoner"},
     {"Yes", "sYesText"},
-    {"No", "sNo"},
+    {"No", "sNoText"},
     {"Ok", "sOk"},
     {"Cancel", "sCancel"},
     {"Are you sure you want this perk?", "sStatsPerkConfirm"},
@@ -80,6 +80,7 @@ static const struct { const char *en, *gmst; } k_say[] = {
     {"You cannot favorite that item.", "sCantHotkeyItem"},
     {"You've been caught pickpocketing.", "sPickpocketFail"},
     {"Transaction value: %d gold.\nVendor only has %d gold.", "sNotEnoughVendorGold"},
+    {"Cleared", "sCleared"},
     {"Custom Destination", "sPlayerSetMarkerName"},
     {"Current Location", "sCurrentLocation"},
     {"Move It", "sMoveMarker"},
@@ -184,6 +185,8 @@ static const struct { const char *en, *gmst; } k_say[] = {
     {"Added", "sAddItemtoInventory"},
     {"Removed", "sRemoveItemfromInventory"},
     {"New Spell Learned", "sSpellAdded"},
+    {"added", "sAddItemtoSpellList"},
+    {"You have contracted", "sContractedDisease"},
     {"Word of Power Learned", "sShoutAdded"},
     {"%s Increased to %i", "sSkillIncreased"},
     {"Do you want to serve your time in jail?", "sServeSentenceQuestion"},
@@ -221,5 +224,7 @@ static const struct { const char *en, *gmst; } k_say[] = {
     {"What would you like to do?", "sActivationChoiceMessage"},
     {"Light", "sArmorWeightLight"},
     {"Heavy", "sArmorWeightHeavy"},
+    /* ouyaRim */
+
 #include "ui/ui_say_de.inc.h"
 };

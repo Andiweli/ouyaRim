@@ -4,6 +4,7 @@
 #define OSK_AUDIO_INTERNAL_H
 
 #include "audio/audio.h"
+#include "audio/room.h"
 #include "audio/stream_ring.h"
 #include "core/heap.h"
 #include "platform/file.h"
@@ -72,6 +73,7 @@ typedef struct OskCmd {
     s16 cache, stream; /* index or -1 */
     f32 a, b, c, d;    /* START: vol, pan, pitch, fade_in. STOP: fade. GAIN: vol, pan, lpf. REVERB: wet, decay, damp, delay_ms */
     f32 e, f, g, h;    /* START: loop_start_sec, loop_end_sec. REVERB: early_wet, early_delay_ms, diffusion, transition_sec */
+    f32 i, j;          /* REVERB: hf_ref_hz, hf_decay */
 } OskCmd;
 
 enum { VOICE_IDLE = 0, VOICE_WAIT, VOICE_PLAY };
@@ -117,8 +119,6 @@ typedef struct OskGameVoice { /* main thread only */
     f32 sent_volume, sent_pan, sent_lpf, sent_pitch;
 } OskGameVoice;
 
-#define OSK_AUDIO_REVERB_SAMPLES 4096u /* power-of-two ring (~85.3 ms @ 48 kHz), zero modulo divisions */
-#define OSK_AUDIO_REVERB_MASK (OSK_AUDIO_REVERB_SAMPLES - 1u)
 #define OSK_AUDIO_MAX_PORTALS 32u
 #define OSK_AUDIO_MAX_SNCT 64u
 
@@ -184,21 +184,11 @@ typedef struct OskAudio {
 
     OskMixVoice mix[OSK_AUDIO_VOICES];
     u32 pause_mask; /* mixer */
-    /* mixer-thread multi-tap early-reflection + diffuse late-tail reverb (fixed storage, 0 alloc, 0 div) */
+    /* the room the player is in (room.h) */
     OskAudioReverb reverb_mix;
-    s16 rev_buf[2][OSK_AUDIO_REVERB_SAMPLES];
-    s32 rev_lpf[2];
-    s32 rev_wet_q15;       /* current smoothed late wet gain (Q15) */
-    s32 rev_early_q15;     /* current smoothed early reflection wet gain (Q15) */
-    s32 rev_wet_step_q15;  /* per-sample Q15 ramp step (Q15.8 fixed) */
-    s32 rev_wet_acc;       /* Q15.8 accumulator for smooth multi-grain crossfade */
-    s32 rev_early_acc;     /* Q15.8 accumulator for early reflection crossfade */
-    s32 rev_early_step;
-    u32 rev_pos;
-    u32 rev_late_d, rev_early_d;        /* tap delays in use (frames); a new room crossfades to its own */
-    s32 rev_dec_q15, rev_xfeed_q15;     /* feedback and cross-feed in use, ramped to the room's over a grain */
-    u32 rev_flat;                       /* frames the ring has held nothing but one value (mixer.c) */
-    u8 rev_running;                     /* 0 = skipped: the ring holds an old room's sound, clear before use */
+    OskRoom room;
+    s32 rev_wet_acc, rev_wet_step_q15;  /* Q15.8 level of the tail in use, per-sample step to the room's */
+    s32 rev_early_acc, rev_early_step;  /* ... of the reflections */
     s32 declick[2];                     /* Q8 residual of voices cut mid-wave, decaying to 0 */
     s16 src[2][OSK_AUDIO_SCRATCH];
     s16 res[2][OSK_AUDIO_MAX_GRAIN];

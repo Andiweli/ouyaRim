@@ -17,10 +17,14 @@
 #include <string>
 #include <vector>
 
+#include <osk/utf8.h>
+
 #include "bc_codec.h"
 #include "bsa.h"
 #include "oskview/png_io.h"
+#include "strings_table.h"
 #include "swf.h"
+#include "util.h"
 #include "texture.h"
 
 #include <osk/hud.h>
@@ -46,16 +50,13 @@ struct Interface : SwfResolver {
     std::map<std::string, SwfBitmap> bitmaps;                 // lower path -> image
     std::vector<std::string> fontlibs;                        // movie paths
     std::map<std::string, std::pair<std::string, bool>> font_map;  // "$EverywhereFont" -> (name, bold)
-    std::map<std::string, std::string> translate;              // "$LEVEL" -> "LEVEL" (Translate_ENGLISH.txt)
+    std::map<std::string, std::string> translate;              // "$LEVEL" -> "LEVEL" (Translate_<LANG>.txt)
+    std::string lang = "English";
+    std::set<u32> letters;  // beyond ASCII, in a language other than English
 
     bool read_file(const std::string &rel, std::vector<u8> &out) {
         std::string l = lower(rel);
-        std::string loose = data_dir + "/" + l;
-        std::ifstream f(loose, std::ios::binary);
-        if (f) {
-            out.assign(std::istreambuf_iterator<char>(f), {});
-            return true;
-        }
+        if (oska::read_file_nocase(data_dir, l, out)) return true;
         return bsa.extract(l, out, nullptr);
     }
 
@@ -66,19 +67,19 @@ struct Interface : SwfResolver {
             fprintf(stderr, "osk-hud: %s\n", err.c_str());
             return false;
         }
-        std::vector<u8> tr;  // UTF-16LE "$KEY<tab>text" lines; Latin-1 only
-        if (read_file("interface/translate_english.txt", tr)) {
-            std::string cur;
-            for (size_t i = (tr.size() >= 2 && tr[0] == 0xFF && tr[1] == 0xFE) ? 2 : 0; i + 1 < tr.size(); i += 2) {
-                u32 c = tr[i] | (u32)tr[i + 1] << 8;
-                if (c == '\n' || c == '\r') {
-                    size_t t = cur.find('\t');
-                    if (t != std::string::npos && !cur.empty() && cur[0] == '$') translate[cur.substr(0, t)] = cur.substr(t + 1);
-                    cur.clear();
-                } else {
-                    cur += (char)(c < 256 ? c : '?');
+        std::vector<u8> tr;
+        if (read_file("interface/translate_" + lower(lang) + ".txt", tr) || read_file("interface/translate_english.txt", tr)) osk::esm::read_words(tr, translate);
+        if (lower(lang) != "english") {  // the letters its texts are written with (English: the fonts' Latin ones)
+            osk::esm::StringTables st;
+            for (const char *p : {"Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm"}) st.load_for_plugin(dir + "/Strings", p, lang);
+            auto add = [&](const std::string &t) {
+                for (const char *s = t.c_str(); *s;) {
+                    const u32 c = osk_utf8_next(&s);
+                    if (c > 0x7E) letters.insert(c), letters.insert(osk_letter_upper(c));
                 }
-            }
+            };
+            st.each(add);
+            for (auto &w : translate) add(w.second);
         }
         std::vector<u8> cfg;
         if (read_file("interface/fontconfig.txt", cfg)) {
@@ -725,7 +726,7 @@ bool bake_font(Interface &ui, const std::string &sym, float size_px, BakedFont &
     for (auto &g : f->glyphs) order.push_back(&g);
     std::sort(order.begin(), order.end(), [](const SwfGlyph *a, const SwfGlyph *b) { return a->code < b->code; });
     for (const SwfGlyph *g : order) {
-        if (upper_only && ((g->code >= 'a' && g->code <= 'z') || g->code > 0x7E)) continue;  // upper-cased titles
+        if (upper_only && (osk_letter_upper(g->code) != g->code || (g->code > 0x7E && !ui.letters.count(g->code)))) continue;  // upper-cased titles
         OskHudGlyph og{};
         og.code = g->code;
         og.advance_q4 = (u16)std::lround(std::max(0.f, g->advance * k * 16.f));
@@ -1460,7 +1461,14 @@ int main(int argc, char **argv) {
         return 2;
     }
     Interface ui;
-    if (!ui.open(argv[2])) return 1;
+    for (int i = 2; i + 1 < argc; i++)
+        if (!strcmp(argv[i], "--lang")) {
+            ui.lang = argv[i + 1];
+            for (int k = i; k + 2 < argc; k++) argv[k] = argv[k + 2];
+            argc -= 2;
+            break;
+        }
+    if (argc < 4 || !ui.open(argv[2])) return 1;
     std::string cmd = argv[1];
     if (cmd == "actions") return cmd_actions(ui, argv[3]);
     if (cmd == "info") return cmd_info(ui, argv[3]);

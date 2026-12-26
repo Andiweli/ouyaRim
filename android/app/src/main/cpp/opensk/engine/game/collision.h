@@ -41,6 +41,9 @@ size_t osk_colshape_scratch_size(u32 tri_count);
 const OskColShape *osk_colshape_build(void *mem, size_t mem_size, const f32 *verts, u32 vert_count,
                                       const u16 *indices, u32 tri_count, void *scratch, size_t scratch_size);
 
+/* Is the shape at `s`, `size` bytes to the end of its payload, sound? Every offset, triangle and box index a query follows. */
+int osk_colshape_ok(const OskColShape *s, u32 size);
+
 /* ---- World ---- */
 typedef struct OskCollisionWorld OskCollisionWorld;
 
@@ -91,6 +94,8 @@ void osk_collision_set_water_fn(OskCollisionWorld *w, OskCollisionWaterFn fn, vo
 /* The water something at pos is in: the lowest surface above it, else the highest below. Placed water is only as deep as the
  * first solid thing under it: below an aqueduct it is dry. 0 = none. */
 int osk_collision_water_height(const OskCollisionWorld *w, const f32 pos[3], f32 *z);
+/* For a swimmer: `was` = the surface he was under a moment ago (-1e30: none). Under a ledge he is still in that water. */
+int osk_collision_water_height_in(const OskCollisionWorld *w, const f32 pos[3], f32 was, f32 *z);
 
 /* Instances reference `shape`, which must outlive them. world = 3x4 object->world or NULL.
  * group: bulk-removal key (e.g. cell form id). owner: reported by queries (e.g. OskEntity).
@@ -222,5 +227,8 @@ f32 osk_bodies_overlap(const OskBody *a, const OskBody *b, f32 n[2]);
 /* A long body's nose and tail against the walls (a horse turning by a house): shifts it along itself to fit, centred
  * when neither end has room. Returns 1 when it moved. */
 int osk_body_fit_walls(const OskCollisionWorld *w, f32 pos[3], f32 heading, f32 reach, f32 probe_height);
+
+/* The nearest places c1 of p1..q1 and c2 of p2..q2 to each other; returns how far apart, squared. */
+f32 osk_closest_seg_seg(const f32 p1[3], const f32 q1[3], const f32 p2[3], const f32 q2[3], f32 c1[3], f32 c2[3]);
 
 #endif

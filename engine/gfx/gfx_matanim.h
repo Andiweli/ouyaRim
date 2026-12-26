@@ -35,7 +35,7 @@ static inline const OskMatAnimTable *osk_matanim_table(const OskMeshHeader *h, u
     const OskMatAnimMaterial *m = (const OskMatAnimMaterial *)(t + 1);
     const OskMatAnimTrack *tr = (const OskMatAnimTrack *)(m + t->material_count);
     for (u32 i = 0; i < t->material_count; i++)
-        if (m[i].material >= h->material_count || !m[i].track_count || m[i].track_count > OSK_MATANIM_MAX_TRACKS ||
+        if (m[i].material >= h->material_count || !m[i].track_count || m[i].track_count > OSK_MATANIM_MAX_STATE_TRACKS ||
             (u32)m[i].track_first + m[i].track_count > t->track_count)
             return NULL;
     for (u32 i = 0; i < t->track_count; i++)
@@ -67,6 +67,18 @@ static inline const OskMatAnimMaterial *osk_matanim_find(const OskMatAnimTable *
 }
 
 /* Controller-local time (NiTimeController cycle over [start, stop]). */
+/* The most its tracks take the material's brightness (emissive[3]) to; 0 = they leave it. */
+static inline f32 osk_matanim_peak(const OskMatAnimTable *t, const OskMatAnimMaterial *m) {
+    const OskMatAnimTrack *tr = osk_matanim_tracks(t) + m->track_first;
+    const OskMatAnimKey *k = osk_matanim_keys(t);
+    f32 most = 0.0f;
+    for (u32 i = 0; i < m->track_count; i++)
+        for (u32 j = 0; tr[i].target == OSK_MATANIM_EMISSIVE_MULT && j < tr[i].key_count; j++)
+            if (k[tr[i].key_first + j].value[0] > most) most = k[tr[i].key_first + j].value[0];
+    return most;
+}
+static inline int osk_matanim_dim(const OskMatAnimTable *t, const OskMatAnimMaterial *m) { return osk_matanim_peak(t, m) <= 1.0f; }
+
 static inline f32 osk_matanim_time(const OskMatAnimTrack *t, f32 clock) {
     f32 x = clock * t->frequency + t->phase, span = t->stop - t->start;
     if (t->cycle == OSK_MATANIM_CLAMP) return x < t->start ? t->start : (x > t->stop ? t->stop : x);
@@ -197,16 +209,51 @@ static inline void osk_matanim_patch(f32 (*blk)[4], const OskMaterial *m, const 
     }
 }
 
+/* The state a mesh with tracks of several is in goes along in the low four bits of its clock (osk/castart.h: 1..15). */
+static inline u32 osk_matanim_state_bits(f32 seconds, u32 state) {
+    u32 b;
+    memcpy(&b, &seconds, sizeof b);
+    return (b & ~15u) | (state & 15u);
+}
+/* Whether track t counts in `state` (0: nobody said, the idle one). */
+static inline int osk_matanim_in(const OskMatAnimTrack *t, u32 state) { return !t->state || t->state == (state ? state : 2u); }
+
+/* How near before `state` the state `was` came (0: it did not): what a clip leaves in the material stays there until another
+ * one drives it (a bound sword's glow, 0.39 when it has formed, has no track in the clips after that). */
+static inline u32 osk_matanim_before(u32 state, u32 was) {
+    if (was >= state) return 0u;
+    if (state >= 11u) return was >= 11u ? was : 0u; /* begin, loop, end */
+    if (state == 8u || state == 9u) return was <= 2u ? was : 0u; /* a staff, a ward: from the idle one */
+    if (state == 10u) return was == 9u || was == 6u ? was : 0u;  /* the ward goes away */
+    if (state == 7u) return was <= 5u ? was : 0u;                /* a spell that goes on, instead of the cast */
+    return was;
+}
+
 /* Evaluates `n` tracks (keys indexed by track.key_first into `keys`) at `clock` seconds and patches `blk` (a copy of the
  * material's rest block). */
 static inline void osk_matanim_eval(f32 (*blk)[4], const OskMaterial *m, const OskMatAnimTrack *tracks, u32 n,
-                                    const OskMatAnimKey *keys, f32 clock) {
+                                    const OskMatAnimKey *keys, f32 clock, u32 state) {
     OskMatAnimState s;
     osk_matanim_state_init(&s, m);
+    const u32 now = state ? state : 2u;
+    const OskMatAnimTrack *left[OSK_MATANIM_TARGET_COUNT] = {0};
+    u32 others = 0;
     for (u32 i = 0; i < n; i++) {
         f32 v[3];
         const OskMatAnimTrack *t = &tracks[i];
+        if (!osk_matanim_in(t, state)) {
+            const u32 near = t->target < OSK_MATANIM_TARGET_COUNT ? osk_matanim_before(now, t->state) : 0u;
+            if (near && (!left[t->target] || near > osk_matanim_before(now, left[t->target]->state))) left[t->target] = t, others = 1;
+            continue;
+        }
         osk_matanim_value(t, keys + t->key_first, osk_matanim_time(t, clock), v);
+        osk_matanim_set(&s, t, v);
+    }
+    for (u32 k = 0; others && k < OSK_MATANIM_TARGET_COUNT; k++) {
+        f32 v[3];
+        const OskMatAnimTrack *t = left[k];
+        if (!t || (s.touched & (1u << k))) continue;
+        osk_matanim_value(t, keys + t->key_first, t->stop, v);
         osk_matanim_set(&s, t, v);
     }
     osk_matanim_patch(blk, m, &s);

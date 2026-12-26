@@ -225,21 +225,21 @@ static std::vector<u8> make_dds_bc(u32 fourcc, u32 w, u32 h, u32 mips, u32 block
     return d.b;
 }
 
-// Reference: vitaGL dxt_compress() block order, ported literally (x = odd bits, y = even bits,
-// skip codes outside the rectangle, sequential output).
-static std::vector<u32> vitagl_order(u32 bw, u32 bh) {
-    std::vector<u32> idx(bw * bh, 0xFFFFFFFFu);
-    u32 s = std::max(bw, bh);
-    u32 out = 0;
-    for (u64 d = 0; d < (u64)s * s; d++) {
-        u64 ox = 0, oy = 0;
-        for (int b = 0; b < 16; b++) {
-            ox |= ((d >> (2 * b)) & 1) << b;      // even bits -> "offs_x" = row (y) in vitaGL
-            oy |= ((d >> (2 * b + 1)) & 1) << b;  // odd bits  -> "offs_y" = column (x)
-        }
-        if (ox >= bh || oy >= bw) continue;
-        idx[ox * bw + oy] = out++;
+// Reference for the block order the Vita expects, built another way than gxm_swizzle_index(): a square is its four
+// quarters one after the other (the two on the left first, upper before lower), and blocks outside the texture take no number.
+static void number_quarters(std::vector<u32> &idx, u32 bw, u32 bh, u32 x, u32 y, u32 side, u32 &next) {
+    if (x >= bw || y >= bh) return;
+    if (side == 1) {
+        idx[(size_t)y * bw + x] = next++;
+        return;
     }
+    const u32 half = side / 2;
+    for (u32 q = 0; q < 4; q++) number_quarters(idx, bw, bh, x + (q / 2) * half, y + (q % 2) * half, half, next);
+}
+static std::vector<u32> quarter_order(u32 bw, u32 bh) {
+    std::vector<u32> idx((size_t)bw * bh, 0xFFFFFFFFu);
+    u32 next = 0;
+    number_quarters(idx, bw, bh, 0, 0, std::max(bw, bh), next);
     return idx;
 }
 
@@ -254,7 +254,7 @@ static void test_swizzle() {
     CHECK(gxm_swizzle_index(0, 2, 2, 8) == 4);
     for (u32 bw = 1; bw <= 64; bw *= 2)
         for (u32 bh = 1; bh <= 64; bh *= 2) {
-            auto ref = vitagl_order(bw, bh);
+            auto ref = quarter_order(bw, bh);
             bool same = true;
             for (u32 y = 0; y < bh; y++)
                 for (u32 x = 0; x < bw; x++)

@@ -9,6 +9,7 @@
 extern "C" {
 #include "app/app_skills.h"
 #include "combat/combat.h"
+#include "ui/ui_console.h"
 }
 #include "inventory/inventory.h"
 #include "save/save.h"
@@ -86,6 +87,8 @@ int main() {
     CHECK(app_skills() != nullptr);
     if (app_skills()) app_skills()->dragon_souls = 4;
     CHECK_EQ(osk_app_dragon_souls(), 4);
+    osk_console_exec("player.modav health 30");
+    CHECK_EQ(osk_app_combat_info()->av_max[0], 130.f);
     // exterior save
     std::vector<u8> a(4u << 20), b(4u << 20);
     OskSaveMeta m{};
@@ -102,7 +105,7 @@ int main() {
         CHECK(osk_save_find(&ia, OSK_SAVE_CHUNK_COMBAT, &csz, nullptr) != nullptr);
         std::printf("A1 chunks: ACTR %u bytes, CMBT %u bytes\n", asz, csz);
         u32 ver = 0;
-        CHECK(osk_save_find(&ia, OSK_SAVE_CHUNK_COMBAT, &csz, &ver) != nullptr && ver == 2);
+        CHECK(osk_save_find(&ia, OSK_SAVE_CHUNK_COMBAT, &csz, &ver) != nullptr && ver == 3);
         CHECK(osk_save_find(&ia, OSK_SAVE_CHUNK_WSTA, &csz, &ver) != nullptr && csz == 32); // nothing moved: the header alone
         u32 isz = 0, wsz = 0, lsz = 0;
         CHECK(osk_save_find(&ia, OSK_SAVE_CHUNK_INVENTORY, &isz, nullptr) != nullptr);
@@ -144,6 +147,8 @@ int main() {
     F = finish_load(&in);
     CHECK_EQ(F->interior, 0);
     CHECK_EQ(F->location_form, WORLD);
+    CHECK_EQ(osk_app_combat_info()->av_max[0], 130.f); // a change for good is in the save (and once only)
+    CHECK_EQ(osk_app_combat_info()->av[0], 130.f);
     for (int k = 0; k < 3; k++) CHECK(std::fabs(F->player_pos[k] - p0[k]) < 0.01f);
     CHECK_EQ(osk_app_playtime_ms(), play_ms); // restored from the header
     {

@@ -1,37 +1,39 @@
-/* Rain, falling snow and dynamic decals (blood, scorch marks): ports of vita/gfx_weather.c and vita/gfx_decal.c. The quads are
- * built here, relative to the camera, and go through the particle program: one draw for the weather, one for the decals. */
+/* Rain, falling snow, dynamic decals (blood, scorch marks, frost) and blood on the screen: ports of vita/gfx_weather.c,
+ * gfx_decal.c and gfx_post.c. The weather's quads stand still in a buffer and are moved by the vertex program (precip_v.cg);
+ * decals are built here, relative to the camera, and go through the particle program, lit at their middle. */
 #include "gles.h"
 #include <stdlib.h>
 
-#define FLAKES 960u
-#define DROPS 900u
-#define SNOW_AHEAD 0.35f
+#define SIDE 10u
+#define FLAKES (SIDE * SIDE * SIDE)
+#define LAYERS 6u /* as many as fall at once here (Skyrim: up to 10) */
+#define WIND 500.f
+#define STREAK (1.f / 15.f)
+#define RAD (3.14159265f / 180.f)
 #define DECAL_RANGE 4096.f
+#ifndef GL_HALF_FLOAT_OES
+#define GL_HALF_FLOAT_OES 0x8D61
+#endif
 
-void gl_fx_quads(const void *verts, u32 quads, const f32 mul[4], OskGpuTexture t, int decal);
+void gl_fx_quads(const void *verts, u32 quads, const f32 mul[4], OskGpuTexture t, int decal, int blend);
 
 typedef struct V20 { f32 p[3], uv[2]; u8 c[4]; } V20; /* as PVert in gles_draw.c */
-static V20 s_v[FLAKES * 4];
+typedef struct PV { s16 pos[4]; s8 nrm[4]; u16 uv[2]; u8 col[4]; } PV;
 static OskGfxWeather s_w = {.wind_dir = {1.f, 0.f}, .spgd_type = -1};
-static OskGpuTexture s_dot, s_streak, s_splat;
-static f32 s_disp[3], s_last = -1.f;
+static OskGpuTexture s_splat;
+static f32 s_disp[3], s_last = -1.f, s_spin, s_made[7], s_shift[LAYERS][3];
+static GLuint s_vb, s_ib;
 
 static f32 sat(f32 v) { return v < 0.f ? 0.f : v > 1.f ? 1.f : v; }
 static u8 u8n(f32 v) { return (u8)(sat(v) * 255.f + .5f); }
-static f32 fract(f32 v) { return v - floorf(v); }
-
-static void shapes(void) {
-    static u32 t[3][32 * 32];
-    if (s_dot) return;
-    for (int y = 0; y < 32; y++)
-        for (int x = 0; x < 32; x++) {
-            const f32 u = (x + .5f) / 16.f - 1.f, v = (y + .5f) / 16.f - 1.f;
-            const f32 a[3] = {sat(1.f - u * u - v * v), sat(1.f - v * v * .9f), sat((1.f - u * u - v * v) * 2.5f)};
-            for (int i = 0; i < 3; i++) t[i][y * 32 + x] = 0xFFFFFFu | (u32)u8n(a[i]) << 24;
-        }
-    s_dot = gl_tex_make(t[0], 32, 32, GL_RGBA, GL_UNSIGNED_BYTE, 1);
-    s_streak = gl_tex_make(t[1], 32, 32, GL_RGBA, GL_UNSIGNED_BYTE, 1);
-    s_splat = gl_tex_make(t[2], 32, 32, GL_RGBA, GL_UNSIGNED_BYTE, 1);
+static f32 wrap(f32 v, f32 b) {
+    v = fmodf(v, b);
+    return v < 0.f ? v + b : v;
+}
+static u32 s_seed = 0x5EEDu;
+static f32 rnd01(void) {
+    s_seed = s_seed * 1664525u + 1013904223u;
+    return (f32)(s_seed >> 8) / 16777216.f;
 }
 
 void gl_fx_weather(const OskGfxWeather *w) {
@@ -41,126 +43,128 @@ void gl_fx_weather(const OskGfxWeather *w) {
     else s_w.wind_dir[0] = 1.f, s_w.wind_dir[1] = 0.f;
 }
 
-static f32 wrap(f32 v, f32 b) {
-    v = fmodf(v, b);
-    return v < 0.f ? v + b : v;
+static int precip_make(void) { /* anew when another record's particles start to fall */
+    const f32 want[7] = {s_w.spgd_size[0], s_w.spgd_size[1], s_w.spgd_swing, s_w.spgd_rotation[1], s_w.spgd_subtex[0], s_w.spgd_subtex[1], 1.f};
+    if (!memcmp(want, s_made, sizeof want)) return 1;
+    PV *v = (PV *)calloc(FLAKES * 4u, sizeof *v);
+    u16 *ib = (u16 *)malloc(FLAKES * 12u);
+    if (!v || !ib) { free(v), free(ib); return 0; }
+    const f32 sx = want[0], sy = want[1], r = sqrtf(sx * sx + sy * sy);
+    const u32 nu = want[4] >= 1.f ? (u32)want[4] : 1u, nv = want[5] >= 1.f ? (u32)want[5] : 1u;
+    static const f32 k_c[4][2] = {{1, 1}, {1, -1}, {-1, -1}, {-1, 1}};
+    for (u32 i = 0; i < FLAKES; i++) {
+        const u32 at[3] = {i / (SIDE * SIDE), i / SIDE % SIDE, i % SIDE};
+        s16 p[3];
+        for (int a = 0; a < 3; a++) p[a] = (s16)(wrap(((f32)at[a] + rnd01() - .5f) / (f32)(SIDE - 1u), 1.f) * 32767.f);
+        const f32 ang = (rnd01() - .5f) * want[3] * RAD, ca = cosf(ang), sa = sinf(ang), swing = rnd01();
+        const u32 cu = (u32)(rnd01() * (f32)nu) % nu, cv = (u32)(rnd01() * (f32)nv) % nv;
+        for (u32 c = 0; c < 4; c++) {
+            PV *o = &v[i * 4u + c];
+            const f32 x = k_c[c][0] * sx, y = k_c[c][1] * sy;
+            memcpy(o->pos, p, sizeof p);
+            if (r > 0.f) o->nrm[0] = (s8)lrintf((x * ca + y * sa) / r * 127.f), o->nrm[1] = (s8)lrintf((y * ca - x * sa) / r * 127.f);
+            o->uv[0] = osk_f32_to_f16((f32)(cu + (k_c[c][0] > 0.f)) / (f32)nu);
+            o->uv[1] = osk_f32_to_f16((f32)(cv + (k_c[c][1] > 0.f)) / (f32)nv);
+            o->col[0] = u8n(swing * ca * .5f + .5f), o->col[1] = u8n(-swing * sa * .5f + .5f);
+        }
+        const u16 b = (u16)(i * 4u), q[6] = {(u16)(b + 1), b, (u16)(b + 2), (u16)(b + 2), b, (u16)(b + 3)};
+        memcpy(ib + i * 6u, q, sizeof q);
+    }
+    if (!s_vb) glGenBuffers(1, &s_vb), glGenBuffers(1, &s_ib);
+    gl_vbo(s_vb);
+    glBufferData(GL_ARRAY_BUFFER, FLAKES * 4u * sizeof *v, v, GL_STATIC_DRAW);
+    gl_ibo(s_ib);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, FLAKES * 12u, ib, GL_STATIC_DRAW);
+    free(v), free(ib);
+    for (u32 l = 0; l < LAYERS; l++)
+        for (int a = 0; a < 3; a++) s_shift[l][a] = rnd01();
+    memcpy(s_made, want, sizeof want);
+    return 1;
 }
 
-/* Constants and formulas: vita/gfx_weather.c, shaders/inc_precip_vert.cg */
 void gl_fx_precip(const OskFrameView *v) {
     const f32 t = v->time_seconds;
     f32 dt = s_last < 0.f ? 0.f : t - s_last;
     if (dt < 0.f || dt > .25f) dt = 0.f;
     s_last = t;
-    const int spgd = s_w.spgd_type >= 0 && s_w.precip > 0.f, snow = spgd ? s_w.spgd_type != 0 : s_w.snow > s_w.rain;
-    const f32 amount = sat(spgd ? s_w.precip : snow ? s_w.snow : s_w.rain) * (1.f - sat(s_w.cover));
-    if (v->interior || v->local_map || v->world_map || amount < .02f) return;
-    f32 grav = 1.f, sx = 1.f, sy = 1.f, kbox = 1.f, dens = 1.f;
-    if (spgd) {
-        grav = s_w.spgd_gravity / (snow ? 100.f : 675.f);
-        if (s_w.spgd_size[0] > 0.f) sx = s_w.spgd_size[0] / (snow ? 1.f : .35f);
-        if (s_w.spgd_size[1] > 0.f) sy = s_w.spgd_size[1] / (snow ? 1.f : 2.f);
-        if (s_w.spgd_box > 0.f) kbox = s_w.spgd_box / (snow ? 740.f : 1300.f);
-        if (s_w.spgd_density > 0.f) dens = s_w.spgd_density / (snow ? 3.f : 1.f);
-        kbox = kbox < .5f ? .5f : kbox > 2.f ? 2.f : kbox;
-        if (dens > 1.f) dens = 1.f;
-    }
-    const f32 box = (snow ? 740.f : 800.f) * kbox, sp = sat(s_w.wind_speed), lean = (snow ? .9f : .25f) * sp;
-    f32 fd[3] = {s_w.wind_dir[0] * lean, s_w.wind_dir[1] * lean, grav < 0.f ? 1.f : -1.f};
-    const f32 fl = 1.f / sqrtf(fd[0] * fd[0] + fd[1] * fd[1] + 1.f), kg = fabsf(grav);
-    const f32 speed = snow ? 110.f * (kg + .6f * sp) : 1500.f * kg;
-    for (int a = 0; a < 3; a++) fd[a] *= fl, s_disp[a] = wrap(s_disp[a] + fd[a] * speed * dt, box);
-    const int tex = spgd && snow && gl_tex_get(s_w.spgd_texture) != NULL;
-    const f32 width = snow ? 3.2f * sx * (tex ? 1.25f : 1.f) : .9f * sx, len = 72.f * sy;
-    f32 mul[4];
-    for (int c = 0; c < 3; c++) {
-        const f32 light = v->env_valid ? v->effect_light[c] : v->ambient_color[c] + .45f * v->sun_color[c];
-        mul[c] = (snow ? 1.9f : 1.0f + .06f * (f32)c) * light;
-        if (mul[c] > 1.f) mul[c] = 1.f;
-    }
-    mul[3] = tex ? 2.f : snow ? .85f : .4f + .25f * amount;
-    const f32 cols = s_w.spgd_subtex[0] >= 1.f ? s_w.spgd_subtex[0] : 1.f, rows = s_w.spgd_subtex[1] >= 1.f ? s_w.spgd_subtex[1] : 1.f;
-    const f32 spin = s_w.spgd_rotation[0] * .017453293f, turn = s_w.spgd_rotation[1] * .017453293f, tm = fmodf(t, 1000.f);
-    const f32 *R = v->view, *U = v->view + 4, *B = v->view + 8; /* row 2 looks backwards */
-    f32 ahead[3], at[3];
+    const f32 density = s_w.spgd_type >= 0 ? s_w.spgd_density * sat(s_w.precip) * (1.f - sat(s_w.cover)) : 0.f;
+    if (v->interior || v->local_map || v->world_map || density < .004f || !gl_tex_get(s_w.spgd_texture) || s_w.spgd_box < 1.f || !precip_make()) return;
+    const int rain = s_w.spgd_type == 0;
+    const f32 box = s_w.spgd_box, wind = WIND * sat(s_w.wind_speed);
+    const f32 vel[3] = {s_w.wind_dir[0] * wind, s_w.wind_dir[1] * wind, -s_w.spgd_gravity};
+    s_spin = fmodf(s_spin + s_w.spgd_rotation[0] * RAD * dt, 6.28318531f);
+    f32 mb[8][4], D[8][4], base[3];
+    memset(mb, 0, sizeof mb), memset(D, 0, sizeof D);
+    memcpy(D, g_gl.vp, 64);
     for (int a = 0; a < 3; a++) {
-        ahead[a] = snow ? -B[a] * SNOW_AHEAD * box : 0.f;
-        at[a] = fract((s_disp[a] - wrap(v->cam_pos[a], box) - ahead[a]) / box);
+        s_disp[a] = wrap(s_disp[a] + vel[a] * dt, box);
+        mb[OSK_M_POS_BIAS][a] = -v->view[8 + a] * .5f * box; /* half a box ahead */
+        base[a] = wrap(s_disp[a] - v->cam_pos[a] - mb[OSK_M_POS_BIAS][a], box) / box;
+        mb[OSK_M_EXTRA1][a] = rain ? vel[a] * STREAK : 0.f;
     }
-    const u32 cap = snow ? FLAKES : DROPS;
-    u32 n = (u32)(cap * (.25f + .75f * amount) * dens), out = 0, seed = 0x5EEDu;
-    if (n > cap) n = cap;
-    for (u32 i = 0; i < n; i++) {
-        f32 s[3], bx[3], rel[3], l2 = 0.f, d2 = 0.f, front = 0.f;
-        for (int a = 0; a < 3; a++) {
-            seed = seed * 1664525u + 1013904223u;
-            s[a] = (f32)(seed >> 8 & 32767u) / 32767.f;
-            bx[a] = (fract(s[a] + at[a]) - .5f) * box;
-            rel[a] = bx[a] + ahead[a];
-            l2 += bx[a] * bx[a];
-        }
-        seed = seed * 1664525u + 1013904223u;
-        const f32 vis = (140.f + (f32)((seed >> 8) % 116u)) / 255.f;
-        if (snow) {
-            const f32 ph = tm * 1.7f + s[2] * 37.f;
-            rel[0] += sinf(ph) * 6.f, rel[1] += cosf(ph * .8f) * 6.f;
-        }
-        for (int a = 0; a < 3; a++) d2 += rel[a] * rel[a], front -= rel[a] * B[a];
-        if (front < -len) continue;
-        const f32 fade = sat(2.2f - sqrtf(l2) * 4.f / box) * sat(sqrtf(d2) / (snow ? 40.f : 120.f) - .4f);
-        if (fade <= .01f) continue;
-        f32 e[2][3], uv[4] = {0.f, 0.f, 1.f, 1.f};
-        if (snow) {
-            const f32 ang = tex ? (fract(s[0] * 13.7f + s[2] * 5.3f) - .5f) * turn + tm * spin * (fract(s[1] * 7.1f) > .5f ? 1.f : -1.f) : 0.f;
-            const f32 ca = cosf(ang) * width, sa = sinf(ang) * width;
-            for (int a = 0; a < 3; a++) e[0][a] = R[a] * ca + U[a] * sa, e[1][a] = U[a] * ca - R[a] * sa;
-            for (int a = 0; a < 3; a++) rel[a] -= .5f * (e[0][a] + e[1][a]);
-            if (tex) {
-                const f32 cx = floorf(fract(s[0] * 31.3f + s[1] * 7.9f) * cols), cy = floorf(fract(s[1] * 17.1f + s[2] * 3.7f) * rows);
-                uv[0] = cx / cols, uv[2] = (cx + 1.f) / cols, uv[1] = (cy + 1.f) / rows, uv[3] = cy / rows;
-            }
-        } else {
-            f32 q[3] = {fd[1] * rel[2] - fd[2] * rel[1], fd[2] * rel[0] - fd[0] * rel[2], fd[0] * rel[1] - fd[1] * rel[0]};
-            const f32 ql = 1.f / sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + 1e-6f);
-            const f32 px = sqrtf(d2) * 1.5f / 750.f, wd = width < px ? px : width > px * 2.f ? px * 2.f : width; /* 1.5 to 3 pixels: no gaps in it, no posts */
-            for (int a = 0; a < 3; a++) e[0][a] = q[a] * ql * wd, e[1][a] = fd[a] * len, rel[a] -= .5f * e[0][a];
-        }
-        const u8 al = u8n(vis * fade);
-        for (u32 c = 0; c < 4; c++) {
-            V20 *o = &s_v[out * 4 + c];
-            for (int a = 0; a < 3; a++) o->p[a] = rel[a] + (c & 1 ? e[0][a] : 0.f) + (c & 2 ? e[1][a] : 0.f);
-            o->uv[0] = uv[c & 1 ? 2 : 0], o->uv[1] = uv[c & 2 ? 3 : 1];
-            o->c[0] = o->c[1] = o->c[2] = 255, o->c[3] = al;
-        }
-        out++;
+    mb[OSK_M_EXTRA0][3] = box;
+    mb[OSK_M_PARAMS][0] = sqrtf(s_w.spgd_size[0] * s_w.spgd_size[0] + s_w.spgd_size[1] * s_w.spgd_size[1]);
+    mb[OSK_M_PARAMS][1] = rain ? 0.f : s_w.spgd_swing;
+    mb[OSK_M_UV][0] = rain ? 1.f : cosf(s_spin), mb[OSK_M_UV][1] = rain ? 0.f : sinf(s_spin), mb[OSK_M_UV][2] = rain ? 1.f : (f32)UI_W / UI_H;
+    GlProg *p = gl_prog(K_PRECIP);
+    gl_use(p);
+    glUniform4fv(p->uD, 8, D[0]);
+    gl_bind_tex(0, s_w.spgd_texture, g_gl.white_h, 3);
+    gl_blend(BL_ADD_A);
+    gl_depth(1, 0);
+    gl_cull(0);
+    gl_poly_offset(0);
+    gl_attribs(p->attribs);
+    gl_vbo(s_vb);
+    gl_ibo(s_ib);
+    glVertexAttribPointer(A_POS, 3, GL_SHORT, GL_FALSE, sizeof(PV), (void *)0);
+    glVertexAttribPointer(A_NRM, 4, GL_BYTE, GL_TRUE, sizeof(PV), (void *)8);
+    glVertexAttribPointer(A_UV, 2, GL_HALF_FLOAT_OES, GL_FALSE, sizeof(PV), (void *)12);
+    glVertexAttribPointer(A_COL, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(PV), (void *)16);
+    for (u32 n = 0; n < LAYERS && density > (f32)n; n++) {
+        for (int a = 0; a < 3; a++) mb[OSK_M_EXTRA0][a] = wrap(base[a] + s_shift[n][a], 1.f);
+        mb[OSK_M_PARAMS][2] = sat(density - (f32)n);
+        glUniform4fv(p->uMt, 8, mb[0]);
+        glDrawElements(GL_TRIANGLES, FLAKES * 6u, GL_UNSIGNED_SHORT, (void *)0);
+        gl_count_draw(FLAKES * 2u);
+        g_gl.ex.precip_draws++;
     }
-#ifdef OSK_PROF
-    static u32 lf;
-    if (++lf % 200 == 0) OSK_LOGI("precip snow %d amount %.2f cover %.2f of %u drawn %u, colour %.2f %.2f %.2f a %.2f, width %.2f len %.1f box %.0f tex %d speed %.0f", snow, amount, s_w.cover, n, out, mul[0], mul[1], mul[2], mul[3], width, len, box, tex, speed);
-#endif
-    if (!out) return;
-    shapes();
-    gl_fx_quads(s_v, out, mul, tex ? s_w.spgd_texture : snow ? s_dot : s_streak, 0);
-    g_gl.ex.precip_draws = 1;
 }
 
-/* ---- decals (the engine gives them no texture: soft round marks) ---- */
-typedef struct Decal { OskGfxDecal d; f32 age; u32 seq; } Decal;
+/* ---- decals ---- */
+typedef struct Decal { OskGfxDecal d; f32 age, at[9][3]; u32 seq; } Decal;
 static Decal s_pool[OSK_GFX_MAX_DECALS];
 static u32 s_seq;
+static V20 s_v[OSK_GFX_MAX_DECALS * 16];
 
 u32 osk_gfx_decal_add(const OskGfxDecal *d) { /* the game thread, before the frame is handed over */
-    if (!d || !(d->size > .01f)) return 0;
+    if (!d) return 0;
+    if (d->was) {
+        for (u32 i = 0; i < OSK_GFX_MAX_DECALS; i++)
+            if (s_pool[i].seq) {
+                OskGpuTexture *t[3] = {&s_pool[i].d.texture, &s_pool[i].d.relief, &s_pool[i].d.glow};
+                for (int k = 0; k < 3; k++) if (*t[k] == d->was) *t[k] = d->texture;
+            }
+        return 0;
+    }
+    for (u32 i = 0; d->id && i < OSK_GFX_MAX_DECALS; i++)
+        if (s_pool[i].seq && s_pool[i].d.id == d->id) memset(&s_pool[i], 0, sizeof s_pool[i]);
+    if (!(d->size[0] > .01f) || !(d->size[1] > .01f)) return 0;
     const f32 nl = sqrtf(d->normal[0] * d->normal[0] + d->normal[1] * d->normal[1] + d->normal[2] * d->normal[2]);
     if (!(nl > 1e-3f)) return 0;
     u32 best = 0, oldest = ~0u;
     for (u32 i = 0; i < OSK_GFX_MAX_DECALS; i++) {
         if (!s_pool[i].seq) { best = i; break; }
-        if (s_pool[i].seq < oldest) oldest = s_pool[i].seq, best = i;
+        if (!s_pool[i].d.id && s_pool[i].seq < oldest) oldest = s_pool[i].seq, best = i;
     }
     Decal *o = &s_pool[best];
     o->d = *d;
     for (int a = 0; a < 3; a++) o->d.normal[a] /= nl;
+    f32 u[3], v[3];
+    osk_gfx_decal_frame(o->d.normal, d->angle, u, v);
+    for (int k = 0; k < 9; k++)
+        for (int a = 0; a < 3; a++)
+            o->at[k][a] = d->pos[a] + u[a] * d->size[0] * (f32)(k % 3 - 1) + v[a] * d->size[1] * (f32)(k / 3 - 1) + o->d.normal[a] * (d->lift[k] + .4f);
     o->age = 0.f, o->seq = ++s_seq;
     return best + 1u;
 }
@@ -170,51 +174,121 @@ u32 osk_gfx_decal_count(void) {
     for (u32 i = 0; i < OSK_GFX_MAX_DECALS; i++) n += s_pool[i].seq != 0;
     return n;
 }
+void gl_light_at(const f32 rel[3], const f32 n[3], f32 out[3]); /* gles_draw.c: the lamps there */
 
+static void decal_quads(const Decal *o, const OskFrameView *v, const u8 col[4], V20 *x) {
+    static const f32 zero[2];
+    const f32 qx = o->d.quarter ? .5f * (f32)((o->d.quarter - 1u) & 1u) : zero[0], qy = o->d.quarter ? .5f * (f32)((o->d.quarter - 1u) >> 1) : zero[1];
+    const f32 part = o->d.quarter ? .25f : .5f;
+    for (u32 q = 0; q < 4; q++)
+        for (u32 c = 0; c < 4; c++, x++) {
+            const u32 k = (q & 1u) + (c & 1u) + ((q >> 1) + (c >> 1)) * 3u;
+            for (int a = 0; a < 3; a++) x->p[a] = o->at[k][a] - v->cam_pos[a];
+            x->uv[0] = qx + part * (f32)(k % 3u), x->uv[1] = qy + part * (f32)(2u - k / 3u);
+            memcpy(x->c, col, 4);
+        }
+}
 void gl_fx_decals(const OskFrameView *v) {
     static f32 last = -1.f;
+    static const f32 one[4] = {1.f, 1.f, 1.f, 1.f};
     f32 dt = last < 0.f ? 0.f : v->time_seconds - last;
     if (dt < 0.f || dt > 1.f) dt = 0.f;
     last = v->time_seconds;
-    u32 out = 0;
+    u8 order[OSK_GFX_MAX_DECALS], done[OSK_GFX_MAX_DECALS] = {0};
+    u32 n = 0;
     for (u32 i = 0; i < OSK_GFX_MAX_DECALS; i++) {
         Decal *o = &s_pool[i];
         if (!o->seq) continue;
         o->age += dt;
-        if (o->d.life > 0.f && o->age >= o->d.life) { o->seq = 0; continue; }
-        if (v->local_map || v->world_map) continue;
-        f32 rel[3];
-        const f32 *n = o->d.normal;
-        for (int a = 0; a < 3; a++) rel[a] = o->d.pos[a] - v->cam_pos[a] + n[a] * .4f;
-        if (rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2] > DECAL_RANGE * DECAL_RANGE) continue;
-        const int flat = fabsf(n[2]) > .9f;
-        const f32 ref[3] = {flat ? 1.f : 0.f, 0.f, flat ? 0.f : 1.f};
-        f32 u[3] = {ref[1] * n[2] - ref[2] * n[1], ref[2] * n[0] - ref[0] * n[2], ref[0] * n[1] - ref[1] * n[0]};
-        const f32 ul = 1.f / sqrtf(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
-        for (int a = 0; a < 3; a++) u[a] *= ul;
-        const f32 w[3] = {n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]};
-        const f32 ca = cosf(o->d.angle) * o->d.size, sa = sinf(o->d.angle) * o->d.size, left = o->d.life - o->age, q = o->d.life * .25f;
-        const f32 fade = o->d.life > 0.f && left < q ? left / q : 1.f, *L = g_gl.fb.v[F_SUNDIR];
-        const f32 sun = sat(n[0] * L[0] + n[1] * L[1] + n[2] * L[2]);
-        u8 col[4];
-        for (int c = 0; c < 3; c++) {
-            const f32 *m = v->ambient_matrix[c];
-            const f32 am = v->env_valid ? m[0] * n[0] + m[1] * n[1] + m[2] * n[2] + m[3] : v->ambient_color[c];
-            col[c] = u8n(o->d.color[c] * (am + g_gl.fb.v[F_SUN][c] * sun));
-        }
-        col[3] = u8n(o->d.color[3] * fade);
-        for (u32 c = 0; c < 4; c++) {
-            const f32 su = c & 1 ? 1.f : -1.f, sv = c & 2 ? 1.f : -1.f;
-            V20 *x = &s_v[out * 4 + c];
-            for (int a = 0; a < 3; a++) x->p[a] = rel[a] + (u[a] * ca + w[a] * sa) * su + (w[a] * ca - u[a] * sa) * sv;
-            x->uv[0] = c & 1, x->uv[1] = c >> 1;
-            memcpy(x->c, col, 4);
-        }
-        out++;
+        if (o->d.life > 0.f && o->age >= o->d.life) { memset(o, 0, sizeof *o); continue; }
+        f32 d2 = 0.f;
+        for (int a = 0; a < 3; a++) d2 += (o->d.pos[a] - v->cam_pos[a]) * (o->d.pos[a] - v->cam_pos[a]);
+        if (d2 < DECAL_RANGE * DECAL_RANGE) order[n++] = (u8)i;
     }
-    if (!out) return;
-    static const f32 one[4] = {1.f, 1.f, 1.f, 1.f};
-    shapes();
-    gl_fx_quads(s_v, out, one, s_splat, 1);
-    g_gl.ex.decal_draws = 1;
+    if (!n || v->local_map || v->world_map) return;
+    if (!s_splat) {
+        static u32 t[32 * 32];
+        for (int y = 0; y < 32; y++)
+            for (int x = 0; x < 32; x++) {
+                const f32 a = (x + .5f) / 16.f - 1.f, b = (y + .5f) / 16.f - 1.f;
+                t[y * 32 + x] = 0xFFFFFFu | (u32)u8n((1.f - a * a - b * b) * 2.5f) << 24;
+            }
+        s_splat = gl_tex_make(t, 32, 32, GL_RGBA, GL_UNSIGNED_BYTE, 1);
+    }
+    for (u32 lead = 0; lead < n; lead++) { /* one draw for all with the same picture */
+        if (done[lead]) continue;
+        const OskGfxDecal *g = &s_pool[order[lead]].d;
+        for (int glow = 0; glow < (gl_tex_get(g->glow) ? 2 : 1); glow++) {
+            u32 out = 0;
+            for (u32 k = lead; k < n; k++) {
+                const Decal *o = &s_pool[order[k]];
+                if ((done[k] && !glow) || o->d.texture != g->texture || o->d.glow != g->glow) continue;
+                done[k] = 1;
+                const f32 *N = o->d.normal, *L = g_gl.fb.v[F_SUNDIR], left = o->d.life - o->age, fade = o->d.life > 0.f && left < 1.f ? left : 1.f;
+                u8 col[4] = {255, 255, 255, u8n(o->d.color[3] * fade)};
+                if (!glow) {
+                    f32 rel[3], li[3];
+                    for (int a = 0; a < 3; a++) rel[a] = o->d.pos[a] - v->cam_pos[a];
+                    gl_light_at(rel, N, li);
+                    const f32 sun = sat(N[0] * L[0] + N[1] * L[1] + N[2] * L[2]);
+                    for (int c = 0; c < 3; c++) {
+                        const f32 *m = v->ambient_matrix[c], am = v->env_valid ? m[0] * N[0] + m[1] * N[1] + m[2] * N[2] + m[3] : v->ambient_color[c];
+                        col[c] = u8n(o->d.color[c] * (am + g_gl.fb.v[F_SUN][c] * sun + li[c]));
+                    }
+                }
+                decal_quads(o, v, col, &s_v[out * 16u]);
+                out++;
+            }
+            if (!out) continue;
+            gl_fx_quads(s_v, out * 4u, one, glow ? g->glow : gl_tex_get(g->texture) ? g->texture : s_splat, 1, glow ? BL_ADD_A : BL_ALPHA);
+            g_gl.ex.decal_draws++;
+        }
+    }
+}
+void osk_gfx_decal_update(f32 dt) { (void)dt; } /* gl_fx_decals does it */
+
+/* ---- blood on the screen: over the world, under the fades (gfx_post.c) ---- */
+static OskScreenBlood s_blood;
+void osk_gfx_blood(const OskScreenBlood *b) {
+    if (b && b->n) s_blood = *b;
+    else s_blood.n = 0;
+}
+void gl_fx_blood(void) {
+    const OskScreenBlood *b = &s_blood;
+    const u32 n = b->n < OSK_SCREEN_DROPS ? b->n : OSK_SCREEN_DROPS;
+    static GLuint vb, ib;
+    if (!n || !gl_tex_get(b->thick) || !gl_tex_get(b->glow)) return;
+    V20 v[OSK_SCREEN_DROPS * 4];
+    if (!vb) {
+        u16 ix[OSK_SCREEN_DROPS * 6];
+        static const u8 k[6] = {0, 1, 2, 2, 1, 3};
+        for (u32 i = 0; i < OSK_SCREEN_DROPS * 6; i++) ix[i] = (u16)(i / 6 * 4 + k[i % 6]);
+        glGenBuffers(1, &vb), glGenBuffers(1, &ib);
+        gl_ibo(ib);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof ix, ix, GL_STATIC_DRAW);
+    }
+    for (u32 i = 0; i < n * 4; i++) {
+        const u32 right = i & 1u, top = (i & 2u) == 0;
+        const f32 h = b->d[i / 4].half * 2.f, w = h * (f32)UI_H / (f32)UI_W;
+        v[i] = (V20){{b->d[i / 4].x + (right ? w : -w), b->d[i / 4].y + (top ? h : -h), 0.f},
+                     {b->d[i / 4].u + (right ? 0.f : .5f), b->d[i / 4].v + (top ? .5f : 0.f)}, {255, 255, 255, u8n(b->d[i / 4].a)}};
+    }
+    GlProg *p = gl_prog(K_BLOOD);
+    gl_use(p);
+    glUniform4f(p->uOff, b->light[0], b->light[1], 0.f, 0.f);
+    gl_bind_tex(0, b->thick, g_gl.white_h, 0);
+    gl_bind_tex(1, b->glow, g_gl.white_h, 0);
+    gl_blend(BL_MUL);
+    gl_depth(0, 0);
+    gl_cull(0);
+    gl_poly_offset(0);
+    gl_attribs(p->attribs);
+    gl_vbo(vb);
+    gl_ibo(ib);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(n * 4 * sizeof *v), v, GL_STREAM_DRAW);
+    glVertexAttribPointer(A_POS, 3, GL_FLOAT, GL_FALSE, sizeof *v, (void *)0);
+    glVertexAttribPointer(A_UV, 2, GL_FLOAT, GL_FALSE, sizeof *v, (void *)12);
+    glVertexAttribPointer(A_COL, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof *v, (void *)20);
+    glDrawElements(GL_TRIANGLES, (GLsizei)n * 6, GL_UNSIGNED_SHORT, (void *)0);
+    gl_count_draw(n * 2);
 }

@@ -13,6 +13,8 @@
 #include "core/profile.h"
 #include "platform/file.h"
 #include "platform/thread.h"
+#include "ui/ui_data.h"
+#include "ui/ui_help.h"
 #include "ui/ui_internal.h"
 #include "ui/ui_swf_int.h"
 
@@ -44,6 +46,7 @@ static const struct {
     {OSK_UI_LOCK, "lockpickingmenu", &swf_menu_lock},
     {OSK_UI_BOOK, "bookmenu", &swf_menu_book},
     {OSK_UI_BOX, "messagebox", &swf_menu_box},
+    {OSK_UI_TUTORIAL, "tutorialmenu", &swf_menu_help},
     {OSK_UI_SKILLS, "statsmenu", &swf_menu_skills},
     {OSK_UI_LEVELUP, "levelupmenu", &swf_menu_levelup},
 };
@@ -240,6 +243,7 @@ static int load(void) {
     W.p = swf_open(M.pak, M.size, request, NULL);
     if (!W.p) return -1;
     W.menu->open();
+    ui_help_menu(k_menus[M.cur].screen);
     OSK_LOGI("menu: %s %u KB (%u from the card, %u kept): shown after %.0f ms (pictures %.1f, scripts %.1f)", k_menus[M.cur].file,
              (unsigned)(M.size >> 10), (unsigned)(M.fetched >> 10), (unsigned)(kept >> 10), (double)(osk_time_us() - M.t0) / 1000.0, (double)(t2 - t1) / 1000.0, (double)(osk_time_us() - t2) / 1000.0);
     return 1;
@@ -304,7 +308,7 @@ int ui_swf_box(OskUiScreen wanted, const OskInput *in, u32 pressed, const OskUiC
     s_box_gone = wanted == OSK_UI_NONE;
     if (!wanted && s_movie[1].cur < 0) return 0;
     turn_to(1);
-    if (wanted) shown = ui_swf_update(wanted, in, pressed & ~(u32)OSK_BTN_CIRCLE, c, dt, &r);
+    if (wanted) shown = ui_swf_update(wanted, in, wanted == OSK_UI_TUTORIAL ? pressed : pressed & ~(u32)OSK_BTN_CIRCLE, c, dt, &r);
     else close_movie();
     turn_to(0);
     return shown;
@@ -362,6 +366,9 @@ const char *ui_swf_root(void) { return L.root; }
 void ui_swf_sound(const char *name) {
     if (L.host.sound) L.host.sound(name);
 }
+void ui_swf_sound_loop(const char *name, int on) {
+    if (L.host.sound_loop) L.host.sound_loop(name, on);
+}
 void ui_swf_item_sound(u32 form, int up) {
     if (L.host.item_sound) L.host.item_sound(form, up);
 }
@@ -369,9 +376,9 @@ int ui_swf_image(const SwfImage *im) { return L.host.image(im); }
 void ui_swf_image_free(int id) { L.host.image_free(id); }
 void ui_swf_quad(int img, const SwfQuad *q) { L.host.poly(img, q); }
 void swfm_call(const char *path, int argc, const SwfVal *argv) { swf_call(W.p, path, argc, argv); }
-SwfVal swfm_str(const char *s) { return swf_string(W.p, s); }
+SwfVal swfm_str(const char *s) { return swf_string(W.p, ui_say(s)); }
 void swfm_setn(SwfVal o, const char *k, double n) { swf_set(W.p, o, k, swf_num(n)); }
-void swfm_sets(SwfVal o, const char *k, const char *s) { swf_set(W.p, o, k, swf_string(W.p, s)); }
+void swfm_sets(SwfVal o, const char *k, const char *s) { swf_set(W.p, o, k, swf_string(W.p, ui_say(s))); }
 void swfm_setb(SwfVal o, const char *k, int b) { swf_set(W.p, o, k, swf_bool(b)); }
 double swfm_getn(const char *path) { return swf_tonum(W.p, swf_path(W.p, path)); }
 void swfm_go(OskUiScreen to) {
@@ -392,6 +399,6 @@ void swfm_date(char *out, size_t n, f32 hour, u32 day) { /* "Sundas, 12:02 PM, 1
     }
     int mins = (int)(hour * 60.f + 0.001f), h = mins / 60 % 24, mi = mins % 60;
     const char *suf = d % 100 / 10 == 1 ? "th" : d % 10 == 1 ? "st" : d % 10 == 2 ? "nd" : d % 10 == 3 ? "rd" : "th";
-    snprintf(out, n, "%s, %d:%02d %s, %u%s of %s, 4E %u", wd[day % 7], h % 12 ? h % 12 : 12, mi, h < 12 ? "AM" : "PM", (unsigned)d, suf, mo[m],
+    snprintf(out, n, "%s, %d:%02d %s, %u%s%s%s, 4E %u", ui_say(wd[day % 7]), h % 12 ? h % 12 : 12, mi, ui_say(h < 12 ? "AM" : "PM"), (unsigned)d, ui_say(suf), ui_say(" of "), ui_say(mo[m]),
              (unsigned)y);
 }

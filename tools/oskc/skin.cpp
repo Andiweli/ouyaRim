@@ -268,6 +268,54 @@ std::vector<f32> smooth_normals(const std::vector<f32> &pos, const std::vector<u
     return out;
 }
 
+/* A cut-out whose vertices have an alpha of their own while its threshold moves (the werewolf's fur coming through: the back
+ * first, the arms last). The skinned shaders have no vertex alpha, so its triangles go into eight parts by it, each a material
+ * whose threshold is divided by it. `share`: the alpha of each geometry returned; empty = there is no such cut-out. */
+static std::vector<NifGeom> alpha_bands(const std::vector<NifGeom> &src, std::vector<f32> &share) {
+    std::vector<NifGeom> out;
+    bool any = false;
+    for (const NifGeom &g : src) {
+        const size_t nv = g.pos.size() / 3;
+        OskMaterial m;
+        MeshStats mst;
+        MatAnimStats ast;
+        std::vector<std::string> tex;
+        u32 flags = 0;
+        bool moves = false;
+        if (g.skinned && g.col.size() >= nv * 4) {
+            m = build_material(g.mat, true, false, MeshOptions(), tex, mst);
+            if ((m.flags & OSK_MAT_ALPHA_TEST) && (m.flags & OSK_MAT_VERTEX_ALPHA))
+                for (const MatAnimTrack &t : build_matanim_tracks(g.mat, m, flags, ast)) moves |= t.t.target == OSK_MATANIM_ALPHA_TEST_REF;
+        }
+        if (!moves) { out.push_back(g), share.push_back(1.f); continue; }
+        any = true;
+        const u32 n = 8;
+        auto alpha = [&](u32 a, u32 b, u32 c) { return (g.col[a * 4 + 3] + g.col[b * 4 + 3] + g.col[c * 4 + 3]) / 3.f; };
+        auto in = [&](f32 a, u32 k) { return std::min(n - 1, (u32)(std::max(0.f, a) * (f32)n)) == k; };
+        for (u32 k = 0; k < n; k++) {
+            NifGeom part = g;
+            double sum = 0;
+            part.tris.clear();
+            for (size_t t = 0; t + 2 < g.tris.size(); t += 3) {
+                const f32 a = alpha(g.tris[t], g.tris[t + 1], g.tris[t + 2]);
+                if (in(a, k)) part.tris.insert(part.tris.end(), &g.tris[t], &g.tris[t] + 3), sum += a;
+            }
+            for (size_t q = 0; q < g.skin.parts.size(); q++) {
+                const NifSkinPartition &p = g.skin.parts[q];
+                std::vector<u32> keep;
+                for (size_t t = 0; t + 2 < p.tris.size(); t += 3)
+                    if (in(alpha(p.vmap[p.tris[t]], p.vmap[p.tris[t + 1]], p.vmap[p.tris[t + 2]]), k)) keep.insert(keep.end(), &p.tris[t], &p.tris[t] + 3);
+                part.skin.parts[q].tris.assign(keep.begin(), keep.end());
+            }
+            if (part.tris.empty()) continue;
+            share.push_back(std::max(0.02f, (f32)(sum / (double)(part.tris.size() / 3))));
+            out.push_back(std::move(part));
+        }
+    }
+    if (!any) share.clear();
+    return out;
+}
+
 bool build_skinned_mesh(const NifFile &nif, const std::string &path, const SkinOptions &opt, SkinResult &out,
                         std::string &err) {
     out = SkinResult();
@@ -275,6 +323,7 @@ bool build_skinned_mesh(const NifFile &nif, const std::string &path, const SkinO
     u32 max_pal = std::min<u32>(std::max<u32>(opt.max_palette, 4), OSK_SKIN_MAX_PALETTE);
     std::vector<MeshBone> bones;
     std::vector<OskMaterial> mats;
+    std::vector<std::vector<MatAnimTrack>> mat_anim;  // by material
     std::vector<Sub> subs;
     MeshStats mst;
     MeshOptions mo;
@@ -331,7 +380,11 @@ bool build_skinned_mesh(const NifFile &nif, const std::string &path, const SkinO
         if (jaw.ok) st.jaw_angle = jaw.a, st.jaw_hinge[0] = jaw.y0, st.jaw_hinge[1] = jaw.z0;
     }
 
-    for (const NifGeom &g : nif.geoms) {
+    std::vector<f32> band;
+    const std::vector<NifGeom> bands = opt.matanim ? alpha_bands(nif.geoms, band) : std::vector<NifGeom>();
+    const std::vector<NifGeom> &geoms = band.empty() ? nif.geoms : bands;
+    for (const NifGeom &g : geoms) {
+        const f32 share = band.empty() ? 1.f : band[(size_t)(&g - geoms.data())];
         if (!g.skinned) { st.static_geoms_ignored++; continue; }
         if (g.tris.empty()) continue;
         const NifSkin &sk = g.skin;
@@ -343,10 +396,22 @@ bool build_skinned_mesh(const NifFile &nif, const std::string &path, const SkinO
         std::vector<std::string> tex;
         OskMaterial m = build_material(g.mat, !g.col.empty(), false, mo, tex, mst);
         for (auto &t : tex) out.textures.insert(t);
+        u32 anim_flags = 0;
+        MatAnimStats anim_st;
+        std::vector<MatAnimTrack> anim;
+        if (opt.matanim) anim = build_matanim_tracks(g.mat, m, anim_flags, anim_st);
+        m.flags |= anim_flags;
+        if (share < 1.f) { // tex * share > ref is tex > ref / share
+            auto over = [&](f32 ref) { return std::min(255.f, ref / share); };
+            m.alpha_ref = (decltype(m.alpha_ref))(over((f32)m.alpha_ref) + 0.5f);
+            for (MatAnimTrack &t : anim)
+                if (t.t.target == OSK_MATANIM_ALPHA_TEST_REF)
+                    for (OskMatAnimKey &k : t.keys) k.value[0] = std::min(1e4f, k.value[0] / share);
+        }
         u16 mi = 0xFFFF;
         for (size_t i = 0; i < mats.size(); i++)
-            if (!std::memcmp(&mats[i], &m, sizeof m)) mi = (u16)i;
-        if (mi == 0xFFFF) { mi = (u16)mats.size(); mats.push_back(m); }
+            if (!std::memcmp(&mats[i], &m, sizeof m) && mat_anim[i] == anim) mi = (u16)i;
+        if (mi == 0xFFFF) { mi = (u16)mats.size(); mats.push_back(m); mat_anim.push_back(anim); }
         // inverse bind per NIF bone: mesh space (baked = W * local) -> bone space
         if (!is_identity(sk.overall)) st.overall_not_identity++;
         M W = from(sk.shape_world), Winv;
@@ -714,6 +779,12 @@ bool build_skinned_mesh(const NifFile &nif, const std::string &path, const SkinO
         total = OSK_ALIGN_UP(total + 2u * (u32)bones.size(), 16u);
     }
     h.reserved[0] = skin_off;
+    const std::vector<u8> anim_table = write_matanim_table(mat_anim);
+    if (!anim_table.empty()) {
+        h.flags |= OSK_MESH_F_MATANIM;
+        h.reserved[1] = total;
+        total = OSK_ALIGN_UP(total + (u32)anim_table.size(), 16u);
+    }
     for (int k = 0; k < 3; k++) { h.pos_scale[k] = scale[k]; h.pos_bias[k] = bias[k]; }
     out.payload.assign(total, 0);
     u8 *P = out.payload.data();
@@ -793,6 +864,7 @@ bool build_skinned_mesh(const NifFile &nif, const std::string &path, const SkinO
         np += (u32)bones[b].tail.size();
         st.bone_names.push_back(bones[b].name);
     }
+    if (!anim_table.empty()) std::memcpy(P + h.reserved[1], anim_table.data(), anim_table.size());
     if (!skel_bone.empty()) std::memcpy(P + sh.skel_bone_offset, skel_bone.data(), skel_bone.size() * 2);
     out.materials = mats;
     st.submeshes = (u32)subs.size();
@@ -814,6 +886,7 @@ bool convert_skinned_nif(const u8 *data, size_t size, const std::string &path, c
         err = "NIF block size mismatch: " + (nif.stats.size_mismatch_types.empty() ? std::string() : nif.stats.size_mismatch_types[0]);
         return false;
     }
+    if (opt.variant) apply_variant(nif, *opt.variant);
     return build_skinned_mesh(nif, path, opt, out, err);
 }
 

@@ -482,10 +482,10 @@ static void riverwood_schedules(OskCollisionWorld *col) {
     run_frames(2, v, player, col, &dl);
     osk_actors_set_location(0, 0x133C7);
     run_frames(1800, iv, iplayer, nullptr, &dl);
-    int sleepers = 0;
+    int sleepers = 0, floating = 0;
     for (u32 i = 0; i < 64; i++) {
         OskActorInfo ai;
-        if (osk_actors_debug_info(i, &ai) && ai.furn_state >= 3 && (ai.furn_kind == OSK_FURN_BED || ai.furn_kind == OSK_FURN_BEDROLL)) sleepers++;
+        if (osk_actors_debug_info(i, &ai) && ai.furn_state >= 3 && (ai.furn_kind == OSK_FURN_BED || ai.furn_kind == OSK_FURN_BEDROLL)) sleepers++, floating += ai.furn_state == 4 && ai.pos[2] > 20.f;
     }
     count_furniture("Gerdur's house 23:30 after 30 s");
     for (u32 i = 0; i < 64; i++) {
@@ -496,6 +496,7 @@ static void riverwood_schedules(OskCollisionWorld *col) {
     }
     std::printf("    house nav: %u cells %u tris\n", osk_nav_stats()->cells_loaded, osk_nav_stats()->tris_loaded);
     CHECK(sleepers >= 1);
+    CHECK(floating == 0); // the root stands on the floor (0), not on the mattress (37)
     std::printf("furniture kinds used during the test:");
     for (int k = 0; k < 15; k++) if (g_furn_seen[k]) std::printf(" %s", kFurnName[k]);
     std::printf("\n");
@@ -933,11 +934,13 @@ static void test_dead_respawn_timers() {
 
     /* +240 hours (total 340): non-unique normal actor respawns; cleared and unique remain dead */
     osk_actors_set_game_hours(340.0f);
+    CHECK(osk_actors_is_dead(ref_normal)); /* (past the time, not at it) */
+    osk_actors_set_game_hours(341.0f);
     CHECK(!osk_actors_is_dead(ref_normal));
     CHECK(osk_actors_is_dead(ref_cleared) && osk_actors_is_dead(ref_unique));
 
     /* +720 hours (total 820): cleared-cell actor respawns; unique stays dead forever */
-    osk_actors_set_game_hours(820.0f);
+    osk_actors_set_game_hours(821.0f);
     CHECK(!osk_actors_is_dead(ref_cleared));
     CHECK(osk_actors_is_dead(ref_unique));
 

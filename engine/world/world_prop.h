@@ -69,6 +69,7 @@ typedef struct OskWorldPropState {
 int osk_world_prop_state(u32 ref_id, OskWorldPropState *out); /* 0 = never moved */
 /* Object -> world of a loaded reference as it is now (of the whole mesh: a sequence of several parts moves them on top). */
 int osk_world_ref_matrix(u32 ref_id, f32 out[12]);
+u64 osk_world_ref_model(u32 ref_id); /* the model a loaded reference was placed with, 0 = none, or not loaded */
 /* Back to its placement / all of them (a new game, a save that loads). No events. State outlives its cell otherwise:
  * a gate left open is open when one comes back. */
 void osk_world_prop_clear(u32 ref_id);
@@ -90,6 +91,11 @@ int osk_world_ref_restore_mesh(u32 ref_id);                   /* 0 = it had its 
 int osk_world_ref_mesh(u32 ref_id, u64 *mesh_key, u32 *flags); /* 1 = drawn with another model; outputs may be NULL */
 typedef struct OskWorldMeshSwap { u32 ref_id, flags; u64 mesh; } OskWorldMeshSwap;
 u32 osk_world_ref_mesh_swaps(OskWorldMeshSwap *out, u32 max); /* how many there are; at most max written (out may be NULL) */
+
+/* The meshes of the last frame's draws whose material runs with their sequence (OSK_PROP_TRACK_LIT), and where it is:
+ * osk_gfx_mesh_anim_time wants them. Two references with one model share the later one's. */
+typedef struct OskWorldPropClock { OskGpuMesh mesh; f32 seconds; } OskWorldPropClock;
+u32 osk_world_prop_clocks(OskWorldPropClock *out, u32 max);
 
 /* ---- sources ---- */
 /* OSPA payload of the mesh a reference is drawn with, NULL = none. It must stay valid while the reference's cell is

@@ -5,6 +5,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "game/combat_perks.h"
 #include "game/crime.h"
 #include "game/favorites.h"
 #include "game/num.h"
@@ -59,12 +60,20 @@ static f32 skill(int av) {
 static f32 shown_damage(const OskItemInfo *it) {
     if (it->kind != OSK_ITEM_WEAPON) return it->damage;
     int av = it->anim_type == 7 || it->anim_type == 9 ? OSK_AV_MARKSMAN : it->anim_type == 5 || it->anim_type == 6 ? OSK_AV_TWO_HANDED : OSK_AV_ONE_HANDED;
-    return it->damage * (1.f + 0.005f * skill(av)) * osk_perk_weapon_damage_mult(ui_has_perk_cb, NULL, av);
+    const f32 d = it->damage * (1.f + 0.005f * skill(av));
+    if (W.ctx && W.ctx->perks) { /* with what is worn and drunk, against nobody */
+        OskBlow b;
+        memset(&b, 0, sizeof b);
+        b.attacker = W.ctx->perks, b.attacker_ref = 0x14u, b.weapon = osk_item_base(it->form), b.anim_type = it->anim_type;
+        return osk_cperk_attack_damage(&b, osk_cperk_weapon_damage(b.attacker, b.weapon, 0, 0, d));
+    }
+    return d * osk_perk_weapon_damage_mult(ui_has_perk_cb, NULL, av);
 }
 static f32 shown_armor(const OskItemInfo *it) {
     if (it->armor_type > 1) return it->armor_rating;
     const int av = it->armor_type ? OSK_AV_HEAVY_ARMOR : OSK_AV_LIGHT_ARMOR;
-    return it->armor_rating * (1.f + 0.004f * skill(av)) * osk_perk_armor_mult(ui_has_perk_cb, NULL, av);
+    const f32 ar = it->armor_rating * (1.f + 0.004f * skill(av));
+    return W.ctx && W.ctx->perks ? osk_cperk_armor_rating(W.ctx->perks, osk_item_base(it->form), ar) : ar * osk_perk_armor_mult(ui_has_perk_cb, NULL, av);
 }
 static double tenth(f32 v) { return floor((double)v * 10.0 + 0.5) / 10.0; }
 
@@ -109,10 +118,11 @@ SwfVal ui_swf_item_card(const OskItemInfo *info, s32 count, u16 flags) {
         const int is_poisoned = (it.kind == OSK_ITEM_WEAPON && (flags & OSK_INVF_EQUIPPED) &&
                                  osk_inv_weapon_poison(&pform, &pcharges, NULL, 0) > 0 && pcharges > 0);
         swfm_setb(o, "poisoned", is_poisoned);
-        f32 ch_cur = 0.f, ch_max = 0.f;
-        if (it.kind == OSK_ITEM_WEAPON && osk_inv_weapon_charge(it.form, &ch_cur, &ch_max, NULL) && ch_max > 0.f) {
-            swfm_setn(o, "charge", 100.0);
-            swfm_setn(o, "usedCharge", (double)(ch_cur / ch_max) * 100.0);
+        f32 ch_cur = 0.f, ch_max = 0.f, ch_use = 0.f;
+        if (it.kind == OSK_ITEM_WEAPON && osk_inv_weapon_charge(it.form, &ch_cur, &ch_max, &ch_use) && ch_max > 0.f) {
+            /* what it has, and what the next hit leaves (0x86cfe0) */
+            swfm_setn(o, "charge", 100.0 * ch_cur / ch_max);
+            swfm_setn(o, "usedCharge", 100.0 * fmaxf(0.f, ch_cur - ch_use) / ch_max);
         } else if (fx[0]) {
             swfm_setn(o, "usedCharge", 100), swfm_setn(o, "charge", 100);
         }
@@ -125,7 +135,9 @@ SwfVal ui_swf_item_card(const OskItemInfo *info, s32 count, u16 flags) {
     } else if (it.kind == OSK_ITEM_ARMOR) {
         const f32 a = ceilf(shown_armor(&it));
         swfm_setn(o, "armor", a);
-        swfm_sets(o, "skillText", it.armor_type == 0 ? "Light Armor" : it.armor_type == 1 ? "Heavy Armor" : "");
+        char skill[64] = "";
+        if (it.armor_type <= 1) swfm_skill_name((it.armor_type ? OSK_AV_HEAVY_ARMOR : OSK_AV_LIGHT_ARMOR) - OSK_AV_FIRST_SKILL, skill, sizeof skill);
+        swfm_sets(o, "skillText", skill);
         if (!(flags & OSK_INVF_EQUIPPED)) swfm_setn(o, "armorChange", a - worn_armor(it.biped));
     } else if (it.kind == OSK_ITEM_POTION || it.kind == OSK_ITEM_FOOD) {
         int a = it.effect_count ? osk_item_effect_av(it.effects[0].mgef) : -1;
@@ -135,7 +147,7 @@ SwfVal ui_swf_item_card(const OskItemInfo *info, s32 count, u16 flags) {
         const u32 known = osk_ingr_known(it.form);
         swfm_setn(o, "numItemEffects", it.effect_count);
         for (u32 i = 0; i < 4; i++) {
-            char name[64] = "";
+            char name[OSK_NAME_LEN] = "";
             if (known >> i & 1 && i < it.effect_count) ui_mgef_name(it.effects[i].mgef, name, sizeof name);
             swfm_sets(o, k[i], name);
         }
@@ -235,7 +247,8 @@ static f32 pick_chance(const OskItemInfo *it, s32 count, u32 flags, int placing,
     OskPickpocketParams pp;
     memset(&pp, 0, sizeof pp);
     osk_crime_pickpocket_fill_perks(&pp, ui_has_perk_cb, NULL);
-    pp.player_skill = skill(OSK_AV_PICKPOCKET) * (1.f + (eb.fortify_pickpocket > 0.f ? eb.fortify_pickpocket : 0.f) * 0.01f);
+    const int by_name = !W.ctx || !W.ctx->perks; /* else what is worn, drunk or caught is among the perks' entries */
+    pp.player_skill = skill(OSK_AV_PICKPOCKET) * (!by_name ? 1.f : 1.f + (eb.fortify_pickpocket > 0.f ? eb.fortify_pickpocket : 0.f) * 0.01f);
     pp.target_skill = target_skill > 0 ? (f32)target_skill : 15.f;
     pp.item_value = (f32)(it->value > 0 ? it->value : 0) * (f32)count;
     pp.item_weight = (it->weight > 0.f ? it->weight : 0.f) * (f32)count;
@@ -246,7 +259,7 @@ static f32 pick_chance(const OskItemInfo *it, s32 count, u32 flags, int placing,
     pp.is_poison_plant = (u8)(placing && it->kind == OSK_ITEM_POISON);
     pp.target_sleeping = (u8)(sleeping != 0);
     pp.target_detected = (u8)(detected != 0);
-    pp.disease_penalty_pct = s_ui_bless_pp_penalty;
+    pp.disease_penalty_pct = by_name ? s_ui_bless_pp_penalty : 0.f;
     return osk_crime_pickpocket_chance_ex(&pp, NULL, W.ctx ? W.ctx->perks : NULL, V.pp_target_ref, it->form);
 }
 int osk_ui_pickpocket_chance(const OskItemInfo *item, s32 count, int target_skill, int target_sleeping, int player_detected) {
@@ -420,6 +433,11 @@ static void inv_open(void) {
     V.barter = 0;
     V.pickpocket = 0;
     open_lists(NULL);
+    /* "Charge" is on R2 there, which a Vita has not got: SELECT, for which the movie has no picture */
+    SwfVal art = swf_object(W.p), a[2] = {art, swf_num(3)};
+    swfm_sets(art, "PCArt", "None"), swfm_sets(art, "XBoxArt", "None"), swfm_sets(art, "PS3Art", "None");
+    swfm_call("Menu_mc.BottomBar_mc.SetButtonArt", 2, a);
+    swf_alias(W.p, "$Charge", "[Select] ");
     if (V.nsaved) {
         SwfVal s[16];
         for (int i = 0; i < V.nsaved; i++) s[i] = swf_num(V.saved[i]);
@@ -462,38 +480,45 @@ static int item_request(const char *n, SwfVal id, int argc, const SwfVal *argv) 
         return 0;
     return 1;
 }
-int osk_ui_recharge_weapon(u32 weapon_form) {
-    f32 cur = 0.f, mx = 0.f;
-    if (!osk_inv_weapon_charge(weapon_form, &cur, &mx, NULL) || mx <= 0.f) {
-        osk_ui_notice("This weapon has no enchantment to recharge.");
-        return 0;
-    }
-    if (cur >= mx - 0.01f) {
-        osk_ui_notice("This weapon is already fully charged.");
-        return 0;
-    }
-    /* Pick the smallest filled soul gem in the player's inventory. */
+/* "Charge": the filled soul gems as a list on the weapon's card, each with how much of its charge it would give back
+ * (TESV.exe 0x86adf0); the one chosen is used up (0x86ab00). */
+static struct { u32 weapon, n, gem[32]; } G_;
+static int gem_list(u32 weapon) {
     const OskInventory *inv = osk_inv_player();
-    u32 best_gem = 0;
-    u8 best_soul = 255;
-    for (u32 i = 0; i < inv->n; i++) {
-        if (inv->s[i].kind != OSK_ITEM_SOULGEM) continue;
-        const u8 slv = osk_inv_soulgem_soul_level(inv->s[i].form);
-        if (slv > 0 && slv < best_soul) {
-            best_soul = slv;
-            best_gem = inv->s[i].form;
-        }
+    f32 cur = 0.f, mx = 0.f;
+    if (!osk_inv_weapon_charge(weapon, &cur, &mx, NULL) || !(mx > 0.f) || cur >= mx - 0.01f) return 0;
+    SwfVal list = swf_array(W.p);
+    G_.weapon = weapon, G_.n = 0;
+    for (u32 i = 0; i < inv->n && G_.n < OSK_ARRAY_COUNT(G_.gem); i++) {
+        const u8 soul = inv->s[i].kind == OSK_ITEM_SOULGEM ? osk_inv_stack_soul(&inv->s[i]) : 0;
+        OskItemInfo it;
+        if (!soul) continue;
+        osk_inv_stack_info(&inv->s[i], &it);
+        SwfVal e = swf_object(W.p);
+        swfm_sets(e, "text", it.name);
+        swfm_setn(e, "count", inv->s[i].count);
+        swfm_setn(e, "chargeAdded", 100.0 * osk_inv_recharge_amount(weapon, soul) / mx);
+        char k[8];
+        snprintf(k, sizeof k, "%u", (unsigned)G_.n);
+        swf_set(W.p, list, k, e);
+        G_.gem[G_.n++] = inv->s[i].form;
     }
-    if (!best_gem) {
-        osk_ui_notice("You have no filled soul gems.");
+    if (!G_.n) {
+        const char *none = ui_text("sNoChargeItems", "You have no filled soul gems.");
+        osk_ui_notice(none);
         return 0;
     }
-    if (osk_inv_weapon_recharge(weapon_form, best_gem) == OSK_OK) {
-        ui_swf_sound("UIEnchantingItemCreate");
-        osk_ui_notice("Weapon recharged.");
-        return 1;
-    }
-    return 0;
+    SwfVal o = swf_object(W.p);
+    swfm_setn(o, "type", 14); /* InventoryDefines.ICT_LIST */
+    swf_set(W.p, o, "listItems", list);
+    swfm_setn(o, "currentCharge", 100.0 * cur / mx);
+    swfm_call("Menu_mc.UpdateItemCardInfo", 1, &o);
+    return 1;
+}
+static void gem_used(int i) {
+    if (i < 0 || (u32)i >= G_.n || osk_inv_weapon_recharge(G_.weapon, G_.gem[i]) != OSK_OK) return;
+    G_.n = 0;
+    ui_swf_sound("UIEnchantRecharge");
 }
 
 static struct {
@@ -504,8 +529,11 @@ static struct {
 } Q_;
 
 static s32 trade(int buy, u32 idx, s32 count, s32 each) {
-    const s32 n = ui_inv_trade(buy, idx, count, osk_s32_sat((s64)count * each)), worth = osk_s32_sat((s64)n * each);
-    if (n > 0 && worth > 0 && s_ui_trade_cb) s_ui_trade_cb(worth, buy != 0);
+    const OskInventory *from = buy ? ui_inv_container(NULL) : osk_inv_player();
+    OskItemInfo it = {0};
+    if (idx < from->n) osk_items_get(from->s[idx].form, &it); /* before it goes */
+    const s32 n = ui_inv_trade(buy, idx, count, osk_s32_sat((s64)count * each));
+    if (n > 0 && s_ui_trade_cb) s_ui_trade_cb(it.value, buy != 0); /* TESV.exe 0x843510: Speech learns from the worth of one, however many */
     return n;
 }
 static void swf_qty_cb(void *user, s32 amount) {
@@ -542,14 +570,16 @@ static void inv_request(const char *n, SwfVal id, int argc, const SwfVal *argv) 
             const OskInvStack *s = stack_of(sel);
             if (!argc && s && s->count >= osk_ui_quantity_threshold()) {
                 Q_.kind = 1; Q_.idx = V.row[sel].idx;
-                osk_ui_open_quantity("DROP HOW MANY?", 1, s->count, s->count, swf_qty_cb, NULL);
+                osk_ui_open_quantity(NULL, 1, s->count, s->count, swf_qty_cb, NULL);
             } else {
                 ui_inv_drop_stack(V.row[sel].idx, argc ? (s32)swf_tonum(W.p, argv[0]) : 1);
             }
         }
-    } else if (!strcmp(n, "ItemRecharge") || !strcmp(n, "RechargeWeapon") || !strcmp(n, "ShowSoulGemList")) {
+    } else if (!strcmp(n, "ShowSoulGemList")) {
         const OskInvStack *s = stack_of(sel);
-        if (s && s->kind == OSK_ITEM_WEAPON && osk_ui_recharge_weapon(s->form)) fill_list();
+        if (s && s->kind == OSK_ITEM_WEAPON) gem_list(s->form);
+    } else if (!strcmp(n, "ItemCardListCallback")) {
+        if (argc) gem_used((int)swf_tonum(W.p, argv[0]));
     } else if (!strcmp(n, "ShowTweenMenu")) {
         V.to_tween = 1;
     } else if (!strcmp(n, "CloseMenu")) {
@@ -577,12 +607,13 @@ static int inv_buttons(u32 pressed) {
     if (pressed & OSK_BTN_SQUARE) swf_delegate(W.p, "DropItem", 0, NULL);
     const OskInvStack *s = stack_of(selected());
     if (pressed & OSK_BTN_SELECT && s && s->kind == OSK_ITEM_WEAPON) {
-        if (osk_ui_recharge_weapon(s->form)) fill_list();
+        swf_delegate(W.p, "AttemptChargeItem", 0, NULL);
         return 1;
     }
     if (pressed & OSK_BTN_TRIANGLE && s) {
         if (s->kind == OSK_ITEM_KEY || s->kind == OSK_ITEM_MISC || s->kind == OSK_ITEM_GOLD) osk_ui_notice("You cannot favorite that item.");
         else osk_favorite_toggle(s->form), fill_list();
+        osk_ui_help_first(OSK_HELP_FAVORITES);
     }
     return 0;
 }
@@ -621,7 +652,7 @@ static int try_pickpocket_transfer(const OskInvStack *s, int from_cont, u32 idx,
         }
         return 1;
     }
-    osk_ui_notice("You were caught pickpocketing!");
+    osk_ui_notice("You've been caught pickpocketing.");
     if (s_ui_pickpocket_cb) s_ui_pickpocket_cb(V.pp_target_ref, 0, form, count, osk_s32_sat((s64)it.value * count));
     swfm_go(OSK_UI_NONE);
     return 0;
@@ -635,7 +666,7 @@ static void cont_request(const char *n, SwfVal id, int argc, const SwfVal *argv)
         if (s) {
             if (!argc && !V.pickpocket && s->count >= osk_ui_quantity_threshold()) {
                 Q_.kind = 2; Q_.cont = V.row[sel].cont; Q_.idx = V.row[sel].idx;
-                osk_ui_open_quantity(V.row[sel].cont ? "TAKE HOW MANY?" : "STORE HOW MANY?", 1, s->count, s->count, swf_qty_cb, NULL);
+                osk_ui_open_quantity(NULL, 1, s->count, s->count, swf_qty_cb, NULL);
             } else {
                 const s32 qty = argc ? (s32)swf_tonum(W.p, argv[0]) : 1;
                 if (V.pickpocket) try_pickpocket_transfer(s, V.row[sel].cont, V.row[sel].idx, qty);
@@ -661,7 +692,6 @@ static void cont_request(const char *n, SwfVal id, int argc, const SwfVal *argv)
             }
     } else if (!strcmp(n, "TakeAllItems")) {
         if (V.pickpocket) {
-            osk_ui_notice("Pickpocket items one at a time.");
             return;
         }
         ui_inv_take_all();
@@ -709,7 +739,7 @@ static void barter_check_refresh(const OskUiBarter *b) {
 }
 
 /* What this merchant asks for a thing of value 1, and gives for one. The Speech formula, its limits and the perks' own entries
- * are osk_merchant_prices; on top come the bonuses the game keeps in the SpeechcraftMod and SpeechcraftPowerMod values, which
+ * are osk_merchant_prices; without them there come on top the bonuses the game keeps in the SpeechcraftMod and SpeechcraftPowerMod values, which
  * PerkSkillBoosts and AlchemySkillBoosts turn into buy x (1 - v / 100) and sell x (1 + v / 100). */
 static void barter_prices(const OskUiBarter *b, f32 *buy, f32 *sell) {
     static OskRecGmstCache c[2];
@@ -724,7 +754,7 @@ static void barter_prices(const OskUiBarter *b, f32 *buy, f32 *sell) {
         if ((b->opposite_sex || (W.ctx && W.ctx->barter_opposite_sex && W.ctx->barter_opposite_sex())) && ui_has_perk_cb(NULL, OSK_PERK_ALLURE))
             *buy *= OSK_PERK_ALLURE_BUY_MULT, *sell *= OSK_PERK_ALLURE_SELL_MULT;
     }
-    const f32 boost = (eb.fortify_barter + s_ui_bless_barter_bonus) * 0.01f;
+    const f32 boost = perks ? 0.f : (eb.fortify_barter + s_ui_bless_barter_bonus) * 0.01f;
     *buy = fmaxf(*buy * (1.f - boost), fmaxf(osk_rec_gmst_f32_cached(&c[0], "fMinBuyMult", 1.05f), 1.f));
     *sell = fminf(*sell * (1.f + boost), fminf(osk_rec_gmst_f32_cached(&c[1], "fMaxSellMult", 1.f), 1.f));
 }
@@ -749,14 +779,14 @@ static void barter_request(const char *n, SwfVal id, int argc, const SwfVal *arg
         const OskInvStack *s = stack_of(sel);
         if (sel >= 0 && count <= 0 && s && s->count >= osk_ui_quantity_threshold()) {
             Q_.kind = 3; Q_.cont = V.row[sel].cont; Q_.idx = V.row[sel].idx; Q_.each = each;
-            osk_ui_open_quantity(V.row[sel].cont ? "BUY HOW MANY?" : "SELL HOW MANY?", 1, s->count, 1, swf_qty_cb, NULL);
+            osk_ui_open_quantity(NULL, 1, s->count, 1, swf_qty_cb, NULL);
         } else if (sel >= 0 && trade(V.row[sel].cont, V.row[sel].idx, count > 0 ? count : 1, each) > 0) {
             fill_list();
         }
     } else if (!strcmp(n, "GetRawDealWarningString") && argc) {
         char t[96];
         const char *shop;
-        snprintf(t, sizeof t, "Transaction value: %d gold.\nVendor only has %d gold.", (int)swf_tonum(W.p, argv[0]), (int)ui_swf_shop(&shop));
+        snprintf(t, sizeof t, ui_say("Transaction value: %d gold.\nVendor only has %d gold."), (int)swf_tonum(W.p, argv[0]), (int)ui_swf_shop(&shop));
         SwfVal s = swfm_str(t);
         swf_respond(W.p, id, 1, &s);
     } else if (!strcmp(n, "CloseMenu")) {
@@ -792,7 +822,7 @@ static void gift_request(const char *n, SwfVal id, int argc, const SwfVal *argv)
             const s32 count = argc ? (s32)swf_tonum(W.p, argv[0]) : 0;
             if (count <= 0 && s->count >= osk_ui_quantity_threshold()) {
                 Q_.kind = 4; Q_.idx = V.row[sel].idx;
-                osk_ui_open_quantity("GIFT HOW MANY?", 1, s->count, 1, swf_qty_cb, NULL);
+                osk_ui_open_quantity(NULL, 1, s->count, 1, swf_qty_cb, NULL);
             } else if (ui_inv_give_gift(V.row[sel].idx, count > 0 ? count : 1) > 0) {
                 fill_list();
             }

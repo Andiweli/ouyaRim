@@ -1,0 +1,86 @@
+/* inc_shine_vert.cg - what a metal mirrors (OSK_MAT_ENV_MAP; gfx_submit.c draw_shine): the piece's own triangles once more,
+ * after the solid passes. Not a program. Pairs with shine*_f.
+ * Skyrim's environment map technique (1): colour += cube(reflect(-V, N)) * mask * env scale * diffuse light. The light is per
+ * vertex here (the normal map bends the picture, not the light on it).
+ * The mirrored direction of a bent normal n = T x + B y + N z is taken as R + X x + Y y, its first two terms about N: a third
+ * of the work of the whole of it per pixel, and the pictures mirrored are soft.
+ * uTint.x: how solid the piece is while it fades in or out (w = 1; with distance too), else all of it.
+ * Options (most of what it costs is its vertices, so each draw takes the least that lights it):
+ *   OSK_NO_SHADOW    the sun without its shadow (indoors, at night, far away)
+ *   OSK_SHINE_LAMPS  0, 2 or 4: how many of the draw's lamps reach it
+ *   OSK_PL_OMNI      none of them is a beam */
+#include "inc_common.cg"
+#ifndef OSK_SHINE_LAMPS
+#define OSK_SHINE_LAMPS 4
+#endif
+
+void main(float4 aPos, float3 aNormal, float2 aUV, half4 aColor, float4 aTangent,
+#ifdef OSK_SKIN
+          float4 aBones, float4 aWeights,
+#else
+          uniform float4 uModel[3],
+#endif
+#ifdef OSK_SUNV
+          half4 aSun,
+#endif
+          uniform float4 uTint,
+#ifndef OSK_NO_SHADOW
+          uniform sampler2D uShadowMap : TEXUNIT1,
+#endif
+          out float4 oPos : POSITION,
+          out float2 vUV : TEXCOORD0,
+          out half4 vLight : TEXCOORD1,
+          out half3 vR : TEXCOORD2,
+          out half3 vX : TEXCOORD3,
+          out half3 vY : TEXCOORD4)
+{
+    float4 p = aPos * uMat[OSK_M_POS_SCALE] + uMat[OSK_M_POS_BIAS];
+#ifdef OSK_SKIN
+    float4 r0, r1, r2;
+    osk_skin_rows(aBones, aWeights, r0, r1, r2);
+    float3 wp = float3(dot(r0, p), dot(r1, p), dot(r2, p));
+    float3 wn = float3(dot(r0.xyz, aNormal), dot(r1.xyz, aNormal), dot(r2.xyz, aNormal));
+    float3 wt = float3(dot(r0.xyz, aTangent.xyz), dot(r1.xyz, aTangent.xyz), dot(r2.xyz, aTangent.xyz));
+#else
+    float3 wp = float3(dot(uModel[0], p), dot(uModel[1], p), dot(uModel[2], p));
+    float3 wn = osk_world_dir(aNormal, uModel);
+    float3 wt = osk_world_dir(aTangent.xyz, uModel);
+#endif
+    float4 cpos = osk_clip(wp);
+    oPos = osk_clip(wp * 0.998); /* a little nearer, on the same pixel: the piece's own program rounds otherwise */
+    vUV = aUV * uMat[OSK_M_UV].xy + uMat[OSK_M_UV].zw;
+#ifndef OSK_NO_SHADOW
+    float2 sh_m;
+    float3 sh = osk_shadow_vert_fetch(cpos, uShadowMap, sh_m);
+#endif
+    float inv = rsqrt(dot(wn, wn));
+    float3 n = wn * inv, t = wt * inv;
+    float ndl = saturate(dot(n, uFrame[OSK_F_SUN_DIR].xyz));
+#ifdef OSK_SUNV
+    ndl *= dot((float4)aSun, uFrame[OSK_F_SUNVERT]);
+#endif
+#ifndef OSK_NO_SHADOW
+    ndl *= osk_shadow_vert_finish(sh, sh_m, 0.0035);
+#endif
+    float3 light = osk_ambient(n) + uMat[OSK_M_EMIT].rgb + uFrame[OSK_F_SUN_COLOR].rgb * ndl;
+#if OSK_SHINE_LAMPS >= 2
+    /* slots 0 and 1: what the piece's own program lights per pixel and per vertex together */
+    float4 c0 = uFrame[OSK_F_POINT_LIGHT + 1], c1 = uFrame[OSK_F_POINT_LIGHT + 3];
+#ifdef OSK_F_POINT_LIGHT_V
+    c0.rgb += uFrame[OSK_F_POINT_LIGHT_V + 0].rgb;
+    c1.rgb += uFrame[OSK_F_POINT_LIGHT_V + 1].rgb;
+#endif
+    light += osk_point_light_2(wp, n, uFrame[OSK_F_POINT_LIGHT + 0], c0, OSK_LAMP_AXIS(0), uFrame[OSK_F_POINT_LIGHT + 2], c1, OSK_LAMP_AXIS(1));
+#endif
+#if OSK_SHINE_LAMPS >= 4
+    light += osk_point_light_2(wp, n, uFrame[OSK_F_POINT_LIGHT + 4], uFrame[OSK_F_POINT_LIGHT + 5], OSK_LAMP_AXIS(2),
+                               uFrame[OSK_F_POINT_LIGHT + 6], uFrame[OSK_F_POINT_LIGHT + 7], OSK_LAMP_AXIS(3));
+#endif
+    float k = lerp(1.0, uTint.x, uTint.w) * uMat[OSK_M_EXTRA0].x;
+    vLight = half4((half3)(light * aColor.rgb) * (half)(k * osk_fog(cpos).a), aColor.a * (half)uMat[OSK_M_EMIT].a);
+    float3 v = wp * rsqrt(max(dot(wp, wp), 1e-6)), b = cross(n, t) * (aTangent.w < 0.0 ? -1.0 : 1.0);
+    float nv = -2.0 * dot(n, v);
+    vR = (half3)(v + n * nv);
+    vX = (half3)(t * nv - n * (2.0 * dot(t, v)));
+    vY = (half3)(b * nv - n * (2.0 * dot(b, v)));
+}

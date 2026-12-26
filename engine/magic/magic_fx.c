@@ -1,5 +1,6 @@
 /* engine/magic visuals: see magic_fx.h (Agent M1). */
 #include "magic/magic_fx.h"
+#include "magic/magic_bolt.h"
 
 #include "core/frame.h"
 #include "core/log.h"
@@ -31,6 +32,9 @@ typedef struct BeamSeg {
     u8 kind, dim, pad[2]; /* kind: 0 shock core (white-lavender), 1 shock outer (violet), 2 heal golden ray */
 } BeamSeg;
 
+#define MAX_BOLTS 24
+typedef struct Bolt { u64 art; f32 m[12], len, age, fade; u32 seed; } Bolt;
+
 static struct {
     int ok;
     const OskGpuApi *gpu;
@@ -43,6 +47,8 @@ static struct {
     u32 cand_n;
     BeamSeg beams[MAX_BEAMS];
     u32 beam_n;
+    Bolt bolt[MAX_BOLTS];
+    u32 bolt_n;
     u32 rng;
     f32 t;
     OskMagicFxStats st;
@@ -243,6 +249,7 @@ OskResult osk_magic_fx_init(const OskGpuApi *gpu, const OskMagicFxConfig *cfg) {
     if (cfg) X.cfg = *cfg;
     else osk_magic_fx_default_config(&X.cfg);
     X.gpu = gpu;
+    osk_bolt_init(gpu);
     X.rng = 0x4D31u;
     if (gpu && gpu->mesh_alloc && gpu->mesh_create) {
         for (int f = 1; f < OSK_MAGIC_FX_COUNT; f++)
@@ -266,6 +273,7 @@ OskResult osk_magic_fx_init(const OskGpuApi *gpu, const OskMagicFxConfig *cfg) {
 }
 
 void osk_magic_fx_shutdown(void) {
+    osk_bolt_shutdown();
     if (X.gpu && X.gpu->mesh_destroy) {
         for (int f = 0; f < OSK_MAGIC_FX_COUNT; f++)
             for (int d = 0; d < 2; d++)
@@ -317,48 +325,23 @@ static void basis_from_dir(const f32 dir[3], f32 u[3], f32 v[3]) {
     v[2] = dir[0] * u[1] - dir[1] * u[0];
 }
 
-/* Skyrim BSProceduralLightningController-style jagged branching electric arc from origin along dir for len units. */
-static void emit_lightning_bolt(const f32 origin[3], const f32 dir[3], f32 len, int strands, f32 jitter_scale,
-                                f32 core_w, f32 glow_w, u32 salt, u8 dim) {
-    if (len < 1.f || strands <= 0) return;
+/* A bolt of the model a beam's projectile has (magic_bolt.h), drawn in osk_magic_fx_build_draws. */
+static void bolt(u64 art, const f32 origin[3], const f32 dir[3], f32 len, f32 age, f32 fade, u32 seed) {
+    if (X.bolt_n >= MAX_BOLTS || len < 1.f || !osk_bolt_has(art)) return;
+    Bolt *b = &X.bolt[X.bolt_n++];
     f32 u[3], v[3];
     basis_from_dir(dir, u, v);
-    const u32 tick = (u32)(X.t * 24.f); /* crackles ~24 Hz like Skyrim's mutation rate */
-    const int segs = len > 120.f ? 9 : 5;
-    for (int st = 0; st < strands; st++) {
-        f32 prev[3] = {origin[0], origin[1], origin[2]};
-        const u32 sseed = tick * 2654435761u + (u32)st * 1597334677u + salt * 3812015801u;
-        for (int i = 1; i <= segs; i++) {
-            const f32 frac = (f32)i / (f32)segs;
-            /* zero offset at start and smaller at end so bolt anchors cleanly at palm and target */
-            const f32 env = sinf(frac * 3.14159265f) * (st == 0 ? 1.f : 1.35f);
-            const f32 amp = jitter_scale * env;
-            const f32 ju = hash_snorm(sseed + (u32)i * 73u) * amp;
-            const f32 jv = hash_snorm(sseed + (u32)i * 197u + 17u) * amp;
-            f32 cur[3];
-            for (int k = 0; k < 3; k++)
-                cur[k] = origin[k] + dir[k] * (len * frac) + u[k] * ju + v[k] * jv;
-            const f32 w_core = core_w * (st == 0 ? 1.f : 0.7f);
-            const f32 w_glow = glow_w * (st == 0 ? 1.f : 0.8f);
-            push_beam(prev, cur, w_glow, 1, dim);
-            push_beam(prev, cur, w_core, 0, dim);
-            /* side fork branch on middle segments of primary strands */
-            if (st < 2 && i >= 2 && i <= segs - 2 && ((sseed + (u32)i * 31u) & 3u) == 0u) {
-                f32 fu = hash_snorm(sseed + (u32)i * 313u) * amp * 1.4f;
-                f32 fv = hash_snorm(sseed + (u32)i * 419u) * amp * 1.4f;
-                f32 mid[3], tip[3];
-                const f32 flen = len * 0.14f;
-                for (int k = 0; k < 3; k++) {
-                    mid[k] = cur[k] + dir[k] * (flen * 0.5f) + u[k] * (fu * 0.6f) + v[k] * (fv * 0.6f);
-                    tip[k] = cur[k] + dir[k] * flen + u[k] * fu + v[k] * fv;
-                }
-                push_beam(cur, mid, w_glow * 0.6f, 1, 1);
-                push_beam(cur, mid, w_core * 0.55f, 0, dim);
-                push_beam(mid, tip, w_core * 0.35f, 0, 1);
-            }
-            memcpy(prev, cur, sizeof prev);
-        }
+    for (int k = 0; k < 3; k++) b->m[k * 4] = u[k], b->m[k * 4 + 1] = dir[k], b->m[k * 4 + 2] = -v[k], b->m[k * 4 + 3] = origin[k];
+    b->art = art, b->len = len, b->age = age, b->fade = fade, b->seed = seed;
+}
+static u32 seed_of(const f32 p[3], const f32 d[3], u32 salt) { /* stays the same as long as the bolt does */
+    u32 h = salt * 2654435761u;
+    for (int k = 0; k < 3; k++) {
+        u32 a, b;
+        memcpy(&a, &p[k], 4), memcpy(&b, &d[k], 4);
+        h = (h ^ a) * 16777619u, h = (h ^ b) * 16777619u;
     }
+    return h;
 }
 
 /* Razor-thin 8-segment jagged electric fingertip crackles dancing around a Shock hand (matches Skyrim LE). */
@@ -421,7 +404,8 @@ void osk_magic_fx_update(const OskMagic *m, f32 dt) {
     if (!X.ok) return;
     X.t += dt;
     X.cand_n = 0;
-    X.beam_n = 0;
+    X.beam_n = X.bolt_n = 0;
+    osk_bolt_frame();
     /* pooled particles */
     u32 live = 0;
     for (u32 i = 0; i < MAX_PARTICLES; i++) {
@@ -436,20 +420,12 @@ void osk_magic_fx_update(const OskMagic *m, f32 dt) {
     }
     X.st.particles = live;
     if (!m) return;
-    /* Fire-and-forget beam release flashes (Lightning Bolt / Chain Lightning) */
-    for (int h = 0; h < OSK_MAGIC_HANDS; h++) {
-        const OskMagicCaster *c = &m->hand[h];
-        if (c->beam_flash_t > 0.f && c->beam_flash_len > 1.f) {
-            const f32 k = c->beam_flash_t / 0.22f;
-            const int dual = c->beam_flash_dual != 0;
-            emit_lightning_bolt(c->beam_flash_origin, c->beam_flash_dir, c->beam_flash_len, dual ? 4 : 3,
-                                dual ? 20.f : 15.f, (dual ? 1.0f : 0.70f) * (0.5f + 0.5f * k),
-                                (dual ? 3.2f : 2.3f) * (0.5f + 0.5f * k), (u32)(h + 17), (u8)(k < 0.4f));
-            cand(c->beam_flash_origin, (dual ? 6.f : 4.5f) * k, OSK_MAGIC_FX_SHOCK, 0, 0);
-        }
+    for (int h = 0; h < OSK_MAGIC_HANDS; h++) { /* a held beam (Sparks), a bolt just let go (Lightning Bolt) */
+        OskMagicBeam b;
+        if (osk_magic_beam(m, h, &b)) bolt(b.art, b.origin, b.dir, b.len, b.age, b.fade, b.held ? (u32)h + 7u : seed_of(b.origin, b.dir, (u32)h + 17u));
     }
     /* Dual-cast combined energy core & converged beam (Flames/Sparks/Frostbite/Firebolt/Ice Spike/etc.) */
-    if (m->dual_cast && m->hand[0].spell) {
+    if (osk_magic_converged(m)) {
         const OskMagicSpell *s = m->hand[0].spell;
         const u8 st = m->hand[0].state;
         const u8 fx = s->fx ? s->fx : OSK_MAGIC_FX_GENERIC;
@@ -462,12 +438,9 @@ void osk_magic_fx_update(const OskMagic *m, f32 dt) {
                 cand(m->dual_origin, (4.5f + 5.5f * ch) * pulse, fx, 0, 0);
                 cand(m->dual_origin, (8.5f + 7.0f * ch) * pulse, fx, 1, 1);
             }
-            if (fx == OSK_MAGIC_FX_SHOCK) emit_shock_hand_arcs(m->dual_origin, 8.f + 6.f * ch, 4, 99u);
+            if (!art && fx == OSK_MAGIC_FX_SHOCK) emit_shock_hand_arcs(m->dual_origin, 8.f + 6.f * ch, 4, 99u);
         } else if (st == OSK_MAGIC_ST_CASTING && (s->proj.type & OSK_PROJ_BEAM)) {
-            f32 len = m->hand[0].stream_len > 1.f ? m->hand[0].stream_len : (s->proj.range > 0.f ? s->proj.range : 900.f);
-            emit_lightning_bolt(m->dual_origin, m->dual_dir, len, 4, 18.f, 0.70f, 2.4f, 55u, 0);
-            emit_shock_hand_arcs(m->dual_origin, 9.f, 4, 77u);
-            if (!art) cand(m->dual_origin, 3.8f * pulse, OSK_MAGIC_FX_SHOCK, 1, 0);
+            if (!art) emit_shock_hand_arcs(m->dual_origin, 9.f, 4, 77u), cand(m->dual_origin, 3.8f * pulse, OSK_MAGIC_FX_SHOCK, 1, 0);
         }
     }
     /* hands */
@@ -478,18 +451,15 @@ void osk_magic_fx_update(const OskMagic *m, f32 dt) {
         const u8 fx = s->fx;
         const int art = (s->art & OSK_MAGIC_ART_ON) != 0;
         const f32 pulse = 1.f + 0.15f * sinf(X.t * 13.f + (f32)h);
-        /* Crackling finger arcs on Shock spells (Sparks / Lightning Bolt) even when ShockHandEffects.nif is active */
-        if (fx == OSK_MAGIC_FX_SHOCK && (m->ready || c->state != OSK_MAGIC_ST_IDLE)) {
+        /* what stands in for the game's own hand model when there is none */
+        if (!art && fx == OSK_MAGIC_FX_SHOCK && (m->ready || c->state != OSK_MAGIC_ST_IDLE)) {
             const int active = c->state == OSK_MAGIC_ST_CHARGING || c->state == OSK_MAGIC_ST_READY || c->state == OSK_MAGIC_ST_CASTING;
-            if (!(m->dual_cast && active)) {
+            if (!(osk_magic_converged(m) && active)) {
                 emit_shock_hand_arcs(c->origin, active ? 10.f : 6.f, active ? 3 : 2, (u32)(h * 13 + 3));
             }
         }
-        /* Healing: Skyrim's HealFXHand01 + HealConTargetFX01 (with BSStripParticleSystem ribbons) provide the real
-         * textured golden glow, lightRays, and ascending wisps; add only delicate rising sparkles when NIF art is
-         * mounted (no rigid spinning spoke wheel!), and soft tapered golden rays only as a no-art fallback. */
-        if (fx == OSK_MAGIC_FX_HEAL && c->state == OSK_MAGIC_ST_CASTING) {
-            if (!art) emit_heal_rays(c->origin, c->dir, 18.f, 6, (u32)(h + 1));
+        if (!art && fx == OSK_MAGIC_FX_HEAL && c->state == OSK_MAGIC_ST_CASTING) {
+            emit_heal_rays(c->origin, c->dir, 18.f, 6, (u32)(h + 1));
             if (frand() < dt * 14.f) {
                 const f32 ang = frand() * 6.2831853f;
                 const f32 rad = 4.f + 12.f * frand();
@@ -509,13 +479,8 @@ void osk_magic_fx_update(const OskMagic *m, f32 dt) {
             cand(c->origin, (3.2f + 3.8f * ch) * pulse, fx, 0, 0);
             cand(c->origin, (5.5f + 5.5f * ch) * pulse, fx, 1, 1);
         }
-        /* Continuous beam spell (Sparks): procedural branching jagged lightning bolt(s) */
-        if (c->state == OSK_MAGIC_ST_CASTING && (s->proj.type & OSK_PROJ_BEAM)) {
-            if (!c->dual) { /* dual beam was already emitted once from dual_origin above */
-                f32 len = c->stream_len > 1.f ? c->stream_len : (s->proj.range > 0.f ? s->proj.range : 900.f);
-                emit_lightning_bolt(c->origin, c->dir, len, 3, 14.f, 0.48f, 1.7f, (u32)(h * 29 + 7), 0);
-                cand(c->origin, 3.0f * pulse, OSK_MAGIC_FX_SHOCK, 1, 0);
-            }
+        if (c->state == OSK_MAGIC_ST_CASTING && (s->proj.type & OSK_PROJ_BEAM)) { /* its bolt is drawn above */
+            if (!c->dual && !art) cand(c->origin, 3.0f * pulse, OSK_MAGIC_FX_SHOCK, 1, 0);
             continue;
         }
         if (art) continue; /* the app draws the game's own NIF models for idle/stream/missile */
@@ -538,6 +503,16 @@ void osk_magic_fx_update(const OskMagic *m, f32 dt) {
             }
         }
     }
+    /* what NPCs cast: the beam of a held spell, a bolt just let go (the rest is the app's models) */
+    for (u32 i = 0; i < OSK_MAGIC_MAX_NPC; i++) {
+        const OskMagicNpcCast *c = &m->npc[i];
+        if (!c->live || !c->spell || c->spell->delivery == OSK_DELIVERY_SELF || !(c->spell->proj.type & OSK_PROJ_BEAM)) continue;
+        bolt(c->spell->art_proj, c->origin, c->dir, c->stream_len > 1.f ? c->stream_len : c->spell->proj.range, X.t, 1.f, i * 31u + 101u);
+    }
+    for (u32 i = 0; i < OSK_MAGIC_NPC_FLASH; i++)
+        if (m->npc_flash[i].t > 0.f)
+            bolt(m->npc_flash[i].art, m->npc_flash[i].origin, m->npc_flash[i].dir, m->npc_flash[i].len, m->npc_flash[i].s - m->npc_flash[i].t,
+                 m->npc_flash[i].t / m->npc_flash[i].s, seed_of(m->npc_flash[i].origin, m->npc_flash[i].dir, i));
     /* projectiles and shout waves */
     for (u32 i = 0; i < OSK_MAGIC_MAX_PROJ; i++) {
         const OskMagicProjectile *p = &m->proj[i];
@@ -687,7 +662,8 @@ u32 osk_magic_fx_build_draws(const OskFrameView *v, OskDrawList *out) {
             X.st.est_px += area;
         }
     }
-    /* Procedural camera-aligned ribbon segments (jagged lightning arcs & golden heal rays) */
+    for (u32 i = 0; i < X.bolt_n; i++) X.st.draws += osk_bolt_draw(X.bolt[i].art, X.bolt[i].m, X.bolt[i].len, X.bolt[i].age, X.bolt[i].fade, X.bolt[i].seed, v, out);
+    /* Camera-aligned ribbon segments (the arcs in a shock hand, golden heal rays) */
     for (u32 i = 0; i < X.beam_n && out->count < out->capacity; i++) {
         const BeamSeg *b = &X.beams[i];
         OskGpuMesh g = b->kind < 3 ? X.bolt_mesh[b->kind][b->dim & 1] : 0;

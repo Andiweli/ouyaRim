@@ -198,11 +198,28 @@ action has the whole rig, or the arms and the eyes would part.
 
 **Drawing** (`player_combat.c`): the attack button held draws the string in fBowDrawTime (1.67 s), let go looses, not
 before fArrowBowMinTime (0.8 s). Damage = (bow + arrow) x how far it was drawn (at least fArrowMinPower, 0.35); speed =
-3,600 x the same, at least 0.7 (fArrowMinBowVelocity). Putting the weapon away lets the string down. No arrows chosen:
-the best there are. These settings were read from the game's own table.
+3,600 x the same, at least 0.7 (fArrowMinBowVelocity). No arrows chosen:
+the best there are (sNoArrows when there are none). SQUARE lets the string down and keeps the arrow. These settings were
+read from the game's own table.
 
-**Arrows** (`engine/app/arrows.[ch]`): flown one by one, swept against bodies and the world, left in walls for 40 s; they
-stay where they were shot (they do not follow through doors). The player's go for whoever the crosshair is within
+**The bow bends** (`engine/game/bow_rig.[ch]`): `bows.osk` holds every bow skinned to its own little skeleton, and that
+skeleton's clips; draw, hold and release run beside the archer's own. It is held in the left hand, the arrow hangs on the
+right one from arrowAttach to arrowRelease. The quiver has "Arrow:0", "Arrow1".. as shapes of their own (`osk-mesh --quivers`,
+in `arrows.osk`): arrow k is drawn while more than k are left, without the one on the string (TESV.exe 0x6e3330).
+
+Bound weapons are seen by data other weapons do not have. The bound bow's surfaces rest at alpha 0 and only its "mLoop" sequence
+shows them, so `osk-skin --bows` writes material animation tracks. The models of the bound sword and battleaxe are one triangle:
+what one sees is the art object of their enchantment (MGEF enchant art, `osk_magic_ench_art`), drawn on the weapon in the hand
+without its billboards, the flashes of a blow.
+
+**Eagle Eye**: the block button while the string is held. The view narrows by 30 degrees (the clip Bow_Zoom moves the
+"Camera Control" bone), eased, for ten stamina a second (fBowZoomStaminaDrainMult through the perks), and ends when stamina is
+used up. Steady Hand slows time meanwhile. **Bash**: the block button with the string at rest.
+
+**Arrows** (`engine/app/arrows.[ch]`): flown one by one from the archer's own body (what stands nearer than the arrow's
+point is hit too), swept against bodies and the world. Those that stand in walls and the ground stay until 32 others were shot
+or the place changes, and can be taken back with CROSS; of those in bodies a third can be looted (iArrowInventoryChance).
+They stay where they were shot (they do not follow through doors). The player's go for whoever the crosshair is within
 fAutoAimMaxDegrees of (1 or 2 degrees, 1,800 units), else behind the crosshair and a little up (f1PArrowTiltUpAngle). Other
 archers' arrows are real too: up to 4 degrees off (fBowNPCSpreadAngle), and hurt only whom they were meant for.
 
@@ -210,7 +227,10 @@ archers' arrows are real too: up to 4 degrees off (fBowNPCSpreadAngle), and hurt
 
 Test aid: `autocombat.txt` = `X Y heading view weapon`; view 2 stands and strikes (or shoots), weapon is a WEAP form.
 
-Not yet: bending of the bow, bashing, zoom, taking arrows back out of walls and bodies.
+**The other hand**: with a staff, spell or nothing in the right hand, a blade in the left one strikes with the left arm
+(DW1HM1HM_AttackRight, the left hand's swing). A blade (or fist) in the right hand swings left and right in turn whatever
+the left one holds: a spell, a staff, a shield, a torch. Only when the blow begins while the left hand is casting
+(`bWantCastLeft` in 1hm_behavior) is it MLh_1HM_AttackForward, straight down.
 
 ## Sounds of fights and feet
 

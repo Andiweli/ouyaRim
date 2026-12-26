@@ -44,7 +44,8 @@ static const char k_fs_head[] =
     "vec3 grd(vec3 c){return c+uV.rgb*dot(c,vec3(0.2125,0.7154,0.0721));}\n";
 
 static const char k_lit_vs[] =
-    "varying vec2 vUv;varying vec4 vL;varying vec3 vFg;\n"
+    "#ifdef FALLOFF\nvarying vec4 vU4;varying vec4 vL;varying vec4 vF4;\n#define vUv vU4.xy\n#define vFg vF4.rgb\n" /* PF_SNOWPX: no varying more than without, each one slows the many vertices of the mountains */
+    "#else\nvarying vec2 vUv;varying vec4 vL;varying vec3 vFg;\n#endif\n"
     "#ifdef AT\nvarying float vRef;\n#endif\n"
     "#ifdef TINT\nvarying vec3 vTi;uniform vec4 uTint;\n#endif\n"
     "#ifdef SKIN\n#ifndef NB\n#define NB 192\n#endif\nuniform vec4 uB[NB];\n#endif\n"
@@ -75,7 +76,10 @@ static const char k_lit_vs[] =
     "float nl=dot(n,uD[4].xyz);float s=clamp(nl,0.0,1.0);vec3 am=ambv(n);\n"
     "#if defined(BATCH)&&defined(FOLD)\n#define FA fg.a\nfloat fd=length(gl_Position.xyz);vec4 fg=((uD[15]*fd+uD[13])*fd+uD[12])*fd+uD[10];\n" /* a cubic for the batch's distances */
     "#elif defined(LINFOG)\n#define FA fg.a\nvec4 fg=uD[10]+uD[15]*length(gl_Position.xyz);\n#elif defined(FOLD)\n#define FA 1.0\n#define fg uD[10]\n#else\n#define FA fg.a\nvec4 fg=FOG(c);\n#endif\n"
-    "#ifdef LODSNOW\n"
+    "#ifdef FALLOFF\n"
+    "vec3 sl=am+SUNC*(s*0.7+0.17);s*=0.83-0.7*aCol.a;vec2 up=vec2(-sqrt(max(1.0-n.z*n.z,0.0)),n.z)*4.0;"
+    "vU4.zw=up*2.0;vF4.a=(aCol.a*2.5-1.489+mPA.y)*4.0+0.5-up.x-up.y;\n"
+    "#elif defined(LODSNOW)\n"
     "float sw=clamp(n.z*1.1+aCol.a*2.9-1.26,0.0,0.88);vec3 sl=am+SUNC*(s*0.7+0.17);s*=0.83-0.38*sw;\n"
     "#endif\n"
     "vec3 sun=SUNC*s;\n"
@@ -96,7 +100,7 @@ static const char k_lit_vs[] =
     "#ifdef SNOW\n"
     "float sw=clamp((dot(n,uSn.xyz)*aCol.a+uSn.w)*0.3+0.25,0.0,0.88);vFg+=li*vec3(0.445,0.483,0.525)*kk*sw;kk*=1.0-sw;\n"
     "#endif\n"
-    "#ifdef LODSNOW\nvFg+=sl*mSP.rgb*kk*sw;kk*=1.0-sw;\n#endif\n"
+    "#ifdef FALLOFF\nal=dot(sl*kk,vec3(0.3333));\n#elif defined(LODSNOW)\nvFg+=sl*mSP.rgb*kk*sw;kk*=1.0-sw;\n#endif\n"
     "#ifdef AT\nvRef=mPA.x;\n#endif\n#ifdef TINT\nvTi=2.0*uTint.rgb;\n#endif\n"
     "vL=vec4(li*kk,al);}\n";
 static const char k_cut_fs[] =
@@ -104,20 +108,23 @@ static const char k_cut_fs[] =
     "void cut(){vec2 q=clamp(floor(vCell),0.0,3.0);float r=q.y<1.0?vRows.x:q.y<2.0?vRows.y:q.y<3.0?vRows.z:vRows.w;"
     "float k=q.x<1.0?1.0:q.x<2.0?0.5:q.x<3.0?0.25:0.125;if(fract(floor(r*k+0.01)*0.5)>0.25)discard;}\n#endif\n";
 static const char k_lit_fs[] =
-    "varying vec2 vUv;varying vec4 vL;varying vec3 vFg;uniform sampler2D uT0;\n"
+    "varying vec4 vL;uniform sampler2D uT0;\n"
+    "#ifdef FALLOFF\nvarying vec4 vU4;varying vec4 vF4;uniform sampler2D uT1;uniform vec4 uX;\n#define vUv vU4.xy\n#define vFg vF4.rgb\n#else\nvarying vec2 vUv;varying vec3 vFg;\n#endif\n"
     "#ifdef GLOW\nvarying vec3 vG;uniform sampler2D uT1;\n#endif\n"
     "#ifdef FACE\nuniform sampler2D uT1;\n#endif\n"
     "#ifdef DETAIL\nuniform sampler2D uT2;\n#endif\n"
     "#ifdef TINT\nvarying vec3 vTi;\n#endif\n"
     "#ifdef AT\nvarying float vRef;\n#endif\n"
+    "#ifdef HOLES\nuniform sampler2D uT3;uniform vec4 uX;\n#endif\n"
     "void main(){\n"
     "#ifdef CUT\ncut();\n#endif\n"
     "vec4 t=texture2D(uT0,vUv);float a=t.a*vL.a;\n"
     "#ifdef AT\nif(a<=vRef)discard;\n#endif\n"
+    "#ifdef HOLES\nif(texture2D(uT3,vUv).a>uX.x)discard;\n#endif\n"
     "#ifdef TINT\nt.rgb*=t.rgb+vTi*(1.0-t.rgb);\n#endif\n"
     "#ifdef FACE\nt.rgb*=t.rgb+2.0*texture2D(uT1,vUv).rgb*(1.0-t.rgb);\n#endif\n"
     "#ifdef DETAIL\nt.rgb*=3.984375*(texture2D(uT2,vUv).rgb+vec3(0.0039,0.0,0.0039));\n#endif\n"
-    "vec3 c=t.rgb*vL.rgb+vFg;\n"
+    "#ifdef FALLOFF\nvec3 c=mix(t.rgb*vL.rgb,uX.rgb*vL.a,clamp(dot(texture2D(uT1,vUv).gb,vU4.zw)+vF4.a,0.0,1.0))+vFg;\n#else\nvec3 c=t.rgb*vL.rgb+vFg;\n#endif\n"
     "#ifdef GLOW\nc+=t.rgb*texture2D(uT1,vUv).rgb*vG;\n#endif\n"
     "gl_FragColor=vec4(grd(c),a);}\n";
 
@@ -170,7 +177,7 @@ static const char k_grass_vs[] =
     "float t=fract((p.x+p.y)/128.0+uF[6].w)*2.0-1.0;float y=4.0*t*(1.0-abs(t));\n"
     "w.xy+=uF[6].xy*(y*(0.775+0.225*abs(y))*uF[6].z*aCol.a*aCol.a);\n"
     "vec4 c=clipp(w);gl_Position=outp(c);vUv=aUv*uMt[5].xy+uMt[5].zw;vec4 fg=fogv(c);vec3 n=aNrm.xyz;\n"
-    "vec3 li=ambv(n)+SUN*(clamp(dot(n,uD[4].xyz),0.0,1.0)*uD[4].w);\n"
+    "vec3 li=ambv(n)+uF[17].rgb*(clamp(dot(n,uD[4].xyz),0.0,1.0)*uD[4].w);\n"
     "vL=vec4(li*aCol.rgb*fg.a,uMt[2].a*clamp(uMt[6].x-length(w)*uMt[6].y,0.0,1.0));vFg=fg.rgb;\n#ifdef AT\nvRef=uMt[4].x;\n#endif\n}\n";
 
 static const char k_water_vs[] =
@@ -230,13 +237,48 @@ static const char k_sky_vs[] = /* full grade per vertex, folded: y = alpha c + b
     "varying vec3 vC;void main(){vec4 c=clipp(aPos.xyz);gl_Position=c.xyww;vec3 k=uF[10].rgb*aCol.r+uF[11].rgb*aCol.g+uF[12].rgb*aCol.b+uF[10].w;\n"
     "vC=k*uF[4].w+uF[4].rgb;}\n";
 static const char k_sky_fs[] = "varying vec3 vC;void main(){gl_FragColor=vec4(grd(vC),1.0);}\n";
-static const char k_sun_vs[] =
-    "varying vec3 vD;uniform vec4 uW[3];void main(){vec4 q=vec4(aPos.xyz,1.0);vec3 w=vec3(dot(uW[0],q),dot(uW[1],q),dot(uW[2],q));\n"
-    "vec4 c=clipp(w);gl_Position=c.xyww;vD=vec3(aPos.xy,1.0);}\n";
-static const char k_sun_fs[] = /* tangent of the angle from the disc's middle: cos = 1 / sqrt(1 + t^2) */
-    "varying vec3 vD;uniform vec4 uX;void main(){vec2 q=vD.xy*0.55;float t=dot(q,q);\n"
-    "float d=1.0-smoothstep(0.00008,0.0006,t);float m=inversesqrt(1.0+t);m*=m;m*=m;m*=m;m*=m;m*=m;m*=m;\n"
-    "gl_FragColor=vec4(grd(uX.rgb),d+m*uX.a);}\n";
+static const char k_precip_vs[] = /* shaders/precip_v.cg: 1000 quads in a box that wraps round the camera */
+    "varying vec3 vUv;varying float vG;\n"
+    "void main(){vec4 e=uMt[6];vec4 r=uMt[4];vec4 s=uMt[5];vec2 c=aNrm.xy*r.x;vec2 o=(aCol.xy*2.0-1.0)*r.y;\n"
+    "vec3 q=(fract(aPos.xyz*(1.0/32768.0)+e.xyz)-0.5)*e.w+uMt[1].xyz;vec4 p=clipp(q-uMt[7].xyz*(0.5-0.5*c.y));\n"
+    "p.x+=c.x*s.x-c.y*s.y+o.x*s.x-o.y*s.y;p.y+=(c.x*s.y+c.y*s.x)*s.z+o.x*s.y+o.y*s.x;gl_Position=outp(p);vUv=vec3(aUv,r.z);vG=uF[4].w;}\n";
+static const char k_precip_fs[] =
+    "varying vec3 vUv;varying float vG;uniform sampler2D uT0;\n"
+    "void main(){vec4 t=texture2D(uT0,vUv.xy);gl_FragColor=vec4(grd(t.rgb*vG),t.a*vUv.z);}\n";
+
+/* An effect shader over a body (shaders/inc_membrane_*.cg); its edge is worked out at the vertices */
+static const char k_membrane_vs[] =
+    "varying vec4 vUv;varying vec4 vC;varying vec4 vE;varying vec4 vFg;uniform vec4 uEye;uniform vec4 uW[3];\n"
+    "#ifdef SKIN\n#ifndef NB\n#define NB 192\n#endif\nuniform vec4 uB[NB];\n#endif\n"
+    "void main(){vec3 p=aPos.xyz*uMt[0].xyz+uMt[1].xyz;vec3 n=aNrm.xyz;\n"
+    "#ifdef SKIN\n"
+    "ivec4 b=ivec4(aBone)*3;\n"
+    "vec4 r0=uB[b.x]*aWt.x+uB[b.y]*aWt.y+uB[b.z]*aWt.z+uB[b.w]*aWt.w;\n"
+    "vec4 r1=uB[b.x+1]*aWt.x+uB[b.y+1]*aWt.y+uB[b.z+1]*aWt.z+uB[b.w+1]*aWt.w;\n"
+    "vec4 r2=uB[b.x+2]*aWt.x+uB[b.y+2]*aWt.y+uB[b.z+2]*aWt.z+uB[b.w+2]*aWt.w;\n"
+    "vec4 q=vec4(p,1.0);p=vec3(dot(r0,q),dot(r1,q),dot(r2,q));n=vec3(dot(r0.xyz,n),dot(r1.xyz,n),dot(r2.xyz,n));\n"
+    "#endif\n"
+    "vec4 c=clipp(p);gl_Position=outp(c);vUv=vec4(aUv*uMt[5].xy+uMt[5].zw,aUv*uMt[6].xy+uMt[6].zw);vUv.y+=dot(uW[2],vec4(p,1.0))*uMt[7].x+uMt[7].y;\n"
+    "vec3 v=uEye.xyz-p;float nv=dot(n,v)*inversesqrt(dot(v,v)*dot(n,n)+1e-6);float m=pow(clamp(1.0-nv,1e-3,1.0),uMt[4].x);float e=m*uMt[3].a;\n"
+    "vec4 fg=fogv(c);vC=uMt[2];vE=vec4(uMt[3].rgb*(e*m),e);\n"
+    "#ifdef ADD\nvFg=vec4(0.0,0.0,0.0,fg.a);\n#else\nvFg=fg;\n#endif\n}\n";
+static const char k_membrane_fs[] =
+    "varying vec4 vUv;varying vec4 vC;varying vec4 vE;varying vec4 vFg;uniform sampler2D uT0;uniform vec4 uX;\n"
+    "#if defined(PALC)||defined(PALA)\nuniform sampler2D uT1;\n#endif\n"
+    "#if defined(AT)||defined(HOLES)\nuniform sampler2D uT2;\n#endif\n"
+    "void main(){\n"
+    "#ifdef AT\nif(texture2D(uT2,vUv.zw).a<=uX.y)discard;\n#endif\n#ifdef HOLES\nif(texture2D(uT2,vUv.zw).a>uX.y)discard;\n#endif\n"
+    "vec4 t=texture2D(uT0,vUv.xy);float f=t.a*vC.a;float a=f+vE.a;\n"
+    "#ifdef PALA\na=texture2D(uT1,vec2(t.a,clamp(vC.a+vE.a,0.0,1.0))).a;f=vC.a;\n#endif\n"
+    "#ifdef PALC\nvec3 c=texture2D(uT1,vec2(t.g,clamp(vC.r,0.0,1.0))).rgb*uX.x;\n#else\nvec3 c=(t.rgb+vC.rgb)*f+vE.rgb;\n#endif\n"
+    "a=clamp(a,0.0,1.0);float o=max(1.0,max(c.r,max(c.g,c.b)));gl_FragColor=vec4(grd(c/o*vFg.a+vFg.rgb),a*o);}\n";
+
+static const char k_blood_vs[] =
+    "attribute vec4 aPos;attribute vec2 aUv;attribute vec4 aCol;varying vec4 vUv;varying float vA;uniform vec4 uOff;\n"
+    "void main(){gl_Position=vec4(aPos.xy,0.0,1.0);vUv=vec4(aUv,aUv+(aPos.xy-uOff.xy)*vec2(0.05,-0.05));vA=aCol.a;}\n";
+static const char k_blood_fs[] =
+    "precision mediump float;varying vec4 vUv;varying float vA;uniform sampler2D uT0;uniform sampler2D uT1;\n"
+    "void main(){vec4 t=texture2D(uT0,vUv.xy);float a=vA*t.a;gl_FragColor=vec4(mix(a*(t.rgb-1.0)+1.0,texture2D(uT1,vUv.zw).rgb,a),1.0);}\n";
 static const char k_layer_vs[] =
     "varying vec2 vUv;varying float vA;uniform vec4 uW[3];void main(){vec4 q=vec4(aPos.xyz,1.0);vec3 w=vec3(dot(uW[0],q),dot(uW[1],q),dot(uW[2],q));\n"
     "vec4 c=clipp(w);gl_Position=c.xyww;vUv=aUv*uMt[5].xy+uMt[5].zw;vA=aCol.a;}\n";
@@ -274,10 +316,11 @@ static const struct { const char *vs, *fs; } k_src[K_COUNT] = {
     [K_LIT] = {k_lit_vs, k_lit_fs}, [K_TERRAIN] = {k_terrain_vs, k_terrain_fs}, [K_LODLAND] = {k_land_vs, k_land_fs},
     [K_TREELOD] = {k_treelod_vs, k_lit_fs}, [K_GRASS] = {k_grass_vs, k_lit_fs}, [K_WATER] = {k_water_vs, k_water_fs},
     [K_EFFECT] = {k_effect_vs, k_effect_fs}, [K_PARTICLE] = {k_particle_vs, k_effect_fs}, [K_SKY] = {k_sky_vs, k_sky_fs},
-    [K_SUN] = {k_sun_vs, k_sun_fs}, [K_SKYLAYER] = {k_layer_vs, k_layer_fs}, [K_UI] = {k_ui_vs, k_ui_fs},
-    [K_MAPCLOUD] = {k_mapcloud_vs, k_mapcloud_fs}, [K_SHADOW] = {k_shadow_vs, k_shadow_fs}};
+    [K_PRECIP] = {k_precip_vs, k_precip_fs}, [K_SKYLAYER] = {k_layer_vs, k_layer_fs}, [K_UI] = {k_ui_vs, k_ui_fs},
+    [K_MAPCLOUD] = {k_mapcloud_vs, k_mapcloud_fs}, [K_SHADOW] = {k_shadow_vs, k_shadow_fs},
+    [K_MEMBRANE] = {k_membrane_vs, k_membrane_fs}, [K_BLOOD] = {k_blood_vs, k_blood_fs}};
 
-static GlProg s_prog[256];
+static GlProg s_prog[400];
 static u32 s_nprog;
 
 static GLuint compile(GLenum type, const char *def, const char *head, const char *cut, const char *body, u32 key) {
@@ -295,6 +338,44 @@ static GLuint compile(GLenum type, const char *def, const char *head, const char
     return s;
 }
 
+/* A program takes the driver 20 to 60 ms, a stutter each time something new comes into view: those a game needs are built
+ * at the start. What is missing here is noted in programs1.txt and is there from the next start on (new name when the PF_ bits change). */
+static const u32 k_warm[] = {
+    0xc0007, 0xc000110, 0xc000010, 0xb, 0xa, 0x8, 0x7, 0x5, 0x4c0006, 0x44000110, 0x44000010, 0x44000000,
+    0x4000420, 0x4000030, 0x4000020, 0x4000010, 0x2800001, 0x24000420, 0x2000, 0x1800001, 0x14001820, 0x14000420, 0x14000230, 0x14000020,
+    0x1000001, 0xc000000, 0x4000110, 0x4000050, 0x4000040, 0x4000000, 0x13, 0x10002, 0x14000030, 0x24000030, 0x24000020, 0x2000001,
+    0xc0006, 0x6, 0x100006, 0x10000, 0x0, 0xc018000, 0x44010000, 0x400006, 0x18000, 0x4018000, 0x40006, 0x14,
+    0x440006, 0xc000050, 0x4000150, 0x2040, 0xc010000, 0xc000040, 0x40, 0x10, 0xc000150, 0x4000460, 0x4000100, 0x14000220,
+    0xc418000, 0x44000100, 0x418000, 0x4000200, 0x2800041, 0x24000060, 0x2000041, 0x14000060, 0x4418000, 0xc004010, 0xc004000, 0x800001,
+    0x4010000, 0x4004000, 0xc000020, 0x40007, 0x2c000030, 0x2c000020, 0x14001860, 0x14000460, 0xc000030, 0xc, 0x80006, 0x44418000,
+    0x4004010, 0x2c000420, 0x110, 0x100007, 0x5c0006, 0x580006, 0x4004110, 0x4001800, 0x4000060, 0x24000460, 0x24000070, 0x1c0007,
+    0x14000070, 0xf, 0xc004110, 0xc000420, 0xc000090, 0xc000080, 0x9, 0x540006, 0x500006, 0x50, 0x480006, 0x4010,
+    0x4000240, 0x4000070, 0x4000, 0x2c000060, 0x201c002e, 0x1c002e, 0x1c000e, 0x1c000420, 0x1800041, 0x140006, 0x14000270, 0x14000260,
+    0x101c003e, 0x101c002e, 0x100017, 0xc004040, 0xc000460, 0x90, 0x80007, 0x80, 0x500016, 0x4040, 0x4004040, 0x4001840,
+    0x40002000, 0x2c000460, 0x2c000070, 0x2800081, 0x2080, 0x204c0026, 0x201c003e, 0x2010003e, 0x2010002e, 0x1c001820, 0x1c0006, 0x1c000460,
+    0x1c000230, 0x1c000220, 0x1c000030, 0x1c000020, 0x180007, 0x16, 0x150, 0x140007, 0x1010003e, 0x1010002e, 0x100c0026, 0x10002e,
+    0x10000e, 0x44018000};
+static int s_warm; /* 1: past the start, new ones are noted */
+#define WARM_FILE "ux0:data/opensk/programs1.txt"
+static void warm(void *a) {
+    (void)a;
+    const u64 t0 = now_us();
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(k_warm); i++) gl_prog(k_warm[i]);
+    FILE *f = fopen(WARM_FILE, "r");
+    unsigned v;
+    if (f) {
+        while (s_nprog < 300u && fscanf(f, "%x", &v) == 1) if ((v & 15u) < OSK_ARRAY_COUNT(k_src) && k_src[v & 15u].vs) gl_prog(v);
+        fclose(f);
+    }
+    s_warm = 1;
+    OSK_LOGI("gles: %u programs ready in %u ms", (unsigned)s_nprog, (unsigned)((now_us() - t0) / 1000u));
+}
+void osk_gfx_sunverts_prewarm(void) { gl_call(warm, NULL); } /* the Vita's hook for the same thing */
+static void warm_note(u32 key) {
+    FILE *f = fopen(WARM_FILE, "a");
+    if (f) fprintf(f, "%x\n", (unsigned)key), fclose(f);
+}
+
 GlProg *gl_prog(u32 key) {
     static u32 idx[512]; /* open addressing: program number + 1 */
     u32 h = key * 0x9E3779B1u >> 23;
@@ -302,7 +383,7 @@ GlProg *gl_prog(u32 key) {
         if (s_prog[idx[h] - 1].key == key) return &s_prog[idx[h] - 1];
         h = (h + 1) & 511;
     }
-    if (s_nprog == 256) return &s_prog[0];
+    if (s_nprog == 400) return &s_prog[0];
     GlProg *p = &s_prog[s_nprog];
     idx[h] = ++s_nprog;
     const u64 t0 = now_us();
@@ -310,7 +391,7 @@ GlProg *gl_prog(u32 key) {
     static const struct { u32 f; const char *n; } k_def[] = {
         {PF_AT, "AT"}, {PF_SKIN, "SKIN"}, {PF_PL2, "PLN 2"}, {PF_PL4, "PLN 4"}, {PF_TREE, "TREE"}, {PF_HAIR, "HAIR"}, {PF_TINT, "TINT"},
         {PF_FACE, "FACE"}, {PF_DETAIL, "DETAIL"}, {PF_GLOW, "GLOW"}, {PF_SNOW, "SNOW"}, {PF_LODSNOW, "LODSNOW"}, {PF_NOVA, "NOVA"},
-        {PF_CUT, "CUT"}, {PF_PALC, "PALC"}, {PF_PALA, "PALA"}, {PF_ADD, "ADD"}, {PF_FAR, "FAR"}, {PF_FALLOFF, "FALLOFF"}, {PF_FOLD, "FOLD"}, {PF_LINFOG, "LINFOG"}, {PF_BONE8, "NB 24"}, {PF_BONE24, "NB 72"}, {PF_BATCH, "BATCH"}};
+        {PF_CUT, "CUT"}, {PF_PALC, "PALC"}, {PF_PALA, "PALA"}, {PF_ADD, "ADD"}, {PF_FAR, "FAR"}, {PF_FALLOFF, "FALLOFF"}, {PF_FOLD, "FOLD"}, {PF_LINFOG, "LINFOG"}, {PF_BONE8, "NB 24"}, {PF_BONE24, "NB 72"}, {PF_BATCH, "BATCH"}, {PF_HOLES, "HOLES"}};
     char def[640];
     int n = 0;
     def[0] = 0;
@@ -318,7 +399,7 @@ GlProg *gl_prog(u32 key) {
         if (key & k_def[i].f) n += snprintf(def + n, sizeof def - (size_t)n, "#define %s\n", k_def[i].n);
     snprintf(def + n, sizeof def - (size_t)n, "#define LAYERS %u\n", (unsigned)(key >> 23 & 7));
     const u32 k = key & 15;
-    const int ui = k == K_UI;
+    const int ui = k == K_UI || k == K_BLOOD;
     const GLuint v = compile(GL_VERTEX_SHADER, def, ui ? "" : k_vs_head, "", k_src[k].vs, key);
     const GLuint f = compile(GL_FRAGMENT_SHADER, def, ui ? "" : k_fs_head, ui ? "" : k_cut_fs, k_src[k].fs, key);
     p->id = glCreateProgram();
@@ -354,6 +435,7 @@ GlProg *gl_prog(u32 key) {
     g_gl.ex.programs_created++;
     g_gl.ex.program_us += (u32)(now_us() - t0);
     OSK_LOGI("gles: program 0x%x (%u) %u us", (unsigned)key, (unsigned)k, (unsigned)(now_us() - t0));
+    if (s_warm) warm_note(key);
     return p;
 }
 
@@ -412,8 +494,8 @@ void gl_bind_tex(int unit, OskGpuTexture h, OskGpuTexture fallback, u8 clamp) {
     }
 }
 void gl_blend(int m) {
-    static const GLenum k[11] = {GL_ONE, GL_ZERO, GL_SRC_COLOR, GL_ONE_MINUS_SRC_COLOR, GL_DST_COLOR, GL_ONE_MINUS_DST_COLOR, GL_SRC_ALPHA,
-                                 GL_ONE_MINUS_SRC_ALPHA, GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA, GL_SRC_ALPHA_SATURATE};
+    static const GLenum k[13] = {GL_ONE, GL_ZERO, GL_SRC_COLOR, GL_ONE_MINUS_SRC_COLOR, GL_DST_COLOR, GL_ONE_MINUS_DST_COLOR, GL_SRC_ALPHA,
+                                 GL_ONE_MINUS_SRC_ALPHA, GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA, GL_SRC_ALPHA_SATURATE, GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA};
     if (m == g_gl.blend) return;
     if (m < 0) glDisable(GL_BLEND);
     else {
@@ -587,6 +669,7 @@ void osk_gfx_black(void) {
 
 static void end_frame(void *a) {
     (void)a;
+    gl_fx_blood();
     if (s_over[3] > .002f) gl_fill(s_over);
     if (s_fade > .002f) {
         const f32 k[4] = {0, 0, 0, s_fade > 1.f ? 1.f : s_fade};

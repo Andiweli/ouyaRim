@@ -126,6 +126,7 @@ static const std::map<u32, std::vector<Field>> &fields() {
                              FA(OskRecRace, movt, 'X', 6), FX(OskRecRace, skin), FX(OskRecRace, armor_race),
                              FA(OskRecRace, skill_boosts, 'B', 14), FE(OskRecRace, keywords, 1), FE(OskRecRace, spells, 1),
                              FA(OskRecRace, voice, 'X', 2)}},
+        {fourcc_of("AGRO"), {FH(OskRecAggro, warn), FH(OskRecAggro, warn_attack), FH(OskRecAggro, attack)}},
         {fourcc_of("NPC_"), {FS(OskRecNpc, name), FS(OskRecNpc, short_name), FX(OskRecNpc, race), FX(OskRecNpc, klass),
                              FX(OskRecNpc, acbs_flags), FSH(OskRecNpc, level), FH(OskRecNpc, calc_min_level), FH(OskRecNpc, calc_max_level),
                              FH(OskRecNpc, speed_mult), FSH(OskRecNpc, magicka_offset), FSH(OskRecNpc, stamina_offset),
@@ -191,16 +192,17 @@ static const std::map<u32, std::vector<Field>> &fields() {
                              FF(OskRecProj, gravity), FF(OskRecProj, speed), FF(OskRecProj, range), FX(OskRecProj, light),
                              FX(OskRecProj, muzzle_light), FX(OskRecProj, explosion), FX(OskRecProj, sound), FF(OskRecProj, fade_duration),
                              FF(OskRecProj, impact_force), FF(OskRecProj, cone_spread), FF(OskRecProj, collision_radius),
-                             FF(OskRecProj, lifetime), FF(OskRecProj, relaunch_interval)}},
+                             FF(OskRecProj, lifetime), FF(OskRecProj, relaunch_interval), FF(OskRecProj, proximity)}},
         {fourcc_of("LIGH"), {FS(OskRecLigh, name), FS(OskRecLigh, model), FD(OskRecLigh, time), FU(OskRecLigh, radius),
                              FA(OskRecLigh, color, 'B', 4), FX(OskRecLigh, flags), FF(OskRecLigh, falloff), FF(OskRecLigh, fov),
                              FF(OskRecLigh, flicker_period), FF(OskRecLigh, flicker_intensity), FF(OskRecLigh, flicker_movement),
                              FF(OskRecLigh, fade), FX(OskRecLigh, sound)}},
         {fourcc_of("ARTO"), {FS(OskRecArto, model), FU(OskRecArto, art_type)}},
-        {fourcc_of("IPDS"), {FS(OskRecIpds, model), FU(OskRecIpds, materials)}},
+        {fourcc_of("IPDS"), {FS(OskRecIpds, model), FU(OskRecIpds, materials), FS(OskRecIpds, mark), FA(OskRecIpds, mark_w, 'f', 2), FA(OskRecIpds, mark_h, 'f', 2),
+                             FA(OskRecIpds, mark_color, 'B', 3), FB(OskRecIpds, mark_flags)}},
         {fourcc_of("EXPL"), {FS(OskRecExpl, name), FS(OskRecExpl, model), FX(OskRecExpl, enchantment), FX(OskRecExpl, light),
                              FX(OskRecExpl, sound1), FX(OskRecExpl, sound2), FX(OskRecExpl, spawn_projectile), FF(OskRecExpl, force),
-                             FF(OskRecExpl, damage), FF(OskRecExpl, radius), FX(OskRecExpl, flags)}},
+                             FF(OskRecExpl, damage), FF(OskRecExpl, radius), FF(OskRecExpl, is_radius), FF(OskRecExpl, vertical), FX(OskRecExpl, flags), FX(OskRecExpl, imod)}},
         // Q1 quest tables (osk/records_quest.h)
         {fourcc_of("QUST"), {FS(OskRecQust, name), FS(OskRecQust, edid), FH(OskRecQust, flags), FB(OskRecQust, priority), FB(OskRecQust, type),
                              FX(OskRecQust, event), FE(OskRecQust, stages, 4), FE(OskRecQust, logs, 4), FE(OskRecQust, objectives, 8),
@@ -214,6 +216,7 @@ static const std::map<u32, std::vector<Field>> &fields() {
         // v1.6 / v1.7 parity tables (osk/records_ext.h, osk/records_parity.h, osk/records_dobj.h)
         {fourcc_of("PRKE"), {FE(OskRecPerkEntries, entries, 8), FE(OskRecPerkEntries, conds, 9), FE(OskRecPerkEntries, perk_conds, 8),
                              FX(OskRecPerkEntries, next_perk), FX(OskRecPerkEntries, data)}},
+        {fourcc_of("EFCD"), {FE(OskRecEfcd, conds, 9)}},
         {fourcc_of("RELA"), {FX(OskRecRela, parent), FX(OskRecRela, child), FH(OskRecRela, rank), FB(OskRecRela, flags), FX(OskRecRela, association)}},
         {fourcc_of("RELX"), {FE(OskRecRelx, entries, 4)}},
         {fourcc_of("ASTP"), {FS(OskRecAstp, male_parent), FS(OskRecAstp, female_parent), FS(OskRecAstp, male_child),
@@ -544,6 +547,9 @@ int main(int argc, char **argv) {
         std::string list;
         for (const auto &m : res.actors.meshes_needed) list += m + "\n";
         write_text(out_dir + "/actors_meshes_needed.txt", list);
+        std::string vlist;
+        for (const auto &v : res.actors.variants) vlist += v.second;
+        write_text(out_dir + "/actors_variants.txt", vlist);
         write_text(out_dir + "/actors_placements.csv", res.actors.placements_csv);
         std::string slist;  // F4: static attachment meshes (weapons) -> osk-mesh --list
         for (const auto &m : res.actors.static_meshes_needed) slist += m + "\n";

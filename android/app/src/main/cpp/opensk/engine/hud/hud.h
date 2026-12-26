@@ -17,7 +17,7 @@ extern "C" {
 #define OSK_HUD_MAX_RECTS 96
 #define OSK_HUD_MAX_TEXTS 24
 #define OSK_HUD_MAX_MARKERS 16
-#define OSK_HUD_TEXT_LEN 64
+#define OSK_HUD_TEXT_LEN 128 /* bytes: a Cyrillic letter takes two */
 #define OSK_HUD_GLYPH_W 12  /* osk_gfx_debug_text: 6x8 cells at 2x */
 #define OSK_HUD_GLYPH_H 16
 #define OSK_HUD_MAX_QUADS 1024 /* T-HUD baked art: sprites + Skyrim-font glyphs (+ 2 shadow copies of subtitle glyphs) */
@@ -49,6 +49,7 @@ typedef struct OskHudInput {
     u8 in_combat;                 /* bars stay visible in combat */
     u8 hidden;                    /* nothing at all (menus, loading) */
     u8 dead;
+    const char *back;             /* "Back" with its button at the bottom right: a follower is given orders. NULL: no */
     const char *prompt;           /* activation prompt ("~ Open door"), NULL none */
     const char *objective;        /* active quest objective line, NULL none */
     const char *enemy_name;       /* enemy health bar (last target hit), NULL none */
@@ -80,11 +81,7 @@ typedef struct OskHudInput {
     s32 item_value;
     const struct OskHudFloat *floats; /* quest markers over their targets (FloatingQuestMarkerInstance) */
     u32 float_count;
-    /* Underwater breath bar, red Steal prompt styling, active weapon poison badges */
-    f32 breath;                   /* 0..1 underwater breath remaining */
-    u8 breath_shown;              /* 1 = draw underwater breath bar */
     u8 prompt_steal;              /* 1 = render activation prompt in steal red */
-    u8 poisoned[2];               /* 1 = left / right weapon has active poison */
 } OskHudInput;
 
 typedef struct OskHudFloat { f32 x, y, alpha; } OskHudFloat; /* screen px of the marker's tip */
@@ -202,6 +199,7 @@ int osk_hud_skill_update(OskHud *h, const char *title, u32 level, f32 start, f32
 /* T-HUD2: top-left message (HUDMenu ShowMessage: "Iron Sword added", "You don't have enough magicka"). Returns 0, -1
  * when the queue is full (the rect HUD ignores messages). */
 int osk_hud_message(OskHud *h, const char *text);
+void osk_hud_on_message(void (*said)(const char *text)); /* (tests) hears each one */
 /* Only those messages (they stay up over the menus), added to the list. */
 void osk_hud_messages(OskHud *h, f32 dt, OskHudList *o);
 /* T-HUD2: subtitle in the original box (text_subtitle): words wrapped to the box, the block bottom-aligned

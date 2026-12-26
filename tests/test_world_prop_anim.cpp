@@ -12,7 +12,10 @@
 #include "world/world.h"
 #include "world_view_util.h"
 extern "C" {
+#include "app/prop_clips.h"
+#include "app/prop_graph.h"
 #include "world/world_prop_col.h"
+#include "world/world_prop_havok.h"
 }
 
 static const u32 CROWD = OSK_WORLD_PROPS + 20u;
@@ -21,7 +24,7 @@ enum { GATE, DOOR, LEVER, PILLAR, WALL, TGATE, BUSH, OFF, FAR_GATE, CART, NREF }
 static u32 form(int i) { return 0x2000u + (u32)i; }
 static u64 mkey(const char *n) { return osk_path_key((std::string("meshes/t/") + n + ".nif").c_str()); }
 static const u64 M_BOX = mkey("box"), M_PART = mkey("part"), M_FRAME = mkey("frame"), M_TRACK = mkey("track"), M_BUSH = mkey("bush"),
-                 M_BATCH = mkey("batch"), M_BROKEN = mkey("broken"); // M_BROKEN: what a destruction stage's DMDL leaves
+                 M_BATCH = mkey("batch"), M_BROKEN = mkey("broken"), M_GLOW1 = mkey("glow1"), M_GLOW2 = mkey("glow2"); // M_BROKEN: what a destruction stage's DMDL leaves
 static const f32 H = 50.f; // every mesh and shape: a cube of 100 about its origin
 
 struct Ev { u32 ref; std::string anim, ev; };
@@ -277,10 +280,119 @@ static bool pick(f32 x, f32 z, u32 mask, OskWorldPickHit *h, f32 y = -1000.f, f3
     return osk_world_pick_ref(o, d, reach, mask, h) != 0;
 }
 
+// A lever of a Havok graph: only its handle moves (osk_prop_havok_parts), in the graph's time and with the graph's events.
+static void lever_parts() {
+    alignas(4) static u8 graph[16384], parts[1024], out[65536];
+    const u32 gn = osk_prop_havok_build("meshes/clutter/levers/ruinslever01.hkx", 0, graph, sizeof graph);
+    CHECK(gn > 0);
+    if (!gn) return;
+    const auto *g = (const OskPropAnimHeader *)graph;
+    const auto *gs = (const OskPropSeq *)(graph + g->seq_offset);
+    u32 push = 0;
+    while (push < g->seq_count && strcasecmp((const char *)graph + g->names_offset + gs[push].name, "FullPush")) push++;
+    CHECK(push < g->seq_count);
+    auto *p = (OskPropAnimHeader *)parts; // one clip, half as long as the graph has it: the handle turns, the block stands
+    *p = OskPropAnimHeader{OSK_PROP_ANIM_MAGIC, OSK_PROP_ANIM_VERSION, 0, 0, 1, sizeof *p, 2, 0, 2, 0, 0, 0, 12, 0};
+    p->track_offset = p->seq_offset + sizeof(OskPropSeq), p->key_offset = p->track_offset + 2 * sizeof(OskPropTrack);
+    p->text_offset = p->names_offset = p->key_offset + 2 * sizeof(OskPropKey), p->total_size = p->names_offset + p->names_size;
+    const f32 dur = gs[push].duration;
+    *(OskPropSeq *)(parts + p->seq_offset) = OskPropSeq{1, dur * .5f, 0, 2, 0, 0, 0};
+    auto *t = (OskPropTrack *)(parts + p->track_offset);
+    t[0] = OskPropTrack{{7, 8}, {0, 0, 0, 9}, 0, 2, 0}, t[1] = OskPropTrack{{5, 6}, {0, 0, 0, 9}, 2, 0, 0};
+    auto *k = (OskPropKey *)(parts + p->key_offset);
+    k[0] = OskPropKey{0, {0, 0, 0}, {0, 0, 0, 1}, 1}, k[1] = OskPropKey{dur * .5f, {0, 0, 0}, {.6f, 0, 0, .8f}, 1};
+    std::memcpy(parts + p->names_offset, "\0fullpush", 10);
+
+    const u32 n = osk_prop_havok_parts(graph, parts, p->total_size, nullptr, 0);
+    CHECK(n > 0 && n <= sizeof out && osk_prop_havok_parts(graph, parts, p->total_size, out, n) == n);
+    const auto *o = (const OskPropAnimHeader *)out;
+    const auto *os = (const OskPropSeq *)(out + o->seq_offset);
+    const auto *ot = (const OskPropTrack *)(out + o->track_offset);
+    const auto *ok = (const OskPropKey *)(out + o->key_offset);
+    CHECK(o->total_size == n && o->seq_count == g->seq_count && o->text_count == g->text_count && o->track_count == 2 * g->seq_count);
+    CHECK(!std::memcmp(out + o->text_offset, graph + g->text_offset, g->text_count * sizeof(OskPropTextKey)));
+    for (u32 i = 0; i < o->seq_count; i++) {
+        const OskPropTrack *a = ot + os[i].track_first;
+        CHECK(os[i].track_count == 2 && os[i].duration == gs[i].duration && a[0].mesh[0] == 7 && a[1].mesh[0] == 5 && a[1].key_count == 0);
+        CHECK_EQ(a[0].key_count, i == push ? 2u : 0u);
+        if (i == push) CHECK(std::fabs(ok[a[0].key_first + 1].t - dur) < 1e-4f && ok[a[0].key_first + 1].rot[0] == .6f);
+    }
+    CHECK_EQ(osk_prop_havok_parts(graph, parts, p->total_size, out, n - 1), 0u); // no room
+    t[0].key_count = 9;
+    CHECK_EQ(osk_prop_havok_parts(graph, parts, p->total_size, nullptr, 0), 0u); // keys past the end
+}
+
+// The rising floors of Nordic ruins (Angarvunde's opens the way down): each step and the way back from it, in the scripts' time.
+static void nordic_floor() {
+    alignas(4) static u8 graph[16384];
+    const char *project = "meshes/traps/norplatformtrap/trapnorplatformstairs01.hkx";
+    const u32 n = osk_prop_havok_build(project, 0, graph, sizeof graph);
+    CHECK(n > 0 && osk_prop_havok_over(project)); // (its NIF has an old curve too, which is not this)
+    const OskPropAnimHeader *h = n ? osk_prop_anim_bind(graph, n) : nullptr;
+    CHECK(h != nullptr);
+    for (const char *name : {"128Up", "256Up", "768Up", "128Dn", "768Dn"}) {
+        const OskPropSeq *q = h ? osk_prop_anim_find(h, name) : nullptr;
+        CHECK(q && q->duration == 1.f);
+        const OskPropSeq *b = h ? osk_prop_anim_find(h, (std::string("Mid@") + name).c_str()) : nullptr;
+        CHECK(b && b->duration == 5.f);
+    }
+}
+
+// doors.osk 'PCLP', 'PNOD' and 'PGRF' of a standing stone: a clip with parts of its own is lit by them, one without has those of
+// all clips; what the script's word starts, what follows, and where a save finds it.
+static void clip_graph() {
+    static const char pool[] = "\0Idle\0Play\0PlayAnim01\0End\0SoundPlay.Hum\0Lamp\0Other\0lastFrame\0Reset";
+    auto str = [](const char *n) { for (u32 i = 1; i < sizeof pool; i += (u32)std::strlen(pool + i) + 1) if (!std::strcmp(pool + i, n)) return i; return 0u; };
+    std::vector<u32> lists;
+    auto put = [&](const void *p, size_t n) { const u32 at = (u32)lists.size(); lists.resize(at + n / 4); std::memcpy(&lists[at], p, n); return at; };
+    const OskRecPropClip clips[3] = {{str("Idle"), .5f, 1.f, OSK_PROPC_LOOP, 0, 0, 0, 0}, {str("Play"), 3.f, 1.f, OSK_PROPC_CLAMP, 0, 0, 0, 0}, {str("Other"), 1.f, 1.f, OSK_PROPC_CLAMP, 0, 0, 0, 0}};
+    const OskRecPropModel model = {OSK_PROPM_BEHAVIOR, put(clips, sizeof clips), 3, 0};
+    const OskRecPropPart part[3] = {{{1, 0}, {0, 0, 0, 5}, 0, str("Play")}, {{2, 0}, {0, 0, 0, 5}, str("Lamp"), str("Play")}, {{3, 0}, {0, 0, 0, 5}, 0, 0}};
+    PropClipSrc src{};
+    src.model = &model, src.lists = lists.data(), src.list_count = (u32)lists.size(), src.pool = pool, src.pool_size = sizeof pool, src.part = part, src.parts = 3;
+    std::vector<u8> b(prop_clip_build(&src, nullptr, 0));
+    CHECK(!b.empty() && prop_clip_build(&src, b.data(), (u32)b.size()) == b.size() && !prop_clip_build(&src, b.data(), (u32)b.size() - 1));
+    const OskPropAnimHeader *h = osk_prop_anim_bind(b.data(), (u32)b.size());
+    const OskPropSeq *play = h ? osk_prop_anim_find(h, "Play") : nullptr, *other = h ? osk_prop_anim_find(h, "Other") : nullptr;
+    CHECK(h && h->seq_count == 3 && play && other);
+    if (!play || !other) return;
+    const OskPropTrack *t = osk_prop_anim_tracks(h, play);
+    CHECK(play->track_count == 2 && t[0].mesh[0] == 1 && t[1].mesh[0] == 2 && t[0].flags & t[1].flags & OSK_PROP_TRACK_LIT);
+    t = osk_prop_anim_tracks(h, other);
+    CHECK(other->track_count == 1 && t[0].mesh[0] == 3 && !(t[0].flags & OSK_PROP_TRACK_LIT));
+
+    // states: 0 Idle (start), 1 Play, 2 Idle again until its end, 3 Other (heard from nowhere, over at its last frame)
+    enum : u32 { ST = sizeof(OskRecPropState) / 4 };
+    const OskRecPropState st[4] = {{str("Idle"), 0, OSK_PROPS_START, 4 * ST, 1}, {str("Play"), str("SoundPlay.Hum"), 0, 4 * ST + 2, 1}, {str("Idle"), 0, 0, 4 * ST + 4, 1}, {str("Other"), 0, 0, 4 * ST + 6, 2}};
+    const OskRecPropTo to[5] = {{str("PlayAnim01"), 1}, {str("End"), 2}, {str("End"), 0}, {str("lastFrame"), 1}, {str("Reset"), 0}};
+    std::vector<u32> g(sizeof st / 4 + sizeof to / 4);
+    std::memcpy(g.data(), st, sizeof st), std::memcpy(g.data() + 4 * ST, to, sizeof to);
+    PropGraph q;
+    CHECK(prop_graph_bind(&q, g.data(), (u32)g.size(), pool, sizeof pool) && q.states == 4);
+    CHECK(prop_graph_next(&q, prop_graph_at(&q, nullptr, "playanim01"), "playanim01") == 1);
+    CHECK(prop_graph_knows(&q, "PLAYANIM01") && !prop_graph_knows(&q, "PlayAnim02"));
+    CHECK(prop_graph_at(&q, "Play", "PlayAnim01") == 0 && prop_graph_at(&q, "Play", nullptr) == 1); // busy; it is the caller's to see that
+    CHECK(prop_graph_ended(&q, 1) == 2 && prop_graph_ended(&q, 3) == 1 && prop_graph_ended(&q, 0) == -1);
+    CHECK(prop_graph_at(&q, "Idle", "end") == 2 && prop_graph_at(&q, "Idle", "PlayAnim01") == 0);
+    CHECK(prop_graph_rest(&q, "Play") == 0 && prop_graph_rest(&q, "PlayAnim01") == 0 && prop_graph_rest(&q, "Other") == 0 && prop_graph_rest(&q, "Nothing") == -1);
+    for (size_t i = 0; i < g.size(); i++) // broken data is refused or harmless
+        for (u32 bad : {0xFFFFFFFFu, 0x7FFFFFF0u, 5u, 0u}) {
+            std::vector<u32> c = g;
+            c[i] = bad;
+            if (!prop_graph_bind(&q, c.data(), (u32)c.size(), pool, sizeof pool)) continue;
+            for (const char *e : {"PlayAnim01", "End", "Play"}) (void)prop_graph_rest(&q, e), (void)prop_graph_next(&q, prop_graph_at(&q, "Idle", e), e);
+        }
+    for (u32 n = 0; n < g.size(); n++) CHECK(!prop_graph_bind(&q, g.data(), n, pool, sizeof pool));
+}
+
 int main() {
+    lever_parts();
+    nordic_floor();
+    clip_graph();
     g_clip = make_clip({{"Open", 1.f, 0, {track(M_PART), track(M_FRAME)}, {{key(0, 0, 0), key(1.f, 0, 120.f)}, {}}, {{0.f, "start"}, {0.25f, "Sound: Creak"}, {0.5f, "Opened"}, {1.f, "end"}}},
                         {"Close", 0.5f, 0, {track(M_PART), track(M_FRAME)}, {{key(0, 0, 120.f), key(0.5f, 0, 0)}, {}}, {}},
-                        {"Idle", 0.25f, OSK_PROP_SEQ_LOOP, {track(0)}, {{key(0, 0, 0), key(0.125f, 20.f, 0), key(0.25f, 0, 0)}}, {{0.125f, "tick"}}}});
+                        {"Idle", 0.25f, OSK_PROP_SEQ_LOOP, {track(0)}, {{key(0, 0, 0), key(0.125f, 20.f, 0), key(0.25f, 0, 0)}}, {{0.125f, "tick"}}},
+                        {"Glow", 1.f, 0, {track(M_GLOW1, OSK_PROP_TRACK_LIT)}, {{}}, {}}, {"Fade", 1.f, 0, {track(M_GLOW2, OSK_PROP_TRACK_LIT)}, {{}}, {}}});
     test_clip();
 
     // ---- pak: two rooms and a one-cell land with a static batch ----
@@ -289,7 +401,7 @@ int main() {
         osk::PakWriter w;
         w.open(path);
         const std::vector<TestMaterial> mat(1);
-        for (u64 k : {M_BOX, M_PART, M_FRAME, M_TRACK, M_BUSH, M_BATCH, M_BROKEN}) { auto m = make_mesh(mat, 0, H); w.add(k, OSK_ASSET_MESH, m.data(), m.size()); }
+        for (u64 k : {M_BOX, M_PART, M_FRAME, M_TRACK, M_BUSH, M_BATCH, M_BROKEN, M_GLOW1, M_GLOW2}) { auto m = make_mesh(mat, 0, H); w.add(k, OSK_ASSET_MESH, m.data(), m.size()); }
         std::vector<TestRef> r(NREF);
         for (int i = 0; i < NREF; i++) r[i] = {M_BOX, X(i), 0.f, 0.f, 87.f, OSK_REFF_ACTIVATOR};
         r[DOOR].flags = OSK_REFF_DOOR, r[WALL].flags = 0, r[TGATE].mesh_key = M_TRACK, r[BUSH].mesh_key = M_BUSH, r[BUSH].flags = OSK_REFF_FLORA;
@@ -479,6 +591,33 @@ int main() {
         run(1.f);
         CHECK(count(TGATE, "idle", "tick") == 4 && count(TGATE, "idle", "end") == 0 && osk_world_prop_state(form(TGATE), &st) && st.animating);
         osk_world_prop_clear(form(TGATE));
+    }
+    { // 5b. a clip that only changes the light: drawn with its own mesh on the clip's clock; the last look stays until the next is in
+        const OskResMesh h1 = osk_res_mesh_acquire(M_GLOW1, 1.f), hb = osk_res_mesh_acquire(M_TRACK, 1.f);
+        settle();
+        const OskGpuMesh g1 = osk_res_mesh_gpu(h1), gb = osk_res_mesh_gpu(hb);
+        OskWorldPropClock ck[4];
+        CHECK(g1 && gb && drawn_mesh_x(X(TGATE), gb) == 1 && osk_world_prop_clocks(ck, 4) == 0);
+        CHECK_EQ(osk_world_prop_play(form(TGATE), "glow", nullptr, 1, 0), OSK_PROP_PLAY_TRACK);
+        run(.5f);
+        CHECK(drawn_x(X(TGATE), m) == 1 && drawn_mesh_x(X(TGATE), g1) == 1 && m[11] == 0.f);
+        CHECK(osk_world_prop_clocks(ck, 4) == 1 && ck[0].mesh == g1 && near_(ck[0].seconds, .5f, 2 * DT));
+        run(1.f);
+        CHECK(drawn_mesh_x(X(TGATE), g1) == 1 && osk_world_prop_clocks(ck, 4) == 1 && near_(ck[0].seconds, 1.f, 1e-3f)); // over: it stands so
+        osk_res_release(h1);
+        osk_world_prop_play(form(TGATE), "fade", nullptr, 1, 0);
+        int old = 0, now = 0;
+        for (int i = 0; i < 500 && !now; i++) {
+            frame(0.f);
+            CHECK(drawn_x(X(TGATE)) == 1 && drawn_mesh_x(X(TGATE), gb) == 0); // never both, never as placed
+            if (drawn_mesh_x(X(TGATE), g1)) { old++; CHECK(osk_world_prop_clocks(ck, 4) == 1 && near_(ck[0].seconds, 1.f, 1e-3f)); }
+            else now = 1;
+        }
+        CHECK(old > 0 && now);
+        osk_world_prop_clear(form(TGATE));
+        frame();
+        CHECK(drawn_mesh_x(X(TGATE), gb) == 1 && osk_world_prop_clocks(ck, 4) == 0);
+        osk_res_release(hb);
     }
     { // 6. TranslateTo: a straight line at its speed, turned on the way, collision with it, once there one event
         g_ev.clear();

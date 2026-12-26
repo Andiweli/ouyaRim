@@ -2,6 +2,7 @@
  * blow. The list of candidates (OskQuestSys.near_use) is kept by quest_ai.c (near_step: the placed ones of 'REFL';
  * wacti_step: the ones the game reports from its loaded cells). Nothing here knows any one dungeon: a thing is usable
  * because of its record (a name, a script, children it activates), and where it is hit because of its bounds. */
+#include "core/say.h"
 #include "quest/quest_internal.h"
 
 #include <osk/records_subrec.h>
@@ -181,12 +182,12 @@ u32 osk_quest_use_pick(OskQuestSys *qs, const OskQuestUseRay *ray, OskQuestUse *
     if (out) {
         const OskRecActv *a = osk_q_actv(qs, best->ref);
         const char *verb = a && a->verb && osk_q_aist(qs, a->verb)[0] ? osk_q_aist(qs, a->verb)
-                           : a && a->kind == FCC("TACT") ? "Talk to" : a && a->kind == FCC("FURN") ? "Use" : "Activate";
+                           : a && a->kind == FCC("TACT") ? "Talk" : a && a->kind == FCC("FURN") ? "Use" : "Activate";
         const char *name = use_name(qs, best->ref, best->base);
         out->ref = best->ref;
         out->base = best->base;
         out->dist = best_d;
-        snprintf(out->prompt, sizeof out->prompt, "%s%s%s", verb, name[0] ? " " : "", name);
+        snprintf(out->prompt, sizeof out->prompt, "%s%s%s", osk_say(verb), name[0] ? " " : "", name);
     }
     return best->ref;
 }
@@ -461,15 +462,41 @@ static int works_ref(const void *const tabs[2], u32 parent, u32 ref, int through
     }
     return works;
 }
-u32 osk_quest_opener_of(OskQuestSys *qs, u32 ref, const f32 pos[3], f32 range, f32 out_pos[3]) {
+u32 osk_quest_opener_of(OskQuestSys *qs, u32 ref, u32 skip, const f32 pos[3], f32 range, f32 out_pos[3]) {
     if (!qs || !ref || !pos) return 0;
+    s32 shut = 0;
+    const u32 bar = qs->vm && var_of(qs, ref, "::barred_var", &shut) && shut ? obj_of(qs, ref, "mylink") : 0; /* (a door with a bar across it, barredDoor) */
     const void *const tabs[2] = {qs->t.xapr, qs->t.dxap};
     u32 best = 0;
     f32 bd = range * range;
     for (u32 i = 0; i < qs->nnear; i++) {
         QNearUse *n = &qs->near_use[i];
-        if (!n->use) continue;
-        if (!works_ref(tabs, n->ref, ref, 1)) continue;
+        if (!n->use || (skip && n->ref == skip)) continue;
+        if (!(bar && n->ref == bar) && !works_ref(tabs, n->ref, ref, 1)) continue;
+        refresh(qs, n);
+        const f32 dx = n->pos[0] - pos[0], dy = n->pos[1] - pos[1], dz = n->pos[2] - pos[2], d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 >= bd || n->gone || osk_quest_ref_disabled(qs, n->ref)) continue;
+        best = n->ref, bd = d2;
+        if (out_pos) memcpy(out_pos, n->pos, 12);
+    }
+    return best;
+}
+
+/* One whose script is told of the gate (the statue's two chains in the Twilight Sepulcher, TG09 30), not `skip`. */
+u32 osk_quest_opener_by_script(OskQuestSys *qs, u32 ref, u32 skip, const f32 pos[3], f32 range, f32 out_pos[3]) {
+    if (!qs || !qs->bind || !ref || !pos) return 0;
+    u32 best = 0;
+    f32 bd = range * range;
+    for (u32 i = 0; i < qs->nnear; i++) {
+        QNearUse *n = &qs->near_use[i];
+        const OskScrBindForm *bf = n->use && n->ref != ref && n->ref != skip ? osk_script_bindings_find(qs->bind, n->ref) : NULL;
+        const OskScrBindAttach *at = bf ? (const OskScrBindAttach *)((const u8 *)qs->bind + bf->attach_off) : NULL;
+        int named = 0;
+        for (u32 k = 0; at && k < bf->attach_count && !named; k++) {
+            const OskScrBindProp *pr = (const OskScrBindProp *)((const u8 *)qs->bind + at[k].prop_off);
+            for (u32 j = 0; j < at[k].prop_count && !named; j++) named = pr[j].value.type == OSK_SCR_T_OBJECT && pr[j].value.v.u == ref;
+        }
+        if (!named) continue;
         refresh(qs, n);
         const f32 dx = n->pos[0] - pos[0], dy = n->pos[1] - pos[1], dz = n->pos[2] - pos[2], d2 = dx * dx + dy * dy + dz * dz;
         if (d2 >= bd || n->gone || osk_quest_ref_disabled(qs, n->ref)) continue;
@@ -483,6 +510,7 @@ u32 osk_quest_puzzle_next(OskQuestSys *qs, const f32 pos[3], f32 range, f32 out_
     if (!qs || !qs->vm || !pos) return 0;
     const u32 astro = astrolabe_next(qs, pos, range, out_pos);
     if (astro) return astro;
+    const void *const tabs[2] = {qs->t.xapr, qs->t.dxap};
     u32 part = 0, ctl = 0;
     f32 pd = range * range, cd = range * range, pp[3] = {0}, cp[3] = {0};
     for (u32 i = 0; i < qs->nnear; i++) {
@@ -491,16 +519,17 @@ u32 osk_quest_puzzle_next(OskQuestSys *qs, const f32 pos[3], f32 range, f32 out_
         refresh(qs, n);
         if (n->gone || osk_quest_ref_disabled(qs, n->ref)) continue;
         const f32 dx = n->pos[0] - pos[0], dy = n->pos[1] - pos[1], dz = n->pos[2] - pos[2], d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 >= pd && d2 >= cd) continue;
+        if (d2 >= range * range) continue;
         s32 a = 0, b = 0, c = 0;
         int solved = -1; /* -1: no part of a puzzle */
         if (var_of(qs, n->ref, "localstate", &a) && var_of(qs, n->ref, "solvestate1", &b)) /* a pillar with two answers */
             solved = a == b || (var_of(qs, n->ref, "solvestate2", &c) && a == c);
         else if (var_of(qs, n->ref, "pillarsolved", &a) || var_of(qs, n->ref, "ringsolved", &a))
             solved = a != 0;
-        if (solved == 0 && d2 < pd) part = n->ref, pd = d2, memcpy(pp, n->pos, 12);
+        /* (one whose turn turns others with it comes before those: Saarthal's second four) */
+        if (solved == 0 && (works_ref(tabs, n->ref, part, 8) || (d2 < pd && !works_ref(tabs, part, n->ref, 8)))) part = n->ref, pd = d2, memcpy(pp, n->pos, 12);
         if (solved < 0 && (var_of(qs, n->ref, "numpillarssolved", &a) || var_of(qs, n->ref, "numringssolved", &a)) &&
-            !(var_of(qs, n->ref, "dooropened", &b) && b) && d2 < cd)
+            !(var_of(qs, n->ref, "dooropened", &b) && b) && !(var_of(qs, n->ref, "puzzlesolved", &b) && b) && d2 < cd)
             ctl = n->ref, cd = d2, memcpy(cp, n->pos, 12);
     }
     if (out_pos) memcpy(out_pos, part ? pp : cp, 12);

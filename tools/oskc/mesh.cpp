@@ -1,5 +1,5 @@
 #include "mesh.h"
-#include "nif_seq.h"
+#include "nif_chain.h"
 #include "subspec.h"
 #include "sun_bake.h"
 
@@ -21,6 +21,8 @@
 #include <cstring>
 
 namespace oska {
+
+std::set<std::string> *g_mesh_textures;
 
 namespace {
 
@@ -502,7 +504,15 @@ bool convert_nif(const u8 *data, size_t size, const std::string &path, const Mes
     NifParseOptions po;
     po.skinned = opt.bake_skinned;
     if (!opt.pose.empty()) po.node_local = &opt.pose;
-    if (!opt.shown.empty()) po.shown = &opt.shown;
+    std::map<std::string, bool> shown = opt.shown;
+    if (!opt.clips.empty()) {
+        po.sequences = &opt.clips;
+        NifFile plain;
+        if (shown.empty() && nif_parse(data, size, plain, err)) {
+            shown = seq::File{std::vector<u8>(data, data + size), plain}.shown_in(opt.clips);
+        }
+    }
+    if (!shown.empty()) po.shown = &shown;
     po.ref_root = path.rfind("meshes/sky/", 0) != 0; // T-ROOTXF: the sky is not placed by references
     if (!nif_parse(data, size, po, nif, err)) {
         if (!po.skinned) return false;
@@ -540,6 +550,7 @@ bool convert_nif(const u8 *data, size_t size, const std::string &path, const Mes
             out.stats.skinned_pose_max_offset = std::max(out.stats.skinned_pose_max_offset, d);
         }
     }
+    if (opt.balls) seq::geom_balls(std::vector<u8>(data, data + size), nif);
     if (opt.variant) apply_variant(nif, *opt.variant);
     MeshStats pre = out.stats;
     if (!build_mesh(nif, path, opt, out, err)) return false;
@@ -756,12 +767,17 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
             if (sc == ShapeClass::SkipNoShader) { st.skipped_no_shader++; continue; }
         }
         u16 subflags = 0;
-        if (g.billboard) { subflags |= OSK_SUBMESH_BILLBOARD; st.billboard_shapes++; }
+        if (g.billboard || g.ball.number >= 0) { subflags |= OSK_SUBMESH_BILLBOARD; st.billboard_shapes += g.billboard; }
         if (g.has_controller || g.parent_animated) { subflags |= OSK_SUBMESH_ANIMATED; st.animated_shapes++; }
         if (g.skinned) subflags |= OSK_SUBMESH_SKIN_BAKED;
         if (g.mat.kind == NifMaterial::EFFECT && (g.mat.flags2 & SLSF2_WEAPON_BLOOD)) {
             subflags |= OSK_SUBMESH_WEAPON_BLOOD;
             st.weapon_blood_shapes += &g >= nif.geoms.data() && &g < nif.geoms.data() + nif.geoms.size();
+        }
+        if (int k = -1, end = 0; opt.quivers) { // "Arrow:0" is the last one, "Arrow1".. go first
+            if (g.name == "Arrow:0") k = 0;
+            else if (std::sscanf(g.name.c_str(), "Arrow%2d%n", &k, &end) != 1 || end != (int)g.name.size()) k = -1;
+            if (k >= 0 && k < 15) subflags |= (u16)((k + 1) << OSK_SUBMESH_ARROW_SHIFT);
         }
         std::vector<std::string> tex;
         OskMaterial m = build_material(g.mat, !g.col.empty(), lod, opt, tex, st);
@@ -809,10 +825,10 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
             }
             uv_shift_ok.push_back(ok);
         }
-        s32 bb = -1;  // [v1.10] each billboard node turns on its own: its shapes get submeshes of their own
-        if (g.billboard && !lod) {
+        s32 bb = -1;  // [v1.10] each billboard node (or ball) turns on its own: its shapes get submeshes of their own
+        if ((g.billboard || g.ball.number >= 0) && !lod) {
             for (size_t k = 0; k < bb_nodes.size(); k++)
-                if (bb_nodes[k]->billboard_node == g.billboard_node) bb = (s32)k;
+                if (bb_nodes[k]->billboard_node == g.billboard_node && bb_nodes[k]->ball.number == g.ball.number) bb = (s32)k;
             if (bb < 0 && bb_nodes.size() < 0x7FFF) bb = (s32)bb_nodes.size(), bb_nodes.push_back(&g);
         }
         // a weapon's scabbard shares the blade's material: its own batch, so a drawn blade can leave it on the sheath
@@ -824,7 +840,10 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
             bi = batch_of.emplace(bk, (u16)batches.size()).first;
             batches.push_back(Batch{mi, subflags, {}, {}, bb, scb});
         }
-        for (auto &t : tex) out.textures.insert(t);
+        for (auto &t : tex) {
+            out.textures.insert(t);
+            if (g_mesh_textures) g_mesh_textures->insert(t);
+        }
         // Model-space LOD normal maps need no tangents (the mesh stays STATIC); everything else with a normal map
         // keeps the STATIC_NM tangent frame (runtime LIT_NM programs expect it).
         if ((m.flags & OSK_MAT_NORMAL_MAP) && !(lod && (m.flags & OSK_MAT_MODEL_SPACE_NORMALS))) any_nm = true;
@@ -1333,34 +1352,31 @@ bool build_mesh(const NifFile &nif, const std::string &path, const MeshOptions &
         const f32 *m = g.billboard_xf;
         OskMeshBillboard r{};
         r.submesh = (u16)si;
+        if (!g.billboard) {
+            const NifBall &b = g.ball;
+            r.mode = OSK_BILLBOARD_BALL;
+            std::memcpy(r.pivot, b.at, sizeof b.at);
+            r.facing[0] = b.radius, r.facing[1] = b.mass, r.facing[2] = b.friction;
+            r.up[0] = b.restitution, r.up[1] = b.lin_damp, r.up[2] = b.ang_damp;
+            bbs.push_back(r);
+            st.billboard_submeshes++;
+            continue;
+        }
         r.nif_mode = (u8)std::min<u16>(g.billboard_mode, 255);
         r.mode = (g.billboard_mode == 1 || g.billboard_mode == 5 || g.billboard_mode == 9) ? OSK_BILLBOARD_UP : OSK_BILLBOARD_FACE;
         r.pivot[0] = m[3], r.pivot[1] = m[7], r.pivot[2] = m[11];
-        f32 ax[3][3], ext[3] = {0, 0, 0}, nsum[3] = {0, 0, 0};
-        for (int k = 0; k < 3; k++) {
-            f32 a[3] = {m[k], m[4 + k], m[8 + k]};
-            if (!norm3(a)) a[0] = k == 0, a[1] = k == 1, a[2] = k == 2;
-            std::memcpy(ax[k], a, sizeof a);
-        }
-        for (int k = 0; k < 3; k++) {  // the node's extent along each axis over every submesh of this node
-            f32 lo = 1e30f, hi = -1e30f;
+        // The game turns the node's Z to the camera with its Y up or, in mode 5, its Y to it with Z up.
+        const int f = g.billboard_mode == 5 ? 1 : 2;
+        f32 fa[3] = {m[f], m[4 + f], m[8 + f]}, ua[3] = {m[3 - f], m[7 - f], m[11 - f]};
+        if (!norm3(fa)) fa[0] = 0.f, fa[1] = f == 1, fa[2] = f == 2;
+        if (f == 1) {  // and mirrors that card: the side of its faces is the one to be seen
+            f32 nsum[3] = {0, 0, 0};
             for (const Sub &o : subs)
                 if (o.bb == sb.bb)
-                    for (const V &v : o.verts) {
-                        f32 d[3] = {v.p[0] - r.pivot[0], v.p[1] - r.pivot[1], v.p[2] - r.pivot[2]};
-                        f32 t = dot3(d, ax[k]);
-                        lo = std::min(lo, t), hi = std::max(hi, t);
-                        if (!k) for (int c = 0; c < 3; c++) nsum[c] += v.n[c];
-                    }
-            ext[k] = hi - lo;
+                    for (const V &v : o.verts) for (int c = 0; c < 3; c++) nsum[c] += v.n[c];
+            if (dot3(nsum, fa) < 0.f) for (int c = 0; c < 3; c++) fa[c] = -fa[c];
         }
-        int f = 0;
-        for (int k = 1; k < 3; k++)
-            if (ext[k] < ext[f] - 1e-4f) f = k;
-        f32 fa[3] = {ax[f][0], ax[f][1], ax[f][2]};
-        if (dot3(nsum, fa) < 0.f) for (int c = 0; c < 3; c++) fa[c] = -fa[c];
-        f32 ua[3] = {ax[f == 2 ? 1 : 2][0], ax[f == 2 ? 1 : 2][1], ax[f == 2 ? 1 : 2][2]};
-        f32 d = dot3(ua, fa);
+        const f32 d = dot3(ua, fa);
         for (int c = 0; c < 3; c++) ua[c] -= fa[c] * d;
         if (!norm3(ua)) any_perp(fa, ua);
         std::memcpy(r.facing, fa, sizeof fa);

@@ -15,6 +15,7 @@
  * (osk_world_water_table -> osk_gfx_set_water_types, wired by the app). */
 #include "core/frame.h"
 #include "world/world_landscape.h"
+#include "world/world_prop_int.h"
 
 #include <math.h>
 #include <string.h>
@@ -177,7 +178,9 @@ static struct {
     u8 tl_clean_valid;      /* 1 = skip per-frame tree_refresh_enable scan until egen/hgen changes */
     void *cw_mem;           /* cellwater.osk: water of the cells drawn as terrain alone */
     const OskCellWaterEntry *cw;
-    u32 cw_count;
+    u32 cw_count, patch_count;
+    const OskWaterPatch *patch; /* in cw_mem, or patch_mem */
+    OskWaterPatch *patch_mem;
 } L;
 
 /* ---------------------------------------------------------------- helpers */
@@ -1531,8 +1534,8 @@ static void cell_water_load(void) {
     OskCellWaterHeader *h = (OskCellWaterHeader *)oskshim_alloc(e->size);
     if (!h) return;
     if (osk_pak_read_sync(pak, e, 0, h, e->size) != (s64)e->size || h->magic != OSK_CELLWATER_MAGIC ||
-        h->version != OSK_CELLWATER_VERSION || h->entry_size != sizeof(OskCellWaterEntry) ||
-        (u64)sizeof *h + (u64)h->count * sizeof(OskCellWaterEntry) > e->size) {
+        !h->version || h->version > OSK_CELLWATER_VERSION || /* (v1: no placed waters, the count is 0) */ h->entry_size != sizeof(OskCellWaterEntry) ||
+        (u64)sizeof *h + (u64)h->count * sizeof(OskCellWaterEntry) + (u64)h->patch_count * (h->version < 3 ? OSK_CELLWATER_PATCH_V2 : sizeof(OskWaterPatch)) > e->size) {
         OSK_LOGW("world: cellwater.osk unreadable");
         oskshim_free(h);
         return;
@@ -1540,7 +1543,67 @@ static void cell_water_load(void) {
     L.cw_mem = h;
     L.cw = (const OskCellWaterEntry *)(h + 1);
     L.cw_count = h->count;
-    OSK_LOGI("world: water heights of %u cells", (unsigned)L.cw_count);
+    L.patch = (const OskWaterPatch *)(L.cw + h->count);
+    L.patch_count = h->patch_count;
+    if (h->version < 3 && L.patch_count) { /* (an older conversion: nobody knows which ref a water is) */
+        OskWaterPatch *p = (OskWaterPatch *)oskshim_alloc(L.patch_count * sizeof *p);
+        for (u32 i = 0; p && i < L.patch_count; i++)
+            memcpy(&p[i], (const u8 *)(L.cw + h->count) + (size_t)i * OSK_CELLWATER_PATCH_V2, OSK_CELLWATER_PATCH_V2), p[i].ref = 0, p[i].rise = 0.f;
+        L.patch = L.patch_mem = p;
+        if (!p) L.patch_count = 0;
+    }
+    OSK_LOGI("world: water heights of %u cells, %u placed waters", (unsigned)L.cw_count, (unsigned)L.patch_count);
+}
+
+/* The water patches of the cell: [*first, end) of L.patch, sorted by (world, cell). */
+static u32 cell_patches(u32 world, u32 cell, u32 *first) {
+    u32 lo = 0, hi = L.patch_count;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        const OskWaterPatch *p = &L.patch[mid];
+        if (p->world_form_id < world || (p->world_form_id == world && p->cell < cell)) lo = mid + 1; else hi = mid;
+    }
+    *first = lo;
+    while (hi < L.patch_count && L.patch[hi].world_form_id == world && L.patch[hi].cell == cell) hi++;
+    return hi;
+}
+
+static u32 water_surfaces(f32 x, f32 y, f32 z[8], u32 form[8], u32 *open) {
+    u32 n = 0, i;
+    *open = 0;
+    if (!L.init || !L.world_form) return 0;
+    const s32 gx = (s32)floorf(x / OSK_CELL_SIZE), gy = (s32)floorf(y / OSK_CELL_SIZE);
+    if (!L.interior) {
+        const OskCellWaterEntry *c = cell_water(gx, gy);
+        if (c) form[n] = c->water_form_id, z[n++] = c->height, *open = 1u;
+    }
+    const u32 end = L.interior ? cell_patches(0, L.world_form, &i) : cell_patches(L.world_form, osk_cellwater_grid(gx, gy), &i);
+    for (; i < end && n < 8u; i++) {
+        const OskWaterPatch *p = &L.patch[i];
+        const f32 dx = x - p->pos[0], dy = y - p->pos[1];
+        f32 at[3];
+        if (fabsf(dx * p->axis[0] + dy * p->axis[1]) > p->half[0] || fabsf(dy * p->axis[0] - dx * p->axis[1]) > p->half[1]) continue;
+        if (p->ref && we_ref_state(p->ref) == 1) continue; /* (not let in yet: the flood of Irkngthand) */
+        const int rises = p->ref && w_moved_to(p->ref, at); /* (a flood is everywhere under its surface, below a ledge too) */
+        *open |= (u32)rises << n;
+        form[n] = p->water_form_id, z[n++] = rises ? at[2] + p->rise : p->pos[2];
+    }
+    return n;
+}
+
+u32 osk_world_water_surfaces(void *user, f32 x, f32 y, f32 z[8], u32 *open) {
+    u32 form[8];
+    (void)user;
+    return water_surfaces(x, y, z, form, open);
+}
+
+const OskWaterType *osk_world_water_type(f32 x, f32 y, f32 z) {
+    f32 at[8];
+    u32 form[8], open;
+    const u32 n = water_surfaces(x, y, at, form, &open);
+    for (u32 i = 0; i < n; i++)
+        if (fabsf(at[i] - z) < 1.f) return water_type(form[i] ? form[i] : L.water ? L.water->default_water_form_id : 0);
+    return NULL;
 }
 
 static void water_draws(const OskFrameView *v, const OskFrustum *fr, OskDrawList *out, OskWorldStats *st,
@@ -1621,6 +1684,7 @@ void wl_shutdown(void) {
     if (!L.init) return;
     wl_close();
     oskshim_free(L.cw_mem);
+    oskshim_free(L.patch_mem);
     oskshim_free(L.heap_mem);
     memset(&L, 0, sizeof L);
 }

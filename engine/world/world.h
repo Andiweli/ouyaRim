@@ -408,6 +408,11 @@ enum { OSK_WRLD_NO_SKY = 0x20u }; /* WRLD DATA: Blackreach, AlftandWorld, Labyri
 /* 1 when (x, y) lies in a land quadrant the game does not draw (landhide.osk) in the open exterior world: an
  * OskCollisionHoleFn (osk_collision_set_hole_fn(col, osk_world_land_hole, NULL)), user unused. */
 int osk_world_land_hole(void *user, f32 x, f32 y);
+/* The water over and under (x, y) here, from cellwater.osk: the exterior cell's own and what is placed (ponds, creeks, the water of
+ * caves). An OskCollisionWaterFn (osk_collision_set_water_fn(col, osk_world_water_surfaces, NULL)), user unused. */
+u32 osk_world_water_surfaces(void *user, f32 x, f32 y, f32 z[8], u32 *open);
+/* The WATR type of the water at (x, y) whose surface is at z (NULL: not known). */
+const struct OskWaterType *osk_world_water_type(f32 x, f32 y, f32 z);
 /* 1 when the cell containing pos (exterior) or the interior cell is ready (refs + OSKX). Exterior cells that
  * do not exist in the world index count as ready (nothing to load). */
 int osk_world_ready_at(const f32 pos[3]);
@@ -453,6 +458,16 @@ void osk_world_set_ref_parent_fn(OskWorldRefStateFn fn, void *user);
 /* The resolved state of any ref by form id (loaded or not): the script state, else its initial state from the parent
  * source; 1 = disabled, 0 = enabled, -1 = unknown. Signature of an OskWorldRefStateFn / OskNavRefStateFn (user unused). */
 int osk_world_ref_form_state(void *user, u32 form_id);
+/* Placed things that stand in for one from a levelled list (osk/actors.h 'XLIB'): asked for every reference of a cell as
+ * it loads. what: 0 = it is what it is; else `base` (0 = nothing came of it: it is not there), its model and a guess at its
+ * radius, and the cell's table has that from then on (OskCellRef, mesh_keys). Once the model is in, `bounds` hears the
+ * sphere it really has. */
+typedef struct OskWorldStandIn { u32 base; f32 radius; u64 mesh; } OskWorldStandIn;
+typedef int (*OskWorldStandInFn)(void *user, u32 ref, OskWorldStandIn *out);
+typedef void (*OskWorldStandInBoundsFn)(void *user, u32 cell_id, u32 ref_index, const f32 sphere[4]);
+/* A cell's payload is in, nothing of it is made yet: whoever keeps things about its references may put them right first. */
+typedef void (*OskWorldCellComesFn)(void *user, const OskCellHeader *cell, const OskCellRef *refs);
+void osk_world_set_stand_in_fns(OskWorldCellComesFn comes, OskWorldStandInFn what, OskWorldStandInBoundsFn bounds, void *user);
 /* I1: extra refs for which the state callback is consulted besides persistent / enable-parent refs (pickable
  * items: taken refs report disabled). Evaluated once per ref when its cell becomes ready (and for loaded cells when
  * either callback is installed). Returns 0 or OSK_WORLD_CAND_*. */
@@ -474,8 +489,8 @@ u32 osk_world_enable_eval_count(void);
 int osk_world_ref_enabled(u32 cell_id, u32 ref_index);
 void osk_world_late_trace_dump(void); /* OSK_LATE_TRACE (world.c): writes what it has and starts anew */
 /* T-INTROVIS: refs a script moved (quest tethered carts, MoveTo props) are drawn at the given transform instead of their
- * placement (rot = REFR Euler radians, the placement's scale is kept). Replaces the list (max 16); call every frame
- * while it is not empty, with count 0 to clear. Only persistent refs of the open worldspace are found. */
+ * placement (rot = REFR Euler radians, the placement's scale is kept). Replaces the list (max 32); call every frame
+ * while it is not empty, with count 0 to clear. Only persistent refs of loaded cells are found. */
 typedef struct OskWorldMovedRef { u32 form_id; f32 pos[3], rot[3]; } OskWorldMovedRef;
 void osk_world_set_moved_refs(const OskWorldMovedRef *refs, u32 count);
 /* Refs the physics moved (engine/app/app_physics.c): drawn at `world` (object -> world, the placement's scale included)

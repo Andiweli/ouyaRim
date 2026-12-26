@@ -41,8 +41,9 @@ public:
     std::vector<u8> clips() const;    // 'PCLP'
     std::vector<u8> strings() const;  // 'PCLS'
 
+    u32 str(const std::string &s);    // its place in 'PCLS'
+
 private:
-    u32 str(const std::string &s);
     std::map<u32, OskRecPropModel> rows_;
     std::map<std::string, OskRecPropModel> by_path_;
     std::vector<u32> lists_;

@@ -24,6 +24,8 @@
  *   'ALVL' key = osk_synth_key(RECORDS, 'RTAB', 'ALVL', 0)  key = ACHR ref form id, row OskRecActorLevel: what the level
  *          of a placement whose NPC goes through a levelled list depends on (its encounter zone, its XLCM modifier),
  *          and the level its 'ACHR' npc / 'NPCA' look was picked at (osk-records --pc-level, default 1: a new game).
+ *   'XLIB' key = osk_synth_key(RECORDS, 'RTAB', 'XLIB', 0)  key = REFR form id, row OskRecStandIn (it has an 'ALVL' row
+ *          too where a zone or a modifier counts).
  *   osk_lvln_choose (on an OskRecLvl's entries) is the pick both the converter and the runtime use.
  */
 #ifndef OSK_ACTORS_FORMAT_H
@@ -70,6 +72,19 @@ typedef struct OskRecActorLevel {
     u8 min_level, max_level; /* the zone's; max 0 = no maximum */
     u8 zone_flags;      /* OSK_ECZN_F_* */
 } OskRecActorLevel;     /* 8 B */
+
+/* 'XLIB' (records.osk, key = REFR form id; optional, records format 18): things that stand in for one from a levelled list
+ * (REFR XLIB: 2,702 potions, books, weapons, pieces of armour and soul gems; their own base, DummyPotion ..., is only an
+ * editor marker). When its cell loads the list is rolled, for the level its 'ALVL' row gives, and the reference is what
+ * came of it from then on; when nothing came it is rolled again the next time (exe 0x4ec5e0). Bundles of arrows have a row
+ * as well, for how many they are (REFR XCNT), and so has whatever never comes back (flag 0x40000000).
+ * 'CZON' (records.osk, key = CELL or WRLD form id; format 18): its encounter zone (XEZN), a u32. */
+enum { OSK_STANDIN_F_NO_SETTLE = 1, OSK_STANDIN_F_NO_RESPAWN = 2 }; /* REFR flags 0x20000000, 0x40000000 */
+typedef struct OskRecStandIn {
+    u32 list;           /* LVLI, 0 = it is what it is */
+    u16 count;          /* XCNT, 0 = one */
+    u16 flags;          /* OSK_STANDIN_F_* */
+} OskRecStandIn;        /* 8 B */
 
 /* NPCA mesh list entry = 4 u32: mesh key lo, mesh key hi (osk_path_key of the skinned .nif), biped slot mask the
  * mesh covers (ARMA BODT), source form (ARMA, or NPC_/HDPT for heads). Order: race skin parts not covered by the

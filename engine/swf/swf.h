@@ -76,6 +76,7 @@ SwfVal swf_method(SwfPlayer *p, SwfVal obj, const char *name, int argc, const Sw
 typedef SwfVal (*SwfNative)(SwfPlayer *p, SwfVal self, int argc, const SwfVal *argv);
 SwfVal swf_func(SwfPlayer *p, SwfNative fn);
 /* GameDelegate: deliver a call the movie registered with addCallBack / answer request `id`. */
+void swf_alias(SwfPlayer *p, const char *key, const char *before); /* one of the game's "$" texts gets `before` in front in this movie */
 SwfVal swf_delegate(SwfPlayer *p, const char *name, int argc, const SwfVal *argv);
 void swf_respond(SwfPlayer *p, SwfVal id, int argc, const SwfVal *argv);
 void *swf_user(SwfPlayer *p);

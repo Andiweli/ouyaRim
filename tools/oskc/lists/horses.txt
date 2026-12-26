@@ -1,0 +1,81 @@
+# Riding (horses.osk; osk-anim convert): the horse's gaits, jumps and idles that anims.osk lacks, the rider's clips that go
+# with them, and the clips of getting on and off, which hold both of them (split into one clip each).
+skeleton meshes/actors/horse/character assets/skeleton.hkx
+skeleton meshes/actors/character/character assets/skeleton.hkx
+project meshes/actors/horse/character assets/skeleton.hkx HorseProject.txt meshes/actors/horse
+project meshes/actors/character/character assets/skeleton.hkx DefaultMale.txt meshes/actors/character
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/trotforward.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/trotforwardl.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/trotforwardr.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/runforwardl.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/runforwardr.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/sprintforward.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/turnloopingl.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/turnloopingr.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/jumpstart.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/jumpfall.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/jumpland.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/jumpstart_sprint.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/jumpfall_sprint.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/jumpland_sprint.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/idle_rearup.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/staggerbacklarge.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/staggerforward.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/idle_head1.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/idle_head2.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/idle_head3.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/idle_head4.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/idle_headshake.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/idle_tail1.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/idle_tail2.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/idle_tail3.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/idle_tail4.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/idle_tail5.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/idle_tail6.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/idle_graze_start.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/idle_graze_loop.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/idle_graze_stop.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/idle_pawing.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/attack2.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/recoil2.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/getupl.hkx
+anim meshes/actors/horse/character assets/skeleton.hkx meshes/actors/horse/animations/getupr.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/idle.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/walkforward.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/trotforward.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/trotforwardl.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/trotforwardr.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/runforward.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/runforwardl.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/runforwardr.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/sprintforward.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/turnloopingl.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/turnloopingr.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/jumpstart.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/jumpfall.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/jumpland.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/jumpstart_sprint.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/jumpfall_sprint.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/jumpland_sprint.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/idle_rearup.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/staggerbacksmall.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/staggerbacklarge.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/staggerforward.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/idle_head1.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/idle_head2.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/idle_head3.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/idle_head4.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/idle_headshake.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/idle_tail1.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/idle_tail2.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/idle_tail3.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/idle_tail4.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/idle_tail5.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/idle_tail6.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/attack1.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/recoil.hkx
+anim meshes/actors/character/character assets/skeleton.hkx meshes/actors/character/animations/horse_rider/swimf.hkx
+paired 2_|meshes/actors/horse/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&horse/paired_mount.hkx|meshes/actors/horse/animations/paired_mount.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&horse/paired_mount.hkx|meshes/actors/character/animations/horse_rider/paired_mount.hkx
+paired 2_|meshes/actors/horse/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&horse/paired_dismount.hkx|meshes/actors/horse/animations/paired_dismount.hkx
+paired |meshes/actors/character/character assets/skeleton.hkx|meshes/actors/sharedkillmoves/human&horse/paired_dismount.hkx|meshes/actors/character/animations/horse_rider/paired_dismount.hkx

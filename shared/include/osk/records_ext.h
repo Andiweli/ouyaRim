@@ -15,6 +15,7 @@
  *   'DEBR' debris model sets                        OskRecDebr   (magic_records.cpp)
  *   'PRKE' perk entry points, keyed by PERK form id OskRecPerkEntries (records_convert.cpp; the 'PERK' rows of
  *          ui_records.osk are untouched)
+ *   'EFCD' conditions of magic effects              OskRecEfcd   (magic_records.cpp)
  *   'QALX' quest alias extras, keyed by QUST        OskRecQuestAliasExtras (quest_records.cpp): alias spells (ALSP),
  *          alias inventory (CNTO), alias factions (ALFC), alias packages (ALPC), alias keywords (KWDA)
  * Field offsets name the source subrecord (UESP "Skyrim Mod:Mod File Format/<TYPE>"). Strings are 'STRP' offsets. */
@@ -224,6 +225,17 @@ typedef struct OskRecPerkEntries {
     u32 next_perk;         /* NNAM */
     u32 data;              /* DATA bytes 0..3: trait, level, ranks, playable (hidden in byte 4 is dropped) */
 } OskRecPerkEntries;       /* 32 B */
+
+/* ---------------- EFCD: conditions of magic effects ----------------
+ * Keyed by MGEF (the effect's own, effect = 0) and by SPEL / ENCH / SCRL / ALCH / INGR (those of its effect number `effect`).
+ * An effect takes hold when both hold; subject = who it reaches, target = who casts. */
+typedef struct OskRecEffectCond {
+    u32 effect;            /* EFID number of the spell, enchantment, scroll or potion */
+    OskRecCond cond;       /* CTDA, same resolution as 'CNDP' */
+} OskRecEffectCond;        /* 9 u32 */
+typedef struct OskRecEfcd {
+    OskRecList conds;      /* OskRecEffectCond (9 u32), by effect, in the order they are read */
+} OskRecEfcd;              /* 8 B */
 
 /* ---------------- QALX: quest alias extras ---------------- */
 enum { OSK_QALX_SPELL = 0, OSK_QALX_ITEM = 1, OSK_QALX_FACTION = 2, OSK_QALX_PACKAGE = 3, OSK_QALX_KEYWORD = 4 };

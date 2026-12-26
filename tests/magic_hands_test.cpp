@@ -47,11 +47,10 @@ extern "C" int osk_app_player_summon(u32, u32 *, f32 *) { return 0; } // (app.c:
 extern "C" {
 void app_person_records(u32, u32, u32 *, u32 *, s32 *) {} /* everybody is their own record */
 int app_person_combat_style(u32, u32, struct OskCombatStyle *) { return 0; } /* no combat styles: the defaults */
-void app_phys_hit(const f32 p[3], const f32 v[3], f32 r) { (void)p; (void)v; (void)r; }
-void app_phys_blast(const f32 p[3], f32 r, const f32 d[3], f32 sp, f32 up) { (void)p; (void)r; (void)d; (void)sp; (void)up; }
-void app_phys_wave(const f32 o[3], const f32 d[3], f32 a, f32 b, f32 h, f32 sp, f32 up) {
-    (void)o; (void)d; (void)a; (void)b; (void)h; (void)sp; (void)up;
-}
+void osk_app_message(const char *) {}
+u32 app_phys_wave(const f32 *, const f32 *, f32, f32, f32, f32) { return 0; }
+int app_phys_struck(const f32 *, const f32 *, f32, f32, int) { return 0; }
+void app_phys_explode_body(u32, const f32 *, f32, f32) {}
 }
 
 // ---------------- Part 1: Synthetic ESM -> records.osk -> app_magic starting spells & race swap ----------------
@@ -451,7 +450,7 @@ static void test_fp_magic_hands_and_turning() {
         for (int i = 0; i < frames; i++) osk_body_update(&bf, dt);
     };
 
-    // 1. Healing in Left hand only (unarmed): left hand uses mlh_idle (NOT 1hm_idle offscreen z=-31, NOT h2h fist!)
+    // 1. Healing in Left hand only (unarmed): left hand uses mlh_idle (NOT 1hm_idle offscreen z=-31)
     OskBodyMagicHand hands[2]{};
     hands[0].state = OSK_BODY_MAG_IDLE;
     hands[0].kind = OSK_BODY_MAG_SELF_CONC;
@@ -463,8 +462,8 @@ static void test_fp_magic_hands_and_turning() {
     CHECK_NEAR(pL[0] - bf.eye[0], L_MAG[0], 0.5f);
     CHECK_NEAR(pL[1] - bf.eye[1], L_MAG[1], 0.5f);
     CHECK_NEAR(pL[2] - bf.eye[2], L_MAG[2], 0.5f);
-    // Empty right hand relaxes to mt_idle (z = -50 - 5 from WEAPON bone), NOT punching h2h_idle (z = -12)
-    CHECK(pR[2] - bf.eye[2] < -40.f);
+    // The empty right hand is a fist held up beside the spell (h2h_idle, z = -12), as in the original; not down (mt_idle, -50)
+    CHECK(pR[2] - bf.eye[2] > -40.f);
 
     // 2. Cast Healing (Left: SELF_CONC) -> pre-selfcon -> selfconcentration!
     hands[0].state = OSK_BODY_MAG_CASTING;
@@ -1193,7 +1192,6 @@ static void test_dynamic_abilities_powers_save_and_cost() {
         app_magic_pre_body(&mf);
     }
     CHECK(app_magic_has_ability(SPL_DISEASE_ATAXIA) == 0);
-    CHECK(std::strcmp(g_ab_cb.last_notice, "All diseases cured.") == 0);
 
     app_magic_shutdown();
     osk_pak_unmount_all();

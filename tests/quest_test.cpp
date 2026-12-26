@@ -22,6 +22,7 @@ extern "C" {
 }
 
 #include <cmath>
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <strings.h>
@@ -49,6 +50,7 @@ enum : u32 {
     QUEST = 0xA00, GLOBV = 0xA10, GLOBC = 0xA11, NPC = 0xA20, KW = 0xA30, LCRT = 0xA31, LOC = 0xA40, FACTN = 0xA50,
     WCELL = 0xA60, ACHR_BOSS = 0xA61, REF_CHEST = 0xA62, REF_MARKER = 0xA63, REF_CHILD = 0xA64, STAT = 0xA70,
     Q_NOLIST = 0xA01, Q_NOTYPE = 0xA02, LCRT_B = 0xA32, // required "reference of a type in that location" aliases
+    Q_KEEPS = 0xA03, Q_WANTS = 0xA04, Q_WANTS_PLACE = 0xA05, Q_WANTS_TYPE = 0xA06, Q_SHARES = 0xA07, // what is reserved
     NPC_TRAITS = 0xA21, VTYP_A = 0xA80,
     // T-QUEST7: a second location (the world's own), an exterior cell with its own location, a lever, what it activates
     // (T7B, linked to T7C), a ref that starts disabled, a shout trigger (base script, non-persistent), a scripted effect
@@ -56,7 +58,7 @@ enum : u32 {
     LOC2 = 0xA41, XCELL = 0xAB0, T7LEVER = 0xAB1, T7B = 0xAB2, T7C = 0xAB3, T7FOG = 0xAB4, T7ACTI = 0xAB5, T7MGEF = 0xAB6,
     // T-CHARS4 hostility: predator (Unaggressive + aggro radius + Foolhardy), deer (same, Cowardly), bandit (Very
     // Aggressive), a creature that takes its AI data from the predator (TPLT, ACBS template flag 0x10)
-    NPC_WOLF = 0xA22, NPC_DEER = 0xA23, NPC_RAIDER = 0xA24, NPC_TPL_WOLF = 0xA25, NPC_TPL_STATS = 0xA26,
+    FACT_BRAWL = 0xA1F, NPC_WOLF = 0xA22, NPC_DEER = 0xA23, NPC_RAIDER = 0xA24, NPC_TPL_WOLF = 0xA25, NPC_TPL_STATS = 0xA26,
     // Q3: the game clock globals (Skyrim.esm form ids and record values)
     G_YEAR = 0x35, G_MONTH = 0x36, G_DAY = 0x37, G_HOUR = 0x38, G_DAYS = 0x39, G_TIMESCALE = 0x3A
 };
@@ -88,13 +90,13 @@ static std::vector<Obj> make_scripts() {
                                   native_fn("RegisterForAnimationEvent", "Bool", {{"ObjectReference", "akSender"}, {"String", "asEventName"}})}));
     v.push_back(base("Keyword", "Form", {}));
     v.push_back(base("ObjectReference", "Form",
-                     {native_fn("Disable", "None", {{"Bool", "abFadeOut"}}), native_fn("Enable", "None", {{"Bool", "abFadeIn"}}), native_fn("IsDisabled", "Bool", {}),
+                     {native_fn("PlayAnimation", "Bool", {{"String", "asAnimation"}}), native_fn("Disable", "None", {{"Bool", "abFadeOut"}}), native_fn("Enable", "None", {{"Bool", "abFadeIn"}}), native_fn("IsDisabled", "Bool", {}),
                       native_fn("GetLinkedRef", "ObjectReference", {{"Keyword", "apKeyword"}}),
                       native_fn("Activate", "Bool", {{"ObjectReference", "akActivator"}, {"Bool", "abDefault"}}),
                       native_fn("Is3DLoaded", "Bool", {})}));
     v.push_back(base("Actor", "ObjectReference",
                      {native_fn("SetFactionRank", "None", {{"Faction", "akFaction"}, {"Int", "aiRank"}}),
-                      native_fn("AddPerk", "None", {{"Perk", "akPerk"}}),
+                      native_fn("AddPerk", "None", {{"Perk", "akPerk"}}), native_fn("PlayIdle", "Bool", {{"Form", "akIdle"}}),
                       native_fn("IsInFaction", "Bool", {{"Faction", "akFaction"}}),
                       native_fn("SetActorValue", "None", {{"String", "asValueName"}, {"Float", "afValue"}}),
                       native_fn("GetActorValue", "Float", {{"String", "asValueName"}})}));
@@ -232,7 +234,7 @@ static std::vector<Obj> make_scripts() {
         Obj t;
         t.name = "T8Fn";
         t.parent = "ObjectReference";
-        t.vars = {{"Bool", "child", B(false)}};
+        t.vars = {{"Bool", "child", B(false)}, {"Int", "heard", N(0)}};
         State ts;
         Fn c;
         c.name = "Child";
@@ -245,6 +247,31 @@ static std::vector<Obj> make_scripts() {
         k.locals = {{"None", "::NoneVar"}};
         k.code = {call(CALLMETHOD, {I("AddPerk"), I("a"), I("::NoneVar")}, {I("p")})};
         ts.fns.push_back(k);
+        Fn l;
+        l.name = "Listen";
+        l.params = {{"String", "n"}};
+        l.locals = {{"Bool", "::b"}};
+        l.code = {call(CALLMETHOD, {I("RegisterForAnimationEvent"), I("self"), I("::b")}, {I("self"), I("n")})};
+        ts.fns.push_back(l);
+        Fn lt;
+        lt.name = "ListenTo";
+        lt.params = {{"Actor", "a"}, {"String", "n"}};
+        lt.locals = {{"Bool", "::b"}};
+        lt.code = {call(CALLMETHOD, {I("RegisterForAnimationEvent"), I("self"), I("::b")}, {I("a"), I("n")})};
+        ts.fns.push_back(lt);
+        Fn id;
+        id.name = "Idle";
+        id.params = {{"Actor", "a"}, {"Form", "i"}};
+        id.locals = {{"Bool", "::b"}};
+        id.code = {call(CALLMETHOD, {I("PlayIdle"), I("a"), I("::b")}, {I("i")})};
+        ts.fns.push_back(id);
+        Fn pl;
+        pl.name = "Plays";
+        pl.params = {{"String", "n"}};
+        pl.locals = {{"Bool", "::b"}};
+        pl.code = {call(CALLMETHOD, {I("PlayAnimation"), I("self"), I("::b")}, {I("n")})};
+        ts.fns.push_back(pl);
+        ts.fns.push_back(count("OnAnimationEvent", {{"ObjectReference", "a"}, {"String", "n"}}, "heard"));
         t.states.push_back(ts);
         v.push_back(t);
     }
@@ -299,6 +326,8 @@ static Bytes make_plugin() {
                             record("GLOB", 0, G_TIMESCALE, cat({sub("EDID", zs("TimeScale")), sub("FNAM", Bytes{'f'}), sub("FLTV", pod(20.f))}))}));
     Bytes kywd = group(label_tag("KYWD"), 0, record("KYWD", 0, KW, sub("EDID", zs("LinkKW"))));
     Bytes fact = group(label_tag("FACT"), 0, record("FACT", 0, FACTN, cat({sub("EDID", zs("BanditFaction")), sub("DATA", pod((u32)0))})));
+    fact = group(label_tag("FACT"), 0, cat({record("FACT", 0, FACTN, cat({sub("EDID", zs("BanditFaction")), sub("DATA", pod((u32)0))})),
+                                            record("FACT", 0, FACT_BRAWL, cat({sub("EDID", zs("BrawlFaction")), sub("DATA", pod((u32)2))}))})); // "special combat"
     Bytes npc = group(label_tag("NPC_"), 0,
                       cat({record("NPC_", 0, NPC, cat({sub("EDID", zs("BanditChief")), sub("FULL", zs("Bandit Chief")),
                                                        sub("KWDA", pod((u32)KW)), sub("KSIZ", pod((u32)1))})),
@@ -339,8 +368,18 @@ static Bytes make_plugin() {
                     sub("ALLS", pod((u32)0)), sub("ALID", zs("Place")), sub("FNAM", pod((u32)0)), sub("ALFL", pod(loc)), sub("ALED", {}),
                     sub("ALST", pod((u32)1)), sub("ALID", zs("Thing")), sub("FNAM", pod((u32)0)), sub("ALFA", pod((u32)0)), sub("ALRT", pod((u32)LCRT_B)), sub("ALED", {})});
     };
+    // the chest by name, a place by name, the marker by its type there; with the flags of each
+    auto wants = [](const char *edid, u32 named, u32 place, u32 typed) {
+        return cat({sub("EDID", zs(edid)), sub("DNAM", cat({pod((u16)0), pod((u8)50), pod((u8)0), pod((u32)0), pod((u32)6)})), sub("ANAM", pod((u32)3)),
+                    sub("ALST", pod((u32)0)), sub("ALID", zs("Chest")), sub("FNAM", pod(named)), sub("ALFR", pod((u32)REF_CHEST)), sub("ALED", {}),
+                    sub("ALLS", pod((u32)1)), sub("ALID", zs("Place")), sub("FNAM", pod(place)), sub("ALFL", pod((u32)LOC)), sub("ALED", {}),
+                    sub("ALST", pod((u32)2)), sub("ALID", zs("Marker")), sub("FNAM", pod(typed)), sub("ALFA", pod((u32)1)), sub("ALRT", pod((u32)LCRT)), sub("ALED", {})});
+    };
     Bytes qust = group(label_tag("QUST"), 0, cat({record("QUST", 0, QUEST, q), record("QUST", 0, Q_NOLIST, needs("NeedsNoList", LOC2)),
-                                                  record("QUST", 0, Q_NOTYPE, needs("NeedsNoType", LOC))}));
+                                                  record("QUST", 0, Q_NOTYPE, needs("NeedsNoType", LOC)),
+                                                  record("QUST", 0, Q_KEEPS, wants("Keeps", 1, 1, 1)), record("QUST", 0, Q_WANTS, wants("Wants", 0, 0x200, 0x200)),
+                                                  record("QUST", 0, Q_WANTS_PLACE, wants("WantsPlace", 0x200, 0, 0x200)), record("QUST", 0, Q_WANTS_TYPE, wants("WantsType", 0x200, 0x200, 0)),
+                                                  record("QUST", 0, Q_SHARES, wants("Shares", 0x200, 0x200, 0x200))}));
     // world: persistent cell with the boss (ACHR, linked to the marker), the chest, the marker, and an enable child
     Bytes pcell = record("CELL", esm::REC_PERSISTENT, WCELL, cat({sub("DATA", pod((u16)0))}));
     Bytes boss = record("ACHR", esm::REC_PERSISTENT, ACHR_BOSS,
@@ -689,6 +728,57 @@ static void test_runtime(Env &e) {
     f32 p[3];
     u32 w = 0, c = 0;
     CHECK(osk_quest_ref_position(qs, REF_CHEST, p, &w, &c) && w == 0x3C && p[0] == 4096.f * 5);
+    { // an alias with a script hears of the load of what a script made as well (the prisoners of a war fort, CWMission04), and only near it
+        const u32 made = osk_quest_spawn(qs, NPC_WOLF, (const f32[3]){20000.f, 0, 0}, 0, 0);
+        CHECK(made != 0);
+        osk_quest_alias_force(qs, QUEST, 1, made);
+        const void *pkai0 = qs->t.pkai; // nobody's AI runs without packages, and the load pass runs with it
+        OskRecTableHeader none;
+        std::memcpy(&none, table(e, "NPC_"), sizeof none);
+        none.count = 0;
+        qs->t.pkai = &none;
+        for (int i = 0; i < 120; i++) osk_quest_sys_update(qs, 0.05f, 0);
+        OskQuestAiStats a0, a1;
+        osk_quest_ai_stats(qs, &a0);
+        osk_quest_sys_set_player(qs, (const f32[3]){19900.f, 0, 0}, 0x3C, 0);
+        for (int i = 0; i < 120; i++) osk_quest_sys_update(qs, 0.05f, 0);
+        osk_quest_ai_stats(qs, &a1);
+        CHECK(a1.load_events == a0.load_events + 1);
+        { // who fights the player: without a game whoever is hostile and near; in one that is for the app, by who notices him
+          // (Helgen's soldiers came for him from two rooms away the moment they were switched on, 1.1)
+            const u32 wolf = osk_quest_spawn(qs, NPC_WOLF, (const f32[3]){19800.f, 0, 0}, 0, 0);
+            CHECK(wolf != 0);
+            auto near_it = [&](int on) {
+                osk_quest_game_fights(qs, on);
+                for (int i = 0; i < 40; i++) qs->ai_ref[0] = qs->ai[0].ref = wolf, qs->ai[0].eval_t = 0.f, osk_quest_sys_update(qs, 0.05f, 0);
+                qs->ai_ref[0] = qs->ai[0].ref = 0;
+            };
+            near_it(1);
+            CHECK(!osk_quest_combat_target(qs, wolf));
+            near_it(0);
+            CHECK(osk_quest_combat_target(qs, wolf) == OSK_PLAYER_REF);
+            osk_quest_game_fights(qs, 1); // a save keeps a fight; one of 1.1, which does not say how it began, does not
+            const u32 by_script = 0x00FACE21; // (nobody's enemy but for the script that set it on him)
+            osk_quest_start_combat(qs, by_script, OSK_PLAYER_REF);
+            const u32 wn = osk_quest_save(qs, buf.data(), (u32)buf.size());
+            CHECK(wn && osk_quest_load(qs, buf.data(), wn) == OSK_OK && osk_quest_combat_target(qs, wolf) == OSK_PLAYER_REF);
+            const auto tag = std::search(buf.begin(), buf.begin() + wn, "FGTS", "FGTS" + 4);
+            CHECK(tag != buf.begin() + wn);
+            if (tag != buf.begin() + wn) *tag = 'f';
+            CHECK(osk_quest_load(qs, buf.data(), wn) == OSK_OK && !osk_quest_combat_target(qs, wolf));
+            CHECK(osk_quest_combat_target(qs, by_script) == OSK_PLAYER_REF);
+            osk_quest_stop_combat(qs, by_script);
+            osk_quest_game_fights(qs, 0);
+            for (int i = 0; i < 120; i++) osk_quest_sys_update(qs, 0.05f, 0);
+            osk_quest_ai_stats(qs, &a1);
+        }
+        osk_quest_sys_set_player(qs, (const f32[3]){0, 0, 0}, 0x3C, 0);
+        for (int i = 0; i < 120; i++) osk_quest_sys_update(qs, 0.05f, 0);
+        osk_quest_ai_stats(qs, &a0);
+        CHECK(a0.unload_events == a1.unload_events + 1);
+        osk_quest_alias_force(qs, QUEST, 1, REF_CHEST);
+        qs->t.pkai = pkai0;
+    }
     // Stop clears aliases, after a moment: the last fragments still use them (T-QUEST8)
     const u32 fill0 = osk_quest_alias_ref(qs, QUEST, 0);
     osk_quest_stop(qs, QUEST);
@@ -724,6 +814,73 @@ static void test_hostility(Env &e) {
     osk_quest_set_commander(e.qs, third, ref);                         // what it commands in turn is the player's too
     CHECK(osk_quest_actor_hostile_as(e.qs, third, NPC_RAIDER) == 0);
     CHECK(osk_quest_actors_hostile(e.qs, third, NPC_RAIDER, ref, NPC_WOLF) == 0); // one side: no fights among them
+    { // a brawl (DGIntimidateQuest's aliases): fists only, and the player's own people stay out of it
+        OskQuestSys *qs = e.qs;
+        const int qi = osk_q_index(qs, QUEST);
+        const u32 slot = qs->qrows[qi].aliases.first, was_n = qs->nqafc, was = qs->alias_fill[slot];
+        const u8 was_f = qs->qstate[qi].flags;
+        CHECK(!osk_quest_brawls(qs, foe) && qi >= 0 && was_n < OSK_Q_QAFC);
+        qs->qafc[was_n].faction = FACT_BRAWL, qs->qafc[was_n].slot = slot, qs->qafc[was_n].qi = (u32)qi, qs->nqafc++;
+        qs->alias_fill[slot] = foe, qs->alias_gen++;
+        qs->qstate[qi].flags &= (u8)~QS_RUNNING;
+        CHECK(!osk_quest_brawls(qs, foe));                             // (the quest does not run)
+        qs->qstate[qi].flags |= QS_RUNNING;
+        CHECK(osk_quest_brawls(qs, foe) && !osk_quest_brawls(qs, ref) && !osk_quest_brawls(qs, OSK_PLAYER_REF));
+        *osk_q_kv(qs, KV_FACTION, foe, FACT_BRAWL, 1) = 999u;           // a script takes him out of what the alias gave him (RemoveFromFaction) ...
+        CHECK(!osk_quest_brawls(qs, foe) && osk_q_faction_rank(qs, foe, FACT_BRAWL) < 0);
+        osk_q_alias_joins(qs, slot, foe);                              // ... until he fills it anew
+        CHECK(osk_quest_brawls(qs, foe));
+        osk_quest_actor_combat_state(qs, foe, OSK_PLAYER_REF, 1);
+        CHECK(osk_quest_actors_hostile(qs, ref, NPC_WOLF, foe, NPC_DEER) == 0); // it was 1: a carriage driver helped to kill Hofgrir
+        qs->nqafc = was_n, qs->alias_gen++;
+        CHECK(!osk_quest_brawls(qs, foe) && osk_quest_actors_hostile(qs, ref, NPC_WOLF, foe, NPC_DEER) == 1); // a real fight is its own too
+        osk_quest_actor_combat_state(qs, foe, 0, 0);
+        qs->alias_fill[slot] = was, qs->qstate[qi].flags = was_f, qs->alias_gen++;
+    }
+    { // StartCombat on one after the other: it is all of theirs (Rikke, set on the player, Ulfric and Galmar), until StopCombat
+        OskQuestSys *qs = e.qs;
+        const u32 general = 0x00FACE11, galmar = 0x00FACE12;
+        osk_quest_start_combat(qs, general, OSK_PLAYER_REF);
+        osk_quest_start_combat(qs, general, galmar);
+        CHECK(osk_quest_combat_target(qs, general) == galmar);
+        CHECK(osk_quest_actors_hostile(qs, general, NPC_DEER, galmar, NPC_DEER) == 1 && osk_quest_actors_hostile(qs, galmar, NPC_DEER, general, NPC_DEER) == 1);
+        CHECK(osk_quest_actor_hostile_as(qs, general, NPC_DEER) != 0);  // (the one before is not let off)
+        osk_quest_start_combat(qs, general, OSK_PLAYER_REF);
+        CHECK(osk_quest_combat_target(qs, general) == OSK_PLAYER_REF && osk_quest_actors_hostile(qs, general, NPC_DEER, galmar, NPC_DEER) == 1);
+        osk_quest_stop_combat(qs, general);
+        CHECK(!osk_quest_combat_target(qs, general) && osk_quest_actor_hostile_as(qs, general, NPC_DEER) == 0);
+        CHECK(osk_quest_actors_hostile(qs, general, NPC_DEER, galmar, NPC_DEER) == 0);
+    }
+    { // both armies of a siege are given a faction that is the player's enemy: his own side, his ally, leaves him in peace all the same
+        OskQuestSys *qs = e.qs;
+        const int qi = osk_q_index(qs, QUEST);
+        const u32 slot = qs->qrows[qi].aliases.first, was_n = qs->nqafc, was = qs->alias_fill[slot], soldier = 0x00FACE04, enemy = 0x00FAC001, legion = 0x00FAC002;
+        const u8 was_f = qs->qstate[qi].flags;
+        *osk_q_kv(qs, KV_FACTION, OSK_PLAYER_REF, OSK_PLAYER_FACTION, 1) = 1000u; // (rank 0)
+        CHECK(osk_q_faction_rank(qs, OSK_PLAYER_REF, OSK_PLAYER_FACTION) == 0 && was_n + 2 <= OSK_Q_QAFC);
+        for (u32 k = 0; k < 2; k++) qs->qafc[was_n + k].faction = k ? legion : enemy, qs->qafc[was_n + k].slot = slot, qs->qafc[was_n + k].qi = (u32)qi;
+        qs->alias_fill[slot] = soldier, qs->qstate[qi].flags |= QS_RUNNING;
+        *osk_q_kv(qs, KV_REACTION, enemy, OSK_PLAYER_FACTION, 1) = 1 + 1;  // (enemy)
+        *osk_q_kv(qs, KV_REACTION, legion, OSK_PLAYER_FACTION, 1) = 2 + 1; // (ally)
+        qs->nqafc = was_n + 1, qs->alias_gen++;
+        CHECK(osk_quest_actor_hostile_as(qs, soldier, NPC_RAIDER) == 1 && osk_quest_actor_friend(qs, soldier) == 0);
+        CHECK(osk_q_actor_relation(qs, soldier, OSK_PLAYER_REF) == 1);
+        qs->nqafc = was_n + 2, qs->alias_gen++;
+        CHECK(osk_quest_actor_hostile_as(qs, soldier, NPC_RAIDER) == 0);
+        CHECK(osk_q_actor_relation(qs, soldier, OSK_PLAYER_REF) == 2);
+        qs->nqafc = was_n, qs->alias_gen++; // and in factions a script put him in (AddToFaction), until it takes him out again
+        CHECK(osk_q_actor_relation(qs, soldier, OSK_PLAYER_REF) == 0);
+        *osk_q_kv(qs, KV_FACTION, soldier, enemy, 1) = 1000u;
+        CHECK(osk_q_actor_relation(qs, soldier, OSK_PLAYER_REF) == 1 && osk_quest_actor_hostile_as(qs, soldier, NPC_RAIDER) == 1);
+        *osk_q_kv(qs, KV_FACTION, soldier, legion, 1) = 1000u;
+        CHECK(osk_q_actor_relation(qs, soldier, OSK_PLAYER_REF) == 2 && osk_quest_actor_hostile_as(qs, soldier, NPC_RAIDER) == 0);
+        *osk_q_kv(qs, KV_FACTION, soldier, legion, 1) = 999u;
+        CHECK(osk_q_actor_relation(qs, soldier, OSK_PLAYER_REF) == 1);
+        osk_q_kv_remove(qs, KV_FACTION, soldier, enemy), osk_q_kv_remove(qs, KV_FACTION, soldier, legion);
+        osk_q_kv_remove(qs, KV_REACTION, enemy, OSK_PLAYER_FACTION), osk_q_kv_remove(qs, KV_REACTION, legion, OSK_PLAYER_FACTION);
+        osk_q_kv_remove(qs, KV_FACTION, OSK_PLAYER_REF, OSK_PLAYER_FACTION);
+        qs->nqafc = was_n, qs->alias_fill[slot] = was, qs->qstate[qi].flags = was_f, qs->alias_gen++;
+    }
     CHECK(osk_quest_release_commanded(e.qs, OSK_PLAYER_REF) == 1);
     CHECK(osk_quest_actor_hostile_as(e.qs, ref, NPC_WOLF) == 1);       // free: a wild wolf again
     osk_quest_set_commander(e.qs, ref, third);                         // (a ring: nobody obeys itself round a corner)
@@ -912,6 +1069,16 @@ static void test_levelled_hostility(Env &e) {
     CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5101) == 1);
     CHECK(osk_quest_actor_aggro_range(e.qs, ref, 0x5101, 1024.f) == 600.f);
     CHECK(osk_quest_actor_aggro_range(e.qs, ref, 0x5101, 300.f) == 300.f);
+    { // the three rings, by the record the AI data comes from; without the table the one radius
+        OskRecAggro r{};
+        CHECK(osk_quest_actor_rings(e.qs, ref, 0x5101, &r) && r.warn == 0 && r.warn_attack == 600 && r.attack == 600);
+        std::vector<u8> ag = oskr_table<OskRecAggro>(OSK_FOURCC('A', 'G', 'R', 'O'), {{0x5101, OskRecAggro{2048, 600, 300, 0}}});
+        e.qs->t.agro = ag.data();
+        CHECK(osk_quest_actor_rings(e.qs, ref, 0x5101, &r) && r.warn == 2048 && r.warn_attack == 600 && r.attack == 300);
+        CHECK(osk_quest_actor_aggro_range(e.qs, ref, 0x5101, 9000.f) == 2048.f);
+        CHECK(!osk_quest_actor_rings(e.qs, placed, 0x5100, &r)); // on sight
+        e.qs->t.agro = nullptr;
+    }
     as(0x5103);
     CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5103) == 1);
     as(0x5112);
@@ -937,6 +1104,26 @@ static void test_levelled_hostility(Env &e) {
     osk_quest_actor_combat_state(e.qs, ref, OSK_PLAYER_REF, 1); // until it is attacked again
     CHECK(!osk_quest_combat_stopped(e.qs, ref));
     osk_quest_actor_combat_state(e.qs, ref, 0, 0);
+    // StartCombat again and again adds enemies (CWFinale sets Rikke on the player, Ulfric and Galmar): she took only the last
+    as(0x5111);
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5111) == 0);
+    osk_quest_start_combat(e.qs, ref, OSK_PLAYER_REF);
+    osk_quest_start_combat(e.qs, ref, 0xF00077);
+    osk_quest_start_combat(e.qs, ref, 0xF00078);
+    CHECK(osk_quest_combat_target(e.qs, ref) == 0xF00078);
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5111) == 1);
+    CHECK(osk_quest_actors_hostile(e.qs, 0xF00077, 0, ref, 0x5111) == 1); // ... and those it is set on turn on it, by themselves too
+    CHECK(osk_quest_actors_hostile(e.qs, 0xF00079, 0, ref, 0x5111) == 0);
+    osk_quest_actor_combat_state(e.qs, ref, 0, 0); // the one it fights is down: the others are still its enemies
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5111) == 1);
+    osk_quest_actor_combat_state(e.qs, ref, OSK_PLAYER_REF, 1);
+    osk_quest_actor_combat_state(e.qs, ref, 0, 0); // it has lost the player
+    CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5111) == 0);
+    osk_quest_start_combat(e.qs, ref, OSK_PLAYER_REF);
+    osk_quest_start_combat(e.qs, ref, 0xF00077);
+    osk_quest_stop_combat(e.qs, ref); // StopCombat: out of all of it
+    CHECK(osk_quest_combat_stopped(e.qs, ref) && osk_quest_actor_hostile_as(e.qs, ref, 0x5111) == 0);
+    osk_quest_set_actor_state(e.qs, ref, OSK_QAS_FIGHT_STOPPED, 0);
     osk_quest_sys_set_world_fns(e.qs, nullptr);
     e.qs->t.npc = old, e.qs->t.lvln = oldl;
 }
@@ -989,8 +1176,8 @@ static void test_levels(Env &e) {
     const u32 plain = 0xF20001, weak = 0xF20002, zoned = 0xF20003, beside = 0xF20004;
     CHECK(at(plain, 0x5100, 1).npc == 0x5111 && at(plain, 0x5100, 1).health == 35.f);
     CHECK(at(plain, 0x5100, 4).npc == 0x5111 && at(plain, 0x5100, 5).npc == 0x5112);
-    CHECK(std::fabs(at(plain, 0x5100, 5).health - (50.f + 4 * 5 + 4 * 10 * 2 / 3.f)) < 1e-2f); // the level, and the class's share
-    CHECK(at(plain, 0x5100, 5).magicka == 50.f && std::fabs(at(plain, 0x5100, 5).stamina - (50.f + 4 * 10 / 3.f)) < 1e-2f);
+    CHECK(at(plain, 0x5100, 5).health == 50.f + 4 * 5 + 27); // the level, and the class's share of 40 in whole points (the odd one to its heaviest)
+    CHECK(at(plain, 0x5100, 5).magicka == 50.f && at(plain, 0x5100, 5).stamina == 50.f + 13);
     CHECK(at(plain, 0x5100, 5).level == 5 && at(plain, 0x5100, 5).skill[0] == 33);
     for (u32 k = 0; k < 16; k++) CHECK(at(0xF20010 + k, 0x5100, 40).npc >= 0x5113); // either of the two at 14...
     CHECK(at(weak, 0x5100, 14).npc == 0x5111 && at(weak, 0x5100, 16).npc == 0x5112); // a third of the player's level
@@ -999,7 +1186,7 @@ static void test_levels(Env &e) {
     wf.actor_traits_npc = [](void *, u32) -> u32 { return 0x5111; };
     osk_quest_sys_set_world_fns(qs, &wf);
     for (u32 k = 0; k < 16; k++) CHECK(at(0xF20010 + k, 0x5100, 40).npc == 0x5113);
-    CHECK(std::fabs(at(plain, 0x5100, 40).health - (50.f + 100.f + 13 * 5 + 13 * 10 * 2 / 3.f)) < 1e-2f); // its offset once
+    CHECK(at(plain, 0x5100, 40).health == 50.f + 100.f + 13 * 5 + 87); // its offset once
     osk_quest_sys_set_world_fns(qs, nullptr);
     // a zone keeps the level it was first seen at, for everybody in it, until it resets
     CHECK(at(zoned, 0x5100, 1).npc == 0x5112);
@@ -1010,14 +1197,14 @@ static void test_levels(Env &e) {
     // nobody's level but its own, and one that goes with the player's
     CHECK(at(0xF20030, 0x5115, 1).health == 591.f && at(0xF20030, 0x5115, 60).health == 591.f && at(0xF20030, 0x5115, 60).level == 32);
     const OskQuestActorStats ten = at(0xF20031, 0x5116, 10);
-    CHECK(ten.level == 10 && std::fabs(ten.health - (50.f + 9 * 5 + 9 * 10 * 2 / 3.f)) < 1e-2f);
+    CHECK(ten.level == 10 && ten.health == 50.f + 9 * 5 + 60);
     CHECK(ten.skill[0] == 15 + 10 + 9 * 8 * 3 / 4 && ten.skill[1] == 15 + 9 * 8 / 4 && ten.skill[2] == 15);
     // and scripts and conditions see the same
     f32 hp = 0.f;
     wf.actor_base = [](void *, u32) -> u32 { return 0x5100; };
     osk_quest_sys_set_world_fns(qs, &wf);
     g_player_level = 5;
-    CHECK(osk_quest_actor_value(qs, 0xF20040, OSK_AV_IDX_HEALTH, 1, &hp) && std::fabs(hp - 96.6667f) < 1e-2f);
+    CHECK(osk_quest_actor_value(qs, 0xF20040, OSK_AV_IDX_HEALTH, 1, &hp) && hp == 97.f);
     CHECK(osk_q_actor_level(qs, 0xF20040) == 5);
     osk_quest_sys_set_world_fns(qs, nullptr);
     // the game shows the list's own entry: every part is that one's, and it stays the one that was met
@@ -1153,11 +1340,12 @@ static void test_q6(Env &e) {
 }
 
 // ---------------------------------------------------------------- T-QUEST7
-static int t7(Env &e, u32 form, const char *var) {
+static int t7n(Env &e, u32 form, u16 n, const char *var) {
     OskScriptValue v{};
     u32 id = osk_script_name(e.vm, var);
-    return osk_script_form_get_var(e.vm, form, 0, id, &v) == OSK_OK && v.v.i != 0;
+    return osk_script_form_get_var(e.vm, form, n, id, &v) == OSK_OK && v.v.i != 0;
 }
+static int t7(Env &e, u32 form, const char *var) { return t7n(e, form, 0, var); }
 static void test_q7(Env &e) {
     OskQuestSys *qs = e.qs;
     // exterior locations: the cell's own, else the world's
@@ -1203,9 +1391,19 @@ static void test_q7(Env &e) {
     // magic effect scripts: OnEffectStart on the target, OnEffectFinish when it runs out
     osk_quest_magic_effect_applied(qs, ACHR_BOSS, OSK_PLAYER_REF, T7MGEF);
     run(e, 2);
-    CHECK(t7(e, T7MGEF, "t7fx") && !t7(e, T7MGEF, "t7end"));
+    // held it goes on; cast again, the one before ends and another begins, but not for what came in the same moment
+    osk_quest_magic_effect_applied(qs, ACHR_BOSS, OSK_PLAYER_REF, T7MGEF);
+    run(e, 2);
+    CHECK(!t7(e, T7MGEF, "t7end"));
+    osk_quest_magic_effect_anew(qs, ACHR_BOSS, T7MGEF);
+    osk_quest_magic_effect_applied(qs, ACHR_BOSS, OSK_PLAYER_REF, T7MGEF);
+    osk_quest_magic_effect_anew(qs, ACHR_BOSS, T7MGEF);
+    osk_quest_magic_effect_applied(qs, ACHR_BOSS, OSK_PLAYER_REF, T7MGEF);
+    run(e, 2);
+    CHECK(t7n(e, T7MGEF, 0, "t7end") && t7n(e, T7MGEF, 1, "t7fx") && !t7n(e, T7MGEF, 1, "t7end"));
+    CHECK(!t7n(e, T7MGEF, 2, "t7fx"));
     run(e, 60 * 11);
-    CHECK(t7(e, T7MGEF, "t7end"));
+    CHECK(t7n(e, T7MGEF, 1, "t7end"));
     // essential by script (ActorBase.SetEssential): goes down, gets up again
     CHECK(!(osk_quest_actor_protection(qs, ACHR_BOSS) & OSK_QACT_ESSENTIAL));
     u32 *k = osk_q_kv(qs, KV_BASEFLAG, NPC, 0, 1);
@@ -1227,12 +1425,17 @@ static s32 t8(Env &e, u32 form, u16 alias, const char *var) {
     OskScriptValue v{};
     return osk_script_form_get_var(e.vm, form, alias, osk_script_name(e.vm, var), &v) == OSK_OK ? v.v.i : -1;
 }
+// earlier tests killed the quest's man and put him away: the quest, which names him, would not start again
+static void boss_back(OskQuestSys *qs) {
+    if (RefState *r = osk_q_ref(qs, ACHR_BOSS, 1)) r->flags = (r->flags & ~(u32)(RS_DEAD | RS_DISABLED)) | RS_DISABLED_SET;
+}
 static void test_q8(Env &e) {
     OskQuestSys *qs = e.qs;
     // a quest that runs again starts over: stages, objectives, aliases
     osk_quest_set_stage(qs, QUEST, 20);
     osk_quest_stop(qs, QUEST);
     run(e, 60);
+    boss_back(qs);
     CHECK(osk_quest_start(qs, QUEST) && osk_quest_is_running(qs, QUEST));
     CHECK(osk_quest_get_stage(qs, QUEST) == 0 && !osk_quest_stage_done(qs, QUEST, 20) && !osk_quest_is_completed(qs, QUEST));
     run(e, 60);
@@ -1272,6 +1475,49 @@ static void test_q8(Env &e) {
     osk_script_call(e.vm, fn, osk_script_name(e.vm, "Perk"), a, 2);
     run(e);
     CHECK(osk_q_has_perk(qs, ACHR_BOSS, T8PERK) && !osk_q_has_perk(qs, OSK_PLAYER_REF, T8PERK));
+    // what a thing's script listens for comes when it was told to play, also just before; never by itself (a mill that nobody
+    // touched was sabotaged), nor all of it when one thing plays
+    {
+        const auto say = [&](const char *f, const char *n) {
+            OskScriptValue v = osk_script_string(e.vm, n);
+            osk_script_call(e.vm, fn, osk_script_name(e.vm, f), &v, 1);
+            run(e, 2);
+        };
+        say("Listen", "Broken");
+        run(e, 60 * 8);
+        CHECK(t8(e, T8FN, 0, "heard") == 0);
+        say("Plays", "Saws");
+        run(e, 60 * 8);
+        CHECK(t8(e, T8FN, 0, "heard") == 1);
+        say("Listen", "Done"); // (it plays already)
+        run(e, 60 * 8);
+        CHECK(t8(e, T8FN, 0, "heard") == 2);
+        say("Plays", "Saws");
+        run(e, 60 * 8);
+        CHECK(t8(e, T8FN, 0, "heard") == 2);
+        run(e, 60 * 40);
+        say("Listen", "LoopDone"); // a stand that goes round and round: at the end of each round, however long ago it was set going
+        run(e, 60 * 3);
+        CHECK(t8(e, T8FN, 0, "heard") == 2);
+        run(e, 60 * 2);
+        CHECK(t8(e, T8FN, 0, "heard") == 3);
+        // who is taken up to the sky (Septimus Signus): only the idle that does it says so, near its end, however long the scene
+        // has run and whatever else he plays before
+        OskScriptValue two[2] = {osk_script_obj(ACHR_BOSS, 0), osk_script_string(e.vm, "T02Ascend")};
+        osk_script_call(e.vm, fn, osk_script_name(e.vm, "ListenTo"), two, 2);
+        run(e, 60 * 9);
+        CHECK(t8(e, T8FN, 0, "heard") == 3);
+        two[1] = osk_script_obj(0xF3A95, 0); // (he draws the blood)
+        osk_script_call(e.vm, fn, osk_script_name(e.vm, "Idle"), two, 2);
+        run(e, 60 * 9);
+        CHECK(t8(e, T8FN, 0, "heard") == 3);
+        two[1] = osk_script_obj(0xF3A9A, 0);
+        osk_script_call(e.vm, fn, osk_script_name(e.vm, "Idle"), two, 2);
+        run(e, 60 * 4);
+        CHECK(t8(e, T8FN, 0, "heard") == 3);
+        run(e, 60);
+        CHECK(t8(e, T8FN, 0, "heard") == 4);
+    }
     // a race's keywords (RAKW: one race, one keyword)
     OskRecList one{0, 1};
     std::vector<u8> rk = oskr_table<OskRecList>(OSK_FOURCC('R', 'A', 'K', 'W'), {{0x8001, one}});
@@ -1301,7 +1547,7 @@ static void test_mq101_triggers_and_scenes() {
         Q_DA = 0x1100, NPC_HADVAR = 0x1110, NPC_RALOF = 0x1111, NPC_ALDUIN = 0x1112,
         REF_HADVAR = 0x1120, REF_RALOF = 0x1121, REF_ALDUIN = 0x1122,
         MARK_ESCORT = 0x1130, MARK_HADVAR_F = 0x1131, MARK_RALOF_F = 0x1132, MARK_BAIT = 0x1133,
-        TRIG_192 = 0x1140, TRIG_158 = 0x1141, TRIG_ONLOAD = 0x1142,
+        TRIG_192 = 0x1140, TRIG_158 = 0x1141, TRIG_ONLOAD = 0x1142, TRIG_KW = 0x1143, TRIG_ALL = 0x1144, KW_ONLY = 0x1158, ACTI_TRIG_KW = 0x1159,
         ACTI_TRIG = 0x1150, ACTI_TRIG_LOAD = 0x1152, STAT_M = 0x1151, WCELL_M = 0x1160,
         PK_ESCORT = 0x1170, PK_HADVAR_F = 0x1171, PK_RALOF_F = 0x1172, PK_FGRAB = 0x1173,
         SC_DKEEP = 0x1180, SC_FGRAB = 0x1181, SC_AWAIT = 0x1182, SC_EITHER = 0x1183,
@@ -1415,10 +1661,11 @@ static void test_mq101_triggers_and_scenes() {
     Bytes stat = group(label_tag("STAT"), 0, record("STAT", 0, STAT_M, sub("EDID", zs("XMarker"))));
     Bytes acti = group(label_tag("ACTI"), 0,
                        cat({record("ACTI", 0, ACTI_TRIG, sub("EDID", zs("TriggerBox"))),
+                            record("ACTI", 0, ACTI_TRIG_KW, cat({sub("EDID", zs("MqKeywordTrig")), sub("KNAM", pod((u32)KW_ONLY))})),
                             record("ACTI", 0, ACTI_TRIG_LOAD,
                                    cat({sub("EDID", zs("TriggerBoxLoad")), sub("VMAD", vmad_simple("MqLoadTrig"))}))}));
     Bytes npcs = group(label_tag("NPC_"), 0,
-                       cat({record("NPC_", 0, NPC_HADVAR, cat({sub("EDID", zs("Hadvar")), sub("FULL", zs("Hadvar"))})),
+                       cat({record("NPC_", 0, NPC_HADVAR, cat({sub("EDID", zs("Hadvar")), sub("FULL", zs("Hadvar")), sub("KSIZ", pod((u32)1)), sub("KWDA", pod((u32)KW_ONLY))})),
                             record("NPC_", 0, NPC_RALOF, cat({sub("EDID", zs("Ralof")), sub("FULL", zs("Ralof"))})),
                             record("NPC_", 0, NPC_ALDUIN, cat({sub("EDID", zs("Alduin")), sub("FULL", zs("Alduin"))}))}));
     Bytes q = cat({sub("EDID", zs("MQ101DATest")),
@@ -1589,10 +1836,12 @@ static void test_mq101_triggers_and_scenes() {
     Bytes t_load = record("REFR", 0, TRIG_ONLOAD,
                           cat({sub("NAME", pod((u32)ACTI_TRIG_LOAD)), sub("XPRM", xprm(128.f, 128.f, 256.f)),
                                sub("DATA", floats({15488.f, -79504.f, 8200.f, 0, 0, 0.f}))}));
+    Bytes t_kw = record("REFR", 0, TRIG_KW, cat({sub("NAME", pod((u32)ACTI_TRIG_KW)), sub("XPRM", xprm(128.f, 128.f, 256.f)), sub("DATA", floats({17000.f, -81000.f, 8200.f, 0, 0, 0.f}))}));
+    Bytes t_all = record("REFR", 0, TRIG_ALL, cat({sub("NAME", pod((u32)ACTI_TRIG)), sub("XPRM", xprm(128.f, 128.f, 256.f)), sub("DATA", floats({17000.f, -81000.f, 8200.f, 0, 0, 0.f}))}));
     Bytes pchildren = group(WCELL_M, esm::GRP_CELL_CHILDREN,
                             group(WCELL_M, esm::GRP_CELL_PERSISTENT, cat({r_hadvar, r_ralof, r_alduin, m_esc, m_hf, m_rf, m_bait})));
     Bytes echildren = group(WCELL_M + 1, esm::GRP_CELL_CHILDREN,
-                            group(WCELL_M + 1, esm::GRP_CELL_TEMPORARY, cat({t_192, t_158, t_load})));
+                            group(WCELL_M + 1, esm::GRP_CELL_TEMPORARY, cat({t_192, t_158, t_load, t_kw, t_all})));
     Bytes block = group(grid_label(4, -20), esm::GRP_EXTERIOR_BLOCK,
                         group(grid_label(4, -20), esm::GRP_EXTERIOR_SUBBLOCK, cat({ecell, echildren})));
     Bytes wrld = record("WRLD", 0, 0x3C, sub("EDID", zs("Tamriel")));
@@ -1671,6 +1920,7 @@ static void test_mq101_triggers_and_scenes() {
     qc.tables.aicn = find_tab(ar.payloads, "AICN");
     qc.tables.scap = find_tab(ar.payloads, "SCAP");
     qc.tables.trig = find_tab(ar.payloads, "TRIG");
+    qc.tables.trkw = find_tab(ar.payloads, "TRKW");
     qc.tables.aref = find_tab(ar.payloads, "AREF");
     qc.max_refs = 64;
     qc.max_values = 256;
@@ -1736,6 +1986,28 @@ static void test_mq101_triggers_and_scenes() {
         CHECK(osk_quest_stage_done(qs, Q_DA, 158));
     }
 
+    // A volume that asks for a keyword (ACTI KNAM: the box before the lever in Dustman's Cairn) takes only who has it.
+    {
+        const f32 in[3] = {17000.f, -81000.f, 8210.f}, out[3] = {17000.f, -82500.f, 8210.f};
+        auto inside = [&](u32 trig, u32 ref) { u32 got[8], n = osk_quest_triggers_at(qs, ref, got, 8); for (u32 i = 0; i < n; i++) if (got[i] == trig) return true; return false; };
+        osk_quest_sys_set_player(qs, in, 0x3C, 0);
+        step(30);
+        CHECK(inside(TRIG_ALL, OSK_PLAYER_REF) && !inside(TRIG_KW, OSK_PLAYER_REF));
+        place_ref(REF_HADVAR, out, 0x3C, 0);
+        step(25);
+        place_ref(REF_HADVAR, in, 0x3C, 0);
+        step(25);
+        CHECK(inside(TRIG_KW, REF_HADVAR));
+        // what somebody conjured walks into one like anyone, and leaves it when it is gone (Faralda's test: an atronach)
+        const u32 conj = 0xFF800001u;
+        osk_quest_conjured(qs, conj, NPC_HADVAR);
+        place_ref(conj, in, 0x3C, 0);
+        step(25);
+        CHECK(inside(TRIG_KW, conj) && inside(TRIG_ALL, conj));
+        osk_quest_conjured(qs, conj, 0);
+        CHECK(!inside(TRIG_KW, conj) && !inside(TRIG_ALL, conj));
+    }
+
     // Subtest B: Escort waiting when player is behind vs running when player is PAST goal in Keep courtyard!
     {
         const f32 h_start[3] = {18300.f, -78570.f, 8352.f};
@@ -1748,10 +2020,15 @@ static void test_mq101_triggers_and_scenes() {
         CHECK(!osk_quest_stage_done(qs, Q_DA, 192));
 
         // Player runs PAST the escort goal (16897, -78566) into Helgen Keep courtyard (15488, -79504):
+        // (late in a game: the list of who stands in what is full of people nobody follows any more. They leave it, and
+        // the volume still counts who walks in)
+        for (u32 i = 0; i < OSK_Q_TRIG_IN; i++) qs->trig_in[i] = AiTrigIn{0x7F0000u + i, 0x7E0000u + i, 0, 0};
+        qs->ntrig_in = OSK_Q_TRIG_IN;
         // Hadvar MUST run (speed=2), cross rotated TRIG_192 -> Stage 192 sets -> Phase 3 completes!
         osk_quest_sys_set_player(qs, (const f32[3]){15488.f, -79504.f, 8200.f}, 0x3C, 0);
         step(60 * 15);
         CHECK(osk_quest_stage_done(qs, Q_DA, 192));
+        CHECK(qs->ntrig_in < OSK_Q_TRIG_IN / 2);
     }
 
     // Subtest C: Phases 4..6 Hadvar & Ralof travel to MarkerF & dialogue exchange -> Phase 7 looping lines!
@@ -1811,7 +2088,9 @@ static void test_mq101_triggers_and_scenes() {
         const u32 unk15 = qs->unknown_funcs[15], unk14 = qs->unknown_funcs[14];
         qs->unknown_funcs[15] = OSK_CF_GET_STAGE_DONE;
         qs->unknown_funcs[14] = OSK_CF_GET_DISTANCE;
-        CHECK(osk_quest_scene_start(qs, SC_AWAIT) == 1 && osk_quest_scene_start(qs, SC_EITHER) == 1);
+        CHECK(osk_quest_scene_start(qs, SC_EITHER) == 1); // (the same actors: one after the other)
+        step(60 * 90);
+        CHECK(osk_quest_scene_start(qs, SC_AWAIT) == 1);
         step(60 * 90);
         qs->unknown_funcs[15] = unk15;
         qs->unknown_funcs[14] = unk14;
@@ -1841,7 +2120,14 @@ int fg_hook(void *user, u32 actor, u32 topic) {
     ((FgLog *)user)->greets.push_back({actor, topic});
     return 1;
 }
-constexpr u32 FG_STONE_REF = 0xFF000801u, FG_STONE_BASE = 0x2160;
+constexpr u32 FG_STONE_REF = 0xFF000801u, FG_STONE_BASE = 0x2160, FG_MOVED_REF = 0x2170;
+u32 fg_moved_acti(void *, u32, u32 cell, const f32[3], f32, OskQuestWorldActi *out, u32) {
+    if (cell != 0x5555u) return 0;
+    out[0].ref = FG_MOVED_REF;  // drawn where a script put it
+    out[0].base = FG_STONE_BASE;
+    out[0].pos[0] = 100.f, out[0].pos[1] = 0.f, out[0].pos[2] = 0.f;
+    return 1;
+}
 u32 fg_world_acti(void *, u32 world, u32 cell, const f32 pos[3], f32 radius, OskQuestWorldActi *out, u32 cap) {
     if (world != 0x3C || cell || cap < 1) return 0;
     out[0].ref = FG_STONE_REF;  // a non-persistent standing stone: not in 'REFL'
@@ -1915,7 +2201,9 @@ static void test_issue10_greeters_and_world_acti() {
     Bytes pcell = record("CELL", esm::REC_PERSISTENT, WCELL_G, cat({sub("DATA", pod((u16)0))}));
     Bytes r_guard = record("ACHR", esm::REC_PERSISTENT, REF_GUARD,
                            cat({sub("NAME", pod((u32)NPC_GUARD)), sub("DATA", floats({1000.f, 0.f, 0.f, 0, 0, 0}))}));
-    Bytes pchildren = group(WCELL_G, esm::GRP_CELL_CHILDREN, group(WCELL_G, esm::GRP_CELL_PERSISTENT, r_guard));
+    Bytes r_moved = record("REFR", esm::REC_PERSISTENT, FG_MOVED_REF,
+                           cat({sub("NAME", pod((u32)ACTI_STONE)), sub("DATA", floats({3000.f, 900.f, 0.f, 0, 0, 0}))}));
+    Bytes pchildren = group(WCELL_G, esm::GRP_CELL_CHILDREN, group(WCELL_G, esm::GRP_CELL_PERSISTENT, cat({r_guard, r_moved})));
     Bytes wgroup = group(label_tag("WRLD"), 0, cat({wrld, group(0x3C, esm::GRP_WORLD_CHILDREN, cat({pcell, pchildren}))}));
     Bytes plugin = cat({tes4(esm::REC_MASTER, {}), acti, npcs, qust, packs, wgroup});
 
@@ -2042,6 +2330,24 @@ static void test_issue10_greeters_and_world_acti() {
     CHECK(osk_script_form_get_var(vm, FG_STONE_REF, 0, osk_script_name(vm, "used"), &v) == OSK_OK && v.v.i == 1);
     const f32 away[3] = {0.f, 1.f, 0.f};
     CHECK(osk_quest_use_target(qs, eye, away, 200.f, nullptr, 0) == 0);  // looking elsewhere
+    // One the tables do hold, taken by a script into another cell (a stone of Barenziah, into the Thalmor Embassy): to be
+    // used there, and no longer where it was.
+    const f32 eye1[3] = {2900.f, 900.f, 100.f};
+    osk_quest_set_world_acti_fn(qs, nullptr, nullptr);
+    osk_quest_sys_set_player(qs, (const f32[3]){0.f, 0.f, 0.f}, 0, 0x5555u);
+    step(40);
+    osk_quest_sys_set_player(qs, (const f32[3]){2900.f, 900.f, 0.f}, 0x3C, 0);
+    step(40);
+    CHECK(osk_quest_use_target(qs, eye1, fwd, 200.f, nullptr, 0) == FG_MOVED_REF);
+    osk_quest_set_world_acti_fn(qs, fg_moved_acti, nullptr);
+    osk_quest_put_ref(qs, FG_MOVED_REF, (const f32[3]){100.f, 0.f, 0.f}, 0.f, 0, 0x5555u);
+    osk_quest_sys_set_player(qs, (const f32[3]){0.f, 0.f, 0.f}, 0, 0x5555u);
+    step(40);
+    const f32 eye2[3] = {0.f, 0.f, 100.f};
+    CHECK(osk_quest_use_target(qs, eye2, fwd, 200.f, prompt, sizeof prompt) == FG_MOVED_REF);
+    osk_quest_sys_set_player(qs, (const f32[3]){2900.f, 900.f, 0.f}, 0x3C, 0);
+    step(40);
+    CHECK(osk_quest_use_target(qs, eye1, fwd, 200.f, nullptr, 0) == 0);
     osk_quest_set_world_acti_fn(qs, nullptr, nullptr);
 
     OskScriptStats vst;
@@ -2083,6 +2389,36 @@ static bool cond1(Env &e, u16 func, u8 op, f32 value, u32 subj, u32 p1 = 0, u32 
     ctx.strict = 1;
     return osk_quest_cond_eval_list(e.qs, &c, 1, &ctx) != 0;
 }
+// What a running quest reserves other quests do not get, unless their alias may take it: a named thing, a place, one of a
+// type (the staff of Arniel's Endeavour went to a hagraven whom Darklight Tower's own quest keeps and puts away)
+static void test_reserved(Env &e) {
+    OskQuestSys *qs = e.qs;
+    const u32 q[4] = {Q_WANTS, Q_WANTS_PLACE, Q_WANTS_TYPE, Q_SHARES};
+    auto all = [&](int want) { for (u32 i = 0; i < 4; i++) { CHECK(osk_quest_start(qs, q[i]) == (i == 3 || want)); osk_quest_stop(qs, q[i]); } };
+    all(1);
+    CHECK(osk_quest_start(qs, Q_KEEPS) && osk_quest_alias_ref(qs, Q_KEEPS, 2) == REF_MARKER);
+    CHECK(osk_q_reserved(qs, REF_CHEST) && osk_q_reserved(qs, LOC) && osk_q_reserved(qs, REF_MARKER) && !osk_q_reserved(qs, ACHR_BOSS));
+    all(0);
+    qs->reserves = 0; // the quests a new game begins with take what they name
+    all(1);
+    qs->reserves = 1;
+    osk_quest_stop(qs, Q_KEEPS);
+    CHECK(!osk_q_reserved(qs, REF_CHEST));
+    all(1);
+    // an actor named by his record must live and be there
+    osk_quest_stop(qs, QUEST);
+    boss_back(qs);
+    RefState *r = osk_q_ref(qs, ACHR_BOSS, 1);
+    CHECK(r);
+    if (!r) return;
+    r->flags |= RS_DEAD;
+    CHECK(!osk_quest_start(qs, QUEST));
+    boss_back(qs);
+    r->flags |= RS_DISABLED;
+    CHECK(!osk_quest_start(qs, QUEST));
+    boss_back(qs);
+    CHECK(osk_quest_start(qs, QUEST));
+}
 static void test_parity(Env &e) {
     OskQuestSys *qs = e.qs;
     // KV: insert, remove (backward shift keeps the other keys reachable), reinsert
@@ -2098,6 +2434,7 @@ static void test_parity(Env &e) {
     CHECK(!osk_q_kv(qs, KV_ANIMVAR, 0x777, 2, 0));
 
     // text tags: alias names, a global by editor id (wf.edid_form), unknown tags kept
+    boss_back(qs);
     if (!osk_quest_is_running(qs, QUEST)) CHECK(osk_quest_start(qs, QUEST));
     run(e);
     OskQuestWorldFns wf = {};
@@ -2680,6 +3017,9 @@ static void test_ghidra_audit_quest_fixes() {
     const u32 Q_EXT    = 0x00090202u; // External quest with alias 0
     const u32 Q_LIVE   = 0x00090203u; // Quest with OSK_QFILL_EXTERNAL & OSK_QFILL_LOC_OF_ALIAS
     const u32 Q_ALFI   = 0x00090204u; // Quest with ALFI (alias 0 forces into alias 1)
+    const u32 Q_NAMED  = 0x00090205u; // Quest whose named reference fails its alias' conditions (required: no start)
+    const u32 Q_NAMED2 = 0x00090206u; // The same alias optional, and one whose conditions its named reference meets
+    const u32 Q_NEAR   = 0x00090207u; // Quest that looks for NpcB "in the loaded area"
     const u32 SC_TEST  = 0x00090300u; // Scene for Scene.Stop AI notification
     const u32 PK_SCEN  = 0x00090400u; // Scene package (Hold Position)
 
@@ -2694,6 +3034,7 @@ static void test_ghidra_audit_quest_fixes() {
         s.fns.push_back(native_fn("IsLocked", "Bool", {}, false));
         s.fns.push_back(native_fn("Lock", "None", {{"Bool", "abLock"}}, false));
         s.fns.push_back(native_fn("PlaceAtMe", "ObjectReference", {{"Form", "akFormToPlace"}}, false));
+        s.fns.push_back(native_fn("Reset", "None", {{"ObjectReference", "akTarget"}}, false));
         s.fns.push_back(native_fn("AddInventoryEventFilter", "None", {{"Form", "akFilter"}}, false));
         s.fns.push_back(native_fn("RemoveAllInventoryEventFilters", "None", {}, false));
         {
@@ -2803,6 +3144,11 @@ static void test_ghidra_audit_quest_fixes() {
             f.code = {call(CALLMETHOD, {I("DamageActorValue"), I("a"), I("::n")}, {S("Health"), F(80.f)}),
                       call(CALLMETHOD, {I("Kill"), I("a"), I("::n")}, {I("a")}),
                       call(CALLMETHOD, {I("Resurrect"), I("a"), I("::n")}, {})};
+            s.fns.push_back(f);
+        }
+        {
+            Fn f; f.name = "TestReset"; f.params = {{"Actor", "a"}, {"ObjectReference", "to"}}; f.locals = {{"None", "::n"}};
+            f.code = {call(CALLMETHOD, {I("Reset"), I("a"), I("::n")}, {I("to")})};
             s.fns.push_back(f);
         }
         {
@@ -2923,7 +3269,13 @@ static void test_ghidra_audit_quest_fixes() {
         std::memcpy(&ctda_impossible[8], &fn, 2);
         std::memcpy(&ctda_impossible[12], &p1, 4);
     }
+    Bytes ctda_npc_a = ctda_impossible; // GetIsID(NpcA) == 1
+    std::memcpy(&ctda_npc_a[12], &NPC_A, 4);
+    Bytes ctda_npc_b = ctda_impossible;
+    std::memcpy(&ctda_npc_b[12], &NPC_B, 4);
     Bytes g_qust = group(label_tag("QUST"), 0, cat({
+        record("QUST", 0, Q_NEAR, cat({sub("EDID", zs("NearQ")), sub("DNAM", qdnam),
+                                       sub("ALST", pod((u32)0)), sub("FNAM", pod((u32)0x20)), sub("CTDA", ctda_npc_b), sub("ALED", Bytes{})})),
         record("QUST", 0, Q_HOST, cat({sub("EDID", zs("AuditQ")), sub("DNAM", qdnam), mk_vmad_script("AuditHarness"),
                                        sub("ALST", pod((u32)0)), sub("ALFR", pod(REF_NPC1)), sub("ALED", Bytes{})})),
         record("QUST", 0, Q_FAIL, cat({sub("EDID", zs("FailQ")), sub("DNAM", qdnam),
@@ -2934,6 +3286,11 @@ static void test_ghidra_audit_quest_fixes() {
         record("QUST", 0, Q_LIVE, cat({sub("EDID", zs("LiveQ")), sub("DNAM", qdnam),
                                        sub("ALST", pod((u32)0)), sub("ALEQ", pod(Q_EXT)), sub("ALEA", pod((u32)0)), sub("ALED", Bytes{}),
                                        sub("ALLS", pod((u32)1)), sub("ALFA", pod((u32)0)), sub("ALED", Bytes{})})),
+        record("QUST", 0, Q_NAMED, cat({sub("EDID", zs("NamedQ")), sub("DNAM", qdnam),
+                                        sub("ALST", pod((u32)0)), sub("ALFR", pod(REF_NPC1)), sub("CTDA", ctda_impossible), sub("ALED", Bytes{})})),
+        record("QUST", 0, Q_NAMED2, cat({sub("EDID", zs("NamedQ2")), sub("DNAM", qdnam),
+                                         sub("ALST", pod((u32)0)), sub("FNAM", pod((u32)OSK_QALIAS_F_OPTIONAL)), sub("ALFR", pod(REF_NPC1)), sub("CTDA", ctda_impossible), sub("ALED", Bytes{}),
+                                         sub("ALST", pod((u32)1)), sub("ALFR", pod(REF_NPC1)), sub("CTDA", ctda_npc_a), sub("ALED", Bytes{})})),
         // Q_ALFI: alias 0 forces into alias 1 (ALFI)
         record("QUST", 0, Q_ALFI, cat({sub("EDID", zs("AlfiQ")), sub("DNAM", qdnam),
                                        sub("ALST", pod((u32)0)), sub("ALFR", pod(REF_NPC1)), sub("ALFI", pod((u32)1)), sub("ALED", Bytes{}),
@@ -3060,6 +3417,11 @@ static void test_ghidra_audit_quest_fixes() {
 
     // Item 2: deferred Quest.Start() returning false on abort (both sync-in-slice and latent across updates)
     {
+        // an alias with a named reference heeds its conditions as well (Compelling Tribute's steward, each hold's own chest)
+        (void)osk_quest_start(qs, Q_NAMED), (void)osk_quest_start(qs, Q_NAMED2);
+        for (int i = 0; i < 20; i++) osk_quest_sys_update(qs, 0.05f, 0);
+        CHECK(!osk_quest_is_running(qs, Q_NAMED));
+        CHECK(osk_quest_is_running(qs, Q_NAMED2) && osk_quest_alias_ref(qs, Q_NAMED2, 0) == 0 && osk_quest_alias_ref(qs, Q_NAMED2, 1) == REF_NPC1);
         CHECK(osk_q_start_deferred(qs, Q_FAIL, nullptr) == 0);
         CHECK(!osk_quest_is_running(qs, Q_FAIL));
         // Now via Papyrus Quest.Start() with 0 remaining slice budget -> truly latent, aborted on next update!
@@ -3071,6 +3433,21 @@ static void test_ghidra_audit_quest_fixes() {
         osk_quest_sys_update(qs, 0.05f, 0);  // runs job, aborts Q_FAIL, resumes waiter with false!
         CHECK(get_i(hi, "start_res") == 0);
         CHECK(!osk_quest_is_running(qs, Q_FAIL));
+    }
+
+    // Item 2b: an alias "in loaded area" takes nobody from another town, and the one who is near
+    {
+        f32 far_off[3] = {80000.f, 0.f, 0.f};
+        osk_quest_sys_set_player(qs, far_off, WRLD_T, 0);
+        (void)osk_quest_start(qs, Q_NEAR);
+        for (int i = 0; i < 10; i++) osk_quest_sys_update(qs, 0.05f, 0);
+        CHECK(!osk_quest_is_running(qs, Q_NEAR));
+        osk_quest_sys_set_player(qs, p0, WRLD_T, 0);
+        (void)osk_quest_start(qs, Q_NEAR);
+        for (int i = 0; i < 10; i++) osk_quest_sys_update(qs, 0.05f, 0);
+        const u32 who = osk_quest_alias_ref(qs, Q_NEAR, 0);
+        CHECK(osk_quest_is_running(qs, Q_NEAR) && (who == REF_NPC2 || who == REF_HORS));
+        osk_quest_stop(qs, Q_NEAR);
     }
 
     // Item 3: quest save load does NOT clobber alias via force_into, and guards truncated saves against OOB/spin
@@ -3171,6 +3548,66 @@ static void test_ghidra_audit_quest_fixes() {
         c.op = OSK_COND_EQ; c.func = OSK_CF_HAS_SPELL; c.value.f = 0.f; c.param1 = SPEL_ST;
         OskCondCtx ctx{Q_HOST, REF_NPC1, OSK_PLAYER_REF, nullptr, 0, 0, 0};
         CHECK(osk_quest_cond_eval_list(qs, &c, 1, &ctx) == 1);
+    }
+
+    // Item 7a2: a spell the player has from a tome or a race is one that HasSpell knows, for the player alone
+    {
+        const auto old = qs->cfg.hooks.player_knows;
+        qs->cfg.hooks.player_knows = [](void *, u32 spell) -> int { return spell == 0x00090011u; };
+        CHECK(osk_quest_has_spell(qs, OSK_PLAYER_REF, 0x00090011u) && !osk_quest_has_spell(qs, OSK_PLAYER_REF, 0x00090012u));
+        CHECK(!osk_quest_has_spell(qs, REF_NPC1, 0x00090011u));
+        qs->cfg.hooks.player_knows = old;
+    }
+
+    // Item 7a4: who goes with the player is through the door in the same moment, and nobody who does not go with them
+    {
+        AiActor *a = &qs->ai[OSK_Q_AI_MAX - 1];
+        const AiActor was = *a;
+        const f32 pp[3] = {qs->player_pos[0], qs->player_pos[1], qs->player_pos[2]};
+        const u32 pw = qs->player_world, pc = qs->player_cell;
+        f32 np[3] = {0.f, 0.f, 0.f};
+        u32 nw = 0, nc = 0;
+        osk_quest_ref_position(qs, REF_NPC2, np, &nw, &nc);
+        const f32 in[3] = {500.f, 500.f, 0.f}, out[3] = {9000.f, 9000.f, 50.f}, at0[3] = {600.f, 500.f, 0.f};
+        qs->player_move_pending = 0;
+        osk_quest_sys_set_player(qs, in, 0, 0xC001);
+        osk_quest_put_ref(qs, REF_NPC2, at0, 0.f, 0, 0xC001);
+        std::memset(a, 0, sizeof *a);
+        a->ref = REF_NPC2, a->proc = OSK_AIPROC_FOLLOW, a->target = OSK_PLAYER_REF, a->used = 1;
+        f32 at[3] = {0.f, 0.f, 0.f};
+        u32 w = 0, c = 0;
+        osk_quest_sys_set_player(qs, out, 0x3C, 0);
+        CHECK(osk_quest_ref_position(qs, REF_NPC2, at, &w, &c) && !c && w == 0x3C && std::fabs(at[0] - out[0]) < 200.f && std::fabs(at[1] - out[1]) < 200.f);
+        a->proc = OSK_AIPROC_TRAVEL;
+        osk_quest_sys_set_player(qs, in, 0, 0xC001);
+        CHECK(osk_quest_ref_position(qs, REF_NPC2, at, &w, &c) && !c && w == 0x3C);
+        *a = was;
+        osk_quest_put_ref(qs, REF_NPC2, np, 0.f, nw, nc);
+        std::memcpy(qs->player_pos, pp, sizeof pp), qs->player_world = pw, qs->player_cell = pc;
+    }
+
+    // Item 7a3: Reset brings back one who fell, whole and where the script wants them (a siege's reinforcements)
+    {
+        const OskQuestCallbacks old = qs->cb;
+        static u32 stood_up;
+        stood_up = 0;
+        qs->cb.action = [](void *, int what, u32 a, u32, u32, const f32 *, u32, const char *) -> int {
+            if (what == OSK_QDO_RESPAWN) stood_up = a;
+            return 1;
+        };
+        OskScriptValue a2[2] = {osk_script_obj(REF_NPC2, 0), osk_script_obj(REF_CART, 0)};
+        osk_script_call(vm, hi, osk_script_name(vm, "TestReset"), a2, 2);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        CHECK(!stood_up); // nobody fell yet
+        osk_quest_actor_killed(qs, REF_NPC2, OSK_PLAYER_REF);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        CHECK(osk_quest_ref_dead(qs, REF_NPC2));
+        osk_script_call(vm, hi, osk_script_name(vm, "TestReset"), a2, 2);
+        osk_quest_sys_update(qs, 0.01f, 0);
+        f32 at[3] = {0.f, 0.f, 0.f}, cart[3] = {0.f, 0.f, 0.f};
+        CHECK(!osk_quest_ref_dead(qs, REF_NPC2) && stood_up == REF_NPC2);
+        CHECK(osk_quest_ref_position(qs, REF_NPC2, at, nullptr, nullptr) && osk_quest_ref_position(qs, REF_CART, cart, nullptr, nullptr) && std::fabs(at[0] - cart[0]) < 1.f && std::fabs(at[1] - cart[1]) < 1.f);
+        qs->cb = old;
     }
 
     // Item 7b: Location.SetCleared(false) clears the cleared flag
@@ -3703,6 +4140,28 @@ static void test_issue18_dragon_flight() {
     osk_script_vm_destroy(vm);
 }
 
+// The story manager's nodes: those that name one and the same place (parent, previous sibling) are all children, and one whose
+// previous sibling hangs under another parent comes last. One of them was kept and the rest lost: 40 dungeon quests.
+static void test_story_index(Env &e) {
+    const u32 ROOT = 0x7001, A = 0x7002, B = 0x7003, C = 0x7004, D = 0x7005, OTHER = 0x7006, X = 0x7007;
+    auto node = [](u32 parent, u32 prev) { OskRecSmnd r{}; r.parent = parent, r.prev = prev; return r; };
+    std::vector<u8> t = oskr_table<OskRecSmnd>(OSK_FOURCC('S', 'M', 'N', 'D'), {{ROOT, node(0, 0)}, {A, node(ROOT, 0)}, {B, node(ROOT, 0)}, {C, node(ROOT, A)},
+        {D, node(ROOT, X)}, {OTHER, node(0, 0)}, {X, node(OTHER, 0)}});
+    OskQuestSys *qs = e.qs;
+    const void *old = qs->t.smnd;
+    s16 *first = qs->sm_first, *next = qs->sm_next;
+    const auto start = qs->sm_quest_start;
+    qs->t.smnd = t.data();
+    std::vector<s16> mem(osk_q_story_index_size(&qs->t) / sizeof(s16) + 8);
+    osk_q_story_index(qs, mem.data());
+    u32 seen = 0, n = 0;
+    s16 last = -1;
+    for (s16 k = qs->sm_first[0]; k >= 0 && n < 16; k = qs->sm_next[k]) seen |= 1u << k, last = k, n++;
+    CHECK(n == 4 && seen == (1u << 1 | 1u << 2 | 1u << 3 | 1u << 4) && last == 4); // A, C, B, and D without a true place at the end
+    CHECK(qs->sm_first[5] == 6 && qs->sm_next[6] < 0);
+    qs->t.smnd = old, qs->sm_first = first, qs->sm_next = next, qs->sm_quest_start = start;
+}
+
 int main() {
     Env e;
     if (!setup(e)) { std::printf("setup failed\n"); return 1; }
@@ -3712,6 +4171,7 @@ int main() {
     test_q3(e);
     test_q5_doors(e);
     test_q5_templates(e);
+    test_story_index(e);
     test_levelled_hostility(e);
     test_levels(e);
     test_template_names(e);
@@ -3719,6 +4179,7 @@ int main() {
     test_q6(e);
     test_q7(e);
     test_q8(e);
+    test_reserved(e);
     test_parity(e);
     test_mq101_triggers_and_scenes();
     test_issue10_greeters_and_world_acti();

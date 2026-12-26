@@ -13,6 +13,26 @@ void ig_dungeon(const std::string &data);  // 1 Bleak Falls Barrow
 void ig_town(const std::string &data);     // 2 Riverwood
 void ig_whiterun(const std::string &data); // 3 Whiterun, its shops at night
 void ig_quests(const std::string &data);   // 4 the quest lines
+void ig_ranged(const std::string &data);   // 13 bows and staffs
+void ig_grab(const std::string &data);     // 14 carrying things, dragging bodies
+void ig_water(const std::string &data);    // 15 swimming
+void ig_horses(const std::string &data);   // 16 riding
+void ig_stables(const std::string &data);  // 17 a horse bought, stolen, given
+void ig_own_horse(const std::string &data); // 18 it waits, goes home, dies; saves
+void ig_carriage(const std::string &data); // 19 a carriage to another town
+void ig_orders(const std::string &data);   // 20 a follower is told what to do
+void ig_werewolf(const std::string &data); // 21 the player as a werewolf
+void ig_disarm(const std::string &data);   // 22 weapons out of hands, people who run
+void ig_steps(const std::string &data);    // 23 steps to every side
+void ig_effects(const std::string &data);  // 24 what blows and spells carry
+void ig_attacks(const std::string &data);  // 25 every kind's attacks
+void ig_guards(const std::string &data);   // 26 shields and guards
+void ig_threats(const std::string &data);  // 31 creatures and camps that threaten before they attack
+void ig_shot_shown(const std::string &data); // 32 the camera that goes with a killing arrow
+void ig_vampire(const std::string &data);  // 27 vampirism
+void ig_ways(const std::string &data);     // 28 a wall that swings, ramps steep for a few steps
+void ig_finish(const std::string &data);   // 30 finishing moves
+void ig_brawl(const std::string &data);    // 29 a fist fight with a mage
 void ig_mages(const std::string &data);    // 5 mages fight with spells
 void ig_combat(const std::string &data); // 6 blows, bars, what comes back
 void ig_character(const std::string &data); // 7 items' worth, the enchanting table
@@ -25,7 +45,7 @@ void ig_gate(const std::string &data);     // 12 into Whiterun the first time
 // (a number may be missing: its scenario is on another branch)
 static const struct { int n; const char *name; void (*run)(const std::string &); } k_scenario[] = {
     {1, "Bleak Falls Barrow", ig_dungeon}, {2, "Riverwood", ig_town}, {3, "Whiterun and night shops", ig_whiterun}, {4, "quest lines", ig_quests},
-    {5, "mages", ig_mages}, {6, "combat", ig_combat}, {7, "items' worth and enchanting", ig_character}, {8, "guild work", ig_guild}, {9, "menus and saves", ig_menus}, {10, "placed things", ig_placed}, {11, "voices", ig_voices}, {12, "Whiterun's gate", ig_gate}};
+    {5, "mages", ig_mages}, {6, "combat", ig_combat}, {7, "items' worth and enchanting", ig_character}, {8, "guild work", ig_guild}, {9, "menus and saves", ig_menus}, {10, "placed things", ig_placed}, {11, "voices", ig_voices}, {12, "Whiterun's gate", ig_gate}, {13, "bows and staffs", ig_ranged}, {14, "carrying", ig_grab}, {15, "swimming", ig_water}, {16, "horses", ig_horses}, {17, "horses to buy", ig_stables}, {18, "one's own horse", ig_own_horse}, {19, "carriages", ig_carriage}, {20, "a follower's orders", ig_orders}, {21, "the werewolf", ig_werewolf}, {22, "disarmed, frightened", ig_disarm}, {23, "steps to every side", ig_steps}, {24, "what blows and spells carry", ig_effects}, {25, "every kind's attacks", ig_attacks}, {26, "guards", ig_guards}, {27, "vampirism", ig_vampire}, {28, "ways out", ig_ways}, {29, "a brawl", ig_brawl}, {30, "finishing moves", ig_finish}, {31, "who warns first", ig_threats}, {32, "an arrow's flight", ig_shot_shown}};
 
 static bool has(const std::string &p) { struct stat st; return stat(p.c_str(), &st) == 0; }
 

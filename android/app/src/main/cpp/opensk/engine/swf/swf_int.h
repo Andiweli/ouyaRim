@@ -156,6 +156,7 @@ struct SwfPlayer {
     const u32 *h;
     SwfExt ext;
     void *user;
+    char alias[2][64]; /* swf_alias */
     /* heap */
     Obj *objs;
     u32 nobj, gc_at;

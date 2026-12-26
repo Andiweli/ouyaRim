@@ -33,7 +33,7 @@ const OskRecLookup *ui_tab(const char type[5]) {
     }
     return NULL;
 }
-static struct { const char *name; char text[164]; } s_text[112];
+static struct { const char *name; char text[384]; } s_text[112];
 #include "ui/ui_say.inc.h"
 static char *s_said[OSK_ARRAY_COUNT(k_say)]; /* "" = as in the code */
 static u16 s_say_head[64], s_say_next[OSK_ARRAY_COUNT(k_say)]; /* 1 + index, by length and first letter */

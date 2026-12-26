@@ -10,6 +10,8 @@
 
 #include "common/gpu_api.h"
 
+#include <string.h>
+
 /* Sort key layout (high -> low bits): pass(4) | shader(6) | texture/material(30) | depth(24).
  * Opaque: front-to-back depth. Translucent pass: back-to-front (depth inverted by producer). */
 #define OSK_SORT_PASS_SHIFT 60
@@ -42,10 +44,14 @@ typedef struct OskLodCut {
 /* T-PARTICLES: the particles of one emitter draw (engine/fx/particles.h). `inst` = count instances of 32 B (world centre
  * f32x3 + half size f32, colour u8x4, rotation cos/sin s16n x2, sub-texture rect u16n x4) in CPU frame memory; the renderer
  * copies them into its frame ring and draws the item's OSK_SYNTH_PARTICLE quad submesh instanced (particle_v). */
-typedef struct OskParticleDraw {
+typedef struct OskParticleDraw { /* sprites: of the item's world matrix only the place counts, and [0]: how much brighter those
+                                   * with palette colours are than their own (1: not) */
     const void *inst;
     u32 count;
     f32 sphere[4];        /* absolute world centre + radius around all of them (the light set of an Effect_Lighting batch) */
+    const void *verts;    /* OSK_SYNTH_RIBBON instead of `inst`: OskSynthVert[nverts], moved by the item's world matrix, */
+    const u16 *idx;       /* and its triangles */
+    u32 nverts, nidx;
 } OskParticleDraw;
 
 typedef struct OskDrawItem {
@@ -79,7 +85,8 @@ typedef struct OskDrawItem {
     };
     union {
         u16 lod_cell_mask;/* v1.9: covered cells of an L4 LOD block (it->lod != 0) with a validated cell table. Zero = whole draw. */
-        u16 dither_fade;  /* Full-detail static ref or body (it->lod == 0): 0 = opaque (no dither), 1..254 = screen-door dither opacity. */
+        u16 dither_fade;  /* Full-detail static ref or body (it->lod == 0): 0 = opaque (no dither), 1..254 = screen-door dither opacity.
+                           * | OSK_FADE_VEIL: blended instead (actors); OSK_FADE_LOOK: it has a look of its own */
     };
     u8 sun_shade;         /* T-CHARS3: share of the sun REMOVED for this draw (0 = full sun, 255 = none): an actor in shade
                            * (engine/actor sun visibility). Scales OSK_F_SUN_COLOR (diffuse, soft light, specular) for the
@@ -89,7 +96,18 @@ typedef struct OskDrawItem {
                            * OSK_DRAW_BODY = not snow: a body, on which OskDrawList.shadow does not fall */
 } OskDrawItem;            /* 40 B on Vita (v1.9); all producers initialize every field. */
 #define OSK_DRAW_BODY 255u
-#ifdef __vita__
+#define OSK_FADE_VEIL 0x200u /* sort_key: the translucent pass, the same one for all pieces of the body */
+#define OSK_FADE_LOOK 0x400u /* | index << 11 into OskDrawList.looks, the low byte 255 (or the fade) */
+#define OSK_LOOKS_MAX 32u
+/* What this frame's draw of a body has different from its material: a dragon's skin that is eaten away, its skeleton aglow. */
+typedef struct OskBodyLook {
+    f32 cut;              /* the alpha test's limit 0..255; < 0: the material's */
+    f32 glow[3];          /* emissive colour x multiple; glow[0] < 0: the material's */
+    f32 alpha;            /* < 0: the material's */
+    f32 holes_at;         /* of `holes`: texels whose alpha (0..255) is over it are gone */
+    OskGpuTexture holes;  /* 0 = none */
+} OskBodyLook;
+#ifdef OSK_DEVICE
 OSK_STATIC_ASSERT(sizeof(OskDrawItem) == 40, "OskDrawItem size");
 #endif
 
@@ -113,11 +131,35 @@ typedef struct OskShadowDraw {
 #define OSK_SHADOW_RADIUS_HIGH 4200.0f
 #define OSK_SHADOW_MARGIN 100.0f
 
+/* An effect shader (EFSH) as it is this frame: a layer drawn over a body (engine/fx/body_fx.h; shaders/inc_membrane_frag.cg). */
+typedef struct OskMembrane {
+    f32 fill[4], edge[4]; /* rgb, alpha */
+    f32 uv[4];            /* the fill texture's scale and offset */
+    f32 falloff, scale;   /* the edge's; what a palette's colours are multiplied by */
+    f32 up[2];            /* flags PROJECT_UVS: 1 / the body's height, and its feet's height in the world */
+    OskGpuTexture texture, palette; /* 0 = none */
+    u8 src, dst;          /* D3DBLEND */
+    u8 pad[2];
+    u32 flags;            /* OSK_EFSH_F_*; NO_MEMBRANE: it only has holes */
+    OskGpuTexture holes;  /* the body and this layer are cut by it (OskBodyLook), 0 = none */
+    f32 holes_at;
+} OskMembrane;
+typedef struct OskMembraneItem { /* a body's draw, and what goes over it once all that is solid is drawn */
+    OskDrawItem item;
+    const OskMembrane *look;
+    u32 first_person;     /* 1 = in the first person's depth range (osk_gfx_set_first_person) */
+} OskMembraneItem;
+
 typedef struct OskDrawList {
     OskDrawItem *items;
     u32 count;
     u32 capacity;
     const OskShadowDraw *shadow; /* NULL = none */
+    u32 through_first, through_count; /* items[through_first..]: particles that only add light and are seen through everything */
+    OskMembraneItem *membranes;  /* NULL = none (frame memory) */
+    u32 membrane_count, membrane_capacity;
+    OskBodyLook *looks;          /* [OSK_LOOKS_MAX], frame memory; NULL = no body has one */
+    u32 look_count;
     /* Frustum-independent light-space shadow casters (frame-allocated; NULL when shadows off / interior). */
     OskDrawItem *shadow_casters;
     u32 shadow_caster_count;
@@ -127,6 +169,43 @@ typedef struct OskDrawList {
     u8 shadow_dynamic_near;      /* 1 = moving cart/vehicle near camera -> 0-lag same-frame shadow update */
     u8 shadow_has_static;        /* 1 = shadow_casters[0..shadow_static_count) holds fresh static casters this frame */
 } OskDrawList;
+/* What of somebody is asked for: the body, the weapon in the right hand, the one in the left, whatever else he has on him. */
+enum { OSK_LAYER_BODY = 0, OSK_LAYER_WEAPON, OSK_LAYER_OFFHAND, OSK_LAYER_GEAR, OSK_LAYER_KINDS };
+static inline void osk_look_none(OskBodyLook *k) { /* all as the material says */
+    memset(k, 0, sizeof *k);
+    k->cut = k->glow[0] = k->alpha = -1.f, k->holes_at = 255.f;
+}
+/* The holes of the effect shaders worn, on a piece of that pass which already looks like `k` (is = 1) or its material (0).
+ * Returns the new `is`, -1 = nothing is left of the piece. See-through ones are not cut: they go half way. */
+static inline int osk_look_holes(OskBodyLook *k, int is, const OskMembrane *const *worn, u32 n, u32 pass) {
+    for (u32 i = 0; i < n && is >= 0; i++) {
+        const OskMembrane *l = worn[i];
+        if (!l->holes || l->holes_at >= 255.f) continue;
+        if (l->holes_at <= 0.f || (pass == OSK_PASS_TRANSLUCENT && l->holes_at < 128.f)) return -1;
+        if (pass == OSK_PASS_TRANSLUCENT) continue;
+        if (!is) osk_look_none(k), is = 1;
+        k->holes = l->holes, k->holes_at = l->holes_at;
+    }
+    return is;
+}
+/* The item looks like `k`. 0: no room, it stays as it is. */
+static inline int osk_look_push(OskDrawList *l, OskDrawItem *it, const OskBodyLook *k) {
+    u32 i = 0;
+    while (i < l->look_count && memcmp(&l->looks[i], k, sizeof *k)) i++;
+    if (!l->looks || i >= OSK_LOOKS_MAX) return 0;
+    if (i == l->look_count) l->looks[l->look_count++] = *k;
+    it->dither_fade = (u16)((it->dither_fade ? it->dither_fade & 0x3FFu : 255u) | OSK_FADE_LOOK | i << 11);
+    return 1;
+}
+static inline const OskBodyLook *osk_look_of(const OskDrawList *l, const OskDrawItem *it) {
+    return !it->lod && (it->dither_fade & OSK_FADE_LOOK) && l->looks ? &l->looks[it->dither_fade >> 11] : NULL;
+}
+/* A look goes over what this item draws. */
+static inline void osk_membrane_push(OskDrawList *l, const OskDrawItem *it, const OskMembrane *look, int first_person) {
+    if (!l->membranes || l->membrane_count >= l->membrane_capacity || (look->flags & 1u)) return; /* (NO_MEMBRANE) */
+    OskMembraneItem *m = &l->membranes[l->membrane_count++];
+    m->item = *it, m->look = look, m->first_person = first_person != 0;
+}
 
 #ifdef OSK_MANY_LIGHTS
 #define OSK_VIEW_LIGHTS 32    /* test build, see gfx_lightset.h */
@@ -162,6 +241,7 @@ typedef struct OskFrameView {
     u32 env_valid;
     f32 fog_near_color[3];
     f32 fog_power, fog_max;
+    u32 under_water;          /* the eye is under a water surface */
     f32 mist;                 /* mist hanging before the camera, 0..1 of what is OSK_MIST_FAR or more away */
     f32 ambient_matrix[3][4]; /* channel c = dot(row c, (n, 1)) */
     f32 grade[3][4];          /* affine colour grade rows */
@@ -199,6 +279,7 @@ typedef struct OskFrameView {
     u32 light_set_shadow;
     u32 local_map;            /* 1 = the local map: straight down on the loaded cells, nothing hidden, no distant land */
     u32 world_map;            /* 1 = the map screen's picture (world_map.c), 2 = with its own land textures */
+    f32 grass_light[2][3];    /* the weather's own two colours (NAM0 ambient, sunlight), which are all grass gets (env_valid) */
     f32 tree_lod_light[3];    /* T-LODLIGHT: light of the tree LOD billboards (env_valid; weather NAM0 ambient + sunlight) */
     /* The sun's shadow map for this view: the middle and half extent it should have, and where the shadows end. Radius 0 =
      * not set: OSK_SHADOW_RADIUS, a fifth of it ahead of the camera (osk_shadow_center). */
@@ -214,6 +295,22 @@ static inline void osk_shadow_center(const OskFrameView *v, f32 c[3]) {
     for (int a = 0; a < 3; a++) c[a] = v->shadow_radius > 1.0f ? v->shadow_center[a] : at[a];
 }
 
+/* Screen effects on the finished picture (IMAD): the original's ISRadialBlur (strength, ramps, starts and middle as in the data), its
+ * blur (0 none .. 1 a soft picture, beyond that wider) and double vision (how far apart, of the screen's width). */
+typedef struct OskPostFx {
+    f32 strength, up, start, down, down_start, center[2];
+    f32 blur, twice;
+} OskPostFx;
+
+/* Blood on the screen (osk_gfx_blood): drops that darken what is behind them, over the world and under the fades and the HUD. */
+#define OSK_SCREEN_DROPS 25u            /* iBloodSplatterMaxCount */
+typedef struct OskScreenBlood {
+    u32 n;
+    OskGpuTexture thick, glow;          /* four drops each, two by two */
+    f32 light[2];                       /* where the light is, -1..1 of the screen; 0 0: behind or none */
+    struct { f32 x, y, half, u, v, a; } d[OSK_SCREEN_DROPS]; /* middle -1..1; half size in screen heights; quarter of the pictures; 0..1 */
+} OskScreenBlood;
+
 /* T-SKY: one Skyrim cloud layer to draw this frame (osk/sky.h). Producer: app (engine/env cloud state, textures
  * resolved by the asset layer), consumer: gfx sky pass (osk_gfx_set_sky_clouds). Listed in draw order. */
 typedef struct OskSkyCloudDraw {
@@ -224,13 +321,14 @@ typedef struct OskSkyCloudDraw {
     f32 scroll[2];          /* uv offset (speed integrated over time), 0..1 */
 } OskSkyCloudDraw;
 
-/* The night sky to draw this frame: the star dome (osk/sky.h star payload) and the moons, both additive, after the sky
- * dome and before the clouds. Producer: app, consumer: gfx sky pass (osk_gfx_set_sky_night). */
+/* The lights in the sky to draw this frame, all additive after the sky dome: the star dome (osk/sky.h star payload), the
+ * moons and the sun before the clouds, the sun's glare over them. Producer: app, consumer: gfx sky pass
+ * (osk_gfx_set_sky_night). */
 typedef struct OskSkyMoonDraw {
     OskGpuTexture texture;  /* 0 = not resident: not drawn */
-    f32 dir[3];             /* unit, towards the moon */
+    f32 dir[3];             /* unit, towards it */
     f32 half_size;          /* tangent of half the angular size of the quad */
-    f32 color[3];           /* WTHR moon glare row, 0..1, * the fade at the horizon */
+    f32 color[3];           /* its WTHR row, * the fade at the horizon (the sun: may pass 1) */
 } OskSkyMoonDraw;
 typedef struct OskSkyNightDraw {
     f32 stars_rot[9];       /* row-major, world = M * mesh */
@@ -239,6 +337,7 @@ typedef struct OskSkyNightDraw {
     OskGpuTexture stars_tex[8]; /* per star payload layer (OSK_SKY_MAX_STAR_LAYERS); 0 = that layer is not drawn */
     u32 moon_count;
     OskSkyMoonDraw moons[2];
+    OskSkyMoonDraw sun, glare; /* texture 0 = not drawn */
 } OskSkyNightDraw;
 
 /* C6: a weather's sky model to draw this frame (osk/sky.h "Weather sky models": an aurora, Sovngarde's sky). Producer: app

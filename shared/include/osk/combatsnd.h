@@ -15,7 +15,7 @@
 
 #define OSK_CSND_KEY_PATH "combat/sounds.bin"
 #define OSK_CSND_MAGIC OSK_FOURCC('O', 'C', 'S', 'N')
-#define OSK_CSND_VERSION 2u /* v2: havok_offset (v1 paks still read: no object impacts) */
+#define OSK_CSND_VERSION 6u /* v2: havok_offset; v3: impacts; v4: spells' sets; v5: looks of marks; v6: hazards (older paks still read, without them) */
 #define OSK_CSND_NONE 0xffffu
 
 typedef struct OskCsndHeader {
@@ -34,8 +34,38 @@ typedef struct OskCsndHeader {
     u16 feet_default, feet_light, feet_bare, pad;
     u32 havok_offset;                 /* v2: u16 set[mat_count]: what a loose thing of that material does to what it
                                        * falls on (MATT HNAM, the Havok impact data set; OSK_CSND_NONE) */
+    u32 impact_matrix_offset;         /* v3: u16 impact[set_count][mat_count]: index into the impacts, 0 = nothing to see */
+    u32 impact_offset, impact_count;  /* OskCsndImpact; [0] = nothing */
+    u16 blood_set, pad2;              /* v3: what flesh that is cut sprays about it (BloodSprayImpactSetRed) */
+    u32 spell_offset, spell_count;    /* v4: OskCsndSpell, by form: what magic effects and explosions do to what they strike */
+    u32 look_offset, look_count;      /* v5: OskCsndLook */
 } OskCsndHeader;
-OSK_STATIC_ASSERT(sizeof(OskCsndHeader) == 96, "OskCsndHeader size");
+#define OSK_CSND_HEADER_V2 96u        /* bytes of the header before v3 */
+OSK_STATIC_ASSERT(sizeof(OskCsndHeader) == 128, "OskCsndHeader size");
+typedef struct OskCsndSpell { u32 form; u16 set, pad; } OskCsndSpell; /* form: the IPDS */
+OSK_STATIC_ASSERT(sizeof(OskCsndSpell) == 8, "OskCsndSpell size");
+
+/* How a mark takes the light (its TXST, the IPCT's DODT), as TESV.exe 0x5f1fd0 sets its shader up: textures by osk_path_key, 0 none. */
+typedef struct OskCsndLook {
+    u64 texture, normal, glow; /* what the glow picture shows shines by itself, at full strength */
+    f32 gloss;                 /* the specular light's power; 0 none */
+    u32 pad;
+} OskCsndLook;
+OSK_STATIC_ASSERT(sizeof(OskCsndLook) == 32, "OskCsndLook size");
+
+/* What is seen where a blow lands (IPCT): the model that plays there and the picture it leaves (its TXST). */
+enum { OSK_CSND_IMPACT_BLOOD = 1 }; /* flesh: it bleeds, and what cut it is bloody */
+typedef struct OskCsndImpact {
+    u64 model, mark;                  /* osk_path_key, 0 none */
+    f32 mark_w[2];                    /* least, greatest; the game never reads the heights: a mark is as high as it is wide */
+    u32 hazard, pad;                  /* v6: HAZD it leaves there, 0 none (before, the heights) */
+    u8 mark_color[3], mark_flags;     /* as OskRecIpds */
+    u8 flags, orient;                 /* orient: 0 along the surface's normal, 1 the blow's way (a spell's: back where it came from), 2 its reflection */
+    u16 look;                         /* v5: 1 + its mark's OskCsndLook, 0 none */
+    f32 duration;
+    f32 mark_near;                    /* v5: how near another mark it may lie (IPCT DATA placement radius), 0 anywhere */
+} OskCsndImpact;
+OSK_STATIC_ASSERT(sizeof(OskCsndImpact) == 48, "OskCsndImpact size");
 
 typedef struct OskCsndWeapon {
     u32 form;

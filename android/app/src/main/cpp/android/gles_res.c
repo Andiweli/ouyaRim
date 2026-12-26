@@ -319,7 +319,7 @@ static void mat_block(f32 (*b)[4], const OskMaterial *m, const GlMesh *g, int sy
         b[OSK_M_EMIT][i] = effect ? m->emissive[i] * (em > 0.f ? em : 1.f) : (m->flags & OSK_MAT_GLOW) ? m->emissive[i] * em : 0.f;
         b[OSK_M_SPEC][i] = m->flags & OSK_MAT_LOD_SNOW ? m->specular[i] : 0.f;
     }
-    b[OSK_M_EMIT][3] = m->alpha > 0.f ? m->alpha : 1.f;
+    b[OSK_M_EMIT][3] = m->alpha > 0.f ? m->alpha : 0.f; /* 0 is meant: until a clip fades it in */
     b[OSK_M_PARAMS][0] = m->flags & OSK_MAT_ALPHA_TEST ? m->alpha_ref / 255.f : 0.f;
     b[OSK_M_PARAMS][1] = m->flags & OSK_MAT_TREE_ANIM ? 1.f : 0.f;
     b[OSK_M_PARAMS][3] = !(m->flags & OSK_MAT_TREE_ANIM) && (m->flags & OSK_MAT_VERTEX_ALPHA) ? 0.f : 1.f;
@@ -369,6 +369,8 @@ static void sub_program(GlSub *d, const OskMaterial *m, const GlMesh *g) {
     d->two_sided = (m->flags & OSK_MAT_TWO_SIDED) != 0;
     d->no_z = d->blend || (m->flags & OSK_MAT_NO_ZWRITE);
     d->decal = (m->flags & OSK_MAT_DECAL) != 0;
+    d->no_test = (m->flags & OSK_MAT_NO_ZTEST) != 0;
+    d->sheer = d->blend && !g->synth && !(m->flags & (OSK_MAT_PALETTE_ALPHA | OSK_MAT_WATER)) && !is_water(m) && d->bsrc == 6 && (d->bdst == 7 || d->bdst == 0);
     d->kind = K_LIT;
     d->pflags = skin ? PF_SKIN : 0;
     if (g->synth == OSK_SYNTH_PARTICLE) d->kind = K_PARTICLE;
@@ -391,7 +393,7 @@ static void sub_program(GlSub *d, const OskMaterial *m, const GlMesh *g) {
         if (m->flags & OSK_MAT_MODEL_SPACE_NORMALS) d->kind = K_LODLAND;
         else if ((m->flags & OSK_MAT_LOD_SNOW) && g->layout == OSK_VF_STATIC) d->pflags |= PF_LODSNOW;
     } else if (m->shader_class == OSK_SHADER_FOLIAGE || (m->flags & OSK_MAT_TREE_ANIM)) {
-        if (!skin) d->pflags |= PF_TREE;
+        if (!skin && !osk_material_shines(m)) d->pflags |= PF_TREE; /* (two-sided metal is no plant) */
     } else if (skin && osk_actorshade_hair_tinted(m)) d->pflags |= PF_HAIR;
     else if (skin && m->shader_class == OSK_SHADER_SKIN) d->pflags |= PF_TINT;
     else if (skin && m->shader_class == OSK_SHADER_FACEGEN) d->pflags |= PF_FACE | (m->env_key ? PF_DETAIL : 0);
@@ -413,7 +415,7 @@ static OskGpuMesh mesh_new(GlMesh **out) {
         if (s_mesh[i].used) continue;
         const u16 g = (u16)((s_mesh[i].gen + 1u) & 0xFFFu);
         memset(&s_mesh[i], 0, sizeof s_mesh[i]);
-        s_mesh[i].used = 1, s_mesh[i].gen = g, s_mesh[i].anim_time = -1.f;
+        s_mesh[i].used = 1, s_mesh[i].gen = g, s_mesh[i].anim_time = -1.f, s_mesh[i].anim_state = 0;
         s_mesh_next = i + 1;
         *out = &s_mesh[i];
         return (u32)g << 20 | (i + 1u);
@@ -629,7 +631,11 @@ static void mesh_set_textures(void *user, OskGpuMesh h, const OskMaterialTexture
 }
 void osk_gfx_mesh_anim_time(OskGpuMesh h, f32 seconds) {
     GlMesh *g = gl_mesh_get(h);
-    if (g) g->anim_time = seconds;
+    if (g) g->anim_time = seconds, g->anim_state = 0;
+}
+void osk_gfx_mesh_anim_state(OskGpuMesh h, u32 state, f32 seconds) {
+    GlMesh *g = gl_mesh_get(h);
+    if (g) g->anim_time = seconds > 0.f ? seconds : 0.f, g->anim_state = state;
 }
 
 /* ---- terrain ---- */
@@ -723,6 +729,8 @@ int gl_res_init(void) {
     static const u8 w[4] = {255, 255, 255, 255}, n[4] = {128, 128, 255, 255};
     g_gl.white_h = gl_tex_make(w, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, 1);
     g_gl.flat_h = gl_tex_make(n, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, 1);
+    static const u32 k_black = 0xFF000000u;
+    g_gl.black_h = gl_tex_make(&k_black, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, 1);
     return g_gl.white_h && g_gl.flat_h ? 0 : -1;
 }
 

@@ -1,6 +1,7 @@
 /* Save format: writer, validating reader, atomic file helpers. See save.h. Owner: U1. */
 #include "save/save.h"
 
+#include <osk/utf8.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -132,9 +133,11 @@ u32 osk_save_finish(OskSaveWriter *w, const OskSaveMeta *m) {
         h.game_hour = m->game_hour;
         h.game_day = m->game_day;
         h.save_index = m->save_index;
-        const char *place = m->label ? m->label : "", *name = m->name ? m->name : "";
+        const char *name = m->name ? m->name : "";
+        char place[32];
+        snprintf(place, sizeof place, "%s", m->label ? m->label : "");
+        osk_utf8_trim(place);
         size_t lp = strlen(place), ln = strlen(name);
-        if (lp > 31) lp = 31;
         if (ln > 15 && lp + 1 + ln + 1 <= sizeof h.label) { /* a long name: packed right after the place */
             memcpy(h.label, place, lp);
             memcpy(h.label + lp + 1, name, ln);
@@ -142,7 +145,7 @@ u32 osk_save_finish(OskSaveWriter *w, const OskSaveMeta *m) {
         } else if (ln > 15) { /* both long: the place gives way to the name (up to 31 characters of it) */
             if (ln > 31) ln = 31;
             size_t keep = sizeof h.label - 2 - ln;
-            if (lp > keep) lp = keep;
+            if (lp > keep) place[keep] = 0, osk_utf8_trim(place), lp = strlen(place);
             memcpy(h.label, place, lp);
             memcpy(h.label + lp + 1, name, ln);
             h.flags |= OSK_SAVEF_PACKED_LABEL;

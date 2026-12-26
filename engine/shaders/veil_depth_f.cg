@@ -1,0 +1,2 @@
+/* veil_depth_f.cg - depth of a piece without holes (lit_veil_f): colour mask NONE */
+half4 main() : COLOR { return half4(0.0, 0.0, 0.0, 1.0); }

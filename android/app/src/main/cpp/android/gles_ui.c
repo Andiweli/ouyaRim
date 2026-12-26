@@ -280,13 +280,15 @@ void osk_gfx_ui_image_free(int i) {
     ImgCall c = {.a8 = i, .kind = 2};
     gl_call(img_run, &c);
 }
-int osk_gfx_backdrop_grab(void) {
+void osk_gfx_backdrop_arm(int on) { (void)on; }
+int osk_gfx_backdrop_grab(f32 z_near, f32 z_far) {
+    (void)z_near, (void)z_far;
     ImgCall c = {.kind = 3, .r = -1};
     gl_call(img_run, &c);
     return c.r;
 }
-void osk_gfx_backdrop_draw(u32 rgba) {
-    ImgCall c = {.w = rgba, .kind = 4};
+void osk_gfx_backdrop_draw(int soft) {
+    ImgCall c = {.w = soft != 0, .kind = 4};
     gl_call(img_run, &c);
 }
 static void ui_image_free(int i) {
@@ -308,7 +310,7 @@ void osk_gfx_ui_quad(int img, float x, float y, float w, float h, float u0, floa
 /* ---- menu backdrop ---- */
 #define BD_W 240
 #define BD_H 136
-static OskGpuTexture s_bd;
+static OskGpuTexture s_bd, s_bd_full; /* softened, and as it was */
 static void blur(u32 *d, const u32 *s, int hz) {
     static const u32 k[5] = {1, 4, 6, 4, 1};
     for (int y = 0; y < BD_H; y++)
@@ -337,6 +339,14 @@ static int backdrop_grab(void) {
             const u32 g = (a >> 8 & 255) + (b >> 8 & 255) + (c >> 8 & 255) + (e >> 8 & 255);
             t[0][y * BD_W + x] = 0xFF000000u | (rb >> 2 & 0xFF00FFu) | g >> 2 << 8;
         }
+    { /* the right way up, without what the alpha held */
+        u32 *f = (u32 *)malloc((u32)g_gl.w * (u32)g_gl.h * 4);
+        if (s_bd_full) gl_tex_free(s_bd_full), s_bd_full = 0;
+        for (int y = 0; f && y < g_gl.h; y++)
+            for (int x = 0; x < g_gl.w; x++) f[y * g_gl.w + x] = p[(g_gl.h - 1 - y) * g_gl.w + x] | 0xFF000000u;
+        if (f) s_bd_full = gl_tex_make(f, (u32)g_gl.w, (u32)g_gl.h, GL_RGBA, GL_UNSIGNED_BYTE, 1);
+        free(f);
+    }
     free(p);
     blur(t[1], t[0], 1);
     blur(t[0], t[1], 0);
@@ -344,7 +354,9 @@ static int backdrop_grab(void) {
     s_bd = gl_tex_make(t[0], BD_W, BD_H, GL_RGBA, GL_UNSIGNED_BYTE, 1);
     return s_bd ? 0 : -1;
 }
-static void backdrop_draw(u32 rgba) {
-    if (g_gl.in_frame && s_bd) full_quad(s_bd, rgba, 0);
+static void backdrop_draw(u32 soft) { /* 'ISMTween': softened, 15 % darker */
+    if (!g_gl.in_frame || !s_bd) return;
+    if (soft || !s_bd_full) full_quad(s_bd, soft ? 0xFFD9D9D9u : 0xFFFFFFFFu, 0);
+    else full_quad(s_bd_full, 0xFFFFFFFFu, 0);
 }
 

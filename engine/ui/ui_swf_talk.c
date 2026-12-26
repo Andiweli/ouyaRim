@@ -20,16 +20,6 @@ int osk_ui_talk_speech_check(f32 speech_skill, int difficulty_tier, int has_amul
     return eff >= (f32)k_speech_diff[difficulty_tier] ? 1 : 0;
 }
 
-/* Skyrim.esm GMST bribe cost: fBribeCostCurve=1.4, fBribeScale=0.5, fBribeSpeechcraftMult=0.1. */
-s32 osk_ui_talk_bribe_cost(s32 player_level, f32 speech_skill) {
-    if (player_level < 1) player_level = 1;
-    const f32 base = powf((f32)player_level, 1.4f) * 20.0f * 0.5f;
-    f32 mult = 1.0f - (speech_skill * 0.01f * 0.1f * 4.0f);
-    if (!(mult > 0.25f)) mult = 0.25f;
-    const s32 cost = osk_s32_of(base * mult + 0.5f);
-    return cost < 10 ? 10 : cost;
-}
-
 static int has_ci_sub(const char *hay, const char *needle) {
     if (!hay || !needle) return 0;
     const size_t nlen = strlen(needle);

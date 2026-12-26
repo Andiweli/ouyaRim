@@ -114,6 +114,8 @@ void osk_dialogue_default_config(OskDialogueConfig *cfg);
 OskResult osk_dialogue_init(OskQuestSys *qs, const OskDialogueConfig *cfg);
 void osk_dialogue_shutdown(void);
 
+/* `actor` has just been activated by the player (osk_quest_activate): the conversation begun now is that activation's. */
+void osk_dialogue_activated(u32 actor);
 /* Starts a conversation with `actor` (ACHR form). Returns 1 if the actor has something to say or a topic. */
 int osk_dialogue_begin(u32 actor);
 /* Starts a conversation with `actor` opening on `topic` (Force Greet); falls back to osk_dialogue_begin when no INFO

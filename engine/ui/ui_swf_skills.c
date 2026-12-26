@@ -116,7 +116,7 @@ static void sky_close(void) {
 
 /* ---- perks ---- */
 static int owned(u32 perk) { return W.ctx && W.ctx->has_perk && W.ctx->has_perk(perk); }
-static void skill_display_name(int k, char *out, size_t cap) {
+void swfm_skill_name(int k, char *out, size_t cap) {
     OskRecTree row;
     out[0] = 0;
     if (ui_row("PTRE", 0x44Cu + (u32)k, &row, sizeof row) && row.name) ui_stru(row.name, out, cap);
@@ -205,7 +205,7 @@ static void refresh_ring(void) {
         const int k = k_ring[i];
         const f32 v = s ? osk_skills_value(s, k) : 15.f, b = s ? osk_skills_base(s, k) : 15.f;
         char sname[64];
-        skill_display_name(k, sname, sizeof sname);
+        swfm_skill_name(k, sname, sizeof sname);
         swf_push(W.p, list, swf_num(floorf(v)));
         swf_push(W.p, list, swfm_str(sname));
         swf_push(W.p, list, swf_num(s ? 100.0 * (double)osk_skills_progress(s, k) : 0));
@@ -224,8 +224,8 @@ static void card(void) {
     const OskPlayerSkills *s = W.ctx->skills;
     const f32 base = s ? osk_skills_base(s, k) : 15.f;
     const int level = (int)floorf(s ? osk_skills_value(s, k) : 15.f);
-    char desc[600] = "", name[128] = "", req[200] = "", skill[200], sname[64];
-    skill_display_name(k, sname, sizeof sname);
+    char desc[1200] = "", name[OSK_NAME_LEN] = "", req[200] = "", skill[200], sname[64];
+    swfm_skill_name(k, sname, sizeof sname);
     const Node *n = selected();
     snprintf(skill, sizeof skill, "%s", sname);
     if (n) {
@@ -245,15 +245,15 @@ static void card(void) {
         snprintf(skill, sizeof skill, "%s <font face='$EverywhereBoldFont' size='24' color='#FFFFFF'>%d</font>", sname, level);
         if (!maxed) {
             if (need > 0.f && base < need) {
-                snprintf(req, sizeof req, "Requires <font face='$EverywhereBoldFont' size='24' color='#FF4444'>%.0f</font>", (double)need);
+                snprintf(req, sizeof req, "%s <font face='$EverywhereBoldFont' size='24' color='#FF4444'>%.0f</font>", ui_say("Requires"), (double)need);
             } else if (need_perk) {
                 OskRecPerk pp;
                 char pn[96] = "";
                 if (ui_row("PERK", need_perk, &pp, sizeof pp)) ui_stru(pp.name, pn, sizeof pn);
-                if (pn[0]) snprintf(req, sizeof req, "Requires <font face='$EverywhereBoldFont' size='22' color='#FF4444'>%s</font>", pn);
-                else if (need > 0.f) snprintf(req, sizeof req, "Requires <font face='$EverywhereBoldFont' size='24' color='#FFFFFF'>%.0f</font>", (double)need);
+                if (pn[0]) snprintf(req, sizeof req, "%s <font face='$EverywhereBoldFont' size='22' color='#FF4444'>%s</font>", ui_say("Requires"), pn);
+                else if (need > 0.f) snprintf(req, sizeof req, "%s <font face='$EverywhereBoldFont' size='24' color='#FFFFFF'>%.0f</font>", ui_say("Requires"), (double)need);
             } else if (need > 0.f) {
-                snprintf(req, sizeof req, "Requires <font face='$EverywhereBoldFont' size='24' color='#FFFFFF'>%.0f</font>", (double)need);
+                snprintf(req, sizeof req, "%s <font face='$EverywhereBoldFont' size='24' color='#FFFFFF'>%.0f</font>", ui_say("Requires"), (double)need);
             }
         }
     } else {
@@ -336,10 +336,6 @@ static void make_legendary_cb(void *user, int button) {
     }
     if (osk_skills_make_legendary((OskPlayerSkills *)W.ctx->skills, k, tree_perks, pn)) {
         ui_swf_sound("UISkillsPerkSelect2D");
-        char sname[64], msg[96];
-        skill_display_name(k, sname, sizeof sname);
-        snprintf(msg, sizeof msg, "%s is now Legendary!", sname);
-        osk_ui_notice(msg);
         V.rev = ~0u;
     }
 }
@@ -348,11 +344,8 @@ static int try_prompt_legendary(void) {
     const OskPlayerSkills *s = W.ctx ? W.ctx->skills : NULL;
     if (!s || osk_skills_base(s, k) < OSK_SKILL_MAX) return 0;
     static const char *const b[] = {"Yes", "No"};
-    char sname[64], msg[160];
-    skill_display_name(k, sname, sizeof sname);
-    snprintf(msg, sizeof msg, "Make %s Legendary? Resets skill to 15 and refunds perks.", sname);
     V.ask_leg_ring = V.at;
-    osk_ui_box(msg, b, 2, make_legendary_cb, NULL);
+    osk_ui_box("Making a skill Legendary will set it to 15 and return its perks. Are you sure?", b, 2, make_legendary_cb, NULL);
     return 1;
 }
 static void take(void *user, int button) {
@@ -574,6 +567,7 @@ static void names(void) {
 }
 static void skills_tick(f32 dt) {
     V.t += dt;
+    if (ui_levelup_wanted(W.ctx)) osk_ui_help_first(OSK_HELP_LEVEL_UP);
     if (W.ctx->skills && V.rev != W.ctx->skills->rev) refresh();
     f32 d = 20.f * (f32)V.at - V.yaw;
     d -= 360.f * floorf(d / 360.f + 0.5f);

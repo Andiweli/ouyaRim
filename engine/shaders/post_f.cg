@@ -1,0 +1,8 @@
+/* post_f.cg - screen effects (IMAD): the finished picture at half its size, five taps along the radial blur, spread out for the
+ * plain blur, every other one beside it for double vision (post_copy_v.cg). */
+half4 main(float2 vA : TEXCOORD0, float2 vB : TEXCOORD1, float2 vC : TEXCOORD2, float2 vD : TEXCOORD3, float2 vE : TEXCOORD4,
+           uniform sampler2D uSrc : TEXUNIT0) : COLOR
+{
+    half3 c = tex2D(uSrc, vA).rgb + tex2D(uSrc, vB).rgb + tex2D(uSrc, vC).rgb + tex2D(uSrc, vD).rgb + tex2D(uSrc, vE).rgb;
+    return half4(c * (half)0.2, (half)1.0);
+}

@@ -19,6 +19,7 @@
 #ifndef OSK_GFX_H
 #define OSK_GFX_H
 
+#include <math.h>
 #include "gfx/gfx_governor.h"
 #include "common/draw.h"
 
@@ -93,9 +94,9 @@ void osk_gfx_rt_times(u32 *busy_us, u32 *wait_us); /* last kicked frame: render 
 
 /* Stats of the last completed osk_gfx_end_frame(). */
 const OskRenderStats *osk_gfx_stats(void);
-/* Mean luminance of the lit scene before the colour grade, from the last pictures (gfx/gfx_luma.h; call it once a frame);
+/* Mean luminance before the colour grade of the scene seen in `now`, from the last pictures (gfx/gfx_luma.h; call it once a frame);
  * *shown = the pictures' own (0..1). < 0: not known. */
-f32 osk_gfx_scene_luma(f32 *shown);
+f32 osk_gfx_scene_luma(const OskFrameView *now, f32 *shown);
 /* Renderer counters OskRenderStats has no field for (last completed frame). */
 typedef struct OskGfxExtraStats {
     u32 skipped_submeshes;   /* submeshes disabled at mesh creation (refraction/emitter/editor heuristic, total live+dead) */
@@ -192,6 +193,8 @@ typedef struct OskGfxExtraStats {
     u32 fp_draws;        /* 1st-person depth-isolated draw runs (osk_gfx_set_first_person) */
     u32 decal_draws;     /* dynamic decal draws (osk_gfx_decal_add) */
     u32 precip_draws;    /* rain / snow batch draws (osk_gfx_set_weather) */
+    u32 membrane_draws;  /* effect shaders over bodies (OskDrawList.membranes) */
+    u32 shine_draws;     /* metals that mirror their surroundings */
 } OskGfxExtraStats;
 const OskGfxExtraStats *osk_gfx_extra_stats(void);
 
@@ -217,29 +220,24 @@ void osk_gfx_set_sky_night(const OskSkyNightDraw *night);
 void osk_gfx_set_sky_statics(const OskSkyStaticDraw *draws, u32 count);
 
 /* Weather the renderer animates by itself (gfx_weather.c): the wind sways the grass (Skyrim's grass wind, frame row
- * OSK_F_GRASS_WIND) and rain / snow fall around the camera as one batched draw of camera-local streaks or flakes
- * (<= 480 quads, drawn after the translucent pass, scaled down with the intensity; nothing indoors, on the maps or
- * under cover). Copied; call once per frame (from engine/env OskEnvState: wind_dir, wind_speed, rain, snow).
+ * OSK_F_GRASS_WIND) and the weather's particles (its SPGD record) fall around the camera as in Skyrim, drawn after the
+ * translucent pass; nothing indoors, on the maps or under cover. Copied; call once per frame (from engine/env OskEnvState: wind_dir, wind_speed, precip).
  * Never called: a light breeze, no precipitation. */
 typedef struct OskGfxWeather {
     f32 wind_dir[2];   /* unit xy the wind blows towards */
     f32 wind_speed;    /* 0..1 */
-    f32 rain, snow;    /* precipitation intensity 0..1 */
     f32 cover;         /* 0 open sky .. 1 under a roof / overhang (the producer's upward ray, eased) */
-    /* The weather's SPGD (records:SPGD), Skyrim's own particle settings. spgd_type < 0 (or a zero-filled struct
-     * with precip 0): none known, rain / snow alone pick the look. Otherwise precip is the amount and the values
-     * scale the rain / snow look relative to the shipped overcast records (RainParticles, SnowParticlesMed). */
-    f32 precip;        /* 0..1 */
+    /* The weather's SPGD (records:SPGD). spgd_type < 0 (or a zero-filled struct with precip 0): nothing falls. */
+    f32 precip;        /* 0..1: how much of it falls (a weather coming or going) */
     s32 spgd_type;     /* OSK_SPGD_RAIN 0 / OSK_SPGD_SNOW 1, -1 none */
     f32 spgd_gravity;  /* fall speed, units / s (negative rises) */
     f32 spgd_size[2];  /* particle size x (width), y (streak length) */
     f32 spgd_box;      /* box around the camera */
-    f32 spgd_density;  /* particles per box */
-    /* C6: the SPGD's texture (ICON, in skyfx.osk), resident; 0 = the untextured streaks and dots. Each particle shows one
-     * cell of its subtex grid; snow flakes turn at the rotation velocity from a random angle in the initial range. */
-    OskGpuTexture spgd_texture;
-    f32 spgd_subtex[2];   /* columns, rows (SPGD DATA @28, @32; 0 = 1) */
+    f32 spgd_density;  /* layers of 1000 particles in the box */
+    OskGpuTexture spgd_texture; /* the record's picture (ICON, in skyfx.osk), resident; 0 = not yet: nothing is drawn */
+    f32 spgd_subtex[2];   /* columns, rows of it (SPGD DATA @28, @32; 0 = 1); each particle shows one cell */
     f32 spgd_rotation[2]; /* rotation velocity (degrees / s), initial rotation range (degrees) */
+    f32 spgd_swing;       /* how far a flake swings round its place (centre offset max - min, units) */
 } OskGfxWeather;
 void osk_gfx_set_weather(const OskGfxWeather *w);
 
@@ -250,18 +248,33 @@ void osk_gfx_set_weather(const OskGfxWeather *w);
 void osk_gfx_set_first_person(const OskDrawList *list, u32 first, u32 count);
 
 /* Dynamic decals (gfx_decal.c): a pool of up to OSK_GFX_MAX_DECALS small quads laid on surfaces (blood splatters,
- * scorch marks, frost patches), drawn in one or a few alpha-blended draws after the solid passes, lit by the frame's
- * ambient and sun, depth-biased onto the surface. The oldest decal is replaced when the pool is full. */
-#define OSK_GFX_MAX_DECALS 48
+ * scorch marks, frost patches), drawn in a few alpha-blended draws after the solid passes with the lit
+ * family's programs (sun with its shadows, ambient, the lamps near them), depth-biased onto the surface. The oldest decal is replaced when the pool is full. */
+#define OSK_GFX_MAX_DECALS 100 /* Skyrim's own number (uMaxDecals) */
 typedef struct OskGfxDecal {
     f32 pos[3];          /* world centre on the surface */
     f32 normal[3];       /* surface normal (unit) */
-    f32 size;            /* half extent, world units */
+    f32 size[2];         /* half width and height, world units; 0 with an id: takes that one away */
     f32 angle;           /* rotation about the normal, radians */
     f32 color[4];        /* tint rgb, alpha */
     OskGpuTexture texture; /* 0 = a soft round splat (no texture) */
+    OskGpuTexture relief, glow; /* 0 none: its normal map, and what of it shines by itself */
+    f32 gloss;           /* the power of its specular light (the normal map's alpha says where), 0 none */
+    OskGpuTexture was;   /* not 0: nothing new; those with this texture have `texture` from now on (it was read in full) */
     f32 life;            /* seconds until gone (fades out over the last quarter); <= 0 = until replaced */
+    u32 id;              /* not 0: the only one of that id, and none of the others takes its place */
+    u8 quarter;          /* 0 the whole texture, 1..4 one of its four pictures */
+    f32 lift[9];         /* how far the surface lies above the plane at 3 x 3 points: v = -1, 0, 1, in each u = -1, 0, 1 */
 } OskGfxDecal;
+static inline void osk_gfx_decal_frame(const f32 n[3], f32 angle, f32 u[3], f32 v[3]) { /* its axes on the surface (n: unit) */
+    f32 ref[3] = {0.f, 0.f, 1.f};
+    if (fabsf(n[2]) > 0.9f) ref[0] = 1.f, ref[2] = 0.f;
+    f32 a[3] = {ref[1] * n[2] - ref[2] * n[1], ref[2] * n[0] - ref[0] * n[2], ref[0] * n[1] - ref[1] * n[0]};
+    const f32 l = 1.f / sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]), c = cosf(angle), s = sinf(angle);
+    for (int k = 0; k < 3; k++) a[k] *= l;
+    const f32 b[3] = {n[1] * a[2] - n[2] * a[1], n[2] * a[0] - n[0] * a[2], n[0] * a[1] - n[1] * a[0]};
+    for (int k = 0; k < 3; k++) u[k] = a[k] * c + b[k] * s, v[k] = b[k] * c - a[k] * s;
+}
 /* Adds a decal (copied); returns its slot + 1, or 0 when it cannot be placed (degenerate normal / size). */
 u32 osk_gfx_decal_add(const OskGfxDecal *d);
 void osk_gfx_decal_clear(void); /* e.g. on a cell or worldspace change */
@@ -281,6 +294,7 @@ void osk_gfx_set_sunmap(const u8 *pixels, u32 w, u32 h, f32 ox, f32 oy, f32 span
 void osk_gfx_shadow_prepare(const OskFrameView *view, const OskDrawList *list);
 int osk_gfx_shadow_wants_casters(void); /* bitmask: OSK_SH_WANT_MOVERS | OSK_SH_WANT_STATIC */
 void osk_gfx_set_shadow_quality(u32 quality);
+void osk_gfx_set_shadows(int on); /* the settings menu's switch: off, or the quality it started with */
 
 /* Full-screen black overlay (0 = off .. 1 = fully black), drawn at osk_gfx_end_frame over the scene and
  * under the debug text. Persistent until changed (door / loading transitions: pass OskAppFrame.fade). */
@@ -289,6 +303,9 @@ void osk_gfx_black(void); /* now, over what was drawn so far; later draws go on 
 /* Full-screen colour overlay (rgba, alpha blended: c = lerp(c, rgb, a)) drawn just before the black fade: the
  * imagespace fade colour (IMAD). Persistent until changed; NULL or alpha 0 = off. */
 void osk_gfx_overlay(const f32 rgba[4]);
+/* Radial blur, blur and double vision over the world, under the fades and the HUD. Persistent until changed; NULL = none. */
+void osk_gfx_post(const OskPostFx *fx);
+void osk_gfx_blood(const OskScreenBlood *b); /* copied; persistent until changed; NULL or n 0 = none */
 
 /* Sampled GPU frame timing for benchmark routes on hardware (E4): every `period` frames (0 = off) the renderer
  * drains the previous frame before building the sample frame and waits for that frame after its scene ends, so
@@ -298,6 +315,7 @@ void osk_gfx_overlay(const f32 rgba[4]);
  * by ux0:data/opensk/gfx_gpu_timing (contents = period, empty = 30). OSK_GFX_F_GPU_SYNC_TIMING still times every
  * frame. */
 void osk_gfx_set_gpu_timing(u32 period);
+void osk_gfx_set_shine(int on); /* what metals mirror (osk_material_shines), on from the start; 0 to measure what it costs */
 /* Filled screen-space rectangle (pixels, 960x544, colour 0xAABBGGRR, alpha blended), queued with the debug text and
  * drawn in call order with it at osk_gfx_end_frame (G1: HUD bars / compass / crosshair). Reuses the text program and the
  * font atlas' solid cell: no new program, no extra draw call. */
@@ -308,11 +326,12 @@ void osk_gfx_rect(int x, int y, int w, int h, u32 rgba);
  * debug text / rects in call order at osk_gfx_end_frame (same program; one draw per run of equal images). */
 int osk_gfx_ui_image(const void *pixels, u32 w, u32 h, int a8, int bilinear);
 void osk_gfx_ui_quad(int image, float x, float y, float w, float h, float u0, float v0, float u1, float v1, u32 rgba);
-/* Menu backdrop: osk_gfx_backdrop_grab copies the last presented frame, quarter size and blurred (call outside a scene;
- * waits for the GPU, CPU work once per menu opening); osk_gfx_backdrop_draw fills the screen with it, modulated by rgba,
- * at once (call right after osk_gfx_begin_frame, instead of submitting the world). grab returns 0, -1 = none. */
-int osk_gfx_backdrop_grab(void);
-void osk_gfx_backdrop_draw(u32 rgba);
+/* Menu backdrop. arm(1) before the last frame of the world: that one keeps its depth. grab copies the last presented frame
+ * (outside a scene; waits for the GPU, CPU work once a menu; z_near, z_far of its view): 0, -1 = none. draw fills the screen
+ * with it (right after osk_gfx_begin_frame, instead of the world), sharp or as 'ISMTween' has the world behind a menu. */
+void osk_gfx_backdrop_arm(int on);
+int osk_gfx_backdrop_grab(f32 z_near, f32 z_far);
+void osk_gfx_backdrop_draw(int soft);
 /* The local map: the next frame first draws `list` seen through `view` into a picture; returns its UI image (0 = no
  * memory). It shows grey with outlines, where `fog` (OSK_LOCAL_MAP_FOG_W x H) lets it. _under: the same for a plain picture. */
 int osk_gfx_local_map(const OskFrameView *view, OskDrawList *list, const u8 *fog);
@@ -404,6 +423,8 @@ void osk_gfx_set_mesh_lod(f32 px);
 /* issue #4: the material animations of `mesh` run at `seconds` (its own clock; < 0: the world clock again). For effect
  * models the game starts (dragon breath): their AutoPlay fade in / hold / fade out from the moment they start. */
 void osk_gfx_mesh_anim_time(OskGpuMesh mesh, f32 seconds);
+/* The same for one whose tracks belong to states (osk/castart.h): which one, and how long it has been in it. */
+void osk_gfx_mesh_anim_state(OskGpuMesh mesh, u32 state, f32 seconds);
 /* T-ACTORLOD: the same for skinned meshes whose levels come from actorlod.osk (osk/actorlod.h); no hysteresis. 0 (default)
  * = full detail. Independent of the static threshold and of the governor's LOD multiplier (up to x5 in m3: too coarse for
  * people near the camera); MESH_LOD_OFF turns both off. */

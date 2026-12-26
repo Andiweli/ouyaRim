@@ -34,6 +34,7 @@
 #include "cell_build.h"
 #include "landscape_convert.h"
 #include "cell_interior.h"
+#include "alt_textures.h"
 #include "mesh_variants.h"
 #include "bsa.h"
 #include "nif.h"
@@ -42,12 +43,14 @@
 #include "common/pak_writer.h"
 
 #include <osk/cellwater.h>
+#include <osk/mesh.h>
 #include <osk/lightfix.h>
 #include <osk/landscape.h>
 #include <osk/landhide.h>
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -126,14 +129,11 @@ static int write_mesh_variants(const esm::LoadOrder &lo, const std::string &data
     oska::BsaSet bsas;
     std::string err;
     if (!bsas.open_data_dir(data_dir, {"Meshes"}, &err)) { std::fprintf(stderr, "error: %s\n", err.c_str()); return 1; }
-    auto rd32 = [](const u8 *p) { u32 v; std::memcpy(&v, p, 4); return v; };
-    // TXST TX00..TX07 -> BSShaderTextureSet slot
-    static const int kSlot[8] = {0, 1, 5, 2, 3, 4, 6, 7};
     std::string text;
     size_t bases = 0, noop = 0, bad = 0, lines = 0;
     std::set<std::string> uniq;
     std::unordered_map<std::string, oska::NifFile> nifs;
-    esm::RecordData d, td;
+    esm::RecordData d;
     for (const esm::Record &r : lo.records()) {
         const u32 t = r.type;
         if (t == esm::tag("REFR") || t == esm::tag("CELL") || t == esm::tag("LAND") || t == esm::tag("NAVM") || t == esm::tag("INFO") ||
@@ -171,42 +171,19 @@ static int write_mesh_variants(const esm::LoadOrder &lo, const std::string &data
             change = true;
             break;
         }
-        const u8 *p = mods ? mods->data : nullptr, *e = mods ? mods->data + mods->size : nullptr;
-        u32 n = mods ? rd32(p) : 0;
-        if (mods) p += 4;
-        for (u32 i = 0; i < n && p + 4 <= e; i++) {
-            u32 nl = rd32(p);
-            p += 4;
-            if (p + nl + 8 > e) break;
-            std::string shape((const char *)p, nl);
-            while (!shape.empty() && shape.back() == 0) shape.pop_back();
-            p += nl;
-            u32 txst = lo.resolve(r.plugin, rd32(p)), ix = rd32(p + 4);
-            p += 8;
-            const esm::Record *tr = lo.winner(txst);
-            if (!tr || tr->type != esm::tag("TXST") || !lo.read(*tr, td)) continue;
-            std::string slot[8];
-            for (int k = 0; k < 8; k++) {
-                char tg[5] = {'T', 'X', '0', (char)('0' + k), 0};
-                std::string tp = td.zstring(esm::tag(tg));
-                if (!tp.empty()) slot[kSlot[k]] = esm::normalize_asset_path(tp, "textures/");
-            }
+        for (const oskv::AltTexture &a : oskv::alt_textures(lo, r, mods)) {
             const oska::NifGeom *g = nullptr;
-            for (const auto &q : ni->second.geoms) if (q.name == shape) { g = &q; break; }
-            if (!g && ix < ni->second.geoms.size()) g = &ni->second.geoms[ix];
+            for (const auto &q : ni->second.geoms) if (q.name == a.shape) { g = &q; break; }
+            if (!g && a.index < ni->second.geoms.size()) g = &ni->second.geoms[a.index];
             if (!g) { bad++; continue; }
             auto own = [&](int k) { return g->mat.textures[k].empty() ? std::string() : esm::normalize_asset_path(g->mat.textures[k], "textures/"); };
-            if (!((slot[0].empty() || slot[0] == own(0)) && (slot[1].empty() || slot[1] == own(1)))) change = true;
-            std::string row = shape + "\t" + std::to_string(ix) + "\t";
-            for (int k = 0; k < 8; k++) row += slot[k] + (k < 7 ? "|" : "");
-            rows.push_back(row);
+            if (!((a.slot[0].empty() || a.slot[0] == own(0)) && (a.slot[1].empty() || a.slot[1] == own(1)))) change = true;
+            rows.push_back(a.row());
         }
         if (rows.empty() || !change) { noop++; continue; }
         std::sort(rows.begin(), rows.end());
-        u32 h = 2166136261u;
-        for (const auto &x : rows) for (unsigned char ch : x + "\n") h = (h ^ ch) * 16777619u;
         char suffix[16];
-        std::snprintf(suffix, sizeof suffix, "@%08x.nif", h);
+        std::snprintf(suffix, sizeof suffix, "@%08x.nif", oskv::rows_hash(rows));
         const std::string vp = model.substr(0, model.size() - 4) + suffix;
         uniq.insert(vp);
         char form[12];
@@ -265,8 +242,58 @@ static int write_lights(const esm::LoadOrder &lo, const std::string &out) {
     return 0;
 }
 
-static int write_cell_water(const std::vector<std::string> &paks, const std::string &out) {
+// The level water placed in a cell (refs of water activators: `vs`), once for every exterior cell it reaches into. Streams that
+// run downhill, troughs and barrels are no level water.
+static void cell_water_patches(const std::vector<u8> &b, const OskCellHeader &h, const oskv::Variants &vs, const oska::PakReader &meshes,
+                               std::vector<OskWaterPatch> &out) {
+    if ((u64)h.ref_offset + (u64)h.ref_count * sizeof(OskCellRef) > b.size() || (u64)h.mesh_offset + (u64)h.mesh_count * 8 > b.size()) return;
+    for (u32 i = 0; i < h.ref_count; i++) {
+        OskCellRef r;
+        std::memcpy(&r, b.data() + h.ref_offset + i * sizeof r, sizeof r);
+        if (r.mesh_index >= h.mesh_count) continue;
+        const auto o = vs.by_base.find(r.base_form_id);
+        if (o == vs.by_base.end()) continue;
+        const auto va = vs.by_path.find(o->second);
+        if (va == vs.by_path.end() || !va->second.water) continue;
+        u64 key;
+        std::memcpy(&key, b.data() + h.mesh_offset + 8 * r.mesh_index, 8);
+        std::vector<u8> m;
+        OskMeshHeader mh;
+        if (!meshes.read(key, m) || m.size() < sizeof mh) continue;
+        std::memcpy(&mh, m.data(), sizeof mh);
+        if (mh.magic != OSK_MESH_MAGIC || mh.bounds_max[2] - mh.bounds_min[2] > 16.f) continue;
+        const f32 *w = r.world;
+        const f32 sx = std::sqrt(w[0] * w[0] + w[4] * w[4] + w[8] * w[8]);
+        if (sx <= 0.f || std::fabs(w[10]) < 0.99f * sx) continue; // tilted
+        OskWaterPatch p{};
+        f32 c[3];
+        for (int k = 0; k < 3; k++) c[k] = 0.5f * (mh.bounds_min[k] + mh.bounds_max[k]);
+        for (int k = 0; k < 3; k++) p.pos[k] = w[4 * k] * c[0] + w[4 * k + 1] * c[1] + w[4 * k + 2] * c[2] + w[4 * k + 3];
+        p.axis[0] = w[0] / sx, p.axis[1] = w[4] / sx;
+        p.half[0] = 0.5f * sx * (mh.bounds_max[0] - mh.bounds_min[0]), p.half[1] = 0.5f * sx * (mh.bounds_max[1] - mh.bounds_min[1]);
+        p.world_form_id = h.world_form_id, p.water_form_id = va->second.water, p.ref = r.form_id, p.rise = p.pos[2] - w[11];
+        if (h.flags & OSK_CELLF_INTERIOR) {
+            p.world_form_id = 0, p.cell = h.form_id;
+            out.push_back(p);
+            continue;
+        }
+        const f32 ex = std::fabs(p.axis[0]) * p.half[0] + std::fabs(p.axis[1]) * p.half[1], ey = std::fabs(p.axis[1]) * p.half[0] + std::fabs(p.axis[0]) * p.half[1];
+        for (s32 gy = (s32)std::floor((p.pos[1] - ey) / OSK_CELL_SIZE); gy <= (s32)std::floor((p.pos[1] + ey) / OSK_CELL_SIZE); gy++)
+            for (s32 gx = (s32)std::floor((p.pos[0] - ex) / OSK_CELL_SIZE); gx <= (s32)std::floor((p.pos[0] + ex) / OSK_CELL_SIZE); gx++) {
+                p.cell = osk_cellwater_grid(gx, gy);
+                out.push_back(p);
+            }
+    }
+}
+
+static int write_cell_water(const std::vector<std::string> &paks, const std::string &variants, const std::string &mesh_pak, const std::string &out) {
     std::vector<OskCellWaterEntry> v;
+    std::vector<OskWaterPatch> patches;
+    oskv::Variants vs;
+    oska::PakReader meshes;
+    std::string merr;
+    if (!vs.load(variants)) { std::fprintf(stderr, "error: cannot read %s\n", variants.c_str()); return 1; }
+    if (!meshes.open(mesh_pak, &merr)) { std::fprintf(stderr, "error: %s: %s\n", mesh_pak.c_str(), merr.c_str()); return 1; }
     for (const auto &p : paks) {
         oska::PakReader r;
         std::string err;
@@ -276,8 +303,9 @@ static int write_cell_water(const std::vector<std::string> &paks, const std::str
             if (e.type != OSK_ASSET_CELL || !r.read(e.key, b) || b.size() < sizeof(OskCellHeader)) continue;
             OskCellHeader h;
             std::memcpy(&h, b.data(), sizeof h);
-            if (h.magic != OSK_CELL_MAGIC || !h.world_form_id || (h.flags & OSK_CELLF_INTERIOR) || !(h.flags & OSK_CELLF_HAS_WATER))
-                continue;
+            if (h.magic != OSK_CELL_MAGIC) continue;
+            cell_water_patches(b, h, vs, meshes, patches);
+            if (!h.world_form_id || (h.flags & OSK_CELLF_INTERIOR) || !(h.flags & OSK_CELLF_HAS_WATER)) continue;
             if (!(h.water_height > h.bounds_min[2] - 1.f) || !(h.water_height < 1e6f)) continue; /* below the whole cell */
             v.push_back({h.world_form_id, h.grid_x, h.grid_y, h.water_height, h.water_form_id});
         }
@@ -288,8 +316,16 @@ static int write_cell_water(const std::vector<std::string> &paks, const std::str
     v.erase(std::unique(v.begin(), v.end(), [](const OskCellWaterEntry &a, const OskCellWaterEntry &b) {
                 return a.world_form_id == b.world_form_id && a.grid_x == b.grid_x && a.grid_y == b.grid_y;
             }), v.end());
-    OskCellWaterHeader h{OSK_CELLWATER_MAGIC, OSK_CELLWATER_VERSION, (u16)sizeof(OskCellWaterEntry), (u32)v.size(), 0};
-    std::vector<u8> b(sizeof h + v.size() * sizeof(OskCellWaterEntry));
+    const auto less = [](const OskWaterPatch &a, const OskWaterPatch &b) {
+        return std::tie(a.world_form_id, a.cell, a.ref) < std::tie(b.world_form_id, b.cell, b.ref);
+    };
+    std::sort(patches.begin(), patches.end(), less);
+    patches.erase(std::unique(patches.begin(), patches.end(), [&](const OskWaterPatch &a, const OskWaterPatch &b) { return !less(a, b) && !less(b, a); }),
+                  patches.end());
+    OskCellWaterHeader h{OSK_CELLWATER_MAGIC, OSK_CELLWATER_VERSION, (u16)sizeof(OskCellWaterEntry), (u32)v.size(), (u32)patches.size()};
+    const size_t at = sizeof h + v.size() * sizeof(OskCellWaterEntry);
+    std::vector<u8> b(at + patches.size() * sizeof(OskWaterPatch));
+    if (!patches.empty()) std::memcpy(b.data() + at, patches.data(), patches.size() * sizeof(OskWaterPatch));
     std::memcpy(b.data(), &h, sizeof h);
     if (!v.empty()) std::memcpy(b.data() + sizeof h, v.data(), v.size() * sizeof(OskCellWaterEntry));
     PakWriter w;
@@ -298,7 +334,7 @@ static int write_cell_water(const std::vector<std::string> &paks, const std::str
         std::fprintf(stderr, "error: cannot write %s\n", out.c_str());
         return 1;
     }
-    std::printf("wrote %s: %zu cells with water\n", out.c_str(), v.size());
+    std::printf("wrote %s: %zu cells with water, %zu placed waters\n", out.c_str(), v.size(), patches.size());
     return 0;
 }
 
@@ -477,7 +513,7 @@ int main(int argc, char **argv) {
         else if (a == "-h" || a == "--help") { usage(); return 0; }
         else { std::fprintf(stderr, "unknown arg %s\n", a.c_str()); usage(); return 2; }
     }
-    if (!cell_water.empty()) return write_cell_water(water_paks, cell_water);
+    if (!cell_water.empty()) return write_cell_water(water_paks, variant_list, opt.mesh_pak, cell_water);
     if (data_dir.empty()) { usage(); return 2; }
     if (opt.min_x > opt.max_x || opt.min_y > opt.max_y) { std::fprintf(stderr, "empty region\n"); return 2; }
     if (interiors && !out_set) out = "/Users/jwalr/OpenSK-Vita-data/interiors.osk";

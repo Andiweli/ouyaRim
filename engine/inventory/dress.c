@@ -95,7 +95,7 @@ static u64 shield_key(u32 form) {
 }
 /* The one that hurts most, a bow for who fights with one; then the best shield with a one-handed weapon, the best arrows with
  * a bow. The first of equals. */
-static int arm(const OskDressWho *w, const u32 *form, u32 n, OskDress *o) {
+static int arm_weapon(const OskDressWho *w, const u32 *form, u32 n, OskDress *o) {
     OskItemInfo best[2], it;
     int have[2] = {0, 0};
     for (u32 i = 0; i < n; i++) {
@@ -127,6 +127,15 @@ static int arm(const OskDressWho *w, const u32 *form, u32 n, OskDress *o) {
     return 1;
 }
 
+static int arm(const OskDressWho *w, const u32 *form, u32 n, OskDress *o) {
+    const int got = arm_weapon(w, form, n, o);
+    OskItemInfo it;
+    for (u32 i = 0; i < n && !o->staff; i++) /* a staff besides: it hangs from nothing, its holder takes it up to use it */
+        if (osk_items_kind(form[i]) == OSK_ITEM_WEAPON && osk_items_get(form[i], &it) && it.anim_type == 8 && it.model_key && it.enchantment)
+            hold(o, it.model_key, NULL, o->staff = it.form);
+    return got;
+}
+
 int osk_loot_dress(const OskDressWho *w, OskDress *o) {
     u32 form[ROLLED], outfit = 0, taken = 0;
     u8 prio[OSK_DRESS_WORN];
@@ -143,4 +152,18 @@ int osk_loot_dress(const OskDressWho *w, OskDress *o) {
         arm(w, form, n, o);
     }
     return 1;
+}
+
+u32 osk_items_worn_by(u32 armo, u32 race, u32 (*out)[4], u32 cap, u32 *covered) {
+    OskRecArmo p;
+    if (osk_items_kind(armo) != OSK_ITEM_ARMOR || !osk_rec_lookup_row(inv_tab(INV_TAB_ARMO), armo, &p, sizeof p)) return 0;
+    static OskDress d; /* (big; the game's thread) */
+    u8 prio[OSK_DRESS_WORN];
+    const OskDressWho w = {.race = race, .weight = 100.f};
+    d.worn_n = d.covered = 0;
+    put_on(&w, &p, &d, prio);
+    const u32 n = d.worn_n < cap ? d.worn_n : cap;
+    memcpy(out, d.worn, n * sizeof d.worn[0]);
+    *covered |= d.covered | p.biped_flags;
+    return n;
 }

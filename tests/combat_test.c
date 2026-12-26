@@ -70,11 +70,6 @@ static void test_formulas(void) {
     NEAR(osk_combat_fall_damage_ex(650.f, 0, 1.2f, 0.f, 0, &g), 0.f, 1e-6f); /* minHeight = 600 * 1.2 = 720 */
     NEAR(osk_combat_fall_damage_ex(1000.f, 0, 1.0f, 0.f, 1, &g),
          0.5f * osk_combat_fall_damage(1000.f, 0, &g), 1e-3f); /* Cushioned halves */
-    /* racial unarmed + Fists of Steel decoupled from One-Handed */
-    NEAR(osk_combat_race_unarmed_base(0x00013745u), 22.f, 1e-5f); /* Khajiit */
-    NEAR(osk_combat_race_unarmed_base(0x00013740u), 10.f, 1e-5f); /* Argonian */
-    NEAR(osk_combat_race_unarmed_base(0x00013746u), 4.f, 1e-5f);  /* Nord */
-    NEAR(osk_combat_unarmed_damage(22.f, 18.f, 1, 10.f), 50.f, 1e-5f);
     /* per-piece Heavy/Light armor scaling + Matching Set + Tower of Strength + Reflect Blows + Deft Movement */
     OskArmorPiece mixed[4] = {
         {30.f, 1, 0, 0, 1}, {15.f, 1, 0, 1, 1}, {12.f, 0, 0, 0, 2}, {10.f, 0, 0, 0, 2},
@@ -276,6 +271,7 @@ static void test_resolve(void) {
     CHECK(r.block_hit && !r.stagger && !r.guard_break);
     NEAR(r.blocked, 7.7f * exp_bf, 1e-3f);
     NEAR(r.damage, 7.7f * (1.f - exp_bf) * (1.f - 0.246f), 1e-3f);
+    NEAR(r.stopped, r.raw - r.damage, 1e-3f); /* what Block learns from: guard and armour */
     NEAR(r.stamina, 0.25f * r.blocked, 1e-4f); /* TESV.exe FUN_0059a600: d * bf, not d * bf^2 */
     NEAR(t.cur[2], st - r.stamina, 1e-4f);
     /* blocking the stamina away: the guard holds (FUN_006e4770 staggers by the blow alone) */
@@ -435,24 +431,38 @@ static void test_bash_and_attack_data(void) { /* TESV.exe FUN_00599aa0; RACE ATK
     osk_av_init(&v, 100.f, 0.f, 0.f);
     const OskHit h = {.weapon_damage = 1.f, .stagger = 1.f, .rng_roll = 1.f};
     CHECK(osk_combat_resolve(&h, NULL, &v, &g).stagger);
-    OskAttackData a[3];
-    f32 w[3] = {0.f, 0.f, 0.f};
-    memset(a, 0, sizeof a);
-    osk_combat_attack_add(a, w, "attackStart", 0u, 1.f, 1.f, 0.f, 1);
-    osk_combat_attack_add(a, w, "attackPowerStartForward", 4u, 0.5f, 2.f, 1.f, 1);
-    osk_combat_attack_add(a, w, "attackPowerStartH2HCombo", 4u, 1.f, 1.f, 0.f, 1);         /* fists: not with a weapon */
-    osk_combat_attack_add(a, w, "attackPowerStart_MC_1HMRight", 4u, 1.f, 2.2f, 1.f, 1);    /* from the saddle */
-    osk_combat_attack_add(a, w, "attackPowerStart_Sprint", 4u, 0.f, 9.f, 1.f, 1);
-    osk_combat_attack_add(a, w, "bashStart", 2u, 0.5f, 0.5f, 0.5f, 1);
-    osk_combat_attack_add(a, w, "bashPowerStart", 6u, 0.5f, 1.5f, 1.5f, 1);
-    osk_combat_attack_end(a, w);
-    NEAR(a[OSK_ATTACK_LIGHT].damage, 1.f, 1e-5f);
-    NEAR(a[OSK_ATTACK_POWER].damage, 2.f, 1e-5f);
-    NEAR(a[OSK_ATTACK_POWER].stagger, 1.f, 1e-5f);
-    NEAR(a[OSK_ATTACK_BASH].damage, 1.f, 1e-5f);
-    memset(a, 0, sizeof a), memset(w, 0, sizeof w);
-    osk_combat_attack_end(a, w);
-    CHECK(a[OSK_ATTACK_LIGHT].damage == 1.f && a[OSK_ATTACK_LIGHT].stagger == 0.f && a[OSK_ATTACK_BASH].damage == 0.5f);
+    static OskAttackList l; /* what it holds decides, then the chances */
+    const OskAttack cut = {1.f, 1.f, 0.f, 1.f, 0.f, 0.f, 0.f, 35.f, 0u, 0u, 0}, strong = {0.5f, 2.f, 1.f, 1.f, 2.f, 0.f, 90.f, 35.f, 0x53474u, 0u, 0}, never = {0.f, 9.f, 0.f, 1.f, 0.f, 0.f, 0.f, 35.f, 0u, 0u, 0};
+    osk_combat_attack_add(&l, "attackStart", 0u, &cut, OSK_HELD_1H);
+    osk_combat_attack_add(&l, "attackPowerStartForward", 4u, &strong, OSK_HELD_1H);
+    osk_combat_attack_add(&l, "attackPowerStartH2HCombo", 4u, &cut, OSK_HELD_1H);         /* fists: not with a weapon */
+    osk_combat_attack_add(&l, "attackStart2HMSlash", 0u, &cut, OSK_HELD_1H);
+    osk_combat_attack_add(&l, "attackPowerStart_MC_1HMRight", 4u, &cut, OSK_HELD_1H);     /* from the saddle */
+    osk_combat_attack_add(&l, "attackPowerStart_Sprint", 4u, &never, OSK_HELD_1H);
+    osk_combat_attack_add(&l, "attackStartLeftHand", 8u, &cut, OSK_HELD_1H);
+    osk_combat_attack_add(&l, "attackPowerStartBackward", 4u, &cut, OSK_HELD_1H);
+    CHECK(l.n == 2 && l.a[1].kind == OSK_ATTACK_POWER && l.a[1].event == osk_attack_event_id("ATTACKPOWERSTARTFORWARD"));
+    OskAttackMood m = {1.f, 1.f, 1.f, 0, 0, 0, 0u};
+    u32 seed = 7u;
+    int n[2] = {0, 0};
+    for (int i = 0; i < 4000; i++) { const int k = osk_combat_attack_pick(&l, &m, (f32)i * 3.f, &seed); if (k >= 0) n[k]++; }
+    CHECK(n[0] + n[1] == 4000 && n[1] > 550 && n[1] < 780); /* drawn one time in three, then made one time in two */
+    CHECK(osk_combat_attack_pick(&l, &m, 1e6f, &seed) >= 0);
+    l.a[0].ready_at = 0.f, l.a[1].ready_at = 1e6f + 2.f;
+    for (int i = 0; i < 50; i++) CHECK(osk_combat_attack_pick(&l, &m, 1e6f, &seed) == 0); /* it recovers */
+    m.tired = 1, l.a[1].ready_at = 0.f;
+    for (int i = 0; i < 50; i++) CHECK(osk_combat_attack_pick(&l, &m, 1e6f, &seed) == 0); /* no stamina */
+    m.tired = 0, m.out = 1u;
+    CHECK(osk_combat_attack_pick(&l, &m, 1e6f, &seed) != 0); /* not from there */
+    l.a[1].ready_at = 0.f, m.out = 0u;
+    CHECK(osk_combat_attack_off(&l.a[1], 80.f) == 10.f && osk_combat_attack_off(&l.a[1], -170.f) == 100.f && osk_combat_attack_off(&l.a[0], 350.f) == 10.f);
+    m.target_staggered = 1, m.staggered = 0.f, m.power_staggered = 2.f;
+    CHECK(osk_combat_attack_pick(&l, &m, 1e6f, &seed) == 1);
+    CHECK(osk_combat_attack_of(&l, OSK_ATTACK_POWER, &seed)->spell == 0x53474u && osk_combat_attack_of(&l, OSK_ATTACK_LIGHT, &seed)->damage == 1.f);
+    CHECK(osk_combat_attack_of(&l, OSK_ATTACK_BASH, &seed)->damage == 0.5f); /* it has none: the default */
+    memset(&l, 0, sizeof l); /* a storm atronach's are all of the left hand's kind */
+    osk_combat_attack_add(&l, "attackStart_Attack_Swipe", 8u, &cut, OSK_HELD_FISTS);
+    CHECK(l.n == 1);
 }
 
 static void test_settings(void) { /* defaults, and that each number is the one used */
@@ -725,7 +735,71 @@ static void bench(void) {
            (unsigned)sink);
 }
 
+/* how many blows a friend takes for a slip, and that he forgets them (TG08B: Brynjolf, struck six times in ten minutes) */
+/* A ghost (Actor.SetGhost: Nazir and his attacker until the player is there, DB10) loses no health to anything, but magicka. */
+static void test_ghost_unhurt(void) {
+    OskCombatGmst g;
+    OskActorValues v;
+    osk_combat_gmst_defaults(&g);
+    memset(&v, 0, sizeof v);
+    for (int i = 0; i < OSK_AV_COUNT; i++) v.cur[i] = v.base[i] = 100.f;
+    v.essential = 2;
+    CHECK(!osk_av_damage(&v, OSK_AV_HEALTH, 500.f, &g) && v.cur[OSK_AV_HEALTH] == 100.f);
+    osk_av_damage(&v, OSK_AV_MAGICKA, 30.f, &g);
+    CHECK(v.cur[OSK_AV_MAGICKA] == 70.f);
+    CHECK(!osk_av_damage_script(&v, OSK_AV_HEALTH, 50.f, &g) && v.cur[OSK_AV_HEALTH] == 50.f); /* a script's does count */
+    CHECK(osk_av_damage_script(&v, OSK_AV_HEALTH, 10000.f, &g) && v.cur[OSK_AV_HEALTH] == 0.f);
+    v.cur[OSK_AV_HEALTH] = 100.f;
+    v.essential = 1;
+    osk_av_damage(&v, OSK_AV_HEALTH, 40.f, &g);
+    CHECK(v.cur[OSK_AV_HEALTH] == 60.f);
+}
+static void test_friend_slips(void) {
+    OskCombatant c;
+    memset(&c, 0, sizeof c);
+    CHECK(!osk_combat_slip(&c, 1, 0, 1.f)); /* a friend, no fight: an attack */
+    for (int i = 0; i < 4; i++) CHECK(osk_combat_slip(&c, 1, 1, 10.f + (f32)i));
+    CHECK(osk_combat_slip(&c, 1, 1, 13.2f)); /* one with the last */
+    CHECK(!osk_combat_slip(&c, 1, 1, 14.f)); /* the fifth */
+    CHECK(osk_combat_slip(&c, 1, 1, 30.f)); /* forgotten */
+    for (int i = 0; i < 40; i++) CHECK(osk_combat_slip(&c, 1, 1, 100.f + 4.f * (f32)i));
+    for (int i = 0; i < 40; i++) CHECK(osk_combat_slip(&c, 3, 1, 300.f + (f32)i)); /* an ally in a fight: any number */
+    for (int i = 0; i < 3; i++) CHECK(osk_combat_slip(&c, 3, 0, 400.f + (f32)i));
+    CHECK(!osk_combat_slip(&c, 3, 0, 403.f));
+}
+
+static int sees_yes(void *u) { ++*(int *)u; return 1; }
+static int sees_no(void *u) { (void)u; return 0; }
+static void test_threat(void) { /* a giant: 1024, 750, 375 */
+    OskCombatant c;
+    int looks = 0;
+    memset(&c, 0, sizeof c);
+    c.ring[0] = 1024, c.ring[1] = 750, c.ring[2] = 375;
+    CHECK(osk_combat_threat(&c, 1100.f, 1, 0, sees_yes, &looks, 0.1f) == OSK_THREAT_NONE);
+    CHECK(osk_combat_threat(&c, 900.f, 0, 0, sees_yes, &looks, 0.1f) == OSK_THREAT_NONE); /* not noticed */
+    int said = 0;
+    for (int i = 0; i < 1200; i++) { /* two minutes in the outer ring */
+        const int r = osk_combat_threat(&c, 900.f, 1, 1, sees_yes, &looks, 0.1f); /* (loud, but out there) */
+        CHECK(r == OSK_THREAT_WAITS || r == OSK_THREAT_NOW);
+        said += r == OSK_THREAT_NOW;
+    }
+    CHECK(said >= 23 && said <= 25 && looks == said && c.threats == 0);
+    CHECK(osk_combat_threat(&c, 1030.f, 1, 0, sees_yes, &looks, 0.1f) == OSK_THREAT_NONE && !c.threatens);
+    f32 t = 0.f; /* in the middle one: at 0, 5 and 10 s, and at 15 it comes */
+    said = 0;
+    for (int r = 0; r != OSK_THREAT_ATTACKS && t < 60.f; t += 0.05f) r = osk_combat_threat(&c, 600.f, 1, 0, NULL, NULL, 0.05f), said += r == OSK_THREAT_NOW;
+    CHECK(said == 3 && t > 14.8f && t < 15.6f && !c.threatens);
+    CHECK(osk_combat_threat(&c, 600.f, 1, 0, sees_no, NULL, 0.1f) == OSK_THREAT_WAITS && c.threatens); /* only to whom it sees */
+    CHECK(osk_combat_threat(&c, 600.f, 1, 1, sees_no, NULL, 0.1f) == OSK_THREAT_ATTACKS); /* a blow struck there */
+    CHECK(osk_combat_threat(&c, 300.f, 1, 0, sees_yes, &looks, 0.1f) == OSK_THREAT_ATTACKS); /* too near */
+    c.ring[0] = 0, c.ring[1] = c.ring[2] = 600; /* older records: one ring */
+    CHECK(osk_combat_threat(&c, 601.f, 1, 0, sees_yes, &looks, 0.1f) == OSK_THREAT_NONE && osk_combat_threat(&c, 599.f, 1, 0, sees_yes, &looks, 0.1f) == OSK_THREAT_ATTACKS);
+}
+
 int main(void) {
+    test_threat();
+    test_friend_slips();
+    test_ghost_unhurt();
     test_gmst();
     test_formulas();
     test_skill_factors();

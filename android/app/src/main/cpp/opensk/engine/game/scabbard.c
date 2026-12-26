@@ -26,9 +26,9 @@ static int ent_cmp(const void *a, const void *b) {
 }
 
 static void scb_read(void) {
-    S.read = 1;
     OskRecLookup t;
-    if (!osk_rec_lookup_open(&t, OSK_FOURCC('I', 'N', 'V', 'M'))) return;
+    if (!osk_rec_lookup_open(&t, OSK_FOURCC('I', 'N', 'V', 'M'))) return; /* (nothing mounted yet) */
+    S.read = 1;
     u32 n = 0, cap = 0;
     for (u32 i = 0; i < t.hdr.count; i++) {
         OskRecInvm r;

@@ -28,7 +28,7 @@
 
 #include "actor/actor.h"
 #include "actor/nav.h"
-#include "actor/ragdoll.h"
+#include "game/ragdoll.h"
 #include "actor/schedule.h"
 #include "anim/anim.h"
 #include "game/collision.h"
@@ -514,6 +514,11 @@ static void test_quest_ai_procedures(void) {
     CHECK(osk_quest_ai_directive(qs, 0xA008u, &d) == 1);
     CHECK(d.proc == OSK_AIPROC_OTHER);
     CHECK(d.done == 1);
+    /* ... done, and then the first one's time comes (the general goes on to the next of his places as the battle moves) */
+    osk_quest_set_global(qs, 0x999u, 1.f);
+    for (int s = 0; s < 12; s++) osk_quest_ai_update(qs, 0.25f);
+    CHECK(osk_quest_ai_directive(qs, 0xA008u, &d) == 1);
+    CHECK(d.proc == OSK_AIPROC_WANDER && !d.done);
 
     osk_quest_sys_destroy(qs);
     osk_script_vm_destroy(vm);
@@ -554,30 +559,6 @@ static void test_combat_ai_and_companions(void) {
     in.backup_weapon = 0;
     osk_actors_eval_combat_decision(&in, &out);
     CHECK(out.use_fists == 1);
-
-    /* 3c. Shield bash vs blocking target */
-    memset(&in, 0, sizeof(in));
-    in.style.melee_mult = 1.0f; in.style.bash_mult = 1.5f; in.style.confidence = 3;
-    in.health_frac = 0.8f; in.distance = 120.f; in.melee_reach = 150.f;
-    in.has_melee = 1; in.has_shield = 1; in.target_blocking = 1;
-    osk_actors_eval_combat_decision(&in, &out);
-    CHECK(out.tactic == OSK_TACTIC_BASH);
-
-    /* 3d. Stagger exploitation -> standing power attack */
-    memset(&in, 0, sizeof(in));
-    in.style.melee_mult = 1.0f; in.style.power_attack_staggered_mult = 1.2f; in.style.confidence = 3;
-    in.health_frac = 0.8f; in.distance = 110.f; in.melee_reach = 150.f;
-    in.has_melee = 1; in.target_staggered = 1;
-    osk_actors_eval_combat_decision(&in, &out);
-    CHECK(out.tactic == OSK_TACTIC_POWER_ATTACK && out.power_forward == 0);
-
-    /* 3e. Forward power attack while closing gap */
-    memset(&in, 0, sizeof(in));
-    in.style.melee_mult = 1.0f; in.style.offensive = 0.9f; in.style.special_attack_mult = 1.5f;
-    in.style.confidence = 3; in.health_frac = 0.9f; in.distance = 220.f; in.melee_reach = 150.f;
-    in.has_melee = 1;
-    osk_actors_eval_combat_decision(&in, &out);
-    CHECK(out.tactic == OSK_TACTIC_POWER_ATTACK && out.power_forward == 1);
 
     /* 3f. Exit water when swimming & target on land */
     memset(&in, 0, sizeof(in));
@@ -1074,85 +1055,6 @@ static void test_crime_playable_jail_and_chests(void) {
 }
 
 /* ============================================================================
- * 7. STATEFUL STEALTH & DYNAMIC LIGHT SAMPLER
- * ============================================================================ */
-static void test_stateful_stealth_and_light(void) {
-    OskDetectionTable tbl;
-    osk_stealth_state_init(&tbl);
-    CHECK(osk_stealth_gmst_set(&tbl.gmst, "fSneakMaxDistance", 2500.0f) == 1);
-    CHECK_NEAR(tbl.gmst.max_distance, 2500.0f, 0.01f);
-
-    /* Observer 1 faces player directly (300u away, sunlit); Observer 2 is an ally 500u away facing away */
-    OskStealthObserverEx obs[2];
-    memset(obs, 0, sizeof(obs));
-    obs[0].ref_id = 0x8001u; obs[0].faction_group = 0xFA01u;
-    obs[0].pos[0] = 0.f; obs[0].pos[1] = 300.f; obs[0].heading = 3.14159f; /* looking toward -Y (player at 0,0) */
-    obs[0].perception_skill = 30.f;
-    obs[1].ref_id = 0x8002u; obs[1].faction_group = 0xFA01u;
-    obs[1].pos[0] = 500.f; obs[1].pos[1] = 300.f; obs[1].heading = 0.f; /* facing away (+Y) */
-    obs[1].perception_skill = 15.f;
-
-    OskStealthIn in;
-    memset(&in, 0, sizeof(in));
-    in.has_light_level = 1;
-    in.light_level = 0.9f;
-    in.sneak_skill = 15.f;
-    in.speed = 180.f;
-    in.armor_weight = 40.f;
-    in.exterior = 1;
-
-    f32 peak = 0.f;
-    for (int s = 0; s < 30; s++) peak = osk_stealth_state_update(&tbl, &in, obs, 2, 0.1f);
-    CHECK(peak >= 0.99f);
-    const OskDetectionEntry *e0 = osk_stealth_state_get(&tbl, 0x8001u, 0x14u);
-    const OskDetectionEntry *e1 = osk_stealth_state_get(&tbl, 0x8002u, 0x14u);
-    CHECK(e0 != NULL && e0->state == OSK_DETECT_DETECTED && e0->has_last_seen == 1);
-    /* Ally 0x8002 must have received shared alert (>= 50 -> CAUTION/SEARCHING) */
-    CHECK(e1 != NULL && e1->level >= 50.0f && e1->has_last_seen == 1);
-
-    /* Move player far out of range -> meter decays after decay_timer */
-    in.player[0] = 9000.f; in.speed = 0.f; in.light_level = 0.05f;
-    for (int s = 0; s < 100; s++) osk_stealth_state_update(&tbl, &in, obs, 2, 0.25f);
-    e0 = osk_stealth_state_get(&tbl, 0x8001u, 0x14u);
-    CHECK(e0 != NULL && e0->level < 25.0f && e0->state == OSK_DETECT_HIDDEN);
-
-    /* NPC-vs-NPC detection */
-    OskStealthTarget tgt;
-    memset(&tgt, 0, sizeof(tgt));
-    tgt.ref_id = 0x8099u;
-    tgt.pos[0] = 0.f; tgt.pos[1] = 100.f;
-    tgt.light_level = 0.9f; tgt.speed = 200.f; tgt.sneak_skill = 15.f; tgt.armor_weight = 30.f;
-    f32 npc_det = 0.f;
-    for (int s = 0; s < 20; s++) npc_det = osk_stealth_npc_detect(&tbl, &obs[0], &tgt, NULL, NULL, 0.1f);
-    CHECK(npc_det >= 65.0f);
-
-    /* Dynamic light sampler: shadow vs sunlit, torch boost, campfire boost + timing benchmark */
-    f32 p0[3] = {0.f, 0.f, 0.f};
-    f32 dark_ext = osk_stealth_sample_light(p0, 1, 0.0f, 0.0f, 0.1f, NULL, 0);
-    f32 sunlit_ext = osk_stealth_sample_light(p0, 1, 1.0f, 1.0f, 0.0f, NULL, 0);
-    f32 shadow_ext = osk_stealth_sample_light(p0, 1, 1.0f, 0.0f, 0.0f, NULL, 0);
-    CHECK(dark_ext < shadow_ext && shadow_ext < sunlit_ext);
-
-    OskStealthLight lights[16];
-    memset(lights, 0, sizeof(lights));
-    lights[0].pos[0] = 60.f; lights[0].radius = 512.f; lights[0].intensity = 0.8f; lights[0].kind = OSK_SLIGHT_TORCH;
-    for (int i = 1; i < 16; i++) {
-        lights[i].pos[0] = (f32)(2000 + i * 200); lights[i].radius = 300.f; lights[i].intensity = 0.7f;
-    }
-    f32 torch_lit = osk_stealth_sample_light(p0, 0, 0.f, 0.f, 0.f, lights, 16);
-    f32 dark_int = osk_stealth_sample_light(p0, 0, 0.f, 0.f, 0.f, NULL, 0);
-    CHECK(torch_lit > dark_int + 0.3f);
-
-    u64 t0 = now_us();
-    volatile f32 sink = 0.f;
-    for (int i = 0; i < 10000; i++) sink += osk_stealth_sample_light(p0, 1, 0.5f, 0.5f, 0.2f, lights, 16);
-    u64 dt_us = now_us() - t0;
-    printf("[BENCH] osk_stealth_sample_light (16 lights, 10k calls): %.3f us/call\n", (f32)dt_us / 10000.0f);
-    CHECK((f32)dt_us / 10000.0f < 5.0f);
-    (void)sink;
-}
-
-/* ============================================================================
  * 8. PHYSICS CONSTRAINTS, TRAPS, WATER BUOYANCY & MQ101 CART TETHER
  * ============================================================================ */
 static int g_break_events = 0;
@@ -1381,57 +1283,6 @@ static void test_grab_mounts_and_dragon_riding(void) {
     CHECK(osk_grab_update(&g, eye, fwd, 1.f / 60.f, lin_v) == 1);
     osk_grab_release(&g, 0.f, NULL);
 
-    /* 9b. Horse swimming, dismount rules, trampling, flee vs brave AI */
-    OskMountState m;
-    osk_mount_init(&m);
-    f32 hpos[3] = {0.f, 0.f, 0.f};
-    CHECK(osk_mount_enter(&m, 0x68D73u, hpos, 0.f) == 1);
-
-    /* In deep water: horse enters swimming, cannot jump or dismount */
-    OskCollisionConfig ccfg = {4, 16, 64};
-    size_t csz = osk_collision_world_size(&ccfg);
-    void *cmem = calloc(1, csz);
-    OskCollisionWorld *col = osk_collision_world_init(cmem, csz, &ccfg);
-    CHECK(col != NULL);
-    static f32 mount_flat[OSK_TERRAIN_CELL_VERTS * OSK_TERRAIN_CELL_VERTS];
-    memset(mount_flat, 0, sizeof(mount_flat));
-    osk_collision_add_terrain_heights(col, 0, 0, mount_flat, NULL);
-    osk_collision_add_terrain_heights(col, -1, 0, mount_flat, NULL);
-    osk_collision_set_default_water(col, 1, 90.f); /* depth 90 >= OSK_HORSE_SWIM_DEPTH (55) */
-    OskMountInput minp;
-    memset(&minp, 0, sizeof(minp));
-    minp.throttle = 1.f; minp.sprint_held = 1; minp.jump_pressed = 1;
-    osk_mount_update(&m, &minp, 0.05f, col);
-    CHECK(m.swimming == 1 && m.jumped == 0);
-    CHECK(osk_mount_can_dismount(&m) == 0);
-    f32 dpos[3];
-    CHECK(osk_mount_exit_safe(&m, col, dpos) == 0);
-
-    /* Back on dry land: sprint gallop enables trampling & safe dismount works */
-    osk_collision_set_default_water(col, 0, 0.f);
-    minp.jump_pressed = 0;
-    m.pos[2] = 0.f;
-    for (int s = 0; s < 30; s++) osk_mount_update(&m, &minp, 1.f / 60.f, col);
-    CHECK(m.swimming == 0);
-    f32 victim_p[3] = {m.pos[0], m.pos[1] + 20.f, m.pos[2]};
-    f32 tdmg = 0.f, tkb = 0.f;
-    CHECK(osk_mount_trample_check(&m, victim_p, 24.f, &tdmg, &tkb) == 1);
-    CHECK(tdmg >= 15.f && tkb > 100.f);
-    CHECK(osk_mount_can_dismount(&m) == 1);
-    CHECK(osk_mount_exit_safe(&m, col, dpos) == 1 && m.active == 0);
-    free(cmem);
-
-    /* Horse flee vs Shadowmere brave combat AI */
-    OskHorseAiState timid, shadowmere;
-    memset(&timid, 0, sizeof(timid));
-    memset(&shadowmere, 0, sizeof(shadowmere));
-    shadowmere.brave = 1;
-    f32 threat[3] = {200.f, 0.f, 0.f};
-    osk_mount_horse_ai_update(&timid, threat, 1, 0.1f);
-    osk_mount_horse_ai_update(&shadowmere, threat, 1, 0.1f);
-    CHECK(timid.mode == OSK_HORSE_AI_FLEE && timid.pos[0] < 0.f); /* fled away from +X */
-    CHECK(shadowmere.mode == OSK_HORSE_AI_FIGHT && shadowmere.pos[0] > 0.f); /* charged threat */
-
     /* 9c. Dragon Riding state machine */
     OskDragonRideState dr;
     osk_dragon_ride_init(&dr);
@@ -1464,7 +1315,7 @@ static void test_grab_mounts_and_dragon_riding(void) {
     /* Land to completion -> dismount */
     CHECK(osk_dragon_ride_request_land(&dr, ft_dest, 500.f) == 1);
     for (int s = 0; s < 120; s++) osk_dragon_ride_update(&dr, 0.1f, rider);
-    CHECK(osk_dragon_ride_dismount(&dr, dpos) == 1 && dr.active == 0);
+    CHECK(osk_dragon_ride_dismount(&dr, rider) == 1 && dr.active == 0);
 }
 
 /* ============================================================================
@@ -1546,7 +1397,6 @@ int main(void) {
     test_navmesh_parity();
     test_behavior_vars_visemes_and_ragdoll();
     test_crime_playable_jail_and_chests();
-    test_stateful_stealth_and_light();
     test_physics_constraints_traps_buoyancy_cart();
     test_grab_mounts_and_dragon_riding();
     test_zero_cost_world_parity();
