@@ -2,7 +2,7 @@
 
 ## 1.1
 
-- Engine updated to OpenSK-Vita 1.1.1: horses, bow aiming, killmoves, werewolf form, tutorial messages and many quest and combat fixes. Needs game data converted with converter 1.1 in the folder `ouyaRim`; data of 1.0.x does not work with it (saves do: folder `saves` inside).
+- Engine updated to OpenSK-Vita 1.1.1: horses, bow aiming, killmoves, werewolf form, tutorial messages and many quest and combat fixes. Needs game data made with the [converter of OpenSK-Vita 1.1.0](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.1.0) in the folder `ouyaRim`; data of 1.0.x does not work with it (saves do: folder `saves` inside).
 - Rain and snow follow the weather records of the game (particle size, wind, density).
 - Blood, scorch and frost marks lie on uneven ground, fade out, and use the original pictures; blood drops on the screen.
 - Spell effects over bodies (frost, fire, wards, ghosts), bodies that fade in and out, weapon trails.

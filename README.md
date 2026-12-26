@@ -54,7 +54,8 @@ Measured on the OUYA with shadows off: Riverwood and the Whiterun stables with 1
 ## Preparing the game data
 
 The OUYA can't read Skyrim as it is installed: a computer converts it once. ouyaRim 1.1 needs the
-**converter of OpenSK-Vita 1.1.1**; data made with 1.1.0 works too. Later converters have not been tried.
+**[converter of OpenSK-Vita 1.1.0](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.1.0)**: this is the one it was tested with. Data of the 1.0.0 converter does not work, and
+those after 1.1.0 have not been tried on the OUYA.
 
 > [!IMPORTANT]
 > **Coming from ouyaRim 1.0.x?** Its game data does not work with 1.1: convert again. Your saves do. They are in the folder
@@ -63,8 +64,8 @@ The OUYA can't read Skyrim as it is installed: a computer converts it once. ouya
 You need a Windows PC or a Mac, the **2011** Skyrim installed with Steam (the Special Edition does not work), about 17 GB of
 free space while it works, and a USB drive with 7 GB free.
 
-1. **Download the converter:** `OpenSK-Vita-1.1.1-windows.zip` or `OpenSK-Vita-1.1.1-macos.zip` from
-   [OpenSK-Vita 1.1.1](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.1.1). The `.vpk` there is for the Vita: you
+1. **Download the converter:** `OpenSK-Vita-1.1.0-windows.zip` or `OpenSK-Vita-1.1.0-macos.zip` from
+   [OpenSK-Vita 1.1.0](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.1.0). The `.vpk` there is for the Vita: you
    don't need it.
 2. **Unzip it completely** and start `Install OpenSK-Vita.bat` (Mac: `Install OpenSK-Vita.command`).
 3. **Choose Convert.** It finds Skyrim in Steam's folders, and only reads it. The last stage, the visibility of the walled
