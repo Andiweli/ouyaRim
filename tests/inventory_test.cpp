@@ -106,7 +106,7 @@ enum : u32 {
     LVL_BANDIT = 0x720, BANDIT_PICK = 0x721, LVLN_BANDIT = 0x722, LVL_SWORDS = 0x504,
     RAIDER = 0x730, LATE = 0x731, HOOD = 0x202, WOOD_SHIELD = 0x203, ARMA_HOOD = 0x901, ARMA_SHIELD = 0x902, RAIDER_OUTFIT = 0x801,
     LVL_ARROWS = 0x510, LVL_GEAR = 0x511, LVL_SHIELD = 0x512, LVL_HOOD = 0x513, LVL_LATE = 0x514, MAN = 0x13746, ELDER = 0x67CD8,
-    PURSE = 0xA00, NEST = 0xA01, BENCH = 0xA02, CUPBOARD = 0xA03,
+    CLUB = 0x461DA, DRAUGR_HELM = 0x1019CA, DART = 0x452, CUFFS = 0x103941, NEW_SKIN = 0x204, PURSE = 0xA00, NEST = 0xA01, BENCH = 0xA02, CUPBOARD = 0xA03,
 };
 
 static void test_carries(u32 npc, u32 *inventory, u32 *weapon, u32 *shield) {
@@ -142,6 +142,12 @@ static std::string build_pak() {
     w(GREATSWORD, "Greatsword", 15, 5, 17.f, 1.3f);
     w(BOW, "Bow", 7, 7, 5.f, 1.f);
     w(IRON_SWORD, "Iron Sword", 7, 1, 9.f, 1.f);
+    {
+        OskRecWeap r{};
+        r.item = item("Giant Club", 10, 0.f, "meshes/weapons/test.nif");
+        r.damage = 20, r.anim_type = 5, r.reach = 2.f, r.speed = 1.f, r.flags = 0xC8;
+        weap.put(CLUB, r);
+    }
     for (u32 f : {(u32)BLANK_STAFF, (u32)STAFF}) {
         OskRecWeap r{};
         r.item = item("Staff", 10, 8.f, "meshes/weapons/teststaff.nif");
@@ -170,6 +176,13 @@ static std::string build_pak() {
         d.race = MAN, d.biped_flags = 0x200, d.model[0] = astr.add("Armor\\Shield.nif"), d.model_key[0] = osk_path_key("meshes/armor/shield.nif");
         arma.put(ARMA_SHIELD, d);
     }
+    a(DRAUGR_HELM, "Ancient Nord Helmet", 15.f, 0x1, 5.f, ARMA_HELM); // known by its id, as in records made before 1.1.2
+    a(CUFFS, "Prisoner Cuffs", 0.f, 0x8, 1.f, 0);
+    {
+        OskRecArmo r{};
+        r.item = item("Skin", 0, 0.f), r.biped_flags = 0x4, r.flags = OSK_RARMO_NOT_PLAYABLE;
+        armo.put(NEW_SKIN, r);
+    }
     a(HOOD, "Hood", 5.f, 0x2, 1.f, ARMA_HOOD);
     a(WOOD_SHIELD, "Wooden Shield", 10.f, 0x200, 8.f, ARMA_SHIELD);
     auto al = [&](u32 f, const char *n, u32 flags, std::vector<u32> fx) {
@@ -190,7 +203,7 @@ static std::string build_pak() {
     { OskRecIngr r{}; r.item = item("Wheat", 2, 0.1f); r.effects = ingr.list({0x3EB15, fbits(3.f), 0, 0}, 4); ingr.put(INGR, r); }
     { OskRecBook r{}; r.item = item("Book", 25, 1.f); book.put(BOOK, r); }
     { OskRecSlgm r{}; r.item = item("Soul Gem", 50, 0.5f); slgm.put(SOULGEM, r); }
-    { OskRecAmmo r{}; r.item = item("Arrow", 1, 0.f); r.damage = 8.f; ammo.put(ARROW, r); }
+    { OskRecAmmo r{}; r.item = item("Arrow", 1, 0.f); r.damage = 8.f; ammo.put(ARROW, r); r.item = item("Dart", 1, 0.f), r.flags = 2u, ammo.put(DART, r); }
     auto lv = [&](u32 f, u8 chance, u8 flags, std::vector<u32> e) {
         OskRecLvl r{};
         r.chance_none = chance, r.flags = flags;
@@ -330,6 +343,40 @@ static void test_issue29() {
     CHECK_EQ(osk_loot_unlist(), 1u);
     const OskDroppedItem *d = osk_witems_dropped(pile);
     CHECK(d && d->form == GREATSWORD && d->count == 1 && d->world == 0x3C);
+    osk_witems_reset();
+    osk_inv_player_reset();
+}
+// what enemies fight with and wear but nobody may have: a giant's club, a draugr's helmet
+static void test_not_playable() {
+    for (u32 f : {(u32)CLUB, (u32)DRAUGR_HELM, (u32)DART, (u32)CUFFS, (u32)NEW_SKIN, (u32)UNNAMED}) CHECK(!osk_item_shown(f));
+    for (u32 f : {(u32)GREATSWORD, (u32)HELMET, (u32)ARROW, (u32)GEM, 0xFu, (u32)MISSING}) CHECK(osk_item_shown(f));
+    // no list gives one, no menu shows one
+    OskInvStack st[16];
+    OskInventory inv;
+    u32 seed = 1;
+    osk_inv_init(&inv, st, 16);
+    CHECK(osk_loot_add_entry(CLUB, 1, &seed, 1, &inv) == 0 && osk_loot_add_entry(DRAUGR_HELM, 1, &seed, 1, &inv) == 0 && inv.n == 0);
+    osk_inv_add(&inv, CLUB, 1, 0), osk_inv_add(&inv, GREATSWORD, 1, 0);
+    u16 idx[16];
+    CHECK(osk_inv_list(&inv, OSK_ICAT_ALL, idx, 16) == 1 && inv.s[idx[0]].form == GREATSWORD);
+    // nor can it be picked up where it fell
+    const f32 at[3] = {10.f, 20.f, 30.f}, eye[3] = {10.f, 20.f, 90.f}, down[3] = {0.f, 0.f, -1.f};
+    OskWorldItemTarget t;
+    osk_witems_set_player(at, 0.f, 0x3C, 0);
+    CHECK(osk_witems_fallen(0x123, BANDIT, GREATSWORD, at) && osk_witems_pick(eye, down, 200.f, 1e9f, &t) && t.base == GREATSWORD);
+    CHECK(osk_witems_fallen(0x123, BANDIT, CLUB, at) && !osk_witems_pick(eye, down, 200.f, 1e9f, &t));
+    osk_witems_reset();
+    // an old save's: gone from the bag, worn or not; the cuffs of the cart are the script's
+    OskInventory *p = osk_inv_player();
+    osk_inv_add(p, CLUB, 1, 0), osk_inv_add(p, DRAUGR_HELM, 2, 0), osk_inv_add(p, CUFFS, 1, 0), osk_inv_add(p, GREATSWORD, 1, 0);
+    osk_inv_equip(DRAUGR_HELM, 1), osk_inv_equip(CLUB, 1);
+    CHECK(osk_inv_is_equipped(DRAUGR_HELM) && osk_inv_is_equipped(CLUB));
+    OskInventory *c = osk_loot_open(0x777, CHEST, OSK_CONT_KIND_CONTAINER);
+    osk_inv_add(c, CLUB, 1, 0);
+    CHECK_EQ(osk_loot_drop_hidden(), 3u);
+    CHECK(!osk_inv_count(p, CLUB) && !osk_inv_count(p, DRAUGR_HELM) && !osk_inv_count(osk_loot_open(0x777, CHEST, OSK_CONT_KIND_CONTAINER), CLUB));
+    CHECK(osk_inv_count(p, CUFFS) == 1 && osk_inv_count(p, GREATSWORD) == 1 && !osk_inv_is_equipped(DRAUGR_HELM));
+    CHECK_EQ(osk_loot_drop_hidden(), 0u);
     osk_witems_reset();
     osk_inv_player_reset();
 }
@@ -1402,6 +1449,7 @@ int main() {
     CHECK_EQ(osk_items_init(), OSK_OK);
     test_issue29();
     test_item_db();
+    test_not_playable();
     test_npc_names();
     test_inventory();
     test_loot();

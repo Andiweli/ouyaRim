@@ -12640,7 +12640,7 @@ static s32 items_q_add(void *u, u32 container, u32 item, s32 n) {
     OskItemInfo it;
     osk_items_get(item, &it);
     s32 done = n > 0 ? osk_inv_add(osk_inv_player(), item, n, 0) : osk_inv_remove(osk_inv_player(), item, -n);
-    if (done > 0) items_notice(it.name, done, n > 0 ? "Added" : "Removed");
+    if (done > 0 && osk_item_shown(item)) items_notice(it.name, done, n > 0 ? "Added" : "Removed");
     OSK_LOGI("items: script %s %d x %08x (%s) -> player", n > 0 ? "AddItem" : "RemoveItem", (int)(n > 0 ? n : -n),
              (unsigned)item, it.name);
     return done;
@@ -13998,6 +13998,8 @@ static void items_load(const OskSaveImage *img) {
         if (p) OSK_LOGW("items: INVT chunk invalid: starting inventory");
         osk_inv_player_reset(); /* saves made before I1: the G1 starting set */
     }
+    const u32 hidden = osk_loot_drop_hidden();
+    if (hidden) OSK_LOGI("items: %u things nobody can own (a giant's club, a draugr's helmet) left the saved bags", (unsigned)hidden);
     IT.equip_rev = 0; /* re-applied on the next frame */
     memset(&s_bound, 0, sizeof s_bound);
     IT.unlist = 3;    /* frames: the level of the loaded game is known by then */

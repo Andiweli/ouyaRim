@@ -528,6 +528,7 @@ bool convert_records(const esm::LoadOrder &lo, const esm::StringTables *st, cons
         if (const Subrecord *s = d.find(tag("BODT")); s && s->size >= 4) {
             a.biped_flags = rd32(s->data);
             if (s->size >= 12) a.armor_type = rd32(s->data + 8);
+            if (s->size >= 5 && s->data[4] & 0x10) a.flags = OSK_RARMO_NOT_PLAYABLE;
         } else if (const Subrecord *s2 = d.find(tag("BOD2")); s2 && s2->size >= 8) {
             a.biped_flags = rd32(s2->data);
             a.armor_type = rd32(s2->data + 4);

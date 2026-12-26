@@ -68,7 +68,7 @@ static u32 add_item(OskInventory *out, u32 form, s32 count) {
     u8 k = osk_items_kind(form);
     if (k == OSK_ITEM_NONE) return 0;
     OskItemInfo it;
-    if (osk_items_get(form, &it) && !it.playable) return 0; /* unnamed = non-playable */
+    if (osk_items_get(form, &it) && !it.playable) return 0;
     return osk_inv_add(out, form, count, 0) > 0;
 }
 
@@ -468,6 +468,13 @@ u32 osk_loot_unlist(void) {
     for (u32 i = 0; i < OSK_CONT_MAX; i++)
         if (C.s[i].used) n += inv_unlist(&C.s[i].inv);
     return n + inv_drops_unlist();
+}
+
+u32 osk_loot_drop_hidden(void) {
+    u32 n = inv_drop_hidden(osk_inv_player());
+    for (u32 i = 0; i < OSK_CONT_MAX; i++)
+        if (C.s[i].used) n += inv_drop_hidden(&C.s[i].inv);
+    return n;
 }
 
 #define LOOT_MAGIC OSK_FOURCC('O', 'S', 'L', 'T')

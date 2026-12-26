@@ -280,6 +280,7 @@ int osk_witems_pick(const f32 eye[3], const f32 dir[3], f32 reach, f32 occluder,
         f32 score = t + miss * 24.f; /* prefer what the crosshair is on */
         const int big = big_target(e->type, e->kind), hot = !big && score < best_on && crosshair_on(miss * r, e->sphere[3]);
         if (score >= best && !hot) continue;
+        if (e->type == OSK_WTARGET_ITEM && !osk_item_shown(e->base)) continue;
         OskWorldItemTarget c;
         memset(&c, 0, sizeof c);
         c.type = e->type;
@@ -304,7 +305,7 @@ int osk_witems_pick(const f32 eye[3], const f32 dir[3], f32 reach, f32 occluder,
         if (!ray_sphere(eye, dir, c, 20.f, &t, &miss) || t - 10.f > reach || occluder < t - 40.f) continue;
         f32 score = t + miss * 24.f;
         const int hot = score < best_on && crosshair_on(miss * 20.f, 8.f);
-        if (score >= best && !hot) continue;
+        if ((score >= best && !hot) || !osk_item_shown(d->form)) continue; /* (a giant's club lies there, no more) */
         OskWorldItemTarget n;
         memset(&n, 0, sizeof n);
         n.type = OSK_WTARGET_DROPPED;
