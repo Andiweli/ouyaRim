@@ -7,7 +7,7 @@ interiors, people, animations, sound, menus and the optional extras the game mou
   --data DIR         Skyrim's Data folder (default: Steam's usual folder). Opened READ ONLY.
   --out DIR          where the converted files go (default ~/OpenSK-Vita-install). Never the Data folder.
   --bin DIR          the converters (default: bin/ of a release, else build/host/tools/oskc of a checkout)
-  --lang LANGUAGE    text and voice language: English, German, French, Italian, Spanish, Polish, Czech, Russian (Japanese: untested)
+  --lang LANGUAGE    text and voice language: English, German, French, Italian, Spanish, Polish, Czech, Russian, Chinese (Japanese: untested)
                      (detected from Data/Strings; English when it is there too)
   --no-extra-voices  leave out voices_quests.osk and voices_generic.osk (about 2.3 GB: every voice line but those of the first main quests,
                      Riverwood and Whiterun's quests; people elsewhere are then silent)
@@ -900,6 +900,14 @@ class Converter:
         self.publish("menus.osk")
         self.run(self.t("osk-hud"), "bake-racemenu", D, self.o("racemenu.osk.tmp"), "--lang", self.lang)
         self.publish("racemenu.osk")
+        # the letters of a language with thousands of them (3 = this one has no need for it)
+        rc = self.call([self.t("osk-hud"), "letters", tool_path(D), tool_path(self.o("letters.osk.tmp")), "--lang", self.lang], None)
+        if rc == 0:
+            self.publish("letters.osk")
+        elif rc != 3:
+            raise StageFail(rc)
+        elif os.path.isfile(self.o("letters.osk")):
+            os.remove(self.o("letters.osk"))
         # the movies are interface/NAME.swf or interface/exported/NAME.gfx, in the archive or as loose files (those win)
         with open(S + "/bsa_interface.txt", "wb") as f:
             self.run(self.t("osk-bsa"), "list", "--prefix", "interface/", D + "/Skyrim - Interface.bsa",
@@ -1089,7 +1097,7 @@ def csv_set(s):
 
 
 # The languages Skyrim (2011) was sold in, as its string tables name them; English first (preferred when several are there).
-LANGUAGES = ("English", "German", "French", "Italian", "Spanish", "Polish", "Czech", "Russian", "Japanese")
+LANGUAGES = ("English", "German", "French", "Italian", "Spanish", "Polish", "Czech", "Russian", "Japanese", "Chinese")
 
 
 def has_strings(data, lang):
@@ -1099,6 +1107,19 @@ def has_strings(data, lang):
     except OSError:
         return False
     return any(n.lower() == target and os.path.isfile(os.path.join(data, "Strings", n)) for n in names)
+
+
+def thousands_of_letters(data, lang):
+    """Is the text Chinese or Japanese (UTF-8)? Translations made by players often sit in the English files."""
+    target = f"skyrim_{lang}.strings".lower()
+    try:
+        folder = os.path.join(data, "Strings")
+        name = next(n for n in os.listdir(folder) if n.lower() == target)
+        with open(os.path.join(folder, name), "rb") as f:
+            text = f.read()
+    except (OSError, StopIteration):
+        return False
+    return len(re.findall(rb"[\xe3-\xe9][\x80-\xbf][\x80-\xbf]", text)) >= 1000
 
 
 def build_id(bin_dir):
@@ -1245,7 +1266,8 @@ def main(argv):
     except OSError:
         previous_lang = "English"
     # "German 2": since 1.1 every text is UTF-8 and the menus' own labels are in the language too; before, only English came out right
-    lang_mark = lang if lang.lower() == "english" else lang + " 2"
+    # "Chinese 3": since 1.1.3 the thousands of letters of Chinese and Japanese are in a file of their own (letters.osk)
+    lang_mark = lang + " 3" if thousands_of_letters(data, lang) else lang if lang.lower() == "english" else lang + " 2"
     if previous_lang.lower() != lang_mark.lower():
         say(f"convert_all: language changed from {previous_lang} to {lang_mark}; completed stages will be rebuilt")
         for s in STAGES:
@@ -1286,6 +1308,8 @@ def main(argv):
                         files[f] = os.path.getsize(os.path.join(out, f))
                     except OSError:
                         files[f] = 0
+            if s == "ui" and os.path.isfile(os.path.join(out, "letters.osk")):  # only some languages have it
+                files["letters.osk"] = os.path.getsize(os.path.join(out, "letters.osk"))
         tmp = os.path.join(out, "opensk_manifest.txt.tmp")
         with open(tmp, "w", newline="\n") as m:
             m.write("# OpenSK-Vita converted data. Derived from your copy of Skyrim: for your own use, never share it.\n")

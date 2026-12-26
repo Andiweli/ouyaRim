@@ -314,15 +314,15 @@ int gfx_ui_image_of(const GfxMem *m, u32 w, u32 h) {
     return ui_take(slot, t, 1.0f);
 }
 
-int osk_gfx_ui_image_bc3(const void *blocks, u32 w, u32 h) {
+static int ui_image_blocks(const void *blocks, u32 w, u32 h, u32 block, SceGxmTextureFormat format) {
     osk_gfx_rt_sync();
     const int slot = ui_slot();
     if (!blocks || w < 4 || h < 4 || (w & (w - 1)) || (h & (h - 1)) || slot < 0) return -1;
-    const u32 size = (w / 4u) * (h / 4u) * 16u;
+    const u32 size = (w / 4u) * (h / 4u) * block;
     GfxMem *m = &s_ui_mem[slot];
     if (gfx_mem_alloc(size, 256, GFX_POOL_MAIN, m) < 0 && gfx_mem_alloc(size, 256, GFX_POOL_CDRAM, m) < 0) return -1;
     memcpy(m->ptr, blocks, size);
-    OskGpuTexture t = gfx_texture_create_raw(m->ptr, SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR, w, h, 1, 1);
+    OskGpuTexture t = gfx_texture_create_raw(m->ptr, format, w, h, 1, 1);
     if (!t) {
         gfx_mem_free_now(m); /* the GPU never saw it */
         m->node = GFX_NONE;
@@ -335,6 +335,8 @@ int osk_gfx_ui_image_bc3(const void *blocks, u32 w, u32 h) {
     sceGxmTextureSetVAddrMode(tx, SCE_GXM_TEXTURE_ADDR_CLAMP);
     return ui_take(slot, t, 1.f);
 }
+int osk_gfx_ui_image_bc3(const void *blocks, u32 w, u32 h) { return ui_image_blocks(blocks, w, h, 16, SCE_GXM_TEXTURE_FORMAT_UBC3_ABGR); }
+int osk_gfx_ui_image_bc4(const void *blocks, u32 w, u32 h) { return ui_image_blocks(blocks, w, h, 8, SCE_GXM_TEXTURE_FORMAT_UBC4_R111); }
 
 void osk_gfx_ui_image_free(int image) {
     if (image <= 0 || image >= (int)s_ui_count || !s_ui_tex[image]) return;

@@ -10,13 +10,23 @@
 
 namespace osk {
 
-struct SwfRgba {  // an image as the sampler wants it: BC3 pages decoded
+struct SwfRgba {  // an image as the sampler wants it: BC3 and BC4 pages decoded
     SwfImage im{};
     std::vector<u8> px;
     const SwfImage &load(const SwfImage &src) {
         if (im.px) return im;
         im = src;
-        if (src.fmt != 2) {
+        if (src.fmt == 3) {
+            const u32 bw = src.w / 4, bh = src.h / 4;
+            px.resize((size_t)src.w * src.h);
+            for (u32 y = 0; y < bh; y++)
+                for (u32 x = 0; x < bw; x++) {
+                    u8 t[16];
+                    oska::bc4_decode_block(src.px + (size_t)gxm_swizzle_index(x, y, bw, bh) * 8, t);
+                    for (u32 k = 0; k < 4; k++) std::copy_n(t + k * 4, 4, &px[((size_t)y * 4 + k) * src.w + x * 4]);
+                }
+            im.fmt = 1;
+        } else if (src.fmt != 2) {
             px.assign(src.px, src.px + (size_t)src.w * src.h * (src.fmt == 1 ? 1 : 4));
         } else {
             const u32 bw = src.w / 4, bh = src.h / 4;

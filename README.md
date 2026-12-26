@@ -9,7 +9,7 @@ from your own copy of the game.**
 ![Renderer](https://img.shields.io/badge/renderer-SceGxm-5fe3c0)
 ![Resolution](https://img.shields.io/badge/resolution-960%C3%97544-informational)
 ![Target](https://img.shields.io/badge/target-60%20fps-success)
-![Release](https://img.shields.io/badge/release-1.1.2-brightgreen)
+![Release](https://img.shields.io/badge/release-1.1.3-brightgreen)
 
 [Where it stands](#where-it-stands) · [What you need](#what-you-need) · [Build](#build) ·
 [Convert the game](#convert-the-game) · [Run](#run) · [Layout](#where-things-are) ·
@@ -73,9 +73,10 @@ cmake --build --preset vita
 
 ## Convert the game
 
-The converter takes the language your Skyrim is in: English, German, French, Italian, Spanish, Polish, Czech or Russian
-(tested with English and German). If several are installed, it uses English first; `scripts/convert_all.py --lang Polish`
-selects another. Changing languages rebuilds previously completed stages.
+The converter takes the language your Skyrim is in: English, German, French, Italian, Spanish, Polish, Czech, Russian or Chinese
+(tested with English, and with invented German and Chinese texts). If several are installed, it uses English first; `scripts/convert_all.py --lang Polish`
+selects another. Chinese letters come from the fonts of your Skyrim; when those have none, from a font of your computer (`OSK_FONT=/path/to/font.ttf`
+selects one). A Chinese translation installed over the English files is recognised as well. Changing languages rebuilds previously completed stages.
 `Skyrim - VoicesExtra.bsa` is optional when it is absent from your installation.
 
 **Just want to play?** Download a release and follow [docs/INSTALL.md](docs/INSTALL.md): the installer converts your
@@ -151,7 +152,8 @@ OpenSK-Vita is free. If you'd like to help me spend more time on it, you can
 
 ## Third-party code
 
-[meshoptimizer](https://github.com/zeux/meshoptimizer) (MIT) is in `third_party/`.
+[meshoptimizer](https://github.com/zeux/meshoptimizer) (MIT) and [stb_truetype](https://github.com/nothings/stb) (MIT) are in
+`third_party/`.
 
 Two projects taught us a lot, though none of their code is used here: [vitaGL](https://github.com/Rinnegatamante/vitaGL)
 (how the Vita's graphics chip lays out textures) and

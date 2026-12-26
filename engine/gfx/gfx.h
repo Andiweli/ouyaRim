@@ -340,6 +340,7 @@ void osk_gfx_local_map_close(void);
 /* A BC3 image, w x h powers of two, GXM-swizzled. Copied once into the main pool (CDRAM if main is full), bilinear,
  * clamped. Returns an id for osk_gfx_ui_quad, or -1 (no slot / memory). */
 int osk_gfx_ui_image_bc3(const void *blocks, u32 w, u32 h);
+int osk_gfx_ui_image_bc4(const void *blocks, u32 w, u32 h); /* the same with BC4 blocks: white * coverage */
 void osk_gfx_ui_image_free(int image); /* once the GPU is done with it; the id may be handed out again */
 /* A quad with any corners (top-left, top-right, bottom-right, bottom-left): image * rgba + add (0x00BBGGRR). Image 0 =
  * plain colour. */
