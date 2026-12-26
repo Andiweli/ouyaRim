@@ -58,8 +58,8 @@ static std::vector<std::string> pak_interiors(const std::string &path) {
 }
 
 int main(int argc, char **argv) {
-    std::string data, out = "/Users/jwalr/OpenSK-Vita-data/navmesh.osk", plugins = "Skyrim.esm,Update.esm";
-    std::string ipak = "/Users/jwalr/OpenSK-Vita-data/interiors.osk";
+    std::string data, out = OSK_DEFAULT_DATA "/navmesh.osk", plugins = "Skyrim.esm,Update.esm";
+    std::string ipak = OSK_DEFAULT_DATA "/interiors.osk";
     std::vector<std::string> cells;
     nav::Options opt;
     bool worlds_set = false;

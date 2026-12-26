@@ -794,7 +794,7 @@ static int people_census(const char *levels, const char *file) {
 #include "app/side_brain.h"
 void side_player_init(const char *data); /* host/side_player.c */
 int main(int argc, char **argv) {
-    const char *data = "/Users/jwalr/OpenSK-Vita-data/", *csv = NULL, *json = NULL;
+    const char *data = OSK_DEFAULT_DATA "/", *csv = NULL, *json = NULL;
     int frames = 1800, free_cam = 0, fly = 0, realtime = 1;
     f32 x = 0, y = 0, z = -1e10f, heading = 0.35f;
     int have_xy = 0, still = 0, have_heading = 0, have_pose = 0;

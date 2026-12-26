@@ -14,6 +14,9 @@ void app_people_init(void);
 /* Who a reference of the base is now and what it wears and holds (osk_actors_set_person_fn); met: it is there, and stays
  * that one. 0 = always the same, as the converter has it. */
 int app_person_dress(u32 ref, u32 npc, int met, struct OskActorPerson *out);
+/* Of what it carries: its best blade with its shield (bow 0), or its best bow with its arrows, as rows for osk_actors_rearm (3).
+ * 0 = it has none. */
+int app_person_arm(u32 ref, u32 npc, int bow, u32 (*held)[4], u32 *n, u32 *weapon, u32 *ammo);
 /* The name of somebody; npc: the NPC_ the actor module knows it by. 0 = nameless. */
 int app_person_name(u32 ref, u32 npc, char *out, u32 cap);
 /* The records of what somebody is (race, sex), of its spells, and its level; unchanged when they are its own. */

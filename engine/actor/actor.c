@@ -398,6 +398,9 @@ typedef struct Actor {
     u32 arm_scb; /* issue 4: the armed attachment's scabbard submeshes (osk_scabbard_mask), left on the sheath when drawn */
     u8 shod;                       /* something on the feet */
     u8 dressed;                    /* by the game: G.persons */
+    u8 rearmed;                    /* what it holds now is in G.persons' held, dressed or not (osk_actors_rearm) */
+    u8 arm_next_n;                 /* what it takes up instead once its weapon is away (0 = nothing waits) */
+    u32 arm_next[OSK_ACTOR_HELD][4];
     u32 race, weapon;              /* RACE; the weapon carried (WEAP) */
     const OskAnimClip *ev_clip;    /* the clip whose events were last given out, and up to where */
     f32 ev_t, hit_at;              /* ... the moment in the attack at which it lands (the next of its blows) */
@@ -3023,6 +3026,65 @@ void osk_actors_body_changed(u32 ref_id) {
     for (u32 i = 0; G.ok && i < G.cfg.max_actors; i++)
         if (G.actors[i].active && G.actors[i].ref_id == ref_id) { body_state(&G.actors[i]); return; }
 }
+/* A shield of its outfit: a static model, rigid on the SHIELD node. */
+static void worn_shield(Actor *a, const AnimSet *S, u64 key) {
+    const int b = osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("SHIELD"));
+    if (b < 0 || a->attach_count >= MAX_ATTACH) return;
+    a->att_res[a->attach_count] = osk_res_mesh_acquire(key, 1.0f);
+    a->att_bone[a->attach_count++] = (u16)b;
+    a->shield = (u8)(S->armed && !S->arm_built_in); /* (a creature's slot 39 is a part of it) */
+}
+/* What it holds (rows of 'ATTA') hung on it. */
+static void held_add(Actor *a, const AnimSet *S, const u32 *al, u32 held_n) {
+    const int hands = S->armed && !S->arm_built_in;
+    for (u32 i = 0; i < held_n && a->attach_count < MAX_ATTACH; i++) {
+        const int kind = arm_kind_of(al[i * 4 + 2]);
+        if (kind && S->arm_built_in) { /* part of its body: nothing to hang on it */
+            if (!a->weapon) a->weapon = al[i * 4 + 3];
+            if (!a->arm_kind && S->have[ARM_CLIP(kind, AC_IDLE)]) a->arm_kind = (u8)kind, a->arm_att = -1;
+            continue;
+        }
+        int b = osk_anim_skeleton_find(&S->skel, al[i * 4 + 2]);
+        if (b < 0) continue;
+        u64 key = (u64)al[i * 4] | ((u64)al[i * 4 + 1] << 32);
+        if (!osk_assets_find(key, NULL)) continue; /* weapon mesh not converted (actors_static.osk) */
+        if (kind && !a->weapon) a->weapon = al[i * 4 + 3];
+        if (!kind && !a->shield && hands && (int)b == S->off_bone) a->shield = 1, a->shield_att = (u8)(a->attach_count + 1);
+        if (kind && !a->arm_kind && S->have[ARM_CLIP(kind, AC_IDLE)])
+            a->arm_kind = (u8)kind, a->arm_att = (s8)a->attach_count, a->arm_scb = osk_scabbard_mask(key);
+        if (kind == AK_BOW && a->arm_att == (s8)a->attach_count && (a->bow = osk_bow_skin(key)) != NULL)
+            a->bow_res = osk_res_mesh_acquire(osk_bow_skin_mesh(a->bow), 1.0f);
+        a->att_res[a->attach_count] = osk_res_mesh_acquire(key, 1.0f);
+        a->att_bone[a->attach_count++] = (u16)b;
+    }
+    att_loose(a, S, al, held_n);
+}
+/* Its old weapon is away: the new one in its place. A shield goes with a one-handed weapon only. */
+static void rearm(Actor *a, const AnimSet *S) {
+    OskActorPerson *p = &G.persons[a - G.actors];
+    u32 kept = 0;
+    for (u32 k = 0; k < a->attach_count; k++) {
+        if (a->att_role[k] != AT_TORCH) { if (a->att_res[k]) osk_res_release(a->att_res[k]); continue; }
+        a->att_res[kept] = a->att_res[k], a->att_bone[kept] = a->att_bone[k], a->att_role[kept++] = AT_TORCH;
+    }
+    for (u32 k = kept; k < MAX_ATTACH; k++) a->att_res[k] = 0, a->att_bone[k] = 0, a->att_role[k] = 0;
+    if (a->bow_res) osk_res_release(a->bow_res);
+    a->attach_count = kept;
+    a->bow_res = 0, a->bow = NULL;
+    a->arm_kind = AK_NONE, a->arm_att = -1, a->arm_scb = 0, a->weapon = 0;
+    a->shield = a->shield_up = a->shield_att = 0;
+    memcpy(p->held, a->arm_next, sizeof p->held);
+    p->held_n = a->arm_next_n;
+    a->arm_next_n = 0, a->rearmed = 1;
+    if (!held_both(p->held[0], p->held_n)) {
+        const OskRecActorRef *r = a->dressed ? NULL : achr_row(a->ref_id);
+        const OskRecNpcLook *L = r ? look_row(r->npc) : NULL;
+        const u32 n = a->dressed ? p->worn_n : L ? L->meshes.count : 0u, *ml = a->dressed ? p->worn[0] : L ? osk_rec_list(G.npca, L->meshes, 4) : NULL;
+        for (u32 i = 0; ml && i < n; i++) if (is_shield(ml[i * 4 + 2])) worn_shield(a, S, (u64)ml[i * 4] | ((u64)ml[i * 4 + 1] << 32));
+    }
+    held_add(a, S, p->held[0], p->held_n);
+    OSK_LOGI("actor: %08x takes up %08x", (unsigned)a->ref_id, (unsigned)a->weapon);
+}
 /* p: who the game says it is (L is its body then), NULL = the converter's look of it. */
 static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskRecNpcLook *L, const OskActorPerson *p, int set,
                        const OskCollisionWorld *col) {
@@ -3120,12 +3182,7 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
         u32 slots = ml[i * 4 + 2];
         if (is_shield(slots)) { /* static NIF, rigid on the SHIELD node */
             if (both) continue;
-            int b = osk_anim_skeleton_find(&S->skel, osk_anim_name_hash("SHIELD"));
-            if (b >= 0 && a->attach_count < MAX_ATTACH) {
-                a->att_res[a->attach_count] = osk_res_mesh_acquire(key, 1.0f);
-                a->att_bone[a->attach_count++] = (u16)b;
-                a->shield = (u8)hands;
-            }
+            worn_shield(a, S, key);
             continue;
         }
         if (a->mesh_count >= MAX_MESHES) {
@@ -3137,29 +3194,7 @@ static int actor_spawn(Actor *a, u32 ref_id, const OskRecActorRef *r, const OskR
     }
     body_state(a);
     if (a->head_first < a->mesh_count) a->head_end = a->mesh_count; /* (a severed head's gore comes after) */
-    if (al) {
-        for (u32 i = 0; i < held_n && a->attach_count < MAX_ATTACH; i++) {
-            const int kind = arm_kind_of(al[i * 4 + 2]);
-            if (kind && S->arm_built_in) { /* part of its body: nothing to hang on it */
-                if (!a->weapon) a->weapon = al[i * 4 + 3];
-                if (!a->arm_kind && S->have[ARM_CLIP(kind, AC_IDLE)]) a->arm_kind = (u8)kind, a->arm_att = -1;
-                continue;
-            }
-            int b = osk_anim_skeleton_find(&S->skel, al[i * 4 + 2]);
-            if (b < 0) continue;
-            u64 key = (u64)al[i * 4] | ((u64)al[i * 4 + 1] << 32);
-            if (!osk_assets_find(key, NULL)) continue; /* weapon mesh not converted (actors_static.osk) */
-            if (kind && !a->weapon) a->weapon = al[i * 4 + 3];
-            if (!kind && !a->shield && hands && (int)b == S->off_bone) a->shield = 1, a->shield_att = (u8)(a->attach_count + 1);
-            if (kind && !a->arm_kind && S->have[ARM_CLIP(kind, AC_IDLE)])
-                a->arm_kind = (u8)kind, a->arm_att = (s8)a->attach_count, a->arm_scb = osk_scabbard_mask(key);
-            if (kind == AK_BOW && a->arm_att == (s8)a->attach_count && (a->bow = osk_bow_skin(key)) != NULL)
-                a->bow_res = osk_res_mesh_acquire(osk_bow_skin_mesh(a->bow), 1.0f);
-            a->att_res[a->attach_count] = osk_res_mesh_acquire(key, 1.0f);
-            a->att_bone[a->attach_count++] = (u16)b;
-        }
-        att_loose(a, S, al, held_n);
-    }
+    if (al) held_add(a, S, al, held_n);
     a->active = 1;
     G.actor_refs[a - G.actors] = ref_id;
     if (ref_dead(ref_id)) { /* G1: killed & Start-Dead actors lie flat on the floor (never standing upright!) */
@@ -8536,6 +8571,8 @@ int osk_actors_person(u32 ref, const OskActorPerson **out) {
 }
 const u32 *osk_actors_held(u32 ref, u32 npc, u32 *n) {
     const OskActorPerson *p;
+    const Actor *a = find_actor(ref);
+    if (a && a->rearmed) { p = &G.persons[a - G.actors], *n = p->held_n; return p->held[0]; }
     if (osk_actors_person(ref, &p)) { *n = p->held_n; return p->held_n ? p->held[0] : NULL; }
     const OskRecActorRef *r = achr_row(ref);
     return held_of(ref, r ? r->base : 0, npc, n);
@@ -8560,7 +8597,7 @@ static Actor *find_actor(u32 ref) {
 /* The weapon comes out for a fight and goes back when it has been over for a while. */
 static void arm_step(Actor *a, const AnimSet *S, f32 dt) {
     if (!a->arm_kind || a->combat_dead) return;
-    const int want = !a->swimming && !bare(a) && !(a->flees && !a->arm_st) && (a->combat_reach > 0.f || a->q_drawn); /* (who runs from the start draws nothing) */
+    const int want = !a->arm_next_n && !a->swimming && !bare(a) && !(a->flees && !a->arm_st) && (a->combat_reach > 0.f || a->q_drawn); /* (who runs from the start draws nothing) */
     const f32 dur = S->have[ARM_CLIP(a->arm_kind, AC_EQUIP)] ? S->clip[ARM_CLIP(a->arm_kind, AC_EQUIP)].duration : 0.f;
     if (want) a->arm_rest = 0.f;
     else if (a->arm_rest < 100.f) a->arm_rest += dt;
@@ -8570,11 +8607,12 @@ static void arm_step(Actor *a, const AnimSet *S, f32 dt) {
         if (G.event_fn && a->dist < G.cfg.event_radius) G.event_fn(G.event_user, a->ref_id, "weaponDraw", a->pos);
     }
     if (a->arm_st == 1 && (a->arm_t += dt * 1.2f) >= dur) a->arm_st = 2, a->arm_t = dur;
-    else if (a->arm_st == 2 && (a->swimming || (a->arm_rest > ARM_REST_S && a->combat != 3))) {
+    else if (a->arm_st == 2 && (a->swimming || ((a->arm_next_n || a->arm_rest > ARM_REST_S) && a->combat != 3))) {
         a->arm_st = 3, a->arm_t = dur;
         if (G.event_fn && a->dist < G.cfg.event_radius) G.event_fn(G.event_user, a->ref_id, "weaponSheathe", a->pos);
     }
     else if (a->arm_st == 3 && (a->arm_t -= dt * 1.2f) <= 0.f) a->arm_st = 0, a->arm_t = 0.f;
+    if (a->arm_next_n && a->arm_st == 0) { rearm(a, S); return; } /* (drawn from the next frame on) */
     if (a->arm_st & 1) a->arm_out = a->arm_t > dur * 0.45f;
     else a->arm_out = a->arm_st == 2;
     /* what the outfit does not have is taken up for a fight and goes back with the weapon (Hadvar's shield) */
@@ -8602,6 +8640,7 @@ void osk_actors_default_combat_style(OskCombatStyle *cs) {
     cs->confidence = 2; /* Average */
     cs->group_offensive = 1.0f;
     cs->melee_mult = 1.0f;
+    cs->ranged_mult = 1.0f;
     cs->shout_mult = 1.0f;
     cs->unarmed_mult = 1.0f;
     cs->staff_mult = 1.0f;
@@ -9890,6 +9929,24 @@ int osk_actors_heard(u32 ref, OskActorHeard *o) {
 int osk_actors_has_bow(u32 ref) {
     const Actor *a = find_actor(ref);
     return a && a->arm_kind == AK_BOW && !a->by_hand && !bare(a);
+}
+int osk_actors_arm(u32 ref) {
+    const Actor *a = find_actor(ref);
+    if (!a || !a->arm_kind || a->combat_dead || a->disarmed || a->arm_next_n || bare(a) || G.sets[a->set].arm_built_in) return 0;
+    return a->arm_kind == AK_BOW ? OSK_ACTOR_ARM_BOW : OSK_ACTOR_ARM_BLADE;
+}
+int osk_actors_rearm(u32 ref, const u32 (*held)[4], u32 n) {
+    Actor *a = find_actor(ref);
+    if (!osk_actors_arm(ref) || !G.persons || !n || n > OSK_ACTOR_HELD || a->swimming || a->km_on) return 0;
+    const AnimSet *S = &G.sets[a->set];
+    int kind = 0;
+    for (u32 i = 0; i < n && !kind; i++)
+        if ((kind = arm_kind_of(held[i][2])) != 0 && (!S->have[ARM_CLIP(kind, AC_IDLE)] || !osk_assets_find((u64)held[i][0] | ((u64)held[i][1] << 32), NULL))) return 0;
+    if (!kind) return 0;
+    memset(a->arm_next, 0, sizeof a->arm_next);
+    memcpy(a->arm_next, held, n * sizeof held[0]);
+    a->arm_next_n = (u8)n;
+    return 1;
 }
 void osk_actors_fists(u32 ref, int on) {
     Actor *a = find_actor(ref);

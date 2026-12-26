@@ -568,7 +568,9 @@ static void test_q3(Env &e) {
     // kills: dead flag, GetDeadCount, KILL story event, counted once
     osk_quest_q3_stats(qs, &q3);
     u32 kills0 = q3.kills;
+    osk_quest_actor_combat_state(qs, 0xF00077, ACHR_BOSS, 1);            // somebody far off, tracked by nothing, fights it (MQ305)
     CHECK(osk_quest_actor_killed(qs, ACHR_BOSS, OSK_PLAYER_REF) == 0);  // no KILL story node in this plugin
+    CHECK(osk_quest_combat_target(qs, 0xF00077) == 0);
     const RefState *br = osk_q_ref(qs, ACHR_BOSS, 0);
     CHECK(br && (br->flags & RS_DEAD));
     const u32 *dc = osk_q_kv(qs, KV_ITEM, 0xDEADu, NPC, 0);

@@ -84,7 +84,7 @@ osk-effpal osk-particles osk-castart osk-bodyfx osk-hud osk-oswz osk-skillsky os
 osk-actorlod osk-textail osk-pakorder osk-bsa osk-nifdump"
 HB="$ROOT/build/release-host"
 cmake -S "$ROOT" -B "$HB" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
-  "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" >/dev/null
+  "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DOSK_SHIP_VERSION="$VERSION" >/dev/null
 # shellcheck disable=SC2086
 cmake --build "$HB" --target $TOOLS osk-view
 
@@ -146,7 +146,7 @@ if [ "$WINDOWS" = 1 ]; then
   WDEPS="$ROOT/build/win-deps"
   "$ROOT/scripts/build_win_deps.sh" "$WDEPS"
   OSK_WIN_DEPS="$WDEPS" cmake -S "$ROOT" -B "$WB" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/mingw-w64-x86_64.cmake" >/dev/null
+    -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/mingw-w64-x86_64.cmake" -DOSK_SHIP_VERSION="$VERSION" >/dev/null
   # shellcheck disable=SC2086
   OSK_WIN_DEPS="$WDEPS" cmake --build "$WB" --target $TOOLS osk-view
 

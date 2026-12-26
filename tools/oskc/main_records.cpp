@@ -41,7 +41,7 @@
 
 using namespace osk;
 
-static const char *kDefaultOut = "/Users/jwalr/OpenSK-Vita-data/records.osk";
+static const char *kDefaultOut = OSK_DEFAULT_DATA "/records.osk";
 
 static bool write_text(const std::string &path, const std::string &s) {
     FILE *f = std::fopen(path.c_str(), "wb");

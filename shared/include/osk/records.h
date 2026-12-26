@@ -147,6 +147,7 @@ typedef struct OskRecWeap {
     u32 equip_type;     /* ETYP */
 } OskRecWeap;           /* 80 B */
 
+#define OSK_RARMO_NOT_PLAYABLE 1u /* record flag 0x4 or BODT general flags 0x10 */
 typedef struct OskRecArmo {
     OskRecItem item;
     u64 female_model_key;
@@ -157,7 +158,7 @@ typedef struct OskRecArmo {
     u32 race;           /* RNAM */
     u32 enchantment;    /* EITM */
     u32 template_form;  /* TNAM */
-    u32 pad0;
+    u32 flags;          /* OSK_RARMO_*; 0 in records made before 1.1.2 */
     OskRecList addons;  /* entry = 1 u32 (ARMA form ids, MODL list) */
 } OskRecArmo;           /* 80 B */
 

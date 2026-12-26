@@ -1426,7 +1426,7 @@ struct Viewer {
 #include "atsolid_scan.inc"
 
 int main(int argc, char **argv) {
-    std::string data = "/Users/jwalr/OpenSK-Vita-data", out = "view.png", weather = "SkyrimClearFF";
+    std::string data = OSK_DEFAULT_DATA, out = "view.png", weather = "SkyrimClearFF";
     std::string atsolid_out, atsolid_in;
     std::vector<std::string> mesh_overlays; // T-D1 --mesh-overlay (repeatable, the last one wins)
     std::vector<std::string> late_pak_paths; // --pak: mounted after textures.osk (repeatable, the last one wins)
