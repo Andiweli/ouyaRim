@@ -91,6 +91,24 @@ if [ "$tool" = osk-soundscape ]; then echo x > "$out/soundscape.osk"; fi
             told = re.findall(r'^osk-audio .*--lang (\S+)', calls, re.M)
             return r.returncode, r.stdout + r.stderr, told
 
+    def test_a_converter_that_vanished(self):
+        """Issue #163: a virus scanner took osk-tex.exe away while the conversion ran."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cmd = self.make(root, ['Skyrim - Voices.bsa'], ['German'])
+            env = dict(os.environ, PATH=f"{root / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}")
+            (root / 'bin' / 'osk-audio').unlink()  # before it starts
+            r = subprocess.run(cmd, text=True, capture_output=True, env=env)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn('osk-audio is missing from the bin folder or blocked', r.stderr)
+            taker = root / 'bin' / 'taker'  # ... and while its stage runs
+            taker.write_text(f'#!/bin/bash\nrm -f "{root}/bin/osk-soundscape"\nexit 0\n')
+            taker.chmod(0o755)
+            (root / 'bin' / 'osk-audio').symlink_to(taker)
+            r = subprocess.run(cmd, text=True, capture_output=True, env=env)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn('osk-soundscape is missing from the bin folder or blocked', r.stderr)
+
     def test_voices_follow_the_language(self):
         """Issues #6 / #7: every language's install converts, whatever its voice archive is called."""
         neutral = ['Skyrim - Voices.bsa']

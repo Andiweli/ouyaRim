@@ -7,7 +7,7 @@ interiors, people, animations, sound, menus and the optional extras the game mou
   --data DIR         Skyrim's Data folder (default: Steam's usual folder). Opened READ ONLY.
   --out DIR          where the converted files go (default ~/OpenSK-Vita-install). Never the Data folder.
   --bin DIR          the converters (default: bin/ of a release, else build/host/tools/oskc of a checkout)
-  --lang LANGUAGE    text and voice language: English, German, French, Italian, Spanish, Polish, Czech, Russian, Japanese
+  --lang LANGUAGE    text and voice language: English, German, French, Italian, Spanish, Polish, Czech, Russian (Japanese: untested)
                      (detected from Data/Strings; English when it is there too)
   --no-extra-voices  leave out voices_quests.osk and voices_generic.osk (about 2.3 GB: every voice line but those of the first main quests,
                      Riverwood and Whiterun's quests; people elsewhere are then silent)
@@ -411,6 +411,21 @@ class StageFail(Exception):
         self.rc = rc
 
 
+def blocked_text(names):
+    """what to do about converters that are gone or that the system does not let start"""
+    many = len(names) > 1
+    what = f"{', '.join(names)} {'are' if many else 'is'} missing from the bin folder or blocked"
+    if not WINDOWS:
+        return f"{what}. Unpack the download again."
+    return (f"{what}.\n"
+            f"Most likely Windows Security (or another antivirus) took {'them' if many else 'it'}: it is wary of programs that are not signed.\n"
+            "  1. Open Windows Security > Virus & threat protection > Protection history.\n"
+            f"  2. Find {names[0]} there, then Actions > Restore (or Allow on device).\n"
+            f"  3. If it is not listed, unpack {'those files' if many else 'that file'} from the download again.\n"
+            "  4. Convert again: it goes on where it stopped.\n"
+            "Only allow files from github.com/j-w-i/OpenSK-Vita/releases; SHA256SUMS in the download lists what each one must be.")
+
+
 class Converter:
     def __init__(self, a):
         self.data, self.out, self.bin, self.lists = a["data"], a["out"], a["bin"], a["lists"]
@@ -419,6 +434,7 @@ class Converter:
         self.th = ["--threads", a["threads"]] if a["threads"] else []
         self.w = self.out + "/.work"
         self.log = None
+        self.blocked = set()  # programs the system did not start
 
     # helpers -----------------------------------------------------------------------------------------------------
     def echo(self, text):
@@ -439,8 +455,14 @@ class Converter:
         try:
             return subprocess.call(args, stdout=stdout or self.log, stderr=self.log)
         except OSError as e:
-            self.echo(f"convert_all: cannot run {args[0]}: {e}")
+            self.cannot_run(args[0], e)
             return 127
+
+    def cannot_run(self, path, e):
+        self.echo(f"convert_all: cannot run {path}: {e}")
+        # gone, access denied, "the file contains a virus or potentially unwanted software"
+        if isinstance(e, (FileNotFoundError, PermissionError)) or getattr(e, "winerror", 0) in (5, 225, 226):
+            self.blocked.add(os.path.basename(path))
 
     def run(self, *args, stdout=None):
         """run a converter; on failure say which one and stop the stage"""
@@ -457,7 +479,7 @@ class Converter:
         try:
             p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=self.log)
         except OSError as e:
-            self.echo(f"convert_all: cannot run {args[0]}: {e}")
+            self.cannot_run(args[0], e)
             raise StageFail(127)
         self.log.flush()
         with open(path, "wb") as f:
@@ -1182,12 +1204,14 @@ def main(argv):
     view = os.path.join(bin_dir, "osk-view" + EXE)
     if not os.path.isfile(view):
         view = os.path.join(os.path.dirname(bin_dir), "osk-view" + EXE)
-    for t in CONVERTERS:
-        p = os.path.join(bin_dir, t + EXE)
-        if not (os.path.isfile(p) and os.access(p, os.X_OK)):
-            die(f"converter {p} is missing")
-    if not os.path.isfile(view):
-        die(f"osk-view is missing (looked in {bin_dir} and {os.path.dirname(bin_dir)})")
+
+    def missing_programs():
+        """a virus scanner may take one away at any time, also while its stage runs"""
+        gone = [t + EXE for t in CONVERTERS if not os.access(os.path.join(bin_dir, t + EXE), os.X_OK)]
+        return gone + ([] if os.path.isfile(view) else ["osk-view" + EXE])
+
+    if missing_programs():
+        die(blocked_text(missing_programs()))
     lists = os.environ.get("OSK_LISTS", "")
     if not lists:
         lists = os.path.join(ROOT, "tools", "oskc", "lists")
@@ -1340,6 +1364,9 @@ def main(argv):
                     sys.stderr.write("".join(f.readlines()[-25:]))
             except OSError:
                 pass
+            blocked = sorted(conv.blocked | set(missing_programs()))
+            if blocked:
+                print("\nconvert_all: " + blocked_text(blocked), file=sys.stderr)
             sys.stderr.flush()
             say(f"@@ FAIL {s} {log_path}", "@@ END fail")
             return 1

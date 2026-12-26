@@ -454,7 +454,7 @@ static int write_variant_overlay(const esm::LoadOrder &lo, const std::string &li
 }
 
 int main(int argc, char **argv) {
-    std::string data_dir, out = "/Users/jwalr/OpenSK-Vita-data/world_tamriel.osk", mesh_pak, lang = "English";
+    std::string data_dir, out = OSK_DEFAULT_DATA "/world_tamriel.osk", mesh_pak, lang = "English";
     std::string plugins_arg = "Skyrim.esm,Update.esm";
     world::Options opt;
     opt.min_x = g_min_x; opt.min_y = g_min_y; opt.max_x = g_max_x; opt.max_y = g_max_y;
@@ -516,12 +516,12 @@ int main(int argc, char **argv) {
     if (!cell_water.empty()) return write_cell_water(water_paks, variant_list, opt.mesh_pak, cell_water);
     if (data_dir.empty()) { usage(); return 2; }
     if (opt.min_x > opt.max_x || opt.min_y > opt.max_y) { std::fprintf(stderr, "empty region\n"); return 2; }
-    if (interiors && !out_set) out = "/Users/jwalr/OpenSK-Vita-data/interiors.osk";
+    if (interiors && !out_set) out = OSK_DEFAULT_DATA "/interiors.osk";
     if (!interiors && !out_set && opt.world != "Tamriel") {
         std::string wl = opt.world;
         for (auto &c : wl) c = (char)std::tolower((unsigned char)c);
         if (wl.size() > 5 && wl.compare(wl.size() - 5, 5, "world") == 0) wl = wl.substr(0, wl.size() - 5);
-        out = "/Users/jwalr/OpenSK-Vita-data/world_" + wl + ".osk";
+        out = OSK_DEFAULT_DATA "/world_" + wl + ".osk";
     }
     std::string out_dir = ".";
     if (size_t s = out.find_last_of('/'); s != std::string::npos) out_dir = out.substr(0, s);

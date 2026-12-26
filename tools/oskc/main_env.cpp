@@ -30,7 +30,7 @@ static bool write_text(const std::string &path, const std::string &s) {
 }
 
 int main(int argc, char **argv) {
-    std::string data_dir, rooms, out = "/Users/jwalr/OpenSK-Vita-data/env.osk", plugins = "Skyrim.esm,Update.esm";
+    std::string data_dir, rooms, out = OSK_DEFAULT_DATA "/env.osk", plugins = "Skyrim.esm,Update.esm";
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
         if (a == "--data" && i + 1 < argc) data_dir = argv[++i];

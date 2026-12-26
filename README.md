@@ -73,8 +73,9 @@ cmake --build --preset vita
 
 ## Convert the game
 
-The converter detects English or German game text automatically. If both are installed, it uses English; run
-`scripts/convert_all.py --lang German` to select German. Changing languages rebuilds previously completed stages.
+The converter takes the language your Skyrim is in: English, German, French, Italian, Spanish, Polish, Czech or Russian
+(tested with English and German). If several are installed, it uses English first; `scripts/convert_all.py --lang Polish`
+selects another. Changing languages rebuilds previously completed stages.
 `Skyrim - VoicesExtra.bsa` is optional when it is absent from your installation.
 
 **Just want to play?** Download a release and follow [docs/INSTALL.md](docs/INSTALL.md): the installer converts your

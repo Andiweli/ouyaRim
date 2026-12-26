@@ -2158,3 +2158,21 @@ threads were waiting, so no script of the game ran any more. 1.0 has this too.
   Underforge's fountain for forges; the game puts both right by itself (`kSitBase`, `kFurnBase`), so nobody has to convert again. Nobody idles at
   chains, webs, altars and the headsman's block (`kFurnNotIdle`).
 - Not in: 431 first-person clips and 817 of creatures that Skyrim has and the converter leaves out (turning and moving above all).
+
+## 1.1.2 (lead/1.1.2, 2026-12-26)
+
+- **Not playable** (`not_playable.inc.h`, `osk_item_shown`): what the records mark as not playable (WEAP DNAM 0x80, AMMO 0x2, ARMO BODT 0x10: the
+  giant's club, draugr helmets, creature skins) is in no list, on no body and cannot be picked up. A save that holds such things loses them on loading.
+- **Blade or bow** (`osk_combat_arm_pick`, app.c `cb_picks_arm`): who carries both uses what suits the distance, as TESV.exe's CombatInventory does
+  (0x59a9a0, 0x7bb210: damage x speed x the style's mult, the bow twice; a blade counts a tenth beyond its reach + 256, + 384 while in hand; the bow a
+  tenth nearer than 256). `app_person_arm` finds the other weapon with the same rolls as the first; `osk_actors_rearm` puts the old one away, hangs
+  the new one on (`rearm`), and `osk_actors_held` has that from then on. Not less than 5 s apart. Everybody does it, not only against dragons.
+- **People fight dragons** (#160): `cb_find_foe` takes a dragon that is hostile to the player (`cb_dragon_fights`) as the foe of whoever's faction is its
+  enemy, up to 8500 away. In the air: archers shoot, who has no bow waits with the weapon out (tg 3). On the ground: blades, from its surface.
+  The dragon goes for those who fight it while the player has not hurt it, also when it has not noticed him. Scripted watchers (Helgen) are as before.
+- **Converters** (#163): Windows Security took `osk-tex.exe` and two more of 1.1.1 away while they ran. `convert_all.py` now names what is missing or
+  blocked and says how to get it back (`blocked_text`). Releases are configured with `OSK_SHIP_VERSION`: version details in the Windows programs, no
+  folder names of the computer they were built on. Whether the new files pass is for Microsoft's scanner to say: a wrong detection is reported at
+  microsoft.com/wdsi/filesubmission.
+- **Languages** (#159, #162): the README names all eight. Chinese (and Japanese) would need lines broken without spaces and only the letters used in the
+  glyph pictures (a font has 5000 and more, baked at every size); not in.

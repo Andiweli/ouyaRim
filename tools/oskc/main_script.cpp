@@ -167,7 +167,7 @@ static int cmd_parse() {
     return failures.empty() ? 0 : 1;
 }
 
-static std::string g_out = "/Users/jwalr/OpenSK-Vita-data/scripts.osk";
+static std::string g_out = OSK_DEFAULT_DATA "/scripts.osk";
 
 static bool load_all(oska::BsaSet &set, script::Compiler &c, size_t *count) {
     *count = 0;
