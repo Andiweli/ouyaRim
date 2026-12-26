@@ -738,6 +738,30 @@ static int sp_companions_job(OskQuestSys *qs, u32 q) {
     OskScriptValue v = {0};
     return osk_script_form_get_var(qs->vm, q, 0, osk_script_name(qs->vm, "::IsRegistered_var"), &v) == OSK_OK;
 }
+/* He won a fist fight: the one on the ground gets up and gives in to him, and whoever has walked off by then has not won */
+static int sp_beaten(OskQuestSys *qs, OskSideGoal *g) {
+    static u32 n;
+    const s32 st = osk_quest_is_running(qs, 0x47AE6u) ? osk_quest_get_stage(qs, 0x47AE6u) : 0; /* DGIntimidateQuest */
+    if (st < 15 || st >= 100) return n = 0;
+    if (++n > 10u) return 0;
+    g->how = OSK_SIDE_WAIT, g->secs = 5.f;
+    return 1;
+}
+/* Whoever has taken a job of the Companions gets no other from any of them until it is done (their script shuts the rest): that first */
+static int sp_job_taken(OskQuestSys *qs, u32 q, OskSideGoal *g) {
+    OskScriptValue v = {0};
+    if (SP.wq != SP.tq || !sp_companions_job(qs, q) || sp_shown(qs, q)) return 0;
+    for (u32 i = 0; i < qs->nquest; i++) {
+        const u32 o = qs->qkeys[i];
+        if (o == q || !osk_quest_is_running(qs, o) || !sp_companions_job(qs, o) || !sp_shown(qs, o) || dep_skipped(o)) continue;
+        if (osk_script_form_get_var(qs->vm, o, 0, osk_script_name(qs->vm, "::IsAccepted_var"), &v) != OSK_OK || !v.v.i) continue;
+        OSK_LOGI("side: %s: he has taken %s: that first", osk_quest_edid(qs, q), osk_quest_edid(qs, o));
+        if (g_ndep_skip < 32) g_dep_skip[g_ndep_skip++] = o;
+        SP.wq = o, SP.wst = osk_quest_get_stage(qs, o), SP.want = 0, sp_new_stage(), g->how = OSK_SIDE_DID;
+        return 1;
+    }
+    return 0;
+}
 /* The Companions have two jobs each at a time, the one they offer and the one after that; each time the player comes to Whiterun
  * (after their third quest: to any place) the first goes and the next is drawn. He goes to Dawnstar and back, or in at Jorrvaskr's
  * door and out again, until somebody there has the one he wants. */
@@ -1015,7 +1039,7 @@ static void sp_next(OskQuestSys *qs, u32 q, const f32 pos[3], u32 world, u32 cel
     g_want_stage = SP.wq != SP.tq && osk_quest_is_running(qs, q) ? SP.want : 0;
     replay_dialogue_targets(qs, q, st, 1);
     if (g_letter && sp_courier(qs, g_letter, g)) return;
-    if (sp_hour(qs, q, g) || sp_key(qs, g) || sp_gate(qs, g) || sp_tale(qs, q, g) || sp_small(qs, q, g) || side_puzzle(qs, q, st, g) || side_steal(qs, q, st, g) || sp_job_draw(qs, q, g) || sp_war(qs, q, g)) return;
+    if (sp_hour(qs, q, g) || sp_key(qs, g) || sp_gate(qs, g) || sp_tale(qs, q, g) || sp_beaten(qs, g) || sp_job_taken(qs, q, g) || sp_small(qs, q, g) || side_puzzle(qs, q, st, g) || side_steal(qs, q, st, g) || sp_job_draw(qs, q, g) || sp_war(qs, q, g)) return;
     const u32 foe = sp_kill(qs, q);
     if (foe) {
         u32 w = 0, c = 0;

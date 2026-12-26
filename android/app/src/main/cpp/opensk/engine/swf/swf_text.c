@@ -1,5 +1,6 @@
 /* Text fields: plain and HTML text, formats, wrapping, the shrink / auto-size rules, glyph drawing. */
 #include "swf_int.h"
+#include "core/letters.h"
 
 static float wf(u32 w) {
     float f;
@@ -62,8 +63,24 @@ static void reset(Text *t) {
     t->s = NULL;
     t->html_src = NULL;
     t->run = NULL;
-    t->len = t->nrun = 0;
+    t->len = t->nrun = t->more = 0;
     t->dirty = 1;
+}
+/* Scripts count a text's letters, runs and lines its bytes. */
+static u32 t_letters(const Text *t, u32 at) {
+    if (at > t->len) at = t->len;
+    u32 n = at;
+    for (u32 i = 0; t->more && i < at; i++) n -= ((u8)t->s[i] & 0xC0u) == 0x80u;
+    return n;
+}
+static u32 t_bytes(const Text *t, s32 letter) {
+    if (letter <= 0) return 0;
+    if (!t->more) return (u32)letter < t->len ? (u32)letter : t->len;
+    u32 at = 0;
+    while (at < t->len && letter-- > 0)
+        do at++;
+        while (at < t->len && ((u8)t->s[at] & 0xC0u) == 0x80u);
+    return at;
 }
 static void add_run(Text *t, const char *s, u32 n, const Fmt *f) {
     char *ns = realloc(t->s, t->len + n + 1);
@@ -71,6 +88,7 @@ static void add_run(Text *t, const char *s, u32 n, const Fmt *f) {
     t->s = ns;
     memcpy(t->s + t->len, s, n);
     t->s[t->len + n] = 0;
+    for (u32 i = 0; i < n; i++) t->more += ((u8)s[i] & 0xC0u) == 0x80u;
     if (t->nrun && !memcmp(&t->run[t->nrun - 1].f, f, sizeof *f)) {
         t->run[t->nrun - 1].len += n;
         t->len += n;
@@ -277,7 +295,7 @@ static void layout(P *p, Text *t, float k) {
         l->at = (u32)(s - t->s);
         float x = s == t->s ? f0->indent : 0, brk_x = 0;
         const char *brk = NULL;
-        u32 brk_g = 0;
+        u32 brk_g = 0, prev = 0;
         int more = 0;
         const Run *r = run_at(t, l->at);
         const Fmt *f = r ? &r->f : &t->def;
@@ -301,8 +319,16 @@ static void layout(P *p, Text *t, float k) {
             if (a > l->asc) l->asc = a;
             if (d > l->desc) l->desc = d;
             const u32 *g = glyph(p, sz, c);
-            if (!g) g = glyph(p, sz, c == 0xA0 ? ' ' : '?');
-            float adv = (g ? wf(g[1]) : 0) * ks + f->spacing;
+            OskLetterPic lp;
+            const int wide = !g && osk_letters_get(c, fs, fs, &lp);
+            if (!g && !wide) g = glyph(p, sz, c == 0xA0 ? ' ' : '?');
+            float adv = (wide ? lp.advance : (g ? wf(g[1]) : 0) * ks) + f->spacing;
+            if (osk_letter_break(prev, c)) { /* between two letters of a language without spaces */
+                brk = at;
+                brk_g = t->ng;
+                brk_x = x;
+            }
+            prev = c;
             if (wrap && x + adv > avail + 0.05f && c != ' ' && t->ng > g0) {
                 if (brk) {
                     s = brk;
@@ -402,26 +428,37 @@ void swfi_text_draw(P *p, Text *t, const float *m, const float *mul, const float
             }
         const u32 *sz = font_size(p, gp->font, pick);
         const u32 *g = glyph(p, sz, gp->gi);
-        if (!g || wf(g[4]) <= 0) continue;
-        float k = gp->size / wf(sz[0]);
+        float k = gp->size / wf(sz[0]), gx, gy, gw, gh; /* the picture, from the pen */
         float bx = t->x0 + gp->x, by = oy + gp->y;
         SwfQuad q;
-        q.img = (int)(page + g[10]);
-        q.u0 = wf(g[6]), q.v0 = wf(g[7]), q.u1 = wf(g[8]), q.v1 = wf(g[9]);
+        if (g) {
+            gx = wf(g[2]), gy = wf(g[3]), gw = wf(g[4]), gh = wf(g[5]);
+            q.img = (int)(page + g[10]);
+            q.u0 = wf(g[6]), q.v0 = wf(g[7]), q.u1 = wf(g[8]), q.v1 = wf(g[9]);
+        } else {
+            OskLetterPic lp;
+            if (!osk_letters_get(gp->gi, gp->size, want, &lp)) continue;
+            k = 1.f;
+            gx = lp.x, gy = lp.y, gw = lp.w, gh = lp.h;
+            q.img = SWF_LETTERS - lp.image;
+            q.u0 = lp.u0, q.v0 = lp.v0, q.u1 = lp.u1, q.v1 = lp.v1;
+        }
+        if (gw <= 0) continue;
+        const float v0 = q.v0, v1 = q.v1;
         q.axis = (u8)upright;
         if (upright) {
             float px = m[0] * bx + m[4], py = floorf(m[3] * by + m[5] + 0.5f), kx = k * sx, ky = k * sy;
             if (fabsf(kx - 1.f) < 0.04f && fabsf(ky - 1.f) < 0.04f) kx = ky = 1.f, px = floorf(px * 4.f + 0.5f) * 0.25f;
-            float x0 = px + wf(g[2]) * kx, y0 = py + wf(g[3]) * ky, x1 = x0 + wf(g[4]) * kx, y1 = y0 + wf(g[5]) * ky;
+            float x0 = px + gx * kx, y0 = py + gy * ky, x1 = x0 + gw * kx, y1 = y0 + gh * ky;
             x0 += ox, x1 += ox, y0 += oy2, y1 += oy2;
             if (x1 <= clip[0] || x0 >= clip[2] || y1 <= clip[1] || y0 >= clip[3]) continue;
             if (x0 < clip[0] - 2.f || x1 > clip[2] + 2.f) continue;
             q.x[0] = q.x[3] = x0, q.x[1] = q.x[2] = x1;
             q.y[0] = q.y[1] = y0, q.y[2] = q.y[3] = y1;
             if (y0 < clip[1]) q.v0 += (clip[1] - y0) / (y1 - y0) * (q.v1 - q.v0), q.y[0] = q.y[1] = clip[1];
-            if (y1 > clip[3]) q.v1 -= (y1 - clip[3]) / (y1 - y0) * (wf(g[9]) - wf(g[7])), q.y[2] = q.y[3] = clip[3];
+            if (y1 > clip[3]) q.v1 -= (y1 - clip[3]) / (y1 - y0) * (v1 - v0), q.y[2] = q.y[3] = clip[3];
         } else {
-            float x0 = bx + wf(g[2]) * k, y0 = by + wf(g[3]) * k, x1 = x0 + wf(g[4]) * k, y1 = y0 + wf(g[5]) * k;
+            float x0 = bx + gx * k, y0 = by + gy * k, x1 = x0 + gw * k, y1 = y0 + gh * k;
             const float xs[4] = {x0, x1, x1, x0}, ys[4] = {y0, y0, y1, y1};
             for (int j = 0; j < 4; j++) {
                 q.x[j] = m[0] * xs[j] + m[2] * ys[j] + m[4] + ox;
@@ -493,7 +530,7 @@ int swfi_text_get_prop(P *p, Clip *c, Str *k, Val *out) {
     Text *t = c->tx;
     if (k == p->a.text) *out = V_str(swfi_cstr(p, t->s ? t->s : ""));
     else if (k == p->a.htmlText) *out = html_of(p, t);
-    else if (k == p->a.length) *out = V_num(t->len);
+    else if (k == p->a.length) *out = V_num(t->len - t->more);
     else if (k == p->a.textColor) *out = V_num(rgb_swap(t->nrun ? t->run[0].f.rgb : t->def.rgb));
     else if (k == p->a.textWidth || k == p->a.textHeight || k == p->a.numLines || k == p->a.maxscroll || k == p->a.bottomScroll) {
         if (t->dirty) swfi_text_layout(p, t);
@@ -612,7 +649,7 @@ NATIVE(t_getformat) {
     UNUSED;
     Text *t = self_text(self);
     if (!t) return V_undef();
-    const Run *r = argc && argv[0].t == SWF_NUM ? run_at(t, (u32)swfi_int(p, argv[0])) : t->nrun ? &t->run[0] : NULL;
+    const Run *r = argc && argv[0].t == SWF_NUM ? run_at(t, t_bytes(t, swfi_int(p, argv[0]))) : t->nrun ? &t->run[0] : NULL;
     Val v = fmt_obj(p, r ? &r->f : &t->def);
     if (!argc) /* what differs along the text is null */
         for (u32 i = 1; i < t->nrun; i++) {
@@ -637,7 +674,7 @@ NATIVE(t_setformat) {
     Val f = argv[argc - 1];
     if (f.t != SWF_OBJ) return V_undef();
     if (argc == 3) { /* range: split runs at its ends */
-        s32 a = swfi_int(p, argv[0]), b = swfi_int(p, argv[1]);
+        s32 a = (s32)t_bytes(t, swfi_int(p, argv[0])), b = (s32)t_bytes(t, swfi_int(p, argv[1]));
         u32 n = 0;
         Run *nr = calloc(t->nrun * 3 + 1, sizeof *nr);
         if (!nr) return V_undef();
@@ -689,7 +726,7 @@ NATIVE(t_lineoffset) {
     if (!t) return V_undef();
     if (t->dirty) swfi_text_layout(p, t);
     u32 i = (u32)swfi_int(p, ARG(0));
-    return V_num(i < t->nln ? (double)t->ln[i].at : -1);
+    return V_num(i < t->nln ? (double)t_letters(t, t->ln[i].at) : -1);
 }
 NATIVE(t_lineat) {
     UNUSED;
@@ -706,7 +743,7 @@ NATIVE(t_charbounds) {
     Text *t = self_text(self);
     if (!t) return V_undef();
     if (t->dirty) swfi_text_layout(p, t);
-    u32 at = (u32)swfi_int(p, ARG(0));
+    u32 at = t_bytes(t, swfi_int(p, ARG(0)));
     for (u32 i = 0; i < t->nln; i++)
         if (at < t->ln[i].at + t->ln[i].len || i + 1 == t->nln) {
             Obj *o = swfi_newobj(p);
@@ -741,11 +778,11 @@ NATIVE(t_replace) {
     Text o = *t;
     s32 a = swfi_int(p, argv[0]), b = swfi_int(p, argv[1]), n = (s32)o.len;
     if (a < 0) return V_undef();
-    a = a > n ? n : a;
+    a = (s32)t_bytes(t, a), b = (s32)t_bytes(t, b);
     b = b < a ? a : b > n ? n : b;
     t->s = t->html_src = NULL;
     t->run = NULL;
-    t->len = t->nrun = 0;
+    t->len = t->nrun = t->more = 0;
     t->dirty = 1;
     for (int side = 0; side < 2; side++) {
         for (u32 i = 0; i < o.nrun; i++) {

@@ -257,7 +257,7 @@ static void improve_rows(void) {
         if (!osk_rec_lookup_row_at(t, k, &c, sizeof c) || c.bench != craft.f.keyword) continue;
         for (u32 i = 0; i < inv->n; i++) {
             const u32 form = inv->s[i].form;
-            if (osk_item_base(form) != c.created || reachable(&inv->s[i]) <= quality_of(&inv->s[i])) continue;
+            if (osk_item_base(form) != c.created || !osk_item_shown(form) || reachable(&inv->s[i]) <= quality_of(&inv->s[i])) continue;
             CraftRow *r = craft_add(form, (u32)inv->s[i].count, osk_items_kind(form) == OSK_ITEM_WEAPON ? FLAG_WEAPON : FLAG_ARMOR);
             if (!r) break;
             r->rec = k;

@@ -319,6 +319,12 @@ void osk_actors_combat_soft(u32 ref_id);
  * more; now: it threatens this moment, with its kind's animation if there is one. */
 void osk_actors_threatens(u32 ref_id, int now);
 int osk_actors_has_bow(u32 ref_id);
+/* What it has to fight with at hand: a blade or a bow; 0 nothing, its fists, a part of its body, or it is changing now. */
+enum { OSK_ACTOR_ARM_BLADE = 1, OSK_ACTOR_ARM_BOW };
+int osk_actors_arm(u32 ref_id);
+/* It puts its weapon away and takes up another of its own with what goes with that (rows as OskActorPerson.held, which
+ * osk_actors_held has from then on). 0 = not now, or not with its animations. */
+int osk_actors_rearm(u32 ref_id, const u32 (*held)[4], u32 n);
 /* Its target is near (on) or not any more: who has the thing it shoots with built in (a dwarven sphere) strikes instead, and
  * has no bow for osk_actors_has_bow meanwhile. Returns whether it strikes: never for someone with a bow in hand. */
 int osk_actors_by_hand(u32 ref_id, int on);
@@ -415,6 +421,7 @@ struct OskCombatStyle {
     /* Full Skyrim LE TESCombatStyle subrecords (CSGD / CSMD / CSCR / CSLR / CSFL): */
     f32 group_offensive;     /* CSGD group offensive mult */
     f32 melee_mult;          /* CSGD melee score mult */
+    f32 ranged_mult;         /* CSGD ranged score mult */
     f32 shout_mult;          /* CSGD shout score mult */
     f32 unarmed_mult;        /* CSGD unarmed score mult */
     f32 staff_mult;          /* CSGD staff score mult */

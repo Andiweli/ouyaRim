@@ -97,13 +97,15 @@ static int osk_gpu_matrix_running(void) { return 0; }
 static void gfx_log(const char *msg) { OSK_LOGI("%s", msg); }
 
 static int s_hud_img[4];
+/* A quad of an OskHudList; `img`: the GPU's images of its file, the first of them number `first` (a letter brings its own). */
+static void hud_quad(const OskHudQuad *q, const int *img, u32 first, u32 n) {
+    const int id = q->image & OSK_HUD_LETTERS ? (int)(q->image & ~OSK_HUD_LETTERS) : q->image >= first && q->image - first < n ? img[q->image - first] : 0;
+    if (id > 0) osk_gfx_ui_quad(id, q->x, q->y, q->w, q->h, q->u0, q->v0, q->u1, q->v1, q->rgba);
+}
 static OskHudList s_text_list; /* T-HUD scratch for menu / dialogue text in the original font */
 
 static void flush_text_list(void) {
-    for (u32 i = 0; i < s_text_list.quad_count; i++) {
-        const OskHudQuad *q = &s_text_list.quads[i];
-        if (q->image < 4) osk_gfx_ui_quad(s_hud_img[q->image], q->x, q->y, q->w, q->h, q->u0, q->v0, q->u1, q->v1, q->rgba);
-    }
+    for (u32 i = 0; i < s_text_list.quad_count; i++) hud_quad(&s_text_list.quads[i], s_hud_img, 0, 4);
     s_text_list.quad_count = 0;
 }
 
@@ -609,11 +611,7 @@ static void rm_draw(void) {
         const OskHudRect *r = &s_rm_list.rects[i];
         osk_gfx_rect(r->x, r->y, r->w, r->h, r->rgba);
     }
-    for (u32 i = 0; i < s_rm_list.quad_count; i++) {
-        const OskHudQuad *q = &s_rm_list.quads[i];
-        if (q->image >= 4 && q->image < 6 && s_rm_img[q->image - 4] > 0)
-            osk_gfx_ui_quad(s_rm_img[q->image - 4], q->x, q->y, q->w, q->h, q->u0, q->v0, q->u1, q->v1, q->rgba);
-    }
+    for (u32 i = 0; i < s_rm_list.quad_count; i++) hud_quad(&s_rm_list.quads[i], s_rm_img, 4, 2);
 }
 
 /* ------------------------------------------------------------------ session (U1) */
@@ -1537,7 +1535,7 @@ static int backdrop_soft(void) {
 /* Skyrim's own interface movies (engine/ui/ui_swf.h) */
 static int swf_image_up(const SwfImage *im) {
     osk_gfx_rt_sync(); /* a conversation starts over the running game */
-    return im->fmt == 2 ? osk_gfx_ui_image_bc3(im->px, im->w, im->h) : osk_gfx_ui_image(im->px, im->w, im->h, im->fmt == 1, 1);
+    return im->fmt == 3 ? osk_gfx_ui_image_bc4(im->px, im->w, im->h) : im->fmt == 2 ? osk_gfx_ui_image_bc3(im->px, im->w, im->h) : osk_gfx_ui_image(im->px, im->w, im->h, im->fmt == 1, 1);
 }
 static void swf_quad(int image, const SwfQuad *q) { osk_gfx_ui_poly(image, q->x, q->y, q->u0, q->v0, q->u1, q->v1, q->rgba, q->add); }
 
@@ -1550,11 +1548,7 @@ static int menu_art_draw(const OskUiContext *ctx) {
         const OskHudRect *r = &s_menu_list.rects[i];
         osk_gfx_rect(r->x, r->y, r->w, r->h, r->rgba);
     }
-    for (u32 i = 0; i < s_menu_list.quad_count; i++) {
-        const OskHudQuad *q = &s_menu_list.quads[i];
-        if (q->image < 2 && s_menu_img[q->image] > 0)
-            osk_gfx_ui_quad(s_menu_img[q->image], q->x, q->y, q->w, q->h, q->u0, q->v0, q->u1, q->v1, q->rgba);
-    }
+    for (u32 i = 0; i < s_menu_list.quad_count; i++) hud_quad(&s_menu_list.quads[i], s_menu_img, 0, 2);
     return 1;
 }
 
@@ -1728,6 +1722,7 @@ int osk_android_main(void) {
         FILE *of = fopen("ux0:data/opensk/occlusion.txt", "r");
         if (of) ac.occlusion_on = 1, fclose(of);
     }
+    osk_ui_letters_load(ac.data_root, swf_image_up);
     hud_art_load(ac.data_root);
     rm_art_load(ac.data_root); /* T-CHARGEN */
     if (osk_app_init(&ac) != OSK_OK) {
@@ -2421,10 +2416,7 @@ int osk_android_main(void) {
             const OskHudList *gh = quiet ? NULL : osk_app_hud(); /* G1 game HUD (not in W2 visual captures); first,
                                                                     * so it always fits the text quad budget */
             if (gh) {
-                for (u32 i = 0; i < gh->quad_count; i++) { /* T-HUD baked art + Skyrim-font glyphs */
-                    const OskHudQuad *q = &gh->quads[i];
-                    if (q->image < 4) osk_gfx_ui_quad(s_hud_img[q->image], q->x, q->y, q->w, q->h, q->u0, q->v0, q->u1, q->v1, q->rgba);
-                }
+                for (u32 i = 0; i < gh->quad_count; i++) hud_quad(&gh->quads[i], s_hud_img, 0, 4); /* T-HUD baked art + Skyrim-font glyphs */
                 for (u32 i = 0; i < gh->rect_count; i++) {
                     const OskHudRect *r = &gh->rects[i];
                     osk_gfx_rect(r->x, r->y, r->w, r->h, r->rgba);

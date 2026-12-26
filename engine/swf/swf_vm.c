@@ -983,7 +983,13 @@ static Val run(P *p, const u8 *code, u32 len, Ctx *cx) {
         case 0x18: PUSH(V_num(trunc(swfi_num(p, POP())))); break;
         case 0x4a: PUSH(V_num(swfi_num(p, POP()))); break;
         case 0x4b: PUSH(V_str(swfi_tostr(p, POP()))); break;
-        case 0x14: PUSH(V_num(swfi_tostr(p, POP())->len)); break;
+        case 0x14: {
+            Str *s = swfi_tostr(p, POP());
+            u32 n = 0;
+            for (u32 i = 0; i < s->len; i++) n += ((u8)s->c[i] & 0xC0) != 0x80;
+            PUSH(V_num(n));
+            break;
+        }
         case 0x30: { s32 m = swfi_int(p, POP()); p->rnd = p->rnd * 1103515245u + 12345u; PUSH(V_num(m > 0 ? (p->rnd >> 8) % (u32)m : 0)); break; }
         case 0x34: PUSH(V_num(floor(p->now * 1000))); break;
         case 0x26: {

@@ -31,8 +31,11 @@ Linux is not packaged yet; from a checkout the same tools run there too (see the
    - **Mac:** double-click **Install OpenSK-Vita.command**. If macOS refuses ("unidentified developer"), right-click
      it, choose **Open**, then **Open** again. Or, in Terminal, in that folder: `sh opensk-install`.
    - **Windows:** double-click **Install OpenSK-Vita.bat**. If Windows shows "Windows protected your PC", choose
-     **More info**, then **Run anyway** (the programs are not signed). If your antivirus holds back a file from `bin\`,
-     allow it: the converters only read your Skyrim folder and write the output folder.
+     **More info**, then **Run anyway** (the programs are not signed). If your antivirus takes a file out of
+     `bin\` (Windows Security has done so with some versions), the installer names the file: restore it in **Windows
+     Security > Virus & threat protection > Protection history** and convert again. The converters only read your Skyrim
+     folder and write the output folder. Download them only from
+     [the releases page](https://github.com/j-w-i/OpenSK-Vita/releases); `SHA256SUMS` lists what each file must be.
 3. The installer's first screen shows what is ready (✔, on Windows √) and what is missing (✘, on Windows ×), and
    suggests the next step.
 

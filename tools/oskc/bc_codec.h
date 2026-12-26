@@ -38,6 +38,32 @@ inline void bc1_decode_block(const u8 *b, u8 out[16][4], bool four = false) {
     for (int i = 0; i < 16; i++) std::memcpy(out[i], p[(idx >> (2 * i)) & 3], 4);
 }
 
+// BC4: one channel, as BC3's alpha.
+inline void bc4_decode_block(const u8 *b, u8 out[16]) {
+    u8 a[8] = {b[0], b[1]};
+    if (a[0] > a[1]) for (int k = 1; k < 7; k++) a[k + 1] = (u8)(((7 - k) * a[0] + k * a[1]) / 7);
+    else {
+        for (int k = 1; k < 5; k++) a[k + 1] = (u8)(((5 - k) * a[0] + k * a[1]) / 5);
+        a[6] = 0;
+        a[7] = 255;
+    }
+    u64 bits = 0;
+    for (int k = 0; k < 6; k++) bits |= (u64)b[2 + k] << (8 * k);
+    for (int i = 0; i < 16; i++) out[i] = a[(bits >> (3 * i)) & 7];
+}
+inline void bc4_encode_block(const u8 in[16], u8 *d) {
+    int lo = 255, hi = 0;
+    for (int i = 0; i < 16; i++) lo = std::min<int>(lo, in[i]), hi = std::max<int>(hi, in[i]);
+    d[0] = (u8)hi, d[1] = (u8)lo;
+    u64 bits = 0;
+    if (hi > lo)
+        for (int i = 0; i < 16; i++) {
+            const int k = ((hi - in[i]) * 14 + (hi - lo)) / (2 * (hi - lo));  // 0 = hi .. 7 = lo
+            bits |= (u64)(k == 0 ? 0 : k == 7 ? 1 : k + 1) << (3 * i);
+        }
+    for (int k = 0; k < 6; k++) d[2 + k] = (u8)(bits >> (8 * k));
+}
+
 // fmt: 1 = BC1, 2 = BC2, 3 = BC3. Returns the block size in bytes.
 inline u32 bc_decode_block(int fmt, const u8 *b, u8 out[16][4]) {
     if (fmt == 1) { bc1_decode_block(b, out); return 8; }

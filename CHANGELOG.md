@@ -1,5 +1,13 @@
 # ouyaRim changelog
 
+## 1.1.3
+
+- Engine updated to OpenSK-Vita 1.1.3: people fight dragons and change between blade and bow by distance, bare hands hit only what is in front, things nobody should have (giants' clubs, draugr helmets) are no loot any more, jobs of the Companions play through, Chinese text. Game data made for 1.1.0 can stay, and so can your saves.
+- The wheels of the carts in the opening turn as they drive.
+- Ulfric wears his gag in the opening. The converter of OpenSK-Vita 1.1.0 leaves its model out, so with its data the gag stays invisible; the change to the converter is offered to OpenSK-Vita.
+- Loading screens: weapons, shields, bows, armour and books stand upright and show their front instead of lying flat.
+- Loading screens: both sticks turn the object, in the direction they point, and twice as fast together.
+
 ## 1.1.0
 
 - Engine updated to OpenSK-Vita 1.1.1: horses, bow aiming, killmoves, werewolf form, tutorial messages and many quest and combat fixes. Needs game data made with the [converter of OpenSK-Vita 1.1.0](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.1.0) in the folder `ouyaRim`; data of 1.0.x does not work with it (saves do: folder `saves` inside).
@@ -9,7 +17,6 @@
 - Sun and sun glare use the original pictures.
 - Distant mountains and the world map: rocks have their snow and structure again, and cliffs no longer go missing (only with newly converted meshes_lodblk.osk, lodsnow.osk and worldmap.osk; the change to the converter is not published yet).
 - Smoother: the snow and shapes of distant mountains cost far less, drawing programs are built at the start (about 2 seconds longer) instead of stopping the game when something new comes into view, and no more automatic screenshots during play.
-- The wheels of the carts in the opening turn as they drive.
 - Left out on the OUYA: metal reflections, radial blur and double vision.
 
 ## 1.0.1

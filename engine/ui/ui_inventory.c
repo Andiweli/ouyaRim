@@ -419,8 +419,8 @@ s32 ui_inv_trade(int buy, u32 idx, s32 count, s32 price) {
 
 static void take_all(void) {
     OskInventory *p = osk_inv_player();
-    for (u32 guard = 0; I.cont && I.cont->n && guard < OSK_CONT_STACKS + 1; guard++)
-        if (move_stack(I.cont, (u32)(I.cont->n - 1), p, 1, 0) <= 0) break;
+    for (u32 i = I.cont ? I.cont->n : 0; i-- > 0;)
+        if (i < I.cont->n && osk_item_shown(I.cont->s[i].form) && move_stack(I.cont, i, p, 1, 0) <= 0) break;
 }
 
 /* the container screen as a movie (ui_swf_menus.c) */

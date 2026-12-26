@@ -89,6 +89,8 @@ typedef struct OskHudFloat { f32 x, y, alpha; } OskHudFloat; /* screen px of the
 typedef struct OskHudRect { s16 x, y, w, h; u32 rgba; } OskHudRect;
 typedef struct OskHudText { s16 x, y; u32 rgba; char text[OSK_HUD_TEXT_LEN]; } OskHudText;
 
+/* OskHudQuad.image of a letter from osk/letters.h: its GPU image is the rest (core/letters.h). */
+#define OSK_HUD_LETTERS 0x10000u
 /* T-HUD: textured quad from the baked hud.osk (image = index into the file's images: 0 art atlas, 1 glyph atlas). */
 typedef struct OskHudQuad {
     f32 x, y, w, h;     /* screen pixels */

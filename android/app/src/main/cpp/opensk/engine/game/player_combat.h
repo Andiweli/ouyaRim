@@ -40,7 +40,7 @@ typedef struct OskPlayerCombat {
     OskActorValues av;
     OskDefense def;          /* worn armour + block state */
     OskHit weapon;           /* equipped weapon damage + skill */
-    f32 weapon_weight, weapon_reach;  /* WEAP weight / reach (reach units = reach * fCombatDistance) */
+    f32 weapon_weight, weapon_reach;  /* WEAP weight / reach (osk_pcombat_reach); bare hands: the race's reach, in units */
     f32 equip_weight;        /* total equipped weight (sprint drain) */
     f32 power_hold_s;        /* attack button hold time that triggers a power attack (default 0.35 s) */
     u32 action;              /* OskBodyAction */
@@ -196,8 +196,10 @@ void osk_pcombat_bolt_hit(const OskPlayerCombat *pc, f32 roll, OskHit *h);
 /* Avoid Death: below 10% health and alive, once a day: +250. take_hit does it; call it after other damage. 1 = saved. */
 int osk_pcombat_avoid_death(OskPlayerCombat *pc);
 
-/* Melee reach in units. */
+/* Melee reach in units: a weapon's times fCombatDistance; bare hands' (the race's, 96) are units already, as an NPC's fists.
+ * Taken for a weapon's they reached 13500 units: a blow that missed struck whoever stood that way, across a whole town. */
 static inline f32 osk_pcombat_reach(const OskPlayerCombat *pc, const OskCombatGmst *g) {
+    if (pc->weapon_reach > 4.f) return pc->weapon_reach;
     return (pc->weapon_reach > 0.f ? pc->weapon_reach : 1.f) * g->combat_distance;
 }
 

@@ -45,7 +45,7 @@ void osk_ui_title(const char *name) {
 }
 static void emit(void *user, const SwfQuad *q) {
     (void)user;
-    ui_swf_quad(q->img >= 0 && (u32)q->img < T.s.nimg ? T.s.img[q->img] : 0, q);
+    ui_swf_quad(ui_swf_quad_image(q, T.s.img, T.s.nimg), q);
 }
 void osk_ui_titles_draw(f32 dt) {
     if (!T.on) return;

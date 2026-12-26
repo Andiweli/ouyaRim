@@ -17,7 +17,7 @@ static std::string lower(std::string s) {
 
 #include "code_pages.inc"
 
-// Russian, Polish and Czech tables are in their own code pages, Japanese ones in UTF-8, the others in Windows-1252; a table that already is
+// Russian, Polish and Czech tables are in their own code pages, Chinese and Japanese ones in UTF-8, the others in Windows-1252; a table that already is
 // UTF-8 throughout (Skyrim Special Edition's, a translation's) stays so.
 static bool all_utf8(const std::unordered_map<u32, std::string> &t) {
     for (auto &e : t)
@@ -28,11 +28,30 @@ static bool all_utf8(const std::unordered_map<u32, std::string> &t) {
         }
     return true;
 }
+// Is the text UTF-8 with letters beyond ASCII (1), plain ASCII (0) or neither (-1)?
+static int utf8_text(const char *s) {
+    int more = 0;
+    while (*s) {
+        const char *at = s;
+        const u32 c = osk_utf8_next(&s);
+        if (c == 0xFFFD || (c >= 0x80 && s - at == 1)) return -1;
+        more |= c >= 0x80;
+    }
+    return more;
+}
 static void to_utf8(std::unordered_map<u32, std::string> &t, const std::string &lang) {
     if (all_utf8(t)) return;
+    // A table in UTF-8 with a few broken texts (a translation's): only those are read as the code page.
+    size_t good = 0, bad = 0;
+    for (auto &e : t) {
+        const int k = utf8_text(e.second.c_str());
+        good += k > 0, bad += k < 0;
+    }
+    const bool mostly = good > bad * 4;
     const std::string l = lower(lang);
     const u16 *page = l == "russian" ? k_cp1251 : l == "polish" || l == "czech" ? k_cp1250 : k_cp1252;
     for (auto &e : t) {
+        if (mostly && utf8_text(e.second.c_str()) >= 0) continue;
         std::string o;
         for (unsigned char c : e.second) {
             char b[4];

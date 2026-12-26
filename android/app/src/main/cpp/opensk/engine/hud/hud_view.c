@@ -1,5 +1,6 @@
 /* engine/hud: OSKU art view (see hud_view.h). */
 #include "hud/hud_view.h"
+#include "hud/hud_internal.h"
 
 #include <math.h>
 #include <osk/utf8.h>
@@ -87,17 +88,7 @@ static const OskHudFont *font(const OskHudView *v, f32 px, const char *name) {
     return best;
 }
 
-static const OskHudGlyph *glyph(const OskHudView *v, const OskHudFont *f, u32 code) {
-    const OskHudGlyph *g = v->glyphs + f->first_glyph;
-    u32 lo = 0, hi = f->glyph_count;
-    while (lo < hi) {
-        u32 mid = (lo + hi) / 2;
-        if (g[mid].code == code) return &g[mid];
-        if (g[mid].code < code) lo = mid + 1;
-        else hi = mid;
-    }
-    return NULL;
-}
+static int glyph(const OskHudView *v, const OskHudFont *f, u32 code, HudGlyph *g) { return hud_glyph(f, v->glyphs, v->images, code, g); }
 
 static f32 kern(const OskHudView *v, const OskHudFont *f, u32 left, u32 right) {
     const OskHudKern *k = (const OskHudKern *)(v->base + v->hdr->kern_off);
@@ -117,10 +108,10 @@ static f32 width_n(const OskHudView *v, const OskHudFont *f, const char *s, u32 
     u32 prev = 0;
     for (const char *e = n == 0xFFFFFFFFu ? NULL : s + n; *s && (!e || s < e);) {
         const u32 c = osk_utf8_next(&s);
-        const OskHudGlyph *g = glyph(v, f, c);
-        if (g) {
+        HudGlyph g;
+        if (glyph(v, f, c, &g)) {
             if (prev && kerning) w += kern(v, f, prev, c);
-            w += g->advance_q4 / 16.f + spacing;
+            w += g.advance + spacing;
         }
         prev = c;
     }
@@ -143,14 +134,14 @@ static void line(const OskHudView *v, OskHudList *o, const OskHudFont *f, f32 x,
     u32 prev = 0;
     for (const char *e = s + n; *s && s < e;) {
         const u32 c = osk_utf8_next(&s);
-        const OskHudGlyph *g = glyph(v, f, c);
-        if (!g) continue;
+        HudGlyph g;
+        if (!glyph(v, f, c, &g)) continue;
         if (prev && kerning) pen += kern(v, f, prev, c);
         prev = c;
         /* whole-pixel glyph origin: with fractional advances a bilinear sample crossed the glyph's atlas cell and drew
          * slivers of the neighbouring glyph (HARDWARE skills_screen: "TWO-HANDED", "ALTERATION") */
-        if (g->w) quad(v, o, f->image, floorf(pen + g->x_off + 0.5f), base + g->y_off, g->w, g->h, g->u, g->v, g->w, g->h, rgba);
-        pen += g->advance_q4 / 16.f + spacing;
+        hud_glyph_quad(o, &g, v->image_base, floorf(pen + g.x + 0.5f), base + g.y, rgba);
+        pen += g.advance + spacing;
     }
 }
 
@@ -189,17 +180,20 @@ int osk_hud_view_anchor_font(const OskHudView *v, OskHudList *o, const char *anc
     int lines = 0;
     f32 y = a->y, maxw = a->aux[0] - 3.f;
     while (*s) {
-        u32 n = 0, cut = 0;
+        u32 n = 0, cut = 0, prev = 0;
         while (s[n] && s[n] != '\n') {
-            if (s[n] == ' ') cut = n;
-            if (width_n(v, f, s, n + 1, spacing, kerning) > maxw && n) break;
-            n++;
+            const char *next = s + n;
+            const u32 c = osk_utf8_next(&next);
+            if (hud_break(prev, c)) cut = n;
+            if (width_n(v, f, s, (u32)(next - s), spacing, kerning) > maxw && n) break;
+            n = (u32)(next - s);
+            prev = c;
         }
         if (s[n] && s[n] != '\n' && cut) n = cut;
         line(v, o, f, a->x, y, a->aux[0], (int)a->aux[3], col, s, n, spacing, kerning);
         lines++;
         s += n;
-        while (*s == ' ' || *s == '\n') s++;
+        s = hud_line_start(s);
         y += f->line_height;
     }
     return lines;

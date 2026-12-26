@@ -295,7 +295,22 @@ static int ground_move_full(OskPlayer *p, const OskCollisionWorld *w, const f32 
         set_grounded(p);
         p->ground_owner = h.owner;
         return 1;
-    } else if (!(p->wedged && hit && s->step_height * h.t < 1.0f && horizontal_dist2(p->pos, start) < 0.01f)) {
+    }
+    if (hit && h.t * s->step_height < 1.0f && h.normal[2] < 0.3f) {
+        /* It is the wall he touches that the probe met, not what is under him (between a brazier and a bench in Whiterun he
+         * stood on the street and fell at once, for ever): down past it, as osk_player's fall goes. */
+        OskSlideResult res;
+        f32 q[3];
+        const f32 down[3] = { 0, 0, -s->step_height };
+        gm_copy(q, p->pos);
+        osk_collision_move_slide(w, &cap, q, down, s->skin, walk_cos, 0, &res);
+        if (res.hit_ground && horizontal_dist2(q, p->pos) < 4.0f) {
+            gm_copy(p->pos, q);
+            set_grounded(p);
+            return 0;
+        }
+    }
+    if (!(p->wedged && hit && s->step_height * h.t < 1.0f && horizontal_dist2(p->pos, start) < 0.01f)) {
         p->wedged = 0;
         p->grounded = 0;
         p->vel[2] = 0;

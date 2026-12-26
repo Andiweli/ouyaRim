@@ -463,12 +463,21 @@ typedef struct OskCombatant {
     u8 threatens, threats;   /* it warns the player off (osk_combat_threat); how often it did with the player in the middle ring */
     u16 ring[3];             /* how near the player may come: it threatens, attacks after a while, attacks at once (0 0 0: it does not ask) */
     f32 threat_t;            /* since it last threatened */
+    u8 arms;                 /* 0 not looked at yet, 1 one kind of weapon only, 2 a blade and a bow (cb_picks_arm) */
+    f32 arm_think;           /* seconds until it thinks again of which to use */
+    f32 arm_score[2], arm_reach; /* osk_combat_arm_pick: blade, bow; the blade's reach */
 } OskCombatant;
 /* One that only minds who comes near (OskRecAggro), not in a fight, with the player `dist` away: every OSK_THREAT_S it threatens;
  * inside the middle ring the fourth time is an attack, as is anything loud the player does there. */
 enum { OSK_THREAT_NONE = 0, OSK_THREAT_WAITS, OSK_THREAT_NOW, OSK_THREAT_ATTACKS };
 #define OSK_THREAT_S 5.f /* fWarningTimer */
 int osk_combat_threat(OskCombatant *c, f32 dist, int notices, int loud, int (*sees)(void *user), void *user, f32 dt);
+/* Blade or bow against a target `dist` away (in all three directions), who has both: 1 the bow. TESV.exe 0x59a9a0, 0x7c0a00,
+ * 0x7bb210: score[0] the blade's, [1] the bow's (osk_combat_arm_score), radii: of both of them, blade_reach in units, bow: what
+ * it has in hand now. It thinks of it again every OSK_ARM_THINK_S. */
+#define OSK_ARM_THINK_S 5.f /* fCombatInventoryUpdateTimer, fCombatInventoryMinEquipTimeWeapon */
+f32 osk_combat_arm_score(f32 damage, f32 skill, f32 speed, f32 style_mult, int bow, const OskCombatGmst *g);
+int osk_combat_arm_pick(const f32 score[2], f32 blade_reach, f32 radii, f32 dist, int bow);
 /* A blow of the player's on a friend (kind 1) or an ally (3) at `now`, seconds: 1 it lets it go, 0 it was one too many. */
 int osk_combat_slip(OskCombatant *c, int kind, int fighting, f32 now);
 

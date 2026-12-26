@@ -84,7 +84,7 @@ osk-effpal osk-particles osk-castart osk-bodyfx osk-hud osk-oswz osk-skillsky os
 osk-actorlod osk-textail osk-pakorder osk-bsa osk-nifdump"
 HB="$ROOT/build/release-host"
 cmake -S "$ROOT" -B "$HB" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
-  "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" >/dev/null
+  "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DOSK_SHIP_VERSION="$VERSION" >/dev/null
 # shellcheck disable=SC2086
 cmake --build "$HB" --target $TOOLS osk-view
 
@@ -106,6 +106,7 @@ cp "$ROOT/docs/INSTALL.md" "$STAGE/README.md"
 cp "$ROOT/CONTROLS.md" "$STAGE/CONTROLS.md"
 cp "$ROOT/LICENSE" "$STAGE/LICENSE"
 cp "$ROOT/third_party/meshoptimizer/LICENSE.md" "$STAGE/licenses/meshoptimizer.md"
+cp "$ROOT/third_party/stb/LICENSE.txt" "$STAGE/licenses/stb.txt"
 echo "$VERSION ($SHA)" > "$STAGE/VERSION"
 cat > "$STAGE/opensk-install" <<'SH'
 #!/bin/sh
@@ -146,7 +147,7 @@ if [ "$WINDOWS" = 1 ]; then
   WDEPS="$ROOT/build/win-deps"
   "$ROOT/scripts/build_win_deps.sh" "$WDEPS"
   OSK_WIN_DEPS="$WDEPS" cmake -S "$ROOT" -B "$WB" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/mingw-w64-x86_64.cmake" >/dev/null
+    -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/mingw-w64-x86_64.cmake" -DOSK_SHIP_VERSION="$VERSION" >/dev/null
   # shellcheck disable=SC2086
   OSK_WIN_DEPS="$WDEPS" cmake --build "$WB" --target $TOOLS osk-view
 
@@ -183,6 +184,7 @@ if [ "$WINDOWS" = 1 ]; then
   cp "$ROOT/CONTROLS.md" "$WSTAGE/CONTROLS.md"
   cp "$ROOT/LICENSE" "$WSTAGE/LICENSE"
   cp "$ROOT/third_party/meshoptimizer/LICENSE.md" "$WSTAGE/licenses/meshoptimizer.md"
+  cp "$ROOT/third_party/stb/LICENSE.txt" "$WSTAGE/licenses/stb.txt"
   { echo "zlib $(sed -n 's/^#define ZLIB_VERSION "\(.*\)"/\1/p' "$WDEPS/include/zlib.h") (statically linked into the"
     echo "converters): Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler, zlib license, https://zlib.net/zlib_license.html"
     echo "MinGW-w64 runtime (statically linked): https://www.mingw-w64.org, see its COPYING files"; } \

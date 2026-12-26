@@ -53,12 +53,12 @@ Measured on the OUYA with shadows off: Riverwood and the Whiterun stables with 1
 
 ## Preparing the game data
 
-The OUYA can't read Skyrim as it is installed: a computer converts it once. ouyaRim 1.1.0 needs the
+The OUYA can't read Skyrim as it is installed: a computer converts it once. ouyaRim 1.1.3 needs the
 **[converter of OpenSK-Vita 1.1.0](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.1.0)**: this is the one it was tested with. Data of the 1.0.0 converter does not work, and
 those after 1.1.0 have not been tried on the OUYA.
 
 > [!IMPORTANT]
-> **Coming from ouyaRim 1.0.x?** Its game data does not work with 1.1.0: convert again. Your saves do. They are in the folder
+> **Coming from ouyaRim 1.0.x?** Its game data does not work with 1.1.3: convert again. Your saves do. They are in the folder
 > `saves` inside `ouyaRim` on the USB drive: copy it to a safe place first, then put it into the new `ouyaRim` folder.
 
 You need a Windows PC or a Mac, the **2011** Skyrim installed with Steam (the Special Edition does not work), about 17 GB of
@@ -140,8 +140,8 @@ This is a fork of OpenSK-Vita.
 - **`android`** is the whole OUYA port. Its own part (the OpenGL ES 2.0 renderer, sound, controller) is in
   `android/app/src/main/cpp/android`; `android/app/src/main/cpp/opensk` is a changed copy of OpenSK-Vita's engine, without what
   only the Vita needs.
-- **Everything else** is OpenSK-Vita 1.1.1 as it was, with the converter. Its own
-  [README](https://github.com/j-w-i/OpenSK-Vita/blob/v1.1.1/README.md) tells how it works and how to build it for the Vita.
+- **Everything else** is OpenSK-Vita 1.1.3 as it was, with the converter. Its own
+  [README](https://github.com/j-w-i/OpenSK-Vita/blob/v1.1.3/README.md) tells how it works and how to build it for the Vita.
 
 What changed: [CHANGELOG.md](CHANGELOG.md).
 
@@ -158,6 +158,14 @@ Some faults found while making the port were the Vita's as well. These fixes are
 | Shrubs and grass stay until the camera is almost in them | [OpenSK-Vita #146](https://github.com/j-w-i/OpenSK-Vita/pull/146) |
 | A Shadows switch in the display settings | [OpenSK-Vita #147](https://github.com/j-w-i/OpenSK-Vita/pull/147) |
 
+Offered to OpenSK-Vita, and already in the OUYA port:
+
+| Fix | Pull request |
+|---|---|
+| The wheels of the carts in the opening turn | [OpenSK-Vita #169](https://github.com/j-w-i/OpenSK-Vita/pull/169) |
+| Things on loading screens stand upright, both sticks turn them | [OpenSK-Vita #170](https://github.com/j-w-i/OpenSK-Vita/pull/170) |
+| Ulfric wears his gag in the opening (game and converter) | [OpenSK-Vita #171](https://github.com/j-w-i/OpenSK-Vita/pull/171) |
+
 ![The open country on the OUYA](docs/ouya/wilds.jpg)
 
 ## Credits and license
@@ -167,7 +175,8 @@ Some faults found while making the port were the Vita's as well. These fixes are
 - [OpenSky](https://github.com/jjgroenendijk/opensky), where the speed of the original game's clouds was worked out.
 - ShadowForge, by the author of OpenSK-Vita, for the shadows (`third_party/shadowforge`).
 - [meshoptimizer](https://github.com/zeux/meshoptimizer) by Arseny Kapoulkine, in the converter only (`third_party/meshoptimizer`,
-  [MIT](third_party/meshoptimizer/LICENSE.md)).
+  [MIT](third_party/meshoptimizer/LICENSE.md)), and [stb_truetype](https://github.com/nothings/stb) by Sean Barrett
+  (`third_party/stb`, [MIT](third_party/stb/LICENSE.txt)).
 
 [MIT license](LICENSE), as OpenSK-Vita. This is a modified version: the OUYA port was made in December 2026 by Andiweli. Code in
 `third_party` keeps its own license. The license covers the code only. It grants no rights to Skyrim, its files, its names or its

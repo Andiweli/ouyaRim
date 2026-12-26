@@ -2158,3 +2158,44 @@ threads were waiting, so no script of the game ran any more. 1.0 has this too.
   Underforge's fountain for forges; the game puts both right by itself (`kSitBase`, `kFurnBase`), so nobody has to convert again. Nobody idles at
   chains, webs, altars and the headsman's block (`kFurnNotIdle`).
 - Not in: 431 first-person clips and 817 of creatures that Skyrim has and the converter leaves out (turning and moving above all).
+
+## 1.1.2 (lead/1.1.2, 2026-12-26)
+
+- **Not playable** (`not_playable.inc.h`, `osk_item_shown`): what the records mark as not playable (WEAP DNAM 0x80, AMMO 0x2, ARMO BODT 0x10: the
+  giant's club, draugr helmets, creature skins) is in no list, on no body and cannot be picked up. A save that holds such things loses them on loading.
+- **Blade or bow** (`osk_combat_arm_pick`, app.c `cb_picks_arm`): who carries both uses what suits the distance, as TESV.exe's CombatInventory does
+  (0x59a9a0, 0x7bb210: damage x speed x the style's mult, the bow twice; a blade counts a tenth beyond its reach + 256, + 384 while in hand; the bow a
+  tenth nearer than 256). `app_person_arm` finds the other weapon with the same rolls as the first; `osk_actors_rearm` puts the old one away, hangs
+  the new one on (`rearm`), and `osk_actors_held` has that from then on. Not less than 5 s apart. Everybody does it, not only against dragons.
+- **People fight dragons** (#160): `cb_find_foe` takes a dragon that is hostile to the player (`cb_dragon_fights`) as the foe of whoever's faction is its
+  enemy, up to 8500 away. In the air: archers shoot, who has no bow waits with the weapon out (tg 3). On the ground: blades, from its surface.
+  The dragon goes for those who fight it while the player has not hurt it, also when it has not noticed him. Scripted watchers (Helgen) are as before.
+- **Bare hands' reach** (`osk_pcombat_reach`): a WEAP reach is a factor of fCombatDistance, the race's unarmed reach (96) is units. The player's was
+  taken for a factor: 13500 units, and a blow that missed struck whoever stood that way (a guard 5600 away). NPCs had it right. It broke off every
+  brawl of CR04 ("resolve a dispute"), and one accepted job of the Companions blocks all their others: CR01, CR05, CR07, CR13 and CR14 with it.
+- **Fights end** with the dead and the left behind: `osk_q_combat_over` ends the fight of everybody whose foe dies, far-off people too; `cb_foe_end` for
+  whoever is left behind with a foe that is not the player. Else MQ305's last scene waited for them (6 of 10 seeds with the dragon fighters above).
+- **Ground beside walls** (`ground_move_full`): the ground probe touched the wall first and found no ground; it slides down past it now.
+- **Test player:** a job already taken from the Companions first (`sp_job_taken`); after a brawl he waits for the beaten one (`sp_beaten`).
+- **Converters** (#163): Windows Security took `osk-tex.exe` and two more of 1.1.1 away while they ran. `convert_all.py` now names what is missing or
+  blocked and says how to get it back (`blocked_text`). Releases are configured with `OSK_SHIP_VERSION`: version details in the Windows programs, no
+  folder names of the computer they were built on. Whether the new files pass is for Microsoft's scanner to say: a wrong detection is reported at
+  microsoft.com/wdsi/filesubmission.
+- **Languages** (#159, #162): the README names all eight. Chinese came with 1.1.3.
+
+## 1.1.3 (lead/1.1.3, 2026-12-26)
+
+- **Chinese** (#162; Japanese goes the same way, untested). `osk-hud letters` (tools/oskc/letters.inc) collects every letter the converted texts use that the
+  menus' small fonts lack and draws it once, at 17 and 28 px, into `letters.osk` ("OSKJ", shared/include/osk/letters.h: swizzled BC4 pages; 3769 letters are
+  3 MB, on the GPU as UBC4_R111). hud.osk and the .oswf movies leave these letters out; HUD and movies ask `core/letters.c` for what their own font has not got.
+  A language that needs no such file gets none (exit 3), and its data is byte for byte what it was.
+- **Fonts**: `sFontConfigFile` of Skyrim_default.ini / Skyrim.ini, else fontconfig.txt, then every font of the interface files, then a font of the computer
+  that converts (tools/oskc/system_font.cpp, third_party/stb; `OSK_FONT` first). No font at all: the stage says so.
+- **Lines** end between two letters without a space (`osk_letter_break`), never before a closing or after an opening mark.
+- **Which data is converted again**: the language mark is "Chinese 3", and "English 3" when the English files hold a Chinese translation
+  (`thousands_of_letters`). English and all others keep their marks.
+- **Text tables** that are mostly UTF-8 are read as UTF-8, only a broken text in them as the code page.
+- **Scripts count letters, runs count bytes** (swf_text.c `t_letters`, `t_bytes`; StringLength): books in any language with letters beyond ASCII broke their
+  pages in the wrong place and showed "[pagebreak]".
+- **Tested** with an invented Chinese (random common characters in every text) through the menus on the Mac and in Vita3K; there is no real Chinese copy here.
+  Names are typed on the on-screen keyboard with Latin and Cyrillic letters only.

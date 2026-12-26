@@ -109,7 +109,7 @@ static void on_page(void *user, const SwfQuad *q) {
     o.axis = 0;
     o.rgba = (q->rgba & 0xFFFFFFu) | (u32)((f32)(q->rgba >> 24) * s_alpha) << 24;
     if (q->img == SWF_BUTTONS) return;
-    ui_swf_quad(q->img >= 0 && (u32)q->img < B.s.nimg ? B.s.img[q->img] : 0, &o);
+    ui_swf_quad(ui_swf_quad_image(q, B.s.img, B.s.nimg), &o);
 }
 static void book_draw(void) {
     const float w = k_page[B.model.note].w * SHARP, h = k_page[B.model.note].h * SHARP, clip[4] = {-w, -h, w, h};

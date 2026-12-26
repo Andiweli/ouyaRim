@@ -8,6 +8,7 @@
 #include "asset/pak.h"
 #include "core/log.h"
 #include "hud/hud.h"
+#include "ui/ui_swf.h"
 #include "platform/thread.h"
 #include "world/world.h"
 #include "world/world_sunmap.h"
@@ -150,6 +151,8 @@ static void hud_art(const char *data) {
                                         im[i].filter || im[i].format == OSK_HUD_IMG_A8);
 }
 
+static int letters_up(const SwfImage *im) { return osk_gfx_ui_image_bc4(im->px, im->w, im->h); }
+
 void gxs_start(const char *data) {
     if (!s_on) return;
     u32 n = 0;
@@ -162,6 +165,7 @@ void gxs_start(const char *data) {
     if (sky) osk_gfx_set_sky_cloud_mesh(sky, n);
     sky = osk_app_sky_star_mesh(&n);
     if (sky) osk_gfx_set_sky_star_mesh(sky, n);
+    osk_ui_letters_load(data, letters_up);
     hud_art(data);
 }
 
@@ -198,7 +202,8 @@ static void hud_draw(void) {
     if (!h) return;
     for (u32 i = 0; i < h->quad_count; i++) {
         const OskHudQuad *q = &h->quads[i];
-        if (q->image < 4 && s_hud_img[q->image] > 0) osk_gfx_ui_quad(s_hud_img[q->image], q->x, q->y, q->w, q->h, q->u0, q->v0, q->u1, q->v1, q->rgba);
+        const int id = q->image & OSK_HUD_LETTERS ? (int)(q->image & ~OSK_HUD_LETTERS) : q->image < 4 ? s_hud_img[q->image] : 0;
+        if (id > 0) osk_gfx_ui_quad(id, q->x, q->y, q->w, q->h, q->u0, q->v0, q->u1, q->v1, q->rgba);
     }
     for (u32 i = 0; i < h->rect_count; i++) osk_gfx_rect(h->rects[i].x, h->rects[i].y, h->rects[i].w, h->rects[i].h, h->rects[i].rgba);
     for (u32 i = 0; i < h->text_count; i++) osk_gfx_debug_text(h->texts[i].x, h->texts[i].y, h->texts[i].rgba, "%s", h->texts[i].text);

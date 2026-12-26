@@ -108,7 +108,7 @@ static void on_page(void *user, const SwfQuad *q) {
     for (int k = 0; k < 4; k++) osk_ui_book_point(s_right, (q->x[k] / SHARP + k_page[B.model.note].left) / k_page[B.model.note].w, (q->y[k] / SHARP + k_page[B.model.note].top) / k_page[B.model.note].h, &o.x[k], &o.y[k]);
     o.axis = 0;
     o.rgba = (q->rgba & 0xFFFFFFu) | (u32)((f32)(q->rgba >> 24) * s_alpha) << 24;
-    ui_swf_quad(q->img >= 0 && (u32)q->img < B.s.nimg ? B.s.img[q->img] : 0, &o);
+    ui_swf_quad(ui_swf_quad_image(q, B.s.img, B.s.nimg), &o);
 }
 static void book_draw(void) {
     const float w = k_page[B.model.note].w * SHARP, h = k_page[B.model.note].h * SHARP, clip[4] = {-w, -h, w, h};

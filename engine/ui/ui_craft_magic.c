@@ -362,6 +362,7 @@ static void enchant_rows(void) {
         const OskInvStack *s = &inv->s[i];
         const OskMadeItem *made = osk_item_made(s->form);
         int what = -1;
+        if (!osk_item_shown(s->form)) continue;
         if (s->kind == OSK_ITEM_WEAPON || s->kind == OSK_ITEM_ARMOR) {
             const u32 e = ui_item_ench(s->form);
             OskRecEnch r;
@@ -703,6 +704,7 @@ static void staff_rows(void) {
     for (u32 i = 0; i < inv->n; i++) {
         const OskInvStack *s = &inv->s[i];
         OskItemInfo it;
+        if (!osk_item_shown(s->form)) continue;
         osk_items_get(s->form, &it);
         int what = -1;
         if (s->kind == OSK_ITEM_WEAPON && it.anim_type == 8 && !ui_item_ench(s->form)) what = STAFF_ITEM;

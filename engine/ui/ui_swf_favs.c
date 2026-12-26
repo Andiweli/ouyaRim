@@ -24,7 +24,7 @@ static void fill(void) {
         int equip = 0, magic = 0;
         for (u32 k = 0; k < inv->n && !name[0]; k++) {
             OskItemInfo it;
-            if (inv->s[k].form != f[i]) continue;
+            if (inv->s[k].form != f[i] || !osk_item_shown(f[i])) continue;
             osk_items_get(f[i], &it);
             snprintf(name, sizeof name, "%s", it.name);
             if (inv->s[k].flags & OSK_INVF_EQUIPPED) equip = it.kind == OSK_ITEM_WEAPON && it.anim_type >= 1 && it.anim_type <= 4 ? 3 : 1;

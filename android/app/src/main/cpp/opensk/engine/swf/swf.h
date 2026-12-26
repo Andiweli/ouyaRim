@@ -30,12 +30,13 @@ typedef struct SwfVal {
 typedef SwfVal (*SwfExt)(void *user, SwfPlayer *p, const char *name, int argc, const SwfVal *argv);
 
 typedef struct SwfImage {
-    u32 w, h, fmt; /* fmt 0 RGBA8, 1 A8, 2 swizzled BC3 (power-of-two sides) */
+    u32 w, h, fmt; /* fmt 0 RGBA8, 1 A8, 2 swizzled BC3, 3 swizzled BC4 coverage (power-of-two sides) */
     const u8 *px;
 } SwfImage;
 
 #define SWF_BUTTONS -3 /* OUYA: the sheet with this console's buttons (ouya_buttons.h) */
 #define SWF_PICTURE -2 /* a picture from outside the movie (MovieClipLoader.loadClip) */
+#define SWF_LETTERS -16 /* and below: SWF_LETTERS - the GPU's image of a letter (core/letters.h) */
 /* Corners top-left, top-right, bottom-right, bottom-left. img -1 = plain colour. rgba 0xAABBGGRR. */
 typedef struct SwfQuad {
     int img;

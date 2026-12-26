@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <set>
@@ -24,10 +25,12 @@
 #include "oskview/png_io.h"
 #include "strings_table.h"
 #include "swf.h"
+#include "system_font.h"
 #include "util.h"
 #include "texture.h"
 
 #include <osk/hud.h>
+#include <osk/letters.h>
 
 #include <algorithm>
 #include <cmath>
@@ -53,6 +56,7 @@ struct Interface : SwfResolver {
     std::map<std::string, std::string> translate;              // "$LEVEL" -> "LEVEL" (Translate_<LANG>.txt)
     std::string lang = "English";
     std::set<u32> letters;  // beyond ASCII, in a language other than English
+    std::set<u32> shared;   // of those: the ones all fonts share (letters.osk), when there are thousands
 
     bool read_file(const std::string &rel, std::vector<u8> &out) {
         std::string l = lower(rel);
@@ -69,7 +73,7 @@ struct Interface : SwfResolver {
         }
         std::vector<u8> tr;
         if (read_file("interface/translate_" + lower(lang) + ".txt", tr) || read_file("interface/translate_english.txt", tr)) osk::esm::read_words(tr, translate);
-        if (lower(lang) != "english") {  // the letters its texts are written with (English: the fonts' Latin ones)
+        {  // the letters its texts are written with (English: the fonts' Latin ones; or a translation sits in the English files)
             osk::esm::StringTables st;
             for (const char *p : {"Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm"}) st.load_for_plugin(dir + "/Strings", p, lang);
             auto add = [&](const std::string &t) {
@@ -80,9 +84,13 @@ struct Interface : SwfResolver {
             };
             st.each(add);
             for (auto &w : translate) add(w.second);
+            const bool thousands = std::any_of(letters.begin(), letters.end(), osk_letter_wide);
+            if (lower(lang) == "english" && !thousands) letters.clear();
+            if (thousands)  // 　、。《》「」！（），：；？ and the full-width digits, which names and counts are put together with
+                for (u32 c : {0x3000, 0x3001, 0x3002, 0x300A, 0x300B, 0x300C, 0x300D, 0xFF01, 0xFF08, 0xFF09, 0xFF0C, 0xFF1A, 0xFF1B, 0xFF1F}) letters.insert(c);
         }
         std::vector<u8> cfg;
-        if (read_file("interface/fontconfig.txt", cfg)) {
+        if (read_file(font_config(), cfg)) {
             std::istringstream in(std::string(cfg.begin(), cfg.end()));
             std::string line;
             while (std::getline(in, line)) {
@@ -104,7 +112,43 @@ struct Interface : SwfResolver {
                 }
             }
         }
+        if (std::any_of(letters.begin(), letters.end(), osk_letter_wide)) {
+            const SwfMovie *o = nullptr;
+            const SwfFont *f = font_symbol("$EverywhereMediumFont", &o);
+            std::set<u32> has;
+            if (f)
+                for (auto &g : f->glyphs) has.insert(g.code);
+            for (u32 c : letters)
+                if (osk_letter_wide(c) || !has.count(c)) shared.insert(c);
+        }
         return true;
+    }
+
+    // Fonts/sFontConfigFile of the game's settings: some languages' installs name another file there.
+    std::string font_config() {
+        for (const char *ini : {"/../Skyrim_default.ini", "/../Skyrim.ini", "/Skyrim.ini"}) {
+            std::ifstream in(data_dir + ini);
+            for (std::string line; std::getline(in, line);) {
+                std::string l = lower(line);
+                l.erase(std::remove_if(l.begin(), l.end(), [](unsigned char c) { return c <= ' '; }), l.end());
+                std::vector<u8> t;
+                if (l.rfind("sfontconfigfile=", 0) == 0 && read_file(l.substr(16), t)) return l.substr(16);
+            }
+        }
+        return "interface/fontconfig.txt";
+    }
+    // Every font file there is: loose ones first.
+    std::vector<std::string> font_files() {
+        std::vector<std::string> o;
+        std::error_code ec;
+        for (auto &e : std::filesystem::directory_iterator(data_dir, ec)) {
+            if (!e.is_directory(ec) || lower(e.path().filename().string()) != "interface") continue;
+            for (auto &f : std::filesystem::directory_iterator(e.path(), ec)) o.push_back("interface/" + lower(f.path().filename().string()));
+        }
+        for (auto &p : bsa.list("interface/")) o.push_back(p);
+        o.erase(std::remove_if(o.begin(), o.end(), [](const std::string &p) {
+            return p.rfind("interface/font", 0) != 0 || p.size() < 4 || (p.substr(p.size() - 4) != ".swf" && p.substr(p.size() - 4) != ".gfx"); }), o.end());
+        return o;
     }
 
     SwfMovie *movie(const std::string &path) {
@@ -698,6 +742,38 @@ struct BakedFont {
     std::vector<OskHudKern> kern;  // font index filled in by write_art
 };
 
+// The A8 picture of a glyph at `k` px per font unit, and where it sits from the pen; false = too large. No outline: 0 x 0.
+bool glyph_picture(const SwfGlyph &g, float k, Img &bm, s8 &x_off, s8 &y_off) {
+    float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;  // its bounds (font units, y down) from its edges
+    for (auto &e : g.edges) {
+        x0 = std::min({x0, e.x0, e.x1, e.cx});
+        x1 = std::max({x1, e.x0, e.x1, e.cx});
+        y0 = std::min({y0, e.y0, e.y1, e.cy});
+        y1 = std::max({y1, e.y0, e.y1, e.cy});
+    }
+    bm.a8 = true;
+    if (!(x1 > x0 && y1 > y0)) return true;
+    int gx0 = (int)std::floor(x0 * k) - 1, gy0 = (int)std::floor(y0 * k) - 1;
+    int gx1 = (int)std::ceil(x1 * k) + 1, gy1 = (int)std::ceil(y1 * k) + 1;
+    bm.w = gx1 - gx0;
+    bm.h = gy1 - gy0;
+    if (bm.w > 255 || bm.h > 255 || gx0 < -128 || gy0 < -128 || gx0 > 127 || gy0 > 127) {
+        bm = Img();
+        return false;
+    }
+    SwfMatrix m;
+    m.a = m.d = k;
+    m.tx = (float)-gx0;
+    m.ty = (float)-gy0;
+    std::vector<float> cov;
+    swf_raster_glyph(g, m, bm.w, bm.h, cov, 8);
+    bm.px.resize(cov.size());
+    for (size_t i = 0; i < cov.size(); i++) bm.px[i] = (u8)std::lround(std::min(1.f, cov[i]) * 255.f);
+    x_off = (s8)gx0;
+    y_off = (s8)gy0;
+    return true;
+}
+
 bool bake_font(Interface &ui, const std::string &sym, float size_px, BakedFont &bf, bool upper_only = false) {
     const SwfMovie *owner = nullptr;
     const SwfFont *f = ui.font_symbol(sym, &owner);
@@ -726,45 +802,20 @@ bool bake_font(Interface &ui, const std::string &sym, float size_px, BakedFont &
     for (auto &g : f->glyphs) order.push_back(&g);
     std::sort(order.begin(), order.end(), [](const SwfGlyph *a, const SwfGlyph *b) { return a->code < b->code; });
     for (const SwfGlyph *g : order) {
+        if (!ui.shared.empty() && g->code > 0x7E && (ui.shared.count(g->code) || !ui.letters.count(g->code))) continue;  // letters.osk has them
         if (upper_only && (osk_letter_upper(g->code) != g->code || (g->code > 0x7E && !ui.letters.count(g->code)))) continue;  // upper-cased titles
         OskHudGlyph og{};
         og.code = g->code;
         og.advance_q4 = (u16)std::lround(std::max(0.f, g->advance * k * 16.f));
-        // glyph bounds (font units, y down) from its edges
-        float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
-        for (auto &e : g->edges) {
-            x0 = std::min({x0, e.x0, e.x1, e.cx});
-            x1 = std::max({x1, e.x0, e.x1, e.cx});
-            y0 = std::min({y0, e.y0, e.y1, e.cy});
-            y1 = std::max({y1, e.y0, e.y1, e.cy});
-        }
         Img bm;
-        bm.a8 = true;
-        if (x1 > x0 && y1 > y0) {
-            int gx0 = (int)std::floor(x0 * k) - 1, gy0 = (int)std::floor(y0 * k) - 1;
-            int gx1 = (int)std::ceil(x1 * k) + 1, gy1 = (int)std::ceil(y1 * k) + 1;
-            bm.w = gx1 - gx0;
-            bm.h = gy1 - gy0;
-            if (bm.w > 255 || bm.h > 255 || gx0 < -128 || gy0 < -128 || gx0 > 127 || gy0 > 127) continue;
-            SwfMatrix m;
-            m.a = m.d = k;
-            m.tx = (float)-gx0;
-            m.ty = (float)-gy0;
-            std::vector<float> cov;
-            swf_raster_glyph(*g, m, bm.w, bm.h, cov, 8);
-            bm.px.resize(cov.size());
-            for (size_t i = 0; i < cov.size(); i++) bm.px[i] = (u8)std::lround(std::min(1.f, cov[i]) * 255.f);
-            og.w = (u8)bm.w;
-            og.h = (u8)bm.h;
-            og.x_off = (s8)gx0;
-            og.y_off = (s8)gy0;
-        }
+        if (!glyph_picture(*g, k, bm, og.x_off, og.y_off)) continue;
+        og.w = (u8)bm.w;
+        og.h = (u8)bm.h;
         bf.glyphs.push_back(og);
         bf.bitmaps.push_back(std::move(bm));
     }
     return true;
 }
-
 // Text anchors: "text_<name>" sprites with no pixels (w = h = 0): x, y = screen top-left of the edit text box,
 // aux = {box width, box height, font px, align (0 left 1 right 2 centre)}; fill_x0 = colour (as float bits).
 void anchor_from(const SwfMovie &mv, const std::string &name, const SwfMatrix &w, u16 id, std::vector<Placed> &out);
@@ -1444,6 +1495,8 @@ int cmd_bake_racemenu(Interface &ui, const char *out_path, const char *preview) 
 
 #include "swf_pak.inc"
 
+#include "letters.inc"
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -1457,6 +1510,7 @@ int main(int argc, char **argv) {
                 "               [--bg rrggbb] [--text inst=value] [--child inst=frame] [--hide inst]\n"
                 "       osk-hud timeline <data-dir> <movie> <export|id|instance.path>\n"
                 "       osk-hud bake <data-dir> <out hud.osk> [atlas-preview.png]\n"
+                "       osk-hud letters <data-dir> <out letters.osk> (Chinese, Japanese; 3 = not needed)\n"
                 "       osk-hud bake-racemenu <data-dir> <out racemenu.osk> [atlas-preview.png]\n");
         return 2;
     }
@@ -1475,6 +1529,7 @@ int main(int argc, char **argv) {
     if (cmd == "render") return cmd_render(ui, argc - 3, argv + 3);
     if (cmd == "timeline" && argc > 4) return cmd_timeline(ui, argv[3], argv[4]);
     if (cmd == "swf" && argc > 4) return cmd_swf(ui, argv[3], argv[4], argc - 5, argv + 5);
+    if (cmd == "letters") return cmd_letters(ui, argv[3]);
     if (cmd == "bake") return cmd_bake(ui, argv[3], argc > 4 ? argv[4] : nullptr);
     if (cmd == "bake-menus") return cmd_bake_menus(ui, argv[3], argc > 4 ? argv[4] : nullptr);
     if (cmd == "bake-racemenu") return cmd_bake_racemenu(ui, argv[3], argc > 4 ? argv[4] : nullptr);

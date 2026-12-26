@@ -180,7 +180,7 @@ f32 osk_inv_carry_weight(const OskInventory *inv, int weightless_heavy, int weig
 u32 osk_inv_list(const OskInventory *inv, u32 cat, u16 *out, u32 cap) {
     u32 n = 0;
     for (u32 i = 0; inv && i < inv->n && n < cap; i++)
-        if (osk_item_in_category(inv->s[i].kind, cat)) out[n++] = (u16)i;
+        if (osk_item_in_category(inv->s[i].kind, cat) && osk_item_shown(inv->s[i].form)) out[n++] = (u16)i;
     /* insertion sort: equipped first, then name, then form (stable for equal names) */
     for (u32 i = 1; i < n; i++) {
         u16 v = out[i];
@@ -1514,6 +1514,18 @@ u32 inv_unlist(OskInventory *inv) {
         if (!inv_is_lvli(form)) continue;
         osk_inv_remove(inv, form, count);
         osk_inv_add(inv, form, count, 0);
+        n++;
+    }
+    return n;
+}
+
+/* Not playable things that saves made before 1.1.2 let people take off the dead. The cuffs are a script's (MQ101). */
+u32 inv_drop_hidden(OskInventory *inv) {
+    u32 n = 0;
+    for (u32 i = inv->n; i-- > 0;) {
+        const u32 form = inv->s[i].form;
+        if (form == 0x00103941u || form == 0x0010E2D8u || osk_item_shown(form)) continue;
+        osk_inv_remove_at(inv, i, inv->s[i].count);
         n++;
     }
     return n;

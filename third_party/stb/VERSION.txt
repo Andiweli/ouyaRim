@@ -1,0 +1,1 @@
+stb_truetype v1.28 (https://github.com/nothings/stb, MIT or public domain, see the end of the file). Unmodified.

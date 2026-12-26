@@ -86,7 +86,7 @@ typedef struct OskItemInfo {
     u8 anim_type;        /* WEAP DNAM animation type (0 h2h, 1 sword, 2 dagger, 3 axe, 4 mace, 5 2h sword, 6 2h axe, 7 bow, 8 staff, 9 crossbow);
                           * SCRL: 1 = for both hands (ETYP) */
     u8 effect_count;
-    u8 playable;         /* 0 for non-playable armour addons / skins (never shown) */
+    u8 playable;         /* 0 for what the game marks as not playable (a giant's club, a draugr's helmet) and skins: never shown */
     u32 flags;           /* ALCH ENIT flags, BOOK DATA flags, AMMO flags */
     char name[OSK_NAME_LEN];
     f32 weight;
@@ -115,6 +115,7 @@ int osk_items_is_npc(u32 base_form);       /* NPC_ */
 /* Row data (cached; the first lookup of a form reads one row + its name). Returns 1 when the form is a known item;
  * unknown forms still fill a MISC placeholder and return 0. */
 int osk_items_get(u32 form, OskItemInfo *out);
+int osk_item_shown(u32 form); /* 0 = not playable: in no list, nobody can take it. Scripts may still give it to the player (cuffs) */
 const char *osk_item_kind_name(u8 kind);
 const char *osk_item_category_name(u32 cat);
 int osk_item_in_category(u8 kind, u32 cat);
@@ -444,6 +445,8 @@ u32 osk_loot_resolve_npc(u32 npc_form, u32 seed, u32 level, OskInventory *out);
 /* Saves from before issue #29 hold levelled lists as items (the player's, in containers, dropped): each becomes what it gives at
  * osk_loot_level(). Call it once the loaded game's level is known. Returns how many there were. */
 u32 osk_loot_unlist(void);
+/* Takes what is not playable (osk_item_shown) out of the player's bag and the containers a save holds. Returns the stacks. */
+u32 osk_loot_drop_hidden(void);
 int osk_items_is_list(u32 form); /* LVLI: osk_inv_add adds what it gives, never the list */
 
 /* ---- people from levelled lists (dress.c). Who somebody is, at which level, is for the game to say (osk_quest_person);
@@ -468,7 +471,7 @@ typedef struct OskDress {
 int osk_items_levelled_gear(u32 npc);
 int osk_loot_dress(const OskDressWho *who, OskDress *out);
 /* What a creature of that race looks like with one piece on: rows as OskDress.worn; the slots it takes in *covered. */
-u32 osk_items_worn_by(u32 armo, u32 race, u32 (*out)[4], u32 cap, u32 *covered);
+u32 osk_items_worn_by(u32 armo, u32 race, int female, u32 (*out)[4], u32 cap, u32 *covered);
 /* Who the body is: inventory = whose things are on it (0: as osk_loot_resolve_npc has it, at `level`), base and entry where
  * its death item is looked for, and the weapon and shield it was seen with. Returns 0 when not known. */
 typedef struct OskLootPerson { u32 base, entry, inventory, level, weapon, shield; } OskLootPerson;

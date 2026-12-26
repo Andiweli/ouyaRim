@@ -815,6 +815,18 @@ OskCombatant *osk_combatant_get(u32 ref) {
     return NULL;
 }
 
+f32 osk_combat_arm_score(f32 damage, f32 skill, f32 speed, f32 style_mult, int bow, const OskCombatGmst *g) {
+    const f32 dps = (bow ? 0.2f : 1.f) * speed * damage * osk_combat_skill_factor(skill, 1, g); /* fCombatDPSBowSpeedMult, fCombatDPSMeleeSpeedMult */
+    return dps * style_mult * (bow ? 2.f : 1.f); /* fCombatInventoryRangedScoreMult: what reaches farther than fCombatRangedDistance */
+}
+int osk_combat_arm_pick(const f32 score[2], f32 blade_reach, f32 radii, f32 dist, int bow) {
+    f32 blade_s = score[0], bow_s = score[1];
+    const f32 far = blade_reach + 256.f + radii;                        /* fCombatInventoryMeleeEquipRange */
+    if (dist > far + (bow ? 0.f : 384.f)) blade_s *= far * 0.1f / dist; /* fCombatInventoryMaxRangeEquippedBonus, .._MaxRangeScoreMult */
+    if (dist < 256.f + radii + (bow ? 0.f : 256.f)) bow_s *= 0.1f;      /* fCombatRangedMinimumRange, fCombatInventoryMinRangeUnequippedBonus, .._MinRangeScoreMult */
+    if (bow) bow_s += 0.1f; else blade_s += 0.1f;                       /* fCombatInventoryEquippedScoreBonus */
+    return bow_s > blade_s;
+}
 /* TESV.exe 0x6e2740: a blow is remembered for fFriendHitTimer (10 s), those within fFriendMinimumLastHitTime (0.5 s) of the
  * last are one with it; allowed are iFriendHitCombatAllowed (Skyrim.esm: 4), iFriendHitNonCombatAllowed (0),
  * iAllyHitCombatAllowed (1000 and more: any number), iAllyHitNonCombatAllowed (3). */

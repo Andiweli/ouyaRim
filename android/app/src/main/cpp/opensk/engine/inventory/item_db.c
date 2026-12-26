@@ -15,6 +15,8 @@
 #include "core/log.h"
 #include "game/rec_lookup.h"
 
+#include "not_playable.inc.h"
+
 enum { T_WEAP, T_ARMO, T_AMMO, T_MISC, T_KEYM, T_BOOK, T_ALCH, T_INGR, T_SLGM, T_CONT, T_LVLI, T_OTFT, T_NPC, T_STRP,
        T_ARMA, T_ASTR, T_LIGH, T_SCRL, T_ENCH, T_MGEF, T_GLOB, T_COUNT };
 static const char kTab[T_COUNT][5] = {"WEAP", "ARMO", "AMMO", "MISC", "KEYM", "BOOK", "ALCH", "INGR", "SLGM",
@@ -196,6 +198,15 @@ static void value_ench(OskItemInfo *o, u32 charge) { /* what the enchantment in 
     o->ench_value = osk_ench_value_added(o->kind == OSK_ITEM_ARMOR, (f32)charge, osk_ench_cost(o->enchantment));
     o->value = o->base_value + o->ench_value;
 }
+static int in_list(const u32 *l, u32 n, u32 form) {
+    u32 a = 0;
+    for (u32 b = n; a < b;) {
+        const u32 m = (a + b) / 2;
+        if (l[m] < form) a = m + 1;
+        else b = m;
+    }
+    return a < n && l[a] == form;
+}
 /* Reads a form's row into o. Returns 1 when found. */
 static int load_info(u32 form, OskItemInfo *o) {
     memset(o, 0, sizeof *o);
@@ -215,6 +226,7 @@ static int load_info(u32 form, OskItemInfo *o) {
     if (inv_tab_has(T_WEAP, form) && osk_rec_lookup_row(&D.t[T_WEAP], form, &u.w, sizeof u.w)) {
         fill_common(o, &u.w.item);
         o->fourcc = fcc("WEAP"), o->kind = OSK_ITEM_WEAPON;
+        o->playable = !(u.w.flags & 0x80u);
         o->damage = (f32)u.w.damage, o->reach = u.w.reach, o->speed = u.w.speed, o->anim_type = u.w.anim_type;
         o->enchantment = u.w.enchantment;
         value_ench(o, u.w.enchantment ? inv_weapon_eamt(form) : 0u);
@@ -223,6 +235,7 @@ static int load_info(u32 form, OskItemInfo *o) {
     if (inv_tab_has(T_ARMO, form) && osk_rec_lookup_row(&D.t[T_ARMO], form, &u.a, sizeof u.a)) {
         fill_common(o, &u.a.item);
         o->fourcc = fcc("ARMO"), o->kind = OSK_ITEM_ARMOR;
+        o->playable = !(u.a.flags & OSK_RARMO_NOT_PLAYABLE) && !in_list(kNotPlayable, OSK_ARRAY_COUNT(kNotPlayable), form);
         o->armor_rating = u.a.armor_rating, o->biped = u.a.biped_flags, o->armor_type = u.a.armor_type;
         o->enchantment = u.a.enchantment;
         u32 addon = 0;
@@ -259,6 +272,7 @@ static int load_info(u32 form, OskItemInfo *o) {
     if (inv_tab_has(T_AMMO, form) && osk_rec_lookup_row(&D.t[T_AMMO], form, &u.am, sizeof u.am)) {
         fill_common(o, &u.am.item);
         o->fourcc = fcc("AMMO"), o->kind = OSK_ITEM_AMMO, o->damage = u.am.damage, o->flags = u.am.flags;
+        o->playable = !(u.am.flags & 0x2u);
         return 1;
     }
     if (inv_tab_has(T_KEYM, form) && osk_rec_lookup_row(&D.t[T_KEYM], form, &u.m, sizeof u.m)) {
@@ -339,6 +353,11 @@ int osk_items_get(u32 form, OskItemInfo *out) {
     victim->used = 1;
     victim->info = *out;
     return known;
+}
+
+int osk_item_shown(u32 form) {
+    OskItemInfo it;
+    return !osk_items_get(form, &it) || it.playable;
 }
 
 u32 osk_items_keywords(u32 form, u32 *out, u32 cap) {

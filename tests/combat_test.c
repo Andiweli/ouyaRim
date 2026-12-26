@@ -770,6 +770,19 @@ static void test_friend_slips(void) {
 
 static int sees_yes(void *u) { ++*(int *)u; return 1; }
 static int sees_no(void *u) { (void)u; return 0; }
+static void test_arm_pick(void) { /* a guard: iron sword 7, hunting bow 7 with iron arrows 8 */
+    OskCombatGmst g;
+    osk_combat_gmst_defaults(&g);
+    const f32 s[2] = {osk_combat_arm_score(7.f, 20.f, 1.f, 1.f, 0, &g), osk_combat_arm_score(15.f, 20.f, 1.f, 1.f, 1, &g)};
+    CHECK(s[0] > s[1]); /* face to face the sword is the better one */
+    CHECK(!osk_combat_arm_pick(s, 141.f, 60.f, 150.f, 0) && !osk_combat_arm_pick(s, 141.f, 60.f, 150.f, 1));
+    CHECK(!osk_combat_arm_pick(s, 141.f, 60.f, 800.f, 0)); /* the sword in hand is kept a while longer ... */
+    CHECK(osk_combat_arm_pick(s, 141.f, 60.f, 800.f, 1));  /* ... the bow until he is near */
+    CHECK(!osk_combat_arm_pick(s, 141.f, 60.f, 440.f, 1));
+    CHECK(osk_combat_arm_pick(s, 141.f, 60.f, 2000.f, 0)); /* a dragon overhead */
+    const f32 brute[2] = {s[0], 0.f}; /* a style that has no use for bows */
+    CHECK(!osk_combat_arm_pick(brute, 141.f, 60.f, 2000.f, 0));
+}
 static void test_threat(void) { /* a giant: 1024, 750, 375 */
     OskCombatant c;
     int looks = 0;
@@ -813,6 +826,7 @@ int main(void) {
     test_seg();
     test_detection();
     test_registry();
+    test_arm_pick();
     bench();
     printf("combat ok\n");
     return 0;
