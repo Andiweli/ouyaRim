@@ -1,6 +1,6 @@
 # ouyaRim changelog
 
-## 1.1
+## 1.1.0
 
 - Engine updated to OpenSK-Vita 1.1.1: horses, bow aiming, killmoves, werewolf form, tutorial messages and many quest and combat fixes. Needs game data made with the [converter of OpenSK-Vita 1.1.0](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.1.0) in the folder `ouyaRim`; data of 1.0.x does not work with it (saves do: folder `saves` inside).
 - Rain and snow follow the weather records of the game (particle size, wind, density).

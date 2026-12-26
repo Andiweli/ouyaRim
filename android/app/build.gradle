@@ -8,7 +8,7 @@ android {
         minSdk 16
         targetSdk 16
         versionCode 4
-        versionName '1.1'
+        versionName '1.1.0'
         manifestPlaceholders = [label: project.hasProperty('testId') ? 'Skyrim 1.1' : '@string/app_name']
         ndk { abiFilters 'armeabi-v7a' }
         externalNativeBuild { cmake { arguments '-DANDROID_PLATFORM=android-16', '-DCMAKE_BUILD_TYPE=Release' } }
