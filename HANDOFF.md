@@ -2170,6 +2170,13 @@ threads were waiting, so no script of the game ran any more. 1.0 has this too.
 - **People fight dragons** (#160): `cb_find_foe` takes a dragon that is hostile to the player (`cb_dragon_fights`) as the foe of whoever's faction is its
   enemy, up to 8500 away. In the air: archers shoot, who has no bow waits with the weapon out (tg 3). On the ground: blades, from its surface.
   The dragon goes for those who fight it while the player has not hurt it, also when it has not noticed him. Scripted watchers (Helgen) are as before.
+- **Bare hands' reach** (`osk_pcombat_reach`): a WEAP reach is a factor of fCombatDistance, the race's unarmed reach (96) is units. The player's was
+  taken for a factor: 13500 units, and a blow that missed struck whoever stood that way (a guard 5600 away). NPCs had it right. It broke off every
+  brawl of CR04 ("resolve a dispute"), and one accepted job of the Companions blocks all their others: CR01, CR05, CR07, CR13 and CR14 with it.
+- **Fights end** with the dead and the left behind: `osk_q_combat_over` ends the fight of everybody whose foe dies, far-off people too; `cb_foe_end` for
+  whoever is left behind with a foe that is not the player. Else MQ305's last scene waited for them (6 of 10 seeds with the dragon fighters above).
+- **Ground beside walls** (`ground_move_full`): the ground probe touched the wall first and found no ground; it slides down past it now.
+- **Test player:** a job already taken from the Companions first (`sp_job_taken`); after a brawl he waits for the beaten one (`sp_beaten`).
 - **Converters** (#163): Windows Security took `osk-tex.exe` and two more of 1.1.1 away while they ran. `convert_all.py` now names what is missing or
   blocked and says how to get it back (`blocked_text`). Releases are configured with `OSK_SHIP_VERSION`: version details in the Windows programs, no
   folder names of the computer they were built on. Whether the new files pass is for Microsoft's scanner to say: a wrong detection is reported at

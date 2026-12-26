@@ -859,6 +859,14 @@ static void player_combat() {
         osk_av_init(&pc.av, 100, 100, 100);
         pc.weapon_drawn = 1, pc.weapon.weapon_damage = 10, pc.weapon_weight = 10, pc.weapon_reach = 1, pc.speed = 1;
     };
+    { /* a weapon's reach is a factor, bare hands' the race's in units: a punch does not cross the town */
+        OskPlayerCombat pc;
+        fresh(pc);
+        pc.weapon_reach = 1.3f;
+        CHECK(osk_pcombat_reach(&pc, &g) == 1.3f * g.combat_distance);
+        pc.weapon_reach = 96.f;
+        CHECK(osk_pcombat_reach(&pc, &g) == 96.f);
+    }
     auto tick = [&](OskPlayerCombat &pc, u32 down, int n, f32 dt = 1.f / 30.f) {
         static u32 was;
         for (int i = 0; i < n; i++) {

@@ -7965,7 +7965,9 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
     for (u32 k = CB.frame % 16u; k < OSK_COMBATANTS_MAX; k += 16u) { /* left behind, through a door or out of the loaded cells: no longer in a fight */
         OskCombatant *c = osk_combatant_at(k);
         OskActorState as;
-        if (!c || !(c->flags & OSK_CBT_F_IN_COMBAT) || cb_cap(c->ref_id) >= 0 || (osk_actors_get_loaded(c->ref_id, &as) && as.loaded)) continue;
+        if (!c || !(c->flags & OSK_CBT_F_IN_COMBAT || c->foe) || cb_cap(c->ref_id) >= 0 || (osk_actors_get_loaded(c->ref_id, &as) && as.loaded)) continue;
+        if (c->foe) cb_foe_end(c); /* (its fight with somebody else) */
+        if (!(c->flags & OSK_CBT_F_IN_COMBAT)) continue;
         c->flags &= ~(u32)OSK_CBT_F_IN_COMBAT;
         c->searches = 0, c->lost_t = c->far_t = 0.f;
         if (!(c->flags & OSK_CBT_F_DEAD)) quest_on_combat(c->ref_id, 0);
