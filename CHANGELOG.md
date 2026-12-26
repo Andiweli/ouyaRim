@@ -9,6 +9,7 @@
 - Sun and sun glare use the original pictures.
 - Distant mountains and the world map: rocks have their snow and structure again, and cliffs no longer go missing (only with newly converted meshes_lodblk.osk, lodsnow.osk and worldmap.osk; the change to the converter is not published yet).
 - Smoother: the snow and shapes of distant mountains cost far less, drawing programs are built at the start (about 2 seconds longer) instead of stopping the game when something new comes into view, and no more automatic screenshots during play.
+- The wheels of the carts in the opening turn as they drive.
 - Left out on the OUYA: metal reflections, radial blur and double vision.
 
 ## 1.0.1
