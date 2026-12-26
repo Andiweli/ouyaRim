@@ -2181,5 +2181,21 @@ threads were waiting, so no script of the game ran any more. 1.0 has this too.
   blocked and says how to get it back (`blocked_text`). Releases are configured with `OSK_SHIP_VERSION`: version details in the Windows programs, no
   folder names of the computer they were built on. Whether the new files pass is for Microsoft's scanner to say: a wrong detection is reported at
   microsoft.com/wdsi/filesubmission.
-- **Languages** (#159, #162): the README names all eight. Chinese (and Japanese) would need lines broken without spaces and only the letters used in the
-  glyph pictures (a font has 5000 and more, baked at every size); not in.
+- **Languages** (#159, #162): the README names all eight. Chinese came with 1.1.3.
+
+## 1.1.3 (lead/1.1.3, 2026-12-26)
+
+- **Chinese** (#162; Japanese goes the same way, untested). `osk-hud letters` (tools/oskc/letters.inc) collects every letter the converted texts use that the
+  menus' small fonts lack and draws it once, at 17 and 28 px, into `letters.osk` ("OSKJ", shared/include/osk/letters.h: swizzled BC4 pages; 3769 letters are
+  3 MB, on the GPU as UBC4_R111). hud.osk and the .oswf movies leave these letters out; HUD and movies ask `core/letters.c` for what their own font has not got.
+  A language that needs no such file gets none (exit 3), and its data is byte for byte what it was.
+- **Fonts**: `sFontConfigFile` of Skyrim_default.ini / Skyrim.ini, else fontconfig.txt, then every font of the interface files, then a font of the computer
+  that converts (tools/oskc/system_font.cpp, third_party/stb; `OSK_FONT` first). No font at all: the stage says so.
+- **Lines** end between two letters without a space (`osk_letter_break`), never before a closing or after an opening mark.
+- **Which data is converted again**: the language mark is "Chinese 3", and "English 3" when the English files hold a Chinese translation
+  (`thousands_of_letters`). English and all others keep their marks.
+- **Text tables** that are mostly UTF-8 are read as UTF-8, only a broken text in them as the code page.
+- **Scripts count letters, runs count bytes** (swf_text.c `t_letters`, `t_bytes`; StringLength): books in any language with letters beyond ASCII broke their
+  pages in the wrong place and showed "[pagebreak]".
+- **Tested** with an invented Chinese (random common characters in every text) through the menus on the Mac and in Vita3K; there is no real Chinese copy here.
+  Names are typed on the on-screen keyboard with Latin and Cyrillic letters only.

@@ -382,7 +382,7 @@ struct SwfPak {
                 u32 n = 0;
                 for (size_t k = 0; k < bf.glyphs.size(); k++) {
                     const OskHudGlyph &og = bf.glyphs[k];
-                    bool want = (og.code >= 32 && og.code <= 0xFF) || (og.code >= 0x2010 && og.code <= 0x2026) || ui.letters.count(og.code);
+                    bool want = !ui.shared.count(og.code) && ((og.code >= 32 && og.code <= 0xFF) || (og.code >= 0x2010 && og.code <= 0x2026) || ui.letters.count(og.code));
                     if (!want) continue;
                     g.u(og.code), g.f(og.advance_q4 / 16.f);
                     g.f((float)og.x_off), g.f((float)og.y_off), g.f((float)og.w), g.f((float)og.h);

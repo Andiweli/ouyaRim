@@ -123,6 +123,28 @@ if [ "$tool" = osk-soundscape ]; then echo x > "$out/soundscape.osk"; fi
         code, out, told = self.convert(neutral, ['English', 'French'], '--lang', 'French')
         self.assertEqual((code, told), (0, ['French']), out)
 
+    def test_chinese(self):
+        """Issue #162: Chinese strings, and a translation in the English files, are told apart from what was made before."""
+        text = 8 * b'\0' + '\u5929\u9645\u7701'.encode() * 500
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cmd = self.make(root, ['Skyrim - Voices.bsa'], ['Chinese'])
+            cmd[-1] = 'occmesh'
+            strings = root / 'Data' / 'Strings'
+            (strings / 'Skyrim_Chinese.STRINGS').write_bytes(text)
+            def run():
+                return subprocess.run(cmd, text=True, capture_output=True, check=True).stdout
+            self.assertIn('language     Chinese', run())
+            self.assertEqual((root / 'out/.stages/language').read_text(), 'Chinese 3\n')
+            self.assertIn('@@ SKIP occmesh', run())
+            (strings / 'Skyrim_Chinese.STRINGS').unlink()
+            (strings / 'Skyrim_English.STRINGS').write_bytes(b'x')
+            run()
+            self.assertEqual((root / 'out/.stages/language').read_text(), 'English\n')
+            (strings / 'Skyrim_English.STRINGS').write_bytes(text)
+            self.assertIn('completed stages will be rebuilt', run())
+            self.assertEqual((root / 'out/.stages/language').read_text(), 'English 3\n')
+
     def test_upgrade_remakes_the_occluders(self):
         """v0.6.0 left occmesh at format 2; its file is made from meshes and cells that changed since."""
         with tempfile.TemporaryDirectory() as tmp:

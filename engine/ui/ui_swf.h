@@ -22,6 +22,8 @@ typedef struct OskUiSwfHost {
 } OskUiSwfHost;
 
 /* root: the data folder; the movies are there, else in ux0:data/opensk/. */
+/* letters.osk of the data at `root` (Chinese, Japanese: osk/letters.h), if it is there; before anything draws text. */
+void osk_ui_letters_load(const char *root, int (*image)(const SwfImage *im));
 void osk_ui_swf_init(const char *root, const OskUiSwfHost *host);
 /* Once a frame, whatever is on screen: lets go of the movie when its screen closed. */
 void osk_ui_swf_tick(void);

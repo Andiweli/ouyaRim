@@ -14,6 +14,9 @@
 #include <string>
 #include <vector>
 
+extern "C" {
+#include "core/letters.h"
+}
 #include "oskview/png_io.h"
 #include "oskview/swf_raster.h"
 #include "swf/swf_int.h"
@@ -106,13 +109,20 @@ SwfVal parse(const char *&s) {
     return swf_num(atof(w.c_str()));
 }
 
+std::vector<osk::SwfRgba> g_letters(1);  // letters.osk next to the movie
+int letters_up(const void *px, u32 w, u32 h) {
+    g_letters.emplace_back();
+    g_letters.back().load(SwfImage{w, h, 3, (const u8 *)px});
+    return (int)g_letters.size() - 1;
+}
 const SwfImage &image(SwfPlayer *p, u32 i) {
     static std::vector<osk::SwfRgba> px;
     if (px.size() <= i) px.resize(i + 1);
     return px[i].load(swf_image(p, i));
 }
 void emit(void *user, const SwfQuad *q) {
-    osk::swf_raster(g_fb, *q, q->img >= 0 ? &image((SwfPlayer *)user, (u32)q->img) : nullptr);
+    if (q->img <= SWF_LETTERS) osk::swf_raster(g_fb, *q, &g_letters[(size_t)(SWF_LETTERS - q->img)].im);
+    else osk::swf_raster(g_fb, *q, q->img >= 0 ? &image((SwfPlayer *)user, (u32)q->img) : nullptr);
 }
 void tree(Clip *c, int depth) {
     printf("%*s%s ch %u kind %u frame %u/%u at %.1f,%.1f scale %.0f,%.0f alpha %.2f%s%s", depth * 2, "", c->name ? c->name->c : "-", c->ch, c->kind,
@@ -132,6 +142,15 @@ int main(int argc, char **argv) {
     }
     std::ifstream f(argv[1], std::ios::binary);
     std::vector<char> pak((std::istreambuf_iterator<char>(f)), {});
+    std::string lp = argv[1];
+    lp = lp.substr(0, lp.find_last_of("/\\") + 1) + "letters.osk";
+    std::ifstream lf(lp, std::ios::binary);
+    std::vector<char> letters((std::istreambuf_iterator<char>(lf)), {});
+    if (!letters.empty()) {
+        void *keep = malloc(letters.size()); // osk_letters_open keeps it
+        memcpy(keep, letters.data(), letters.size());
+        if (osk_letters_open(keep, (u32)letters.size(), letters_up)) fprintf(stderr, "osk-swfplay: %s is no good\n", lp.c_str());
+    }
     SwfPlayer *p = swf_open(pak.data(), (u32)pak.size(), ext, nullptr);
     if (!p) {
         fprintf(stderr, "osk-swfplay: cannot open %s\n", argv[1]);

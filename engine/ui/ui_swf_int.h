@@ -49,6 +49,10 @@ void ui_swf_item_sound(u32 form, int up);
 int ui_swf_image(const SwfImage *im);
 void ui_swf_image_free(int id);
 void ui_swf_quad(int img, const SwfQuad *q);
+/* The GPU's image for a quad of a movie whose own are `img`[n]; 0 = plain colour. */
+static inline int ui_swf_quad_image(const SwfQuad *q, const int *img, u32 n) {
+    return q->img <= SWF_LETTERS ? SWF_LETTERS - q->img : q->img >= 0 && (u32)q->img < n ? img[q->img] : 0;
+}
 /* a movie of the menu's own, beside the one that is playing: it runs and draws it itself */
 typedef struct SwfSide { u8 *pak; SwfPlayer *p; int img[12]; u32 nimg; } SwfSide;
 int ui_swf_side_open(SwfSide *s, const char *name, SwfExt ext);

@@ -390,6 +390,26 @@ static void test_records() {
     esm::StringTables german;
     CHECK(german.load_for_plugin(strings_dir, "Loc.esm", "German") == 1);
     CHECK(german.lookup("Loc.esm", 1) == "Loc Sword");
+    // A translation in UTF-8 that has a few broken texts: the others stay what they are.
+    {
+        std::vector<std::string> t = {"\xE4\xB8\xAD\xE6\x96\x87", "\xE5\x89\x91", "\xE7\x9B\xBE", "\xE9\xBE\x99", "\xE5\x9F\x8E", "Iron", "Caf\xE9"};
+        Bytes zh, data;
+        put(zh, (u32)t.size());
+        std::vector<u32> at;
+        for (auto &s : t) { at.push_back((u32)data.size()); Bytes z = zs(s); data.insert(data.end(), z.begin(), z.end()); }
+        put(zh, (u32)data.size());
+        for (u32 i = 0; i < t.size(); i++) { put(zh, i + 1); put(zh, at[i]); }
+        zh.insert(zh.end(), data.begin(), data.end());
+        const std::string zp = std::string(strings_dir) + "/Loc_Chinese.STRINGS";
+        sf = std::fopen(zp.c_str(), "wb");
+        CHECK(sf != nullptr);
+        if (sf) { CHECK(std::fwrite(zh.data(), 1, zh.size(), sf) == zh.size()); std::fclose(sf); }
+        esm::StringTables chinese;
+        CHECK(chinese.load_for_plugin(strings_dir, "Loc.esm", "Chinese") == 1);
+        CHECK(chinese.lookup("Loc.esm", 1) == t[0] && chinese.lookup("Loc.esm", 6) == "Iron");
+        CHECK(chinese.lookup("Loc.esm", 7) == "Caf\xC3\xA9");
+        std::remove(zp.c_str());
+    }
     std::remove(path.c_str());
     rmdir(strings_dir);
 

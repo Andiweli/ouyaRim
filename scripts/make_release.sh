@@ -106,6 +106,7 @@ cp "$ROOT/docs/INSTALL.md" "$STAGE/README.md"
 cp "$ROOT/CONTROLS.md" "$STAGE/CONTROLS.md"
 cp "$ROOT/LICENSE" "$STAGE/LICENSE"
 cp "$ROOT/third_party/meshoptimizer/LICENSE.md" "$STAGE/licenses/meshoptimizer.md"
+cp "$ROOT/third_party/stb/LICENSE.txt" "$STAGE/licenses/stb.txt"
 echo "$VERSION ($SHA)" > "$STAGE/VERSION"
 cat > "$STAGE/opensk-install" <<'SH'
 #!/bin/sh
@@ -183,6 +184,7 @@ if [ "$WINDOWS" = 1 ]; then
   cp "$ROOT/CONTROLS.md" "$WSTAGE/CONTROLS.md"
   cp "$ROOT/LICENSE" "$WSTAGE/LICENSE"
   cp "$ROOT/third_party/meshoptimizer/LICENSE.md" "$WSTAGE/licenses/meshoptimizer.md"
+  cp "$ROOT/third_party/stb/LICENSE.txt" "$WSTAGE/licenses/stb.txt"
   { echo "zlib $(sed -n 's/^#define ZLIB_VERSION "\(.*\)"/\1/p' "$WDEPS/include/zlib.h") (statically linked into the"
     echo "converters): Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler, zlib license, https://zlib.net/zlib_license.html"
     echo "MinGW-w64 runtime (statically linked): https://www.mingw-w64.org, see its COPYING files"; } \
