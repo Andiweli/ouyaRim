@@ -4,6 +4,7 @@
 
 #include "app/prop_clips.h"
 #include "app/prop_graph.h"
+#include "world/world_prop_claw.h"
 #include "world/world_prop_havok.h"
 #include "world/world_prop_break.h"
 #include "world/world_prop_pad.h"
@@ -156,6 +157,7 @@ static const void *app_prop_clip(void *user, u64 mesh, u32 base, u32 *size) {
         void *mem = n ? malloc(n) : NULL;
         if (n && !mem) return NULL; /* (asked again) */
         if (mem && (havok ? osk_prop_havok_build(project, s.passable, mem, n) : own ? prop_clip_build(&s, mem, n) : osk_prop_anim_from_door(mem, n, &door, s.door_key)) != n) free(mem), mem = NULL, n = 0;
+        if (havok) mem = osk_prop_claw(mem, &n, project);
         if (havok || (own && row)) mem = prop_havok_split(mem, &n, base); /* (own: a skin its clips bend) */
         const u32 nw = !havok && mem ? osk_prop_words_build(mem, project, NULL, 0) : 0;
         void *words = nw ? malloc(nw) : NULL;

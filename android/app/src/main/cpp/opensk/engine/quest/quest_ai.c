@@ -1647,6 +1647,26 @@ static int greet_wait_spot(OskQuestSys *qs, AiActor *a, Spot *out) {
         if (in[i].role == OSK_AIIN_ROLE_WAIT) return input_spot(qs, a, &in[i], out, &r, &rad);
     return 0;
 }
+/* The seat of a greeting from a seat (its template's other branch: he sits there until the player has come). Nothing in the
+ * package's inputs says where the player has to be for it, so somewhere else is taken for not there: Balgruuf, whom the player
+ * left before he had thanked them (MQ102 150), set out from his throne and appeared next to them in Bleak Falls Barrow. */
+static int greet_seat(OskQuestSys *qs, AiActor *a, Spot *out) {
+    const OskRecPkai *p = pkai_of(qs, a->pkg);
+    if (!p || a->leaf >= p->leaves.count) return 0;
+    const OskRecPkaiLeaf *l = leaves_of(qs, p);
+    const OskRecPkaiInput *in = inputs_of(qs, p);
+    u32 r;
+    f32 rad;
+    for (u32 i = 0; i < l[a->leaf].input_count; i++)
+        if (in[l[a->leaf].input_first + i].role == OSK_AIIN_ROLE_TRIGGER) return 0;
+    for (u32 k = a->leaf + 1u; k < p->leaves.count; k++) {
+        if (l[k].proc != OSK_AIPROC_SIT) continue;
+        for (u32 i = 0; i < l[k].input_count; i++)
+            if (input_spot(qs, a, &in[l[k].input_first + i], out, &r, &rad)) return 1;
+        return ref_spot(qs, a->ref, out); /* (a seat nobody knows: where he is) */
+    }
+    return 0;
+}
 /* He greeted the player on the way to where he waits, and the package still holds: it begins again, so he goes on there
  * and greets anew (Riften's steward: "Not here. Come with me", and in the side room she hears him out, CWMission07 25). */
 enum { GREETED = 1, GREETS_AGAIN = 2 };
@@ -2408,7 +2428,7 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
             /* the player is at the trigger but the greeter is in another space (Whiterun's gate guard stands in WhiterunWorld,
              * his wait marker and the player are outside the gate in Tamriel): over there first, through the doors */
             Spot w;
-            if (!greet_wait_spot(qs, a, &w) || !same_space(w.world, w.cell, pl.world, pl.cell)) w = pl;
+            if (!greet_seat(qs, a, &w) && (!greet_wait_spot(qs, a, &w) || !same_space(w.world, w.cell, pl.world, pl.cell))) w = pl;
             memcpy(a->goal, w.pos, 12);
             a->goal_world = w.world;
             a->goal_cell = w.cell;

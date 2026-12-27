@@ -6,6 +6,8 @@
 - No more thin bright gaps between the pieces of walls, floors and ceilings seen from some way off.
 - Nobody talks behind a loading screen any more: greetings and conversations begin when you can see who speaks, and a sentence that was cut off is said again.
 - The crosshair no longer lies over loading screens and black pictures.
+- Claw doors: the claw is put into the keyhole, turned and taken out again, as in the original. It stuck in the lock and sank into the ground with the door.
+- Jarl Balgruuf no longer turns up in Bleak Falls Barrow when you stand there for a while.
 - Your game data and your saves can stay as they are.
 
 ## 1.2.0
