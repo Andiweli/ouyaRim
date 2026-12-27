@@ -104,8 +104,9 @@ void gl_frame_block(const OskFrameView *v) {
     g_gl.block_gen++;
 }
 
-/* ---- point lights: up to 4 a draw, by what they add at its middle ---- */
-typedef struct Light { f32 p[3], r, c[3]; int cone; } Light;
+/* ---- point lights: up to 4 a draw, by what they add at its middle, ranked without their flicker (calm): by the brightness
+ * of the moment, candles and a hearth took turns for the fourth place and whole walls went bright and dark ---- */
+typedef struct Light { f32 p[3], r, c[3], calm; int cone; } Light;
 static Light s_l[OSK_VIEW_LIGHTS];
 static u32 s_nl;
 static void lights_gather(const OskFrameView *v) {
@@ -117,6 +118,8 @@ static void lights_gather(const OskFrameView *v) {
         Light *l = &s_l[s_nl++];
         for (int k = 0; k < 3; k++) l->p[k] = s[i][k] - v->cam_pos[k], l->c[k] = s[i][4 + k];
         l->r = s[i][3];
+        const f32 lv = v->light_sets ? v->light_set_level[i] : 1.f;
+        l->calm = (l->c[0] + l->c[1] + l->c[2]) / (lv > .05f && lv < 1.f ? lv : 1.f);
         l->cone = s[i][8] != 0.f;
     }
 }
@@ -130,8 +133,8 @@ static u32 lights_pick(const f32 c[3], f32 r, const Light *out[4]) {
         if (d2 >= reach * reach) continue;
         f32 d = sqrtf(d2) - r;
         d = d < 0.f ? 0.f : d / l->r;
-        const f32 k = (1.f - d * d) * (l->c[0] + l->c[1] + l->c[2]);
-        if (k < .02f) continue;
+        if ((1.f - d * d) * l->calm < .02f) continue;
+        const f32 k = (1.f - d2 / (reach * reach)) * l->calm; /* by the middle: at the edge equal lamps tie, and rounding picks */
         u32 at = n < 4 ? n++ : 4;
         while (at > 0 && w[at - 1] < k) {
             if (at < 4) w[at] = w[at - 1], out[at] = out[at - 1];
@@ -714,7 +717,8 @@ static void draw_item(const OskDrawItem *it, int far_plane) {
     case K_EFFECT: case K_PARTICLE:
         if (p->uX >= 0) {
             const f32 w = mb[OSK_M_PARAMS][3] > 0.f ? mb[OSK_M_PARAMS][3] : 1.f;
-            const f32 u[4] = {w * ((d->kind == K_PARTICLE || ribbon) && it->world && it->world[0] > 0.f && d->kind == K_PARTICLE ? it->world[0] : 1.f), 1.f / w, 0.f, 0.f};
+            const GlTex *e = gl_tex_get(d->env);
+            const f32 u[4] = {w * ((d->kind == K_PARTICLE || ribbon) && it->world && it->world[0] > 0.f && d->kind == K_PARTICLE ? it->world[0] : 1.f), 1.f / w, e ? .5f / e->w : 0.f, e ? .5f / e->h : 0.f};
             gl_frag4(p, 3, p->uX, u);
             gl_bind_tex(1, d->env, g_gl.white_h, 3);
         }
@@ -817,7 +821,8 @@ static void draw_membrane(const OskMembraneItem *mi) {
         glUniform4f(p->uEye, (M[0] * M[3] + M[4] * M[7] + M[8] * M[11]) * i2, (M[1] * M[3] + M[5] * M[7] + M[9] * M[11]) * i2,
                     (M[2] * M[3] + M[6] * M[7] + M[10] * M[11]) * i2, 0.f);
     }
-    const f32 u[4] = {pal && (k->flags & 2u) ? k->scale : 1.f, cut, 0.f, 0.f};
+    const GlTex *e = pal ? gl_tex_get(k->palette) : NULL;
+    const f32 u[4] = {pal && (k->flags & 2u) ? k->scale : 1.f, cut, e ? .5f / e->w : 0.f, e ? .5f / e->h : 0.f};
     gl_frag4(p, 3, p->uX, u);
     gl_bind_tex(0, k->texture, g_gl.black_h, 0);
     if (pal) gl_bind_tex(1, k->palette, g_gl.white_h, 3);

@@ -8,6 +8,8 @@
   - Animals run at their own speed and also flee from others than you.
   - People are in their seats, beds and shops when you arrive, and your horse stays where you left it.
   - Loading screens: up and down brings the model nearer.
+- Fires, smoke and spells are never drawn as flat orange squares any more.
+- Walls, beams and posts in rooms with several candles no longer jump between bright and dark.
 - The controls page shows "Bewegen" and "Umsehen" in German instead of "$Bewegen" and "$Umsehen".
 - Game data made for 1.1.0 or later can stay, and so can your saves. New data from the [converter of OpenSK-Vita 1.2.0](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.2.0) adds armour that was invisible when worn (Thalmor robes, Elven armour and others), Ulfric's gag, and the cliffs and snow of distant mountains.
 - Not included: the Graphics Mode of the Vita version. `quality.txt` sets how far you see, as before.
