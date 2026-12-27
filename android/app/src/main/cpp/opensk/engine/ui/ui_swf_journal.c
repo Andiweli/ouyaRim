@@ -278,7 +278,7 @@ enum {
     OPT_HUD_SIZE = OPT_VOLUME + 4, OPT_SUB_SIZE,
     OPT_SAVE_REST, OPT_SAVE_WAIT, OPT_SAVE_TRAVEL, OPT_SAVE_CHAR,
     OPT_FADE_ACTOR, OPT_FADE_ITEM, OPT_FADE_OBJECT, OPT_TALK_SIZE, OPT_FOV,
-    OPT_SHADOWS
+    OPT_SHADOWS, OPT_MODE
 };
 /* issue #4: HUD and subtitle size sliders (0..1 on the slider = 1 .. the largest size) */
 static f32 clamp01(f32 v) { return v < 0.f ? 0.f : v > 1.f ? 1.f : v; }
@@ -324,6 +324,7 @@ static double opt_get(int id) {
     case OPT_FADE_ITEM: return (double)s->fade_item;
     case OPT_FADE_OBJECT: return (double)s->fade_object;
     case OPT_SHADOWS: return !s->no_shadows;
+    case OPT_MODE: return s->mode == 1 ? 0 : s->mode == 2 ? 2 : 1; /* the row's order */
     default: return 0;
     }
 }
@@ -358,6 +359,7 @@ static void opt_set(int id, double v) {
     case OPT_FADE_ITEM: s->fade_item = f; break;
     case OPT_FADE_OBJECT: s->fade_object = f; break;
     case OPT_SHADOWS: s->no_shadows = v == 0; break;
+    case OPT_MODE: s->mode = v < 0.5 ? 1 : v < 1.5 ? 0 : 2; break;
     default: return;
     }
     if (W.out) W.out->ev.action = OSK_UI_ACT_OPTIONS_CHANGED;
@@ -390,6 +392,18 @@ static void ensure_opt(SwfVal list, const char *text, int movie_type, int id, do
     swfm_setn(e, "defaultVal", def);
     swf_push(W.p, list, e);
 }
+#ifndef OSK_ANDROID
+/* One that steps through the words of `step` (the movie's list has an entry's own "options" shown). */
+static void ensure_steps(SwfVal list, const char *text, const char *const *step, u32 n, int id, double def) {
+    if (list_has_text(list, text)) return;
+    ensure_opt(list, text, 1, id, def);
+    char key[12];
+    snprintf(key, sizeof key, "%d", (int)swf_tonum(W.p, swf_get(W.p, list, "length")) - 1);
+    SwfVal o = swf_array(W.p);
+    for (u32 i = 0; i < n; i++) swf_push(W.p, o, swfm_str(step[i]));
+    swf_set(W.p, swf_get(W.p, list, key), "options", o);
+}
+#endif
 static void options(SwfVal list) { /* the movie drops the rows that get no ID */
     static const struct { const char *text; int id; double def; } k[] = {
         {"$Invert Y", OPT_INVERT, 0}, {"$Look Sensitivity", OPT_LOOK, 0.5}, {"$Difficulty", OPT_DIFFICULTY, 2},
@@ -427,6 +441,10 @@ static void display_options(SwfVal list) {
     ensure_opt(list, "$Object Fade", 0, OPT_FADE_OBJECT, 1);
     ensure_opt(list, "Field of View", 0, OPT_FOV, 0);
     ensure_opt(list, "Shadows", 2, OPT_SHADOWS, 0);
+#ifndef OSK_ANDROID /* here quality.txt says how far one sees; frames come as fast as they can */
+    static const char *const mode[] = {"Visuals", "Performance", "Battery"};
+    ensure_steps(list, "Graphics Mode", mode, OSK_ARRAY_COUNT(mode), OPT_MODE, 1);
+#endif
     ensure_opt(list, "HUD Size", 0, OPT_HUD_SIZE, 0);
     ensure_opt(list, "Subtitle Size", 0, OPT_SUB_SIZE, 0);
     ensure_opt(list, "Dialogue Text Size", 0, OPT_TALK_SIZE,
@@ -434,11 +452,11 @@ static void display_options(SwfVal list) {
 }
 static void mappings(SwfVal list) {
     const OskUiSettings *st = osk_ui_settings();
-    /* the sticks first: they stay what they are. (The game has no words for them: ui_say_de.inc.h.) */
+    /* the sticks first: they stay what they are. (The movie looks "$Move" up; the game has no word for it: swfi_translate.) */
     static const char *const stick[2][2] = {{"Move", "PS3_LS"}, {"Look", "PS3_RS"}};
     for (int i = 0; i < 2; i++) {
         SwfVal e = swf_object(W.p);
-        swf_set(W.p, e, "text", swf_string(W.p, ui_say(stick[i][0]))), swfm_sets(e, "buttonName", stick[i][1]), swfm_setn(e, "sortIndex", i);
+        swf_set(W.p, e, "text", swf_string(W.p, stick[i][0])), swfm_sets(e, "buttonName", stick[i][1]), swfm_setn(e, "sortIndex", i);
         swf_push(W.p, list, e);
     }
     for (int i = 0; i < OSK_ACT_COUNT; i++) {

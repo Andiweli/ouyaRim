@@ -45,7 +45,8 @@ typedef struct OskGfxConfig {
                               to 72 / 64 MB if the allocation fails; 80 MiB of CDRAM was verified allocatable on
                               hardware next to a 16 MiB parameter buffer, HARDWARE_CONSTRAINTS.md). Diagnostics file
                               ux0:data/opensk/gfx_cdram_mb overrides the default. */
-    u32 main_gpu_bytes;    /* uncached main-memory GPU pool: overflow + depth + rings (0 = default 32 MB) */
+    u32 main_gpu_bytes;    /* uncached main-memory GPU pool: overflow + depth + rings (0 = default 32 MB;
+                              * more is tried once and shows in osk_gfx_spare_mb) */
     u32 frame_ring_bytes;  /* per-frame dynamic data, per frame in flight (0 = default 256 KB) */
     u32 vblank_interval;   /* display callback waits this many vblanks per flip: 1 = 60 Hz cap, 2 = 30 Hz,
                               0 = no wait (benchmarks; may tear on real HW) */
@@ -60,9 +61,11 @@ typedef struct OskGfxConfig {
     u32 pacing;               /* OSK_GFX_PACING_*: 0 = every flip waits vblank_interval vblanks */
     f32 mesh_lod_px;          /* per-mesh LOD threshold (0 = default 2.0 px) */
     f32 nm_lod_px;            /* normal-map program LOD radius (0 = off) */
+    f32 lodblk_px;            /* distant land blocks: error on the screen (0 = OSK_LODBLK_PX) */
     u32 at_solid, at_order;   /* T-ALPHA run defaults + 1 (0 = engine default: at_solid 2, bands on; N = mode N - 1) */
     f32 gov_budget_ms;        /* frame-cost governor budget (0 = default 34 ms; < 0 = off) */
     f32 gov_base_ms;          /* governor model constant (0 = default 7.2 ms) */
+    f32 gov_auto_ms;          /* closed loop on the display's timing up to this budget (0 = fixed) */
     f32 gov_max_px, gov_lod_max; /* governor radius ceiling / LOD multiplier ceiling (0 = defaults 6 px, x2) */
 } OskGfxConfig;
 
@@ -499,6 +502,8 @@ void osk_gfx_set_snow_noise(OskGpuTexture t); /* the texture that breaks its edg
 struct OskEffPal;
 void osk_gfx_set_effect_palettes(const struct OskEffPal *fits, u32 count);
 u32 osk_gfx_debug(void);
+/* What the settings' mode changes while the game runs: pacing, the governor, level-of-detail errors (cfg's fields of these). */
+void osk_gfx_set_detail(const OskGfxConfig *cfg);
 /* Display pacing at runtime (OskGfxConfig.vblank_interval). */
 void osk_gfx_set_vblank_interval(u32 vblanks);
 /* T-M3: pacing mode at runtime (OSK_GFX_PACING_*; PACING_40 ignores vblank_interval). */
@@ -553,6 +558,8 @@ void osk_gfx_audit(OskGfxAudit *out, int log_details);
  * split mesh / texture / terrain. Call after osk_gfx_init and pass the result to the asset layer so its budgets can
  * never exceed what the renderer can allocate (the old fixed 48 + 64 + 6 MB exceeded the 96 MB of pools). */
 void osk_gfx_suggest_budgets(u32 *mesh_mb, u32 *texture_mb, u32 *terrain_mb);
+/* Memory taken beyond that (main_gpu_bytes over 32 MB): not in the budgets, for who wants to see farther. */
+u32 osk_gfx_spare_mb(void);
 
 /* ---- Diagnostics / tooling (bench + loading screens) ---- */
 /* Frame counter of the frame being built (starts at 1) and last frame the GPU has finished. */

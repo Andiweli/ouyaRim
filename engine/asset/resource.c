@@ -24,6 +24,7 @@
 #include "asset/skin_view.h"
 #include "gfx/gfx_meshlod.h"
 #include "world/idle_motion.h"
+#include "asset/cart_wheels.h"
 
 #define IDX_BITS 20u
 #define IDX_MASK ((1u << IDX_BITS) - 1u)
@@ -1914,6 +1915,7 @@ static void actor_lod_attach(u32 idx, u32 lod_size) {
 static void res_io_hook_mesh(void *user, void *cached_data, u32 size) {
     ResSlot *s = (ResSlot *)user;
     u8 *pl = (u8 *)cached_data;
+    osk_cart_wheels_split(s->key, pl, size);
     if (size >= sizeof(OskMeshHeader)) {
         const OskMeshHeader *h = (const OskMeshHeader *)pl;
         if (h->magic == OSK_MESH_MAGIC && h->version == OSK_MESH_VERSION && h->submesh_count &&
@@ -2489,6 +2491,12 @@ static int ensure_budget(u32 type, u32 bytes, u32 *evictions_left, f32 priority)
         return 0;
     }
 }
+
+void osk_res_set_budget(u32 type, u32 bytes) {
+    if (type < OSK_RES_TYPE_COUNT && bytes) R.cfg.budget[type] = bytes;
+}
+
+void osk_res_set_upgrades(u32 in_flight) { R.cfg.max_upgrades_in_flight = in_flight; }
 
 static void *gpu_alloc(u32 type, u32 size, void **cookie) {
     if (type == OSK_RES_MESH) return R.gpu->mesh_alloc(R.gpu->user, size, cookie);

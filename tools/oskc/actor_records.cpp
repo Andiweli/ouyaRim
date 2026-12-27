@@ -116,14 +116,14 @@ struct Race {
     std::string skeleton[2];
     std::string edid;  // T-CHARS4: skeleton census in the report
     f32 height[2] = {1.f, 1.f};
-    u32 skin = 0, armor_race = 0;
+    u32 skin = 0, armor_race = 0, flags = 0;
     std::vector<u32> head_parts[2];
 };
 struct Armo { u32 biped = 0; std::vector<u32> addons; };
 struct Arma {
     u32 biped = 0, race = 0;
     std::vector<u32> races;
-    std::string model[2];
+    std::string model[2], first[2];
     u8 priority[2] = {0, 0}, slider[2] = {0, 0};
 };
 struct Hdpt { std::string model; u8 type = 0, flags = 0; std::vector<u32> extra; };
@@ -322,6 +322,7 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
             if (const Subrecord *s = d.find(tag("DATA")); s && s->size >= 24) {
                 x.height[0] = rdf(s->data + 16);
                 x.height[1] = rdf(s->data + 20);
+                if (s->size >= 36) x.flags = rd32(s->data + 32);
             }
             if (const Subrecord *s = d.find(tag("WNAM")); s && s->size >= 4) x.skin = db.ref(r, rd32(s->data));
             if (const Subrecord *s = d.find(tag("RNAM")); s && s->size >= 4) x.armor_race = db.ref(r, rd32(s->data));
@@ -361,8 +362,13 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
             }
             for (int sx = 0; sx < 2; sx++) { // (its textures: horses' coats, the holds' Stormcloaks, clothes in other colours)
                 a.model[sx] = norm_model(d.zstring(sx ? tag("MOD3") : tag("MOD2")));
-                const auto alts = oskv::alt_textures(lo, r, d.find(sx ? tag("MO3S") : tag("MO2S")));
-                const std::string v = oskv::worn_variant(a.model[sx], alts);
+                a.first[sx] = norm_model(d.zstring(sx ? tag("MOD5") : tag("MOD4")));
+            }
+            for (int m = 0; m < 4; m++) { // ... and the same in first person
+                static const u32 kAlt[4] = {tag("MO2S"), tag("MO3S"), tag("MO4S"), tag("MO5S")};
+                std::string &model = m < 2 ? a.model[m] : a.first[m - 2];
+                const auto alts = oskv::alt_textures(lo, r, d.find(kAlt[m]));
+                const std::string v = oskv::worn_variant(model, alts);
                 if (v.empty()) continue;
                 for (const char *w : {"_0.nif", "_1.nif"}) { // both weights
                     std::string vp = v;
@@ -372,7 +378,7 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
                     if (rows.empty()) for (const auto &x : alts) rows += id8(r.form_id) + "\t" + vp + "\t" + oskv::model_of(vp) + "\t" + x.row() + "\n";
                     if (!pair) break;
                 }
-                a.model[sx] = v;
+                model = v;
             }
             for (const auto &s : d.subs())
                 if (s.type == tag("MODL") && s.size >= 4) a.races.push_back(db.ref(r, rd32(s.data)));
@@ -425,6 +431,7 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         OskRecArma a{};
         for (int s = 0; s < 2; s++) {
             a.model[s] = str(kv.second.model[s]);
+            a.first[s] = str(kv.second.first[s]);
             a.model_key[s] = kv.second.model[s].empty() ? 0 : osk_path_key(kv.second.model[s].c_str());
             a.priority[s] = kv.second.priority[s];
             a.weight_slider[s] = kv.second.slider[s];
@@ -947,11 +954,45 @@ bool convert_actors(const esm::LoadOrder &lo, const esm::StringTables *st, const
         std::memcpy(p.bytes.data() + h.rows_offset, pool.data(), pool.size());
         out.payloads.push_back(std::move(p));
     }
+    // what people carry that goes over their clothes, for scripts to put on them (Ulfric's gag; engine/actor/actor.c body_extras)
+    for (const auto &[form, n] : db.npc)
+        for (u32 item : n.items) {
+            auto it = db.armo.find(item);
+            if (it == db.armo.end() || (it->second.biped & 0x28Fu)) continue;  // head, hair, body, hands, feet, shield
+            for (u32 ad : db.addons_for(item, n.race)) {
+                const std::string m = db.arma_model(db.arma.at(ad), (n.flags & 1) ? 1 : 0, n.weight);
+                if (!m.empty() && db.has(m)) meshes_needed.insert(m);
+            }
+        }
     // the gore a beheading shows (the neck stump and the cut under the head; engine/actor/actor.c sever_begin)
     for (const char *g : {"decapitatedneck_1.nif", "decapitatedneckfemale_1.nif", "decapitatedheadgorehumanoidmale_1.nif",
                           "decapitatedheadgorehumanoidfemale_1.nif"})
         meshes_needed.insert(std::string("meshes/actors/character/character assets/") + g);
     out.meshes_needed.assign(meshes_needed.begin(), meshes_needed.end());
+    { // the wardrobe: whatever somebody of a race the player can be may put on, men and women, thin and heavy, and what of it
+      // is seen in first person (the lists above have only what the people of the game wear)
+        std::set<std::string> wardrobe;
+        auto both = [&](const std::string &m) { // (names of weights as arma_model has them)
+            if (m.empty()) return;
+            if (m.size() > 6 && (m.compare(m.size() - 6, 6, "_0.nif") == 0 || m.compare(m.size() - 6, 6, "_1.nif") == 0))
+                for (char w : {'0', '1'}) {
+                    std::string v = m;
+                    v[v.size() - 5] = w;
+                    if (db.has(v)) wardrobe.insert(v);
+                }
+            else if (db.has(m)) wardrobe.insert(m);
+        };
+        for (const auto &rc : db.race) {
+            if (!(rc.second.flags & 1)) continue; // playable
+            for (const auto &a : db.armo)
+                for (u32 ad : db.addons_for(a.first, rc.first)) {
+                    const Arma &am = db.arma.at(ad);
+                    const bool shield = (am.biped & 0x200u) && !(am.biped & 0x4u); // (a static model)
+                    for (int s = 0; s < 2; s++) if (!shield) both(am.model[s]), both(am.first[s]);
+                }
+        }
+        out.wardrobe.assign(wardrobe.begin(), wardrobe.end());
+    }
     for (const auto &am : db.armo) {
         if (!(am.second.biped & 0x200u) || (am.second.biped & 0x4u)) continue;
         for (u32 ad : am.second.addons) {

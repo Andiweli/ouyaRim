@@ -102,7 +102,8 @@ typedef struct OskRecMgef {
     u32 perk;              /* DATA @136 PERK */
     u32 sounds[OSK_MGEF_SND_COUNT]; /* SNDD {u32 type, u32 SNDR} pairs by slot, 0 = none */
     OskRecList keywords;   /* entry = 1 u32 (KWDA) */
-} OskRecMgef;              /* 160 B */
+    u32 menu_object;       /* MDOB: what the magic menu shows of it (appended) */
+} OskRecMgef;              /* 164 B */
 
 /* SPIT types */
 enum { OSK_SPEL_SPELL = 0, OSK_SPEL_DISEASE = 1, OSK_SPEL_POWER = 2, OSK_SPEL_LESSER_POWER = 3, OSK_SPEL_ABILITY = 4,
@@ -295,7 +296,7 @@ typedef struct OskRecImad {
 #if defined(__cplusplus)
 static_assert(sizeof(OskRecImad) == 16, "OskRecImad");
 static_assert(sizeof(OskRecImadKey) == 24, "OskRecImadKey");
-static_assert(sizeof(OskRecMgef) == 160, "OskRecMgef");
+static_assert(sizeof(OskRecMgef) == 164, "OskRecMgef");
 static_assert(sizeof(OskRecSpel) == 64, "OskRecSpel");
 static_assert(sizeof(OskRecEnch) == 44, "OskRecEnch");
 static_assert(sizeof(OskRecShou) == 52, "OskRecShou");

@@ -21,7 +21,7 @@
 #include "world/world.h" /* osk_world_ready_cells: the water height of the cell a chunk is built in */
 
 #define G_MAX_TYPES 64
-#define G_MAX_CHUNKS 48
+#define G_MAX_CHUNKS 96
 #define G_CHUNK_U 1024.f           /* a chunk: a sixteenth of a cell (q: x in the low 2 bits, y above) */
 #define G_BLOCK_U 256.f            /* Skyrim's planting block: two terrain squares a side */
 #define G_BLOCKS 4u                /* blocks a side of a chunk */
@@ -89,6 +89,8 @@ static struct {
     f32 S, R, k;
     Chunk ch[G_MAX_CHUNKS];
     TCache tc[G_TCACHE];
+    u32 near_slice;   /* build_slice_us, fade_band as set up (osk_grass_set_reach) */
+    f32 near_fade;
     u8 *heap_mem;
     OskShimHeap *heap;
     u32 frame;
@@ -1083,15 +1085,23 @@ static void select_chunks(const f32 cam[3]) {
     }
 }
 
-static void chunk_builds(u32 slice_us) {
+static void chunk_builds(const f32 cam[3], u32 slice_us) {
     u32 builds = 0;
     if (BS.c) { /* T-SPIKE: continue the sliced build first */
         chunk_build_step(slice_us);
         builds = G.cfg.max_builds_per_frame; /* one build's time per frame */
     }
-    for (u32 i = 0; i < G_MAX_CHUNKS && builds < G.cfg.max_builds_per_frame; i++) {
-        Chunk *c = &G.ch[i];
-        if (!c->used || c->built) continue;
+    u8 tried[G_MAX_CHUNKS] = {0};
+    while (builds < G.cfg.max_builds_per_frame) {
+        Chunk *c = NULL; /* the nearest one missing */
+        f32 best = 0.f;
+        for (u32 i = 0; i < G_MAX_CHUNKS; i++) {
+            if (!G.ch[i].used || G.ch[i].built || tried[i]) continue;
+            const f32 d = chunk_dist(&G.ch[i], cam);
+            if (!c || d < best) c = &G.ch[i], best = d;
+        }
+        if (!c) break;
+        tried[c - G.ch] = 1;
         int r = chunk_build_begin(c);
         if (r == 2) {
             r = chunk_build_step(slice_us);
@@ -1146,7 +1156,7 @@ void osk_grass_idle(void) {
     if (!G.init || !G.h || G.loading || G.parked || !G.cfg.enabled) return;
     chunks_rebind();
     select_chunks(s_idle_cam);
-    chunk_builds(1u); /* the shortest slice: the bulk of a build runs in osk_grass_frame, beside the render thread */
+    chunk_builds(s_idle_cam, 1u); /* the shortest slice: the bulk of a build runs in osk_grass_frame, beside the render thread */
 }
 
 void osk_grass_frame(const OskFrameView *v, OskDrawList *out, u32 world_form) {
@@ -1170,7 +1180,7 @@ void osk_grass_frame(const OskFrameView *v, OskDrawList *out, u32 world_form) {
     } else {
         chunks_rebind();
         select_chunks(v->cam_pos);
-        chunk_builds(G.cfg.build_slice_us);
+        chunk_builds(v->cam_pos, G.cfg.build_slice_us);
     }
     u32 resident = 0, nvis = 0;
     struct { Chunk *c; f32 pd, t, rd; int far; } vis[G_MAX_CHUNKS];
@@ -1313,6 +1323,21 @@ OskResult osk_grass_init(const OskGrassConfig *cfg) {
     }
     G.init = 1;
     return OSK_OK;
+}
+
+void osk_grass_set_reach(f32 radius, f32 full, u32 max_tris) {
+    if (!G.init) return;
+    if (!G.near_slice) G.near_slice = G.cfg.build_slice_us, G.near_fade = G.cfg.fade_band;
+    G.cfg.radius = radius, G.cfg.max_tris_drawn = max_tris;
+    if (full > 0.f) G.cfg.density_lod_distance = full;
+    if (G.R == radius) return;
+    G.R = radius;
+    const int far = radius > 2100.f; /* more squares, planted faster, and a softer edge */
+    G.cfg.max_chunks = far ? G_MAX_CHUNKS : 48;
+    G.cfg.build_slice_us = G.near_slice * (far ? 2u : 1u);
+    G.cfg.fade_band = far ? radius / 6.f : G.near_fade;
+    for (u32 i = 0; i < G_MAX_CHUNKS; i++) /* their materials carry the distance the blades fade at */
+        if (G.ch[i].used) chunk_free(&G.ch[i]);
 }
 
 void osk_grass_shutdown(void) {

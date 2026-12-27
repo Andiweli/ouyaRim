@@ -318,6 +318,9 @@ typedef struct OskWorldStats {
 } OskWorldStats;
 
 void osk_world_default_config(OskWorldConfig *cfg);
+/* How far things are loaded and drawn, from now on: cfg's radii, switch distances, tree reach, fade ranges, min_screen_px and
+ * preload_halo (max_cells of the init has to hold the widest). */
+void osk_world_set_reach(const OskWorldConfig *cfg);
 OskResult osk_world_init(const OskWorldConfig *cfg);
 void osk_world_shutdown(void);
 

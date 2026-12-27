@@ -9,7 +9,7 @@
 
 typedef struct OskRecMgtx { /* 'MGTX', key = MGEF: the sentence the item cards show */
     OskRecStr desc;         /* "Fire damage of <mag> points for <dur> seconds" */
-} OskRecMgtx;
+} OskRecMgtx;               /* also 'ITDS', key = a weapon or piece of armour with a DESC of its own */
 
 typedef struct OskRecPerk { /* 'PERK' */
     OskRecStr name, desc;

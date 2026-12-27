@@ -29,15 +29,22 @@ static int by_name(const void *a, const void *b) { return strcasecmp(((const Row
 
 static u32 list(OskUiSpell *s, u32 cap) { return W.ctx->magic ? W.ctx->magic->list(s, cap) : 0; }
 
-static void fmt_duration(f32 sec, char *out, size_t cap) {
-    if (sec <= 0.f) {
-        snprintf(out, cap, "Active");
-        return;
+/* What an active effect says: its source's own description, else the effect's sentence with what it does and for how long. */
+static void active_text(const OskUiSpell *s, char *out, u32 cap) {
+    OskRecSpel sp;
+    UiEffect e = {s->mgef, s->mag, 0, (u32)(s->left + 0.5f)};
+    out[0] = 0;
+    if (ui_row("SPEL", s->form, &sp, sizeof sp)) {
+        u32 raw[8 * 4];
+        const u32 n = osk_rec_lookup_list(ui_tab("SPEL"), sp.effects, 4, raw, 8);
+        for (u32 i = 0; i < n; i++) if (raw[i * 4] == s->mgef) { e.dur = raw[i * 4 + 3]; break; }
+        if (sp.desc) ui_desc_text(sp.desc, &e, out, cap);
+    } else if (s->form) {
+        OskItemInfo it;
+        osk_items_get(s->form, &it);
+        for (u32 i = 0; i < it.effect_count && i < OSK_ITEM_EFFECTS; i++) if (it.effects[i].mgef == s->mgef) e.dur = it.effects[i].duration;
     }
-    const int s = (int)(sec + 0.5f);
-    if (s >= 3600) snprintf(out, cap, "%dh %dm", s / 3600, (s % 3600) / 60);
-    else if (s >= 60) snprintf(out, cap, "%dm %ds", s / 60, s % 60);
-    else snprintf(out, cap, "%ds", s);
+    if (!out[0]) ui_effects_text(&e, 1, out, cap);
 }
 
 static void fill(void) {
@@ -49,6 +56,12 @@ static void fill(void) {
         memset(r, 0, sizeof *r);
         r->s = s[i];
         OskRecSpel sp;
+        if (s[i].kind == OSK_UI_ACTIVE) { /* a row for each effect, by its own name; the card has what it comes from */
+            ui_mgef_name(s[i].mgef, r->name, sizeof r->name);
+            if (!r->name[0]) ui_spell_name(&s[i], r->name, sizeof r->name);
+            if (r->name[0]) V.n++;
+            continue;
+        }
         ui_spell_name(&s[i], r->name, sizeof r->name);
         if (s[i].kind != OSK_UI_SHOUT && ui_row("SPEL", s[i].form, &sp, sizeof sp)) {
             r->concentration = sp.cast_type == OSK_CAST_CONCENTRATION;
@@ -56,24 +69,11 @@ static void fill(void) {
             UiEffect e[8];
             const u32 ne = ui_spell_effects(s[i].form, e, 8);
             f32 top = -1;
-            char fx[512], desc[512];
-            int any_visible = 0;
             for (u32 k = 0; k < ne; k++) { /* the costliest effect is the spell's school */
                 OskRecMgef m;
                 if (!ui_row("MGEF", e[k].mgef, &m, sizeof m)) continue;
-                if (!(m.flags & OSK_MGEF_F_HIDE_IN_UI)) any_visible = 1;
                 const f32 cost = m.base_cost * powf(e[k].mag > 1 ? e[k].mag : 1, 1.1f) * (e[k].dur > 10 ? (f32)e[k].dur * 0.1f : 1);
                 if (cost > top) top = cost, r->av = m.skill, r->min_skill = m.min_skill;
-            }
-            if (s[i].kind == OSK_UI_ACTIVE) {
-                const u32 shown = ui_effects_text(e, ne, fx, sizeof fx);
-                desc[0] = 0;
-                if (sp.desc) ui_strp(sp.desc, desc, sizeof desc);
-                const int is_disease = sp.type == OSK_SPEL_DISEASE || sp.type == OSK_SPEL_ADDICTION;
-                /* Keep all visible abilities, Standing Stones, blessings, diseases, and timed effects; only hide internal hidden abilities. */
-                if (!shown && !desc[0] && !is_disease && (!r->name[0] || !any_visible)) continue;
-                for (u32 k = 0; k < ne && !r->name[0]; k++) ui_mgef_name(e[k].mgef, r->name, sizeof r->name);
-                if (!r->name[0]) snprintf(r->name, sizeof r->name, is_disease ? "Disease" : "Active Effect");
             }
         }
         V.n++;
@@ -94,12 +94,7 @@ static void fill(void) {
         swfm_setn(e, "filterFlag", flag | (fav ? F_FAV : 0));
         swfm_setb(e, "enabled", r->s.kind != OSK_UI_SHOUT || r->s.words);
         swfm_setb(e, "favorite", fav);
-        if (r->s.kind == OSK_UI_ACTIVE) {
-            char tbuf[32];
-            fmt_duration(r->s.left, tbuf, sizeof tbuf);
-            swfm_setn(e, "timeRemaining", r->s.left);
-            swfm_sets(e, "timeText", tbuf);
-        }
+        if (r->s.kind == OSK_UI_ACTIVE) swfm_setn(e, "timeRemaining", r->s.left);
         swf_push(W.p, a, e);
     }
     swf_set(W.p, swf_path(W.p, ITEMS), "entryList", a);
@@ -137,32 +132,30 @@ static SwfVal info(const Row *r) {
             snprintf(secs + strlen(secs), sizeof secs - strlen(secs), "%s%d", secs[0] ? ", " : "", (int)(sh.recovery[k] + 0.5f));
         }
         const u32 w = r->s.words ? r->s.words - 1u : 0;
-        ui_strp(sh.desc, fx, sizeof fx);
-        if (!fx[0]) ui_effects_text(e, ui_spell_effects(sh.spells[w], e, 8), fx, sizeof fx);
+        const u32 ne = ui_spell_effects(sh.spells[w], e, 8);
+        ui_desc_text(sh.desc, ne ? e : NULL, fx, sizeof fx);
+        if (!fx[0]) ui_effects_text(e, ne, fx, sizeof fx);
         swfm_setn(o, "type", 10);
         swfm_sets(o, "spellCost", secs);
+    } else if (r->s.kind == OSK_UI_ACTIVE) {
+        char from[OSK_NAME_LEN];
+        ui_spell_name(&r->s, from, sizeof from);
+        if (from[0]) swfm_sets(o, "name", from);
+        swfm_setn(o, "type", 11);
+        swfm_setn(o, "timeRemaining", r->s.left);
+        active_text(&r->s, fx, sizeof fx);
     } else {
         OskRecSpel sp;
         const int have_sp = ui_row("SPEL", r->s.form, &sp, sizeof sp);
         const u32 ne = ui_spell_effects(r->s.form, e, 8);
         fx[0] = 0;
-        ui_effects_text(e, ne, fx, sizeof fx);
-        if (!fx[0] && have_sp && sp.desc) ui_strp(sp.desc, fx, sizeof fx);
+        if (have_sp && sp.desc) ui_desc_text(sp.desc, ne ? e : NULL, fx, sizeof fx);
+        if (!fx[0]) ui_effects_text(e, ne, fx, sizeof fx);
         if (!fx[0] && ne > 0) ui_mgef_name(e[0].mgef, fx, sizeof fx);
-        swfm_setn(o, "type", r->s.kind == OSK_UI_POWER ? 13 : r->s.kind == OSK_UI_ACTIVE ? 11 : 7);
+        swfm_setn(o, "type", r->s.kind == OSK_UI_POWER ? 13 : 7);
         swfm_setn(o, "timeRemaining", r->s.left);
         swfm_setn(o, "equipState", r->s.equip);
-        if (r->s.kind == OSK_UI_ACTIVE) {
-            char tbuf[32];
-            fmt_duration(r->s.left, tbuf, sizeof tbuf);
-            swfm_sets(o, "timeText", tbuf);
-            swfm_sets(o, "castLevel", r->spel_type == OSK_SPEL_DISEASE ? "Disease"
-                                    : r->spel_type == OSK_SPEL_ADDICTION ? "Affliction" : tbuf);
-            if (r->s.left <= 0.f) {
-                if (!fx[0]) snprintf(fx, sizeof fx, "Active");
-                else if (strlen(fx) + 10 < sizeof fx) strcat(fx, " (Active)");
-            }
-        } else if (r->s.kind == OSK_UI_POWER) {
+        if (r->s.kind == OSK_UI_POWER) {
             const int lesser = r->spel_type == OSK_SPEL_LESSER_POWER;
             swfm_sets(o, "castLevel", lesser ? "Lesser Power" : "Power");
             swfm_sets(o, "spellCost", lesser ? "At Will" : "Once a day");
@@ -214,7 +207,9 @@ static u32 sign_of(const Row *r) {
     OskRecSpel sp;
     OskRecShou sh;
     if (r->s.kind == OSK_UI_SHOUT) return ui_row("SHOU", r->s.form, &sh, sizeof sh) ? sh.menu_object : 0;
-    return ui_row("SPEL", r->s.form, &sp, sizeof sp) ? sp.menu_object : 0;
+    if (ui_row("SPEL", r->s.form, &sp, sizeof sp) && (sp.menu_object || r->s.kind != OSK_UI_ACTIVE)) return sp.menu_object;
+    OskRecMgef m;
+    return r->s.kind == OSK_UI_ACTIVE && ui_row("MGEF", r->s.mgef, &m, sizeof m) ? m.menu_object : 0;
 }
 
 static void unlock_selected_shout(const Row *r) {

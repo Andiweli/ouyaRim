@@ -379,7 +379,9 @@ typedef struct ActiveEffect {
     f32 per_s;       /* FX_VITAL: signed per second; FX_MOD: signed magnitude */
     f32 left;        /* seconds left */
     f32 instant;     /* FX_VITAL: applied on next tick */
+    u32 from;        /* what he took; in a save these follow all the rest */
 } ActiveEffect;
+#define EFFECT_SAVED ((u32)offsetof(ActiveEffect, from))
 
 typedef struct ActivePoison {
     u32 form;
@@ -908,7 +910,7 @@ static void add_mod_effect(u32 mgef, u8 kind, s16 av, f32 mag, u32 dur, int detr
     e->left = duration;
 }
 
-static void apply_consumable_effect(const OskItemEffect *ef) {
+static void consumable_effect(const OskItemEffect *ef) {
     OskRecMgef gm;
     if (inv_read_mgef(ef->mgef, &gm)) {
         if (gm.archetype == OSK_MGEF_ARCH_CURE_DISEASE) { P.cured_disease++; return; }
@@ -935,6 +937,30 @@ static void apply_consumable_effect(const OskItemEffect *ef) {
     }
     int av = osk_item_effect_av(ef->mgef);
     if (av >= 0) add_vital_effect(ef->mgef, (u32)av, ef->magnitude, ef->duration, 0);
+}
+
+static void apply_consumable_effect(u32 from, const OskItemEffect *ef) {
+    consumable_effect(ef);
+    for (u32 i = 0; i < P.nfx; i++) if (P.fx[i].mgef == ef->mgef) P.fx[i].from = from;
+}
+u32 osk_inv_effect_list(OskInvEffect *out, u32 cap) {
+    player_init_once();
+    u32 n = 0;
+    for (u32 i = 0; i < P.nfx && n < cap; i++)
+        if (P.fx[i].left > 0.f && P.fx[i].mgef) out[n++] = (OskInvEffect){P.fx[i].from, P.fx[i].mgef, fabsf(P.fx[i].per_s), P.fx[i].left};
+    for (u32 i = 0; i < P.inv.n; i++) {
+        const OskInvStack *s = &P.inv.s[i];
+        if (!(s->flags & OSK_INVF_EQUIPPED) || s->kind != OSK_ITEM_ARMOR) continue;
+        const OskMadeItem *made = osk_item_made(s->form);
+        OskItemEffect fx[OSK_ITEM_EFFECTS];
+        u32 k = 0;
+        OskItemInfo it;
+        info_of(s->form, &it);
+        if (made && made->n > 0) for (; k < made->n && k < OSK_ITEM_EFFECTS; k++) memset(&fx[k], 0, sizeof fx[k]), fx[k].mgef = made->fx[k].mgef, fx[k].magnitude = made->fx[k].magnitude;
+        else if (!it.enchantment || !inv_read_ench(it.enchantment, NULL, fx, OSK_ITEM_EFFECTS, &k)) k = 0;
+        for (u32 j = 0; j < k && n < cap; j++) out[n++] = (OskInvEffect){s->form, fx[j].mgef, fx[j].magnitude, 0.f};
+    }
+    return n;
 }
 
 /* The player's weapon of this form: in that hand (-1 = the right one first), else the first carried. -1 = none. */
@@ -1010,7 +1036,7 @@ OskResult osk_inv_use(u32 form) {
         if (reveal > OSK_ITEM_EFFECTS) reveal = OSK_ITEM_EFFECTS;
         n = reveal;
     }
-    for (u32 i = 0; i < n; i++) apply_consumable_effect(&it.effects[i]);
+    for (u32 i = 0; i < n; i++) apply_consumable_effect(form, &it.effects[i]);
     if (it.kind == OSK_ITEM_INGREDIENT && n > 0) osk_ingr_learn(form, (1u << n) - 1u);
     if (it.kind == OSK_ITEM_INGREDIENT && s_learnt_fn) { /* TESV.exe 0x406070: a twentieth of what all its effects cost */
         static OskRecGmstCache c;
@@ -1534,17 +1560,18 @@ u32 inv_drop_hidden(OskInventory *inv) {
 u32 osk_inv_save(void *dst, u32 cap) {
     player_init_once();
     const u32 n = P.inv.n, nfx = P.nfx, nx = inv_xd_save(P.inv.s, n, NULL);
-    const u32 need = 28u + n * (u32)sizeof(OskInvStack) + nfx * (u32)sizeof(ActiveEffect) + nx * INV_XD_SAVED;
+    const u32 need = 28u + n * (u32)sizeof(OskInvStack) + nfx * (EFFECT_SAVED + 4u) + nx * INV_XD_SAVED;
     if (cap < need) return 0;
     const u32 star = ((u32)(u8)P.star_soul[0]) | (((u32)(u8)P.star_soul[1]) << 8);
-    const u32 head[7] = {INVT_MAGIC, INVT_VER_V4, n, nfx, nx, 0, star};
+    const u32 head[7] = {INVT_MAGIC, INVT_VER_V4, n, nfx, nx, nfx, star};
     u8 *p = (u8 *)dst;
     INV_PUT(p, head);
     inv_stacks_put(p, P.inv.s, n);
     p += n * sizeof(OskInvStack);
-    memcpy(p, P.fx, nfx * sizeof(ActiveEffect));
-    p += nfx * sizeof(ActiveEffect);
+    for (u32 i = 0; i < nfx; i++, p += EFFECT_SAVED) memcpy(p, &P.fx[i], EFFECT_SAVED);
     inv_xd_save(P.inv.s, n, p);
+    p += nx * INV_XD_SAVED;
+    for (u32 i = 0; i < nfx; i++, p += 4) memcpy(p, &P.fx[i].from, 4);
     return need;
 }
 
@@ -1562,7 +1589,7 @@ static void take_old_extra(u32 form, const WeapCharge *ch, const ActivePoison *p
 OskResult osk_inv_load(const void *src, u32 size) {
     player_init_once();
     const u8 *p = (const u8 *)src;
-    u32 head[7] = {0}; /* magic, version, stacks, effects; v2: charges; v3: charges, poisons, stars; v4: extras, 0, stars */
+    u32 head[7] = {0}; /* magic, version, stacks, effects; v2: charges; v3: charges, poisons, stars; v4: extras, effects whose source follows, stars */
     if (size < 16) return OSK_ERR_FORMAT;
     memcpy(head, p, 16);
     const u32 ver = head[1], n = head[2], nfx = head[3];
@@ -1571,10 +1598,11 @@ OskResult osk_inv_load(const void *src, u32 size) {
     memcpy(head, p, hs);
     const u32 nch = ver == INVT_VER_V4 ? 0u : head[4], np = ver == INVT_VER_V3 ? head[5] : ver == INVT_VER_V2 ? 1u : 0u;
     const u32 nx = ver == INVT_VER_V4 ? head[4] : 0u;
-    const u32 fxs = ver == INVT_VER_V1 ? (u32)sizeof(ActiveEffectV1) : (u32)sizeof(ActiveEffect);
+    const u32 fxs = ver == INVT_VER_V1 ? (u32)sizeof(ActiveEffectV1) : EFFECT_SAVED;
+    const u32 from = ver == INVT_VER_V4 && head[5] == nfx ? nfx * 4u : 0u; /* (saves before had 0 there) */
     const u32 ps = ver == INVT_VER_V2 ? (u32)sizeof(ActivePoison) : (u32)sizeof(WeaponPoisonSlot);
     if (nfx > (ver == INVT_VER_V1 ? MAX_EFFECTS_V1 : MAX_EFFECTS) || nch > MAX_WEAP_CHARGES || np > MAX_WEAP_POISONS || nx > n ||
-        size < hs + n * sizeof(OskInvStack) + nfx * fxs + np * ps + nch * sizeof(WeapCharge) + nx * INV_XD_SAVED)
+        size < hs + n * sizeof(OskInvStack) + nfx * fxs + np * ps + nch * sizeof(WeapCharge) + nx * INV_XD_SAVED + from)
         return OSK_ERR_FORMAT;
     p += hs;
     osk_inv_clear(&P.inv);
@@ -1601,13 +1629,16 @@ OskResult osk_inv_load(const void *src, u32 size) {
             e->left = v1.left > 3600.f ? 0.f : v1.left;
             e->instant = v1.instant;
         } else {
-            memcpy(e, p, sizeof *e);
+            memset(e, 0, sizeof *e);
+            memcpy(e, p, EFFECT_SAVED);
         }
         if (!(e->left >= 0.f && e->left <= 86400.f)) e->left = 0.f;
         if (!isfinite(e->per_s) || fabsf(e->per_s) > 1e6f) e->per_s = e->left = 0.f;
         if (!isfinite(e->instant) || fabsf(e->instant) > 1e6f) e->instant = 0.f;
     }
     P.nfx = nfx;
+    if (from)
+        for (u32 i = 0; i < nfx; i++) memcpy(&P.fx[i].from, p + nx * INV_XD_SAVED + i * 4u, 4);
     memset(P.loose, 0, sizeof P.loose);
     for (u32 i = 0; i < 2; i++) {
         const u32 soul = head[6] >> (8 * i) & 0xFFu;

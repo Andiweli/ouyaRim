@@ -1627,6 +1627,7 @@ static void water_draws(const OskFrameView *v, const OskFrustum *fr, OskDrawList
 }
 
 /* ---------------------------------------------------------------- public hooks */
+void wl_set_reach(const OskWorldConfig *c) { L.cfg.tree_lod_cells = c->tree_lod_cells, L.cfg.tree_far_cells = c->tree_far_cells; }
 OskResult wl_init(const OskWorldConfig *cfg) {
     memset(&L, 0, sizeof L);
     L.sb_build = TL_MAX_SUPER;

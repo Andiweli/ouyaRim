@@ -1237,7 +1237,7 @@ static u32 worn_list(OskQuestSys *qs, u32 actor, u32 *out, u32 cap) {
 }
 int osk_q_worn_keyword(OskQuestSys *qs, u32 actor, u32 kw, int armor_only) {
     /* one greeting asks this of one actor for many lines: what it wears is worked out once an update */
-    static struct { const OskQuestSys *qs; u32 actor, n, used, item[32]; f32 at; } m;
+    static struct { const OskQuestSys *qs; u32 actor, n, used, item[32]; double at; } m;
     if (!actor || !kw) return 0;
     if (m.qs != qs || m.actor != actor || m.at != qs->fx_clock || m.used != qs->kv_used || !m.n) {
         m.qs = qs, m.actor = actor, m.at = qs->fx_clock, m.used = qs->kv_used;

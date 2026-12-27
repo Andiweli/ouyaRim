@@ -120,16 +120,19 @@ typedef struct OskUiSettings {
     s32 autosave_minutes;        /* "Save on Pause": minutes since the last save (default 15); off = autosave_character 0 */
     f32 fov;                     /* degrees at 4:3, OSK_FOV_MIN..MAX; 0 = the game's own (fDefaultWorldFOV) */
     s32 no_shadows;              /* the sun's shadows switched off (0 = on, as before the setting) */
+    s32 mode;                    /* 0 = Performance (60 fps), 1 = Visuals (30 fps, seen much farther), 2 = Battery (Performance at 30 fps): osk_quality_mode */
 } OskUiSettings;
 
 enum { OSK_UI_SPELL = 0, OSK_UI_POWER, OSK_UI_SHOUT, OSK_UI_ACTIVE };
 typedef struct OskUiSpell {
-    u32 form;          /* SPEL or SHOU; an active effect: the SPEL it comes from */
+    u32 form;          /* SPEL or SHOU; an active effect: what it comes from (a spell, a potion, something worn) */
     u8 kind;           /* OSK_UI_SPELL.. */
     u8 equip;          /* 0 no, 1 equipped (shout, power), 2 left hand, 3 right hand, 4 both */
     u8 words;          /* a shout's words the player can use */
     f32 cost;          /* at the player's skill */
     f32 left;          /* active effect: seconds left, 0 = lasting */
+    u32 mgef;          /* active effect: which of its source's (each has a row of its own) */
+    f32 mag;
 } OskUiSpell;
 typedef struct OskUiMagic { /* the app's magic (app_magic.c) */
     u32 (*list)(OskUiSpell *out, u32 cap);

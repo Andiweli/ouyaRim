@@ -43,6 +43,7 @@
 #include "app/app_saves.h"
 #include "app/route.h"
 #include "app/quality.h"
+#include "app/quality_gfx.h"
 #include "app/vita/gpu_matrix.h"
 #include "app/vita/usblink.h"
 #include "audio/audio.h"
@@ -669,6 +670,9 @@ static void ui_context(OskUiContext *c, const OskAppFrame *F) {
     c->perks = osk_app_player_perks();
 }
 
+static OskQuality Q; /* what this console draws */
+static int s_q_own;  /* quality.txt or drawdist.txt chose it: the settings do not */
+
 static void apply_settings(void) {
     const OskUiSettings *st = osk_ui_settings();
     OskAppOptions o = {.timescale = st->timescale, .invert_y = st->invert_y, .music_volume = st->music_volume, .effects_volume = st->effects_volume,
@@ -681,6 +685,14 @@ static void apply_settings(void) {
                        .fade_actor = st->fade_actor, .fade_item = st->fade_item, .fade_object = st->fade_object, .fov = st->fov};
     osk_app_apply_options(&o);
     osk_gfx_set_shadows(!st->no_shadows);
+    if (!s_q_own && Q.id != (u32)osk_quality_mode(st->mode)) {
+        osk_quality_preset(&Q, osk_quality_mode(st->mode));
+        OskGfxConfig gc = {0};
+        osk_quality_gfx(&Q, &gc);
+        osk_gfx_set_detail(&gc);
+        osk_app_set_quality(&Q);
+        osk_quality_log(&Q, "settings");
+    }
 }
 
 static int save_now(int reason) { return osk_app_saves_now((OskAutosaveReason)reason); }
@@ -978,6 +990,11 @@ static int load_test_save(const char *name) {
 static int script_other(const char *cmd, const char *arg, const OskAppFrame *F, f32 waited, f32 limit) {
     (void)F;
     if (!strcmp(cmd, "load")) return load_test_save(arg), 1;
+    if (!strcmp(cmd, "mode")) { /* 0 Performance, 1 Visuals, 2 Battery: as from the settings menu */
+        ((OskUiSettings *)(uintptr_t)osk_ui_settings())->mode = atoi(arg);
+        apply_settings();
+        return 1;
+    }
     if (!strcmp(cmd, "mem")) { /* what is held now, for long runs: engine memory, the C heap, the GPU pools */
         OskGfxAudit ga;
         osk_gfx_audit(&ga, 0);
@@ -1583,7 +1600,6 @@ int main(void) {
 
     /* T-M3 quality profile: ux0:data/opensk/quality.txt ("m1" | "m2" | "m3" [key=value ...]); absent = m3:
      * 60 fps is the shipped setting (m1, 30 fps, only when asked for) */
-    static OskQuality Q;
     {
         char qt[256] = {0};
         FILE *qf = fopen("ux0:data/opensk/quality.txt", "r");
@@ -1604,6 +1620,7 @@ int main(void) {
                 osk_quality_parse_drawdist(dt, &dd);
             }
             osk_quality_apply_drawdist(&Q, dd);
+            s_q_own = qf || df;
         }
         osk_quality_log(&Q, qf ? "quality.txt" : "default");
     }
@@ -1634,18 +1651,8 @@ int main(void) {
                  workers && pin ? (prev >= 0 ? ", pinned to core 0" : ", pin FAILED") : "", (unsigned)(prev < 0 ? 0 : prev));
     }
     OskGfxConfig gc = {0};
-    gc.vblank_interval = Q.vblank_interval; /* m1: 2 = 30 Hz target; pacing beats peak FPS (directive 3.7) */
-    gc.pacing = Q.pacing == OSK_QUALITY_PACING_40 ? OSK_GFX_PACING_40 : OSK_GFX_PACING_VBLANK;
-    gc.render_w = Q.render_w;
-    gc.render_h = Q.render_h;
-    gc.mesh_lod_px = Q.mesh_lod_px;
-    gc.nm_lod_px = Q.nm_lod_px;
-    gc.at_solid = Q.at_solid + 1u; /* OskGfxConfig: mode + 1 (0 = engine default) */
-    gc.at_order = Q.at_order + 1u;
-    gc.gov_budget_ms = Q.gov_budget_ms > 0.f ? Q.gov_budget_ms : -1.f;
-    gc.gov_base_ms = Q.gov_base_ms;
-    gc.gov_max_px = Q.gov_max_px;
-    gc.gov_lod_max = Q.gov_lod_max;
+    osk_quality_gfx(&Q, &gc);
+    gc.main_gpu_bytes = 96u << 20; /* some 130 MB of main memory are free (the Visuals mode uses the 64 more) */
     gc.clear_rgba = 0xFFCCB39Eu; /* sky-ish until the sky pass lands */
     gc.log_fn = gfx_log;
     if (osk_gfx_init(&gc) != OSK_OK) {
@@ -1683,6 +1690,7 @@ int main(void) {
     }
     /* E5: residency budgets from the renderer's real GPU pools (the fixed 48 + 64 + 6 MB defaults exceeded them) */
     osk_gfx_suggest_budgets(&ac.budget_mesh_mb, &ac.budget_texture_mb, &ac.budget_terrain_mb);
+    ac.budget_spare_mb = osk_gfx_spare_mb();
     { /* T-E6: LOD switch distances (cells) for hardware A/B, e.g. "5 8 32"; T-L1: optional 4th = LOD radius (cells) */
         FILE *lf = fopen("ux0:data/opensk/lod_switch_cells.txt", "r");
         if (lf) {

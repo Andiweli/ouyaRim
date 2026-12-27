@@ -283,7 +283,7 @@ void build(const esm::LoadOrder &lo, const esm::StringTables *st, oska::BsaSet &
     const u32 k_items[] = {tag("WEAP"), tag("ARMO"), tag("AMMO"), tag("ALCH"), tag("INGR"), tag("BOOK"),
                            tag("MISC"), tag("KEYM"), tag("SLGM"), tag("SCRL"), tag("LIGH")};
 
-    Table mgtx(tag("MGTX")), perk(tag("PERK")), tree(tag("PTRE")), cobj(tag("COBJ")), lscr(tag("LSCR")), mesg(tag("MESG")), unam(tag("UNAM")), furn(tag("UFRN")), vend(tag("VEND")), lock(tag("ULCK")), own(tag("UOWN")), harvest(tag("UHRV")), ubok(tag("UBOK")), usnd(tag("USND")), given(tag("UALI"));
+    Table mgtx(tag("MGTX")), itds(tag("ITDS")), perk(tag("PERK")), tree(tag("PTRE")), cobj(tag("COBJ")), lscr(tag("LSCR")), mesg(tag("MESG")), unam(tag("UNAM")), furn(tag("UFRN")), vend(tag("VEND")), lock(tag("ULCK")), own(tag("UOWN")), harvest(tag("UHRV")), ubok(tag("UBOK")), usnd(tag("USND")), given(tag("UALI"));
     RecordData d;
     std::map<u32, int> benches; // the keywords recipes are made at
     for (const Record &r : lo.records())
@@ -298,6 +298,8 @@ void build(const esm::LoadOrder &lo, const esm::StringTables *st, oska::BsaSet &
             if (item) add_model(r.form_id, d.zstring(t == tag("ARMO") ? tag("MOD2") : tag("MODL")), t == tag("WEAP") ? stat_model(r, d.find(tag("WNAM"))) : "");
             if (const Subrecord *s = d.find(tag("MDOB")); s && s->size >= 4) /* the STAT a spell is shown by */
                 add_model(form(r, rd32(s->data)), stat_model(r, s));
+            if (t == tag("WEAP") || t == tag("ARMO"))
+                if (const OskRecStr s = text(r, d.find(tag("DESC")))) itds.add(r.form_id, OskRecMgtx{s});
             if (item) {
                 const Subrecord *up = d.find(tag("YNAM")), *down = d.find(tag("ZNAM"));
                 OskRecUsnd x{up && up->size >= 4 ? form(r, rd32(up->data)) : 0, down && down->size >= 4 ? form(r, rd32(down->data)) : 0};
@@ -479,7 +481,7 @@ void build(const esm::LoadOrder &lo, const esm::StringTables *st, oska::BsaSet &
         }
     }
 
-    for (Table *t : {&mgtx, &perk, &tree, &cobj, &lscr, &mesg, &unam, &furn, &vend, &lock, &own, &harvest, &ubok, &usnd, &given, &invm}) {
+    for (Table *t : {&mgtx, &itds, &perk, &tree, &cobj, &lscr, &mesg, &unam, &furn, &vend, &lock, &own, &harvest, &ubok, &usnd, &given, &invm}) {
         out.tables.push_back({t->type, t->rows.size(), t->bytes()});
     }
     OskRecTableHeader h{};

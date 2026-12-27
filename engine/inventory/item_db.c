@@ -236,7 +236,7 @@ static int load_info(u32 form, OskItemInfo *o) {
         fill_common(o, &u.a.item);
         o->fourcc = fcc("ARMO"), o->kind = OSK_ITEM_ARMOR;
         o->playable = !(u.a.flags & OSK_RARMO_NOT_PLAYABLE) && !in_list(kNotPlayable, OSK_ARRAY_COUNT(kNotPlayable), form);
-        o->armor_rating = u.a.armor_rating, o->biped = u.a.biped_flags, o->armor_type = u.a.armor_type;
+        o->armor_rating = osk_armo_rating(&u.a), o->biped = u.a.biped_flags, o->armor_type = u.a.armor_type;
         o->enchantment = u.a.enchantment;
         u32 addon = 0;
         if (u.a.addons.count && osk_rec_lookup_list(&D.t[T_ARMO], u.a.addons, 1, &addon, 1)) o->addon = addon;
@@ -414,51 +414,62 @@ int osk_items_npc_name(u32 npc, char *name, u32 cap) {
     return name[0] != 0;
 }
 
-/* ARMA model path: weight-slider meshes exist as _0/_1; the player uses _1 (as G1's iron set). The armour's addon made
- * for the race (beasts have gauntlets and helmets of their own), else its first. */
-int osk_items_armor_path(u32 armo, u32 race, int female, int first_person, char *full, u32 cap) {
-    OskItemInfo it;
-    full[0] = 0;
-    if (!osk_items_get(armo, &it) || it.kind != OSK_ITEM_ARMOR || !it.addon || !inv_tab_has(T_ARMA, it.addon)) return 0;
-    OskRecArma a;
-    OskRecArmo row;
-    u32 ad[24];
-    const u32 base = osk_item_base(armo);
-    u32 n = race && inv_tab_has(T_ARMO, base) && osk_rec_lookup_row(&D.t[T_ARMO], base, &row, sizeof row) ? row.addons.count : 0;
-    if (n > 24) n = 24;
-    if (n && !osk_rec_lookup_list(&D.t[T_ARMO], row.addons, 1, ad, n)) n = 0;
-    u32 pick = it.addon;
-    for (u32 i = 0; i < n; i++) {
-        if (!inv_tab_has(T_ARMA, ad[i]) || !osk_rec_lookup_row(&D.t[T_ARMA], ad[i], &a, sizeof a)) continue;
-        u32 rc[64], nr = a.races.count > 64 ? 64 : a.races.count;
-        int ok = a.race == race;
-        if (!ok && nr && osk_rec_lookup_list(&D.t[T_ARMA], a.races, 1, rc, nr))
-            for (u32 k = 0; k < nr && !ok; k++) ok = rc[k] == race;
-        if (ok) { pick = ad[i]; break; }
-    }
-    if (!osk_rec_lookup_row(&D.t[T_ARMA], pick, &a, sizeof a)) return 0;
-    const int sx = female && a.model[1] ? 1 : 0;
-    if (!a.model[sx]) return 0;
+/* What one of that race and sex has on with this piece: a model for every addon made for the race, as Skyrim has it (a hooded
+ * robe is a robe and a hood; beasts have gauntlets and helmets of their own). race 0 = the first addon, whoever it is for. Women
+ * wear the men's where there is none for them. With both weights the heavy one, when it is there. Returns how many; `biped` (may be
+ * NULL): the slots all of them take. */
+static int arma_for(const OskRecArma *a, u32 race) {
+    if (a->race == race) return 1;
+    u32 r[64];
+    const u32 n = osk_rec_lookup_list(&D.t[T_ARMA], a->races, 1, r, OSK_ARRAY_COUNT(r));
+    for (u32 i = 0; i < n; i++) if (r[i] == race) return 1;
+    return 0;
+}
+static int arma_path(const OskRecArma *a, int female, int first_person, char *full, u32 cap) {
     char path[200];
-    str_of(T_ASTR, a.model[sx], path, sizeof path);
+    const int sx = female && a->model[1] ? 1 : 0;
+    full[0] = 0;
+    if (!a->model[sx]) return 0;
+    const OskRecStr named = a->first[female && a->first[1] ? 1 : 0];
+    str_of(T_ASTR, first_person && named ? named : a->model[sx], path, sizeof path);
     if (!path[0]) return 0;
     for (char *p = path; *p; p++) {
         if (*p == '\\') *p = '/';
         else if (*p >= 'A' && *p <= 'Z') *p = (char)(*p + 32);
     }
-    size_t len = strlen(path);
-    if ((a.weight_slider[sx] & 2u) && len > 6 && path[len - 6] == '_' && (path[len - 5] == '0' || path[len - 5] == '1'))
-        path[len - 5] = '1';
     const char *rel = strncmp(path, "meshes/", 7) == 0 ? path + 7 : path;
-    if (first_person) {
-        /* 1st-person variant: same folder, "1stperson" prefix on the file name (Skyrim convention) */
+    if (first_person && !named) { /* (records from before format 23) the same folder, "1stperson" before the file's name */
         const char *slash = strrchr(rel, '/');
-        size_t dir = slash ? (size_t)(slash - rel + 1) : 0;
+        const size_t dir = slash ? (size_t)(slash - rel + 1) : 0;
         snprintf(full, cap, "meshes/%.*s1stperson%s", (int)dir, rel, rel + dir);
-    } else {
-        snprintf(full, cap, "meshes/%s", rel);
+    } else snprintf(full, cap, "meshes/%s", rel);
+    const size_t len = strlen(full);
+    if (len > 6 && full[len - 6] == '_' && (full[len - 5] == '0' || full[len - 5] == '1') && !strcmp(full + len - 4, ".nif")) {
+        const char was = full[len - 5];
+        full[len - 5] = '1';
+        if (!osk_assets_find(inv_path_key(full), NULL)) {
+            full[len - 5] = '0';
+            if (!osk_assets_find(inv_path_key(full), NULL)) full[len - 5] = a->weight_slider[sx] & 2u ? '1' : was;
+        }
     }
     return 1;
+}
+u32 osk_items_armor_paths(u32 armo, u32 race, int female, int first_person, char (*full)[OSK_ITEM_PATH], u32 cap, u32 *biped) {
+    OskItemInfo it;
+    OskRecArma a;
+    OskRecArmo row;
+    u32 ad[24], out = 0;
+    if (biped) *biped = 0;
+    if (!cap || !osk_items_get(armo, &it) || it.kind != OSK_ITEM_ARMOR || !it.addon) return 0;
+    const u32 base = osk_item_base(armo);
+    u32 n = race && inv_tab_has(T_ARMO, base) && osk_rec_lookup_row(&D.t[T_ARMO], base, &row, sizeof row) ? osk_rec_lookup_list(&D.t[T_ARMO], row.addons, 1, ad, OSK_ARRAY_COUNT(ad)) : 0;
+    if (!race) ad[0] = it.addon, n = 1;
+    for (u32 i = 0; i < n; i++) {
+        if (!inv_tab_has(T_ARMA, ad[i]) || !osk_rec_lookup_row(&D.t[T_ARMA], ad[i], &a, sizeof a) || (race && !arma_for(&a, race))) continue;
+        if (biped) *biped |= a.biped_flags;
+        if (out < cap && arma_path(&a, female, first_person, full[out], OSK_ITEM_PATH)) out++;
+    }
+    return out;
 }
 /* (the rule of tools/oskc/actor_records.cpp arma_model: _0 below weight 50 where there is one) */
 u64 inv_arma_key(const OskRecArma *a, int female, f32 weight) {
@@ -475,8 +486,8 @@ u64 inv_arma_key(const OskRecArma *a, int female, f32 weight) {
     return a->model_key[sx];
 }
 u64 osk_items_armor_model(u32 armo, int first_person) {
-    char full[220];
-    return osk_items_armor_path(armo, 0, 0, first_person, full, sizeof full) ? inv_path_key(full) : 0;
+    char full[1][OSK_ITEM_PATH];
+    return osk_items_armor_paths(armo, 0, 0, first_person, full, 1, NULL) ? inv_path_key(full[0]) : 0;
 }
 
 const char *osk_item_kind_name(u8 k) {

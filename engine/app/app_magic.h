@@ -277,6 +277,7 @@ int app_magic_hurts(u32 spell, u32 mgef); /* this effect of it is felt as pain *
 u32 app_magic_cast_imod(u32 spell); /* the IMAD of its costliest effect, 0 none */
 int app_magic_explosion(u32 expl, OskRecExpl *out); /* the EXPL record, 0 = it is none */
 void app_magic_interrupt(void);               /* the player's cast breaks off */
+void app_magic_time_passes(f32 seconds); /* waiting, sleeping, a journey */
 void app_magic_set_voice_recovery(f32 seconds); /* until the next shout */
 
 /* The player's missiles in flight (not cones, not runes): number 0 asks for the newest, else for that one. Returns its number, 0 = gone. */

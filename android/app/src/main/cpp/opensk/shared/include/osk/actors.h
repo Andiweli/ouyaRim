@@ -145,7 +145,8 @@ typedef struct OskRecArma {
     u8 weight_slider[2];/* DNAM @2, @3 (0x2 = enabled: _0/_1 variants) */
     u32 pad0;
     OskRecList races;   /* entry = 1 u32 (additional races, MODL) */
-} OskRecArma;           /* 48 B */
+    OskRecStr first[2]; /* what the player sees of it in first person, male (MOD4) / female (MOD5) [records v23] */
+} OskRecArma;           /* 56 B */
 
 typedef struct OskRecHdpt {
     u64 model_key;
@@ -160,7 +161,7 @@ typedef struct OskRecHdpt {
 static_assert(sizeof(OskRecActorRef) == 56, "OskRecActorRef");
 static_assert(sizeof(OskRecActorLevel) == 8, "OskRecActorLevel");
 static_assert(sizeof(OskRecNpcLook) == OSK_REC_NPC_LOOK_SIZE, "OskRecNpcLook");
-static_assert(sizeof(OskRecArma) == 48, "OskRecArma");
+static_assert(sizeof(OskRecArma) == 56, "OskRecArma");
 static_assert(sizeof(OskRecHdpt) == 24, "OskRecHdpt");
 #else
 OSK_STATIC_ASSERT(sizeof(OskRecActorRef) == 56, "OskRecActorRef");

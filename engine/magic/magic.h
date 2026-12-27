@@ -49,6 +49,7 @@ extern "C" {
 #define OSK_MAGIC_MAX_PROJ 16
 #define OSK_MAGIC_MAX_TARGETS 64
 #define OSK_MAGIC_WAVE_HITS 16
+#define OSK_MAGIC_WAITS 24          /* powers used up, each with its own time (TESV.exe 0x6e9550, 0x6e9670) */
 
 enum { OSK_MAGIC_HAND_LEFT = 0, OSK_MAGIC_HAND_RIGHT = 1, OSK_MAGIC_HANDS = 2 };
 /* visual families (magic_fx palettes) */
@@ -254,6 +255,7 @@ typedef struct OskMagicShout {
     f32 recovery[3];
     OskMagicSpell spells[3];
     u32 word_count;          /* levels with a spell */
+    u32 power;               /* a power in the voice slot: it recovers by itself, the voice does not wait for it nor it for the voice */
 } OskMagicShout;
 
 /* ---- formulas ---- */
@@ -583,7 +585,9 @@ typedef struct OskMagic {
     OskMagicCaster hand[OSK_MAGIC_HANDS];
     const OskMagicShout *shout;
     u32 words_known;         /* 0..3 (T-QUEST5: 0 = no word unlocked yet) */
-    f32 shout_cooldown;      /* seconds left */
+    f32 shout_cooldown;      /* seconds left, of what is in the voice slot (wait_of) */
+    u32 wait_of;             /* 0 the voice (all shouts share it), else the power's form */
+    struct { u32 of; f32 left; } waits[OSK_MAGIC_WAITS]; /* the others that are not ready yet */
     f32 shout_hold;          /* seconds the shout input has been held */
     u8 shout_level_last, ready, dual_cast, both_hands; /* both_hands: that cast is of a spell for both hands (master spells) */
     f32 dual_origin[3], dual_dir[3]; /* converged palm midpoint & aim while dual_cast is active */
@@ -668,6 +672,11 @@ int osk_magic_equip(OskMagic *m, int hand, const OskMagicSpell *spell);
 void osk_magic_set_shout(OskMagic *m, const OskMagicShout *shout, u32 words_known);
 void osk_magic_set_targets(OskMagic *m, const OskCombatCapsule *caps, const u32 *ids, u32 n);
 void osk_magic_update(OskMagic *m, const OskMagicFrameIn *in);
+/* Seconds that go by without being played (waiting, sleeping, a journey): what recovers has recovered, what lasts is over. */
+void osk_magic_time_passes(OskMagic *m, f32 seconds);
+/* Seconds until a power (or with 0 the voice) is ready again, and setting them. */
+f32 osk_magic_wait_left(const OskMagic *m, u32 of);
+void osk_magic_wait_set(OskMagic *m, u32 of, f32 seconds);
 /* The player's capsule this frame, so that what NPCs cast can strike the player (id 0). NULL: none. */
 void osk_magic_set_player_capsule(OskMagic *m, const OskCombatCapsule *c);
 /* What a spell costs an NPC of `skill` in its school (osk_magic_npc_skill_cost; Skyrim's caster cost, not the player's). */

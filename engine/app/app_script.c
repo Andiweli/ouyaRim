@@ -284,6 +284,7 @@ int app_script_frame(const OskAppFrame *F, f32 dt) {
             if (SC.walks) return 0;
         } else if (!strcmp(cmd, "limit")) SC.limit = (f32)atof(a);
         else if (!strcmp(cmd, "set")) { sscanf(a, "%x %u", &q, &st); osk_quest_set_stage(qs, q, st); }
+        else if (!strcmp(cmd, "hours")) for (int i = 0, n = atoi(a); i < n; i++) osk_app_hour_passes(strstr(a, "asleep") != NULL, i == 0, i + 1 == n); /* he waits, or sleeps */
         else if (!strcmp(cmd, "tp")) { sscanf(a, "%f %f %f %f", &v[0], &v[1], &v[2], &v[3]); osk_app_teleport(v, v[3]); }
         else if (!strcmp(cmd, "go")) { /* over the loading screen; done once he is there */
             const int in = !strncmp(a, "in ", 3);

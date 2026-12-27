@@ -80,6 +80,21 @@ int main(void) {
     CHECK(feq(q10.lod_obj_radius_cells, 180.f) && feq(q10.tree_far_cells, 200.f) && feq(q10.ptc_radius, 38000.f));
     CHECK(feq(q10.actor_far_cull_px, 9.f) && feq(q10.actor_spawn_radius, 22500.f) && feq(q10.grass_radius, 2160.f));
     CHECK(q10.render_w == 960 && q10.render_h == 544 && q10.vblank_interval == 1); /* never lowers res or 60fps */
+
+    /* the settings' modes: Battery is Performance at half the frames, Visuals the same with everything seen farther */
+    OskQuality pf, vi, ba;
+    osk_quality_preset(&pf, osk_quality_mode(0)), osk_quality_preset(&vi, osk_quality_mode(1)), osk_quality_preset(&ba, osk_quality_mode(2));
+    CHECK(pf.id == OSK_QUALITY_M3 && osk_quality_mode(7) == OSK_QUALITY_M3);
+    CHECK(vi.vblank_interval == 2 && ba.vblank_interval == 2 && vi.render_w == 960 && ba.render_h == 544);
+    CHECK(feq(ba.frame_dt, 1.f / 30.f) && feq(ba.frame_budget_ms, 33.3f));
+    ba.id = pf.id, memcpy(ba.name, pf.name, sizeof ba.name), ba.vblank_interval = pf.vblank_interval, ba.frame_dt = pf.frame_dt, ba.frame_budget_ms = pf.frame_budget_ms;
+    CHECK(!memcmp(&ba, &pf, sizeof pf));
+    for (int k = 0; k < 3; k++) CHECK(vi.lod_switch_cells[k] > 1.5f * pf.lod_switch_cells[k]);
+    CHECK(vi.detail_radius > pf.detail_radius && vi.lod_radius_cells > pf.lod_radius_cells && vi.lod_obj_radius_cells > pf.lod_obj_radius_cells);
+    CHECK(vi.tree_lod_cells > pf.tree_lod_cells && vi.tree_far_cells > pf.tree_far_cells && vi.grass_radius > pf.grass_radius);
+    CHECK(vi.fade_range_mult > pf.fade_range_mult && vi.actor_spawn_radius > pf.actor_spawn_radius && vi.actor_far_cull_px < pf.actor_far_cull_px);
+    CHECK(vi.grass_radius <= 4096.f); /* 96 squares of 1024 (osk_grass_set_reach) */
+    CHECK(osk_quality_parse(&q, "visuals lodblk=12") == 1 && q.id == OSK_QUALITY_VISUALS && feq(q.lodblk_px, 12.f));
     printf("test_app_quality: ok\n");
     return 0;
 }

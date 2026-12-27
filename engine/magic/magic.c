@@ -248,7 +248,35 @@ int osk_magic_equip(OskMagic *m, int hand, const OskMagicSpell *s) {
     return 1;
 }
 
+f32 osk_magic_wait_left(const OskMagic *m, u32 of) {
+    if (of == m->wait_of) return m->shout_cooldown > 0.f ? m->shout_cooldown : 0.f;
+    for (u32 i = 0; i < OSK_MAGIC_WAITS; i++)
+        if (m->waits[i].left > 0.f && m->waits[i].of == of) return m->waits[i].left;
+    return 0.f;
+}
+void osk_magic_wait_set(OskMagic *m, u32 of, f32 seconds) {
+    if (!(seconds > 0.f)) seconds = 0.f;
+    if (of == m->wait_of) { m->shout_cooldown = seconds; return; }
+    u32 k = 0;
+    for (u32 i = 0; i < OSK_MAGIC_WAITS; i++) { /* its own, else a free one, else the one nearest its end */
+        if (m->waits[i].left > 0.f && m->waits[i].of == of) { k = i; break; }
+        if (m->waits[i].left < m->waits[k].left) k = i;
+    }
+    m->waits[k].of = of, m->waits[k].left = seconds;
+}
+static void waits_pass(OskMagic *m, f32 dt) {
+    m->shout_cooldown = m->shout_cooldown > dt ? m->shout_cooldown - dt : 0.f;
+    for (u32 i = 0; i < OSK_MAGIC_WAITS; i++) m->waits[i].left = m->waits[i].left > dt ? m->waits[i].left - dt : 0.f;
+}
 void osk_magic_set_shout(OskMagic *m, const OskMagicShout *shout, u32 words_known) {
+    const u32 of = shout && shout->power ? shout->form_id : 0u;
+    if (of != m->wait_of) {
+        const u32 was = m->wait_of;
+        const f32 here = m->shout_cooldown, next = osk_magic_wait_left(m, of);
+        osk_magic_wait_set(m, of, 0.f);
+        m->wait_of = of, m->shout_cooldown = next;
+        osk_magic_wait_set(m, was, here);
+    }
     m->shout = shout;
     m->words_known = words_known > 3 ? 3 : words_known; /* T-QUEST5: 0 = no word unlocked (the shout does not fire) */
     m->shout_hold = 0.f;
@@ -2283,7 +2311,7 @@ static void fire_shout(OskMagic *m, u32 level, const OskMagicFrameIn *in) {
     f32 o[3] = {in->caster_pos[0], in->caster_pos[1], in->caster_pos[2] + (in->caster_height > 0.f ? in->caster_height : 120.f) - 10.f};
     f32 dir[3] = {sinf(in->caster_heading), cosf(in->caster_heading), 0.f};
     if (in->aim_dir[0] * in->aim_dir[0] + in->aim_dir[1] * in->aim_dir[1] > 1e-4f) memcpy(dir, in->aim_dir, sizeof dir);
-    f32 cd_mult = in->shout_cooldown_mult > 0.f ? in->shout_cooldown_mult : 1.f;
+    f32 cd_mult = in->shout_cooldown_mult > 0.f && !m->shout->power ? in->shout_cooldown_mult : 1.f; /* (the voice's) */
     m->shout_cooldown = m->shout->recovery[level - 1] * cd_mult;
     m->shout_level_last = (u8)level;
     m->shouts++;
@@ -2309,8 +2337,7 @@ static void fire_shout(OskMagic *m, u32 level, const OskMagicFrameIn *in) {
 }
 
 static void update_shout(OskMagic *m, const OskMagicFrameIn *in) {
-    if (m->shout_cooldown > 0.f) m->shout_cooldown -= in->dt;
-    if (m->shout_cooldown < 0.f) m->shout_cooldown = 0.f;
+    waits_pass(m, in->dt);
     if (!m->shout || !m->shout->word_count) return;
     u32 maxl = m->words_known < m->shout->word_count ? m->words_known : m->shout->word_count;
     if (!maxl) { m->shout_hold = 0.f; return; } /* T-QUEST5: no word of it unlocked yet */
@@ -2743,6 +2770,7 @@ static void recount_active(OskMagic *m) {
     m->active_n = n;
 }
 
+#define LONG_STEP 30.f /* that much at once is time nobody lived through (osk_magic_time_passes): a cloak reaches nobody in it */
 static void update_active(OskMagic *m, const OskMagicFrameIn *in, f32 wdt) {
     u32 n = 0;
     m->st.active = 0;
@@ -2789,7 +2817,7 @@ static void update_active(OskMagic *m, const OskMagicFrameIn *in, f32 wdt) {
                 if (m->cap_ids[ci] == a->target) at = m->caps[ci].feet;
             /* Every half second its own spell (MGEF associated item) reaches everybody around: 0x65a950, 0x65a6b0. Whoever
              * runs the module casts it (CLOAK_TICK), after this loop: it may start effects. */
-            if (at && dt > 0.f && (a->second_w -= dt) <= 0.f) {
+            if (at && dt > 0.f && step < LONG_STEP && (a->second_w -= dt) <= 0.f) {
                 a->second_w = CLOAK_EVERY;
                 const f32 r2 = a->area * a->area;
                 for (u32 ci = 0, nt = tgt_n(m); ci < nt; ci++) {
@@ -2922,6 +2950,21 @@ static void update_shaders(OskMagic *m, f32 dt) {
         if (h->remaining > 0.f) n++;
     }
     m->shader_n = n;
+}
+
+void osk_magic_time_passes(OskMagic *m, f32 seconds) {
+    if (!(seconds > 0.f)) return;
+    if (seconds > MAX_STEP_S) seconds = MAX_STEP_S;
+    waits_pass(m, seconds);
+    OskMagicFrameIn in;
+    memset(&in, 0, sizeof in);
+    in.dt = seconds;
+    in.caster_heading = m->caster_heading;
+    memcpy(in.caster_pos, m->caster_pos, sizeof in.caster_pos);
+    update_active(m, &in, seconds);
+    for (u32 i = 0; i < OSK_MAGIC_MAX_HAZARDS; i++)
+        if (m->hazard[i].live && m->hazard[i].remaining > 0.f) m->hazard[i].remaining = m->hazard[i].remaining > seconds ? m->hazard[i].remaining - seconds : 1e-5f; /* (the next update ends it) */
+    if (m->shader_n) update_shaders(m, seconds);
 }
 
 void osk_magic_update(OskMagic *m, const OskMagicFrameIn *in) {
@@ -3204,6 +3247,7 @@ int osk_magic_save_parse(const void *data, u32 size, OskMagicSave *out) {
 
 void osk_magic_save_apply(OskMagic *m, const OskMagicSave *s, const OskMagicSpell *light_spell) {
     m->shout_cooldown = 0.f;
+    memset(m->waits, 0, sizeof m->waits); /* (the caller sets the powers' it saved) */
     m->shout_level_last = 0;
     m->shout_hold = 0.f;
     if (m->shout && s->shout == m->shout->form_id && s->shout_level_last >= 1 && s->shout_level_last <= 3) {

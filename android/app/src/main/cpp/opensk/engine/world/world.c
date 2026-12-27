@@ -132,6 +132,8 @@ typedef struct LodActive {
     f32 *world;    /* T-L1: .btr (kind 0) vertices are local to the block's SW corner (osk/world.h): translation.
                     * A LodMtx slot: its address stays the same while the block is active (gfx keys LOD state by it) */
     OskLodCut cut; /* T-LODHOLE: hidden cells of a partly covered object block (valid when cut_on) */
+    u16 cut_land;  /* terrain: its cells that are cut out (the others of cut.rows, at the edge of the real land, stay under it) */
+    u8 cut_all;    /* every cell of it is covered: drawn for the edge only */
     u8 cut_on;     /* set by lod_emit for this frame's selection */
 } LodActive;
 /* A freed slot is not reused for two frames: the render thread may still be drawing the list that points to it. */
@@ -1278,6 +1280,31 @@ u8 w_cell_lod_fade(s32 x, s32 y) {
     return 0;
 }
 
+/* Whether a cell's own land is drawn (also where there is none to draw). */
+static int cell_land_drawn(s32 x, s32 y) {
+    const u32 e = grid_entry(x, y);
+    if (e == NONE) return 0;
+    if (!(W.cells_idx[e].flags & OSK_CELLF_HAS_TERRAIN)) return 1;
+    if (!W.entry_slot[e]) return 0;
+    const CellSlot *s = &W.cells[W.entry_slot[e] - 1];
+    return s->terrain && osk_res_terrain_gpu(s->terrain);
+}
+
+/* The distant land's edges do not meet the real land's: its shape is simpler, and the sky showed through slits between
+ * them. So a covered cell with a neighbour that is not covered keeps its distant land too, a little deeper (the
+ * renderer's depth bias). Returns the cells of an L4 block without any such neighbour. */
+static u32 land_inner(u32 mask, s32 bx, s32 by) {
+    u32 in = 0;
+    for (u32 k = 0; k < 16; k++) {
+        if (!(mask >> k & 1u)) continue;
+        int all = 1;
+        for (s32 dy = -1; dy <= 1 && all; dy++)
+            for (s32 dx = -1; dx <= 1 && all; dx++) all = cell_land_drawn(bx + (s32)(k & 3u) + dx, by + (s32)(k >> 2) + dy);
+        if (all) in |= 1u << k;
+    }
+    return in;
+}
+
 /* Returns 0 = block visible, 1 = hidden (fully replaced), 2 = partly covered (objects, lod_cell_hide 1: *mask = the
  * covered cells, bit (y - by) * 4 + (x - bx), level 4 only). Uses W.lod_cov_box + precomputed W.lod_terr_count[lod_e]
  * so blocks outside the loaded-cell rect resolve in O(1) instead of scanning up to 32x32 grid entries per block. */
@@ -1326,6 +1353,7 @@ static u32 lod_block_cover(u32 lod_e, u32 level, s32 bx, s32 by, u32 kind, u32 *
             }
         }
     if (kind == 0) {
+        if (level == 4) *mask = m;
         if (inside_grid && ncov == (u32)W.lod_terr_count[lod_e]) return 1u; /* terrain: fully replaced */
         /* Partially covered L4 terrain LOD block: cut out cells already drawn by full-detail terrain
          * (via lod_cell_mask or lodmsn_cut_v/f) -> eliminates terrain-to-LOD overlap & Z-fighting seams! */
@@ -1455,6 +1483,12 @@ static void lod_emit_kind(u32 level, s32 bx, s32 by, f32 dist_cells, u32 kind_ma
         if (e == NONE) continue;
         u32 mask;
         u32 cov = lod_block_cover(e, level, bx, by, kind, &mask);
+        u32 land = mask;
+        const u8 all = cov == 1;
+        if (kind == 0 && level == 4 && mask && W.cfg.lod_cell_hide == 1) {
+            land = land_inner(mask, bx, by);
+            if (cov == 1 && land != mask) cov = 2;
+        }
         if (cov == 1) {
             W.stats.lod_hidden++;
             continue;
@@ -1471,6 +1505,8 @@ static void lod_emit_kind(u32 level, s32 bx, s32 by, f32 dist_cells, u32 kind_ma
             la->cut.origin[1] = (f32)by * OSK_CELL_SIZE;
             la->cut.inv_cell = 1.0f / OSK_CELL_SIZE;
             la->cut.cells = 4.0f;
+            la->cut_land = (u16)land;
+            la->cut_all = all;
             for (u32 r = 0; r < 4; r++) la->cut.rows[r] = (f32)((mask >> (r * 4u)) & 0xFu);
         }
     }
@@ -2575,9 +2611,11 @@ static int emit_mesh_ready(OskDrawList *out, OskResMesh m, OskGpuMesh g, const O
     const OskMeshBillboard *bb = NULL;
     for (u32 i = 0; i < n; i++) {
         if (subs[i].scabbard) continue; /* (TESV.exe 0x4739e0: a loose weapon has none) */
-        /* Beyond 22 cells (~1.3 km), distant L32 .btr water planes are fog-dissolved / sub-pixel: skip the extra
-         * translucent water draw while keeping oceans/lakes within 22 cells (Sea of Ghosts, Lake Honrich) intact. */
-        if (lod >= 32u && subs[i].pass == OSK_PASS_WATER && dist > 22.0f * OSK_CELL_SIZE) continue;
+        /* The distant land has no ground under its water: without it one looks through a hole at the sky. Only what
+         * the fog hides completely is left out (a block's corner is 23 cells from its middle), and nothing on the map. */
+        if (lod >= 32u && subs[i].pass == OSK_PASS_WATER && v && !v->world_map &&
+            v->fog_max >= 1.0f && dist > v->fog_far + 23.0f * OSK_CELL_SIZE)
+            continue;
         const f32 *wi = world;
         if (subs[i].billboard && v) { /* issue #4: flame cards, glows and haze planes turn to the camera */
             if (!bb) bb = osk_res_mesh_billboards(m, &nbb);
@@ -4102,15 +4140,31 @@ u32 osk_world_build_draws(const OskFrameView *v, OskDrawList *out) {
             OskLodCut *cut = NULL;
             /* v1.9: new paks keep the normal pass and expand the covered mask into index runs at submit. */
             const int ranges = W.cfg.lod_cell_hide == 1 && osk_res_mesh_has_lod_cells(la->mesh);
+            if (la->cut_all && !ranges) { /* old data: the renderer cannot leave its cells out by themselves */
+                out->count = before;
+                continue;
+            }
             u32 mask = 0;
             if (ranges) for (u32 r = 0; r < 4; r++) mask |= (u32)la->cut.rows[r] << (4u * r);
             /* T-LODHOLE: a partly covered object block: the renderer discards its fragments over the covered cells. The
              * opaque draws move to the alpha-test pass, with the other discard draws, after the opaque + terrain passes
              * (a punch-through draw among them would flush the tiles' deferred opaque fragments early). */
-            for (u32 j = before; j < out->count; j++) {
+            for (u32 j = before, end = out->count; j < end; j++) {
                 OskDrawItem *it = &out->items[j];
-                if (ranges) {
+#ifdef OSK_ANDROID /* the cells at the edge on their own: a depth bias is not enough to keep the simpler land under the real one */
+                const u32 rim = mask & ~(u32)la->cut_land;
+                if (ranges && le->kind == 0 && it->pass != OSK_PASS_WATER) {
                     it->lod_cell_mask = (u16)mask;
+                    if (rim && la->cut_all) it->lod_cell_mask = (u16)~rim, it->snow = OSK_DRAW_LODRIM;
+                    else if (rim && out->count < out->capacity) {
+                        OskDrawItem *r = &out->items[out->count++];
+                        *r = *it, r->lod_cell_mask = (u16)~rim, r->snow = OSK_DRAW_LODRIM;
+                    }
+                    continue;
+                }
+#endif
+                if (ranges) {
+                    it->lod_cell_mask = le->kind == 0 && it->pass != OSK_PASS_WATER ? la->cut_land : (u16)mask;
                     continue; /* normal pass + program; renderer expands after selecting the mesh LOD level */
                 }
                 st->lod_cut_draws++;
@@ -4658,6 +4712,18 @@ void osk_world_default_config(OskWorldConfig *c) {
     c->occlusion_lod_px = 2.0f;
     c->occlusion_width = 128;
     c->occlusion_height = 72;
+}
+
+void osk_world_set_reach(const OskWorldConfig *c) {
+    W.cfg.detail_radius = c->detail_radius, W.cfg.terrain_radius = c->terrain_radius;
+    if (W.cfg.terrain_radius < W.cfg.detail_radius) W.cfg.terrain_radius = W.cfg.detail_radius;
+    W.cfg.preload_halo = c->preload_halo;
+    memcpy(W.cfg.lod_switch_cells, c->lod_switch_cells, sizeof W.cfg.lod_switch_cells);
+    W.cfg.lod_radius_cells = c->lod_radius_cells, W.cfg.lod_obj_radius_cells = c->lod_obj_radius_cells;
+    W.cfg.tree_lod_cells = c->tree_lod_cells, W.cfg.tree_far_cells = c->tree_far_cells;
+    W.cfg.fade_range_mult = c->fade_range_mult, W.cfg.fade_range_mult_items = c->fade_range_mult_items;
+    W.cfg.min_screen_px = c->min_screen_px;
+    wl_set_reach(c);
 }
 
 OskResult osk_world_init(const OskWorldConfig *cfg) {

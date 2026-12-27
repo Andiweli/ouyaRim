@@ -48,6 +48,7 @@ extern "C" {
 void app_person_records(u32, u32, u32 *, u32 *, s32 *) {} /* everybody is their own record */
 int app_person_combat_style(u32, u32, struct OskCombatStyle *) { return 0; } /* no combat styles: the defaults */
 void osk_app_message(const char *) {}
+f32 osk_app_timescale(void) { return 20.f; }
 u32 app_phys_wave(const f32 *, const f32 *, f32, f32, f32, f32) { return 0; }
 int app_phys_struck(const f32 *, const f32 *, f32, f32, int) { return 0; }
 void app_phys_explode_body(u32, const f32 *, f32, f32) {}

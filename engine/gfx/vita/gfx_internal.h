@@ -33,6 +33,7 @@
 #define GFX_MAX_PROGRAMS 2560  /* ~2050 are made at the start (twins and debug variants included), the rest as they are
                                 * first drawn. The sort key holds 11 bits: programs 2048 apart only share a bucket */
 #define GFX_POOL_NODES 16384
+#define GFX_MAIN_POOL_BYTES (32u << 20) /* what is above it: osk_gfx_spare_mb */
 #define GFX_DEFER_CAP 8192
 #define GFX_CPU_ARENA_BYTES (4u << 20) /* cached CPU memory for per-submesh draw records */
 
@@ -388,6 +389,7 @@ void gfx_luma_note(const OskFrameView *view); /* the world view this frame draws
 /* gfx_rt.c: end_frame's publish request (on the render thread: deferred to the game thread's osk_gfx_rt_sync) */
 void gfx_rt_frame_done(void);
 int gfx_flip_late_take(void);
+void gfx_governor_again(void);
 extern u32 g_gfx_programs_created, g_gfx_program_us; /* T-P3: cumulative patcher creations (gfx_program.c) */
 extern u32 g_gfx_skipped_submeshes; /* total submeshes disabled at mesh creation (heuristic skip list) */
 int gfx_programs_init(void);

@@ -70,7 +70,7 @@ static f32 shown_damage(const OskItemInfo *it) {
     return d * osk_perk_weapon_damage_mult(ui_has_perk_cb, NULL, av);
 }
 static f32 shown_armor(const OskItemInfo *it) {
-    if (it->armor_type > 1) return it->armor_rating;
+    if (it->armor_type > 1) return 0.f;
     const int av = it->armor_type ? OSK_AV_HEAVY_ARMOR : OSK_AV_LIGHT_ARMOR;
     const f32 ar = it->armor_rating * (1.f + 0.004f * skill(av));
     return W.ctx && W.ctx->perks ? osk_cperk_armor_rating(W.ctx->perks, osk_item_base(it->form), ar) : ar * osk_perk_armor_mult(ui_has_perk_cb, NULL, av);
@@ -79,6 +79,12 @@ static double tenth(f32 v) { return floor((double)v * 10.0 + 0.5) / 10.0; }
 
 static void effects_text(const OskItemInfo *it, char *out, u32 cap) {
     UiEffect e[OSK_ITEM_EFFECTS];
+    OskRecMgtx own; /* what the item itself says comes before what its enchantment does */
+    const OskMadeItem *made = osk_item_made(it->form);
+    if (!(made && made->ench) && ui_row("ITDS", osk_item_base(it->form), &own, sizeof own)) {
+        ui_desc_text_u(own.desc, out, cap);
+        if (out[0]) return;
+    }
     if (!it->effect_count && (it->kind == OSK_ITEM_WEAPON || it->kind == OSK_ITEM_ARMOR)) {
         ui_effects_text(e, ui_ench_effects(ui_item_ench(it->form), e, OSK_ARRAY_COUNT(e)), out, cap);
         return;
@@ -166,9 +172,11 @@ static f32 s_ui_bless_barter_bonus;
 static f32 s_ui_bless_pp_penalty;
 static f32 s_ui_bless_carry_bonus;
 static int s_ui_bless_weightless_armor;
+static f32 s_ui_armor_bonus; /* DamageResist that nothing worn gives: spells, stones */
 static void (*s_ui_trade_cb)(s32 gold_value, int is_buy);
 static void (*s_ui_pickpocket_cb)(u32 target_ref, int success, u32 item_form, s32 count, s32 item_value);
 
+void osk_ui_set_armor_bonus(f32 rating) { s_ui_armor_bonus = rating; }
 void osk_ui_set_blessing_mods(f32 barter_bonus_pct, f32 pp_penalty_pct, f32 carry_weight_bonus, int weightless_armor) {
     s_ui_bless_barter_bonus = barter_bonus_pct;
     s_ui_bless_pp_penalty = pp_penalty_pct > 0.f ? pp_penalty_pct : 0.f;
@@ -209,7 +217,7 @@ void ui_swf_player_info(void) {
     const int extra_pockets = ui_has_perk_cb(NULL, OSK_PERK_EXTRA_POCKETS) ? 100 : 0;
     swfm_setn(o, "maxEncumbrance", 300 + 5 * (W.ctx->skills ? (int)W.ctx->skills->attribute_ups[2] : 0) + extra_pockets +
               (int)floorf(eb.av_mod[32] + s_ui_bless_carry_bonus + 0.5f));
-    swfm_setn(o, "armor", armor + eb.av_mod[39]);
+    swfm_setn(o, "armor", floorf(armor + eb.av_mod[39] + s_ui_armor_bonus));
     swfm_setn(o, "damage", damage);
     char ds[32];
     const u32 souls = W.ctx ? W.ctx->dragon_souls : 0u;

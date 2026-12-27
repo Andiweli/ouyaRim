@@ -466,6 +466,7 @@ typedef struct OskCombatant {
     u8 arms;                 /* 0 not looked at yet, 1 one kind of weapon only, 2 a blade and a bow (cb_picks_arm) */
     f32 arm_think;           /* seconds until it thinks again of which to use */
     f32 arm_score[2], arm_reach; /* osk_combat_arm_pick: blade, bow; the blade's reach */
+    f32 shy, shies_t;        /* how near the player may come before it runs from him (0: it does not); seconds it still runs */
 } OskCombatant;
 /* One that only minds who comes near (OskRecAggro), not in a fight, with the player `dist` away: every OSK_THREAT_S it threatens;
  * inside the middle ring the fourth time is an attack, as is anything loud the player does there. */

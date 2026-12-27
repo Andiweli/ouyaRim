@@ -79,6 +79,7 @@ void osk_actors_set_detail_px(f32 px);
 /* T-NEON2 (default OFF, actor_far_cull.txt / OSK_ACTOR_FAR_CULL): cull distant non-combat, non-dialogue, non-dragon
  * actors whose projected height is below px (with a smooth 1.0..1.25x shrink band above px). 0 = off. */
 void osk_actors_set_far_cull_px(f32 px);
+void osk_actors_set_spawn_radius(f32 units); /* OskActorConfig.spawn_radius from now on */
 
 /* T-NEON2 (occ_neon): optional world-space AABB occlusion callback (returns 1 = hidden behind occluders). */
 typedef int (*OskActorOccTestFn)(const f32 mn[3], const f32 mx[3]);
@@ -193,6 +194,7 @@ void osk_actors_set_look_at(u32 ref, u32 target, const f32 pos[3]);
 void osk_actors_set_scene_looks(const u32 *actor, const u32 *target, const u8 *face, u32 n);
 
 /* Game clock for schedules (hours 0..24, GameDaysPassed). Once called, OskFrameView.time_of_day is ignored. */
+u32 osk_actors_arriving(void); /* people still waiting for the clips of the seat they are to be found in */
 void osk_actors_set_game_time(f32 hour, u32 day);
 /* Current player level for ALVL leveled-enemy scaling (default 1: uses converter pick). */
 void osk_actors_set_player_level(u32 level);
@@ -886,11 +888,13 @@ void osk_actors_set_presence(u32 ref_id, f32 to, f32 fade_s);
 f32 osk_actors_opacity(u32 ref_id, u8 glow[3]);
 void osk_actors_clear_looks(void);
 /* What scripts have put on a creature and made its model do (a dead dragon's skeleton under the skin, the skin that goes): asked
- * for as it comes into sight and after osk_actors_body_changed. People are not asked about. */
+ * for as it comes into sight and after osk_actors_body_changed. Of what people were given only what goes over the rest is shown,
+ * in places nothing else has (Ulfric's gag, an amulet); their clothes stay the ones they came in. */
 #define OSK_ACTOR_PIECES 4
 #define OSK_ACTOR_EVENTS 24
 typedef struct OskActorBody {
     u32 piece[OSK_ACTOR_PIECES][4], pieces; /* as OskActorPerson.worn */
+    u32 female;                             /* asked with: whose cut the pieces are to have */
     u32 covered;                            /* the slots they take: what the creature itself has there is not drawn */
     u32 events;                             /* oldest first */
     struct { u32 name; f32 age; } event[OSK_ACTOR_EVENTS]; /* osk_bodyfx_name, seconds ago */

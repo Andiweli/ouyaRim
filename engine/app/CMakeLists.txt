@@ -22,12 +22,12 @@ if(VITA)
     set(VITA_MKSFOEX_FLAGS "" CACHE STRING "vita-mksfoex flags")
     set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d ATTRIBUTE2=12")
     vita_create_self(eboot.bin osk UNSAFE)
-    # LiveArea art: scripts/make_livearea.py (8-bit palette PNGs, the only kind the installer takes)
+    # LiveArea art: 8-bit palette PNGs, the only kind the installer takes; bg0.png has the version in its corner
     set(SCE_SYS "${CMAKE_CURRENT_SOURCE_DIR}/sce_sys")
     vita_create_vpk(OpenSKVita.vpk ${VITA_TITLEID} eboot.bin
       VERSION ${VITA_VERSION} NAME ${VITA_APP_NAME}
       FILE ${SCE_SYS}/icon0.png sce_sys/icon0.png
-           ${SCE_SYS}/livearea/contents/bg.png sce_sys/livearea/contents/bg.png
+           ${SCE_SYS}/livearea/contents/bg0.png sce_sys/livearea/contents/bg0.png
            ${SCE_SYS}/livearea/contents/startup.png sce_sys/livearea/contents/startup.png
            ${SCE_SYS}/livearea/contents/template.xml sce_sys/livearea/contents/template.xml)
   endif()

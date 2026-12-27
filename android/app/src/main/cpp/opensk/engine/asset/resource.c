@@ -2492,6 +2492,12 @@ static int ensure_budget(u32 type, u32 bytes, u32 *evictions_left, f32 priority)
     }
 }
 
+void osk_res_set_budget(u32 type, u32 bytes) {
+    if (type < OSK_RES_TYPE_COUNT && bytes) R.cfg.budget[type] = bytes;
+}
+
+void osk_res_set_upgrades(u32 in_flight) { R.cfg.max_upgrades_in_flight = in_flight; }
+
 static void *gpu_alloc(u32 type, u32 size, void **cookie) {
     if (type == OSK_RES_MESH) return R.gpu->mesh_alloc(R.gpu->user, size, cookie);
     if (type == OSK_RES_TEXTURE) return R.gpu->texture_alloc(R.gpu->user, size, cookie);

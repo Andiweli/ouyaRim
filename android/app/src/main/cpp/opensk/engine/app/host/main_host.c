@@ -702,7 +702,11 @@ static void dump_statics(const char *file) { (void)file; }
 /* the steps of OSK_SIM_SCRIPT (app/app_script.h) that are the simulator's own */
 static int script_other(const char *cmd, const char *a, const OskAppFrame *F, f32 waited, f32 limit) {
     (void)F;
-    if (!strcmp(cmd, "autosave")) { /* as main_vita's autosave: waits for the quests still starting, 10 s at most */
+    if (!strcmp(cmd, "mode")) { /* 0 Performance, 1 Visuals, 2 Battery: the settings menu's mode, without the renderer */
+        static OskQuality q;
+        osk_quality_preset(&q, osk_quality_mode(atoi(a)));
+        osk_app_set_quality(&q);
+    } else if (!strcmp(cmd, "autosave")) { /* as main_vita's autosave: waits for the quests still starting, 10 s at most */
         if (!osk_app_save_settled() && waited < 10.f) return 0;
         printf("script: autosave after waiting %.2f s for quest starts\n", (double)waited);
         const u32 n = save_now();
@@ -894,6 +898,7 @@ int main(int argc, char **argv) {
     if (world) cfg.world_form_id = world;
     /* T-VMEM: OSK_GPU_POOLS="cdram_mb main_mb [cdram2_mb]" places payloads in simulated Vita GPU pools; without
      * OSK_BUDGETS the budgets are derived from them like main_vita does */
+    cfg.budget_spare_mb = 64;
     if (hgp_init() && !getenv("OSK_BUDGETS")) hgp_budgets(&cfg.budget_mesh_mb, &cfg.budget_texture_mb, &cfg.budget_terrain_mb);
     if (getenv("OSK_BUDGETS")) /* T-WORLD: residency budgets in MB "mesh tex terrain", e.g. the Vita's "31 52 5" */
         sscanf(getenv("OSK_BUDGETS"), "%u %u %u", &cfg.budget_mesh_mb, &cfg.budget_texture_mb, &cfg.budget_terrain_mb);

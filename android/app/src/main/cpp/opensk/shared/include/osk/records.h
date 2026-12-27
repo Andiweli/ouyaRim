@@ -161,6 +161,8 @@ typedef struct OskRecArmo {
     u32 flags;          /* OSK_RARMO_*; 0 in records made before 1.1.2 */
     OskRecList addons;  /* entry = 1 u32 (ARMA form ids, MODL list) */
 } OskRecArmo;           /* 80 B */
+/* What a piece of armour protects: clothing nothing, whatever its record says (33 of Skyrim.esm's do, the novice's hood 5). */
+static inline f32 osk_armo_rating(const OskRecArmo *a) { return a->armor_type == 2u ? 0.f : a->armor_rating; }
 
 typedef struct OskRecAmmo {
     OskRecItem item;

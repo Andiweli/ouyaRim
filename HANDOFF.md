@@ -2199,3 +2199,30 @@ threads were waiting, so no script of the game ran any more. 1.0 has this too.
   pages in the wrong place and showed "[pagebreak]".
 - **Tested** with an invented Chinese (random common characters in every text) through the menus on the Mac and in Vita3K; there is no real Chinese copy here.
   Names are typed on the on-screen keyboard with Latin and Cyrillic letters only.
+
+## 1.2 (lead/1.1.4, 2026-12-27)
+
+- **Data**: records 23, ui 7, wardrobe 1 (new stage), lodblk 3; the converter runs these parts again and what depends on them (world map), nothing else.
+- **Powers** (#174): each its own recovery (TESV.exe 0x6e9550, 0x6e9670), lesser ones 3 s; hours passed by waiting, sleeping and travel run everything timed down.
+- **Armour, active effects, descriptions** (#167) as the original's menus give them.
+- **Graphics Mode** in Settings > Display (#168): Performance (profile `m3`, 60 fps, as ever), Visuals (`visuals`, 30 fps, everything seen much farther),
+  Battery (`battery` = `m3` at 30 fps). `osk_quality_mode`, `osk_app_set_quality` (world, trees, grass, people, particles, shadows) and
+  `osk_gfx_set_detail` (pacing, governor, level-of-detail errors) switch in the running game; the cell table is made for the widest at the start.
+  Test step `mode 0|1|2`; quality.txt or drawdist.txt on the card win over the setting.
+- **Memory for Visuals**: some 130 MB of main memory were never used. The renderer's main pool takes 64 MB of it (96 instead of 32; 32 when that
+  fails) and only a profile with `extra_mem_mb` counts it in the budgets (`osk_gfx_spare_mb`, `osk_res_set_budget`). Performance keeps its budgets.
+- **Grass** up to 4096 units (96 squares, the nearest missing one planted first).
+- **Measured** (HARDWARE, six outdoor routes): Visuals 29.95 to 30.0 fps with GPU 14 to 33 ms; the governor's model reads 3.5 to 7 ms more than the GPU takes.
+- **Edge of the real land**: covered cells next to one that is not covered keep their distant land under it, deeper by the depth bias (`land_inner`); the
+  sky showed through slits there in every mode.
+- **Distant water** is drawn as far as the land (it was left out beyond 22 cells, and the land has no ground under it: pale holes on the world map).
+- **LiveArea** art (bg0.png, startup.png, icon0.png): the version stands in the corner of bg0.png and is written by hand for each release
+  (~/.opensk/livearea/label.py on the Mac that makes the releases).
+- **World map**: no sun glitter on its lakes (a pale patch in the evening), its land within 4 px of the full shape.
+- **Wardrobe** (#176): `wardrobe.osk` holds the third- and first-person models of everything a playable race can wear and nobody in the game wears
+  (1236 of 2167); all addons of an armour that fit the race are worn.
+- **Animals** (#173): walk and run speeds by movement type; prey flees from anyone within its radius until 4096 away (0x6CFED0).
+- **Arrival** (#175): people start at the seat, bed or spot of the hour, the loading screen waits for their clips (`osk_actors_arriving`, at most 2.5 s),
+  nobody is moved within reach of the player's eye, horses stay where they were left.
+- **PR #169-#172 (Andiweli)**: cart wheels, loading screens, Ulfric's gag, distant mountains. Changed on top: the loading screen's turn is marker x screen
+  (0x87BE80), not one replacing the other, with zoom on up/down; `OSK_LODBLK_PX` is 24 (the PR: 16).

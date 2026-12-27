@@ -2169,6 +2169,11 @@ void gfx_resource_audit(OskGfxAudit *a, int log_details) {
  * Riverwood bridge, 1.5 MB in the Whiterun meadow), deferred frees in flight and fragmentation headroom (1/32 of the
  * pools; the main pool keeps a large contiguous block for overflow). Terrain gets a fixed 5 MB (81 cells of OSKL ~ 2.8 MB measured on hardware), the rest is split 3:5
  * mesh : texture (first hardware run, bridge: 21 MB mesh, 35 MB texture resident). */
+u32 osk_gfx_spare_mb(void) {
+    const u32 size = g_gfx.pool[GFX_POOL_MAIN].size;
+    return size > GFX_MAIN_POOL_BYTES ? (size - GFX_MAIN_POOL_BYTES) >> 20 : 0;
+}
+
 void osk_gfx_suggest_budgets(u32 *mesh_mb, u32 *texture_mb, u32 *terrain_mb) {
     /* T-VMEM: the secondary CDRAM pool is NOT counted. It is headroom for the residency overshoot (synthetic meshes,
      * in-flight reads, deferred frees, shared-budget borrows) and for fragmentation, and keeps payloads out of the main
@@ -2184,6 +2189,7 @@ void osk_gfx_suggest_budgets(u32 *mesh_mb, u32 *texture_mb, u32 *terrain_mb) {
         total_kb += g_gfx.pool[i].size >> 10;
         used_kb += g_gfx.pool[i].range.used_bytes >> 10;
     }
+    total_kb -= osk_gfx_spare_mb() << 10;
     const u32 sh_kb = gfx_shadow_headroom_kb();
     used_kb -= sh_kb < used_kb ? sh_kb : 0u;
     u32 mb_max_kb = (GFX_MB_MAX_PAGES * GFX_MB_PAGE_BLOCKS * (u32)sizeof(OskShMaterial)) >> 10;

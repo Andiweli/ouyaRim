@@ -44,7 +44,7 @@ EXE = ".exe" if WINDOWS else ""
 # pvs is optional and last: the game runs without its file (mounted when present), and it takes longer than all the
 # others together, so the data is complete and can be copied while it still runs. Every other stage makes files the
 # game needs as tested on HARDWARE.
-STAGES = ("records scripts questai env world anims horses werewolf killmoves tails actors player doors meshes world2 waters lodblk collision navmesh chargen audio "
+STAGES = ("records scripts questai env world anims horses werewolf killmoves tails actors player doors meshes world2 waters lodblk collision navmesh chargen wardrobe audio "
           "voices effects ui worldmap lodsnow occmesh actorlod textail relayout atsolid pvs physics").split()
 OPTIONAL_STAGES = ["pvs"]
 # The format of each stage's files. A stage's mark records the format it was made at; a stage made at an older format
@@ -138,8 +138,11 @@ OPTIONAL_STAGES = ["pvs"]
 #   records v21 (AGRO: how near one may come to a creature or a guarded camp before it threatens, and before it attacks) and anims v9
 #   (anims_turn.osk: the clips they threaten with).
 #   records v22 (SCEN: what a scene does when one of its actors dies, fights or is talked to).
-STAGE_FORMAT = {"env": 3, "records": 22, "scripts": 3, "doors": 12, "questai": 11, "actors": 9, "player": 10, "chargen": 2, "meshes": 8, "world": 3,
-                "world2": 4, "lodblk": 2, "anims": 9, "collision": 5, "effects": 15, "ui": 6, "audio": 5, "voices": 4,
+#   records v23 and ui v7 (MGEF: the art of an effect in the menu; ITDS: what artifacts say of themselves; ARMA: first person).
+#   wardrobe: a new stage (wardrobe.osk, wardrobe_tex.osk, 63 MB: the clothes and armour none of the game's people has on, and
+#   sleeves and gauntlets as they are seen in first person: worn by the player they were not there, or bare arms).
+STAGE_FORMAT = {"env": 3, "records": 23, "scripts": 3, "doors": 12, "questai": 11, "actors": 9, "player": 10, "chargen": 2, "meshes": 8, "world": 3,
+                "world2": 4, "lodblk": 3, "anims": 9, "collision": 5, "effects": 15, "ui": 7, "audio": 5, "voices": 4,
                 "occmesh": 3, "physics": 6, "navmesh": 3, "tails": 2, "waters": 2, "killmoves": 4}
 
 
@@ -222,6 +225,7 @@ STAGE_DESC = {
     "physics": "Rigid bodies of the loose things (physics)",
     "navmesh": "Navigation meshes",
     "chargen": "Character creation",
+    "wardrobe": "Clothes and armour to put on",
     "audio": "Sounds, music, the first quests' voices (needs ffmpeg)",
     "voices": "Everyone else's voices (needs ffmpeg)",
     "doors": "Doors that swing",
@@ -249,7 +253,7 @@ osk-pvs osk-actorlod osk-textail osk-pakorder osk-bsa""".split()
 # from actors_static.osk with actors_static_tex.osk, not the copies in meshes.osk and textures.osk. Keep in step with the
 # engine: a mesh scanned from another copy than the game's is ignored at runtime ("atsolid.osk does not match").
 ATSOLID_LATE = """menu_meshes menu_textures menu_lock menu_lock_tex menu_books menu_books_tex menu_notes menu_notes_tex
-  stars_tex particles_tex magicfx magicfx_tex actors actors_npc actors_npc_tex actors_static actors_static_tex arrows player_skin""".split()
+  stars_tex particles_tex magicfx magicfx_tex actors actors_npc actors_npc_tex actors_static actors_static_tex wardrobe wardrobe_tex arrows player_skin""".split()
 
 
 def stage_outs(s, extra_voices=True):
@@ -266,7 +270,7 @@ def stage_outs(s, extra_voices=True):
             o += [m + ".oswf", m + ".oswz"]
         return o
     return {
-        "records": "records.osk actor_records.osk actors_meshes_needed.txt actors_static_needed.txt actors_variants.txt",
+        "records": "records.osk actor_records.osk actors_meshes_needed.txt actors_static_needed.txt actors_variants.txt wardrobe_needed.txt",
         "scripts": "scripts.osk",
         "questai": "quest_ai.osk",
         "env": "env.osk roomenv.osk sky.osk stars.osk stars_tex.osk skyfx.osk env_textures_needed.txt",
@@ -284,6 +288,7 @@ def stage_outs(s, extra_voices=True):
         "physics": "physics.osk",
         "navmesh": "navmesh.osk navroute.osk",
         "chargen": "chargen.osk chargen_tex.osk",
+        "wardrobe": "wardrobe.osk wardrobe_tex.osk",
         "audio": "sounds.osk music.osk voices.osk soundscape.osk",
         "doors": "doors.osk doors_textures_needed.txt",
         "effects": "emittance.osk snow.osk snow_tex.osk effpal.osk particles.osk particles_tex.osk magicfx.osk magicfx_tex.osk",
@@ -795,6 +800,28 @@ class Converter:
         replace(S + "/chargen_tex.osk", self.o("chargen_tex.osk"))
         self.rmtree(S)
 
+    def stage_wardrobe(self): # (a stage of its own, after the paks it completes)
+        S, D = self.scratch("wardrobe"), self.data
+
+        def without(name, wanted, *paks): # those of the list `wanted` that no pak has
+            with open(S + "/raw", "wb") as f:
+                self.run(sys.executable, "-I", "-X", "utf8", ROOT + "/scripts/pak_missing.py", wanted, *[self.o(p) for p in paks], stdout=f)
+            self.write_lines(S + "/" + name, self.read_lines(S + "/raw"))  # LF ends (Windows prints CRLF)
+            return S + "/" + name
+        self.echo("+ osk-skin wardrobe_needed.txt")
+        rc = self.call([self.t("osk-skin"), "--outdir", S, "--data", D, "--list",
+                        without("list.txt", self.o("wardrobe_needed.txt"), "actors.osk", "actors_npc.osk", "player_skin.osk", "chargen.osk"),
+                        "--variants", self.o("actors_variants.txt"), "--anims", self.o("anims.osk"), "--out",
+                        self.o("wardrobe.osk.tmp"), "--report", S + "/report"] + self.th)
+        if rc != 0:
+            self.echo(f"(osk-skin exit {rc}: models without a skin skipped)")
+        self.run(self.t("osk-tex"), "--outdir", S, "--data", D, "--list",
+                 without("tex.txt", S + "/actors_textures_referenced.txt", "textures.osk", "actors_npc_tex.osk", "actors_static_tex.osk",
+                         "chargen_tex.osk"), "--cap", "hero=512", "--out", self.o("wardrobe_tex.osk.tmp"), *self.th)
+        self.publish("wardrobe.osk")
+        self.publish("wardrobe_tex.osk")
+        self.rmtree(S)
+
     def stage_audio(self):
         S = self.scratch("audio")
         # sounds, music, and the voices of the Helgen / Riverwood / Whiterun quests
@@ -1045,7 +1072,7 @@ class Converter:
 
     def stage_actorlod(self):
         self.run(self.t("osk-actorlod"), "--out", self.o("actorlod.osk.tmp"), *self.th, self.o("actors.osk"),
-                 self.o("actors_npc.osk"), self.o("player_skin.osk"))
+                 self.o("actors_npc.osk"), self.o("player_skin.osk"), self.o("wardrobe.osk"))
         self.publish("actorlod.osk")
 
     def stage_textail(self):
@@ -1339,11 +1366,16 @@ def main(argv):
         # textures.osk holds what only a door's or a lit thing's own pieces wear
         if s == "meshes" and "doors" in ran:
             redo.add(s)
+        # the map's land is the farthest blocks'
+        if s == "worldmap" and ran & {"world", "meshes", "lodblk"}:
+            redo.add(s)
         # people's lower-detail levels are made from their meshes
-        if s == "actorlod" and ran & {"actors", "player"}:
+        if s == "wardrobe" and ran & {"records", "actors", "player", "meshes", "chargen"}:
+            redo.add(s)
+        if s == "actorlod" and ran & {"actors", "player", "wardrobe"}:
             redo.add(s)
         # the alpha table records where each mesh is in the paks the game reads it from
-        if s == "atsolid" and ran & {"env", "actors", "player", "meshes", "lodblk", "effects", "ui", "relayout"}:
+        if s == "atsolid" and ran & {"env", "actors", "player", "wardrobe", "meshes", "lodblk", "effects", "ui", "relayout"}:
             redo.add(s)
         if s == "waters" and ran & {"world", "world2", "meshes"}:
             redo.add(s)

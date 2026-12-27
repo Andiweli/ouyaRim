@@ -88,6 +88,7 @@ typedef struct AppMagicAblpSave {
     u32 reserved;
     u32 abilities[MAX_ABILITIES];
     u32 powers[MAX_POWERS];
+    struct { u32 of; f32 left; } waits[OSK_MAGIC_WAITS]; /* appended: what is not ready yet (of 0 the voice), besides what is in the slot */
 } AppMagicAblpSave;
 
 enum { SC_FLAMES = 0, SC_SPARKS, SC_FIREBOLT, SC_HEALING, SC_FORCE, SC_CANDLE, SC_COUNT };
@@ -111,7 +112,6 @@ static struct {
     u32 race_abilities[8], race_ability_n; /* subset granted by the current RACE */
     u32 player_race, race_spell; /* active RACE form and racial bonus starting spell (if any) */
     OskMagicShout power;     /* the one in the voice slot: a shout of one word, ready again after a day */
-    f32 other_cooldown;      /* of shouts while a power is in the slot, and the other way round */
     u32 shouts_seen;         /* OskMagic.shouts already reported to on_shout */
     u32 (*on_shout)(u32 shout, u32 level, u32 spell, const f32 dir[3], u32 *reached, u32 cap);
     int equipped[OSK_MAGIC_HANDS]; /* index into spells, -1 = weapon / shield */
@@ -853,6 +853,7 @@ static u32 shout_menu_n(void) {
     for (int i = 0; i < MAX_SHOUTS; i++) n += (u32)shout_listed(i);
     return n;
 }
+#define LESSER_POWER_S 3.f /* fMagicLesserPowerCooldownTimer */
 static int power_on(void) { return M.m.shout == &M.power; }
 static void voice_clear(void) {
     M.cur_shout = -1;
@@ -868,11 +869,6 @@ static void shout_equip_i(int i, int event) {
         if (M.m.shout == &M.shouts[i]) voice_clear();
         return;
     }
-    if (power_on()) {
-        f32 c = M.m.shout_cooldown;
-        M.m.shout_cooldown = M.other_cooldown;
-        M.other_cooldown = c;
-    }
     M.cur_shout = i;
     M.shout_words_n = words;
     osk_magic_set_shout(&M.m, &M.shouts[i], M.shout_words_n);
@@ -880,17 +876,15 @@ static void shout_equip_i(int i, int event) {
     if (event) OSK_LOGI("magic: voice slot = %s (%u words)", M.shouts[i].name, M.shout_words_n);
 }
 static void power_equip(u32 form) {
+    static OskMagicSpell s;
+    if (!osk_magic_load_spell(&M.data, form, &s)) return;
     memset(&M.power, 0, sizeof M.power);
-    if (!osk_magic_load_spell(&M.data, form, &M.power.spells[0])) return;
-    if (!power_on()) {
-        f32 c = M.m.shout_cooldown;
-        M.m.shout_cooldown = M.other_cooldown;
-        M.other_cooldown = c;
-    }
+    M.power.spells[0] = s;
+    M.power.power = 1;
     M.power.form_id = form;
     memcpy(M.power.name, M.power.spells[0].name, sizeof M.power.name);
     M.power.word_count = 1;
-    M.power.recovery[0] = M.power.recovery[1] = M.power.recovery[2] = 86400.f / 20.f; /* once a day at the usual time scale */
+    M.power.recovery[0] = M.power.recovery[1] = M.power.recovery[2] = s.type == OSK_SPEL_LESSER_POWER ? LESSER_POWER_S : 86400.f / osk_app_timescale(); /* TESV.exe 0x6e9670 */
     M.cur_shout = -1;
     M.shout_words_n = 1;
     osk_magic_set_shout(&M.m, &M.power, 1);
@@ -1049,9 +1043,6 @@ static int u32_remove(u32 *arr, u32 *n, u32 form) {
 
 static void power_unequip_if_active(u32 form) {
     if (!power_on() || (form && M.power.form_id != form)) return;
-    f32 c = M.m.shout_cooldown;
-    M.m.shout_cooldown = M.other_cooldown;
-    M.other_cooldown = c;
     voice_clear();
     shout_equip(0);
 }
@@ -1245,27 +1236,6 @@ void app_magic_set_race(u32 race) {
                 if (M.race_ability_n < OSK_ARRAY_COUNT(M.race_abilities)) M.race_abilities[M.race_ability_n++] = forms[i];
             } else if (sp.type == OSK_SPEL_SPELL) {
                 spell_index(forms[i]);
-            }
-        }
-    }
-    if (M.race_power_n == 0) {
-        static const struct { u32 race, power; } kRacePowers[] = {
-            {0x00013746u, 0x000AA026u}, /* Nord: Battle Cry */
-            {0x00013744u, 0x000E40C8u}, /* Imperial: Voice of the Emperor */
-            {0x00013741u, 0x000AA022u}, /* Breton: Dragonskin */
-            {0x00013748u, 0x000E40C9u}, /* Redguard: Adrenaline Rush */
-            {0x00013743u, 0x000E40C4u}, /* High Elf: Highborn */
-            {0x00013742u, 0x000E40D4u}, /* Dark Elf: Ancestor's Wrath */
-            {0x00013749u, 0x000E40CAu}, /* Wood Elf: Command Animal */
-            {0x00013747u, 0x000AA025u}, /* Orc: Berserker Rage */
-            {0x00013740u, 0x000E40D5u}, /* Argonian: Histskin */
-            {0x00013745u, 0x000AA01Eu}, /* Khajiit: Night Eye */
-        };
-        for (u32 i = 0; i < OSK_ARRAY_COUNT(kRacePowers); i++) {
-            if (kRacePowers[i].race == race && power_add_raw(kRacePowers[i].power) &&
-                M.race_power_n < OSK_ARRAY_COUNT(M.race_powers)) {
-                M.race_powers[M.race_power_n++] = kRacePowers[i].power;
-                break;
             }
         }
     }
@@ -1731,6 +1701,19 @@ void app_magic_menu_toggle(void) {
 }
 int app_magic_menu_open(void) { return M.menu; }
 
+/* The list of active effects, as Skyrim has it: a row for every effect that does something, by the effect's own name. */
+static int effect_listed(u32 mgef) {
+    OskRecMgef m;
+    return osk_rec_lookup_row(&M.data.mgef, mgef, &m, sizeof m) && !(m.flags & OSK_MGEF_F_HIDE_IN_UI);
+}
+static int ability_effect_on(u32 spell, const OskRecSpel *s, u32 effect, u32 mgef) {
+    OskRecCond c[48];
+    OskRecMgef m;
+    if (s->cond_mask >> effect & 1u && !ability_holds(spell, effect)) return 0;
+    if (!osk_rec_lookup_row(&M.data.mgef, mgef, &m, sizeof m) || !m.conditions || !M.cond_fn) return 1;
+    const u32 n = osk_magic_conditions(&M.data, mgef, 0u, c, OSK_ARRAY_COUNT(c));
+    return !n || M.cond_fn(c, n, 0x14u, 0x14u);
+}
 static u32 spell_list(OskUiSpell *out, u32 cap) {
     u32 n = 0;
     if (!M.ok) return 0;
@@ -1745,12 +1728,36 @@ static u32 spell_list(OskUiSpell *out, u32 cap) {
         if (!shout_listed(i)) continue;
         ADD(.form = M.shouts[i].form_id, .kind = OSK_UI_SHOUT, .equip = M.m.shout == &M.shouts[i], .words = (u8)shout_words_of(i));
     }
-    for (u32 i = 0; i < M.ability_n; i++) ADD(.form = M.abilities[i], .kind = OSK_UI_ACTIVE);
-    for (u32 i = 0; i < OSK_MAGIC_MAX_ACTIVE; i++)
-        if (M.m.active[i].remaining > 0.f && !M.m.active[i].target) ADD(.form = M.m.active[i].spell, .kind = OSK_UI_ACTIVE, .left = M.m.active[i].remaining);
+    for (u32 i = 0; i < M.ability_n; i++) {
+        OskRecSpel s;
+        u32 e[8 * 4];
+        const u32 k = osk_rec_lookup_row(&M.data.spel, M.abilities[i], &s, sizeof s) ? osk_rec_lookup_list(&M.data.spel, s.effects, 4, e, 8) : 0u;
+        for (u32 j = 0; j < k; j++) {
+            f32 mag;
+            memcpy(&mag, &e[j * 4 + 1], 4);
+            if (effect_listed(e[j * 4]) && ability_effect_on(M.abilities[i], &s, j, e[j * 4])) ADD(.form = M.abilities[i], .kind = OSK_UI_ACTIVE, .mgef = e[j * 4], .mag = mag);
+        }
+    }
+    for (u32 i = 0; i < OSK_MAGIC_MAX_ACTIVE; i++) {
+        const OskMagicActive *a = &M.m.active[i];
+        if (a->remaining <= 0.f || a->target || !effect_listed(a->mgef) || (a->peak && a->rate == 0.f)) continue; /* (a stronger one counts in its place) */
+        ADD(.form = a->spell, .kind = OSK_UI_ACTIVE, .left = a->remaining, .mgef = a->mgef, .mag = a->magnitude);
+    }
     u32 spell;
     f32 left;
-    for (u32 i = 0; osk_app_player_summon(i, &spell, &left); i++) ADD(.form = spell, .kind = OSK_UI_ACTIVE, .left = left);
+    for (u32 i = 0; osk_app_player_summon(i, &spell, &left); i++) {
+        u32 mgef = 0;
+        OskRecSpel s;
+        if (osk_rec_lookup_row(&M.data.spel, spell, &s, sizeof s)) {
+            u32 e[8 * 4];
+            const u32 k = osk_rec_lookup_list(&M.data.spel, s.effects, 4, e, 8);
+            for (u32 j = 0; j < k && !mgef; j++) if (effect_listed(e[j * 4])) mgef = e[j * 4];
+        }
+        ADD(.form = spell, .kind = OSK_UI_ACTIVE, .left = left, .mgef = mgef);
+    }
+    OskInvEffect worn[64];
+    for (u32 i = 0, k = osk_inv_effect_list(worn, OSK_ARRAY_COUNT(worn)); i < k; i++)
+        if (effect_listed(worn[i].mgef)) ADD(.form = worn[i].form, .kind = OSK_UI_ACTIVE, .left = worn[i].left, .mgef = worn[i].mgef, .mag = worn[i].mag);
 #undef ADD
     return n;
 }
@@ -1765,9 +1772,6 @@ static void spell_select(u32 form, int left) {
     for (u32 i = 0; i < M.power_n; i++)
         if (M.powers[i] == form) {
             if (power_on() && M.power.form_id == form) {
-                f32 c = M.m.shout_cooldown;
-                M.m.shout_cooldown = M.other_cooldown;
-                M.other_cooldown = c;
                 voice_clear();
             } else {
                 power_equip(form);
@@ -2000,7 +2004,13 @@ void app_magic_interrupt(void) {
     if (M.ok) osk_magic_cancel(&M.m);
 }
 void app_magic_set_voice_recovery(f32 seconds) {
-    if (M.ok) M.m.shout_cooldown = seconds > 0.f ? seconds : 0.f;
+    if (M.ok) osk_magic_wait_set(&M.m, 0, seconds);
+}
+void app_magic_time_passes(f32 seconds) {
+    if (!M.ok || !(seconds > 0.f)) return;
+    osk_magic_time_passes(&M.m, seconds);
+    M.bound_remaining = fmaxf(0.f, M.bound_remaining - seconds);
+    M.detect_life_remaining = fmaxf(0.f, M.detect_life_remaining - seconds);
 }
 
 void app_magic_hand_taken(int hand) {
@@ -3370,8 +3380,8 @@ void app_magic_post_body(const AppMagicFrame *f, OskFrameView *view, OskDrawList
         u32 d = M.m.st.fizzles - M.fizzles_seen;
         M.fizzles_seen = M.m.st.fizzles;
         /* MagicFailSound / ShoutFailSound (DOBJ), and why: a text comes once in five seconds (TESV.exe 0x8997a0) */
-        static f32 said[2] = {99.f, 99.f};
-        said[0] += dt, said[1] += dt;
+        static f32 said[3] = {99.f, 99.f, 99.f};
+        said[0] += dt, said[1] += dt, said[2] += dt;
         for (int h = 0; h < OSK_MAGIC_HANDS; h++) {
             if (!M.m.hand[h].fizzled) continue;
             const int staff = M.m.hand[h].spell && M.m.hand[h].spell->staff;
@@ -3380,7 +3390,10 @@ void app_magic_post_body(const AppMagicFrame *f, OskFrameView *view, OskDrawList
             h_sound(NULL, 0x0003D0D3u, M.m.hand[h].origin, 0);
             if (said[staff] > 5.f) said[staff] = 0.f, osk_app_message(staff ? "Your item has insufficient charge" : "You don't have enough Magicka");
         }
-        if (d > hand_fz) M.ev_shout = 1, h_sound(NULL, 0x0010FAE5u, f->feet, 0);
+        if (d > hand_fz) {
+            M.ev_shout = 1, h_sound(NULL, 0x0010FAE5u, f->feet, 0);
+            if (power_on() && M.m.shout_cooldown > 0.f && said[2] > 5.f) said[2] = 0.f, osk_app_message("Powers can only be used once a day.");
+        }
     }
     { /* T-SKILLS: report school XP: at once for releases, about once a second while a concentration spell casts */
         int casting = M.m.hand[0].state == OSK_MAGIC_ST_CASTING || M.m.hand[1].state == OSK_MAGIC_ST_CASTING;
@@ -3527,6 +3540,7 @@ void app_magic_save(OskSaveWriter *w) {
     ab.power_count = M.power_n < MAX_POWERS ? M.power_n : MAX_POWERS;
     if (ab.ability_count) memcpy(ab.abilities, M.abilities, ab.ability_count * sizeof(u32));
     if (ab.power_count) memcpy(ab.powers, M.powers, ab.power_count * sizeof(u32));
+    for (u32 i = 0; i < OSK_MAGIC_WAITS; i++) ab.waits[i].of = M.m.waits[i].of, ab.waits[i].left = M.m.waits[i].left;
     osk_save_put(w, APP_MAGIC_CHUNK_ABLP, APP_MAGIC_ABLP_VER, &ab, (u32)sizeof ab);
 }
 
@@ -3549,13 +3563,17 @@ void app_magic_load(const OskSaveImage *img) {
     M.bound_remaining = M.detect_life_remaining = 0.f;
     load_player_base_spells();
     app_magic_set_race(M.player_race ? M.player_race : RACE_NORD);
+    struct { u32 of; f32 left; } waits[OSK_MAGIC_WAITS];
+    memset(waits, 0, sizeof waits);
     /* Restore saved dynamic abilities & powers BEFORE restoring the voice slot so saved powers can re-equip cleanly. */
     {
         u32 asz = 0, aver = 0;
         const void *ap = osk_save_find(img, APP_MAGIC_CHUNK_ABLP, &asz, &aver);
-        if (ap && aver == APP_MAGIC_ABLP_VER && asz >= sizeof(AppMagicAblpSave)) {
+        if (ap && aver == APP_MAGIC_ABLP_VER && asz >= offsetof(AppMagicAblpSave, waits)) {
             AppMagicAblpSave ab;
-            memcpy(&ab, ap, sizeof ab);
+            memset(&ab, 0, sizeof ab);
+            memcpy(&ab, ap, asz < sizeof ab ? offsetof(AppMagicAblpSave, waits) : sizeof ab);
+            memcpy(waits, ab.waits, sizeof waits);
             const u32 an = ab.ability_count < MAX_ABILITIES ? ab.ability_count : MAX_ABILITIES;
             const u32 pn = ab.power_count < MAX_POWERS ? ab.power_count : MAX_POWERS;
             u32 restored[MAX_ABILITIES], added_ab = 0;
@@ -3610,6 +3628,8 @@ void app_magic_load(const OskSaveImage *img) {
     }
     int li = s.light_spell ? spell_index(s.light_spell) : -1;
     osk_magic_save_apply(&M.m, &s, li >= 0 ? &M.spells[li] : NULL);
+    for (u32 i = 0; i < OSK_MAGIC_WAITS; i++)
+        if (waits[i].left > 0.f && waits[i].left <= 86400.f && waits[i].of != M.m.wait_of) osk_magic_wait_set(&M.m, waits[i].of, waits[i].left);
     for (u32 i = 0; i < OSK_MAGIC_MAX_ACTIVE; i++) osk_magic_describe_active(&M.data, &M.m.active[i]);
     OSK_LOGI("magic: loaded MAGC (L %08x R %08x, shout %08x cd %.1f, light %.0f s, %u known)", (unsigned)s.equipped[0],
              (unsigned)s.equipped[1], (unsigned)s.shout, (double)s.shout_cooldown, (double)s.light_remaining, s.known_count);

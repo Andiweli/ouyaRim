@@ -16,7 +16,7 @@
 #include <osk/mesh_cells.h>
 
 #define OSK_MESHLOD_HYST 0.25f
-#define OSK_LODBLK_PX 48.0f /* a distant LOD block's level: its error on screen stays below this many pixels */
+#define OSK_LODBLK_PX 24.0f /* (48: cliffs missing; 16: twice the triangles this adds) a distant LOD block's level: its error on screen stays below this many pixels */
 #define OSK_MESHLOD_CACHE 4096u /* power of two */
 
 typedef struct OskMeshLodCache {

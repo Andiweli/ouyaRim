@@ -609,7 +609,7 @@ static void draw_item(const OskDrawItem *it, int far_plane) {
 #ifdef OSK_PROF
     if (s_stat_on) stat_runs(it, d, g, level, runs, nr);
 #endif
-    if (d->kind == K_LIT && !skin && !far_plane && !s_fp_now && !fade && !look && !d->no_test && !it->tint[3] && !d->track_count && !d->blend && !d->decal && !d->no_z &&
+    if (d->kind == K_LIT && !skin && !far_plane && !s_fp_now && !fade && !look && !d->no_test && !it->tint[3] && !d->track_count && !d->blend && !d->decal && !d->no_z && it->snow != OSK_DRAW_LODRIM &&
         !(key & (PF_SKIN | PF_PL2 | PF_PL4 | PF_HAIR | PF_TINT | PF_FACE | PF_DETAIL | PF_SNOW | PF_CUT | PF_FAR)) &&
         gl_batch_add(it, d, g, key, runs, nr, c0, r0)) return;
     f32 slope[4];
@@ -1121,8 +1121,11 @@ static void submit(const OskFrameView *view, OskDrawList *list) {
             s_veil = 0, i = e - 1;
             continue;
         }
+        const int rim = k[i].it->lod && k[i].it->snow == OSK_DRAW_LODRIM; /* behind all but the sky: it closes gaps and never sticks out */
+        if (rim) glDepthRangef(.999f, 1.f);
         if (body) glStencilFunc(GL_ALWAYS, 0x80, 0xff);
         draw_item(k[i].it, 0);
+        if (rim) glDepthRangef(fp ? .1f : 0.f, 1.f);
         if (body) glStencilFunc(GL_ALWAYS, 0, 0xff);
     }
     gl_batch_flush();

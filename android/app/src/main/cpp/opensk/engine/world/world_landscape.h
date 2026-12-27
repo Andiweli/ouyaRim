@@ -9,6 +9,7 @@
 
 /* ---- tree LOD + water (world_landscape.c) ---- */
 OskResult wl_init(const OskWorldConfig *cfg);
+void wl_set_reach(const OskWorldConfig *cfg); /* the trees' distances, from now on */
 void wl_shutdown(void);
 /* hdr = the world index (NULL for interiors), lod_world = world whose LOD keys the entries use. */
 void wl_open(const OskWorldHeader *hdr, const OskWorldLodEntry *lods, u32 world_form, int interior);

@@ -96,6 +96,7 @@ typedef struct OskDrawItem {
                            * OSK_DRAW_BODY = not snow: a body, on which OskDrawList.shadow does not fall */
 } OskDrawItem;            /* 40 B on Vita (v1.9); all producers initialize every field. */
 #define OSK_DRAW_BODY 255u
+#define OSK_DRAW_LODRIM 254u /* snow of a distant land block (lod 4, Android): its cells under the edge of the real land, drawn behind everything */
 #define OSK_FADE_VEIL 0x200u /* sort_key: the translucent pass, the same one for all pieces of the body */
 #define OSK_FADE_LOOK 0x400u /* | index << 11 into OskDrawList.looks, the low byte 255 (or the fade) */
 #define OSK_LOOKS_MAX 32u

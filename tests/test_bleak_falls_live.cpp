@@ -328,6 +328,7 @@ static void pillars() {
     EXPECT(var(LEVER, "::numPillarsSolved_var") == 3);
     EXPECT(use_by(LEVER, 80, 0, 0, 0, 120));
     EXPECT(prop(GATE).anim && !strcasecmp(prop(GATE).anim, "open"));
+    for (u32 r = 0x3B9F7; r <= 0x3B9F9; r++) con("prid %08X", r), con("kill"), con("prid"); // the tunnel's skeevers, who come through it at him
     go(4992, -1380, -750);
     EXPECT(walk(4992, -1660, 200)); // open, and nothing in the way
 }
@@ -368,7 +369,11 @@ static void arvel() {
         idle(30);
         if (osk_actors_get(0x39655, &a) && std::hypot(a.pos[0] - F->player_pos[0], a.pos[1] - F->player_pos[1]) > 1500) walk(a.pos[0], a.pos[1], 60, 600.f);
     }
-    EXPECT(fight(0x39655, 200));
+    for (int i = 0; i < 12 && !osk_quest_ref_dead(QS(), 0x39655); i++) { // (he gets away round corners)
+        if (osk_actors_get(0x39655, &a) && std::hypot(a.pos[0] - F->player_pos[0], a.pos[1] - F->player_pos[1]) > 400) go(a.pos[0], a.pos[1] + 120, a.pos[2] + 4);
+        fight(0x39655, 25);
+    }
+    EXPECT(osk_quest_ref_dead(QS(), 0x39655));
     idle(240);
     EXPECT(search(0x39655));
     EXPECT(has(CLAW) == 1);

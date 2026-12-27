@@ -1,6 +1,7 @@
 /* Draw-list submission: radix sort by sort_key, redundant state filtering, per-draw uniforms written
  * straight into the reserved default uniform buffer at cached offsets. */
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 #include <psp2/io/fcntl.h>
@@ -281,6 +282,7 @@ void osk_gfx_set_mesh_lod(f32 px) { g_gfx.mesh_lod_px = px > 0.0f ? px : 0.0f; }
 void osk_gfx_set_actor_lod(f32 px) { g_gfx.actor_lod_px = px > 0.0f ? px : 0.0f; }
 void osk_gfx_set_lodblk_lod(f32 px) { g_gfx.lodblk_lod_px = px > 0.0f ? px : 0.0f; }
 void osk_gfx_set_governor(int on) { s_gov_enabled = on != 0; }
+void gfx_governor_again(void) { s_gov_ready = 0; } /* by the configuration as it is now */
 void osk_gfx_set_light_sets(int on) { s_lset_on = on != 0; }
 void osk_gfx_set_snow(const f32 (*ramp)[2], u32 count) {
     s_snow_ramp = ramp;
@@ -468,9 +470,9 @@ static inline int item_prog_q(u32 i, const GfxSubDraw *d, int lazy) {
         if (sn == -2) return -2;
         if (sn >= 0) p = sn;
     }
-    if (s_pi[i].nosh >= 3u) { /* Distant LOD outside 8x8-cell uSunMap: drop vertex tex2Dlod(uSunMap) and far L8+ per-pixel snow */
+    if (s_pi[i].nosh >= 3u) { /* Distant LOD outside 8x8-cell uSunMap: drop vertex tex2Dlod(uSunMap) */
         const GfxProgram *gp = gfx_program(p);
-        if (s_pi[i].nosh == 4u || (gp && !gp->is_lodsnowpx)) {
+        if (gp && !gp->is_lodsnowpx) {
             int nsm = gfx_program_nosm_q(p, lazy);
             if (nsm == -2) return -2;
             if (nsm >= 0) p = nsm;
@@ -566,6 +568,10 @@ static void gov_load(void) {
         if (q->gov_lod_max > 0.0f) c.lod_max = q->gov_lod_max;
     }
     if (g_gfx.gov_at_us > 0.0f) c.at_us = g_gfx.gov_at_us; /* T-NEON2 (Plan #7, gov_at.txt) */
+    if (g_gfx.cfg.vblank_interval > 1u) { /* a frame has that much more time, and there are fewer to react in */
+        const f32 k = (f32)g_gfx.cfg.vblank_interval;
+        c.busy_ms *= k, c.auto_lo *= k, c.auto_up *= 2.0f * k, c.lod_up *= 2.0f * k, c.rise_px *= k;
+    }
     c.band = 0.0f; /* zero stationary zoom/dither band: governor never leaves objects frozen half-dithered! */
     SceUID fd = sceIoOpen("ux0:data/opensk/gfx_governor.txt", SCE_O_RDONLY, 0);
     if (fd >= 0) {
@@ -578,7 +584,7 @@ static void gov_load(void) {
        * Default ON (28 model ms ceiling, 2.0 ms late threshold) on 60 FPS vblank 1 so the governor
        * adapts to real hardware display arrival instead of pinning at max cull/LOD on open-loop estimates. */
         char buf[24];
-        strcpy(buf, g_gfx.cfg.vblank_interval == 1 ? "25 1.2" : "0");
+        snprintf(buf, sizeof buf, "%.1f 1.2", (double)g_gfx.cfg.gov_auto_ms);
         SceUID af = sceIoOpen("ux0:data/opensk/gov_auto.txt", SCE_O_RDONLY, 0);
         if (af >= 0) {
             const int n = sceIoRead(af, buf, sizeof buf - 1);
@@ -978,6 +984,7 @@ static void lod_light(OskShFrame *f, const OskFrameView *v) {
 
 /* The mountains' snow on the original's map, measured on pictures of it: it ends on steeper slopes than in the world; its
  * colour is blended with a whiter one (its Lighting technique 0x1A90001). */
+#define GFX_MAP_LAND_PX 4.0f /* the map draws nothing but this land: its shores and ridges as they are */
 #define GFX_MAP_SNOW_EDGE -0.56f
 #define GFX_MAP_SNOW_WHITE 0.42f
 
@@ -3023,9 +3030,10 @@ static int prep_a_item(const PrepCtx *c, u32 i, int lazy, int guess, PrepWorldCa
             prep_wc_sphere(wc, it, m, c->view->cam_pos);
             wc->sun_in = (s8)gfx_sunmap_sphere_in_box(wc->wx, wc->wy, wc->sr_col0);
         }
-        /* Outside the 8x8-cell sunmap: 3 drops uSunMap vertex fetch (lodmsn/treelod); 4 (L8+) also drops per-pixel snow. */
+        /* Outside the 8x8-cell sunmap: 3 drops uSunMap vertex fetch (lodmsn/treelod). The snow per pixel stays: without it
+         * far mountains are smooth. */
         const int far_nosm = !s_pi[i].cut_item && !wc->sun_in;
-        s_pi[i].nosh = far_nosm ? (it->lod >= 8u ? 4u : 3u) : 1u;
+        s_pi[i].nosh = far_nosm ? 3u : 1u;
     } else if (!c->sh_active) {
         s_pi[i].nosh = 1;
     } else if (d->vb2) {
@@ -3756,7 +3764,7 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
     pc.proj_scale = proj_scale;
     pc.lod_px = osk_gov_lod_px(&s_gov, g_gfx.mesh_lod_px);
     pc.lod_px_base = g_gfx.mesh_lod_px;
-    pc.lodblk_lod_px = g_gfx.lodblk_lod_px; /* not the governor's: the mountains would change shape with the frame time */
+    pc.lodblk_lod_px = view->world_map ? GFX_MAP_LAND_PX : g_gfx.lodblk_lod_px; /* not the governor's: the mountains would change shape with the frame time */
     pc.actor_lod_px = (g_gfx.dbg & OSK_GFX_DBG_MESH_LOD_OFF) ? 0.0f : g_gfx.actor_lod_px; /* T-ACTORLOD: without the governor's multiplier (x5 in m3), which would reach people close to the camera */
     /* Full normal maps in interiors (zero shadow cost -> locked 60 FPS with rich stone/wood relief!);
      * outdoors uses s_nm_lod_px to balance fragment cost at 60 FPS. */
@@ -4408,7 +4416,11 @@ void osk_gfx_submit(const OskFrameView *view, OskDrawList *list) {
                     }
                     s_state_or &= (u16)~GFX_ST_LOD_BIAS;
                 } else {
+                    /* (whole blocks too: their cells at the edge of the real land lie under it, world.c land_inner) */
+                    const int lod_bias = it->lod == 4 && m->lod_cells && !(d->state & GFX_ST_DECAL);
+                    if (lod_bias) s_state_or |= GFX_ST_LOD_BIAS;
                     abi_draw(it, m, d, prog, view, frame_ub, blk);
+                    if (lod_bias) s_state_or &= (u16)~GFX_ST_LOD_BIAS;
                 }
                 s_draw_spans = 0;
                 s_draw_fade = 255;

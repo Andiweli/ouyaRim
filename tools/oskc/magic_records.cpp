@@ -221,6 +221,7 @@ void convert_magic_tables(const esm::LoadOrder &lo, QuestSink &sink, std::vector
         for (const auto &x : d.subs()) nc += x.type == tag("CTDA");
         m.conditions = (u8)(nc > 255 ? 255 : nc);
         m.keywords = mgef.list(keywords(r, d), 1);
+        m.menu_object = sref(r, d, "MDOB");
         mgef.add(r.form_id, m);
         mgef_rows[r.form_id] = m;
         st.mgef++;

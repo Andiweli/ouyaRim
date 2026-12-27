@@ -43,6 +43,7 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
     q->grass_radius = 1280.f;
     q->grass_density = 1.f;
     q->grass_far_density = 0.35f;
+    q->grass_full = 384.f;
     q->grass_max_tris = 60000;
     q->actor_far_cull_px = 25.f;
     q->actor_spawn_radius = 6000.f;
@@ -88,7 +89,7 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
         q->ptc_birth = 0.85f;
         q->gov_max_px = 16.f;   /* the governor's ceiling (64 bins x 0.25 px); "31 16 5" HARDWARE candidate */
         q->gov_lod_max = 5.f;
-    } else if (id == OSK_QUALITY_M3) {
+    } else if (id == OSK_QUALITY_M3 || id == OSK_QUALITY_VISUALS || id == OSK_QUALITY_BATTERY) {
         q->id = OSK_QUALITY_M3;
         snprintf(q->name, sizeof q->name, "m3");
         q->pacing = OSK_QUALITY_PACING_VBLANK;
@@ -127,11 +128,54 @@ void osk_quality_preset(OskQuality *q, OskQualityId id) {
         q->ptc_px = 11500.f;            /* 60 FPS waterfall/firestorm fillrate cap */
         q->ptc_px_max = 120000.f;       /* m1's budget while frames are on time (fx/ptc_budget.h): fire pit smoke, full flames */
         q->ptc_birth = 0.90f;           /* higher particle birth rate (up from 0.85) */
+        q->gov_auto_ms = 25.f;
         q->gov_base_ms = 5.0f;
         q->gov_max_px = 42.f;           /* safety net for peak flythrough frames while staying low normally */
         q->gov_lod_max = 5.0f;          /* sharper worst-case mesh LOD (down from x5.5) */
     }
+    if (id == OSK_QUALITY_VISUALS || id == OSK_QUALITY_BATTERY) { /* m3 at half the frames */
+        q->id = id;
+        snprintf(q->name, sizeof q->name, id == OSK_QUALITY_VISUALS ? "visuals" : "battery");
+        q->vblank_interval = 2;
+        q->frame_budget_ms = 33.3f;
+        q->frame_dt = 1.f / 30.f;
+    }
+    if (id == OSK_QUALITY_VISUALS) { /* twice the time for a frame goes into how far one sees */
+        q->detail_radius = 2;           /* 5x5 cells with all that is in them, Skyrim's uGridsToLoad */
+        q->terrain_radius = 3;
+        q->lod_switch_cells[0] = 6.0f;
+        q->lod_switch_cells[1] = 14.0f;
+        q->lod_switch_cells[2] = 40.0f;
+        q->lod_radius_cells = 128.0f;   /* all of Skyrim */
+        q->lod_obj_radius_cells = 100.0f;
+        q->tree_lod_cells = 26.0f;
+        q->tree_far_cells = 110.0f;
+        q->extra_mem_mb = 56;
+        q->fade_range_mult = 15.0f;     /* the most the original's settings go to */
+        q->min_screen_px = 1.0f;
+        q->z_far = 655360.f;
+        q->grass_radius = 4096.f;
+        q->grass_full = 2200.f;
+        q->grass_max_tris = 150000;
+        q->actor_far_cull_px = 8.f;
+        q->actor_spawn_radius = 14000.f;
+        q->point_lights_max = 4;
+        q->mesh_lod_px = 1.3f;
+        q->nm_lod_px = 120.f;
+        q->lodblk_px = 9.f;
+        q->shadows_far = 1;
+        q->ptc_radius = 7000.f;
+        q->ptc_px = 60000.f;
+        q->ptc_px_max = 240000.f;
+        q->ptc_birth = 1.f;
+        q->gov_budget_ms = 34.f;        /* the model reads some 7 ms more than the GPU takes */
+        q->gov_auto_ms = 36.f;
+        q->gov_max_px = 40.f;           /* villages in one look (Riverwood) */
+        q->gov_lod_max = 6.f;
+    }
 }
+
+OskQualityId osk_quality_mode(int mode) { return mode == 1 ? OSK_QUALITY_VISUALS : mode == 2 ? OSK_QUALITY_BATTERY : OSK_QUALITY_M3; }
 
 static int parse_res(const char *v, u32 *w, u32 *h) {
     unsigned a = 0, b = 0;
@@ -161,6 +205,15 @@ static int apply_kv(OskQuality *q, const char *k, const char *v) {
         return 1;
     }
     if (!strcmp(k, "treelod")) { q->tree_lod_cells = f; return 1; }
+    if (!strcmp(k, "treefar")) { q->tree_far_cells = f; return 1; }
+    if (!strcmp(k, "objrad")) { q->lod_obj_radius_cells = f; return 1; }
+    if (!strcmp(k, "mem")) { q->extra_mem_mb = (u32)f; return 1; }
+    if (!strcmp(k, "zfar")) { q->z_far = f; return 1; }
+    if (!strcmp(k, "spawn")) { q->actor_spawn_radius = f; return 1; }
+    if (!strcmp(k, "actorpx")) { q->actor_far_cull_px = f; return 1; }
+    if (!strcmp(k, "lodblk")) { q->lodblk_px = f; return 1; }
+    if (!strcmp(k, "shadows")) { q->shadows_far = u != 0; return 1; }
+    if (!strcmp(k, "grass_full")) { q->grass_full = f; return 1; }
     if (!strcmp(k, "minpx")) { q->min_screen_px = f; return 1; }
     if (!strcmp(k, "fade")) { q->fade_range_mult = f; return 1; }
     if (!strcmp(k, "fade_items")) { q->fade_items_rel = f; return 1; }
@@ -202,6 +255,8 @@ int osk_quality_parse(OskQuality *q, const char *text) {
         if (!strcmp(n, "m1")) osk_quality_preset(q, OSK_QUALITY_M1);
         else if (!strcmp(n, "m2")) osk_quality_preset(q, OSK_QUALITY_M2);
         else if (!strcmp(n, "m3")) osk_quality_preset(q, OSK_QUALITY_M3);
+        else if (!strcmp(n, "visuals")) osk_quality_preset(q, OSK_QUALITY_VISUALS);
+        else if (!strcmp(n, "battery")) osk_quality_preset(q, OSK_QUALITY_BATTERY);
         else {
             OSK_LOGW("quality: unknown profile '%s', using m1", tok[0]);
             osk_quality_preset(q, OSK_QUALITY_M1);

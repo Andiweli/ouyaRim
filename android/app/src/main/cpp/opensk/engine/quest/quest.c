@@ -2298,7 +2298,7 @@ static void save_ext(OskQuestSys *qs, QW *w) {
     for (u32 i = 0; i < OSK_Q_MAX_SCENES; i++) if (qs->scenes[i].scene) qw(w, &qs->scenes[i], sizeof(SceneRun));
     QRuntimeSave rt;
     memset(&rt, 0, sizeof rt);
-    rt.fx_clock = qs->fx_clock, rt.los_t = qs->los_t;
+    rt.fx_clock = (f32)qs->fx_clock, rt.los_t = qs->los_t;
     rt.player_controls = qs->player_controls, rt.ntied = qs->ntied, rt.npose = qs->npose, rt.ntrig_in = qs->ntrig_in;
     rt.nriders = qs->nriders, rt.ntethers = qs->ntethers, rt.nidle_play = qs->nidle_play, rt.nsummons_rr = qs->summon_rr;
     rt.nbreak = qs->break_rr | qs->nbreak_self << 16, rt.nxact = qs->nxact, rt.npending = qs->npending_trigs;

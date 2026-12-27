@@ -191,6 +191,8 @@ void osk_res_default_config(OskResConfig *cfg);
 OskResult osk_res_init(const OskResConfig *cfg);
 /* Destroys every GPU resource; waits for outstanding reads (pumps the stream). */
 void osk_res_shutdown(void);
+void osk_res_set_budget(u32 type, u32 bytes); /* from now on; what is over it goes as new things come */
+void osk_res_set_upgrades(u32 in_flight); /* max_upgrades_in_flight from now on */
 
 OskResMesh osk_res_mesh_acquire(u64 key, f32 priority);
 OskResTexture osk_res_texture_acquire(u64 key, f32 priority);

@@ -237,7 +237,7 @@ static void card(void) {
         if (!maxed) perk_open(form, &need, &need_perk);
         if (ui_row("PERK", form, &p, sizeof p)) {
             char raw_name[96] = "";
-            ui_stru(p.desc, desc, sizeof desc);
+            ui_desc_text_u(p.desc, desc, sizeof desc);
             ui_stru(p.name, raw_name, sizeof raw_name);
             if (n->ranks > 1) snprintf(name, sizeof name, "%s (%d/%d)", raw_name, n->owned, n->ranks);
             else snprintf(name, sizeof name, "%s", raw_name);

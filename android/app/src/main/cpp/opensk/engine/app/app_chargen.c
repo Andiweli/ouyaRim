@@ -18,6 +18,7 @@
 #include "platform/file.h"
 #include "quest/quest.h"
 
+#define WORN_MAX 24
 typedef struct WornAsyncReq {
     u32 gen;
     u8 slot, which; /* which: 0 = _0.nif, 1 = _1.nif */
@@ -40,7 +41,7 @@ static struct {
         u8 *m1, *m0;
         u32 n1, n0;
         WornAsyncReq *req1, *req0;
-    } worn[12]; /* worn meshes as this body wears them */
+    } worn[WORN_MAX]; /* worn meshes as this body wears them */
 } C;
 
 static void mount_opt(const char *root, const char *name) {
@@ -140,7 +141,7 @@ static void worn_slot_cancel(int i) {
 static void on_worn_stream(void *user, OskStreamId id, OskResult result, void *dst, u32 size) {
     (void)id;
     WornAsyncReq *req = (WornAsyncReq *)user;
-    if (req->gen && req->gen == C.worn_gen && req->slot < 12) {
+    if (req->gen && req->gen == C.worn_gen && req->slot < WORN_MAX) {
         const int i = (int)req->slot;
         if (req->which == 1) {
             C.worn[i].req1 = NULL;
@@ -189,12 +190,12 @@ static WornAsyncReq *worn_stream_key(int slot, u8 which, u64 key) {
 
 /* What the player wears, fitted to them (osk_cg_worn); `key` when nothing of it changes. begin .. end around the set. */
 void app_chargen_worn_begin(void) {
-    for (u32 i = 0; i < 12; i++) C.worn[i].used = 0;
+    for (u32 i = 0; i < WORN_MAX; i++) C.worn[i].used = 0;
 }
 u64 app_chargen_worn(const char *path, u64 key) {
     if (!C.look.race || !key) return key;
     int at = -1;
-    for (int i = 0; i < 12; i++) {
+    for (int i = 0; i < WORN_MAX; i++) {
         if (C.worn[i].path == key && C.worn[i].rev == C.rev) {
             C.worn[i].used = 1;
             return C.worn[i].key ? C.worn[i].key : key;
@@ -228,7 +229,7 @@ u64 app_chargen_worn(const char *path, u64 key) {
     return C.worn[at].key ? C.worn[at].key : key;
 }
 void app_chargen_worn_end(void) { /* the body has them by now */
-    for (int i = 0; i < 12; i++) {
+    for (int i = 0; i < WORN_MAX; i++) {
         if (C.worn[i].used || !C.worn[i].path) continue;
         worn_slot_cancel(i);
         if (C.worn[i].key) osk_body_alias_mesh(C.worn[i].key, 0);

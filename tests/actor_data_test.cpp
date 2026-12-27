@@ -8,12 +8,14 @@
 //      actors, creature collapse without a death clip, furniture clips loaded on first use, actor update cost.
 #include "asset_mock_gpu.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 #include <sys/stat.h>
+#include <thread>
 #include <vector>
 #include <unistd.h>
 
@@ -110,6 +112,13 @@ static void run_frames(int n, const OskFrameView &v, const f32 player[3], const 
                 if (!std::isfinite(it.bones[k]) || std::fabs(it.bones[k]) > 1e5f) { g_draws_bad++; break; }
         }
     }
+}
+
+// As the loading screen does: until everybody has the clips of the seat he is to be found in.
+static void arrive(const OskFrameView &v, const f32 player[3], const OskCollisionWorld *col, OskDrawList *dl) {
+    run_frames(20, v, player, col, dl);
+    for (int i = 0; i < 2000 && osk_actors_arriving(); i++) run_frames(1, v, player, col, dl), std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CHECK(osk_actors_arriving() == 0);
 }
 
 // ---- CPU skinning of one actor's meshes (actor space), for the head-part check and the capture ----
@@ -462,8 +471,8 @@ static void riverwood_schedules(OskCollisionWorld *col) {
     OskFrameView iv;
     make_view(iv, ieye, iat);
     f32 iplayer[3] = {-300.f, -200.f, 0.f};
-    run_frames(120, iv, iplayer, nullptr, &dl);
-    run_frames(1800, iv, iplayer, nullptr, &dl); // F5: 30 s: patrons walk to chairs / benches and sit down
+    arrive(iv, iplayer, nullptr, &dl);
+    run_frames(1900, iv, iplayer, nullptr, &dl); // F5: 30 s: patrons walk to chairs / benches and sit down
     int inn_furn = count_furniture("Sleeping Giant Inn 21:30 after 32 s");
     CHECK(inn_furn >= 2);
     print_town("21:30 inside the Sleeping Giant Inn");
@@ -481,6 +490,8 @@ static void riverwood_schedules(OskCollisionWorld *col) {
     osk_actors_set_game_time(23.5f, 0);
     run_frames(2, v, player, col, &dl);
     osk_actors_set_location(0, 0x133C7);
+    run_frames(20, iv, iplayer, nullptr, &dl);
+    arrive(iv, iplayer, nullptr, &dl);
     run_frames(1800, iv, iplayer, nullptr, &dl);
     int sleepers = 0, floating = 0;
     for (u32 i = 0; i < 64; i++) {
@@ -568,6 +579,7 @@ static void a1_checks(OskCollisionWorld *col) {
     run_frames(2, v, player, col, &dl);
     u32 mem_start = st->mem_bytes;
     wait_nav(500);
+    arrive(v, player, col, &dl);
     run_frames(600, v, player, col, &dl);
     wait_nav(200);
     run_frames(600, v, player, col, &dl);

@@ -34,6 +34,8 @@ void ui_strp(OskRecStr s, char *out, u32 cap); /* records.osk strings */
 void ui_stru(OskRecStr s, char *out, u32 cap); /* ui_records.osk strings */
 
 /* One sentence per effect as the item cards show them (html). Returns the number shown. */
+void ui_desc_text(OskRecStr s, const UiEffect *e, char *out, u32 cap); /* a record's DESC with its numbers */
+void ui_desc_text_u(OskRecStr s, char *out, u32 cap); /* the same of ui_records.osk's */
 u32 ui_effects_text(const UiEffect *e, u32 n, char *out, u32 cap);
 u32 ui_spell_effects(u32 spel, UiEffect *out, u32 cap);
 /* The enchantment on an item (ENCH, 0 = none) and what one does. */

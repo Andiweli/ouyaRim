@@ -181,7 +181,7 @@ static const std::map<u32, std::vector<Field>> &fields() {
                              FB(OskRecMgef, sound_level), FB(OskRecMgef, conditions), FD(OskRecMgef, second_av), FX(OskRecMgef, casting_art), FX(OskRecMgef, hit_art),
                              FX(OskRecMgef, impact_data), FF(OskRecMgef, skill_usage_mult), FX(OskRecMgef, dual_cast),
                              FX(OskRecMgef, enchant_art), FX(OskRecMgef, equip_ability), FX(OskRecMgef, perk),
-                             FA(OskRecMgef, sounds, 'X', 6), FE(OskRecMgef, keywords, 1)}},
+                             FA(OskRecMgef, sounds, 'X', 6), FE(OskRecMgef, keywords, 1), FX(OskRecMgef, menu_object)}},
         {fourcc_of("ENCH"), {FS(OskRecEnch, name), FD(OskRecEnch, cost), FX(OskRecEnch, flags), FB(OskRecEnch, cast_type),
                              FB(OskRecEnch, delivery), FB(OskRecEnch, type), FD(OskRecEnch, charge), FF(OskRecEnch, charge_time),
                              FX(OskRecEnch, base_enchantment), FX(OskRecEnch, worn_restrictions), FE(OskRecEnch, effects, 4), FX(OskRecEnch, cond_mask)}},
@@ -547,6 +547,9 @@ int main(int argc, char **argv) {
         std::string list;
         for (const auto &m : res.actors.meshes_needed) list += m + "\n";
         write_text(out_dir + "/actors_meshes_needed.txt", list);
+        list.clear();
+        for (const auto &m : res.actors.wardrobe) list += m + "\n";
+        write_text(out_dir + "/wardrobe_needed.txt", list);
         std::string vlist;
         for (const auto &v : res.actors.variants) vlist += v.second;
         write_text(out_dir + "/actors_variants.txt", vlist);

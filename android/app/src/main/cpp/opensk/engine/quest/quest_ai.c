@@ -1529,8 +1529,9 @@ static int move_step(OskQuestSys *qs, AiActor *a, f32 dt, f32 radius) {
  * original: Falion, 7450 units from his circle before four hours' wait, stood 282 from it after; on foot he stops at 610 of his
  * 700, where VC01's line, within 500, is not said and the quest hangs.) */
 #define SKIP_SETTLES_S 3.f /* the new hour's packages are found and begin */
-void osk_quest_hour_passes(OskQuestSys *qs) {
+void osk_quest_hour_passes(OskQuestSys *qs, f32 seconds) {
     if (!qs) return;
+    if (seconds > 0.f) qs->fx_clock += seconds; /* what lasts so many seconds */
     qs->skipped_t = SKIP_SETTLES_S;
     memset(qs->ai_arrived, 0, sizeof qs->ai_arrived);
 }
@@ -7506,8 +7507,10 @@ int osk_quest_actor_hostile(OskQuestSys *qs, u32 actor) { return osk_quest_actor
  *    against anyone who is no friend.
  *  - who comes near (HOSTILE_NEAR): "aggro radius behaviour" (ai[6] bit 0) is for those who are neither friend nor enemy,
  *    whatever the aggression: Unaggressive wolves and bears, Aggressive skeevers, giants and the ...Aggro1024 bandits of
- *    the towers and camps. Deer, elk, hares, goats and foxes carry the flag too, with Cowardly confidence, and flee. */
-enum { HOSTILE_NO, HOSTILE_NEAR, HOSTILE_SIGHT };
+ *    the towers and camps.
+ *  - deer, elk, hares, goats and foxes have the radius too (TESV.exe 0x6CFED0 does not ask how brave one is), with Cowardly
+ *    confidence: who comes near makes them run (HOSTILE_SHY; osk_quest_actor_shies). */
+enum { HOSTILE_NO, HOSTILE_NEAR, HOSTILE_SIGHT, HOSTILE_SHY };
 /* The rings round one whose AI data `na` is (a row of the table; the form it belongs to is its key). */
 static OskRecAggro rings_of(const OskQuestSys *qs, const OskRecNpc *na) {
     const OskRecTableHeader *h = (const OskRecTableHeader *)qs->t.npc;
@@ -7520,17 +7523,17 @@ static u32 rings_most(const OskRecAggro *r) {
     const u32 m = r->warn > r->warn_attack ? r->warn : r->warn_attack;
     return m > r->attack ? m : r->attack;
 }
-static int hostile_how_kv(OskQuestSys *qs, u32 actor, u32 npc, OskRecAggro *rings, int kv) {
+static int hostile_or_shy(OskQuestSys *qs, u32 actor, u32 npc, OskRecAggro *rings, int kv) {
     if (!actor || actor == OSK_PLAYER_REF || ref_dead(qs, actor) || osk_quest_ignores_combat(qs, actor)) return HOSTILE_NO;
     const u32 side = side_of(qs, actor);
     if (side == OSK_PLAYER_REF) return HOSTILE_NO;                /* the player's own */
-    if (side != actor) return hostile_how_kv(qs, side, 0, rings, kv); /* as whom it fights for */
+    if (side != actor) return hostile_or_shy(qs, side, 0, rings, kv); /* as whom it fights for */
     const u32 *ct = osk_q_kv(qs, KV_COMBAT, actor, 0, 0);
     if (kv && ((ct && *ct == OSK_PLAYER_REF) || also_fights(qs, actor, OSK_PLAYER_REF))) return HOSTILE_SIGHT; /* StartCombat(player) from a script */
     const OskRecNpc *na = osk_q_actor_npc_part_as(qs, actor, npc, OSK_TPL_AI_DATA);
     if (!na) return HOSTILE_NO;
     const f32 ag = actor_aggression(qs, actor, na);
-    const int territorial = (na->ai[6] & 1) && na->ai[1] >= 2;
+    const int territorial = na->ai[6] & 1;
     /* TESV.exe 0x6CFE30: who is not aggressive attacks an enemy too when he is to be attacked on sight (a werewolf) */
     const int outlaw = (osk_quest_actor_state(qs, OSK_PLAYER_REF) & OSK_QAS_ATTACK_ON_SIGHT) != 0;
     if (ag < 0.5f && !territorial && !outlaw) return HOSTILE_NO;
@@ -7554,7 +7557,11 @@ static int hostile_how_kv(OskQuestSys *qs, u32 actor, u32 npc, OskRecAggro *ring
     if (ag >= 1.5f || (enemy && (outlaw || ag >= 0.5f))) return HOSTILE_SIGHT;
     if (!territorial) return HOSTILE_NO;
     *rings = rings_of(qs, na);
-    return HOSTILE_NEAR;
+    return na->ai[1] < 2 ? HOSTILE_SHY : HOSTILE_NEAR;
+}
+static int hostile_how_kv(OskQuestSys *qs, u32 actor, u32 npc, OskRecAggro *rings, int kv) {
+    const int how = hostile_or_shy(qs, actor, npc, rings, kv);
+    return how == HOSTILE_SHY ? HOSTILE_NO : how;
 }
 static int hostile_how(OskQuestSys *qs, u32 actor, u32 npc, OskRecAggro *rings) { return hostile_how_kv(qs, actor, npc, rings, 1); }
 /* Hostile by what it is (factions, aggression), not by the fight it is in now. */
@@ -7571,6 +7578,10 @@ f32 osk_quest_actor_aggro_range(OskQuestSys *qs, u32 actor, u32 npc, f32 sight) 
     const int how = hostile_how(qs, actor, npc, &rings);
     const f32 r = (f32)rings_most(&rings);
     return how == HOSTILE_NO ? 0.f : how == HOSTILE_NEAR && r > 0.f && r < sight ? r : sight;
+}
+f32 osk_quest_actor_shies(OskQuestSys *qs, u32 actor, u32 npc) {
+    OskRecAggro r = {0};
+    return qs && hostile_or_shy(qs, actor, npc, &r, 1) == HOSTILE_SHY ? (f32)(r.attack ? r.attack : r.warn_attack) : 0.f;
 }
 int osk_quest_actor_rings(OskQuestSys *qs, u32 actor, u32 npc, OskRecAggro *rings) {
     return hostile_how(qs, actor, npc, rings) == HOSTILE_NEAR && rings_most(rings) > 0;
@@ -7658,7 +7669,7 @@ f32 osk_quest_actors_near(OskQuestSys *qs, u32 a, u32 npc_a, u32 b, u32 npc_b) {
     if (!qs || !a || !b || a == b || b == OSK_PLAYER_REF || ref_dead(qs, a) || ref_dead(qs, b) || osk_quest_ignores_combat(qs, a)) return 0.f;
     if (side_of(qs, a) != a || side_of(qs, b) != b) return 0.f; /* (somebody's own: osk_quest_actors_hostile) */
     const OskRecNpc *na = osk_q_actor_npc_part_as(qs, a, npc_a, OSK_TPL_AI_DATA);
-    if (!na || !(na->ai[6] & 1) || na->ai[1] < 2) return 0.f; /* (as for the player: deer have a radius and are cowards) */
+    if (!na || !(na->ai[6] & 1)) return 0.f;
     u32 fa[24], fb[24];
     const u32 ca = actor_factions(qs, a, npc_a, fa, 24), cb = actor_factions(qs, b, npc_b, fb, 24);
     for (u32 i = 0; i < ca; i++)

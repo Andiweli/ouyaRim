@@ -135,8 +135,9 @@ void osk_items_set_npc_carries_fn(void (*fn)(u32 npc, u32 *inventory, u32 *weapo
 /* 3rd-person male model key of an armour (ARMA MOD2, weight-slider variant _1 applied) and whether it exists in the
  * mounted paks. Returns 0 when unknown. */
 u64 osk_items_armor_model(u32 armo_form, int first_person);
-/* Its path, as one of that race (0 = any) and sex wears it. */
-int osk_items_armor_path(u32 armo_form, u32 race, int female, int first_person, char *path, u32 cap);
+/* The paths of all it puts on one of that race (0 = any) and sex: a hooded robe is two. biped: the slots they take. */
+#define OSK_ITEM_PATH 220
+u32 osk_items_armor_paths(u32 armo_form, u32 race, int female, int first_person, char (*path)[OSK_ITEM_PATH], u32 cap, u32 *biped);
 
 /* ---- things the player made: potions, improved and enchanted gear. Each has a form id of its own that the item
  * database knows like any other; osk_item_base() is the record it was made from. */
@@ -341,6 +342,9 @@ void osk_inv_set_used_fn(void (*fn)(u32 form, const OskItemEffect *fx, u32 n)); 
 /* Advances active restore/damage/buff effects; adds this frame's health/magicka/stamina delta to delta[3]. Instant
  * effects are returned on the first tick (dt may be 0, e.g. while the menu is open). Returns the active count. */
 u32 osk_inv_effects_tick(f32 dt, f32 delta[3]);
+/* What the player is under of what he drank, ate and wears: for the list of active effects. */
+typedef struct OskInvEffect { u32 form, mgef; f32 mag, left; /* 0: as long as it is worn */ } OskInvEffect;
+u32 osk_inv_effect_list(OskInvEffect *out, u32 cap);
 /* Restore actor value of a magic effect: 0 health, 1 magicka, 2 stamina, -1 not a restore effect. */
 int osk_item_effect_av(u32 mgef);
 

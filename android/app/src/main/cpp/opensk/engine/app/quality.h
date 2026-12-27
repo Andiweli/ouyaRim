@@ -4,7 +4,11 @@
  *
  *   m1  30 fps (vblank interval 2), 960x544: exactly the engine defaults, no profile applied (the host default)
  *   m2  40 fps on the fixed 60 Hz panel: alternating 2/1-vblank presentation, 25 ms frame budget
- *   m3  60 fps (vblank interval 1), 16.7 ms frame budget: the Vita default
+ *   m3  60 fps (vblank interval 1), 16.7 ms frame budget: the Vita default ("Performance")
+ *   visuals  30 fps (vblank interval 2) with everything seen much farther
+ *   battery  m3 at 30 fps: the same picture, the console rests half the time
+ *
+ * The settings menu chooses between the last three (Settings > Display > Mode; osk_quality_mode).
  *
  * Selection: Vita ux0:data/opensk/quality.txt, host (osk-sim) env OSK_QUALITY. Text = a profile name optionally
  * followed by key=value overrides (separated by whitespace, newlines or ';'), e.g. "m3", "m3 res=720x408 pl=4".
@@ -20,7 +24,7 @@
 
 #include <osk/types.h>
 
-typedef enum OskQualityId { OSK_QUALITY_M1 = 1, OSK_QUALITY_M2 = 2, OSK_QUALITY_M3 = 3 } OskQualityId;
+typedef enum OskQualityId { OSK_QUALITY_M1 = 1, OSK_QUALITY_M2 = 2, OSK_QUALITY_M3 = 3, OSK_QUALITY_VISUALS = 4, OSK_QUALITY_BATTERY = 5 } OskQualityId;
 
 enum {
     OSK_QUALITY_PACING_VBLANK = 0, /* every frame waits `vblank_interval` vblanks (2 = 30 fps, 1 = 60 fps) */
@@ -49,11 +53,13 @@ typedef struct OskQuality {
     f32 fade_range_mult;      /* static ref fade range multiplier (5.0) */
     f32 fade_items_rel;       /* pickable items' fade multiplier over fade_range_mult (Skyrim Items / Objects); 0 = world 3/5 */
     f32 min_screen_px;        /* world size culling: projected radius threshold (1.0) */
+    u32 extra_mem_mb;         /* of the renderer's spare main memory, for meshes and textures (0) */
     f32 z_far;                /* camera far clip plane (131072) */
     /* grass (engine/grass OskGrassConfig) */
     f32 grass_radius;         /* units (1280) */
     f32 grass_density;        /* density_scale multiplier (1) */
     f32 grass_far_density;    /* far-chunk grass tier-0 density (0.35) */
+    f32 grass_full;           /* grass farther than this stands thinner (384) */
     u32 grass_max_tris;       /* per-frame triangle cap (12000) */
     /* actors */
     f32 actor_far_cull_px;    /* non-combat/dialogue far cull height in px (25.0) */
@@ -64,6 +70,8 @@ typedef struct OskQuality {
     u32 point_lights_max;     /* frame point lights (<= 4) */
     /* renderer (engine/gfx: OskGfxConfig defaults; switch files still win) */
     f32 mesh_lod_px;          /* per-mesh LOD projected-error threshold (2.0) */
+    f32 lodblk_px;            /* how far off a distant land block may be on the screen (gfx_meshlod.h); 0 = OSK_LODBLK_PX */
+    u32 shadows_far;          /* 1 = the wide shadow map (OSK_SHADOW_RADIUS_HIGH) wherever the player is */
     f32 nm_lod_px;            /* normal-mapped statics below this projected radius use the per-vertex lit twin (0 = off) */
     u32 at_solid;             /* T-ALPHA never-discarding alpha test drawn opaque: 0 off, 1 same image, 2 material program (2) */
     u32 at_order;             /* T-ALPHA alpha-test pass in front-to-back bands (1) */
@@ -71,6 +79,7 @@ typedef struct OskQuality {
     f32 gov_budget_ms;        /* 34 for m1; <= 0 = off */
     f32 gov_base_ms;          /* model constant (7.2 = the full-resolution, full-shading HARDWARE fit) */
     f32 gov_max_px;           /* cull radius ceiling (12; <= 16) */
+    f32 gov_auto_ms;          /* the display's timing may raise the budget to this (closed loop); 0 = the budget is fixed */
     f32 gov_lod_max;          /* per-mesh LOD multiplier ceiling (4) */
     /* T-PARTICLES (engine/fx/particles.h; the switch file particles.txt / OSK_PARTICLES still wins) */
     u32 ptc_max;              /* live particle cap (2048) */
@@ -83,11 +92,13 @@ typedef struct OskQuality {
 
 /* Built-in profile `id` (out-of-range = m1). */
 void osk_quality_preset(OskQuality *q, OskQualityId id);
+/* What the settings menu's Mode stands for: 0 Performance, 1 Visuals, 2 Battery. */
+OskQualityId osk_quality_mode(int mode);
 /* Parses "<profile> [key=value ...]" into q (starts from the named preset; NULL / empty = m1). Returns 1 when the text
  * named a known profile, 0 when it fell back to m1. Keys: res=WxH vblank=N pacing=40|vblank budget=MS dt=S detail=N
  * terrain=N lod=A,B,C[,R] treelod=CELLS minpx=PX grass=RADIUS grass_density=K grass_far=K grass_tris=N pl=N meshlod=PX nmlod=PX
  * atsolid=N atorder=N gov=BUDGET gov_base=MS gov_px=PX gov_lod=X ptc_max=N ptc_emitters=N ptc_radius=UNITS ptc_px=PX
- * ptc_px_max=PX ptc_birth=K. */
+ * ptc_px_max=PX ptc_birth=K treefar=CELLS objrad=CELLS zfar=UNITS spawn=UNITS actorpx=PX lodblk=PX shadows=0|1 grass_full=UNITS. */
 int osk_quality_parse(OskQuality *q, const char *text);
 /* Applies drawdist.txt / OSK_DRAWDIST multiplier (1.0 = exact legacy baseline; >1.0 up to 10.0 = expanded far
  * rendering using decoupled L16 .bto, merged 16x16 far tree super-blocks, far clip extension, etc.). */

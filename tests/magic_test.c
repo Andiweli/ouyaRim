@@ -490,6 +490,63 @@ static void test_shout(void) {
     }
 }
 
+/* Every power recovers by itself, none waits for the voice (nor the voice for one), and hours that pass count (issue #174). */
+static void use_voice(void) {
+    g_in.shout_held = 1;
+    run(0.1f);
+    g_in.shout_held = 0;
+    run(1.f / 30.f);
+}
+static void test_powers(void) {
+    static OskMagicShout sh, rage, eye;
+    make_force(&sh);
+    make_force(&rage), make_force(&eye);
+    rage.form_id = 0xAA025, rage.power = 1, rage.word_count = 1, rage.recovery[0] = 4320.f;
+    eye.form_id = 0xAA01E, eye.power = 1, eye.word_count = 1, eye.recovery[0] = 3.f;
+    setup();
+    g_in.shout_cooldown_mult = 0.8f; /* (Talos: the voice only) */
+    osk_magic_set_shout(&g_m, &rage, 1);
+    use_voice();
+    CHECK(g_m.shouts == 1);
+    NEAR(g_m.shout_cooldown, 4320.f, 0.1f);
+    osk_magic_set_shout(&g_m, &eye, 1); /* the other power, at once, and again in three seconds */
+    use_voice();
+    CHECK(g_m.shouts == 2);
+    use_voice();
+    CHECK(g_m.shouts == 2);
+    run(3.f);
+    use_voice();
+    CHECK(g_m.shouts == 3);
+    osk_magic_set_shout(&g_m, &sh, 1); /* and the voice */
+    CHECK(g_m.shout_cooldown == 0.f);
+    use_voice();
+    CHECK(g_m.shouts == 4);
+    NEAR(g_m.shout_cooldown, 12.f, 0.1f);
+    osk_magic_set_shout(&g_m, &rage, 1);
+    use_voice();
+    CHECK(g_m.shouts == 4 && g_m.shout_cooldown > 4300.f && g_m.shout_cooldown < 4320.f);
+    NEAR(osk_magic_wait_left(&g_m, 0), 12.f, 0.3f);
+    osk_magic_set_shout(&g_m, NULL, 0); /* out of the slot and back: it is still used up */
+    osk_magic_set_shout(&g_m, &rage, 1);
+    use_voice();
+    CHECK(g_m.shouts == 4);
+    osk_magic_time_passes(&g_m, 180.f); /* an hour of the world's: the voice is back, the power is not */
+    CHECK(osk_magic_wait_left(&g_m, 0) == 0.f && g_m.shout_cooldown > 4100.f);
+    for (int i = 0; i < 23; i++) osk_magic_time_passes(&g_m, 180.f);
+    CHECK(g_m.shout_cooldown == 0.f);
+    use_voice();
+    CHECK(g_m.shouts == 5);
+    /* what lasts ends as well */
+    OskMagicSpell c;
+    make_candlelight(&c);
+    osk_magic_restore_light(&g_m, &c, 60.f);
+    osk_magic_time_passes(&g_m, 20.f);
+    NEAR(osk_magic_light_remaining(&g_m, NULL), 40.f, 1e-3f);
+    osk_magic_time_passes(&g_m, 180.f);
+    CHECK(osk_magic_light_remaining(&g_m, NULL) == 0.f);
+    g_in.shout_cooldown_mult = 0.f;
+}
+
 /* T-QUEST5: OnSpellCast / OnMagicEffectApply hooks: one cast per shout (the level's spell), one effect event per
  * effect at first contact only; no word unlocked = no shout */
 static void test_quest_hooks(void) {
@@ -1248,6 +1305,7 @@ int main(void) {
     test_firebolt();
     test_healing_light();
     test_shout();
+    test_powers();
     test_quest_hooks();
     test_save();
     test_fx_budget();

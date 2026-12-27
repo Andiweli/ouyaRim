@@ -76,7 +76,7 @@ void inv_made_info(const OskMadeItem *m, OskItemInfo *o) {
         snprintf(o->name, sizeof o->name, "%s (%s)", name, osk_say(quality_name(m->quality)));
     }
     if (o->kind == OSK_ITEM_WEAPON || o->kind == OSK_ITEM_AMMO) o->damage += up;
-    if (o->kind == OSK_ITEM_ARMOR) o->armor_rating += o->biped & (1u << 2) ? 2.f * up : up;
+    if (o->kind == OSK_ITEM_ARMOR && o->armor_type != 2) o->armor_rating += o->biped & (1u << 2) ? 2.f * up : up;
     if (m->ench) o->enchantment = m->ench;
     if (m->ench && m->charge_cost > 0.f) o->ench_value = osk_ench_value_added(o->kind == OSK_ITEM_ARMOR, m->max_charge, m->charge_cost);
     if (m->value) o->value = m->value;

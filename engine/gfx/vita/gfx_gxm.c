@@ -513,6 +513,35 @@ void osk_gfx_set_pacing(u32 pacing) {
     GFX_LOGI("pacing %s", pacing == OSK_GFX_PACING_40 ? "40 fps (alternating 2/1 vblank waits)" : "vblank interval");
 }
 
+/* How far off a mesh and a distant block may be, by the configuration; the files of an A/B run win. */
+static void lod_defaults(void) {
+    SceIoStat st;
+    const u32 def10 = g_gfx.cfg.mesh_lod_px > 0.0f ? (u32)(g_gfx.cfg.mesh_lod_px * 10.0f + 0.5f) : 20u;
+    g_gfx.mesh_lod_px = (f32)diag_file_u32("gfx_mesh_lod_px", def10, NULL) * 0.1f;
+    if (sceIoGetstat("ux0:data/opensk/gfx_mesh_lod_off", &st) >= 0) g_gfx.mesh_lod_px = 0.0f;
+    g_gfx.mesh_lod_def = g_gfx.mesh_lod_px;
+    g_gfx.lodblk_lod_px = diag_toggle_f32("lodblk_opt.txt", "OSK_LODBLK_OPT", 12.0f, NULL);
+    if (!(g_gfx.lodblk_lod_px > 0.0f) && sceIoGetstat("ux0:data/opensk/lodblk_opt.txt", &st) < 0)
+        g_gfx.lodblk_lod_px = g_gfx.cfg.lodblk_px > 0.0f ? g_gfx.cfg.lodblk_px : OSK_LODBLK_PX;
+    g_gfx.lodblk_lod_def = g_gfx.lodblk_lod_px;
+}
+
+void osk_gfx_set_detail(const OskGfxConfig *cfg) {
+    osk_gfx_rt_sync();
+    osk_gfx_set_pacing(cfg->pacing);
+    osk_gfx_set_vblank_interval(cfg->vblank_interval);
+    g_gfx.vblank_def = cfg->vblank_interval;
+    g_gfx.cfg.mesh_lod_px = cfg->mesh_lod_px, g_gfx.cfg.lodblk_px = cfg->lodblk_px, g_gfx.cfg.nm_lod_px = cfg->nm_lod_px;
+    g_gfx.cfg.gov_budget_ms = cfg->gov_budget_ms, g_gfx.cfg.gov_base_ms = cfg->gov_base_ms, g_gfx.cfg.gov_auto_ms = cfg->gov_auto_ms;
+    g_gfx.cfg.gov_max_px = cfg->gov_max_px, g_gfx.cfg.gov_lod_max = cfg->gov_lod_max;
+    lod_defaults();
+    g_gfx.nm_lod_px_def = cfg->nm_lod_px > 0.0f ? cfg->nm_lod_px : 0.0f;
+    osk_gfx_set_nm_lod(g_gfx.nm_lod_px_def);
+    gfx_governor_again();
+    GFX_LOGI("detail: %u vblanks a frame, mesh LOD %.1f px, distant blocks %.1f px, normal maps from %.0f px", (unsigned)cfg->vblank_interval,
+             (double)g_gfx.mesh_lod_px, (double)g_gfx.lodblk_lod_px, (double)g_gfx.nm_lod_px_def);
+}
+
 OskResult osk_gfx_init(const OskGfxConfig *cfg) {
     if (g_gfx.initialised) return OSK_OK;
     memset(&g_gfx, 0, sizeof g_gfx);
@@ -530,7 +559,7 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
         cdram_try[1] = mb > 72 ? 72u << 20 : 0;
         cdram_try[2] = mb > 64 ? 64u << 20 : 0;
     }
-    if (!g_gfx.cfg.main_gpu_bytes) g_gfx.cfg.main_gpu_bytes = 32u << 20;
+    if (!g_gfx.cfg.main_gpu_bytes) g_gfx.cfg.main_gpu_bytes = GFX_MAIN_POOL_BYTES;
     if (!g_gfx.cfg.frame_ring_bytes) g_gfx.cfg.frame_ring_bytes = 256u << 10;
     if (!g_gfx.cfg.clear_rgba) g_gfx.cfg.clear_rgba = 0xFF402820u;
 
@@ -561,9 +590,11 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
         if (ok < 0) return OSK_ERR_NOMEM;
         g_gfx.cfg.cdram_bytes = g_gfx.pool[GFX_POOL_CDRAM].size;
     }
-    if (pool_create(&g_gfx.pool[GFX_POOL_MAIN], "osk_gpumain", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
-                    g_gfx.cfg.main_gpu_bytes, 4096, s_nodes[GFX_POOL_MAIN], GFX_POOL_NODES) < 0)
-        return OSK_ERR_NOMEM;
+    while (pool_create(&g_gfx.pool[GFX_POOL_MAIN], "osk_gpumain", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                       g_gfx.cfg.main_gpu_bytes, 4096, s_nodes[GFX_POOL_MAIN], GFX_POOL_NODES) < 0) {
+        if (g_gfx.cfg.main_gpu_bytes <= GFX_MAIN_POOL_BYTES) return OSK_ERR_NOMEM;
+        g_gfx.cfg.main_gpu_bytes = GFX_MAIN_POOL_BYTES; /* do without the spare part */
+    }
     gfx_defer_init(&g_gfx.defer, s_defer_storage, GFX_DEFER_CAP);
 
     /* ---- context ---- */
@@ -759,15 +790,7 @@ OskResult osk_gfx_init(const OskGfxConfig *cfg) {
         if (timing_file) osk_gfx_set_gpu_timing_ex(period, sceIoGetstat("ux0:data/opensk/gfx_gpu_timing_raw", &st) < 0);
         /* T-E6 per-mesh LOD threshold, tenths of a pixel (default 10 = 1.0 px); gfx_mesh_lod_off (any content) = full
          * detail (A/B captures; the gpu matrix uses its mesh_lod_off variant instead) */
-        { /* T-M3: the quality profile's threshold is the default (cfg 0 = 2.0 px); the file still wins */
-            const u32 def10 = g_gfx.cfg.mesh_lod_px > 0.0f ? (u32)(g_gfx.cfg.mesh_lod_px * 10.0f + 0.5f) : 20u;
-            g_gfx.mesh_lod_px = (f32)diag_file_u32("gfx_mesh_lod_px", def10, NULL) * 0.1f;
-        }
-        if (sceIoGetstat("ux0:data/opensk/gfx_mesh_lod_off", &st) >= 0) g_gfx.mesh_lod_px = 0.0f;
-        g_gfx.mesh_lod_def = g_gfx.mesh_lod_px;
-        g_gfx.lodblk_lod_px = diag_toggle_f32("lodblk_opt.txt", "OSK_LODBLK_OPT", 12.0f, NULL);
-        if (!(g_gfx.lodblk_lod_px > 0.0f) && sceIoGetstat("ux0:data/opensk/lodblk_opt.txt", &st) < 0) g_gfx.lodblk_lod_px = OSK_LODBLK_PX;
-        g_gfx.lodblk_lod_def = g_gfx.lodblk_lod_px;
+        lod_defaults();
         if (g_gfx.lodblk_lod_px > 0.0f)
             GFX_LOGI("T-NEON2: lodblk_opt ON (lodblk LOD threshold %.1f px)", (double)g_gfx.lodblk_lod_px);
         GFX_LOGI("mesh LOD threshold %.1f px", (double)g_gfx.mesh_lod_px);

@@ -29,7 +29,7 @@
 #include "world/cull.h"
 
 #define BMAX_BONES 128
-#define BMAX_MESH 16 /* T-CHARGEN: armour + race skin + up to 9 head parts */
+#define BMAX_MESH 24 /* T-CHARGEN: armour + race skin + up to 9 head parts */
 
 enum {
     CL_IDLE = 0, CL_IDLE_ARMED, CL_WALK, CL_WALK_ARMED, CL_RUN, CL_RUN_ARMED, CL_SPRINT, CL_JUMP, CL_FALL, CL_LAND,
@@ -710,7 +710,7 @@ static int rig_load(BRig *r, const char *skeleton, const char *const clips[][3])
 
 /* T-CHARGEN: meshes built on the CPU (osk_res_mesh_from_memory, synthetic key) read their skin palette from the
  * original pak entry they were made from. */
-#define BMAX_ALIAS 32
+#define BMAX_ALIAS 64
 static struct { u64 key, src; } g_alias[BMAX_ALIAS];
 
 void osk_body_alias_mesh(u64 key, u64 src_key) {

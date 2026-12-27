@@ -490,7 +490,7 @@ struct OskQuestSys {
     f32 hit_damage;          /* what the next hit on an object takes from it (osk_quest_hit_damage); 0 = nobody said */
     u32 break_rr, nbreak_self; /* nbreak_self: those damaging themselves */
     u32 fx_next;
-    f32 fx_clock;
+    double fx_clock;
     AiTrigIn trig_in[OSK_Q_TRIG_IN];
     u32 trig_gone_rr;
     u32 ntrig_in;

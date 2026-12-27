@@ -38,7 +38,7 @@ Pools are single `sceKernelAllocMemBlock` blocks (`USER_CDRAM_RW`, 256 KB granul
 mapped once with `sceGxmMapMemory` and sub-allocated by `GfxRange` (best fit, 128-byte payload alignment,
 metadata outside GPU memory). Sizes come from `OskGfxConfig`: CDRAM defaults to 80 MB with a fallback ladder of
 72 MB, then 64 MB (T-C2 verified 80 MiB on hardware next to a 16 MB parameter buffer; diagnostics file `gfx_cdram_mb`
-tries one size first), main 32 MB. T-VMEM: a secondary CDRAM pool (CDRAM2) is then taken from what the OS still
+tries one size first), main 32 MB (96 in the game: the 64 more are `osk_gfx_spare_mb`, not in the budgets below). T-VMEM: a secondary CDRAM pool (CDRAM2) is then taken from what the OS still
 has free (min(free − 4 MB, 32 MB); PREDICTED ≈ 10 MB on hardware, 28 MB on Vita3K; `gfx_cdram2_off`,
 `gfx_cdram2_margin_mb`); it is NOT counted in the budgets (headroom; without it 4 MB more is reserved: 29/50/5).
 `osk_gfx_stats()->gpu_mem_used_kb/total_kb` reports usage.

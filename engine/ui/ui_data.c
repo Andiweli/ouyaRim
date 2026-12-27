@@ -158,6 +158,10 @@ void ui_spell_name(const OskUiSpell *s, char *out, u32 cap) {
         if (ui_row("SHOU", s->form, &sh, sizeof sh)) ui_strp(sh.name, out, cap);
     } else if (ui_row("SPEL", s->form, &sp, sizeof sp))
         ui_strp(sp.name, out, cap);
+    else if (s->kind == OSK_UI_ACTIVE && s->form) { /* a potion, something worn */
+        OskItemInfo it;
+        if (osk_items_get(s->form, &it)) snprintf(out, cap, "%s", it.name);
+    }
 }
 void ui_mgef_name(u32 mgef, char *out, u32 cap) {
     OskRecMgef m;
@@ -179,6 +183,37 @@ static void number(Out *o, const char *s, u32 len) {
 static void numberf(Out *o, f32 v) {
     char b[24];
     number(o, b, (u32)snprintf(b, sizeof b, "%d", (int)(v + 0.5f)));
+}
+
+/* A description: <mag>, <dur> and <area> are the effect's (NULL: 0), any other number in <> is meant to stand out. */
+static void sentence(Out *o, const char *t, const UiEffect *e) {
+    for (const char *p = t; *p;) {
+        const char *a = strchr(p, '<'), *b = a ? strchr(a, '>') : NULL;
+        if (!b) {
+            put(o, p, (u32)strlen(p));
+            break;
+        }
+        put(o, p, (u32)(a - p));
+        if (!strncmp(a, "<mag>", 5) || !strncmp(a, "<Mag>", 5)) numberf(o, e ? e->mag : 0.f);
+        else if (!strncmp(a, "<dur>", 5) || !strncmp(a, "<Dur>", 5)) numberf(o, e ? (f32)e->dur : 0.f);
+        else if (!strncmp(a, "<area>", 6)) numberf(o, e ? (f32)e->area : 0.f);
+        else number(o, a + 1, (u32)(b - a - 1));
+        p = b + 1;
+    }
+}
+void ui_desc_text(OskRecStr s, const UiEffect *e, char *out, u32 cap) {
+    char t[512];
+    Out o = {out, 0, cap};
+    out[0] = 0;
+    ui_strp(s, t, sizeof t);
+    sentence(&o, t, e);
+}
+void ui_desc_text_u(OskRecStr s, char *out, u32 cap) {
+    char t[1200];
+    Out o = {out, 0, cap};
+    out[0] = 0;
+    ui_stru(s, t, sizeof t);
+    sentence(&o, t, NULL);
 }
 
 u32 ui_effects_text(const UiEffect *e, u32 n, char *out, u32 cap) {
@@ -208,19 +243,7 @@ u32 ui_effects_text(const UiEffect *e, u32 n, char *out, u32 cap) {
             }
             continue;
         }
-        for (const char *p = t; *p;) {
-            const char *a = strchr(p, '<'), *b = a ? strchr(a, '>') : NULL;
-            if (!b) {
-                put(&o, p, (u32)strlen(p));
-                break;
-            }
-            put(&o, p, (u32)(a - p));
-            if (!strncmp(a, "<mag>", 5) || !strncmp(a, "<Mag>", 5)) numberf(&o, e[i].mag);
-            else if (!strncmp(a, "<dur>", 5) || !strncmp(a, "<Dur>", 5)) numberf(&o, (f32)e[i].dur);
-            else if (!strncmp(a, "<area>", 6)) numberf(&o, (f32)e[i].area);
-            else number(&o, a + 1, (u32)(b - a - 1));
-            p = b + 1;
-        }
+        sentence(&o, t, &e[i]);
     }
     return shown;
 }

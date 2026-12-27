@@ -1028,7 +1028,7 @@ static void test_levelled_hostility(Env &e) {
     nested.template_form = 0x51F1, nested.template_flags = 0xFFF;                                 // a list of a list
     near_by = partly, near_by.ai[0] = 0, near_by.ai[1] = 2;                                       // Unaggressive, Average: "LvlForswornMissileAggro1024"
     bandit.ai[0] = 2, bandit.ai[1] = 4;
-    deer.ai[6] = 1;                                                                               // Cowardly: flees
+    deer.ai[6] = 1, deer.aggro_radius = 1500;                                                                             // Cowardly: flees
     horker.ai[0] = 1, horker.ai[1] = 2, horker.ai[6] = 1;                                         // no radius in the record
     worker.ai[0] = 1, worker.ai[1] = 4;                                                           // Aggressive, no enemy: a guard
     static std::vector<u8> t = oskr_table<OskRecNpc>(OSK_FOURCC('N', 'P', 'C', '_'), {{0x5100, lvl}, {0x5101, partly}, {0x5102, nested},
@@ -1087,7 +1087,11 @@ static void test_levelled_hostility(Env &e) {
     CHECK(osk_quest_actor_aggro_range(e.qs, ref, 0x5112, 1024.f) == 1024.f); // older paks: no radius
     as(0x5111);
     CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5111) == 0);
+    CHECK(osk_quest_actor_shies(e.qs, ref, 0x5111) == 1500.f); // a deer: runs from who comes near
+    as(0x5101);
+    CHECK(osk_quest_actor_shies(e.qs, ref, 0x5101) == 0.f); // (this one attacks)
     as(0x5113);
+    CHECK(osk_quest_actor_shies(e.qs, ref, 0x5113) == 0.f);
     CHECK(osk_quest_actor_hostile_as(e.qs, ref, 0x5113) == 0 && osk_quest_actor_aggro_range(e.qs, ref, 0x5113, 1024.f) == 0.f);
     // a script set it on the player: from as far as it sees
     as(0x5101);

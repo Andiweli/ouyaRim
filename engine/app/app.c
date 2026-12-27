@@ -120,6 +120,7 @@ extern int app_magic_try_capture_soul(u32 ref, u32 npc_id);
 extern void app_magic_set_soul_capture_fn(int (*fn)(u32 soul_level, int is_black, u32 *out_gem_form));
 extern f32 app_magic_ward_absorb_dir(f32 dmg, const f32 travel_dir[3], int *broke, f32 *mp_restored);
 extern void osk_ui_lock_set_penalty(f32 penalty_pct);
+extern void osk_ui_set_armor_bonus(f32 rating);
 extern void osk_ui_set_blessing_mods(f32 barter_bonus_pct, f32 pp_penalty_pct, f32 carry_weight_bonus, int weightless_armor);
 extern void osk_ui_set_trade_cb(void (*fn)(s32 gold_value, int is_buy));
 extern void osk_ui_set_pickpocket_cb(void (*fn)(u32 target_ref, int success, u32 item_form, s32 count, s32 item_value));
@@ -203,11 +204,16 @@ void osk_app_default_config(OskAppConfig *cfg) {
     cfg->budget_collision_mb = 6;
 }
 
+static void world_reach(OskWorldConfig *wc);
+static void mem_reach(u32 budget[OSK_RES_TYPE_COUNT]);
+static u32 tex_upgrades(void) { return A.quality.vblank_interval > 1u ? 8u : 4u; } /* as many in a second at 30 frames as at 60 */
+static int s_lod_own; /* the switch distances came from a file: no profile changes them */
 void osk_app_apply_quality(OskAppConfig *cfg, const OskQuality *q) {
     if (!q) return;
     cfg->detail_radius = q->detail_radius;
     cfg->terrain_radius = q->terrain_radius;
-    if (!(cfg->lod_switch_cells[0] > 0.f || cfg->lod_switch_cells[1] > 0.f || cfg->lod_switch_cells[2] > 0.f)) {
+    s_lod_own = cfg->lod_switch_cells[0] > 0.f || cfg->lod_switch_cells[1] > 0.f || cfg->lod_switch_cells[2] > 0.f;
+    if (!s_lod_own) {
         for (int k = 0; k < 3; k++) cfg->lod_switch_cells[k] = q->lod_switch_cells[k];
         if (!(cfg->lod_radius_cells > 0.f)) cfg->lod_radius_cells = q->lod_radius_cells;
     }
@@ -2037,7 +2043,8 @@ static int arrival_visual_ready(u64 solid_elapsed_us) {
     int mips_ok = ws->refs_low_mip == 0 || solid_elapsed_us >= (u64)(ARRIVAL_MIP_WAIT_S * 1e6f);
     /* the land and mountains far off too: out of Skuldafn's temple the trees of the slopes stood in the sky for a second */
     const int far_ok = ws->lod_waiting == 0 || solid_elapsed_us >= (u64)(ARRIVAL_FAR_WAIT_S * 1e6f);
-    int ok = ws->scene_complete && ws->refs_placeholder == 0 && ws->refs_wait_tex == 0 && mips_ok && far_ok;
+    const int seated = osk_actors_arriving() == 0 || solid_elapsed_us >= (u64)(ARRIVAL_FAR_WAIT_S * 1e6f);
+    int ok = ws->scene_complete && ws->refs_placeholder == 0 && ws->refs_wait_tex == 0 && mips_ok && far_ok && seated;
     DR.visual_frames = ok ? DR.visual_frames + 1u : 0u;
     return DR.visual_frames >= ARRIVAL_VISUAL_FRAMES;
 }
@@ -2470,6 +2477,23 @@ static void menu_particles_init(void) {
     s_menu_ptc = NULL;
 }
 
+static OskParticlesConfig particles_config(s32 sw) {
+    OskParticlesConfig pc;
+    osk_particles_default_config(&pc);
+    pc.max_particles = A.quality.ptc_max;
+    pc.max_emitters = A.quality.ptc_emitters;
+    pc.radius = A.quality.ptc_radius;
+    pc.fill_budget_px = sw > 1 ? (f32)sw : A.quality.ptc_px;
+    pc.birth_scale = A.quality.ptc_birth;
+    return pc;
+}
+static void particles_reach(void) {
+    if (!s_ptc_payload) return;
+    const s32 sw = particles_switch();
+    const OskParticlesConfig pc = particles_config(sw);
+    osk_ptc_budget_init(&s_ptc_budget, pc.fill_budget_px, sw > 1 || pc.fill_budget_px <= 0.f ? 0.f : A.quality.ptc_px_max);
+    osk_particles_set_config(&pc);
+}
 static void particles_init_from_pak(void) {
     osk_art_cast_init();
     osk_body_clips_init();
@@ -2485,14 +2509,7 @@ static void particles_init_from_pak(void) {
         OSK_LOGW("app: particles payload read failed");
         return;
     }
-    OskParticlesConfig pc;
-    osk_particles_default_config(&pc);
-    pc.max_particles = A.quality.ptc_max;
-    pc.max_emitters = A.quality.ptc_emitters;
-    pc.radius = A.quality.ptc_radius;
-    pc.fill_budget_px = A.quality.ptc_px;
-    pc.birth_scale = A.quality.ptc_birth;
-    if (sw > 1) pc.fill_budget_px = (f32)sw;
+    const OskParticlesConfig pc = particles_config(sw);
     osk_ptc_budget_init(&s_fx_room, OSK_FX_BUDGET_LEAST, OSK_FX_BUDGET);
     s_fx_room.px = OSK_FX_BUDGET;
     osk_ptc_budget_init(&s_ptc_budget, pc.fill_budget_px, sw > 1 || pc.fill_budget_px <= 0.f ? 0.f : A.quality.ptc_px_max);
@@ -3118,7 +3135,6 @@ static struct {
     s8 weapon_skill_av, armor_skill_av;
     u8 heavy_pieces, light_pieces;       /* worn, the chest twice, no shield: what a blow teaches */
     f32 weapon_xp, offhand_xp;           /* the WEAP records' own damage: what a hit with them teaches */
-    f32 raw_armor_rating; /* unscaled ARMO sum before Heavy/Light Armor skill & Juggernaut/Agile Defender perks */
     f32 base_regen[3];    /* player race base regen rates before Recovery / Wind Walker perks */
     u8 full_light;        /* full light armour on (Wind Walker) */
     u32 skills_rev;
@@ -3539,12 +3555,11 @@ static void combat_init(void) {
     for (u32 i = 0; i < sizeof kPlayerArmor / sizeof kPlayerArmor[0]; i++) {
         OskRecArmo a;
         if (!osk_rec_lookup_row(&CB.armo, kPlayerArmor[i], &a, sizeof a)) continue;
-        pc->def.armor_rating += a.armor_rating;
+        pc->def.armor_rating += osk_armo_rating(&a);
         pc->def.armor_pieces++;
         pc->equip_weight += a.item.weight;
     }
     if (!pc->def.armor_pieces) pc->def.armor_rating = 25.f + 10.f + 10.f + 15.f + 20.f, pc->def.armor_pieces = 5; /* iron set, UESP */
-    CB.raw_armor_rating = pc->def.armor_rating;
     OskRecRace r;
     const OskCgLook *init_look = osk_app_player_look();
     const u32 init_race = init_look && init_look->race ? init_look->race : CB_FORM_NORD_RACE;
@@ -4855,7 +4870,7 @@ static void cb_apply_skills(void) {
         if (osk_items_get(es.shield, &sit) && sit.armor_rating > 0.f) CB.pc.def.shield_base_ar = sit.armor_rating;
         else if (CB.armo.ok) {
             OskRecArmo sa;
-            if (osk_rec_lookup_row(&CB.armo, osk_item_base(es.shield), &sa, sizeof sa)) CB.pc.def.shield_base_ar = sa.armor_rating;
+            if (osk_rec_lookup_row(&CB.armo, osk_item_base(es.shield), &sa, sizeof sa)) CB.pc.def.shield_base_ar = osk_armo_rating(&sa);
         }
     }
     CB.pc.def.weapon_base_dmg = es.weapon ? es.weapon_damage : 0.f;
@@ -4868,7 +4883,7 @@ static void cb_apply_skills(void) {
         const int have_it = osk_items_get(es.worn[i], &it);
         OskRecArmo a;
         const int have_a = CB.armo.ok && osk_rec_lookup_row(&CB.armo, osk_item_base(es.worn[i]), &a, sizeof a);
-        const f32 ar = (have_it && it.armor_rating > 0.f) ? it.armor_rating : (have_a ? a.armor_rating : 0.f);
+        const f32 ar = (have_it && it.armor_rating > 0.f) ? it.armor_rating : (have_a ? osk_armo_rating(&a) : 0.f);
         if (ar <= 0.f) continue;
         pcs[pn].base_ar = osk_cperk_armor_rating(perks, osk_item_base(es.worn[i]), ar);
         pcs[pn].is_heavy = (u8)(have_a ? (a.armor_type == 1) : (have_it && it.armor_type == 1));
@@ -4901,7 +4916,7 @@ static void cb_apply_skills(void) {
     aci.deft_movement = (u8)osk_app_has_perk(OSK_PERK_DEFT_MOVEMENT);
     OskArmorCalcOut aco;
     osk_combat_calc_armor(pcs, pn, &aci, &aco);
-    CB.pc.def.armor_rating = (pn ? aco.total_ar : CB.raw_armor_rating) + eb.av_mod[39] + app_magic_av_bonus_own(39) + bbon.armor_rating_bonus;
+    CB.pc.def.armor_rating = aco.total_ar + eb.av_mod[39] + app_magic_av_bonus_own(39) + bbon.armor_rating_bonus;
     CB.pc.def.stagger_resist = aco.stagger_resist;
     CB.pc.def.reflect_chance = aco.reflect_chance;
     CB.pc.def.dodge_chance = aco.dodge_chance;
@@ -4975,6 +4990,7 @@ static void cb_apply_skills(void) {
     cb_player_regen(&eb, &bbon);
     /* Forward blessing penalties/bonuses to Lockpicking, Barter, Pickpocket, and Inventory UI. */
     osk_ui_lock_set_penalty(bbon.lockpick_penalty_pct);
+    osk_ui_set_armor_bonus(app_magic_av_bonus_own(39) + bbon.armor_rating_bonus);
     osk_ui_set_blessing_mods(bbon.barter_bonus_pct, bbon.pickpocket_penalty_pct, bbon.carry_weight_bonus + app_magic_av_bonus_own(32), bbon.weightless_equipped_armor);
     osk_loot_set_level(sk->level);
 }
@@ -5047,8 +5063,8 @@ static void cb_held(OskCombatant *c, u32 npc_id, const u8 *skill) {
             c->reach = (w.reach > 0.f ? w.reach : 1.f) * CB.gmst.combat_distance;
             c->def.stagger_ar = osk_combat_stagger_weapon_ar(w.anim_type, &CB.gmst);
         } else if (armed && osk_rec_lookup_row(&CB.armo, f, &s, sizeof s)) {
-            c->def.shield = 1, c->def.shield_base_ar = c->def.stagger_ar = s.armor_rating;
-            c->def.armor_rating += s.armor_rating * (s.armor_type == 1 ? heavy : light), c->def.armor_pieces++;
+            c->def.shield = 1, c->def.shield_base_ar = c->def.stagger_ar = osk_armo_rating(&s);
+            c->def.armor_rating += osk_armo_rating(&s) * (s.armor_type == 1 ? heavy : light), c->def.armor_pieces++;
         } else if (armed && c->ranged && osk_rec_lookup_row(&CB.ammo, f, &am, sizeof am)) {
             c->ammo = f;
             c->attack.weapon_damage += am.damage;
@@ -6283,6 +6299,7 @@ static void cb_find_foe(u32 i) {
     best *= best;
     u32 foe = 0, tried = 0;
     int hunts = 0;
+    const int shy = osk_quest_confidence(qs, c->ref_id, CB.caps[i].id) < 2; /* (who comes near a deer makes it run) */
     for (u32 k = 0; k < CB.cap_n && tried < 8; k++) {
         const u32 j = (CB.frame + k) % CB.cap_n;
         if (j == i) continue;
@@ -6300,7 +6317,7 @@ static void cb_find_foe(u32 i) {
             if (!(r > 0.f) || d2 > r * r) continue; /* (0: never, not even two on one spot) */
         }
         if (!app_notices(c, t->ref_id)) continue;
-        best = d2, foe = t->ref_id, hunts = !hates;
+        best = d2, foe = t->ref_id, hunts = !hates && !shy;
     }
     if (!foe) return;
     c->foe = foe;
@@ -6308,7 +6325,7 @@ static void cb_find_foe(u32 i) {
         OskCombatant *t = osk_combatant_get(foe);
         if (t && !t->foe && !(t->flags & OSK_CBT_F_IN_COMBAT) && app_notices(t, c->ref_id)) t->foe = c->ref_id, quest_npc_combat(t->ref_id, c->ref_id, 1);
     }
-    OSK_LOGI("combat: %08x fights %08x", (unsigned)c->ref_id, (unsigned)foe);
+    OSK_LOGI("combat: %08x %s %08x", (unsigned)c->ref_id, shy ? "runs from" : "fights", (unsigned)foe);
     quest_npc_combat(c->ref_id, foe, 1);
 }
 /* An animal runs from a fight as its record's confidence says: a cowardly one always, a cautious one from more than itself (a
@@ -8027,6 +8044,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
             OskRecAggro ring = {0};
             if (range <= 0.f || c->mood & OSK_MOOD_FRENZY || !osk_quest_actor_rings(qs, c->ref_id, CB.caps[i].id, &ring)) ring.warn = ring.warn_attack = ring.attack = 0;
             c->ring[0] = ring.warn, c->ring[1] = ring.warn_attack, c->ring[2] = ring.attack;
+            c->shy = qs && range <= 0.f && !(c->mood & (OSK_MOOD_FRENZY | OSK_MOOD_RALLY)) ? osk_quest_actor_shies(qs, c->ref_id, CB.caps[i].id) : 0.f;
         }
         /* one only the player's blows made hostile (no faction or script of its own says so) lets it go: when the player
          * yields (the weapon put away, no blow for 10 s) or the fight broke off (out of reach, no blow for a minute).
@@ -8095,6 +8113,14 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
             c->flags |= OSK_CBT_F_IN_COMBAT;
             CB.pc.combat_t = 0.f;
         }
+        if (alive && c->shy > 0.f && !ignore_cbt && !fights && !engage && !free_cam && !s_undetected && !s_combat_ai_disabled) { /* a deer: no fight, it runs */
+            const f32 done = DR.interior ? 2048.f : 4096.f; /* fCombatFleeDistanceInterior, .._Exterior */
+            const int ran = c->shies_t > 0.f;
+            if (d < (ran ? done : c->shy) && app_detects_player(c->ref_id)) c->shies_t = OSK_LOST_AFTER_S;
+            else if (d >= done) c->shies_t = 0.f;
+            else if (ran && !frozen) c->shies_t -= dt;
+            if (!ran && c->shies_t > 0.f) OSK_LOGI("combat: %08x runs from the player (%.0f away)", (unsigned)c->ref_id, (double)d);
+        } else c->shies_t = 0.f;
         if (CB.cap_dragon[i]) { /* a dragon goes for those who fight it: the player only when they hurt it, or when there is no one else */
             f32 near = 5000.f * 5000.f;
             c->foe = 0;
@@ -8113,6 +8139,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
             if (!engage || CB.cap_dragon[i] || sqrtf(fx * fx + fy * fy) < d * 1.2f) to = CB.caps[fk].feet, tg = 2;
         }
         if (!tg && alive && c->mood & OSK_MOOD_FEAR && d < 3000.f) to = A.player.pos, tg = 1; /* (nobody fights it: from the player) */
+        if (!tg && c->shies_t > 0.f) to = A.player.pos, tg = 1;
         if (!tg && (threat == OSK_THREAT_WAITS || threat == OSK_THREAT_NOW)) to = A.player.pos, tg = 4;
         if (!tg && wk >= 0) to = CB.caps[wk].feet, tg = 3;
         if ((tg == 1 || tg == 2) && !dragon) cb_picks_arm(c, i, to, tg == 2 ? fminf(CB.caps[fk].radius, CB_DRAGON_WIDE) : 24.f, frozen ? 0.f : dt);
@@ -8132,7 +8159,7 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
             }
             osk_actors_set_combat_target(c->ref_id, to, reach);
             if (tg < 3) cb_foe_seen(c, i, tg == 2 ? fk : -1);
-            if (((CB.frame + i) % 30u) == 0) c->flees = (u8)cb_flees(c, i);
+            if (((CB.frame + i) % 30u) == 0 || !c->target) c->flees = (u8)cb_flees(c, i);
             osk_actors_set_combat_flee(c->ref_id, c->flees);
             if (tg == 4) osk_actors_threatens(c->ref_id, threat == OSK_THREAT_NOW);
             else if (tg == 3) osk_actors_combat_soft(c->ref_id);
@@ -8698,7 +8725,7 @@ static int q3_walker(void *user, u32 ref, f32 pos[3]) {
     OskActorState as;
     f32 p[3], h[3];
     u64 clip;
-    if (DR.phase != OSK_APP_TRANSITION_NONE || !osk_actors_get_loaded(ref, &as) || as.dead || as.dragon) return 0;
+    if ((DR.phase != OSK_APP_TRANSITION_NONE && DR.phase != OSK_APP_TRANSITION_FADE_IN) || !osk_actors_get_loaded(ref, &as) || as.dead || as.dragon) return 0;
     if (osk_quest_ref_pose(qs, ref, p, h, &clip, NULL, NULL) || osk_quest_rider_seat(qs, ref, p, &h[0])) return 0;
     /* gone through a door, his body still here for a moment: not his any more (its spot indoors became his spot outside:
      * Arngeir, going out to the courtyard, came 65,000 units across Skyrim on foot, his quest marker with him, MQ105 100) */
@@ -12873,13 +12900,15 @@ static u64 items_iron_fallback(u32 form) { /* G1 meshes when the ARMA rows are u
 
 static int items_mesh_exists(u64 k) { return k && osk_assets_find(k, NULL) != NULL; }
 
-/* The mesh of a worn thing on one of that race and sex: a woman's, else the man's. 0 = there is none. */
-static u64 items_worn_mesh(u32 form, u32 race, int female, int first) {
-    char path[220];
-    for (int sx = female ? 1 : 0; sx >= 0; sx--)
-        if (osk_items_armor_path(form, race, sx, first, path, sizeof path) && items_mesh_exists(osk_path_key(path)))
-            return app_chargen_worn(path, osk_path_key(path));
-    return 0;
+/* The meshes of a worn thing on one of that race and sex, those there are. */
+static u32 items_worn_meshes(u32 form, u32 race, int female, int first, u64 *out, u32 cap, u32 *biped) {
+    char path[4][OSK_ITEM_PATH];
+    u32 slots = 0, got = 0;
+    const u32 n = osk_items_armor_paths(form, race, female, first, path, OSK_ARRAY_COUNT(path), &slots);
+    for (u32 i = 0; i < n && got < cap; i++)
+        if (items_mesh_exists(osk_path_key(path[i]))) out[got++] = app_chargen_worn(path[i], osk_path_key(path[i]));
+    if (biped && got) *biped |= slots;
+    return got;
 }
 static u64 items_bare_mesh(const char *a, const char *b, const char *c) { /* the first there is */
     const char *const p[3] = {a, b, c};
@@ -12888,38 +12917,40 @@ static u64 items_bare_mesh(const char *a, const char *b, const char *c) { /* the
     return 0;
 }
 
+#define ITEMS_WORN_MESHES 14 /* of what is worn, beside the body's own 10 (game/player_body.h) */
 /* Body meshes for the worn set: armour models that exist in the mounted paks, naked body parts for uncovered
  * body/hands/feet slots, the FaceGen head; 1st person: the cuirass's 1stperson model (else bare arms) + gauntlets. */
 static void items_body_equipment(const OskInvEquipStats *es) {
     OskBodyEquip be;
     memset(&be, 0, sizeof be);
-    u32 covered = 0, cuirass = 0, gauntlets = 0;
+    u32 covered = 0, covered_1st = 0;
     const OskCgLook *look = osk_app_player_look();
     const u32 race = look ? look->race : 0x00013746u;
     const int female = look && look->female;
     app_chargen_worn_begin();
-    for (u32 i = 0; i < es->worn_count && be.count_3rd < 6; i++) {
+    for (u32 i = 0; i < es->worn_count; i++) {
         OskItemInfo it;
         osk_items_get(es->worn[i], &it);
         /* T-CHARGEN: the race menu shows the bare head (helmets/hoods/circlets come back when it closes) */
-        if (osk_app_race_menu_open() && (it.biped & 0x1003u)) continue;
-        u64 k = items_worn_mesh(es->worn[i], race, female, 0);
-        if (!k && items_mesh_exists(items_iron_fallback(es->worn[i]))) k = items_iron_fallback(es->worn[i]);
-        if (!k) {
+        if (osk_app_race_menu_open() && (it.biped & 0x1003u) && !(it.biped & 4u)) continue;
+        const u32 room = be.count_3rd < ITEMS_WORN_MESHES ? ITEMS_WORN_MESHES - be.count_3rd : 0;
+        u32 got = items_worn_meshes(es->worn[i], race, female, 0, be.meshes_3rd + be.count_3rd, room, &covered);
+        const u64 iron = got ? 0 : items_iron_fallback(es->worn[i]);
+        if (iron && room && items_mesh_exists(iron)) be.meshes_3rd[be.count_3rd] = iron, got = 1;
+        be.count_3rd += got;
+        if (!got) {
             OSK_LOGW("items: no body mesh for %s (%08x): slot shows the body", it.name, (unsigned)es->worn[i]);
             continue;
         }
-        be.meshes_3rd[be.count_3rd++] = k;
-        u32 b = it.biped ? it.biped : (es->worn[i] == 0x00012E49u ? 4u : es->worn[i] == 0x00012E46u ? 8u : es->worn[i] == 0x00012E4Bu ? 0x80u : 1u);
-        covered |= b;
-        if (b & 4u) cuirass = es->worn[i];
-        if (b & 8u) gauntlets = es->worn[i];
+        covered |= it.biped ? it.biped : (es->worn[i] == 0x00012E49u ? 4u : es->worn[i] == 0x00012E46u ? 8u : es->worn[i] == 0x00012E4Bu ? 0x80u : 1u);
+        const u32 room_1st = be.count_1st < ITEMS_WORN_MESHES ? ITEMS_WORN_MESHES - be.count_1st : 0;
+        be.count_1st += items_worn_meshes(es->worn[i], race, female, 1, be.meshes_1st + be.count_1st, room_1st, &covered_1st);
     }
     /* T-CHARGEN: the player's look (race skin + morphed head parts) when one is set, else the default Nord */
-    if (!app_chargen_body(be.meshes_3rd, &be.count_3rd, 16, covered)) {
+    if (!app_chargen_body(be.meshes_3rd, &be.count_3rd, OSK_ARRAY_COUNT(be.meshes_3rd), covered)) {
         if (!(covered & 4u)) be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_CA "malebody_1.nif");
-        if (!(covered & 8u) && be.count_3rd < 7) be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_CA "malehands_1.nif");
-        if (!(covered & 0x80u) && be.count_3rd < 7) be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_CA "malefeet_1.nif");
+        if (!(covered & 8u)) be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_CA "malehands_1.nif");
+        if (!(covered & 0x80u)) be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_CA "malefeet_1.nif");
         be.meshes_3rd[be.count_3rd++] = osk_path_key(ITEMS_HEAD_MESH);
     }
     const int beast = race == 0x00013740u || race == 0x00013745u;
@@ -12928,15 +12959,11 @@ static void items_body_equipment(const OskInvEquipStats *es) {
         if (female) be.skeletons_3rd[ns++] = osk_path_key("meshes/actors/character/character assets female/skeletonbeast_female.hkx");
         be.skeletons_3rd[ns] = osk_path_key("meshes/actors/character/character assets/skeletonbeast.hkx");
     }
-    u64 k1 =cuirass ? items_worn_mesh(cuirass, race, female, 1) : 0;
-    if (!k1 && cuirass == 0x00012E49u) k1 = osk_path_key("meshes/armor/iron/male/1stpersoncuirasslight_1.nif");
-    if (!k1) k1 = items_bare_mesh(female ? ITEMS_CA "1stpersonfemalebody_1.nif" : NULL, ITEMS_CA "1stpersonmalebody_1.nif", NULL);
-    be.meshes_1st[be.count_1st++] = k1;
-    u64 kh = gauntlets ? items_worn_mesh(gauntlets, race, female, 0) : 0;
-    if (!kh && gauntlets) kh = items_iron_fallback(gauntlets);
-    if (!kh) kh = items_bare_mesh(beast ? (female ? ITEMS_CA "1stpersonfemalehandsargonian_1.nif" : ITEMS_CA "1stpersonmalehandsargonian_1.nif") : NULL,
-                                  female ? ITEMS_CA "1stpersonfemalehands_1.nif" : NULL, ITEMS_CA "1stpersonmalehands_1.nif");
-    be.meshes_1st[be.count_1st++] = kh;
+    if (!(covered_1st & 4u))
+        be.meshes_1st[be.count_1st++] = items_bare_mesh(female ? ITEMS_CA "1stpersonfemalebody_1.nif" : NULL, ITEMS_CA "1stpersonmalebody_1.nif", NULL);
+    if (!(covered_1st & 8u))
+        be.meshes_1st[be.count_1st++] = items_bare_mesh(beast ? (female ? ITEMS_CA "1stpersonfemalehandsargonian_1.nif" : ITEMS_CA "1stpersonmalehandsargonian_1.nif") : NULL,
+                                                        female ? ITEMS_CA "1stpersonfemalehands_1.nif" : NULL, ITEMS_CA "1stpersonmalehands_1.nif");
     OskItemInfo w, sh;
     CB.weapon_shader[0] = CB.weapon_shader[1] = 0;
     if (es->weapon && osk_items_get(es->weapon, &w) && items_mesh_exists(w.model_key)) {
@@ -13112,7 +13139,7 @@ static void items_apply_equipment(void) {
         u32 heavy = 0, light = 0;
         for (u32 i = 0; i < es.worn_count && i < 8 && CB.armo.ok; i++) {
             OskRecArmo a;
-            if (!osk_rec_lookup_row(&CB.armo, osk_item_base(es.worn[i]), &a, sizeof a) || a.armor_rating <= 0.f) continue;
+            if (!osk_rec_lookup_row(&CB.armo, osk_item_base(es.worn[i]), &a, sizeof a) || osk_armo_rating(&a) <= 0.f) continue;
             const u32 parts = a.biped_flags & 4u ? 2u : 1u; /* the chest (slot 32) counts twice, 0x6e6fc0 */
             heavy += a.armor_type == 1 ? parts : 0u;
             light += a.armor_type == 0 ? parts : 0u;
@@ -13175,7 +13202,6 @@ static void items_apply_equipment(void) {
     if (!pc->ranged && osk_pcombat_drawing(pc)) pc->action = OSK_BODY_ACT_NONE;
     cb_arrow_look(pc->ranged ? es.ammo : 0);
     CB.ammo_damage = es.ammo_damage;
-    CB.raw_armor_rating = es.armor_rating;
     pc->def.armor_rating = es.armor_rating;
     pc->def.armor_pieces = es.armor_pieces;
     pc->def.shield = es.shield != 0;
@@ -13579,14 +13605,24 @@ int osk_app_take_use_request(u32 *base) {
     IT.use_req = 0;
     return *base != 0;
 }
+f32 osk_app_timescale(void) { return A.env_ok && A.env.timescale > 0.f ? A.env.timescale : 20.f; }
 void osk_app_hour_passes(int sleeping, int first, int last) {
     OskQuestSys *qs = osk_quest_app_sys();
     const double now = (double)A.env.day + A.env.hour / 24.0;
     if (sleeping && first && qs) osk_quest_sleep_event(qs, 1, (f32)now, (f32)(now + 1.0 / 24.0));
     if (A.env_ok) osk_env_set_time(&A.env, (f32)fmod(A.env.hour + 1.0, 24.0), A.env.day + (A.env.hour + 1.0 >= 24.0));
-    osk_quest_hour_passes(qs);
+    const f32 hour = 3600.f / osk_app_timescale(); /* what lasts some of the player's seconds has run on by as many */
+    osk_quest_hour_passes(qs, hour);
     f32 d[3] = {0.f, 0.f, 0.f};
-    osk_inv_effects_tick(3600.f / 20.f, d); /* what lasts minutes is over (the timescale is 20) */
+    osk_inv_effects_tick(hour, d);
+    app_magic_time_passes(hour);
+    for (u32 i = 0; i < SUMMON_MAX; i++) if (s_summon.e[i].ref && !s_summon.e[i].fading) s_summon.e[i].left -= hour;
+    for (u32 i = 0; i < OSK_COMBATANTS_MAX; i++) {
+        OskCombatant *c = osk_combatant_at(i);
+        if (c && c->mood_t > hour) c->mood_t -= hour;
+        else if (c && c->mood_t > 0.f) c->mood_t = 1e-5f; /* (the next frame ends it) */
+    }
+    osk_combatants_update(hour, &CB.gmst);
     if (CB.ok && !CB.pc.dead) memcpy(CB.pc.av.cur, CB.pc.av.base, sizeof CB.pc.av.cur);
     world_sys_ensure();
     osk_blessings_advance_game_hours(&s_bless, 1.f);
@@ -14521,8 +14557,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     OskResConfig rc;
     osk_res_default_config(&rc);
     rc.gpu = cfg->gpu;
-    rc.budget[OSK_RES_MESH] = cfg->budget_mesh_mb << 20;
-    rc.budget[OSK_RES_TEXTURE] = cfg->budget_texture_mb << 20;
+    mem_reach(rc.budget);
     rc.budget[OSK_RES_TERRAIN] = cfg->budget_terrain_mb << 20;
     /* Early, smooth progressive texture mip streaming: reserve flash I/O for cells & structural meshes
      * (max_upgrades_in_flight=4 prevents cosmetic full-mip upgrades from adding 48ms io_queue latency),
@@ -14532,7 +14567,7 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     rc.tail_upgrade_priority = 0.50f;
     rc.tex_dim_per_priority = 24.0f;
     rc.tex_upgrade_priority = 3.5f;
-    rc.max_upgrades_in_flight = 4;
+    rc.max_upgrades_in_flight = tex_upgrades();
     rc.max_upgrades_idle = 16;
     if ((r = osk_res_init(&rc)) != OSK_OK) { OSK_LOGE("app: residency init failed (%d)", (int)r); return r; }
     osk_res_set_actor_lod_pak(actor_lod_pak);
@@ -14545,10 +14580,9 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
 
     OskWorldConfig wc;
     osk_world_default_config(&wc);
-    wc.detail_radius = cfg->detail_radius;
+    world_reach(&wc);
     wc.lod_align_terrain = 0; /* L4 terrain LOD cuts covered cells cleanly (lodmsn_cut) -> lean 3x3 terrain! */
     wc.lod_object_delay = 1.2f; /* match Skyrim LE fFadeInTime = 1.2s BTO overlap window (zero LOD pop!) */
-    wc.terrain_radius = cfg->terrain_radius;
     wc.gpu = cfg->gpu; /* W2: tree LOD billboards + water planes (synthetic meshes) */
     wc.update_every = 2;
     wc.max_cell_requests = 6;
@@ -14557,19 +14591,15 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     wc.prefetch_seconds = 1.6f;
     wc.prefetch_max_cells = 1.5f;
     wc.look_prefetch_cells = 1.15f;
-    wc.preload_halo = cfg->detail_radius <= 1 ? 1 : 0;
     wc.preload_seconds = 3.2f;
     wc.preload_max_cells = 2.5f;
-    wc.tree_lod_cells = A.quality.tree_lod_cells; /* T-M3 profile (m1 = the world defaults 16 cells, 1 px) */
-    wc.tree_far_cells = A.quality.tree_far_cells;
     if (A.quality.tree_far_density > 0.0f) wc.tree_far_density = A.quality.tree_far_density;
-    if (A.quality.fade_range_mult > 0.0f) wc.fade_range_mult = A.quality.fade_range_mult;
-    if (A.quality.fade_items_rel > 0.0f) wc.fade_range_mult_items = 5.0f * A.quality.fade_items_rel; /* world: relative to 5 */
-    wc.min_screen_px = A.quality.min_screen_px;
-    for (int k = 0; k < 3; k++)
-        if (cfg->lod_switch_cells[k] > 0.0f) wc.lod_switch_cells[k] = cfg->lod_switch_cells[k];
-    if (cfg->lod_radius_cells > 0.0f) wc.lod_radius_cells = cfg->lod_radius_cells;
-    if (A.quality.lod_obj_radius_cells > 0.0f) wc.lod_obj_radius_cells = A.quality.lod_obj_radius_cells;
+    if (A.quality.id >= OSK_QUALITY_M3) { /* the settings may go to the widest of the modes: its cells, the ring kept, the way ahead */
+        OskQuality far;
+        osk_quality_preset(&far, OSK_QUALITY_VISUALS);
+        const u32 r = far.terrain_radius + wc.hysteresis + (u32)ceilf(wc.preload_max_cells) + 2u;
+        wc.max_cells = (2u * r + 1u) * (2u * r + 1u);
+    }
     { /* T-NEON2 (Plan #4, default OFF): lodblk_opt.txt / OSK_LODBLK_OPT = "1" (12 px + tighter m3 switch cells
        * {1.0, 2.5, 6.0}) or "px [s0 s1 s2 [rad]]". Explicit lod_switch_cells.txt / OSK_LOD_SWITCH still wins over
        * the implicit m3 tightening. */
@@ -14618,11 +14648,15 @@ OskResult osk_app_init(const OskAppConfig *cfg) {
     OskGrassConfig grc; /* W2: procedural grass (OSKG) */
     osk_grass_default_config(&grc);
     grc.gpu = cfg->gpu;
+    if (A.quality.grass_full > 0.f) grc.density_lod_distance = A.quality.grass_full;
     grc.radius = A.quality.grass_radius; /* T-M3 profile (m1 = the grass defaults 1280, x1, 12000) */
     if (A.quality.grass_far_density > 0.f) grc.far_density = A.quality.grass_far_density;
     grc.density_scale *= A.quality.grass_density;
     grc.max_tris_drawn = A.quality.grass_max_tris;
+    const f32 grass_far = grc.radius;
+    if (grass_far > 2100.f) grc.radius = 2048.f;
     if (osk_grass_init(&grc) != OSK_OK) OSK_LOGW("app: grass disabled (no memory)");
+    osk_grass_set_reach(grass_far, grc.density_lod_distance, grc.max_tris_drawn);
 
     env_init_from_pak();
     sky_init_from_pak(); /* T-SKY */
@@ -14823,6 +14857,54 @@ static void map_place(OskAppFrame *F) {
         }
 }
 
+/* ------------------------------------------------------------------ how far one sees */
+static void mem_reach(u32 budget[OSK_RES_TYPE_COUNT]) {
+    const u32 more = A.quality.extra_mem_mb < A.cfg.budget_spare_mb ? A.quality.extra_mem_mb : A.cfg.budget_spare_mb;
+    budget[OSK_RES_MESH] = (A.cfg.budget_mesh_mb + more * 2u / 5u) << 20;
+    budget[OSK_RES_TEXTURE] = (A.cfg.budget_texture_mb + more - more * 2u / 5u) << 20;
+}
+
+static void world_reach(OskWorldConfig *wc) {
+    const OskQuality *q = &A.quality;
+    wc->detail_radius = A.cfg.detail_radius;
+    wc->terrain_radius = A.cfg.terrain_radius;
+    wc->preload_halo = wc->detail_radius <= 1 ? 1 : 0;
+    wc->tree_lod_cells = q->tree_lod_cells; /* T-M3 profile (m1 = the world defaults 16 cells, 1 px) */
+    wc->tree_far_cells = q->tree_far_cells;
+    if (q->fade_range_mult > 0.0f) wc->fade_range_mult = q->fade_range_mult;
+    if (q->fade_items_rel > 0.0f) wc->fade_range_mult_items = 5.0f * q->fade_items_rel; /* world: relative to 5 */
+    wc->min_screen_px = q->min_screen_px;
+    for (int k = 0; k < 3; k++)
+        if (A.cfg.lod_switch_cells[k] > 0.0f) wc->lod_switch_cells[k] = A.cfg.lod_switch_cells[k];
+    if (A.cfg.lod_radius_cells > 0.0f) wc->lod_radius_cells = A.cfg.lod_radius_cells;
+    if (q->lod_obj_radius_cells > 0.0f) wc->lod_obj_radius_cells = q->lod_obj_radius_cells;
+}
+
+void osk_app_set_quality(const OskQuality *q) {
+    if (!memcmp(&A.quality, q, sizeof *q)) return;
+    A.quality = *q;
+    if (!s_lod_own) memset(A.cfg.lod_switch_cells, 0, sizeof A.cfg.lod_switch_cells), A.cfg.lod_radius_cells = 0.f;
+    const int own = s_lod_own;
+    osk_app_apply_quality(&A.cfg, &A.quality);
+    s_lod_own = own;
+    OskWorldConfig wc;
+    osk_world_default_config(&wc);
+    world_reach(&wc);
+    osk_world_set_reach(&wc);
+    osk_grass_set_reach(q->grass_radius, q->grass_full, q->grass_max_tris);
+    osk_actors_set_spawn_radius(q->actor_spawn_radius);
+    osk_actors_set_far_cull_px(q->actor_far_cull_px);
+    if (q->z_far > 0.f) A.settings.z_far = q->z_far;
+    u32 budget[OSK_RES_TYPE_COUNT];
+    mem_reach(budget);
+    osk_res_set_budget(OSK_RES_MESH, budget[OSK_RES_MESH]);
+    osk_res_set_budget(OSK_RES_TEXTURE, budget[OSK_RES_TEXTURE]);
+    osk_res_set_upgrades(tex_upgrades());
+    particles_reach();
+    OSK_LOGI("app: %s: cells %ux%u, land to %.0f cells, trees to %.0f, grass to %.0f", q->name, 2u * q->detail_radius + 1u, 2u * q->detail_radius + 1u,
+             (double)q->lod_radius_cells, (double)q->tree_far_cells, (double)q->grass_radius);
+}
+
 /* ------------------------------------------------------------------ the map screen */
 #define MAP_WEATHER 0xA6858u /* WorldMapWeather */
 const OskAppFrame *osk_app_map_frame(u32 world, const f32 eye[3], f32 yaw, f32 pitch) {
@@ -14850,7 +14932,7 @@ const OskAppFrame *osk_app_map_frame(u32 world, const f32 eye[3], f32 yaw, f32 p
         /* fitted to pictures of the real map */
         M.view.grade[1][3] += 0.025f;
         M.view.grade[2][3] += 0.035f;
-        for (int i = 0; i < 3; i++) M.view.water_mult[i] = 1.2f;
+        for (int i = 0; i < 3; i++) M.view.water_mult[i] = 1.2f, M.view.sun_disc[i] = 0.f; /* no glitter on its lakes */
     } else {
         fill_lighting(&M.view);
     }
@@ -17483,7 +17565,7 @@ static void shadow_view(OskFrameView *v) {
         const f32 *u = H.up;
         if (u[0] >= 0.0f && u[1] >= 0.0f && u[2] >= 0.0f) {
             const f32 mid = fmaxf(fminf(u[0], u[1]), fminf(fmaxf(u[0], u[1]), u[2]));
-            const int high = H.high ? mid > 300.0f : mid > 500.0f;
+            const int high = A.quality.shadows_far || (H.high ? mid > 300.0f : mid > 500.0f);
             H.held = high != H.high ? H.held + 1u : 0u;
             if (cut || H.held > (high ? 30u : 180u)) H.high = high, H.held = 0;
         }
@@ -18148,7 +18230,7 @@ const char *osk_app_hud_text(void) {
              "cells %u/%u ready  refs vis %u/%u  draws %u (terr %u lod %u)\n"
              "res mesh %u KB  tex %u KB  terr %u KB (cells %u/%u)  pending %u inflight %u\n"
              "world upd %u us  build %u us  colcells %u\n"
-             "trees %u blk %u inst (-%u cells)  water %u  ep-hidden %u  grass %u inst %u tris %u chunks (%u far, -%u) build max %u us\n"
+             "trees %u blk %u inst (-%u cells)  water %u  ep-hidden %u  grass %u inst %u tris %u chunks (%u far, -%u) %u KB build max %u us\n"
              "time %05.2f  weather %08x%s\n"
              "%s %08x  static col %u inst (%u pend)  plights %u  rooms %u/%u (-%u refs)  %s\n%s",
              A.frame.view.cam_pos[0], A.frame.view.cam_pos[1], A.frame.view.cam_pos[2],
@@ -18163,7 +18245,7 @@ const char *osk_app_hud_text(void) {
              r ? r->in_flight : 0u, w->update_us, w->build_us, A.frame.collision_cells,
              w->tree_blocks - w->tree_blocks_culled, w->tree_instances, w->tree_cells_hidden, w->water_draws,
              w->refs_hidden_enable, osk_grass_stats()->instances_drawn, osk_grass_stats()->tris_drawn,
-             osk_grass_stats()->chunks_drawn, osk_grass_stats()->chunks_far, osk_grass_stats()->chunks_over_budget, osk_grass_stats()->max_build_us,
+             osk_grass_stats()->chunks_drawn, osk_grass_stats()->chunks_far, osk_grass_stats()->chunks_over_budget, osk_grass_stats()->gpu_bytes >> 10, osk_grass_stats()->max_build_us,
              (double)A.frame.hour, (unsigned)A.frame.weather_form_id, A.env_ok ? "" : " (no env)",
              DR.interior ? "interior" : "world", (unsigned)A.frame.location_form, (unsigned)A.frame.static_instances,
              (unsigned)A.frame.static_cells_pending, (unsigned)A.frame.view.point_light_count, w->rooms_visible,

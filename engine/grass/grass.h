@@ -31,7 +31,7 @@ typedef struct OskGrassConfig {
     f32 far_density;              /* density LOD: fraction of blades kept in far chunks (hashed per blade); 0.35 */
     f32 density_lod_distance;     /* chunks whose nearest point is beyond this draw only those blades; 384 */
     f32 density_scale;            /* times the plants of Skyrim (1) */
-    u32 max_chunks;               /* resident chunks (<= 48); default 48 */
+    u32 max_chunks;               /* resident chunks (<= 96); default 48 */
     u32 max_instances_per_chunk;  /* default 768: the most Tamriel has in one is 679 */
     u32 max_verts_per_chunk;      /* default 32768 */
     u32 max_builds_per_frame;     /* default 1 */
@@ -60,6 +60,8 @@ typedef struct OskGrassStats {
 void osk_grass_default_config(OskGrassConfig *cfg);
 OskResult osk_grass_init(const OskGrassConfig *cfg);
 void osk_grass_shutdown(void);
+/* How far it is seen and how far it stands as dense as near, from now on (the radius up to 4096). */
+void osk_grass_set_reach(f32 radius, f32 full, u32 max_tris);
 /* One frame: (re)opens the OSKG table when world_form changes (0 = interior: no grass, chunks freed, table kept), builds chunks that
  * entered the radius, releases far ones, appends draws to out. */
 void osk_grass_frame(const OskFrameView *view, OskDrawList *out, u32 world_form);
