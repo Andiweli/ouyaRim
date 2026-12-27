@@ -897,8 +897,11 @@ static void draw_shadows(const OskShadowDraw *sh) {
 /* ---- sorting ---- */
 typedef struct Key { u64 k; const OskDrawItem *it; } Key;
 static int key_cmp(const void *a, const void *b) {
-    const u64 x = ((const Key *)a)->k, y = ((const Key *)b)->k;
-    return x < y ? -1 : x > y;
+    const Key *x = (const Key *)a, *y = (const Key *)b;
+    if (x->k != y->k) return x->k < y->k ? -1 : 1;
+    /* alike: as listed. The layers of one model have the same distance, and qsort laid a stream's foam now over, now under
+     * its water, by whatever else was in view */
+    return x->it < y->it ? -1 : x->it > y->it;
 }
 
 /* The hands come closer than the world's near distance (15 units), which cut the arm open when a weapon is drawn or swung:

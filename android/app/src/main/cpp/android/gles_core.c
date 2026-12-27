@@ -221,13 +221,15 @@ static const char k_effect_vs[] =
 static const char k_particle_vs[] = /* corners built on the CPU, camera-relative */
     "varying vec2 vUv;varying vec4 vC;varying vec4 vFg;\n#ifdef AT\nvarying float vRef;\n#endif\n"
     "void main(){\n#ifdef AT\nvRef=uMt[4].x;\n#endif\nvec4 c=clipp(aPos.xyz);gl_Position=outp(c);vUv=aUv;vec4 k=aCol*uMt[2];k.rgb*=mix(vec3(1.0),uF[7].rgb,uMt[4].z);vC=k;vFg=fogv(c);}\n";
+/* a gradient is looked up at its finest level: from the texels beside it (its coordinate jumps with t) the GPU took a coarse
+ * one, whose average showed as 2x2 blocks on every dust mote in a beam of light */
 static const char k_effect_fs[] =
     "varying vec2 vUv;varying vec4 vC;varying vec4 vFg;uniform sampler2D uT0;\n"
     "#if defined(PALC)||defined(PALA)\nuniform sampler2D uT1;uniform vec4 uX;\n#endif\n"
     "#ifdef AT\nvarying float vRef;\n#endif\n"
     "void main(){vec4 t=texture2D(uT0,vUv);vec4 c=t*vC;\n"
-    "#ifdef PALC\nc.rgb=texture2D(uT1,vec2(t.g,clamp(vC.r*uX.y,0.0,1.0))).rgb*uX.x;\n#endif\n"
-    "#ifdef PALA\nc.a=texture2D(uT1,vec2(t.a,clamp(vC.a,0.0,1.0))).a;\n#endif\n"
+    "#ifdef PALC\nc.rgb=texture2D(uT1,vec2(t.g,clamp(vC.r*uX.y,0.0,1.0)),-12.0).rgb*uX.x;\n#endif\n"
+    "#ifdef PALA\nc.a=texture2D(uT1,vec2(t.a,clamp(vC.a,0.0,1.0)),-12.0).a;\n#endif\n"
     "#ifdef AT\nif(c.a<=vRef)discard;\n#endif\n"
     "#ifdef ADD\ngl_FragColor=vec4(grd(c.rgb*vFg.a),c.a);\n#else\n"
     "#ifdef PALC\nfloat o=max(1.0,max(c.r,max(c.g,c.b)));c.rgb/=o;c.a=clamp(c.a*o,0.0,1.0);\n#endif\n"
@@ -269,8 +271,8 @@ static const char k_membrane_fs[] =
     "void main(){\n"
     "#ifdef AT\nif(texture2D(uT2,vUv.zw).a<=uX.y)discard;\n#endif\n#ifdef HOLES\nif(texture2D(uT2,vUv.zw).a>uX.y)discard;\n#endif\n"
     "vec4 t=texture2D(uT0,vUv.xy);float f=t.a*vC.a;float a=f+vE.a;\n"
-    "#ifdef PALA\na=texture2D(uT1,vec2(t.a,clamp(vC.a+vE.a,0.0,1.0))).a;f=vC.a;\n#endif\n"
-    "#ifdef PALC\nvec3 c=texture2D(uT1,vec2(t.g,clamp(vC.r,0.0,1.0))).rgb*uX.x;\n#else\nvec3 c=(t.rgb+vC.rgb)*f+vE.rgb;\n#endif\n"
+    "#ifdef PALA\na=texture2D(uT1,vec2(t.a,clamp(vC.a+vE.a,0.0,1.0)),-12.0).a;f=vC.a;\n#endif\n"
+    "#ifdef PALC\nvec3 c=texture2D(uT1,vec2(t.g,clamp(vC.r,0.0,1.0)),-12.0).rgb*uX.x;\n#else\nvec3 c=(t.rgb+vC.rgb)*f+vE.rgb;\n#endif\n"
     "a=clamp(a,0.0,1.0);float o=max(1.0,max(c.r,max(c.g,c.b)));gl_FragColor=vec4(grd(c/o*vFg.a+vFg.rgb),a*o);}\n";
 
 static const char k_blood_vs[] =

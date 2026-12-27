@@ -4,6 +4,8 @@
 
 - Starting a new game no longer shows Riverwood for a moment: the screen stays black until the loading screen.
 - The loading screen of a new game is no longer empty after waiting in the main menu for a while.
+- Beams of light no longer show coarse, crawling blocks: that was their dust, drawn wrongly.
+- The foam on streams always lies on the water and is drawn sharp. Depending on where you stood it disappeared under the water.
 
 ## 1.1.3
 
