@@ -1,6 +1,6 @@
 # ouyaRim changelog
 
-## Unreleased
+## 1.1.3a
 
 - Starting a new game no longer shows Riverwood for a moment: the screen stays black until the loading screen.
 - The loading screen of a new game is no longer empty after waiting in the main menu for a while.
