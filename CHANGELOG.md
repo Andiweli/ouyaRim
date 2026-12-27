@@ -1,5 +1,10 @@
 # ouyaRim changelog
 
+## Unreleased
+
+- Starting a new game no longer shows Riverwood for a moment: the screen stays black until the loading screen.
+- The loading screen of a new game is no longer empty after waiting in the main menu for a while.
+
 ## 1.1.3
 
 - Engine updated to OpenSK-Vita 1.1.3: people fight dragons and change between blade and bow by distance, bare hands hit only what is in front, things nobody should have (giants' clubs, draugr helmets) are no loot any more, jobs of the Companions play through, Chinese text. Game data made for 1.1.0 can stay, and so can your saves.

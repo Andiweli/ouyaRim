@@ -174,7 +174,7 @@ int osk_ui_loading_tick(int state, OskInput *in, const OskUiContext *ctx, f32 dt
     const int was = D.state;
     if (state != was) {
         D.state = state;
-        if (was == OSK_UI_LOAD_NONE && state != OSK_UI_LOAD_OVER) {
+        if ((was == OSK_UI_LOAD_NONE || was == OSK_UI_LOAD_OVER) && state != OSK_UI_LOAD_OVER && state != OSK_UI_LOAD_NONE) { /* also when the last one still fades: a new game out of the title */
             if (!choose(ctx)) memset(&D.row, 0, sizeof D.row);
             D.scene.model = D.row.model_key;
             D.scene.half_tan = HALF_TAN;
