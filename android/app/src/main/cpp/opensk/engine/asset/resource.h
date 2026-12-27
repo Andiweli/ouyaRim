@@ -288,6 +288,7 @@ typedef struct OskResMeshIoHint {
     struct OskSkinView **skv_ptr;  /* asset/skin_view.h: a body's pieces against the view (NULL = none); claimed the same way */
     struct OskFxTrim **fx_ptr;     /* asset/fx_trim.h: haze that is partly transparent (NULL = none); claimed the same way */
     struct OskMeshRuns **runs_ptr; /* asset/mesh_runs.h: the mesh's index lists cut into runs (NULL = none); claimed like skin_vb_ptr */
+    const struct OskMeshBrim *brim; /* asset/mesh_brim.h: what the detail levels lack at the open edges (NULL = nothing) */
 } OskResMeshIoHint;
 const OskResMeshIoHint *osk_res_mesh_io_hint(void);
 

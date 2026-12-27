@@ -402,6 +402,9 @@ struct OskQuestSys {
     struct { u32 qi, stack; f32 left; } stop_clear[OSK_Q_STOP_CLEARS]; /* T-QUEST8; stack: its shut down stage's script, waited for */
     u32 nstop_clear;
     struct { u32 speaker, info; f32 left; } says[OSK_Q_SAYS]; /* lines of Say that are being spoken */
+    struct { u32 speaker, topic; } held_say[OSK_Q_SAYS]; /* asked for while hold_talk */
+    u32 nheld_say;
+    u8 hold_talk; /* osk_quest_hold_talk */
     struct { u32 quest, stack; f32 left; } scene_stop[16]; /* T-QUEST8: "stop quest on end", after the end fragment */
     u32 nscene_stop;
     u32 upd_us[4];          /* last osk_quest_sys_update: scenes, start queue, AI, script VM (us) */

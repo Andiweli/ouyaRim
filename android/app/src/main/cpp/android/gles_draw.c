@@ -553,8 +553,8 @@ static void draw_item(const OskDrawItem *it, int far_plane) {
         if (d->blend && (d->mflags & OSK_MAT_PALETTE_ALPHA)) key |= PF_PALA;
     }
     const int skin = g->layout == OSK_VF_SKINNED;
-    OskMeshLodRange runs[16];
-    u32 nr = 1, first = d->index_first, count = d->index_count, level = 0;
+    OskMeshLodRange runs[17];
+    u32 nr = 1, first = d->index_first, count = d->index_count, level = 0, brim = 0;
     if (g->levels && d->kind != K_PARTICLE && !ribbon && !(skin && s_fp_now)) {
         const f32 k = it->lod ? osk_meshlod_k_block(it->world, g->sphere, g->bmin, g->bmax, V->cam_pos, s_proj_scale)
                               : osk_meshlod_k(it->world, g->sphere, V->cam_pos, s_proj_scale);
@@ -567,6 +567,7 @@ static void draw_item(const OskDrawItem *it, int far_plane) {
         if (level) {
             first = d->lod_first[level - 1], count = d->lod_count[level - 1];
             g_gl.ex.mesh_lod_draws[level > 1]++;
+            brim = it->lod ? 0u : d->lod_brim[level - 1];
             if (!count) return;
         }
     }
@@ -608,6 +609,10 @@ static void draw_item(const OskDrawItem *it, int far_plane) {
             if (!out) return;
             if (out != ~0u) memcpy(runs, cut_runs, out * sizeof *runs), nr = out;
         }
+    }
+    if (brim) { /* the piece's open edges as in full: no gap to the piece beside it */
+        if (runs[nr - 1u].index_first + runs[nr - 1u].index_count == first + count) runs[nr - 1u].index_count += brim;
+        else runs[nr].index_first = first + count, runs[nr++].index_count = brim;
     }
 #ifdef OSK_PROF
     if (s_stat_on) stat_runs(it, d, g, level, runs, nr);

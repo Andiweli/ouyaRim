@@ -3,6 +3,7 @@
 #include "asset/mesh_runs.h"
 #include "asset/resource.h"
 #include "gfx/gfx_actorshade.h"
+#include "asset/mesh_brim.h"
 #include "gfx/gfx_meshlod.h"
 #include "gfx/gfx_texlayout.h"
 #include <malloc.h>
@@ -506,6 +507,29 @@ static u16 *figure_levels(GlMesh *g, const u8 *vb, u32 vcount, const u16 *ib, u3
     return out;
 }
 
+/* The index lists again, each detail level's with its brim right behind it, so that the two go out in one draw. */
+static u16 *brim_levels(GlMesh *g, const OskMeshBrim *b, const u16 *ib, u32 base, u32 *icount) {
+    if (b->submeshes != g->sub_count || b->levels < g->levels) return NULL;
+    const OskMeshLodRange *r = osk_mesh_brim_ranges(b);
+    u32 n = base;
+    for (u32 l = 0; l < g->levels; l++) for (u32 i = 0; i < g->sub_count; i++) n += g->subs[i].lod_count[l] + r[l * g->sub_count + i].index_count;
+    u16 *out = (u16 *)malloc((size_t)n * 2u);
+    if (!out) return NULL;
+    memcpy(out, ib, (size_t)base * 2u);
+    n = base;
+    for (u32 l = 0; l < g->levels; l++)
+        for (u32 i = 0; i < g->sub_count; i++) {
+            GlSub *d = &g->subs[i];
+            const OskMeshLodRange *q = &r[l * g->sub_count + i];
+            memcpy(out + n, ib + d->lod_first[l], (size_t)d->lod_count[l] * 2u);
+            d->lod_first[l] = n, n += d->lod_count[l];
+            memcpy(out + n, osk_mesh_brim_indices(b) + q->index_first, (size_t)q->index_count * 2u);
+            d->lod_brim[l] = q->index_count, n += q->index_count;
+        }
+    *icount = n;
+    return out;
+}
+
 static OskGpuMesh mesh_create(void *user, void *cookie, const OskMaterialTextures *textures) {
     Pend *c = (Pend *)cookie;
     const u8 *p = (const u8 *)c->p;
@@ -597,6 +621,7 @@ static OskGpuMesh mesh_create(void *user, void *cookie, const OskMaterialTexture
     }
     mesh_tex(g, textures);
     u16 *fig = g->layout == OSK_VF_SKINNED && !g->levels && h->index_count >= 300u ? figure_levels(g, p + h->vertex_offset, h->vertex_count, (const u16 *)(p + h->index_offset), &icount) : NULL;
+    if (!fig && g->levels && !g->cells && io && io->brim) fig = brim_levels(g, io->brim, (const u16 *)(p + h->index_offset), h->index_count, &icount);
     const void *ib = fig ? (const void *)fig : p + h->index_offset;
     mesh_buffers(g, p + h->vertex_offset, h->vertex_count * stride, ib, icount * 2);
     int lit = 0;

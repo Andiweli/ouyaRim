@@ -190,6 +190,14 @@ static void say_over(OskQuestSys *qs, u32 i) {
 int osk_q_say(OskQuestSys *qs, u32 speaker, u32 topic) {
     const u32 info = speaker && topic ? pick_info(qs, 0, topic, speaker, 0) : 0;
     if (!info) return 0;
+    if (qs->hold_talk) {
+        u32 at = 0;
+        while (at < qs->nheld_say && qs->held_say[at].speaker != speaker) at++;
+        if (at == OSK_Q_SAYS) return 0;
+        qs->held_say[at].speaker = speaker, qs->held_say[at].topic = topic;
+        if (at == qs->nheld_say) qs->nheld_say++;
+        return 1;
+    }
     f32 dur = 0.f;
     if (qs->cfg.hooks.scene_line) dur = qs->cfg.hooks.scene_line(qs->cfg.hooks.user, speaker, topic, info);
     if (dur <= 0.f) dur = line_estimate(qs, info);
@@ -207,9 +215,17 @@ int osk_q_say(OskQuestSys *qs, u32 speaker, u32 topic) {
 }
 int osk_q_saying(const OskQuestSys *qs, u32 speaker) {
     for (u32 i = 0; speaker && i < OSK_Q_SAYS; i++) if (qs->says[i].info && qs->says[i].speaker == speaker) return 1;
+    for (u32 i = 0; i < qs->nheld_say; i++) if (qs->held_say[i].speaker == speaker) return 1;
     return 0;
 }
+void osk_quest_hold_talk(OskQuestSys *qs, int how) { qs->hold_talk = (u8)how; }
 static void says_step(OskQuestSys *qs, f32 dt) {
+    if (qs->hold_talk == 2) return;
+    if (!qs->hold_talk && qs->nheld_say) {
+        const u32 n = qs->nheld_say;
+        qs->nheld_say = 0;
+        for (u32 i = 0; i < n; i++) osk_q_say(qs, qs->held_say[i].speaker, qs->held_say[i].topic);
+    }
     for (u32 i = 0; i < OSK_Q_SAYS; i++) {
         if (!qs->says[i].info || (qs->says[i].left -= dt) > 0.f) continue;
         if (qs->cfg.hooks.line_busy && qs->says[i].left > -10.f && qs->cfg.hooks.line_busy(qs->cfg.hooks.user, qs->says[i].speaker)) continue; /* the voice goes on */
@@ -247,6 +263,7 @@ static int scene_dialogue_speaking(const SceneRun *r, const OskRecScen *s, const
 
 static int scene_dialogue_any_speaking(const SceneRun *r, const OskRecScen *s);
 static void start_dialogue_line(OskQuestSys *qs, SceneRun *r, const OskRecScen *s, u32 i, const OskRecSceneAction *a, u32 avoid_info) {
+    if (qs->hold_talk && a->topic) { r->act[i] = SA_LOOP_WAIT, r->act_left[i] = 0.f, r->act_info[i] = avoid_info; return; }
     u32 speaker = a->actor >= 0 ? osk_quest_alias_ref(qs, s->quest, (u32)a->actor) : 0;
     u32 info = a->topic ? pick_info(qs, s->quest, a->topic, speaker, avoid_info) : 0;
     if (!info) { r->act[i] = SA_DONE; r->act_info[i] = 0; return; }
@@ -647,13 +664,21 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
         int walking_far = 0; /* ...whose actor walks there off-screen, from far (Esbern from Riverwood to Karthspire's
                               * seal, MQ203 140: Skyrim's scene waits for him; 300 s went on without him) */
         for (u32 i = 0; i < s->actions.count && i < OSK_Q_SCENE_ACTIONS; i++) {
+            const int looping = a[i].type == OSK_SCEN_ACT_DIALOGUE && (a[i].flags & OSK_SCEN_AF_LOOPING) != 0;
+            /* behind a loading screen lines wait, and the phase that ends with them */
+            if (qs->hold_talk && a[i].type == OSK_SCEN_ACT_DIALOGUE &&
+                (r->act[i] == SA_LOOP_WAIT || (r->act[i] == SA_RUNNING && qs->hold_talk == 2))) {
+                if (!looping && a[i].end_phase == (u32)r->phase) busy = busy_timed = busy_line = 1;
+                if (r->act[i] == SA_RUNNING && r->act_left[i] < 0.f) r->act_left[i] = 0.f; /* (his sentence starts again) */
+                continue;
+            }
             if (r->act[i] == SA_LOOP_WAIT) {
                 r->act_left[i] -= dt;
                 if (r->act_left[i] <= 0.f) {
-                    if (scene_dialogue_speaking(r, s, a, i)) r->act_left[i] = 1.f;
+                    if (looping && scene_dialogue_speaking(r, s, a, i)) r->act_left[i] = 1.f;
                     else start_dialogue_line(qs, r, s, i, &a[i], r->act_info[i]);
                 }
-                continue;
+                if (looping) continue; /* (one that was held back runs from here as any other) */
             }
             if (r->act[i] != SA_RUNNING) continue;
             if (a[i].type == OSK_SCEN_ACT_PACKAGE) {
@@ -668,7 +693,6 @@ static void step_scene(OskQuestSys *qs, SceneRun *r, f32 dt) {
                 }
                 continue;
             }
-            const int looping = a[i].type == OSK_SCEN_ACT_DIALOGUE && (a[i].flags & OSK_SCEN_AF_LOOPING) != 0;
             r->act_left[i] -= dt;
             /* a line ends when its speaker stops talking (voice file + padding), at most 15 s past its plan */
             if (r->act_left[i] <= 0 && a[i].type == OSK_SCEN_ACT_DIALOGUE && r->act_info[i] && r->act_left[i] > -15.f &&

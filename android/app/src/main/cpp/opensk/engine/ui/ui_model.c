@@ -214,7 +214,8 @@ void osk_ui_model_shutdown(void) {
 
 /* ---- the lock being picked, played with its models' own clips (LKCL, doors.osk); looked at along +y, x to the right, z up. ---- */
 #define LOCK_DIST 1300.f
-#define PICK_AT_X 14.5f /* the pick turns about this (and z 0) */
+#define PICK_AT_X 14.52f /* the pick turns about this, where its node (LockPick01) is in its clips: in the round of the keyhole */
+#define PICK_AT_Z 7.36f
 #define LOCK_FLOATS ((41 + 90) * 3 * 12 + (31 + 30 + 52) * (2 + 1) * 12)
 typedef struct LockClip { const f32 *m; u32 frames, nodes; } LockClip;
 static struct { int read; LockClip clip[OSK_LOCK_MODELS][OSK_LOCK_CLIPS]; f32 m[LOCK_FLOATS]; } LK;
@@ -245,7 +246,7 @@ static void mul34(f32 o[12], const f32 a[12], const f32 b[12]) {
 static void lock_node(const LockClip *c, f32 at, u32 n, f32 turned, f32 o[12]) {
     static const f32 front[12] = {-1, 0, 0, 0, 0, -1, 0, -LOCK_DIST, 0, 0, 1, 3};
     const f32 a = turned * 0.0174533f, s = sinf(a), k = cosf(a);
-    const f32 turn[12] = {k, 0, s, PICK_AT_X * (1 - k), 0, 1, 0, 0, -s, 0, k, PICK_AT_X * s};
+    const f32 turn[12] = {k, 0, s, PICK_AT_X * (1 - k) - PICK_AT_Z * s, 0, 1, 0, 0, -s, 0, k, PICK_AT_Z * (1 - k) + PICK_AT_X * s};
     f32 m[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
     if (c->frames && n < c->nodes) {
         const f32 x = (at < 0 ? 0 : at > 1 ? 1 : at) * (f32)(c->frames - 1);

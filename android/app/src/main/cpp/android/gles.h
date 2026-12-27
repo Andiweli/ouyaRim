@@ -78,6 +78,7 @@ typedef struct GlTex {
 typedef struct GlSub {
     u32 index_first, index_count, vertex_off; /* index_first: in u16 units; vertex_off: bytes in the VBO */
     u32 lod_first[OSK_MESH_MAX_LODS], lod_count[OSK_MESH_MAX_LODS];
+    u32 lod_brim[OSK_MESH_MAX_LODS]; /* indices behind the level's own: asset/mesh_brim.h */
     f32 sphere[4];
     f32 mat[OSK_M_COUNT][4];
     u32 mflags;

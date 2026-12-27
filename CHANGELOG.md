@@ -1,5 +1,13 @@
 # ouyaRim changelog
 
+## 1.2.0a
+
+- Picking a lock: the pick stays in the keyhole when you turn it. It circled outside of it.
+- No more thin bright gaps between the pieces of walls, floors and ceilings seen from some way off.
+- Nobody talks behind a loading screen any more: greetings and conversations begin when you can see who speaks, and a sentence that was cut off is said again.
+- The crosshair no longer lies over loading screens and black pictures.
+- Your game data and your saves can stay as they are.
+
 ## 1.2.0
 
 - Engine updated to OpenSK-Vita 1.2.0:

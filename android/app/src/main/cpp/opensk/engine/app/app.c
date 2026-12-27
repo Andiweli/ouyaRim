@@ -1186,6 +1186,7 @@ static int s_hide_fp_geometry; /* Game.ShowFirstPersonGeometry(false): no first-
 static OskEnvImod s_imod; /* imagespace modifiers in effect this frame (imod.c) */
 u32 g_osk_app_leave_out; /* script step "cost": OSK_LEAVE_* */
 static void qg_hold_black(void);
+static f32 qg_dark(void);
 static const char *qg_help_text(f32 *alpha);
 
 /* U1 pause/save hooks (implemented in the pause / save / load section at the end of the file). */
@@ -8234,7 +8235,9 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
     hi.view_yaw = A.camera.yaw;
     for (int k = 0; k < 3; k++) hi.av[k] = osk_av_fraction(&CB.pc.av, k);
     /* T-HUD2: the original shows the crosshair in both camera modes (the rect HUD keeps first person only) */
-    hi.crosshair = CB.no_crosshair ? 0 : osk_hud_art() ? 1 : A.camera.mode == OSK_CAMERA_FIRST;
+    /* it lies over the black: nothing of it while a loading screen comes, is up or goes, nor in the dark of a script */
+    const int dark = DR.phase != OSK_APP_TRANSITION_NONE || s_ng_load || qg_dark() > 0.5f;
+    hi.crosshair = CB.no_crosshair || dark ? 0 : osk_hud_art() ? 1 : A.camera.mode == OSK_CAMERA_FIRST;
     if (!CB.pc.dead && !free_cam && !osk_dialogue_active() && F->transition == OSK_APP_TRANSITION_NONE) /* f{Health,...}TutorialPercentage */
         for (int k = 0; k < 3; k++)
             if (hi.av[k] < 0.25f) osk_ui_help_first((OskUiHelp)(OSK_HELP_LOW_HEALTH + k));
@@ -8300,10 +8303,11 @@ static void combat_frame(OskAppFrame *F, const OskInput *in, f32 dt) { /* dt: th
     u64 hud_t0 = osk_time_us();
     osk_hud_build(&CB.hud, &hi, &CB.list);
     if (CB.no_hud && osk_hud_art()) osk_hud_messages(&CB.hud, s_clock.real, &CB.list);
-    if (CB.hud_fade > 0.001f)
+    const f32 seen = (1.f - CB.hud_fade) * (1.f - DR.fade); /* it goes and comes with the picture */
+    if (seen < 0.999f)
         for (u32 i = 0; i < CB.list.quad_count; i++) {
             u32 c = CB.list.quads[i].rgba;
-            CB.list.quads[i].rgba = (c & 0xffffffu) | (u32)((f32)(c >> 24) * (1.f - CB.hud_fade) + 0.5f) << 24;
+            CB.list.quads[i].rgba = (c & 0xffffffu) | (u32)((f32)(c >> 24) * seen + 0.5f) << 24;
         }
     CB.cost_us = (u32)(osk_time_us() - hud_t0);
     if (CB.cost_us > CB.cost_us_max) CB.cost_us_max = CB.cost_us;
@@ -9315,6 +9319,7 @@ static struct {
 static int cb_quiet(void) { return QG.riding || (QG.controls & (OSK_QCTL_ACTIVATE | OSK_QCTL_MOVEMENT)) != 0; } /* a scene has the player: nobody greets */
 static int activation_off(void) { return (QG.controls & OSK_QCTL_ACTIVATE) != 0; }
 static void qg_hold_black(void) { QG.fade = QG.fade_to = 1.f; QG.fade_wait = 0.f; QG.fade_dark_t = 0.f; }
+static f32 qg_dark(void) { return QG.fade; }
 static void qg_player_moved(void *user, const f32 pos[3], f32 rot_z, u32 world, u32 cell) {
     (void)user;
     if (s_route_active) return; /* never let background quest MoveTo hijack an active benchmark route */
@@ -12454,6 +12459,8 @@ static void quest_step(f32 dt, const OskInput *in) {
     if (s_save_hurry && (!osk_quest_app_sys() || !osk_quest_starts_pending(osk_quest_app_sys()))) s_save_hurry = 0;
     if (osk_quest_app_sys())
         osk_quest_sys_set_start_slice(osk_quest_app_sys(), DR.phase != OSK_APP_TRANSITION_NONE || s_save_hurry ? 4000u : 200u);
+    /* in the original nothing goes on behind a loading screen; here people talked to one another, and to the player, before he saw them */
+    osk_dialogue_hold(DR.phase == OSK_APP_TRANSITION_LOADING ? 2 : DR.phase != OSK_APP_TRANSITION_NONE || s_ng_load ? 1 : 0);
     osk_quest_update(dt, A.player.pos, DR.phase != OSK_APP_TRANSITION_NONE ? 1500u : 800u);
     if (s_door_held_t > 0.f) s_door_held_t -= dt;
     if (s_default_act && s_door_held_t > 0.f && s_default_act == s_door_held.ref_form_id && DR.phase == OSK_APP_TRANSITION_NONE) {

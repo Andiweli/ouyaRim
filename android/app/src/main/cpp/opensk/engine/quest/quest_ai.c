@@ -2329,6 +2329,7 @@ static void leaf_step(OskQuestSys *qs, AiActor *a, f32 dt) {
             }
             if (a->kind == OSK_QAI_DIR_GOTO && !move_step(qs, a, dt, a->radius)) break;
             if (a->moving) { a->moving = 0; a->t = 0.f; }
+            if (!a->used && qs->hold_talk && a->target == OSK_PLAYER_REF) { a->t = 0.f; break; } /* once he can see who it is */
             if (!a->used) {
                 a->used = 1;
                 if (a->target == OSK_PLAYER_REF && qs->cfg.hooks.force_greet)
@@ -8123,6 +8124,7 @@ void osk_q_ai_reset(OskQuestSys *qs) {
     memset(qs->slides, 0, sizeof qs->slides);
     memset(qs->slide_way, 0, sizeof qs->slide_way);
     memset(qs->says, 0, sizeof qs->says);
+    qs->nheld_say = 0;
     memset(qs->los, 0, sizeof qs->los);
     qs->talking = 0;
     qs->nload = 0;

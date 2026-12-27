@@ -20,6 +20,7 @@
 #include <osk/textail.h>
 #include <osk/world.h>
 #include "asset/fx_trim.h"
+#include "asset/mesh_brim.h"
 #include "asset/mesh_runs.h"
 #include "asset/skin_view.h"
 #include "gfx/gfx_meshlod.h"
@@ -131,6 +132,7 @@ typedef struct ResSlot {
     OskSkinView *io_skv;  /* spheres around a body's pieces (claimed by mesh_create) */
     OskFxTrim *io_fx;     /* what is needed to leave out the transparent parts of haze (claimed by mesh_create) */
     OskMeshRuns *io_runs; /* index lists cut into runs that a draw can leave out (claimed by mesh_create) */
+    OskMeshBrim *io_brim; /* what the detail levels lack at the open edges */
     u32 io_ls_verts;   /* IO-thread lod_snow_patch vertex count (flushed to R.stats on main thread) */
     u16 io_at_mats;    /* IO-thread at_solid_patch material count */
     u8 io_ls_patched;  /* 1 = lod_snow_patch matched and patched on IO thread */
@@ -1037,6 +1039,8 @@ static void slot_free_io(ResSlot *s) {
     if (s->io_skin_vb) { free(s->io_skin_vb); s->io_skin_vb = NULL; }
     free(s->io_runs);
     s->io_runs = NULL;
+    free(s->io_brim);
+    s->io_brim = NULL;
     free(s->io_fx);
     s->io_fx = NULL;
     free(s->io_skv);
@@ -1061,7 +1065,7 @@ static void create_with_deps(u32 idx) {
     u32 gpu;
     if (s->type == OSK_RES_MESH) {
         build_mesh_textures(s->meta);
-        if (s->io_btr_cells || s->io_skin_mw || s->io_skin_vb || s->io_runs || s->io_fx || s->io_skv) {
+        if (s->io_btr_cells || s->io_skin_mw || s->io_skin_vb || s->io_runs || s->io_brim || s->io_fx || s->io_skv) {
             R.cur_io_hint.btr_cells = s->io_btr_cells;
             R.cur_io_hint.btr_cell_count = s->io_btr_count;
             R.cur_io_hint.skin_mw = s->io_skin_mw;
@@ -1069,6 +1073,7 @@ static void create_with_deps(u32 idx) {
             R.cur_io_hint.skin_vb_ptr = &s->io_skin_vb;
             R.cur_io_hint.skin_vb_bytes = s->io_skin_vb_bytes;
             R.cur_io_hint.runs_ptr = &s->io_runs;
+            R.cur_io_hint.brim = s->io_brim;
             R.cur_io_hint.fx_ptr = &s->io_fx;
             R.cur_io_hint.skv_ptr = &s->io_skv;
             R.has_io_hint = 1;
@@ -1080,6 +1085,8 @@ static void create_with_deps(u32 idx) {
         if (s->io_skin_vb) { free(s->io_skin_vb); s->io_skin_vb = NULL; s->io_skin_vb_bytes = 0; }
         free(s->io_runs);
         s->io_runs = NULL;
+        free(s->io_brim);
+        s->io_brim = NULL;
         free(s->io_fx);
         s->io_fx = NULL;
         free(s->io_skv);
@@ -2124,6 +2131,7 @@ static void res_io_hook_mesh(void *user, void *cached_data, u32 size) {
             }
 #endif
             s->io_runs = osk_mesh_runs_build(pl, size); /* (after the cells of a distant block's ground are in order) */
+            s->io_brim = osk_mesh_brim_build(pl, size);
             s->io_fx = osk_fx_trim_build(pl, size);
             s->io_skv = osk_skin_view_build(pl, size);
         }
@@ -2888,6 +2896,7 @@ static int issue(u32 idx, u32 *evictions_left) {
     s->io_skin_vb = NULL;
     s->io_skin_vb_bytes = 0;
     s->io_runs = NULL;
+    s->io_brim = NULL;
     s->io_fx = NULL;
     s->io_skv = NULL;
     s->io_ls_verts = 0;

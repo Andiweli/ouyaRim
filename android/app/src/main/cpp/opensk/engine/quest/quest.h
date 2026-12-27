@@ -381,6 +381,9 @@ int osk_quest_scene_playing(const OskQuestSys *qs, u32 scene);
  * of their actors. Returns 0 for scenes that are not playing or not interruptible. */
 int osk_quest_scene_pause(OskQuestSys *qs, u32 scene, int paused);
 int osk_quest_scene_paused(const OskQuestSys *qs, u32 scene);
+/* A loading screen is coming or going (1): no line begins; it is up (2): those under way stand still, too. The scenes' lines,
+ * those of Say and the greetings that come up to the player begin when it is over (0). The scenes' packages and scripts go on. */
+void osk_quest_hold_talk(OskQuestSys *qs, int how);
 /* Scene headtracking (SCAX): every actor of a running scene with an action active in the current phase that names a
  * headtrack target (HTID alias, or the player), then the scenes' other actors with target 0 (in a scene, no target).
  * Writes up to `cap` entries; face = 1 when the action also turns the actor's body to the target (Face Target). */

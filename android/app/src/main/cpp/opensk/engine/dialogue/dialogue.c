@@ -68,6 +68,7 @@ static struct {
         f32 left, wait;
         OskVoice voice;
         u8 scene, started; /* started: the voice is playing (the line was retimed to its clip) */
+        u8 cut;            /* a loading screen came over it */
     } speech[8];
     struct Bark { u32 sub; u32 row; s32 prio; f32 dprio; } *barks; /* topics by subtype, the weightiest first */
     u32 nbarks;
@@ -84,6 +85,7 @@ static struct {
     int have_listener;
     f32 listener[3];
     u32 listener_world, listener_cell;
+    int hold;      /* osk_dialogue_hold */
     u32 activated; /* who was activated just now, 'AFAV' and all: the conversation that follows does not send it again */
 } D;
 
@@ -638,7 +640,7 @@ static void speech_start(u32 speaker, u32 info, const OskRecInfoResponse *r, u32
     if (!s) s = &D.speech[0];
     if (s->speaker && s->voice) osk_audio_stop(s->voice, 0.1f);
     if (s->speaker && s->speaker != speaker) line_emotion(s->speaker, NULL);
-    *s = (struct Speech){speaker, info, r, n, 0, 0.f, 0.f, 0, (u8)scene, 0};
+    *s = (struct Speech){speaker, info, r, n, 0, 0.f, 0.f, 0, (u8)scene, 0, 0};
     speech_say(s);
 }
 static u32 fragment(u32 info, u32 speaker, int kind) {
@@ -651,7 +653,7 @@ static u32 fragment(u32 info, u32 speaker, int kind) {
 static void speech_update(f32 dt) {
     for (u32 i = 0; i < OSK_ARRAY_COUNT(D.speech); i++) {
         struct Speech *s = &D.speech[i];
-        if (!s->speaker) continue;
+        if (!s->speaker || s->cut) continue;
         const int vs = s->voice ? osk_audio_voice_state(s->voice) : OSK_VOICE_NONE;
         if (vs == OSK_VOICE_PLAYING && !s->started) { /* the voice began: the line lasts its clip (+ padding) from now */
             s->started = 1;
@@ -667,7 +669,7 @@ static void speech_update(f32 dt) {
         else s->left -= dt;
         if (s->left > 0.f) continue;
         if (!s->started) osk_fid_note("fallback", s->voice ? "dialogue.voice_never_started" : "dialogue.line_unvoiced");
-        if (++s->i < s->n) { speech_say(s); continue; }
+        if (s->i < s->n && ++s->i < s->n) { speech_say(s); continue; }
         const u32 speaker = s->speaker, info = s->info;
         s->speaker = 0;
         if (D.state == ST_IDLE || D.speaker != speaker) line_emotion(speaker, NULL);
@@ -675,6 +677,25 @@ static void speech_update(f32 dt) {
     }
 }
 int osk_dialogue_speaking(u32 ref) { return speech_of(ref) != NULL; }
+void osk_dialogue_hold(int how) {
+    if (!D.ok || how == D.hold) return;
+    osk_quest_hold_talk(D.qs, how);
+    if (how) D.nask = 0, D.look.on = 0;
+    for (u32 i = 0; i < OSK_ARRAY_COUNT(D.speech); i++) {
+        struct Speech *s = &D.speech[i];
+        if (!s->speaker) continue;
+        if (how == 2) {
+            if (s->voice) osk_audio_stop(s->voice, 0.2f);
+            s->voice = 0, s->cut = 1;
+            D.sub_text[0] = 0, D.sub_speaker[0] = 0, D.sub_left = 0.f;
+        } else if (!how && s->cut) {
+            s->cut = 0;
+            if (!s->scene) s->i = s->n, s->left = 0.f; /* said in passing: over */
+            else if (scene_audible(s->speaker)) speech_say(s);
+        }
+    }
+    D.hold = how;
+}
 int osk_dialogue_emotion(u32 ref, int *type, int *value) { return D.ok && ref && osk_quest_line_emotion(D.qs, ref, type, value); }
 
 static f32 game_hour(void) { return osk_quest_global(D.qs, 0x00000039u) * 24.f; } /* GameDaysPassed */
@@ -687,7 +708,7 @@ static int said_lately(u32 info, f32 within) {
 int osk_dialogue_bark(u32 speaker, u32 subtype, int now) {
     /* the game has them complain about being bumped into: a small bump, unless it said more (osk_quest_actor_bumped) */
     if (D.ok && subtype == OSK_FOURCC('B', 'U', 'M', 'P')) osk_quest_actor_bump_noted(D.qs, speaker, PLAYER_REF);
-    if (!D.ok || !D.nbarks || !speaker || D.state != ST_IDLE || !scene_audible(speaker)) return 0;
+    if (!D.ok || !D.nbarks || !speaker || D.hold || D.state != ST_IDLE || !scene_audible(speaker)) return 0;
     const struct Speech *s = speech_of(speaker);
     if (s && (!now || s->scene)) return 0;
     for (u32 i = 0; i < D.nask; i++)
@@ -1098,7 +1119,7 @@ int osk_dialogue_force_greet(u32 actor) {
 }
 static int force_greet_hook(void *user, u32 actor, u32 topic) {
     (void)user;
-    if (D.state != ST_IDLE) return 0; /* the player is talking already: the greeter waits its turn */
+    if (D.state != ST_IDLE || D.hold) return 0; /* the player is talking already, or cannot see him yet: the greeter waits its turn */
     return osk_dialogue_begin_topic(actor, topic);
 }
 
@@ -1156,7 +1177,7 @@ void osk_dialogue_update(f32 dt, const OskDialogueInput *in) {
         D.sub_left -= dt;
         if (D.sub_left <= 0) { D.sub_text[0] = 0; D.sub_speaker[0] = 0; }
     }
-    speech_update(dt);
+    if (D.hold < 2) speech_update(dt);
     shouts_update(dt);
     voices_update();
     bark_look();
