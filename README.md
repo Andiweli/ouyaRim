@@ -35,6 +35,7 @@ The engine runs natively on the OUYA, with a new OpenGL ES 2.0 renderer in place
 | Rain, snow, blood | Built in, little tested |
 | Horses, finishing moves, werewolves, effects of spells on bodies (new in 1.1.0) | Built in, little tested |
 | Shadows of people and animals | Works, off by default: Settings > Display. About 4 frames a second slower in Riverwood |
+| Clouds around the mountains (new in 1.3.0, need its game data) | Work. Looking at the mountains they cost about 4 frames a second: Settings > Display switches them off |
 | Shadows of buildings and trees, shiny surfaces, the picture of the local map | Missing |
 | Fighting, quests, playing for hours | Little tested on the OUYA |
 
@@ -167,6 +168,15 @@ Part of OpenSK-Vita since 1.2.0:
 | Things on loading screens stand upright, both sticks turn them | [OpenSK-Vita #170](https://github.com/j-w-i/OpenSK-Vita/pull/170) |
 | Ulfric wears his gag in the opening (game and converter) | [OpenSK-Vita #171](https://github.com/j-w-i/OpenSK-Vita/pull/171) |
 | Distant mountains keep their cliffs and their snow (converter) | [OpenSK-Vita #172](https://github.com/j-w-i/OpenSK-Vita/pull/172) |
+
+Part of OpenSK-Vita since 1.3.0:
+
+| Fix | Pull request |
+|---|---|
+| The pick turns in the keyhole | [OpenSK-Vita #185](https://github.com/j-w-i/OpenSK-Vita/pull/185) |
+| No gaps between wall, floor and ceiling pieces at a distance | [OpenSK-Vita #186](https://github.com/j-w-i/OpenSK-Vita/pull/186) |
+| The dead lie there when a room comes into view | [OpenSK-Vita #187](https://github.com/j-w-i/OpenSK-Vita/pull/187) |
+| The claw goes into the keyhole, turns and is gone | [OpenSK-Vita #188](https://github.com/j-w-i/OpenSK-Vita/pull/188) |
 
 ![The open country on the OUYA](docs/ouya/wilds.jpg)
 
