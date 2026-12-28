@@ -18081,6 +18081,7 @@ static int s_pending_load_ev;
  * the answer stays what it was, and a new one has to hold for a while: the tops of trees and houses pass below a flight.
  * The lead ahead of the camera is held while the view spins round (gfx_shadow_math.h): a camera turned round on the cart
  * rebuilt the whole map every ~36 degrees. */
+#ifndef OSK_ANDROID /* (no shadow map here) */
 static void shadow_view(OskFrameView *v) {
     static struct { int high; u32 turn, held; f32 up[3], last[3], vel[3], far; OskShadowLead lead; } H = {.far = OSK_SHADOW_RADIUS - OSK_SHADOW_MARGIN};
     f32 d[3];
@@ -18123,6 +18124,7 @@ static void shadow_view(OskFrameView *v) {
     v->shadow_center[1] = v->cam_pos[1] + ahead[1] + H.vel[1] * lead;
     v->shadow_center[2] = v->cam_pos[2] + H.vel[2] * lead;
 }
+#endif
 
 /* Cell.SetFogPlanes / SetFogPower / SetFogColor of the cell the player is in */
 /* Under water one sees by the water's own fog and imagespace. 1 = the eye is. */
@@ -18637,7 +18639,9 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     F->draws.membrane_count = 0;
     F->draws.shadow_dynamic_near = (u8)(QG.riding != 0);
     F->draws.shadow_has_static = 0;
+#ifndef OSK_ANDROID
     shadow_view(&F->view);
+#endif
     u32 wsh = 0u;
     if (!F->view.interior && !F->view.world_map && F->view.sun_dir[2] > 0.05f) {
 #ifdef OSK_DEVICE
@@ -18658,7 +18662,9 @@ const OskAppFrame *osk_app_frame(const OskInput *in, f32 dt) {
     swing_frame(dt);
     moved_props_frame(); /* T-INTROVIS: quest-moved carts / props drawn where they are */
     phys_frame(dt);      /* loose things: shoved, thrown, fallen */
+#ifndef OSK_ANDROID /* (nobody looks at it here) */
     osk_sunmap_update(F->view.cam_pos, F->view.sun_dir, F->view.interior); /* update BEFORE build_draws so draws read current sunmap */
+#endif
     if (!s_undrawn) osk_world_build_draws(&F->view, &F->draws);
     else osk_world_unseen();
     if (F->draws.shadow_casters && !s_undrawn) osk_world_build_shadow_casters_ex(&F->view, F->view.shadow_radius, &F->draws, wsh);

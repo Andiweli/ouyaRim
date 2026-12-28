@@ -2930,10 +2930,10 @@ static int emit_bow(OskDrawList *out, const BStatic *s, const f32 *rig_world, co
     return 1;
 }
 
-u32 osk_body_shadows(OskShadowCap *out, u32 max) {
+u32 osk_body_shadows(OskShadowPart *out, u32 max) {
     BRig *r = &B.r3;
     if (!B.ok || B.hidden || s_unseen || B.first_person || !r->ok || !r->model_valid) return 0;
-    return osk_shadow_rig_caps(&r->shadow, &r->skel, (const f32(*)[12])r->model, r->world, 0, out, max);
+    return osk_shadow_rig_parts(&r->shadow, &r->skel, (const f32(*)[12])r->model, r->world, 0, 0u, out, max);
 }
 
 u32 osk_body_build_draws(const OskFrameView *v, OskDrawList *out) {

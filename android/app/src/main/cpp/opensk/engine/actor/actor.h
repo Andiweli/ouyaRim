@@ -166,11 +166,11 @@ void osk_actors_shutdown(void);
 void osk_actors_set_solid(const f32 *about);
 void osk_actors_update(const OskFrameView *view, const f32 player[3], const struct OskCollisionWorld *col, f32 dt);
 /* Appends skinned draw items (pass/material from the residency manager). Returns items added. */
-/* The capsules of the bodies in the sun the last build drew, the nearest dozen people's, for the shadows they throw
- * (none until osk_actors_set_shadows(1)). */
-#define OSK_ACTOR_SHADOWS 96u
+/* The parts of the bodies in the sun, the nearest dozen people's, for the shadows they throw, also of those whose shadow alone
+ * is in view (none until osk_actors_set_shadows(1)). */
+#define OSK_ACTOR_SHADOWS 72u
 void osk_actors_set_shadows(int on);
-const OskShadowCap *osk_actors_shadows(u32 *n);
+const OskShadowPart *osk_actors_shadows(u32 *n);
 u32 osk_actors_build_draws(const OskFrameView *view, OskDrawList *out);
 /* Frustum-independent shadow casters for active nearby actors (even behind camera). */
 void osk_actors_set_shadow_want(int want); /* 0 = skip offscreen shadow-only palettes on non-shadow frames (default 1) */
@@ -179,6 +179,8 @@ const OskActorStats *osk_actors_stats(void);
 /* T-CHARS3: per-actor sun visibility (collision rays towards the sun, exteriors; OskDrawItem.sun_shade). Default on;
  * 0 = every actor fully sunlit (the pre-T-CHARS3 look, A/B). */
 void osk_actors_set_sun_probe(int on);
+/* Asks this instead of casting rays how much sun (0..1) there is at a place; NULL = no more. */
+void osk_actors_set_sun_at(f32 (*fn)(const f32 p[3]));
 /* FootIK (default on): the 6 nearest visible standing humanoids within 700 units plant their feet on slopes and stairs
  * (two foot rays each, pelvis lowered to the lower foot, the other leg bent, feet pitched with the ground). */
 void osk_actors_set_foot_ik(int on);

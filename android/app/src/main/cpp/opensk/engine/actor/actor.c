@@ -793,6 +793,8 @@ static f32 wrap_pi(f32 a) {
 }
 
 static int s_shadow_want = 1;
+static int s_shadows_on; /* bodies throw some (app/mover_shadows.c) */
+static int shadow_seen(const OskFrameView *v, const Actor *a);
 void osk_actors_set_shadow_want(int want) { s_shadow_want = want != 0; }
 
 /* actors scripts made (PlaceActorAtMe): placements of their own */
@@ -7078,8 +7080,10 @@ void osk_actors_set_event_callback(OskActorEventFn fn, void *user) {
 #define SUN_PROBE_FRAMES 6u
 #define SUN_PROBE_LEN 4096.f
 #define SUN_FADE_RATE 3.f
+static f32 (*s_sun_at)(const f32 p[3]);
+void osk_actors_set_sun_at(f32 (*fn)(const f32 p[3])) { s_sun_at = fn; }
 static void sun_probe(Actor *a, const OskFrameView *v, const OskCollisionWorld *col, u32 slot, f32 dt) {
-    if (!G.sun_probe_on || !col || v->interior || v->sun_dir[2] <= 0.02f) {
+    if ((!G.sun_probe_on && !s_sun_at) || !col || v->interior || v->sun_dir[2] <= 0.02f) {
         a->sun_vis = a->sun_target = 1.f;
         a->sun_was_vis = 0;
         return;
@@ -7094,7 +7098,7 @@ static void sun_probe(Actor *a, const OskFrameView *v, const OskCollisionWorld *
         const f32 top = (a->cap_top > 1.f ? a->cap_top : 120.f) * a->scale;
         static const f32 k_h[2] = {0.92f, 0.70f}; /* eyes, chest */
         u32 hits = 0;
-        for (int k = 0; k < 2; k++) {
+        for (int k = 0; k < 2 && !s_sun_at; k++) {
             f32 o[3] = {a->pos[0], a->pos[1], a->pos[2] + top * k_h[k]};
             OskRayHit hit;
             hits += (u32)osk_collision_raycast(col, o, v->sun_dir, SUN_PROBE_LEN, &hit);
@@ -7102,7 +7106,8 @@ static void sun_probe(Actor *a, const OskFrameView *v, const OskCollisionWorld *
         a->sun_hits = (u8)hits;
         a->sun_probe_n++;
         a->sun_target = hits == 0 ? 1.f : hits == 1 ? 0.5f : 0.f;
-        G.stats.sun_rays += 2;
+        G.stats.sun_rays += s_sun_at ? 0u : 2u;
+        if (s_sun_at) a->sun_target = s_sun_at((const f32[3]){a->pos[0], a->pos[1], a->pos[2] + 0.5f * top});
         if (a->sun_vis < 0.f || just_entered) a->sun_vis = a->sun_target;
     }
     a->sun_vis = approach(a->sun_vis, a->sun_target, dt * SUN_FADE_RATE);
@@ -8036,6 +8041,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             }
         }
         const int draw_vis = a->visible && !a->draw_culled;
+        if (s_shadows_on && a->shadow_near && !draw_vis && shadow_seen(v, a)) a->shadow_near = 2;
         a->anim_due = 0;
         if (a->q_dir >= 4 && !a->rag) { /* its rider sits on what it does now, wherever the camera looks */
             a->anim_due = 1;
@@ -8056,7 +8062,7 @@ void osk_actors_update(const OskFrameView *v, const f32 player_in[3], const OskC
             a->last_anim_frame = G.frame;
         } else if (a->shadow_near) {
             /* Offscreen shadow-only actors animate staggered at ~7.5 Hz (matching 10 Hz mover shadow cadence). */
-            if (((G.frame + i) & 7u) == 0) {
+            if (((G.frame + i) & (a->shadow_near == 2 ? a->dist < 600.f ? 1u : 3u : 7u)) == 0) {
                 a->anim_due = 1;
                 a->last_anim_frame = G.frame;
             }
@@ -8417,22 +8423,56 @@ void osk_actors_set_occ_test(OskActorOccTestFn fn) { s_occ_test = fn; }
 
 void osk_actors_set_room_test(OskActorRoomTestFn fn) { s_room_test = fn; }
 
-static OskShadowCap s_shadow[OSK_ACTOR_SHADOWS];
+static OskShadowPart s_shadow[OSK_ACTOR_SHADOWS];
 static u32 s_shadow_n;
-static int s_shadows_on;
 void osk_actors_set_shadows(int on) { s_shadows_on = on; }
-const OskShadowCap *osk_actors_shadows(u32 *n) {
+const OskShadowPart *osk_actors_shadows(u32 *n) {
     *n = s_shadow_n;
     return s_shadow;
+}
+static f32 mesh_size(OskResMesh m) { /* half its longest way across; unknown: large */
+    f32 mn[3], mx[3], d = 0.f;
+    if (!osk_res_mesh_bounds(m, mn, mx)) return 1e6f;
+    for (int i = 0; i < 3; i++) d = fmaxf(d, mx[i] - mn[i]);
+    return 0.5f * d;
+}
+typedef struct Cast {
+    const Actor *a;
+    const f32 *w;
+    f32 dist;
+} Cast;
+static void cast_add(Cast *c, u32 *n, u32 max, const Actor *a, const f32 *w) { /* the nearest, in order */
+    u32 at = *n;
+    while (at && c[at - 1].dist > a->dist) at--;
+    if (at >= max) return;
+    if (*n < max) ++*n;
+    for (u32 k = *n - 1; k > at; k--) c[k] = c[k - 1];
+    c[at] = (Cast){a, w, a->dist};
+}
+/* (who rides in a cart throws none: the cart has none for theirs to go with) */
+static int casts(const Actor *a, const OskFrameView *v) {
+    return s_shadows_on && !v->interior && !(a->sun_vis >= 0.f && a->sun_vis <= 0.5f) && !in_vehicle(a) && a->dist < 2200.f &&
+           !((G.sets[a->set].set_flags & OSK_ASET_DRAGON) && a->dstate);
+}
+/* A body one does not see throws its shadow into the picture: some of the way from it to the ground there is in view. */
+static int shadow_seen(const OskFrameView *v, const Actor *a) {
+    const f32 r = a->radius * 0.7f + 30.f, top = a->pos[2] + (a->cap_top > 128.f ? a->cap_top : 128.f) * a->scale;
+    f32 l = (top - osk_shadow_floor(a->pos[2], v->sun_dir[2])) / (v->sun_dir[2] > 0.05f ? v->sun_dir[2] : 0.05f);
+    if (l > OSK_SHADOW_REACH) l = OSK_SHADOW_REACH;
+    const f32 *m = v->view_proj, c[3] = {a->pos[0], a->pos[1], 0.5f * (a->pos[2] + top)};
+    for (int side = 0; side < 5; side++) { /* left, right, bottom, top, near */
+        const f32 *row = m + (side >> 1) * 4, sg = side & 1 ? -1.f : 1.f;
+        f32 q[4];
+        for (int i = 0; i < 4; i++) q[i] = m[12 + i] + sg * row[i];
+        const f32 at = q[0] * c[0] + q[1] * c[1] + q[2] * c[2] + q[3], go = -l * (q[0] * v->sun_dir[0] + q[1] * v->sun_dir[1] + q[2] * v->sun_dir[2]);
+        if ((go > 0.f ? at + go : at) < -r * sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2])) return 0;
+    }
+    return 1;
 }
 
 u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
     if (!G.ok || !out) return 0;
-    struct {
-        const Actor *a;
-        const f32 *w;
-        f32 dist;
-    } cast[12];
+    Cast cast[12];
     u32 cast_n = 0;
     u64 t0 = osk_time_us();
     u32 start = out->count, attach = 0;
@@ -8522,13 +8562,17 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
         }
         const f32 h_px_act = a->dist > 1.f ? (128.f * a->scale * k_px / a->dist) : 9999.f;
         const int far = s_detail_px > 0.f && h_px_act < (s_detail_px > 165.f ? s_detail_px : 165.f);
-        const int skip_att = !a->combat && !a->talking && h_px_act < 100.f;
+        /* What it carries, once it is far off: by what each thing still measures there. (All of it went at 100 px of the body:
+         * a guard's shield, as big as his chest, vanished at 550 units.) */
+        const f32 att_px = a->combat || a->talking || h_px_act >= 100.f ? 0.f : s_far_cull_px > 30.f ? 16.f : 6.f;
+        const f32 att_k = 2.f * a->scale * k_px / (a->dist > 1.f ? a->dist : 1.f);
         /* beheaded: the head's submeshes are drawn where the loose head is (or not at all without one) */
         const struct Sever *hsv = a->beheaded && a->sever ? &G.sever[a->sever - 1] : NULL;
         const f32 *hw = hsv ? sever_world(a) : NULL;
         const int stump = hsv && hsv->neck_m && a->pal[hsv->neck_m - 1]; /* the game's neck stump replaces the head's neck */
-        /* Far silhouette LOD (< 25 px tall, non-combat/non-dialogue/non-dragon): skip tiny hands/feet/jewelry/hair
-         * detail meshes so far NPCs cost 1-2 draws instead of 6-8 draws while staying visible from much farther away. */
+        /* Far silhouette LOD (< 25 px tall, non-combat/non-dialogue/non-dragon): skip tiny hands/feet/jewelry
+         * detail meshes so far NPCs cost 2-4 draws instead of 6-8 draws while staying visible from much farther away.
+         * The head and its hair or helmet stay: without them one sees that somebody is headless. */
         const int far_sil = !a->combat && !a->talking && !(G.sets[a->set].set_flags & OSK_ASET_DRAGON) && h_px_act < 25.f;
         for (u32 m = 0; m < a->mesh_count; m++) {
             if (!a->pal[m]) continue;
@@ -8550,7 +8594,7 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
                 u32 sm = subs[k].submesh;
                 if (sm >= sk->submesh_count || sk->subs[sm].palette_count == 0) continue;
                 if (m >= a->head_first && m < a->head_end && osk_head_part_hidden(sk->subs[sm].body_part, a->covered)) continue;
-                if (far && (subs[k].shader == OSK_SHADER_EYE || subs[k].pass == OSK_PASS_TRANSLUCENT)) {
+                if (far && (subs[k].shader == OSK_SHADER_EYE || (subs[k].pass == OSK_PASS_TRANSLUCENT && subs[k].shader != OSK_SHADER_HAIR))) {
                     G.stats.detail_skipped++;
                     continue;
                 }
@@ -8560,10 +8604,9 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
                 }
                 if (stump && sk->subs[sm].body_part == 230) continue;
                 if (far_sil && m > 0) {
-                    /* Below 22 px height: torso/primary mesh only (1 draw per distant NPC -> 5x fewer draws!). */
                     const u16 bp = sk->subs[sm].body_part;
-                    const int keep_part = (h_px_act >= 22.f) && (bp == 30 || bp == 130 || bp == 230);
-                    if (!keep_part) {
+                    const int head = (m >= a->head_first && m < a->head_end) || bp == 30 || bp == 31 || bp == 42 || bp == 130 || bp == 131 || bp == 142 || bp == 230;
+                    if (!head) {
                         G.stats.detail_skipped++;
                         continue;
                     }
@@ -8576,7 +8619,8 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
         /* rigid attachments: world = actor_world * model[bone] (skip tiny distant sheathed gear on non-combat NPCs) */
         u8 wba = 0; /* issue #4: its weapon's blood, while it lasts */
         if (a->wblood_at > 0.f && !(wba = osk_weapon_blood_alpha(G.clock - a->wblood_at))) a->wblood_at = 0.f;
-        for (u32 k = 0; k < a->attach_count && !bare(a) && !skip_att; k++) {
+        for (u32 k = 0; k < a->attach_count && !bare(a); k++) {
+            if (att_px > 0.f && a->att_res[k] && mesh_size(a->att_res[k]) * att_k < att_px) continue;
             const OskResSubmeshInfo *subs = NULL;
             u32 n = 0;
             const f32 *bend = NULL;
@@ -8617,7 +8661,8 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
             }
         }
         s_emit_kind = OSK_LAYER_GEAR;
-        for (u32 k = 0; k < a->prop_n && !skip_att; k++) {
+        for (u32 k = 0; k < a->prop_n; k++) {
+            if (att_px > 0.f && mesh_size(a->prop_res[k]) * att_k < att_px) continue;
             const OskResSubmeshInfo *subs = NULL;
             u32 n = 0;
             const f32 *aw = NULL;
@@ -8625,24 +8670,23 @@ u32 osk_actors_build_draws(const OskFrameView *v, OskDrawList *out) {
             for (u32 j = 0; g && j < n; j++, attach++)
                 if (!emit(out, g, &subs[j], d, aw, NULL, NULL, shade)) goto done;
         }
-        /* (who rides in a cart throws none: the cart has none for theirs to go with) */
-        if (s_shadows_on && !s_emit_fade && !v->interior && sv > 0.5f && !in_vehicle(a) && a->dist < 2200.f && !((G.sets[a->set].set_flags & OSK_ASET_DRAGON) && a->dstate)) {
-            u32 at = cast_n; /* the nearest, in order */
-            while (at && cast[at - 1].dist > a->dist) at--;
-            if (at < OSK_ARRAY_COUNT(cast)) {
-                if (cast_n < OSK_ARRAY_COUNT(cast)) cast_n++;
-                for (u32 k = cast_n - 1; k > at; k--) cast[k] = cast[k - 1];
-                cast[at].a = a, cast[at].w = w, cast[at].dist = a->dist;
-            }
-        }
+        if (!s_emit_fade && casts(a, v)) cast_add(cast, &cast_n, OSK_ARRAY_COUNT(cast), a, w);
     }
 done:
     s_emit_fade = 0, s_emit_clip = NULL;
     memset(s_emit_layers, 0, sizeof s_emit_layers);
+    for (u32 i = 0; s_shadows_on && i < G.cfg.max_actors; i++) {
+        const Actor *a = &G.actors[i];
+        if (!a->active || a->shadow_near != 2 || !a->model_valid || !casts(a, v) || (s_veil_n && osk_actors_opacity(a->ref_id, NULL) < 0.995f)) continue;
+        f32 *w = (f32 *)osk_frame_alloc(12 * sizeof(f32), 16);
+        if (!w) break;
+        actor_world(a, w);
+        cast_add(cast, &cast_n, OSK_ARRAY_COUNT(cast), a, w);
+    }
     s_shadow_n = 0;
     for (u32 k = 0; k < cast_n; k++)
-        s_shadow_n += osk_shadow_rig_caps(&G.sets[cast[k].a->set].shadow, &G.sets[cast[k].a->set].skel, (const f32(*)[12])cast[k].a->model,
-                                          cast[k].w, cast[k].dist > 600.f, s_shadow + s_shadow_n, OSK_ACTOR_SHADOWS - s_shadow_n);
+        s_shadow_n += osk_shadow_rig_parts(&G.sets[cast[k].a->set].shadow, &G.sets[cast[k].a->set].skel, (const f32(*)[12])cast[k].a->model,
+                                           cast[k].w, cast[k].dist > 600.f, k + 1u, s_shadow + s_shadow_n, OSK_ACTOR_SHADOWS - s_shadow_n);
     G.stats.draws = out->count - start;
     G.stats.attachments = attach;
     G.stats.build_us = (u32)(osk_time_us() - t0);

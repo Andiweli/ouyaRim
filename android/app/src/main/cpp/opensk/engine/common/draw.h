@@ -117,14 +117,13 @@ OSK_STATIC_ASSERT(sizeof(OskDrawItem) == 40, "OskDrawItem size");
 
 /* The shadows bodies throw on what stands still (app/mover_shadows.c): closed prisms, relative to the camera, whose
  * surfaces are counted in the stencil buffer, and what the covered pixels' colour is multiplied by. Frame memory. */
+#define OSK_SHADOW_RING 8                        /* corners of a prism's outline */
+#define OSK_SHADOW_TRIS (4 * OSK_SHADOW_RING - 4) /* sides, and both ends */
+#define OSK_SHADOW_MAX 84u                       /* prisms */
 typedef struct OskShadowDraw {
-    const f32 *verts; /* xyz */
-    const u16 *idx;   /* triangles */
-    u32 nverts, nidx, nbatch;
-    struct {
-        u32 first, count, base; /* indices first..+count, relative to vertex base */
-        u32 zfail;              /* the camera is inside one of these */
-    } batch[4];
+    const f32 *verts; /* per prism its outline near the sun, then the same away from it: along axis[0..2] */
+    f32 axis[3][3];
+    u32 n, inside;    /* prisms; the camera may be inside the last so many of them */
     f32 tint[3];
 } OskShadowDraw;
 

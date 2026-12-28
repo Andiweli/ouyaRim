@@ -622,9 +622,9 @@ static void draw_item(const OskDrawItem *it, int far_plane) {
 
     f32 fog[4], c0[3], r0;
     sub_center(g, d, M, c0, &r0);
-    if (skin && !s_fp_now) { /* parts of figures (eyes, teeth, straps) too small to see */
+    if (skin && !s_fp_now) { /* parts of figures (eyes, teeth, brows) too small to see; a head, hair, a helmet as long as the rest */
         const f32 dist = sqrtf(c0[0] * c0[0] + c0[1] * c0[1] + c0[2] * c0[2]), pr = r0 * s_proj_scale / (dist > 1.f ? dist : 1.f);
-        if (pr < 4.f) return;
+        if (pr < (r0 < 7.f ? 4.f : 1.f)) return;
     }
     if (g->runs && !far_plane && !it->bones && !it->particles && level < g->runs->levels && it->submesh < g->runs->submeshes && !s_fp_now) {
         /* leave out the parts of a big mesh beyond the edges of the picture */
@@ -890,21 +890,47 @@ void gl_draw_far(const OskSkyStaticDraw *s) {
 
 /* ---- the shadows of bodies (app/mover_shadows.c): closed prisms counted in the stencil buffer, then one tint ---- */
 static int s_stencil;
-static void draw_shadows(const OskShadowDraw *sh) {
-    static GLuint vb, ib;
+static GLuint s_shadow_ib, s_shadow_full;
+static void shadow_buffers(void) { /* all prisms are built alike: their corners' numbers never change */
     static const f32 full[9] = {-1.f, -1.f, 0.f, 3.f, -1.f, 0.f, -1.f, 3.f, 0.f};
+    static u16 ix[OSK_SHADOW_MAX * OSK_SHADOW_TRIS * 3];
+    u16 *o = ix;
+    for (u32 k = 0; k < OSK_SHADOW_MAX; k++) {
+        const u32 a = k * 2 * OSK_SHADOW_RING, b = a + OSK_SHADOW_RING;
+        for (u32 i = 0; i < OSK_SHADOW_RING; i++) {
+            const u32 j = (i + 1) % OSK_SHADOW_RING;
+            *o++ = (u16)(a + i), *o++ = (u16)(b + i), *o++ = (u16)(b + j);
+            *o++ = (u16)(a + i), *o++ = (u16)(b + j), *o++ = (u16)(a + j);
+        }
+        for (u32 i = 1; i + 1 < OSK_SHADOW_RING; i++) {
+            *o++ = (u16)a, *o++ = (u16)(a + i), *o++ = (u16)(a + i + 1);
+            *o++ = (u16)b, *o++ = (u16)(b + i + 1), *o++ = (u16)(b + i);
+        }
+    }
+    glGenBuffers(1, &s_shadow_ib), glGenBuffers(1, &s_shadow_full);
+    gl_ibo(s_shadow_ib);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof ix, ix, GL_STATIC_DRAW);
+    gl_vbo(s_shadow_full);
+    glBufferData(GL_ARRAY_BUFFER, sizeof full, full, GL_STATIC_DRAW);
+}
+static void draw_shadows(const OskShadowDraw *sh) {
+    static GLuint vb[3];
+    static u32 turn;
     s_stencil = 0;
-    if (!vb) glGenBuffers(1, &vb), glGenBuffers(1, &ib);
+    if (!vb[0]) glGenBuffers(3, vb), shadow_buffers();
     GlProg *p = gl_prog(K_SHADOW);
     gl_use(p);
-    glUniform4fv(p->uD, 4, g_gl.vp[0]);
+    f32 D[4][4]; /* from the sun's space */
+    for (int r = 0; r < 4; r++) {
+        for (int k = 0; k < 3; k++) D[r][k] = g_gl.vp[r][0] * sh->axis[k][0] + g_gl.vp[r][1] * sh->axis[k][1] + g_gl.vp[r][2] * sh->axis[k][2];
+        D[r][3] = g_gl.vp[r][3];
+    }
+    glUniform4fv(p->uD, 4, D[0]);
     gl_attribs(1u << A_POS);
-    gl_vbo(vb);
-    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(sh->nverts * 12 + sizeof full), NULL, GL_STREAM_DRAW);
-    glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof full, full);
-    glBufferSubData(GL_ARRAY_BUFFER, sizeof full, (GLsizeiptr)(sh->nverts * 12), sh->verts);
-    gl_ibo(ib);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(sh->nidx * 2), sh->idx, GL_STREAM_DRAW);
+    gl_vbo(vb[turn = (turn + 1) % 3]);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(sh->n * 2 * OSK_SHADOW_RING * 12), sh->verts, GL_STREAM_DRAW);
+    glVertexAttribPointer(A_POS, 3, GL_FLOAT, GL_FALSE, 12, (void *)0);
+    gl_ibo(s_shadow_ib);
     gl_blend(-1);
     gl_depth(1, 0);
     gl_cull(0);
@@ -912,17 +938,18 @@ static void draw_shadows(const OskShadowDraw *sh) {
     glColorMask(0, 0, 0, 0);
     glStencilMask(0x7f);
     glStencilFunc(GL_EQUAL, 0, 0x80);
-    for (u32 i = 0; i < sh->nbatch; i++) {
-        if (sh->batch[i].zfail) {
+    for (int in = 0; in < 2; in++) {
+        const u32 first = in ? sh->n - sh->inside : 0, n = in ? sh->inside : sh->n - sh->inside;
+        if (!n) continue;
+        if (in) { /* the camera is in the shadow: what lies behind the surfaces is counted */
             glStencilOpSeparate(GL_FRONT, GL_KEEP, GL_DECR_WRAP, GL_KEEP);
             glStencilOpSeparate(GL_BACK, GL_KEEP, GL_INCR_WRAP, GL_KEEP);
         } else {
             glStencilOpSeparate(GL_FRONT, GL_KEEP, GL_KEEP, GL_INCR_WRAP);
             glStencilOpSeparate(GL_BACK, GL_KEEP, GL_KEEP, GL_DECR_WRAP);
         }
-        glVertexAttribPointer(A_POS, 3, GL_FLOAT, GL_FALSE, 12, (void *)(uintptr_t)(sizeof full + sh->batch[i].base * 12));
-        glDrawElements(GL_TRIANGLES, (GLsizei)sh->batch[i].count, GL_UNSIGNED_SHORT, (void *)(uintptr_t)(sh->batch[i].first * 2));
-        gl_count_draw(sh->batch[i].count / 3);
+        glDrawElements(GL_TRIANGLES, (GLsizei)(n * OSK_SHADOW_TRIS * 3), GL_UNSIGNED_SHORT, (void *)(uintptr_t)(first * OSK_SHADOW_TRIS * 6));
+        gl_count_draw(n * OSK_SHADOW_TRIS);
     }
     glColorMask(1, 1, 1, 1);
     glStencilFunc(GL_NOTEQUAL, 0, 0x7f);
@@ -932,6 +959,7 @@ static void draw_shadows(const OskShadowDraw *sh) {
     glUniform4fv(p->uX, 1, tint);
     gl_blend(BL(4, 1)); /* what is there times the tint */
     gl_depth(0, 0);
+    gl_vbo(s_shadow_full);
     glVertexAttribPointer(A_POS, 3, GL_FLOAT, GL_FALSE, 12, (void *)0);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     gl_count_draw(1);
@@ -1203,7 +1231,7 @@ static void submit(const OskFrameView *view, OskDrawList *list) {
     if (g_prof_mode == 4) glViewport(0, 0, g_gl.w / 2, g_gl.h / 2);
     PROF(9);
 #endif
-    s_stencil = list->shadow && list->shadow->nbatch;
+    s_stencil = list->shadow && list->shadow->n;
     if (s_stencil) { /* bit 7: a body is what is seen here, no shadow falls on it (as vita/gfx_submit.c) */
         glEnable(GL_STENCIL_TEST);
         glStencilMask(0x80);

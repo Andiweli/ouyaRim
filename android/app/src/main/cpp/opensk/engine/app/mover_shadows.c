@@ -6,20 +6,15 @@
 #include "game/player_body.h"
 #include "core/profile.h"
 
-#include "../../third_party/shadowforge/shadowforge.h"
-
 #include <math.h>
 #include <string.h>
 
-#define MAX_CAPS 96u
 #define MIN_SUN 0.12f   /* the sun's height (sine) below which nothing throws one */
-#define REACH 700.f     /* the longest */
+#define NEAR_MARGIN 6.f
+#define RING OSK_SHADOW_RING
 
 static struct {
-    sf_context *sf;
-    sf_caster c[MAX_CAPS];
-    u32 shown; /* casters not hidden */
-    int on, wait;
+    int on;
     u32 caps, tris, us;
 } M;
 
@@ -29,30 +24,6 @@ void osk_mover_shadows_set(int on) {
 }
 
 void osk_mover_shadows_stats(u32 *caps, u32 *tris, u32 *us) { *caps = M.caps, *tris = M.tris, *us = M.us; }
-
-static int make(void) {
-    sf_config cfg;
-    sf_config_preset(&cfg, SF_QUALITY_VITA_LOW);
-    cfg.max_casters = cfg.max_proxies = (int)MAX_CAPS;
-    cfg.max_hull_points = 8;
-    cfg.max_lights = 1;
-    cfg.max_vertices = 4096;
-    cfg.max_indices = 16384;
-    cfg.max_batches = 8;
-    cfg.static_resident = 0;
-    cfg.default_max_extrusion = REACH;
-    cfg.clamp_margin = 2.f;
-    cfg.near_margin = 6.f;
-    M.sf = sf_create(&cfg, NULL);
-    if (!M.sf) return 0;
-    sf_proxy_desc p;
-    memset(&p, 0, sizeof p);
-    p.type = SF_PROXY_CAPSULE;
-    p.b[2] = 1.f;
-    p.radius = 1.f;
-    for (u32 i = 0; i < MAX_CAPS; i++) M.c[i] = sf_caster_create(M.sf, &p, 1, SF_CASTER_HIDDEN);
-    return 1;
-}
 
 /* How much fog there is at a distance (shaders/inc_common.cg osk_fog). */
 static f32 fog_at(const OskFrameView *v, f32 dist) {
@@ -89,92 +60,107 @@ static void ground_tint(const OskFrameView *v, f32 dist, f32 out[3]) {
     }
 }
 
+static f32 dot3(const f32 *a, const f32 *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+
+/* The outline of a part as the sun sees it, the same way round for all, and how deep each of its corners lies. q: the joints
+ * (right, up, away from the sun). */
+static void outline(const f32 q[3][3], const f32 r[3], f32 o[RING][3]) {
+    f32 d[2][2], n[3][2], t[2][2];
+    const f32 ax = q[2][0] - q[0][0], ay = q[2][1] - q[0][1], al = sqrtf(ax * ax + ay * ay);
+    for (int i = 0; i < 2; i++) {
+        const f32 x = q[i + 1][0] - q[i][0], y = q[i + 1][1] - q[i][1], l = sqrtf(x * x + y * y);
+        if (l > 0.5f) d[i][0] = x / l, d[i][1] = y / l;
+        else if (al > 0.5f) d[i][0] = ax / al, d[i][1] = ay / al;
+        else d[i][0] = 1.f, d[i][1] = 0.f; /* it points at the sun */
+    }
+    for (int i = 0; i < 2; i++) n[i * 2][0] = -d[i][1], n[i * 2][1] = d[i][0];
+    n[1][0] = n[0][0] + n[2][0], n[1][1] = n[0][1] + n[2][1];
+    const f32 m = sqrtf(n[1][0] * n[1][0] + n[1][1] * n[1][1]);
+    if (m > 0.3f) n[1][0] /= m, n[1][1] /= m;
+    else n[1][0] = n[0][0], n[1][1] = n[0][1]; /* bent back on itself */
+    for (int e = 0; e < 2; e++) { /* the ends are round: a point ahead, and the sides a little before the joint */
+        const f32 *j = q[e * 2], *f = d[e], s = e ? r[2] : -r[0];
+        t[e][0] = f[0] * s, t[e][1] = f[1] * s;
+        o[e * 4][0] = j[0] + t[e][0], o[e * 4][1] = j[1] + t[e][1], o[e * 4][2] = j[2];
+    }
+    for (int i = 0; i < 3; i++) {
+        const f32 w = i == 1 ? r[1] : 0.9f * r[i], bx = i == 1 ? 0.f : 0.42f * t[i >> 1][0], by = i == 1 ? 0.f : 0.42f * t[i >> 1][1];
+        f32 *a = o[1 + i], *b = o[7 - i];
+        a[0] = q[i][0] + bx - n[i][0] * w, a[1] = q[i][1] + by - n[i][1] * w, a[2] = q[i][2];
+        b[0] = q[i][0] + bx + n[i][0] * w, b[1] = q[i][1] + by + n[i][1] * w, b[2] = q[i][2];
+    }
+}
+
 void osk_mover_shadows_build(const OskFrameView *v, const f32 player_pos[3], int player_casts, OskDrawList *list) {
+    (void)player_pos;
     list->shadow = NULL;
     M.caps = M.tris = M.us = 0;
     if (!M.on || v->interior || v->sun_dir[2] < MIN_SUN) return;
-    OskShadowDraw *d = NULL;
     f32 tint[3];
     ground_tint(v, 100.f, tint);
     if (tint[1] > 0.93f) return; /* an overcast sky */
-    if (!M.sf) { /* (no memory: again in ten seconds) */
-        if (M.wait) {
-            M.wait--;
-            return;
-        }
-        if (!make()) {
-            M.wait = 600;
-            return;
-        }
-    }
     const u64 t0 = osk_time_us();
-    OskShadowCap own[OSK_SHADOW_RIG_MAX];
+    OskShadowPart own[OSK_SHADOW_RIG_MAX];
     const u32 no = player_casts ? osk_body_shadows(own, OSK_SHADOW_RIG_MAX) : 0;
-    u32 na = 0, n = 0;
-    const OskShadowCap *act = osk_actors_shadows(&na);
-    f32 low = 1e9f, far = 0.f;
-    for (u32 i = 0; i < no + na && n < MAX_CAPS; i++) {
-        const OskShadowCap *c = i < no ? &own[i] : &act[i - no];
-        f32 a[3], b[3];
-        for (int k = 0; k < 3; k++) a[k] = c->a[k] - v->cam_pos[k], b[k] = c->b[k] - v->cam_pos[k];
-        if (!(fabsf(a[0]) + fabsf(b[0]) + fabsf(a[1]) + fabsf(b[1]) < 20000.f)) continue;
-        const f32 dist = sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
-        if (fog_at(v, dist) > 0.45f) continue; /* (one tint for all: those far off would be too dark) */
-        far += dist;
-        low = fminf(low, fminf(a[2], b[2]) - c->r);
-        sf_caster_set_world_capsule(M.sf, M.c[n], 0, a, b, c->r);
-        n++;
-    }
-    for (u32 i = 0; i < n || i < M.shown; i++) sf_caster_set_flags(M.sf, M.c[i], i < n ? 0u : SF_CASTER_HIDDEN);
-    M.shown = n;
-    if (!n) return;
-    ground_tint(v, far / (f32)n, tint);
-    (void)player_pos;
-    sf_light L;
-    memset(&L, 0, sizeof L);
-    L.type = SF_LIGHT_DIRECTIONAL;
-    for (int k = 0; k < 3; k++) L.direction[k] = -v->sun_dir[k];
-    L.stencil_bits = 4;
-    sf_set_light(M.sf, 0, &L);
-    const sf_plane under = {{0.f, 0.f, 1.f}, 30.f - low}; /* a little below the lowest feet */
-    sf_set_receiver_planes(M.sf, &under, 1);
-    sf_view view;
-    memset(&view, 0, sizeof view);
-    const f32 *vp = v->view_proj;
-    for (int r = 0; r < 4; r++) { /* theirs: columns, from the camera */
-        for (int k = 0; k < 3; k++) view.view_proj[k * 4 + r] = vp[r * 4 + k];
-        view.view_proj[12 + r] = vp[r * 4] * v->cam_pos[0] + vp[r * 4 + 1] * v->cam_pos[1] + vp[r * 4 + 2] * v->cam_pos[2] + vp[r * 4 + 3];
-    }
-    const f32 *R = v->view;
+    u32 na = 0;
+    const OskShadowPart *act = osk_actors_shadows(&na);
+    if (!(no + na)) return;
+    OskShadowDraw *d = (OskShadowDraw *)osk_frame_alloc(sizeof *d, 16);
+    f32 (*vb)[3] = d ? (f32(*)[3])osk_frame_alloc((size_t)(no + na) * 2u * RING * 12u, 16) : NULL;
+    if (!vb) return;
+    /* A space of the sun's own: right (level), up, and away from it. There a body's shadow is its outline, pulled along the
+     * third axis, and the graphics chip turns it back into the world. */
+    f32 (*ax)[3] = d->axis;
+    const f32 *sun = v->sun_dir, sl = 1.f / sqrtf(dot3(sun, sun)), flat = sqrtf(sun[0] * sun[0] + sun[1] * sun[1]);
+    for (int k = 0; k < 3; k++) ax[2][k] = -sun[k] * sl;
+    ax[0][0] = flat > 1e-3f ? -ax[2][1] / (flat * sl) : 1.f, ax[0][1] = flat > 1e-3f ? ax[2][0] / (flat * sl) : 0.f, ax[0][2] = 0.f;
+    ax[1][0] = ax[2][1] * ax[0][2] - ax[2][2] * ax[0][1], ax[1][1] = ax[2][2] * ax[0][0] - ax[2][0] * ax[0][2], ax[1][2] = ax[2][0] * ax[0][1] - ax[2][1] * ax[0][0];
+    /* the near plane's middle, and how far its corners are from it: a volume that comes that close is counted from behind */
     const f32 f = v->proj[14] < 0.f ? -1.f : 1.f; /* (w = f * z of the eye) */
-    const f32 h = v->z_near * tanf(0.5f * v->fov_y), wd = h * 960.f / 544.f;
-    for (int k = 0; k < 4; k++)
-        for (int i = 0; i < 3; i++)
-            view.near_corners[k][i] = f * R[8 + i] * v->z_near + R[i] * (k == 1 || k == 2 ? wd : -wd) + R[4 + i] * (k > 1 ? h : -h);
-    view.viewport_w = 960, view.viewport_h = 544;
-    const sf_drawlist *dl = sf_build(M.sf, &view);
-    if (dl->num_indices > 0 && dl->num_resolves > 0) {
-        d = (OskShadowDraw *)osk_frame_alloc(sizeof *d, 16);
-        f32 *vb = d ? (f32 *)osk_frame_alloc((size_t)dl->num_vertices * 12u, 16) : NULL;
-        u16 *ib = vb ? (u16 *)osk_frame_alloc((size_t)dl->num_indices * 2u, 16) : NULL;
-        if (ib) {
-            memcpy(vb, dl->vertices, (size_t)dl->num_vertices * 12u);
-            memcpy(ib, dl->indices, (size_t)dl->num_indices * 2u);
-            memset(d, 0, sizeof *d);
-            d->verts = vb, d->idx = ib;
-            d->nverts = (u32)dl->num_vertices, d->nidx = (u32)dl->num_indices;
-            for (int i = 0; i < dl->num_batches && d->nbatch < OSK_ARRAY_COUNT(d->batch); i++) {
-                d->batch[d->nbatch].first = dl->batches[i].first_index;
-                d->batch[d->nbatch].count = dl->batches[i].index_count;
-                d->batch[d->nbatch].base = dl->batches[i].base_vertex;
-                d->batch[d->nbatch].zfail = dl->batches[i].mode == SF_ZFAIL;
-                d->nbatch++;
-            }
-            memcpy(d->tint, tint, sizeof d->tint);
-            list->shadow = d;
+    const f32 h = v->z_near * tanf(0.5f * v->fov_y), room = h * 2.04f + NEAR_MARGIN;
+    f32 eye[3], c[3];
+    for (int k = 0; k < 3; k++) c[k] = f * v->view[8 + k] * v->z_near;
+    for (int k = 0; k < 3; k++) eye[k] = dot3(c, ax[k]);
+    u32 n = 0, inside = 0, who = ~0u;
+    f32 far = 0.f;
+    int seen = 0;
+    const u32 max = no + na;
+    for (u32 i = 0; i < max; i++) {
+        const OskShadowPart *p = i < no ? &own[i] : &act[i - no];
+        f32 q[3][3], a[3];
+        for (int j = 0; j < 3; j++) {
+            for (int k = 0; k < 3; k++) a[k] = p->p[j][k] - v->cam_pos[k];
+            for (int k = 0; k < 3; k++) q[j][k] = dot3(a, ax[k]);
         }
+        const f32 dist = sqrtf(dot3(a, a));
+        if (p->who != who) who = p->who, seen = dist < 10000.f && fog_at(v, dist) <= 0.45f; /* (one tint for all: those far off would be too dark) */
+        if (!seen) continue;
+        f32 o[RING][3], end[RING], lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+        outline((const f32(*)[3])q, p->r, o);
+        const f32 floor = osk_shadow_floor(p->low, v->sun_dir[2]) - v->cam_pos[2];
+        for (int k = 0; k < RING; k++) {
+            end[k] = (floor - o[k][1] * ax[1][2]) / ax[2][2];
+            if (!(end[k] < o[k][2] + OSK_SHADOW_REACH)) end[k] = o[k][2] + OSK_SHADOW_REACH;
+            if (end[k] < o[k][2] + 1.f) end[k] = o[k][2] + 1.f;
+            for (int e = 0; e < 3; e++) lo[e] = fminf(lo[e], o[k][e]), hi[e] = fmaxf(hi[e], o[k][e]);
+            hi[2] = fmaxf(hi[2], end[k]);
+        }
+        const int in = eye[0] > lo[0] - room && eye[0] < hi[0] + room && eye[1] > lo[1] - room && eye[1] < hi[1] + room &&
+                       eye[2] > lo[2] - room && eye[2] < hi[2] + room;
+        f32 (*w)[3] = vb + (in ? max - ++inside : n++) * 2u * RING;
+        for (int k = 0; k < RING; k++) {
+            memcpy(w[k], o[k], 12);
+            w[RING + k][0] = o[k][0], w[RING + k][1] = o[k][1], w[RING + k][2] = end[k];
+        }
+        far += dist;
     }
+    if (!(n + inside)) return;
+    if (inside && n + inside < max) memmove(vb + n * 2u * RING, vb + (max - inside) * 2u * RING, (size_t)inside * 2u * RING * 12u);
+    n += inside;
+    ground_tint(v, far / (f32)n, d->tint);
+    d->verts = vb[0], d->n = n, d->inside = inside;
+    list->shadow = d;
     M.caps = n;
-    M.tris = (u32)dl->num_indices / 3u;
+    M.tris = n * OSK_SHADOW_TRIS;
     M.us = (u32)(osk_time_us() - t0);
 }
