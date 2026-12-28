@@ -46,7 +46,10 @@ int osk_data_check(const char *root, char *msg, u32 cap) {
         OSK_LOGW("data: part '%s' has format %d, this version reads %d", osk_data_formats[i].stage, have[i], osk_data_formats[i].format);
     }
     OSK_LOGI("data: manifest %s, %u files, %u not as converted, %d parts older, %d newer", there ? "read" : "MISSING", (unsigned)files, (unsigned)bad, older, newer);
-    if (!there || (older && !newer))
+    if (there && older && !newer && complete && !bad)
+        snprintf(msg, cap, OSK_DATA_OLD " The game runs with them, but some things that are new in this version are missing.\n\n"
+                           "To get them, convert the files again on your computer and copy them to the folder ouyaRim on the USB drive.");
+    else if (!there || (older && !newer))
         snprintf(msg, cap, "The game files on this OUYA were made by an older version of the game. Parts of the game will not work.\n\n"
                            "Convert them again on your computer and copy them to the folder ouyaRim on the USB drive.");
     else if (newer)

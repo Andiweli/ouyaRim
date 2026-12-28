@@ -1,5 +1,21 @@
 # ouyaRim changelog
 
+## 1.3.0
+
+- Engine updated to OpenSK-Vita 1.3.0. The most noticeable of it:
+  - Conjuring: portals have their sound and flash, atronachs step out with their own movement, reanimation raises the dead.
+  - Followers sneak and draw their weapons with you, casters use their own movements, people go on with their day and stay out of walls and locked doors.
+  - Looted bodies lose what you took, levers no longer spin the camera, the spikes in Saarthal stay down.
+  - Word walls name the word and the shout, with the music.
+  - Fast travel to a place a quest marked works once you have found it.
+- Furs, wings and ice catch the light at their edges.
+- Glowing textures also on plants and on things with holes, such as the mushrooms of Blackreach.
+- Rain is drawn as wide as in the original. Most of its streaks fell between two pixels.
+- Claw doors: the crosshair no longer offers the door once it is open.
+- Everything ouyaRim 1.2.0a corrected is still in it.
+- Your saves carry on, and game data made for 1.1.0 or later still works; the game says once that it is older. New data from the [converter of OpenSK-Vita 1.3.0](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.3.0) adds what needs it: clouds around the mountains, ice, moss and glowing lichen on rocks, old blood, burns and painted signs, falling leaves and drifting snow, creatures' own spell movements and spell sounds. The converter does only the changed parts again.
+- Not included: the eye that adapts to the measured picture and the Graphics Mode of the Vita version, which are too slow for the OUYA.
+
 ## 1.2.0a
 
 - Picking a lock: the pick stays in the keyhole when you turn it. It circled outside of it.

@@ -45,7 +45,7 @@ static inline int osk_cast_table(OskCastTable *t, const void *payload, u32 size)
     t->part = (const OskCastPart *)(const void *)(b + h->part_offset);
     t->curve = (const OskCastCurve *)(const void *)(b + h->curve_offset);
     t->key = (const OskCastKey *)(const void *)(b + h->key_offset);
-    t->event = (const OskCastEvent *)(const void *)(b + h->event_offset), t->events = h->event_count;
+    if ((t->events = osk_castart_events(h)) != 0) t->event = (const OskCastEvent *)(const void *)(b + h->event_offset);
     return 1;
 }
 /* What the sequences of model `key` call out: the first of them, *n in all. */

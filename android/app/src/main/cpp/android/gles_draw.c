@@ -20,19 +20,25 @@ static f32 s_proj_scale;
 static OskMeshLodCache s_lodc;
 static OskRunView s_sides;
 static int s_fp_now; /* the hands: their own camera slice, never cut */
-static f32 (*s_snow)[2];
+static f32 (*s_snow)[4];
 static u32 s_snow_n;
 static f32 s_wind[2] = {1, 0}, s_wind_speed;
 
-void osk_gfx_set_snow(const f32 (*ramp)[2], u32 n) {
-    f32(*p)[2] = (f32(*)[2])malloc((n + 1) * 8);
+void osk_gfx_set_snow(const f32 (*ramp)[4], u32 n) {
+    f32(*p)[4] = (f32(*)[4])malloc((n + 1) * 16);
     if (!p) return;
-    if (n) memcpy(p, ramp, n * 8);
+    if (n) memcpy(p, ramp, n * 16);
     osk_gfx_rt_sync();
     free(s_snow);
     s_snow = p, s_snow_n = n;
 }
 void osk_gfx_set_snow_noise(OskGpuTexture t) { (void)t; }
+static OskGpuTexture s_snow_glow;
+void osk_gfx_set_snow_glow(OskGpuTexture t) { s_snow_glow = t; }
+static void unpack_rgb(f32 out[4], f32 c, f32 k) {
+    const u32 v = (u32)c;
+    out[0] = (f32)(v >> 16 & 255u) * k, out[1] = (f32)(v >> 8 & 255u) * k, out[2] = (f32)(v & 255u) * k, out[3] = 0.f;
+}
 void osk_gfx_set_weather(const OskGfxWeather *w) {
     if (!w) return;
     gl_fx_weather(w);
@@ -384,6 +390,29 @@ static void draw_ribbon(const OskParticleDraw *pd, const GlProg *p) { /* a trail
     elements(0, pd->nidx);
     g_gl.ex.particle_draws++;
 }
+/* gles_fx.c: triangles of PVert relative to `at` (from the camera), times mul */
+void gl_fx_shape(GLuint vb, GLuint ib, u32 indices, const f32 at[3], const f32 mul[4], OskGpuTexture t, int blend) {
+    const f32 M[12] = {1, 0, 0, at[0], 0, 1, 0, at[1], 0, 0, 1, at[2]};
+    f32 mb[8][4];
+    memset(mb, 0, sizeof mb);
+    memcpy(mb[2], mul, 16);
+    GlProg *p = gl_prog(K_PARTICLE);
+    gl_use(p);
+    draw_uniforms(p, M, 0.f, 0);
+    if (p->uMt >= 0) glUniform4fv(p->uMt, 8, mb[0]);
+    gl_bind_tex(0, t, g_gl.white_h, 0);
+    gl_blend(blend);
+    gl_depth(1, 0);
+    gl_cull(0);
+    gl_poly_offset(1);
+    gl_attribs(p->attribs);
+    gl_vbo(vb);
+    gl_ibo(ib);
+    glVertexAttribPointer(A_POS, 3, GL_FLOAT, GL_FALSE, sizeof(PVert), (void *)0);
+    glVertexAttribPointer(A_UV, 2, GL_FLOAT, GL_FALSE, sizeof(PVert), (void *)12);
+    glVertexAttribPointer(A_COL, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(PVert), (void *)20);
+    elements(0, indices);
+}
 void gl_fx_quads(const void *v, u32 quads, const f32 mul[4], OskGpuTexture t, int decal, int blend) {
     static const f32 id[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
     f32 mb[8][4];
@@ -507,6 +536,10 @@ static void draw_item(const OskDrawItem *it, int far_plane) {
     /* a body or a thing that fades in or out, or a ghost; and what of a body is not as its material says */
     const u32 fades = !it->lod && it->dither_fade ? it->dither_fade & 0xFFu : 255u;
     const int veiled = !it->lod && (it->dither_fade & OSK_FADE_VEIL);
+    /* an effect without Effect_Lighting takes no emittance colour, one with it leaves the room's light then */
+    static const u8 k_none[4];
+    const int emit = (d->kind == K_EFFECT || d->kind == K_PARTICLE) && osk_draw_emittance(it), plain = emit && !(d->mflags & OSK_MAT_EFFECT_LIT);
+    const u8 *tint = plain ? k_none : it->tint;
     const int fade = fades < 255u && (veiled || it->pass < OSK_PASS_WATER);
     const OskBodyLook *look = osk_look_of(s_list, it);
     if (s_veil == 1 && d->blend) return;
@@ -540,9 +573,10 @@ static void draw_item(const OskDrawItem *it, int far_plane) {
             key &= ~PF_SKIN;
         } else key |= d->palette <= 8 ? PF_BONE8 : d->palette <= 24 ? PF_BONE24 : 0;
     }
-    if (d->kind == K_LIT && it->snow && it->snow != OSK_DRAW_BODY && it->snow <= s_snow_n && !(key & (PF_GLOW | PF_SKIN | PF_LODSNOW))) key |= PF_SNOW;
+    if (d->kind == K_LIT && it->snow && it->snow != OSK_DRAW_BODY && it->snow <= s_snow_n && s_snow[it->snow - 1][3] == 0.f /* (else draw_lichen) */ && !(key & (PF_GLOW | PF_SKIN | PF_LODSNOW))) key |= PF_SNOW;
     if ((key & (PF_LODSNOW | PF_AT)) == PF_LODSNOW && gl_tex_get(d->normal)) key |= PF_SNOWPX;
     if (d->solid && !look) key &= ~PF_AT;
+    if (d->kind == K_LIT && g_gl.fb.v[F_SUN][0] + g_gl.fb.v[F_SUN][1] + g_gl.fb.v[F_SUN][2] < .02f) key &= ~PF_EDGE;
     if (look && look->holes && d->kind == K_LIT && gl_tex_get(look->holes)) key |= PF_HOLES;
     if ((key & PF_TINT) && !it->actor_tint[3]) key &= ~PF_TINT;
     if ((key & PF_GLOW) && !gl_tex_get(d->glow)) key &= ~PF_GLOW;
@@ -554,7 +588,7 @@ static void draw_item(const OskDrawItem *it, int far_plane) {
     }
     const int skin = g->layout == OSK_VF_SKINNED;
     OskMeshLodRange runs[17];
-    u32 nr = 1, first = d->index_first, count = d->index_count, level = 0, brim = 0;
+    u32 nr = 1, first = d->index_first, count = d->index_count, level = 0;
     if (g->levels && d->kind != K_PARTICLE && !ribbon && !(skin && s_fp_now)) {
         const f32 k = it->lod ? osk_meshlod_k_block(it->world, g->sphere, g->bmin, g->bmax, V->cam_pos, s_proj_scale)
                               : osk_meshlod_k(it->world, g->sphere, V->cam_pos, s_proj_scale);
@@ -567,7 +601,6 @@ static void draw_item(const OskDrawItem *it, int far_plane) {
         if (level) {
             first = d->lod_first[level - 1], count = d->lod_count[level - 1];
             g_gl.ex.mesh_lod_draws[level > 1]++;
-            brim = it->lod ? 0u : d->lod_brim[level - 1];
             if (!count) return;
         }
     }
@@ -610,14 +643,10 @@ static void draw_item(const OskDrawItem *it, int far_plane) {
             if (out != ~0u) memcpy(runs, cut_runs, out * sizeof *runs), nr = out;
         }
     }
-    if (brim) { /* the piece's open edges as in full: no gap to the piece beside it */
-        if (runs[nr - 1u].index_first + runs[nr - 1u].index_count == first + count) runs[nr - 1u].index_count += brim;
-        else runs[nr].index_first = first + count, runs[nr++].index_count = brim;
-    }
 #ifdef OSK_PROF
     if (s_stat_on) stat_runs(it, d, g, level, runs, nr);
 #endif
-    if (d->kind == K_LIT && !skin && !far_plane && !s_fp_now && !fade && !look && !d->no_test && !it->tint[3] && !d->track_count && !d->blend && !d->decal && !d->no_z && it->snow != OSK_DRAW_LODRIM &&
+    if (d->kind == K_LIT && !skin && !far_plane && !s_fp_now && !fade && !look && !d->no_test && !tint[3] && !d->track_count && !d->blend && !d->decal && !d->no_z && it->snow != OSK_DRAW_LODRIM &&
         !(key & (PF_SKIN | PF_PL2 | PF_PL4 | PF_HAIR | PF_TINT | PF_FACE | PF_DETAIL | PF_SNOW | PF_CUT | PF_FAR)) &&
         gl_batch_add(it, d, g, key, runs, nr, c0, r0)) return;
     f32 slope[4];
@@ -635,17 +664,18 @@ static void draw_item(const OskDrawItem *it, int far_plane) {
     const f32 sun = d->smflags & OSK_SUBMESH_NO_SUN ? 0.f : 1.f - it->sun_shade / 255.f;
     f32 blk[OSK_M_COUNT][4];
     const f32(*mb)[4] = (const f32(*)[4])d->mat;
-    if (d->track_count || it->tint[3] || look || (fade && d->blend) || ((key & PF_SNOWPX) && V->world_map)) {
+    if (d->track_count || tint[3] || look || (fade && d->blend) || ((key & PF_SNOWPX) && V->world_map)) {
         memcpy(blk, d->mat, sizeof blk);
         if (key & PF_SNOWPX) map_snow(blk);
         if (d->track_count) {
             osk_matanim_eval(blk, &g->mats[d->material], d->tracks, d->track_count, g->keys, g->anim_time >= 0.f ? g->anim_time : V->time_seconds, g->anim_state);
             g_gl.ex.matanim_evals++;
         }
-        if (it->tint[3] && it->snow == OSK_DRAW_BODY && fades < 255u) { /* a ghost's own colour (lit_dither_f's film, roughly) */
-            for (int i = 0; i < 3; i++) blk[OSK_M_EMIT][i] += it->tint[i] * it->tint[3] * (1.2f / 65025.f);
-        } else if (it->tint[3]) {
-            for (int i = 0; i < 4; i++) blk[OSK_M_EMIT][i] *= it->tint[i] / 255.f;
+        if (tint[3] && it->snow == OSK_DRAW_BODY && fades < 255u) { /* a ghost's own colour (lit_dither_f's film, roughly) */
+            for (int i = 0; i < 3; i++) blk[OSK_M_EMIT][i] += tint[i] * tint[3] * (1.2f / 65025.f);
+        } else if (tint[3]) {
+            for (int i = 0; i < 4; i++) blk[OSK_M_EMIT][i] *= tint[i] / 255.f;
+            if (emit) blk[OSK_M_PARAMS][2] = 0.f;
         }
         if (look) {
             if (look->cut >= 0.f && d->at) blk[OSK_M_PARAMS][0] = look->cut / 255.f;
@@ -681,6 +711,14 @@ static void draw_item(const OskDrawItem *it, int far_plane) {
         const f32 *q = s_snow[it->snow - 1], l = sqrtf(M[8] * M[8] + M[9] * M[9] + M[10] * M[10]), k = q[0] / (l > 1e-6f ? l : 1.f);
         const f32 s[4] = {M[8] * k, M[9] * k, M[10] * k, q[1]};
         glUniform4fv(p->uSn, 1, s);
+        f32 e[4];
+        unpack_rgb(e, q[2], 2.f / 255.f);
+        glUniform4fv(p->uEd, 1, e);
+    }
+    if (d->kind == K_LIT && (key & PF_EDGE)) {
+        f32 e[2][4];
+        unpack_rgb(e[0], d->mat[OSK_M_EXTRA1][2], 1.f / 255.f), unpack_rgb(e[1], d->mat[OSK_M_EXTRA1][3], 1.f / 255.f);
+        glUniform4fv(p->uEd, 2, e[0]);
     }
     if (key & PF_CUT) { /* blocks stand unrotated: cell = object xy * scale + offset */
         const f32 *W = it->world ? it->world : k_id34;
@@ -999,11 +1037,49 @@ static u32 s_fp_first, s_fp_count;
 void gl_first_person_moved(const OskDrawList *from, const OskDrawList *to) { if (s_fp_list == from) s_fp_list = to; }
 void osk_gfx_set_first_person(const OskDrawList *l, u32 first, u32 count) { s_fp_list = l, s_fp_first = first, s_fp_count = count; }
 
-static void draw_membranes(const OskDrawList *l, int first_person) {
+static void draw_membranes(const OskDrawList *l, int first_person, s32 veiled) { /* veiled: right after such a body (the low bits of its sort key), < 0: over the solid ones */
     if (!l->membranes || V->local_map || V->world_map) return;
     for (u32 i = 0; i < l->membrane_count; i++)
-        if ((l->membranes[i].first_person != 0) == first_person) draw_membrane(&l->membranes[i]);
+        if ((l->membranes[i].first_person != 0) == first_person) {
+            const OskDrawItem *it = &l->membranes[i].item;
+            const int veil = !first_person && (it->dither_fade & OSK_FADE_VEIL);
+            if (veil ? veiled < 0 || ((u32)it->sort_key & 0xFFFFFFu) != (u32)veiled : veiled >= 0) continue;
+            draw_membrane(&l->membranes[i]);
+        }
 }
+/* The lichen of Falmer caves (vita/gfx_submit.c draw_lichen): the triangles of the rock once more, its light added. */
+#define LICHEN_FAR 3000.f
+static void draw_lichen(const OskDrawItem *it) {
+    if (!it->snow || it->snow > s_snow_n || s_snow[it->snow - 1][3] == 0.f || it->pass >= OSK_PASS_SKY) return;
+    const GlMesh *g = gl_mesh_get(it->mesh);
+    const GlSub *d = g && it->submesh < g->sub_count ? &g->subs[it->submesh] : NULL;
+    if (!d || !d->index_count || d->kind != K_LIT || d->at || g->layout == OSK_VF_SKINNED) return;
+    f32 M[12], c[3], r;
+    rel_matrix(M, it->world, V->cam_pos);
+    sub_center(g, d, M, c, &r);
+    const f32 full = (LICHEN_FAR - (sqrtf(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]) - r)) * (1.f / 600.f);
+    if (full <= 0.f || !osk_run_sphere(&s_sides, (const f32[3]){c[0] + V->cam_pos[0], c[1] + V->cam_pos[1], c[2] + V->cam_pos[2]}, r)) return;
+    u32 first = d->index_first, count = d->index_count, level = 0;
+    if (g->levels) level = osk_meshlod_select_cached(&s_lodc, it->world, it->mesh, g->lod_err, g->levels, osk_meshlod_k(it->world, g->sphere, V->cam_pos, s_proj_scale), 3.f);
+    if (level) first = d->lod_first[level - 1], count = d->lod_count[level - 1];
+    if (!count) return;
+    GlProg *p = gl_prog(K_EFFECT | PF_LICHEN);
+    gl_use(p);
+    draw_uniforms(p, M, 0.f, 0);
+    if (p->uMt >= 0) glUniform4fv(p->uMt, 8, d->mat[0]);
+    const f32 *q = s_snow[it->snow - 1], l = sqrtf(M[8] * M[8] + M[9] * M[9] + M[10] * M[10]), k = q[0] / (l > 1e-6f ? l : 1.f);
+    const f32 e[2][4] = {{M[8] * k, M[9] * k, M[10] * k, q[1]}, {full < 1.f ? full : 1.f, 0.f, 0.f, 0.f}};
+    glUniform4fv(p->uEd, 2, e[0]);
+    gl_bind_tex(0, s_snow_glow, g_gl.black_h, 0);
+    gl_blend(BL(0, 0));
+    gl_depth(1, 0);
+    gl_cull(!d->two_sided);
+    gl_poly_offset(1);
+    mesh_pointers(p, g, d);
+    elements(first, count);
+    g_gl.ex.shine_draws++;
+}
+static void draw_laid(const OskFrameView *view, const OskDrawList *list, const struct Key *k, u32 n);
 static int dbg_skip(const GlSub *d, const OskDrawItem *it) {
     const u32 f = g_gl.dbg;
     if (!f) return 0;
@@ -1017,6 +1093,12 @@ static int dbg_skip(const GlSub *d, const OskDrawItem *it) {
     }
 }
 
+static void draw_laid(const OskFrameView *view, const OskDrawList *list, const struct Key *k, u32 n) { /* what lies on the solid things */
+    if (s_snow_glow && gl_tex_get(s_snow_glow) && !view->local_map && !view->world_map)
+        for (u32 i = 0; i < n; i++) if (k[i].it->snow) draw_lichen(k[i].it);
+    gl_fx_decals(view);
+    draw_membranes(list, 0, -1);
+}
 static void submit(const OskFrameView *view, OskDrawList *list) {
     static Key *k;
     static u32 cap;
@@ -1116,7 +1198,7 @@ static void submit(const OskFrameView *view, OskDrawList *list) {
         const u32 late = k[i].k >> 60 >= OSK_PASS_SKY ? 99u : k[i].k >> 59 & 1 ? 1u + (u32)(k[i].k >> 60) : 0u;
         if (late && late != (u32)batched) gl_batch_flush(), batched = (int)late;
         if (s_stencil && k[i].k >> 60 >= OSK_PASS_SKY) draw_shadows(list->shadow);
-        if (!decals_done && k[i].k >> 60 >= OSK_PASS_SKY) { gl_fx_decals(view); draw_membranes(list, 0); decals_done = 1; }
+        if (!decals_done && k[i].k >> 60 >= OSK_PASS_SKY) { draw_laid(view, list, k, n); decals_done = 1; }
         if (!sky_done && k[i].k >> 60 >= OSK_PASS_SKY) { gl_draw_sky(view); sky_done = 1; }
         const int body = s_stencil && k[i].it->snow == OSK_DRAW_BODY;
         if (!k[i].it->lod && (k[i].it->dither_fade & OSK_FADE_VEIL) && k[i].k >> 60 == OSK_PASS_TRANSLUCENT) {
@@ -1128,7 +1210,9 @@ static void submit(const OskFrameView *view, OskDrawList *list) {
                 for (u32 j = i; j < e; j++) draw_item(k[j].it, 0);
                 if (s_veil == 1) glColorMask(1, 1, 1, 1);
             }
-            s_veil = 0, i = e - 1;
+            s_veil = 0;
+            draw_membranes(list, 0, (s32)(k[i].k & 0xFFFFFFu));
+            i = e - 1;
             continue;
         }
         const int rim = k[i].it->lod && k[i].it->snow == OSK_DRAW_LODRIM; /* behind all but the sky: it closes gaps and never sticks out */
@@ -1140,7 +1224,7 @@ static void submit(const OskFrameView *view, OskDrawList *list) {
     }
     gl_batch_flush();
     if (s_stencil) draw_shadows(list->shadow);
-    if (!decals_done) gl_fx_decals(view), draw_membranes(list, 0);
+    if (!decals_done) draw_laid(view, list, k, n);
     if (!sky_done) gl_draw_sky(view);
     for (u32 i = 0; i < list->through_count && list->through_first + i < list->count; i++) { /* seen through everything */
         glDepthRangef(0.f, 0.f);
@@ -1156,7 +1240,7 @@ static void submit(const OskFrameView *view, OskDrawList *list) {
             const OskDrawItem *it = &list->items[s_fp_first + i];
             if (it->pass >= OSK_PASS_WATER) draw_item(it, 0);
         }
-        draw_membranes(list, 1);
+        draw_membranes(list, 1, -1);
         fp_near(keep, 0);
         glDepthRangef(0.f, 1.f);
     }

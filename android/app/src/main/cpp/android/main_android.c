@@ -1533,6 +1533,7 @@ static int backdrop_soft(void) {
     }
 }
 /* Skyrim's own interface movies (engine/ui/ui_swf.h) */
+static void menu_room(void) { osk_res_drop_cached(); } /* the world's things nobody looks at: they come back from the drive */
 static int swf_image_up(const SwfImage *im) {
     osk_gfx_rt_sync(); /* a conversation starts over the running game */
     return im->fmt == 3 ? osk_gfx_ui_image_bc4(im->px, im->w, im->h) : im->fmt == 2 ? osk_gfx_ui_image_bc3(im->px, im->w, im->h) : osk_gfx_ui_image(im->px, im->w, im->h, im->fmt == 1, 1);
@@ -1580,6 +1581,21 @@ static void autoui_frame(OskInput *in, f32 dt) {
 }
 
 static int s_rt_want = 1; /* gles_rt.c */
+
+/* That the game files are older is said once for each version of the game that reads newer ones: it runs with them. */
+static int old_data_told(const char *msg) {
+    if (strncmp(msg, OSK_DATA_OLD, sizeof OSK_DATA_OLD - 1)) return 0;
+    int want = 0, had = 0;
+    for (const OskDataFormat *d = osk_data_formats; d->stage; d++) want += d->format;
+    FILE *f = fopen("ux0:data/opensk/old_data_told.txt", "r");
+    if (f) {
+        if (fscanf(f, "%d", &had) != 1) had = 0;
+        fclose(f);
+    }
+    if (had == want) return 1;
+    if ((f = fopen("ux0:data/opensk/old_data_told.txt", "w")) != NULL) fprintf(f, "%d\n", want), fclose(f);
+    return 0;
+}
 
 int osk_android_main(void) {
     if (osk_platform_init() != OSK_OK) return 1;
@@ -1738,7 +1754,7 @@ int osk_android_main(void) {
     osk_gfx_set_actor_lod(osk_app_actor_lod_px()); /* T-ACTORLOD */
     { /* T-SNOW: the ramps of the projected-snow table (0 = no snow.osk, or snow.txt 0) */
         u32 nr = 0;
-        const f32 (*ramps)[2] = osk_world_snow_ramps(&nr);
+        const f32 (*ramps)[4] = osk_world_snow_ramps(&nr);
         osk_gfx_set_snow(ramps, nr);
     }
     osk_gfx_sunverts_prewarm(); /* the drawing programs */
@@ -1773,7 +1789,7 @@ int osk_android_main(void) {
     osk_ui_settings_from_ini(osk_settings_ini());
     osk_ui_set_notice(osk_app_message);
     menu_art_load(ac.data_root);
-    static const OskUiSwfHost swf_host = {swf_image_up, osk_gfx_ui_image_free, swf_quad, osk_app_ui_sound, osk_app_item_sound, osk_app_ui_sound_loop};
+    static const OskUiSwfHost swf_host = {swf_image_up, osk_gfx_ui_image_free, swf_quad, osk_app_ui_sound, osk_app_item_sound, osk_app_ui_sound_loop, menu_room};
     osk_ui_swf_init(ac.data_root, &swf_host);
     osk_ui_map_load(ac.data_root);
     {
@@ -1815,7 +1831,7 @@ int osk_android_main(void) {
     {
         char old[320];
         static const char *const ok[] = {"Ok"};
-        if (!osk_data_check(osk_data_root(), old, sizeof old) && osk_ui_screen() == OSK_UI_TITLE) {
+        if (!osk_data_check(osk_data_root(), old, sizeof old) && osk_ui_screen() == OSK_UI_TITLE && !old_data_told(old)) {
             osk_ui_box_enable(1); /* the frame loop allows boxes from its first frame on */
             osk_ui_box(old, ok, 1, NULL, NULL);
         }
@@ -2297,6 +2313,7 @@ int osk_android_main(void) {
                                   (app_hidden & OSK_APP_HIDE_SKY ? OSK_GFX_DBG_SKIP_SKY : 0u));
             }
             osk_gfx_set_snow_noise(osk_app_snow_noise());
+            osk_gfx_set_snow_glow(osk_app_snow_glow());
         }
         if (!map || !mv.local) {
             s_under_local = 0;

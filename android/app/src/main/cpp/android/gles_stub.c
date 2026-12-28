@@ -2,7 +2,10 @@
 #include "gles.h"
 #include "gfx/gfx_bench.h"
 
-f32 osk_gfx_scene_luma(const OskFrameView *v, f32 *s) { (void)v; if (s) *s = -1.f; return -1.f; }
+f32 osk_gfx_scene_luma(f32 *s) { if (s) *s = -1.f; return -1.f; }
+u32 osk_gfx_luma_points(u8 l[32 * 18]) { (void)l; return 0; }
+int osk_gfx_mesh_check(OskGpuMesh m, char *b, u32 n) { (void)m; if (n) b[0] = 0; return 0; }
+void osk_gfx_program_check(void) {}
 void osk_gfx_set_sunmap(const u8 *p, u32 w, u32 h, f32 x, f32 y, f32 s, f32 k, u32 g) { (void)p; (void)w; (void)h; (void)x; (void)y; (void)s; (void)k; (void)g; }
 void osk_gfx_shadow_prepare(const OskFrameView *v, const OskDrawList *l) { (void)v; (void)l; }
 int osk_gfx_shadow_wants_casters(void) { return 0; }

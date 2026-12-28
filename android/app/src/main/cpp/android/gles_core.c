@@ -53,6 +53,7 @@ static const char k_lit_vs[] =
     "#ifdef HAIR\nuniform vec4 uTint;\n#endif\n"
     "#ifdef GLOW\nvarying vec3 vG;\n#endif\n"
     "#ifdef SNOW\nuniform vec4 uSn;\n#endif\n"
+    "#if defined(SNOW)||defined(PALC)\nuniform vec4 uEd[2];\n#endif\n#ifdef PALC\nuniform vec4 uEye;\n#endif\n"
     "#ifdef CUT\nvarying vec2 vCell;varying vec4 vRows;uniform vec4 uCut;uniform vec4 uRows;\n#endif\n"
     "#ifdef FAR\n#define FOG(c) vec4(uF[4].rgb*0.0,uF[4].w)\n#else\n#define FOG fogv\n#endif\n"
     "void main(){\n"
@@ -86,6 +87,11 @@ static const char k_lit_vs[] =
     "#ifdef TREE\n"
     "vec2 f=vec2(clamp((nl+mPA.z)/(1.0+mPA.z),0.0,1.0),s);f=f*f*(3.0-2.0*f);sun+=SUNC*mSP.rgb*clamp(f.x-f.y,0.0,1.0);\n"
     "#endif\n"
+    "#ifdef PALC\n" /* PF_EDGE */
+    "vec3 ev=normalize(uEye.xyz-p);float ep=mPA.y-1.0;vec2 ef=vec2(clamp((nl+mPA.z)/(1.0+mPA.z),0.0,1.0),s);ef=ef*ef*(3.0-2.0*ef);"
+    "float er=ep>0.0?pow(1.0001-clamp(dot(n,ev),0.0,1.0),ep)*clamp(-dot(ev,uD[4].xyz),0.0,1.0):0.0;"
+    "sun+=SUNC*(uEd[0].rgb*(clamp(ef.x-ef.y,0.0,1.0)+er)+uEd[1].rgb*clamp(-nl,0.0,1.0));\n"
+    "#endif\n"
     "vec3 li=am+sun;\n"
     "#ifdef PLN\n"
     "for(int i=0;i<PLN;i++){vec4 a=uL[i*2];vec4 k=uL[i*2+1];vec3 d=a.xyz-p;float d2=dot(d,d);vec3 l=d*inversesqrt(d2+1e-6);"
@@ -98,7 +104,7 @@ static const char k_lit_vs[] =
     "#ifdef TREE\nal=mAL*clamp(aCol.a+mPA.w,0.0,1.0)*clamp(gl_Position.w/16.0-1.0,0.0,1.0);\n#endif\n"
     "vFg=fg.rgb;\n"
     "#ifdef SNOW\n"
-    "float sw=clamp((dot(n,uSn.xyz)*aCol.a+uSn.w)*0.3+0.25,0.0,0.88);vFg+=li*vec3(0.445,0.483,0.525)*kk*sw;kk*=1.0-sw;\n"
+    "float sw=clamp((dot(n,uSn.xyz)*aCol.a+uSn.w)*0.3+0.25,0.0,0.88);kk*=mix(vec3(1.0),uEd[0].rgb,sw);vFg+=li*vec3(0.445,0.483,0.525)*kk*sw;kk*=1.0-sw;\n"
     "#endif\n"
     "#ifdef FALLOFF\nal=dot(sl*kk,vec3(0.3333));\n#elif defined(LODSNOW)\nvFg+=sl*mSP.rgb*kk*sw;kk*=1.0-sw;\n#endif\n"
     "#ifdef AT\nvRef=mPA.x;\n#endif\n#ifdef TINT\nvTi=2.0*uTint.rgb;\n#endif\n"
@@ -236,6 +242,14 @@ static const char k_effect_fs[] =
     "#ifdef ADD\ngl_FragColor=vec4(grd(c.rgb*vFg.a),c.a);\n#else\n"
     "#ifdef PALC\nfloat o=max(1.0,max(c.r,max(c.g,c.b)));c.rgb/=o;c.a=clamp(c.a*o,0.0,1.0);\n#endif\n"
     "gl_FragColor=vec4(grd(c.rgb*vFg.a+vFg.rgb),c.a);\n#endif\n}\n";
+
+static const char k_lichen_vs[] = /* shaders/lichen_v.cg, _f.cg: uEd[0] the way it is thrown in object space, [1].x how solid */
+    "varying vec4 vUv;varying float vB;uniform vec4 uEd[2];\n"
+    "void main(){vec3 p=aPos.xyz*uMt[0].xyz+uMt[1].xyz;vec4 c=clipp(p);gl_Position=outp(c);float w=clamp(dot(normalize(aNrm.xyz),uEd[0].xyz)+uEd[0].w,0.0,1.0);\n"
+    "vUv=vec4(aUv*uMt[5].xy+uMt[5].zw,clamp(aCol.a*4.0,0.0,1.0)*uEd[1].x*fogv(c).a,w);vB=fract(sin(dot(aPos.xyz,vec3(12.9898,78.233,37.719)))*437.5);}\n";
+static const char k_lichen_fs[] =
+    "varying vec4 vUv;varying float vB;uniform sampler2D uT0;\n"
+    "void main(){vec3 c=texture2D(uT0,vUv.xy).rgb;c=vB>0.5?vec3(0.0,0.02,1.0)*c.b:c;c*=vUv.z*clamp(vUv.w*8.0,0.0,1.0)*4.0;c/=max(1.0,max(c.g,c.b));gl_FragColor=vec4(grd(c),1.0);}\n";
 
 static const char k_sky_vs[] = /* full grade per vertex, folded: y = alpha c + beta, then y + V dot(y) */
     "varying vec3 vC;void main(){vec4 c=clipp(aPos.xyz);gl_Position=c.xyww;vec3 k=uF[10].rgb*aCol.r+uF[11].rgb*aCol.g+uF[12].rgb*aCol.b+uF[10].w;\n"
@@ -403,9 +417,9 @@ GlProg *gl_prog(u32 key) {
         if (key & k_def[i].f) n += snprintf(def + n, sizeof def - (size_t)n, "#define %s\n", k_def[i].n);
     snprintf(def + n, sizeof def - (size_t)n, "#define LAYERS %u\n", (unsigned)(key >> 23 & 7));
     const u32 k = key & 15;
-    const int ui = k == K_UI || k == K_BLOOD;
-    const GLuint v = compile(GL_VERTEX_SHADER, def, ui ? "" : k_vs_head, "", k_src[k].vs, key);
-    const GLuint f = compile(GL_FRAGMENT_SHADER, def, ui ? "" : k_fs_head, ui ? "" : k_cut_fs, k_src[k].fs, key);
+    const int ui = k == K_UI || k == K_BLOOD, lichen = k == K_EFFECT && (key & PF_LICHEN);
+    const GLuint v = compile(GL_VERTEX_SHADER, def, ui ? "" : k_vs_head, "", lichen ? k_lichen_vs : k_src[k].vs, key);
+    const GLuint f = compile(GL_FRAGMENT_SHADER, def, ui ? "" : k_fs_head, ui ? "" : k_cut_fs, lichen ? k_lichen_fs : k_src[k].fs, key);
     p->id = glCreateProgram();
     glAttachShader(p->id, v);
     glAttachShader(p->id, f);
@@ -433,7 +447,7 @@ GlProg *gl_prog(u32 key) {
 #define U(m, name) p->m = glGetUniformLocation(p->id, name)
     U(uD, "uD"); U(uMt, "uMt"); U(uF, "uF"); U(uL, "uL"); U(uB, "uB"); U(uW, "uW"); U(uEye, "uEye"); U(uV, "uV"); U(uTint, "uTint");
     U(uCut, "uCut"); U(uSn, "uSn"); U(uUp, "uUp"); U(uRows, "uRows"); U(uRef, "uRef"); U(uSun, "uSun"); U(uDisc, "uDisc"); U(uX, "uX");
-    U(uOff, "uOff");
+    U(uOff, "uOff"); U(uEd, "uEd");
 #undef U
     p->frame = g_gl.block_gen - 1;
     g_gl.ex.programs_created++;

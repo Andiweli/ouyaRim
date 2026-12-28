@@ -348,6 +348,20 @@ static void mat_block(f32 (*b)[4], const OskMaterial *m, const GlMesh *g, int sy
         for (int i = 0; i < 3; i++) b[OSK_M_SPEC][i] = e ? e->corner[0][i] / 255.f : 1.f;
     }
     if (!effect) osk_actorshade_block(b[OSK_M_EXTRA0], m);
+    if (!effect && !synth && g->layout == OSK_VF_SKINNED && (m->shader_class == OSK_SHADER_LIT || m->shader_class == OSK_SHADER_LIT_NM) && !(m->flags & OSK_MAT_TREE_ANIM)) {
+        const OskEffPal *e = fit_find(osk_edge_key(m->diffuse_key));
+        if (!e) e = fit_find(osk_edge_key(m->normal_key));
+        b[OSK_M_PARAMS][2] = 0.f;
+        if (e) {
+            const u8 *s = e->corner[0], *k = e->corner[1];
+            const int on = (m->flags & (OSK_MAT_SOFT_LIGHT | OSK_MAT_RIM_LIGHT)) != 0;
+            b[OSK_M_PARAMS][1] = m->flags & OSK_MAT_RIM_LIGHT ? 1.f + half_f(m->param_h[1]) : 1.f;
+            b[OSK_M_PARAMS][2] = m->flags & OSK_MAT_SOFT_LIGHT ? half_f(m->param_h[0]) : 0.f;
+            b[OSK_M_EXTRA1][2] = on ? (f32)((u32)s[0] << 16 | (u32)s[1] << 8 | s[2]) : 0.f;
+            b[OSK_M_EXTRA1][3] = (f32)((u32)k[0] << 16 | (u32)k[1] << 8 | k[2]);
+            if (b[OSK_M_EXTRA1][2] + b[OSK_M_EXTRA1][3] <= 0.f) b[OSK_M_PARAMS][1] = 0.f;
+        }
+    }
     if (synth == OSK_SYNTH_TREELOD) b[OSK_M_EXTRA0][0] = m->env_scale;
     if (synth == OSK_SYNTH_GRASS) {
         const f32 band = m->specular[3] > 1.f ? m->specular[3] : 1.f;
@@ -395,11 +409,12 @@ static void sub_program(GlSub *d, const OskMaterial *m, const GlMesh *g) {
         else if ((m->flags & OSK_MAT_LOD_SNOW) && g->layout == OSK_VF_STATIC) d->pflags |= PF_LODSNOW;
     } else if (m->shader_class == OSK_SHADER_FOLIAGE || (m->flags & OSK_MAT_TREE_ANIM)) {
         if (!skin && !osk_material_shines(m)) d->pflags |= PF_TREE; /* (two-sided metal is no plant) */
+        if ((m->flags & OSK_MAT_GLOW) && m->glow_key && !(m->flags & OSK_MAT_LAYER_PARALLAX)) d->pflags |= PF_GLOW; /* Blackreach's mushrooms */
     } else if (skin && osk_actorshade_hair_tinted(m)) d->pflags |= PF_HAIR;
     else if (skin && m->shader_class == OSK_SHADER_SKIN) d->pflags |= PF_TINT;
     else if (skin && m->shader_class == OSK_SHADER_FACEGEN) d->pflags |= PF_FACE | (m->env_key ? PF_DETAIL : 0);
     else if ((m->flags & OSK_MAT_GLOW) && m->glow_key &&
-             !(m->flags & (OSK_MAT_ALPHA_TEST | OSK_MAT_ALPHA_BLEND | OSK_MAT_LAYER_PARALLAX)) &&
+             !(m->flags & OSK_MAT_LAYER_PARALLAX) &&
              (m->shader_class == OSK_SHADER_LIT || m->shader_class == OSK_SHADER_LIT_NM))
         d->pflags |= PF_GLOW;
 }
@@ -507,26 +522,18 @@ static u16 *figure_levels(GlMesh *g, const u8 *vb, u32 vcount, const u16 *ib, u3
     return out;
 }
 
-/* The index lists again, each detail level's with its brim right behind it, so that the two go out in one draw. */
-static u16 *brim_levels(GlMesh *g, const OskMeshBrim *b, const u16 *ib, u32 base, u32 *icount) {
-    if (b->submeshes != g->sub_count || b->levels < g->levels) return NULL;
-    const OskMeshLodRange *r = osk_mesh_brim_ranges(b);
-    u32 n = base;
-    for (u32 l = 0; l < g->levels; l++) for (u32 i = 0; i < g->sub_count; i++) n += g->subs[i].lod_count[l] + r[l * g->sub_count + i].index_count;
-    u16 *out = (u16 *)malloc((size_t)n * 2u);
+/* The full mesh's indices and behind them the detail levels' lists that reach to its open edges (asset/mesh_brim.h). */
+static u16 *brim_levels(GlMesh *g, const OskMeshLevels *l, const u16 *ib, u32 *icount) {
+    u32 base = 0;
+    for (u32 i = 0; i < g->sub_count; i++) if (g->subs[i].index_first + g->subs[i].index_count > base) base = g->subs[i].index_first + g->subs[i].index_count;
+    u16 *out = l->submeshes == g->sub_count && l->levels == g->levels && base <= *icount ? (u16 *)malloc(((size_t)base + l->index_count) * 2u) : NULL;
     if (!out) return NULL;
     memcpy(out, ib, (size_t)base * 2u);
-    n = base;
-    for (u32 l = 0; l < g->levels; l++)
-        for (u32 i = 0; i < g->sub_count; i++) {
-            GlSub *d = &g->subs[i];
-            const OskMeshLodRange *q = &r[l * g->sub_count + i];
-            memcpy(out + n, ib + d->lod_first[l], (size_t)d->lod_count[l] * 2u);
-            d->lod_first[l] = n, n += d->lod_count[l];
-            memcpy(out + n, osk_mesh_brim_indices(b) + q->index_first, (size_t)q->index_count * 2u);
-            d->lod_brim[l] = q->index_count, n += q->index_count;
-        }
-    *icount = n;
+    memcpy(out + base, osk_mesh_levels_indices(l), (size_t)l->index_count * 2u);
+    const OskMeshLodRange *r = osk_mesh_levels_ranges(l);
+    for (u32 k = 0; k < g->levels; k++)
+        for (u32 i = 0; i < g->sub_count; i++, r++) g->subs[i].lod_first[k] = base + r->index_first, g->subs[i].lod_count[k] = r->index_count;
+    *icount = base + l->index_count;
     return out;
 }
 
@@ -615,13 +622,17 @@ static OskGpuMesh mesh_create(void *user, void *cookie, const OskMaterialTexture
         d->palette = ss ? ss[i].palette_count : 0;
         sub_program(d, m, g);
         mat_block(d->mat, m, g, g->synth);
+        if (d->kind == K_LIT && g->layout == OSK_VF_SKINNED && !(d->pflags & (PF_HAIR | PF_TREE)) && d->mat[OSK_M_PARAMS][1] > 0.f) d->pflags |= PF_EDGE;
         const OskMatAnimMaterial *am = tr ? osk_matanim_find(at, d->material) : NULL;
         if (am) d->tracks = tr + am->track_first, d->track_count = am->track_count;
         if (skipped(m)) g_gl.ex.skipped_submeshes++;
     }
     mesh_tex(g, textures);
     u16 *fig = g->layout == OSK_VF_SKINNED && !g->levels && h->index_count >= 300u ? figure_levels(g, p + h->vertex_offset, h->vertex_count, (const u16 *)(p + h->index_offset), &icount) : NULL;
-    if (!fig && g->levels && !g->cells && io && io->brim) fig = brim_levels(g, io->brim, (const u16 *)(p + h->index_offset), h->index_count, &icount);
+    if (io && io->levels) {
+        if (!fig && g->levels && !g->cells) fig = brim_levels(g, io->levels, (const u16 *)(p + h->index_offset), &icount);
+        if (!fig) free(g->runs), g->runs = NULL; /* their boxes are for those lists */
+    }
     const void *ib = fig ? (const void *)fig : p + h->index_offset;
     mesh_buffers(g, p + h->vertex_offset, h->vertex_count * stride, ib, icount * 2);
     int lit = 0;

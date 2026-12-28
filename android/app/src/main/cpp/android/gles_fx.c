@@ -1,6 +1,7 @@
 /* Rain, falling snow, dynamic decals (blood, scorch marks, frost) and blood on the screen: ports of vita/gfx_weather.c,
  * gfx_decal.c and gfx_post.c. The weather's quads stand still in a buffer and are moved by the vertex program (precip_v.cg);
  * decals are built here, relative to the camera, and go through the particle program, lit at their middle. */
+#include <osk/placed_marks.h>
 #include "gles.h"
 #include <stdlib.h>
 
@@ -43,8 +44,11 @@ void gl_fx_weather(const OskGfxWeather *w) {
     else s_w.wind_dir[0] = 1.f, s_w.wind_dir[1] = 0.f;
 }
 
+/* Half a drop's or flake's width. A streak of rain would be half a pixel wide on a picture as narrow as ours: as many
+ * pixels as Skyrim's are at 1920 (vita/gfx_weather.c). */
+static f32 precip_width(void) { return s_w.spgd_type == 0 && g_gl.w > 0 && g_gl.w < 1920 ? s_w.spgd_size[0] * (1920.f / (f32)g_gl.w) : s_w.spgd_size[0]; }
 static int precip_make(void) { /* anew when another record's particles start to fall */
-    const f32 want[7] = {s_w.spgd_size[0], s_w.spgd_size[1], s_w.spgd_swing, s_w.spgd_rotation[1], s_w.spgd_subtex[0], s_w.spgd_subtex[1], 1.f};
+    const f32 want[7] = {precip_width(), s_w.spgd_size[1], s_w.spgd_swing, s_w.spgd_rotation[1], s_w.spgd_subtex[0], s_w.spgd_subtex[1], 1.f};
     if (!memcmp(want, s_made, sizeof want)) return 1;
     PV *v = (PV *)calloc(FLAKES * 4u, sizeof *v);
     u16 *ib = (u16 *)malloc(FLAKES * 12u);
@@ -103,7 +107,7 @@ void gl_fx_precip(const OskFrameView *v) {
         mb[OSK_M_EXTRA1][a] = rain ? vel[a] * STREAK : 0.f;
     }
     mb[OSK_M_EXTRA0][3] = box;
-    mb[OSK_M_PARAMS][0] = sqrtf(s_w.spgd_size[0] * s_w.spgd_size[0] + s_w.spgd_size[1] * s_w.spgd_size[1]);
+    mb[OSK_M_PARAMS][0] = sqrtf(precip_width() * precip_width() + s_w.spgd_size[1] * s_w.spgd_size[1]);
     mb[OSK_M_PARAMS][1] = rain ? 0.f : s_w.spgd_swing;
     mb[OSK_M_UV][0] = rain ? 1.f : cosf(s_spin), mb[OSK_M_UV][1] = rain ? 0.f : sinf(s_spin), mb[OSK_M_UV][2] = rain ? 1.f : (f32)UI_W / UI_H;
     GlProg *p = gl_prog(K_PRECIP);
@@ -175,6 +179,70 @@ u32 osk_gfx_decal_count(void) {
     return n;
 }
 void gl_light_at(const f32 rel[3], const f32 n[3], f32 out[3]); /* gles_draw.c: the lamps there */
+void gl_fx_shape(GLuint vb, GLuint ib, u32 indices, const f32 at[3], const f32 mul[4], OskGpuTexture t, int blend);
+
+/* The marks an editor laid (osk/placed_marks.h) bring the triangles they lie on: once into a buffer, then a draw each. */
+static struct { u32 seq; GLuint vb, ib; } s_shape[OSK_GFX_MAX_DECALS];
+static f32 uv_half(u16 h) {
+    const int e = h >> 10 & 31, m = h & 1023;
+    const f32 v = e ? ldexpf(1.f + m / 1024.f, e - 15) : m / 16777216.f;
+    return h & 0x8000 ? -v : v;
+}
+static int shape_ready(u32 i) {
+    const Decal *o = &s_pool[i];
+    if (s_shape[i].seq == o->seq) return 1;
+    V20 *v = (V20 *)malloc((o->d.verts + 1u) * sizeof *v);
+    if (!v) return 0;
+    for (u32 k = 0; k < o->d.verts; k++) {
+        const OskMarkVert *q = &o->d.vert[k];
+        for (int a = 0; a < 3; a++) v[k].p[a] = (f32)q->pos[a] * OSK_MARK_VERT_SCALE + o->d.normal[a] * .4f;
+        v[k].uv[0] = uv_half(q->uv[0]), v[k].uv[1] = uv_half(q->uv[1]);
+        memset(v[k].c, 255, 4);
+    }
+    if (!s_shape[i].vb) glGenBuffers(1, &s_shape[i].vb), glGenBuffers(1, &s_shape[i].ib);
+    gl_vbo(s_shape[i].vb);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(o->d.verts * sizeof *v), v, GL_STATIC_DRAW);
+    gl_ibo(s_shape[i].ib);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)(o->d.indices * 2u), o->d.index, GL_STATIC_DRAW);
+    free(v);
+    s_shape[i].seq = o->seq;
+    return 1;
+}
+static int in_view(const OskFrameView *v, const f32 at[3], f32 r) { /* does the camera see any of a sphere? */
+    const f32 *m = v->view_proj;
+    for (int side = 0; side < 5; side++) { /* left, right, bottom, top, behind */
+        f32 p[4];
+        for (int k = 0; k < 4; k++) p[k] = m[12 + k] + (side == 4 ? 0.f : (side & 1 ? -1.f : 1.f) * m[(side >> 1) * 4 + k]);
+        if (p[0] * at[0] + p[1] * at[1] + p[2] * at[2] + p[3] < -r * sqrtf(p[0] * p[0] + p[1] * p[1] + p[2] * p[2])) return 0;
+    }
+    return 1;
+}
+static void decal_light(const Decal *o, const OskFrameView *v, f32 li[3]) {
+    const f32 *N = o->d.normal, *L = g_gl.fb.v[F_SUNDIR];
+    f32 rel[3];
+    for (int a = 0; a < 3; a++) rel[a] = o->d.pos[a] - v->cam_pos[a];
+    gl_light_at(rel, N, li);
+    const f32 sun = sat(N[0] * L[0] + N[1] * L[1] + N[2] * L[2]);
+    for (int c = 0; c < 3; c++) {
+        const f32 *m = v->ambient_matrix[c], am = v->env_valid ? m[0] * N[0] + m[1] * N[1] + m[2] * N[2] + m[3] : v->ambient_color[c];
+        li[c] = o->d.color[c] * (am + g_gl.fb.v[F_SUN][c] * sun + li[c]);
+    }
+}
+static void draw_shape(u32 i, const OskFrameView *v) {
+    const Decal *o = &s_pool[i];
+    if (!gl_tex_get(o->d.texture) || !shape_ready(i)) return;
+    const f32 left = o->d.life - o->age;
+    f32 at[3], mul[4];
+    for (int a = 0; a < 3; a++) at[a] = o->d.pos[a] - v->cam_pos[a];
+    decal_light(o, v, mul);
+    mul[3] = o->d.color[3] * (o->d.life > 0.f && left < 1.f ? left : 1.f);
+    gl_fx_shape(s_shape[i].vb, s_shape[i].ib, o->d.indices, at, mul, o->d.texture, BL_ALPHA);
+    if (gl_tex_get(o->d.glow)) {
+        const f32 one[4] = {1.f, 1.f, 1.f, mul[3]};
+        gl_fx_shape(s_shape[i].vb, s_shape[i].ib, o->d.indices, at, one, o->d.glow, BL_ADD_A);
+    }
+    g_gl.ex.decal_draws++;
+}
 
 static void decal_quads(const Decal *o, const OskFrameView *v, const u8 col[4], V20 *x) {
     static const f32 zero[2];
@@ -186,6 +254,7 @@ static void decal_quads(const Decal *o, const OskFrameView *v, const u8 col[4], 
             for (int a = 0; a < 3; a++) x->p[a] = o->at[k][a] - v->cam_pos[a];
             x->uv[0] = qx + part * (f32)(k % 3u), x->uv[1] = qy + part * (f32)(2u - k / 3u);
             memcpy(x->c, col, 4);
+            if (o->d.bare >> k & 1u) x->c[3] = 0; /* no surface there */
         }
 }
 void gl_fx_decals(const OskFrameView *v) {
@@ -203,9 +272,11 @@ void gl_fx_decals(const OskFrameView *v) {
         if (o->d.life > 0.f && o->age >= o->d.life) { memset(o, 0, sizeof *o); continue; }
         f32 d2 = 0.f;
         for (int a = 0; a < 3; a++) d2 += (o->d.pos[a] - v->cam_pos[a]) * (o->d.pos[a] - v->cam_pos[a]);
-        if (d2 < DECAL_RANGE * DECAL_RANGE) order[n++] = (u8)i;
+        if (d2 >= DECAL_RANGE * DECAL_RANGE || v->local_map || v->world_map || !in_view(v, o->d.pos, o->d.size[0] + o->d.size[1] + 64.f)) continue;
+        if (o->d.vert) draw_shape(i, v);
+        else order[n++] = (u8)i;
     }
-    if (!n || v->local_map || v->world_map) return;
+    if (!n) return;
     if (!s_splat) {
         static u32 t[32 * 32];
         for (int y = 0; y < 32; y++)
@@ -224,17 +295,12 @@ void gl_fx_decals(const OskFrameView *v) {
                 const Decal *o = &s_pool[order[k]];
                 if ((done[k] && !glow) || o->d.texture != g->texture || o->d.glow != g->glow) continue;
                 done[k] = 1;
-                const f32 *N = o->d.normal, *L = g_gl.fb.v[F_SUNDIR], left = o->d.life - o->age, fade = o->d.life > 0.f && left < 1.f ? left : 1.f;
+                const f32 left = o->d.life - o->age, fade = o->d.life > 0.f && left < 1.f ? left : 1.f;
                 u8 col[4] = {255, 255, 255, u8n(o->d.color[3] * fade)};
                 if (!glow) {
-                    f32 rel[3], li[3];
-                    for (int a = 0; a < 3; a++) rel[a] = o->d.pos[a] - v->cam_pos[a];
-                    gl_light_at(rel, N, li);
-                    const f32 sun = sat(N[0] * L[0] + N[1] * L[1] + N[2] * L[2]);
-                    for (int c = 0; c < 3; c++) {
-                        const f32 *m = v->ambient_matrix[c], am = v->env_valid ? m[0] * N[0] + m[1] * N[1] + m[2] * N[2] + m[3] : v->ambient_color[c];
-                        col[c] = u8n(o->d.color[c] * (am + g_gl.fb.v[F_SUN][c] * sun + li[c]));
-                    }
+                    f32 li[3];
+                    decal_light(o, v, li);
+                    for (int c = 0; c < 3; c++) col[c] = u8n(li[c]);
                 }
                 decal_quads(o, v, col, &s_v[out * 16u]);
                 out++;

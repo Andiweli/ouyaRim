@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <jni.h>
 #include <malloc.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,7 +22,7 @@
 static char s_write_dir[256] = "/sdcard/ouyaRim/", s_pak_dir[256] = "/sdcard/ouyaRim/";
 static int s_saves_usb; /* the saves lie next to the paks (the console's own storage is small) */
 
-/* ---- API 16 has neither of these ---- */
+/* ---- API 16 has none of these ---- */
 int posix_memalign(void **out, size_t align, size_t size) {
     void *p = memalign(align, size);
     if (!p) return ENOMEM;
@@ -29,6 +30,7 @@ int posix_memalign(void **out, size_t align, size_t size) {
     return 0;
 }
 void *aligned_alloc(size_t align, size_t size) { return memalign(align, size); }
+float log2f(float x) { return logf(x) * 1.44269504f; }
 
 /* ---- paths ---- */
 const char *osk_path_map(const char *path, int write, char *buf, size_t cap) {

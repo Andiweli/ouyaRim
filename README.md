@@ -54,19 +54,19 @@ Measured on the OUYA with shadows off: Riverwood and the Whiterun stables with 1
 ## Preparing the game data
 
 The OUYA can't read Skyrim as it is installed: a computer converts it once. Use the
-**[converter of OpenSK-Vita 1.2.0](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.2.0)** for ouyaRim 1.2.0. Data made with 1.1.0 or later still works, but
+**[converter of OpenSK-Vita 1.3.0](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.3.0)** for ouyaRim 1.3.0. Data made with 1.1.0 or later still works, but
 without what the new converter adds: armour that was invisible when worn, Ulfric's gag, and the cliffs and snow of distant
 mountains. Data of the 1.0.0 converter does not work.
 
 > [!IMPORTANT]
-> **Coming from ouyaRim 1.0.x?** Its game data does not work with 1.2.0: convert again. Your saves do. They are in the folder
+> **Coming from ouyaRim 1.0.x?** Its game data does not work with 1.3.0: convert again. Your saves do. They are in the folder
 > `saves` inside `ouyaRim` on the USB drive: copy it to a safe place first, then put it into the new `ouyaRim` folder.
 
 You need a Windows PC or a Mac, the **2011** Skyrim installed with Steam (the Special Edition does not work), about 17 GB of
 free space while it works, and a USB drive with 7 GB free.
 
-1. **Download the converter:** `OpenSK-Vita-1.2.0-windows.zip` or `OpenSK-Vita-1.2.0-macos.zip` from
-   [OpenSK-Vita 1.2.0](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.2.0). The `.vpk` there is for the Vita: you
+1. **Download the converter:** `OpenSK-Vita-1.3.0-windows.zip` or `OpenSK-Vita-1.3.0-macos.zip` from
+   [OpenSK-Vita 1.3.0](https://github.com/j-w-i/OpenSK-Vita/releases/tag/v1.3.0). The `.vpk` there is for the Vita: you
    don't need it.
 2. **Unzip it completely** and start `Install OpenSK-Vita.bat` (Mac: `Install OpenSK-Vita.command`).
 3. **Choose Convert.** It finds Skyrim in Steam's folders, and only reads it. The last stage, the visibility of the walled
@@ -141,8 +141,8 @@ This is a fork of OpenSK-Vita.
 - **`android`** is the whole OUYA port. Its own part (the OpenGL ES 2.0 renderer, sound, controller) is in
   `android/app/src/main/cpp/android`; `android/app/src/main/cpp/opensk` is a changed copy of OpenSK-Vita's engine, without what
   only the Vita needs.
-- **Everything else** is OpenSK-Vita 1.2.0 as it was, with the converter. Its own
-  [README](https://github.com/j-w-i/OpenSK-Vita/blob/v1.2.0/README.md) tells how it works and how to build it for the Vita.
+- **Everything else** is OpenSK-Vita 1.3.0 as it was, with the converter. Its own
+  [README](https://github.com/j-w-i/OpenSK-Vita/blob/v1.3.0/README.md) tells how it works and how to build it for the Vita.
 
 What changed: [CHANGELOG.md](CHANGELOG.md).
 

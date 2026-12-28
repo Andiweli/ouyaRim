@@ -53,12 +53,14 @@ enum { K_LIT, K_TERRAIN, K_LODLAND, K_TREELOD, K_GRASS, K_WATER, K_EFFECT, K_PAR
 #define PF_BONE24 (1u << 29)
 #define PF_BATCH (1u << 30)  /* gles_batch.c: vertices in the world, share of the sun in aNrm.w */
 #define PF_HOLES (1u << 31)  /* a second texture eats holes into it (OskBodyLook.holes) */
+#define PF_EDGE PF_PALC      /* K_LIT, bodies: soft, rim and back light (shaders/inc_common.cg osk_edge_light) */
+#define PF_LICHEN PF_GLOW    /* K_EFFECT: lichen_v.cg / lichen_f.cg */
 #define PF_LAYERS(n) ((u32)(n) << 23) /* terrain, 1..5 */
 
 typedef struct GlProg {
     u32 key;
     GLuint id;
-    GLint uD, uMt, uF, uL, uB, uW, uEye, uV, uTint, uCut, uSn, uUp, uRows, uRef, uSun, uDisc, uX, uOff;
+    GLint uD, uMt, uF, uL, uB, uW, uEye, uV, uTint, uCut, uSn, uUp, uRows, uRef, uSun, uDisc, uX, uOff, uEd;
     u32 frame; /* frame block uploaded (g_gl.block_gen) */
     u8 attribs;
     f32 fv[5][4]; u8 fv_set[5];   /* last fragment constants (gl_frag4) */
@@ -78,7 +80,6 @@ typedef struct GlTex {
 typedef struct GlSub {
     u32 index_first, index_count, vertex_off; /* index_first: in u16 units; vertex_off: bytes in the VBO */
     u32 lod_first[OSK_MESH_MAX_LODS], lod_count[OSK_MESH_MAX_LODS];
-    u32 lod_brim[OSK_MESH_MAX_LODS]; /* indices behind the level's own: asset/mesh_brim.h */
     f32 sphere[4];
     f32 mat[OSK_M_COUNT][4];
     u32 mflags;

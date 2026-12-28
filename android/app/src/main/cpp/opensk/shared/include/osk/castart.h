@@ -112,14 +112,18 @@ typedef struct OskCastEvent { /* ascending key, clip, t */
 OSK_STATIC_ASSERT(sizeof(OskCastEvent) == 64, "OskCastEvent size");
 #define OSK_CAST_PLACE_ACTOR "PlaceActor" /* the one that is conjured stands there from now on */
 
+/* Version 1 (data of before 1.3) is the same without events: its header ends before event_count. */
+static inline u32 osk_castart_events(const OskCastHeader *h) { return h->version >= 2u ? h->event_count : 0u; }
+
 /* NULL when all is in its place, else what is not. */
 static inline const char *osk_castart_check(const void *p, u32 size) {
     const OskCastHeader *h = (const OskCastHeader *)p;
-    if (!p || size < sizeof *h || h->magic != OSK_CASTART_MAGIC || h->version != OSK_CASTART_VERSION) return "header";
+    if (!p || size < sizeof *h || h->magic != OSK_CASTART_MAGIC || !h->version || h->version > OSK_CASTART_VERSION) return "header";
+    const u32 events = osk_castart_events(h);
 #define OSK_CAST_IN(n, o, T) (((o) & 3u) == 0 && (u64)(o) + (u64)(n) * sizeof(T) <= size)
     if (!OSK_CAST_IN(h->model_count, h->model_offset, OskCastModel) || !OSK_CAST_IN(h->clip_count, h->clip_offset, OskCastClip) ||
         !OSK_CAST_IN(h->part_count, h->part_offset, OskCastPart) || !OSK_CAST_IN(h->curve_count, h->curve_offset, OskCastCurve) ||
-        !OSK_CAST_IN(h->key_count, h->key_offset, OskCastKey) || !OSK_CAST_IN(h->event_count, h->event_offset, OskCastEvent))
+        !OSK_CAST_IN(h->key_count, h->key_offset, OskCastKey) || (events && !OSK_CAST_IN(events, h->event_offset, OskCastEvent)))
         return "tables";
 #undef OSK_CAST_IN
     const u8 *b = (const u8 *)p;
@@ -136,8 +140,8 @@ static inline const char *osk_castart_check(const void *p, u32 size) {
             if (!x->state || x->state >= OSK_CAST_STATES || !(x->frequency > 0.f) || (u64)x->curve_first + m[i].parts > h->curve_count) return "clip";
         }
     }
-    const OskCastEvent *w = (const OskCastEvent *)(const void *)(b + h->event_offset);
-    for (u32 i = 0; i < h->event_count; i++)
+    const OskCastEvent *w = (const OskCastEvent *)(const void *)(b + (events ? h->event_offset : 0u));
+    for (u32 i = 0; i < events; i++)
         if ((i && w[i].key < w[i - 1].key) || w[i].name[sizeof w[i].name - 1]) return "event";
     for (u32 i = 0; i < h->curve_count; i++)
         if ((u64)v[i].key_first + v[i].key_count > h->key_count) return "curve";
