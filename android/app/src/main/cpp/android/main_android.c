@@ -1643,6 +1643,9 @@ int osk_android_main(void) {
             osk_quality_apply_drawdist(&Q, dd);
         }
         osk_quality_log(&Q, qf ? "quality.txt" : "default");
+        FILE *cf = fopen("ux0:data/opensk/clouds.txt", "r"); /* "0": no clouds around the mountains (they fill much of the picture) */
+        if (cf && fgetc(cf) == '0') g_osk_app_leave_out |= OSK_LEAVE_CLOUDS;
+        if (cf) fclose(cf);
     }
     { /* T-CPU60 job workers (INTERFACES.md "T-CPU60"): ux0:data/opensk/jobs.txt = "<workers> [nopin]", default "2".
        * Workers run on cores 1 / 2 (submit prep, actor animation); with workers the game thread is pinned to core 0 so

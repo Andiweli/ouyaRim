@@ -398,6 +398,9 @@ static void sub_program(GlSub *d, const OskMaterial *m, const GlMesh *g) {
         if (d->blend && d->bdst == 0) d->pflags |= PF_ADD;
         if (d->at) d->pflags |= PF_AT;
         if ((m->flags & OSK_MAT_EFFECT_FALLOFF) && d->kind == K_EFFECT) d->pflags |= PF_FALLOFF;
+        static u64 lut;
+        if (!lut) lut = osk_path_key("textures/sky/skyrimcloudlut.dds");
+        if (d->pflags == PF_FALLOFF && d->blend && m->env_mask_key == lut && (m->flags & (OSK_MAT_PALETTE_ALPHA | OSK_MAT_PALETTE_COLOR)) == OSK_MAT_PALETTE_ALPHA) d->pflags |= PF_VEIL;
         return;
     }
     if (d->kind == K_WATER) return;
@@ -636,7 +639,7 @@ static OskGpuMesh mesh_create(void *user, void *cookie, const OskMaterialTexture
     const void *ib = fig ? (const void *)fig : p + h->index_offset;
     mesh_buffers(g, p + h->vertex_offset, h->vertex_count * stride, ib, icount * 2);
     int lit = 0;
-    for (u32 i = 0; i < g->sub_count; i++) lit |= g->subs[i].kind == K_LIT && g->subs[i].index_count;
+    for (u32 i = 0; i < g->sub_count; i++) lit |= (g->subs[i].kind == K_LIT || gl_veil_kind(&g->subs[i], g->subs[i].kind | g->subs[i].pflags)) && g->subs[i].index_count;
     if (lit && !g->synth && g->layout != OSK_VF_SKINNED) {
         g->cpu_ib = h->vertex_count * stride;
         g->cpu = (u8 *)malloc(g->cpu_ib + icount * 2);

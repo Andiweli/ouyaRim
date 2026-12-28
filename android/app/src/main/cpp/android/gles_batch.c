@@ -9,6 +9,7 @@
  * batch.txt "0" switches it off. */
 #include "gles.h"
 #include "gfx/gfx_merge.h"
+#include "gfx/gfx_matanim.h"
 #include <stdlib.h>
 
 #define BV_MAX 24000u     /* vertices of a batch */
@@ -30,6 +31,9 @@ typedef struct Batch {
     u16 *ix;
     u32 nix, cix, first;
     f32 d0, d1;              /* distances of what is in the list */
+    u32 anim, tinted;        /* see-through: hash of the material's motion; the frame `tint` is from */
+    u8 tint[4];
+    f32 mb[OSK_M_COUNT][4];  /* and the material as it is now */
 } Batch;
 typedef struct Part {
     u32 id;                  /* hash of all that identifies it, 0 = free */
@@ -94,13 +98,25 @@ static void compact(Batch *b) { /* the CPU side only; the upload follows */
     s_bytes -= (b->nv - n) * (u32)sizeof *v;
     b->v = v, b->nv = n, b->dead = 0;
 }
-static int batch_for(const GlSub *d, u32 key, u32 nv, const f32 *w) {
-    const u32 h = look_hash(d, key);
+static u32 anim_hash(const GlMesh *g, const GlSub *d) {
+    u32 h = d->track_count;
+    for (u32 i = 0; i < d->track_count; i++) {
+        OskMatAnimTrack t = d->tracks[i];
+        h = mix(h, &g->keys[t.key_first], t.key_count * (u32)(sizeof(OskMatAnimKey) / 4u));
+        t.key_first = 0;
+        h = mix(h, &t, sizeof t / 4u);
+    }
+    return h;
+}
+static int batch_for(const GlMesh *g, const GlSub *d, u32 key, u32 nv, const f32 *w, const u8 *tint) {
+    const int veil = gl_veil_kind(d, key);
+    const u32 anim = veil ? anim_hash(g, d) : 0, h = look_hash(d, key) ^ anim;
     int spare = -1;
     for (u32 i = 0; i < s_nb; i++) {
         Batch *b = &s_b[i];
         if (!b->used) { spare = (int)i; continue; }
         if (b->hash != h || b->nv - b->dead + nv > BV_MAX || !same_look(b, d, key)) continue;
+        if (veil && (b->anim != anim || (b->tinted == s_frame && memcmp(b->tint, tint, 4)))) continue;
         return (int)i;
     }
     if (spare < 0) {
@@ -109,7 +125,8 @@ static int batch_for(const GlSub *d, u32 key, u32 nv, const f32 *w) {
     }
     Batch *b = &s_b[spare];
     memset(b, 0, sizeof *b);
-    b->used = 1, b->key = key, b->hash = h, b->d = *d;
+    b->used = 1, b->key = key, b->hash = h, b->d = *d, b->anim = anim;
+    b->d.tracks = NULL, b->d.track_count = 0; /* (they are the mesh's) */
     b->org[0] = w[3], b->org[1] = w[7], b->org[2] = w[11];
     b->v = (BVert *)malloc(BV_MAX * sizeof *b->v);
     if (!b->v) { b->used = 0; return -1; }
@@ -207,7 +224,7 @@ void gl_batch_begin(void) { /* a new frame */
     }
 }
 
-int gl_batch_add(const OskDrawItem *it, const GlSub *d, const GlMesh *g, u32 key, const OskMeshLodRange *runs, u32 nr, const f32 c[3], f32 r) {
+int gl_batch_add(const OskDrawItem *it, const GlSub *d, const GlMesh *g, u32 key, const OskMeshLodRange *runs, u32 nr, const f32 c[3], f32 r, f32 now) {
     if (s_off || !g->cpu || !it->world || d->index_count > PART_IDX_MAX) return 0;
     const u32 v[2] = {it->mesh, (u32)it->submesh | (u32)it->sun_shade << 16};
     u32 id = mix(mix(2166136261u, v, 2), it->world, 12);
@@ -234,7 +251,7 @@ int gl_batch_add(const OskDrawItem *it, const GlSub *d, const GlMesh *g, u32 key
         if (p->batch < 0) {
             p->nv = part_verts(g, d);
             if (p->nv > BV_MAX / 4) { p->no = 1; return 0; }
-            p->batch = (s16)batch_for(d, key, p->nv, p->w);
+            p->batch = (s16)batch_for(g, d, key, p->nv, p->w, it->tint);
             if (p->batch < 0) return 0;
         }
         Batch *b = &s_b[p->batch];
@@ -246,6 +263,19 @@ int gl_batch_add(const OskDrawItem *it, const GlSub *d, const GlMesh *g, u32 key
     if (b->key != key || b->d.tex != d->tex || b->d.glow != d->glow) {
         if (b->key == key) part_drop(p); /* it got other textures (else: lights reach it, only for now) */
         return 0;
+    }
+    if (gl_veil_kind(d, key)) {
+        if (b->tinted != s_frame) {
+            b->tinted = s_frame;
+            memcpy(b->tint, it->tint, 4);
+            memcpy(b->mb, d->mat, sizeof b->mb);
+            if (d->track_count) osk_matanim_eval(b->mb, &g->mats[d->material], d->tracks, d->track_count, g->keys, now, 0);
+            for (int i = 0; i < 4; i++) b->mb[OSK_M_EMIT][i] *= it->tint[i] / 255.f;
+            b->mb[OSK_M_PARAMS][2] = 0.f;
+        } else if (memcmp(b->tint, it->tint, 4)) { /* the weather changes, and with it only some of them */
+            part_drop(p);
+            return 0;
+        }
     }
     const f32 dist = gl_clip_dist(c), e = r * 1.3f, near = dist > e ? dist - e : 0.f;
     if (!b->nix || near < b->d0) b->d0 = near;
@@ -291,7 +321,8 @@ void gl_batch_flush(void) {
     for (u32 i = 0; i < s_nb; i++) {
         Batch *b = &s_b[i];
         if (!b->nix) continue;
-        gl_batch_draw(&b->d, b->key, b->org, b->vbo, b->first, b->nix, b->d0, b->d1);
+        if (gl_veil_kind(&b->d, b->key)) gl_batch_draw_veil(&b->d, b->key, (const f32(*)[4])b->mb, b->org, b->vbo, b->first, b->nix);
+        else gl_batch_draw(&b->d, b->key, b->org, b->vbo, b->first, b->nix, b->d0, b->d1);
         b->nix = 0;
 #ifdef OSK_PROF
         gl_prof(8);

@@ -206,6 +206,7 @@ static const char k_water_fs[] =
 
 static const char k_effect_vs[] =
     "varying vec2 vUv;varying vec4 vC;varying vec4 vFg;\n"
+    "#ifdef LODSNOW\nuniform mediump vec4 uV;\n#endif\n"
     "#ifdef AT\nvarying float vRef;\n#endif\n"
     "#ifdef SKIN\n#ifndef NB\n#define NB 192\n#endif\nuniform vec4 uB[NB];\n#endif\n"
     "#ifdef FALLOFF\nuniform vec4 uEye;\n#endif\n"
@@ -223,7 +224,11 @@ static const char k_effect_vs[] =
     "#endif\n"
     "#ifndef PALC\nk.rgb*=mix(vec3(1.0),uF[7].rgb,uMt[4].z);\n#endif\n"
     "vC=k;\n#ifdef AT\nvRef=uMt[4].x;\n#endif\n"
-    "#ifdef FAR\ngl_Position=c.xyww;vFg=vec4(0.0,0.0,0.0,uF[4].w);\n#else\nvFg=fogv(c);\n#endif\n}\n";
+    "#ifdef FAR\ngl_Position=c.xyww;vFg=vec4(0.0,0.0,0.0,uF[4].w);\n#else\nvFg=fogv(c);\n#endif\n"
+    /* PF_VEIL: many layers of them cover the picture, so each pixel gets one texture and one step: the sheet is of one colour, and
+     * its palette (opacity by the sheet's alpha and the vertex's) is close to a straight line in the first, by the second */
+    "#ifdef LODSNOW\nvec3 g=k.rgb*vec3(0.818,0.839,0.842)*vFg.a+vFg.rgb;float s=clamp(k.a,0.0,1.0);\n"
+    "vC=vec4(g+uV.rgb*dot(g,vec3(0.2125,0.7154,0.0721)),((4.425*s-12.571)*s+7.526)*s+1.754);vFg=vec4(((-3.145*s+7.553)*s-2.828)*s-1.685);\n#endif\n}\n";
 static const char k_particle_vs[] = /* corners built on the CPU, camera-relative */
     "varying vec2 vUv;varying vec4 vC;varying vec4 vFg;\n#ifdef AT\nvarying float vRef;\n#endif\n"
     "void main(){\n#ifdef AT\nvRef=uMt[4].x;\n#endif\nvec4 c=clipp(aPos.xyz);gl_Position=outp(c);vUv=aUv;vec4 k=aCol*uMt[2];k.rgb*=mix(vec3(1.0),uF[7].rgb,uMt[4].z);vC=k;vFg=fogv(c);}\n";
@@ -235,13 +240,14 @@ static const char k_effect_fs[] =
     "varying vec2 vUv;varying vec4 vC;varying vec4 vFg;uniform sampler2D uT0;\n"
     "#if defined(PALC)||defined(PALA)\nuniform sampler2D uT1;uniform vec4 uX;\n#endif\n"
     "#ifdef AT\nvarying float vRef;\n#endif\n"
+    "#ifdef LODSNOW\nvoid main(){gl_FragColor=vec4(vC.rgb,texture2D(uT0,vUv).a*vC.a+vFg.a);}\n#else\n"
     "void main(){vec4 t=texture2D(uT0,vUv);vec4 c=t*vC;\n"
     "#ifdef PALC\nc.rgb=texture2D(uT1,clamp(vec2(t.g,vC.r*uX.y),uX.zw,1.0-uX.zw),-12.0).rgb*uX.x;\n#endif\n"
     "#ifdef PALA\nc.a=texture2D(uT1,clamp(vec2(t.a,vC.a),uX.zw,1.0-uX.zw),-12.0).a;\n#endif\n"
     "#ifdef AT\nif(c.a<=vRef)discard;\n#endif\n"
     "#ifdef ADD\ngl_FragColor=vec4(grd(c.rgb*vFg.a),c.a);\n#else\n"
     "#ifdef PALC\nfloat o=max(1.0,max(c.r,max(c.g,c.b)));c.rgb/=o;c.a=clamp(c.a*o,0.0,1.0);\n#endif\n"
-    "gl_FragColor=vec4(grd(c.rgb*vFg.a+vFg.rgb),c.a);\n#endif\n}\n";
+    "gl_FragColor=vec4(grd(c.rgb*vFg.a+vFg.rgb),c.a);\n#endif\n}\n#endif\n";
 
 static const char k_lichen_vs[] = /* shaders/lichen_v.cg, _f.cg: uEd[0] the way it is thrown in object space, [1].x how solid */
     "varying vec4 vUv;varying float vB;uniform vec4 uEd[2];\n"

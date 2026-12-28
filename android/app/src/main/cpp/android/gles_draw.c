@@ -525,6 +525,11 @@ static void snow_colour(GlProg *p, const f32 (*mb)[4]) { /* the vertices only br
     gl_frag4(p, 3, p->uX, l);
 }
 #define LODBLK_PX 28.f /* OSK_LODBLK_PX, 48, is meant for the Vita: near mountains lose their cliffs; 16 costs 2 to 3 frames a second here, 28 about 1 */
+static void eye_uniform(GlProg *p, const f32 M[12]) { /* where the eye is in object space */
+    const f32 s2 = M[0] * M[0] + M[4] * M[4] + M[8] * M[8], i2 = s2 > 1e-12f ? -1.f / s2 : -1.f;
+    glUniform4f(p->uEye, (M[0] * M[3] + M[4] * M[7] + M[8] * M[11]) * i2, (M[1] * M[3] + M[5] * M[7] + M[9] * M[11]) * i2,
+                (M[2] * M[3] + M[6] * M[7] + M[10] * M[11]) * i2, 0.f);
+}
 static void draw_item(const OskDrawItem *it, int far_plane) {
     PROF(0);
     GlMesh *g = gl_mesh_get(it->mesh);
@@ -582,7 +587,7 @@ static void draw_item(const OskDrawItem *it, int far_plane) {
     if ((key & PF_GLOW) && !gl_tex_get(d->glow)) key &= ~PF_GLOW;
     if ((key & PF_FACE) && !gl_tex_get(d->glow)) key &= ~(PF_FACE | PF_DETAIL);
     if ((key & PF_DETAIL) && !gl_tex_get(d->env)) key &= ~PF_DETAIL;
-    if ((d->kind == K_EFFECT || d->kind == K_PARTICLE) && gl_tex_get(d->env) && !(key & PF_AT)) {
+    if ((d->kind == K_EFFECT || d->kind == K_PARTICLE) && gl_tex_get(d->env) && !(key & (PF_AT | PF_LODSNOW /* PF_VEIL */))) {
         if (d->mflags & OSK_MAT_PALETTE_COLOR) key |= PF_PALC;
         if (d->blend && (d->mflags & OSK_MAT_PALETTE_ALPHA)) key |= PF_PALA;
     }
@@ -648,7 +653,7 @@ static void draw_item(const OskDrawItem *it, int far_plane) {
 #endif
     if (d->kind == K_LIT && !skin && !far_plane && !s_fp_now && !fade && !look && !d->no_test && !tint[3] && !d->track_count && !d->blend && !d->decal && !d->no_z && it->snow != OSK_DRAW_LODRIM &&
         !(key & (PF_SKIN | PF_PL2 | PF_PL4 | PF_HAIR | PF_TINT | PF_FACE | PF_DETAIL | PF_SNOW | PF_CUT | PF_FAR)) &&
-        gl_batch_add(it, d, g, key, runs, nr, c0, r0)) return;
+        gl_batch_add(it, d, g, key, runs, nr, c0, r0, 0.f)) return;
     f32 slope[4];
     const int fold = d->kind == K_LIT && !(key & (PF_FAR | PF_GLOW)) ? fog_flat(c0, r0, fog, slope) : 0;
     if (fold == 2) key |= PF_LINFOG;
@@ -726,11 +731,7 @@ static void draw_item(const OskDrawItem *it, int far_plane) {
         glUniform4fv(p->uCut, 1, u);
         glUniform4fv(p->uRows, 1, cut->rows);
     }
-    if (p->uEye >= 0) {
-        const f32 s2 = M[0] * M[0] + M[4] * M[4] + M[8] * M[8], i2 = s2 > 1e-12f ? -1.f / s2 : -1.f;
-        glUniform4f(p->uEye, (M[0] * M[3] + M[4] * M[7] + M[8] * M[11]) * i2, (M[1] * M[3] + M[5] * M[7] + M[9] * M[11]) * i2,
-                    (M[2] * M[3] + M[6] * M[7] + M[10] * M[11]) * i2, 0.f);
-    }
+    if (p->uEye >= 0) eye_uniform(p, M);
     PROF(3);
     OskGpuTexture base = d->tex;
     u8 clamp = d->clamp;
@@ -859,11 +860,7 @@ static void draw_membrane(const OskMembraneItem *mi) {
     }
     glUniform4fv(p->uMt, 8, mb[0]);
     if (key & PF_SKIN) glUniform4fv(p->uB, (GLsizei)(d->palette < 64 ? d->palette : 64) * 3, it->bones);
-    if (p->uEye >= 0) {
-        const f32 s2 = M[0] * M[0] + M[4] * M[4] + M[8] * M[8], i2 = s2 > 1e-12f ? -1.f / s2 : -1.f;
-        glUniform4f(p->uEye, (M[0] * M[3] + M[4] * M[7] + M[8] * M[11]) * i2, (M[1] * M[3] + M[5] * M[7] + M[9] * M[11]) * i2,
-                    (M[2] * M[3] + M[6] * M[7] + M[10] * M[11]) * i2, 0.f);
-    }
+    if (p->uEye >= 0) eye_uniform(p, M);
     const GlTex *e = pal ? gl_tex_get(k->palette) : NULL;
     const f32 u[4] = {pal && (k->flags & 2u) ? k->scale : 1.f, cut, e ? .5f / e->w : 0.f, e ? .5f / e->h : 0.f};
     gl_frag4(p, 3, p->uX, u);
@@ -1005,6 +1002,14 @@ static void batch_uniforms(GlProg *p, const f32 M[12], const f32 (*mb)[4], f32 d
     memcpy(D[10], F[0], 16), memcpy(D[12], F[1], 16), memcpy(D[13], F[2], 16), memcpy(D[15], F[3], 16);
     glUniform4fv(p->uD, 16, D[0]);
 }
+static void batch_pointers(const GlProg *p, GLuint vbo) {
+    gl_attribs(p->attribs);
+    gl_vbo(vbo);
+    glVertexAttribPointer(A_POS, 3, GL_FLOAT, GL_FALSE, 24, (void *)0);
+    if (p->attribs >> A_NRM & 1) glVertexAttribPointer(A_NRM, 4, GL_BYTE, GL_TRUE, 24, (void *)12);
+    if (p->attribs >> A_UV & 1) glVertexAttribPointer(A_UV, 2, GL_HALF_FLOAT_OES, GL_FALSE, 24, (void *)16);
+    if (p->attribs >> A_COL & 1) glVertexAttribPointer(A_COL, 4, GL_UNSIGNED_BYTE, GL_TRUE, 24, (void *)20);
+}
 void gl_batch_draw(const GlSub *d, u32 key, const f32 org[3], GLuint vbo, u32 first, u32 count, f32 d0, f32 d1) {
     const f32 M[12] = {1, 0, 0, org[0] - V->cam_pos[0], 0, 1, 0, org[1] - V->cam_pos[1], 0, 0, 1, org[2] - V->cam_pos[2]};
     f32 mb[OSK_M_COUNT][4];
@@ -1024,13 +1029,39 @@ void gl_batch_draw(const GlSub *d, u32 key, const f32 org[3], GLuint vbo, u32 fi
     gl_depth(1, 1);
     gl_cull(!d->two_sided);
     gl_poly_offset(0);
-    gl_attribs(p->attribs);
-    gl_vbo(vbo);
-    glVertexAttribPointer(A_POS, 3, GL_FLOAT, GL_FALSE, 24, (void *)0);
-    if (p->attribs >> A_NRM & 1) glVertexAttribPointer(A_NRM, 4, GL_BYTE, GL_TRUE, 24, (void *)12);
-    if (p->attribs >> A_UV & 1) glVertexAttribPointer(A_UV, 2, GL_HALF_FLOAT_OES, GL_FALSE, 24, (void *)16);
-    if (p->attribs >> A_COL & 1) glVertexAttribPointer(A_COL, 4, GL_UNSIGNED_BYTE, GL_TRUE, 24, (void *)20);
+    batch_pointers(p, vbo);
     elements(first, count);
+}
+void gl_batch_draw_veil(const GlSub *d, u32 key, const f32 (*from)[4], const f32 org[3], GLuint vbo, u32 first, u32 count) {
+    const f32 M[12] = {1, 0, 0, org[0] - V->cam_pos[0], 0, 1, 0, org[1] - V->cam_pos[1], 0, 0, 1, org[2] - V->cam_pos[2]};
+    f32 mb[OSK_M_COUNT][4];
+    memcpy(mb, from, sizeof mb);
+    if (mb[OSK_M_EMIT][3] <= 0.f) return;
+    for (int i = 0; i < 3; i++) mb[OSK_M_POS_SCALE][i] = 1.f, mb[OSK_M_POS_BIAS][i] = 0.f;
+    GlProg *p = gl_prog(key);
+    gl_use(p);
+    draw_uniforms(p, M, 1.f, 0);
+    if (p->uMt >= 0) glUniform4fv(p->uMt, 8, mb[0]);
+    if (p->uEye >= 0) eye_uniform(p, M);
+    gl_bind_tex(0, d->tex, g_gl.white_h, d->clamp);
+    gl_blend(BL(d->bsrc, d->bdst));
+    gl_depth(1, 0);
+    gl_cull(!d->two_sided);
+    gl_poly_offset(0);
+    batch_pointers(p, vbo);
+    g_gl.ex.translucent_draws++;
+    elements(first, count);
+}
+static int veil_add(const OskDrawItem *it) { /* 1 = a batch draws it */
+    const GlMesh *g = gl_mesh_get(it->mesh);
+    const GlSub *d = g && it->submesh < g->sub_count ? &g->subs[it->submesh] : NULL;
+    if (!d || !gl_veil_kind(d, d->kind | d->pflags) || !it->tint[3] || g->synth || g->layout == OSK_VF_SKINNED || g->levels || !it->world || it->lod || it->dither_fade ||
+        it->bones || it->particles || g->anim_time >= 0.f || g->anim_state || (d->mflags & OSK_MAT_EFFECT_LIT) == 0 || osk_look_of(s_list, it)) return 0;
+    f32 M[12], c[3], r;
+    rel_matrix(M, it->world, V->cam_pos);
+    sub_center(g, d, M, c, &r);
+    const OskMeshLodRange run = {.index_first = d->index_first, .index_count = d->index_count};
+    return gl_batch_add(it, d, g, d->kind | d->pflags, &run, 1, c, r, V->time_seconds);
 }
 static const OskDrawList *s_fp_list;
 static u32 s_fp_first, s_fp_count;
@@ -1179,7 +1210,7 @@ static void submit(const OskFrameView *view, OskDrawList *list) {
         glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
         glStencilFunc(GL_ALWAYS, 0, 0xff);
     }
-    int sky_done = !sky, batched = 0, fp_done = !fp, decals_done = 0;
+    int sky_done = !sky, batched = 0, fp_done = !fp, decals_done = 0, veils = 0;
     if (fp) { /* the hands first: they hide what is behind them; their own slice of the depth range */
         f32 keep[4];
         fp_near(keep, 1);
@@ -1200,6 +1231,13 @@ static void submit(const OskFrameView *view, OskDrawList *list) {
         if (s_stencil && k[i].k >> 60 >= OSK_PASS_SKY) draw_shadows(list->shadow);
         if (!decals_done && k[i].k >> 60 >= OSK_PASS_SKY) { draw_laid(view, list, k, n); decals_done = 1; }
         if (!sky_done && k[i].k >> 60 >= OSK_PASS_SKY) { gl_draw_sky(view); sky_done = 1; }
+        if (!veils && k[i].k >> 60 >= OSK_PASS_TRANSLUCENT) { /* the cloud banks first of all that is see-through */
+            veils = 1;
+            u32 m = i;
+            for (u32 j = i; j < n; j++) if (k[j].k >> 60 != OSK_PASS_TRANSLUCENT || !veil_add(k[j].it)) k[m++] = k[j];
+            if (m != n) gl_batch_flush(), n = m;
+            if (i >= n) break;
+        }
         const int body = s_stencil && k[i].it->snow == OSK_DRAW_BODY;
         if (!k[i].it->lod && (k[i].it->dither_fade & OSK_FADE_VEIL) && k[i].k >> 60 == OSK_PASS_TRANSLUCENT) {
             /* a see-through body: the depth of all its pieces, then their colour where they are the nearest */
